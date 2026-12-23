@@ -816,6 +816,9 @@ func (a *app) syncFrame(c *ui.Context, gitPollCancel, rolesPollCancel *func()) {
 		}
 	}
 	a.ensurePanes(ids)
+	// 统一按当前实际查看的终端（常规工作区或机器人会话内嵌终端子 Tab）同步已读，
+	// 避免切离终端子 Tab、切到日程/历史或空页后 a.viewing 残留。
+	a.markRead(a.activeViewedTerminal())
 	a.flushPendingWebPaste()
 	// 拖着的分隔线上一拍没画（那一层收起、变了样、切走）：松手时不再画它，拖的状态在这里放掉
 	if (strings.HasPrefix(a.resizingSplit, "split") || a.splitDbl != "") && !a.gripDrawn {
@@ -1941,11 +1944,15 @@ func agentSessions(ts []terminalInfo) []terminalInfo {
 	return out
 }
 
-// sidebarSessions 是侧栏列出的会话：运行中的终端（agent 和普通 shell），以及等着恢复或已固定休眠的 agent 会话。
+// sidebarSessions 是侧栏列出的会话：运行中的常规终端（agent 和普通 shell），以及等着恢复或已固定休眠的常规 agent 会话。
+// 未固定的机器人/讨论后台 worker 收口在机器人会话内，不在项目侧栏露出，避免空工作区画幽灵展开箭头。
 // 等着恢复的 shell 只在标签栏：常驻进程重启后所有 shell 都等着恢复，全列出来会把侧栏挤满。
 func sidebarSessions(ts []terminalInfo) []terminalInfo {
 	var out []terminalInfo
 	for _, t := range ts {
+		if isHiddenDiscWorker(t) {
+			continue
+		}
 		if t.Running || (t.Lost || t.Parked) && t.Agent != "" {
 			out = append(out, t)
 		}
@@ -2942,7 +2949,7 @@ func mb(kb int64) string {
 // terminalSummary 返回运行中的终端数和其中 agent 最要紧的状态。
 func (a *app) terminalSummary(ts []terminalInfo) (running int, status string) {
 	for _, t := range ts {
-		if !t.Running || (t.DiscussionID != "" && !t.Pinned) {
+		if !t.Running || isHiddenDiscWorker(t) {
 			continue
 		}
 		running++

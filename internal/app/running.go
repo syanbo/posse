@@ -87,7 +87,8 @@ func (a *app) runningList() {
 	entries := map[string]runEntry{}
 	var natural []string // 照「项目」看法里的先后：置顶草稿在最前
 	addWorkspace := func(w workspace, where string) {
-		for _, t := range a.sessionsInTree(agentSessions(w.Terminals)) {
+		regular, _ := splitWorkspaceSessions(w.Terminals)
+		for _, t := range a.sessionsInTree(agentSessions(regular)) {
 			entries[t.ID] = runEntry{w: w, term: t, where: where}
 			natural = append(natural, t.ID)
 		}

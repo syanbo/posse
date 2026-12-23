@@ -518,7 +518,7 @@ func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightRe
 			tabText(label, chatActive)
 			if archived {
 				styledIcon(iconArchive, fsSmall, s.Palette.TextMuted)
-			} else if d.info.Questions > 0 {
+			} else if d.info.Questions+d.info.Requests > 0 {
 				statusGlyph(agent.StatusWaiting, fsSmall)
 			} else if d.info.Active > 0 {
 				statusGlyph(agent.StatusWorking, fsSmall)

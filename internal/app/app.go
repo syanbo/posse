@@ -1286,9 +1286,16 @@ func (a *app) noticeStatus(w workspace, t terminalInfo) {
 	if title == "" {
 		return
 	}
-	// 正在看的终端不打扰
-	if a.win.IsFocused() && a.selected == w.ID && a.showing(t.ID) {
+	// 未固定的机器人后台 worker 完成汇报已由 discNotice 发讨论通知，不重复弹终端「已完成」通知；
+	// 工具权限等等待处理（StatusWaiting）保留通知，但正在看对应讨论会话时不打扰。
+	if isHiddenDiscWorker(t) && status != agent.StatusWaiting {
 		return
+	}
+	// 正在看的终端或所属讨论页不打扰
+	if a.displayed() == a && a.win != nil && a.win.IsFocused() {
+		if (a.selected == w.ID && a.showing(t.ID)) || (t.DiscussionID != "" && a.activeDiscKey() == t.DiscussionID) {
+			return
+		}
 	}
 	subtitle, body := a.noticeContent(m, w, t)
 	n := mygo.NewNotification(mygo.NotificationOptions{
@@ -1369,12 +1376,12 @@ func noticeTitle(m locales.Messages, prev, status string, t terminalInfo) string
 }
 
 // badgeCount 是 Dock 角标的数：侧栏显示成待处理和铃铛的 agent 会话数，按 sessionStatus 算，和侧栏一致
-// （等待任务、还没恢复的不算；正看着的会话完成了不算未读，窗口下一帧就报看过）。
+// （等待任务、还没恢复和收口在机器人会话里的后台 worker 不算；正看着的会话完成了不算未读，窗口下一帧就报看过）。
 func (a *app) badgeCount() int {
 	n := 0
 	for _, w := range a.workspaces {
 		for _, t := range w.Terminals {
-			if t.Agent == "" {
+			if t.Agent == "" || isHiddenDiscWorker(t) {
 				continue
 			}
 			if s := a.sessionStatus(t); s == agent.StatusWaiting || s == statusUnread {
@@ -1437,13 +1444,13 @@ func (a *app) findTerminal(id string) (*workspace, *terminalInfo) {
 // 未固定的机器人/讨论后台终端收口在所属机器人会话内 Tab，不混入项目标签栏。
 func (a *app) openTerminal(workspaceID, terminalID string) {
 	if !a.remoteHost() {
-		if _, term := a.findTerminal(terminalID); term != nil && term.DiscussionID != "" && !term.Pinned {
+		if _, term := a.findTerminal(terminalID); term != nil && isHiddenDiscWorker(*term) {
 			wsID := workspaceID
 			if wsID == "" {
 				wsID = term.WorkspaceID
 			}
 			owner := a.windowOwner()
-			owner.openDiscTab(term.DiscussionID)
+			owner.openDiscRoom(term.DiscussionID, false)
 			owner.openDiscTabTerm(term.DiscussionID, wsID, terminalID)
 			return
 		}
@@ -1860,7 +1867,7 @@ func (a *app) supportsTargetFeature(feature string) bool {
 // isOpenTab 报告终端是否应显示在项目工作区的标签栏和分屏里：
 // 休眠中的固定项只在侧栏展示；未固定的机器人/讨论后台终端收口在机器人会话内 Tab，不混入项目标签栏。
 func (a *app) isOpenTab(t terminalInfo) bool {
-	return !t.Parked && (t.DiscussionID == "" || t.Pinned)
+	return !t.Parked && !isHiddenDiscWorker(t)
 }
 
 // openTerminals 返回工作区里显示在标签栏上的终端（不含侧栏休眠项与未固定的机器人后台终端）。

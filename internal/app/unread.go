@@ -57,20 +57,80 @@ func (a *app) markRead(cur *terminalInfo) {
 	}()
 }
 
-// watchFocus 记下窗口焦点；切回窗口时重画一帧，看着的会话马上算看过。
+// activeViewedTerminal 返回主窗口当前实际正在查看的终端（常规工作区或机器人会话内嵌终端子 Tab）；
+// 切回对话主 Tab、文件子 Tab 或日程/历史等页面时返回 nil，避免 a.viewing 残留吞掉后续未读。
+func (a *app) activeViewedTerminal() *terminalInfo {
+	if roomKey := a.activeDiscKey(); roomKey != "" {
+		if sub, ok := a.activeDiscSubTab(a.disc.tabStates[roomKey]); ok && sub.termID != "" {
+			if _, ti := a.findTerminal(sub.termID); ti != nil && !ti.Parked {
+				return ti
+			}
+		}
+		return nil
+	}
+	if !a.isMainWorkspaceSelected() {
+		return nil
+	}
+	return a.currentTerminal(a.workspace(a.selected))
+}
+
+// recheckFocusedRead 在窗口重新获得焦点时复检当前正在查看的终端或机器人会话的已读状态；
+// 仅在实际消除未读时触发局部/侧栏重绘，避免每次 ⌘Tab 切回窗口无条件全量重建。
+func (a *app) recheckFocusedRead() {
+	cur := a.activeViewedTerminal()
+	wasUnread := cur != nil && cur.Unread
+	a.markRead(cur)
+	if wasUnread {
+		a.markDirty()
+	}
+	if roomKey := a.activeDiscKey(); roomKey != "" {
+		if st := a.disc.tabStates[roomKey]; st != nil && st.active != "" {
+			return
+		}
+		if d := a.disc.d; d != nil && d.key == roomKey && !d.moreAfter {
+			b := &a.disc
+			covered := b.panel && !a.filesPanelOpen() && b.bodyKey == roomKey && b.bodyW > 0 &&
+				min(float32(filesPanelMax), b.bodyW-discMinMessages()) < filesPanelMin
+			if covered {
+				return
+			}
+			s := d.scrollState()
+			atBottom := ui.Untrack(func() bool {
+				my, y := s.MaxY(), s.Y()
+				return my <= 0 || y >= my-4
+			})
+			if atBottom || d.follow {
+				if last := discLastMsgSeq(d); last > 0 {
+					d.seen = max(d.seen, last)
+				}
+				if seq := discLatestSeq(d); seq > 0 {
+					a.markDiscRead(d.key, seq)
+				}
+			}
+		}
+	}
+}
+
+// watchFocus 记下窗口焦点；切回窗口时在主线程复检已读，失焦时即时刷新角标。
 func (a *app) watchFocus() {
 	a.windowFocused.Store(true)
 	a.displayed().focused.Store(true)
 	a.win.OnFocus(func() {
 		a.windowFocused.Store(true)
-		a.displayed().focused.Store(true)
-		a.win.Update(func() {})
+		shown := a.displayed()
+		shown.focused.Store(true)
+		a.win.Update(func() {
+			shown.recheckFocusedRead()
+		})
 	})
 	a.win.OnBlur(func() {
 		a.windowFocused.Store(false)
 		shown := a.displayed()
 		shown.focused.Store(false)
-		a.win.Update(shown.cancelPluginSurfacePointers)
+		a.win.Update(func() {
+			shown.cancelPluginSurfacePointers()
+			shown.updateBadge()
+		})
 	})
 }
 

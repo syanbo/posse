@@ -60,6 +60,10 @@ func (a *app) focusWorkspaceSurface(w *workspace) {
 // openDiscTab 打开并聚焦指定群聊的独立单顶栏视图（本机模块）：
 // 左侧保持工作区侧栏便于在群聊与项目会话间切换，右侧独占群聊自己的单层顶栏，不再混入项目标签栏。
 func (a *app) openDiscTab(roomKey string) {
+	a.openDiscRoom(roomKey, true)
+}
+
+func (a *app) openDiscRoom(roomKey string, preferChatTab bool) {
 	owner := a.windowOwner()
 	if owner == nil {
 		owner = a
@@ -83,7 +87,8 @@ func (a *app) openDiscTab(roomKey string) {
 		owner.setGroupChatsOpen(true)
 		sidebarChanged = true
 	}
-	if s := owner.discussion(roomKey); s != nil {
+	s := owner.discussion(roomKey)
+	if s != nil {
 		if s.Status == "archived" && !owner.discArchivedOpen {
 			owner.discArchivedOpen = true
 			sidebarChanged = true
@@ -100,16 +105,43 @@ func (a *app) openDiscTab(roomKey string) {
 			}
 		}
 	}
+	hasAttention := s != nil && (owner.discUnread(*s) > 0 || s.Questions > 0 || s.Requests > 0)
+	st := owner.disc.tabStates[roomKey]
 	if alreadyHere && !sidebarChanged {
-		st := owner.disc.tabStates[roomKey]
 		if st != nil && st.active != "" {
+			// 无未读时保持子 Tab 原状避免误关活跃终端；有未读或待处理时切回主「对话」Tab 让用户立刻看到并消未读。
+			if preferChatTab && hasAttention {
+				owner.setDiscActiveTab(st, "")
+				owner.disc.focusInput = roomKey
+				owner.markDirty()
+			}
 			return
+		}
+		// 已在主「对话」Tab 且消息列表已挂载但滚离底部/处于历史页时，点击侧栏行回到最新底部并推进已读。
+		if preferChatTab {
+			if d := owner.disc.d; d != nil && d.key == roomKey && d.listReady {
+				switch {
+				case d.moreAfter:
+					owner.jumpLatest()
+				case !d.follow:
+					owner.disc.stickBottom()
+					owner.markDiscDirty()
+				case hasAttention:
+					owner.disc.stickBottom()
+					owner.disc.uiRev++
+					owner.markDiscDirty()
+				}
+			}
 		}
 		if owner.disc.inputFocusedKey != roomKey {
 			owner.disc.focusInput = roomKey
 			owner.markDiscDirty()
 		}
 		return
+	}
+	// 从别处切进该机器人会话时（非直接打开子终端），默认回到主「对话」Tab，防止停在旧子 Tab 导致未读消不掉。
+	if preferChatTab && st != nil && st.active != "" {
+		owner.setDiscActiveTab(st, "")
 	}
 	owner.selectDiscussion(roomKey)
 	owner.markDirty()
@@ -347,7 +379,7 @@ func (a *app) computeBotSidebarStats(chats, groups []discSummary) botSidebarStat
 	st.hasChildren = len(chats) > 0 || len(groups) > 0
 	accum := func(s discSummary) {
 		st.unread += a.discUnread(s)
-		st.questions += s.Questions
+		st.questions += s.Questions + s.Requests
 		st.active += s.Active
 	}
 	for _, s := range chats {
@@ -606,7 +638,7 @@ func discSummaryTime(s discSummary) time.Time {
 // 静止态有未读时仅展示未读数，避免「15 小时 17」类数字粘连；全已读时再展示相对耗时。
 func discRowStatusTail(m locales.Messages, s discSummary, unread int, timeCol style.Color) {
 	switch {
-	case s.Questions > 0:
+	case s.Questions+s.Requests > 0:
 		statusGlyph(agent.StatusWaiting, fsSmall)
 	case s.Active > 0:
 		statusGlyph(agent.StatusWorking, fsSmall)
@@ -877,10 +909,10 @@ func (a *app) discDetailFor(roomKey string) *discDetail {
 
 func (a *app) discTabTitle(m locales.Messages, roomKey string) (string, bool, bool) {
 	if s := a.discussion(roomKey); s != nil {
-		return a.discDisplayTitle(*s), s.Questions > 0, s.Active > 0
+		return a.discDisplayTitle(*s), s.Questions+s.Requests > 0, s.Active > 0
 	}
 	if d := a.discDetailFor(roomKey); d != nil {
-		return a.discDetailTitle(d), d.info.Questions > 0, d.info.Active > 0
+		return a.discDetailTitle(d), d.info.Questions+d.info.Requests > 0, d.info.Active > 0
 	}
 	return m.GroupChatTitle(), false, false
 }
@@ -900,11 +932,17 @@ func (a *app) workspaceSessionRows(w workspace, sessions []terminalInfo, links *
 	a.sessionRows(w, regular, links)
 }
 
+// isHiddenDiscWorker 报告终端是否是收口在机器人/讨论会话内部的未固定后台 worker。
+// 这类终端不在工作区侧栏与项目标签栏露出，也不计入工作区汇总和 Dock 角标。
+func isHiddenDiscWorker(t terminalInfo) bool {
+	return t.DiscussionID != "" && !t.Pinned
+}
+
 // splitWorkspaceSessions 将工作区终端拆分为常规会话与群聊后台 worker 终端；
 // 被用户手动固定（Pinned）的终端保留在常规区。
 func splitWorkspaceSessions(sessions []terminalInfo) (regular, discWorkers []terminalInfo) {
 	for _, t := range sessions {
-		if t.DiscussionID != "" && !t.Pinned {
+		if isHiddenDiscWorker(t) {
 			discWorkers = append(discWorkers, t)
 		} else {
 			regular = append(regular, t)

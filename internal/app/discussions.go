@@ -497,6 +497,9 @@ func (d *discDetail) hasVisibleReply(execID string) bool {
 
 // merge 把增量并进来：消息按 ID 替换或按序号插入，执行、成员按 ID 替换，关键消息跟着消息的标记增减。
 func (d *discDetail) merge(v discView) {
+	wasFollow := d.follow && !d.moreAfter
+	prevLen := len(d.msgs)
+	prevSeq := d.info.MsgSeq
 	d.info = v.Discussion
 	for _, m := range v.Messages {
 		if i := slices.IndexFunc(d.msgs, func(x discMessage) bool { return x.ID == m.ID }); i >= 0 {
@@ -529,6 +532,10 @@ func (d *discDetail) merge(v discView) {
 	}
 	d.rev = v.Discussion.Rev
 	d.trim(true)
+	// 处于底部跟随态并合入新消息时保持 pendingScrollEnd，避免长消息跨帧测高尚未落底前把 d.follow 误杀为 false。
+	if wasFollow && !d.moreAfter && (len(d.msgs) > prevLen || d.info.MsgSeq > prevSeq) {
+		d.pendingScrollEnd = true
+	}
 }
 
 func newDiscDetail(v discView) *discDetail {
@@ -1002,7 +1009,31 @@ func (a *app) discMentioned(s discSummary) bool {
 	return s.MentionSeq > 0 && s.MentionSeq > a.state.DiscRead[s.Key]
 }
 
+func discLastMsgSeq(d *discDetail) int64 {
+	if d == nil || len(d.msgs) == 0 {
+		return 0
+	}
+	return d.msgs[len(d.msgs)-1].Seq
+}
+
+func discLatestSeq(d *discDetail) int64 {
+	if d == nil {
+		return 0
+	}
+	return max(discLastMsgSeq(d), d.info.MsgSeq)
+}
+
+func (a *app) discWindowFocused() bool {
+	if a.win != nil {
+		return a.win.IsFocused()
+	}
+	return a.focused.Load()
+}
+
 func (a *app) markDiscRead(key string, seq int64) {
+	if key == "" || seq <= 0 {
+		return
+	}
 	if a.state.DiscRead == nil {
 		a.state.DiscRead = map[string]int64{}
 	}
@@ -1011,6 +1042,13 @@ func (a *app) markDiscRead(key string, seq int64) {
 	}
 	a.state.DiscRead[key] = seq
 	a.saveState()
+	// 讨论详情刷新常走局部 markDiscDirty，不会重建侧栏；推进已读后通过 c.Post 排到当前帧/flush 后再 markDirty，
+	// 既避免构建期（inBuild > 0）被吞，也避免在 ui.Watch/Effect 作用域内写 Signal 产生 WriteInOwnedScope 违规。
+	if c := a.uiContext(); c != nil {
+		c.Post(a.markDirty)
+		return
+	}
+	a.markDirty()
 }
 
 func (a *app) openDiscussion(key string) {
@@ -1051,9 +1089,15 @@ func (a *app) selectDiscussion(key string) {
 }
 
 // discCounts 是侧栏磁贴的标记：等你回答的问题数和未读的讨论数。
+// 与 groupChatsSidebar 实际可见集合对齐：全局机器人列表加载完毕后，跳过已删除机器人的不可见非飞书直聊。
 func (a *app) discCounts() (questions, unread int) {
+	owner := a.rolesOwner()
+	rolesLoaded := owner != nil && owner.roles.loaded
 	for _, s := range a.disc.list {
 		if s.Status == "archived" || !isBotSidebarSummary(s) {
+			continue
+		}
+		if rolesLoaded && !s.Lark && s.BotID != "" && a.findGlobalRole(s.BotID) == nil {
 			continue
 		}
 		questions += s.Questions + s.Requests
@@ -1156,6 +1200,7 @@ func (a *app) discContentBody(roomKey string) {
 			a.syncDiscLiveWorkerTabs(d, st)
 			a.pruneDiscSubTabs(d.key, st)
 		}
+		a.markRead(a.activeViewedTerminal())
 		return d, discWS
 	}
 	initD, _ := syncRoom()
@@ -1398,7 +1443,7 @@ func (a *app) discContentBody(roomKey string) {
 							default:
 								ui.Column().Key("disc-thread").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 									a.discChatPaneView(roomKey, k.archived, k.collabBlk, discHold, discHoldSig, func() bool {
-										return ui.Untrack(func() bool { return metrics().covered })
+										return metrics().covered
 									})
 								})
 							}
@@ -1815,7 +1860,7 @@ func (a *app) setDiscPanel(open bool) {
 	a.markDiscDirty()
 }
 
-func (a *app) discDetailUpper(d *discDetail, visible bool, col ui.Element) (hideComposer bool) {
+func (a *app) discDetailUpper(d *discDetail, isVisible func() bool, col ui.Element) (hideComposer bool) {
 	m := L()
 	consumeReadOnlyFocus := func() {
 		if a.disc.sel == d.key && a.disc.focusInput == d.key {
@@ -1823,7 +1868,7 @@ func (a *app) discDetailUpper(d *discDetail, visible bool, col ui.Element) (hide
 			col.Focus()
 		}
 	}
-	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() { a.discMessages(d, visible) })
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() { a.discMessages(d, isVisible) })
 	if d.info.Status == "archived" {
 		consumeReadOnlyFocus()
 		hline()
@@ -1885,7 +1930,7 @@ func (a *app) discChatPaneView(roomKey string, archived, collabBlk bool, discHol
 				return
 			}
 			withMenuHold(discHold, func() {
-				a.discDetailUpper(d, !isCovered(), col)
+				a.discDetailUpper(d, func() bool { return !isCovered() }, col)
 			})
 		})
 
@@ -1932,7 +1977,7 @@ func (a *app) discChatPaneView(roomKey string, archived, collabBlk bool, discHol
 func (a *app) discDetailView(d *discDetail, visible bool) {
 	col := ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable()
 	col.Children(func() {
-		if !a.discDetailUpper(d, visible, col) {
+		if !a.discDetailUpper(d, func() bool { return visible }, col) {
 			a.discComposer(d)
 		}
 	})
@@ -1957,7 +2002,7 @@ func (a *app) wsLabel(id string) string {
 
 // discMessages 画消息列表：停在底部时跟着新消息走；往上翻着时不动，底部给一个新消息提示。
 // 使用 ui.List 虚拟列表只构建视口内（及相邻预取）的消息，避免长对话每次重绘全量搭建与排版。
-func (a *app) discMessages(d *discDetail, visible bool) {
+func (a *app) discMessages(d *discDetail, isVisible func() bool) {
 	m := L()
 	b := &a.disc
 	isCurrent := b.d != nil && b.d.key == d.key
@@ -1968,10 +2013,8 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 		return [2]bool{my <= 0 || y >= my-4, my <= 0 || y >= my-0.5}
 	})
 	atBottom0, atEnd0 := scroll0[0], scroll0[1]
-	last := int64(0)
-	if len(d.msgs) > 0 {
-		last = d.msgs[len(d.msgs)-1].Seq
-	}
+	last := discLastMsgSeq(d)
+	targetSeq := discLatestSeq(d)
 	followEnd := false
 	if d.listReady {
 		if d.pendingScrollEnd && !d.moreAfter {
@@ -1989,10 +2032,13 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 			followEnd = false
 		}
 	}
-	if visible && atBottom0 && last > 0 && !d.moreAfter {
-		d.seen = max(d.seen, last)
-		if isCurrent && a.win != nil && a.win.IsFocused() {
-			a.markDiscRead(d.key, d.info.MsgSeq)
+	visible0 := isVisible == nil || ui.Untrack(isVisible)
+	if visible0 && (atBottom0 || followEnd) && targetSeq > 0 && !d.moreAfter {
+		if last > 0 {
+			d.seen = max(d.seen, last)
+		}
+		if isCurrent && a.discWindowFocused() {
+			a.markDiscRead(d.key, targetSeq)
 		}
 	}
 	box := ui.Box().Style(style.Grow(1), style.MinHeight(0))
@@ -2079,9 +2125,9 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 			if revealRow >= 0 {
 				listEl.ScrollTo(revealRow, revealAlign)
 			}
+			applied := !(wantScrollEnd || revealRow >= 0)
 			if wantScrollEnd || revealRow >= 0 {
 				// 首帧呈现后 ScrollState.want 已清零；补做一次精确行锚点对齐，确保未测高长回复或远距离跳转一次到位。
-				applied := false
 				listSz := listEl.Size()
 				ui.Watch(listSz.Get, func(sz, _ ui.Size) {
 					if applied || sz.Height <= 0 || !listEl.Valid() {
@@ -2095,23 +2141,33 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 					}
 				})
 			}
-			// 独立的滚动状态监听：只同步 d.follow 与已读序号，不触发列表重建。
-			ui.Effect(func() {
-				y, my := s.Y(), s.MaxY()
-				listAtEnd := listEl.AtEnd()
-				atBottom := my <= 0 || y >= my-4
-				atEnd := my <= 0 || y >= my-0.5
-				if d.pendingScrollEnd && !d.moreAfter {
+			// 独立的滚动状态监听：用 ui.Watch 在非 owned 作用域同步 d.follow 与已读序号，
+			// 既不触发列表重建，也避免在 Effect 内调用 markDirty 产生 WriteInOwnedScope 违规。
+			type scrollSnap struct {
+				y, my     float32
+				listAtEnd bool
+				visible   bool
+			}
+			ui.Watch(func() scrollSnap {
+				vis := isVisible == nil || isVisible()
+				return scrollSnap{y: s.Y(), my: s.MaxY(), listAtEnd: listEl.AtEnd(), visible: vis}
+			}, func(cur, _ scrollSnap) {
+				atBottom := cur.my <= 0 || cur.y >= cur.my-4
+				atEnd := cur.my <= 0 || cur.y >= cur.my-0.5
+				if (d.pendingScrollEnd || (wantScrollEnd && !applied)) && !d.moreAfter {
 					d.follow = true
-				} else if !atEnd || !listAtEnd {
+				} else if !atEnd || !cur.listAtEnd {
 					d.follow = false
 				} else if !d.moreAfter {
 					d.follow = true
 				}
-				if visible && atBottom && last > 0 && !d.moreAfter {
-					d.seen = max(d.seen, last)
-					if isCurrent && a.win != nil && a.win.IsFocused() {
-						a.markDiscRead(d.key, d.info.MsgSeq)
+				curTarget := discLatestSeq(d)
+				if cur.visible && atBottom && curTarget > 0 && !d.moreAfter {
+					if curLast := discLastMsgSeq(d); curLast > 0 {
+						d.seen = max(d.seen, curLast)
+					}
+					if b.d != nil && b.d.key == d.key && a.discWindowFocused() {
+						a.markDiscRead(d.key, curTarget)
 					}
 				}
 			})
@@ -2132,6 +2188,12 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 						d.listEl.ScrollToEnd()
 					} else {
 						d.pendingScrollEnd = true
+					}
+					if curLast := discLastMsgSeq(d); curLast > 0 {
+						d.seen = max(d.seen, curLast)
+					}
+					if b.d != nil && b.d.key == d.key && !d.moreAfter && a.discWindowFocused() {
+						a.markDiscRead(d.key, discLatestSeq(d))
 					}
 					a.markDiscDirty()
 				})
@@ -4188,12 +4250,16 @@ func (a *app) sendDiscAnswer(question, text string, typed bool) {
 	key := a.disc.sel
 	request := a.disc.beginSend(question, text, typed)
 	go func() {
-		err := q.call("discussion.answer", map[string]any{"question": question, "body": text, "clientId": request.clientID}, nil, 10*time.Second)
+		var r discMessage
+		err := q.call("discussion.answer", map[string]any{"question": question, "body": text, "clientId": request.clientID}, &r, 10*time.Second)
 		a.update(func() {
 			b := &a.disc
 			b.finishSend(key, request, err == nil && q.current())
 			if err == nil && q.current() && a.activeDiscKey() == key {
 				b.stickBottom()
+				if r.Seq > 0 {
+					a.markDiscRead(key, r.Seq)
+				}
 			}
 		})
 		q.refresh()
@@ -4324,6 +4390,9 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 					b.reveal = top
 				}
 			case "newer":
+				if v.Discussion.Key != "" {
+					d.info = v.Discussion
+				}
 				for _, m := range v.Messages {
 					if d.msg(m.ID) == nil {
 						d.msgs = append(d.msgs, m)
@@ -4332,6 +4401,9 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 				d.moreAfter = v.MoreAfter
 				d.trim(true)
 			case "around":
+				if v.Discussion.Key != "" {
+					d.info = v.Discussion
+				}
 				d.msgs, d.more, d.moreAfter = v.Messages, v.More, v.MoreAfter
 				d.listEl, d.listReady = nil, false
 				d.trim(true)
