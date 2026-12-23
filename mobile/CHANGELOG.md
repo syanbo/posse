@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.69
+
+- 升级全局桌面小窗与终端单手操作（配合桌面端 `0.1.98`）：桌面小窗默认启用触控板模式并打通全屏/小窗光标交接，新增放下缩回体验；移除终端行尾微按钮并下移小幽灵，统一竖向 iOS 风格滚动条并修正安全区回注问题。
+- 重构机器人会话详情与顶栏操作：顶栏切换为原始终端按钮并收拢重置入口，优化飞书同步展示，同时下线局域网协作、多 Agent 编队与旧多成员讨论界面。
+
+### English
+
+- Upgraded the floating desktop PiP window and one-hand terminal controls (paired with desktop `0.1.98`): enabled trackpad mode by default with cursor handoff and drop-to-shrink behavior; removed inline terminal row buttons, lowered the Ghost handle, unified iOS-style vertical scrollbars, and fixed safe-area inset propagation.
+- Streamlined bot session details and top-bar controls: replaced the header toggle with a raw terminal switch and consolidated reset actions, refined Feishu sync presentation, and retired LAN collaboration, multi-agent squads, and legacy multi-member discussion views.
+
 ## 0.1.68
 
 - 新增对话、讨论室与终端多选文件及媒体批量上传，并紧凑化会话与历史「更多操作」底部菜单，行尾 ID 按屏宽自适应展示。
