@@ -619,7 +619,7 @@ func (a *app) instructionNewDialog() {
 						it := item
 						active := it.Kind == tpl.Kind
 						row := ui.Row().Key("inst-tpl:"+string(it.Kind)).Style(
-							style.Padding(7, 10),
+							style.Padding(6, 12),
 							style.Gap(8),
 							style.Align(style.Center),
 							style.Radius(rControl),
@@ -734,7 +734,7 @@ func (a *app) memoryNewDialog() {
 						}
 						label := m.MemoryGroupLabel(agentTitle(tgt.Agent.String()), scopeLabel)
 						row := ui.Row().Key("mem-tgt:"+tgt.Dir).Style(
-							style.Padding(7, 10),
+							style.Padding(6, 12),
 							style.Gap(8),
 							style.Align(style.Center),
 							style.Radius(rControl),
@@ -799,7 +799,7 @@ func (a *app) memoryPreviewDialog() {
 	ui.Dialog(openSig, func(_ ui.Element) {
 		c := ui.Current()
 		m := L()
-		ui.Column().Style(style.Width(520), style.Gap(10)).Children(func() {
+		ui.Column().Style(style.Width(520), style.Gap(12)).Children(func() {
 			titleText(v.title, fsTitle)
 			smallText(m.MemoryPreviewSubtitle(agentTitle(v.agent.String())), style.Palette.TextMuted)
 			a.reactive(func() {
