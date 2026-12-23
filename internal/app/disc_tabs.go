@@ -111,44 +111,34 @@ func isBotManagedDisc(d *discDetail) bool {
 	return false
 }
 
-// syncDiscLiveWorkerTabs 为机器人会话自动把当前存活的后台 worker 终端挂在顶栏（紧跟主「对话」Tab，不抢占焦点），
-// 并在 worker 退出且未停留在其标签上时自动收起并释放视图，保持无活终端会话与旧多人群聊的顶栏克制干净。
+// syncDiscLiveWorkerTabs 清理历史遗留在 st.tabs 里的终端标签（机器人会话的原始终端已改为顶栏切换按钮，不再默认并排挂 Tab），
+// 并释放不再被任何房间展示的内嵌终端视图。
 func (a *app) syncDiscLiveWorkerTabs(d *discDetail, st *discTabState) {
-	if !isBotManagedDisc(d) || st == nil {
+	if st == nil {
 		return
 	}
-	live := a.discLiveWorkers(d)
-
-	// 1. 先按顺序放入所有存活 worker 终端标签，并刷新所属工作区
 	var next []discSubTab
-	placed := map[string]bool{}
-	for _, sub := range live {
-		next = append(next, sub)
-		placed[sub.key] = true
-	}
-
-	// 2. 保留其余已打开的文件/Diff 标签，以及用户正停留在上面的已退出终端标签；记录被收起的旧终端 ID 待赋回 st.tabs 后统一释放
 	var droppedTerms []string
 	for _, sub := range st.tabs {
-		if placed[sub.key] {
-			continue
-		}
 		if sub.termID != "" {
-			if st.active == sub.key {
-				next = append(next, sub)
-				placed[sub.key] = true
-				continue
-			}
 			droppedTerms = append(droppedTerms, sub.termID)
 			continue
 		}
 		next = append(next, sub)
-		placed[sub.key] = true
 	}
 	st.tabs = next
 	for _, termID := range droppedTerms {
 		if !a.discTermReferencedElsewhere(termID) {
 			a.releaseDiscTermView(termID)
+		}
+	}
+	// 当前停留在原始终端视图时，若对应终端已退出且不再激活于别处，仅保留「已退出」提示页待用户切回，离开后释放。
+	if strings.HasPrefix(st.active, discTermTabPrefix) {
+		termID := strings.TrimPrefix(st.active, discTermTabPrefix)
+		if _, ti := a.findTerminal(termID); ti == nil || !ti.Running {
+			if !a.discTermActiveElsewhere(termID) {
+				a.releaseDiscTermView(termID)
+			}
 		}
 	}
 }
@@ -213,20 +203,13 @@ func (a *app) setDiscActiveTab(st *discTabState, nextActive string) {
 	}
 }
 
-// openDiscTabTerm 在指定会话的顶部 Tab 栏中打开并激活对应的后台 worker 终端标签（不离开当前机器人会话）。
+// openDiscTabTerm 在指定会话内切换到对应的后台 worker 原始终端视图（不离开当前机器人会话，也不在顶栏额外占 Tab 位）。
 func (a *app) openDiscTabTerm(roomKey, workspaceID, termID string) {
 	if roomKey == "" || termID == "" {
 		return
 	}
 	st := a.discTabsFor(roomKey)
-	key := discTermTabKey(termID)
-	idx := slices.IndexFunc(st.tabs, func(t discSubTab) bool { return t.key == key })
-	if idx < 0 {
-		st.tabs = append(st.tabs, discSubTab{key: key, termID: termID, wsID: workspaceID})
-	} else if workspaceID != "" {
-		st.tabs[idx].wsID = workspaceID
-	}
-	a.setDiscActiveTab(st, key)
+	a.setDiscActiveTab(st, discTermTabKey(termID))
 	a.disc.focusTermID = termID
 }
 
@@ -272,11 +255,14 @@ func (a *app) renameDiscSubTabKey(wsID, oldKey, newKey string) {
 	}
 }
 
-// closeDiscSubTab 关闭会话 Tab 栏里的一个附加标签（终端或文件/Diff），并按需释放内嵌终端视图。
+// closeDiscSubTab 关闭会话 Tab 栏里的一个附加标签（文件/Diff）或退出原始终端视图，并按需释放内嵌终端视图。
 func (a *app) closeDiscSubTab(roomKey, subKey string) {
 	st := a.discTabsFor(roomKey)
 	idx := slices.IndexFunc(st.tabs, func(t discSubTab) bool { return t.key == subKey })
 	if idx < 0 {
+		if strings.HasPrefix(subKey, discTermTabPrefix) && st.active == subKey {
+			a.setDiscActiveTab(st, "")
+		}
 		return
 	}
 	sub := st.tabs[idx]
@@ -313,7 +299,14 @@ func (a *app) closeDiscSubTab(roomKey, subKey string) {
 }
 
 func (a *app) discTermReferencedElsewhere(termID string) bool {
+	want := discTermTabKey(termID)
 	for _, st := range a.disc.tabStates {
+		if st == nil {
+			continue
+		}
+		if st.active == want {
+			return true
+		}
 		for _, t := range st.tabs {
 			if t.termID == termID {
 				return true
@@ -344,6 +337,12 @@ func (a *app) closeDiscTabsState(roomKey string) {
 		return
 	}
 	delete(a.disc.tabStates, roomKey)
+	if strings.HasPrefix(st.active, discTermTabPrefix) {
+		termID := strings.TrimPrefix(st.active, discTermTabPrefix)
+		if !a.discTermReferencedElsewhere(termID) {
+			a.releaseDiscTermView(termID)
+		}
+	}
 	for _, sub := range st.tabs {
 		if sub.termID != "" && !a.discTermReferencedElsewhere(sub.termID) {
 			a.releaseDiscTermView(sub.termID)
@@ -405,7 +404,7 @@ func (a *app) pruneDiscSubTabs(roomKey string, st *discTabState) {
 		}
 	}
 	st.tabs = kept
-	if st.active != "" && !slices.ContainsFunc(st.tabs, func(t discSubTab) bool { return t.key == st.active }) {
+	if st.active != "" && !strings.HasPrefix(st.active, discTermTabPrefix) && !slices.ContainsFunc(st.tabs, func(t discSubTab) bool { return t.key == st.active }) {
 		if len(st.tabs) > 0 {
 			st.active = st.tabs[len(st.tabs)-1].key
 		} else {
@@ -414,10 +413,18 @@ func (a *app) pruneDiscSubTabs(roomKey string, st *discTabState) {
 	}
 }
 
-// activeDiscSubTab 返回当前激活的附加标签（当处于主对话标签时 ok=false）。
+// activeDiscSubTab 返回当前激活的附加视图（原始终端视图或文件/Diff 标签；处于主对话时 ok=false）。
 func (a *app) activeDiscSubTab(st *discTabState) (discSubTab, bool) {
-	if st == nil || st.active == "" || len(st.tabs) == 0 {
+	if st == nil || st.active == "" {
 		return discSubTab{}, false
+	}
+	if strings.HasPrefix(st.active, discTermTabPrefix) {
+		termID := strings.TrimPrefix(st.active, discTermTabPrefix)
+		wsID := ""
+		if w, _ := a.findTerminal(termID); w != nil {
+			wsID = w.ID
+		}
+		return discSubTab{key: st.active, termID: termID, wsID: wsID}, true
 	}
 	if i := slices.IndexFunc(st.tabs, func(t discSubTab) bool { return t.key == st.active }); i >= 0 {
 		return st.tabs[i], true
@@ -464,7 +471,7 @@ func (a *app) discTopBar(d *discDetail, discWS *workspace, roomKey string, right
 		st := a.discTabsFor(d.key)
 		a.syncDiscLiveWorkerTabs(d, st)
 		a.pruneDiscSubTabs(d.key, st)
-		useTabs = isBotManagedDisc(d) || len(st.tabs) > 0
+		useTabs = len(st.tabs) > 0
 	}
 	baseLeft := float32(16)
 	if useTabs {
@@ -487,8 +494,7 @@ func (a *app) discTopBar(d *discDetail, discWS *workspace, roomKey string, right
 }
 
 // discTabBar 渲染机器人/讨论会话页顶栏内容：
-// 机器人会话有存活后台 worker 时自动把对应的 Agent 终端挂为顶栏 Tab，便于与主「对话」Tab 一键互切；
-// 无存活 worker 且无打开文件时保持克制，不占多余终端标签位。
+// 仅在打开了工作区文件/Diff 时展示「对话 + 文件」标签条；原始终端统一由右侧切换按钮进出，避免顶栏默认并排占位。
 func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightReserve func() float32) {
 	m := L()
 	st := a.discTabsFor(d.key)
@@ -500,7 +506,7 @@ func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightRe
 
 	archived := d.info.Status == "archived"
 
-	// 左侧横向标签条：主「对话」Tab（不可关闭）+ 存活 Agent 终端 Tab + 可关闭文件/Diff Tab
+	// 左侧横向标签条：主「对话」Tab（不可关闭）+ 可关闭文件/Diff Tab
 	ui.Row().Key("disc-tab-strip").Style(s.Grow(1), s.Shrink(1), s.Basis(0), s.MinWidth(0), s.Gap(4), s.Align(s.Center), s.Overflow(s.ClipX)).Children(func() {
 		// 1. 主「对话」Tab（固定不可关闭，左右内边距对称）
 		chatActive := st.active == ""
@@ -537,83 +543,18 @@ func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightRe
 			a.markDirty()
 		})
 
-		// 2. 存活 Agent 终端 Tab 与动态打开的文件/Diff Tab
+		// 2. 动态打开的文件/Diff Tab
 		for _, sub := range st.tabs {
 			active := st.active == sub.key
-			if sub.termID != "" {
-				a.discTerminalSubTab(d.key, st, sub, active)
-			} else if w := a.workspace(sub.wsID); w != nil {
+			if w := a.workspace(sub.wsID); w != nil {
 				a.discDocSubTab(d.key, w, st, sub, active)
 			}
 		}
 	})
 
-	// 右侧紧凑操作区：更多 + 与右上角固定开关互补的占位
+	// 右侧紧凑操作区：切原始终端 + 更多 + 与右上角固定开关互补的占位
 	ui.Row().Key("disc-tab-actions").Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		a.discHeaderActions(d, rightReserve)
-	})
-}
-
-func (a *app) discTerminalSubTab(roomKey string, st *discTabState, sub discSubTab, active bool) {
-	m := L()
-	_, ti := a.findTerminal(sub.termID)
-	running := ti != nil && ti.Running
-	title := m.DiscOpenTerminal()
-	agentName, status := "", ""
-	if ti != nil {
-		title = cmp.Or(strings.TrimSpace(ti.MemberName), strings.TrimSpace(ti.Agent), m.DiscOpenTerminal())
-		agentName = ti.Agent
-		status = a.sessionStatus(*ti)
-	}
-	var row ui.Element
-	if running {
-		row = discFixedTabRow(title, active).Key("disc-term-tab-" + sub.termID).KeepFocus().Tooltip(title)
-	} else {
-		row = documentTabRow(title, active).Key("disc-term-tab-" + sub.termID).KeepFocus().Tooltip(title)
-	}
-	rowHovered := ui.NewSignal(false)
-	row.OnHover(func(in bool) { rowHovered.Set(in) })
-	row.Children(func() {
-		if agentName != "" {
-			agentTile(agentName, smallIcon())
-		} else {
-			styledIcon(iconTerminal, smallIcon(), s.Palette.TextMuted)
-		}
-		tabText(ui.Text(title).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(150)), active)
-		if status == agent.StatusWaiting || status == agent.StatusWorking {
-			statusGlyph(status, fsSmall)
-		}
-		// 存活的会话 worker 终端作为与「对话」互切的固定入口不显示关闭叉，仅在已退出后允许手动关闭
-		if !running {
-			btn := ui.Box().Key("close").Style(
-				s.Width(miniBox()), s.Height(miniBox()), s.Radius(rSmall), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-				s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
-			).Role(ui.RoleButton).Label(m.CommonClose()).Tooltip(m.CommonClose())
-			btn.Children(func() {
-				ui.Show(func() bool { return active || rowHovered.Get() }, func() {
-					styledIcon(iconClose, fsSmall, s.Palette.TextMuted)
-				})
-			})
-			btn.OnClick(func() { a.closeDiscSubTab(roomKey, sub.key); a.markDirty() })
-		}
-	})
-	if !running {
-		row.OnPointer(func(ev ui.PointerEvent) {
-			if ev.Kind == ui.PointerPress && ev.Button == 2 {
-				a.closeDiscSubTab(roomKey, sub.key)
-				a.markDirty()
-			}
-		})
-	}
-	row.OnClick(func() {
-		if st.active == sub.key {
-			a.disc.focusTermID = sub.termID
-			a.markDiscDirty()
-			return
-		}
-		a.setDiscActiveTab(st, sub.key)
-		a.disc.focusTermID = sub.termID
-		a.markDirty()
 	})
 }
 

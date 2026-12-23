@@ -1079,11 +1079,24 @@ void main() {
     await t.tap(find.text('研发搭档'));
     await t.pumpAndSettle();
     expect(openedRoleId, 'bot_dev');
-    expect(find.text('/new 换新'), findsOneWidget);
+    // 顶栏不再裸挂 /new 文字按钮，统一收进详情面板（且输入框支持直接发 /new）
+    expect(find.text('/new 换新'), findsNothing);
+    expect(find.text('重置当前会话'), findsNothing);
 
-    await t.tap(find.text('/new 换新'));
+    await t.tap(find.byTooltip('讨论详情'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('disc-details-reset')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('disc-details-reset')));
     await t.pumpAndSettle();
     expect(resetRoom, 'self/d_dm');
+
+    // 验证输入框直接发送 /new 同样触发 bot.chat.reset
+    resetRoom = null;
+    await t.enterText(find.byType(TextField).last, '/new');
+    await t.pump();
+    await t.tap(find.byTooltip('发送'));
+    await t.pumpAndSettle();
+    expect(resetRoom, 'self/d_dm_2');
 
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();

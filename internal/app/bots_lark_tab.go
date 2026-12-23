@@ -338,7 +338,7 @@ func (a *app) resetBotDirectChat(roleID, discKey string) {
 	}
 	if hasActive {
 		m := appL()
-		owner.confirm(m.BotsNewChat(), m.BotsNewChatActiveConfirm(), m.BotsNewChat(), func() {
+		owner.confirm(m.BotsResetThisChat(), m.BotsNewChatActiveConfirm(), m.BotsResetThisChat(), func() {
 			owner.resetBotDirectChatConfirmed(roleID, discKey)
 		})
 		return

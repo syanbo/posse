@@ -2681,7 +2681,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discEmpty => '还没有机器人，请在电脑端创建';
 
   @override
-  String get botNewChat => '/new 换新';
+  String get botNewChat => '重置当前会话';
 
   @override
   String get botNewChatActiveConfirm =>

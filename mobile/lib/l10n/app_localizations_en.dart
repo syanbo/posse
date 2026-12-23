@@ -2817,7 +2817,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discEmpty => 'No bots yet. Create one on your Mac.';
 
   @override
-  String get botNewChat => '/new';
+  String get botNewChat => 'Reset this chat';
 
   @override
   String get botNewChatActiveConfirm =>

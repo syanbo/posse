@@ -181,7 +181,15 @@ func TestDiscussionTerminalSubTabNoRebuildOnDirtyOrSidebarClick(t *testing.T) {
 		t.Fatal("terminal subtab rebuilt on global markDirty")
 	}
 
-	// 3. 重复点击侧栏当前已选中的会话行
+	// 2.5 顶栏展示「返回对话」切换按钮（不再平铺终端 Tab）
+	backBtn, ok := tt.Find("返回对话")
+	if !ok || backBtn.X < 320 || backBtn.Y >= 60 {
+		t.Fatalf("top bar back-to-chat toggle button not found: ok=%v rect=%+v", ok, backBtn)
+	}
+
+	// 3. 重复点击侧栏当前已选中的会话行（清空未读/问题标记以测停留终端不重建）
+	a.disc.list[0].Questions = 0
+	a.disc.list[0].MsgSeq = 0
 	sidebarRow, ok := tt.Find("报障排查")
 	if !ok || sidebarRow.X >= 320 {
 		t.Fatalf("sidebar row '报障排查' not found in sidebar: ok=%v rect=%+v", ok, sidebarRow)
@@ -190,17 +198,6 @@ func TestDiscussionTerminalSubTabNoRebuildOnDirtyOrSidebarClick(t *testing.T) {
 	tt.Frame()
 	if tv.area != origArea {
 		t.Fatal("terminal subtab rebuilt when clicking already-selected sidebar row")
-	}
-
-	// 4. 重复点击顶栏当前已激活的终端 Tab
-	topTermTab, ok := tt.Find("猎荒者终端")
-	if !ok || topTermTab.X < 320 || topTermTab.Y >= 60 {
-		t.Fatalf("top terminal tab '猎荒者终端' not found: ok=%v rect=%+v", ok, topTermTab)
-	}
-	tt.ClickAt(topTermTab.Center())
-	tt.Frame()
-	if tv.area != origArea {
-		t.Fatal("terminal subtab rebuilt when clicking already-active terminal tab")
 	}
 }
 

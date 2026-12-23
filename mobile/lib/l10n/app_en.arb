@@ -3836,7 +3836,7 @@
   "@discEmpty": {
     "description": "Mobile bots: empty state text"
   },
-  "botNewChat": "/new",
+  "botNewChat": "Reset this chat",
   "@botNewChat": {
     "description": "Mobile bots: archive the current 1:1 bot chat and start fresh."
   },

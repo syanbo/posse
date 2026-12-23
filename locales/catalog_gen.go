@@ -38191,24 +38191,6 @@ func (msgs Messages) BotsTabLarkApps() string {
 	return Catalog.Format(msgs.locale, "botsTabLarkApps", nil)
 }
 
-// BotsNewChat says "/new"
-// in the language the app shows.
-//
-// Action button to archive the current 1:1 bot chat and start a fresh
-// context.
-func BotsNewChat() string {
-	return Catalog.Say("botsNewChat", nil)
-}
-
-// BotsNewChat says "/new"
-// in the language of msgs.
-//
-// Action button to archive the current 1:1 bot chat and start a fresh
-// context.
-func (msgs Messages) BotsNewChat() string {
-	return Catalog.Format(msgs.locale, "botsNewChat", nil)
-}
-
 // BotsOpenDirectChat says "Direct Chat"
 // in the language the app shows.
 //
@@ -42509,6 +42491,42 @@ func DiscTabChat() string {
 // Main conversation tab label inside a bot chat workspace.
 func (msgs Messages) DiscTabChat() string {
 	return Catalog.Format(msgs.locale, "discTabChat", nil)
+}
+
+// DiscSwitchToTerminal says "Switch to raw terminal"
+// in the language the app shows.
+//
+// Topbar toggle button tooltip to switch a bot chat to its underlying live
+// agent terminal.
+func DiscSwitchToTerminal() string {
+	return Catalog.Say("discSwitchToTerminal", nil)
+}
+
+// DiscSwitchToTerminal says "Switch to raw terminal"
+// in the language of msgs.
+//
+// Topbar toggle button tooltip to switch a bot chat to its underlying live
+// agent terminal.
+func (msgs Messages) DiscSwitchToTerminal() string {
+	return Catalog.Format(msgs.locale, "discSwitchToTerminal", nil)
+}
+
+// DiscBackToChat says "Back to chat"
+// in the language the app shows.
+//
+// Topbar toggle button tooltip to return from the raw agent terminal to the
+// bot conversation view.
+func DiscBackToChat() string {
+	return Catalog.Say("discBackToChat", nil)
+}
+
+// DiscBackToChat says "Back to chat"
+// in the language of msgs.
+//
+// Topbar toggle button tooltip to return from the raw agent terminal to the
+// bot conversation view.
+func (msgs Messages) DiscBackToChat() string {
+	return Catalog.Format(msgs.locale, "discBackToChat", nil)
 }
 
 // AvatarPresetChoose says "Built-in"

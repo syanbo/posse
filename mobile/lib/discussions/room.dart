@@ -611,6 +611,24 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         (answering.isNotEmpty || attachments.isEmpty)) {
       return;
     }
+    if (pending == null &&
+        answering.isEmpty &&
+        attachments.isEmpty &&
+        canResetBotChat &&
+        input.text.trim() == '/new') {
+      setState(() {
+        input.clear();
+        quote = '';
+        targets = [];
+        autoTarget = '';
+        mention = '';
+        clientId = '';
+        error = null;
+      });
+      await save();
+      await resetBotChat();
+      return;
+    }
     setState(() {
       sending = true;
       error = null;
@@ -1295,6 +1313,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
+  bool get canResetBotChat =>
+      writable &&
+      (discText(state.discussion, 'botId').isNotEmpty ||
+          discText(state.discussion, 'botRoleId').isNotEmpty ||
+          state.discussion['lark'] == true);
+
   /// 是否为机器人管理的会话（1:1 机器人直聊或单机器人飞书群分身）。
   bool get isBotManagedRoom {
     final disc = state.discussion;
@@ -1501,18 +1525,6 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                       ),
                     );
                   },
-                ),
-              if (writable &&
-                  (discText(state.discussion, 'botId').isNotEmpty ||
-                      discText(state.discussion, 'botRoleId').isNotEmpty ||
-                      state.discussion['lark'] == true))
-                TextButton(
-                  style: TextButton.styleFrom(
-                    backgroundColor: Colors.transparent,
-                    foregroundColor: c.accent,
-                  ),
-                  onPressed: resetBotChat,
-                  child: Text(l.botNewChat),
                 ),
               IconButton(
                 tooltip: l.discSearch,

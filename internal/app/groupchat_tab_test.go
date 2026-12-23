@@ -278,12 +278,12 @@ func TestGroupChatOpenWorkerSplitsSideBySide(t *testing.T) {
 		t.Fatalf("openDiscWorkerTerminal should stay in discussion fp/d_1, got selected=%q", a.selected)
 	}
 	st := a.discTabsFor("fp/d_1")
-	if st.active != discTermTabKey("t_worker_split_1") || len(st.tabs) != 1 {
-		t.Fatalf("expected active embedded terminal tab, got active=%q tabs=%+v", st.active, st.tabs)
+	if st.active != discTermTabKey("t_worker_split_1") || len(st.tabs) != 0 {
+		t.Fatalf("expected active embedded terminal view without adding top tab, got active=%q tabs=%+v", st.active, st.tabs)
 	}
 	a.closeDiscSubTab("fp/d_1", st.active)
 	if st.active != "" || len(st.tabs) != 0 {
-		t.Fatalf("closing embedded terminal tab should return to chat, got active=%q tabs=%+v", st.active, st.tabs)
+		t.Fatalf("closing embedded terminal view should return to chat, got active=%q tabs=%+v", st.active, st.tabs)
 	}
 }
 
@@ -1017,9 +1017,10 @@ func TestBotSidebarFlatListAndHoverMenu(t *testing.T) {
 }
 
 // TestDiscLiveWorkerAutoTabAndSwitchBack 验证方案 2 顶栏终端标签行为：
-// 1. 会话存在存活的后台 worker 时，顶栏默认展示「对话」与「Agent 终端」双 Tab，不抢夺焦点且无冗余分屏按钮；
-// 2. 点击顶栏 Agent 终端 Tab 切入终端，再点主「对话」Tab 一键切回；
-// 3. worker 退出后且未停留在终端 Tab 上时，终端 Tab 自动收起保持顶栏克制。
+// TestDiscLiveWorkerAutoTabAndSwitchBack 验证机器人会话顶栏改为「切换到原始终端」按钮（不再默认挂双 Tab）：
+// 1. 会话存在存活的后台 worker 时，顶栏不挂额外终端 Tab，右侧展示「切换到原始终端」按钮且无裸挂「/new 换新」；
+// 2. 点击顶栏「切换到原始终端」切入终端后按钮切为「返回对话」，再点一键切回对话；
+// 3. 切换会话与 worker 退出时自动隐藏切换按钮并释放关联视图避免泄漏。
 func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
@@ -1050,49 +1051,71 @@ func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
 	}, 960, 720)
 	settle(tt)
 
-	// 1. 存活 worker 自动挂在顶栏，默认仍停留在主「对话」Tab，且不再有冗余分屏按钮
+	// 1. 存活 worker 不再自动挂进 st.tabs，默认停留对话态，顶栏右侧提供「切换到原始终端」按钮
 	st := a.discTabsFor("fp/d_1")
-	if st.active != "" || len(st.tabs) != 1 || st.tabs[0].termID != "t_live_arch" {
-		t.Fatalf("expected live worker auto-attached without stealing focus, got active=%q tabs=%+v", st.active, st.tabs)
+	if st.active != "" || len(st.tabs) != 0 {
+		t.Fatalf("expected no auto terminal tab in st.tabs, got active=%q tabs=%+v", st.active, st.tabs)
 	}
 	if _, ok := tt.Find("分屏对照"); ok {
 		t.Fatal("split view toggle button should be removed from discussion tab bar")
 	}
-	// 验证顶栏 Tab 垂直居中（不再贴顶偏移）
-	chatTabRect, ok := tt.Find(a.disc.list[0].Title)
-	if !ok {
-		t.Fatal("chat tab missing")
+	if _, ok := tt.Find("/new 换新"); ok {
+		t.Fatal("topbar /new text button should be removed")
 	}
-	if chatTabRect.Y < 4 || chatTabRect.Y > 14 {
-		t.Fatalf("expected chat tab vertically centered in title bar, got rect=%+v", chatTabRect)
+	switchBtn, ok := tt.Find("切换到原始终端")
+	if !ok || switchBtn.Y > 60 {
+		t.Fatalf("expected topbar switch-to-terminal button, got ok=%v rect=%+v", ok, switchBtn)
 	}
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
 		savePNG(t, tt, "disc-topbar-plan2.png")
 	}
 
-	// 2. 点击顶栏的 Agent 终端 Tab 切入终端，再点主对话 Tab 一键切回
-	topTermTab, ok := tt.Find("Architect")
-	if !ok || topTermTab.Y > 60 {
-		t.Fatalf("expected top tab for live worker 'Architect', got ok=%v rect=%+v", ok, topTermTab)
+	// 2. 点击「切换到原始终端」切入终端，再点同一位置的「返回对话」切回对话
+	if err := tt.Click("切换到原始终端"); err != nil {
+		t.Fatalf("click switch-to-terminal failed: %v", err)
 	}
-	tt.ClickAt(topTermTab.Center())
-	settle(tt)
+	tt.Frame()
 	if st.active != discTermTabKey("t_live_arch") {
-		t.Fatalf("clicking top worker tab did not activate it, got active=%q", st.active)
+		t.Fatalf("clicking switch-to-terminal button did not activate terminal, got active=%q", st.active)
+	}
+	backBtn, ok := tt.Find("返回对话")
+	if !ok || backBtn.Y > 60 {
+		t.Fatalf("expected topbar back-to-chat button while viewing terminal, got ok=%v rect=%+v", ok, backBtn)
+	}
+	if err := tt.Click("返回对话"); err != nil {
+		t.Fatalf("click back-to-chat failed: %v", err)
+	}
+	tt.Frame()
+	if st.active != "" {
+		t.Fatalf("clicking back-to-chat button did not switch back to conversation, got active=%q", st.active)
 	}
 
-	topChatTab, ok := tt.Find(a.disc.list[0].Title)
-	if !ok || topChatTab.Y > 60 {
-		t.Fatalf("expected top chat tab %q, got ok=%v rect=%+v", a.disc.list[0].Title, ok, topChatTab)
+	// 2.5 飞书会话顶栏也不裸挂「/new 换新」，统一收进「更多」菜单的「重置当前会话」
+	a.disc.list[0].BotID = ""
+	a.disc.list[0].Lark = true
+	a.disc.d.info = a.disc.list[0]
+	a.markDirty()
+	tt.Frame()
+	if _, ok := tt.Find("/new 换新"); ok {
+		t.Fatal("lark chat topbar must not render raw /new text button")
 	}
-	tt.ClickAt(topChatTab.Center())
-	settle(tt)
-	if st.active != "" {
-		t.Fatalf("clicking top chat tab did not switch back to conversation, got active=%q", st.active)
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more menu failed: %v", err)
 	}
+	tt.Frame()
+	if !tt.HasText("重置当前会话") {
+		t.Fatalf("expected '重置当前会话' inside more menu for lark chat, texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	a.disc.list[0].BotID = "b_arch"
+	a.disc.list[0].Lark = false
+	a.disc.d.info = a.disc.list[0]
+	a.markDirty()
+	tt.Frame()
 
 	// 3. 切换会话时保留各房间的 tabStates，并释放不再激活的内嵌 termViews；
-	// 随后 worker 退出时自动收起终端 Tab 并释放关联视图避免泄漏。
+	// 随后 worker 退出时隐藏顶栏切换按钮并释放关联视图避免泄漏。
 	a.disc.termViews = map[string]*termView{"t_live_arch": {id: "t_live_arch"}}
 	a.selectDiscussion("fp/other")
 	if a.disc.tabStates["fp/d_1"] == nil {
@@ -1111,11 +1134,12 @@ func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
 	a.indexWorkspaces()
 	a.markDirty()
 	settle(tt)
-	if len(st.tabs) != 0 {
-		t.Fatalf("expected exited inactive worker tab to auto-prune, got tabs=%+v", st.tabs)
+	if _, ok := tt.Find("切换到原始终端"); ok {
+		t.Fatal("expected switch-to-terminal button hidden after worker exited")
 	}
+	a.releaseInactiveDiscTermViews()
 	if _, leaked := a.disc.termViews["t_live_arch"]; leaked {
-		t.Fatal("expected pruned worker termView to be released without leak")
+		t.Fatal("expected exited worker termView to be released without leak")
 	}
 }
 

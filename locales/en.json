@@ -12106,10 +12106,6 @@
   "@botsTabLarkApps": {
     "description": "Segmented tab in the Bots window for Feishu apps and group routing."
   },
-  "botsNewChat": "/new",
-  "@botsNewChat": {
-    "description": "Action button to archive the current 1:1 bot chat and start a fresh context."
-  },
   "botsOpenDirectChat": "Direct Chat",
   "@botsOpenDirectChat": {
     "description": "Button to open the 1:1 direct chat with a bot."
@@ -13311,6 +13307,14 @@
   "discTabChat": "Chat",
   "@discTabChat": {
     "description": "Main conversation tab label inside a bot chat workspace."
+  },
+  "discSwitchToTerminal": "Switch to raw terminal",
+  "@discSwitchToTerminal": {
+    "description": "Topbar toggle button tooltip to switch a bot chat to its underlying live agent terminal."
+  },
+  "discBackToChat": "Back to chat",
+  "@discBackToChat": {
+    "description": "Topbar toggle button tooltip to return from the raw agent terminal to the bot conversation view."
   },
   "avatarPresetChoose": "Built-in",
   "@avatarPresetChoose": {

@@ -4739,7 +4739,7 @@ abstract class AppLocalizations {
   /// Mobile bots: archive the current 1:1 bot chat and start fresh.
   ///
   /// In en, this message translates to:
-  /// **'/new'**
+  /// **'Reset this chat'**
   String get botNewChat;
 
   /// Confirmation message when starting a new bot chat while a round is still active.

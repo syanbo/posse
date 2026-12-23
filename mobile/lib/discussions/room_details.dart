@@ -581,6 +581,21 @@ extension _DetailsViews on _DiscussionRoomState {
         ),
         Section(
           children: [
+            if (canResetBotChat)
+              RowTile(
+                key: const ValueKey('disc-details-reset'),
+                leading: ReiconView(
+                  Reicons.refresh,
+                  size: Ic.medium,
+                  color: c.muted,
+                ),
+                title: Text(l.botNewChat),
+                chevron: false,
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(resetBotChat());
+                },
+              ),
             RowTile(
               title: Text(
                 disc['status'] == 'archived' ? l.discRestore : l.discArchive,

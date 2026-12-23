@@ -1696,6 +1696,7 @@ func (a *app) discPanelButton() {
 }
 
 func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
+	_, p := curPalette()
 	m := L()
 	b := &a.disc
 	host, archived := d.hostRole(), d.info.Status == "archived"
@@ -1706,9 +1707,54 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 			manageBotID = ms[0].BotID
 		}
 	}
-	if host && !archived && d.info.BotID == "" && d.info.Lark {
-		pressable(textButton(m.BotsNewChat())).OnClick(func() {
-			a.resetBotDirectChat(resetBotID, d.key)
+	st := a.discTabsFor(d.key)
+	viewingTerm := strings.HasPrefix(st.active, discTermTabPrefix)
+	liveWorkers := a.discLiveWorkers(d)
+	var liveWorker *discSubTab
+	if len(liveWorkers) > 0 {
+		liveWorker = &liveWorkers[0]
+	}
+	if viewingTerm || liveWorker != nil {
+		label := m.DiscSwitchToTerminal()
+		if viewingTerm {
+			label = m.DiscBackToChat()
+		}
+		var dotColor style.Color
+		if !viewingTerm && liveWorker != nil {
+			if _, ti := a.findTerminal(liveWorker.termID); ti != nil {
+				switch a.sessionStatus(*ti) {
+				case agent.StatusWaiting:
+					dotColor = p.honey
+				case agent.StatusWorking:
+					dotColor = style.Palette.Accent
+				}
+			}
+		}
+		ui.Box().Key("disc-toggle-terminal-wrap").Style(style.NoShrink(true)).Children(func() {
+			btn := pressable(toggleIconButtonSized("disc-toggle-terminal", iconTerminal, label, viewingTerm, buttonBox(), iconSize, rControl))
+			btn.OnClick(func() {
+				if viewingTerm {
+					a.setDiscActiveTab(st, "")
+					a.disc.focusInput = d.key
+					a.markDirty()
+					return
+				}
+				if liveWorker != nil {
+					a.openDiscTabTerm(d.key, liveWorker.wsID, liveWorker.termID)
+					a.markDirty()
+				}
+			})
+			if dotColor != (style.Color{}) {
+				ui.Box().Key("disc-toggle-terminal-dot").Style(
+					style.Position(style.Absolute),
+					style.Top(2),
+					style.Right(2),
+					style.Width(sz(6)),
+					style.Height(sz(6)),
+					style.Radius(full(sz(6))),
+					style.Background(dotColor),
+				).PassThrough(true)
+			}
 		})
 	}
 	// 「更多」在左、右侧详情栏开关靠最右（与文件栏开关及 macOS Inspector 习惯一致）
@@ -1736,6 +1782,8 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 			} else if pm.Item(m.BotsNewParallelChat()).Icon(iconPlus).Chosen() {
 				a.createBotChat(d.info.BotID, "")
 			}
+		}
+		if host && !archived && (d.info.BotID != "" || d.info.Lark) {
 			if pm.Item(m.BotsResetThisChat()).Icon(iconRefresh).Chosen() {
 				a.resetBotDirectChat(resetBotID, d.key)
 			}
@@ -2557,6 +2605,14 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	}
 	if d == nil {
 		return h
+	}
+	liveWorkers := a.discLiveWorkers(d)
+	mixU64(uint64(len(liveWorkers)))
+	for _, lw := range liveWorkers {
+		mixStr(lw.termID)
+		if _, ti := a.findTerminal(lw.termID); ti != nil {
+			mixStr(a.sessionStatus(*ti))
+		}
 	}
 	mixStr(d.info.Title)
 	mixStr(d.info.Status)
@@ -3650,6 +3706,16 @@ func (a *app) discComposer(d *discDetail) {
 		if question != nil {
 			b.sending = true
 			a.sendDiscAnswer(question.Question, strings.TrimSpace(b.text), true)
+			a.markDiscDirty()
+			return
+		}
+		trimmed := strings.TrimSpace(b.text)
+		if trimmed == "/new" && len(b.atts) == 0 && d.hostRole() && d.info.Status != "archived" && (d.info.BotID != "" || d.info.Lark) {
+			b.text = ""
+			b.quote = ""
+			b.clientID = ""
+			b.saveDraft()
+			a.resetBotDirectChat(d.info.BotID, d.key)
 			a.markDiscDirty()
 			return
 		}
