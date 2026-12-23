@@ -157,6 +157,9 @@ func (a *app) statusBarView() {
 		s.BorderWidth(hairline, 0, 0, 0),
 	).KeepFocus()
 	row.Children(func() {
+		// 最左侧常用片段入口：不依赖 Git 状态，固定位于分支按钮之前，内部按信号原地响应开关/主题/语言变化。
+		a.snippetsButton()
+
 		// 左侧 Git 区（分支、日志、改动计数）：仅在工作区/分支/改动数/弹窗开关变化时重建，不被用量与内存刷脏打扰。
 		type statusGitKey struct {
 			wsID       string
@@ -373,6 +376,7 @@ func (a *app) statusBar(w *workspace) {
 	ui.Row().Style(s.Height(footHeight), s.Padding(0, trafficLightX-chipPad), s.NoShrink(true), s.Align(s.Center), s.Overflow(s.Clip), s.Background(bandBg), s.BorderColor(p.line), s.BorderWidth(hairline, 0, 0, 0)).KeepFocus().
 		Children(func() {
 			a.overBranchButton = false
+			a.snippetsButton()
 			offline := a.remoteOffline()
 			inBar := !a.state.GitInTabBar
 			switch {

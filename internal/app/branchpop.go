@@ -507,6 +507,7 @@ func (a *app) branchButton(w *workspace) {
 		if open {
 			a.branchPop = nil
 		} else {
+			a.closeSnippets()
 			// 和右侧面板互斥：面板开着时这一下先被它当成点了外面收起，这里再确保关掉
 			if a.state.RightPanel != "" {
 				a.state.RightPanel = ""

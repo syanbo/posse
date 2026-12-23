@@ -15589,5 +15589,106 @@
         "type": "String"
       }
     }
+  },
+  "snippetsTitle": "Snippets",
+  "@snippetsTitle": {
+    "description": "Status bar button label and tooltip for the reusable prompt snippets popover."
+  },
+  "snippetsSearchPlaceholder": "Search snippets…",
+  "@snippetsSearchPlaceholder": {
+    "description": "Placeholder text for the search box inside the prompt snippets popover."
+  },
+  "snippetsNew": "New",
+  "@snippetsNew": {
+    "description": "Compact button label to create a new prompt snippet."
+  },
+  "snippetsNewTitle": "New Snippet",
+  "@snippetsNewTitle": {
+    "description": "Heading of the snippet editor when creating a new snippet."
+  },
+  "snippetsEditTitle": "Edit Snippet",
+  "@snippetsEditTitle": {
+    "description": "Heading of the snippet editor when editing an existing snippet."
+  },
+  "snippetsTitleLabel": "Title (optional)",
+  "@snippetsTitleLabel": {
+    "description": "Field label for the optional title of a prompt snippet."
+  },
+  "snippetsTitlePlaceholder": "e.g. Review code",
+  "@snippetsTitlePlaceholder": {
+    "description": "Placeholder for the snippet title input."
+  },
+  "snippetsBodyLabel": "Content",
+  "@snippetsBodyLabel": {
+    "description": "Field label for the snippet body text."
+  },
+  "snippetsBodyPlaceholder": "Enter reusable text to insert or send to the terminal…",
+  "@snippetsBodyPlaceholder": {
+    "description": "Placeholder for the snippet body textarea."
+  },
+  "snippetsInsert": "Insert",
+  "@snippetsInsert": {
+    "description": "Action button on a snippet row that pastes the snippet into the active terminal without pressing Enter."
+  },
+  "snippetsSend": "Send",
+  "@snippetsSend": {
+    "description": "Action button on a snippet row that pastes the snippet into the active terminal and presses Enter."
+  },
+  "snippetsEdit": "Edit Snippet",
+  "@snippetsEdit": {
+    "description": "Accessibility label and tooltip for editing a prompt snippet."
+  },
+  "snippetsDelete": "Delete Snippet",
+  "@snippetsDelete": {
+    "description": "Accessibility label and tooltip for deleting a prompt snippet."
+  },
+  "snippetsEmpty": "No snippets yet. Click New to add one.",
+  "@snippetsEmpty": {
+    "description": "Empty state shown when the user has deleted all prompt snippets."
+  },
+  "snippetsNoMatch": "No matching snippets",
+  "@snippetsNoMatch": {
+    "description": "Empty state shown when the snippet search query matches nothing."
+  },
+  "snippetsNoTerminal": "Switch to a live, writable terminal first",
+  "@snippetsNoTerminal": {
+    "description": "Notice shown when trying to insert or send a snippet without an active writable terminal."
+  },
+  "snippetsSendShellTitle": "Send directly to shell?",
+  "@snippetsSendShellTitle": {
+    "description": "Confirmation dialog title when sending a snippet with Enter to a plain shell terminal."
+  },
+  "snippetsSendShellBody": "“{label}” is not running an AI agent. Sending directly will press Enter and run this text as a command.",
+  "@snippetsSendShellBody": {
+    "description": "Confirmation dialog body when sending a snippet with Enter to a plain shell terminal.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "snippetsDefaultReviewTitle": "Review Code",
+  "@snippetsDefaultReviewTitle": {
+    "description": "Default seeded prompt snippet title for code review."
+  },
+  "snippetsDefaultReviewText": "Review the current changes and highlight potential bugs, edge cases, concurrency hazards, and regressions, ordered by severity with concrete fixes.",
+  "@snippetsDefaultReviewText": {
+    "description": "Default seeded prompt snippet content for code review."
+  },
+  "snippetsDefaultRestateTitle": "Restate Goal First",
+  "@snippetsDefaultRestateTitle": {
+    "description": "Default seeded prompt snippet title asking the agent to restate intent before editing."
+  },
+  "snippetsDefaultRestateText": "Do not edit code yet. First restate my goal in your own words, list the affected scope, and outline your plan for confirmation.",
+  "@snippetsDefaultRestateText": {
+    "description": "Default seeded prompt snippet content asking the agent to restate intent before editing."
+  },
+  "snippetsDefaultSummaryTitle": "Summarize Changes",
+  "@snippetsDefaultSummaryTitle": {
+    "description": "Default seeded prompt snippet title for summarizing edits and verification."
+  },
+  "snippetsDefaultSummaryText": "Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaining risks separately.",
+  "@snippetsDefaultSummaryText": {
+    "description": "Default seeded prompt snippet content for summarizing edits and verification."
   }
 }

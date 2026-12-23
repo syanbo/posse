@@ -33,6 +33,7 @@ func (a *app) skillFilePanelButton() {
 		ui.Text(m.FilesPanelFilesTab()).Style(s.FontSize(fsBody), s.SingleLine(true))
 	})
 	b.OnClick(func() {
+		a.closeSnippets()
 		*open = !*open
 		a.markDirty()
 	})

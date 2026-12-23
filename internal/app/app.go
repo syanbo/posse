@@ -385,6 +385,7 @@ type app struct {
 	edBindKeys int
 	// Git：分支弹窗、输入框对话框、Push 对话框
 	branchPop             *branchPopup
+	snippets              snippetsState
 	branchFolds           map[string]bool       // 分支弹窗里各组的展开状态，键是 recent、local、remote:<远端>，没有记过的用默认
 	track                 map[string]*trackInfo // 工作区 ID → 当前分支的传入、传出提交数，标签栏的分支按钮用
 	fetchAt               map[string]time.Time  // 项目和仓库相对位置 → 上次自动 fetch 的时间

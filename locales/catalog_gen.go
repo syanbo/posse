@@ -51984,3 +51984,407 @@ func MemoryPreviewSubtitle(agent string) string {
 func (msgs Messages) MemoryPreviewSubtitle(agent string) string {
 	return Catalog.Format(msgs.locale, "memoryPreviewSubtitle", map[string]any{"agent": agent})
 }
+
+// SnippetsTitle says "Snippets"
+// in the language the app shows.
+//
+// Status bar button label and tooltip for the reusable prompt snippets
+// popover.
+func SnippetsTitle() string {
+	return Catalog.Say("snippetsTitle", nil)
+}
+
+// SnippetsTitle says "Snippets"
+// in the language of msgs.
+//
+// Status bar button label and tooltip for the reusable prompt snippets
+// popover.
+func (msgs Messages) SnippetsTitle() string {
+	return Catalog.Format(msgs.locale, "snippetsTitle", nil)
+}
+
+// SnippetsSearchPlaceholder says "Search snippets…"
+// in the language the app shows.
+//
+// Placeholder text for the search box inside the prompt snippets popover.
+func SnippetsSearchPlaceholder() string {
+	return Catalog.Say("snippetsSearchPlaceholder", nil)
+}
+
+// SnippetsSearchPlaceholder says "Search snippets…"
+// in the language of msgs.
+//
+// Placeholder text for the search box inside the prompt snippets popover.
+func (msgs Messages) SnippetsSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "snippetsSearchPlaceholder", nil)
+}
+
+// SnippetsNew says "New"
+// in the language the app shows.
+//
+// Compact button label to create a new prompt snippet.
+func SnippetsNew() string {
+	return Catalog.Say("snippetsNew", nil)
+}
+
+// SnippetsNew says "New"
+// in the language of msgs.
+//
+// Compact button label to create a new prompt snippet.
+func (msgs Messages) SnippetsNew() string {
+	return Catalog.Format(msgs.locale, "snippetsNew", nil)
+}
+
+// SnippetsNewTitle says "New Snippet"
+// in the language the app shows.
+//
+// Heading of the snippet editor when creating a new snippet.
+func SnippetsNewTitle() string {
+	return Catalog.Say("snippetsNewTitle", nil)
+}
+
+// SnippetsNewTitle says "New Snippet"
+// in the language of msgs.
+//
+// Heading of the snippet editor when creating a new snippet.
+func (msgs Messages) SnippetsNewTitle() string {
+	return Catalog.Format(msgs.locale, "snippetsNewTitle", nil)
+}
+
+// SnippetsEditTitle says "Edit Snippet"
+// in the language the app shows.
+//
+// Heading of the snippet editor when editing an existing snippet.
+func SnippetsEditTitle() string {
+	return Catalog.Say("snippetsEditTitle", nil)
+}
+
+// SnippetsEditTitle says "Edit Snippet"
+// in the language of msgs.
+//
+// Heading of the snippet editor when editing an existing snippet.
+func (msgs Messages) SnippetsEditTitle() string {
+	return Catalog.Format(msgs.locale, "snippetsEditTitle", nil)
+}
+
+// SnippetsTitleLabel says "Title (optional)"
+// in the language the app shows.
+//
+// Field label for the optional title of a prompt snippet.
+func SnippetsTitleLabel() string {
+	return Catalog.Say("snippetsTitleLabel", nil)
+}
+
+// SnippetsTitleLabel says "Title (optional)"
+// in the language of msgs.
+//
+// Field label for the optional title of a prompt snippet.
+func (msgs Messages) SnippetsTitleLabel() string {
+	return Catalog.Format(msgs.locale, "snippetsTitleLabel", nil)
+}
+
+// SnippetsTitlePlaceholder says "e.g. Review code"
+// in the language the app shows.
+//
+// Placeholder for the snippet title input.
+func SnippetsTitlePlaceholder() string {
+	return Catalog.Say("snippetsTitlePlaceholder", nil)
+}
+
+// SnippetsTitlePlaceholder says "e.g. Review code"
+// in the language of msgs.
+//
+// Placeholder for the snippet title input.
+func (msgs Messages) SnippetsTitlePlaceholder() string {
+	return Catalog.Format(msgs.locale, "snippetsTitlePlaceholder", nil)
+}
+
+// SnippetsBodyLabel says "Content"
+// in the language the app shows.
+//
+// Field label for the snippet body text.
+func SnippetsBodyLabel() string {
+	return Catalog.Say("snippetsBodyLabel", nil)
+}
+
+// SnippetsBodyLabel says "Content"
+// in the language of msgs.
+//
+// Field label for the snippet body text.
+func (msgs Messages) SnippetsBodyLabel() string {
+	return Catalog.Format(msgs.locale, "snippetsBodyLabel", nil)
+}
+
+// SnippetsBodyPlaceholder says "Enter reusable text to insert or send to the terminal…"
+// in the language the app shows.
+//
+// Placeholder for the snippet body textarea.
+func SnippetsBodyPlaceholder() string {
+	return Catalog.Say("snippetsBodyPlaceholder", nil)
+}
+
+// SnippetsBodyPlaceholder says "Enter reusable text to insert or send to the terminal…"
+// in the language of msgs.
+//
+// Placeholder for the snippet body textarea.
+func (msgs Messages) SnippetsBodyPlaceholder() string {
+	return Catalog.Format(msgs.locale, "snippetsBodyPlaceholder", nil)
+}
+
+// SnippetsInsert says "Insert"
+// in the language the app shows.
+//
+// Action button on a snippet row that pastes the snippet into the active
+// terminal without pressing Enter.
+func SnippetsInsert() string {
+	return Catalog.Say("snippetsInsert", nil)
+}
+
+// SnippetsInsert says "Insert"
+// in the language of msgs.
+//
+// Action button on a snippet row that pastes the snippet into the active
+// terminal without pressing Enter.
+func (msgs Messages) SnippetsInsert() string {
+	return Catalog.Format(msgs.locale, "snippetsInsert", nil)
+}
+
+// SnippetsSend says "Send"
+// in the language the app shows.
+//
+// Action button on a snippet row that pastes the snippet into the active
+// terminal and presses Enter.
+func SnippetsSend() string {
+	return Catalog.Say("snippetsSend", nil)
+}
+
+// SnippetsSend says "Send"
+// in the language of msgs.
+//
+// Action button on a snippet row that pastes the snippet into the active
+// terminal and presses Enter.
+func (msgs Messages) SnippetsSend() string {
+	return Catalog.Format(msgs.locale, "snippetsSend", nil)
+}
+
+// SnippetsEdit says "Edit Snippet"
+// in the language the app shows.
+//
+// Accessibility label and tooltip for editing a prompt snippet.
+func SnippetsEdit() string {
+	return Catalog.Say("snippetsEdit", nil)
+}
+
+// SnippetsEdit says "Edit Snippet"
+// in the language of msgs.
+//
+// Accessibility label and tooltip for editing a prompt snippet.
+func (msgs Messages) SnippetsEdit() string {
+	return Catalog.Format(msgs.locale, "snippetsEdit", nil)
+}
+
+// SnippetsDelete says "Delete Snippet"
+// in the language the app shows.
+//
+// Accessibility label and tooltip for deleting a prompt snippet.
+func SnippetsDelete() string {
+	return Catalog.Say("snippetsDelete", nil)
+}
+
+// SnippetsDelete says "Delete Snippet"
+// in the language of msgs.
+//
+// Accessibility label and tooltip for deleting a prompt snippet.
+func (msgs Messages) SnippetsDelete() string {
+	return Catalog.Format(msgs.locale, "snippetsDelete", nil)
+}
+
+// SnippetsEmpty says "No snippets yet. Click New to add one."
+// in the language the app shows.
+//
+// Empty state shown when the user has deleted all prompt snippets.
+func SnippetsEmpty() string {
+	return Catalog.Say("snippetsEmpty", nil)
+}
+
+// SnippetsEmpty says "No snippets yet. Click New to add one."
+// in the language of msgs.
+//
+// Empty state shown when the user has deleted all prompt snippets.
+func (msgs Messages) SnippetsEmpty() string {
+	return Catalog.Format(msgs.locale, "snippetsEmpty", nil)
+}
+
+// SnippetsNoMatch says "No matching snippets"
+// in the language the app shows.
+//
+// Empty state shown when the snippet search query matches nothing.
+func SnippetsNoMatch() string {
+	return Catalog.Say("snippetsNoMatch", nil)
+}
+
+// SnippetsNoMatch says "No matching snippets"
+// in the language of msgs.
+//
+// Empty state shown when the snippet search query matches nothing.
+func (msgs Messages) SnippetsNoMatch() string {
+	return Catalog.Format(msgs.locale, "snippetsNoMatch", nil)
+}
+
+// SnippetsNoTerminal says "Switch to a live, writable terminal first"
+// in the language the app shows.
+//
+// Notice shown when trying to insert or send a snippet without an active
+// writable terminal.
+func SnippetsNoTerminal() string {
+	return Catalog.Say("snippetsNoTerminal", nil)
+}
+
+// SnippetsNoTerminal says "Switch to a live, writable terminal first"
+// in the language of msgs.
+//
+// Notice shown when trying to insert or send a snippet without an active
+// writable terminal.
+func (msgs Messages) SnippetsNoTerminal() string {
+	return Catalog.Format(msgs.locale, "snippetsNoTerminal", nil)
+}
+
+// SnippetsSendShellTitle says "Send directly to shell?"
+// in the language the app shows.
+//
+// Confirmation dialog title when sending a snippet with Enter to a plain
+// shell terminal.
+func SnippetsSendShellTitle() string {
+	return Catalog.Say("snippetsSendShellTitle", nil)
+}
+
+// SnippetsSendShellTitle says "Send directly to shell?"
+// in the language of msgs.
+//
+// Confirmation dialog title when sending a snippet with Enter to a plain
+// shell terminal.
+func (msgs Messages) SnippetsSendShellTitle() string {
+	return Catalog.Format(msgs.locale, "snippetsSendShellTitle", nil)
+}
+
+// SnippetsSendShellBody says "“{label}” is not running an AI agent. Sending directly will press Enter and run this text as a command."
+// in the language the app shows.
+//
+// Confirmation dialog body when sending a snippet with Enter to a plain
+// shell terminal.
+func SnippetsSendShellBody(label string) string {
+	return Catalog.Say("snippetsSendShellBody", map[string]any{"label": label})
+}
+
+// SnippetsSendShellBody says "“{label}” is not running an AI agent. Sending directly will press Enter and run this text as a command."
+// in the language of msgs.
+//
+// Confirmation dialog body when sending a snippet with Enter to a plain
+// shell terminal.
+func (msgs Messages) SnippetsSendShellBody(label string) string {
+	return Catalog.Format(msgs.locale, "snippetsSendShellBody", map[string]any{"label": label})
+}
+
+// SnippetsDefaultReviewTitle says "Review Code"
+// in the language the app shows.
+//
+// Default seeded prompt snippet title for code review.
+func SnippetsDefaultReviewTitle() string {
+	return Catalog.Say("snippetsDefaultReviewTitle", nil)
+}
+
+// SnippetsDefaultReviewTitle says "Review Code"
+// in the language of msgs.
+//
+// Default seeded prompt snippet title for code review.
+func (msgs Messages) SnippetsDefaultReviewTitle() string {
+	return Catalog.Format(msgs.locale, "snippetsDefaultReviewTitle", nil)
+}
+
+// SnippetsDefaultReviewText says "Review the current changes and highlight potential bugs, edge cases, concurrency hazards, and regressions, ordered by…"
+// in the language the app shows.
+//
+// Default seeded prompt snippet content for code review.
+func SnippetsDefaultReviewText() string {
+	return Catalog.Say("snippetsDefaultReviewText", nil)
+}
+
+// SnippetsDefaultReviewText says "Review the current changes and highlight potential bugs, edge cases, concurrency hazards, and regressions, ordered by…"
+// in the language of msgs.
+//
+// Default seeded prompt snippet content for code review.
+func (msgs Messages) SnippetsDefaultReviewText() string {
+	return Catalog.Format(msgs.locale, "snippetsDefaultReviewText", nil)
+}
+
+// SnippetsDefaultRestateTitle says "Restate Goal First"
+// in the language the app shows.
+//
+// Default seeded prompt snippet title asking the agent to restate intent
+// before editing.
+func SnippetsDefaultRestateTitle() string {
+	return Catalog.Say("snippetsDefaultRestateTitle", nil)
+}
+
+// SnippetsDefaultRestateTitle says "Restate Goal First"
+// in the language of msgs.
+//
+// Default seeded prompt snippet title asking the agent to restate intent
+// before editing.
+func (msgs Messages) SnippetsDefaultRestateTitle() string {
+	return Catalog.Format(msgs.locale, "snippetsDefaultRestateTitle", nil)
+}
+
+// SnippetsDefaultRestateText says "Do not edit code yet. First restate my goal in your own words, list the affected scope, and outline your plan for con…"
+// in the language the app shows.
+//
+// Default seeded prompt snippet content asking the agent to restate intent
+// before editing.
+func SnippetsDefaultRestateText() string {
+	return Catalog.Say("snippetsDefaultRestateText", nil)
+}
+
+// SnippetsDefaultRestateText says "Do not edit code yet. First restate my goal in your own words, list the affected scope, and outline your plan for con…"
+// in the language of msgs.
+//
+// Default seeded prompt snippet content asking the agent to restate intent
+// before editing.
+func (msgs Messages) SnippetsDefaultRestateText() string {
+	return Catalog.Format(msgs.locale, "snippetsDefaultRestateText", nil)
+}
+
+// SnippetsDefaultSummaryTitle says "Summarize Changes"
+// in the language the app shows.
+//
+// Default seeded prompt snippet title for summarizing edits and
+// verification.
+func SnippetsDefaultSummaryTitle() string {
+	return Catalog.Say("snippetsDefaultSummaryTitle", nil)
+}
+
+// SnippetsDefaultSummaryTitle says "Summarize Changes"
+// in the language of msgs.
+//
+// Default seeded prompt snippet title for summarizing edits and
+// verification.
+func (msgs Messages) SnippetsDefaultSummaryTitle() string {
+	return Catalog.Format(msgs.locale, "snippetsDefaultSummaryTitle", nil)
+}
+
+// SnippetsDefaultSummaryText says "Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaini…"
+// in the language the app shows.
+//
+// Default seeded prompt snippet content for summarizing edits and
+// verification.
+func SnippetsDefaultSummaryText() string {
+	return Catalog.Say("snippetsDefaultSummaryText", nil)
+}
+
+// SnippetsDefaultSummaryText says "Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaini…"
+// in the language of msgs.
+//
+// Default seeded prompt snippet content for summarizing edits and
+// verification.
+func (msgs Messages) SnippetsDefaultSummaryText() string {
+	return Catalog.Format(msgs.locale, "snippetsDefaultSummaryText", nil)
+}

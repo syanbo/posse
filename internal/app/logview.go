@@ -169,6 +169,7 @@ func (a *app) setLogPanel(open bool) {
 
 // toggleLogPanel 是 ⌘9 和标签栏的日志按钮：开着就隐藏，关着就打开（还没有日志时打开整个仓库的）。
 func (a *app) toggleLogPanel(w *workspace) {
+	a.closeSnippets()
 	if a.remoteHost() && !a.targetGitReady() && a.targetFileUnsupported("git.log") {
 		return
 	}

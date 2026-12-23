@@ -140,6 +140,7 @@ func (a *app) migratePanels() {
 
 // openFilesPanel 打开工作区所在项目的文件栏并切到 side；若正处于机器人/讨论会话页，则直接打开该会话复用的右侧文件页签。
 func (a *app) openFilesPanel(w *workspace, side int) *filesView {
+	a.closeSnippets()
 	v := a.filesFor(w)
 	v.side = side
 	if isDiscKey(a.selected) {
@@ -180,6 +181,7 @@ func (a *app) toggleFilesPanel(w *workspace, side int) {
 	if w == nil {
 		return
 	}
+	a.closeSnippets()
 	if w.ID == chatVirtualID {
 		a.withRealWorkspace(appL(), w, func(cw *workspace) {
 			a.toggleFilesPanel(cw, side)
@@ -255,6 +257,7 @@ func (a *app) filesPanelButton(w *workspace) {
 		b.Style(style.Background(colors(c.Theme()).tint))
 	}
 	b.OnClick(func() {
+		a.closeSnippets()
 		if a.filesPanelOpen() {
 			a.closeFilesPanel()
 		} else if w.ID == chatVirtualID {

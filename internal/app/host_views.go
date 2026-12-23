@@ -217,6 +217,7 @@ func (v *hostViews) show(id string) bool {
 		old.nameSent = nil
 	}
 	old.closeQuick()
+	old.closeSnippets()
 	old.closeTargetDirectory()
 	old.closeImages()
 	old.closeDockedPluginSurface()

@@ -1759,7 +1759,10 @@ func (a *app) discPanelButton() {
 	if panelOpen {
 		btn.Style(style.Background(p.tint))
 	}
-	btn.OnClick(func() { a.setDiscPanel(!b.panel) })
+	btn.OnClick(func() {
+		a.closeSnippets()
+		a.setDiscPanel(!b.panel)
+	})
 }
 
 func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {

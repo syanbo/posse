@@ -50,8 +50,8 @@ var (
 	iconSearch   = compactIcon(`<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>`)
 	iconTerminal = compactIcon(terminalShape)
 	// 卡片流视图：上下叠放的结构化对话卡片，与终端符号区分开
-	iconCardView = compactIcon(`<rect x="4" y="4.5" width="16" height="6.25" rx="1.75"/><rect x="4" y="13.25" width="16" height="6.25" rx="1.75"/><path d="M7.5 7.625h5M7.5 16.375h8"/>`)
-	iconHost     = compactIcon(`<rect x="3.5" y="4.25" width="17" height="11.75" rx="2"/><path d="M8.5 19.75h7M12 16v3.75"/>`)
+	iconCardView    = compactIcon(`<rect x="4" y="4.5" width="16" height="6.25" rx="1.75"/><rect x="4" y="13.25" width="16" height="6.25" rx="1.75"/><path d="M7.5 7.625h5M7.5 16.375h8"/>`)
+	iconHost        = compactIcon(`<rect x="3.5" y="4.25" width="17" height="11.75" rx="2"/><path d="M8.5 19.75h7M12 16v3.75"/>`)
 	iconFolder      = icon(folderShape)
 	iconBranch      = compactIcon(branchShape)
 	iconHome        = compactIcon(`<g transform="translate(0 0.5)"><path d="M4 10.4a1.5 1.5 0 0 1 .55-1.16l6.5-5.3a1.5 1.5 0 0 1 1.9 0l6.5 5.3a1.5 1.5 0 0 1 .55 1.16V18a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z"/><path d="M9.75 19.5v-4.75a1 1 0 0 1 1-1h2.5a1 1 0 0 1 1 1v4.75"/></g>`) // 项目下的主工作区，和项目行的文件夹区分开
@@ -105,6 +105,7 @@ var (
 	iconSettings     = icon(`<g transform="translate(12 12) scale(0.82) translate(-12 -12)" stroke-width="1.83"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g>`) // 原图形占满 20，缩到和侧栏开关一样大；线宽放大抵消缩放
 	iconCoffee       = compactIcon(coffeeShape)
 	iconMemory       = icon(`<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 9.5h5v5h-5z"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/>`)
+	iconSnippets     = compactIcon(`<rect x="4" y="4.5" width="16" height="15" rx="2.5"/><path d="M8 9.25h8M8 12.75h8M8 16.25h5"/>`)
 	iconSkill        = compactIcon(`<path d="M12 4.5 13.8 9l4.7 1.8-4.7 1.8L12 17.2l-1.8-4.6-4.7-1.8L10.2 9z"/><path d="M18 15.5v4M16 17.5h4"/>`)
 	iconAppearance   = compactIcon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>`)
 	iconDice         = icon(`<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="8.5" cy="8.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.1" fill="currentColor" stroke="none"/>`)
