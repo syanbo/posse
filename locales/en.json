@@ -15337,5 +15337,248 @@
         "type": "String"
       }
     }
+  },
+  "instructionsTab": "Instructions",
+  "@instructionsTab": {
+    "description": "Segmented sub-tab label for workspace and global agent instruction files."
+  },
+  "memoryTab": "Memory",
+  "@memoryTab": {
+    "description": "Segmented sub-tab label for agent memory entries."
+  },
+  "contextPanelLabel": "Workspace context",
+  "@contextPanelLabel": {
+    "description": "Accessible label for the workspace skills, instructions, and memory segmented switcher."
+  },
+  "instructionsNewEllipsis": "New…",
+  "@instructionsNewEllipsis": {
+    "description": "Button to open the create instruction file dialog."
+  },
+  "instructionsRemoteHint": "Viewing remote instructions is not supported on {host} yet.",
+  "@instructionsRemoteHint": {
+    "description": "Notice shown in the instructions sub-tab when connected to a remote SSH host.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "instructionsPanelEmpty": "No instruction files found. Workspace or global AGENTS.md, CLAUDE.md, GEMINI.md, and rule files appear here.",
+  "@instructionsPanelEmpty": {
+    "description": "Empty state shown when no instruction files are discovered."
+  },
+  "instructionsScopeProject": "Workspace",
+  "@instructionsScopeProject": {
+    "description": "Section header for workspace-scoped instruction files."
+  },
+  "instructionsScopeGlobal": "Global",
+  "@instructionsScopeGlobal": {
+    "description": "Section header for user-global instruction files."
+  },
+  "instructionsLargeTip": "Over 24 KB; some agents may truncate or demote large instruction files.",
+  "@instructionsLargeTip": {
+    "description": "Tooltip shown on large instruction file sizes."
+  },
+  "instructionsNewTitle": "New Instruction",
+  "@instructionsNewTitle": {
+    "description": "Title of the new instruction dialog."
+  },
+  "instructionsNewNote": "Create an instruction or rule file in {workspace}.",
+  "@instructionsNewNote": {
+    "description": "Subtitle in the new instruction dialog showing the target workspace.",
+    "placeholders": {
+      "workspace": {
+        "type": "String"
+      }
+    }
+  },
+  "instructionsNewNamePlaceholder": "Rule filename, e.g. code-style.md",
+  "@instructionsNewNamePlaceholder": {
+    "description": "Placeholder for the rule filename input."
+  },
+  "instructionsNewNameRule": "Use letters, digits, dots, underscores, or hyphens (no slashes).",
+  "@instructionsNewNameRule": {
+    "description": "Validation hint for rule filenames."
+  },
+  "instructionsNewExists": "{path} already exists",
+  "@instructionsNewExists": {
+    "description": "Error reason when the target instruction file already exists.",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "instructionsNewError": "Failed to create instruction: {reason}",
+  "@instructionsNewError": {
+    "description": "Error banner shown when creating an instruction file fails.",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "memoryNewEllipsis": "New…",
+  "@memoryNewEllipsis": {
+    "description": "Button to open the create memory dialog."
+  },
+  "memorySearchPlaceholder": "Filter memories",
+  "@memorySearchPlaceholder": {
+    "description": "Placeholder for the memory search input."
+  },
+  "memoryRemoteHint": "Viewing remote memories is not supported on {host} yet.",
+  "@memoryRemoteHint": {
+    "description": "Notice shown in the memory sub-tab when connected to a remote SSH host.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "memoryPanelEmpty": "No memories found for this workspace yet.",
+  "@memoryPanelEmpty": {
+    "description": "Empty state when no memories exist for the workspace."
+  },
+  "memoryNoMatch": "No matching memories.",
+  "@memoryNoMatch": {
+    "description": "Empty state when the memory filter matches nothing."
+  },
+  "memoryReadOnly": "Read-only",
+  "@memoryReadOnly": {
+    "description": "Badge label for read-only memory items."
+  },
+  "memoryReadOnlyGrokIndexTip": "Generated automatically by Grok. Edit topic files instead.",
+  "@memoryReadOnlyGrokIndexTip": {
+    "description": "Tooltip explaining why Grok's MEMORY.md index is read-only."
+  },
+  "memoryScopeProject": "Workspace",
+  "@memoryScopeProject": {
+    "description": "Label for workspace-scoped memory."
+  },
+  "memoryScopeGlobal": "Global",
+  "@memoryScopeGlobal": {
+    "description": "Label for global-scoped memory."
+  },
+  "memoryGroupLabel": "{agent} · {scope}",
+  "@memoryGroupLabel": {
+    "description": "Section header grouping memories by agent and scope.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      },
+      "scope": {
+        "type": "String"
+      }
+    }
+  },
+  "memoryKindIndex": "Index",
+  "@memoryKindIndex": {
+    "description": "Badge label for MEMORY.md index entries."
+  },
+  "memoryKindFeedback": "Feedback",
+  "@memoryKindFeedback": {
+    "description": "Badge label for Claude feedback memories."
+  },
+  "memoryKindProject": "Project",
+  "@memoryKindProject": {
+    "description": "Badge label for Claude project memories."
+  },
+  "memoryKindUser": "User",
+  "@memoryKindUser": {
+    "description": "Badge label for Claude user memories."
+  },
+  "memoryKindReference": "Reference",
+  "@memoryKindReference": {
+    "description": "Badge label for Claude reference memories."
+  },
+  "memoryKindInbox": "Inbox",
+  "@memoryKindInbox": {
+    "description": "Badge label for Grok pending inbox observations."
+  },
+  "memoryKindRollout": "Summary",
+  "@memoryKindRollout": {
+    "description": "Badge label for Codex rollout summary memories."
+  },
+  "memoryGrokDisabledNote": "Grok memory is currently disabled in ~/.grok/config.toml.",
+  "@memoryGrokDisabledNote": {
+    "description": "Subtle note when Grok memory is turned off in config.toml."
+  },
+  "memoryNewTitle": "New Memory",
+  "@memoryNewTitle": {
+    "description": "Title of the new memory dialog."
+  },
+  "memoryNewTargetLabel": "Destination",
+  "@memoryNewTargetLabel": {
+    "description": "Label for choosing which agent memory store to write to."
+  },
+  "memoryNewTypeLabel": "Type",
+  "@memoryNewTypeLabel": {
+    "description": "Label for choosing the Claude memory type."
+  },
+  "memoryNewNamePlaceholder": "Short name, e.g. build-rules",
+  "@memoryNewNamePlaceholder": {
+    "description": "Placeholder for the new memory filename slug."
+  },
+  "memoryNewDescPlaceholder": "One-line summary (optional)",
+  "@memoryNewDescPlaceholder": {
+    "description": "Placeholder for the optional memory description."
+  },
+  "memoryNewNameRule": "Use letters, digits, dots, underscores, or hyphens (no slashes).",
+  "@memoryNewNameRule": {
+    "description": "Validation hint for memory filenames."
+  },
+  "memoryNewExists": "{path} already exists",
+  "@memoryNewExists": {
+    "description": "Error reason when the target memory file already exists.",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "memoryNewError": "Failed to create memory: {reason}",
+  "@memoryNewError": {
+    "description": "Error banner shown when creating a memory file fails.",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "memoryTrashConfirm": "Move memory “{name}” to Trash?",
+  "@memoryTrashConfirm": {
+    "description": "Confirmation dialog title before moving a memory file to Trash.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "memoryTrashBody": "{path}",
+  "@memoryTrashBody": {
+    "description": "Confirmation body showing the path of the memory file to trash.",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "memoryTrashClaudeBody": "{path}\n\nIts entry in MEMORY.md will also be removed.",
+  "@memoryTrashClaudeBody": {
+    "description": "Confirmation body when trashing a Claude topic memory file.",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "memoryPreviewSubtitle": "{agent} · Read-only",
+  "@memoryPreviewSubtitle": {
+    "description": "Subtitle in the read-only memory preview dialog.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
   }
 }

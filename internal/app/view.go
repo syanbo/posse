@@ -532,6 +532,9 @@ func (a *app) build() {
 		a.skillInstallDialog()
 		a.skillRunDialog()
 		a.skillNewDialog()
+		a.instructionNewDialog()
+		a.memoryNewDialog()
+		a.memoryPreviewDialog()
 		a.targetDirectoryDialog()
 		a.pluginDeviceDialogs()
 	})
@@ -658,6 +661,9 @@ func (a *app) openSelfReactiveDialogsMask() uint32 {
 	set(16, a.skillInstall.open)
 	set(17, a.skillRun.open || a.skillRun.request.app != nil || a.skillRun.title != "")
 	set(18, a.skillNew.open)
+	set(23, a.instNew.open)
+	set(24, a.memNew.open)
+	set(25, a.memPreview.open)
 	set(19, a.targetDir != nil)
 	set(20, owner.pluginDev.wireless != nil)
 	set(21, owner.pluginDev.tool != nil)
@@ -3328,7 +3334,9 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 						filesHoldSig.Get()
 						curW := a.workspace(wsID)
 						curQuery := ""
-						if curW != nil {
+						if a.state.FilesPanelTab == tabSkills && a.state.SkillsPanelSub == contextSubMemory {
+							curQuery = a.memTab.query
+						} else if curW != nil {
 							if v := a.files[curW.ID]; v != nil {
 								curQuery = v.search.query.Text
 							}

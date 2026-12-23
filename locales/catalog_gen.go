@@ -51242,3 +51242,727 @@ func CardRefreshFailed(error string) string {
 func (msgs Messages) CardRefreshFailed(error string) string {
 	return Catalog.Format(msgs.locale, "cardRefreshFailed", map[string]any{"error": error})
 }
+
+// InstructionsTab says "Instructions"
+// in the language the app shows.
+//
+// Segmented sub-tab label for workspace and global agent instruction files.
+func InstructionsTab() string {
+	return Catalog.Say("instructionsTab", nil)
+}
+
+// InstructionsTab says "Instructions"
+// in the language of msgs.
+//
+// Segmented sub-tab label for workspace and global agent instruction files.
+func (msgs Messages) InstructionsTab() string {
+	return Catalog.Format(msgs.locale, "instructionsTab", nil)
+}
+
+// MemoryTab says "Memory"
+// in the language the app shows.
+//
+// Segmented sub-tab label for agent memory entries.
+func MemoryTab() string {
+	return Catalog.Say("memoryTab", nil)
+}
+
+// MemoryTab says "Memory"
+// in the language of msgs.
+//
+// Segmented sub-tab label for agent memory entries.
+func (msgs Messages) MemoryTab() string {
+	return Catalog.Format(msgs.locale, "memoryTab", nil)
+}
+
+// ContextPanelLabel says "Workspace context"
+// in the language the app shows.
+//
+// Accessible label for the workspace skills, instructions, and memory
+// segmented switcher.
+func ContextPanelLabel() string {
+	return Catalog.Say("contextPanelLabel", nil)
+}
+
+// ContextPanelLabel says "Workspace context"
+// in the language of msgs.
+//
+// Accessible label for the workspace skills, instructions, and memory
+// segmented switcher.
+func (msgs Messages) ContextPanelLabel() string {
+	return Catalog.Format(msgs.locale, "contextPanelLabel", nil)
+}
+
+// InstructionsNewEllipsis says "New…"
+// in the language the app shows.
+//
+// Button to open the create instruction file dialog.
+func InstructionsNewEllipsis() string {
+	return Catalog.Say("instructionsNewEllipsis", nil)
+}
+
+// InstructionsNewEllipsis says "New…"
+// in the language of msgs.
+//
+// Button to open the create instruction file dialog.
+func (msgs Messages) InstructionsNewEllipsis() string {
+	return Catalog.Format(msgs.locale, "instructionsNewEllipsis", nil)
+}
+
+// InstructionsRemoteHint says "Viewing remote instructions is not supported on {host} yet."
+// in the language the app shows.
+//
+// Notice shown in the instructions sub-tab when connected to a remote SSH
+// host.
+func InstructionsRemoteHint(host string) string {
+	return Catalog.Say("instructionsRemoteHint", map[string]any{"host": host})
+}
+
+// InstructionsRemoteHint says "Viewing remote instructions is not supported on {host} yet."
+// in the language of msgs.
+//
+// Notice shown in the instructions sub-tab when connected to a remote SSH
+// host.
+func (msgs Messages) InstructionsRemoteHint(host string) string {
+	return Catalog.Format(msgs.locale, "instructionsRemoteHint", map[string]any{"host": host})
+}
+
+// InstructionsPanelEmpty says "No instruction files found. Workspace or global AGENTS.md, CLAUDE.md, GEMINI.md, and rule files appear here."
+// in the language the app shows.
+//
+// Empty state shown when no instruction files are discovered.
+func InstructionsPanelEmpty() string {
+	return Catalog.Say("instructionsPanelEmpty", nil)
+}
+
+// InstructionsPanelEmpty says "No instruction files found. Workspace or global AGENTS.md, CLAUDE.md, GEMINI.md, and rule files appear here."
+// in the language of msgs.
+//
+// Empty state shown when no instruction files are discovered.
+func (msgs Messages) InstructionsPanelEmpty() string {
+	return Catalog.Format(msgs.locale, "instructionsPanelEmpty", nil)
+}
+
+// InstructionsScopeProject says "Workspace"
+// in the language the app shows.
+//
+// Section header for workspace-scoped instruction files.
+func InstructionsScopeProject() string {
+	return Catalog.Say("instructionsScopeProject", nil)
+}
+
+// InstructionsScopeProject says "Workspace"
+// in the language of msgs.
+//
+// Section header for workspace-scoped instruction files.
+func (msgs Messages) InstructionsScopeProject() string {
+	return Catalog.Format(msgs.locale, "instructionsScopeProject", nil)
+}
+
+// InstructionsScopeGlobal says "Global"
+// in the language the app shows.
+//
+// Section header for user-global instruction files.
+func InstructionsScopeGlobal() string {
+	return Catalog.Say("instructionsScopeGlobal", nil)
+}
+
+// InstructionsScopeGlobal says "Global"
+// in the language of msgs.
+//
+// Section header for user-global instruction files.
+func (msgs Messages) InstructionsScopeGlobal() string {
+	return Catalog.Format(msgs.locale, "instructionsScopeGlobal", nil)
+}
+
+// InstructionsLargeTip says "Over 24 KB; some agents may truncate or demote large instruction files."
+// in the language the app shows.
+//
+// Tooltip shown on large instruction file sizes.
+func InstructionsLargeTip() string {
+	return Catalog.Say("instructionsLargeTip", nil)
+}
+
+// InstructionsLargeTip says "Over 24 KB; some agents may truncate or demote large instruction files."
+// in the language of msgs.
+//
+// Tooltip shown on large instruction file sizes.
+func (msgs Messages) InstructionsLargeTip() string {
+	return Catalog.Format(msgs.locale, "instructionsLargeTip", nil)
+}
+
+// InstructionsNewTitle says "New Instruction"
+// in the language the app shows.
+//
+// Title of the new instruction dialog.
+func InstructionsNewTitle() string {
+	return Catalog.Say("instructionsNewTitle", nil)
+}
+
+// InstructionsNewTitle says "New Instruction"
+// in the language of msgs.
+//
+// Title of the new instruction dialog.
+func (msgs Messages) InstructionsNewTitle() string {
+	return Catalog.Format(msgs.locale, "instructionsNewTitle", nil)
+}
+
+// InstructionsNewNote says "Create an instruction or rule file in {workspace}."
+// in the language the app shows.
+//
+// Subtitle in the new instruction dialog showing the target workspace.
+func InstructionsNewNote(workspace string) string {
+	return Catalog.Say("instructionsNewNote", map[string]any{"workspace": workspace})
+}
+
+// InstructionsNewNote says "Create an instruction or rule file in {workspace}."
+// in the language of msgs.
+//
+// Subtitle in the new instruction dialog showing the target workspace.
+func (msgs Messages) InstructionsNewNote(workspace string) string {
+	return Catalog.Format(msgs.locale, "instructionsNewNote", map[string]any{"workspace": workspace})
+}
+
+// InstructionsNewNamePlaceholder says "Rule filename, e.g. code-style.md"
+// in the language the app shows.
+//
+// Placeholder for the rule filename input.
+func InstructionsNewNamePlaceholder() string {
+	return Catalog.Say("instructionsNewNamePlaceholder", nil)
+}
+
+// InstructionsNewNamePlaceholder says "Rule filename, e.g. code-style.md"
+// in the language of msgs.
+//
+// Placeholder for the rule filename input.
+func (msgs Messages) InstructionsNewNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "instructionsNewNamePlaceholder", nil)
+}
+
+// InstructionsNewNameRule says "Use letters, digits, dots, underscores, or hyphens (no slashes)."
+// in the language the app shows.
+//
+// Validation hint for rule filenames.
+func InstructionsNewNameRule() string {
+	return Catalog.Say("instructionsNewNameRule", nil)
+}
+
+// InstructionsNewNameRule says "Use letters, digits, dots, underscores, or hyphens (no slashes)."
+// in the language of msgs.
+//
+// Validation hint for rule filenames.
+func (msgs Messages) InstructionsNewNameRule() string {
+	return Catalog.Format(msgs.locale, "instructionsNewNameRule", nil)
+}
+
+// InstructionsNewExists says "{path} already exists"
+// in the language the app shows.
+//
+// Error reason when the target instruction file already exists.
+func InstructionsNewExists(path string) string {
+	return Catalog.Say("instructionsNewExists", map[string]any{"path": path})
+}
+
+// InstructionsNewExists says "{path} already exists"
+// in the language of msgs.
+//
+// Error reason when the target instruction file already exists.
+func (msgs Messages) InstructionsNewExists(path string) string {
+	return Catalog.Format(msgs.locale, "instructionsNewExists", map[string]any{"path": path})
+}
+
+// InstructionsNewError says "Failed to create instruction: {reason}"
+// in the language the app shows.
+//
+// Error banner shown when creating an instruction file fails.
+func InstructionsNewError(reason string) string {
+	return Catalog.Say("instructionsNewError", map[string]any{"reason": reason})
+}
+
+// InstructionsNewError says "Failed to create instruction: {reason}"
+// in the language of msgs.
+//
+// Error banner shown when creating an instruction file fails.
+func (msgs Messages) InstructionsNewError(reason string) string {
+	return Catalog.Format(msgs.locale, "instructionsNewError", map[string]any{"reason": reason})
+}
+
+// MemoryNewEllipsis says "New…"
+// in the language the app shows.
+//
+// Button to open the create memory dialog.
+func MemoryNewEllipsis() string {
+	return Catalog.Say("memoryNewEllipsis", nil)
+}
+
+// MemoryNewEllipsis says "New…"
+// in the language of msgs.
+//
+// Button to open the create memory dialog.
+func (msgs Messages) MemoryNewEllipsis() string {
+	return Catalog.Format(msgs.locale, "memoryNewEllipsis", nil)
+}
+
+// MemorySearchPlaceholder says "Filter memories"
+// in the language the app shows.
+//
+// Placeholder for the memory search input.
+func MemorySearchPlaceholder() string {
+	return Catalog.Say("memorySearchPlaceholder", nil)
+}
+
+// MemorySearchPlaceholder says "Filter memories"
+// in the language of msgs.
+//
+// Placeholder for the memory search input.
+func (msgs Messages) MemorySearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "memorySearchPlaceholder", nil)
+}
+
+// MemoryRemoteHint says "Viewing remote memories is not supported on {host} yet."
+// in the language the app shows.
+//
+// Notice shown in the memory sub-tab when connected to a remote SSH host.
+func MemoryRemoteHint(host string) string {
+	return Catalog.Say("memoryRemoteHint", map[string]any{"host": host})
+}
+
+// MemoryRemoteHint says "Viewing remote memories is not supported on {host} yet."
+// in the language of msgs.
+//
+// Notice shown in the memory sub-tab when connected to a remote SSH host.
+func (msgs Messages) MemoryRemoteHint(host string) string {
+	return Catalog.Format(msgs.locale, "memoryRemoteHint", map[string]any{"host": host})
+}
+
+// MemoryPanelEmpty says "No memories found for this workspace yet."
+// in the language the app shows.
+//
+// Empty state when no memories exist for the workspace.
+func MemoryPanelEmpty() string {
+	return Catalog.Say("memoryPanelEmpty", nil)
+}
+
+// MemoryPanelEmpty says "No memories found for this workspace yet."
+// in the language of msgs.
+//
+// Empty state when no memories exist for the workspace.
+func (msgs Messages) MemoryPanelEmpty() string {
+	return Catalog.Format(msgs.locale, "memoryPanelEmpty", nil)
+}
+
+// MemoryNoMatch says "No matching memories."
+// in the language the app shows.
+//
+// Empty state when the memory filter matches nothing.
+func MemoryNoMatch() string {
+	return Catalog.Say("memoryNoMatch", nil)
+}
+
+// MemoryNoMatch says "No matching memories."
+// in the language of msgs.
+//
+// Empty state when the memory filter matches nothing.
+func (msgs Messages) MemoryNoMatch() string {
+	return Catalog.Format(msgs.locale, "memoryNoMatch", nil)
+}
+
+// MemoryReadOnly says "Read-only"
+// in the language the app shows.
+//
+// Badge label for read-only memory items.
+func MemoryReadOnly() string {
+	return Catalog.Say("memoryReadOnly", nil)
+}
+
+// MemoryReadOnly says "Read-only"
+// in the language of msgs.
+//
+// Badge label for read-only memory items.
+func (msgs Messages) MemoryReadOnly() string {
+	return Catalog.Format(msgs.locale, "memoryReadOnly", nil)
+}
+
+// MemoryReadOnlyGrokIndexTip says "Generated automatically by Grok. Edit topic files instead."
+// in the language the app shows.
+//
+// Tooltip explaining why Grok's MEMORY.md index is read-only.
+func MemoryReadOnlyGrokIndexTip() string {
+	return Catalog.Say("memoryReadOnlyGrokIndexTip", nil)
+}
+
+// MemoryReadOnlyGrokIndexTip says "Generated automatically by Grok. Edit topic files instead."
+// in the language of msgs.
+//
+// Tooltip explaining why Grok's MEMORY.md index is read-only.
+func (msgs Messages) MemoryReadOnlyGrokIndexTip() string {
+	return Catalog.Format(msgs.locale, "memoryReadOnlyGrokIndexTip", nil)
+}
+
+// MemoryScopeProject says "Workspace"
+// in the language the app shows.
+//
+// Label for workspace-scoped memory.
+func MemoryScopeProject() string {
+	return Catalog.Say("memoryScopeProject", nil)
+}
+
+// MemoryScopeProject says "Workspace"
+// in the language of msgs.
+//
+// Label for workspace-scoped memory.
+func (msgs Messages) MemoryScopeProject() string {
+	return Catalog.Format(msgs.locale, "memoryScopeProject", nil)
+}
+
+// MemoryScopeGlobal says "Global"
+// in the language the app shows.
+//
+// Label for global-scoped memory.
+func MemoryScopeGlobal() string {
+	return Catalog.Say("memoryScopeGlobal", nil)
+}
+
+// MemoryScopeGlobal says "Global"
+// in the language of msgs.
+//
+// Label for global-scoped memory.
+func (msgs Messages) MemoryScopeGlobal() string {
+	return Catalog.Format(msgs.locale, "memoryScopeGlobal", nil)
+}
+
+// MemoryGroupLabel says "{agent} · {scope}"
+// in the language the app shows.
+//
+// Section header grouping memories by agent and scope.
+func MemoryGroupLabel(agent string, scope string) string {
+	return Catalog.Say("memoryGroupLabel", map[string]any{"agent": agent, "scope": scope})
+}
+
+// MemoryGroupLabel says "{agent} · {scope}"
+// in the language of msgs.
+//
+// Section header grouping memories by agent and scope.
+func (msgs Messages) MemoryGroupLabel(agent string, scope string) string {
+	return Catalog.Format(msgs.locale, "memoryGroupLabel", map[string]any{"agent": agent, "scope": scope})
+}
+
+// MemoryKindIndex says "Index"
+// in the language the app shows.
+//
+// Badge label for MEMORY.md index entries.
+func MemoryKindIndex() string {
+	return Catalog.Say("memoryKindIndex", nil)
+}
+
+// MemoryKindIndex says "Index"
+// in the language of msgs.
+//
+// Badge label for MEMORY.md index entries.
+func (msgs Messages) MemoryKindIndex() string {
+	return Catalog.Format(msgs.locale, "memoryKindIndex", nil)
+}
+
+// MemoryKindFeedback says "Feedback"
+// in the language the app shows.
+//
+// Badge label for Claude feedback memories.
+func MemoryKindFeedback() string {
+	return Catalog.Say("memoryKindFeedback", nil)
+}
+
+// MemoryKindFeedback says "Feedback"
+// in the language of msgs.
+//
+// Badge label for Claude feedback memories.
+func (msgs Messages) MemoryKindFeedback() string {
+	return Catalog.Format(msgs.locale, "memoryKindFeedback", nil)
+}
+
+// MemoryKindProject says "Project"
+// in the language the app shows.
+//
+// Badge label for Claude project memories.
+func MemoryKindProject() string {
+	return Catalog.Say("memoryKindProject", nil)
+}
+
+// MemoryKindProject says "Project"
+// in the language of msgs.
+//
+// Badge label for Claude project memories.
+func (msgs Messages) MemoryKindProject() string {
+	return Catalog.Format(msgs.locale, "memoryKindProject", nil)
+}
+
+// MemoryKindUser says "User"
+// in the language the app shows.
+//
+// Badge label for Claude user memories.
+func MemoryKindUser() string {
+	return Catalog.Say("memoryKindUser", nil)
+}
+
+// MemoryKindUser says "User"
+// in the language of msgs.
+//
+// Badge label for Claude user memories.
+func (msgs Messages) MemoryKindUser() string {
+	return Catalog.Format(msgs.locale, "memoryKindUser", nil)
+}
+
+// MemoryKindReference says "Reference"
+// in the language the app shows.
+//
+// Badge label for Claude reference memories.
+func MemoryKindReference() string {
+	return Catalog.Say("memoryKindReference", nil)
+}
+
+// MemoryKindReference says "Reference"
+// in the language of msgs.
+//
+// Badge label for Claude reference memories.
+func (msgs Messages) MemoryKindReference() string {
+	return Catalog.Format(msgs.locale, "memoryKindReference", nil)
+}
+
+// MemoryKindInbox says "Inbox"
+// in the language the app shows.
+//
+// Badge label for Grok pending inbox observations.
+func MemoryKindInbox() string {
+	return Catalog.Say("memoryKindInbox", nil)
+}
+
+// MemoryKindInbox says "Inbox"
+// in the language of msgs.
+//
+// Badge label for Grok pending inbox observations.
+func (msgs Messages) MemoryKindInbox() string {
+	return Catalog.Format(msgs.locale, "memoryKindInbox", nil)
+}
+
+// MemoryKindRollout says "Summary"
+// in the language the app shows.
+//
+// Badge label for Codex rollout summary memories.
+func MemoryKindRollout() string {
+	return Catalog.Say("memoryKindRollout", nil)
+}
+
+// MemoryKindRollout says "Summary"
+// in the language of msgs.
+//
+// Badge label for Codex rollout summary memories.
+func (msgs Messages) MemoryKindRollout() string {
+	return Catalog.Format(msgs.locale, "memoryKindRollout", nil)
+}
+
+// MemoryGrokDisabledNote says "Grok memory is currently disabled in ~/.grok/config.toml."
+// in the language the app shows.
+//
+// Subtle note when Grok memory is turned off in config.toml.
+func MemoryGrokDisabledNote() string {
+	return Catalog.Say("memoryGrokDisabledNote", nil)
+}
+
+// MemoryGrokDisabledNote says "Grok memory is currently disabled in ~/.grok/config.toml."
+// in the language of msgs.
+//
+// Subtle note when Grok memory is turned off in config.toml.
+func (msgs Messages) MemoryGrokDisabledNote() string {
+	return Catalog.Format(msgs.locale, "memoryGrokDisabledNote", nil)
+}
+
+// MemoryNewTitle says "New Memory"
+// in the language the app shows.
+//
+// Title of the new memory dialog.
+func MemoryNewTitle() string {
+	return Catalog.Say("memoryNewTitle", nil)
+}
+
+// MemoryNewTitle says "New Memory"
+// in the language of msgs.
+//
+// Title of the new memory dialog.
+func (msgs Messages) MemoryNewTitle() string {
+	return Catalog.Format(msgs.locale, "memoryNewTitle", nil)
+}
+
+// MemoryNewTargetLabel says "Destination"
+// in the language the app shows.
+//
+// Label for choosing which agent memory store to write to.
+func MemoryNewTargetLabel() string {
+	return Catalog.Say("memoryNewTargetLabel", nil)
+}
+
+// MemoryNewTargetLabel says "Destination"
+// in the language of msgs.
+//
+// Label for choosing which agent memory store to write to.
+func (msgs Messages) MemoryNewTargetLabel() string {
+	return Catalog.Format(msgs.locale, "memoryNewTargetLabel", nil)
+}
+
+// MemoryNewTypeLabel says "Type"
+// in the language the app shows.
+//
+// Label for choosing the Claude memory type.
+func MemoryNewTypeLabel() string {
+	return Catalog.Say("memoryNewTypeLabel", nil)
+}
+
+// MemoryNewTypeLabel says "Type"
+// in the language of msgs.
+//
+// Label for choosing the Claude memory type.
+func (msgs Messages) MemoryNewTypeLabel() string {
+	return Catalog.Format(msgs.locale, "memoryNewTypeLabel", nil)
+}
+
+// MemoryNewNamePlaceholder says "Short name, e.g. build-rules"
+// in the language the app shows.
+//
+// Placeholder for the new memory filename slug.
+func MemoryNewNamePlaceholder() string {
+	return Catalog.Say("memoryNewNamePlaceholder", nil)
+}
+
+// MemoryNewNamePlaceholder says "Short name, e.g. build-rules"
+// in the language of msgs.
+//
+// Placeholder for the new memory filename slug.
+func (msgs Messages) MemoryNewNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "memoryNewNamePlaceholder", nil)
+}
+
+// MemoryNewDescPlaceholder says "One-line summary (optional)"
+// in the language the app shows.
+//
+// Placeholder for the optional memory description.
+func MemoryNewDescPlaceholder() string {
+	return Catalog.Say("memoryNewDescPlaceholder", nil)
+}
+
+// MemoryNewDescPlaceholder says "One-line summary (optional)"
+// in the language of msgs.
+//
+// Placeholder for the optional memory description.
+func (msgs Messages) MemoryNewDescPlaceholder() string {
+	return Catalog.Format(msgs.locale, "memoryNewDescPlaceholder", nil)
+}
+
+// MemoryNewNameRule says "Use letters, digits, dots, underscores, or hyphens (no slashes)."
+// in the language the app shows.
+//
+// Validation hint for memory filenames.
+func MemoryNewNameRule() string {
+	return Catalog.Say("memoryNewNameRule", nil)
+}
+
+// MemoryNewNameRule says "Use letters, digits, dots, underscores, or hyphens (no slashes)."
+// in the language of msgs.
+//
+// Validation hint for memory filenames.
+func (msgs Messages) MemoryNewNameRule() string {
+	return Catalog.Format(msgs.locale, "memoryNewNameRule", nil)
+}
+
+// MemoryNewExists says "{path} already exists"
+// in the language the app shows.
+//
+// Error reason when the target memory file already exists.
+func MemoryNewExists(path string) string {
+	return Catalog.Say("memoryNewExists", map[string]any{"path": path})
+}
+
+// MemoryNewExists says "{path} already exists"
+// in the language of msgs.
+//
+// Error reason when the target memory file already exists.
+func (msgs Messages) MemoryNewExists(path string) string {
+	return Catalog.Format(msgs.locale, "memoryNewExists", map[string]any{"path": path})
+}
+
+// MemoryNewError says "Failed to create memory: {reason}"
+// in the language the app shows.
+//
+// Error banner shown when creating a memory file fails.
+func MemoryNewError(reason string) string {
+	return Catalog.Say("memoryNewError", map[string]any{"reason": reason})
+}
+
+// MemoryNewError says "Failed to create memory: {reason}"
+// in the language of msgs.
+//
+// Error banner shown when creating a memory file fails.
+func (msgs Messages) MemoryNewError(reason string) string {
+	return Catalog.Format(msgs.locale, "memoryNewError", map[string]any{"reason": reason})
+}
+
+// MemoryTrashConfirm says "Move memory “{name}” to Trash?"
+// in the language the app shows.
+//
+// Confirmation dialog title before moving a memory file to Trash.
+func MemoryTrashConfirm(name string) string {
+	return Catalog.Say("memoryTrashConfirm", map[string]any{"name": name})
+}
+
+// MemoryTrashConfirm says "Move memory “{name}” to Trash?"
+// in the language of msgs.
+//
+// Confirmation dialog title before moving a memory file to Trash.
+func (msgs Messages) MemoryTrashConfirm(name string) string {
+	return Catalog.Format(msgs.locale, "memoryTrashConfirm", map[string]any{"name": name})
+}
+
+// MemoryTrashBody says "{path}"
+// in the language the app shows.
+//
+// Confirmation body showing the path of the memory file to trash.
+func MemoryTrashBody(path string) string {
+	return Catalog.Say("memoryTrashBody", map[string]any{"path": path})
+}
+
+// MemoryTrashBody says "{path}"
+// in the language of msgs.
+//
+// Confirmation body showing the path of the memory file to trash.
+func (msgs Messages) MemoryTrashBody(path string) string {
+	return Catalog.Format(msgs.locale, "memoryTrashBody", map[string]any{"path": path})
+}
+
+// MemoryTrashClaudeBody says "{path}\n\nIts entry in MEMORY.md will also be removed."
+// in the language the app shows.
+//
+// Confirmation body when trashing a Claude topic memory file.
+func MemoryTrashClaudeBody(path string) string {
+	return Catalog.Say("memoryTrashClaudeBody", map[string]any{"path": path})
+}
+
+// MemoryTrashClaudeBody says "{path}\n\nIts entry in MEMORY.md will also be removed."
+// in the language of msgs.
+//
+// Confirmation body when trashing a Claude topic memory file.
+func (msgs Messages) MemoryTrashClaudeBody(path string) string {
+	return Catalog.Format(msgs.locale, "memoryTrashClaudeBody", map[string]any{"path": path})
+}
+
+// MemoryPreviewSubtitle says "{agent} · Read-only"
+// in the language the app shows.
+//
+// Subtitle in the read-only memory preview dialog.
+func MemoryPreviewSubtitle(agent string) string {
+	return Catalog.Say("memoryPreviewSubtitle", map[string]any{"agent": agent})
+}
+
+// MemoryPreviewSubtitle says "{agent} · Read-only"
+// in the language of msgs.
+//
+// Subtitle in the read-only memory preview dialog.
+func (msgs Messages) MemoryPreviewSubtitle(agent string) string {
+	return Catalog.Format(msgs.locale, "memoryPreviewSubtitle", map[string]any{"agent": agent})
+}

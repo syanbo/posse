@@ -24,6 +24,7 @@ type uiState struct {
 	FilesPanelWidth      float32                    `json:"filesPanelWidth,omitempty"`      // 文件栏的宽度，0 表示默认
 	FilesPanelHistory    bool                       `json:"filesPanelHistory,omitempty"`    // 旧版：文件栏顶上选的是"历史"，读到后换成 FilesPanelTab
 	FilesPanelTab        string                     `json:"filesPanelTab,omitempty"`        // 文件栏顶上选的页签：tabHistory、tabSkills，空是"文件"
+	SkillsPanelSub       int                        `json:"skillsPanelSub,omitempty"`       // 文件栏第 3 页签的子分段：0 技能、1 指令、2 记忆
 	FilesPanelShared     bool                       `json:"filesPanelShared,omitempty"`     // 文件栏开关所有项目共用（记在 FilesPanelOn），不按项目记
 	DoubleShift          bool                       `json:"doubleShift,omitempty"`          // 双击 ⇧ 打开随处搜索
 	FilesPanelOn         bool                       `json:"filesPanelOn,omitempty"`         // 共用时文件栏开着

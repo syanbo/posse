@@ -998,11 +998,10 @@ func scanRemoteProjectSkills(ctx context.Context, r appRequest, wsPath string) (
 	return skills.Catalog{Skills: found}, true
 }
 
-// skillsPanel 是文件栏的「技能」页签：当前工作区的项目级技能（工作区和它往上到仓库根的各级目录里的），点一个打开 SKILL.md。
-func (a *app) skillsPanel(w *workspace) {
+// skillsSubPanel 是文件栏第 3 页签下的「技能」子分段：当前工作区的项目级技能，点一个打开 SKILL.md。
+func (a *app) skillsSubPanel(w *workspace) {
 	_, pal := curPalette()
 	m := L()
-	a.pollSkillsPanel(w)
 	p := &a.skillsTab
 	var list []skills.Skill
 	for _, sk := range p.cat.Skills {
@@ -1012,9 +1011,9 @@ func (a *app) skillsPanel(w *workspace) {
 	}
 	slices.SortFunc(list, func(x, y skills.Skill) int { return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name)) })
 	if a.remoteHost() {
-		mutedText(m.SkillsRemoteHint(a.hostName(m)), style.LineHeight(1.45), style.Padding(8, 12, 4, 12))
+		mutedText(m.SkillsRemoteHint(a.hostName(m)), style.LineHeight(1.45), style.Padding(4, 12, 4, 12))
 	} else {
-		ui.Row().Style(style.NoShrink(true), style.Padding(8, 12, 4, 12), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.NoShrink(true), style.Padding(4, 12, 4, 12), style.Gap(8)).Children(func() {
 			pressable(textButton(m.SkillsNewEllipsis())).OnClick(func() {
 				a.skillNew = skillNewView{open: true, ws: w.ID}
 				a.markDirty()

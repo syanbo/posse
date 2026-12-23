@@ -331,11 +331,16 @@ type app struct {
 	discArchivedOpen   bool                      // 群聊分组内「已归档」子项是否展开
 	botTreeOpen        map[string]*bool          // 侧栏各机器人并行会话树的展开状态（默认收起，打开/新建会话时自动展开）
 	skillsTab          skillsPanelView           // 文件栏的「技能」页签
+	instTab            instructionsPanelView     // 文件栏的「指令」子页签
+	memTab             memoryPanelView           // 文件栏的「记忆」子页签
 	skillChange        skillChangeView           // 开关技能的确认框
 	skillInstall       skillInstallView          // 安装技能的对话框
 	skillRun           skillRunView              // 技能的安装、更新、删除：对话框里嵌终端跑命令
 	hiddenTerms        map[string]bool           // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
 	skillNew           skillNewView              // 新建项目技能的对话框
+	instNew            instructionNewView        // 新建项目指令的对话框
+	memNew             memoryNewView             // 新建记忆的对话框
+	memPreview         memoryPreviewView         // 只读记忆预览对话框（Codex SQLite）
 	posseSkills        posseSkillsView           // Posse 自带技能装了没有（posseskills.go）
 	images             imagesView                // 右侧图片面板
 	mobile             mobileView                // 设置窗口「手机」页与底栏在线浮窗状态

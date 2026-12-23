@@ -1254,5 +1254,7 @@ var zh = [][2]string{
 	{"cannot restore worktree while a Git operation is in progress", "Git 操作进行中，暂时无法恢复轮次快照"},
 	{"worktree snapshot is no longer available in this repository", "该轮次快照在仓库中已失效，无法恢复"},
 	{"worktree snapshot skipped", "当前仓库状态暂不支持轮次快照"},
+	{"invalid rule filename", "规则文件名格式无效"},
+	{"invalid memory filename", "记忆文件名格式无效"},
 	{"not found", "找不到"},
 }
