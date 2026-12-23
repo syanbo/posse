@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -17,59 +18,80 @@ import (
 	plan "posse/internal/usage"
 )
 
-func cmdUsage(e *env, args []string) error {
-	var st struct {
-		Usages     []plan.Usage `json:"usages"`
-		CodexError string       `json:"codexError"`
+type usageStatusOut struct {
+	Usages     []plan.Usage `json:"usages"`
+	CodexError string       `json:"codexError"`
+}
+
+func printUsageStatus(out io.Writer, st usageStatusOut) {
+	if st.CodexError != "" {
+		fmt.Fprintln(out, "codex usage refresh failed:", st.CodexError)
 	}
-	return e.do("usage.get", nil, &st, func() {
-		if st.CodexError != "" {
-			fmt.Fprintln(e.out, "codex usage refresh failed:", st.CodexError)
+	if len(st.Usages) == 0 {
+		fmt.Fprintln(out, "no usage yet: it updates as Claude, Codex, Grok or Antigravity run in Posse")
+		return
+	}
+	now := time.Now()
+	for _, u := range st.Usages {
+		head := u.Agent
+		var meta []string
+		if u.Plan != "" {
+			meta = append(meta, u.Plan)
 		}
-		if len(st.Usages) == 0 {
-			fmt.Fprintln(e.out, "no usage yet: it updates as Claude, Codex, Grok or Antigravity run in Posse")
-			return
+		if u.Account != "" {
+			meta = append(meta, u.Account)
 		}
-		now := time.Now()
-		for _, u := range st.Usages {
-			head := u.Agent
-			var meta []string
-			if u.Plan != "" {
-				meta = append(meta, u.Plan)
-			}
-			if u.Account != "" {
-				meta = append(meta, u.Account)
-			}
-			if len(meta) > 0 {
-				head += " (" + strings.Join(meta, ", ") + ")"
-			}
-			fmt.Fprintf(e.out, "%s, as of %s ago\n", head, now.Sub(time.UnixMilli(u.UpdatedAt)).Round(time.Minute))
-			for _, w := range u.Windows {
-				name := windowName(w.Minutes)
-				if w.Name != "" {
-					name = w.Name + " " + name
-				}
-				if w.Unknown {
-					fmt.Fprintf(e.out, "  %-10s awaiting update\n", name)
-					continue
-				}
-				line := fmt.Sprintf("  %-10s %3.0f%% used", name, w.Percent)
-				if w.ResetsAt > 0 {
-					line += ", resets " + time.UnixMilli(w.ResetsAt).Local().Format("Jan 2 15:04")
-				}
-				fmt.Fprintln(e.out, line)
-			}
-			if u.OnDemand != nil {
-				fmt.Fprintf(e.out, "  on-demand    $%.2f\n", u.OnDemand.Used/100)
-			}
-			if u.Resets != nil {
-				fmt.Fprintf(e.out, "  reset credits %d\n", u.Resets.Count)
-			}
-			if u.AICredits != nil {
-				fmt.Fprintf(e.out, "  AI credits   %d remaining\n", u.AICredits.Remaining)
-			}
+		if len(meta) > 0 {
+			head += " (" + strings.Join(meta, ", ") + ")"
 		}
-	})
+		fmt.Fprintf(out, "%s, as of %s ago\n", head, now.Sub(time.UnixMilli(u.UpdatedAt)).Round(time.Minute))
+		for _, w := range u.Windows {
+			name := windowName(w.Minutes)
+			if w.Name != "" {
+				name = w.Name + " " + name
+			}
+			if w.Unknown {
+				fmt.Fprintf(out, "  %-10s awaiting update\n", name)
+				continue
+			}
+			line := fmt.Sprintf("  %-10s %3.0f%% used", name, w.Percent)
+			if w.ResetsAt > 0 {
+				line += ", resets " + time.UnixMilli(w.ResetsAt).Local().Format("Jan 2 15:04")
+			}
+			fmt.Fprintln(out, line)
+		}
+		if u.OnDemand != nil {
+			fmt.Fprintf(out, "  on-demand    $%.2f\n", u.OnDemand.Used/100)
+		}
+		if u.Resets != nil {
+			fmt.Fprintf(out, "  reset credits %d\n", u.Resets.Count)
+		}
+		if u.AICredits != nil {
+			fmt.Fprintf(out, "  AI credits   %d remaining\n", u.AICredits.Remaining)
+		}
+	}
+}
+
+func cmdUsage(e *env, args []string) error {
+	var st usageStatusOut
+	return e.do("usage.get", nil, &st, func() { printUsageStatus(e.out, st) })
+}
+
+func cmdUsageRefresh(e *env, args []string) error {
+	fs := flag.NewFlagSet("usage refresh", flag.ContinueOnError)
+	agentName := fs.String("agent", "", "optional agent to refresh (codex)")
+	noForce := fs.Bool("no-force", false, "skip forced refresh when cache is still fresh")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse usage refresh [--agent codex] [--no-force]")
+	}
+	force := !*noForce
+	params := map[string]any{"agent": strings.TrimSpace(*agentName), "force": force}
+	var st usageStatusOut
+	return e.do("usage.refresh", params, &st, func() { printUsageStatus(e.out, st) })
 }
 
 func windowName(minutes int) string {

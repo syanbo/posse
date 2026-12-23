@@ -31,6 +31,22 @@ func cmdTraceList(e *env, args []string) error {
 	return e.do("trace.list", map[string]any{"workspace": *ws, "project": *project}, &ts, func() { printTraces(e.out, ts) })
 }
 
+func cmdTraceForget(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("trace forget", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "trace forget"); err != nil {
+		return err
+	}
+	var out struct {
+		Forgotten int `json:"forgotten"`
+	}
+	return e.do("trace.forget", map[string]any{"paths": pos}, &out, func() {
+		fmt.Fprintf(e.out, "forgot %d trace record(s) (files on disk are untouched)\n", out.Forgotten)
+	})
+}
+
 func printTraces(out io.Writer, ts []traceInfo) {
 	if len(ts) == 0 {
 		fmt.Fprintln(out, "no traces")

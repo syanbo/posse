@@ -2,15 +2,18 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -531,6 +534,181 @@ func cmdPluginLogs(e *env, args []string) error {
 	text := strings.Join(all, "\n")
 	return e.emit(map[string]any{"id": pos[0], "path": logPath, "content": text}, func() {
 		fmt.Fprintln(e.out, text)
+	})
+}
+
+func cmdPluginConfigGet(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("plugin config get", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "plugin config get"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse plugin config get <id>")
+	}
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return err
+	}
+	entries := reg.Dump(pos[0])
+	if len(entries) == 0 {
+		return fmt.Errorf("plugin %q not found", pos[0])
+	}
+	it := entries[0]
+	return e.emit(map[string]any{"id": it.ID, "settings": it.Settings, "sources": it.SettingSources}, func() {
+		if len(it.Settings) == 0 {
+			fmt.Fprintf(e.out, "(no settings for plugin %s)\n", it.ID)
+			return
+		}
+		keys := slices.Collect(maps.Keys(it.Settings))
+		slices.Sort(keys)
+		for _, k := range keys {
+			fmt.Fprintf(e.out, "%s = %v (from %s)\n", k, it.Settings[k], it.SettingSources[k])
+		}
+	})
+}
+
+// parsePluginSettingValue 按 manifest 中声明的类型解析和校验单个设置值。
+func parsePluginSettingValue(spec plugin.SettingSpec, raw string) (any, error) {
+	switch spec.Type {
+	case "bool":
+		v, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("setting %q expects bool, got %q", spec.Key, raw)
+		}
+		return v, nil
+	case "number":
+		v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err != nil {
+			return nil, fmt.Errorf("setting %q expects number, got %q", spec.Key, raw)
+		}
+		if spec.Min != nil && v < *spec.Min {
+			return nil, fmt.Errorf("setting %q must be >= %v", spec.Key, *spec.Min)
+		}
+		if spec.Max != nil && v > *spec.Max {
+			return nil, fmt.Errorf("setting %q must be <= %v", spec.Key, *spec.Max)
+		}
+		return v, nil
+	case "select":
+		for _, opt := range spec.Options {
+			if fmt.Sprint(opt) == raw {
+				return opt, nil
+			}
+		}
+		return nil, fmt.Errorf("setting %q value %q is not in allowed options", spec.Key, raw)
+	default:
+		return raw, nil
+	}
+}
+
+// cmdPluginConfigSet 先读再合并插件设置并通过 plugin.setSettings 写回（整表替换，并发写入以最后一次为准）。
+func cmdPluginConfigSet(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("plugin config set", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 2, "plugin config set"); err != nil {
+		return err
+	}
+	id := pos[0]
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return err
+	}
+	inst, ok := reg.Get(id)
+	if !ok {
+		return fmt.Errorf("plugin %q not found", id)
+	}
+	specs := map[string]plugin.SettingSpec{}
+	for _, sp := range inst.Manifest.Contributes.Settings {
+		specs[sp.Key] = sp
+	}
+	merged := map[string]any{}
+	for k, v := range inst.State.Settings {
+		merged[k] = v
+	}
+	for _, pair := range pos[1:] {
+		k, raw, hasEq := strings.Cut(pair, "=")
+		k = strings.TrimSpace(k)
+		if !hasEq || k == "" {
+			return fmt.Errorf("expected key=value, got %q", pair)
+		}
+		if len(specs) > 0 {
+			sp, known := specs[k]
+			if !known {
+				return fmt.Errorf("unknown setting %q for plugin %q", k, id)
+			}
+			val, verr := parsePluginSettingValue(sp, raw)
+			if verr != nil {
+				return verr
+			}
+			merged[k] = val
+		} else {
+			merged[k] = raw
+		}
+	}
+	var out map[string]bool
+	return e.do("plugin.setSettings", map[string]any{"id": id, "settings": merged}, &out, func() {
+		fmt.Fprintf(e.out, "updated settings for plugin %s\n", id)
+	})
+}
+
+func cmdPluginDevices(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("plugin devices", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse plugin devices")
+	}
+	var out struct {
+		Devices []plugin.DeviceInfo `json:"devices"`
+	}
+	return e.do("plugin.devices", nil, &out, func() {
+		if len(out.Devices) == 0 {
+			fmt.Fprintln(e.out, "no plugin devices")
+			return
+		}
+		w := tabwriter.NewWriter(e.out, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(w, "PLUGIN\tPLATFORM\tID\tSTATE\tKIND\tNAME")
+		for _, d := range out.Devices {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", d.PluginID, d.Platform, d.ID, d.State, d.Kind, d.Name)
+		}
+		w.Flush()
+	})
+}
+
+func cmdPluginDevice(e *env, args []string) error {
+	fs := flag.NewFlagSet("plugin device", flag.ContinueOnError)
+	payload := fs.String("payload", "", "optional JSON payload")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return need(nil, 2, "plugin device")
+	}
+	switch pos[1] {
+	case "device.boot", "device.shutdown", "device.connect", "device.pair", "device.disconnect", "device.discover", "device.manage", "device.tool":
+	default:
+		return fmt.Errorf("unsupported device action %q", pos[1])
+	}
+	params := map[string]any{"pluginId": pos[0], "method": pos[1]}
+	if p := strings.TrimSpace(*payload); p != "" {
+		if !json.Valid([]byte(p)) {
+			return fmt.Errorf("--payload must be valid JSON")
+		}
+		params["payload"] = json.RawMessage(p)
+	}
+	var res json.RawMessage
+	return e.do("plugin.deviceAction", params, &res, func() {
+		if len(res) == 0 {
+			fmt.Fprintln(e.out, "ok")
+			return
+		}
+		fmt.Fprintln(e.out, string(res))
 	})
 }
 

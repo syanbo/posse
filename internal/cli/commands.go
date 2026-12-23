@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/cheatsheet"
 	"posse/internal/daemon"
 	"posse/internal/lark"
 	"posse/internal/rpc"
@@ -376,6 +377,56 @@ func cmdDaemonPruneRuntimes(e *env, args []string) error {
 	})
 }
 
+func cmdDaemonMemory(e *env, args []string) error {
+	fs := flag.NewFlagSet("daemon memory", flag.ContinueOnError)
+	var expanded multiFlag
+	fs.Var(&expanded, "expand", "terminal ID to expand per-process breakdown (repeatable)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse daemon memory [--expand T]...")
+	}
+	var out rpc.DaemonMemoryResult
+	params := map[string]any{}
+	if len(expanded) > 0 {
+		params["expanded"] = []string(expanded)
+	}
+	return e.do("daemon.memory", params, &out, func() {
+		fmt.Fprintf(e.out, "total: %.1f MiB\n", float64(out.TotalKB)/1024)
+		for _, ws := range out.Workspaces {
+			fmt.Fprintf(e.out, "  workspace %s (%s): %.1f MiB\n", ws.Label, ws.ID, float64(ws.KB)/1024)
+			for _, tm := range ws.Terminals {
+				fmt.Fprintf(e.out, "    %s  %.1f MiB  %s\n", tm.ID, float64(tm.KB)/1024, tm.Title)
+			}
+		}
+		for _, pl := range out.Plugins {
+			fmt.Fprintf(e.out, "  plugin %s (pid %d): %.1f MiB\n", pl.ID, pl.PID, float64(pl.KB)/1024)
+		}
+		if out.Truncated {
+			fmt.Fprintln(e.out, "  (output truncated)")
+		}
+	})
+}
+
+func cmdDaemonAwake(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("daemon awake", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "daemon awake"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse daemon awake <off|auto|display>")
+	}
+	var out map[string]any
+	return e.do("awake.set", map[string]any{"mode": pos[0]}, &out, func() {
+		fmt.Fprintf(e.out, "keep-awake mode set to %s\n", pos[0])
+	})
+}
+
 // --- projects
 
 func cmdProjectAdd(e *env, args []string) error {
@@ -454,6 +505,20 @@ func cmdProjectRm(e *env, args []string) error {
 		for _, l := range r.Left {
 			fmt.Fprintf(e.out, "kept %s: the project directory is gone, so its uncommitted changes cannot be checked (pass --discard-files to delete it)\n", l)
 		}
+	})
+}
+
+func cmdProjectReorder(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("project reorder", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "project reorder"); err != nil {
+		return err
+	}
+	var ps []projectInfo
+	return e.do("project.reorder", map[string]any{"projects": pos}, &ps, func() {
+		fmt.Fprintf(e.out, "reordered %d project(s)\n", len(ps))
 	})
 }
 
@@ -594,6 +659,20 @@ func cmdWorkspaceShow(e *env, args []string) error {
 	}
 	var w workspaceInfo
 	return e.do("workspace.show", map[string]any{"workspace": pos[0]}, &w, func() { printWorkspaces(e.out, []workspaceInfo{w}) })
+}
+
+func cmdWorkspaceRelocate(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("workspace relocate", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return need(nil, 2, "workspace relocate")
+	}
+	var w workspaceInfo
+	return e.do("workspace.relocate", map[string]any{"workspace": pos[0], "path": filePath(pos[1])}, &w, func() {
+		fmt.Fprintf(e.out, "relocated workspace %s to %s\n", w.Label, w.Path)
+	})
 }
 
 func cmdWorkspaceCurrent(e *env, args []string) error {
@@ -822,6 +901,248 @@ func cmdTerminalClose(e *env, args []string) error {
 	}
 	return e.do("terminal.close", map[string]any{"terminal": pos[0], "graceMs": grace.Milliseconds()}, nil, func() {
 		fmt.Fprintf(e.out, "closed %s\n", pos[0])
+	})
+}
+
+// requireSelfFlag 在破坏性终端命令作用于调用方自身终端时要求显式传 --self，防止 agent 误杀自己。
+func requireSelfFlag(target string, allowSelf bool, action string) error {
+	if self := os.Getenv("POSSE_TERMINAL_ID"); self != "" && target == self && !allowSelf {
+		return fmt.Errorf("refusing to %s your own terminal %s without --self", action, target)
+	}
+	return nil
+}
+
+func cmdTerminalRename(e *env, args []string) error {
+	fs := flag.NewFlagSet("terminal rename", flag.ContinueOnError)
+	clearName := fs.Bool("clear", false, "reset custom terminal name to default")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "terminal rename"); err != nil {
+		return err
+	}
+	var name string
+	if !*clearName {
+		if len(pos) < 2 {
+			return fmt.Errorf("usage: posse terminal rename <terminal> (<name> | --clear)")
+		}
+		name = strings.Join(pos[1:], " ")
+	}
+	var t terminalInfo
+	return e.do("terminal.rename", map[string]any{"terminal": pos[0], "name": name}, &t, func() {
+		if name == "" {
+			fmt.Fprintf(e.out, "reset name of %s\n", pos[0])
+			return
+		}
+		fmt.Fprintf(e.out, "renamed %s to %q\n", pos[0], name)
+	})
+}
+
+func cmdTerminalPin(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("terminal pin", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "terminal pin"); err != nil {
+		return err
+	}
+	var out map[string]any
+	return e.do("terminal.pin", map[string]any{"terminal": pos[0], "pinned": true}, &out, func() {
+		fmt.Fprintf(e.out, "pinned %s\n", pos[0])
+	})
+}
+
+func cmdTerminalUnpin(e *env, args []string) error {
+	fs := flag.NewFlagSet("terminal unpin", flag.ContinueOnError)
+	ifNotParked := fs.Bool("if-not-parked", false, "refuse to remove if terminal is already parked")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "terminal unpin"); err != nil {
+		return err
+	}
+	var out map[string]any
+	return e.do("terminal.pin", map[string]any{
+		"terminal":    pos[0],
+		"pinned":      false,
+		"ifNotParked": *ifNotParked,
+	}, &out, func() {
+		fmt.Fprintf(e.out, "unpinned %s\n", pos[0])
+	})
+}
+
+func cmdTerminalPark(e *env, args []string) error {
+	fs := flag.NewFlagSet("terminal park", flag.ContinueOnError)
+	grace := fs.Duration("grace", 2*time.Second, "grace period before force killing")
+	self := fs.Bool("self", false, "allow parking your own terminal")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "terminal park"); err != nil {
+		return err
+	}
+	if err := requireSelfFlag(pos[0], *self, "park"); err != nil {
+		return err
+	}
+	var out map[string]any
+	return e.do("terminal.park", map[string]any{"terminal": pos[0], "graceMs": grace.Milliseconds()}, &out, func() {
+		fmt.Fprintf(e.out, "parked %s\n", pos[0])
+	})
+}
+
+func cmdTerminalResume(e *env, args []string) error {
+	fs := flag.NewFlagSet("terminal resume", flag.ContinueOnError)
+	cols := fs.Int("cols", 0, "")
+	rows := fs.Int("rows", 0, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "terminal resume"); err != nil {
+		return err
+	}
+	var t terminalInfo
+	return e.do("terminal.resume", map[string]any{"terminal": pos[0], "cols": *cols, "rows": *rows}, &t, func() {
+		fmt.Fprintf(e.out, "resumed %s (%s)\n", t.ID, terminalState(t))
+	})
+}
+
+func cmdTerminalRestart(e *env, args []string) error {
+	fs := flag.NewFlagSet("terminal restart", flag.ContinueOnError)
+	grace := fs.Duration("grace", 2*time.Second, "grace period before force killing")
+	cols := fs.Int("cols", 0, "")
+	rows := fs.Int("rows", 0, "")
+	self := fs.Bool("self", false, "allow restarting your own terminal")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "terminal restart"); err != nil {
+		return err
+	}
+	if err := requireSelfFlag(pos[0], *self, "restart"); err != nil {
+		return err
+	}
+	var t terminalInfo
+	return e.do("terminal.restart", map[string]any{
+		"terminal": pos[0],
+		"graceMs":  grace.Milliseconds(),
+		"cols":     *cols,
+		"rows":     *rows,
+	}, &t, func() {
+		fmt.Fprintf(e.out, "restarted %s (%s)\n", t.ID, terminalState(t))
+	})
+}
+
+func cmdTerminalClear(e *env, args []string) error {
+	fs := flag.NewFlagSet("terminal clear", flag.ContinueOnError)
+	redraw := fs.Bool("redraw", false, "trigger a redraw after clearing")
+	self := fs.Bool("self", false, "allow clearing your own terminal")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "terminal clear"); err != nil {
+		return err
+	}
+	if err := requireSelfFlag(pos[0], *self, "clear"); err != nil {
+		return err
+	}
+	var t terminalInfo
+	return e.do("terminal.clear", map[string]any{"terminal": pos[0], "redraw": *redraw}, &t, func() {
+		fmt.Fprintf(e.out, "cleared terminal buffer for %s\n", pos[0])
+	})
+}
+
+func cmdTerminalSeen(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("terminal seen", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "terminal seen"); err != nil {
+		return err
+	}
+	var out map[string]any
+	return e.do("terminal.seen", map[string]any{"terminal": pos[0]}, &out, func() {
+		fmt.Fprintf(e.out, "marked %s seen\n", pos[0])
+	})
+}
+
+func cmdTerminalCheatsheet(e *env, args []string) error {
+	fs := flag.NewFlagSet("terminal cheatsheet", flag.ContinueOnError)
+	agentName := fs.String("agent", "", "agent name (auto-detected from terminal if omitted)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "terminal cheatsheet"); err != nil {
+		return err
+	}
+	ag := strings.TrimSpace(*agentName)
+	if ag == "" {
+		var t terminalInfo
+		if err := e.call("terminal.get", map[string]any{"terminal": pos[0]}, &t); err != nil {
+			return err
+		}
+		ag = t.Agent
+	}
+	var info cheatsheet.TerminalInfo
+	return e.do("terminal.cheatsheet", map[string]any{"terminal": pos[0], "agent": ag}, &info, func() {
+		if info.Version != "" {
+			fmt.Fprintf(e.out, "version: %s\n", info.Version)
+		}
+		if len(info.Skills) == 0 {
+			fmt.Fprintln(e.out, "no skills available")
+			return
+		}
+		for _, sk := range info.Skills {
+			fmt.Fprintf(e.out, "%-24s  %s\n", sk.Name, sk.Description)
+		}
+	})
+}
+
+func cmdAgentModels(e *env, args []string) error {
+	fs := flag.NewFlagSet("agent models", flag.ContinueOnError)
+	refresh := fs.Bool("refresh", false, "bypass cache and refresh from the agent")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "agent models"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse agent models <agent> [--refresh]")
+	}
+	var list agent.ModelList
+	return e.do("agent.models", map[string]any{"agent": pos[0], "refresh": *refresh}, &list, func() {
+		if list.Error != "" {
+			fmt.Fprintf(e.out, "error: %s\n", list.Error)
+		}
+		if len(list.Models) == 0 {
+			fmt.Fprintf(e.out, "no models reported for %s\n", list.Agent)
+			return
+		}
+		for _, m := range list.Models {
+			mark := " "
+			if m.Default {
+				mark = "*"
+			}
+			line := fmt.Sprintf("%s %-32s", mark, m.ID)
+			if m.Label != "" && m.Label != m.ID {
+				line += "  " + m.Label
+			}
+			if len(m.Efforts) > 0 {
+				line += "  efforts=" + strings.Join(m.Efforts, ",")
+			}
+			if m.SupportsFast {
+				line += "  fast"
+			}
+			fmt.Fprintln(e.out, line)
+		}
 	})
 }
 

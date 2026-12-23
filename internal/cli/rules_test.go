@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"posse/internal/agent"
 	"posse/internal/plugin"
 )
 
@@ -41,5 +42,39 @@ func TestAllSubcommandsAcceptHelp(t *testing.T) {
 			}
 			_ = out
 		}
+	}
+}
+
+// TestAgentFlagUsageMatchesKnown 确认 CLI 帮助里列举的 --agent 多选枚举与 agent.Known 保持一致。
+func TestAgentFlagUsageMatchesKnown(t *testing.T) {
+	want := "--agent " + strings.Join(agent.Known, "|")
+	checked := 0
+	for _, cmd := range commands {
+		_, after, ok := strings.Cut(cmd.args, "--agent ")
+		if !ok {
+			continue
+		}
+		tok := strings.TrimRight(strings.Fields(after)[0], "])")
+		if !strings.Contains(tok, "|") || strings.HasPrefix(tok, "A|") {
+			continue
+		}
+		checked++
+		if !strings.Contains(cmd.args, want) {
+			t.Errorf("command %q args %q do not contain %q", cmd.name, cmd.args, want)
+		}
+	}
+	if checked < 4 {
+		t.Fatalf("expected at least 4 commands with expanded --agent enum, checked %d", checked)
+	}
+}
+
+// TestBotChatPositionalNotShadowed 验证新增 bot chat 子命令后，posse bot chat <bot> 仍能命中 bot chat。
+func TestBotChatPositionalNotShadowed(t *testing.T) {
+	got, rest := lookup([]string{"bot", "chat", "architect", "--workspace", "w_1"})
+	if got == nil || got.name != "bot chat" {
+		t.Fatalf("lookup(bot chat architect) = %v, want %q", got, "bot chat")
+	}
+	if len(rest) != 3 || rest[0] != "architect" {
+		t.Fatalf("rest = %v, want [architect --workspace w_1]", rest)
 	}
 }

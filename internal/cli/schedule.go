@@ -445,3 +445,69 @@ func cmdScheduleMemoryWrite(e *env, args []string) error {
 		fmt.Fprintln(e.out, "updated schedule memory")
 	})
 }
+
+func cmdScheduleLarkTargets(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("schedule lark-targets", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse schedule lark-targets")
+	}
+	var targets []struct {
+		BotID   string `json:"botId"`
+		BotName string `json:"botName"`
+		ChatID  string `json:"chatId"`
+		Label   string `json:"label"`
+	}
+	return e.do("schedule.larkTargets", nil, &targets, func() {
+		if len(targets) == 0 {
+			fmt.Fprintln(e.out, "no Feishu targets configured")
+			return
+		}
+		for _, t := range targets {
+			fmt.Fprintf(e.out, "%s  %s  %s\n", t.BotID, t.ChatID, t.Label)
+		}
+	})
+}
+
+func cmdScheduleMarkRead(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule mark-read", flag.ContinueOnError)
+	runID := fs.String("run", "", "specific schedule run ID")
+	unread := fs.Bool("unread", false, "mark the specified run as unread")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	rid := strings.TrimSpace(*runID)
+	if rid == "" && len(pos) == 0 {
+		return need(nil, 1, "schedule mark-read")
+	}
+	if len(pos) > 1 || (rid != "" && len(pos) > 0) {
+		return fmt.Errorf("usage: posse schedule mark-read (<schedule> | --run RUN [--unread])")
+	}
+	if *unread && rid == "" {
+		return fmt.Errorf("--unread requires --run <runId>")
+	}
+	params := map[string]any{}
+	if rid != "" {
+		params["runId"] = rid
+		if *unread {
+			params["unread"] = true
+		}
+	} else {
+		params["id"] = pos[0]
+	}
+	var out map[string]bool
+	return e.do("schedule.markRead", params, &out, func() {
+		if *unread {
+			fmt.Fprintf(e.out, "marked run %s unread\n", rid)
+			return
+		}
+		if rid != "" {
+			fmt.Fprintf(e.out, "marked run %s read\n", rid)
+			return
+		}
+		fmt.Fprintf(e.out, "marked schedule %s read\n", pos[0])
+	})
+}

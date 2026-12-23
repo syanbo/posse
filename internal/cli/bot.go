@@ -745,3 +745,219 @@ func cmdBotChatReset(e *env, args []string) error {
 		fmt.Fprintf(e.out, "reset %s -> %s\n", out.Archived, out.Discussion.Key)
 	})
 }
+
+func cmdBotDiscover(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot discover", flag.ContinueOnError)
+	ws := fs.String("workspace", "", "registered workspace ID or name")
+	dir := fs.String("dir", "", "registered workspace directory")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse bot discover [--workspace W | --dir D]")
+	}
+	params := map[string]any{
+		"workspace": strings.TrimSpace(*ws),
+	}
+	if d := strings.TrimSpace(*dir); d != "" {
+		params["dir"] = filePath(d)
+	}
+	var out struct {
+		Dir  string `json:"dir"`
+		Bots []struct {
+			Name        string `json:"name"`
+			Description string `json:"description,omitempty"`
+			Agent       string `json:"agent,omitempty"`
+			Source      string `json:"source,omitempty"`
+		} `json:"bots"`
+	}
+	if err := e.call("bot.discover", params, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		if len(out.Bots) == 0 {
+			fmt.Fprintln(e.out, "(no repository bot definitions found)")
+			return
+		}
+		for _, b := range out.Bots {
+			fmt.Fprintf(e.out, "%-18s  agent=%-11s  source=%s\n", b.Name, dash(b.Agent), b.Source)
+		}
+	})
+}
+
+func cmdBotGenerate(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot generate", flag.ContinueOnError)
+	locale := fs.String("locale", "", "preferred output locale (e.g. en, zh-Hans)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "bot generate"); err != nil {
+		return err
+	}
+	var out struct {
+		Role      store.Bot `json:"role"`
+		Soul      string    `json:"soul,omitempty"`
+		Generator string    `json:"generator"`
+	}
+	if err := e.call("bot.generate", map[string]any{
+		"prompt": strings.Join(pos, " "),
+		"locale": strings.TrimSpace(*locale),
+	}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "generated bot draft %q via %s (agent=%s perm=%s)\n", out.Role.Name, out.Generator, dash(out.Role.Agent), out.Role.Permission)
+		if out.Role.Description != "" {
+			fmt.Fprintf(e.out, "description: %s\n", out.Role.Description)
+		}
+	})
+}
+
+func cmdBotUsage(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("bot usage", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "bot usage"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse bot usage <bot>")
+	}
+	var out struct {
+		BotID       string                     `json:"botId"`
+		Discussions []store.BotDiscussionUsage `json:"discussions"`
+		Squads      []store.BotSquadUsage      `json:"squads"`
+		Schedules   []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Enabled bool   `json:"enabled"`
+		} `json:"schedules"`
+		LarkBots []struct {
+			Label string `json:"label"`
+		} `json:"larkBots"`
+		Terminals []struct {
+			ID          string `json:"id"`
+			WorkspaceID string `json:"workspaceId"`
+			Title       string `json:"title,omitempty"`
+		} `json:"terminals"`
+		DeleteBlockedBy []string `json:"deleteBlockedBy,omitempty"`
+	}
+	if err := e.call("bot.usage", map[string]string{"role": pos[0]}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "bot:         %s\n", out.BotID)
+		fmt.Fprintf(e.out, "discussions: %d\n", len(out.Discussions))
+		fmt.Fprintf(e.out, "squads:      %d\n", len(out.Squads))
+		fmt.Fprintf(e.out, "schedules:   %d\n", len(out.Schedules))
+		fmt.Fprintf(e.out, "feishu:      %d\n", len(out.LarkBots))
+		fmt.Fprintf(e.out, "terminals:   %d\n", len(out.Terminals))
+		if len(out.DeleteBlockedBy) > 0 {
+			fmt.Fprintf(e.out, "blocked by:  %s\n", strings.Join(out.DeleteBlockedBy, ", "))
+		}
+	})
+}
+
+func cmdBotChatCreate(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot chat create", flag.ContinueOnError)
+	ws := fs.String("workspace", "", "workspace ID or name")
+	title := fs.String("title", "", "optional chat title")
+	parent := fs.String("parent", "", "optional parent discussion key")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "bot chat create"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse bot chat create <bot> [--workspace W] [--title T] [--parent KEY]")
+	}
+	var out struct {
+		Discussion store.Discussion `json:"discussion"`
+		Member     store.Member     `json:"member"`
+		Created    bool             `json:"created"`
+	}
+	if err := e.call("bot.chat.create", map[string]any{
+		"role":        pos[0],
+		"workspaceId": strings.TrimSpace(*ws),
+		"title":       strings.TrimSpace(*title),
+		"parentKey":   strings.TrimSpace(*parent),
+		"caller":      os.Getenv("POSSE_TERMINAL_ID"),
+	}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "%s  %s  member=%s\n", out.Discussion.Key, out.Discussion.Title, out.Member.ID)
+	})
+}
+
+func cmdBotChatWorkspace(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("bot chat workspace", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return need(nil, 2, "bot chat workspace")
+	}
+	var out map[string]any
+	if err := e.call("bot.chat.workspace", map[string]any{
+		"discussion": pos[0],
+		"workspace":  pos[1],
+		"caller":     os.Getenv("POSSE_TERMINAL_ID"),
+	}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "updated workspace of %s to %s\n", pos[0], pos[1])
+	})
+}
+
+func cmdBotChatConfig(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot chat config", flag.ContinueOnError)
+	ws := fs.String("workspace", "", "workspace ID or name")
+	perm := fs.String("permission", "", "permission mode (readonly|ask|skip)")
+	model := fs.String("model", "", "model override")
+	effort := fs.String("effort", "", "reasoning effort override")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "bot chat config"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse bot chat config <discussion> [--workspace W] [--permission readonly|ask|skip] [--model M] [--effort E]")
+	}
+	params := map[string]any{
+		"discussion": pos[0],
+		"caller":     os.Getenv("POSSE_TERMINAL_ID"),
+	}
+	changed := false
+	fs.Visit(func(f *flag.Flag) {
+		changed = true
+		switch f.Name {
+		case "workspace":
+			params["workspace"] = *ws
+		case "permission":
+			params["permission"] = *perm
+		case "model":
+			params["model"] = *model
+		case "effort":
+			params["effort"] = *effort
+		}
+	})
+	if !changed {
+		return fmt.Errorf("nothing to change: pass --workspace, --permission, --model or --effort")
+	}
+	var out map[string]any
+	if err := e.call("bot.chat.config", params, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "updated bot chat config for %s\n", pos[0])
+	})
+}

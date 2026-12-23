@@ -243,6 +243,27 @@ func cmdHistoryResume(e *env, args []string) error {
 	})
 }
 
+func cmdHistoryTrash(e *env, args []string) error {
+	fs := flag.NewFlagSet("history trash", flag.ContinueOnError)
+	path := fs.String("path", "", "session transcript file path")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "history trash"); err != nil {
+		return err
+	}
+	if len(pos) > 1 || strings.TrimSpace(*path) == "" {
+		return fmt.Errorf("usage: posse history trash <session> --path P")
+	}
+	var res struct {
+		Trashed bool `json:"trashed"`
+	}
+	return e.do("history.trash", map[string]any{"session": pos[0], "path": strings.TrimSpace(*path)}, &res, func() {
+		fmt.Fprintf(e.out, "moved session %s to trash\n", pos[0])
+	})
+}
+
 // cmdHistoryIndex 在本进程里更新索引。常驻进程用 --progress 调用它，按行读进度。
 func cmdHistoryIndex(e *env, args []string) error {
 	fs := flag.NewFlagSet("history index", flag.ContinueOnError)

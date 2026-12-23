@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"posse/internal/rpc"
+	"posse/internal/store"
 )
 
 // 讨论（docs/features/discussions.md）：用户在讨论里 @ 成员发请求；成员的专用 worker 用
@@ -1053,5 +1054,113 @@ func cmdCollabQuota(e *env, args []string) error {
 	var r struct{ Quota, Used int64 }
 	return e.do("collab.quota", map[string]any{"bytes": mib << 20}, &r, func() {
 		fmt.Fprintf(e.out, "shared attachments from members: %d of %d MiB\n", r.Used>>20, r.Quota>>20)
+	})
+}
+
+// cmdDiscussionUpdate 修改讨论标题/描述/工作区；discussion.update 要求必传非空 title，
+// 未显式传 --title 或 --description 时先拉取当前值写回，避免被清空（并发写入以最后一次为准）。
+func cmdDiscussionUpdate(e *env, args []string) error {
+	fs := flag.NewFlagSet("discussion update", flag.ContinueOnError)
+	title := fs.String("title", "", "new discussion title")
+	desc := fs.String("description", "", "new discussion description")
+	ws := fs.String("workspace", "", "workspace ID or name (bot 1:1 chats only)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	key, err := discKey(pos, "discussion update")
+	if err != nil {
+		return err
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if !set["title"] && !set["description"] && !set["workspace"] {
+		return fmt.Errorf("nothing to change: pass --title, --description or --workspace")
+	}
+	nextTitle := *title
+	nextDesc := *desc
+	if !set["title"] || !set["description"] {
+		var cur struct {
+			Discussion discussionInfo `json:"discussion"`
+		}
+		if err := e.call("discussion.show", map[string]any{"discussion": key, "limit": 1}, &cur); err != nil {
+			return err
+		}
+		if !set["title"] {
+			nextTitle = cur.Discussion.Title
+		}
+		if !set["description"] {
+			nextDesc = cur.Discussion.Description
+		}
+	}
+	var updated discussionInfo
+	return e.do("discussion.update", map[string]any{
+		"discussion":  key,
+		"title":       nextTitle,
+		"description": nextDesc,
+		"workspace":   strings.TrimSpace(*ws),
+		"caller":      caller(),
+	}, &updated, func() {
+		fmt.Fprintf(e.out, "updated discussion %s (%s)\n", updated.Key, updated.Title)
+	})
+}
+
+func cmdDiscussionInterrupt(e *env, args []string) error {
+	fs := flag.NewFlagSet("discussion interrupt", flag.ContinueOnError)
+	prev := fs.String("prev", "", "optional previous execution ID to interrupt")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "discussion interrupt"); err != nil {
+		return err
+	}
+	var x discExec
+	return e.do("discussion.interrupt_prev", map[string]any{
+		"execution": pos[0],
+		"prevExec":  strings.TrimSpace(*prev),
+		"caller":    caller(),
+	}, &x, func() {
+		fmt.Fprintf(e.out, "interrupted predecessor for %s (state=%s)\n", x.ID, x.State)
+	})
+}
+
+func cmdDiscussionReorder(e *env, args []string) error {
+	fs := flag.NewFlagSet("discussion reorder", flag.ContinueOnError)
+	member := fs.String("member", "", "member ID (optional for bot 1:1 chats)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 2, "discussion reorder"); err != nil {
+		return err
+	}
+	var out struct {
+		Executions []discExec `json:"executions"`
+	}
+	return e.do("discussion.queue.reorder", map[string]any{
+		"discussion": pos[0],
+		"member":     strings.TrimSpace(*member),
+		"executions": pos[1:],
+		"caller":     caller(),
+	}, &out, func() {
+		fmt.Fprintf(e.out, "reordered %d queued execution(s)\n", len(out.Executions))
+	})
+}
+
+func cmdDiscussionTrace(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("discussion trace", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "discussion trace"); err != nil {
+		return err
+	}
+	var tr store.ExecTrace
+	return e.do("discussion.execution.trace", map[string]any{"execution": pos[0]}, &tr, func() {
+		fmt.Fprintf(e.out, "execution: %s  agent=%s  events=%d  finalized=%v\n", tr.ExecID, dash(tr.Agent), tr.EventCount, tr.Finalized)
+		if tr.Summary.Tools > 0 {
+			fmt.Fprintf(e.out, "tools:     %d\n", tr.Summary.Tools)
+		}
 	})
 }

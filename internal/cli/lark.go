@@ -1012,3 +1012,85 @@ func cmdLarkStyle(e *env, args []string) error {
 		}
 	})
 }
+
+func cmdLarkStatus(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("lark status", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse lark status")
+	}
+	var out struct {
+		Revision    int64            `json:"revision"`
+		OwnerOpenID string           `json:"ownerOpenId"`
+		Statuses    []lark.BotStatus `json:"statuses"`
+	}
+	if err := e.call("lark.status", nil, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		if out.OwnerOpenID != "" {
+			fmt.Fprintf(e.out, "owner: %s  rev=%d\n", out.OwnerOpenID, out.Revision)
+		}
+		if len(out.Statuses) == 0 {
+			fmt.Fprintln(e.out, "(no active Feishu gateways)")
+			return
+		}
+		for _, st := range out.Statuses {
+			state := "stopped"
+			switch {
+			case st.MsgReady && st.CardReady:
+				state = "ready"
+			case st.Running:
+				state = "connecting"
+			}
+			line := fmt.Sprintf("%-14s  [%s]", st.ID, state)
+			if st.PendingDrafts > 0 {
+				line += fmt.Sprintf("  drafts=%d", st.PendingDrafts)
+			}
+			if st.LastError != "" {
+				line += "  err=" + st.LastError
+			}
+			fmt.Fprintln(e.out, line)
+		}
+	})
+}
+
+func cmdLarkChatSenders(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("lark chat senders", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return need(nil, 2, "lark chat senders")
+	}
+	listed, err := loadLarkBots(e)
+	if err != nil {
+		return err
+	}
+	bot, ok := findLarkBot(listed.Bots, pos[0])
+	if !ok {
+		return fmt.Errorf("lark chat senders: bot %q not found", pos[0])
+	}
+	var out lark.ChatSendersResult
+	if err := e.call("lark.bots.chat.senders", map[string]any{
+		"botId":  bot.ID,
+		"chatId": strings.TrimSpace(pos[1]),
+	}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		if len(out.Senders) == 0 {
+			fmt.Fprintln(e.out, "(no senders found)")
+			return
+		}
+		for _, s := range out.Senders {
+			kind := s.SenderType
+			if kind == "" {
+				kind = "user"
+			}
+			fmt.Fprintf(e.out, "%-8s  %-28s  %s\n", kind, s.ID, s.Name)
+		}
+	})
+}
