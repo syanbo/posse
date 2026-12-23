@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"posse/internal/agent"
 	"posse/internal/rpc"
@@ -959,5 +960,94 @@ func cmdBotChatConfig(e *env, args []string) error {
 	}
 	return e.emit(out, func() {
 		fmt.Fprintf(e.out, "updated bot chat config for %s\n", pos[0])
+	})
+}
+
+// cmdBotChatSend 打开机器人 1:1 直聊并发送消息，可选等待回复/收敛（受 discussion.post userOnly 限制，task worker 不可调用）。
+func cmdBotChatSend(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot chat send", flag.ContinueOnError)
+	ws := fs.String("workspace", "", "optional workspace ID or name")
+	wait := fs.Bool("wait", false, "wait until the bot replies or settles")
+	until := fs.String("until", "settled", "wait condition when --wait is set (reply|question|permission|settled)")
+	timeout := fs.Duration("timeout", 10*time.Minute, "wait timeout when --wait is set")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 2, "bot chat send"); err != nil {
+		return err
+	}
+	botSel := pos[0]
+	body := strings.TrimSpace(strings.Join(pos[1:], " "))
+	if body == "" {
+		return fmt.Errorf("usage: posse bot chat send <bot> <text> [--workspace W] [--wait] [--until reply|question|permission|settled] [--timeout 10m]")
+	}
+
+	var opened struct {
+		Discussion store.Discussion `json:"discussion"`
+		Member     store.Member     `json:"member"`
+		Created    bool             `json:"created"`
+	}
+	if err := e.call("bot.chat.open", map[string]string{
+		"role":        botSel,
+		"workspaceId": strings.TrimSpace(*ws),
+		"caller":      os.Getenv("POSSE_TERMINAL_ID"),
+	}, &opened); err != nil {
+		return err
+	}
+
+	var posted struct {
+		Message    discMsg    `json:"message"`
+		Execution  *discExec  `json:"execution,omitempty"`
+		Executions []discExec `json:"executions,omitempty"`
+	}
+	if err := e.call("discussion.post", map[string]any{
+		"discussion": opened.Discussion.Key,
+		"body":       body,
+		"caller":     caller(),
+	}, &posted); err != nil {
+		return err
+	}
+
+	var waitRes *discWaitOut
+	if *wait {
+		execIDs := make([]string, 0, len(posted.Executions))
+		for _, x := range posted.Executions {
+			if x.ID != "" {
+				execIDs = append(execIDs, x.ID)
+			}
+		}
+		if len(execIDs) == 0 && posted.Execution != nil && posted.Execution.ID != "" {
+			execIDs = append(execIDs, posted.Execution.ID)
+		}
+		wparams := map[string]any{
+			"discussion": opened.Discussion.Key,
+			"afterSeq":   posted.Message.Seq,
+			"until":      strings.TrimSpace(*until),
+			"timeoutMs":  timeout.Milliseconds(),
+		}
+		if len(execIDs) > 0 {
+			wparams["executions"] = execIDs
+		}
+		var wr discWaitOut
+		if err := e.callWait("discussion.wait", wparams, &wr); err != nil {
+			return err
+		}
+		waitRes = &wr
+	}
+
+	out := map[string]any{
+		"discussion": opened.Discussion,
+		"message":    posted.Message,
+		"executions": posted.Executions,
+	}
+	if waitRes != nil {
+		out["wait"] = waitRes
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "sent #%d to %s (%s)\n", posted.Message.Seq, opened.Discussion.Key, opened.Discussion.Title)
+		if waitRes != nil {
+			printDiscWait(e.out, *waitRes)
+		}
 	})
 }

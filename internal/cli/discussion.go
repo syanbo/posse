@@ -1164,3 +1164,61 @@ func cmdDiscussionTrace(e *env, args []string) error {
 		}
 	})
 }
+
+type discWaitCursorOut struct {
+	MsgSeq   int64            `json:"msgSeq"`
+	Rev      int64            `json:"rev"`
+	ExecRevs map[string]int64 `json:"execRevs,omitempty"`
+}
+
+type discWaitOut struct {
+	Discussion  string            `json:"discussion"`
+	Matched     string            `json:"matched"`
+	Messages    []discMsg         `json:"messages,omitempty"`
+	Executions  []discExec        `json:"executions,omitempty"`
+	Permissions []permRequestOut  `json:"permissions,omitempty"`
+	Cursor      discWaitCursorOut `json:"cursor"`
+}
+
+func printDiscWait(out io.Writer, r discWaitOut) {
+	fmt.Fprintf(out, "discussion %s matched=%s (msgSeq=%d rev=%d)\n", r.Discussion, r.Matched, r.Cursor.MsgSeq, r.Cursor.Rev)
+	for _, p := range r.Permissions {
+		fmt.Fprintf(out, "  permission %s (%s %s): %s\n", p.ID, p.Agent, p.Tool, p.Summary)
+	}
+	for _, m := range r.Messages {
+		fmt.Fprintf(out, "  #%d [%s] %s: %s\n", m.Seq, m.Kind, m.AuthorName, strings.TrimSpace(m.Body))
+	}
+	for _, x := range r.Executions {
+		fmt.Fprintf(out, "  exec %s state=%s member=%s\n", x.ID, x.State, x.Member)
+	}
+}
+
+func cmdDiscussionWait(e *env, args []string) error {
+	fs := flag.NewFlagSet("discussion wait", flag.ContinueOnError)
+	var execs multiFlag
+	fs.Var(&execs, "exec", "execution ID to track (repeatable)")
+	root := fs.String("root", "", "root execution ID (tracks entire chained mention tree)")
+	afterSeq := fs.Int64("after-seq", 0, "only consider messages after this sequence number")
+	until := fs.String("until", "", "condition: reply|question|permission|settled")
+	timeout := fs.Duration("timeout", 10*time.Minute, "wait timeout")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	key, err := discKey(pos, "discussion wait")
+	if err != nil {
+		return err
+	}
+	params := map[string]any{
+		"discussion": key,
+		"afterSeq":   *afterSeq,
+		"until":      strings.TrimSpace(*until),
+		"root":       strings.TrimSpace(*root),
+		"timeoutMs":  timeout.Milliseconds(),
+	}
+	if len(execs) > 0 {
+		params["executions"] = []string(execs)
+	}
+	var res discWaitOut
+	return e.doWait("discussion.wait", params, &res, func() { printDiscWait(e.out, res) })
+}

@@ -1362,6 +1362,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("discussion.member.remove", d.discMemberRemove)
 	srv.Handle("discussion.member.restart", d.discMemberRestart)
 	srv.Handle("discussion.post", d.discPost)
+	srv.Handle("discussion.wait", d.discWait)
 	srv.Handle("discussion.answer", d.discAnswer)
 	srv.Handle("discussion.key", d.discKey)
 	srv.Handle("discussion.search", d.discSearch)

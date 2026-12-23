@@ -75,8 +75,8 @@ func (e *env) do(method string, params, v any, human func()) error {
 }
 
 // doWait 是长等待版的 do：常驻进程交接给新进程（或重启）打断等待时，换到新进程上接着等，
-// 超时按剩下的时间算。task.ask 打断时带回问题 ID，改成 resume，不再问一遍。
-func (e *env) doWait(method string, params map[string]any, v any, human func()) error {
+// callWait 执行可重发长等待 RPC 并解码到 v，不直接输出（供复合命令内部串联使用）。
+func (e *env) callWait(method string, params map[string]any, v any) error {
 	start := time.Now()
 	total, _ := params["timeoutMs"].(int64)
 	var raw json.RawMessage
@@ -95,7 +95,6 @@ func (e *env) doWait(method string, params map[string]any, v any, human func()) 
 				params["resume"] = data.Resume
 			}
 		}
-		// 不知道问题有没有记下时不重发，免得重复提问
 		if method == "task.ask" && params["resume"] == "" {
 			return err
 		}
@@ -107,6 +106,18 @@ func (e *env) doWait(method string, params map[string]any, v any, human func()) 
 			params["timeoutMs"] = left
 		}
 		time.Sleep(300 * time.Millisecond)
+	}
+	if v != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, v)
+	}
+	return nil
+}
+
+// 超时按剩下的时间算。task.ask 打断时带回问题 ID，改成 resume，不再问一遍。
+func (e *env) doWait(method string, params map[string]any, v any, human func()) error {
+	var raw json.RawMessage
+	if err := e.callWait(method, params, &raw); err != nil {
+		return err
 	}
 	if v != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, v); err != nil {
