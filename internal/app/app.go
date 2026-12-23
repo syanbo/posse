@@ -376,6 +376,7 @@ type app struct {
 	webModalOpen    bool
 	lastDark        bool
 	pendingWebPaste *pendingWebPaste
+	pendingSkill    *pendingSkillRename
 	// 快捷键（keymap.go）：keyRec 是设置页里正在录的一项，keysVer 在改了快捷键后加一，edBind 是按它缓存的编辑器按键
 	keyRec     *keyRecording
 	keyQuery   string // 设置页快捷键的搜索词
@@ -1459,7 +1460,7 @@ func (a *app) openTerminal(workspaceID, terminalID string) {
 		a.autoSaveActiveDoc(prevW)
 	}
 	w := a.workspace(workspaceID)
-	if workspaceID == a.selected {
+	if workspaceID == a.selected && len(a.cols) > 0 {
 		a.clearParkedPreviewForKey(w, terminalID)
 	} else {
 		a.clearParkedPreview()

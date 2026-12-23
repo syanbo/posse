@@ -820,6 +820,7 @@ func (a *app) syncFrame(c *ui.Context, gitPollCancel, rolesPollCancel *func()) {
 	// 避免切离终端子 Tab、切到日程/历史或空页后 a.viewing 残留。
 	a.markRead(a.activeViewedTerminal())
 	a.flushPendingWebPaste()
+	a.flushPendingSkillRename()
 	// 拖着的分隔线上一拍没画（那一层收起、变了样、切走）：松手时不再画它，拖的状态在这里放掉
 	if (strings.HasPrefix(a.resizingSplit, "split") || a.splitDbl != "") && !a.gripDrawn {
 		a.resizingSplit, a.splitGrab, a.splitDbl = "", 0, ""
@@ -4578,6 +4579,11 @@ func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, rev
 				reveal()
 			}
 			a.startRename(l, term)
+		}
+		if canSkillRename(term, canWrite) {
+			if m.Item(l.TabRenameWithSkill(skillRenameCommand(term.Agent))).Icon(iconSkill).Chosen() {
+				a.renameWithSkill(l, term)
+			}
 		}
 		if term.Name != "" && m.Item(l.TabResetName()).Icon(iconRollback).Chosen() {
 			a.renameTerminal(term.ID, "")

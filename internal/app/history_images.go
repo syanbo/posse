@@ -90,6 +90,8 @@ func (a *app) closeTargetPreviews() {
 	a.clearParkedPreview()
 	a.closeAllCardViews()
 	a.resumingParked = nil
+	a.pendingWebPaste = nil
+	a.pendingSkill = nil
 	a.markDirty()
 }
 

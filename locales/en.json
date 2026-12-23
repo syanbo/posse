@@ -8588,6 +8588,15 @@
   "@tabRename": {
     "description": "Tab context menu item."
   },
+  "tabRenameWithSkill": "Rename with {cmd}",
+  "@tabRenameWithSkill": {
+    "description": "Context menu item on a running agent session to invoke the posse-rename skill in the terminal.",
+    "placeholders": {
+      "cmd": {
+        "type": "String"
+      }
+    }
+  },
   "tabUnpin": "Unpin",
   "@tabUnpin": {
     "description": "Context menu item to unpin a pinned agent session."

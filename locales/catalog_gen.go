@@ -26385,6 +26385,24 @@ func (msgs Messages) TabRename() string {
 	return Catalog.Format(msgs.locale, "tabRename", nil)
 }
 
+// TabRenameWithSkill says "Rename with {cmd}"
+// in the language the app shows.
+//
+// Context menu item on a running agent session to invoke the posse-rename
+// skill in the terminal.
+func TabRenameWithSkill(cmd string) string {
+	return Catalog.Say("tabRenameWithSkill", map[string]any{"cmd": cmd})
+}
+
+// TabRenameWithSkill says "Rename with {cmd}"
+// in the language of msgs.
+//
+// Context menu item on a running agent session to invoke the posse-rename
+// skill in the terminal.
+func (msgs Messages) TabRenameWithSkill(cmd string) string {
+	return Catalog.Format(msgs.locale, "tabRenameWithSkill", map[string]any{"cmd": cmd})
+}
+
 // TabUnpin says "Unpin"
 // in the language the app shows.
 //

@@ -126,6 +126,11 @@ func (a *app) termMenuWithState(lm locales.Messages, m *popMenu, v *termView, st
 		if m.Item(lm.TabRename()).Icon(iconPencil).Chosen() {
 			a.startRename(lm, *st.term)
 		}
+		if canSkillRename(*st.term, st.canWrite) && !st.readOnly {
+			if m.Item(lm.TabRenameWithSkill(skillRenameCommand(st.term.Agent))).Icon(iconSkill).Chosen() {
+				a.renameWithSkill(lm, *st.term)
+			}
+		}
 		menuCopyItem(m, lm.TabCopyTerminalId(), st.term.ID)
 		if sid := sessionID(*st.term); sid != "" {
 			menuCopyItem(m, lm.TermCopySessionId(), sid)
