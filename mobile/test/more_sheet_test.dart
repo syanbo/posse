@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
@@ -6,6 +7,7 @@ import 'package:posse_mobile/history/models.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/ui/widgets.dart';
 import 'package:posse_mobile/workspace/models.dart';
 import 'package:posse_mobile/workspace/session_actions.dart';
 
@@ -476,5 +478,426 @@ void main() {
     expect(find.text('快速重启会话'), findsNothing);
     expect(find.text('重命名…'), findsNothing);
     expect(find.text('关闭会话'), findsNothing);
+  });
+
+  testWidgets('full 11-item session more sheet fits compactly on a phone screen without clipping close button', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const tab = SessionTab(
+      worktreeId: 'p1::w1',
+      title: '1222 | 调研',
+      terminalId: 't_8995be09',
+      agent: 'antigravity',
+      sessionId: '64d6ddd2-93fc-44a4-a8c0-f5cfa20d1839',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            padding: const EdgeInsets.only(top: 47, bottom: 34),
+          ),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showSessionMore(
+                context,
+                tab: tab,
+                switchLabel: '切换到对话',
+                media: true,
+                tools: true,
+                desk: false,
+                onDesk: (_) {},
+                supportsPin: true,
+                supportsRename: true,
+                supportsRestart: true,
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    final sheetRect = tester.getRect(find.byType(BottomSheet));
+    // 完整 11 项菜单压缩后应明显低于原先的 ~810pt（不超过 620pt）
+    expect(sheetRect.height, lessThanOrEqualTo(620));
+    // 末项「关闭会话」整行（含触控底边）无需滚动即可完整展示在底部安全区上方
+    final closeTileRect = tester.getRect(
+      find.ancestor(
+        of: find.text('关闭会话'),
+        matching: find.byType(RowTile),
+      ),
+    );
+    expect(closeTileRect.bottom, lessThanOrEqualTo(844 - 34));
+    // 会话 ID 与标题处于同一行展示
+    final copyTitleRect = tester.getRect(find.text('复制会话 ID'));
+    final copySidRect = tester.getRect(
+      find.text('64d6ddd2-93fc-44a4-a8c0-f5cfa20d1839'),
+    );
+    expect((copyTitleRect.center.dy - copySidRect.center.dy).abs(), lessThan(4));
+  });
+
+  testWidgets('RowTile and PosseSwitch preserve default 60pt/padded sizing while compact mode shrinks height', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.light),
+        home: Scaffold(
+          body: Column(
+            children: [
+              RowTile(
+                key: const Key('default-tile'),
+                title: const Text('Default'),
+                onTap: () {},
+              ),
+              RowTile(
+                key: const Key('compact-tile'),
+                compact: true,
+                title: const Text('Compact'),
+                onTap: () {},
+              ),
+              Padding(
+                key: const Key('settings-toggle-row'),
+                padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+                child: Row(
+                  children: [
+                    const Expanded(child: Text('Setting')),
+                    PosseSwitch(
+                      key: const Key('default-switch'),
+                      value: true,
+                      onChanged: (_) {},
+                    ),
+                  ],
+                ),
+              ),
+              PosseSwitch(
+                key: const Key('compact-switch'),
+                compact: true,
+                value: true,
+                onChanged: (_) {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.getSize(find.byKey(const Key('default-tile'))).height, 60);
+    expect(tester.getSize(find.byKey(const Key('compact-tile'))).height, 44);
+    expect(
+      tester.getSize(find.byKey(const Key('settings-toggle-row'))).height,
+      60,
+    );
+
+    final defaultSwitch = tester.widget<Switch>(
+      find.descendant(
+        of: find.byKey(const Key('default-switch')),
+        matching: find.byType(Switch),
+      ),
+    );
+    final compactSwitch = tester.widget<Switch>(
+      find.descendant(
+        of: find.byKey(const Key('compact-switch')),
+        matching: find.byType(Switch),
+      ),
+    );
+    expect(defaultSwitch.materialTapTargetSize, isNull);
+    expect(
+      compactSwitch.materialTapTargetSize,
+      MaterialTapTargetSize.shrinkWrap,
+    );
+    expect(tester.getSize(find.byKey(const Key('default-switch'))).height, 48);
+    expect(tester.getSize(find.byKey(const Key('compact-switch'))).height, 40);
+  });
+
+  testWidgets('narrow screen, scaled English text, and ultra-narrow split width avoid overflow and preserve titles', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    const tab = SessionTab(
+      worktreeId: 'p1::w1',
+      title: 'Demo',
+      terminalId: 't_8995be09',
+      agent: 'antigravity',
+      sessionId: '64d6ddd2-93fc-44a4-a8c0-f5cfa20d1839',
+      taskId: 'k_2eea3736',
+    );
+
+    Future<void> pumpMenu({
+      required Size size,
+      double scale = 1.0,
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: TextScaler.linear(scale),
+            ),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showSessionMore(
+                  context,
+                  tab: tab,
+                  desk: false,
+                  onDesk: (_) {},
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
+    // 1. 320pt 窄屏 + 英文 1.0x：主操作标题优先完整展示，不被 UUID 反客为主挤占；电脑布局副标题保留 2 行说明
+    await pumpMenu(size: const Size(320, 640));
+    final enTitleRect = tester.getRect(find.text('Copy Terminal ID'));
+    final enSidRect = tester.getRect(
+      find.text('64d6ddd2-93fc-44a4-a8c0-f5cfa20d1839'),
+    );
+    expect(enTitleRect.width, greaterThan(110));
+    expect(enTitleRect.width, greaterThan(enSidRect.width));
+    final subtitleCtx = tester.element(
+      find.text('Shrinks to the screen width; pinch to zoom, then drag to scroll'),
+    );
+    expect(DefaultTextStyle.of(subtitleCtx).maxLines, 2);
+    Navigator.of(subtitleCtx).pop();
+    await tester.pumpAndSettle();
+
+    // 2. 375pt + 1.6x 系统大字号：不溢出，且主标题仍占行内主要宽度
+    await pumpMenu(size: const Size(375, 667), scale: 1.6);
+    final scaledTitleRect = tester.getRect(find.text('Copy Session ID'));
+    final scaledSidRect = tester.getRect(
+      find.text('64d6ddd2-93fc-44a4-a8c0-f5cfa20d1839'),
+    );
+    expect(scaledTitleRect.width, greaterThan(scaledSidRect.width));
+    Navigator.of(tester.element(find.text('Copy Session ID'))).pop();
+    await tester.pumpAndSettle();
+
+    // 3. 200pt 极端分屏窄窗（小于旧版 96 + 150 = 246pt 阈值）：不发生水平 RenderFlex 溢出
+    await pumpMenu(size: const Size(200, 568), scale: 1.3);
+    expect(find.byType(BottomSheet), findsOneWidget);
+  });
+
+  testWidgets('sheet drag handle stays pinned above scroll view on short screens and supports semantic dismiss', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    tester.view.physicalSize = const Size(375, 480);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    try {
+      const fullTab = SessionTab(
+        worktreeId: 'p1::w1',
+        title: 'Worker',
+        customName: 'Worker',
+        terminalId: 't_8995be09',
+        agent: 'antigravity',
+        sessionId: '64d6ddd2-93fc-44a4-a8c0-f5cfa20d1839',
+        taskId: 'k_2eea3736',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showSessionMore(
+                  context,
+                  tab: fullTab,
+                  switchLabel: '切换到对话',
+                  media: true,
+                  tools: true,
+                  desk: false,
+                  onDesk: (_) {},
+                  supportsPin: true,
+                  supportsRename: true,
+                  supportsRestart: true,
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      final handleFinder = find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.bySemanticsLabel(
+          MaterialLocalizations.of(
+            tester.element(find.byType(BottomSheet)),
+          ).modalBarrierDismissLabel,
+        ),
+      );
+      expect(handleFinder, findsOneWidget);
+      final handleBefore = tester.getRect(handleFinder);
+      final scrollBefore = tester.getRect(find.byType(SingleChildScrollView));
+      expect(handleBefore.bottom, lessThanOrEqualTo(scrollBefore.top + 0.01));
+
+      // 列表上滑滚动后，顶部拖拽条位置固定不变，不随列表滚出视口
+      await tester.drag(
+        find.byType(SingleChildScrollView),
+        const Offset(0, -180),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getRect(handleFinder), handleBefore);
+
+      // 读屏双击（SemanticsAction.tap）可直接收起底部面板
+      final handleNode = tester.getSemantics(handleFinder);
+      handleNode.owner!.performAction(handleNode.id, SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('showHistoryMore renders inline session ID, hides resume for Cursor IDE chats, and copies actions', (
+    tester,
+  ) async {
+    String? copied;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    const emptySession = HistorySession(
+      agent: 'codex',
+      id: '',
+      title: 'Empty',
+      cwd: '/tmp/repo',
+      branch: 'main',
+      updatedAt: null,
+      messages: 1,
+      path: '',
+    );
+    const cliSession = HistorySession(
+      agent: 'codex',
+      id: '64d6ddd2-93fc-44a4-a8c0-f5cfa20d1839',
+      title: 'CLI Session',
+      cwd: '/tmp/repo',
+      branch: 'main',
+      updatedAt: null,
+      messages: 4,
+      path: '/Users/x/.codex/sessions/1.jsonl',
+    );
+    const cursorSession = HistorySession(
+      agent: 'grok',
+      id: 'comp-cursor-1',
+      title: 'Cursor IDE',
+      cwd: '/tmp/repo',
+      branch: 'main',
+      updatedAt: null,
+      messages: 2,
+      path:
+          '/Users/x/Library/Application Support/Cursor/User/globalStorage/composer/comp-cursor-1',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(
+              children: [
+                TextButton(
+                  onPressed: () => showHistoryMore(context, emptySession),
+                  child: const Text('empty-history'),
+                ),
+                TextButton(
+                  onPressed: () => showHistoryMore(context, cliSession),
+                  child: const Text('cli-history'),
+                ),
+                TextButton(
+                  onPressed: () => showHistoryMore(context, cursorSession),
+                  child: const Text('cursor-history'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 1. 空 ID 直接早退不弹窗
+    await tester.tap(find.text('empty-history'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+
+    // 2. 常规 CLI 历史会话：同行展示会话 ID，三项复制均写入预期内容
+    await tester.tap(find.text('cli-history'));
+    await tester.pumpAndSettle();
+    final titleRect = tester.getRect(find.text('复制会话 ID'));
+    final sidRect = tester.getRect(find.text(cliSession.id));
+    expect((titleRect.center.dy - sidRect.center.dy).abs(), lessThan(4));
+    expect(find.text('复制恢复命令'), findsOneWidget);
+    expect(find.text('复制交接'), findsOneWidget);
+
+    await tester.tap(find.text('复制会话 ID'));
+    await tester.pumpAndSettle();
+    expect(copied, cliSession.id);
+
+    await tester.tap(find.text('cli-history'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制恢复命令'));
+    await tester.pumpAndSettle();
+    expect(copied, historyResumeCommand(cliSession));
+
+    await tester.tap(find.text('cli-history'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制交接'));
+    await tester.pumpAndSettle();
+    expect(copied, historyHandoffText(cliSession));
+
+    // 3. Cursor IDE 历史会话：隐藏「复制恢复命令」，保留其余两项
+    await tester.tap(find.text('cursor-history'));
+    await tester.pumpAndSettle();
+    expect(find.text('复制会话 ID'), findsOneWidget);
+    expect(find.text('复制恢复命令'), findsNothing);
+    expect(find.text('复制交接'), findsOneWidget);
   });
 }

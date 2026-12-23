@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -376,247 +378,370 @@ Future<String?> showSessionMore(
   var on = desk ?? false;
   return showModalBottomSheet<String>(
     context: context,
-    showDragHandle: true,
+    showDragHandle: false,
     isScrollControlled: true,
     useSafeArea: true,
     constraints: BoxConstraints(
       maxHeight: MediaQuery.sizeOf(context).height * 0.85,
     ),
-    builder: (sheet) {
-      final c = PosseColors.of(sheet);
-      final l = sheet.l10n;
-      final bottom = MediaQuery.paddingOf(sheet).bottom;
-      final sid = tab.sessionId;
-      final hasSid = sid != null && sid.isNotEmpty;
-      final tid = tab.taskId;
-      final hasTid = tid != null && tid.isNotEmpty;
-      final hasCustomName =
-          tab.customName != null && tab.customName!.isNotEmpty;
+    builder: (sheet) => LayoutBuilder(
+      builder: (sheet, box) {
+        final c = PosseColors.of(sheet);
+        final l = sheet.l10n;
+        final bottom = MediaQuery.paddingOf(sheet).bottom;
+        final sid = tab.sessionId;
+        final hasSid = sid != null && sid.isNotEmpty;
+        final tid = tab.taskId;
+        final hasTid = tid != null && tid.isNotEmpty;
+        final hasCustomName =
+            tab.customName != null && tab.customName!.isNotEmpty;
+        final sheetWidth = box.maxWidth.isFinite
+            ? box.maxWidth
+            : MediaQuery.sizeOf(sheet).width;
+        final idMaxWidth = _trailingIdMaxWidth(sheet, sheetWidth, [
+          if (hasSid) l.sessionCopySessionId,
+          l.sessionCopyTerminalId,
+          if (hasTid) l.sessionCopyTaskId,
+        ]);
 
-      final viewRows = <Widget>[
-        if (switchLabel != null)
-          RowTile(
-            chevron: false,
-            leading: ReiconView(switchIcon, size: Ic.button, color: c.accent),
-            title: Text(switchLabel),
-            onTap: () => Navigator.of(sheet).pop('switch'),
-          ),
-        if (media)
-          RowTile(
-            chevron: false,
-            leading: ReiconView(
-              Reicons.photoLibrary,
-              size: Ic.button,
-              color: c.accent,
+        final viewRows = <Widget>[
+          if (switchLabel != null)
+            RowTile(
+              compact: true,
+              chevron: false,
+              leading: ReiconView(switchIcon, size: Ic.medium, color: c.accent),
+              title: Text(switchLabel),
+              onTap: () => Navigator.of(sheet).pop('switch'),
             ),
-            title: Text(l.sessionMedia),
-            onTap: () => Navigator.of(sheet).pop('media'),
-          ),
-        if (tools)
-          RowTile(
-            chevron: false,
-            leading: ReiconView(
-              Reicons.extension,
-              size: Ic.button,
-              color: c.accent,
+          if (media)
+            RowTile(
+              compact: true,
+              chevron: false,
+              leading: ReiconView(
+                Reicons.photoLibrary,
+                size: Ic.medium,
+                color: c.accent,
+              ),
+              title: Text(l.sessionMedia),
+              onTap: () => Navigator.of(sheet).pop('media'),
             ),
-            title: Text(l.sessionTools),
-            onTap: () => Navigator.of(sheet).pop('tools'),
-          ),
-        if (desk != null)
-          StatefulBuilder(
-            builder: (context, setSheet) {
-              void flip(bool value) {
-                setSheet(() => on = value);
-                onDesk?.call(value);
-              }
+          if (tools)
+            RowTile(
+              compact: true,
+              chevron: false,
+              leading: ReiconView(
+                Reicons.extension,
+                size: Ic.medium,
+                color: c.accent,
+              ),
+              title: Text(l.sessionTools),
+              onTap: () => Navigator.of(sheet).pop('tools'),
+            ),
+          if (desk != null)
+            StatefulBuilder(
+              builder: (context, setSheet) {
+                void flip(bool value) {
+                  setSheet(() => on = value);
+                  onDesk?.call(value);
+                }
 
-              return RowTile(
+                return RowTile(
+                  compact: true,
+                  chevron: false,
+                  leading: ReiconView(
+                    Reicons.desktop,
+                    size: Ic.medium,
+                    color: c.accent,
+                  ),
+                  title: Text(l.sessionDeskLayout),
+                  subtitle: Text(l.sessionDeskLayoutNote),
+                  trailing: PosseSwitch(
+                    compact: true,
+                    value: on,
+                    onChanged: flip,
+                  ),
+                  onTap: () => flip(!on),
+                );
+              },
+            ),
+        ];
+
+        final liveWritable = !ended || tab.parked;
+        final manageRows = <Widget>[
+          if (liveWritable) ...[
+            if (showOpen && tab.parked && supportsPin)
+              RowTile(
+                compact: true,
                 chevron: false,
                 leading: ReiconView(
-                  Reicons.desktop,
-                  size: Ic.button,
+                  Reicons.terminal,
+                  size: Ic.medium,
                   color: c.accent,
                 ),
-                title: Text(l.sessionDeskLayout),
-                subtitle: Text(l.sessionDeskLayoutNote),
-                trailing: PosseSwitch(value: on, onChanged: flip),
-                onTap: () => flip(!on),
-              );
-            },
-          ),
-      ];
+                title: Text(l.sessionOpen),
+                onTap: () => Navigator.of(sheet).pop('open'),
+              ),
+            if ((tab.agent != null || tab.pinned) && !tab.parked && supportsPin)
+              RowTile(
+                compact: true,
+                chevron: false,
+                leading: ReiconView(
+                  Reicons.pin,
+                  size: Ic.medium,
+                  color: c.accent,
+                ),
+                title: Text(tab.pinned ? l.sessionUnpin : l.sessionPin),
+                onTap: () =>
+                    Navigator.of(sheet).pop(tab.pinned ? 'unpin' : 'pin'),
+              ),
+            if (!tab.parked && supportsRestart)
+              RowTile(
+                compact: true,
+                chevron: false,
+                leading: ReiconView(
+                  Reicons.restart,
+                  size: Ic.medium,
+                  color: restarting ? c.muted : c.accent,
+                ),
+                title: Text(
+                  l.sessionQuickRestart,
+                  style: restarting ? TextStyle(color: c.muted) : null,
+                ),
+                onTap: restarting
+                    ? null
+                    : () => Navigator.of(sheet).pop('restart'),
+              ),
+            if (supportsRename) ...[
+              RowTile(
+                compact: true,
+                chevron: false,
+                leading: ReiconView(
+                  Reicons.edit,
+                  size: Ic.medium,
+                  color: c.accent,
+                ),
+                title: Text(l.sessionRename),
+                onTap: () => Navigator.of(sheet).pop('rename'),
+              ),
+              if (hasCustomName)
+                RowTile(
+                  compact: true,
+                  chevron: false,
+                  leading: ReiconView(
+                    Reicons.refresh,
+                    size: Ic.medium,
+                    color: c.accent,
+                  ),
+                  title: Text(l.sessionResetName),
+                  onTap: () => Navigator.of(sheet).pop('resetName'),
+                ),
+            ],
+          ],
+        ];
 
-      final liveWritable = !ended || tab.parked;
-      final manageRows = <Widget>[
-        if (liveWritable) ...[
-          if (showOpen && tab.parked && supportsPin)
+        final copyRows = <Widget>[
+          if (hasSid)
             RowTile(
+              compact: true,
+              chevron: false,
+              leading: ReiconView(
+                Reicons.copy,
+                size: Ic.medium,
+                color: c.accent,
+              ),
+              title: Text(l.sessionCopySessionId),
+              trailing: _monoTrailing(c, sid, idMaxWidth),
+              onTap: () => Navigator.of(sheet).pop('copySessionId'),
+            ),
+          RowTile(
+            compact: true,
+            chevron: false,
+            leading: ReiconView(
+              Reicons.quote,
+              size: Ic.medium,
+              color: c.accent,
+            ),
+            title: Text(l.sessionCopyRef),
+            onTap: () => Navigator.of(sheet).pop('copyRef'),
+          ),
+          RowTile(
+            compact: true,
+            chevron: false,
+            leading: ReiconView(Reicons.copy, size: Ic.medium, color: c.accent),
+            title: Text(l.sessionCopyTerminalId),
+            trailing: _monoTrailing(c, tab.terminalId, idMaxWidth),
+            onTap: () => Navigator.of(sheet).pop('copyTerminalId'),
+          ),
+          if (hasTid)
+            RowTile(
+              compact: true,
+              chevron: false,
+              leading: ReiconView(
+                Reicons.copy,
+                size: Ic.medium,
+                color: c.accent,
+              ),
+              title: Text(l.sessionCopyTaskId),
+              trailing: _monoTrailing(c, tid, idMaxWidth),
+              onTap: () => Navigator.of(sheet).pop('copyTaskId'),
+            ),
+          if (resumeCommand != null && resumeCommand.isNotEmpty)
+            RowTile(
+              compact: true,
               chevron: false,
               leading: ReiconView(
                 Reicons.terminal,
-                size: Ic.button,
+                size: Ic.medium,
                 color: c.accent,
               ),
-              title: Text(l.sessionOpen),
-              onTap: () => Navigator.of(sheet).pop('open'),
+              title: Text(l.historyCopyResumeCommand),
+              onTap: () => Navigator.of(sheet).pop('copyResume'),
             ),
-          if ((tab.agent != null || tab.pinned) && !tab.parked && supportsPin)
-            RowTile(
-              chevron: false,
-              leading: ReiconView(
-                Reicons.pin,
-                size: Ic.button,
-                color: c.accent,
-              ),
-              title: Text(tab.pinned ? l.sessionUnpin : l.sessionPin),
-              onTap: () =>
-                  Navigator.of(sheet).pop(tab.pinned ? 'unpin' : 'pin'),
-            ),
-          if (!tab.parked && supportsRestart)
-            RowTile(
-              chevron: false,
-              leading: ReiconView(
-                Reicons.restart,
-                size: Ic.button,
-                color: restarting ? c.muted : c.accent,
-              ),
-              title: Text(
-                l.sessionQuickRestart,
-                style: restarting ? TextStyle(color: c.muted) : null,
-              ),
-              onTap: restarting
-                  ? null
-                  : () => Navigator.of(sheet).pop('restart'),
-            ),
-          if (supportsRename) ...[
-            RowTile(
-              chevron: false,
-              leading: ReiconView(
-                Reicons.edit,
-                size: Ic.button,
-                color: c.accent,
-              ),
-              title: Text(l.sessionRename),
-              onTap: () => Navigator.of(sheet).pop('rename'),
-            ),
-            if (hasCustomName)
+        ];
+
+        final dangerRows = <Widget>[
+          if (liveWritable) ...[
+            if (tab.parked && supportsPin)
               RowTile(
+                compact: true,
                 chevron: false,
                 leading: ReiconView(
-                  Reicons.refresh,
-                  size: Ic.button,
-                  color: c.accent,
+                  Reicons.pin,
+                  size: Ic.medium,
+                  color: c.danger,
                 ),
-                title: Text(l.sessionResetName),
-                onTap: () => Navigator.of(sheet).pop('resetName'),
+                title: Text(l.sessionUnpin, style: TextStyle(color: c.danger)),
+                onTap: () => Navigator.of(sheet).pop('unpin'),
+              ),
+            if (!tab.parked)
+              RowTile(
+                compact: true,
+                chevron: false,
+                leading: ReiconView(
+                  Reicons.close,
+                  size: Ic.medium,
+                  color: c.danger,
+                ),
+                title: Text(
+                  tab.agent == null
+                      ? l.sessionCloseTerminal
+                      : l.sessionCloseSession,
+                  style: TextStyle(color: c.danger),
+                ),
+                onTap: () => Navigator.of(sheet).pop('close'),
               ),
           ],
-        ],
-      ];
+        ];
 
-      final copyRows = <Widget>[
-        if (hasSid)
-          RowTile(
-            chevron: false,
-            leading: ReiconView(Reicons.copy, size: Ic.button, color: c.accent),
-            title: Text(l.sessionCopySessionId),
-            subtitle: Text(sid, style: mono(Fs.small, color: c.muted)),
-            onTap: () => Navigator.of(sheet).pop('copySessionId'),
-          ),
-        RowTile(
-          chevron: false,
-          leading: ReiconView(Reicons.quote, size: Ic.button, color: c.accent),
-          title: Text(l.sessionCopyRef),
-          onTap: () => Navigator.of(sheet).pop('copyRef'),
-        ),
-        RowTile(
-          chevron: false,
-          leading: ReiconView(Reicons.copy, size: Ic.button, color: c.accent),
-          title: Text(l.sessionCopyTerminalId),
-          subtitle: Text(tab.terminalId, style: mono(Fs.small, color: c.muted)),
-          onTap: () => Navigator.of(sheet).pop('copyTerminalId'),
-        ),
-        if (hasTid)
-          RowTile(
-            chevron: false,
-            leading: ReiconView(Reicons.copy, size: Ic.button, color: c.accent),
-            title: Text(l.sessionCopyTaskId),
-            subtitle: Text(tid, style: mono(Fs.small, color: c.muted)),
-            onTap: () => Navigator.of(sheet).pop('copyTaskId'),
-          ),
-        if (resumeCommand != null && resumeCommand.isNotEmpty)
-          RowTile(
-            chevron: false,
-            leading: ReiconView(
-              Reicons.terminal,
-              size: Ic.button,
-              color: c.accent,
-            ),
-            title: Text(l.historyCopyResumeCommand),
-            onTap: () => Navigator.of(sheet).pop('copyResume'),
-          ),
-      ];
+        return _compactMoreSheet(
+          sheet: sheet,
+          colors: c,
+          bottomPadding: bottom,
+          groups: [
+            if (viewRows.isNotEmpty) viewRows,
+            if (manageRows.isNotEmpty) manageRows,
+            copyRows,
+            if (dangerRows.isNotEmpty) dangerRows,
+          ],
+        );
+      },
+    ),
+  );
+}
 
-      final dangerRows = <Widget>[
-        if (liveWritable) ...[
-          if (tab.parked && supportsPin)
-            RowTile(
-              chevron: false,
-              leading: ReiconView(
-                Reicons.pin,
-                size: Ic.button,
-                color: c.danger,
-              ),
-              title: Text(l.sessionUnpin, style: TextStyle(color: c.danger)),
-              onTap: () => Navigator.of(sheet).pop('unpin'),
-            ),
-          if (!tab.parked)
-            RowTile(
-              chevron: false,
-              leading: ReiconView(
-                Reicons.close,
-                size: Ic.button,
-                color: c.danger,
-              ),
-              title: Text(
-                tab.agent == null
-                    ? l.sessionCloseTerminal
-                    : l.sessionCloseSession,
-                style: TextStyle(color: c.danger),
-              ),
-              onTap: () => Navigator.of(sheet).pop('close'),
-            ),
-        ],
-      ];
+/// 复制类操作把 ID 放到行尾同行展示，避免占两行拉高整张菜单。
+Widget _monoTrailing(PosseColors c, String value, double maxWidth) =>
+    ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Text(
+        value,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.end,
+        style: mono(Fs.small, color: c.muted),
+      ),
+    );
 
-      final groups = <List<Widget>>[
-        if (viewRows.isNotEmpty) viewRows,
-        if (manageRows.isNotEmpty) manageRows,
-        copyRows,
-        if (dangerRows.isNotEmpty) dangerRows,
-      ];
+/// 按面板实际宽度与当前字号缩放比计算行尾 ID 预览上限：
+/// 常规屏最多 150pt；窄屏或系统大字号下优先完整保留操作主标题，极端分屏窄窗下按剩余比例收缩防溢出。
+double _trailingIdMaxWidth(
+  BuildContext context,
+  double sheetWidth,
+  Iterable<String> titles,
+) {
+  // Section 左右外边距(32) + 紧凑 RowTile 左右内边距(26) + 图标(20) + 图标间距(10) + 尾部间距(8) = 96
+  final avail = math.max(0.0, sheetWidth - 96);
+  if (avail <= 0) return 0;
+  final style = DefaultTextStyle.of(context).style.merge(
+    const TextStyle(fontSize: Fs.body, fontWeight: Fw.medium),
+  );
+  final scaler = MediaQuery.textScalerOf(context);
+  final dir = Directionality.of(context);
+  var maxTitle = 0.0;
+  for (final text in titles) {
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: 1,
+      textScaler: scaler,
+      textDirection: dir,
+    )..layout();
+    if (tp.width > maxTitle) maxTitle = tp.width;
+    tp.dispose();
+  }
+  final spare = avail - (maxTitle + 4);
+  if (spare >= 56) return math.min(150, spare);
+  return math.min(150, math.min(56, avail * 0.3));
+}
 
-      return SingleChildScrollView(
-        padding: EdgeInsets.only(bottom: bottom),
+/// 紧凑底部操作菜单骨架：顶部固定 20pt 拖拽条（滚动时不随列表滚走、读屏可双击收起），下方列表超出高度上限时独立滚动。
+Widget _compactMoreSheet({
+  required BuildContext sheet,
+  required PosseColors colors,
+  required double bottomPadding,
+  required List<List<Widget>> groups,
+}) => Column(
+  mainAxisSize: MainAxisSize.min,
+  children: [
+    _sheetHandle(sheet, colors),
+    Flexible(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.only(bottom: bottomPadding),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (var i = 0; i < groups.length; i++) ...[
+            for (var i = 0; i < groups.length; i++)
               Section(
-                inset: 48,
+                inset: 44,
                 margin: i + 1 == groups.length
-                    ? const EdgeInsets.fromLTRB(16, 0, 16, 20)
-                    : const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    ? const EdgeInsets.fromLTRB(16, 0, 16, 10)
+                    : const EdgeInsets.fromLTRB(16, 0, 16, 8),
                 children: groups[i],
               ),
-            ],
           ],
         ),
-      );
-    },
-  );
-}
+      ),
+    ),
+  ],
+);
+
+/// 紧凑拖拽条（20pt），替代 Material 默认 48pt 高度的拖拽栏以节省底部面板垂直空间。
+Widget _sheetHandle(BuildContext sheet, PosseColors c) => Semantics(
+  label: MaterialLocalizations.of(sheet).modalBarrierDismissLabel,
+  container: true,
+  button: true,
+  onTap: () => Navigator.of(sheet).pop(),
+  child: Padding(
+    padding: const EdgeInsets.only(top: 8, bottom: 8),
+    child: Container(
+      width: 32,
+      height: 4,
+      decoration: BoxDecoration(
+        color: c.faint,
+        borderRadius: BorderRadius.circular(Rd.pill),
+      ),
+    ),
+  ),
+);
 
 /// 历史会话详情页右上角的"更多"操作面板：复制会话 ID、恢复命令、交接信息。
 Future<void> showHistoryMore(
@@ -627,57 +752,69 @@ Future<void> showHistoryMore(
   final resumeCmd = historyResumeCommand(session);
   final action = await showModalBottomSheet<String>(
     context: context,
-    showDragHandle: true,
+    showDragHandle: false,
     isScrollControlled: true,
     useSafeArea: true,
     constraints: BoxConstraints(
       maxHeight: MediaQuery.sizeOf(context).height * 0.85,
     ),
-    builder: (sheet) {
-      final c = PosseColors.of(sheet);
-      final l = sheet.l10n;
-      final bottom = MediaQuery.paddingOf(sheet).bottom;
-      return SingleChildScrollView(
-        padding: EdgeInsets.only(bottom: bottom),
-        child: Section(
-          inset: 48,
-          children: [
-            RowTile(
-              chevron: false,
-              leading: ReiconView(
-                Reicons.copy,
-                size: Ic.button,
-                color: c.accent,
-              ),
-              title: Text(l.sessionCopySessionId),
-              subtitle: Text(session.id, style: mono(Fs.small, color: c.muted)),
-              onTap: () => Navigator.of(sheet).pop('copySessionId'),
-            ),
-            if (resumeCmd != null)
+    builder: (sheet) => LayoutBuilder(
+      builder: (sheet, box) {
+        final c = PosseColors.of(sheet);
+        final l = sheet.l10n;
+        final bottom = MediaQuery.paddingOf(sheet).bottom;
+        final sheetWidth = box.maxWidth.isFinite
+            ? box.maxWidth
+            : MediaQuery.sizeOf(sheet).width;
+        final idMaxWidth = _trailingIdMaxWidth(sheet, sheetWidth, [
+          l.sessionCopySessionId,
+        ]);
+        return _compactMoreSheet(
+          sheet: sheet,
+          colors: c,
+          bottomPadding: bottom,
+          groups: [
+            [
               RowTile(
+                compact: true,
                 chevron: false,
                 leading: ReiconView(
-                  Reicons.terminal,
-                  size: Ic.button,
+                  Reicons.copy,
+                  size: Ic.medium,
                   color: c.accent,
                 ),
-                title: Text(l.historyCopyResumeCommand),
-                onTap: () => Navigator.of(sheet).pop('copyResume'),
+                title: Text(l.sessionCopySessionId),
+                trailing: _monoTrailing(c, session.id, idMaxWidth),
+                onTap: () => Navigator.of(sheet).pop('copySessionId'),
               ),
-            RowTile(
-              chevron: false,
-              leading: ReiconView(
-                Reicons.quote,
-                size: Ic.button,
-                color: c.accent,
+              if (resumeCmd != null)
+                RowTile(
+                  compact: true,
+                  chevron: false,
+                  leading: ReiconView(
+                    Reicons.terminal,
+                    size: Ic.medium,
+                    color: c.accent,
+                  ),
+                  title: Text(l.historyCopyResumeCommand),
+                  onTap: () => Navigator.of(sheet).pop('copyResume'),
+                ),
+              RowTile(
+                compact: true,
+                chevron: false,
+                leading: ReiconView(
+                  Reicons.quote,
+                  size: Ic.medium,
+                  color: c.accent,
+                ),
+                title: Text(l.historyCopyHandoff),
+                onTap: () => Navigator.of(sheet).pop('copyHandoff'),
               ),
-              title: Text(l.historyCopyHandoff),
-              onTap: () => Navigator.of(sheet).pop('copyHandoff'),
-            ),
+            ],
           ],
-        ),
-      );
-    },
+        );
+      },
+    ),
   );
   if (action == null || !context.mounted) return;
   switch (action) {

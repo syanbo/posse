@@ -1213,6 +1213,7 @@ class RowTile extends StatelessWidget {
     this.chevron = true,
     this.indent = 0,
     this.highlight,
+    this.compact = false,
   });
 
   final Widget? leading;
@@ -1227,22 +1228,34 @@ class RowTile extends StatelessWidget {
   /// 是否显示按下高亮；未指定时仅普通点击行启用，带 [onLongPress] 的行默认关闭。
   final bool? highlight;
 
+  /// 底部操作菜单等高密度场景使用紧凑行高（44pt），减少整页垂直占位。
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
     final showHighlight = highlight ?? onLongPress == null;
+    final vPad = compact ? 6.0 : 10.0;
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,
       highlightColor: showHighlight ? c.wash : Colors.transparent,
       splashColor: showHighlight ? null : Colors.transparent,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 60),
+        constraints: BoxConstraints(minHeight: compact ? 44 : 60),
         child: Padding(
-          padding: EdgeInsets.fromLTRB(14 + indent, 10, 10, 10),
+          padding: EdgeInsets.fromLTRB(
+            14 + indent,
+            vPad,
+            compact ? 12 : 10,
+            vPad,
+          ),
           child: Row(
             children: [
-              if (leading != null) ...[leading!, const SizedBox(width: 12)],
+              if (leading != null) ...[
+                leading!,
+                SizedBox(width: compact ? 10 : 12),
+              ],
               Expanded(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1289,11 +1302,18 @@ class RowTile extends StatelessWidget {
 }
 
 /// 设置页和会话面板共用的开关。系统开关在卡片里显得大，缩到八成，打开时轨道用强调色。
+/// [compact] 为真时收紧纵向触控留白（40pt），仅用于紧凑底部菜单等高密度行，默认保留标准高度以维持常规设置行对齐与独立开关热区。
 class PosseSwitch extends StatelessWidget {
-  const PosseSwitch({super.key, required this.value, required this.onChanged});
+  const PosseSwitch({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.compact = false,
+  });
 
   final bool value;
   final ValueChanged<bool>? onChanged;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -1303,6 +1323,9 @@ class PosseSwitch extends StatelessWidget {
       child: Switch.adaptive(
         value: value,
         activeTrackColor: c.accent,
+        materialTapTargetSize: compact
+            ? MaterialTapTargetSize.shrinkWrap
+            : null,
         onChanged: onChanged,
       ),
     );
