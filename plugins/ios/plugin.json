@@ -3,7 +3,7 @@
   "id": "posse.ios",
   "name": "iOS Simulator & Device",
   "nameZh": "iOS 模拟器与真机",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Mirror, inspect with Vision OCR, and automate Xcode iOS Simulators and devices via posse ios.",
   "descriptionZh": "投屏、Vision OCR 识屏并自动化操控 Xcode iOS 模拟器与真机，支持 posse ios Agent 操控。",
   "author": "Posse",
