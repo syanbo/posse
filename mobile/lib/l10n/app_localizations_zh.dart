@@ -3917,13 +3917,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskPipTitleDesktop => '桌面小窗';
 
   @override
-  String get deskPipWatchMode => '双击直控';
+  String get deskPipWatchMode => '双击启触控板';
 
   @override
-  String get deskPipControlMode => '直控态';
+  String get deskPipControlMode => '触控板';
 
   @override
-  String get deskPipToggleControl => '切换观看 / 直控';
+  String get deskPipToggleControl => '切换触控板 / 观看';
 
   @override
   String get deskPipSwitchSource => '切换画面源';

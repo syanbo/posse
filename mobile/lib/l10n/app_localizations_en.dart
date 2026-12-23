@@ -4105,13 +4105,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskPipTitleDesktop => 'Desk PiP';
 
   @override
-  String get deskPipWatchMode => 'Double-tap to control';
+  String get deskPipWatchMode => 'Double-tap for trackpad';
 
   @override
-  String get deskPipControlMode => 'Interactive';
+  String get deskPipControlMode => 'Trackpad';
 
   @override
-  String get deskPipToggleControl => 'Toggle watch / control';
+  String get deskPipToggleControl => 'Toggle trackpad / watch';
 
   @override
   String get deskPipSwitchSource => 'Switch source';

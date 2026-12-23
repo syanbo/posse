@@ -5575,17 +5575,17 @@
   "@deskPipTitleDesktop": {
     "description": "Default PiP topbar title when streaming a desktop display."
   },
-  "deskPipWatchMode": "Double-tap to control",
+  "deskPipWatchMode": "Double-tap for trackpad",
   "@deskPipWatchMode": {
     "description": "Compact badge inside PiP indicating watch-only mode."
   },
-  "deskPipControlMode": "Interactive",
+  "deskPipControlMode": "Trackpad",
   "@deskPipControlMode": {
-    "description": "Compact badge inside PiP indicating direct touch control mode."
+    "description": "Compact badge inside PiP indicating default trackpad control mode."
   },
-  "deskPipToggleControl": "Toggle watch / control",
+  "deskPipToggleControl": "Toggle trackpad / watch",
   "@deskPipToggleControl": {
-    "description": "Tooltip for PiP button toggling between watch mode and direct input control."
+    "description": "Tooltip for PiP button toggling between trackpad mode and watch-only mode."
   },
   "deskPipSwitchSource": "Switch source",
   "@deskPipSwitchSource": {

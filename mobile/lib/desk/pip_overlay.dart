@@ -2,47 +2,25 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import '../ui/reicon.dart';
 import '../ui/theme.dart';
+import 'chrome.dart' show deskHapticFor;
 import 'desk_page.dart' show DeskSurfaceView;
+import 'events.dart';
+import 'gestures.dart';
 import 'pip_controller.dart';
 import 'pip_geometry.dart';
 import 'viewport.dart' show fitContain;
 
-/// 将 PiP 画面区域内的本地坐标 [localPosition] 扣除 `BoxFit.contain` 留白黑边后换算为远程画面归一化坐标 `(0..1, 0..1)`。
-/// 若点落在留白黑边内则返回 null（不误发远程点击）。
-({Offset normalized, double fitHeight})? mapPipContentPoint({
-  required Offset localPosition,
-  required Size viewSize,
-  required int videoWidth,
-  required int videoHeight,
-}) {
-  if (viewSize.width <= 0 || viewSize.height <= 0) return null;
-  final aspect = (videoWidth > 0 && videoHeight > 0)
-      ? videoWidth / videoHeight
-      : 16.0 / 9.0;
-  final fit = fitContain(viewSize.width, viewSize.height, aspect);
-  final fitRect = Rect.fromLTWH(fit.left, fit.top, fit.width, fit.height);
-  if (fit.width <= 0 || fit.height <= 0 || !fitRect.contains(localPosition)) {
-    return null;
-  }
-  return (
-    normalized: Offset(
-      ((localPosition.dx - fit.left) / fit.width).clamp(0.0, 1.0),
-      ((localPosition.dy - fit.top) / fit.height).clamp(0.0, 1.0),
-    ),
-    fitHeight: fit.height,
-  );
-}
-
 /// App 全局 2D 画中画（PiP）桌面悬浮小窗：
-/// - 顶栏与观看态画面区（以及直控态四周留白黑边）支持自由拖拽，甩向左右边缘超 32% 自动贴边收折（降为 5fps 省电）；
+/// - 默认启用触控板模式：画面区整块充当相对触控板（单指滑移指针、轻点/多击左键、双指轻点右键、双指惯性滚动、三指拖拽与松手续拖宽限），并叠加跟手指针圆环；
+/// - 顶栏常驻拖拽移动小窗，甩向左右边缘超 32% 自动贴边收折（降为 5fps 省电），左侧标题双击展开全屏，首按钮可在「触控板 ↔ 观看态（整窗拖拽）」间切换；
 /// - 贴边小耳朵记住停靠高度并支持上下拖动挪位；
 /// - 右下角 24pt 抓手支持 2D 任意宽高比拖拽缩放，松手防抖 280ms 同步虚拟屏比例；
-/// - 观看态双击画面切入直控态（直控态卸载双击竞技场以消除 300ms 点击延迟，坐标扣除黑边）；双击顶栏或点展开按钮无缝交接全屏 [DeskPage]；
 /// - 软键盘弹出时仅做瞬态顶起避让，不污染用户持久化的偏好位置。
 class DeskPipOverlay extends StatefulWidget {
   const DeskPipOverlay({
@@ -74,24 +52,55 @@ class DeskPipOverlay extends StatefulWidget {
   State<DeskPipOverlay> createState() => _DeskPipOverlayState();
 }
 
-class _DeskPipOverlayState extends State<DeskPipOverlay> {
+class _DeskPipOverlayState extends State<DeskPipOverlay>
+    with SingleTickerProviderStateMixin {
   static const _edgeDockTabHeight = 60.0;
+  static const _pipCursorRingSize = 12.0;
+
+  late final DeskGestures _gestures;
+  final _watch = Stopwatch();
+  late final Ticker _ticker;
+  final _cursorTick = ValueNotifier<int>(0);
+  final _activeTrackpadPointers = <int>{};
+  var _lastVideoFitHeight = 1.0;
+  var _lastCursorSyncEpoch = -1;
+  var _lastCanControl = false;
 
   Rect? _liveRect;
   Rect? _gestureOrigin;
   Offset _gestureAccum = Offset.zero;
   var _resizing = false;
-  var _draggingFromContent = false;
   double? _liveDockTop;
   double? _dockDragOrigin;
   var _lastVisible = false;
   var _lastDocked = false;
 
+  Duration get _now => _watch.elapsed;
+
   @override
   void initState() {
     super.initState();
+    _gestures = DeskGestures(
+      width: 1,
+      height: 1,
+      aspect: 16 / 9,
+      onEvent: _onTrackpadEvent,
+      onArm: () => unawaited(HapticFeedback.lightImpact()),
+      zoomAtCursor: true,
+    )..trackpad = true;
+    _watch.start();
+    _ticker = createTicker((_) {
+      if (!mounted) return;
+      _gestures.advance(_now);
+      _lockTrackpadViewport();
+      widget.controller.setCursor(_gestures.cursor);
+      _cursorTick.value++;
+      _syncTicker();
+    });
+    _syncControllerCursor(force: true);
     _lastVisible = widget.controller.visible;
     _lastDocked = widget.controller.docked;
+    _lastCanControl = widget.controller.interactive && widget.controller.up;
     widget.controller.addListener(_onControllerChanged);
   }
 
@@ -101,8 +110,10 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_onControllerChanged);
       _resetGestureState();
+      _syncControllerCursor(force: true);
       _lastVisible = widget.controller.visible;
       _lastDocked = widget.controller.docked;
+      _lastCanControl = widget.controller.interactive && widget.controller.up;
       widget.controller.addListener(_onControllerChanged);
     }
   }
@@ -110,28 +121,121 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
+    _cancelTrackpadGestures();
+    _ticker.dispose();
+    _cursorTick.dispose();
     super.dispose();
   }
 
+  void _lockTrackpadViewport() {
+    _gestures.viewport
+      ..zoom = 1.0
+      ..panX = 0
+      ..panY = 0;
+  }
+
+  void _syncTicker() {
+    final need = _gestures.needsTick;
+    if (need && !_ticker.isActive) {
+      _ticker.start();
+    } else if (!need && _ticker.isActive) {
+      _ticker.stop();
+    }
+  }
+
+  void _syncControllerCursor({bool force = false}) {
+    final epoch = widget.controller.cursorSyncEpoch;
+    if (!force && epoch == _lastCursorSyncEpoch) return;
+    _lastCursorSyncEpoch = epoch;
+    _gestures.cursor = widget.controller.cursor;
+    _cursorTick.value++;
+  }
+
+  void _cancelTrackpadGestures() {
+    if (_activeTrackpadPointers.isNotEmpty) {
+      final ids = _activeTrackpadPointers.toList(growable: false);
+      _activeTrackpadPointers.clear();
+      for (final id in ids) {
+        _gestures.cancel(id, _now);
+      }
+    }
+    _gestures.releaseGrace();
+    _lockTrackpadViewport();
+    if (_ticker.isActive) _ticker.stop();
+    _cursorTick.value++;
+  }
+
+  void _onTrackpadEvent(DeskEvent event) {
+    if (deskHapticFor(event)) {
+      unawaited(HapticFeedback.lightImpact());
+    }
+    widget.controller.setCursor(_gestures.cursor);
+    widget.controller.sendDeskEvent(event, _lastVideoFitHeight);
+  }
+
+  void _onTrackpadPointerDown(PointerDownEvent e) {
+    _activeTrackpadPointers.add(e.pointer);
+    _gestures.down(e.pointer, e.localPosition.dx, e.localPosition.dy, _now);
+    _lockTrackpadViewport();
+    widget.controller.setCursor(_gestures.cursor);
+    _cursorTick.value++;
+    _syncTicker();
+  }
+
+  void _onTrackpadPointerMove(PointerMoveEvent e) {
+    if (!_activeTrackpadPointers.contains(e.pointer)) return;
+    _gestures.move(e.pointer, e.localPosition.dx, e.localPosition.dy, _now);
+    _lockTrackpadViewport();
+    widget.controller.setCursor(_gestures.cursor);
+    _cursorTick.value++;
+    _syncTicker();
+  }
+
+  void _onTrackpadPointerUp(PointerUpEvent e) {
+    if (!_activeTrackpadPointers.remove(e.pointer)) return;
+    _gestures.up(e.pointer, e.localPosition.dx, e.localPosition.dy, _now);
+    _lockTrackpadViewport();
+    widget.controller.setCursor(_gestures.cursor);
+    _cursorTick.value++;
+    _syncTicker();
+  }
+
+  void _onTrackpadPointerCancel(PointerCancelEvent e) {
+    if (!_activeTrackpadPointers.remove(e.pointer)) return;
+    _gestures.cancel(e.pointer, _now);
+    _lockTrackpadViewport();
+    widget.controller.setCursor(_gestures.cursor);
+    _cursorTick.value++;
+    _syncTicker();
+  }
+
   void _resetGestureState() {
+    _cancelTrackpadGestures();
     _liveRect = null;
     _gestureOrigin = null;
     _gestureAccum = Offset.zero;
     _resizing = false;
-    _draggingFromContent = false;
     _liveDockTop = null;
     _dockDragOrigin = null;
   }
 
-  /// 常驻根树期间若在拖动/缩放中途隐藏或切换贴边，Flutter 卸载内层 GestureDetector 不会发 cancel，
-  /// 必须由控制器可见性/贴边变化统一复位瞬态手势状态，杜绝残留 _liveRect / _resizing。
+  /// 常驻根树期间若在拖动/缩放/触控板手势中途隐藏、切贴边或退出触控板，Flutter 卸载内层手势节点不会发 cancel，
+  /// 必须由控制器状态变化统一复位瞬态手势状态，杜绝残留 _liveRect / _resizing / 左键按住。
   void _onControllerChanged() {
+    _syncControllerCursor();
     final visible = widget.controller.visible;
     final docked = widget.controller.docked;
+    final canControl = widget.controller.interactive && widget.controller.up;
     if (visible != _lastVisible || docked != _lastDocked) {
       _lastVisible = visible;
       _lastDocked = docked;
+      _lastCanControl = canControl;
       _resetGestureState();
+      return;
+    }
+    if (canControl != _lastCanControl) {
+      _lastCanControl = canControl;
+      if (!canControl) _cancelTrackpadGestures();
     }
   }
 
@@ -161,6 +265,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
 
   void _startDrag(Size bounds) {
     if (_resizing) return;
+    _cancelTrackpadGestures();
     _gestureOrigin = _resolveRect(bounds);
     _gestureAccum = Offset.zero;
     setState(() {
@@ -213,6 +318,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
 
   void _startResize(Size bounds) {
     if (_liveRect != null && !_resizing) return;
+    _cancelTrackpadGestures();
     _gestureOrigin = _resolveRect(bounds);
     _gestureAccum = Offset.zero;
     setState(() {
@@ -337,9 +443,10 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
               );
             }
             final rect = _resolveRect(bounds);
+            final canControl = ctrl.interactive && ctrl.up;
             final borderColor = _resizing
                 ? c.sky
-                : ctrl.interactive
+                : canControl
                 ? c.accent
                 : c.line;
             return Stack(
@@ -463,181 +570,198 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
                         // 画面区
                         Expanded(
                           child: LayoutBuilder(
-                            builder: (context, viewBox) => Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  // 直控态卸掉 onDoubleTap，避免竞技场对每次远程单击增加 300ms 延迟
-                                  onDoubleTap: (ctrl.interactive && ctrl.up)
-                                      ? null
-                                      : ctrl.up
-                                      ? ctrl.toggleInteractive
-                                      : null,
-                                  onPanStart: (d) {
-                                    final canControl =
-                                        ctrl.interactive && ctrl.up;
-                                    if (!canControl) {
-                                      _draggingFromContent = true;
-                                      _startDrag(bounds);
-                                      return;
-                                    }
-                                    // 直控态下从画面四周留白黑边起手拖动时，顺手拖动小窗本身。
-                                    final mapped = mapPipContentPoint(
-                                      localPosition: d.localPosition,
-                                      viewSize: viewBox.biggest,
-                                      videoWidth: ctrl.stats.width,
-                                      videoHeight: ctrl.stats.height,
-                                    );
-                                    if (mapped == null) {
-                                      _draggingFromContent = true;
-                                      _startDrag(bounds);
-                                    } else {
-                                      _draggingFromContent = false;
-                                    }
-                                  },
-                                  onPanUpdate: (d) {
-                                    if (_draggingFromContent ||
-                                        !(ctrl.interactive && ctrl.up)) {
-                                      _updateDrag(d.delta, bounds);
-                                      return;
-                                    }
-                                    final mapped = mapPipContentPoint(
-                                      localPosition: d.localPosition,
-                                      viewSize: viewBox.biggest,
-                                      videoWidth: ctrl.stats.width,
-                                      videoHeight: ctrl.stats.height,
-                                    );
-                                    if (mapped != null) {
-                                      ctrl.sendScroll(
-                                        mapped.normalized,
-                                        d.delta,
-                                        mapped.fitHeight,
-                                      );
-                                    }
-                                  },
-                                  onPanEnd: (_) {
-                                    if (_draggingFromContent) {
-                                      _draggingFromContent = false;
-                                      _endDrag(bounds);
-                                    }
-                                  },
-                                  onPanCancel: () {
-                                    if (_draggingFromContent) {
-                                      _draggingFromContent = false;
-                                      _endDrag(bounds);
-                                    }
-                                  },
-                                  onTapUp: (ctrl.interactive && ctrl.up)
-                                      ? (d) {
-                                          final mapped = mapPipContentPoint(
-                                            localPosition: d.localPosition,
-                                            viewSize: viewBox.biggest,
-                                            videoWidth: ctrl.stats.width,
-                                            videoHeight: ctrl.stats.height,
-                                          );
-                                          if (mapped != null) {
-                                            ctrl.sendTap(mapped.normalized);
-                                          }
-                                        }
-                                      : null,
-                                  child: _PipSurface(controller: ctrl),
-                                ),
-                                // 左下模式小徽标
-                                Positioned(
-                                  left: 6,
-                                  bottom: 6,
-                                  child: IgnorePointer(
-                                    child: DecoratedBox(
-                                      decoration: BoxDecoration(
-                                        color: PosseColors.scrimHeavy,
-                                        borderRadius: BorderRadius.circular(
-                                          Rd.pill,
-                                        ),
+                            builder: (context, viewBox) {
+                              final viewSize = viewBox.biggest;
+                              final aspect =
+                                  (ctrl.stats.width > 0 &&
+                                      ctrl.stats.height > 0)
+                                  ? ctrl.stats.width / ctrl.stats.height
+                                  : 16.0 / 9.0;
+                              _gestures.resize(
+                                viewSize.width,
+                                viewSize.height,
+                                aspect,
+                              );
+                              _lockTrackpadViewport();
+                              _lastVideoFitHeight = _gestures.fit.height;
+                              return Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  if (canControl)
+                                    Listener(
+                                      key: const Key(
+                                        'terminal-desk-pip-trackpad',
                                       ),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 2,
-                                        ),
-                                        child: Text(
-                                          ctrl.interactive
-                                              ? l.deskPipControlMode
-                                              : l.deskPipWatchMode,
-                                          style: TextStyle(
-                                            fontSize: Fs.tiny,
-                                            fontWeight: Fw.medium,
-                                            color: ctrl.interactive
-                                                ? c.accent
-                                                : DeskColors.onPicture,
+                                      behavior: HitTestBehavior.opaque,
+                                      onPointerDown: _onTrackpadPointerDown,
+                                      onPointerMove: _onTrackpadPointerMove,
+                                      onPointerUp: _onTrackpadPointerUp,
+                                      onPointerCancel: _onTrackpadPointerCancel,
+                                      child: _PipSurface(controller: ctrl),
+                                    )
+                                  else
+                                    GestureDetector(
+                                      key: const Key('terminal-desk-pip-watch'),
+                                      behavior: HitTestBehavior.opaque,
+                                      onDoubleTap: ctrl.up
+                                          ? ctrl.toggleInteractive
+                                          : null,
+                                      onPanStart: (_) => _startDrag(bounds),
+                                      onPanUpdate: (d) =>
+                                          _updateDrag(d.delta, bounds),
+                                      onPanEnd: (_) => _endDrag(bounds),
+                                      onPanCancel: () => _endDrag(bounds),
+                                      child: _PipSurface(controller: ctrl),
+                                    ),
+                                  // 触控板跟手指针圆环（仅更新圆环层，不触发整窗重建）
+                                  if (canControl &&
+                                      viewSize.width > 0 &&
+                                      viewSize.height > 0)
+                                    ValueListenableBuilder<int>(
+                                      valueListenable: _cursorTick,
+                                      builder: (context, _, _) {
+                                        final at = _gestures.cursorView;
+                                        final ringColor = c.accent.withValues(
+                                          alpha: 0.9,
+                                        );
+                                        final held = _gestures.buttonHeld;
+                                        final left = _gestures.graceLeft(_now);
+                                        return Stack(
+                                          children: [
+                                            Positioned(
+                                              left:
+                                                  at.dx -
+                                                  _pipCursorRingSize / 2,
+                                              top:
+                                                  at.dy -
+                                                  _pipCursorRingSize / 2,
+                                              child: IgnorePointer(
+                                                child: Container(
+                                                  key: const Key(
+                                                    'terminal-desk-pip-cursor',
+                                                  ),
+                                                  width: _pipCursorRingSize,
+                                                  height: _pipCursorRingSize,
+                                                  decoration: BoxDecoration(
+                                                    shape: BoxShape.circle,
+                                                    color: !held
+                                                        ? null
+                                                        : left == null
+                                                        ? ringColor
+                                                        : ringColor.withValues(
+                                                            alpha: 0.9 * left,
+                                                          ),
+                                                    border: Border.all(
+                                                      color: ringColor,
+                                                      width: 1.5,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
+                                    ),
+                                  // 左下模式小徽标（仅流就绪时展示）
+                                  if (ctrl.up)
+                                    Positioned(
+                                      left: 6,
+                                      bottom: 6,
+                                      child: IgnorePointer(
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: PosseColors.scrimHeavy,
+                                            borderRadius: BorderRadius.circular(
+                                              Rd.pill,
+                                            ),
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                            child: Text(
+                                              ctrl.interactive
+                                                  ? l.deskPipControlMode
+                                                  : l.deskPipWatchMode,
+                                              style: TextStyle(
+                                                fontSize: Fs.tiny,
+                                                fontWeight: Fw.medium,
+                                                color: ctrl.interactive
+                                                    ? c.accent
+                                                    : DeskColors.onPicture,
+                                              ),
+                                            ),
                                           ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                                // 缩放实时尺寸 HUD
-                                if (_resizing)
-                                  Center(
-                                    child: IgnorePointer(
-                                      child: DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          color: PosseColors.scrimHeavy,
-                                          borderRadius: BorderRadius.circular(
-                                            Rd.button,
+                                  // 缩放实时尺寸 HUD
+                                  if (_resizing)
+                                    Center(
+                                      child: IgnorePointer(
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: PosseColors.scrimHeavy,
+                                            borderRadius: BorderRadius.circular(
+                                              Rd.button,
+                                            ),
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 4,
+                                            ),
+                                            child: Text(
+                                              '${rect.width.round()} × ${rect.height.round()}',
+                                              style: TextStyle(
+                                                fontSize: Fs.small,
+                                                fontWeight: Fw.bold,
+                                                color: DeskColors.onPicture,
+                                              ),
+                                            ),
                                           ),
                                         ),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          child: Text(
-                                            '${rect.width.round()} × ${rect.height.round()}',
-                                            style: TextStyle(
-                                              fontSize: Fs.small,
-                                              fontWeight: Fw.bold,
-                                              color: DeskColors.onPicture,
+                                      ),
+                                    ),
+                                  // 右下角 2D 自由缩放抓手
+                                  Positioned(
+                                    right: 0,
+                                    bottom: 0,
+                                    child: GestureDetector(
+                                      key: const Key(
+                                        'terminal-desk-pip-resize',
+                                      ),
+                                      behavior: HitTestBehavior.opaque,
+                                      onPanStart: (_) => _startResize(bounds),
+                                      onPanUpdate: (d) =>
+                                          _updateResize(d.delta, bounds),
+                                      onPanEnd: (_) => _endResize(bounds),
+                                      onPanCancel: () => _endResize(bounds),
+                                      child: SizedBox(
+                                        width: 24,
+                                        height: 24,
+                                        child: Align(
+                                          alignment: Alignment.bottomRight,
+                                          child: Padding(
+                                            padding: const EdgeInsets.all(4),
+                                            child: CustomPaint(
+                                              size: const Size.square(10),
+                                              painter: _ResizeGripPainter(
+                                                color: _resizing
+                                                    ? c.sky
+                                                    : DeskColors.onPicture,
+                                              ),
                                             ),
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                // 右下角 2D 自由缩放抓手
-                                Positioned(
-                                  right: 0,
-                                  bottom: 0,
-                                  child: GestureDetector(
-                                    key: const Key('terminal-desk-pip-resize'),
-                                    behavior: HitTestBehavior.opaque,
-                                    onPanStart: (_) => _startResize(bounds),
-                                    onPanUpdate: (d) =>
-                                        _updateResize(d.delta, bounds),
-                                    onPanEnd: (_) => _endResize(bounds),
-                                    onPanCancel: () => _endResize(bounds),
-                                    child: SizedBox(
-                                      width: 24,
-                                      height: 24,
-                                      child: Align(
-                                        alignment: Alignment.bottomRight,
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(4),
-                                          child: CustomPaint(
-                                            size: const Size.square(10),
-                                            painter: _ResizeGripPainter(
-                                              color: _resizing
-                                                  ? c.sky
-                                                  : DeskColors.onPicture,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
+                                ],
+                              );
+                            },
                           ),
                         ),
                       ],

@@ -1,16 +1,23 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
+import 'package:posse_mobile/desk/events.dart';
+import 'package:posse_mobile/desk/keys.dart';
 import 'package:posse_mobile/desk/pip_controller.dart';
 import 'package:posse_mobile/desk/pip_geometry.dart';
 import 'package:posse_mobile/desk/pip_handoff.dart';
 import 'package:posse_mobile/desk/pip_overlay.dart';
+import 'package:posse_mobile/desk/plugin.dart';
 import 'package:posse_mobile/desk/toolbar.dart';
 import 'package:posse_mobile/desk/wire.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/protocol/e2ee.dart';
+import 'package:posse_mobile/protocol/pairing.dart';
+import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/reicon.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
@@ -51,28 +58,6 @@ void main() {
       detectPipEdgeDock(const Rect.fromLTWH(40, 80, 200, 200), 390),
       isNull,
     );
-  });
-
-  test('mapPipContentPoint ignores letterbox and normalizes inner video coordinates', () {
-    // 200x200 视口内显示 16:9（200x112.5）画面，上下各留 43.75pt 黑边
-    final outsideTop = mapPipContentPoint(
-      localPosition: const Offset(100, 10),
-      viewSize: const Size(200, 200),
-      videoWidth: 1600,
-      videoHeight: 900,
-    );
-    expect(outsideTop, isNull);
-
-    final center = mapPipContentPoint(
-      localPosition: const Offset(100, 100),
-      viewSize: const Size(200, 200),
-      videoWidth: 1600,
-      videoHeight: 900,
-    );
-    expect(center, isNotNull);
-    expect(center!.normalized.dx, closeTo(0.5, 0.01));
-    expect(center.normalized.dy, closeTo(0.5, 0.01));
-    expect(center.fitHeight, closeTo(112.5, 0.5));
   });
 
   test('DeskWatchBarrier serializes close before next session wait', () async {
@@ -181,9 +166,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('terminal-desk-pip')), findsOneWidget);
+      // 默认开启触控板模式
+      expect(ctrl.interactive, isTrue);
+
+      // 切换触控板 -> 观看态 -> 再切回触控板
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-interact')));
+      await tester.pumpAndSettle();
       expect(ctrl.interactive, isFalse);
 
-      // 切换观看态 -> 直控态
       await tester.tap(find.byKey(const Key('terminal-desk-pip-interact')));
       await tester.pumpAndSettle();
       expect(ctrl.interactive, isTrue);
@@ -398,4 +388,306 @@ void main() {
     await tester.pumpAndSettle();
     expect(longPressed, 1);
   });
+
+  testWidgets(
+    'DeskPipOverlay defaults to trackpad mode with cursor ring, relative move, tap, right-click, scroll, watch drag and handoff cursor continuity',
+    (tester) async {
+      final rpc = _FakePipRpc();
+      final receiver = _FakePipReceiver();
+      final model = _FakePipModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+
+      final ctrl = DeskPipController(model);
+      addTearDown(ctrl.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: SizedBox(
+              width: 390,
+              height: 844,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: DeskPipOverlay(
+                      controller: ctrl,
+                      topSafe: 12,
+                      bottomInset: 64,
+                      onExpandFullscreen: () {},
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      unawaited(
+        ctrl.open(
+          initialSize: const Size(390, 844),
+          receiverOverride: receiver,
+        ),
+      );
+      for (var i = 0; i < 10 && !rpc.frames.hasListener; i++) {
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 9000,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+      });
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      receiver.emitVideo();
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      expect(ctrl.up, isTrue);
+      expect(ctrl.interactive, isTrue);
+      expect(find.byKey(const Key('terminal-desk-pip-trackpad')), findsOneWidget);
+      expect(find.byKey(const Key('terminal-desk-pip-cursor')), findsOneWidget);
+      expect(find.text('触控板'), findsOneWidget);
+
+      // 1. 单指滑动：相对移动光标并发送 DeskMove，小窗位置保持不动
+      final pipBefore = tester.getTopLeft(
+        find.byKey(const Key('terminal-desk-pip')),
+      );
+      final padCenter = tester.getCenter(
+        find.byKey(const Key('terminal-desk-pip-trackpad')),
+      );
+      final moveGesture = await tester.startGesture(padCenter);
+      await tester.pump(const Duration(milliseconds: 20));
+      await moveGesture.moveBy(const Offset(36, 18));
+      await tester.pump(const Duration(milliseconds: 20));
+      await moveGesture.up();
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      expect(
+        tester.getTopLeft(find.byKey(const Key('terminal-desk-pip'))),
+        pipBefore,
+      );
+      expect(ctrl.cursor.x, greaterThan(0.55));
+      expect(ctrl.cursor.y, greaterThan(0.55));
+      expect(
+        receiver.timeline.any((e) => e.kind == deskEventMove),
+        isTrue,
+      );
+
+      // 2. 单指轻点：在当前光标处发出左键单击
+      final beforeTapCount = receiver.timeline.length;
+      final tapGesture = await tester.startGesture(padCenter);
+      await tester.pump(const Duration(milliseconds: 20));
+      await tapGesture.up();
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      final tapEvents = receiver.timeline.sublist(beforeTapCount);
+      expect(
+        tapEvents.any(
+          (e) => e.kind == deskEventDown && e.button == deskButtonLeft,
+        ),
+        isTrue,
+      );
+      expect(
+        tapEvents.any(
+          (e) => e.kind == deskEventUp && e.button == deskButtonLeft,
+        ),
+        isTrue,
+      );
+
+      // 3. 双指轻点：在当前光标处发出右键点击
+      final beforeRightCount = receiver.timeline.length;
+      final f1 = await tester.startGesture(padCenter + const Offset(-14, 0));
+      final f2 = await tester.startGesture(padCenter + const Offset(14, 0));
+      await tester.pump(const Duration(milliseconds: 20));
+      await f1.up();
+      await f2.up();
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      final rightEvents = receiver.timeline.sublist(beforeRightCount);
+      expect(
+        rightEvents.any(
+          (e) => e.kind == deskEventDown && e.button == deskButtonRight,
+        ),
+        isTrue,
+      );
+
+      // 4. 双指平行滑动：发出滚动事件
+      final beforeScrollCount = receiver.timeline.length;
+      final s1 = await tester.startGesture(padCenter + const Offset(-14, 0));
+      final s2 = await tester.startGesture(padCenter + const Offset(14, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      await s1.moveBy(const Offset(0, -28));
+      await s2.moveBy(const Offset(0, -28));
+      await tester.pump(const Duration(milliseconds: 16));
+      await s1.up();
+      await s2.up();
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      expect(
+        receiver.timeline
+            .sublist(beforeScrollCount)
+            .any((e) => e.kind == deskEventScroll),
+        isTrue,
+      );
+
+      // 5. 切回观看态：画面区可整窗拖动，且双击画面可重新启触控板
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-interact')));
+      await tester.pump();
+      expect(ctrl.interactive, isFalse);
+      expect(find.byKey(const Key('terminal-desk-pip-cursor')), findsNothing);
+      expect(find.text('双击启触控板'), findsOneWidget);
+
+      await tester.drag(
+        find.byKey(const Key('terminal-desk-pip-watch')),
+        const Offset(-24, 60),
+      );
+      await tester.pump();
+      final pipAfterWatchDrag = tester.getTopLeft(
+        find.byKey(const Key('terminal-desk-pip')),
+      );
+      expect(pipAfterWatchDrag.dy, greaterThan(pipBefore.dy + 20));
+
+      final watchCenter = tester.getCenter(
+        find.byKey(const Key('terminal-desk-pip-watch')),
+      );
+      await tester.tapAt(watchCenter);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(watchCenter);
+      await tester.pump();
+      expect(ctrl.interactive, isTrue);
+
+      // 6. 交接光标连续性：takeHandoff 携带光标，adoptHandoff 还原光标并默认触控板
+      final movedCursor = DeskPoint(ctrl.cursor.x, ctrl.cursor.y);
+      final handoff = ctrl.takeHandoff();
+      expect(handoff, isNotNull);
+      expect(handoff!.cursor?.x, closeTo(movedCursor.x, 0.001));
+      expect(handoff.cursor?.y, closeTo(movedCursor.y, 0.001));
+
+      ctrl.adoptHandoff(handoff);
+      await tester.pump();
+      expect(ctrl.interactive, isTrue);
+      expect(ctrl.cursor.x, closeTo(movedCursor.x, 0.001));
+      expect(ctrl.cursor.y, closeTo(movedCursor.y, 0.001));
+
+      await tester.runAsync(() => ctrl.close());
+      await tester.pumpAndSettle();
+    },
+    timeout: const Timeout(Duration(seconds: 15)),
+  );
+}
+
+class _FakePipReceiver extends DeskReceiver {
+  final frames = StreamController<DeskStats>.broadcast();
+  final timeline = <DeskWireEvent>[];
+  final _seenSeq = <int>{};
+  var _ack = 0;
+
+  void emitVideo() {
+    frames.add(DeskStats(video: true, width: 1600, height: 900, ack: _ack));
+  }
+
+  @override
+  Future<int> start({
+    String? host,
+    int? port,
+    String? tsHost,
+    int? tsPort,
+    String? relay,
+    Uint8List? relayToken,
+    required Uint8List keyToPhone,
+    required Uint8List keyToMac,
+    DeskCodec codec = DeskCodec.hevc,
+    bool nack = false,
+  }) async => 1;
+
+  @override
+  Stream<DeskStats> stats() => frames.stream;
+
+  @override
+  Future<void> sendInput(Uint8List plain) async {
+    final decoded = decodeDeskInput(plain);
+    if (decoded == null) return;
+    var maxSeq = _ack;
+    for (final event in decoded) {
+      if (event.kind == deskEventMove) {
+        timeline.add(event);
+      } else if (_seenSeq.add(event.seq)) {
+        timeline.add(event);
+        if (event.seq > maxSeq) maxSeq = event.seq;
+      }
+    }
+    if (maxSeq > _ack) {
+      _ack = maxSeq;
+      emitVideo();
+    }
+  }
+
+  @override
+  Future<void> stop() async {}
+}
+
+class _FakePipRpc implements PhoneRpc {
+  final frames = StreamController<Map<String, Object?>>.broadcast();
+
+  @override
+  final E2eeSession session = E2eeSession(
+    id: Uint8List(16),
+    sendKey: Uint8List(32),
+    recvKey: Uint8List(32),
+    transcriptHash: Uint8List(32),
+  );
+
+  @override
+  Future<RpcStream> subscribe(
+    String method,
+    Map<String, Object?> params,
+  ) async => RpcStream(method, frames.stream, () async {});
+
+  @override
+  Future<Map<String, Object?>> call(
+    String method,
+    Map<String, Object?> params, {
+    Duration? timeout,
+  }) async {
+    if (method == 'desk.unsubscribe') {
+      frames.add({'type': 'end', 'reason': 'unsubscribed'});
+    }
+    return {};
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakePipModel extends PosseAppModel {
+  _FakePipModel(this.rpc)
+    : super(store: MemoryPairingStore(), settingsStore: MemorySettingsStore());
+
+  @override
+  final PhoneRpc rpc;
+
+  @override
+  PairingOffer? get offer => PairingOffer(
+    endpoint: 'ws://127.0.0.1:6789',
+    endpoints: const ['ws://127.0.0.1:6789'],
+    publicKeyB64: 'pip-test-key',
+    deviceToken: 'tok',
+  );
+
+  @override
+  String get connectedUrl => 'ws://127.0.0.1:6789';
 }

@@ -460,6 +460,10 @@ class _DeskPageState extends State<DeskPage>
         handoff.displays.virtualDisplay != null;
     _macLocked = handoff.macLocked;
     _noAccess = handoff.noAccess;
+    if (handoff.cursor case final cursor?) {
+      _gestures.cursor = cursor;
+      _padGestures.cursor = cursor;
+    }
     if (handoff.inputState case final inputState?) {
       _link.restoreState(inputState);
     }
@@ -1931,6 +1935,7 @@ class _DeskPageState extends State<DeskPage>
       virtualActive: _virtualActive,
       macLocked: _macLocked,
       noAccess: _noAccess,
+      cursor: _gestures.cursor,
       inputState: inputState,
       tsBridge: _tsBridge,
       tsBridgeTarget: _tsBridgeTarget,

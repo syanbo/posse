@@ -7049,19 +7049,19 @@ abstract class AppLocalizations {
   /// Compact badge inside PiP indicating watch-only mode.
   ///
   /// In en, this message translates to:
-  /// **'Double-tap to control'**
+  /// **'Double-tap for trackpad'**
   String get deskPipWatchMode;
 
-  /// Compact badge inside PiP indicating direct touch control mode.
+  /// Compact badge inside PiP indicating default trackpad control mode.
   ///
   /// In en, this message translates to:
-  /// **'Interactive'**
+  /// **'Trackpad'**
   String get deskPipControlMode;
 
-  /// Tooltip for PiP button toggling between watch mode and direct input control.
+  /// Tooltip for PiP button toggling between trackpad mode and watch-only mode.
   ///
   /// In en, this message translates to:
-  /// **'Toggle watch / control'**
+  /// **'Toggle trackpad / watch'**
   String get deskPipToggleControl;
 
   /// Tooltip for PiP button switching between virtual display, displays, and windows.

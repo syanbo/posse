@@ -6,6 +6,7 @@ import 'package:posse_quic/posse_quic.dart' show TailscaleUdpBridge;
 import '../protocol/rpc.dart';
 import 'direct.dart';
 import 'displays.dart';
+import 'events.dart';
 import 'keys.dart';
 import 'plugin.dart';
 import 'wire.dart';
@@ -59,6 +60,7 @@ class DeskLiveHandoff {
     required this.virtualActive,
     this.macLocked = false,
     this.noAccess = false,
+    this.cursor,
     this.inputState,
     this.tsBridge,
     this.tsBridgeTarget,
@@ -95,6 +97,7 @@ class DeskLiveHandoff {
   final bool virtualActive;
   final bool macLocked;
   final bool noAccess;
+  final DeskPoint? cursor;
   final DeskInputLinkState? inputState;
   final TailscaleUdpBridge? tsBridge;
   final DeskTailscaleTarget? tsBridgeTarget;
