@@ -2704,6 +2704,7 @@ func (d *Daemon) scheduleMarkRead(_ context.Context, raw json.RawMessage) (any, 
 			d.bumpScheduleUnreadGen()
 		}
 		d.taskNotify()
+		d.emitEvent("schedule", "updated", schedID, 0)
 	}
 	// 标为已读后顺带评估一次旧专属 worktree 清理（实际是否回收仍由活跃状态与 Git 改动保护决定）
 	if !wantUnread {

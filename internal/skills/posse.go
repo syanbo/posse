@@ -21,6 +21,7 @@ const (
 	TasksSkill  = "posse-tasks"
 	RenameSkill = "posse-rename"
 	LearnSkill  = "posse-learn"
+	CLISkill    = "posse-cli"
 
 	TasksDescription = "Dispatch work to other agents (claude, codex, grok, antigravity, opencode) in Posse terminals and coordinate them with `posse task`: start workers with a chosen model and reasoning effort, wait for results, answer their questions, retry failures, merge worktrees. Use when running inside Posse (POSSE_TERMINAL_ID is set) and the user asks to delegate, parallelize, hand off, supervise or fan out work to other agents."
 	tasksBody        = "Before running any `posse task` command, run `posse task guide` and follow it: it is the guide for this exact posse version.\n"
@@ -30,7 +31,7 @@ const (
 	posseMarker = "managed-by: posse"
 	// posseSkillsVersion 是自带技能内容的版本，跟着 posseMarker 写进 metadata。改了技能内容就加一
 	// （TestPosseSkillsVersion 守着），比装上的旧的 Posse 不去降级它。
-	posseSkillsVersion = 7
+	posseSkillsVersion = 8
 	versionKey         = "posse-skills-version"
 )
 
@@ -65,6 +66,14 @@ User arguments: $ARGUMENTS
 Run ` + "`posse role learn-guide`" + ` and follow it strictly: inspect existing role files, present a clear numbered proposal in the conversation language, and wait for explicit user approval before writing anything.
 `
 
+var cliSkill = `---
+name: posse-cli
+description: "Operate Posse workspaces, terminals, discussions, squads, bots, schedules, Feishu bridges, remote Macs (--host), embedded web tabs, local agent assets, and real-time events via the posse CLI. Use when running inside Posse (POSSE_TERMINAL_ID is set) and you need to query or orchestrate Posse beyond posse task."
+` + posseMetadata + `---
+
+Run ` + "`posse guide`" + ` to list available operational domains, then run ` + "`posse guide <topic>`" + ` (for example ` + "`posse guide discussions`" + `, ` + "`posse guide remote`" + `, ` + "`posse guide events`" + `, ` + "`posse guide assets`" + `) for the exact commands of this Posse version. Pass ` + "`--json`" + ` for structured output.
+`
+
 // TasksFrontmatter 是编排技能的头部，不带 Posse 的标记：`posse task guide --skill` 给用户自己放的技能用，
 // 带了标记会被当成 Posse 装的去更新、删除。description 里有 ": "，不加引号不是合法 YAML：
 // Claude 照样认，Cursor 解析失败会整个丢掉这个技能。JSON 字符串同时是 YAML 的双引号字符串。
@@ -90,6 +99,7 @@ func PosseSkills() []PosseSkill {
 		{TasksSkill, withMarker(TasksFrontmatter()) + tasksBody},
 		{RenameSkill, renameSkill},
 		{LearnSkill, learnSkill},
+		{CLISkill, cliSkill},
 	}
 }
 

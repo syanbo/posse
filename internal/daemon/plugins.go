@@ -314,6 +314,7 @@ func (d *Daemon) pluginSetSettings(ctx context.Context, raw json.RawMessage) (an
 		}
 	}
 	d.pluginSubs.broadcast(pluginEventEnvelope{PluginID: p.ID, Event: "plugin.configChanged"})
+	d.emitEvent("plugin", "updated", p.ID, 0)
 	return map[string]bool{"ok": true}, nil
 }
 

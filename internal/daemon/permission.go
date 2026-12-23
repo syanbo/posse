@@ -780,6 +780,7 @@ func (d *Daemon) permissionDecide(ctx context.Context, raw json.RawMessage) (any
 	ok := d.perms.Decide(p.PermID, p.Behavior, "desktop")
 	if ok {
 		d.taskNotify()
+		d.emitEvent("permission", "updated", p.PermID, 0)
 	}
 	res := map[string]any{"decided": ok}
 	if !ok {

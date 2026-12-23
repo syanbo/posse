@@ -313,6 +313,8 @@ func init() {
 		{"theme import", "Import a Ghostty, iTerm2, VS Code, or Posse theme file as a local plugin", "<file> [--name NAME] [--apply]", cmdThemeImport},
 		{"theme export", "Export a built-in, custom, or active color theme as Posse JSON", "[id|family|active] [--out FILE] [--appearance light|dark]", cmdThemeExport},
 		{"run", "Run a single-file script from $POSSE_HOME/scripts", "[script] [args...]", cmdRunScript},
+		{"events", "Stream real-time daemon events as NDJSON", "[--topic T,...] [--resource ID] [--since SEQ] [--limit N] [--timeout D] [--heartbeats]", cmdEvents},
+		{"guide", "Print progressive agent operability guides by topic", "[<topic>]", cmdGuide},
 		{"version", "Print the version", "", cmdVersion},
 	}
 }

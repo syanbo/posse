@@ -75,6 +75,8 @@ var ReservedCLICommands = map[string]bool{
 	"web":        true,
 	"plugin":     true,
 	"theme":      true,
+	"events":     true,
+	"guide":      true,
 	"run":        true,
 	"help":       true,
 	"version":    true,

@@ -1,0 +1,194 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+var posseGuides = map[string]string{
+	"overview": `# Posse CLI Overview
+
+Posse hosts managed terminals, workspaces, multi-agent tasks, discussions, bots, squads, schedules, Feishu bridges, remote Macs, and embedded web tabs.
+All commands accept --json and -h/--help.
+
+Discover domain guides on demand:
+  posse guide tasks          Coordinate worker agents with posse task
+  posse guide discussions    Discussions, squads, waiting, and bot 1:1 chats
+  posse guide bots           Global bots, memory, soul, discovery, and generation
+  posse guide terminals      Terminal lifecycle, snapshots, and cheatsheets
+  posse guide permissions    Inspect pending permission holds (human-only approval)
+  posse guide schedules      Recurring scheduled background tasks
+  posse guide lark           Feishu/Lark gateway status, chats, and drafts
+  posse guide remote         SSH/Direct hosts, Wake-on-LAN, and --host routing
+  posse guide web            Drive embedded browser tabs and select window views
+  posse guide events         Stream real-time daemon events as NDJSON
+  posse guide assets         Inspect local skills, MCP configs, memory, and instructions
+`,
+	"tasks": `# Posse Tasks Guide
+
+Run ` + "`posse task guide`" + ` for the full worker coordination protocol.
+
+Quick reference:
+  posse task start --agent <agent> [--model M] [--effort E] --title T [--worktree W] --spec-file -
+  posse task list [--all]
+  posse task show <task>
+  posse task inbox
+  posse task reply <message> <answer>
+  posse task send <task> <message>
+  posse task retry <task>
+  posse task close <task>
+`,
+	"discussions": `# Posse Discussions & Squads Guide
+
+Squads:
+  posse squad list | presets
+  posse squad save [--id ID] --name N [--mode free|pipeline|parallel] --bot B... [--lead B] [--auto-handoff]
+  posse squad launch <squad> --workspace W [--title T] [--isolate-worktrees]
+  posse squad rm <squad>
+
+Discussions:
+  posse discussion list | create | show <d> | update <d> [--title T] [--description D]
+  posse discussion post <d> [--to MEMBER] <text>
+  posse discussion wait <d> [--exec X]... [--root X] [--after-seq N] [--until reply|question|permission|settled] [--timeout 10m]
+  posse discussion interrupt <execution> [--prev X]
+  posse discussion reorder <d> [--member M] <execution>...
+  posse discussion trace <execution>
+
+Bot 1:1 chats:
+  posse bot chat [<bot>] [--workspace W]
+  posse bot chat create <bot> [--workspace W] [--title T]
+  posse bot chat workspace <discussion> <workspace>
+  posse bot chat config <discussion> [--workspace W] [--permission P] [--model M] [--effort E]
+  posse bot chat send <bot> <text> [--workspace W] [--wait] [--timeout 10m]
+  posse bot chat reset <bot>
+`,
+	"bots": `# Posse Bots Guide
+
+  posse bot list | show <bot> | usage <bot>
+  posse bot add --name N [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip]
+  posse bot edit <bot> [...]
+  posse bot discover [--workspace W | --dir D]
+  posse bot generate <prompt> [--locale L]
+  posse bot memory (<bot> | --self) [--set TEXT | --append TEXT | --clear]
+  posse bot soul (<bot> | --self) [--set TEXT | --clear]
+  posse agent models <agent> [--refresh]
+`,
+	"terminals": `# Posse Terminals Guide
+
+  posse terminal list [--workspace W]
+  posse terminal create <workspace> [--agent A] [--model M] [--effort E] [--prompt P]
+  posse terminal show <t> | read <t> [--lines N] [--screen] | send <t> [--text T] [--enter]
+  posse terminal wait <t> --for exit|idle|text|status [--timeout 10m]
+  posse terminal rename <t> (<name> | --clear)
+  posse terminal pin <t> | unpin <t> [--if-not-parked]
+  posse terminal park <t> [--self] | resume <t> | restart <t> [--self] | clear <t> [--self]
+  posse terminal seen <t> | cheatsheet <t> [--agent A]
+  posse terminal snapshots [<t>] | undo [<t>] | redo [<t>]
+  posse trace list | trace forget <path>...
+`,
+	"permissions": `# Posse Permissions Guide
+
+Only Claude PermissionRequest and Antigravity PreToolUse hooks enter the permission hold queue (default 3m timeout before falling back to TUI).
+Approving or denying permissions is human-only; calls from managed agent terminals are rejected by the daemon.
+
+  posse permission list [--terminal T] [--resolved]
+  posse permission allow <permId> [--session]
+  posse permission deny <permId>
+`,
+	"schedules": `# Posse Schedules Guide
+
+  posse schedule list | show <schedule> [--limit N]
+  posse schedule create --name N --cron EXPR (--role R | --agent A|shell) (--workspace W | --project P) (--prompt P | --command CMD)
+  posse schedule update <schedule> [...]
+  posse schedule enable <schedule> | disable <schedule> | run <schedule> [--test]
+  posse schedule runs [<schedule>] [--limit N]
+  posse schedule lark-targets
+  posse schedule mark-read (<schedule> | --run RUN [--unread])
+  posse schedule rm <schedule>
+`,
+	"lark": `# Posse Feishu / Lark Guide
+
+  posse lark profiles | list | status
+  posse lark add --profile P [...] | edit <app> [...]
+  posse lark enable <app> | disable <app> | rm <app>
+  posse lark chat list <app> [--joined] | set <app> <chatId> [...] | rm <app> <chatId> | senders <app> <chatId>
+  posse lark drafts [--bot ID] [--chat ID] [--all]
+  posse lark draft approve <draftId> | skip <draftId>
+  posse lark resume <app> <chatId> | style [--path FILE]
+`,
+	"remote": `# Posse Remote Hosts & Cross-Host Routing Guide
+
+Manage saved hosts:
+  posse remote list | rm <host>
+  posse remote add <name> <target> [--user U] [--port N] [--id ID]
+  posse remote add <name> --transport direct --fingerprint HEX [--direct-addr HOST:PORT] [--tailscale-ip IP]
+  posse remote check <host> [--start] [--install] [--batch]
+  posse remote wake <host> [--relay HOST] [--batch]
+
+Cross-host execution (proxied by local daemon through desktop.call allowlist):
+  posse --host <name|id> daemon status
+  posse --host <name|id> project list | workspace list | terminal list
+  posse --host <name|id> task list | schedule list | history list
+
+Note: Direct QUIC pairing requires running ` + "`posse direct peer-add`" + ` manually on the peer Mac.
+Read-only and worker terminals are blocked from executing remote writes via --host.
+`,
+	"web": `# Posse Web Tabs & Window Navigation Guide
+
+Run ` + "`posse web guide`" + ` for the full embedded browser automation guide.
+
+Window and tab controls:
+  posse web open <url> [--reuse [--tab N]] [--workspace W]
+  posse web list | focus [--tab N] | close [--tab N]
+  posse web snapshot | click | fill | press | eval | screenshot | console | errors | network
+  posse app select [--workspace W] [--terminal T] [--discussion D] [--panel files|changes|diff|close]
+`,
+	"events": `# Posse Real-Time Events Guide
+
+Stream daemon events as NDJSON (supports resume via --since and bounded capture via --limit/--timeout):
+  posse events --json
+  posse events --topic discussion,task,permission --since 42 --json
+  posse events --topic terminal --resource t_123456 --limit 5 --timeout 30s --json
+
+If a consumer falls behind or --since predates the ring buffer, the stream emits a {"topic":"system","kind":"resync"} frame; re-fetch snapshots before continuing.
+`,
+	"assets": `# Posse Local Agent Assets Guide
+
+  posse skill list [--dir D] [--agent A]
+  posse skill posse-status
+  posse skill posse-install [--name N]... [--claude|--no-claude]
+  posse agent mcp list [--dir D]
+  posse agent memory list [--dir D] | read <path|id> | create --agent claude|grok --slug S [--dir D]
+  posse agent instructions list [--dir D] | read <path|name> | create --kind KIND [--dir D] [--rule NAME]
+`,
+}
+
+func cmdGuide(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("guide", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse guide [<topic>]")
+	}
+	topic := "overview"
+	if len(pos) == 1 {
+		topic = strings.ToLower(strings.TrimSpace(pos[0]))
+	}
+	text, ok := posseGuides[topic]
+	if !ok {
+		topics := make([]string, 0, len(posseGuides))
+		for k := range posseGuides {
+			topics = append(topics, k)
+		}
+		slices.Sort(topics)
+		return fmt.Errorf("unknown guide topic %q (available: %s)", topic, strings.Join(topics, ", "))
+	}
+	if e.json {
+		return e.emit(map[string]string{"topic": topic, "guide": text}, func() {})
+	}
+	fmt.Fprint(e.out, text)
+	return nil
+}

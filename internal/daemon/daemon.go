@@ -687,6 +687,7 @@ type Daemon struct {
 	exitChOnce      sync.Once
 	exitCh          chan struct{}
 	hostProxy       hostProxyPool
+	events          eventBus
 	restoreMu       sync.Mutex  // 恢复终端一个一个来，同一个终端不会拉起两次
 	noLost          atomic.Bool // 已经没有启动遗留的 lost 终端了（lostOnlyIn）
 	parkedMu        sync.Mutex
@@ -1199,6 +1200,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("daemon.status", d.status)
 	srv.Handle("daemon.memory", d.daemonMemory)
 	srv.Handle("host.call", d.hostCall)
+	srv.HandleStream("events.subscribe", d.eventsSubscribe)
 	srv.Handle("server.autostart.status", d.serverAutostartStatus)
 	srv.Handle("server.autostart.set", d.serverAutostartSet)
 	srv.Handle("desk.stop", d.deskStop)

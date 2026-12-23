@@ -2777,6 +2777,7 @@ func (d *Daemon) discPermissionDecideFrom(raw json.RawMessage, source string) (a
 	ok := d.perms.Decide(p.PermID, p.Behavior, source)
 	if ok {
 		d.taskNotify()
+		d.emitEvent("permission", "updated", p.PermID, 0)
 	}
 	res := map[string]any{"decided": ok}
 	if !ok {
@@ -2832,6 +2833,7 @@ func (d *Daemon) discQueueReorder(ctx context.Context, raw json.RawMessage) (any
 		return nil, discError(err)
 	}
 	d.taskNotify()
+	d.emitEvent("discussion", "updated", disc.Key, disc.Rev)
 	d.discKick()
 	return map[string]any{"executions": queue}, nil
 }
