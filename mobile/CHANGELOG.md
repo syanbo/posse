@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.68
+
+- 新增对话、讨论室与终端多选文件及媒体批量上传，并紧凑化会话与历史「更多操作」底部菜单，行尾 ID 按屏宽自适应展示。
+- 升级远程桌面协议接收内核（配合桌面端 `0.1.97`）：抽离安卓与 iOS 纯协议内核与接收状态机并补齐四端共享二进制协议 Golden Vectors 校验，修复接收端乱序误记丢包并统一单调时钟延迟与计时。
+- 优化终端输入体验：移除发送后自动收起键盘的干扰行为，并固定条件槽位 Key 彻底避免切换输入状态时键盘闪退。
+
+### English
+
+- Added multi-file and batch media uploads across Chat, Discussions, and Terminal, and streamlined the session/history More Actions bottom sheet with width-adaptive inline IDs.
+- Upgraded the Remote Desk receiver core (paired with desktop `0.1.97`): extracted pure protocol and receiver state machines on Android and iOS backed by four-platform binary Golden Vectors, fixed false packet-loss counts on out-of-order packets, and unified monotonic-clock latency timing.
+- Refined terminal typing UX: removed automatic keyboard dismissal after sending and stabilized conditional slot keys to prevent keyboard flashes or crashes.
+
 ## 0.1.67
 
 - 配合桌面端 `0.1.96` 新增手机比例虚拟屏面板与终端 2D 桌面小窗悬浮：支持零重连全屏/小窗交接、5/120fps 动态帧率、底部「移窗」与「聚焦搜索」快捷胶囊及开启虚拟屏后的多显示器切换保留策略；修复全屏/小窗交接序号、关闭栅栏竞态、面板状态同步及聚焦拉起软键盘闪退问题。
