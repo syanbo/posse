@@ -104,6 +104,28 @@ func TestListsMatchPerItemLookups(t *testing.T) {
 	if got := call(t, d.taskList, map[string]any{"all": true}); !reflect.DeepEqual(stripIdle(t, got), stripIdle(t, wantTasks)) {
 		t.Fatalf("task.list differs\n got %v\nwant %v", stripIdle(t, got), stripIdle(t, wantTasks))
 	}
+	compactRaw := call(t, d.taskList, map[string]any{"compact": true})
+	compactJSON, err := json.Marshal(compactRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compactItems []map[string]any
+	if err := json.Unmarshal(compactJSON, &compactItems); err != nil {
+		t.Fatal(err)
+	}
+	if len(compactItems) != len(wantTasks) {
+		t.Fatalf("compact task.list len = %d, want %d", len(compactItems), len(wantTasks))
+	}
+	for i, item := range compactItems {
+		if item["id"] != wantTasks[i].ID || item["worker"] != wantTasks[i].Worker || item["status"] != wantTasks[i].Status {
+			t.Fatalf("compact item[%d] = %v, want id=%s worker=%s status=%s", i, item, wantTasks[i].ID, wantTasks[i].Worker, wantTasks[i].Status)
+		}
+		for _, omitted := range []string{"spec", "summary", "report", "workspace", "terminal", "questions"} {
+			if _, ok := item[omitted]; ok {
+				t.Fatalf("compact item[%d] unexpectedly included %q: %v", i, omitted, item)
+			}
+		}
+	}
 }
 
 // 用 grok 开的终端里，用户自己启动了 claude：agent 换成 claude，状态按 Claude 的标题判断。

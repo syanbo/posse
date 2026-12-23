@@ -538,25 +538,33 @@ func (s *Store) ScheduleIDsByTasksContext(ctx context.Context, taskIDs []string)
 	if len(taskIDs) == 0 {
 		return out, nil
 	}
-	ph := strings.Repeat("?,", len(taskIDs))
-	ph = ph[:len(ph)-1]
-	args := make([]any, len(taskIDs))
-	for i, id := range taskIDs {
-		args[i] = id
-	}
-	rows, err := s.reader().QueryContext(ctx, `SELECT task_id, schedule_id FROM schedule_runs WHERE task_id IN (`+ph+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid, sid string
-		if err := rows.Scan(&tid, &sid); err != nil {
+	for start := 0; start < len(taskIDs); start += 500 {
+		batch := taskIDs[start:min(start+500, len(taskIDs))]
+		ph := strings.Repeat("?,", len(batch))
+		ph = ph[:len(ph)-1]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := s.reader().QueryContext(ctx, `SELECT task_id, schedule_id FROM schedule_runs WHERE task_id IN (`+ph+`)`, args...)
+		if err != nil {
 			return nil, err
 		}
-		out[tid] = sid
+		for rows.Next() {
+			var tid, sid string
+			if err := rows.Scan(&tid, &sid); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[tid] = sid
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) ScheduleRuns(scheduleID string, limit int) ([]ScheduleRun, error) {

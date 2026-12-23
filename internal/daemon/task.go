@@ -421,8 +421,14 @@ func firstLine(s string, n int) string {
 // --- 查询
 
 type taskListParams struct {
-	Caller string `json:"caller"`
-	All    bool   `json:"all"`
+	Caller  string `json:"caller"`
+	All     bool   `json:"all"`
+	Compact bool   `json:"compact"` // 桌面每秒轮询只取侧栏/标题/定时归属所需的精简字段，跳过 spec/summary 等大文本列与多余查询
+}
+
+type compactTaskInfo struct {
+	store.TaskSummary
+	ScheduleID string `json:"scheduleId,omitempty"`
 }
 
 // taskList 在 agent 终端里默认只列它派发的任务，在终端之外或带 all 时列出全部。
@@ -434,6 +440,25 @@ func (d *Daemon) taskList(ctx context.Context, raw json.RawMessage) (any, error)
 	f := store.TaskFilter{}
 	if p.Caller != "" && !p.All {
 		f.Coordinator = &p.Caller
+	}
+	if p.Compact {
+		ts, err := d.store.TaskSummariesContext(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		taskIDs := make([]string, len(ts))
+		for i, t := range ts {
+			taskIDs[i] = t.ID
+		}
+		schedByTask, _ := d.store.ScheduleIDsByTasksContext(ctx, taskIDs)
+		out := make([]compactTaskInfo, len(ts))
+		for i, t := range ts {
+			out[i] = compactTaskInfo{
+				TaskSummary: t,
+				ScheduleID:  schedByTask[t.ID],
+			}
+		}
+		return out, nil
 	}
 	ts, err := d.store.TasksContext(ctx, f)
 	if err != nil {

@@ -968,7 +968,7 @@ func (a *app) refreshRequest(q appRequest) {
 		}
 	}
 	if err == nil {
-		err = q.invoke(ctx, "task.list", nil, &r.tasks)
+		err = q.invoke(ctx, "task.list", map[string]any{"compact": true}, &r.tasks)
 	}
 	if err == nil {
 		// 旧版常驻进程或精简 mock 不含 schedule.list 时静默降级隐藏入口；非 unknown 失败保留上一份列表不清空

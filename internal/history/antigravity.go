@@ -282,7 +282,7 @@ func openAntigravitySummaries(base string) *sql.DB {
 		return nil
 	}
 	u := url.URL{Scheme: "file", Path: path}
-	u.RawQuery = "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(100)"
+	u.RawQuery = "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(100)&_pragma=temp_store(2)"
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil

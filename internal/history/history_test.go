@@ -411,6 +411,15 @@ func TestReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
+	for name, db := range map[string]*sql.DB{"writer": w.db, "reader": r.db} {
+		var ts int
+		if err := db.QueryRow(`PRAGMA temp_store`).Scan(&ts); err != nil {
+			t.Fatalf("%s PRAGMA temp_store: %v", name, err)
+		}
+		if ts != 2 {
+			t.Fatalf("%s temp_store = %d, want 2 (MEMORY)", name, ts)
+		}
+	}
 	update(t, w, home)
 	if hits, _, err := r.Search(ctx, "磁盘", SearchOptions{}); err != nil || len(hits) != 1 {
 		t.Fatalf("reader after index = %v, %v", ids(hits), err)

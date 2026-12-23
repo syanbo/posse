@@ -131,7 +131,7 @@ const schemaVersion = "6"
 
 // Open 打开索引供更新用，版本不对时清空重建。
 func Open(path string) (*Index, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=cache_size(-4000)&_pragma=synchronous(NORMAL)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=cache_size(-4000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(2)")
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +151,7 @@ var ErrStale = errors.New("the history index was built by a different posse vers
 // OpenReader 打开索引只做查询，不建表、不迁移；索引还不存在时查询返回空结果。
 // SQLite 的分配器不把内存还给系统，页缓存给小些，查询速度不受影响（页面在系统文件缓存里）。
 func OpenReader(path string) (*Index, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=cache_size(-500)&_pragma=query_only(1)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=cache_size(-500)&_pragma=query_only(1)&_pragma=temp_store(2)")
 	if err != nil {
 		return nil, err
 	}

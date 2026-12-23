@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS tasks_coordinator ON tasks(coordinator);
 CREATE INDEX IF NOT EXISTS tasks_worker ON tasks(worker);
+CREATE INDEX IF NOT EXISTS tasks_created_at ON tasks(created_at);
 CREATE TABLE IF NOT EXISTS messages (
 	id TEXT PRIMARY KEY,
 	task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -175,11 +176,17 @@ type TaskFilter struct {
 	Running     bool
 }
 
-func (s *Store) Tasks(f TaskFilter) ([]Task, error) {
-	return s.TasksContext(context.Background(), f)
+// TaskSummary 是桌面每秒轮询所需的精简任务字段，跳过 spec/summary/report 等大文本列。
+type TaskSummary struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Coordinator  string `json:"coordinator,omitempty"`
+	Worker       string `json:"worker"`
+	Status       string `json:"status"`
+	DiscussionID string `json:"discussionId,omitempty"`
 }
 
-func (s *Store) TasksContext(ctx context.Context, f TaskFilter) ([]Task, error) {
+func taskFilterWhere(f TaskFilter) (string, []any) {
 	var where []string
 	var args []any
 	if f.Coordinator != nil {
@@ -193,11 +200,19 @@ func (s *Store) TasksContext(ctx context.Context, f TaskFilter) ([]Task, error) 
 	if f.Running {
 		where = append(where, "status='running'")
 	}
-	q := `SELECT ` + taskCols + ` FROM tasks`
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
+	if len(where) == 0 {
+		return "", nil
 	}
-	rows, err := s.reader().QueryContext(ctx, q+" ORDER BY created_at, rowid", args...)
+	return " WHERE " + strings.Join(where, " AND "), args
+}
+
+func (s *Store) Tasks(f TaskFilter) ([]Task, error) {
+	return s.TasksContext(context.Background(), f)
+}
+
+func (s *Store) TasksContext(ctx context.Context, f TaskFilter) ([]Task, error) {
+	whereSQL, args := taskFilterWhere(f)
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+taskCols+` FROM tasks`+whereSQL+` ORDER BY created_at, rowid`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -206,6 +221,25 @@ func (s *Store) TasksContext(ctx context.Context, f TaskFilter) ([]Task, error) 
 	for rows.Next() {
 		t, err := scanTask(rows)
 		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// TaskSummariesContext 返回按创建时间排序的精简任务列表，供桌面轮询避免读取与序列化 spec/summary 等大列。
+func (s *Store) TaskSummariesContext(ctx context.Context, f TaskFilter) ([]TaskSummary, error) {
+	whereSQL, args := taskFilterWhere(f)
+	rows, err := s.reader().QueryContext(ctx, `SELECT id,title,coordinator,worker,status,discussion_id FROM tasks`+whereSQL+` ORDER BY created_at, rowid`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskSummary
+	for rows.Next() {
+		var t TaskSummary
+		if err := rows.Scan(&t.ID, &t.Title, &t.Coordinator, &t.Worker, &t.Status, &t.DiscussionID); err != nil {
 			return nil, err
 		}
 		out = append(out, t)

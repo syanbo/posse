@@ -573,6 +573,7 @@ func openSQLiteRO(path string) (*sql.DB, error) {
 	q.Set("mode", "ro")
 	q.Add("_pragma", "busy_timeout(200)")
 	q.Add("_pragma", "query_only(1)")
+	q.Add("_pragma", "temp_store(2)")
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {

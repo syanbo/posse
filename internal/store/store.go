@@ -138,7 +138,7 @@ CREATE INDEX IF NOT EXISTS terminals_workspace ON terminals(workspace_id);
 `
 
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-2000)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-2000)&_pragma=temp_store(2)")
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +248,8 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(`DROP INDEX IF EXISTS disc_messages_answer; DROP INDEX IF EXISTS disc_executions_request;
 		CREATE UNIQUE INDEX IF NOT EXISTS disc_executions_request2 ON disc_executions(message, member) WHERE retry_of = '';
 		CREATE INDEX IF NOT EXISTS disc_members_bot ON disc_members(bot_id) WHERE bot_id != '';
-		CREATE INDEX IF NOT EXISTS discussions_bot ON discussions(bot_id) WHERE bot_id != '';` + collabSchema); err != nil {
+		CREATE INDEX IF NOT EXISTS discussions_bot ON discussions(bot_id) WHERE bot_id != '';
+		CREATE INDEX IF NOT EXISTS tasks_discussion ON tasks(discussion_id) WHERE discussion_id != '';` + collabSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -270,7 +271,7 @@ func Open(path string) (*Store, error) {
 	}
 	readDB := db
 	if !isMemorySQLitePath(path) {
-		readDB, err = sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=cache_size(-2000)")
+		readDB, err = sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=cache_size(-2000)&_pragma=temp_store(2)")
 		if err != nil {
 			db.Close()
 			return nil, err
