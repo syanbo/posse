@@ -725,7 +725,6 @@ type Daemon struct {
 	models           agentModelsState                                         // 本机各家 agent 可用模型缓存（models.go）
 	disc             discState                                                // 讨论的调度（discussion.go）
 	sched            schedState                                               // 定时任务调度（schedule.go）
-	collab           collabState                                              // 讨论的局域网协作（collab.go、collab_join.go）
 	perms            permissionHub                                            // 手机与飞书共用的权限审批协调（permission.go）
 	lark             larkState                                                // 飞书多机器人网关（lark.go）
 	mem              daemonMemoryState                                        // daemon.memory 的 singleflight 与短缓存（server_manage.go）
@@ -1045,7 +1044,6 @@ func Run(ctx context.Context, cfg Config) error {
 	go d.mobileStageLoop(ctx)
 	if in == nil {
 		d.startMobile()
-		d.collabStart(ctx)
 		d.larkStart(ctx)
 	} else {
 		// 异步自愈托管无头节点的 server/current，不阻塞 PTY 恢复与 RPC 受理；遇锁冲突有限重试并响应退出取消。
@@ -1083,8 +1081,6 @@ func Run(ctx context.Context, cfg Config) error {
 				_ = d.store.MarkRunningScheduleRunsLost(time.Now(), liveWorkers)
 				d.sched.waitLock.Store(false)
 				d.sched.mu.Unlock()
-				// 协作端口和到房主的连接也在拿到锁之后：两代进程不会同时接受写入
-				d.collabStart(ctx)
 				d.larkStart(ctx)
 				d.discKick()
 				d.schedKick()
@@ -1100,7 +1096,6 @@ func Run(ctx context.Context, cfg Config) error {
 	err = srv.Serve(ctx, d.ln)
 	d.stopPlugins()
 	d.larkStop()
-	d.collabStop()
 	d.mobileReady.Store(false)
 	d.closeDirectQUIC()
 	// 先停远程配对作业，让仍在连的手机流收到 restarting 帧并回收 SSH 进程组，再关闭手机传输层。
@@ -1388,16 +1383,6 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("discussion.mention", d.discMention)
 	srv.Handle("discussion.summary.clear", d.discSummaryClear)
 	srv.Handle("discussion.execution.trace", d.discExecTrace)
-	srv.Handle("discussion.share", d.collabShare)
-	srv.Handle("discussion.invite", d.collabInvite)
-	srv.Handle("discussion.decide", d.collabDecide)
-	srv.Handle("discussion.person.remove", d.collabRemovePerson)
-	srv.Handle("discussion.join", d.collabJoin)
-	srv.Handle("discussion.leave", d.collabLeave)
-	srv.Handle("discussion.member.resume", d.collabResume)
-	srv.Handle("collab.status", d.collabStatus)
-	srv.Handle("collab.quota", d.collabQuota)
-	srv.Handle("collab.rename", d.collabRename)
 	srv.Handle("agent.models", d.agentModelsRPC)
 	srv.Handle("lark.profiles", d.larkProfiles)
 	srv.Handle("lark.bots.list", d.larkBotsList)
@@ -1458,11 +1443,6 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("role.chat.workspace", d.roleChatWorkspace)
 	srv.Handle("role.chat.config", d.roleChatConfig)
 	srv.Handle("role.chat.reset", d.roleChatReset)
-	srv.Handle("squad.list", d.squadList)
-	srv.Handle("squad.save", d.squadSave)
-	srv.Handle("squad.delete", d.squadDelete)
-	srv.Handle("squad.presets", d.squadPresets)
-	srv.Handle("squad.launch", d.squadLaunch)
 	srv.Handle("profile.get", d.profileGet)
 	srv.Handle("profile.set", d.profileSet)
 	srv.HandleStream("terminal.attach", d.terminalAttach)

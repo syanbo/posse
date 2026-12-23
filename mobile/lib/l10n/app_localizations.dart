@@ -4958,42 +4958,6 @@ abstract class AppLocalizations {
   /// **'Disconnected. Your draft is kept.'**
   String get discOffline;
 
-  /// Mobile discussions: Waiting for the host to approve
-  ///
-  /// In en, this message translates to:
-  /// **'Waiting for the host to approve'**
-  String get discPending;
-
-  /// Mobile discussions: You no longer have access to this discussion
-  ///
-  /// In en, this message translates to:
-  /// **'You no longer have access to this discussion'**
-  String get discRevoked;
-
-  /// Mobile discussions: People
-  ///
-  /// In en, this message translates to:
-  /// **'People'**
-  String get discPeople;
-
-  /// Mobile discussions: Leave discussion
-  ///
-  /// In en, this message translates to:
-  /// **'Leave discussion'**
-  String get discLeave;
-
-  /// Mobile discussions: Approve
-  ///
-  /// In en, this message translates to:
-  /// **'Approve'**
-  String get discApprove;
-
-  /// Mobile discussions: Reject
-  ///
-  /// In en, this message translates to:
-  /// **'Reject'**
-  String get discReject;
-
   /// Mobile discussions: Edit discussion
   ///
   /// In en, this message translates to:
@@ -5101,18 +5065,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The previous message may already have been sent. Check the discussion before sending a new message.'**
   String get discEditDraftWarning;
-
-  /// Mobile discussions: Online
-  ///
-  /// In en, this message translates to:
-  /// **'Online'**
-  String get discOnline;
-
-  /// Mobile discussions: Offline
-  ///
-  /// In en, this message translates to:
-  /// **'Offline'**
-  String get discPersonOffline;
 
   /// Mobile discussions: No messages yet
   ///
@@ -5228,83 +5180,11 @@ abstract class AppLocalizations {
   /// **'The previous request may already have added an agent or created a worktree. Check its result before starting again.'**
   String get discNewRequestWarning;
 
-  /// Mobile discussions: @ candidate for someone else's agent you can't use; picking it reminds its owner
-  ///
-  /// In en, this message translates to:
-  /// **'Asks {owner}'**
-  String discAtOthersAgent(String owner);
-
-  /// Mobile discussions: list badge when someone mentioned you
-  ///
-  /// In en, this message translates to:
-  /// **'@You'**
-  String get discAtYou;
-
-  /// Mobile discussions: member form, who may send requests to this agent
-  ///
-  /// In en, this message translates to:
-  /// **'Who can @ it'**
-  String get discAccessLabel;
-
-  /// Mobile discussions: access option
-  ///
-  /// In en, this message translates to:
-  /// **'Only me'**
-  String get discAccessOnlyMe;
-
-  /// Mobile discussions: access option
-  ///
-  /// In en, this message translates to:
-  /// **'Everyone'**
-  String get discAccessAll;
-
-  /// Mobile discussions: access option
-  ///
-  /// In en, this message translates to:
-  /// **'Specific people'**
-  String get discAccessSome;
-
-  /// Mobile discussions: access option has no people to pick
-  ///
-  /// In en, this message translates to:
-  /// **'No one else has joined yet.'**
-  String get discAccessNobody;
-
-  /// Mobile discussions: member subtitle
-  ///
-  /// In en, this message translates to:
-  /// **'Everyone can @ it'**
-  String get discAccessEveryone;
-
-  /// Mobile discussions: member subtitle listing people allowed to use the agent
-  ///
-  /// In en, this message translates to:
-  /// **'{names} can @ it'**
-  String discAccessPeople(String names);
-
-  /// Mobile discussions: marks yourself in the people list
-  ///
-  /// In en, this message translates to:
-  /// **'You'**
-  String get discYou;
-
-  /// Mobile discussions: marks the host in the people list
-  ///
-  /// In en, this message translates to:
-  /// **'Host'**
-  String get discHost;
-
   /// Mobile discussions: copy a message's text
   ///
   /// In en, this message translates to:
   /// **'Copy'**
   String get discCopy;
-
-  /// Mobile discussions: member subtitle for someone else's agent
-  ///
-  /// In en, this message translates to:
-  /// **'On {name}’s computer'**
-  String discOnComputer(String name);
 
   /// Profile screen title and the settings section title: the user's name and avatar.
   ///
@@ -5503,18 +5383,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Merged into the previous request'**
   String get discStateMerged;
-
-  /// Mobile discussions: tag after the name of a person who joined, or asks to join, as a read-only viewer
-  ///
-  /// In en, this message translates to:
-  /// **'view only'**
-  String get discGuest;
-
-  /// Mobile discussions: shown in place of the input when this computer joined the discussion as a read-only viewer
-  ///
-  /// In en, this message translates to:
-  /// **'You joined as a viewer and can’t post here.'**
-  String get discGuestNote;
 
   /// Mobile discussions: composer placeholder when addressing one agent member
   ///

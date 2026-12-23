@@ -68,7 +68,6 @@ func cmdRoleShow(e *env, args []string) error {
 	type roleShowUsage struct {
 		BotID       string                     `json:"botId"`
 		Discussions []store.BotDiscussionUsage `json:"discussions"`
-		Squads      []store.BotSquadUsage      `json:"squads"`
 		Schedules   []struct {
 			ID      string `json:"id"`
 			Name    string `json:"name"`
@@ -164,17 +163,6 @@ func cmdRoleShow(e *env, args []string) error {
 				names = append(names, fmt.Sprintf("%s (%s)", d.Title, d.Status))
 			}
 			fmt.Fprintf(e.out, "discussions: %s\n", strings.Join(names, ", "))
-		}
-		if len(detail.Usage.Squads) > 0 {
-			names := make([]string, 0, len(detail.Usage.Squads))
-			for _, sq := range detail.Usage.Squads {
-				lbl := sq.Name
-				if sq.IsLead {
-					lbl += " [lead]"
-				}
-				names = append(names, lbl)
-			}
-			fmt.Fprintf(e.out, "squads:      %s\n", strings.Join(names, ", "))
 		}
 		if len(detail.Usage.Schedules) > 0 {
 			names := make([]string, 0, len(detail.Usage.Schedules))
@@ -830,7 +818,6 @@ func cmdBotUsage(e *env, args []string) error {
 	var out struct {
 		BotID       string                     `json:"botId"`
 		Discussions []store.BotDiscussionUsage `json:"discussions"`
-		Squads      []store.BotSquadUsage      `json:"squads"`
 		Schedules   []struct {
 			ID      string `json:"id"`
 			Name    string `json:"name"`
@@ -852,7 +839,6 @@ func cmdBotUsage(e *env, args []string) error {
 	return e.emit(out, func() {
 		fmt.Fprintf(e.out, "bot:         %s\n", out.BotID)
 		fmt.Fprintf(e.out, "discussions: %d\n", len(out.Discussions))
-		fmt.Fprintf(e.out, "squads:      %d\n", len(out.Squads))
 		fmt.Fprintf(e.out, "schedules:   %d\n", len(out.Schedules))
 		fmt.Fprintf(e.out, "feishu:      %d\n", len(out.LarkBots))
 		fmt.Fprintf(e.out, "terminals:   %d\n", len(out.Terminals))

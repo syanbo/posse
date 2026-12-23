@@ -1,7 +1,7 @@
 // Package collaboration 是讨论的安装身份：一份 Ed25519 密钥，指纹给讨论命名（roomKey）。
 // 第一阶段只用它稳定命名、不开网络服务；第二阶段的局域网协作沿用同一份身份。
 // 身份文件与手机配对的 mobile.json 完全独立。
-package collaboration
+package userprofile
 
 import (
 	"crypto/ed25519"

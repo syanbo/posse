@@ -166,50 +166,6 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 		return store.Member{}, err
 	}
 	desc := strings.TrimSpace(role.Description)
-	if disc.Mirror {
-		if d.guestIn(disc.Key) {
-			return store.Member{}, guestErr()
-		}
-		rc, err := d.mirrorConn(disc)
-		if err != nil {
-			return store.Member{}, err
-		}
-		if !rc.online() {
-			return store.Member{}, hostOffline(rc)
-		}
-		var res struct {
-			Member    string `json:"member"`
-			Duplicate bool   `json:"duplicate"`
-		}
-		if err := rc.call("member.add", map[string]string{
-			"name":   role.Name,
-			"role":   desc,
-			"agent":  agentName,
-			"model":  role.Model,
-			"effort": role.Effort,
-			"client": clientID,
-			"access": "",
-		}, &res); err != nil {
-			return store.Member{}, err
-		}
-		own := store.Member{
-			ID:             res.Member,
-			Name:           role.Name,
-			Role:           desc,
-			Agent:          agentName,
-			Model:          role.Model,
-			Effort:         role.Effort,
-			WorkspaceID:    w.ID,
-			WorkspaceLabel: d.workspaceLabel(w),
-			BotID:          role.ID,
-			Permission:     perm,
-		}
-		if err := d.store.SetOwnConfig(own); err != nil {
-			return store.Member{}, discError(err)
-		}
-		d.taskNotify()
-		return d.store.Member(res.Member)
-	}
 	m := store.Member{
 		ID:             store.NewID("dmb_") + store.NewID(""),
 		Discussion:     disc.Key,

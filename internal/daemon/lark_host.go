@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"posse/internal/agent"
-	"posse/internal/collaboration"
 	"posse/internal/lark"
 	"posse/internal/store"
+	"posse/internal/userprofile"
 )
 
 // --- lark.Host 适配 ---
@@ -329,13 +329,13 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 	if err != nil {
 		return store.LarkBinding{}, err
 	}
-	local := collaboration.NewDiscussionID()
+	local := userprofile.NewDiscussionID()
 	botRoleID := ""
 	if ownerDM {
 		botRoleID = boundRole.ID
 	}
 	disc := store.Discussion{
-		Key:         collaboration.RoomKey(id.ID, local),
+		Key:         userprofile.RoomKey(id.ID, local),
 		LocalID:     local,
 		Title:       title,
 		Description: "Feishu chat " + chatID,

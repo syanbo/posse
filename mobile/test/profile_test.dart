@@ -56,37 +56,14 @@ class ProfileModel extends PosseAppModel {
 void main() {
   setUp(DiscAvatars.clear);
 
-  test('people show their latest name; agents and strangers keep theirs', () {
-    final collab = {
-      'self': 'me',
-      'people': [
-        {'fp': 'bob', 'name': 'Robert', 'avatar': 'abc'},
-        {'fp': 'eve', 'name': ''},
-      ],
-    };
+  test('discAuthorName returns saved authorName', () {
     expect(
       discAuthorName({
         'kind': 'user',
         'authorId': 'bob',
         'authorName': 'Bob',
-      }, collab),
-      'Robert',
-    );
-    expect(
-      discAuthorName({
-        'kind': 'user',
-        'authorId': 'eve',
-        'authorName': 'Eve',
-      }, collab),
-      'Eve',
-    );
-    expect(
-      discAuthorName({
-        'kind': 'user',
-        'authorId': 'gone',
-        'authorName': 'Old',
-      }, collab),
-      'Old',
+      }),
+      'Bob',
     );
     expect(
       discAuthorName({
@@ -94,12 +71,10 @@ void main() {
         'authorId': 'bob',
         'authorName': 'Reviewer',
         'authorAgent': 'claude',
-      }, collab),
+      }),
       'Reviewer',
     );
-    expect(discAuthorName({'kind': 'user', 'authorName': 'Me'}, {}), 'Me');
-    expect(discText(discPerson(collab, 'bob')!, 'avatar'), 'abc');
-    expect(discPerson({}, 'bob'), isNull);
+    expect(discAuthorName({'kind': 'user', 'authorName': 'Me'}), 'Me');
   });
 
   test('avatars are fetched once per sha; failures are retried', () async {

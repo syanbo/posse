@@ -2,32 +2,12 @@ part of 'room.dart';
 
 /// 讨论详情：推一整页，分组卡片，和设置页一个样子。点自己的 Agent 直接进它的编辑页。
 extension _DetailsViews on _DiscussionRoomState {
-  String accessSummary(DiscJson m) {
-    final l = context.l10n;
-    final access = discText(m, 'access');
-    if (access.isEmpty) return '';
-    if (access == 'all') return l.discAccessEveryone;
-    final names = [
-      for (final fp in access.split(','))
-        personName(fp).isEmpty ? fp : personName(fp),
-    ];
-    return l.discAccessPeople(names.join(', '));
-  }
-
   Widget memberRow(DiscJson m, {VoidCallback? onTap}) {
     final c = PosseColors.of(context);
-    final l = context.l10n;
-    final mine = discMine(m, widget.self);
-    // 第二行是怎么跑的：模型、思考深度，别人的写在谁的电脑上，自己的写还有谁能 @
     final meta = [
-      [
-        discText(m, 'model'),
-        discText(m, 'effort'),
-      ].where((s) => s.isNotEmpty).join(' '),
-      if (!mine && personName(discText(m, 'owner')).isNotEmpty)
-        l.discOnComputer(personName(discText(m, 'owner'))),
-      if (mine) accessSummary(m),
-    ].where((s) => s.isNotEmpty).join(' · ');
+      discText(m, 'model'),
+      discText(m, 'effort'),
+    ].where((s) => s.isNotEmpty).join(' ');
     final paused = discText(m, 'pausedText');
     return RowTile(
       leading: AgentTile(agent: discText(m, 'agent'), size: Ic.large),
@@ -173,7 +153,7 @@ extension _DetailsViews on _DiscussionRoomState {
     final usedBytes = utf8.encode(botMemory).length;
     const limitBytes = 4000;
     final ratio = (usedBytes / limitBytes).clamp(0.0, 1.0);
-    final editable = disc['mirror'] != true && writable;
+    final editable = writable;
     return ListView(
       controller: scrollCtl,
       padding: EdgeInsets.fromLTRB(
@@ -446,7 +426,7 @@ extension _DetailsViews on _DiscussionRoomState {
                     size: Ic.medium,
                     color: c.honey,
                   ),
-                  title: Text(discAuthorName(m, state.collab)),
+                  title: Text(discAuthorName(m)),
                   subtitle: Text(discText(m, 'body'), maxLines: 2),
                   onTap: () {
                     Navigator.pop(sheet);
@@ -513,14 +493,8 @@ extension _DetailsViews on _DiscussionRoomState {
     final l = sheet.l10n;
     final c = PosseColors.of(sheet);
     final disc = state.discussion;
-    final collab = state.collab;
-    final host = disc['mirror'] != true;
     final members = activeMembers;
-    final people = discList(collab['people']);
-    final requests = discList(collab['requests'])
-        .where((r) => r['state'] == 'pending')
-        .toList();
-    final editable = host && writable;
+    final editable = writable;
     final shownError = error;
     return ListView(
       controller: scrollCtl,
@@ -605,116 +579,24 @@ extension _DetailsViews on _DiscussionRoomState {
             for (final m in members) memberRow(m, onTap: memberTap(m)),
           ],
         ),
-        if (people.isNotEmpty)
-          Section(
-            title: l.discPeople,
-            inset: 16 + Ic.large + 12,
-            children: [
-              for (final p in people)
-                RowTile(
-                  leading: p['fp'] == selfFp
-                      ? selfAvatar(Ic.large)
-                      : personAvatar(p, discText(p, 'name'), Ic.large),
-                  title: Text(
-                    [
-                      discText(p, 'name'),
-                      if (p['fp'] == discText(collab, 'self')) l.discYou,
-                      if (p['host'] == true) l.discHost,
-                      if (p['role'] == 'guest') l.discGuest,
-                    ].join(' · '),
-                  ),
-                  subtitle: Text(
-                    p['online'] == true ? l.discOnline : l.discPersonOffline,
-                    style: TextStyle(
-                      color: p['online'] == true ? c.sage : c.muted,
-                    ),
-                  ),
-                  chevron: p['fp'] == selfFp && ownProfile.isNotEmpty,
-                  onTap: p['fp'] == selfFp && ownProfile.isNotEmpty
-                      ? editProfile
-                      : null,
-                  trailing:
-                      host &&
-                          p['host'] != true &&
-                          p['fp'] != discText(collab, 'self') &&
-                          p['state'] == 'active'
-                      ? TextButton(
-                          style: TextButton.styleFrom(
-                            backgroundColor: Colors.transparent,
-                            foregroundColor: c.danger,
-                          ),
-                          onPressed: () => action('person.remove', {
-                            'discussion': widget.room,
-                            'person': p['fp'],
-                          }, title: l.discRemove),
-                          child: Text(l.discRemove),
-                        )
-                      : null,
-                ),
-              for (final r in requests)
-                RowTile(
-                  leading: initial(discText(r, 'name'), Ic.large),
-                  title: Text(
-                    [
-                      discText(r, 'name'),
-                      if (r['role'] == 'guest') l.discGuest,
-                    ].join(' · '),
-                  ),
-                  chevron: false,
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextButton(
-                        onPressed: () => action('decide', {
-                          'request': r['id'],
-                          'approve': false,
-                        }),
-                        child: Text(l.discReject),
-                      ),
-                      FilledButton(
-                        onPressed: () => action('decide', {
-                          'request': r['id'],
-                          'approve': true,
-                        }),
-                        child: Text(l.discApprove),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
         Section(
           children: [
-            if (host) ...[
-              RowTile(
-                title: Text(
-                  disc['status'] == 'archived'
-                      ? l.discRestore
-                      : l.discArchive,
-                ),
-                chevron: false,
-                onTap: () => action(
-                  'archive',
-                  {
-                    'discussion': widget.room,
-                    'archived': disc['status'] != 'archived',
-                  },
-                  title: disc['status'] == 'archived'
-                      ? l.discRestore
-                      : l.discArchive,
-                ),
+            RowTile(
+              title: Text(
+                disc['status'] == 'archived' ? l.discRestore : l.discArchive,
               ),
-            ] else
-              RowTile(
-                title: Text(
-                  l.discLeave,
-                  style: TextStyle(color: c.danger),
-                ),
-                chevron: false,
-                onTap: () => action('leave', {
+              chevron: false,
+              onTap: () => action(
+                'archive',
+                {
                   'discussion': widget.room,
-                }, title: l.discLeave),
+                  'archived': disc['status'] != 'archived',
+                },
+                title: disc['status'] == 'archived'
+                    ? l.discRestore
+                    : l.discArchive,
               ),
+            ),
           ],
         ),
       ],

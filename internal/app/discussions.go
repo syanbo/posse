@@ -167,7 +167,6 @@ type discView struct {
 	Progress            map[string]discProgress // 活跃执行的实时进度（仅本机拥有）
 	Permissions         []discPerm              // 活跃 worker 上挂起等待审批的工具权限请求（仅本机拥有）
 	ResolvedPermissions []discResolvedPerm      // 近期已裁决的工具权限回显（含决策来源）
-	Collab              *discCollab             // 局域网协作的状态：分享的、加入的讨论才有，每次都带
 }
 
 // discPoll 是一次轮询拿到的讨论数据：列表（序号没变时 Items 为空）和打开的讨论（全量或增量）。
@@ -228,7 +227,6 @@ type discDetail struct {
 	progress         map[string]discProgress               // 本机活跃执行的实时进度，每次轮询都换
 	perms            []discPerm                            // 本机活跃 worker 上挂起等待裁决的权限请求，每次轮询都换
 	resolvedPerms    []discResolvedPerm                    // 近期已裁决的权限审批回显（含决策来源）
-	collab           *discCollab                           // 局域网协作的状态：分享的、加入的讨论才有，每次都带
 	scroll           *ui.ScrollState                       // 每个群聊独立的滚动状态，防止分屏双群聊共用 Handle 或切焦点跳顶
 	listEl           *ui.ListElement[discListItem, string] // 当前挂载的消息区虚拟列表（按群聊独立保持）
 	listReady        bool                                  // 是否已完成首帧 FollowEnd 初始化
@@ -475,14 +473,19 @@ func (d *discDetail) isFirstPendingForMember(memberID, execID string) bool {
 		if x.State != "queued" && x.State != "held" && x.State != "blocked" {
 			continue
 		}
-		if d.info.Mirror && (d.collab == nil || d.collab.Accepts[x.ID] != "accepted") {
-			continue
-		}
 		if x.CreatedAt.Before(cur.CreatedAt) || (x.CreatedAt.Equal(cur.CreatedAt) && x.ID < cur.ID) {
 			return false
 		}
 	}
 	return true
+}
+
+// writable / hostRole / mine / person：局域网协作下线后，活跃会话均可写且归本机拥有。
+func (d *discDetail) writable() bool         { return d != nil && d.info.Status == "active" }
+func (d *discDetail) hostRole() bool         { return true }
+func (d *discDetail) mine(owner string) bool { return true }
+func (d *discDetail) person(fp string) *struct{ Name, Avatar string } {
+	return nil
 }
 
 func (d *discDetail) answerBody(questionID string) (string, bool) {
@@ -552,7 +555,7 @@ func (d *discDetail) merge(v discView) {
 
 func newDiscDetail(v discView) *discDetail {
 	d := &discDetail{key: v.Discussion.Key, info: v.Discussion, msgs: v.Messages, members: v.Members, keyMsgs: v.Key, more: v.More,
-		moreAfter: v.MoreAfter, rev: v.Discussion.Rev, execs: map[string]discExec{}, md: map[string][]mdBlock{}, live: v.Live, progress: v.Progress, perms: v.Permissions, resolvedPerms: v.ResolvedPermissions, collab: v.Collab,
+		moreAfter: v.MoreAfter, rev: v.Discussion.Rev, execs: map[string]discExec{}, md: map[string][]mdBlock{}, live: v.Live, progress: v.Progress, perms: v.Permissions, resolvedPerms: v.ResolvedPermissions,
 		follow: true}
 	for _, x := range v.Executions {
 		d.execs[x.ID] = x
@@ -629,21 +632,8 @@ type discBoard struct {
 	searchSeq     uint64
 	uiRev         uint64 // 讨论页本地交互代号（多选草稿、搜索等），后台轮询不推进
 
-	newOpen     bool
-	newTitle    string
-	newDesc     string
-	newProj     string
-	newWS       string
-	newMode     int // 0 用已有工作区，1 新建 worktree
-	newWorktree string
-	newClient   string
-	newBusy     bool
-
-	form   memberForm
-	edit   discEditForm
-	join   joinForm
-	invite inviteView
-	self   string // 本机安装身份（列表带回来）
+	edit discEditForm
+	self string // 本机安装身份（列表带回来）
 
 	at   atState // 输入框里打 @ 的候选
 	view ui.Rect // 消息区上一帧的位置：图片只解码看得见的
@@ -672,53 +662,6 @@ type discBoard struct {
 	rightTab    string // ""=会话 | "files"=文件 | "history"=历史 | "skills"=技能
 	focusTermID string
 	botMenuOpen map[string]bool // 跨保留式重建保活侧栏机器人分组头已展开的悬停菜单
-}
-
-type memberForm struct {
-	open       bool
-	id         string // 编辑的成员，空是新加
-	name       string
-	role       string
-	roleID     string // 可选：从全局角色模板填充时带入的角色 ID
-	permission string // 可选：成员权限档位（"" | ask | skip | readonly）
-	agent      string // 选中的 agent（名字，不记位置：可选列表会变）
-	model      string
-	modelLabel string
-	effort     string
-	ws         string
-	mode       int // 0 用已有工作区，1 新建 worktree
-	worktree   string
-	applyNow   bool
-	access     int             // 谁能 @ 它（局域网协作）：0 只有我，1 所有人，2 指定的人
-	people     map[string]bool // access 为 2 时选中的人（指纹）
-	// client 是这张表单的请求 ID：加入的讨论里添加时，房主没回应就留着表单，用同一个 ID 重试不会加出两个；
-	// 新开一张表单换一个。busy 是提交了、还没有结果
-	client string
-	busy   bool
-	sent   string // 提交时的内容（content）：成功后表单还是这份才关
-}
-
-// content 是表单里会发出去的内容。
-func (f *memberForm) content() string {
-	return fmt.Sprint(f.name, "\x00", f.role, "\x00", f.roleID, "\x00", f.permission, "\x00", f.agent, "\x00", f.model, "\x00", f.effort, "\x00", f.ws, "\x00", f.mode, "\x00", f.worktree, "\x00", f.applyNow, "\x00", f.accessValue())
-}
-
-// accessValue 是发给常驻进程的访问设置。
-func (f *memberForm) accessValue() string {
-	switch f.access {
-	case 1:
-		return "all"
-	case 2:
-		var fps []string
-		for fp, on := range f.people {
-			if on {
-				fps = append(fps, fp)
-			}
-		}
-		slices.Sort(fps)
-		return strings.Join(fps, ",")
-	}
-	return ""
 }
 
 type discEditForm struct {
@@ -865,7 +808,6 @@ func (a *app) applyDiscussions(p *discPoll) {
 			b.d.progress = v.Progress
 			b.d.perms = v.Permissions
 			b.d.resolvedPerms = v.ResolvedPermissions
-			b.d.collab = v.Collab
 		}
 		if b.d != nil {
 			if b.details == nil {
@@ -940,29 +882,11 @@ func (a *app) discNotice(prev, cur discSummary) {
 		return
 	}
 	m := appL()
-	if cur.Requests > prev.Requests {
-		a.showDiscNotice(cur, m.CollabNoticeRequestAny())
-		return
-	}
 	if cur.Last == nil || prev.MsgSeq == cur.MsgSeq {
-		return
-	}
-	// 有人 @ 你：按 @ 的序号判断，同一次轮询里后面又来了别的消息也不漏；没在看窗口时 Dock 图标跳一下
-	if cur.MentionSeq > prev.MentionSeq && cur.MentionSeq > a.state.DiscRead[cur.Key] {
-		name := m.DiscSomeone()
-		if cur.Last.Mention == a.disc.self && cur.Last.Seq == cur.MentionSeq {
-			name = cur.Last.AuthorName
-		}
-		a.showDiscNotice(cur, m.CollabNoticeMention(name))
-		if a.win != nil && !a.win.IsFocused() {
-			go mygo.App.Dock.Bounce(false)
-		}
 		return
 	}
 	var title string
 	switch {
-	case cur.Last.Mention != "" && cur.Last.Mention == a.disc.self:
-		title = m.CollabNoticeMention(cur.Last.AuthorName)
 	case cur.Last.Kind == "question" && cur.Questions > prev.Questions:
 		title = m.DiscNoticeQuestion(cur.Last.AuthorName)
 	case cur.Last.Kind == "reply" && cur.Last.Outcome == "failed":
@@ -1097,7 +1021,7 @@ func (a *app) selectDiscussion(key string) {
 	}
 	b.saveDraft()
 	cached := b.details[key]
-	*b = discBoard{list: b.list, d: cached, details: b.details, panel: b.panel, newOpen: b.newOpen, self: b.self, join: b.join, invite: b.invite,
+	*b = discBoard{list: b.list, d: cached, details: b.details, panel: b.panel, self: b.self,
 		discDraft: b.drafts[key], drafts: b.drafts, searchSeq: b.searchSeq,
 		tabStates: b.tabStates, termViews: b.termViews, rightTab: b.rightTab, botMenuOpen: b.botMenuOpen}
 	b.sel = key
@@ -1151,8 +1075,8 @@ func discQuoteAuthor(m locales.Messages, d *discDetail, q *discMessage) string {
 	switch {
 	case q.Kind == "reply" || q.Kind == "question":
 		return q.AuthorName
-	case q.AuthorName != "" && q.AuthorID != "" && (d.collab == nil || q.AuthorID != d.collab.Self):
-		return d.personName(q.AuthorID, q.AuthorName)
+	case q.AuthorName != "" && q.AuthorID != "":
+		return q.AuthorName
 	default:
 		return m.DiscYou()
 	}
@@ -1334,17 +1258,16 @@ func (a *app) discContentBody(roomKey string) {
 		locale       string
 	}
 	type discMainPaneKey struct {
-		mode      string // "loading" | "term" | "doc" | "chat"
-		subKey    string
-		wsID      string
-		runGen    int64
-		running   bool
-		hasTV     bool
-		density   string
-		archived  bool
-		collabBlk bool
-		theme     *ui.Theme
-		locale    string
+		mode     string // "loading" | "term" | "doc" | "chat"
+		subKey   string
+		wsID     string
+		runGen   int64
+		running  bool
+		hasTV    bool
+		density  string
+		archived bool
+		theme    *ui.Theme
+		locale   string
 	}
 	type discPanelBtnKey struct {
 		open   bool
@@ -1440,9 +1363,8 @@ func (a *app) discContentBody(roomKey string) {
 								}
 							}
 							return discMainPaneKey{
-								mode:      "chat",
-								archived:  d.info.Status == "archived",
-								collabBlk: discCollabHidden(d),
+								mode:     "chat",
+								archived: d.info.Status == "archived",
 							}
 						}, func(k discMainPaneKey) {
 							a.sigs.inBuild++
@@ -1467,7 +1389,7 @@ func (a *app) discContentBody(roomKey string) {
 								})
 							default:
 								ui.Column().Key("disc-thread").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-									a.discChatPaneView(roomKey, k.archived, k.collabBlk, discHold, discHoldSig, func() bool {
+									a.discChatPaneView(roomKey, k.archived, discHold, discHoldSig, func() bool {
 										return metrics().covered
 									})
 								})
@@ -1728,21 +1650,7 @@ func (a *app) discHeaderInfo(d *discDetail) {
 			count := m.DiscMemberCount(len(activeMembers(d)))
 			projectName := a.projectTitle(m, project{ID: d.info.ProjectID, Name: d.info.ProjectName})
 			if mode == 2 {
-				tip := []string{count}
-				if d.hostRole() {
-					tip = append(tip, cmp.Or(d.info.ProjectPath, projectName))
-				}
-				if cb := d.collab; cb != nil {
-					if d.info.Mirror {
-						status := m.CollabOffline()
-						if cb.Connected {
-							status = m.CollabOnline()
-						}
-						tip = append(tip, m.CollabHostedBy(cb.HostName), status)
-					} else {
-						tip = append(tip, m.CollabSharedBadge())
-					}
-				}
+				tip := []string{count, cmp.Or(d.info.ProjectPath, projectName)}
 				mutedText(count, style.FontFeatures("tnum"), style.LineHeight(1), style.MaxLines(1)).Tooltip(strings.Join(tip, "\n"))
 				return
 			}
@@ -1751,21 +1659,18 @@ func (a *app) discHeaderInfo(d *discDetail) {
 				details.Style(style.MaxWidth(style.Percent(50)))
 			}
 			details.Children(func() {
-				if d.hostRole() {
-					wsLabel := projectName
-					if d.info.BotID != "" {
-						wsLabel = cmp.Or(a.botChatWorkspaceDisplay(m, d.info), projectName)
-					}
-					ui.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(4), style.Align(style.Center), style.Overflow(style.ClipX)).Children(func() {
-						styledIcon(iconFolder, fsSmall, style.Palette.TextMuted)
-						mutedText(wsLabel, style.Font(monoFont), style.LineHeight(1), style.MaxLines(1), style.MinWidth(0), style.Shrink(1)).Tooltip(cmp.Or(d.info.ProjectPath, wsLabel))
-					})
+				wsLabel := projectName
+				if d.info.BotID != "" {
+					wsLabel = cmp.Or(a.botChatWorkspaceDisplay(m, d.info), projectName)
 				}
+				ui.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(4), style.Align(style.Center), style.Overflow(style.ClipX)).Children(func() {
+					styledIcon(iconFolder, fsSmall, style.Palette.TextMuted)
+					mutedText(wsLabel, style.Font(monoFont), style.LineHeight(1), style.MaxLines(1), style.MinWidth(0), style.Shrink(1)).Tooltip(cmp.Or(d.info.ProjectPath, wsLabel))
+				})
 				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					styledIcon(iconPeople, fsSmall, style.Palette.TextMuted)
 					mutedText(count, style.FontFeatures("tnum"), style.LineHeight(1), style.MaxLines(1), style.NoShrink(true))
 				})
-				a.collabMeta(d)
 			})
 		})
 	})
@@ -1852,12 +1757,6 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 			}
 		}
 		pm.Separator()
-		if !host {
-			if (d.writable() || d.guest() && !archived) && pm.Item(m.CollabLeaveEllipsis()).Icon(iconLeave).Danger().Chosen() {
-				a.askLeave(m, d)
-			}
-			return
-		}
 		if archived {
 			if pm.Item(m.CommonRestore()).Icon(iconRollback).Chosen() {
 				a.discArchive(d.key, false)
@@ -1906,12 +1805,7 @@ func (a *app) discDetailUpper(d *discDetail, isVisible func() bool, col ui.Eleme
 		})
 		return true
 	}
-	if a.collabBanner(d) {
-		consumeReadOnlyFocus()
-		return true
-	}
 	a.discPausedBanner(d)
-	a.discPipelineHandoffBar(d)
 	a.discTaskBar(d)
 	a.discQueueStrip(d)
 	return false
@@ -1919,7 +1813,7 @@ func (a *app) discDetailUpper(d *discDetail, isVisible func() bool, col ui.Eleme
 
 // discChatPaneView 将对话主区拆成「消息流/状态条」与「底部输入区」两个独立响应槽：
 // 后台进度、trace、消息流和无关 markDirty 只刷新上半区，底部输入框零重建、零焦点抖动。
-func (a *app) discChatPaneView(roomKey string, archived, collabBlk bool, discHold *dragHoldState, discHoldSig *ui.Signal[uint64], isCovered func() bool) {
+func (a *app) discChatPaneView(roomKey string, archived bool, discHold *dragHoldState, discHoldSig *ui.Signal[uint64], isCovered func() bool) {
 	c := ui.Current()
 	col := ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable()
 	col.Children(func() {
@@ -1962,7 +1856,7 @@ func (a *app) discChatPaneView(roomKey string, archived, collabBlk bool, discHol
 			})
 		})
 
-		if !archived && !collabBlk {
+		if !archived {
 			type composerKey struct {
 				hash         uint64
 				theme        *ui.Theme
@@ -1991,7 +1885,7 @@ func (a *app) discChatPaneView(roomKey string, archived, collabBlk bool, discHol
 				a.sigs.inBuild++
 				defer func() { a.sigs.inBuild-- }()
 				d := a.discDetailFor(roomKey)
-				if d == nil || d.info.Status == "archived" || discCollabHidden(d) {
+				if d == nil || d.info.Status == "archived" {
 					return
 				}
 				withMenuHold(discHold, func() {
@@ -2483,7 +2377,7 @@ func (a *app) discMessageContextMenu(target ui.Element, d *discDetail, msg discM
 func (a *app) discOwnMessage(rowEl ui.Element, rowHovered *ui.Signal[bool], d *discDetail, msg discMessage, archived bool) {
 	t, p := curPalette()
 	m := L()
-	other := msg.AuthorName != "" && msg.AuthorID != "" && (d.collab == nil || msg.AuthorID != d.collab.Self)
+	other := msg.AuthorName != "" && msg.AuthorID != "" && msg.AuthorID != a.disc.self
 	parsedMeta := parseFeishuDisplayBody(msg.Body)
 	larkPeer := isDiscLarkPeerMessage(msg) || parsedMeta.FromFeishu
 	bubbleBg := p.tint
@@ -2555,11 +2449,7 @@ func (a *app) discMessageTags(d *discDetail, msg discMessage, chip style.Color) 
 		}
 	}
 	if msg.MentionName != "" {
-		if d.collab != nil && msg.Mention == d.collab.Self {
-			discTag(m.DiscAtYou(), style.Palette.Accent, style.Palette.AccentText, style.FontWeight(style.Weight(fwMedium)))
-		} else {
-			discTag("@"+msg.MentionName, p.fill, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium))).Tooltip(m.CollabMentionNote())
-		}
+		discTag("@"+msg.MentionName, p.fill, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)))
 	}
 	if msg.KeyAt != nil {
 		styledIcon(iconStar, fsSmall, p.honey).Tooltip(m.DiscKeyMessage())
@@ -2823,28 +2713,6 @@ func (a *app) discStructHash(roomKey string) uint64 {
 		mixStr(d.resolvedPerms[i].Behavior)
 		mixStr(d.resolvedPerms[i].Source)
 	}
-	mixBool(d.collab != nil)
-	if cl := d.collab; cl != nil {
-		mixStr(cl.State)
-		mixStr(cl.Error)
-		mixStr(cl.ListenError)
-		mixBool(cl.Host)
-		mixBool(cl.Shared)
-		mixBool(cl.Listening)
-		mixBool(cl.Connected)
-		mixU64(uint64(cl.Outbox))
-		mixU64(uint64(cl.Rejected))
-		mixU64(uint64(len(cl.Requests)))
-		mixU64(uint64(len(cl.Accepts)))
-		mixU64(uint64(len(cl.People)))
-		for i := range cl.People {
-			mixStr(cl.People[i].FP)
-			mixStr(cl.People[i].Name)
-			mixStr(cl.People[i].State)
-			mixStr(cl.People[i].Role)
-			mixBool(cl.People[i].Online)
-		}
-	}
 	mixU64(uint64(len(d.live)))
 	var liveXor uint64
 	for k, v := range d.live {
@@ -2916,8 +2784,6 @@ func (a *app) discComposerHash(roomKey string) uint64 {
 	mixBool(d.info.Lark)
 	mixStr(d.info.LarkChatType)
 	mixBool(d.writable())
-	mixBool(d.hostRole())
-	mixBool(d.collab != nil)
 	if !focusedRoom {
 		dr := b.drafts[d.key]
 		mixStr(dr.text)
@@ -3071,15 +2937,6 @@ func (a *app) discComposerHash(roomKey string) uint64 {
 		mixU64(uint64(r.Color))
 		mixStr(r.DefaultWorkspaceID)
 		mixStr(r.Permission)
-	}
-	if cl := d.collab; cl != nil {
-		mixStr(cl.Self)
-		mixU64(uint64(len(cl.People)))
-		for i := range cl.People {
-			mixStr(cl.People[i].FP)
-			mixStr(cl.People[i].Name)
-			mixStr(cl.People[i].State)
-		}
 	}
 	return h
 }
@@ -3468,22 +3325,11 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 		name = member.Name
 	}
 	mine := d.mine(x.Owner)
-	accept := ""
-	if d.info.Mirror && mine && d.collab != nil {
-		accept = d.collab.Accepts[x.ID]
-		switch {
-		case accept == "" && x.State == "queued":
-			text = m.CollabAwaitingHere()
-		case accept == "refused":
-			text = m.CollabRefusedHere()
-		}
-	}
-	lost := !mine && x.Owner != "" && !d.online(x.Owner) && (x.State == "claimed" || x.State == "starting" || x.State == "running" || x.State == "waiting")
 	// 不用你处理的（已完成、已合并，或不可重试的已停止/已取消）收成一行小字；
 	// 仍可重试的 stopped/cancelled 保留在 execCard 中提供符合状态的恢复入口，避免提前 return 隐藏重试按钮。
 	canRetryStopped := mine && d.writable() && member != nil && member.RemovedAt == nil && !retried(d, x)
 	settled := x.State == "done" || x.State == "merged" || ((x.State == "cancelled" || x.State == "stopped") && !canRetryStopped)
-	if !lost && (accept == "" || accept == "accepted") && (settled || !mine && (x.State == "queued" || x.State == "claimed" || x.State == "starting" || x.State == "running")) {
+	if settled {
 		a.execLine(d, x, name, text, glyph, mine, showMember)
 		return
 	}
@@ -3501,7 +3347,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 	}
 	cardBg, railColor := p.wash, p.line
 	switch {
-	case len(pendingPerms) > 0 || x.State == "waiting" || x.State == "held" || x.State == "blocked" || lost:
+	case len(pendingPerms) > 0 || x.State == "waiting" || x.State == "held" || x.State == "blocked":
 		railColor = p.honey
 		if x.State == "held" || x.State == "blocked" {
 			cardBg = soft(t, p.honey)
@@ -3577,23 +3423,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 			if x.Reason != "" && x.State != "done" {
 				mutedText(execReason(m, x), style.LineHeight(1.45)).Selectable()
 			}
-			// 别人电脑上的执行：拥有者没连着时照实写，不判成完成或失败
-			if lost {
-				smallText(m.CollabExecLost(), p.honey, style.LineHeight(1.45))
-			}
 			if !d.writable() || !mine {
-				return
-			}
-			if d.info.Mirror && accept == "" && (x.State == "claimed" || x.State == "starting" || x.State == "running" || x.State == "waiting") {
-				// 房主那边记着已领取，本机账本里却没有：核实副作用后放弃这一轮、重新发起
-				ui.Row().Style(style.Gap(6)).Children(func() {
-					pressable(compactButton(m.CollabAbandonRetry())).OnClick(func() {
-						q := a.discussionRequest()
-						a.confirm(m.CollabAbandonTitle(), m.CollabAbandonBody(), m.CommonRetry(), func() {
-							q.discCall("discussion.retry", map[string]any{"execution": x.ID, "abandon": true})
-						})
-					})
-				})
 				return
 			}
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
@@ -3605,7 +3435,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 				}
 				switch x.State {
 				case "queued", "blocked":
-					if x.State == "queued" && (!d.info.Mirror || accept == "accepted") && d.isFirstPendingForMember(x.Member, x.ID) {
+					if x.State == "queued" && d.isFirstPendingForMember(x.Member, x.ID) {
 						if prev := d.activeExecForMember(x.Member, x.ID); prev != nil && prev.State != "starting" {
 							pressable(compactAccentButton(m.DiscInterruptPrev())).OnClick(func() {
 								go a.discussionRequest().discCall("discussion.interrupt_prev", map[string]any{"execution": x.ID, "prevExec": prev.ID})
@@ -3730,18 +3560,10 @@ func (a *app) discPausedBanner(d *discDetail) {
 		})
 	}
 	for _, mem := range activeMembers(d) {
-		if mem.Paused == "" || !d.mine(mem.Owner) {
+		if mem.Paused == "" {
 			continue
 		}
 		memID := mem.ID
-		if mem.Paused == configConflict || mem.Paused == needsConfirm {
-			text := m.CollabConfigConflict(mem.Name)
-			if mem.Paused == needsConfirm {
-				text = m.CollabConfigConfirm(mem.Name)
-			}
-			pausedRow(memID, iconHexAlert, text, m.CollabReviewSettings(), func() { a.openMemberForm(d, memID); a.markDirty() })
-			continue
-		}
 		queued := 0
 		for _, x := range d.execs {
 			if x.Member == memID && (x.State == "queued" || x.State == "blocked") {
@@ -3751,77 +3573,10 @@ func (a *app) discPausedBanner(d *discDetail) {
 		if queued == 0 {
 			continue
 		}
-		switch mem.Paused {
-		case needsWorkspace:
-			pausedRow(memID, iconPause, m.CollabChooseWorkspace(mem.Name), m.CollabChooseWorkspaceVerb(), func() { a.openMemberForm(d, memID); a.markDirty() })
-		case collabLostReason:
-			pausedRow(memID, iconPause, m.CollabPausedLost(mem.Name, queued), m.CollabResume(), func() {
-				go a.discussionRequest().discCall("discussion.member.resume", map[string]any{"member": memID})
-			})
-		default:
-			pausedRow(memID, iconPause, m.DiscPaused(mem.Name, queued), m.DiscRestartContinue(), func() {
-				go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": memID})
-			})
-		}
-	}
-}
-
-// discPipelineHandoffBar 在流水线小队讨论的第 k 棒完成后展示一键交棒给下一棒成员的快捷条（人类点击按 DiscUser 发起，Depth=0）。
-func (a *app) discPipelineHandoffBar(d *discDetail) {
-	if d.info.SquadMode != store.SquadModePipeline || len(d.info.PipelineOrder) < 2 || d.info.Mirror || !d.writable() {
-		return
-	}
-	// 有进行中或排队轮次时不展示，避免误触发并发交棒
-	var lastDone *discExec
-	for _, cur := range d.execs {
-		x := cur
-		switch x.State {
-		case store.ExecQueued, store.ExecHeld, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
-			return
-		case store.ExecDone:
-			if lastDone == nil || x.Rev > lastDone.Rev {
-				lastDone = &x
-			}
-		}
-	}
-	if lastDone == nil {
-		return
-	}
-	idx := slices.Index(d.info.PipelineOrder, lastDone.Member)
-	if idx < 0 || idx+1 >= len(d.info.PipelineOrder) {
-		return
-	}
-	nextID := d.info.PipelineOrder[idx+1]
-	var nextMem *discMember
-	for i := range d.members {
-		if d.members[i].ID == nextID && d.members[i].RemovedAt == nil && d.canUse(d.members[i]) {
-			nextMem = &d.members[i]
-			break
-		}
-	}
-	if nextMem == nil {
-		return
-	}
-	prevName := lastDone.Member
-	if pm := d.member(lastDone.Member); pm != nil {
-		prevName = pm.Name
-	}
-	t, p := curPalette()
-	m := L()
-	ui.Box().Style(style.Padding(4, discContentInset, 0, discContentInset)).Children(func() {
-		ui.Row().Key("disc-pipeline-handoff-"+lastDone.ID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(soft(t, p.sky)), style.Align(style.Center)).Children(func() {
-			styledIcon(iconArrowRight, fsSmall, p.sky)
-			smallText(m.DiscPipelineHandoffStatus(idx+1, len(d.info.PipelineOrder), nextMem.Name), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-			targetID := nextMem.ID
-			body := fmt.Sprintf("Continue pipeline step %d/%d based on %s's reply above.", idx+2, len(d.info.PipelineOrder), prevName)
-			clientID := "ui-handoff:" + lastDone.ID + ":" + targetID
-			pressable(compactButton(m.DiscPipelineHandoffAction(nextMem.Name))).OnClick(func() {
-				go a.discussionRequest().discCall("discussion.post", map[string]any{
-					"discussion": d.key, "target": targetID, "body": body, "clientId": clientID,
-				})
-			})
+		pausedRow(memID, iconPause, m.DiscPaused(mem.Name, queued), m.DiscRestartContinue(), func() {
+			go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": memID})
 		})
-	})
+	}
 }
 
 func (a *app) discTargetChip(key, name string, avatar func(), onRemove func()) {
@@ -4106,13 +3861,10 @@ func (a *app) discComposer(d *discDetail) {
 					}
 					a.discRenderTargetChips(d, b.targets, globalRoles, "target-chip-", func(id string) { b.removeTarget(id); a.markDiscDirty() })
 					// 1:1 机器人直聊与单机器人飞书会话默认直达该机器人，隐藏多余的「所有人」切换菜单
-					if !(directBot != nil && d.collab == nil && len(b.targets) == 0 && b.mention == "") {
+					if !(directBot != nil && len(b.targets) == 0 && b.mention == "") {
 						var btn ui.Element
 						if len(b.targets) == 0 {
 							label := m.DiscEveryone()
-							if per := d.person(b.mention); per != nil {
-								label = m.CollabMentionLabel(per.Name)
-							}
 							// 图标侧右内边距比左内边距少 2px，保持光学居中
 							btn = ui.Row().Key("target").Style(
 								style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 6, 2, 8), style.Shrink(1), style.MinWidth(0), style.Radius(rRow), style.Align(style.Center),
@@ -4139,70 +3891,11 @@ func (a *app) discComposer(d *discDetail) {
 							if len(members) > 0 {
 								pm.Separator()
 							}
-							// 能 @ 自己的 Agent 和拥有者放开给自己的；别的列出来但点不了，要请它的拥有者安排
 							for _, mem := range members {
 								mc := mem
-								label := "@" + mc.Name
-								if !d.mine(mc.Owner) {
-									label = m.CollabOthersAgent(mc.Name, d.ownerName(mc.Owner))
-								}
-								if pm.Item(label).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(mc.BotID, mc.Agent, smallIcon()) }).Disabled(!d.canUse(mc)).Chosen() {
+								if pm.Item("@" + mc.Name).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(mc.BotID, mc.Agent, smallIcon()) }).Chosen() {
 									b.toggleTarget(mc.ID, discMaxTargets)
 									a.markDiscDirty()
-								}
-							}
-							// 尚未入群的全局角色：仅在普通多人群聊中允许按需拉入；1:1 机器人直聊与飞书会话不提供拉人入口
-							botOrLark := d.info.BotID != "" || d.info.Lark
-							if d.writable() && !botOrLark {
-								var unjoined []store.Bot
-								for _, r := range globalRoles {
-									already := slices.ContainsFunc(members, func(mem discMember) bool {
-										return (mem.BotID != "" && mem.BotID == r.ID) || strings.EqualFold(mem.Name, r.Name)
-									})
-									if !already {
-										unjoined = append(unjoined, r)
-									}
-								}
-								if len(unjoined) > 0 {
-									pm.Separator()
-									for _, r := range unjoined {
-										rc := r
-										if pm.Item("@" + rc.Name).Checked(b.hasTarget(rc.ID)).Lead(func() { a.roleAvatar(rc, smallIcon()) }).Chosen() {
-											b.toggleTarget(rc.ID, discMaxTargets)
-											a.markDiscDirty()
-										}
-									}
-								}
-								pm.Separator()
-								if pm.Item(m.BotsModalBrowseOrNew()).Icon(iconRole).Chosen() {
-									cur := cmp.Or(a.discDetailFor(roomKey), d)
-									a.openDiscRoleRecipientsModal(cur, activeMembers(cur), m)
-									a.markDirty()
-								}
-							}
-							if d.collab != nil {
-								var people []discPerson
-								for _, per := range d.collab.People {
-									if per.State == "active" && per.FP != d.collab.Self {
-										people = append(people, per)
-									}
-								}
-								if len(people) > 0 {
-									pm.Separator()
-								}
-								for _, per := range people {
-									if pm.Item(m.CollabMentionPerson(per.Name)).Icon(iconAt).Checked(b.mention == per.FP).Chosen() {
-										b.setMention(per.FP)
-										a.markDiscDirty()
-									}
-								}
-							}
-							if !botOrLark {
-								pm.Separator()
-								if pm.Item(m.DiscAddMemberEllipsis()).Icon(iconPlus).Chosen() {
-									cur := cmp.Or(a.discDetailFor(roomKey), d)
-									a.openMemberForm(cur, "")
-									a.markDirty()
 								}
 							}
 						})
@@ -4381,11 +4074,8 @@ func (a *app) discComposerInactive(d *discDetail) {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					a.discRenderTargetChips(d, dr.targets, globalRoles, "inactive-target-", nil)
-					if len(dr.targets) == 0 && !(directBot != nil && d.collab == nil && dr.mention == "") {
+					if len(dr.targets) == 0 && !(directBot != nil && dr.mention == "") {
 						label := m.DiscEveryone()
-						if per := d.person(dr.mention); per != nil {
-							label = m.CollabMentionLabel(per.Name)
-						}
 						ui.Row().Style(style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 8), style.Radius(rRow), style.Background(p.card), style.Align(style.Center)).Children(func() {
 							mutedText(label, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 						})
@@ -4783,7 +4473,6 @@ func (q discussionRequest) askCleanAttachments(m locales.Messages, key string) {
 // --- 右边一栏：详情、成员、关键消息，或搜索结果
 
 func (a *app) discPanel(d *discDetail, compact bool) {
-	_, p := curPalette()
 	m := L()
 	b := &a.disc
 	ui.Row().Style(style.Padding(8, 12, 4, 12), style.Gap(8), style.NoShrink(true)).Children(func() {
@@ -4800,269 +4489,11 @@ func (a *app) discPanel(d *discDetail, compact bool) {
 	members := activeMembers(d)
 	ui.ScrollView().TrackScroll(a.scrollSlot("disc-panel", d.key)).Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Padding(12, 12, cardPad, 12), style.Gap(16)).Children(func() {
-			// 1:1 机器人直聊与飞书机器人会话采用 4-Tab 详情栏（环境 / 记忆 / 回合 / 飞书），
-			// 普通多人群聊与协作群完整保留既有详情面板不丢任何功能。
-			if d.info.BotID != "" || d.info.Lark {
-				a.discBotInspector(d, members, archived, compact)
-				return
-			}
-			ui.Column().Style(style.Gap(6)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					cardTitle(m.DiscDetails()).Style(style.Grow(1))
-					if !archived && d.hostRole() {
-						pressable(iconButtonSized(iconPencil, m.DiscEditEllipsis(), compactBox(), smallIcon())).OnClick(func() {
-							b.edit = discEditForm{open: true, title: d.info.Title, desc: d.info.Description, ws: a.wsLabel(d.info.WorkspaceID)}
-							a.markDirty()
-						})
-					}
-				})
-				if d.info.Description != "" {
-					mutedText(d.info.Description, style.LineHeight(1.5)).Selectable()
-				}
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					mutedText(m.DiscCreatedAt(d.info.CreatedAt.Local()), style.FontFeatures("tnum"), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					if d.info.MsgSeq > 0 {
-						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Tooltip(m.HistoryMessageCount(int(d.info.MsgSeq))).Children(func() {
-							styledIcon(iconDiscussion, fsSmall, p.faint)
-							mutedText(fmt.Sprint(d.info.MsgSeq), style.FontFeatures("tnum"), style.SingleLine(true))
-						})
-					}
-				})
-			})
-			if d.info.Summary != "" {
-				hline()
-				if d.summarySrc != d.info.Summary {
-					d.summaryMD, d.summarySrc = parseMarkdown(d.info.Summary), d.info.Summary
-				}
-				ui.Column().Style(style.Gap(8)).Children(func() {
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						cardTitle(m.DiscSummary()).Style(style.Grow(1))
-						if d.info.SummaryBy != "" {
-							smallText(d.info.SummaryBy, p.faint, style.SingleLine(true), style.NoShrink(true))
-						}
-					})
-					ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.wash)).Selectable().Children(func() {
-						mdView{size: fsSmall}.page(d.summaryMD)
-					})
-				})
-			}
-			hline()
-			botOrLark := d.info.BotID != "" || d.info.Lark
-			ui.Column().Style(style.Gap(6)).Children(func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					cardTitle(m.DiscMembers())
-					if len(members) > 0 {
-						smallText(fmt.Sprint(len(members)), p.faint, style.FontFeatures("tnum"))
-					}
-					ui.Spacer()
-					if !archived && !botOrLark {
-						pressable(iconButtonSized(iconPlus, m.DiscAddMemberEllipsis(), compactBox(), smallIcon())).OnClick(func() {
-							a.openMemberForm(d, "")
-							a.markDirty()
-						})
-					}
-				})
-				for _, mem := range members {
-					a.memberRow(d, mem)
-				}
-			})
-			a.discBasicInfoSection(d, members, archived)
-			if (!botOrLark && d.hostRole()) || d.collab != nil {
-				hline()
-				a.collabSection(d)
-			}
-			if len(d.keyMsgs) == 0 {
-				return
-			}
-			hline()
-			ui.Column().Style(style.Gap(6)).Children(func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					cardTitle(m.DiscKeyMessages())
-					smallText(fmt.Sprint(len(d.keyMsgs)), p.faint, style.FontFeatures("tnum"))
-				})
-				for _, km := range d.keyMsgs {
-					km := km
-					row := ui.Row().Key("key-"+km.ID).Style(
-						style.Gap(8), style.Padding(6, 8), style.Radius(rRow), style.Align(style.Start),
-						style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
-					).Role(ui.RoleButton)
-					row.Children(func() {
-						styledIcon(iconStar, fsSmall, p.honey, style.Margin(2, 0, 0, 0))
-						ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-							who := m.DiscYou()
-							if km.AuthorName != "" && (d.collab == nil || km.AuthorID != d.collab.Self) {
-								who = d.personName(km.AuthorID, km.AuthorName)
-							}
-							ui.Text(who).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)))
-							mutedText(firstLineText(km.Body), style.MaxLines(2), style.LineHeight(1.35))
-						})
-						canUnmark := d.collab == nil || d.hostRole() || km.KeyBy == "" || km.KeyBy == d.collab.Self
-						if !archived && canUnmark {
-							pressable(iconButtonSized(iconClose, m.DiscUnmarkKey(), miniBox(), fsSmall)).OnClick(func() {
-								go a.discussionRequest().discCall("discussion.key", map[string]any{"message": km.ID, "on": false})
-							})
-						}
-					})
-					row.OnClick(func() {
-						if compact {
-							b.panel = false
-						}
-						a.discJump(d, km.ID, km.Seq)
-					})
-				}
-			})
+			a.discBotInspector(d, members, archived, compact)
 		})
 	})
 }
 
-func (a *app) memberRow(d *discDetail, mem discMember) {
-	_, p := curPalette()
-	m := L()
-	rowHovered := ui.NewSignal(false)
-	memMenuOpen := ui.NewSignal(false)
-	showRowBg := func() bool { return rowHovered.Get() || memMenuOpen.Get() }
-	row := ui.Row().Key("mem-"+mem.ID).Style(
-		style.Gap(8), style.Padding(8), style.Radius(rControl), style.Align(style.Start),
-		style.Background(func() style.Color {
-			if showRowBg() {
-				return p.wash
-			}
-			return style.Transparent
-		}),
-		hoverColorTransition,
-	)
-	row.OnHover(func(in bool) { rowHovered.Set(in) })
-	memberMenu := func(pm *popMenu) {
-		if !d.mine(mem.Owner) {
-			// 别人的 Agent：拥有者放开给你的可以 @ 它，否则只能 @ 它的拥有者请他安排
-			if d.canUse(mem) && pm.Item(m.DiscMention()).Icon(iconAt).Chosen() {
-				a.disc.addTarget(mem.ID, discMaxTargets)
-				a.disc.answerQ = ""
-				a.markDirty()
-			}
-			if per := d.person(mem.Owner); per != nil && per.State == "active" && pm.Item(m.CollabMentionPerson(per.Name)).Icon(iconAt).Chosen() {
-				a.disc.setMention(per.FP)
-				a.disc.answerQ = ""
-				a.markDirty()
-			}
-			return
-		}
-		if pm.Item(m.DiscMention()).Icon(iconAt).Chosen() {
-			a.disc.addTarget(mem.ID, discMaxTargets)
-			a.disc.answerQ = ""
-			a.markDirty()
-		}
-		if mem.Terminal != nil && d.live[mem.Worker] != "gone" && pm.Item(m.DiscOpenTerminal()).Icon(iconTerminal).Chosen() {
-			a.openDiscWorkerTerminal(mem.Terminal.WorkspaceID, mem.Worker)
-			a.markDirty()
-		}
-		if pm.Item(m.DiscEditMemberEllipsis()).Icon(iconPencil).Chosen() {
-			a.openMemberForm(d, mem.ID)
-			a.markDirty()
-		}
-		if mem.Paused != "" && pm.Item(m.DiscRestartContinue()).Icon(iconRefresh).Chosen() {
-			go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": mem.ID})
-		}
-		if d.info.BotID == "" && !d.info.Lark {
-			pm.Separator()
-			if pm.Item(m.DiscRemoveMemberEllipsis()).Icon(iconTrash).Danger().Chosen() {
-				q := a.discussionRequest()
-				a.confirm(m.DiscRemoveMemberConfirm(mem.Name), m.DiscRemoveMemberBody(), m.CommonRemove(), func() {
-					q.discCall("discussion.member.remove", map[string]any{"member": mem.ID})
-				})
-			}
-		}
-	}
-	row.Children(func() {
-		// 与首行 MinHeight(miniBox()) 光学居中对齐
-		a.ensureRolesLoaded()
-		a.memberRoleAvatar(mem.BotID, mem.Agent, iconSize).Style(style.Margin(2, 0, 0, 0))
-		ui.Column().Style(style.Gap(4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinHeight(miniBox())).Children(func() {
-				bodyText(mem.Name, style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
-				status, statusColor, glyph := "", style.Palette.TextMuted, ""
-				live, hasLive := d.live[mem.Worker]
-				switch {
-				case !d.mine(mem.Owner):
-					status = m.CollabOffline()
-					if d.online(mem.Owner) {
-						status, statusColor = m.CollabOnline(), p.sage
-					}
-				case mem.Paused != "":
-					status, statusColor = m.DiscMemberPaused(), p.honey
-				case mem.TaskID == "":
-					// 懒启动或空闲回收后静默待命，不展示「未启动」干扰词
-				case hasLive && live == "gone":
-					status, statusColor = m.DiscExecBlocked(), p.honey
-				case hasLive:
-					status, glyph = sessionStatusText(m, live), live
-				case mem.Terminal != nil && mem.Terminal.AgentState != nil:
-					status, glyph = sessionStatusText(m, mem.Terminal.AgentState.Status), mem.Terminal.AgentState.Status
-				}
-				if glyph == agent.StatusWaiting {
-					statusColor = p.honey
-				}
-				if glyph == agent.StatusWorking || glyph == agent.StatusWaiting || glyph == agent.StatusStarting {
-					statusGlyph(glyph, fsSmall)
-				}
-				if status != "" {
-					smallText(status, statusColor, style.NoShrink(true))
-				}
-				ui.Spacer()
-				// 悬停或更多菜单展开期间保持快捷 @ 与菜单锚点挂载，防止指针移入弹出菜单时菜单卸载
-				ui.Show(func() bool { return showRowBg() && d.writable() }, func() {
-					if d.canUse(mem) {
-						pressable(iconButtonSized(iconAt, m.DiscMention(), miniBox(), fsSmall)).OnClick(func() {
-							a.disc.addTarget(mem.ID, discMaxTargets)
-							a.disc.answerQ = ""
-							a.markDirty()
-						})
-					}
-					more := pressable(iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall))
-					menuButton(more, memberMenu)
-					moreSt := menuStateOf(more)
-					ui.Watch(func() bool { return moreSt.openGenSig.Get() != 0 }, func(v, _ bool) { memMenuOpen.Set(v) })
-					ui.OnCleanup(func() { memMenuOpen.Set(false) })
-				})
-			})
-			if mem.Role != "" && !(d.info.BotID != "" && strings.TrimSpace(mem.Role) == strings.TrimSpace(d.info.Description)) {
-				mutedText(mem.Role, style.MaxLines(2), style.LineHeight(1.4))
-			}
-			// 1:1 机器人会话的工作区已在下方「基础」区提供可切换入口，成员行不再重复展示
-			model := strings.Join(slices.DeleteFunc([]string{mem.Model, mem.Effort}, func(s string) bool { return s == "" }), " · ")
-			showWS := d.info.BotID == ""
-			if model != "" || !d.mine(mem.Owner) || (showWS && a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel) != "") {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					if model != "" {
-						discTag(model, p.fill, style.Palette.TextMuted, style.Font(monoFont), style.MaxLines(1))
-					}
-					if !d.mine(mem.Owner) {
-						mutedText(m.CollabOwnedBy(d.ownerName(mem.Owner)), style.MaxLines(1), style.Shrink(1))
-					} else if showWS {
-						if ws := a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel); ws != "" {
-							ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
-								styledIcon(iconBranch, fsSmall, p.faint)
-								mutedText(ws, style.Font(monoFont), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
-							})
-						}
-					}
-				})
-			}
-			if s := accessSummary(m, d, mem); s != "" {
-				mutedText(s, style.MaxLines(2), style.LineHeight(1.4))
-			}
-			if d.mine(mem.Owner) && mem.TaskID != "" && mem.WorkerConfig != 0 && mem.WorkerConfig != mem.ConfigVersion {
-				smallText(m.DiscConfigPending(), p.honey, style.LineHeight(1.45))
-			}
-		})
-	})
-	if !d.writable() {
-		return
-	}
-	contextMenu(row, memberMenu)
-}
-
-// sessionStatusText 是成员 worker 的 agent 状态写成文字。
 func sessionStatusText(m locales.Messages, status string) string {
 	switch status {
 	case agent.StatusWorking:
@@ -5073,199 +4504,6 @@ func sessionStatusText(m locales.Messages, status string) string {
 		return m.DiscExecStarting()
 	}
 	return ""
-}
-
-// discBasicInfoSection 在右侧「会话」详情栏底部补齐当前会话与机器人的结构化基础信息：
-// 引擎/模型、权限档位、关联工作项目（机器人会话支持原地点击切换）、飞书渠道、挂载技能与安全边界。
-func (a *app) discBasicInfoSection(d *discDetail, members []discMember, archived bool) {
-	if d.info.BotID == "" && !d.info.Lark {
-		return
-	}
-	_, p := curPalette()
-	m := L()
-	botID := d.info.BotID
-	var primary *discMember
-	for i := range members {
-		if botID != "" && members[i].BotID == botID {
-			primary = &members[i]
-			break
-		}
-	}
-	if primary == nil && len(members) == 1 {
-		primary = &members[0]
-		if botID == "" && primary.BotID != "" {
-			botID = primary.BotID
-		}
-	}
-	var role *store.Bot
-	if botID != "" && d.hostRole() {
-		a.ensureRolesLoaded()
-		role = a.findGlobalRole(botID)
-	}
-	if a.loaded {
-		a.ensureLarkLoaded()
-	}
-
-	// 汇总引擎、模型、思考深度与权限档位
-	agentName, modelName, effortName, perm := "", "", "", ""
-	if primary != nil {
-		agentName, modelName, effortName, perm = primary.Agent, primary.Model, primary.Effort, primary.Permission
-	}
-	if role != nil {
-		if agentName == "" {
-			agentName = role.Agent
-		}
-		if modelName == "" {
-			modelName = role.Model
-		}
-		if effortName == "" {
-			effortName = role.Effort
-		}
-		if perm == "" {
-			perm = role.Permission
-		}
-	}
-	wsLabel := ""
-	if primary != nil {
-		wsLabel = a.workspaceRecordLabel(m, primary.WorkspaceID, primary.WorkspaceLabel)
-	}
-	if wsLabel == "" {
-		wsLabel = a.botChatWorkspaceDisplay(m, d.info)
-	}
-	larkLabel := ""
-	if d.info.Lark {
-		for _, lb := range a.lark.bots {
-			if lb.ID == d.info.LarkBotID {
-				larkLabel = cmp.Or(lb.Name, lb.Profile)
-				break
-			}
-		}
-		if larkLabel == "" {
-			if d.info.LarkChatType == "group" {
-				larkLabel = m.BotsLarkGroupBadge()
-			} else {
-				larkLabel = m.BotsLarkDmBadge()
-			}
-		}
-	} else if botID != "" {
-		for _, lb := range a.lark.bots {
-			if !lb.IsUserMode() && lb.TargetBotID == botID && lb.Enabled {
-				larkLabel = cmp.Or(lb.Name, lb.Profile)
-				break
-			}
-		}
-	}
-	canSwitchWS := !archived && d.hostRole() && d.info.BotID != "" && len(a.workspaces) > 0
-	hasWritePaths := role != nil && len(role.WritePaths) > 0 && perm != store.BotPermReadOnly
-	hasHosts := role != nil && len(role.ReadOnlyHosts) > 0
-	hasScripts := role != nil && len(role.TrustedScripts) > 0
-
-	if agentName == "" && perm == "" && wsLabel == "" && larkLabel == "" && !hasWritePaths && !hasHosts && !hasScripts {
-		return
-	}
-
-	hline()
-	ui.Column().Key("disc-basic-info").Style(style.Gap(12)).Children(func() {
-		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			cardTitle(m.BotsEditTabBase()).Style(style.Grow(1))
-			if botID != "" && d.hostRole() {
-				pressable(iconButtonSized(iconSettings, m.BotsManageMenu(), compactBox(), smallIcon())).OnClick(func() {
-					a.openRolesWindowToRole(botID)
-				})
-			}
-		})
-
-		infoRow := func(label string, val func()) {
-			ui.Row().Style(style.MinHeight(sz(24)), style.Gap(12), style.Align(style.Center)).Children(func() {
-				mutedText(label, style.SingleLine(true), style.NoShrink(true))
-				ui.Spacer()
-				val()
-			})
-		}
-
-		tagBlock := func(label string, items []string, mono bool) {
-			ui.Column().Style(style.Gap(6)).Children(func() {
-				mutedText(label, style.SingleLine(true))
-				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-					const maxShown = 6
-					for i := range min(len(items), maxShown) {
-						tx := smallText(items[i], style.Palette.Text, style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(items[i])
-						if mono {
-							tx.Style(style.Font(monoFont))
-						}
-					}
-					if len(items) > maxShown {
-						discTag(fmt.Sprintf("+%d", len(items)-maxShown), p.wash, style.Palette.TextMuted, style.FontFeatures("tnum"), style.SingleLine(true))
-					}
-				})
-			})
-		}
-
-		// 与上方「详情」「成员」保持同一平铺 Inspector 节奏，不再额外套深灰底框
-		ui.Column().Style(style.Gap(8)).Children(func() {
-			if agentName != "" || modelName != "" {
-				infoRow(m.BotsAgentLabel(), func() {
-					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
-						if agentName != "" {
-							agentTile(agentName, smallIcon())
-						}
-						parts := slices.DeleteFunc([]string{agentTitle(agentName), modelName, effortName}, func(s string) bool { return s == "" })
-						smallText(strings.Join(parts, " · "), style.Palette.Text, style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-					})
-				})
-			}
-			if perm != "" {
-				infoRow(m.BotsPermLabel(), func() { rolePermBadge(m, perm) })
-			}
-			if wsLabel != "" || canSwitchWS {
-				label := cmp.Or(wsLabel, m.BotsWorkspaceAutoOption())
-				drawWS := func(withCaret bool) {
-					styledIcon(iconBranch, fsSmall, p.faint)
-					smallText(label, style.Palette.Text, style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-					if withCaret {
-						styledIcon(iconDown, fsSmall, p.faint)
-					}
-				}
-				infoRow(m.DiscProject(), func() {
-					if canSwitchWS {
-						btn := ui.Row().Key("disc-info-ws").Style(
-							style.Padding(2, 6), style.Gap(4), style.Radius(rSmall), style.Align(style.Center), style.Shrink(1), style.MinWidth(0),
-							style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
-						).Role(ui.RoleButton).Label(label).Tooltip(m.BotsSwitchWorkspace()).Focusable()
-						btn.Children(func() { drawWS(true) })
-						defWS := ""
-						if role != nil {
-							defWS = role.DefaultWorkspaceID
-						}
-						menuButton(btn, func(pm *popMenu) {
-							a.populateBotWorkspaceMenu(pm, m, d.info.WorkspaceID, defWS, false, func(wsID string) {
-								a.switchBotChatWorkspace(d.key, wsID)
-							})
-						})
-					} else {
-						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() { drawWS(false) })
-					}
-				})
-			}
-			if larkLabel != "" {
-				infoRow(m.LarkTitle(), func() {
-					ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
-						larkIcon(smallIcon()-2, larkLabel)
-						smallText(larkLabel, style.Palette.Text, style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-					})
-				})
-			}
-			if hasWritePaths {
-				tagBlock(m.BotsWritePathsLabel(), role.WritePaths, true)
-			}
-			if hasHosts {
-				tagBlock(m.BotsReadOnlyHostsLabel(), role.ReadOnlyHosts, true)
-			}
-			if hasScripts {
-				tagBlock(m.BotsTrustedScriptsLabel(), role.TrustedScripts, true)
-			}
-		})
-	})
 }
 
 func (a *app) discSearchField(key string) {
@@ -5339,7 +4577,7 @@ func (a *app) discSearchResults(d *discDetail, compact bool) {
 				row.Children(func() {
 					who := m.DiscYou()
 					if hit.AuthorName != "" {
-						who = d.personName(hit.AuthorID, hit.AuthorName)
+						who = hit.AuthorName
 					}
 					ui.Row().Style(style.Gap(6)).Children(func() {
 						ui.Text(who).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)))
@@ -5380,163 +4618,10 @@ func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
 // --- 对话框
 
-func (a *app) openNewDiscussion() {
-	if owner := a.windowOwner(); owner != nil {
-		if owner.views != nil && a != owner {
-			if owner.host != nil {
-				owner.host.prepareLocalReturn()
-			}
-			owner.views.show(owner.viewID)
-		}
-		a = owner
-	}
-	b := &a.disc
-	b.newOpen, b.newTitle, b.newDesc = true, "", ""
-	b.newMode, b.newWorktree = 0, "discuss-"+randomSuffix()
-	b.newClient, b.newBusy = fmt.Sprintf("c_%x", time.Now().UnixNano()), false
-	if w := a.workspace(a.lastWS); w != nil {
-		if p := a.projectOf(w); p != nil {
-			b.newProj, b.newWS = p.Name, w.Label
-		}
-	}
-	if b.newProj == "" && len(a.projects) > 0 {
-		b.newProj = a.projects[0].Name
-	}
-	a.markDirty()
-	if a.win == nil {
-		// 无窗口测试可能在 openNewDiscussion 返回后继续改写弹窗字段，补排一次帧前刷新以便下一帧同步可见。
-		a.update(func() {})
-	}
-}
-
-func (a *app) projectByName(name string) *project {
-	for i := range a.projects {
-		if a.projects[i].Name == name {
-			return &a.projects[i]
-		}
-	}
-	return nil
-}
-
-func discLabeledField(label string, body func()) {
-	ui.Column().Style(style.Gap(6)).Children(func() {
-		if label != "" {
-			mutedText(label)
-		}
-		body()
-	})
-}
-
-func (a *app) discWorkspacePicker(m locales.Messages, isGit bool, mode *int, worktreeSig *ui.Signal[string], ws *string, wsList []workspace, label, segLabel, existingNote string) {
-	discLabeledField(label, func() {
-		if isGit {
-			segmented(mode, segLabel, m.DiscExistingWorkspace(), m.DiscNewWorktree()).OnChange(a.markDirty)
-		}
-		if isGit && *mode == 1 {
-			fieldInputSig(worktreeSig, m.TasksBranchPlaceholder())
-		} else {
-			chooseWorkspaceTitle(ws, a.workspaceChoices(m, wsList), a.markDirty)
-			if existingNote != "" {
-				mutedText(existingNote, style.LineHeight(1.45))
-			}
-		}
-	})
-}
-
-func (a *app) newDiscussionDialog() {
-	b := &a.disc
-	openSig := a.dialogOpenSig(&b.newOpen)
-	anchoredDialog(openSig, 0.09, func(panel ui.Element) {
-		panel.Key("new-discussion-dialog")
-		needFocus := true
-		a.reactive(func() {
-			if !b.newOpen {
-				return
-			}
-			m := L()
-			titleSig := ptrSignal(&b.newTitle, nil)
-			worktreeSig := ptrSignal(&b.newWorktree, nil)
-			ui.Column().Style(style.Width(460), style.MaxWidth(style.Percent(100)), style.Gap(12), style.Shrink(1), style.MinHeight(0)).Children(func() {
-				titleText(m.DiscNewTitle(), fsTitle).Style(style.NoShrink(true))
-				p := a.projectByName(b.newProj)
-				isGit := p != nil && p.Kind == "git"
-				if !isGit {
-					b.newMode = 0
-				}
-				ui.ScrollView().Style(style.Shrink(1), style.MinHeight(0)).Children(func() {
-					ui.Column().Style(style.Gap(12), style.Padding(2, 0)).Children(func() {
-						titleIn := fieldInputSig(titleSig, m.DiscTitlePlaceholder()).Key("disc-new-title")
-						if needFocus {
-							needFocus = false
-							titleIn.AutoFocus()
-						}
-						fieldArea(&b.newDesc, m.DiscDescPlaceholder(), 72).Key("disc-new-desc")
-						discLabeledField(m.DiscProject(), func() {
-							a.projectSelect(&b.newProj, func() { b.newWS, b.newMode = "", 0; a.markDirty() })
-						})
-						if p != nil {
-							workspaces := a.byProject[p.ID]
-							if len(workspaces) > 0 && !slices.ContainsFunc(workspaces, func(w workspace) bool { return w.Label == b.newWS }) {
-								b.newWS = workspaces[0].Label
-							}
-							a.discWorkspacePicker(m, isGit, &b.newMode, worktreeSig, &b.newWS, workspaces, m.DiscDefaultWorkspace(), m.DiscDefaultWorkspace(), "")
-						}
-					})
-				})
-				ready := func() bool {
-					return strings.TrimSpace(titleSig.Get()) != "" && p != nil && (b.newMode == 0 || strings.TrimSpace(worktreeSig.Get()) != "")
-				}
-				dialogFooter(m.CommonCancel(), func() {
-					b.newOpen, b.newBusy = false, false
-					openSig.Set(false)
-					a.markDirty()
-				}, func() {
-					pressable(accentButton(m.DiscCreate()).Disabled(func() bool { return !ready() || b.newBusy })).OnClick(func() {
-						if !ready() || b.newBusy {
-							return
-						}
-						b.newBusy = true
-						clientID := b.newClient
-						params := map[string]any{"title": strings.TrimSpace(b.newTitle), "description": strings.TrimSpace(b.newDesc), "project": p.ID, "clientId": clientID}
-						if isGit && b.newMode == 1 {
-							params["worktree"] = strings.TrimSpace(b.newWorktree)
-						} else if w := a.workspaceByLabel(b.newWS); w != nil {
-							params["workspace"] = w.ID
-						}
-						q := a.discussionRequest()
-						go func() {
-							var d discSummary
-							err := q.call("discussion.create", params, &d, 30*time.Second)
-							if err != nil {
-								q.update(func() {
-									if q.app.disc.newClient == clientID {
-										q.app.disc.newBusy = false
-									}
-								})
-								return
-							}
-							q.refresh()
-							q.update(func() {
-								if q.app.disc.newClient == clientID {
-									q.app.disc.newOpen, q.app.disc.newBusy = false, false
-								}
-								q.app.openDiscussion(d.Key)
-							})
-						}()
-						a.markDirty()
-					})
-				})
-			})
-		})
-	})
-}
-
 func (a *app) editDiscussionDialog() {
 	b := &a.disc
 	f := &b.edit
-	openSig := a.dialogOpenCondSig(func() bool { return f.open && b.d != nil }, func() {
-		f.open = false
-	})
+	openSig := a.dialogOpenSig(&f.open)
 	ui.Dialog(openSig, func(_ ui.Element) {
 		needFocus := true
 		a.reactive(func() {
@@ -5545,7 +4630,6 @@ func (a *app) editDiscussionDialog() {
 			}
 			m := L()
 			d := b.d
-			isBotOrLark := d.info.BotID != "" || d.info.Lark
 			titleSig := ptrSignal(&f.title, nil)
 			ui.Column().Style(style.Width(460), style.Gap(12)).Children(func() {
 				titleText(m.DiscEditTitle(), fsTitle)
@@ -5553,13 +4637,6 @@ func (a *app) editDiscussionDialog() {
 				if needFocus {
 					needFocus = false
 					titleIn.AutoFocus()
-				}
-				if !isBotOrLark {
-					fieldArea(&f.desc, m.DiscDescPlaceholder(), 72).Key("disc-edit-desc")
-					discLabeledField(m.DiscDefaultWorkspace(), func() {
-						wsList := a.byProject[d.info.ProjectID]
-						chooseWorkspaceTitle(&f.ws, a.workspaceChoices(m, wsList), a.markDirty)
-					})
 				}
 				ready := func() bool { return strings.TrimSpace(titleSig.Get()) != "" }
 				closeDialog := func() { f.open = false; openSig.Set(false); a.markDirty() }
@@ -5570,297 +4647,15 @@ func (a *app) editDiscussionDialog() {
 						}
 						f.open = false
 						openSig.Set(false)
-						params := map[string]any{"discussion": d.key, "title": strings.TrimSpace(f.title)}
-						if isBotOrLark {
-							params["description"] = d.info.Description
-							if d.info.WorkspaceID != "" {
-								params["workspace"] = d.info.WorkspaceID
-							}
-						} else {
-							params["description"] = strings.TrimSpace(f.desc)
-							if w := a.workspaceByLabel(f.ws); w != nil {
-								params["workspace"] = w.ID
-							}
+						params := map[string]any{
+							"discussion":  d.key,
+							"title":       strings.TrimSpace(f.title),
+							"description": d.info.Description,
+						}
+						if d.info.WorkspaceID != "" {
+							params["workspace"] = d.info.WorkspaceID
 						}
 						go a.discussionRequest().discCall("discussion.update", params)
-						a.markDirty()
-					})
-				})
-			})
-		})
-	})
-}
-
-func (a *app) openMemberForm(d *discDetail, id string) {
-	f := memberForm{open: true, id: id, ws: a.wsLabel(cmp.Or(d.info.WorkspaceID, a.projectMain(d.info.ProjectID))), client: fmt.Sprintf("c_%x", time.Now().UnixNano())}
-	choices := a.discussionAgentChoices()
-	if mem := d.member(id); mem != nil {
-		f.name, f.role, f.roleID, f.permission, f.model, f.effort, f.ws = mem.Name, mem.Role, mem.BotID, mem.Permission, mem.Model, mem.Effort, mem.WorkspaceLabel
-		f.agent = mem.Agent
-		switch mem.Access {
-		case "":
-		case "all":
-			f.access = 1
-		default:
-			f.access, f.people = 2, map[string]bool{}
-			for _, fp := range strings.Split(mem.Access, ",") {
-				f.people[fp] = true
-			}
-		}
-	} else {
-		// 默认名字是 agent 名加序号，同一家可以有多个成员
-		f.name = memberDefaultName(d, choices, 0)
-		if len(choices) > 0 {
-			f.agent = choices[0]
-		}
-	}
-	f.worktree = "discuss-" + randomSuffix()
-	a.disc.form = f
-	if agentCanConfigureModel(f.agent) && a.modelsSupported() {
-		a.ensureAgentModels(f.agent, false)
-	}
-	a.markDirty()
-}
-
-// submitMemberForm 提交成员表单：成功才关掉；失败留着表单和请求 ID，报错在错误条上，用户可以原样重试。
-func (q discussionRequest) submitMemberForm(method string, params map[string]any, client string) {
-	a := q.app
-	err := q.call(method, params, nil, 30*time.Second)
-	q.update(func() {
-		if f := &a.disc.form; f.client == client {
-			f.busy = false
-			if err == nil && f.content() == f.sent {
-				f.open = false
-			}
-		}
-	})
-	q.refresh()
-}
-
-func memberDefaultName(d *discDetail, choices []string, i int) string {
-	if i >= len(choices) {
-		return ""
-	}
-	base := agentTitle(choices[i])
-	n := 1
-	for _, m := range d.members {
-		if m.Agent == choices[i] {
-			n++
-		}
-	}
-	if n == 1 {
-		return base
-	}
-	return fmt.Sprintf("%s %d", base, n)
-}
-
-func (a *app) memberDialog() {
-	b := &a.disc
-	f := &b.form
-	openSig := a.dialogOpenCondSig(func() bool { return f.open && b.d != nil }, func() {
-		f.open = false
-	})
-	anchoredDialog(openSig, 0.06, func(panel ui.Element) {
-		panel.Key("disc-member-dialog")
-		needFocus := true
-		a.reactive(func() {
-			if !f.open || b.d == nil {
-				return
-			}
-			m := L()
-			d := b.d
-			editing := d.member(f.id)
-			nameSig := ptrSignal(&f.name, nil)
-			worktreeSig := ptrSignal(&f.worktree, nil)
-			ui.Column().Style(style.Width(480), style.MaxWidth(style.Percent(100)), style.Gap(12), style.Shrink(1), style.MinHeight(0)).Children(func() {
-				title := m.DiscAddMemberTitle()
-				if editing != nil {
-					title = m.DiscEditMemberTitle()
-				}
-				titleText(title, fsTitle).Style(style.NoShrink(true))
-				choices := a.discussionAgentChoices()
-				// 成员现在用的 agent 停用了或没检测到时也列出来：只改职责、名字时不悄悄换掉它
-				if editing != nil && editing.Agent != "" && !slices.Contains(choices, editing.Agent) {
-					choices = append(choices, editing.Agent)
-				}
-				// 可选列表变了（检测完、停用了一家）时选中的那家不见了：退到第一个，并显示出来
-				if len(choices) > 0 && !slices.Contains(choices, f.agent) {
-					f.agent = choices[0]
-				}
-				isGit := false
-				for _, p := range a.projects {
-					if p.ID == d.info.ProjectID && p.Kind == "git" {
-						isGit = true
-					}
-				}
-				// 提交了还没结果时不能改：成功只关掉发出去的那份，不会关掉没发出去的修改
-				wsChoices := a.byProject[d.info.ProjectID]
-				if d.info.Mirror {
-					// 加入的讨论：工作区在这台电脑上任选，只存本机
-					wsChoices = nil
-					for _, p := range a.projects {
-						wsChoices = append(wsChoices, a.byProject[p.ID]...)
-					}
-					if f.ws == "" && len(wsChoices) > 0 {
-						f.ws = wsChoices[0].Label
-					}
-				}
-				ui.ScrollView().Style(style.Shrink(1), style.MinHeight(0)).Children(func() {
-					ui.Column().Style(style.Gap(12), style.Padding(2, 0)).Disabled(f.busy).Children(func() {
-						if editing == nil && a == a.windowOwner() {
-							a.ensureRolesLoaded()
-							choicesCopy := slices.Clone(choices)
-							wsChoicesCopy := slices.Clone(wsChoices)
-							discLabeledField(m.GroupChatRoleFromLibrary(), func() {
-								roleEscaped := a.roleSelectButton(roleSelectOpts{
-									key:       "member-role-tpl-picker",
-									curBotID:  f.roleID,
-									allowNone: true,
-									noneLabel: m.BotsModalTemplateNone(),
-									fullWidth: true,
-									bordered:  true,
-									showPerm:  true,
-									disabled:  f.busy,
-									onSelect: func(roleID string) {
-										if roleID == "" {
-											f.roleID, f.permission = "", ""
-											a.markDirty()
-											return
-										}
-										rc := a.findGlobalRole(roleID)
-										if rc == nil {
-											return
-										}
-										f.roleID, f.name, f.role, f.permission = rc.ID, rc.Name, rc.Description, rc.Permission
-										if rc.Agent != "" && slices.Contains(choicesCopy, rc.Agent) {
-											f.agent, f.model, f.effort, f.modelLabel = rc.Agent, rc.Model, rc.Effort, ""
-											if agentCanConfigureModel(f.agent) && a.modelsSupported() {
-												a.ensureAgentModels(f.agent, false)
-											}
-										} else if rc.Agent == "" {
-											f.model, f.effort, f.modelLabel = "", "", ""
-										}
-										if rc.DefaultWorkspaceID != "" {
-											for _, wc := range wsChoicesCopy {
-												if wc.ID == rc.DefaultWorkspaceID {
-													f.ws, f.mode = wc.Label, 0
-													break
-												}
-											}
-										}
-										a.markDirty()
-									},
-								})
-								if roleEscaped {
-									f.open = true
-									ui.Current().Post(func() { openSig.Set(true) })
-								}
-							})
-						}
-						if len(choices) == 0 {
-							bodyText(m.TasksNoAgents(), style.TextColor(style.Palette.TextMuted))
-						} else {
-							pickerEscaped := a.agentModelPicker(agentModelPickerOpts{
-								key:       "disc-agent-model",
-								label:     m.DiscAgent(),
-								choices:   choices,
-								curAgent:  f.agent,
-								curPref:   agentLaunchPref{Model: f.model, ModelLabel: f.modelLabel, Effort: f.effort},
-								fullWidth: true,
-								hideFast:  true,
-								disabled:  f.busy,
-								onSelect: func(ag string, pref agentLaunchPref, _, _, _, _ bool) {
-									changedAgent := ag != f.agent
-									f.agent = ag
-									f.model, f.modelLabel, f.effort = pref.Model, pref.ModelLabel, pref.Effort
-									if changedAgent && editing == nil {
-										if idx := slices.Index(choices, ag); idx >= 0 {
-											f.name = memberDefaultName(d, choices, idx)
-										}
-									}
-									a.markDirty()
-								},
-							})
-							if pickerEscaped {
-								f.open = true
-								ui.Current().Post(func() { openSig.Set(true) })
-							}
-						}
-						nameIn := fieldInputSig(nameSig, m.DiscMemberNamePlaceholder()).Key("disc-member-name")
-						if needFocus {
-							needFocus = false
-							nameIn.AutoFocus()
-						}
-						fieldArea(&f.role, m.DiscRolePlaceholder(), 56).Key("disc-member-role")
-						if agentCanConfigureModel(f.agent) && !a.modelsSupported() {
-							ui.Row().Style(style.Gap(8)).Children(func() {
-								ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() { fieldInput(&f.model, m.DiscModelPlaceholder()) })
-								ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() { fieldInput(&f.effort, m.DiscEffortPlaceholder()) })
-							})
-						}
-						note := ""
-						switch {
-						case d.info.Mirror:
-							note = m.CollabLocalWorkspaceNote()
-						case !isGit:
-							note = m.DiscNoGitNote()
-						}
-						a.discWorkspacePicker(m, isGit, &f.mode, worktreeSig, &f.ws, wsChoices, "", m.DiscWorkDir(), note)
-						if d.collab != nil {
-							a.memberAccessField(d, f)
-						}
-						if editing != nil && editing.TaskID != "" {
-							ui.Column().Style(style.Gap(6)).Children(func() {
-								ui.Checkbox(ptrSignal(&f.applyNow, a.markDirty), m.DiscApplyNow()).Key("apply-now")
-								mutedText(m.DiscApplyNowNote(), style.LineHeight(1.45))
-							})
-						}
-					})
-				})
-				ready := func() bool {
-					return len(choices) > 0 && strings.TrimSpace(nameSig.Get()) != "" && (f.mode == 0 || strings.TrimSpace(worktreeSig.Get()) != "") &&
-						(f.access != 2 || f.accessValue() != "")
-				}
-				dialogFooter(m.CommonCancel(), func() { f.open = false; openSig.Set(false); a.markDirty() }, func() {
-					verb := m.DiscAddMember()
-					if editing != nil {
-						verb = m.CommonSave()
-					}
-					pressable(accentButton(verb).Disabled(func() bool { return !ready() || f.busy })).OnClick(func() {
-						if !ready() || f.busy {
-							return
-						}
-						f.busy, f.sent = true, f.content()
-						modelName, effortName := strings.TrimSpace(f.model), strings.TrimSpace(f.effort)
-						if agentCanConfigureModel(f.agent) && a.modelsSupported() {
-							lm := a.resolvedPrefModel(f.agent, agentLaunchPref{Model: f.model, Effort: f.effort})
-							modelName, effortName = lm.Name, lm.Effort
-						}
-						params := map[string]any{"discussion": d.key, "name": strings.TrimSpace(f.name), "role": strings.TrimSpace(f.role),
-							"agent": f.agent, "model": modelName, "effort": effortName}
-						if f.roleID != "" {
-							params["botId"] = f.roleID
-						}
-						if f.permission != "" {
-							params["permission"] = f.permission
-						}
-						if d.collab != nil {
-							params["access"] = f.accessValue()
-						}
-						if f.mode == 1 && isGit {
-							params["worktree"] = strings.TrimSpace(f.worktree)
-						} else if w := a.workspaceByLabel(f.ws); w != nil {
-							params["workspace"] = w.ID
-						}
-						method := "discussion.member.add"
-						if editing != nil {
-							method = "discussion.member.update"
-							params["member"] = editing.ID
-							params["applyNow"] = f.applyNow
-						} else {
-							params["clientId"] = f.client
-						}
-						go a.discussionRequest().submitMemberForm(method, params, f.client)
 						a.markDirty()
 					})
 				})

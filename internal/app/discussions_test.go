@@ -181,8 +181,8 @@ func TestDiscussionTitleBar(t *testing.T) {
 	}
 	click(t, tt, "显示详情")
 	tt.Advance(250 * time.Millisecond)
-	if _, ok := tt.Find("成员"); !ok || !tt.HasText("搜索这个讨论") {
-		t.Fatal("compact details panel did not open with search and members")
+	if _, ok := tt.Find("环境"); !ok || !tt.HasText("搜索这个讨论") {
+		t.Fatal("compact details panel did not open with search and inspector tabs")
 	}
 	click(t, tt, "隐藏详情")
 	if a.disc.panel {
@@ -622,7 +622,7 @@ func TestDiscussionSearchJumpsToOlder(t *testing.T) {
 			click(t, tt, "搜索")
 			pumpUntil("empty results", func() bool { return tt.HasText("没有结果") })
 			click(t, tt, "清空")
-			if _, ok := tt.Find("成员"); !ok || tt.HasText("没有结果") {
+			if _, ok := tt.Find("环境"); !ok || tt.HasText("没有结果") {
 				t.Fatal("clearing search did not restore the details panel")
 			}
 			click(t, tt, "搜索这个讨论")
@@ -894,102 +894,6 @@ func TestRemovePasted(t *testing.T) {
 	}
 }
 
-// 加成员失败（加入的讨论里房主没回应）：表单和请求 ID 都留着，原样重试用同一个 ID；成功才关掉，新开表单换 ID。
-func TestDiscussionMemberFormKeepsRequestOnFailure(t *testing.T) {
-	var mu sync.Mutex
-	var ids []string
-	fail := true
-	a, tt, _ := discTester(t, map[string]rpc.Handler{"discussion.member.add": func(ctx context.Context, raw json.RawMessage) (any, error) {
-		var p struct{ ClientID string }
-		json.Unmarshal(raw, &p)
-		mu.Lock()
-		defer mu.Unlock()
-		ids = append(ids, p.ClientID)
-		if fail {
-			fail = false
-			return nil, rpc.Errorf(rpc.CodeConflict, "the host did not answer (connection to the host closed); it may or may not have done this")
-		}
-		return map[string]any{"id": "dmb_new"}, nil
-	}})
-	submit := func() {
-		t.Helper()
-		if err := tt.Click("添加"); err != nil {
-			t.Fatalf("%v; texts %v", err, tt.Texts())
-		}
-		deadline := time.Now().Add(3 * time.Second)
-		for a.runPending(); a.disc.form.busy && time.Now().Before(deadline); a.runPending() {
-			tt.Frame()
-			time.Sleep(5 * time.Millisecond)
-		}
-		tt.Frame()
-	}
-	a.openMemberForm(a.disc.d, "")
-	a.disc.form.name = "Win Agent"
-	a.markDirty()
-	tt.Frame()
-	submit()
-	if !a.disc.form.open || a.disc.form.name != "Win Agent" || a.err == "" {
-		t.Fatalf("form after a failure: open=%v name=%q err=%q", a.disc.form.open, a.disc.form.name, a.err)
-	}
-	submit()
-	if a.disc.form.open {
-		t.Fatal("form still open after success")
-	}
-	mu.Lock()
-	got := slices.Clone(ids)
-	mu.Unlock()
-	if len(got) != 2 || got[0] == "" || got[0] != got[1] {
-		t.Fatalf("request ids %v, want the same one twice", got)
-	}
-	first := a.disc.form.client
-	a.openMemberForm(a.disc.d, "")
-	if a.disc.form.client == "" || a.disc.form.client == first {
-		t.Fatalf("new form reused request id %q", first)
-	}
-}
-
-// 提交了还没结果时表单不能改；结果回来时表单若已经不是发出去的那份（比如没被禁用的途径改了），成功也不关，
-// 免得关掉没发出去的修改。
-func TestDiscussionMemberFormLockedWhileSubmitting(t *testing.T) {
-	release := make(chan struct{})
-	a, tt, _ := discTester(t, map[string]rpc.Handler{"discussion.member.add": func(ctx context.Context, raw json.RawMessage) (any, error) {
-		<-release
-		return map[string]any{"id": "dmb_new"}, nil
-	}})
-	a.openMemberForm(a.disc.d, "")
-	a.disc.form.name = "Win Agent"
-	a.markDirty()
-	tt.Frame()
-	if err := tt.Click("添加"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !a.disc.form.busy {
-		t.Fatal("not submitting")
-	}
-	// 提交期间输入框禁用：点职责框打字改不了
-	if err := tt.Click("在讨论里的职责（可选），如：负责安全审查"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("edited")
-	tt.Frame()
-	if a.disc.form.role != "" {
-		t.Fatalf("role changed while submitting: %q", a.disc.form.role)
-	}
-	// 绕过界面改了表单：成功回来也不关，改动留在表单里
-	a.disc.form.role = "changed after sending"
-	close(release)
-	deadline := time.Now().Add(3 * time.Second)
-	for a.runPending(); a.disc.form.busy && time.Now().Before(deadline); a.runPending() {
-		tt.Frame()
-		time.Sleep(5 * time.Millisecond)
-	}
-	tt.Frame()
-	if !a.disc.form.open || a.disc.form.role != "changed after sending" {
-		t.Fatalf("late success closed a form holding unsent changes: open=%v role=%q", a.disc.form.open, a.disc.form.role)
-	}
-}
-
 // 在输入框里打 @ 弹出候选：上下选、回车选中自己的 Agent，@ 和打的字从正文里去掉、接收者换成它；Esc 关掉后不再弹。
 func TestDiscussionAtSuggestions(t *testing.T) {
 	a, tt, f := discTester(t)
@@ -1038,57 +942,6 @@ func TestDiscussionAtSuggestions(t *testing.T) {
 	}
 }
 
-// 别人的 Agent：拥有者放开给你时 @ 候选里作为请求执行；没放开时选它只提醒拥有者，名字留在正文里。
-func TestDiscussionAtOthersAgent(t *testing.T) {
-	a, tt, f := discTester(t)
-	previewCollab(a, true)
-	a.markDirty()
-	for range 2 {
-		tt.Frame()
-	}
-	if err := tt.Click("消息（↩ 发送，⇧↩ 换行）"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("@Codex")
-	tt.Frame()
-	if tt.HasText("提醒 Mo 安排") {
-		t.Fatalf("allowed agent shown as owner-only: %v", tt.Texts())
-	}
-	tt.Key(0, ui.KeyEnter)
-	for range 3 {
-		tt.Frame()
-	}
-	if !slices.Equal(a.disc.targets, []string{"mb2"}) {
-		t.Fatalf("targets %v", a.disc.targets)
-	}
-	tt.Type("看下")
-	tt.Key(ui.Cmd, ui.KeyEnter)
-	if p := waitCall(t, tt, f, "discussion.post"); p["target"] != "mb2" {
-		t.Fatalf("post %+v", p)
-	}
-	for range 3 {
-		a.runPending()
-		tt.Frame()
-	}
-
-	// 收回之后：提示提醒拥有者，选中后 @ 拥有者，名字留在正文里
-	a.disc.d.members[1].Access = ""
-	a.markDirty()
-	tt.Frame()
-	tt.Type("@Codex")
-	tt.Frame()
-	if !tt.HasText("提醒 Mo 安排") {
-		t.Fatalf("owner hint missing: %v", tt.Texts())
-	}
-	tt.Key(0, ui.KeyEnter)
-	for range 3 {
-		tt.Frame()
-	}
-	if len(a.disc.targets) != 0 || a.disc.mention != strings.Repeat("b2", 32) || a.disc.text != "@Codex 复核 " {
-		t.Fatalf("after pick: targets %v mention %q text %q", a.disc.targets, a.disc.mention, a.disc.text)
-	}
-}
-
 // 开着右栏时在列表上点另一个讨论：同一帧里当前讨论已清掉，右栏不能拿空的详情去画（曾在这里崩溃）。
 func TestDiscussionSwitchWithPanelOpen(t *testing.T) {
 	a, tt, _ := discTester(t)
@@ -1110,39 +963,6 @@ func TestDiscussionSwitchWithPanelOpen(t *testing.T) {
 	}
 	if tt.HasText("更多") || tt.HasText("2 个成员") || tt.HasText("搜索这个讨论") {
 		t.Fatal("previous discussion's actions survived the switch")
-	}
-}
-
-// 成员用的 agent 被停用了（不在可选列表里）：编辑只改职责时不能悄悄换成第一项。
-func TestDiscussionMemberFormKeepsUnlistedAgent(t *testing.T) {
-	var mu sync.Mutex
-	var got string
-	a, tt, _ := discTester(t, map[string]rpc.Handler{"discussion.member.update": func(ctx context.Context, raw json.RawMessage) (any, error) {
-		var p struct{ Agent string }
-		json.Unmarshal(raw, &p)
-		mu.Lock()
-		got = p.Agent
-		mu.Unlock()
-		return map[string]any{"id": "mb2"}, nil
-	}})
-	mem := a.disc.d.members[1]
-	a.disabled = append(a.disabled, mem.Agent)
-	a.openMemberForm(a.disc.d, mem.ID)
-	a.disc.form.role = "只看测试"
-	a.markDirty()
-	tt.Frame()
-	if err := tt.Click("保存"); err != nil {
-		t.Fatalf("%v; texts %v", err, tt.Texts())
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for a.runPending(); a.disc.form.busy && time.Now().Before(deadline); a.runPending() {
-		tt.Frame()
-		time.Sleep(5 * time.Millisecond)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if got != mem.Agent {
-		t.Fatalf("agent sent %q, want %q", got, mem.Agent)
 	}
 }
 

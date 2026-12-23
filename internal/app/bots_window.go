@@ -54,7 +54,6 @@ type roleTerminalUsageItem struct {
 type roleUsageSnapshot struct {
 	BotID           string                     `json:"botId"`
 	Discussions     []store.BotDiscussionUsage `json:"discussions"`
-	Squads          []store.BotSquadUsage      `json:"squads"`
 	Schedules       []roleScheduleUsageItem    `json:"schedules"`
 	LarkBots        []roleLarkUsageItem        `json:"larkBots"`
 	Terminals       []roleTerminalUsageItem    `json:"terminals"`
@@ -62,7 +61,7 @@ type roleUsageSnapshot struct {
 }
 
 func (u roleUsageSnapshot) total() int {
-	return len(u.Discussions) + len(u.Squads) + len(u.Schedules) + len(u.LarkBots) + len(u.Terminals)
+	return len(u.Discussions) + len(u.Schedules) + len(u.LarkBots) + len(u.Terminals)
 }
 
 // rolesWindowState 保存独立全局「角色与小队」原生窗口的状态，仅挂在本机 windowOwner 上。
@@ -1238,13 +1237,6 @@ func (a *app) confirmDeleteRoleInWindow(m locales.Messages, roleID, roleName str
 			names = append(names, d.Title)
 		}
 		notes = append(notes, m.BotsUsageDiscBadge()+": "+strings.Join(names, ", "))
-	}
-	if u.BotID == roleID && len(u.Squads) > 0 {
-		names := make([]string, 0, len(u.Squads))
-		for _, sq := range u.Squads {
-			names = append(names, sq.Name)
-		}
-		notes = append(notes, m.BotsUsageSquadBadge()+": "+strings.Join(names, ", "))
 	}
 	impact := m.BotsDeleteConfirmBody()
 	if len(notes) > 0 {

@@ -110,7 +110,7 @@ func TestDiscussionLocalPollWhileRemoteDisplayed(t *testing.T) {
 }
 
 func TestDiscussionLocalCallsIgnoreRemoteViewer(t *testing.T) {
-	methods := []string{"discussion.post", "discussion.answer", "discussion.attachments", "discussion.search", "discussion.create", "discussion.update", "discussion.archive", "discussion.member.add", "discussion.member.update", "discussion.member.remove", "discussion.share", "discussion.invite", "discussion.join", "discussion.leave", "discussion.decide", "discussion.person.remove"}
+	methods := []string{"discussion.post", "discussion.answer", "discussion.attachments", "discussion.search", "discussion.create", "discussion.update", "discussion.archive", "discussion.member.add", "discussion.member.update", "discussion.member.remove"}
 	handlers := map[string]rpc.Handler{}
 	for _, method := range methods {
 		handlers[method] = func(context.Context, json.RawMessage) (any, error) { return nil, nil }

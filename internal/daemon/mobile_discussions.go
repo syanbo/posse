@@ -111,10 +111,8 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		"discussion.permission.decide": d.discPermissionDecideMobile, "discussion.queue.reorder": d.discQueueReorder,
 		"discussion.member.add":    d.discMemberAdd,
 		"discussion.member.update": d.discMemberUpdate, "discussion.member.remove": d.discMemberRemove,
-		"discussion.member.restart": d.discMemberRestart, "discussion.member.resume": d.collabResume,
-		"discussion.share": d.collabShare, "discussion.invite": d.collabInvite, "discussion.decide": d.collabDecide,
-		"discussion.person.remove": d.collabRemovePerson, "discussion.join": d.collabJoin, "discussion.leave": d.collabLeave,
-		"discussion.profile.get": d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
+		"discussion.member.restart": d.discMemberRestart,
+		"discussion.profile.get":    d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
 		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
 		"bot.avatar": d.roleAvatar, "role.avatar": d.roleAvatar,
 		"bot.memory.get": d.roleMemoryGet, "bot.memory.set": d.roleMemorySet,
@@ -310,10 +308,6 @@ func (d *Daemon) mobileDiscAttachmentFile(discussion, message, attachment string
 			root = proj.Path
 		}
 		rel := filepath.Join(store.AttachmentDir(disc.LocalID), a.ID, safeFileName(a.Name))
-		if disc.Mirror {
-			root = d.cfg.Home
-			rel = store.MirrorAttachmentPath(disc.Key, a.ID, a.Name)
-		}
 		// 库里的路径不能越过附件目录，软链也不能把读取导向目录外。
 		if filepath.Clean(a.Path) != rel {
 			return nil, a, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion attachment path")
@@ -330,17 +324,6 @@ func (d *Daemon) mobileDiscAttachmentFile(discussion, message, attachment string
 			return nil, a, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion attachment path")
 		}
 		if e != nil || e2 != nil || e3 != nil {
-			if disc.Mirror {
-				missing := false
-				if rc := d.roomConnFor(disc.Key); rc != nil {
-					rc.stmu.Lock()
-					missing = rc.missing[a.ID]
-					rc.stmu.Unlock()
-				}
-				if !missing {
-					return nil, a, rpc.Errorf("attachment_pending", "discussion attachment is not downloaded yet")
-				}
-			}
 			return nil, a, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
 		}
 		f, err := os.Open(name)

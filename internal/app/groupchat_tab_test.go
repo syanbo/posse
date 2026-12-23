@@ -1,23 +1,17 @@
 package app
 
 import (
-	"context"
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"posse/internal/client"
 	"posse/internal/lark"
-	"posse/internal/rpc"
 	"posse/internal/store"
 	"posse/locales"
 )
@@ -456,97 +450,6 @@ func TestDiscWorkersCollapsedStatusBadge(t *testing.T) {
 	}
 }
 
-// TestNewDiscussionWorktreeMode 验证「新建讨论」弹窗支持为 Git 项目切换「新建 worktree」：
-// 1. Git 项目展示「已有工作区 / 新建 worktree」分段切换，非 Git 项目隐藏并回落到已有工作区；
-// 2. 切到「新建 worktree」提交时向 discussion.create 发送 worktree 与 clientId，不附带旧工作区 ID；
-// 3. RPC 失败时保留弹窗与已填内容，成功后关闭弹窗并打开新讨论。
-func TestNewDiscussionWorktreeMode(t *testing.T) {
-	a := previewApp(t)
-	previewDiscussion(a)
-	var mu sync.Mutex
-	var gotParams map[string]any
-	failNext := true
-	done := make(chan struct{}, 2)
-	srv := rpc.NewServer()
-	srv.Handle("discussion.create", func(_ context.Context, raw json.RawMessage) (any, error) {
-		mu.Lock()
-		gotParams = nil
-		_ = json.Unmarshal(raw, &gotParams)
-		shouldFail := failNext
-		failNext = false
-		mu.Unlock()
-		defer func() { done <- struct{}{} }()
-		if shouldFail {
-			return nil, fmt.Errorf("worktree already exists")
-		}
-		return discSummary{Key: "fp/d_new", Title: "登录改造", Status: "active", ProjectID: "p1", ProjectName: "Apps", WorkspaceID: "w_new"}, nil
-	})
-	srv.Handle("discussion.list", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"seq": 1, "items": a.disc.list}, nil
-	})
-	srv.Handle("discussion.show", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"discussion": discSummary{Key: "fp/d_new", Title: "登录改造", Status: "active", ProjectID: "p1", ProjectName: "Apps", WorkspaceID: "w_new"}}, nil
-	})
-	a.c = &client.Client{Socket: startAppTestRPC(t, srv)}
-	a.projects[0].Kind = "git"
-	a.lastWS = "w1" // Apps
-	a.openNewDiscussion()
-	a.disc.newTitle = "登录改造"
-	a.disc.newWorktree = "feat/login"
-
-	tt := newTester(func() {
-		a.runPending()
-		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.newDiscussionDialog() })
-	}, 640, 560)
-	settle(tt)
-	if !tt.HasText("已有工作区") || !tt.HasText("新建 worktree") {
-		t.Fatalf("git project should show worktree mode switch: %v", tt.Texts())
-	}
-	if err := tt.Click("新建 worktree"); err != nil {
-		t.Fatalf("click new worktree tab: %v", err)
-	}
-	settle(tt)
-	if a.disc.newMode != 1 {
-		t.Fatalf("newMode = %d, want 1", a.disc.newMode)
-	}
-
-	// 第一次提交失败：弹窗保持打开、内容不丢失且允许重试
-	if err := tt.Click("创建"); err != nil {
-		t.Fatalf("click create (first): %v", err)
-	}
-	<-done
-	until(t, tt, "busy cleared after error", func() bool { return !a.disc.newBusy })
-	if !a.disc.newOpen || a.disc.newTitle != "登录改造" {
-		t.Fatalf("failed create should keep modal open and editable: open=%v busy=%v title=%q", a.disc.newOpen, a.disc.newBusy, a.disc.newTitle)
-	}
-	mu.Lock()
-	paramsCopy := gotParams
-	mu.Unlock()
-	if paramsCopy["worktree"] != "feat/login" || paramsCopy["workspace"] != nil || paramsCopy["clientId"] == "" {
-		t.Fatalf("unexpected discussion.create params: %+v", paramsCopy)
-	}
-
-	// 第二次提交成功：关闭弹窗并切到新讨论
-	if err := tt.Click("创建"); err != nil {
-		t.Fatalf("click create (retry): %v", err)
-	}
-	<-done
-	until(t, tt, "modal closed after success", func() bool { return !a.disc.newOpen })
-	if a.disc.newBusy || a.activeDiscKey() != "fp/d_new" {
-		t.Fatalf("successful create state unexpected: open=%v busy=%v active=%q", a.disc.newOpen, a.disc.newBusy, a.activeDiscKey())
-	}
-
-	// 非 Git 项目隐藏切换并重置 newMode
-	a.projects[0].Kind = "folder"
-	a.openNewDiscussion()
-	a.disc.newProj = a.projects[0].Name
-	a.disc.newMode = 1
-	settle(tt)
-	if _, found := tt.Find("新建 worktree"); a.disc.newMode != 0 || found {
-		t.Fatalf("non-git project must hide worktree switch: mode=%d found=%v texts=%v", a.disc.newMode, found, tt.Texts())
-	}
-}
-
 // TestGroupChatSplitDualDraftIsolation 验证左右分屏并排打开两个不同群聊（disc:A | disc:B）时：
 // 1. 焦点在 B 时，A 的每帧渲染不会清空 B 选中的接收者芯片、答题态或镜像 B 的输入草稿；
 // 2. 切回 A 时保留 A 原有的滚动偏移，不会跳回顶部。
@@ -653,17 +556,6 @@ func TestPreviewGroupChatInWorkspace(t *testing.T) {
 		a.openDiscTab("fp/d_1")
 		a.disc.panel = true
 		savePNG(t, newPreviewTester(a, dark), "groupchat-workspace-"+suffix+".png")
-
-		// 场景 1b：新建讨论弹窗（Git 项目切到「新建 worktree」模式）
-		nd := previewApp(t)
-		offlineClient(t, nd)
-		previewDiscussion(nd)
-		nd.lastWS = "w5" // Skill（Git 项目）
-		nd.openNewDiscussion()
-		nd.disc.newTitle = "重做登录流程"
-		nd.disc.newMode = 1
-		nd.disc.newWorktree = "feat/redesign-login"
-		savePNG(t, newPreviewTesterSize(nd, dark, 720, 620), "groupchat-new-worktree-"+suffix+".png")
 
 		// 场景 2：从群聊点「打开终端」切到后台 worker 终端（顶部保留一键返回群聊的托管条）
 		b := previewApp(t)
@@ -847,39 +739,6 @@ func TestGroupChatPollHostSwitchVanishedAndMemberMenu(t *testing.T) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-
-	// 6. 详情栏成员行「更多」菜单在指针移到菜单项后仍保持打开
-	a3 := previewApp(t)
-	offlineClient(t, a3)
-	previewDiscussion(a3)
-	a3.openDiscTab("fp/d_1")
-	a3.disc.panel = true
-	mt := newTester(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a3.discPanel(a3.disc.d, false) })
-	}, 280, 760)
-	settle(mt)
-	memRect, ok := mt.Find("Codex 审查")
-	if !ok {
-		t.Fatal("member row not found in detail panel")
-	}
-	mt.MoveTo(memRect.Center())
-	settle(mt)
-	memMore, ok := mt.Find("更多")
-	if !ok {
-		t.Fatal("expected member more button on hover")
-	}
-	mt.ClickAt(memMore.Center())
-	settle(mt)
-	rmRect, ok := mt.Find("移除成员…")
-	if !ok {
-		t.Fatal("member more menu did not open")
-	}
-	// 指针移出成员行到菜单项上，菜单不得消失
-	mt.MoveTo(rmRect.Center())
-	settle(mt)
-	if _, ok := mt.Find("移除成员…"); !ok {
-		t.Fatal("member more menu vanished when moving pointer onto menu item")
 	}
 }
 

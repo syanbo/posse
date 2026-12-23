@@ -3,13 +3,13 @@ part of 'room.dart';
 /// 消息行和它下面的执行状态。和桌面一致：自己的话靠右、不铺底；Agent 和别人的话靠左，
 /// 名字在上；已经结束的执行收成一行小字。
 extension _MessageViews on _DiscussionRoomState {
-  /// 自己发的话（发言、回答）：作者是本机的人。别人发的带着他的指纹。
+  /// 自己发的话（发言、回答）：作者是本机的人。飞书同事发的带外部 authorId。
   bool own(DiscJson m) {
     final author = discText(m, 'authorId');
     final other =
         discText(m, 'authorName').isNotEmpty &&
         author.isNotEmpty &&
-        (state.collab.isEmpty || author != discText(state.collab, 'self'));
+        (widget.self.isEmpty || author != widget.self);
     return !other && (m['kind'] == 'user' || m['kind'] == 'answer');
   }
 
@@ -401,7 +401,7 @@ extension _MessageViews on _DiscussionRoomState {
           const SizedBox(width: 8),
           Flexible(
             child: Text(
-              discAuthorName(m, state.collab),
+              discAuthorName(m),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -429,7 +429,7 @@ extension _MessageViews on _DiscussionRoomState {
           const SizedBox(width: 6),
           Flexible(
             child: Text(
-              discAuthorName(m, state.collab),
+              discAuthorName(m),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -707,10 +707,10 @@ extension _MessageViews on _DiscussionRoomState {
       return AgentTile(agent: discText(m, 'authorAgent'), size: _avatar);
     }
     final fp = discText(m, 'authorId');
-    if (fp.isNotEmpty && fp == selfFp) return selfAvatar(_avatar);
+    if (fp.isNotEmpty && fp == widget.self) return selfAvatar(_avatar);
     return personAvatar(
-      discPerson(state.collab, fp) ?? {},
-      discAuthorName(m, state.collab),
+      const {},
+      discAuthorName(m),
       _avatar,
     );
   }
@@ -726,16 +726,9 @@ extension _MessageViews on _DiscussionRoomState {
         size: size,
       );
 
-  /// 自己的头像：先用这台电脑现在的资料（房主那边可能还是旧的），旧电脑取不到时用讨论里记的。
-  Widget selfAvatar(double size) {
-    final p = ownProfile.isNotEmpty
-        ? ownProfile
-        : discPerson(state.collab, selfFp) ?? {};
-    return personAvatar(p, discText(p, 'name'), size);
-  }
-
-  Widget initial(String name, double size) =>
-      DiscInitial(name: name, size: size);
+  /// 自己的头像：使用本机用户资料（profile.get）。
+  Widget selfAvatar(double size) =>
+      personAvatar(ownProfile, discText(ownProfile, 'name'), size);
 
   Widget pill(String text, Color color) {
     final c = PosseColors.of(context);
@@ -772,7 +765,7 @@ extension _MessageViews on _DiscussionRoomState {
         ? feishuQuote!.title
         : (feishuQuote?.text ?? '');
     if (q != null) {
-      if (author.isEmpty) author = discAuthorName(q, state.collab);
+      if (author.isEmpty) author = discAuthorName(q);
       if (summary.isEmpty) {
         final parsedQ = parseFeishuDisplayBody(discText(q, 'body'));
         summary = plainSnippet(
@@ -1936,9 +1929,8 @@ String plainSnippet(String body) => body
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
 
-/// 头像的边长；正文缩进到名字下面。
+/// 头像的边长。
 const double _avatar = 20;
-const double _bodyIndent = _avatar + 8;
 
 /// 消息里图片附件的缩略图：常驻进程缩好再给，按原图比例占位，读不到时换成文件条。
 class DiscThumbView extends StatefulWidget {

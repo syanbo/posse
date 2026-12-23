@@ -144,7 +144,7 @@ func Open(path string) (*Store, error) {
 	}
 	// 单写者足够，也避免 SQLITE_BUSY
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + taskSchema + traceSchema + discussionSchema + discTraceSchema + antigravitySchema + larkSchema + botSchema + squadSchema + scheduleSchema); err != nil {
+	if _, err := db.Exec(schema + taskSchema + traceSchema + discussionSchema + discTraceSchema + antigravitySchema + larkSchema + botSchema + scheduleSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -222,8 +222,6 @@ func Open(path string) (*Store, error) {
 		{"lark_cards", "acted_action", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "card_spec", "TEXT NOT NULL DEFAULT ''"},
 		{"bots", "avatar", "TEXT NOT NULL DEFAULT ''"},
-		{"role_squads", "lead_bot_id", "TEXT NOT NULL DEFAULT ''"},
-		{"role_squads", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
 		{"discussions", "squad_mode", "TEXT NOT NULL DEFAULT ''"},
 		{"discussions", "pipeline_order", "TEXT NOT NULL DEFAULT ''"},
 		{"discussions", "lead_member_id", "TEXT NOT NULL DEFAULT ''"},
@@ -243,20 +241,18 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
 	}
-	// 回答的唯一约束改成讨论内唯一（加入者的问题 ID 来自别的电脑），新索引在 collabSchema 里；
 	// 初始执行的唯一约束改成 (message, member)，允许一条消息同时 @ 多位成员各排一轮。
 	if _, err := db.Exec(`DROP INDEX IF EXISTS disc_messages_answer; DROP INDEX IF EXISTS disc_executions_request;
 		CREATE UNIQUE INDEX IF NOT EXISTS disc_executions_request2 ON disc_executions(message, member) WHERE retry_of = '';
+		CREATE UNIQUE INDEX IF NOT EXISTS disc_members_client ON disc_members(discussion, owner, client_id) WHERE client_id <> '';
+		CREATE UNIQUE INDEX IF NOT EXISTS discussions_client ON discussions(client_id) WHERE client_id <> '';
 		CREATE INDEX IF NOT EXISTS disc_members_bot ON disc_members(bot_id) WHERE bot_id != '';
 		CREATE INDEX IF NOT EXISTS discussions_bot ON discussions(bot_id) WHERE bot_id != '';
-		CREATE INDEX IF NOT EXISTS tasks_discussion ON tasks(discussion_id) WHERE discussion_id != '';` + collabSchema); err != nil {
+		CREATE INDEX IF NOT EXISTS tasks_discussion ON tasks(discussion_id) WHERE discussion_id != '';`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	for _, c := range [][3]string{{"collab_intents", "config", "TEXT NOT NULL DEFAULT ''"}, {"collab_joined", "att_seq", "INTEGER NOT NULL DEFAULT 0"},
-		{"collab_joined", "profile_sent", "INTEGER NOT NULL DEFAULT 0"}, {"collab_people", "avatar", "TEXT NOT NULL DEFAULT ''"},
-		{"collab_people", "profile_rev", "INTEGER NOT NULL DEFAULT 0"}, {"collab_joined", "features", "TEXT NOT NULL DEFAULT ''"},
-		{"collab_people", "role", "TEXT NOT NULL DEFAULT ''"}, {"collab_invites", "role", "TEXT NOT NULL DEFAULT ''"}, {"collab_requests", "role", "TEXT NOT NULL DEFAULT ''"},
+	for _, c := range [][3]string{
 		{"disc_members", "apply_pending", "INTEGER NOT NULL DEFAULT 0"},
 		{"disc_executions", "queue_order", "INTEGER NOT NULL DEFAULT 0"},
 		{"disc_messages", "card_json", "TEXT NOT NULL DEFAULT ''"}} {

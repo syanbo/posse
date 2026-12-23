@@ -12,8 +12,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"posse/internal/collaboration"
 	"posse/internal/errtext"
+	"posse/internal/userprofile"
 	"posse/internal/winkfold"
 	"posse/locales"
 )
@@ -101,19 +101,13 @@ func (a *app) selfID(d *discDetail) string {
 	if a.profile.loaded && a.profile.info.ID != "" {
 		return a.profile.info.ID
 	}
-	if d != nil && d.collab != nil {
-		return d.collab.Self
-	}
-	return ""
+	return a.disc.self
 }
 
 // selfName 是自己的名字（没有 ID 时作为默认头像兜底种子）。
 func (a *app) selfName(d *discDetail) string {
 	if a.profile.loaded {
 		return a.profile.info.Name
-	}
-	if d != nil && d.collab != nil {
-		return d.collab.SelfName
 	}
 	return ""
 }
@@ -131,7 +125,7 @@ func (a *app) avatarImage(sha string) ui.ImageSource {
 		return e.img
 	}
 	e = avatarEntry{checked: time.Now()}
-	if data, err := collaboration.ReadAvatar(a.home, sha); err == nil {
+	if data, err := userprofile.ReadAvatar(a.home, sha); err == nil {
 		if bm, err := ui.DecodeBitmap(data); err == nil {
 			e.img = bm
 		}
@@ -339,7 +333,7 @@ func (a *app) pickAvatar(m locales.Messages) {
 		path = paths[0]
 		var data []byte
 		if data, err = os.ReadFile(path); err == nil {
-			if data, err = collaboration.NormalizeAvatar(data); err == nil {
+			if data, err = userprofile.NormalizeAvatar(data); err == nil {
 				preview, err = ui.DecodeBitmap(data)
 			}
 		}

@@ -20,8 +20,7 @@ import 'models.dart';
 /// 成员页上点了的操作：保存成功，或编辑时下面的打开终端、继续、重启、移除（交回讨论页去做）。
 enum MemberOutcome { saved, open, resume, restart, remove }
 
-/// 添加或编辑自己的 Agent：整页表单，和桌面的成员表单同一个顺序。
-/// [member] 为空是添加；[people] 不为空（协作讨论）时有「谁能 @ 它」。
+/// 添加或编辑自己的 Agent：整页表单。
 Future<MemberOutcome?> openMemberPage(
   BuildContext context, {
   required DiscussionApi api,
@@ -29,7 +28,6 @@ Future<MemberOutcome?> openMemberPage(
   DiscJson? member,
   required String workspace,
   String? project,
-  List<DiscJson>? people,
   List<DiscJson> members = const [],
   bool live = false,
   bool resumable = false,
@@ -42,7 +40,6 @@ Future<MemberOutcome?> openMemberPage(
       member: member,
       workspace: workspace,
       project: project,
-      people: people,
       members: members,
       live: live,
       resumable: resumable,
@@ -58,7 +55,6 @@ class MemberPage extends StatefulWidget {
     this.member,
     required this.workspace,
     this.project,
-    this.people,
     this.members = const [],
     this.live = false,
     this.resumable = false,
@@ -67,7 +63,6 @@ class MemberPage extends StatefulWidget {
   final String discussion, workspace;
   final DiscJson? member;
   final String? project;
-  final List<DiscJson>? people;
   final List<DiscJson> members;
   final bool live, resumable;
   @override
@@ -93,15 +88,6 @@ class _MemberPageState extends State<MemberPage> {
   /// 添加时名字跟着 Agent 变（Claude、Claude 2），用户改过就不再动。
   bool named = false;
   bool _agentPicked = false;
-  late int access = switch (discText(m, 'access')) {
-    '' => 0,
-    'all' => 1,
-    _ => 2,
-  };
-  late final picked = {
-    for (final fp in discText(m, 'access').split(','))
-      if (fp.isNotEmpty && fp != 'all') fp,
-  };
   bool busy = false;
 
   /// 发出去还没有确定结果的请求：结果未知时原样重发，不换请求 ID。
@@ -201,15 +187,6 @@ class _MemberPageState extends State<MemberPage> {
         if (mode == 0) worktree.text = _worktreeName();
         workspace = discText(r, 'workspace');
         agent = discText(r, 'agent');
-        final was = discText(r, 'access');
-        access = was.isEmpty
-            ? 0
-            : was == 'all'
-            ? 1
-            : 2;
-        picked
-          ..clear()
-          ..addAll(was.split(',').where((fp) => fp.isNotEmpty && fp != 'all'));
         uncertain = true;
         errorData = discMap(saved['data']);
       }
@@ -230,8 +207,7 @@ class _MemberPageState extends State<MemberPage> {
       !busy &&
       agent.isNotEmpty &&
       name.text.trim().isNotEmpty &&
-      (mode == 0 || !git || worktree.text.trim().isNotEmpty) &&
-      (access != 2 || picked.isNotEmpty);
+      (mode == 0 || !git || worktree.text.trim().isNotEmpty);
 
   Future<void> save() async {
     if (!ready) return;
@@ -252,12 +228,6 @@ class _MemberPageState extends State<MemberPage> {
       if (newTree) 'worktree': worktree.text.trim(),
       if (newTree) 'base': base.text.trim(),
       if (!adding) 'applyNow': applyNow,
-      if (widget.people != null)
-        'access': switch (access) {
-          1 => 'all',
-          2 => picked.join(','),
-          _ => '',
-        },
       'clientId': discRequestId(),
     };
     try {
@@ -331,68 +301,12 @@ class _MemberPageState extends State<MemberPage> {
     onChanged: locked ? null : (v) => setState(() => workspace = v ?? ''),
   );
 
-  Widget accessPicker(AppLocalizations l, bool locked) {
-    final c = PosseColors.of(context);
-    final people = widget.people!;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        IgnorePointer(
-          ignoring: locked,
-          child: Segmented(
-            labels: [l.discAccessOnlyMe, l.discAccessAll, l.discAccessSome],
-            selected: access,
-            onChanged: (i) => setState(() => access = i),
-          ),
-        ),
-        if (access == 2) ...[
-          const SizedBox(height: 8),
-          if (people.isEmpty)
-            Text(
-              l.discAccessNobody,
-              style: TextStyle(fontSize: Fs.small, color: c.muted),
-            )
-          else
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final p in people)
-                  FilterChip(
-                    label: Text(discText(p, 'name')),
-                    showCheckmark: false,
-                    side: BorderSide.none,
-                    backgroundColor: c.fill,
-                    selectedColor: c.tint,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(Rd.button),
-                    ),
-                    labelStyle: TextStyle(
-                      fontSize: Fs.body,
-                      color: picked.contains(p['fp']) ? c.accent : c.text,
-                    ),
-                    selected: picked.contains(p['fp']),
-                    onSelected: locked
-                        ? null
-                        : (on) => setState(() {
-                            final fp = discText(p, 'fp');
-                            on ? picked.add(fp) : picked.remove(fp);
-                          }),
-                  ),
-              ],
-            ),
-        ],
-      ],
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final c = PosseColors.of(context);
     final locked = request != null || busy;
     final list = agents;
-    final mirror = widget.project == null;
     final hasWorker = discText(m, 'taskId').isNotEmpty;
     final ops = <Widget>[
       if (widget.live)
@@ -581,12 +495,11 @@ class _MemberPageState extends State<MemberPage> {
                       ),
                       const SizedBox(height: 8),
                     ],
-                    // 加入的讨论没有本机项目：新建 worktree 也要选在哪个项目上建
-                    if (mode == 0 || !git || mirror) workspacePicker(locked),
+                    if (mode == 0 || !git) workspacePicker(locked),
                     if (mode == 1 && git) ...[
                       FormBlock(
                         label: l.discWorktreeName,
-                        padding: EdgeInsets.only(top: mirror ? 12 : 4),
+                        padding: const EdgeInsets.only(top: 4),
                         child: field(worktree),
                       ),
                       FormBlock(
@@ -598,11 +511,6 @@ class _MemberPageState extends State<MemberPage> {
                   ],
                 ),
               ),
-              if (widget.people != null)
-                FormBlock(
-                  label: l.discAccessLabel,
-                  child: accessPicker(l, locked),
-                ),
               if (!adding && hasWorker)
                 Section(
                   margin: const EdgeInsets.fromLTRB(16, 4, 16, 20),

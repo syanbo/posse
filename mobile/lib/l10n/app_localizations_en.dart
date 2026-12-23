@@ -2929,24 +2929,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discOffline => 'Disconnected. Your draft is kept.';
 
   @override
-  String get discPending => 'Waiting for the host to approve';
-
-  @override
-  String get discRevoked => 'You no longer have access to this discussion';
-
-  @override
-  String get discPeople => 'People';
-
-  @override
-  String get discLeave => 'Leave discussion';
-
-  @override
-  String get discApprove => 'Approve';
-
-  @override
-  String get discReject => 'Reject';
-
-  @override
   String get discRename => 'Edit discussion';
 
   @override
@@ -3003,12 +2985,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get discEditDraftWarning =>
       'The previous message may already have been sent. Check the discussion before sending a new message.';
-
-  @override
-  String get discOnline => 'Online';
-
-  @override
-  String get discPersonOffline => 'Offline';
 
   @override
   String get discNoMessages => 'No messages yet';
@@ -3070,49 +3046,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'The previous request may already have added an agent or created a worktree. Check its result before starting again.';
 
   @override
-  String discAtOthersAgent(String owner) {
-    return 'Asks $owner';
-  }
-
-  @override
-  String get discAtYou => '@You';
-
-  @override
-  String get discAccessLabel => 'Who can @ it';
-
-  @override
-  String get discAccessOnlyMe => 'Only me';
-
-  @override
-  String get discAccessAll => 'Everyone';
-
-  @override
-  String get discAccessSome => 'Specific people';
-
-  @override
-  String get discAccessNobody => 'No one else has joined yet.';
-
-  @override
-  String get discAccessEveryone => 'Everyone can @ it';
-
-  @override
-  String discAccessPeople(String names) {
-    return '$names can @ it';
-  }
-
-  @override
-  String get discYou => 'You';
-
-  @override
-  String get discHost => 'Host';
-
-  @override
   String get discCopy => 'Copy';
-
-  @override
-  String discOnComputer(String name) {
-    return 'On $name’s computer';
-  }
 
   @override
   String get profileTitle => 'Name and Avatar';
@@ -3222,12 +3156,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discStateMerged => 'Merged into the previous request';
-
-  @override
-  String get discGuest => 'view only';
-
-  @override
-  String get discGuestNote => 'You joined as a viewer and can’t post here.';
 
   @override
   String discMessageHintTo(String name) {

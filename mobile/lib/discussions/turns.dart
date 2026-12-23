@@ -176,7 +176,7 @@ String _firstForwardedSummary(String s) {
   return '';
 }
 
-/// 剥离飞书入站给 Agent 的信封元信息（[Feishu ...] / [Auto-triage] / [Recent group messages ...] / [Quoted message ...] / <card> / <forwarded_messages>），
+/// 剥离飞书入站给 Agent 的信封元信息（`[Feishu ...]` / `[Auto-triage]` / `[Recent group messages ...]` / `[Quoted message ...]` / `<card>` / `<forwarded_messages>`），
 /// 仅作用于前端展示，不改动远端原始消息。
 FeishuDisplayMsg parseFeishuDisplayBody(String raw) {
   var s = raw.trim();

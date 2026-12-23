@@ -63,45 +63,9 @@ func runCLI(t *testing.T, home string, args ...string) (int, string, string) {
 	return code, out.String(), errOut.String()
 }
 
-func TestPhaseASquadAndBotAndDiscussionCommands(t *testing.T) {
+func TestPhaseABotAndDiscussionCommands(t *testing.T) {
 	t.Setenv("POSSE_TERMINAL_ID", "t_caller1")
-	home, calls := startMockDaemon(t, map[string]func(json.RawMessage) (any, error){
-		"squad.list": func(json.RawMessage) (any, error) {
-			return map[string]any{"squads": []store.Squad{{ID: "sq_1", Name: "Core", Description: "old desc", Mode: "pipeline", BotIDs: []string{"b_1", "b_2"}, LeadBotID: "b_1", AutoHandoff: true}}}, nil
-		},
-		"squad.presets": func(json.RawMessage) (any, error) {
-			return map[string]any{"added": []store.Squad{{ID: "sq_p", Name: "Delivery"}}, "squads": []store.Squad{{ID: "sq_p", Name: "Delivery"}}}, nil
-		},
-		"squad.save": func(raw json.RawMessage) (any, error) {
-			var p struct {
-				ID          string   `json:"id"`
-				Name        string   `json:"name"`
-				Description string   `json:"description"`
-				Mode        string   `json:"mode"`
-				BotIDs      []string `json:"roleIds"`
-				LeadBotID   string   `json:"leadRoleId"`
-				AutoHandoff bool     `json:"autoHandoff"`
-				Caller      string   `json:"caller"`
-			}
-			_ = json.Unmarshal(raw, &p)
-			if p.Caller != "t_caller1" {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "missing caller")
-			}
-			id := p.ID
-			if id == "" {
-				id = "sq_new"
-			}
-			return store.Squad{ID: id, Name: p.Name, Description: p.Description, Mode: p.Mode, BotIDs: p.BotIDs, LeadBotID: p.LeadBotID, AutoHandoff: p.AutoHandoff}, nil
-		},
-		"squad.delete": func(raw json.RawMessage) (any, error) {
-			return map[string]string{"deleted": "sq_1"}, nil
-		},
-		"squad.launch": func(raw json.RawMessage) (any, error) {
-			return map[string]any{
-				"discussion": store.Discussion{Key: "d_9", Title: "Launch"},
-				"members":    []store.Member{{ID: "m_1"}},
-			}, nil
-		},
+	home, _ := startMockDaemon(t, map[string]func(json.RawMessage) (any, error){
 		"bot.discover": func(raw json.RawMessage) (any, error) {
 			return map[string]any{"dir": "/tmp/ws", "bots": []map[string]any{{"name": "Reviewer", "agent": "claude", "source": ".posse/bots/reviewer.md"}}}, nil
 		},
@@ -109,7 +73,7 @@ func TestPhaseASquadAndBotAndDiscussionCommands(t *testing.T) {
 			return map[string]any{"role": store.Bot{ID: "b_gen", Name: "QA", Agent: "codex", Permission: "readonly"}, "generator": "codex"}, nil
 		},
 		"bot.usage": func(raw json.RawMessage) (any, error) {
-			return map[string]any{"botId": "b_1", "discussions": []any{}, "squads": []any{}, "schedules": []any{}, "larkBots": []any{}, "terminals": []any{}}, nil
+			return map[string]any{"botId": "b_1", "discussions": []any{}, "schedules": []any{}, "larkBots": []any{}, "terminals": []any{}}, nil
 		},
 		"bot.chat.create": func(raw json.RawMessage) (any, error) {
 			return map[string]any{"discussion": store.Discussion{Key: "d_c1", Title: "Chat 1"}, "member": store.Member{ID: "m_1"}, "created": true}, nil
@@ -143,12 +107,6 @@ func TestPhaseASquadAndBotAndDiscussionCommands(t *testing.T) {
 	})
 
 	cases := [][]string{
-		{"bot", "squad", "list", "--json"},
-		{"bot", "squad", "presets", "--json"},
-		{"bot", "squad", "save", "--name", "Alpha", "--mode", "parallel", "--bot", "b_1", "--bot", "b_2", "--json"},
-		{"bot", "squad", "save", "--id", "sq_1", "--desc", "updated desc", "--json"},
-		{"bot", "squad", "rm", "sq_1", "--json"},
-		{"bot", "squad", "launch", "sq_1", "--workspace", "w_1", "--title", "Sprint", "--isolate-worktrees", "--json"},
 		{"bot", "discover", "--workspace", "w_1", "--json"},
 		{"bot", "generate", "QA engineer", "--locale", "en", "--json"},
 		{"bot", "usage", "b_1", "--json"},
@@ -171,24 +129,8 @@ func TestPhaseASquadAndBotAndDiscussionCommands(t *testing.T) {
 		}
 	}
 
-	// 验证 squad save --id 合并保留了既有字段
-	var foundMerge bool
-	for _, c := range *calls {
-		if c.Method == "squad.save" && c.Params["id"] == "sq_1" {
-			foundMerge = true
-			if c.Params["name"] != "Core" || c.Params["description"] != "updated desc" || c.Params["leadRoleId"] != "b_1" {
-				t.Fatalf("squad save --id did not merge properly: %+v", c.Params)
-			}
-		}
-	}
-	if !foundMerge {
-		t.Fatal("expected squad.save --id call")
-	}
-
 	// 错误路径：参数不足
 	for _, bad := range [][]string{
-		{"bot", "squad", "rm"},
-		{"bot", "squad", "launch", "sq_1"},
 		{"bot", "usage"},
 		{"bot", "chat", "config", "d_c1"},
 		{"discussion", "update", "d_1"},

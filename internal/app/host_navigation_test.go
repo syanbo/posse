@@ -78,11 +78,6 @@ func TestHostNavigationDiscussionIdentity(t *testing.T) {
 	if v.active.Load() != a || v.target != a || a.disc.text != "local draft" {
 		t.Fatal("local discussion entry lost its owner or draft")
 	}
-	v.activate("remote")
-	b.openNewDiscussion()
-	if v.active.Load() != a || !a.disc.newOpen || a.disc.newProj != "Local project" || b.disc.newOpen {
-		t.Fatal("new discussion used the remote project list")
-	}
 }
 
 func TestHostNavigationClicks(t *testing.T) {

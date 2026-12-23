@@ -8779,10 +8779,6 @@
   "@tasksAssignTo": {
     "description": "Schedule dialog: label before the agent picker."
   },
-  "tasksBranchPlaceholder": "Branch name",
-  "@tasksBranchPlaceholder": {
-    "description": "Placeholder of a git worktree branch field."
-  },
   "tasksNoAgents": "No Claude, Codex, Grok, Antigravity or OpenCode found on this Mac",
   "@tasksNoAgents": {
     "description": "Shown instead of agent choices when no supported CLI agents are installed."
@@ -10127,22 +10123,6 @@
   "@webHistoryOpenInPreview": {
     "description": "Context menu item to open a local HTML history entry in the HTML file preview tab."
   },
-  "discAddMember": "Add",
-  "@discAddMember": {
-    "description": "Add Member dialog: default button."
-  },
-  "discAddMemberEllipsis": "Add Member…",
-  "@discAddMemberEllipsis": {
-    "description": "Discussions: menu item and button that open the Add Member dialog."
-  },
-  "discAddMemberTitle": "Add Member",
-  "@discAddMemberTitle": {
-    "description": "Title of the Add Member dialog of a discussion."
-  },
-  "discAgent": "Agent",
-  "@discAgent": {
-    "description": "Add Member dialog: label of the agent choice."
-  },
   "discAndMore": "and {count} more",
   "@discAndMore": {
     "description": "Clean attachments confirmation: how many more files are not listed.",
@@ -10181,14 +10161,6 @@
   "@discAnswerPlaceholder": {
     "description": "Discussion input placeholder while answering a question."
   },
-  "discApplyNow": "Apply now (restart its worker)",
-  "@discApplyNow": {
-    "description": "Edit Member dialog: checkbox that closes the member's worker so the next request uses the new settings."
-  },
-  "discApplyNowNote": "The worker terminal closes and its conversation context is lost. Finish or cancel its requests first. Without this, the current worker keeps its settings and new ones apply when a new worker starts.",
-  "@discApplyNowNote": {
-    "description": "Edit Member dialog: note under Apply now."
-  },
   "discArchive": "Archive",
   "@discArchive": {
     "description": "Discussion: menu item and confirm button that archive the discussion."
@@ -10226,30 +10198,6 @@
   "discArchivedNote": "This discussion is archived and read-only.",
   "@discArchivedNote": {
     "description": "Discussion: note in place of the input of an archived discussion."
-  },
-  "discPipelineHandoffStatus": "Pipeline step {step}/{total} done — next: @{name}",
-  "@discPipelineHandoffStatus": {
-    "description": "Status text in the pipeline handoff bar showing the completed step and the next member.",
-    "placeholders": {
-      "step": {
-        "type": "int"
-      },
-      "total": {
-        "type": "int"
-      },
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "discPipelineHandoffAction": "Hand off to @{name}",
-  "@discPipelineHandoffAction": {
-    "description": "Button label in the pipeline handoff bar to send the next step to the following member.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
   },
   "discAttach": "Attach",
   "@discAttach": {
@@ -10317,10 +10265,6 @@
   "@discCopyID": {
     "description": "Discussion message context menu item."
   },
-  "discCreate": "Create",
-  "@discCreate": {
-    "description": "New Discussion dialog: default button."
-  },
   "discCreatedAt": "Created {at, date, ::MMMd} {at, date, ::jm}",
   "@discCreatedAt": {
     "description": "Discussion details: when it was created.",
@@ -10330,37 +10274,13 @@
       }
     }
   },
-  "discDefaultWorkspace": "Default workspace for members",
-  "@discDefaultWorkspace": {
-    "description": "Discussion dialogs: label of the default workspace choice."
-  },
-  "discDescPlaceholder": "Description (optional): goal, background, constraints",
-  "@discDescPlaceholder": {
-    "description": "Discussion dialogs: placeholder of the description field."
-  },
-  "discDetails": "Details",
-  "@discDetails": {
-    "description": "Discussion side panel: section title."
-  },
   "discEditEllipsis": "Edit Discussion…",
   "@discEditEllipsis": {
     "description": "Discussion menu item that opens the edit dialog."
   },
-  "discEditMemberEllipsis": "Edit Member…",
-  "@discEditMemberEllipsis": {
-    "description": "Discussion member context menu item."
-  },
-  "discEditMemberTitle": "Edit Member",
-  "@discEditMemberTitle": {
-    "description": "Title of the Edit Member dialog."
-  },
   "discEditTitle": "Edit Discussion",
   "@discEditTitle": {
     "description": "Title of the Edit Discussion dialog."
-  },
-  "discEffortPlaceholder": "Reasoning effort (optional)",
-  "@discEffortPlaceholder": {
-    "description": "Member dialog: effort field placeholder."
   },
   "discEveryone": "Everyone",
   "@discEveryone": {
@@ -10402,10 +10322,6 @@
   "@discExecWaiting": {
     "description": "Discussion request card: the member asked a question."
   },
-  "discExistingWorkspace": "Existing workspace",
-  "@discExistingWorkspace": {
-    "description": "Member dialog: choice to work in an existing workspace."
-  },
   "discHidePanel": "Hide Details",
   "@discHidePanel": {
     "description": "Discussion header button tooltip."
@@ -10439,25 +10355,9 @@
       }
     }
   },
-  "discMemberNamePlaceholder": "Name in this discussion",
-  "@discMemberNamePlaceholder": {
-    "description": "Member dialog: name field placeholder."
-  },
   "discMemberPaused": "Paused",
   "@discMemberPaused": {
     "description": "Discussion member list: its queue is paused."
-  },
-  "discMembers": "Members",
-  "@discMembers": {
-    "description": "Discussion side panel: section title."
-  },
-  "discMention": "@ Mention",
-  "@discMention": {
-    "description": "Discussion member context menu: make it the recipient of the next message."
-  },
-  "discModelPlaceholder": "Model (optional)",
-  "@discModelPlaceholder": {
-    "description": "Member dialog: model field placeholder."
   },
   "discMore": "More",
   "@discMore": {
@@ -10471,18 +10371,6 @@
         "type": "int"
       }
     }
-  },
-  "discNewTitle": "New Discussion",
-  "@discNewTitle": {
-    "description": "Title of the New Discussion dialog."
-  },
-  "discNewWorktree": "New worktree",
-  "@discNewWorktree": {
-    "description": "Member dialog: choice to create a worktree for the member."
-  },
-  "discNoGitNote": "This project is not a git repository: members share the directory without worktree isolation.",
-  "@discNoGitNote": {
-    "description": "Member dialog note for non-git projects."
   },
   "discNoMatches": "No matches",
   "@discNoMatches": {
@@ -10581,23 +10469,6 @@
   "@discQuotedEarlier": {
     "description": "Quote block of a message not loaded yet; click loads it."
   },
-  "discRemoveMemberBody": "Its messages keep its name. Its worker terminal closes. Adding it again creates a new member that does not reuse the old worker.",
-  "@discRemoveMemberBody": {
-    "description": "Remove member confirmation body."
-  },
-  "discRemoveMemberConfirm": "Remove {name}?",
-  "@discRemoveMemberConfirm": {
-    "description": "Remove member confirmation title.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "discRemoveMemberEllipsis": "Remove Member…",
-  "@discRemoveMemberEllipsis": {
-    "description": "Discussion member context menu item."
-  },
   "discReportedFailed": "reported a failure",
   "@discReportedFailed": {
     "description": "Discussion message: label after a member's name on a failed reply."
@@ -10609,10 +10480,6 @@
   "discRetried": "retry",
   "@discRetried": {
     "description": "Discussion request card: this round retries an earlier one."
-  },
-  "discRolePlaceholder": "Role in this discussion (optional), as “reviews for security”",
-  "@discRolePlaceholder": {
-    "description": "Member dialog: role field placeholder."
   },
   "discSearch": "Search",
   "@discSearch": {
@@ -10694,10 +10561,6 @@
       }
     }
   },
-  "discWorkDir": "Works in",
-  "@discWorkDir": {
-    "description": "Member dialog: label of the workspace choice."
-  },
   "discYou": "You",
   "@discYou": {
     "description": "Discussion: the user's name on their messages."
@@ -10714,393 +10577,6 @@
   "@discMessageGone": {
     "description": "Error after jumping to a message that no longer loads."
   },
-  "collabAbandonBody": "Posse cannot tell whether this round already changed files or ran commands on this Mac; check first. The old round stays in the history, and a late result is recorded on it without completing the new one.",
-  "@collabAbandonBody": {
-    "description": "Confirm dialog body before abandoning a claimed round whose local record is missing."
-  },
-  "collabAbandonRetry": "Give up and start again…",
-  "@collabAbandonRetry": {
-    "description": "Execution card button (joined discussion): abandon a claimed round and start a new one."
-  },
-  "collabAbandonTitle": "Give up this round and start a new one?",
-  "@collabAbandonTitle": {
-    "description": "Confirm dialog title."
-  },
-  "collabAddresses": "Addresses",
-  "@collabAddresses": {
-    "description": "Invite and join dialogs: label for the host's LAN addresses."
-  },
-  "collabApprove": "Approve",
-  "@collabApprove": {
-    "description": "Join request: approve button."
-  },
-  "collabAwaitingHere": "Waiting for this Mac to receive it",
-  "@collabAwaitingHere": {
-    "description": "Execution status: request to your agent not yet received by this computer."
-  },
-  "collabChooseWorkspace": "Choose a workspace on this Mac for {name} before it can run requests.",
-  "@collabChooseWorkspace": {
-    "description": "Banner: the member's agent has no local workspace yet. name is the agent.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabChooseWorkspaceVerb": "Choose workspace…",
-  "@collabChooseWorkspaceVerb": {
-    "description": "Banner button."
-  },
-  "collabCopyInvite": "Copy invitation",
-  "@collabCopyInvite": {
-    "description": "Invite dialog button."
-  },
-  "collabExecLost": "The owner’s Mac is not connected; the request keeps its last known state.",
-  "@collabExecLost": {
-    "description": "Execution card note for another person's running request whose computer stopped sending heartbeats."
-  },
-  "collabFingerprint": "Host fingerprint",
-  "@collabFingerprint": {
-    "description": "Label of the host identity fingerprint."
-  },
-  "collabGuestLabel": "view only",
-  "@collabGuestLabel": {
-    "description": "Discussion people list and join request: tag after a person's name who joined (or asks to join) as a read-only viewer."
-  },
-  "collabGuestNote": "You joined as a viewer and can’t post.",
-  "@collabGuestNote": {
-    "description": "Discussion: note shown in place of the message input for a person who joined as a read-only viewer."
-  },
-  "collabHostedBy": "Hosted by {name}",
-  "@collabHostedBy": {
-    "description": "Joined discussion: who hosts it.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabHostLabel": "host",
-  "@collabHostLabel": {
-    "description": "Tag next to the host in the people list."
-  },
-  "collabInviteEllipsis": "Invite…",
-  "@collabInviteEllipsis": {
-    "description": "Create an invitation for a shared discussion."
-  },
-  "collabInviteGuestNote": "Whoever joins with this invitation can read messages and download attachments, but can’t post, mark messages or bring agents.",
-  "@collabInviteGuestNote": {
-    "description": "Invitation dialog: extra line shown when the invitation is for a read-only viewer."
-  },
-  "collabInviteNote": "Single use, valid until {at, date, ::jm}. You still approve each request.",
-  "@collabInviteNote": {
-    "description": "Invite dialog explanation. at is the expiry time.",
-    "placeholders": {
-      "at": {
-        "type": "DateTime"
-      }
-    }
-  },
-  "collabInviteTitle": "Invitation",
-  "@collabInviteTitle": {
-    "description": "Invite dialog title."
-  },
-  "collabJoinAddrsNote": "If the host’s address changed or the network blocks discovery, edit the addresses (host:port, separated by commas).",
-  "@collabJoinAddrsNote": {
-    "description": "Join dialog note under the addresses field."
-  },
-  "collabJoinCheck": "Check with the host that this fingerprint matches the one they see.",
-  "@collabJoinCheck": {
-    "description": "Join dialog: verify the fingerprint out of band."
-  },
-  "collabJoinFrom": "“{title}” hosted by {host}",
-  "@collabJoinFrom": {
-    "description": "Join dialog: which discussion the invitation is for.",
-    "placeholders": {
-      "title": {
-        "type": "String"
-      },
-      "host": {
-        "type": "String"
-      }
-    }
-  },
-  "collabJoinPaste": "Paste the invitation you received",
-  "@collabJoinPaste": {
-    "description": "Join dialog text area placeholder."
-  },
-  "collabJoinSend": "Ask to join",
-  "@collabJoinSend": {
-    "description": "Join dialog submit button."
-  },
-  "collabJoinTitle": "Join a discussion",
-  "@collabJoinTitle": {
-    "description": "Join dialog title."
-  },
-  "collabLeave": "Leave",
-  "@collabLeave": {
-    "description": "Leave button."
-  },
-  "collabLeaveBody": "The host revokes your access. Your agents leave the discussion; what was synced and results on this Mac stay here. Joining again needs a new invitation.",
-  "@collabLeaveBody": {
-    "description": "Leave confirm body."
-  },
-  "collabLeaveEllipsis": "Leave discussion…",
-  "@collabLeaveEllipsis": {
-    "description": "Menu item in a joined discussion."
-  },
-  "collabLeaveTitle": "Leave this discussion?",
-  "@collabLeaveTitle": {
-    "description": "Leave confirm title."
-  },
-  "collabLeftLabel": "left",
-  "@collabLeftLabel": {
-    "description": "Person status: left the discussion."
-  },
-  "collabLeftNote": "You left this discussion. What was synced stays readable here.",
-  "@collabLeftNote": {
-    "description": "Banner in a discussion you left."
-  },
-  "collabListLeft": "No longer a member",
-  "@collabListLeft": {
-    "description": "Discussion list preview for a joined discussion you were removed from or left."
-  },
-  "collabListPending": "Waiting for approval",
-  "@collabListPending": {
-    "description": "Discussion list preview while the join request is pending."
-  },
-  "collabLocalWorkspaceNote": "The workspace stays on this Mac; other people only see that the agent runs on your computer.",
-  "@collabLocalWorkspaceNote": {
-    "description": "Member dialog note in a joined discussion."
-  },
-  "collabMentionLabel": "@{name} (notify)",
-  "@collabMentionLabel": {
-    "description": "Composer receiver label when mentioning a person.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabMentionNote": "Only notifies them; their agents are not called",
-  "@collabMentionNote": {
-    "description": "Composer note when a person is mentioned."
-  },
-  "collabMentionPerson": "Mention {name}",
-  "@collabMentionPerson": {
-    "description": "Menu item: @ a person (notify only).",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabNoticeMention": "{name} mentioned you",
-  "@collabNoticeMention": {
-    "description": "System notification title.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabNoticeRequest": "{name} asks to join",
-  "@collabNoticeRequest": {
-    "description": "Join request card title in the people panel.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabNoticeRequestAny": "Someone asks to join",
-  "@collabNoticeRequestAny": {
-    "description": "System notification title for a new join request."
-  },
-  "collabNotListening": "Sharing is on but the collaboration service is not running",
-  "@collabNotListening": {
-    "description": "Banner when the host could not open the collaboration port."
-  },
-  "collabOffline": "Offline",
-  "@collabOffline": {
-    "description": "Person/agent status."
-  },
-  "collabOfflineBody": "Requests already running on this Mac finish; their results are sent when the connection is back.",
-  "@collabOfflineBody": {
-    "description": "Banner body when a joined discussion lost its connection."
-  },
-  "collabOfflineTitle": "Not connected to the host",
-  "@collabOfflineTitle": {
-    "description": "Banner title."
-  },
-  "collabOnline": "Online",
-  "@collabOnline": {
-    "description": "Person/agent status."
-  },
-  "collabOthersAgent": "@{name} · {owner}’s",
-  "@collabOthersAgent": {
-    "description": "Receiver menu: another person's agent (disabled).",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      },
-      "owner": {
-        "type": "String"
-      }
-    }
-  },
-  "collabOutboxPending": "{count, plural, one {# result} other {# results}} waiting to reach the host",
-  "@collabOutboxPending": {
-    "description": "Joined discussion note.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "collabOutboxRejected": "{count, plural, one {# result} other {# results}} rejected by the host (kept on this Mac)",
-  "@collabOutboxRejected": {
-    "description": "Joined discussion note.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "collabOwnedBy": "on {name}’s Mac",
-  "@collabOwnedBy": {
-    "description": "Agent or execution owned by another person.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabPausedLost": "{name} paused after the connection to the host dropped ({count, plural, one {# received request} other {# received requests}} waiting). Continue when you are ready.",
-  "@collabPausedLost": {
-    "description": "Banner. name is the agent.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      },
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "collabPendingBody": "Host fingerprint {fp}. Posse keeps the request open in the background.",
-  "@collabPendingBody": {
-    "description": "Banner while waiting for approval.",
-    "placeholders": {
-      "fp": {
-        "type": "String"
-      }
-    }
-  },
-  "collabPendingTitle": "Waiting for {name} to approve your request",
-  "@collabPendingTitle": {
-    "description": "Banner title.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabPeople": "People",
-  "@collabPeople": {
-    "description": "Panel section title: people in a shared discussion."
-  },
-  "collabPersonFP": "Fingerprint {fp}",
-  "@collabPersonFP": {
-    "description": "Join request card.",
-    "placeholders": {
-      "fp": {
-        "type": "String"
-      }
-    }
-  },
-  "collabRefusedHere": "Not sent from this Mac; it will not run here",
-  "@collabRefusedHere": {
-    "description": "Execution status: request to your agent that this computer did not authorize."
-  },
-  "collabReject": "Decline",
-  "@collabReject": {
-    "description": "Join request: decline button."
-  },
-  "collabRejected": "Joining did not succeed",
-  "@collabRejected": {
-    "description": "Banner title in a joined discussion whose request was declined or invalid."
-  },
-  "collabRemovedLabel": "removed",
-  "@collabRemovedLabel": {
-    "description": "Person status."
-  },
-  "collabRemovedNote": "You are no longer a member of this discussion. What was synced stays readable here; joining again needs a new invitation.",
-  "@collabRemovedNote": {
-    "description": "Banner after removal."
-  },
-  "collabRemovePersonBody": "What they already downloaded stays with them, and processes already running on their computer won’t be stopped. Joining again needs a new invitation.",
-  "@collabRemovePersonBody": {
-    "description": "Remove person confirm body."
-  },
-  "collabRemovePersonEllipsis": "Remove from discussion…",
-  "@collabRemovePersonEllipsis": {
-    "description": "People list menu item (host)."
-  },
-  "collabRemovePersonTitle": "Remove {name}?",
-  "@collabRemovePersonTitle": {
-    "description": "Remove person confirm title.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabRequestsBadge": "{count, plural, one {# join request} other {# join requests}} waiting",
-  "@collabRequestsBadge": {
-    "description": "Discussion list preview.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "collabResume": "Continue",
-  "@collabResume": {
-    "description": "Banner button after reconnecting."
-  },
-  "collabShareBody": "People you approve can read this discussion’s whole history, key messages and published attachments, and add their own agents. Your workspaces, terminals and files are not shared. Joining needs an invitation you send yourself.",
-  "@collabShareBody": {
-    "description": "Share confirm body."
-  },
-  "collabSharedBadge": "Shared on LAN",
-  "@collabSharedBadge": {
-    "description": "Header/list marker of a shared discussion."
-  },
-  "collabShareEllipsis": "Share on LAN…",
-  "@collabShareEllipsis": {
-    "description": "Menu/panel action."
-  },
-  "collabShareTitle": "Share this discussion on the local network?",
-  "@collabShareTitle": {
-    "description": "Share confirm title."
-  },
-  "collabShareVerb": "Share",
-  "@collabShareVerb": {
-    "description": "Share confirm button."
-  },
-  "collabStopSharing": "Stop sharing",
-  "@collabStopSharing": {
-    "description": "Panel action and confirm title/button."
-  },
-  "collabStopSharingBody": "Members are disconnected but keep their access; when you share again they reconnect without a new approval, and messages you post meanwhile sync then too.",
-  "@collabStopSharingBody": {
-    "description": "Stop sharing confirm body."
-  },
-  "collabYouLabel": "you",
-  "@collabYouLabel": {
-    "description": "Tag next to yourself in the people list."
-  },
   "discExecClaimed": "Received by the owner’s Mac",
   "@discExecClaimed": {
     "description": "Execution status: the owner's computer claimed it but has not started."
@@ -11109,89 +10585,9 @@
   "@discExecRevoked": {
     "description": "Execution status: the owner's access was revoked (does not mean the remote process stopped)."
   },
-  "collabLeavingNote": "You are leaving this discussion. Your agents no longer take requests; results already on this Mac are sent when the host is reachable, then the host revokes your access.",
-  "@collabLeavingNote": {
-    "description": "Banner while a leave started offline is pending."
-  },
-  "collabConfigConflict": "The host’s copy of {name}’s settings differs from what you set on this Mac. It does not run requests until you review and save its settings.",
-  "@collabConfigConflict": {
-    "description": "Banner: own agent's settings on the host were changed.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabReviewSettings": "Review settings…",
-  "@collabReviewSettings": {
-    "description": "Banner button."
-  },
-  "collabConfigConfirm": "Confirm {name}’s settings on this Mac before it runs requests. They came from the host and were never saved here.",
-  "@collabConfigConfirm": {
-    "description": "Banner: own agent has no locally confirmed settings.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "collabListLeaving": "Leaving: finishes when the host is reachable",
-  "@collabListLeaving": {
-    "description": "Discussion list preview while a leave is pending."
-  },
-  "discAtOthersAgent": "Asks {owner}",
-  "@discAtOthersAgent": {
-    "description": "Discussion @ suggestions: hint on another person's agent; only its owner can run it, so the owner is notified.",
-    "placeholders": {
-      "owner": {
-        "type": "String"
-      }
-    }
-  },
-  "discSomeone": "Someone",
-  "@discSomeone": {
-    "description": "Discussion notification: author when the message that mentioned you is not the latest one."
-  },
   "discMentionedYou": "Someone mentioned you",
   "@discMentionedYou": {
     "description": "Discussion list: preview line when an unread message mentions you."
-  },
-  "discAtYou": "@You",
-  "@discAtYou": {
-    "description": "Discussion message tag: this message mentions you."
-  },
-  "discAccessLabel": "Who can @ it",
-  "@discAccessLabel": {
-    "description": "Member form: label of the access setting (who besides the owner can @ this agent to run it)."
-  },
-  "discAccessOnlyMe": "Only me",
-  "@discAccessOnlyMe": {
-    "description": "Member form access option: only the owner."
-  },
-  "discAccessAll": "Everyone",
-  "@discAccessAll": {
-    "description": "Member form access option: everyone in the discussion."
-  },
-  "discAccessSome": "Specific people",
-  "@discAccessSome": {
-    "description": "Member form access option: the owner and selected people."
-  },
-  "discAccessNobody": "No one else has joined yet.",
-  "@discAccessNobody": {
-    "description": "Member form: shown under 'Specific people' when there is nobody to pick."
-  },
-  "discAccessEveryone": "Everyone can @ it",
-  "@discAccessEveryone": {
-    "description": "Member list: this agent's access is open to everyone."
-  },
-  "discAccessPeople": "{names} can @ it",
-  "@discAccessPeople": {
-    "description": "Member list: people the owner allowed to @ this agent.",
-    "placeholders": {
-      "names": {
-        "type": "String"
-      }
-    }
   },
   "settingsTabProfile": "Profile",
   "@settingsTabProfile": {
@@ -11244,10 +10640,6 @@
   "settingsProfileUnsupported": "the host’s Posse is too old to show it",
   "@settingsProfileUnsupported": {
     "description": "Reason in settingsProfilePending: the host runs an old version."
-  },
-  "discEditProfile": "Edit Name and Avatar…",
-  "@discEditProfile": {
-    "description": "Context menu item on yourself in a discussion's people list; opens Settings › Profile."
   },
   "settingsProfileImageError": "Couldn’t use this image. Choose a PNG or JPEG under 20 MB.",
   "@settingsProfileImageError": {
@@ -12549,10 +11941,6 @@
   "@botsUsageDiscBadge": {
     "description": "Short type prefix for a group chat reference chip."
   },
-  "botsUsageSquadBadge": "Squad",
-  "@botsUsageSquadBadge": {
-    "description": "Short type prefix for a squad reference chip."
-  },
   "botsUsageSchedBadge": "Schedule · unbind first",
   "@botsUsageSchedBadge": {
     "description": "Prefix for a schedule reference that blocks deleting the role."
@@ -12709,10 +12097,6 @@
   "groupChatLarkBadge": "Feishu",
   "@groupChatLarkBadge": {
     "description": "Short tag shown on a group chat row when bound to an active Feishu channel."
-  },
-  "groupChatRoleFromLibrary": "Fill from Role",
-  "@groupChatRoleFromLibrary": {
-    "description": "Label of the optional selector in the Add Member dialog that prefills fields from a saved global role."
   },
   "larkBindRole": "Default Bot",
   "@larkBindRole": {
@@ -14511,585 +13895,1152 @@
     "description": "Button to interrupt the current run and immediately start the first queued execution."
   },
   "deviceControlPower": "Power",
-  "@deviceControlPower": { "description": "Toolbar button to press device power key." },
+  "@deviceControlPower": {
+    "description": "Toolbar button to press device power key."
+  },
   "deviceControlRotate": "Rotate",
-  "@deviceControlRotate": { "description": "Toolbar button to rotate device screen." },
+  "@deviceControlRotate": {
+    "description": "Toolbar button to rotate device screen."
+  },
   "deviceControlFitWindow": "Fit window to screen",
-  "@deviceControlFitWindow": { "description": "Toolbar button to snap the mirror window or docked pane to the exact device screen aspect ratio." },
+  "@deviceControlFitWindow": {
+    "description": "Toolbar button to snap the mirror window or docked pane to the exact device screen aspect ratio."
+  },
   "deviceControlScreenOff": "Screen-off control",
-  "@deviceControlScreenOff": { "description": "Toolbar button to keep controlling while turning off device display." },
+  "@deviceControlScreenOff": {
+    "description": "Toolbar button to keep controlling while turning off device display."
+  },
   "deviceControlNotifications": "Notifications",
-  "@deviceControlNotifications": { "description": "Toolbar button for notification shade popover." },
+  "@deviceControlNotifications": {
+    "description": "Toolbar button for notification shade popover."
+  },
   "deviceControlMore": "More actions",
-  "@deviceControlMore": { "description": "Toolbar button for quick actions popover." },
+  "@deviceControlMore": {
+    "description": "Toolbar button for quick actions popover."
+  },
   "deviceSoundPlayOnMac": "Play on this Mac",
-  "@deviceSoundPlayOnMac": { "description": "Toggle for playing Android audio on Mac." },
+  "@deviceSoundPlayOnMac": {
+    "description": "Toggle for playing Android audio on Mac."
+  },
   "deviceSoundMacVolume": "Mac volume",
-  "@deviceSoundMacVolume": { "description": "Label for local Mac playback volume." },
+  "@deviceSoundMacVolume": {
+    "description": "Label for local Mac playback volume."
+  },
   "deviceSoundDeviceVolume": "Phone media volume",
-  "@deviceSoundDeviceVolume": { "description": "Label for Android media stream volume." },
+  "@deviceSoundDeviceVolume": {
+    "description": "Label for Android media stream volume."
+  },
   "deviceNotifExpand": "Expand notifications",
-  "@deviceNotifExpand": { "description": "Action to expand Android notification panel." },
+  "@deviceNotifExpand": {
+    "description": "Action to expand Android notification panel."
+  },
   "deviceNotifCollapse": "Collapse panels",
-  "@deviceNotifCollapse": { "description": "Action to collapse Android status bar panels." },
+  "@deviceNotifCollapse": {
+    "description": "Action to collapse Android status bar panels."
+  },
   "deviceClipboardTitle": "Clipboard sync",
-  "@deviceClipboardTitle": { "description": "Title of clipboard sync popover." },
+  "@deviceClipboardTitle": {
+    "description": "Title of clipboard sync popover."
+  },
   "deviceClipboardBidirectional": "Bidirectional",
-  "@deviceClipboardBidirectional": { "description": "Bidirectional clipboard sync mode." },
+  "@deviceClipboardBidirectional": {
+    "description": "Bidirectional clipboard sync mode."
+  },
   "deviceClipboardSendOnly": "Mac to device only",
-  "@deviceClipboardSendOnly": { "description": "Send-only clipboard sync mode." },
+  "@deviceClipboardSendOnly": {
+    "description": "Send-only clipboard sync mode."
+  },
   "deviceClipboardReceiveOnly": "Device to Mac only",
-  "@deviceClipboardReceiveOnly": { "description": "Receive-only clipboard sync mode." },
+  "@deviceClipboardReceiveOnly": {
+    "description": "Receive-only clipboard sync mode."
+  },
   "deviceClipboardOff": "Off",
-  "@deviceClipboardOff": { "description": "Disabled clipboard sync mode." },
+  "@deviceClipboardOff": {
+    "description": "Disabled clipboard sync mode."
+  },
   "deviceClipboardCopyNow": "Copy from device",
-  "@deviceClipboardCopyNow": { "description": "Button to copy device clipboard text to Mac." },
+  "@deviceClipboardCopyNow": {
+    "description": "Button to copy device clipboard text to Mac."
+  },
   "deviceClipboardSynced": "Clipboard synced from device",
-  "@deviceClipboardSynced": { "description": "Status message when device clipboard syncs to Mac." },
+  "@deviceClipboardSynced": {
+    "description": "Status message when device clipboard syncs to Mac."
+  },
   "deviceTouchFeedbackTitle": "Touch feedback",
-  "@deviceTouchFeedbackTitle": { "description": "Title of touch feedback popover." },
+  "@deviceTouchFeedbackTitle": {
+    "description": "Title of touch feedback popover."
+  },
   "deviceTouchLocal": "Canvas touch overlay",
-  "@deviceTouchLocal": { "description": "Toggle for showing touch marks on mirror canvas." },
+  "@deviceTouchLocal": {
+    "description": "Toggle for showing touch marks on mirror canvas."
+  },
   "deviceTouchDevice": "Show touches on device",
-  "@deviceTouchDevice": { "description": "Toggle for Android developer show touches setting." },
+  "@deviceTouchDevice": {
+    "description": "Toggle for Android developer show touches setting."
+  },
   "deviceRebootTitle": "Restart device?",
-  "@deviceRebootTitle": { "description": "Confirmation title before rebooting Android device." },
+  "@deviceRebootTitle": {
+    "description": "Confirmation title before rebooting Android device."
+  },
   "deviceRebootAction": "Restart device",
-  "@deviceRebootAction": { "description": "Action button to reboot Android device." },
+  "@deviceRebootAction": {
+    "description": "Action button to reboot Android device."
+  },
   "deviceScreenOffTitle": "Device screen is off",
-  "@deviceScreenOffTitle": { "description": "Overlay title when Android display is off." },
+  "@deviceScreenOffTitle": {
+    "description": "Overlay title when Android display is off."
+  },
   "deviceScreenOffHint": "Click to wake",
-  "@deviceScreenOffHint": { "description": "Overlay hint when Android display is off." },
+  "@deviceScreenOffHint": {
+    "description": "Overlay hint when Android display is off."
+  },
   "deviceScreenWake": "Wake screen",
-  "@deviceScreenWake": { "description": "Button to wake Android display." },
+  "@deviceScreenWake": {
+    "description": "Button to wake Android display."
+  },
   "deviceScreenProtectedTitle": "Protected screen",
-  "@deviceScreenProtectedTitle": { "description": "Overlay title for FLAG_SECURE protected screens." },
+  "@deviceScreenProtectedTitle": {
+    "description": "Overlay title for FLAG_SECURE protected screens."
+  },
   "deviceScreenProtectedHint": "This screen blocks mirroring (FLAG_SECURE)",
-  "@deviceScreenProtectedHint": { "description": "Overlay hint for FLAG_SECURE protected screens." },
+  "@deviceScreenProtectedHint": {
+    "description": "Overlay hint for FLAG_SECURE protected screens."
+  },
   "deviceDisconnectedTitle": "Mirror disconnected",
-  "@deviceDisconnectedTitle": { "description": "Overlay title when mirror stream disconnects." },
+  "@deviceDisconnectedTitle": {
+    "description": "Overlay title when mirror stream disconnects."
+  },
   "deviceDropPhotos": "Drop here to import to Photos",
-  "@deviceDropPhotos": { "description": "Upper drop zone label on Android mirror canvas." },
+  "@deviceDropPhotos": {
+    "description": "Upper drop zone label on Android mirror canvas."
+  },
   "deviceDropDownloads": "Drop here to send to Downloads",
-  "@deviceDropDownloads": { "description": "Lower drop zone label on Android mirror canvas." },
+  "@deviceDropDownloads": {
+    "description": "Lower drop zone label on Android mirror canvas."
+  },
   "deviceDropInstallAPK": "Drop to install APK",
-  "@deviceDropInstallAPK": { "description": "Drop zone label when dragging APK packages." },
+  "@deviceDropInstallAPK": {
+    "description": "Drop zone label when dragging APK packages."
+  },
   "deviceStatusReady": "Connected",
-  "@deviceStatusReady": { "description": "Default ready status in mirror bottom bar." },
+  "@deviceStatusReady": {
+    "description": "Default ready status in mirror bottom bar."
+  },
   "deviceStatusAIActive": "AI controlling",
-  "@deviceStatusAIActive": { "description": "Badge when an agent is controlling the device." },
+  "@deviceStatusAIActive": {
+    "description": "Badge when an agent is controlling the device."
+  },
   "deviceStatusEndAI": "End",
-  "@deviceStatusEndAI": { "description": "Button to reclaim control from an agent." },
+  "@deviceStatusEndAI": {
+    "description": "Button to reclaim control from an agent."
+  },
   "deviceStatusApplySettings": "Apply settings",
-  "@deviceStatusApplySettings": { "description": "Button in bottom bar to reconnect with updated video settings." },
+  "@deviceStatusApplySettings": {
+    "description": "Button in bottom bar to reconnect with updated video settings."
+  },
   "deviceStatusSoftwareFallback": "Software encoder",
-  "@deviceStatusSoftwareFallback": { "description": "Badge shown when mirror fell back to software H.264 encoder." },
+  "@deviceStatusSoftwareFallback": {
+    "description": "Badge shown when mirror fell back to software H.264 encoder."
+  },
   "deviceStatusQualityFallback": "Safe quality",
-  "@deviceStatusQualityFallback": { "description": "Badge shown when mirror fell back to safe default video settings." },
+  "@deviceStatusQualityFallback": {
+    "description": "Badge shown when mirror fell back to safe default video settings."
+  },
   "deviceOfflineHistory": "Offline history",
-  "@deviceOfflineHistory": { "description": "Section title for offline device history." },
+  "@deviceOfflineHistory": {
+    "description": "Section title for offline device history."
+  },
   "deviceWirelessDiscover": "Discover",
-  "@deviceWirelessDiscover": { "description": "Tab for LAN wireless ADB discovery." },
+  "@deviceWirelessDiscover": {
+    "description": "Tab for LAN wireless ADB discovery."
+  },
   "deviceWirelessHistory": "History",
-  "@deviceWirelessHistory": { "description": "Tab for wireless ADB connection history." },
+  "@deviceWirelessHistory": {
+    "description": "Tab for wireless ADB connection history."
+  },
   "deviceWirelessScanning": "Scanning local network for wireless ADB…",
-  "@deviceWirelessScanning": { "description": "Loading hint while scanning mDNS wireless ADB." },
+  "@deviceWirelessScanning": {
+    "description": "Loading hint while scanning mDNS wireless ADB."
+  },
   "deviceWirelessNoFound": "No wireless ADB services found. Enable Wireless debugging on your phone.",
-  "@deviceWirelessNoFound": { "description": "Empty state when mDNS wireless discovery finds nothing." },
+  "@deviceWirelessNoFound": {
+    "description": "Empty state when mDNS wireless discovery finds nothing."
+  },
   "devicePresetOriginal": "Original",
-  "@devicePresetOriginal": { "description": "Original native resolution and unrestricted frame rate mirror preset." },
+  "@devicePresetOriginal": {
+    "description": "Original native resolution and unrestricted frame rate mirror preset."
+  },
   "devicePresetSharp": "Sharp",
-  "@devicePresetSharp": { "description": "High resolution mirror quality preset." },
+  "@devicePresetSharp": {
+    "description": "High resolution mirror quality preset."
+  },
   "devicePresetBalanced": "Balanced",
-  "@devicePresetBalanced": { "description": "Balanced mirror quality preset." },
+  "@devicePresetBalanced": {
+    "description": "Balanced mirror quality preset."
+  },
   "devicePresetSmooth": "Smooth",
-  "@devicePresetSmooth": { "description": "Smooth low-bitrate mirror quality preset." },
+  "@devicePresetSmooth": {
+    "description": "Smooth low-bitrate mirror quality preset."
+  },
   "devicePresetCustom": "Custom",
-  "@devicePresetCustom": { "description": "Custom mirror quality preset." },
+  "@devicePresetCustom": {
+    "description": "Custom mirror quality preset."
+  },
   "deviceOptionNative": "Native",
-  "@deviceOptionNative": { "description": "Option label for native device resolution without downscaling." },
+  "@deviceOptionNative": {
+    "description": "Option label for native device resolution without downscaling."
+  },
   "deviceOptionUnlimited": "Unlimited",
-  "@deviceOptionUnlimited": { "description": "Option label for unrestricted frame rate." },
+  "@deviceOptionUnlimited": {
+    "description": "Option label for unrestricted frame rate."
+  },
   "deviceScopeGlobal": "Global default",
-  "@deviceScopeGlobal": { "description": "Scope button for global mirror settings." },
+  "@deviceScopeGlobal": {
+    "description": "Scope button for global mirror settings."
+  },
   "deviceScopeDevice": "This device",
-  "@deviceScopeDevice": { "description": "Scope button for per-device mirror settings." },
+  "@deviceScopeDevice": {
+    "description": "Scope button for per-device mirror settings."
+  },
   "deviceResetOverride": "Use global default",
-  "@deviceResetOverride": { "description": "Button to clear per-device settings override." },
+  "@deviceResetOverride": {
+    "description": "Button to clear per-device settings override."
+  },
   "deviceFilesNewFolder": "New folder",
-  "@deviceFilesNewFolder": { "description": "Button to create a folder on device." },
+  "@deviceFilesNewFolder": {
+    "description": "Button to create a folder on device."
+  },
   "deviceFilesRename": "Rename",
-  "@deviceFilesRename": { "description": "Action to rename a file or folder on device." },
+  "@deviceFilesRename": {
+    "description": "Action to rename a file or folder on device."
+  },
   "deviceFilesDelete": "Delete",
-  "@deviceFilesDelete": { "description": "Action to delete a file or folder on device." },
+  "@deviceFilesDelete": {
+    "description": "Action to delete a file or folder on device."
+  },
   "deviceFilesPreview": "Preview",
-  "@deviceFilesPreview": { "description": "Action to Quick Look preview a file from device." },
+  "@deviceFilesPreview": {
+    "description": "Action to Quick Look preview a file from device."
+  },
   "deviceFilesNamePlaceholder": "Enter name…",
-  "@deviceFilesNamePlaceholder": { "description": "Input placeholder for new folder or rename." },
+  "@deviceFilesNamePlaceholder": {
+    "description": "Input placeholder for new folder or rename."
+  },
   "deviceAppsThirdParty": "Third-party",
-  "@deviceAppsThirdParty": { "description": "Filter chip for third-party Android apps." },
+  "@deviceAppsThirdParty": {
+    "description": "Filter chip for third-party Android apps."
+  },
   "deviceAppsAll": "All",
-  "@deviceAppsAll": { "description": "Filter chip for all Android apps." },
+  "@deviceAppsAll": {
+    "description": "Filter chip for all Android apps."
+  },
   "deviceAppsClearData": "Clear data",
-  "@deviceAppsClearData": { "description": "Action to clear app data on Android." },
+  "@deviceAppsClearData": {
+    "description": "Action to clear app data on Android."
+  },
   "deviceAppsUninstall": "Uninstall",
-  "@deviceAppsUninstall": { "description": "Action to uninstall app on Android." },
+  "@deviceAppsUninstall": {
+    "description": "Action to uninstall app on Android."
+  },
   "deviceControlThrottle": "Network throttle",
-  "@deviceControlThrottle": { "description": "Right rail button for Android weak network throttling popover." },
+  "@deviceControlThrottle": {
+    "description": "Right rail button for Android weak network throttling popover."
+  },
   "deviceThrottleOff": "Off",
-  "@deviceThrottleOff": { "description": "Turn off Android network throttling." },
+  "@deviceThrottleOff": {
+    "description": "Turn off Android network throttling."
+  },
   "deviceThrottlePreset4GWeak": "4G Weak",
-  "@deviceThrottlePreset4GWeak": { "description": "4G weak network throttle preset." },
+  "@deviceThrottlePreset4GWeak": {
+    "description": "4G weak network throttle preset."
+  },
   "deviceThrottlePreset3G": "3G",
-  "@deviceThrottlePreset3G": { "description": "3G slow network throttle preset." },
+  "@deviceThrottlePreset3G": {
+    "description": "3G slow network throttle preset."
+  },
   "deviceThrottlePreset2G": "2G",
-  "@deviceThrottlePreset2G": { "description": "2G very slow network throttle preset." },
+  "@deviceThrottlePreset2G": {
+    "description": "2G very slow network throttle preset."
+  },
   "deviceThrottlePresetJitter": "Jitter",
-  "@deviceThrottlePresetJitter": { "description": "High latency jitter and packet drop preset." },
+  "@deviceThrottlePresetJitter": {
+    "description": "High latency jitter and packet drop preset."
+  },
   "deviceThrottlePresetOffline": "Offline",
-  "@deviceThrottlePresetOffline": { "description": "Blackhole offline timeout simulation preset." },
+  "@deviceThrottlePresetOffline": {
+    "description": "Blackhole offline timeout simulation preset."
+  },
   "deviceThrottlePresetCustom": "Custom",
-  "@deviceThrottlePresetCustom": { "description": "Custom network throttle parameters." },
+  "@deviceThrottlePresetCustom": {
+    "description": "Custom network throttle parameters."
+  },
   "deviceThrottleDown": "Down (KB/s)",
-  "@deviceThrottleDown": { "description": "Download bandwidth limit in KB/s." },
+  "@deviceThrottleDown": {
+    "description": "Download bandwidth limit in KB/s."
+  },
   "deviceThrottleUp": "Up (KB/s)",
-  "@deviceThrottleUp": { "description": "Upload bandwidth limit in KB/s." },
+  "@deviceThrottleUp": {
+    "description": "Upload bandwidth limit in KB/s."
+  },
   "deviceThrottleLatency": "Latency (ms)",
-  "@deviceThrottleLatency": { "description": "Additional network latency in ms." },
+  "@deviceThrottleLatency": {
+    "description": "Additional network latency in ms."
+  },
   "deviceThrottleJitter": "Jitter (ms)",
-  "@deviceThrottleJitter": { "description": "Latency jitter range in ms." },
+  "@deviceThrottleJitter": {
+    "description": "Latency jitter range in ms."
+  },
   "deviceThrottleDrop": "Drop (%)",
-  "@deviceThrottleDrop": { "description": "Random connection drop percentage." },
+  "@deviceThrottleDrop": {
+    "description": "Random connection drop percentage."
+  },
   "deviceThrottleUpstream": "Upstream proxy (optional, host:port)",
-  "@deviceThrottleUpstream": { "description": "Optional upstream HTTP proxy for chaining Charles/Proxyman/Clash." },
+  "@deviceThrottleUpstream": {
+    "description": "Optional upstream HTTP proxy for chaining Charles/Proxyman/Clash."
+  },
   "deviceThrottleHint": "Applies to this device’s HTTP/HTTPS traffic only; restores automatically when closed.",
-  "@deviceThrottleHint": { "description": "Scope and auto-restore hint inside network throttle popover." },
+  "@deviceThrottleHint": {
+    "description": "Scope and auto-restore hint inside network throttle popover."
+  },
   "deviceThrottleBadge": "Throttle · {preset}",
   "@deviceThrottleBadge": {
     "description": "Clickable active throttle badge in the surface bottom status bar.",
-    "placeholders": { "preset": { "type": "String" } }
+    "placeholders": {
+      "preset": {
+        "type": "String"
+      }
+    }
   },
   "deviceThrottleConns": "{count} conns",
   "@deviceThrottleConns": {
     "description": "Active proxied connection count in network throttle popover.",
-    "placeholders": { "count": { "type": "int" } }
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   },
   "pluginsCheckUpdates": "Check updates",
-  "@pluginsCheckUpdates": { "description": "Button to check official plugins for newer signed releases." },
+  "@pluginsCheckUpdates": {
+    "description": "Button to check official plugins for newer signed releases."
+  },
   "pluginsCheckingUpdates": "Checking…",
-  "@pluginsCheckingUpdates": { "description": "Button label while checking official plugin updates." },
+  "@pluginsCheckingUpdates": {
+    "description": "Button label while checking official plugin updates."
+  },
   "pluginsUpdateTo": "Update to {version}",
   "@pluginsUpdateTo": {
     "description": "Button to update an installed official plugin to a newer version.",
-    "placeholders": { "version": { "type": "String" } }
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
   },
   "pluginsUpdating": "Updating…",
-  "@pluginsUpdating": { "description": "Button label while updating an installed official plugin." },
+  "@pluginsUpdating": {
+    "description": "Button label while updating an installed official plugin."
+  },
   "pluginsUpToDate": "All official plugins are up to date.",
-  "@pluginsUpToDate": { "description": "Notice shown after manual check finds no newer official plugin versions." },
+  "@pluginsUpToDate": {
+    "description": "Notice shown after manual check finds no newer official plugin versions."
+  },
   "pluginsUpdatedNotice": "Updated {name} to {version}.",
   "@pluginsUpdatedNotice": {
     "description": "Notice shown after an official plugin finishes updating.",
     "placeholders": {
-      "name": { "type": "String" },
-      "version": { "type": "String" }
+      "name": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
     }
   },
   "hostRemoteDesktop": "Remote Desktop",
-  "@hostRemoteDesktop": { "description": "Menu item or button to open a detached Remote Desktop viewer window for a connected remote Mac." },
+  "@hostRemoteDesktop": {
+    "description": "Menu item or button to open a detached Remote Desktop viewer window for a connected remote Mac."
+  },
   "keysDeskReleaseKeysLabel": "Release captured keys",
-  "@keysDeskReleaseKeysLabel": { "description": "Shortcut label for releasing keyboard passthrough in the Remote Desktop window." },
+  "@keysDeskReleaseKeysLabel": {
+    "description": "Shortcut label for releasing keyboard passthrough in the Remote Desktop window."
+  },
   "deskViewerTitle": "{name} · Remote Desktop",
   "@deskViewerTitle": {
     "description": "Window title of a detached Remote Desktop viewer.",
-    "placeholders": { "name": { "type": "String" } }
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "deskViewerConnecting": "Connecting to remote screen…",
-  "@deskViewerConnecting": { "description": "Status shown while establishing a Remote Desktop stream." },
+  "@deskViewerConnecting": {
+    "description": "Status shown while establishing a Remote Desktop stream."
+  },
   "deskViewerBusyTitle": "Screen is currently in use",
-  "@deskViewerBusyTitle": { "description": "Heading shown when another viewer already holds the remote desktop session." },
+  "@deskViewerBusyTitle": {
+    "description": "Heading shown when another viewer already holds the remote desktop session."
+  },
   "deskViewerTakeOver": "Take over",
-  "@deskViewerTakeOver": { "description": "Button to force take over an active remote desktop session." },
+  "@deskViewerTakeOver": {
+    "description": "Button to force take over an active remote desktop session."
+  },
   "deskViewerTakenOver": "Session was taken over by another viewer.",
-  "@deskViewerTakenOver": { "description": "Notice shown when the current remote desktop session is taken over by another client." },
+  "@deskViewerTakenOver": {
+    "description": "Notice shown when the current remote desktop session is taken over by another client."
+  },
   "deskViewerDisconnected": "Remote desktop disconnected.",
-  "@deskViewerDisconnected": { "description": "Notice shown when the remote desktop stream closes." },
+  "@deskViewerDisconnected": {
+    "description": "Notice shown when the remote desktop stream closes."
+  },
   "deskViewerReconnect": "Reconnect",
-  "@deskViewerReconnect": { "description": "Button to reconnect a closed remote desktop viewer." },
+  "@deskViewerReconnect": {
+    "description": "Button to reconnect a closed remote desktop viewer."
+  },
   "deskViewerDisplayMenu": "Displays",
-  "@deskViewerDisplayMenu": { "description": "Toolbar button opening display, virtual display, and window capture options." },
+  "@deskViewerDisplayMenu": {
+    "description": "Toolbar button opening display, virtual display, and window capture options."
+  },
   "deskViewerDisplayVirtualBadge": "Virtual",
-  "@deskViewerDisplayVirtualBadge": { "description": "Badge suffix marking a virtual display in the display selector." },
+  "@deskViewerDisplayVirtualBadge": {
+    "description": "Badge suffix marking a virtual display in the display selector."
+  },
   "deskViewerVirtualCreate1080": "Create Virtual Display (1080p HiDPI)",
-  "@deskViewerVirtualCreate1080": { "description": "Menu action creating a 1920x1080 HiDPI virtual display on the remote Mac." },
+  "@deskViewerVirtualCreate1080": {
+    "description": "Menu action creating a 1920x1080 HiDPI virtual display on the remote Mac."
+  },
   "deskViewerVirtualCreate1440": "Create Virtual Display (1440p HiDPI)",
-  "@deskViewerVirtualCreate1440": { "description": "Menu action creating a 2560x1440 HiDPI virtual display on the remote Mac." },
+  "@deskViewerVirtualCreate1440": {
+    "description": "Menu action creating a 2560x1440 HiDPI virtual display on the remote Mac."
+  },
   "deskViewerVirtualCreate4K": "Create Virtual Display (4K HiDPI)",
-  "@deskViewerVirtualCreate4K": { "description": "Menu action creating a 3840x2160 HiDPI virtual display on the remote Mac." },
+  "@deskViewerVirtualCreate4K": {
+    "description": "Menu action creating a 3840x2160 HiDPI virtual display on the remote Mac."
+  },
   "deskViewerVirtualDestroy": "Remove Virtual Display",
-  "@deskViewerVirtualDestroy": { "description": "Menu action destroying the active Posse virtual display." },
+  "@deskViewerVirtualDestroy": {
+    "description": "Menu action destroying the active Posse virtual display."
+  },
   "deskViewerMatchScreen": "Match Window Resolution",
-  "@deskViewerMatchScreen": { "description": "Menu action matching remote display resolution to the local viewer window." },
+  "@deskViewerMatchScreen": {
+    "description": "Menu action matching remote display resolution to the local viewer window."
+  },
   "deskViewerRestoreDisplay": "Restore Original Resolution",
-  "@deskViewerRestoreDisplay": { "description": "Menu action restoring the remote display to its previous mode." },
+  "@deskViewerRestoreDisplay": {
+    "description": "Menu action restoring the remote display to its previous mode."
+  },
   "deskViewerWindowAll": "Entire Display",
-  "@deskViewerWindowAll": { "description": "Menu item switching capture back from single window to the entire display." },
+  "@deskViewerWindowAll": {
+    "description": "Menu item switching capture back from single window to the entire display."
+  },
   "deskViewerWindowsHeader": "Capture Single Window",
-  "@deskViewerWindowsHeader": { "description": "Section header listing capturable remote windows." },
+  "@deskViewerWindowsHeader": {
+    "description": "Section header listing capturable remote windows."
+  },
   "deskViewerQualityMenu": "Quality",
-  "@deskViewerQualityMenu": { "description": "Toolbar button opening FPS and resolution cap menu." },
+  "@deskViewerQualityMenu": {
+    "description": "Toolbar button opening FPS and resolution cap menu."
+  },
   "deskViewerFPSAuto": "FPS: Auto",
-  "@deskViewerFPSAuto": { "description": "Menu item for automatic FPS pacing." },
+  "@deskViewerFPSAuto": {
+    "description": "Menu item for automatic FPS pacing."
+  },
   "deskViewerFPSFixed": "FPS: {fps}",
   "@deskViewerFPSFixed": {
     "description": "Menu item for a fixed FPS cap.",
-    "placeholders": { "fps": { "type": "int" } }
+    "placeholders": {
+      "fps": {
+        "type": "int"
+      }
+    }
   },
   "deskViewerResAuto": "Resolution: Auto",
-  "@deskViewerResAuto": { "description": "Menu item for automatic stream resolution." },
+  "@deskViewerResAuto": {
+    "description": "Menu item for automatic stream resolution."
+  },
   "deskViewerResFixed": "Resolution: {res}p",
   "@deskViewerResFixed": {
     "description": "Menu item for a fixed stream resolution.",
-    "placeholders": { "res": { "type": "int" } }
+    "placeholders": {
+      "res": {
+        "type": "int"
+      }
+    }
   },
   "deskViewerPassthrough": "Passthrough",
-  "@deskViewerPassthrough": { "description": "Toolbar toggle for system shortcut passthrough mode." },
+  "@deskViewerPassthrough": {
+    "description": "Toolbar toggle for system shortcut passthrough mode."
+  },
   "deskViewerPassthroughTooltip": "Forward system shortcuts (Cmd+Tab, Spotlight, Spaces) to the remote Mac",
-  "@deskViewerPassthroughTooltip": { "description": "Tooltip describing system shortcut passthrough mode." },
+  "@deskViewerPassthroughTooltip": {
+    "description": "Tooltip describing system shortcut passthrough mode."
+  },
   "deskViewerAudioMute": "Mute Remote Audio",
-  "@deskViewerAudioMute": { "description": "Toolbar button tooltip to mute remote Mac system audio." },
+  "@deskViewerAudioMute": {
+    "description": "Toolbar button tooltip to mute remote Mac system audio."
+  },
   "deskViewerAudioUnmute": "Unmute Remote Audio",
-  "@deskViewerAudioUnmute": { "description": "Toolbar button tooltip to unmute remote Mac system audio." },
+  "@deskViewerAudioUnmute": {
+    "description": "Toolbar button tooltip to unmute remote Mac system audio."
+  },
   "deskViewerClipboardSync": "Clipboard Sync",
-  "@deskViewerClipboardSync": { "description": "Toolbar button label for bidirectional clipboard synchronization." },
+  "@deskViewerClipboardSync": {
+    "description": "Toolbar button label for bidirectional clipboard synchronization."
+  },
   "deskViewerClipboardOnTooltip": "Bidirectional clipboard sync enabled",
-  "@deskViewerClipboardOnTooltip": { "description": "Tooltip when bidirectional clipboard sync is active." },
+  "@deskViewerClipboardOnTooltip": {
+    "description": "Tooltip when bidirectional clipboard sync is active."
+  },
   "deskViewerClipboardOffTooltip": "Bidirectional clipboard sync paused",
-  "@deskViewerClipboardOffTooltip": { "description": "Tooltip when bidirectional clipboard sync is paused." },
+  "@deskViewerClipboardOffTooltip": {
+    "description": "Tooltip when bidirectional clipboard sync is paused."
+  },
   "deskViewerPassthroughNeedPerm": "Grant Accessibility permission to Posse on this Mac to enable system shortcut passthrough.",
-  "@deskViewerPassthroughNeedPerm": { "description": "Inline notice when local macOS Accessibility permission is missing for keyboard passthrough." },
+  "@deskViewerPassthroughNeedPerm": {
+    "description": "Inline notice when local macOS Accessibility permission is missing for keyboard passthrough."
+  },
   "deskViewerOpenLocalSettings": "Open This Mac’s Settings",
-  "@deskViewerOpenLocalSettings": { "description": "Button opening local macOS Accessibility settings." },
+  "@deskViewerOpenLocalSettings": {
+    "description": "Button opening local macOS Accessibility settings."
+  },
   "deskViewerOpenRemoteSettings": "Open Settings on {name}",
   "@deskViewerOpenRemoteSettings": {
     "description": "Button opening macOS Privacy settings on the remote Mac.",
-    "placeholders": { "name": { "type": "String" } }
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "deskViewerSettingsOpened": "Opened System Settings on {name}.",
   "@deskViewerSettingsOpened": {
     "description": "Notice shown after requesting System Settings to open on the remote Mac.",
-    "placeholders": { "name": { "type": "String" } }
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "deskViewerNeedScreenTitle": "Allow Screen Recording on {name}",
   "@deskViewerNeedScreenTitle": {
     "description": "Heading of the Screen Recording permission onboarding card.",
-    "placeholders": { "name": { "type": "String" } }
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "deskViewerNeedScreenSteps": "1. On {name}, open System Settings → Privacy & Security → Screen & System Audio Recording and enable Posse.\n2. Reopen Posse when prompted — this window will connect automatically.",
   "@deskViewerNeedScreenSteps": {
     "description": "Step-by-step instructions to grant Screen Recording permission on the remote Mac.",
-    "placeholders": { "name": { "type": "String" } }
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "deskViewerCheckAgain": "Check Again",
-  "@deskViewerCheckAgain": { "description": "Button to immediately retry connecting after granting remote Screen Recording permission." },
+  "@deskViewerCheckAgain": {
+    "description": "Button to immediately retry connecting after granting remote Screen Recording permission."
+  },
   "deskViewerViewOnlyBadge": "View Only",
-  "@deskViewerViewOnlyBadge": { "description": "Compact toolbar badge shown when remote Mac lacks Accessibility permission for mouse/keyboard control." },
+  "@deskViewerViewOnlyBadge": {
+    "description": "Compact toolbar badge shown when remote Mac lacks Accessibility permission for mouse/keyboard control."
+  },
   "deskViewerViewOnlyTooltip": "Remote Mac needs Accessibility permission to allow mouse and keyboard control.",
-  "@deskViewerViewOnlyTooltip": { "description": "Tooltip for the View Only badge." },
+  "@deskViewerViewOnlyTooltip": {
+    "description": "Tooltip for the View Only badge."
+  },
   "deskViewerViewOnlyHint": "Enable Accessibility on {name} to control",
   "@deskViewerViewOnlyHint": {
     "description": "Menu item hint explaining how to exit View Only mode on the remote Mac.",
-    "placeholders": { "name": { "type": "String" } }
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "deskViewerLocked": "Screen Locked",
-  "@deskViewerLocked": { "description": "Badge shown when the remote Mac is at the lock screen." },
+  "@deskViewerLocked": {
+    "description": "Badge shown when the remote Mac is at the lock screen."
+  },
   "deskViewerUnlock": "Unlock",
-  "@deskViewerUnlock": { "description": "Button to submit remote Mac unlock password." },
+  "@deskViewerUnlock": {
+    "description": "Button to submit remote Mac unlock password."
+  },
   "deskViewerOneClickUnlock": "One-Click Unlock",
-  "@deskViewerOneClickUnlock": { "description": "Toolbar button that unlocks a locked remote Mac using the password saved in Keychain." },
+  "@deskViewerOneClickUnlock": {
+    "description": "Toolbar button that unlocks a locked remote Mac using the password saved in Keychain."
+  },
   "deskViewerUnlocking": "Unlocking…",
-  "@deskViewerUnlocking": { "description": "Label shown while waiting for the remote Mac to unlock after sending the password." },
+  "@deskViewerUnlocking": {
+    "description": "Label shown while waiting for the remote Mac to unlock after sending the password."
+  },
   "deskViewerRememberPassword": "Remember password",
-  "@deskViewerRememberPassword": { "description": "Checkbox to save the remote Mac login password in macOS Keychain after successful unlock." },
+  "@deskViewerRememberPassword": {
+    "description": "Checkbox to save the remote Mac login password in macOS Keychain after successful unlock."
+  },
   "deskViewerForgetPassword": "Forget",
-  "@deskViewerForgetPassword": { "description": "Action to remove the saved remote Mac password from Keychain." },
+  "@deskViewerForgetPassword": {
+    "description": "Action to remove the saved remote Mac password from Keychain."
+  },
   "deskViewerPasswordEditTooltip": "Enter another password or forget saved password",
-  "@deskViewerPasswordEditTooltip": { "description": "Tooltip for the button next to One-Click Unlock that opens manual password entry or forget." },
+  "@deskViewerPasswordEditTooltip": {
+    "description": "Tooltip for the button next to One-Click Unlock that opens manual password entry or forget."
+  },
   "deskViewerPasswordSaved": "Login password saved to Keychain.",
-  "@deskViewerPasswordSaved": { "description": "Toast notice shown after saving the verified unlock password to Keychain." },
+  "@deskViewerPasswordSaved": {
+    "description": "Toast notice shown after saving the verified unlock password to Keychain."
+  },
   "deskViewerPasswordSaveFailed": "Could not save password to Keychain.",
-  "@deskViewerPasswordSaveFailed": { "description": "Toast notice shown if saving the unlock password to Keychain fails." },
+  "@deskViewerPasswordSaveFailed": {
+    "description": "Toast notice shown if saving the unlock password to Keychain fails."
+  },
   "deskViewerPasswordForgotten": "Saved password forgotten.",
-  "@deskViewerPasswordForgotten": { "description": "Toast notice shown after deleting a saved password from Keychain." },
+  "@deskViewerPasswordForgotten": {
+    "description": "Toast notice shown after deleting a saved password from Keychain."
+  },
   "deskViewerPasswordPlaceholder": "Enter remote Mac login password…",
-  "@deskViewerPasswordPlaceholder": { "description": "Placeholder for the remote Mac lock-screen password field." },
+  "@deskViewerPasswordPlaceholder": {
+    "description": "Placeholder for the remote Mac lock-screen password field."
+  },
   "deskViewerFullscreen": "Toggle Full Screen",
-  "@deskViewerFullscreen": { "description": "Tooltip for the viewer window fullscreen button." },
+  "@deskViewerFullscreen": {
+    "description": "Tooltip for the viewer window fullscreen button."
+  },
   "deskViewerRouteDirect": "LAN",
-  "@deskViewerRouteDirect": { "description": "Short route label for direct LAN UDP connection." },
+  "@deskViewerRouteDirect": {
+    "description": "Short route label for direct LAN UDP connection."
+  },
   "deskViewerRouteTS": "Tailscale",
-  "@deskViewerRouteTS": { "description": "Short route label for Tailscale UDP connection." },
+  "@deskViewerRouteTS": {
+    "description": "Short route label for Tailscale UDP connection."
+  },
   "deskViewerRouteRelay": "Relay",
-  "@deskViewerRouteRelay": { "description": "Short route label for UDP relay connection." },
+  "@deskViewerRouteRelay": {
+    "description": "Short route label for UDP relay connection."
+  },
   "deskViewerUnsupportedPlatform": "Remote Desktop is currently supported on macOS hosts.",
-  "@deskViewerUnsupportedPlatform": { "description": "Error message when attempting to open Remote Desktop on a non-macOS host." },
+  "@deskViewerUnsupportedPlatform": {
+    "description": "Error message when attempting to open Remote Desktop on a non-macOS host."
+  },
   "deskViewerLoopTitle": "Reverse Remote Desktop Loop Detected",
-  "@deskViewerLoopTitle": { "description": "Title when opening Remote Desktop would create a reverse screen-sharing loop." },
+  "@deskViewerLoopTitle": {
+    "description": "Title when opening Remote Desktop would create a reverse screen-sharing loop."
+  },
   "deskViewerLoopBody": "This Mac and the target Mac are already screen-sharing in reverse; continuing may cause an infinite mirrored view.",
-  "@deskViewerLoopBody": { "description": "Explanation when a reverse remote desktop loop is detected." },
+  "@deskViewerLoopBody": {
+    "description": "Explanation when a reverse remote desktop loop is detected."
+  },
   "deskViewerLoopConfirm": "Continue Anyway",
-  "@deskViewerLoopConfirm": { "description": "Button to confirm opening Remote Desktop despite a reverse loop warning." },
+  "@deskViewerLoopConfirm": {
+    "description": "Button to confirm opening Remote Desktop despite a reverse loop warning."
+  },
   "hostTransportLabel": "Transport",
-  "@hostTransportLabel": { "description": "Section label for selecting SSH or Direct QUIC transport in the host dialog." },
+  "@hostTransportLabel": {
+    "description": "Section label for selecting SSH or Direct QUIC transport in the host dialog."
+  },
   "hostTransportSSH": "SSH",
-  "@hostTransportSSH": { "description": "Segmented option for standard OpenSSH host transport." },
+  "@hostTransportSSH": {
+    "description": "Segmented option for standard OpenSSH host transport."
+  },
   "hostTransportDirect": "Direct QUIC",
-  "@hostTransportDirect": { "description": "Segmented option for SSH-free multi-stream QUIC direct transport." },
+  "@hostTransportDirect": {
+    "description": "Segmented option for SSH-free multi-stream QUIC direct transport."
+  },
   "hostFieldDirectAddr": "Direct address (LAN / UDP)",
-  "@hostFieldDirectAddr": { "description": "Label for the direct QUIC UDP host:port field." },
+  "@hostFieldDirectAddr": {
+    "description": "Label for the direct QUIC UDP host:port field."
+  },
   "hostFieldDirectAddrPlaceholder": "192.168.1.20:6788",
-  "@hostFieldDirectAddrPlaceholder": { "description": "Placeholder for the direct QUIC UDP address input." },
+  "@hostFieldDirectAddrPlaceholder": {
+    "description": "Placeholder for the direct QUIC UDP address input."
+  },
   "hostFieldTailscaleIP": "Tailscale IP",
-  "@hostFieldTailscaleIP": { "description": "Label for the optional Tailscale IPv4 field for direct QUIC hosts." },
+  "@hostFieldTailscaleIP": {
+    "description": "Label for the optional Tailscale IPv4 field for direct QUIC hosts."
+  },
   "hostFieldTailscaleIPPlaceholder": "100.64.0.10",
-  "@hostFieldTailscaleIPPlaceholder": { "description": "Placeholder for the Tailscale IP input." },
+  "@hostFieldTailscaleIPPlaceholder": {
+    "description": "Placeholder for the Tailscale IP input."
+  },
   "hostFieldPeerFingerprint": "Remote Ed25519 fingerprint",
-  "@hostFieldPeerFingerprint": { "description": "Label for the paired remote Mac Ed25519 SHA-256 fingerprint input." },
+  "@hostFieldPeerFingerprint": {
+    "description": "Label for the paired remote Mac Ed25519 SHA-256 fingerprint input."
+  },
   "hostFieldPeerFingerprintPlaceholder": "64-character hex SHA-256 fingerprint",
-  "@hostFieldPeerFingerprintPlaceholder": { "description": "Placeholder for the Ed25519 fingerprint input." },
+  "@hostFieldPeerFingerprintPlaceholder": {
+    "description": "Placeholder for the Ed25519 fingerprint input."
+  },
   "hostLocalFingerprintNote": "This Mac fingerprint: {fp}",
   "@hostLocalFingerprintNote": {
     "description": "Displays the local Mac Ed25519 fingerprint for mutual direct QUIC pairing.",
-    "placeholders": { "fp": { "type": "String" } }
+    "placeholders": {
+      "fp": {
+        "type": "String"
+      }
+    }
   },
   "hostErrPeerFingerprintRequired": "Enter a valid 64-character hex Ed25519 fingerprint.",
-  "@hostErrPeerFingerprintRequired": { "description": "Validation error when direct host fingerprint is missing or malformed." },
+  "@hostErrPeerFingerprintRequired": {
+    "description": "Validation error when direct host fingerprint is missing or malformed."
+  },
   "hostErrDirectAddrRequired": "Enter a Direct address or Tailscale IP.",
-  "@hostErrDirectAddrRequired": { "description": "Validation error when a direct host has neither directAddr nor tailscaleIP." },
+  "@hostErrDirectAddrRequired": {
+    "description": "Validation error when a direct host has neither directAddr nor tailscaleIP."
+  },
   "hostErrDirectAddrInvalid": "Enter a valid host:port address (e.g. 192.168.1.20:6788).",
-  "@hostErrDirectAddrInvalid": { "description": "Validation error when directAddr is malformed." },
+  "@hostErrDirectAddrInvalid": {
+    "description": "Validation error when directAddr is malformed."
+  },
   "hostErrTailscaleIPInvalid": "Enter a valid IP address.",
-  "@hostErrTailscaleIPInvalid": { "description": "Validation error when tailscaleIP is malformed." },
+  "@hostErrTailscaleIPInvalid": {
+    "description": "Validation error when tailscaleIP is malformed."
+  },
   "hostTailnetPeers": "Tailnet devices",
-  "@hostTailnetPeers": { "description": "Heading for discovered same-user Tailnet peers in the add host dialog." },
+  "@hostTailnetPeers": {
+    "description": "Heading for discovered same-user Tailnet peers in the add host dialog."
+  },
   "hostMDNSScan": "Scan LAN (mDNS)",
-  "@hostMDNSScan": { "description": "Button to run an on-demand local mDNS scan for nearby Posse hosts." },
+  "@hostMDNSScan": {
+    "description": "Button to run an on-demand local mDNS scan for nearby Posse hosts."
+  },
   "hostMDNSScanning": "Scanning LAN…",
-  "@hostMDNSScanning": { "description": "Status while an on-demand mDNS scan is in progress." },
+  "@hostMDNSScanning": {
+    "description": "Status while an on-demand mDNS scan is in progress."
+  },
   "hostMDNSFound": "Nearby LAN (mDNS)",
-  "@hostMDNSFound": { "description": "Heading for services discovered via on-demand mDNS." },
+  "@hostMDNSFound": {
+    "description": "Heading for services discovered via on-demand mDNS."
+  },
   "hostWoLWakeBtn": "Wake (WoL)",
-  "@hostWoLWakeBtn": { "description": "Button in host overview to send a Wake-on-LAN packet to an offline host." },
+  "@hostWoLWakeBtn": {
+    "description": "Button in host overview to send a Wake-on-LAN packet to an offline host."
+  },
   "hostWoLWaking": "Waking…",
-  "@hostWoLWaking": { "description": "Button label while sending a Wake-on-LAN packet." },
+  "@hostWoLWaking": {
+    "description": "Button label while sending a Wake-on-LAN packet."
+  },
   "hostWoLSentDirect": "Wake packet sent directly on {subnet}.",
   "@hostWoLSentDirect": {
     "description": "Confirmation when Wake-on-LAN was sent from the local physical interface.",
-    "placeholders": { "subnet": { "type": "String" } }
+    "placeholders": {
+      "subnet": {
+        "type": "String"
+      }
+    }
   },
   "hostWoLSentRelay": "Wake packet relayed to {subnet}.",
   "@hostWoLSentRelay": {
     "description": "Confirmation when Wake-on-LAN was relayed via an online peer on the target subnet.",
-    "placeholders": { "subnet": { "type": "String" } }
+    "placeholders": {
+      "subnet": {
+        "type": "String"
+      }
+    }
   },
   "hostUpgradeDirectNote": "In-place server upgrade requires an SSH connection.",
-  "@hostUpgradeDirectNote": { "description": "Note in host overview when connected via Direct QUIC instead of SSH." },
+  "@hostUpgradeDirectNote": {
+    "description": "Note in host overview when connected via Direct QUIC instead of SSH."
+  },
   "directCardTitle": "Mac-to-Mac Direct (SSH-Free)",
-  "@directCardTitle": { "description": "Title of the direct QUIC host-side pairing card in settings." },
+  "@directCardTitle": {
+    "description": "Title of the direct QUIC host-side pairing card in settings."
+  },
   "directCardFingerprint": "This Mac Ed25519 Fingerprint",
-  "@directCardFingerprint": { "description": "Heading for the local Mac 64-char Ed25519 fingerprint." },
+  "@directCardFingerprint": {
+    "description": "Heading for the local Mac 64-char Ed25519 fingerprint."
+  },
   "directCardCopyFP": "Copy fingerprint",
-  "@directCardCopyFP": { "description": "Button to copy the full 64-character Ed25519 fingerprint." },
+  "@directCardCopyFP": {
+    "description": "Button to copy the full 64-character Ed25519 fingerprint."
+  },
   "directCardCopied": "Copied",
-  "@directCardCopied": { "description": "Temporary feedback after copying the fingerprint." },
+  "@directCardCopied": {
+    "description": "Temporary feedback after copying the fingerprint."
+  },
   "directCardListening": "Listening on UDP {port}",
   "@directCardListening": {
     "description": "Status shown when direct QUIC is actively listening on a UDP port.",
-    "placeholders": { "port": { "type": "String" } }
+    "placeholders": {
+      "port": {
+        "type": "String"
+      }
+    }
   },
   "directCardNotListening": "Direct listener is off",
-  "@directCardNotListening": { "description": "Status shown when direct QUIC listening is not active." },
+  "@directCardNotListening": {
+    "description": "Status shown when direct QUIC listening is not active."
+  },
   "directCardEnableListen": "Enable listening",
-  "@directCardEnableListen": { "description": "Button to enable direct QUIC listening." },
+  "@directCardEnableListen": {
+    "description": "Button to enable direct QUIC listening."
+  },
   "directCardDisableListen": "Disable listening",
-  "@directCardDisableListen": { "description": "Button to disable direct QUIC listening." },
+  "@directCardDisableListen": {
+    "description": "Button to disable direct QUIC listening."
+  },
   "directCardAdvertiseBtn": "Broadcast on LAN (2 min)",
-  "@directCardAdvertiseBtn": { "description": "Button to start on-demand anonymous mDNS broadcast for 2 minutes." },
+  "@directCardAdvertiseBtn": {
+    "description": "Button to start on-demand anonymous mDNS broadcast for 2 minutes."
+  },
   "directCardStopAdvertise": "Stop LAN broadcast",
-  "@directCardStopAdvertise": { "description": "Button to stop an active on-demand mDNS broadcast." },
+  "@directCardStopAdvertise": {
+    "description": "Button to stop an active on-demand mDNS broadcast."
+  },
   "directCardPeersHeading": "Authorized Macs",
-  "@directCardPeersHeading": { "description": "Section title for authorized direct QUIC Mac peers." },
+  "@directCardPeersHeading": {
+    "description": "Section title for authorized direct QUIC Mac peers."
+  },
   "directCardPeerEmpty": "No authorized Macs yet.",
-  "@directCardPeerEmpty": { "description": "Empty state when no direct QUIC desktop peers are paired." },
+  "@directCardPeerEmpty": {
+    "description": "Empty state when no direct QUIC desktop peers are paired."
+  },
   "directCardPeerFPPlaceholder": "Remote Mac 64-char Ed25519 fingerprint",
-  "@directCardPeerFPPlaceholder": { "description": "Placeholder for adding a remote Mac Ed25519 fingerprint." },
+  "@directCardPeerFPPlaceholder": {
+    "description": "Placeholder for adding a remote Mac Ed25519 fingerprint."
+  },
   "directCardPeerLabelPlaceholder": "Label (optional, e.g. MacBook Pro)",
-  "@directCardPeerLabelPlaceholder": { "description": "Placeholder for optional peer label." },
+  "@directCardPeerLabelPlaceholder": {
+    "description": "Placeholder for optional peer label."
+  },
   "directCardPeerAddBtn": "Authorize Mac",
-  "@directCardPeerAddBtn": { "description": "Button to authorize a remote Mac fingerprint." },
+  "@directCardPeerAddBtn": {
+    "description": "Button to authorize a remote Mac fingerprint."
+  },
   "directCardPeerRevoke": "Revoke",
-  "@directCardPeerRevoke": { "description": "Button to revoke a paired Mac peer and immediately disconnect it." },
+  "@directCardPeerRevoke": {
+    "description": "Button to revoke a paired Mac peer and immediately disconnect it."
+  },
   "deskViewerDropHint": "Release to drop {count} item(s) onto remote Mac",
   "@deskViewerDropHint": {
     "description": "Overlay banner shown while dragging local files over the remote desktop window.",
-    "placeholders": { "count": { "type": "int" } }
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   },
   "deskViewerDropProgress": "Sending {count} item(s) · {percent}%",
   "@deskViewerDropProgress": {
     "description": "Overlay progress indicator while streaming dropped files to remote Mac.",
-    "placeholders": { "count": { "type": "int" }, "percent": { "type": "int" } }
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
   },
   "deskViewerDropProgressPaced": "Sending {count} item(s) · {percent}% (yielding to video)",
   "@deskViewerDropProgressPaced": {
     "description": "Overlay progress indicator when file transfer is pacing down due to desktop stream congestion.",
-    "placeholders": { "count": { "type": "int" }, "percent": { "type": "int" } }
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
   },
   "deskViewerDropDelivered": "Dropped {count} item(s) into remote window",
   "@deskViewerDropDelivered": {
     "description": "Toast shown after dropped files were delivered into the remote macOS target window.",
-    "placeholders": { "count": { "type": "int" } }
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   },
   "deskViewerDropSaved": "Saved {count} item(s) to remote {dir}",
   "@deskViewerDropSaved": {
     "description": "Toast shown when dropped files were saved into the remote fallback directory.",
-    "placeholders": { "count": { "type": "int" }, "dir": { "type": "String" } }
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "dir": {
+        "type": "String"
+      }
+    }
   },
   "deskViewerDropBusy": "Another file transfer is already in progress.",
-  "@deskViewerDropBusy": { "description": "Notice shown when attempting a second concurrent file drop." },
+  "@deskViewerDropBusy": {
+    "description": "Notice shown when attempting a second concurrent file drop."
+  },
   "deskViewerDropUnsupported": "Remote Posse does not support drag-and-drop file transfer yet.",
-  "@deskViewerDropUnsupported": { "description": "Notice shown when remote host lacks desk.watch.drop support." },
+  "@deskViewerDropUnsupported": {
+    "description": "Notice shown when remote host lacks desk.watch.drop support."
+  },
   "deskViewerDropCancelled": "File drop cancelled.",
-  "@deskViewerDropCancelled": { "description": "Notice shown after cancelling an in-flight cross-Mac file drop." },
+  "@deskViewerDropCancelled": {
+    "description": "Notice shown after cancelling an in-flight cross-Mac file drop."
+  },
   "deviceToolInstallApp": "Install App…",
-  "@deviceToolInstallApp": { "description": "Action to pick and install an app bundle (.app/.ipa) on an iOS device." },
+  "@deviceToolInstallApp": {
+    "description": "Action to pick and install an app bundle (.app/.ipa) on an iOS device."
+  },
   "deviceToolLogs": "Live Logs",
-  "@deviceToolLogs": { "description": "Title of the live device log viewer dialog." },
+  "@deviceToolLogs": {
+    "description": "Title of the live device log viewer dialog."
+  },
   "deviceToolSimEnv": "Test Environment",
-  "@deviceToolSimEnv": { "description": "Title of the iOS simulator test environment dialog." },
+  "@deviceToolSimEnv": {
+    "description": "Title of the iOS simulator test environment dialog."
+  },
   "deviceControlShake": "Shake",
-  "@deviceControlShake": { "description": "Toolbar button to trigger a shake gesture on an iOS simulator." },
+  "@deviceControlShake": {
+    "description": "Toolbar button to trigger a shake gesture on an iOS simulator."
+  },
   "deviceAppsOpenContainer": "Sandbox",
-  "@deviceAppsOpenContainer": { "description": "Button in the apps dialog to reveal an iOS simulator app data container in Finder." },
+  "@deviceAppsOpenContainer": {
+    "description": "Button in the apps dialog to reveal an iOS simulator app data container in Finder."
+  },
   "deviceLogsProcess": "Process filter…",
-  "@deviceLogsProcess": { "description": "Placeholder for filtering device logs by process name." },
+  "@deviceLogsProcess": {
+    "description": "Placeholder for filtering device logs by process name."
+  },
   "deviceLogsKeyword": "Keyword filter…",
-  "@deviceLogsKeyword": { "description": "Placeholder for filtering device logs by keyword." },
+  "@deviceLogsKeyword": {
+    "description": "Placeholder for filtering device logs by keyword."
+  },
   "deviceLogsAll": "All",
-  "@deviceLogsAll": { "description": "Filter pill showing all device log levels." },
+  "@deviceLogsAll": {
+    "description": "Filter pill showing all device log levels."
+  },
   "deviceLogsInfo": "Info",
-  "@deviceLogsInfo": { "description": "Filter pill showing Info level device logs." },
+  "@deviceLogsInfo": {
+    "description": "Filter pill showing Info level device logs."
+  },
   "deviceLogsWarn": "Warn",
-  "@deviceLogsWarn": { "description": "Filter pill showing Warn level device logs." },
+  "@deviceLogsWarn": {
+    "description": "Filter pill showing Warn level device logs."
+  },
   "deviceLogsError": "Error",
-  "@deviceLogsError": { "description": "Filter pill showing Error level device logs." },
+  "@deviceLogsError": {
+    "description": "Filter pill showing Error level device logs."
+  },
   "deviceLogsPause": "Pause",
-  "@deviceLogsPause": { "description": "Button to pause live device log streaming." },
+  "@deviceLogsPause": {
+    "description": "Button to pause live device log streaming."
+  },
   "deviceLogsResume": "Resume",
-  "@deviceLogsResume": { "description": "Button to resume live device log streaming." },
+  "@deviceLogsResume": {
+    "description": "Button to resume live device log streaming."
+  },
   "deviceLogsCopy": "Copy",
-  "@deviceLogsCopy": { "description": "Button to copy visible device logs to the clipboard." },
+  "@deviceLogsCopy": {
+    "description": "Button to copy visible device logs to the clipboard."
+  },
   "deviceLogsEmpty": "Waiting for log entries…",
-  "@deviceLogsEmpty": { "description": "Empty state text inside the live device log viewer." },
+  "@deviceLogsEmpty": {
+    "description": "Empty state text inside the live device log viewer."
+  },
   "deviceSimAppearance": "Appearance",
-  "@deviceSimAppearance": { "description": "Section label for switching simulator Light/Dark appearance." },
+  "@deviceSimAppearance": {
+    "description": "Section label for switching simulator Light/Dark appearance."
+  },
   "deviceSimLight": "Light",
-  "@deviceSimLight": { "description": "Button to switch simulator appearance to Light mode." },
+  "@deviceSimLight": {
+    "description": "Button to switch simulator appearance to Light mode."
+  },
   "deviceSimDark": "Dark",
-  "@deviceSimDark": { "description": "Button to switch simulator appearance to Dark mode." },
+  "@deviceSimDark": {
+    "description": "Button to switch simulator appearance to Dark mode."
+  },
   "deviceSimStatusBar": "Status Bar",
-  "@deviceSimStatusBar": { "description": "Section label for simulator status bar overrides." },
+  "@deviceSimStatusBar": {
+    "description": "Section label for simulator status bar overrides."
+  },
   "deviceSimStatusBarClean": "Clean 9:41",
-  "@deviceSimStatusBarClean": { "description": "Button to set a clean 9:41 full-signal simulator status bar." },
+  "@deviceSimStatusBarClean": {
+    "description": "Button to set a clean 9:41 full-signal simulator status bar."
+  },
   "deviceSimStatusBarReset": "Reset",
-  "@deviceSimStatusBarReset": { "description": "Button to reset simulator status bar overrides." },
+  "@deviceSimStatusBarReset": {
+    "description": "Button to reset simulator status bar overrides."
+  },
   "deviceSimLocation": "Simulated Location",
-  "@deviceSimLocation": { "description": "Section label for setting simulator GPS coordinates." },
+  "@deviceSimLocation": {
+    "description": "Section label for setting simulator GPS coordinates."
+  },
   "deviceSimLat": "Latitude",
-  "@deviceSimLat": { "description": "Placeholder for latitude input." },
+  "@deviceSimLat": {
+    "description": "Placeholder for latitude input."
+  },
   "deviceSimLng": "Longitude",
-  "@deviceSimLng": { "description": "Placeholder for longitude input." },
+  "@deviceSimLng": {
+    "description": "Placeholder for longitude input."
+  },
   "deviceSimFaceID": "Face ID",
-  "@deviceSimFaceID": { "description": "Section label for simulator biometric authentication controls." },
+  "@deviceSimFaceID": {
+    "description": "Section label for simulator biometric authentication controls."
+  },
   "deviceSimFaceIDEnroll": "Enrolled",
-  "@deviceSimFaceIDEnroll": { "description": "Button to toggle simulator biometric enrollment." },
+  "@deviceSimFaceIDEnroll": {
+    "description": "Button to toggle simulator biometric enrollment."
+  },
   "deviceSimFaceIDMatch": "Match",
-  "@deviceSimFaceIDMatch": { "description": "Button to simulate a matching Face ID scan." },
+  "@deviceSimFaceIDMatch": {
+    "description": "Button to simulate a matching Face ID scan."
+  },
   "deviceSimFaceIDNonMatch": "Non-Match",
-  "@deviceSimFaceIDNonMatch": { "description": "Button to simulate a failing Face ID scan." },
+  "@deviceSimFaceIDNonMatch": {
+    "description": "Button to simulate a failing Face ID scan."
+  },
   "deviceSimPrivacy": "Privacy Permissions",
-  "@deviceSimPrivacy": { "description": "Section label for resetting simulator app privacy permissions." },
+  "@deviceSimPrivacy": {
+    "description": "Section label for resetting simulator app privacy permissions."
+  },
   "deviceSimPrivacyBundle": "Bundle ID (empty = all)",
-  "@deviceSimPrivacyBundle": { "description": "Placeholder for target app bundle ID when resetting simulator privacy permissions." },
+  "@deviceSimPrivacyBundle": {
+    "description": "Placeholder for target app bundle ID when resetting simulator privacy permissions."
+  },
   "deviceSimPrivacyResetAll": "Reset All",
-  "@deviceSimPrivacyResetAll": { "description": "Button to reset all simulator privacy permissions." },
+  "@deviceSimPrivacyResetAll": {
+    "description": "Button to reset all simulator privacy permissions."
+  },
   "deviceSimCert": "HTTPS Root CA",
-  "@deviceSimCert": { "description": "Section label for installing a debugging root certificate into the simulator keychain." },
+  "@deviceSimCert": {
+    "description": "Section label for installing a debugging root certificate into the simulator keychain."
+  },
   "deviceSimInstallCert": "Install Root CA…",
-  "@deviceSimInstallCert": { "description": "Button to pick and trust a root certificate (.cer/.crt/.pem) in the simulator." },
+  "@deviceSimInstallCert": {
+    "description": "Button to pick and trust a root certificate (.cer/.crt/.pem) in the simulator."
+  },
   "deviceKindIOSUSB": "iPhone (USB)",
-  "@deviceKindIOSUSB": { "description": "Subtitle badge in the device menu for a USB-connected physical iOS device." },
+  "@deviceKindIOSUSB": {
+    "description": "Subtitle badge in the device menu for a USB-connected physical iOS device."
+  },
   "deviceKindIOSSim": "Simulator",
-  "@deviceKindIOSSim": { "description": "Subtitle badge in the device menu for a local iOS simulator." },
+  "@deviceKindIOSSim": {
+    "description": "Subtitle badge in the device menu for a local iOS simulator."
+  },
   "deskViewerPullProgress": "Receiving {count} item(s) · {percent}%",
   "@deskViewerPullProgress": {
     "description": "Progress text shown while pulling dragged files from remote Mac.",
-    "placeholders": { "count": { "type": "int" }, "percent": { "type": "int" } }
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
   },
   "deskViewerPullProgressPaced": "Receiving {count} item(s) · {percent}% (yielding to video)",
   "@deskViewerPullProgressPaced": {
     "description": "Progress text shown while pulling dragged files under desk link congestion.",
-    "placeholders": { "count": { "type": "int" }, "percent": { "type": "int" } }
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
   },
   "deskViewerPullDone": "Saved {count} item(s) from remote Mac",
   "@deskViewerPullDone": {
     "description": "Toast shown after dragged files were saved from the remote Mac.",
-    "placeholders": { "count": { "type": "int" } }
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   },
   "deskViewerPullCancelled": "File drag-out cancelled.",
-  "@deskViewerPullCancelled": { "description": "Notice shown after cancelling an in-flight remote-to-local file drag-out." },
+  "@deskViewerPullCancelled": {
+    "description": "Notice shown after cancelling an in-flight remote-to-local file drag-out."
+  },
   "deviceToolRunner": "Touch Control (Runner)",
-  "@deviceToolRunner": { "description": "Title of the physical iPhone Runner signing and touch-control setup dialog." },
+  "@deviceToolRunner": {
+    "description": "Title of the physical iPhone Runner signing and touch-control setup dialog."
+  },
   "deviceRunnerStatusRunning": "Runner active",
-  "@deviceRunnerStatusRunning": { "description": "Status badge when PosseIOSRunner is active on the USB iPhone." },
+  "@deviceRunnerStatusRunning": {
+    "description": "Status badge when PosseIOSRunner is active on the USB iPhone."
+  },
   "deviceRunnerStatusStopped": "Runner idle",
-  "@deviceRunnerStatusStopped": { "description": "Status badge when PosseIOSRunner is stopped on the USB iPhone." },
+  "@deviceRunnerStatusStopped": {
+    "description": "Status badge when PosseIOSRunner is stopped on the USB iPhone."
+  },
   "deviceRunnerIdentities": "Apple Signing Teams (Xcode & Keychain)",
-  "@deviceRunnerIdentities": { "description": "Section header listing Apple signing teams discovered from Xcode Accounts and macOS Keychain." },
+  "@deviceRunnerIdentities": {
+    "description": "Section header listing Apple signing teams discovered from Xcode Accounts and macOS Keychain."
+  },
   "deviceRunnerNoIdentities": "No Apple signing team found. Open Xcode → Settings → Accounts and sign in with your Apple ID (free Personal Team works).",
-  "@deviceRunnerNoIdentities": { "description": "Empty state shown when no Apple signing team is found in Xcode or Keychain." },
+  "@deviceRunnerNoIdentities": {
+    "description": "Empty state shown when no Apple signing team is found in Xcode or Keychain."
+  },
   "deviceRunnerPreflight": "Environment Check",
-  "@deviceRunnerPreflight": { "description": "Section label for the Runner preflight checklist in the Runner Setup dialog." },
+  "@deviceRunnerPreflight": {
+    "description": "Section label for the Runner preflight checklist in the Runner Setup dialog."
+  },
   "deviceRunnerOpenXcode": "Open Xcode",
-  "@deviceRunnerOpenXcode": { "description": "Button to open Xcode so the user can sign in with their Apple ID." },
+  "@deviceRunnerOpenXcode": {
+    "description": "Button to open Xcode so the user can sign in with their Apple ID."
+  },
   "deviceRunnerFreeTeam": "Personal Team (Free)",
-  "@deviceRunnerFreeTeam": { "description": "Badge label for a free Apple ID Personal Team." },
+  "@deviceRunnerFreeTeam": {
+    "description": "Badge label for a free Apple ID Personal Team."
+  },
   "deviceRunnerAutoSign": "Auto-sign via Xcode",
-  "@deviceRunnerAutoSign": { "description": "Meta tag when no local certificate exists yet and Xcode will create one automatically." },
+  "@deviceRunnerAutoSign": {
+    "description": "Meta tag when no local certificate exists yet and Xcode will create one automatically."
+  },
   "deviceRunnerTeamID": "Apple Team ID",
-  "@deviceRunnerTeamID": { "description": "Placeholder and label for Apple Developer Team ID input." },
+  "@deviceRunnerTeamID": {
+    "description": "Placeholder and label for Apple Developer Team ID input."
+  },
   "deviceRunnerBundleID": "Runner Bundle ID",
-  "@deviceRunnerBundleID": { "description": "Placeholder and label for PosseIOSRunner bundle identifier input." },
+  "@deviceRunnerBundleID": {
+    "description": "Placeholder and label for PosseIOSRunner bundle identifier input."
+  },
   "deviceRunnerSave": "Save Config",
-  "@deviceRunnerSave": { "description": "Button to persist Runner Team ID and Bundle ID configuration." },
+  "@deviceRunnerSave": {
+    "description": "Button to persist Runner Team ID and Bundle ID configuration."
+  },
   "deviceRunnerBuildAndStart": "Build & Enable",
-  "@deviceRunnerBuildAndStart": { "description": "Primary button to build, sign, and launch PosseIOSRunner on the USB iPhone." },
+  "@deviceRunnerBuildAndStart": {
+    "description": "Primary button to build, sign, and launch PosseIOSRunner on the USB iPhone."
+  },
   "deviceRunnerRebuild": "Rebuild",
-  "@deviceRunnerRebuild": { "description": "Button to force-rebuild and re-sign PosseIOSRunner." },
+  "@deviceRunnerRebuild": {
+    "description": "Button to force-rebuild and re-sign PosseIOSRunner."
+  },
   "deviceRunnerStop": "Stop Runner",
-  "@deviceRunnerStop": { "description": "Button to stop the active PosseIOSRunner process on the USB iPhone." },
+  "@deviceRunnerStop": {
+    "description": "Button to stop the active PosseIOSRunner process on the USB iPhone."
+  },
   "deviceRunnerHint": "First-time launch requires Developer Mode enabled on iPhone and trusting your developer profile in Settings → General → VPN & Device Management.",
-  "@deviceRunnerHint": { "description": "Guidance note explaining iOS Developer Mode and profile trust prerequisites." },
+  "@deviceRunnerHint": {
+    "description": "Guidance note explaining iOS Developer Mode and profile trust prerequisites."
+  },
   "deviceRunnerProfileDaysLeft": "Profile: {days}d left",
   "@deviceRunnerProfileDaysLeft": {
     "description": "Compact badge showing remaining days before the cached iOS provisioning profile expires.",
-    "placeholders": { "days": { "type": "int" } }
+    "placeholders": {
+      "days": {
+        "type": "int"
+      }
+    }
   },
   "deviceControlControlCenter": "Control Center",
-  "@deviceControlControlCenter": { "description": "Toolbar button to pull down iOS Control Center from top-right." },
+  "@deviceControlControlCenter": {
+    "description": "Toolbar button to pull down iOS Control Center from top-right."
+  },
   "deviceScreenLockedTitle": "Device is locked",
-  "@deviceScreenLockedTitle": { "description": "Overlay title shown when the connected physical iPhone is passcode-locked." },
+  "@deviceScreenLockedTitle": {
+    "description": "Overlay title shown when the connected physical iPhone is passcode-locked."
+  },
   "deviceScreenLockedHint": "Unlock on device to continue",
-  "@deviceScreenLockedHint": { "description": "Overlay subtitle instructing the user to unlock the connected iPhone." },
+  "@deviceScreenLockedHint": {
+    "description": "Overlay subtitle instructing the user to unlock the connected iPhone."
+  },
   "larkIdentityMode": "Identity mode",
   "@larkIdentityMode": {
     "description": "Form label for choosing between Bot app and Personal Feishu persona identity mode."

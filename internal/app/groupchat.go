@@ -827,9 +827,7 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 	displayTitle := a.discDisplayTitle(s)
 
 	var origin, sub string
-	if s.Mirror {
-		origin = m.CollabHostedBy(s.ProjectName)
-	} else if s.ProjectName != "" {
+	if s.ProjectName != "" {
 		origin = a.projectTitle(m, project{ID: s.ProjectID, Name: s.ProjectName})
 	}
 	switch {
@@ -837,14 +835,6 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 		sub = m.DiscMentionedYou()
 	case s.Questions > 0:
 		sub = m.DiscQuestionsWaiting(s.Questions)
-	case s.Requests > 0:
-		sub = m.CollabRequestsBadge(s.Requests)
-	case s.Joined == "pending":
-		sub = m.CollabListPending()
-	case s.Joined == "leaving":
-		sub = m.CollabListLeaving()
-	case s.Joined == "rejected" || s.Joined == "removed" || s.Joined == "left":
-		sub = m.CollabListLeft()
 	case s.Last != nil:
 		sub = discPreview(m, *s.Last, a.disc.self)
 	default:
@@ -868,9 +858,6 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 		if archived {
 			title.Style(style.TextColor(style.Palette.TextMuted))
 		}
-		if s.Shared {
-			styledIcon(iconShare, fsSmall, style.Palette.Accent).Tooltip(m.CollabSharedBadge())
-		}
 		if archived {
 			styledIcon(iconArchive, fsSmall, p.faint)
 		} else {
@@ -883,15 +870,13 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 			a.openDiscTab(s.Key)
 			a.markDirty()
 		}
-		if !s.Mirror {
-			pm.Separator()
-			if archived {
-				if pm.Item(m.CommonRestore()).Icon(iconRollback).Chosen() {
-					a.discArchive(s.Key, false)
-				}
-			} else if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
-				a.askArchiveSummary(m, s)
+		pm.Separator()
+		if archived {
+			if pm.Item(m.CommonRestore()).Icon(iconRollback).Chosen() {
+				a.discArchive(s.Key, false)
 			}
+		} else if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
+			a.askArchiveSummary(m, s)
 		}
 	})
 	a.maybeRevealRow(row, selected)

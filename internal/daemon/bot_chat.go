@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"posse/internal/agent"
-	"posse/internal/collaboration"
 	"posse/internal/lark"
 	"posse/internal/rpc"
 	"posse/internal/store"
+	"posse/internal/userprofile"
 )
 
 // roleChatGroupItem 描述挂在某个机器人名下的飞书同事群分身及其当前活跃会话摘要。
@@ -327,9 +327,9 @@ func (d *Daemon) createBotChatLocked(ctx context.Context, r store.Bot, explicitW
 	if chatTitle == "" {
 		chatTitle = r.Name
 	}
-	local := collaboration.NewDiscussionID()
+	local := userprofile.NewDiscussionID()
 	disc := store.Discussion{
-		Key:             collaboration.RoomKey(id.ID, local),
+		Key:             userprofile.RoomKey(id.ID, local),
 		LocalID:         local,
 		Title:           chatTitle,
 		Description:     r.Description,

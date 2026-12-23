@@ -217,15 +217,6 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 			}
 		}
 	}
-	if squads, serr := s.Squads(); serr == nil {
-		for _, sq := range squads {
-			for _, rid := range sq.BotIDs {
-				if rid != "" {
-					ensureRef(rid).usedBySquad = true
-				}
-			}
-		}
-	}
 	if members, merr := s.ActiveMembers(); merr == nil {
 		for _, m := range members {
 			if m.BotID == "" {

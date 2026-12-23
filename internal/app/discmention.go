@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -10,15 +9,13 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/store"
-	"posse/locales"
 )
 
-// atCandidate 是在输入框里打 @ 时弹出的一项：群内可用 Agent、全局角色（发送即按需入群）、别人的 Agent 或群里的人。
+// atCandidate 是在输入框里打 @ 时弹出的一项：群内可用 Agent 或全局机器人。
 type atCandidate struct {
-	member *discMember // 群内 Agent；用不了的别人的 Agent 选中时提醒拥有者，名字留在正文里
-	role   *store.Bot  // 尚未入群的全局角色：选中后放进接收者（句首）或留在正文自然编排（句中）
-	person *discPerson
-	can    bool // 能 @ 这个 Agent 让它执行：自己的，或拥有者放开给自己的
+	member *discMember
+	role   *store.Bot
+	can    bool
 }
 
 func (x atCandidate) name() string {
@@ -28,7 +25,7 @@ func (x atCandidate) name() string {
 	if x.role != nil {
 		return x.role.Name
 	}
-	return x.person.Name
+	return ""
 }
 
 // atToken 找光标前正在打的 @：返回 @ 的位置（按 rune）和后面打的字；没有返回 -1。
@@ -52,11 +49,11 @@ func atToken(text string, caret int) (int, string) {
 	return -1, ""
 }
 
-// atCandidatesWithRoles 按 query 同时检索「群内成员 + 尚未入群的全局角色 + 群内人员」。
+// atCandidatesWithRoles 按 query 同时检索「群内成员 + 尚未入群的全局机器人」。
 func atCandidatesWithRoles(d *discDetail, members []discMember, roles []store.Bot, query string) []atCandidate {
 	q := strings.ToLower(query)
 	match := func(name string) bool { return q == "" || strings.Contains(strings.ToLower(name), q) }
-	var mine, global, others, people []atCandidate
+	var mine, global []atCandidate
 	inGroupRole := map[string]bool{}
 	inGroupName := map[string]bool{}
 	for i := range members {
@@ -68,11 +65,7 @@ func atCandidatesWithRoles(d *discDetail, members []discMember, roles []store.Bo
 		if !match(mem.Name) {
 			continue
 		}
-		if d.canUse(*mem) {
-			mine = append(mine, atCandidate{member: mem, can: true})
-		} else if p := d.person(mem.Owner); p != nil && p.State == "active" {
-			others = append(others, atCandidate{member: mem})
-		}
+		mine = append(mine, atCandidate{member: mem, can: true})
 	}
 	// 尚未入群的全局角色（支持按需 @ 入群）
 	if d.writable() {
@@ -88,15 +81,7 @@ func atCandidatesWithRoles(d *discDetail, members []discMember, roles []store.Bo
 			global = append(global, atCandidate{role: &rc, can: true})
 		}
 	}
-	if d.collab != nil {
-		for i := range d.collab.People {
-			p := &d.collab.People[i]
-			if p.State == "active" && p.FP != d.collab.Self && match(p.Name) {
-				people = append(people, atCandidate{person: p})
-			}
-		}
-	}
-	return append(append(append(mine, global...), others...), people...)
+	return append(mine, global...)
 }
 
 // atState 是输入框里 @ 候选的状态。
@@ -119,7 +104,7 @@ func (a *app) pickAt(text string, at int, query string, x atCandidate) string {
 	inBody := len(b.targets) > 0 && strings.TrimSpace(string(r[:at])) != ""
 	var insert string
 	switch {
-	case x.member != nil && x.can:
+	case x.member != nil:
 		if inBody {
 			insert = "@" + x.member.Name + " "
 		} else {
@@ -131,11 +116,6 @@ func (a *app) pickAt(text string, at int, query string, x atCandidate) string {
 		} else {
 			b.addTarget(x.role.ID, discMaxTargets)
 		}
-	case x.member != nil:
-		b.setMention(x.member.Owner)
-		insert = "@" + x.member.Name + " "
-	default:
-		b.setMention(x.person.FP)
 	}
 	out := string(r[:at]) + insert + string(r[end:])
 	b.at = atState{caretTo: at + len([]rune(insert)), focus: true}
@@ -200,8 +180,6 @@ func (a *app) atPopup(d *discDetail, box ui.Element, cands []atCandidate, at int
 				ui.Spacer()
 				if x.role != nil {
 					ui.Text(m.GroupChatRoleBadge()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.NoShrink(true))
-				} else if x.member != nil && !x.can {
-					ui.Text(m.DiscAtOthersAgent(d.ownerName(x.member.Owner))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.NoShrink(true))
 				}
 			})
 			row.OnClick(func() {
@@ -234,60 +212,7 @@ func (a *app) atPopup(d *discDetail, box ui.Element, cands []atCandidate, at int
 	})
 }
 
-// canUse 报告本机这个人能不能 @ 这个 Agent、让它执行：自己的，和拥有者在访问设置里放开给自己的。
-// 只决定界面里能不能选；房主和拥有者的电脑都会再核对。
+// canUse 局域网协作下线后，本机所有会话成员均由本机使用。
 func (d *discDetail) canUse(mem discMember) bool {
-	if d.mine(mem.Owner) {
-		return true
-	}
-	if d.collab == nil {
-		return false
-	}
-	return mem.Access == "all" || slices.Contains(strings.Split(mem.Access, ","), d.collab.Self)
-}
-
-// accessSummary 是成员的访问设置写成一句话：只有拥有者时为空。
-func accessSummary(m locales.Messages, d *discDetail, mem discMember) string {
-	switch mem.Access {
-	case "":
-		return ""
-	case "all":
-		return m.DiscAccessEveryone()
-	}
-	var names []string
-	for _, fp := range strings.Split(mem.Access, ",") {
-		names = append(names, d.ownerName(fp))
-	}
-	return m.DiscAccessPeople(strings.Join(names, m.AppListSeparator()))
-}
-
-// memberAccessField 是成员表单里的「谁能 @ 它」：只有我、所有人、指定的人（勾选讨论里的人）。
-func (a *app) memberAccessField(d *discDetail, f *memberForm) {
-	m := L()
-	ui.Column().Style(s.Gap(6)).Children(func() {
-		segmented(&f.access, m.DiscAccessLabel(), m.DiscAccessOnlyMe(), m.DiscAccessAll(), m.DiscAccessSome()).OnChange(a.markDirty)
-		if f.access == 2 {
-			if f.people == nil {
-				f.people = map[string]bool{}
-			}
-			some := false
-			ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
-				for _, p := range d.collab.People {
-					if p.FP == d.collab.Self || p.State != "active" {
-						continue
-					}
-					some = true
-					fp := p.FP
-					onSig := ui.NewSignal(f.people[fp])
-					ui.Checkbox(onSig, p.Name).Key("access-" + fp).OnChange(func() {
-						f.people[fp] = onSig.Peek()
-						a.markDirty()
-					})
-				}
-			})
-			if !some {
-				ui.Text(m.DiscAccessNobody()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-			}
-		}
-	})
+	return true
 }

@@ -189,11 +189,6 @@ func (d *Daemon) mobileDiscPost(ctx context.Context, device string, raw json.Raw
 	if err != nil {
 		return nil, err
 	}
-	if disc.Mirror && len(input.Attachments) > 0 {
-		if rc := d.roomConnFor(disc.Key); rc != nil {
-			rc.syncNow()
-		}
-	}
 	finish := func(res any) (any, error) {
 		b, e := json.Marshal(res)
 		if e != nil {

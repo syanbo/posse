@@ -2793,24 +2793,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discOffline => '连接已断开，草稿已保留。';
 
   @override
-  String get discPending => '等待房主批准';
-
-  @override
-  String get discRevoked => '你已无法参与此讨论';
-
-  @override
-  String get discPeople => '参与的人';
-
-  @override
-  String get discLeave => '退出讨论';
-
-  @override
-  String get discApprove => '批准';
-
-  @override
-  String get discReject => '拒绝';
-
-  @override
   String get discRename => '编辑讨论';
 
   @override
@@ -2863,12 +2845,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get discEditDraftWarning => '上一条消息可能已经发出。请先查看讨论，再发送新消息。';
-
-  @override
-  String get discOnline => '在线';
-
-  @override
-  String get discPersonOffline => '离线';
 
   @override
   String get discNoMessages => '还没有消息';
@@ -2928,49 +2904,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discNewRequestWarning => '上一次请求可能已经添加成员或创建 worktree。请核实结果后再发起新请求。';
 
   @override
-  String discAtOthersAgent(String owner) {
-    return '提醒 $owner 安排';
-  }
-
-  @override
-  String get discAtYou => '@你';
-
-  @override
-  String get discAccessLabel => '谁能 @ 它';
-
-  @override
-  String get discAccessOnlyMe => '只有我';
-
-  @override
-  String get discAccessAll => '所有人';
-
-  @override
-  String get discAccessSome => '指定的人';
-
-  @override
-  String get discAccessNobody => '还没有别人加入。';
-
-  @override
-  String get discAccessEveryone => '所有人都能 @ 它';
-
-  @override
-  String discAccessPeople(String names) {
-    return '$names 能 @ 它';
-  }
-
-  @override
-  String get discYou => '你';
-
-  @override
-  String get discHost => '房主';
-
-  @override
   String get discCopy => '复制';
-
-  @override
-  String discOnComputer(String name) {
-    return '在 $name 的电脑上';
-  }
 
   @override
   String get profileTitle => '名字和头像';
@@ -3079,12 +3013,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get discStateMerged => '已并入上一条请求';
-
-  @override
-  String get discGuest => '只读';
-
-  @override
-  String get discGuestNote => '你是以只读身份加入的，不能在这里发言。';
 
   @override
   String discMessageHintTo(String name) {

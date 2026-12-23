@@ -320,7 +320,6 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     final last = discMap(row['last']);
     final read = _readOf(discText(row, 'key'));
     final unread = discInt(row, 'msgSeq') > read;
-    final mentioned = discInt(row, 'mentionSeq') > read;
     final questions = discInt(row, 'questions') > 0;
     final author = discText(last, 'authorName');
     final body = discText(last, 'body').replaceAll('\n', ' ');
@@ -372,25 +371,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                     ),
                   ),
                 ),
-                if (mentioned)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.soft(c.accent),
-                        borderRadius: BorderRadius.circular(Rd.small),
-                      ),
-                      child: Text(
-                        l.discAtYou,
-                        style: TextStyle(fontSize: Fs.small, color: c.accent),
-                      ),
-                    ),
-                  )
-                else if (unread)
+                if (unread)
                   Padding(
                     padding: const EdgeInsets.only(left: 8),
                     child: Container(

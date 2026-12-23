@@ -439,14 +439,13 @@ func (a *app) discInspectorKeyMessages(d *discDetail, archived, compact bool) {
 				styledIcon(iconStar, fsSmall, p.honey, style.Margin(2, 0, 0, 0))
 				ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 					who := m.DiscYou()
-					if km.AuthorName != "" && (d.collab == nil || km.AuthorID != d.collab.Self) {
-						who = d.personName(km.AuthorID, km.AuthorName)
+					if km.AuthorName != "" {
+						who = km.AuthorName
 					}
 					ui.Text(who).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)))
 					mutedText(firstLineText(km.Body), style.MaxLines(2), style.LineHeight(1.35))
 				})
-				canUnmark := d.collab == nil || d.hostRole() || km.KeyBy == "" || km.KeyBy == d.collab.Self
-				if !archived && canUnmark {
+				if !archived {
 					pressable(iconButtonSized(iconClose, m.DiscUnmarkKey(), miniBox(), fsSmall)).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.key", map[string]any{"message": km.ID, "on": false})
 					})

@@ -7,6 +7,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,11 +25,11 @@ import (
 	"unicode/utf8"
 
 	"posse/internal/agent"
-	"posse/internal/collaboration"
 	"posse/internal/lark"
 	"posse/internal/nativechat"
 	"posse/internal/rpc"
 	"posse/internal/store"
+	"posse/internal/userprofile"
 )
 
 const (
@@ -129,25 +131,6 @@ func (d *Daemon) dispatchMember(m store.Member) {
 	q, err := d.store.MemberQueue(m.ID)
 	if err != nil || len(q) == 0 {
 		return
-	}
-	if disc, err := d.store.Discussion(m.Discussion); err == nil && disc.Mirror {
-		// 加入的讨论：只做本机接受过的轮次；和房主断开、正在退出时不开始新的一轮
-		if !d.roomStatus(m.Discussion).Connected {
-			return
-		}
-		if j, err := d.store.Joined(m.Discussion); err != nil || j.State != store.JoinedActive {
-			return
-		}
-		acc := d.store.AcceptStates(m.Discussion)
-		keep := q[:0]
-		for _, x := range q {
-			if store.ExecActive(x.State) || acc[x.ID] == store.AcceptAccepted {
-				keep = append(keep, x)
-			}
-		}
-		if q = keep; len(q) == 0 {
-			return
-		}
 	}
 	if m.WorkspaceID == "" {
 		// 自己的 Agent 在这台电脑上还没有执行工作区：暂停等拥有者配置，不猜路径
@@ -1217,8 +1200,8 @@ func (d *Daemon) discCreate(ctx context.Context, raw json.RawMessage) (any, erro
 		}
 	}
 	for range 3 {
-		local := collaboration.NewDiscussionID()
-		disc := store.Discussion{Key: collaboration.RoomKey(id.ID, local), Host: id.ID, LocalID: local, Title: p.Title, Description: strings.TrimSpace(p.Description),
+		local := userprofile.NewDiscussionID()
+		disc := store.Discussion{Key: userprofile.RoomKey(id.ID, local), Host: id.ID, LocalID: local, Title: p.Title, Description: strings.TrimSpace(p.Description),
 			ProjectID: proj.ID, ProjectName: proj.Name, ProjectPath: proj.Path, WorkspaceID: ws.ID, CreatedAt: time.Now()}
 		var key string
 		key, err = d.store.CreateDiscussion(disc, p.ClientID)
@@ -1346,8 +1329,6 @@ type discView struct {
 	Permissions []discPermInfo `json:"permissions,omitempty"`
 	// ResolvedPermissions 是近期已裁决的工具权限回显（含决策来源），供跨端状态同步与 UI 回显
 	ResolvedPermissions []discResolvedPermInfo `json:"resolvedPermissions,omitempty"`
-	// Collab 是局域网协作的状态（共享的或加入的讨论才有），同样每次都带
-	Collab *discCollabInfo `json:"collab,omitempty"`
 }
 
 type discPermInfo struct {
@@ -1606,7 +1587,6 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 			})
 		}
 	}
-	v.Collab = d.collabInfo(disc)
 	return v, nil
 }
 
@@ -1666,9 +1646,6 @@ func (d *Daemon) discUpdate(ctx context.Context, raw json.RawMessage) (any, erro
 	disc, err := d.discussion(p.Discussion)
 	if err != nil {
 		return nil, err
-	}
-	if disc.Mirror {
-		return nil, rpc.Errorf(rpc.CodeConflict, "only the host can rename this discussion")
 	}
 	if p.Title = strings.TrimSpace(p.Title); p.Title == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "title required")
@@ -1748,10 +1725,6 @@ func (d *Daemon) discWorkspace(disc store.Discussion, sel string) (store.Workspa
 	if err != nil {
 		return w, err
 	}
-	// 加入的讨论没有本机项目：自己的 Agent 用这台电脑上的任何工作区
-	if disc.Mirror {
-		return w, nil
-	}
 	if w.ProjectID != disc.ProjectID {
 		return w, rpc.Errorf(rpc.CodeBadRequest, "workspace %s is not in the discussion's project", d.workspaceLabel(w))
 	}
@@ -1779,60 +1752,19 @@ type discMemberParams struct {
 	Permission string `json:"permission"` // 可选："" 继承 | "ask" | "skip" | "readonly"
 }
 
-// memberAccess 把访问设置解析成存的样子：人按名字或指纹认，去重排序。
+// memberAccess 保留接口兼容：局域网协作下线后仅区分个人/全体。
 func (d *Daemon) memberAccess(disc store.Discussion, sel, owner string) (string, error) {
 	sel = strings.TrimSpace(sel)
-	switch sel {
-	case "", "owner", "me":
-		return "", nil
-	case store.AccessAll:
+	if sel == store.AccessAll {
 		return store.AccessAll, nil
 	}
-	var fps []string
-	for _, s := range strings.Split(sel, ",") {
-		if s = strings.TrimSpace(s); s == "" {
-			continue
-		}
-		fp, err := d.personSel(disc.Key, s)
-		if err != nil {
-			return "", err
-		}
-		fps = append(fps, fp)
-	}
-	return store.NormalizeAccess(strings.Join(fps, ","), owner), nil
+	return "", nil
 }
 
-// addWorkspace 是添加成员时的执行工作区。带请求 ID 新建 worktree 时，记下它属于这次请求：
-// 房主没回应、用同一个请求 ID 重试时用回这个 worktree，不再建一次（同名目录已经在了会失败）；
-// 重试换了 worktree 名字报错，不接受别的同名目录；用户后来删了它，重试报错，不重建。
-// tree 是这次请求在本机已经有的 worktree 名字（出错时调用方据此告诉用户可以用同一个请求 ID 接着用它）。
+// addWorkspace 定位或创建成员执行工作区。
 func (d *Daemon) addWorkspace(ctx context.Context, disc store.Discussion, p discMemberParams) (w store.Workspace, tree string, err error) {
-	name := strings.TrimSpace(p.Worktree)
-	if p.ClientID == "" || name == "" {
-		w, err = d.memberWorkspace(ctx, disc, p)
-		return w, "", err
-	}
-	id, old, err := d.store.AddRequestWorkspace(disc.Key, p.ClientID)
-	switch {
-	case err == nil:
-		if old != name {
-			return w, old, rpc.Errorf(rpc.CodeConflict, "this request already created worktree %s; retry it with the same options", old)
-		}
-		w, err = d.store.Workspace(id)
-		if errors.Is(err, store.ErrNotFound) {
-			return w, "", rpc.Errorf(rpc.CodeConflict, "the worktree %s this request created was removed; choose a workspace in the agent's settings, or add it again from a new form", name)
-		}
-		return w, name, err
-	case !errors.Is(err, store.ErrNotFound):
-		return w, "", err
-	}
-	if w, err = d.memberWorkspace(ctx, disc, p); err != nil {
-		return w, "", err
-	}
-	if err := d.store.SetAddRequestWorkspace(disc.Key, p.ClientID, w.ID, name, time.Now()); err != nil {
-		return w, "", err
-	}
-	return w, name, nil
+	w, err = d.memberWorkspace(ctx, disc, p)
+	return w, strings.TrimSpace(p.Worktree), err
 }
 
 // memberWorkspace 定下成员的执行工作区：要新建 worktree 时在讨论的项目里建。
@@ -1840,9 +1772,6 @@ func (d *Daemon) memberWorkspace(ctx context.Context, disc store.Discussion, p d
 	sel := p.Workspace
 	if sel == "" {
 		sel = disc.WorkspaceID
-	}
-	if disc.Mirror && sel == "" {
-		return store.Workspace{}, rpc.Errorf(rpc.CodeBadRequest, "choose a workspace on this computer for your agent")
 	}
 	if p.Worktree == "" {
 		if sel == "" {
@@ -1854,15 +1783,7 @@ func (d *Daemon) memberWorkspace(ctx context.Context, disc store.Discussion, p d
 		}
 		return d.discWorkspace(disc, sel)
 	}
-	projID := disc.ProjectID
-	if disc.Mirror {
-		w, err := d.workspace(sel)
-		if err != nil {
-			return w, err
-		}
-		projID = w.ProjectID
-	}
-	proj, err := d.store.FindProject(projID)
+	proj, err := d.store.FindProject(disc.ProjectID)
 	if err != nil {
 		return store.Workspace{}, rpc.Errorf(rpc.CodeNotFound, "the discussion's project was removed")
 	}
@@ -1961,81 +1882,19 @@ func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
-	var rc *roomConn
-	if disc.Mirror {
-		// 只读访客带不了 Agent：在建 worktree 之前就挡
-		if d.guestIn(disc.Key) {
-			return nil, guestErr()
-		}
-		if p.ClientID == "" {
-			p.ClientID = store.NewID("c_") + store.NewID("")
-		}
-		// 先确认连着房主再动本机：连不上时什么都不建
-		if rc, err = d.mirrorConn(disc); err != nil {
-			return nil, err
-		}
-		if !rc.online() {
-			return nil, hostOffline(rc)
-		}
-	}
-	w, tree, err := d.addWorkspace(ctx, disc, p)
+	w, _, err := d.addWorkspace(ctx, disc, p)
 	if err != nil {
-		return nil, addError(err, p.ClientID, tree)
-	}
-	if disc.Mirror {
-		// 公开配置交给房主登记，执行工作区只记在这台电脑上
-		var res struct {
-			Member    string `json:"member"`
-			Duplicate bool   `json:"duplicate"`
-		}
-		if err := rc.call("member.add", map[string]string{"name": p.Name, "role": strings.TrimSpace(p.Role), "agent": p.Agent, "model": p.Model, "effort": p.Effort, "client": p.ClientID, "access": access}, &res); err != nil {
-			return nil, addError(err, p.ClientID, tree)
-		}
-		// 房主早就加好了、这台电脑也确认过（上次的应答其实收到了，或者之后改过设置）：旧请求的重试不改本机后来的设置
-		if res.Duplicate && d.store.OwnConfirmed(res.Member) {
-			return d.store.Member(res.Member)
-		}
-		own := store.Member{ID: res.Member, Name: p.Name, Role: strings.TrimSpace(p.Role), Agent: p.Agent, Model: p.Model, Effort: p.Effort,
-			WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), Access: access, BotID: p.BotID, Permission: p.Permission}
-		if err := d.store.SetOwnConfig(own); err != nil {
-			return nil, addError(discError(err), p.ClientID, tree)
-		}
-		d.taskNotify()
-		return d.store.Member(res.Member)
+		return nil, err
 	}
 	m := store.Member{ID: store.NewID("dmb_") + store.NewID(""), Discussion: disc.Key, Name: p.Name, Role: strings.TrimSpace(p.Role), Agent: p.Agent,
 		Model: p.Model, Effort: p.Effort, WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), CreatedAt: time.Now(), Owner: self.ID, Access: access,
 		BotID: p.BotID, Permission: p.Permission}
 	memberID, _, err := d.store.AddMemberOnce(m, p.ClientID)
 	if err != nil {
-		return nil, addError(discError(err), p.ClientID, tree)
+		return nil, discError(err)
 	}
 	d.taskNotify()
 	return d.store.Member(memberID)
-}
-
-// addError 给添加失败的错误带上能接着重试的信息（Data）：房主结果未知（unknown，来自 rc.call）时，
-// 或者这次请求已经在本机建了 worktree（worktree）时，带上请求 ID（clientId）。用同一个 ID 重试不会加出两个，
-// 也用回那个 worktree。两件事分开写，不为了带 ID 把没发出去的说成结果未知。
-func addError(err error, client, worktree string) error {
-	var re *rpc.Error
-	if !errors.As(err, &re) {
-		return err
-	}
-	data := map[string]any{}
-	if len(re.Data) > 0 {
-		json.Unmarshal(re.Data, &data)
-	}
-	if data["unknown"] != true && worktree == "" {
-		return err
-	}
-	data["clientId"] = client
-	if worktree != "" {
-		data["worktree"] = worktree
-	}
-	out := *re
-	out.Data, _ = json.Marshal(data)
-	return &out
 }
 
 func (d *Daemon) memberSel(id string) (store.Member, error) {
@@ -2123,9 +1982,6 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 		}
 		defer finish()
 	}
-	if disc.Mirror {
-		return d.mirrorMemberUpdate(ctx, disc, old, nm, p.ApplyNow)
-	}
 	if p.ApplyNow {
 		// 检查没有请求、改配置、解开旧 worker 在一个事务里：有请求时什么都不改
 		was, _, err := d.store.UpdateMemberApplyNow(nm)
@@ -2185,24 +2041,6 @@ func (d *Daemon) discMemberRemove(ctx context.Context, raw json.RawMessage) (any
 		return nil, err
 	}
 	defer finish()
-	if disc, err := d.discussion(cur.Discussion); err == nil && disc.Mirror {
-		rc, err := d.mirrorConn(disc)
-		if err != nil {
-			return nil, err
-		}
-		if busy, _ := d.store.MemberQueue(cur.ID); len(busy) > 0 {
-			return nil, discError(store.ErrBusyMember)
-		}
-		if err := rc.call("member.remove", map[string]string{"member": cur.ID}, nil); err != nil {
-			return nil, err
-		}
-		// 本机马上记成已删除，不等房主同步：之后谁的请求都不再领取（同步也清不掉这个标记）
-		if err := d.store.MarkOwnRemoved(cur.ID, time.Now()); err != nil {
-			return nil, discError(err)
-		}
-		d.closeDiscWorker(cur.TaskID, cur.Worker)
-		return map[string]string{"removed": cur.ID}, nil
-	}
 	old, err := d.store.RemoveMember(p.Member, time.Now())
 	if err != nil {
 		return nil, discError(err)
@@ -2296,13 +2134,7 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 			return makePostResult(m, xs, true), nil
 		}
 	}
-	if p.Mention != "" {
-		fp, err := d.personSel(disc.Key, p.Mention)
-		if err != nil {
-			return nil, err
-		}
-		p.Mention = fp
-	}
+	p.Mention = ""
 	rawTargets := append([]string(nil), p.Targets...)
 	if len(rawTargets) == 0 && p.Target != "" {
 		rawTargets = []string{p.Target}
@@ -2340,7 +2172,7 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 			targetIDs = append(targetIDs, m.ID)
 		}
 	}
-	if len(targetIDs) == 0 && p.Mention == "" && !disc.Mirror {
+	if len(targetIDs) == 0 && p.Mention == "" {
 		// 1:1 机器人直聊与单机器人飞书会话无需显式 @，直接路由给会话内唯一机器人
 		if tid, err := d.defaultDirectBotTarget(ctx, disc); err != nil {
 			return nil, err
@@ -2351,22 +2183,11 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 	if len(targetIDs) > store.MaxTargets {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "at most %d agents per message", store.MaxTargets)
 	}
-	if len(targetIDs) > 0 && p.Mention != "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "choose either agents or a person to mention")
-	}
 	p.Targets = targetIDs
 	if len(targetIDs) > 0 {
 		p.Target = targetIDs[0]
 	} else {
 		p.Target = ""
-	}
-	if disc.Mirror {
-		return d.mirrorPost(disc, p)
-	}
-	for _, tid := range targetIDs {
-		if t, err := d.store.Member(tid); err == nil && !t.Allows(d.store.Self(), disc.Host) && !d.mine(t.Owner) {
-			return nil, notYours(t.Name)
-		}
 	}
 	atts, cleanup, err := d.copyAttachments(disc, p.Attachments)
 	if err != nil {
@@ -2541,6 +2362,21 @@ func (d *Daemon) copyAttachments(disc store.Discussion, in []discAttachIn) ([]st
 	return out, cleanup, nil
 }
 
+// fileSHA 计算本机附件文件的 SHA-256 十六进制摘要与字节大小。
+func fileSHA(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
 // safeFileName 去掉路径分隔和控制字符，不让文件名跑出附件目录。
 func safeFileName(name string) string {
 	name = filepath.Base(strings.TrimSpace(name))
@@ -2659,18 +2495,6 @@ func (d *Daemon) discCancel(ctx context.Context, raw json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	if disc, err := d.discussion(x.Discussion); err == nil && disc.Mirror && d.store.AcceptState(x.ID) != store.AcceptAccepted {
-		// 还在房主那边排队、本机没领取：由房主取消
-		rc, err := d.mirrorConn(disc)
-		if err != nil {
-			return nil, err
-		}
-		if err := rc.call("cancel", map[string]string{"execution": x.ID}, nil); err != nil {
-			return nil, err
-		}
-		d.taskNotify()
-		return d.store.Execution(x.ID)
-	}
 	ok, err := d.store.CancelExecution(x.ID)
 	if err != nil {
 		return nil, discError(err)
@@ -2722,26 +2546,9 @@ func (d *Daemon) discInterruptPrev(ctx context.Context, raw json.RawMessage) (an
 	if x.State != store.ExecQueued {
 		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is %s, not queued", x.ID, x.State)
 	}
-	disc, derr := d.discussion(x.Discussion)
-	if derr != nil {
-		return nil, derr
-	}
-	if disc.Mirror && d.store.AcceptState(x.ID) != store.AcceptAccepted {
-		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is not accepted on this device yet", x.ID)
-	}
 	q, err := d.store.MemberQueue(x.Member)
 	if err != nil {
 		return nil, discError(err)
-	}
-	if disc.Mirror {
-		acc := d.store.AcceptStates(disc.Key)
-		keep := q[:0]
-		for _, item := range q {
-			if store.ExecActive(item.State) || acc[item.ID] == store.AcceptAccepted {
-				keep = append(keep, item)
-			}
-		}
-		q = keep
 	}
 	var prev *store.Execution
 	var firstPendingID string
@@ -2873,12 +2680,9 @@ func (d *Daemon) discQueueReorder(ctx context.Context, raw json.RawMessage) (any
 
 // discRetry 为失败、中断、停止、取消的请求另排一轮；不自动重试。
 func (d *Daemon) discRetry(ctx context.Context, raw json.RawMessage) (any, error) {
-	p, x, err := d.decodeOwnDiscExec(raw)
+	_, x, err := d.decodeOwnDiscExec(raw)
 	if err != nil {
 		return nil, err
-	}
-	if disc, err := d.discussion(x.Discussion); err == nil && disc.Mirror {
-		return d.mirrorRetry(disc, x, p.Abandon)
 	}
 	nx, err := d.store.RetryExecution(x.ID, store.NewID("x_")+store.NewID(""), time.Now())
 	if err != nil {
@@ -2938,11 +2742,7 @@ func (d *Daemon) discIsolate(ctx context.Context, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
-	if disc.Mirror {
-		if err := d.store.SetMemberPrivate(m.ID, w.ID, d.workspaceLabel(w)); err != nil {
-			return nil, discError(err)
-		}
-	} else if _, err := d.store.UpdateMember(store.Member{ID: m.ID, Name: m.Name, Role: m.Role, Agent: m.Agent, Model: m.Model, Effort: m.Effort,
+	if _, err := d.store.UpdateMember(store.Member{ID: m.ID, Name: m.Name, Role: m.Role, Agent: m.Agent, Model: m.Model, Effort: m.Effort,
 		WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), Access: m.Access, BotID: m.BotID, Permission: m.Permission}); err != nil {
 		return nil, discError(err)
 	}
@@ -3037,19 +2837,6 @@ func (d *Daemon) discKey(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
-	if m, err := d.store.DiscMessage(p.Message); err == nil {
-		if disc, err := d.discussion(m.Discussion); err == nil && disc.Mirror {
-			rc, err := d.mirrorConn(disc)
-			if err != nil {
-				return nil, err
-			}
-			if err := rc.call("key", map[string]any{"message": p.Message, "on": p.On}, nil); err != nil {
-				return nil, err
-			}
-			d.taskNotify()
-			return d.store.DiscMessage(p.Message)
-		}
-	}
 	if err := d.store.SetKeyMessage(p.Message, p.On, time.Now()); err != nil {
 		return nil, discError(err)
 	}
@@ -3101,9 +2888,6 @@ func (d *Daemon) discArchive(ctx context.Context, raw json.RawMessage) (any, err
 	disc, err := d.discussion(p.Discussion)
 	if err != nil {
 		return nil, err
-	}
-	if disc.Mirror {
-		return nil, rpc.Errorf(rpc.CodeConflict, "only the host can archive or restore this discussion")
 	}
 	if err := d.store.SetArchived(disc.Key, p.Archived, time.Now()); err != nil {
 		return nil, discError(err)
@@ -3200,10 +2984,7 @@ func (d *Daemon) discMention(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	// 请求 ID 按这一轮、对象和正文固定：响应丢了重跑同一条命令认回已经发出的那条
-	clientID := "dg-" + x.ID + "-" + store.IntentDigest(body, "", target.ID, nil)[:16]
-	if disc.Mirror {
-		return d.mirrorMention(disc, x, target, body, clientID)
-	}
+	clientID := "dg-" + x.ID + "-" + target.ID
 	m, nx, dup, err := d.store.PostMessage(store.PostInput{Discussion: disc.Key, ClientID: clientID, Body: body, Target: target.ID, From: x.ID, At: time.Now()})
 	if err != nil {
 		if errors.Is(err, store.ErrNotOwner) {
@@ -3276,9 +3057,6 @@ func (d *Daemon) discSummaryClear(ctx context.Context, raw json.RawMessage) (any
 	disc, err := d.discussion(p.Discussion)
 	if err != nil {
 		return nil, err
-	}
-	if disc.Mirror {
-		return nil, rpc.Errorf(rpc.CodeConflict, "only the host can clear this discussion's summary")
 	}
 	if err := d.store.ClearSummary(disc.Key); err != nil {
 		return nil, discError(err)
@@ -3563,61 +3341,10 @@ func (d *Daemon) discDone(t store.Task, p taskDoneParams) (any, error) {
 	outcome := store.ExecDone
 	if p.Failed {
 		outcome = store.ExecFailed
-	} else if len(actions) == 0 {
-		d.maybeAutoHandoffPipeline(t.DiscussionID, p.Execution)
 	}
 	d.larkOnExecFinishedWithCard(t.DiscussionID, p.Execution, outcome, body, cardSpec, actions...)
 	t, _ = d.store.Task(t.ID)
 	return d.taskInfo(t, nil, nil), nil
-}
-
-// maybeAutoHandoffPipeline 在流水线小队讨论开启 AutoHandoff 且第 k 棒正常完成时，
-// 若本轮尚未产生任何下游轮次（如成员自己调用过 mention），自动将结果交给下一棒成员。
-func (d *Daemon) maybeAutoHandoffPipeline(discKey, execID string) {
-	if discKey == "" || execID == "" || d.store == nil {
-		return
-	}
-	disc, err := d.store.Discussion(discKey)
-	if err != nil || disc.Status != store.DiscussionActive || disc.Mirror {
-		return
-	}
-	if disc.SquadMode != store.SquadModePipeline || !disc.AutoHandoff || len(disc.PipelineOrder) < 2 {
-		return
-	}
-	x, err := d.store.Execution(execID)
-	if err != nil || x.State != store.ExecDone {
-		return
-	}
-	idx := slices.Index(disc.PipelineOrder, x.Member)
-	if idx < 0 || idx+1 >= len(disc.PipelineOrder) {
-		return
-	}
-	nextID := disc.PipelineOrder[idx+1]
-	nextMember, err := d.store.Member(nextID)
-	if err != nil || nextMember.RemovedAt != nil {
-		return
-	}
-	prevName := x.Member
-	if prevMember, merr := d.store.Member(x.Member); merr == nil && prevMember.Name != "" {
-		prevName = prevMember.Name
-	}
-	body := fmt.Sprintf("Pipeline step %d/%d completed by %s. Please continue with your step (%d/%d) based on the reply above.",
-		idx+1, len(disc.PipelineOrder), prevName, idx+2, len(disc.PipelineOrder))
-	_, _, _, perr := d.store.PostMessage(store.PostInput{
-		Discussion:      disc.Key,
-		ClientID:        "auto-handoff:" + x.ID,
-		Body:            body,
-		Target:          nextMember.ID,
-		From:            x.ID,
-		PipelineHandoff: true,
-		At:              time.Now(),
-	})
-	if perr != nil {
-		// 成员已自行 mention 过下游、或达到总轮次熔断上限时静默跳过，不报错干扰本轮汇报
-		return
-	}
-	d.taskNotify()
-	d.discKick()
 }
 
 // discAsk 记下讨论 worker 的问题（任务问题和讨论问题同一事务），返回问题消息。

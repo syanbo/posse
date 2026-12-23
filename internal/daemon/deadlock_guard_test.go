@@ -461,33 +461,6 @@ func TestWaitResumeReceiptAbortsOnDaemonExit(t *testing.T) {
 	}
 }
 
-// TestCollabEnsureDoesNotHoldMutexAcrossStoreAndStop 验证并发 collabEnsure 与 collabStop 不会互相阻塞。
-func TestCollabEnsureDoesNotHoldMutexAcrossStoreAndStop(t *testing.T) {
-	d, _ := newTestDaemon(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	d.collab.listenAddr = "127.0.0.1:0"
-	d.collabStart(ctx)
-
-	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := 0; j < 20; j++ {
-				d.collabEnsure()
-			}
-		}()
-	}
-	time.Sleep(10 * time.Millisecond)
-	stopStart := time.Now()
-	d.collabStop()
-	if elapsed := time.Since(stopStart); elapsed > time.Second {
-		t.Fatalf("collabStop blocked for %s", elapsed)
-	}
-	wg.Wait()
-}
-
 // TestShutdownWatchdogDumpsGoroutinesAndForcesExit 验证退出清理卡死超过 ShutdownTimeout 时转储 goroutine 栈并触发强制退出兜底。
 func TestShutdownWatchdogDumpsGoroutinesAndForcesExit(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "posse-wd-")

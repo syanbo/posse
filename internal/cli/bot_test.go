@@ -189,8 +189,7 @@ func TestRoleCLICommands(t *testing.T) {
 					"memory":      memories[id],
 					"memoryBytes": len(memories[id]),
 					"usage": map[string]any{
-						"botId":  id,
-						"squads": []store.BotSquadUsage{{ID: "sq_1", Name: "Core Squad", Mode: "pipeline", IsLead: true}},
+						"botId": id,
 					},
 				}, nil
 			}
@@ -276,7 +275,7 @@ func TestRoleCLICommands(t *testing.T) {
 	if out, errOut, code := run(false, "role", "init-presets"); code != 0 {
 		t.Fatalf("init-presets failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "show", "Ops"); code != 0 || !strings.Contains(out, "color:       2") || !strings.Contains(out, "avatar:      sha_ops.png") || !strings.Contains(out, "writePaths:  internal/app/**") || !strings.Contains(out, "squads:      Core Squad [lead]") {
+	if out, errOut, code := run(false, "role", "show", "Ops"); code != 0 || !strings.Contains(out, "color:       2") || !strings.Contains(out, "avatar:      sha_ops.png") || !strings.Contains(out, "writePaths:  internal/app/**") {
 		t.Fatalf("role show failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	// 清除头像

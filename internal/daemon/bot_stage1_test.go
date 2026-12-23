@@ -240,14 +240,6 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 	}
 	r := savedRes.(roleSaveResult).Bot
 
-	if _, err := d.squadSave(ctx, roleStage1JSON(t, squadSaveParams{
-		Name:      "Tracked Squad",
-		Mode:      store.SquadModePipeline,
-		BotIDs:    []string{r.ID},
-		LeadBotID: r.ID,
-	})); err != nil {
-		t.Fatal(err)
-	}
 	disc := store.Discussion{
 		Key: "d_usage", LocalID: "d_usage", Title: "Usage Room",
 		ProjectID: w.ProjectID, ProjectName: "proj", WorkspaceID: w.ID,
@@ -283,7 +275,7 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 	if det.Soul != soul || det.Memory != mem {
 		t.Fatalf("detail files mismatch: soul=%q mem=%q", det.Soul, det.Memory)
 	}
-	if len(det.Usage.Discussions) != 1 || len(det.Usage.Squads) != 1 || !det.Usage.Squads[0].IsLead ||
+	if len(det.Usage.Discussions) != 1 ||
 		len(det.Usage.Schedules) != 1 || len(det.Usage.LarkBots) != 1 || len(det.Usage.DeleteBlockedBy) != 2 {
 		t.Fatalf("unexpected usage: %+v", det.Usage)
 	}

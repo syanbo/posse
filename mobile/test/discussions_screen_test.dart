@@ -888,53 +888,26 @@ void main() {
   );
 
   testWidgets(
-    'collab badges, mention access hints, member access edit, and question reply',
+    'member edit page and question reply',
     (t) async {
       final rpc = DiscRpc();
       final disc = {
         'key': 'room',
         'title': '重做登录流程',
         'status': 'active',
-        'shared': true,
         'rev': 2,
         'msgSeq': 2,
       };
       rpc.handler = (method, params) async {
-        if (method == 'discussion.list') {
-          return {
-            'self': 'self',
-            'seq': 2,
-            'items': [
-              {...disc, 'mentionSeq': 2},
-            ],
-          };
-        }
         if (method == 'discussion.show') {
           return {
             'discussion': disc,
-            'collab': {
-              'self': 'self',
-              'state': 'active',
-              'connected': true,
-              'people': [
-                {'fp': 'self', 'name': 'Mo', 'state': 'active', 'online': true},
-                {'fp': 'hana', 'name': 'Hana', 'state': 'active', 'host': true, 'online': true},
-                {'fp': 'lin', 'name': 'Lin', 'state': 'active'},
-              ],
-            },
             'members': [
               {
                 'id': 'plan',
                 'name': 'Claude 方案',
                 'agent': 'claude',
                 'owner': 'self',
-                'access': 'hana',
-              },
-              {
-                'id': 'ops',
-                'name': 'Grok 运维',
-                'agent': 'grok',
-                'owner': 'lin',
               },
             ],
             'messages': [
@@ -975,19 +948,9 @@ void main() {
         home: home,
       );
 
-      await t.pumpWidget(app(DiscussionsScreen(model: model)));
-      await t.pumpAndSettle();
-      expect(find.text('@你'), findsOneWidget);
-
       await t.pumpWidget(
         app(DiscussionRoom(api: DiscussionApi(model), room: 'room', self: 'self')),
       );
-      await t.pumpAndSettle();
-      await t.enterText(find.byType(TextField), '@');
-      await t.pumpAndSettle();
-      // 别人未开放 @ 权限的 Agent 提示联系其拥有者
-      expect(find.text('提醒 Lin 安排'), findsOneWidget);
-      await t.enterText(find.byType(TextField), '');
       await t.pumpAndSettle();
 
       // 点提问卡的「回答」切入回答模式
@@ -995,12 +958,12 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('回答 Claude 方案'), findsOneWidget);
 
-      // 讨论详情点自己的 Agent 进入成员编辑页，展示「谁能 @ 它」
+      // 讨论详情点自己的 Agent 进入成员编辑页
       await t.tap(find.byTooltip('讨论详情'));
       await t.pumpAndSettle();
       await t.tap(find.text('Claude 方案').last);
       await t.pumpAndSettle();
-      expect(find.text('谁能 @ 它'), findsOneWidget);
+      expect(find.text('编辑 Agent'), findsOneWidget);
 
       await t.pumpWidget(const SizedBox());
       await t.pumpAndSettle();

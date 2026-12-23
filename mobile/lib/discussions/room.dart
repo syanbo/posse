@@ -131,17 +131,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   bool get writable =>
       state.discussion.isNotEmpty &&
       widget.api.connected &&
-      state.discussion['status'] != 'archived' &&
-      (state.discussion['mirror'] != true ||
-          state.collab['state'] == 'active' &&
-              state.collab['connected'] == true &&
-              !guest);
-
-  /// 这台电脑是以只读访客的身份加入这个讨论的：能看，不能发言、带 Agent。
-  bool get guest =>
-      state.discussion['mirror'] == true &&
-      discPerson(state.collab, discText(state.collab, 'self'))?['role'] ==
-          'guest';
+      state.discussion['status'] != 'archived';
   bool get atBottom => !scroll.hasClients || scroll.position.extentAfter < 48;
   bool wasAtBottom = true;
 
@@ -1061,7 +1051,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     if (pending != null) return;
     update(() {
       answering = discText(m, 'question');
-      answerTo = discAuthorName(m, state.collab);
+      answerTo = discAuthorName(m);
       quote = '';
       targets = [];
       autoTarget = '';
@@ -1104,14 +1094,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       workspace: discText(row ?? {}, 'workspaceId').isNotEmpty
           ? discText(row!, 'workspaceId')
           : discText(state.discussion, 'workspaceId'),
-      project:
-          state.discussion['mirror'] == true ||
-              discText(state.discussion, 'projectId').isEmpty
+      project: discText(state.discussion, 'projectId').isEmpty
           ? null
           : discText(state.discussion, 'projectId'),
-      people: state.collab.isEmpty
-          ? null
-          : activePeople.where((p) => p['fp'] != selfFp).toList(),
       members: activeMembers,
       live: live,
       resumable: [
@@ -1197,12 +1182,6 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     final l = context.l10n;
     return state.discussion['status'] == 'archived'
         ? l.discReadOnly
-        : state.collab['state'] == 'pending'
-        ? l.discPending
-        : ['removed', 'left', 'rejected'].contains(state.collab['state'])
-        ? l.discRevoked
-        : guest && state.collab['connected'] == true
-        ? l.discGuestNote
         : l.discOffline;
   }
 
@@ -1242,7 +1221,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
             for (final m in list)
               RowTile(
                 title: Text(
-                  '${discAuthorName(m, state.collab)}  ${stamp(m)}',
+                  '${discAuthorName(m)}  ${stamp(m)}',
                   style: TextStyle(fontSize: Fs.small, color: c.muted),
                 ),
                 subtitle: Text(

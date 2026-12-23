@@ -115,7 +115,6 @@ func (d *Daemon) taskNotify() {
 	close(d.tchanged)
 	d.tchanged = make(chan struct{})
 	d.tmu.Unlock()
-	d.collabNotify()
 	d.emitEvent("task", "updated", "", 0)
 }
 

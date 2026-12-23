@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -97,84 +96,5 @@ func TestRoleLongTermMemoryAndPromptInjection(t *testing.T) {
 	}
 	if _, err := os.Stat(memPath); !os.IsNotExist(err) {
 		t.Fatalf("deleting role should remove memory file, stat err=%v", err)
-	}
-}
-
-func TestSquadPresetsCRUDAndLaunch(t *testing.T) {
-	d, w := newTestDaemon(t)
-	ctx := context.Background()
-
-	// 先导入 4 个推荐角色
-	if _, err := d.rolePresets(ctx, nil); err != nil {
-		t.Fatalf("rolePresets: %v", err)
-	}
-
-	// 1. 导入推荐小队（幂等）
-	p1Any, err := d.squadPresets(ctx, nil)
-	if err != nil {
-		t.Fatalf("squadPresets 1: %v", err)
-	}
-	p1 := p1Any.(map[string]any)
-	added1 := p1["added"].([]store.Squad)
-	if len(added1) != 2 {
-		t.Fatalf("squadPresets added %d, want 2: %+v", len(added1), added1)
-	}
-	p2Any, err := d.squadPresets(ctx, nil)
-	if err != nil {
-		t.Fatalf("squadPresets 2: %v", err)
-	}
-	if len(p2Any.(map[string]any)["added"].([]store.Squad)) != 0 {
-		t.Fatalf("second squadPresets should be idempotent")
-	}
-
-	// 2. 新建自定义小队并测试同名冲突
-	roles, _ := d.store.Bots()
-	saveRaw, _ := json.Marshal(squadSaveParams{
-		Name:        "Core Trio",
-		Description: "Plan, code, review.",
-		Mode:        store.SquadModePipeline,
-		BotIDs:      []string{roles[0].ID, roles[1].ID, roles[3].ID},
-	})
-	savedAny, err := d.squadSave(ctx, saveRaw)
-	if err != nil {
-		t.Fatalf("squadSave: %v", err)
-	}
-	sq := savedAny.(store.Squad)
-	if sq.ID == "" || sq.Mode != store.SquadModePipeline || len(sq.BotIDs) != 3 {
-		t.Fatalf("unexpected saved squad: %+v", sq)
-	}
-	if _, err := d.squadSave(ctx, saveRaw); err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("expected duplicate squad name error, got %v", err)
-	}
-
-	// 3. 一键拉群：创建讨论并自动拉入全部小队角色
-	launchRaw, _ := json.Marshal(squadLaunchParams{
-		ID:        sq.ID,
-		Workspace: w.ID,
-	})
-	launchAny, err := d.squadLaunch(ctx, launchRaw)
-	if err != nil {
-		t.Fatalf("squadLaunch: %v", err)
-	}
-	launched := launchAny.(squadLaunchResult)
-	if launched.Discussion.Key == "" || launched.Discussion.Title != "Core Trio" || !strings.Contains(launched.Discussion.Description, "Pipeline") {
-		t.Fatalf("unexpected launched discussion: %+v", launched.Discussion)
-	}
-	if len(launched.Members) != 3 {
-		t.Fatalf("launched members = %d, want 3: %+v", len(launched.Members), launched.Members)
-	}
-	gotBotIDs := []string{launched.Members[0].BotID, launched.Members[1].BotID, launched.Members[2].BotID}
-	if !slices.Equal(gotBotIDs, sq.BotIDs) {
-		t.Fatalf("launched member roleIDs = %v, want %v", gotBotIDs, sq.BotIDs)
-	}
-
-	// 4. 删除小队
-	delRaw, _ := json.Marshal(map[string]string{"id": sq.ID})
-	if _, err := d.squadDelete(ctx, delRaw); err != nil {
-		t.Fatalf("squadDelete: %v", err)
-	}
-	listAny, _ := d.squadList(ctx, nil)
-	if len(listAny.(map[string]any)["squads"].([]store.Squad)) != 2 {
-		t.Fatalf("expected 2 remaining preset squads after delete")
 	}
 }

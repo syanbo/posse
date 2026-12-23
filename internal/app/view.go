@@ -499,8 +499,6 @@ func (a *app) build() {
 
 	// Domain 1 稳定保留式对话框直接挂在顶层，避免后台脏刷新与主题切换打断焦点、实时预览和关闭动画。
 	a.newWorkspaceDialog()
-	a.joinDialog()
-	a.inviteDialog()
 	a.confirmDialog()
 	a.projectIconDialog()
 	a.hostDialog()
@@ -523,9 +521,7 @@ func (a *app) build() {
 			return
 		}
 		a.scheduleDialog()
-		a.newDiscussionDialog()
 		a.editDiscussionDialog()
-		a.memberDialog()
 		a.roleMultiPickerDialog()
 		a.tracesDialog()
 		a.skillChangeDialog()
@@ -652,9 +648,7 @@ func (a *app) openSelfReactiveDialogsMask() uint32 {
 		}
 	}
 	set(1, a.sched.editing)
-	set(2, a.disc.newOpen)
 	set(3, a.disc.edit.open && a.disc.d != nil)
-	set(4, a.disc.form.open && a.disc.d != nil)
 	set(5, a.rolesOwner().roles.multiPicker.open)
 	set(14, a.traces.open)
 	set(15, a.skillChange.open)
@@ -4989,6 +4983,15 @@ func confirmButton(b ui.Element) ui.Element {
 		}
 	})
 	return b
+}
+
+func (a *app) projectByName(name string) *project {
+	for i := range a.projects {
+		if a.projects[i].Name == name {
+			return &a.projects[i]
+		}
+	}
+	return nil
 }
 
 func (a *app) newWorkspaceDialog() {

@@ -826,9 +826,6 @@ func TestPreviewRoles(t *testing.T) {
 			Discussions: []store.BotDiscussionUsage{
 				{Key: "d1", Title: "支付链路重构", Status: "active"},
 			},
-			Squads: []store.BotSquadUsage{
-				{ID: "sq1", Name: "代码审查小队", Mode: store.SquadModePipeline},
-			},
 		}
 		a.openRolesWindow()
 		a.roles.form.soul = "# 架构师\n\n## 工作准则\n1. 先梳理真实调用链与边界风险。\n2. 输出可执行、最小改动的分阶段计划。"

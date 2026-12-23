@@ -1285,13 +1285,12 @@ func TestPreviewAgentLaunch(t *testing.T) {
 	}
 }
 
-func TestUnifiedModelPickerInDiscussionAndLark(t *testing.T) {
-	// 1. 讨论成员弹窗合并 Agent + 模型为统一的 agentModelPicker：
-	//    点开级联菜单 -> 悬停展开 Claude 模型浮层 -> 选 Opus 5.5 + High（隐藏快速模式）->
-	//    Esc 逐级关闭（先关模型浮层、再关菜单、不关外层成员弹窗）。
-	a := previewApp(t)
-	a.daemon.Agents = []string{"claude", "antigravity"}
-	a.modelCatalogs = map[string]agent.ModelList{
+func TestUnifiedModelPickerInLark(t *testing.T) {
+	// 飞书群分身编辑器合并 Agent + 模型为统一的 larkAgentModelRow：
+	// 支持三态继承默认 / Agent 默认 / 具体模型与档位，脏标记按显式操作触发。
+	m := locales.In("zh-Hans")
+	a2 := previewApp(t)
+	a2.modelCatalogs = map[string]agent.ModelList{
 		"claude": sampleClaudeCatalog(),
 		"antigravity": {
 			Agent:  "antigravity",
@@ -1303,58 +1302,6 @@ func TestUnifiedModelPickerInDiscussionAndLark(t *testing.T) {
 			Efforts: []string{"low", "medium", "high", "xhigh"},
 		},
 	}
-	a.disc.d = &discDetail{
-		key:  "d_1",
-		info: discSummary{Key: "d_1", ProjectID: a.projects[0].ID, WorkspaceID: a.workspaces[0].ID},
-	}
-	a.openMemberForm(a.disc.d, "")
-	m := locales.In("zh-Hans")
-	tt := newTester(func() { a.memberDialog() }, 920, 720)
-	settle(tt)
-	if err := tt.Click(m.DiscAgent()); err != nil {
-		t.Fatalf("open discussion unified agent+model picker: %v", err)
-	}
-	settle(tt)
-	// 触发按钮本身也显示 "Claude"，用菜单内唯一的 "Antigravity" 定位上方紧邻的 "Claude" 菜单项
-	rAgyDisc, ok := tt.Find("Antigravity")
-	if !ok {
-		t.Fatalf("missing Antigravity menu item in discussion picker: %v", tt.Texts())
-	}
-	tt.MoveTo(ui.Point{X: rAgyDisc.X + 20, Y: rAgyDisc.Y - rAgyDisc.H/2})
-	tt.Frame()
-	time.Sleep(menuPanelOpenDelay + 30*time.Millisecond)
-	settle(tt)
-	if tt.HasText(m.LaunchFast()) {
-		t.Fatalf("discussion model picker should hide fast toggle: %v", tt.Texts())
-	}
-	if err := tt.Click("Opus 5.5"); err != nil {
-		t.Fatal(err)
-	}
-	settle(tt)
-	if err := tt.Click(m.LaunchEffortHigh()); err != nil {
-		t.Fatal(err)
-	}
-	settle(tt)
-	if a.disc.form.agent != "claude" || a.disc.form.model != "claude-opus-5-5" || a.disc.form.effort != "high" {
-		t.Fatalf("discussion form agent/model/effort = %q/%q/%q, want claude/claude-opus-5-5/high", a.disc.form.agent, a.disc.form.model, a.disc.form.effort)
-	}
-	// 第一次 Esc 只收起右侧模型浮层，菜单与成员弹窗都保留
-	tt.Key(0, ui.KeyEscape)
-	settle(tt)
-	if tt.HasText(m.LaunchEffortLabel()) || !tt.HasText("Antigravity") || !a.disc.form.open {
-		t.Fatalf("1st Escape should close only model panel: open=%v texts=%v", a.disc.form.open, tt.Texts())
-	}
-	// 第二次 Esc 关闭级联菜单，外层成员弹窗仍保留
-	tt.Key(0, ui.KeyEscape)
-	settle(tt)
-	if tt.HasText("Antigravity") || !a.disc.form.open {
-		t.Fatalf("2nd Escape should close menu and keep member modal open: open=%v texts=%v", a.disc.form.open, tt.Texts())
-	}
-
-	// 2. 飞书群分身编辑器合并 Agent + 模型为统一的 larkAgentModelRow：
-	//    支持三态继承默认 / Agent 默认 / 具体模型与档位，脏标记按显式操作触发。
-	a2 := previewApp(t)
-	a2.modelCatalogs = a.modelCatalogs
 	agVal := "antigravity"
 	modelMode, effortMode := 0, 0
 	modelText, effortText := "", ""

@@ -1,11 +1,10 @@
 part of 'room.dart';
 
-/// 打 @ 时弹出的一项：能用的 Agent（作为请求执行）、用不了的别人的 Agent（提醒它的拥有者）、群里的人（只提醒）。
+/// 打 @ 时弹出的一项：本讨论的可用 Agent 成员。
 class _AtCandidate {
-  const _AtCandidate({this.member, this.person, this.can = false});
-  final DiscJson? member, person;
-  final bool can;
-  String get name => discText(member ?? person!, 'name');
+  const _AtCandidate({required this.member});
+  final DiscJson member;
+  String get name => discText(member, 'name');
 }
 
 /// 光标前正在打的 @：返回 @ 的位置和后面打的字；没有返回 -1。
@@ -28,8 +27,6 @@ class _AtCandidate {
 }
 
 extension _ComposerViews on _DiscussionRoomState {
-  String get selfFp => discText(state.collab, 'self');
-
   List<DiscJson> get activeMembers =>
       state.members.where((m) => m['removedAt'] == null).toList();
 
@@ -51,27 +48,8 @@ extension _ComposerViews on _DiscussionRoomState {
     return activeMembers.length == 1 ? activeMembers.first : null;
   }
 
-  List<DiscJson> get activePeople =>
-      discList(state.collab['people'])
-          .where((p) => p['state'] == 'active')
-          .toList();
-
-  /// 能 @ 这个 Agent 让它执行：自己的，或拥有者放开给自己的。
-  bool canUse(DiscJson m) {
-    if (discMine(m, widget.self)) return true;
-    final access = discText(m, 'access');
-    return access == 'all' ||
-        selfFp.isNotEmpty && access.split(',').contains(selfFp);
-  }
-
-  String personName(String fp) {
-    final p =
-        activePeople.where((p) => p['fp'] == fp).firstOrNull ??
-        discList(state.collab['people'])
-            .where((p) => p['fp'] == fp)
-            .firstOrNull;
-    return p == null ? '' : discText(p, 'name');
-  }
+  /// 本机成员均可用。
+  bool canUse(DiscJson m) => discMine(m, widget.self);
 
   int get caret {
     final s = input.selection;
@@ -84,23 +62,10 @@ extension _ComposerViews on _DiscussionRoomState {
   List<_AtCandidate> atCandidates(String query) {
     final q = query.toLowerCase();
     bool match(String name) => q.isEmpty || name.toLowerCase().contains(q);
-    final can = <_AtCandidate>[],
-        others = <_AtCandidate>[],
-        people = <_AtCandidate>[];
-    for (final m in activeMembers) {
-      if (!match(discText(m, 'name'))) continue;
-      if (canUse(m)) {
-        can.add(_AtCandidate(member: m, can: true));
-      } else if (personName(discText(m, 'owner')).isNotEmpty) {
-        others.add(_AtCandidate(member: m));
-      }
-    }
-    for (final p in activePeople) {
-      if (p['fp'] != selfFp && match(discText(p, 'name'))) {
-        people.add(_AtCandidate(person: p));
-      }
-    }
-    return [...can, ...others, ...people];
+    return [
+      for (final m in activeMembers)
+        if (match(discText(m, 'name')) && canUse(m)) _AtCandidate(member: m),
+    ];
   }
 
   void addTarget(String id) {
@@ -116,12 +81,6 @@ extension _ComposerViews on _DiscussionRoomState {
 
   void removeTarget(String id) {
     targets = targets.where((t) => t != id).toList();
-    autoTarget = '';
-  }
-
-  void setMention(String fp) {
-    mention = fp;
-    targets = [];
     autoTarget = '';
   }
 
@@ -157,21 +116,12 @@ extension _ComposerViews on _DiscussionRoomState {
     autoTarget = '';
   }
 
-  /// 选中一项：能用的 Agent 追加到接收者列表（最多 8 个），人从正文里去掉 @ 和打的字，换成提醒；
-  /// 用不了的别人的 Agent 补全名字留在正文里，提醒它的拥有者。
+  /// 选中一项：追加到接收者列表（最多 8 个），从正文里去掉 @ 和打的字。
   void pickAt(int at, String query, _AtCandidate x) {
     final r = input.text.runes.toList();
     final end = (at + 1 + query.runes.length).clamp(0, r.length);
-    var insert = '';
-    if (x.member != null && x.can) {
-      addTarget(discText(x.member!, 'id'));
-    } else if (x.member != null) {
-      setMention(discText(x.member!, 'owner'));
-      insert = '@${x.name} ';
-    } else {
-      setMention(discText(x.person!, 'fp'));
-    }
-    final before = String.fromCharCodes(r.sublist(0, at)) + insert;
+    addTarget(discText(x.member, 'id'));
+    final before = String.fromCharCodes(r.sublist(0, at));
     input.value = TextEditingValue(
       text: before + String.fromCharCodes(r.sublist(end)),
       selection: TextSelection.collapsed(offset: before.length),
@@ -189,7 +139,6 @@ extension _ComposerViews on _DiscussionRoomState {
     final list = atCandidates(query);
     if (list.isEmpty) return const SizedBox.shrink();
     final c = PosseColors.of(context);
-    final l = context.l10n;
     return Container(
       constraints: const BoxConstraints(maxHeight: 240),
       margin: const EdgeInsets.fromLTRB(10, 0, 10, 6),
@@ -221,12 +170,10 @@ extension _ComposerViews on _DiscussionRoomState {
                 ),
                 child: Row(
                   children: [
-                    x.member != null
-                        ? AgentTile(
-                            agent: discText(x.member!, 'agent'),
-                            size: Ic.button,
-                          )
-                        : initial(x.name, Ic.button),
+                    AgentTile(
+                      agent: discText(x.member, 'agent'),
+                      size: Ic.button,
+                    ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
@@ -236,20 +183,11 @@ extension _ComposerViews on _DiscussionRoomState {
                         style: TextStyle(fontSize: Fs.body, color: c.text),
                       ),
                     ),
-                    if (x.member != null &&
-                        x.can &&
-                        targets.contains(discText(x.member!, 'id')))
+                    if (targets.contains(discText(x.member, 'id')))
                       ReiconView(
                         Reicons.check,
                         size: Ic.inline,
                         color: c.accent,
-                      ),
-                    if (x.member != null && !x.can)
-                      Text(
-                        l.discAtOthersAgent(
-                          personName(discText(x.member!, 'owner')),
-                        ),
-                        style: TextStyle(fontSize: Fs.small, color: c.muted),
                       ),
                   ],
                 ),
@@ -370,7 +308,7 @@ extension _ComposerViews on _DiscussionRoomState {
         ),
       if (mention.isNotEmpty)
         chip(
-          '@${personName(mention).isEmpty ? mention : personName(mention)}',
+          '@$mention',
           locked
               ? null
               : () {
@@ -598,8 +536,7 @@ extension _ComposerViews on _DiscussionRoomState {
                               if (!busyVoice &&
                                   answering.isEmpty &&
                                   !locked &&
-                                  !(directBot != null &&
-                                      activePeople.length <= 1))
+                                  directBot == null)
                                 ComposerIconButton(
                                   icon: Reicons.atSign,
                                   tooltip: l.discAtButton,

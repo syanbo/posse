@@ -921,13 +921,6 @@ func (s *Store) DiscussionSummariesContext(ctx context.Context) ([]DiscussionSum
 		}
 		x := DiscussionSummary{Discussion: d}
 		if m, err := scanDiscMessage(rdb.QueryRowContext(ctx, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? ORDER BY seq DESC LIMIT 1`, d.Key)); err == nil {
-			// 人发的消息存着发送时的名字：预览和消息区一样按身份取人员表里最新的
-			if m.AuthorID != "" && m.AuthorMember == "" {
-				var name string
-				if rdb.QueryRowContext(ctx, `SELECT name FROM collab_people WHERE room=? AND fp=?`, d.Key, m.AuthorID).Scan(&name) == nil && name != "" {
-					m.AuthorName = name
-				}
-			}
 			x.Last = &m
 		}
 		rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM disc_messages q WHERE q.discussion=? AND q.kind='question'
@@ -958,11 +951,6 @@ func (s *Store) DiscussionSummariesContext(ctx context.Context) ([]DiscussionSum
 		x.Members = len(x.MemberList)
 		if self := s.Self(); self != "" {
 			rdb.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM disc_messages WHERE discussion=? AND mention=?`, d.Key, self).Scan(&x.MentionSeq)
-		}
-		if d.Mirror {
-			rdb.QueryRowContext(ctx, `SELECT state FROM collab_joined WHERE room=?`, d.Key).Scan(&x.Joined)
-		} else if d.Shared {
-			rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM collab_requests WHERE room=? AND state='pending'`, d.Key).Scan(&x.Requests)
 		}
 		var lbBotID, lbChatID, lbChatType string
 		if rdb.QueryRowContext(ctx, `SELECT bot_id, chat_id, chat_type FROM lark_bindings WHERE discussion_key=? AND active=1 ORDER BY updated_at DESC LIMIT 1`, d.Key).Scan(&lbBotID, &lbChatID, &lbChatType) == nil {
@@ -1012,9 +1000,7 @@ func (s *Store) SetArchived(key string, archived bool, at time.Time) error {
 
 // --- 成员
 
-// AddMemberOnce 是成员电脑经房主加自己的 Agent，client 是这次添加的请求 ID：上次房主加好了、应答却丢了，
-// 拥有者用同一个 ID 重发时返回已经加好的那个（dup），不再加一个。同一个 ID 的 Agent 已经移除、属于这个人之前的资格，
-// 或者设置和这次的不一样时报冲突：不复活、不覆盖。
+// AddMemberOnce 向讨论添加成员（client 非空时做幂等防重）。
 func (s *Store) AddMemberOnce(m Member, client string) (id string, dup bool, err error) {
 	err = s.withTx(func(tx *sql.Tx) error {
 		if client != "" {
@@ -1023,19 +1009,6 @@ func (s *Store) AddMemberOnce(m Member, client string) (id string, dup bool, err
 			case err == nil:
 				if old.RemovedAt != nil || old.Generation != m.Generation {
 					return ErrAddGone
-				}
-				// 和新加一样核对这个人这一代资格还有效（房主自己的 Agent 不查）
-				var host string
-				if err := tx.QueryRow(`SELECT host FROM discussions WHERE key=?`, m.Discussion).Scan(&host); err != nil {
-					return err
-				}
-				if m.Owner != "" && m.Owner != host {
-					if err := checkPerson(tx, m.Discussion, m.Owner, m.Generation); err != nil {
-						return err
-					}
-				}
-				if ownConfig(old) != ownConfig(m) {
-					return ErrAddChanged
 				}
 				id, dup = old.ID, true
 				return nil
@@ -1053,19 +1026,7 @@ func addMember(tx *sql.Tx, m Member, client string) error {
 	if err := activeDiscussion(tx, m.Discussion); err != nil {
 		return err
 	}
-	d, err := scanDiscussion(tx.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, m.Discussion))
-	if err != nil {
-		return err
-	}
-	if d.Mirror {
-		return fmt.Errorf("%w: agents in a joined discussion are added through its host", ErrConflict)
-	}
-	if m.Owner != "" && m.Owner != d.Host {
-		if err := checkPerson(tx, d.Key, m.Owner, m.Generation); err != nil {
-			return err
-		}
-	}
-	if err := checkAccess(tx, m.Discussion, m.Access); err != nil {
+	if _, err := scanDiscussion(tx.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, m.Discussion)); err != nil {
 		return err
 	}
 	rev, err := bump(tx, m.Discussion)
@@ -1268,9 +1229,7 @@ func (s *Store) ReleaseWorker(id string, force bool) (Member, error) {
 		if err != nil {
 			return err
 		}
-		// 重新启动不解除配置没确认的暂停：那要拥有者检查、保存设置
-		if _, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused=CASE WHEN paused IN (?,?) THEN paused ELSE '' END, rev=? WHERE id=?`,
-			ConfigConflict, NeedsConfirm, rev, id); err != nil {
+		if _, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused='', rev=? WHERE id=?`, rev, id); err != nil {
 			return err
 		}
 		// 受阻的请求回到队列，由新 worker 接着做
@@ -1419,11 +1378,9 @@ func (s *Store) SetMemberPaused(id, reason string) error {
 	})
 }
 
-// HasCollabPeople 报告该讨论是否存在局域网外部协作者记录（不含房主本人）。
+// HasCollabPeople 局域网协作已下线，恒返回 false。
 func (s *Store) HasCollabPeople(key string) (bool, error) {
-	var exists int
-	err := s.reader().QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_people WHERE room=? AND host=0)`, key).Scan(&exists)
-	return exists != 0, err
+	return false, nil
 }
 
 // ArchiveAndDrainDiscussion 在单个写事务内原子终止讨论的全部排队与在途轮次（含尚未绑定 TaskID 的 starting）、
@@ -1552,8 +1509,7 @@ func (s *Store) DrainMemberForReset(memberID, reason string, at time.Time) (stop
 				return terr
 			}
 		}
-		_, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused=CASE WHEN paused IN (?,?) THEN paused ELSE '' END, rev=? WHERE id=?`,
-			ConfigConflict, NeedsConfirm, rev, memberID)
+		_, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused='', rev=? WHERE id=?`, rev, memberID)
 		return uerr
 	})
 	return stoppedExecs, workers, err
@@ -1645,17 +1601,9 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 		if err != nil {
 			return err
 		}
-		if d.Mirror {
-			return fmt.Errorf("%w: messages in a joined discussion are sent to its host", ErrConflict)
-		}
 		author := in.Author
 		if author == "" {
 			author = d.Host
-		}
-		if author != d.Host {
-			if err := checkPerson(tx, d.Key, author, in.Generation); err != nil {
-				return err
-			}
 		}
 		targetIDs, err := NormalizeTargets(in.Target, in.Targets)
 		if err != nil {
@@ -1664,19 +1612,7 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 		if len(targetIDs) > 0 && in.Mention != "" {
 			return fmt.Errorf("%w: choose either agents or a person to mention", ErrConflict)
 		}
-		if len(in.Uploads) > 0 {
-			atts, err := takeUploads(tx, d.Key, author, in.Uploads)
-			if err != nil {
-				return err
-			}
-			in.Attachments = append(in.Attachments, atts...)
-		}
-		var mentionName string
-		if in.Mention != "" {
-			if mentionName, err = personName(tx, d, in.Mention); err != nil {
-				return err
-			}
-		}
+		mentionName := ""
 		if in.Quote != "" {
 			var n int
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_messages WHERE id=? AND discussion=?`, in.Quote, in.Discussion).Scan(&n); err != nil {
@@ -1981,22 +1917,11 @@ func (s *Store) SetKeyMessageBy(id string, on bool, by string, gen int64, at tim
 		if err != nil {
 			return err
 		}
-		if d.Mirror {
-			return fmt.Errorf("%w: key marks in a joined discussion are set on its host", ErrConflict)
-		}
 		if by == "" {
 			by = d.Host
 		}
-		if by != d.Host {
-			if err := checkPerson(tx, d.Key, by, gen); err != nil {
-				return err
-			}
-		}
 		if (m.KeyAt != nil) == on {
 			return nil
-		}
-		if !on && by != d.Host && m.KeyBy != "" && m.KeyBy != by {
-			return fmt.Errorf("%w: only the person who marked it or the host can unmark it", ErrNotOwner)
 		}
 		rev, err := bump(tx, m.Discussion)
 		if err != nil {
@@ -2084,11 +2009,6 @@ func (s *Store) ReorderMemberQueue(discussionKey, memberID string, execIDs []str
 	err := s.withTx(func(tx *sql.Tx) error {
 		if err := activeDiscussion(tx, discussionKey); err != nil {
 			return err
-		}
-		if mirror, err := isMirror(tx, discussionKey); err != nil {
-			return err
-		} else if mirror {
-			return fmt.Errorf("%w: queue in a joined discussion is ordered on its host", ErrConflict)
 		}
 		m, err := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=? AND discussion=?`, memberID, discussionKey))
 		if err != nil {
@@ -2223,8 +2143,7 @@ func setExec(tx querier, key, id, from string, sets string, args ...any) (bool, 
 	if err != nil || n == 0 {
 		return false, err
 	}
-	// 加入的讨论里自己 Agent 的执行：状态变化写进 outbox，由协作连接补发给房主
-	return true, emitExecState(tx, key, id)
+	return true, nil
 }
 
 // changeExec 在讨论没归档时把执行从 from 中的状态改成 to；返回是否改了。
@@ -2591,9 +2510,6 @@ func mergeFollowers(tx querier, x Execution, at time.Time) error {
 	if x.RetryOf != "" || x.Root != "" {
 		return nil
 	}
-	if mirror, err := isMirror(tx, x.Discussion); err != nil || mirror {
-		return err
-	}
 	head, err := scanDiscMessage(tx.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE id=?`, x.Message))
 	if err != nil || head.Kind != DiscUser {
 		return err
@@ -2766,16 +2682,7 @@ func (s *Store) SetSummary(in SummaryInput) (Discussion, error) {
 		if x.Acked < x.ContextLen {
 			return fmt.Errorf("%w: read %d of %d bytes", ErrNotAcked, x.Acked, x.ContextLen)
 		}
-		if mirror, err := isMirror(tx, x.Discussion); err != nil {
-			return err
-		} else if mirror {
-			if !hostHas(tx, x.Discussion, FeatureSummary) {
-				return fmt.Errorf("%w: the host of this discussion runs an older Posse that has no summaries", ErrConflict)
-			}
-			if err := addOutbox(tx, x.Discussion, x.ID, OwnerEvent{Kind: EventSummary, Body: in.Body, At: ms(in.At)}); err != nil {
-				return err
-			}
-		} else if err := writeSummary(tx, x, in.Body, in.At); err != nil {
+		if err := writeSummary(tx, x, in.Body, in.At); err != nil {
 			return err
 		}
 		d, err = scanDiscussion(tx.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, x.Discussion))
@@ -2808,11 +2715,6 @@ func (s *Store) ClearSummary(key string) error {
 	return s.withTx(func(tx *sql.Tx) error {
 		if err := activeDiscussion(tx, key); err != nil {
 			return err
-		}
-		if mirror, err := isMirror(tx, key); err != nil {
-			return err
-		} else if mirror {
-			return fmt.Errorf("%w: only the host can clear the summary", ErrConflict)
 		}
 		rev, err := bump(tx, key)
 		if err != nil {
@@ -3027,14 +2929,6 @@ func (s *Store) FinishExecution(in FinishInput) (DiscMessage, error) {
 			outcome = TaskFailed
 		}
 		if errors.Is(err, ErrStaleRound) && (x.State == ExecDone || x.State == ExecFailed) && x.TaskID == in.TaskID &&
-			(in.Worker == "" || x.Worker == in.Worker) && strings.HasPrefix(x.Reply, "sha256:") {
-			// 加入的讨论：回复在 outbox 里等房主，执行记的是内容摘要
-			if x.Reply == replyDigest(in.Body, outcome) {
-				return ErrAlreadyReported
-			}
-			return fmt.Errorf("%w: different reply for a reported execution", ErrConflict)
-		}
-		if errors.Is(err, ErrStaleRound) && (x.State == ExecDone || x.State == ExecFailed) && x.TaskID == in.TaskID &&
 			(in.Worker == "" || x.Worker == in.Worker) && x.Reply != "" {
 			// 这一轮已经汇报过：内容一样是重跑（响应丢了），当作成功；不一样拒绝，不动任务（可能已在做下一轮）
 			old, err := scanDiscMessage(tx.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE id=?`, x.Reply))
@@ -3079,19 +2973,6 @@ func (s *Store) FinishExecution(in FinishInput) (DiscMessage, error) {
 		rev, err := bump(tx, x.Discussion)
 		if err != nil {
 			return err
-		}
-		if mirror, err := isMirror(tx, x.Discussion); err != nil {
-			return err
-		} else if mirror {
-			// 加入的讨论：回复交给房主分配序号、写进讨论，本机只记执行结束和内容摘要（重跑时比对）
-			state := ExecDone
-			if in.Failed {
-				state = ExecFailed
-			}
-			if _, err := tx.Exec(`UPDATE disc_executions SET state=?, reply=?, ended_at=?, rev=? WHERE id=?`, state, replyDigest(in.Body, status), ms(in.At), rev, x.ID); err != nil {
-				return err
-			}
-			return addOutbox(tx, x.Discussion, x.ID, OwnerEvent{Kind: EventReply, Body: in.Body, Outcome: status, At: ms(in.At)})
 		}
 		reply = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: x.Discussion, Kind: DiscReply, AuthorMember: m.ID, AuthorName: m.Name, AuthorAgent: m.Agent,
 			Body: in.Body, Execution: x.ID, Report: in.Report, Outcome: status, Rev: rev, CreatedAt: in.At}
@@ -3140,22 +3021,6 @@ func (s *Store) AskExecution(in AskInput) (DiscMessage, error) {
 		if err != nil {
 			return err
 		}
-		if mirror, err := isMirror(tx, x.Discussion); err != nil {
-			return err
-		} else if mirror {
-			if _, err := tx.Exec(`UPDATE disc_executions SET state='waiting', rev=? WHERE id=?`, rev, x.ID); err != nil {
-				return err
-			}
-			multi := in.Multi && len(in.Choices) > 0
-			ev := OwnerEvent{Kind: EventQuestion, Question: in.TaskMsg.ID, Body: in.TaskMsg.Body, Choices: in.Choices, Multi: multi, At: ms(in.At)}
-			if len(in.Choices) > 0 && (!hostHas(tx, x.Discussion, FeatureChoices) ||
-				((multi || len(in.Choices) > legacyMaxChoices) && !hostHas(tx, x.Discussion, FeatureMultiChoice))) {
-				// 旧版房主不认 choices / multi_choice（事件摘要会对不上或超 6 项被拒）：选项写进正文，照常能答
-				ev.Choices, ev.Multi = nil, false
-				ev.Body = in.TaskMsg.Body + "\n\n" + ChoiceList(in.Choices, multi)
-			}
-			return addOutbox(tx, x.Discussion, x.ID, ev)
-		}
 		q = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: x.Discussion, Kind: DiscQuestion, AuthorMember: m.ID, AuthorName: m.Name, AuthorAgent: m.Agent,
 			Body: in.TaskMsg.Body, Execution: x.ID, Question: in.TaskMsg.ID, Choices: in.Choices, Multi: in.Multi && len(in.Choices) > 0, Rev: rev, CreatedAt: in.At}
 		if err := insertDiscMessageSrc(tx, &q, in.TaskMsg.ID); err != nil {
@@ -3186,9 +3051,6 @@ type AnswerInput struct {
 func (s *Store) AnswerQuestion(in AnswerInput) (DiscMessage, error) {
 	var a DiscMessage
 	err := s.withTx(func(tx *sql.Tx) error {
-		if handled, err := answerMirror(tx, in); handled || err != nil {
-			return err
-		}
 		q, err := scanDiscMessage(tx.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE question=? AND kind='question'`, in.Question))
 		if err != nil {
 			return err
