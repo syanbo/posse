@@ -725,6 +725,7 @@ func (d *Daemon) archiveBotChatLocked(ctx context.Context, discKey, reason strin
 	for _, wid := range workers {
 		d.destroyTerminal(wid, 2*time.Second)
 	}
+	d.cancelOriginTasksForDiscussion(discKey, "", reason)
 	d.taskNotify()
 	return nil
 }

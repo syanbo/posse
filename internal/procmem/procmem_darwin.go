@@ -127,6 +127,18 @@ func Footprint(pid int) uint64 { return read(pid, idxFootprint) }
 // Resident 返回进程的常驻内存（字节），与 ps 的 RSS 一致；取不到时返回 0。
 func Resident(pid int) uint64 { return read(pid, idxResident) }
 
+// Parent 返回进程此刻的父进程 PID（O(1) sysctl 查询）；取不到时返回 0。
+func Parent(pid int) int {
+	if pid <= 0 {
+		return 0
+	}
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || kp == nil {
+		return 0
+	}
+	return int(kp.Eproc.Ppid)
+}
+
 // Children 返回进程此刻的直接子进程。只问这一个进程，不读全系统的进程表：
 // 窗口每几秒统计一次终端的进程树，读整张表每次要分配几百 KB。
 func Children(pid int) []int {

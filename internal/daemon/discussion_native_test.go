@@ -1180,3 +1180,199 @@ func TestCanResumeNativeSessionGrokRequiresTranscript(t *testing.T) {
 		t.Fatal("claude member with NativeSessionID should resume even without NativeTranscriptPath")
 	}
 }
+
+// 复现 12-21 2447 事故：Antigravity 长命令切入后台（Tool is running as a background task）后，
+// 模型输出过渡播报并进入 BackgroundWait=true 等待后台唤醒时，绝不能把过渡播报提前定稿；
+// 待后台结束且模型输出终态报告（BackgroundWait=false）后再定稿，且正文不含之前的过渡播报。
+func TestNativeBotPendingBackgroundTaskDelaysCompletion(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	oldWaits := nativeReplyRetryWaits
+	discIdleInterruptGrace = 20 * time.Millisecond
+	nativeReplyRetryWaits = []time.Duration{5 * time.Millisecond}
+	t.Cleanup(func() {
+		discIdleInterruptGrace = oldGrace
+		nativeReplyRetryWaits = oldWaits
+	})
+
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name: "猎荒者BG", Agent: "antigravity", DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	const sid = "bg-task-native-sid"
+	transcript := filepath.Join(t.TempDir(), "bg-task-agy.jsonl")
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: bot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{
+			Status:         agent.StatusWorking,
+			SessionID:      sid,
+			TranscriptPath: transcript,
+			At:             time.Now(),
+		})
+		return s, nil
+	}
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "查一下流水不一致",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+
+	m, _ := d.store.Member(member.ID)
+	s := d.liveSession(m.Worker)
+	if s == nil {
+		t.Fatal("missing live worker session")
+	}
+
+	// 1. 工具转入后台，模型发出过渡语并处于 BackgroundWait=true：必须保持 ExecRunning，绝不提前结单
+	step1 := `{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-21T12:50:00Z","content":"查一下流水不一致"}` + "\n" +
+		`{"step_index":1,"type":"GENERIC","status":"DONE","created_at":"2026-12-21T12:54:17Z","content":"Created At: 2026-12-21T20:54:17+08:00\nTool is running as a background task with task id: bg-task-native-sid/task-2508"}` + "\n" +
+		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-21T12:54:36Z","content":"正在拉取上周 6 个房间的服务端日志核实原因。"}` + "\n"
+	if err := os.WriteFile(transcript, []byte(step1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.noteBusy(time.Now())
+	time.Sleep(5 * time.Millisecond)
+	d.setAgent(s, host.AgentState{
+		Status:         agent.StatusIdle,
+		Event:          "Stop",
+		SessionID:      sid,
+		TranscriptPath: transcript,
+		BackgroundWait: true,
+		At:             time.Now(),
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+	if active, _ := d.store.ActiveExecutions(); len(active) != 1 || active[0].State != store.ExecRunning {
+		t.Fatalf("pending background task progress reply must not auto-complete early: active=%+v", active)
+	}
+
+	// 2. 后台任务完成以真实 Antigravity SYSTEM_MESSAGE(source=SYSTEM) 落盘，
+	// 即使本轮因其他守护/定时器导致 BackgroundWait 仍为 true，完成后也应自动定稿且剥离唤醒前过渡语（H3 回归）
+	step2 := step1 +
+		`{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-21T12:56:00Z","content":"<SYSTEM_MESSAGE>\n[Message] sender=bg-task-native-sid/task-2508 content=Task id \"bg-task-native-sid/task-2508\" finished with result:\nCommand exited with code 0.\nlog result"}` + "\n" +
+		`{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-21T12:56:10Z","content":"**原因定位**：报表口径差异（非丢数据）。"}` + "\n"
+	if err := os.WriteFile(transcript, []byte(step2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.noteBusy(time.Now())
+	time.Sleep(5 * time.Millisecond)
+	d.setAgent(s, host.AgentState{
+		Status:         agent.StatusIdle,
+		Event:          "Stop",
+		SessionID:      sid,
+		TranscriptPath: transcript,
+		BackgroundWait: true,
+		At:             time.Now(),
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ := d.store.DiscMessages(disc.Key, 0, 20)
+	var gotReply string
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			gotReply = msg.Body
+		}
+	}
+	if gotReply != "**原因定位**：报表口径差异（非丢数据）。" {
+		t.Fatalf("final reply = %q, want clean terminal reply without progress prefix", gotReply)
+	}
+}
+
+func TestSweepStuckRunningExecutionTimeoutAndApprovalExemption(t *testing.T) {
+	oldTimeout := discStuckExecTimeout
+	discStuckExecTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { discStuckExecTimeout = oldTimeout })
+
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name: "超时测试Bot", Agent: "antigravity", DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: bot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+		return s, nil
+	}
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "模拟卡死",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+
+	m, _ := d.store.Member(member.ID)
+	s := d.liveSession(m.Worker)
+	if s == nil {
+		t.Fatal("missing live worker session")
+	}
+
+	// 1. 审批挂起期间绝不因超时误杀
+	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, func() {})
+	holdDone := make(chan struct{})
+	holdCtx, holdCancel := context.WithCancel(context.Background())
+	holdPayload := mustJSON(map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "git push origin main"}},
+	})
+	go func() {
+		defer close(holdDone)
+		_ = d.perms.Hold(holdCtx, s.ID, "antigravity", holdPayload, nil, nil)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for !d.perms.HasPending(s.ID) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(discStuckExecTimeout + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+	if active, _ := d.store.ActiveExecutions(); len(active) != 1 || active[0].State != store.ExecRunning {
+		holdCancel()
+		<-holdDone
+		t.Fatalf("execution waiting on permission approval must not time out: active=%+v", active)
+	}
+	holdCancel()
+	<-holdDone
+
+	// 2. 审批解除且超过无进展超时阈值后，自动熔断为 interrupted 释放队列
+	time.Sleep(discStuckExecTimeout + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+	if active, _ := d.store.ActiveExecutions(); len(active) != 0 {
+		t.Fatalf("stuck execution should be interrupted and cleared, active=%+v", active)
+	}
+	exes, _ := d.store.Executions(disc.Key)
+	if len(exes) == 0 || exes[len(exes)-1].State != store.ExecInterrupted || exes[len(exes)-1].Reason != "execution timed out without progress" {
+		t.Fatalf("unexpected final execution state: %+v", exes)
+	}
+}

@@ -35,6 +35,32 @@ func Resident(pid int) uint64 {
 	return parseProcStatusRSS(data)
 }
 
+// Parent 返回进程此刻的父进程 PID（读取 /proc/<pid>/status 的 PPid 字段）；取不到时返回 0。
+func Parent(pid int) int {
+	if pid <= 0 {
+		return 0
+	}
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "PPid:") {
+			continue
+		}
+		fields := strings.Fields(line[len("PPid:"):])
+		if len(fields) == 0 {
+			return 0
+		}
+		ppid, err := strconv.Atoi(fields[0])
+		if err != nil || ppid <= 0 {
+			return 0
+		}
+		return ppid
+	}
+	return 0
+}
+
 // Children 返回进程此刻的直接子进程 PID（读取 /proc/<pid>/task/*/children，不扫描全系统进程表）。
 func Children(pid int) []int {
 	if pid <= 0 {

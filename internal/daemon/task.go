@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -120,6 +121,12 @@ func (d *Daemon) taskNotify() {
 
 // --- 派发
 
+// maxDispatchedTasksPerDiscussion 是同一讨论通过 --dispatch 并发在途托管子任务的默认上限。
+var maxDispatchedTasksPerDiscussion = 3
+
+// originWorkerReclaimGrace 是托管子任务结束后自动关闭子 worker 终端释放内存的宽限时间。
+var originWorkerReclaimGrace = 90 * time.Second
+
 type taskStartParams struct {
 	Caller    string   `json:"caller"` // 调用方终端（POSSE_TERMINAL_ID），即派发方
 	Cwd       string   `json:"cwd"`
@@ -133,12 +140,14 @@ type taskStartParams struct {
 	LegacyRID string   `json:"roleId,omitempty"`
 	Agent     string   `json:"agent"`
 	agent.Model
-	Command []string `json:"command"` // 不用 agent 时直接运行的命令
-	Title   string   `json:"title"`
-	Spec    string   `json:"spec"`
-	Group   string   `json:"group"`
-	Cols    int      `json:"cols"`
-	Rows    int      `json:"rows"`
+	Command  []string `json:"command"` // 不用 agent 时直接运行的命令
+	Title    string   `json:"title"`
+	Spec     string   `json:"spec"`
+	Group    string   `json:"group"`
+	Dispatch bool     `json:"dispatch,omitempty"` // 讨论主会话托管派单模式：daemon 强制 readonly + 同工作区 + 并发上限 + origin 回传
+	ReplyTo  string   `json:"replyTo,omitempty"`  // 可选：托管派单对应的原始飞书消息 ID（om_xxx）
+	Cols     int      `json:"cols"`
+	Rows     int      `json:"rows"`
 }
 
 func mapRolePermissionToAgent(perm string) string {
@@ -165,6 +174,83 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "spec required")
 	}
 	roleSel := cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.Bot), strings.TrimSpace(p.LegacyRID), strings.TrimSpace(p.Role))
+	var dispatchOrigin *store.TaskOrigin
+	if p.Dispatch {
+		if isDesktopRequest(ctx) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch is only allowed from an active discussion worker")
+		}
+		// 串行化托管派单并发上限检查与原子建单，杜绝同轮并发请求绕过 3 并发上限
+		d.dispatchMu.Lock()
+		defer d.dispatchMu.Unlock()
+
+		callerInfo, cerr := d.resolveRoleCaller(ctx, p.Caller)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if _, hasPeer := rpc.PeerPID(ctx); hasPeer && !callerInfo.FromPeerPID {
+			return nil, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a verified live discussion worker process")
+		}
+		if callerInfo.TerminalID == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch requires a live discussion worker caller")
+		}
+		if callerInfo.IsReadOnly {
+			return nil, rpc.Errorf(rpc.CodeConflict, "read-only role cannot nest managed dispatch")
+		}
+		m, merr := d.store.MemberByWorker(callerInfo.TerminalID)
+		if merr != nil || m.Discussion == "" {
+			return nil, rpc.Errorf(rpc.CodeConflict, "managed dispatch is only allowed from an active discussion member")
+		}
+		if roleSel == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch requires --role")
+		}
+		if len(p.Command) > 0 || p.Worktree != "" || p.Base != "" || len(p.Repos) > 0 || p.Workspace != "" || p.Agent != "" || !p.Model.IsZero() {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch forbids worktree, workspace, agent, model, or command overrides")
+		}
+		running, rerr := d.store.RunningTaskOriginsForDiscussion(m.Discussion)
+		if rerr != nil {
+			return nil, rpc.Errorf(rpc.CodeInternal, "check active dispatched tasks: %v", rerr)
+		}
+		if maxDispatchedTasksPerDiscussion > 0 && len(running) >= maxDispatchedTasksPerDiscussion {
+			return nil, rpc.Errorf(rpc.CodeConflict, "too many active dispatched tasks (%d/%d); wait for one to finish", len(running), maxDispatchedTasksPerDiscussion)
+		}
+		// 锁定调用方当前工作区，禁止借 cwd 越界到其他项目
+		p.Caller = callerInfo.TerminalID
+		p.Workspace = m.WorkspaceID
+		p.Cwd = ""
+		var originExec, quoteMsgID, threadID, originReplyTo string
+		if m.TaskID != "" {
+			if ax, axerr := d.store.ActiveExecutionForTask(m.TaskID); axerr == nil {
+				originExec = ax.ID
+				quoteMsgID = ax.Message
+			}
+		}
+		if originExec != "" {
+			if oc, ocerr := d.store.LarkCard("exec", originExec); ocerr == nil {
+				originReplyTo = strings.TrimSpace(oc.ReplyTo)
+				threadID = strings.TrimSpace(oc.ThreadID)
+			}
+		}
+		replyTo := strings.TrimSpace(p.ReplyTo)
+		if replyTo == "" {
+			replyTo = originReplyTo
+		}
+		if replyTo != "" {
+			if !isValidLarkMessageID(replyTo) {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid replyTo message id %q", replyTo)
+			}
+			if replyTo != originReplyTo && !d.store.DiscussionHasLarkMessage(m.Discussion, replyTo) {
+				return nil, rpc.Errorf(rpc.CodeConflict, "replyTo %q does not belong to discussion %s", replyTo, m.Discussion)
+			}
+		}
+		dispatchOrigin = &store.TaskOrigin{
+			DiscussionKey: m.Discussion,
+			MemberID:      m.ID,
+			OriginExec:    originExec,
+			ReplyTo:       replyTo,
+			ThreadID:      threadID,
+			QuoteMsgID:    quoteMsgID,
+		}
+	}
 	var rolePtr *store.Bot
 	var taskPerm string
 	if roleSel != "" {
@@ -179,6 +265,9 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 		taskPerm = r.Permission
 		if taskPerm == "" {
 			taskPerm = store.BotPermAsk
+		}
+		if p.Dispatch && taskPerm != store.BotPermReadOnly {
+			return nil, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target role (got %q)", taskPerm)
 		}
 		roleAgent := agent.NormalizeName(r.Agent)
 		if p.Agent == "" {
@@ -273,14 +362,14 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 			m.Permission = mapRolePermissionToAgent(taskPerm)
 			m.NotesDir = notesDir
 		}
-		s, err = d.startAgentLockedValidatedWithRole(w, dir, p.Agent, m, workerPromptWithRole(t, w, rolePtr, roleSoul, roleMem), p.Cols, p.Rows, roleID, env...)
+		s, err = d.startAgentLockedValidatedWithRole(w, dir, p.Agent, m, workerPromptWithRole(t, w, rolePtr, roleSoul, roleMem, dispatchOrigin != nil), p.Cols, p.Rows, roleID, env...)
 	}
 	if err != nil {
 		d.handoff.startMu.RUnlock()
 		return nil, err
 	}
 	t.Worker = s.ID
-	addErr := d.store.AddTask(t)
+	addErr := d.store.AddTaskWithOrigin(t, dispatchOrigin)
 	d.handoff.startMu.RUnlock()
 	if addErr != nil {
 		// 先释放 startMu 读锁再关会话，保持 lockTerminal 始终在 startMu 外层。
@@ -352,10 +441,10 @@ func (d *Daemon) taskDepth(terminalID string) int {
 
 // workerPrompt 是交给 worker 的完整提示：怎么和派发方通信，然后是任务本身。
 func workerPrompt(t store.Task, w store.Workspace) string {
-	return workerPromptWithRole(t, w, nil, "", "")
+	return workerPromptWithRole(t, w, nil, "", "", false)
 }
 
-func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Bot, roleSoul, roleMemory string) string {
+func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Bot, roleSoul, roleMemory string, isOrigin bool) string {
 	who := "another agent"
 	if t.Coordinator == "" {
 		who = "the user, who follows this task in the Posse window"
@@ -363,8 +452,12 @@ func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Bot, role
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are a worker dispatched through Posse. Task ID: %s.\n", t.ID)
 	fmt.Fprintf(&b, "Your coordinator is %s. It cannot see this terminal, so reach it only with these shell commands:\n\n", who)
-	fmt.Fprintf(&b, "posse task ask %s [--choice \"<option>\"]... [--multi] \"<question>\"\n", t.ID)
-	b.WriteString("  Ask the coordinator and wait; the command prints the answer. Use it instead of asking here or with a question tool: nobody is watching this terminal. It waits up to 9 minutes, so give your shell tool a 10-minute timeout; if it times out, run the command it prints to keep waiting on the same question.\n\n")
+	if isOrigin {
+		b.WriteString("Do NOT call `posse task ask` (disabled for managed read-only subtasks). If any input is missing or uncertain, write it under an open-questions section in your report and finish with `posse task done`.\n\n")
+	} else {
+		fmt.Fprintf(&b, "posse task ask %s [--choice \"<option>\"]... [--multi] \"<question>\"\n", t.ID)
+		b.WriteString("  Ask the coordinator and wait; the command prints the answer. Use it instead of asking here or with a question tool: nobody is watching this terminal. It waits up to 9 minutes, so give your shell tool a 10-minute timeout; if it times out, run the command it prints to keep waiting on the same question.\n\n")
+	}
 	fmt.Fprintf(&b, "posse task check %s\n", t.ID)
 	b.WriteString("  Read follow-up notes from the coordinator. Run it at natural checkpoints and once more right before reporting.\n\n")
 	fmt.Fprintf(&b, "posse task done %s --summary \"<3 sentences: what you did, what you found, what is left>\" [--report <file>] [--failed]\n", t.ID)
@@ -548,6 +641,147 @@ func authorizeWorker(t store.Task, caller string) error {
 	return nil
 }
 
+// isValidLarkMessageID 校验飞书 message_id 格式（om_ 开头 + 字母数字下划线连字符），拒绝 CLI 选项注入。
+func isValidLarkMessageID(id string) bool {
+	if len(id) < 4 || len(id) > 128 || !strings.HasPrefix(id, "om_") {
+		return false
+	}
+	for i := 3; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// authorizeTaskCoordinator 校验派发方控制权限：
+// 先经 resolveRoleCaller 按内核 peerPID 解析真实调用方，防止只读子进程 env -u POSSE_TERMINAL_ID 绕过；
+// 托管 origin 任务仅允许同讨论内对应的非只读主控成员（或宿主机外部/桌面用户）控制。
+func (d *Daemon) authorizeTaskCoordinator(ctx context.Context, t store.Task, caller string) error {
+	info, cerr := d.resolveRoleCaller(ctx, caller)
+	if cerr != nil {
+		return cerr
+	}
+	if _, hasPeer := rpc.PeerPID(ctx); hasPeer && !isDesktopRequest(ctx) && strings.TrimSpace(caller) != "" && !info.FromPeerPID {
+		return rpc.Errorf(rpc.CodeConflict, "caller terminal %s is not verified by peer process", caller)
+	}
+	if origin, err := d.store.TaskOrigin(t.ID); err == nil {
+		if info.TerminalID == "" {
+			return nil
+		}
+		if info.IsReadOnly {
+			return rpc.Errorf(rpc.CodeConflict, "read-only role %s cannot control dispatched task %s", info.TerminalID, t.ID)
+		}
+		if m, merr := d.store.MemberByWorker(info.TerminalID); merr == nil && m.Discussion == origin.DiscussionKey && m.ID == origin.MemberID {
+			return nil
+		}
+		return rpc.Errorf(rpc.CodeConflict, "task %s belongs to discussion %s member %s, not caller %s", t.ID, origin.DiscussionKey, origin.MemberID, info.TerminalID)
+	}
+	return authorizeCoordinator(t, info.TerminalID)
+}
+
+// cancelOriginTasksForDiscussion 在飞书 /new 重置或讨论归档时同步关闭该讨论下全部在途托管子任务与子终端，
+// 防止旧子任务继续消耗内存/额度或在共享讨论重置后把旧结果回传进新会话。
+func (d *Daemon) cancelOriginTasksForDiscussion(discKey, memberID, reason string) {
+	if discKey == "" || d.store == nil {
+		return
+	}
+	origins, err := d.store.RunningTaskOriginsForDiscussion(discKey)
+	if err != nil || len(origins) == 0 {
+		return
+	}
+	now := time.Now()
+	for _, o := range origins {
+		if memberID != "" && o.MemberID != memberID {
+			continue
+		}
+		t, terr := d.store.Task(o.TaskID)
+		if terr != nil || t.Status != store.TaskRunning {
+			continue
+		}
+		_, _ = d.store.FinishTask(t.ID, store.TaskStopped, reason, "", now)
+		if t.Worker != "" {
+			d.perms.CancelTerminal(t.Worker)
+			if s := d.liveSession(t.Worker); s != nil && s.Running() {
+				d.closeSession(s, 2*time.Second)
+			}
+		}
+	}
+}
+
+// deliverOriginTaskResult 将托管子任务（task_origins）的终态直接投递回原讨论生成一条全新真实 exec，
+// 不走 PTY/Stop hook 唤醒（彻底杜绝 Stop hook 串台，且每个结果自带真实 exec 跑通确认回填）。
+func (d *Daemon) deliverOriginTaskResult(t store.Task, origin store.TaskOrigin, status, summary, report string) {
+	disc, err := d.store.Discussion(origin.DiscussionKey)
+	if err != nil || disc.Status != store.DiscussionActive {
+		return
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Managed subtask %s %s]\n", t.ID, status)
+	if t.Title != "" {
+		fmt.Fprintf(&b, "Title: %s\n", t.Title)
+	}
+	if origin.ReplyTo != "" {
+		fmt.Fprintf(&b, "Origin Feishu message_id: %s\n", origin.ReplyTo)
+	}
+	if strings.TrimSpace(summary) != "" {
+		fmt.Fprintf(&b, "\nSummary:\n%s\n", strings.TrimSpace(summary))
+	}
+	if strings.TrimSpace(report) != "" {
+		fmt.Fprintf(&b, "\nReport file: %s\n", strings.TrimSpace(report))
+	}
+	b.WriteString("\nRead the report above and output the final Feishu Card 2.0 response for this ticket directly.")
+
+	_, xs, _, perr := d.store.PostMessageMulti(store.PostInput{
+		Discussion: origin.DiscussionKey,
+		Body:       strings.TrimSpace(b.String()),
+		Quote:      origin.QuoteMsgID,
+		Target:     origin.MemberID,
+		Targets:    []string{origin.MemberID},
+		ClientID:   "origin-result-" + t.ID + "-" + status,
+		At:         time.Now(),
+	})
+	if perr != nil {
+		log.Printf("task %s: deliver origin result to discussion %s: %v", t.ID, origin.DiscussionKey, perr)
+		return
+	}
+	// 无条件为新 exec 登记所属飞书绑定、原报障 reply_to 与 thread_id（使用专用状态 origin_result，
+	// 既让 SyncTarget 在群聊下即使省略 --reply-to 也能正确发卡，又避免被网关误判为 silentTriage 吞掉异常错误卡）。
+	if bind, ok := d.activeLarkBinding(origin.DiscussionKey); ok {
+		for _, x := range xs {
+			_ = d.store.SaveLarkCard(store.LarkCard{
+				Kind: "exec", RefID: x.ID, BotID: bind.BotID, ChatID: bind.ChatID,
+				ReplyTo: origin.ReplyTo, ThreadID: origin.ThreadID, DiscussionKey: origin.DiscussionKey, Status: "origin_result",
+			})
+		}
+	}
+	d.taskNotify()
+	d.discKick()
+}
+
+// scheduleOriginWorkerReclaim 在托管子任务结束后按宽限自动关闭其 worker 终端释放内存（H2）。
+func (d *Daemon) scheduleOriginWorkerReclaim(taskID, workerID string) {
+	if workerID == "" {
+		return
+	}
+	grace := originWorkerReclaimGrace
+	if grace <= 0 {
+		grace = time.Second
+	}
+	time.AfterFunc(grace, func() {
+		if d.stopping.Load() || d.store == nil {
+			return
+		}
+		if t, err := d.store.Task(taskID); err == nil && t.Status == store.TaskRunning {
+			return
+		}
+		if s := d.liveSession(workerID); s != nil && s.Running() {
+			d.closeSession(s, 2*time.Second)
+		}
+	})
+}
+
 // 回复和指挥必须来自派发方；用户（终端之外或界面）可以接手任何任务
 func authorizeCoordinator(t store.Task, caller string) error {
 	if caller != "" && caller != t.Coordinator {
@@ -608,6 +842,14 @@ func (d *Daemon) taskDone(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, rpc.Errorf(rpc.CodeConflict, "task %s is already %s", t.ID, t.Status)
 	}
 	done := store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "done", Body: p.Summary, Outcome: status, CreatedAt: time.Now()}
+	if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
+		// 托管子任务不走 PTY/Stop hook 唤醒协调者，直接往讨论投递新请求并宽限回收子终端
+		_ = d.store.AddMessage(done)
+		t, _ = d.store.Task(t.ID)
+		d.deliverOriginTaskResult(t, origin, status, p.Summary, p.Report)
+		d.scheduleOriginWorkerReclaim(t.ID, t.Worker)
+		return d.taskInfo(t, nil, nil), nil
+	}
 	if err := d.postMessage(t, done); err != nil {
 		return nil, err
 	}
@@ -677,6 +919,9 @@ func (d *Daemon) taskAsk(ctx context.Context, raw json.RawMessage) (any, error) 
 				return nil, err
 			}
 		} else {
+			if _, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
+				return nil, rpc.Errorf(rpc.CodeConflict, "dispatched read-only subtask cannot use posse task ask; record open questions in your report and run posse task done")
+			}
 			if t.Status != store.TaskRunning {
 				return nil, rpc.Errorf(rpc.CodeConflict, "task %s is already %s", t.ID, t.Status)
 			}
@@ -864,7 +1109,7 @@ func (d *Daemon) taskReply(ctx context.Context, raw json.RawMessage) (any, error
 	if err != nil {
 		return nil, err
 	}
-	if err := authorizeCoordinator(t, p.Caller); err != nil {
+	if err := d.authorizeTaskCoordinator(ctx, t, p.Caller); err != nil {
 		return nil, err
 	}
 	if t.DiscussionID != "" {
@@ -904,7 +1149,7 @@ func (d *Daemon) taskSend(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := authorizeCoordinator(t, p.Caller); err != nil {
+	if err := d.authorizeTaskCoordinator(ctx, t, p.Caller); err != nil {
 		return nil, err
 	}
 	if t.DiscussionID != "" {
@@ -983,7 +1228,7 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	if err != nil {
 		return nil, err
 	}
-	if err := authorizeCoordinator(t, p.Caller); err != nil {
+	if err := d.authorizeTaskCoordinator(ctx, t, p.Caller); err != nil {
 		return nil, err
 	}
 	_, finish, err := d.beginWorkspaceOperation(ctx)
@@ -1056,6 +1301,11 @@ func (d *Daemon) workerGone(terminalID, reason string) {
 		if ok, err := d.store.EndTask(t.ID, store.TaskExited, &exit, store.ExecInterrupted, reason, true, time.Now()); err == nil && ok {
 			d.taskNotify()
 			d.onScheduleTaskEnded(t.ID, store.TaskExited, reason, "", false)
+			if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
+				t, _ = d.store.Task(t.ID)
+				d.deliverOriginTaskResult(t, origin, store.TaskExited, "worker exited unexpectedly: "+reason, "")
+				continue
+			}
 			go d.deliver(t.Coordinator)
 		}
 	}
@@ -1121,6 +1371,10 @@ func (d *Daemon) nudgeTextFor(terminalID string, viaHook, nativeOnly bool) (text
 	if !nativeOnly {
 		msgs, _ := d.store.Inbox(store.Inbox{Coordinator: &terminalID, Unread: true, Unnudged: true})
 		for _, m := range msgs {
+			// 托管 origin 任务通过讨论投递结果，绝不走 PTY/Stop hook 注入协调者终端（防跨单串台 B1）
+			if _, oerr := d.store.TaskOrigin(m.TaskID); oerr == nil {
+				continue
+			}
 			ids = append(ids, m.ID)
 			switch m.Kind {
 			case "done":

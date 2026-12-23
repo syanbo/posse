@@ -59,6 +59,8 @@ func cmdTaskStart(e *env, args []string) error {
 	worktree := fs.String("worktree", "", "")
 	base := fs.String("base", "", "")
 	repos := fs.String("repos", "", "")
+	dispatch := fs.Bool("dispatch", false, "")
+	replyTo := fs.String("reply-to", "", "")
 	pos, command, err := splitCommand(fs, args)
 	if err != nil {
 		return err
@@ -77,6 +79,12 @@ func cmdTaskStart(e *env, args []string) error {
 	cwd, _ := os.Getwd()
 	params := map[string]any{"caller": caller(), "cwd": cwd, "role": *roleName, "agent": *agentName, "model": *model, "effort": *effort, "command": command, "title": *title,
 		"spec": text, "workspace": *ws, "worktree": *worktree, "base": *base, "repos": splitList(*repos)}
+	if *dispatch {
+		params["dispatch"] = true
+	}
+	if strings.TrimSpace(*replyTo) != "" {
+		params["replyTo"] = strings.TrimSpace(*replyTo)
+	}
 	if fastOpt != nil {
 		params["fast"] = *fastOpt
 	}

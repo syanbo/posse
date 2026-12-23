@@ -93,7 +93,127 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id);
 CREATE INDEX IF NOT EXISTS messages_reply ON messages(reply_to);
+CREATE TABLE IF NOT EXISTS task_origins (
+	task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+	discussion_key TEXT NOT NULL,
+	member_id TEXT NOT NULL,
+	origin_exec TEXT NOT NULL DEFAULT '',
+	reply_to TEXT NOT NULL DEFAULT '',
+	thread_id TEXT NOT NULL DEFAULT '',
+	quote_msg_id TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_origins_disc ON task_origins(discussion_key);
 `
+
+// TaskOrigin 记录由讨论主会话通过 --dispatch 派出的托管只读子任务归属。
+// 归属绑定在 discussion_key + member_id 上而非易逝终端 ID，防止主会话重启/停止后子任务变孤儿。
+type TaskOrigin struct {
+	TaskID        string    `json:"taskId"`
+	DiscussionKey string    `json:"discussionKey"`
+	MemberID      string    `json:"memberId"`
+	OriginExec    string    `json:"originExec,omitempty"`
+	ReplyTo       string    `json:"replyTo,omitempty"`
+	ThreadID      string    `json:"threadId,omitempty"`
+	QuoteMsgID    string    `json:"quoteMsgId,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
+}
+
+func saveTaskOrigin(db execer, o TaskOrigin) error {
+	if o.CreatedAt.IsZero() {
+		o.CreatedAt = time.Now()
+	}
+	_, err := db.Exec(
+		`INSERT INTO task_origins(task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?)
+		 ON CONFLICT(task_id) DO UPDATE SET discussion_key=excluded.discussion_key, member_id=excluded.member_id, origin_exec=excluded.origin_exec, reply_to=excluded.reply_to, thread_id=excluded.thread_id, quote_msg_id=excluded.quote_msg_id`,
+		o.TaskID, o.DiscussionKey, o.MemberID, o.OriginExec, o.ReplyTo, o.ThreadID, o.QuoteMsgID, ms(o.CreatedAt),
+	)
+	return err
+}
+
+func (s *Store) SaveTaskOrigin(o TaskOrigin) error { return saveTaskOrigin(s.db, o) }
+
+// AddTaskWithOrigin 在单个 SQLite 事务内原子写入任务与托管归属记录，
+// 消除子进程瞬时退出触发 workerGone 时尚未写入 task_origins 的跨事务窗口。
+func (s *Store) AddTaskWithOrigin(t Task, origin *TaskOrigin) error {
+	if origin == nil {
+		return addTask(s.db, t)
+	}
+	return s.withTx(func(tx *sql.Tx) error {
+		if err := addTask(tx, t); err != nil {
+			return err
+		}
+		o := *origin
+		o.TaskID = t.ID
+		return saveTaskOrigin(tx, o)
+	})
+}
+
+func (s *Store) TaskOrigin(taskID string) (TaskOrigin, error) {
+	var o TaskOrigin
+	var created int64
+	err := s.reader().QueryRow(
+		`SELECT task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,created_at FROM task_origins WHERE task_id=?`,
+		taskID,
+	).Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return o, ErrNotFound
+	}
+	o.CreatedAt = fromMS(created)
+	return o, err
+}
+
+func (s *Store) RunningTaskOriginsForDiscussion(discKey string) ([]TaskOrigin, error) {
+	rows, err := s.reader().Query(
+		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.created_at
+		 FROM task_origins o
+		 JOIN tasks t ON t.id = o.task_id
+		 WHERE o.discussion_key=? AND t.status=?
+		 ORDER BY o.created_at ASC`,
+		discKey, TaskRunning,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskOrigin
+	for rows.Next() {
+		var o TaskOrigin
+		var created int64
+		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &created); err != nil {
+			return nil, err
+		}
+		o.CreatedAt = fromMS(created)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AllRunningTaskOrigins() ([]TaskOrigin, error) {
+	rows, err := s.reader().Query(
+		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.created_at
+		 FROM task_origins o
+		 JOIN tasks t ON t.id = o.task_id
+		 WHERE t.status=?
+		 ORDER BY o.created_at ASC`,
+		TaskRunning,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskOrigin
+	for rows.Next() {
+		var o TaskOrigin
+		var created int64
+		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &created); err != nil {
+			return nil, err
+		}
+		o.CreatedAt = fromMS(created)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
 
 const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,bot_id,permission,model,effort,fast,grp,status,summary,report,created_at,ended_at,discussion_id`
 

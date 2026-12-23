@@ -13,22 +13,115 @@ import (
 
 // ScratchRoots 定义自动放行允许写入的临时目录、讨论目录根及机器人级只读策略（测试与 daemon 可直接注入）。
 type ScratchRoots struct {
-	TmpDir         string   // 默认 "/tmp"
-	NotesDir       string   // 默认 os.Getenv("POSSE_NOTES")
-	DiscussionsDir string   // 可选直接覆盖；为空时取 filepath.Join(NotesDir, "discussions")
-	TaskID         string   // 可选任务 ID（默认 os.Getenv("POSSE_TASK_ID")），用于放行 $POSSE_NOTES/tasks/<TaskID>/ 报告写入
-	ReadOnlyHosts  []string // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
-	TrustedScripts []string // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
+	TmpDir            string   // 默认 "/tmp"
+	NotesDir          string   // 默认 os.Getenv("POSSE_NOTES")
+	DiscussionsDir    string   // 可选直接覆盖；为空时取 filepath.Join(NotesDir, "discussions")
+	TaskID            string   // 可选任务 ID（默认 os.Getenv("POSSE_TASK_ID")），用于放行 $POSSE_NOTES/tasks/<TaskID>/ 报告写入
+	ReadOnlyHosts     []string // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
+	TrustedScripts    []string // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
+	AllowedMCPServers []string // 允许在 ask/readonly 下免审批放行的 MCP server 名称白名单（默认空 = 全部拦）
 }
 
 // DefaultScratchRoots 返回当前进程环境下的默认临时目录、讨论/任务笔记目录根及飞书 worker 注入的只读白名单策略。
 func DefaultScratchRoots() ScratchRoots {
 	return ScratchRoots{
-		TmpDir:         "/tmp",
-		NotesDir:       strings.TrimSpace(os.Getenv("POSSE_NOTES")),
-		TaskID:         strings.TrimSpace(os.Getenv("POSSE_TASK_ID")),
-		ReadOnlyHosts:  splitEnvList(os.Getenv("POSSE_LARK_READONLY_HOSTS"), ","),
-		TrustedScripts: splitEnvList(os.Getenv("POSSE_LARK_TRUSTED_SCRIPTS"), ":"),
+		TmpDir:            "/tmp",
+		NotesDir:          strings.TrimSpace(os.Getenv("POSSE_NOTES")),
+		TaskID:            strings.TrimSpace(os.Getenv("POSSE_TASK_ID")),
+		ReadOnlyHosts:     splitEnvList(os.Getenv("POSSE_LARK_READONLY_HOSTS"), ","),
+		TrustedScripts:    splitEnvList(os.Getenv("POSSE_LARK_TRUSTED_SCRIPTS"), ":"),
+		AllowedMCPServers: splitEnvList(os.Getenv("POSSE_LARK_ALLOWED_MCP_SERVERS"), ","),
+	}
+}
+
+var mcpServerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// CleanMCPServerNames 校验并清洗允许免审批放行的 MCP server 白名单（拒绝通配符与非法字符）。
+func CleanMCPServerNames(raw []string) ([]string, bool) {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if !mcpServerNameRe.MatchString(s) {
+			return nil, false
+		}
+		low := strings.ToLower(s)
+		if seen[low] {
+			continue
+		}
+		seen[low] = true
+		out = append(out, s)
+	}
+	return out, true
+}
+
+// IsAllowedMCPToolCall 判断当前 MCP 工具调用是否命中机器人显式配置的 MCP server 白名单。
+// Antigravity 支持 Lazy（call_mcp_tool + args.ServerName）与 Eager（mcp_<server>_<tool>）；
+// Claude 支持 mcp__<server>__<tool>。未命中或白名单为空一律返回 false。
+func IsAllowedMCPToolCall(agentName, toolName string, args map[string]any, allowedServers []string) bool {
+	if len(allowedServers) == 0 || toolName == "" {
+		return false
+	}
+	allowed := make([]string, 0, len(allowedServers))
+	for _, s := range allowedServers {
+		s = strings.TrimSpace(s)
+		if mcpServerNameRe.MatchString(s) {
+			allowed = append(allowed, strings.ToLower(s))
+		}
+	}
+	if len(allowed) == 0 {
+		return false
+	}
+	switch NormalizeName(agentName) {
+	case "antigravity":
+		if toolName == "call_mcp_tool" {
+			srv, _ := args["ServerName"].(string)
+			srv = strings.ToLower(strings.TrimSpace(srv))
+			if srv == "" {
+				return false
+			}
+			for _, a := range allowed {
+				if srv == a {
+					return true
+				}
+			}
+			return false
+		}
+		lowTool := strings.ToLower(toolName)
+		if strings.HasPrefix(lowTool, "mcp_") {
+			rest := strings.TrimPrefix(lowTool, "mcp_")
+			for _, a := range allowed {
+				if strings.HasPrefix(rest, a+"_") && len(rest) > len(a)+1 {
+					return true
+				}
+			}
+		}
+		return false
+	case "claude":
+		lowTool := strings.ToLower(toolName)
+		if !strings.HasPrefix(lowTool, "mcp__") {
+			return false
+		}
+		rest := strings.TrimPrefix(lowTool, "mcp__")
+		sep := strings.Index(rest, "__")
+		if sep <= 0 || sep+2 >= len(rest) {
+			return false
+		}
+		srv := rest[:sep]
+		for _, a := range allowed {
+			if srv == a {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
 	}
 }
 
@@ -3512,6 +3605,304 @@ func overlapsWritableRoots(p string, writableRoots []string) bool {
 	return false
 }
 
+// IsSafeManagedDispatchCommandLine 校验 ask 外部审批模式下的托管派单命令形态（供 hook 快速放行，
+// 实际角色 readonly 属性、工作区锁定、并发上限与任务归属均由 daemon 强制二次裁决）：
+//  1. 仅允许单条无管道/重定向的 posse 命令（支持 `\` 续行、安全多行引号字符串，以及末尾单个单引号 heredoc `<<'SPEC'` / `<< 'SPEC'`，
+//     并严禁 heredoc 正文中间提前出现定界符行）；
+//  2. 仅允许 `posse task start --dispatch`（白名单 flag：--dispatch/--role/--title/--spec/--spec-file/--reply-to/--json，
+//     严禁裸位置参数及 --worktree/--workspace/--base/--repos/--agent/--model/--effort/--fast/--no-fast/--）、
+//     `posse task send k_xxx ...` 与 `posse task close k_xxx`。
+func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
+	cmdLine = strings.TrimSpace(cmdLine)
+	if cmdLine == "" || strings.ContainsAny(cmdLine, "\r\x00") {
+		return false
+	}
+	header, ok := splitSafeManagedDispatchHeader(cmdLine)
+	if !ok {
+		return false
+	}
+	toks, ok := parseManagedDispatchTokens(header)
+	if !ok || len(toks) < 3 {
+		return false
+	}
+	cmd, ok := resolveTrustedCommand(toks[0])
+	if !ok || cmd != "posse" {
+		return false
+	}
+	args := make([]string, 0, len(toks)-1)
+	for _, t := range toks[1:] {
+		args = append(args, t.val)
+	}
+	// 跳过前置 --json
+	i := 0
+	for i < len(args) && args[i] == "--json" {
+		i++
+	}
+	if i+1 >= len(args) || args[i] != "task" {
+		return false
+	}
+	sub := args[i+1]
+	rest := args[i+2:]
+	switch sub {
+	case "start":
+		hasDispatch := false
+		hasRole := false
+		for j := 0; j < len(rest); j++ {
+			a := rest[j]
+			if a == "--" || !strings.HasPrefix(a, "-") {
+				return false
+			}
+			if a == "--dispatch" || a == "--dispatch=true" {
+				hasDispatch = true
+				continue
+			}
+			if a == "--json" {
+				continue
+			}
+			name, hasEq := a, false
+			if eq := strings.IndexByte(a, '='); eq >= 0 {
+				name = a[:eq]
+				hasEq = true
+			}
+			switch name {
+			case "--role":
+				hasRole = true
+				if !hasEq {
+					j++
+					if j >= len(rest) {
+						return false
+					}
+				}
+			case "--title", "--spec", "--spec-file", "--reply-to":
+				if !hasEq {
+					j++
+					if j >= len(rest) {
+						return false
+					}
+				}
+			default:
+				return false
+			}
+		}
+		return hasDispatch && hasRole
+	case "send":
+		pos := make([]string, 0, len(rest))
+		for _, a := range rest {
+			if a == "--json" {
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				return false
+			}
+			pos = append(pos, a)
+		}
+		return len(pos) >= 2 && strings.HasPrefix(pos[0], "k_")
+	case "close":
+		pos := make([]string, 0, len(rest))
+		for _, a := range rest {
+			if a == "--json" {
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				return false
+			}
+			pos = append(pos, a)
+		}
+		return len(pos) == 1 && strings.HasPrefix(pos[0], "k_")
+	default:
+		return false
+	}
+}
+
+// splitSafeManagedDispatchHeader 解析托管派单命令的头部与可选单引号 heredoc：
+// 允许引号内换行与空白后的 `\` 续行，禁止任何未引用换行、管道/逻辑操作符/命令替换，
+// 并校验单引号 heredoc 仅在最后一行出现定界符（杜绝提前闭合后注入任意命令）。
+func splitSafeManagedDispatchHeader(cmdLine string) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(cmdLine))
+	var quote byte
+	prevWasSpace := false
+	for i := 0; i < len(cmdLine); i++ {
+		ch := cmdLine[i]
+		if quote == '\'' {
+			b.WriteByte(ch)
+			if ch == '\'' {
+				quote = 0
+			}
+			prevWasSpace = false
+			continue
+		}
+		if quote == '"' {
+			if ch == '`' || (ch == '$' && i+1 < len(cmdLine) && cmdLine[i+1] == '(') {
+				return "", false
+			}
+			if ch == '\\' {
+				if i+1 >= len(cmdLine) {
+					return "", false
+				}
+				b.WriteByte(ch)
+				i++
+				b.WriteByte(cmdLine[i])
+				continue
+			}
+			b.WriteByte(ch)
+			if ch == '"' {
+				quote = 0
+			}
+			prevWasSpace = false
+			continue
+		}
+		// 非引号上下文
+		if ch == '\\' {
+			if prevWasSpace && i+1 < len(cmdLine) && cmdLine[i+1] == '\n' {
+				i++
+				prevWasSpace = true
+				continue
+			}
+			if i+1 < len(cmdLine) && cmdLine[i+1] != '\n' {
+				b.WriteByte(ch)
+				i++
+				b.WriteByte(cmdLine[i])
+				prevWasSpace = false
+				continue
+			}
+			return "", false
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			prevWasSpace = false
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == '<' && i+1 < len(cmdLine) && cmdLine[i+1] == '<' {
+			// 仅允许命令头末尾的字面单引号 heredoc：`<<'DELIM'\n...\nDELIM` 或 `<< 'DELIM'\n...\nDELIM`
+			rest := cmdLine[i+2:]
+			nl := strings.IndexByte(rest, '\n')
+			if nl < 0 {
+				return "", false
+			}
+			spec := strings.TrimSpace(rest[:nl])
+			if len(spec) < 3 || spec[0] != '\'' || spec[len(spec)-1] != '\'' {
+				return "", false
+			}
+			delim := spec[1 : len(spec)-1]
+			if !isSafeHeredocDelim(delim) {
+				return "", false
+			}
+			body := strings.TrimRight(rest[nl+1:], "\n")
+			lines := strings.Split(body, "\n")
+			if len(lines) < 1 || lines[len(lines)-1] != delim {
+				return "", false
+			}
+			for _, line := range lines[:len(lines)-1] {
+				if line == delim {
+					return "", false
+				}
+			}
+			return strings.TrimSpace(b.String()), true
+		}
+		if ch == '\n' || ch == ';' || ch == '|' || ch == '&' || ch == '<' || ch == '>' || ch == '`' {
+			return "", false
+		}
+		if ch == '$' && i+1 < len(cmdLine) && cmdLine[i+1] == '(' {
+			return "", false
+		}
+		prevWasSpace = ch == ' ' || ch == '\t'
+		b.WriteByte(ch)
+	}
+	if quote != 0 {
+		return "", false
+	}
+	return strings.TrimSpace(b.String()), true
+}
+
+func isSafeHeredocDelim(delim string) bool {
+	if delim == "" || len(delim) > 64 {
+		return false
+	}
+	for i := 0; i < len(delim); i++ {
+		c := delim[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func parseManagedDispatchTokens(s string) ([]shellToken, bool) {
+	var toks []shellToken
+	for i := 0; i < len(s); {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		var b strings.Builder
+		quoted := false
+		for i < len(s) {
+			ch := s[i]
+			if ch == ' ' || ch == '\t' {
+				break
+			}
+			switch ch {
+			case '\'':
+				quoted = true
+				i++
+				closed := false
+				for i < len(s) {
+					if s[i] == '\'' {
+						i++
+						closed = true
+						break
+					}
+					b.WriteByte(s[i])
+					i++
+				}
+				if !closed {
+					return nil, false
+				}
+			case '"':
+				quoted = true
+				i++
+				closed := false
+				for i < len(s) {
+					if s[i] == '"' {
+						i++
+						closed = true
+						break
+					}
+					if s[i] == '\\' && i+1 < len(s) {
+						next := s[i+1]
+						if next == '"' || next == '\\' || next == '$' || next == '`' {
+							b.WriteByte(next)
+							i += 2
+							continue
+						}
+					}
+					b.WriteByte(s[i])
+					i++
+				}
+				if !closed {
+					return nil, false
+				}
+			case '\\':
+				if i+1 >= len(s) {
+					return nil, false
+				}
+				b.WriteByte(s[i+1])
+				i += 2
+			default:
+				b.WriteByte(ch)
+				i++
+			}
+		}
+		toks = append(toks, shellToken{val: b.String(), quoted: quoted})
+	}
+	return toks, true
+}
+
+// isTrustedScriptCall 检查命令行是否直接调用白名单脚本。
 func isTrustedScriptCall(tokens []shellToken, roots ScratchRoots) bool {
 	if len(tokens) == 0 || len(roots.TrustedScripts) == 0 {
 		return false

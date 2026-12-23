@@ -1261,7 +1261,7 @@ func cmdHook(e *env, args []string) error {
 			hookReply = antigravityDenyDecision(reason)
 			return nil
 		}
-		if !externalApprovalEnabled() || isSafeReadOnlyToolCall(socket, payload) {
+		if !externalApprovalEnabled() || isSafeReadOnlyToolCall(socket, payload) || isSafeManagedDispatchToolCall(payload) {
 			hookReply = `{"decision":"allow"}`
 			return nil
 		}
@@ -1316,6 +1316,10 @@ func cmdHook(e *env, args []string) error {
 		wait := 35 * time.Second
 		extApproval := externalApprovalEnabled()
 		if extApproval {
+			if isSafeClaudeReadOnlyRequest(socket, payload) || isSafeClaudeManagedDispatchRequest(payload) {
+				fmt.Fprintln(e.out, permissionDecision("allow"))
+				return nil
+			}
 			wait = 190 * time.Second
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), wait)
@@ -1486,10 +1490,11 @@ func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	var role struct {
-		Permission     string   `json:"permission"`
-		WritePaths     []string `json:"writePaths"`
-		ReadOnlyHosts  []string `json:"readOnlyHosts"`
-		TrustedScripts []string `json:"trustedScripts"`
+		Permission        string   `json:"permission"`
+		WritePaths        []string `json:"writePaths"`
+		ReadOnlyHosts     []string `json:"readOnlyHosts"`
+		TrustedScripts    []string `json:"trustedScripts"`
+		AllowedMCPServers []string `json:"allowedMcpServers"`
 	}
 	err := rpc.Call(ctx, socket, "bot.get", map[string]string{"id": roleID}, &role)
 	for rpc.Retryable(err) && ctx.Err() == nil {
@@ -1500,10 +1505,11 @@ func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 		return agent.BotPolicyEntry{}, false
 	}
 	return agent.BotPolicyEntry{
-		Permission:     role.Permission,
-		WritePaths:     role.WritePaths,
-		ReadOnlyHosts:  role.ReadOnlyHosts,
-		TrustedScripts: role.TrustedScripts,
+		Permission:        role.Permission,
+		WritePaths:        role.WritePaths,
+		ReadOnlyHosts:     role.ReadOnlyHosts,
+		TrustedScripts:    role.TrustedScripts,
+		AllowedMCPServers: role.AllowedMCPServers,
 	}, true
 }
 
@@ -1556,13 +1562,51 @@ func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
 		roots := agent.DefaultScratchRoots()
 		roots.ReadOnlyHosts = nil
 		roots.TrustedScripts = nil
+		roots.AllowedMCPServers = nil
 		if entry, ok := loadRolePolicyForHook(socket, roleID); ok {
 			roots.ReadOnlyHosts = entry.ReadOnlyHosts
 			roots.TrustedScripts = entry.TrustedScripts
+			roots.AllowedMCPServers = entry.AllowedMCPServers
 		}
 		return roots
 	}
 	return currentLarkScratchRoots()
+}
+
+// isSafeManagedDispatchToolCall 仅在 ask 外部审批模式下放行受控托管派单命令形态，
+// 绝不放行只读角色（POSSE_READONLY=1），实际权限与并发上限由 daemon 侧强校验。
+func isSafeManagedDispatchToolCall(payload []byte) bool {
+	if len(payload) == 0 || os.Getenv("POSSE_READONLY") == "1" {
+		return false
+	}
+	var p struct {
+		ToolCall struct {
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		} `json:"toolCall"`
+	}
+	if json.Unmarshal(payload, &p) != nil || p.ToolCall.Name != "run_command" {
+		return false
+	}
+	cmdLine, _ := p.ToolCall.Args["CommandLine"].(string)
+	return agent.IsSafeManagedDispatchCommandLine(cmdLine)
+}
+
+// isSafeClaudeManagedDispatchRequest 仅在 Claude ask 外部审批模式下放行受控托管派单命令形态，
+// 绝不放行只读角色（POSSE_READONLY=1），实际权限与并发上限由 daemon 侧强校验。
+func isSafeClaudeManagedDispatchRequest(payload []byte) bool {
+	if len(payload) == 0 || os.Getenv("POSSE_READONLY") == "1" {
+		return false
+	}
+	var p struct {
+		ToolName  string         `json:"tool_name"`
+		ToolInput map[string]any `json:"tool_input"`
+	}
+	if json.Unmarshal(payload, &p) != nil || p.ToolName != "Bash" {
+		return false
+	}
+	cmdLine, _ := p.ToolInput["command"].(string)
+	return agent.IsSafeManagedDispatchCommandLine(cmdLine)
 }
 
 // isSafeLarkToolCall 保留给现有测试与无 socket 场景使用。
@@ -1596,8 +1640,8 @@ func isSafeReadOnlyToolCall(socket string, payload []byte) bool {
 		cmdLine, _ := p.ToolCall.Args["CommandLine"].(string)
 		return agent.IsSafeReadOnlyCommandLineWithRoots(cmdLine, roots)
 	default:
-		// 显式拒绝所有写文件、子 Agent、工作流、Swarm 及 Eager/Lazy MCP 工具
-		return false
+		// 显式拒绝所有写文件、子 Agent、工作流、Swarm 及未在白名单内的 MCP 工具
+		return agent.IsAllowedMCPToolCall("antigravity", p.ToolCall.Name, p.ToolCall.Args, roots.AllowedMCPServers)
 	}
 }
 
@@ -1624,7 +1668,7 @@ func isSafeClaudeReadOnlyRequest(socket string, payload []byte) bool {
 		cmdLine, _ := p.ToolInput["command"].(string)
 		return agent.IsSafeReadOnlyCommandLineWithRoots(cmdLine, roots)
 	default:
-		return false
+		return agent.IsAllowedMCPToolCall("claude", p.ToolName, p.ToolInput, roots.AllowedMCPServers)
 	}
 }
 

@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS bots (
 	readonly_hosts TEXT NOT NULL DEFAULT '',
 	trusted_scripts TEXT NOT NULL DEFAULT '',
 	write_paths TEXT NOT NULL DEFAULT '',
+	allowed_mcp_servers TEXT NOT NULL DEFAULT '',
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
@@ -65,6 +66,7 @@ type Bot struct {
 	ReadOnlyHosts      []string  `json:"readOnlyHosts,omitempty"`
 	TrustedScripts     []string  `json:"trustedScripts,omitempty"`
 	WritePaths         []string  `json:"writePaths,omitempty"`
+	AllowedMCPServers  []string  `json:"allowedMcpServers,omitempty"`
 	SortOrder          int       `json:"sortOrder,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
 	UpdatedAt          time.Time `json:"updatedAt"`
@@ -75,16 +77,16 @@ var (
 	ErrBotNameTaken = errors.New("bot name already exists")
 )
 
-const botCols = `id,name,description,agent,model,effort,permission,color,avatar,default_workspace_id,readonly_hosts,trusted_scripts,write_paths,sort_order,created_at,updated_at`
+const botCols = `id,name,description,agent,model,effort,permission,color,avatar,default_workspace_id,readonly_hosts,trusted_scripts,write_paths,allowed_mcp_servers,sort_order,created_at,updated_at`
 
 func scanBot(row interface{ Scan(...any) error }) (Bot, error) {
 	var b Bot
-	var hostsJSON, scriptsJSON, writePathsJSON string
+	var hostsJSON, scriptsJSON, writePathsJSON, mcpJSON string
 	var created, updated int64
 	err := row.Scan(
 		&b.ID, &b.Name, &b.Description, &b.Agent, &b.Model, &b.Effort,
 		&b.Permission, &b.Color, &b.Avatar, &b.DefaultWorkspaceID,
-		&hostsJSON, &scriptsJSON, &writePathsJSON, &b.SortOrder, &created, &updated,
+		&hostsJSON, &scriptsJSON, &writePathsJSON, &mcpJSON, &b.SortOrder, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, ErrNotFound
@@ -101,6 +103,9 @@ func scanBot(row interface{ Scan(...any) error }) (Bot, error) {
 	}
 	if writePathsJSON != "" {
 		_ = json.Unmarshal([]byte(writePathsJSON), &b.WritePaths)
+	}
+	if mcpJSON != "" {
+		_ = json.Unmarshal([]byte(mcpJSON), &b.AllowedMCPServers)
 	}
 	b.CreatedAt = fromMS(created)
 	b.UpdatedAt = fromMS(updated)
@@ -255,7 +260,7 @@ func (s *Store) SaveBot(b Bot) (Bot, error) {
 		b.Permission = BotPermAsk
 	}
 	b.Color = NormalizeBotColor(b.Color)
-	var hostsJSON, scriptsJSON, writePathsJSON string
+	var hostsJSON, scriptsJSON, writePathsJSON, mcpJSON string
 	if len(b.ReadOnlyHosts) > 0 {
 		raw, _ := json.Marshal(b.ReadOnlyHosts)
 		hostsJSON = string(raw)
@@ -267,6 +272,10 @@ func (s *Store) SaveBot(b Bot) (Bot, error) {
 	if len(b.WritePaths) > 0 {
 		raw, _ := json.Marshal(b.WritePaths)
 		writePathsJSON = string(raw)
+	}
+	if len(b.AllowedMCPServers) > 0 {
+		raw, _ := json.Marshal(b.AllowedMCPServers)
+		mcpJSON = string(raw)
 	}
 
 	tx, err := s.db.Begin()
@@ -296,10 +305,10 @@ func (s *Store) SaveBot(b Bot) (Bot, error) {
 			_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM bots`).Scan(&maxOrder)
 			b.SortOrder = maxOrder + 1
 		}
-		_, err = tx.Exec(`INSERT INTO bots(`+botCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err = tx.Exec(`INSERT INTO bots(`+botCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			b.ID, b.Name, b.Description, b.Agent, b.Model, b.Effort,
 			b.Permission, b.Color, b.Avatar, b.DefaultWorkspaceID,
-			hostsJSON, scriptsJSON, writePathsJSON, b.SortOrder, ms(b.CreatedAt), ms(b.UpdatedAt))
+			hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, b.SortOrder, ms(b.CreatedAt), ms(b.UpdatedAt))
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Bot{}, ErrBotNameTaken
@@ -322,10 +331,10 @@ func (s *Store) SaveBot(b Bot) (Bot, error) {
 			b.SortOrder = existingOrder
 		}
 		b.UpdatedAt = now
-		_, err = tx.Exec(`UPDATE bots SET name=?, description=?, agent=?, model=?, effort=?, permission=?, color=?, avatar=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, write_paths=?, sort_order=?, updated_at=? WHERE id=?`,
+		_, err = tx.Exec(`UPDATE bots SET name=?, description=?, agent=?, model=?, effort=?, permission=?, color=?, avatar=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, write_paths=?, allowed_mcp_servers=?, sort_order=?, updated_at=? WHERE id=?`,
 			b.Name, b.Description, b.Agent, b.Model, b.Effort,
 			b.Permission, b.Color, b.Avatar, b.DefaultWorkspaceID,
-			hostsJSON, scriptsJSON, writePathsJSON, b.SortOrder, ms(b.UpdatedAt), b.ID)
+			hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, b.SortOrder, ms(b.UpdatedAt), b.ID)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Bot{}, ErrBotNameTaken

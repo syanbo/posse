@@ -2,14 +2,21 @@ package nativechat
 
 import (
 	"os"
+	"regexp"
 	"strings"
 
 	"posse/internal/history"
 )
 
-// ExtractAssistantText 从一组原生日志消息中提取本轮助手回复正文。
-// 若消息里包含多条 user 轮次，仅取最后一条 user 消息之后的 assistant 文本块；
-// 若消息本身已按字节偏移切出本轮，则拼接全部非空 assistant 文本块。
+var (
+	bgTaskStartRe = regexp.MustCompile(`Tool is running as a background task(?: with task id:\s*([^\s\r\n"']+))?`)
+	bgTaskDoneRe  = regexp.MustCompile(`Task id "([^"]+)" finished with result:`)
+)
+
+// ExtractAssistantText 从一组原生日志消息中提取本轮助手终态回复正文。
+// 若消息里包含多条 user 轮次，仅取最后一条 user 消息之后的片段；
+// 若本轮存在工具调用/工具结果且其后已有纯文本 assistant 回复，则只取最后一次工具调用/结果之后的终态正文，
+// 避免把调用工具前输出的过程播报或英文思考粘在最终报告开头。
 func ExtractAssistantText(msgs []history.ChatMessage) string {
 	start := 0
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -18,9 +25,39 @@ func ExtractAssistantText(msgs []history.ChatMessage) string {
 			break
 		}
 	}
+	turn := msgs[start:]
+	lastTool := -1
+	for i := len(turn) - 1; i >= 0; i-- {
+		if isToolStepMessage(turn[i]) {
+			lastTool = i
+			break
+		}
+	}
+	if lastTool >= 0 {
+		if tail := collectAssistantText(turn[lastTool+1:]); tail != "" {
+			return tail
+		}
+	}
+	return collectAssistantText(turn)
+}
+
+func isToolStepMessage(m history.ChatMessage) bool {
+	if m.Role == "tool" {
+		return true
+	}
+	for _, b := range m.Blocks {
+		switch b.Type {
+		case "tool-call", "tool-result", "tool_use":
+			return true
+		}
+	}
+	return false
+}
+
+func collectAssistantText(msgs []history.ChatMessage) string {
 	var parts []string
 	seen := map[string]bool{}
-	for _, m := range msgs[start:] {
+	for _, m := range msgs {
 		if m.Role != "assistant" {
 			continue
 		}
@@ -41,6 +78,59 @@ func ExtractAssistantText(msgs []history.ChatMessage) string {
 		parts = append(parts, txt)
 	}
 	return strings.TrimSpace(strings.Join(parts, "\n\n"))
+}
+
+// HasPendingBackgroundTask 检测本轮（最后一条 user 之后）是否仍有尚未完成的后台命令/任务。
+// Antigravity 在长命令超过 WaitMsBeforeAsync 切入后台时会在 GENERIC 工具结果中写入
+// "Tool is running as a background task with task id: <id>"，完成时再以 SYSTEM_MESSAGE
+// 写入 `Task id "<id>" finished with result:`；按 task id 抵消已完成项，既防过渡语提前结单，
+// 又防多后台任务/守护任务下已完成后永久卡死在 BackgroundWait。
+func HasPendingBackgroundTask(msgs []history.ChatMessage) bool {
+	if len(msgs) == 0 {
+		return false
+	}
+	start := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "user" {
+			start = i + 1
+			break
+		}
+	}
+	pending := map[string]bool{}
+	anonPending := 0
+	for _, m := range msgs[start:] {
+		if m.Role != "tool" {
+			continue
+		}
+		for _, b := range m.Blocks {
+			for _, content := range []string{b.Text, b.Output} {
+				if content == "" {
+					continue
+				}
+				for _, match := range bgTaskStartRe.FindAllStringSubmatch(content, -1) {
+					if len(match) > 1 && match[1] != "" {
+						pending[match[1]] = true
+					} else {
+						anonPending++
+					}
+				}
+				doneMatches := bgTaskDoneRe.FindAllStringSubmatch(content, -1)
+				if len(doneMatches) > 0 {
+					for _, match := range doneMatches {
+						id := match[1]
+						if pending[id] {
+							delete(pending, id)
+						} else if anonPending > 0 {
+							anonPending--
+						}
+					}
+				} else if anonPending > 0 && strings.Contains(content, "finished with result:") {
+					anonPending--
+				}
+			}
+		}
+	}
+	return len(pending) > 0 || anonPending > 0
 }
 
 // TerminalRoundReply 严格判断本轮增量消息是否已经以「纯文本 assistant 最终回复」收尾：

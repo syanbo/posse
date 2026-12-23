@@ -135,3 +135,57 @@ func TestInputReadyIdleEmptyAndTerminalRoundReply(t *testing.T) {
 		t.Fatalf("TerminalRoundReply rejected clean final reply: ok=%v reply=%q", ok, reply)
 	}
 }
+
+func TestExtractAssistantTextFiltersPreToolProgressAndDetectsBackgroundTask(t *testing.T) {
+	// 复现 12-13 2418 与 12-21 2446：工具调用前输出的过程播报/英文思考不得粘在最终报告开头
+	msgs := []history.ChatMessage{
+		{ID: "u1", Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: "查一下报障"}}},
+		{ID: "a_pre", Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "I am tracing the user wallet balance..."}}},
+		{ID: "t1", Role: "tool", Blocks: []history.ChatBlock{{Type: "text", Text: "run_command: sls query"}}},
+		{ID: "a_mid", Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "正在批量对比分析近期 65 份线上日志..."}}},
+		{ID: "t2", Role: "tool", Blocks: []history.ChatBlock{{Type: "text", Text: "Created At: ...\nTool is running as a background task with task id: sid/task-2508"}}},
+		{ID: "a_final", Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "**现象与复现判断**\n已定位根因"}}},
+	}
+	if got := ExtractAssistantText(msgs); got != "**现象与复现判断**\n已定位根因" {
+		t.Fatalf("ExtractAssistantText leaked pre-tool progress: %q", got)
+	}
+	if !HasPendingBackgroundTask(msgs) {
+		t.Fatal("expected HasPendingBackgroundTask to detect running background task in current turn")
+	}
+
+	// H3 回归：后台任务完成唤醒（SYSTEM_MESSAGE 解析成的 tool-result）应抵消对应 task id，且剥离唤醒前过渡语
+	afterDone := append(msgs,
+		history.ChatMessage{ID: "t3", Role: "tool", Blocks: []history.ChatBlock{{Type: "tool-result", Output: `Task id "sid/task-2508" finished with result:\nexit 0`}}},
+		history.ChatMessage{ID: "a_after", Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "**最终结论**\n已核实完成"}}},
+	)
+	if HasPendingBackgroundTask(afterDone) {
+		t.Fatal("expected HasPendingBackgroundTask to return false once task-2508 finished")
+	}
+	if got := ExtractAssistantText(afterDone); got != "**最终结论**\n已核实完成" {
+		t.Fatalf("ExtractAssistantText after SYSTEM_MESSAGE completion = %q", got)
+	}
+
+	// 多后台任务：仅完成其中 1 个时仍应返回 true，全部完成后返回 false
+	multi := []history.ChatMessage{
+		{ID: "u1", Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: "查两个日志"}}},
+		{ID: "t1", Role: "tool", Blocks: []history.ChatBlock{{Type: "tool-result", Output: "Tool is running as a background task with task id: sid/task-1"}}},
+		{ID: "t2", Role: "tool", Blocks: []history.ChatBlock{{Type: "tool-result", Output: "Tool is running as a background task with task id: sid/task-2"}}},
+		{ID: "d1", Role: "tool", Blocks: []history.ChatBlock{{Type: "tool-result", Output: `Task id "sid/task-1" finished with result: ok`}}},
+	}
+	if !HasPendingBackgroundTask(multi) {
+		t.Fatal("expected true while sid/task-2 is still pending")
+	}
+	multi = append(multi, history.ChatMessage{ID: "d2", Role: "tool", Blocks: []history.ChatBlock{{Type: "tool-result", Output: `Task id "sid/task-2" finished with result: ok`}}})
+	if HasPendingBackgroundTask(multi) {
+		t.Fatal("expected false once both sid/task-1 and sid/task-2 finished")
+	}
+
+	// 新一轮没有后台任务时不应误报
+	nextTurn := append(msgs,
+		history.ChatMessage{ID: "u2", Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: "下一轮"}}},
+		history.ChatMessage{ID: "a_next", Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "已完成"}}},
+	)
+	if HasPendingBackgroundTask(nextTurn) {
+		t.Fatal("HasPendingBackgroundTask must scope to latest user turn only")
+	}
+}

@@ -86,6 +86,13 @@ CREATE TABLE IF NOT EXISTS lark_events (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (bot_id, event_key)
 );
+
+CREATE TABLE IF NOT EXISTS lark_watermarks (
+	bot_id TEXT NOT NULL,
+	chat_id TEXT NOT NULL,
+	last_seen_ms INTEGER NOT NULL,
+	PRIMARY KEY (bot_id, chat_id)
+);
 `
 
 // LarkBinding 把一个飞书单聊/群绑定到 Posse 里的一个讨论及当前活跃成员。
@@ -519,4 +526,32 @@ func (s *Store) IsLarkTerminal(termID string) bool {
 		WHERE t.worker = ? AND t.discussion_id != ''
 		LIMIT 1`, termID, termID).Scan(&one)
 	return err == nil
+}
+
+// GetLarkWatermark 读取指定飞书机器人+会话最近一次成功处理或补拉到的事件水位时间。
+func (s *Store) GetLarkWatermark(botID, chatID string) (time.Time, bool) {
+	if botID == "" || chatID == "" {
+		return time.Time{}, false
+	}
+	var lastMS int64
+	if err := s.reader().QueryRow(`SELECT last_seen_ms FROM lark_watermarks WHERE bot_id=? AND chat_id=?`, botID, chatID).Scan(&lastMS); err != nil || lastMS <= 0 {
+		return time.Time{}, false
+	}
+	return fromMS(lastMS), true
+}
+
+// AdvanceLarkWatermark 单调推进飞书机器人+会话的事件水位时间（只进不退）。
+func (s *Store) AdvanceLarkWatermark(botID, chatID string, at time.Time) error {
+	if botID == "" || chatID == "" || at.IsZero() {
+		return nil
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO lark_watermarks(bot_id, chat_id, last_seen_ms) VALUES(?,?,?)
+		ON CONFLICT(bot_id, chat_id) DO UPDATE SET last_seen_ms = CASE
+			WHEN excluded.last_seen_ms > lark_watermarks.last_seen_ms THEN excluded.last_seen_ms
+			ELSE lark_watermarks.last_seen_ms
+		END`,
+		botID, chatID, ms(at),
+	)
+	return err
 }

@@ -28,25 +28,26 @@ const (
 )
 
 type roleSaveParams struct {
-	ID                 string   `json:"id,omitempty"`
-	Name               string   `json:"name"`
-	Description        string   `json:"description,omitempty"`
-	Agent              string   `json:"agent,omitempty"`
-	Model              string   `json:"model,omitempty"`
-	Effort             string   `json:"effort,omitempty"`
-	Permission         string   `json:"permission,omitempty"` // readonly | ask | skip
-	Color              int      `json:"color"`
-	Avatar             string   `json:"avatar,omitempty"`
-	AvatarPath         string   `json:"avatarPath,omitempty"`
-	AvatarData         []byte   `json:"avatarData,omitempty"`
-	AvatarRemove       bool     `json:"avatarRemove,omitempty"`
-	DefaultWorkspaceID string   `json:"defaultWorkspaceId,omitempty"`
-	ReadOnlyHosts      []string `json:"readOnlyHosts,omitempty"`
-	TrustedScripts     []string `json:"trustedScripts,omitempty"`
-	WritePaths         []string `json:"writePaths,omitempty"`
-	Soul               *string  `json:"soul,omitempty"`
-	Memory             *string  `json:"memory,omitempty"`
-	Caller             string   `json:"caller,omitempty"`
+	ID                 string    `json:"id,omitempty"`
+	Name               string    `json:"name"`
+	Description        string    `json:"description,omitempty"`
+	Agent              string    `json:"agent,omitempty"`
+	Model              string    `json:"model,omitempty"`
+	Effort             string    `json:"effort,omitempty"`
+	Permission         string    `json:"permission,omitempty"` // readonly | ask | skip
+	Color              int       `json:"color"`
+	Avatar             string    `json:"avatar,omitempty"`
+	AvatarPath         string    `json:"avatarPath,omitempty"`
+	AvatarData         []byte    `json:"avatarData,omitempty"`
+	AvatarRemove       bool      `json:"avatarRemove,omitempty"`
+	DefaultWorkspaceID string    `json:"defaultWorkspaceId,omitempty"`
+	ReadOnlyHosts      []string  `json:"readOnlyHosts,omitempty"`
+	TrustedScripts     []string  `json:"trustedScripts,omitempty"`
+	WritePaths         []string  `json:"writePaths,omitempty"`
+	AllowedMCPServers  *[]string `json:"allowedMcpServers,omitempty"`
+	Soul               *string   `json:"soul,omitempty"`
+	Memory             *string   `json:"memory,omitempty"`
+	Caller             string    `json:"caller,omitempty"`
 }
 
 func (d *Daemon) roleList(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -105,10 +106,11 @@ func (d *Daemon) syncRolePolicies() {
 	policies := make(map[string]agent.BotPolicyEntry, len(roles))
 	for _, r := range roles {
 		policies[r.ID] = agent.BotPolicyEntry{
-			Permission:     r.Permission,
-			WritePaths:     r.WritePaths,
-			ReadOnlyHosts:  r.ReadOnlyHosts,
-			TrustedScripts: r.TrustedScripts,
+			Permission:        r.Permission,
+			WritePaths:        r.WritePaths,
+			ReadOnlyHosts:     r.ReadOnlyHosts,
+			TrustedScripts:    r.TrustedScripts,
+			AllowedMCPServers: r.AllowedMCPServers,
 		}
 	}
 	if err := agent.SaveBotPolicies(d.cfg.Home, policies); err != nil {
@@ -168,6 +170,14 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Bot, error) {
 	if err := lark.ValidateBotPolicy(hosts, scripts); err != nil {
 		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
+	var allowedMCP []string
+	if p.AllowedMCPServers != nil {
+		cleaned, ok := agent.CleanMCPServerNames(*p.AllowedMCPServers)
+		if !ok {
+			return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "invalid allowedMcpServers entry (use exact MCP server name without wildcards)")
+		}
+		allowedMCP = cleaned
+	}
 	var writePaths []string
 	if perm != store.BotPermReadOnly {
 		writePaths = cleanStringSlice(p.WritePaths)
@@ -215,6 +225,7 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Bot, error) {
 		ReadOnlyHosts:      hosts,
 		TrustedScripts:     scripts,
 		WritePaths:         writePaths,
+		AllowedMCPServers:  allowedMCP,
 	}, nil
 }
 
@@ -289,13 +300,19 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 
 	d.avatarMu.Lock()
 	var prevAvatar, prevName string
+	var prevMCP []string
 	hasPrev := false
 	if role.ID != "" {
 		if cur, cerr := d.store.Bot(role.ID); cerr == nil {
 			prevAvatar = cur.Avatar
 			prevName = cur.Name
+			prevMCP = cur.AllowedMCPServers
 			hasPrev = true
 		}
+	}
+	if p.AllowedMCPServers == nil && hasPrev {
+		// 未显式传 allowedMcpServers 的客户端（如桌面表单未编辑该字段）保留既有 MCP 白名单
+		role.AllowedMCPServers = prevMCP
 	}
 	switch {
 	case p.AvatarRemove:

@@ -10,10 +10,11 @@ import (
 // BotPolicyEntry 是写入 $POSSE_HOME/bot-policies.json 的单机器人安全策略快照，
 // 供 CLI Hook 零 RPC 毫秒级读取，避免热交接断连误杀与存活终端策略滞后。
 type BotPolicyEntry struct {
-	Permission     string   `json:"permission,omitempty"`
-	WritePaths     []string `json:"writePaths,omitempty"`
-	ReadOnlyHosts  []string `json:"readOnlyHosts,omitempty"`
-	TrustedScripts []string `json:"trustedScripts,omitempty"`
+	Permission        string   `json:"permission,omitempty"`
+	WritePaths        []string `json:"writePaths,omitempty"`
+	ReadOnlyHosts     []string `json:"readOnlyHosts,omitempty"`
+	TrustedScripts    []string `json:"trustedScripts,omitempty"`
+	AllowedMCPServers []string `json:"allowedMcpServers,omitempty"`
 }
 
 type botPolicyFile struct {

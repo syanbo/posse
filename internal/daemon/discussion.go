@@ -156,8 +156,9 @@ func (d *Daemon) dispatchMember(m store.Member) {
 	if x.State != store.ExecQueued {
 		return
 	}
-	// 刚发出的请求先等一小会儿：连着发的几条到齐了并成一轮，不是第一条先走、后面的另排一轮
-	if wait := d.disc.settle - time.Since(x.CreatedAt); wait > 0 && x.RetryOf == "" && x.Root == "" {
+	// 刚发出的请求先等一小会儿：连着发的几条到齐了并成一轮，不是第一条先走、后面的另排一轮；
+	// 飞书入站消息与托管子任务回传结果本身不参与合并，跳过防抖窗口直接派发。
+	if wait := d.disc.settle - time.Since(x.CreatedAt); wait > 0 && x.RetryOf == "" && x.Root == "" && !store.IsUnmergeableClientID(d.store.DiscMessageClientID(x.Message)) {
 		time.AfterFunc(wait, d.discKick)
 		return
 	}
@@ -940,7 +941,7 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 		if !intrActive {
 			if disc, derr := d.store.Discussion(t.DiscussionID); derr == nil {
 				if m, merr := d.store.Member(x.Member); merr == nil && d.isNativeBotSession(disc, m) {
-					if d.completeNativeBotRound(s, disc, m, t, x) {
+					if d.completeNativeBotRound(s, disc, m, t, x, cur.BackgroundWait) {
 						continue
 					}
 				}
@@ -967,11 +968,102 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 	}
 }
 
-// sweepIdleRunningExecutions 作为 discLoop 兜底：回收热重启交接后或漏边沿事件留下的「终端已空闲但轮次仍 running」僵尸轮次。
+// discStuckExecTimeout 是运行中讨论轮次无任何输出/状态推进时的超时熔断阈值（排除等待审批或提问挂起）。
+var discStuckExecTimeout = 25 * time.Minute
+
+// sweepStuckRunningExecution 回收长时间完全无进展（无终端输出、无状态推进且未等待审批/提问）的僵尸运行轮次，
+// 防止单轮卡死无限阻塞整条群聊队列；熔断后推送失败重试卡并立即派发下一轮。
+func (d *Daemon) sweepStuckRunningExecution(x store.Execution, s *session) bool {
+	if discStuckExecTimeout <= 0 || x.StartedAt == nil || s == nil {
+		return false
+	}
+	if d.perms.HasPending(x.Worker) {
+		return false
+	}
+	if openQ, err := d.store.OpenQuestions(); err == nil && openQ[x.TaskID] > 0 {
+		return false
+	}
+	lastActive := *x.StartedAt
+	if outAt := s.LastOutput(); outAt.After(lastActive) {
+		lastActive = outAt
+	}
+	cur := s.Agent()
+	if cur.At.After(lastActive) {
+		lastActive = cur.At
+	}
+	if busyAt := s.lastBusy(); busyAt.After(lastActive) {
+		lastActive = busyAt
+	}
+	if time.Since(lastActive) < discStuckExecTimeout {
+		return false
+	}
+	const reason = "execution timed out without progress"
+	updated, ok, err := d.store.InterruptRunningExecution(x.TaskID, x.ID, reason, time.Now())
+	if err != nil || !ok {
+		return false
+	}
+	log.Printf("discussion %s: stuck execution %s timed out after %s without progress", x.Discussion, x.ID, time.Since(lastActive).Round(time.Second))
+	s.resetDiscussionTurn()
+	d.freezeExecModel(updated.ID, updated.Agent, updated.Worker)
+	d.finalizeTraceAsync(updated.ID, updated.Worker)
+	d.closeDiscWorker(x.TaskID, x.Worker)
+	d.taskNotify()
+	d.discKick()
+	d.larkOnExecFinished(updated.Discussion, updated.ID, store.ExecInterrupted, reason)
+	return true
+}
+
+// sweepStuckOriginTasks 回收长时间无任何输出/状态推进的托管 origin 子任务，防止卡死占满并发槽位（H2）。
+func (d *Daemon) sweepStuckOriginTasks() {
+	if discStuckExecTimeout <= 0 || d.store == nil || !d.canDispatch() {
+		return
+	}
+	origins, err := d.store.AllRunningTaskOrigins()
+	if err != nil || len(origins) == 0 {
+		return
+	}
+	for _, origin := range origins {
+		t, err := d.store.Task(origin.TaskID)
+		if err != nil || t.Status != store.TaskRunning {
+			continue
+		}
+		if t.Worker != "" && d.perms.HasPending(t.Worker) {
+			continue
+		}
+		lastActive := t.CreatedAt
+		if s := d.liveSession(t.Worker); s != nil {
+			if outAt := s.LastOutput(); outAt.After(lastActive) {
+				lastActive = outAt
+			}
+			if cur := s.Agent(); cur.At.After(lastActive) {
+				lastActive = cur.At
+			}
+			if busyAt := s.lastBusy(); busyAt.After(lastActive) {
+				lastActive = busyAt
+			}
+		}
+		if time.Since(lastActive) < discStuckExecTimeout {
+			continue
+		}
+		const reason = "dispatched task timed out without progress"
+		if ok, ferr := d.store.FinishTask(t.ID, store.TaskFailed, reason, "", time.Now()); ferr == nil && ok {
+			log.Printf("discussion %s: stuck origin task %s timed out after %s without progress", origin.DiscussionKey, t.ID, time.Since(lastActive).Round(time.Second))
+			if s := d.liveSession(t.Worker); s != nil && s.Running() {
+				d.closeSession(s, 2*time.Second)
+			}
+			t, _ = d.store.Task(t.ID)
+			d.deliverOriginTaskResult(t, origin, store.TaskFailed, reason, "")
+		}
+	}
+}
+
+// sweepIdleRunningExecutions 作为 discLoop 兜底：回收热重启交接后或漏边沿事件留下的「终端已空闲但轮次仍 running」僵尸轮次，
+// 以及长时间完全无进展的卡死轮次与托管 origin 子任务。
 func (d *Daemon) sweepIdleRunningExecutions() {
 	if d.store == nil || !d.canDispatch() {
 		return
 	}
+	d.sweepStuckOriginTasks()
 	active, err := d.store.ActiveExecutions()
 	if err != nil || len(active) == 0 {
 		return
@@ -981,7 +1073,13 @@ func (d *Daemon) sweepIdleRunningExecutions() {
 			continue
 		}
 		s := d.liveSession(x.Worker)
-		if s == nil || !s.Running() || s.antigravityBusy() {
+		if s == nil || !s.Running() {
+			continue
+		}
+		if d.sweepStuckRunningExecution(x, s) {
+			continue
+		}
+		if s.antigravityBusy() {
 			continue
 		}
 		cur := s.Agent()

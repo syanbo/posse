@@ -2503,6 +2503,74 @@ func (src ContextSource) lastRequest() int64 {
 	return src.Request.Seq
 }
 
+// IsUnmergeableClientID 判断该讨论消息是否对应独立执行单元（飞书入站消息或托管子任务回传结果），
+// 禁止被 mergeFollowers 合并成同一轮，也跳过 dispatchMember 的合并防抖窗口。
+func IsUnmergeableClientID(clientID string) bool {
+	return strings.HasPrefix(clientID, "lark-") || strings.HasPrefix(clientID, "origin-result-")
+}
+
+// DiscMessageClientID 返回指定讨论消息的 client_id；查不到时返回空字符串。
+func (s *Store) DiscMessageClientID(msgID string) string {
+	if msgID == "" {
+		return ""
+	}
+	var cid string
+	_ = s.reader().QueryRow(`SELECT client_id FROM disc_messages WHERE id=?`, msgID).Scan(&cid)
+	return cid
+}
+
+// DiscussionHasLarkMessage 校验指定飞书 message_id（om_xxx）是否归属该讨论（见于 lark_cards 或讨论入站消息元信息），
+// 防止托管派单 --reply-to 被提示词注入篡改为其他群/私聊的 message_id 造成跨群泄密。
+func (s *Store) DiscussionHasLarkMessage(discKey, msgID string) bool {
+	if discKey == "" || msgID == "" {
+		return false
+	}
+	var one int
+	if err := s.reader().QueryRow(
+		`SELECT 1 FROM lark_cards WHERE discussion_key=? AND (reply_to=? OR card_msg_id=?) LIMIT 1`,
+		discKey, msgID, msgID,
+	).Scan(&one); err == nil {
+		return true
+	}
+	rows, err := s.reader().Query(
+		`SELECT body FROM disc_messages WHERE discussion=? AND body LIKE ? ORDER BY seq DESC LIMIT 50`,
+		discKey, "%"+msgID+"%",
+	)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var body string
+		if rows.Scan(&body) == nil && bodyMentionsLarkMessageID(body, msgID) {
+			return true
+		}
+	}
+	return false
+}
+
+func bodyMentionsLarkMessageID(body, msgID string) bool {
+	for _, key := range []string{"message_id=" + msgID, "parent_id=" + msgID, "root_id=" + msgID} {
+		idx := 0
+		for {
+			pos := strings.Index(body[idx:], key)
+			if pos < 0 {
+				break
+			}
+			end := idx + pos + len(key)
+			if end >= len(body) {
+				return true
+			}
+			c := body[end]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+				return true
+			}
+			idx = end
+		}
+	}
+	return false
+}
+
 // mergeFollowers 在领取 x 时把紧跟在它后面、同一个发言人发给同一成员、还在排队的请求并进这一轮：
 // 它们转 merged（reason 记 x），正文作为这一轮的后续请求一起交给成员，由这一轮的一条回复一并回答。
 // 只并用户直接发的（不并重试、成员 @ 成员的）；加入的讨论不并：那些轮次的状态由房主记，房主不认这个状态。
@@ -2514,9 +2582,9 @@ func mergeFollowers(tx querier, x Execution, at time.Time) error {
 	if err != nil || head.Kind != DiscUser {
 		return err
 	}
-	// 飞书网关入站消息每条都对应独立的飞书 message_id 与进度卡（短文本碎句已在网关防抖层合并），
-	// 不在这里按 AuthorID 二次排队合并，确保多条报障或独立消息一条对应一条回复。
-	if strings.HasPrefix(head.ClientID, "lark-") {
+	// 飞书网关入站消息与托管子任务回传结果每条都对应独立的结果卡与回填链路，
+	// 不在这里按 AuthorID 二次排队合并，确保多条报障或多子单并发回传一一对应。
+	if IsUnmergeableClientID(head.ClientID) {
 		return nil
 	}
 	queue, err := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+inList(pendingStates)+` AND id!=? ORDER BY `+execQueueOrderSQL, x.Member, x.ID)
@@ -2533,7 +2601,7 @@ func mergeFollowers(tx querier, x Execution, at time.Time) error {
 		if err != nil {
 			return err
 		}
-		if fm.Kind != DiscUser || fm.AuthorID != head.AuthorID || fm.Seq < head.Seq || strings.HasPrefix(fm.ClientID, "lark-") {
+		if fm.Kind != DiscUser || fm.AuthorID != head.AuthorID || fm.Seq < head.Seq || IsUnmergeableClientID(fm.ClientID) {
 			break
 		}
 		ids = append(ids, f.ID)
@@ -3104,8 +3172,8 @@ func (s *Store) AnswerQuestion(in AnswerInput) (DiscMessage, error) {
 // --- 终结
 
 // InterruptRunningExecution 在 worker 终端仍存活但本轮在终端内被中断/未汇报即回到空闲时，
-// 仅把处于 running 的这一轮结算为 interrupted 并将任务置为 stopped，保留成员对活 worker 的绑定，
-// 供用户点「重试」或继续 @ 时直接复用原终端上下文。
+// 仅把处于 running/waiting 的这一轮结算为 interrupted、将任务置为 stopped 并清空未投递提示，
+// 保留成员对活 worker 的绑定，供用户点「重试」或继续 @ 时直接复用原终端上下文。
 func (s *Store) InterruptRunningExecution(taskID, execID, reason string, at time.Time) (Execution, bool, error) {
 	if taskID == "" || execID == "" {
 		return Execution{}, false, nil
@@ -3120,14 +3188,18 @@ func (s *Store) InterruptRunningExecution(taskID, execID, reason string, at time
 		if err != nil {
 			return err
 		}
-		if x.State != ExecRunning {
+		if x.State != ExecRunning && x.State != ExecWaiting {
 			return nil
 		}
-		ok, err := setExec(tx, x.Discussion, x.ID, "('running')", "state=?, reason=?, ended_at=?", ExecInterrupted, reason, ms(at))
+		ok, err := setExec(tx, x.Discussion, x.ID, "('running','waiting')", "state=?, reason=?, ended_at=?", ExecInterrupted, reason, ms(at))
 		if err != nil || !ok {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), taskID); err != nil {
+			return err
+		}
+		// 同步把该任务尚未投递/未读的 native_prompt 与 note 标为已读，防止下一轮复用终端时把已停止轮次的提示串入
+		if _, err := tx.Exec(`UPDATE messages SET read_at=?, nudged_at=COALESCE(nudged_at, ?) WHERE task_id=? AND read_at IS NULL`, ms(at), ms(at), taskID); err != nil {
 			return err
 		}
 		changed = true

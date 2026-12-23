@@ -385,7 +385,7 @@ func grokCleanStopReply(s *session, agentName string, roundStart time.Time) stri
 
 // readNativeRoundReply 在原生回合结束后从本轮会话日志增量提取最终回复；
 // 若日志尚在落盘或仍停留在中间工具调用步则短暂重试，仍未终态落盘时依次回退本轮 Stop 回复与屏幕草稿。
-func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execution) string {
+func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execution, backgroundWait bool) string {
 	roundStart := roundStartFor(s, x)
 	var traceAgent string
 	if t, err := d.store.ExecTrace(x.ID); err == nil {
@@ -395,6 +395,7 @@ func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execut
 		return clean
 	}
 	var partialReply string
+	pendingBG := false
 	readOnce := func() string {
 		var startOffset int64
 		var traceAgent, traceSID, tracePath string
@@ -416,6 +417,11 @@ func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execut
 		if watch != "" && sid != "" {
 			_ = d.store.UpdateMemberNativeSession(m.ID, agentName, sid, watch, cmp.Or(s.origDir, s.Dir))
 		}
+		if backgroundWait && nativechat.HasPendingBackgroundTask(msgs) {
+			// 本轮有刚转入后台的命令且终端仍处于 BackgroundWait，过渡播报绝不能提前定稿，留待后台任务唤醒模型
+			pendingBG = true
+			return ""
+		}
 		reply = strings.TrimSpace(reply)
 		if reply == "" {
 			return ""
@@ -434,6 +440,9 @@ func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execut
 	if reply := readOnce(); reply != "" {
 		return reply
 	}
+	if pendingBG {
+		return ""
+	}
 	for _, wait := range nativeReplyRetryWaits {
 		time.Sleep(wait)
 		if !s.Running() || s.Agent().Status == agent.StatusWorking {
@@ -441,6 +450,9 @@ func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execut
 		}
 		if reply := readOnce(); reply != "" {
 			return reply
+		}
+		if pendingBG {
+			return ""
 		}
 	}
 	// 兜底 1：若本轮 Stop hook 已带回未截断的 last_assistant_message（如 Grok 2.x 终态导出超时或上下文压缩后文件变小），优先采用。
@@ -455,10 +467,10 @@ func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execut
 }
 
 // completeNativeBotRound 在原生机器人回合正常结束时提取本轮回复、写入讨论消息并推送飞书终态卡片。
-// 返回 true 表示本轮已结算（无需按中断处理）；返回 false 表示未提取到有效回复或发生并发竞态。
-func (d *Daemon) completeNativeBotRound(s *session, disc store.Discussion, m store.Member, t store.Task, x store.Execution) bool {
+// 返回 true 表示本轮已结算（无需按中断处理）；返回 false 表示未提取到有效回复、仍在等本轮后台命令或发生并发竞态。
+func (d *Daemon) completeNativeBotRound(s *session, disc store.Discussion, m store.Member, t store.Task, x store.Execution, backgroundWait bool) bool {
 	d.syncMemberNativeSessionFor(m, s)
-	reply := d.readNativeRoundReply(s, m, x)
+	reply := d.readNativeRoundReply(s, m, x, backgroundWait)
 	if reply == "" {
 		return false
 	}

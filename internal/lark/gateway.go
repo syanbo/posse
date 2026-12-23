@@ -3,12 +3,15 @@ package lark
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -164,6 +167,13 @@ type chatterPoster interface {
 	PostLarkChatter(binding store.LarkBinding, senderID, senderName, body, msgID string, card *store.ExternalCard) error
 }
 
+// watermarkStore 由 Daemon 实现，将各群最近成功收到事件或完成补拉的时间水位持久化到 SQLite，
+// 以便宿主机休眠唤醒、TCP 半开重连或常驻进程重启后精准回溯漏收消息。
+type watermarkStore interface {
+	GetWatermark(botID, chatID string) (time.Time, bool)
+	AdvanceWatermark(botID, chatID string, at time.Time) error
+}
+
 // permPatchRetryWaits 控制审批卡片终态 Patch 失败后的有界重试退避（单测可改短）。
 var permPatchRetryWaits = []time.Duration{
 	250 * time.Millisecond,
@@ -190,6 +200,8 @@ type botRunner struct {
 	running             bool
 	msgReady            bool
 	cardReady           bool
+	everMsgReady        bool
+	lastMsgDisconnectAt time.Time
 	lastErr             string
 	ident               BotIdentity
 	identTriedAt        time.Time
@@ -198,14 +210,21 @@ type botRunner struct {
 }
 
 const (
-	pendingAttachTTL         = 15 * time.Minute
-	maxStagedAttachments     = 20
-	defaultInboundDebounce   = 1500 * time.Millisecond
-	maxInboundDebounce       = 6 * time.Second
-	botIdentityRetryAfter    = 30 * time.Second
-	defaultIdentityRetryWait = 3 * time.Second
-	maxIdentityRetryAttempts = 2
-	maxPendingIdentityEvents = 32
+	pendingAttachTTL              = 15 * time.Minute
+	maxStagedAttachments          = 20
+	defaultInboundDebounce        = 1500 * time.Millisecond
+	maxInboundDebounce            = 6 * time.Second
+	botIdentityRetryAfter         = 30 * time.Second
+	defaultIdentityRetryWait      = 3 * time.Second
+	maxIdentityRetryAttempts      = 2
+	maxPendingIdentityEvents      = 32
+	defaultReconnectCatchupMinGap = 10 * time.Second
+	defaultReconnectCatchupMaxWin = 2 * time.Hour
+	defaultReconnectCatchupRetry  = 15 * time.Second
+	reconnectCatchupOverlap       = 30 * time.Second
+	reconnectCatchupFetchLimit    = 50
+	actionGrantTTL                = 10 * time.Minute
+	actionGrantPruneAge           = 20 * time.Minute
 )
 
 // stagedKey 是暂存附件与防抖的会话键：同一群里同一发送者跨话题连发也合并成一轮。
@@ -269,14 +288,17 @@ type stagedBatch struct {
 
 // Gateway 管理全部已启用的飞书机器人长连接、事件路由、卡片节流更新和三端同步。
 type Gateway struct {
-	client             Client
-	host               Host
-	home               string
-	nowFn              func() time.Time                                                // 单测可注入时钟
-	styleCheckFn       func(ctx context.Context, text, prefix string) StyleCheckResult // 单测可注入门禁检查
-	debounceWindow     time.Duration                                                   // 连续短文本入站防抖静默窗；Start 默认开启 1.5s，单测默认 0 保持同步
-	debounceMax        time.Duration                                                   // 单次防抖最大等待上限
-	identityRetryDelay time.Duration                                                   // 机器人身份暂时不可用时不确定 @ 消息的重判间隔；默认 3s
+	client                     Client
+	host                       Host
+	home                       string
+	nowFn                      func() time.Time                                                // 单测可注入时钟
+	styleCheckFn               func(ctx context.Context, text, prefix string) StyleCheckResult // 单测可注入门禁检查
+	debounceWindow             time.Duration                                                   // 连续短文本入站防抖静默窗；Start 默认开启 1.5s，单测默认 0 保持同步
+	debounceMax                time.Duration                                                   // 单次防抖最大等待上限
+	identityRetryDelay         time.Duration                                                   // 机器人身份暂时不可用时不确定 @ 消息的重判间隔；默认 3s
+	reconnectCatchupMinGap     time.Duration                                                   // 长连接断线/失联超过该时长后重连触发补偿拉取；默认 10s
+	reconnectCatchupMaxWindow  time.Duration                                                   // 断线重连补偿拉取的最大回溯窗口；默认 2h
+	reconnectCatchupRetryDelay time.Duration                                                   // 唤醒瞬间拉取失败时的单次重试间隔；默认 15s
 
 	mu                sync.Mutex
 	parentCtx         context.Context
@@ -284,6 +306,7 @@ type Gateway struct {
 	stopCancel        context.CancelFunc
 	cfg               Config
 	runners           map[string]*botRunner
+	chatWatermarks    map[string]time.Time          // botID:chatID -> 内存水位兜底（无持久 Host 时使用）
 	activeCards       map[string]*activeCard        // execID -> 正在轮询更新的进度卡
 	promptBriefs      map[string]string             // execID -> 原提问简短摘要，供重试后继续带出引用简介
 	resultBodies      map[string]string             // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
@@ -699,15 +722,25 @@ func (g *Gateway) consumeLoop(ctx context.Context, r *botRunner, key string, isM
 		cfg := r.cfg
 		r.mu.Unlock()
 		err := g.client.Consume(ctx, cfg.Profile, key, func() {
+			now := g.now()
+			var catchupCfg BotConfig
+			runCatchup := false
 			r.mu.Lock()
 			if isMsg {
 				r.msgReady = true
+				catchupCfg = r.cfg
+				runCatchup = true
+				r.lastMsgDisconnectAt = time.Time{}
+				r.everMsgReady = true
 			} else {
 				r.cardReady = true
 			}
 			r.lastErr = ""
 			r.mu.Unlock()
 			backoff = 2 * time.Second
+			if runCatchup {
+				go g.catchupMissedGroupMessages(ctx, catchupCfg, now, true)
+			}
 		}, func(line []byte) {
 			r.mu.Lock()
 			cur := r.cfg
@@ -717,6 +750,9 @@ func (g *Gateway) consumeLoop(ctx context.Context, r *botRunner, key string, isM
 		r.mu.Lock()
 		if isMsg {
 			r.msgReady = false
+			if r.everMsgReady && r.lastMsgDisconnectAt.IsZero() {
+				r.lastMsgDisconnectAt = g.now()
+			}
 		} else {
 			r.cardReady = false
 		}
@@ -745,6 +781,182 @@ func (g *Gateway) handleMessageRaw(ctx context.Context, bot BotConfig, raw []byt
 		return
 	}
 	g.HandleMessage(ctx, bot, ev)
+}
+
+func (g *Gateway) getChatWatermark(botID, chatID string) (time.Time, bool) {
+	if botID == "" || chatID == "" {
+		return time.Time{}, false
+	}
+	if ws, ok := g.host.(watermarkStore); ok {
+		if t, ok := ws.GetWatermark(botID, chatID); ok {
+			return t, true
+		}
+	}
+	g.mu.Lock()
+	t, ok := g.chatWatermarks[botID+":"+chatID]
+	g.mu.Unlock()
+	return t, ok && !t.IsZero()
+}
+
+func (g *Gateway) advanceChatWatermark(botID, chatID string, at time.Time) {
+	if botID == "" || chatID == "" || at.IsZero() {
+		return
+	}
+	if ws, ok := g.host.(watermarkStore); ok {
+		_ = ws.AdvanceWatermark(botID, chatID, at)
+	}
+	key := botID + ":" + chatID
+	g.mu.Lock()
+	if g.chatWatermarks == nil {
+		g.chatWatermarks = map[string]time.Time{}
+	}
+	if cur := g.chatWatermarks[key]; at.After(cur) {
+		g.chatWatermarks[key] = at
+	}
+	g.mu.Unlock()
+}
+
+// catchupMissedGroupMessages 在 Bot 模式长连接就绪/重连后，按各群持久活跃水位（lastSeenAt）补偿拉取
+// 已配置自动触发（免 @）群聊的漏收消息；仅在 ListRecentMessages 成功后推进水位，失败时安排单次延迟重试，
+// 覆盖宿主机休眠唤醒、TCP 半开重连与常驻进程重启场景。
+func (g *Gateway) catchupMissedGroupMessages(ctx context.Context, bot BotConfig, readyAt time.Time, allowRetry bool) {
+	fetcher, ok := g.client.(messageContextFetcher)
+	if !ok || ctx.Err() != nil {
+		return
+	}
+	bot = NormalizeBot(bot)
+	minGap := g.reconnectCatchupMinGap
+	if minGap <= 0 {
+		minGap = defaultReconnectCatchupMinGap
+	}
+	maxWin := g.reconnectCatchupMaxWindow
+	if maxWin <= 0 {
+		maxWin = defaultReconnectCatchupMaxWin
+	}
+	retryNeeded := false
+	for _, ch := range bot.Chats {
+		if ctx.Err() != nil {
+			return
+		}
+		chatID := strings.TrimSpace(ch.ChatID)
+		if chatID == "" || ch.EffectiveChatType() == "p2p" {
+			continue
+		}
+		effBot, noMention := bot.EffectiveForChat(chatID)
+		if !noMention || !effBot.AllowsChat(chatID) {
+			continue
+		}
+		lastSeen, hasWM := g.getChatWatermark(bot.ID, chatID)
+		if !hasWM {
+			// 首次接入该免 @ 群：记录当前水位，不回溯历史旧消息
+			g.advanceChatWatermark(bot.ID, chatID, readyAt)
+			continue
+		}
+		if readyAt.Sub(lastSeen) < minGap {
+			continue
+		}
+		since := lastSeen.Add(-reconnectCatchupOverlap)
+		if floor := readyAt.Add(-maxWin); since.Before(floor) {
+			since = floor
+		}
+		sinceMs := since.UnixMilli()
+		fetchStart := g.now()
+		fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		msgs, err := fetcher.ListRecentMessages(fctx, effBot.Profile, chatID, reconnectCatchupFetchLimit)
+		cancel()
+		if err != nil {
+			log.Printf("lark bot %s: reconnect catchup list %s: %v", bot.Name, chatID, err)
+			retryNeeded = true
+			continue
+		}
+		type timedMsg struct {
+			tsMs int64
+			msg  FetchedMessage
+		}
+		var due []timedMsg
+		maxTs := fetchStart
+		for _, m := range msgs {
+			if m.Deleted || strings.TrimSpace(m.MessageID) == "" {
+				continue
+			}
+			tsMs, ok := parseLarkCreateTimeMs(m.CreateTime)
+			if !ok {
+				continue
+			}
+			if mt := time.UnixMilli(tsMs); mt.After(maxTs) {
+				maxTs = mt
+			}
+			if tsMs < sinceMs {
+				continue
+			}
+			due = append(due, timedMsg{tsMs: tsMs, msg: m})
+		}
+		// ListRecentMessages 按降序返回，补拉时按时间正序重放以保持群消息先后关系
+		slices.SortStableFunc(due, func(a, b timedMsg) int {
+			if a.tsMs < b.tsMs {
+				return -1
+			}
+			if a.tsMs > b.tsMs {
+				return 1
+			}
+			return 0
+		})
+		for _, item := range due {
+			if ctx.Err() != nil {
+				return
+			}
+			g.HandleMessage(ctx, bot, fetchedToMessageEvent(chatID, "group", item.msg))
+		}
+		// 仅在该群成功拉取并重放后才推进水位，避免唤醒瞬间断网把漏收窗口吞掉
+		g.advanceChatWatermark(bot.ID, chatID, maxTs)
+	}
+	if retryNeeded && allowRetry && ctx.Err() == nil {
+		delay := g.reconnectCatchupRetryDelay
+		if delay <= 0 {
+			delay = defaultReconnectCatchupRetry
+		}
+		time.AfterFunc(delay, func() {
+			if ctx.Err() != nil {
+				return
+			}
+			g.catchupMissedGroupMessages(ctx, bot, g.now(), false)
+		})
+	}
+}
+
+func fetchedToMessageEvent(chatID, chatType string, m FetchedMessage) MessageEvent {
+	senderID := strings.TrimSpace(m.Sender.ID)
+	if senderID == "" {
+		senderID = strings.TrimSpace(m.Sender.OpenBotID)
+	}
+	senderType := strings.TrimSpace(m.Sender.SenderType)
+	if senderType == "" {
+		if strings.TrimSpace(m.Sender.OpenBotID) != "" || strings.HasPrefix(senderID, "cli_") {
+			senderType = "app"
+		} else {
+			senderType = "user"
+		}
+	}
+	parentID := strings.TrimSpace(m.ParentID)
+	if parentID == "" {
+		parentID = strings.TrimSpace(m.ReplyTo)
+	}
+	return MessageEvent{
+		EventID:     "catchup:" + m.MessageID,
+		MessageID:   m.MessageID,
+		ChatID:      chatID,
+		ChatType:    chatType,
+		RootID:      m.RootID,
+		ParentID:    parentID,
+		ReplyTo:     m.ReplyTo,
+		ThreadID:    m.ThreadID,
+		SenderID:    senderID,
+		SenderType:  senderType,
+		MessageType: m.MsgType,
+		Content:     m.Content,
+		CreateTime:  m.CreateTime,
+		Mentions:    m.Mentions,
+	}
 }
 
 // HandleMessage 处理一条飞书 IM 消息（单测可直接调用）。
@@ -792,6 +1004,13 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	}
 	if ev.ParentID == "" && ev.ReplyTo != "" {
 		ev.ParentID = ev.ReplyTo
+	}
+	if ev.ChatType == "group" && ev.ChatID != "" {
+		wmAt := g.now()
+		if tsMs, ok := parseLarkCreateTimeMs(ev.CreateTime); ok {
+			wmAt = time.UnixMilli(tsMs)
+		}
+		g.advanceChatWatermark(bot.ID, ev.ChatID, wmAt)
 	}
 	// 同会话/话题在执行期间收到任何外部用户新消息（含未 @ 机器人或无权触发的群聊发言），都视为已有插队消息；
 	// 机器人消息延后至确认非本机器人自身后再记插队，避免自循环回声误判。
@@ -1762,7 +1981,8 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		return true
 
 	case "/stop":
-		if !isOwner {
+		if !isOwner && !bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID) {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to stop this round."))
 			return true
 		}
 		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
@@ -2017,13 +2237,19 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 		}
 
 	case "exec_stop":
-		if !isOwner {
+		if !g.canControlExec(bot, val["execId"], ev.ChatID, ev.OperatorID, owner, isOwner) {
+			if ev.MessageID != "" {
+				g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("You do not have permission to stop this round."))
+			}
 			return
 		}
 		_ = g.host.StopExecution(val["execId"])
 
 	case "exec_interrupt_prev":
-		if !isOwner {
+		if !g.canControlExec(bot, val["execId"], ev.ChatID, ev.OperatorID, owner, isOwner) {
+			if ev.MessageID != "" {
+				g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("You do not have permission to stop this round."))
+			}
 			return
 		}
 		snap, ok := g.host.ExecutionSnapshot(val["execId"])
@@ -2039,7 +2265,10 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 		}
 
 	case "exec_retry":
-		if !isOwner {
+		if !g.canControlExec(bot, val["execId"], ev.ChatID, ev.OperatorID, owner, isOwner) {
+			if ev.MessageID != "" {
+				g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("You do not have permission to retry this round."))
+			}
 			return
 		}
 		origReplyTo, topic := "", ""
@@ -2286,6 +2515,60 @@ func (g *Gateway) lockResultAction(execID string) func() {
 	}
 }
 
+// canControlExec 校验当前飞书操作者是否有权对指定执行轮次执行停止或重试：
+// 主人始终放行；非主人需确认该卡片属于目标群聊且操作者具备该群的触发权限（防止跨群转发卡片越权）。
+func (g *Gateway) canControlExec(bot BotConfig, execID, evChatID, operatorID, owner string, isOwner bool) bool {
+	if isOwner {
+		return true
+	}
+	execID = strings.TrimSpace(execID)
+	if execID == "" || strings.TrimSpace(operatorID) == "" {
+		return false
+	}
+	if latest, ok := g.botByID(bot.ID); ok {
+		if !latest.Enabled || latest.Profile != bot.Profile {
+			return false
+		}
+		bot = latest
+	}
+	chatID := ""
+	if card, err := g.host.GetCard("exec", execID); err == nil {
+		if card.BotID != "" && card.BotID != bot.ID {
+			return false
+		}
+		if evChatID != "" && card.ChatID != "" && evChatID != card.ChatID {
+			return false
+		}
+		chatID = card.ChatID
+	} else if card, err := g.host.GetCard("result", execID); err == nil {
+		if card.BotID != "" && card.BotID != bot.ID {
+			return false
+		}
+		if evChatID != "" && card.ChatID != "" && evChatID != card.ChatID {
+			return false
+		}
+		chatID = card.ChatID
+	}
+	if chatID == "" {
+		if snap, ok := g.host.ExecutionSnapshot(execID); ok && snap.Discussion != "" {
+			if b, berr := g.host.BindingByDiscussion(snap.Discussion); berr == nil {
+				if evChatID != "" && b.ChatID != "" && evChatID != b.ChatID {
+					return false
+				}
+				chatID = b.ChatID
+			}
+		}
+	}
+	if chatID == "" {
+		chatID = strings.TrimSpace(evChatID)
+	}
+	if chatID == "" {
+		return false
+	}
+	effBot, _ := bot.EffectiveForChat(chatID)
+	return effBot.AllowsTrigger(operatorID, owner, chatID)
+}
+
 // handleResultAction 处理结果卡底部快捷后续按钮点击：按该会话触发白名单鉴权、单卡串行 + 原子占领防并发竞态，
 // 收拢原结果卡按钮并定向发起新一轮跟进执行。
 func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev CardActionEvent, val map[string]string, owner string, isOwner bool) {
@@ -2390,9 +2673,16 @@ func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev Card
 	if rootID != "" {
 		metaParts = append(metaParts, "root_id="+rootID)
 	}
+	grantID, grantPath := g.issueResultActionGrant(bot.ID, chatID, binding.DiscussionKey, execID, cardMsgID, ev.OperatorID, actionLabel)
+	if grantID != "" {
+		metaParts = append(metaParts, "action_grant="+grantID)
+	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
 	execIDs, perr := g.host.PostResultAction(binding, execID, actionLabel, metaHeader, isOwner)
 	if perr != nil {
+		if grantPath != "" {
+			_ = os.Remove(grantPath)
+		}
 		if errors.Is(perr, store.ErrArchived) || strings.Contains(strings.ToLower(perr.Error()), "archived") {
 			card.ActedAction = archivedActionSentinel
 			card.Status = "archived"
@@ -2418,6 +2708,68 @@ func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev Card
 			replyTo: replyTarget, inThread: inThread, brief: brief,
 		})
 	}
+}
+
+// issueResultActionGrant 在真人真实点击飞书结果卡按钮时，向 <POSSE_HOME>/lark-action-grants/ 落盘一份 0600 一次性授权凭证，
+// 供受信任业务脚本做强门禁核验（任何群聊普通文本或提示词注入均无法伪造此凭证）。
+func (g *Gateway) issueResultActionGrant(botID, chatID, discKey, execID, cardMsgID, operatorID, actionLabel string) (string, string) {
+	if strings.TrimSpace(g.home) == "" {
+		return "", ""
+	}
+	dir := filepath.Join(g.home, "lark-action-grants")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", ""
+	}
+	_ = os.Chmod(dir, 0o700)
+	now := g.now()
+	// 顺手清理过期凭证，避免目录堆积
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			if info, ierr := e.Info(); ierr == nil && now.Sub(info.ModTime()) > actionGrantPruneAge {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	var rb [16]byte
+	if _, err := rand.Read(rb[:]); err != nil {
+		return "", ""
+	}
+	grantID := "ag_" + hex.EncodeToString(rb[:])
+	payload := struct {
+		GrantID       string `json:"grant_id"`
+		BotID         string `json:"bot_id"`
+		ChatID        string `json:"chat_id"`
+		DiscussionKey string `json:"discussion_key"`
+		ExecID        string `json:"exec_id"`
+		CardMsgID     string `json:"card_msg_id"`
+		OperatorID    string `json:"operator_id"`
+		Action        string `json:"action"`
+		CreatedAt     int64  `json:"created_at"`
+		ExpiresAt     int64  `json:"expires_at"`
+	}{
+		GrantID:       grantID,
+		BotID:         botID,
+		ChatID:        chatID,
+		DiscussionKey: discKey,
+		ExecID:        execID,
+		CardMsgID:     cardMsgID,
+		OperatorID:    operatorID,
+		Action:        actionLabel,
+		CreatedAt:     now.Unix(),
+		ExpiresAt:     now.Add(actionGrantTTL).Unix(),
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", ""
+	}
+	grantPath := filepath.Join(dir, grantID+".json")
+	if err := os.WriteFile(grantPath, data, 0o600); err != nil {
+		return "", ""
+	}
+	return grantID, grantPath
 }
 
 // patchResultCardClosed 原地更新结果卡，移除快捷操作按钮并保留原正文、耗时与已触发/已归档状态。

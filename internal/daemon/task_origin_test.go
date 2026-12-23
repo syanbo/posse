@@ -1,0 +1,300 @@
+package daemon
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"posse/internal/agent"
+	"posse/internal/host"
+	"posse/internal/store"
+)
+
+func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
+	oldMax := maxDispatchedTasksPerDiscussion
+	oldGrace := originWorkerReclaimGrace
+	oldTimeout := discStuckExecTimeout
+	maxDispatchedTasksPerDiscussion = 2
+	originWorkerReclaimGrace = 80 * time.Millisecond
+	discStuckExecTimeout = 80 * time.Millisecond
+	t.Cleanup(func() {
+		maxDispatchedTasksPerDiscussion = oldMax
+		originWorkerReclaimGrace = oldGrace
+		discStuckExecTimeout = oldTimeout
+	})
+
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	// 准备主会话（ask）与只读子角色（readonly）以及非法写角色（ask）
+	coordBot, err := d.store.SaveBot(store.Bot{
+		Name: "猎荒者主控", Agent: "antigravity", Permission: store.BotPermAsk, DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roBot, err := d.store.SaveBot(store.Bot{
+		Name: "猎荒者·排查员", Agent: "antigravity", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	askBot, err := d.store.SaveBot(store.Bot{
+		Name: "非只读角色", Agent: "antigravity", Permission: store.BotPermAsk, DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	// 绑定活跃飞书群，验证 H1（origin_result 卡状态与 ThreadID 继承）及 H2（replyTo 归属校验）
+	if err := d.store.SaveLarkBinding(store.LarkBinding{
+		ID: "lb_triage", BotID: "lbot_1", ChatID: "oc_triage", ChatType: "group",
+		DiscussionKey: disc.Key, MemberID: member.ID, WorkspaceID: w1.ID, Active: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: coordBot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+		return s, nil
+	}
+	// 注入假 agy 可执行文件，让 taskStartRun 走真实 startAgentLockedValidatedWithRole 全链路
+	fakeBin := t.TempDir()
+	fakeAgy := filepath.Join(fakeBin, "agy")
+	if err := os.WriteFile(fakeAgy, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "[Feishu chat_id=oc_triage message_id=om_alert_1]\n新报障 20261224-001",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "[Feishu chat_id=oc_triage message_id=om_alert_2]\n新报障 20261224-002",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+
+	m, err := d.store.Member(member.ID)
+	if err != nil || m.Worker == "" {
+		t.Fatalf("missing coordinator worker: m=%+v err=%v", m, err)
+	}
+	coordWorker := m.Worker
+
+	// 给主会话活跃 exec 记一条带 ThreadID 的飞书执行卡，测试缺省 replyTo 与 ThreadID 继承
+	activeExes, _ := d.store.ActiveExecutions()
+	if len(activeExes) == 0 {
+		t.Fatal("expected active coordinator exec")
+	}
+	_ = d.store.SaveLarkCard(store.LarkCard{
+		Kind: "exec", RefID: activeExes[0].ID, BotID: "lbot_1", ChatID: "oc_triage",
+		ReplyTo: "om_alert_1", ThreadID: "omt_thread_1", DiscussionKey: disc.Key, Status: "active",
+	})
+
+	// 1. 拒绝派给非 readonly 角色
+	if _, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: coordWorker, Dispatch: true, Role: askBot.Name, Spec: "bad role",
+	}); err == nil {
+		t.Fatal("expected managed dispatch to reject non-readonly target role")
+	}
+
+	// 2. 拒绝带 --worktree 或 --workspace 越界参数，拒绝非法格式或跨群 replyTo（H2）
+	if _, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: coordWorker, Dispatch: true, Role: roBot.Name, Worktree: "evil", Spec: "bad worktree",
+	}); err == nil {
+		t.Fatal("expected managed dispatch to reject worktree override")
+	}
+	if _, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "--as=user", Spec: "cli injection",
+	}); err == nil {
+		t.Fatal("expected managed dispatch to reject flag-like replyTo")
+	}
+	if _, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_foreign_chat_999", Spec: "cross chat",
+	}); err == nil {
+		t.Fatal("expected managed dispatch to reject replyTo not belonging to discussion")
+	}
+
+	// 3. 派发 2 个只读子任务成功（第 1 个省略 ReplyTo 自动继承 om_alert_1 + omt_thread_1），第 3 个被并发上限拦截
+	res1, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: coordWorker, Dispatch: true, Role: roBot.Name, Title: "单1", Spec: "查单1",
+	})
+	if err != nil {
+		t.Fatalf("dispatch 1 failed: %v", err)
+	}
+	t1ID := res1.(taskInfo).ID
+	t1Worker := res1.(taskInfo).Worker
+	o1, err := d.store.TaskOrigin(t1ID)
+	if err != nil || o1.ReplyTo != "om_alert_1" || o1.ThreadID != "omt_thread_1" {
+		t.Fatalf("expected inherited replyTo/threadID on origin 1, got %+v err=%v", o1, err)
+	}
+
+	res2, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_alert_2", Title: "单2", Spec: "查单2",
+	})
+	if err != nil {
+		t.Fatalf("dispatch 2 failed: %v", err)
+	}
+	t2ID := res2.(taskInfo).ID
+	t2Worker := res2.(taskInfo).Worker
+
+	if _, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_alert_1", Title: "单3", Spec: "查单3",
+	}); err == nil {
+		t.Fatal("expected 3rd concurrent dispatch to be blocked by limit 2")
+	}
+
+	// H7 回归：托管只读子任务调用 taskAsk 必须直接拒绝（禁止掉进静默黑洞）
+	if _, err := d.taskAsk(context.Background(), mustJSON(map[string]any{
+		"task": t1ID, "caller": t1Worker, "question": "要补充什么？",
+	})); err == nil {
+		t.Fatal("expected taskAsk to reject managed origin subtask")
+	}
+
+	// B4 回归：只读子终端不得越权关闭或指挥同讨论其他子任务
+	if _, err := d.taskClose(context.Background(), mustJSON(map[string]any{
+		"task": t2ID, "caller": t1Worker,
+	})); err == nil {
+		t.Fatal("expected read-only subtask worker to be denied taskClose on sibling task")
+	}
+
+	// 4. 在途子任务存在时，StopExecution 释放挂起审批并仅中断主会话回合而不销毁主会话终端（H4）
+	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, func() {})
+	holdDone := make(chan struct{})
+	holdPayload := mustJSON(map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "rm -rf /tmp/x"}},
+	})
+	go func() {
+		defer close(holdDone)
+		_ = d.perms.Hold(context.Background(), coordWorker, "antigravity", holdPayload, nil, nil)
+	}()
+	deadlinePerm := time.Now().Add(time.Second)
+	for time.Now().Before(deadlinePerm) && !d.perms.HasPending(coordWorker) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := (larkHost{d: d}).StopExecution(activeExes[0].ID); err != nil {
+		t.Fatalf("StopExecution: %v", err)
+	}
+	select {
+	case <-holdDone:
+	case <-time.After(time.Second):
+		t.Fatal("StopExecution must cancel pending permission holds on preserved coordinator terminal")
+	}
+	if s := d.liveSession(coordWorker); s == nil || !s.Running() {
+		t.Fatal("StopExecution must preserve coordinator terminal while managed subtasks are running")
+	}
+
+	// 5. 两个子任务先后完成（B3 回归）：各自投递独立 exec，绝不被 mergeFollowers 合并，且卡片状态为 origin_result（H1）
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": t1ID, "caller": t1Worker, "summary": "单1已定位根因", "report": "/tmp/r1.md",
+	})); err != nil {
+		t.Fatalf("taskDone t1: %v", err)
+	}
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": t2ID, "caller": t2Worker, "summary": "单2已定位根因", "report": "/tmp/r2.md",
+	})); err != nil {
+		t.Fatalf("taskDone t2: %v", err)
+	}
+	d.nudgeMu.Lock()
+	nudge, _, _ := d.nudgeTextFor(coordWorker, true, false)
+	d.nudgeMu.Unlock()
+	if nudge != "" {
+		t.Fatalf("origin task done must not leak into Stop hook nudge, got %q", nudge)
+	}
+
+	// 校验两个回传 exec 的卡片状态都是 origin_result，且认领第一条时第二条不被合并为 ExecMerged
+	exes, _ := d.store.Executions(disc.Key)
+	var resExecs []store.Execution
+	for _, ex := range exes {
+		if cid := d.store.DiscMessageClientID(ex.Message); cid == "origin-result-"+t1ID+"-done" || cid == "origin-result-"+t2ID+"-done" {
+			resExecs = append(resExecs, ex)
+			card, cerr := d.store.LarkCard("exec", ex.ID)
+			if cerr != nil || card.Status != "origin_result" {
+				t.Fatalf("expected origin_result lark card for %s, got %+v err=%v", ex.ID, card, cerr)
+			}
+		}
+	}
+	if len(resExecs) != 2 {
+		t.Fatalf("expected 2 independent origin-result executions, got %d", len(resExecs))
+	}
+	// 认领第一条 origin-result，确认第二条仍保持 queued 而非 merged（B3 核心验证）
+	if _, claimed, err := d.store.ClaimExecution(store.ClaimInput{
+		Exec:   resExecs[0].ID,
+		TaskID: m.TaskID,
+		Reuse:  true,
+		Note:   store.Message{ID: store.NewID("m_"), TaskID: m.TaskID, Kind: store.MsgKindNativePrompt, Body: "claim", CreatedAt: time.Now()},
+		Render: func(store.ContextSource) (string, []store.ContextEnd) { return "ctx", nil },
+		At:     time.Now(),
+	}); err != nil || !claimed {
+		t.Fatalf("ClaimExecution origin-result 1: claimed=%v err=%v", claimed, err)
+	}
+	ex2Fresh, err := d.store.Execution(resExecs[1].ID)
+	if err != nil || ex2Fresh.State != store.ExecQueued {
+		t.Fatalf("second origin-result must not be merged by mergeFollowers, got state=%q err=%v", ex2Fresh.State, err)
+	}
+
+	// 等待子终端宽限自动回收
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if s := d.liveSession(t1Worker); s == nil || !s.Running() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if s := d.liveSession(t1Worker); s != nil && s.Running() {
+		t.Fatal("expected origin subtask worker terminal to be auto-reclaimed after grace period")
+	}
+
+	// 6. 新派发一个子任务用于测试超时熔断与 /new 重置清理（H7）
+	res3, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_alert_1", Title: "单3超时", Spec: "查单3",
+	})
+	if err != nil {
+		t.Fatalf("dispatch 3 failed: %v", err)
+	}
+	t3ID := res3.(taskInfo).ID
+	time.Sleep(discStuckExecTimeout + 30*time.Millisecond)
+	d.sweepStuckOriginTasks()
+	t3, err := d.store.Task(t3ID)
+	if err != nil || t3.Status != store.TaskFailed {
+		t.Fatalf("expected stuck origin task t3 failed by timeout, got %+v err=%v", t3, err)
+	}
+
+	// 7. 派发第 4 个子任务，测试 /new ResetBinding 同步终止在途子任务并关闭子终端（H7）
+	res4, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_alert_1", Title: "单4重置", Spec: "查单4",
+	})
+	if err != nil {
+		t.Fatalf("dispatch 4 failed: %v", err)
+	}
+	t4ID := res4.(taskInfo).ID
+	t4Worker := res4.(taskInfo).Worker
+	if _, err := (larkHost{d: d}).ResetBinding("lbot_1", "oc_triage"); err != nil {
+		t.Fatalf("ResetBinding: %v", err)
+	}
+	t4, err := d.store.Task(t4ID)
+	if err != nil || t4.Status != store.TaskStopped {
+		t.Fatalf("expected ResetBinding to stop running origin task t4, got %+v err=%v", t4, err)
+	}
+	if s := d.liveSession(t4Worker); s != nil && s.Running() {
+		t.Fatal("expected ResetBinding to close origin task t4 worker terminal")
+	}
+}

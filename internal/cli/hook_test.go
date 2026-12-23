@@ -715,3 +715,87 @@ func TestCmdHookGrokJSONContract(t *testing.T) {
 		t.Fatalf("grok SessionStart with brief stdout = %q", got)
 	}
 }
+
+func TestHookAllowedMCPServersPolicy(t *testing.T) {
+	home := t.TempDir()
+	if err := agent.SaveBotPolicies(home, map[string]agent.BotPolicyEntry{
+		"role_triage": {
+			Permission:        "ask",
+			AllowedMCPServers: []string{"analytics-lab"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveBotPolicies: %v", err)
+	}
+
+	t.Setenv("POSSE_HOME", home)
+	t.Setenv("POSSE_TERMINAL_ID", "t_mcp_1")
+	t.Setenv("POSSE_BOT_ID", "role_triage")
+	t.Setenv("POSSE_READONLY", "1")
+	t.Setenv("POSSE_LARK_APPROVAL", "")
+
+	runHook := func(agentName string, body map[string]any) string {
+		raw, _ := json.Marshal(body)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write(raw)
+		_ = w.Close()
+		orig := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = orig
+			_ = r.Close()
+		}()
+		var out, errOut bytes.Buffer
+		if err := cmdHook(&env{out: &out, errOut: &errOut}, []string{agentName, "PreToolUse"}); err != nil {
+			t.Fatalf("cmdHook(%s): %v", agentName, err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+
+	// 白名单 MCP（Lazy + Eager + Claude）均直接 allow
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "call_mcp_tool", "args": map[string]any{"ServerName": "analytics-lab", "ToolName": "query"}},
+	}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("allowed lazy MCP should allow, got %q", got)
+	}
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "mcp_analytics-lab_calls", "args": map[string]any{}},
+	}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("allowed eager MCP should allow, got %q", got)
+	}
+	if got := runHook("claude", map[string]any{
+		"tool_name": "mcp__analytics-lab__calls", "tool_input": map[string]any{},
+	}); !strings.Contains(got, `"permissionDecision":"allow"`) {
+		t.Fatalf("allowed claude MCP should allow, got %q", got)
+	}
+
+	// 非白名单 MCP（如控机 MCP）继续硬拒绝
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "call_mcp_tool", "args": map[string]any{"ServerName": "cua-driver", "ToolName": "click"}},
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("unlisted lazy MCP must deny, got %q", got)
+	}
+	if got := runHook("claude", map[string]any{
+		"tool_name": "mcp__cua-driver__click", "tool_input": map[string]any{},
+	}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("unlisted claude MCP must deny, got %q", got)
+	}
+
+	// 只读子 worker（POSSE_READONLY=1）禁止嵌套托管派单
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `posse task start --dispatch --role "猎荒者·排查员" --spec "nested"`}},
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("readonly worker must not nest managed dispatch, got %q", got)
+	}
+
+	// ask 外部审批模式下托管派单形态直接放行（无需弹窗审批）
+	t.Setenv("POSSE_READONLY", "")
+	t.Setenv("POSSE_LARK_APPROVAL", "1")
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `posse task start --dispatch --role "猎荒者·排查员" --reply-to om_1 --spec "check"`}},
+	}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("ask coordinator managed dispatch should allow without prompt, got %q", got)
+	}
+}

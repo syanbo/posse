@@ -154,6 +154,7 @@ func (d *Daemon) larkReadOnlyRoots(terminalID string) agent.ScratchRoots {
 					if role, rerr := d.store.FindBot(m.BotID); rerr == nil {
 						roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, role.ReadOnlyHosts...)
 						roots.TrustedScripts = append(roots.TrustedScripts, role.TrustedScripts...)
+						roots.AllowedMCPServers = append(roots.AllowedMCPServers, role.AllowedMCPServers...)
 					}
 					break
 				}

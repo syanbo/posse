@@ -358,7 +358,7 @@ func (c *antigravityMetaCache) load(path string) (*antigravityMetadata, error) {
 	return &c.data, nil
 }
 
-var antigravityTypes = quoted("USER_INPUT", "PLANNER_RESPONSE", "GENERIC")
+var antigravityTypes = quoted("USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE")
 var antigravityRequest = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
 var antigravityMetadataTags = regexp.MustCompile(`(?s)<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>.*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>`)
 
@@ -580,6 +580,15 @@ func decodeAntigravityLine(raw []byte, off int64) *ChatMessage {
 		role = "tool"
 		if r.Content != "" {
 			blocks = append(blocks, ChatBlock{Type: "tool-result", Output: r.Content, IsError: r.Status == "ERROR"})
+		}
+	case "SYSTEM_MESSAGE":
+		// Antigravity 后台任务完成唤醒以 SYSTEM_MESSAGE(source=SYSTEM) 落盘；
+		// 解析为 tool-result，既可抵消 HasPendingBackgroundTask 挂起态，又可切分唤醒前过渡语。
+		if r.Source == "SYSTEM" && strings.Contains(r.Content, "finished with result:") {
+			role = "tool"
+			blocks = append(blocks, ChatBlock{Type: "tool-result", Output: r.Content})
+		} else {
+			return nil
 		}
 	default:
 		return nil

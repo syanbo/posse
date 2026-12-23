@@ -666,6 +666,7 @@ type Daemon struct {
 	roleGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI
 	chatMu        sync.Mutex                                                          // 同时到达的聊天创建只登记一次项目。
 	botChatMu     sync.Mutex                                                          // 串行化机器人 1:1 直聊的创建、飞书单聊复用与 /new 重置
+	dispatchMu    sync.Mutex                                                          // 串行化讨论 --dispatch 托管派单并发上限检查与原子建单（锁序严格外于 handoff.startMu）
 
 	mu      sync.Mutex
 	terms   map[string]*session

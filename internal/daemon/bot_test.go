@@ -414,3 +414,59 @@ func TestRoleBuiltInWinkfoldAvatarAndFetchRPC(t *testing.T) {
 		t.Fatal("roleAvatar returned empty data")
 	}
 }
+
+func TestRoleSavePreservesAllowedMCPServers(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+
+	allow := []string{"analytics-lab"}
+	b, _ := json.Marshal(roleSaveParams{
+		Name:              "猎荒者测试",
+		Permission:        store.BotPermAsk,
+		AllowedMCPServers: &allow,
+	})
+	res, err := d.roleSave(ctx, b)
+	if err != nil {
+		t.Fatalf("roleSave create: %v", err)
+	}
+	bot := res.(roleSaveResult).Bot
+	if len(bot.AllowedMCPServers) != 1 || bot.AllowedMCPServers[0] != "analytics-lab" {
+		t.Fatalf("AllowedMCPServers = %v, want [analytics-lab]", bot.AllowedMCPServers)
+	}
+	pol, ok, err := agent.LoadBotPolicy(d.cfg.Home, bot.ID)
+	if err != nil || !ok || len(pol.AllowedMCPServers) != 1 || pol.AllowedMCPServers[0] != "analytics-lab" {
+		t.Fatalf("policy snapshot = (%+v, %v, %v), want [analytics-lab]", pol, ok, err)
+	}
+
+	// 未传 allowedMcpServers（模拟桌面表单仅修改描述）时必须保留原白名单
+	b2, _ := json.Marshal(roleSaveParams{
+		ID:          bot.ID,
+		Name:        bot.Name,
+		Description: "updated desc",
+		Permission:  store.BotPermAsk,
+	})
+	res2, err := d.roleSave(ctx, b2)
+	if err != nil {
+		t.Fatalf("roleSave update without mcp: %v", err)
+	}
+	bot2 := res2.(roleSaveResult).Bot
+	if len(bot2.AllowedMCPServers) != 1 || bot2.AllowedMCPServers[0] != "analytics-lab" {
+		t.Fatalf("omitted AllowedMCPServers wiped existing allowlist: %v", bot2.AllowedMCPServers)
+	}
+
+	// 显式传空数组才清空
+	empty := []string{}
+	b3, _ := json.Marshal(roleSaveParams{
+		ID:                bot.ID,
+		Name:              bot.Name,
+		Permission:        store.BotPermAsk,
+		AllowedMCPServers: &empty,
+	})
+	res3, err := d.roleSave(ctx, b3)
+	if err != nil {
+		t.Fatalf("roleSave clear mcp: %v", err)
+	}
+	if len(res3.(roleSaveResult).Bot.AllowedMCPServers) != 0 {
+		t.Fatalf("expected empty AllowedMCPServers after explicit clear, got %v", res3.(roleSaveResult).Bot.AllowedMCPServers)
+	}
+}

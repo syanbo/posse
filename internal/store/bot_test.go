@@ -41,6 +41,7 @@ func TestBotsCRUDAndReorder(t *testing.T) {
 		DefaultWorkspaceID: "w1",
 		ReadOnlyHosts:      []string{"sentry.example.com"},
 		TrustedScripts:     []string{"/usr/local/bin/diag.sh"},
+		AllowedMCPServers:  []string{"analytics-lab"},
 	})
 	if err != nil {
 		t.Fatalf("SaveBot b1: %v", err)
@@ -78,7 +79,7 @@ func TestBotsCRUDAndReorder(t *testing.T) {
 		t.Fatalf("FindBot(b1.ID) = %+v, err=%v", foundByID, err)
 	}
 	foundByName, err := s.FindBot("ARCHITECT")
-	if err != nil || foundByName.ID != b1.ID || !slices.Equal(foundByName.ReadOnlyHosts, []string{"sentry.example.com"}) {
+	if err != nil || foundByName.ID != b1.ID || !slices.Equal(foundByName.ReadOnlyHosts, []string{"sentry.example.com"}) || !slices.Equal(foundByName.AllowedMCPServers, []string{"analytics-lab"}) {
 		t.Fatalf("FindBot(ARCHITECT) = %+v, err=%v", foundByName, err)
 	}
 

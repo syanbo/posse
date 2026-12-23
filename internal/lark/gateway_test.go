@@ -182,6 +182,7 @@ type fakeHost struct {
 	postedAtts         [][]string
 	answered           map[string]string
 	stopped            []string
+	retried            []string
 	decided            map[string]string
 	switched           string
 	switchedWS         string
@@ -439,7 +440,12 @@ func (h *fakeHost) StopExecution(execID string) error {
 	return nil
 }
 
-func (h *fakeHost) RetryExecution(execID string) (string, error) { return "x_retry", nil }
+func (h *fakeHost) RetryExecution(execID string) (string, error) {
+	h.mu.Lock()
+	h.retried = append(h.retried, execID)
+	h.mu.Unlock()
+	return "x_retry", nil
+}
 func (h *fakeHost) DecidePermission(permID, behavior, _ string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -2089,8 +2095,8 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 		t.Fatalf("expected progress card title to use group persona name, got %s", fc.sent[len(fc.sent)-1].cardJSON)
 	}
 
-	// 3. 安全边界：全群可触发的群里，非主人不能执行 /agent /ws /new /stop /mention /role
-	for _, cmd := range []string{"/agent codex", "/ws w_posse", "/new", "/stop", "/mention on", "/role hack"} {
+	// 3. 安全边界：全群可触发的群里，非主人仍不能执行管理类斜杠命令 /agent /ws /new /mention /role
+	for _, cmd := range []string{"/agent codex", "/ws w_posse", "/new", "/mention on", "/role hack"} {
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
 			MessageID: "om_nonowner_" + cmd, ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_colleague",
 			MessageType: "text", Content: cmd,
@@ -2098,6 +2104,15 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 	}
 	if fh.switched != "" || fh.switchedWS != "" || len(fh.mutated) != 0 {
 		t.Fatalf("non-owner must not execute privileged slash commands, switched=%q ws=%q mutated=%+v", fh.switched, fh.switchedWS, fh.mutated)
+	}
+	// 但具备触发权的群成员可执行 /stop 止损（不会静默吞掉）
+	sentBeforeStop := len(fc.sent)
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_nonowner_stop", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_colleague",
+		MessageType: "text", Content: "/stop",
+	})
+	if len(fc.sent) <= sentBeforeStop {
+		t.Fatalf("expected authorized group member /stop to reply instead of silent drop")
 	}
 
 	// 4. 主人在群内执行 /mention off 与 /role <角色名> 成功写入；未知角色不写
@@ -3512,5 +3527,187 @@ func TestResolveDiscussionTitleHintPrefersGroupName(t *testing.T) {
 	}
 	if got := gw.resolveDiscussionTitleHint(context.Background(), bot, "oc_cfg", "p2p", "私聊排查一下"); got != "私聊排查一下" {
 		t.Fatalf("p2p title = %q, want 私聊排查一下", got)
+	}
+}
+
+func TestGroupMemberStopAndRetryPermissions(t *testing.T) {
+	fc := &fakeClient{}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	bot := BotConfig{
+		ID:            "lbot_1",
+		Name:          "Keke",
+		Profile:       "p1",
+		Enabled:       true,
+		TriggerPolicy: TriggerSelf,
+		Chats: []ChatOverride{
+			{ChatID: "oc_open", TriggerPolicy: TriggerGroup},
+			{ChatID: "oc_self", TriggerPolicy: TriggerSelf},
+		},
+	}
+	gw.cfg = Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}}
+
+	_ = fh.SaveCard(store.LarkCard{Kind: "exec", RefID: "x_open", BotID: "lbot_1", ChatID: "oc_open", CardMsgID: "om_c1", DiscussionKey: "d_open", Status: "active"})
+	_ = fh.SaveCard(store.LarkCard{Kind: "exec", RefID: "x_self", BotID: "lbot_1", ChatID: "oc_self", CardMsgID: "om_c2", DiscussionKey: "d_self", Status: "active"})
+
+	// 1. triggerPolicy=group 群内，普通同事点击停止与重试均允许
+	stopOpen, _ := json.Marshal(map[string]string{"action": "exec_stop", "execId": "x_open"})
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_stop_open", OperatorID: "ou_colleague", ChatID: "oc_open", MessageID: "om_c1", ActionValue: string(stopOpen),
+	})
+	if len(fh.stopped) != 1 || fh.stopped[0] != "x_open" {
+		t.Fatalf("expected group member stop x_open, stopped=%v", fh.stopped)
+	}
+	retryOpen, _ := json.Marshal(map[string]string{"action": "exec_retry", "execId": "x_open"})
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_retry_open", OperatorID: "ou_colleague", ChatID: "oc_open", MessageID: "om_c1", ActionValue: string(retryOpen),
+	})
+	if len(fh.retried) != 1 || fh.retried[0] != "x_open" {
+		t.Fatalf("expected group member retry x_open, retried=%v", fh.retried)
+	}
+
+	// 2. triggerPolicy=self 群内，非主人点击停止与重试均被拒绝并收到明确轻提示（不静默吞掉）
+	sentBefore := len(fc.sent)
+	stopSelf, _ := json.Marshal(map[string]string{"action": "exec_stop", "execId": "x_self"})
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_stop_self", OperatorID: "ou_colleague", ChatID: "oc_self", MessageID: "om_c2", ActionValue: string(stopSelf),
+	})
+	if len(fh.stopped) != 1 {
+		t.Fatalf("unauthorized user must not stop self-only chat exec, stopped=%v", fh.stopped)
+	}
+	if len(fc.sent) <= sentBefore {
+		t.Fatalf("expected unauthorized stop to send notice reply instead of silent drop")
+	}
+}
+
+type catchupFakeClient struct {
+	*fakeClient
+	byChat map[string][]FetchedMessage
+}
+
+func (c *catchupFakeClient) GetMessage(_ context.Context, _, _ string, _ string) (FetchedMessage, error) {
+	return FetchedMessage{}, errors.New("not found")
+}
+
+func (c *catchupFakeClient) ListRecentMessages(_ context.Context, _, chatID string, _ int) ([]FetchedMessage, error) {
+	return c.byChat[chatID], nil
+}
+
+func TestReconnectCatchupMissedGroupMessages(t *testing.T) {
+	base := time.Date(2026, 12, 23, 1, 10, 0, 0, time.UTC)
+	oldMsgTime := base.Add(-2 * time.Hour).Format(time.RFC3339)
+	missedAlertTime := base.Add(-4 * time.Minute).Format(time.RFC3339)
+	alreadySeenTime := base.Add(-2 * time.Minute).Format(time.RFC3339)
+
+	fc := &catchupFakeClient{
+		fakeClient: &fakeClient{},
+		byChat: map[string][]FetchedMessage{
+			"oc_triage": {
+				{
+					MessageID: "om_seen", MsgType: "interactive", Content: "already processed",
+					CreateTime: alreadySeenTime,
+					Sender:     FetchedSender{ID: "cli_bitable", SenderType: "app"},
+				},
+				{
+					MessageID: "om_missed", MsgType: "interactive", Content: "missed bitable alert",
+					CreateTime: missedAlertTime,
+					Sender:     FetchedSender{ID: "cli_bitable", SenderType: "app"},
+				},
+				{
+					MessageID: "om_too_old", MsgType: "interactive", Content: "old alert before disconnect",
+					CreateTime: oldMsgTime,
+					Sender:     FetchedSender{ID: "cli_bitable", SenderType: "app"},
+				},
+			},
+		},
+	}
+	fh := newFakeHost()
+	_, _ = fh.MarkEvent("lbot_1", "msg:om_seen")
+
+	gw := NewGateway(t.TempDir(), fc, fh)
+	gw.nowFn = func() time.Time { return base }
+	bot := BotConfig{
+		ID:            "lbot_1",
+		Name:          "Keke",
+		Profile:       "p1",
+		Enabled:       true,
+		TriggerPolicy: TriggerSelf,
+		Chats: []ChatOverride{{
+			ChatID:             "oc_triage",
+			TriggerPolicy:      TriggerGroup,
+			NoMention:          true,
+			NoMentionPolicy:    NoMentionAllowlist,
+			NoMentionAllowlist: []string{"cli_bitable"},
+		}},
+	}
+	gw.cfg = Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}}
+	gw.runners["lbot_1"] = &botRunner{
+		cfg:   bot,
+		ident: BotIdentity{BotOpenID: "ou_keke", BotAppID: "cli_keke"},
+	}
+	// 模拟休眠前最后活跃水位停在 10 分钟前（H5：即使刚重连，lastSeen 距今已超过 10s 门槛，必须补拉休眠期漏单）
+	gw.advanceChatWatermark("lbot_1", "oc_triage", base.Add(-10*time.Minute))
+
+	gw.catchupMissedGroupMessages(context.Background(), bot, base, false)
+
+	// 只补拉水位窗口内且未处理过的 om_missed，忽略过旧的 om_too_old 与已处理的 om_seen
+	if len(fh.posted) != 1 || !strings.Contains(fh.posted[0], "missed bitable alert") {
+		t.Fatalf("expected only missed alert to be dispatched, posted=%v", fh.posted)
+	}
+	// 成功后水位应推进至 base
+	if wm, ok := gw.getChatWatermark("lbot_1", "oc_triage"); !ok || wm.Before(base) {
+		t.Fatalf("expected watermark advanced to >= %v, got (%v, %v)", base, wm, ok)
+	}
+}
+
+func TestOriginResultCardFailureNotSwallowedAndActionGrantIssued(t *testing.T) {
+	home := t.TempDir()
+	fc := &fakeClient{}
+	fh := newFakeHost()
+	gw := NewGateway(home, fc, fh)
+	bot := BotConfig{
+		ID:            "lbot_1",
+		Name:          "Keke",
+		Profile:       "p1",
+		Enabled:       true,
+		TriggerPolicy: TriggerGroup,
+		Chats:         []ChatOverride{{ChatID: "oc_triage", TriggerPolicy: TriggerGroup}},
+	}
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	binding := store.LarkBinding{
+		ID: "lb_1", BotID: "lbot_1", ChatID: "oc_triage", ChatType: "group",
+		DiscussionKey: "self/d_oc_triage", MemberID: "mem_1", Active: true,
+	}
+	fh.bindings[fh.bkey("lbot_1", "oc_triage")] = binding
+
+	// H1 回归：托管子任务回传轮使用 status="origin_result"，异常失败时不得被当成 silentTriage 静默吞掉错误卡
+	_ = fh.SaveCard(store.LarkCard{
+		Kind: "exec", RefID: "x_origin_fail", BotID: "lbot_1", ChatID: "oc_triage",
+		ReplyTo: "om_origin_1", DiscussionKey: "self/d_oc_triage", Status: "origin_result",
+	})
+	gw.OnExecFinishedWithCard("self/d_oc_triage", "x_origin_fail", "failed", "rate limit exceeded", "")
+	if len(fc.sent) == 0 {
+		t.Fatal("expected failed origin_result execution to send error/retry card instead of being swallowed")
+	}
+
+	// H6 回归：真实点击结果卡「确认回填」按钮应签发 0600 一次性 action_grant 并在 metaHeader 透传
+	_ = fh.SaveCard(store.LarkCard{
+		Kind: "result", RefID: "x_res_1", BotID: "lbot_1", ChatID: "oc_triage",
+		ReplyTo: "om_origin_1", CardMsgID: "om_res_card_1", DiscussionKey: "self/d_oc_triage",
+		Status: "done", Actions: []string{"确认回填"},
+	})
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID:     "ev_grant_1",
+		OperatorID:  "ou_member_a",
+		ChatID:      "oc_triage",
+		MessageID:   "om_res_card_1",
+		ActionValue: `{"action":"result_action","botId":"lbot_1","execId":"x_res_1","idx":"0"}`,
+	})
+	if !strings.Contains(fh.lastMeta, "action_grant=ag_") {
+		t.Fatalf("expected action_grant=ag_... in metaHeader, got %q", fh.lastMeta)
+	}
+	entries, err := os.ReadDir(filepath.Join(home, "lark-action-grants"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 persisted action grant file, entries=%v err=%v", entries, err)
 	}
 }

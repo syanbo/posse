@@ -675,9 +675,32 @@ func isDescendantOrSamePID(rootPID, targetPID int) bool {
 	if rootPID == targetPID {
 		return true
 	}
+	// 优先沿内核父进程链向上回溯（O(树深)），不受同级子进程数量上限影响
+	cur := targetPID
+	walked := false
+	seenParent := map[int]bool{targetPID: true}
+	for hops := 0; hops < 64; hops++ {
+		ppid := procmem.Parent(cur)
+		if ppid <= 0 {
+			break
+		}
+		walked = true
+		if ppid == rootPID {
+			return true
+		}
+		if ppid <= 1 || seenParent[ppid] {
+			return false
+		}
+		seenParent[ppid] = true
+		cur = ppid
+	}
+	if walked {
+		return false
+	}
+	// 非 darwin/linux 或取不到父 PID 时的回退 BFS
 	seen := map[int]bool{rootPID: true}
 	queue := procmem.Children(rootPID)
-	for len(queue) > 0 && len(seen) < 64 {
+	for len(queue) > 0 && len(seen) < 256 {
 		pid := queue[0]
 		queue = queue[1:]
 		if pid == targetPID {

@@ -551,10 +551,15 @@ func (h larkHost) ResetBinding(botID, chatID string) (bool, error) {
 		}
 	}
 
-	// 3. 销毁已解绑的旧终端进程
+	// 3. 销毁已解绑的旧终端进程，并同步清理该讨论/成员派出的在途托管子任务
 	for _, wid := range workers {
 		h.d.destroyTerminal(wid, 2*time.Second)
 	}
+	memberFilter := ""
+	if shared {
+		memberFilter = b.MemberID
+	}
+	h.d.cancelOriginTasksForDiscussion(disc.Key, memberFilter, "reset by /new")
 	h.d.taskNotify()
 	return shared, nil
 }
@@ -775,7 +780,7 @@ func (h larkHost) StopExecution(execID string) error {
 	if err != nil {
 		return err
 	}
-	if !store.ExecActive(x.State) {
+	if !store.ExecActive(x.State) && x.State != store.ExecQueued && x.State != store.ExecHeld {
 		return nil
 	}
 	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
@@ -783,8 +788,58 @@ func (h larkHost) StopExecution(execID string) error {
 		return err
 	}
 	defer finish()
+	if x.State == store.ExecQueued || x.State == store.ExecHeld {
+		if ok, cerr := h.d.store.CancelExecution(x.ID); cerr != nil {
+			return cerr
+		} else if ok {
+			h.d.taskNotify()
+			h.d.discKick()
+			h.d.larkOnExecFinished(x.Discussion, x.ID, store.ExecCancelled, "stopped by the user")
+		}
+		return nil
+	}
 	h.d.freezeExecModel(x.ID, x.Agent, x.Worker)
 	h.d.finalizeTraceAsync(x.ID, x.Worker)
+	// 若该讨论仍有在途托管 origin 子任务，仅中断当前回合而保留主会话终端，避免误杀主会话；
+	// 先取消该终端全部挂起审批释放 PreToolUse 阻塞，并附带 5 秒兜底回收防单次 ESC 未停住导致队列死锁。
+	if runningOrigins, oerr := h.d.store.RunningTaskOriginsForDiscussion(x.Discussion); oerr == nil && len(runningOrigins) > 0 {
+		if _, ok, ierr := h.d.store.InterruptRunningExecution(x.TaskID, x.ID, "stopped by the user", time.Now()); ierr == nil && ok {
+			h.d.perms.CancelTerminal(x.Worker)
+			if s := h.d.liveSession(x.Worker); s != nil && s.Running() {
+				_ = s.Inject([]byte{0x1b})
+				s.resetDiscussionTurn()
+				workerID := x.Worker
+				memberID := x.Member
+				time.AfterFunc(5*time.Second, func() {
+					if h.d.stopping.Load() || h.d.store == nil {
+						return
+					}
+					cur := h.d.liveSession(workerID)
+					if cur == nil || !cur.Running() || cur.discussionReady() {
+						return
+					}
+					if m, merr := h.d.store.Member(memberID); merr != nil || m.Worker != workerID {
+						return
+					}
+					if active, aerr := h.d.store.ActiveExecutions(); aerr == nil {
+						for _, ax := range active {
+							if ax.Worker == workerID {
+								return
+							}
+						}
+					}
+					if _, rerr := h.d.store.ReleaseWorker(memberID, false); rerr == nil {
+						h.d.destroyTerminal(workerID, 2*time.Second)
+						h.d.discKick()
+					}
+				})
+			}
+			h.d.taskNotify()
+			h.d.discKick()
+			h.d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")
+			return nil
+		}
+	}
 	h.d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
 	h.d.destroyTerminal(x.Worker, 2*time.Second)
 	h.d.taskNotify()
@@ -1033,6 +1088,14 @@ func (h larkHost) QuestionSnapshot(questionID string) (lark.QuestionSnap, bool) 
 }
 func (h larkHost) MarkEvent(botID, eventKey string) (bool, error) {
 	return h.d.store.MarkLarkEvent(botID, eventKey, time.Now())
+}
+
+func (h larkHost) GetWatermark(botID, chatID string) (time.Time, bool) {
+	return h.d.store.GetLarkWatermark(botID, chatID)
+}
+
+func (h larkHost) AdvanceWatermark(botID, chatID string, at time.Time) error {
+	return h.d.store.AdvanceLarkWatermark(botID, chatID, at)
 }
 
 func (h larkHost) MarkBindingContext(bindingID, msgID string) error {
