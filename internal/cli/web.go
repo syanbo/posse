@@ -526,3 +526,91 @@ func cmdWebDevTools(e *env, args []string) error {
 		fmt.Fprintf(e.out, "tab %d: devtools %s\n", r.Tab, state)
 	})
 }
+
+func cmdWebClose(e *env, args []string) error {
+	f := newWebFlags("web close", 30*time.Second)
+	pos, err := parse(f.fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse web close [--tab N] [--workspace W] [--timeout 30s]")
+	}
+	var r struct {
+		Closed    int    `json:"closed"`
+		Workspace string `json:"workspace"`
+	}
+	return e.doApp(f, "web.close", f.params(nil), &r, func() {
+		fmt.Fprintf(e.out, "closed web tab %d\n", r.Closed)
+	})
+}
+
+func cmdWebFocus(e *env, args []string) error {
+	f := newWebFlags("web focus", 30*time.Second)
+	pos, err := parse(f.fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse web focus [--tab N] [--workspace W] [--timeout 30s]")
+	}
+	var r webTab
+	return e.doApp(f, "web.focus", f.params(nil), &r, func() {
+		fmt.Fprintf(e.out, "focused web tab %d (%s)\n", r.Tab, r.URL)
+	})
+}
+
+func cmdAppSelect(e *env, args []string) error {
+	fs := flag.NewFlagSet("app select", flag.ContinueOnError)
+	ws := fs.String("workspace", "", "workspace ID")
+	term := fs.String("terminal", "", "terminal ID (parked terminals are not resumed)")
+	disc := fs.String("discussion", "", "discussion key")
+	panel := fs.String("panel", "", "right panel: files|changes|diff|close")
+	timeout := fs.Duration("timeout", 10*time.Second, "RPC timeout")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse app select [--workspace W] [--terminal T] [--discussion D] [--panel files|changes|diff|close] [--timeout 10s]")
+	}
+	if *ws == "" && *term == "" && *disc == "" && *panel == "" {
+		return fmt.Errorf("specify at least one of --workspace, --terminal, --discussion or --panel")
+	}
+	var r struct {
+		Workspace  string `json:"workspace,omitempty"`
+		Terminal   string `json:"terminal,omitempty"`
+		Discussion string `json:"discussion,omitempty"`
+		Panel      string `json:"panel,omitempty"`
+	}
+	var raw json.RawMessage
+	if err := e.callApp(*timeout, "app.select", map[string]any{
+		"workspace":  strings.TrimSpace(*ws),
+		"terminal":   strings.TrimSpace(*term),
+		"discussion": strings.TrimSpace(*disc),
+		"panel":      strings.TrimSpace(*panel),
+	}, &raw); err != nil {
+		return err
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+	}
+	return e.emit(raw, func() {
+		var parts []string
+		if r.Workspace != "" {
+			parts = append(parts, "workspace="+r.Workspace)
+		}
+		if r.Terminal != "" {
+			parts = append(parts, "terminal="+r.Terminal)
+		}
+		if r.Discussion != "" {
+			parts = append(parts, "discussion="+r.Discussion)
+		}
+		if r.Panel != "" {
+			parts = append(parts, "panel="+r.Panel)
+		}
+		fmt.Fprintf(e.out, "selected %s\n", strings.Join(parts, " "))
+	})
+}

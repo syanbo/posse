@@ -64,9 +64,12 @@ func (a *app) ctlServer() *rpc.Server {
 	s := rpc.NewServer()
 	s.Handle("app.focus", a.ctlFocus)
 	s.Handle("app.open", a.ctlOpen)
+	s.Handle("app.select", a.ctlSelect)
 	s.Handle("theme.reload", a.ctlThemeReload)
 	s.Handle("web.list", a.webList)
 	s.Handle("web.open", a.webOpen)
+	s.Handle("web.close", a.webClose)
+	s.Handle("web.focus", a.webFocus)
 	s.Handle("web.nav", a.webNav)
 	s.Handle("web.run", a.webRun)
 	s.Handle("web.eval", a.webEval)
@@ -678,4 +681,274 @@ func (a *app) webDeviceSet(ctx context.Context, params json.RawMessage) (any, er
 		out["name"], out["width"], out["height"] = dev.name, w, h
 	}
 	return out, nil
+}
+
+// webClose 关闭指定网页标签；休眠标签直接走 closeDoc 关闭，不为其挂载 WebView。
+func (a *app) webClose(ctx context.Context, params json.RawMessage) (any, error) {
+	var p webTarget
+	if len(params) > 0 {
+		if err := rpc.Decode(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	var closedID int
+	var wsID string
+	var ferr error
+	err := a.onMain(ctx, func() {
+		w, err := a.webWorkspace(p.Workspace)
+		if err != nil {
+			ferr = err
+			return
+		}
+		v := a.savedFilesView(w)
+		docs := a.webDocs(w)
+		if v == nil || len(docs) == 0 {
+			ferr = rpc.Errorf(rpc.CodeNotFound, "workspace %s has no web tab", w.Label)
+			return
+		}
+		var wd *webDoc
+		if p.Tab == 0 {
+			wd = currentWeb(docs)
+		} else {
+			for _, item := range docs {
+				if item.id == p.Tab {
+					wd = item
+					break
+				}
+			}
+		}
+		if wd == nil {
+			ferr = missingWebTab(w, p.Tab)
+			return
+		}
+		var targetDoc *fileDoc
+		for _, d := range v.docs {
+			if d.web == wd {
+				targetDoc = d
+				break
+			}
+		}
+		if targetDoc == nil {
+			ferr = missingWebTab(w, wd.id)
+			return
+		}
+		closedID = wd.id
+		wsID = w.ID
+		a.closeDoc(v, targetDoc)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ferr != nil {
+		return nil, ferr
+	}
+	return map[string]any{"closed": closedID, "workspace": wsID}, nil
+}
+
+// webFocus 切换到指定网页标签并将其置为激活状态；屏保锁屏时拒绝打扰当前界面。
+func (a *app) webFocus(ctx context.Context, params json.RawMessage) (any, error) {
+	var p webTarget
+	if len(params) > 0 {
+		if err := rpc.Decode(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	var tab webTab
+	var ferr error
+	err := a.onMain(ctx, func() {
+		if a.screenSaverBlocking() {
+			ferr = rpc.Errorf(rpc.CodePermissionDenied, "screen saver is active")
+			return
+		}
+		w, err := a.webWorkspace(p.Workspace)
+		if err != nil {
+			ferr = err
+			return
+		}
+		wd, _, err := a.findWeb(p)
+		if err != nil {
+			ferr = err
+			return
+		}
+		v := a.savedFilesView(w)
+		if v == nil {
+			ferr = missingWebTab(w, wd.id)
+			return
+		}
+		var targetDoc *fileDoc
+		for _, d := range v.docs {
+			if d.web == wd {
+				targetDoc = d
+				break
+			}
+		}
+		if targetDoc == nil {
+			ferr = missingWebTab(w, wd.id)
+			return
+		}
+		a.selected = w.ID
+		a.revealSel = true
+		v.cur = targetDoc
+		wd.used = time.Now()
+		a.activateExistingTabInLayout(w, docKey(targetDoc))
+		a.markDirty()
+		if a.win != nil {
+			a.win.Show()
+			a.win.Focus()
+		}
+		a.syncWeb(wd)
+		tab = webTab{Tab: wd.id, URL: wd.url, Title: wd.title, Loading: wd.loading, Failed: webTabFailed(wd), Current: true}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ferr != nil {
+		return nil, ferr
+	}
+	return tab, nil
+}
+
+type appSelectParams struct {
+	Workspace  string `json:"workspace,omitempty"`
+	Terminal   string `json:"terminal,omitempty"`
+	Discussion string `json:"discussion,omitempty"`
+	Panel      string `json:"panel,omitempty"` // files | changes | diff | close
+}
+
+type appSelectResult struct {
+	Workspace  string `json:"workspace,omitempty"`
+	Terminal   string `json:"terminal,omitempty"`
+	Discussion string `json:"discussion,omitempty"`
+	Panel      string `json:"panel,omitempty"`
+}
+
+// ctlSelect 在本机窗口按 ID 切换工作区、终端、讨论或右侧文件/变更面板；
+// 屏保生效时拒绝，已休眠（parked）终端绝不隐式唤醒。
+func (a *app) ctlSelect(ctx context.Context, params json.RawMessage) (any, error) {
+	var p appSelectParams
+	if len(params) > 0 {
+		if err := rpc.Decode(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	p.Workspace = strings.TrimSpace(p.Workspace)
+	p.Terminal = strings.TrimSpace(p.Terminal)
+	p.Discussion = strings.TrimSpace(p.Discussion)
+	p.Panel = strings.ToLower(strings.TrimSpace(p.Panel))
+	if p.Workspace == "" && p.Terminal == "" && p.Discussion == "" && p.Panel == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "specify at least one of workspace, terminal, discussion or panel")
+	}
+	if p.Panel != "" && p.Panel != "files" && p.Panel != "changes" && p.Panel != "diff" && p.Panel != "close" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "panel must be files, changes, diff or close")
+	}
+
+	local := a.windowOwner()
+	var blocked, needSwitchLocal bool
+	if err := local.onMain(ctx, func() {
+		if local.screenSaverBlocking() {
+			blocked = true
+			return
+		}
+		if local.views != nil && (local.views.active.Load() != local || local.views.target != local) {
+			needSwitchLocal = true
+			if local.host != nil {
+				local.host.prepareLocalReturn()
+			}
+			local.resetOpenReady()
+			local.views.activate(localHostID)
+			local.wakePoll()
+		}
+	}); err != nil {
+		return nil, err
+	}
+	if blocked {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "screen saver is active")
+	}
+	if needSwitchLocal {
+		if err := local.waitOpenReady(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	var res appSelectResult
+	var ferr error
+	err := local.onMain(ctx, func() {
+		if local.screenSaverBlocking() {
+			ferr = rpc.Errorf(rpc.CodePermissionDenied, "screen saver is active")
+			return
+		}
+		var targetWS *workspace
+		switch {
+		case p.Discussion != "":
+			found := local.disc.sel == p.Discussion || local.disc.details[p.Discussion] != nil
+			if !found {
+				for _, item := range local.disc.list {
+					if item.Key == p.Discussion {
+						found = true
+						break
+					}
+				}
+			}
+			if !found {
+				ferr = rpc.Errorf(rpc.CodeNotFound, "discussion %q not found in the Posse window", p.Discussion)
+				return
+			}
+			local.openDiscussion(p.Discussion)
+			res.Discussion = p.Discussion
+		case p.Terminal != "":
+			w, term := local.findTerminal(p.Terminal)
+			if w == nil || term == nil {
+				ferr = rpc.Errorf(rpc.CodeNotFound, "terminal %q not found in the Posse window", p.Terminal)
+				return
+			}
+			if term.Parked {
+				ferr = rpc.Errorf(rpc.CodeConflict, "terminal %s is parked; wake it explicitly with posse terminal resume", term.ID)
+				return
+			}
+			local.openTerminal(w.ID, term.ID)
+			targetWS = w
+			res.Workspace = w.ID
+			res.Terminal = term.ID
+		case p.Workspace != "":
+			w := local.workspace(p.Workspace)
+			if w == nil {
+				ferr = rpc.Errorf(rpc.CodeNotFound, "workspace %q not found in the Posse window", p.Workspace)
+				return
+			}
+			local.selected = w.ID
+			local.revealSel = true
+			targetWS = w
+			res.Workspace = w.ID
+		}
+
+		if p.Panel != "" {
+			if targetWS == nil {
+				targetWS = local.workspace(local.selected)
+			}
+			if targetWS == nil {
+				ferr = rpc.Errorf(rpc.CodeNotFound, "no workspace selected in the Posse window; pass --workspace")
+				return
+			}
+			res.Workspace = targetWS.ID
+			switch p.Panel {
+			case "files":
+				local.openFilesPanel(targetWS, sideFiles)
+				res.Panel = "files"
+			case "changes", "diff":
+				local.openFilesPanel(targetWS, sideChanges)
+				res.Panel = "changes"
+			case "close":
+				local.setFilesPanel(targetWS.ProjectID, false)
+				res.Panel = "close"
+			}
+		}
+		local.markDirty()
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ferr != nil {
+		return nil, ferr
+	}
+	return res, nil
 }
