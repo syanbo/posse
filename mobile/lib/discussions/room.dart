@@ -65,8 +65,14 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   late final observer = ListObserverController(controller: scroll)
     ..cacheJumpIndexOffset = false;
   Timer? timer, saveTimer, clockTimer;
-  bool foreground = true, sending = false, uploading = false, restored = false;
+  bool foreground = true,
+      sending = false,
+      pickingAttachment = false,
+      attaching = false,
+      uploading = false,
+      restored = false;
   double progress = 0;
+  int uploadIndex = 0, uploadCount = 0;
   String quote = '', mention = '', clientId = '', autoTarget = '';
   List<String> targets = [];
 
@@ -587,37 +593,84 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   }
 
   Future<void> attach({bool photo = false}) async {
-    if (attachments.length >= 10) {
+    if (attaching ||
+        uploading ||
+        sending ||
+        pending != null ||
+        !writable ||
+        answering.isNotEmpty) {
+      return;
+    }
+    const maxAttachments = 10;
+    final roomBefore = maxAttachments - attachments.length;
+    if (roomBefore <= 0) {
       setState(() => error = RpcException('discussion_file_limit', ''));
       return;
     }
+    setState(() => attaching = true);
     try {
-      final XFile? file;
+      final List<XFile> picked;
       if (photo) {
-        final files = await pickGalleryMedia(limit: 1);
-        file = files.isEmpty ? null : files.first;
+        picked = await pickGalleryMedia(limit: roomBefore);
       } else {
         final ask = await askFileSource(context);
-        file = ask == null ? null : await pickAskedFile(ask);
+        if (ask == null || !mounted) return;
+        picked = await pickAskedFiles(ask, limit: roomBefore);
       }
-      if (file == null || !mounted) return;
+      if (picked.isEmpty ||
+          !mounted ||
+          !writable ||
+          pending != null ||
+          sending ||
+          answering.isNotEmpty) {
+        return;
+      }
+      final remaining = maxAttachments - attachments.length;
+      if (remaining <= 0) {
+        setState(() => error = RpcException('discussion_file_limit', ''));
+        return;
+      }
+      final overflow = picked.length > remaining;
+      final files = overflow ? picked.take(remaining).toList() : picked;
       setState(() {
         uploading = true;
+        uploadIndex = 0;
+        uploadCount = files.length;
         progress = 0;
+        error = null;
       });
-      final result = await widget.api.upload(file, (v) {
-        if (mounted) setState(() => progress = v);
-      });
-      if (!mounted) return;
-      setState(() {
-        attachments.add(result);
-        localFiles[discText(result, 'staged')] = file!;
-      });
-      scheduleSave();
+      try {
+        for (final (i, file) in files.indexed) {
+          if (!mounted ||
+              !writable ||
+              pending != null ||
+              attachments.length >= maxAttachments) {
+            return;
+          }
+          setState(() {
+            uploadIndex = i;
+            progress = 0;
+          });
+          final result = await widget.api.upload(file, (v) {
+            if (mounted) setState(() => progress = v);
+          });
+          if (!mounted) return;
+          setState(() {
+            attachments.add(result);
+            localFiles[discText(result, 'staged')] = file;
+          });
+          scheduleSave();
+        }
+        if (overflow && mounted) {
+          setState(() => error = RpcException('discussion_file_limit', ''));
+        }
+      } finally {
+        if (mounted) setState(() => uploading = false);
+      }
     } catch (e) {
       if (mounted) setState(() => error = e);
     } finally {
-      if (mounted) setState(() => uploading = false);
+      if (mounted) setState(() => attaching = false);
     }
   }
 
@@ -1440,8 +1493,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                           right: 0,
                           bottom: 12,
                           child: UploadBar(
-                            index: 0,
-                            count: 1,
+                            index: uploadIndex,
+                            count: uploadCount,
                             done: progress,
                             files: true,
                           ),

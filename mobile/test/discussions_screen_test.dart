@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:file_selector/file_selector.dart';
+import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/discussions/api.dart';
@@ -1537,4 +1540,269 @@ void main() {
       model.dispose();
     },
   );
+
+  testWidgets(
+    'attach supports multi-select photos and files, enforces 10-attachment cap, and keeps earlier uploads on failure',
+    (t) async {
+      final savedPicker = ImagePickerPlatform.instance;
+      final savedSelector = FileSelectorPlatform.instance;
+      addTearDown(() {
+        ImagePickerPlatform.instance = savedPicker;
+        FileSelectorPlatform.instance = savedSelector;
+      });
+
+      final picker = _DiscImagePicker();
+      final selector = _DiscFileSelector();
+      ImagePickerPlatform.instance = picker;
+      FileSelectorPlatform.instance = selector;
+
+      var nextStaged = 0;
+      var failCommitAt = 0;
+      final stagedNames = <String, String>{};
+      final rpc = DiscRpc();
+      final base = DiscRpc();
+      rpc.handler = (method, params) async {
+        if (method == 'discussion.upload.begin') {
+          nextStaged++;
+          final id = 'st-$nextStaged';
+          stagedNames[id] = params['name'] as String;
+          return {'staged': id};
+        }
+        if (method == 'discussion.upload.chunk') return {};
+        if (method == 'discussion.upload.commit') {
+          final id = params['staged'] as String;
+          final n = int.parse(id.substring(3));
+          if (n == failCommitAt) {
+            throw RpcException('internal_error', 'upload failed');
+          }
+          return {
+            'staged': id,
+            'name': stagedNames[id],
+            'type': 'application/octet-stream',
+            'size': 3,
+          };
+        }
+        if (method == 'discussion.upload.abort') return {};
+        return base.call(method, params);
+      };
+
+      final model = DiscModel(rpc);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      // 1. 「添加图片」多选 7 张，确认传给相册的 limit=10 且全部上传展示
+      picker.files = [
+        for (var i = 1; i <= 7; i++)
+          XFile.fromData(Uint8List.fromList([i, i, i]), path: 'img$i.jpg'),
+      ];
+      await t.tap(find.byTooltip('添加文件'));
+      await settle(t);
+      await t.tap(find.text('添加图片'));
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await settle(t);
+      expect(picker.lastOptions?.allowMultiple, isTrue);
+      expect(picker.lastOptions?.limit, 10);
+      for (var i = 1; i <= 7; i++) {
+        expect(find.text('img$i.jpg'), findsOneWidget);
+      }
+
+      // 2. 已有 7 个附件（剩余 3 个名额），从「文件」多选 4 个：仅上传前 3 个并提示上限
+      selector.files = [
+        for (var i = 1; i <= 4; i++)
+          XFile.fromData(Uint8List.fromList([i, 0, 1]), path: 'doc$i.pdf'),
+      ];
+      await t.tap(find.byTooltip('添加文件'));
+      await settle(t);
+      await t.tap(find.text('添加文件'));
+      await settle(t);
+      await t.tap(find.byKey(const Key('file-ask-files')));
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await settle(t);
+      expect(find.text('doc1.pdf'), findsOneWidget);
+      expect(find.text('doc2.pdf'), findsOneWidget);
+      expect(find.text('doc3.pdf'), findsOneWidget);
+      expect(find.text('doc4.pdf'), findsNothing);
+      expect(find.text('每条消息最多 10 个附件'), findsOneWidget);
+
+      // 3. 移除 3 个后（剩余 3 个名额），再选 3 个且第 2 个失败：第 1 个已传附件保留
+      for (final name in ['doc1.pdf', 'doc2.pdf', 'doc3.pdf']) {
+        final chipRow = find
+            .ancestor(of: find.text(name), matching: find.byType(Row))
+            .first;
+        await t.tap(
+          find.descendant(of: chipRow, matching: find.byReicon(Reicons.close)),
+        );
+        await settle(t);
+      }
+      failCommitAt = nextStaged + 2;
+      selector.files = [
+        XFile.fromData(Uint8List.fromList([1, 2, 3]), path: 'ok1.txt'),
+        XFile.fromData(Uint8List.fromList([4, 5, 6]), path: 'fail2.txt'),
+        XFile.fromData(Uint8List.fromList([7, 8, 9]), path: 'skip3.txt'),
+      ];
+      await t.tap(find.byTooltip('添加文件'));
+      await settle(t);
+      await t.tap(find.text('添加文件'));
+      await settle(t);
+      await t.tap(find.byKey(const Key('file-ask-files')));
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await settle(t);
+      expect(find.text('ok1.txt'), findsOneWidget);
+      expect(find.text('fail2.txt'), findsNothing);
+      expect(find.text('skip3.txt'), findsNothing);
+      expect(find.textContaining('upload failed'), findsOneWidget);
+
+      // 4. 随后重新上传合规文件成功：上一轮残留的错误横幅应自动清除
+      failCommitAt = 0;
+      selector.files = [
+        XFile.fromData(Uint8List.fromList([1, 1, 1]), path: 'recover1.txt'),
+        XFile.fromData(Uint8List.fromList([2, 2, 2]), path: 'recover2.txt'),
+      ];
+      await t.tap(find.byTooltip('添加文件'));
+      await settle(t);
+      await t.tap(find.text('添加文件'));
+      await settle(t);
+      await t.tap(find.byKey(const Key('file-ask-files')));
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await settle(t);
+      expect(find.text('recover1.txt'), findsOneWidget);
+      expect(find.text('recover2.txt'), findsOneWidget);
+      expect(find.textContaining('upload failed'), findsNothing);
+      expect(find.text('每条消息最多 10 个附件'), findsNothing);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+      model.dispose();
+    },
+  );
+
+  testWidgets(
+    'attach blocks re-entrant picker entry during selection and keeps UploadBar intact',
+    (t) async {
+      final savedPicker = ImagePickerPlatform.instance;
+      addTearDown(() => ImagePickerPlatform.instance = savedPicker);
+
+      final pickGate = Completer<List<XFile>>();
+      final picker = _DiscImagePicker()..pendingPick = pickGate;
+      ImagePickerPlatform.instance = picker;
+
+      var nextStaged = 0;
+      final commitGate = Completer<void>();
+      final stagedNames = <String, String>{};
+      final rpc = DiscRpc();
+      final base = DiscRpc();
+      rpc.handler = (method, params) async {
+        if (method == 'discussion.upload.begin') {
+          nextStaged++;
+          final id = 'st-$nextStaged';
+          stagedNames[id] = params['name'] as String;
+          return {'staged': id};
+        }
+        if (method == 'discussion.upload.chunk') return {};
+        if (method == 'discussion.upload.commit') {
+          final id = params['staged'] as String;
+          await commitGate.future;
+          return {
+            'staged': id,
+            'name': stagedNames[id],
+            'type': 'application/octet-stream',
+            'size': 3,
+          };
+        }
+        return base.call(method, params);
+      };
+
+      final model = DiscModel(rpc);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      // 第一次进入相册选择并停在系统选择器等待期
+      await t.tap(find.byTooltip('添加文件'));
+      await settle(t);
+      await t.tap(find.text('添加图片'));
+      await settle(t);
+      expect(picker.getMediaCalls, 1);
+
+      // 选择器等待期输入栏「+」已禁用，重入调用 attach / pickAttachment 均被直接拦截
+      await t.tap(find.byTooltip('添加文件'), warnIfMissed: false);
+      await settle(t);
+      expect(find.text('添加图片'), findsNothing);
+      final dynamic roomState = t.state(find.byType(DiscussionRoom));
+      final reentrant = roomState.attach(photo: true) as Future<void>;
+      await reentrant;
+      expect(picker.getMediaCalls, 1);
+
+      // 第一次选完进入上传，进度条必须保持显示、不被之前的重入调用提前清掉
+      pickGate.complete([
+        XFile.fromData(Uint8List.fromList([1, 2, 3]), path: 'first.jpg'),
+        XFile.fromData(Uint8List.fromList([4, 5, 6]), path: 'second.jpg'),
+      ]);
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.pump();
+      expect(find.byType(UploadBar), findsOneWidget);
+
+      commitGate.complete();
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await settle(t);
+      expect(find.byType(UploadBar), findsNothing);
+      expect(find.text('first.jpg'), findsOneWidget);
+      expect(find.text('second.jpg'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+      model.dispose();
+    },
+  );
+}
+
+class _DiscImagePicker extends ImagePickerPlatform
+    with MockPlatformInterfaceMixin {
+  List<XFile> files = const [];
+  Completer<List<XFile>>? pendingPick;
+  MediaOptions? lastOptions;
+  var getMediaCalls = 0;
+
+  @override
+  Future<List<XFile>> getMedia({required MediaOptions options}) async {
+    getMediaCalls++;
+    lastOptions = options;
+    if (pendingPick != null) return pendingPick!.future;
+    return files;
+  }
+}
+
+class _DiscFileSelector extends FileSelectorPlatform
+    with MockPlatformInterfaceMixin {
+  List<XFile> files = const [];
+
+  @override
+  Future<List<XFile>> openFiles({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async => files;
 }

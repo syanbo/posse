@@ -144,8 +144,8 @@ class _TerminalScreenState extends State<TerminalScreen>
   Timer? _deferredFreshTimer;
   String? _notice;
 
-  /// 正在上传的图片传了多少，0 到 1；没在传时为空。
-  double? _upload;
+  /// 正在上传的进度（第几份、总共几份、当前 0 到 1）；没在传时为空。
+  (int, int, double)? _upload;
   // 正在传的是文件（快捷键栏的发送文件）还是图片（剪贴板）
   var _uploadFile = false;
 
@@ -1514,39 +1514,56 @@ class _TerminalScreenState extends State<TerminalScreen>
     try {
       final ask = await askFileSource(context);
       if (ask == null || !mounted) return;
-      final file = await pickAskedFile(ask);
-      if (file == null || !mounted) return;
+      final files = await pickAskedFiles(ask);
+      if (files.isEmpty || !mounted) return;
+      final paths = <String>[];
       setState(() {
-        _upload = 0;
+        _upload = (0, files.length, 0);
         _uploadFile = true;
       });
-      final String path;
       try {
-        // 选完才取连接：选文件期间可能升级、重连过
-        path = await uploadOnCurrent(
-          () => widget.model.rpc,
-          (rpc) => uploadFile(
-            rpc,
-            file,
-            onProgress: (done) {
-              if (mounted) setState(() => _upload = done);
-            },
-          ),
-        );
+        for (final (i, file) in files.indexed) {
+          if (!mounted) return;
+          setState(() => _upload = (i, files.length, 0));
+          // 每份开始时取当前连接：选文件或传前几份期间可能升级、重连过
+          final path = await uploadOnCurrent(
+            () => mounted ? widget.model.rpc : null,
+            (rpc) => uploadFile(
+              rpc,
+              file,
+              onProgress: (done) {
+                if (mounted) setState(() => _upload = (i, files.length, done));
+              },
+            ),
+          );
+          paths.add(path);
+        }
       } finally {
-        if (mounted) setState(() => _upload = null);
-      }
-      if (!mounted) return;
-      final escaped = shellPath(path);
-      if (toDraft) {
-        _insertPathIntoDraft(escaped);
-      } else {
-        _controller.paste(escaped);
+        if (mounted) {
+          setState(() => _upload = null);
+          // 中间某个传失败了，已经传上去的几个路径照样写进去（报错由外层显示）
+          if (paths.isNotEmpty) {
+            _deliverUploadedPath(
+              paths.map(shellPath).join(' '),
+              toDraft: toDraft,
+            );
+          }
+        }
       }
     } catch (error) {
       if (mounted) _flash(friendlyError(error, context.l10n));
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 写入上传好的路径：发起或完成时草稿栏开着都进草稿（中途收起了就重新展开，免得落进看不见的输入框）。
+  void _deliverUploadedPath(String text, {required bool toDraft}) {
+    if (toDraft || _draftVisible) {
+      if (!_draftVisible) setState(() => _draftOpen = true);
+      _insertPathIntoDraft(text);
+    } else {
+      _controller.paste(text);
     }
   }
 
@@ -1559,7 +1576,8 @@ class _TerminalScreenState extends State<TerminalScreen>
       final paste = await readClipboardPaste();
       if (!mounted) return;
       if (paste.isText) {
-        if (toDraft) {
+        if (toDraft || _draftVisible) {
+          if (!_draftVisible) setState(() => _draftOpen = true);
           _insertRawIntoDraft(paste.text!);
         } else {
           _controller.paste(paste.text!);
@@ -1580,18 +1598,18 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   Future<void> _typeImagePath(Uint8List bytes, {required bool toDraft}) async {
     setState(() {
-      _upload = 0;
+      _upload = (0, 1, 0);
       _uploadFile = false;
     });
     final String path;
     try {
       path = await uploadOnCurrent(
-        () => widget.model.rpc,
+        () => mounted ? widget.model.rpc : null,
         (rpc) => uploadImage(
           rpc,
           bytes,
           onProgress: (done) {
-            if (mounted) setState(() => _upload = done);
+            if (mounted) setState(() => _upload = (0, 1, done));
           },
         ),
       );
@@ -1599,11 +1617,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       if (mounted) setState(() => _upload = null);
     }
     if (!mounted) return;
-    if (toDraft) {
-      _insertPathIntoDraft(path);
-    } else {
-      _controller.paste(path);
-    }
+    _deliverUploadedPath(path, toDraft: toDraft);
   }
 
   /// 专用键和自定义键按程序当前的光标键模式编码，见 [cursorKeysApp]。
@@ -1970,16 +1984,16 @@ class _TerminalScreenState extends State<TerminalScreen>
                 ),
               // 提示和上传进度浮在看得见的那块终端上面，不跟着终端挪：
               // 占布局的话终端会变矮，agent 跟着重排。复制按钮贴着选区，跟着画面挪。
-              if (_upload case final done?)
+              if (_upload case final upload?)
                 Positioned(
                   key: const ValueKey('terminal-slot-upload'),
                   left: side.left,
                   right: side.right,
                   bottom: barBottom + activeDockHeight + 12,
                   child: UploadBar(
-                    index: 0,
-                    count: 1,
-                    done: done,
+                    index: upload.$1,
+                    count: upload.$2,
+                    done: upload.$3,
                     files: _uploadFile,
                   ),
                 ),

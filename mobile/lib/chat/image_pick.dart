@@ -160,7 +160,7 @@ Future<FileAsk?> askFileSource(BuildContext context) {
               row(
                 FileAsk.gallery,
                 Reicons.photoLibrary,
-                sheet.l10n.chatPickFromLibrary,
+                sheet.l10n.chatPickFromLibraryMulti,
               ),
               row(
                 FileAsk.camera,
@@ -180,28 +180,29 @@ Future<FileAsk?> askFileSource(BuildContext context) {
   );
 }
 
-/// 按 [ask] 选一个文件。照片照旧压到最长边 2048，视频和「文件」里的原样。取消时返回 null。
-Future<XFile?> pickAskedFile(FileAsk ask) {
-  return switch (ask) {
-    FileAsk.gallery => _pick(
-      ImageSource.gallery,
-      () => ImagePicker().pickMedia(
-        maxWidth: _maxSide,
-        maxHeight: _maxSide,
-        imageQuality: _quality,
-      ),
-    ),
-    FileAsk.camera => _pick(
-      ImageSource.camera,
-      () => ImagePicker().pickImage(
-        source: ImageSource.camera,
-        maxWidth: _maxSide,
-        maxHeight: _maxSide,
-        imageQuality: _quality,
-      ),
-    ),
-    FileAsk.files => openFile(),
-  };
+/// 按 [ask] 选一个或多个文件。相册照片压到最长边 2048，视频和「文件」里的原样。取消时返回空列表。
+/// [limit] 限制相册多选张数；「文件」App 由系统选择器决定，调用方按需截断。
+Future<List<XFile>> pickAskedFiles(
+  FileAsk ask, {
+  int limit = maxChatImages,
+}) async {
+  switch (ask) {
+    case FileAsk.gallery:
+      return pickGalleryMedia(limit: limit);
+    case FileAsk.camera:
+      final file = await _pick(
+        ImageSource.camera,
+        () => ImagePicker().pickImage(
+          source: ImageSource.camera,
+          maxWidth: _maxSide,
+          maxHeight: _maxSide,
+          imageQuality: _quality,
+        ),
+      );
+      return file == null ? const [] : [file];
+    case FileAsk.files:
+      return openFiles();
+  }
 }
 
 /// 相册里一次多选照片和视频。取消时返回空列表。最多 [limit] 个。

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
@@ -19,6 +20,24 @@ class _Picker extends ImagePickerPlatform with MockPlatformInterfaceMixin {
 
   @override
   Future<List<XFile>> getMedia({required MediaOptions options}) async => files;
+}
+
+/// 「文件」App 选择器：返回多选文件列表。
+class _FileSelector extends FileSelectorPlatform
+    with MockPlatformInterfaceMixin {
+  _FileSelector(this.files);
+  final List<XFile> files;
+  var openFilesCalls = 0;
+
+  @override
+  Future<List<XFile>> openFiles({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async {
+    openFilesCalls++;
+    return files;
+  }
 }
 
 /// 对话页用到的 RPC：订阅不推东西；上传走旧电脑的 base64 路径（一段传完就提交），
@@ -114,8 +133,15 @@ Future<void> _pickVideos(WidgetTester tester) async {
 
 void main() {
   late ImagePickerPlatform saved;
-  setUp(() => saved = ImagePickerPlatform.instance);
-  tearDown(() => ImagePickerPlatform.instance = saved);
+  late FileSelectorPlatform savedSelector;
+  setUp(() {
+    saved = ImagePickerPlatform.instance;
+    savedSelector = FileSelectorPlatform.instance;
+  });
+  tearDown(() {
+    ImagePickerPlatform.instance = saved;
+    FileSelectorPlatform.instance = savedSelector;
+  });
 
   testWidgets('a failure on the third file keeps the paths already uploaded', (
     tester,
@@ -154,6 +180,8 @@ void main() {
     // 附加一个视频，卡在提交上
     await _pickVideos(tester);
     await tester.pump();
+    expect(tester.widget<UploadBar>(find.byType(UploadBar)).files, isTrue);
+    expect(find.text('正在发送文件'), findsOneWidget);
     // 接着加一张图片发出去，卡在传图上
     picker.files
       ..clear()
@@ -163,6 +191,8 @@ void main() {
     await tester.tap(find.byTooltip('发送'));
     await tester.pump();
     expect(find.byType(UploadBar), findsOneWidget);
+    expect(tester.widget<UploadBar>(find.byType(UploadBar)).files, isFalse);
+    expect(find.text('正在发送图片'), findsOneWidget);
     // 附加的视频传完：发送的进度条还在
     rpc.commitGate[1]!.complete();
     await tester.pump();
@@ -243,4 +273,37 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('picking multiple files from Files app uploads all and appends every path', (
+    tester,
+  ) async {
+    final selector = _FileSelector([
+      XFile.fromData(Uint8List.fromList([1, 2]), path: 'report 1.pdf'),
+      XFile.fromData(Uint8List.fromList([3, 4]), path: 'notes.txt'),
+    ]);
+    FileSelectorPlatform.instance = selector;
+    final rpc = _Rpc(failAt: 0)..commitGate[2] = Completer<void>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(model: _Model(rpc), tab: _tab),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送图片'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('从「文件」选择'));
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(tester.widget<UploadBar>(find.byType(UploadBar)).files, isTrue);
+    expect(find.text('正在发送文件 2/2'), findsOneWidget);
+    rpc.commitGate[2]!.complete();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(selector.openFilesCalls, 1);
+    expect(rpc.started, 2);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, '/tmp/up1.mov\n/tmp/up2.mov');
+    await tester.pumpWidget(const SizedBox());
+  });
 }

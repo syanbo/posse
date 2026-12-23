@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:file_selector/file_selector.dart' show openFile;
+import 'package:file_selector/file_selector.dart' show openFiles;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:scrollview_observer/scrollview_observer.dart';
@@ -686,8 +686,8 @@ class _ChatScreenState extends State<ChatScreen> {
         case ImageAsk.clipboard:
           await _pasteClipboard();
         case ImageAsk.files:
-          final file = await openFile();
-          if (file != null && _isCurrent(epoch)) await _attachFiles([file]);
+          final files = await openFiles();
+          if (files.isNotEmpty && _isCurrent(epoch)) await _attachFiles(files);
       }
     } catch (error) {
       if (_isCurrent(epoch)) _flash(friendlyError(error, l));
@@ -1067,7 +1067,12 @@ class _ChatScreenState extends State<ChatScreen> {
                               final n,
                               final done,
                             ))
-                              UploadBar(index: i, count: n, done: done)
+                              UploadBar(
+                                index: i,
+                                count: n,
+                                done: done,
+                                files: _upload == null,
+                              )
                             else if (_newBelow)
                               Center(child: _newBelowButton(c)),
                           ],

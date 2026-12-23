@@ -491,7 +491,10 @@ extension _ComposerViews on _DiscussionRoomState {
                                 tooltip: l.discAddFile,
                                 onPressed:
                                     locked ||
+                                        pickingAttachment ||
+                                        attaching ||
                                         uploading ||
+                                        sending ||
                                         busyVoice ||
                                         answering.isNotEmpty
                                     ? null
@@ -627,41 +630,58 @@ extension _ComposerViews on _DiscussionRoomState {
 
   /// 加附件：照片或文件。
   Future<void> pickAttachment() async {
+    if (pickingAttachment ||
+        attaching ||
+        uploading ||
+        sending ||
+        pending != null ||
+        !writable ||
+        answering.isNotEmpty) {
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
-    final l = context.l10n;
-    final c = PosseColors.of(context);
-    final photo = await showModalBottomSheet<bool>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheet) {
-        final keyboard = MediaQuery.viewInsetsOf(sheet).bottom;
-        final bottom = keyboard > 0 ? 0.0 : MediaQuery.paddingOf(sheet).bottom;
-        return Padding(
-          padding: EdgeInsets.only(bottom: keyboard),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.only(bottom: bottom),
-            child: Section(
-              children: [
-                RowTile(
-                  leading: ReiconView(Reicons.image, color: c.muted),
-                  title: Text(l.discAddPhoto),
-                  chevron: false,
-                  onTap: () => Navigator.pop(sheet, true),
-                ),
-                RowTile(
-                  leading: ReiconView(Reicons.file, color: c.muted),
-                  title: Text(l.discAddFile),
-                  chevron: false,
-                  onTap: () => Navigator.pop(sheet, false),
-                ),
-              ],
+    update(() => pickingAttachment = true);
+    final bool? photo;
+    try {
+      final l = context.l10n;
+      final c = PosseColors.of(context);
+      photo = await showModalBottomSheet<bool>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (sheet) {
+          final keyboard = MediaQuery.viewInsetsOf(sheet).bottom;
+          final bottom = keyboard > 0
+              ? 0.0
+              : MediaQuery.paddingOf(sheet).bottom;
+          return Padding(
+            padding: EdgeInsets.only(bottom: keyboard),
+            child: SingleChildScrollView(
+              padding: EdgeInsets.only(bottom: bottom),
+              child: Section(
+                children: [
+                  RowTile(
+                    leading: ReiconView(Reicons.image, color: c.muted),
+                    title: Text(l.discAddPhoto),
+                    chevron: false,
+                    onTap: () => Navigator.pop(sheet, true),
+                  ),
+                  RowTile(
+                    leading: ReiconView(Reicons.file, color: c.muted),
+                    title: Text(l.discAddFile),
+                    chevron: false,
+                    onTap: () => Navigator.pop(sheet, false),
+                  ),
+                ],
+              ),
             ),
-          ),
-        );
-      },
-    );
+          );
+        },
+      );
+    } finally {
+      update(() => pickingAttachment = false);
+    }
     if (photo != null && mounted) await attach(photo: photo);
   }
 }
