@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.98
+
+- 增强飞书群机器人权限治理与并发派单稳定性：支持机器人级 MCP 服务白名单（`--allow-mcp-server`）、`posse task start --dispatch` 只读托管派单（含同工作区锁定、3 并发上限、独立回传防合并、内核 `PeerPID` 鉴权与子终端自动回收）及结果卡按钮一次性 `action_grant` 授权凭证；放开白名单群员停止/重试当前轮次，补齐断线与休眠唤醒水位补拉、25 分钟无进展超时熔断以及 Antigravity 后台任务 `SYSTEM_MESSAGE` 完成解析与前导过程语过滤。
+- 重构机器人会话与桌面设置体验：重排机器人会话详情布局与飞书同步，顶栏切换为原始终端按钮并收拢重置入口，同时下线局域网协作、多 Agent 编队与旧多成员讨论界面；常用片段弹窗拆分管理模式、收紧单行排布并支持正文悬停预览；重构插件设置页布局与信号隔离以消除界面抖动。
+- 优化网络代理、存储性能与移动端交互：统一外网请求接入系统代理并修正网络错误翻译与 Codex 请求头，修复 SQLite 临时表高频写盘并精简任务轮询载荷；手机端统一竖向 iOS 风格滚动条与安全区回注，移除终端行尾微按钮并下移小幽灵，升级全局桌面小窗默认触控板模式、光标交接与放下缩回体验。
+
+### English
+
+- Hardened Feishu group bot permissions and concurrent task dispatch: added bot-level MCP server allowlists (`--allow-mcp-server`), `posse task start --dispatch` managed read-only subtasks (workspace-locked, 3-way concurrency cap, unmerged result delivery, kernel `PeerPID` verification, and worker auto-reclaim), and one-time `action_grant` tokens on result card clicks; opened stop/retry controls to authorized group members, added persistent per-chat reconnect/sleep-wakeup catch-up, 25-minute stuck execution timeouts, and Antigravity `SYSTEM_MESSAGE` background-task completion parsing with pre-tool progress filtering.
+- Streamlined bot sessions and desktop UI: redesigned bot session details and Feishu sync with a top-bar raw terminal toggle and consolidated reset controls while retiring LAN collaboration, multi-agent squads, and legacy multi-member discussion views; split prompt snippets into browse/manage modes with compact rows and hover previews; refactored the plugins settings layout with fine-grained signals to eliminate flicker.
+- Improved proxy routing, storage efficiency, and mobile interactions: routed outbound requests through the system proxy with fixed error translations and Codex headers, eliminated frequent SQLite temp-table disk writes and trimmed task polling payloads; unified iOS-style vertical scrollbars and safe-area insets on mobile, removed inline row buttons, lowered the Ghost handle, and upgraded the floating desktop PiP window with default trackpad mode, cursor handoff, and drop-to-shrink behavior.
+
 ## 0.1.97
 
 - 全面扩展 CLI 自动化能力与权限门禁：补齐本地技能与 Agent MCP/记忆/指令管理、全局 `--host` 远端白名单代理（含直连主机添加、远程唤醒及网页/应用控制）、讨论与直聊等待（`discussion.wait` / `bot chat send --wait`）、`events.subscribe` 实时事件流以及 `posse guide` / `posse-cli` 引导技能；统一 `permission` 命令并增加审批门禁，禁止托管终端子进程将机器人或直聊提权至 `skip`。
