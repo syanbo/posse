@@ -52,8 +52,8 @@ func TestAndroidCLIFlagHelpers(t *testing.T) {
 
 func TestAndroidPrefsTool(t *testing.T) {
 	srv := &androidPluginServer{
-		maxSize: 1280,
-		fps:     60,
+		maxSize: 0,
+		fps:     0,
 		bitrate: 8,
 		snaps:   map[string]*deviceui.SnapshotStore{},
 	}
@@ -65,6 +65,67 @@ func TestAndroidPrefsTool(t *testing.T) {
 	m := res.(map[string]any)
 	if m["maxSize"] != 1080 || m["fps"] != 30 || m["bitrateMbps"] != 6.0 || m["audio"] != true {
 		t.Fatalf("unexpected prefs result: %#v", m)
+	}
+
+	// 自定义支持原生分辨率(0)、不限帧率(0)与高码率(24 Mbps)
+	dataZero, _ := json.Marshal(map[string]any{"qualityPreset": "custom", "maxSize": 0, "fps": 0, "bitrateMbps": 24.0})
+	res, err = srv.handlePrefsTool(deviceToolRequest{Tool: "prefs", Action: "set", Data: dataZero})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = res.(map[string]any)
+	if m["qualityPreset"] != "custom" || m["maxSize"] != 0 || m["fps"] != 0 || m["bitrateMbps"] != 24.0 {
+		t.Fatalf("unexpected custom zero prefs result: %#v", m)
+	}
+
+	// 切换原画预设回到 (0, 0, 8)
+	dataOrig, _ := json.Marshal(map[string]any{"qualityPreset": "original"})
+	res, err = srv.handlePrefsTool(deviceToolRequest{Tool: "prefs", Action: "set", Data: dataOrig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = res.(map[string]any)
+	if m["qualityPreset"] != "original" || m["maxSize"] != 0 || m["fps"] != 0 || m["bitrateMbps"] != 8.0 {
+		t.Fatalf("unexpected original preset result: %#v", m)
+	}
+}
+
+func TestFitFrameToSHMAndInputMapping(t *testing.T) {
+	// 槽内尺寸应直接返回原图（零缩放拷贝）
+	small := image.NewRGBA(image.Rect(0, 0, 1080, 2400))
+	if got := fitFrameToSHM(small, 36<<20); got != small {
+		t.Fatalf("expected in-budget frame to be returned unchanged")
+	}
+
+	// 超槽尺寸应等比缩小到槽内上限且对齐偶数边
+	large := image.NewRGBA(image.Rect(0, 0, 1440, 3200))
+	const cap16MiB = 16 << 20
+	fitted := fitFrameToSHM(large, cap16MiB)
+	if fitted == large {
+		t.Fatalf("expected oversized 1440x3200 frame to be scaled down for 16 MiB slot")
+	}
+	b := fitted.Bounds()
+	if b.Dx()*b.Dy()*4 > cap16MiB || b.Dx()%2 != 0 || b.Dy()%2 != 0 {
+		t.Fatalf("fitted bounds %dx%d exceed cap or not even", b.Dx(), b.Dy())
+	}
+
+	// 输入坐标按比例反算回解码原帧尺寸
+	surf := &androidSurface{frameW: 1440, frameH: 3200}
+	mx, my, mw, mh := mapInputToVideoFrame(surf, b.Dx()/2, b.Dy()/2, b.Dx(), b.Dy())
+	if mw != 1440 || mh != 3200 || mx < 718 || mx > 722 || my < 1598 || my > 1602 {
+		t.Fatalf("unexpected mapped coords: (%d,%d) in %dx%d", mx, my, mw, mh)
+	}
+
+	// 安全默认判定与归一化
+	if !isSafeDefaultVideo(androidmirror.VideoOptions{MaxSize: 0, MaxFPS: 0, BitRate: safeDefaultBitrateBps}) {
+		t.Fatal("expected (0,0,8Mbps) to be safe default")
+	}
+	if isSafeDefaultVideo(androidmirror.VideoOptions{MaxSize: 2560, MaxFPS: 60, BitRate: 16_000_000}) {
+		t.Fatal("expected sharp preset not to be safe default")
+	}
+	safe := safeDefaultVideo(androidmirror.VideoOptions{MaxSize: 2560, MaxFPS: 60, BitRate: 16_000_000, Encoder: softwareH264Encoder, ClipboardAutosync: true})
+	if !isSafeDefaultVideo(safe) || safe.Encoder != "" || !safe.ClipboardAutosync {
+		t.Fatalf("unexpected safeDefaultVideo: %+v", safe)
 	}
 }
 

@@ -411,11 +411,11 @@ func (a *app) openPluginToolDialog(s *pluginSurfaceSession, kind string) {
 		kind:            kind,
 		sess:            s,
 		prefScope:       "global",
-		prefPreset:      "balanced",
+		prefPreset:      "original",
 		dir:             initialDir,
 		filesRoot:       "/",
-		maxSize:         1280,
-		fps:             60,
+		maxSize:         0,
+		fps:             0,
 		bitrateMbps:     8,
 		appCanClearData: true,
 		simAppearance:   "light",
@@ -521,10 +521,10 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 				if r.QualityPreset != "" {
 					ts.prefPreset = r.QualityPreset
 				}
-				if r.MaxSize > 0 {
+				if r.MaxSize >= 0 {
 					ts.maxSize = r.MaxSize
 				}
-				if r.FPS > 0 {
+				if r.FPS >= 0 {
 					ts.fps = r.FPS
 				}
 				if r.BitrateMbps > 0 {
@@ -1007,7 +1007,7 @@ func (a *app) drawPrefsToolBody(ts *pluginToolState) {
 				}
 			})
 
-			// 画质预设：清晰 / 均衡 / 流畅 / 自定义
+			// 画质预设：原画 / 清晰 / 均衡 / 流畅 / 自定义（对齐 AndroidMirror）
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				presetBtn := func(id, label string, maxSize, fps int, br float64) {
 					b := textButton(label).Key("pref-preset-" + id)
@@ -1016,25 +1016,29 @@ func (a *app) drawPrefsToolBody(ts *pluginToolState) {
 					}
 					b.OnClick(func() {
 						ts.prefPreset = id
-						if maxSize > 0 {
+						if id != "custom" {
 							ts.maxSize, ts.fps, ts.bitrateMbps = maxSize, fps, br
 						}
 						owner.markDirty()
 					})
 				}
-				presetBtn("sharp", m.DevicePresetSharp(), 1920, 60, 12)
-				presetBtn("balanced", m.DevicePresetBalanced(), 1280, 60, 8)
-				presetBtn("smooth", m.DevicePresetSmooth(), 960, 60, 4)
+				presetBtn("original", m.DevicePresetOriginal(), 0, 0, 8)
+				presetBtn("sharp", m.DevicePresetSharp(), 2560, 60, 16)
+				presetBtn("balanced", m.DevicePresetBalanced(), 1920, 60, 8)
+				presetBtn("smooth", m.DevicePresetSmooth(), 1280, 60, 4)
 				presetBtn("custom", m.DevicePresetCustom(), 0, 0, 0)
 			})
 
-			optionRow := func(title, keyPrefix string, opts []int, cur int, set func(int)) {
+			optionRow := func(title, keyPrefix string, opts []int, cur int, zeroLabel string, set func(int)) {
 				mutedText(title)
 				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 					for _, opt := range opts {
 						v := opt
 						lbl := strconv.Itoa(v)
-						b := textButton(lbl).Key(keyPrefix + lbl)
+						if v == 0 && zeroLabel != "" {
+							lbl = zeroLabel
+						}
+						b := textButton(lbl).Key(keyPrefix + strconv.Itoa(v))
 						if cur == v {
 							b.Style(style.Background(pal.tint))
 						}
@@ -1046,9 +1050,9 @@ func (a *app) drawPrefsToolBody(ts *pluginToolState) {
 					}
 				})
 			}
-			optionRow(m.DeviceToolMaxSize(), "pref-sz-", []int{720, 960, 1280, 1600, 1920}, ts.maxSize, func(v int) { ts.maxSize = v })
-			optionRow(m.DeviceToolFPS(), "pref-fps-", []int{30, 60}, ts.fps, func(v int) { ts.fps = v })
-			optionRow(m.DeviceToolBitrate(), "pref-br-", []int{4, 8, 12, 16}, int(ts.bitrateMbps), func(v int) { ts.bitrateMbps = float64(v) })
+			optionRow(m.DeviceToolMaxSize(), "pref-sz-", []int{0, 1280, 1600, 1920, 2560}, ts.maxSize, m.DeviceOptionNative(), func(v int) { ts.maxSize = v })
+			optionRow(m.DeviceToolFPS(), "pref-fps-", []int{0, 30, 60}, ts.fps, m.DeviceOptionUnlimited(), func(v int) { ts.fps = v })
+			optionRow(m.DeviceToolBitrate(), "pref-br-", []int{4, 8, 12, 16, 24, 32}, int(ts.bitrateMbps), "", func(v int) { ts.bitrateMbps = float64(v) })
 
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
 				pressable(accentButton(m.DeviceToolApply())).Key("pref-apply").Disabled(ts.busy).OnClick(func() {

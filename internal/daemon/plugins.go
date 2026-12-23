@@ -727,7 +727,7 @@ func (d *Daemon) pluginSurfaceOpen(ctx context.Context, raw json.RawMessage, con
 		}
 	}
 
-	const slotCap = 2048 * 2048 * 4 // 16 MiB 单槽，覆盖主流手机/折叠屏缩放后尺寸
+	const slotCap = 36 << 20 // 36 MiB 单槽，覆盖原生 2K/4K 屏及折叠屏展开态
 	shmDir := fmt.Sprintf("%s/run", d.cfg.Home)
 	ring, shmPath, err := plugin.CreateSHMRingAt(shmDir, slotCap)
 	if err != nil {

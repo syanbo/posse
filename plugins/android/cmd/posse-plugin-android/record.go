@@ -416,7 +416,7 @@ func (s *androidPluginServer) startRecording(reqCtx context.Context, cli android
 	if surf != nil {
 		rec.reusedMirror = true
 		rec.surf = surf
-		rec.encoder = surf.encoder
+		rec.encoder, _ = surf.videoStatus()
 		s.mu.Lock()
 		rec.maxFPS = s.fps
 		s.mu.Unlock()
@@ -431,8 +431,8 @@ func (s *androidPluginServer) startRecording(reqCtx context.Context, cli android
 		if hasGOP {
 			rec.usedGOPCache = true
 		} else {
-			if surf.sess != nil {
-				_ = surf.sess.ResetVideo()
+			if sess := surf.currentSession(); sess != nil {
+				_ = sess.ResetVideo()
 			}
 		}
 	} else {

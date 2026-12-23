@@ -46,16 +46,16 @@
         "title": "Max Resolution",
         "titleZh": "最高分辨率",
         "type": "select",
-        "options": [720, 1080, 1280, 1920, 0],
-        "default": 1280
+        "options": [0, 1280, 1600, 1920, 2560],
+        "default": 0
       },
       {
         "key": "fps",
         "title": "Max FPS",
         "titleZh": "最高帧率",
         "type": "select",
-        "options": [30, 60],
-        "default": 60
+        "options": [0, 30, 60],
+        "default": 0
       },
       {
         "key": "bitrateMbps",

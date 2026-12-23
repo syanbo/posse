@@ -476,13 +476,13 @@ func (s *androidPluginServer) handlePrefsTool(req deviceToolRequest) (any, error
 		}, nil
 	case "set":
 		var p struct {
-			Scope         string  `json:"scope"` // "global" | "device"
-			QualityPreset string  `json:"qualityPreset"`
-			MaxSize       int     `json:"maxSize"`
-			FPS           int     `json:"fps"`
-			BitrateMbps   float64 `json:"bitrateMbps"`
-			Audio         *bool   `json:"audio,omitempty"`
-			ClipboardMode string  `json:"clipboardMode,omitempty"`
+			Scope         string   `json:"scope"` // "global" | "device"
+			QualityPreset string   `json:"qualityPreset"`
+			MaxSize       *int     `json:"maxSize,omitempty"`
+			FPS           *int     `json:"fps,omitempty"`
+			BitrateMbps   *float64 `json:"bitrateMbps,omitempty"`
+			Audio         *bool    `json:"audio,omitempty"`
+			ClipboardMode string   `json:"clipboardMode,omitempty"`
 		}
 		if err := json.Unmarshal(req.Data, &p); err != nil {
 			return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
@@ -496,19 +496,19 @@ func (s *androidPluginServer) handlePrefsTool(req deviceToolRequest) (any, error
 			if ms, f, br, ok := androidruntime.PresetValues(p.QualityPreset); ok {
 				base.MaxSize, base.FPS, base.BitrateMbps = ms, f, br
 			}
-		} else if p.MaxSize > 0 || p.FPS > 0 || p.BitrateMbps > 0 {
+		} else if p.MaxSize != nil || p.FPS != nil || p.BitrateMbps != nil {
 			base.QualityPreset = androidruntime.PresetCustom
 		}
-		if p.MaxSize == 0 || (p.MaxSize >= 480 && p.MaxSize <= 4096) {
-			if p.MaxSize > 0 || p.QualityPreset == androidruntime.PresetCustom {
-				base.MaxSize = p.MaxSize
+		if base.QualityPreset == androidruntime.PresetCustom {
+			if p.MaxSize != nil && (*p.MaxSize == 0 || (*p.MaxSize >= 480 && *p.MaxSize <= 4096)) {
+				base.MaxSize = *p.MaxSize
 			}
-		}
-		if p.FPS >= 15 && p.FPS <= 120 {
-			base.FPS = p.FPS
-		}
-		if p.BitrateMbps >= 1 && p.BitrateMbps <= 32 {
-			base.BitrateMbps = p.BitrateMbps
+			if p.FPS != nil && (*p.FPS == 0 || (*p.FPS >= 15 && *p.FPS <= 120)) {
+				base.FPS = *p.FPS
+			}
+			if p.BitrateMbps != nil && *p.BitrateMbps >= 1 && *p.BitrateMbps <= 100 {
+				base.BitrateMbps = *p.BitrateMbps
+			}
 		}
 		if p.Audio != nil {
 			base.Audio = *p.Audio

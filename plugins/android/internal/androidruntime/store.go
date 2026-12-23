@@ -14,8 +14,9 @@ import (
 
 const stateSchemaVersion = 1
 
-// QualityPreset 预设清晰度档位（对齐 AndroidMirror：清晰 / 均衡 / 流畅 / 自定义）。
+// QualityPreset 预设清晰度档位（对齐 AndroidMirror：原画 / 清晰 / 均衡 / 流畅 / 自定义）。
 const (
+	PresetOriginal = "original"
 	PresetSharp    = "sharp"
 	PresetBalanced = "balanced"
 	PresetSmooth   = "smooth"
@@ -97,12 +98,12 @@ type persistedState struct {
 	ThrottleBackups map[string]ThrottleBackup `json:"throttleBackups,omitempty"`
 }
 
-// DefaultPrefs 返回默认全局偏好。
+// DefaultPrefs 返回默认全局偏好（默认「原画」：不限分辨率与帧率，8 Mbps）。
 func DefaultPrefs() MirrorPrefs {
 	return MirrorPrefs{
-		QualityPreset:     PresetBalanced,
-		MaxSize:           1280,
-		FPS:               60,
+		QualityPreset:     PresetOriginal,
+		MaxSize:           0,
+		FPS:               0,
 		BitrateMbps:       8,
 		Audio:             false,
 		AudioVolume:       100,
@@ -116,12 +117,14 @@ func DefaultPrefs() MirrorPrefs {
 // PresetValues 将画质预设转换为对应的 (maxSize, fps, bitrateMbps)。
 func PresetValues(preset string) (maxSize int, fps int, bitrateMbps float64, ok bool) {
 	switch preset {
+	case PresetOriginal:
+		return 0, 0, 8, true
 	case PresetSharp:
-		return 1920, 60, 12, true
+		return 2560, 60, 16, true
 	case PresetBalanced:
-		return 1280, 60, 8, true
+		return 1920, 60, 8, true
 	case PresetSmooth:
-		return 960, 60, 4, true
+		return 1280, 60, 4, true
 	default:
 		return 0, 0, 0, false
 	}
@@ -137,10 +140,10 @@ func NormalizePrefs(p MirrorPrefs) MirrorPrefs {
 		if p.MaxSize < 0 || p.MaxSize > 4096 {
 			p.MaxSize = def.MaxSize
 		}
-		if p.FPS < 15 || p.FPS > 120 {
+		if p.FPS != 0 && (p.FPS < 15 || p.FPS > 120) {
 			p.FPS = def.FPS
 		}
-		if p.BitrateMbps < 1 || p.BitrateMbps > 32 {
+		if p.BitrateMbps < 1 || p.BitrateMbps > 100 {
 			p.BitrateMbps = def.BitrateMbps
 		}
 	}

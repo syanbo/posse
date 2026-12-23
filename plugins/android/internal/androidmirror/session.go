@@ -302,7 +302,7 @@ func (c Client) Open(ctx context.Context, serial string, control bool) (*Session
 }
 
 func (c Client) openVerified(ctx context.Context, serial string, control bool) (_ *Session, err error) {
-	v := VideoOptions{MaxSize: 1280, MaxFPS: 60, BitRate: 8000000}
+	v := VideoOptions{MaxSize: 0, MaxFPS: 0, BitRate: 8000000}
 	if c.Video != nil {
 		v = *c.Video
 	}
@@ -312,9 +312,13 @@ func (c Client) openVerified(ctx context.Context, serial string, control bool) (
 	mediaArgs := []string{
 		"video_codec=h264",
 		"audio=false",
-		"max_size=" + strconv.Itoa(v.MaxSize),
-		"max_fps=" + strconv.Itoa(v.MaxFPS),
 		"video_bit_rate=" + strconv.Itoa(v.BitRate),
+	}
+	if v.MaxSize > 0 {
+		mediaArgs = append(mediaArgs, "max_size="+strconv.Itoa(v.MaxSize))
+	}
+	if v.MaxFPS > 0 {
+		mediaArgs = append(mediaArgs, "max_fps="+strconv.Itoa(v.MaxFPS))
 	}
 	if enc := strings.TrimSpace(v.Encoder); enc != "" {
 		mediaArgs = append(mediaArgs, "video_encoder="+enc)

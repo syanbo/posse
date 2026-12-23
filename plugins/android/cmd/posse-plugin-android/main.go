@@ -27,7 +27,7 @@ import (
 var androidGuide string
 
 const (
-	defaultSHMSlotCapacity = 2048 * 2048 * 4
+	defaultSHMSlotCapacity = 36 << 20 // 36 MiB 单槽，覆盖原生 2K/4K 屏及折叠屏展开态
 	androidKeyHome         = 3
 	androidKeyBack         = 4
 	androidKeyPower        = 26
@@ -87,8 +87,8 @@ func newAndroidPluginServer(conn *plugin.Conn, dataDir string) *androidPluginSer
 		hds:       map[string]*androiddevice.HierarchyDaemon{},
 		recorders: map[string]*androidRecorder{},
 		recByID:   map[string]*androidRecorder{},
-		maxSize:   1280,
-		fps:       60,
+		maxSize:   0,
+		fps:       0,
 		bitrate:   8,
 	}
 	srv.rt = androidruntime.NewRuntime(dataDir, srv.bridge, func() {
@@ -215,7 +215,7 @@ func (s *androidPluginServer) handleInit(_ context.Context, raw json.RawMessage)
 				videoParamGiven = true
 				changed = true
 			}
-			if v, ok := p.Settings["fps"].(float64); ok && v > 0 {
+			if v, ok := p.Settings["fps"].(float64); ok && v >= 0 {
 				prefs.FPS = int(v)
 				videoParamGiven = true
 				changed = true

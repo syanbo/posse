@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	xdraw "golang.org/x/image/draw"
 
 	"posse/internal/devicemedia"
 	"posse/internal/plugin"
@@ -28,22 +31,29 @@ import (
 	"posse/plugins/android/internal/androidvideo"
 )
 
-const softwareH264Encoder = "c2.android.avc.encoder"
+const (
+	softwareH264Encoder    = "c2.android.avc.encoder"
+	softwareFallbackReason = "hardware_fallback_software"
+	safeFallbackReason     = "video_settings_fallback_safe"
+	safeDefaultBitrateBps  = 8_000_000
+)
 
 type androidSurface struct {
 	id        string
 	serial    string
 	managedID string
-	sess      *androidmirror.Session
 	dec       *androidvideo.Decoder
 	media     *androidmedia.Media
 	ring      *plugin.SHMRing
 	shmGen    uint64
 	cancel    context.CancelFunc
-	encoder   string
-	fallback  string
 
 	stateMu           sync.Mutex
+	sess              *androidmirror.Session
+	encoder           string
+	fallback          string
+	videoOpts         androidmirror.VideoOptions
+	safeFallbackTried bool
 	recordPath        string
 	recordAt          time.Time
 	displayOff        bool
@@ -113,6 +123,137 @@ func (s *androidPluginServer) notifyCursor(cur plugin.SurfaceCursor) {
 func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
 
+func (surf *androidSurface) currentSession() *androidmirror.Session {
+	if surf == nil {
+		return nil
+	}
+	surf.stateMu.Lock()
+	sess := surf.sess
+	surf.stateMu.Unlock()
+	return sess
+}
+
+func (surf *androidSurface) replaceSession(next *androidmirror.Session, encoder, fallback string, opts androidmirror.VideoOptions) *androidmirror.Session {
+	surf.stateMu.Lock()
+	old := surf.sess
+	surf.sess = next
+	surf.encoder = encoder
+	surf.fallback = fallback
+	surf.videoOpts = opts
+	surf.stateMu.Unlock()
+	return old
+}
+
+func (surf *androidSurface) videoStatus() (encoder, fallback string) {
+	if surf == nil {
+		return "", ""
+	}
+	surf.stateMu.Lock()
+	encoder, fallback = surf.encoder, surf.fallback
+	surf.stateMu.Unlock()
+	return encoder, fallback
+}
+
+func isSafeDefaultVideo(v androidmirror.VideoOptions) bool {
+	return v.MaxSize == 0 && v.MaxFPS == 0 && v.BitRate == safeDefaultBitrateBps
+}
+
+func safeDefaultVideo(base androidmirror.VideoOptions) androidmirror.VideoOptions {
+	base.MaxSize = 0
+	base.MaxFPS = 0
+	base.BitRate = safeDefaultBitrateBps
+	base.Encoder = ""
+	return base
+}
+
+// openMirrorSession 建立 scrcpy 视频与控制会话：硬编失败时先回退安全默认硬编（若当前非默认），再回退 Android 软件 H.264 编码器兜底。
+func openMirrorSession(reqCtx, streamCtx context.Context, cli androidmirror.Client, serial string) (*androidmirror.Session, string, string, androidmirror.VideoOptions, error) {
+	opts := androidmirror.VideoOptions{BitRate: safeDefaultBitrateBps}
+	if cli.Video != nil {
+		opts = *cli.Video
+	}
+	tryOpen := func(v androidmirror.VideoOptions) (*androidmirror.Session, error) {
+		c := cli
+		vCopy := v
+		c.Video = &vCopy
+		return c.Open(streamCtx, serial, true)
+	}
+
+	sess, err := tryOpen(opts)
+	if err == nil {
+		return sess, "hardware", "", opts, nil
+	}
+	if reqCtx.Err() != nil {
+		return nil, "", "", opts, err
+	}
+
+	// 非安全默认参数硬编握手失败时，优先回退到安全默认（原画 8Mbps）再试硬编，避免直接降级软件编码。
+	if !isSafeDefaultVideo(opts) {
+		safeOpts := safeDefaultVideo(opts)
+		if s2, err2 := tryOpen(safeOpts); err2 == nil {
+			return s2, "hardware", safeFallbackReason, safeOpts, nil
+		}
+		if reqCtx.Err() != nil {
+			return nil, "", "", opts, err
+		}
+		opts = safeOpts
+	}
+
+	// 硬编不可用时自动尝试 Android 软件 H.264 编码器兜底一次。
+	swOpts := opts
+	swOpts.Encoder = softwareH264Encoder
+	if swSess, swErr := tryOpen(swOpts); swErr == nil {
+		return swSess, softwareH264Encoder, softwareFallbackReason, swOpts, nil
+	}
+	return nil, "", "", opts, err
+}
+
+// fitFrameToSHM 保证待写入帧不超过 SHM 单槽容量：绝大多数分辨率零拷贝直出，仅极端大屏或旧版小槽时等比缩小到槽内上限避免静默黑屏。
+func fitFrameToSHM(img *image.RGBA, slotCap int) *image.RGBA {
+	if img == nil || slotCap <= 0 {
+		return img
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 || w*h*4 <= slotCap {
+		return img
+	}
+	scale := math.Sqrt(float64(slotCap) / float64(w*h*4))
+	tw := max(2, int(float64(w)*scale)&^1)
+	th := max(2, int(float64(h)*scale)&^1)
+	for tw*th*4 > slotCap && (tw > 2 || th > 2) {
+		if tw >= th && tw > 2 {
+			tw -= 2
+		} else if th > 2 {
+			th -= 2
+		}
+	}
+	if tw*th*4 > slotCap {
+		return img
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
+	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, xdraw.Src, nil)
+	return dst
+}
+
+// mapInputToVideoFrame 在触发 SHM 降采样兜底时，将宿主按 SHM 帧尺寸发来的输入坐标反算回 scrcpy 视频流原坐标。
+func mapInputToVideoFrame(surf *androidSurface, x, y, w, h int) (int, int, int, int) {
+	if surf == nil || w <= 0 || h <= 0 {
+		return x, y, w, h
+	}
+	surf.frameMu.RLock()
+	fw, fh := surf.frameW, surf.frameH
+	surf.frameMu.RUnlock()
+	if fw <= 0 || fh <= 0 || (w == fw && h == fh) {
+		return x, y, w, h
+	}
+	mx := int(math.Round(float64(x) * float64(fw) / float64(w)))
+	my := int(math.Round(float64(y) * float64(fh) / float64(h)))
+	mx = min(max(mx, 0), fw-1)
+	my = min(max(my, 0), fh-1)
+	return mx, my, fw, fh
+}
+
 func (s *androidPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p plugin.SurfaceOpenParams
 	if err := json.Unmarshal(raw, &p); err != nil || p.DeviceID == "" {
@@ -161,22 +302,7 @@ func (s *androidPluginServer) handleSurfaceOpen(ctx context.Context, raw json.Ra
 
 	streamCtx, cancel := context.WithCancel(context.Background())
 	stopCancel := context.AfterFunc(ctx, cancel)
-	encoderName := "hardware"
-	fallbackReason := ""
-	sess, err := cli.Open(streamCtx, p.DeviceID, true)
-	if err != nil && ctx.Err() == nil {
-		// 硬编握手失败时自动尝试 Android 软件 H.264 编码器兜底一次（对齐 AndroidMirror）。
-		swCli := cli
-		swVideo := *cli.Video
-		swVideo.Encoder = softwareH264Encoder
-		swCli.Video = &swVideo
-		if swSess, swErr := swCli.Open(streamCtx, p.DeviceID, true); swErr == nil {
-			sess = swSess
-			err = nil
-			encoderName = softwareH264Encoder
-			fallbackReason = "hardware_fallback_software"
-		}
-	}
+	sess, encoderName, fallbackReason, activeOpts, err := openMirrorSession(ctx, streamCtx, cli, p.DeviceID)
 	stopCancel()
 	if err != nil {
 		cancel()
@@ -211,6 +337,8 @@ func (s *androidPluginServer) handleSurfaceOpen(ctx context.Context, raw json.Ra
 		cancel:            cancel,
 		encoder:           encoderName,
 		fallback:          fallbackReason,
+		videoOpts:         activeOpts,
+		safeFallbackTried: fallbackReason == safeFallbackReason || isSafeDefaultVideo(activeOpts),
 		screenState:       "normal",
 		clipboardMode:     prefs.ClipboardMode,
 		touchFeedback:     prefs.TouchFeedback,
@@ -224,7 +352,7 @@ func (s *androidPluginServer) handleSurfaceOpen(ctx context.Context, raw json.Ra
 	s.mu.Unlock()
 
 	go s.pumpVideo(streamCtx, cli, surf)
-	go s.pumpDeviceMessages(streamCtx, surf)
+	go s.pumpDeviceMessages(streamCtx, surf, sess)
 	go s.pumpMediaNotices(streamCtx, surf)
 	go s.probeInitialDeviceState(streamCtx, cli, surf)
 
@@ -284,11 +412,12 @@ func (s *androidPluginServer) probeInitialDeviceState(ctx context.Context, cli a
 	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+	encName, fbReason := surf.videoStatus()
 	st := plugin.SurfaceState{
 		SessionID:       surf.id,
 		Ready:           true,
-		EncoderName:     surf.encoder,
-		QualityFallback: surf.fallback,
+		EncoderName:     encName,
+		QualityFallback: fbReason,
 	}
 	if vol, err := dev.MediaVolume(pctx); err == nil {
 		surf.stateMu.Lock()
@@ -364,11 +493,11 @@ func (s *androidPluginServer) pumpMediaNotices(ctx context.Context, surf *androi
 	}
 }
 
-func (s *androidPluginServer) pumpDeviceMessages(ctx context.Context, surf *androidSurface) {
-	if surf.sess == nil {
+func (s *androidPluginServer) pumpDeviceMessages(ctx context.Context, surf *androidSurface, sess *androidmirror.Session) {
+	if sess == nil {
 		return
 	}
-	_ = surf.sess.ReadDeviceMessages(func(text string) {
+	_ = sess.ReadDeviceMessages(func(text string) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -449,6 +578,7 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 				if recording && !recAt.IsZero() {
 					elapsed = max(1, int(time.Since(recAt).Seconds()))
 				}
+				encName, fbReason := surf.videoStatus()
 				st := plugin.SurfaceState{
 					SessionID:           surf.id,
 					Ready:               surf.firstFrameAt.Load() > 0,
@@ -457,8 +587,8 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 					Height:              h,
 					Recording:           boolPtr(recording),
 					RecordingElapsedSec: elapsed,
-					EncoderName:         surf.encoder,
-					QualityFallback:     surf.fallback,
+					EncoderName:         encName,
+					QualityFallback:     fbReason,
 				}
 				if s.throttle != nil {
 					// 无论当前是否开启弱网均同步 Throttle 状态，确保多画布或 CLI 关闭弱网时 UI 在 1s 内收敛。
@@ -470,8 +600,45 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 	}()
 
 	for ctx.Err() == nil {
-		pkt, err := surf.sess.Next()
+		sess := surf.currentSession()
+		if sess == nil {
+			return
+		}
+		pkt, err := sess.Next()
 		if err != nil {
+			// 首帧到达前即断流且当前为非默认画质参数时，自动回退安全默认重试一次（对齐 AndroidMirror）。
+			if ctx.Err() == nil && surf.firstFrameAt.Load() == 0 {
+				surf.stateMu.Lock()
+				canFallback := !surf.safeFallbackTried && !isSafeDefaultVideo(surf.videoOpts)
+				baseOpts := surf.videoOpts
+				if canFallback {
+					surf.safeFallbackTried = true
+				}
+				surf.stateMu.Unlock()
+				if canFallback {
+					safeCli := cli
+					safeOpts := safeDefaultVideo(baseOpts)
+					safeCli.Video = &safeOpts
+					if newSess, encName, fbReason, activeOpts, openErr := openMirrorSession(ctx, ctx, safeCli, surf.serial); openErr == nil {
+						if fbReason == "" {
+							fbReason = safeFallbackReason
+						}
+						oldSess := surf.replaceSession(newSess, encName, fbReason, activeOpts)
+						if oldSess != nil {
+							oldSess.Close()
+						}
+						surf.dec.Reset()
+						go s.pumpDeviceMessages(ctx, surf, newSess)
+						s.notifyState(plugin.SurfaceState{
+							SessionID:       surf.id,
+							Ready:           false,
+							EncoderName:     encName,
+							QualityFallback: fbReason,
+						})
+						continue
+					}
+				}
+			}
 			disconnectErr = err
 			return
 		}
@@ -501,13 +668,14 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 		frameCount.Add(1)
 
 		if first {
+			encName, fbReason := surf.videoStatus()
 			s.notifyState(plugin.SurfaceState{
 				SessionID:       surf.id,
 				Ready:           true,
 				Width:           w,
 				Height:          h,
-				EncoderName:     surf.encoder,
-				QualityFallback: surf.fallback,
+				EncoderName:     encName,
+				QualityFallback: fbReason,
 			})
 		}
 
@@ -516,7 +684,9 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 		if surf.media != nil {
 			surf.media.Frame(img, pkt.PTS)
 		}
-		seq, werr := surf.ring.WriteRGBA(w, h, 0, now.UnixNano(), img.Pix)
+		writeImg := fitFrameToSHM(img, surf.ring.SlotCapacity())
+		wb := writeImg.Bounds()
+		seq, werr := surf.ring.WriteRGBA(wb.Dx(), wb.Dy(), 0, now.UnixNano(), writeImg.Pix)
 		if werr != nil {
 			continue
 		}
@@ -524,8 +694,8 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 			SessionID: surf.id,
 			SHMGen:    surf.shmGen,
 			Seq:       seq,
-			Width:     w,
-			Height:    h,
+			Width:     wb.Dx(),
+			Height:    wb.Dy(),
 		})
 	}
 }
@@ -714,7 +884,8 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
 	surf := s.getSurface(in.SessionID)
-	if surf == nil || surf.sess == nil {
+	sess := surf.currentSession()
+	if surf == nil || sess == nil {
 		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
 	}
 	switch in.Kind {
@@ -724,6 +895,7 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 		}
 		return map[string]bool{"ok": true}, nil
 	case "touch":
+		mx, my, mw, mh := mapInputToVideoFrame(surf, in.X, in.Y, in.Width, in.Height)
 		if surf.media != nil {
 			if in.Action == "down" {
 				surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
@@ -731,7 +903,7 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 			surf.stateMu.Lock()
 			tf := surf.touchFeedback
 			surf.stateMu.Unlock()
-			w, h := in.Width, in.Height
+			w, h := mw, mh
 			if w <= 0 || h <= 0 {
 				surf.frameMu.RLock()
 				w, h = surf.frameW, surf.frameH
@@ -740,8 +912,8 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 			surf.media.SetTouch(devicemedia.TouchOverlay{
 				PointerID: max(1, in.PointerID),
 				Action:    in.Action,
-				X:         in.X,
-				Y:         in.Y,
+				X:         mx,
+				Y:         my,
 				Width:     w,
 				Height:    h,
 				Enabled:   tf,
@@ -756,14 +928,15 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 		case "cancel":
 			act = androidmirror.Cancel
 		}
-		if err := surf.sess.TouchPointer(uint64(max(1, in.PointerID)), act, in.X, in.Y, in.Width, in.Height); err != nil {
+		if err := sess.TouchPointer(uint64(max(1, in.PointerID)), act, mx, my, mw, mh); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 	case "scroll":
+		mx, my, mw, mh := mapInputToVideoFrame(surf, in.X, in.Y, in.Width, in.Height)
 		if surf.media != nil {
 			surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
 		}
-		if err := surf.sess.Scroll(in.X, in.Y, in.Width, in.Height, in.DeltaX, in.DeltaY); err != nil {
+		if err := sess.Scroll(mx, my, mw, mh, in.DeltaX, in.DeltaY); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 	case "key":
@@ -784,10 +957,10 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 		if in.Repeat {
 			rep = 1
 		}
-		if err := surf.sess.KeyEvent(true, code, rep, meta); err != nil {
+		if err := sess.KeyEvent(true, code, rep, meta); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
-		if err := surf.sess.KeyEvent(false, code, 0, meta); err != nil {
+		if err := sess.KeyEvent(false, code, 0, meta); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 	case "keyup":
@@ -801,7 +974,7 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 		}
 		// 可打印短 ASCII 走原生 INJECT_TEXT；含中文/emoji 或超长文本走剪贴板粘贴（避免丢字报错）。
 		if isSimpleASCII(in.Text) && len(in.Text) <= 240 {
-			if err := surf.sess.Text(in.Text); err != nil {
+			if err := sess.Text(in.Text); err != nil {
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
 		} else {
@@ -842,7 +1015,7 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 		if in.Action != "sync_only" {
-			_ = surf.sess.Key(androidKeyPaste)
+			_ = sess.Key(androidKeyPaste)
 		}
 	case "cancel_busy":
 		surf.stateMu.Lock()
@@ -865,8 +1038,12 @@ func (s *androidPluginServer) pasteTextToSurface(surf *androidSurface, text stri
 	seq := surf.clipSeq
 	surf.lastSentClip = text
 	surf.lastSentAt = time.Now()
+	sess := surf.sess
 	surf.stateMu.Unlock()
-	return surf.sess.WriteClipboard(seq, text, paste)
+	if sess == nil {
+		return errors.New("surface session not found")
+	}
+	return sess.WriteClipboard(seq, text, paste)
 }
 
 func isAPKPath(p string) bool {
@@ -990,20 +1167,21 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
 	surf := s.getSurface(p.SessionID)
-	if surf == nil || surf.sess == nil {
+	sess := surf.currentSession()
+	if surf == nil || sess == nil {
 		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
 	}
 	switch p.ActionID {
 	case "back":
-		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyBack)
+		return map[string]bool{"ok": true}, sess.Key(androidKeyBack)
 	case "home":
-		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyHome)
+		return map[string]bool{"ok": true}, sess.Key(androidKeyHome)
 	case "recent":
-		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyAppSwitch)
+		return map[string]bool{"ok": true}, sess.Key(androidKeyAppSwitch)
 	case "power":
-		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyPower)
+		return map[string]bool{"ok": true}, sess.Key(androidKeyPower)
 	case "rotate":
-		return map[string]bool{"ok": true}, surf.sess.Rotate()
+		return map[string]bool{"ok": true}, sess.Rotate()
 	case "wake":
 		surf.stateMu.Lock()
 		prevDisplayOff := surf.displayOff
@@ -1032,9 +1210,9 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 		surf.stateMu.Unlock()
 		var err error
 		if nextOff {
-			err = surf.sess.DisplayPower(false)
+			err = sess.DisplayPower(false)
 		} else {
-			err = surf.sess.WakeDisplay()
+			err = sess.WakeDisplay()
 		}
 		if err != nil {
 			surf.stateMu.Lock()
@@ -1050,7 +1228,7 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 		}
 		_ = json.Unmarshal(p.Payload, &body)
 		expand := body.Action != "collapse"
-		if err := surf.sess.Notifications(expand); err != nil {
+		if err := sess.Notifications(expand); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 		return map[string]bool{"ok": true}, nil
@@ -1134,7 +1312,7 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 		if err := dev.SetClipboardImage(ctx, pngBytes); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
-		_ = surf.sess.Key(androidKeyPaste)
+		_ = sess.Key(androidKeyPaste)
 		return map[string]bool{"ok": true}, nil
 	case "clipboard":
 		var body struct {
@@ -1147,7 +1325,7 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 			surf.stateMu.Lock()
 			surf.manualClipUntil = time.Now().Add(5 * time.Second)
 			surf.stateMu.Unlock()
-			if err := surf.sess.RequestClipboard(1); err != nil {
+			if err := sess.RequestClipboard(1); err != nil {
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
 			return map[string]bool{"ok": true}, nil
@@ -1155,7 +1333,7 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 			surf.stateMu.Lock()
 			surf.manualClipUntil = time.Now().Add(5 * time.Second)
 			surf.stateMu.Unlock()
-			if err := surf.sess.RequestClipboard(0); err != nil {
+			if err := sess.RequestClipboard(0); err != nil {
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
 			return map[string]bool{"ok": true}, nil
@@ -1364,8 +1542,8 @@ func destroySurface(surf *androidSurface) {
 	if surf.cancel != nil {
 		surf.cancel()
 	}
-	if surf.sess != nil {
-		surf.sess.Close()
+	if sess := surf.currentSession(); sess != nil {
+		sess.Close()
 	}
 	if surf.dec != nil {
 		surf.dec.Close()
@@ -1429,8 +1607,8 @@ func (s *androidPluginServer) wakeAndroidDevice(ctx context.Context, cli android
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if surf != nil && surf.sess != nil {
-		if err := surf.sess.WakeDisplay(); err != nil {
+	if sess := surf.currentSession(); sess != nil {
+		if err := sess.WakeDisplay(); err != nil {
 			return err
 		}
 	} else {
@@ -1455,9 +1633,9 @@ func (s *androidPluginServer) wakeAndroidDevice(ctx context.Context, cli android
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if surf != nil && surf.sess != nil {
-			_ = surf.sess.Key(androidKeyPower)
-			_ = surf.sess.ResetVideo()
+		if sess := surf.currentSession(); sess != nil {
+			_ = sess.Key(androidKeyPower)
+			_ = sess.ResetVideo()
 		} else {
 			_, _ = cli.DeviceCommand(ctx, serial, "shell", "input", "keyevent", strconv.Itoa(androidKeyPower))
 		}

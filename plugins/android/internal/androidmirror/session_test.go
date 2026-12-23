@@ -197,9 +197,15 @@ func TestSessionHandshakeAndCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, expected := range []string{"forward tcp:0 localabstract:scrcpy_", "forward --remove tcp:", fmt.Sprintf("power_on=%t", control), "clipboard_autosync=false", "audio=false", fmt.Sprintf("control=%t", control), "shell rm -f " + s.jar} {
+			for _, expected := range []string{"forward tcp:0 localabstract:scrcpy_", "forward --remove tcp:", fmt.Sprintf("power_on=%t", control), "clipboard_autosync=false", "audio=false", fmt.Sprintf("control=%t", control), "video_bit_rate=8000000", "shell rm -f " + s.jar} {
 				if !strings.Contains(string(commands), expected) {
 					t.Fatalf("missing %q in %s", expected, commands)
+				}
+			}
+			// 默认原画（maxSize=0, maxFPS=0）不应向 scrcpy-server 传 max_size= 或 max_fps=
+			for _, unwanted := range []string{"max_size=", "max_fps="} {
+				if strings.Contains(string(commands), unwanted) {
+					t.Fatalf("unexpected %q in default original args: %s", unwanted, commands)
 				}
 			}
 		})

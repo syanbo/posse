@@ -452,7 +452,7 @@ func directionSwipeCoords(dir string, w, h int) (x1, y1, x2, y2 int, ok bool) {
 }
 
 func (s *androidPluginServer) mapPhysicalToSurface(ctx context.Context, dev androiddevice.Device, surf *androidSurface, x, y int) (sx, sy, sw, sh int, ok bool) {
-	if surf == nil || surf.sess == nil {
+	if surf == nil || surf.currentSession() == nil {
 		return 0, 0, 0, 0, false
 	}
 	surf.frameMu.RLock()
@@ -530,14 +530,18 @@ func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli android
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := surf.sess.Touch(androidmirror.Down, sx, sy, sw, sh); err != nil {
+				sess := surf.currentSession()
+				if sess == nil {
+					return errors.New("surface session closed")
+				}
+				if err := sess.Touch(androidmirror.Down, sx, sy, sw, sh); err != nil {
 					return err
 				}
 				if err := sleepCtx(ctx, hold); err != nil {
-					_ = surf.sess.Touch(androidmirror.Cancel, sx, sy, sw, sh)
+					_ = sess.Touch(androidmirror.Cancel, sx, sy, sw, sh)
 					return err
 				}
-				return surf.sess.Touch(androidmirror.Up, sx, sy, sw, sh)
+				return sess.Touch(androidmirror.Up, sx, sy, sw, sh)
 			}
 			if longPress {
 				retErr = tapOnce(650 * time.Millisecond)
@@ -609,8 +613,13 @@ func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli andro
 				retErr = err
 				return err
 			}
+			sess := surf.currentSession()
+			if sess == nil {
+				retErr = errors.New("surface session closed")
+				return retErr
+			}
 			s.notifyCursor(plugin.SurfaceCursor{SessionID: surf.id, Kind: "swipe", X1: sx1, Y1: sy1, X2: sx2, Y2: sy2, Width: sw, Height: sh, DurationMs: ms})
-			if err := surf.sess.Touch(androidmirror.Down, sx1, sy1, sw, sh); err != nil {
+			if err := sess.Touch(androidmirror.Down, sx1, sy1, sw, sh); err != nil {
 				retErr = err
 				return err
 			}
@@ -618,23 +627,23 @@ func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli andro
 			stepDur := time.Duration(ms/steps) * time.Millisecond
 			for i := 1; i <= steps; i++ {
 				if err := sleepCtx(ctx, stepDur); err != nil {
-					_ = surf.sess.Touch(androidmirror.Cancel, sx1, sy1, sw, sh)
+					_ = sess.Touch(androidmirror.Cancel, sx1, sy1, sw, sh)
 					retErr = err
 					return err
 				}
 				cx := sx1 + ((sx2 - sx1) * i / steps)
 				cy := sy1 + ((sy2 - sy1) * i / steps)
-				if err := surf.sess.Touch(androidmirror.Move, cx, cy, sw, sh); err != nil {
+				if err := sess.Touch(androidmirror.Move, cx, cy, sw, sh); err != nil {
 					retErr = err
 					return err
 				}
 			}
 			if err := ctx.Err(); err != nil {
-				_ = surf.sess.Touch(androidmirror.Cancel, sx2, sy2, sw, sh)
+				_ = sess.Touch(androidmirror.Cancel, sx2, sy2, sw, sh)
 				retErr = err
 				return err
 			}
-			retErr = surf.sess.Touch(androidmirror.Up, sx2, sy2, sw, sh)
+			retErr = sess.Touch(androidmirror.Up, sx2, sy2, sw, sh)
 			return retErr
 		}
 	}
@@ -666,10 +675,12 @@ func (s *androidPluginServer) performAndroidKey(ctx context.Context, cli android
 		retErr = s.wakeAndroidDevice(ctx, cli, dev.Serial, s.findSurfaceBySerial(dev.Serial))
 		return retErr
 	}
-	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil && surf.sess != nil {
-		if err := surf.sess.Key(code); err == nil {
-			via = "scrcpy"
-			return nil
+	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
+		if sess := surf.currentSession(); sess != nil {
+			if err := sess.Key(code); err == nil {
+				via = "scrcpy"
+				return nil
+			}
 		}
 	}
 	_, retErr = cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "keyevent", strconv.Itoa(code))
@@ -703,7 +714,7 @@ func (s *androidPluginServer) performAndroidFill(ctx context.Context, cli androi
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if surf := s.findSurfaceBySerial(dev.Serial); surf != nil && surf.sess != nil {
+		if surf := s.findSurfaceBySerial(dev.Serial); surf != nil && surf.currentSession() != nil {
 			if err := s.pasteTextToSurface(surf, text, true); err != nil {
 				return err
 			}
@@ -2633,9 +2644,13 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err != nil {
 			return fail(err)
 		}
-		if surf := s.findSurfaceBySerial(dev.Serial); surf != nil && surf.sess != nil {
-			if err := surf.sess.Rotate(); err != nil {
-				return fail(err)
+		if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
+			if sess := surf.currentSession(); sess != nil {
+				if err := sess.Rotate(); err != nil {
+					return fail(err)
+				}
+			} else {
+				return fail(errors.New("open the Android mirror first to rotate via scrcpy"))
 			}
 		} else {
 			return fail(errors.New("open the Android mirror first to rotate via scrcpy"))

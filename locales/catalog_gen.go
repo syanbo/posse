@@ -46255,6 +46255,22 @@ func (msgs Messages) DeviceStatusSoftwareFallback() string {
 	return Catalog.Format(msgs.locale, "deviceStatusSoftwareFallback", nil)
 }
 
+// DeviceStatusQualityFallback says "Safe quality"
+// in the language the app shows.
+//
+// Badge shown when mirror fell back to safe default video settings.
+func DeviceStatusQualityFallback() string {
+	return Catalog.Say("deviceStatusQualityFallback", nil)
+}
+
+// DeviceStatusQualityFallback says "Safe quality"
+// in the language of msgs.
+//
+// Badge shown when mirror fell back to safe default video settings.
+func (msgs Messages) DeviceStatusQualityFallback() string {
+	return Catalog.Format(msgs.locale, "deviceStatusQualityFallback", nil)
+}
+
 // DeviceOfflineHistory says "Offline history"
 // in the language the app shows.
 //
@@ -46335,6 +46351,22 @@ func (msgs Messages) DeviceWirelessNoFound() string {
 	return Catalog.Format(msgs.locale, "deviceWirelessNoFound", nil)
 }
 
+// DevicePresetOriginal says "Original"
+// in the language the app shows.
+//
+// Original native resolution and unrestricted frame rate mirror preset.
+func DevicePresetOriginal() string {
+	return Catalog.Say("devicePresetOriginal", nil)
+}
+
+// DevicePresetOriginal says "Original"
+// in the language of msgs.
+//
+// Original native resolution and unrestricted frame rate mirror preset.
+func (msgs Messages) DevicePresetOriginal() string {
+	return Catalog.Format(msgs.locale, "devicePresetOriginal", nil)
+}
+
 // DevicePresetSharp says "Sharp"
 // in the language the app shows.
 //
@@ -46397,6 +46429,38 @@ func DevicePresetCustom() string {
 // Custom mirror quality preset.
 func (msgs Messages) DevicePresetCustom() string {
 	return Catalog.Format(msgs.locale, "devicePresetCustom", nil)
+}
+
+// DeviceOptionNative says "Native"
+// in the language the app shows.
+//
+// Option label for native device resolution without downscaling.
+func DeviceOptionNative() string {
+	return Catalog.Say("deviceOptionNative", nil)
+}
+
+// DeviceOptionNative says "Native"
+// in the language of msgs.
+//
+// Option label for native device resolution without downscaling.
+func (msgs Messages) DeviceOptionNative() string {
+	return Catalog.Format(msgs.locale, "deviceOptionNative", nil)
+}
+
+// DeviceOptionUnlimited says "Unlimited"
+// in the language the app shows.
+//
+// Option label for unrestricted frame rate.
+func DeviceOptionUnlimited() string {
+	return Catalog.Say("deviceOptionUnlimited", nil)
+}
+
+// DeviceOptionUnlimited says "Unlimited"
+// in the language of msgs.
+//
+// Option label for unrestricted frame rate.
+func (msgs Messages) DeviceOptionUnlimited() string {
+	return Catalog.Format(msgs.locale, "deviceOptionUnlimited", nil)
 }
 
 // DeviceScopeGlobal says "Global default"

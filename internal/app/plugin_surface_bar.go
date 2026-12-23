@@ -1336,7 +1336,11 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 					})
 				}
 				if s.qualityFallback != "" {
-					smallText(m.DeviceStatusSoftwareFallback(), style.Palette.Danger, style.NoShrink(true))
+					fbLabel := m.DeviceStatusSoftwareFallback()
+					if s.qualityFallback == "video_settings_fallback_safe" {
+						fbLabel = m.DeviceStatusQualityFallback()
+					}
+					smallText(fbLabel, style.Palette.Danger, style.NoShrink(true))
 				}
 				if s.settingsNeedReconnect {
 					surfaceStatusBarAction(m.DeviceStatusApplySettings(), "sb-apply-settings", pal).OnClick(func() {
