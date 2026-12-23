@@ -14,11 +14,12 @@ type discDraftContent struct {
 	atts       []string
 	answerQ    string // 正在回答的问题（任务消息 ID）
 	mention    string // @ 的人：只提醒，不调用他的 Agent
+	syncToLark bool   // 飞书群会话中是否同步发往飞书群（默认 false，仅本机追问）
 }
 
 func (d discDraftContent) equal(other discDraftContent) bool {
 	return d.text == other.text && slices.Equal(d.targets, other.targets) && d.quote == other.quote &&
-		d.answerQ == other.answerQ && d.mention == other.mention && slices.Equal(d.atts, other.atts)
+		d.answerQ == other.answerQ && d.mention == other.mention && d.syncToLark == other.syncToLark && slices.Equal(d.atts, other.atts)
 }
 
 func (d *discDraftContent) hasTarget(id string) bool {

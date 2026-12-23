@@ -422,6 +422,7 @@ type mdView struct {
 	wiki       func(target string) // 点 [[名字]] 时打开它；为空时只上色、点不了
 	fileLink   func(string) func() // 文件阅读区可接管文档里的相对路径。
 	imgs       *mdImages           // 文件预览载入图片；为空时图片只显示说明文字
+	thinRule   bool                // 聊天气泡/卡片内用 1px hairline 细线替代 4px GitHub 粗横线
 }
 
 func (r mdView) themeOf(c *ui.Context) *ui.Theme {
@@ -458,8 +459,14 @@ func (r mdView) page(bs []mdBlock) {
 	for i, b := range bs {
 		if i > 0 {
 			gap := r.gapEm(16)
-			if b.kind == mdHeading || b.kind == mdRule || bs[i-1].kind == mdRule {
+			if b.kind == mdHeading {
 				gap = r.gapEm(24)
+			} else if b.kind == mdRule || bs[i-1].kind == mdRule {
+				if r.thinRule {
+					gap = r.gapEm(12)
+				} else {
+					gap = r.gapEm(24)
+				}
 			}
 			ui.Box().Style(mygostyle.Height(gap), mygostyle.NoShrink(true))
 		}
@@ -540,6 +547,10 @@ func (r mdView) block(b mdBlock) {
 			}
 		})
 	case mdRule:
+		if r.thinRule {
+			ui.Box().Style(mygostyle.Height(hairline), mygostyle.NoShrink(true), mygostyle.Background(colors(t).line))
+			return
+		}
 		// GitHub 的分割线是一条 .25em 高的色带
 		ui.Box().Style(mygostyle.Height(r.em(4)), mygostyle.NoShrink(true), mygostyle.Background(colors(t).line))
 	case mdTable:

@@ -5227,6 +5227,238 @@
       }
     }
   },
+  "discExtCardBadge": "Feishu Card (Read-only)",
+  "@discExtCardBadge": {
+    "description": "Badge header on a third-party read-only Feishu card."
+  },
+  "discExtCardDisabledHint": "{label} (Open in Feishu)",
+  "@discExtCardDisabledHint": {
+    "description": "Read-only hint pill for a stripped interactive callback button on a Feishu card.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "discExtCardQuoteInspect": "Quote & inspect",
+  "@discExtCardQuoteInspect": {
+    "description": "Quick action on an external Feishu card to quote it for the bot."
+  },
+  "discExtCardPanelDefault": "Details",
+  "@discExtCardPanelDefault": {
+    "description": "Fallback title for an untitled collapsible panel inside a Feishu card."
+  },
+  "discFilterAll": "All ({count})",
+  "@discFilterAll": {
+    "description": "Filter pill showing all turns in the discussion.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discFilterAttention": "Attention ({count})",
+  "@discFilterAttention": {
+    "description": "Filter pill showing turns needing approval, answer, or recovery.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discFilterStarred": "Key ({count})",
+  "@discFilterStarred": {
+    "description": "Filter pill showing turns containing starred key messages.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discFilterEmpty": "No turns match the current filter.",
+  "@discFilterEmpty": {
+    "description": "Empty state when turn filter matches zero items."
+  },
+  "discTurnIndex": "#{num}",
+  "@discTurnIndex": {
+    "description": "Compact turn index badge on a minimal turn divider.",
+    "placeholders": {
+      "num": {
+        "type": "int"
+      }
+    }
+  },
+  "discChatterSynced": "{count} synced Feishu messages",
+  "@discChatterSynced": {
+    "description": "Collapsed pill summarizing synced non-triggering Feishu group messages.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discChatterExpand": "Expand",
+  "@discChatterExpand": {
+    "description": "Button to expand collapsed Feishu group chatter."
+  },
+  "discChatterCollapse": "Collapse",
+  "@discChatterCollapse": {
+    "description": "Button to collapse expanded Feishu group chatter."
+  },
+  "discLarkSource": "Feishu group",
+  "@discLarkSource": {
+    "description": "Source tag on a message synced from a Feishu group."
+  },
+  "discLarkSendLocal": "Local only",
+  "@discLarkSendLocal": {
+    "description": "Composer toggle state sending only to local Posse discussion."
+  },
+  "discLarkSendGroup": "Send to Feishu group",
+  "@discLarkSendGroup": {
+    "description": "Composer toggle state that also posts to the linked Feishu group."
+  },
+  "discTabTurns": "Turns",
+  "@discTabTurns": {
+    "description": "Bottom sheet tab for turn navigation and queue."
+  },
+  "discTabMemory": "Memory",
+  "@discTabMemory": {
+    "description": "Bottom sheet tab for bot long-term memory, soul, and summary."
+  },
+  "discTabEnv": "Env",
+  "@discTabEnv": {
+    "description": "Bottom sheet tab for session environment and details."
+  },
+  "discTabLark": "Feishu",
+  "@discTabLark": {
+    "description": "Bottom sheet tab for Feishu group sync settings."
+  },
+  "discTurnsTitle": "Session Turns",
+  "@discTurnsTitle": {
+    "description": "Section title for turns in the current session."
+  },
+  "discTurnsEmpty": "No turns yet",
+  "@discTurnsEmpty": {
+    "description": "Empty state in the Turns tab."
+  },
+  "discMemoryTitle": "Long-Term Memory",
+  "@discMemoryTitle": {
+    "description": "Section title for the bot's cross-session MEMORY.md."
+  },
+  "discMemorySharedBadge": "Shared across chats",
+  "@discMemorySharedBadge": {
+    "description": "Badge clarifying that MEMORY.md applies across all sessions."
+  },
+  "discMemoryBudget": "Prompt budget {used} / {limit}",
+  "@discMemoryBudget": {
+    "description": "Displays how much of the prompt injection budget MEMORY.md uses.",
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "limit": {
+        "type": "String"
+      }
+    }
+  },
+  "discMemoryQuickPlaceholder": "Append a long-term memory note…",
+  "@discMemoryQuickPlaceholder": {
+    "description": "Input placeholder for appending one bullet to bot MEMORY.md."
+  },
+  "discMemoryEmpty": "No long-term memory yet",
+  "@discMemoryEmpty": {
+    "description": "Empty state when bot MEMORY.md has no content."
+  },
+  "discMemorySaveToBot": "Save to memory",
+  "@discMemorySaveToBot": {
+    "description": "Long-press message action to save a takeaway to bot long-term memory."
+  },
+  "discMemorySavedNotice": "Saved to bot memory",
+  "@discMemorySavedNotice": {
+    "description": "Short notice after saving a note to bot MEMORY.md."
+  },
+  "discSoulTitle": "Role Principles",
+  "@discSoulTitle": {
+    "description": "Section title for bot SOUL.md."
+  },
+  "discSoulEmpty": "No SOUL.md principles yet",
+  "@discSoulEmpty": {
+    "description": "Empty state when bot SOUL.md is blank."
+  },
+  "discSummaryShortBadge": "This session only",
+  "@discSummaryShortBadge": {
+    "description": "Badge clarifying that discussion summary is scoped only to this session."
+  },
+  "discLarkSyncTitle": "Group Sync Policy",
+  "@discLarkSyncTitle": {
+    "description": "Section title in the Feishu tab."
+  },
+  "discLarkSyncChatterLabel": "Sync regular group chatter",
+  "@discLarkSyncChatterLabel": {
+    "description": "Switch label to passively sync non-triggering Feishu group messages."
+  },
+  "discLarkSyncChatterHint": "Non-triggering colleague messages are folded in as context without invoking the bot.",
+  "@discLarkSyncChatterHint": {
+    "description": "Subtitle below the sync regular group chatter switch."
+  },
+  "discLarkSyncOutboundHint": "Follow-ups stay local by default. Toggle Send to Feishu group above the composer when you want to post to colleagues.",
+  "@discLarkSyncOutboundHint": {
+    "description": "Explanation of outbound group messaging policy."
+  },
+  "discQueuePreempt": "Run now",
+  "@discQueuePreempt": {
+    "description": "Button to interrupt the current run and immediately start the first queued execution."
+  },
+  "discQueueManage": "{count} queued",
+  "@discQueueManage": {
+    "description": "Compact pill showing queued execution count above the composer.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discDeliverableFiles": "{count} files changed",
+  "@discDeliverableFiles": {
+    "description": "Compact label for files changed in an execution.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discTestPassed": "Passed",
+  "@discTestPassed": {
+    "description": "Badge for a passing test command in execution deliverables."
+  },
+  "discTestFailed": "Failed",
+  "@discTestFailed": {
+    "description": "Badge for a failing test command in execution deliverables."
+  },
+  "discPermResolvedAllow": "Allowed",
+  "@discPermResolvedAllow": {
+    "description": "Echo label for a permission allowed once."
+  },
+  "discPermResolvedAllowSession": "Allowed for session",
+  "@discPermResolvedAllowSession": {
+    "description": "Echo label for a permission allowed for the whole session."
+  },
+  "discPermResolvedDeny": "Denied",
+  "@discPermResolvedDeny": {
+    "description": "Echo label for a denied permission."
+  },
+  "discPermSourceDesktop": "Desktop",
+  "@discPermSourceDesktop": {
+    "description": "Decision source tag for desktop."
+  },
+  "discPermSourceMobile": "Mobile",
+  "@discPermSourceMobile": {
+    "description": "Decision source tag for mobile."
+  },
+  "discPermSourceFeishu": "Feishu",
+  "@discPermSourceFeishu": {
+    "description": "Decision source tag for Feishu."
+  },
   "terminalToggleKeyBar": "Shortcut key bar",
   "@terminalToggleKeyBar": {
     "description": "Tooltip for the leading command button on the draft bar that toggles the terminal key bar."
@@ -5521,6 +5753,27 @@
     "description": "Toast shown after moving a specific macOS window onto the phone virtual display.",
     "placeholders": {
       "name": {
+        "type": "String"
+      }
+    }
+  },
+  "discReplyPrefix": "Reply: {summary}",
+  "@discReplyPrefix": {
+    "description": "Compact inline quote preview when no author name is available.",
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
+  "discReplyTo": "Reply to {author}: {summary}",
+  "@discReplyTo": {
+    "description": "Compact inline quote preview with author name, clickable to jump to the quoted message.",
+    "placeholders": {
+      "author": {
+        "type": "String"
+      },
+      "summary": {
         "type": "String"
       }
     }

@@ -14320,6 +14320,196 @@
       }
     }
   },
+  "discExtCardDisabledHint": "{label} (Open in Feishu)",
+  "@discExtCardDisabledHint": {
+    "description": "Read-only hint pill for a stripped interactive callback button on a Feishu card.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "discExtCardQuoteInspect": "Quote & inspect",
+  "@discExtCardQuoteInspect": {
+    "description": "Quick action on an external Feishu card to quote it for the bot."
+  },
+  "discExtCardPanelDefault": "Details",
+  "@discExtCardPanelDefault": {
+    "description": "Fallback title for an untitled collapsible panel inside a Feishu card."
+  },
+  "discFilterAll": "All ({count})",
+  "@discFilterAll": {
+    "description": "Filter pill showing all turns in the discussion.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discFilterAttention": "Needs attention ({count})",
+  "@discFilterAttention": {
+    "description": "Filter pill showing turns that need approval, answer, or recovery.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discFilterStarred": "Key ({count})",
+  "@discFilterStarred": {
+    "description": "Filter pill showing turns containing starred key messages.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discFilterEmpty": "No turns match the current filter.",
+  "@discFilterEmpty": {
+    "description": "Empty state when turn filter matches zero items."
+  },
+  "discTurnIndex": "#{num}",
+  "@discTurnIndex": {
+    "description": "Compact turn index badge on a minimal turn divider.",
+    "placeholders": {
+      "num": {
+        "type": "int"
+      }
+    }
+  },
+  "discChatterSynced": "{count} synced Feishu group messages",
+  "@discChatterSynced": {
+    "description": "Collapsed pill summarizing synced non-triggering Feishu group messages.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discChatterExpand": "Expand",
+  "@discChatterExpand": {
+    "description": "Button to expand collapsed Feishu group chatter."
+  },
+  "discChatterCollapse": "Collapse",
+  "@discChatterCollapse": {
+    "description": "Button to collapse expanded Feishu group chatter."
+  },
+  "discLarkSource": "Feishu group",
+  "@discLarkSource": {
+    "description": "Source tag on a message synced from a Feishu group."
+  },
+  "discLarkSendLocal": "Local only",
+  "@discLarkSendLocal": {
+    "description": "Composer toggle state sending only to local Posse discussion without posting to Feishu group."
+  },
+  "discLarkSendGroup": "Send to Feishu group",
+  "@discLarkSendGroup": {
+    "description": "Composer toggle state that also posts the message to the linked Feishu group."
+  },
+  "discLarkSendGroupTip": "When enabled, this message will also be sent to the linked Feishu group.",
+  "@discLarkSendGroupTip": {
+    "description": "Tooltip explaining explicit Feishu group outbound sync."
+  },
+  "discLarkSendLocalTip": "By default, follow-ups stay local and do not post to the Feishu group.",
+  "@discLarkSendLocalTip": {
+    "description": "Tooltip explaining local-only follow-up mode in a Feishu group session."
+  },
+  "discTabTurns": "Turns",
+  "@discTabTurns": {
+    "description": "Inspector tab for turn navigation and queue."
+  },
+  "discTabMemory": "Memory",
+  "@discTabMemory": {
+    "description": "Inspector tab for bot long-term memory, soul, and session summary."
+  },
+  "discTabEnv": "Env",
+  "@discTabEnv": {
+    "description": "Inspector tab for session environment, permissions, and lifecycle."
+  },
+  "discTabLark": "Feishu",
+  "@discTabLark": {
+    "description": "Inspector tab for Feishu group sync settings."
+  },
+  "discTurnsTitle": "Session Turns",
+  "@discTurnsTitle": {
+    "description": "Section title for the list of turns in the current session."
+  },
+  "discTurnsEmpty": "No turns yet.",
+  "@discTurnsEmpty": {
+    "description": "Empty state in the Turns inspector tab."
+  },
+  "discMemoryTitle": "Long-Term Memory",
+  "@discMemoryTitle": {
+    "description": "Section title for the bot's cross-session MEMORY.md."
+  },
+  "discMemorySharedBadge": "Shared across chats",
+  "@discMemorySharedBadge": {
+    "description": "Badge clarifying that MEMORY.md applies across all sessions of this bot."
+  },
+  "discMemoryBudget": "Prompt budget {used} / {limit}",
+  "@discMemoryBudget": {
+    "description": "Displays how much of the prompt injection budget MEMORY.md uses.",
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "limit": {
+        "type": "String"
+      }
+    }
+  },
+  "discMemoryQuickPlaceholder": "Quickly append a long-term memory note (Enter to save)…",
+  "@discMemoryQuickPlaceholder": {
+    "description": "Input placeholder for appending one bullet to bot MEMORY.md."
+  },
+  "discMemoryEmpty": "No long-term memory yet. Add a note above to persist across chats.",
+  "@discMemoryEmpty": {
+    "description": "Empty state when bot MEMORY.md has no content."
+  },
+  "discMemorySaveToBot": "Save to memory",
+  "@discMemorySaveToBot": {
+    "description": "Quick message action to append a takeaway to the bot's long-term memory."
+  },
+  "discMemorySavedNotice": "Saved to bot memory",
+  "@discMemorySavedNotice": {
+    "description": "Short notice after saving a note to bot MEMORY.md."
+  },
+  "discMemoryEditFull": "Edit full profile",
+  "@discMemoryEditFull": {
+    "description": "Button to open the full bot configuration window for MEMORY.md/SOUL.md."
+  },
+  "discSoulTitle": "Role Principles",
+  "@discSoulTitle": {
+    "description": "Section title for bot SOUL.md summary in the Memory inspector tab."
+  },
+  "discSoulEmpty": "No SOUL.md principles configured yet.",
+  "@discSoulEmpty": {
+    "description": "Empty state when bot SOUL.md is blank."
+  },
+  "discSummaryShortBadge": "This session only",
+  "@discSummaryShortBadge": {
+    "description": "Badge clarifying that discussion summary is scoped only to this session."
+  },
+  "discLarkSyncTitle": "Group Sync Policy",
+  "@discLarkSyncTitle": {
+    "description": "Section title in the Feishu inspector tab."
+  },
+  "discLarkSyncChatterLabel": "Sync regular group chatter",
+  "@discLarkSyncChatterLabel": {
+    "description": "Toggle label to passively sync non-triggering Feishu group messages for context."
+  },
+  "discLarkSyncChatterHint": "Non-triggering colleague messages are folded in as context without invoking the bot.",
+  "@discLarkSyncChatterHint": {
+    "description": "Explanation below the sync regular group chatter toggle."
+  },
+  "discLarkSyncOutboundHint": "Follow-ups stay local by default. Toggle Send to Feishu group in the composer when you want to post to colleagues.",
+  "@discLarkSyncOutboundHint": {
+    "description": "Explanation of outbound group messaging policy in the Feishu inspector tab."
+  },
+  "discQueuePreempt": "Run now",
+  "@discQueuePreempt": {
+    "description": "Button to interrupt the current run and immediately start the first queued execution."
+  },
   "deviceControlPower": "Power",
   "@deviceControlPower": { "description": "Toolbar button to press device power key." },
   "deviceControlRotate": "Rotate",
@@ -15698,5 +15888,26 @@
   "snippetsDefaultSummaryText": "Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaining risks separately.",
   "@snippetsDefaultSummaryText": {
     "description": "Default seeded prompt snippet content for summarizing edits and verification."
+  },
+  "discReplyPrefix": "Reply: {summary}",
+  "@discReplyPrefix": {
+    "description": "Compact inline quote preview when no author name is available.",
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
+  "discReplyTo": "Reply to {author}: {summary}",
+  "@discReplyTo": {
+    "description": "Compact inline quote preview with author name, clickable to jump to the quoted message.",
+    "placeholders": {
+      "author": {
+        "type": "String"
+      },
+      "summary": {
+        "type": "String"
+      }
+    }
   }
 }

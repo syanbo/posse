@@ -282,3 +282,44 @@ func TestMobileDiscussionLocalMemberRetry(t *testing.T) {
 		t.Fatal("duplicate member", first, second)
 	}
 }
+
+func TestMobileBotMemoryAndSoulRPC(t *testing.T) {
+	d, _, _ := newDiscDaemon(t)
+	saved, err := d.store.SaveBot(store.Bot{Name: "Keke", Agent: "claude", Permission: store.BotPermAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setMemRaw, _ := json.Marshal(map[string]any{"id": saved.ID, "content": "- 移动端测试记忆"})
+	resAny, err := (mobileHost{d}).Discussions(context.Background(), "phone", "bot.memory.set", setMemRaw)
+	if err != nil {
+		t.Fatalf("mobile bot.memory.set: %v", err)
+	}
+	res := resAny.(map[string]any)
+	if res["content"] != "- 移动端测试记忆" {
+		t.Fatalf("unexpected memory content: %+v", res)
+	}
+	if _, leaked := res["path"]; leaked {
+		t.Fatalf("mobile bot.memory.set must strip host path, got %+v", res)
+	}
+
+	getMemRaw, _ := json.Marshal(map[string]any{"id": saved.ID})
+	gotAny, err := (mobileHost{d}).Discussions(context.Background(), "phone", "bot.memory.get", getMemRaw)
+	if err != nil {
+		t.Fatalf("mobile bot.memory.get: %v", err)
+	}
+	if gotAny.(map[string]any)["content"] != "- 移动端测试记忆" {
+		t.Fatalf("unexpected mobile bot.memory.get: %+v", gotAny)
+	}
+
+	setSoulRaw, _ := json.Marshal(map[string]any{"id": saved.ID, "content": "先读源码再下结论"})
+	soulAny, err := (mobileHost{d}).Discussions(context.Background(), "phone", "bot.soul.set", setSoulRaw)
+	if err != nil {
+		t.Fatalf("mobile bot.soul.set: %v", err)
+	}
+	if soulAny.(map[string]any)["content"] != "先读源码再下结论" {
+		t.Fatalf("unexpected mobile soul: %+v", soulAny)
+	}
+	if _, leaked := soulAny.(map[string]any)["path"]; leaked {
+		t.Fatalf("mobile bot.soul.set must strip host path, got %+v", soulAny)
+	}
+}

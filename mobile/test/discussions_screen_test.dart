@@ -334,8 +334,12 @@ void main() {
       greaterThan(before),
       reason: 'polling stopped under the details page',
     );
-    // 这一页上的操作没成：报错显示在这一页上
-    await t.scrollUntilVisible(find.text('归档'), 200);
+    // 详情抽屉上的操作没成：报错显示在抽屉里
+    await t.scrollUntilVisible(
+      find.text('归档'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
     await t.tap(find.text('归档'));
     await t.pumpAndSettle();
     await t.tap(find.widgetWithText(FilledButton, '归档').last);

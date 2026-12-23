@@ -63,23 +63,331 @@ extension _MessageViews on _DiscussionRoomState {
     return list;
   }
 
+  Widget turnDividerRow(DiscTurnSummary t) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final Color lineColor = switch (t.statusKind) {
+      'active' => c.sky.withValues(alpha: 0.4),
+      'wait' => c.honey.withValues(alpha: 0.45),
+      'fail' => c.danger.withValues(alpha: 0.45),
+      _ => c.line,
+    };
+    final (String stText, Color stFg, Color stBg) = switch (t.statusKind) {
+      'done' => (
+        t.duration.isNotEmpty ? '✓ ${t.duration}' : '✓',
+        c.sage,
+        c.soft(c.sage),
+      ),
+      'active' => (
+        t.duration.isNotEmpty ? '● ${t.duration}' : '●',
+        c.sky,
+        c.soft(c.sky),
+      ),
+      'wait' => ('●', c.honey, c.soft(c.honey)),
+      'fail' => ('!', c.danger, c.soft(c.danger)),
+      _ => ('', c.muted, Colors.transparent),
+    };
+    return Padding(
+      key: ValueKey('tdiv-${t.key}'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+      child: Row(
+        children: [
+          Container(width: 12, height: 1, color: lineColor),
+          const SizedBox(width: 6),
+          Text(
+            l.discTurnIndex(t.index),
+            style: mono(Fs.tiny, color: c.faint),
+          ),
+          if (t.fromLark) ...[
+            const SizedBox(width: 6),
+            pill(l.discLarkSource, c.sky),
+          ],
+          if (t.starred) ...[
+            const SizedBox(width: 4),
+            ReiconView(Reicons.star, size: Ic.inline - 2, color: c.honey),
+          ],
+          if (stText.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: stBg,
+                borderRadius: BorderRadius.circular(Rd.pill),
+              ),
+              child: Text(
+                stText,
+                style: TextStyle(
+                  fontSize: Fs.tiny,
+                  fontWeight: Fw.medium,
+                  color: stFg,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: 8),
+          Expanded(child: Container(height: 1, color: lineColor)),
+        ],
+      ),
+    );
+  }
+
+  Widget chatterGroupRow(DiscFeedItem item) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final open = expandedChatter.contains(item.key);
+    return Padding(
+      key: ValueKey(item.key),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Rd.pill),
+          onTap: () => update(() {
+            if (open) {
+              expandedChatter.remove(item.key);
+            } else {
+              expandedChatter.add(item.key);
+            }
+          }),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: c.card,
+              borderRadius: BorderRadius.circular(Rd.pill),
+              border: Border.all(color: c.sky.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  l.discChatterSynced(item.chatterMsgs.length),
+                  style: TextStyle(
+                    fontSize: Fs.small,
+                    fontWeight: Fw.medium,
+                    color: c.sky,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  open ? l.discChatterCollapse : l.discChatterExpand,
+                  style: TextStyle(fontSize: Fs.tiny, color: c.muted),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 归位到左侧全宽泳道的 Agent 执行行（彻底取代旧版挤在用户右侧气泡下方的执行块）。
+  Widget agentExecRow(DiscJson msg, List<DiscJson> xs) {
+    if (xs.isEmpty) return const SizedBox.shrink();
+    final first = xs.first;
+    final member = state.members
+        .where((m) => m['id'] == first['member'])
+        .firstOrNull;
+    final agentName = discText(member ?? first, 'agent');
+    final displayName = discText(member ?? {}, 'name');
+    final c = PosseColors.of(context);
+    return Padding(
+      key: ValueKey('execleft-${discText(msg, 'id')}'),
+      padding: const EdgeInsets.fromLTRB(16, 4, 32, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (displayName.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                children: [
+                  AgentTile(agent: agentName, size: _avatar),
+                  const SizedBox(width: 6),
+                  Text(
+                    displayName,
+                    style: TextStyle(
+                      fontSize: Fs.small,
+                      fontWeight: Fw.medium,
+                      color: c.text,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          for (final x in xs)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: execution(x, false),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 补齐移动端回复底部的真实交付物条（改动文件芯片 + 测试结果徽章）与已裁决审批回显。
+  Widget replyDeliverableAndPermEcho(DiscJson m) {
+    final execId = discText(m, 'execution');
+    if (execId.isEmpty) return const SizedBox.shrink();
+    final x = state.executions
+        .where((e) => discText(e, 'id') == execId)
+        .firstOrNull;
+    if (x == null) return const SizedBox.shrink();
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final deliv = discMap(x['deliverable']);
+    final files = discList(deliv['files']);
+    final tests = discList(deliv['tests']);
+    final rPerms = _resolvedPermsForExec(x);
+    if (files.isEmpty && tests.isEmpty && rPerms.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          for (final f in files.take(6))
+            if (discText(f, 'path').isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: c.card,
+                  borderRadius: BorderRadius.circular(Rd.small),
+                  border: Border.all(color: c.line),
+                ),
+                child: Text(
+                  discText(f, 'path').split('/').last,
+                  style: mono(Fs.tiny, color: c.accent),
+                ),
+              ),
+          for (final tr in tests.take(3))
+            Builder(
+              builder: (_) {
+                final st = discText(tr, 'status');
+                final ok = st == 'passed';
+                final fail = st == 'failed';
+                final fg = ok ? c.sage : (fail ? c.danger : c.muted);
+                final bg = ok
+                    ? c.soft(c.sage)
+                    : (fail ? c.soft(c.danger) : c.wash);
+                final lbl = ok
+                    ? l.discTestPassed
+                    : (fail ? l.discTestFailed : discText(tr, 'command'));
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(Rd.small),
+                  ),
+                  child: Text(
+                    lbl,
+                    style: TextStyle(
+                      fontSize: Fs.tiny,
+                      fontWeight: Fw.medium,
+                      color: fg,
+                    ),
+                  ),
+                );
+              },
+            ),
+          for (final rp in rPerms.take(3)) _resolvedPermChip(rp),
+        ],
+      ),
+    );
+  }
+
+  List<DiscJson> _resolvedPermsForExec(DiscJson x) {
+    final workerId = discText(x, 'worker');
+    if (workerId.isEmpty || state.resolvedPermissions.isEmpty) return const [];
+    final started = DateTime.tryParse(discText(x, 'startedAt'));
+    final ended = DateTime.tryParse(discText(x, 'endedAt'));
+    return state.resolvedPermissions.where((rp) {
+      if (discText(rp, 'worker') != workerId) return false;
+      final at = DateTime.tryParse(discText(rp, 'createdAt'));
+      if (at != null &&
+          started != null &&
+          at.isBefore(started.subtract(const Duration(seconds: 2)))) {
+        return false;
+      }
+      if (at != null &&
+          ended != null &&
+          at.isAfter(ended.add(const Duration(seconds: 2)))) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  Widget _resolvedPermChip(DiscJson rp) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final behavior = discText(rp, 'behavior');
+    final rawSrc = discText(rp, 'source');
+    final session = rawSrc.endsWith(':session');
+    final cleanSrc = session
+        ? rawSrc.substring(0, rawSrc.length - ':session'.length)
+        : rawSrc;
+    final srcLabel = switch (cleanSrc) {
+      'desktop' => l.discPermSourceDesktop,
+      'mobile' => l.discPermSourceMobile,
+      'feishu' => l.discPermSourceFeishu,
+      _ => '',
+    };
+    final deny = behavior == 'deny';
+    final statusLabel = deny
+        ? l.discPermResolvedDeny
+        : (session ? l.discPermResolvedAllowSession : l.discPermResolvedAllow);
+    final fg = deny ? c.danger : c.sage;
+    final tool = discText(rp, 'tool');
+    final txt = [
+      if (tool.isNotEmpty) tool,
+      statusLabel,
+      if (srcLabel.isNotEmpty) srcLabel,
+    ].join(' · ');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: c.soft(fg),
+        borderRadius: BorderRadius.circular(Rd.small),
+      ),
+      child: Text(
+        txt,
+        style: TextStyle(fontSize: Fs.tiny, fontWeight: Fw.medium, color: fg),
+      ),
+    );
+  }
+
   Widget message(DiscJson m) {
     final c = PosseColors.of(context);
+    final l = context.l10n;
+    final agentSide = isDiscAgentSide(m);
     final mine = own(m);
-    final xs = execsFor(m);
+    final rightSide = !agentSide;
+    final rawBody = discText(m, 'body');
+    final parsedFeishu = rightSide
+        ? parseFeishuDisplayBody(rawBody)
+        : FeishuDisplayMsg(fromFeishu: false, body: rawBody);
+    final body = parsedFeishu.body.isNotEmpty ? parsedFeishu.body : rawBody;
+    final larkPeer = isDiscLarkPeerMessage(m) || parsedFeishu.fromFeishu;
+    final xs = agentSide ? execsFor(m) : const <DiscJson>[];
     final canAnswer =
         writable &&
         m['kind'] == 'question' &&
         answering != discText(m, 'question') &&
         pending == null &&
-        xs.any((x) => x['state'] == 'waiting' && discMine(x, widget.self)) &&
+        execsFor(m)
+            .any((x) => x['state'] == 'waiting' && discMine(x, widget.self)) &&
         !state.messages.any(
           (r) => r['kind'] == 'answer' && r['question'] == m['question'],
         );
-    final body = discText(m, 'body');
     final cardMap = discMap(m['card']);
-    final cardView = cardMap.isNotEmpty ? externalCardView(cardMap) : null;
-    final align = mine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
+    final cardView = cardMap.isNotEmpty ? externalCardView(m, cardMap) : null;
+    final align = rightSide ? CrossAxisAlignment.end : CrossAxisAlignment.start;
     final tags = [
       for (final t in discTargets(m))
         if (discText(t, 'name').isNotEmpty) discText(t, 'name'),
@@ -88,7 +396,7 @@ extension _MessageViews on _DiscussionRoomState {
     final header = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (!mine) ...[
+        if (!rightSide) ...[
           avatar(m),
           const SizedBox(width: 8),
           Flexible(
@@ -105,6 +413,10 @@ extension _MessageViews on _DiscussionRoomState {
           ),
           const SizedBox(width: 8),
         ],
+        if (rightSide && larkPeer) ...[
+          pill(l.discLarkSource, c.sky),
+          const SizedBox(width: 6),
+        ],
         if (m['keyAt'] != null) ...[
           ReiconView(Reicons.star, size: Ic.inline, color: c.honey),
           const SizedBox(width: 4),
@@ -113,78 +425,138 @@ extension _MessageViews on _DiscussionRoomState {
           stamp(m),
           style: TextStyle(fontSize: Fs.small, color: c.faint),
         ),
-        if (mine) ...[const SizedBox(width: 8), selfAvatar(_avatar)],
+        if (rightSide && !mine) ...[
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              discAuthorName(m, state.collab),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: Fs.small,
+                fontWeight: Fw.medium,
+                color: c.text,
+              ),
+            ),
+          ),
+        ],
+        if (rightSide) ...[
+          const SizedBox(width: 6),
+          mine ? selfAvatar(_avatar) : avatar(m),
+        ],
       ],
     );
-    // 正文缩进到名字下面；自己的话靠右，右边让出头像的宽度
-    EdgeInsets indent(double top) => EdgeInsets.only(
-      left: mine ? 0 : _bodyIndent,
-      right: mine ? _bodyIndent : 0,
-      top: top,
+    // 移动端左侧 Agent 头像已进标题行，正文直接占满全宽（省出 28px 阅读宽度）；右侧人类消息用紧凑气泡包裹。
+    final bodyContent = Column(
+      crossAxisAlignment: align,
+      children: [
+        if (discText(m, 'quote').isNotEmpty || parsedFeishu.quote != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: quoted(discText(m, 'quote'), feishuQuote: parsedFeishu.quote),
+          ),
+        if (tags.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [for (final t in tags) pill('@$t', c.accent)],
+            ),
+          ),
+        if (cardView != null)
+          cardView
+        else if (body.trim().isNotEmpty)
+          // 不包 SelectionArea：长按整条消息出引用、标为关键、记入记忆、复制，选字会抢走长按
+          MarkdownView(
+            body,
+            style: TextStyle(fontSize: Fs.body, height: Lh.read, color: c.text),
+          ),
+        if (discList(m['attachments']).isNotEmpty || m['hasReport'] == true)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: rightSide ? WrapAlignment.end : WrapAlignment.start,
+              children: [
+                for (final a in discList(m['attachments'])) attachment(m, a),
+                if (m['hasReport'] == true)
+                  fileChip(
+                    Reicons.documentText,
+                    context.l10n.discReport,
+                    '',
+                    () => report(m),
+                  ),
+              ],
+            ),
+          ),
+      ],
     );
+
     return GestureDetector(
       key: ValueKey(m['id']),
       behavior: HitTestBehavior.opaque,
       onLongPress: () => messageActions(m),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(mine ? _ownIndent : 16, 10, 16, 10),
+        padding: EdgeInsets.fromLTRB(
+          rightSide ? _ownIndent : 16,
+          8,
+          rightSide ? 16 : 32,
+          8,
+        ),
         child: Column(
           crossAxisAlignment: align,
           children: [
             header,
-            if (discText(m, 'quote').isNotEmpty)
-              Padding(padding: indent(6), child: quoted(discText(m, 'quote'))),
-            if (tags.isNotEmpty)
-              Padding(
-                padding: indent(6),
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [for (final t in tags) pill('@$t', c.accent)],
+            const SizedBox(height: 6),
+            if (rightSide)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
                 ),
-              ),
-            if (cardView != null)
-              Padding(padding: indent(6), child: cardView)
-            else if (body.trim().isNotEmpty)
-              Padding(
-                padding: indent(4),
-                // 不包 SelectionArea：长按整条消息出引用、标为关键、复制，选字会抢走长按
-                child: MarkdownView(
-                  body,
-                  style: TextStyle(
-                    fontSize: Fs.body,
-                    height: Lh.read,
-                    color: c.text,
+                decoration: BoxDecoration(
+                  color: mine ? c.soft(c.accent) : c.soft(c.sky),
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(Rd.card),
+                    topRight: Radius.circular(Rd.small),
+                    bottomLeft: Radius.circular(Rd.card),
+                    bottomRight: Radius.circular(Rd.card),
+                  ),
+                  border: Border.all(
+                    color: (mine ? c.accent : c.sky).withValues(alpha: 0.2),
                   ),
                 ),
-              ),
-            if (discList(m['attachments']).isNotEmpty || m['hasReport'] == true)
-              Padding(
-                padding: indent(8),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: mine ? WrapAlignment.end : WrapAlignment.start,
+                child: bodyContent,
+              )
+            else if (cardView != null)
+              bodyContent
+            else
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: c.card,
+                  borderRadius: BorderRadius.circular(Rd.card),
+                  border: Border.all(color: c.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final a in discList(m['attachments']))
-                      attachment(m, a),
-                    if (m['hasReport'] == true)
-                      fileChip(
-                        Reicons.documentText,
-                        context.l10n.discReport,
-                        '',
-                        () => report(m),
-                      ),
+                    bodyContent,
+                    if (m['kind'] == 'reply') replyDeliverableAndPermEcho(m),
                   ],
                 ),
               ),
+            if (!rightSide && cardView != null && m['kind'] == 'reply')
+              replyDeliverableAndPermEcho(m),
             if (canAnswer)
               Padding(
-                padding: indent(8),
+                padding: const EdgeInsets.only(top: 8),
                 child:
                     m['multi'] == true && discStrings(m['choices']).isNotEmpty
                     ? multiChoicePanel(m, c)
-                    // 选项是一键回答，放不下就换行；「回答」留给选项之外的答案
                     : Wrap(
                         spacing: 8,
                         runSpacing: 8,
@@ -214,7 +586,10 @@ extension _MessageViews on _DiscussionRoomState {
                       ),
               ),
             for (final x in xs)
-              Padding(padding: indent(6), child: execution(x, mine)),
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: execution(x, false),
+              ),
           ],
         ),
       ),
@@ -378,37 +753,51 @@ extension _MessageViews on _DiscussionRoomState {
   }
 
   /// 引用的那条：作者和开头一行，点一下跳过去。
-  Widget quoted(String id) {
+  Widget quoted(String id, {FeishuDisplayQuote? feishuQuote}) {
     final c = PosseColors.of(context);
-    final q = state.messages.where((m) => m['id'] == id).firstOrNull;
-    final text = q == null
-        ? context.l10n.discQuote
-        : '${discAuthorName(q, state.collab)}  ${plainSnippet(discText(q, 'body'))}';
-    return GestureDetector(
-      onTap: () => locate(id),
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 280),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: c.fill,
-          borderRadius: BorderRadius.circular(Rd.button),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ReiconView(Reicons.quote, size: Ic.inline, color: c.faint),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: Fs.small, color: c.muted),
-              ),
-            ),
-          ],
-        ),
+    final l = context.l10n;
+    var targetId = id;
+    if (targetId.isEmpty && feishuQuote != null && feishuQuote.msgId.isNotEmpty) {
+      final needle = 'message_id=${feishuQuote.msgId}';
+      final found = state.messages
+          .where((m) => discText(m, 'body').contains(needle))
+          .lastOrNull;
+      if (found != null) targetId = discText(found, 'id');
+    }
+    final q = targetId.isEmpty
+        ? null
+        : state.messages.where((m) => m['id'] == targetId).firstOrNull;
+    var author = feishuQuote?.author ?? '';
+    var summary = (feishuQuote?.title.isNotEmpty ?? false)
+        ? feishuQuote!.title
+        : (feishuQuote?.text ?? '');
+    if (q != null) {
+      if (author.isEmpty) author = discAuthorName(q, state.collab);
+      if (summary.isEmpty) {
+        final parsedQ = parseFeishuDisplayBody(discText(q, 'body'));
+        summary = plainSnippet(
+          parsedQ.body.isNotEmpty ? parsedQ.body : discText(q, 'body'),
+        );
+      }
+    }
+    if (summary.isEmpty) summary = l.discQuote;
+    final label = author.isNotEmpty
+        ? l.discReplyTo(author, summary)
+        : l.discReplyPrefix(summary);
+    final child = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: Fs.small, color: c.muted),
       ),
+    );
+    if (targetId.isEmpty) return child;
+    return GestureDetector(
+      onTap: () => locate(targetId),
+      behavior: HitTestBehavior.opaque,
+      child: child,
     );
   }
 
@@ -634,14 +1023,20 @@ extension _MessageViews on _DiscussionRoomState {
     );
   }
 
-  /// 第三方飞书只读卡片快照：仅结构化只读展示安全内容，不渲染可伪造交互按钮；
-  /// 无可展示字段时返回 null，交由消息正文兜底渲染。
-  Widget? externalCardView(DiscJson card) {
+  /// 第三方飞书卡片 2.0 只读快照：支持 headerColor 主题色带、标签、横向可滚表格、可折叠面板、只读回调按钮提示与引用排查。
+  Widget? externalCardView(DiscJson m, DiscJson card) {
     final c = PosseColors.of(context);
     final l = context.l10n;
+    final msgId = discText(m, 'id');
     final source = discText(card, 'source').trim();
     final title = discText(card, 'title').trim();
     final subtitle = discText(card, 'subtitle').trim();
+    final headerColor = discText(card, 'headerColor').trim();
+    final headerTags = discStrings(card['headerTags']);
+    final persons = discStrings(card['persons']);
+    final tables = discList(card['tables']);
+    final panels = discList(card['panels']);
+    final disabledActions = discStrings(card['disabledActions']);
     final cardBody = discText(card, 'body').trim();
     final fallback = discText(card, 'fallback').trim();
     final templateId = discText(card, 'templateId').trim();
@@ -669,95 +1064,212 @@ extension _MessageViews on _DiscussionRoomState {
         subtitle.isNotEmpty ||
         cardBody.isNotEmpty ||
         validFields.isNotEmpty ||
+        tables.isNotEmpty ||
+        panels.isNotEmpty ||
         fallback.isNotEmpty ||
         validLinks.isNotEmpty ||
+        disabledActions.isNotEmpty ||
         messageUri != null ||
         templateId.isNotEmpty ||
         cardId.isNotEmpty ||
         note.isNotEmpty;
     if (!hasCardContent) return null;
 
-    final sections = <Widget>[];
-    final headerParts = <Widget>[];
-    if (source.isNotEmpty) {
-      headerParts.add(
-        Text(
-          source,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: Fs.tiny, color: c.muted),
-        ),
-      );
-    }
-    if (title.isNotEmpty) {
-      if (headerParts.isNotEmpty) headerParts.add(const SizedBox(height: 4));
-      headerParts.add(
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: Fs.body,
-            fontWeight: Fw.medium,
-            color: c.text,
-          ),
-        ),
-      );
-    }
-    if (subtitle.isNotEmpty) {
-      if (headerParts.isNotEmpty) headerParts.add(const SizedBox(height: 2));
-      headerParts.add(
-        Text(subtitle, style: TextStyle(fontSize: Fs.small, color: c.muted)),
-      );
-    }
-    if (headerParts.isNotEmpty) {
-      sections.add(
-        headerParts.length == 1
-            ? headerParts.first
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: headerParts,
-              ),
-      );
-    }
+    final Color accentCol = switch (headerColor) {
+      'red' => c.danger,
+      'orange' || 'yellow' => c.honey,
+      'green' => c.sage,
+      'purple' => c.plum,
+      'grey' => c.muted,
+      _ => c.sky,
+    };
+
+    final bodySections = <Widget>[];
     if (cardBody.isNotEmpty) {
-      sections.add(
+      bodySections.add(
         MarkdownView(
           cardBody,
           style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
         ),
       );
     }
-    if (validFields.isNotEmpty) {
-      sections.add(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < validFields.length; i++) ...[
-              if (i > 0) const SizedBox(height: 2),
-              Text(
-                validFields[i].$1.isNotEmpty && validFields[i].$2.isNotEmpty
-                    ? '${validFields[i].$1}: ${validFields[i].$2}'
-                    : (validFields[i].$1.isNotEmpty
-                          ? validFields[i].$1
-                          : validFields[i].$2),
-                style: TextStyle(fontSize: Fs.small, color: c.text),
-              ),
-            ],
-          ],
+    if (persons.isNotEmpty) {
+      bodySections.add(
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [for (final p in persons) pill('@$p', c.muted)],
         ),
       );
     }
-    if (cardBody.isEmpty && validFields.isEmpty && fallback.isNotEmpty) {
-      sections.add(
+    if (validFields.isNotEmpty) {
+      bodySections.add(
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: c.wash,
+            borderRadius: BorderRadius.circular(Rd.small),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < validFields.length; i++) ...[
+                if (i > 0) const SizedBox(height: 2),
+                Text(
+                  validFields[i].$1.isNotEmpty && validFields[i].$2.isNotEmpty
+                      ? '${validFields[i].$1}: ${validFields[i].$2}'
+                      : (validFields[i].$1.isNotEmpty
+                            ? validFields[i].$1
+                            : validFields[i].$2),
+                  style: TextStyle(fontSize: Fs.small, color: c.text),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    for (final tbl in tables) {
+      final cols = discStrings(tbl['columns']);
+      final rows = [
+        for (final r in (tbl['rows'] is List ? tbl['rows'] as List : const []))
+          discStrings(r),
+      ];
+      if (rows.isEmpty) continue;
+      bodySections.add(
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border.all(color: c.line),
+              borderRadius: BorderRadius.circular(Rd.small),
+            ),
+            child: DataTable(
+              headingRowHeight: 30,
+              dataRowMinHeight: 28,
+              dataRowMaxHeight: 40,
+              horizontalMargin: 10,
+              columnSpacing: 14,
+              headingRowColor: WidgetStatePropertyAll(c.wash),
+              columns: [
+                for (final col in cols.isNotEmpty ? cols : rows.first)
+                  DataColumn(
+                    label: Text(
+                      col,
+                      style: TextStyle(
+                        fontSize: Fs.tiny,
+                        fontWeight: Fw.medium,
+                        color: c.muted,
+                      ),
+                    ),
+                  ),
+              ],
+              rows: [
+                for (final r in rows)
+                  DataRow(
+                    cells: [
+                      for (var ci = 0;
+                          ci < (cols.isNotEmpty ? cols.length : r.length);
+                          ci++)
+                        DataCell(
+                          Text(
+                            ci < r.length ? r[ci] : '',
+                            style: TextStyle(fontSize: Fs.tiny, color: c.text),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    for (var pi = 0; pi < panels.length; pi++) {
+      final pMap = panels[pi];
+      final pKey = '$msgId:$pi';
+      final open = expandedCardPanels.contains(pKey);
+      final pTitle = discText(pMap, 'title').isNotEmpty
+          ? discText(pMap, 'title')
+          : l.discExtCardPanelDefault;
+      final pBody = discText(pMap, 'body');
+      bodySections.add(
+        Container(
+          decoration: BoxDecoration(
+            border: Border.all(color: c.line),
+            borderRadius: BorderRadius.circular(Rd.small),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              InkWell(
+                onTap: () => update(() {
+                  if (open) {
+                    expandedCardPanels.remove(pKey);
+                  } else {
+                    expandedCardPanels.add(pKey);
+                  }
+                }),
+                child: Container(
+                  color: c.wash,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    children: [
+                      ReiconView(
+                        open ? Reicons.chevronDown : Reicons.chevronRight,
+                        size: Ic.inline,
+                        color: c.muted,
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          pTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: Fs.small,
+                            fontWeight: Fw.medium,
+                            color: c.muted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (open && pBody.isNotEmpty)
+                Container(
+                  color: c.code,
+                  padding: const EdgeInsets.all(8),
+                  child: Text(pBody, style: mono(Fs.tiny, color: c.muted)),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (cardBody.isEmpty &&
+        validFields.isEmpty &&
+        tables.isEmpty &&
+        panels.isEmpty &&
+        fallback.isNotEmpty) {
+      bodySections.add(
         Text(
           fallback,
           style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
         ),
       );
     }
-    if (validLinks.isNotEmpty || messageUri != null) {
-      sections.add(
+    if (validLinks.isNotEmpty ||
+        messageUri != null ||
+        disabledActions.isNotEmpty) {
+      bodySections.add(
         Wrap(
           spacing: 6,
           runSpacing: 6,
@@ -770,12 +1282,25 @@ extension _MessageViews on _DiscussionRoomState {
                 messageUri,
                 accentBg: true,
               ),
+            for (final act in disabledActions)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: c.wash,
+                  borderRadius: BorderRadius.circular(Rd.button),
+                  border: Border.all(color: c.line),
+                ),
+                child: Text(
+                  l.discExtCardDisabledHint(act),
+                  style: TextStyle(fontSize: Fs.tiny, color: c.faint),
+                ),
+              ),
           ],
         ),
       );
     }
     if (templateId.isNotEmpty || cardId.isNotEmpty) {
-      sections.add(
+      bodySections.add(
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -787,8 +1312,6 @@ extension _MessageViews on _DiscussionRoomState {
                 overflow: TextOverflow.ellipsis,
                 style: mono(Fs.tiny, color: c.muted),
               ),
-            if (templateId.isNotEmpty && cardId.isNotEmpty)
-              const SizedBox(height: 2),
             if (cardId.isNotEmpty)
               Text(
                 l.discExtCardEntityRef(cardId),
@@ -801,28 +1324,120 @@ extension _MessageViews on _DiscussionRoomState {
       );
     }
     if (note.isNotEmpty) {
-      sections.add(
+      bodySections.add(
         Text(note, style: TextStyle(fontSize: Fs.tiny, color: c.honey)),
       );
     }
-
-    final children = <Widget>[];
-    for (var i = 0; i < sections.length; i++) {
-      if (i > 0) children.add(const SizedBox(height: 6));
-      children.add(sections[i]);
+    if (writable) {
+      bodySections.add(
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 28),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () {
+              update(() => quoteMessage(m));
+              focus.requestFocus();
+              scheduleSave();
+            },
+            child: Text(
+              l.discExtCardQuoteInspect,
+              style: TextStyle(fontSize: Fs.small, color: c.accent),
+            ),
+          ),
+        ),
+      );
     }
+
     return Container(
-      constraints: const BoxConstraints(maxWidth: 340),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      width: double.infinity,
       decoration: BoxDecoration(
-        color: c.fill,
-        borderRadius: BorderRadius.circular(Rd.button),
-        border: Border.all(color: c.line, width: 0.5),
+        color: c.card,
+        borderRadius: BorderRadius.circular(Rd.card),
+        border: Border.all(color: c.line),
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
-        children: children,
+        children: [
+          Container(
+            color: c.soft(accentCol),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      source.isNotEmpty ? source : l.discExtCardBadge,
+                      style: TextStyle(
+                        fontSize: Fs.tiny,
+                        fontWeight: Fw.medium,
+                        color: accentCol,
+                      ),
+                    ),
+                    for (final tg in headerTags)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.card,
+                          borderRadius: BorderRadius.circular(Rd.small),
+                        ),
+                        child: Text(
+                          tg,
+                          style: TextStyle(
+                            fontSize: Fs.tiny,
+                            fontWeight: Fw.medium,
+                            color: accentCol,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                if (title.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: Fs.body,
+                      fontWeight: Fw.medium,
+                      color: accentCol,
+                    ),
+                  ),
+                ],
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(fontSize: Fs.small, color: c.muted),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < bodySections.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 8),
+                  bodySections[i],
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1241,10 +1856,14 @@ extension _MessageViews on _DiscussionRoomState {
     );
   }
 
-  /// 长按消息：引用、标为关键、复制。
+  /// 长按消息：引用、记入机器人长期记忆、标为关键、复制。
   Future<void> messageActions(DiscJson m) async {
     final l = context.l10n;
     final c = PosseColors.of(context);
+    final canSaveMemory =
+        writable &&
+        currentBotId.isNotEmpty &&
+        discText(m, 'body').trim().isNotEmpty;
     final picked = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -1260,6 +1879,13 @@ extension _MessageViews on _DiscussionRoomState {
                 title: Text(l.discQuote),
                 chevron: false,
                 onTap: () => Navigator.pop(sheet, 'quote'),
+              ),
+            if (canSaveMemory)
+              RowTile(
+                leading: ReiconView(Reicons.sparkle, color: c.accent),
+                title: Text(l.discMemorySaveToBot),
+                chevron: false,
+                onTap: () => Navigator.pop(sheet, 'memory'),
               ),
             if (writable)
               RowTile(
@@ -1289,6 +1915,12 @@ extension _MessageViews on _DiscussionRoomState {
         update(() => quoteMessage(m));
         focus.requestFocus();
         scheduleSave();
+      case 'memory':
+        final snippet = plainSnippet(discText(m, 'body'));
+        if (snippet.isNotEmpty) {
+          await appendBotMemory(snippet);
+          if (mounted) unawaited(details(initialTab: 'memory'));
+        }
       case 'key':
         await action('key', {'message': m['id'], 'on': m['keyAt'] == null});
       case 'copy':

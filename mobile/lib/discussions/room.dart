@@ -27,6 +27,7 @@ import 'forms.dart';
 import 'member_form.dart';
 import 'models.dart';
 import 'profile.dart';
+import 'turns.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_controller.dart';
@@ -109,6 +110,21 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   /// 详情页开着：房间页不是最上面的页面，轮询照常（加入申请、成员要跟着变）
   var detailsOpen = false;
   var resetting = false;
+
+  /// 新版无框回合流与 4-Tab 详情抽屉本地状态
+  String turnFilter = ''; // ''=全部 | 'attention'=待处理 | 'starred'=关键
+  final expandedChatter = <String>{};
+  final expandedCardPanels = <String>{};
+  bool syncToLark = false;
+  String botMemory = '';
+  String botSoul = '';
+  bool memoryLoaded = false;
+  bool memoryLoading = false;
+  bool memorySaving = false;
+  String memoryError = '';
+  String memoryNotice = '';
+  final memoryQuickInput = TextEditingController();
+  final memoryNotifier = ValueNotifier<int>(0);
 
   /// 这台电脑的名字和头像（profile.get）；旧电脑没有这个接口时为空。
   DiscJson ownProfile = {};
@@ -354,6 +370,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     state.removeListener(changed);
     state.dispose();
     errorNote.dispose();
+    memoryQuickInput.dispose();
+    memoryNotifier.dispose();
     super.dispose();
   }
 
@@ -462,28 +480,137 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     await bottom();
   }
 
+  String get currentBotId {
+    final direct = discText(state.discussion, 'botId').isNotEmpty
+        ? discText(state.discussion, 'botId')
+        : discText(state.discussion, 'botRoleId');
+    if (direct.isNotEmpty) return direct;
+    final single = singleDirectBot;
+    if (single == null) return '';
+    return discText(single, 'botId').isNotEmpty
+        ? discText(single, 'botId')
+        : discText(single, 'roleId');
+  }
+
+  bool get isLarkGroup =>
+      state.discussion['lark'] == true &&
+      discText(state.discussion, 'larkChatType') == 'group';
+
+  DiscFeedProjection currentFeed() => buildDiscFeedItems(
+    messages: state.messages,
+    executions: state.executions,
+    permissions: state.permissions,
+    more: state.more,
+    moreAfter: state.moreAfter,
+    filter: turnFilter,
+    expandedChatter: expandedChatter,
+  );
+
+  Future<void> loadBotMemory({bool force = false}) async {
+    final botId = currentBotId;
+    if (botId.isEmpty || memoryLoading || (!force && memoryLoaded)) return;
+    memoryLoading = true;
+    memoryError = '';
+    memoryNotifier.value++;
+    try {
+      final mem = await widget.api.callRpc('bot.memory.get', {'id': botId});
+      botMemory = discText(mem, 'content');
+      try {
+        final soul = await widget.api.callRpc('bot.soul.get', {'id': botId});
+        botSoul = discText(soul, 'content');
+      } catch (_) {}
+      memoryLoaded = true;
+    } catch (e) {
+      memoryError = e.toString();
+    } finally {
+      memoryLoading = false;
+      memoryNotifier.value++;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> appendBotMemory(String note) async {
+    final botId = currentBotId;
+    final clean = note.trim();
+    if (botId.isEmpty || clean.isEmpty || memorySaving) return;
+    memorySaving = true;
+    memoryError = '';
+    memoryNotice = '';
+    memoryNotifier.value++;
+    try {
+      var existing = botMemory;
+      if (!memoryLoaded) {
+        final cur = await widget.api.callRpc('bot.memory.get', {'id': botId});
+        existing = discText(cur, 'content');
+      }
+      final bullet = clean.startsWith('- ') ? clean : '- $clean';
+      final merged = existing.trim().isEmpty
+          ? bullet
+          : '${existing.trimRight()}\n$bullet';
+      final saved = await widget.api.callRpc('bot.memory.set', {
+        'id': botId,
+        'content': merged,
+      });
+      botMemory = discText(saved, 'content');
+      memoryLoaded = true;
+      memoryQuickInput.clear();
+      if (mounted) memoryNotice = context.l10n.discMemorySavedNotice;
+    } catch (e) {
+      memoryError = e.toString();
+    } finally {
+      memorySaving = false;
+      memoryNotifier.value++;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> setLarkSyncChatter(bool on) async {
+    try {
+      await widget.api.callRpc('lark.chat.sync.set', {
+        'discussion': widget.room,
+        'syncGroupChatter': on,
+      });
+      state.discussion['larkSyncChatter'] = on;
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    }
+  }
+
   Future<void> locate(String id) async {
+    if (turnFilter.isNotEmpty) {
+      setState(() => turnFilter = '');
+    }
     await state.page(message: id);
     if (!mounted) return;
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
-    final index = state.messages.indexWhere((m) => m['id'] == id);
+    final items = currentFeed().items;
+    final index = items.indexWhere(
+      (it) => it.kind == DiscFeedItemKind.message && it.msg?['id'] == id,
+    );
     if (index >= 0 && scroll.hasClients) await observer.jumpTo(index: index);
   }
 
   Future<void> earlier() async {
     final anchor = observer.observeFirstItem()?.index ?? 0;
-    final id = state.messages.isEmpty
-        ? ''
-        : discText(
-            state.messages[anchor.clamp(0, state.messages.length - 1)],
-            'id',
-          );
+    final prevItems = currentFeed().items;
+    String id = '';
+    if (prevItems.isNotEmpty) {
+      final safe = anchor.clamp(0, prevItems.length - 1);
+      id = discText(prevItems[safe].msg ?? {}, 'id');
+    }
+    if (id.isEmpty && state.messages.isNotEmpty) {
+      id = discText(state.messages.first, 'id');
+    }
     await state.page(before: state.first);
     if (!mounted) return;
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
-    final index = state.messages.indexWhere((m) => m['id'] == id);
+    final items = currentFeed().items;
+    final index = items.indexWhere(
+      (it) => it.kind == DiscFeedItemKind.message && it.msg?['id'] == id,
+    );
     if (index >= 0 && scroll.hasClients) await observer.jumpTo(index: index);
   }
 
@@ -509,6 +636,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
             if (targets.length > 1) 'targets': List<String>.from(targets),
             'mention': mention,
             'clientId': clientId,
+            if (isLarkGroup && syncToLark) 'syncToLark': true,
             'attachments': attachments
                 .map((a) => {'staged': a['staged'], 'name': a['name']})
                 .toList(),
@@ -1284,16 +1412,47 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
+  Widget _filterChip(String label, bool active, VoidCallback onTap) {
+    final c = PosseColors.of(context);
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: active ? c.soft(c.accent) : c.wash,
+          borderRadius: BorderRadius.circular(Rd.pill),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: Fs.small,
+            fontWeight: active ? Fw.medium : Fw.body,
+            color: active ? c.accent : c.muted,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final c = PosseColors.of(context);
     final shownError = error ?? state.error;
     final title = discText(state.discussion, 'title');
-    final count =
-        state.messages.length +
-        (state.more ? 1 : 0) +
-        (state.moreAfter ? 1 : 0);
+    final feed = currentFeed();
+    final items = feed.items;
+    final turns = feed.turns;
+    final attentionCount = turns.where((t) => t.attention).length;
+    final starredCount = turns.where((t) => t.starred).length;
+    final showFilterBar =
+        !searching &&
+        (attentionCount > 0 ||
+            starredCount > 0 ||
+            turnFilter.isNotEmpty ||
+            isLarkGroup ||
+            currentBotId.isNotEmpty);
     final appBar = searching
         ? AppBar(
             automaticallyImplyLeading: false,
@@ -1393,13 +1552,66 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       body: SideSafe(
         child: Column(
           children: [
-            if (shownError != null)
+            if (shownError != null && !detailsOpen)
               NoticeBar(
                 friendlyError(shownError, l),
                 onClose: () {
                   setState(() => error = null);
                   state.dismissError();
                 },
+              ),
+            if (showFilterBar)
+              SizedBox(
+                height: 36,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
+                  children: [
+                    if (turns.isNotEmpty || turnFilter.isNotEmpty) ...[
+                      _filterChip(
+                        l.discFilterAll(turns.length),
+                        turnFilter.isEmpty,
+                        () => setState(() => turnFilter = ''),
+                      ),
+                      if (attentionCount > 0 || turnFilter == 'attention') ...[
+                        const SizedBox(width: 6),
+                        _filterChip(
+                          l.discFilterAttention(attentionCount),
+                          turnFilter == 'attention',
+                          () => setState(() => turnFilter = 'attention'),
+                        ),
+                      ],
+                      if (starredCount > 0 || turnFilter == 'starred') ...[
+                        const SizedBox(width: 6),
+                        _filterChip(
+                          l.discFilterStarred(starredCount),
+                          turnFilter == 'starred',
+                          () => setState(() => turnFilter = 'starred'),
+                        ),
+                      ],
+                    ],
+                    if (currentBotId.isNotEmpty) ...[
+                      if (turns.isNotEmpty || turnFilter.isNotEmpty)
+                        const SizedBox(width: 6),
+                      _filterChip(
+                        l.discTabMemory,
+                        false,
+                        () => unawaited(details(initialTab: 'memory')),
+                      ),
+                    ],
+                    if (turns.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      _filterChip(
+                        l.discTabTurns,
+                        false,
+                        () => unawaited(details(initialTab: 'turns')),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             // 搜索时消息列表留在树里（IndexedStack），取消搜索回到原来的位置
             Expanded(
@@ -1409,7 +1621,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                 children: [
                   Stack(
                     children: [
-                      if (state.messages.isEmpty)
+                      if (items.isEmpty)
                         GestureDetector(
                           behavior: HitTestBehavior.translucent,
                           onVerticalDragStart: (_) =>
@@ -1418,10 +1630,15 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                               ? const Center(child: HexSpinner(size: Ic.hero))
                               : EmptyState(
                                   icon: Reicons.forum,
-                                  text: activeMembers.isEmpty && writable
+                                  text: turnFilter.isNotEmpty &&
+                                          state.messages.isNotEmpty
+                                      ? l.discFilterEmpty
+                                      : activeMembers.isEmpty && writable
                                       ? l.discNoMembers
                                       : l.discNoMessages,
-                                  action: activeMembers.isEmpty && writable
+                                  action: activeMembers.isEmpty &&
+                                          writable &&
+                                          turnFilter.isEmpty
                                       ? FilledButton(
                                           onPressed: () => member(),
                                           child: Text(l.discAddMember),
@@ -1444,25 +1661,31 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                                   ScrollViewKeyboardDismissBehavior.onDrag,
                               physics: const AlwaysScrollableScrollPhysics(),
                               padding: const EdgeInsets.symmetric(vertical: 8),
-                              itemCount: count,
+                              itemCount: items.length,
                               itemBuilder: (_, i) {
-                                if (state.more && i == 0) {
-                                  return EarlierRow(
+                                final it = items[i];
+                                return switch (it.kind) {
+                                  DiscFeedItemKind.older => EarlierRow(
                                     loading: state.loading,
                                     onLoad: earlier,
-                                  );
-                                }
-                                final j = i - (state.more ? 1 : 0);
-                                if (j >= state.messages.length) {
-                                  return Center(
+                                  ),
+                                  DiscFeedItemKind.newer => Center(
                                     child: TextButton(
                                       onPressed: () =>
                                           state.page(after: state.last),
                                       child: Text(l.discLater),
                                     ),
-                                  );
-                                }
-                                return message(state.messages[j]);
+                                  ),
+                                  DiscFeedItemKind.turnDivider =>
+                                    turnDividerRow(it.turn!),
+                                  DiscFeedItemKind.chatterGroup =>
+                                    chatterGroupRow(it),
+                                  DiscFeedItemKind.execLeft => agentExecRow(
+                                    it.msg!,
+                                    it.execs,
+                                  ),
+                                  DiscFeedItemKind.message => message(it.msg!),
+                                };
                               },
                             ),
                           ),

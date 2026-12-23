@@ -250,8 +250,8 @@ func (d *Daemon) larkOnQuestionAnswered(questionID, answer string) {
 	}
 }
 
-func (d *Daemon) larkOnDesktopUserMessage(discKey, body string) {
+func (d *Daemon) larkOnDesktopUserMessage(discKey, body string, syncGroup bool) {
 	if gw := d.larkGateway(); gw != nil && discKey != "" && strings.TrimSpace(body) != "" {
-		go gw.OnDesktopUserMessage(discKey, body)
+		go gw.OnDesktopUserMessageWithOptions(discKey, body, syncGroup)
 	}
 }

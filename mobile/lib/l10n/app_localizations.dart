@@ -6590,6 +6590,282 @@ abstract class AppLocalizations {
   /// **'Card ID: {id}'**
   String discExtCardEntityRef(String id);
 
+  /// Badge header on a third-party read-only Feishu card.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu Card (Read-only)'**
+  String get discExtCardBadge;
+
+  /// Read-only hint pill for a stripped interactive callback button on a Feishu card.
+  ///
+  /// In en, this message translates to:
+  /// **'{label} (Open in Feishu)'**
+  String discExtCardDisabledHint(String label);
+
+  /// Quick action on an external Feishu card to quote it for the bot.
+  ///
+  /// In en, this message translates to:
+  /// **'Quote & inspect'**
+  String get discExtCardQuoteInspect;
+
+  /// Fallback title for an untitled collapsible panel inside a Feishu card.
+  ///
+  /// In en, this message translates to:
+  /// **'Details'**
+  String get discExtCardPanelDefault;
+
+  /// Filter pill showing all turns in the discussion.
+  ///
+  /// In en, this message translates to:
+  /// **'All ({count})'**
+  String discFilterAll(int count);
+
+  /// Filter pill showing turns needing approval, answer, or recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Attention ({count})'**
+  String discFilterAttention(int count);
+
+  /// Filter pill showing turns containing starred key messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Key ({count})'**
+  String discFilterStarred(int count);
+
+  /// Empty state when turn filter matches zero items.
+  ///
+  /// In en, this message translates to:
+  /// **'No turns match the current filter.'**
+  String get discFilterEmpty;
+
+  /// Compact turn index badge on a minimal turn divider.
+  ///
+  /// In en, this message translates to:
+  /// **'#{num}'**
+  String discTurnIndex(int num);
+
+  /// Collapsed pill summarizing synced non-triggering Feishu group messages.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} synced Feishu messages'**
+  String discChatterSynced(int count);
+
+  /// Button to expand collapsed Feishu group chatter.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand'**
+  String get discChatterExpand;
+
+  /// Button to collapse expanded Feishu group chatter.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse'**
+  String get discChatterCollapse;
+
+  /// Source tag on a message synced from a Feishu group.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu group'**
+  String get discLarkSource;
+
+  /// Composer toggle state sending only to local Posse discussion.
+  ///
+  /// In en, this message translates to:
+  /// **'Local only'**
+  String get discLarkSendLocal;
+
+  /// Composer toggle state that also posts to the linked Feishu group.
+  ///
+  /// In en, this message translates to:
+  /// **'Send to Feishu group'**
+  String get discLarkSendGroup;
+
+  /// Bottom sheet tab for turn navigation and queue.
+  ///
+  /// In en, this message translates to:
+  /// **'Turns'**
+  String get discTabTurns;
+
+  /// Bottom sheet tab for bot long-term memory, soul, and summary.
+  ///
+  /// In en, this message translates to:
+  /// **'Memory'**
+  String get discTabMemory;
+
+  /// Bottom sheet tab for session environment and details.
+  ///
+  /// In en, this message translates to:
+  /// **'Env'**
+  String get discTabEnv;
+
+  /// Bottom sheet tab for Feishu group sync settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu'**
+  String get discTabLark;
+
+  /// Section title for turns in the current session.
+  ///
+  /// In en, this message translates to:
+  /// **'Session Turns'**
+  String get discTurnsTitle;
+
+  /// Empty state in the Turns tab.
+  ///
+  /// In en, this message translates to:
+  /// **'No turns yet'**
+  String get discTurnsEmpty;
+
+  /// Section title for the bot's cross-session MEMORY.md.
+  ///
+  /// In en, this message translates to:
+  /// **'Long-Term Memory'**
+  String get discMemoryTitle;
+
+  /// Badge clarifying that MEMORY.md applies across all sessions.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared across chats'**
+  String get discMemorySharedBadge;
+
+  /// Displays how much of the prompt injection budget MEMORY.md uses.
+  ///
+  /// In en, this message translates to:
+  /// **'Prompt budget {used} / {limit}'**
+  String discMemoryBudget(String used, String limit);
+
+  /// Input placeholder for appending one bullet to bot MEMORY.md.
+  ///
+  /// In en, this message translates to:
+  /// **'Append a long-term memory note…'**
+  String get discMemoryQuickPlaceholder;
+
+  /// Empty state when bot MEMORY.md has no content.
+  ///
+  /// In en, this message translates to:
+  /// **'No long-term memory yet'**
+  String get discMemoryEmpty;
+
+  /// Long-press message action to save a takeaway to bot long-term memory.
+  ///
+  /// In en, this message translates to:
+  /// **'Save to memory'**
+  String get discMemorySaveToBot;
+
+  /// Short notice after saving a note to bot MEMORY.md.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved to bot memory'**
+  String get discMemorySavedNotice;
+
+  /// Section title for bot SOUL.md.
+  ///
+  /// In en, this message translates to:
+  /// **'Role Principles'**
+  String get discSoulTitle;
+
+  /// Empty state when bot SOUL.md is blank.
+  ///
+  /// In en, this message translates to:
+  /// **'No SOUL.md principles yet'**
+  String get discSoulEmpty;
+
+  /// Badge clarifying that discussion summary is scoped only to this session.
+  ///
+  /// In en, this message translates to:
+  /// **'This session only'**
+  String get discSummaryShortBadge;
+
+  /// Section title in the Feishu tab.
+  ///
+  /// In en, this message translates to:
+  /// **'Group Sync Policy'**
+  String get discLarkSyncTitle;
+
+  /// Switch label to passively sync non-triggering Feishu group messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync regular group chatter'**
+  String get discLarkSyncChatterLabel;
+
+  /// Subtitle below the sync regular group chatter switch.
+  ///
+  /// In en, this message translates to:
+  /// **'Non-triggering colleague messages are folded in as context without invoking the bot.'**
+  String get discLarkSyncChatterHint;
+
+  /// Explanation of outbound group messaging policy.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow-ups stay local by default. Toggle Send to Feishu group above the composer when you want to post to colleagues.'**
+  String get discLarkSyncOutboundHint;
+
+  /// Button to interrupt the current run and immediately start the first queued execution.
+  ///
+  /// In en, this message translates to:
+  /// **'Run now'**
+  String get discQueuePreempt;
+
+  /// Compact pill showing queued execution count above the composer.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} queued'**
+  String discQueueManage(int count);
+
+  /// Compact label for files changed in an execution.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} files changed'**
+  String discDeliverableFiles(int count);
+
+  /// Badge for a passing test command in execution deliverables.
+  ///
+  /// In en, this message translates to:
+  /// **'Passed'**
+  String get discTestPassed;
+
+  /// Badge for a failing test command in execution deliverables.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get discTestFailed;
+
+  /// Echo label for a permission allowed once.
+  ///
+  /// In en, this message translates to:
+  /// **'Allowed'**
+  String get discPermResolvedAllow;
+
+  /// Echo label for a permission allowed for the whole session.
+  ///
+  /// In en, this message translates to:
+  /// **'Allowed for session'**
+  String get discPermResolvedAllowSession;
+
+  /// Echo label for a denied permission.
+  ///
+  /// In en, this message translates to:
+  /// **'Denied'**
+  String get discPermResolvedDeny;
+
+  /// Decision source tag for desktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop'**
+  String get discPermSourceDesktop;
+
+  /// Decision source tag for mobile.
+  ///
+  /// In en, this message translates to:
+  /// **'Mobile'**
+  String get discPermSourceMobile;
+
+  /// Decision source tag for Feishu.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu'**
+  String get discPermSourceFeishu;
+
   /// Tooltip for the leading command button on the draft bar that toggles the terminal key bar.
   ///
   /// In en, this message translates to:
@@ -7021,6 +7297,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Moved \"{name}\" to virtual display'**
   String deskVirtualMovedNamed(String name);
+
+  /// Compact inline quote preview when no author name is available.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply: {summary}'**
+  String discReplyPrefix(String summary);
+
+  /// Compact inline quote preview with author name, clickable to jump to the quoted message.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply to {author}: {summary}'**
+  String discReplyTo(String author, String summary);
 }
 
 class _AppLocalizationsDelegate

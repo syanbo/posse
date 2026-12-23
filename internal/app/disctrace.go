@@ -610,13 +610,17 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 		wsLabel = a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)
 	}
 	dur := execDurationText(x)
+	canOpenTerm := mine && d.alive(x)
 	hasDeliv := x.Deliverable != nil && (len(x.Deliverable.Files) > 0 || len(x.Deliverable.Tests) > 0)
-	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable && !hasDeliv {
+	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable && !canOpenTerm && !hasDeliv {
 		return
 	}
-	ui.Column().Key("reply-meta-"+msg.ID).Style(s.Gap(4), s.MinWidth(0)).Children(func() {
+	ui.Column().Key("reply-meta-"+msg.ID).Style(
+		s.Gap(4), s.MinWidth(0), s.Padding(8, 0, 0, 0),
+		s.BorderWidth(hairline, 0, 0, 0), s.BorderColor(p.line),
+	).Children(func() {
 		a.discDeliverableBar(d, x)
-		if modelLabel != "" || wsLabel != "" || dur != "" || traceable {
+		if modelLabel != "" || wsLabel != "" || dur != "" || traceable || canOpenTerm {
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				wrote := false
 				sep := func() {
@@ -642,6 +646,16 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 				}
 				if traceable {
 					a.discTraceToggleAt(x, openKey, traceOpen)
+				}
+				if canOpenTerm {
+					label := m.DiscOpenTerminal()
+					l := ui.Row().Key("open-reply-"+x.ID).Style(
+						s.Padding(2, 6), s.Radius(rSmall), s.Align(s.Center), s.NoShrink(true),
+						s.Background(s.Transparent), s.Hover(s.Background(p.wash)), hoverColorTransition,
+					).Role(ui.RoleButton).Label(label)
+					pressable(l)
+					l.Children(func() { smallText(label, s.Palette.Accent, s.SingleLine(true)) })
+					l.OnClick(func() { a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker); a.markDirty() })
 				}
 			})
 		}

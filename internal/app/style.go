@@ -66,6 +66,7 @@ func sidebarDefault() float32              { return sz(248) }
 func sidebarMin() float32                  { return sz(224) }
 func sidebarMax() float32                  { return sz(420) }
 func discHeaderMetaMin() float32           { return sz(160) }
+func discLeftCardMaxW() float32            { return sz(720) }
 func sshAuthWidth() float32                { return sz(420) }
 func hostDialogWidth() float32             { return sz(460) }
 func hostStatusCardMinWidth() float32      { return sz(216) }
@@ -589,6 +590,14 @@ func soft(t *ui.Theme, c style.Color) style.Color {
 		return c.Alpha(0.2)
 	}
 	return c.Alpha(0.12)
+}
+
+// softBorder 是语义色对应的柔和描边/分隔线，深色下稍浓以保持层次。
+func softBorder(t *ui.Theme, c style.Color) style.Color {
+	if t.Dark {
+		return c.Alpha(0.38)
+	}
+	return c.Alpha(0.28)
 }
 
 // dataColor 是第 i 个数据色，超出或负数时安全循环。

@@ -59,6 +59,7 @@ type discSummary struct {
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
 	Lark                                                                                             bool   // 是否绑定了活跃的飞书渠道（结构化标识）
 	LarkBotID, LarkChatID, LarkChatType, LarkChatName                                                string
+	LarkSyncChatter                                                                                  bool   // 飞书群是否开启入站旁听同步普通同事消息
 	BotID                                                                                            string // 非空表示该会话是指定机器人的并行 1:1 会话
 	WorkspacePinned                                                                                  bool   // 该会话的工作项目是否由用户显式指定
 	ParentKey                                                                                        string // 父会话 key（预留多层会话树）
@@ -185,17 +186,28 @@ type discStatEntry struct {
 
 const discStatTTL = 5 * time.Second
 
-// discListItem 是消息虚拟列表的单行数据（加载更早、正文消息、加载更新）。
+// discListItem 是消息虚拟列表的单行数据（分页、旁听折叠胶囊、带可选回合分隔线的正文消息、归左 Agent 执行行）。
 type discListItem struct {
-	kind string
-	msg  discMessage
+	kind          string
+	msg           discMessage
+	turnIdx       int
+	hasTurnHeader bool
+	turnHeader    *discTurnSummary
+	execs         []discExec
+	chatter       discChatterGroup
 }
 
 func discListItemKey(it discListItem) string {
-	if it.kind == "msg" {
+	switch it.kind {
+	case "msg":
 		return it.msg.ID
+	case "exec_left":
+		return "execleft-" + it.msg.ID
+	case "chatter_group":
+		return it.chatter.ID
+	default:
+		return it.kind
 	}
-	return it.kind
 }
 
 // discDetail 是打开的讨论在窗口里的样子：只有读进来的那几页消息。
@@ -645,9 +657,14 @@ type discBoard struct {
 	permExpanded      map[string]bool
 	permErr           map[string]string
 	extCardFallback   map[string]bool
+	cardPanelOpen     map[string]bool
 	inspectorExpanded map[string]bool
 	choiceNotes       map[string]string
 	pendingWorker     map[string]discBotPendingInfo
+	filter            map[string]string
+	chatterExpanded   map[string]bool
+	insTab            map[string]string
+	memCache          map[string]discBotMemCache
 
 	// 会话内 Tab 栏（终端 / 文件 / Diff）、内嵌终端连接与右侧复用侧边栏当前页签
 	tabStates   map[string]*discTabState
@@ -890,8 +907,16 @@ func (b *discBoard) pruneRemovedDetailState(detail *discDetail) {
 	if detail == nil {
 		return
 	}
+	delete(b.filter, detail.key)
+	delete(b.insTab, detail.key)
 	for _, msg := range detail.msgs {
 		delete(b.extCardFallback, msg.ID)
+		delete(b.chatterExpanded, "chatter-"+msg.ID)
+		if msg.Card != nil {
+			for i := range msg.Card.Panels {
+				delete(b.cardPanelOpen, fmt.Sprint(msg.ID, ":", i))
+			}
+		}
 		if msg.Question != "" {
 			delete(b.choiceNotes, msg.Question)
 		}
@@ -1810,7 +1835,7 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 				a.resetBotDirectChat(resetBotID, d.key)
 			}
 		}
-		if host && !archived && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
+		if host && !archived && !d.info.Lark && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
 			b.edit = discEditForm{open: true, title: d.info.Title, desc: d.info.Description, ws: a.wsLabel(d.info.WorkspaceID)}
 			a.markDirty()
 		}
@@ -2044,164 +2069,164 @@ func (a *app) discMessages(d *discDetail, isVisible func() bool) {
 			a.markDiscRead(d.key, targetSeq)
 		}
 	}
-	box := ui.Box().Style(style.Grow(1), style.MinHeight(0))
-	if isCurrent {
-		b.view = box.Bounds()
-		boxSize := box.Size()
-		ui.Watch(boxSize.Get, func(_, _ ui.Size) {
-			if b.d != nil && b.d.key == d.key {
-				b.view = box.Bounds()
-			}
-		})
-	}
 	a.discThumbs.wanted = 0
 	const inset = discContentInset - discMessagePadX
-	msgOffset := 0
-	if d.more {
-		msgOffset = 1
-	}
-	rowCount := msgOffset + len(d.msgs)
-	if d.moreAfter {
-		rowCount++
-	}
-	box.Children(func() {
-		if rowCount == 0 {
-			d.listEl = nil
-			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(s).Children(func() {
-				ui.Column().Style(style.Padding(12, inset, 16, inset), style.Gap(16)).Children(func() {
-					bodyText(m.DiscNoMessagesHint(), style.Padding(0, discMessagePadX), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
-				})
+	items, turns := buildDiscFeedItems(d, b.filter[d.key], b.chatterExpanded)
+	rowCount := len(items)
+	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		a.discTurnFilterBar(d, turns)
+		box := ui.Box().Style(style.Grow(1), style.MinHeight(0))
+		if isCurrent {
+			b.view = box.Bounds()
+			boxSize := box.Size()
+			ui.Watch(boxSize.Get, func(_, _ ui.Size) {
+				if b.d != nil && b.d.key == d.key {
+					b.view = box.Bounds()
+				}
 			})
-		} else {
-			items := make([]discListItem, 0, rowCount)
-			if d.more {
-				items = append(items, discListItem{kind: "older"})
-			}
-			for _, msg := range d.msgs {
-				items = append(items, discListItem{kind: "msg", msg: msg})
+		}
+		box.Children(func() {
+			if rowCount == 0 {
+				d.listEl = nil
+				emptyText := m.DiscNoMessagesHint()
+				if b.filter[d.key] != "" && len(d.msgs) > 0 {
+					emptyText = m.DiscFilterEmpty()
+				}
+				ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(s).Children(func() {
+					ui.Column().Style(style.Padding(12, inset, 16, inset), style.Gap(16)).Children(func() {
+						bodyText(emptyText, style.Padding(0, discMessagePadX), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+					})
+				})
+			} else {
+				menuHold := activeMenuHold()
+				listEl := ui.List(items, discListItemKey, func(it discListItem, _ ui.ListRow) {
+					withMenuHold(menuHold, func() {
+						switch it.kind {
+						case "older":
+							discLoadPageRow("older", m.DiscLoadOlder(), b.older, func() { a.loadOlder(d.key); a.markDiscDirty() })
+						case "newer":
+							discLoadPageRow("newer", m.DiscLoadNewer(), b.older, func() { a.loadNewer(d.key); a.markDiscDirty() })
+						case "chatter_group":
+							a.discChatterGroupRow(it.chatter)
+						case "exec_left":
+							a.discAgentExecRow(d, it.msg, it.execs)
+						default:
+							a.discMessageRowWithTurn(d, it.msg, it.turnHeader)
+						}
+					})
+				})
+				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12, inset, 24, inset), style.Gap(12))
+				wantScrollEnd := followEnd || d.pendingScrollEnd
+				revealRow, revealAlign := -1, style.Start
+				if isCurrent && b.reveal != "" {
+					for idx, it := range items {
+						if it.kind == "msg" && it.msg.ID == b.reveal {
+							revealRow = idx
+							break
+						}
+					}
+					if revealRow >= 0 {
+						if b.flash == b.reveal {
+							revealAlign = style.Center
+						}
+						b.reveal, b.revealed = "", b.reveal
+						wantScrollEnd = false
+					}
+				}
+				if wantScrollEnd {
+					// 先把 ScrollState 的恢复意图指到底部，防止 TrackScroll 按旧行锚点拉回旧位置。
+					s.ScrollTo(0, math.MaxFloat32)
+					listEl.FollowEnd()
+				}
+				listEl.TrackScroll(s)
+				d.listEl = listEl
+				d.listReady = true
+				if d.pendingHoldPlace {
+					d.pendingHoldPlace = false
+					listEl.HoldPlace()
+				}
+				if d.pendingScrollEnd {
+					d.pendingScrollEnd = false
+					listEl.ScrollToEnd()
+				}
+				if revealRow >= 0 {
+					listEl.ScrollTo(revealRow, revealAlign)
+				}
+				applied := !(wantScrollEnd || revealRow >= 0)
+				if wantScrollEnd || revealRow >= 0 {
+					// 首帧呈现后 ScrollState.want 已清零；补做一次精确行锚点对齐，确保未测高长回复或远距离跳转一次到位。
+					listSz := listEl.Size()
+					ui.Watch(listSz.Get, func(sz, _ ui.Size) {
+						if applied || sz.Height <= 0 || !listEl.Valid() {
+							return
+						}
+						applied = true
+						if revealRow >= 0 {
+							listEl.ScrollTo(revealRow, revealAlign)
+						} else if wantScrollEnd && d.follow && !d.moreAfter {
+							listEl.ScrollToEnd()
+						}
+					})
+				}
+				// 独立的滚动状态监听：用 ui.Watch 在非 owned 作用域同步 d.follow 与已读序号，
+				// 既不触发列表重建，也避免在 Effect 内调用 markDirty 产生 WriteInOwnedScope 违规。
+				type scrollSnap struct {
+					y, my     float32
+					listAtEnd bool
+					visible   bool
+				}
+				ui.Watch(func() scrollSnap {
+					vis := isVisible == nil || isVisible()
+					return scrollSnap{y: s.Y(), my: s.MaxY(), listAtEnd: listEl.AtEnd(), visible: vis}
+				}, func(cur, _ scrollSnap) {
+					atBottom := cur.my <= 0 || cur.y >= cur.my-4
+					atEnd := cur.my <= 0 || cur.y >= cur.my-0.5
+					if (d.pendingScrollEnd || (wantScrollEnd && !applied)) && !d.moreAfter {
+						d.follow = true
+					} else if !atEnd || !cur.listAtEnd {
+						d.follow = false
+					} else if !d.moreAfter {
+						d.follow = true
+					}
+					curTarget := discLatestSeq(d)
+					if cur.visible && atBottom && curTarget > 0 && !d.moreAfter {
+						if curLast := discLastMsgSeq(d); curLast > 0 {
+							d.seen = max(d.seen, curLast)
+						}
+						if b.d != nil && b.d.key == d.key && a.discWindowFocused() {
+							a.markDiscRead(d.key, curTarget)
+						}
+					}
+				})
 			}
 			if d.moreAfter {
-				items = append(items, discListItem{kind: "newer"})
-			}
-			menuHold := activeMenuHold()
-			listEl := ui.List(items, discListItemKey, func(it discListItem, _ ui.ListRow) {
-				withMenuHold(menuHold, func() {
-					switch it.kind {
-					case "older":
-						discLoadPageRow("older", m.DiscLoadOlder(), b.older, func() { a.loadOlder(d.key); a.markDiscDirty() })
-					case "newer":
-						discLoadPageRow("newer", m.DiscLoadNewer(), b.older, func() { a.loadNewer(d.key); a.markDiscDirty() })
-					default:
-						a.discMessageRow(d, it.msg)
-					}
-				})
-			})
-			listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12, inset, 16, inset), style.Gap(16))
-			wantScrollEnd := followEnd || d.pendingScrollEnd
-			revealRow, revealAlign := -1, style.Start
-			if isCurrent && b.reveal != "" {
-				if idx := d.msgIndex(b.reveal); idx >= 0 {
-					revealRow = msgOffset + idx
-					if b.flash == b.reveal {
-						revealAlign = style.Center
-					}
-					b.reveal, b.revealed = "", b.reveal
-					wantScrollEnd = false
-				}
-			}
-			if wantScrollEnd {
-				// 先把 ScrollState 的恢复意图指到底部，防止 TrackScroll 按旧行锚点拉回旧位置。
-				s.ScrollTo(0, math.MaxFloat32)
-				listEl.FollowEnd()
-			}
-			listEl.TrackScroll(s)
-			d.listEl = listEl
-			d.listReady = true
-			if d.pendingHoldPlace {
-				d.pendingHoldPlace = false
-				listEl.HoldPlace()
-			}
-			if d.pendingScrollEnd {
-				d.pendingScrollEnd = false
-				listEl.ScrollToEnd()
-			}
-			if revealRow >= 0 {
-				listEl.ScrollTo(revealRow, revealAlign)
-			}
-			applied := !(wantScrollEnd || revealRow >= 0)
-			if wantScrollEnd || revealRow >= 0 {
-				// 首帧呈现后 ScrollState.want 已清零；补做一次精确行锚点对齐，确保未测高长回复或远距离跳转一次到位。
-				listSz := listEl.Size()
-				ui.Watch(listSz.Get, func(sz, _ ui.Size) {
-					if applied || sz.Height <= 0 || !listEl.Valid() {
-						return
-					}
-					applied = true
-					if revealRow >= 0 {
-						listEl.ScrollTo(revealRow, revealAlign)
-					} else if wantScrollEnd && d.follow && !d.moreAfter {
-						listEl.ScrollToEnd()
-					}
+				// 看着更早的一段：新消息没接上来，给回到最新的入口
+				discFloatingPill("latest-pill", m.DiscJumpLatest(), false, func() { a.jumpLatest() })
+			} else {
+				ui.Show(func() bool {
+					y, my := s.Y(), s.MaxY()
+					return countAfter(d.msgs, d.seen) > 0 && !(my <= 0 || y >= my-4)
+				}, func() {
+					discFloatingPill("new-pill", m.DiscNewMessages(countAfter(d.msgs, d.seen)), true, func() {
+						// 虚拟列表底部可能存在未测高的长消息，直接通过 list.ScrollToEnd 按末尾行锚点精确落底并恢复跟随。
+						d.follow = true
+						s.ScrollTo(0, math.MaxFloat32)
+						if d.listEl != nil && d.listEl.Valid() {
+							d.listEl.ScrollToEnd()
+						} else {
+							d.pendingScrollEnd = true
+						}
+						if curLast := discLastMsgSeq(d); curLast > 0 {
+							d.seen = max(d.seen, curLast)
+						}
+						if b.d != nil && b.d.key == d.key && !d.moreAfter && a.discWindowFocused() {
+							a.markDiscRead(d.key, discLatestSeq(d))
+						}
+						a.markDiscDirty()
+					})
 				})
 			}
-			// 独立的滚动状态监听：用 ui.Watch 在非 owned 作用域同步 d.follow 与已读序号，
-			// 既不触发列表重建，也避免在 Effect 内调用 markDirty 产生 WriteInOwnedScope 违规。
-			type scrollSnap struct {
-				y, my     float32
-				listAtEnd bool
-				visible   bool
-			}
-			ui.Watch(func() scrollSnap {
-				vis := isVisible == nil || isVisible()
-				return scrollSnap{y: s.Y(), my: s.MaxY(), listAtEnd: listEl.AtEnd(), visible: vis}
-			}, func(cur, _ scrollSnap) {
-				atBottom := cur.my <= 0 || cur.y >= cur.my-4
-				atEnd := cur.my <= 0 || cur.y >= cur.my-0.5
-				if (d.pendingScrollEnd || (wantScrollEnd && !applied)) && !d.moreAfter {
-					d.follow = true
-				} else if !atEnd || !cur.listAtEnd {
-					d.follow = false
-				} else if !d.moreAfter {
-					d.follow = true
-				}
-				curTarget := discLatestSeq(d)
-				if cur.visible && atBottom && curTarget > 0 && !d.moreAfter {
-					if curLast := discLastMsgSeq(d); curLast > 0 {
-						d.seen = max(d.seen, curLast)
-					}
-					if b.d != nil && b.d.key == d.key && a.discWindowFocused() {
-						a.markDiscRead(d.key, curTarget)
-					}
-				}
-			})
-		}
-		if d.moreAfter {
-			// 看着更早的一段：新消息没接上来，给回到最新的入口
-			discFloatingPill("latest-pill", m.DiscJumpLatest(), false, func() { a.jumpLatest() })
-		} else {
-			ui.Show(func() bool {
-				y, my := s.Y(), s.MaxY()
-				return countAfter(d.msgs, d.seen) > 0 && !(my <= 0 || y >= my-4)
-			}, func() {
-				discFloatingPill("new-pill", m.DiscNewMessages(countAfter(d.msgs, d.seen)), true, func() {
-					// 虚拟列表底部可能存在未测高的长消息，直接通过 list.ScrollToEnd 按末尾行锚点精确落底并恢复跟随。
-					d.follow = true
-					s.ScrollTo(0, math.MaxFloat32)
-					if d.listEl != nil && d.listEl.Valid() {
-						d.listEl.ScrollToEnd()
-					} else {
-						d.pendingScrollEnd = true
-					}
-					if curLast := discLastMsgSeq(d); curLast > 0 {
-						d.seen = max(d.seen, curLast)
-					}
-					if b.d != nil && b.d.key == d.key && !d.moreAfter && a.discWindowFocused() {
-						a.markDiscRead(d.key, discLatestSeq(d))
-					}
-					a.markDiscDirty()
-				})
-			})
-		}
+		})
 	})
 	if b.flash != "" && time.Since(b.flashAt) > 2*time.Second {
 		b.flash = ""
@@ -2220,26 +2245,38 @@ func countAfter(msgs []discMessage, seq int64) int {
 	return n
 }
 
+func (a *app) discMessageRowWithTurn(d *discDetail, msg discMessage, turnHeader *discTurnSummary) {
+	if turnHeader != nil {
+		ui.Column().Key("turnrow-"+msg.ID).Style(style.Gap(6), style.MinWidth(0)).Children(func() {
+			a.discTurnDividerRow(*turnHeader)
+			a.discMessageRow(d, msg)
+		})
+		return
+	}
+	a.discMessageRow(d, msg)
+}
+
 func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 	_, p := curPalette()
 	m := L()
 	b := &a.disc
 	archived := !d.writable()
-	// 别人发的消息写他的名字；自己（或第一阶段房主本机）的写「你」
-	other := msg.AuthorName != "" && msg.AuthorID != "" && (d.collab == nil || msg.AuthorID != d.collab.Self)
-	// 自己发的话（发言、请求、回答）靠右、强调色淡底，和别人、Agent 的消息分开
-	own := !other && (msg.Kind == "user" || msg.Kind == "answer")
-	row := ui.Row().Key(msg.ID).Style(style.Gap(12), style.Align(style.Start), style.Padding(6, discMessagePadX), style.Radius(rControl))
-	// 消息不铺底色（操作统一由行尾「更多」按钮与右键菜单提供，零悬停布局抖动），只有跳过去时高亮一下
+	// 新布局规范（方案 C v4）：Agent 与第三方系统卡片全靠左（92% 宽幅），所有人类消息（自己、飞书同事、协作同事）全部靠右！
+	agentSide := isDiscAgentSide(msg)
+	rowHovered := ui.NewSignal(false)
+	row := ui.Row().Key(msg.ID).Style(style.Gap(12), style.Align(style.Start), style.Padding(4, discMessagePadX), style.Radius(rControl))
+	row.OnHover(func(in bool) { rowHovered.Set(in) })
+	// 消息不铺底色，只有跳过去时高亮一下
 	if b.flash == msg.ID {
 		row.Style(style.Background(p.mark))
 	}
 	row.Children(func() {
-		if own {
-			a.discOwnMessage(row, d, msg, archived)
+		if !agentSide {
+			a.discOwnMessage(row, rowHovered, d, msg, archived)
 			return
 		}
-		// 头像：绑定全局角色的成员显示角色圆形头像，其余成员显示 agent 图标，人是他的头像（没有画首字）；名字按身份取最新的
+		// 左侧泳道：Agent 回复/提问/委派 或 第三方飞书卡片 2.0；
+		// 严格限制最大宽度（<=82% 且 <=discLeftCardMaxW），绝不拉满整屏，并与右侧人类泳道拉开清晰视觉层次。
 		author, avatar := msg.AuthorName, ""
 		switch msg.Kind {
 		case "reply", "question", "delegate":
@@ -2253,168 +2290,181 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 			if per := d.person(msg.AuthorID); per != nil {
 				author, avatar = cmp.Or(per.Name, author), per.Avatar
 			}
-			a.personAvatar(avatar, msg.AuthorID, author, tileMedium())
+			a.personAvatar(avatar, msg.AuthorID, cmp.Or(author, m.DiscExtCardBadge()), tileMedium())
 		}
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6)).Children(func() {
-			// 行高固定为 compactBox()；固定尺寸更多按钮放在同行右侧，悬停零高度变化。
-			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinHeight(compactBox())).Children(func() {
-				bodyText(author, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
-				a.discMessageTags(d, msg, p.tint)
-				ui.Spacer()
-				a.discMessageMoreButton(row, d, msg, archived)
-			})
-			a.discMessageBody(d, msg, false)
-			if msg.Kind == "reply" {
-				a.discReplyFooter(d, msg)
-			}
-			if msg.Kind == "question" {
-				if ans, ok := d.answerBody(msg.Question); ok {
-					// 已回答的问题原地轻态回显，保留原回答首字符（如 -O2 / #123 / *ptr），不剥除 Markdown 前缀符号。
-					if ansText := firstNonEmptyLine(ans); ansText != "" {
-						ui.Row().Key("answered-"+msg.ID).Style(style.Gap(8), style.Padding(6, 12), style.Radius(rRow), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
-							accentBar(2, p.sage)
-							mutedText(m.DiscAnsweredInline(ansText), style.MaxLines(2), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-						})
-					}
-				} else if !archived && d.execs[msg.Execution].State == "waiting" && d.mine(d.execs[msg.Execution].Owner) {
-					if msg.Multi && len(msg.Choices) > 0 {
-						// 多选题自带可选附言框，清掉可能残留的底部回答态，避免双入口冲突
-						if b.answerQ == msg.Question {
-							b.answerQ = ""
-						}
-						draft := b.multiDraft(msg.Question, len(msg.Choices))
-						noteSig := ui.NewSignal(draft.note)
-						ui.Row().Style(style.Gap(8), style.Padding(12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
-							accentBar(3, p.honey)
-							ui.Column().Style(style.Gap(8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-								ui.Column().Style(style.Gap(6)).Children(func() {
-									for i, choice := range msg.Choices {
-										idx := i
-										onSig := ui.NewSignal(draft.selected[idx])
-										ui.Checkbox(onSig, choice).Key(fmt.Sprint("mchoice-", msg.ID, "-", idx)).Disabled(b.sending).OnChange(func() {
-											cur := b.multiDraft(msg.Question, len(msg.Choices))
-											cur.selected[idx] = onSig.Peek()
-											b.setMultiDraft(msg.Question, cur)
-											b.uiRev++
-											a.markDiscDirty()
-										})
-									}
-								})
-								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-									ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-										fieldInputSig(noteSig, m.DiscMultiNotePlaceholder()).OnChange(func() {
-											cur := b.multiDraft(msg.Question, len(msg.Choices))
-											cur.note = noteSig.Peek()
-											b.setMultiDraft(msg.Question, cur)
-										})
-									})
-									ready := func() bool {
-										cur := b.multiDraft(msg.Question, len(msg.Choices))
-										return store.FormatMultiAnswer(msg.Choices, cur.selected, noteSig.Get()) != "" && !b.sending
-									}
-									pressable(accentButton(m.DiscSubmitAnswer()).Disabled(func() bool { return !ready() })).OnClick(func() {
-										if !ready() {
-											return
-										}
-										cur := b.multiDraft(msg.Question, len(msg.Choices))
-										cur.note = noteSig.Peek()
-										ans := store.FormatMultiAnswer(msg.Choices, cur.selected, cur.note)
-										b.setMultiDraft(msg.Question, cur)
-										a.sendDiscAnswer(msg.Question, ans, false)
-										b.uiRev++
-										a.markDiscDirty()
-									})
-								})
-							})
-						})
-					} else {
-						// 复刻飞书卡片 2.0 单选自适应：超过 3 项或较长时纵向全宽排布，短选项横向折行；支持可选附言与防重复提交
-						stacked := len(msg.Choices) > 0 && discShouldStackChoices(msg.Choices)
-						if b.choiceNotes == nil {
-							b.choiceNotes = map[string]string{}
-						}
-						choiceNoteSig := ui.NewSignal(b.choiceNotes[msg.Question])
-						sendChoice := func(ch string) {
-							if b.sending {
-								return
-							}
-							ans := ch
-							if note := strings.TrimSpace(choiceNoteSig.Peek()); note != "" {
-								ans = ch + "\n\n" + note
-							}
-							a.sendDiscAnswer(msg.Question, ans, false)
-							a.markDiscDirty()
-						}
-						renderCustom := func() {
-							custom := ui.ButtonBase().Key("answer-"+msg.ID).Style(
-								style.Height(sz(24)), style.Padding(0, 8, 0, 6), style.Gap(4), style.Radius(rRow), style.Align(style.Center),
-								style.Background(style.Transparent), style.Hover(style.Background(p.fill)), hoverColorTransition,
-							).Label(m.DiscAnswerEllipsis()).Disabled(b.sending)
-							pressable(custom)
-							custom.Children(func() {
-								styledIcon(iconPencil, fsSmall, style.Palette.Accent)
-								smallText(m.DiscAnswerEllipsis(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
-							})
-							custom.OnClick(func() {
-								if b.sending {
-									return
-								}
-								b.answerQ, b.quote = msg.Question, ""
-								b.clearRecipients()
-								a.markDiscDirty()
-							})
-						}
-						ui.Row().Style(style.Gap(8), style.Padding(8, 12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
-							accentBar(3, p.honey)
-							ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-								if stacked {
-									ui.Column().Style(style.Gap(6), style.MinWidth(0)).Children(func() {
-										for i, choice := range msg.Choices {
-											ch := choice
-											btn := ui.ButtonBase().Key(fmt.Sprint("choice-", msg.ID, "-", i)).Style(
-												style.MinHeight(sz(28)), style.Padding(4, 12), style.Radius(rRow), style.Align(style.Center),
-												style.Background(p.fill), style.Hover(style.Background(p.fillHi)), hoverColorTransition,
-											).Label(ch).Disabled(b.sending)
-											pressable(btn)
-											btn.Children(func() {
-												ui.Text(ch).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-											})
-											btn.OnClick(func() { sendChoice(ch) })
-										}
-										ui.Row().Style(style.Align(style.Center)).Children(renderCustom)
-									})
-								} else {
-									ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.MinWidth(0)).Children(func() {
-										for i, choice := range msg.Choices {
-											ch := choice
-											pressable(compactButton(ch).Disabled(b.sending)).Key(fmt.Sprint("choice-", msg.ID, "-", i)).OnClick(func() { sendChoice(ch) })
-										}
-										renderCustom()
-									})
-								}
-								if len(msg.Choices) > 0 {
-									fieldInputSig(choiceNoteSig, m.DiscChoiceNotePlaceholder()).Key("cnote-" + msg.ID).OnChange(func() {
-										if b.choiceNotes == nil {
-											b.choiceNotes = map[string]string{}
-										}
-										b.choiceNotes[msg.Question] = choiceNoteSig.Peek()
-									})
-								}
-							})
-						})
-					}
-				}
-			}
-			// 请求下面跟它的执行状态：用户发的，和成员 @ 成员的
-			if msg.Kind == "user" || msg.Kind == "delegate" {
-				if xs := d.execsFor(msg.ID, msg.targetList()); len(xs) > 0 {
-					ui.Column().Style(style.Gap(6)).Children(func() {
-						for _, x := range xs {
-							a.execCard(d, x, len(xs) > 1)
+		ui.Box().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MaxWidth(style.Percent(82)), style.MinWidth(0)).Children(func() {
+			ui.Column().Style(style.MaxWidth(discLeftCardMaxW()), style.MinWidth(0), style.Gap(6)).Children(func() {
+				// 行高固定为 compactBox()；操作按钮贴齐卡片右缘，不飘到整屏最右端。
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinHeight(compactBox())).Children(func() {
+					bodyText(author, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+					a.discMessageTags(d, msg, p.tint)
+					ui.Spacer()
+					a.discHoverActionBar(row, rowHovered, d, msg, archived, msg.Kind == "reply")
+				})
+				if msg.Card != nil {
+					a.discMessageBody(d, msg, false)
+				} else {
+					// Agent 消息装进轻表面卡片容器，形成清晰的阅读边界与纸面层次感（对齐飞书卡片阅读体验）。
+					ui.Column().Style(
+						style.Gap(8), style.Padding(12, 16), style.Radius(rCard),
+						style.Background(p.card), style.BorderWidth(hairline), style.BorderColor(p.line),
+						style.MinWidth(0),
+					).Children(func() {
+						a.discMessageBody(d, msg, false)
+						if msg.Kind == "reply" {
+							a.discReplyFooter(d, msg)
 						}
 					})
 				}
-			}
+				if msg.Kind == "question" {
+					if ans, ok := d.answerBody(msg.Question); ok {
+						// 已回答的问题原地轻态回显，保留原回答首字符（如 -O2 / #123 / *ptr），不剥除 Markdown 前缀符号。
+						if ansText := firstNonEmptyLine(ans); ansText != "" {
+							ui.Row().Key("answered-"+msg.ID).Style(style.Gap(8), style.Padding(6, 12), style.Radius(rRow), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
+								accentBar(2, p.sage)
+								mutedText(m.DiscAnsweredInline(ansText), style.MaxLines(2), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+							})
+						}
+					} else if !archived && d.execs[msg.Execution].State == "waiting" && d.mine(d.execs[msg.Execution].Owner) {
+						if msg.Multi && len(msg.Choices) > 0 {
+							// 多选题自带可选附言框，清掉可能残留的底部回答态，避免双入口冲突
+							if b.answerQ == msg.Question {
+								b.answerQ = ""
+							}
+							draft := b.multiDraft(msg.Question, len(msg.Choices))
+							noteSig := ui.NewSignal(draft.note)
+							ui.Row().Style(style.Gap(8), style.Padding(12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
+								accentBar(3, p.honey)
+								ui.Column().Style(style.Gap(8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+									ui.Column().Style(style.Gap(6)).Children(func() {
+										for i, choice := range msg.Choices {
+											idx := i
+											onSig := ui.NewSignal(draft.selected[idx])
+											ui.Checkbox(onSig, choice).Key(fmt.Sprint("mchoice-", msg.ID, "-", idx)).Disabled(b.sending).OnChange(func() {
+												cur := b.multiDraft(msg.Question, len(msg.Choices))
+												cur.selected[idx] = onSig.Peek()
+												b.setMultiDraft(msg.Question, cur)
+												b.uiRev++
+												a.markDiscDirty()
+											})
+										}
+									})
+									ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+										ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+											fieldInputSig(noteSig, m.DiscMultiNotePlaceholder()).OnChange(func() {
+												cur := b.multiDraft(msg.Question, len(msg.Choices))
+												cur.note = noteSig.Peek()
+												b.setMultiDraft(msg.Question, cur)
+											})
+										})
+										ready := func() bool {
+											cur := b.multiDraft(msg.Question, len(msg.Choices))
+											return store.FormatMultiAnswer(msg.Choices, cur.selected, noteSig.Get()) != "" && !b.sending
+										}
+										pressable(accentButton(m.DiscSubmitAnswer()).Disabled(func() bool { return !ready() })).OnClick(func() {
+											if !ready() {
+												return
+											}
+											cur := b.multiDraft(msg.Question, len(msg.Choices))
+											cur.note = noteSig.Peek()
+											ans := store.FormatMultiAnswer(msg.Choices, cur.selected, cur.note)
+											b.setMultiDraft(msg.Question, cur)
+											a.sendDiscAnswer(msg.Question, ans, false)
+											b.uiRev++
+											a.markDiscDirty()
+										})
+									})
+								})
+							})
+						} else {
+							// 复刻飞书卡片 2.0 单选自适应：超过 3 项或较长时纵向全宽排布，短选项横向折行；支持可选附言与防重复提交
+							stacked := len(msg.Choices) > 0 && discShouldStackChoices(msg.Choices)
+							if b.choiceNotes == nil {
+								b.choiceNotes = map[string]string{}
+							}
+							choiceNoteSig := ui.NewSignal(b.choiceNotes[msg.Question])
+							sendChoice := func(ch string) {
+								if b.sending {
+									return
+								}
+								ans := ch
+								if note := strings.TrimSpace(choiceNoteSig.Peek()); note != "" {
+									ans = ch + "\n\n" + note
+								}
+								a.sendDiscAnswer(msg.Question, ans, false)
+								a.markDiscDirty()
+							}
+							renderCustom := func() {
+								custom := ui.ButtonBase().Key("answer-"+msg.ID).Style(
+									style.Height(sz(24)), style.Padding(0, 8, 0, 6), style.Gap(4), style.Radius(rRow), style.Align(style.Center),
+									style.Background(style.Transparent), style.Hover(style.Background(p.fill)), hoverColorTransition,
+								).Label(m.DiscAnswerEllipsis()).Disabled(b.sending)
+								pressable(custom)
+								custom.Children(func() {
+									styledIcon(iconPencil, fsSmall, style.Palette.Accent)
+									smallText(m.DiscAnswerEllipsis(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+								})
+								custom.OnClick(func() {
+									if b.sending {
+										return
+									}
+									b.answerQ, b.quote = msg.Question, ""
+									b.clearRecipients()
+									a.markDiscDirty()
+								})
+							}
+							ui.Row().Style(style.Gap(8), style.Padding(8, 12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
+								accentBar(3, p.honey)
+								ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+									if stacked {
+										ui.Column().Style(style.Gap(6), style.MinWidth(0)).Children(func() {
+											for i, choice := range msg.Choices {
+												ch := choice
+												btn := ui.ButtonBase().Key(fmt.Sprint("choice-", msg.ID, "-", i)).Style(
+													style.MinHeight(sz(28)), style.Padding(4, 12), style.Radius(rRow), style.Align(style.Center),
+													style.Background(p.fill), style.Hover(style.Background(p.fillHi)), hoverColorTransition,
+												).Label(ch).Disabled(b.sending)
+												pressable(btn)
+												btn.Children(func() {
+													ui.Text(ch).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+												})
+												btn.OnClick(func() { sendChoice(ch) })
+											}
+											ui.Row().Style(style.Align(style.Center)).Children(renderCustom)
+										})
+									} else {
+										ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+											for i, choice := range msg.Choices {
+												ch := choice
+												pressable(compactButton(ch).Disabled(b.sending)).Key(fmt.Sprint("choice-", msg.ID, "-", i)).OnClick(func() { sendChoice(ch) })
+											}
+											renderCustom()
+										})
+									}
+									if len(msg.Choices) > 0 {
+										fieldInputSig(choiceNoteSig, m.DiscChoiceNotePlaceholder()).Key("cnote-" + msg.ID).OnChange(func() {
+											if b.choiceNotes == nil {
+												b.choiceNotes = map[string]string{}
+											}
+											b.choiceNotes[msg.Question] = choiceNoteSig.Peek()
+										})
+									}
+								})
+							})
+						}
+					}
+				}
+				// 成员委派成员的请求仍附在左侧委派行下方；用户发出的执行已独立归位到 exec_left 行，不在此重复。
+				if msg.Kind == "delegate" {
+					if xs := d.execsFor(msg.ID, msg.targetList()); len(xs) > 0 {
+						ui.Column().Style(style.Gap(6)).Children(func() {
+							for _, x := range xs {
+								a.execCard(d, x, len(xs) > 1)
+							}
+						})
+					}
+				}
+			})
 		})
 	})
 	a.discMessageContextMenu(row, d, msg, archived)
@@ -2428,34 +2478,54 @@ func (a *app) discMessageContextMenu(target ui.Element, d *discDetail, msg discM
 	})
 }
 
-// discOwnMessage 是自己发的一条：靠右、最宽八成，用轻淡圆角气泡承载正文与引用，和成员回复自然分层。
-func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, archived bool) {
-	_, p := curPalette()
+// discOwnMessage 渲染右侧人类消息泳道（本机自己暖底气泡，飞书同事/协作同事浅蓝灰底 + 显式姓名与来源标签）；
+// 触发的 Agent 执行卡不再挤压在右侧气泡下方，由紧邻的左侧 exec_left 行承接。
+func (a *app) discOwnMessage(rowEl ui.Element, rowHovered *ui.Signal[bool], d *discDetail, msg discMessage, archived bool) {
+	t, p := curPalette()
 	m := L()
-	ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6)).Children(func() {
+	other := msg.AuthorName != "" && msg.AuthorID != "" && (d.collab == nil || msg.AuthorID != d.collab.Self)
+	parsedMeta := parseFeishuDisplayBody(msg.Body)
+	larkPeer := isDiscLarkPeerMessage(msg) || parsedMeta.FromFeishu
+	bubbleBg := p.tint
+	bubbleBorder := softBorder(t, style.Palette.Accent)
+	if other {
+		bubbleBg = soft(t, p.sky)
+		bubbleBorder = softBorder(t, p.sky)
+	}
+	author := cmp.Or(a.selfName(d), m.DiscYou())
+	avatar := a.selfAvatar()
+	authorID := a.selfID(d)
+	if other {
+		author = msg.AuthorName
+		authorID = msg.AuthorID
+		avatar = ""
+		if per := d.person(msg.AuthorID); per != nil {
+			author, avatar = cmp.Or(per.Name, author), per.Avatar
+		}
+	}
+	ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(4)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Start), style.Justify(style.End)).Children(func() {
-			ui.Column().Key("own-col-"+msg.ID).Style(style.Gap(4), style.Align(style.End), style.MaxWidth(style.Percent(80)), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			ui.Column().Key("own-col-"+msg.ID).Style(style.Gap(4), style.Align(style.End), style.MaxWidth(style.Percent(76)), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Justify(style.End), style.MinHeight(compactBox())).Children(func() {
-					a.discMessageMoreButton(rowEl, d, msg, archived)
-					a.discMessageTags(d, msg, p.tint)
+					a.discHoverActionBar(rowEl, rowHovered, d, msg, archived, false)
+					if larkPeer {
+						discTag(m.DiscLarkSource(), soft(t, p.sky), p.sky, style.NoShrink(true))
+					}
+					a.discMessageTags(d, msg, p.fill)
+					if other {
+						smallText(author, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+					}
 				})
-				ui.Column().Style(style.Gap(6), style.Padding(8, 12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch), style.MinWidth(0)).Children(func() {
+				ui.Column().Style(
+					style.Gap(6), style.Padding(8, 12), style.Radius(rCard),
+					style.Background(bubbleBg), style.BorderWidth(hairline), style.BorderColor(bubbleBorder),
+					style.Align(style.Stretch), style.MinWidth(0),
+				).Children(func() {
 					a.discMessageBody(d, msg, true)
 				})
 			})
-			a.personAvatar(a.selfAvatar(), a.selfID(d), cmp.Or(a.selfName(d), m.DiscYou()), tileMedium())
+			a.personAvatar(avatar, authorID, author, tileMedium())
 		})
-		if msg.Kind == "user" {
-			if xs := d.execsFor(msg.ID, msg.targetList()); len(xs) > 0 {
-				ui.Row().Style(style.Justify(style.End), style.Padding(0, tileMedium()+8, 0, 0)).Children(func() {
-					ui.Column().Style(style.Gap(6), style.Align(style.End), style.MaxWidth(style.Percent(80)), style.Shrink(1), style.MinWidth(0)).Children(func() {
-						for _, x := range xs {
-							a.execCard(d, x, len(xs) > 1)
-						}
-					})
-				})
-			}
-		}
 	})
 }
 
@@ -2788,6 +2858,10 @@ func (a *app) discStructHash(roomKey string) uint64 {
 		liveXor ^= lh
 	}
 	mixU64(liveXor)
+	mixStr(b.filter[roomKey])
+	mixStr(b.insTab[roomKey])
+	mixU64(uint64(len(b.chatterExpanded)))
+	mixU64(uint64(len(b.cardPanelOpen)))
 	return h
 }
 
@@ -2840,6 +2914,7 @@ func (a *app) discComposerHash(roomKey string) uint64 {
 	mixStr(d.info.ProjectName)
 	mixStr(d.info.WorkspaceID)
 	mixBool(d.info.Lark)
+	mixStr(d.info.LarkChatType)
 	mixBool(d.writable())
 	mixBool(d.hostRole())
 	mixBool(d.collab != nil)
@@ -2849,6 +2924,7 @@ func (a *app) discComposerHash(roomKey string) uint64 {
 		mixStr(dr.quote)
 		mixStr(dr.answerQ)
 		mixStr(dr.mention)
+		mixBool(dr.syncToLark)
 		mixU64(uint64(len(dr.targets)))
 		for _, tgt := range dr.targets {
 			mixStr(tgt)
@@ -2859,6 +2935,7 @@ func (a *app) discComposerHash(roomKey string) uint64 {
 		}
 	} else {
 		mixStr(b.quote)
+		mixBool(b.syncToLark)
 		if b.quote != "" {
 			if q := d.msg(b.quote); q != nil {
 				mixBool(true)
@@ -3050,8 +3127,9 @@ func (a *app) sanitizeDiscComposerDraft(d *discDetail, members []discMember, glo
 // 正文通过 discSig 响应式读取，流式输出只更新当前消息文本或局部 Markdown，不重建整页。
 func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
 	_, p := curPalette()
-	if msg.Quote != "" {
-		a.quoteBlock(d, msg.Quote, inBubble)
+	parsedFeishu := parseFeishuDisplayBody(msg.Body)
+	if msg.Quote != "" || parsedFeishu.Quote != nil {
+		a.discInlineQuoteRow(d, msg, parsedFeishu.Quote)
 	}
 	if msg.Card != nil {
 		a.discExternalCard(d, msg, msg.Card)
@@ -3083,12 +3161,20 @@ func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
 						d.md[msgID] = blocks
 						d.mdBody[msgID] = trimmed
 					}
-					mdView{size: a.mdSize()}.page(blocks)
+					mdView{size: a.mdSize(), thinRule: true}.page(blocks)
 				})
 			})
 			a.discMessageContextMenu(bodyEl, d, msg, archived)
 		} else {
-			bodyEl := ui.Text(liveBody).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Key("body-txt-" + msgID).Selectable()
+			displayBody := func() string {
+				raw := liveBody()
+				p := parseFeishuDisplayBody(raw)
+				if p.Body != "" {
+					return p.Body
+				}
+				return raw
+			}
+			bodyEl := ui.Text(displayBody).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Key("body-txt-" + msgID).Selectable()
 			a.discMessageContextMenu(bodyEl, d, msg, archived)
 		}
 	}
@@ -3116,30 +3202,100 @@ func answered(d *discDetail, q discMessage) bool {
 	return ok
 }
 
-// quoteBlock 是消息里引用的原文：作者和第一行，点了跳过去。nested 表示嵌在气泡/输入卡内，改用反色底与同心小圆角。
+// discInlineQuoteRow 以极简飞书回复样式渲染单行引用（「回复 作者：摘要」），去掉重竖杠与嵌套暗框，点击可跳回原消息。
+func (a *app) discInlineQuoteRow(d *discDetail, msg discMessage, fq *feishuDisplayQuote) {
+	_, p := curPalette()
+	m := L()
+	targetID := msg.Quote
+	if targetID == "" && fq != nil {
+		targetID = resolveFeishuQuoteTarget(d, msg, fq)
+	}
+	var q *discMessage
+	if targetID != "" {
+		q = d.msg(targetID)
+	}
+	author := ""
+	summary := ""
+	if fq != nil {
+		author = fq.Author
+		summary = cmp.Or(fq.Title, fq.Text)
+	}
+	if q != nil {
+		if author == "" {
+			author = discQuoteAuthor(m, d, q)
+		}
+		if summary == "" {
+			summary = firstLineText(q.Body)
+		}
+	}
+	if summary == "" {
+		summary = m.DiscQuotedEarlier()
+	}
+	text := m.DiscReplyPrefix(summary)
+	if author != "" {
+		text = m.DiscReplyTo(author, summary)
+	}
+	key := "q-" + msg.ID
+	if targetID != "" {
+		key = "q-" + targetID + "-" + msg.ID
+	}
+	row := ui.Row().Key(key).Style(
+		style.Padding(2, 6), style.Radius(rSmall),
+		style.Background(style.Transparent), style.Align(style.Center), style.MinWidth(0),
+	)
+	if targetID != "" {
+		row.Style(style.Hover(style.Background(p.wash)), hoverColorTransition).Role(ui.RoleButton).Label(text)
+		pressable(row)
+		row.OnClick(func() { a.discJump(d, targetID, 0) })
+	}
+	row.Children(func() {
+		mutedText(text, style.MaxLines(1), style.LineHeight(1.35), style.Shrink(1), style.MinWidth(0))
+	})
+}
+
+// resolveFeishuQuoteTarget 在后端未提供 msg.Quote 时，按飞书 message_id 或文本前序兜底定位同讨论中的原消息 ID。
+func resolveFeishuQuoteTarget(d *discDetail, msg discMessage, fq *feishuDisplayQuote) string {
+	if d == nil || fq == nil {
+		return ""
+	}
+	if fq.MsgID != "" {
+		needle := "message_id=" + fq.MsgID
+		for i := len(d.msgs) - 1; i >= 0; i-- {
+			cand := d.msgs[i]
+			if cand.ID == msg.ID || (msg.Seq > 0 && cand.Seq >= msg.Seq) {
+				continue
+			}
+			if strings.Contains(cand.Body, needle) {
+				return cand.ID
+			}
+		}
+	}
+	return ""
+}
+
+// quoteBlock 保留供旧调用处或输入区外部引用复用。
 func (a *app) quoteBlock(d *discDetail, id string, nested bool) {
 	_, p := curPalette()
 	m := L()
 	q := d.msg(id)
-	radius, baseBg := float32(rRow), p.wash
-	if nested {
-		radius, baseBg = rSmall, p.card
+	text := m.DiscReplyPrefix(m.DiscQuotedEarlier())
+	if q != nil {
+		author := discQuoteAuthor(m, d, q)
+		summary := cmp.Or(firstLineText(q.Body), m.DiscQuotedEarlier())
+		if author != "" {
+			text = m.DiscReplyTo(author, summary)
+		} else {
+			text = m.DiscReplyPrefix(summary)
+		}
 	}
 	box := ui.Row().Key("q-"+id).Style(
-		style.Gap(8), style.Padding(6, 12), style.Radius(radius),
-		style.Background(baseBg), style.Hover(style.Background(p.fill)), hoverColorTransition,
-	).Role(ui.RoleButton)
+		style.Padding(2, 6), style.Radius(rSmall),
+		style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
+		style.Align(style.Center), style.MinWidth(0),
+	).Role(ui.RoleButton).Label(text)
 	pressable(box)
 	box.Children(func() {
-		accentBar(2, style.Palette.Accent)
-		ui.Column().Style(style.Gap(2), style.Shrink(1), style.MinWidth(0)).Children(func() {
-			if q == nil {
-				mutedText(m.DiscQuotedEarlier())
-				return
-			}
-			mutedText(discQuoteAuthor(m, d, q), style.FontWeight(style.Weight(fwMedium)))
-			mutedText(firstLineText(q.Body), style.MaxLines(2), style.LineHeight(1.35))
-		})
+		mutedText(text, style.MaxLines(1), style.LineHeight(1.35), style.Shrink(1), style.MinWidth(0))
 	})
 	box.OnClick(func() { a.discJump(d, id, 0) })
 }
@@ -3156,8 +3312,11 @@ func firstNonEmptyLine(s string) string {
 	return ""
 }
 
-// firstLineText 是正文第一行有字的内容，去掉 Markdown 的标题、列表和引用记号。
+// firstLineText 是正文第一行有字的内容，自动剥离飞书入站信封与 Markdown 前缀记号。
 func firstLineText(s string) string {
+	if p := parseFeishuDisplayBody(s); p.Body != "" {
+		s = p.Body
+	}
 	for s != "" {
 		line, rest, _ := strings.Cut(s, "\n")
 		s = rest
@@ -3748,6 +3907,9 @@ func (a *app) discComposer(d *discDetail) {
 			firstTarget = b.targets[0]
 		}
 		params := map[string]any{"discussion": d.key, "body": strings.TrimSpace(b.text), "target": firstTarget, "mention": b.mention, "quote": b.quote, "clientId": b.clientID}
+		if d.info.Lark && d.info.LarkChatType == "group" && b.syncToLark {
+			params["syncToLark"] = true
+		}
 		if len(b.targets) > 1 {
 			params["targets"] = slices.Clone(b.targets)
 		}
@@ -4046,6 +4208,35 @@ func (a *app) discComposer(d *discDetail) {
 						})
 					}
 				})
+				if question == nil && d.info.Lark && d.info.LarkChatType == "group" {
+					syncOn := b.syncToLark
+					syncLbl := m.DiscLarkSendLocal()
+					syncTip := m.DiscLarkSendLocalTip()
+					syncBg, syncFg := p.card, style.Palette.TextMuted
+					if syncOn {
+						syncLbl = m.DiscLarkSendGroup()
+						syncTip = m.DiscLarkSendGroupTip()
+						syncBg, syncFg = soft(t, p.sky), p.sky
+					}
+					syncBtn := ui.Row().Key("lark-sync-out-"+d.key).Style(
+						style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 8), style.Radius(rRow),
+						style.Align(style.Center), style.Background(syncBg),
+						style.Hover(style.Background(p.fillHi)), hoverColorTransition, style.NoShrink(true),
+					).Role(ui.RoleButton).Label(syncLbl).Tooltip(syncTip)
+					pressable(syncBtn)
+					syncBtn.Children(func() {
+						if syncOn {
+							larkIcon(smallIcon()-2, syncLbl)
+						} else {
+							styledIcon(iconLock, fsSmall, syncFg)
+						}
+						smallText(syncLbl, syncFg, style.SingleLine(true))
+					})
+					syncBtn.OnClick(func() {
+						b.syncToLark = !b.syncToLark
+						a.markDiscDirty()
+					})
+				}
 				verb := m.DiscSend()
 				if question != nil {
 					verb = m.TasksReplyButton()
@@ -4609,9 +4800,9 @@ func (a *app) discPanel(d *discDetail, compact bool) {
 	members := activeMembers(d)
 	ui.ScrollView().TrackScroll(a.scrollSlot("disc-panel", d.key)).Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Padding(12, 12, cardPad, 12), style.Gap(16)).Children(func() {
-			// 1:1 机器人直聊采用专属信息层级（身份/状态 → 执行环境 → 摘要 → 关键消息 → 会话信息与归档/并行操作），
+			// 1:1 机器人直聊与飞书机器人会话采用 4-Tab 详情栏（环境 / 记忆 / 回合 / 飞书），
 			// 普通多人群聊与协作群完整保留既有详情面板不丢任何功能。
-			if d.info.BotID != "" {
+			if d.info.BotID != "" || d.info.Lark {
 				a.discBotInspector(d, members, archived, compact)
 				return
 			}
@@ -5354,6 +5545,7 @@ func (a *app) editDiscussionDialog() {
 			}
 			m := L()
 			d := b.d
+			isBotOrLark := d.info.BotID != "" || d.info.Lark
 			titleSig := ptrSignal(&f.title, nil)
 			ui.Column().Style(style.Width(460), style.Gap(12)).Children(func() {
 				titleText(m.DiscEditTitle(), fsTitle)
@@ -5362,14 +5554,13 @@ func (a *app) editDiscussionDialog() {
 					needFocus = false
 					titleIn.AutoFocus()
 				}
-				fieldArea(&f.desc, m.DiscDescPlaceholder(), 72).Key("disc-edit-desc")
-				discLabeledField(m.DiscDefaultWorkspace(), func() {
-					wsList := a.byProject[d.info.ProjectID]
-					if d.info.BotID != "" && len(a.workspaces) > 0 {
-						wsList = a.workspaces
-					}
-					chooseWorkspaceTitle(&f.ws, a.workspaceChoices(m, wsList), a.markDirty)
-				})
+				if !isBotOrLark {
+					fieldArea(&f.desc, m.DiscDescPlaceholder(), 72).Key("disc-edit-desc")
+					discLabeledField(m.DiscDefaultWorkspace(), func() {
+						wsList := a.byProject[d.info.ProjectID]
+						chooseWorkspaceTitle(&f.ws, a.workspaceChoices(m, wsList), a.markDirty)
+					})
+				}
 				ready := func() bool { return strings.TrimSpace(titleSig.Get()) != "" }
 				closeDialog := func() { f.open = false; openSig.Set(false); a.markDirty() }
 				dialogFooter(m.CommonCancel(), closeDialog, func() {
@@ -5379,9 +5570,17 @@ func (a *app) editDiscussionDialog() {
 						}
 						f.open = false
 						openSig.Set(false)
-						params := map[string]any{"discussion": d.key, "title": strings.TrimSpace(f.title), "description": strings.TrimSpace(f.desc)}
-						if w := a.workspaceByLabel(f.ws); w != nil {
-							params["workspace"] = w.ID
+						params := map[string]any{"discussion": d.key, "title": strings.TrimSpace(f.title)}
+						if isBotOrLark {
+							params["description"] = d.info.Description
+							if d.info.WorkspaceID != "" {
+								params["workspace"] = d.info.WorkspaceID
+							}
+						} else {
+							params["description"] = strings.TrimSpace(f.desc)
+							if w := a.workspaceByLabel(f.ws); w != nil {
+								params["workspace"] = w.ID
+							}
 						}
 						go a.discussionRequest().discCall("discussion.update", params)
 						a.markDirty()

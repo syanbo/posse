@@ -1,6 +1,7 @@
 package lark
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,6 +157,11 @@ type permissionStatusLookup interface {
 // cardPoster 由 Daemon 实现，把解析出的第三方只读卡片快照与正文一起写入讨论消息。
 type cardPoster interface {
 	PostFromLarkWithCard(binding store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool) (execIDs []string, err error)
+}
+
+// chatterPoster 由 Daemon 实现，在群开启「旁听同步普通消息」时仅将消息/只读卡片落库，不触发机器人执行。
+type chatterPoster interface {
+	PostLarkChatter(binding store.LarkBinding, senderID, senderName, body, msgID string, card *store.ExternalCard) error
 }
 
 // permPatchRetryWaits 控制审批卡片终态 Patch 失败后的有界重试退避（单测可改短）。
@@ -794,12 +800,24 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	}
 	owner := g.Config().OwnerOpenID
 	effBot, noMention := bot.EffectiveForChat(ev.ChatID)
+	chCfg, _ := bot.ChatOverrideOf(ev.ChatID)
+	syncChatter := ev.ChatType == "group" && chCfg.SyncGroupChatter
 	// 非免 @ 群与单聊保持严格过滤其他机器人消息；外部机器人的白名单明细延后到获取真实身份（及按需 GetMessage）后校验。
 	if botSender {
 		if ev.ChatType != "group" || !noMention || effBot.TriggerPolicy == TriggerSelf || !effBot.AllowsChat(ev.ChatID) {
+			if syncChatter {
+				ident := g.botIdentity(ctx, bot.ID, bot.Profile)
+				if !isSelfSenderID(ident, ev.SenderID) {
+					g.recordGroupChatter(ctx, effBot, ident, ev, true)
+				}
+			}
 			return
 		}
 	} else if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
+		if syncChatter {
+			ident := g.botIdentity(ctx, bot.ID, bot.Profile)
+			g.recordGroupChatter(ctx, effBot, ident, ev, false)
+		}
 		return
 	}
 	// 群聊 @ 判定与防自循环始终按机器人真实身份（不以分身别名匹配，避免与同名同事冲突）。
@@ -862,6 +880,9 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 			}
 		}
 		if !canTrig {
+			if syncChatter {
+				g.recordGroupChatter(ctx, effBot, ident, ev, true)
+			}
 			return
 		}
 		senderNoMention = canNM
@@ -877,6 +898,8 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		if !senderNoMention && !matched {
 			if uncertain && allowIdentityRetry {
 				g.scheduleIdentityRetry(ctx, bot, ev)
+			} else if syncChatter {
+				g.recordGroupChatter(ctx, effBot, ident, ev, botSender)
 			}
 			return
 		}
@@ -888,6 +911,8 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 				// 多人免 @ 群（TriggerGroup / TriggerAllowlist）不再硬拦，交给 Agent 自主判断是否回复。
 				if uncertain && allowIdentityRetry {
 					g.scheduleIdentityRetry(ctx, bot, ev)
+				} else if syncChatter {
+					g.recordGroupChatter(ctx, effBot, ident, ev, botSender)
 				}
 				return
 			}
@@ -2946,11 +2971,79 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 	}
 }
 
+// recordGroupChatter 在群显式开启 SyncGroupChatter 时，将未触发机器人的普通同事聊天或第三方卡片仅落库不触发执行。
+func (g *Gateway) recordGroupChatter(ctx context.Context, bot BotConfig, ident BotIdentity, ev MessageEvent, botSender bool) {
+	cp, ok := g.host.(chatterPoster)
+	if !ok {
+		return
+	}
+	msgID := ev.MsgID()
+	if msgID == "" {
+		return
+	}
+	binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
+	if err != nil || !binding.Active || binding.DiscussionKey == "" {
+		return
+	}
+	if ok, err := g.host.MarkEvent(bot.ID, "chatter:"+msgID); err != nil || !ok {
+		return
+	}
+	senderID := strings.TrimSpace(ev.SenderID)
+	senderName := ""
+	var fetchedPtr *FetchedMessage
+	if fetcher, ok := g.client.(messageContextFetcher); ok && (ev.MessageType == "interactive" || senderName == "") {
+		fctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		fetched, ferr := fetcher.GetMessage(fctx, bot.Profile, msgID, "")
+		cancel()
+		if ferr == nil {
+			if fetched.Deleted {
+				return
+			}
+			if botSender && (isSelfSenderID(ident, fetched.Sender.ID) || isSelfSenderID(ident, fetched.Sender.OpenBotID)) {
+				return
+			}
+			fc := fetched
+			fetchedPtr = &fc
+			if senderID == "" {
+				senderID = strings.TrimSpace(fetched.Sender.ID)
+			}
+			senderName = strings.TrimSpace(fetched.Sender.Name)
+		}
+	}
+	if senderName == "" {
+		if botSender {
+			senderName = "Feishu Bot"
+		} else {
+			senderName = cmp.Or(senderID, "Feishu Member")
+		}
+	}
+	body := strings.TrimSpace(ev.Content)
+	var extCard *store.ExternalCard
+	if ev.MessageType == "interactive" {
+		if parsedCard, plain := ParseExternalCard(ev, fetchedPtr, senderName); parsedCard != nil {
+			extCard = parsedCard
+			body = plain
+		}
+	}
+	if body == "" && extCard == nil {
+		return
+	}
+	_ = cp.PostLarkChatter(binding, senderID, senderName, body, msgID, extCard)
+}
+
 // OnDesktopUserMessage 处理在桌面或手机 Posse 里发给绑定讨论的用户消息：
-// 按确认规则——单聊（p2p）双向全同步，群聊（group）不把桌面内部追问刷到同事群。
+// 默认单聊（p2p）双向全同步，群聊（group）不把桌面内部追问刷到同事群。
 func (g *Gateway) OnDesktopUserMessage(discKey, body string) {
+	g.OnDesktopUserMessageWithOptions(discKey, body, false)
+}
+
+// OnDesktopUserMessageWithOptions 允许调用方在群聊中显式指定 syncGroup=true，把该条桌面/手机消息同步发往飞书群。
+func (g *Gateway) OnDesktopUserMessageWithOptions(discKey, body string, syncGroup bool) {
 	binding, err := g.host.BindingByDiscussion(discKey)
-	if err != nil || binding.ChatType != "p2p" {
+	if err != nil {
+		return
+	}
+	if binding.ChatType != "p2p" && !(binding.ChatType == "group" && syncGroup) {
 		return
 	}
 	bot, ok := g.botByID(binding.BotID)

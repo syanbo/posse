@@ -45661,6 +45661,626 @@ func (msgs Messages) DiscExtCardEntityRef(id string) string {
 	return Catalog.Format(msgs.locale, "discExtCardEntityRef", map[string]any{"id": id})
 }
 
+// DiscExtCardDisabledHint says "{label} (Open in Feishu)"
+// in the language the app shows.
+//
+// Read-only hint pill for a stripped interactive callback button on a
+// Feishu card.
+func DiscExtCardDisabledHint(label string) string {
+	return Catalog.Say("discExtCardDisabledHint", map[string]any{"label": label})
+}
+
+// DiscExtCardDisabledHint says "{label} (Open in Feishu)"
+// in the language of msgs.
+//
+// Read-only hint pill for a stripped interactive callback button on a
+// Feishu card.
+func (msgs Messages) DiscExtCardDisabledHint(label string) string {
+	return Catalog.Format(msgs.locale, "discExtCardDisabledHint", map[string]any{"label": label})
+}
+
+// DiscExtCardQuoteInspect says "Quote & inspect"
+// in the language the app shows.
+//
+// Quick action on an external Feishu card to quote it for the bot.
+func DiscExtCardQuoteInspect() string {
+	return Catalog.Say("discExtCardQuoteInspect", nil)
+}
+
+// DiscExtCardQuoteInspect says "Quote & inspect"
+// in the language of msgs.
+//
+// Quick action on an external Feishu card to quote it for the bot.
+func (msgs Messages) DiscExtCardQuoteInspect() string {
+	return Catalog.Format(msgs.locale, "discExtCardQuoteInspect", nil)
+}
+
+// DiscExtCardPanelDefault says "Details"
+// in the language the app shows.
+//
+// Fallback title for an untitled collapsible panel inside a Feishu card.
+func DiscExtCardPanelDefault() string {
+	return Catalog.Say("discExtCardPanelDefault", nil)
+}
+
+// DiscExtCardPanelDefault says "Details"
+// in the language of msgs.
+//
+// Fallback title for an untitled collapsible panel inside a Feishu card.
+func (msgs Messages) DiscExtCardPanelDefault() string {
+	return Catalog.Format(msgs.locale, "discExtCardPanelDefault", nil)
+}
+
+// DiscFilterAll says "All ({count})"
+// in the language the app shows.
+//
+// Filter pill showing all turns in the discussion.
+func DiscFilterAll(count int) string {
+	return Catalog.Say("discFilterAll", map[string]any{"count": count})
+}
+
+// DiscFilterAll says "All ({count})"
+// in the language of msgs.
+//
+// Filter pill showing all turns in the discussion.
+func (msgs Messages) DiscFilterAll(count int) string {
+	return Catalog.Format(msgs.locale, "discFilterAll", map[string]any{"count": count})
+}
+
+// DiscFilterAttention says "Needs attention ({count})"
+// in the language the app shows.
+//
+// Filter pill showing turns that need approval, answer, or recovery.
+func DiscFilterAttention(count int) string {
+	return Catalog.Say("discFilterAttention", map[string]any{"count": count})
+}
+
+// DiscFilterAttention says "Needs attention ({count})"
+// in the language of msgs.
+//
+// Filter pill showing turns that need approval, answer, or recovery.
+func (msgs Messages) DiscFilterAttention(count int) string {
+	return Catalog.Format(msgs.locale, "discFilterAttention", map[string]any{"count": count})
+}
+
+// DiscFilterStarred says "Key ({count})"
+// in the language the app shows.
+//
+// Filter pill showing turns containing starred key messages.
+func DiscFilterStarred(count int) string {
+	return Catalog.Say("discFilterStarred", map[string]any{"count": count})
+}
+
+// DiscFilterStarred says "Key ({count})"
+// in the language of msgs.
+//
+// Filter pill showing turns containing starred key messages.
+func (msgs Messages) DiscFilterStarred(count int) string {
+	return Catalog.Format(msgs.locale, "discFilterStarred", map[string]any{"count": count})
+}
+
+// DiscFilterEmpty says "No turns match the current filter."
+// in the language the app shows.
+//
+// Empty state when turn filter matches zero items.
+func DiscFilterEmpty() string {
+	return Catalog.Say("discFilterEmpty", nil)
+}
+
+// DiscFilterEmpty says "No turns match the current filter."
+// in the language of msgs.
+//
+// Empty state when turn filter matches zero items.
+func (msgs Messages) DiscFilterEmpty() string {
+	return Catalog.Format(msgs.locale, "discFilterEmpty", nil)
+}
+
+// DiscTurnIndex says "#{num}"
+// in the language the app shows.
+//
+// Compact turn index badge on a minimal turn divider.
+func DiscTurnIndex(num int) string {
+	return Catalog.Say("discTurnIndex", map[string]any{"num": num})
+}
+
+// DiscTurnIndex says "#{num}"
+// in the language of msgs.
+//
+// Compact turn index badge on a minimal turn divider.
+func (msgs Messages) DiscTurnIndex(num int) string {
+	return Catalog.Format(msgs.locale, "discTurnIndex", map[string]any{"num": num})
+}
+
+// DiscChatterSynced says "{count} synced Feishu group messages"
+// in the language the app shows.
+//
+// Collapsed pill summarizing synced non-triggering Feishu group messages.
+func DiscChatterSynced(count int) string {
+	return Catalog.Say("discChatterSynced", map[string]any{"count": count})
+}
+
+// DiscChatterSynced says "{count} synced Feishu group messages"
+// in the language of msgs.
+//
+// Collapsed pill summarizing synced non-triggering Feishu group messages.
+func (msgs Messages) DiscChatterSynced(count int) string {
+	return Catalog.Format(msgs.locale, "discChatterSynced", map[string]any{"count": count})
+}
+
+// DiscChatterExpand says "Expand"
+// in the language the app shows.
+//
+// Button to expand collapsed Feishu group chatter.
+func DiscChatterExpand() string {
+	return Catalog.Say("discChatterExpand", nil)
+}
+
+// DiscChatterExpand says "Expand"
+// in the language of msgs.
+//
+// Button to expand collapsed Feishu group chatter.
+func (msgs Messages) DiscChatterExpand() string {
+	return Catalog.Format(msgs.locale, "discChatterExpand", nil)
+}
+
+// DiscChatterCollapse says "Collapse"
+// in the language the app shows.
+//
+// Button to collapse expanded Feishu group chatter.
+func DiscChatterCollapse() string {
+	return Catalog.Say("discChatterCollapse", nil)
+}
+
+// DiscChatterCollapse says "Collapse"
+// in the language of msgs.
+//
+// Button to collapse expanded Feishu group chatter.
+func (msgs Messages) DiscChatterCollapse() string {
+	return Catalog.Format(msgs.locale, "discChatterCollapse", nil)
+}
+
+// DiscLarkSource says "Feishu group"
+// in the language the app shows.
+//
+// Source tag on a message synced from a Feishu group.
+func DiscLarkSource() string {
+	return Catalog.Say("discLarkSource", nil)
+}
+
+// DiscLarkSource says "Feishu group"
+// in the language of msgs.
+//
+// Source tag on a message synced from a Feishu group.
+func (msgs Messages) DiscLarkSource() string {
+	return Catalog.Format(msgs.locale, "discLarkSource", nil)
+}
+
+// DiscLarkSendLocal says "Local only"
+// in the language the app shows.
+//
+// Composer toggle state sending only to local Posse discussion without
+// posting to Feishu group.
+func DiscLarkSendLocal() string {
+	return Catalog.Say("discLarkSendLocal", nil)
+}
+
+// DiscLarkSendLocal says "Local only"
+// in the language of msgs.
+//
+// Composer toggle state sending only to local Posse discussion without
+// posting to Feishu group.
+func (msgs Messages) DiscLarkSendLocal() string {
+	return Catalog.Format(msgs.locale, "discLarkSendLocal", nil)
+}
+
+// DiscLarkSendGroup says "Send to Feishu group"
+// in the language the app shows.
+//
+// Composer toggle state that also posts the message to the linked Feishu
+// group.
+func DiscLarkSendGroup() string {
+	return Catalog.Say("discLarkSendGroup", nil)
+}
+
+// DiscLarkSendGroup says "Send to Feishu group"
+// in the language of msgs.
+//
+// Composer toggle state that also posts the message to the linked Feishu
+// group.
+func (msgs Messages) DiscLarkSendGroup() string {
+	return Catalog.Format(msgs.locale, "discLarkSendGroup", nil)
+}
+
+// DiscLarkSendGroupTip says "When enabled, this message will also be sent to the linked Feishu group."
+// in the language the app shows.
+//
+// Tooltip explaining explicit Feishu group outbound sync.
+func DiscLarkSendGroupTip() string {
+	return Catalog.Say("discLarkSendGroupTip", nil)
+}
+
+// DiscLarkSendGroupTip says "When enabled, this message will also be sent to the linked Feishu group."
+// in the language of msgs.
+//
+// Tooltip explaining explicit Feishu group outbound sync.
+func (msgs Messages) DiscLarkSendGroupTip() string {
+	return Catalog.Format(msgs.locale, "discLarkSendGroupTip", nil)
+}
+
+// DiscLarkSendLocalTip says "By default, follow-ups stay local and do not post to the Feishu group."
+// in the language the app shows.
+//
+// Tooltip explaining local-only follow-up mode in a Feishu group session.
+func DiscLarkSendLocalTip() string {
+	return Catalog.Say("discLarkSendLocalTip", nil)
+}
+
+// DiscLarkSendLocalTip says "By default, follow-ups stay local and do not post to the Feishu group."
+// in the language of msgs.
+//
+// Tooltip explaining local-only follow-up mode in a Feishu group session.
+func (msgs Messages) DiscLarkSendLocalTip() string {
+	return Catalog.Format(msgs.locale, "discLarkSendLocalTip", nil)
+}
+
+// DiscTabTurns says "Turns"
+// in the language the app shows.
+//
+// Inspector tab for turn navigation and queue.
+func DiscTabTurns() string {
+	return Catalog.Say("discTabTurns", nil)
+}
+
+// DiscTabTurns says "Turns"
+// in the language of msgs.
+//
+// Inspector tab for turn navigation and queue.
+func (msgs Messages) DiscTabTurns() string {
+	return Catalog.Format(msgs.locale, "discTabTurns", nil)
+}
+
+// DiscTabMemory says "Memory"
+// in the language the app shows.
+//
+// Inspector tab for bot long-term memory, soul, and session summary.
+func DiscTabMemory() string {
+	return Catalog.Say("discTabMemory", nil)
+}
+
+// DiscTabMemory says "Memory"
+// in the language of msgs.
+//
+// Inspector tab for bot long-term memory, soul, and session summary.
+func (msgs Messages) DiscTabMemory() string {
+	return Catalog.Format(msgs.locale, "discTabMemory", nil)
+}
+
+// DiscTabEnv says "Env"
+// in the language the app shows.
+//
+// Inspector tab for session environment, permissions, and lifecycle.
+func DiscTabEnv() string {
+	return Catalog.Say("discTabEnv", nil)
+}
+
+// DiscTabEnv says "Env"
+// in the language of msgs.
+//
+// Inspector tab for session environment, permissions, and lifecycle.
+func (msgs Messages) DiscTabEnv() string {
+	return Catalog.Format(msgs.locale, "discTabEnv", nil)
+}
+
+// DiscTabLark says "Feishu"
+// in the language the app shows.
+//
+// Inspector tab for Feishu group sync settings.
+func DiscTabLark() string {
+	return Catalog.Say("discTabLark", nil)
+}
+
+// DiscTabLark says "Feishu"
+// in the language of msgs.
+//
+// Inspector tab for Feishu group sync settings.
+func (msgs Messages) DiscTabLark() string {
+	return Catalog.Format(msgs.locale, "discTabLark", nil)
+}
+
+// DiscTurnsTitle says "Session Turns"
+// in the language the app shows.
+//
+// Section title for the list of turns in the current session.
+func DiscTurnsTitle() string {
+	return Catalog.Say("discTurnsTitle", nil)
+}
+
+// DiscTurnsTitle says "Session Turns"
+// in the language of msgs.
+//
+// Section title for the list of turns in the current session.
+func (msgs Messages) DiscTurnsTitle() string {
+	return Catalog.Format(msgs.locale, "discTurnsTitle", nil)
+}
+
+// DiscTurnsEmpty says "No turns yet."
+// in the language the app shows.
+//
+// Empty state in the Turns inspector tab.
+func DiscTurnsEmpty() string {
+	return Catalog.Say("discTurnsEmpty", nil)
+}
+
+// DiscTurnsEmpty says "No turns yet."
+// in the language of msgs.
+//
+// Empty state in the Turns inspector tab.
+func (msgs Messages) DiscTurnsEmpty() string {
+	return Catalog.Format(msgs.locale, "discTurnsEmpty", nil)
+}
+
+// DiscMemoryTitle says "Long-Term Memory"
+// in the language the app shows.
+//
+// Section title for the bot's cross-session MEMORY.md.
+func DiscMemoryTitle() string {
+	return Catalog.Say("discMemoryTitle", nil)
+}
+
+// DiscMemoryTitle says "Long-Term Memory"
+// in the language of msgs.
+//
+// Section title for the bot's cross-session MEMORY.md.
+func (msgs Messages) DiscMemoryTitle() string {
+	return Catalog.Format(msgs.locale, "discMemoryTitle", nil)
+}
+
+// DiscMemorySharedBadge says "Shared across chats"
+// in the language the app shows.
+//
+// Badge clarifying that MEMORY.md applies across all sessions of this bot.
+func DiscMemorySharedBadge() string {
+	return Catalog.Say("discMemorySharedBadge", nil)
+}
+
+// DiscMemorySharedBadge says "Shared across chats"
+// in the language of msgs.
+//
+// Badge clarifying that MEMORY.md applies across all sessions of this bot.
+func (msgs Messages) DiscMemorySharedBadge() string {
+	return Catalog.Format(msgs.locale, "discMemorySharedBadge", nil)
+}
+
+// DiscMemoryBudget says "Prompt budget {used} / {limit}"
+// in the language the app shows.
+//
+// Displays how much of the prompt injection budget MEMORY.md uses.
+func DiscMemoryBudget(used string, limit string) string {
+	return Catalog.Say("discMemoryBudget", map[string]any{"used": used, "limit": limit})
+}
+
+// DiscMemoryBudget says "Prompt budget {used} / {limit}"
+// in the language of msgs.
+//
+// Displays how much of the prompt injection budget MEMORY.md uses.
+func (msgs Messages) DiscMemoryBudget(used string, limit string) string {
+	return Catalog.Format(msgs.locale, "discMemoryBudget", map[string]any{"used": used, "limit": limit})
+}
+
+// DiscMemoryQuickPlaceholder says "Quickly append a long-term memory note (Enter to save)…"
+// in the language the app shows.
+//
+// Input placeholder for appending one bullet to bot MEMORY.md.
+func DiscMemoryQuickPlaceholder() string {
+	return Catalog.Say("discMemoryQuickPlaceholder", nil)
+}
+
+// DiscMemoryQuickPlaceholder says "Quickly append a long-term memory note (Enter to save)…"
+// in the language of msgs.
+//
+// Input placeholder for appending one bullet to bot MEMORY.md.
+func (msgs Messages) DiscMemoryQuickPlaceholder() string {
+	return Catalog.Format(msgs.locale, "discMemoryQuickPlaceholder", nil)
+}
+
+// DiscMemoryEmpty says "No long-term memory yet. Add a note above to persist across chats."
+// in the language the app shows.
+//
+// Empty state when bot MEMORY.md has no content.
+func DiscMemoryEmpty() string {
+	return Catalog.Say("discMemoryEmpty", nil)
+}
+
+// DiscMemoryEmpty says "No long-term memory yet. Add a note above to persist across chats."
+// in the language of msgs.
+//
+// Empty state when bot MEMORY.md has no content.
+func (msgs Messages) DiscMemoryEmpty() string {
+	return Catalog.Format(msgs.locale, "discMemoryEmpty", nil)
+}
+
+// DiscMemorySaveToBot says "Save to memory"
+// in the language the app shows.
+//
+// Quick message action to append a takeaway to the bot's long-term memory.
+func DiscMemorySaveToBot() string {
+	return Catalog.Say("discMemorySaveToBot", nil)
+}
+
+// DiscMemorySaveToBot says "Save to memory"
+// in the language of msgs.
+//
+// Quick message action to append a takeaway to the bot's long-term memory.
+func (msgs Messages) DiscMemorySaveToBot() string {
+	return Catalog.Format(msgs.locale, "discMemorySaveToBot", nil)
+}
+
+// DiscMemorySavedNotice says "Saved to bot memory"
+// in the language the app shows.
+//
+// Short notice after saving a note to bot MEMORY.md.
+func DiscMemorySavedNotice() string {
+	return Catalog.Say("discMemorySavedNotice", nil)
+}
+
+// DiscMemorySavedNotice says "Saved to bot memory"
+// in the language of msgs.
+//
+// Short notice after saving a note to bot MEMORY.md.
+func (msgs Messages) DiscMemorySavedNotice() string {
+	return Catalog.Format(msgs.locale, "discMemorySavedNotice", nil)
+}
+
+// DiscMemoryEditFull says "Edit full profile"
+// in the language the app shows.
+//
+// Button to open the full bot configuration window for MEMORY.md/SOUL.md.
+func DiscMemoryEditFull() string {
+	return Catalog.Say("discMemoryEditFull", nil)
+}
+
+// DiscMemoryEditFull says "Edit full profile"
+// in the language of msgs.
+//
+// Button to open the full bot configuration window for MEMORY.md/SOUL.md.
+func (msgs Messages) DiscMemoryEditFull() string {
+	return Catalog.Format(msgs.locale, "discMemoryEditFull", nil)
+}
+
+// DiscSoulTitle says "Role Principles"
+// in the language the app shows.
+//
+// Section title for bot SOUL.md summary in the Memory inspector tab.
+func DiscSoulTitle() string {
+	return Catalog.Say("discSoulTitle", nil)
+}
+
+// DiscSoulTitle says "Role Principles"
+// in the language of msgs.
+//
+// Section title for bot SOUL.md summary in the Memory inspector tab.
+func (msgs Messages) DiscSoulTitle() string {
+	return Catalog.Format(msgs.locale, "discSoulTitle", nil)
+}
+
+// DiscSoulEmpty says "No SOUL.md principles configured yet."
+// in the language the app shows.
+//
+// Empty state when bot SOUL.md is blank.
+func DiscSoulEmpty() string {
+	return Catalog.Say("discSoulEmpty", nil)
+}
+
+// DiscSoulEmpty says "No SOUL.md principles configured yet."
+// in the language of msgs.
+//
+// Empty state when bot SOUL.md is blank.
+func (msgs Messages) DiscSoulEmpty() string {
+	return Catalog.Format(msgs.locale, "discSoulEmpty", nil)
+}
+
+// DiscSummaryShortBadge says "This session only"
+// in the language the app shows.
+//
+// Badge clarifying that discussion summary is scoped only to this session.
+func DiscSummaryShortBadge() string {
+	return Catalog.Say("discSummaryShortBadge", nil)
+}
+
+// DiscSummaryShortBadge says "This session only"
+// in the language of msgs.
+//
+// Badge clarifying that discussion summary is scoped only to this session.
+func (msgs Messages) DiscSummaryShortBadge() string {
+	return Catalog.Format(msgs.locale, "discSummaryShortBadge", nil)
+}
+
+// DiscLarkSyncTitle says "Group Sync Policy"
+// in the language the app shows.
+//
+// Section title in the Feishu inspector tab.
+func DiscLarkSyncTitle() string {
+	return Catalog.Say("discLarkSyncTitle", nil)
+}
+
+// DiscLarkSyncTitle says "Group Sync Policy"
+// in the language of msgs.
+//
+// Section title in the Feishu inspector tab.
+func (msgs Messages) DiscLarkSyncTitle() string {
+	return Catalog.Format(msgs.locale, "discLarkSyncTitle", nil)
+}
+
+// DiscLarkSyncChatterLabel says "Sync regular group chatter"
+// in the language the app shows.
+//
+// Toggle label to passively sync non-triggering Feishu group messages for
+// context.
+func DiscLarkSyncChatterLabel() string {
+	return Catalog.Say("discLarkSyncChatterLabel", nil)
+}
+
+// DiscLarkSyncChatterLabel says "Sync regular group chatter"
+// in the language of msgs.
+//
+// Toggle label to passively sync non-triggering Feishu group messages for
+// context.
+func (msgs Messages) DiscLarkSyncChatterLabel() string {
+	return Catalog.Format(msgs.locale, "discLarkSyncChatterLabel", nil)
+}
+
+// DiscLarkSyncChatterHint says "Non-triggering colleague messages are folded in as context without invoking the bot."
+// in the language the app shows.
+//
+// Explanation below the sync regular group chatter toggle.
+func DiscLarkSyncChatterHint() string {
+	return Catalog.Say("discLarkSyncChatterHint", nil)
+}
+
+// DiscLarkSyncChatterHint says "Non-triggering colleague messages are folded in as context without invoking the bot."
+// in the language of msgs.
+//
+// Explanation below the sync regular group chatter toggle.
+func (msgs Messages) DiscLarkSyncChatterHint() string {
+	return Catalog.Format(msgs.locale, "discLarkSyncChatterHint", nil)
+}
+
+// DiscLarkSyncOutboundHint says "Follow-ups stay local by default. Toggle Send to Feishu group in the composer when you want to post to colleagues."
+// in the language the app shows.
+//
+// Explanation of outbound group messaging policy in the Feishu inspector
+// tab.
+func DiscLarkSyncOutboundHint() string {
+	return Catalog.Say("discLarkSyncOutboundHint", nil)
+}
+
+// DiscLarkSyncOutboundHint says "Follow-ups stay local by default. Toggle Send to Feishu group in the composer when you want to post to colleagues."
+// in the language of msgs.
+//
+// Explanation of outbound group messaging policy in the Feishu inspector
+// tab.
+func (msgs Messages) DiscLarkSyncOutboundHint() string {
+	return Catalog.Format(msgs.locale, "discLarkSyncOutboundHint", nil)
+}
+
+// DiscQueuePreempt says "Run now"
+// in the language the app shows.
+//
+// Button to interrupt the current run and immediately start the first
+// queued execution.
+func DiscQueuePreempt() string {
+	return Catalog.Say("discQueuePreempt", nil)
+}
+
+// DiscQueuePreempt says "Run now"
+// in the language of msgs.
+//
+// Button to interrupt the current run and immediately start the first
+// queued execution.
+func (msgs Messages) DiscQueuePreempt() string {
+	return Catalog.Format(msgs.locale, "discQueuePreempt", nil)
+}
+
 // DeviceControlPower says "Power"
 // in the language the app shows.
 //
@@ -52451,4 +53071,38 @@ func SnippetsDefaultSummaryText() string {
 // verification.
 func (msgs Messages) SnippetsDefaultSummaryText() string {
 	return Catalog.Format(msgs.locale, "snippetsDefaultSummaryText", nil)
+}
+
+// DiscReplyPrefix says "Reply: {summary}"
+// in the language the app shows.
+//
+// Compact inline quote preview when no author name is available.
+func DiscReplyPrefix(summary string) string {
+	return Catalog.Say("discReplyPrefix", map[string]any{"summary": summary})
+}
+
+// DiscReplyPrefix says "Reply: {summary}"
+// in the language of msgs.
+//
+// Compact inline quote preview when no author name is available.
+func (msgs Messages) DiscReplyPrefix(summary string) string {
+	return Catalog.Format(msgs.locale, "discReplyPrefix", map[string]any{"summary": summary})
+}
+
+// DiscReplyTo says "Reply to {author}: {summary}"
+// in the language the app shows.
+//
+// Compact inline quote preview with author name, clickable to jump to the
+// quoted message.
+func DiscReplyTo(author string, summary string) string {
+	return Catalog.Say("discReplyTo", map[string]any{"author": author, "summary": summary})
+}
+
+// DiscReplyTo says "Reply to {author}: {summary}"
+// in the language of msgs.
+//
+// Compact inline quote preview with author name, clickable to jump to the
+// quoted message.
+func (msgs Messages) DiscReplyTo(author string, summary string) string {
+	return Catalog.Format(msgs.locale, "discReplyTo", map[string]any{"author": author, "summary": summary})
 }

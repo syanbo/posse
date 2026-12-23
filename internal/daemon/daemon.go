@@ -1408,6 +1408,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("lark.bots.chat.senders", d.larkBotChatSenders)
 	srv.Handle("lark.bots.chat.save", d.larkBotChatSave)
 	srv.Handle("lark.bots.chat.delete", d.larkBotChatDelete)
+	srv.Handle("lark.chat.sync.set", d.larkChatSyncSet)
 	srv.Handle("lark.status", d.larkStatus)
 	srv.Handle("lark.drafts.list", d.larkDraftsList)
 	srv.Handle("lark.drafts.approve", d.larkDraftApprove)

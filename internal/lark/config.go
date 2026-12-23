@@ -77,6 +77,7 @@ type ChatOverride struct {
 	NoMention          bool     `json:"noMention,omitempty"`          // true=该群启用免 @（兼容旧版，与 NoMentionPolicy 保持同步）
 	NoMentionPolicy    string   `json:"noMentionPolicy,omitempty"`    // ""=兼容旧 NoMention | "off" | "all" | "allowlist"
 	NoMentionAllowlist []string `json:"noMentionAllowlist,omitempty"` // 免 @ 白名单（用户 open_id / 机器人 cli_xxx / ou_xxx）
+	SyncGroupChatter   bool     `json:"syncGroupChatter,omitempty"`   // true=入站旁听同步该群未触发机器人的普通消息（仅落库不触发执行）
 
 	// 个人飞书分身（IdentityUser）专属按群配置
 	ReplyTrigger     string  `json:"replyTrigger,omitempty"`     // ""=默认 mention_or_reply | "mention_only" | "mention_or_reply" | "all"

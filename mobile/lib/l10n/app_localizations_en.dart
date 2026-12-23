@@ -3858,6 +3858,164 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get discExtCardBadge => 'Feishu Card (Read-only)';
+
+  @override
+  String discExtCardDisabledHint(String label) {
+    return '$label (Open in Feishu)';
+  }
+
+  @override
+  String get discExtCardQuoteInspect => 'Quote & inspect';
+
+  @override
+  String get discExtCardPanelDefault => 'Details';
+
+  @override
+  String discFilterAll(int count) {
+    return 'All ($count)';
+  }
+
+  @override
+  String discFilterAttention(int count) {
+    return 'Attention ($count)';
+  }
+
+  @override
+  String discFilterStarred(int count) {
+    return 'Key ($count)';
+  }
+
+  @override
+  String get discFilterEmpty => 'No turns match the current filter.';
+
+  @override
+  String discTurnIndex(int num) {
+    return '#$num';
+  }
+
+  @override
+  String discChatterSynced(int count) {
+    return '$count synced Feishu messages';
+  }
+
+  @override
+  String get discChatterExpand => 'Expand';
+
+  @override
+  String get discChatterCollapse => 'Collapse';
+
+  @override
+  String get discLarkSource => 'Feishu group';
+
+  @override
+  String get discLarkSendLocal => 'Local only';
+
+  @override
+  String get discLarkSendGroup => 'Send to Feishu group';
+
+  @override
+  String get discTabTurns => 'Turns';
+
+  @override
+  String get discTabMemory => 'Memory';
+
+  @override
+  String get discTabEnv => 'Env';
+
+  @override
+  String get discTabLark => 'Feishu';
+
+  @override
+  String get discTurnsTitle => 'Session Turns';
+
+  @override
+  String get discTurnsEmpty => 'No turns yet';
+
+  @override
+  String get discMemoryTitle => 'Long-Term Memory';
+
+  @override
+  String get discMemorySharedBadge => 'Shared across chats';
+
+  @override
+  String discMemoryBudget(String used, String limit) {
+    return 'Prompt budget $used / $limit';
+  }
+
+  @override
+  String get discMemoryQuickPlaceholder => 'Append a long-term memory note…';
+
+  @override
+  String get discMemoryEmpty => 'No long-term memory yet';
+
+  @override
+  String get discMemorySaveToBot => 'Save to memory';
+
+  @override
+  String get discMemorySavedNotice => 'Saved to bot memory';
+
+  @override
+  String get discSoulTitle => 'Role Principles';
+
+  @override
+  String get discSoulEmpty => 'No SOUL.md principles yet';
+
+  @override
+  String get discSummaryShortBadge => 'This session only';
+
+  @override
+  String get discLarkSyncTitle => 'Group Sync Policy';
+
+  @override
+  String get discLarkSyncChatterLabel => 'Sync regular group chatter';
+
+  @override
+  String get discLarkSyncChatterHint =>
+      'Non-triggering colleague messages are folded in as context without invoking the bot.';
+
+  @override
+  String get discLarkSyncOutboundHint =>
+      'Follow-ups stay local by default. Toggle Send to Feishu group above the composer when you want to post to colleagues.';
+
+  @override
+  String get discQueuePreempt => 'Run now';
+
+  @override
+  String discQueueManage(int count) {
+    return '$count queued';
+  }
+
+  @override
+  String discDeliverableFiles(int count) {
+    return '$count files changed';
+  }
+
+  @override
+  String get discTestPassed => 'Passed';
+
+  @override
+  String get discTestFailed => 'Failed';
+
+  @override
+  String get discPermResolvedAllow => 'Allowed';
+
+  @override
+  String get discPermResolvedAllowSession => 'Allowed for session';
+
+  @override
+  String get discPermResolvedDeny => 'Denied';
+
+  @override
+  String get discPermSourceDesktop => 'Desktop';
+
+  @override
+  String get discPermSourceMobile => 'Mobile';
+
+  @override
+  String get discPermSourceFeishu => 'Feishu';
+
+  @override
   String get terminalToggleKeyBar => 'Shortcut key bar';
 
   @override
@@ -4078,5 +4236,15 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String deskVirtualMovedNamed(String name) {
     return 'Moved \"$name\" to virtual display';
+  }
+
+  @override
+  String discReplyPrefix(String summary) {
+    return 'Reply: $summary';
+  }
+
+  @override
+  String discReplyTo(String author, String summary) {
+    return 'Reply to $author: $summary';
   }
 }

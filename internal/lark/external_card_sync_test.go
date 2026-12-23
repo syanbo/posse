@@ -423,3 +423,99 @@ func TestStalePermDBFallbackEmptyGuardAndNonBlockingResolved(t *testing.T) {
 	}
 	gw.Stop()
 }
+
+type chatterTestHost struct {
+	*syncTestHost
+	chatters []struct {
+		senderID, senderName, body, msgID string
+		card                              *store.ExternalCard
+	}
+}
+
+func (h *chatterTestHost) PostLarkChatter(_ store.LarkBinding, senderID, senderName, body, msgID string, card *store.ExternalCard) error {
+	h.chatters = append(h.chatters, struct {
+		senderID, senderName, body, msgID string
+		card                              *store.ExternalCard
+	}{senderID, senderName, body, msgID, card})
+	return nil
+}
+
+func TestCard20RichFieldsAndGroupSyncChatter(t *testing.T) {
+	// 1. Card 2.0 丰富字段解析（主题色、标签、表格、折叠面板、成员、只读按钮降级）
+	raw := `{
+		"schema": "2.0",
+		"header": {
+			"template": "red",
+			"title": {"tag": "plain_text", "content": "线上灰度发布告警"},
+			"text_tag_list": [{"tag": "text_tag", "text": {"tag": "plain_text", "content": "P1 告警"}}]
+		},
+		"body": {
+			"elements": [
+				{"tag": "markdown", "content": "服务 5xx 抖动"},
+				{"tag": "person_list", "persons": [{"name": "陈默"}, {"name": "林悦"}]},
+				{"tag": "table", "columns": [{"name": "node", "display_name": "节点"}, {"name": "err", "display_name": "错误率"}], "rows": [{"node": "sh-edge-01", "err": "4.82%"}]},
+				{"tag": "collapsible_panel", "header": {"title": {"tag": "plain_text", "content": "错误堆栈"}}, "elements": [{"tag": "markdown", "content": "handshake timeout"}]},
+				{"tag": "button", "text": {"tag": "plain_text", "content": "一键回滚"}, "behaviors": [{"type": "callback", "value": {"op": "rollback"}}]},
+				{"tag": "button", "text": {"tag": "plain_text", "content": "查看监控"}, "behaviors": [{"type": "open_url", "default_url": "https://monitor.example.com/1"}]}
+			]
+		}
+	}`
+	card, _ := ParseExternalCard(MessageEvent{MessageID: "om_c20", MessageType: "interactive", Content: raw}, nil, "DeployBot")
+	if card == nil {
+		t.Fatal("expected Card 2.0 parsed")
+	}
+	if card.HeaderColor != "red" || len(card.HeaderTags) != 1 || card.HeaderTags[0] != "P1 告警" {
+		t.Fatalf("unexpected header color/tags: %+v", card)
+	}
+	if len(card.Tables) != 1 || len(card.Tables[0].Columns) != 2 || card.Tables[0].Columns[0] != "节点" || card.Tables[0].Rows[0][1] != "4.82%" {
+		t.Fatalf("unexpected structured table: %+v", card.Tables)
+	}
+	if len(card.Panels) != 1 || card.Panels[0].Title != "错误堆栈" || !strings.Contains(card.Panels[0].Body, "handshake timeout") {
+		t.Fatalf("unexpected collapsible panel: %+v", card.Panels)
+	}
+	if len(card.DisabledActions) != 1 || card.DisabledActions[0] != "一键回滚" {
+		t.Fatalf("unexpected disabled actions: %+v", card.DisabledActions)
+	}
+	if len(card.Persons) != 2 || card.Persons[0] != "陈默" {
+		t.Fatalf("unexpected persons: %+v", card.Persons)
+	}
+	if len(card.Links) != 1 || card.Links[0].URL != "https://monitor.example.com/1" {
+		t.Fatalf("unexpected links: %+v", card.Links)
+	}
+
+	// 2. SyncGroupChatter 入站旁听落库但不触发执行 + 出站 syncGroup 显式同步开关
+	home := t.TempDir()
+	fc := &fakeClient{}
+	fh := newFakeHost()
+	fh.bindings[fh.bkey("bot_1", "oc_grp")] = store.LarkBinding{
+		ID: "lb_1", BotID: "bot_1", ChatID: "oc_grp", ChatType: "group", DiscussionKey: "disc_grp", Active: true,
+	}
+	h := &chatterTestHost{syncTestHost: &syncTestHost{fakeHost: fh}}
+	gw := NewGateway(home, fc, h)
+	bot := BotConfig{
+		ID: "bot_1", Name: "Keke", Profile: "p1", Enabled: true, TriggerPolicy: TriggerSelf,
+		Chats: []ChatOverride{{ChatID: "oc_grp", SyncGroupChatter: true}},
+	}
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		EventID: "ev_chat_1", MessageID: "om_chat_1", ChatID: "oc_grp", ChatType: "group",
+		SenderID: "ou_colleague", SenderType: "user", MessageType: "text", Content: "今天几点发版？",
+	})
+	if len(h.chatters) != 1 || h.chatters[0].body != "今天几点发版？" {
+		t.Fatalf("expected unmentioned group chatter synced without execution, got %+v", h.chatters)
+	}
+	if len(fh.posted) != 0 {
+		t.Fatalf("chatter must not trigger execution, got posted=%d", len(fh.posted))
+	}
+
+	// 默认不刷同事群，显式 syncGroup=true 时发往群聊
+	gw.OnDesktopUserMessageWithOptions("disc_grp", "内部追问", false)
+	if len(fc.sent) != 0 {
+		t.Fatalf("group message with syncGroup=false must not send to Feishu, sent=%d", len(fc.sent))
+	}
+	gw.OnDesktopUserMessageWithOptions("disc_grp", "同步给群里的结论", true)
+	if len(fc.sent) != 1 || fc.sent[0].target != "oc_grp" {
+		t.Fatalf("expected explicit syncGroup=true to send to Feishu group, got %+v", fc.sent)
+	}
+}

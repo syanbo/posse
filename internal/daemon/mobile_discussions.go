@@ -117,7 +117,12 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		"discussion.profile.get": d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
 		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
 		"bot.avatar": d.roleAvatar, "role.avatar": d.roleAvatar,
-		"bot.chat.list": d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.create": d.roleChatCreate, "bot.chat.workspace": d.roleChatWorkspace, "bot.chat.config": d.roleChatConfig, "bot.chat.reset": d.roleChatReset,
+		"bot.memory.get": d.roleMemoryGet, "bot.memory.set": d.roleMemorySet,
+		"bot.soul.get": d.roleSoulGet, "bot.soul.set": d.roleSoulSet,
+		"role.memory.get": d.roleMemoryGet, "role.memory.set": d.roleMemorySet,
+		"role.soul.get": d.roleSoulGet, "role.soul.set": d.roleSoulSet,
+		"lark.chat.sync.set": d.larkChatSyncSet,
+		"bot.chat.list":      d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.create": d.roleChatCreate, "bot.chat.workspace": d.roleChatWorkspace, "bot.chat.config": d.roleChatConfig, "bot.chat.reset": d.roleChatReset,
 		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.create": d.roleChatCreate, "role.chat.workspace": d.roleChatWorkspace, "role.chat.config": d.roleChatConfig, "role.chat.reset": d.roleChatReset,
 	}
 	fn := handlers[method]

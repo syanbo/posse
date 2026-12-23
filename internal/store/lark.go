@@ -305,6 +305,39 @@ func (s *Store) LarkCardByMessageID(cardMsgID string) (LarkCard, error) {
 	return scanLarkCard(s.reader().QueryRow(`SELECT `+larkCardCols+` FROM lark_cards WHERE card_msg_id=? ORDER BY updated_at DESC LIMIT 1`, cardMsgID))
 }
 
+// ResolveLarkQuoteMessageID 将飞书原消息 ID（om_...）反查为同讨论内的站内 disc_messages.id，
+// 先查 lark_cards（定位 Agent 回复卡/提问卡），再回退按消息正文中的 message_id= 定位人类消息，供点击引用跳转。
+func (s *Store) ResolveLarkQuoteMessageID(discKey, larkMsgID string) string {
+	discKey = strings.TrimSpace(discKey)
+	larkMsgID = strings.TrimSpace(larkMsgID)
+	if discKey == "" || larkMsgID == "" {
+		return ""
+	}
+	r := s.reader()
+	if card, err := s.LarkCardByMessageID(larkMsgID); err == nil && card.RefID != "" &&
+		(card.DiscussionKey == "" || card.DiscussionKey == discKey) {
+		var id string
+		if card.Kind == "question" {
+			_ = r.QueryRow(`SELECT id FROM disc_messages WHERE discussion=? AND question=? ORDER BY seq DESC LIMIT 1`, discKey, card.RefID).Scan(&id)
+			if id != "" {
+				return id
+			}
+		}
+		_ = r.QueryRow(`SELECT id FROM disc_messages WHERE discussion=? AND execution=? AND kind='reply' ORDER BY seq DESC LIMIT 1`, discKey, card.RefID).Scan(&id)
+		if id != "" {
+			return id
+		}
+		_ = r.QueryRow(`SELECT message FROM disc_executions WHERE id=? AND discussion=? LIMIT 1`, card.RefID, discKey).Scan(&id)
+		if id != "" {
+			return id
+		}
+	}
+	var id string
+	_ = r.QueryRow(`SELECT id FROM disc_messages WHERE discussion=? AND body LIKE ? ORDER BY seq DESC LIMIT 1`,
+		discKey, "%message_id="+larkMsgID+"%").Scan(&id)
+	return id
+}
+
 // ClaimLarkResultAction 原子占领结果卡的一次性快捷操作按钮：仅当 acted_action 为空时写入并返回 true，防止并发双击或多人重复触发。
 func (s *Store) ClaimLarkResultAction(execID, actedAction string) (bool, LarkCard, error) {
 	if execID == "" || actedAction == "" {

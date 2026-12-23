@@ -13,9 +13,16 @@ import (
 )
 
 const (
-	maxExtCardFields = 24
-	maxExtCardLinks  = 12
-	maxExtCardBody   = 4000
+	maxExtCardFields          = 24
+	maxExtCardLinks           = 12
+	maxExtCardBody            = 4000
+	maxExtCardTables          = 4
+	maxExtCardTableRows       = 12
+	maxExtCardTableCols       = 8
+	maxExtCardPanels          = 6
+	maxExtCardDisabledActions = 8
+	maxExtCardHeaderTags      = 6
+	maxExtCardPersons         = 12
 )
 
 // ParseExternalCard 把有权限收到的第三方飞书卡片事件解析为只读结构化快照和纯文本摘要。
@@ -116,7 +123,7 @@ func ParseExternalCard(ev MessageEvent, fetched *FetchedMessage, senderName stri
 	if plain == "" && plainFallback != "" {
 		plain = plainFallback
 	}
-	if card.Title == "" && card.Body == "" && len(card.Fields) == 0 && len(card.Links) == 0 && card.TemplateID == "" && card.CardID == "" && plain == "" {
+	if card.Title == "" && card.Body == "" && len(card.Fields) == 0 && len(card.Tables) == 0 && len(card.Panels) == 0 && len(card.Links) == 0 && card.TemplateID == "" && card.CardID == "" && plain == "" {
 		return nil, ""
 	}
 	return card, plain
@@ -223,7 +230,7 @@ func mergeExternalCardJSON(card *store.ExternalCard, root map[string]any, addNot
 		}
 	}
 
-	// 2. 提取标题/副标题（兼容 Card 2.0 header 与 Card 1.0 title）
+	// 2. 提取标题/副标题/主题色与标签（兼容 Card 2.0 header 与 Card 1.0 title）
 	if hdr, ok := root["header"].(map[string]any); ok {
 		if t := strings.TrimSpace(extractCardTextValue(hdr["title"])); t != "" && card.Title == "" {
 			card.Title = trimExtRunes(t, 200)
@@ -231,11 +238,44 @@ func mergeExternalCardJSON(card *store.ExternalCard, root map[string]any, addNot
 		if st := strings.TrimSpace(extractCardTextValue(hdr["subtitle"])); st != "" && card.Subtitle == "" {
 			card.Subtitle = trimExtRunes(st, 200)
 		}
+		if tpl, _ := hdr["template"].(string); strings.TrimSpace(tpl) != "" && card.HeaderColor == "" {
+			card.HeaderColor = normalizeExternalCardColor(tpl)
+		}
+		if tags, ok := hdr["text_tag_list"].([]any); ok {
+			for _, rawTag := range tags {
+				if len(card.HeaderTags) >= maxExtCardHeaderTags {
+					break
+				}
+				tm, ok := rawTag.(map[string]any)
+				if !ok {
+					continue
+				}
+				txt := strings.TrimSpace(extractCardTextValue(tm["text"]))
+				if txt != "" && !slices.Contains(card.HeaderTags, txt) {
+					card.HeaderTags = append(card.HeaderTags, trimExtRunes(txt, 32))
+				}
+			}
+		}
 	}
 	if card.Title == "" {
 		if t, ok := root["title"].(string); ok && strings.TrimSpace(t) != "" {
 			card.Title = trimExtRunes(strings.TrimSpace(t), 200)
 		}
+	}
+
+	addDisabledAction := func(lbl string) {
+		lbl = trimExtRunes(strings.TrimSpace(lbl), 48)
+		if lbl == "" || len(card.DisabledActions) >= maxExtCardDisabledActions || slices.Contains(card.DisabledActions, lbl) {
+			return
+		}
+		card.DisabledActions = append(card.DisabledActions, lbl)
+	}
+	addPerson := func(name string) {
+		name = trimExtRunes(strings.TrimSpace(name), 48)
+		if name == "" || len(card.Persons) >= maxExtCardPersons || slices.Contains(card.Persons, name) {
+			return
+		}
+		card.Persons = append(card.Persons, name)
 	}
 
 	// 3. 递归遍历元素，抽取正文、字段、安全链接，忽略任何 callback/form 动作
@@ -344,16 +384,42 @@ func mergeExternalCardJSON(card *store.ExternalCard, root map[string]any, addNot
 				}
 				return
 			case "button":
-				// 只读边界：绝不保留 callback 行为，仅把明确的安全跳转链接提取为 Links。
+				// 只读边界：绝不保留 callback 行为，仅把明确的安全跳转链接提取为 Links；
+				// 无安全外链的交互按钮记录按钮名称供只读灰态提示。
 				lbl := strings.TrimSpace(extractCardTextValue(node["text"]))
 				linkURL := extractButtonSafeURL(node)
 				if linkURL != "" {
 					addLink(lbl, linkURL)
 				} else {
 					hasInteractiveOrUnknown = true
+					addDisabledAction(lbl)
 				}
 				return
-			case "action", "note", "column_set", "column", "collapsible_panel", "interactive_container", "form":
+			case "collapsible_panel":
+				// 折叠面板保留为结构化折叠区（默认收起），避免长堆栈/日志拍平撑爆聊天流。
+				if len(card.Panels) < maxExtCardPanels {
+					pTitle := ""
+					if hdr, ok := node["header"].(map[string]any); ok {
+						pTitle = strings.TrimSpace(extractCardTextValue(hdr["title"]))
+					}
+					var panelLines []string
+					collectCardPlainLines(node["elements"], 0, &panelLines)
+					pBody := trimExtRunes(strings.Join(panelLines, "\n"), 2000)
+					if pTitle != "" || pBody != "" {
+						card.Panels = append(card.Panels, store.CardPanel{
+							Title: trimExtRunes(pTitle, 120),
+							Body:  pBody,
+						})
+					}
+					return
+				}
+				for _, key := range []string{"elements"} {
+					if child, exists := node[key]; exists {
+						walk(child, depth+1)
+					}
+				}
+				return
+			case "action", "note", "column_set", "column", "interactive_container", "form":
 				if tag == "form" || tag == "interactive_container" {
 					hasInteractiveOrUnknown = true
 				}
@@ -368,15 +434,43 @@ func mergeExternalCardJSON(card *store.ExternalCard, root map[string]any, addNot
 					}
 				}
 				return
-			case "hr", "img", "person", "person_list":
-				if tag == "img" {
-					if alt := strings.TrimSpace(extractCardTextValue(node["alt"])); alt != "" {
-						bodyLines = append(bodyLines, "["+alt+"]")
+			case "hr":
+				return
+			case "img":
+				if alt := strings.TrimSpace(extractCardTextValue(node["alt"])); alt != "" {
+					bodyLines = append(bodyLines, "["+alt+"]")
+				}
+				return
+			case "person":
+				if name, _ := node["user_name"].(string); strings.TrimSpace(name) != "" {
+					addPerson(name)
+				} else if id, _ := node["user_id"].(string); strings.TrimSpace(id) != "" {
+					addPerson(id)
+				}
+				return
+			case "person_list":
+				if persons, ok := node["persons"].([]any); ok {
+					for _, rawP := range persons {
+						pm, ok := rawP.(map[string]any)
+						if !ok {
+							continue
+						}
+						if name, _ := pm["name"].(string); strings.TrimSpace(name) != "" {
+							addPerson(name)
+						} else if name, _ := pm["user_name"].(string); strings.TrimSpace(name) != "" {
+							addPerson(name)
+						} else if id, _ := pm["id"].(string); strings.TrimSpace(id) != "" {
+							addPerson(id)
+						}
 					}
 				}
 				return
 			case "table":
-				extractCardTable(node, addField)
+				if tbl, ok := extractStructuredCardTable(node); ok && len(card.Tables) < maxExtCardTables {
+					card.Tables = append(card.Tables, tbl)
+				} else {
+					extractCardTable(node, addField)
+				}
 				return
 			case "input", "select_static", "select_person", "date_picker", "picker_time", "picker_datetime", "overflow", "checker":
 				hasInteractiveOrUnknown = true
@@ -411,10 +505,132 @@ func mergeExternalCardJSON(card *store.ExternalCard, root map[string]any, addNot
 		card.Degraded = true
 		addNote("Interactive buttons or unsupported components are omitted in read-only view.")
 	}
-	if card.Title == "" && card.Body == "" && len(card.Fields) == 0 && len(card.Links) == 0 {
+	if card.Title == "" && card.Body == "" && len(card.Fields) == 0 && len(card.Tables) == 0 && len(card.Panels) == 0 && len(card.Links) == 0 {
 		card.Degraded = true
 		addNote("Card snapshot has missing or unrecognized fields.")
 	}
+}
+
+func normalizeExternalCardColor(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "red", "carmine":
+		return "red"
+	case "orange":
+		return "orange"
+	case "yellow":
+		return "yellow"
+	case "green", "turquoise":
+		return "green"
+	case "wathet", "blue", "indigo":
+		return "blue"
+	case "violet", "purple":
+		return "purple"
+	case "grey", "gray", "default":
+		return "grey"
+	default:
+		return ""
+	}
+}
+
+func collectCardPlainLines(v any, depth int, out *[]string) {
+	if depth > 10 || v == nil || len(*out) >= 40 {
+		return
+	}
+	switch node := v.(type) {
+	case []any:
+		for _, item := range node {
+			collectCardPlainLines(item, depth+1, out)
+		}
+	case map[string]any:
+		if c, ok := node["content"].(string); ok && strings.TrimSpace(c) != "" {
+			*out = append(*out, strings.TrimSpace(c))
+			return
+		}
+		if t := strings.TrimSpace(extractCardTextValue(node["text"])); t != "" {
+			*out = append(*out, t)
+		}
+		for _, k := range []string{"elements", "columns"} {
+			if child, exists := node[k]; exists {
+				collectCardPlainLines(child, depth+1, out)
+			}
+		}
+	}
+}
+
+func extractStructuredCardTable(node map[string]any) (store.CardTable, bool) {
+	rows, ok := node["rows"].([]any)
+	if !ok || len(rows) == 0 {
+		return store.CardTable{}, false
+	}
+	var colKeys []string
+	var colTitles []string
+	if rawCols, ok := node["columns"].([]any); ok {
+		for _, rc := range rawCols {
+			if len(colKeys) >= maxExtCardTableCols {
+				break
+			}
+			cm, ok := rc.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := cm["name"].(string)
+			if name == "" {
+				continue
+			}
+			display, _ := cm["display_name"].(string)
+			if strings.TrimSpace(display) == "" {
+				display = name
+			}
+			colKeys = append(colKeys, name)
+			colTitles = append(colTitles, trimExtRunes(display, 40))
+		}
+	}
+	if len(colKeys) == 0 {
+		if first, ok := rows[0].(map[string]any); ok {
+			for k := range first {
+				colKeys = append(colKeys, k)
+			}
+			slices.Sort(colKeys)
+			if len(colKeys) > maxExtCardTableCols {
+				colKeys = colKeys[:maxExtCardTableCols]
+			}
+			colTitles = slices.Clone(colKeys)
+		}
+	}
+	if len(colKeys) == 0 {
+		return store.CardTable{}, false
+	}
+	outRows := make([][]string, 0, min(len(rows), maxExtCardTableRows))
+	for i, rr := range rows {
+		if i >= maxExtCardTableRows {
+			break
+		}
+		rm, ok := rr.(map[string]any)
+		if !ok {
+			continue
+		}
+		rowVals := make([]string, len(colKeys))
+		hasAny := false
+		for ci, k := range colKeys {
+			if v, exists := rm[k]; exists && v != nil {
+				s := strings.TrimSpace(extractCardTextValue(v))
+				if s == "" {
+					s = strings.TrimSpace(fmt.Sprint(v))
+				}
+				if s != "" {
+					hasAny = true
+					rowVals[ci] = trimExtRunes(s, 120)
+				}
+			}
+		}
+		if hasAny {
+			outRows = append(outRows, rowVals)
+		}
+	}
+	if len(outRows) == 0 {
+		return store.CardTable{}, false
+	}
+	return store.CardTable{Columns: colTitles, Rows: outRows}, true
 }
 
 func extractTemplateVariables(vars map[string]any, addField func(label, val string), addLink func(label, rawURL string)) {
@@ -626,6 +842,33 @@ func buildExternalCardPlainText(c *store.ExternalCard) string {
 			lines = append(lines, f.Label+": "+f.Value)
 		} else if f.Value != "" {
 			lines = append(lines, f.Value)
+		}
+	}
+	for _, tbl := range c.Tables {
+		for _, r := range tbl.Rows {
+			var parts []string
+			for i, v := range r {
+				if v == "" {
+					continue
+				}
+				if i < len(tbl.Columns) && tbl.Columns[i] != "" {
+					parts = append(parts, tbl.Columns[i]+": "+v)
+				} else {
+					parts = append(parts, v)
+				}
+			}
+			if len(parts) > 0 {
+				lines = append(lines, strings.Join(parts, " · "))
+			}
+		}
+	}
+	for _, p := range c.Panels {
+		if p.Title != "" && p.Body != "" {
+			lines = append(lines, p.Title+"\n"+p.Body)
+		} else if p.Title != "" {
+			lines = append(lines, p.Title)
+		} else if p.Body != "" {
+			lines = append(lines, p.Body)
 		}
 	}
 	for _, l := range c.Links {

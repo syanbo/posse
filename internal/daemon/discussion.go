@@ -1407,6 +1407,14 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 		if bindings[0].ChatType == "group" {
 			cfg, gw := d.larkConfigAndGateway()
 			disc.LarkChatName = resolveLarkGroupChatName(cfg, gw, bindings[0].BotID, bindings[0].ChatID)
+			for _, bot := range cfg.Bots {
+				if bot.ID == bindings[0].BotID {
+					if ov, ok := bot.ChatOverrideOf(bindings[0].ChatID); ok {
+						disc.LarkSyncChatter = ov.SyncGroupChatter
+					}
+					break
+				}
+			}
 		}
 	}
 	if p.Message != "" {
@@ -1482,6 +1490,30 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	if v.Messages == nil {
 		v.Messages = []store.DiscMessage{}
+	}
+	// 为历史与当前飞书引用消息补齐站内 quote 目标 ID，使桌面端与移动端点击「回复 ...」均能跨页精准跳转。
+	if len(v.Messages) > 0 {
+		var quoteCache map[string]string
+		for i := range v.Messages {
+			if v.Messages[i].Quote != "" {
+				continue
+			}
+			larkParent := extractLarkQuotedMsgID(v.Messages[i].Body)
+			if larkParent == "" {
+				continue
+			}
+			if quoteCache == nil {
+				quoteCache = map[string]string{}
+			}
+			target, seen := quoteCache[larkParent]
+			if !seen {
+				target = d.store.ResolveLarkQuoteMessageID(disc.Key, larkParent)
+				quoteCache[larkParent] = target
+			}
+			if target != "" && target != v.Messages[i].ID {
+				v.Messages[i].Quote = target
+			}
+		}
 	}
 	for _, m := range members {
 		info := discMemberInfo{Member: m}
@@ -2216,6 +2248,7 @@ type discPostParams struct {
 	Mention     string         `json:"mention"` // @ 的人（指纹）：只提醒，不触发他的 Agent
 	ClientID    string         `json:"clientId"`
 	Attachments []discAttachIn `json:"attachments"`
+	SyncToLark  bool           `json:"syncToLark,omitempty"` // 群聊中显式同步发往飞书群（单聊默认双向同步）
 }
 
 type discPostResult struct {
@@ -2352,7 +2385,7 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	d.taskNotify()
 	if !dup {
-		d.larkOnDesktopUserMessage(disc.Key, p.Body)
+		d.larkOnDesktopUserMessage(disc.Key, p.Body, p.SyncToLark)
 	}
 	if len(xs) > 0 {
 		d.discKick()
@@ -3614,4 +3647,36 @@ func (d *Daemon) checkDiscRound(t store.Task, exec string) error {
 		return discRoundErr(t, exec)
 	}
 	return nil
+}
+
+// extractLarkQuotedMsgID 从飞书入站消息信封中提取被引用的原飞书消息 ID（om_...）。
+func extractLarkQuotedMsgID(body string) string {
+	s := strings.TrimSpace(body)
+	if !strings.HasPrefix(s, "[Feishu ") && !strings.Contains(s, "[Quoted message ") {
+		return ""
+	}
+	if idx := strings.Index(s, "[Quoted message "); idx >= 0 {
+		rest := s[idx+len("[Quoted message "):]
+		if end := strings.IndexAny(rest, " \t·]\r\n"); end > 0 {
+			if id := strings.TrimSpace(rest[:end]); strings.HasPrefix(id, "om_") {
+				return id
+			}
+		}
+	}
+	if strings.HasPrefix(s, "[Feishu ") {
+		nl := strings.IndexByte(s, '\n')
+		head := s
+		if nl >= 0 {
+			head = s[:nl]
+		}
+		if idx := strings.Index(head, "parent_id="); idx >= 0 {
+			rest := head[idx+len("parent_id="):]
+			if end := strings.IndexAny(rest, " \t]\r\n"); end > 0 {
+				if id := strings.TrimSpace(rest[:end]); strings.HasPrefix(id, "om_") {
+					return id
+				}
+			}
+		}
+	}
+	return ""
 }

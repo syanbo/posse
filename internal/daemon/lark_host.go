@@ -623,6 +623,32 @@ func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, att
 	return h.PostFromLarkWithCard(b, body, metaHeader, attachments, nil, isOwner)
 }
 
+// PostLarkChatter 仅把飞书群内未触发机器人的普通消息/只读卡片落库为上下文记录（Targets 为空，不派发执行）。
+func (h larkHost) PostLarkChatter(b store.LarkBinding, senderID, senderName, body, msgID string, card *store.ExternalCard) error {
+	author := "lark:member"
+	if sid := strings.TrimSpace(senderID); sid != "" {
+		author = "lark:" + sid
+	}
+	clientID := "lark-chatter-" + strings.TrimSpace(msgID)
+	if clientID == "lark-chatter-" {
+		clientID = "lark-chatter-" + store.NewID("")
+	}
+	_, _, _, err := h.d.store.PostMessageMulti(store.PostInput{
+		Discussion: b.DiscussionKey,
+		ClientID:   clientID,
+		Body:       strings.TrimSpace(body),
+		Author:     author,
+		AuthorName: strings.TrimSpace(senderName),
+		Card:       card,
+		At:         time.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	h.d.taskNotify()
+	return nil
+}
+
 func (h larkHost) PostFromLarkWithCard(b store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool) ([]string, error) {
 	disc, err := h.d.store.Discussion(b.DiscussionKey)
 	if err != nil {

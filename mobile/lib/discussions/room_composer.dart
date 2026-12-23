@@ -424,12 +424,48 @@ extension _ComposerViews on _DiscussionRoomState {
             (locked ||
                 input.text.trim().isNotEmpty ||
                 answering.isEmpty && attachments.isNotEmpty);
+        final queuedCount = state.executions
+            .where((x) => x['state'] == 'queued' && discMine(x, widget.self))
+            .length;
+        final showQuickStrip =
+            !locked && answering.isEmpty && (queuedCount > 0 || isLarkGroup);
         return SafeArea(
           top: false,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               atPicker(),
+              if (showQuickStrip)
+                SizedBox(
+                  height: 32,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 2,
+                    ),
+                    children: [
+                      if (queuedCount > 0) ...[
+                        chip(
+                          l.discQueueManage(queuedCount),
+                          null,
+                          color: c.honey,
+                          onTap: () => unawaited(details(initialTab: 'turns')),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      if (isLarkGroup)
+                        chip(
+                          syncToLark
+                              ? l.discLarkSendGroup
+                              : l.discLarkSendLocal,
+                          null,
+                          color: syncToLark ? c.sky : null,
+                          onTap: () => update(() => syncToLark = !syncToLark),
+                        ),
+                    ],
+                  ),
+                ),
               if (locked)
                 Padding(
                   key: const ValueKey('room-composer-locked-slot'),

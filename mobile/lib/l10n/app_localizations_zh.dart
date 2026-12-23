@@ -3675,6 +3675,162 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get discExtCardBadge => '飞书卡片（只读）';
+
+  @override
+  String discExtCardDisabledHint(String label) {
+    return '$label（需在飞书操作）';
+  }
+
+  @override
+  String get discExtCardQuoteInspect => '引用排查';
+
+  @override
+  String get discExtCardPanelDefault => '展开详情';
+
+  @override
+  String discFilterAll(int count) {
+    return '全部（$count）';
+  }
+
+  @override
+  String discFilterAttention(int count) {
+    return '待处理（$count）';
+  }
+
+  @override
+  String discFilterStarred(int count) {
+    return '关键（$count）';
+  }
+
+  @override
+  String get discFilterEmpty => '当前筛选下暂无匹配回合。';
+
+  @override
+  String discTurnIndex(int num) {
+    return '#$num';
+  }
+
+  @override
+  String discChatterSynced(int count) {
+    return '飞书群同步了 $count 条讨论';
+  }
+
+  @override
+  String get discChatterExpand => '展开';
+
+  @override
+  String get discChatterCollapse => '收起';
+
+  @override
+  String get discLarkSource => '飞书群';
+
+  @override
+  String get discLarkSendLocal => '仅本机追问';
+
+  @override
+  String get discLarkSendGroup => '同步发飞书群';
+
+  @override
+  String get discTabTurns => '回合';
+
+  @override
+  String get discTabMemory => '记忆';
+
+  @override
+  String get discTabEnv => '环境';
+
+  @override
+  String get discTabLark => '飞书';
+
+  @override
+  String get discTurnsTitle => '本会话回合';
+
+  @override
+  String get discTurnsEmpty => '暂无回合记录';
+
+  @override
+  String get discMemoryTitle => '长期记忆';
+
+  @override
+  String get discMemorySharedBadge => '跨会话共享';
+
+  @override
+  String discMemoryBudget(String used, String limit) {
+    return '注入预算 $used / $limit';
+  }
+
+  @override
+  String get discMemoryQuickPlaceholder => '快速追加一条长期记忆…';
+
+  @override
+  String get discMemoryEmpty => '暂无长期记忆';
+
+  @override
+  String get discMemorySaveToBot => '记入长期记忆';
+
+  @override
+  String get discMemorySavedNotice => '已记入长期记忆';
+
+  @override
+  String get discSoulTitle => '角色原则';
+
+  @override
+  String get discSoulEmpty => '尚未填写角色原则';
+
+  @override
+  String get discSummaryShortBadge => '仅本会话';
+
+  @override
+  String get discLarkSyncTitle => '群消息同步策略';
+
+  @override
+  String get discLarkSyncChatterLabel => '入站旁听普通群消息';
+
+  @override
+  String get discLarkSyncChatterHint => '未 @ 机器人的同事讨论自动折叠同步，不触发执行';
+
+  @override
+  String get discLarkSyncOutboundHint => '默认仅本机追问不刷屏；需要时可在输入框上方单条开启「同步发飞书群」';
+
+  @override
+  String get discQueuePreempt => '插队';
+
+  @override
+  String discQueueManage(int count) {
+    return '$count 排队';
+  }
+
+  @override
+  String discDeliverableFiles(int count) {
+    return '本轮改动 $count 文件';
+  }
+
+  @override
+  String get discTestPassed => '测试通过';
+
+  @override
+  String get discTestFailed => '测试失败';
+
+  @override
+  String get discPermResolvedAllow => '已允许';
+
+  @override
+  String get discPermResolvedAllowSession => '本会话已允许';
+
+  @override
+  String get discPermResolvedDeny => '已拒绝';
+
+  @override
+  String get discPermSourceDesktop => '桌面端';
+
+  @override
+  String get discPermSourceMobile => '手机端';
+
+  @override
+  String get discPermSourceFeishu => '飞书';
+
+  @override
   String get terminalToggleKeyBar => '快捷按键栏';
 
   @override
@@ -3892,5 +4048,15 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String deskVirtualMovedNamed(String name) {
     return '已将「$name」移入虚拟屏';
+  }
+
+  @override
+  String discReplyPrefix(String summary) {
+    return '回复：$summary';
+  }
+
+  @override
+  String discReplyTo(String author, String summary) {
+    return '回复 $author：$summary';
   }
 }

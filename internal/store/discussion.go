@@ -260,10 +260,11 @@ type Discussion struct {
 	WorkspacePinned bool `json:"workspacePinned,omitempty"`
 	// ParentKey 非空表示该会话派生自另一条会话（用于并行会话树分组）。
 	ParentKey string `json:"parentKey,omitempty"`
-	// Lark、LarkChatType 与 LarkChatName 仅在读取视图/摘要时由活跃 lark_bindings 与飞书配置填充，不独立落盘 discussions 表。
-	Lark         bool   `json:"lark,omitempty"`
-	LarkChatType string `json:"larkChatType,omitempty"`
-	LarkChatName string `json:"larkChatName,omitempty"`
+	// Lark、LarkChatType、LarkChatName 与 LarkSyncChatter 仅在读取视图/摘要时由活跃 lark_bindings 与飞书配置填充，不独立落盘 discussions 表。
+	Lark            bool   `json:"lark,omitempty"`
+	LarkChatType    string `json:"larkChatType,omitempty"`
+	LarkChatName    string `json:"larkChatName,omitempty"`
+	LarkSyncChatter bool   `json:"larkSyncChatter,omitempty"`
 }
 
 // MaxSummary 是讨论摘要的长度上限（UTF-8 字节）：每一轮的上下文都带着它。
@@ -380,25 +381,43 @@ type CardLink struct {
 	URL   string `json:"url"`
 }
 
+// CardTable 表示飞书卡片 2.0 的结构化表格组件（只读快照）。
+type CardTable struct {
+	Columns []string   `json:"columns,omitempty"`
+	Rows    [][]string `json:"rows,omitempty"`
+}
+
+// CardPanel 表示飞书卡片 2.0 的折叠面板组件（默认收起，避免长日志刷屏）。
+type CardPanel struct {
+	Title string `json:"title,omitempty"`
+	Body  string `json:"body,omitempty"`
+}
+
 // ExternalCard 是外部平台（如飞书第三方机器人/应用）发来的只读结构化卡片快照。
 // 卡片内容严格作为不可信数据展示，不承载可伪造回调或可执行按钮。
 type ExternalCard struct {
-	Platform    string      `json:"platform,omitempty"`
-	Source      string      `json:"source,omitempty"`
-	Title       string      `json:"title,omitempty"`
-	Subtitle    string      `json:"subtitle,omitempty"`
-	Body        string      `json:"body,omitempty"`
-	Fields      []CardField `json:"fields,omitempty"`
-	Links       []CardLink  `json:"links,omitempty"`
-	SentAt      *time.Time  `json:"sentAt,omitempty"`
-	MessageID   string      `json:"messageId,omitempty"`
-	MessageURL  string      `json:"messageUrl,omitempty"`
-	TemplateID  string      `json:"templateId,omitempty"`
-	CardID      string      `json:"cardId,omitempty"`
-	Degraded    bool        `json:"degraded,omitempty"`
-	DegradeNote string      `json:"degradeNote,omitempty"`
-	Fallback    string      `json:"fallback,omitempty"`
-	ReadOnly    bool        `json:"readOnly,omitempty"`
+	Platform        string      `json:"platform,omitempty"`
+	Source          string      `json:"source,omitempty"`
+	Title           string      `json:"title,omitempty"`
+	Subtitle        string      `json:"subtitle,omitempty"`
+	HeaderColor     string      `json:"headerColor,omitempty"` // red | orange | yellow | green | blue | purple | grey
+	HeaderTags      []string    `json:"headerTags,omitempty"`  // Card 2.0 header.text_tag_list
+	Body            string      `json:"body,omitempty"`
+	Fields          []CardField `json:"fields,omitempty"`
+	Tables          []CardTable `json:"tables,omitempty"`
+	Panels          []CardPanel `json:"panels,omitempty"`
+	Links           []CardLink  `json:"links,omitempty"`
+	DisabledActions []string    `json:"disabledActions,omitempty"` // 被剥离回调的只读按钮名称
+	Persons         []string    `json:"persons,omitempty"`         // person / person_list 成员名
+	SentAt          *time.Time  `json:"sentAt,omitempty"`
+	MessageID       string      `json:"messageId,omitempty"`
+	MessageURL      string      `json:"messageUrl,omitempty"`
+	TemplateID      string      `json:"templateId,omitempty"`
+	CardID          string      `json:"cardId,omitempty"`
+	Degraded        bool        `json:"degraded,omitempty"`
+	DegradeNote     string      `json:"degradeNote,omitempty"`
+	Fallback        string      `json:"fallback,omitempty"`
+	ReadOnly        bool        `json:"readOnly,omitempty"`
 }
 
 type DiscMessage struct {

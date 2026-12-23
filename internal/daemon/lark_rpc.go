@@ -854,3 +854,42 @@ func (d *Daemon) larkStyleStatus(_ context.Context, raw json.RawMessage) (any, e
 	}
 	return lark.InspectStyleStatus(p.Path), nil
 }
+
+// larkChatSyncSet 切换指定飞书群会话的「入站旁听同步普通群聊消息」开关，并热重载网关。
+func (d *Daemon) larkChatSyncSet(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Discussion       string `json:"discussion,omitempty"`
+		BotID            string `json:"botId,omitempty"`
+		ChatID           string `json:"chatId,omitempty"`
+		SyncGroupChatter bool   `json:"syncGroupChatter"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	botID, chatID := strings.TrimSpace(p.BotID), strings.TrimSpace(p.ChatID)
+	if (botID == "" || chatID == "") && strings.TrimSpace(p.Discussion) != "" {
+		disc, err := d.discussion(p.Discussion)
+		if err != nil {
+			return nil, err
+		}
+		bindings, err := d.store.LarkBindingsByDiscussion(disc.Key)
+		if err != nil || len(bindings) == 0 {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "no active feishu binding for discussion")
+		}
+		botID, chatID = bindings[0].BotID, bindings[0].ChatID
+	}
+	if botID == "" || chatID == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion or botId+chatId required")
+	}
+	if _, err := d.mutateLarkChatOverride(botID, chatID, func(ov *lark.ChatOverride) {
+		ov.SyncGroupChatter = p.SyncGroupChatter
+	}); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
+	d.taskNotify()
+	return map[string]any{
+		"botId":            botID,
+		"chatId":           chatID,
+		"syncGroupChatter": p.SyncGroupChatter,
+	}, nil
+}
