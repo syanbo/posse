@@ -71,6 +71,7 @@ var ReservedCLICommands = map[string]bool{
 	"hook":       true,
 	"statusline": true,
 	"agent":      true,
+	"skill":      true,
 	"web":        true,
 	"plugin":     true,
 	"theme":      true,
