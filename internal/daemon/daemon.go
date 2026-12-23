@@ -1369,6 +1369,8 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("discussion.stop", d.discStop)
 	srv.Handle("discussion.interrupt_prev", d.discInterruptPrev)
 	srv.Handle("discussion.permission.decide", d.discPermissionDecide)
+	srv.Handle("permission.list", d.permissionList)
+	srv.Handle("permission.decide", d.permissionDecide)
 	srv.Handle("discussion.retry", d.discRetry)
 	srv.Handle("discussion.confirm", d.discConfirm)
 	srv.Handle("discussion.isolate", d.discIsolate)

@@ -2742,7 +2742,11 @@ type discPermDecideParams struct {
 }
 
 // discPermissionDecide 从桌面端群聊详情裁决某条挂起的工具权限审批（allow | allow_session | deny）。
+// 禁止任何托管终端子进程调用，防止 agent 绕过 POSSE_TERMINAL_ID 给自己批权限。
 func (d *Daemon) discPermissionDecide(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "discussion.permission.decide"); err != nil {
+		return nil, err
+	}
 	return d.discPermissionDecideFrom(raw, "desktop")
 }
 

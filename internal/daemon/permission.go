@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/rpc"
 )
 
 // PermRequest 是一条挂起等待用户决策的工具权限请求（兼容 Antigravity PreToolUse 与 Claude PermissionRequest）。
@@ -165,6 +166,43 @@ func (h *permissionHub) PendingFor(terminals map[string]bool) []PermRequest {
 	}
 	h.mu.Unlock()
 	slices.SortFunc(out, func(a, b PermRequest) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out
+}
+
+// AllPending 返回全部挂起审批请求（可选按 terminalID 过滤，按创建时间升序）。
+func (h *permissionHub) AllPending(terminalID string) []PermRequest {
+	h.mu.Lock()
+	var out []PermRequest
+	for _, w := range h.waits {
+		if w != nil && (terminalID == "" || w.req.TerminalID == terminalID) {
+			out = append(out, w.req)
+		}
+	}
+	h.mu.Unlock()
+	slices.SortFunc(out, func(a, b PermRequest) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	if out == nil {
+		return []PermRequest{}
+	}
+	return out
+}
+
+// AllResolved 返回近期已裁决审批记录（可选按 terminalID 过滤，按裁决时间升序，最多 50 条）。
+func (h *permissionHub) AllResolved(terminalID string) []ResolvedPerm {
+	h.mu.Lock()
+	var out []ResolvedPerm
+	for _, r := range h.resolved {
+		if terminalID == "" || r.TerminalID == terminalID {
+			out = append(out, r)
+		}
+	}
+	h.mu.Unlock()
+	slices.SortFunc(out, func(a, b ResolvedPerm) int { return a.ResolvedAt.Compare(b.ResolvedAt) })
+	if len(out) > 50 {
+		out = out[len(out)-50:]
+	}
+	if out == nil {
+		return []ResolvedPerm{}
+	}
 	return out
 }
 
@@ -699,4 +737,55 @@ func permArgsFull(args map[string]any) string {
 		return string(r[:maxFull-1]) + "…"
 	}
 	return s
+}
+
+func (d *Daemon) permissionList(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Terminal string `json:"terminal,omitempty"`
+		Resolved bool   `json:"resolved,omitempty"`
+	}
+	if len(raw) > 0 {
+		if err := rpc.Decode(raw, &p); err != nil {
+			return nil, err
+		}
+	}
+	tid := strings.TrimSpace(p.Terminal)
+	res := map[string]any{
+		"pending": d.perms.AllPending(tid),
+	}
+	if p.Resolved {
+		res["resolved"] = d.perms.AllResolved(tid)
+	}
+	return res, nil
+}
+
+// permissionDecide 供本机人工裁决任意挂起工具权限请求；严格拒绝托管终端子进程与 task worker。
+func (d *Daemon) permissionDecide(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "permission.decide"); err != nil {
+		return nil, err
+	}
+	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	var p struct {
+		PermID   string `json:"permId"`
+		Behavior string `json:"behavior"` // allow | allow_session | deny
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.PermID == "" || (p.Behavior != "allow" && p.Behavior != "allow_session" && p.Behavior != "deny") {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid permission decision")
+	}
+	ok := d.perms.Decide(p.PermID, p.Behavior, "desktop")
+	if ok {
+		d.taskNotify()
+	}
+	res := map[string]any{"decided": ok}
+	if !ok {
+		if prev, exists := d.perms.ResolvedStatus(p.PermID); exists {
+			res["resolved"] = prev
+		}
+	}
+	return res, nil
 }

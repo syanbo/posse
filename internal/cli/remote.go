@@ -16,12 +16,11 @@ import (
 
 func cmdRemoteAdd(e *env, args []string) error {
 	fs := flag.NewFlagSet("remote add", flag.ContinueOnError)
-	h := remote.Host{}
-	fs.StringVar(&h.User, "user", "", "")
-	fs.IntVar(&h.Port, "port", 0, "")
-	fs.StringVar(&h.Home, "home", "", "")
-	fs.StringVar(&h.Executable, "executable", "", "")
-	fs.StringVar(&h.ID, "id", "", "")
+	user := fs.String("user", "", "")
+	port := fs.Int("port", 0, "")
+	home := fs.String("home", "", "")
+	executable := fs.String("executable", "", "")
+	id := fs.String("id", "", "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -29,11 +28,30 @@ func cmdRemoteAdd(e *env, args []string) error {
 	if len(pos) != 2 {
 		return errors.New("usage: posse remote add <name> <target> [--user U] [--port N] [--home DIR] [--executable PATH] [--id ID]")
 	}
-	h.Name, h.Target = pos[0], pos[1]
-	if h.ID != "" {
-		if prev, ferr := remote.Find(e.home, h.ID); ferr == nil {
-			h.Icon, h.IconImage = prev.Icon, prev.IconImage
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	var h remote.Host
+	if *id != "" {
+		// 更新已有主机时先读原记录，避免清空 Direct / WoL / 头像等未通过本次旗标传入的字段
+		if prev, ferr := remote.Find(e.home, *id); ferr == nil {
+			h = prev
+		} else {
+			h.ID = *id
 		}
+	}
+	h.Name, h.Target = pos[0], pos[1]
+	if set["user"] {
+		h.User = *user
+	}
+	if set["port"] {
+		h.Port = *port
+	}
+	if set["home"] {
+		h.Home = *home
+	}
+	if set["executable"] {
+		h.Executable = *executable
 	}
 	h, err = remote.Put(e.home, h)
 	if err != nil {
