@@ -620,6 +620,19 @@ func (d *Daemon) applyBotChatConfig(ctx context.Context, caller, discKey string,
 	}
 	if permPtr != nil {
 		next.Permission = normalizeMemberPermission(*permPtr)
+		if next.Permission == store.BotPermSkip {
+			effectivePrev := targetMember.Permission
+			if effectivePrev == "" && disc.BotID != "" {
+				if b, berr := d.store.Bot(disc.BotID); berr == nil {
+					effectivePrev = b.Permission
+				}
+			}
+			if effectivePrev != store.BotPermSkip {
+				if err := d.deskRejectTerminalPeer(ctx, "bot.chat.config (permission=skip)"); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	if next.Permission == store.BotPermReadOnly && !agent.SupportsHardReadOnly(targetMember.Agent) {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", targetMember.Agent)

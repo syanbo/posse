@@ -99,3 +99,98 @@ func TestPermissionDecideRejectsTerminalPeer(t *testing.T) {
 		t.Fatalf("resolved = %+v, want [%s allow]", resolved, req.ID)
 	}
 }
+
+func TestBotSkipEscalationRejectedFromTerminalPeer(t *testing.T) {
+	d, w := newTestDaemon(t)
+	ctx := context.Background()
+
+	// 启动一个普通非只读托管终端，模拟终端内运行的 agent
+	d.handoff.startMu.RLock()
+	s, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch stub terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{s}, time.Second) })
+
+	termCtx := rpc.WithPeerPID(ctx, s.Pid())
+	guiCtx := rpc.WithPeerPID(ctx, os.Getpid())
+
+	// 1. 终端子进程禁止新建 permission=skip 的机器人
+	_, err = d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+		Name:       "SkipBot",
+		Agent:      "claude",
+		Permission: store.BotPermSkip,
+	}))
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("terminal creating skip bot = %v, want permission_denied", err)
+	}
+
+	// 2. 终端子进程可创建 ask 机器人，但禁止将其提权到 skip
+	askRes, err := d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+		Name:       "AskBot",
+		Agent:      "claude",
+		Permission: store.BotPermAsk,
+	}))
+	if err != nil {
+		t.Fatalf("terminal creating ask bot: %v", err)
+	}
+	askBot := askRes.(roleSaveResult).Bot
+
+	_, err = d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+		ID:         askBot.ID,
+		Name:       askBot.Name,
+		Agent:      "claude",
+		Permission: store.BotPermSkip,
+	}))
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("terminal escalating ask->skip = %v, want permission_denied", err)
+	}
+
+	// 3. 人工/GUI 可创建 skip 机器人；此后终端子进程修改其描述（保持 skip）或降权到 ask 均允许
+	skipRes, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+		Name:       "HumanSkipBot",
+		Agent:      "claude",
+		Permission: store.BotPermSkip,
+	}))
+	if err != nil {
+		t.Fatalf("GUI creating skip bot: %v", err)
+	}
+	skipBot := skipRes.(roleSaveResult).Bot
+
+	if _, err := d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+		ID:          skipBot.ID,
+		Name:        skipBot.Name,
+		Description: "updated by agent",
+		Agent:       "claude",
+		Permission:  store.BotPermSkip,
+	})); err != nil {
+		t.Fatalf("terminal editing non-permission field on existing skip bot failed: %v", err)
+	}
+	if _, err := d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+		ID:         skipBot.ID,
+		Name:       skipBot.Name,
+		Agent:      "claude",
+		Permission: store.BotPermAsk,
+	})); err != nil {
+		t.Fatalf("terminal downgrading skip->ask failed: %v", err)
+	}
+
+	// 4. bot.chat.config：终端子进程禁止将 ask 机器人直聊提权到 skip，GUI 允许
+	openRaw, _ := json.Marshal(map[string]any{"role": askBot.ID, "workspaceId": w.ID})
+	openRes, err := d.roleChatOpen(guiCtx, openRaw)
+	if err != nil {
+		t.Fatalf("roleChatOpen: %v", err)
+	}
+	discKey := openRes.(map[string]any)["discussion"].(store.Discussion).Key
+
+	escRaw, _ := json.Marshal(map[string]any{"discussion": discKey, "permission": store.BotPermSkip})
+	_, err = d.roleChatConfig(termCtx, escRaw)
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("terminal escalating bot chat to skip = %v, want permission_denied", err)
+	}
+	if _, err := d.roleChatConfig(guiCtx, escRaw); err != nil {
+		t.Fatalf("GUI escalating bot chat to skip failed: %v", err)
+	}
+}

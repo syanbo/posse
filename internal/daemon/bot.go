@@ -244,6 +244,21 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	// 禁止托管终端子进程新建 skip 机器人或把非 skip 机器人提权到 skip；
+	// 已有 skip 机器人编辑描述/模型等其他字段或降权到 ask/readonly 仍放行。
+	if role.Permission == store.BotPermSkip {
+		alreadySkip := false
+		if role.ID != "" {
+			if cur, cerr := d.store.Bot(role.ID); cerr == nil && cur.Permission == store.BotPermSkip {
+				alreadySkip = true
+			}
+		}
+		if !alreadySkip {
+			if err := d.deskRejectTerminalPeer(ctx, "bot.save (permission=skip)"); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if p.Soul != nil && len(normalizeRoleText(*p.Soul)) > maxRoleSoulBytes {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role soul is too long")
 	}
