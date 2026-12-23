@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"posse/internal/plugin"
 	"posse/internal/vt"
+	"posse/locales"
 )
 
 func TestPluginThemeHotSwitchAndFallback(t *testing.T) {
@@ -563,5 +565,160 @@ func TestSurfaceThrottlePresetLabel(t *testing.T) {
 		if got := throttlePresetLabel(m, tc.in); got != tc.want {
 			t.Errorf("throttlePresetLabel(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestPluginSettingsStableLayoutAndSignalIsolation(t *testing.T) {
+	a := previewApp(t)
+	a.home = t.TempDir()
+	a.plugins.loaded = true
+	a.plugins.updatesChecked = true
+	a.plugins.scripts = []plugin.Script{{
+		Name:        "check-usage.sh",
+		Title:       "Check Usage",
+		Description: "Quick summary script",
+	}}
+	a.openSettingsRoute(settingsRoutePlugins)
+
+	m := locales.In("zh-Hans")
+	tt := newTester(a.settingsWindowView, settingsWindowWidth, 720)
+	settle(tt)
+
+	scriptsHead, ok := tt.Find(m.PluginsScriptsTitle())
+	if !ok {
+		t.Fatalf("scripts section title %q not found in %v", m.PluginsScriptsTitle(), tt.Texts())
+	}
+	baseY := scriptsHead.Y
+
+	assertScriptsStable := func(stage string) {
+		t.Helper()
+		cur, ok := tt.Find(m.PluginsScriptsTitle())
+		if !ok {
+			t.Fatalf("[%s] scripts section title missing", stage)
+		}
+		if math.Abs(float64(cur.Y-baseY)) > 0.5 {
+			t.Fatalf("[%s] scripts section shifted vertically: baseY=%v curY=%v (delta=%v)", stage, baseY, cur.Y, cur.Y-baseY)
+		}
+	}
+
+	// 1. 安装中态：定宽按钮与就地状态文字不引起下方区域垂直位移
+	installBtnBefore, ok := tt.Find(m.PluginsInstall())
+	if !ok {
+		t.Fatalf("install button not found: %v", tt.Texts())
+	}
+	a.plugins.busyID = plugin.OfficialAndroid
+	a.markPluginsDirty()
+	settle(tt)
+	installingBtn, ok := tt.Find(m.PluginsInstalling())
+	if !ok {
+		t.Fatalf("installing button not found: %v", tt.Texts())
+	}
+	if math.Abs(float64(installingBtn.W-installBtnBefore.W)) > 1.0 {
+		t.Fatalf("install button width jumped: before=%v after=%v", installBtnBefore.W, installingBtn.W)
+	}
+	assertScriptsStable("installing")
+
+	// 2. 安装超时报错：就地展示红字与重试/关闭，不往顶部插大卡片，下方零位移
+	a.plugins.busyID = ""
+	a.plugins.setItemErr(plugin.OfficialAndroid, "网络请求超时，请检查网络或系统代理设置")
+	a.markPluginsDirty()
+	settle(tt)
+	if !tt.HasText("网络请求超时，请检查网络或系统代理设置") || !tt.HasText(m.CommonRetry()) {
+		t.Fatalf("inline row error or retry missing: %v", tt.Texts())
+	}
+	assertScriptsStable("install-error")
+
+	// 点关闭按钮就地清除行错误
+	if err := tt.Click(m.CommonClose()); err != nil {
+		t.Fatalf("click dismiss row error: %v", err)
+	}
+	settle(tt)
+	if a.plugins.itemErr[plugin.OfficialAndroid] != "" {
+		t.Fatalf("expected row error cleared after dismiss, got %q", a.plugins.itemErr[plugin.OfficialAndroid])
+	}
+	assertScriptsStable("dismiss-error")
+
+	// 3. 官方插件安装完成 + 异步运行态 + 发现新版回填：
+	//    原地保持在官方插件分组，右侧固定 2 槽（主按钮「更新」+ ⋯ 菜单），不跨区搬家且下方零位移
+	a.plugins.plugins = []plugin.Installed{{
+		Manifest: plugin.Manifest{
+			SchemaVersion: plugin.CurrentSchemaVersion,
+			ID:            plugin.OfficialAndroid,
+			Name:          "Android Device & Mirror",
+			NameZh:        m.PluginsOfficialAndroidName(),
+			DescriptionZh: m.PluginsOfficialAndroidDesc(),
+			Version:       "0.2.3",
+		},
+		Dir:   filepath.Join(plugin.PluginsDir(a.home), plugin.OfficialAndroid),
+		State: plugin.EntryState{Enabled: true, Source: "official"},
+	}}
+	a.plugins.statuses = map[string]plugin.RuntimeStatus{
+		plugin.OfficialAndroid: {ID: plugin.OfficialAndroid, Running: true, MemoryKB: 24576},
+	}
+	a.plugins.updates = map[string]plugin.ReleaseManifest{
+		plugin.OfficialAndroid: {ID: plugin.OfficialAndroid, Version: "0.2.6"},
+	}
+	a.plugins.updateNotice = m.PluginsUpdatesFound(1)
+	a.markPluginsDirty()
+	settle(tt)
+	if !tt.HasText(m.PluginsUpdate()) || !tt.HasText(m.PluginsUpdateAvailable("0.2.6")) {
+		t.Fatalf("expected Plan A update button & badge: %v", tt.Texts())
+	}
+	if tt.HasText(m.PluginsStop()) || tt.HasText(m.PluginsRemove()) {
+		t.Fatalf("stop/remove should be tucked inside overflow menu, not inline: %v", tt.Texts())
+	}
+	assertScriptsStable("installed-running-with-update")
+
+	// 4. 运行脚本状态与输出就地展示在脚本区标题栏，零垂直位移
+	a.plugins.runningScript = "check-usage.sh"
+	a.markPluginsDirty()
+	settle(tt)
+	if !tt.HasText(m.PluginsRunningScript()) {
+		t.Fatalf("expected running script button label: %v", tt.Texts())
+	}
+	assertScriptsStable("script-running")
+
+	a.plugins.runningScript = ""
+	a.plugins.scriptNotice = "Codex 82%"
+	a.markPluginsDirty()
+	settle(tt)
+	if !tt.HasText("Codex 82%") {
+		t.Fatalf("expected inline script output: %v", tt.Texts())
+	}
+	assertScriptsStable("script-output")
+
+	// 5. 信号隔离：主窗口 markDirty() 与 markSettingsDirty() 不推进 pluginsSig；
+	//    静默检查更新期间按钮保持「检查更新」不闪烁也不卡死在「检查中…」
+	a.plugins.checkingUpdates = true
+	a.plugins.manualCheckBusy = false
+	a.markPluginsDirty()
+	settle(tt)
+	if !tt.HasText(m.PluginsCheckUpdates()) || tt.HasText(m.PluginsCheckingUpdates()) {
+		t.Fatalf("silent update check should keep button label %q, texts=%v", m.PluginsCheckUpdates(), tt.Texts())
+	}
+	a.plugins.checkingUpdates = false
+	beforePluginsRev := a.sigs.pluginsSig().Peek()
+	for range 3 {
+		a.markDirty()
+		settle(tt)
+		a.markSettingsDirty()
+		settle(tt)
+	}
+	if afterPluginsRev := a.sigs.pluginsSig().Peek(); afterPluginsRev != beforePluginsRev {
+		t.Fatalf("background markDirty/markSettingsDirty bumped pluginsSig: before=%d after=%d", beforePluginsRev, afterPluginsRev)
+	}
+	assertScriptsStable("after-background-dirty")
+
+	// 6. 打开 ⋯ 更多菜单点击卸载，应弹出二次确认对话框
+	if err := tt.Click(m.PluginsMoreActions()); err != nil {
+		t.Fatalf("open overflow menu: %v", err)
+	}
+	settle(tt)
+	if err := tt.Click(m.PluginsRemove()); err != nil {
+		t.Fatalf("click remove in overflow menu: %v", err)
+	}
+	settle(tt)
+	if !a.settings.confirming || !tt.HasText(m.PluginsRemoveConfirmTitle(m.PluginsOfficialAndroidName())) {
+		t.Fatalf("expected remove confirmation dialog: confirming=%v texts=%v", a.settings.confirming, tt.Texts())
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -72,12 +73,21 @@ type pluginNewScriptDialog struct {
 type pluginHostState struct {
 	loaded            bool
 	busyID            string
+	stoppingID        string
 	err               string
-	notice            string
+	itemErr           map[string]string
+	updateNotice      string
+	updateNoticeErr   bool
+	runningScript     string
+	scriptNotice      string
+	scriptNoticeErr   bool
 	plugins           []plugin.Installed
 	statuses          map[string]plugin.RuntimeStatus
+	statusFetching    bool
+	statusPending     bool
 	updates           map[string]plugin.ReleaseManifest
 	checkingUpdates   bool
+	manualCheckBusy   bool
 	updatesChecked    bool
 	scripts           []plugin.Script
 	lightList         []pluginThemeOption
@@ -114,6 +124,8 @@ func (a *app) loadPluginsAndThemes() {
 	reg, err := plugin.NewRegistry(owner.home)
 	if err != nil {
 		ph.err = errtext.Text(err)
+	} else {
+		ph.err = ""
 	}
 	if reg != nil {
 		ph.plugins = reg.List()
@@ -965,12 +977,20 @@ func (a *app) syncTerminalThemes(light, dark interface{}) {
 	owner.invalidateAllWindows()
 }
 
-// refreshPluginStatuses 异步向本机 possed 拉取运行中插件的实时 PID、内存与待审批列表。
+// refreshPluginStatuses 异步向本机 possed 拉取运行中插件的实时 PID、内存与待审批列表；
+// 合并并发重复请求，并在快照未变化时跳过 UI 刷新以防页面抖动。
 func (a *app) refreshPluginStatuses() {
 	owner := a.windowOwner()
 	if owner.c == nil || owner.c.Remote {
 		return
 	}
+	ph := &owner.plugins
+	if ph.statusFetching {
+		ph.statusPending = true
+		return
+	}
+	ph.statusFetching = true
+	ph.statusPending = false
 	c := owner.baseClient()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -981,15 +1001,24 @@ func (a *app) refreshPluginStatuses() {
 				Status plugin.RuntimeStatus `json:"status"`
 			} `json:"plugins"`
 		}
-		if err := c.Call(ctx, "plugin.list", nil, &listRes); err != nil {
-			return
+		err := c.Call(ctx, "plugin.list", nil, &listRes)
+		var stMap map[string]plugin.RuntimeStatus
+		if err == nil {
+			stMap = make(map[string]plugin.RuntimeStatus, len(listRes.Plugins))
+			for _, it := range listRes.Plugins {
+				stMap[it.ID] = it.Status
+			}
 		}
-		stMap := make(map[string]plugin.RuntimeStatus, len(listRes.Plugins))
-		for _, it := range listRes.Plugins {
-			stMap[it.ID] = it.Status
-		}
-		owner.runOnMain(func() {
-			owner.plugins.statuses = stMap
+		owner.runOnMainQuiet(func() {
+			owner.plugins.statusFetching = false
+			if err == nil && !maps.Equal(owner.plugins.statuses, stMap) {
+				owner.plugins.statuses = stMap
+				owner.markPluginsDirty()
+			}
+			if owner.plugins.statusPending {
+				owner.plugins.statusPending = false
+				owner.refreshPluginStatuses()
+			}
 		})
 	}()
 }
@@ -1058,10 +1087,12 @@ func (a *app) readPluginEvents(ctx context.Context, conn interface{ Close() erro
 		}
 		switch ev.Event {
 		case "plugin.reloaded", "plugin.stateChanged", "plugin.configChanged":
-			a.runOnMain(func() {
+			a.runOnMainQuiet(func() {
 				a.loadPluginsAndThemes()
 				a.refreshPluginStatuses()
 				a.refreshPluginDevices()
+				a.markPluginsDirty()
+				a.markDeviceDirty()
 			})
 		case "device.changed":
 			a.runOnMain(func() {
@@ -1156,6 +1187,32 @@ func (a *app) runOnMainQuiet(fn func()) {
 	owner.updateScoped(func() {}, fn)
 }
 
+func (ph *pluginHostState) setItemErr(id, msg string) {
+	if ph.itemErr == nil {
+		ph.itemErr = map[string]string{}
+	}
+	ph.itemErr[id] = msg
+}
+
+func (ph *pluginHostState) clearItemErr(id string) {
+	if ph.itemErr != nil {
+		delete(ph.itemErr, id)
+	}
+}
+
+func pluginUpdatesEqual(a, b map[string]plugin.ReleaseManifest) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || va.Version != vb.Version || va.ID != vb.ID {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *app) runPluginBusyOp(id string, timeout time.Duration, clearNotice, reloadOnErr bool, work func(ctx context.Context, c *clientRef, home string) error) {
 	owner := a.windowOwner()
 	ph := &owner.plugins
@@ -1163,25 +1220,31 @@ func (a *app) runPluginBusyOp(id string, timeout time.Duration, clearNotice, rel
 		return
 	}
 	ph.busyID = id
-	ph.err = ""
+	ph.clearItemErr(id)
 	if clearNotice {
-		ph.notice = ""
+		ph.updateNotice = ""
+		ph.updateNoticeErr = false
 	}
+	owner.markPluginsDirty()
 	home := owner.home
 	c := owner.baseClient()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		err := work(ctx, c, home)
-		owner.runOnMain(func() {
+		owner.runOnMainQuiet(func() {
 			owner.plugins.busyID = ""
 			if err != nil {
-				owner.plugins.err = errtext.Text(err)
+				owner.plugins.setItemErr(id, errtext.Text(err))
+			} else {
+				owner.plugins.clearItemErr(id)
 			}
 			if err == nil || reloadOnErr {
 				owner.loadPluginsAndThemes()
 				owner.refreshPluginStatuses()
+				owner.markDeviceDirty()
 			}
+			owner.markPluginsDirty()
 		})
 	}()
 }
@@ -1190,6 +1253,13 @@ func (a *app) checkOfficialPluginUpdates(manual bool) {
 	owner := a.windowOwner()
 	ph := &owner.plugins
 	if ph.checkingUpdates {
+		// 后台静默检查尚未返回时用户主动点击，直接复用本次在途请求并在完成后展示内联结果。
+		if manual && !ph.manualCheckBusy {
+			ph.manualCheckBusy = true
+			ph.updateNotice = ""
+			ph.updateNoticeErr = false
+			owner.markPluginsDirty()
+		}
 		return
 	}
 	installed := make([]plugin.Installed, len(ph.plugins))
@@ -1204,35 +1274,58 @@ func (a *app) checkOfficialPluginUpdates(manual bool) {
 	if !hasCheckable {
 		ph.updatesChecked = true
 		if manual {
-			ph.notice = L().PluginsUpToDate()
-			owner.markDirty()
+			ph.updateNotice = L().PluginsUpToDate()
+			ph.updateNoticeErr = false
+			owner.markPluginsDirty()
 		}
 		return
 	}
 	ph.checkingUpdates = true
 	ph.updatesChecked = true
 	if manual {
-		ph.err = ""
-		ph.notice = ""
-		owner.markDirty()
+		ph.manualCheckBusy = true
+		ph.updateNotice = ""
+		ph.updateNoticeErr = false
+		owner.markPluginsDirty()
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		found, err := plugin.CheckOfficialUpdates(ctx, installed, plugin.OfficialCatalog(), "", nil)
-		owner.runOnMain(func() {
+		owner.runOnMainQuiet(func() {
+			wasManual := owner.plugins.manualCheckBusy
 			owner.plugins.checkingUpdates = false
+			owner.plugins.manualCheckBusy = false
+			changed := false
 			if len(found) > 0 {
-				owner.plugins.updates = found
-			} else if err == nil {
-				owner.plugins.updates = nil
-			}
-			if manual {
-				if err != nil {
-					owner.plugins.err = errtext.Text(err)
-				} else if len(found) == 0 {
-					owner.plugins.notice = L().PluginsUpToDate()
+				if !pluginUpdatesEqual(owner.plugins.updates, found) {
+					owner.plugins.updates = found
+					changed = true
 				}
+			} else if err == nil && len(owner.plugins.updates) > 0 {
+				owner.plugins.updates = nil
+				changed = true
+			}
+			if manual || wasManual {
+				if err != nil {
+					owner.plugins.updateNotice = errtext.Text(err)
+					owner.plugins.updateNoticeErr = true
+				} else if len(found) == 0 {
+					owner.plugins.updateNotice = L().PluginsUpToDate()
+					owner.plugins.updateNoticeErr = false
+				} else {
+					owner.plugins.updateNotice = L().PluginsUpdatesFound(len(found))
+					owner.plugins.updateNoticeErr = false
+				}
+				owner.markPluginsDirty()
+				return
+			}
+			if changed {
+				if len(found) > 0 {
+					owner.plugins.updateNotice = L().PluginsUpdatesFound(len(found))
+					owner.plugins.updateNoticeErr = false
+				}
+				owner.markPluginsDirty()
 			}
 		})
 	}()
@@ -1249,7 +1342,8 @@ func (a *app) updateOfficialPlugin(entry plugin.OfficialEntry) {
 func (a *app) installOrUpdateOfficialPlugin(entry plugin.OfficialEntry, isUpdate bool) {
 	owner := a.windowOwner()
 	var installed plugin.Installed
-	a.runPluginBusyOp(entry.ID, 2*time.Minute, true, false, func(ctx context.Context, c *clientRef, home string) error {
+	// manifest 有 20s 子超时，大包流式下载另有 30s 停滞保护，外层放宽至 5 分钟以免慢网速被提前截断。
+	a.runPluginBusyOp(entry.ID, 5*time.Minute, true, false, func(ctx context.Context, c *clientRef, home string) error {
 		reg, err := plugin.NewRegistry(home)
 		if err == nil {
 			installed, err = plugin.InstallOfficial(ctx, reg, entry, "", nil, func(id string) error {
@@ -1261,11 +1355,13 @@ func (a *app) installOrUpdateOfficialPlugin(entry plugin.OfficialEntry, isUpdate
 		}
 		if err == nil {
 			_ = c.Call(ctx, "plugin.reload", map[string]string{"id": entry.ID}, nil)
-			owner.runOnMain(func() {
+			owner.runOnMainQuiet(func() {
 				delete(owner.plugins.updates, entry.ID)
 				if isUpdate && installed.Manifest.Version != "" {
-					owner.plugins.notice = L().PluginsUpdatedNotice(installed.Manifest.DisplayName(isChineseLocale()), installed.Manifest.Version)
+					owner.plugins.updateNotice = L().PluginsUpdatedNotice(installed.Manifest.DisplayName(isChineseLocale()), installed.Manifest.Version)
+					owner.plugins.updateNoticeErr = false
 				}
+				owner.markPluginsDirty()
 			})
 		}
 		return err
@@ -1284,12 +1380,26 @@ func (a *app) setPluginEnabled(id string, enabled bool) {
 
 func (a *app) stopPluginProcess(id string) {
 	owner := a.windowOwner()
+	if owner.plugins.stoppingID == id {
+		return
+	}
+	owner.plugins.stoppingID = id
+	owner.markPluginsDirty()
 	c := owner.baseClient()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
-		owner.runOnMain(func() { owner.refreshPluginStatuses() })
+		err := c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
+		owner.runOnMainQuiet(func() {
+			if owner.plugins.stoppingID == id {
+				owner.plugins.stoppingID = ""
+			}
+			if err != nil {
+				owner.plugins.setItemErr(id, errtext.Text(err))
+			}
+			owner.refreshPluginStatuses()
+			owner.markPluginsDirty()
+		})
 	}()
 }
 
@@ -1311,8 +1421,10 @@ func (a *app) removePluginByID(id string) {
 		}
 		_ = c.Call(ctx, "plugin.reload", map[string]string{"id": id}, nil)
 		if err == nil {
-			owner.runOnMain(func() {
+			owner.runOnMainQuiet(func() {
 				delete(owner.plugins.updates, id)
+				owner.plugins.clearItemErr(id)
+				owner.markPluginsDirty()
 			})
 		}
 		return err
@@ -1321,6 +1433,13 @@ func (a *app) removePluginByID(id string) {
 
 func (a *app) runUserScript(sc plugin.Script) {
 	owner := a.windowOwner()
+	if owner.plugins.runningScript != "" {
+		return
+	}
+	owner.plugins.runningScript = sc.Name
+	owner.plugins.scriptNotice = ""
+	owner.plugins.scriptNoticeErr = false
+	owner.markPluginsDirty()
 	home := owner.home
 	sock := owner.c.Socket
 	go func() {
@@ -1334,12 +1453,16 @@ func (a *app) runUserScript(sc plugin.Script) {
 			Stdout:     &outBuf,
 			Stderr:     &outBuf,
 		})
-		owner.runOnMain(func() {
+		owner.runOnMainQuiet(func() {
+			owner.plugins.runningScript = ""
 			if err != nil {
-				owner.plugins.err = errtext.Text(err)
+				owner.plugins.scriptNotice = errtext.Text(err)
+				owner.plugins.scriptNoticeErr = true
 			} else if msg := strings.TrimSpace(outBuf.String()); msg != "" {
-				owner.plugins.notice = msg
+				owner.plugins.scriptNotice = msg
+				owner.plugins.scriptNoticeErr = false
 			}
+			owner.markPluginsDirty()
 		})
 	}()
 }
@@ -1350,11 +1473,12 @@ func (a *app) openLocalDir(dir string) {
 }
 
 func (a *app) finishPluginAdd(dlg *pluginAddDialog, err error, onSuccess func()) {
-	a.runOnMain(func() {
+	a.runOnMainQuiet(func() {
 		if a.plugins.addDlg == dlg {
 			dlg.busy = false
 			if err != nil {
 				dlg.err = errtext.Text(err)
+				a.markPluginsDirty()
 				return
 			}
 			a.plugins.addDlg = nil
@@ -1362,6 +1486,8 @@ func (a *app) finishPluginAdd(dlg *pluginAddDialog, err error, onSuccess func())
 		a.plugins.err = ""
 		a.loadPluginsAndThemes()
 		a.refreshPluginStatuses()
+		a.markPluginsDirty()
+		a.markDeviceDirty()
 		if onSuccess != nil {
 			onSuccess()
 		}
@@ -1379,7 +1505,7 @@ func (a *app) runPluginAddInstall(install func(ctx context.Context, reg *plugin.
 	home := owner.home
 	c := owner.baseClient()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		reg, err := plugin.NewRegistry(home)
 		var inst plugin.Installed

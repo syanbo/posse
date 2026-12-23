@@ -3079,5 +3079,15 @@
   "snippetsDefaultSummaryTitle": "总结改动与验证",
   "snippetsDefaultSummaryText": "简洁总结这次改了哪些文件、核心原因和已执行的验证结果；如果有未验证项或遗留风险请单独列出。",
   "discReplyPrefix": "回复：{summary}",
-  "discReplyTo": "回复 {author}：{summary}"
+  "discReplyTo": "回复 {author}：{summary}",
+  "pluginsOfficialTitle": "官方插件",
+  "pluginsThirdPartyEmpty": "暂无第三方插件，点右上角「添加插件」安装。",
+  "pluginsUpdate": "更新",
+  "pluginsUpdateAvailable": "有新版 {version}",
+  "pluginsMoreActions": "更多操作",
+  "pluginsRemoveConfirmTitle": "卸载「{name}」？",
+  "pluginsRemoveConfirmBody": "卸载后将移除插件文件并停止后台进程，可随时重新安装。",
+  "pluginsStatusInstalling": "正在下载并校验安装包…",
+  "pluginsRunningScript": "运行中…",
+  "pluginsUpdatesFound": "{count, plural, other {发现 # 个可用更新}}"
 }

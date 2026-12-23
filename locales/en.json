@@ -15860,5 +15860,60 @@
         "type": "String"
       }
     }
+  },
+  "pluginsOfficialTitle": "Official Plugins",
+  "@pluginsOfficialTitle": {
+    "description": "Section title for built-in official optional plugins."
+  },
+  "pluginsThirdPartyEmpty": "No custom plugins yet. Click Add Plugin to install one.",
+  "@pluginsThirdPartyEmpty": {
+    "description": "Empty state copy in the custom installed plugins card."
+  },
+  "pluginsUpdate": "Update",
+  "@pluginsUpdate": {
+    "description": "Compact primary button label to update an official plugin."
+  },
+  "pluginsUpdateAvailable": "Update {version}",
+  "@pluginsUpdateAvailable": {
+    "description": "Badge showing an available newer version on a plugin row.",
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsMoreActions": "More actions",
+  "@pluginsMoreActions": {
+    "description": "Accessibility label and tooltip for the plugin row overflow menu button."
+  },
+  "pluginsRemoveConfirmTitle": "Remove {name}?",
+  "@pluginsRemoveConfirmTitle": {
+    "description": "Confirmation dialog title before uninstalling a plugin.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsRemoveConfirmBody": "This removes the plugin files and stops its background process. You can reinstall it anytime.",
+  "@pluginsRemoveConfirmBody": {
+    "description": "Confirmation dialog body before uninstalling a plugin."
+  },
+  "pluginsStatusInstalling": "Downloading and verifying…",
+  "@pluginsStatusInstalling": {
+    "description": "Inline status text shown while downloading and installing a plugin."
+  },
+  "pluginsRunningScript": "Running…",
+  "@pluginsRunningScript": {
+    "description": "Button label shown while a user script is running."
+  },
+  "pluginsUpdatesFound": "{count, plural, one {1 update available} other {# updates available}}",
+  "@pluginsUpdatesFound": {
+    "description": "Inline status text shown in the Official Plugins header when updates are found.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }

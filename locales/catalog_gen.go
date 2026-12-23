@@ -51164,3 +51164,165 @@ func DiscReplyTo(author string, summary string) string {
 func (msgs Messages) DiscReplyTo(author string, summary string) string {
 	return Catalog.Format(msgs.locale, "discReplyTo", map[string]any{"author": author, "summary": summary})
 }
+
+// PluginsOfficialTitle says "Official Plugins"
+// in the language the app shows.
+//
+// Section title for built-in official optional plugins.
+func PluginsOfficialTitle() string {
+	return Catalog.Say("pluginsOfficialTitle", nil)
+}
+
+// PluginsOfficialTitle says "Official Plugins"
+// in the language of msgs.
+//
+// Section title for built-in official optional plugins.
+func (msgs Messages) PluginsOfficialTitle() string {
+	return Catalog.Format(msgs.locale, "pluginsOfficialTitle", nil)
+}
+
+// PluginsThirdPartyEmpty says "No custom plugins yet. Click Add Plugin to install one."
+// in the language the app shows.
+//
+// Empty state copy in the custom installed plugins card.
+func PluginsThirdPartyEmpty() string {
+	return Catalog.Say("pluginsThirdPartyEmpty", nil)
+}
+
+// PluginsThirdPartyEmpty says "No custom plugins yet. Click Add Plugin to install one."
+// in the language of msgs.
+//
+// Empty state copy in the custom installed plugins card.
+func (msgs Messages) PluginsThirdPartyEmpty() string {
+	return Catalog.Format(msgs.locale, "pluginsThirdPartyEmpty", nil)
+}
+
+// PluginsUpdate says "Update"
+// in the language the app shows.
+//
+// Compact primary button label to update an official plugin.
+func PluginsUpdate() string {
+	return Catalog.Say("pluginsUpdate", nil)
+}
+
+// PluginsUpdate says "Update"
+// in the language of msgs.
+//
+// Compact primary button label to update an official plugin.
+func (msgs Messages) PluginsUpdate() string {
+	return Catalog.Format(msgs.locale, "pluginsUpdate", nil)
+}
+
+// PluginsUpdateAvailable says "Update {version}"
+// in the language the app shows.
+//
+// Badge showing an available newer version on a plugin row.
+func PluginsUpdateAvailable(version string) string {
+	return Catalog.Say("pluginsUpdateAvailable", map[string]any{"version": version})
+}
+
+// PluginsUpdateAvailable says "Update {version}"
+// in the language of msgs.
+//
+// Badge showing an available newer version on a plugin row.
+func (msgs Messages) PluginsUpdateAvailable(version string) string {
+	return Catalog.Format(msgs.locale, "pluginsUpdateAvailable", map[string]any{"version": version})
+}
+
+// PluginsMoreActions says "More actions"
+// in the language the app shows.
+//
+// Accessibility label and tooltip for the plugin row overflow menu button.
+func PluginsMoreActions() string {
+	return Catalog.Say("pluginsMoreActions", nil)
+}
+
+// PluginsMoreActions says "More actions"
+// in the language of msgs.
+//
+// Accessibility label and tooltip for the plugin row overflow menu button.
+func (msgs Messages) PluginsMoreActions() string {
+	return Catalog.Format(msgs.locale, "pluginsMoreActions", nil)
+}
+
+// PluginsRemoveConfirmTitle says "Remove {name}?"
+// in the language the app shows.
+//
+// Confirmation dialog title before uninstalling a plugin.
+func PluginsRemoveConfirmTitle(name string) string {
+	return Catalog.Say("pluginsRemoveConfirmTitle", map[string]any{"name": name})
+}
+
+// PluginsRemoveConfirmTitle says "Remove {name}?"
+// in the language of msgs.
+//
+// Confirmation dialog title before uninstalling a plugin.
+func (msgs Messages) PluginsRemoveConfirmTitle(name string) string {
+	return Catalog.Format(msgs.locale, "pluginsRemoveConfirmTitle", map[string]any{"name": name})
+}
+
+// PluginsRemoveConfirmBody says "This removes the plugin files and stops its background process. You can reinstall it anytime."
+// in the language the app shows.
+//
+// Confirmation dialog body before uninstalling a plugin.
+func PluginsRemoveConfirmBody() string {
+	return Catalog.Say("pluginsRemoveConfirmBody", nil)
+}
+
+// PluginsRemoveConfirmBody says "This removes the plugin files and stops its background process. You can reinstall it anytime."
+// in the language of msgs.
+//
+// Confirmation dialog body before uninstalling a plugin.
+func (msgs Messages) PluginsRemoveConfirmBody() string {
+	return Catalog.Format(msgs.locale, "pluginsRemoveConfirmBody", nil)
+}
+
+// PluginsStatusInstalling says "Downloading and verifying…"
+// in the language the app shows.
+//
+// Inline status text shown while downloading and installing a plugin.
+func PluginsStatusInstalling() string {
+	return Catalog.Say("pluginsStatusInstalling", nil)
+}
+
+// PluginsStatusInstalling says "Downloading and verifying…"
+// in the language of msgs.
+//
+// Inline status text shown while downloading and installing a plugin.
+func (msgs Messages) PluginsStatusInstalling() string {
+	return Catalog.Format(msgs.locale, "pluginsStatusInstalling", nil)
+}
+
+// PluginsRunningScript says "Running…"
+// in the language the app shows.
+//
+// Button label shown while a user script is running.
+func PluginsRunningScript() string {
+	return Catalog.Say("pluginsRunningScript", nil)
+}
+
+// PluginsRunningScript says "Running…"
+// in the language of msgs.
+//
+// Button label shown while a user script is running.
+func (msgs Messages) PluginsRunningScript() string {
+	return Catalog.Format(msgs.locale, "pluginsRunningScript", nil)
+}
+
+// PluginsUpdatesFound says "{count, plural, one {1 update available} other {# updates available}}"
+// in the language the app shows.
+//
+// Inline status text shown in the Official Plugins header when updates are
+// found.
+func PluginsUpdatesFound(count int) string {
+	return Catalog.Say("pluginsUpdatesFound", map[string]any{"count": count})
+}
+
+// PluginsUpdatesFound says "{count, plural, one {1 update available} other {# updates available}}"
+// in the language of msgs.
+//
+// Inline status text shown in the Official Plugins header when updates are
+// found.
+func (msgs Messages) PluginsUpdatesFound(count int) string {
+	return Catalog.Format(msgs.locale, "pluginsUpdatesFound", map[string]any{"count": count})
+}

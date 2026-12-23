@@ -661,45 +661,66 @@ func (a *app) settingsWindowView() {
 			})
 		})
 
-		// 右侧主内容区
+		// 右侧主内容区：顶栏跟随 settingsSig，正文容器仅在路由/搜索词/语言切换时重建，
+		// 使具备独立信号的页面（如插件页 pluginsSig）免受主窗口或无关设置域刷新波及。
+		type settingsBodyKey struct {
+			route  string
+			search string
+			locale string
+		}
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Background(canvasBgFn)).Children(func() {
 			owner.reactiveOn((*appSignals).settingsSig, func() {
 				route := owner.settingsRoute()
 				owner.setMobileVisible(owner.settingsOpen() && route == settingsRouteMobile && strings.TrimSpace(s.search) == "")
 				owner.settingsDetailHeader(route)
+			})
 
-				bodyKey := "settings-body:" + route + ":" + strings.TrimSpace(s.search)
+			ui.DynamicOn(func() settingsBodyKey {
+				owner.sigs.settingsSig().Get()
+				return settingsBodyKey{
+					route:  owner.settingsRoute(),
+					search: strings.TrimSpace(s.search),
+					locale: c.Locale(),
+				}
+			}, func(k settingsBodyKey) {
+				bodyKey := "settings-body:" + k.route + ":" + k.search
 				ui.ScrollView().Key(bodyKey).TrackScroll(s.bodyScroll.get(bodyKey)).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 					ui.Column().Style(style.Padding(16, 24, 24, 24), style.Align(style.Center)).Children(func() {
 						ui.Column().Style(style.Width(style.Percent(100)), style.MaxWidth(settingsContentMaxWidth()), style.Gap(20)).Children(func() {
-							if q := strings.TrimSpace(s.search); q != "" {
-								owner.settingsSearchView(q)
+							if k.search != "" {
+								owner.reactiveOn((*appSignals).settingsSig, func() {
+									owner.settingsSearchView(k.search)
+								})
 								return
 							}
-							switch route {
-							case settingsRouteAbout:
-								owner.settingsServicePage()
-							case settingsRouteGeneral:
-								owner.settingsGeneralPage()
-							case settingsRouteProfile:
-								owner.settingsProfilePage()
-							case settingsRouteAppearance:
-								owner.settingsAppearancePage()
-							case settingsRouteTerminal:
-								owner.settingsTerminalPage()
-							case settingsRouteAgent:
-								owner.settingsAgentPage()
-							case settingsRouteKeys:
-								owner.keySettings()
-							case settingsRoutePlugins:
+							if k.route == settingsRoutePlugins {
 								owner.pluginSettings()
-							case settingsRouteMobile:
-								owner.settingsMobilePage()
-							case settingsRouteNotify:
-								owner.settingsNotifyPage()
-							default:
-								owner.settingsGeneralPage()
+								return
 							}
+							owner.reactiveOn((*appSignals).settingsSig, func() {
+								switch k.route {
+								case settingsRouteAbout:
+									owner.settingsServicePage()
+								case settingsRouteGeneral:
+									owner.settingsGeneralPage()
+								case settingsRouteProfile:
+									owner.settingsProfilePage()
+								case settingsRouteAppearance:
+									owner.settingsAppearancePage()
+								case settingsRouteTerminal:
+									owner.settingsTerminalPage()
+								case settingsRouteAgent:
+									owner.settingsAgentPage()
+								case settingsRouteKeys:
+									owner.keySettings()
+								case settingsRouteMobile:
+									owner.settingsMobilePage()
+								case settingsRouteNotify:
+									owner.settingsNotifyPage()
+								default:
+									owner.settingsGeneralPage()
+								}
+							})
 						})
 					})
 				})
@@ -841,14 +862,14 @@ func (a *app) settingsDetailHeader(route string) {
 				})
 			}
 		case settingsRoutePlugins:
-			iconButton(iconRefresh, m.PluginsReload()).Tooltip(m.PluginsReload()).OnClick(func() {
+			iconButton(iconRefresh, m.PluginsReload()).Key("plugins-reload").Tooltip(m.PluginsReload()).OnClick(func() {
 				a.loadPluginsAndThemes()
 				a.refreshPluginStatuses()
-				a.markDirty()
+				a.markPluginsDirty()
 			})
-			pressable(accentButton(m.PluginsAddBtn())).OnClick(func() {
+			pressable(accentButton(m.PluginsAddBtn())).Key("plugins-add-open").OnClick(func() {
 				a.plugins.addDlg = &pluginAddDialog{}
-				a.markSettingsDirty()
+				a.markPluginsDirty()
 			})
 		}
 	})

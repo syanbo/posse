@@ -21,6 +21,7 @@ type appSignals struct {
 	filesRev        *ui.Signal[uint64]
 	discRev         *ui.Signal[uint64]
 	settingsRev     *ui.Signal[uint64]
+	pluginsRev      *ui.Signal[uint64]
 	rolesRev        *ui.Signal[uint64]
 	termCtxRev      *ui.Signal[uint64]
 	layoutRev       *ui.Signal[uint64]
@@ -64,6 +65,7 @@ func (g *appSignals) init() {
 		g.filesRev = ui.NewSignal(uint64(1))
 		g.discRev = ui.NewSignal(uint64(1))
 		g.settingsRev = ui.NewSignal(uint64(1))
+		g.pluginsRev = ui.NewSignal(uint64(1))
 		g.rolesRev = ui.NewSignal(uint64(1))
 		g.termCtxRev = ui.NewSignal(uint64(1))
 		g.layoutRev = ui.NewSignal(uint64(1))
@@ -82,6 +84,7 @@ func (g *appSignals) statusSig() *ui.Signal[uint64]       { g.init(); return g.s
 func (g *appSignals) filesSig() *ui.Signal[uint64]        { g.init(); return g.filesRev }
 func (g *appSignals) discSig() *ui.Signal[uint64]         { g.init(); return g.discRev }
 func (g *appSignals) settingsSig() *ui.Signal[uint64]     { g.init(); return g.settingsRev }
+func (g *appSignals) pluginsSig() *ui.Signal[uint64]      { g.init(); return g.pluginsRev }
 func (g *appSignals) rolesSig() *ui.Signal[uint64]        { g.init(); return g.rolesRev }
 func (g *appSignals) termCtxSig() *ui.Signal[uint64]      { g.init(); return g.termCtxRev }
 func (g *appSignals) layoutSig() *ui.Signal[uint64]       { g.init(); return g.layoutRev }
@@ -188,6 +191,15 @@ func (a *app) markSettingsDirty() {
 	}
 	owner := a.windowOwner()
 	owner.sigs.bumpOne(owner.sigs.settingsSig())
+}
+
+// markPluginsDirty 仅刷新「设置 → 插件」页面与弹窗，避免主窗口或其他设置域刷新引发抖动。
+func (a *app) markPluginsDirty() {
+	if a == nil {
+		return
+	}
+	owner := a.windowOwner()
+	owner.sigs.bumpOne(owner.sigs.pluginsSig())
 }
 
 // markRolesDirty 仅刷新独立角色/机器人窗口。
@@ -303,6 +315,7 @@ func (a *app) reactiveOn(sel func(*appSignals) *ui.Signal[uint64], fn func()) {
 			c := ui.Current()
 			_ = currentTheme(c)
 			_ = reduceMotion(c)
+			_ = c.Locale()
 		}
 		a.sigs.inBuild++
 		defer func() { a.sigs.inBuild-- }()
