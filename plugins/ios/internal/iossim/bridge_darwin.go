@@ -74,6 +74,14 @@ type axTokenEntry struct {
 	block objc.Block
 }
 
+type simDevCacheEntry struct {
+	dev      objc.ID
+	udid     string
+	cachedAt time.Time
+}
+
+const simDevCacheTTL = 30 * time.Second
+
 var (
 	axBridgeMu       sync.Mutex
 	axActiveDevice   atomic.Uintptr
@@ -83,6 +91,9 @@ var (
 	axSupportsTokens atomic.Bool
 	axTokenMapMu     sync.RWMutex
 	axTokenEntries   = map[string]*axTokenEntry{}
+
+	simDevCacheMu sync.Mutex
+	simDevCache   = map[string]simDevCacheEntry{}
 )
 
 var loadSimAPI = sync.OnceValues(func() (*simAPI, error) {
@@ -498,6 +509,129 @@ func (a *simAPI) findSimDevice(developerDir, udid string) (objc.ID, string, erro
 	return 0, "", ErrNoDevice
 }
 
+// findSimDeviceCached 按 (developerDir, udid) 复用已验证处于 Booted 状态的 SimDevice 句柄，
+// 避免高频无头 CLI（observe / wait / tap-text）反复打开 SimServiceContext 与扫描 SimDeviceSet。
+// 返回的 objc.ID 持有调用方专属 +1 retain，调用方须负责 release。
+func (a *simAPI) findSimDeviceCached(developerDir, udid string) (objc.ID, string, error) {
+	want := strings.ToUpper(strings.TrimSpace(udid))
+	if want != "" {
+		cacheKey := developerDir + "|" + want
+		var cachedDev objc.ID
+		var cachedUDID string
+		var expiredDev objc.ID
+		simDevCacheMu.Lock()
+		if ent, ok := simDevCache[cacheKey]; ok && ent.dev != 0 {
+			if time.Since(ent.cachedAt) < simDevCacheTTL {
+				objc.Send[objc.ID](ent.dev, objc.RegisterName("retain"))
+				cachedDev = ent.dev
+				cachedUDID = ent.udid
+			} else {
+				// 超过 30s TTL 时立即摘除并释放旧句柄，避免外部已关机/删除的模拟器句柄永久滞留。
+				expiredDev = ent.dev
+				delete(simDevCache, cacheKey)
+			}
+		}
+		simDevCacheMu.Unlock()
+		if expiredDev != 0 {
+			objc.Send[uintptr](expiredDev, objc.RegisterName("release"))
+		}
+		if cachedDev != 0 {
+			if objc.Send[uint64](cachedDev, objc.RegisterName("state")) == 3 {
+				return cachedDev, cachedUDID, nil
+			}
+			// 模拟器已关机或重启：释放本次拷贝并驱逐过期缓存条目。
+			objc.Send[uintptr](cachedDev, objc.RegisterName("release"))
+			var stale objc.ID
+			simDevCacheMu.Lock()
+			if cur, ok := simDevCache[cacheKey]; ok && cur.dev == cachedDev {
+				stale = cur.dev
+				delete(simDevCache, cacheKey)
+			}
+			simDevCacheMu.Unlock()
+			if stale != 0 {
+				objc.Send[uintptr](stale, objc.RegisterName("release"))
+			}
+		}
+	}
+
+	dev, resolvedUDID, err := a.findSimDevice(developerDir, udid)
+	if err != nil || dev == 0 {
+		return dev, resolvedUDID, err
+	}
+	if resolvedUDID != "" {
+		cacheKey := developerDir + "|" + resolvedUDID
+		objc.Send[objc.ID](dev, objc.RegisterName("retain"))
+		var replaced objc.ID
+		simDevCacheMu.Lock()
+		if prev, ok := simDevCache[cacheKey]; ok {
+			replaced = prev.dev
+		}
+		simDevCache[cacheKey] = simDevCacheEntry{
+			dev:      dev,
+			udid:     resolvedUDID,
+			cachedAt: time.Now(),
+		}
+		simDevCacheMu.Unlock()
+		if replaced != 0 {
+			objc.Send[uintptr](replaced, objc.RegisterName("release"))
+		}
+	}
+	return dev, resolvedUDID, nil
+}
+
+func invalidateSimDeviceCache(udid string) {
+	want := strings.ToUpper(strings.TrimSpace(udid))
+	if want == "" {
+		return
+	}
+	suffix := "|" + want
+	var evicted []objc.ID
+	simDevCacheMu.Lock()
+	for k, ent := range simDevCache {
+		if strings.HasSuffix(k, suffix) {
+			if ent.dev != 0 {
+				evicted = append(evicted, ent.dev)
+			}
+			delete(simDevCache, k)
+		}
+	}
+	simDevCacheMu.Unlock()
+	if len(evicted) == 0 {
+		return
+	}
+	if api, err := loadSimAPI(); err == nil && api != nil {
+		api.withPool(func() {
+			selRel := objc.RegisterName("release")
+			for _, d := range evicted {
+				objc.Send[uintptr](d, selRel)
+			}
+		})
+	}
+}
+
+func clearSimDeviceCache() {
+	var evicted []objc.ID
+	simDevCacheMu.Lock()
+	for k, ent := range simDevCache {
+		if ent.dev != 0 {
+			evicted = append(evicted, ent.dev)
+		}
+		delete(simDevCache, k)
+	}
+	simDevCacheMu.Unlock()
+	if len(evicted) == 0 {
+		return
+	}
+	if api, err := loadSimAPI(); err == nil && api != nil {
+		api.withPool(func() {
+			selRel := objc.RegisterName("release")
+			for _, d := range evicted {
+				objc.Send[uintptr](d, selRel)
+			}
+		})
+	}
+}
+
 func errString(nsErr objc.ID) string {
 	if nsErr == 0 {
 		return "unknown error"
@@ -628,7 +762,7 @@ func OpenSession(ctx context.Context, tc Toolchain, udid string, opts SessionOpt
 
 	var openErr error
 	api.withPool(func() {
-		dev, resolvedUDID, derr := api.findSimDevice(tc.DeveloperDir, udid)
+		dev, resolvedUDID, derr := api.findSimDeviceCached(tc.DeveloperDir, udid)
 		if derr != nil {
 			openErr = derr
 			return
@@ -1555,11 +1689,17 @@ func (s *Session) Observe(ctx context.Context) (*deviceui.Observation, error) {
 			return
 		}
 
-		// 若尚未获取到物理尺寸，从根元素逻辑尺寸推算
+		// 若尚未获取到物理尺寸，或前台 App 已自动横竖屏切换（与缓存朝向轴向相反），以真实 appRect 校核并淘汰旧显示器缓存。
 		appRect := objc.Send[cgRect](appElem, objc.RegisterName("accessibilityFrame"))
-		if physW <= 0 && appRect.W > 0 {
-			physW = int(math.Round(appRect.W * scale))
-			physH = int(math.Round(appRect.H * scale))
+		if appRect.W > 0 && appRect.H > 0 {
+			axisMismatch := physW > 0 && physH > 0 && (appRect.W > appRect.H) != (physW > physH)
+			if physW <= 0 || axisMismatch {
+				physW = int(math.Round(appRect.W * scale))
+				physH = int(math.Round(appRect.H * scale))
+				if axisMismatch && s.hidPool != nil && s.udid != "" {
+					s.hidPool.InvalidateDisplay(s.udid)
+				}
+			}
 		}
 		foreground = goStr(objc.Send[objc.ID](appElem, objc.RegisterName("accessibilityLabel")))
 		rawNodes = walkAXTree(appElem, 20, 450)
@@ -1574,17 +1714,22 @@ func (s *Session) Observe(ctx context.Context) (*deviceui.Observation, error) {
 
 // ObserveHeadless 在未开启画面流时一次性读取模拟器无障碍 UI 树（供无头 CLI 只读调用）。
 func ObserveHeadless(ctx context.Context, tc Toolchain, udid string) (*deviceui.Observation, error) {
+	return ObserveHeadlessWithPool(ctx, tc, udid, nil)
+}
+
+// ObserveHeadlessWithPool 复用 HIDPool 显示器缓存与 SimDevice 句柄缓存执行无头 AX 采集，
+// 避免每次 CLI observe 派生 simctl 子进程与重建 SimServiceContext（单次耗时由 ~1s 降至 ~45ms）。
+func ObserveHeadlessWithPool(ctx context.Context, tc Toolchain, udid string, pool *HIDPool) (*deviceui.Observation, error) {
 	api, err := loadSimAPI()
 	if err != nil {
 		return nil, err
 	}
-	displays, _ := tc.ListDisplays(ctx, udid)
-	disp, _ := ActiveDisplay(displays)
+	// 先解析并校验 Booted SimDevice（兼顾 udid == "" 与未启动场景，避免无效派生 simctl/devicectl）。
 	var simDev objc.ID
 	var resolvedUDID string
 	var findErr error
 	api.withPool(func() {
-		simDev, resolvedUDID, findErr = api.findSimDevice(tc.DeveloperDir, udid)
+		simDev, resolvedUDID, findErr = api.findSimDeviceCached(tc.DeveloperDir, udid)
 	})
 	if findErr != nil {
 		return nil, findErr
@@ -1597,7 +1742,28 @@ func ObserveHeadless(ctx context.Context, tc Toolchain, udid string) (*deviceui.
 	if resolvedUDID == "" {
 		resolvedUDID = strings.ToUpper(strings.TrimSpace(udid))
 	}
-	tmp := &Session{tc: tc, udid: resolvedUDID, api: api, simDev: simDev, displays: displays, active: disp}
+
+	var (
+		displays  []DisplayInfo
+		disp      DisplayInfo
+		fromCache bool
+	)
+	if pool != nil && resolvedUDID != "" {
+		if cached, ok := pool.CachedDisplay(resolvedUDID, 5*time.Second); ok {
+			disp = cached
+			displays = []DisplayInfo{cached}
+			fromCache = true
+		}
+	}
+	if !fromCache {
+		displays, _ = tc.ListDisplays(ctx, resolvedUDID)
+		disp, _ = ActiveDisplay(displays)
+		// 仅在真正拉取过 ListDisplays 后写入缓存，禁止命中缓存时滑动续期导致 5s TTL 永不过期。
+		if pool != nil && disp.Width > 0 && disp.Height > 0 && resolvedUDID != "" {
+			pool.UpdateDisplay(resolvedUDID, disp)
+		}
+	}
+	tmp := &Session{tc: tc, udid: resolvedUDID, api: api, hidPool: pool, simDev: simDev, displays: displays, active: disp}
 	return tmp.Observe(ctx)
 }
 

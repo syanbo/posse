@@ -1,6 +1,7 @@
 package iossim
 
 import (
+	"math"
 	"testing"
 )
 
@@ -207,6 +208,88 @@ func TestSliderTrackDragPoints(t *testing.T) {
 	sx3, tx3, _, clamped3 := sliderTrackDragPoints(48, 1800, 1158, 1980, &curMid, 0.5)
 	if clamped3 != 0.5 || sx3 == tx3 {
 		t.Fatalf("0.5->0.5 drag should nudge startX away from targetX: (%d->%d)", sx3, tx3)
+	}
+
+	// 5. 闭环自校准纠偏：0.83->0.15 首次拖到 0.00（撞左端）应标定轨道宽并向右纠偏；
+	// 0.00->0.50 过冲到 0.67 应按实测轨道宽反算真实 Thumb（约 706px）向左拖回 603px，而非从旧抬手点 603 抓空。
+	initW := sliderInitialTrackWidth(48, 1158)
+	cs1, ct1, tw1, ok1 := sliderCorrectiveDrag(48, 1158, 870, 320, initW, 0.83, 0.00, 0.15)
+	if !ok1 || ct1 <= cs1 || cs1 < 250 || cs1 > 300 || ct1-cs1 < 70 || ct1-cs1 > 130 || tw1 < 640 || tw1 > 680 {
+		t.Fatalf("0.00->0.15 corrective drag unexpected: (%d->%d, tw=%.1f, ok=%v)", cs1, ct1, tw1, ok1)
+	}
+	cs2, ct2, tw2, ok2 := sliderCorrectiveDrag(48, 1158, 198, 603, initW, 0.00, 0.67, 0.50)
+	if !ok2 || cs2 < 690 || cs2 > 720 || ct2 < 595 || ct2 > 610 || tw2 < 590 || tw2 > 620 {
+		t.Fatalf("0.67->0.50 corrective drag unexpected: (%d->%d, tw=%.1f, ok=%v)", cs2, ct2, tw2, ok2)
+	}
+	// 抓空未移动时，轨道宽必须继续向内收缩而非变宽。
+	csMiss, _, twMiss, okMiss := sliderCorrectiveDrag(48, 1158, 220, 320, tw1, 0.00, 0.00, 0.15)
+	if !okMiss || twMiss >= tw1 || csMiss <= cs1 {
+		t.Fatalf("missed-thumb retry should shrink trackW inward: prev=(%d, tw=%.1f) next=(%d, tw=%.1f, ok=%v)", cs1, tw1, csMiss, twMiss, okMiss)
+	}
+	if _, _, _, ok3 := sliderCorrectiveDrag(48, 1158, 603, 870, initW, 0.50, 0.83, 0.85); ok3 {
+		t.Fatal("0.83 vs 0.85 is already within 0.09 tolerance and should not trigger corrective drag")
+	}
+
+	// 6. 物理离散滑块仿真：在多种真实有效轨道宽（480..940px，7 档 0%/17%/33%/50%/67%/83%/100%，Thumb 热区半径 66px）
+	// 下完整仿真 50% -> 0.85(83%) -> 0.15(17%) -> 0.50(50%)，验证闭环 3 步内 100% 精准收敛。
+	ticks := []float64{0.0, 0.17, 0.33, 0.50, 0.67, 0.83, 1.0}
+	snapTick := func(v float64) float64 {
+		best := ticks[0]
+		bestD := math.Abs(v - best)
+		for _, tk := range ticks[1:] {
+			if d := math.Abs(v - tk); d < bestD {
+				best = tk
+				bestD = d
+			}
+		}
+		return best
+	}
+	for _, realTrackW := range []float64{480, 520, 560, 605, 666, 740, 810, 880, 940} {
+		center := 603.0
+		cur := 0.50
+		simulateDrag := func(sx, tx int) {
+			thumbX := center + (cur-0.5)*realTrackW
+			// 仅当起拖点命中 Thumb 热区（半径 66px）时 UISlider 才接管相对拖动。
+			if math.Abs(float64(sx)-thumbX) > 66 {
+				return
+			}
+			newThumbX := thumbX + float64(tx-sx)
+			raw := (newThumbX-center)/realTrackW + 0.5
+			if raw < 0 {
+				raw = 0
+			} else if raw > 1 {
+				raw = 1
+			}
+			cur = snapTick(raw)
+		}
+		seq := []struct {
+			target float64
+			want   float64
+		}{
+			{0.85, 0.83},
+			{0.15, 0.17},
+			{0.50, 0.50},
+		}
+		for _, step := range seq {
+			prevNorm := cur
+			sx, tx, _, clamped := sliderTrackDragPoints(48, 1963, 1158, 2203, &prevNorm, step.target)
+			simulateDrag(sx, tx)
+			estW := sliderInitialTrackWidth(48, 1158)
+			pStart, pEnd := sx, tx
+			for range 3 {
+				cs, ct, nextW, need := sliderCorrectiveDrag(48, 1158, pStart, pEnd, estW, prevNorm, cur, clamped)
+				estW = nextW
+				if !need {
+					break
+				}
+				prevNorm = cur
+				simulateDrag(cs, ct)
+				pStart, pEnd = cs, ct
+			}
+			if cur != step.want {
+				t.Fatalf("realTrackW=%.0f target=%.2f landed on %.2f, want %.2f", realTrackW, step.target, cur, step.want)
+			}
+		}
 	}
 }
 

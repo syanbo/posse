@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -345,7 +346,9 @@ func ToDeviceUIObservation(resp ObserveResponse, physicalW, physicalH int) *devi
 		sy = float64(physicalH) / rootH
 	}
 
+	allNodes := make([]deviceui.Node, 0, len(resp.Nodes))
 	nodes := make([]deviceui.Node, 0, len(resp.Nodes))
+	allIdx := make([]int, 0, len(resp.Nodes))
 	for _, n := range resp.Nodes {
 		x1 := int(math.Round(n.Frame[0] * sx))
 		y1 := int(math.Round(n.Frame[1] * sy))
@@ -372,21 +375,32 @@ func ToDeviceUIObservation(resp ObserveResponse, physicalW, physicalH int) *devi
 		if n.Type == "TextField" || n.Type == "SecureTextField" || n.Type == "SearchField" || n.Type == "TextView" {
 			traits = appendUniqueTrait(traits, "editable")
 		}
+		if isScrollableContainerRole(n.Type) {
+			traits = appendUniqueTrait(traits, "scrollable")
+		}
 		if n.Secure {
 			traits = appendUniqueTrait(traits, "password")
 		}
 		node := deviceui.Node{
-			Ref:        fmt.Sprintf("e%d", len(nodes)+1),
 			Type:       n.Type,
 			Text:       text,
 			Label:      label,
 			ResourceID: strings.TrimSpace(n.ID),
 			Package:    resp.Bundle,
-			Traits:     traits,
+			Traits:     slices.Clip(traits),
 			Bounds:     deviceui.Rect{Left: x1, Top: y1, Right: x2, Bottom: y2},
 		}
+		allNodes = append(allNodes, node)
+		// 无文本/ID 的纯滚动容器仅保留在 AllNodes 供遮挡检测与 scroll-to 定位容器，不进入 Nodes 避免稀释稀疏 OCR 阈值或占 [eN] 编号。
+		if isScrollableContainerRole(n.Type) && text == "" && label == "" && node.ResourceID == "" {
+			continue
+		}
+		node.Ref = fmt.Sprintf("e%d", len(nodes)+1)
 		nodes = append(nodes, node)
+		allIdx = append(allIdx, len(allNodes)-1)
 	}
+
+	deviceui.MarkOverlappingOccludedNodes(nodes, allNodes, allIdx, outW, outH)
 
 	return &deviceui.Observation{
 		CapturedAt:        time.Now(),
@@ -395,7 +409,16 @@ func ToDeviceUIObservation(resp ObserveResponse, physicalW, physicalH int) *devi
 		Height:            outH,
 		ForegroundPackage: resp.Bundle,
 		Nodes:             nodes,
-		AllNodes:          append([]deviceui.Node(nil), nodes...),
+		AllNodes:          allNodes,
+	}
+}
+
+func isScrollableContainerRole(role string) bool {
+	switch role {
+	case "ScrollView", "Table", "CollectionView":
+		return true
+	default:
+		return false
 	}
 }
 

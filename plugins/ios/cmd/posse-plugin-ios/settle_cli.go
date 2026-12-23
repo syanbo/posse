@@ -80,7 +80,7 @@ func (s *iosPluginServer) observeIOSAXOnly(ctx context.Context, tc iossim.Toolch
 	if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
 		return surf.sess.Observe(ctx)
 	}
-	return iossim.ObserveHeadless(ctx, tc, udid)
+	return iossim.ObserveHeadlessWithPool(ctx, tc, udid, s.hidPool)
 }
 
 // observePhysicalAXOnly 执行真机纯只读 AX 采样：不触发自动 Vision OCR，不写 snapshotStore。

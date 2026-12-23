@@ -12,6 +12,8 @@ final class PosseRunnerTest: XCTestCase {
     private var screenW: Double = 393
     private var screenH: Double = 852
     private var screenScale: Double = 3
+    private var screenInitialized = false
+    private var lastScreenOrient: UIDeviceOrientation = .unknown
 
     private let controlQueue = DispatchQueue(label: "app.posse.iosrunner.control", attributes: .concurrent)
     private let uiQueue = DispatchQueue(label: "app.posse.iosrunner.ui")
@@ -100,16 +102,51 @@ final class PosseRunnerTest: XCTestCase {
         let orient = XCUIDevice.shared.orientation
         if (orient == .landscapeLeft || orient == .landscapeRight) && h > w {
             swap(&w, &h)
+        } else if (orient == .portrait || orient == .portraitUpsideDown) && w > h {
+            swap(&w, &h)
         }
         return (w, h, effScale)
     }
 
-    private func updateScreenInfo(w: Double, h: Double, scale: Double) {
+    private func updateScreenInfo(w: Double, h: Double, scale: Double, orient: UIDeviceOrientation? = nil) {
         stateLock.lock()
         if w > 0 { screenW = w }
         if h > 0 { screenH = h }
         if scale > 0 { screenScale = scale }
+        if w > 0 && h > 0 { screenInitialized = true }
+        if let o = orient, o != .unknown && o != .faceUp && o != .faceDown {
+            lastScreenOrient = o
+        } else if w > 0 && h > 0 {
+            // /observe 回写 rootFrame 且轴向与已缓存朝向冲突时，重置 lastScreenOrient，
+            // 确保下次拿起进入明确朝向时必触发刷新。
+            let isLastPortrait = (lastScreenOrient == .portrait || lastScreenOrient == .portraitUpsideDown)
+            let isLastLandscape = (lastScreenOrient == .landscapeLeft || lastScreenOrient == .landscapeRight)
+            if (w > h && isLastPortrait) || (h > w && isLastLandscape) {
+                lastScreenOrient = .unknown
+            }
+        }
         stateLock.unlock()
+    }
+
+    private func invalidateScreenInfo() {
+        stateLock.lock()
+        screenInitialized = false
+        lastScreenOrient = .unknown
+        stateLock.unlock()
+    }
+
+    // 仅在首次初始化或屏幕物理朝向真正改变时跨进程读取 SpringBoard frame，
+    // 消除每次 /tap /dragpath /observe 重复触发 SpringBoard IPC（单步省 ~150~300ms）。
+    private func refreshScreenInfoIfNeeded() {
+        let curOrient = XCUIDevice.shared.orientation
+        let isKnownAxis = (curOrient == .portrait || curOrient == .portraitUpsideDown || curOrient == .landscapeLeft || curOrient == .landscapeRight)
+        stateLock.lock()
+        let needRefresh = !screenInitialized || screenW <= 0 || screenH <= 0 || (isKnownAxis && curOrient != lastScreenOrient)
+        stateLock.unlock()
+        if needRefresh {
+            let (curW, curH, curScale) = Self.realLogicalScreenInfo()
+            updateScreenInfo(w: curW, h: curH, scale: curScale, orient: curOrient)
+        }
     }
 
     override func setUpWithError() throws {
@@ -121,8 +158,7 @@ final class PosseRunnerTest: XCTestCase {
         expectedToken = env["POSSE_RUNNER_TOKEN"] ?? ""
         let requestedPort = UInt16(env["POSSE_RUNNER_PORT"] ?? "0") ?? 0
 
-        let (initW, initH, initScale) = Self.realLogicalScreenInfo()
-        updateScreenInfo(w: initW, h: initH, scale: initScale)
+        refreshScreenInfoIfNeeded()
 
         // 在主线程读取初始受保护数据状态并监听通知，避免后台 controlQueue 访问 @MainActor UIApplication.shared。
         setProtectedDataAvailable(UIApplication.shared.isProtectedDataAvailable)
@@ -312,12 +348,7 @@ final class PosseRunnerTest: XCTestCase {
             var status = 200
             var result: [String: Any] = ["ok": false, "error": "not found"]
             DispatchQueue.main.sync {
-                let curOrient = XCUIDevice.shared.orientation
-                // 真机平放桌面（faceUp/faceDown）时保留此前 /observe 校准的横竖屏尺寸，避免被无条件覆盖。
-                if curOrient != .faceUp && curOrient != .faceDown {
-                    let (curW, curH, curScale) = Self.realLogicalScreenInfo()
-                    self.updateScreenInfo(w: curW, h: curH, scale: curScale)
-                }
+                self.refreshScreenInfoIfNeeded()
 
                 switch (method, path) {
                 case ("GET", "/observe"):
@@ -411,6 +442,9 @@ final class PosseRunnerTest: XCTestCase {
                     let bundle = jsonBody["bundle"] as? String
                     let mods = jsonBody["mods"] as? [String] ?? []
                     result = InputSynthesizer.pressKey(key: key, bundle: bundle, mods: mods)
+                    if key.lowercased() == "home" {
+                        self.invalidateScreenInfo()
+                    }
 
                 case ("POST", "/activate"):
                     guard let bundle = jsonBody["bundle"] as? String, !bundle.isEmpty else {
@@ -419,6 +453,7 @@ final class PosseRunnerTest: XCTestCase {
                         return
                     }
                     XCUIApplication(bundleIdentifier: bundle).activate()
+                    self.invalidateScreenInfo()
                     result = ["ok": true, "bundle": bundle]
 
                 case ("POST", "/alert"):

@@ -69,7 +69,7 @@ func WaitVisualQuietHeadless(ctx context.Context, tc Toolchain, udid string, qui
 	var simDev objc.ID
 	var findErr error
 	api.withPool(func() {
-		simDev, _, findErr = api.findSimDevice(tc.DeveloperDir, udid)
+		simDev, _, findErr = api.findSimDeviceCached(tc.DeveloperDir, udid)
 	})
 	if findErr != nil || simDev == 0 {
 		return false
@@ -794,7 +794,51 @@ func (s *Session) SimPerform(ctx context.Context, action string, x, y, w, h int,
 		}
 
 		// 策略 2：原生闭环 AXIncrement / AXDecrement 步进（完全免疫侧边图标宽度、Thumb 热区与离散刻度差异）。
+		// 注意：AXPMacPlatformElement.performIncrementAction / performDecrementAction / accessibilityPerformAction:
+		// 的 ObjC 签名均为 void（v16@0:8 / v24@0:8@16），严禁按 BOOL 读取返回值。
+		selActs := objc.RegisterName("accessibilityActionNames")
+		selCnt := objc.RegisterName("count")
+		selAt := objc.RegisterName("objectAtIndex:")
+		hasActionList := false
+		hasIncAction := false
+		hasDecAction := false
+		if objc.Send[bool](elem, selResp, selActs) {
+			if acts := objc.Send[objc.ID](elem, selActs); acts != 0 {
+				cnt := objc.Send[int](acts, selCnt)
+				if cnt > 0 {
+					hasActionList = true
+				}
+				for i := range cnt {
+					switch goStr(objc.Send[objc.ID](acts, selAt, i)) {
+					case "AXIncrement":
+						hasIncAction = true
+					case "AXDecrement":
+						hasDecAction = true
+					}
+				}
+			}
+		}
+
 		stepOnce := func(inc bool) bool {
+			if hasActionList {
+				if inc {
+					if !hasIncAction {
+						return false
+					}
+					if objc.Send[bool](elem, selResp, selDoAct) {
+						objc.Send[uintptr](elem, selDoAct, s.api.nsString("AXIncrement"))
+						return true
+					}
+				} else {
+					if !hasDecAction {
+						return false
+					}
+					if objc.Send[bool](elem, selResp, selDoAct) {
+						objc.Send[uintptr](elem, selDoAct, s.api.nsString("AXDecrement"))
+						return true
+					}
+				}
+			}
 			if inc {
 				if objc.Send[bool](elem, selResp, selInc) {
 					objc.Send[uintptr](elem, selInc)
@@ -817,9 +861,38 @@ func (s *Session) SimPerform(ctx context.Context, action string, x, y, w, h int,
 			return false
 		}
 
+		readSliderAfterStep := func(prev float64) (float64, bool) {
+			nextNorm, ok := readSliderNorm()
+			if ok && math.Abs(nextNorm-prev) >= 0.005 {
+				return nextNorm, true
+			}
+			// 部分系统离散滑块（如「文字大小」DYNAMIC_TYPE_SLIDER）在 AXIncrement/AXDecrement 后异步重排更新文案，
+			// 且 AXPMacPlatformElement 可能缓存旧属性，轮询时刷新目标元素并最多等待 5×40ms。
+			for range 5 {
+				if err := sleepWithCtx(ctx, 40*time.Millisecond); err != nil {
+					return nextNorm, false
+				}
+				if freshApp := s.resolveForegroundAXElement(tr, disp, tokenObj); freshApp != 0 {
+					if freshElem, _ := findAXElementAtPoint(freshApp, lx, ly, func(role string) bool {
+						return role == "AXSlider"
+					}); freshElem != 0 {
+						elem = freshElem
+					}
+				}
+				nextNorm, ok = readSliderNorm()
+				if ok && math.Abs(nextNorm-prev) >= 0.005 {
+					return nextNorm, true
+				}
+			}
+			return nextNorm, false
+		}
+
 		if hasCur {
 			stepped := false
 			for range 16 {
+				if ctx.Err() != nil {
+					return
+				}
 				prevNorm := curNorm
 				prevDist := math.Abs(prevNorm - clamped)
 				if prevDist <= 0.06 {
@@ -831,8 +904,8 @@ func (s *Session) SimPerform(ctx context.Context, action string, x, y, w, h int,
 				if !stepOnce(wantInc) {
 					break
 				}
-				nextNorm, ok := readSliderNorm()
-				if !ok || math.Abs(nextNorm-prevNorm) < 0.005 {
+				nextNorm, moved := readSliderAfterStep(prevNorm)
+				if !moved {
 					break
 				}
 				stepped = true
@@ -846,27 +919,37 @@ func (s *Session) SimPerform(ctx context.Context, action string, x, y, w, h int,
 					finalNorm = nextNorm
 					return
 				}
-				// 离散滑块跨过目标值时比较前后距离，回退到最接近目标的刻度并结束。
+				// 离散滑块跨过目标值时比较前后距离，回退到最接近目标的刻度并校核最终误差。
 				crossed := (wantInc && nextNorm > clamped) || (!wantInc && nextNorm < clamped)
 				if crossed {
 					if prevDist < nextDist {
 						_ = stepOnce(!wantInc)
-						if back, bok := readSliderNorm(); bok {
+						if back, bok := readSliderAfterStep(nextNorm); bok {
 							curNorm = back
+							v := back
+							curNormPtr = &v
 						}
 					}
-					axStepOK = true
-					finalNorm = curNorm
+					if ctx.Err() != nil {
+						return
+					}
+					if math.Abs(curNorm-clamped) <= 0.12 {
+						axStepOK = true
+						finalNorm = curNorm
+					}
 					return
 				}
 			}
-			if stepped && math.Abs(curNorm-clamped) <= 0.12 {
+			if ctx.Err() == nil && stepped && math.Abs(curNorm-clamped) <= 0.12 {
 				axStepOK = true
 				finalNorm = curNorm
 				return
 			}
 		}
 	})
+	if err := ctx.Err(); err != nil && !axSetOK {
+		return "", 0, err
+	}
 	if axSetOK {
 		return "ax_value", finalNorm, nil
 	}
@@ -876,12 +959,92 @@ func (s *Session) SimPerform(ctx context.Context, action string, x, y, w, h int,
 	if !sliderRect.Valid() || sliderRect.Right-sliderRect.Left < 24 {
 		return "", 0, errors.New("no slider found at target coordinate (pass element ref eN or target a visible slider)")
 	}
-	// 策略 3：自定义/Flutter/WebView 滑块回退确定性轨道拖动（优先从已解析的真实 Thumb 位置起拖）。
+	// 策略 3：自定义/Flutter/WebView 滑块回退确定性轨道拖动（优先从已解析的真实 Thumb 位置起拖，
+	// 每次拖动后等待 IOSurface 视觉静默再经 AX 读回，避免 Dynamic Type 重排未完成时读到滞后值触发误纠偏）。
 	startX, targetX, cy, clamped := sliderTrackDragPoints(sliderRect.Left, sliderRect.Top, sliderRect.Right, sliderRect.Bottom, curNormPtr, clamped)
 	if err := s.DeterministicDragUI(ctx, startX, cy, targetX, cy, w, h, 8); err != nil {
 		return "", 0, err
 	}
-	return "track_drag", clamped, nil
+	applied := clamped
+	if curNormPtr != nil {
+		prevNorm := *curNormPtr
+		prevStartX, prevTargetX := startX, targetX
+		estTrackW := sliderInitialTrackWidth(sliderRect.Left, sliderRect.Right)
+		didFinalDrag := false
+		for range 3 {
+			if ctx.Err() != nil {
+				return "", 0, ctx.Err()
+			}
+			// 等待松手后的刻度吸附与 Dynamic Type 布局动画视觉静默，再读取真实终态值。
+			s.WaitVisualQuiet(ctx, 120*time.Millisecond, 500*time.Millisecond)
+			if err := sleepWithCtx(ctx, 40*time.Millisecond); err != nil {
+				return "", 0, err
+			}
+			gotNorm, ok := s.readSliderNormAtPoint(disp, lx, ly)
+			if !ok {
+				didFinalDrag = false
+				break
+			}
+			applied = gotNorm
+			corrStartX, corrTargetX, nextTrackW, need := sliderCorrectiveDrag(sliderRect.Left, sliderRect.Right, prevStartX, prevTargetX, estTrackW, prevNorm, gotNorm, clamped)
+			estTrackW = nextTrackW
+			if !need {
+				didFinalDrag = false
+				break
+			}
+			if err := s.DeterministicDragUI(ctx, corrStartX, cy, corrTargetX, cy, w, h, 8); err != nil {
+				return "", 0, err
+			}
+			didFinalDrag = true
+			prevNorm = gotNorm
+			prevStartX, prevTargetX = corrStartX, corrTargetX
+		}
+		if didFinalDrag && ctx.Err() == nil {
+			s.WaitVisualQuiet(ctx, 120*time.Millisecond, 400*time.Millisecond)
+			if err := sleepWithCtx(ctx, 40*time.Millisecond); err != nil {
+				return "", 0, err
+			}
+			if finalRead, ok := s.readSliderNormAtPoint(disp, lx, ly); ok {
+				applied = finalRead
+			}
+		}
+	}
+	return "track_drag", applied, nil
+}
+
+func (s *Session) readSliderNormAtPoint(disp DisplayInfo, lx, ly float64) (float64, bool) {
+	var (
+		val float64
+		ok  bool
+	)
+	_ = s.withAXTranslator(func(tr, tokenObj objc.ID) {
+		appElem := s.resolveForegroundAXElement(tr, disp, tokenObj)
+		if appElem == 0 {
+			return
+		}
+		elem, _ := findAXElementAtPoint(appElem, lx, ly, func(role string) bool {
+			return role == "AXSlider"
+		})
+		if elem == 0 {
+			return
+		}
+		selResp := objc.RegisterName("respondsToSelector:")
+		selVal := objc.RegisterName("accessibilityValue")
+		selMin := objc.RegisterName("accessibilityMinValue")
+		selMax := objc.RegisterName("accessibilityMaxValue")
+		minV, maxV := 0.0, 1.0
+		if objc.Send[bool](elem, selResp, selMin) && objc.Send[bool](elem, selResp, selMax) {
+			mv, ok1 := nsNumberFloat64(objc.Send[objc.ID](elem, selMin))
+			xv, ok2 := nsNumberFloat64(objc.Send[objc.ID](elem, selMax))
+			if ok1 && ok2 && xv > mv {
+				minV, maxV = mv, xv
+			}
+		}
+		if objc.Send[bool](elem, selResp, selVal) {
+			val, ok = axSliderNormalizedValue(s.api, objc.Send[objc.ID](elem, selVal), minV, maxV)
+		}
+	})
+	return val, ok
 }
 
 func findAXElementAtPoint(root objc.ID, lx, ly float64, matchRole func(string) bool) (objc.ID, cgRect) {

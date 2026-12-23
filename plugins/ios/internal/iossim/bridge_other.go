@@ -20,6 +20,13 @@ func ObserveHeadless(context.Context, Toolchain, string) (*deviceui.Observation,
 	return nil, ErrUnavailable
 }
 
+func ObserveHeadlessWithPool(context.Context, Toolchain, string, *HIDPool) (*deviceui.Observation, error) {
+	return nil, ErrUnavailable
+}
+
+func invalidateSimDeviceCache(string) {}
+func clearSimDeviceCache()            {}
+
 func WaitVisualQuietHeadless(context.Context, Toolchain, string, time.Duration, time.Duration) bool {
 	return false
 }

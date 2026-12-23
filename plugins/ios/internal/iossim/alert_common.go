@@ -310,6 +310,23 @@ func parseSliderNormalizedValue(raw string, minV, maxV float64) (float64, bool) 
 	return math.Max(0, math.Min(1, v)), true
 }
 
+// sliderInitialTrackWidth 估算滑块初始有效轨道宽度（扣除侧边小/大 A、亮暗太阳等图标内缩）。
+func sliderInitialTrackWidth(left, right int) float64 {
+	w := right - left
+	if w < 24 {
+		return 0
+	}
+	inset := max(12, min(w*14/100, 150))
+	if w <= inset*2+12 {
+		inset = max(4, w/6)
+	}
+	trackW := float64(w - inset*2)
+	if trackW < 12 {
+		return float64(w)
+	}
+	return trackW
+}
+
 // sliderTrackDragPoints 根据滑块物理边界、可选当前归一化值（优先从真实 Thumb 位置起拖）与目标值（0..1）
 // 计算确定性轨道拖动的起止物理像素点，并留足侧边图标（如小/大 A、龟/兔）内缩宽度。
 func sliderTrackDragPoints(left, top, right, bottom int, currentNorm *float64, targetNorm float64) (startX, targetX, cy int, clamped float64) {
@@ -340,4 +357,52 @@ func sliderTrackDragPoints(left, top, right, bottom int, currentNorm *float64, t
 		}
 	}
 	return startX, targetX, cy, clamped
+}
+
+// sliderCorrectiveDrag 在轨道拖动后根据实测滑块位移自校准有效轨道宽度并计算下一次闭环纠偏拖动：
+//   - 未撞端且有位移：用实测 movedPx/movedNorm 直接标定有效轨道宽度，并按中心对称模型反算真实 Thumb 坐标，
+//     避免首拖起手偏置导致抬手点与真实 Thumb 脱节而二次抓空；
+//   - 撞到 0%/100% 端点：实测 movedPx/movedNorm 为上界，向内收缩 15% 以免起拖点落在外侧图标区；
+//   - 未移动（抓空 Thumb）：继续向中心收缩有效轨道宽（×0.78），逐步逼近真实 Thumb 热区。
+func sliderCorrectiveDrag(left, right, prevStartX, prevTargetX int, prevTrackW, prevNorm, gotNorm, targetNorm float64) (startX, targetX int, nextTrackW float64, ok bool) {
+	if math.Abs(gotNorm-targetNorm) <= 0.09 {
+		return 0, 0, prevTrackW, false
+	}
+	w := right - left
+	if w < 24 {
+		return 0, 0, prevTrackW, false
+	}
+	pxPerUnit := prevTrackW
+	if pxPerUnit <= 0 || math.IsNaN(pxPerUnit) || math.IsInf(pxPerUnit, 0) {
+		pxPerUnit = sliderInitialTrackWidth(left, right)
+	}
+	minTrackW := float64(w) * 0.35
+	maxTrackW := float64(w) * 0.96
+	movedNorm := math.Abs(gotNorm - prevNorm)
+	movedPx := math.Abs(float64(prevTargetX - prevStartX))
+
+	switch {
+	case movedNorm >= 0.05 && movedPx >= 24:
+		// 用实测位移比 movedPx/movedNorm 标定有效轨道宽（撞端离散吸附时该比值可能略偏宽或略偏窄，
+		// 若下一次纠偏抓空则由 default 分支按步长向内收缩定位真实 Thumb 热区）。
+		pxPerUnit = math.Max(minTrackW, math.Min(maxTrackW, movedPx/movedNorm))
+	default:
+		// 抓空未移动：轨道宽估算偏大导致起拖点落在侧边图标区，向中心收缩继续探测 Thumb。
+		pxPerUnit = math.Max(minTrackW, math.Min(float64(w)*0.90, pxPerUnit*0.78))
+	}
+
+	center := float64(left+right) / 2.0
+	curX := center + (gotNorm-0.5)*pxPerUnit
+	newTargetX := center + (targetNorm-0.5)*pxPerUnit
+
+	minX := float64(left + 12)
+	maxX := float64(right - 12)
+	curX = math.Max(minX, math.Min(maxX, curX))
+	newTargetX = math.Max(minX, math.Min(maxX, newTargetX))
+	startX = int(math.Round(curX))
+	targetX = int(math.Round(newTargetX))
+	if int(math.Abs(float64(targetX-startX))) < 6 {
+		return 0, 0, pxPerUnit, false
+	}
+	return startX, targetX, pxPerUnit, true
 }

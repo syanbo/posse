@@ -128,6 +128,11 @@ type negCacheEntry struct {
 	err   error
 }
 
+type displayCacheEntry struct {
+	disp DisplayInfo
+	at   time.Time
+}
+
 // HIDPool 按 UDID 复用常驻的模拟器 HID 连接（投屏画布与无头 CLI 共享），带租约保护与空闲自动回收。
 type HIDPool struct {
 	opener     hidTransportOpener
@@ -140,6 +145,7 @@ type HIDPool struct {
 	mode     HIDTransportMode
 	nextGen  uint64
 	entries  map[string]*hidPoolEntry
+	displays map[string]displayCacheEntry
 	status   map[string]HIDStatus
 	negCache map[string]negCacheEntry
 	closed   bool
@@ -170,6 +176,7 @@ func newHIDPoolWithOpeners(opener hidTransportOpener, legacyOpen legacyHIDOpener
 		nowFn:      nowFn,
 		mode:       HIDModeAuto,
 		entries:    map[string]*hidPoolEntry{},
+		displays:   map[string]displayCacheEntry{},
 		status:     map[string]HIDStatus{},
 		negCache:   map[string]negCacheEntry{},
 		stopCh:     make(chan struct{}),
@@ -301,7 +308,8 @@ func (p *HIDPool) Acquire(ctx context.Context, tc Toolchain, udid string) (*HIDL
 	return lease, nil
 }
 
-// CachedDisplay 返回近 maxAge 内缓存的活跃屏信息，避免无头 CLI 重复执行 devicectl。
+// CachedDisplay 返回近 maxAge 内缓存的活跃屏信息，避免无头 CLI 重复执行 simctl/devicectl。
+// 独立于 HID 连接条目维护，确保纯只读 observe 也能命中缓存。
 func (p *HIDPool) CachedDisplay(udid string, maxAge time.Duration) (DisplayInfo, bool) {
 	if p == nil {
 		return DisplayInfo{}, false
@@ -309,6 +317,11 @@ func (p *HIDPool) CachedDisplay(udid string, maxAge time.Duration) (DisplayInfo,
 	key := normSimUDID(udid)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if dc, ok := p.displays[key]; ok && dc.disp.Width > 0 && dc.disp.Height > 0 {
+		if maxAge <= 0 || p.nowFn().Sub(dc.at) <= maxAge {
+			return dc.disp, true
+		}
+	}
 	ent, ok := p.entries[key]
 	if !ok || ent.display.Width <= 0 || ent.display.Height <= 0 {
 		return DisplayInfo{}, false
@@ -326,9 +339,13 @@ func (p *HIDPool) UpdateDisplay(udid string, disp DisplayInfo) {
 	}
 	key := normSimUDID(udid)
 	p.mu.Lock()
+	now := p.nowFn()
+	if !p.closed {
+		p.displays[key] = displayCacheEntry{disp: disp, at: now}
+	}
 	if ent, ok := p.entries[key]; ok {
 		ent.display = disp
-		ent.displayAt = p.nowFn()
+		ent.displayAt = now
 	}
 	p.mu.Unlock()
 }
@@ -340,6 +357,7 @@ func (p *HIDPool) InvalidateDisplay(udid string) {
 	}
 	key := normSimUDID(udid)
 	p.mu.Lock()
+	delete(p.displays, key)
 	if ent, ok := p.entries[key]; ok {
 		ent.displayAt = time.Time{}
 	}
@@ -373,6 +391,7 @@ func (p *HIDPool) Evict(udid string) {
 	var toClose *hidPoolEntry
 	p.mu.Lock()
 	delete(p.negCache, key)
+	delete(p.displays, key)
 	if ent, ok := p.entries[key]; ok {
 		ent.evicted.Store(true)
 		delete(p.entries, key)
@@ -381,6 +400,7 @@ func (p *HIDPool) Evict(udid string) {
 		}
 	}
 	p.mu.Unlock()
+	invalidateSimDeviceCache(udid)
 	if toClose != nil {
 		closePoolEntry(toClose)
 	}
@@ -418,12 +438,14 @@ func (p *HIDPool) CloseAll(maxWait time.Duration) {
 		close(p.stopCh)
 	}
 	clear(p.negCache)
+	clear(p.displays)
 	for k, ent := range p.entries {
 		ent.evicted.Store(true)
 		delete(p.entries, k)
 		toClose = append(toClose, ent)
 	}
 	p.mu.Unlock()
+	clearSimDeviceCache()
 	if len(toClose) == 0 {
 		return
 	}

@@ -222,7 +222,8 @@ enum AXSnapshot {
 
         let interactive = isInteractiveType(s.elementType)
         let indicator = isIndicatorType(s.elementType)
-        if s.elementType != .application && validFrame && (!label.isEmpty || !title.isEmpty || !ident.isEmpty || !val.isEmpty || interactive || indicator) {
+        let scrollContainer = isScrollContainerType(s.elementType)
+        if s.elementType != .application && validFrame && (!label.isEmpty || !title.isEmpty || !ident.isEmpty || !val.isEmpty || interactive || indicator || scrollContainer) {
             var traits: [String] = []
             if isSecure { traits.append("password") }
             if s.isSelected { traits.append("selected") }
@@ -314,6 +315,15 @@ enum AXSnapshot {
     private static func isIndicatorType(_ t: XCUIElement.ElementType) -> Bool {
         switch t {
         case .activityIndicator, .progressIndicator:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isScrollContainerType(_ t: XCUIElement.ElementType) -> Bool {
+        switch t {
+        case .scrollView, .table, .collectionView:
             return true
         default:
             return false

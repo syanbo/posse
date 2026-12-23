@@ -130,7 +130,7 @@ func (s *iosPluginServer) hasFocusedPasswordFieldNow(ctx context.Context, tc ios
 	if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
 		axObs, err = surf.sess.Observe(ctx)
 	} else {
-		axObs, err = iossim.ObserveHeadless(ctx, tc, udid)
+		axObs, err = iossim.ObserveHeadlessWithPool(ctx, tc, udid, s.hidPool)
 	}
 	if err != nil || axObs == nil {
 		return nil, false
@@ -185,7 +185,7 @@ func (s *iosPluginServer) observeIOSWithPrivacy(ctx context.Context, tc iossim.T
 		if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
 			obs, err = surf.sess.Observe(ctx)
 		} else {
-			obs, err = iossim.ObserveHeadless(ctx, tc, udid)
+			obs, err = iossim.ObserveHeadlessWithPool(ctx, tc, udid, s.hidPool)
 		}
 		if err != nil {
 			return deviceui.FilteredObservation{}, nil, err

@@ -288,3 +288,47 @@ func TestHIDPoolSetModeConcurrentAcquireNegCacheAndCloseAll(t *testing.T) {
 		t.Fatal("Acquire on closed pool must fail")
 	}
 }
+
+func TestHIDPoolStandaloneDisplayCache(t *testing.T) {
+	now := time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
+	pool := newHIDPoolWithOpeners(nil, nil, 90*time.Second, 3*time.Second, func() time.Time { return now })
+	defer pool.CloseAll(time.Second)
+
+	udid := "B5FE03A4-8473-4725-87ED-3A03895C5F9E"
+	// 未建立任何 HID 连接条目时，纯只读 observe 写入的显示器缓存也必须可命中（且大小写无关）。
+	pool.UpdateDisplay(udid, DisplayInfo{DisplayID: 1, Width: 1206, Height: 2622, Scale: 3, Primary: true, Orientation: "rot0"})
+	got, ok := pool.CachedDisplay("b5fe03a4-8473-4725-87ed-3a03895c5f9e", 5*time.Second)
+	if !ok || got.Width != 1206 || got.Height != 2622 {
+		t.Fatalf("expected standalone display cache hit, got %+v ok=%v", got, ok)
+	}
+	now = now.Add(6 * time.Second)
+	if _, ok := pool.CachedDisplay(udid, 5*time.Second); ok {
+		t.Fatal("expected expired display cache miss after 6s")
+	}
+	pool.UpdateDisplay(udid, DisplayInfo{DisplayID: 1, Width: 1206, Height: 2622, Scale: 3, Primary: true, Orientation: "rot90"})
+	pool.InvalidateDisplay(udid)
+	if _, ok := pool.CachedDisplay(udid, 5*time.Second); ok {
+		t.Fatal("expected invalidated display cache miss")
+	}
+
+	// Evict 与 CloseAll 必须一并清理独立 displays 缓存（且 CachedDisplay 命中不会滑动续期 TTL）。
+	pool.UpdateDisplay(udid, DisplayInfo{DisplayID: 1, Width: 1206, Height: 2622, Scale: 3, Primary: true, Orientation: "rot0"})
+	now = now.Add(3 * time.Second)
+	if _, ok := pool.CachedDisplay(udid, 5*time.Second); !ok {
+		t.Fatal("expected display cache hit at t+3s")
+	}
+	now = now.Add(3 * time.Second) // 距写入已 6s，不得因 t+3s 的读取而续期
+	if _, ok := pool.CachedDisplay(udid, 5*time.Second); ok {
+		t.Fatal("CachedDisplay read must NOT slide-extend TTL")
+	}
+	pool.UpdateDisplay(udid, DisplayInfo{DisplayID: 1, Width: 1206, Height: 2622, Scale: 3, Primary: true, Orientation: "rot0"})
+	pool.Evict(udid)
+	if _, ok := pool.CachedDisplay(udid, 5*time.Second); ok {
+		t.Fatal("Evict must clear standalone display cache")
+	}
+	pool.UpdateDisplay(udid, DisplayInfo{DisplayID: 1, Width: 1206, Height: 2622, Scale: 3, Primary: true, Orientation: "rot0"})
+	pool.CloseAll(time.Second)
+	if _, ok := pool.CachedDisplay(udid, 5*time.Second); ok {
+		t.Fatal("CloseAll must clear standalone display cache")
+	}
+}

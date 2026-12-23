@@ -393,3 +393,48 @@ func TestToDeviceUIObservationActivityIndicator(t *testing.T) {
 		t.Fatal("expected ActivityIndicator/ProgressIndicator movement to be ignored by ObservationStable")
 	}
 }
+
+func TestToDeviceUIObservationMarksOccludedNodes(t *testing.T) {
+	resp := ObserveResponse{
+		OK:     true,
+		Bundle: "com.apple.Preferences",
+		Scale:  3,
+		Nodes: []ObserveNode{
+			{Type: "Button", Label: "屏幕时间", Frame: [4]float64{16, 750, 361, 48}, Enabled: true},
+			{Type: "SearchField", Label: "搜索", Frame: [4]float64{28, 756, 337, 36}, Enabled: true},
+			{Type: "Button", Label: "听写", Frame: [4]float64{330, 760, 28, 28}, Enabled: true},
+		},
+	}
+	obs := ToDeviceUIObservation(resp, 1179, 2556)
+	if len(obs.Nodes) != 3 {
+		t.Fatalf("expected 3 nodes, got %d", len(obs.Nodes))
+	}
+	if !obs.Nodes[0].HasTrait("occluded") || !obs.AllNodes[0].HasTrait("occluded") {
+		t.Fatalf("expected physical row behind floating SearchField to be occluded in Nodes & AllNodes: %+v", obs.Nodes[0].Traits)
+	}
+	if obs.Nodes[2].HasTrait("occluded") {
+		t.Fatalf("embedded Dictate icon inside SearchField must NOT be occluded: %+v", obs.Nodes[2].Traits)
+	}
+
+	// 验证真机无文本 Table 仅入 AllNodes（不挤占 Nodes / [eN] 编号），并能保护列表外吸底按钮不被反向标成 occluded。
+	resp2 := ObserveResponse{
+		OK:     true,
+		Bundle: "com.example.shop",
+		Scale:  3,
+		Nodes: []ObserveNode{
+			{Type: "Table", Frame: [4]float64{0, 40, 393, 690}, Enabled: true},
+			{Type: "Button", Label: "商品规格", Frame: [4]float64{16, 700, 361, 48}, Enabled: true},
+			{Type: "Button", Label: "立即购买", Frame: [4]float64{16, 735, 361, 50}, Enabled: true},
+		},
+	}
+	obs2 := ToDeviceUIObservation(resp2, 1179, 2556)
+	if len(obs2.AllNodes) != 3 || len(obs2.Nodes) != 2 {
+		t.Fatalf("expected label-less Table only in AllNodes (all=3, nodes=2), got all=%d nodes=%d", len(obs2.AllNodes), len(obs2.Nodes))
+	}
+	if obs2.Nodes[0].Ref != "e1" || obs2.Nodes[1].Ref != "e2" {
+		t.Fatalf("unexpected refs: %s %s", obs2.Nodes[0].Ref, obs2.Nodes[1].Ref)
+	}
+	if obs2.Nodes[1].HasTrait("occluded") {
+		t.Fatalf("sticky bottom CTA outside Table must NOT be occluded: %+v", obs2.Nodes[1].Traits)
+	}
+}
