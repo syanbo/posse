@@ -617,7 +617,7 @@ func TestSnippetsInWindowAsyncEnterGuards(t *testing.T) {
 
 func TestSnippetsClosesOnDockedDrawerToggle(t *testing.T) {
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = ""
 	w := &a.workspaces[0]
 	w.Path = t.TempDir()
 	a.selected = w.ID
@@ -667,5 +667,174 @@ func TestSnippetsClosesOnDockedDrawerToggle(t *testing.T) {
 		if a.snippetsOwner().open {
 			t.Fatalf("clicking %q must close snippets popover", label)
 		}
+	}
+}
+
+func TestSnippetsManageModeToggleAndActions(t *testing.T) {
+	a := previewApp(t)
+	a.home = t.TempDir()
+	w := &a.workspaces[0]
+	w.Path = t.TempDir()
+	a.selected = w.ID
+
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	tm, conn := newSnippetTestTerm(t, done)
+	w.Terminals = []terminalInfo{{ID: "t-live", WorkspaceID: w.ID, Agent: "claude", Running: true}}
+	a.activeTerm[w.ID] = "t-live"
+	a.indexWorkspaces()
+	a.panes[0] = &termView{id: "t-live", term: tm, attached: time.Now()}
+
+	mZH := locales.In("zh-Hans")
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Spacer()
+			a.statusBarView()
+		})
+	}, 900, 600)
+	tt.Frame()
+
+	// 1. 默认模式：顶栏「管理」在「新建」右侧，行内仅显示「输入」「发送」，不显示「编辑」「删除」
+	tt.Click(mZH.SnippetsTitle())
+	tt.Frame()
+	newEl, ok := tt.Find(mZH.SnippetsNew())
+	if !ok {
+		t.Fatalf("new button %q not found: %v", mZH.SnippetsNew(), tt.Texts())
+	}
+	manageEl, ok := tt.Find(mZH.SnippetsManage())
+	if !ok {
+		t.Fatalf("manage button %q not found: %v", mZH.SnippetsManage(), tt.Texts())
+	}
+	if manageEl.X <= newEl.X {
+		t.Fatalf("manage button (x=%v) must sit to the right of new button (x=%v)", manageEl.X, newEl.X)
+	}
+	if !tt.HasText(mZH.SnippetsInsert()) || !tt.HasText(mZH.SnippetsSend()) {
+		t.Fatalf("normal mode should show insert & send: %v", tt.Texts())
+	}
+	if tt.HasText(mZH.SnippetsEdit()) || tt.HasText(mZH.SnippetsDelete()) || tt.HasText(mZH.SnippetsBack()) {
+		t.Fatalf("normal mode must hide edit/delete/back: %v", tt.Texts())
+	}
+
+	// 2. 点击「管理」：按钮变成「返回」，行内显示「编辑」「删除」并隐藏「输入」「发送」
+	tt.Click(mZH.SnippetsManage())
+	tt.Frame()
+	if !a.snippetsOwner().managing {
+		t.Fatal("clicking manage should enter managing mode")
+	}
+	if !tt.HasText(mZH.SnippetsBack()) || tt.HasText(mZH.SnippetsManage()) {
+		t.Fatalf("manage mode should swap Manage to Back: %v", tt.Texts())
+	}
+	if !tt.HasText(mZH.SnippetsEdit()) || !tt.HasText(mZH.SnippetsDelete()) {
+		t.Fatalf("manage mode should show edit & delete: %v", tt.Texts())
+	}
+	if tt.HasText(mZH.SnippetsInsert()) || tt.HasText(mZH.SnippetsSend()) {
+		t.Fatalf("manage mode must hide insert & send: %v", tt.Texts())
+	}
+
+	// 管理态下按 Cmd+Enter 不得向终端发送文本
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	tt.Frame()
+	if conn.String() != "" {
+		t.Fatalf("Cmd+Enter in manage mode must not write to terminal, got %q", conn.String())
+	}
+
+	// 管理态下点击「编辑」进入编辑页，保存后仍留在管理态，方便连续维护多条片段
+	tt.Click(mZH.SnippetsEdit())
+	tt.Frame()
+	if !a.snippetsOwner().editing || !tt.HasText(mZH.SnippetsEditTitle()) {
+		t.Fatalf("clicking Edit should open edit view: editing=%v texts=%v", a.snippetsOwner().editing, tt.Texts())
+	}
+	a.snippetsOwner().titleSig.Set("代码深查")
+	tt.Frame()
+	tt.Click(mZH.CommonSave())
+	tt.Frame()
+	if a.snippetsOwner().editing || !a.snippetsOwner().managing || !tt.HasText("代码深查") || !tt.HasText(mZH.SnippetsBack()) {
+		t.Fatalf("saving edit from manage mode should stay in manage mode: editing=%v managing=%v texts=%v", a.snippetsOwner().editing, a.snippetsOwner().managing, tt.Texts())
+	}
+
+	// 管理态下点击「删除」删除对应片段
+	beforeCount := len(a.snippetsOwner().items)
+	tt.Click(mZH.SnippetsDelete())
+	tt.Frame()
+	if len(a.snippetsOwner().items) != beforeCount-1 {
+		t.Fatalf("items count = %d, want %d after delete", len(a.snippetsOwner().items), beforeCount-1)
+	}
+
+	// 3. 点击「返回」恢复高频默认态：隐藏「编辑」「删除」，恢复「输入」「发送」与「管理」
+	tt.Click(mZH.SnippetsBack())
+	tt.Frame()
+	if a.snippetsOwner().managing {
+		t.Fatal("clicking Back should exit managing mode")
+	}
+	if !tt.HasText(mZH.SnippetsManage()) || !tt.HasText(mZH.SnippetsInsert()) || !tt.HasText(mZH.SnippetsSend()) {
+		t.Fatalf("normal mode not restored after clicking Back: %v", tt.Texts())
+	}
+	if tt.HasText(mZH.SnippetsEdit()) || tt.HasText(mZH.SnippetsDelete()) {
+		t.Fatalf("edit/delete should be hidden after clicking Back: %v", tt.Texts())
+	}
+
+	// 4. 管理态按 Esc 先退出管理态（不关浮层）；上下键仍可切换选中态
+	tt.Click(mZH.SnippetsManage())
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.snippetsOwner().managing || !a.snippetsOwner().open {
+		t.Fatalf("first Esc in manage mode should exit manage mode while keeping popover open: managing=%v open=%v", a.snippetsOwner().managing, a.snippetsOwner().open)
+	}
+	if err := tt.Click(mZH.SnippetsSearchPlaceholder()); err != nil {
+		t.Fatalf("focus search input: %v", err)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if a.snippetsOwner().hl != 1 {
+		t.Fatalf("KeyDown should move selection to 1, got %d", a.snippetsOwner().hl)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if a.snippetsOwner().hl != 0 {
+		t.Fatalf("KeyUp should move selection back to 0, got %d", a.snippetsOwner().hl)
+	}
+
+	// 5. 列表内容单行截断且紧凑，悬停条目文字区显示完整正文 Tooltip（含多行原文）
+	multiText := "第一行摘要\n第二行完整说明内容"
+	a.snippetsOwner().items[0].Text = multiText
+	a.snippetsOwner().bump()
+	tt.Frame()
+	first := a.snippetsOwner().items[0]
+	row1, ok1 := tt.Find(snippetDisplayTitle(first))
+	if !ok1 {
+		t.Fatalf("first snippet title %q not found", snippetDisplayTitle(first))
+	}
+	if len(a.snippetsOwner().items) >= 2 {
+		row2, ok2 := tt.Find(snippetDisplayTitle(a.snippetsOwner().items[1]))
+		if !ok2 {
+			t.Fatalf("second snippet title not found")
+		}
+		if deltaY := row2.Y - row1.Y; deltaY > 48 {
+			t.Fatalf("compact single-line row pitch = %v, want <= 48", deltaY)
+		}
+	}
+	if tt.HasText(multiText) {
+		t.Fatalf("multiline raw text %q should not appear before hovering tooltip", multiText)
+	}
+	if err := tt.Hover(snippetDisplayTitle(first)); err != nil {
+		t.Fatalf("hover snippet title: %v", err)
+	}
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(multiText) {
+		t.Fatalf("hovering snippet row should show full text tooltip %q, texts=%v", multiText, tt.Texts())
+	}
+
+	// Tooltip 展示中按 Esc 先收起 Tooltip，再按 Esc 关闭整个浮层
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if tt.HasText(multiText) {
+		t.Fatal("Esc while tooltip is open should dismiss tooltip")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.snippetsOwner().open {
+		t.Fatal("Esc in normal mode should close snippets popover")
 	}
 }

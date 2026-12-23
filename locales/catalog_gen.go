@@ -50909,34 +50909,36 @@ func (msgs Messages) SnippetsSend() string {
 	return Catalog.Format(msgs.locale, "snippetsSend", nil)
 }
 
-// SnippetsEdit says "Edit Snippet"
+// SnippetsEdit says "Edit"
 // in the language the app shows.
 //
-// Accessibility label and tooltip for editing a prompt snippet.
+// Action button on a snippet row in manage mode to edit the prompt snippet.
 func SnippetsEdit() string {
 	return Catalog.Say("snippetsEdit", nil)
 }
 
-// SnippetsEdit says "Edit Snippet"
+// SnippetsEdit says "Edit"
 // in the language of msgs.
 //
-// Accessibility label and tooltip for editing a prompt snippet.
+// Action button on a snippet row in manage mode to edit the prompt snippet.
 func (msgs Messages) SnippetsEdit() string {
 	return Catalog.Format(msgs.locale, "snippetsEdit", nil)
 }
 
-// SnippetsDelete says "Delete Snippet"
+// SnippetsDelete says "Delete"
 // in the language the app shows.
 //
-// Accessibility label and tooltip for deleting a prompt snippet.
+// Action button on a snippet row in manage mode to delete the prompt
+// snippet.
 func SnippetsDelete() string {
 	return Catalog.Say("snippetsDelete", nil)
 }
 
-// SnippetsDelete says "Delete Snippet"
+// SnippetsDelete says "Delete"
 // in the language of msgs.
 //
-// Accessibility label and tooltip for deleting a prompt snippet.
+// Action button on a snippet row in manage mode to delete the prompt
+// snippet.
 func (msgs Messages) SnippetsDelete() string {
 	return Catalog.Format(msgs.locale, "snippetsDelete", nil)
 }
@@ -51163,6 +51165,42 @@ func DiscReplyTo(author string, summary string) string {
 // quoted message.
 func (msgs Messages) DiscReplyTo(author string, summary string) string {
 	return Catalog.Format(msgs.locale, "discReplyTo", map[string]any{"author": author, "summary": summary})
+}
+
+// SnippetsManage says "Manage"
+// in the language the app shows.
+//
+// Compact button label to enter snippet management mode for editing and
+// deleting items.
+func SnippetsManage() string {
+	return Catalog.Say("snippetsManage", nil)
+}
+
+// SnippetsManage says "Manage"
+// in the language of msgs.
+//
+// Compact button label to enter snippet management mode for editing and
+// deleting items.
+func (msgs Messages) SnippetsManage() string {
+	return Catalog.Format(msgs.locale, "snippetsManage", nil)
+}
+
+// SnippetsBack says "Back"
+// in the language the app shows.
+//
+// Compact button label to exit snippet management mode and return to
+// insert/send actions.
+func SnippetsBack() string {
+	return Catalog.Say("snippetsBack", nil)
+}
+
+// SnippetsBack says "Back"
+// in the language of msgs.
+//
+// Compact button label to exit snippet management mode and return to
+// insert/send actions.
+func (msgs Messages) SnippetsBack() string {
+	return Catalog.Format(msgs.locale, "snippetsBack", nil)
 }
 
 // PluginsOfficialTitle says "Official Plugins"

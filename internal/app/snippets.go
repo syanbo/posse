@@ -44,6 +44,7 @@ type snippetsState struct {
 	items       []promptSnippet
 	open        bool
 	openSig     *ui.Signal[bool]
+	managing    bool
 	editing     bool
 	editingSig  *ui.Signal[bool]
 	rev         *ui.Signal[uint64]
@@ -69,6 +70,7 @@ func (st *snippetsState) ensureOpenSig() *ui.Signal[bool] {
 func (st *snippetsState) setOpen(open bool) {
 	st.open = open
 	if !open {
+		st.managing = false
 		st.setEditing(false)
 		st.editID = ""
 	}
@@ -695,6 +697,7 @@ func (a *app) snippetsButton() {
 		if st.open != on {
 			st.open = on
 			if !on {
+				st.managing = false
 				st.setEditing(false)
 				st.editID = ""
 			}
@@ -759,6 +762,7 @@ func (a *app) snippetsButton() {
 		if st.loadErr != "" {
 			a.err = st.loadErr
 		}
+		st.managing = false
 		st.setEditing(false)
 		st.editID = ""
 		st.query = ""
@@ -811,178 +815,214 @@ func (a *app) snippetsListView(st *snippetsState) {
 		return L().SnippetsSearchPlaceholder()
 	}
 
-	// 顶栏搜索框保持稳定挂载，不放入下方列表 Dynamic，避免键入或后台状态刷新时销毁重建输入框打断 IME 组合态。
-	ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
-			searchIn = fieldBox(qSig, &st.query, "", 0, 0, true, nil, onQueryChanged)
-			searchIn.Placeholder(placeholderFn)
-			searchIn.Element.Key("snippets-search").Label(placeholderFn)
-			if st.focusQuery {
-				searchIn.AutoFocus()
-				st.focusQuery = false
-			}
-			searchIn.OnChange(onQueryChanged)
-			searchIn.OnShortcut(0, ui.KeyDown, func() {
-				a.ensureSnippetsLoaded(L())
-				filtered := filterPromptSnippets(st.items, st.query)
-				if len(filtered) > 0 {
-					cur := st.hl
-					if cur < 0 {
-						cur = 0
-					}
-					st.hl = min(cur+1, len(filtered)-1)
-					st.needScroll = true
-					st.bump()
-				}
-			})
-			searchIn.OnShortcut(0, ui.KeyUp, func() {
-				a.ensureSnippetsLoaded(L())
-				filtered := filterPromptSnippets(st.items, st.query)
-				if len(filtered) > 0 {
-					st.hl = max(st.hl-1, 0)
-					st.needScroll = true
-					st.bump()
-				}
-			})
-			searchIn.OnShortcut(ui.Cmd, ui.KeyEnter, func() {
-				l := L()
-				a.ensureSnippetsLoaded(l)
-				if !a.resolveSnippetTarget().canDeliver(a.request()) {
-					return
-				}
-				filtered := filterPromptSnippets(st.items, st.query)
-				if st.hl >= 0 && st.hl < len(filtered) {
-					a.applySnippet(l, filtered[st.hl], true)
-				}
-			})
-			searchIn.OnSubmit(func() {
-				l := L()
-				a.ensureSnippetsLoaded(l)
-				if !a.resolveSnippetTarget().canDeliver(a.request()) {
-					return
-				}
-				filtered := filterPromptSnippets(st.items, st.query)
-				if st.hl >= 0 && st.hl < len(filtered) {
-					a.applySnippet(l, filtered[st.hl], false)
-				}
-			})
-		})
-		ui.Dynamic(func() {
-			if ui.InWindow() {
-				_ = currentTheme(ui.Current())
-				_ = ui.Current().Locale()
-			}
-			compactIconButton(iconPlus, L().SnippetsNew()).Key("snippets-new").OnClick(func() {
-				a.startEditSnippet(nil)
-			})
-		})
-	})
-
-	ui.Dynamic(func() {
-		rev.Get()
-		a.sigs.statusSig().Get()
-		if ui.InWindow() {
-			c := ui.Current()
-			_ = currentTheme(c)
-			_ = c.Locale()
-		}
-		a.sigs.inBuild++
-		defer func() { a.sigs.inBuild-- }()
-
-		l := L()
-		a.ensureSnippetsLoaded(l)
-		_, p := curPalette()
-		canDeliver := a.resolveSnippetTarget().canDeliver(a.request())
-		filtered := filterPromptSnippets(st.items, st.query)
-		if len(filtered) == 0 {
-			st.hl = -1
-		} else if st.hl < 0 {
-			st.hl = 0
-		} else if st.hl >= len(filtered) {
-			st.hl = len(filtered) - 1
-		}
-
-		if len(filtered) == 0 {
-			msg := l.SnippetsEmpty()
-			msgColor := s.Palette.TextMuted
-			if strings.TrimSpace(st.query) != "" {
-				msg = l.SnippetsNoMatch()
-			} else if st.loadErr != "" {
-				msg = st.loadErr
-				msgColor = s.Palette.Danger
-			}
-			ui.Column().Style(s.Padding(20, 8), s.Align(s.Center), s.Gap(4)).Children(func() {
-				ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(msgColor))
-			})
+	root := ui.Column().Style(s.Gap(6)).OverlayShortcut(0, ui.KeyEscape, func() {
+		if st.managing {
+			st.managing = false
+			st.bump()
 			return
 		}
-
-		ui.ScrollView().TrackScroll(&st.scroll).Style(s.Grow(1), s.Shrink(1), s.MaxHeight(460)).Children(func() {
-			ui.Column().Style(s.Gap(2)).Children(func() {
-				for i, item := range filtered {
-					it := item
-					idx := i
-					title := snippetDisplayTitle(it)
-					preview := snippetDisplayPreview(it)
-					row := ui.Row().Key(it.ID).Style(
-						s.Padding(6, 8),
-						s.Gap(8),
-						s.Radius(rRow),
-						s.Align(s.Center),
-						s.Hover(s.Background(p.wash)),
-						hoverColorTransition,
-					)
-					if idx == st.hl {
-						row.Style(s.Background(p.wash))
-						if st.needScroll {
-							st.needScroll = false
-							row.ScrollIntoView(ui.ScrollIntoViewOptions{})
-						}
-					}
-					row.Children(func() {
-						ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(title).Style(
-								s.FontSize(fsBody),
-								s.FontWeight(s.Weight(fwMedium)),
-								s.SingleLine(true),
-							)
-							if preview != "" {
-								ui.Text(preview).Style(
-									s.FontSize(fsSmall),
-									s.TextColor(s.Palette.TextMuted),
-									s.MaxLines(2),
-									s.LineHeight(1.35),
-								)
-							}
-						})
-						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-							insertBtn := compactButton(l.SnippetsInsert()).Key("snippet-insert-" + it.ID).Disabled(!canDeliver)
-							insertBtn.OnClick(func() {
-								a.applySnippet(l, it, false)
-							})
-							sendBtn := compactTintButton(l.SnippetsSend()).Key("snippet-send-" + it.ID).Disabled(!canDeliver)
-							sendBtn.OnClick(func() {
-								a.applySnippet(l, it, true)
-							})
-							quietIconButton(iconPencil, l.SnippetsEdit(), compactBox(), smallIcon()).Key("snippet-edit-" + it.ID).OnClick(func() {
-								a.startEditSnippet(&it)
-							})
-							quietIconButton(iconTrash, l.SnippetsDelete(), compactBox(), smallIcon()).Key("snippet-delete-" + it.ID).OnClick(func() {
-								a.deleteSnippet(it.ID)
-								if searchIn != nil {
-									searchIn.Focus()
-								}
-							})
-						})
-					})
+		a.closeSnippets()
+		a.markDirty()
+	})
+	root.Children(func() {
+		// 顶栏搜索框保持稳定挂载，不放入下方列表 Dynamic，避免键入或后台状态刷新时销毁重建输入框打断 IME 组合态。
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+				searchIn = fieldBox(qSig, &st.query, "", 0, 0, true, nil, onQueryChanged)
+				searchIn.Placeholder(placeholderFn)
+				searchIn.Element.Key("snippets-search").Label(placeholderFn)
+				if st.focusQuery {
+					searchIn.AutoFocus()
+					st.focusQuery = false
 				}
+				searchIn.OnChange(onQueryChanged)
+				searchIn.OnShortcut(0, ui.KeyDown, func() {
+					a.ensureSnippetsLoaded(L())
+					filtered := filterPromptSnippets(st.items, st.query)
+					if len(filtered) > 0 {
+						cur := st.hl
+						if cur < 0 {
+							cur = 0
+						}
+						st.hl = min(cur+1, len(filtered)-1)
+						st.needScroll = true
+						st.bump()
+					}
+				})
+				searchIn.OnShortcut(0, ui.KeyUp, func() {
+					a.ensureSnippetsLoaded(L())
+					filtered := filterPromptSnippets(st.items, st.query)
+					if len(filtered) > 0 {
+						st.hl = max(st.hl-1, 0)
+						st.needScroll = true
+						st.bump()
+					}
+				})
+				searchIn.OnShortcut(ui.Cmd, ui.KeyEnter, func() {
+					if st.managing {
+						return
+					}
+					l := L()
+					a.ensureSnippetsLoaded(l)
+					if !a.resolveSnippetTarget().canDeliver(a.request()) {
+						return
+					}
+					filtered := filterPromptSnippets(st.items, st.query)
+					if st.hl >= 0 && st.hl < len(filtered) {
+						a.applySnippet(l, filtered[st.hl], true)
+					}
+				})
+				searchIn.OnSubmit(func() {
+					l := L()
+					a.ensureSnippetsLoaded(l)
+					filtered := filterPromptSnippets(st.items, st.query)
+					if st.hl < 0 || st.hl >= len(filtered) {
+						return
+					}
+					if st.managing {
+						a.startEditSnippet(&filtered[st.hl])
+						return
+					}
+					if !a.resolveSnippetTarget().canDeliver(a.request()) {
+						return
+					}
+					a.applySnippet(l, filtered[st.hl], false)
+				})
+			})
+			ui.Dynamic(func() {
+				rev.Get()
+				if ui.InWindow() {
+					_ = currentTheme(ui.Current())
+					_ = ui.Current().Locale()
+				}
+				l := L()
+				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					compactIconButton(iconPlus, l.SnippetsNew()).Key("snippets-new").OnClick(func() {
+						a.startEditSnippet(nil)
+					})
+					if st.managing {
+						compactTintButton(l.SnippetsBack()).Key("snippets-manage").OnClick(func() {
+							st.managing = false
+							st.bump()
+						})
+					} else {
+						compactButton(l.SnippetsManage()).Key("snippets-manage").OnClick(func() {
+							st.managing = true
+							st.bump()
+						})
+					}
+				})
 			})
 		})
 
-		if !canDeliver {
-			hline().Style(s.Margin(2, 0))
-			mutedText(l.SnippetsNoTerminal(), s.FontSize(fsSmall), s.Padding(2, 4))
-		}
+		ui.Dynamic(func() {
+			rev.Get()
+			a.sigs.statusSig().Get()
+			if ui.InWindow() {
+				c := ui.Current()
+				_ = currentTheme(c)
+				_ = c.Locale()
+			}
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+
+			l := L()
+			a.ensureSnippetsLoaded(l)
+			_, p := curPalette()
+			canDeliver := a.resolveSnippetTarget().canDeliver(a.request())
+			filtered := filterPromptSnippets(st.items, st.query)
+			if len(filtered) == 0 {
+				st.hl = -1
+			} else if st.hl < 0 {
+				st.hl = 0
+			} else if st.hl >= len(filtered) {
+				st.hl = len(filtered) - 1
+			}
+
+			if len(filtered) == 0 {
+				msg := l.SnippetsEmpty()
+				msgColor := s.Palette.TextMuted
+				if strings.TrimSpace(st.query) != "" {
+					msg = l.SnippetsNoMatch()
+				} else if st.loadErr != "" {
+					msg = st.loadErr
+					msgColor = s.Palette.Danger
+				}
+				ui.Column().Style(s.Padding(20, 8), s.Align(s.Center), s.Gap(4)).Children(func() {
+					ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(msgColor))
+				})
+				return
+			}
+
+			ui.ScrollView().TrackScroll(&st.scroll).Style(s.Grow(1), s.Shrink(1), s.MaxHeight(460)).Children(func() {
+				ui.Column().Style(s.Gap(1)).Children(func() {
+					for i, item := range filtered {
+						it := item
+						idx := i
+						title := snippetDisplayTitle(it)
+						preview := snippetDisplayPreview(it)
+						row := ui.Row().Key(it.ID).Style(
+							s.Padding(4, 8),
+							s.Gap(8),
+							s.Radius(rRow),
+							s.Align(s.Center),
+							s.Hover(s.Background(p.wash)),
+							hoverColorTransition,
+						)
+						if idx == st.hl {
+							row.Style(s.Background(p.wash))
+							if st.needScroll {
+								st.needScroll = false
+								row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+							}
+						}
+						row.Children(func() {
+							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(1)).Tooltip(it.Text).TooltipPlacement(ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 6}).Children(func() {
+								ui.Text(title).Style(
+									s.FontSize(fsBody),
+									s.FontWeight(s.Weight(fwMedium)),
+									s.SingleLine(true),
+								)
+								if preview != "" {
+									ui.Text(preview).Style(
+										s.FontSize(fsSmall),
+										s.TextColor(s.Palette.TextMuted),
+										s.SingleLine(true),
+									)
+								}
+							})
+							ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+								if st.managing {
+									compactButton(l.SnippetsEdit()).Key("snippet-edit-" + it.ID).OnClick(func() {
+										a.startEditSnippet(&it)
+									})
+									compactDangerButton(l.SnippetsDelete()).Key("snippet-delete-" + it.ID).OnClick(func() {
+										a.deleteSnippet(it.ID)
+										if searchIn != nil {
+											searchIn.Focus()
+										}
+									})
+									return
+								}
+								insertBtn := compactButton(l.SnippetsInsert()).Key("snippet-insert-" + it.ID).Disabled(!canDeliver)
+								insertBtn.OnClick(func() {
+									a.applySnippet(l, it, false)
+								})
+								sendBtn := compactTintButton(l.SnippetsSend()).Key("snippet-send-" + it.ID).Disabled(!canDeliver)
+								sendBtn.OnClick(func() {
+									a.applySnippet(l, it, true)
+								})
+							})
+						})
+					}
+				})
+			})
+
+			if !st.managing && !canDeliver {
+				hline().Style(s.Margin(2, 0))
+				mutedText(l.SnippetsNoTerminal(), s.FontSize(fsSmall), s.Padding(2, 4))
+			}
+		})
 	})
 }
 

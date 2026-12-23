@@ -15783,13 +15783,13 @@
   "@snippetsSend": {
     "description": "Action button on a snippet row that pastes the snippet into the active terminal and presses Enter."
   },
-  "snippetsEdit": "Edit Snippet",
+  "snippetsEdit": "Edit",
   "@snippetsEdit": {
-    "description": "Accessibility label and tooltip for editing a prompt snippet."
+    "description": "Action button on a snippet row in manage mode to edit the prompt snippet."
   },
-  "snippetsDelete": "Delete Snippet",
+  "snippetsDelete": "Delete",
   "@snippetsDelete": {
-    "description": "Accessibility label and tooltip for deleting a prompt snippet."
+    "description": "Action button on a snippet row in manage mode to delete the prompt snippet."
   },
   "snippetsEmpty": "No snippets yet. Click New to add one.",
   "@snippetsEmpty": {
@@ -15860,6 +15860,14 @@
         "type": "String"
       }
     }
+  },
+  "snippetsManage": "Manage",
+  "@snippetsManage": {
+    "description": "Compact button label to enter snippet management mode for editing and deleting items."
+  },
+  "snippetsBack": "Back",
+  "@snippetsBack": {
+    "description": "Compact button label to exit snippet management mode and return to insert/send actions."
   },
   "pluginsOfficialTitle": "Official Plugins",
   "@pluginsOfficialTitle": {
