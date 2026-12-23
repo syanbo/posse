@@ -21,6 +21,7 @@ const (
 // 当 OnFrame == nil 时进入无帧模式（不注册 IOSurface 回调、不抓初始帧），供无头 CLI 复用 HIDPool。
 type SessionOptions struct {
 	MaxLongSide int
+	MaxFPS      int // 预览帧率上限：0 默认 60fps（对 120Hz ProMotion 合并尾帧减载），<0 不限帧
 	HIDPool     *HIDPool
 	OnFrame     func(frame *image.RGBA, disp DisplayInfo)
 	OnError     func(err error)

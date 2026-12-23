@@ -174,6 +174,42 @@ func TestLooksLikeAlertLayoutAndWordBoundaries(t *testing.T) {
 	}
 }
 
+func TestSliderTrackDragPoints(t *testing.T) {
+	// 1. 百分比与数值解析（防止 "1%" 被误解析为 1.0）
+	if v, ok := parseSliderNormalizedValue("1%", 0, 1); !ok || v < 0.009 || v > 0.011 {
+		t.Fatalf("parseSliderNormalizedValue(1%%) = (%v, %v), want ~0.01", v, ok)
+	}
+	if v, ok := parseSliderNormalizedValue("100%", 0, 1); !ok || v != 1.0 {
+		t.Fatalf("parseSliderNormalizedValue(100%%) = (%v, %v), want 1.0", v, ok)
+	}
+	if v, ok := parseSliderNormalizedValue("50", 0, 100); !ok || v != 0.5 {
+		t.Fatalf("parseSliderNormalizedValue(50 in 0..100) = (%v, %v), want 0.5", v, ok)
+	}
+	if _, ok := parseSliderNormalizedValue("NaN", 0, 1); ok {
+		t.Fatal("parseSliderNormalizedValue must reject NaN")
+	}
+
+	// 2. 已知当前 Thumb 在右端 100% 时，调至 0.15 必须从右端起拖而非 50% 中点
+	curRight := 1.0
+	sx, tx, cy, clamped := sliderTrackDragPoints(48, 1800, 1158, 1980, &curRight, 0.15)
+	if clamped != 0.15 || cy != 1890 || sx < 950 || sx > 1050 || tx >= sx {
+		t.Fatalf("1.0->0.15 drag should start near right thumb: (%d->%d, y=%d, clamped=%v)", sx, tx, cy, clamped)
+	}
+
+	// 3. 未知当前值时回退轨道中点并保留侧边图标内缩
+	sx2, tx2, cy2, clamped2 := sliderTrackDragPoints(48, 1800, 1158, 1980, nil, 1.5)
+	if clamped2 != 1.0 || cy2 != 1890 || tx2 > 1050 || sx2 >= tx2 {
+		t.Fatalf("nil->1.5 clamped drag = (%d->%d, y=%d, clamped=%v)", sx2, tx2, cy2, clamped2)
+	}
+
+	// 4. 起止点相近时自动微偏起拖点以触发 UISlider tracking
+	curMid := 0.5
+	sx3, tx3, _, clamped3 := sliderTrackDragPoints(48, 1800, 1158, 1980, &curMid, 0.5)
+	if clamped3 != 0.5 || sx3 == tx3 {
+		t.Fatalf("0.5->0.5 drag should nudge startX away from targetX: (%d->%d)", sx3, tx3)
+	}
+}
+
 func TestPickAlertButtonIndexAndScrollActionMapping(t *testing.T) {
 	btns := []string{"不允许", "使用 App 时允许", "允许一次"}
 	if idx := pickAlertButtonIndex(btns, "accept", ""); idx != 1 {

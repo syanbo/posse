@@ -59,6 +59,33 @@ func (s *Session) Touch() {
 	s.mu.Unlock()
 }
 
+// ScreenSize 线程安全地读取当前真机逻辑屏幕尺寸与缩放倍数。
+func (s *Session) ScreenSize() (w, h, scale float64) {
+	if s == nil {
+		return 0, 0, 0
+	}
+	s.mu.Lock()
+	w, h, scale = s.ScreenW, s.ScreenH, s.ScreenScale
+	s.mu.Unlock()
+	return w, h, scale
+}
+
+// UpdateScreen 用 Observe 返回的前台 App 真实 rootFrame 同步逻辑屏尺寸，避免宿主兼容模式导致坐标偏移。
+func (s *Session) UpdateScreen(w, h, scale float64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if w > 0 && h > 0 {
+		s.ScreenW = w
+		s.ScreenH = h
+	}
+	if scale > 0 {
+		s.ScreenScale = scale
+	}
+	s.mu.Unlock()
+}
+
 func (s *Session) alive() bool {
 	if s == nil {
 		return false

@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -539,7 +540,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 
 	if sub == "guide" {
 		if len(rest) > 0 && rest[0] == "--skill" {
-			fmt.Fprint(out, "---\nname: posse-ios\ndescription: \"Inspect, debug, and control local iOS simulators and USB physical iPhones with posse ios.\"\n---\n\nBefore running any `posse ios` command, run `posse ios guide`.\n")
+			fmt.Fprint(out, "---\nname: posse-ios\ndescription: \"Inspect, debug, and control local iOS simulators and USB physical iPhones with posse ios (auto-settling tap/scroll-to/fill/alert/perform/batch, crashes, launch --env/--restart, recording).\"\n---\n\nBefore running any `posse ios` command, run `posse ios guide`.\n")
 			return 0
 		}
 		fmt.Fprint(out, iosGuide)
@@ -1800,50 +1801,128 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 	case "perform":
 		var udid string
 		var valPtr *float64
+		var settle settleSpec
+		var useOCR, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
 			case "-u", "--udid":
-				if i+1 < len(rest) {
-					i++
-					udid = rest[i]
+				if i+1 >= len(rest) {
+					return fail(errors.New("--udid requires a value"))
 				}
+				i++
+				udid = rest[i]
 			case "--value":
-				if i+1 < len(rest) {
-					i++
-					if v, verr := strconv.ParseFloat(rest[i], 64); verr == nil {
-						valPtr = &v
-					}
+				if i+1 >= len(rest) {
+					return fail(errors.New("--value requires a numeric value in 0..1"))
 				}
+				i++
+				v, verr := strconv.ParseFloat(rest[i], 64)
+				if verr != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+					return fail(fmt.Errorf("invalid --value %q (expected finite number in 0..1)", rest[i]))
+				}
+				valPtr = &v
+			case "--ocr":
+				useOCR = true
+			case "--no-observe":
+				noObserve = true
 			default:
+				if sp, ok, perr := parseSettleSpec(rest, &i); ok {
+					if perr != nil {
+						return fail(perr)
+					}
+					settle = sp
+					continue
+				}
 				pos = append(pos, rest[i])
 			}
 		}
 		if len(pos) < 2 {
 			return fail(errors.New("usage: posse ios perform <toggle|adjust> <eN | x y> [--value 0..1] [-u UDID]"))
 		}
-		act := pos[0]
-		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		act := strings.ToLower(strings.TrimSpace(pos[0]))
+		if act != "toggle" && act != "adjust" {
+			return fail(fmt.Errorf("invalid perform action %q (use toggle|adjust)", pos[0]))
+		}
+		if act == "adjust" && valPtr == nil {
+			return fail(errors.New("value (0..1) is required for adjust (pass --value 0..1)"))
+		}
+		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
-		sess, err := s.ensurePhysicalRunner(ctx, physDev)
+		var targetRect *deviceui.Rect
+		if isIOSElementRef(pos[1]) {
+			if node, _, rerr := s.snapshotStore(anyDev.UDID).ResolveRef(pos[1], 0); rerr == nil && node.Bounds.Valid() {
+				r := node.Bounds
+				targetRect = &r
+			}
+		}
+		pt, rw, rh, _, err := s.resolveIOSPoint(anyDev.UDID, pos[1:])
 		if err != nil {
 			return fail(err)
 		}
-		pt, rw, rh, _, err := s.resolveIOSPoint(physDev.UDID, pos[1:])
+		baselineSig := s.baselineObservationSignature(anyDev.UDID)
+		if !anyDev.Physical {
+			if !requireSimToolchain() {
+				return fail(tcErr)
+			}
+			var method string
+			var appliedVal float64
+			startNs := time.Now().UnixNano()
+			if err := s.withIOSSession(ctx, tc, anyDev.UDID, func(sess *iossim.Session, w, h int) error {
+				if rw > 0 && rh > 0 {
+					w, h = rw, rh
+				}
+				s.notifyIOSPointCursor(anyDev.UDID, "tap", pt.X, pt.Y, w, h, 0)
+				var perr error
+				method, appliedVal, perr = sess.SimPerform(ctx, act, pt.X, pt.Y, w, h, targetRect, valPtr)
+				return perr
+			}); err != nil {
+				return fail(err)
+			}
+			s.recordActionMarker(anyDev.UDID, "perform", fmt.Sprintf("%s:%s", act, method), "iossim", startNs, time.Now().UnixNano())
+			obs, settleSt := postObserve(anyDev.UDID, baselineSig, useOCR, noObserve, settle)
+			payload := map[string]any{"performed": act, "method": method, "x": pt.X, "y": pt.Y, "observation": obs}
+			if act == "adjust" {
+				payload["value"] = appliedVal
+			}
+			if settleSt != nil {
+				payload["settle"] = settleSt
+			}
+			return emit(payload, func() {
+				if f, ok := obs.(deviceui.FilteredObservation); ok {
+					fmt.Fprint(out, deviceui.FormatText(f))
+				} else {
+					fmt.Fprintf(out, "Performed %s (%s) at %d,%d\n", act, method, pt.X, pt.Y)
+				}
+			})
+		}
+		sess, err := s.ensurePhysicalRunner(ctx, anyDev.PhysDev)
 		if err != nil {
 			return fail(err)
 		}
 		if rw <= 0 || rh <= 0 {
-			rw, rh = s.physicalFrameDimensions(physDev.UDID, sess)
+			rw, rh = s.physicalFrameDimensions(anyDev.PhysDev.UDID, sess)
 		}
 		lx, ly := physPixelToLogical(pt, rw, rh, sess)
 		if err := sess.Client.Perform(ctx, lx, ly, act, valPtr, ""); err != nil {
 			return fail(wrapPhysicalWriteErr(ctx, err))
 		}
-		return emit(map[string]any{"performed": act, "x": pt.X, "y": pt.Y}, func() {
-			fmt.Fprintf(out, "Performed %s at %d,%d\n", act, pt.X, pt.Y)
+		obs, settleSt := s.postObservePhysical(ctx, anyDev.PhysDev, baselineSig, useOCR, noObserve, false, settle)
+		payload := map[string]any{"performed": act, "x": pt.X, "y": pt.Y, "observation": obs}
+		if act == "adjust" && valPtr != nil {
+			payload["value"] = max(0.0, min(1.0, *valPtr))
+		}
+		if settleSt != nil {
+			payload["settle"] = settleSt
+		}
+		return emit(payload, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintf(out, "Performed %s at %d,%d\n", act, pt.X, pt.Y)
+			}
 		})
 
 	case "fill":

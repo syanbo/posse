@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"howett.net/plist"
+	"posse/internal/deviceui"
 )
 
 func TestEmbedAndMaterializeProject(t *testing.T) {
@@ -364,5 +365,31 @@ func TestManagerOnSessionStoppedIdleAndExit(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for exited stop callback")
+	}
+}
+
+func TestToDeviceUIObservationActivityIndicator(t *testing.T) {
+	resp := ObserveResponse{
+		OK:     true,
+		Bundle: "com.example.app",
+		Scale:  3,
+		Nodes: []ObserveNode{
+			{Type: "Button", Label: "首页", Frame: [4]float64{16, 100, 120, 44}, Enabled: true},
+			{Type: "ActivityIndicator", Frame: [4]float64{180, 400, 32, 32}, Enabled: true},
+		},
+	}
+	obs := ToDeviceUIObservation(resp, 1206, 2622)
+	if !deviceui.IsLoadingIndicator(obs) {
+		t.Fatal("expected ActivityIndicator from PosseIOSRunner to be detected by deviceui.IsLoadingIndicator")
+	}
+	// 动态加载指示器坐标抖动不得阻断 ObservationStable
+	resp2 := resp
+	resp2.Nodes = []ObserveNode{
+		{Type: "Button", Label: "首页", Frame: [4]float64{16, 100, 120, 44}, Enabled: true},
+		{Type: "ProgressIndicator", Frame: [4]float64{180, 460, 32, 32}, Enabled: true},
+	}
+	obs2 := ToDeviceUIObservation(resp2, 1206, 2622)
+	if !deviceui.ObservationStable(obs, obs2, deviceui.DefaultStabilityTolerancePx) {
+		t.Fatal("expected ActivityIndicator/ProgressIndicator movement to be ignored by ObservationStable")
 	}
 }

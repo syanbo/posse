@@ -84,14 +84,18 @@ func (s *iosPluginServer) observeIOSAXOnly(ctx context.Context, tc iossim.Toolch
 }
 
 // observePhysicalAXOnly 执行真机纯只读 AX 采样：不触发自动 Vision OCR，不写 snapshotStore。
+// maxDepth 与 cli_physical.go 对齐为 24，避免 iOS 18+ SwiftUI 深层设置页在 16 层被截断为 partial=true。
 func (s *iosPluginServer) observePhysicalAXOnly(ctx context.Context, dev iosdevice.Device) (*deviceui.Observation, bool, error) {
 	sess, err := s.ensurePhysicalRunner(ctx, dev)
 	if err != nil {
 		return nil, false, err
 	}
-	resp, err := sess.Client.Observe(ctx, "", 16, 400)
+	resp, err := sess.Client.Observe(ctx, "", 24, 400)
 	if err != nil {
 		return nil, false, err
+	}
+	if resp.RootFrame.W > 0 && resp.RootFrame.H > 0 {
+		sess.UpdateScreen(resp.RootFrame.W, resp.RootFrame.H, resp.Scale)
 	}
 	var physW, physH int
 	if surf := s.findSurfaceByUDID(dev.UDID); surf != nil {

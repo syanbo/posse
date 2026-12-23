@@ -56,12 +56,13 @@ func (s *iosPluginServer) physicalFrameDimensions(udid string, sess *iosrunner.S
 	if sz, ok := s.snapshotStore(udid).PhysicalSize(0); ok && sz.X > 0 && sz.Y > 0 {
 		return sz.X, sz.Y
 	}
-	if sess != nil && sess.ScreenW > 0 && sess.ScreenH > 0 {
-		scale := sess.ScreenScale
-		if scale <= 0 {
-			scale = 3
+	if sess != nil {
+		if sw, sh, scale := sess.ScreenSize(); sw > 0 && sh > 0 {
+			if scale <= 0 {
+				scale = 3
+			}
+			return int(sw * scale), int(sh * scale)
 		}
-		return int(sess.ScreenW * scale), int(sess.ScreenH * scale)
 	}
 	return 1179, 2556
 }
@@ -85,6 +86,9 @@ func (s *iosPluginServer) observePhysicalIOSWithPrivacy(ctx context.Context, dev
 	resp, err := sess.Client.Observe(ctx, "", 24, 400)
 	if err != nil {
 		return deviceui.FilteredObservation{}, nil, false, err
+	}
+	if resp.RootFrame.W > 0 && resp.RootFrame.H > 0 {
+		sess.UpdateScreen(resp.RootFrame.W, resp.RootFrame.H, resp.Scale)
 	}
 	physW, physH := 0, 0
 	if surf := s.findSurfaceByUDID(dev.UDID); surf != nil {

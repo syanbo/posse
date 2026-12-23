@@ -41,6 +41,9 @@ func (s *Session) DeterministicDragUI(context.Context, int, int, int, int, int, 
 func (s *Session) SimAlert(context.Context, string, string) (AlertResult, error) {
 	return AlertResult{}, ErrUnavailable
 }
+func (s *Session) SimPerform(context.Context, string, int, int, int, int, *deviceui.Rect, *float64) (string, float64, error) {
+	return "", 0, ErrUnavailable
+}
 func (s *Session) Touch(TouchAction, int, int, int, int) error              { return ErrUnavailable }
 func (s *Session) TouchUI(TouchAction, int, int, int, int) error            { return ErrUnavailable }
 func (s *Session) TouchTwo(TouchAction, int, int, int, int, int, int) error { return ErrUnavailable }

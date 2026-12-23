@@ -2,6 +2,7 @@ package iossim
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -283,4 +284,60 @@ func oppositeScrollAXAction(dir string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// parseSliderNormalizedValue 解析 iOS AXSlider 暴露的文本值（如 "50%" / "100%" / "0.75"）为归一化 [0..1] 浮点值。
+func parseSliderNormalizedValue(raw string, minV, maxV float64) (float64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	if strings.HasSuffix(s, "%") {
+		numStr := strings.TrimSpace(strings.TrimSuffix(s, "%"))
+		v, err := strconv.ParseFloat(numStr, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		return math.Max(0, math.Min(1, v/100.0)), true
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	if maxV > minV {
+		return math.Max(0, math.Min(1, (v-minV)/(maxV-minV))), true
+	}
+	return math.Max(0, math.Min(1, v)), true
+}
+
+// sliderTrackDragPoints 根据滑块物理边界、可选当前归一化值（优先从真实 Thumb 位置起拖）与目标值（0..1）
+// 计算确定性轨道拖动的起止物理像素点，并留足侧边图标（如小/大 A、龟/兔）内缩宽度。
+func sliderTrackDragPoints(left, top, right, bottom int, currentNorm *float64, targetNorm float64) (startX, targetX, cy int, clamped float64) {
+	clamped = math.Max(0, math.Min(1, targetNorm))
+	w := right - left
+	inset := max(12, min(w*14/100, 150))
+	if w <= inset*2+12 {
+		inset = max(4, w/6)
+	}
+	trackStart := left + inset
+	trackEnd := right - inset
+	if trackEnd < trackStart {
+		trackStart, trackEnd = left, right
+	}
+	targetX = trackStart + int(math.Round(float64(trackEnd-trackStart)*clamped))
+	cy = (top + bottom) / 2
+	if currentNorm != nil && !math.IsNaN(*currentNorm) && !math.IsInf(*currentNorm, 0) {
+		cur := math.Max(0, math.Min(1, *currentNorm))
+		startX = trackStart + int(math.Round(float64(trackEnd-trackStart)*cur))
+	} else {
+		startX = (trackStart + trackEnd) / 2
+	}
+	if int(math.Abs(float64(targetX-startX))) < 6 {
+		if targetX-12 >= trackStart {
+			startX = targetX - 12
+		} else if targetX+12 <= trackEnd {
+			startX = targetX + 12
+		}
+	}
+	return startX, targetX, cy, clamped
 }

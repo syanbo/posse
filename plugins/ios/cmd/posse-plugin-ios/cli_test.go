@@ -396,4 +396,16 @@ func TestFindTextMatchNodesDeranksOccludedAndDisabled(t *testing.T) {
 	if matches[0].Ref != "e3" || matches[1].Ref != "e2" || matches[2].Ref != "e1" {
 		t.Fatalf("expected order [e3 visible, e2 disabled, e1 occluded], got [%s, %s, %s]", matches[0].Ref, matches[1].Ref, matches[2].Ref)
 	}
+
+	// 验证 matchScrollToNodes 过滤 UITableView 视口外的离屏预加载节点（y > Height）
+	offscreenObs := &deviceui.Observation{
+		Width:  1179,
+		Height: 2556,
+		Nodes: []deviceui.Node{
+			{Ref: "e40", Type: "Cell", Text: "键盘", Bounds: deviceui.Rect{Left: 48, Top: 2835, Right: 1131, Bottom: 2970}, Traits: []string{"clickable"}},
+		},
+	}
+	if got := matchScrollToNodes(offscreenObs, scrollToOptions{Query: "键盘"}); len(got) != 0 {
+		t.Fatalf("off-screen preloaded UITableView cell must not match scroll-to before scrolling into view, got %+v", got)
+	}
 }

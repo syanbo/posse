@@ -109,19 +109,31 @@ enum AXSnapshot {
 
         let orient = XCUIDevice.shared.orientation
         let isLandscape = (orient == .landscapeLeft || orient == .landscapeRight)
+        let screen = UIScreen.main
+        let nativeScale = Double(screen.nativeScale)
+        let uiScale = Double(screen.scale)
+        let scale = nativeScale > 0 ? nativeScale : (uiScale > 0 ? uiScale : 3.0)
         var rootW = Double(root.frame.size.width)
         var rootH = Double(root.frame.size.height)
         if rootW <= 0 || rootH <= 0 {
-            let b = UIScreen.main.bounds
-            rootW = Double(b.width)
-            rootH = Double(b.height)
+            let sbSize = XCUIApplication(bundleIdentifier: "com.apple.springboard").frame.size
+            if sbSize.width > 0 && sbSize.height > 0 {
+                rootW = Double(sbSize.width)
+                rootH = Double(sbSize.height)
+            } else if screen.nativeBounds.size.width > 0 && screen.nativeBounds.size.height > 0 && nativeScale > 0 {
+                rootW = Double(screen.nativeBounds.size.width) / nativeScale
+                rootH = Double(screen.nativeBounds.size.height) / nativeScale
+            } else {
+                let b = screen.bounds
+                rootW = Double(b.width)
+                rootH = Double(b.height)
+            }
         }
         // 横屏下部分系统根节点仍回报竖屏宽高，此处按实际朝向校正根尺寸。
         if isLandscape && rootW < rootH {
             swap(&rootW, &rootH)
         }
 
-        let scale = Double(UIScreen.main.scale)
         let deadline = t0 + 1.6
         var nodes: [[String: Any]] = []
         var hasFocusedSecure = false
@@ -209,7 +221,8 @@ enum AXSnapshot {
         let role = elementTypeName(s.elementType)
 
         let interactive = isInteractiveType(s.elementType)
-        if s.elementType != .application && validFrame && (!label.isEmpty || !title.isEmpty || !ident.isEmpty || !val.isEmpty || interactive) {
+        let indicator = isIndicatorType(s.elementType)
+        if s.elementType != .application && validFrame && (!label.isEmpty || !title.isEmpty || !ident.isEmpty || !val.isEmpty || interactive || indicator) {
             var traits: [String] = []
             if isSecure { traits.append("password") }
             if s.isSelected { traits.append("selected") }
@@ -298,6 +311,15 @@ enum AXSnapshot {
         }
     }
 
+    private static func isIndicatorType(_ t: XCUIElement.ElementType) -> Bool {
+        switch t {
+        case .activityIndicator, .progressIndicator:
+            return true
+        default:
+            return false
+        }
+    }
+
     private static func elementTypeName(_ t: XCUIElement.ElementType) -> String {
         switch t {
         case .button: return "Button"
@@ -325,6 +347,8 @@ enum AXSnapshot {
         case .collectionView: return "CollectionView"
         case .segmentedControl: return "SegmentedControl"
         case .webView: return "WebView"
+        case .activityIndicator: return "ActivityIndicator"
+        case .progressIndicator: return "ProgressIndicator"
         default: return "Other"
         }
     }

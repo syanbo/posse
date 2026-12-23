@@ -386,8 +386,10 @@ func clampPathDuration(pts []iosrunner.PathPoint) []iosrunner.PathPoint {
 
 func canvasToLogical(x, y float64, w, h int, sess *iosrunner.Session) (float64, float64) {
 	sw, sh := 393.0, 852.0
-	if sess != nil && sess.ScreenW > 0 && sess.ScreenH > 0 {
-		sw, sh = sess.ScreenW, sess.ScreenH
+	if sess != nil {
+		if rw, rh, _ := sess.ScreenSize(); rw > 0 && rh > 0 {
+			sw, sh = rw, rh
+		}
 	}
 	// 横屏画面时自动对齐逻辑宽高朝向。
 	if w > 0 && h > 0 && ((w > h && sw < sh) || (h > w && sh < sw)) {
@@ -405,8 +407,10 @@ func canvasToLogical(x, y float64, w, h int, sess *iosrunner.Session) (float64, 
 
 func physicalLogicalScreen(surf *iosSurface, sess *iosrunner.Session) (float64, float64) {
 	sw, sh := 393.0, 852.0
-	if sess != nil && sess.ScreenW > 0 && sess.ScreenH > 0 {
-		sw, sh = sess.ScreenW, sess.ScreenH
+	if sess != nil {
+		if rw, rh, _ := sess.ScreenSize(); rw > 0 && rh > 0 {
+			sw, sh = rw, rh
+		}
 	}
 	if surf != nil {
 		surf.frameMu.RLock()

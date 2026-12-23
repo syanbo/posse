@@ -224,16 +224,30 @@ func matchScrollToNodes(obs *deviceui.Observation, opts scrollToOptions) []devic
 	if obs == nil {
 		return nil
 	}
+	var raw []deviceui.Node
 	if opts.Condition != nil {
-		var out []deviceui.Node
 		for _, n := range obs.Nodes {
 			if opts.Condition.Matches(n, obs.ForegroundPackage) {
-				out = append(out, n)
+				raw = append(raw, n)
 			}
 		}
-		return rankTextMatchNodes(out)
+		raw = rankTextMatchNodes(raw)
+	} else {
+		raw = findTextMatchNodes(obs, opts.Query)
 	}
-	return findTextMatchNodes(obs, opts.Query)
+	// 过滤真机 UITableView 在视口之外预加载的离屏单元格（中心点超出 [0, Width]×[0, Height]），
+	// 确保 scroll-to 先将其滚入可见区域再返回或点击。
+	if obs.Width <= 0 || obs.Height <= 0 || len(raw) == 0 {
+		return raw
+	}
+	visible := make([]deviceui.Node, 0, len(raw))
+	for _, n := range raw {
+		c := n.Bounds.Center()
+		if c.X >= 0 && c.X <= obs.Width && c.Y >= 0 && c.Y <= obs.Height {
+			visible = append(visible, n)
+		}
+	}
+	return visible
 }
 
 type scrollToResult struct {

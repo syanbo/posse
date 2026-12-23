@@ -74,6 +74,36 @@ final class PosseRunnerTest: XCTestCase {
         return (screenW, screenH, screenScale)
     }
 
+    // 宿主 PosseIOSRunner-Runner.app 无 UILaunchScreen 时运行在 320x480 兼容模式，
+    // UIScreen.main.bounds 与 nativeBounds 均会被系统缩小；优先读取 SpringBoard 的真实屏幕 frame（完全免疫兼容模式且兼容 Display Zoom/mini/横屏），
+    // 仅在 SpringBoard 尚未就绪时回退 nativeBounds / nativeScale。
+    private static func realLogicalScreenInfo() -> (Double, Double, Double) {
+        let screen = UIScreen.main
+        let nativeScale = Double(screen.nativeScale)
+        let uiScale = Double(screen.scale)
+        let effScale = nativeScale > 0 ? nativeScale : (uiScale > 0 ? uiScale : 3.0)
+
+        let sbSize = XCUIApplication(bundleIdentifier: "com.apple.springboard").frame.size
+        var w = Double(sbSize.width)
+        var h = Double(sbSize.height)
+        if w <= 0 || h <= 0 {
+            let nb = screen.nativeBounds.size
+            if nb.width > 0 && nb.height > 0 && nativeScale > 0 {
+                w = Double(nb.width) / nativeScale
+                h = Double(nb.height) / nativeScale
+            } else {
+                let b = screen.bounds.size
+                w = Double(b.width)
+                h = Double(b.height)
+            }
+        }
+        let orient = XCUIDevice.shared.orientation
+        if (orient == .landscapeLeft || orient == .landscapeRight) && h > w {
+            swap(&w, &h)
+        }
+        return (w, h, effScale)
+    }
+
     private func updateScreenInfo(w: Double, h: Double, scale: Double) {
         stateLock.lock()
         if w > 0 { screenW = w }
@@ -91,9 +121,8 @@ final class PosseRunnerTest: XCTestCase {
         expectedToken = env["POSSE_RUNNER_TOKEN"] ?? ""
         let requestedPort = UInt16(env["POSSE_RUNNER_PORT"] ?? "0") ?? 0
 
-        let bounds = UIScreen.main.bounds
-        let scale = Double(UIScreen.main.scale)
-        updateScreenInfo(w: Double(bounds.width), h: Double(bounds.height), scale: scale)
+        let (initW, initH, initScale) = Self.realLogicalScreenInfo()
+        updateScreenInfo(w: initW, h: initH, scale: initScale)
 
         // 在主线程读取初始受保护数据状态并监听通知，避免后台 controlQueue 访问 @MainActor UIApplication.shared。
         setProtectedDataAvailable(UIApplication.shared.isProtectedDataAvailable)
@@ -283,8 +312,12 @@ final class PosseRunnerTest: XCTestCase {
             var status = 200
             var result: [String: Any] = ["ok": false, "error": "not found"]
             DispatchQueue.main.sync {
-                let bounds = UIScreen.main.bounds
-                self.updateScreenInfo(w: Double(bounds.width), h: Double(bounds.height), scale: Double(UIScreen.main.scale))
+                let curOrient = XCUIDevice.shared.orientation
+                // 真机平放桌面（faceUp/faceDown）时保留此前 /observe 校准的横竖屏尺寸，避免被无条件覆盖。
+                if curOrient != .faceUp && curOrient != .faceDown {
+                    let (curW, curH, curScale) = Self.realLogicalScreenInfo()
+                    self.updateScreenInfo(w: curW, h: curH, scale: curScale)
+                }
 
                 switch (method, path) {
                 case ("GET", "/observe"):
@@ -292,6 +325,12 @@ final class PosseRunnerTest: XCTestCase {
                     let maxDepth = Int(queryParams["maxDepth"] ?? "") ?? 24
                     let maxNodes = Int(queryParams["maxNodes"] ?? "") ?? 400
                     result = AXSnapshot.capture(bundle: bundle, maxDepth: maxDepth, maxNodes: maxNodes)
+                    if let rf = result["rootFrame"] as? [String: Any],
+                       let rw = rf["w"] as? Double, let rh = rf["h"] as? Double,
+                       rw > 0, rh > 0 {
+                        let sc = (result["scale"] as? Double) ?? 3.0
+                        self.updateScreenInfo(w: rw, h: rh, scale: sc)
+                    }
 
                 case ("POST", "/tap"):
                     guard let x = Self.num(jsonBody["x"]), let y = Self.num(jsonBody["y"]) else {

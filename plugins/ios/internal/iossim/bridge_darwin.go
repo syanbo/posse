@@ -68,12 +68,21 @@ type simAPI struct {
 	fastTouch indigoTouchTemplate
 }
 
+type axTokenEntry struct {
+	mu    sync.Mutex
+	dev   atomic.Uintptr
+	block objc.Block
+}
+
 var (
-	axBridgeMu     sync.Mutex
-	axActiveDevice atomic.Uintptr
-	axBridgeBlock  objc.Block
-	axBridgeInst   objc.ID
-	axBridgeOnce   sync.Once
+	axBridgeMu       sync.Mutex
+	axActiveDevice   atomic.Uintptr
+	axBridgeBlock    objc.Block
+	axBridgeInst     objc.ID
+	axBridgeOnce     sync.Once
+	axSupportsTokens atomic.Bool
+	axTokenMapMu     sync.RWMutex
+	axTokenEntries   = map[string]*axTokenEntry{}
 )
 
 var loadSimAPI = sync.OnceValues(func() (*simAPI, error) {
@@ -170,6 +179,69 @@ func (a *simAPI) ensureSimulatorKit(path string) error {
 	return nil
 }
 
+func (a *simAPI) sendAXRequest(dev, request objc.ID) objc.ID {
+	if dev == 0 || request == 0 {
+		return 0
+	}
+	ch := make(chan objc.ID, 1)
+	// 状态机：0=等待回调，1=回调已胜出并负责入队，2=主线程已超时。
+	// 仅 CAS(0->1) 胜出的回调才 retain 并写 ch，彻底闭合超时瞬间的晚到 retain 泄漏窗口。
+	var state atomic.Int32
+	doneBlk := objc.NewBlock(func(_ objc.Block, resp objc.ID) {
+		if !state.CompareAndSwap(0, 1) {
+			return
+		}
+		if resp != 0 {
+			objc.Send[objc.ID](resp, objc.RegisterName("retain"))
+		}
+		ch <- resp
+	})
+	// sendAccessibilityRequestAsync 内部会 Block_copy；调用方需无条件释放本地 block 句柄。
+	defer doneBlk.Release()
+	q := a.globalQueue(0, 0)
+	objc.Send[uintptr](
+		dev,
+		objc.RegisterName("sendAccessibilityRequestAsync:completionQueue:completionHandler:"),
+		request, q, doneBlk,
+	)
+	var resp objc.ID
+	select {
+	case resp = <-ch:
+	case <-time.After(3 * time.Second):
+		if !state.CompareAndSwap(0, 2) {
+			// 回调刚刚赢得 0->1，正在向 ch 写入已 retain 对象：同步接住并释放，杜绝泄漏。
+			if late := <-ch; late != 0 {
+				objc.Send[uintptr](late, objc.RegisterName("release"))
+			}
+		}
+	}
+	if resp != 0 {
+		objc.Send[objc.ID](resp, objc.RegisterName("autorelease"))
+	}
+	return resp
+}
+
+func (a *simAPI) getOrCreateAXTokenEntry(udid string) *axTokenEntry {
+	udid = strings.ToUpper(strings.TrimSpace(udid))
+	axTokenMapMu.RLock()
+	e := axTokenEntries[udid]
+	axTokenMapMu.RUnlock()
+	if e != nil {
+		return e
+	}
+	axTokenMapMu.Lock()
+	defer axTokenMapMu.Unlock()
+	if e = axTokenEntries[udid]; e != nil {
+		return e
+	}
+	entry := &axTokenEntry{}
+	entry.block = objc.NewBlock(func(_ objc.Block, request objc.ID) objc.ID {
+		return a.sendAXRequest(objc.ID(entry.dev.Load()), request)
+	})
+	axTokenEntries[udid] = entry
+	return entry
+}
+
 func (a *simAPI) ensureAXBridgeClass() error {
 	if a.clsAXPTrans == 0 {
 		return nil
@@ -177,53 +249,7 @@ func (a *simAPI) ensureAXBridgeClass() error {
 	var regErr error
 	axBridgeOnce.Do(func() {
 		axBridgeBlock = objc.NewBlock(func(_ objc.Block, request objc.ID) objc.ID {
-			dev := objc.ID(axActiveDevice.Load())
-			if dev == 0 || request == 0 {
-				return 0
-			}
-			ch := make(chan objc.ID, 1)
-			var timedOut atomic.Bool
-			doneBlk := objc.NewBlock(func(_ objc.Block, resp objc.ID) {
-				if timedOut.Load() {
-					return
-				}
-				if resp != 0 {
-					objc.Send[objc.ID](resp, objc.RegisterName("retain"))
-				}
-				select {
-				case ch <- resp:
-				default:
-					if resp != 0 {
-						objc.Send[uintptr](resp, objc.RegisterName("release"))
-					}
-				}
-			})
-			// sendAccessibilityRequestAsync 内部会 Block_copy；调用方需无条件释放本地 block 句柄。
-			defer doneBlk.Release()
-			q := a.globalQueue(0, 0)
-			objc.Send[uintptr](
-				dev,
-				objc.RegisterName("sendAccessibilityRequestAsync:completionQueue:completionHandler:"),
-				request, q, doneBlk,
-			)
-			var resp objc.ID
-			select {
-			case resp = <-ch:
-			case <-time.After(3 * time.Second):
-				timedOut.Store(true)
-				// 回收与超时瞬间并发落入缓冲通道的晚到对象，避免 retain 泄漏。
-				select {
-				case late := <-ch:
-					if late != 0 {
-						objc.Send[uintptr](late, objc.RegisterName("release"))
-					}
-				default:
-				}
-			}
-			if resp != 0 {
-				objc.Send[objc.ID](resp, objc.RegisterName("autorelease"))
-			}
-			return resp
+			return a.sendAXRequest(objc.ID(axActiveDevice.Load()), request)
 		})
 
 		cls, err := objc.RegisterClass(
@@ -256,6 +282,35 @@ func (a *simAPI) ensureAXBridgeClass() error {
 						return 0
 					},
 				},
+				// AXPTranslationTokenDelegateHelper：按 simulator UDID token 路由至各自 SimDevice，消除跨模拟器全局串行锁。
+				{
+					Cmd: objc.RegisterName("accessibilityTranslationDelegateBridgeCallbackWithToken:"),
+					Fn: func(self objc.ID, _cmd objc.SEL, token objc.ID) objc.Block {
+						if token != 0 && objc.Send[bool](token, objc.RegisterName("isKindOfClass:"), objc.ID(a.clsString)) {
+							if udid := strings.ToUpper(strings.TrimSpace(goStr(token))); udid != "" {
+								axTokenMapMu.RLock()
+								entry := axTokenEntries[udid]
+								axTokenMapMu.RUnlock()
+								if entry != nil {
+									return entry.block
+								}
+							}
+						}
+						return axBridgeBlock
+					},
+				},
+				{
+					Cmd: objc.RegisterName("accessibilityTranslationConvertPlatformFrameToSystem:withToken:"),
+					Fn: func(self objc.ID, _cmd objc.SEL, r cgRect, _token objc.ID) cgRect {
+						return r
+					},
+				},
+				{
+					Cmd: objc.RegisterName("accessibilityTranslationRootParentWithToken:"),
+					Fn: func(self objc.ID, _cmd objc.SEL, _token objc.ID) objc.ID {
+						return 0
+					},
+				},
 			},
 		)
 		if err != nil {
@@ -265,8 +320,105 @@ func (a *simAPI) ensureAXBridgeClass() error {
 		a.clsAXBridge = cls
 		alloc := objc.Send[objc.ID](objc.ID(cls), objc.RegisterName("alloc"))
 		axBridgeInst = objc.Send[objc.ID](alloc, objc.RegisterName("init"))
+
+		// 一次性初始化 AXPTranslator 令牌委派（若当前 macOS 支持），多台模拟器后续可完全并发 observe。
+		tr := objc.Send[objc.ID](objc.ID(a.clsAXPTrans), objc.RegisterName("sharedInstance"))
+		if tr != 0 {
+			selResp := objc.RegisterName("respondsToSelector:")
+			selSetTokDel := objc.RegisterName("setBridgeTokenDelegate:")
+			selSetSupTok := objc.RegisterName("setSupportsDelegateTokens:")
+			objc.Send[uintptr](tr, objc.RegisterName("setBridgeDelegate:"), axBridgeInst)
+			objc.Send[uintptr](tr, objc.RegisterName("setAccessibilityEnabled:"), true)
+			if objc.Send[bool](tr, selResp, selSetTokDel) && objc.Send[bool](tr, selResp, selSetSupTok) {
+				objc.Send[uintptr](tr, selSetTokDel, axBridgeInst)
+				objc.Send[uintptr](tr, selSetSupTok, true)
+				axSupportsTokens.Store(true)
+			}
+		}
 	})
 	return regErr
+}
+
+// withAXTranslator 在线程安全且带 autoreleasepool 的上下文中执行 AXPTranslator 调用：
+// 当系统支持 AXPTranslationTokenDelegateHelper 时仅锁当前模拟器 UDID（不同模拟器可完全并发）；
+// 否则自动回退到进程级 axBridgeMu + axActiveDevice。
+func (s *Session) withAXTranslator(fn func(tr, tokenObj objc.ID)) error {
+	if s == nil || s.closedAtomic.Load() {
+		return errors.New("simulator session is closed")
+	}
+	if s.api == nil || s.api.clsAXPTrans == 0 || axBridgeInst == 0 {
+		return errors.New("AccessibilityPlatformTranslation unavailable")
+	}
+	simDev := s.retainSimDev()
+	if simDev == 0 {
+		return errors.New("simulator session is closed")
+	}
+	defer s.api.withPool(func() {
+		objc.Send[uintptr](simDev, objc.RegisterName("release"))
+	})
+
+	if axSupportsTokens.Load() && strings.TrimSpace(s.udid) != "" {
+		normUDID := strings.ToUpper(strings.TrimSpace(s.udid))
+		entry := s.api.getOrCreateAXTokenEntry(normUDID)
+		entry.mu.Lock()
+		defer entry.mu.Unlock()
+		s.api.withPool(func() {
+			entry.dev.Store(uintptr(simDev))
+			defer entry.dev.Store(0)
+			tr := objc.Send[objc.ID](objc.ID(s.api.clsAXPTrans), objc.RegisterName("sharedInstance"))
+			if tr == 0 {
+				return
+			}
+			tokenObj := s.api.nsString(normUDID)
+			fn(tr, tokenObj)
+		})
+		return nil
+	}
+
+	axBridgeMu.Lock()
+	defer axBridgeMu.Unlock()
+	s.api.withPool(func() {
+		axActiveDevice.Store(uintptr(simDev))
+		defer axActiveDevice.Store(0)
+		tr := objc.Send[objc.ID](objc.ID(s.api.clsAXPTrans), objc.RegisterName("sharedInstance"))
+		if tr == 0 {
+			return
+		}
+		objc.Send[uintptr](tr, objc.RegisterName("setBridgeDelegate:"), axBridgeInst)
+		objc.Send[uintptr](tr, objc.RegisterName("setAccessibilityEnabled:"), true)
+		fn(tr, 0)
+	})
+	return nil
+}
+
+// translationAppObjectForPID 优先使用带 token 参数的原子选择器构造 AXPTranslationObject，避免构造期无 token 回调落空。
+func translationAppObjectForPID(tr objc.ID, pid int32, tokenObj objc.ID) objc.ID {
+	if tr == 0 || pid <= 0 {
+		return 0
+	}
+	if tokenObj != 0 {
+		selWithTok := objc.RegisterName("translationApplicationObjectForPid:bridgeDelegateToken:")
+		if objc.Send[bool](tr, objc.RegisterName("respondsToSelector:"), selWithTok) {
+			if obj := objc.Send[objc.ID](tr, selWithTok, pid, tokenObj); obj != 0 {
+				stampAXTranslationToken(obj, tokenObj)
+				return obj
+			}
+		}
+	}
+	obj := objc.Send[objc.ID](tr, objc.RegisterName("translationApplicationObjectForPid:"), pid)
+	stampAXTranslationToken(obj, tokenObj)
+	return obj
+}
+
+// stampAXTranslationToken 将模拟器 UDID token 写入 AXPTranslationObject，确保跨 PID 翻译也走令牌并发通道。
+func stampAXTranslationToken(transObj, tokenObj objc.ID) {
+	if transObj == 0 || tokenObj == 0 {
+		return
+	}
+	selSet := objc.RegisterName("setBridgeDelegateToken:")
+	if objc.Send[bool](transObj, objc.RegisterName("respondsToSelector:"), selSet) {
+		objc.Send[uintptr](transObj, selSet, tokenObj)
+	}
 }
 
 func (a *simAPI) withPool(fn func()) {
@@ -297,7 +449,7 @@ func goStr(id objc.ID) string {
 	return string(unsafe.Slice((*byte)(p), n))
 }
 
-func (a *simAPI) findSimDevice(developerDir, udid string) (objc.ID, error) {
+func (a *simAPI) findSimDevice(developerDir, udid string) (objc.ID, string, error) {
 	var nsErr objc.ID
 	devDirStr := a.nsString(developerDir)
 	ctx := objc.Send[objc.ID](
@@ -306,15 +458,15 @@ func (a *simAPI) findSimDevice(developerDir, udid string) (objc.ID, error) {
 		devDirStr, unsafe.Pointer(&nsErr),
 	)
 	if ctx == 0 {
-		return 0, fmt.Errorf("open SimServiceContext: %s", errString(nsErr))
+		return 0, "", fmt.Errorf("open SimServiceContext: %s", errString(nsErr))
 	}
 	set := objc.Send[objc.ID](ctx, objc.RegisterName("defaultDeviceSetWithError:"), unsafe.Pointer(&nsErr))
 	if set == 0 {
-		return 0, fmt.Errorf("open default SimDeviceSet: %s", errString(nsErr))
+		return 0, "", fmt.Errorf("open default SimDeviceSet: %s", errString(nsErr))
 	}
 	devs := objc.Send[objc.ID](set, objc.RegisterName("devices"))
 	if devs == 0 {
-		return 0, ErrNoDevice
+		return 0, "", ErrNoDevice
 	}
 	count := objc.Send[int](devs, objc.RegisterName("count"))
 	selAt := objc.RegisterName("objectAtIndex:")
@@ -329,7 +481,7 @@ func (a *simAPI) findSimDevice(developerDir, udid string) (objc.ID, error) {
 			continue
 		}
 		u := objc.Send[objc.ID](d, selUDID)
-		idStr := strings.ToUpper(goStr(objc.Send[objc.ID](u, selUUIDStr)))
+		idStr := strings.ToUpper(strings.TrimSpace(goStr(objc.Send[objc.ID](u, selUUIDStr))))
 		st := objc.Send[uint64](d, selState)
 		if want != "" && idStr != want {
 			continue
@@ -338,12 +490,12 @@ func (a *simAPI) findSimDevice(developerDir, udid string) (objc.ID, error) {
 			continue
 		}
 		if st != 3 {
-			return 0, fmt.Errorf("iOS simulator %s is not booted", idStr)
+			return 0, "", fmt.Errorf("iOS simulator %s is not booted", idStr)
 		}
 		objc.Send[objc.ID](d, objc.RegisterName("retain"))
-		return d, nil
+		return d, idStr, nil
 	}
-	return 0, ErrNoDevice
+	return 0, "", ErrNoDevice
 }
 
 func errString(nsErr objc.ID) string {
@@ -368,16 +520,21 @@ type registeredPort struct {
 // Session 代表一条已连接到本机已启动 iOS 模拟器的原生画面 + HID + AX 会话（零 XCTest Runner）。
 // 当 OnFrame == nil 时处于无帧模式，跳过 IOSurface 注册并按需懒加载 HID 连接。
 type Session struct {
-	tc          Toolchain
-	udid        string
-	api         *simAPI
-	maxLongSide int
-	hidPool     *HIDPool
-	onFrame     func(*image.RGBA, DisplayInfo)
-	onError     func(error)
+	tc               Toolchain
+	udid             string
+	api              *simAPI
+	maxLongSide      int
+	minFrameInterval time.Duration
+	hidPool          *HIDPool
+	onFrame          func(*image.RGBA, DisplayInfo)
+	onError          func(error)
 
 	simDev objc.ID
 	queue  uintptr
+
+	// deliverMu 串行化帧解码与 onFrame 投递（固定锁序：deliverMu -> mu），
+	// 保证尾帧严格保序不并发重入，并让 Close() 排空在途 timer 回调后再释放 ObjC 对象。
+	deliverMu sync.Mutex
 
 	mu                 sync.Mutex
 	closed             bool
@@ -387,9 +544,12 @@ type Session struct {
 	lastFrame          *image.RGBA
 	scaledBuf          []byte
 	rotBuf             []byte
+	pendingTimer       *time.Timer
+	pendingDesc        objc.ID
 	closedAtomic       atomic.Bool
 	closing            atomic.Bool
 	lastFrameNs        atomic.Int64
+	lastDeliveredNs    atomic.Int64
 	refreshingDisplays atomic.Bool
 	refreshPending     atomic.Bool
 
@@ -446,26 +606,37 @@ func OpenSession(ctx context.Context, tc Toolchain, udid string, opts SessionOpt
 		}
 	}
 
+	minInterval := 16 * time.Millisecond // 默认上限 60fps，消除 ProMotion 120Hz 冗余复制并保留尾帧合并
+	if opts.MaxFPS > 0 {
+		minInterval = time.Second / time.Duration(opts.MaxFPS)
+	} else if opts.MaxFPS < 0 {
+		minInterval = 0
+	}
+
 	s := &Session{
-		tc:          tc,
-		udid:        udid,
-		api:         api,
-		maxLongSide: opts.MaxLongSide,
-		hidPool:     opts.HIDPool,
-		onFrame:     opts.OnFrame,
-		onError:     opts.OnError,
-		displays:    displays,
-		active:      active,
+		tc:               tc,
+		udid:             udid,
+		api:              api,
+		maxLongSide:      opts.MaxLongSide,
+		minFrameInterval: minInterval,
+		hidPool:          opts.HIDPool,
+		onFrame:          opts.OnFrame,
+		onError:          opts.OnError,
+		displays:         displays,
+		active:           active,
 	}
 
 	var openErr error
 	api.withPool(func() {
-		dev, derr := api.findSimDevice(tc.DeveloperDir, udid)
+		dev, resolvedUDID, derr := api.findSimDevice(tc.DeveloperDir, udid)
 		if derr != nil {
 			openErr = derr
 			return
 		}
 		s.simDev = dev
+		if resolvedUDID != "" {
+			s.udid = resolvedUDID
+		}
 
 		if opts.OnFrame == nil {
 			return
@@ -632,7 +803,102 @@ func (s *Session) handleSurfaceUpdate(desc objc.ID) {
 	if s.closedAtomic.Load() || desc == 0 {
 		return
 	}
-	s.lastFrameNs.Store(time.Now().UnixNano())
+	nowNs := time.Now().UnixNano()
+	// 始终先刷新实时帧时间戳，保证 Auto-Settle 视觉静默检测不受预览节流影响。
+	s.lastFrameNs.Store(nowNs)
+
+	if s.minFrameInterval > 0 {
+		if prev := s.lastDeliveredNs.Load(); prev > 0 {
+			elapsed := time.Duration(nowNs - prev)
+			if elapsed < s.minFrameInterval {
+				s.schedulePendingSurfaceFrame(desc, s.minFrameInterval-elapsed)
+				return
+			}
+		}
+		// 直通投递前清理已排队的尾帧 timer，避免 timer 与当前帧在极短时间内连续双发。
+		s.cancelPendingSurfaceFrame()
+	}
+	s.deliverSurfaceDesc(desc)
+}
+
+func (s *Session) cancelPendingSurfaceFrame() {
+	var oldDesc objc.ID
+	s.mu.Lock()
+	if s.pendingTimer != nil {
+		s.pendingTimer.Stop()
+		s.pendingTimer = nil
+	}
+	oldDesc = s.pendingDesc
+	s.pendingDesc = 0
+	s.mu.Unlock()
+	if oldDesc != 0 {
+		s.api.withPool(func() {
+			objc.Send[uintptr](oldDesc, objc.RegisterName("release"))
+		})
+	}
+}
+
+func (s *Session) schedulePendingSurfaceFrame(desc objc.ID, delay time.Duration) {
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	var oldDesc objc.ID
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	oldDesc = s.pendingDesc
+	objc.Send[objc.ID](desc, objc.RegisterName("retain"))
+	s.pendingDesc = desc
+	if s.pendingTimer == nil {
+		s.pendingTimer = time.AfterFunc(delay, func() {
+			s.flushPendingSurfaceFrame()
+		})
+	}
+	s.mu.Unlock()
+	if oldDesc != 0 {
+		s.api.withPool(func() {
+			objc.Send[uintptr](oldDesc, objc.RegisterName("release"))
+		})
+	}
+}
+
+func (s *Session) flushPendingSurfaceFrame() {
+	s.mu.Lock()
+	s.pendingTimer = nil
+	desc := s.pendingDesc
+	s.pendingDesc = 0
+	closed := s.closed
+	s.mu.Unlock()
+	if desc == 0 {
+		return
+	}
+	defer s.api.withPool(func() {
+		objc.Send[uintptr](desc, objc.RegisterName("release"))
+	})
+	if closed || s.closedAtomic.Load() {
+		return
+	}
+	if s.minFrameInterval > 0 {
+		if prev := s.lastDeliveredNs.Load(); prev > 0 {
+			elapsed := time.Duration(time.Now().UnixNano() - prev)
+			if elapsed < s.minFrameInterval {
+				s.schedulePendingSurfaceFrame(desc, s.minFrameInterval-elapsed)
+				return
+			}
+		}
+	}
+	s.deliverSurfaceDesc(desc)
+}
+
+func (s *Session) deliverSurfaceDesc(desc objc.ID) {
+	s.deliverMu.Lock()
+	defer s.deliverMu.Unlock()
+	if s.closedAtomic.Load() || desc == 0 {
+		return
+	}
+	s.lastDeliveredNs.Store(time.Now().UnixNano())
 	var (
 		frame         *image.RGBA
 		disp          DisplayInfo
@@ -683,25 +949,52 @@ func (s *Session) handleSurfaceUpdate(desc objc.ID) {
 		}
 
 		dstW, dstH := scaleDims(w, h, s.maxLongSide)
-		need := dstW * dstH * 4
-		if len(s.scaledBuf) < need {
-			s.scaledBuf = make([]byte, need)
-		}
+		renderOrient := disp.RenderOrientation()
+		perm := [4]byte{2, 1, 0, 3} // BGRA -> RGBA
 
-		if s.api.surfLock(surf, 1 /*kIOSurfaceLockReadOnly*/, nil) == 0 {
-			base := s.api.surfBase(surf)
-			bpr := s.api.surfBPR(surf)
-			if base != nil {
-				src := vImageBuffer{data: base, height: uintptr(h), width: uintptr(w), rowBytes: bpr}
-				mid := vImageBuffer{data: unsafe.Pointer(&s.scaledBuf[0]), height: uintptr(dstH), width: uintptr(dstW), rowBytes: uintptr(dstW * 4)}
-				s.api.vScale(&src, &mid, nil, 0)
-				rgba := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-				dst := vImageBuffer{data: unsafe.Pointer(&rgba.Pix[0]), height: uintptr(dstH), width: uintptr(dstW), rowBytes: uintptr(rgba.Stride)}
-				perm := [4]byte{2, 1, 0, 3} // BGRA -> RGBA
-				s.api.vPermute(&mid, &dst, &perm, 0)
-				frame = s.applyOrientationLocked(rgba, disp.RenderOrientation())
+		if dstW == w && dstH == h {
+			// 1:1 直通快速路径：跳过 vScale 与 scaledBuf 中转，直接从 IOSurface 转置至 RGBA 后立刻释放 GPU 锁。
+			rgba := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+			copied := false
+			if s.api.surfLock(surf, 1 /*kIOSurfaceLockReadOnly*/, nil) == 0 {
+				base := s.api.surfBase(surf)
+				bpr := s.api.surfBPR(surf)
+				if base != nil {
+					src := vImageBuffer{data: base, height: uintptr(h), width: uintptr(w), rowBytes: bpr}
+					dst := vImageBuffer{data: unsafe.Pointer(&rgba.Pix[0]), height: uintptr(dstH), width: uintptr(dstW), rowBytes: uintptr(rgba.Stride)}
+					s.api.vPermute(&src, &dst, &perm, 0)
+					copied = true
+				}
+				s.api.surfUnlock(surf, 1, nil)
 			}
-			s.api.surfUnlock(surf, 1, nil)
+			if copied {
+				frame = s.applyOrientationLocked(rgba, renderOrient)
+			}
+		} else {
+			// 缩放路径：仅在 vScale 拷出到 scaledBuf 期间持有 IOSurface 读锁，立刻解锁后再执行堆分配、BGRA->RGBA 与旋转。
+			need := dstW * dstH * 4
+			if len(s.scaledBuf) < need {
+				s.scaledBuf = make([]byte, need)
+			}
+			scaled := false
+			if s.api.surfLock(surf, 1 /*kIOSurfaceLockReadOnly*/, nil) == 0 {
+				base := s.api.surfBase(surf)
+				bpr := s.api.surfBPR(surf)
+				if base != nil {
+					src := vImageBuffer{data: base, height: uintptr(h), width: uintptr(w), rowBytes: bpr}
+					mid := vImageBuffer{data: unsafe.Pointer(&s.scaledBuf[0]), height: uintptr(dstH), width: uintptr(dstW), rowBytes: uintptr(dstW * 4)}
+					s.api.vScale(&src, &mid, nil, 0)
+					scaled = true
+				}
+				s.api.surfUnlock(surf, 1, nil)
+			}
+			if scaled {
+				rgba := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+				mid := vImageBuffer{data: unsafe.Pointer(&s.scaledBuf[0]), height: uintptr(dstH), width: uintptr(dstW), rowBytes: uintptr(dstW * 4)}
+				dst := vImageBuffer{data: unsafe.Pointer(&rgba.Pix[0]), height: uintptr(dstH), width: uintptr(dstW), rowBytes: uintptr(rgba.Stride)}
+				s.api.vPermute(&mid, &dst, &perm, 0)
+				frame = s.applyOrientationLocked(rgba, renderOrient)
+			}
 		}
 
 		if frame != nil {
@@ -1234,10 +1527,6 @@ func (s *Session) Observe(ctx context.Context) (*deviceui.Observation, error) {
 	if s.api.clsAXPTrans == 0 || axBridgeInst == 0 {
 		return nil, errors.New("AccessibilityPlatformTranslation unavailable")
 	}
-	simDev := s.retainSimDev()
-	if simDev == 0 {
-		return nil, errors.New("simulator session is closed")
-	}
 
 	s.mu.Lock()
 	disp := s.active
@@ -1254,28 +1543,13 @@ func (s *Session) Observe(ctx context.Context) (*deviceui.Observation, error) {
 	}
 	physW, physH := disp.OrientedWidth(), disp.OrientedHeight()
 
-	axBridgeMu.Lock()
-	defer axBridgeMu.Unlock()
-
 	var (
 		rawNodes   []RawAXNode
 		foreground string
 		obsErr     error
 	)
-	s.api.withPool(func() {
-		defer objc.Send[uintptr](simDev, objc.RegisterName("release"))
-		axActiveDevice.Store(uintptr(simDev))
-		defer axActiveDevice.Store(0)
-
-		tr := objc.Send[objc.ID](objc.ID(s.api.clsAXPTrans), objc.RegisterName("sharedInstance"))
-		if tr == 0 {
-			obsErr = errors.New("AXPTranslator sharedInstance unavailable")
-			return
-		}
-		objc.Send[uintptr](tr, objc.RegisterName("setBridgeDelegate:"), axBridgeInst)
-		objc.Send[uintptr](tr, objc.RegisterName("setAccessibilityEnabled:"), true)
-
-		appElem := s.resolveForegroundAXElement(tr, disp)
+	if err := s.withAXTranslator(func(tr, tokenObj objc.ID) {
+		appElem := s.resolveForegroundAXElement(tr, disp, tokenObj)
 		if appElem == 0 {
 			obsErr = errors.New("no foreground accessibility application found")
 			return
@@ -1289,7 +1563,9 @@ func (s *Session) Observe(ctx context.Context) (*deviceui.Observation, error) {
 		}
 		foreground = goStr(objc.Send[objc.ID](appElem, objc.RegisterName("accessibilityLabel")))
 		rawNodes = walkAXTree(appElem, 20, 450)
-	})
+	}); err != nil {
+		return nil, err
+	}
 	if obsErr != nil {
 		return nil, obsErr
 	}
@@ -1305,9 +1581,10 @@ func ObserveHeadless(ctx context.Context, tc Toolchain, udid string) (*deviceui.
 	displays, _ := tc.ListDisplays(ctx, udid)
 	disp, _ := ActiveDisplay(displays)
 	var simDev objc.ID
+	var resolvedUDID string
 	var findErr error
 	api.withPool(func() {
-		simDev, findErr = api.findSimDevice(tc.DeveloperDir, udid)
+		simDev, resolvedUDID, findErr = api.findSimDevice(tc.DeveloperDir, udid)
 	})
 	if findErr != nil {
 		return nil, findErr
@@ -1317,13 +1594,15 @@ func ObserveHeadless(ctx context.Context, tc Toolchain, udid string) (*deviceui.
 			objc.Send[uintptr](simDev, objc.RegisterName("release"))
 		}
 	})
-	tmp := &Session{tc: tc, udid: udid, api: api, simDev: simDev, displays: displays, active: disp}
+	if resolvedUDID == "" {
+		resolvedUDID = strings.ToUpper(strings.TrimSpace(udid))
+	}
+	tmp := &Session{tc: tc, udid: resolvedUDID, api: api, simDev: simDev, displays: displays, active: disp}
 	return tmp.Observe(ctx)
 }
 
-func (s *Session) resolveForegroundAXElement(tr objc.ID, disp DisplayInfo) objc.ID {
+func (s *Session) resolveForegroundAXElement(tr objc.ID, disp DisplayInfo, tokenObj objc.ID) objc.ID {
 	selHit := objc.RegisterName("objectAtPoint:displayId:bridgeDelegateToken:")
-	selByPid := objc.RegisterName("translationApplicationObjectForPid:")
 	selFront := objc.RegisterName("frontmostApplicationWithDisplayId:bridgeDelegateToken:")
 	selMac := objc.RegisterName("macPlatformElementFromTranslation:")
 	selPid := objc.RegisterName("pid")
@@ -1332,9 +1611,9 @@ func (s *Session) resolveForegroundAXElement(tr objc.ID, disp DisplayInfo) objc.
 	// 1. 优先用活跃屏中心命中测试找真实前台 PID，避免 Duo 切屏后 frontmostApplication 返回陈旧 PID。
 	if disp.Width > 0 && disp.Height > 0 {
 		center := cgPoint{X: disp.OrientedLogicalWidth() * 0.5, Y: disp.OrientedLogicalHeight() * 0.5}
-		if hit := objc.Send[objc.ID](tr, selHit, center, disp.DisplayID, objc.ID(0)); hit != 0 {
+		if hit := objc.Send[objc.ID](tr, selHit, center, disp.DisplayID, tokenObj); hit != 0 {
 			if pid := objc.Send[int32](hit, selPid); pid > 0 {
-				if appTrans := objc.Send[objc.ID](tr, selByPid, pid); appTrans != 0 {
+				if appTrans := translationAppObjectForPID(tr, pid, tokenObj); appTrans != 0 {
 					if elem := objc.Send[objc.ID](tr, selMac, appTrans); elem != 0 {
 						f := objc.Send[cgRect](elem, selFrame)
 						if f.W > 0 && f.H > 0 {
@@ -1348,7 +1627,8 @@ func (s *Session) resolveForegroundAXElement(tr objc.ID, disp DisplayInfo) objc.
 
 	// 2. 回退 frontmostApplicationWithDisplayId
 	for _, did := range []uint32{disp.DisplayID, 0} {
-		if appTrans := objc.Send[objc.ID](tr, selFront, did, objc.ID(0)); appTrans != 0 {
+		if appTrans := objc.Send[objc.ID](tr, selFront, did, tokenObj); appTrans != 0 {
+			stampAXTranslationToken(appTrans, tokenObj)
 			if elem := objc.Send[objc.ID](tr, selMac, appTrans); elem != 0 {
 				f := objc.Send[cgRect](elem, selFrame)
 				if f.W > 0 && f.H > 0 {
@@ -1361,30 +1641,15 @@ func (s *Session) resolveForegroundAXElement(tr objc.ID, disp DisplayInfo) objc.
 }
 
 func (s *Session) trySetFocusedAXValue(text string) bool {
-	if text == "" || s.api.clsAXPTrans == 0 || axBridgeInst == 0 {
+	if text == "" {
 		return false
 	}
-	simDev := s.retainSimDev()
-	if simDev == 0 {
-		return false
-	}
-	axBridgeMu.Lock()
-	defer axBridgeMu.Unlock()
 	var ok bool
-	s.api.withPool(func() {
-		defer objc.Send[uintptr](simDev, objc.RegisterName("release"))
-		axActiveDevice.Store(uintptr(simDev))
-		defer axActiveDevice.Store(0)
-		tr := objc.Send[objc.ID](objc.ID(s.api.clsAXPTrans), objc.RegisterName("sharedInstance"))
-		if tr == 0 {
-			return
-		}
-		objc.Send[uintptr](tr, objc.RegisterName("setBridgeDelegate:"), axBridgeInst)
-		objc.Send[uintptr](tr, objc.RegisterName("setAccessibilityEnabled:"), true)
+	_ = s.withAXTranslator(func(tr, tokenObj objc.ID) {
 		s.mu.Lock()
 		disp := s.active
 		s.mu.Unlock()
-		appElem := s.resolveForegroundAXElement(tr, disp)
+		appElem := s.resolveForegroundAXElement(tr, disp, tokenObj)
 		if appElem == 0 {
 			return
 		}
@@ -1580,6 +1845,12 @@ func (s *Session) Close() error {
 
 	s.mu.Lock()
 	s.closed = true
+	if s.pendingTimer != nil {
+		s.pendingTimer.Stop()
+		s.pendingTimer = nil
+	}
+	pendingDesc := s.pendingDesc
+	s.pendingDesc = 0
 	ports := s.ports
 	s.ports = nil
 	simDev := s.simDev
@@ -1600,11 +1871,16 @@ func (s *Session) Close() error {
 				objc.Send[uintptr](rp.desc, selUnreg, rp.uuid)
 			}
 		}
-		// 2. 排空串行回调队列，确保在途的 frmBlock/sfcBlock 全部退出后再释放 desc 与 block。
+		// 2. 排空串行回调队列与在途 timer 投递（deliverMu），确保全部在途回调退出后再释放 desc/block/simDev。
 		if q != 0 && s.api.queueSync != nil {
 			drain := objc.NewBlock(func(_ objc.Block) {})
 			s.api.queueSync(q, drain)
 			drain.Release()
+		}
+		s.deliverMu.Lock()
+		s.deliverMu.Unlock()
+		if pendingDesc != 0 {
+			objc.Send[uintptr](pendingDesc, selRel)
 		}
 		for _, rp := range ports {
 			if rp.uuid != 0 {

@@ -329,20 +329,31 @@ enum InputSynthesizer {
 
         let synthSel = NSSelectorFromString("synthesizeEvent:completion:")
         if daemonSess.responds(to: synthSel) {
-            typealias SynthFn = @convention(c) (AnyObject, Selector, AnyObject, @convention(block) (Error?) -> Void) -> Void
+            // XCTRunnerDaemonSession.synthesizeEvent:completion: 的 ObjC 回调签名实际为双参 (BOOL success, NSError *error)；
+            // 必须使用堆分配状态盒与独立存储的 @convention(block) 闭包（传作 AnyObject），避免非逃逸 SIGTRAP 与把 BOOL=0x1 误作 NSError* 崩溃。
+            final class SynthState {
+                let sem = DispatchSemaphore(value: 0)
+                var ok = false
+            }
+            let state = SynthState()
+            let completion: @convention(block) (ObjCBool, NSError?) -> Void = { success, err in
+                state.ok = success.boolValue && (err == nil)
+                state.sem.signal()
+            }
+            typealias SynthFn = @convention(c) (AnyObject, Selector, AnyObject, AnyObject) -> Void
             let synthIMP = daemonSess.method(for: synthSel)
             let synthFn = unsafeBitCast(synthIMP, to: SynthFn.self)
-            var done = false
-            var ok = true
-            synthFn(daemonSess, synthSel, record) { err in
-                ok = (err == nil)
-                done = true
-            }
+            synthFn(daemonSess, synthSel, record, completion as AnyObject)
             let deadline = CFAbsoluteTimeGetCurrent() + 2.5
-            while !done && CFAbsoluteTimeGetCurrent() < deadline {
+            var signaled = false
+            while CFAbsoluteTimeGetCurrent() < deadline {
+                if state.sem.wait(timeout: .now()) == .success {
+                    signaled = true
+                    break
+                }
                 RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
             }
-            return done && ok
+            return signaled && state.ok
         }
         return false
     }

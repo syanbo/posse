@@ -58,7 +58,7 @@ func openLegacyIndigoForDevice(tc Toolchain, udid string) (hidSender, error) {
 	var simDev objc.ID
 	var findErr error
 	api.withPool(func() {
-		simDev, findErr = api.findSimDevice(tc.DeveloperDir, udid)
+		simDev, _, findErr = api.findSimDevice(tc.DeveloperDir, udid)
 	})
 	if findErr != nil {
 		return nil, findErr
@@ -287,7 +287,7 @@ func openHIDTransport(ctx context.Context, tc Toolchain, udid string, mode HIDTr
 	var simDev objc.ID
 	var findErr error
 	api.withPool(func() {
-		simDev, findErr = api.findSimDevice(tc.DeveloperDir, udid)
+		simDev, _, findErr = api.findSimDevice(tc.DeveloperDir, udid)
 	})
 	if findErr != nil {
 		return nil, nil, HIDStatus{}, findErr

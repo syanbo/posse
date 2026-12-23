@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
+	"posse/internal/deviceui"
 )
 
 // LastFrameTime 返回投屏会话最近一次收到 IOSurface 帧回调的时间（未收到则返回零值）。
@@ -68,7 +69,7 @@ func WaitVisualQuietHeadless(ctx context.Context, tc Toolchain, udid string, qui
 	var simDev objc.ID
 	var findErr error
 	api.withPool(func() {
-		simDev, findErr = api.findSimDevice(tc.DeveloperDir, udid)
+		simDev, _, findErr = api.findSimDevice(tc.DeveloperDir, udid)
 	})
 	if findErr != nil || simDev == 0 {
 		return false
@@ -219,31 +220,13 @@ func (s *Session) ScrollPageAX(ctx context.Context, direction string) (invoked b
 	if s.api.clsAXPTrans == 0 || axBridgeInst == 0 {
 		return false, false, nil
 	}
-	simDev := s.retainSimDev()
-	if simDev == 0 {
-		return false, false, errors.New("simulator session is closed")
-	}
 
 	s.mu.Lock()
 	disp := s.active
 	s.mu.Unlock()
 
-	axBridgeMu.Lock()
-	defer axBridgeMu.Unlock()
-
-	s.api.withPool(func() {
-		defer objc.Send[uintptr](simDev, objc.RegisterName("release"))
-		axActiveDevice.Store(uintptr(simDev))
-		defer axActiveDevice.Store(0)
-
-		tr := objc.Send[objc.ID](objc.ID(s.api.clsAXPTrans), objc.RegisterName("sharedInstance"))
-		if tr == 0 {
-			return
-		}
-		objc.Send[uintptr](tr, objc.RegisterName("setBridgeDelegate:"), axBridgeInst)
-		objc.Send[uintptr](tr, objc.RegisterName("setAccessibilityEnabled:"), true)
-
-		appElem := s.resolveForegroundAXElement(tr, disp)
+	if err := s.withAXTranslator(func(tr, tokenObj objc.ID) {
+		appElem := s.resolveForegroundAXElement(tr, disp, tokenObj)
 		if appElem == 0 {
 			return
 		}
@@ -313,7 +296,9 @@ func (s *Session) ScrollPageAX(ctx context.Context, direction string) (invoked b
 			objc.Send[uintptr](bestElem, selDo, s.api.nsString(wantAction))
 			invoked = true
 		}
-	})
+	}); err != nil {
+		return false, false, err
+	}
 	return invoked, hasOppositeAxisAction, nil
 }
 
@@ -375,13 +360,6 @@ func (s *Session) SimAlert(ctx context.Context, action, label string) (AlertResu
 	if s.api.clsAXPTrans == 0 || axBridgeInst == 0 {
 		return AlertResult{}, errors.New("AccessibilityPlatformTranslation unavailable")
 	}
-	simDev := s.retainSimDev()
-	if simDev == 0 {
-		return AlertResult{}, errors.New("simulator session is closed")
-	}
-	defer s.api.withPool(func() {
-		objc.Send[uintptr](simDev, objc.RegisterName("release"))
-	})
 
 	s.mu.Lock()
 	disp := s.active
@@ -409,187 +387,175 @@ func (s *Session) SimAlert(ctx context.Context, action, label string) (AlertResu
 		actionErr       error
 	)
 
-	func() {
-		axBridgeMu.Lock()
-		defer axBridgeMu.Unlock()
+	if err := s.withAXTranslator(func(tr, tokenObj objc.ID) {
 
-		s.api.withPool(func() {
-			axActiveDevice.Store(uintptr(simDev))
-			defer axActiveDevice.Store(0)
-
-			tr := objc.Send[objc.ID](objc.ID(s.api.clsAXPTrans), objc.RegisterName("sharedInstance"))
-			if tr == 0 {
-				return
+		collectCandidates := func(root objc.ID, requireNonStatusBar bool) (title string, btns []simAlertBtn, hasDismissScrim bool, rootR cgRect) {
+			if root == 0 {
+				return "", nil, false, cgRect{}
 			}
-			objc.Send[uintptr](tr, objc.RegisterName("setBridgeDelegate:"), axBridgeInst)
-			objc.Send[uintptr](tr, objc.RegisterName("setAccessibilityEnabled:"), true)
-
-			collectCandidates := func(root objc.ID, requireNonStatusBar bool) (title string, btns []simAlertBtn, hasDismissScrim bool, rootR cgRect) {
-				if root == 0 {
-					return "", nil, false, cgRect{}
-				}
-				selResp := objc.RegisterName("respondsToSelector:")
-				selRole := objc.RegisterName("accessibilityRole")
-				selLabel := objc.RegisterName("accessibilityLabel")
-				selTitle := objc.RegisterName("accessibilityTitle")
-				selID := objc.RegisterName("accessibilityIdentifier")
-				selFrame := objc.RegisterName("accessibilityFrame")
-				selHidden := objc.RegisterName("isAccessibilityHidden")
-				selCh := objc.RegisterName("accessibilityChildren")
-				selCnt := objc.RegisterName("count")
-				selAt := objc.RegisterName("objectAtIndex:")
-
-				if objc.Send[bool](root, selResp, selFrame) {
-					rootR = objc.Send[cgRect](root, selFrame)
-				}
-				effLogW, effLogH := logW, logH
-				if effLogW <= 0 && rootR.W > 0 {
-					effLogW = rootR.W
-				}
-				if effLogH <= 0 && rootR.H > 0 {
-					effLogH = rootR.H
-				}
-
-				const maxVisited = 300
-				visited := 0
-				var visit func(e objc.ID, d int)
-				visit = func(e objc.ID, d int) {
-					if e == 0 || d > 8 || len(btns) >= 20 || visited >= maxVisited {
-						return
-					}
-					visited++
-					if objc.Send[bool](e, selResp, selHidden) && objc.Send[bool](e, selHidden) {
-						return
-					}
-					role := ""
-					if objc.Send[bool](e, selResp, selRole) {
-						role = goStr(objc.Send[objc.ID](e, selRole))
-					}
-					lbl := ""
-					if objc.Send[bool](e, selResp, selLabel) {
-						lbl = strings.TrimSpace(goStr(objc.Send[objc.ID](e, selLabel)))
-					}
-					if lbl == "" && objc.Send[bool](e, selResp, selTitle) {
-						lbl = strings.TrimSpace(goStr(objc.Send[objc.ID](e, selTitle)))
-					}
-					ident := ""
-					if objc.Send[bool](e, selResp, selID) {
-						ident = strings.TrimSpace(goStr(objc.Send[objc.ID](e, selID)))
-					}
-					var r cgRect
-					if objc.Send[bool](e, selResp, selFrame) {
-						r = objc.Send[cgRect](e, selFrame)
-					}
-					if requireNonStatusBar && (ident == "breadcrumb" || (r.Y < 80 && r.H < 45)) {
-						// 跳过状态栏与左上角返回面包屑
-					} else if role == "AXHeading" || role == "AXStaticText" {
-						if title == "" && lbl != "" && r.Y >= 80 {
-							title = lbl
-						}
-					} else if role == "AXButton" && lbl != "" && r.W > 0 && r.H > 0 {
-						// 铺满整屏的透明关闭蒙层不计为按钮，但记为 hasDismissScrim 辅助识别弹窗/ActionSheet。
-						if effLogW > 0 && effLogH > 0 && r.W >= effLogW*0.9 && r.H >= effLogH*0.9 {
-							hasDismissScrim = true
-						} else {
-							btns = append(btns, simAlertBtn{label: lbl, elem: e, rect: r})
-						}
-					}
-					if objc.Send[bool](e, selResp, selCh) {
-						ch := objc.Send[objc.ID](e, selCh)
-						if ch != 0 {
-							cnt := objc.Send[int](ch, selCnt)
-							for i := range cnt {
-								if visited >= maxVisited {
-									return
-								}
-								visit(objc.Send[objc.ID](ch, selAt, i), d+1)
-							}
-						}
-					}
-				}
-				visit(root, 0)
-				return title, btns, hasDismissScrim, rootR
-			}
-
-			toCandidates := func(btns []simAlertBtn) []alertButtonCandidate {
-				out := make([]alertButtonCandidate, len(btns))
-				for i, b := range btns {
-					out[i] = alertButtonCandidate{Label: b.label, X: b.rect.X, Y: b.rect.Y, W: b.rect.W, H: b.rect.H}
-				}
-				return out
-			}
-
-			// 1. 优先检查 SpringBoard（系统权限/系统级弹窗独立驻留于 SpringBoard 进程），
-			// 同样要求满足弹窗词边界与居中/底栏几何约束，杜绝把锁屏或稀疏桌面屏误判为弹窗。
-			var title string
-			var btns []simAlertBtn
-			fgElem := s.resolveForegroundAXElement(tr, disp)
-			if sbPID > 0 {
-				sbTrans := objc.Send[objc.ID](tr, objc.RegisterName("translationApplicationObjectForPid:"), sbPID)
-				if sbTrans != 0 {
-					sbElem := objc.Send[objc.ID](tr, objc.RegisterName("macPlatformElementFromTranslation:"), sbTrans)
-					if sbElem != 0 {
-						sbTitle, sbBtns, sbScrim, sbRoot := collectCandidates(sbElem, true)
-						effW, effH := logW, logH
-						if effW <= 0 {
-							effW = sbRoot.W
-						}
-						if effH <= 0 {
-							effH = sbRoot.H
-						}
-						if looksLikeAlertLayout(toCandidates(sbBtns), effW, effH, sbScrim, true) {
-							title, btns, rootFrame = sbTitle, sbBtns, sbRoot
-						}
-					}
-				}
-			}
-
-			// 2. 若 SpringBoard 无弹窗，检查当前前台 App 内弹窗（UIAlertController / ActionSheet）。
-			if len(btns) == 0 && fgElem != 0 {
-				fgTitle, fgBtns, fgScrim, fgRoot := collectCandidates(fgElem, true)
-				effW, effH := logW, logH
-				if effW <= 0 {
-					effW = fgRoot.W
-				}
-				if effH <= 0 {
-					effH = fgRoot.H
-				}
-				if looksLikeAlertLayout(toCandidates(fgBtns), effW, effH, fgScrim, false) {
-					title, btns, rootFrame = fgTitle, fgBtns, fgRoot
-				}
-			}
-
-			if len(btns) == 0 {
-				return
-			}
-			res.Present = true
-			res.Title = title
-			res.Buttons = make([]string, len(btns))
-			for i, b := range btns {
-				res.Buttons[i] = b.label
-			}
-
-			if isQueryAlertAction(act) {
-				return
-			}
-			idx := pickAlertButtonIndex(res.Buttons, act, label)
-			if idx < 0 || idx >= len(btns) {
-				actionErr = fmt.Errorf("alert button not found for action=%q label=%q (available: %s)", act, label, strings.Join(res.Buttons, ", "))
-				return
-			}
-			chosen := btns[idx]
 			selResp := objc.RegisterName("respondsToSelector:")
-			selPress := objc.RegisterName("accessibilityPerformPress")
-			if objc.Send[bool](chosen.elem, selResp, selPress) && objc.Send[bool](chosen.elem, selPress) {
-				res.Tapped = chosen.label
-				return
+			selRole := objc.RegisterName("accessibilityRole")
+			selLabel := objc.RegisterName("accessibilityLabel")
+			selTitle := objc.RegisterName("accessibilityTitle")
+			selID := objc.RegisterName("accessibilityIdentifier")
+			selFrame := objc.RegisterName("accessibilityFrame")
+			selHidden := objc.RegisterName("isAccessibilityHidden")
+			selCh := objc.RegisterName("accessibilityChildren")
+			selCnt := objc.RegisterName("count")
+			selAt := objc.RegisterName("objectAtIndex:")
+
+			if objc.Send[bool](root, selResp, selFrame) {
+				rootR = objc.Send[cgRect](root, selFrame)
 			}
-			// AXPress 不可用时回退坐标点击（在释放 axBridgeMu 后执行）。
-			rCopy := chosen.rect
-			tapFallback = &rCopy
-			tapFallbackName = chosen.label
-		})
-	}()
+			effLogW, effLogH := logW, logH
+			if effLogW <= 0 && rootR.W > 0 {
+				effLogW = rootR.W
+			}
+			if effLogH <= 0 && rootR.H > 0 {
+				effLogH = rootR.H
+			}
+
+			const maxVisited = 300
+			visited := 0
+			var visit func(e objc.ID, d int)
+			visit = func(e objc.ID, d int) {
+				if e == 0 || d > 8 || len(btns) >= 20 || visited >= maxVisited {
+					return
+				}
+				visited++
+				if objc.Send[bool](e, selResp, selHidden) && objc.Send[bool](e, selHidden) {
+					return
+				}
+				role := ""
+				if objc.Send[bool](e, selResp, selRole) {
+					role = goStr(objc.Send[objc.ID](e, selRole))
+				}
+				lbl := ""
+				if objc.Send[bool](e, selResp, selLabel) {
+					lbl = strings.TrimSpace(goStr(objc.Send[objc.ID](e, selLabel)))
+				}
+				if lbl == "" && objc.Send[bool](e, selResp, selTitle) {
+					lbl = strings.TrimSpace(goStr(objc.Send[objc.ID](e, selTitle)))
+				}
+				ident := ""
+				if objc.Send[bool](e, selResp, selID) {
+					ident = strings.TrimSpace(goStr(objc.Send[objc.ID](e, selID)))
+				}
+				var r cgRect
+				if objc.Send[bool](e, selResp, selFrame) {
+					r = objc.Send[cgRect](e, selFrame)
+				}
+				if requireNonStatusBar && (ident == "breadcrumb" || (r.Y < 80 && r.H < 45)) {
+					// 跳过状态栏与左上角返回面包屑
+				} else if role == "AXHeading" || role == "AXStaticText" {
+					if title == "" && lbl != "" && r.Y >= 80 {
+						title = lbl
+					}
+				} else if role == "AXButton" && lbl != "" && r.W > 0 && r.H > 0 {
+					// 铺满整屏的透明关闭蒙层不计为按钮，但记为 hasDismissScrim 辅助识别弹窗/ActionSheet。
+					if effLogW > 0 && effLogH > 0 && r.W >= effLogW*0.9 && r.H >= effLogH*0.9 {
+						hasDismissScrim = true
+					} else {
+						btns = append(btns, simAlertBtn{label: lbl, elem: e, rect: r})
+					}
+				}
+				if objc.Send[bool](e, selResp, selCh) {
+					ch := objc.Send[objc.ID](e, selCh)
+					if ch != 0 {
+						cnt := objc.Send[int](ch, selCnt)
+						for i := range cnt {
+							if visited >= maxVisited {
+								return
+							}
+							visit(objc.Send[objc.ID](ch, selAt, i), d+1)
+						}
+					}
+				}
+			}
+			visit(root, 0)
+			return title, btns, hasDismissScrim, rootR
+		}
+
+		toCandidates := func(btns []simAlertBtn) []alertButtonCandidate {
+			out := make([]alertButtonCandidate, len(btns))
+			for i, b := range btns {
+				out[i] = alertButtonCandidate{Label: b.label, X: b.rect.X, Y: b.rect.Y, W: b.rect.W, H: b.rect.H}
+			}
+			return out
+		}
+
+		// 1. 优先检查 SpringBoard（系统权限/系统级弹窗独立驻留于 SpringBoard 进程），
+		// 同样要求满足弹窗词边界与居中/底栏几何约束，杜绝把锁屏或稀疏桌面屏误判为弹窗。
+		var title string
+		var btns []simAlertBtn
+		fgElem := s.resolveForegroundAXElement(tr, disp, tokenObj)
+		if sbPID > 0 {
+			sbTrans := translationAppObjectForPID(tr, sbPID, tokenObj)
+			if sbTrans != 0 {
+				sbElem := objc.Send[objc.ID](tr, objc.RegisterName("macPlatformElementFromTranslation:"), sbTrans)
+				if sbElem != 0 {
+					sbTitle, sbBtns, sbScrim, sbRoot := collectCandidates(sbElem, true)
+					effW, effH := logW, logH
+					if effW <= 0 {
+						effW = sbRoot.W
+					}
+					if effH <= 0 {
+						effH = sbRoot.H
+					}
+					if looksLikeAlertLayout(toCandidates(sbBtns), effW, effH, sbScrim, true) {
+						title, btns, rootFrame = sbTitle, sbBtns, sbRoot
+					}
+				}
+			}
+		}
+
+		// 2. 若 SpringBoard 无弹窗，检查当前前台 App 内弹窗（UIAlertController / ActionSheet）。
+		if len(btns) == 0 && fgElem != 0 {
+			fgTitle, fgBtns, fgScrim, fgRoot := collectCandidates(fgElem, true)
+			effW, effH := logW, logH
+			if effW <= 0 {
+				effW = fgRoot.W
+			}
+			if effH <= 0 {
+				effH = fgRoot.H
+			}
+			if looksLikeAlertLayout(toCandidates(fgBtns), effW, effH, fgScrim, false) {
+				title, btns, rootFrame = fgTitle, fgBtns, fgRoot
+			}
+		}
+
+		if len(btns) == 0 {
+			return
+		}
+		res.Present = true
+		res.Title = title
+		res.Buttons = make([]string, len(btns))
+		for i, b := range btns {
+			res.Buttons[i] = b.label
+		}
+
+		if isQueryAlertAction(act) {
+			return
+		}
+		idx := pickAlertButtonIndex(res.Buttons, act, label)
+		if idx < 0 || idx >= len(btns) {
+			actionErr = fmt.Errorf("alert button not found for action=%q label=%q (available: %s)", act, label, strings.Join(res.Buttons, ", "))
+			return
+		}
+		chosen := btns[idx]
+		selResp := objc.RegisterName("respondsToSelector:")
+		selPress := objc.RegisterName("accessibilityPerformPress")
+		if objc.Send[bool](chosen.elem, selResp, selPress) && objc.Send[bool](chosen.elem, selPress) {
+			res.Tapped = chosen.label
+			return
+		}
+		// AXPress 不可用时回退坐标点击（在释放 AX 锁后执行）。
+		rCopy := chosen.rect
+		tapFallback = &rCopy
+		tapFallbackName = chosen.label
+	}); err != nil {
+		return AlertResult{}, err
+	}
 
 	if actionErr != nil {
 		return res, actionErr
@@ -647,4 +613,368 @@ func (s *Session) findSpringBoardPID(ctx context.Context) int32 {
 		}
 	}
 	return fallback
+}
+
+// SimPerform 在模拟器上执行开关切换（toggle）或滑块精确调节（adjust，归一化 0..1）：
+//   - toggle：优先尝试命中无障碍开关/按钮调用 AXPress，失败回退物理坐标轻触；
+//   - adjust：优先通过 AXPTranslator 定位 AXSlider 并尝试直接写入 AXValue（带读回校验），
+//     不支持或未生效时按滑块轨道物理边界执行确定性零速拖动。
+func (s *Session) SimPerform(ctx context.Context, action string, x, y, w, h int, targetRect *deviceui.Rect, value *float64) (string, float64, error) {
+	if ctx.Err() != nil {
+		return "", 0, ctx.Err()
+	}
+	if s.closedAtomic.Load() {
+		return "", 0, errors.New("simulator session is closed")
+	}
+	act := strings.ToLower(strings.TrimSpace(action))
+	if act != "toggle" && act != "adjust" {
+		return "", 0, fmt.Errorf("invalid perform action %q (use toggle|adjust)", action)
+	}
+	if act == "adjust" {
+		if value == nil {
+			return "", 0, errors.New("value (0..1) is required for adjust")
+		}
+		if math.IsNaN(*value) || math.IsInf(*value, 0) {
+			return "", 0, fmt.Errorf("invalid adjust value %v (expected finite number in 0..1)", *value)
+		}
+	}
+
+	s.mu.Lock()
+	disp := s.active
+	s.mu.Unlock()
+	if disp.Width <= 0 || disp.Height <= 0 {
+		s.refreshDisplays()
+		s.mu.Lock()
+		disp = s.active
+		s.mu.Unlock()
+	}
+	scale := disp.Scale
+	if scale <= 0 {
+		scale = 3
+	}
+	if w <= 0 || h <= 0 {
+		w, h = disp.OrientedWidth(), disp.OrientedHeight()
+	}
+	lx := float64(x) / scale
+	ly := float64(y) / scale
+
+	if act == "toggle" {
+		pressed := false
+		_ = s.withAXTranslator(func(tr, tokenObj objc.ID) {
+			appElem := s.resolveForegroundAXElement(tr, disp, tokenObj)
+			if appElem == 0 {
+				return
+			}
+			elem, _ := findAXElementAtPoint(appElem, lx, ly, func(role string) bool {
+				return role == "AXSwitch" || role == "AXCheckBox" || role == "AXRadioButton" || role == "AXButton"
+			})
+			if elem == 0 {
+				return
+			}
+			selResp := objc.RegisterName("respondsToSelector:")
+			selPress := objc.RegisterName("accessibilityPerformPress")
+			if objc.Send[bool](elem, selResp, selPress) && objc.Send[bool](elem, selPress) {
+				pressed = true
+			}
+		})
+		if pressed {
+			return "ax_press", 0, nil
+		}
+		if err := s.TouchUI(TouchDown, x, y, w, h); err != nil {
+			return "", 0, err
+		}
+		if err := sleepWithCtx(ctx, 35*time.Millisecond); err != nil {
+			_ = s.TouchUI(TouchUp, x, y, w, h)
+			return "", 0, err
+		}
+		if err := s.TouchUI(TouchUp, x, y, w, h); err != nil {
+			return "", 0, err
+		}
+		return "touch_tap", 0, nil
+	}
+
+	// act == "adjust"
+	clamped := math.Max(0, math.Min(1, *value))
+	var (
+		axSetOK    bool
+		axStepOK   bool
+		finalNorm  = clamped
+		curNormPtr *float64
+		sliderRect deviceui.Rect
+	)
+	if targetRect != nil && targetRect.Valid() {
+		sliderRect = *targetRect
+	}
+
+	_ = s.withAXTranslator(func(tr, tokenObj objc.ID) {
+		appElem := s.resolveForegroundAXElement(tr, disp, tokenObj)
+		if appElem == 0 {
+			return
+		}
+		elem, r := findAXElementAtPoint(appElem, lx, ly, func(role string) bool {
+			return role == "AXSlider"
+		})
+		if elem == 0 {
+			return
+		}
+		if r.W > 0 && r.H > 0 {
+			sliderRect = deviceui.Rect{
+				Left:   int(math.Round(r.X * scale)),
+				Top:    int(math.Round(r.Y * scale)),
+				Right:  int(math.Round((r.X + r.W) * scale)),
+				Bottom: int(math.Round((r.Y + r.H) * scale)),
+			}
+			// 实时 AX 命中滑块后同步当前活跃屏物理宽高，避免旧快照旋转前后的视口尺寸错配。
+			if ow, oh := disp.OrientedWidth(), disp.OrientedHeight(); ow > 0 && oh > 0 {
+				w, h = ow, oh
+			}
+		}
+
+		selResp := objc.RegisterName("respondsToSelector:")
+		selSetAttr := objc.RegisterName("accessibilitySetValue:forAttribute:")
+		selSetVal := objc.RegisterName("setAccessibilityValue:")
+		selVal := objc.RegisterName("accessibilityValue")
+		selMin := objc.RegisterName("accessibilityMinValue")
+		selMax := objc.RegisterName("accessibilityMaxValue")
+		selInc := objc.RegisterName("performIncrementAction")
+		selDec := objc.RegisterName("performDecrementAction")
+		selDoAct := objc.RegisterName("accessibilityPerformAction:")
+
+		// 仅当 min 与 max 均为有效 NSNumber 且 max > min 时成对更新区间，防止半边覆盖除零。
+		minV, maxV := 0.0, 1.0
+		if objc.Send[bool](elem, selResp, selMin) && objc.Send[bool](elem, selResp, selMax) {
+			mv, ok1 := nsNumberFloat64(objc.Send[objc.ID](elem, selMin))
+			xv, ok2 := nsNumberFloat64(objc.Send[objc.ID](elem, selMax))
+			if ok1 && ok2 && xv > mv {
+				minV, maxV = mv, xv
+			}
+		}
+
+		readSliderNorm := func() (float64, bool) {
+			if !objc.Send[bool](elem, selResp, selVal) {
+				return 0, false
+			}
+			return axSliderNormalizedValue(s.api, objc.Send[objc.ID](elem, selVal), minV, maxV)
+		}
+
+		curNorm, hasCur := readSliderNorm()
+		if hasCur {
+			v := curNorm
+			curNormPtr = &v
+			if math.Abs(curNorm-clamped) <= 0.05 {
+				axStepOK = true
+				finalNorm = curNorm
+				return
+			}
+		}
+
+		// 策略 1：尝试直接写入 AXValue（仅在确实可写且读回值发生有效位移并逼近目标时采信，避免百分比字符串误判）。
+		if clsNum := objc.GetClass("NSNumber"); clsNum != 0 {
+			want := minV + (maxV-minV)*clamped
+			numObj := objc.Send[objc.ID](objc.ID(clsNum), objc.RegisterName("numberWithDouble:"), want)
+			if numObj != 0 {
+				if objc.Send[bool](elem, selResp, selSetAttr) {
+					objc.Send[uintptr](elem, selSetAttr, numObj, s.api.nsString("AXValue"))
+				} else if objc.Send[bool](elem, selResp, selSetVal) {
+					objc.Send[uintptr](elem, selSetVal, numObj)
+				}
+				if got, ok := readSliderNorm(); ok {
+					moved := !hasCur || math.Abs(got-curNorm) > 0.02
+					if moved && math.Abs(got-clamped) <= 0.06 {
+						axSetOK = true
+						finalNorm = got
+						return
+					}
+					v := got
+					curNormPtr = &v
+					curNorm = got
+					hasCur = true
+				}
+			}
+		}
+
+		// 策略 2：原生闭环 AXIncrement / AXDecrement 步进（完全免疫侧边图标宽度、Thumb 热区与离散刻度差异）。
+		stepOnce := func(inc bool) bool {
+			if inc {
+				if objc.Send[bool](elem, selResp, selInc) {
+					objc.Send[uintptr](elem, selInc)
+					return true
+				}
+				if objc.Send[bool](elem, selResp, selDoAct) {
+					objc.Send[uintptr](elem, selDoAct, s.api.nsString("AXIncrement"))
+					return true
+				}
+			} else {
+				if objc.Send[bool](elem, selResp, selDec) {
+					objc.Send[uintptr](elem, selDec)
+					return true
+				}
+				if objc.Send[bool](elem, selResp, selDoAct) {
+					objc.Send[uintptr](elem, selDoAct, s.api.nsString("AXDecrement"))
+					return true
+				}
+			}
+			return false
+		}
+
+		if hasCur {
+			stepped := false
+			for range 16 {
+				prevNorm := curNorm
+				prevDist := math.Abs(prevNorm - clamped)
+				if prevDist <= 0.06 {
+					axStepOK = true
+					finalNorm = prevNorm
+					return
+				}
+				wantInc := prevNorm < clamped
+				if !stepOnce(wantInc) {
+					break
+				}
+				nextNorm, ok := readSliderNorm()
+				if !ok || math.Abs(nextNorm-prevNorm) < 0.005 {
+					break
+				}
+				stepped = true
+				curNorm = nextNorm
+				v := nextNorm
+				curNormPtr = &v
+
+				nextDist := math.Abs(nextNorm - clamped)
+				if nextDist <= 0.06 {
+					axStepOK = true
+					finalNorm = nextNorm
+					return
+				}
+				// 离散滑块跨过目标值时比较前后距离，回退到最接近目标的刻度并结束。
+				crossed := (wantInc && nextNorm > clamped) || (!wantInc && nextNorm < clamped)
+				if crossed {
+					if prevDist < nextDist {
+						_ = stepOnce(!wantInc)
+						if back, bok := readSliderNorm(); bok {
+							curNorm = back
+						}
+					}
+					axStepOK = true
+					finalNorm = curNorm
+					return
+				}
+			}
+			if stepped && math.Abs(curNorm-clamped) <= 0.12 {
+				axStepOK = true
+				finalNorm = curNorm
+				return
+			}
+		}
+	})
+	if axSetOK {
+		return "ax_value", finalNorm, nil
+	}
+	if axStepOK {
+		return "ax_step", finalNorm, nil
+	}
+	if !sliderRect.Valid() || sliderRect.Right-sliderRect.Left < 24 {
+		return "", 0, errors.New("no slider found at target coordinate (pass element ref eN or target a visible slider)")
+	}
+	// 策略 3：自定义/Flutter/WebView 滑块回退确定性轨道拖动（优先从已解析的真实 Thumb 位置起拖）。
+	startX, targetX, cy, clamped := sliderTrackDragPoints(sliderRect.Left, sliderRect.Top, sliderRect.Right, sliderRect.Bottom, curNormPtr, clamped)
+	if err := s.DeterministicDragUI(ctx, startX, cy, targetX, cy, w, h, 8); err != nil {
+		return "", 0, err
+	}
+	return "track_drag", clamped, nil
+}
+
+func findAXElementAtPoint(root objc.ID, lx, ly float64, matchRole func(string) bool) (objc.ID, cgRect) {
+	selResp := objc.RegisterName("respondsToSelector:")
+	selRole := objc.RegisterName("accessibilityRole")
+	selFrame := objc.RegisterName("accessibilityFrame")
+	selHidden := objc.RegisterName("isAccessibilityHidden")
+	selCh := objc.RegisterName("accessibilityChildren")
+	selCnt := objc.RegisterName("count")
+	selAt := objc.RegisterName("objectAtIndex:")
+
+	const (
+		padPt      = 12.0
+		maxDepth   = 20
+		maxVisited = 450
+	)
+	visited := 0
+	var bestElem objc.ID
+	var bestRect cgRect
+	bestArea := math.MaxFloat64
+
+	var visit func(e objc.ID, d int)
+	visit = func(e objc.ID, d int) {
+		if e == 0 || d > maxDepth || visited >= maxVisited {
+			return
+		}
+		if objc.Send[bool](e, selResp, selHidden) && objc.Send[bool](e, selHidden) {
+			return
+		}
+		visited++
+		role := ""
+		if objc.Send[bool](e, selResp, selRole) {
+			role = goStr(objc.Send[objc.ID](e, selRole))
+		}
+		var r cgRect
+		if objc.Send[bool](e, selResp, selFrame) {
+			r = objc.Send[cgRect](e, selFrame)
+		}
+		if r.W > 0 && r.H > 0 && matchRole(role) &&
+			lx >= r.X-padPt && lx <= r.X+r.W+padPt &&
+			ly >= r.Y-padPt && ly <= r.Y+r.H+padPt {
+			area := r.W * r.H
+			if area < bestArea {
+				bestArea = area
+				bestElem = e
+				bestRect = r
+			}
+		}
+		if objc.Send[bool](e, selResp, selCh) {
+			ch := objc.Send[objc.ID](e, selCh)
+			if ch != 0 {
+				cnt := objc.Send[int](ch, selCnt)
+				for i := range cnt {
+					if visited >= maxVisited {
+						return
+					}
+					visit(objc.Send[objc.ID](ch, selAt, i), d+1)
+				}
+			}
+		}
+	}
+	visit(root, 0)
+	return bestElem, bestRect
+}
+
+// nsNumberFloat64 严格校验 NSNumber 类型后再读取 doubleValue，防止对 "1%" 等 NSString 误调用 doubleValue 产生假阳性。
+func nsNumberFloat64(id objc.ID) (float64, bool) {
+	if id == 0 {
+		return 0, false
+	}
+	clsNum := objc.GetClass("NSNumber")
+	if clsNum == 0 || !objc.Send[bool](id, objc.RegisterName("isKindOfClass:"), objc.ID(clsNum)) {
+		return 0, false
+	}
+	v := objc.Send[float64](id, objc.RegisterName("doubleValue"))
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+func axSliderNormalizedValue(api *simAPI, id objc.ID, minV, maxV float64) (float64, bool) {
+	if id == 0 {
+		return 0, false
+	}
+	if v, ok := nsNumberFloat64(id); ok {
+		if maxV > minV {
+			return math.Max(0, math.Min(1, (v-minV)/(maxV-minV))), true
+		}
+		return math.Max(0, math.Min(1, v)), true
+	}
+	if api != nil && api.clsString != 0 && objc.Send[bool](id, objc.RegisterName("isKindOfClass:"), objc.ID(api.clsString)) {
+		return parseSliderNormalizedValue(goStr(id), minV, maxV)
+	}
+	return 0, false
 }
