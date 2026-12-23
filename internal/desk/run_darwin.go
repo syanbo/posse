@@ -1093,10 +1093,6 @@ func (e *engine) holdEncoderFor(stream, img uintptr) uintptr {
 	return e.enc
 }
 
-// refineIdle：画面停住后至少等待的静默时长（配合 stillRefineBudget/stillRefineInterval 做静止文字收敛）。
-// 停住的判定至少等 3 个采集间隔：帧率上限降到 10 帧时动着的画面也是 100ms 一帧，插进去补会抢走每帧的预算。
-const refineIdle = 100 * time.Millisecond
-
 func (e *engine) refineWait() time.Duration {
 	fps := e.fpsCap.Load()
 	if fps == 0 {

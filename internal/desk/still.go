@@ -19,6 +19,10 @@ const (
 	stillTinyFramePermille = 30
 	stillTinyStopStreak    = 2
 
+	// 画面停住后至少等待的静默时长（配合 stillRefineBudget/stillRefineInterval 做静止文字收敛）。
+	// 停住的判定至少等 3 个采集间隔：帧率上限降到 10 帧时动着的画面也是 100ms 一帧，插进去补会抢走每帧的预算。
+	refineIdle = 100 * time.Millisecond
+
 	// 实质输入事件（排除 EventMove）到达后短暂让路，避免静止补帧抢占交互首帧预算；
 	// 单次静止周期累计推迟封顶 300ms，保证高频操作间隙后必然收敛。
 	inputRefineHold     = 120 * time.Millisecond
