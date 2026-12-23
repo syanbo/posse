@@ -35,8 +35,8 @@ func TestFetchCodexHTTP(t *testing.T) {
 	home := codexTestHome(t, codexTestAuth)
 	var paths []string
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("ChatGPT-Account-ID") != "test-account" || r.Header.Get("Accept") != "application/json" {
-			t.Error("unexpected request method or headers")
+		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("ChatGPT-Account-ID") != "test-account" || r.Header.Get("Accept") != "application/json" || r.Header.Get("originator") != codexOriginator || !strings.HasPrefix(r.Header.Get("User-Agent"), "codex_cli_rs/") {
+			t.Errorf("unexpected request method or headers: %+v", r.Header)
 		}
 		paths = append(paths, r.URL.Path)
 		switch r.URL.Path {
@@ -461,4 +461,66 @@ func TestCodexAccountFromJWT(t *testing.T) {
 	if err != nil || u.Account != "codex@example.com" {
 		t.Fatalf("fetchCodex account = %q, err = %v", u.Account, err)
 	}
+}
+
+func TestFetchCodexCloudflareAndRefreshHeaders(t *testing.T) {
+	t.Run("cloudflare challenge header", func(t *testing.T) {
+		home := codexTestHome(t, codexTestAuth)
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("cf-mitigated", "challenge")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, "secret-cf-body")
+		}))
+		defer s.Close()
+		_, err := fetchCodex(context.Background(), s.Client(), home, time.Unix(1000, 0), s.URL)
+		if err == nil || err.Error() != "codex: blocked by Cloudflare; check your network or proxy" {
+			t.Fatalf("error = %v", err)
+		}
+	})
+	t.Run("cloudflare challenge html", func(t *testing.T) {
+		home := codexTestHome(t, codexTestAuth)
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, "<html><title>Just a moment...</title></html>")
+		}))
+		defer s.Close()
+		_, err := fetchCodex(context.Background(), s.Client(), home, time.Unix(1000, 0), s.URL)
+		if err == nil || err.Error() != "codex: blocked by Cloudflare; check your network or proxy" {
+			t.Fatalf("error = %v", err)
+		}
+	})
+	t.Run("refresh headers and reason", func(t *testing.T) {
+		home := codexTestHome(t, codexRefreshAuth)
+		var gotOrig, gotUA, gotReason string
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotOrig = r.Header.Get("originator")
+			gotUA = r.Header.Get("User-Agent")
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotReason = body["refresh_reason"]
+			fmt.Fprint(w, `{"access_token":"new-token"}`)
+		}))
+		defer s.Close()
+		tok, _, err := refreshCodexCredential(context.Background(), s.Client(), home, "test-token", s.URL, time.Now())
+		if err != nil || tok != "new-token" {
+			t.Fatalf("refresh = %q, err = %v", tok, err)
+		}
+		if gotOrig != codexOriginator || !strings.HasPrefix(gotUA, "codex_cli_rs/") || gotReason != "unauthorized_recovery" {
+			t.Fatalf("headers/body = orig:%q ua:%q reason:%q", gotOrig, gotUA, gotReason)
+		}
+	})
+	t.Run("refresh cloudflare challenge", func(t *testing.T) {
+		home := codexTestHome(t, codexRefreshAuth)
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("cf-mitigated", "challenge")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, "secret-cf-refresh")
+		}))
+		defer s.Close()
+		_, _, err := refreshCodexCredential(context.Background(), s.Client(), home, "test-token", s.URL, time.Now())
+		if err == nil || err.Error() != "codex: blocked by Cloudflare; check your network or proxy" {
+			t.Fatalf("refresh cloudflare error = %v", err)
+		}
+	})
 }

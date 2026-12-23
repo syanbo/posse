@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/egoist/mygo/netproxy"
 )
 
 type MCPProbeResult string
@@ -129,7 +131,10 @@ func probeMCPHTTP(ctx context.Context, endpoint string, headers map[string]strin
 	if err != nil || u.Host == "" || u.User != nil || u.Scheme != "http" && u.Scheme != "https" {
 		return MCPProbeFailed
 	}
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{
+		Transport:     netproxy.Transport(),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(mcpInitialize))
 	if err != nil {
 		return MCPProbeFailed

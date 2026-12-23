@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -976,4 +977,197 @@ func TestPluginTransactionWireRoundTrip(t *testing.T) {
 	if m.HasActiveTransactions() {
 		t.Fatal("expected HasActiveTransactions=false after EndTransaction")
 	}
+}
+
+func TestInstallerHTTPClientAndStallTimeout(t *testing.T) {
+	c := defaultPluginHTTPClient()
+	if c != defaultPluginHTTPClient() {
+		t.Fatal("defaultPluginHTTPClient should reuse singleton client and connection pool")
+	}
+	if c.Timeout != 0 {
+		t.Fatalf("defaultPluginHTTPClient should not set total Timeout, got %v", c.Timeout)
+	}
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil || tr.ResponseHeaderTimeout != downloadHeaderTimeout {
+		t.Fatalf("unexpected transport config: ok=%v proxy=%v hdrTimeout=%v", ok, tr != nil && tr.Proxy != nil, tr.ResponseHeaderTimeout)
+	}
+
+	home := t.TempDir()
+	reg, err := NewRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "posse.slow.tar.gz")
+	writeTestTarGz(t, archivePath, map[string]string{
+		"posse.slow/plugin.json": `{"schemaVersion":1,"id":"posse.slow","name":"Slow","version":"0.1.0","runtime":{"type":"none"}}`,
+	})
+	sum, err := fileSHA256(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveBytes, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origStall := downloadStallTimeout
+	origManifestTimeout := manifestFetchTimeout
+	t.Cleanup(func() {
+		downloadStallTimeout = origStall
+		manifestFetchTimeout = origManifestTimeout
+	})
+
+	t.Run("manifest body timeout wraps url error", func(t *testing.T) {
+		manifestFetchTimeout = 80 * time.Millisecond
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"posse.slow"`))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+
+		_, err := FetchOfficialManifest(
+			context.Background(),
+			OfficialEntry{ID: "posse.slow", ManifestURL: srv.URL + "/manifest.json"},
+			base64.StdEncoding.EncodeToString(pub),
+			srv.Client(),
+		)
+		var ue *url.Error
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &ue) {
+			t.Fatalf("expected wrapped *url.Error with DeadlineExceeded, got %T: %v", err, err)
+		}
+		manifestFetchTimeout = origManifestTimeout
+	})
+
+	t.Run("stalled download cancels with url timeout", func(t *testing.T) {
+		downloadStallTimeout = 80 * time.Millisecond
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/manifest.json":
+				rm := ReleaseManifest{
+					ID:      "posse.slow",
+					Version: "0.1.0",
+					Assets: map[string]ReleaseAsset{
+						runtime.GOOS + "-" + runtime.GOARCH: {
+							URL:    srv.URL + "/archive.tar.gz",
+							SHA256: sum,
+						},
+					},
+				}
+				_ = SignReleaseManifest(&rm, priv)
+				_ = json.NewEncoder(w).Encode(rm)
+			case "/archive.tar.gz":
+				w.Header().Set("Content-Length", "999999")
+				_, _ = w.Write(archiveBytes[:16])
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				<-r.Context().Done()
+			}
+		}))
+		defer srv.Close()
+
+		_, err := InstallOfficial(
+			context.Background(),
+			reg,
+			OfficialEntry{ID: "posse.slow", ManifestURL: srv.URL + "/manifest.json"},
+			base64.StdEncoding.EncodeToString(pub),
+			srv.Client(),
+			nil,
+		)
+		var ue *url.Error
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &ue) {
+			t.Fatalf("expected wrapped *url.Error with DeadlineExceeded, got %T: %v", err, err)
+		}
+	})
+
+	t.Run("steady slow stream completes past stall window", func(t *testing.T) {
+		downloadStallTimeout = 250 * time.Millisecond
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/manifest.json":
+				rm := ReleaseManifest{
+					ID:      "posse.slow",
+					Version: "0.1.0",
+					Assets: map[string]ReleaseAsset{
+						runtime.GOOS + "-" + runtime.GOARCH: {
+							URL:    srv.URL + "/archive.tar.gz",
+							SHA256: sum,
+						},
+					},
+				}
+				_ = SignReleaseManifest(&rm, priv)
+				_ = json.NewEncoder(w).Encode(rm)
+			case "/archive.tar.gz":
+				// 分 5 段、总计 ~280ms > 250ms 停滞窗口，每段间隔 70ms（留足 180ms 调度余量），应顺利下完。
+				chunks := 5
+				step := max(1, len(archiveBytes)/chunks)
+				for off := 0; off < len(archiveBytes); off += step {
+					end := min(len(archiveBytes), off+step)
+					_, _ = w.Write(archiveBytes[off:end])
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
+					if end < len(archiveBytes) {
+						time.Sleep(70 * time.Millisecond)
+					}
+				}
+			}
+		}))
+		defer srv.Close()
+
+		inst, err := InstallOfficial(
+			context.Background(),
+			reg,
+			OfficialEntry{ID: "posse.slow", ManifestURL: srv.URL + "/manifest.json"},
+			base64.StdEncoding.EncodeToString(pub),
+			srv.Client(),
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("expected steady slow download to succeed, got %v", err)
+		}
+		if inst.Manifest.ID != "posse.slow" {
+			t.Fatalf("unexpected installed manifest: %+v", inst.Manifest)
+		}
+	})
+
+	t.Run("install from url uses default client and handles stall", func(t *testing.T) {
+		downloadStallTimeout = 80 * time.Millisecond
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/ok.tar.gz":
+				_, _ = w.Write(archiveBytes)
+			case "/stall.tar.gz":
+				w.Header().Set("Content-Length", "999999")
+				_, _ = w.Write(archiveBytes[:16])
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				<-r.Context().Done()
+			}
+		}))
+		defer srv.Close()
+
+		// 传 nil 验证 defaultPluginHTTPClient（netproxy loopback 直连）可正常安装与触发停滞超时。
+		inst, err := InstallFromURL(context.Background(), reg, srv.URL+"/ok.tar.gz", nil, nil)
+		if err != nil || inst.Manifest.ID != "posse.slow" {
+			t.Fatalf("InstallFromURL ok failed: inst=%+v err=%v", inst, err)
+		}
+		_, err = InstallFromURL(context.Background(), reg, srv.URL+"/stall.tar.gz", nil, nil)
+		var ue *url.Error
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &ue) {
+			t.Fatalf("InstallFromURL stall expected *url.Error+DeadlineExceeded, got %T: %v", err, err)
+		}
+	})
 }

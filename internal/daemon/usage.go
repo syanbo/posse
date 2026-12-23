@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/netproxy"
+
 	"posse/internal/agent"
 	"posse/internal/history"
 	"posse/internal/rpc"
@@ -98,7 +100,7 @@ type usageStatus struct {
 func (d *Daemon) openUsage() {
 	d.usage.store = usage.Open(d.cfg.Home)
 	d.usage.grok = usage.NewGrokLog(usage.GrokLogPath())
-	d.usage.http = &http.Client{Timeout: 15 * time.Second}
+	d.usage.http = &http.Client{Timeout: 15 * time.Second, Transport: netproxy.Transport()}
 	d.usage.codexAt = map[string]time.Time{}
 	go d.usageStart()
 }

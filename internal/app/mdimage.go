@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/media"
@@ -66,7 +67,7 @@ const (
 
 var errSVGText = errors.New("svg with text")
 
-var mdHTTP = &http.Client{Timeout: mdFetchTime}
+var mdHTTP = &http.Client{Timeout: mdFetchTime, Transport: netproxy.Transport()}
 var mdTargetHTTP = targetImageHTTP()
 
 // mdFetchSlots 是同时下载的远程图片数：一篇文档里几十张徽章、截图时不一起发请求、一起占着内存（每张最多 mdMaxDownload）。

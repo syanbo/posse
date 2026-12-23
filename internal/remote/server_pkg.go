@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/netproxy"
+
 	"posse/internal/buildinfo"
 )
 
@@ -508,7 +510,7 @@ func fetchVerifiedServerManifest(ctx context.Context, opts ServerResolveOptions,
 	}
 	baseClient := opts.HTTPClient
 	if baseClient == nil {
-		baseClient = &http.Client{Timeout: 2 * time.Minute}
+		baseClient = &http.Client{Timeout: 2 * time.Minute, Transport: netproxy.Transport()}
 	}
 	client := *baseClient
 	origCheckRedirect := baseClient.CheckRedirect
@@ -548,6 +550,9 @@ func fetchVerifiedServerManifest(ctx context.Context, opts ServerResolveOptions,
 	}
 	m, err := DecodeServerManifest(resp.Body)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return ServerManifest{}, nil, fmt.Errorf("download server manifest failed (build locally with scripts/build-server.sh or check network): %w", &url.Error{Op: "Get", URL: manifestURL, Err: context.DeadlineExceeded})
+		}
 		return ServerManifest{}, nil, err
 	}
 	if err := VerifyServerManifest(m, goos, goarch, baseURL, pubKey); err != nil {
@@ -603,6 +608,9 @@ func downloadServerPackage(ctx context.Context, opts ServerResolveOptions, _ str
 	h := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(ctxReader{ctx: ctx, r: dlResp.Body}, maxServerArchiveBytes+1)); err != nil {
 		tmp.Close()
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return ServerPackage{}, fmt.Errorf("download server bundle failed: %w", &url.Error{Op: "Get", URL: m.URL, Err: context.DeadlineExceeded})
+		}
 		return ServerPackage{}, err
 	}
 	if err := tmp.Close(); err != nil {

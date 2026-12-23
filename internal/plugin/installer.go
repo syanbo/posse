@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,7 +23,74 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo/netproxy"
 )
+
+const (
+	downloadHeaderTimeout = 30 * time.Second
+)
+
+// manifestFetchTimeout 与 downloadStallTimeout 可由测试覆写以快速验证超时行为。
+var (
+	manifestFetchTimeout = 20 * time.Second
+	downloadStallTimeout = 30 * time.Second
+)
+
+var defaultPluginClient = sync.OnceValue(func() *http.Client {
+	tr := netproxy.Transport().Clone()
+	tr.ResponseHeaderTimeout = downloadHeaderTimeout
+	return &http.Client{Transport: tr}
+})
+
+func defaultPluginHTTPClient() *http.Client {
+	return defaultPluginClient()
+}
+
+// copyWithStallTimeout 流式复制响应体；只要持续收到字节就不截断，连续 stall 无新数据时取消请求并归类为网络超时。
+func copyWithStallTimeout(ctx context.Context, reqURL string, dst io.Writer, src io.Reader, cancel context.CancelCauseFunc, stall time.Duration) (int64, error) {
+	if stall <= 0 {
+		return io.Copy(dst, src)
+	}
+	timer := time.AfterFunc(stall, func() {
+		cancel(context.DeadlineExceeded)
+	})
+	defer timer.Stop()
+	buf := make([]byte, 32<<10)
+	var total int64
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			timer.Reset(stall)
+			nw, werr := dst.Write(buf[:n])
+			total += int64(nw)
+			if werr != nil {
+				return total, werr
+			}
+			if nw != n {
+				return total, io.ErrShortWrite
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return total, nil
+			}
+			if errors.Is(context.Cause(ctx), context.DeadlineExceeded) || errors.Is(rerr, context.DeadlineExceeded) {
+				return total, &url.Error{Op: "Get", URL: reqURL, Err: context.DeadlineExceeded}
+			}
+			if errors.Is(rerr, context.Canceled) {
+				return total, &url.Error{Op: "Get", URL: reqURL, Err: context.Canceled}
+			}
+			// 读响应体中途断流（TCP RST / 代理闪断 / UnexpectedEOF）显式归类为网络传输错误，
+			// 避免绕过 *url.Error 分支透出未翻译的英文错误。
+			var ue *url.Error
+			if errors.As(rerr, &ue) {
+				return total, rerr
+			}
+			return total, &url.Error{Op: "Get", URL: reqURL, Err: rerr}
+		}
+	}
+}
 
 // DefaultOfficialPublicKey 与 mygo.json 的 updates.publicKey 保持同源，用于验签官方 R2 插件清单。
 const DefaultOfficialPublicKey = "XyNlKbJMuyckf118edk00zLSKEVR3mJWJAXEHNa34p8="
@@ -285,7 +353,7 @@ func isAllDigits(s string) bool {
 // FetchOfficialManifest 拉取并 Ed25519 验签官方插件发布清单。
 func FetchOfficialManifest(ctx context.Context, entry OfficialEntry, pubKeyB64 string, httpClient *http.Client) (ReleaseManifest, error) {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 20 * time.Second}
+		httpClient = defaultPluginHTTPClient()
 	}
 	if pubKeyB64 == "" {
 		pubKeyB64 = DefaultOfficialPublicKey
@@ -294,7 +362,9 @@ func FetchOfficialManifest(ctx context.Context, entry OfficialEntry, pubKeyB64 s
 	if err != nil || len(rawPub) != ed25519.PublicKeySize {
 		return ReleaseManifest{}, errors.New("invalid official plugin public key")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, entry.ManifestURL, nil)
+	fetchCtx, cancel := context.WithTimeout(ctx, manifestFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, entry.ManifestURL, nil)
 	if err != nil {
 		return ReleaseManifest{}, err
 	}
@@ -308,6 +378,20 @@ func FetchOfficialManifest(ctx context.Context, entry OfficialEntry, pubKeyB64 s
 	}
 	var rm ReleaseManifest
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rm); err != nil {
+		// 收到 200 后读取响应体阶段触发超时或断流，net/http 不会自动包 *url.Error；
+		// 显式补包以免被 errtext 误判为常驻进程超时。
+		switch {
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(fetchCtx.Err(), context.DeadlineExceeded):
+			return ReleaseManifest{}, fmt.Errorf("fetch plugin manifest: %w", &url.Error{Op: "Get", URL: entry.ManifestURL, Err: context.DeadlineExceeded})
+		case errors.Is(err, context.Canceled) || errors.Is(fetchCtx.Err(), context.Canceled):
+			return ReleaseManifest{}, fmt.Errorf("fetch plugin manifest: %w", &url.Error{Op: "Get", URL: entry.ManifestURL, Err: context.Canceled})
+		case errors.Is(err, io.ErrUnexpectedEOF):
+			return ReleaseManifest{}, fmt.Errorf("fetch plugin manifest: %w", &url.Error{Op: "Get", URL: entry.ManifestURL, Err: err})
+		}
+		var ne net.Error
+		if errors.As(err, &ne) {
+			return ReleaseManifest{}, fmt.Errorf("fetch plugin manifest: %w", &url.Error{Op: "Get", URL: entry.ManifestURL, Err: err})
+		}
 		return ReleaseManifest{}, fmt.Errorf("decode release manifest: %w", err)
 	}
 	if err := VerifyReleaseManifest(rm, ed25519.PublicKey(rawPub)); err != nil {
@@ -375,7 +459,7 @@ func CheckOfficialUpdates(ctx context.Context, installed []Installed, catalog []
 // InstallOfficial 从官方发布签名清单（含 Ed25519 验签）按当前平台下载并安装官方插件。
 func InstallOfficial(ctx context.Context, reg *Registry, entry OfficialEntry, pubKeyB64 string, httpClient *http.Client, stopBeforeReplace func(id string) error) (Installed, error) {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 60 * time.Second}
+		httpClient = defaultPluginHTTPClient()
 	}
 	rm, err := FetchOfficialManifest(ctx, entry, pubKeyB64, httpClient)
 	if err != nil {
@@ -391,7 +475,9 @@ func InstallOfficial(ctx context.Context, reg *Registry, entry OfficialEntry, pu
 		return Installed{}, fmt.Errorf("invalid asset url %q", asset.URL)
 	}
 
-	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
+	dlCtx, dlCancel := context.WithCancelCause(ctx)
+	defer dlCancel(nil)
+	dlReq, err := http.NewRequestWithContext(dlCtx, http.MethodGet, asset.URL, nil)
 	if err != nil {
 		return Installed{}, err
 	}
@@ -416,9 +502,9 @@ func InstallOfficial(ctx context.Context, reg *Registry, entry OfficialEntry, pu
 	defer os.Remove(tmpPath)
 
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), dlResp.Body); err != nil {
+	if _, err := copyWithStallTimeout(dlCtx, asset.URL, io.MultiWriter(tmp, h), dlResp.Body, dlCancel, downloadStallTimeout); err != nil {
 		tmp.Close()
-		return Installed{}, err
+		return Installed{}, fmt.Errorf("download plugin archive: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return Installed{}, err
@@ -491,9 +577,11 @@ func InstallFromURL(ctx context.Context, reg *Registry, rawURL string, httpClien
 		return Installed{}, err
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 2 * time.Minute}
+		httpClient = defaultPluginHTTPClient()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	dlCtx, dlCancel := context.WithCancelCause(ctx)
+	defer dlCancel(nil)
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, dlURL, nil)
 	if err != nil {
 		return Installed{}, err
 	}
@@ -519,9 +607,9 @@ func InstallFromURL(ctx context.Context, reg *Registry, rawURL string, httpClien
 	defer os.Remove(tmpPath)
 
 	const maxBytes = 200 << 20
-	if _, err := io.Copy(tmp, io.LimitReader(resp.Body, maxBytes)); err != nil {
+	if _, err := copyWithStallTimeout(dlCtx, dlURL, tmp, io.LimitReader(resp.Body, maxBytes), dlCancel, downloadStallTimeout); err != nil {
 		tmp.Close()
-		return Installed{}, err
+		return Installed{}, fmt.Errorf("download plugin archive: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return Installed{}, err

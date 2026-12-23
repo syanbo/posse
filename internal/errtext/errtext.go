@@ -6,10 +6,14 @@ package errtext
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -52,6 +56,8 @@ const (
 	srcCanceled   = "canceled"
 	srcNoResponse = "the daemon disconnected before answering, probably restarting or updating; try again later"
 	srcDial       = "cannot connect to the daemon; try again later"
+	srcNetTimeout = "network request timed out; check your network or proxy settings"
+	srcNetFailed  = "could not reach the remote server; check your network or proxy settings"
 	srcNotExist   = "cannot find %s"
 	srcPermission = "no permission to access %s"
 	srcExist      = "%s already exists"
@@ -81,6 +87,17 @@ func textIn(lang Lang, err error) string {
 		}
 		return MessageIn(lang, re.Message)
 	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Op != "parse" {
+		switch {
+		case errors.Is(ue, context.Canceled):
+			return sprintf(lang, srcCanceled)
+		case ue.Timeout() || errors.Is(ue, context.DeadlineExceeded):
+			return sprintf(lang, srcNetTimeout)
+		case isNetTransportErr(ue.Err):
+			return sprintf(lang, srcNetFailed)
+		}
+	}
 	var pe *fs.PathError
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -89,17 +106,60 @@ func textIn(lang Lang, err error) string {
 		return sprintf(lang, srcCanceled)
 	case errors.Is(err, rpc.ErrNoResponse):
 		return sprintf(lang, srcNoResponse)
-	case isDial(err):
+	case isUnixDial(err):
 		return sprintf(lang, srcDial)
+	case isRemoteNetOp(err):
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return sprintf(lang, srcNetTimeout)
+		}
+		return sprintf(lang, srcNetFailed)
 	case errors.As(err, &pe):
 		return pathText(lang, pe)
 	}
 	return MessageIn(lang, err.Error())
 }
 
-func isDial(err error) bool {
+func isUnixDial(err error) bool {
 	var oe *net.OpError
-	return errors.As(err, &oe) && oe.Op == "dial"
+	return errors.As(err, &oe) && oe.Op == "dial" && oe.Net == "unix"
+}
+
+func isRemoteNetOp(err error) bool {
+	var oe *net.OpError
+	return errors.As(err, &oe) && oe.Net != "unix" && (oe.Op == "dial" || oe.Op == "read" || oe.Op == "write")
+}
+
+// isNetTransportErr 区分真正的网络/TLS 传输故障与 CheckRedirect 等自定义业务校验错误。
+func isNetTransportErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return true
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return true
+	}
+	var (
+		tlsAlert tls.AlertError
+		tlsRec   tls.RecordHeaderError
+		certInv  x509.CertificateInvalidError
+		certHost x509.HostnameError
+		certAuth x509.UnknownAuthorityError
+		sysRoots x509.SystemRootsError
+	)
+	return errors.As(err, &tlsAlert) ||
+		errors.As(err, &tlsRec) ||
+		errors.As(err, &certInv) ||
+		errors.As(err, &certHost) ||
+		errors.As(err, &certAuth) ||
+		errors.As(err, &sysRoots)
 }
 
 func pathText(lang Lang, pe *fs.PathError) string {

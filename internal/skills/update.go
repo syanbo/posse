@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo/netproxy"
 )
 
 // 检查更新照 npx skills（NPXVersion）update 的判断做：它的 check 是 update 的别名，一跑就真的更新了，
@@ -62,7 +64,7 @@ const checkTimeout = 60 * time.Second
 // githubAPI 和 httpClient 在测试里换成本地服务。
 var (
 	githubAPI  = "https://api.github.com"
-	httpClient = &http.Client{Timeout: 20 * time.Second}
+	httpClient = &http.Client{Timeout: 20 * time.Second, Transport: netproxy.Transport()}
 )
 
 // CheckUpdates 查 home 下 npx skills 装的技能有没有新版本。

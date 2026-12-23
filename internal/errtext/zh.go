@@ -458,6 +458,7 @@ var zh = [][2]string{
 	{"codex: could not save refreshed login", "保存 Codex 续期登录失败"},
 	{"codex: usage query timed out", "Codex 用量查询超时，请稍后重试"},
 	{"codex: reset credits query timed out", "读取 Codex 重置卡超时，额度已更新，请稍后重试"},
+	{"codex: blocked by Cloudflare; check your network or proxy", "Codex 用量请求被 Cloudflare 拦截，请检查网络或代理节点"},
 	{"unsupported usage agent", "不支持查询此 Agent 的用量"},
 	// 手机文件树
 	{"invalid file tree parameters", "文件树参数无效"},
@@ -502,6 +503,10 @@ var zh = [][2]string{
 	{srcCanceled, "操作已取消"},
 	{srcNoResponse, "常驻进程还没回复就断开了，多半正在重启或更新，稍后再试"},
 	{srcDial, "连不上常驻进程，稍后再试"},
+	{srcNetTimeout, "网络请求超时，请检查网络或系统代理设置"},
+	{srcNetFailed, "无法连接远程服务，请检查网络或系统代理设置"},
+	{"fetch plugin manifest: http %d", "获取插件清单失败（HTTP {1}）"},
+	{"download plugin archive: http %d", "下载插件安装包失败（HTTP {1}）"},
 	{srcNotExist, "找不到 {1}"},
 	{srcPermission, "没有权限访问 {1}"},
 	{srcIsDir, "{1} 是文件夹"},

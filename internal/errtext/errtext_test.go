@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -127,6 +130,20 @@ func TestText(t *testing.T) {
 		{rpc.Errorf(rpc.CodeConflict, "something new"), "something new", "Something new"},
 		{rpc.Errorf(rpc.CodeUnknown, "unknown method x"), "常驻进程是旧版，不认识这个操作：到设置 › 关于 更新常驻进程，终端不会断开", capitalize(srcOldDaemon)},
 		{fmt.Errorf("call: %w", context.DeadlineExceeded), "常驻进程没有及时回应，稍后再试", capitalize(srcTimeout)},
+		{fmt.Errorf("download plugin archive: %w", &url.Error{Op: "Get", URL: "https://github.com/a/b", Err: context.DeadlineExceeded}), "网络请求超时，请检查网络或系统代理设置", capitalize(srcNetTimeout)},
+		{fmt.Errorf("fetch plugin manifest: %w", &url.Error{Op: "Get", URL: "https://github.com/a/b", Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}}), "无法连接远程服务，请检查网络或系统代理设置", capitalize(srcNetFailed)},
+		{fmt.Errorf("download plugin archive: %w", &url.Error{Op: "Get", URL: "https://github.com/a/b", Err: io.ErrUnexpectedEOF}), "无法连接远程服务，请检查网络或系统代理设置", capitalize(srcNetFailed)},
+		{&url.Error{Op: "Get", URL: "https://github.com/a/b", Err: context.Canceled}, "操作已取消", capitalize(srcCanceled)},
+		// url.Parse 语法错误（如非法 posse:// 深链）与 CheckRedirect 业务校验错误不得被误译为网络故障。
+		{fmt.Errorf("invalid open URL: %w", &url.Error{Op: "parse", URL: "posse://open?path=%zz", Err: url.EscapeError("%zz")}), `打开链接格式无效：parse "posse://open?path=%zz": invalid URL escape "%zz"`, `Invalid open URL: parse "posse://open?path=%zz": invalid URL escape "%zz"`},
+		{&url.Error{Op: "Get", URL: "https://example.com/a", Err: errors.New("manifest redirect must target a JSON document")}, `Get "https://example.com/a": manifest redirect must target a JSON document`, `Get "https://example.com/a": manifest redirect must target a JSON document`},
+		{&net.OpError{Op: "dial", Net: "unix", Err: errors.New("no such file or directory")}, "连不上常驻进程，稍后再试", capitalize(srcDial)},
+		{&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, "无法连接远程服务，请检查网络或系统代理设置", capitalize(srcNetFailed)},
+		{&net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, "网络请求超时，请检查网络或系统代理设置", capitalize(srcNetTimeout)},
+		{&net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}, "无法连接远程服务，请检查网络或系统代理设置", capitalize(srcNetFailed)},
+		{errors.New("codex: blocked by Cloudflare; check your network or proxy"), "Codex 用量请求被 Cloudflare 拦截，请检查网络或代理节点", "Codex: blocked by Cloudflare; check your network or proxy"},
+		{fmt.Errorf("fetch plugin manifest: http %d", 502), "获取插件清单失败（HTTP 502）", "Fetch plugin manifest: http 502"},
+		{fmt.Errorf("download plugin archive: http %d", 404), "下载插件安装包失败（HTTP 404）", "Download plugin archive: http 404"},
 		{&fs.PathError{Op: "open", Path: "/x/y", Err: fs.ErrPermission}, "没有权限访问 /x/y", "No permission to access /x/y"},
 		{&fs.PathError{Op: "open", Path: "/x/y", Err: errors.New("odd")}, "/x/y：odd", "/x/y: odd"},
 		{errors.New("not an image"), "这不是图片", "Not an image"},

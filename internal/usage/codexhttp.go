@@ -11,16 +11,47 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/egoist/mygo/netproxy"
 )
 
 const codexUsageBase = "https://chatgpt.com/backend-api"
 const codexTokenEndpoint = "https://auth.openai.com/oauth/token"
 const codexOAuthClient = "app_EMoamEEZ73f0CkXaXp7hrann"
+const codexOriginator = "codex_cli_rs"
+
+func codexUserAgent() string {
+	return fmt.Sprintf("codex_cli_rs/0.0.0 (%s; %s)", runtime.GOOS, runtime.GOARCH)
+}
+
+func setCodexClientHeaders(h http.Header) {
+	// 与 codex-rs 默认请求头保持一致，避免 Go 默认 UA 被 Cloudflare 质询拦截。
+	h.Set("originator", codexOriginator)
+	h.Set("User-Agent", codexUserAgent())
+}
+
+func isCloudflareChallenge(res *http.Response, body []byte) bool {
+	if res == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(res.Header.Get("cf-mitigated")), "challenge") {
+		return true
+	}
+	if res.StatusCode != http.StatusForbidden && res.StatusCode != http.StatusServiceUnavailable {
+		return false
+	}
+	ct := strings.ToLower(res.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "text/html") {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "just a moment") || strings.Contains(lower, "cf-chl") || strings.Contains(lower, "challenge-platform")
+}
 
 var errCodexLoginExpired = errors.New("codex: login expired; run codex login again")
 var codexRefreshGate = make(chan struct{}, 1)
@@ -46,7 +77,7 @@ func fetchCodexEndpoints(ctx context.Context, client *http.Client, home string, 
 		return Usage{}, err
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{Transport: netproxy.Transport()}
 	}
 	// 禁止重定向，避免自定义账号 header 随跳转发给别的站点。
 	c := *client
@@ -140,6 +171,7 @@ func codexGET(ctx context.Context, client *http.Client, endpoint, token, account
 	if err != nil {
 		return errors.New("codex: invalid usage endpoint")
 	}
+	setCodexClientHeaders(req.Header)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("ChatGPT-Account-ID", account)
 	req.Header.Set("Accept", "application/json")
@@ -156,6 +188,10 @@ func codexGET(ctx context.Context, client *http.Client, endpoint, token, account
 		return errCodexLoginExpired
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		snippet, _ := io.ReadAll(io.LimitReader(res.Body, 8<<10))
+		if isCloudflareChallenge(res, snippet) {
+			return errors.New("codex: blocked by Cloudflare; check your network or proxy")
+		}
 		return fmt.Errorf("codex: usage request returned HTTP %d", res.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
@@ -274,11 +310,17 @@ func refreshCodexCredential(ctx context.Context, client *http.Client, home, stal
 	if provenance != nil && (strings.TrimRight(provenance.Issuer, "/") != "https://auth.openai.com" || provenance.Client != codexOAuthClient) {
 		return "", "", errors.New("codex: unsupported OAuth login; run codex login again")
 	}
-	body, _ := json.Marshal(map[string]string{"grant_type": "refresh_token", "client_id": codexOAuthClient, "refresh_token": refresh})
+	body, _ := json.Marshal(map[string]string{
+		"grant_type":     "refresh_token",
+		"client_id":      codexOAuthClient,
+		"refresh_token":  refresh,
+		"refresh_reason": "unauthorized_recovery",
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", "", errors.New("codex: invalid token endpoint")
 	}
+	setCodexClientHeaders(req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	res, err := client.Do(req)
@@ -296,6 +338,10 @@ func refreshCodexCredential(ctx context.Context, client *http.Client, home, stal
 		}
 		if res.StatusCode == 400 || res.StatusCode == 401 {
 			return "", "", errCodexLoginExpired
+		}
+		snippet, _ := io.ReadAll(io.LimitReader(res.Body, 8<<10))
+		if isCloudflareChallenge(res, snippet) {
+			return "", "", errors.New("codex: blocked by Cloudflare; check your network or proxy")
 		}
 		return "", "", fmt.Errorf("codex: token refresh returned HTTP %d", res.StatusCode)
 	}
