@@ -45,11 +45,15 @@ func TestAllSubcommandsAcceptHelp(t *testing.T) {
 	}
 }
 
-// TestAgentFlagUsageMatchesKnown 确认 CLI 帮助里列举的 --agent 多选枚举与 agent.Known 保持一致。
+// TestAgentFlagUsageMatchesKnown 确认 CLI 帮助里列举的全量 --agent 枚举与 agent.Known 保持一致。
 func TestAgentFlagUsageMatchesKnown(t *testing.T) {
 	want := "--agent " + strings.Join(agent.Known, "|")
 	checked := 0
 	for _, cmd := range commands {
+		if cmd.name == "agent memory create" {
+			// memory create 仅支持 claude|grok 文件型记忆
+			continue
+		}
 		_, after, ok := strings.Cut(cmd.args, "--agent ")
 		if !ok {
 			continue
