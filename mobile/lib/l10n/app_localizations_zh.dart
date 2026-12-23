@@ -3765,12 +3765,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get terminalSwitchToDraft => '切回草稿栏';
 
   @override
-  String get terminalInlineEsc => '中断当前操作 (Esc)';
-
-  @override
-  String get terminalInlineEnter => '确认发送 (Enter)';
-
-  @override
   String get terminalGhostTooltip => '单手快捷菜单（短按展开，按住拖出快捷键环）';
 
   @override
@@ -3778,9 +3772,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get terminalGhostSessionsEmpty => '暂无其他活跃会话';
-
-  @override
-  String get terminalGhostDesk => '看桌面';
 
   @override
   String get terminalGhostAttach => '发图 / 文件';
@@ -3918,9 +3909,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get terminalGhostDeskPipActive => '小窗运行中';
-
-  @override
-  String get terminalGhostDeskFull => '全屏桌面';
 
   @override
   String get deskPipTitleVirtual => '虚拟屏';

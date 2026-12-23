@@ -39,12 +39,11 @@ import 'terminal_scrollbar.dart';
 import '../chat/media.dart';
 import '../chat/tools.dart';
 import '../desk/desk_page.dart';
-import '../desk/pip_overlay.dart';
+import '../desk/plugin.dart' show deskSupported;
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_controller.dart';
 import '../ui/reicon.dart';
-import 'inline_action_pill.dart';
 import 'terminal_ghost_handle.dart';
 import 'terminal_micro_ux.dart';
 
@@ -117,22 +116,18 @@ class _TerminalScreenState extends State<TerminalScreen>
   final _contentRows = ValueNotifier<int>(0);
 
   /// 终端当前稳定输入锚点行（AI Agent 工作态按内容底边不变量锁定，其余按稳态防抖光标行），
-  /// 供防误弹键盘热区与行尾自适应微按钮共用。
-  final _cursorRow = ValueNotifier<int>(0);
+  /// 供防误弹键盘热区判定。
+  var _cursorRow = 0;
   late final _cursorAnchor = TerminalCursorAnchorTracker(
     onAnchorRow: (row) {
-      if (mounted) _cursorRow.value = row;
+      if (mounted) _cursorRow = row;
     },
   );
 
   /// 外部滚动/交互唤醒右侧「小幽灵」手柄。
   final _ghostWake = ValueNotifier<int>(0);
 
-  late final Listenable _moving = Listenable.merge([
-    _pose,
-    _contentRows,
-    _cursorRow,
-  ]);
+  late final Listenable _moving = Listenable.merge([_pose, _contentRows]);
   var _pinching = false;
   var _pinchScale0 = 1.0;
   Offset _focalContent = Offset.zero;
@@ -174,12 +169,6 @@ class _TerminalScreenState extends State<TerminalScreen>
   var _busy = false;
   var _manualKeyBarOpen = false;
   var _draftSwitchPending = false;
-  var _typingActive = false;
-  var _ghostExpanded = false;
-  Timer? _typingIdleTimer;
-  var _lastDraftText = '';
-  var _wasKeyboardUp = false;
-  DateTime? _keyboardHiddenAt;
 
   bool get _draftPinned => widget.model.settings.terminalDraftOpenByDefault;
   bool get _draftVisible => _draftPinned || _draftOpen;
@@ -203,31 +192,6 @@ class _TerminalScreenState extends State<TerminalScreen>
         : 0.0;
     final bottomSlop = math.max(2.0, cellHeight);
     return (pos.maxScrollExtent - pos.pixels) <= bottomSlop;
-  }
-
-  void _markTypingActive() {
-    _typingIdleTimer?.cancel();
-    if (!_typingActive && mounted) {
-      setState(() => _typingActive = true);
-    } else {
-      _typingActive = true;
-    }
-    _typingIdleTimer = Timer(inlineActionIdleDelay, () {
-      if (mounted && _typingActive) {
-        setState(() => _typingActive = false);
-      } else {
-        _typingActive = false;
-      }
-    });
-  }
-
-  void _onDraftTextChanged() {
-    final text = _draftController.text;
-    if (text == _lastDraftText) return;
-    _lastDraftText = text;
-    if (text.isNotEmpty) {
-      _markTypingActive();
-    }
   }
 
   /// 方案 2：在 PTY 焦点伴生快捷键栏点「✎」切回草稿栏，先挂载草稿框再交接焦点，不触发 TextInput.hide。
@@ -255,38 +219,6 @@ class _TerminalScreenState extends State<TerminalScreen>
         ),
       ),
     );
-  }
-
-  Future<void> _openDeskFullscreen() async {
-    _dismissKeyboard();
-    final pip = widget.model.deskPip;
-    final handoff = pip.takeHandoff();
-    if (handoff == null && pip.visible) {
-      // 小窗正处于连接中或报错态：先完整释放旧订阅，避免与全屏桌面流争抢单例解码器。
-      await pip.close();
-    }
-    if (!mounted) {
-      await handoff?.disposeIfUnused();
-      return;
-    }
-    final nav = Navigator.of(context);
-    final screenSize = MediaQuery.sizeOf(context);
-    unawaited(
-      nav.push(
-        DeskRoute(
-          builder: (_) => DeskPage(
-            model: widget.model,
-            handoff: handoff,
-            onShrinkToPip: (h) => pip.adoptHandoff(h, initialSize: screenSize),
-          ),
-        ),
-      ),
-    );
-    if (handoff != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!handoff.consumed) unawaited(handoff.disposeIfUnused());
-      });
-    }
   }
 
   /// 收起系统键盘：同时清焦点、同步 flterm 状态并直接发 TextInput.hide。
@@ -364,7 +296,6 @@ class _TerminalScreenState extends State<TerminalScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.model.deskPip.attachTerminal();
     _controller = TerminalController()
       ..onOutput = _onOutput
       ..onScrollOutput = _onScrollOutput
@@ -377,7 +308,6 @@ class _TerminalScreenState extends State<TerminalScreen>
     _syncCursorAnchorMode(_liveTab, _agentState!);
     _focus.addListener(_syncPreferredFocus);
     _draftFocus.addListener(_syncPreferredFocus);
-    _draftController.addListener(_onDraftTextChanged);
     _voice = VoiceController(
       readConfig: () => VoiceConfig.fromSettings(widget.model.settings),
       readContextTerms: _voiceContextTerms,
@@ -604,12 +534,10 @@ class _TerminalScreenState extends State<TerminalScreen>
   void dispose() {
     _resizeTimer?.cancel();
     _deferredFreshTimer?.cancel();
-    _typingIdleTimer?.cancel();
     _entry?.removeStatusListener(_onEntry);
     _noticeTimer?.cancel();
     _gen++;
     WidgetsBinding.instance.removeObserver(this);
-    widget.model.deskPip.detachTerminal();
     widget.model.removeListener(_onModel);
     _scroll.removeListener(_onScrollPositionChanged);
     unawaited(_detach());
@@ -618,11 +546,9 @@ class _TerminalScreenState extends State<TerminalScreen>
     _pose.dispose();
     _contentRows.dispose();
     _cursorAnchor.dispose();
-    _cursorRow.dispose();
     _ghostWake.dispose();
     _focus.removeListener(_syncPreferredFocus);
     _draftFocus.removeListener(_syncPreferredFocus);
-    _draftController.removeListener(_onDraftTextChanged);
     _focus.dispose();
     _draftController.dispose();
     _draftFocus.dispose();
@@ -994,7 +920,7 @@ class _TerminalScreenState extends State<TerminalScreen>
         : terminalTapHotzoneRadius;
     switch (decideTerminalTap(
       tapRow: cell.row,
-      anchorRow: _cursorRow.value,
+      anchorRow: _cursorRow,
       keyboardUp: keyboardUp,
       radius: radius,
       dismissOutsideWhenKeyboardUp: !mouseTracked,
@@ -1400,13 +1326,6 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   void _onOutput(Uint8List bytes) {
     if (_applying || bytes.isEmpty) return;
-    // ESC 开头的控制序列（如 1004 焦点上报 ESC[I/O、鼠标上报）不算用户输入，避免误闪 Esc。
-    if (bytes.first != 0x1b) {
-      final hasReturn = bytes.contains(0x0d) || bytes.contains(0x0a);
-      if (!hasReturn) {
-        _markTypingActive();
-      }
-    }
     unawaited(_send(bytes));
   }
 
@@ -1444,8 +1363,8 @@ class _TerminalScreenState extends State<TerminalScreen>
   }
 
   void _onScrollPositionChanged() {
-    // 选区跟手及行尾微按钮/热区贴底判定同步刷新。
-    if (_controller.hasSelection || _painted) _pose.value++;
+    // 有选区时让复制条和两端把手跟随主屏亚行平移；无选区时零重建。
+    if (_controller.hasSelection) _pose.value++;
     if (_deferredFresh && !_userScrolling && !_shouldDeferFresh()) {
       _armDeferredFreshFlush();
     }
@@ -1486,22 +1405,6 @@ class _TerminalScreenState extends State<TerminalScreen>
         : 0.0;
     final overscroll = rawPixels - clamped;
     return -(subY + overscroll);
-  }
-
-  /// 主屏贴底坐标系下相对内容底边的实时纵移量（向下拉为正，底部越界回弹为负），
-  /// 供锚定在贴底视口行号 `_cursorRow` 上的行尾微按钮与画布 1:1 同步跟手。
-  double _scrollBottomOffsetY() {
-    if (_controller.activeScreen == flterm.TerminalScreen.alternate ||
-        !_scroll.hasClients) {
-      return 0.0;
-    }
-    final pos = _scroll.position;
-    if (!pos.hasPixels ||
-        !pos.hasContentDimensions ||
-        !pos.maxScrollExtent.isFinite) {
-      return 0.0;
-    }
-    return pos.maxScrollExtent - pos.pixels;
   }
 
   /// 快捷键栏的「发送文件」：相册里的照片或视频、拍照、「文件」App 里的，传到电脑上后把路径打进终端。
@@ -1887,10 +1790,6 @@ class _TerminalScreenState extends State<TerminalScreen>
           final keyboard = MediaQuery.viewInsetsOf(context).bottom;
           final safe = MediaQuery.viewPaddingOf(context).bottom;
           final keyboardUp = keyboard > 0;
-          if (_wasKeyboardUp && !keyboardUp) {
-            _keyboardHiddenAt = DateTime.now();
-          }
-          _wasKeyboardUp = keyboardUp;
           final dock = resolveTerminalDock(
             draftPinned: _draftPinned,
             draftOpen: _draftOpen,
@@ -1926,9 +1825,6 @@ class _TerminalScreenState extends State<TerminalScreen>
             visibleHeight: visibleHeight,
             handleSize: TerminalGhostHandle.handleSize,
           );
-          final ghostTopInBody =
-              body.maxHeight - ghostBottom - TerminalGhostHandle.handleSize;
-          final agentState = _agentState ?? agentStateOf(_liveTab.state);
           return Stack(
             children: [
               Positioned(
@@ -2039,101 +1935,6 @@ class _TerminalScreenState extends State<TerminalScreen>
                   isDisabled: () => _controller.hasSelection,
                 ),
               ),
-              // 光标行尾自适应微按钮（Esc / ↵），跟随光标行并避开滚动条与小幽灵手柄
-              Positioned.fill(
-                key: const ValueKey('terminal-slot-inline-action'),
-                child: ListenableBuilder(
-                  listenable: Listenable.merge([_moving, _controller]),
-                  builder: (context, _) {
-                    final showInline =
-                        !_ghostExpanded &&
-                        shouldShowInlineAction(
-                          keyboardUp: keyboardUp,
-                          agentState: agentState,
-                          ended: _ended,
-                          hasSelection: _controller.hasSelection,
-                          painted: _painted,
-                          atBottom: _isAtBottom(),
-                        );
-                    final kind = resolveInlineActionKind(
-                      agentState: agentState,
-                      typingActive: _typingActive,
-                    );
-                    final cell = _cellMetrics(
-                      _desk && _deskCols > 0
-                          ? _deskFont(width - _termPadding.horizontal)
-                          : widget.model.settings.terminalFontSize,
-                    );
-                    final scale = _desk ? _pinch : 1.0;
-                    final lift = keyboardLift(
-                      contentBottom: _contentBottom(width),
-                      visible: visibleHeight,
-                      covered: covered,
-                    );
-                    final padTop = _cropGrok ? 0.0 : _termPadding.top;
-                    final rawY =
-                        padTop +
-                        (_cursorRow.value + 0.5) * cell.cellHeight * scale -
-                        lift +
-                        (_desk ? _panY : _scrollBottomOffsetY() * scale) -
-                        InlineActionPill.height / 2;
-                    final maxTop = math.max(
-                      8.0,
-                      visibleHeight - InlineActionPill.height - 8.0,
-                    );
-                    final top = rawY.clamp(8.0, maxTop);
-                    final nearGhost =
-                        (top + InlineActionPill.height > ghostTopInBody - 8) &&
-                        (top <
-                            ghostTopInBody +
-                                TerminalGhostHandle.handleSize +
-                                8);
-                    final extraRight = nearGhost
-                        ? TerminalGhostHandle.handleSize + 8.0
-                        : 0.0;
-                    return Stack(
-                      children: [
-                        InlineActionPill(
-                          kind: kind,
-                          visible: showInline,
-                          top: top,
-                          right: ghostRight,
-                          extraRight: extraRight,
-                          onPressed: () {
-                            // 键盘刚收起的 300ms 内忽略误触，避免动画落位时误发 Enter/Esc。
-                            final hiddenAt = _keyboardHiddenAt;
-                            if (hiddenAt != null &&
-                                DateTime.now().difference(hiddenAt) <
-                                    const Duration(milliseconds: 300)) {
-                              return;
-                            }
-                            _wakeGhost();
-                            unawaited(
-                              _sendKey(
-                                kind == InlineActionKind.esc
-                                    ? const [0x1b]
-                                    : const [0x0d],
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-              // 终端内嵌 2D 画中画桌面悬浮窗（可自由拖动、2D 缩放、贴边收折与零重连切全屏）
-              Positioned.fill(
-                key: const ValueKey('terminal-slot-desk-pip'),
-                child: DeskPipOverlay(
-                  controller: widget.model.deskPip,
-                  topSafe: 8,
-                  leftSafe: side.left,
-                  rightSafe: side.right,
-                  bottomInset: barBottom + activeDockHeight,
-                  onExpandFullscreen: () => unawaited(_openDeskFullscreen()),
-                ),
-              ),
               // 右侧「小幽灵」双模手柄（短按专属轨 / 按住拖出 7 键上下文弧环）
               Positioned.fill(
                 key: const ValueKey('terminal-slot-ghost'),
@@ -2141,6 +1942,11 @@ class _TerminalScreenState extends State<TerminalScreen>
                   listenable: widget.model.deskPip,
                   builder: (context, _) {
                     final pip = widget.model.deskPip;
+                    final canWatchDesk =
+                        widget.model.rpc != null &&
+                        deskSupported &&
+                        widget.model.settings.deskWatch &&
+                        widget.model.currentDeskSupported;
                     return TerminalGhostHandle(
                       agent: _liveTab.agent,
                       showMedia: hasMedia(_liveTab),
@@ -2150,10 +1956,6 @@ class _TerminalScreenState extends State<TerminalScreen>
                       wakeSignal: _ghostWake,
                       pipActive: pip.visible,
                       onRailOpening: _dismissKeyboard,
-                      onExpandedChanged: (expanded) {
-                        if (_ghostExpanded == expanded || !mounted) return;
-                        setState(() => _ghostExpanded = expanded);
-                      },
                       onSwitchSession: () => unawaited(
                         showTerminalSessionSwitcherSheet(
                           context,
@@ -2162,21 +1964,35 @@ class _TerminalScreenState extends State<TerminalScreen>
                           onSelect: _switchToSession,
                         ),
                       ),
-                      onDeskPip: widget.model.rpc == null
-                          ? null
-                          : () {
+                      onDeskPip: (canWatchDesk || pip.visible)
+                          ? () {
                               _dismissKeyboard();
-                              if (pip.visible && !pip.docked) {
+                              if (pip.visible &&
+                                  (!pip.docked || !canWatchDesk)) {
                                 unawaited(pip.close());
-                              } else {
+                              } else if (canWatchDesk) {
                                 unawaited(
                                   pip.open(
                                     initialSize: MediaQuery.sizeOf(context),
+                                    initialPadding: MediaQuery.viewPaddingOf(
+                                      context,
+                                    ),
                                   ),
                                 );
                               }
-                            },
-                      onDesk: () => unawaited(_openDeskFullscreen()),
+                            }
+                          : null,
+                      onDeskFullscreen: canWatchDesk
+                          ? () {
+                              _dismissKeyboard();
+                              unawaited(
+                                openDeskFullscreen(
+                                  Navigator.of(context),
+                                  widget.model,
+                                ),
+                              );
+                            }
+                          : null,
                       onAttach: widget.model.rpc == null || _busy || _ended
                           ? null
                           : () => unawaited(_sendFile()),

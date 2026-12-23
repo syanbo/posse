@@ -4,8 +4,8 @@ import 'dart:ui' show Offset, Rect, Size;
 /// 2D PiP 贴边收折停靠方向。
 enum DeskPipDockSide { left, right }
 
-/// 2D PiP 小窗最小尺寸（保留顶栏快捷操作与清晰预览）。
-const deskPipMinWidth = 176.0;
+/// 2D PiP 小窗最小尺寸（保留顶栏双击标题区、快捷操作与清晰预览）。
+const deskPipMinWidth = 204.0;
 const deskPipMinHeight = 132.0;
 
 /// 2D PiP 贴边收折判定阈值：小窗超出屏幕左/右边缘超过自身宽度的 32% 时自动吸附收折。

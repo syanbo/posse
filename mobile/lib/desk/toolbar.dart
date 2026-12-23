@@ -486,22 +486,31 @@ Offset _resolveNonOverlapping({
 }
 
 class DeskBackButton extends StatelessWidget {
-  const DeskBackButton({super.key, required this.onBack});
+  const DeskBackButton({
+    super.key,
+    required this.onBack,
+    this.onLongPress,
+    this.shrinkToPip = false,
+  });
 
   final VoidCallback onBack;
+  final VoidCallback? onLongPress;
+  final bool shrinkToPip;
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
+    final l = context.l10n;
     return Material(
       color: c.glass,
       borderRadius: BorderRadius.circular(Rd.pill),
       clipBehavior: Clip.antiAlias,
       child: _DeskButton(
         buttonKey: const Key('desk-toolbar-back'),
-        icon: Reicons.chevronLeft,
-        tooltip: context.l10n.deskBack,
+        icon: Reicons.chevronDown,
+        tooltip: shrinkToPip ? l.deskShrinkToPip : l.deskBack,
         onTap: onBack,
+        onLongPress: onLongPress,
       ),
     );
   }
@@ -809,7 +818,6 @@ class DeskToolbar extends StatelessWidget {
     required this.onSettings,
     this.onView,
     this.onCycleDisplay,
-    this.onShrinkToPip,
   });
 
   final bool landscape;
@@ -831,9 +839,6 @@ class DeskToolbar extends StatelessWidget {
 
   /// 多块屏（含已开启的手机虚拟屏）时一键轮切下一块显示器。
   final VoidCallback? onCycleDisplay;
-
-  /// 将当前全屏远程桌面无缝缩为终端 2D 画中画小窗。
-  final VoidCallback? onShrinkToPip;
 
   @override
   Widget build(BuildContext context) {
@@ -886,13 +891,6 @@ class DeskToolbar extends StatelessWidget {
           icon: Reicons.swapHorizontal,
           tooltip: l.deskSwitchDisplay,
           onTap: cycle,
-        ),
-      if (onShrinkToPip case final shrink?)
-        _DeskButton(
-          buttonKey: const Key('desk-toolbar-pip'),
-          icon: Reicons.window,
-          tooltip: l.deskShrinkToPip,
-          onTap: shrink,
         ),
       _DeskButton(
         buttonKey: const Key('desk-toolbar-orientation'),
@@ -949,6 +947,7 @@ class _DeskButton extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onTap,
+    this.onLongPress,
     this.on = false,
   });
 
@@ -956,6 +955,7 @@ class _DeskButton extends StatelessWidget {
   final ReiconData icon;
   final String tooltip;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool on;
 
   @override
@@ -963,11 +963,13 @@ class _DeskButton extends StatelessWidget {
     final c = PosseColors.of(context);
     return Tooltip(
       message: tooltip,
+      triggerMode: onLongPress != null ? TooltipTriggerMode.manual : null,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
           key: buttonKey,
           onTap: onTap,
+          onLongPress: onLongPress,
           borderRadius: BorderRadius.circular(Rd.input),
           child: SizedBox(
             width: deskControlExtent,

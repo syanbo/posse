@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,7 +23,7 @@ import 'viewport.dart' show fitContain;
   if (viewSize.width <= 0 || viewSize.height <= 0) return null;
   final aspect = (videoWidth > 0 && videoHeight > 0)
       ? videoWidth / videoHeight
-      : viewSize.width / viewSize.height;
+      : 16.0 / 9.0;
   final fit = fitContain(viewSize.width, viewSize.height, aspect);
   final fitRect = Rect.fromLTWH(fit.left, fit.top, fit.width, fit.height);
   if (fit.width <= 0 || fit.height <= 0 || !fitRect.contains(localPosition)) {
@@ -37,11 +38,12 @@ import 'viewport.dart' show fitContain;
   );
 }
 
-/// 终端页内嵌 2D 画中画（PiP）桌面悬浮小窗：
-/// - 顶栏与观看态画面区支持自由拖拽，甩向左右边缘超 32% 自动贴边收折（降为 5fps 省电）；
+/// App 全局 2D 画中画（PiP）桌面悬浮小窗：
+/// - 顶栏与观看态画面区（以及直控态四周留白黑边）支持自由拖拽，甩向左右边缘超 32% 自动贴边收折（降为 5fps 省电）；
+/// - 贴边小耳朵记住停靠高度并支持上下拖动挪位；
 /// - 右下角 24pt 抓手支持 2D 任意宽高比拖拽缩放，松手防抖 280ms 同步虚拟屏比例；
-/// - 观看态双击或点顶栏按钮切入直控态（直控态卸载双击竞技场以消除 300ms 点击延迟，坐标扣除黑边）；
-/// - 软键盘弹出时仅做瞬态顶起避让，不污染用户持久化的偏好位置；点展开按钮无缝交接全屏 [DeskPage]。
+/// - 观看态双击画面切入直控态（直控态卸载双击竞技场以消除 300ms 点击延迟，坐标扣除黑边）；双击顶栏或点展开按钮无缝交接全屏 [DeskPage]；
+/// - 软键盘弹出时仅做瞬态顶起避让，不污染用户持久化的偏好位置。
 class DeskPipOverlay extends StatefulWidget {
   const DeskPipOverlay({
     super.key,
@@ -50,6 +52,9 @@ class DeskPipOverlay extends StatefulWidget {
     required this.bottomInset,
     this.leftSafe = 0,
     this.rightSafe = 0,
+    this.edgeMargin = 4,
+    this.initialTopInset = 0,
+    this.initialBottomInset = 0,
     required this.onExpandFullscreen,
   });
 
@@ -58,6 +63,11 @@ class DeskPipOverlay extends StatefulWidget {
   final double bottomInset;
   final double leftSafe;
   final double rightSafe;
+  final double edgeMargin;
+
+  /// 首次打开尚无持久化位置时的额外顶/底避让（避开顶栏与底栏），手动拖动后不受此限。
+  final double initialTopInset;
+  final double initialBottomInset;
   final VoidCallback onExpandFullscreen;
 
   @override
@@ -65,10 +75,65 @@ class DeskPipOverlay extends StatefulWidget {
 }
 
 class _DeskPipOverlayState extends State<DeskPipOverlay> {
+  static const _edgeDockTabHeight = 60.0;
+
   Rect? _liveRect;
   Rect? _gestureOrigin;
   Offset _gestureAccum = Offset.zero;
   var _resizing = false;
+  var _draggingFromContent = false;
+  double? _liveDockTop;
+  double? _dockDragOrigin;
+  var _lastVisible = false;
+  var _lastDocked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastVisible = widget.controller.visible;
+    _lastDocked = widget.controller.docked;
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant DeskPipOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _resetGestureState();
+      _lastVisible = widget.controller.visible;
+      _lastDocked = widget.controller.docked;
+      widget.controller.addListener(_onControllerChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _resetGestureState() {
+    _liveRect = null;
+    _gestureOrigin = null;
+    _gestureAccum = Offset.zero;
+    _resizing = false;
+    _draggingFromContent = false;
+    _liveDockTop = null;
+    _dockDragOrigin = null;
+  }
+
+  /// 常驻根树期间若在拖动/缩放中途隐藏或切换贴边，Flutter 卸载内层 GestureDetector 不会发 cancel，
+  /// 必须由控制器可见性/贴边变化统一复位瞬态手势状态，杜绝残留 _liveRect / _resizing。
+  void _onControllerChanged() {
+    final visible = widget.controller.visible;
+    final docked = widget.controller.docked;
+    if (visible != _lastVisible || docked != _lastDocked) {
+      _lastVisible = visible;
+      _lastDocked = docked;
+      _resetGestureState();
+    }
+  }
 
   Rect _resolveRect(Size bounds) {
     if (_liveRect != null) return _liveRect!;
@@ -76,10 +141,11 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
         widget.controller.rect ??
         defaultPipRect(
           bounds,
-          topSafe: widget.topSafe,
-          bottomInset: widget.bottomInset,
+          topSafe: widget.topSafe + widget.initialTopInset,
+          bottomInset: widget.bottomInset + widget.initialBottomInset,
           leftSafe: widget.leftSafe,
           rightSafe: widget.rightSafe,
+          margin: math.max(widget.edgeMargin, 8),
         );
     // 仅做瞬态安全区/键盘避让收敛，不写回 controller.rect，键盘收起后自动回落到用户原位。
     return clampPipRect(
@@ -89,10 +155,12 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
       bottomInset: widget.bottomInset,
       leftSafe: widget.leftSafe,
       rightSafe: widget.rightSafe,
+      margin: widget.edgeMargin,
     );
   }
 
   void _startDrag(Size bounds) {
+    if (_resizing) return;
     _gestureOrigin = _resolveRect(bounds);
     _gestureAccum = Offset.zero;
     setState(() {
@@ -101,14 +169,14 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
   }
 
   void _updateDrag(Offset delta, Size bounds) {
+    if (_resizing) return;
     final origin = _gestureOrigin;
     if (origin == null) return;
     _gestureAccum += delta;
-    final minY = widget.topSafe + 8;
-    final maxY = (bounds.height - widget.bottomInset - origin.height - 8).clamp(
-      minY,
-      double.infinity,
-    );
+    final minY = widget.topSafe + widget.edgeMargin;
+    final maxY =
+        (bounds.height - widget.bottomInset - origin.height - widget.edgeMargin)
+            .clamp(minY, double.infinity);
     final next = Rect.fromLTWH(
       origin.left + _gestureAccum.dx,
       (origin.top + _gestureAccum.dy).clamp(minY, maxY),
@@ -119,6 +187,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
   }
 
   void _endDrag(Size bounds) {
+    if (_resizing) return;
     final current = _liveRect;
     _gestureOrigin = null;
     if (current == null) return;
@@ -126,7 +195,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
     if (dock != null) {
       unawaited(HapticFeedback.selectionClick());
       setState(() => _liveRect = null);
-      widget.controller.dockToEdge(dock);
+      widget.controller.dockToEdge(dock, top: current.top);
       return;
     }
     final clamped = clampPipRect(
@@ -136,12 +205,14 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
       bottomInset: widget.bottomInset,
       leftSafe: widget.leftSafe,
       rightSafe: widget.rightSafe,
+      margin: widget.edgeMargin,
     );
     widget.controller.updateRect(clamped);
     setState(() => _liveRect = null);
   }
 
   void _startResize(Size bounds) {
+    if (_liveRect != null && !_resizing) return;
     _gestureOrigin = _resolveRect(bounds);
     _gestureAccum = Offset.zero;
     setState(() {
@@ -151,6 +222,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
   }
 
   void _updateResize(Offset delta, Size bounds) {
+    if (!_resizing) return;
     final origin = _gestureOrigin;
     if (origin == null) return;
     _gestureAccum += delta;
@@ -162,11 +234,13 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
       bottomInset: widget.bottomInset,
       leftSafe: widget.leftSafe,
       rightSafe: widget.rightSafe,
+      margin: widget.edgeMargin,
     );
     setState(() => _liveRect = next);
   }
 
   void _endResize(Size bounds) {
+    if (!_resizing) return;
     final current = _liveRect;
     _gestureOrigin = null;
     if (current != null) {
@@ -177,6 +251,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
         bottomInset: widget.bottomInset,
         leftSafe: widget.leftSafe,
         rightSafe: widget.rightSafe,
+        margin: widget.edgeMargin,
       );
       widget.controller.notifyResized(clamped);
       setState(() {
@@ -212,13 +287,51 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
             final bounds = constraints.biggest;
             if (ctrl.docked) {
               final left = ctrl.dockSide == DeskPipDockSide.left;
+              final minDockY = widget.topSafe + widget.edgeMargin;
+              final maxDockY = math.max(
+                minDockY,
+                bounds.height -
+                    widget.bottomInset -
+                    _edgeDockTabHeight -
+                    widget.edgeMargin,
+              );
+              final dockTop =
+                  (_liveDockTop ??
+                          ctrl.dockTop ??
+                          (widget.topSafe + widget.initialTopInset + 24))
+                      .clamp(minDockY, maxDockY)
+                      .toDouble();
               return Stack(
                 children: [
                   Positioned(
-                    top: widget.topSafe + 32,
+                    top: dockTop,
                     left: left ? widget.leftSafe : null,
                     right: left ? null : widget.rightSafe,
-                    child: _EdgeDockTab(left: left, onTap: ctrl.undock),
+                    child: GestureDetector(
+                      onVerticalDragStart: (_) {
+                        _dockDragOrigin = dockTop;
+                        setState(() => _liveDockTop = dockTop);
+                      },
+                      onVerticalDragUpdate: (d) {
+                        final next = ((_liveDockTop ?? dockTop) + d.delta.dy)
+                            .clamp(minDockY, maxDockY)
+                            .toDouble();
+                        setState(() => _liveDockTop = next);
+                      },
+                      onVerticalDragEnd: (_) {
+                        final saved = _liveDockTop;
+                        _dockDragOrigin = null;
+                        if (saved != null) ctrl.updateDockTop(saved);
+                        setState(() => _liveDockTop = null);
+                      },
+                      onVerticalDragCancel: () {
+                        final saved = _liveDockTop ?? _dockDragOrigin;
+                        _dockDragOrigin = null;
+                        if (saved != null) ctrl.updateDockTop(saved);
+                        setState(() => _liveDockTop = null);
+                      },
+                      child: _EdgeDockTab(left: left, onTap: ctrl.undock),
+                    ),
                   ),
                 ],
               );
@@ -249,7 +362,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // 顶栏（拖拽移动 + 单手微按钮）
+                        // 顶栏（整条可拖拽移动；左侧标题区双击展开全屏，避免与右侧按钮抢点击竞技场）
                         GestureDetector(
                           key: const Key('terminal-desk-pip-dragbar'),
                           behavior: HitTestBehavior.opaque,
@@ -261,28 +374,39 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
                             color: c.card.withValues(alpha: 0.94),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
-                              vertical: 4,
+                              vertical: 6,
                             ),
                             child: Row(
                               children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: BoxDecoration(
-                                    color: ctrl.up ? c.sage : c.honey,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
                                 Expanded(
-                                  child: Text(
-                                    _title(l),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: Fs.small,
-                                      fontWeight: Fw.medium,
-                                      color: c.text,
+                                  child: GestureDetector(
+                                    key: const Key('terminal-desk-pip-title'),
+                                    behavior: HitTestBehavior.opaque,
+                                    onDoubleTap: widget.onExpandFullscreen,
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 6,
+                                          height: 6,
+                                          decoration: BoxDecoration(
+                                            color: ctrl.up ? c.sage : c.honey,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            _title(l),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: Fs.small,
+                                              fontWeight: Fw.medium,
+                                              color: c.text,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ),
@@ -311,8 +435,10 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
                                   ),
                                   icon: Reicons.chevronRight,
                                   tooltip: l.deskPipDockEdge,
-                                  onTap: () =>
-                                      ctrl.dockToEdge(DeskPipDockSide.right),
+                                  onTap: () => ctrl.dockToEdge(
+                                    DeskPipDockSide.right,
+                                    top: rect.top,
+                                  ),
                                 ),
                                 _PipIconButton(
                                   buttonKey: const Key(
@@ -343,36 +469,66 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
                                 GestureDetector(
                                   behavior: HitTestBehavior.opaque,
                                   // 直控态卸掉 onDoubleTap，避免竞技场对每次远程单击增加 300ms 延迟
-                                  onDoubleTap: ctrl.interactive
+                                  onDoubleTap: (ctrl.interactive && ctrl.up)
                                       ? null
-                                      : ctrl.toggleInteractive,
-                                  onPanStart: ctrl.interactive
-                                      ? null
-                                      : (_) => _startDrag(bounds),
-                                  onPanUpdate: ctrl.interactive
-                                      ? (d) {
-                                          final mapped = mapPipContentPoint(
-                                            localPosition: d.localPosition,
-                                            viewSize: viewBox.biggest,
-                                            videoWidth: ctrl.stats.width,
-                                            videoHeight: ctrl.stats.height,
-                                          );
-                                          if (mapped != null) {
-                                            ctrl.sendScroll(
-                                              mapped.normalized,
-                                              d.delta,
-                                              mapped.fitHeight,
-                                            );
-                                          }
-                                        }
-                                      : (d) => _updateDrag(d.delta, bounds),
-                                  onPanEnd: ctrl.interactive
-                                      ? null
-                                      : (_) => _endDrag(bounds),
-                                  onPanCancel: ctrl.interactive
-                                      ? null
-                                      : () => _endDrag(bounds),
-                                  onTapUp: ctrl.interactive
+                                      : ctrl.up
+                                      ? ctrl.toggleInteractive
+                                      : null,
+                                  onPanStart: (d) {
+                                    final canControl =
+                                        ctrl.interactive && ctrl.up;
+                                    if (!canControl) {
+                                      _draggingFromContent = true;
+                                      _startDrag(bounds);
+                                      return;
+                                    }
+                                    // 直控态下从画面四周留白黑边起手拖动时，顺手拖动小窗本身。
+                                    final mapped = mapPipContentPoint(
+                                      localPosition: d.localPosition,
+                                      viewSize: viewBox.biggest,
+                                      videoWidth: ctrl.stats.width,
+                                      videoHeight: ctrl.stats.height,
+                                    );
+                                    if (mapped == null) {
+                                      _draggingFromContent = true;
+                                      _startDrag(bounds);
+                                    } else {
+                                      _draggingFromContent = false;
+                                    }
+                                  },
+                                  onPanUpdate: (d) {
+                                    if (_draggingFromContent ||
+                                        !(ctrl.interactive && ctrl.up)) {
+                                      _updateDrag(d.delta, bounds);
+                                      return;
+                                    }
+                                    final mapped = mapPipContentPoint(
+                                      localPosition: d.localPosition,
+                                      viewSize: viewBox.biggest,
+                                      videoWidth: ctrl.stats.width,
+                                      videoHeight: ctrl.stats.height,
+                                    );
+                                    if (mapped != null) {
+                                      ctrl.sendScroll(
+                                        mapped.normalized,
+                                        d.delta,
+                                        mapped.fitHeight,
+                                      );
+                                    }
+                                  },
+                                  onPanEnd: (_) {
+                                    if (_draggingFromContent) {
+                                      _draggingFromContent = false;
+                                      _endDrag(bounds);
+                                    }
+                                  },
+                                  onPanCancel: () {
+                                    if (_draggingFromContent) {
+                                      _draggingFromContent = false;
+                                      _endDrag(bounds);
+                                    }
+                                  },
+                                  onTapUp: (ctrl.interactive && ctrl.up)
                                       ? (d) {
                                           final mapped = mapPipContentPoint(
                                             localPosition: d.localPosition,
@@ -593,6 +749,12 @@ class _PipSurface extends StatelessWidget {
   }
 }
 
+/// 全局根层浮窗位于 [Navigator] 之上时无 [Overlay]，降级跳过 [Tooltip] 保留 [Semantics]。
+Widget _maybeTooltip(BuildContext context, String message, Widget child) {
+  if (Overlay.maybeOf(context) == null) return child;
+  return Tooltip(message: message, child: child);
+}
+
 class _PipIconButton extends StatelessWidget {
   const _PipIconButton({
     required this.buttonKey,
@@ -611,26 +773,31 @@ class _PipIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        key: buttonKey,
-        borderRadius: BorderRadius.circular(Rd.small),
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: active ? c.tint : null,
-              borderRadius: BorderRadius.circular(Rd.small),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(6),
-              child: Center(
-                child: ReiconView(
-                  icon,
-                  size: Ic.inline,
-                  color: active ? c.accent : c.muted,
+    return _maybeTooltip(
+      context,
+      tooltip,
+      Semantics(
+        button: true,
+        label: tooltip,
+        child: InkWell(
+          key: buttonKey,
+          borderRadius: BorderRadius.circular(Rd.small),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: active ? c.tint : null,
+                borderRadius: BorderRadius.circular(Rd.small),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Center(
+                  child: ReiconView(
+                    icon,
+                    size: Ic.inline,
+                    color: active ? c.accent : c.muted,
+                  ),
                 ),
               ),
             ),
@@ -659,9 +826,10 @@ class _EdgeDockTab extends StatelessWidget {
             topLeft: Radius.circular(Rd.card),
             bottomLeft: Radius.circular(Rd.card),
           );
-    return Tooltip(
-      message: context.l10n.deskPipTitleDesktop,
-      child: Semantics(
+    return _maybeTooltip(
+      context,
+      context.l10n.deskPipTitleDesktop,
+      Semantics(
         button: true,
         label: context.l10n.deskPipTitleDesktop,
         child: Material(

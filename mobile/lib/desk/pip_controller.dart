@@ -18,11 +18,11 @@ import 'plugin.dart';
 import 'virtual_display.dart';
 import 'wire.dart';
 
-/// 终端内 2D 画中画桌面悬浮窗的会话级控制器（挂载在 [PosseAppModel] 上）。
-/// - 通过终端挂载计数在切会话期间保活不断流，全部终端页退出返回首页时自动释放；
+/// App 全局 2D 画中画桌面悬浮窗控制器（挂载在 [PosseAppModel] 上）。
+/// - 跨终端、聊天、文件与首页全程保活不断流，仅在用户主动关闭、断连或切电脑时释放；
 /// - 实现 [WidgetsBindingObserver]，App 退后台或锁屏时自动退订并停解码器，回前台恢复；
 /// - 与全屏 [DeskPage] 共用 [deskWatchBarrier] 关闭栅栏，并通过 [DeskLiveHandoff] 零重连双向交接；
-/// - 贴边收折自动降为 5fps 省电，展开或交接全屏时恢复原帧率；
+/// - 贴边收折自动降为 5fps 省电并记住停靠纵坐标，展开或交接全屏时恢复原帧率；
 /// - 2D 拖拽缩放松手防抖 280ms 原地重配 Mac 虚拟屏比例。
 class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   DeskPipController(this.model) {
@@ -86,14 +86,17 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
   var _interactive = false;
   DeskPipDockSide? _dockSide;
+  double? _dockTop;
   Rect? _rect;
   int? _fpsBeforeDock;
   List<DeskWindow> _cachedWindows = const [];
   var _sourceCursor = 0;
 
-  var _terminalMounts = 0;
   var _pausedForBackground = false;
   var _resumeVirtualAfterBackground = false;
+  var _waitingForReconnect = false;
+  var _reconnectPreferVirtual = false;
+  String? _openedComputerKey;
   DeskReceiver? _receiverOverride;
 
   bool get visible => _visible;
@@ -105,6 +108,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   DeskStats get stats => _stats;
   bool get interactive => _interactive;
   DeskPipDockSide? get dockSide => _dockSide;
+  double? get dockTop => _dockTop;
   bool get docked => _dockSide != null;
   Rect? get rect => _rect;
   bool get virtualDisplaySupported => _virtualDisplaySupported;
@@ -133,18 +137,6 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     if (!_disposed) notifyListeners();
   }
 
-  /// 记录活跃终端页挂载数：切终端会话期间保持 PiP，全部终端页退出返回首页时自动关闭，避免不可见后台推流。
-  void attachTerminal() {
-    _terminalMounts++;
-  }
-
-  void detachTerminal() {
-    if (_terminalMounts > 0) _terminalMounts--;
-    if (_terminalMounts == 0 && (_visible || _pausedForBackground)) {
-      unawaited(close());
-    }
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
@@ -157,10 +149,30 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         }
         break;
       case AppLifecycleState.resumed:
-        if (_pausedForBackground && _terminalMounts > 0) {
+        if (_pausedForBackground) {
           _pausedForBackground = false;
           final restoreVirtual = _resumeVirtualAfterBackground;
           _resumeVirtualAfterBackground = false;
+          if (!model.settings.deskWatch ||
+              model.disconnected ||
+              model.offer == null ||
+              (_openedComputerKey != null &&
+                  _computerKey != _openedComputerKey)) {
+            _openedComputerKey = null;
+            _waitingForReconnect = false;
+            return;
+          }
+          if (model.rpc == null && model.link != null) {
+            // 主连接刚在同帧发起 wake() 重连：先切入重连等待态，待新 rpc 到达由 _onModelChanged 自动续订。
+            _waitingForReconnect = true;
+            _reconnectPreferVirtual = restoreVirtual;
+            _visible = true;
+            _connecting = true;
+            _up = false;
+            _errorCode = null;
+            _notify();
+            return;
+          }
           unawaited(
             open(
               receiverOverride: _receiverOverride,
@@ -178,17 +190,82 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _pauseForBackground() async {
     final savedRect = _rect;
     final savedDock = _dockSide;
+    final savedDockTop = _dockTop;
     await _teardownStream(keepVisibleFlag: false);
     _rect = savedRect;
     _dockSide = savedDock;
+    _dockTop = savedDockTop;
   }
 
   void _onModelChanged() {
-    if (!_visible && !_pausedForBackground) return;
-    if (_rpc != null && !identical(model.rpc, _rpc)) {
+    if (!_visible && !_pausedForBackground && !_waitingForReconnect) return;
+    final switchedOrOff =
+        !model.settings.deskWatch ||
+        model.disconnected ||
+        model.offer == null ||
+        (_openedComputerKey != null && _computerKey != _openedComputerKey);
+    if (switchedOrOff) {
       _pausedForBackground = false;
+      _waitingForReconnect = false;
       unawaited(close());
+      return;
     }
+    if (_pausedForBackground) return;
+    final currentRpc = model.rpc;
+    if (currentRpc == null) {
+      // 同台电脑断链重连中：退掉旧流但保住小窗位置与贴边状态，等新 rpc 到达后自动续订。
+      if (_visible && _rpc != null && model.link != null) {
+        _waitingForReconnect = true;
+        _reconnectPreferVirtual = _displays.watchingVirtual;
+        unawaited(_pauseForReconnect());
+      }
+      return;
+    }
+    // 同台电脑重连成功或 WS -> QUIC / Tailscale 热升级替换了 rpc：保留布局并无感重订桌面流。
+    if (_waitingForReconnect || (_visible && _rpc != null && !identical(currentRpc, _rpc))) {
+      final preferVirtual = _waitingForReconnect
+          ? _reconnectPreferVirtual
+          : _displays.watchingVirtual;
+      _waitingForReconnect = false;
+      _reconnectPreferVirtual = false;
+      unawaited(_rebindOnCurrentRpc(preferVirtual: preferVirtual));
+    }
+  }
+
+  Future<void> _pauseForReconnect() async {
+    final savedRect = _rect;
+    final savedDock = _dockSide;
+    final savedDockTop = _dockTop;
+    await _teardownStream(keepVisibleFlag: true);
+    if (!_waitingForReconnect || _disposed) return;
+    _rect = savedRect;
+    _dockSide = savedDock;
+    _dockTop = savedDockTop;
+    _connecting = true;
+    _errorCode = null;
+    _notify();
+  }
+
+  Future<void> _rebindOnCurrentRpc({required bool preferVirtual}) async {
+    final savedRect = _rect;
+    final savedDock = _dockSide;
+    final savedDockTop = _dockTop;
+    await _teardownStream(keepVisibleFlag: false);
+    if (_disposed ||
+        _pausedForBackground ||
+        !model.settings.deskWatch ||
+        model.disconnected ||
+        model.offer == null ||
+        (_openedComputerKey != null && _computerKey != _openedComputerKey)) {
+      return;
+    }
+    _rect = savedRect;
+    _dockSide = savedDock;
+    _dockTop = savedDockTop;
+    await open(
+      receiverOverride: _receiverOverride,
+      preferVirtual: preferVirtual,
+    );
   }
 
   /// 更新小窗用户期望的位置/尺寸（仅手势结束时调用，避免软键盘临时避让污染持久化位置）。
@@ -224,13 +301,24 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   void toggleInteractive() => setInteractive(!_interactive);
 
   /// 贴边收折并自动切 5fps 省电保活；展开时恢复原帧率上限。
-  void dockToEdge(DeskPipDockSide side) {
-    if (_dockSide == side) return;
+  void dockToEdge(DeskPipDockSide side, {double? top}) {
+    final nextTop = top ?? _rect?.top ?? _dockTop;
+    if (_dockSide == side && _dockTop == nextTop) return;
     _dockSide = side;
+    if (nextTop != null) _dockTop = nextTop;
     if (_fpsChoice && _rpc != null && _up) {
       _applyDockedFps();
     }
     notifyListeners();
+  }
+
+  /// 更新贴边小耳朵的纵向停靠位置（仅手势结束时写回，并同步到小窗展开纵坐标）。
+  void updateDockTop(double top) {
+    _dockTop = top;
+    final r = _rect;
+    if (r != null) {
+      _rect = Rect.fromLTWH(r.left, top, r.width, r.height);
+    }
   }
 
   void _applyDockedFps() {
@@ -247,6 +335,11 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   void undock() {
     if (_dockSide == null) return;
     _dockSide = null;
+    final r = _rect;
+    final top = _dockTop;
+    if (r != null && top != null) {
+      _rect = Rect.fromLTWH(r.left, top, r.width, r.height);
+    }
     if (_fpsChoice && _rpc != null && _up && _fpsBeforeDock != null) {
       final restore = _fpsBeforeDock!;
       _fpsBeforeDock = null;
@@ -259,18 +352,21 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// 在终端页内直接启动 2D PiP 桌面流；若已打开则展开（从贴边恢复）。
+  /// 直接启动全局 2D PiP 桌面流；若已打开则展开（从贴边恢复）。
   /// [preferVirtual] 为 true 时在连上后恢复虚拟屏（如从后台恢复），默认沿用用户当前屏幕不强切空白虚拟屏。
   Future<void> open({
     Size? initialSize,
+    EdgeInsets? initialPadding,
     DeskReceiver? receiverOverride,
     bool preferVirtual = false,
   }) async {
     _pausedForBackground = false;
+    _waitingForReconnect = false;
     if (_visible) {
       if (_dockSide != null) undock();
       return;
     }
+    _openedComputerKey = _computerKey;
     final rpc = model.rpc;
     if (rpc == null) {
       _visible = true;
@@ -297,7 +393,13 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _punchAsked = false;
     _fpsBeforeDock = null;
     if (initialSize != null && _rect == null) {
-      _rect = defaultPipRect(initialSize);
+      _rect = defaultPipRect(
+        initialSize,
+        topSafe: (initialPadding?.top ?? 44) + 48,
+        bottomInset: (initialPadding?.bottom ?? 0) + 64,
+        leftSafe: initialPadding?.left ?? 0,
+        rightSafe: initialPadding?.right ?? 0,
+      );
     }
     _notify();
 
@@ -354,6 +456,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         if (_disposed || gen != _gen) return;
         _connecting = false;
         _up = false;
+        _interactive = false;
         _errorCode = 'disconnected';
         _notify();
       },
@@ -362,15 +465,23 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         if (_disposed || gen != _gen) return;
         _connecting = false;
         _up = false;
+        _interactive = false;
         _notify();
       },
     );
   }
 
   /// 从全屏 [DeskPage] 零重连接管已运行中的桌面流。
-  void adoptHandoff(DeskLiveHandoff handoff, {Size? initialSize}) {
+  void adoptHandoff(
+    DeskLiveHandoff handoff, {
+    Size? initialSize,
+    EdgeInsets? initialPadding,
+  }) {
     if (!handoff.consume()) return;
     _pausedForBackground = false;
+    _waitingForReconnect = false;
+    _openedComputerKey = _computerKey;
+    _punchAsked = false;
     final gen = ++_gen;
     _virtualDebouncer.reset();
     _retryTimer?.cancel();
@@ -424,7 +535,13 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _interactive = false;
     _fpsBeforeDock = null;
     if (initialSize != null && _rect == null) {
-      _rect = defaultPipRect(initialSize);
+      _rect = defaultPipRect(
+        initialSize,
+        topSafe: (initialPadding?.top ?? 44) + 48,
+        bottomInset: (initialPadding?.bottom ?? 0) + 64,
+        leftSafe: initialPadding?.left ?? 0,
+        rightSafe: initialPadding?.right ?? 0,
+      );
     }
 
     final ended = _deskEnded = Completer<void>();
@@ -449,6 +566,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       signalEnd();
       if (_disposed || gen != _gen) return;
       _up = false;
+      _interactive = false;
       _errorCode = 'disconnected';
       _notify();
     });
@@ -456,6 +574,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       signalEnd();
       if (_disposed || gen != _gen) return;
       _up = false;
+      _interactive = false;
       _notify();
     });
     unawaited(_statsSub?.cancel());
@@ -552,6 +671,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> close() async {
     _pausedForBackground = false;
     _resumeVirtualAfterBackground = false;
+    _waitingForReconnect = false;
+    _reconnectPreferVirtual = false;
+    _openedComputerKey = null;
     await _teardownStream(keepVisibleFlag: false);
   }
 
@@ -596,9 +718,11 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _up = false;
     _errorCode = errorCode;
     _dockSide = null;
+    _dockTop = null;
     _interactive = false;
     _virtualActive = false;
     _fpsBeforeDock = null;
+    _punchAsked = false;
     _notify();
 
     if (!hadStream) return;
@@ -775,6 +899,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       case 'end':
         _connecting = false;
         _up = false;
+        _interactive = false;
         _errorCode = frame['reason'] is String
             ? frame['reason']! as String
             : 'ended';

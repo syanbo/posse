@@ -5364,14 +5364,6 @@
   "@terminalSwitchToDraft": {
     "description": "Tooltip for the leading edit button on the key bar that switches back to the draft input bar."
   },
-  "terminalInlineEsc": "Interrupt (Esc)",
-  "@terminalInlineEsc": {
-    "description": "Accessibility label for the inline Esc micro-button aligned to the terminal cursor row."
-  },
-  "terminalInlineEnter": "Send Enter",
-  "@terminalInlineEnter": {
-    "description": "Accessibility label for the inline Enter micro-button aligned to the terminal cursor row."
-  },
   "terminalGhostTooltip": "One-hand menu: tap for actions, hold and drag for shortcuts",
   "@terminalGhostTooltip": {
     "description": "Accessibility label for the floating right-edge ghost handle in the terminal."
@@ -5383,10 +5375,6 @@
   "terminalGhostSessionsEmpty": "No other active sessions",
   "@terminalGhostSessionsEmpty": {
     "description": "Empty state text inside the active session switcher sheet."
-  },
-  "terminalGhostDesk": "Desktop",
-  "@terminalGhostDesk": {
-    "description": "Ghost quick rail item to open the remote desktop view."
   },
   "terminalGhostAttach": "Attach file",
   "@terminalGhostAttach": {
@@ -5578,10 +5566,6 @@
   "terminalGhostDeskPipActive": "PiP active",
   "@terminalGhostDeskPipActive": {
     "description": "Ghost rail label when the 2D desktop PiP floating window is currently open."
-  },
-  "terminalGhostDeskFull": "Full desktop",
-  "@terminalGhostDeskFull": {
-    "description": "Ghost rail button to open fullscreen remote desktop."
   },
   "deskPipTitleVirtual": "Virtual",
   "@deskPipTitleVirtual": {

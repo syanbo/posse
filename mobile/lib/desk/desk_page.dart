@@ -62,6 +62,67 @@ class DeskRoute extends MaterialPageRoute<void> {
   bool get popGestureEnabled => false;
 }
 
+var _openingDeskFullscreen = false;
+
+/// 统一进入全屏远程桌面：若全局小窗正在运行则零重连接管流；
+/// 默认开启 [shrinkToPipOnBack]，轻点「放下」或系统返回时零重连缩回全局小窗。
+Future<void> openDeskFullscreen(
+  NavigatorState nav,
+  PosseAppModel model, {
+  bool shrinkToPipOnBack = true,
+}) async {
+  if (_openingDeskFullscreen) return;
+  _openingDeskFullscreen = true;
+  try {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
+    final pip = model.deskPip;
+    final handoff = pip.takeHandoff();
+    if (handoff == null && pip.visible) {
+      // 小窗正处于连接中或报错态：先完整释放旧订阅，避免与全屏桌面流争抢单例解码器。
+      await pip.close();
+    }
+    if (!nav.mounted) {
+      await handoff?.disposeIfUnused();
+      return;
+    }
+    var alreadyOnDesk = false;
+    nav.popUntil((route) {
+      alreadyOnDesk = route is DeskRoute;
+      return true;
+    });
+    if (alreadyOnDesk) {
+      await handoff?.disposeIfUnused();
+      return;
+    }
+    final screenSize = MediaQuery.sizeOf(nav.context);
+    final padding = MediaQuery.viewPaddingOf(nav.context);
+    unawaited(
+      nav.push(
+        DeskRoute(
+          builder: (_) => DeskPage(
+            model: model,
+            handoff: handoff,
+            shrinkToPipOnBack: shrinkToPipOnBack,
+            onShrinkToPip: (h) => pip.adoptHandoff(
+              h,
+              initialSize: screenSize,
+              initialPadding: padding,
+            ),
+          ),
+        ),
+      ),
+    );
+    if (handoff != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!handoff.consumed) unawaited(handoff.disposeIfUnused());
+      });
+    }
+  } finally {
+    _openingDeskFullscreen = false;
+  }
+}
+
 /// 看 Mac 桌面。进页面订阅，UDP 用这条连接派生的密钥。
 class DeskPage extends StatefulWidget {
   const DeskPage({
@@ -71,17 +132,21 @@ class DeskPage extends StatefulWidget {
     this.postureChannel,
     this.handoff,
     this.onShrinkToPip,
+    this.shrinkToPipOnBack = false,
   });
 
   final PosseAppModel model;
   final DeskReceiver? receiver;
   final DeskPostureChannel? postureChannel;
 
-  /// 从终端 2D PiP 无缝展开时传入的已连接桌面流；接管后零重连直接出画面。
+  /// 从全局 2D PiP 无缝展开时传入的已连接桌面流；接管后零重连直接出画面。
   final DeskLiveHandoff? handoff;
 
-  /// 从全屏工具条点击「缩为小窗」时回调，交接当前流后自动返回终端页。
+  /// 缩为小窗时回调，交接当前流后自动返回上层页面并保持全局小窗常驻。
   final void Function(DeskLiveHandoff handoff)? onShrinkToPip;
+
+  /// 为 true 时，点击左上角「放下」按钮或触发系统返回优先零重连缩回小窗；长按可彻底关闭退出。
+  final bool shrinkToPipOnBack;
 
   @override
   State<DeskPage> createState() => _DeskPageState();
@@ -1820,7 +1885,9 @@ class _DeskPageState extends State<DeskPage>
       _keys != null;
 
   void _shrinkToPip() {
-    if (!_canShrinkToPip) return;
+    if (_leaving || !_canShrinkToPip) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return;
     _releaseHardwareKeys();
     _keyboard.unfocus();
     _virtualDebouncer.reset();
@@ -1893,7 +1960,14 @@ class _DeskPageState extends State<DeskPage>
     }
     _beginExitSystemUi();
     widget.onShrinkToPip!(handoff);
-    Navigator.of(context).pop();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!handoff.consumed) unawaited(handoff.disposeIfUnused());
+    });
+    if (!route.isFirst) {
+      Navigator.of(context).pop();
+    } else {
+      Navigator.maybePop(context);
+    }
   }
 
   /// 悬浮工具条的「画面」：选一块屏或一个窗口。选的屏记下来，窗口不记（关掉就没了）。让 Mac 切过去，
@@ -2979,9 +3053,29 @@ class _DeskPageState extends State<DeskPage>
     }
   }
 
-  void _leavePage() {
+  bool get _shouldShrinkOnBack =>
+      !_leaving && widget.shrinkToPipOnBack && _canShrinkToPip && !_handedOff;
+
+  void _leavePage({bool forceClose = false}) {
+    if (_leaving) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return;
+    if (!forceClose && _shouldShrinkOnBack) {
+      _shrinkToPip();
+      return;
+    }
     _beginExitSystemUi();
-    Navigator.maybePop(context);
+    if (forceClose && !route.isFirst) {
+      Navigator.of(context).pop();
+    } else {
+      Navigator.maybePop(context);
+    }
+  }
+
+  void _forceExitPage() {
+    if (_leaving) return;
+    HapticFeedback.mediumImpact();
+    _leavePage(forceClose: true);
   }
 
   @override
@@ -3039,9 +3133,17 @@ class _DeskPageState extends State<DeskPage>
                         1 +
                         MediaQuery.paddingOf(context).bottom
                   : 0);
+    final shrinkOnPop = _shouldShrinkOnBack;
     return PopScope(
+      canPop: !shrinkOnPop,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) _beginExitSystemUi();
+        if (didPop) {
+          _beginExitSystemUi();
+          return;
+        }
+        if (_shouldShrinkOnBack) {
+          _shrinkToPip();
+        }
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: posseSystemOverlayStyle(Brightness.dark),
@@ -3381,7 +3483,13 @@ class _DeskPageState extends State<DeskPage>
               right: pad.right + 8,
               child: Row(
                 children: [
-                  DeskBackButton(onBack: _leavePage),
+                  DeskBackButton(
+                    onBack: _leavePage,
+                    onLongPress: widget.shrinkToPipOnBack
+                        ? _forceExitPage
+                        : null,
+                    shrinkToPip: _shouldShrinkOnBack,
+                  ),
                   Expanded(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -3406,7 +3514,13 @@ class _DeskPageState extends State<DeskPage>
                     anchor: landscape ? _backSide : _backTop,
                     defaultPosition: (_, _) => Offset(pad.left + 8, top),
                     onDragEnd: () => _saveBackPosition(landscape),
-                    child: DeskBackButton(onBack: _leavePage),
+                    child: DeskBackButton(
+                      onBack: _leavePage,
+                      onLongPress: widget.shrinkToPipOnBack
+                          ? _forceExitPage
+                          : null,
+                      shrinkToPip: _shouldShrinkOnBack,
+                    ),
                   ),
                   DeskFloatingItem(
                     id: 'status',
@@ -3530,7 +3644,6 @@ class _DeskPageState extends State<DeskPage>
     onCycleDisplay: _up && _displays.several
         ? () => unawaited(_cycleDisplay())
         : null,
-    onShrinkToPip: _canShrinkToPip ? _toolbarAction(_shrinkToPip) : null,
   );
 
   /// 虚拟屏底部轻量快捷操作胶囊：不抢主屏/Dock 时提供移入当前窗口、挑任意窗口移入、呼出聚焦搜索。

@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_state.dart';
 import 'background.dart';
+import 'desk/desk_page.dart';
+import 'desk/pip_overlay.dart';
 import 'l10n/l10n.dart';
 import 'ui/keyboard.dart';
 import 'ui/splash.dart';
@@ -118,11 +121,30 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
             (_) => widget.model.localeChanged(),
           );
         }
+        final pad = MediaQuery.paddingOf(context);
+        final keyboard = MediaQuery.viewInsetsOf(context).bottom;
         return AnnotatedRegion<SystemUiOverlayStyle>(
           value: posseSystemOverlayStyle(Theme.of(context).brightness),
           child: Stack(
             children: [
               child!,
+              Positioned.fill(
+                key: const ValueKey('app-global-desk-pip'),
+                child: DeskPipOverlay(
+                  controller: widget.model.deskPip,
+                  topSafe: pad.top,
+                  leftSafe: pad.left,
+                  rightSafe: pad.right,
+                  bottomInset: math.max(keyboard, pad.bottom),
+                  initialTopInset: 48,
+                  initialBottomInset: 64,
+                  onExpandFullscreen: () {
+                    final nav = _navigator.currentState;
+                    if (nav == null) return;
+                    unawaited(openDeskFullscreen(nav, widget.model));
+                  },
+                ),
+              ),
               if (_splash)
                 PosseSplash(
                   ready: widget.model.restored,

@@ -698,29 +698,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         onDesk: () {
           final nav = Navigator.of(context);
           nav.pop();
-          unawaited(() async {
-            final pip = model.deskPip;
-            final handoff = pip.takeHandoff();
-            if (handoff == null && pip.visible) {
-              await pip.close();
-            }
-            if (!nav.mounted) {
-              await handoff?.disposeIfUnused();
-              return;
-            }
-            unawaited(
-              nav.push(
-                DeskRoute(
-                  builder: (_) => DeskPage(model: model, handoff: handoff),
-                ),
-              ),
-            );
-            if (handoff != null) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!handoff.consumed) unawaited(handoff.disposeIfUnused());
-              });
-            }
-          }());
+          unawaited(openDeskFullscreen(nav, model));
         },
         onHostDetails: () {
           Navigator.of(context).pop();

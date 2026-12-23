@@ -6746,18 +6746,6 @@ abstract class AppLocalizations {
   /// **'Switch to draft'**
   String get terminalSwitchToDraft;
 
-  /// Accessibility label for the inline Esc micro-button aligned to the terminal cursor row.
-  ///
-  /// In en, this message translates to:
-  /// **'Interrupt (Esc)'**
-  String get terminalInlineEsc;
-
-  /// Accessibility label for the inline Enter micro-button aligned to the terminal cursor row.
-  ///
-  /// In en, this message translates to:
-  /// **'Send Enter'**
-  String get terminalInlineEnter;
-
   /// Accessibility label for the floating right-edge ghost handle in the terminal.
   ///
   /// In en, this message translates to:
@@ -6775,12 +6763,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No other active sessions'**
   String get terminalGhostSessionsEmpty;
-
-  /// Ghost quick rail item to open the remote desktop view.
-  ///
-  /// In en, this message translates to:
-  /// **'Desktop'**
-  String get terminalGhostDesk;
 
   /// Ghost quick rail item to upload a photo or file into the terminal.
   ///
@@ -7051,12 +7033,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'PiP active'**
   String get terminalGhostDeskPipActive;
-
-  /// Ghost rail button to open fullscreen remote desktop.
-  ///
-  /// In en, this message translates to:
-  /// **'Full desktop'**
-  String get terminalGhostDeskFull;
 
   /// Short PiP topbar label when streaming the phone virtual display.
   ///

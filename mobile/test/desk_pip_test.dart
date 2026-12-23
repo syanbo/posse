@@ -8,8 +8,10 @@ import 'package:posse_mobile/desk/pip_controller.dart';
 import 'package:posse_mobile/desk/pip_geometry.dart';
 import 'package:posse_mobile/desk/pip_handoff.dart';
 import 'package:posse_mobile/desk/pip_overlay.dart';
+import 'package:posse_mobile/desk/toolbar.dart';
 import 'package:posse_mobile/desk/wire.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/ui/reicon.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
 void main() {
@@ -230,5 +232,170 @@ void main() {
     final decoded = decodeDeskInput(packetsB.last)!;
     // 必须保留未确认的序号 2，且新事件从序号 3 继续单调递增，避免被 Mac InputOrder 丢弃。
     expect(decoded.map((e) => e.seq).toList(), [2, 3]);
+  });
+
+  testWidgets(
+    'DeskPipOverlay works above Navigator, supports dragbar double-tap expand and dock ear vertical drag',
+    (tester) async {
+      final model = PosseAppModel();
+      addTearDown(model.dispose);
+      final ctrl = DeskPipController(model);
+      addTearDown(ctrl.dispose);
+
+      await ctrl.open();
+      var expanded = 0;
+
+      // 模拟 main.dart MaterialApp.builder 位于 Navigator 之上（无 Overlay）
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => Stack(
+            children: [
+              child!,
+              Positioned.fill(
+                child: DeskPipOverlay(
+                  controller: ctrl,
+                  topSafe: 12,
+                  bottomInset: 12,
+                  initialTopInset: 48,
+                  initialBottomInset: 64,
+                  onExpandFullscreen: () => expanded++,
+                ),
+              ),
+            ],
+          ),
+          home: const Scaffold(body: Center(child: Text('Home'))),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('terminal-desk-pip')), findsOneWidget);
+
+      // 允许向上拖进原顶栏区域（直至 topSafe + edgeMargin = 16）
+      final beforeTop = tester
+          .getTopLeft(find.byKey(const Key('terminal-desk-pip')))
+          .dy;
+      await tester.drag(
+        find.byKey(const Key('terminal-desk-pip-dragbar')),
+        const Offset(0, -120),
+      );
+      await tester.pumpAndSettle();
+      final afterTop = tester
+          .getTopLeft(find.byKey(const Key('terminal-desk-pip')))
+          .dy;
+      expect(afterTop, lessThan(beforeTop));
+      expect(afterTop, closeTo(16, 1));
+
+      // 双击顶栏展开全屏
+      final dragBar = find.byKey(const Key('terminal-desk-pip-dragbar'));
+      final barLeft = tester.getTopLeft(dragBar) + const Offset(20, 12);
+      await tester.tapAt(barLeft);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(barLeft);
+      await tester.pumpAndSettle();
+      expect(expanded, 1);
+
+      // 贴边收折记住纵坐标，支持上下拖动小耳朵，且点开恢复时同步到新纵坐标
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-dock')));
+      await tester.pumpAndSettle();
+      final ear = find.byKey(const Key('terminal-desk-pip-edge'));
+      expect(ear, findsOneWidget);
+      final earBefore = tester.getTopLeft(ear).dy;
+      await tester.drag(ear, const Offset(0, 120));
+      await tester.pumpAndSettle();
+      final earAfter = tester.getTopLeft(ear).dy;
+      expect(earAfter, greaterThan(earBefore + 80));
+
+      await tester.tap(ear);
+      await tester.pumpAndSettle();
+      final undockedTop = tester
+          .getTopLeft(find.byKey(const Key('terminal-desk-pip')))
+          .dy;
+      expect(undockedTop, closeTo(earAfter, 2));
+
+      // 缩放手势中途关闭再重开时，不得残留 _liveRect 或 _resizing 尺寸 HUD
+      final resizeGrip = find.byKey(const Key('terminal-desk-pip-resize'));
+      final g = await tester.startGesture(tester.getCenter(resizeGrip));
+      await g.moveBy(const Offset(30, 30));
+      await tester.pump();
+      await ctrl.close();
+      await tester.pumpAndSettle();
+      await g.up();
+
+      const freshRect = Rect.fromLTWH(24, 180, 220, 180);
+      ctrl.updateRect(freshRect);
+      await ctrl.open();
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.byKey(const Key('terminal-desk-pip'))),
+        const Offset(24, 180),
+      );
+      expect(find.textContaining('×'), findsNothing);
+    },
+  );
+
+  test('DeskPipController closes visible error PiP when deskWatch disabled or disconnected', () async {
+    final model = PosseAppModel(
+      store: MemoryPairingStore(),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(model.dispose);
+    final ctrl = DeskPipController(model);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.open();
+    expect(ctrl.visible, isTrue);
+
+    model.updateSettings((s) => s.deskWatch = false);
+    await Future<void>.delayed(Duration.zero);
+    expect(ctrl.visible, isFalse);
+
+    model.updateSettings((s) => s.deskWatch = true);
+    await ctrl.open();
+    expect(ctrl.visible, isTrue);
+
+    model.disconnected = true;
+    model.notifyListeners();
+    await Future<void>.delayed(Duration.zero);
+    expect(ctrl.visible, isFalse);
+  });
+
+  testWidgets('DeskBackButton uses chevronDown and supports tap + longPress', (
+    tester,
+  ) async {
+    var tapped = 0;
+    var longPressed = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: Center(
+            child: DeskBackButton(
+              shrinkToPip: true,
+              onBack: () => tapped++,
+              onLongPress: () => longPressed++,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final icon = tester.widget<ReiconView>(find.byType(ReiconView));
+    expect(icon.icon, Reicons.chevronDown);
+
+    await tester.tap(find.byKey(const Key('desk-toolbar-back')));
+    await tester.pumpAndSettle();
+    expect(tapped, 1);
+
+    await tester.longPress(find.byKey(const Key('desk-toolbar-back')));
+    await tester.pumpAndSettle();
+    expect(longPressed, 1);
   });
 }

@@ -2,17 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show Offset;
 
-import '../ui/widgets.dart' show AgentState;
-
 /// 点击终端网格后的键盘决策：命中光标行 ±[radius] 热区才拉起键盘；
 /// 点热区外时若键盘已弹起可顺手收起，否则忽略以防刷屏/阅读误触。
 enum TerminalTapDecision { showKeyboard, dismissKeyboard, ignore }
 
 /// 移动端单手防误弹键盘热区半径（光标行上下各 2 行）。
 const terminalTapHotzoneRadius = 2;
-
-/// 输入停顿后行尾自适应微按钮从 Esc 切回 Enter 的延时。
-const inlineActionIdleDelay = Duration(milliseconds: 800);
 
 TerminalTapDecision decideTerminalTap({
   required int tapRow,
@@ -83,9 +78,6 @@ TerminalDockState resolveTerminalDock({
     showExpandKeysInDraft: true,
   );
 }
-
-/// 光标行尾自适应微按钮状态。
-enum InlineActionKind { esc, enter }
 
 /// 终端输入行锚点追踪器（跨全 Agent 根本解）：
 /// - AI Agent（Codex / Antigravity / Claude Code / OpenCode / Grok）在 `working` 态高频重绘
@@ -302,30 +294,6 @@ class TerminalCursorAnchorTracker {
   void dispose() => _cancelTimer();
 }
 
-InlineActionKind resolveInlineActionKind({
-  required AgentState agentState,
-  required bool typingActive,
-}) {
-  if (agentState == AgentState.working || typingActive) {
-    return InlineActionKind.esc;
-  }
-  return InlineActionKind.enter;
-}
-
-/// 智能显隐：首帧绘制完成、贴底且（键盘收起或 Agent 工作中）才浮现，
-/// 避免加载态、回滚历史或键盘弹起空闲时误触。
-bool shouldShowInlineAction({
-  required bool keyboardUp,
-  required AgentState agentState,
-  required bool ended,
-  required bool hasSelection,
-  bool painted = true,
-  bool atBottom = true,
-}) {
-  if (!painted || !atBottom || ended || hasSelection) return false;
-  return !keyboardUp || agentState == AgentState.working;
-}
-
 /// 上下文 7 键快捷键弧环的一颗键。
 class RadialShortcutKey {
   const RadialShortcutKey({
@@ -511,12 +479,12 @@ const radialCancelRadius = 34.0;
 /// 7 键弧环扇形展开半径（与 168° 弧角配合，保证 7 颗键帽互不重叠）。
 const radialRingRadius = 138.0;
 
-/// 小幽灵手柄默认抬离底栏的垂直高度：越过 CLI 底部输入区与光标行尾微按钮，
-/// 并与 7 键弧环展开时的底部安全圆心高度自然对齐，减少避让与跳位。
-const ghostHandleDefaultAboveDock = 148.0;
+/// 小幽灵手柄默认抬离底栏的垂直高度：刚好越过 CLI 底部输入区与状态栏，
+/// 保持右下拇指区顺手触达并减少对终端正文输出的遮挡。
+const ghostHandleDefaultAboveDock = 88.0;
 
 /// 计算小幽灵手柄距 body 底部的偏移量：
-/// - 竖屏常规高度下停在底栏上方 [ghostHandleDefaultAboveDock]，避开底部输入区、状态栏与行尾微按钮；
+/// - 竖屏常规高度下停在底栏上方 [ghostHandleDefaultAboveDock]，避开底部输入区与状态栏；
 /// - 弹键盘或横屏导致 [visibleHeight] 变矮时按比例收敛并保留顶部余量，防止顶出可视区。
 double resolveGhostBottomOffset({
   required double dockTop,
@@ -528,7 +496,7 @@ double resolveGhostBottomOffset({
   final maxAbove = math.max(floorAbove, visibleHeight - handleSize - 24.0);
   final proportional = math.max(
     floorAbove,
-    (visibleHeight - handleSize) * 0.42,
+    (visibleHeight - handleSize) * 0.28,
   );
   final above = math.min(ghostHandleDefaultAboveDock, proportional);
   return dockTop + above.clamp(floorAbove, maxAbove);

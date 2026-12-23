@@ -103,7 +103,7 @@ class TerminalRenderer extends LeafRenderObjectWidget {
   final ValueChanged<int>? onContentRows;
 
   /// Posse: 光标所在视口行（从 0 算；隐藏光标 TUI 时回退到最后一行有内容的行）及光标是否可见，
-  /// 用于防误弹键盘热区与行尾自适应微按钮定位（外层可据此区分隐藏重绘闪烁与持久无光标界面）。
+  /// 用于防误弹键盘热区定位（外层可据此区分隐藏重绘闪烁与持久无光标界面）。
   final void Function(int row, bool cursorVisible)? onCursorRow;
 
   const TerminalRenderer({

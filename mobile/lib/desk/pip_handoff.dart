@@ -34,7 +34,7 @@ class DeskWatchBarrier {
 
 final deskWatchBarrier = DeskWatchBarrier();
 
-/// 全屏 [DeskPage] 与终端内 2D PiP 小窗之间的零重连流交接载荷。
+/// 全屏 [DeskPage] 与全局 2D PiP 小窗之间的零重连流交接载荷。
 /// 交接后原持有方不得再调用 `desk.unsubscribe` 或 `receiver.stop`，由接收方接管生命周期。
 class DeskLiveHandoff {
   DeskLiveHandoff({

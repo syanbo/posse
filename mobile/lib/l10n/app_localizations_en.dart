@@ -3950,12 +3950,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get terminalSwitchToDraft => 'Switch to draft';
 
   @override
-  String get terminalInlineEsc => 'Interrupt (Esc)';
-
-  @override
-  String get terminalInlineEnter => 'Send Enter';
-
-  @override
   String get terminalGhostTooltip =>
       'One-hand menu: tap for actions, hold and drag for shortcuts';
 
@@ -3964,9 +3958,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get terminalGhostSessionsEmpty => 'No other active sessions';
-
-  @override
-  String get terminalGhostDesk => 'Desktop';
 
   @override
   String get terminalGhostAttach => 'Attach file';
@@ -4106,9 +4097,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get terminalGhostDeskPipActive => 'PiP active';
-
-  @override
-  String get terminalGhostDeskFull => 'Full desktop';
 
   @override
   String get deskPipTitleVirtual => 'Virtual';

@@ -48,8 +48,8 @@ String radialHintLabel(AppLocalizations l, String hintId) {
 
 /// 终端右侧「小幽灵」双模单手手柄：
 /// - 静止 3 秒后自动淡隐，交互或外部 [wakeSignal] 触发时立刻唤醒；
-/// - 短按：在手柄上方展开 Posse 专属 5 项纵向快捷轨（零重复：切换会话 / 看桌面 / 发图文件 / 看图 / Git 改动）；
-/// - 按住（≥160ms）或按住向左滑出：在全屏 Overlay 展开 7 键上下文弧环，滑回中心安全区松手取消。
+/// - 短按：在手柄上方展开 Posse 专属 5 项纵向快捷轨（切换会话 / 桌面小窗[长按直进全屏] / 发图文件 / 看图 / Git 改动）；
+/// - 按住（≥300ms）或按住向左滑出：在全屏 Overlay 展开 7 键上下文弧环，滑回中心安全区松手取消。
 class TerminalGhostHandle extends StatefulWidget {
   const TerminalGhostHandle({
     super.key,
@@ -59,15 +59,14 @@ class TerminalGhostHandle extends StatefulWidget {
     required this.bottomOffset,
     required this.rightOffset,
     required this.onSwitchSession,
-    required this.onDesk,
     this.onDeskPip,
+    this.onDeskFullscreen,
     this.pipActive = false,
     required this.onAttach,
     required this.onMedia,
     required this.onGit,
     required this.onRadialKey,
     this.onRailOpening,
-    this.onExpandedChanged,
     this.wakeSignal,
   });
 
@@ -77,8 +76,12 @@ class TerminalGhostHandle extends StatefulWidget {
   final double bottomOffset;
   final double rightOffset;
   final VoidCallback onSwitchSession;
-  final VoidCallback onDesk;
+
+  /// 轻点开/关桌面小窗；为空时条目保持原位并置灰。
   final VoidCallback? onDeskPip;
+
+  /// 长按桌面小窗项时直接全屏打开桌面。
+  final VoidCallback? onDeskFullscreen;
   final bool pipActive;
   final VoidCallback? onAttach;
   final VoidCallback onMedia;
@@ -87,9 +90,6 @@ class TerminalGhostHandle extends StatefulWidget {
 
   /// 短按展开 5 项专属轨前回调（用于收起软键盘，避免小屏/横屏下菜单被裁切）。
   final VoidCallback? onRailOpening;
-
-  /// 展开轨或 7 键弧环开启/关闭时通知外层（便于隐藏相邻浮层避免叠压）。
-  final ValueChanged<bool>? onExpandedChanged;
   final Listenable? wakeSignal;
 
   static const handleSize = 40.0;
@@ -107,14 +107,6 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
   var _dimmed = false;
   var _railOpen = false;
   var _radialOpen = false;
-  var _lastExpanded = false;
-
-  void _notifyExpanded() {
-    final expanded = _railOpen || _radialOpen;
-    if (expanded == _lastExpanded) return;
-    _lastExpanded = expanded;
-    widget.onExpandedChanged?.call(expanded);
-  }
   var _hoveredIdx = -1;
   var _everLeftCancel = false;
   int? _activePointer;
@@ -170,7 +162,6 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
   void _closeRail() {
     if (!_railOpen) return;
     setState(() => _railOpen = false);
-    _notifyExpanded();
     _armIdle();
   }
 
@@ -217,7 +208,6 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
       _railOpen = false;
       _radialOpen = true;
     });
-    _notifyExpanded();
     _insertRadialOverlay();
   }
 
@@ -250,7 +240,6 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
       _dimmed = false;
       _railOpen = next;
     });
-    _notifyExpanded();
     if (!next) _armIdle();
   }
 
@@ -310,7 +299,6 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
         _radialOpen = false;
         _hoveredIdx = -1;
       });
-      _notifyExpanded();
       if (idx >= 0 && idx < keys.length) {
         _armIdle();
         HapticFeedback.mediumImpact();
@@ -338,7 +326,6 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
         _radialOpen = false;
         _hoveredIdx = -1;
       });
-      _notifyExpanded();
     }
     _armIdle();
   }
@@ -438,25 +425,23 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
                               ),
                               const SizedBox(height: 8),
                               _GhostRailItem(
-                                key: const Key('terminal-ghost-desk'),
-                                icon: Reicons.desktop,
-                                label: widget.onDeskPip != null
-                                    ? l.terminalGhostDeskFull
-                                    : l.terminalGhostDesk,
-                                onTap: () => _runAction(widget.onDesk),
+                                key: const Key('terminal-ghost-desk-pip'),
+                                icon: Reicons.window,
+                                label: widget.pipActive
+                                    ? l.terminalGhostDeskPipActive
+                                    : l.terminalGhostDeskPip,
+                                enabled: widget.onDeskPip != null,
+                                highlighted: widget.pipActive,
+                                onTap: widget.onDeskPip != null
+                                    ? () => _runAction(widget.onDeskPip)
+                                    : null,
+                                onLongPress: widget.onDeskFullscreen != null
+                                    ? () {
+                                        HapticFeedback.mediumImpact();
+                                        _runAction(widget.onDeskFullscreen);
+                                      }
+                                    : null,
                               ),
-                              if (widget.onDeskPip case final openPip?) ...[
-                                const SizedBox(height: 8),
-                                _GhostRailItem(
-                                  key: const Key('terminal-ghost-desk-pip'),
-                                  icon: Reicons.window,
-                                  label: widget.pipActive
-                                      ? l.terminalGhostDeskPipActive
-                                      : l.terminalGhostDeskPip,
-                                  highlighted: widget.pipActive,
-                                  onTap: () => _runAction(openPip),
-                                ),
-                              ],
                               const SizedBox(height: 8),
                               _GhostRailItem(
                                 key: const Key('terminal-ghost-sessions'),
@@ -535,6 +520,7 @@ class _GhostRailItem extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.onLongPress,
     this.enabled = true,
     this.highlighted = false,
   });
@@ -542,23 +528,26 @@ class _GhostRailItem extends StatelessWidget {
   final ReiconData icon;
   final String label;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final bool enabled;
   final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
+    final active = enabled && highlighted;
     final fg = !enabled
         ? c.faint
-        : highlighted
+        : active
         ? c.accent
         : c.text;
-    final bg = highlighted ? c.tint : c.raised;
+    final bg = active ? c.tint : c.raised;
     return Opacity(
       opacity: enabled ? 1.0 : 0.5,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -570,6 +559,7 @@ class _GhostRailItem extends StatelessWidget {
               child: InkWell(
                 borderRadius: BorderRadius.circular(Rd.button),
                 onTap: onTap,
+                onLongPress: onLongPress,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -595,6 +585,7 @@ class _GhostRailItem extends StatelessWidget {
               child: InkWell(
                 customBorder: const CircleBorder(),
                 onTap: onTap,
+                onLongPress: onLongPress,
                 child: SizedBox(
                   width: TerminalGhostHandle.handleSize,
                   height: TerminalGhostHandle.handleSize,

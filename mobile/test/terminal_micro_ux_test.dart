@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
-import 'package:posse_mobile/terminal/inline_action_pill.dart';
 import 'package:posse_mobile/terminal/terminal_ghost_handle.dart';
 import 'package:posse_mobile/terminal/terminal_micro_ux.dart';
 import 'package:posse_mobile/ui/theme.dart';
-import 'package:posse_mobile/ui/widgets.dart';
 
 Widget _wrap(Widget child) => MaterialApp(
   locale: const Locale('zh'),
@@ -106,135 +104,6 @@ void main() {
     });
   });
 
-  group('InlineActionPill 逻辑与组件', () {
-    test('resolveInlineActionKind 与 shouldShowInlineAction', () {
-      expect(
-        resolveInlineActionKind(
-          agentState: AgentState.working,
-          typingActive: false,
-        ),
-        InlineActionKind.esc,
-      );
-      expect(
-        resolveInlineActionKind(
-          agentState: AgentState.idle,
-          typingActive: true,
-        ),
-        InlineActionKind.esc,
-      );
-      expect(
-        resolveInlineActionKind(
-          agentState: AgentState.idle,
-          typingActive: false,
-        ),
-        InlineActionKind.enter,
-      );
-
-      expect(
-        shouldShowInlineAction(
-          keyboardUp: false,
-          agentState: AgentState.idle,
-          ended: false,
-          hasSelection: false,
-        ),
-        isTrue,
-      );
-      expect(
-        shouldShowInlineAction(
-          keyboardUp: true,
-          agentState: AgentState.idle,
-          ended: false,
-          hasSelection: false,
-        ),
-        isFalse,
-      );
-      expect(
-        shouldShowInlineAction(
-          keyboardUp: true,
-          agentState: AgentState.working,
-          ended: false,
-          hasSelection: false,
-        ),
-        isTrue,
-      );
-      expect(
-        shouldShowInlineAction(
-          keyboardUp: false,
-          agentState: AgentState.working,
-          ended: false,
-          hasSelection: true,
-        ),
-        isFalse,
-      );
-      expect(
-        shouldShowInlineAction(
-          keyboardUp: false,
-          agentState: AgentState.idle,
-          ended: false,
-          hasSelection: false,
-          painted: false,
-        ),
-        isFalse,
-      );
-      expect(
-        shouldShowInlineAction(
-          keyboardUp: false,
-          agentState: AgentState.idle,
-          ended: false,
-          hasSelection: false,
-          atBottom: false,
-        ),
-        isFalse,
-      );
-    });
-
-    testWidgets('点击 Esc / Enter 微按钮触发回调，隐藏态不响应点击', (tester) async {
-      var taps = 0;
-      await tester.pumpWidget(
-        _wrap(
-          Stack(
-            children: [
-              InlineActionPill(
-                kind: InlineActionKind.esc,
-                visible: true,
-                top: 40,
-                right: 20,
-                onPressed: () => taps++,
-              ),
-            ],
-          ),
-        ),
-      );
-      expect(find.text('Esc ⎋'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('terminal-inline-action-pill')));
-      await tester.pump();
-      expect(taps, 1);
-
-      await tester.pumpWidget(
-        _wrap(
-          Stack(
-            children: [
-              InlineActionPill(
-                kind: InlineActionKind.enter,
-                visible: false,
-                top: 40,
-                right: 20,
-                onPressed: () => taps++,
-              ),
-            ],
-          ),
-        ),
-      );
-      expect(find.text('Enter ↵'), findsOneWidget);
-      await tester.tap(
-        find.byKey(const Key('terminal-inline-action-pill')),
-        warnIfMissed: false,
-      );
-      await tester.pump();
-      expect(taps, 1);
-    });
-  });
-
   group('7 键上下文快捷键弧环与小幽灵手柄', () {
     test('所有 Agent 映射均为 7 键且中轴固定在索引 3 与 4，Claude 保留 ⚡ 插队键', () {
       for (final agent in [
@@ -288,9 +157,13 @@ void main() {
       }
     });
 
-    testWidgets('短按小幽灵展开 5 项专属轨，纯 shell 自动隐藏看图', (tester) async {
+    testWidgets('短按小幽灵展开 5 项专属轨（桌面仅保留小窗，长按直进全屏、断连置灰），纯 shell 自动隐藏看图', (
+      tester,
+    ) async {
       var switched = 0;
       var mediaOpened = 0;
+      var pipTapped = 0;
+      var fullLongPressed = 0;
       await tester.pumpWidget(
         _wrap(
           TerminalGhostHandle(
@@ -300,7 +173,8 @@ void main() {
             bottomOffset: 80,
             rightOffset: 12,
             onSwitchSession: () => switched++,
-            onDesk: () {},
+            onDeskPip: () => pipTapped++,
+            onDeskFullscreen: () => fullLongPressed++,
             onAttach: () {},
             onMedia: () => mediaOpened++,
             onGit: () {},
@@ -312,17 +186,30 @@ void main() {
       await tester.tap(find.byKey(const Key('terminal-ghost-handle')));
       await tester.pump();
       expect(find.byKey(const Key('terminal-ghost-sessions')), findsOneWidget);
-      expect(find.byKey(const Key('terminal-ghost-desk')), findsOneWidget);
+      expect(find.byKey(const Key('terminal-ghost-desk')), findsNothing);
+      expect(find.byKey(const Key('terminal-ghost-desk-pip')), findsOneWidget);
       expect(find.byKey(const Key('terminal-ghost-attach')), findsOneWidget);
       expect(find.byKey(const Key('terminal-ghost-media')), findsOneWidget);
       expect(find.byKey(const Key('terminal-ghost-git')), findsOneWidget);
 
+      await tester.tap(find.byKey(const Key('terminal-ghost-desk-pip')));
+      await tester.pump();
+      expect(pipTapped, 1);
+
+      await tester.tap(find.byKey(const Key('terminal-ghost-handle')));
+      await tester.pump();
+      await tester.longPress(find.byKey(const Key('terminal-ghost-desk-pip')));
+      await tester.pump();
+      expect(fullLongPressed, 1);
+
+      await tester.tap(find.byKey(const Key('terminal-ghost-handle')));
+      await tester.pump();
       await tester.tap(find.byKey(const Key('terminal-ghost-media')));
       await tester.pump();
       expect(mediaOpened, 1);
       expect(find.byKey(const Key('terminal-ghost-sessions')), findsNothing);
 
-      // 纯 shell（showMedia == false）隐藏看图项
+      // 纯 shell（showMedia == false）隐藏看图项；断连时桌面小窗保留原位置灰不响应
       await tester.pumpWidget(
         _wrap(
           TerminalGhostHandle(
@@ -332,7 +219,8 @@ void main() {
             bottomOffset: 80,
             rightOffset: 12,
             onSwitchSession: () => switched++,
-            onDesk: () {},
+            onDeskPip: null,
+            onDeskFullscreen: null,
             onAttach: () {},
             onMedia: () => mediaOpened++,
             onGit: () {},
@@ -343,6 +231,10 @@ void main() {
       await tester.tap(find.byKey(const Key('terminal-ghost-handle')));
       await tester.pump();
       expect(find.byKey(const Key('terminal-ghost-media')), findsNothing);
+      expect(find.byKey(const Key('terminal-ghost-desk-pip')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('terminal-ghost-desk-pip')));
+      await tester.pump();
+      expect(pipTapped, 1);
       await tester.tap(find.byKey(const Key('terminal-ghost-sessions')));
       await tester.pump();
       expect(switched, 1);
@@ -362,7 +254,7 @@ void main() {
             bottomOffset: 90,
             rightOffset: 16,
             onSwitchSession: () {},
-            onDesk: () {},
+            onDeskPip: () {},
             onAttach: () {},
             onMedia: () {},
             onGit: () {},
@@ -418,7 +310,7 @@ void main() {
     });
 
     test('resolveGhostBottomOffset 常规视口抬离底栏避开输入区，矮视口按比例收敛', () {
-      // 常规竖屏（无键盘，可见区 600pt）：抬高 148pt 越过底部 CLI 输入框与行尾按钮
+      // 常规竖屏（无键盘，可见区 600pt）：抬高 88pt 刚好越过底部 CLI 输入框与状态栏
       expect(
         resolveGhostBottomOffset(dockTop: 130, visibleHeight: 600),
         130 + ghostHandleDefaultAboveDock,
