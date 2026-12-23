@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoScrollbar;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -458,3 +459,24 @@ ThemeData posseTheme(Brightness brightness) {
 bool reduceMotionOf(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
     View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
+
+/// 全应用统一的 iOS 风格竖向滚动条：
+/// Flutter 默认在 iOS / Android 手机端不渲染滚动条；通过 [ScrollBehavior] 统一给所有竖向可滚页面与弹层
+/// 挂载 [CupertinoScrollbar]，横向滚动（芯片条、代码横滑、PageView 等）与自带滚动条的终端视图不受影响。
+class PosseScrollBehavior extends MaterialScrollBehavior {
+  const PosseScrollBehavior();
+
+  @override
+  Widget buildScrollbar(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    if (axisDirectionToAxis(details.direction) == Axis.horizontal) {
+      return child;
+    }
+    final controller = details.controller;
+    if (controller == null) return child;
+    return CupertinoScrollbar(controller: controller, child: child);
+  }
+}

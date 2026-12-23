@@ -1632,40 +1632,52 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                             scrolled();
                             return false;
                           },
-                          child: ListViewObserver(
-                            controller: observer,
-                            child: ListView.builder(
-                              controller: scroll,
-                              keyboardDismissBehavior:
-                                  ScrollViewKeyboardDismissBehavior.onDrag,
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              itemCount: items.length,
-                              itemBuilder: (_, i) {
-                                final it = items[i];
-                                return switch (it.kind) {
-                                  DiscFeedItemKind.older => EarlierRow(
-                                    loading: state.loading,
-                                    onLoad: earlier,
+                          child: Builder(
+                            // 取 SideSafe 之后的 context，避免把已消费的 top/left/right 安全区重新注回滚动条
+                            builder: (innerContext) => MediaQuery.removePadding(
+                              context: innerContext,
+                              removeBottom: true,
+                              child: ListViewObserver(
+                                controller: observer,
+                                child: ListView.builder(
+                                  controller: scroll,
+                                  keyboardDismissBehavior:
+                                      ScrollViewKeyboardDismissBehavior.onDrag,
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 8,
                                   ),
-                                  DiscFeedItemKind.newer => Center(
-                                    child: TextButton(
-                                      onPressed: () =>
-                                          state.page(after: state.last),
-                                      child: Text(l.discLater),
-                                    ),
-                                  ),
-                                  DiscFeedItemKind.turnDivider =>
-                                    turnDividerRow(it.turn!),
-                                  DiscFeedItemKind.chatterGroup =>
-                                    chatterGroupRow(it),
-                                  DiscFeedItemKind.execLeft => agentExecRow(
-                                    it.msg!,
-                                    it.execs,
-                                  ),
-                                  DiscFeedItemKind.message => message(it.msg!),
-                                };
-                              },
+                                  itemCount: items.length,
+                                  itemBuilder: (_, i) {
+                                    final it = items[i];
+                                    return switch (it.kind) {
+                                      DiscFeedItemKind.older => EarlierRow(
+                                        loading: state.loading,
+                                        onLoad: earlier,
+                                      ),
+                                      DiscFeedItemKind.newer => Center(
+                                        child: TextButton(
+                                          onPressed: () =>
+                                              state.page(after: state.last),
+                                          child: Text(l.discLater),
+                                        ),
+                                      ),
+                                      DiscFeedItemKind.turnDivider =>
+                                        turnDividerRow(it.turn!),
+                                      DiscFeedItemKind.chatterGroup =>
+                                        chatterGroupRow(it),
+                                      DiscFeedItemKind.execLeft => agentExecRow(
+                                        it.msg!,
+                                        it.execs,
+                                      ),
+                                      DiscFeedItemKind.message => message(
+                                        it.msg!,
+                                      ),
+                                    };
+                                  },
+                                ),
+                              ),
                             ),
                           ),
                         ),

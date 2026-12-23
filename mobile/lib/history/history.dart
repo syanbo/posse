@@ -812,22 +812,26 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
                         ),
                       ),
                     )
-                  : SelectionArea(
-                      child: Scrollbar(
-                        controller: _scroll,
-                        // 倒着排：一打开就在最新的消息，往上翻到头自动读更早的
-                        child: ListView.builder(
-                          controller: _scroll,
-                          reverse: true,
-                          padding: const EdgeInsets.fromLTRB(0, 8, 0, 24),
-                          itemCount: rowKeys.length,
-                          findChildIndexCallback: (key) =>
-                              key is ValueKey<String>
-                              ? rowIndex[key.value]
-                              : null,
-                          itemBuilder: (context, index) => KeyedSubtree(
-                            key: ValueKey(rowKeys[index]),
-                            child: _row(index, entries, s.agent),
+                  : Builder(
+                      // 取 SideSafe 之后的 context，避免把已消费的 top/left/right 安全区重新注回滚动条
+                      builder: (innerContext) => MediaQuery.removePadding(
+                        context: innerContext,
+                        removeBottom: true,
+                        child: SelectionArea(
+                          // 倒着排：一打开就在最新的消息，往上翻到头自动读更早的
+                          child: ListView.builder(
+                            controller: _scroll,
+                            reverse: true,
+                            padding: const EdgeInsets.fromLTRB(0, 8, 0, 24),
+                            itemCount: rowKeys.length,
+                            findChildIndexCallback: (key) =>
+                                key is ValueKey<String>
+                                ? rowIndex[key.value]
+                                : null,
+                            itemBuilder: (context, index) => KeyedSubtree(
+                              key: ValueKey(rowKeys[index]),
+                              child: _row(index, entries, s.agent),
+                            ),
                           ),
                         ),
                       ),

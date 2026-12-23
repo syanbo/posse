@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/cupertino.dart' show CupertinoScrollbar;
 import 'package:flutter/material.dart';
 
 import 'theme.dart';
@@ -30,7 +31,7 @@ int codeColumns(String line) {
 ///
 /// 每行是单独的文字，选中复制时行之间没有换行；[itemBuilder] 给除最后一行外的行
 /// 末尾补上 `\n`，并用 `maxLines: 1` 只画第一行。
-class CodeLines extends StatelessWidget {
+class CodeLines extends StatefulWidget {
   const CodeLines({
     super.key,
     required this.columns,
@@ -56,6 +57,19 @@ class CodeLines extends StatelessWidget {
   final Widget? prototype;
 
   @override
+  State<CodeLines> createState() => _CodeLinesState();
+}
+
+class _CodeLinesState extends State<CodeLines> {
+  final _vertical = ScrollController();
+
+  @override
+  void dispose() {
+    _vertical.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final cell = _cellWidth(
       codeStyle(PosseColors.of(context)),
@@ -64,22 +78,38 @@ class CodeLines extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ...header,
+        ...widget.header,
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, box) => SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: SizedBox(
-                // 每行都铺到最长那一行，底色横着滑过去右边是齐的
-                width: math.max(box.maxWidth, extra + columns * cell),
-                child: ListView.builder(
-                  padding: const EdgeInsets.only(top: 8, bottom: 32),
-                  itemCount: itemCount,
-                  // 样子行也在树里，不排除的话复制时会多出一份第一行
-                  prototypeItem: prototype == null
-                      ? null
-                      : SelectionContainer.disabled(child: prototype!),
-                  itemBuilder: itemBuilder,
+          // 竖向滚动条固定贴在视口右边，不随内层超宽代码横向滚出屏幕
+          child: CupertinoScrollbar(
+            controller: _vertical,
+            notificationPredicate: (n) => n.metrics.axis == Axis.vertical,
+            child: LayoutBuilder(
+              builder: (context, box) => SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  // 每行都铺到最长那一行，底色横着滑过去右边是齐的
+                  width: math.max(
+                    box.maxWidth,
+                    widget.extra + widget.columns * cell,
+                  ),
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(
+                      context,
+                    ).copyWith(scrollbars: false),
+                    child: ListView.builder(
+                      controller: _vertical,
+                      padding: const EdgeInsets.only(top: 8, bottom: 32),
+                      itemCount: widget.itemCount,
+                      // 样子行也在树里，不排除的话复制时会多出一份第一行
+                      prototypeItem: widget.prototype == null
+                          ? null
+                          : SelectionContainer.disabled(
+                              child: widget.prototype!,
+                            ),
+                      itemBuilder: widget.itemBuilder,
+                    ),
+                  ),
                 ),
               ),
             ),

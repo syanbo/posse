@@ -1004,35 +1004,44 @@ class _ChatScreenState extends State<ChatScreen> {
                           if (n.dragDetails != null) _stick = false;
                           return false;
                         },
-                        child: SelectionArea(
-                          child: Scrollbar(
-                            controller: _scroll,
-                            child: ListViewObserver(
-                              controller: _observer,
-                              child: ListView.builder(
-                                controller: _scroll,
-                                reverse: true,
-                                keyboardDismissBehavior:
-                                    ScrollViewKeyboardDismissBehavior.onDrag,
-                                physics: _listPhysics(context),
-                                padding: const EdgeInsets.fromLTRB(0, 8, 0, 24),
-                                // 下标 0 是视觉底部。还有更早的消息时，列表最上面多一行。
-                                // 行按身份认（rowKeys）：展开着的工具组不会在别的行插进来时收起
-                                itemCount: rowKeys.length,
-                                findChildIndexCallback: (key) =>
-                                    key is ValueKey<String>
-                                    ? rowIndex[key.value]
-                                    : null,
-                                itemBuilder: (context, index) => KeyedSubtree(
-                                  key: ValueKey(rowKeys[index]),
-                                  child: _row(
-                                    c,
-                                    index,
-                                    working: working,
-                                    draft: draft,
-                                    echoes: echoes,
-                                    entries: entries,
-                                    settings: settings,
+                        child: Builder(
+                          // 取 SideSafe 之后的 context，避免把已消费的 top/left/right 安全区重新注回滚动条
+                          builder: (innerContext) => MediaQuery.removePadding(
+                            context: innerContext,
+                            removeBottom: true,
+                            child: SelectionArea(
+                              child: ListViewObserver(
+                                controller: _observer,
+                                child: ListView.builder(
+                                  controller: _scroll,
+                                  reverse: true,
+                                  keyboardDismissBehavior:
+                                      ScrollViewKeyboardDismissBehavior.onDrag,
+                                  physics: _listPhysics(context),
+                                  padding: const EdgeInsets.fromLTRB(
+                                    0,
+                                    8,
+                                    0,
+                                    24,
+                                  ),
+                                  // 下标 0 是视觉底部。还有更早的消息时，列表最上面多一行。
+                                  // 行按身份认（rowKeys）：展开着的工具组不会在别的行插进来时收起
+                                  itemCount: rowKeys.length,
+                                  findChildIndexCallback: (key) =>
+                                      key is ValueKey<String>
+                                      ? rowIndex[key.value]
+                                      : null,
+                                  itemBuilder: (context, index) => KeyedSubtree(
+                                    key: ValueKey(rowKeys[index]),
+                                    child: _row(
+                                      c,
+                                      index,
+                                      working: working,
+                                      draft: draft,
+                                      echoes: echoes,
+                                      entries: entries,
+                                      settings: settings,
+                                    ),
                                   ),
                                 ),
                               ),

@@ -103,6 +103,7 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
     return MaterialApp(
       title: 'Posse',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const PosseScrollBehavior(),
       navigatorKey: _navigator,
       navigatorObservers: [_keyboard],
       locale: chosenLocale(widget.model.settings.language),

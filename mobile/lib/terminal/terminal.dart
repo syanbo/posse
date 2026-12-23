@@ -1966,7 +1966,13 @@ class _TerminalScreenState extends State<TerminalScreen>
                         }
                         return false;
                       },
-                      child: _terminalArea(c),
+                      child: ScrollConfiguration(
+                        // 终端自带避让选区把手与备用屏感知的 TerminalScrollbar，关闭全局自动滚动条避免双重叠加。
+                        behavior: ScrollConfiguration.of(
+                          context,
+                        ).copyWith(scrollbars: false),
+                        child: _terminalArea(c),
+                      ),
                     ),
                   ),
                 ),
