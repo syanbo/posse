@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.97
+
+- 全面扩展 CLI 自动化能力与权限门禁：补齐本地技能与 Agent MCP/记忆/指令管理、全局 `--host` 远端白名单代理（含直连主机添加、远程唤醒及网页/应用控制）、讨论与直聊等待（`discussion.wait` / `bot chat send --wait`）、`events.subscribe` 实时事件流以及 `posse guide` / `posse-cli` 引导技能；统一 `permission` 命令并增加审批门禁，禁止托管终端子进程将机器人或直聊提权至 `skip`。
+- 升级桌面端工作区与日常操作体验：右侧栏新增工作区指令与记忆管理，底栏新增常用提示词片段浮层与终端安全发送，会话与终端右键菜单支持调用 `posse-rename` 技能重命名；重构侧栏机器人平铺网格布局，精简移除机器人技能绑定及侧栏端口胶囊/单轮耗时，补齐 macOS 相机与麦克风权限及 Hardened Runtime entitlements，修复机器人未读红点与后台终端角标残留及 Grok 原生回复思考泄漏问题。
+- 升级官方设备插件（`posse.ios` 0.2.5、`posse.android` 0.2.3）：iOS 插件新增模拟器 DTUHID XPC 输入通道与连接池、`crashes` 崩溃堆栈解析及 `launch` 环境变量注入/冷重启，增强 Agent 操作准确度（Auto-Settle、`scroll-to`、遮挡标记、模拟器 alert、`perform`、多机并发与无头 observe 及真机 Runner 稳定性）；Android 插件对齐原画默认投屏画质并扩容 SHM 与安全回退。
+- 优化远程桌面传输与多端体验（配合手机端 `0.1.68`）：优化输入防争抢唤醒与静止 300ms 峰值清晰补帧，新增数据校准的 5G 锯齿抖动豁免并对齐拥塞档位语义，补充四端共享二进制协议 Golden Vectors 校验与码控排队延迟诊断日志。
+
+### English
+
+- Expanded CLI automation and permission guards: added local skill and Agent MCP/memory/instructions asset commands, global `--host` remote proxy with daemon allowlisting (plus direct host add, remote wake, and web/app control), level-triggered `discussion.wait` and `bot chat send --wait`, real-time `events.subscribe` streams, and `posse guide` / `posse-cli` onboarding; unified `permission` commands with approval gates and blocked managed terminal subprocesses from escalating bots or direct chats to `skip`.
+- Upgraded desktop workspace workflows and reliability: added workspace instructions and memory management to the right sidebar, a bottom-bar prompt snippets popover with safe terminal send, and right-click `posse-rename` skill renaming; redesigned sidebar bots into a flat grid, removed unused bot skill bindings and sidebar port/turn-timer pills, declared macOS camera/microphone permissions and Hardened Runtime entitlements, and fixed sticky bot/terminal unread badges and Grok native reply reasoning leaks.
+- Upgraded official device plugins (`posse.ios` 0.2.5, `posse.android` 0.2.3): iOS adds the Simulator DTUHID XPC input transport and connection pool, Simulator crash list and stack symbolication, `launch` env-var injection and cold restart, and higher Agent accuracy (Auto-Settle, `scroll-to`, occlusion markers, Simulator alerts, `perform`, concurrent/headless observe, and physical Runner stability); Android aligns original-quality default mirroring with expanded SHM and safe fallback.
+- Improved Remote Desk streaming and cross-device fidelity (paired with mobile `0.1.68`): refined input wake anti-contention and 300ms still-frame peak clarity refresh, added calibrated 5G sawtooth jitter exemption aligned with congestion tiers, and introduced four-platform binary protocol Golden Vectors and rate-control queue-delay diagnostics.
+
 ## 0.1.96
 
 - 新增手机比例虚拟显示器与远程桌面体验升级（配合手机端 `0.1.67`）：支持 120Hz 虚拟屏、原地快旋重配、按窗口 ID 精准移入 Mac 虚拟屏与 AX 窗口匹配，修复移入空桌面、最小宽度报错与退出竞态；配合移动端新增虚拟屏面板、终端 2D 桌面小窗悬浮、底部移窗/聚焦搜索胶囊与多显示器切换保留策略。
