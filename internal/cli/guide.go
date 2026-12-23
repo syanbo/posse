@@ -14,17 +14,17 @@ Posse hosts managed terminals, workspaces, multi-agent tasks, discussions, bots,
 All commands accept --json and -h/--help.
 
 Discover domain guides on demand:
-  posse guide tasks          Coordinate worker agents with posse task
-  posse guide discussions    Discussions, squads, waiting, and bot 1:1 chats
-  posse guide bots           Global bots, memory, soul, discovery, and generation
-  posse guide terminals      Terminal lifecycle, snapshots, and cheatsheets
-  posse guide permissions    Inspect pending permission holds (human-only approval)
-  posse guide schedules      Recurring scheduled background tasks
-  posse guide lark           Feishu/Lark gateway status, chats, and drafts
-  posse guide remote         SSH/Direct hosts, Wake-on-LAN, and --host routing
-  posse guide web            Drive embedded browser tabs and select window views
-  posse guide events         Stream real-time daemon events as NDJSON
-  posse guide assets         Inspect local skills, MCP configs, memory, and instructions
+  posse agent guide tasks          Coordinate worker agents with posse task
+  posse agent guide discussions    Discussions, squads, waiting, and bot 1:1 chats
+  posse agent guide bots           Global bots, memory, soul, discovery, and generation
+  posse agent guide terminals      Terminal lifecycle, snapshots, and cheatsheets
+  posse agent guide permissions    Inspect pending permission holds (human-only approval)
+  posse agent guide schedules      Recurring scheduled background tasks
+  posse agent guide lark           Feishu/Lark gateway status, chats, and drafts
+  posse agent guide remote         SSH/Direct hosts, Wake-on-LAN, and --host routing
+  posse agent guide web            Drive embedded browser tabs and select window views
+  posse agent guide events         Stream real-time daemon events as NDJSON
+  posse agent guide assets         Inspect local skills, MCP configs, memory, and instructions
 `,
 	"tasks": `# Posse Tasks Guide
 
@@ -43,10 +43,10 @@ Quick reference:
 	"discussions": `# Posse Discussions & Squads Guide
 
 Squads:
-  posse squad list | presets
-  posse squad save [--id ID] --name N [--mode free|pipeline|parallel] --bot B... [--lead B] [--auto-handoff]
-  posse squad launch <squad> --workspace W [--title T] [--isolate-worktrees]
-  posse squad rm <squad>
+  posse bot squad list | presets
+  posse bot squad save [--id ID] --name N [--mode free|pipeline|parallel] --bot B... [--lead B] [--auto-handoff]
+  posse bot squad launch <squad> --workspace W [--title T] [--isolate-worktrees]
+  posse bot squad rm <squad>
 
 Discussions:
   posse discussion list | create | show <d> | update <d> [--title T] [--description D]
@@ -93,9 +93,9 @@ Bot 1:1 chats:
 Only Claude PermissionRequest and Antigravity PreToolUse hooks enter the permission hold queue (default 3m timeout before falling back to TUI).
 Approving or denying permissions is human-only; calls from managed agent terminals are rejected by the daemon.
 
-  posse permission list [--terminal T] [--resolved]
-  posse permission allow <permId> [--session]
-  posse permission deny <permId>
+  posse agent permission list [--terminal T] [--resolved]
+  posse agent permission allow <permId> [--session]
+  posse agent permission deny <permId>
 `,
 	"schedules": `# Posse Schedules Guide
 
@@ -148,17 +148,17 @@ Window and tab controls:
 	"events": `# Posse Real-Time Events Guide
 
 Stream daemon events as NDJSON (supports resume via --since and bounded capture via --limit/--timeout):
-  posse events --json
-  posse events --topic discussion,task,permission --since 42 --json
-  posse events --topic terminal --resource t_123456 --limit 5 --timeout 30s --json
+  posse daemon events --json
+  posse daemon events --topic discussion,task,permission --since 42 --json
+  posse daemon events --topic terminal --resource t_123456 --limit 5 --timeout 30s --json
 
 If a consumer falls behind or --since predates the ring buffer, the stream emits a {"topic":"system","kind":"resync"} frame; re-fetch snapshots before continuing.
 `,
 	"assets": `# Posse Local Agent Assets Guide
 
-  posse skill list [--dir D] [--agent A]
-  posse skill posse-status
-  posse skill posse-install [--name N]... [--claude|--no-claude]
+  posse agent skill list [--dir D] [--agent A]
+  posse agent skill posse-status
+  posse agent skill posse-install [--name N]... [--claude|--no-claude]
   posse agent mcp list [--dir D]
   posse agent memory list [--dir D] | read <path|id> | create --agent claude|grok --slug S [--dir D]
   posse agent instructions list [--dir D] | read <path|name> | create --kind KIND [--dir D] [--rule NAME]
@@ -166,12 +166,12 @@ If a consumer falls behind or --since predates the ring buffer, the stream emits
 }
 
 func cmdGuide(e *env, args []string) error {
-	pos, err := parse(flag.NewFlagSet("guide", flag.ContinueOnError), args)
+	pos, err := parse(flag.NewFlagSet("agent guide", flag.ContinueOnError), args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 1 {
-		return fmt.Errorf("usage: posse guide [<topic>]")
+		return fmt.Errorf("usage: posse agent guide [<topic>]")
 	}
 	topic := "overview"
 	if len(pos) == 1 {

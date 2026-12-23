@@ -18,18 +18,18 @@ func TestPhaseFLocalAssetsCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. skill posse-status & posse-install & skill list
-	code, out, errOut := runCLI(t, posseHome, "skill", "posse-status", "--json")
+	// 1. agent skill posse-status & posse-install & agent skill list
+	code, out, errOut := runCLI(t, posseHome, "agent", "skill", "posse-status", "--json")
 	if code != 0 {
-		t.Fatalf("skill posse-status failed (%d): %s %s", code, out, errOut)
+		t.Fatalf("agent skill posse-status failed (%d): %s %s", code, out, errOut)
 	}
-	code, out, errOut = runCLI(t, posseHome, "skill", "posse-install", "--no-claude", "--json")
+	code, out, errOut = runCLI(t, posseHome, "agent", "skill", "posse-install", "--no-claude", "--json")
 	if code != 0 {
-		t.Fatalf("skill posse-install failed (%d): %s %s", code, out, errOut)
+		t.Fatalf("agent skill posse-install failed (%d): %s %s", code, out, errOut)
 	}
-	code, out, errOut = runCLI(t, posseHome, "skill", "list", "--dir", projDir, "--json")
+	code, out, errOut = runCLI(t, posseHome, "agent", "skill", "list", "--dir", projDir, "--json")
 	if code != 0 || !strings.Contains(out, "posse-tasks") {
-		t.Fatalf("skill list expected posse-tasks (%d): out=%s err=%s", code, out, errOut)
+		t.Fatalf("agent skill list expected posse-tasks (%d): out=%s err=%s", code, out, errOut)
 	}
 
 	// 2. agent mcp list (只读扫描)

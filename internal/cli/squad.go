@@ -10,12 +10,12 @@ import (
 )
 
 func cmdSquadList(e *env, args []string) error {
-	pos, err := parse(flag.NewFlagSet("squad list", flag.ContinueOnError), args)
+	pos, err := parse(flag.NewFlagSet("bot squad list", flag.ContinueOnError), args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse squad list")
+		return fmt.Errorf("usage: posse bot squad list")
 	}
 	var out struct {
 		Squads []store.Squad `json:"squads"`
@@ -25,7 +25,7 @@ func cmdSquadList(e *env, args []string) error {
 	}
 	return e.emit(out, func() {
 		if len(out.Squads) == 0 {
-			fmt.Fprintln(e.out, "(no squads configured; run `posse squad presets` or `posse squad save --name <name> --bot <bot>...`)")
+			fmt.Fprintln(e.out, "(no squads configured; run `posse bot squad presets` or `posse bot squad save --name <name> --bot <bot>...`)")
 			return
 		}
 		for _, sq := range out.Squads {
@@ -42,12 +42,12 @@ func cmdSquadList(e *env, args []string) error {
 }
 
 func cmdSquadPresets(e *env, args []string) error {
-	pos, err := parse(flag.NewFlagSet("squad presets", flag.ContinueOnError), args)
+	pos, err := parse(flag.NewFlagSet("bot squad presets", flag.ContinueOnError), args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse squad presets")
+		return fmt.Errorf("usage: posse bot squad presets")
 	}
 	var out struct {
 		Added  []store.Squad `json:"added"`
@@ -71,7 +71,7 @@ func cmdSquadPresets(e *env, args []string) error {
 
 // cmdSquadSave 创建或更新小队模板；传入 --id 时先拉取现有配置按显式旗标合并再整对象写回（并发写入以最后一次为准）。
 func cmdSquadSave(e *env, args []string) error {
-	fs := flag.NewFlagSet("squad save", flag.ContinueOnError)
+	fs := flag.NewFlagSet("bot squad save", flag.ContinueOnError)
 	id := fs.String("id", "", "existing squad ID to update")
 	name := fs.String("name", "", "squad display name")
 	desc := fs.String("desc", "", "squad description")
@@ -85,7 +85,7 @@ func cmdSquadSave(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse squad save [--id ID] --name N [--desc D] [--mode free|pipeline|parallel] --bot B... [--lead B] [--auto-handoff]")
+		return fmt.Errorf("usage: posse bot squad save [--id ID] --name N [--desc D] [--mode free|pipeline|parallel] --bot B... [--lead B] [--auto-handoff]")
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -139,7 +139,7 @@ func cmdSquadSave(e *env, args []string) error {
 		params["autoHandoff"] = cur.AutoHandoff
 	} else {
 		if strings.TrimSpace(*name) == "" || len(bots) == 0 {
-			return fmt.Errorf("usage: posse squad save [--id ID] --name N [--desc D] [--mode free|pipeline|parallel] --bot B... [--lead B] [--auto-handoff]")
+			return fmt.Errorf("usage: posse bot squad save [--id ID] --name N [--desc D] [--mode free|pipeline|parallel] --bot B... [--lead B] [--auto-handoff]")
 		}
 		params["name"] = *name
 		params["description"] = *desc
@@ -159,15 +159,15 @@ func cmdSquadSave(e *env, args []string) error {
 }
 
 func cmdSquadRm(e *env, args []string) error {
-	pos, err := parse(flag.NewFlagSet("squad rm", flag.ContinueOnError), args)
+	pos, err := parse(flag.NewFlagSet("bot squad rm", flag.ContinueOnError), args)
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "squad rm"); err != nil {
+	if err := need(pos, 1, "bot squad rm"); err != nil {
 		return err
 	}
 	if len(pos) > 1 {
-		return fmt.Errorf("usage: posse squad rm <squad>")
+		return fmt.Errorf("usage: posse bot squad rm <squad>")
 	}
 	var out struct {
 		Deleted string `json:"deleted"`
@@ -184,7 +184,7 @@ func cmdSquadRm(e *env, args []string) error {
 }
 
 func cmdSquadLaunch(e *env, args []string) error {
-	fs := flag.NewFlagSet("squad launch", flag.ContinueOnError)
+	fs := flag.NewFlagSet("bot squad launch", flag.ContinueOnError)
 	ws := fs.String("workspace", "", "workspace ID or name")
 	title := fs.String("title", "", "optional discussion title")
 	isolate := fs.Bool("isolate-worktrees", false, "give each member an isolated worktree")
@@ -192,11 +192,11 @@ func cmdSquadLaunch(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "squad launch"); err != nil {
+	if err := need(pos, 1, "bot squad launch"); err != nil {
 		return err
 	}
 	if len(pos) > 1 || strings.TrimSpace(*ws) == "" {
-		return fmt.Errorf("usage: posse squad launch <squad> --workspace W [--title T] [--isolate-worktrees]")
+		return fmt.Errorf("usage: posse bot squad launch <squad> --workspace W [--title T] [--isolate-worktrees]")
 	}
 	var out struct {
 		Discussion store.Discussion `json:"discussion"`

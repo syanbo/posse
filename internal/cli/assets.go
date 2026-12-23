@@ -53,7 +53,7 @@ func agentStatusMap(statuses [skills.NumAgents]skills.Status) map[string]string 
 }
 
 func cmdSkillList(e *env, args []string) error {
-	fs := flag.NewFlagSet("skill list", flag.ContinueOnError)
+	fs := flag.NewFlagSet("agent skill list", flag.ContinueOnError)
 	dir := fs.String("dir", "", "workspace directory (defaults to current directory)")
 	filterAgent := fs.String("agent", "", "filter by agent (claude|codex|grok|antigravity|opencode)")
 	pos, err := parse(fs, args)
@@ -61,7 +61,7 @@ func cmdSkillList(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse skill list [--dir D] [--agent A]")
+		return fmt.Errorf("usage: posse agent skill list [--dir D] [--agent A]")
 	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
@@ -111,12 +111,12 @@ func cmdSkillList(e *env, args []string) error {
 }
 
 func cmdSkillPosseStatus(e *env, args []string) error {
-	pos, err := parse(flag.NewFlagSet("skill posse-status", flag.ContinueOnError), args)
+	pos, err := parse(flag.NewFlagSet("agent skill posse-status", flag.ContinueOnError), args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse skill posse-status")
+		return fmt.Errorf("usage: posse agent skill posse-status")
 	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
@@ -150,7 +150,7 @@ func cmdSkillPosseStatus(e *env, args []string) error {
 }
 
 func cmdSkillPosseInstall(e *env, args []string) error {
-	fs := flag.NewFlagSet("skill posse-install", flag.ContinueOnError)
+	fs := flag.NewFlagSet("agent skill posse-install", flag.ContinueOnError)
 	var names multiFlag
 	fs.Var(&names, "name", "specific built-in Posse skill name to install (repeatable; defaults to all pending)")
 	linkClaude := fs.Bool("claude", false, "also link into ~/.claude/skills")
@@ -160,7 +160,7 @@ func cmdSkillPosseInstall(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 0 || (*linkClaude && *noClaude) {
-		return fmt.Errorf("usage: posse skill posse-install [--name N]... [--claude|--no-claude]")
+		return fmt.Errorf("usage: posse agent skill posse-install [--name N]... [--claude|--no-claude]")
 	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {

@@ -44,11 +44,11 @@ func TestPhaseEGlobalHostRouting(t *testing.T) {
 		t.Fatalf("unexpected host.call forwarding: %+v", *calls)
 	}
 
-	// 2. 本机专属命令（web / app / permission / workspace current / discussion / mobile pair）直接拒绝 --host
+	// 2. 本机专属命令（web / app / agent permission / workspace current / discussion / mobile pair）直接拒绝 --host
 	for _, bad := range [][]string{
 		{"--host", "studio", "web", "list"},
 		{"--host", "studio", "app", "select", "--workspace", "w_1"},
-		{"--host", "studio", "permission", "list"},
+		{"--host", "studio", "agent", "permission", "list"},
 		{"--host", "studio", "workspace", "current"},
 		{"--host", "studio", "discussion", "list"},
 		{"--host", "studio", "mobile", "pair"},

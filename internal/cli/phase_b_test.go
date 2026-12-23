@@ -31,10 +31,10 @@ func TestPhaseBPermissionCLI(t *testing.T) {
 	})
 
 	for _, args := range [][]string{
-		{"permission", "list", "--terminal", "t_1", "--resolved", "--json"},
-		{"permission", "allow", "perm_1", "--json"},
-		{"permission", "allow", "perm_1", "--session", "--json"},
-		{"permission", "deny", "perm_1", "--json"},
+		{"agent", "permission", "list", "--terminal", "t_1", "--resolved", "--json"},
+		{"agent", "permission", "allow", "perm_1", "--json"},
+		{"agent", "permission", "allow", "perm_1", "--session", "--json"},
+		{"agent", "permission", "deny", "perm_1", "--json"},
 	} {
 		code, out, errOut := runCLI(t, home, args...)
 		if code != 0 {
@@ -59,10 +59,10 @@ func TestPhaseBPermissionCLI(t *testing.T) {
 
 	// 验证错误路径：deny 不接受 --session，RPC 报错返回非 0，缺参数返回非 0
 	for _, bad := range [][]string{
-		{"permission", "allow"},
-		{"permission", "deny"},
-		{"permission", "deny", "perm_1", "--session"},
-		{"permission", "allow", "perm_denied"},
+		{"agent", "permission", "allow"},
+		{"agent", "permission", "deny"},
+		{"agent", "permission", "deny", "perm_1", "--session"},
+		{"agent", "permission", "allow", "perm_denied"},
 	} {
 		if code, _, _ := runCLI(t, home, bad...); code == 0 {
 			t.Fatalf("expected non-zero exit for %v", bad)

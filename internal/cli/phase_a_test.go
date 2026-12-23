@@ -143,12 +143,12 @@ func TestPhaseASquadAndBotAndDiscussionCommands(t *testing.T) {
 	})
 
 	cases := [][]string{
-		{"squad", "list", "--json"},
-		{"squad", "presets", "--json"},
-		{"squad", "save", "--name", "Alpha", "--mode", "parallel", "--bot", "b_1", "--bot", "b_2", "--json"},
-		{"squad", "save", "--id", "sq_1", "--desc", "updated desc", "--json"},
-		{"squad", "rm", "sq_1", "--json"},
-		{"squad", "launch", "sq_1", "--workspace", "w_1", "--title", "Sprint", "--isolate-worktrees", "--json"},
+		{"bot", "squad", "list", "--json"},
+		{"bot", "squad", "presets", "--json"},
+		{"bot", "squad", "save", "--name", "Alpha", "--mode", "parallel", "--bot", "b_1", "--bot", "b_2", "--json"},
+		{"bot", "squad", "save", "--id", "sq_1", "--desc", "updated desc", "--json"},
+		{"bot", "squad", "rm", "sq_1", "--json"},
+		{"bot", "squad", "launch", "sq_1", "--workspace", "w_1", "--title", "Sprint", "--isolate-worktrees", "--json"},
 		{"bot", "discover", "--workspace", "w_1", "--json"},
 		{"bot", "generate", "QA engineer", "--locale", "en", "--json"},
 		{"bot", "usage", "b_1", "--json"},
@@ -187,8 +187,8 @@ func TestPhaseASquadAndBotAndDiscussionCommands(t *testing.T) {
 
 	// 错误路径：参数不足
 	for _, bad := range [][]string{
-		{"squad", "rm"},
-		{"squad", "launch", "sq_1"},
+		{"bot", "squad", "rm"},
+		{"bot", "squad", "launch", "sq_1"},
 		{"bot", "usage"},
 		{"bot", "chat", "config", "d_c1"},
 		{"discussion", "update", "d_1"},

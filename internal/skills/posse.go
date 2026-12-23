@@ -71,7 +71,7 @@ name: posse-cli
 description: "Operate Posse workspaces, terminals, discussions, squads, bots, schedules, Feishu bridges, remote Macs (--host), embedded web tabs, local agent assets, and real-time events via the posse CLI. Use when running inside Posse (POSSE_TERMINAL_ID is set) and you need to query or orchestrate Posse beyond posse task."
 ` + posseMetadata + `---
 
-Run ` + "`posse guide`" + ` to list available operational domains, then run ` + "`posse guide <topic>`" + ` (for example ` + "`posse guide discussions`" + `, ` + "`posse guide remote`" + `, ` + "`posse guide events`" + `, ` + "`posse guide assets`" + `) for the exact commands of this Posse version. Pass ` + "`--json`" + ` for structured output.
+Run ` + "`posse agent guide`" + ` to list available operational domains, then run ` + "`posse agent guide <topic>`" + ` (for example ` + "`posse agent guide discussions`" + `, ` + "`posse agent guide remote`" + `, ` + "`posse agent guide events`" + `, ` + "`posse agent guide assets`" + `) for the exact commands of this Posse version. Pass ` + "`--json`" + ` for structured output.
 `
 
 // TasksFrontmatter 是编排技能的头部，不带 Posse 的标记：`posse task guide --skill` 给用户自己放的技能用，

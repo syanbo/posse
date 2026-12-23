@@ -32,7 +32,7 @@ type resolvedPermOut struct {
 
 // cmdPermissionList 列出当前挂起的权限请求（仅 Claude PermissionRequest 与 Antigravity PreToolUse 进入挂起队列，默认 3 分钟超时回退 TUI）。
 func cmdPermissionList(e *env, args []string) error {
-	fs := flag.NewFlagSet("permission list", flag.ContinueOnError)
+	fs := flag.NewFlagSet("agent permission list", flag.ContinueOnError)
 	terminal := fs.String("terminal", "", "filter by terminal ID")
 	resolved := fs.Bool("resolved", false, "include recently resolved permission decisions")
 	pos, err := parse(fs, args)
@@ -40,7 +40,7 @@ func cmdPermissionList(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse permission list [--terminal T] [--resolved]")
+		return fmt.Errorf("usage: posse agent permission list [--terminal T] [--resolved]")
 	}
 	var out struct {
 		Pending  []permRequestOut  `json:"pending"`
@@ -71,9 +71,9 @@ func cmdPermissionList(e *env, args []string) error {
 
 func cmdPermissionDecide(allow bool) func(*env, []string) error {
 	return func(e *env, args []string) error {
-		cmdName := "permission deny"
+		cmdName := "agent permission deny"
 		if allow {
-			cmdName = "permission allow"
+			cmdName = "agent permission allow"
 		}
 		fs := flag.NewFlagSet(cmdName, flag.ContinueOnError)
 		session := fs.Bool("session", false, "allow matching tool rules for the rest of this terminal session")
@@ -86,12 +86,12 @@ func cmdPermissionDecide(allow bool) func(*env, []string) error {
 		}
 		if len(pos) > 1 {
 			if allow {
-				return fmt.Errorf("usage: posse permission allow <permId> [--session]")
+				return fmt.Errorf("usage: posse agent permission allow <permId> [--session]")
 			}
-			return fmt.Errorf("usage: posse permission deny <permId>")
+			return fmt.Errorf("usage: posse agent permission deny <permId>")
 		}
 		if !allow && *session {
-			return fmt.Errorf("--session is only valid with permission allow")
+			return fmt.Errorf("--session is only valid with agent permission allow")
 		}
 		behavior := "deny"
 		if allow {

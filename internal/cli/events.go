@@ -25,7 +25,7 @@ type streamEvent struct {
 }
 
 func cmdEvents(e *env, args []string) error {
-	fs := flag.NewFlagSet("events", flag.ContinueOnError)
+	fs := flag.NewFlagSet("daemon events", flag.ContinueOnError)
 	topicsRaw := fs.String("topic", "", "comma-separated topics (terminal,discussion,task,permission,schedule,lark,plugin,system)")
 	resource := fs.String("resource", "", "optional resource ID filter")
 	since := fs.Uint64("since", 0, "replay events after this sequence number")
@@ -37,7 +37,7 @@ func cmdEvents(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse events [--topic T,...] [--resource ID] [--since SEQ] [--limit N] [--timeout D] [--heartbeats]")
+		return fmt.Errorf("usage: posse daemon events [--topic T,...] [--resource ID] [--since SEQ] [--limit N] [--timeout D] [--heartbeats]")
 	}
 	if err := e.ensureDaemon(); err != nil {
 		return err
