@@ -35,9 +35,12 @@ func (s DesktopState) Identity(clientID string) DesktopIdentity {
 }
 
 const (
-	CodeReadOnly       = "read_only"
-	CodeBusy           = "busy"
-	CodeOutcomeUnknown = "outcome_unknown"
+	CodeReadOnly         = "read_only"
+	CodeBusy             = "busy"
+	CodeOutcomeUnknown   = "outcome_unknown"
+	CodeHostUnreachable  = "host_unreachable"
+	CodeHostAuthRequired = "host_auth_required"
+	CodeMethodNotRemote  = "method_not_remote"
 )
 
 // DesktopMethod 只开放已核对的桌面入口；worker/hook 和终端输入仍走各自协议。

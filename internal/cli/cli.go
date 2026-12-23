@@ -24,6 +24,7 @@ import (
 type env struct {
 	home   string
 	socket string
+	host   string
 	json   bool
 	out    io.Writer
 	errOut io.Writer
@@ -312,14 +313,27 @@ func Main(args []string) int {
 	e.socket = daemon.SocketPath(e.home)
 
 	var rest []string
-	for i, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--" {
-			// -- 后面是交给别的程序的参数（agent exec、terminal create），里面的 --json 不是给 posse 的
+			// -- 后面是交给别的程序的参数（agent exec、terminal create），里面的 --json/--host 不是给 posse 的
 			rest = append(rest, args[i:]...)
 			break
 		}
 		if a == "--json" {
 			e.json = true
+			continue
+		}
+		if a == "--host" {
+			if i+1 >= len(args) {
+				return e.fail(errors.New("flag --host needs a value"))
+			}
+			i++
+			e.host = strings.TrimSpace(args[i])
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--host="); ok {
+			e.host = strings.TrimSpace(v)
 			continue
 		}
 		rest = append(rest, a)
@@ -360,10 +374,33 @@ func Main(args []string) int {
 			return e.fail(err)
 		}
 	}
+	if e.host != "" && !allowsRemoteHost(cmd.name) {
+		return e.fail(fmt.Errorf("command %q does not support --host (local-only)", cmd.name))
+	}
 	if err := cmd.run(e, cargs); err != nil {
 		return e.fail(err)
 	}
 	return 0
+}
+
+// allowsRemoteHost 列出允许经 --host 走本机 daemon host.call 代理（受 desktop.call 白名单约束）的命令。
+func allowsRemoteHost(name string) bool {
+	switch name {
+	case "daemon status", "daemon memory", "daemon awake",
+		"project add", "project list", "project set", "project rm", "project reorder",
+		"workspace create", "workspace list", "workspace show", "workspace relocate", "workspace rm", "workspace diff", "workspace merge",
+		"terminal create", "terminal list", "terminal show", "terminal read", "terminal wait", "terminal rename", "terminal pin", "terminal unpin", "terminal park", "terminal resume", "terminal restart", "terminal clear", "terminal seen", "terminal cheatsheet", "terminal snapshots", "terminal undo", "terminal redo", "terminal close",
+		"task start", "task list", "task show", "task reply", "task send", "task close", "task clear",
+		"schedule list", "schedule show", "schedule create", "schedule update", "schedule enable", "schedule disable", "schedule run", "schedule runs", "schedule rm", "schedule lark-targets", "schedule mark-read",
+		"history list", "history search", "history show", "history resume", "history trash",
+		"usage", "usage refresh", "agent models",
+		"mobile devices", "mobile rm",
+		"plugin list", "plugin devices", "plugin device",
+		"desk status":
+		return true
+	default:
+		return false
+	}
 }
 
 // guardsDailyHome 列出非 .app 二进制不得直接对日常 ~/.posse 执行的高危命令。
@@ -412,7 +449,7 @@ func lookup(args []string) (*command, []string) {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: posse <command> [options] [--json]")
+	fmt.Fprintln(w, "Usage: posse [--host <name|id>] <command> [options] [--json]")
 	fmt.Fprintln(w)
 	for _, c := range commands {
 		if c.args == "" {
@@ -442,13 +479,21 @@ func (e *env) fail(err error) int {
 	return 1
 }
 
-// call 发起 RPC，必要时先拉起常驻进程；Ctrl-C 会中断等待中的请求。
+// call 发起 RPC，必要时先拉起常驻进程；指定 --host 时经本机 daemon 的 host.call 代理到远端；Ctrl-C 会中断等待中的请求。
 func (e *env) call(method string, params, out any) error {
 	if err := e.ensureDaemon(); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if e.host != "" {
+		return rpc.Call(ctx, e.socket, "host.call", map[string]any{
+			"host":   e.host,
+			"method": method,
+			"params": params,
+			"caller": os.Getenv("POSSE_TERMINAL_ID"),
+		}, out)
+	}
 	return rpc.Call(ctx, e.socket, method, params, out)
 }
 

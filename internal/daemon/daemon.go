@@ -686,6 +686,7 @@ type Daemon struct {
 	exitChMu        sync.Mutex
 	exitChOnce      sync.Once
 	exitCh          chan struct{}
+	hostProxy       hostProxyPool
 	restoreMu       sync.Mutex  // 恢复终端一个一个来，同一个终端不会拉起两次
 	noLost          atomic.Bool // 已经没有启动遗留的 lost 终端了（lostOnlyIn）
 	parkedMu        sync.Mutex
@@ -1102,6 +1103,7 @@ func Run(ctx context.Context, cfg Config) error {
 	d.mobileReady.Store(false)
 	d.closeDirectQUIC()
 	// 先停远程配对作业，让仍在连的手机流收到 restarting 帧并回收 SSH 进程组，再关闭手机传输层。
+	d.hostProxy.Close()
 	d.remotePairs.Close()
 	if d.mobile != nil {
 		d.mobile.Close()
@@ -1196,6 +1198,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	d.registerPlugins(srv)
 	srv.Handle("daemon.status", d.status)
 	srv.Handle("daemon.memory", d.daemonMemory)
+	srv.Handle("host.call", d.hostCall)
 	srv.Handle("server.autostart.status", d.serverAutostartStatus)
 	srv.Handle("server.autostart.set", d.serverAutostartSet)
 	srv.Handle("desk.stop", d.deskStop)

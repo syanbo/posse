@@ -177,7 +177,7 @@ func cmdDaemonRun(e *env, args []string) error {
 }
 
 func cmdDaemonStatus(e *env, args []string) error {
-	if !e.daemonUp() {
+	if e.host == "" && !e.daemonUp() {
 		return e.emit(map[string]bool{"running": false}, func() { fmt.Fprintln(e.out, "daemon not running") })
 	}
 	var st struct {

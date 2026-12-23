@@ -862,13 +862,26 @@ func (e *env) tryPluginCLI(rest []string) (handled bool, code int) {
 func runMainForTest(args []string, home string, out, errOut *strings.Builder) int {
 	e := &env{home: home, socket: filepath.Join(home, "possed.sock"), out: out, errOut: errOut}
 	var rest []string
-	for i, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--" {
 			rest = append(rest, args[i:]...)
 			break
 		}
 		if a == "--json" {
 			e.json = true
+			continue
+		}
+		if a == "--host" {
+			if i+1 >= len(args) {
+				return e.fail(errors.New("flag --host needs a value"))
+			}
+			i++
+			e.host = strings.TrimSpace(args[i])
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--host="); ok {
+			e.host = strings.TrimSpace(v)
 			continue
 		}
 		rest = append(rest, a)
@@ -888,6 +901,9 @@ func runMainForTest(args []string, home string, out, errOut *strings.Builder) in
 	if wantsHelp(cargs) && cmd.name != "run" {
 		fmt.Fprintf(e.out, "Usage: posse %s\n\n%s\n", cmd.usage(), cmd.summary)
 		return 0
+	}
+	if e.host != "" && !allowsRemoteHost(cmd.name) {
+		return e.fail(fmt.Errorf("command %q does not support --host (local-only)", cmd.name))
 	}
 	if err := cmd.run(e, cargs); err != nil {
 		return e.fail(err)
