@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -482,4 +483,81 @@ func TestDiscCardsReviewGuards(t *testing.T) {
 				b.choiceNotes, b.permExpanded, b.permErr, b.extCardFallback, b.inspectorExpanded, b.pendingWorker)
 		}
 	})
+}
+
+// TestExternalCardMarkupSnapshotRendering 验证 lark-cli 预渲染的 <card> 快照经规范化后，
+// 桌面端按结构化卡片（顶色带标题、正文、水平分隔线、可点外链按钮）展示，不再退化成代码块和降级黄字。
+func TestExternalCardMarkupSnapshotRendering(t *testing.T) {
+	now := time.Now()
+	card := &store.ExternalCard{
+		Platform: "lark",
+		Source:   "多维表格助手",
+		Body: `<card title="【捞月狗】用户赠送【能攻】【善守】两个礼物时未显示特效 用户反馈未设置礼物屏蔽 辛苦核实原因">
+报障人：@黎欣欣(ou_8959de5a34ec5d57bdbed8e92b8465a7)
+平台名称：捞月狗
+问题发生系统：Android
+版本：703
+问题描述：狗号：91125170
+手机型号：nova 7 SE 5G
+app版号：703
+具体卡顿问题：用户赠送了【能攻】【善守】两个礼物时未显示特效 未屏蔽特效 诉求补发特效
+[查看详情](https://laoyuegou.feishu.cn/record/W0lOrenyleyElMcIKVVcdKuVnzc?ccm_open_type=im_card_workflow_button)
+---
+来自 [报障归纳](https://laoyuegou.feishu.cn/base/EHzJbcxeTaTjNXsgc1mca9Xbncf?ccm_open_type=im_card_workflow_link)
+</card>`,
+		MessageURL:  "https://applink.feishu.cn/client/chat/open?openChatId=oc_1&position=404",
+		Degraded:    true,
+		DegradeNote: store.ExternalCardTextSnapshotDegradeNote,
+		SentAt:      &now,
+		ReadOnly:    true,
+	}
+	store.NormalizeExternalCard(card)
+
+	blocks := parseMarkdown(strings.TrimSpace(card.Body))
+	hasRule := false
+	for _, blk := range blocks {
+		if blk.kind == mdRule {
+			hasRule = true
+		}
+		if blk.kind == mdHeading {
+			t.Fatalf("horizontal rule triggered unintended Setext heading: %+v", blk)
+		}
+		if blk.kind == mdCode {
+			t.Fatalf("card markup should not render as code block: %+v", blk)
+		}
+	}
+	if !hasRule {
+		t.Fatalf("expected horizontal rule block in card body, got %+v", blocks)
+	}
+
+	a, tt, _ := buildBotCardsFixture(t)
+	a.disc.d.msgs = []discMessage{
+		{ID: "m_bitable", Seq: 1, Kind: "user", Body: card.Fallback, Card: card, CreatedAt: now},
+	}
+	a.disc.d.execs = nil
+	a.disc.d.perms = nil
+	a.disc.d.progress = nil
+	a.disc.panel = false
+	a.markDirty()
+	tt.Resize(1100, 680)
+	settle(tt)
+
+	if !tt.HasText("【捞月狗】用户赠送【能攻】【善守】两个礼物时未显示特效 用户反馈未设置礼物屏蔽 辛苦核实原因") {
+		t.Fatalf("missing card title in header; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("报障人：@黎欣欣") || !tt.HasText("查看详情") || !tt.HasText("查看原消息") {
+		t.Fatalf("missing cleaned card body or action chips; texts=%v", tt.Texts())
+	}
+	if tt.HasText("当前按飞书纯文本快照展示，无法还原交互卡片排版。") {
+		t.Fatalf("unexpected text-snapshot degrade warning on normalized card; texts=%v", tt.Texts())
+	}
+	if tt.HasText("<card title=") || tt.HasText("ou_8959de5a34ec5d57bdbed8e92b8465a7") {
+		t.Fatalf("raw <card> markup or open_id leaked into rendered view; texts=%v", tt.Texts())
+	}
+
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		ttShot := newPreviewTesterSize(a, true, 1100, 680)
+		settle(ttShot)
+		savePNG(t, ttShot, "external-card-bitable-dark.png")
+	}
 }

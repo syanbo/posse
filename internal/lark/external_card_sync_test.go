@@ -87,6 +87,84 @@ func TestParseExternalCardFormatsAndSecurity(t *testing.T) {
 			t.Fatalf("unexpected plain fallback card: %+v plain=%q", card, plain)
 		}
 	})
+
+	t.Run("lark_cli_card_markup_snapshot_with_app_link", func(t *testing.T) {
+		markup := `<card title="【捞月狗】礼物特效未显示">
+报障人：@黎欣欣(ou_8959de5a34ec5d57bdbed8e92b8465a7)
+平台名称：捞月狗
+[查看详情](https://laoyuegou.feishu.cn/record/W0lOrenyleyElMcIKVVcdKuVnzc)
+---
+来自 [报障归纳](https://laoyuegou.feishu.cn/base/EHzJbcxeTaTjNXsgc1mca9Xbncf)
+</card>`
+		ev := MessageEvent{MessageID: "om_card_markup", MessageType: "interactive", Content: markup}
+		fetched := &FetchedMessage{
+			MessageID:      "om_card_markup",
+			MsgType:        "interactive",
+			Content:        markup,
+			MessageAppLink: "https://applink.feishu.cn/client/chat/open?openChatId=oc_1&position=404",
+			Sender:         FetchedSender{Name: "多维表格助手"},
+		}
+		card, plain := ParseExternalCard(ev, fetched, "")
+		if card == nil {
+			t.Fatal("expected parsed ExternalCard")
+		}
+		if card.Source != "多维表格助手" || card.Title != "【捞月狗】礼物特效未显示" {
+			t.Fatalf("unexpected card header: %+v", card)
+		}
+		if card.Degraded || card.DegradeNote != "" {
+			t.Fatalf("structured <card> snapshot should not show text-snapshot degrade warning: %+v", card)
+		}
+		if strings.Contains(card.Body, "<card") || strings.Contains(card.Body, "ou_8959de5a34ec5d57bdbed8e92b8465a7") {
+			t.Fatalf("card body not cleaned: %q", card.Body)
+		}
+		if len(card.Links) != 1 || card.Links[0].Label != "查看详情" {
+			t.Fatalf("expected button link extracted, got %+v", card.Links)
+		}
+		if card.MessageURL != "https://applink.feishu.cn/client/chat/open?openChatId=oc_1&position=404" {
+			t.Fatalf("expected message_app_link wired into MessageURL, got %q", card.MessageURL)
+		}
+		if !strings.HasPrefix(card.Fallback, "<card title=") || !strings.Contains(plain, "【捞月狗】礼物特效未显示") {
+			t.Fatalf("expected fallback and plain summary preserved, fallback=%q plain=%q", card.Fallback, plain)
+		}
+	})
+
+	t.Run("table_only_card20_not_duplicated_and_json_message_url_takes_precedence", func(t *testing.T) {
+		rawJSON := `{
+			"schema":"2.0",
+			"message_url":"https://explicit.example.com/msg/1",
+			"header":{"title":{"tag":"plain_text","content":"监控表"}},
+			"body":{"elements":[
+				{"tag":"table","columns":[{"name":"svc","display_name":"服务"}],"rows":[{"svc":"gateway"}]}
+			]}
+		}`
+		fetched := &FetchedMessage{
+			Content:        "<card title=\"监控表\">\ngateway\n[详情](https://mget.example.com/1)\n</card>",
+			MessageAppLink: "https://applink.feishu.cn/client/chat/open?openChatId=oc_1",
+		}
+		ev := MessageEvent{MessageID: "om_tbl", MessageType: "interactive", Content: rawJSON}
+		card, _ := ParseExternalCard(ev, fetched, "MonBot")
+		if card == nil || len(card.Tables) != 1 {
+			t.Fatalf("expected structured table parsed: %+v", card)
+		}
+		if card.Body != "" {
+			t.Fatalf("table-only Card 2.0 must not duplicate mget fallback into Body: %q", card.Body)
+		}
+		if card.MessageURL != "https://explicit.example.com/msg/1" {
+			t.Fatalf("explicit JSON message_url should take precedence over MessageAppLink, got %q", card.MessageURL)
+		}
+	})
+
+	t.Run("untitled_card_markup_fallback_matches_plain_for_dedup", func(t *testing.T) {
+		markup := "<card>\n报障人：@张三(ou_12345)\n[查看详情](https://example.com/r/1)\n</card>"
+		ev := MessageEvent{MessageID: "om_notitle", MessageType: "interactive", Content: markup}
+		card, plain := ParseExternalCard(ev, nil, "OpsBot")
+		if card == nil || card.Title != "" || card.Body != "报障人：@张三" {
+			t.Fatalf("unexpected untitled card: %+v", card)
+		}
+		if card.Fallback != plain {
+			t.Fatalf("untitled card Fallback must match plain to avoid duplicate LLM injection: fallback=%q plain=%q", card.Fallback, plain)
+		}
+	})
 }
 
 type syncTestHost struct {

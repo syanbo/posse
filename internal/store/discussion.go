@@ -594,6 +594,7 @@ func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	if cardRaw != "" {
 		var card ExternalCard
 		if json.Unmarshal([]byte(cardRaw), &card) == nil {
+			NormalizeExternalCard(&card)
 			m.Card = &card
 		}
 	}

@@ -72,6 +72,64 @@ func TestParseResultDirectiveAndSanitize(t *testing.T) {
 	if !strings.Contains(spec, "open_url") || !strings.Contains(spec, `"tag":"collapsible_panel"`) || !strings.Contains(spec, `"template":"orange"`) {
 		t.Fatalf("expected rich elements and open_url preserved: %s", spec)
 	}
+	if !strings.Contains(spec, `"token":"down-small-ccm_outlined"`) || !strings.Contains(spec, `"icon_position":"right"`) || !strings.Contains(spec, `"corner_radius":"6px"`) {
+		t.Fatalf("expected default collapsible_panel arrow icon and border affordance, got: %s", spec)
+	}
+
+	// 2b. 显式配置了自定义 icon 和 background_color 的折叠面板不被覆盖
+	customPanel := `{
+		"schema": "2.0",
+		"body": {"elements": [{
+			"tag": "collapsible_panel",
+			"expanded": false,
+			"background_color": "grey-50",
+			"padding": "4px 8px",
+			"header": {
+				"title": {"tag": "plain_text", "content": "自定义样式"},
+				"icon": {"tag": "standard_icon", "token": "info_outlined", "color": "blue"},
+				"icon_position": "left"
+			},
+			"elements": [{"tag": "markdown", "content": "详情"}]
+		}]}
+	}`
+	sanitizedCustomPanel, ok := SanitizeResultCardSpec([]byte(customPanel))
+	if !ok {
+		t.Fatal("expected custom collapsible_panel sanitized")
+	}
+	if !strings.Contains(sanitizedCustomPanel, `"token":"info_outlined"`) || !strings.Contains(sanitizedCustomPanel, `"icon_position":"left"`) || !strings.Contains(sanitizedCustomPanel, `"padding":"4px 8px"`) {
+		t.Fatalf("explicit collapsible_panel style should be preserved: %s", sanitizedCustomPanel)
+	}
+	if strings.Contains(sanitizedCustomPanel, `"border"`) {
+		t.Fatalf("collapsible_panel with explicit background_color should not force default border: %s", sanitizedCustomPanel)
+	}
+
+	// 2c. 显式传 null/空字符串样式字段的折叠面板仍应清理空值并补齐默认箭头与边框
+	nullPanel := `{
+		"schema": "2.0",
+		"body": {"elements": [{
+			"tag": "collapsible_panel",
+			"expanded": false,
+			"border": null,
+			"background_color": "",
+			"padding": "",
+			"header": {
+				"title": {"tag": "plain_text", "content": "空样式"},
+				"icon": null,
+				"icon_position": ""
+			},
+			"elements": [{"tag": "markdown", "content": "详情"}]
+		}]}
+	}`
+	sanitizedNullPanel, ok := SanitizeResultCardSpec([]byte(nullPanel))
+	if !ok {
+		t.Fatal("expected null-styled collapsible_panel sanitized")
+	}
+	if !strings.Contains(sanitizedNullPanel, `"token":"down-small-ccm_outlined"`) || !strings.Contains(sanitizedNullPanel, `"corner_radius":"6px"`) || !strings.Contains(sanitizedNullPanel, `"padding":"8px 12px 8px 12px"`) {
+		t.Fatalf("null/empty collapsible_panel fields should be replaced with safe defaults: %s", sanitizedNullPanel)
+	}
+	if strings.Contains(sanitizedNullPanel, `"background_color"`) || strings.Contains(sanitizedNullPanel, `:null`) {
+		t.Fatalf("null/empty background_color or null fields must not leak: %s", sanitizedNullPanel)
+	}
 
 	// 3. 仅有卡片块无块外正文：自动合成桌面/手机端可读文本兜底
 	rawCardOnly := "```posse-lark\n" + sampleIncidentCardJSON() + "\n```"

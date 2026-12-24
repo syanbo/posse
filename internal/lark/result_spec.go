@@ -236,6 +236,9 @@ func sanitizeCardElement(m map[string]any) (map[string]any, bool) {
 		}
 		cp["elements"] = cleaned
 	}
+	if tag == "collapsible_panel" {
+		ensureCollapsiblePanelAffordance(cp)
+	}
 	// 仅 column_set 的 columns 子项是带 tag="column" 的布局元素；table 的 columns 是表头列定义（无 tag），需原样保留。
 	if tag == "column_set" {
 		if cols, ok := cp["columns"].([]any); ok {
@@ -277,6 +280,59 @@ func sanitizeCardElement(m map[string]any) (map[string]any, bool) {
 		delete(cp, "value")
 	}
 	return cp, true
+}
+
+// ensureCollapsiblePanelAffordance 为缺省样式的折叠面板补齐折叠箭头与轻边框，
+// 避免飞书客户端把未配 icon/border 的收起态渲染成无交互提示的裸文字。
+func ensureCollapsiblePanelAffordance(cp map[string]any) {
+	hasValidMap := func(m map[string]any, key string) bool {
+		sub, ok := m[key].(map[string]any)
+		return ok && len(sub) > 0
+	}
+	hasNonEmptyStr := func(m map[string]any, key string) bool {
+		s, ok := m[key].(string)
+		return ok && strings.TrimSpace(s) != ""
+	}
+
+	if !hasValidMap(cp, "border") {
+		delete(cp, "border")
+		if !hasNonEmptyStr(cp, "background_color") {
+			delete(cp, "background_color")
+			cp["border"] = map[string]any{
+				"color":         "grey",
+				"corner_radius": "6px",
+			}
+		}
+	}
+	if !hasNonEmptyStr(cp, "padding") {
+		cp["padding"] = "8px 12px 8px 12px"
+	}
+	hdr, ok := cp["header"].(map[string]any)
+	if !ok || len(hdr) == 0 {
+		return
+	}
+	hcp := make(map[string]any, len(hdr)+4)
+	for k, v := range hdr {
+		hcp[k] = v
+	}
+	if !hasNonEmptyStr(hcp, "vertical_align") {
+		hcp["vertical_align"] = "center"
+	}
+	if !hasValidMap(hcp, "icon") {
+		hcp["icon"] = map[string]any{
+			"tag":   "standard_icon",
+			"token": "down-small-ccm_outlined",
+			"color": "grey",
+			"size":  "16px 16px",
+		}
+		if !hasNonEmptyStr(hcp, "icon_position") {
+			hcp["icon_position"] = "right"
+		}
+		if hcp["icon_expanded_angle"] == nil {
+			hcp["icon_expanded_angle"] = -180
+		}
+	}
+	cp["header"] = hcp
 }
 
 // stripCallbackBehaviors 移除按钮或容器上的 callback 行为；对 button 而言，若移除后不再具备跳转行为则返回 false 整枚剔除。

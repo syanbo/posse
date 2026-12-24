@@ -100,15 +100,29 @@ func ParseExternalCard(ev MessageEvent, fetched *FetchedMessage, senderName stri
 		}
 	}
 
+	parsedMarkup := false
 	if !parsedJSON && plainFallback != "" {
-		// 飞书接口返回了预渲染纯文本/Markdown 快照而非原始 JSON，直接按只读快照展示
-		card.Body = trimExtRunes(plainFallback, maxExtCardBody)
 		card.Fallback = trimExtRunes(plainFallback, maxExtCardBody)
-		card.Degraded = true
-		addNote("Rendered from Feishu text snapshot; interactive layout unavailable.")
-	} else if plainFallback != "" && card.Body == "" && len(card.Fields) == 0 {
-		card.Body = trimExtRunes(plainFallback, maxExtCardBody)
+		if store.ApplyExternalCardMarkup(card, plainFallback) {
+			parsedMarkup = true
+		} else {
+			// 飞书接口返回了非结构化纯文本快照而非卡片结构，直接按纯文本降级展示
+			card.Body = trimExtRunes(plainFallback, maxExtCardBody)
+			card.Degraded = true
+			addNote(store.ExternalCardTextSnapshotDegradeNote)
+		}
+	} else if plainFallback != "" && card.Body == "" && len(card.Fields) == 0 && len(card.Tables) == 0 && len(card.Panels) == 0 {
+		if !store.ApplyExternalCardMarkup(card, plainFallback) {
+			card.Body = trimExtRunes(plainFallback, maxExtCardBody)
+		}
 		card.Fallback = trimExtRunes(plainFallback, maxExtCardBody)
+	}
+
+	// JSON 内未提供显式 message_url 时，再以 mget 返回的飞书官方 message_app_link 兜底。
+	if fetched != nil && card.MessageURL == "" {
+		if safe := sanitizeExternalURL(fetched.MessageAppLink); safe != "" {
+			card.MessageURL = safe
+		}
 	}
 
 	if len(degradeNotes) > 0 {
@@ -122,6 +136,11 @@ func ParseExternalCard(ev MessageEvent, fetched *FetchedMessage, senderName stri
 	plain := buildExternalCardPlainText(card)
 	if plain == "" && plainFallback != "" {
 		plain = plainFallback
+	}
+	// 无标题 <card> 解析出的 plain 不带 </card> 外壳；让 Fallback 与 plain 保持一致，
+	// 避免后续 extractCardMessagePrefix 无法剥离正文尾缀而向模型重复注入卡片内容。
+	if parsedMarkup && card.Title == "" && plain != "" {
+		card.Fallback = trimExtRunes(plain, maxExtCardBody)
 	}
 	if card.Title == "" && card.Body == "" && len(card.Fields) == 0 && len(card.Tables) == 0 && len(card.Panels) == 0 && len(card.Links) == 0 && card.TemplateID == "" && card.CardID == "" && plain == "" {
 		return nil, ""

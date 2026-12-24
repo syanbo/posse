@@ -85,6 +85,7 @@ type FetchedMessage struct {
 	RootID          string           `json:"root_id,omitempty"`
 	ThreadID        string           `json:"thread_id,omitempty"`
 	MessagePosition json.Number      `json:"message_position,omitempty"`
+	MessageAppLink  string           `json:"message_app_link,omitempty"`
 	Mentions        []MessageMention `json:"mentions,omitempty"`
 	Sender          FetchedSender    `json:"sender"`
 	Resources       []struct {
