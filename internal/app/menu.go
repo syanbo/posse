@@ -158,6 +158,9 @@ const (
 	menuPanelSwitchDelay = 60 * time.Millisecond
 )
 
+// menuMaxHeight 限制单层自绘菜单的最大高度，超长菜单在浮层内滚动而不撑满整窗或溢出外框。
+func menuMaxHeight() float32 { return sz(440) }
+
 // menuState 是一个菜单开着时的状态，由组件局部信号驱动，同时保留普通字段以兼容过渡期调用方。
 type menuState struct {
 	open           bool
@@ -193,10 +196,14 @@ type menuState struct {
 	onClose      func()
 	anchor       ui.Element
 	panelEl      ui.Element
+	subPanelEl   ui.Element
 	mountKey     menuMountKey
 	ambiguous    bool // 无显式 key 且同一调用点在单次构建中挂载了多个锚点（列表循环），禁止跨行猜接管
 	animatedGen  uint64
 	animatedInst uint64
+	revealedGen  uint64             // 已自动滚动展示初始勾选项的打开代次
+	rows         map[int]ui.Element // level 0 菜单项行元素，供键盘导航与初始勾选定位滚动
+	subRows      map[int]ui.Element // level 1 子菜单项行元素
 }
 
 type menuPanelHost struct {
@@ -416,6 +423,7 @@ func (st *menuState) adoptFrom(old *menuState) {
 	st.escaped = old.escaped
 	st.animatedGen = old.animatedGen
 	st.animatedInst = old.animatedInst
+	st.revealedGen = old.revealedGen
 	st.posSig.Set(ui.Point{X: st.x, Y: st.y})
 	st.hotSig.Set(st.hot)
 	st.subSig.Set(st.sub)
@@ -523,12 +531,28 @@ func (st *menuState) clearTransient() {
 	st.ensure()
 	st.cancelHoverTimer()
 	st.drafts = nil
-	st.animatedGen, st.animatedInst = 0, 0
+	st.rows = nil
+	st.subRows = nil
+	st.subPanelEl = ui.Element{}
+	st.animatedGen, st.animatedInst, st.revealedGen = 0, 0, 0
 	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, false
 	st.setHot(0)
 	st.setSub(0)
 	st.setSubHot(0)
 	st.setPanel(0)
+}
+
+func (st *menuState) revealItem(level, seq int) {
+	if seq == 0 {
+		return
+	}
+	rows := st.rows
+	if level > 0 {
+		rows = st.subRows
+	}
+	if row, ok := rows[seq]; ok {
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+	}
 }
 
 func (st *menuState) close(escaped bool) {
@@ -704,7 +728,13 @@ func mountMenuPanel(panel ui.Element, st *menuState, build func(m *popMenu), gen
 		st.animatedGen = gen
 		floating(panel)
 	}
-	panel.Style(style.Padding(4), style.MinWidth(200), style.MaxWidth(360)).Role(ui.RoleMenu).Focusable().AutoFocus()
+	panel.Style(
+		style.Padding(4),
+		style.MinWidth(200),
+		style.MaxWidth(360),
+		style.MaxHeight(menuMaxHeight()),
+		style.Overflow(style.Scroll),
+	).Role(ui.RoleMenu).Focusable().AutoFocus()
 
 	var current *popMenu
 	pick := func(picked int) {
@@ -799,11 +829,13 @@ func bindMenuKeys(panel ui.Element, st *menuState, getMenu func() *popMenu, pick
 			return false
 		}
 		items := m.items
+		level := 0
 		getHot := func() int { return st.hot }
 		setHot := st.setHot
 		if st.sub != 0 {
 			if it := findItem(m.items, st.sub); it != nil && it.sub != nil {
 				items = it.sub.items
+				level = 1
 				getHot = func() int { return st.subHot }
 				setHot = st.setSubHot
 			}
@@ -834,6 +866,7 @@ func bindMenuKeys(panel ui.Element, st *menuState, getMenu func() *popMenu, pick
 				i = (i + d + len(on)) % len(on)
 			}
 			setHot(on[i])
+			st.revealItem(level, on[i])
 		}
 		switch ev.Key {
 		case ui.KeyDown:
@@ -906,6 +939,15 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 	}
 	faintColor := func() style.Color { return colors(ui.Current().Theme()).faint }
 
+	rowMap := make(map[int]ui.Element, len(m.items))
+	if level == 0 {
+		st.rows = rowMap
+	} else {
+		st.subRows = rowMap
+	}
+	var firstChecked ui.Element
+	firstRow := true
+
 	prevSep := true
 	for i, it := range m.items {
 		if it.sep {
@@ -922,14 +964,24 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 		hasSub := item.sub != nil
 		hasPanel := item.panel != nil
 
+		topMargin := float32(2)
+		if firstRow {
+			topMargin = 0
+			firstRow = false
+		}
 		row := ui.Row().Key(itemSeq).Style(
 			style.Height(sz(28)),
-			style.Margin(2, 0, 0, 0),
+			style.NoShrink(true),
+			style.Margin(topMargin, 0, 0, 0),
 			style.Padding(0, 8, 0, 8),
 			style.Gap(8),
 			style.Radius(rRow),
 			style.Align(style.Center),
 		).Role(ui.RoleMenuItem).Label(item.label)
+		rowMap[itemSeq] = row
+		if firstChecked == (ui.Element{}) && item.checked != nil && *item.checked {
+			firstChecked = row
+		}
 		if item.tip != "" {
 			row.Tooltip(item.tip)
 		}
@@ -1112,8 +1164,15 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 			subMenu := item.sub
 			ui.Show(func() bool { return st.subSig.Get() == itemSeq }, func() {
 				ui.AttachTo(row, ui.Placement{Side: ui.SideRight, Align: style.Start, Offset: 2}, func(subPanel ui.Element) {
+					st.subPanelEl = subPanel
 					subPanel.Key("posse-submenu").Role(ui.RoleMenu).Style(style.Cursor(style.CursorDefault))
-					floating(subPanel).Style(style.Padding(4), style.MinWidth(180), style.MaxWidth(360))
+					floating(subPanel).Style(
+						style.Padding(4),
+						style.MinWidth(180),
+						style.MaxWidth(360),
+						style.MaxHeight(menuMaxHeight()),
+						style.Overflow(style.Scroll),
+					)
 					drawMenuItems(leftPanel, subMenu, st, 1, pick)
 				})
 			})
@@ -1139,6 +1198,15 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 					},
 				})
 			})
+		}
+	}
+	if firstChecked != (ui.Element{}) {
+		opts := ui.ScrollIntoViewOptions{Align: style.Center, NearestContainer: true}
+		if level > 0 {
+			firstChecked.ScrollIntoView(opts)
+		} else if st.revealedGen != st.openGen {
+			st.revealedGen = st.openGen
+			firstChecked.ScrollIntoView(opts)
 		}
 	}
 }

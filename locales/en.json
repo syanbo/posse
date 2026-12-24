@@ -10274,13 +10274,13 @@
       }
     }
   },
-  "discEditEllipsis": "Edit Discussion…",
+  "discEditEllipsis": "Rename…",
   "@discEditEllipsis": {
-    "description": "Discussion menu item that opens the edit dialog."
+    "description": "Discussion menu item that opens the rename dialog."
   },
-  "discEditTitle": "Edit Discussion",
+  "discEditTitle": "Rename",
   "@discEditTitle": {
-    "description": "Title of the Edit Discussion dialog."
+    "description": "Title of the Rename discussion dialog."
   },
   "discEveryone": "Everyone",
   "@discEveryone": {
@@ -11865,6 +11865,14 @@
   "@botsTrustedScriptsPlaceholder": {
     "description": "Placeholder for adding a trusted script path."
   },
+  "botsAllowedMCPServersLabel": "Allowed MCP Servers",
+  "@botsAllowedMCPServersLabel": {
+    "description": "Field label for MCP server names allowed for this role."
+  },
+  "botsAllowedMCPServersPlaceholder": "e.g. analytics-lab",
+  "@botsAllowedMCPServersPlaceholder": {
+    "description": "Placeholder for adding an allowed MCP server name."
+  },
   "botsChipAdd": "Add",
   "@botsChipAdd": {
     "description": "Button to append an item to a role capability list (write paths, hosts, scripts)."
@@ -13300,9 +13308,57 @@
   "@botsWorkspaceSwitchedPending": {
     "description": "Notice shown when switching a bot chat workspace while a turn is still running."
   },
+  "botsArchivedChatsMenu": "Archived Chats",
+  "@botsArchivedChatsMenu": {
+    "description": "Context menu item on a bot row that opens the right sidebar history tab filtered to that bot's archived chats."
+  },
   "discPanelInfoTab": "Chat",
   "@discPanelInfoTab": {
     "description": "Icon tab tooltip for the chat details view inside the shared right sidebar."
+  },
+  "discHistoryChatsTab": "Chats",
+  "@discHistoryChatsTab": {
+    "description": "Sub-tab inside the bot right sidebar history view showing archived and past bot discussions."
+  },
+  "discHistorySessionsTab": "Agent Sessions",
+  "@discHistorySessionsTab": {
+    "description": "Sub-tab inside the bot right sidebar history view showing underlying native agent sessions."
+  },
+  "discHistoryScopeBot": "This Bot Only",
+  "@discHistoryScopeBot": {
+    "description": "Filter option limiting history to the currently open bot."
+  },
+  "discHistoryScopeAllBots": "All Bots",
+  "@discHistoryScopeAllBots": {
+    "description": "Filter option showing history across all bots."
+  },
+  "discHistoryScopeProject": "All in Project",
+  "@discHistoryScopeProject": {
+    "description": "Filter option showing all sessions in the current workspace project."
+  },
+  "discHistoryStatusArchived": "Archived Only",
+  "@discHistoryStatusArchived": {
+    "description": "Filter option showing only archived bot chats."
+  },
+  "discHistoryStatusAll": "All Chats (Incl. Active)",
+  "@discHistoryStatusAll": {
+    "description": "Filter option showing both archived and active bot chats."
+  },
+  "discHistorySearchChats": "Search chats…",
+  "@discHistorySearchChats": {
+    "description": "Placeholder text for searching a bot's past and archived chats."
+  },
+  "discHistoryArchivedEmpty": "No archived chats",
+  "@discHistoryArchivedEmpty": {
+    "description": "Empty state shown when a bot has no archived chats."
+  },
+  "discHistoryChatsEmpty": "No chats yet",
+  "@discHistoryChatsEmpty": {
+    "description": "Empty state shown when no bot chats match the current filter."
+  },
+  "discHistoryFilterTip": "Filter history scope",
+  "@discHistoryFilterTip": {
+    "description": "Tooltip for the filter funnel button in the bot history sidebar."
   },
   "discTabChat": "Chat",
   "@discTabChat": {

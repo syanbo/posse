@@ -140,6 +140,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS disc_executions_retry ON disc_executions(retry
 CREATE INDEX IF NOT EXISTS disc_executions_member ON disc_executions(member, state);
 CREATE INDEX IF NOT EXISTS disc_executions_task ON disc_executions(task_id);
 CREATE INDEX IF NOT EXISTS disc_executions_rev ON disc_executions(discussion, rev);
+CREATE TABLE IF NOT EXISTS bot_session_refs (
+	bot_id TEXT NOT NULL,
+	session_id TEXT NOT NULL DEFAULT '',
+	transcript_path TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (bot_id, session_id, transcript_path)
+);
+CREATE INDEX IF NOT EXISTS bot_session_refs_bot ON bot_session_refs(bot_id);
 `
 
 // 讨论状态
@@ -829,6 +837,138 @@ func (s *Store) EarliestBotChatKey(botID string) (string, error) {
 	return key, err
 }
 
+// recordBotSessionRef 将机器人与底层原生会话的关联持久化到只增表 bot_session_refs，
+// 防止常驻进程重启执行 PruneTerminals / DeleteEndedTerminals 后丢失历史归属。
+func (s *Store) recordBotSessionRef(botID, sessionID, transcriptPath string) {
+	botID = strings.TrimSpace(botID)
+	sessionID = strings.TrimSpace(sessionID)
+	transcriptPath = strings.TrimSpace(transcriptPath)
+	if botID == "" || (sessionID == "" && transcriptPath == "") {
+		return
+	}
+	_, _ = s.db.Exec(
+		`INSERT OR IGNORE INTO bot_session_refs(bot_id, session_id, transcript_path, created_at) VALUES(?,?,?,?)`,
+		botID, sessionID, transcriptPath, ms(time.Now()),
+	)
+}
+
+// recordBotSessionRefForTerminal 根据终端及其关联任务上的 bot_id 补记一条持久化机器人会话引用。
+func (s *Store) recordBotSessionRefForTerminal(termID, sessionID string) {
+	termID = strings.TrimSpace(termID)
+	sessionID = strings.TrimSpace(sessionID)
+	if termID == "" || sessionID == "" {
+		return
+	}
+	var termBot string
+	if err := s.reader().QueryRow(`SELECT bot_id FROM terminals WHERE id=?`, termID).Scan(&termBot); err == nil && termBot != "" {
+		s.recordBotSessionRef(termBot, sessionID, "")
+	}
+	rows, err := s.reader().Query(`SELECT DISTINCT bot_id FROM tasks WHERE worker=? AND bot_id != ''`, termID)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var bid string
+			if rows.Scan(&bid) == nil && bid != "" {
+				s.recordBotSessionRef(bid, sessionID, "")
+			}
+		}
+	}
+}
+
+// BotSessionRefs 返回指定机器人（或 allBots=true 时全部机器人）在历史记录中关联的底层原生会话 ID 与 transcript 路径，
+// 汇总持久化表 bot_session_refs、disc_members（含已归档会话）、terminals 与 tasks 四处来源，供 history.list / history.search 精准按机器人筛选。
+func (s *Store) BotSessionRefs(ctx context.Context, botID string, allBots bool) (sessionIDs, paths []string, err error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" && !allBots {
+		return nil, nil, nil
+	}
+	idSet := map[string]struct{}{}
+	pathSet := map[string]struct{}{}
+	addID := func(v string) {
+		if v = strings.TrimSpace(v); v != "" {
+			idSet[v] = struct{}{}
+		}
+	}
+	addPath := func(v string) {
+		if v = strings.TrimSpace(v); v != "" {
+			pathSet[v] = struct{}{}
+		}
+	}
+	rdb := s.reader()
+	queryPair := func(q string, args ...any) error {
+		rows, qerr := rdb.QueryContext(ctx, q, args...)
+		if qerr != nil {
+			return qerr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a, b string
+			if serr := rows.Scan(&a, &b); serr != nil {
+				return serr
+			}
+			addID(a)
+			addPath(b)
+		}
+		return rows.Err()
+	}
+	queryOne := func(q string, args ...any) error {
+		rows, qerr := rdb.QueryContext(ctx, q, args...)
+		if qerr != nil {
+			return qerr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a string
+			if serr := rows.Scan(&a); serr != nil {
+				return serr
+			}
+			addID(a)
+		}
+		return rows.Err()
+	}
+
+	if allBots {
+		if err = queryPair(`SELECT session_id, transcript_path FROM bot_session_refs WHERE bot_id != ''`); err != nil {
+			return nil, nil, err
+		}
+		if err = queryPair(`SELECT m.native_session_id, m.native_transcript_path FROM disc_members m
+			LEFT JOIN discussions d ON d.key = m.discussion
+			WHERE (m.bot_id != '' OR d.bot_id != '') AND (m.native_session_id != '' OR m.native_transcript_path != '')`); err != nil {
+			return nil, nil, err
+		}
+		if err = queryOne(`SELECT session_id FROM terminals WHERE bot_id != '' AND session_id != ''`); err != nil {
+			return nil, nil, err
+		}
+		if err = queryOne(`SELECT t.session_id FROM tasks tk JOIN terminals t ON t.id = tk.worker WHERE tk.bot_id != '' AND t.session_id != ''`); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		if err = queryPair(`SELECT session_id, transcript_path FROM bot_session_refs WHERE bot_id = ?`, botID); err != nil {
+			return nil, nil, err
+		}
+		if err = queryPair(`SELECT m.native_session_id, m.native_transcript_path FROM disc_members m
+			LEFT JOIN discussions d ON d.key = m.discussion
+			WHERE (m.bot_id = ? OR d.bot_id = ?) AND (m.native_session_id != '' OR m.native_transcript_path != '')`, botID, botID); err != nil {
+			return nil, nil, err
+		}
+		if err = queryOne(`SELECT session_id FROM terminals WHERE bot_id = ? AND session_id != ''`, botID); err != nil {
+			return nil, nil, err
+		}
+		if err = queryOne(`SELECT t.session_id FROM tasks tk JOIN terminals t ON t.id = tk.worker WHERE tk.bot_id = ? AND t.session_id != ''`, botID); err != nil {
+			return nil, nil, err
+		}
+	}
+	for id := range idSet {
+		sessionIDs = append(sessionIDs, id)
+	}
+	for p := range pathSet {
+		paths = append(paths, p)
+	}
+	slices.Sort(sessionIDs)
+	slices.Sort(paths)
+	return sessionIDs, paths, nil
+}
+
 // SetDiscussionBot 将已有活跃讨论标记为指定机器人的 1:1 专属直聊（供飞书单聊与桌面直聊合并）。
 func (s *Store) SetDiscussionBot(key, botID string) error {
 	return s.withTx(func(tx *sql.Tx) error {
@@ -1299,6 +1439,16 @@ func (s *Store) UpdateMemberNativeSession(memberID, agentName, sessionID, transc
 		  AND (native_agent!=? OR native_session_id!=? OR (? != '' AND native_transcript_path!=?) OR (? != '' AND native_cwd!=?))`,
 		agentName, sessionID, transcriptPath, transcriptPath, cwd, cwd,
 		memberID, agentName, sessionID, transcriptPath, transcriptPath, cwd, cwd)
+	if err == nil {
+		var mBot, dBot string
+		if qerr := s.reader().QueryRow(`SELECT m.bot_id, COALESCE(d.bot_id, '') FROM disc_members m LEFT JOIN discussions d ON d.key = m.discussion WHERE m.id=?`, memberID).Scan(&mBot, &dBot); qerr == nil {
+			if bid := mBot; bid != "" {
+				s.recordBotSessionRef(bid, sessionID, transcriptPath)
+			} else if dBot != "" {
+				s.recordBotSessionRef(dBot, sessionID, transcriptPath)
+			}
+		}
+	}
 	return err
 }
 

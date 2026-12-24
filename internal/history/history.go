@@ -246,7 +246,9 @@ func groupKeyOf(alias string) string {
 
 type ListOptions struct {
 	Agent          string
-	Cwd            string // 只列这个目录（含子目录）里的会话
+	Cwd            string   // 只列这个目录（含子目录）里的会话
+	SessionIDs     []string // 可选：仅包含这些原生会话 ID（与 Paths 取并集）
+	Paths          []string // 可选：仅包含这些 transcript 文件路径（与 SessionIDs 取并集）
 	Limit          int
 	antigravityIDs []string
 }
@@ -272,6 +274,21 @@ func (o ListOptions) where(alias string) (string, []any) {
 			args = append(args, string(ids))
 		}
 		where = append(where, "("+match+")")
+	}
+	if len(o.SessionIDs) != 0 || len(o.Paths) != 0 {
+		var parts []string
+		if len(o.SessionIDs) != 0 {
+			ids, _ := json.Marshal(o.SessionIDs)
+			// 同时放行 parent 命中的子代理（subagent）会话，避免机器人维度丢失子代理树与检索命中。
+			parts = append(parts, "("+alias+"session_id IN (SELECT value FROM json_each(?)) OR "+alias+"parent IN (SELECT value FROM json_each(?)))")
+			args = append(args, string(ids), string(ids))
+		}
+		if len(o.Paths) != 0 {
+			paths, _ := json.Marshal(o.Paths)
+			parts = append(parts, alias+"path IN (SELECT value FROM json_each(?))")
+			args = append(args, string(paths))
+		}
+		where = append(where, "("+strings.Join(parts, " OR ")+")")
 	}
 	return " WHERE " + strings.Join(where, " AND "), args
 }

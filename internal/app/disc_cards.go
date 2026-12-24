@@ -233,10 +233,10 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 		}
 	}
 
-	canSwitchWS := !archived && d.hostRole() && botID != "" && len(a.workspaces) > 0
 	hasWritePaths := role != nil && len(role.WritePaths) > 0 && perm != store.BotPermReadOnly
 	hasHosts := role != nil && len(role.ReadOnlyHosts) > 0
 	hasScripts := role != nil && len(role.TrustedScripts) > 0
+	hasMCP := role != nil && len(role.AllowedMCPServers) > 0
 
 	ui.Column().Key("disc-basic-info").Style(style.Gap(12)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -257,7 +257,8 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 		}
 
 		// 可展开的长标签列表：默认展示前 6 项，超出时提供真实的展开/收起按钮。
-		expandableTags := func(groupKey, label string, items []string, mono bool) {
+		// 路径类列表（可写路径、受信脚本）逐条换行完整展示，避免同前缀长路径被截断成完全相同的尾巴。
+		expandableTags := func(groupKey, label string, items []string, mono, multiline bool) {
 			expKey := d.key + ":" + groupKey
 			expanded := b.inspectorExpanded[expKey]
 			const maxShown = 6
@@ -290,14 +291,25 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 						})
 					}
 				})
-				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-					for _, item := range shown {
-						tx := smallText(item, style.Palette.Text, style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(item)
-						if mono {
-							tx.Style(style.Font(monoFont))
+				if multiline {
+					ui.Column().Style(style.Gap(6)).Children(func() {
+						for _, item := range shown {
+							tx := smallText(item, style.Palette.Text, style.Width(style.Fill), style.Padding(4, 8), style.Radius(rSmall), style.Background(p.wash), style.BreakAll(true), style.LineHeight(1.35)).Selectable()
+							if mono {
+								tx.Style(style.Font(monoFont))
+							}
 						}
-					}
-				})
+					})
+				} else {
+					ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						for _, item := range shown {
+							tx := smallText(item, style.Palette.Text, style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.BreakAll(true), style.LineHeight(1.3)).Selectable()
+							if mono {
+								tx.Style(style.Font(monoFont))
+							}
+						}
+					})
+				}
 			})
 		}
 
@@ -316,34 +328,13 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 			if perm != "" {
 				infoRow(m.BotsPermLabel(), func() { rolePermBadge(m, perm) })
 			}
-			if wsLabel != "" || canSwitchWS {
+			if wsLabel != "" || botID != "" {
 				label := cmp.Or(wsLabel, m.BotsWorkspaceAutoOption())
-				drawWS := func(withCaret bool) {
-					styledIcon(iconBranch, fsSmall, p.faint)
-					smallText(label, style.Palette.Text, style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-					if withCaret {
-						styledIcon(iconDown, fsSmall, p.faint)
-					}
-				}
 				infoRow(m.DiscProject(), func() {
-					if canSwitchWS {
-						btn := ui.Row().Key("disc-info-ws").Style(
-							style.Padding(2, 6), style.Gap(4), style.Radius(rSmall), style.Align(style.Center), style.Shrink(1), style.MinWidth(0),
-							style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
-						).Role(ui.RoleButton).Label(label).Tooltip(m.BotsSwitchWorkspace()).Focusable()
-						btn.Children(func() { drawWS(true) })
-						defWS := ""
-						if role != nil {
-							defWS = role.DefaultWorkspaceID
-						}
-						menuButton(btn, func(pm *popMenu) {
-							a.populateBotWorkspaceMenu(pm, m, d.info.WorkspaceID, defWS, false, func(wsID string) {
-								a.updateBotChatConfig(d.key, map[string]any{"workspaceId": wsID})
-							})
-						})
-					} else {
-						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() { drawWS(false) })
-					}
+					ui.Row().Key("disc-info-ws").Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
+						styledIcon(iconBranch, fsSmall, p.faint)
+						smallText(label, style.Palette.Text, style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+					})
 				})
 			}
 			if larkLabel != "" {
@@ -355,13 +346,16 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 				})
 			}
 			if hasWritePaths {
-				expandableTags("writePaths", m.BotsWritePathsLabel(), role.WritePaths, true)
+				expandableTags("writePaths", m.BotsWritePathsLabel(), role.WritePaths, true, true)
 			}
 			if hasHosts {
-				expandableTags("hosts", m.BotsReadOnlyHostsLabel(), role.ReadOnlyHosts, true)
+				expandableTags("hosts", m.BotsReadOnlyHostsLabel(), role.ReadOnlyHosts, true, false)
 			}
 			if hasScripts {
-				expandableTags("scripts", m.BotsTrustedScriptsLabel(), role.TrustedScripts, true)
+				expandableTags("scripts", m.BotsTrustedScriptsLabel(), role.TrustedScripts, true, true)
+			}
+			if hasMCP {
+				expandableTags("mcpServers", m.BotsAllowedMCPServersLabel(), role.AllowedMCPServers, true, false)
 			}
 		})
 	})

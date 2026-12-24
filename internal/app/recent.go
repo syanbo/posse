@@ -29,6 +29,7 @@ type recentView struct {
 
 	agent       int // 0 为全部，对应 historyAgents
 	query       string
+	querySig    *ui.Signal[string] // 持久化搜索信号，避免局部重建破坏 textEdit.carry 与中文 IME 预编辑
 	resQuery    string
 	resAgent    int
 	hits        []history.Hit
@@ -104,12 +105,60 @@ func (a *app) projectDirs(w *workspace) []string {
 	return topDirs(dirs)
 }
 
+func (r *recentView) ensureQuerySig() *ui.Signal[string] {
+	if r.querySig == nil {
+		r.querySig = ui.NewSignal(r.query)
+	}
+	return r.querySig
+}
+
+// recentTarget 描述右侧历史面板的查询范围：可按项目目录、单个机器人或全部机器人筛选。
+type recentTarget struct {
+	key        string
+	dirs       []string
+	botID      string
+	botOnly    bool
+	keepFilter bool // 同一机器人历史页内切范围时保留当前搜索词与 Agent 筛选
+}
+
+func (a *app) projectRecentTarget(w *workspace) recentTarget {
+	if w == nil {
+		return recentTarget{}
+	}
+	return recentTarget{key: w.ProjectID, dirs: a.projectDirs(w)}
+}
+
 // pollRecent 在主线程调用：换了项目就重新查，到点了在后台刷新。
 func (a *app) pollRecent(w *workspace) {
+	a.pollRecentTarget(a.projectRecentTarget(w))
+}
+
+func (a *app) pollRecentTarget(target recentTarget) {
 	r := &a.recent
-	key := w.ProjectID
+	key := target.key
+	if key == "" {
+		return
+	}
 	if r.key != key {
-		*r = recentView{key: key, gen: a.daemon.HistoryGen}
+		qSig := r.querySig
+		var keptQuery string
+		var keptAgent int
+		if target.keepFilter {
+			keptQuery, keptAgent = r.query, r.agent
+		}
+		*r = recentView{
+			key:      key,
+			gen:      a.daemon.HistoryGen,
+			query:    keptQuery,
+			querySig: qSig,
+			agent:    keptAgent,
+		}
+		if qSig != nil && qSig.Peek() != keptQuery {
+			qSig.Set(keptQuery)
+		}
+		if strings.TrimSpace(keptQuery) != "" {
+			r.searchStale = true
+		}
 	}
 	if a.daemon.HistoryGen != 0 && r.gen != a.daemon.HistoryGen && !r.poll.busy {
 		r.gen = a.daemon.HistoryGen
@@ -126,16 +175,17 @@ func (a *app) pollRecent(w *workspace) {
 	reqSnap := a.request()
 	agentIdx := r.agent
 	agentName := historyAgents[agentIdx]
-	dirs := a.projectDirs(w)
+	dirs := target.dirs
+	botID := target.botID
+	botOnly := target.botOnly
 	cached := r.previews
 	go func() {
 		var all []history.Session
 		var firstErr error
-		for _, dir := range dirs {
+		fetchOne := func(params map[string]any) {
 			var res struct {
 				Sessions []history.Session `json:"sessions"`
 			}
-			params := map[string]any{"cwd": dir, "limit": recentLimit, "staleOk": true}
 			if agentName != "" {
 				params["agent"] = agentName
 			}
@@ -146,9 +196,23 @@ func (a *app) pollRecent(w *workspace) {
 				if firstErr == nil {
 					firstErr = err
 				}
-				continue
+				return
 			}
 			all = append(all, res.Sessions...)
+		}
+		if botID != "" || botOnly {
+			params := map[string]any{"limit": recentLimit, "staleOk": true}
+			if botID != "" {
+				params["botId"] = botID
+			}
+			if botOnly {
+				params["botOnly"] = true
+			}
+			fetchOne(params)
+		} else {
+			for _, dir := range dirs {
+				fetchOne(map[string]any{"cwd": dir, "limit": recentLimit, "staleOk": true})
+			}
 		}
 		slices.SortFunc(all, func(x, y history.Session) int { return y.UpdatedAt.Compare(x.UpdatedAt) })
 		all = slices.CompactFunc(all, func(x, y history.Session) bool { return sessionKey(x) == sessionKey(y) })
@@ -225,6 +289,10 @@ func (a *app) pollRecent(w *workspace) {
 
 // searchRecent 按当前项目目录和 agent 筛选条件搜索历史会话（带防抖），结果去重后按更新时间排序。
 func (a *app) searchRecent(w *workspace, delay time.Duration) {
+	a.searchRecentTarget(a.projectRecentTarget(w), delay)
+}
+
+func (a *app) searchRecentTarget(target recentTarget, delay time.Duration) {
 	r := &a.recent
 	q := strings.TrimSpace(r.query)
 	if q == "" {
@@ -232,13 +300,18 @@ func (a *app) searchRecent(w *workspace, delay time.Duration) {
 		r.resQuery, r.resAgent, r.hits, r.anyWord, r.searchErr, r.searching, r.searchStale, r.askedAt = "", r.agent, nil, false, "", false, false, time.Time{}
 		return
 	}
+	if target.key == "" {
+		return
+	}
 	r.searchReq++
 	req := r.searchReq
 	reqSnap := a.request()
-	key := w.ProjectID
+	key := target.key
 	agentIdx := r.agent
 	agentName := historyAgents[agentIdx]
-	dirs := a.projectDirs(w)
+	dirs := target.dirs
+	botID := target.botID
+	botOnly := target.botOnly
 	r.searching, r.searchStale, r.searchErr, r.askedAt = true, false, "", time.Now()
 	go func() {
 		if delay > 0 {
@@ -258,12 +331,11 @@ func (a *app) searchRecent(w *workspace, delay time.Duration) {
 		anyWord := false
 		succeeded := 0
 		var firstErr error
-		for _, dir := range dirs {
+		searchOne := func(params map[string]any) {
 			var res struct {
 				Hits []history.Hit `json:"hits"`
 				Any  bool          `json:"any"`
 			}
-			params := map[string]any{"cwd": dir, "query": q, "limit": recentLimit, "staleOk": true}
 			if agentName != "" {
 				params["agent"] = agentName
 			}
@@ -274,7 +346,7 @@ func (a *app) searchRecent(w *workspace, delay time.Duration) {
 				if firstErr == nil {
 					firstErr = err
 				}
-				continue
+				return
 			}
 			succeeded++
 			if res.Any {
@@ -287,6 +359,20 @@ func (a *app) searchRecent(w *workspace, delay time.Duration) {
 				}
 				seen[k] = true
 				hits = append(hits, h)
+			}
+		}
+		if botID != "" || botOnly {
+			params := map[string]any{"query": q, "limit": recentLimit, "staleOk": true}
+			if botID != "" {
+				params["botId"] = botID
+			}
+			if botOnly {
+				params["botOnly"] = true
+			}
+			searchOne(params)
+		} else {
+			for _, dir := range dirs {
+				searchOne(map[string]any{"cwd": dir, "query": q, "limit": recentLimit, "staleOk": true})
 			}
 		}
 		slices.SortStableFunc(hits, func(x, y history.Hit) int { return y.UpdatedAt.Compare(x.UpdatedAt) })
@@ -330,18 +416,27 @@ func topDirs(dirs []string) []string {
 
 // recentAgentMenu 是项目历史搜索框右侧的按 agent 筛选漏斗，样式与全局历史页一致。
 func (a *app) recentAgentMenu(w *workspace) {
+	a.recentFilterMenu(a.projectRecentTarget(w), false, "", nil)
+}
+
+func (a *app) recentFilterMenu(target recentTarget, scopeFiltered bool, scopeTip string, extraMenu func(menu *popMenu)) {
 	r := &a.recent
 	m := L()
-	tip := m.HistoryFilterByAgent()
+	tip := cmp.Or(scopeTip, m.HistoryFilterByAgent())
 	if r.agent > 0 && r.agent < len(historyAgents) {
 		tip = historyAgentLabel(m, historyAgents[r.agent])
 	}
+	active := r.agent > 0 || scopeFiltered
 	ic := iconFilter
-	if r.agent > 0 {
+	if active {
 		ic = iconFilterFilled
 	}
-	b := toggleIconBox("recent-agent", ic, tip, r.agent > 0, compactBox(), fsBody, rRow)
+	b := toggleIconBox("recent-agent", ic, tip, active, compactBox(), fsBody, rRow)
 	menuButton(b, func(menu *popMenu) {
+		if extraMenu != nil {
+			extraMenu(menu)
+			menu.Separator()
+		}
 		ordered := append([]string{""}, a.historyAgentOrder()...)
 		for _, ag := range ordered {
 			idx := slices.Index(historyAgents, ag)
@@ -356,9 +451,9 @@ func (a *app) recentAgentMenu(w *workspace) {
 			if item.Chosen() && r.agent != idx {
 				r.agent = idx
 				r.poll.at, r.poll.busy = time.Time{}, false
-				a.pollRecent(w)
+				a.pollRecentTarget(target)
 				if strings.TrimSpace(r.query) != "" {
-					a.searchRecent(w, 0)
+					a.searchRecentTarget(target, 0)
 				}
 				a.markFilesDirty()
 			}
@@ -368,27 +463,23 @@ func (a *app) recentAgentMenu(w *workspace) {
 
 // recentList 是文件栏的"历史"页：当前项目的会话，支持项目内搜索与按 agent 筛选，点一个在当前工作区顶部标签栏里直接查看。
 func (a *app) recentList(w *workspace) {
+	a.recentListWithTarget(w, a.projectRecentTarget(w), false, "", nil)
+}
+
+func (a *app) recentListWithTarget(w *workspace, target recentTarget, scopeFiltered bool, scopeTip string, extraMenu func(menu *popMenu)) {
 	a.setRecentVisible(true)
 	ui.OnCleanup(func() { a.setRecentVisible(false) })
 	m := L()
 	r := &a.recent
 	ui.Row().Style(style.Padding(8, 8, 4, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-			sig := ui.NewSignal(r.query)
-			ui.Watch(func() string {
-				a.sigs.filesSig().Get()
-				return r.query
-			}, func(v, _ string) {
-				if sig.Peek() != v {
-					sig.Set(v)
-				}
-			})
+			sig := r.ensureQuerySig()
 			in := fieldBox(sig, &r.query, m.HistorySearchLabel(), 0, 0, true, nil, func() {
-				a.searchRecent(w, 0)
+				a.searchRecentTarget(target, 0)
 				a.markFilesDirty()
 			})
 			in.OnChange(func() {
-				a.searchRecent(w, 180*time.Millisecond)
+				a.searchRecentTarget(target, 180*time.Millisecond)
 				a.markFilesDirty()
 			})
 			in.Element.Label(m.HistorySearchLabel())
@@ -396,26 +487,28 @@ func (a *app) recentList(w *workspace) {
 				if r.query != "" {
 					r.query = ""
 					sig.Set("")
-					a.searchRecent(w, 0)
+					a.searchRecentTarget(target, 0)
 					a.markFilesDirty()
 				}
 			})
 		})
-		a.reactiveOn((*appSignals).filesSig, func() {
-			a.recentAgentMenu(w)
+		ui.Dynamic(func() {
+			a.sigs.filesSig().Get()
+			a.recentFilterMenu(target, scopeFiltered, scopeTip, extraMenu)
 		})
 	})
-	a.reactiveOn((*appSignals).filesSig, func() {
+	ui.Dynamic(func() {
+		a.sigs.filesSig().Get()
 		c := ui.Current()
 		m := L()
 		a.runPending()
-		a.pollRecent(w)
+		a.pollRecentTarget(target)
 		if r.searchStale && strings.TrimSpace(r.query) != "" {
-			a.searchRecent(w, 0)
+			a.searchRecentTarget(target, 0)
 		}
 		q := strings.TrimSpace(r.query)
 		agentFilter := historyAgents[r.agent]
-		ui.ScrollView().TrackScroll(a.scrollSlot("recent", w.ID+":"+agentFilter+":"+q)).Style(style.Grow(1)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollSlot("recent", target.key+":"+agentFilter+":"+q)).Style(style.Grow(1)).Children(func() {
 			ui.Column().Style(style.Padding(4, 8, 16, 8), style.Gap(2)).Children(func() {
 				if q != "" {
 					if r.searchErr != "" {
@@ -491,7 +584,7 @@ func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hi
 	key := sessionKey(s)
 	// 不用 RoleButton 包裹整行，避免 macOS 无障碍树折叠内部的继续和删除按钮。
 	row := ui.Row().Key(key).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Start)).Label(title)
-	selected := a.activeHistoryKey(w) == key
+	selected := w != nil && a.activeHistoryKey(w) == key
 	rowBg := selectedColor(row, selected)
 	selectedBg(row, selected)
 	rowHov := ui.NewSignal(false)
@@ -513,15 +606,17 @@ func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hi
 						pressable(playButton()).OnClick(func() {
 							a.resumeSessionWith(m, s, func() {
 								a.closeHistoryDocsByKey(sessionKey(s))
-								if v := a.files[w.ID]; v != nil {
-									var previews []*fileDoc
-									for _, d := range v.docs {
-										if d.hist != nil && d.isPreview() {
-											previews = append(previews, d)
+								if w != nil {
+									if v := a.files[w.ID]; v != nil {
+										var previews []*fileDoc
+										for _, d := range v.docs {
+											if d.hist != nil && d.isPreview() {
+												previews = append(previews, d)
+											}
 										}
-									}
-									for _, d := range previews {
-										a.dropDoc(v, d)
+										for _, d := range previews {
+											a.dropDoc(v, d)
+										}
 									}
 								}
 								a.markDirty()
@@ -576,7 +671,15 @@ func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hi
 		}
 	})
 	row.OnClick(func() {
-		a.openHistoryTab(w, s, hit, a.recent.resQuery, lastClicks < 2)
+		if w != nil {
+			a.openHistoryTab(w, s, hit, a.recent.resQuery, lastClicks < 2)
+		} else {
+			seq := -1
+			if hit != nil && hit.Role != "title" {
+				seq = hit.Seq
+			}
+			a.openSessionInHistoryBoard(s, seq)
+		}
 		a.markDirty()
 	})
 }

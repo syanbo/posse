@@ -660,8 +660,34 @@ type discBoard struct {
 	tabStates   map[string]*discTabState
 	termViews   map[string]*termView
 	rightTab    string // ""=会话 | "files"=文件 | "history"=历史 | "skills"=技能
+	returnKey   string // 只读查看已归档会话时记住来源活跃会话，支持不恢复归档直接一键返回
+	hist        discHistoryState
 	focusTermID string
 	botMenuOpen map[string]bool // 跨保留式重建保活侧栏机器人分组头已展开的悬停菜单
+}
+
+// discHistoryState 保存机器人页右侧「历史」页签的二级切页与筛选状态。
+type discHistoryState struct {
+	tab          string             // ""=对话记录 | "sessions"=底层会话
+	chatQuery    string             // 对话记录搜索词
+	chatQuerySig *ui.Signal[string] // 持久化输入信号，避免重建破坏 textEdit.carry 与中文 IME 预编辑
+	chatScope    string             // ""=当前机器人 | "all_bots"=全部机器人
+	chatStatus   string             // ""=仅已归档 | "all"=全部对话（含活跃）
+	sessScope    string             // ""=当前机器人 | "all_bots"=全部机器人 | "project"=当前项目全部
+}
+
+func (h *discHistoryState) ensureChatQuerySig() *ui.Signal[string] {
+	if h.chatQuerySig == nil {
+		h.chatQuerySig = ui.NewSignal(h.chatQuery)
+	}
+	return h.chatQuerySig
+}
+
+func (h *discHistoryState) setChatQuery(v string) {
+	h.chatQuery = v
+	if h.chatQuerySig != nil && h.chatQuerySig.Peek() != v {
+		h.chatQuerySig.Set(v)
+	}
 }
 
 type discEditForm struct {
@@ -1021,9 +1047,32 @@ func (a *app) selectDiscussion(key string) {
 	}
 	b.saveDraft()
 	cached := b.details[key]
+	isArchivedKey := func(k string) bool {
+		if k == "" {
+			return false
+		}
+		if det := b.details[k]; det != nil {
+			return det.info.Status == "archived"
+		}
+		if b.d != nil && b.d.key == k {
+			return b.d.info.Status == "archived"
+		}
+		if s := a.discussion(k); s != nil {
+			return s.Status == "archived"
+		}
+		return false
+	}
+	nextReturn := ""
+	if isArchivedKey(key) {
+		if b.returnKey != "" && b.returnKey != key && !isArchivedKey(b.returnKey) {
+			nextReturn = b.returnKey
+		} else if b.sel != "" && b.sel != key && !isArchivedKey(b.sel) {
+			nextReturn = b.sel
+		}
+	}
 	*b = discBoard{list: b.list, d: cached, details: b.details, panel: b.panel, self: b.self,
 		discDraft: b.drafts[key], drafts: b.drafts, searchSeq: b.searchSeq,
-		tabStates: b.tabStates, termViews: b.termViews, rightTab: b.rightTab, botMenuOpen: b.botMenuOpen}
+		tabStates: b.tabStates, termViews: b.termViews, rightTab: b.rightTab, returnKey: nextReturn, hist: b.hist, botMenuOpen: b.botMenuOpen}
 	b.sel = key
 	a.releaseInactiveDiscTermViews()
 	var rev int64
@@ -1052,6 +1101,16 @@ func (a *app) discCounts() (questions, unread int) {
 		questions += s.Questions + s.Requests
 		if a.discUnread(s) > 0 {
 			unread++
+		}
+	}
+	for _, items := range a.botTaskItemsByRole() {
+		for _, bt := range items {
+			switch a.sessionStatus(bt.term) {
+			case agent.StatusWaiting:
+				questions++
+			case statusUnread:
+				unread++
+			}
 		}
 	}
 	return
@@ -1409,7 +1468,7 @@ func (a *app) discContentBody(roomKey string) {
 					ui.DynamicOn(func() discSlotKey {
 						a.sigs.discSig().Get()
 						filesRev := uint64(0)
-						if b.rightTab != discRightInfo {
+						if b.rightTab == discRightFiles || b.rightTab == discRightSkills {
 							filesRev = a.sigs.filesSig().Get()
 						}
 						mainRev := a.sigs.ensure().Peek()
@@ -1607,10 +1666,35 @@ func discPreview(m locales.Messages, msg discMessage, self string) string {
 
 // --- 详情
 
+// archivedReturnTarget 返回查看已归档会话时「返回对话」应跳回的活跃会话 key：
+// 优先返回进入归档前的来源活跃会话，否则回落到该机器人的当前主聊天。
+func (a *app) archivedReturnTarget(d *discDetail) string {
+	if d == nil || d.info.Status != "archived" {
+		return ""
+	}
+	if rk := a.disc.returnKey; rk != "" && rk != d.key {
+		if s := a.discussion(rk); s != nil && s.Status != "archived" {
+			return rk
+		}
+	}
+	if botID := d.effectiveBotID(); botID != "" {
+		if r := a.findGlobalRole(botID); r != nil {
+			if active := a.matchRoleDirectSummaries(*r); len(active) > 0 {
+				ordered := orderBotChatsPrimaryFirst(active, botPrimaryChatKey(active, r.Name))
+				if ordered[0].Key != d.key {
+					return ordered[0].Key
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (a *app) discHeaderInfo(d *discDetail) {
 	_, p := curPalette()
 	m := L()
 	archived := d.info.Status == "archived"
+	retKey := a.archivedReturnTarget(d)
 	info := ui.Row().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(pageGap))
 	// 操作按钮先占位，剩下的宽度不够时，把次要信息排到标题下方。
 	infoSize := info.Size()
@@ -1638,7 +1722,13 @@ func (a *app) discHeaderInfo(d *discDetail) {
 			if stacked {
 				titleSize = fsBody
 			}
-			ui.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(8)).Children(func() {
+			ui.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(8), style.Align(style.Center)).Children(func() {
+				if retKey != "" {
+					pressable(iconButtonSized(iconBack, m.DiscBackToChat(), compactBox(), smallIcon()).Key("disc-archived-back")).OnClick(func() {
+						a.openDiscTab(retKey)
+						a.markDirty()
+					})
+				}
 				dispTitle := a.discDetailTitle(d)
 				titleText(dispTitle, titleSize).Style(style.LineHeight(1), style.MaxLines(1), style.Shrink(1), style.MinWidth(0)).Selectable().Tooltip(dispTitle)
 				if archived && stacked {
@@ -1647,9 +1737,19 @@ func (a *app) discHeaderInfo(d *discDetail) {
 					discTag(m.DiscArchivedBadge(), p.fill, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)))
 				}
 			})
-			count := m.DiscMemberCount(len(activeMembers(d)))
+			memberCount := len(activeMembers(d))
+			directBotChat := d.effectiveBotID() != "" && memberCount <= 1
+			count := m.DiscMemberCount(memberCount)
 			projectName := a.projectTitle(m, project{ID: d.info.ProjectID, Name: d.info.ProjectName})
+			wsLabel := projectName
+			if d.effectiveBotID() != "" {
+				wsLabel = cmp.Or(a.botChatWorkspaceDisplay(m, d.info), projectName)
+			}
 			if mode == 2 {
+				if directBotChat {
+					mutedText(wsLabel, style.Font(monoFont), style.LineHeight(1), style.MaxLines(1)).Tooltip(cmp.Or(d.info.ProjectPath, wsLabel))
+					return
+				}
 				tip := []string{count, cmp.Or(d.info.ProjectPath, projectName)}
 				mutedText(count, style.FontFeatures("tnum"), style.LineHeight(1), style.MaxLines(1)).Tooltip(strings.Join(tip, "\n"))
 				return
@@ -1659,18 +1759,16 @@ func (a *app) discHeaderInfo(d *discDetail) {
 				details.Style(style.MaxWidth(style.Percent(50)))
 			}
 			details.Children(func() {
-				wsLabel := projectName
-				if d.info.BotID != "" {
-					wsLabel = cmp.Or(a.botChatWorkspaceDisplay(m, d.info), projectName)
-				}
 				ui.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(4), style.Align(style.Center), style.Overflow(style.ClipX)).Children(func() {
 					styledIcon(iconFolder, fsSmall, style.Palette.TextMuted)
 					mutedText(wsLabel, style.Font(monoFont), style.LineHeight(1), style.MaxLines(1), style.MinWidth(0), style.Shrink(1)).Tooltip(cmp.Or(d.info.ProjectPath, wsLabel))
 				})
-				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					styledIcon(iconPeople, fsSmall, style.Palette.TextMuted)
-					mutedText(count, style.FontFeatures("tnum"), style.LineHeight(1), style.MaxLines(1), style.NoShrink(true))
-				})
+				if !directBotChat {
+					ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						styledIcon(iconPeople, fsSmall, style.Palette.TextMuted)
+						mutedText(count, style.FontFeatures("tnum"), style.LineHeight(1), style.MaxLines(1), style.NoShrink(true))
+					})
+				}
 			})
 		})
 	})
@@ -1788,7 +1886,8 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 				a.resetBotDirectChat(resetBotID, d.key)
 			}
 		}
-		if host && !archived && !d.info.Lark && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
+		isPrimaryBotChat := a.isBotPrimaryChat(d.info.BotID, d.key)
+		if host && !archived && !d.info.Lark && !isPrimaryBotChat && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
 			b.edit = discEditForm{open: true, title: d.info.Title, desc: d.info.Description, ws: a.wsLabel(d.info.WorkspaceID)}
 			a.markDirty()
 		}
@@ -1804,16 +1903,19 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 				go a.discussionRequest().discCall("discussion.summary.clear", map[string]any{"discussion": d.key})
 			}
 		}
-		pm.Separator()
 		if archived {
+			pm.Separator()
 			if pm.Item(m.CommonRestore()).Icon(iconRollback).Chosen() {
 				a.discArchive(d.key, false)
 			}
 			if pm.Item(m.DiscCleanAttachmentsEllipsis()).Icon(iconTrash).Chosen() {
 				go a.discussionRequest().askCleanAttachments(m, d.key)
 			}
-		} else if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
-			a.askArchive(m, d)
+		} else if !isPrimaryBotChat {
+			pm.Separator()
+			if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
+				a.askArchive(m, d)
+			}
 		}
 	})
 	if rightReserve != nil {
@@ -1847,8 +1949,15 @@ func (a *app) discDetailUpper(d *discDetail, isVisible func() bool, col ui.Eleme
 	if d.info.Status == "archived" {
 		consumeReadOnlyFocus()
 		hline()
-		ui.Row().Style(style.Padding(cardPad), style.Gap(8)).Children(func() {
+		retKey := a.archivedReturnTarget(d)
+		ui.Row().Style(style.Padding(cardPad), style.Gap(8), style.Align(style.Center)).Children(func() {
 			bodyText(m.DiscArchivedNote(), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+			if retKey != "" {
+				pressable(textButton(m.DiscBackToChat()).Key("disc-archived-return")).OnClick(func() {
+					a.openDiscTab(retKey)
+					a.markDirty()
+				})
+			}
 			pressable(textButton(m.CommonRestore())).OnClick(func() { a.discArchive(d.key, false) })
 		})
 		return true
@@ -2030,14 +2139,18 @@ func (a *app) discMessages(d *discDetail, isVisible func() bool) {
 		box.Children(func() {
 			if rowCount == 0 {
 				d.listEl = nil
-				emptyText := m.DiscNoMessagesHint()
+				emptyText := ""
 				if b.filter[d.key] != "" && len(d.msgs) > 0 {
 					emptyText = m.DiscFilterEmpty()
+				} else if d.effectiveBotID() == "" || len(activeMembers(d)) > 1 {
+					emptyText = m.DiscNoMessagesHint()
 				}
 				ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(s).Children(func() {
-					ui.Column().Style(style.Padding(12, inset, 16, inset), style.Gap(16)).Children(func() {
-						bodyText(emptyText, style.Padding(0, discMessagePadX), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
-					})
+					if emptyText != "" {
+						ui.Column().Style(style.Padding(12, inset, 16, inset), style.Gap(16)).Children(func() {
+							bodyText(emptyText, style.Padding(0, discMessagePadX), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+						})
+					}
 				})
 			} else {
 				menuHold := activeMenuHold()
@@ -2205,16 +2318,14 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 	archived := !d.writable()
 	// 新布局规范（方案 C v4）：Agent 与第三方系统卡片全靠左（92% 宽幅），所有人类消息（自己、飞书同事、协作同事）全部靠右！
 	agentSide := isDiscAgentSide(msg)
-	rowHovered := ui.NewSignal(false)
 	row := ui.Row().Key(msg.ID).Style(style.Gap(12), style.Align(style.Start), style.Padding(4, discMessagePadX), style.Radius(rControl))
-	row.OnHover(func(in bool) { rowHovered.Set(in) })
 	// 消息不铺底色，只有跳过去时高亮一下
 	if b.flash == msg.ID {
 		row.Style(style.Background(p.mark))
 	}
 	row.Children(func() {
 		if !agentSide {
-			a.discOwnMessage(row, rowHovered, d, msg, archived)
+			a.discOwnMessage(row, d, msg, archived)
 			return
 		}
 		// 左侧泳道：Agent 回复/提问/委派 或 第三方飞书卡片 2.0；
@@ -2241,7 +2352,7 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 					bodyText(author, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
 					a.discMessageTags(d, msg, p.tint)
 					ui.Spacer()
-					a.discHoverActionBar(row, rowHovered, d, msg, archived, msg.Kind == "reply")
+					a.discHoverActionBar(row, d, msg, archived)
 				})
 				if msg.Card != nil {
 					a.discMessageBody(d, msg, false)
@@ -2422,7 +2533,7 @@ func (a *app) discMessageContextMenu(target ui.Element, d *discDetail, msg discM
 
 // discOwnMessage 渲染右侧人类消息泳道（本机自己暖底气泡，飞书同事/协作同事浅蓝灰底 + 显式姓名与来源标签）；
 // 触发的 Agent 执行卡不再挤压在右侧气泡下方，由紧邻的左侧 exec_left 行承接。
-func (a *app) discOwnMessage(rowEl ui.Element, rowHovered *ui.Signal[bool], d *discDetail, msg discMessage, archived bool) {
+func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, archived bool) {
 	t, p := curPalette()
 	m := L()
 	other := msg.AuthorName != "" && msg.AuthorID != "" && msg.AuthorID != a.disc.self
@@ -2449,7 +2560,7 @@ func (a *app) discOwnMessage(rowEl ui.Element, rowHovered *ui.Signal[bool], d *d
 		ui.Row().Style(style.Gap(8), style.Align(style.Start), style.Justify(style.End)).Children(func() {
 			ui.Column().Key("own-col-"+msg.ID).Style(style.Gap(4), style.Align(style.End), style.MaxWidth(style.Percent(76)), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Justify(style.End), style.MinHeight(compactBox())).Children(func() {
-					a.discHoverActionBar(rowEl, rowHovered, d, msg, archived, false)
+					a.discHoverActionBar(rowEl, d, msg, archived)
 					if larkPeer {
 						discTag(m.DiscLarkSource(), soft(t, p.sky), p.sky, style.NoShrink(true))
 					}

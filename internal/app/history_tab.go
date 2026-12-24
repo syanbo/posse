@@ -146,6 +146,7 @@ func (a *app) openHistoryTab(w *workspace, s history.Session, hit *history.Hit, 
 		d = newHistoryDoc(path, s, seq, q, a.daemon.HistoryGen, true)
 		newKey := docKey(d)
 		a.renameColumnKey(w.ID, oldKey, newKey)
+		a.renameDiscSubTabKey(w.ID, oldKey, newKey)
 		v.docs[i] = d
 		a.rewireTabReturn(w, oldKey, newKey)
 		if prev == oldKey {
@@ -168,6 +169,7 @@ func (a *app) openHistoryTab(w *workspace, s history.Session, hit *history.Hit, 
 	}
 	v.cur = d
 	d.focus = true
+	a.attachDocToActiveDisc(w, docKey(d))
 }
 
 func (a *app) loadHistoryDoc(d *fileDoc, keepView bool) {
@@ -271,9 +273,24 @@ func (a *app) historyDocView(w *workspace, v *filesView, d *fileDoc) {
 	a.renderSessionDetail(hd.detail, &hd.tools, hd.messages, &hd.placed, hd.hitSeq, hd.query, hd.req, closeTab, closeTab)
 }
 
-// activeHistoryKey 返回工作区当前激活的历史标签对应的会话键，用来同步右侧项目历史卡片选中态。
+// activeHistoryKey 返回工作区或讨论页当前激活的历史标签对应的会话键，用来同步右侧历史卡片选中态。
 func (a *app) activeHistoryKey(w *workspace) string {
-	if w == nil || a.selected != w.ID {
+	if w == nil {
+		return ""
+	}
+	if roomKey := a.activeDiscKey(); roomKey != "" {
+		st := a.disc.tabStates[roomKey]
+		sub, ok := a.activeDiscSubTab(st)
+		if !ok || sub.wsID != w.ID {
+			return ""
+		}
+		d := a.docByKey(w, sub.key)
+		if d == nil || d.hist == nil {
+			return ""
+		}
+		return sessionKey(d.hist.currentSession())
+	}
+	if a.selected != w.ID {
 		return ""
 	}
 	if a.previewingParked(w) != nil && a.parkedPreviewCol(w) == a.pane {

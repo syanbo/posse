@@ -818,20 +818,26 @@ func TestBotParallelChatTreeAndWorkspaceHeader(t *testing.T) {
 	}}
 	a.setGroupChatsOpen(true)
 	a.disc.list = []discSummary{
+	now := time.Now()
 		{
 			Key: "fp/chat_a", Title: "修复登录鉴权", Status: "active", BotID: "bot_dev",
 			ProjectID: "p1", ProjectName: a.projects[0].Name, WorkspaceID: "w1",
-			Changed: 20, MsgSeq: 2, Members: 1,
+			CreatedAt: now.Add(-time.Hour), Changed: 20, MsgSeq: 2, Members: 1,
 			Last: &discMessage{Kind: "reply", AuthorName: "研发搭档", Body: "已定位鉴权中间件"},
 		},
 		{
 			Key: "fp/chat_b", Title: "优化打包脚本", Status: "active", BotID: "bot_dev",
 			ProjectID: "p2", ProjectName: a.projects[1].Name, WorkspaceID: "w5",
-			Changed: 10, MsgSeq: 1, Members: 1, WorkspacePinned: true,
+			CreatedAt: now.Add(-30 * time.Minute), Changed: 10, MsgSeq: 1, Members: 1, WorkspacePinned: true,
 			Last: &discMessage{Kind: "user", Body: "检查一下 release 构建速度"},
 		},
+		{
+			Key: "fp/chat_main", Title: "研发搭档", Status: "active", BotID: "bot_dev",
+			ProjectID: "p1", ProjectName: a.projects[0].Name, WorkspaceID: "w1",
+			CreatedAt: now.Add(-2 * time.Hour), Changed: 5, MsgSeq: 1, Members: 1,
+			Last: &discMessage{Kind: "reply", AuthorName: "研发搭档", Body: "主聊天就绪"},
+		},
 	}
-	now := time.Now()
 	a.disc.d = &discDetail{
 		key:  "fp/chat_a",
 		info: a.disc.list[0],
@@ -925,14 +931,16 @@ func TestBotSidebarFlatListAndHoverMenu(t *testing.T) {
 			Last: &discMessage{Kind: "reply", AuthorName: "AI 万宝箱", Body: "已提炼核心结论", CreatedAt: now.Add(-15 * time.Minute)}},
 		{Key: "fp/c_iter", Title: "侧边栏重构", Status: "active", BotID: "b_iter", Active: 1, MsgSeq: 2, Members: 1, WorkspaceID: "w1", ProjectID: "p1", ProjectName: a.projects[0].Name, CreatedAt: now.Add(-5 * time.Minute),
 			Last: &discMessage{Kind: "reply", AuthorName: "Posse 迭代", Body: "正在检查布局", CreatedAt: now.Add(-5 * time.Minute)}},
+		{Key: "fp/c_arch_main", Title: "架构师", Status: "active", BotID: "b_arch", MsgSeq: 1, Members: 1, CreatedAt: now.Add(-25 * time.Hour),
+			Last: &discMessage{Kind: "reply", AuthorName: "架构师", Body: "主聊天", CreatedAt: now.Add(-25 * time.Hour)}},
 		{Key: "fp/c_arch", Title: "架构评审", Status: "active", BotID: "b_arch", MsgSeq: 1, Members: 1, CreatedAt: now.Add(-24 * time.Hour),
 			Last: &discMessage{Kind: "reply", AuthorName: "架构师", Body: "建议单向数据流", CreatedAt: now.Add(-24 * time.Hour)}},
 		{Key: "fp/c_hg", Title: "检查一下什么原因", Status: "active", BotID: "b_hg", MsgSeq: 1, Members: 1, WorkspaceID: "w1", ProjectID: "p1", ProjectName: a.projects[0].Name, CreatedAt: now.Add(-36 * time.Minute),
 			Last: &discMessage{Kind: "user", Body: "这是什么触发的冷启动？", CreatedAt: now.Add(-36 * time.Minute)}},
 	}
 	a.disc.details = map[string]*discDetail{
-		"fp/c_hg":   {key: "fp/c_hg", info: a.disc.list[4], md: map[string][]mdBlock{}},
-		"fp/c_arch": {key: "fp/c_arch", info: a.disc.list[3], md: map[string][]mdBlock{}},
+		"fp/c_hg":   {key: "fp/c_hg", info: a.disc.list[5], md: map[string][]mdBlock{}},
+		"fp/c_arch": {key: "fp/c_arch", info: a.disc.list[4], md: map[string][]mdBlock{}},
 	}
 	a.setGroupChatsOpen(true)
 	a.openDiscTab("fp/c_hg")
@@ -1168,16 +1176,188 @@ func TestBotMainChatDisplayTitle(t *testing.T) {
 	if len(ordered) != 3 || ordered[0].Key != "fp/main" || ordered[1].Key != "fp/new_empty" || ordered[2].Key != "fp/named" {
 		t.Fatalf("expected primary chat first while keeping sibling order, got %+v", ordered)
 	}
-	// 最早会话已被改名时，新建的未命名并行会话不得顶替为「主聊天」
+	// 即使历史最早会话曾被改过旧标题，主聊天仍恒定保持主位、显示为「主聊天」并排在第一位
 	renamedChats := []discSummary{
 		{Key: "fp/new_empty", Title: "Architect", CreatedAt: base.Add(time.Hour)},
 		{Key: "fp/old_named", Title: "旧任务", CreatedAt: base},
 	}
-	if pk := botPrimaryChatKey(renamedChats, "Architect"); pk != "" {
-		t.Fatalf("expected empty primaryKey when earliest chat is named, got %q", pk)
+	pk := botPrimaryChatKey(renamedChats, "Architect")
+	if pk != "fp/old_named" {
+		t.Fatalf("expected earliest chat fp/old_named to remain primary, got %q", pk)
 	}
-	if got := botChatDisplayTitle(m, "Architect", renamedChats[0], ""); got != "新会话" {
-		t.Fatalf("untitled secondary chat when earliest is named: got %q, want 新会话", got)
+	if got := botChatDisplayTitle(m, "Architect", renamedChats[1], pk); got != "主聊天" {
+		t.Fatalf("primary chat with legacy title: got %q, want 主聊天", got)
+	}
+	if got := botChatDisplayTitle(m, "Architect", renamedChats[0], pk); got != "新会话" {
+		t.Fatalf("untitled secondary chat: got %q, want 新会话", got)
+	}
+	orderedLegacy := orderBotChatsPrimaryFirst(renamedChats, pk)
+	if len(orderedLegacy) != 2 || orderedLegacy[0].Key != "fp/old_named" {
+		t.Fatalf("expected legacy primary chat first, got %+v", orderedLegacy)
+	}
+}
+
+// TestBotPrimaryChatHidesRenameMenu 验证机器人主聊天在顶栏「···」菜单与侧栏右键菜单均不显示「重命名…」，
+// 仅并行会话显示「重命名…」，且主聊天在侧栏子树中始终位于第一位。
+func TestBotPrimaryChatHidesRenameMenu(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	role := store.Bot{ID: "bot_hunter", Name: "猎荒者", Agent: "claude"}
+	a.roles.list = []store.Bot{role}
+	a.roles.loaded = true
+	a.disc.self = "host1"
+
+	primary := discSummary{
+		Key:       "host1/main",
+		Title:     "猎荒者",
+		BotID:     role.ID,
+		Status:    "active",
+		CreatedAt: base,
+		Changed:   10,
+	}
+	parallel := discSummary{
+		Key:       "host1/par",
+		Title:     "排查接口超时",
+		BotID:     role.ID,
+		Status:    "active",
+		CreatedAt: base.Add(time.Hour),
+		Changed:   99, // 更晚活跃，但侧栏排序仍须把主聊天置顶在第一位
+	}
+	a.disc.list = []discSummary{parallel, primary}
+
+	if !a.isBotPrimaryChat(role.ID, primary.Key) {
+		t.Fatal("expected primary chat to be detected by isBotPrimaryChat")
+	}
+	if a.isBotPrimaryChat(role.ID, parallel.Key) {
+		t.Fatal("expected parallel chat not to be detected as primary")
+	}
+
+	chats := a.matchRoleDirectSummaries(role)
+	ordered := orderBotChatsPrimaryFirst(chats, botPrimaryChatKey(chats, role.Name))
+	if len(ordered) != 2 || ordered[0].Key != primary.Key || ordered[1].Key != parallel.Key {
+		t.Fatalf("expected primary chat first despite newer sibling, got %+v", ordered)
+	}
+
+	// 验证顶栏「···」菜单：主聊天隐藏「重命名…」，并行会话保留「重命名…」
+	checkHeaderMenu := func(key, title string, wantRename bool) {
+		t.Helper()
+		a.disc.d = &discDetail{
+			key: key,
+			info: discSummary{
+				Key:    key,
+				Host:   "host1",
+				Title:  title,
+				BotID:  role.ID,
+				Status: "active",
+			},
+		}
+		tt := newTester(func() {
+			a.discHeaderActions(a.disc.d, nil)
+		}, 480, 320)
+		tt.Frame()
+		click(t, tt, "更多")
+		got := tt.HasText("重命名…")
+		if got != wantRename {
+			t.Fatalf("header menu for %s: HasText(重命名…) = %v, want %v", key, got, wantRename)
+		}
+	}
+	checkHeaderMenu(primary.Key, primary.Title, false)
+	checkHeaderMenu(parallel.Key, parallel.Title, true)
+
+	// 验证侧栏子行右键菜单：主聊天隐藏「重命名…」，并行会话保留「重命名…」
+	m := locales.In("zh-Hans")
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(260)).Children(func() {
+			for _, s := range ordered {
+				a.botChatSubRow(m, role, s, false, primary.Key)
+			}
+		})
+	}, 400, 320)
+	tt.Frame()
+	if err := tt.RightClick("主聊天"); err != nil {
+		t.Fatalf("right click 主聊天: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("重命名…") {
+		t.Fatal("primary bot chat sidebar context menu should not show 重命名…")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if err := tt.RightClick("排查接口超时"); err != nil {
+		t.Fatalf("right click parallel chat: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("重命名…") {
+		t.Fatal("parallel bot chat sidebar context menu should show 重命名…")
+	}
+}
+
+// TestDirectBotChatHeaderEmptyStateAndReadOnlyInspectorProject 验证 1:1 机器人直聊：
+// 1) 顶栏不再显示冗余的「1 个成员」；
+// 2) 空会话不再显示误导性的「普通消息不会唤醒任何人；@ 成员把请求交给它。」；
+// 3) 右侧详情栏的「项目」为纯展示，不再弹出重复的工作区下拉菜单。
+func TestDirectBotChatHeaderEmptyStateAndReadOnlyInspectorProject(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	role := store.Bot{
+		ID:                 "bot_mark",
+		Name:               "猎荒者 · 马克",
+		Agent:              "claude",
+		DefaultWorkspaceID: a.workspaces[0].ID,
+		TrustedScripts:     []string{"/Users/dengbo/Desktop/AI/Works/.agents/skills/works-ops/scripts/check-sentry-alert.sh"},
+	}
+	a.roles.list = []store.Bot{role}
+	a.roles.loaded = true
+	a.disc.self = "host1"
+
+	d := &discDetail{
+		key: "host1/direct_mark",
+		info: discSummary{
+			Key:         "host1/direct_mark",
+			Host:        "host1",
+			Title:       role.Name,
+			BotID:       role.ID,
+			ProjectID:   a.projects[0].ID,
+			ProjectName: a.projects[0].Name,
+			WorkspaceID: a.workspaces[0].ID,
+			Status:      "active",
+			Members:     1,
+		},
+		members: []discMember{
+			{ID: "mb_1", Name: role.Name, Agent: "claude", BotID: role.ID, WorkspaceID: a.workspaces[0].ID, WorkspaceLabel: "main"},
+		},
+		md: map[string][]mdBlock{},
+	}
+	a.disc.list = []discSummary{d.info}
+	a.disc.details = map[string]*discDetail{d.key: d}
+	a.disc.d = d
+	a.disc.panel = true
+
+	tt := newTester(func() {
+		a.reactive(func() {
+			a.groupChatPage(d.key)
+		})
+	}, 1120, 720)
+	settle(tt)
+
+	if tt.HasText("1 个成员") {
+		t.Fatalf("1:1 bot direct chat header should hide '1 个成员', texts=%v", tt.Texts())
+	}
+	if tt.HasText("普通消息不会唤醒任何人") {
+		t.Fatalf("1:1 bot direct chat empty state should hide '@ 成员' hint, texts=%v", tt.Texts())
+	}
+	// 右侧详情栏中「项目」应为纯展示，不带切换工作项目菜单提示
+	if _, ok := tt.Find(locales.In("zh-Hans").BotsSwitchWorkspace()); ok {
+		t.Fatal("inspector project row should be read-only without switch-workspace menu trigger")
+	}
+	// 受信脚本长路径应换行完整展示（多行高度大于单行），不再被单行省略截断
+	scriptRect, ok := tt.Find(role.TrustedScripts[0])
+	if !ok {
+		t.Fatalf("trusted script full path not found, texts=%v", tt.Texts())
+	}
+	if scriptRect.H <= sz(24) {
+		t.Fatalf("expected long trusted script path to wrap across multiple lines, got rect=%+v", scriptRect)
 	}
 }
 

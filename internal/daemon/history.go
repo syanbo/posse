@@ -276,6 +276,8 @@ type historyQueryParams struct {
 	Query   string `json:"query"`
 	Agent   string `json:"agent"`
 	Cwd     string `json:"cwd"`
+	BotID   string `json:"botId,omitempty"`
+	BotOnly bool   `json:"botOnly,omitempty"`
 	Role    string `json:"role"`
 	Limit   int    `json:"limit"`
 	StaleOK bool   `json:"staleOk,omitempty"`
@@ -332,12 +334,44 @@ func (d *Daemon) prepareHistoryQuery(ctx context.Context, raw json.RawMessage) (
 	return p, idx, indexing, nil
 }
 
+// resolveHistoryBotFilter 解析按机器人过滤的原生会话 ID 与 transcript 路径集合。
+// ok=false 表示请求了机器人筛选但该范围内暂无关联会话，调用方可直接返回空列表。
+func (d *Daemon) resolveHistoryBotFilter(ctx context.Context, p historyQueryParams) (ids, paths []string, filtered, empty bool, err error) {
+	if strings.TrimSpace(p.BotID) == "" && !p.BotOnly {
+		return nil, nil, false, false, nil
+	}
+	if d.store == nil {
+		return nil, nil, true, true, nil
+	}
+	ids, paths, err = d.store.BotSessionRefs(ctx, p.BotID, p.BotOnly)
+	if err != nil {
+		return nil, nil, true, false, err
+	}
+	return ids, paths, true, len(ids) == 0 && len(paths) == 0, nil
+}
+
 func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, error) {
 	p, idx, indexing, err := d.prepareHistoryQuery(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	opts := history.SearchOptions{ListOptions: history.ListOptions{Agent: p.Agent, Cwd: p.Cwd, Limit: p.Limit}, Role: p.Role}
+	botIDs, botPaths, _, botEmpty, err := d.resolveHistoryBotFilter(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if botEmpty {
+		return historySearchResult{Hits: []history.Hit{}, Status: d.historyStatus(ctx, indexing)}, nil
+	}
+	opts := history.SearchOptions{
+		ListOptions: history.ListOptions{
+			Agent:      p.Agent,
+			Cwd:        p.Cwd,
+			SessionIDs: botIDs,
+			Paths:      botPaths,
+			Limit:      p.Limit,
+		},
+		Role: p.Role,
+	}
 	hits, any, err := idx.Search(ctx, p.Query, opts)
 	if err != nil {
 		return nil, err
@@ -354,7 +388,20 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
-	ss, err := idx.Sessions(ctx, history.ListOptions{Agent: p.Agent, Cwd: p.Cwd, Limit: p.Limit})
+	botIDs, botPaths, botFiltered, botEmpty, err := d.resolveHistoryBotFilter(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if botEmpty {
+		return historyListResult{Sessions: []history.Session{}, Status: d.historyStatusFrom(ctx, indexing, nil, false)}, nil
+	}
+	ss, err := idx.Sessions(ctx, history.ListOptions{
+		Agent:      p.Agent,
+		Cwd:        p.Cwd,
+		SessionIDs: botIDs,
+		Paths:      botPaths,
+		Limit:      p.Limit,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +409,7 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 		ss = []history.Session{}
 	}
 	d.overlayLiveSessionTitles(ss)
-	haveRoots := p.Agent == "" && p.Cwd == "" && p.Limit == 0
+	haveRoots := p.Agent == "" && p.Cwd == "" && p.Limit == 0 && !botFiltered
 	return historyListResult{Sessions: ss, Status: d.historyStatusFrom(ctx, indexing, ss, haveRoots)}, nil
 }
 

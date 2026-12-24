@@ -837,21 +837,19 @@ func (a *app) discAgentExecRow(d *discDetail, msg discMessage, xs []discExec) {
 }
 
 // discHoverActionBar 渲染固定高度的常驻「更多」操作入口（引用 / 标关键 / 复制 / 记入长期记忆统一收进菜单与右键），
-// 不在悬停时动态挂载浮动按钮，确保吸底与窄窗下零布局抖动。
-func (a *app) discHoverActionBar(rowEl ui.Element, hovered *ui.Signal[bool], d *discDetail, msg discMessage, archived bool, allowSaveMem bool) {
+// 不在悬停时动态挂载浮动按钮，确保吸底与窄窗下零布局抖动；仅在指针移到按钮本身或菜单展开时显示底色反馈。
+func (a *app) discHoverActionBar(rowEl ui.Element, d *discDetail, msg discMessage, archived bool) {
 	_, p := curPalette()
 	m := L()
 	menuOpen := ui.NewSignal(false)
-	visible := func() bool { return hovered.Get() || menuOpen.Get() }
 	ui.Row().Style(style.Gap(2), style.Align(style.Center), style.MinHeight(miniBox()), style.NoShrink(true)).Children(func() {
 		btn := iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall).Key("msg-more-" + msg.ID)
 		btn.Style(style.Background(func() style.Color {
-			if visible() {
+			if menuOpen.Get() {
 				return p.wash
 			}
 			return style.Transparent
 		}))
-		pressable(btn)
 		menuButton(btn, func(pm *popMenu) {
 			a.populateDiscMessageMenu(pm, rowEl, d, msg, archived)
 		})

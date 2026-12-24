@@ -1748,6 +1748,13 @@ func (d *Daemon) discUpdate(ctx context.Context, raw json.RawMessage) (any, erro
 	if p.Title = strings.TrimSpace(p.Title); p.Title == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "title required")
 	}
+	if disc.BotID != "" {
+		if earliest, eerr := d.store.EarliestBotChatKey(disc.BotID); eerr == nil && earliest == disc.Key {
+			if p.Title != strings.TrimSpace(disc.Title) {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "primary bot chat cannot be renamed")
+			}
+		}
+	}
 	wsID := disc.WorkspaceID
 	if p.Workspace != "" {
 		if disc.BotID != "" {

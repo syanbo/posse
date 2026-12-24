@@ -402,6 +402,16 @@ func (a *app) buildBotContextMenu(pm *popMenu, m locales.Messages, r store.Bot) 
 			})
 		}).Icon(iconFolder)
 	}
+	if archived := a.botArchivedSummaries(r); len(archived) > 0 {
+		pm.Separator()
+		cnt := fmt.Sprint(len(archived))
+		it := pm.Item(m.BotsArchivedChatsMenu()).Icon(iconArchive).Tail(func() {
+			smallText(cnt, style.Palette.TextMuted, style.FontFeatures("tnum"), style.NoShrink(true))
+		})
+		if it.Chosen() {
+			a.openBotArchivedHistory(r)
+		}
+	}
 	pm.Separator()
 	if pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
 		a.openRolesWindowToRole(r.ID)
@@ -561,7 +571,8 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 		guidePad := max(float32(4), (navPad+botDisclosureSlotWidth())-guideLeft-hairline)
 		ui.Column().Style(style.Gap(2), style.Margin(2, 0, 4, guideLeft), style.Padding(0, 0, 0, guidePad), style.BorderColor(p.line), style.BorderWidth(0, 0, 0, hairline)).Children(func() {
 			primaryKey := botPrimaryChatKey(chats, r.Name)
-			for _, s := range chats {
+			ordered := orderBotChatsPrimaryFirst(chats, primaryKey)
+			for _, s := range ordered {
 				a.botChatSubRow(m, r, s, curKey == s.Key, primaryKey)
 			}
 			for _, gs := range groups {
@@ -571,22 +582,45 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 	})
 }
 
-// botPrimaryChatKey 与服务端 EarliestBotChatKey 对齐：先找出全部活跃会话里最早创建的一条，
-// 仅当该最早会话仍使用默认标题（空或与机器人同名）时返回其 key，避免新建并行会话误顶替为「主聊天」。
+// botPrimaryChatKey 与服务端 EarliestBotChatKey 对齐：在存在 bot_id 非空的直聊时仅从其中选取最早创建的一条，
+// 避免未绑定 bot_id 的飞书同事私聊顶替本机主聊天；保证「主聊天」始终稳居第一位且不可修改名称。
+// 同毫秒或缺少创建时间时按默认标题优先、再按 key 决胜，保证与切片当前顺序无关且幂等。
 func botPrimaryChatKey(chats []discSummary, botName string) string {
 	if len(chats) == 0 {
 		return ""
 	}
-	earliest := chats[len(chats)-1]
-	for i := len(chats) - 2; i >= 0; i-- {
-		c := chats[i]
-		if !c.CreatedAt.IsZero() && (earliest.CreatedAt.IsZero() || c.CreatedAt.Before(earliest.CreatedAt)) {
-			earliest = c
+	botName = strings.TrimSpace(botName)
+	hasBotID := false
+	for _, c := range chats {
+		if c.BotID != "" {
+			hasBotID = true
+			break
 		}
 	}
-	t := strings.TrimSpace(earliest.Title)
-	if t != "" && t != strings.TrimSpace(botName) {
-		return ""
+	isDefault := func(c discSummary) bool {
+		t := strings.TrimSpace(c.Title)
+		return t == "" || (botName != "" && t == botName)
+	}
+	before := func(a, b discSummary) bool {
+		if hasBotID && (a.BotID != "") != (b.BotID != "") {
+			return a.BotID != ""
+		}
+		if !a.CreatedAt.IsZero() && !b.CreatedAt.IsZero() && !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.Before(b.CreatedAt)
+		}
+		if a.CreatedAt.IsZero() != b.CreatedAt.IsZero() {
+			return !a.CreatedAt.IsZero()
+		}
+		if da, db := isDefault(a), isDefault(b); da != db {
+			return da
+		}
+		return a.Key < b.Key
+	}
+	earliest := chats[0]
+	for i := 1; i < len(chats); i++ {
+		if before(chats[i], earliest) {
+			earliest = chats[i]
+		}
 	}
 	return earliest.Key
 }
@@ -613,15 +647,15 @@ func orderBotChatsPrimaryFirst(chats []discSummary, primaryKey string) []discSum
 	return out
 }
 
-// botChatDisplayTitle 将机器人名下未单独起名的首个默认会话显示为「主聊天」，
-// 避免子树里重复出现机器人名；其余尚未发消息的新建并行会话显示为「新会话」。
+// botChatDisplayTitle 将机器人的主聊天恒定显示为「主聊天」，
+// 避免子树里重复出现机器人名或被旧标题覆盖；其余尚未发消息的新建并行会话显示为「新会话」。
 func botChatDisplayTitle(m locales.Messages, botName string, s discSummary, primaryKey string) string {
+	if primaryKey != "" && s.Key == primaryKey {
+		return m.BotsMainChat()
+	}
 	t := strings.TrimSpace(s.Title)
 	if t != "" && t != strings.TrimSpace(botName) {
 		return t
-	}
-	if primaryKey != "" && s.Key == primaryKey {
-		return m.BotsMainChat()
 	}
 	return m.BotsUntitledChat()
 }
@@ -708,6 +742,26 @@ func (a *app) discDisplayTitle(s discSummary) string {
 
 // discDetailTitle 返回讨论详情页顶栏与主对话标签的展示名。
 func (a *app) discDetailTitle(d *discDetail) string {
+// isBotPrimaryChat 报告给定会话是否是指定机器人的默认主聊天（不可重命名且置顶在第一位）。
+func (a *app) isBotPrimaryChat(botID, discKey string) bool {
+	if botID == "" || discKey == "" {
+		return false
+	}
+	var chats []discSummary
+	botName := ""
+	if r := a.findGlobalRole(botID); r != nil {
+		botName = r.Name
+		chats = a.matchRoleDirectSummaries(*r)
+	} else {
+		for _, s := range a.disc.list {
+			if s.Status != "archived" && !s.Mirror && s.BotID == botID {
+				chats = append(chats, s)
+			}
+		}
+	}
+	return botPrimaryChatKey(chats, botName) == discKey
+}
+
 	if d == nil {
 		return ""
 	}
@@ -719,6 +773,11 @@ func (a *app) discDetailTitle(d *discDetail) string {
 			if name := a.larkGroupChatName(s.LarkBotID, s.LarkChatID, s.LarkChatName); name != "" {
 				return name
 			}
+		}
+	}
+	if d.info.BotID != "" && d.info.Status != "archived" && a.isBotPrimaryChat(d.info.BotID, d.key) {
+		if r := a.findGlobalRole(d.info.BotID); r != nil && strings.TrimSpace(r.Name) != "" {
+			return r.Name
 		}
 	}
 	return d.info.Title
@@ -753,8 +812,9 @@ func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, sele
 		discRowStatusTail(m, s, unread, p.faint)
 	})
 	row.OnClick(func() { a.openDiscTab(s.Key) })
+	isPrimary := primaryKey != "" && s.Key == primaryKey
 	contextMenuKey(row, "bot-chat-ctx:"+s.Key, func(pm *popMenu) {
-		if pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
+		if !isPrimary && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
 			a.openDiscTab(s.Key)
 			a.disc.edit = discEditForm{open: true, title: s.Title, desc: s.Description, ws: a.wsLabel(s.WorkspaceID)}
 			a.markDirty()
@@ -769,9 +829,11 @@ func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, sele
 		if pm.Item(m.BotsResetThisChat()).Icon(iconRefresh).Chosen() {
 			a.resetBotDirectChat(r.ID, s.Key)
 		}
-		pm.Separator()
-		if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
-			a.askArchiveSummary(m, s)
+		if !isPrimary {
+			pm.Separator()
+			if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
+				a.askArchiveSummary(m, s)
+			}
 		}
 	})
 	a.maybeRevealRow(row, selected)

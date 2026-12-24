@@ -126,9 +126,9 @@ func TestDiscussionComposerNoJitterOnPollAndSidebarClick(t *testing.T) {
 	}
 
 	// 2. 模拟鼠标按下并点击侧栏已选中的会话行：按下瞬间与抬起后焦点均不得闪灭，也不应推进全局 mainRev
-	sidebarRow, ok := tt.Find("报障排查")
+	sidebarRow, ok := tt.Find("主聊天")
 	if !ok || sidebarRow.X >= 320 {
-		t.Fatalf("sidebar row '报障排查' not found in sidebar: ok=%v rect=%+v", ok, sidebarRow)
+		t.Fatalf("sidebar row '主聊天' not found in sidebar: ok=%v rect=%+v", ok, sidebarRow)
 	}
 	beforeRev := a.sigs.ensure().Peek()
 	tt.Press(sidebarRow.Center(), 0)
@@ -190,9 +190,9 @@ func TestDiscussionTerminalSubTabNoRebuildOnDirtyOrSidebarClick(t *testing.T) {
 	// 3. 重复点击侧栏当前已选中的会话行（清空未读/问题标记以测停留终端不重建）
 	a.disc.list[0].Questions = 0
 	a.disc.list[0].MsgSeq = 0
-	sidebarRow, ok := tt.Find("报障排查")
+	sidebarRow, ok := tt.Find("主聊天")
 	if !ok || sidebarRow.X >= 320 {
-		t.Fatalf("sidebar row '报障排查' not found in sidebar: ok=%v rect=%+v", ok, sidebarRow)
+		t.Fatalf("sidebar row '主聊天' not found in sidebar: ok=%v rect=%+v", ok, sidebarRow)
 	}
 	tt.ClickAt(sidebarRow.Center())
 	tt.Frame()

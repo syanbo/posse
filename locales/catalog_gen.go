@@ -31581,34 +31581,34 @@ func (msgs Messages) DiscCreatedAt(at time.Time) string {
 	return Catalog.Format(msgs.locale, "discCreatedAt", map[string]any{"at": at})
 }
 
-// DiscEditEllipsis says "Edit Discussion…"
+// DiscEditEllipsis says "Rename…"
 // in the language the app shows.
 //
-// Discussion menu item that opens the edit dialog.
+// Discussion menu item that opens the rename dialog.
 func DiscEditEllipsis() string {
 	return Catalog.Say("discEditEllipsis", nil)
 }
 
-// DiscEditEllipsis says "Edit Discussion…"
+// DiscEditEllipsis says "Rename…"
 // in the language of msgs.
 //
-// Discussion menu item that opens the edit dialog.
+// Discussion menu item that opens the rename dialog.
 func (msgs Messages) DiscEditEllipsis() string {
 	return Catalog.Format(msgs.locale, "discEditEllipsis", nil)
 }
 
-// DiscEditTitle says "Edit Discussion"
+// DiscEditTitle says "Rename"
 // in the language the app shows.
 //
-// Title of the Edit Discussion dialog.
+// Title of the Rename discussion dialog.
 func DiscEditTitle() string {
 	return Catalog.Say("discEditTitle", nil)
 }
 
-// DiscEditTitle says "Edit Discussion"
+// DiscEditTitle says "Rename"
 // in the language of msgs.
 //
-// Title of the Edit Discussion dialog.
+// Title of the Rename discussion dialog.
 func (msgs Messages) DiscEditTitle() string {
 	return Catalog.Format(msgs.locale, "discEditTitle", nil)
 }
@@ -37365,6 +37365,38 @@ func (msgs Messages) BotsTrustedScriptsPlaceholder() string {
 	return Catalog.Format(msgs.locale, "botsTrustedScriptsPlaceholder", nil)
 }
 
+// BotsAllowedMCPServersLabel says "Allowed MCP Servers"
+// in the language the app shows.
+//
+// Field label for MCP server names allowed for this role.
+func BotsAllowedMCPServersLabel() string {
+	return Catalog.Say("botsAllowedMCPServersLabel", nil)
+}
+
+// BotsAllowedMCPServersLabel says "Allowed MCP Servers"
+// in the language of msgs.
+//
+// Field label for MCP server names allowed for this role.
+func (msgs Messages) BotsAllowedMCPServersLabel() string {
+	return Catalog.Format(msgs.locale, "botsAllowedMCPServersLabel", nil)
+}
+
+// BotsAllowedMCPServersPlaceholder says "e.g. analytics-lab"
+// in the language the app shows.
+//
+// Placeholder for adding an allowed MCP server name.
+func BotsAllowedMCPServersPlaceholder() string {
+	return Catalog.Say("botsAllowedMCPServersPlaceholder", nil)
+}
+
+// BotsAllowedMCPServersPlaceholder says "e.g. analytics-lab"
+// in the language of msgs.
+//
+// Placeholder for adding an allowed MCP server name.
+func (msgs Messages) BotsAllowedMCPServersPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsAllowedMCPServersPlaceholder", nil)
+}
+
 // BotsChipAdd says "Add"
 // in the language the app shows.
 //
@@ -42459,6 +42491,24 @@ func (msgs Messages) BotsWorkspaceSwitchedPending() string {
 	return Catalog.Format(msgs.locale, "botsWorkspaceSwitchedPending", nil)
 }
 
+// BotsArchivedChatsMenu says "Archived Chats"
+// in the language the app shows.
+//
+// Context menu item on a bot row that opens the right sidebar history tab
+// filtered to that bot's archived chats.
+func BotsArchivedChatsMenu() string {
+	return Catalog.Say("botsArchivedChatsMenu", nil)
+}
+
+// BotsArchivedChatsMenu says "Archived Chats"
+// in the language of msgs.
+//
+// Context menu item on a bot row that opens the right sidebar history tab
+// filtered to that bot's archived chats.
+func (msgs Messages) BotsArchivedChatsMenu() string {
+	return Catalog.Format(msgs.locale, "botsArchivedChatsMenu", nil)
+}
+
 // DiscPanelInfoTab says "Chat"
 // in the language the app shows.
 //
@@ -42475,6 +42525,186 @@ func DiscPanelInfoTab() string {
 // sidebar.
 func (msgs Messages) DiscPanelInfoTab() string {
 	return Catalog.Format(msgs.locale, "discPanelInfoTab", nil)
+}
+
+// DiscHistoryChatsTab says "Chats"
+// in the language the app shows.
+//
+// Sub-tab inside the bot right sidebar history view showing archived and
+// past bot discussions.
+func DiscHistoryChatsTab() string {
+	return Catalog.Say("discHistoryChatsTab", nil)
+}
+
+// DiscHistoryChatsTab says "Chats"
+// in the language of msgs.
+//
+// Sub-tab inside the bot right sidebar history view showing archived and
+// past bot discussions.
+func (msgs Messages) DiscHistoryChatsTab() string {
+	return Catalog.Format(msgs.locale, "discHistoryChatsTab", nil)
+}
+
+// DiscHistorySessionsTab says "Agent Sessions"
+// in the language the app shows.
+//
+// Sub-tab inside the bot right sidebar history view showing underlying
+// native agent sessions.
+func DiscHistorySessionsTab() string {
+	return Catalog.Say("discHistorySessionsTab", nil)
+}
+
+// DiscHistorySessionsTab says "Agent Sessions"
+// in the language of msgs.
+//
+// Sub-tab inside the bot right sidebar history view showing underlying
+// native agent sessions.
+func (msgs Messages) DiscHistorySessionsTab() string {
+	return Catalog.Format(msgs.locale, "discHistorySessionsTab", nil)
+}
+
+// DiscHistoryScopeBot says "This Bot Only"
+// in the language the app shows.
+//
+// Filter option limiting history to the currently open bot.
+func DiscHistoryScopeBot() string {
+	return Catalog.Say("discHistoryScopeBot", nil)
+}
+
+// DiscHistoryScopeBot says "This Bot Only"
+// in the language of msgs.
+//
+// Filter option limiting history to the currently open bot.
+func (msgs Messages) DiscHistoryScopeBot() string {
+	return Catalog.Format(msgs.locale, "discHistoryScopeBot", nil)
+}
+
+// DiscHistoryScopeAllBots says "All Bots"
+// in the language the app shows.
+//
+// Filter option showing history across all bots.
+func DiscHistoryScopeAllBots() string {
+	return Catalog.Say("discHistoryScopeAllBots", nil)
+}
+
+// DiscHistoryScopeAllBots says "All Bots"
+// in the language of msgs.
+//
+// Filter option showing history across all bots.
+func (msgs Messages) DiscHistoryScopeAllBots() string {
+	return Catalog.Format(msgs.locale, "discHistoryScopeAllBots", nil)
+}
+
+// DiscHistoryScopeProject says "All in Project"
+// in the language the app shows.
+//
+// Filter option showing all sessions in the current workspace project.
+func DiscHistoryScopeProject() string {
+	return Catalog.Say("discHistoryScopeProject", nil)
+}
+
+// DiscHistoryScopeProject says "All in Project"
+// in the language of msgs.
+//
+// Filter option showing all sessions in the current workspace project.
+func (msgs Messages) DiscHistoryScopeProject() string {
+	return Catalog.Format(msgs.locale, "discHistoryScopeProject", nil)
+}
+
+// DiscHistoryStatusArchived says "Archived Only"
+// in the language the app shows.
+//
+// Filter option showing only archived bot chats.
+func DiscHistoryStatusArchived() string {
+	return Catalog.Say("discHistoryStatusArchived", nil)
+}
+
+// DiscHistoryStatusArchived says "Archived Only"
+// in the language of msgs.
+//
+// Filter option showing only archived bot chats.
+func (msgs Messages) DiscHistoryStatusArchived() string {
+	return Catalog.Format(msgs.locale, "discHistoryStatusArchived", nil)
+}
+
+// DiscHistoryStatusAll says "All Chats (Incl. Active)"
+// in the language the app shows.
+//
+// Filter option showing both archived and active bot chats.
+func DiscHistoryStatusAll() string {
+	return Catalog.Say("discHistoryStatusAll", nil)
+}
+
+// DiscHistoryStatusAll says "All Chats (Incl. Active)"
+// in the language of msgs.
+//
+// Filter option showing both archived and active bot chats.
+func (msgs Messages) DiscHistoryStatusAll() string {
+	return Catalog.Format(msgs.locale, "discHistoryStatusAll", nil)
+}
+
+// DiscHistorySearchChats says "Search chats…"
+// in the language the app shows.
+//
+// Placeholder text for searching a bot's past and archived chats.
+func DiscHistorySearchChats() string {
+	return Catalog.Say("discHistorySearchChats", nil)
+}
+
+// DiscHistorySearchChats says "Search chats…"
+// in the language of msgs.
+//
+// Placeholder text for searching a bot's past and archived chats.
+func (msgs Messages) DiscHistorySearchChats() string {
+	return Catalog.Format(msgs.locale, "discHistorySearchChats", nil)
+}
+
+// DiscHistoryArchivedEmpty says "No archived chats"
+// in the language the app shows.
+//
+// Empty state shown when a bot has no archived chats.
+func DiscHistoryArchivedEmpty() string {
+	return Catalog.Say("discHistoryArchivedEmpty", nil)
+}
+
+// DiscHistoryArchivedEmpty says "No archived chats"
+// in the language of msgs.
+//
+// Empty state shown when a bot has no archived chats.
+func (msgs Messages) DiscHistoryArchivedEmpty() string {
+	return Catalog.Format(msgs.locale, "discHistoryArchivedEmpty", nil)
+}
+
+// DiscHistoryChatsEmpty says "No chats yet"
+// in the language the app shows.
+//
+// Empty state shown when no bot chats match the current filter.
+func DiscHistoryChatsEmpty() string {
+	return Catalog.Say("discHistoryChatsEmpty", nil)
+}
+
+// DiscHistoryChatsEmpty says "No chats yet"
+// in the language of msgs.
+//
+// Empty state shown when no bot chats match the current filter.
+func (msgs Messages) DiscHistoryChatsEmpty() string {
+	return Catalog.Format(msgs.locale, "discHistoryChatsEmpty", nil)
+}
+
+// DiscHistoryFilterTip says "Filter history scope"
+// in the language the app shows.
+//
+// Tooltip for the filter funnel button in the bot history sidebar.
+func DiscHistoryFilterTip() string {
+	return Catalog.Say("discHistoryFilterTip", nil)
+}
+
+// DiscHistoryFilterTip says "Filter history scope"
+// in the language of msgs.
+//
+// Tooltip for the filter funnel button in the bot history sidebar.
+func (msgs Messages) DiscHistoryFilterTip() string {
+	return Catalog.Format(msgs.locale, "discHistoryFilterTip", nil)
 }
 
 // DiscTabChat says "Chat"

@@ -189,7 +189,7 @@ func TestDiscussionTitleBar(t *testing.T) {
 		t.Fatal("compact details panel did not close from the title bar")
 	}
 	click(t, tt, "更多")
-	if !tt.HasText("编辑讨论…") {
+	if !tt.HasText("重命名…") {
 		t.Fatal("discussion menu did not open")
 	}
 	tt.Key(0, ui.KeyEscape)

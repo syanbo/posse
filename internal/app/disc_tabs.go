@@ -702,8 +702,9 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func(
 		// 窄屏叠层模式使用不透明底色，防止毛玻璃材质下透出底层顶栏与正文
 		bg = p.band
 	}
-	// 没有关联工作区时只能展示「会话」详情页签
-	if w == nil && a.disc.rightTab != discRightInfo {
+	// 没有关联工作区时仅允许展示「会话」与（机器人会话的）「历史」页签
+	hasBot := d != nil && d.effectiveBotID() != ""
+	if w == nil && a.disc.rightTab != discRightInfo && !(hasBot && a.disc.rightTab == discRightHistory) {
 		a.disc.rightTab = discRightInfo
 	}
 	var v *filesView
@@ -720,8 +721,10 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func(
 					panelTab(ic, label, tab == id).OnClick(func() { a.disc.rightTab = id; a.markDirty() })
 				}
 				addTab(iconDiscussion, m.DiscPanelInfoTab(), discRightInfo)
-				if w != nil {
+				if w != nil || hasBot {
 					addTab(iconHistory, m.FilesPanelHistoryTab(), discRightHistory)
+				}
+				if w != nil {
 					addTab(iconFile, m.FilesPanelFilesTab(), discRightFiles)
 					addTab(iconSkill, m.FilesPanelSkillsTab(), discRightSkills)
 				}
@@ -755,9 +758,7 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func(
 				}
 				a.filesSide(w, v)
 			case discRightHistory:
-				if w != nil {
-					a.recentList(w)
-				}
+				a.discHistoryPanel(d, w)
 			case discRightSkills:
 				if w != nil && !w.Missing {
 					a.skillsPanel(w)

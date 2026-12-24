@@ -102,9 +102,6 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 					if s.Status == store.DiscussionActive && !s.Mirror && s.Lark && s.LarkBotID == app.ID && s.LarkChatType == "p2p" && ownerP2PByDisc[s.Key] && !usedDisc[s.Key] {
 						cp := s
 						it.Chats = append(it.Chats, cp)
-						if it.DirectChat == nil {
-							it.DirectChat = &cp
-						}
 						usedDisc[s.Key] = true
 					}
 				}
@@ -172,6 +169,12 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 				Discussion: &cp,
 			})
 			usedDisc[s.Key] = true
+		}
+		// 将主聊天置顶为第一位，其余并行会话保持原有最近活跃倒序
+		if len(it.Chats) > 0 {
+			it.Chats = orderBotChatSummariesPrimaryFirst(it.Chats, r.Name)
+			cp := it.Chats[0]
+			it.DirectChat = &cp
 		}
 		items = append(items, it)
 	}
@@ -278,8 +281,62 @@ func (d *Daemon) openOrCreateBotChatLocked(ctx context.Context, r store.Bot, exp
 	return disc, m, true, nil
 }
 
+// orderBotChatSummariesPrimaryFirst 将机器人最早创建的活跃 1:1 会话（「主聊天」）置顶为第一位，
+// 其余并行会话保持原有最近活跃倒序。若存在 bot_id 非空的直聊则优先在其中选主聊天，与 EarliestBotChatKey 对齐；
+// 同毫秒创建时间优先选默认标题会话，再按 key 稳定决胜。
+func orderBotChatSummariesPrimaryFirst(chats []store.DiscussionSummary, botName string) []store.DiscussionSummary {
+	if len(chats) <= 1 {
+		return chats
+	}
+	botName = strings.TrimSpace(botName)
+	hasBotID := false
+	for _, c := range chats {
+		if c.BotID != "" {
+			hasBotID = true
+			break
+		}
+	}
+	isDefault := func(c store.DiscussionSummary) bool {
+		t := strings.TrimSpace(c.Title)
+		return t == "" || (botName != "" && t == botName)
+	}
+	before := func(a, b store.DiscussionSummary) bool {
+		if hasBotID && (a.BotID != "") != (b.BotID != "") {
+			return a.BotID != ""
+		}
+		if !a.CreatedAt.IsZero() && !b.CreatedAt.IsZero() && !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.Before(b.CreatedAt)
+		}
+		if a.CreatedAt.IsZero() != b.CreatedAt.IsZero() {
+			return !a.CreatedAt.IsZero()
+		}
+		if da, db := isDefault(a), isDefault(b); da != db {
+			return da
+		}
+		return a.Key < b.Key
+	}
+	earliestIdx := 0
+	for i := 1; i < len(chats); i++ {
+		if before(chats[i], chats[earliestIdx]) {
+			earliestIdx = i
+		}
+	}
+	if earliestIdx == 0 {
+		return chats
+	}
+	out := make([]store.DiscussionSummary, 0, len(chats))
+	out = append(out, chats[earliestIdx])
+	out = append(out, chats[:earliestIdx]...)
+	out = append(out, chats[earliestIdx+1:]...)
+	return out
+}
+
 // createBotChatLocked 为指定机器人创建一条全新的并行 1:1 会话，支持独立指定工作项目、标题与父会话。
 func (d *Daemon) createBotChatLocked(ctx context.Context, r store.Bot, explicitWS, title, parentKey string, wsPinned bool) (store.Discussion, store.Member, error) {
+	return d.createBotChatAtLocked(ctx, r, explicitWS, title, parentKey, wsPinned, time.Time{})
+}
+
+func (d *Daemon) createBotChatAtLocked(ctx context.Context, r store.Bot, explicitWS, title, parentKey string, wsPinned bool, createdAt time.Time) (store.Discussion, store.Member, error) {
 	explicitWS = strings.TrimSpace(explicitWS)
 	parentKey = strings.TrimSpace(parentKey)
 	if parentKey != "" {
@@ -327,6 +384,9 @@ func (d *Daemon) createBotChatLocked(ctx context.Context, r store.Bot, explicitW
 	if chatTitle == "" {
 		chatTitle = r.Name
 	}
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
 	local := userprofile.NewDiscussionID()
 	disc := store.Discussion{
 		Key:             userprofile.RoomKey(id.ID, local),
@@ -338,7 +398,7 @@ func (d *Daemon) createBotChatLocked(ctx context.Context, r store.Bot, explicitW
 		ProjectPath:     proj.Path,
 		WorkspaceID:     w.ID,
 		Host:            id.ID,
-		CreatedAt:       time.Now(),
+		CreatedAt:       createdAt,
 		BotID:           r.ID,
 		WorkspacePinned: wsPinned,
 		ParentKey:       parentKey,
@@ -805,8 +865,12 @@ func (d *Daemon) roleChatReset(ctx context.Context, raw json.RawMessage) (any, e
 	}
 
 	archivedKey := ""
+	wasPrimary := false
 	if discKey != "" {
 		if disc.BotID != "" {
+			if earliest, eerr := d.store.EarliestBotChatKey(disc.BotID); eerr == nil && earliest == disc.Key {
+				wasPrimary = true
+			}
 			// 1:1 机器人专属直聊统一走整群原子归档并一次性停用其全部飞书绑定，避免多绑定触发 shared 死锁
 			if aerr := d.archiveBotChatLocked(ctx, discKey, "reset by /new"); aerr != nil {
 				var re *rpc.Error
@@ -837,7 +901,20 @@ func (d *Daemon) roleChatReset(ctx context.Context, raw json.RawMessage) (any, e
 		} else if strings.TrimSpace(role.DefaultWorkspaceID) == "" {
 			explicitWS = disc.WorkspaceID
 		}
-		nextDisc, nextMember, oerr := d.createBotChatLocked(ctx, role, explicitWS, "", disc.ParentKey, wsPinned)
+		// 重置主聊天时令新主聊天的创建时间严格早于原主聊天及其余并行会话，
+		// 即使后续从历史恢复刚归档的旧主聊天，双端与服务端仍稳定认定新主聊天为第一位。
+		var nextCreatedAt time.Time
+		if wasPrimary && !disc.CreatedAt.IsZero() {
+			nextCreatedAt = disc.CreatedAt.Add(-time.Millisecond)
+			if others, oerr := d.store.ActiveBotChats(role.ID); oerr == nil {
+				for _, other := range others {
+					if !other.CreatedAt.IsZero() && !other.CreatedAt.After(nextCreatedAt) {
+						nextCreatedAt = other.CreatedAt.Add(-time.Millisecond)
+					}
+				}
+			}
+		}
+		nextDisc, nextMember, oerr := d.createBotChatAtLocked(ctx, role, explicitWS, "", disc.ParentKey, wsPinned, nextCreatedAt)
 		if oerr != nil {
 			var re *rpc.Error
 			if errors.As(oerr, &re) {

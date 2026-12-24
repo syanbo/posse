@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"posse/internal/lark"
@@ -627,5 +628,101 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 	}
 	if left, _ := d.store.ActiveBotChats(bot.ID); len(left) != 0 {
 		t.Fatalf("expected all parallel bot chats archived on delete, got %d left", len(left))
+	}
+}
+
+// TestBotPrimaryChatImmutableAndAlwaysFirst 验证机器人主聊天：
+// 1) discussion.update 拒绝重命名主聊天，但允许重命名并行会话；
+// 2) bot.chat.list 始终将主聊天排在 Chats 第一位；
+// 3) 存在并行会话时重置主聊天，新建的主聊天仍保持最早创建时间、稳居第一位且不可重命名。
+func TestBotPrimaryChatImmutableAndAlwaysFirst(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	ctx := context.Background()
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name:               "猎荒者",
+		Agent:              "claude",
+		DefaultWorkspaceID: w.ID,
+		Permission:         store.BotPermAsk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 创建主聊天与一条并行会话
+	d1, _, _, err := d.openOrCreateBotChat(ctx, bot, "")
+	if err != nil {
+		t.Fatalf("open primary chat: %v", err)
+	}
+	createRaw, _ := json.Marshal(map[string]string{"id": bot.ID, "title": "并行任务"})
+	createAny, err := d.roleChatCreate(ctx, createRaw)
+	if err != nil {
+		t.Fatalf("create parallel chat: %v", err)
+	}
+	d2 := createAny.(map[string]any)["discussion"].(store.Discussion)
+
+	// 1. 禁止重命名主聊天
+	updPrimary, _ := json.Marshal(map[string]string{"discussion": d1.Key, "title": "试图改名"})
+	if _, err := d.discUpdate(ctx, updPrimary); err == nil || !strings.Contains(err.Error(), "primary bot chat cannot be renamed") {
+		t.Fatalf("expected primary bot chat rename rejection, got err=%v", err)
+	}
+
+	// 2. 允许重命名并行会话（会刷新并行会话 Changed，验证列表仍把主聊天排在第一位）
+	updParallel, _ := json.Marshal(map[string]string{"discussion": d2.Key, "title": "并行任务V2"})
+	if _, err := d.discUpdate(ctx, updParallel); err != nil {
+		t.Fatalf("rename parallel chat failed: %v", err)
+	}
+	listAny, err := d.roleChatList(ctx, nil)
+	if err != nil {
+		t.Fatalf("roleChatList: %v", err)
+	}
+	items := listAny.(map[string]any)["items"].([]roleChatItem)
+	if len(items) != 1 || len(items[0].Chats) != 2 {
+		t.Fatalf("unexpected bot chat list: %+v", items)
+	}
+	if items[0].Chats[0].Key != d1.Key {
+		t.Fatalf("expected primary chat %s at index 0, got %s", d1.Key, items[0].Chats[0].Key)
+	}
+
+	// 3. 重置主聊天后，重建的新主聊天依然是 EarliestBotChatKey 且排在 Chats[0]
+	resetRaw, _ := json.Marshal(map[string]string{"id": bot.ID, "discussion": d1.Key})
+	resetAny, err := d.roleChatReset(ctx, resetRaw)
+	if err != nil {
+		t.Fatalf("reset primary chat: %v", err)
+	}
+	d1Next := resetAny.(map[string]any)["discussion"].(store.Discussion)
+	earliest, err := d.store.EarliestBotChatKey(bot.ID)
+	if err != nil || earliest != d1Next.Key {
+		t.Fatalf("after resetting primary chat, EarliestBotChatKey = %q (err=%v), want %q", earliest, err, d1Next.Key)
+	}
+	listAny2, err := d.roleChatList(ctx, nil)
+	if err != nil {
+		t.Fatalf("roleChatList after reset: %v", err)
+	}
+	items2 := listAny2.(map[string]any)["items"].([]roleChatItem)
+	if len(items2) != 1 || len(items2[0].Chats) != 2 || items2[0].Chats[0].Key != d1Next.Key {
+		t.Fatalf("after resetting primary chat, expected %s at index 0, got %+v", d1Next.Key, items2[0].Chats)
+	}
+	updNext, _ := json.Marshal(map[string]string{"discussion": d1Next.Key, "title": "再次改名"})
+	if _, err := d.discUpdate(ctx, updNext); err == nil || !strings.Contains(err.Error(), "primary bot chat cannot be renamed") {
+		t.Fatalf("expected recreated primary chat rename rejection, got err=%v", err)
+	}
+
+	// 4. 恢复刚才重置归档的旧主聊天后，新主聊天仍严格早于旧主聊天，双端与 EarliestBotChatKey 稳定一致不分裂
+	restoreRaw, _ := json.Marshal(map[string]any{"discussion": d1.Key, "archived": false})
+	if _, err := d.discArchive(ctx, restoreRaw); err != nil {
+		t.Fatalf("restore archived old primary chat: %v", err)
+	}
+	earliestAfterRestore, err := d.store.EarliestBotChatKey(bot.ID)
+	if err != nil || earliestAfterRestore != d1Next.Key {
+		t.Fatalf("after restoring old primary chat, EarliestBotChatKey = %q (err=%v), want %q", earliestAfterRestore, err, d1Next.Key)
+	}
+	listAny3, err := d.roleChatList(ctx, nil)
+	if err != nil {
+		t.Fatalf("roleChatList after restore: %v", err)
+	}
+	items3 := listAny3.(map[string]any)["items"].([]roleChatItem)
+	if len(items3) != 1 || len(items3[0].Chats) != 3 || items3[0].Chats[0].Key != d1Next.Key {
+		t.Fatalf("after restoring old primary chat, expected %s first, got %+v", d1Next.Key, items3[0].Chats)
 	}
 }

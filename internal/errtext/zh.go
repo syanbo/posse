@@ -28,6 +28,7 @@ var zh = [][2]string{
 	{"cron expression must have 5 fields", "Cron 表达式需要 5 段（分 时 日 月 周）"},
 	{"cron expression never matches any future date", "该 Cron 表达式在未来没有任何可触发的日期"},
 	{"%s does not support strict read-only mode", "{1} 不支持严格只读模式，请改用「需审批」或「自动放行」"},
+	{"primary bot chat cannot be renamed", "主聊天不能重命名"},
 	{"schedule has active runs; pause or wait for them to finish before deleting", "该定时任务仍有运行中或排队中的执行，请先等待结束再删除"},
 	{"invalid timezone %q", "无效的时区 {1}"},
 	{"invalid script name", "脚本文件名无效"},

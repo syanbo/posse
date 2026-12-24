@@ -97,26 +97,47 @@ List<DiscJson> orderBotChatsPrimaryFirst(
 String botChatWorkspaceLabel(DiscJson disc) =>
     discText(disc, 'projectName').trim();
 
-/// 与服务端 EarliestBotChatKey 对齐：先找出全部活跃会话里最早创建的一条，
-/// 仅当该最早会话仍使用默认标题（空或与机器人同名）时返回其 key，避免新建并行会话误顶替为「主聊天」。
+/// 与服务端 EarliestBotChatKey 对齐：在存在 botId 非空的直聊时仅从中选取最早创建的一条，
+/// 确保「主聊天」不被未绑 botId 的飞书同事私聊顶替，且始终排在第一位；同时间或无时间时按默认标题与 key 稳定决胜。
 String botPrimaryChatKey(List<DiscJson> chats, String botName) {
   if (chats.isEmpty) return '';
-  var earliest = chats.last;
-  var earliestAt = DateTime.tryParse(discText(earliest, 'createdAt'));
-  for (var i = chats.length - 2; i >= 0; i--) {
-    final c = chats[i];
-    final at = DateTime.tryParse(discText(c, 'createdAt'));
-    if (at != null && (earliestAt == null || at.isBefore(earliestAt))) {
-      earliest = c;
-      earliestAt = at;
+  final trimmedBot = botName.trim();
+  final hasBotId = chats.any((c) => discText(c, 'botId').isNotEmpty);
+  bool isDefault(DiscJson c) {
+    final t = discText(c, 'title').trim();
+    return t.isEmpty || (trimmedBot.isNotEmpty && t == trimmedBot);
+  }
+
+  bool before(DiscJson a, DiscJson b) {
+    if (hasBotId) {
+      final aHas = discText(a, 'botId').isNotEmpty;
+      final bHas = discText(b, 'botId').isNotEmpty;
+      if (aHas != bHas) return aHas;
+    }
+    final atA = DateTime.tryParse(discText(a, 'createdAt'));
+    final atB = DateTime.tryParse(discText(b, 'createdAt'));
+    if (atA != null && atB != null && !atA.isAtSameMomentAs(atB)) {
+      return atA.isBefore(atB);
+    }
+    if ((atA != null) != (atB != null)) {
+      return atA != null;
+    }
+    final defA = isDefault(a);
+    final defB = isDefault(b);
+    if (defA != defB) return defA;
+    return discText(a, 'key').compareTo(discText(b, 'key')) < 0;
+  }
+
+  var earliest = chats.first;
+  for (var i = 1; i < chats.length; i++) {
+    if (before(chats[i], earliest)) {
+      earliest = chats[i];
     }
   }
-  final t = discText(earliest, 'title').trim();
-  if (t.isNotEmpty && t != botName.trim()) return '';
   return discText(earliest, 'key');
 }
 
-/// 机器人名下子行的展示标题：首个默认会话显示「主聊天」，其余尚未命名的新建并行会话显示「新会话」。
+/// 机器人名下子行的展示标题：主聊天恒定显示「主聊天」，其余尚未命名的新建并行会话显示「新会话」。
 String botChatDisplayTitle(
   DiscJson chat, {
   required String botName,
@@ -124,10 +145,10 @@ String botChatDisplayTitle(
   required String mainLabel,
   required String untitledLabel,
 }) {
-  final t = discText(chat, 'title').trim();
-  if (t.isNotEmpty && t != botName.trim()) return t;
   final key = discText(chat, 'key');
   if (primaryKey.isNotEmpty && key == primaryKey) return mainLabel;
+  final t = discText(chat, 'title').trim();
+  if (t.isNotEmpty && t != botName.trim()) return t;
   return untitledLabel;
 }
 

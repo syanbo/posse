@@ -617,6 +617,9 @@ func (s *Store) AddTerminal(t Terminal) error {
 	}
 	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,bot_id,session_id,model,effort,fast,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.BotID, t.SessionID, t.Model, t.Effort, fastToSQL(t.Fast), t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
+	if err == nil && t.BotID != "" && t.SessionID != "" {
+		s.recordBotSessionRef(t.BotID, t.SessionID, "")
+	}
 	return err
 }
 
@@ -643,6 +646,9 @@ func (s *Store) SetTerminalResumeModel(id, agent, sessionID, cwd, fallback, sess
 	}
 	_, err := s.db.Exec(`UPDATE terminals SET agent=?, session_id=?, model=?, effort=?, fast=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=? WHERE id=?`,
 		agent, sessionID, model, effort, fastToSQL(fast), cwd, displayLabel, sessionTitle, fallback, key, id)
+	if err == nil && sessionID != "" {
+		s.recordBotSessionRefForTerminal(id, sessionID)
+	}
 	return err
 }
 
@@ -667,6 +673,9 @@ func (s *Store) SetTerminalResumeModelGen(id string, runGen int64, agent, sessio
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	if err == nil && n > 0 && sessionID != "" {
+		s.recordBotSessionRefForTerminal(id, sessionID)
+	}
 	return n > 0, err
 }
 
@@ -683,6 +692,9 @@ func (s *Store) ReviveTerminal(id string, command []string, agent, sessionID, cw
 	}
 	_, err := s.db.Exec(`UPDATE terminals SET command=?, agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=?, run_gen=run_gen+1, state='running' WHERE id=? AND state IN ('lost','parked')`,
 		string(cmd), agent, sessionID, cwd, displayLabel, sessionTitle, fallback, key, id)
+	if err == nil && sessionID != "" {
+		s.recordBotSessionRefForTerminal(id, sessionID)
+	}
 	return err
 }
 
@@ -703,6 +715,9 @@ func (s *Store) ReviveTerminalGen(id, fromState string, nextGen int64, resumeTok
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	if err == nil && n > 0 && sessionID != "" {
+		s.recordBotSessionRefForTerminal(id, sessionID)
+	}
 	return n > 0, err
 }
 
@@ -724,6 +739,9 @@ func (s *Store) RestartTerminalGen(id string, expectedGen, nextGen int64, resume
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	if err == nil && n > 0 && sessionID != "" {
+		s.recordBotSessionRefForTerminal(id, sessionID)
+	}
 	return n > 0, err
 }
 
@@ -944,14 +962,28 @@ func (s *Store) MarkRunningLost(keep []string) (int64, error) {
 	return res.RowsAffected()
 }
 
-// PruneTerminals 删除已结束的终端记录和工作区已经不在的记录；没有地方读历史记录，不清理表会一直增长。
+// PruneTerminals 删除已结束的终端记录和工作区已经不在的记录；清理前先把机器人会话引用落盘到 bot_session_refs。
 // 等着恢复的（lost）留着。
 func (s *Store) PruneTerminals() error {
+	now := ms(time.Now())
+	_, _ = s.db.Exec(`INSERT OR IGNORE INTO bot_session_refs(bot_id, session_id, transcript_path, created_at)
+		SELECT bot_id, session_id, '', ? FROM terminals
+		WHERE bot_id != '' AND session_id != '' AND (state='exited' OR workspace_id NOT IN (SELECT id FROM workspaces))`, now)
+	_, _ = s.db.Exec(`INSERT OR IGNORE INTO bot_session_refs(bot_id, session_id, transcript_path, created_at)
+		SELECT tk.bot_id, t.session_id, '', ? FROM tasks tk JOIN terminals t ON t.id = tk.worker
+		WHERE tk.bot_id != '' AND t.session_id != '' AND (t.state='exited' OR t.workspace_id NOT IN (SELECT id FROM workspaces))`, now)
 	_, err := s.db.Exec(`DELETE FROM terminals WHERE state='exited' OR workspace_id NOT IN (SELECT id FROM workspaces)`)
 	return err
 }
 
 func (s *Store) DeleteEndedTerminals(workspaceID string) error {
+	now := ms(time.Now())
+	_, _ = s.db.Exec(`INSERT OR IGNORE INTO bot_session_refs(bot_id, session_id, transcript_path, created_at)
+		SELECT bot_id, session_id, '', ? FROM terminals
+		WHERE workspace_id=? AND state!='running' AND bot_id != '' AND session_id != ''`, now, workspaceID)
+	_, _ = s.db.Exec(`INSERT OR IGNORE INTO bot_session_refs(bot_id, session_id, transcript_path, created_at)
+		SELECT tk.bot_id, t.session_id, '', ? FROM tasks tk JOIN terminals t ON t.id = tk.worker
+		WHERE t.workspace_id=? AND t.state!='running' AND tk.bot_id != '' AND t.session_id != ''`, now, workspaceID)
 	_, err := s.db.Exec(`DELETE FROM terminals WHERE workspace_id=? AND state!='running'`, workspaceID)
 	return err
 }
