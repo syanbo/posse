@@ -393,3 +393,62 @@ func TestLarkBindingLastCtxMsgIDPersistence(t *testing.T) {
 		t.Fatalf("new binding after /new = %+v, want empty LastCtxMsgID", fresh)
 	}
 }
+
+func TestLarkPermRequestsAndDeliveriesPersistence(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	req := LarkPermRequest{
+		PermID:          "perm_db_1",
+		ExecID:          "x_db_1",
+		BotID:           "lbot_1",
+		OriginChatID:    "oc_triage",
+		OriginChatName:  "报障排查",
+		CallerOpenID:    "ou_colleague",
+		Trust:           TrustExternal,
+		AgentName:       "Gemini Neon",
+		WSLabel:         "Works/main",
+		WorkDir:         "/tmp/works",
+		Tool:            "run_command",
+		Summary:         "python3 fix.py",
+		BlockedSegments: []string{"python3 fix.py"},
+		RuleLabel:       "",
+		AllowRound:      false,
+		State:           "waiting",
+	}
+	if err := s.SaveLarkPermRequest(req); err != nil {
+		t.Fatalf("SaveLarkPermRequest: %v", err)
+	}
+	if err := s.SaveLarkPermDelivery(LarkPermDelivery{
+		PermID:         "perm_db_1",
+		DeliveryChatID: "oc_approval_inbox",
+		CardMsgID:      "om_card_1",
+		ApproverOpenID: "ou_owner",
+	}); err != nil {
+		t.Fatalf("SaveLarkPermDelivery: %v", err)
+	}
+
+	got, err := s.GetLarkPermRequest("perm_db_1")
+	if err != nil {
+		t.Fatalf("GetLarkPermRequest: %v", err)
+	}
+	if got.OriginChatName != "报障排查" || got.Trust != TrustExternal || len(got.BlockedSegments) != 1 || got.BlockedSegments[0] != "python3 fix.py" {
+		t.Fatalf("unexpected perm request: %+v", got)
+	}
+
+	if err := s.UpdateLarkPermRequestDecision("perm_db_1", "allow", "ou_owner", "feishu"); err != nil {
+		t.Fatalf("UpdateLarkPermRequestDecision: %v", err)
+	}
+	got2, err := s.GetLarkPermRequest("perm_db_1")
+	if err != nil || got2.State != "allow" || got2.DecidedBy != "ou_owner" || got2.DecidedSource != "feishu" {
+		t.Fatalf("updated perm request = (%+v, %v)", got2, err)
+	}
+
+	deliveries, err := s.ListLarkPermDeliveries("perm_db_1")
+	if err != nil || len(deliveries) != 1 || deliveries[0].DeliveryChatID != "oc_approval_inbox" || deliveries[0].CardMsgID != "om_card_1" {
+		t.Fatalf("ListLarkPermDeliveries = (%+v, %v)", deliveries, err)
+	}
+}

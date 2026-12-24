@@ -255,6 +255,9 @@ func Open(path string) (*Store, error) {
 	for _, c := range [][3]string{
 		{"disc_members", "apply_pending", "INTEGER NOT NULL DEFAULT 0"},
 		{"disc_executions", "queue_order", "INTEGER NOT NULL DEFAULT 0"},
+		{"disc_executions", "caller_open_id", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_executions", "caller_app_id", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_executions", "trust", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_messages", "card_json", "TEXT NOT NULL DEFAULT ''"},
 		{"task_origins", "thread_id", "TEXT NOT NULL DEFAULT ''"}} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {

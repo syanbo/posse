@@ -73,7 +73,13 @@ type StreamHandler func(ctx context.Context, params json.RawMessage, conn net.Co
 type Server struct {
 	handlers map[string]Handler
 	streams  map[string]StreamHandler
+	auth     func(ctx context.Context, method string, stream bool) error
 	active   sync.WaitGroup
+}
+
+// SetAuth 注册连接级统一鉴权钩子（在普通与流式处理器分发前基于 peerPID 等上下文校验权限）。
+func (s *Server) SetAuth(fn func(ctx context.Context, method string, stream bool) error) {
+	s.auth = fn
 }
 
 func NewServer() *Server {
@@ -172,6 +178,12 @@ func (s *Server) serveConnWithFilter(parent context.Context, conn net.Conn, allo
 			writeResponse(conn, nil, Errorf(CodePermissionDenied, "method %q is not allowed on this transport", req.Method))
 			return
 		}
+		if s.auth != nil {
+			if err := s.auth(streamCtx, req.Method, true); err != nil {
+				writeResponse(conn, nil, err)
+				return
+			}
+		}
 		if err := sh(streamCtx, req.Params, conn, r); err != nil {
 			writeResponse(conn, nil, err)
 		}
@@ -180,6 +192,12 @@ func (s *Server) serveConnWithFilter(parent context.Context, conn net.Conn, allo
 	if allow != nil && !allow(req.Method, false) {
 		writeResponse(conn, nil, Errorf(CodePermissionDenied, "method %q is not allowed on this transport", req.Method))
 		return
+	}
+	if s.auth != nil {
+		if err := s.auth(streamCtx, req.Method, false); err != nil {
+			writeResponse(conn, nil, err)
+			return
+		}
 	}
 	ctx, cancel := context.WithCancel(streamCtx)
 	defer cancel()

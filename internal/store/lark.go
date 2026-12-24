@@ -93,6 +93,48 @@ CREATE TABLE IF NOT EXISTS lark_watermarks (
 	last_seen_ms INTEGER NOT NULL,
 	PRIMARY KEY (bot_id, chat_id)
 );
+
+CREATE TABLE IF NOT EXISTS lark_perm_requests (
+	perm_id TEXT PRIMARY KEY,
+	exec_id TEXT NOT NULL DEFAULT '',
+	bot_id TEXT NOT NULL DEFAULT '',
+	origin_chat_id TEXT NOT NULL DEFAULT '',
+	origin_chat_name TEXT NOT NULL DEFAULT '',
+	caller_open_id TEXT NOT NULL DEFAULT '',
+	trust TEXT NOT NULL DEFAULT '',
+	agent_name TEXT NOT NULL DEFAULT '',
+	ws_label TEXT NOT NULL DEFAULT '',
+	work_dir TEXT NOT NULL DEFAULT '',
+	tool TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL DEFAULT '',
+	blocked_segments TEXT NOT NULL DEFAULT '',
+	rule_label TEXT NOT NULL DEFAULT '',
+	allow_round INTEGER NOT NULL DEFAULT 0,
+	state TEXT NOT NULL DEFAULT 'waiting',
+	decided_by TEXT NOT NULL DEFAULT '',
+	decided_source TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS lark_perm_deliveries (
+	perm_id TEXT NOT NULL,
+	delivery_chat_id TEXT NOT NULL DEFAULT '',
+	card_msg_id TEXT NOT NULL,
+	approver_open_id TEXT NOT NULL DEFAULT '',
+	patch_state TEXT NOT NULL DEFAULT 'sent',
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (perm_id, card_msg_id)
+);
+CREATE INDEX IF NOT EXISTS lark_perm_deliveries_msg ON lark_perm_deliveries(card_msg_id);
+
+CREATE TABLE IF NOT EXISTS lark_rate_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	bot_id TEXT NOT NULL,
+	caller_open_id TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lark_rate_events_lookup ON lark_rate_events(bot_id, caller_open_id, created_at);
 `
 
 // LarkBinding 把一个飞书单聊/群绑定到 Posse 里的一个讨论及当前活跃成员。
@@ -388,6 +430,199 @@ func (s *Store) MarkLarkEvent(botID, eventKey string, at time.Time) (bool, error
 		_, _ = s.db.Exec(`DELETE FROM lark_events WHERE created_at < ?`, ms(cutoff))
 	}
 	return n > 0, nil
+}
+
+// LarkPermRequest 持久化一次工具权限审批的来源上下文与终态，与实际投递卡片解耦，
+// 保证卡片发往专属审批群或常驻进程重启后仍能按 perm_id 准确收口，不依赖点击回调的 chat_id。
+type LarkPermRequest struct {
+	PermID          string    `json:"permId"`
+	ExecID          string    `json:"execId,omitempty"`
+	BotID           string    `json:"botId,omitempty"`
+	OriginChatID    string    `json:"originChatId,omitempty"`
+	OriginChatName  string    `json:"originChatName,omitempty"`
+	CallerOpenID    string    `json:"callerOpenId,omitempty"`
+	Trust           string    `json:"trust,omitempty"`
+	AgentName       string    `json:"agentName,omitempty"`
+	WSLabel         string    `json:"wsLabel,omitempty"`
+	WorkDir         string    `json:"workDir,omitempty"`
+	Tool            string    `json:"tool,omitempty"`
+	Summary         string    `json:"summary,omitempty"`
+	BlockedSegments []string  `json:"blockedSegments,omitempty"`
+	RuleLabel       string    `json:"ruleLabel,omitempty"`
+	AllowRound      bool      `json:"allowRound,omitempty"`
+	State           string    `json:"state,omitempty"` // waiting | allow | deny | timeout | cancelled
+	DecidedBy       string    `json:"decidedBy,omitempty"`
+	DecidedSource   string    `json:"decidedSource,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+}
+
+// LarkPermDelivery 记录某次审批请求实际投递到某个飞书会话的卡片消息（预留多审批人多投递扩展）。
+type LarkPermDelivery struct {
+	PermID         string    `json:"permId"`
+	DeliveryChatID string    `json:"deliveryChatId"`
+	CardMsgID      string    `json:"cardMsgId"`
+	ApproverOpenID string    `json:"approverOpenId,omitempty"`
+	PatchState     string    `json:"patchState,omitempty"` // sent | patched | failed
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+const larkPermReqCols = `perm_id, exec_id, bot_id, origin_chat_id, origin_chat_name, caller_open_id, trust, agent_name, ws_label, work_dir, tool, summary, blocked_segments, rule_label, allow_round, state, decided_by, decided_source, created_at, updated_at`
+
+func scanLarkPermRequest(row interface{ Scan(...any) error }) (LarkPermRequest, error) {
+	var r LarkPermRequest
+	var segsRaw string
+	var allowRound int
+	var created, updated int64
+	err := row.Scan(&r.PermID, &r.ExecID, &r.BotID, &r.OriginChatID, &r.OriginChatName, &r.CallerOpenID, &r.Trust,
+		&r.AgentName, &r.WSLabel, &r.WorkDir, &r.Tool, &r.Summary, &segsRaw, &r.RuleLabel, &allowRound,
+		&r.State, &r.DecidedBy, &r.DecidedSource, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	if err != nil {
+		return r, err
+	}
+	if segsRaw != "" {
+		_ = json.Unmarshal([]byte(segsRaw), &r.BlockedSegments)
+	}
+	r.AllowRound = allowRound != 0
+	r.CreatedAt = fromMS(created)
+	r.UpdatedAt = fromMS(updated)
+	return r, nil
+}
+
+func (s *Store) SaveLarkPermRequest(r LarkPermRequest) error {
+	if strings.TrimSpace(r.PermID) == "" {
+		return nil
+	}
+	now := time.Now()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	if r.UpdatedAt.IsZero() {
+		r.UpdatedAt = now
+	}
+	if r.State == "" {
+		r.State = "waiting"
+	}
+	segsRaw := ""
+	if len(r.BlockedSegments) > 0 {
+		if b, err := json.Marshal(r.BlockedSegments); err == nil {
+			segsRaw = string(b)
+		}
+	}
+	allowRound := 0
+	if r.AllowRound {
+		allowRound = 1
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO lark_perm_requests(`+larkPermReqCols+`)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(perm_id) DO UPDATE SET
+			state=excluded.state,
+			decided_by=CASE WHEN excluded.decided_by!='' THEN excluded.decided_by ELSE lark_perm_requests.decided_by END,
+			decided_source=CASE WHEN excluded.decided_source!='' THEN excluded.decided_source ELSE lark_perm_requests.decided_source END,
+			updated_at=excluded.updated_at`,
+		r.PermID, r.ExecID, r.BotID, r.OriginChatID, r.OriginChatName, r.CallerOpenID, r.Trust,
+		r.AgentName, r.WSLabel, r.WorkDir, r.Tool, r.Summary, segsRaw, r.RuleLabel, allowRound,
+		r.State, r.DecidedBy, r.DecidedSource, ms(r.CreatedAt), ms(r.UpdatedAt))
+	return err
+}
+
+func (s *Store) GetLarkPermRequest(permID string) (LarkPermRequest, error) {
+	if strings.TrimSpace(permID) == "" {
+		return LarkPermRequest{}, ErrNotFound
+	}
+	return scanLarkPermRequest(s.reader().QueryRow(`SELECT `+larkPermReqCols+` FROM lark_perm_requests WHERE perm_id=?`, permID))
+}
+
+func (s *Store) UpdateLarkPermRequestDecision(permID, state, decidedBy, decidedSource string) error {
+	if strings.TrimSpace(permID) == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`
+		UPDATE lark_perm_requests
+		SET state=?, decided_by=CASE WHEN ?!='' THEN ? ELSE decided_by END,
+			decided_source=CASE WHEN ?!='' THEN ? ELSE decided_source END,
+			updated_at=?
+		WHERE perm_id=?`,
+		state, decidedBy, decidedBy, decidedSource, decidedSource, ms(time.Now()), permID)
+	return err
+}
+
+func (s *Store) SaveLarkPermDelivery(d LarkPermDelivery) error {
+	if strings.TrimSpace(d.PermID) == "" || strings.TrimSpace(d.CardMsgID) == "" {
+		return nil
+	}
+	if d.UpdatedAt.IsZero() {
+		d.UpdatedAt = time.Now()
+	}
+	if d.PatchState == "" {
+		d.PatchState = "sent"
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO lark_perm_deliveries(perm_id, delivery_chat_id, card_msg_id, approver_open_id, patch_state, updated_at)
+		VALUES(?,?,?,?,?,?)
+		ON CONFLICT(perm_id, card_msg_id) DO UPDATE SET
+			patch_state=excluded.patch_state,
+			updated_at=excluded.updated_at`,
+		d.PermID, d.DeliveryChatID, d.CardMsgID, d.ApproverOpenID, d.PatchState, ms(d.UpdatedAt))
+	return err
+}
+
+func (s *Store) ListLarkPermDeliveries(permID string) ([]LarkPermDelivery, error) {
+	if strings.TrimSpace(permID) == "" {
+		return nil, nil
+	}
+	rows, err := s.reader().Query(`
+		SELECT perm_id, delivery_chat_id, card_msg_id, approver_open_id, patch_state, updated_at
+		FROM lark_perm_deliveries WHERE perm_id=? ORDER BY updated_at ASC`, permID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LarkPermDelivery
+	for rows.Next() {
+		var d LarkPermDelivery
+		var updated int64
+		if err := rows.Scan(&d.PermID, &d.DeliveryChatID, &d.CardMsgID, &d.ApproverOpenID, &d.PatchState, &updated); err != nil {
+			return nil, err
+		}
+		d.UpdatedAt = fromMS(updated)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// CountLarkRateEvents 统计某外部调用者在 since 之后的触发次数（落库持久化，重启不清零）。
+func (s *Store) CountLarkRateEvents(botID, callerOpenID string, since time.Time) (int, error) {
+	if strings.TrimSpace(botID) == "" || strings.TrimSpace(callerOpenID) == "" {
+		return 0, nil
+	}
+	var cnt int
+	err := s.reader().QueryRow(`
+		SELECT COUNT(*) FROM lark_rate_events
+		WHERE bot_id=? AND caller_open_id=? AND created_at>=?`,
+		botID, callerOpenID, ms(since)).Scan(&cnt)
+	return cnt, err
+}
+
+// RecordLarkRateEvent 记录一次外部调用触发，并顺手清理 24 小时前的过期限流记录。
+func (s *Store) RecordLarkRateEvent(botID, callerOpenID string, at time.Time) error {
+	if strings.TrimSpace(botID) == "" || strings.TrimSpace(callerOpenID) == "" {
+		return nil
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if _, err := s.db.Exec(`INSERT INTO lark_rate_events(bot_id, caller_open_id, created_at) VALUES(?,?,?)`,
+		botID, callerOpenID, ms(at)); err != nil {
+		return err
+	}
+	cutoff := at.Add(-24 * time.Hour)
+	_, _ = s.db.Exec(`DELETE FROM lark_rate_events WHERE created_at < ?`, ms(cutoff))
+	return nil
 }
 
 // DiscussionTerminalMeta 描述由群聊（讨论）托管的 worker 终端归属信息。

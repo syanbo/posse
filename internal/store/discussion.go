@@ -133,7 +133,10 @@ CREATE TABLE IF NOT EXISTS disc_executions (
 	owner TEXT NOT NULL DEFAULT '',
 	generation INTEGER NOT NULL DEFAULT 0,
 	root TEXT NOT NULL DEFAULT '',
-	depth INTEGER NOT NULL DEFAULT 0
+	depth INTEGER NOT NULL DEFAULT 0,
+	caller_open_id TEXT NOT NULL DEFAULT '',
+	caller_app_id TEXT NOT NULL DEFAULT '',
+	trust TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS disc_executions_request2 ON disc_executions(message, member) WHERE retry_of = '';
 CREATE UNIQUE INDEX IF NOT EXISTS disc_executions_retry ON disc_executions(retry_of) WHERE retry_of != '';
@@ -172,6 +175,43 @@ const (
 	MaxChainDepth  = 3
 	MaxChainRounds = 8
 )
+
+// 执行信任级别：用于区分本机主人、系统与外部调用方；传播与重试严格遵守只降不升（external < system < owner）。
+const (
+	TrustOwner    = "owner"
+	TrustSystem   = "system"
+	TrustExternal = "external"
+)
+
+func trustRank(t string) int {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case TrustExternal:
+		return 1
+	case TrustSystem:
+		return 2
+	case TrustOwner:
+		return 3
+	default:
+		return 0
+	}
+}
+
+// MinTrust 返回两者中更低的信任级别；任一方为空时返回另一方，均为空返回空串。
+func MinTrust(a, b string) string {
+	ra, rb := trustRank(a), trustRank(b)
+	switch {
+	case ra == 0 && rb == 0:
+		return ""
+	case ra == 0:
+		return strings.ToLower(strings.TrimSpace(b))
+	case rb == 0:
+		return strings.ToLower(strings.TrimSpace(a))
+	case ra <= rb:
+		return strings.ToLower(strings.TrimSpace(a))
+	default:
+		return strings.ToLower(strings.TrimSpace(b))
+	}
+}
 
 // 执行状态。queued、held、blocked 是还没开始的；starting、running、waiting 是正在进行的轮次，一个成员同时只有一个。
 const (
@@ -519,6 +559,9 @@ type Execution struct {
 	TriggerExec  string `json:"triggerExec,omitempty"`  // 直接触发本轮的上游执行 ID（用于 AutoHandoff 防重）
 	PipelineStep int    `json:"pipelineStep,omitempty"` // 流水线自动交棒的独立计步（不撞死 MaxChainDepth）
 	QueueOrder   int64  `json:"queueOrder,omitempty"`   // 手动调整后的排队顺序键（0 表示按 created_at）
+	CallerOpenID string `json:"callerOpenId,omitempty"` // 触发本轮的飞书用户 open_id（本地桌面发起为空）
+	CallerAppID  string `json:"callerAppId,omitempty"`  // 触发本轮的外部机器人 app_id（仅外部 bot 触发时非空）
+	Trust        string `json:"trust,omitempty"`        // 本轮不可变信任级别：owner | system | external
 }
 
 // --- 扫描
@@ -603,7 +646,7 @@ func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	return m, err
 }
 
-const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,role,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order`
+const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,role,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order,caller_open_id,caller_app_id,trust`
 
 const execQueueOrderSQL = `CASE WHEN queue_order > 0 THEN queue_order ELSE created_at END, created_at, rowid`
 
@@ -612,7 +655,7 @@ func scanExecution(row interface{ Scan(...any) error }) (Execution, error) {
 	var created int64
 	var started, ended sql.NullInt64
 	err := row.Scan(&x.ID, &x.Discussion, &x.Member, &x.Message, &x.RetryOf, &x.State, &x.Reason, &x.TaskID, &x.Worker, &x.Agent, &x.Model, &x.Effort, &x.Role,
-		&x.WorkspaceID, &x.WorkspaceLabel, &x.ConfigVersion, &x.Confirmed, &x.ContextLen, &x.Acked, &x.Reply, &x.Rev, &created, &started, &ended, &x.Owner, &x.Generation, &x.Root, &x.Depth, &x.TriggerExec, &x.PipelineStep, &x.QueueOrder)
+		&x.WorkspaceID, &x.WorkspaceLabel, &x.ConfigVersion, &x.Confirmed, &x.ContextLen, &x.Acked, &x.Reply, &x.Rev, &created, &started, &ended, &x.Owner, &x.Generation, &x.Root, &x.Depth, &x.TriggerExec, &x.PipelineStep, &x.QueueOrder, &x.CallerOpenID, &x.CallerAppID, &x.Trust)
 	if errors.Is(err, sql.ErrNoRows) {
 		return x, ErrNotFound
 	}
@@ -1691,6 +1734,10 @@ type PostInput struct {
 	// PipelineHandoff 为 true 表示流水线模式第 k 棒正常完成后由系统自动交棒给第 k+1 棒：
 	// 要求 From 处于 ExecDone、尚未产生任何 trigger_exec=From 的下游轮次，并按 PipelineOrder 独立计步（仍受 MaxChainRounds 总上限保护）。
 	PipelineHandoff bool
+	// CallerOpenID / CallerAppID / Trust 记录本轮执行的不可变发起人与信任级别（为空时本地房主默认 TrustOwner）。
+	CallerOpenID string
+	CallerAppID  string
+	Trust        string
 }
 
 // NormalizeTargets 把 Target / Targets 合并成去重保序的成员 ID 列表，超过 MaxTargets 时报错。
@@ -1844,11 +1891,32 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 		}
 		if len(targets) > 0 {
 			refs := make([]TargetRef, 0, len(targets))
+			execTrust := strings.ToLower(strings.TrimSpace(in.Trust))
+			callerOpenID := strings.TrimSpace(in.CallerOpenID)
+			callerAppID := strings.TrimSpace(in.CallerAppID)
+			if from.ID != "" {
+				// 成员互 @ 或流水线交棒继承上游发起人与信任级别，严格只降不升
+				execTrust = MinTrust(from.Trust, execTrust)
+				if callerOpenID == "" {
+					callerOpenID = from.CallerOpenID
+				}
+				if callerAppID == "" {
+					callerAppID = from.CallerAppID
+				}
+			}
+			if execTrust == "" {
+				if author == d.Host {
+					execTrust = TrustOwner
+				} else {
+					execTrust = TrustExternal
+				}
+			}
 			for i, target := range targets {
 				x := Execution{Discussion: in.Discussion, Member: target.ID, Message: msg.ID, State: ExecQueued,
 					Agent: target.Agent, Model: target.Model, Effort: target.Effort, Role: target.Role, WorkspaceID: target.WorkspaceID,
 					WorkspaceLabel: target.WorkspaceLabel, ConfigVersion: target.ConfigVersion, Rev: rev, CreatedAt: in.At,
-					Owner: target.Owner, Generation: target.Generation, QueueOrder: nextMemberQueueOrder(tx, target.ID, ms(in.At))}
+					Owner: target.Owner, Generation: target.Generation, QueueOrder: nextMemberQueueOrder(tx, target.ID, ms(in.At)),
+					CallerOpenID: callerOpenID, CallerAppID: callerAppID, Trust: execTrust}
 				if i == 0 && in.ExecID != "" {
 					x.ID = in.ExecID
 				}
@@ -1892,9 +1960,9 @@ func nextMemberQueueOrder(tx querier, memberID string, createdMS int64) int64 {
 }
 
 func insertExecution(tx querier, x Execution) error {
-	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,role,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.Role, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth, x.TriggerExec, x.PipelineStep, x.QueueOrder)
+	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,role,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order,caller_open_id,caller_app_id,trust)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.Role, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth, x.TriggerExec, x.PipelineStep, x.QueueOrder, x.CallerOpenID, x.CallerAppID, x.Trust)
 	if isUnique(err) {
 		return fmt.Errorf("%w: execution for this message exists", ErrConflict)
 	}
@@ -2411,6 +2479,11 @@ func (s *Store) BlockExecution(id, memberID, reason string) (bool, error) {
 
 // RetryExecution 为失败、中断、停止、取消的执行另排一轮（同一源消息，记下 retry_of），不自动重试。
 func (s *Store) RetryExecution(id, newID string, at time.Time) (Execution, error) {
+	return s.RetryExecutionWithCaller(id, newID, "", "", "", at)
+}
+
+// RetryExecutionWithCaller 为失败、中断、停止、取消的执行另排一轮，并将信任级别按 min(原轮次, 操作人) 只降不升落库。
+func (s *Store) RetryExecutionWithCaller(id, newID, callerOpenID, callerAppID, trust string, at time.Time) (Execution, error) {
 	var nx Execution
 	err := s.withTx(func(tx *sql.Tx) error {
 		x, err := scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, id))
@@ -2436,10 +2509,23 @@ func (s *Store) RetryExecution(id, newID string, at time.Time) (Execution, error
 		if err != nil {
 			return err
 		}
+		effTrust := MinTrust(x.Trust, trust)
+		effOpenID := x.CallerOpenID
+		effAppID := x.CallerAppID
+		if strings.TrimSpace(callerOpenID) != "" {
+			if effOpenID == "" || (trustRank(trust) > 0 && trustRank(trust) <= trustRank(x.Trust)) {
+				effOpenID = strings.TrimSpace(callerOpenID)
+			}
+		}
+		if strings.TrimSpace(callerAppID) != "" {
+			if effAppID == "" || (trustRank(trust) > 0 && trustRank(trust) <= trustRank(x.Trust)) {
+				effAppID = strings.TrimSpace(callerAppID)
+			}
+		}
 		nx = Execution{ID: newID, Discussion: x.Discussion, Member: m.ID, Message: x.Message, RetryOf: x.ID, State: ExecQueued,
 			Agent: m.Agent, Model: m.Model, Effort: m.Effort, Role: m.Role, WorkspaceID: m.WorkspaceID, WorkspaceLabel: m.WorkspaceLabel,
 			ConfigVersion: m.ConfigVersion, Rev: rev, CreatedAt: at, Owner: m.Owner, Generation: m.Generation, Root: x.Root, Depth: x.Depth,
-			QueueOrder: nextMemberQueueOrder(tx, m.ID, ms(at))}
+			QueueOrder: nextMemberQueueOrder(tx, m.ID, ms(at)), CallerOpenID: effOpenID, CallerAppID: effAppID, Trust: effTrust}
 		// 一轮只能重试一次（retry_of 唯一）：重复点、CLI 重跑都不会多排
 		if err := insertExecution(tx, nx); errors.Is(err, ErrConflict) {
 			return ErrRetried
