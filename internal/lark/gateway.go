@@ -22,24 +22,26 @@ import (
 
 // ExecSnap 是网关用来刷新飞书进度卡与结果卡的执行快照。
 type ExecSnap struct {
-	ID         string
-	Discussion string
-	MemberID   string
-	MemberName string
-	Agent      string
-	Model      string
-	Effort     string
-	Workspace  string
-	State      string
-	StartedAt  *time.Time
-	EndedAt    *time.Time
-	Tool       string
-	ToolInput  string
-	Phase      string
-	Draft      string
-	Subagents  int
-	TraceCount int
-	ContextPct *int // 会话上下文占用百分比（0-100）；nil 表示未知或不支持
+	ID              string
+	Discussion      string
+	MemberID        string
+	MemberName      string
+	Agent           string
+	Model           string
+	Effort          string
+	Workspace       string
+	State           string
+	StartedAt       *time.Time
+	EndedAt         *time.Time
+	Tool            string
+	ToolInput       string
+	Phase           string
+	Draft           string
+	Subagents       int
+	TraceCount      int
+	ContextPct      *int // 会话上下文占用百分比（0-100）；nil 表示未知或不支持
+	PendingApproval bool // 当前轮次正挂起等待管理员审批
+	IsExternal      bool // 当前轮次由非主人外部发起（进度卡采用脱敏模板）
 }
 
 // execCardTitle 是执行相关卡片的标题：机器人（分身）名字后面跟实际答题的群聊成员名，多角色群里看得出是谁答的。
@@ -96,16 +98,21 @@ type Host interface {
 
 // PermNotice 描述一次挂起的权限请求，由 Daemon 经 PermWatcher 交给网关。
 type PermNotice struct {
-	ID          string
-	TerminalID  string
-	Agent       string
-	Model       string
-	Effort      string
-	Workspace   string
-	Tool        string
-	Summary     string
-	FullCommand string
-	RuleLabel   string
+	ID                 string
+	ExecID             string
+	TerminalID         string
+	CallerOpenID       string
+	Trust              string
+	Agent              string
+	Model              string
+	Effort             string
+	Workspace          string
+	Tool               string
+	Summary            string
+	FullCommand        string
+	BlockedSegments    []string
+	RuleLabel          string
+	AllowRoundEligible bool
 }
 
 type activeCard struct {
@@ -225,6 +232,21 @@ type cardPoster interface {
 	PostFromLarkWithCard(binding store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool) (execIDs []string, err error)
 }
 
+// callerAwarePoster 由 Daemon 实现，在落库执行时一并写入不可变的发起人身份与信任级别。
+type callerAwarePoster interface {
+	PostFromLarkCaller(binding store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool, callerOpenID, callerAppID string) (execIDs []string, err error)
+}
+
+// callerAwareResultPoster 由 Daemon 实现，由结果卡快捷操作按钮发起跟进时落库操作人身份与信任级别。
+type callerAwareResultPoster interface {
+	PostResultActionCaller(binding store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool, callerOpenID, callerAppID string) (execIDs []string, err error)
+}
+
+// callerAwareRetrier 由 Daemon 实现，在重试轮次时将信任级别按 min(原轮次, 操作人) 落库。
+type callerAwareRetrier interface {
+	RetryExecutionCaller(execID string, isOwner bool, callerOpenID, callerAppID string) (newExecID string, err error)
+}
+
 // chatterPoster 由 Daemon 实现，在群开启「旁听同步普通消息」时仅将消息/只读卡片落库，不触发机器人执行。
 type chatterPoster interface {
 	PostLarkChatter(binding store.LarkBinding, senderID, senderName, body, msgID string, card *store.ExternalCard) error
@@ -243,17 +265,37 @@ var permPatchRetryWaits = []time.Duration{
 	750 * time.Millisecond,
 }
 
+// permStore 由 Daemon 实现，将审批来源与卡片投递持久化分表保存，保证跨会话投递与进程重启后仍可按 permID 准确收口。
+type permStore interface {
+	SavePermRequest(r store.LarkPermRequest) error
+	GetPermRequest(permID string) (store.LarkPermRequest, error)
+	UpdatePermRequestDecision(permID, state, decidedBy, decidedSource string) error
+	SavePermDelivery(d store.LarkPermDelivery) error
+	ListPermDeliveries(permID string) ([]store.LarkPermDelivery, error)
+}
+
+// externalQuotaChecker 由 Daemon 实现，在外部同事单聊派发前校验并发配额与持久化每小时频次上限。
+type externalQuotaChecker interface {
+	CheckAndRecordExternalQuota(botID, callerOpenID string, maxConcurrent, rateLimitPerHour int) error
+}
+
 type activePerm struct {
-	botID     string
-	profile   string
-	botName   string
-	agentName string
-	wsLabel   string
-	workDir   string
-	tool      string
-	summary   string
-	ruleLabel string
-	cardMsgID string
+	botID           string
+	execID          string
+	profile         string
+	botName         string
+	originChatName  string
+	trust           string
+	agentName       string
+	wsLabel         string
+	workDir         string
+	tool            string
+	summary         string
+	blockedSegments []string
+	ruleLabel       string
+	allowRound      bool
+	cardMsgID       string
+	decidedBy       string
 }
 
 type botRunner struct {
@@ -375,6 +417,7 @@ type Gateway struct {
 	resultBodies      map[string]string             // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
 	resultActionLocks map[string]*resultActionLock  // execID -> 串行化单张结果卡的按钮点击、回滚与 PatchCard
 	activePerms       map[string]*activePerm        // permID -> 正在等待审批的权限卡
+	permNotifyFailed  map[string]bool               // execID -> 最近一次飞书审批卡发送失败标记（用于原会话进度卡提示）
 	qCards            map[string]questionMem        // questionID -> 提问卡片上下文
 	patchingQ         map[string]bool               // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
 	staged            map[stagedKey]*stagedBatch    // 单聊纯附件暂存，等待后续指令一并提交
@@ -439,6 +482,7 @@ func NewGateway(home string, client Client, host Host) *Gateway {
 		resultBodies:      map[string]string{},
 		resultActionLocks: map[string]*resultActionLock{},
 		activePerms:       map[string]*activePerm{},
+		permNotifyFailed:  map[string]bool{},
 		qCards:            map[string]questionMem{},
 		patchingQ:         map[string]bool{},
 		staged:            map[stagedKey]*stagedBatch{},
@@ -1065,6 +1109,10 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		}
 		bot = latest
 	}
+	// 专属审批群硬禁止触发 Agent，防止用户在审批卡下回复文字被注入到高权会话中执行。
+	if bot.IsApprovalChat(ev.ChatID) {
+		return
+	}
 	if ev.ParentID == "" && ev.ReplyTo != "" {
 		ev.ParentID = ev.ReplyTo
 	}
@@ -1081,11 +1129,13 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		g.markChatInterleaved(ev.ChatID, ev.ThreadID, ev.RootID, "")
 	}
 	owner := g.Config().OwnerOpenID
-	effBot, noMention := bot.EffectiveForChat(ev.ChatID)
+	var effBot BotConfig
+	var noMention bool
 	chCfg, _ := bot.ChatOverrideOf(ev.ChatID)
 	syncChatter := ev.ChatType == "group" && chCfg.SyncGroupChatter
 	// 非免 @ 群与单聊保持严格过滤其他机器人消息；外部机器人的白名单明细延后到获取真实身份（及按需 GetMessage）后校验。
 	if botSender {
+		effBot, noMention = bot.EffectiveForChat(ev.ChatID)
 		if ev.ChatType != "group" || !noMention || effBot.TriggerPolicy == TriggerSelf || !effBot.AllowsChat(ev.ChatID) {
 			if syncChatter {
 				ident := g.botIdentity(ctx, bot.ID, bot.Profile)
@@ -1095,12 +1145,21 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 			}
 			return
 		}
-	} else if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
-		if syncChatter {
-			ident := g.botIdentity(ctx, bot.ID, bot.Profile)
-			g.recordGroupChatter(ctx, effBot, ident, ev, false)
+	} else if ev.ChatType == "p2p" {
+		var p2pAllowed bool
+		effBot, p2pAllowed, _ = bot.EffectiveForP2P(ev.SenderID, owner)
+		if !p2pAllowed {
+			return
 		}
-		return
+	} else {
+		effBot, noMention = bot.EffectiveForChat(ev.ChatID)
+		if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
+			if syncChatter {
+				ident := g.botIdentity(ctx, bot.ID, bot.Profile)
+				g.recordGroupChatter(ctx, effBot, ident, ev, false)
+			}
+			return
+		}
 	}
 	// 群聊 @ 判定与防自循环始终按机器人真实身份（不以分身别名匹配，避免与同名同事冲突）。
 	ident := g.botIdentity(ctx, bot.ID, bot.Profile)
@@ -1114,13 +1173,22 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 			return
 		}
 		bot = latest
-		effBot, noMention = bot.EffectiveForChat(ev.ChatID)
 		if botSender {
+			effBot, noMention = bot.EffectiveForChat(ev.ChatID)
 			if ev.ChatType != "group" || !noMention || effBot.TriggerPolicy == TriggerSelf || !effBot.AllowsChat(ev.ChatID) {
 				return
 			}
-		} else if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
-			return
+		} else if ev.ChatType == "p2p" {
+			var p2pAllowed bool
+			effBot, p2pAllowed, _ = bot.EffectiveForP2P(ev.SenderID, owner)
+			if !p2pAllowed {
+				return
+			}
+		} else {
+			effBot, noMention = bot.EffectiveForChat(ev.ChatID)
+			if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
+				return
+			}
 		}
 	}
 	// 防自循环第 2 道：外部机器人消息必须先确认本机真实身份已知，且发送者不是本机器人自身。
@@ -1378,6 +1446,18 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 	titleHint := g.resolveDiscussionTitleHint(ctx, bot, ev.ChatID, ev.ChatType, body)
 	owner := g.Config().OwnerOpenID
 	isOwner := !bot.IsUserMode() && !botSender && owner != "" && ev.SenderID == owner
+	// 外部同事单聊并发与持久化每小时频次上限校验
+	if ev.ChatType == "p2p" && !isOwner && !botSender && !bot.IsUserMode() && bot.ExternalDM != nil {
+		if qc, ok := g.host.(externalQuotaChecker); ok {
+			if qerr := qc.CheckAndRecordExternalQuota(bot.ID, strings.TrimSpace(ev.SenderID), bot.ExternalDM.MaxConcurrent, bot.ExternalDM.RateLimitPerHour); qerr != nil {
+				if stagedBatch != nil {
+					g.closeStagedCard(ctx, stagedBatch, "cancelled")
+				}
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", qerr.Error())
+				return
+			}
+		}
+	}
 	binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, titleHint, isOwner)
 	if err != nil {
 		if stagedBatch != nil {
@@ -1434,7 +1514,21 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		metaHeader = metaHeader + "\n\n" + strings.Join(contextBlocks, "\n\n")
 	}
 	var execIDs []string
-	if extCard != nil {
+	callerOpenID, callerAppID := "", ""
+	if botSender {
+		if prefetched != nil && strings.HasPrefix(strings.TrimSpace(prefetched.Sender.ID), "cli_") {
+			callerAppID = strings.TrimSpace(prefetched.Sender.ID)
+		} else if strings.HasPrefix(strings.TrimSpace(ev.SenderID), "cli_") {
+			callerAppID = strings.TrimSpace(ev.SenderID)
+		} else {
+			callerOpenID = strings.TrimSpace(ev.SenderID)
+		}
+	} else {
+		callerOpenID = strings.TrimSpace(ev.SenderID)
+	}
+	if cp, ok := g.host.(callerAwarePoster); ok {
+		execIDs, err = cp.PostFromLarkCaller(binding, body, metaHeader, atts, extCard, isOwner, callerOpenID, callerAppID)
+	} else if extCard != nil {
 		if cp, ok := g.host.(cardPoster); ok {
 			execIDs, err = cp.PostFromLarkWithCard(binding, body, metaHeader, atts, extCard, isOwner)
 		} else {
@@ -2074,9 +2168,11 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		return true
 
 	case "/tasks":
-		if !isOwner && !bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID) {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to view this group's tasks."))
-			return true
+		if !isOwner {
+			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.Config().OwnerOpenID); !allowed {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to view this group's tasks."))
+				return true
+			}
 		}
 		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
 		if err != nil {
@@ -2117,9 +2213,11 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		return true
 
 	case "/retry":
-		if !isOwner && !bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID) {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to retry this round."))
-			return true
+		if !isOwner {
+			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.Config().OwnerOpenID); !allowed {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to retry this round."))
+				return true
+			}
 		}
 		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
 		if err != nil {
@@ -2149,7 +2247,17 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("The last round already succeeded; nothing to retry."))
 			return true
 		}
-		newID, rerr := g.host.RetryExecution(lastID)
+		if qerr := g.checkExternalDMQuota(rawBot, binding.ChatType, isOwner, ev.SenderID); qerr != nil {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", qerr.Error())
+			return true
+		}
+		var newID string
+		var rerr error
+		if cr, ok := g.host.(callerAwareRetrier); ok {
+			newID, rerr = cr.RetryExecutionCaller(lastID, isOwner, strings.TrimSpace(ev.SenderID), "")
+		} else {
+			newID, rerr = g.host.RetryExecution(lastID)
+		}
 		if rerr != nil {
 			if errors.Is(rerr, store.ErrArchived) || strings.Contains(strings.ToLower(rerr.Error()), "archived") {
 				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("This conversation was archived by /new; send a new message instead."))
@@ -2194,9 +2302,11 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", fmt.Sprintf("%s: %d", tr("Cleared queued rounds"), n))
 			return true
 		}
-		if !isOwner && !bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID) {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to view this group's queue."))
-			return true
+		if !isOwner {
+			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.Config().OwnerOpenID); !allowed {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to view this group's queue."))
+				return true
+			}
 		}
 		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
 		if err != nil {
@@ -2329,9 +2439,11 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		return true
 
 	case "/stop":
-		if !isOwner && !bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID) {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to stop this round."))
-			return true
+		if !isOwner {
+			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.Config().OwnerOpenID); !allowed {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to stop this round."))
+				return true
+			}
 		}
 		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
 		if err != nil {
@@ -2493,9 +2605,11 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 				fmt.Sprintf("**%s**: `%s`", tr("Chat ID"), ev.ChatID),
 				fmt.Sprintf("**%s**: `%s`", tr("Agent"), bot.Agent),
 				fmt.Sprintf("**%s**: `%s`", tr("Model"), modelDisplay),
-				fmt.Sprintf("**%s**: `%s`", tr("Workspace"), g.workspaceLabel(bot.WorkspaceID)),
-				fmt.Sprintf("**%s**: `%s`", tr("Permission"), bot.PermissionMode),
 			}
+			if isOwner {
+				lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Workspace"), g.workspaceLabel(bot.WorkspaceID)))
+			}
+			lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Permission"), bot.PermissionMode))
 			if ev.ChatType == "group" {
 				lines = append(lines,
 					fmt.Sprintf("**%s**: `%s`", tr("Mention"), mentionMode),
@@ -2520,9 +2634,13 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			fmt.Sprintf("**%s**: `%s`", tr("Chat ID"), ev.ChatID),
 			fmt.Sprintf("**%s**: `%s`", tr("Agent"), binding.Agent),
 			fmt.Sprintf("**%s**: `%s`", tr("Model"), modelDisplay),
-			fmt.Sprintf("**%s**: `%s`", tr("Workspace"), g.workspaceLabel(binding.WorkspaceID)),
-			fmt.Sprintf("**%s**: `%s`", tr("Permission"), binding.PermissionMode),
-			fmt.Sprintf("**%s**: `%s`", tr("Discussion"), binding.DiscussionKey),
+		}
+		if isOwner {
+			lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Workspace"), g.workspaceLabel(binding.WorkspaceID)))
+		}
+		lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Permission"), binding.PermissionMode))
+		if isOwner {
+			lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Discussion"), binding.DiscussionKey))
 		}
 		if ev.ChatType == "group" {
 			lines = append(lines,
@@ -2637,7 +2755,7 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 	isOwner := owner != "" && ev.OperatorID == owner
 
 	switch action {
-	case "perm_allow", "perm_allow_session", "perm_deny":
+	case "perm_allow", "perm_allow_session", "perm_allow_round", "perm_deny":
 		// 硬安全边界：审批按钮强制仅限本机主人点击
 		if !isOwner {
 			return
@@ -2646,6 +2764,8 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 		switch action {
 		case "perm_allow_session":
 			behavior = "allow_session"
+		case "perm_allow_round":
+			behavior = "allow_round"
 		case "perm_deny":
 			behavior = "deny"
 		}
@@ -2653,6 +2773,11 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 		if permID == "" {
 			return
 		}
+		g.mu.Lock()
+		if ap, exists := g.activePerms[permID]; exists {
+			ap.decidedBy = strings.TrimSpace(ev.OperatorID)
+		}
+		g.mu.Unlock()
 		if !g.host.DecidePermission(permID, behavior, "feishu") {
 			// 审批已过期、已取消或在桌面/手机端抢先处理：查询权威终态并原地收拢卡片，杜绝残留死按钮。
 			resBehavior, resSource := "deny", "timeout"
@@ -2669,7 +2794,7 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 					resSource = stored.ActedAction
 				}
 			}
-			g.closeStalePermissionCard(ctx, bot, ev.ChatID, ev.MessageID, permID, resBehavior, resSource)
+			g.closeStalePermissionCard(ctx, bot, ev.ChatID, ev.MessageID, permID, resBehavior, resSource, strings.TrimSpace(ev.OperatorID))
 		}
 
 	case "exec_stop":
@@ -2707,6 +2832,16 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 			}
 			return
 		}
+		if snap, ok := g.host.ExecutionSnapshot(val["execId"]); ok && snap.Discussion != "" {
+			if b, berr := g.host.BindingByDiscussion(snap.Discussion); berr == nil {
+				if qerr := g.checkExternalDMQuota(bot, b.ChatType, isOwner, ev.OperatorID); qerr != nil {
+					if ev.MessageID != "" {
+						g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", qerr.Error())
+					}
+					return
+				}
+			}
+		}
 		origReplyTo, topic := "", ""
 		if prevCard, err := g.host.GetCard("exec", val["execId"]); err == nil {
 			origReplyTo = prevCard.ReplyTo
@@ -2722,12 +2857,19 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 				}
 			}
 		}
-		if newID, err := g.host.RetryExecution(val["execId"]); err != nil {
-			if errors.Is(err, store.ErrArchived) || strings.Contains(strings.ToLower(err.Error()), "archived") {
+		var newID string
+		var rerr error
+		if cr, ok := g.host.(callerAwareRetrier); ok {
+			newID, rerr = cr.RetryExecutionCaller(val["execId"], isOwner, strings.TrimSpace(ev.OperatorID), "")
+		} else {
+			newID, rerr = g.host.RetryExecution(val["execId"])
+		}
+		if rerr != nil {
+			if errors.Is(rerr, store.ErrArchived) || strings.Contains(strings.ToLower(rerr.Error()), "archived") {
 				if ev.MessageID != "" {
 					g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("This conversation was archived by /new; send a new message instead."))
 				}
-			} else if errors.Is(err, store.ErrRetried) && ev.MessageID != "" {
+			} else if errors.Is(rerr, store.ErrRetried) && ev.MessageID != "" {
 				g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("This execution has already been retried."))
 			}
 		} else if newID != "" && ev.MessageID != "" {
@@ -2754,8 +2896,7 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 				chatID = card.ChatID
 			}
 		}
-		effBot, _ := bot.EffectiveForChat(chatID)
-		if !effBot.AllowsTrigger(ev.OperatorID, owner, chatID) {
+		if _, _, allowed := bot.EffectiveForSession(g.chatTypeFor(bot.ID, chatID, ""), chatID, ev.OperatorID, owner); !allowed {
 			return
 		}
 		if err := g.host.AnswerQuestion(qid, ans); err == nil {
@@ -2895,16 +3036,22 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 			}
 			return
 		}
-		// 消费前按服务端最新机器人与群配置严格复查：机器人须仍存在且启用、发送者与点击者均被允许
+		// 消费前按服务端最新机器人与会话配置严格复查：p2p 走 EffectiveForP2P，群聊走 EffectiveForChat
 		latestBot, ok := g.botByID(bot.ID)
 		if !ok || !latestBot.Enabled {
 			g.closeStagedCardWithFallback(ctx, batch, "cancelled", ev.MessageID)
 			return
 		}
-		effBot, noMention := latestBot.EffectiveForChat(batch.chatID)
-		if !effBot.AllowsTrigger(ev.OperatorID, owner, batch.chatID) ||
-			(batch.senderID != "" && !effBot.AllowsTrigger(batch.senderID, owner, batch.chatID)) ||
-			(batch.chatType == "group" && !noMention) {
+		effBot, noMention, opAllowed := latestBot.EffectiveForSession(batch.chatType, batch.chatID, ev.OperatorID, owner)
+		senderAllowed := true
+		if batch.senderID != "" {
+			var senderEff BotConfig
+			senderEff, _, senderAllowed = latestBot.EffectiveForSession(batch.chatType, batch.chatID, batch.senderID, owner)
+			if strings.EqualFold(batch.chatType, "p2p") {
+				effBot = senderEff
+			}
+		}
+		if !opAllowed || !senderAllowed || (batch.chatType == "group" && !noMention) {
 			g.closeStagedCardWithFallback(ctx, batch, "cancelled", ev.MessageID)
 			return
 		}
@@ -2922,8 +3069,7 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 			}
 			return
 		}
-		effBot, _ := bot.EffectiveForChat(batch.chatID)
-		if !effBot.AllowsTrigger(ev.OperatorID, owner, batch.chatID) {
+		if _, _, allowed := bot.EffectiveForSession(batch.chatType, batch.chatID, ev.OperatorID, owner); !allowed {
 			return
 		}
 		g.closeStagedCardWithFallback(ctx, batch, "cancelled", ev.MessageID)
@@ -2949,7 +3095,11 @@ func (g *Gateway) attachRetryProgressCard(ctx context.Context, bot BotConfig, ch
 	prevExecID := g.queuedBehindExecID(snap.Discussion, newID)
 	agentLabel := FormatModelLabel(snap.Agent, snap.Model, snap.Effort)
 	retryName := execCardTitle(effBot.Name, snap)
-	cardJSON := BuildProgressCard(effBot.ID, retryName, agentLabel, snap.Workspace, newID, tr("Queued"), "0s", "", "", "", 0, prevExecID)
+	wsLabel := snap.Workspace
+	if snap.IsExternal {
+		wsLabel = ""
+	}
+	cardJSON := BuildProgressCardWithOptions(effBot.ID, retryName, agentLabel, wsLabel, newID, tr("Queued"), "0s", "", "", "", "", 0, prevExecID, ProgressCardOptions{MaskSensitive: snap.IsExternal})
 	var cardMsgID string
 	var sendErr error
 	replyTarget := origReplyTo
@@ -3087,8 +3237,31 @@ func (g *Gateway) canControlExec(bot BotConfig, execID, evChatID, operatorID, ow
 	if chatID == "" {
 		return false
 	}
-	effBot, _ := bot.EffectiveForChat(chatID)
-	return effBot.AllowsTrigger(operatorID, owner, chatID)
+	_, _, allowed := bot.EffectiveForSession(g.chatTypeFor(bot.ID, chatID, ""), chatID, operatorID, owner)
+	return allowed
+}
+
+func (g *Gateway) chatTypeFor(botID, chatID, hint string) string {
+	if hint != "" {
+		return hint
+	}
+	if chatID != "" {
+		if b, err := g.host.ActiveBinding(botID, chatID); err == nil && b.ChatType != "" {
+			return b.ChatType
+		}
+	}
+	return "group"
+}
+
+func (g *Gateway) checkExternalDMQuota(bot BotConfig, chatType string, isOwner bool, senderID string) error {
+	if !strings.EqualFold(chatType, "p2p") || isOwner || bot.IsUserMode() || bot.ExternalDM == nil {
+		return nil
+	}
+	qc, ok := g.host.(externalQuotaChecker)
+	if !ok {
+		return nil
+	}
+	return qc.CheckAndRecordExternalQuota(bot.ID, strings.TrimSpace(senderID), bot.ExternalDM.MaxConcurrent, bot.ExternalDM.RateLimitPerHour)
 }
 
 // handleResultAction 处理结果卡底部快捷后续按钮点击：按该会话触发白名单鉴权、单卡串行 + 原子占领防并发竞态，
@@ -3134,8 +3307,15 @@ func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev Card
 	} else if len(g.Config().Bots) > 0 {
 		return
 	}
-	effBot, _ := bot.EffectiveForChat(chatID)
-	if !effBot.AllowsTrigger(ev.OperatorID, owner, chatID) {
+	chatType := g.chatTypeFor(bot.ID, chatID, "")
+	effBot, _, allowed := bot.EffectiveForSession(chatType, chatID, ev.OperatorID, owner)
+	if !allowed {
+		return
+	}
+	if qerr := g.checkExternalDMQuota(bot, chatType, isOwner, ev.OperatorID); qerr != nil {
+		if cardMsgID := cmp.Or(card.CardMsgID, ev.MessageID); cardMsgID != "" {
+			g.replyNotice(ctx, effBot, cardMsgID, chatType == "group" && card.ThreadID != "", effBot.Name, "grey", qerr.Error())
+		}
 		return
 	}
 	actionLabel := card.Actions[idx]
@@ -3200,7 +3380,13 @@ func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev Card
 		metaParts = append(metaParts, "action_grant="+grantID)
 	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
-	execIDs, perr := g.host.PostResultAction(binding, execID, actionLabel, metaHeader, isOwner)
+	var execIDs []string
+	var perr error
+	if crp, ok := g.host.(callerAwareResultPoster); ok {
+		execIDs, perr = crp.PostResultActionCaller(binding, execID, actionLabel, metaHeader, isOwner, strings.TrimSpace(ev.OperatorID), "")
+	} else {
+		execIDs, perr = g.host.PostResultAction(binding, execID, actionLabel, metaHeader, isOwner)
+	}
 	if perr != nil {
 		if grantPath != "" {
 			_ = os.Remove(grantPath)
@@ -3381,7 +3567,11 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 		if !isActiveExecState(snap.State) {
 			if snap.State == store.ExecMerged {
 				agentLabel := FormatModelLabel(snap.Agent, snap.Model, snap.Effort)
-				cardJSON := BuildProgressClosedCard(c.botName, agentLabel, snap.Workspace, store.ExecMerged, "", 0)
+				wsLabel := snap.Workspace
+				if snap.IsExternal {
+					wsLabel = ""
+				}
+				cardJSON := BuildProgressClosedCard(c.botName, agentLabel, wsLabel, store.ExecMerged, "", 0)
 				c.patchMu.Lock()
 				if !c.closed {
 					if c.cardMsgID == "" {
@@ -3458,7 +3648,11 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 		if c.botCfg.ID != "" && snap.Agent == "" {
 			agentLabel = g.execAgentLabel(c.execID, c.binding.Agent, c.botCfg.Model, c.botCfg.Effort)
 		}
-		cardJSON := BuildProgressCardWithDraft(c.botID, c.botName, agentLabel, wsLabel, c.execID, snap.State, elapsed, snap.Tool, snap.ToolInput, snap.Phase, snap.Draft, snap.Subagents, prevExecID)
+		cardJSON := BuildProgressCardWithOptions(c.botID, c.botName, agentLabel, wsLabel, c.execID, snap.State, elapsed, snap.Tool, snap.ToolInput, snap.Phase, snap.Draft, snap.Subagents, prevExecID, ProgressCardOptions{
+			PendingApproval:      snap.PendingApproval,
+			ApprovalNotifyFailed: g.isPermNotifyFailed(c.execID),
+			MaskSensitive:        snap.IsExternal,
+		})
 		c.patchMu.Lock()
 		if c.closed {
 			c.patchMu.Unlock()
@@ -3585,6 +3779,9 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 	wsLabel := snap.Workspace
 	if wsLabel == "" {
 		wsLabel = g.workspaceLabel(binding.WorkspaceID)
+	}
+	if snap.IsExternal {
+		wsLabel = ""
 	}
 	agentName := snap.Agent
 	if agentName == "" {
@@ -4226,7 +4423,33 @@ func (g *Gateway) CloseQuestionCardsForDiscussion(discKey string) {
 	}
 }
 
+func (g *Gateway) isPermNotifyFailed(execID string) bool {
+	if execID == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.permNotifyFailed[execID]
+}
+
+func (g *Gateway) setPermNotifyFailed(execID string, failed bool) {
+	if execID == "" {
+		return
+	}
+	g.mu.Lock()
+	if failed {
+		if g.permNotifyFailed == nil {
+			g.permNotifyFailed = map[string]bool{}
+		}
+		g.permNotifyFailed[execID] = true
+	} else {
+		delete(g.permNotifyFailed, execID)
+	}
+	g.mu.Unlock()
+}
+
 // WatchPermission 供 Daemon 的 permissionHub 调用：判断终端是否属于启用了审批的飞书绑定，若是则推送审批卡并返回 true。
+// 若配置了专属审批群（bot.ApprovalChatID），审批卡统一发往专属审批群且不打扰原会话；原会话通过进度卡显示等待状态。
 func (g *Gateway) WatchPermission(req PermNotice) bool {
 	binding, ok := g.host.BindingByTerminal(req.TerminalID)
 	if !ok || binding.PermissionMode == PermSkip {
@@ -4246,12 +4469,45 @@ func (g *Gateway) WatchPermission(req PermNotice) bool {
 		}
 	}
 	agentLabel := FormatModelLabel(req.Agent, model, effort)
-	cardJSON := BuildPermissionCardWithContext(effBot.ID, effBot.Name, agentLabel, wsLabel, req.Workspace, req.ID, req.Tool, req.Summary, req.RuleLabel, "", "")
+	approvalChatID := bot.EffectiveApprovalChatID()
+	toInbox := approvalChatID != ""
+	deliveryChatID := binding.ChatID
+	if toInbox {
+		deliveryChatID = approvalChatID
+	}
+	originChatName := effBot.Name
+	if binding.ChatType == "group" {
+		if cached := g.CachedChatName(bot.Profile, binding.ChatID); cached != "" {
+			originChatName = cached
+		}
+	} else if strings.EqualFold(binding.ChatType, "p2p") && !binding.IsOwner {
+		if caller := strings.TrimSpace(req.CallerOpenID); caller != "" {
+			originChatName = fmt.Sprintf("%s (%s)", tr("External DM"), caller)
+		} else {
+			originChatName = tr("External DM")
+		}
+	}
+	cardInput := PermissionCardInput{
+		BotID:           effBot.ID,
+		BotName:         effBot.Name,
+		AgentName:       agentLabel,
+		WSLabel:         wsLabel,
+		WorkDir:         req.Workspace,
+		OriginChatName:  originChatName,
+		Trust:           req.Trust,
+		PermID:          req.ID,
+		Tool:            req.Tool,
+		Summary:         req.Summary,
+		BlockedSegments: req.BlockedSegments,
+		RuleLabel:       req.RuleLabel,
+		AllowRound:      req.AllowRoundEligible,
+	}
+	cardJSON := BuildPermissionCardV2(cardInput)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var cardMsgID string
 	sentTopic, sentRoot := "", ""
-	if binding.ChatType == "group" {
+	if !toInbox && binding.ChatType == "group" {
 		// 按发起审批的 worker 找它自己这一轮，多角色并行时审批卡才能准确跟随原触发消息（主聊天流或原话题）
 		snap, ok := ExecSnap{}, false
 		if tf, has := g.host.(terminalExecFinder); has {
@@ -4295,21 +4551,65 @@ func (g *Gateway) WatchPermission(req PermNotice) bool {
 	if cardMsgID == "" {
 		sentTopic, sentRoot = "", ""
 		var err error
-		cardMsgID, err = g.client.SendCard(ctx, effBot.Profile, binding.ChatID, cardJSON)
+		cardMsgID, err = g.client.SendCard(ctx, effBot.Profile, deliveryChatID, cardJSON)
 		if err != nil || cardMsgID == "" {
-			log.Printf("lark bot %s: send permission card: %v", effBot.Name, err)
+			log.Printf("lark bot %s: send permission card to %s: %v", effBot.Name, deliveryChatID, err)
+			g.setPermNotifyFailed(req.ExecID, true)
 			return false
 		}
 	}
-	g.markChatInterleaved(binding.ChatID, sentTopic, sentRoot, "")
+	g.setPermNotifyFailed(req.ExecID, false)
+	if !toInbox {
+		g.markChatInterleaved(binding.ChatID, sentTopic, sentRoot, "")
+	}
 	_ = g.host.SaveCard(store.LarkCard{
-		Kind: "perm", RefID: req.ID, BotID: effBot.ID, ChatID: binding.ChatID,
+		Kind: "perm", RefID: req.ID, BotID: effBot.ID, ChatID: deliveryChatID,
 		CardMsgID: cardMsgID, DiscussionKey: binding.DiscussionKey, Status: "waiting",
 	})
+	if ps, ok := g.host.(permStore); ok {
+		_ = ps.SavePermRequest(store.LarkPermRequest{
+			PermID:          req.ID,
+			ExecID:          req.ExecID,
+			BotID:           effBot.ID,
+			OriginChatID:    binding.ChatID,
+			OriginChatName:  originChatName,
+			CallerOpenID:    req.CallerOpenID,
+			Trust:           req.Trust,
+			AgentName:       agentLabel,
+			WSLabel:         wsLabel,
+			WorkDir:         req.Workspace,
+			Tool:            req.Tool,
+			Summary:         req.Summary,
+			BlockedSegments: req.BlockedSegments,
+			RuleLabel:       req.RuleLabel,
+			AllowRound:      req.AllowRoundEligible,
+			State:           "waiting",
+		})
+		_ = ps.SavePermDelivery(store.LarkPermDelivery{
+			PermID:         req.ID,
+			DeliveryChatID: deliveryChatID,
+			CardMsgID:      cardMsgID,
+			ApproverOpenID: g.Config().OwnerOpenID,
+			PatchState:     "sent",
+		})
+	}
 	g.mu.Lock()
 	g.activePerms[req.ID] = &activePerm{
-		botID: effBot.ID, profile: effBot.Profile, botName: effBot.Name,
-		agentName: agentLabel, wsLabel: wsLabel, workDir: req.Workspace, tool: req.Tool, summary: req.Summary, ruleLabel: req.RuleLabel, cardMsgID: cardMsgID,
+		botID:           effBot.ID,
+		execID:          req.ExecID,
+		profile:         effBot.Profile,
+		botName:         effBot.Name,
+		originChatName:  originChatName,
+		trust:           req.Trust,
+		agentName:       agentLabel,
+		wsLabel:         wsLabel,
+		workDir:         req.Workspace,
+		tool:            req.Tool,
+		summary:         req.Summary,
+		blockedSegments: append([]string(nil), req.BlockedSegments...),
+		ruleLabel:       req.RuleLabel,
+		allowRound:      req.AllowRoundEligible,
+		cardMsgID:       cardMsgID,
 	}
 	g.mu.Unlock()
 	return true
@@ -4321,42 +4621,114 @@ func (g *Gateway) PermissionResolved(permID, behavior, source string) {
 	ap, ok := g.activePerms[permID]
 	delete(g.activePerms, permID)
 	g.mu.Unlock()
-	var cardMsgID, profile, cardJSON string
-	if ok && ap.cardMsgID != "" {
-		cardMsgID = ap.cardMsgID
-		profile = ap.profile
-		cardJSON = BuildPermissionCardWithContext(ap.botID, ap.botName, ap.agentName, ap.wsLabel, ap.workDir, permID, ap.tool, ap.summary, ap.ruleLabel, behavior, source)
+	if ok && ap.execID != "" {
+		g.setPermNotifyFailed(ap.execID, false)
 	}
+
+	var profile, cardJSON string
+	var cardMsgIDs []string
+	addCardID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !slices.Contains(cardMsgIDs, id) {
+			cardMsgIDs = append(cardMsgIDs, id)
+		}
+	}
+	if ok && ap.cardMsgID != "" {
+		addCardID(ap.cardMsgID)
+		profile = ap.profile
+		cardJSON = BuildPermissionCardV2(PermissionCardInput{
+			BotID:            ap.botID,
+			BotName:          ap.botName,
+			AgentName:        ap.agentName,
+			WSLabel:          ap.wsLabel,
+			WorkDir:          ap.workDir,
+			OriginChatName:   ap.originChatName,
+			Trust:            ap.trust,
+			PermID:           permID,
+			Tool:             ap.tool,
+			Summary:          ap.summary,
+			BlockedSegments:  ap.blockedSegments,
+			RuleLabel:        ap.ruleLabel,
+			AllowRound:       ap.allowRound,
+			ResolvedBehavior: behavior,
+			ResolvedSource:   source,
+		})
+	}
+
+	status := behavior
+	if status == "" {
+		status = source
+	}
+	if status == "" {
+		status = "resolved"
+	}
+
+	if ps, hasPS := g.host.(permStore); hasPS {
+		decidedBy := ""
+		if ok {
+			decidedBy = ap.decidedBy
+		}
+		if pr, err := ps.GetPermRequest(permID); err == nil {
+			if pr.ExecID != "" {
+				g.setPermNotifyFailed(pr.ExecID, false)
+			}
+			if cardJSON == "" {
+				if bot, found := g.botByID(pr.BotID); found {
+					effBot, _ := bot.EffectiveForChat(pr.OriginChatID)
+					profile = effBot.Profile
+					cardJSON = BuildPermissionCardV2(PermissionCardInput{
+						BotID:            effBot.ID,
+						BotName:          effBot.Name,
+						AgentName:        pr.AgentName,
+						WSLabel:          pr.WSLabel,
+						WorkDir:          pr.WorkDir,
+						OriginChatName:   pr.OriginChatName,
+						Trust:            pr.Trust,
+						PermID:           permID,
+						Tool:             pr.Tool,
+						Summary:          pr.Summary,
+						BlockedSegments:  pr.BlockedSegments,
+						RuleLabel:        pr.RuleLabel,
+						AllowRound:       pr.AllowRound,
+						ResolvedBehavior: behavior,
+						ResolvedSource:   source,
+					})
+				}
+			}
+			_ = ps.UpdatePermRequestDecision(permID, status, decidedBy, source)
+		}
+		if deliveries, err := ps.ListPermDeliveries(permID); err == nil {
+			for _, d := range deliveries {
+				addCardID(d.CardMsgID)
+			}
+		}
+	}
+
 	stored, hasStored := store.LarkCard{}, false
 	if sc, err := g.host.GetCard("perm", permID); err == nil {
 		stored, hasStored = sc, true
-		if cardMsgID == "" && sc.CardMsgID != "" {
+		addCardID(sc.CardMsgID)
+		if cardJSON == "" && sc.CardMsgID != "" {
 			if bot, found := g.botByID(sc.BotID); found {
 				effBot, _ := bot.EffectiveForChat(sc.ChatID)
-				cardMsgID = sc.CardMsgID
 				profile = effBot.Profile
 				cardJSON = BuildPermissionCardWithContext(effBot.ID, effBot.Name, "", "", "", permID, "", "", "", behavior, source)
 			}
 		}
 	}
 	if hasStored {
-		status := behavior
-		if status == "" {
-			status = source
-		}
-		if status == "" {
-			status = "resolved"
-		}
 		stored.Status = status
 		stored.ActedAction = source
 		_ = g.host.SaveCard(stored)
 	}
 	// 异步执行卡片 Patch 与有界重试，避免阻塞 agent 工具审批钩子返回；
 	// 在启动协程前快照退避表，避免与并发修改退避配置的单测产生数据竞争。
-	if cardMsgID != "" && cardJSON != "" {
+	if profile != "" && cardJSON != "" && len(cardMsgIDs) > 0 {
 		baseCtx := g.backgroundCtx()
 		waits := permPatchRetryWaits
-		go g.patchPermissionCardWithRetry(baseCtx, waits, profile, cardMsgID, cardJSON)
+		for _, mid := range cardMsgIDs {
+			go g.patchPermissionCardWithRetry(baseCtx, waits, profile, mid, cardJSON)
+		}
 	}
 }
 
@@ -4390,7 +4762,8 @@ func (g *Gateway) patchPermissionCardWithRetry(baseCtx context.Context, waits []
 }
 
 // closeStalePermissionCard 在重复/过期/跨端并发的飞书审批回调到达时，把残留卡片原地刷新为终态。
-func (g *Gateway) closeStalePermissionCard(ctx context.Context, bot BotConfig, chatID, evMsgID, permID, behavior, source string) {
+// 优先按 permID 从持久化 permStore 读取来源与完整命令上下文，不依赖点击回调所在的 chatID。
+func (g *Gateway) closeStalePermissionCard(ctx context.Context, bot BotConfig, chatID, evMsgID, permID, behavior, source, decidedBy string) {
 	g.mu.Lock()
 	ap, hasActive := g.activePerms[permID]
 	delete(g.activePerms, permID)
@@ -4401,20 +4774,73 @@ func (g *Gateway) closeStalePermissionCard(ctx context.Context, bot BotConfig, c
 		stored, hasStored = sc, true
 	}
 
+	var storedReq store.LarkPermRequest
+	hasPermReq := false
+	if ps, hasPS := g.host.(permStore); hasPS {
+		if pr, err := ps.GetPermRequest(permID); err == nil {
+			storedReq, hasPermReq = pr, true
+		}
+	}
+
 	// 若内存活跃态已移除且持久化记录已处于终态，说明 PermissionResolved 已用完整上下文收口，
 	// 直接跳过空字段二次 Patch，避免把工具名、目录与命令摘要清空。
-	if !hasActive && hasStored && stored.Status != "" && stored.Status != "waiting" {
+	if !hasActive && ((hasPermReq && storedReq.State != "" && storedReq.State != "waiting") || (hasStored && stored.Status != "" && stored.Status != "waiting")) {
 		return
 	}
 
-	effBot, _ := bot.EffectiveForChat(chatID)
+	originChatID := chatID
+	if hasPermReq && storedReq.OriginChatID != "" {
+		originChatID = storedReq.OriginChatID
+	}
+	effBot, _ := bot.EffectiveForChat(originChatID)
 	cardMsgID := ""
 	var cardJSON string
 	profile := effBot.Profile
 	if hasActive && ap.cardMsgID != "" {
 		cardMsgID = ap.cardMsgID
 		profile = ap.profile
-		cardJSON = BuildPermissionCardWithContext(ap.botID, ap.botName, ap.agentName, ap.wsLabel, ap.workDir, permID, ap.tool, ap.summary, ap.ruleLabel, behavior, source)
+		cardJSON = BuildPermissionCardV2(PermissionCardInput{
+			BotID:            ap.botID,
+			BotName:          ap.botName,
+			AgentName:        ap.agentName,
+			WSLabel:          ap.wsLabel,
+			WorkDir:          ap.workDir,
+			OriginChatName:   ap.originChatName,
+			Trust:            ap.trust,
+			PermID:           permID,
+			Tool:             ap.tool,
+			Summary:          ap.summary,
+			BlockedSegments:  ap.blockedSegments,
+			RuleLabel:        ap.ruleLabel,
+			AllowRound:       ap.allowRound,
+			ResolvedBehavior: behavior,
+			ResolvedSource:   source,
+		})
+	} else if hasPermReq {
+		if hasStored && stored.CardMsgID != "" {
+			cardMsgID = stored.CardMsgID
+		} else {
+			cardMsgID = evMsgID
+		}
+		if cardMsgID != "" {
+			cardJSON = BuildPermissionCardV2(PermissionCardInput{
+				BotID:            effBot.ID,
+				BotName:          effBot.Name,
+				AgentName:        storedReq.AgentName,
+				WSLabel:          storedReq.WSLabel,
+				WorkDir:          storedReq.WorkDir,
+				OriginChatName:   storedReq.OriginChatName,
+				Trust:            storedReq.Trust,
+				PermID:           permID,
+				Tool:             storedReq.Tool,
+				Summary:          storedReq.Summary,
+				BlockedSegments:  storedReq.BlockedSegments,
+				RuleLabel:        storedReq.RuleLabel,
+				AllowRound:       storedReq.AllowRound,
+				ResolvedBehavior: behavior,
+				ResolvedSource:   source,
+			})
+		}
 	} else {
 		if hasStored && stored.CardMsgID != "" {
 			cardMsgID = stored.CardMsgID
@@ -4428,14 +4854,22 @@ func (g *Gateway) closeStalePermissionCard(ctx context.Context, bot BotConfig, c
 	if cardMsgID != "" && cardJSON != "" {
 		_ = g.client.PatchCard(ctx, profile, cardMsgID, cardJSON)
 	}
+	status := behavior
+	if status == "" {
+		status = source
+	}
+	if status == "" {
+		status = "resolved"
+	}
+	if hasPermReq {
+		if ps, hasPS := g.host.(permStore); hasPS {
+			if decidedBy == "" && hasActive {
+				decidedBy = ap.decidedBy
+			}
+			_ = ps.UpdatePermRequestDecision(permID, status, decidedBy, source)
+		}
+	}
 	if hasStored {
-		status := behavior
-		if status == "" {
-			status = source
-		}
-		if status == "" {
-			status = "resolved"
-		}
 		stored.Status = status
 		stored.ActedAction = source
 		_ = g.host.SaveCard(stored)
@@ -4773,19 +5207,32 @@ func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, bot BotConfig, ev 
 		g.dispatchMessage(ctx, effBot, BotIdentity{}, ev, topic, inThread, body, silentTriage, false, msgIDs, prefetched)
 		return
 	}
-	effBot, noMention := latest.EffectiveForChat(ev.ChatID)
 	owner := g.Config().OwnerOpenID
+	var effBot BotConfig
+	var noMention bool
 	senderNoMention := false
-	if botSender {
-		if ev.ChatType != "group" || !noMention || !effBot.AllowsBotTrigger(ev.SenderID, ev.ChatID) {
+	if strings.EqualFold(ev.ChatType, "p2p") {
+		if botSender {
 			return
 		}
-		senderNoMention = effBot.AllowsNoMention(ev.SenderID, owner, true)
+		var allowed bool
+		effBot, allowed, _ = latest.EffectiveForP2P(ev.SenderID, owner)
+		if !allowed {
+			return
+		}
 	} else {
-		if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
-			return
+		effBot, noMention = latest.EffectiveForChat(ev.ChatID)
+		if botSender {
+			if ev.ChatType != "group" || !noMention || !effBot.AllowsBotTrigger(ev.SenderID, ev.ChatID) {
+				return
+			}
+			senderNoMention = effBot.AllowsNoMention(ev.SenderID, owner, true)
+		} else {
+			if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
+				return
+			}
+			senderNoMention = noMention && effBot.AllowsNoMention(ev.SenderID, owner, false)
 		}
-		senderNoMention = noMention && effBot.AllowsNoMention(ev.SenderID, owner, false)
 	}
 	var ident BotIdentity
 	if ev.ChatType == "group" && (!senderNoMention || botSender) {
@@ -5080,6 +5527,12 @@ func (g *Gateway) submitStagedBatch(ctx context.Context, bot BotConfig, b *stage
 	titleHint := g.resolveDiscussionTitleHint(ctx, bot, b.chatID, b.chatType, lastItem.displayLabel())
 	owner := g.Config().OwnerOpenID
 	isOwner := owner != "" && b.senderID == owner
+	if qerr := g.checkExternalDMQuota(bot, b.chatType, isOwner, b.senderID); qerr != nil {
+		if cardID != "" {
+			_ = g.client.PatchCard(ctx, bot.Profile, cardID, BuildNoticeCard(bot.Name, "grey", qerr.Error()))
+		}
+		return
+	}
 	binding, err := g.host.EnsureDiscussion(bot, b.chatID, b.chatType, titleHint, isOwner)
 	if err != nil {
 		if cardID != "" {
@@ -5100,7 +5553,12 @@ func (g *Gateway) submitStagedBatch(ctx context.Context, bot BotConfig, b *stage
 	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
 
-	execIDs, err := g.host.PostFromLark(binding, "", metaHeader, atts, isOwner)
+	var execIDs []string
+	if cp, ok := g.host.(callerAwarePoster); ok {
+		execIDs, err = cp.PostFromLarkCaller(binding, "", metaHeader, atts, nil, isOwner, strings.TrimSpace(b.senderID), "")
+	} else {
+		execIDs, err = g.host.PostFromLark(binding, "", metaHeader, atts, isOwner)
+	}
 	if err != nil {
 		if cardID != "" {
 			_ = g.client.PatchCard(ctx, bot.Profile, cardID, BuildNoticeCard(tr("Error"), "red", err.Error()))
@@ -5542,7 +6000,7 @@ func isNoReplyBody(body string) bool {
 
 // hasSubstantiveProgress 判断免 @ 群自主判断轮次是否已经开始实质干活（而不只是在读取讨论消息或准备回报 NO_REPLY）。
 func hasSubstantiveProgress(snap ExecSnap) bool {
-	if snap.Subagents > 0 || snap.TraceCount > 0 {
+	if snap.PendingApproval || snap.Subagents > 0 || snap.TraceCount > 0 {
 		return true
 	}
 	if tool := strings.TrimSpace(snap.Tool); tool != "" && !IsPosseControlTool(tool, snap.ToolInput) {

@@ -187,6 +187,13 @@ func cardTitle(botName, agentName, wsLabel, state string) string {
 	return head
 }
 
+// ProgressCardOptions 控制进度卡片的等待审批提示与外部脱敏展示。
+type ProgressCardOptions struct {
+	PendingApproval      bool // 当前轮次正挂起等待管理员审批
+	ApprovalNotifyFailed bool // 飞书审批卡发送失败，提示改在桌面/手机端处理
+	MaskSensitive        bool // 外部触发会话：隐藏 toolInput 与本机路径细节
+}
+
 // BuildProgressCard 生成执行中的实时进度卡片（带耗时、当前工具/状态行与停止按钮；排队等待前序轮次时附加「中止前序并执行」按钮）。
 func BuildProgressCard(botID, botName, agentName, wsLabel, execID, stateLabel, elapsed, tool, toolInput, phase string, subagents int, interruptPrevID string) string {
 	return BuildProgressCardWithDraft(botID, botName, agentName, wsLabel, execID, stateLabel, elapsed, tool, toolInput, phase, "", subagents, interruptPrevID)
@@ -194,6 +201,11 @@ func BuildProgressCard(botID, botName, agentName, wsLabel, execID, stateLabel, e
 
 // BuildProgressCardWithDraft 在进度卡中附带原生会话的实时流式草稿片段（自动过滤 NO_REPLY 静默标记）。
 func BuildProgressCardWithDraft(botID, botName, agentName, wsLabel, execID, stateLabel, elapsed, tool, toolInput, phase, draft string, subagents int, interruptPrevID string) string {
+	return BuildProgressCardWithOptions(botID, botName, agentName, wsLabel, execID, stateLabel, elapsed, tool, toolInput, phase, draft, subagents, interruptPrevID, ProgressCardOptions{})
+}
+
+// BuildProgressCardWithOptions 生成执行中进度卡，支持等待管理员审批状态与外部脱敏模板（隐藏 toolInput）。
+func BuildProgressCardWithOptions(botID, botName, agentName, wsLabel, execID, stateLabel, elapsed, tool, toolInput, phase, draft string, subagents int, interruptPrevID string, opts ProgressCardOptions) string {
 	var lines []string
 	meta := stateLabel
 	if elapsed != "" {
@@ -203,15 +215,23 @@ func BuildProgressCardWithDraft(botID, botName, agentName, wsLabel, execID, stat
 		meta += fmt.Sprintf("  (+%d %s)", subagents, tr("subagents"))
 	}
 	lines = append(lines, "**"+meta+"**")
-	switch {
-	case tool != "" && toolInput != "":
-		lines = append(lines, fmt.Sprintf("`%s` `%s`", tool, oneLine(toolInput, 120)))
-	case tool != "":
-		lines = append(lines, fmt.Sprintf("`%s`", tool))
-	case phase != "":
-		lines = append(lines, phase)
-	default:
-		lines = append(lines, tr("Working in Posse…"))
+	if opts.PendingApproval {
+		if opts.ApprovalNotifyFailed {
+			lines = append(lines, "⏳ **"+tr("Waiting for admin approval…")+"**\n"+tr("Approval notification failed; please handle in Posse desktop or mobile."))
+		} else {
+			lines = append(lines, "⏳ **"+tr("Waiting for admin approval…")+"**")
+		}
+	} else {
+		switch {
+		case tool != "" && toolInput != "" && !opts.MaskSensitive:
+			lines = append(lines, fmt.Sprintf("`%s` `%s`", tool, oneLine(toolInput, 120)))
+		case tool != "":
+			lines = append(lines, fmt.Sprintf("`%s`", tool))
+		case phase != "":
+			lines = append(lines, phase)
+		default:
+			lines = append(lines, tr("Working in Posse…"))
+		}
 	}
 	if d := strings.TrimSpace(StripPartialResultDirective(draft)); d != "" && !isNoReplyBody(d) {
 		const maxRunes = 600
@@ -238,7 +258,17 @@ func BuildProgressCardWithDraft(botID, botName, agentName, wsLabel, execID, stat
 		mdElement(strings.Join(lines, "\n")),
 		buttonRow(btns...),
 	}
-	return card20(cardTitle(botName, agentName, wsLabel, tr("Running")), "blue", elems)
+	titleWS := wsLabel
+	if opts.MaskSensitive {
+		titleWS = ""
+	}
+	headerState := tr("Running")
+	headerColor := "blue"
+	if opts.PendingApproval {
+		headerState = tr("Waiting for approval")
+		headerColor = "orange"
+	}
+	return card20(cardTitle(botName, agentName, titleWS, headerState), headerColor, elems)
 }
 
 // BuildProgressClosedCard 把最初的进度卡片收拢成一行完结回执（移除停止按钮），最终结论另发一条新卡片到对话底部。
@@ -499,6 +529,25 @@ func resultActionElements(botID, execID, outcome string, actions []string, acted
 	return elems
 }
 
+// PermissionCardInput 承载审批卡片所需的全部来源、拦截段与按钮控制信息。
+type PermissionCardInput struct {
+	BotID            string
+	BotName          string
+	AgentName        string
+	WSLabel          string
+	WorkDir          string
+	OriginChatName   string
+	Trust            string
+	PermID           string
+	Tool             string
+	Summary          string
+	BlockedSegments  []string
+	RuleLabel        string
+	AllowRound       bool
+	ResolvedBehavior string
+	ResolvedSource   string
+}
+
 // BuildPermissionCard 生成工具权限审批卡片（支持待审批与已决两种状态，含「本会话允许同类」按钮）。
 func BuildPermissionCard(botID, botName, agentName, wsLabel, permID, tool, summary, ruleLabel, resolvedBehavior, resolvedSource string) string {
 	return BuildPermissionCardWithContext(botID, botName, agentName, wsLabel, "", permID, tool, summary, ruleLabel, resolvedBehavior, resolvedSource)
@@ -506,57 +555,104 @@ func BuildPermissionCard(botID, botName, agentName, wsLabel, permID, tool, summa
 
 // BuildPermissionCardWithContext 在审批卡上补充执行目录与明确授权范围说明（单次 / 本会话同类 / 拒绝），并在已决态回显决策来源。
 func BuildPermissionCardWithContext(botID, botName, agentName, wsLabel, workDir, permID, tool, summary, ruleLabel, resolvedBehavior, resolvedSource string) string {
+	return BuildPermissionCardV2(PermissionCardInput{
+		BotID:            botID,
+		BotName:          botName,
+		AgentName:        agentName,
+		WSLabel:          wsLabel,
+		WorkDir:          workDir,
+		PermID:           permID,
+		Tool:             tool,
+		Summary:          summary,
+		RuleLabel:        ruleLabel,
+		ResolvedBehavior: resolvedBehavior,
+		ResolvedSource:   resolvedSource,
+	})
+}
+
+// BuildPermissionCardV2 生成增强审批卡：展示来源会话、外部触发标识、未过白名单的具体触发段及仅主人可用的「本轮允许」按钮。
+func BuildPermissionCardV2(in PermissionCardInput) string {
 	var lines []string
-	if tool != "" {
-		lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Tool"), tool))
+	if origin := strings.TrimSpace(in.OriginChatName); origin != "" {
+		src := origin
+		if strings.EqualFold(strings.TrimSpace(in.Trust), store.TrustExternal) {
+			src += " · " + tr("External caller")
+		}
+		lines = append(lines, fmt.Sprintf("**%s**: %s", tr("Source"), src))
+	} else if strings.EqualFold(strings.TrimSpace(in.Trust), store.TrustExternal) {
+		lines = append(lines, fmt.Sprintf("**%s**: %s", tr("Source"), tr("External caller")))
 	}
-	if dir := strings.TrimSpace(workDir); dir != "" {
+	if in.Tool != "" {
+		lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Tool"), in.Tool))
+	}
+	if dir := strings.TrimSpace(in.WorkDir); dir != "" {
 		lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Directory"), dir))
-	} else if strings.TrimSpace(wsLabel) != "" {
-		lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Workspace"), strings.TrimSpace(wsLabel)))
+	} else if strings.TrimSpace(in.WSLabel) != "" {
+		lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Workspace"), strings.TrimSpace(in.WSLabel)))
 	}
-	if summary != "" {
-		lines = append(lines, fmt.Sprintf("```\n%s\n```", summary))
+	if len(in.BlockedSegments) > 0 {
+		shown := make([]string, 0, len(in.BlockedSegments))
+		for _, seg := range in.BlockedSegments {
+			if s := strings.TrimSpace(seg); s != "" {
+				shown = append(shown, "`"+oneLine(s, 140)+"`")
+			}
+		}
+		if len(shown) > 0 {
+			lines = append(lines, fmt.Sprintf("**%s**: %s", tr("Blocked segment"), strings.Join(shown, " ; ")))
+		}
 	}
-	if resolvedBehavior == "" && resolvedSource == "" {
-		if ruleLabel != "" {
-			lines = append(lines, fmt.Sprintf("<font color='grey'>%s: `%s` · %s</font>", tr("Session scope"), ruleLabel, tr("Only the Posse owner can approve or deny. Expires in 3 minutes.")))
+	if in.Summary != "" {
+		lines = append(lines, fmt.Sprintf("```\n%s\n```", in.Summary))
+	}
+	if in.ResolvedBehavior == "" && in.ResolvedSource == "" {
+		if in.RuleLabel != "" {
+			lines = append(lines, fmt.Sprintf("<font color='grey'>%s: `%s` · %s</font>", tr("Session scope"), in.RuleLabel, tr("Only the Posse owner can approve or deny. Expires in 3 minutes.")))
 		} else {
 			lines = append(lines, "<font color='grey'>"+tr("Only the Posse owner can approve or deny. Expires in 3 minutes.")+"</font>")
 		}
 		btns := []map[string]any{
 			cbButton(tr("Allow once"), "primary_filled", map[string]any{
 				"action": "perm_allow",
-				"botId":  botID,
-				"permId": permID,
+				"botId":  in.BotID,
+				"permId": in.PermID,
 			}),
 		}
-		if ruleLabel != "" {
+		if in.AllowRound {
+			btns = append(btns, cbButton(tr("Allow for round"), "primary", map[string]any{
+				"action": "perm_allow_round",
+				"botId":  in.BotID,
+				"permId": in.PermID,
+			}))
+		}
+		if in.RuleLabel != "" {
 			btns = append(btns, cbButton(tr("Allow similar (session)"), "default", map[string]any{
 				"action": "perm_allow_session",
-				"botId":  botID,
-				"permId": permID,
+				"botId":  in.BotID,
+				"permId": in.PermID,
 			}))
 		}
 		btns = append(btns, cbButton(tr("Deny"), "danger", map[string]any{
 			"action": "perm_deny",
-			"botId":  botID,
-			"permId": permID,
+			"botId":  in.BotID,
+			"permId": in.PermID,
 		}))
 		elems := []any{
 			mdElement(strings.Join(lines, "\n")),
 			buttonRow(btns...),
 		}
-		return card20(cardTitle(botName, agentName, wsLabel, tr("Permission required")), "orange", elems)
+		return card20(cardTitle(in.BotName, in.AgentName, in.WSLabel, tr("Permission required")), "orange", elems)
 	}
 	template := "grey"
 	status := tr("Timed out (returned to terminal)")
-	sessionScoped := strings.HasSuffix(resolvedSource, ":session")
-	cleanSource := strings.TrimSuffix(resolvedSource, ":session")
-	switch resolvedBehavior {
+	sessionScoped := strings.HasSuffix(in.ResolvedSource, ":session")
+	roundScoped := strings.HasSuffix(in.ResolvedSource, ":round")
+	cleanSource := strings.TrimSuffix(strings.TrimSuffix(in.ResolvedSource, ":session"), ":round")
+	switch in.ResolvedBehavior {
 	case "allow":
 		template = "green"
-		if sessionScoped {
+		if roundScoped {
+			status = tr("Allowed for round")
+		} else if sessionScoped {
 			status = tr("Allowed for session")
 		} else {
 			status = tr("Allowed")
@@ -571,19 +667,19 @@ func BuildPermissionCardWithContext(botID, botName, agentName, wsLabel, workDir,
 			status = tr("Denied")
 		}
 	default:
-		if resolvedSource == "desktop" {
+		if in.ResolvedSource == "desktop" {
 			status = tr("Handled in desktop terminal")
 		}
 	}
-	if cleanSource != "" && cleanSource != "timeout" && cleanSource != "cancelled" && (resolvedBehavior == "allow" || resolvedBehavior == "deny") {
+	if cleanSource != "" && cleanSource != "timeout" && cleanSource != "cancelled" && (in.ResolvedBehavior == "allow" || in.ResolvedBehavior == "deny") {
 		status += " (" + cleanSource + ")"
 	}
-	if sessionScoped && ruleLabel != "" {
-		lines = append(lines, fmt.Sprintf("**%s** · `%s`", status, ruleLabel))
+	if sessionScoped && in.RuleLabel != "" {
+		lines = append(lines, fmt.Sprintf("**%s** · `%s`", status, in.RuleLabel))
 	} else {
 		lines = append(lines, "**"+status+"**")
 	}
-	return card20(cardTitle(botName, agentName, wsLabel, status), template, []any{mdElement(strings.Join(lines, "\n"))})
+	return card20(cardTitle(in.BotName, in.AgentName, in.WSLabel, status), template, []any{mdElement(strings.Join(lines, "\n"))})
 }
 
 // shouldStackChoices 判断单选选项是否应改为纵向全宽按钮：

@@ -25,8 +25,15 @@ const (
 	NoMentionAll       = "all"       // 所有有触发权限的成员/机器人均可免 @ 触发
 	NoMentionAllowlist = "allowlist" // 仅本机主人 + 免 @ 白名单内的成员/机器人可免 @ 触发（其他有触发权限者仍可 @ 触发）
 
-	PermAsk  = "ask"  // 敏感工具走飞书/手机审批卡片（超时退回终端）
-	PermSkip = "skip" // 跳过工具审批
+	PermReadOnly = "readonly" // 严格只读（禁止文件写与非白名单写命令）
+	PermAsk      = "ask"      // 敏感工具走飞书/手机审批卡片（超时退回终端）
+	PermSkip     = "skip"     // 跳过工具审批
+
+	ExternalDMOff       = "off"       // 关闭同事单聊
+	ExternalDMAllowlist = "allowlist" // 仅白名单同事可单聊（不提供 policy=any）
+
+	ApprovalTargetChat    = "chat"     // 专属审批群（推荐，硬禁触发 Agent）
+	ApprovalTargetOwnerDM = "owner_dm" // 主人 1:1 单聊
 
 	IdentityBot  = "bot"  // 飞书自建应用机器人长连接（--as bot）
 	IdentityUser = "user" // 个人飞书分身轮询（--as user）
@@ -45,8 +52,11 @@ const (
 	DefaultReplyPrefix      = "🤖："
 	DefaultStopSlopMaxRetry = 2
 
-	CurrentSchemaVersion = 4 // v4：支持个人飞书分身（--as user 轮询）、草稿审核与 stop-slop 门禁
+	CurrentSchemaVersion = 5 // v5：三入口模型（ownerDm/externalDm/chats）、审批收件箱与单群权限上限
 )
+
+// ErrNewerSchemaVersion 表示磁盘上的 lark-bots.json 来自更新版本的 Posse，当前版本拒绝覆写以免丢失新字段。
+var ErrNewerSchemaVersion = errors.New("lark-bots.json has a newer schemaVersion; refusing to overwrite from an older Posse")
 
 // Config 存在 $POSSE_HOME/lark-bots.json，描述所有已配置的飞书机器人与全局主人身份。
 type Config struct {
@@ -54,6 +64,42 @@ type Config struct {
 	Revision      int64       `json:"revision,omitempty"`
 	OwnerOpenID   string      `json:"ownerOpenId,omitempty"`
 	Bots          []BotConfig `json:"bots,omitempty"`
+}
+
+// IsReadOnlyFutureVersion 报告该配置是否来自更高版本的 Posse（当前版本只能只读不可写回）。
+func (c Config) IsReadOnlyFutureVersion() bool {
+	return c.SchemaVersion > CurrentSchemaVersion
+}
+
+// OwnerDMConfig 描述主人 1:1 单聊入口（仅 ownerOpenId 命中，与外部单聊及群聊彻底隔离）。
+type OwnerDMConfig struct {
+	TargetBotID string `json:"targetBotId,omitempty"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
+}
+
+// ExternalDMConfig 描述同事 1:1 单聊入口（仅支持 off / allowlist，不提供 policy=any，数据隔离强制不可关闭）。
+type ExternalDMConfig struct {
+	Policy           string   `json:"policy,omitempty"` // off | allowlist
+	AllowedUsers     []string `json:"allowedUsers,omitempty"`
+	TargetBotID      string   `json:"targetBotId,omitempty"`
+	WorkspaceID      string   `json:"workspaceId,omitempty"`
+	MaxPermission    string   `json:"maxPermission,omitempty"` // readonly | ask（默认 readonly）
+	MaxConcurrent    int      `json:"maxConcurrent,omitempty"`
+	RateLimitPerHour int      `json:"rateLimitPerHour,omitempty"`
+}
+
+// ApprovalConfig 描述该飞书应用的审批收件箱投递目标（仅管投递目标，不含访问策略）。
+type ApprovalConfig struct {
+	Target string `json:"target,omitempty"` // chat | owner_dm
+	ChatID string `json:"chatId,omitempty"` // target=chat 时的专属审批群 oc_xxx
+}
+
+// GroupDefaultsConfig 描述未显式配置字段的新群默认值。
+type GroupDefaultsConfig struct {
+	TriggerPolicy     string `json:"triggerPolicy,omitempty"`     // self | allowlist | group（默认 self）
+	MaxPermission     string `json:"maxPermission,omitempty"`     // "" | readonly | ask | skip
+	OwnerBypass       bool   `json:"ownerBypass,omitempty"`       // 仅对 triggerPolicy=self 的自用群默认生效
+	GroupContextCount int    `json:"groupContextCount,omitempty"` // 0~50
 }
 
 // ChatOverride 描述飞书单聊/群聊的路由绑定（Layer 2）：
@@ -73,6 +119,8 @@ type ChatOverride struct {
 	Role               *string  `json:"role,omitempty"`               // 兼容旧版：nil=继承 | ""=显式无角色 | 非空=覆写
 	TriggerPolicy      string   `json:"triggerPolicy,omitempty"`      // ""=继承 | "self" | "allowlist" | "group"
 	AllowedUsers       []string `json:"allowedUsers,omitempty"`       // 按群覆写的触发白名单（空=继承应用级 allowedUsers）
+	MaxPermission      string   `json:"maxPermission,omitempty"`      // ""=继承 groupDefaults | "readonly" | "ask" | "skip"（单群启动权限上限）
+	OwnerBypass        *bool    `json:"ownerBypass,omitempty"`        // nil=自用群继承 groupDefaults、开放群默认 false | 显式 true/false
 	GroupContextCount  *int     `json:"groupContextCount,omitempty"`  // nil=继承 | 0~50=覆写
 	NoMention          bool     `json:"noMention,omitempty"`          // true=该群启用免 @（兼容旧版，与 NoMentionPolicy 保持同步）
 	NoMentionPolicy    string   `json:"noMentionPolicy,omitempty"`    // ""=兼容旧 NoMention | "off" | "all" | "allowlist"
@@ -233,29 +281,36 @@ type ChatListResult struct {
 
 // BotConfig 对应一个飞书自建应用（一个 lark-cli profile）及其默认工作区、Agent 与权限策略。
 type BotConfig struct {
-	ID                 string         `json:"id"`
-	Name               string         `json:"name"`
-	Profile            string         `json:"profile"`
-	Enabled            bool           `json:"enabled"`
-	IdentityMode       string         `json:"identityMode,omitempty"`    // ""|"bot" | "user"（个人飞书分身）
-	PollIntervalSec    int            `json:"pollIntervalSec,omitempty"` // user 模式轮询秒数（默认 20）
-	TargetBotID        string         `json:"targetBotId,omitempty"`     // 默认接待的全局机器人 ID（反序列化兼容旧 roleId）
-	DiscussionKey      string         `json:"discussionKey,omitempty"`   // 合并路由绑定后的目标 Posse 群聊 key
-	WorkspaceID        string         `json:"workspaceId,omitempty"`
-	Agent              string         `json:"agent,omitempty"`
-	Model              string         `json:"model,omitempty"`
-	Effort             string         `json:"effort,omitempty"`
-	PermissionMode     string         `json:"permissionMode,omitempty"` // ask | skip
-	Role               string         `json:"role,omitempty"`
-	TriggerPolicy      string         `json:"triggerPolicy,omitempty"`     // self | allowlist | group
-	GroupContextCount  int            `json:"groupContextCount,omitempty"` // 群聊 @ 触发时自动附带的最近 N 条群消息（0=关闭，最多 50）
-	AllowedUsers       []string       `json:"allowedUsers,omitempty"`
-	AllowedChats       []string       `json:"allowedChats,omitempty"`
-	ReadOnlyHosts      []string       `json:"readOnlyHosts,omitempty"`  // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
-	TrustedScripts     []string       `json:"trustedScripts,omitempty"` // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
-	Chats              []ChatOverride `json:"chats,omitempty"`          // 按群覆写配置（单机器人分身）
-	NoMentionPolicy    string         `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 策略（off | all | allowlist）
-	NoMentionAllowlist []string       `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 白名单
+	ID                 string               `json:"id"`
+	Name               string               `json:"name"`
+	Profile            string               `json:"profile"`
+	Enabled            bool                 `json:"enabled"`
+	IdentityMode       string               `json:"identityMode,omitempty"`    // ""|"bot" | "user"（个人飞书分身）
+	PollIntervalSec    int                  `json:"pollIntervalSec,omitempty"` // user 模式轮询秒数（默认 20）
+	TargetBotID        string               `json:"targetBotId,omitempty"`     // 默认接待的全局机器人 ID（反序列化兼容旧 roleId）
+	DiscussionKey      string               `json:"discussionKey,omitempty"`   // 合并路由绑定后的目标 Posse 群聊 key
+	WorkspaceID        string               `json:"workspaceId,omitempty"`
+	Agent              string               `json:"agent,omitempty"`
+	Model              string               `json:"model,omitempty"`
+	Effort             string               `json:"effort,omitempty"`
+	PermissionMode     string               `json:"permissionMode,omitempty"` // ask | skip
+	Role               string               `json:"role,omitempty"`
+	TriggerPolicy      string               `json:"triggerPolicy,omitempty"`     // self | allowlist | group
+	GroupContextCount  int                  `json:"groupContextCount,omitempty"` // 群聊 @ 触发时自动附带的最近 N 条群消息（0=关闭，最多 50）
+	AllowedUsers       []string             `json:"allowedUsers,omitempty"`
+	AllowedChats       []string             `json:"allowedChats,omitempty"`
+	ReadOnlyHosts      []string             `json:"readOnlyHosts,omitempty"`  // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
+	TrustedScripts     []string             `json:"trustedScripts,omitempty"` // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
+	ApprovalChatID     string               `json:"approvalChatId,omitempty"` // 专属审批群 chat_id（与 Approval.ChatID 双向兼容同步）
+	OwnerDM            *OwnerDMConfig       `json:"ownerDm,omitempty"`        // v5：主人 1:1 单聊入口
+	ExternalDM         *ExternalDMConfig    `json:"externalDm,omitempty"`     // v5：同事 1:1 单聊入口（仅 off | allowlist）
+	Approval           *ApprovalConfig      `json:"approval,omitempty"`       // v5：审批收件箱投递配置
+	GroupDefaults      *GroupDefaultsConfig `json:"groupDefaults,omitempty"`  // v5：未显式配置字段的新群默认值
+	Chats              []ChatOverride       `json:"chats,omitempty"`          // 按群覆写配置（单机器人分身）
+	NoMentionPolicy    string               `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 策略（off | all | allowlist）
+	NoMentionAllowlist []string             `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 白名单
+	EffectiveMaxPerm   string               `json:"-"`                        // 运行期 EffectiveForChat 合并后的单群启动权限上限
+	EffectiveOwnerBy   bool                 `json:"-"`                        // 运行期 EffectiveForChat 合并后的主人免审策略
 
 	// 运行期 EffectiveForChat 合并后的个人飞书分身参数
 	EffectiveChatType      string `json:"-"`
@@ -271,6 +326,85 @@ type BotConfig struct {
 // IsUserMode 返回该连接是否为个人飞书分身模式（--as user 轮询）。
 func (b BotConfig) IsUserMode() bool {
 	return strings.EqualFold(strings.TrimSpace(b.IdentityMode), IdentityUser)
+}
+
+// IsApprovalChat 报告 chatID 是否为该应用配置的专属审批群（专属审批群硬禁止触发 Agent）。
+func (b BotConfig) IsApprovalChat(chatID string) bool {
+	ac := b.EffectiveApprovalChatID()
+	return ac != "" && strings.TrimSpace(chatID) == ac
+}
+
+// EffectiveApprovalChatID 返回规范化后的专属审批群 chat_id（优先读 Approval.ChatID，回退旧顶层 ApprovalChatID）。
+func (b BotConfig) EffectiveApprovalChatID() string {
+	if b.Approval != nil {
+		if t := strings.ToLower(strings.TrimSpace(b.Approval.Target)); t == ApprovalTargetOwnerDM {
+			return ""
+		}
+		if cid := strings.TrimSpace(b.Approval.ChatID); cid != "" {
+			return cid
+		}
+	}
+	return strings.TrimSpace(b.ApprovalChatID)
+}
+
+func permRank(p string) int {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case PermReadOnly:
+		return 1
+	case PermAsk:
+		return 2
+	case PermSkip:
+		return 3
+	default:
+		return 0
+	}
+}
+
+// CapPermission 按 readonly < ask < skip 返回 min(rolePerm, maxPerm)；maxPerm 为空时不收紧。
+func CapPermission(rolePerm, maxPerm string) string {
+	r := strings.ToLower(strings.TrimSpace(rolePerm))
+	m := strings.ToLower(strings.TrimSpace(maxPerm))
+	rr, rm := permRank(r), permRank(m)
+	if rm == 0 {
+		return r
+	}
+	if rr == 0 || rm < rr {
+		return m
+	}
+	return r
+}
+
+// EffectiveMaxPermissionForChat 返回该群的启动权限上限（"" 表示不额外收紧，由绑定角色决定）。
+func (b BotConfig) EffectiveMaxPermissionForChat(chatID string) string {
+	if ov, ok := b.ChatOverrideOf(chatID); ok && ov.MaxPermission != "" {
+		return ov.MaxPermission
+	}
+	if b.GroupDefaults != nil && b.GroupDefaults.MaxPermission != "" {
+		return b.GroupDefaults.MaxPermission
+	}
+	return ""
+}
+
+// EffectiveOwnerBypassForChat 报告主人触发该群的 ask 角色时是否允许临时免审：
+// 开放群（triggerPolicy != self）存在混淆代理风险，除非显式配置 *ov.OwnerBypass=true，否则默认关闭。
+func (b BotConfig) EffectiveOwnerBypassForChat(chatID string) bool {
+	ov, hasOv := b.ChatOverrideOf(chatID)
+	if hasOv && ov.OwnerBypass != nil {
+		return *ov.OwnerBypass
+	}
+	effTrig := b.TriggerPolicy
+	if hasOv && ov.TriggerPolicy != "" {
+		effTrig = ov.TriggerPolicy
+	} else if !hasOv && b.GroupDefaults != nil && b.GroupDefaults.TriggerPolicy != "" {
+		effTrig = b.GroupDefaults.TriggerPolicy
+	}
+	if effTrig != TriggerSelf {
+		return false
+	}
+	if b.GroupDefaults != nil {
+		return b.GroupDefaults.OwnerBypass
+	}
+	return false
 }
 
 // EffectivePollInterval 返回个人分身轮询周期（限制在 5s..120s，默认 20s）。
@@ -352,6 +486,19 @@ func LoadConfig(home string) (Config, error) {
 }
 
 func SaveConfig(home string, cfg Config) error {
+	if cfg.SchemaVersion > CurrentSchemaVersion {
+		return ErrNewerSchemaVersion
+	}
+	path := ConfigPath(home)
+	// 高版本只读保护：若磁盘上已存在更高 schemaVersion 的配置文件，拒绝从旧版覆写以免清空新字段。
+	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
+		var probe struct {
+			SchemaVersion int `json:"schemaVersion"`
+		}
+		if json.Unmarshal(raw, &probe) == nil && probe.SchemaVersion > CurrentSchemaVersion {
+			return ErrNewerSchemaVersion
+		}
+	}
 	for i := range cfg.Bots {
 		cfg.Bots[i] = NormalizeBot(cfg.Bots[i])
 	}
@@ -359,7 +506,6 @@ func SaveConfig(home string, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	path := ConfigPath(home)
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -445,6 +591,87 @@ func NormalizeBot(b BotConfig) BotConfig {
 	b.AllowedChats = cleanIDs(b.AllowedChats)
 	b.ReadOnlyHosts = cleanHosts(b.ReadOnlyHosts)
 	b.TrustedScripts = cleanScriptPaths(b.TrustedScripts)
+	b.ApprovalChatID = strings.TrimSpace(b.ApprovalChatID)
+	if b.OwnerDM != nil {
+		od := *b.OwnerDM
+		od.TargetBotID = strings.TrimSpace(od.TargetBotID)
+		od.WorkspaceID = strings.TrimSpace(od.WorkspaceID)
+		if od.TargetBotID != "" && b.TargetBotID == "" {
+			b.TargetBotID = od.TargetBotID
+		} else if b.TargetBotID != "" && od.TargetBotID == "" {
+			od.TargetBotID = b.TargetBotID
+		}
+		if od.WorkspaceID != "" && b.WorkspaceID == "" {
+			b.WorkspaceID = od.WorkspaceID
+		} else if b.WorkspaceID != "" && od.WorkspaceID == "" {
+			od.WorkspaceID = b.WorkspaceID
+		}
+		b.OwnerDM = &od
+	}
+	if b.ExternalDM != nil {
+		ed := *b.ExternalDM
+		switch strings.ToLower(strings.TrimSpace(ed.Policy)) {
+		case ExternalDMAllowlist:
+			ed.Policy = ExternalDMAllowlist
+		default:
+			ed.Policy = ExternalDMOff
+		}
+		ed.AllowedUsers = cleanIDs(ed.AllowedUsers)
+		ed.TargetBotID = strings.TrimSpace(ed.TargetBotID)
+		ed.WorkspaceID = strings.TrimSpace(ed.WorkspaceID)
+		switch strings.ToLower(strings.TrimSpace(ed.MaxPermission)) {
+		case PermAsk:
+			ed.MaxPermission = PermAsk
+		default:
+			ed.MaxPermission = PermReadOnly
+		}
+		if ed.MaxConcurrent < 0 {
+			ed.MaxConcurrent = 0
+		}
+		if ed.RateLimitPerHour < 0 {
+			ed.RateLimitPerHour = 0
+		}
+		b.ExternalDM = &ed
+	}
+	if b.Approval != nil {
+		ap := *b.Approval
+		ap.Target = strings.ToLower(strings.TrimSpace(ap.Target))
+		ap.ChatID = strings.TrimSpace(ap.ChatID)
+		if ap.Target == ApprovalTargetOwnerDM {
+			ap.ChatID = ""
+			b.ApprovalChatID = ""
+		} else if ap.ChatID != "" {
+			ap.Target = ApprovalTargetChat
+			b.ApprovalChatID = ap.ChatID
+		} else if b.ApprovalChatID != "" {
+			ap.Target = ApprovalTargetChat
+			ap.ChatID = b.ApprovalChatID
+		}
+		b.Approval = &ap
+	} else if b.ApprovalChatID != "" {
+		b.Approval = &ApprovalConfig{Target: ApprovalTargetChat, ChatID: b.ApprovalChatID}
+	}
+	if b.GroupDefaults != nil {
+		gd := *b.GroupDefaults
+		switch strings.ToLower(strings.TrimSpace(gd.TriggerPolicy)) {
+		case TriggerSelf, TriggerAllowlist, TriggerGroup:
+			gd.TriggerPolicy = strings.ToLower(strings.TrimSpace(gd.TriggerPolicy))
+		default:
+			gd.TriggerPolicy = TriggerSelf
+		}
+		switch strings.ToLower(strings.TrimSpace(gd.MaxPermission)) {
+		case PermReadOnly, PermAsk, PermSkip:
+			gd.MaxPermission = strings.ToLower(strings.TrimSpace(gd.MaxPermission))
+		default:
+			gd.MaxPermission = ""
+		}
+		if gd.GroupContextCount < 0 {
+			gd.GroupContextCount = 0
+		} else if gd.GroupContextCount > 50 {
+			gd.GroupContextCount = 50
+		}
+		b.GroupDefaults = &gd
+	}
 	b.Chats = normalizeChatOverrides(b.Chats)
 	return b
 }
@@ -483,6 +710,16 @@ func NormalizeChatOverride(c ChatOverride) ChatOverride {
 	case TriggerSelf, TriggerAllowlist, TriggerGroup:
 	default:
 		c.TriggerPolicy = ""
+	}
+	switch strings.ToLower(strings.TrimSpace(c.MaxPermission)) {
+	case PermReadOnly, PermAsk, PermSkip:
+		c.MaxPermission = strings.ToLower(strings.TrimSpace(c.MaxPermission))
+	default:
+		c.MaxPermission = ""
+	}
+	if c.OwnerBypass != nil {
+		v := *c.OwnerBypass
+		c.OwnerBypass = &v
 	}
 	c.AllowedUsers = cleanIDs(c.AllowedUsers)
 	switch strings.ToLower(strings.TrimSpace(c.NoMentionPolicy)) {
@@ -644,7 +881,77 @@ func ValidateEffectiveBot(b BotConfig) error {
 			return errors.New("p2p chat binding is only supported in personal Feishu (user) mode")
 		}
 	}
+	if b.Approval != nil {
+		switch strings.ToLower(strings.TrimSpace(b.Approval.Target)) {
+		case "", ApprovalTargetChat:
+		case ApprovalTargetOwnerDM:
+			return errors.New("approval.target \"owner_dm\" is not supported yet; use target \"chat\" with a dedicated approval group chatId")
+		default:
+			return fmt.Errorf("invalid approval.target %q (chat)", b.Approval.Target)
+		}
+	}
+	if b.ExternalDM != nil {
+		switch strings.ToLower(strings.TrimSpace(b.ExternalDM.Policy)) {
+		case "", ExternalDMOff, ExternalDMAllowlist:
+		default:
+			return fmt.Errorf("invalid externalDm.policy %q (off|allowlist)", b.ExternalDM.Policy)
+		}
+		switch strings.ToLower(strings.TrimSpace(b.ExternalDM.MaxPermission)) {
+		case "", PermReadOnly, PermAsk:
+		default:
+			return fmt.Errorf("invalid externalDm.maxPermission %q (readonly|ask)", b.ExternalDM.MaxPermission)
+		}
+	}
+	if b.GroupDefaults != nil {
+		switch strings.ToLower(strings.TrimSpace(b.GroupDefaults.MaxPermission)) {
+		case "", PermReadOnly, PermAsk, PermSkip:
+		default:
+			return fmt.Errorf("invalid groupDefaults.maxPermission %q (readonly|ask|skip)", b.GroupDefaults.MaxPermission)
+		}
+	}
+	for _, rawCh := range b.Chats {
+		switch strings.ToLower(strings.TrimSpace(rawCh.MaxPermission)) {
+		case "", PermReadOnly, PermAsk, PermSkip:
+		default:
+			return fmt.Errorf("invalid chat %q maxPermission %q (readonly|ask|skip)", rawCh.ChatID, rawCh.MaxPermission)
+		}
+	}
 	norm := NormalizeBot(b)
+	if norm.ExternalDM != nil && norm.ExternalDM.Policy == ExternalDMAllowlist {
+		if norm.ExternalDM.TargetBotID == "" {
+			return errors.New("externalDm.targetBotId is required when externalDm is enabled")
+		}
+		ownerRole := norm.TargetBotID
+		if norm.OwnerDM != nil && norm.OwnerDM.TargetBotID != "" {
+			ownerRole = norm.OwnerDM.TargetBotID
+		}
+		if ownerRole != "" && norm.ExternalDM.TargetBotID == ownerRole {
+			return errors.New("externalDm.targetBotId must be a separate role from ownerDm")
+		}
+		if norm.ExternalDM.WorkspaceID == "" {
+			return errors.New("externalDm.workspaceId is required when externalDm is enabled")
+		}
+		ownerWS := norm.WorkspaceID
+		if norm.OwnerDM != nil && norm.OwnerDM.WorkspaceID != "" {
+			ownerWS = norm.OwnerDM.WorkspaceID
+		}
+		if ownerWS != "" && norm.ExternalDM.WorkspaceID == ownerWS {
+			return errors.New("externalDm.workspaceId must be separate from ownerDm workspace")
+		}
+		if norm.ExternalDM.MaxPermission == PermAsk && norm.EffectiveApprovalChatID() == "" {
+			return errors.New("approval chatId is required when externalDm.maxPermission is \"ask\"")
+		}
+	}
+	if ac := norm.EffectiveApprovalChatID(); ac != "" {
+		if strings.ContainsAny(ac, " \t\r\n/\\") {
+			return fmt.Errorf("invalid approval chat ID %q", ac)
+		}
+		for _, ch := range norm.Chats {
+			if ch.ChatID == ac {
+				return fmt.Errorf("approval chat %q cannot also be configured as a normal chat route", ac)
+			}
+		}
+	}
 	if norm.TargetBotID == "" && norm.Agent != "" {
 		if err := agent.ValidateModel(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}); err != nil {
 			return err
@@ -678,12 +985,80 @@ func (b BotConfig) ChatOverrideOf(chatID string) (ChatOverride, bool) {
 	return ChatOverride{}, false
 }
 
+// EffectiveForP2P 计算 1:1 单聊（p2p）的实际生效配置与准入结果：
+// 1. 主人（ownerOpenID）走 ownerDm；
+// 2. 配置了 externalDm 时，非主人严格按 externalDm.policy/allowedUsers 准入，使用独立外部角色与工作区，严禁继承 ownerDm 与共享 DiscussionKey；
+// 3. 未配置 externalDm 时保持旧版 AllowsTrigger 兼容语义。
+func (b BotConfig) EffectiveForP2P(senderOpenID, ownerOpenID string) (eff BotConfig, allowed bool, isExternalDM bool) {
+	eff = NormalizeBot(b)
+	eff.NoMentionPolicy = NoMentionOff
+	eff.NoMentionAllowlist = nil
+	eff.EffectiveChatType = "p2p"
+	senderOpenID = strings.TrimSpace(senderOpenID)
+	ownerOpenID = strings.TrimSpace(ownerOpenID)
+	if senderOpenID == "" {
+		return eff, false, false
+	}
+	if ownerOpenID != "" && senderOpenID == ownerOpenID {
+		eff.AllowedChats = nil
+		if eff.OwnerDM != nil {
+			if eff.OwnerDM.TargetBotID != "" {
+				eff.TargetBotID = eff.OwnerDM.TargetBotID
+			}
+			if eff.OwnerDM.WorkspaceID != "" {
+				eff.WorkspaceID = eff.OwnerDM.WorkspaceID
+			}
+		}
+		return eff, true, false
+	}
+	if eff.ExternalDM != nil {
+		if eff.ExternalDM.Policy != ExternalDMAllowlist {
+			return eff, false, false
+		}
+		matched := false
+		for _, u := range eff.ExternalDM.AllowedUsers {
+			if u == senderOpenID {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return eff, false, false
+		}
+		eff.TargetBotID = eff.ExternalDM.TargetBotID
+		eff.WorkspaceID = eff.ExternalDM.WorkspaceID
+		eff.DiscussionKey = ""
+		eff.TriggerPolicy = TriggerAllowlist
+		eff.AllowedChats = nil
+		eff.AllowedUsers = append([]string(nil), eff.ExternalDM.AllowedUsers...)
+		eff.EffectiveMaxPerm = eff.ExternalDM.MaxPermission
+		if eff.EffectiveMaxPerm == "" {
+			eff.EffectiveMaxPerm = PermReadOnly
+		}
+		eff.EffectiveOwnerBy = false
+		return eff, true, true
+	}
+	return eff, eff.AllowsTrigger(senderOpenID, ownerOpenID, ""), false
+}
+
+// EffectiveForSession 按会话类型（p2p / group）统一路由配置与准入判断，避免防抖冲刷、暂存提交与卡片回调误回退到群配置。
+func (b BotConfig) EffectiveForSession(chatType, chatID, senderOpenID, ownerOpenID string) (eff BotConfig, noMention bool, allowed bool) {
+	if strings.EqualFold(strings.TrimSpace(chatType), "p2p") {
+		eff, allowed, _ = b.EffectiveForP2P(senderOpenID, ownerOpenID)
+		return eff, false, allowed
+	}
+	eff, noMention = b.EffectiveForChat(chatID)
+	return eff, noMention, eff.AllowsTrigger(senderOpenID, ownerOpenID, chatID)
+}
+
 // EffectiveForChat 将该群的覆写字段合并到机器人配置，并返回是否启用了免 @（含全部免 @ 与仅白名单免 @）。
 // 注意：ReadOnlyHosts / TrustedScripts / AllowedChats 保持机器人级硬边界；AllowedUsers 支持按群覆写（留空则继承应用级）。
 func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention bool) {
 	eff = NormalizeBot(b)
 	eff.NoMentionPolicy = NoMentionOff
 	eff.NoMentionAllowlist = nil
+	eff.EffectiveMaxPerm = eff.EffectiveMaxPermissionForChat(chatID)
+	eff.EffectiveOwnerBy = eff.EffectiveOwnerBypassForChat(chatID)
 	eff.EffectiveChatType = "group"
 	eff.EffectiveReplyTrigger = UserTriggerMentionOrReply
 	eff.EffectiveOutboundMode = OutboundDraft
@@ -694,6 +1069,14 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 	eff.EffectiveLoopLimit = DefaultLoopLimit
 	ov, ok := eff.ChatOverrideOf(chatID)
 	if !ok {
+		if eff.GroupDefaults != nil {
+			if eff.GroupDefaults.TriggerPolicy != "" {
+				eff.TriggerPolicy = eff.GroupDefaults.TriggerPolicy
+			}
+			if eff.GroupContextCount == 0 && eff.GroupDefaults.GroupContextCount > 0 {
+				eff.GroupContextCount = eff.GroupDefaults.GroupContextCount
+			}
+		}
 		return eff, false
 	}
 	if ov.Name != "" {
