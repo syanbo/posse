@@ -49,7 +49,7 @@ dir=$main/build/dev
 dev=$dir/PosseDev.app
 new=$dir/PosseDev.app.new
 old=$dir/PosseDev.app.old
-identity=$(plutil -extract macos.signingIdentity raw mygo.json)
+identity=${POSSE_SIGN_IDENTITY:-$(plutil -extract macos.signingIdentity raw mygo.json)}
 
 valid_base() {
 	cand=$1
