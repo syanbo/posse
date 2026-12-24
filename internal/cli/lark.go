@@ -101,6 +101,9 @@ func cmdLarkList(e *env, args []string) error {
 			if len(b.TrustedScripts) > 0 {
 				line += fmt.Sprintf("  scripts=%d", len(b.TrustedScripts))
 			}
+			if b.ApprovalChatID != "" {
+				line += "  approvalChat=" + b.ApprovalChatID
+			}
 			if st.LastError != "" {
 				line += "  err=" + st.LastError
 			}
@@ -245,15 +248,24 @@ func cmdLarkEdit(e *env, args []string) error {
 	role := fs.String("role", "", "default role / instructions for this bot")
 	roleID := fs.String("role-id", "", "default global role ID or name (empty clears)")
 	discussion := fs.String("discussion", "", "bind to an existing Posse group chat key (empty clears)")
+	approvalChat := fs.String("approval-chat", "", "dedicated Feishu approval chat_id (empty clears; never triggers agent)")
+	extDMPolicy := fs.String("ext-dm-policy", "", "external colleague DM policy (off|allowlist)")
+	extDMRole := fs.String("ext-dm-role", "", "dedicated role ID or name for external colleague DMs")
+	extDMWS := fs.String("ext-dm-workspace", "", "dedicated workspace ID or name for external colleague DMs")
+	extDMMaxPerm := fs.String("ext-dm-max-perm", "", "max permission for external colleague DMs (readonly|ask)")
+	extDMMaxConc := fs.Int("ext-dm-max-concurrent", 0, "max concurrent external DM runs (0=unlimited)")
+	extDMRate := fs.Int("ext-dm-rate-limit", 0, "max external DM runs per user per hour (0=unlimited)")
+	clearExtDMUsers := fs.Bool("clear-ext-dm-users", false, "clear external DM allowlist")
 	owner := fs.String("owner", "", "override owner Feishu open_id")
 	enable := fs.Bool("enable", false, "enable or disable bot")
 	clearScripts := fs.Bool("clear-trusted-scripts", false, "clear all trusted scripts")
 	clearHosts := fs.Bool("clear-read-only-hosts", false, "clear all read-only hosts")
-	var allowUsers, allowChats, trustedScripts, readOnlyHosts multiFlag
+	var allowUsers, allowChats, trustedScripts, readOnlyHosts, extDMUsers multiFlag
 	fs.Var(&allowUsers, "allow-user", "allowed sender open_id (repeatable)")
 	fs.Var(&allowChats, "allow-chat", "allowed chat_id (repeatable)")
 	fs.Var(&trustedScripts, "trusted-script", "trusted script absolute path or directory ending with / (repeatable)")
 	fs.Var(&readOnlyHosts, "read-only-host", "host allowed for read-only curl /api/0/ queries (repeatable)")
+	fs.Var(&extDMUsers, "ext-dm-user", "allowed external colleague DM open_id (repeatable)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -291,6 +303,12 @@ func cmdLarkEdit(e *env, args []string) error {
 			return err
 		}
 	}
+	var resolvedExtDMRole string
+	if visited["ext-dm-role"] {
+		if resolvedExtDMRole, err = resolveLarkRoleID(e, *extDMRole); err != nil {
+			return err
+		}
+	}
 	listed, err := loadLarkBots(e)
 	if err != nil {
 		return err
@@ -301,9 +319,49 @@ func cmdLarkEdit(e *env, args []string) error {
 	}
 	if visited["role-id"] {
 		bot.TargetBotID = resolvedRole
+		if bot.OwnerDM != nil {
+			bot.OwnerDM.TargetBotID = resolvedRole
+		}
 	}
 	if visited["discussion"] {
 		bot.DiscussionKey = strings.TrimSpace(*discussion)
+	}
+	if visited["approval-chat"] {
+		bot.ApprovalChatID = strings.TrimSpace(*approvalChat)
+		if bot.ApprovalChatID == "" {
+			bot.Approval = nil
+		} else {
+			bot.Approval = &lark.ApprovalConfig{Target: lark.ApprovalTargetChat, ChatID: bot.ApprovalChatID}
+		}
+	}
+	if visited["ext-dm-policy"] || visited["ext-dm-role"] || visited["ext-dm-workspace"] || visited["ext-dm-max-perm"] ||
+		visited["ext-dm-max-concurrent"] || visited["ext-dm-rate-limit"] || visited["ext-dm-user"] || *clearExtDMUsers {
+		if bot.ExternalDM == nil {
+			bot.ExternalDM = &lark.ExternalDMConfig{Policy: lark.ExternalDMOff, MaxPermission: lark.PermReadOnly}
+		}
+		if visited["ext-dm-policy"] {
+			bot.ExternalDM.Policy = strings.ToLower(strings.TrimSpace(*extDMPolicy))
+		}
+		if visited["ext-dm-role"] {
+			bot.ExternalDM.TargetBotID = resolvedExtDMRole
+		}
+		if visited["ext-dm-workspace"] {
+			bot.ExternalDM.WorkspaceID = strings.TrimSpace(*extDMWS)
+		}
+		if visited["ext-dm-max-perm"] {
+			bot.ExternalDM.MaxPermission = strings.ToLower(strings.TrimSpace(*extDMMaxPerm))
+		}
+		if visited["ext-dm-max-concurrent"] {
+			bot.ExternalDM.MaxConcurrent = *extDMMaxConc
+		}
+		if visited["ext-dm-rate-limit"] {
+			bot.ExternalDM.RateLimitPerHour = *extDMRate
+		}
+		if *clearExtDMUsers {
+			bot.ExternalDM.AllowedUsers = nil
+		} else if visited["ext-dm-user"] {
+			bot.ExternalDM.AllowedUsers = []string(extDMUsers)
+		}
 	}
 	if visited["name"] {
 		bot.Name = *name
@@ -319,6 +377,9 @@ func cmdLarkEdit(e *env, args []string) error {
 	}
 	if visited["workspace"] {
 		bot.WorkspaceID = *ws
+		if bot.OwnerDM != nil {
+			bot.OwnerDM.WorkspaceID = *ws
+		}
 	}
 	if visited["agent"] {
 		prev := strings.ToLower(strings.TrimSpace(bot.Agent))
@@ -350,9 +411,15 @@ func cmdLarkEdit(e *env, args []string) error {
 	}
 	if visited["trigger"] {
 		bot.TriggerPolicy = *trigger
+		if bot.GroupDefaults != nil {
+			bot.GroupDefaults.TriggerPolicy = *trigger
+		}
 	}
 	if visited["group-context"] {
 		bot.GroupContextCount = *groupCtx
+		if bot.GroupDefaults != nil {
+			bot.GroupDefaults.GroupContextCount = *groupCtx
+		}
 	}
 	if visited["role"] {
 		bot.Role = *role
@@ -601,6 +668,12 @@ func formatLarkChatRow(r larkChatRow) string {
 	if len(r.AllowedUsers) > 0 {
 		line += fmt.Sprintf("  allowUsers=%d", len(r.AllowedUsers))
 	}
+	if r.MaxPermission != "" {
+		line += "  maxPerm=" + r.MaxPermission
+	}
+	if r.OwnerBypass != nil {
+		line += fmt.Sprintf("  ownerBypass=%v", *r.OwnerBypass)
+	}
 	if r.IsP2P() {
 		line += "  type=p2p"
 	}
@@ -650,6 +723,8 @@ func cmdLarkChatSet(e *env, args []string) error {
 	discussion := fs.String("discussion", "", "bind to an existing Posse group chat key (empty auto-creates)")
 	ws := fs.String("workspace", "", "Posse workspace ID or name (empty inherits)")
 	trigger := fs.String("trigger", "", "who can trigger (self|allowlist|group, empty inherits)")
+	maxPerm := fs.String("max-permission", "", "per-group startup permission cap (readonly|ask|skip, empty inherits)")
+	ownerBypass := fs.String("owner-bypass", "", "owner bypass for ask roles in this group (on|off|default)")
 	groupCtx := fs.String("group-context", "", "auto-include latest N group messages (0-50, empty inherits)")
 	noMention := fs.String("no-mention", "", "trigger without @mention (off|all|allowlist|true|false)")
 	replyTrigger := fs.String("reply-trigger", "", "user-mode group wake scope (mention_only|mention_or_reply|all)")
@@ -746,6 +821,28 @@ func cmdLarkChatSet(e *env, args []string) error {
 	}
 	if visited["trigger"] {
 		ov.TriggerPolicy = *trigger
+	}
+	if visited["max-permission"] {
+		switch strings.ToLower(strings.TrimSpace(*maxPerm)) {
+		case "", lark.PermReadOnly, lark.PermAsk, lark.PermSkip:
+			ov.MaxPermission = strings.ToLower(strings.TrimSpace(*maxPerm))
+		default:
+			return fmt.Errorf("lark chat set: invalid --max-permission %q (readonly|ask|skip)", *maxPerm)
+		}
+	}
+	if visited["owner-bypass"] {
+		switch strings.ToLower(strings.TrimSpace(*ownerBypass)) {
+		case "", "default":
+			ov.OwnerBypass = nil
+		case "on", "true", "1":
+			v := true
+			ov.OwnerBypass = &v
+		case "off", "false", "0":
+			v := false
+			ov.OwnerBypass = &v
+		default:
+			return fmt.Errorf("lark chat set: invalid --owner-bypass %q (on|off|default)", *ownerBypass)
+		}
 	}
 	if visited["group-context"] {
 		ov.GroupContextCount = ctxCount
