@@ -901,7 +901,9 @@ func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {
 			cfgEffort = m.Effort
 		}
 	}
-	snap.Model, snap.Effort = h.d.resolveLarkModel(x.ID, x.Agent, cfgModel, cfgEffort, x.Worker, store.ExecActive(x.State))
+	active := store.ExecActive(x.State)
+	snap.Model, snap.Effort = h.d.resolveLarkModel(x.ID, x.Agent, cfgModel, cfgEffort, x.Worker, active)
+	snap.ContextPct = h.d.resolveLarkContextPct(x.ID, x.Agent, x.Worker, active)
 	if counts := h.d.store.ExecTraceCounts([]string{x.ID}); counts[x.ID] > 0 {
 		snap.TraceCount = counts[x.ID]
 	}

@@ -274,10 +274,15 @@ func BuildProgressClosedCard(botName, agentName, wsLabel, outcome, elapsed strin
 	})
 }
 
+// ResultCardOptions 携带结果卡页脚的附加运行态指标（如会话上下文占用百分比）。
+type ResultCardOptions struct {
+	ContextPct *int
+}
+
 // BuildResultCard 生成执行结束后的最终结果卡片；若正文超长返回 truncated=true 供调用方补发完整 .md 文件。
 // 成功完结且提供 actions 时，在底部渲染一次性快捷后续按钮；点击触发或归档后传入 actedAction 收拢按钮并展示状态。
 func BuildResultCard(botID, botName, agentName, wsLabel, execID, outcome, elapsed string, traceCount int, body string, actions []string, actedAction string) (card string, truncated bool) {
-	card, truncated, _ = BuildResultCardWithSpec(botID, botName, agentName, wsLabel, execID, outcome, elapsed, traceCount, body, "", actions, actedAction)
+	card, truncated, _ = BuildResultCardWithOptions(botID, botName, agentName, wsLabel, execID, outcome, elapsed, traceCount, body, "", actions, actedAction, ResultCardOptions{})
 	return card, truncated
 }
 
@@ -285,8 +290,13 @@ func BuildResultCard(botID, botName, agentName, wsLabel, execID, outcome, elapse
 // 当 outcome=="done" 且 cardSpec 有效且总体积未超限时采用自定义卡片并在底部追加页脚和快捷按钮，
 // custom=true 表示实际使用了自定义富组件卡片，供网关在飞书拒卡时自动降级回普通 Markdown 卡片。
 func BuildResultCardWithSpec(botID, botName, agentName, wsLabel, execID, outcome, elapsed string, traceCount int, body, cardSpec string, actions []string, actedAction string) (card string, truncated bool, custom bool) {
+	return BuildResultCardWithOptions(botID, botName, agentName, wsLabel, execID, outcome, elapsed, traceCount, body, cardSpec, actions, actedAction, ResultCardOptions{})
+}
+
+// BuildResultCardWithOptions 在 BuildResultCardWithSpec 基础上支持附带页脚运行态指标（如上下文占用百分比）。
+func BuildResultCardWithOptions(botID, botName, agentName, wsLabel, execID, outcome, elapsed string, traceCount int, body, cardSpec string, actions []string, actedAction string, opts ResultCardOptions) (card string, truncated bool, custom bool) {
 	if outcome == "done" && strings.TrimSpace(cardSpec) != "" {
-		if richCard, ok := buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed, traceCount, cardSpec, actions, actedAction); ok {
+		if richCard, ok := buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed, traceCount, cardSpec, actions, actedAction, opts); ok {
 			return richCard, false, true
 		}
 	}
@@ -313,12 +323,12 @@ func BuildResultCardWithSpec(botID, botName, agentName, wsLabel, execID, outcome
 		body = truncateUTF8(body, maxCardMarkdownBytes-160) + "\n\n---\n*" + tr("Output truncated; full report attached as Markdown file.") + "*"
 	}
 	elems := []any{mdElement(body)}
-	elems = append(elems, resultFooterElements(elapsed, traceCount)...)
+	elems = append(elems, resultFooterElements(elapsed, traceCount, opts.ContextPct)...)
 	elems = append(elems, resultActionElements(botID, execID, outcome, actions, actedAction)...)
 	return card20(cardTitle(botName, agentName, wsLabel, label), template, elems), truncated, false
 }
 
-func buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed string, traceCount int, cardSpec string, actions []string, actedAction string) (string, bool) {
+func buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed string, traceCount int, cardSpec string, actions []string, actedAction string, opts ResultCardOptions) (string, bool) {
 	sanitized, ok := SanitizeResultCardSpec([]byte(cardSpec))
 	if !ok {
 		return "", false
@@ -373,6 +383,9 @@ func buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed s
 	if traceCount > 0 {
 		footerParts = append(footerParts, fmt.Sprintf("%d %s", traceCount, tr("tool calls")))
 	}
+	if s := formatContextPct(opts.ContextPct); s != "" {
+		footerParts = append(footerParts, s)
+	}
 	if len(footerParts) > 0 {
 		elems = append(elems, mdElement("<font color='grey'>"+strings.Join(footerParts, " · ")+"</font>"))
 	}
@@ -401,13 +414,29 @@ func cardIdentityMeta(botName, agentName, wsLabel string) string {
 	return strings.Join(parts, " · ")
 }
 
-func resultFooterElements(elapsed string, traceCount int) []any {
+func formatContextPct(pct *int) string {
+	if pct == nil {
+		return ""
+	}
+	v := *pct
+	if v < 0 {
+		v = 0
+	} else if v > 100 {
+		v = 100
+	}
+	return fmt.Sprintf("%s %d%%", tr("Context"), v)
+}
+
+func resultFooterElements(elapsed string, traceCount int, contextPct *int) []any {
 	var footerParts []string
 	if elapsed != "" {
 		footerParts = append(footerParts, elapsed)
 	}
 	if traceCount > 0 {
 		footerParts = append(footerParts, fmt.Sprintf("%d %s", traceCount, tr("tool calls")))
+	}
+	if s := formatContextPct(contextPct); s != "" {
+		footerParts = append(footerParts, s)
 	}
 	if len(footerParts) == 0 {
 		return nil

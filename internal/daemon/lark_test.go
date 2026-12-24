@@ -11,6 +11,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/errtext"
+	"posse/internal/history"
 	"posse/internal/lark"
 	"posse/internal/store"
 )
@@ -527,6 +528,96 @@ func TestReadDefaultAgentModel(t *testing.T) {
 	d.recordExecModel("x_sample_then_freeze", "Model B", "high")
 	if m, e := d.resolveLarkModel("x_sample_then_freeze", "antigravity", "", "", "", false); m != "Model A" || e != "low" {
 		t.Fatalf("late active sample must not overwrite frozen model, got (%q, %q)", m, e)
+	}
+
+	// 上下文百分比：活跃采样 -> 冻结保留 -> 迟到活跃采样不得覆盖，且保留已有模型不被清空
+	d.recordExecContextPct("x_ctx_freeze", 37)
+	d.recordExecModel("x_ctx_freeze", "Gemini Neon", "high")
+	d.freezeExecModel("x_ctx_freeze", "antigravity", "")
+	d.recordExecContextPct("x_ctx_freeze", 88)
+	gotPct := d.resolveLarkContextPct("x_ctx_freeze", "antigravity", "", false)
+	if gotPct == nil || *gotPct != 37 {
+		t.Fatalf("frozen context pct = %v, want 37", gotPct)
+	}
+	if m, e := d.resolveLarkModel("x_ctx_freeze", "antigravity", "", "", "", false); m != "Gemini Neon" || e != "high" {
+		t.Fatalf("model lost alongside context freeze: (%q, %q)", m, e)
+	}
+}
+
+func TestLiveSessionContextPctReportedAndCompactGuard(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	term := call(t, d.terminalCreate, map[string]any{"workspace": w.ID, "command": []string{"/bin/sh", "-c", "sleep 30"}}).(terminalInfo)
+	s := d.liveSession(term.ID)
+	if s == nil {
+		t.Fatal("missing live session")
+	}
+	sid := "agy_ctx_sid_1"
+	transcriptPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	reply := []byte(`{"type":"PLANNER_RESPONSE","input_tokens":2000}` + "\n")
+	if err := os.WriteFile(transcriptPath, reply, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.agent = "antigravity"
+	s.mu.Unlock()
+	applyAntigravityIdentity(s, sid, "", transcriptPath)
+
+	// 1. 官方上报优先，并验证活跃期采样写入缓存
+	pct := 24.6
+	if err := history.ReportAntigravityContext(d.cfg.Home, sid, transcriptPath, history.Context{
+		Used: 2000, Window: 100_000, ReportedPercent: &pct,
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, alive := d.liveSessionContextPct("antigravity", term.ID); !ok || !alive || got != 25 {
+		t.Fatalf("reported context pct = (%d, %v, %v), want (25, true, true)", got, ok, alive)
+	}
+	if activePct := d.resolveLarkContextPct("x_compact_flow", "antigravity", term.ID, true); activePct == nil || *activePct != 25 {
+		t.Fatalf("active resolveLarkContextPct = %v, want 25", activePct)
+	}
+
+	// 2. 新 PLANNER_RESPONSE 写入早于 statusLine 刷新时，走同进程同会话内存缓存兜底
+	pg := s.Foreground()
+	s.agyReportMu.Lock()
+	s.agyReportPG = pg
+	s.agyReportSID = sid
+	s.agyReportCtxPct = 29
+	s.agyReportHasCtxPct = true
+	s.agyReportMu.Unlock()
+	if err := os.WriteFile(transcriptPath, append(reply, reply...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, alive := d.liveSessionContextPct("antigravity", term.ID); !ok || !alive || got != 29 {
+		t.Fatalf("fallback memory context pct = (%d, %v, %v), want (29, true, true)", got, ok, alive)
+	}
+
+	// 3. 刚压缩上报空上下文（ok=true 但无有效读数）时必须清零活跃缓存并返回未知，冻结后亦不得回退压缩前旧值
+	if err := history.ReportAntigravityContext(d.cfg.Home, sid, transcriptPath, history.Context{}, time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, alive := d.liveSessionContextPct("antigravity", term.ID); ok || !alive {
+		t.Fatalf("post-compact empty report must return unknown with alive=true, got (%d, %v, %v)", got, ok, alive)
+	}
+	if activePct := d.resolveLarkContextPct("x_compact_flow", "antigravity", term.ID, true); activePct != nil {
+		t.Fatalf("post-compact active resolveLarkContextPct must clear old cache, got %d", *activePct)
+	}
+	// 再测试：即使未经过活跃查询，直接 freezeExecModel 也能清除压缩前残留并封口
+	d.recordExecContextPct("x_compact_direct_freeze", 85)
+	d.freezeExecModel("x_compact_direct_freeze", "antigravity", term.ID)
+	if frozenPct := d.resolveLarkContextPct("x_compact_direct_freeze", "antigravity", term.ID, false); frozenPct != nil {
+		t.Fatalf("post-compact freeze must clear pre-compact cached pct, got %d", *frozenPct)
+	}
+
+	// 4. 首次冻结即封口：模拟 discKick 复用同一 worker 跑下一轮并上报 40% 后，二次 freezeExecModel 不得串入旧轮次
+	nextPct := 40.0
+	if err := history.ReportAntigravityContext(d.cfg.Home, sid, transcriptPath, history.Context{
+		Used: 40_000, Window: 100_000, ReportedPercent: &nextPct,
+	}, time.Now().Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	d.freezeExecModel("x_compact_direct_freeze", "antigravity", term.ID)
+	if frozenPct := d.resolveLarkContextPct("x_compact_direct_freeze", "antigravity", term.ID, false); frozenPct != nil {
+		t.Fatalf("second freeze after worker reuse must not leak next round pct, got %d", *frozenPct)
 	}
 }
 

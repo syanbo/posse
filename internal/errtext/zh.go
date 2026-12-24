@@ -971,6 +971,7 @@ var zh = [][2]string{
 	{"Queued", "已排队"},
 	{"Output truncated; full report attached as Markdown file.", "正文过长已截断，完整结果见附带的 Markdown 文件。"},
 	{"tool calls", "次工具调用"},
+	{"Context", "上下文"},
 	{"Retry", "重试"},
 	{"Triggered", "已触发"},
 	{"Tool", "工具"},

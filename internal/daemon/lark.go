@@ -12,11 +12,12 @@ import (
 )
 
 type larkState struct {
-	mu         sync.Mutex
-	cfgMu      sync.Mutex // 串行化 lark-bots.json 读改写与 Reload，防止并发写丢更新
-	gw         *lark.Gateway
-	client     lark.Client
-	execModels map[string]execModelSnap // 按 execID 记录实时采样与终态冻结，防止停终端或复用 worker 后结果卡错标
+	mu           sync.Mutex
+	cfgMu        sync.Mutex // 串行化 lark-bots.json 读改写与 Reload，防止并发写丢更新
+	gw           *lark.Gateway
+	client       lark.Client
+	execModels   map[string]execModelSnap // 按 execID 记录实时采样与终态冻结，防止停终端或复用 worker 后结果卡错标
+	execModelSeq uint64
 }
 
 type larkPermAdapter struct{ d *Daemon }

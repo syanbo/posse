@@ -39,6 +39,7 @@ type ExecSnap struct {
 	Draft      string
 	Subagents  int
 	TraceCount int
+	ContextPct *int // 会话上下文占用百分比（0-100）；nil 表示未知或不支持
 }
 
 // execCardTitle 是执行相关卡片的标题：机器人（分身）名字后面跟实际答题的群聊成员名，多角色群里看得出是谁答的。
@@ -2810,13 +2811,14 @@ func (g *Gateway) patchResultCardClosed(ctx context.Context, effBot BotConfig, c
 	}
 	agentLabel := FormatModelLabel(agentName, model, effort)
 	cardName := execCardTitle(effBot.Name, snap)
-	cardJSON, _, usedCustom := BuildResultCardWithSpec(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, card.CardSpec, nil, actedAction)
+	opts := ResultCardOptions{ContextPct: snap.ContextPct}
+	cardJSON, _, usedCustom := BuildResultCardWithOptions(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, card.CardSpec, nil, actedAction, opts)
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	err := g.client.PatchCard(pctx, effBot.Profile, cardMsgID, cardJSON)
 	if err != nil && usedCustom {
 		// 若飞书拒绝自定义卡片收拢补丁，自动降级为标准 Markdown 卡片重试，确保按钮一定被收拢。
-		fallbackJSON, _ := BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, nil, actedAction)
+		fallbackJSON, _, _ := BuildResultCardWithOptions(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, "", nil, actedAction, opts)
 		fctx, fcancel := context.WithTimeout(ctx, 10*time.Second)
 		err = g.client.PatchCard(fctx, effBot.Profile, cardMsgID, fallbackJSON)
 		fcancel()
@@ -3083,13 +3085,15 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 			sanitizedSpec = s
 		}
 	}
-	cardJSON, truncated, usedCustom := BuildResultCardWithSpec(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body, sanitizedSpec, normActions, "")
+	opts := ResultCardOptions{ContextPct: snap.ContextPct}
+	cardJSON, truncated, usedCustom := BuildResultCardWithOptions(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body, sanitizedSpec, normActions, "", opts)
 	savedCardSpec := ""
 	if usedCustom {
 		savedCardSpec = sanitizedSpec
 	}
 	buildFallbackCard := func() (string, bool) {
-		return BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body, normActions, "")
+		c, tr, _ := BuildResultCardWithOptions(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body, "", normActions, "", opts)
+		return c, tr
 	}
 	if len(normActions) > 0 {
 		g.cacheResultBody(execID, body)

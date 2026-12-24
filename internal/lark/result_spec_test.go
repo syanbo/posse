@@ -235,3 +235,122 @@ func TestGatewayCustomResultCardActionPersistenceAndDegrade(t *testing.T) {
 		t.Fatalf("degraded card should clear CardSpec while keeping Actions: %+v", degradedStored)
 	}
 }
+
+func TestBuildResultCardWithOptionsContextPct(t *testing.T) {
+	spec, ok := SanitizeResultCardSpec([]byte(sampleIncidentCardJSON()))
+	if !ok {
+		t.Fatal("expected sample incident card to pass sanitize")
+	}
+	pct42 := 42
+	pct0 := 0
+
+	// 1. 自定义富卡片页脚携带上下文百分比
+	richJSON, _, usedCustom := BuildResultCardWithOptions("b1", "猎荒者 · 马克", "Gemini Neon (High)", "Works/main", "x_ctx1", "done", "53s", 0, "正文", spec, nil, "", ResultCardOptions{ContextPct: &pct42})
+	if !usedCustom {
+		t.Fatal("expected custom card")
+	}
+	wantLabel := formatContextPct(&pct42)
+	if !strings.Contains(richJSON, "猎荒者 · 马克 · Gemini Neon (High) · Works/main · 53s · "+wantLabel) {
+		t.Fatalf("custom card footer missing context percent: %s", richJSON)
+	}
+
+	// 2. 普通结果卡片页脚携带上下文百分比，且 0% 正常显示
+	plainJSON, _, usedCustomPlain := BuildResultCardWithOptions("b1", "猎荒者 · 马克", "Gemini Neon (High)", "Works/main", "x_ctx2", "done", "10s", 2, "结论完成", "", nil, "", ResultCardOptions{ContextPct: &pct0})
+	if usedCustomPlain {
+		t.Fatal("expected standard markdown card")
+	}
+	wantZero := formatContextPct(&pct0)
+	if !strings.Contains(plainJSON, " · "+wantZero+`\u003c/font\u003e`) {
+		t.Fatalf("standard card footer missing 0%% context percent: %s", plainJSON)
+	}
+
+	// 3. nil 时不渲染上下文片段
+	nilJSON, _, _ := BuildResultCardWithOptions("b1", "猎荒者 · 马克", "Gemini Neon (High)", "Works/main", "x_ctx3", "done", "10s", 0, "结论完成", "", nil, "", ResultCardOptions{})
+	if strings.Contains(nilJSON, `%\u003c/font\u003e`) {
+		t.Fatalf("nil context percent must not appear in footer: %s", nilJSON)
+	}
+
+	// 4. 网关终态发卡与按钮收拢均透传 ExecSnap.ContextPct
+	fc := &fakeClient{}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	bot := BotConfig{
+		ID: "b1", Name: "猎荒者 · 马克", Profile: "bot-a", Enabled: true,
+		Agent: "antigravity", WorkspaceID: "w_1",
+		TriggerPolicy: TriggerAllowlist,
+		AllowedUsers:  []string{"ou_member"},
+	}
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	fh.nextExecID = "x_gw_ctx"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_ctx_q", ChatID: "oc_grp_ctx", ChatType: "group",
+		SenderID: "ou_member", Content: "@猎荒者 · 马克 查一下", Mentions: []MessageMention{{Name: "猎荒者 · 马克"}},
+	})
+	fh.mu.Lock()
+	snap := fh.execSnaps["x_gw_ctx"]
+	snap.ContextPct = &pct42
+	fh.execSnaps["x_gw_ctx"] = snap
+	fh.replies = map[string]string{"x_gw_ctx": "排查结论"}
+	fh.mu.Unlock()
+
+	gw.OnExecFinishedWithCard("self/d_oc_grp_ctx", "x_gw_ctx", "done", "排查结论", spec, "确认回填")
+	lastPatch := fc.patched[len(fc.patched)-1].cardJSON
+	if !strings.Contains(lastPatch, wantLabel) {
+		t.Fatalf("OnExecFinishedWithCard missing context percent %q: %s", wantLabel, lastPatch)
+	}
+	stored, err := fh.GetCard("result", "x_gw_ctx")
+	if err != nil {
+		t.Fatalf("GetCard: %v", err)
+	}
+	fh.nextExecID = "x_gw_ctx_next"
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_ctx_click", ChatID: "oc_grp_ctx", MessageID: stored.CardMsgID, OperatorID: "ou_member",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_gw_ctx","idx":"0"}`,
+	})
+	closedPatch := fc.patched[len(fc.patched)-1].cardJSON
+	if !strings.Contains(closedPatch, wantLabel) {
+		t.Fatalf("patchResultCardClosed lost context percent %q: %s", wantLabel, closedPatch)
+	}
+
+	// 5. 富卡片被飞书接口拒绝降级为标准 Markdown 卡片时，终态发卡与收拢补丁仍保留上下文百分比
+	fh.nextExecID = "x_gw_ctx_degrade"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_ctx_deg", ChatID: "oc_grp_ctx", ChatType: "group",
+		SenderID: "ou_member", Content: "@猎荒者 · 马克 降级查一下", Mentions: []MessageMention{{Name: "猎荒者 · 马克"}},
+	})
+	fh.mu.Lock()
+	snapDeg := fh.execSnaps["x_gw_ctx_degrade"]
+	snapDeg.ContextPct = &pct42
+	fh.execSnaps["x_gw_ctx_degrade"] = snapDeg
+	fh.replies["x_gw_ctx_degrade"] = "降级排查结论"
+	fh.mu.Unlock()
+	fc.mu.Lock()
+	fc.patchHook = func(_ context.Context, _, cardJSON string) error {
+		if strings.Contains(cardJSON, `"tag":"collapsible_panel"`) {
+			return errors.New("lark 230099 invalid element")
+		}
+		return nil
+	}
+	fc.mu.Unlock()
+	gw.OnExecFinishedWithCard("self/d_oc_grp_ctx", "x_gw_ctx_degrade", "done", "降级排查结论", spec, "确认回填")
+	degPatch := fc.patched[len(fc.patched)-1].cardJSON
+	if strings.Contains(degPatch, `"tag":"collapsible_panel"`) || !strings.Contains(degPatch, wantLabel) {
+		t.Fatalf("degraded result card missing context percent %q: %s", wantLabel, degPatch)
+	}
+	// 模拟已存 CardSpec 在收拢阶段被拒卡降级，验证 patchResultCardClosed 降级分支也保留上下文百分比
+	storedDeg, err := fh.GetCard("result", "x_gw_ctx_degrade")
+	if err != nil {
+		t.Fatalf("GetCard degraded: %v", err)
+	}
+	storedDeg.CardSpec = spec
+	_ = fh.SaveCard(storedDeg)
+	fh.nextExecID = "x_gw_ctx_deg_next"
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_ctx_deg_click", ChatID: "oc_grp_ctx", MessageID: storedDeg.CardMsgID, OperatorID: "ou_member",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_gw_ctx_degrade","idx":"0"}`,
+	})
+	degClosedPatch := fc.patched[len(fc.patched)-1].cardJSON
+	if strings.Contains(degClosedPatch, `"tag":"collapsible_panel"`) || !strings.Contains(degClosedPatch, wantLabel) {
+		t.Fatalf("degraded patchResultCardClosed lost context percent %q: %s", wantLabel, degClosedPatch)
+	}
+}

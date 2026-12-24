@@ -141,6 +141,8 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 	if pg != s.agyReportPG || id != s.agyReportSID {
 		s.agyReportModel = ""
 		s.agyReportEffort = ""
+		s.agyReportCtxPct = 0
+		s.agyReportHasCtxPct = false
 	}
 	s.agyReportPG, s.agyReportAt = pg, p.At
 	if title != "" {
@@ -175,6 +177,13 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 			if w.Window > 0 && w.Percent != nil && *w.Percent >= 0 && *w.Percent <= 100 {
 				value.Window, value.ReportedPercent = w.Window, w.Percent
 			}
+		}
+		if value.ReportedPercent != nil || value.Window > 0 {
+			s.agyReportCtxPct = value.Percent()
+			s.agyReportHasCtxPct = true
+		} else {
+			s.agyReportCtxPct = 0
+			s.agyReportHasCtxPct = false
 		}
 		if err := history.ReportAntigravityContext(d.cfg.Home, id, path, value, p.At); err != nil {
 			log.Printf("save Antigravity context: %v", err)

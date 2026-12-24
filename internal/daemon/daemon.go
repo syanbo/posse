@@ -120,6 +120,8 @@ type session struct {
 	agyReportTitle          string
 	agyReportModel          string
 	agyReportEffort         string
+	agyReportCtxPct         int
+	agyReportHasCtxPct      bool
 	// grok 上次空闲时标题里的会话名：工作中的标题只是状态，手机的标签名用它
 	grokName string
 	// agentTitle 是当前 agent 运行期间看到过的最后一个非空终端标题，agent 退出回 shell 时用来留住手机标签名。
