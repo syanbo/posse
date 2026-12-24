@@ -367,12 +367,13 @@ func TestRolesEditorPreservesAllowlistsAndSavesSoulAndGrokModel(t *testing.T) {
 
 	// 1. 编辑含只读白名单的空 Agent 角色：空 Agent 必须保留，白名单不能被静默清空，SOUL/MEMORY 一并随 role.save 提交
 	existing := store.Bot{
-		ID:             "role_ops",
-		Name:           "Ops",
-		Description:    "只读排查",
-		Permission:     store.BotPermReadOnly,
-		ReadOnlyHosts:  []string{"api.example.com"},
-		TrustedScripts: []string{"scripts/diag.sh"},
+		ID:                "role_ops",
+		Name:              "Ops",
+		Description:       "只读排查",
+		Permission:        store.BotPermReadOnly,
+		ReadOnlyHosts:     []string{"api.example.com"},
+		TrustedScripts:    []string{"scripts/diag.sh"},
+		AllowedMCPServers: []string{"analytics-lab"},
 	}
 	a.populateRoleForm(&existing)
 	a.roles.form.soul = "# Ops\nAlways cite log lines."
@@ -403,6 +404,10 @@ func TestRolesEditorPreservesAllowlistsAndSavesSoulAndGrokModel(t *testing.T) {
 	scripts, _ := got["trustedScripts"].([]any)
 	if len(scripts) != 1 || scripts[0] != "scripts/diag.sh" {
 		t.Fatalf("trustedScripts = %#v, want [scripts/diag.sh]", got["trustedScripts"])
+	}
+	mcps, _ := got["allowedMcpServers"].([]any)
+	if len(mcps) != 1 || mcps[0] != "analytics-lab" {
+		t.Fatalf("allowedMcpServers = %#v, want [analytics-lab]", got["allowedMcpServers"])
 	}
 
 	// 2. Grok 角色不得保存为 readonly，应降级为 ask 且保留 model/effort

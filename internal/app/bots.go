@@ -26,48 +26,50 @@ import (
 const rolesBoardID = "roles"
 
 type roleFormState struct {
-	busy           bool
-	seq            uint64
-	id             string
-	name           string
-	desc           string
-	agent          string
-	model          string
-	modelLabel     string
-	effort         string
-	origAgent      string
-	origModel      string
-	origEffort     string
-	modelDirty     bool
-	permIdx        int // 0=只读 | 1=需审批 | 2=自动
-	color          int
-	avatar         string
-	avatarData     []byte
-	avatarPreview  ui.ImageSource
-	avatarRemove   bool
-	avatarPicking  bool
-	avatarPicker   winkfoldPickerState
-	wsID           string
-	readOnlyHosts  []string
-	trustedScripts []string
-	writePaths     []string
-	newWritePath   string
-	newHost        string
-	newScript      string
-	soul           string
-	soulLoaded     bool
-	soulDirty      bool
-	legacyMigrated bool
-	memory         string
-	memoryQuick    string
-	memoryLoaded   bool
-	memoryDirty    bool
-	aiPrompt       string
-	aiBusy         bool
-	aiNotice       string
-	savedSnap      string
-	syncedDigest   string
-	err            string
+	busy              bool
+	seq               uint64
+	id                string
+	name              string
+	desc              string
+	agent             string
+	model             string
+	modelLabel        string
+	effort            string
+	origAgent         string
+	origModel         string
+	origEffort        string
+	modelDirty        bool
+	permIdx           int // 0=只读 | 1=需审批 | 2=自动
+	color             int
+	avatar            string
+	avatarData        []byte
+	avatarPreview     ui.ImageSource
+	avatarRemove      bool
+	avatarPicking     bool
+	avatarPicker      winkfoldPickerState
+	wsID              string
+	readOnlyHosts     []string
+	trustedScripts    []string
+	allowedMCPServers []string
+	writePaths        []string
+	newWritePath      string
+	newHost           string
+	newScript         string
+	newMCPServer      string
+	soul              string
+	soulLoaded        bool
+	soulDirty         bool
+	legacyMigrated    bool
+	memory            string
+	memoryQuick       string
+	memoryLoaded      bool
+	memoryDirty       bool
+	aiPrompt          string
+	aiBusy            bool
+	aiNotice          string
+	savedSnap         string
+	syncedDigest      string
+	err               string
 }
 
 type rolesView struct {
@@ -253,6 +255,8 @@ func (a *app) saveRoleForm() {
 	f.newHost = ""
 	f.trustedScripts = appendUniqueTrimmed(f.trustedScripts, f.newScript)
 	f.newScript = ""
+	f.allowedMCPServers = appendUniqueTrimmed(f.allowedMCPServers, f.newMCPServer)
+	f.newMCPServer = ""
 
 	if strings.TrimSpace(f.memoryQuick) != "" {
 		f.memory = appendRoleMemoryNote(f.memory, f.memoryQuick)
@@ -277,6 +281,7 @@ func (a *app) saveRoleForm() {
 		"defaultWorkspaceId": f.wsID,
 		"readOnlyHosts":      slices.Clone(f.readOnlyHosts),
 		"trustedScripts":     slices.Clone(f.trustedScripts),
+		"allowedMcpServers":  slices.Clone(f.allowedMCPServers),
 		"writePaths":         slices.Clone(f.writePaths),
 	}
 	if f.soulLoaded || f.soulDirty || f.legacyMigrated || f.id == "" {

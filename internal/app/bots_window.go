@@ -537,18 +537,19 @@ func snapshotRoleForm(f *roleFormState) string {
 		strings.Join(f.writePaths, "\x1f"),
 		strings.Join(f.readOnlyHosts, "\x1f"),
 		strings.Join(f.trustedScripts, "\x1f"),
+		strings.Join(f.allowedMCPServers, "\x1f"),
 		f.soul,
 		f.memory,
 	}, "\x1e")
 }
 
 func replaceRoleFormSnapDocs(snap, soul, memory string) string {
-	parts := strings.SplitN(snap, "\x1e", 12)
-	if len(parts) < 11 {
+	parts := strings.SplitN(snap, "\x1e", 13)
+	if len(parts) < 12 {
 		return snap
 	}
-	out := make([]string, 0, 13)
-	out = append(out, parts[:11]...)
+	out := make([]string, 0, 14)
+	out = append(out, parts[:12]...)
 	out = append(out, soul, memory)
 	return strings.Join(out, "\x1e")
 }
@@ -560,6 +561,7 @@ func roleBotDigest(b store.Bot) string {
 		strings.Join(b.WritePaths, "\x1f"),
 		strings.Join(b.ReadOnlyHosts, "\x1f"),
 		strings.Join(b.TrustedScripts, "\x1f"),
+		strings.Join(b.AllowedMCPServers, "\x1f"),
 	}, "\x1e")
 }
 
@@ -1162,7 +1164,7 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 			// 4. 角色双文件档案卡片（SOUL.md | MEMORY.md）
 			owner.rolesDocsCard(m, f)
 
-			// 5. 能力与安全边界卡片（WritePaths / ReadOnlyHosts / TrustedScripts）
+			// 5. 能力与安全边界卡片（WritePaths / ReadOnlyHosts / TrustedScripts / AllowedMCPServers）
 			rolesSectionCard(12, func() {
 				rolesFieldLabel(m.BotsEditTabCaps())
 				owner.roleEditorCapabilitiesTab(m, f)
@@ -1741,24 +1743,25 @@ func (a *app) populateRoleForm(r *store.Bot) {
 		wsID = ""
 	}
 	owner.roles.form = roleFormState{
-		seq:            seq,
-		id:             r.ID,
-		name:           r.Name,
-		desc:           r.Description,
-		agent:          ag,
-		model:          dispModel,
-		effort:         dispEffort,
-		origAgent:      ag,
-		origModel:      r.Model,
-		origEffort:     r.Effort,
-		permIdx:        rolePermIndex(r.Permission),
-		color:          store.NormalizeBotColor(r.Color),
-		avatar:         r.Avatar,
-		wsID:           wsID,
-		readOnlyHosts:  slices.Clone(r.ReadOnlyHosts),
-		trustedScripts: slices.Clone(r.TrustedScripts),
-		writePaths:     slices.Clone(r.WritePaths),
-		syncedDigest:   roleBotDigest(*r),
+		seq:               seq,
+		id:                r.ID,
+		name:              r.Name,
+		desc:              r.Description,
+		agent:             ag,
+		model:             dispModel,
+		effort:            dispEffort,
+		origAgent:         ag,
+		origModel:         r.Model,
+		origEffort:        r.Effort,
+		permIdx:           rolePermIndex(r.Permission),
+		color:             store.NormalizeBotColor(r.Color),
+		avatar:            r.Avatar,
+		wsID:              wsID,
+		readOnlyHosts:     slices.Clone(r.ReadOnlyHosts),
+		trustedScripts:    slices.Clone(r.TrustedScripts),
+		allowedMCPServers: slices.Clone(r.AllowedMCPServers),
+		writePaths:        slices.Clone(r.WritePaths),
+		syncedDigest:      roleBotDigest(*r),
 	}
 	owner.roles.form.savedSnap = snapshotRoleForm(&owner.roles.form)
 	if ag != "" {

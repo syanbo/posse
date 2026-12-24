@@ -147,16 +147,17 @@ func (a *app) importRepoRole(m locales.Messages, dr roleDiscovered) {
 	owner.roles.err = ""
 	r := dr.Role
 	params := map[string]any{
-		"name":           strings.TrimSpace(r.Name),
-		"description":    strings.TrimSpace(r.Description),
-		"agent":          r.Agent,
-		"model":          r.Model,
-		"effort":         r.Effort,
-		"permission":     r.Permission,
-		"color":          store.NormalizeBotColor(r.Color),
-		"writePaths":     slices.Clone(r.WritePaths),
-		"readOnlyHosts":  slices.Clone(r.ReadOnlyHosts),
-		"trustedScripts": slices.Clone(r.TrustedScripts),
+		"name":              strings.TrimSpace(r.Name),
+		"description":       strings.TrimSpace(r.Description),
+		"agent":             r.Agent,
+		"model":             r.Model,
+		"effort":            r.Effort,
+		"permission":        r.Permission,
+		"color":             store.NormalizeBotColor(r.Color),
+		"writePaths":        slices.Clone(r.WritePaths),
+		"readOnlyHosts":     slices.Clone(r.ReadOnlyHosts),
+		"trustedScripts":    slices.Clone(r.TrustedScripts),
+		"allowedMcpServers": slices.Clone(r.AllowedMCPServers),
 	}
 	if strings.TrimSpace(dr.Soul) != "" {
 		params["soul"] = dr.Soul
@@ -224,9 +225,10 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 			})
 		}
 
-		// 2. 只读主机白名单 & 受信脚本（透出后端已有字段）
+		// 2. 只读主机白名单、受信脚本与允许的 MCP 服务（透出后端已有字段）
 		roleChipListField(m, "role-host", m.BotsReadOnlyHostsLabel(), m.BotsReadOnlyHostsPlaceholder(), "", &f.readOnlyHosts, &f.newHost, owner.markRolesDirty)
 		roleChipListField(m, "role-script", m.BotsTrustedScriptsLabel(), m.BotsTrustedScriptsPlaceholder(), "", &f.trustedScripts, &f.newScript, owner.markRolesDirty)
+		roleChipListField(m, "role-mcp", m.BotsAllowedMCPServersLabel(), m.BotsAllowedMCPServersPlaceholder(), "", &f.allowedMCPServers, &f.newMCPServer, owner.markRolesDirty)
 	})
 }
 
