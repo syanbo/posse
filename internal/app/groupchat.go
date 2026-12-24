@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -203,6 +205,13 @@ func (a *app) groupChatsSidebar() bool {
 	}
 	_, p := curPalette()
 	m := L()
+	// 即使「机器人」分组处于收起态，也提前拉取全局机器人列表，避免冷启动时任务终端先落到工作区或折叠计数漏算。
+	if a.loaded {
+		a.ensureRolesLoaded()
+		if wait := a.rolesRetryWait(); wait > 0 {
+			ui.OnCleanup(afterUI(wait, a.markDirty))
+		}
+	}
 	open := a.groupChatsOpenPtr()
 	questions, unread := a.discCounts()
 	discToggled := false
@@ -258,10 +267,6 @@ func (a *app) groupChatsSidebar() bool {
 
 		a.collapsible("groupchats", *open, 180*time.Millisecond, func() {
 			if a.loaded {
-				a.ensureRolesLoaded()
-				if wait := a.rolesRetryWait(); wait > 0 {
-					ui.OnCleanup(afterUI(wait, a.markDirty))
-				}
 				a.ensureLarkLoaded()
 				if wait := a.larkRetryWait(); wait > 0 {
 					ui.OnCleanup(afterUI(wait, a.markDirty))
@@ -299,6 +304,8 @@ func (a *app) groupChatsSidebar() bool {
 				orphanLark = append(orphanLark, s)
 			}
 
+			roleTasks := a.botTaskItemsByRole()
+
 			ui.Column().Style(style.Gap(2), style.Padding(2, 0, 2, 0)).Children(func() {
 				if len(roles) == 0 && len(orphanLark) == 0 {
 					ui.Row().Style(style.Height(sz(28)), style.Padding(0, navPad, 0, navIndent+navPad), style.Align(style.Center), style.Gap(8)).Children(func() {
@@ -309,7 +316,7 @@ func (a *app) groupChatsSidebar() bool {
 					return
 				}
 				for _, r := range roles {
-					a.botTreeSection(m, r, roleChats[r.ID], roleGroups[r.ID], curKey)
+					a.botTreeSection(m, r, roleChats[r.ID], roleGroups[r.ID], roleTasks[r.ID], curKey)
 				}
 				if len(orphanLark) > 0 && len(roles) > 0 {
 					// 与上方展开的机器人子树拉开边界，避免无折叠箭头的独立飞书群在视觉上误像最后一个机器人的子项
@@ -364,6 +371,105 @@ func (a *app) larkSessionOwnerBotID(s discSummary) string {
 		}
 	}
 	return ""
+}
+
+// botTaskItem 描述归属到某个机器人侧栏子树下展示的运行中任务终端。
+type botTaskItem struct {
+	ws   workspace
+	term terminalInfo
+	task *taskInfo
+}
+
+// botTaskOwnerID 返回应聚合到「机器人」侧栏对应机器人子树下展示的任务终端的机器人 ID：
+// 仅在本地视角生效，匹配运行中、非讨论宿主、未手动置顶、关联了任务且目标机器人仍存活的终端。
+func (a *app) botTaskOwnerID(t terminalInfo) string {
+	if a.remoteHost() || !t.Running || t.DiscussionID != "" || t.Pinned || t.BotID == "" {
+		return ""
+	}
+	if a.taskByWorker(t.ID) == nil {
+		return ""
+	}
+	if a.findGlobalRole(t.BotID) == nil {
+		return ""
+	}
+	return t.BotID
+}
+
+// botTaskItemsByRole 按目标机器人汇总所有应展示在「机器人」侧栏中的运行中任务终端，按创建时间倒序排。
+func (a *app) botTaskItemsByRole() map[string][]botTaskItem {
+	if a.remoteHost() || len(a.tasks) == 0 {
+		return nil
+	}
+	var out map[string][]botTaskItem
+	for _, w := range a.workspaces {
+		for _, t := range w.Terminals {
+			botID := a.botTaskOwnerID(t)
+			if botID == "" {
+				continue
+			}
+			if out == nil {
+				out = map[string][]botTaskItem{}
+			}
+			out[botID] = append(out[botID], botTaskItem{ws: w, term: t, task: a.taskByWorker(t.ID)})
+		}
+	}
+	for botID, items := range out {
+		slices.SortFunc(items, func(x, y botTaskItem) int {
+			if !x.term.CreatedAt.Equal(y.term.CreatedAt) {
+				if x.term.CreatedAt.After(y.term.CreatedAt) {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(x.term.ID, y.term.ID)
+		})
+		out[botID] = items
+	}
+	return out
+}
+
+// excludeBotTaskSessions 过滤已聚合到「机器人」侧栏展示的任务终端，避免在项目工作区侧栏重复出现。
+func (a *app) excludeBotTaskSessions(sessions []terminalInfo) []terminalInfo {
+	if len(sessions) == 0 || a.remoteHost() || len(a.tasks) == 0 {
+		return sessions
+	}
+	var out []terminalInfo
+	for i, t := range sessions {
+		if a.botTaskOwnerID(t) == "" {
+			if out != nil {
+				out = append(out, t)
+			}
+			continue
+		}
+		if out == nil {
+			out = make([]terminalInfo, i, len(sessions)-1)
+			copy(out, sessions[:i])
+		}
+	}
+	if out == nil {
+		return sessions
+	}
+	return out
+}
+
+// workspaceSidebarSessions 返回应在项目/草稿工作区侧栏列出的会话（排除讨论后台终端与已聚合到机器人名下的任务终端）。
+func (a *app) workspaceSidebarSessions(ts []terminalInfo) []terminalInfo {
+	return a.excludeBotTaskSessions(sidebarSessions(ts))
+}
+
+// viewingBotTaskTerminal 报告当前窗口焦点是否正停在归属到「机器人」侧栏展示的任务终端上。
+func (a *app) viewingBotTaskTerminal(w *workspace) bool {
+	if w == nil || a.selected != w.ID || a.activeDiscKey() != "" {
+		return false
+	}
+	if a.previewingParked(w) != nil && a.parkedPreviewFocused(w) {
+		return false
+	}
+	if a.filesActive(w) {
+		return false
+	}
+	cur := a.currentTerminal(w)
+	return cur != nil && a.botTaskOwnerID(*cur) != ""
 }
 
 // botSidebarStats 汇总单个机器人在侧栏展示所需的未读与活跃状态。
@@ -425,16 +531,27 @@ func discUnreadCount(m locales.Messages, n int) ui.Element {
 
 // botTreeSection 渲染侧栏单个机器人的并行会话树：固定左侧折叠槽消除错位，飞书标收敛到头像角标，
 // 右侧静止态只保留未读/状态灯，悬停无缝显露「+ / ···」快捷动作。
-func (a *app) botTreeSection(m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
+func (a *app) botTreeSection(m locales.Messages, r store.Bot, chats, groups []discSummary, tasks []botTaskItem, curKey string) {
 	ui.Column().Key("bot-sec-" + r.ID).Children(func() {
-		a.botTreeSectionInner(m, r, chats, groups, curKey)
+		a.botTreeSectionInner(m, r, chats, groups, tasks, curKey)
 	})
 }
 
-func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
+func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups []discSummary, tasks []botTaskItem, curKey string) {
 	_, p := curPalette()
 	open := a.botTreeOpenPtr(r.ID)
 	st := a.computeBotSidebarStats(chats, groups)
+	for _, bt := range tasks {
+		st.hasChildren = true
+		switch a.sessionStatus(bt.term) {
+		case agent.StatusWaiting:
+			st.questions++
+		case statusUnread:
+			st.unread++
+		case agent.StatusWorking, agent.StatusStarting:
+			st.active++
+		}
+	}
 	hasChildren := st.hasChildren
 	hasLark := a.roleHasLarkDM(r.ID) || len(groups) > 0
 
@@ -578,6 +695,9 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 			for _, gs := range groups {
 				a.botLarkSubRow(m, gs, curKey == gs.Key)
 			}
+			for _, bt := range tasks {
+				a.botTaskSubRow(m, bt)
+			}
 		})
 	})
 }
@@ -623,6 +743,26 @@ func botPrimaryChatKey(chats []discSummary, botName string) string {
 		}
 	}
 	return earliest.Key
+}
+
+// isBotPrimaryChat 报告给定会话是否是指定机器人的默认主聊天（不可重命名且置顶在第一位）。
+func (a *app) isBotPrimaryChat(botID, discKey string) bool {
+	if botID == "" || discKey == "" {
+		return false
+	}
+	var chats []discSummary
+	botName := ""
+	if r := a.findGlobalRole(botID); r != nil {
+		botName = r.Name
+		chats = a.matchRoleDirectSummaries(*r)
+	} else {
+		for _, s := range a.disc.list {
+			if s.Status != "archived" && !s.Mirror && s.BotID == botID {
+				chats = append(chats, s)
+			}
+		}
+	}
+	return botPrimaryChatKey(chats, botName) == discKey
 }
 
 // orderBotChatsPrimaryFirst 将「主聊天」置顶为机器人名下第一条，其余并行会话保持原有最近活跃倒序。
@@ -742,26 +882,6 @@ func (a *app) discDisplayTitle(s discSummary) string {
 
 // discDetailTitle 返回讨论详情页顶栏与主对话标签的展示名。
 func (a *app) discDetailTitle(d *discDetail) string {
-// isBotPrimaryChat 报告给定会话是否是指定机器人的默认主聊天（不可重命名且置顶在第一位）。
-func (a *app) isBotPrimaryChat(botID, discKey string) bool {
-	if botID == "" || discKey == "" {
-		return false
-	}
-	var chats []discSummary
-	botName := ""
-	if r := a.findGlobalRole(botID); r != nil {
-		botName = r.Name
-		chats = a.matchRoleDirectSummaries(*r)
-	} else {
-		for _, s := range a.disc.list {
-			if s.Status != "archived" && !s.Mirror && s.BotID == botID {
-				chats = append(chats, s)
-			}
-		}
-	}
-	return botPrimaryChatKey(chats, botName) == discKey
-}
-
 	if d == nil {
 		return ""
 	}
@@ -879,6 +999,76 @@ func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 	a.maybeRevealRow(row, selected)
 }
 
+// botTaskDisplayTitle 返回机器人子树下运行中任务终端的展示标题：优先用户手动改名，其次任务标题，最后回退终端展示名。
+func (a *app) botTaskDisplayTitle(m locales.Messages, bt botTaskItem) string {
+	if name := strings.TrimSpace(bt.term.Name); name != "" {
+		return name
+	}
+	if bt.task != nil {
+		if title := strings.TrimSpace(bt.task.Title); title != "" {
+			return title
+		}
+	}
+	name, detail := a.terminalDisplay(m, bt.term)
+	return cmp.Or(strings.TrimSpace(detail), strings.TrimSpace(name))
+}
+
+// botTaskSubRow 渲染聚合到机器人子树下的运行中任务终端：与机器人并行会话子行共享紧凑单行网格，单击直接切入对应终端。
+func (a *app) botTaskSubRow(m locales.Messages, bt botTaskItem) {
+	_, p := curPalette()
+	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
+	displayTitle := a.botTaskDisplayTitle(m, bt)
+	selected := a.selected == bt.ws.ID && a.activeDiscKey() == "" && a.selectedSession(&bt.ws) == bt.term.ID
+	status := a.sessionStatus(bt.term)
+
+	var tipParts []string
+	if wsTitle := strings.TrimSpace(a.workspaceTitle(m, &bt.ws)); wsTitle != "" {
+		tipParts = append(tipParts, wsTitle)
+	}
+	if !bt.term.CreatedAt.IsZero() {
+		tipParts = append(tipParts, elapsed(m, bt.term.CreatedAt))
+	}
+
+	row := ui.Row().Key("bot-task-"+bt.term.ID).Style(style.Height(sz(28)), style.Padding(0, navPad, 0, 6), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(displayTitle).Focusable().KeepFocus()
+	if tip := strings.Join(tipParts, " · "); tip != "" {
+		row.Tooltip(tip)
+	}
+	selectedBg(row, selected)
+	row.Children(func() {
+		ui.Box().Style(style.Width(smallIcon()), style.Height(smallIcon()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+			styledIcon(iconTerminal, smallIcon()-2, style.Palette.Accent)
+		})
+		title := ui.Text(displayTitle).Style(style.FontSize(fsSmall), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+		if selected {
+			title.Style(style.FontWeight(style.Weight(fwMedium)))
+		}
+		switch status {
+		case agent.StatusWaiting, statusUnread, agent.StatusWorking, agent.StatusStarting:
+			a.statusIcon(bt.term.ID, status, fsSmall)
+		default:
+			if !bt.term.CreatedAt.IsZero() {
+				smallText(elapsed(m, bt.term.CreatedAt), p.faint, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
+			}
+		}
+	})
+	row.OnClick(func() {
+		a.openTerminal(bt.ws.ID, bt.term.ID)
+		a.markDirty()
+	})
+	contextMenuKey(row, "bot-task-ctx:"+bt.term.ID, func(pm *popMenu) {
+		a.sessionMenu(m, pm, bt.term, func() {
+			a.openTerminal(bt.ws.ID, bt.term.ID)
+		})
+		pm.Separator()
+		if pm.Item(m.SidebarCloseSession()).Icon(iconClose).Danger().Chosen() {
+			a.askClose(m, bt.term)
+		}
+	})
+	if a.revealSel && selected {
+		a.revealRow(row)
+	}
+}
+
 // groupChatSidebarRow 渲染未归属具体机器人的独立飞书群会话：与机器人行共享同一套单行三列网格，
 // 来源项目与最新消息摘要收进悬停提示，避免三行卡片与缩进分割线割裂侧栏节奏。
 func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bool) {
@@ -973,9 +1163,10 @@ func (a *app) groupChatPage(roomKey string) {
 // --- 工作区侧栏默认折叠群聊后台终端 + 终端顶部回跳条 ---
 
 // workspaceSessionRows 在工作区侧栏仅列出常规会话（含用户手动置顶的终端）；
-// 机器人后台 worker 终端已收口到机器人会话页内以 Tab 方式查看，不再在项目侧栏重复暴露。
+// 机器人后台 worker 终端与聚合到机器人名下的任务终端不再在项目侧栏重复暴露。
 func (a *app) workspaceSessionRows(w workspace, sessions []terminalInfo, links *remoteLinks) {
 	regular, _ := splitWorkspaceSessions(sessions)
+	regular = a.excludeBotTaskSessions(regular)
 	a.sessionRows(w, regular, links)
 }
 

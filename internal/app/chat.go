@@ -340,12 +340,12 @@ func (a *app) scratchItem() bool {
 	}
 
 	open := a.sectionOpenPtr(w.ProjectID)
-	sessions := sidebarSessions(w.Terminals)
-	if a.revealSel && a.selected == w.ID && !*open && !a.keepCollapsedOnReveal() && a.selectedSession(w) != "" {
+	sessions := a.workspaceSidebarSessions(w.Terminals)
+	if a.revealSel && a.selected == w.ID && !*open && !a.keepCollapsedOnReveal() && !a.viewingBotTaskTerminal(w) && a.selectedSession(w) != "" {
 		a.setSectionOpen(w.ProjectID, true)
 	}
 	collapsed := !*open
-	selected := a.selected == w.ID && a.activeDiscKey() == "" && (collapsed || a.selectedSession(w) == "")
+	selected := a.selected == w.ID && a.activeDiscKey() == "" && !a.viewingBotTaskTerminal(w) && (collapsed || a.selectedSession(w) == "")
 	if selected || collapsed || len(sessions) == 0 {
 		a.navOrder = append(a.navOrder, navTarget{ws: w.ID})
 		if selected {

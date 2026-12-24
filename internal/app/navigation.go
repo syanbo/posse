@@ -470,12 +470,19 @@ func (a *app) remoteHostBadge() func() {
 	return a.workspacesBadge()
 }
 
-// workspacesBadge 汇总所有工作区的会话状态。
+// workspacesBadge 汇总所有工作区及聚合到机器人侧栏的运行中任务终端状态。
 func (a *app) workspacesBadge() func() {
 	status := ""
 	for _, w := range a.workspaces {
 		if _, s := a.terminalSummary(w.Terminals); statusRank(s) > statusRank(status) {
 			status = s
+		}
+	}
+	for _, items := range a.botTaskItemsByRole() {
+		for _, bt := range items {
+			if s := a.sessionStatus(bt.term); statusRank(s) > statusRank(status) {
+				status = s
+			}
 		}
 	}
 	if status == "" {

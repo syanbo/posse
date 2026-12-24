@@ -26,6 +26,9 @@ func (a *app) task(id string) *taskInfo {
 
 // taskByWorker 找这个终端上的任务：有进行中的就用它，否则用最后一个。
 func (a *app) taskByWorker(terminalID string) *taskInfo {
+	if a.workerTask != nil {
+		return a.workerTask[terminalID]
+	}
 	var found *taskInfo
 	for i := range a.tasks {
 		if a.tasks[i].Worker != terminalID {
@@ -39,15 +42,20 @@ func (a *app) taskByWorker(terminalID string) *taskInfo {
 	return found
 }
 
-// indexTasks 记下每个 worker 终端的任务标题与派发方终端关系（同一终端有多个时取最后一个）。
+// indexTasks 记下每个 worker 终端的任务标题、任务索引与派发方终端关系（同一终端有多个时取最后一个，进行中优先）。
 func (a *app) indexTasks() {
 	a.workerTitle = make(map[string]string, len(a.tasks))
+	a.workerTask = make(map[string]*taskInfo, len(a.tasks))
 	a.coordOf = map[string]string{}
 	a.runningFor = map[string]int{}
-	for _, t := range a.tasks {
+	for i := range a.tasks {
+		t := &a.tasks[i]
 		if t.Worker != "" {
 			if t.Title != "" {
 				a.workerTitle[t.Worker] = t.Title
+			}
+			if prev := a.workerTask[t.Worker]; prev == nil || prev.Status != "running" {
+				a.workerTask[t.Worker] = t
 			}
 			if t.Coordinator != "" {
 				a.coordOf[t.Worker] = t.Coordinator

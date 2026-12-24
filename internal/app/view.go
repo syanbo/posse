@@ -1617,15 +1617,16 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 	head := ws[0]
 	open := a.sectionOpenPtr(p.ID)
 	nested := len(ws) > 1
+	viewingBotTask := a.viewingBotTaskTerminal(a.workspace(a.selected))
 	// 要定位的行在收起的项目里时先展开；启动恢复滚动时尊重用户保存的收起状态，不强制展开
-	if reveal && a.revealSel && !*open && !a.keepCollapsedOnReveal() && (nested || a.selectedSession(a.workspace(a.selected)) != "") {
+	if reveal && a.revealSel && !*open && !a.keepCollapsedOnReveal() && !viewingBotTask && (nested || a.selectedSession(a.workspace(a.selected)) != "") {
 		a.setSectionOpen(p.ID, true)
 	}
 	group := ui.Column().Key(p.ID).Style(style.NoShrink(true))
 	var handle ui.Element
 	group.Children(func() {
 		if !nested {
-			sessions := sidebarSessions(head.Terminals)
+			sessions := a.workspaceSidebarSessions(head.Terminals)
 			discToggled := false
 			var toggle func()
 			if len(sessions) > 0 {
@@ -1652,7 +1653,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 			a.collapsible("proj:"+p.ID, *open, 180*time.Millisecond, func() { a.workspaceSessionRows(head, sessions, nil) }, style.Padding(2, 0, 0, 0))
 			return
 		}
-		handle = a.projectHeader(p, ws, open, reveal)
+		handle = a.projectHeader(p, ws, open, reveal && !viewingBotTask)
 		a.collapsible("proj:"+p.ID, *open, 180*time.Millisecond, func() {
 			links := &remoteLinks{handles: a.linkHandleMap()}
 			list := ui.Column().Style(style.Gap(2), style.Padding(0, 0, 0, navIndent))
@@ -1663,7 +1664,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 						label = L().SidebarMainWorkspace()
 					}
 					a.sidebarItem(w, label, true, false, nil)
-					a.workspaceSessionRows(w, sidebarSessions(w.Terminals), links)
+					a.workspaceSessionRows(w, a.workspaceSidebarSessions(w.Terminals), links)
 				}
 			})
 			if len(links.order) > 0 {
@@ -1978,8 +1979,9 @@ func (a *app) selectedSession(w *workspace) string {
 // sidebarItem 是侧栏里的一个工作区。nested 表示在项目标题下面（主工作区和同目录工作区的路径标题行已经写了）；
 // collapsed 表示它的会话收起了，这时行尾汇总会话状态，当前会话也算选中这一行。extra 画在行尾最后（展开箭头）。
 func (a *app) sidebarItem(w workspace, label string, nested, collapsed bool, extra func()) ui.Element {
+	sessions := a.workspaceSidebarSessions(w.Terminals)
 	running, status := a.terminalSummary(w.Terminals)
-	if !collapsed && len(sidebarSessions(w.Terminals)) > 0 {
+	if !collapsed && len(sessions) > 0 {
 		// 会话在下面各自显示状态
 		status = ""
 	}
@@ -2026,8 +2028,8 @@ func (a *app) sidebarItem(w workspace, label string, nested, collapsed bool, ext
 			}
 		}
 	}
-	selected := a.selected == w.ID && a.activeDiscKey() == "" && (collapsed || a.selectedSession(a.workspace(w.ID)) == "")
-	if selected || collapsed || len(sidebarSessions(w.Terminals)) == 0 {
+	selected := a.selected == w.ID && a.activeDiscKey() == "" && !a.viewingBotTaskTerminal(&w) && (collapsed || a.selectedSession(a.workspace(w.ID)) == "")
+	if selected || collapsed || len(sessions) == 0 {
 		a.navOrder = append(a.navOrder, navTarget{ws: w.ID})
 		if selected {
 			a.navCur = len(a.navOrder) - 1
@@ -2947,7 +2949,7 @@ func mb(kb int64) string {
 // terminalSummary 返回运行中的终端数和其中 agent 最要紧的状态。
 func (a *app) terminalSummary(ts []terminalInfo) (running int, status string) {
 	for _, t := range ts {
-		if !t.Running || isHiddenDiscWorker(t) {
+		if !t.Running || isHiddenDiscWorker(t) || a.botTaskOwnerID(t) != "" {
 			continue
 		}
 		running++

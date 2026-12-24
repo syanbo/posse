@@ -65,6 +65,7 @@ type terminalInfo struct {
 	AntigravityDir                string
 	AntigravityDirs               []string
 	Running                       bool
+	CreatedAt                     time.Time // 终端启动时间（用于侧栏相对耗时与排序）
 	ExitCode                      *int
 	Pid                           int    // 终端里 shell 的进程，底栏的内存浮窗按它的进程树统计
 	WaitingTasks                  bool   // 里面的 agent 正阻塞在 posse task wait 上（旧常驻进程没有这个字段）
@@ -222,14 +223,15 @@ type app struct {
 	remoteWorkers map[string][]sessionNode // 派发方终端 ID → 它派到别的工作区的 worker（影子行），indexRemoteWorkers 算
 	// linkHandles 是跨工作区连线要定位的行（会话按终端 ID，工作区列表按 "list:"+项目 ID）。
 	linkHandles map[string]ui.Element
-	workerTitle map[string]string // worker 终端 ID → 任务标题，标签页和侧栏上显示
-	coordOf     map[string]string // worker 终端 ID → 派发它的终端（用户派发的没有），侧栏把 worker 排在它下面
-	runningFor  map[string]int    // 派发方终端 ID → 它还在进行中的任务数
-	navProjects []project         // 侧栏这一帧遍历的项目，复用底层数组
-	plugins     pluginHostState   // 本机插件目录、L0 主题、脚本与 plugin.subscribe 状态（只由 windowOwner 持有）
-	themePick   themePickerState  // 快捷颜色主题实时预览面板（⇧⌘T，只由 windowOwner 持有）
-	themeEdit   themeEditorState  // 可视化自定义主题编辑器弹框（只由 windowOwner 持有）
-	screenSaver screenSaverState  // 本机全屏隐私屏保运行时状态（只由 windowOwner 持有）
+	workerTitle map[string]string    // worker 终端 ID → 任务标题，标签页和侧栏上显示
+	workerTask  map[string]*taskInfo // worker 终端 ID → 进行中或最后一个任务，O(1) 查找
+	coordOf     map[string]string    // worker 终端 ID → 派发它的终端（用户派发的没有），侧栏把 worker 排在它下面
+	runningFor  map[string]int       // 派发方终端 ID → 它还在进行中的任务数
+	navProjects []project            // 侧栏这一帧遍历的项目，复用底层数组
+	plugins     pluginHostState      // 本机插件目录、L0 主题、脚本与 plugin.subscribe 状态（只由 windowOwner 持有）
+	themePick   themePickerState     // 快捷颜色主题实时预览面板（⇧⌘T，只由 windowOwner 持有）
+	themeEdit   themeEditorState     // 可视化自定义主题编辑器弹框（只由 windowOwner 持有）
+	screenSaver screenSaverState     // 本机全屏隐私屏保运行时状态（只由 windowOwner 持有）
 
 	selected       string                // 侧栏选中的工作区 ID
 	revealSel      bool                  // 下一帧把选中项滚进可见区
@@ -1446,15 +1448,23 @@ func (a *app) findTerminal(id string) (*workspace, *terminalInfo) {
 // 未固定的机器人/讨论后台终端收口在所属机器人会话内 Tab，不混入项目标签栏。
 func (a *app) openTerminal(workspaceID, terminalID string) {
 	if !a.remoteHost() {
-		if _, term := a.findTerminal(terminalID); term != nil && isHiddenDiscWorker(*term) {
-			wsID := workspaceID
-			if wsID == "" {
-				wsID = term.WorkspaceID
+		if _, term := a.findTerminal(terminalID); term != nil {
+			if isHiddenDiscWorker(*term) {
+				wsID := workspaceID
+				if wsID == "" {
+					wsID = term.WorkspaceID
+				}
+				owner := a.windowOwner()
+				owner.openDiscRoom(term.DiscussionID, false)
+				owner.openDiscTabTerm(term.DiscussionID, wsID, terminalID)
+				return
 			}
-			owner := a.windowOwner()
-			owner.openDiscRoom(term.DiscussionID, false)
-			owner.openDiscTabTerm(term.DiscussionID, wsID, terminalID)
-			return
+			if botID := a.botTaskOwnerID(*term); botID != "" {
+				if !*a.groupChatsOpenPtr() {
+					a.setGroupChatsOpen(true)
+				}
+				*a.botTreeOpenPtr(botID) = true
+			}
 		}
 	}
 	if prevW := a.workspace(a.selected); prevW != nil {
@@ -1468,6 +1478,7 @@ func (a *app) openTerminal(workspaceID, terminalID string) {
 	}
 	a.blurVisibleWebView(w, terminalID)
 	a.selected, a.revealSel = workspaceID, true
+	a.releaseInactiveDiscTermViews()
 	a.activeTerm[workspaceID] = terminalID
 	a.activateExistingTabInLayout(w, terminalID)
 	a.focusTerm = true

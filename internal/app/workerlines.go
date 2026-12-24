@@ -65,6 +65,9 @@ func (a *app) indexRemoteWorkers() {
 		for _, w := range a.byProject[p.ID] {
 			ws := a.workspace(w.ID)
 			for _, t := range agentSessions(w.Terminals) {
+				if a.botTaskOwnerID(t) != "" {
+					continue
+				}
 				coord := a.coordOf[t.ID]
 				if at, ok := home[coord]; !ok || at == w.ID {
 					continue

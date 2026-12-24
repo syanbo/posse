@@ -173,6 +173,7 @@ func (a *app) loadRoles() {
 					list = out.Roles
 				}
 				owner.roles.list = list
+				owner.indexRemoteWorkers()
 				if owner.rolesWindowOpen() {
 					owner.syncRolesSelectionFromList()
 				}

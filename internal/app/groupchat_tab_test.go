@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/agent"
 	"posse/internal/lark"
 	"posse/internal/store"
 	"posse/locales"
@@ -817,8 +818,8 @@ func TestBotParallelChatTreeAndWorkspaceHeader(t *testing.T) {
 		DefaultWorkspaceID: "w1",
 	}}
 	a.setGroupChatsOpen(true)
-	a.disc.list = []discSummary{
 	now := time.Now()
+	a.disc.list = []discSummary{
 		{
 			Key: "fp/chat_a", Title: "修复登录鉴权", Status: "active", BotID: "bot_dev",
 			ProjectID: "p1", ProjectName: a.projects[0].Name, WorkspaceID: "w1",
@@ -1726,5 +1727,219 @@ func TestBotSidebarLarkOwnershipAndMenuCleanupGuards(t *testing.T) {
 	}
 	if _, ok := tt.Find("更多"); ok {
 		t.Fatal("bot row remained stuck in hover action state after remount")
+	}
+}
+
+// TestBotSidebarAggregatesRunningRoleTasks 验证带 botId 的运行中任务终端仅聚合在对应机器人子树下：
+// 1. 归属到对应机器人（如「猎荒者 · 飞雪」）下显示任务标题，并从工作区侧栏及工作区汇总计数中去重；
+// 2. 点击子行切入对应终端，不误展开或同时高亮已收起的项目工作区行；
+// 3. 收起态「机器人」分组计数包含任务终端的等待/未读态；
+// 4. 普通非任务角色终端与手动置顶的任务终端留在工作区侧栏，已结束（Running=false）的任务终端自动从机器人下消失。
+func TestBotSidebarAggregatesRunningRoleTasks(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.chatDir = "/Users/x/Chat"
+	now := time.Now()
+	a.projects = []project{{ID: "p_works", Name: "Works", Path: "/Users/x/Works"}}
+	a.workspaces = []workspace{{
+		ID:        "w_works",
+		ProjectID: "p_works",
+		Name:      "main",
+		Kind:      "main",
+		Path:      "/Users/x/Works",
+		Terminals: []terminalInfo{
+			{
+				ID:          "t_worker",
+				WorkspaceID: "w_works",
+				Agent:       "antigravity",
+				BotID:       "b_feixue",
+				Running:     true,
+				CreatedAt:   now.Add(-2 * time.Minute),
+				AgentState:  &agentState{Status: agent.StatusWorking, Title: "Investigate incident 20261224-2461"},
+			},
+			{
+				ID:          "t_standalone",
+				WorkspaceID: "w_works",
+				Agent:       "claude",
+				BotID:       "b_feixue",
+				Running:     true,
+				CreatedAt:   now.Add(-5 * time.Minute),
+				AgentState:  &agentState{Status: agent.StatusIdle, Title: "普通角色终端"},
+			},
+			{
+				ID:          "t_pinned_worker",
+				WorkspaceID: "w_works",
+				Agent:       "antigravity",
+				BotID:       "b_feixue",
+				Running:     true,
+				Pinned:      true,
+				CreatedAt:   now.Add(-6 * time.Minute),
+				AgentState:  &agentState{Status: agent.StatusIdle, Title: "置顶任务终端"},
+			},
+		},
+	}}
+	a.indexWorkspaces()
+	a.applyTasks([]taskInfo{
+		{ID: "k_1", Title: "报障 20261224-2461", Worker: "t_worker", Status: "running"},
+		{ID: "k_2", Title: "置顶任务", Worker: "t_pinned_worker", Status: "running"},
+	})
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.roles.list = []store.Bot{{ID: "b_feixue", Name: "猎荒者 · 飞雪", Agent: "antigravity", Color: 1}}
+	a.disc.list = []discSummary{{
+		Key: "fp/feixue_main", Title: "猎荒者 · 飞雪", BotID: "b_feixue", Status: "active",
+		MsgSeq: 1, Members: 1, CreatedAt: now.Add(-10 * time.Hour),
+		Last: &discMessage{Kind: "reply", AuthorName: "猎荒者 · 飞雪", Body: "ok", CreatedAt: now.Add(-10 * time.Hour)},
+	}}
+	a.state.DiscRead = map[string]int64{"fp/feixue_main": 1}
+	a.setGroupChatsOpen(true)
+	*a.botTreeOpenPtr("b_feixue") = true
+	a.setSectionOpen("p_works", false)
+	a.selected = discTabKey("fp/feixue_main")
+
+	// 1. 仅 t_worker 归属到机器人侧栏；普通角色终端和手动置顶任务终端保留在工作区侧栏
+	if got := a.botTaskOwnerID(a.workspaces[0].Terminals[0]); got != "b_feixue" {
+		t.Fatalf("botTaskOwnerID(t_worker) = %q, want b_feixue", got)
+	}
+	if got := a.botTaskOwnerID(a.workspaces[0].Terminals[1]); got != "" {
+		t.Fatalf("botTaskOwnerID(t_standalone) = %q, want empty", got)
+	}
+	if got := a.botTaskOwnerID(a.workspaces[0].Terminals[2]); got != "" {
+		t.Fatalf("botTaskOwnerID(t_pinned_worker) = %q, want empty", got)
+	}
+	wsSessions := a.workspaceSidebarSessions(a.workspaces[0].Terminals)
+	if len(wsSessions) != 2 {
+		t.Fatalf("workspaceSidebarSessions len = %d, want 2 (exclude t_worker)", len(wsSessions))
+	}
+	if running, status := a.terminalSummary(a.workspaces[0].Terminals); running != 2 || status != "" {
+		t.Fatalf("terminalSummary = (%d, %q), want (2, \"\") excluding working t_worker", running, status)
+	}
+
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		})
+	}, 320, 720)
+	settle(tt)
+
+	// 2. 「报障 20261224-2461」应出现在「猎荒者 · 飞雪」下方，点击后切入 t_worker 且不误展开已收起的 Works
+	taskRect, ok := tt.Find("报障 20261224-2461")
+	if !ok {
+		t.Fatalf("expected bot task row '报障 20261224-2461' under 飞雪, texts=%v", tt.Texts())
+	}
+	tt.ClickAt(taskRect.Center())
+	settle(tt)
+	if a.selected != "w_works" || a.activeTerm["w_works"] != "t_worker" {
+		t.Fatalf("after clicking bot task row: selected=%q activeTerm=%q, want w_works/t_worker", a.selected, a.activeTerm["w_works"])
+	}
+	if !a.viewingBotTaskTerminal(&a.workspaces[0]) {
+		t.Fatal("expected viewingBotTaskTerminal to be true when viewing t_worker")
+	}
+	if *a.sectionOpenPtr("p_works") {
+		t.Fatal("clicking bot task row should not auto-expand collapsed Works project section")
+	}
+
+	// 3. 任务终端进入等待/未读态时，discCounts 同步计入，便于收起「机器人」分组时可见提醒
+	a.workspaces[0].Terminals[0].AgentState.Status = agent.StatusWaiting
+	if q, u := a.discCounts(); q != 1 || u != 0 {
+		t.Fatalf("discCounts with waiting bot task = (%d, %d), want (1, 0)", q, u)
+	}
+	a.workspaces[0].Terminals[0].AgentState.Status = agent.StatusIdle
+	a.workspaces[0].Terminals[0].Unread = true
+	if q, u := a.discCounts(); q != 0 || u != 1 {
+		t.Fatalf("discCounts with unread bot task = (%d, %d), want (0, 1)", q, u)
+	}
+
+	// 4. 任务终端回收退出（Running=false）后，自动从机器人侧栏移除
+	a.workspaces[0].Terminals[0].Running = false
+	a.markDirty()
+	settle(tt)
+	if _, ok := tt.Find("报障 20261224-2461"); ok {
+		t.Fatalf("exited bot task should disappear from bot sidebar, texts=%v", tt.Texts())
+	}
+}
+
+// TestBotSidebarRoleTasksReviewRegressions 回归验证机器人任务侧栏聚合的边界条件：
+// 1. workspacesBadge 在仅存在机器人任务终端活跃时仍返回全局状态角标；
+// 2. 跨工作区派单在角色列表后到达时，重算 indexRemoteWorkers 不残留影子行；
+// 3. 多工作区收起项目 + keepCollapsedOnReveal 下查看机器人任务终端，projectHeader 不抢占 revealSel；
+// 4. indexTasks 维护的 workerTask O(1) 索引优先返回进行中任务，否则返回最后一个非进行中任务。
+func TestBotSidebarRoleTasksReviewRegressions(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.chatDir = "/Users/x/Chat"
+	now := time.Now()
+	a.projects = []project{
+		{ID: "p_a", Name: "RepoA", Path: "/Users/x/RepoA"},
+		{ID: "p_b", Name: "RepoB", Path: "/Users/x/RepoB"},
+	}
+	a.workspaces = []workspace{
+		{
+			ID: "w_a_main", ProjectID: "p_a", Name: "main", Kind: "main", Path: "/Users/x/RepoA",
+			Terminals: []terminalInfo{
+				{ID: "t_coord", WorkspaceID: "w_a_main", Agent: "claude", Running: true, AgentState: &agentState{Status: agent.StatusIdle}},
+			},
+		},
+		{
+			ID: "w_b_main", ProjectID: "p_b", Name: "main", Kind: "main", Path: "/Users/x/RepoB",
+			Terminals: []terminalInfo{
+				{
+					ID: "t_role_worker", WorkspaceID: "w_b_main", Agent: "antigravity", BotID: "b_feixue",
+					Running: true, CreatedAt: now.Add(-time.Minute),
+					AgentState: &agentState{Status: agent.StatusWorking, Title: "Investigate"},
+				},
+			},
+		},
+		{
+			ID: "w_b_wt", ProjectID: "p_b", Name: "feat", Kind: "worktree", Path: "/Users/x/RepoB-wt",
+		},
+	}
+	a.indexWorkspaces()
+	// 1. 先按 roles 未加载状态 applyTasks：此时 t_role_worker 会先算入 remoteWorkers，且 workerTask 优先指向进行中任务
+	a.applyTasks([]taskInfo{
+		{ID: "k_old_done", Title: "旧任务", Coordinator: "t_coord", Worker: "t_role_worker", Status: "done"},
+		{ID: "k_running", Title: "报障排查", Coordinator: "t_coord", Worker: "t_role_worker", Status: "running"},
+		{ID: "k_later_done", Title: "后续记录", Coordinator: "t_coord", Worker: "t_role_worker", Status: "done"},
+	})
+	if got := a.taskByWorker("t_role_worker"); got == nil || got.ID != "k_running" {
+		t.Fatalf("taskByWorker O(1) index = %+v, want k_running", got)
+	}
+	if len(a.remoteWorkers["t_coord"]) != 1 {
+		t.Fatalf("before roles loaded: remoteWorkers[t_coord] len = %d, want 1", len(a.remoteWorkers["t_coord"]))
+	}
+
+	// 2. 角色列表加载完成并重算 indexRemoteWorkers 后，跨工作区影子行应立即清除
+	a.roles.loaded = true
+	a.roles.list = []store.Bot{{ID: "b_feixue", Name: "猎荒者 · 飞雪", Agent: "antigravity", Color: 1}}
+	a.indexRemoteWorkers()
+	if len(a.remoteWorkers["t_coord"]) != 0 {
+		t.Fatalf("after roles loaded: stale remoteWorkers[t_coord] remained: %+v", a.remoteWorkers["t_coord"])
+	}
+
+	// 3. terminalSummary 排除 t_role_worker，但全局工作台 workspacesBadge 仍能反映其 working 状态
+	if running, status := a.terminalSummary(a.workspaces[1].Terminals); running != 0 || status != "" {
+		t.Fatalf("terminalSummary = (%d, %q), want (0, \"\")", running, status)
+	}
+	if badge := a.workspacesBadge(); badge == nil {
+		t.Fatal("workspacesBadge returned nil when bot task terminal is working")
+	}
+
+	// 4. 多工作区收起项目 + keepCollapsedOnReveal 时，正查看机器人任务终端且机器人分组收起，projectHeader 不应抢占 revealSel
+	a.setGroupChatsOpen(false)
+	a.setSectionOpen("p_b", false)
+	a.selected = "w_b_main"
+	a.activeTerm["w_b_main"] = "t_role_worker"
+	a.revealSel = true
+	a.revealKeepWS = "w_b_main"
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		})
+	}, 320, 720)
+	settle(tt)
+	if !a.revealSel || a.revealKeepWS != "w_b_main" {
+		t.Fatalf("collapsed multi-workspace projectHeader stole revealSel while viewing bot task: revealSel=%v keepWS=%q", a.revealSel, a.revealKeepWS)
 	}
 }
