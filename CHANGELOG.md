@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.99
+
+- 重构飞书权限模型、审批收件箱与多用户隔离：配置升级至 v5（支持自动备份、双算校验迁移与高版本只读防覆盖），支持专属审批群收件箱（`--approval-chat`，硬阻断入站触发并持久化审批来源与操作人）、四元组「本轮允许（`allow_round`）」放行同轮非高危调用，以及按群启动权限上限（`--max-permission`）与主人免审开关（`--owner-bypass`）；新增外部同事单聊隔离（`--ext-dm-*`，独立角色与物理工作区校验、并发与每小时配额持久化限流、移除白名单即时吊销在途任务与终端），并在常驻进程侧通过内核 `peer-PID` 白名单隔离外部轮次与托管子任务信任级别，收紧只读模式对敏感凭据目录（`~/.ssh`、`~/.posse`、本地 Agent 会话记录与祖先搜索路径）及 `lark-cli --as user` 隐私域的拦截。
+- 扩展飞书快捷指令与卡片能力：新增 `/compact`、`/model`、`/tasks`、`/retry`、`/queue` 指令与 `posse task status` 别名，结果卡页脚展示会话上下文百分比，支持预渲染卡片快照解析与折叠面板默认样式，外部会话进度卡、结果卡与 `/status` 自动隐藏工作区路径。
+- 升级桌面端内置技能管理与日常交互：新增内置技能独立设置页与按项同步，插件设置页展示技能贡献条并支持右键联动保护；机器人侧栏聚合展示带角色的运行中任务终端，优化菜单滚动、主聊天锁定与右侧机器人历史筛选；常用片段新增全局快捷键 `⌘;`，修复角色编辑器与仓库导入保存时清空 `allowedMcpServers` 白名单的问题。
+- 升级官方 iOS 插件（`posse.ios` 0.2.6）：支持 iPhone Duo 折叠屏 3D 开合动画、侧键交互与外壳渲染。
+
+### English
+
+- Redesigned Feishu permissions, approval inbox, and multi-user isolation: upgraded config to v5 (with automatic backup, dual-calculation migration verification, and read-only protection against newer schema versions), added a dedicated approval group inbox (`--approval-chat`, hard-blocking inbound triggers and persisting approval origin and approver), 4-tuple `allow_round` approval for non-dangerous calls within the same turn, and per-group startup permission caps (`--max-permission`) with owner bypass toggles (`--owner-bypass`); added isolated external colleague DMs (`--ext-dm-*` with separate role and workspace path enforcement, persistent concurrency and hourly rate limits, and immediate revocation of active runs on allowlist removal), enforced kernel `peer-PID` RPC allowlists and trust inheritance across managed subtasks, and tightened read-only guards for sensitive credential directories (`~/.ssh`, `~/.posse`, local agent session histories, and home ancestor searches) plus `lark-cli --as user` privacy domains.
+- Expanded Feishu commands and card rendering: added `/compact`, `/model`, `/tasks`, `/retry`, and `/queue` commands along with the `posse task status` alias, displayed session context percentage in result card footers, added pre-rendered card snapshot parsing with default collapsible panel styling, and masked workspace labels in external progress/result cards and `/status`.
+- Upgraded desktop built-in skills settings and workspace workflows: added a standalone Built-in Skills settings page with per-skill sync and plugin skill contribution badges with context-menu protection; grouped running role-bound task terminals in the bot sidebar, refined menu scrolling, primary chat locking, and right-panel bot history filtering; added global shortcut `⌘;` for prompt snippets and fixed `allowedMcpServers` allowlists being cleared on role editor save or repo import.
+- Upgraded the official iOS plugin (`posse.ios` 0.2.6): added 3D hinge fold/unfold animation, side-button interactions, and bezel rendering for the foldable iPhone Duo simulator.
+
 ## 0.1.98
 
 - 增强飞书群机器人权限治理与并发派单稳定性：支持机器人级 MCP 服务白名单（`--allow-mcp-server`）、`posse task start --dispatch` 只读托管派单（含同工作区锁定、3 并发上限、独立回传防合并、内核 `PeerPID` 鉴权与子终端自动回收）及结果卡按钮一次性 `action_grant` 授权凭证；放开白名单群员停止/重试当前轮次，补齐断线与休眠唤醒水位补拉、25 分钟无进展超时熔断以及 Antigravity 后台任务 `SYSTEM_MESSAGE` 完成解析与前导过程语过滤。
