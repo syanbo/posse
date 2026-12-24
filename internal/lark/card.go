@@ -786,6 +786,180 @@ func BuildWorkspacePickerCard(botID, botName, chatID, currentID string, workspac
 	return card20(cardTitle(botName, "", "", tr("Switch Workspace")), "blue", elems)
 }
 
+// BotRef 是给 `/bot` 选择卡片展示的精简全局机器人项。
+type BotRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ModelRef 是给 `/model` 选择卡片与参数解析使用的模型项。
+type ModelRef struct {
+	ID            string   `json:"id"`
+	Label         string   `json:"label"`
+	Efforts       []string `json:"efforts,omitempty"`
+	DefaultEffort string   `json:"defaultEffort,omitempty"`
+	Default       bool     `json:"default,omitempty"`
+}
+
+func appendButtonRows(elems []any, buttons []map[string]any, perRow int) []any {
+	if perRow <= 0 {
+		perRow = 3
+	}
+	for i := 0; i < len(buttons); i += perRow {
+		end := min(i+perRow, len(buttons))
+		elems = append(elems, buttonRow(buttons[i:end]...))
+	}
+	return elems
+}
+
+// BuildBotPickerCard 生成 `/bot` 全局机器人一键切换卡片（含恢复应用默认选项）。
+// currentBotID 为群级覆写目标（空表示继承应用默认），inheritedBotID 为应用级默认全局机器人 ID（用于回显实际生效名称）。
+func BuildBotPickerCard(botID, botName, chatID, currentBotID, inheritedBotID string, bots []BotRef) string {
+	findName := func(id string) string {
+		for _, b := range bots {
+			if b.ID == id && id != "" {
+				return b.Name
+			}
+		}
+		return ""
+	}
+	curLabel := tr("Inherited")
+	if currentBotID != "" {
+		if name := findName(currentBotID); name != "" {
+			curLabel = name
+		} else {
+			curLabel = currentBotID
+		}
+	} else if inheritedBotID != "" {
+		if name := findName(inheritedBotID); name != "" {
+			curLabel = fmt.Sprintf("%s (%s)", tr("Inherited"), name)
+		}
+	}
+	elems := []any{mdElement(fmt.Sprintf("**%s**: `%s`", tr("Current bot"), curLabel))}
+	const maxShown = 12
+	limit := min(len(bots), maxShown)
+	btns := make([]map[string]any, 0, limit+1)
+	for _, b := range bots[:limit] {
+		typ := "default"
+		if b.ID == currentBotID && currentBotID != "" {
+			typ = "primary_filled"
+		}
+		btns = append(btns, cbButton(oneLine(b.Name, 36), typ, map[string]any{
+			"action":      "switch_bot",
+			"botId":       botID,
+			"chatId":      chatID,
+			"targetBotId": b.ID,
+		}))
+	}
+	inheritTyp := "default"
+	if currentBotID == "" {
+		inheritTyp = "primary_filled"
+	}
+	btns = append(btns, cbButton(tr("Use app default"), inheritTyp, map[string]any{
+		"action":      "switch_bot",
+		"botId":       botID,
+		"chatId":      chatID,
+		"targetBotId": "",
+	}))
+	elems = appendButtonRows(elems, btns, 3)
+	if len(bots) > maxShown {
+		elems = append(elems, mdElement("<font color='grey'>"+tr("More bots available; use `/bot <name>` to switch.")+"</font>"))
+	}
+	return card20(cardTitle(botName, "", "", tr("Switch Bot")), "blue", elems)
+}
+
+// BuildModelPickerCard 生成 `/model` 模型与思考档位快捷切换卡片。
+func BuildModelPickerCard(botID, botName, chatID, agentName, currentModel, currentEffort string, models []ModelRef) string {
+	curModelLabel := tr("Agent default")
+	if strings.TrimSpace(currentModel) != "" {
+		curModelLabel = FormatModelLabel("", currentModel, currentEffort)
+	} else if strings.TrimSpace(currentEffort) != "" {
+		curModelLabel = fmt.Sprintf("%s (%s)", tr("Agent default"), currentEffort)
+	}
+	head := fmt.Sprintf("**%s**: `%s`\n**%s**: `%s`", tr("Agent"), agentName, tr("Current model"), curModelLabel)
+	elems := []any{mdElement(head)}
+
+	const maxModels = 10
+	limit := min(len(models), maxModels)
+	if limit > 0 {
+		btns := make([]map[string]any, 0, limit+1)
+		for _, m := range models[:limit] {
+			typ := "default"
+			if currentModel != "" && strings.EqualFold(m.ID, currentModel) {
+				typ = "primary_filled"
+			}
+			label := strings.TrimSpace(m.Label)
+			if label == "" {
+				label = m.ID
+			}
+			btns = append(btns, cbButton(oneLine(label, 36), typ, map[string]any{
+				"action": "switch_model",
+				"botId":  botID,
+				"chatId": chatID,
+				"model":  m.ID,
+			}))
+		}
+		defTyp := "default"
+		if strings.TrimSpace(currentModel) == "" {
+			defTyp = "primary_filled"
+		}
+		btns = append(btns, cbButton(tr("Default model"), defTyp, map[string]any{
+			"action": "switch_model",
+			"botId":  botID,
+			"chatId": chatID,
+			"model":  "",
+		}))
+		elems = appendButtonRows(elems, btns, 3)
+	} else {
+		elems = append(elems, mdElement("<font color='grey'>"+tr("No models available for this agent.")+"</font>"))
+	}
+
+	// 找到当前模型（或默认模型）支持的思考档位列表
+	var efforts []string
+	for _, m := range models {
+		if currentModel != "" && strings.EqualFold(m.ID, currentModel) {
+			efforts = m.Efforts
+			break
+		}
+	}
+	if len(efforts) == 0 && currentModel == "" {
+		for _, m := range models {
+			if m.Default && len(m.Efforts) > 0 {
+				efforts = m.Efforts
+				break
+			}
+		}
+	}
+	if len(efforts) > 0 {
+		elems = append(elems, mdElement(fmt.Sprintf("**%s**", tr("Effort"))))
+		ebtns := make([]map[string]any, 0, len(efforts)+1)
+		for _, ef := range efforts {
+			typ := "default"
+			if strings.EqualFold(ef, currentEffort) && currentEffort != "" {
+				typ = "primary_filled"
+			}
+			ebtns = append(ebtns, cbButton(ef, typ, map[string]any{
+				"action": "switch_effort",
+				"botId":  botID,
+				"chatId": chatID,
+				"effort": ef,
+			}))
+		}
+		defEfTyp := "default"
+		if strings.TrimSpace(currentEffort) == "" {
+			defEfTyp = "primary_filled"
+		}
+		ebtns = append(ebtns, cbButton(tr("Default effort"), defEfTyp, map[string]any{
+			"action": "switch_effort",
+			"botId":  botID,
+			"chatId": chatID,
+			"effort": "",
+		}))
+		elems = appendButtonRows(elems, ebtns, 4)
+	}
+	return card20(cardTitle(botName, "", "", tr("Switch Model")), "blue", elems)
+}
+
 // BuildStagedAttachmentsCard 生成单聊纯附件暂存提示卡，等待用户补充指令或点击立即发送。
 func BuildStagedAttachmentsCard(botID, botName, batchID string, labels []string) string {
 	lines := []string{

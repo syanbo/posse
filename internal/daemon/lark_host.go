@@ -11,6 +11,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/lark"
+	"posse/internal/nativechat"
 	"posse/internal/store"
 	"posse/internal/userprofile"
 )
@@ -770,6 +771,19 @@ func (h larkHost) BotNames() []string {
 	return out
 }
 
+// BotRefs 返回带 ID 与名称的全局机器人列表（供飞书 `/bot` 按钮选择卡片使用）。
+func (h larkHost) BotRefs() []lark.BotRef {
+	rs, err := h.d.store.Bots()
+	if err != nil {
+		return nil
+	}
+	out := make([]lark.BotRef, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, lark.BotRef{ID: r.ID, Name: r.Name})
+	}
+	return out
+}
+
 func (h larkHost) AnswerQuestion(questionID, body string) error {
 	_, err := h.d.answerDiscussion(questionID, body, "lark-"+store.NewID(""))
 	return err
@@ -1106,4 +1120,327 @@ func (h larkHost) MarkBindingContext(bindingID, msgID string) error {
 
 func (h larkHost) MutateChatOverride(botID, chatID string, mutate func(*lark.ChatOverride)) (lark.BotConfig, error) {
 	return h.d.mutateLarkChatOverride(botID, chatID, mutate)
+}
+
+func (h larkHost) ListAgentModels(ctx context.Context, agentName string) []lark.ModelRef {
+	ag := agent.NormalizeName(agentName)
+	if ag == "" {
+		return nil
+	}
+	ml, ok := h.d.cachedAgentModels(ag)
+	if !ok || len(ml.Models) == 0 {
+		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ml = h.d.fetchAgentModels(qctx, ag, false)
+		cancel()
+	}
+	out := make([]lark.ModelRef, 0, len(ml.Models))
+	for _, m := range ml.Models {
+		// 保持各模型原样 Efforts：空切片表示该模型不支持思考档位，不可回填全局档位误导渲染。
+		out = append(out, lark.ModelRef{
+			ID:            m.ID,
+			Label:         m.Label,
+			Efforts:       append([]string(nil), m.Efforts...),
+			DefaultEffort: m.DefaultEffort,
+			Default:       m.Default,
+		})
+	}
+	return out
+}
+
+func (h larkHost) SwitchModel(b store.LarkBinding, model, effort string, effortOnly bool) (string, string, error) {
+	m, err := h.d.store.Member(b.MemberID)
+	if err != nil {
+		return "", "", err
+	}
+	targetModel := strings.TrimSpace(model)
+	targetEffort := strings.TrimSpace(effort)
+	if effortOnly {
+		targetModel = m.Model
+	}
+	if targetModel != "" || targetEffort != "" {
+		var catPtr *agent.ModelList
+		if ml, ok := h.d.cachedAgentModels(m.Agent); ok {
+			catPtr = &ml
+		} else {
+			qctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ml := h.d.fetchAgentModels(qctx, m.Agent, false)
+			cancel()
+			if len(ml.Models) > 0 || len(ml.Efforts) > 0 {
+				catPtr = &ml
+			}
+		}
+		// OpenCode 在默认模型下调思考档位需解析到目录默认模型，避免 ValidateModelWithCatalog 报未选模型。
+		if agent.NormalizeName(m.Agent) == "opencode" && targetModel == "" && targetEffort != "" && catPtr != nil && catPtr.DefaultModel != "" {
+			targetModel = catPtr.DefaultModel
+		}
+		if err := agent.ValidateModelWithCatalog(m.Agent, agent.Model{Name: targetModel, Effort: targetEffort}, catPtr); err != nil {
+			return "", "", err
+		}
+		// 默认模型（targetModel == ""）时 ValidateModelWithCatalog 直接放行，此处显式校验 targetEffort 合法性。
+		if targetModel == "" && targetEffort != "" {
+			if err := validateDefaultModelEffort(m.Agent, targetEffort, catPtr); err != nil {
+				return "", "", err
+			}
+		}
+	}
+	m.Model = targetModel
+	m.Effort = targetEffort
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return "", "", err
+	}
+	defer finish()
+	old, _, err := h.d.store.UpdateMemberApplyNow(m)
+	if err != nil {
+		return "", "", err
+	}
+	if old.Worker != "" {
+		h.d.perms.ClearTerminal(old.Worker)
+		h.d.destroyTerminal(old.Worker, 2*time.Second)
+	}
+	h.d.taskNotify()
+	return m.Model, m.Effort, nil
+}
+
+func validateDefaultModelEffort(agentName, effort string, cat *agent.ModelList) error {
+	var allowed []string
+	if cat != nil {
+		for _, opt := range cat.Models {
+			if (cat.DefaultModel != "" && strings.EqualFold(opt.ID, cat.DefaultModel)) || (cat.DefaultModel == "" && opt.Default) {
+				allowed = opt.Efforts
+				break
+			}
+		}
+		if len(allowed) == 0 && len(cat.Models) == 0 {
+			allowed = cat.Efforts
+		}
+	}
+	if len(allowed) == 0 && cat == nil {
+		allowed = agent.DefaultEfforts(agentName)
+	}
+	if len(allowed) == 0 {
+		return fmt.Errorf("default model for %s does not support reasoning effort", agentName)
+	}
+	for _, a := range allowed {
+		if strings.EqualFold(a, effort) {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid reasoning effort %q (allowed: %s)", effort, strings.Join(allowed, ", "))
+}
+
+func (h larkHost) CompactSession(b store.LarkBinding, instructions string) error {
+	if _, active := h.ActiveExecutionFor(b.DiscussionKey); active {
+		return errors.New("Wait for the active round to finish or run `/stop` before compacting.")
+	}
+	m, err := h.d.store.Member(b.MemberID)
+	if err != nil || m.Worker == "" {
+		return errors.New("No active session to compact.")
+	}
+	if q, qerr := h.d.store.MemberQueue(m.ID); qerr == nil {
+		for _, x := range q {
+			switch x.State {
+			case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecClaimed, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
+				return errors.New("Wait for the active round to finish or run `/stop` before compacting.")
+			}
+		}
+	}
+	s := h.d.liveSession(m.Worker)
+	if s == nil || !s.Running() {
+		return errors.New("No active session to compact.")
+	}
+	name := agent.NormalizeName(s.agentName())
+	if !slices.Contains(agent.Known, name) {
+		return errors.New("No active session to compact.")
+	}
+	st := s.Agent()
+	ready := st.Status == agent.StatusIdle || agent.Parked(st) || s.discussionReady()
+	if !ready && (st.Status == "" || st.Status == agent.StatusStarting) {
+		ready = nativechat.IdleEmptyInput(name, s.Screen())
+	}
+	if !ready {
+		return errors.New("Session is busy; try `/compact` again when idle.")
+	}
+	cmd := "/compact"
+	// 仅 Claude CLI 支持在 /compact 后附加保留指示，且单行化防止注入换行执行任意命令。
+	if name == "claude" {
+		if note := strings.Join(strings.Fields(strings.TrimSpace(instructions)), " "); note != "" {
+			cmd = "/compact " + note
+		}
+	}
+	if err := s.Inject([]byte(cmd)); err != nil {
+		return err
+	}
+	time.Sleep(150 * time.Millisecond)
+	prevTurn := s.markOSCTurnBegun()
+	if err := s.Inject([]byte("\r")); err != nil {
+		s.restoreOSCTurn(prevTurn)
+		return err
+	}
+	return nil
+}
+
+func (h larkHost) StatusExtras(b store.LarkBinding) lark.StatusExtras {
+	var out lark.StatusExtras
+	if m, err := h.d.store.Member(b.MemberID); err == nil {
+		alive := false
+		if m.Worker != "" {
+			if pct, ok, isAlive := h.d.liveSessionContextPct(m.Agent, m.Worker); isAlive {
+				alive = true
+				if ok {
+					out.ContextPct = &pct
+				}
+			}
+		}
+		// 仅在无存活 worker 时回退读取上一轮冻结快照；存活终端返回未知（如刚 /compact）时绝不回退旧值。
+		if !alive && out.ContextPct == nil {
+			if lastID, _, found := h.LatestExecutionForMember(b.DiscussionKey, b.MemberID); found {
+				if pct, ok := h.d.frozenExecContextPct(lastID); ok {
+					out.ContextPct = &pct
+				}
+			}
+		}
+		if q, err := h.d.store.MemberQueue(m.ID); err == nil {
+			for _, x := range q {
+				if x.State == store.ExecQueued || x.State == store.ExecHeld {
+					out.QueuedCount++
+				}
+			}
+		}
+	}
+	if origins, err := h.d.store.RunningTaskOriginsForDiscussion(b.DiscussionKey); err == nil {
+		out.RunningTasks = len(origins)
+	}
+	return out
+}
+
+func (h larkHost) RunningTasksForDiscussion(discKey string) []lark.RunningTaskRef {
+	origins, err := h.d.store.RunningTaskOriginsForDiscussion(discKey)
+	if err != nil || len(origins) == 0 {
+		return nil
+	}
+	out := make([]lark.RunningTaskRef, 0, len(origins))
+	for _, o := range origins {
+		tk, err := h.d.store.Task(o.TaskID)
+		if err != nil {
+			continue
+		}
+		out = append(out, lark.RunningTaskRef{
+			ID:        tk.ID,
+			Title:     tk.Title,
+			Agent:     tk.Agent,
+			Model:     tk.Model,
+			Status:    tk.Status,
+			CreatedAt: tk.CreatedAt,
+		})
+	}
+	return out
+}
+
+func (h larkHost) QueuedExecutions(b store.LarkBinding) []lark.QueuedExecRef {
+	q, err := h.d.store.MemberQueue(b.MemberID)
+	if err != nil || len(q) == 0 {
+		return nil
+	}
+	out := make([]lark.QueuedExecRef, 0, len(q))
+	for _, x := range q {
+		if x.State != store.ExecQueued && x.State != store.ExecHeld {
+			continue
+		}
+		snippet := ""
+		if msg, merr := h.d.store.DiscMessage(x.Message); merr == nil {
+			snippet = stripFeishuMetaHeader(msg.Body)
+		}
+		out = append(out, lark.QueuedExecRef{
+			ID:        x.ID,
+			State:     x.State,
+			CreatedAt: x.CreatedAt,
+			Snippet:   snippet,
+		})
+	}
+	return out
+}
+
+func stripFeishuMetaHeader(body string) string {
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	i := 0
+	for i < len(lines) {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(line, "[Feishu ") || strings.HasPrefix(line, "[Auto-triage") {
+			i++
+			continue
+		}
+		// 跳过多行群聊上下文块与引用块（直到遇到空行）
+		if strings.HasPrefix(line, "[Recent group messages") || strings.HasPrefix(line, "[Quoted message") {
+			i++
+			for i < len(lines) && strings.TrimSpace(lines[i]) != "" {
+				i++
+			}
+			continue
+		}
+		break
+	}
+	return strings.TrimSpace(strings.Join(lines[i:], "\n"))
+}
+
+func (h larkHost) ClearQueuedExecutions(b store.LarkBinding) (int, error) {
+	q, err := h.d.store.MemberQueue(b.MemberID)
+	if err != nil {
+		return 0, err
+	}
+	var targets []store.Execution
+	for _, x := range q {
+		if x.State == store.ExecQueued || x.State == store.ExecHeld {
+			targets = append(targets, x)
+		}
+	}
+	if len(targets) == 0 {
+		return 0, nil
+	}
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return 0, err
+	}
+	defer finish()
+	cleared := 0
+	for _, x := range targets {
+		ok, cerr := h.d.store.CancelExecution(x.ID)
+		if cerr != nil {
+			return cleared, cerr
+		}
+		if ok {
+			cleared++
+			h.d.larkOnExecFinished(x.Discussion, x.ID, store.ExecCancelled, "stopped by the user")
+		}
+	}
+	if cleared > 0 {
+		h.d.taskNotify()
+		h.d.discKick()
+	}
+	return cleared, nil
+}
+
+func (h larkHost) LatestExecutionForMember(discKey, memberID string) (string, string, bool) {
+	xs, err := h.d.store.Executions(discKey)
+	if err != nil {
+		return "", "", false
+	}
+	// Executions 已按 created_at, rowid 升序返回；跳过被合并到前序回合的 ExecMerged 记录，取最后一条属于该成员的执行。
+	var best store.Execution
+	found := false
+	for _, x := range xs {
+		if x.Member != memberID || x.State == store.ExecMerged {
+			continue
+		}
+		best = x
+		found = true
+	}
+	if !found {
+		return "", "", false
+	}
+	return best.ID, best.State, true
 }

@@ -148,6 +148,68 @@ type botDirectory interface {
 	BotNames() []string
 }
 
+// botListProvider 提供带 ID 与名称的全局机器人列表，供 `/bot` 渲染一键切换卡片。
+type botListProvider interface {
+	BotRefs() []BotRef
+}
+
+// QueuedExecRef 描述排队/挂起中的执行项，供 `/queue` 展示。
+type QueuedExecRef struct {
+	ID        string
+	State     string
+	CreatedAt time.Time
+	Snippet   string
+}
+
+// RunningTaskRef 描述当前讨论下在途的托管子任务，供 `/tasks` 展示。
+type RunningTaskRef struct {
+	ID        string
+	Title     string
+	Agent     string
+	Model     string
+	Status    string
+	CreatedAt time.Time
+}
+
+// StatusExtras 携带 `/status` 卡片的附加实时指标。
+type StatusExtras struct {
+	ContextPct   *int
+	QueuedCount  int
+	RunningTasks int
+}
+
+// modelController 由 Daemon 实现，供 `/model` 列出可选模型并切换当前会话模型或思考档位。
+type modelController interface {
+	ListAgentModels(ctx context.Context, agentName string) []ModelRef
+	SwitchModel(b store.LarkBinding, model, effort string, effortOnly bool) (newModel, newEffort string, err error)
+}
+
+// sessionCompactor 由 Daemon 实现，供 `/compact` 向空闲活跃会话发送压缩上下文指令。
+type sessionCompactor interface {
+	CompactSession(b store.LarkBinding, instructions string) error
+}
+
+// statusExtrasProvider 由 Daemon 实现，供 `/status` 补齐上下文占用、排队与子任务数。
+type statusExtrasProvider interface {
+	StatusExtras(b store.LarkBinding) StatusExtras
+}
+
+// runningTasksProvider 由 Daemon 实现，供 `/tasks` 列出当前讨论在途托管子任务。
+type runningTasksProvider interface {
+	RunningTasksForDiscussion(discKey string) []RunningTaskRef
+}
+
+// queueController 由 Daemon 实现，供 `/queue` 查看与清空排队中的轮次。
+type queueController interface {
+	QueuedExecutions(b store.LarkBinding) []QueuedExecRef
+	ClearQueuedExecutions(b store.LarkBinding) (int, error)
+}
+
+// latestExecutionFinder 由 Daemon 实现，供 `/retry` 查找当前成员最近一轮终态执行。
+type latestExecutionFinder interface {
+	LatestExecutionForMember(discKey, memberID string) (execID, state string, ok bool)
+}
+
 // terminalExecFinder 由 Daemon 实现，按 worker 终端找它正在执行的那一轮。
 type terminalExecFinder interface {
 	ExecutionForTerminal(termID string) (ExecSnap, bool)
@@ -1156,7 +1218,7 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	}
 	isOwner := !botSender && owner != "" && ev.SenderID == owner
 
-	// 快捷命令仅限人类用户触发：/agent、/ws、/new、/status、/stop、/mention、/bot、/help
+	// 快捷命令仅限人类用户触发：/help、/status、/stop、/retry、/tasks、/queue、/compact、/model、/agent、/ws、/new、/mention、/bot
 	if !botSender && strings.HasPrefix(body, "/") {
 		if g.handleCommand(ctx, bot, effBot, noMention, ev, topic, inThread, body, isOwner) {
 			return
@@ -1891,16 +1953,301 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 
 	switch cmd {
 	case "/help":
-		help := strings.Join([]string{
-			"`/agent [name]` — " + tr("Switch or pick the active Agent"),
-			"`/ws [name]` — " + tr("Switch or pick the active Workspace"),
-			"`/new` — " + tr("Start a fresh conversation"),
-			"`/status` — " + tr("Show current binding and active round"),
-			"`/stop` — " + tr("Stop the active round"),
-			"`/mention on|off` — " + tr("Require @mention or allow direct messages in this group"),
-			"`/bot [name|inherit]` — " + tr("Switch this chat to a global bot, or back to the app default"),
-		}, "\n")
-		g.replyNotice(ctx, bot, msgID, inThread, bot.Name+" — "+tr("Commands"), "blue", help)
+		canTrigger := isOwner || bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID)
+		var common []string
+		common = append(common, "`/status` — "+tr("Show current binding and active round"))
+		if canTrigger {
+			common = append(common,
+				"`/stop` — "+tr("Stop the active round"),
+				"`/retry` — "+tr("Retry the last failed or stopped round"),
+				"`/tasks` — "+tr("Show running background subtasks"),
+				"`/queue` — "+tr("Show queued rounds"),
+			)
+		}
+		var sections []string
+		sections = append(sections, "**"+tr("Common commands")+"**\n"+strings.Join(common, "\n"))
+		if isOwner {
+			var admin []string
+			admin = append(admin,
+				"`/compact [instructions]` — "+tr("Compact the current session context"),
+				"`/model [name] [effort]` — "+tr("Switch or pick the active model and effort"),
+			)
+			if bot.TargetBotID == "" {
+				admin = append(admin, "`/agent [name]` — "+tr("Switch or pick the active Agent"))
+			}
+			admin = append(admin,
+				"`/ws [name]` — "+tr("Switch or pick the active Workspace"),
+				"`/bot [name|inherit]` — "+tr("Switch this chat to a global bot, or back to the app default"),
+				"`/new` — "+tr("Start a fresh conversation"),
+				"`/queue clear` — "+tr("Clear queued rounds"),
+			)
+			if ev.ChatType == "group" {
+				admin = append(admin, "`/mention on|off|allowlist` — "+tr("Require @mention or allow direct messages in this group"))
+			}
+			sections = append(sections, "**"+tr("Admin commands (owner only)")+"**\n"+strings.Join(admin, "\n"))
+		}
+		g.replyNotice(ctx, bot, msgID, inThread, bot.Name+" — "+tr("Commands"), "blue", strings.Join(sections, "\n\n"))
+		return true
+
+	case "/compact":
+		if !isOwner {
+			return true
+		}
+		compactor, ok := g.host.(sessionCompactor)
+		if !ok {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Compact is not supported in this environment."))
+			return true
+		}
+		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
+		if err != nil {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No active session to compact."))
+			return true
+		}
+		if _, active := g.host.ActiveExecutionFor(binding.DiscussionKey); active {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Wait for the active round to finish or run `/stop` before compacting."))
+			return true
+		}
+		if err := compactor.CompactSession(binding, rest); err != nil {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr(err.Error()))
+			return true
+		}
+		g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Sent `/compact` to the active session."))
+		return true
+
+	case "/model":
+		if !isOwner {
+			return true
+		}
+		mc, ok := g.host.(modelController)
+		if !ok {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Model switching is not supported in this environment."))
+			return true
+		}
+		binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, bot.Name, isOwner)
+		if err != nil {
+			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
+			return true
+		}
+		models := mc.ListAgentModels(ctx, binding.Agent)
+		if rest == "" {
+			var curModel, curEffort string
+			if mm, mok := g.host.(interface {
+				MemberModel(memberID string) (string, string, bool)
+			}); mok {
+				curModel, curEffort, _ = mm.MemberModel(binding.MemberID)
+			}
+			card := BuildModelPickerCard(bot.ID, bot.Name, ev.ChatID, binding.Agent, curModel, curEffort, models)
+			_, _ = g.client.ReplyCard(ctx, bot.Profile, msgID, inThread, card)
+			return true
+		}
+		parts := strings.Fields(rest)
+		if len(parts) > 2 {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Usage: `/model [name] [effort]` or `/model default`"))
+			return true
+		}
+		targetModel, targetEffort, effortOnly := "", "", false
+		if len(parts) == 1 {
+			arg := parts[0]
+			if strings.EqualFold(arg, "default") || strings.EqualFold(arg, "reset") {
+				targetModel, targetEffort = "", ""
+			} else if isKnownEffortToken(arg) && !matchesModelID(models, arg) {
+				targetEffort = strings.ToLower(arg)
+				effortOnly = true
+			} else {
+				targetModel = arg
+			}
+		} else {
+			if !strings.EqualFold(parts[0], "default") && !strings.EqualFold(parts[0], "reset") {
+				targetModel = parts[0]
+			}
+			if !strings.EqualFold(parts[1], "default") && !strings.EqualFold(parts[1], "reset") {
+				targetEffort = strings.ToLower(parts[1])
+			}
+		}
+		newModel, newEffort, serr := mc.SwitchModel(binding, targetModel, targetEffort, effortOnly)
+		if serr != nil {
+			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", serr.Error())
+			return true
+		}
+		disp := formatStatusModelDisplay(newModel, newEffort)
+		g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", fmt.Sprintf("%s: `%s`", tr("Switched model to"), disp))
+		return true
+
+	case "/tasks":
+		if !isOwner && !bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID) {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to view this group's tasks."))
+			return true
+		}
+		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
+		if err != nil {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No running background subtasks."))
+			return true
+		}
+		tp, ok := g.host.(runningTasksProvider)
+		if !ok {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No running background subtasks."))
+			return true
+		}
+		tasks := tp.RunningTasksForDiscussion(binding.DiscussionKey)
+		if len(tasks) == 0 {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No running background subtasks."))
+			return true
+		}
+		lines := make([]string, 0, len(tasks))
+		for i, tk := range tasks {
+			elapsed := ""
+			if !tk.CreatedAt.IsZero() {
+				elapsed = FormatDuration(time.Since(tk.CreatedAt))
+			}
+			title := strings.ReplaceAll(oneLine(tk.Title, 60), "`", "'")
+			if title == "" {
+				title = tk.ID
+			}
+			meta := FormatModelLabel(tk.Agent, tk.Model, "")
+			parts := []string{fmt.Sprintf("%d. `%s` **%s**", i+1, tk.ID, title)}
+			if meta != "" {
+				parts = append(parts, meta)
+			}
+			if elapsed != "" {
+				parts = append(parts, elapsed)
+			}
+			lines = append(lines, strings.Join(parts, " · "))
+		}
+		g.replyNotice(ctx, bot, msgID, inThread, bot.Name+" — "+tr("Running subtasks"), "blue", strings.Join(lines, "\n"))
+		return true
+
+	case "/retry":
+		if !isOwner && !bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID) {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to retry this round."))
+			return true
+		}
+		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
+		if err != nil {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No previous round to retry."))
+			return true
+		}
+		if _, active := g.host.ActiveExecutionFor(binding.DiscussionKey); active {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("An active round is running; wait for it to finish or run `/stop` first."))
+			return true
+		}
+		finder, ok := g.host.(latestExecutionFinder)
+		if !ok {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No previous round to retry."))
+			return true
+		}
+		lastID, lastState, found := finder.LatestExecutionForMember(binding.DiscussionKey, binding.MemberID)
+		if !found || lastID == "" {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No previous round to retry."))
+			return true
+		}
+		switch lastState {
+		case store.ExecFailed, store.ExecInterrupted, store.ExecStopped, store.ExecCancelled:
+		case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecClaimed, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("An active round is running; wait for it to finish or run `/stop` first."))
+			return true
+		default:
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("The last round already succeeded; nothing to retry."))
+			return true
+		}
+		newID, rerr := g.host.RetryExecution(lastID)
+		if rerr != nil {
+			if errors.Is(rerr, store.ErrArchived) || strings.Contains(strings.ToLower(rerr.Error()), "archived") {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("This conversation was archived by /new; send a new message instead."))
+			} else if errors.Is(rerr, store.ErrRetried) {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("This execution has already been retried."))
+			} else {
+				g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", rerr.Error())
+			}
+			return true
+		}
+		if newID != "" {
+			g.attachRetryProgressCard(ctx, rawBot, ev.ChatID, lastID, newID, msgID, msgID, topic)
+		}
+		return true
+
+	case "/queue":
+		sub := strings.ToLower(strings.TrimSpace(rest))
+		if sub == "clear" {
+			if !isOwner {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Only the Posse owner can clear the queue."))
+				return true
+			}
+			binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
+			if err != nil {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No queued rounds."))
+				return true
+			}
+			qc, ok := g.host.(queueController)
+			if !ok {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No queued rounds."))
+				return true
+			}
+			n, cerr := qc.ClearQueuedExecutions(binding)
+			if cerr != nil {
+				g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", cerr.Error())
+				return true
+			}
+			if n == 0 {
+				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No queued rounds."))
+				return true
+			}
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", fmt.Sprintf("%s: %d", tr("Cleared queued rounds"), n))
+			return true
+		}
+		if !isOwner && !bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID) {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to view this group's queue."))
+			return true
+		}
+		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
+		if err != nil {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No queued rounds."))
+			return true
+		}
+		qc, ok := g.host.(queueController)
+		if !ok {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No queued rounds."))
+			return true
+		}
+		items := qc.QueuedExecutions(binding)
+		if len(items) == 0 {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No queued rounds."))
+			return true
+		}
+		const maxShown = 10
+		shown := items
+		if len(shown) > maxShown {
+			shown = shown[:maxShown]
+		}
+		lines := make([]string, 0, len(shown)+1)
+		g.mu.Lock()
+		briefs := g.promptBriefs
+		for i, q := range shown {
+			wait := ""
+			if !q.CreatedAt.IsZero() {
+				wait = FormatDuration(time.Since(q.CreatedAt))
+			}
+			rawSnip := ""
+			if briefs != nil {
+				rawSnip = briefs[q.ID]
+			}
+			if rawSnip == "" {
+				rawSnip = q.Snippet
+			}
+			snip := strings.ReplaceAll(oneLine(rawSnip, 60), "`", "'")
+			parts := []string{fmt.Sprintf("%d. `%s`", i+1, q.ID)}
+			if snip != "" {
+				parts = append(parts, snip)
+			}
+			if wait != "" {
+				parts = append(parts, wait)
+			}
+			lines = append(lines, strings.Join(parts, " · "))
+		}
+		g.mu.Unlock()
+		if len(items) > maxShown {
+			lines = append(lines, fmt.Sprintf("… (+%d)", len(items)-maxShown))
+		}
+		g.replyNotice(ctx, bot, msgID, inThread, bot.Name+" — "+tr("Queued rounds"), "blue", strings.Join(lines, "\n"))
 		return true
 
 	case "/agent":
@@ -2011,9 +2358,15 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("This command only applies to group chats."))
 			return true
 		}
+		curMentionLabel := formatMentionMode(ev.ChatType, bot.EffectiveNoMentionPolicy())
 		arg := strings.ToLower(strings.TrimSpace(rest))
-		if arg != "on" && arg != "off" {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Usage: `/mention on` or `/mention off`"))
+		if arg == "" {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey",
+				fmt.Sprintf("**%s**: `%s`\n%s", tr("Current mode"), curMentionLabel, tr("Usage: `/mention on`, `/mention off`, or `/mention allowlist`")))
+			return true
+		}
+		if arg != "on" && arg != "off" && arg != "allowlist" {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Usage: `/mention on`, `/mention off`, or `/mention allowlist`"))
 			return true
 		}
 		updater, ok := g.host.(chatOverrideUpdater)
@@ -2021,21 +2374,40 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", tr("Group overrides are not supported."))
 			return true
 		}
-		wantNoMention := arg == "off"
+		hasAllowlist := len(bot.NoMentionAllowlist) > 0
+		if ov, ok := rawBot.ChatOverrideOf(ev.ChatID); ok && len(ov.NoMentionAllowlist) > 0 {
+			hasAllowlist = true
+		}
+		if arg == "allowlist" && !hasAllowlist {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No no-mention allowlist configured for this group; add entries in Posse first."))
+			return true
+		}
 		if _, err := updater.MutateChatOverride(rawBot.ID, ev.ChatID, func(c *ChatOverride) {
-			c.NoMention = wantNoMention
-			if wantNoMention {
+			switch arg {
+			case "off":
+				c.NoMention = true
 				c.NoMentionPolicy = NoMentionAll
-			} else {
+			case "allowlist":
+				c.NoMention = true
+				c.NoMentionPolicy = NoMentionAllowlist
+			default:
+				c.NoMention = false
 				c.NoMentionPolicy = NoMentionOff
 			}
 		}); err != nil {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 			return true
 		}
-		if wantNoMention {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Direct mode enabled for this group (no @mention needed)."))
-		} else {
+		switch arg {
+		case "off":
+			msg := tr("Direct mode enabled for this group (no @mention needed).")
+			if hasAllowlist {
+				msg += "\n" + tr("Tip: this group has a no-mention allowlist; run `/mention allowlist` to switch back.")
+			}
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", msg)
+		case "allowlist":
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Allowlist mode enabled (only owner and allowlisted senders skip @mention)."))
+		default:
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("This group now requires @mention to trigger."))
 		}
 		return true
@@ -2051,6 +2423,18 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			return true
 		}
 		if rest == "" {
+			if lp, lok := g.host.(botListProvider); lok {
+				refs := lp.BotRefs()
+				if len(refs) > 0 {
+					curBotID := ""
+					if ov, ovOK := rawBot.ChatOverrideOf(ev.ChatID); ovOK {
+						curBotID = ov.TargetBotID
+					}
+					card := BuildBotPickerCard(rawBot.ID, bot.Name, ev.ChatID, curBotID, rawBot.TargetBotID, refs)
+					_, _ = g.client.ReplyCard(ctx, bot.Profile, msgID, inThread, card)
+					return true
+				}
+			}
 			names := bots.BotNames()
 			list := tr("No global bots yet; create one in Posse first.")
 			if len(names) > 0 {
@@ -2082,10 +2466,11 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		return true
 
 	case "/status":
-		mentionMode := tr("Required")
-		if ev.ChatType != "group" || noMention {
-			mentionMode = tr("Direct (no @)")
+		mentionPolicy := bot.EffectiveNoMentionPolicy()
+		if ev.ChatType == "group" && mentionPolicy == NoMentionOff && noMention {
+			mentionPolicy = NoMentionAll
 		}
+		mentionMode := formatMentionMode(ev.ChatType, mentionPolicy)
 		roleState := tr("Inherited")
 		if bot.TargetBotID != "" {
 			roleState = bot.TargetBotID
@@ -2101,20 +2486,9 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 				roleState = tr("Custom")
 			}
 		}
-		formatStatusModel := func(model, effort string) string {
-			model = strings.TrimSpace(model)
-			effort = strings.TrimSpace(effort)
-			if model == "" && effort == "" {
-				return tr("Agent default")
-			}
-			if model == "" {
-				return fmt.Sprintf("%s (%s)", tr("Agent default"), effort)
-			}
-			return FormatModelLabel("", model, effort)
-		}
 		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
 		if err != nil {
-			modelDisplay := formatStatusModel(bot.Model, bot.Effort)
+			modelDisplay := formatStatusModelDisplay(bot.Model, bot.Effort)
 			lines := []string{
 				fmt.Sprintf("**%s**: `%s`", tr("Chat ID"), ev.ChatID),
 				fmt.Sprintf("**%s**: `%s`", tr("Agent"), bot.Agent),
@@ -2141,7 +2515,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		if !memberFound && binding.Agent == bot.Agent {
 			mModel, mEffort = bot.Model, bot.Effort
 		}
-		modelDisplay := formatStatusModel(mModel, mEffort)
+		modelDisplay := formatStatusModelDisplay(mModel, mEffort)
 		lines := []string{
 			fmt.Sprintf("**%s**: `%s`", tr("Chat ID"), ev.ChatID),
 			fmt.Sprintf("**%s**: `%s`", tr("Agent"), binding.Agent),
@@ -2159,8 +2533,69 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		if snap, ok := g.host.ActiveExecutionFor(binding.DiscussionKey); ok {
 			lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Active round"), snap.State))
 		}
+		if ep, ok := g.host.(statusExtrasProvider); ok {
+			extras := ep.StatusExtras(binding)
+			if extras.ContextPct != nil {
+				pct := *extras.ContextPct
+				if pct < 0 {
+					pct = 0
+				} else if pct > 100 {
+					pct = 100
+				}
+				lines = append(lines, fmt.Sprintf("**%s**: `%d%%`", tr("Context"), pct))
+			}
+			if extras.QueuedCount > 0 {
+				lines = append(lines, fmt.Sprintf("**%s**: `%d %s`", tr("Queue"), extras.QueuedCount, tr("queued")))
+			}
+			if extras.RunningTasks > 0 {
+				lines = append(lines, fmt.Sprintf("**%s**: `%d %s`", tr("Subtasks"), extras.RunningTasks, tr("running")))
+			}
+		}
 		g.replyNotice(ctx, bot, msgID, inThread, bot.Name+" — "+tr("Status"), "blue", strings.Join(lines, "\n"))
 		return true
+	}
+	return false
+}
+
+func formatStatusModelDisplay(model, effort string) string {
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+	if model == "" && effort == "" {
+		return tr("Agent default")
+	}
+	if model == "" {
+		return fmt.Sprintf("%s (%s)", tr("Agent default"), effort)
+	}
+	return FormatModelLabel("", model, effort)
+}
+
+func formatMentionMode(chatType, policy string) string {
+	if chatType != "group" {
+		return tr("Direct (no @)")
+	}
+	switch policy {
+	case NoMentionAll:
+		return tr("Direct (no @)")
+	case NoMentionAllowlist:
+		return tr("Allowlist (no @)")
+	default:
+		return tr("Required")
+	}
+}
+
+func isKnownEffortToken(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return true
+	}
+	return false
+}
+
+func matchesModelID(models []ModelRef, token string) bool {
+	for _, m := range models {
+		if strings.EqualFold(m.ID, token) || strings.EqualFold(m.Label, token) {
+			return true
+		}
 	}
 	return false
 }
@@ -2296,67 +2731,7 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 				g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("This execution has already been retried."))
 			}
 		} else if newID != "" && ev.MessageID != "" {
-			if snap, ok := g.host.ExecutionSnapshot(newID); ok {
-				effBot, _ := bot.EffectiveForChat(ev.ChatID)
-				isGroup := true
-				if binding, berr := g.host.BindingByDiscussion(snap.Discussion); berr == nil {
-					isGroup = binding.ChatType == "group"
-					effBot, _ = bot.EffectiveForChat(binding.ChatID)
-				}
-				inThread := isGroup && topic != ""
-				if !inThread {
-					topic = ""
-				}
-				prevExecID := g.queuedBehindExecID(snap.Discussion, newID)
-				agentLabel := FormatModelLabel(snap.Agent, snap.Model, snap.Effort)
-				retryName := execCardTitle(effBot.Name, snap)
-				cardJSON := BuildProgressCard(effBot.ID, retryName, agentLabel, snap.Workspace, newID, tr("Queued"), "0s", "", "", "", 0, prevExecID)
-				// 重试保留原失败结果卡不覆盖，新建一张进度卡，避免指向原结果卡的引用跳到下一轮。
-				var cardMsgID string
-				var sendErr error
-				replyTarget := origReplyTo
-				if replyTarget == "" {
-					replyTarget = ev.MessageID
-				}
-				if replyTarget != "" {
-					cardMsgID, sendErr = g.client.ReplyCard(ctx, bot.Profile, replyTarget, inThread, cardJSON)
-				}
-				if sendErr != nil || cardMsgID == "" {
-					cardMsgID, sendErr = g.client.SendCard(ctx, bot.Profile, ev.ChatID, cardJSON)
-					if sendErr == nil && cardMsgID != "" {
-						inThread = false
-						topic = ""
-					}
-				}
-				if sendErr != nil || cardMsgID == "" {
-					log.Printf("lark bot %s: send retry progress card: %v", bot.Name, sendErr)
-					return
-				}
-				rootID := ""
-				if inThread {
-					rootID = replyTarget
-				}
-				g.markChatInterleaved(ev.ChatID, topic, rootID, newID)
-				_ = g.host.SaveCard(store.LarkCard{
-					Kind: "exec", RefID: newID, BotID: bot.ID, ChatID: ev.ChatID,
-					ReplyTo: origReplyTo, ThreadID: topic, CardMsgID: cardMsgID, DiscussionKey: snap.Discussion, Status: "active",
-				})
-				g.mu.Lock()
-				retryBrief := ""
-				if g.promptBriefs != nil {
-					retryBrief = g.promptBriefs[val["execId"]]
-					if retryBrief != "" {
-						g.promptBriefs[newID] = retryBrief
-					}
-				}
-				g.activeCards[newID] = &activeCard{
-					botID: bot.ID, profile: bot.Profile, botName: retryName,
-					execID: newID, chatID: ev.ChatID, topic: topic, rootID: rootID,
-					replyTo: origReplyTo, inThread: inThread, cardMsgID: cardMsgID,
-					promptBrief: retryBrief, lastJSON: cardJSON,
-				}
-				g.mu.Unlock()
-			}
+			g.attachRetryProgressCard(ctx, bot, ev.ChatID, val["execId"], newID, ev.MessageID, origReplyTo, topic)
 		}
 
 	case "result_action":
@@ -2428,6 +2803,86 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 			_ = g.client.PatchCard(ctx, effBot.Profile, ev.MessageID, card)
 		}
 
+	case "switch_bot":
+		if !isOwner {
+			return
+		}
+		chatID := val["chatId"]
+		effBot, _ := bot.EffectiveForChat(chatID)
+		updater, ok := g.host.(chatOverrideUpdater)
+		if !ok {
+			if ev.MessageID != "" {
+				card := BuildNoticeCard(tr("Error"), "red", tr("Group overrides are not supported."))
+				_ = g.client.PatchCard(ctx, effBot.Profile, ev.MessageID, card)
+			}
+			return
+		}
+		targetBotID := strings.TrimSpace(val["targetBotId"])
+		targetName := ""
+		if targetBotID != "" {
+			if bots, bok := g.host.(botDirectory); bok {
+				id, name, rerr := bots.ResolveBot(targetBotID)
+				if rerr != nil {
+					if ev.MessageID != "" {
+						card := BuildNoticeCard(tr("Error"), "red", rerr.Error())
+						_ = g.client.PatchCard(ctx, effBot.Profile, ev.MessageID, card)
+					}
+					return
+				}
+				targetBotID, targetName = id, name
+			}
+		}
+		if _, err := updater.MutateChatOverride(bot.ID, chatID, func(c *ChatOverride) {
+			c.TargetBotID = targetBotID
+		}); err != nil {
+			if ev.MessageID != "" {
+				card := BuildNoticeCard(tr("Error"), "red", err.Error())
+				_ = g.client.PatchCard(ctx, effBot.Profile, ev.MessageID, card)
+			}
+			return
+		}
+		if ev.MessageID != "" {
+			msg := tr("This chat now uses the app's default bot; takes effect on next message.")
+			if targetBotID != "" {
+				if targetName == "" {
+					targetName = targetBotID
+				}
+				msg = fmt.Sprintf("%s: `%s`", tr("Switched bot to"), targetName)
+			}
+			card := BuildNoticeCard(effBot.Name, "green", msg)
+			_ = g.client.PatchCard(ctx, effBot.Profile, ev.MessageID, card)
+		}
+
+	case "switch_model", "switch_effort":
+		if !isOwner {
+			return
+		}
+		chatID := val["chatId"]
+		effBot, _ := bot.EffectiveForChat(chatID)
+		mc, ok := g.host.(modelController)
+		if !ok {
+			return
+		}
+		binding, err := g.host.ActiveBinding(bot.ID, chatID)
+		if err != nil {
+			if ev.MessageID != "" {
+				card := BuildNoticeCard(effBot.Name, "grey", tr("This picker has expired; run the command again."))
+				_ = g.client.PatchCard(ctx, effBot.Profile, ev.MessageID, card)
+			}
+			return
+		}
+		effortOnly := action == "switch_effort"
+		newModel, newEffort, serr := mc.SwitchModel(binding, val["model"], val["effort"], effortOnly)
+		if ev.MessageID != "" {
+			if serr != nil {
+				card := BuildNoticeCard(tr("Error"), "red", serr.Error())
+				_ = g.client.PatchCard(ctx, effBot.Profile, ev.MessageID, card)
+			} else {
+				card := BuildNoticeCard(effBot.Name, "green", fmt.Sprintf("%s: `%s`", tr("Switched model to"), formatStatusModelDisplay(newModel, newEffort)))
+				_ = g.client.PatchCard(ctx, effBot.Profile, ev.MessageID, card)
+			}
+		}
+
 	case "staged_send":
 		batch, denied := g.findAndRemoveStaged(bot.ID, val["batchId"], ev.OperatorID, isOwner)
 		if denied {
@@ -2473,6 +2928,72 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 		}
 		g.closeStagedCardWithFallback(ctx, batch, "cancelled", ev.MessageID)
 	}
+}
+
+// attachRetryProgressCard 为重试产生的新轮次挂上独立进度卡（保留原失败结果卡不覆盖），供 `exec_retry` 按钮与 `/retry` 共用。
+func (g *Gateway) attachRetryProgressCard(ctx context.Context, bot BotConfig, chatID, origExecID, newID, fallbackReplyTo, origReplyTo, topic string) {
+	snap, ok := g.host.ExecutionSnapshot(newID)
+	if !ok {
+		return
+	}
+	effBot, _ := bot.EffectiveForChat(chatID)
+	isGroup := true
+	if binding, berr := g.host.BindingByDiscussion(snap.Discussion); berr == nil {
+		isGroup = binding.ChatType == "group"
+		effBot, _ = bot.EffectiveForChat(binding.ChatID)
+	}
+	inThread := isGroup && topic != ""
+	if !inThread {
+		topic = ""
+	}
+	prevExecID := g.queuedBehindExecID(snap.Discussion, newID)
+	agentLabel := FormatModelLabel(snap.Agent, snap.Model, snap.Effort)
+	retryName := execCardTitle(effBot.Name, snap)
+	cardJSON := BuildProgressCard(effBot.ID, retryName, agentLabel, snap.Workspace, newID, tr("Queued"), "0s", "", "", "", 0, prevExecID)
+	var cardMsgID string
+	var sendErr error
+	replyTarget := origReplyTo
+	if replyTarget == "" {
+		replyTarget = fallbackReplyTo
+	}
+	if replyTarget != "" {
+		cardMsgID, sendErr = g.client.ReplyCard(ctx, effBot.Profile, replyTarget, inThread, cardJSON)
+	}
+	if sendErr != nil || cardMsgID == "" {
+		cardMsgID, sendErr = g.client.SendCard(ctx, effBot.Profile, chatID, cardJSON)
+		if sendErr == nil && cardMsgID != "" {
+			inThread = false
+			topic = ""
+		}
+	}
+	if sendErr != nil || cardMsgID == "" {
+		log.Printf("lark bot %s: send retry progress card: %v", effBot.Name, sendErr)
+		return
+	}
+	rootID := ""
+	if inThread {
+		rootID = replyTarget
+	}
+	g.markChatInterleaved(chatID, topic, rootID, newID)
+	_ = g.host.SaveCard(store.LarkCard{
+		Kind: "exec", RefID: newID, BotID: bot.ID, ChatID: chatID,
+		ReplyTo: origReplyTo, ThreadID: topic, CardMsgID: cardMsgID, DiscussionKey: snap.Discussion, Status: "active",
+	})
+	g.mu.Lock()
+	retryBrief := ""
+	if g.promptBriefs != nil {
+		retryBrief = g.promptBriefs[origExecID]
+		if retryBrief != "" {
+			g.promptBriefs[newID] = retryBrief
+		}
+	}
+	g.activeCards[newID] = &activeCard{
+		botID: bot.ID, profile: effBot.Profile, botName: retryName,
+		execID: newID, chatID: chatID, topic: topic, rootID: rootID,
+		replyTo: origReplyTo, inThread: inThread, cardMsgID: cardMsgID,
+		promptBrief: retryBrief, lastJSON: cardJSON,
+	}
+	g.mu.Unlock()
 }
 
 const maxCachedResultBodies = 256
