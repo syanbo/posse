@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,6 +91,39 @@ func skillRenameCommand(agentName string) string {
 
 func canSkillRename(term terminalInfo, canWrite bool) bool {
 	return canWrite && term.Agent != "" && term.Running && !term.Parked && !term.Lost
+}
+
+// canSkillRenameTerm 在基础终端状态之外，结合 posse-rename 技能的启停与同步状态决定是否展示右键重命名项（策略 1：未启用/缺失时隐藏）。
+func (a *app) canSkillRenameTerm(term terminalInfo, canWrite bool) bool {
+	if !canSkillRename(term, canWrite) {
+		return false
+	}
+	return a.posseRenameAvailable(term.Agent)
+}
+
+// posseRenameAvailable 报告当前会话 Agent 是否具备可用的 posse-rename 技能。
+// 远端主机不按本机目录隐藏；用户自建同名（Taken）仍保持可用；显式关闭或已确认缺失时隐藏。
+func (a *app) posseRenameAvailable(agentName string) bool {
+	if a.remoteHost() {
+		return true
+	}
+	owner := a.windowOwner()
+	if slices.Contains(owner.posseSkills.st.Taken, skills.RenameSkill) {
+		return true
+	}
+	if owner.posseSkillDisabled(skills.RenameSkill) {
+		return false
+	}
+	if !owner.posseSkills.read {
+		return true
+	}
+	if slices.Contains(owner.posseSkills.st.Missing, skills.RenameSkill) {
+		return false
+	}
+	if agent.NormalizeName(agentName) == "claude" && owner.state.PosseSyncClaudeOff && homeDir != "" && !skills.HasSkillForAgent(homeDir, skills.RenameSkill, "claude") {
+		return false
+	}
+	return true
 }
 
 type pendingSkillRename struct {
@@ -239,8 +273,16 @@ func (a *app) renameWithSkill(m locales.Messages, term terminalInfo) {
 		return
 	}
 	w, liveTerm := a.findTerminal(term.ID)
-	if liveTerm == nil || !canSkillRename(*liveTerm, r.canWrite()) {
+	if liveTerm == nil || !a.canSkillRenameTerm(*liveTerm, r.canWrite()) {
 		clearPendingForTerm(term.ID)
+		return
+	}
+	// 本机会话发送前做一次实时磁盘检测，防止外部手动删除 SKILL.md 后向终端发送失效命令。
+	if !a.remoteHost() && a.windowOwner().posseSkills.read && homeDir != "" && !skills.HasSkillForAgent(homeDir, skills.RenameSkill, liveTerm.Agent) {
+		clearPendingForTerm(term.ID)
+		a.err = m.TabRenameSkillMissing()
+		a.windowOwner().readPosseSkills()
+		a.markDirty()
 		return
 	}
 	if liveTerm.AgentState != nil && liveTerm.AgentState.Status == agent.StatusWaiting {

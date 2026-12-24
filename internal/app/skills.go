@@ -99,19 +99,20 @@ func (a *app) dialogOpenCondSig(isOpen func() bool, onClose func()) *ui.Signal[b
 
 // skillsView 是技能页的状态。
 type skillsView struct {
-	visible    bool
-	loading    bool
-	req        int // 每次扫描加一，过时的结果不要
-	cat        skills.Catalog
-	loaded     bool
-	sel        string // 选中技能的真实目录
-	reveal     bool   // 方向键换了选中：下一帧把它滚进视野
-	list       *ui.ListElement[skillCatalogRow, string]
-	listScroll *ui.ScrollState
-	query      string
-	agent      int // 0 全部，其余是 skills.Agents[agent-1] 用得上的
-	byUse      int // 列表排序：0 按名字，1 按用量（多的在前）
-	page       int // 0 技能，1 MCP
+	visible           bool
+	loading           bool
+	req               int // 每次扫描加一，过时的结果不要
+	cat               skills.Catalog
+	loaded            bool
+	sel               string // 选中技能的真实目录
+	pendingSelectName string // 从设置页跳转来时，待扫描完成后定位的技能名
+	reveal            bool   // 方向键换了选中：下一帧把它滚进视野
+	list              *ui.ListElement[skillCatalogRow, string]
+	listScroll        *ui.ScrollState
+	query             string
+	agent             int // 0 全部，其余是 skills.Agents[agent-1] 用得上的
+	byUse             int // 列表排序：0 按名字，1 按用量（多的在前）
+	page              int // 0 技能，1 MCP
 
 	reader         skillReaderView
 	tree           skillTreeView
@@ -211,6 +212,16 @@ func (a *app) scanSkills() {
 			s.cat, s.loaded, s.loading = cat, true, false
 			s.tree.rescan(cat.Skills)
 			a.rescanSkillDocuments(cat.Skills)
+			if s.pendingSelectName != "" {
+				want := s.pendingSelectName
+				s.pendingSelectName = ""
+				for _, sk := range cat.Skills {
+					if sk.Name == want && sk.Scope != skills.ScopeProject {
+						a.selectSkillDetail(sk)
+						break
+					}
+				}
+			}
 			if len(cat.Issues) == 0 {
 				s.issues = false
 			}
@@ -629,6 +640,10 @@ func (a *app) skillDetail(sk skills.Skill) {
 		if sk.Description != "" {
 			bodyText(sk.Description, style.LineHeight(1.55)).Selectable()
 		}
+		if sk.Meta.PluginID != "" {
+			pluginTitle := a.pluginDisplayNameByID(sk.Meta.PluginID, isChineseLocale())
+			smallText(m.SkillsPluginManagedNote(pluginTitle), style.Palette.TextMuted, style.LineHeight(1.45))
+		}
 		a.skillDetailActions(sk)
 	})
 	if a.skills.stats != nil {
@@ -663,42 +678,62 @@ func (a *app) skillDetailActions(sk skills.Skill) {
 			})
 		}
 		bundled := listScope(sk) == scopePosse
-		if bundled {
+		pluginManaged := sk.Meta.PluginID != ""
+		switch {
+		case pluginManaged:
+			skillDetailButton(iconOpen, m.SkillsManageInPlugins(), style.Palette.Accent).Key("skill-act-plugin-settings").OnClick(func() {
+				a.openSettingsRoute(settingsRoutePlugins)
+			})
+		case bundled:
 			if slices.Contains(a.posseSkills.st.Outdated, sk.Name) {
 				skillDetailButton(iconFetch, m.SkillsUpdate(), style.Palette.Accent).Key("skill-act-posse-update").OnClick(func() {
-					a.installPosseSkills(m)
+					a.togglePosseCoreSkill(sk.Name, true)
+				})
+			}
+			skillDetailButton(iconSettings, m.SkillsManageInBuiltin(), style.Palette.Text).Key("skill-act-builtin-settings").OnClick(func() {
+				a.openSettingsRoute(settingsRouteBuiltinSkills)
+			})
+			skillDetailButton(iconTrash, m.SkillsDisableAndRemove(), style.Palette.Danger).Key("skill-act-posse-disable").OnClick(func() {
+				body := m.SkillsPosseDisableBody()
+				if sk.Name == skills.RenameSkill {
+					body = m.SkillsPosseRenameDisableBody()
+				}
+				a.confirm(m.SkillsPosseDisableConfirm(sk.Name), body, m.SkillsDisableAndRemove(), func() {
+					a.togglePosseCoreSkill(sk.Name, false)
+				})
+				a.markDirty()
+			})
+		default:
+			if sk.Source != "" {
+				color := style.Palette.Text
+				if a.skills.updates.HasUpdate(sk) {
+					color = style.Palette.Accent
+				}
+				skillDetailButton(iconFetch, m.SkillsUpdate(), color).Key("skill-act-update").OnClick(func() {
+					args, err := skills.UpdateArgs([]string{sk.Name}, true)
+					if err != nil {
+						a.err = errtext.Text(err)
+						a.markDirty()
+					} else {
+						a.askSkillCommand(m, m.SkillsUpdateConfirm(sk.Name), m.SkillsUpdateBody(sk.Source), skills.ShellLine(args), a.skillsWorkspace(), false)
+						if a.skillRun.open {
+							a.skillRun.anyWS = true
+						}
+						a.markDirty()
+					}
+				})
+			}
+			if sk.Source != "" {
+				skillDetailButton(iconTrash, m.CommonDelete(), style.Palette.Danger).Key("skill-act-remove").OnClick(func() {
+					a.askSkillRemove(m, sk, a.skillsWorkspace(), true)
+					a.markDirty()
+				})
+			} else if sk.Scope == skills.ScopeUser {
+				skillDetailButton(iconTrash, m.CommonMoveToTrash(), style.Palette.Danger).Key("skill-act-trash").OnClick(func() {
+					a.askTrashSkill(m, sk)
 					a.markDirty()
 				})
 			}
-		} else if sk.Source != "" {
-			color := style.Palette.Text
-			if a.skills.updates.HasUpdate(sk) {
-				color = style.Palette.Accent
-			}
-			skillDetailButton(iconFetch, m.SkillsUpdate(), color).Key("skill-act-update").OnClick(func() {
-				args, err := skills.UpdateArgs([]string{sk.Name}, true)
-				if err != nil {
-					a.err = errtext.Text(err)
-					a.markDirty()
-				} else {
-					a.askSkillCommand(m, m.SkillsUpdateConfirm(sk.Name), m.SkillsUpdateBody(sk.Source), skills.ShellLine(args), a.skillsWorkspace(), false)
-					if a.skillRun.open {
-						a.skillRun.anyWS = true
-					}
-					a.markDirty()
-				}
-			})
-		}
-		if sk.Source != "" {
-			skillDetailButton(iconTrash, m.CommonDelete(), style.Palette.Danger).Key("skill-act-remove").OnClick(func() {
-				a.askSkillRemove(m, sk, a.skillsWorkspace(), true)
-				a.markDirty()
-			})
-		} else if sk.Scope == skills.ScopeUser {
-			skillDetailButton(iconTrash, m.CommonMoveToTrash(), style.Palette.Danger).Key("skill-act-trash").OnClick(func() {
-				a.askTrashSkill(m, sk)
-				a.markDirty()
-			})
 		}
 	})
 }

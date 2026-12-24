@@ -51758,3 +51758,775 @@ func PluginsUpdatesFound(count int) string {
 func (msgs Messages) PluginsUpdatesFound(count int) string {
 	return Catalog.Format(msgs.locale, "pluginsUpdatesFound", map[string]any{"count": count})
 }
+
+// SettingsTabBuiltinSkills says "Built-in Skills"
+// in the language the app shows.
+//
+// Sidebar tab label for Built-in Skills in Settings.
+func SettingsTabBuiltinSkills() string {
+	return Catalog.Say("settingsTabBuiltinSkills", nil)
+}
+
+// SettingsTabBuiltinSkills says "Built-in Skills"
+// in the language of msgs.
+//
+// Sidebar tab label for Built-in Skills in Settings.
+func (msgs Messages) SettingsTabBuiltinSkills() string {
+	return Catalog.Format(msgs.locale, "settingsTabBuiltinSkills", nil)
+}
+
+// BuiltinSkillsCoreTitle says "Posse Core Skills"
+// in the language the app shows.
+//
+// Section title for Posse core built-in skills in Settings > Built-in
+// Skills.
+func BuiltinSkillsCoreTitle() string {
+	return Catalog.Say("builtinSkillsCoreTitle", nil)
+}
+
+// BuiltinSkillsCoreTitle says "Posse Core Skills"
+// in the language of msgs.
+//
+// Section title for Posse core built-in skills in Settings > Built-in
+// Skills.
+func (msgs Messages) BuiltinSkillsCoreTitle() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsCoreTitle", nil)
+}
+
+// BuiltinSkillsCoreNote says "Disabled skills are remembered and will not be reinstalled automatically on updates. Re-enabling takes effect in new …"
+// in the language the app shows.
+//
+// Footnote under the Posse Core Skills section.
+func BuiltinSkillsCoreNote() string {
+	return Catalog.Say("builtinSkillsCoreNote", nil)
+}
+
+// BuiltinSkillsCoreNote says "Disabled skills are remembered and will not be reinstalled automatically on updates. Re-enabling takes effect in new …"
+// in the language of msgs.
+//
+// Footnote under the Posse Core Skills section.
+func (msgs Messages) BuiltinSkillsCoreNote() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsCoreNote", nil)
+}
+
+// BuiltinSkillsOpenBoard says "Open Skills"
+// in the language the app shows.
+//
+// Button label to open the Skills view in the main window.
+func BuiltinSkillsOpenBoard() string {
+	return Catalog.Say("builtinSkillsOpenBoard", nil)
+}
+
+// BuiltinSkillsOpenBoard says "Open Skills"
+// in the language of msgs.
+//
+// Button label to open the Skills view in the main window.
+func (msgs Messages) BuiltinSkillsOpenBoard() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsOpenBoard", nil)
+}
+
+// BuiltinSkillsFixAll says "Update / Repair All"
+// in the language the app shows.
+//
+// Button label to install, update, or repair all enabled Posse core skills.
+func BuiltinSkillsFixAll() string {
+	return Catalog.Say("builtinSkillsFixAll", nil)
+}
+
+// BuiltinSkillsFixAll says "Update / Repair All"
+// in the language of msgs.
+//
+// Button label to install, update, or repair all enabled Posse core skills.
+func (msgs Messages) BuiltinSkillsFixAll() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsFixAll", nil)
+}
+
+// BuiltinSkillsTriggerAuto says "Auto"
+// in the language the app shows.
+//
+// Badge label indicating an agent can invoke this skill automatically.
+func BuiltinSkillsTriggerAuto() string {
+	return Catalog.Say("builtinSkillsTriggerAuto", nil)
+}
+
+// BuiltinSkillsTriggerAuto says "Auto"
+// in the language of msgs.
+//
+// Badge label indicating an agent can invoke this skill automatically.
+func (msgs Messages) BuiltinSkillsTriggerAuto() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsTriggerAuto", nil)
+}
+
+// BuiltinSkillsTriggerManual says "Manual"
+// in the language the app shows.
+//
+// Badge label indicating this skill is invoked manually by the user.
+func BuiltinSkillsTriggerManual() string {
+	return Catalog.Say("builtinSkillsTriggerManual", nil)
+}
+
+// BuiltinSkillsTriggerManual says "Manual"
+// in the language of msgs.
+//
+// Badge label indicating this skill is invoked manually by the user.
+func (msgs Messages) BuiltinSkillsTriggerManual() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsTriggerManual", nil)
+}
+
+// BuiltinSkillsBindContextMenu says "Session Menu"
+// in the language the app shows.
+//
+// Badge label indicating posse-rename is bound to the session context menu.
+func BuiltinSkillsBindContextMenu() string {
+	return Catalog.Say("builtinSkillsBindContextMenu", nil)
+}
+
+// BuiltinSkillsBindContextMenu says "Session Menu"
+// in the language of msgs.
+//
+// Badge label indicating posse-rename is bound to the session context menu.
+func (msgs Messages) BuiltinSkillsBindContextMenu() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsBindContextMenu", nil)
+}
+
+// BuiltinSkillsStatusSynced says "Synced"
+// in the language the app shows.
+//
+// Status badge for a synced Posse core skill.
+func BuiltinSkillsStatusSynced() string {
+	return Catalog.Say("builtinSkillsStatusSynced", nil)
+}
+
+// BuiltinSkillsStatusSynced says "Synced"
+// in the language of msgs.
+//
+// Status badge for a synced Posse core skill.
+func (msgs Messages) BuiltinSkillsStatusSynced() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsStatusSynced", nil)
+}
+
+// BuiltinSkillsStatusDisabled says "Disabled"
+// in the language the app shows.
+//
+// Status badge for a disabled Posse core skill.
+func BuiltinSkillsStatusDisabled() string {
+	return Catalog.Say("builtinSkillsStatusDisabled", nil)
+}
+
+// BuiltinSkillsStatusDisabled says "Disabled"
+// in the language of msgs.
+//
+// Status badge for a disabled Posse core skill.
+func (msgs Messages) BuiltinSkillsStatusDisabled() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsStatusDisabled", nil)
+}
+
+// BuiltinSkillsStatusOutdated says "Update available"
+// in the language the app shows.
+//
+// Status badge for an outdated Posse core skill.
+func BuiltinSkillsStatusOutdated() string {
+	return Catalog.Say("builtinSkillsStatusOutdated", nil)
+}
+
+// BuiltinSkillsStatusOutdated says "Update available"
+// in the language of msgs.
+//
+// Status badge for an outdated Posse core skill.
+func (msgs Messages) BuiltinSkillsStatusOutdated() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsStatusOutdated", nil)
+}
+
+// BuiltinSkillsStatusTaken says "Custom"
+// in the language the app shows.
+//
+// Status badge when a user-managed skill has the same name as a Posse core
+// skill.
+func BuiltinSkillsStatusTaken() string {
+	return Catalog.Say("builtinSkillsStatusTaken", nil)
+}
+
+// BuiltinSkillsStatusTaken says "Custom"
+// in the language of msgs.
+//
+// Status badge when a user-managed skill has the same name as a Posse core
+// skill.
+func (msgs Messages) BuiltinSkillsStatusTaken() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsStatusTaken", nil)
+}
+
+// BuiltinSkillsStatusMissing says "Missing"
+// in the language the app shows.
+//
+// Status badge when an enabled Posse core skill file is missing on disk.
+func BuiltinSkillsStatusMissing() string {
+	return Catalog.Say("builtinSkillsStatusMissing", nil)
+}
+
+// BuiltinSkillsStatusMissing says "Missing"
+// in the language of msgs.
+//
+// Status badge when an enabled Posse core skill file is missing on disk.
+func (msgs Messages) BuiltinSkillsStatusMissing() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsStatusMissing", nil)
+}
+
+// BuiltinSkillsTakenHint says "Using your custom skill with the same name. Posse will not overwrite or remove it."
+// in the language the app shows.
+//
+// Hint text shown when a user-managed skill shadows a Posse core skill.
+func BuiltinSkillsTakenHint() string {
+	return Catalog.Say("builtinSkillsTakenHint", nil)
+}
+
+// BuiltinSkillsTakenHint says "Using your custom skill with the same name. Posse will not overwrite or remove it."
+// in the language of msgs.
+//
+// Hint text shown when a user-managed skill shadows a Posse core skill.
+func (msgs Messages) BuiltinSkillsTakenHint() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsTakenHint", nil)
+}
+
+// BuiltinSkillsMissingHint says "SKILL.md is missing on disk. Click Restore to sync it again."
+// in the language the app shows.
+//
+// Hint text shown when an enabled Posse core skill is missing on disk.
+func BuiltinSkillsMissingHint() string {
+	return Catalog.Say("builtinSkillsMissingHint", nil)
+}
+
+// BuiltinSkillsMissingHint says "SKILL.md is missing on disk. Click Restore to sync it again."
+// in the language of msgs.
+//
+// Hint text shown when an enabled Posse core skill is missing on disk.
+func (msgs Messages) BuiltinSkillsMissingHint() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsMissingHint", nil)
+}
+
+// BuiltinSkillsRestore says "Restore"
+// in the language the app shows.
+//
+// Button label to restore a missing Posse core skill.
+func BuiltinSkillsRestore() string {
+	return Catalog.Say("builtinSkillsRestore", nil)
+}
+
+// BuiltinSkillsRestore says "Restore"
+// in the language of msgs.
+//
+// Button label to restore a missing Posse core skill.
+func (msgs Messages) BuiltinSkillsRestore() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsRestore", nil)
+}
+
+// BuiltinSkillsTasksDesc says "Dispatch work to other Agent terminals, coordinate in parallel, and merge worktrees via posse task."
+// in the language the app shows.
+//
+// Short description for the posse-tasks built-in skill.
+func BuiltinSkillsTasksDesc() string {
+	return Catalog.Say("builtinSkillsTasksDesc", nil)
+}
+
+// BuiltinSkillsTasksDesc says "Dispatch work to other Agent terminals, coordinate in parallel, and merge worktrees via posse task."
+// in the language of msgs.
+//
+// Short description for the posse-tasks built-in skill.
+func (msgs Messages) BuiltinSkillsTasksDesc() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsTasksDesc", nil)
+}
+
+// BuiltinSkillsRenameDesc says "Name the current session (MMDD｜type｜summary) via /posse-rename and the session context menu (hides the menu item …"
+// in the language the app shows.
+//
+// Short description for the posse-rename built-in skill.
+func BuiltinSkillsRenameDesc() string {
+	return Catalog.Say("builtinSkillsRenameDesc", nil)
+}
+
+// BuiltinSkillsRenameDesc says "Name the current session (MMDD｜type｜summary) via /posse-rename and the session context menu (hides the menu item …"
+// in the language of msgs.
+//
+// Short description for the posse-rename built-in skill.
+func (msgs Messages) BuiltinSkillsRenameDesc() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsRenameDesc", nil)
+}
+
+// BuiltinSkillsLearnDesc says "Turn reusable session lessons into reviewable proposals for role MEMORY.md, SOUL.md, or AGENTS.md."
+// in the language the app shows.
+//
+// Short description for the posse-learn built-in skill.
+func BuiltinSkillsLearnDesc() string {
+	return Catalog.Say("builtinSkillsLearnDesc", nil)
+}
+
+// BuiltinSkillsLearnDesc says "Turn reusable session lessons into reviewable proposals for role MEMORY.md, SOUL.md, or AGENTS.md."
+// in the language of msgs.
+//
+// Short description for the posse-learn built-in skill.
+func (msgs Messages) BuiltinSkillsLearnDesc() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsLearnDesc", nil)
+}
+
+// BuiltinSkillsCLIDesc says "Operate workspaces, discussions, bots, schedules, Feishu bridges, and remote hosts via posse CLI."
+// in the language the app shows.
+//
+// Short description for the posse-cli built-in skill.
+func BuiltinSkillsCLIDesc() string {
+	return Catalog.Say("builtinSkillsCLIDesc", nil)
+}
+
+// BuiltinSkillsCLIDesc says "Operate workspaces, discussions, bots, schedules, Feishu bridges, and remote hosts via posse CLI."
+// in the language of msgs.
+//
+// Short description for the posse-cli built-in skill.
+func (msgs Messages) BuiltinSkillsCLIDesc() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsCLIDesc", nil)
+}
+
+// BuiltinSkillsSyncTitle says "Sync Target Directories"
+// in the language the app shows.
+//
+// Section title for built-in skill sync target directories.
+func BuiltinSkillsSyncTitle() string {
+	return Catalog.Say("builtinSkillsSyncTitle", nil)
+}
+
+// BuiltinSkillsSyncTitle says "Sync Target Directories"
+// in the language of msgs.
+//
+// Section title for built-in skill sync target directories.
+func (msgs Messages) BuiltinSkillsSyncTitle() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsSyncTitle", nil)
+}
+
+// BuiltinSkillsSyncNote says "When enabled, Posse maintains relative symlinks pointing to ~/.agents/skills."
+// in the language the app shows.
+//
+// Footnote under the Sync Target Directories section.
+func BuiltinSkillsSyncNote() string {
+	return Catalog.Say("builtinSkillsSyncNote", nil)
+}
+
+// BuiltinSkillsSyncNote says "When enabled, Posse maintains relative symlinks pointing to ~/.agents/skills."
+// in the language of msgs.
+//
+// Footnote under the Sync Target Directories section.
+func (msgs Messages) BuiltinSkillsSyncNote() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsSyncNote", nil)
+}
+
+// BuiltinSkillsSyncSharedTitle says "Standard Shared Directory"
+// in the language the app shows.
+//
+// Row title for the standard ~/.agents/skills directory.
+func BuiltinSkillsSyncSharedTitle() string {
+	return Catalog.Say("builtinSkillsSyncSharedTitle", nil)
+}
+
+// BuiltinSkillsSyncSharedTitle says "Standard Shared Directory"
+// in the language of msgs.
+//
+// Row title for the standard ~/.agents/skills directory.
+func (msgs Messages) BuiltinSkillsSyncSharedTitle() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsSyncSharedTitle", nil)
+}
+
+// BuiltinSkillsSyncPrimaryBadge says "Primary"
+// in the language the app shows.
+//
+// Badge marking ~/.agents/skills as the primary skill directory.
+func BuiltinSkillsSyncPrimaryBadge() string {
+	return Catalog.Say("builtinSkillsSyncPrimaryBadge", nil)
+}
+
+// BuiltinSkillsSyncPrimaryBadge says "Primary"
+// in the language of msgs.
+//
+// Badge marking ~/.agents/skills as the primary skill directory.
+func (msgs Messages) BuiltinSkillsSyncPrimaryBadge() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsSyncPrimaryBadge", nil)
+}
+
+// BuiltinSkillsSyncSharedNote says "Read directly by Codex, Cursor, Grok, OpenCode, and other standard Agents."
+// in the language the app shows.
+//
+// Description for the standard ~/.agents/skills directory.
+func BuiltinSkillsSyncSharedNote() string {
+	return Catalog.Say("builtinSkillsSyncSharedNote", nil)
+}
+
+// BuiltinSkillsSyncSharedNote says "Read directly by Codex, Cursor, Grok, OpenCode, and other standard Agents."
+// in the language of msgs.
+//
+// Description for the standard ~/.agents/skills directory.
+func (msgs Messages) BuiltinSkillsSyncSharedNote() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsSyncSharedNote", nil)
+}
+
+// BuiltinSkillsSyncDefaultOn says "Default On"
+// in the language the app shows.
+//
+// Status label indicating the primary directory is always enabled.
+func BuiltinSkillsSyncDefaultOn() string {
+	return Catalog.Say("builtinSkillsSyncDefaultOn", nil)
+}
+
+// BuiltinSkillsSyncDefaultOn says "Default On"
+// in the language of msgs.
+//
+// Status label indicating the primary directory is always enabled.
+func (msgs Messages) BuiltinSkillsSyncDefaultOn() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsSyncDefaultOn", nil)
+}
+
+// BuiltinSkillsSyncSymlinkBadge says "Symlink"
+// in the language the app shows.
+//
+// Badge marking a relative symlink target directory.
+func BuiltinSkillsSyncSymlinkBadge() string {
+	return Catalog.Say("builtinSkillsSyncSymlinkBadge", nil)
+}
+
+// BuiltinSkillsSyncSymlinkBadge says "Symlink"
+// in the language of msgs.
+//
+// Badge marking a relative symlink target directory.
+func (msgs Messages) BuiltinSkillsSyncSymlinkBadge() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsSyncSymlinkBadge", nil)
+}
+
+// BuiltinSkillsPluginTitle says "Plugin Built-in Skills"
+// in the language the app shows.
+//
+// Section title listing built-in skills provided by enabled plugins.
+func BuiltinSkillsPluginTitle() string {
+	return Catalog.Say("builtinSkillsPluginTitle", nil)
+}
+
+// BuiltinSkillsPluginTitle says "Plugin Built-in Skills"
+// in the language of msgs.
+//
+// Section title listing built-in skills provided by enabled plugins.
+func (msgs Messages) BuiltinSkillsPluginTitle() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsPluginTitle", nil)
+}
+
+// BuiltinSkillsManagePlugins says "Manage in Plugins"
+// in the language the app shows.
+//
+// Link button label jumping from Built-in Skills to Plugins settings.
+func BuiltinSkillsManagePlugins() string {
+	return Catalog.Say("builtinSkillsManagePlugins", nil)
+}
+
+// BuiltinSkillsManagePlugins says "Manage in Plugins"
+// in the language of msgs.
+//
+// Link button label jumping from Built-in Skills to Plugins settings.
+func (msgs Messages) BuiltinSkillsManagePlugins() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsManagePlugins", nil)
+}
+
+// BuiltinSkillsPluginEmpty says "No enabled plugins provide built-in skills."
+// in the language the app shows.
+//
+// Empty state text when no enabled plugin provides built-in skills.
+func BuiltinSkillsPluginEmpty() string {
+	return Catalog.Say("builtinSkillsPluginEmpty", nil)
+}
+
+// BuiltinSkillsPluginEmpty says "No enabled plugins provide built-in skills."
+// in the language of msgs.
+//
+// Empty state text when no enabled plugin provides built-in skills.
+func (msgs Messages) BuiltinSkillsPluginEmpty() string {
+	return Catalog.Format(msgs.locale, "builtinSkillsPluginEmpty", nil)
+}
+
+// PluginsSkillSingle says "Skill · {name}"
+// in the language the app shows.
+//
+// Chip label for a plugin that bundles a single skill.
+func PluginsSkillSingle(name string) string {
+	return Catalog.Say("pluginsSkillSingle", map[string]any{"name": name})
+}
+
+// PluginsSkillSingle says "Skill · {name}"
+// in the language of msgs.
+//
+// Chip label for a plugin that bundles a single skill.
+func (msgs Messages) PluginsSkillSingle(name string) string {
+	return Catalog.Format(msgs.locale, "pluginsSkillSingle", map[string]any{"name": name})
+}
+
+// PluginsSkillSingleAvail says "Includes Skill · {name}"
+// in the language the app shows.
+//
+// Chip label for an uninstalled official plugin that bundles a single
+// skill.
+func PluginsSkillSingleAvail(name string) string {
+	return Catalog.Say("pluginsSkillSingleAvail", map[string]any{"name": name})
+}
+
+// PluginsSkillSingleAvail says "Includes Skill · {name}"
+// in the language of msgs.
+//
+// Chip label for an uninstalled official plugin that bundles a single
+// skill.
+func (msgs Messages) PluginsSkillSingleAvail(name string) string {
+	return Catalog.Format(msgs.locale, "pluginsSkillSingleAvail", map[string]any{"name": name})
+}
+
+// PluginsSkillCount says "{count, plural, one {1 Skill} other {# Skills}}"
+// in the language the app shows.
+//
+// Aggregated chip label for a plugin that bundles multiple skills.
+func PluginsSkillCount(count int) string {
+	return Catalog.Say("pluginsSkillCount", map[string]any{"count": count})
+}
+
+// PluginsSkillCount says "{count, plural, one {1 Skill} other {# Skills}}"
+// in the language of msgs.
+//
+// Aggregated chip label for a plugin that bundles multiple skills.
+func (msgs Messages) PluginsSkillCount(count int) string {
+	return Catalog.Format(msgs.locale, "pluginsSkillCount", map[string]any{"count": count})
+}
+
+// PluginsSkillCountAvail says "{count, plural, one {Includes 1 Skill} other {Includes # Skills}}"
+// in the language the app shows.
+//
+// Aggregated chip label for an uninstalled plugin that bundles multiple
+// skills.
+func PluginsSkillCountAvail(count int) string {
+	return Catalog.Say("pluginsSkillCountAvail", map[string]any{"count": count})
+}
+
+// PluginsSkillCountAvail says "{count, plural, one {Includes 1 Skill} other {Includes # Skills}}"
+// in the language of msgs.
+//
+// Aggregated chip label for an uninstalled plugin that bundles multiple
+// skills.
+func (msgs Messages) PluginsSkillCountAvail(count int) string {
+	return Catalog.Format(msgs.locale, "pluginsSkillCountAvail", map[string]any{"count": count})
+}
+
+// PluginsSkillSyncedTip says "Synced to Agent skill directories. Click to inspect in Skills."
+// in the language the app shows.
+//
+// Tooltip for an enabled plugin skill chip.
+func PluginsSkillSyncedTip() string {
+	return Catalog.Say("pluginsSkillSyncedTip", nil)
+}
+
+// PluginsSkillSyncedTip says "Synced to Agent skill directories. Click to inspect in Skills."
+// in the language of msgs.
+//
+// Tooltip for an enabled plugin skill chip.
+func (msgs Messages) PluginsSkillSyncedTip() string {
+	return Catalog.Format(msgs.locale, "pluginsSkillSyncedTip", nil)
+}
+
+// PluginsSkillDisabledTip says "Plugin is disabled. Enable the plugin to sync this skill."
+// in the language the app shows.
+//
+// Tooltip for a disabled plugin skill chip.
+func PluginsSkillDisabledTip() string {
+	return Catalog.Say("pluginsSkillDisabledTip", nil)
+}
+
+// PluginsSkillDisabledTip says "Plugin is disabled. Enable the plugin to sync this skill."
+// in the language of msgs.
+//
+// Tooltip for a disabled plugin skill chip.
+func (msgs Messages) PluginsSkillDisabledTip() string {
+	return Catalog.Format(msgs.locale, "pluginsSkillDisabledTip", nil)
+}
+
+// PluginsSkillInstallTip says "Synced to Agent skill directories after installing this plugin."
+// in the language the app shows.
+//
+// Tooltip for an uninstalled plugin skill chip.
+func PluginsSkillInstallTip() string {
+	return Catalog.Say("pluginsSkillInstallTip", nil)
+}
+
+// PluginsSkillInstallTip says "Synced to Agent skill directories after installing this plugin."
+// in the language of msgs.
+//
+// Tooltip for an uninstalled plugin skill chip.
+func (msgs Messages) PluginsSkillInstallTip() string {
+	return Catalog.Format(msgs.locale, "pluginsSkillInstallTip", nil)
+}
+
+// PluginsViewSkills says "View Built-in Skills"
+// in the language the app shows.
+//
+// Context menu action in a plugin row to inspect its built-in skills.
+func PluginsViewSkills() string {
+	return Catalog.Say("pluginsViewSkills", nil)
+}
+
+// PluginsViewSkills says "View Built-in Skills"
+// in the language of msgs.
+//
+// Context menu action in a plugin row to inspect its built-in skills.
+func (msgs Messages) PluginsViewSkills() string {
+	return Catalog.Format(msgs.locale, "pluginsViewSkills", nil)
+}
+
+// PluginsThemesCount says "{count, plural, one {1 Theme} other {# Themes}}"
+// in the language the app shows.
+//
+// Chip label for themes contributed by a plugin.
+func PluginsThemesCount(count int) string {
+	return Catalog.Say("pluginsThemesCount", map[string]any{"count": count})
+}
+
+// PluginsThemesCount says "{count, plural, one {1 Theme} other {# Themes}}"
+// in the language of msgs.
+//
+// Chip label for themes contributed by a plugin.
+func (msgs Messages) PluginsThemesCount(count int) string {
+	return Catalog.Format(msgs.locale, "pluginsThemesCount", map[string]any{"count": count})
+}
+
+// TabRenameSkillMissing says "posse-rename skill is not installed. Enable or restore it in Settings > Built-in Skills."
+// in the language the app shows.
+//
+// Error banner shown when triggering /posse-rename but the skill file is
+// missing on disk.
+func TabRenameSkillMissing() string {
+	return Catalog.Say("tabRenameSkillMissing", nil)
+}
+
+// TabRenameSkillMissing says "posse-rename skill is not installed. Enable or restore it in Settings > Built-in Skills."
+// in the language of msgs.
+//
+// Error banner shown when triggering /posse-rename but the skill file is
+// missing on disk.
+func (msgs Messages) TabRenameSkillMissing() string {
+	return Catalog.Format(msgs.locale, "tabRenameSkillMissing", nil)
+}
+
+// SkillsManageInBuiltin says "Manage in Settings"
+// in the language the app shows.
+//
+// Button label in the Skills view to open Settings > Built-in Skills.
+func SkillsManageInBuiltin() string {
+	return Catalog.Say("skillsManageInBuiltin", nil)
+}
+
+// SkillsManageInBuiltin says "Manage in Settings"
+// in the language of msgs.
+//
+// Button label in the Skills view to open Settings > Built-in Skills.
+func (msgs Messages) SkillsManageInBuiltin() string {
+	return Catalog.Format(msgs.locale, "skillsManageInBuiltin", nil)
+}
+
+// SkillsManageInPlugins says "Manage in Plugins"
+// in the language the app shows.
+//
+// Button label in the Skills view to open Settings > Plugins for a
+// plugin-managed skill.
+func SkillsManageInPlugins() string {
+	return Catalog.Say("skillsManageInPlugins", nil)
+}
+
+// SkillsManageInPlugins says "Manage in Plugins"
+// in the language of msgs.
+//
+// Button label in the Skills view to open Settings > Plugins for a
+// plugin-managed skill.
+func (msgs Messages) SkillsManageInPlugins() string {
+	return Catalog.Format(msgs.locale, "skillsManageInPlugins", nil)
+}
+
+// SkillsPluginManagedNote says "Managed by plugin \"{plugin}\". Disable or remove the plugin to remove this skill."
+// in the language the app shows.
+//
+// Explanatory text shown in the Skills view for a skill managed by a Posse
+// plugin.
+func SkillsPluginManagedNote(plugin string) string {
+	return Catalog.Say("skillsPluginManagedNote", map[string]any{"plugin": plugin})
+}
+
+// SkillsPluginManagedNote says "Managed by plugin \"{plugin}\". Disable or remove the plugin to remove this skill."
+// in the language of msgs.
+//
+// Explanatory text shown in the Skills view for a skill managed by a Posse
+// plugin.
+func (msgs Messages) SkillsPluginManagedNote(plugin string) string {
+	return Catalog.Format(msgs.locale, "skillsPluginManagedNote", map[string]any{"plugin": plugin})
+}
+
+// SkillsDisableAndRemove says "Disable & Remove"
+// in the language the app shows.
+//
+// Button label in the Skills view to disable and remove a Posse core
+// built-in skill.
+func SkillsDisableAndRemove() string {
+	return Catalog.Say("skillsDisableAndRemove", nil)
+}
+
+// SkillsDisableAndRemove says "Disable & Remove"
+// in the language of msgs.
+//
+// Button label in the Skills view to disable and remove a Posse core
+// built-in skill.
+func (msgs Messages) SkillsDisableAndRemove() string {
+	return Catalog.Format(msgs.locale, "skillsDisableAndRemove", nil)
+}
+
+// SkillsPosseDisableConfirm says "Disable and remove {name}?"
+// in the language the app shows.
+//
+// Confirmation title before disabling and removing a Posse core built-in
+// skill.
+func SkillsPosseDisableConfirm(name string) string {
+	return Catalog.Say("skillsPosseDisableConfirm", map[string]any{"name": name})
+}
+
+// SkillsPosseDisableConfirm says "Disable and remove {name}?"
+// in the language of msgs.
+//
+// Confirmation title before disabling and removing a Posse core built-in
+// skill.
+func (msgs Messages) SkillsPosseDisableConfirm(name string) string {
+	return Catalog.Format(msgs.locale, "skillsPosseDisableConfirm", map[string]any{"name": name})
+}
+
+// SkillsPosseDisableBody says "Posse will remember this choice and will not reinstall it on future updates."
+// in the language the app shows.
+//
+// Confirmation body before disabling and removing a Posse core built-in
+// skill.
+func SkillsPosseDisableBody() string {
+	return Catalog.Say("skillsPosseDisableBody", nil)
+}
+
+// SkillsPosseDisableBody says "Posse will remember this choice and will not reinstall it on future updates."
+// in the language of msgs.
+//
+// Confirmation body before disabling and removing a Posse core built-in
+// skill.
+func (msgs Messages) SkillsPosseDisableBody() string {
+	return Catalog.Format(msgs.locale, "skillsPosseDisableBody", nil)
+}
+
+// SkillsPosseRenameDisableBody says "Session context menus will hide the /posse-rename action. Posse will remember this choice and will not reinstall it o…"
+// in the language the app shows.
+//
+// Confirmation body before disabling and removing the posse-rename skill.
+func SkillsPosseRenameDisableBody() string {
+	return Catalog.Say("skillsPosseRenameDisableBody", nil)
+}
+
+// SkillsPosseRenameDisableBody says "Session context menus will hide the /posse-rename action. Posse will remember this choice and will not reinstall it o…"
+// in the language of msgs.
+//
+// Confirmation body before disabling and removing the posse-rename skill.
+func (msgs Messages) SkillsPosseRenameDisableBody() string {
+	return Catalog.Format(msgs.locale, "skillsPosseRenameDisableBody", nil)
+}

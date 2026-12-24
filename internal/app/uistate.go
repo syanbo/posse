@@ -14,97 +14,100 @@ import (
 // uiState 是只有界面关心的状态，存在 $POSSE_HOME/ui.json：放进常驻进程要改协议，
 // 而重启常驻进程会断掉所有终端。
 type uiState struct {
-	AndroidMirrors       map[string]json.RawMessage `json:"androidMirrors,omitempty"`
-	AndroidDockWidth     float32                    `json:"androidDockWidth,omitempty"`     // 最右侧 Android 停靠栏的宽度，0 表示默认
-	SurfaceDockWidth     float32                    `json:"surfaceDockWidth,omitempty"`     // 最右侧通用设备停靠栏的宽度，0 表示默认（兼容回退 AndroidDockWidth）
-	Selected             string                     `json:"selected,omitempty"`             // 侧栏上次选中的一项，下次打开时选回来
-	ProjectOrder         []string                   `json:"projectOrder,omitempty"`         // 侧栏里项目的顺序，拖动调整
-	RightPanel           string                     `json:"rightPanel,omitempty"`           // 右侧开着的浮层面板：panelUsage、panelImages、panelCheat 或空
-	FilesPanel           bool                       `json:"filesPanel,omitempty"`           // 旧版不分项目的文件栏开关，读到后记到当前项目上
-	FilesPanelWidth      float32                    `json:"filesPanelWidth,omitempty"`      // 文件栏的宽度，0 表示默认
-	FilesPanelHistory    bool                       `json:"filesPanelHistory,omitempty"`    // 旧版：文件栏顶上选的是"历史"，读到后换成 FilesPanelTab
-	FilesPanelTab        string                     `json:"filesPanelTab,omitempty"`        // 文件栏顶上选的页签：tabHistory、tabSkills，空是"文件"
-	SkillsPanelSub       int                        `json:"skillsPanelSub,omitempty"`       // 文件栏第 3 页签的子分段：0 技能、1 指令、2 记忆
-	FilesPanelShared     bool                       `json:"filesPanelShared,omitempty"`     // 文件栏开关所有项目共用（记在 FilesPanelOn），不按项目记
-	DoubleShift          bool                       `json:"doubleShift,omitempty"`          // 双击 ⇧ 打开随处搜索
-	FilesPanelOn         bool                       `json:"filesPanelOn,omitempty"`         // 共用时文件栏开着
-	SidebarHidden        bool                       `json:"sidebarHidden,omitempty"`        // 左边的侧栏收起了
-	SessionButtonsHidden bool                       `json:"sessionButtonsHidden,omitempty"` // 终端右上角的会话按钮收成了右边缘的把手
-	SidebarWidth         float32                    `json:"sidebarWidth,omitempty"`         // 侧栏的宽度，0 表示默认
-	ProjectMetaHidden    bool                       `json:"projectMetaHidden,omitempty"`    // 侧栏的项目行不显示分支和路径，只留名字
-	SidebarGroup         string                     `json:"sidebarGroup,omitempty"`         // 侧栏的看法：空是按项目，sidebarByStatus 是运行中的会话平铺
-	CollapsedSections    []string                   `json:"collapsedSections,omitempty"`    // 工作台侧栏收起的项目（含草稿项目）ID
-	GroupChatsCollapsed  bool                       `json:"groupChatsCollapsed,omitempty"`  // 工作台侧栏置顶「群聊」分组是否收起
-	TopTiles             []string                   `json:"topTiles,omitempty"`             // 旧版全局页面和固定工作区的混合顺序
-	NavigationOrder      []string                   `json:"navigationOrder,omitempty"`      // 全局导航顺序
-	HostOrder            []string                   `json:"hostOrder,omitempty"`            // 左侧导航栏远端主机的显示顺序（只存在本机 ui.json）
-	DisconnectedHosts    []string                   `json:"disconnectedHosts,omitempty"`    // 用户主动断开的远端主机 ID（只存在本机 ui.json），重启后仍保持已断开直到显式重连
-	PinnedWorkspaces     []string                   `json:"pinnedWorkspaces,omitempty"`     // 旧的固定工作区，不再显示；迁移和分主机状态仍保留
-	LastWorkspace        string                     `json:"lastWorkspace,omitempty"`        // 工作区模块上次选择，聊天单独恢复
-	WorkspaceMetaHidden  bool                       `json:"workspaceMetaHidden,omitempty"`  // 侧栏项目下面的工作区行不显示分支，只留名字
-	LogPanel             bool                       `json:"logPanel,omitempty"`             // 旧版不分项目的日志浮层开关，读到后记到当前项目上
-	LogPanelHeight       float32                    `json:"logPanelHeight,omitempty"`       // Git 日志浮层的高度，0 表示默认
-	BranchPopWidth       float32                    `json:"branchPopWidth,omitempty"`       // 分支弹窗的宽度，0 表示默认
-	PushListWidth        float32                    `json:"pushListWidth,omitempty"`        // 推送对话框里提交列表的宽度，0 表示默认
-	GitInTabBar          bool                       `json:"gitInTabBar,omitempty"`          // 分支按钮和 Git 日志开关放在标签栏右端（原来的位置），默认在底部状态栏左端
-	CompareSplit         float32                    `json:"compareSplit,omitempty"`         // 分支比较上一栏占的比例，0 表示各一半
-	StashSplit           float32                    `json:"stashSplit,omitempty"`           // 储藏分页上方储藏列表占的比例，0 表示各一半
-	DiffSplit            float32                    `json:"diffSplit,omitempty"`            // diff 左右对照时旧版一侧占的比例，0 表示各一半
-	LogRefsWidth         float32                    `json:"logRefsWidth,omitempty"`         // 日志左边分支树的宽度，0 表示默认
-	LogDetailWidth       float32                    `json:"logDetailWidth,omitempty"`       // 日志、逐行追溯右边提交详情的宽度，0 表示默认
-	MobileAddress        string                     `json:"mobileAddress,omitempty"`        // 配对手机时写进配对码的地址，空是自动（Tailscale 或局域网）
-	MobileAddressBuiltIn bool                       `json:"mobileAddressBuiltIn,omitempty"` // MobileAddress 来自内置 Tailscale，换 IP 或下线时自动跟随/回退
-	MobileAddresses      []string                   `json:"mobileAddresses,omitempty"`      // 用过的自定义地址，配对对话框里可选
-	FontSize             float32                    `json:"fontSize,omitempty"`             // 终端字号，0 表示默认
-	TermFont             string                     `json:"termFont,omitempty"`             // 终端字体，空表示默认
-	EditorFont           string                     `json:"editorFont,omitempty"`           // 编辑器字体，空表示默认
-	EditorFontSize       float32                    `json:"editorFontSize,omitempty"`       // 编辑器字号，0 表示默认（旧版跟着终端小一号）
-	TermWeight           int                        `json:"termWeight,omitempty"`           // 终端正文的字重，0 表示默认（400）
-	TermBoldWeight       int                        `json:"termBoldWeight,omitempty"`       // 终端粗体的字重，0 表示比正文重 200、至少 600
-	TermLineHeight       float32                    `json:"termLineHeight,omitempty"`       // 终端行高，字体自身行高的倍数，0 表示 1
-	TermSmooth           bool                       `json:"termSmooth,omitempty"`           // 终端用系统的字体平滑画字（更粗），默认不用
-	TermCopyOnSelect     bool                       `json:"termCopyOnSelect,omitempty"`     // 终端里选中文字松手就复制到剪贴板，默认不复制
-	TermInlineImagesOff  bool                       `json:"termInlineImagesOff,omitempty"`  // 关闭终端内联图片（Kitty 图形协议），默认开启
-	LinkClickOpens       bool                       `json:"linkClickOpens,omitempty"`       // 终端里单击链接直接打开、Cmd+点击弹卡片，默认反过来
-	LinkSwapSystem       bool                       `json:"linkSwapSystem,omitempty"`       // 终端链接直接打开（Posse 里）和交给系统（浏览器、默认程序）的按法互换
-	NotifyOff            bool                       `json:"notifyOff,omitempty"`            // 不发 agent 和任务的系统通知
-	BadgeOff             bool                       `json:"badgeOff,omitempty"`             // Dock 图标上不显示待处理和未读的数
-	CloseNoConfirm       bool                       `json:"closeNoConfirm,omitempty"`       // 关闭还有程序在运行的会话或终端时不再确认
-	EditorWeight         int                        `json:"editorWeight,omitempty"`         // 编辑器的字重，0 表示默认（400）
-	EditorBoldWeight     int                        `json:"editorBoldWeight,omitempty"`     // 编辑器粗体（Markdown 标题、加粗）的字重，规则同终端
-	EditorLineHeight     float32                    `json:"editorLineHeight,omitempty"`     // 编辑器行高，字号的倍数，0 表示 1.5
-	EditorSmooth         bool                       `json:"editorSmooth,omitempty"`         // 编辑器用系统的字体平滑画字（更粗），默认不用
-	AutoSave             bool                       `json:"autoSave,omitempty"`             // 自动保存打开的文本文件，默认关闭
-	AutoSaveBlurOff      bool                       `json:"autoSaveBlurOff,omitempty"`      // 关闭离开编辑器或切换应用时自动保存（开启自动保存时默认生效）
-	AutoSaveIdleOff      bool                       `json:"autoSaveIdleOff,omitempty"`      // 关闭停止编辑后自动保存（开启自动保存时默认生效）
-	AutoSaveIdleSec      int                        `json:"autoSaveIdleSec,omitempty"`      // 停止编辑后自动保存的秒数，0 表示默认 3 秒
-	UsageRemaining       bool                       `json:"usageRemaining,omitempty"`       // 底栏的套餐用量显示剩余，而不是已用
-	UsageCompact         bool                       `json:"usageCompact,omitempty"`         // 底栏的套餐用量简洁模式：隐藏窗口标签，紧凑并排显示比例
-	UsageOrder           []string                   `json:"usageOrder,omitempty"`           // 套餐用量里各家 agent 的显示顺序（底栏和浮层共用），拖动调整
-	ImageCheckerOff      bool                       `json:"imageCheckerOff,omitempty"`      // 图片预览的透明处不铺棋盘格
-	UsageSkillsOnly      bool                       `json:"usageSkillsOnly,omitempty"`      // "技能与工具"面板只看技能和 MCP，不列命令行程序
-	CheatTab             int                        `json:"cheatTab,omitempty"`             // "命令速查"面板选的页签（cheatTabs 的下标）
-	UsageWebOnly         bool                       `json:"usageWebOnly,omitempty"`         // "技能与工具"面板只看网址
-	HistoryByFolder      bool                       `json:"historyByFolder,omitempty"`      // 历史页的会话按文件夹分组，而不是按时间
-	ChangesByDir         bool                       `json:"changesByDir,omitempty"`         // 文件栏改动页的文件按目录排成树，而不是平铺
-	IconSize             float32                    `json:"iconSize,omitempty"`             // 图标大小（iconSizes 的一档），0 表示默认
-	Theme                string                     `json:"theme,omitempty"`                // 窗口的深浅："light"、"dark"，空是跟随系统
-	ThemeLight           string                     `json:"themeLight,omitempty"`           // 浅色模式选用的内置或 L0 插件主题 ID，空为内置默认
-	ThemeDark            string                     `json:"themeDark,omitempty"`            // 深色模式选用的内置或 L0 插件主题 ID，空为内置默认
-	ThemeSplit           bool                       `json:"themeSplit,omitempty"`           // 是否在设置页分别指定浅色与深色主题（关闭时按家族一键联动）
-	ThemeAccent          string                     `json:"themeAccent,omitempty"`          // 可选强调色覆盖（#RRGGBB），空表示跟随主题默认强调色
-	ThemeMaterial        string                     `json:"themeMaterial,omitempty"`        // 窗口背景材质：空/"solid"（纯色）、"glass"（液态玻璃）、"native"（系统毛玻璃）
-	PaneDensity          string                     `json:"paneDensity,omitempty"`          // 终端与分栏密度：空/"compact"（紧凑贴边）、"comfortable"（舒展圆角留白）
-	InactivePaneDim      bool                       `json:"inactivePaneDim,omitempty"`      // 分栏时柔和压暗非聚焦窗格
-	ThemeSyncClaude      bool                       `json:"themeSyncClaude,omitempty"`      // 是否将明暗主题自动同步到 Claude Code CLI（dark-ansi / light-ansi）
-	UISmooth             bool                       `json:"uiSmooth,omitempty"`             // 界面文字用系统的字体平滑（更粗），默认不用
-	UIFont               string                     `json:"uiFont,omitempty"`               // 界面字体预设：空为内置 Geist + 苹方，"system" 退回系统默认字体
-	UIFontSize           float32                    `json:"uiFontSize,omitempty"`           // 界面正文字号，0 表示默认
-	UIWeight             int                        `json:"uiWeight,omitempty"`             // 界面正文字重，0 表示默认
-	UIBoldWeight         int                        `json:"uiBoldWeight,omitempty"`         // 界面标题的字重，0 表示默认
-	UpdateCheckedAt      time.Time                  `json:"updateCheckedAt,omitzero"`       // 上次成功检查更新的时间，距今满 6 小时才自动再查
-	UpdateDismissed      string                     `json:"updateDismissed,omitempty"`      // 在侧栏关掉了这个版本的"已就绪"卡片
-	PosseSkillsPrompted  string                     `json:"posseSkillsPrompted,omitempty"`  // 在侧栏关掉了这一版 Posse 技能的安装提示（skills.PosseVersion）
+	AndroidMirrors          map[string]json.RawMessage `json:"androidMirrors,omitempty"`
+	AndroidDockWidth        float32                    `json:"androidDockWidth,omitempty"`        // 最右侧 Android 停靠栏的宽度，0 表示默认
+	SurfaceDockWidth        float32                    `json:"surfaceDockWidth,omitempty"`        // 最右侧通用设备停靠栏的宽度，0 表示默认（兼容回退 AndroidDockWidth）
+	Selected                string                     `json:"selected,omitempty"`                // 侧栏上次选中的一项，下次打开时选回来
+	ProjectOrder            []string                   `json:"projectOrder,omitempty"`            // 侧栏里项目的顺序，拖动调整
+	RightPanel              string                     `json:"rightPanel,omitempty"`              // 右侧开着的浮层面板：panelUsage、panelImages、panelCheat 或空
+	FilesPanel              bool                       `json:"filesPanel,omitempty"`              // 旧版不分项目的文件栏开关，读到后记到当前项目上
+	FilesPanelWidth         float32                    `json:"filesPanelWidth,omitempty"`         // 文件栏的宽度，0 表示默认
+	FilesPanelHistory       bool                       `json:"filesPanelHistory,omitempty"`       // 旧版：文件栏顶上选的是"历史"，读到后换成 FilesPanelTab
+	FilesPanelTab           string                     `json:"filesPanelTab,omitempty"`           // 文件栏顶上选的页签：tabHistory、tabSkills，空是"文件"
+	SkillsPanelSub          int                        `json:"skillsPanelSub,omitempty"`          // 文件栏第 3 页签的子分段：0 技能、1 指令、2 记忆
+	FilesPanelShared        bool                       `json:"filesPanelShared,omitempty"`        // 文件栏开关所有项目共用（记在 FilesPanelOn），不按项目记
+	DoubleShift             bool                       `json:"doubleShift,omitempty"`             // 双击 ⇧ 打开随处搜索
+	FilesPanelOn            bool                       `json:"filesPanelOn,omitempty"`            // 共用时文件栏开着
+	SidebarHidden           bool                       `json:"sidebarHidden,omitempty"`           // 左边的侧栏收起了
+	SessionButtonsHidden    bool                       `json:"sessionButtonsHidden,omitempty"`    // 终端右上角的会话按钮收成了右边缘的把手
+	SidebarWidth            float32                    `json:"sidebarWidth,omitempty"`            // 侧栏的宽度，0 表示默认
+	ProjectMetaHidden       bool                       `json:"projectMetaHidden,omitempty"`       // 侧栏的项目行不显示分支和路径，只留名字
+	SidebarGroup            string                     `json:"sidebarGroup,omitempty"`            // 侧栏的看法：空是按项目，sidebarByStatus 是运行中的会话平铺
+	CollapsedSections       []string                   `json:"collapsedSections,omitempty"`       // 工作台侧栏收起的项目（含草稿项目）ID
+	GroupChatsCollapsed     bool                       `json:"groupChatsCollapsed,omitempty"`     // 工作台侧栏置顶「群聊」分组是否收起
+	TopTiles                []string                   `json:"topTiles,omitempty"`                // 旧版全局页面和固定工作区的混合顺序
+	NavigationOrder         []string                   `json:"navigationOrder,omitempty"`         // 全局导航顺序
+	HostOrder               []string                   `json:"hostOrder,omitempty"`               // 左侧导航栏远端主机的显示顺序（只存在本机 ui.json）
+	DisconnectedHosts       []string                   `json:"disconnectedHosts,omitempty"`       // 用户主动断开的远端主机 ID（只存在本机 ui.json），重启后仍保持已断开直到显式重连
+	PinnedWorkspaces        []string                   `json:"pinnedWorkspaces,omitempty"`        // 旧的固定工作区，不再显示；迁移和分主机状态仍保留
+	LastWorkspace           string                     `json:"lastWorkspace,omitempty"`           // 工作区模块上次选择，聊天单独恢复
+	WorkspaceMetaHidden     bool                       `json:"workspaceMetaHidden,omitempty"`     // 侧栏项目下面的工作区行不显示分支，只留名字
+	LogPanel                bool                       `json:"logPanel,omitempty"`                // 旧版不分项目的日志浮层开关，读到后记到当前项目上
+	LogPanelHeight          float32                    `json:"logPanelHeight,omitempty"`          // Git 日志浮层的高度，0 表示默认
+	BranchPopWidth          float32                    `json:"branchPopWidth,omitempty"`          // 分支弹窗的宽度，0 表示默认
+	PushListWidth           float32                    `json:"pushListWidth,omitempty"`           // 推送对话框里提交列表的宽度，0 表示默认
+	GitInTabBar             bool                       `json:"gitInTabBar,omitempty"`             // 分支按钮和 Git 日志开关放在标签栏右端（原来的位置），默认在底部状态栏左端
+	CompareSplit            float32                    `json:"compareSplit,omitempty"`            // 分支比较上一栏占的比例，0 表示各一半
+	StashSplit              float32                    `json:"stashSplit,omitempty"`              // 储藏分页上方储藏列表占的比例，0 表示各一半
+	DiffSplit               float32                    `json:"diffSplit,omitempty"`               // diff 左右对照时旧版一侧占的比例，0 表示各一半
+	LogRefsWidth            float32                    `json:"logRefsWidth,omitempty"`            // 日志左边分支树的宽度，0 表示默认
+	LogDetailWidth          float32                    `json:"logDetailWidth,omitempty"`          // 日志、逐行追溯右边提交详情的宽度，0 表示默认
+	MobileAddress           string                     `json:"mobileAddress,omitempty"`           // 配对手机时写进配对码的地址，空是自动（Tailscale 或局域网）
+	MobileAddressBuiltIn    bool                       `json:"mobileAddressBuiltIn,omitempty"`    // MobileAddress 来自内置 Tailscale，换 IP 或下线时自动跟随/回退
+	MobileAddresses         []string                   `json:"mobileAddresses,omitempty"`         // 用过的自定义地址，配对对话框里可选
+	FontSize                float32                    `json:"fontSize,omitempty"`                // 终端字号，0 表示默认
+	TermFont                string                     `json:"termFont,omitempty"`                // 终端字体，空表示默认
+	EditorFont              string                     `json:"editorFont,omitempty"`              // 编辑器字体，空表示默认
+	EditorFontSize          float32                    `json:"editorFontSize,omitempty"`          // 编辑器字号，0 表示默认（旧版跟着终端小一号）
+	TermWeight              int                        `json:"termWeight,omitempty"`              // 终端正文的字重，0 表示默认（400）
+	TermBoldWeight          int                        `json:"termBoldWeight,omitempty"`          // 终端粗体的字重，0 表示比正文重 200、至少 600
+	TermLineHeight          float32                    `json:"termLineHeight,omitempty"`          // 终端行高，字体自身行高的倍数，0 表示 1
+	TermSmooth              bool                       `json:"termSmooth,omitempty"`              // 终端用系统的字体平滑画字（更粗），默认不用
+	TermCopyOnSelect        bool                       `json:"termCopyOnSelect,omitempty"`        // 终端里选中文字松手就复制到剪贴板，默认不复制
+	TermInlineImagesOff     bool                       `json:"termInlineImagesOff,omitempty"`     // 关闭终端内联图片（Kitty 图形协议），默认开启
+	LinkClickOpens          bool                       `json:"linkClickOpens,omitempty"`          // 终端里单击链接直接打开、Cmd+点击弹卡片，默认反过来
+	LinkSwapSystem          bool                       `json:"linkSwapSystem,omitempty"`          // 终端链接直接打开（Posse 里）和交给系统（浏览器、默认程序）的按法互换
+	NotifyOff               bool                       `json:"notifyOff,omitempty"`               // 不发 agent 和任务的系统通知
+	BadgeOff                bool                       `json:"badgeOff,omitempty"`                // Dock 图标上不显示待处理和未读的数
+	CloseNoConfirm          bool                       `json:"closeNoConfirm,omitempty"`          // 关闭还有程序在运行的会话或终端时不再确认
+	EditorWeight            int                        `json:"editorWeight,omitempty"`            // 编辑器的字重，0 表示默认（400）
+	EditorBoldWeight        int                        `json:"editorBoldWeight,omitempty"`        // 编辑器粗体（Markdown 标题、加粗）的字重，规则同终端
+	EditorLineHeight        float32                    `json:"editorLineHeight,omitempty"`        // 编辑器行高，字号的倍数，0 表示 1.5
+	EditorSmooth            bool                       `json:"editorSmooth,omitempty"`            // 编辑器用系统的字体平滑画字（更粗），默认不用
+	AutoSave                bool                       `json:"autoSave,omitempty"`                // 自动保存打开的文本文件，默认关闭
+	AutoSaveBlurOff         bool                       `json:"autoSaveBlurOff,omitempty"`         // 关闭离开编辑器或切换应用时自动保存（开启自动保存时默认生效）
+	AutoSaveIdleOff         bool                       `json:"autoSaveIdleOff,omitempty"`         // 关闭停止编辑后自动保存（开启自动保存时默认生效）
+	AutoSaveIdleSec         int                        `json:"autoSaveIdleSec,omitempty"`         // 停止编辑后自动保存的秒数，0 表示默认 3 秒
+	UsageRemaining          bool                       `json:"usageRemaining,omitempty"`          // 底栏的套餐用量显示剩余，而不是已用
+	UsageCompact            bool                       `json:"usageCompact,omitempty"`            // 底栏的套餐用量简洁模式：隐藏窗口标签，紧凑并排显示比例
+	UsageOrder              []string                   `json:"usageOrder,omitempty"`              // 套餐用量里各家 agent 的显示顺序（底栏和浮层共用），拖动调整
+	ImageCheckerOff         bool                       `json:"imageCheckerOff,omitempty"`         // 图片预览的透明处不铺棋盘格
+	UsageSkillsOnly         bool                       `json:"usageSkillsOnly,omitempty"`         // "技能与工具"面板只看技能和 MCP，不列命令行程序
+	CheatTab                int                        `json:"cheatTab,omitempty"`                // "命令速查"面板选的页签（cheatTabs 的下标）
+	UsageWebOnly            bool                       `json:"usageWebOnly,omitempty"`            // "技能与工具"面板只看网址
+	HistoryByFolder         bool                       `json:"historyByFolder,omitempty"`         // 历史页的会话按文件夹分组，而不是按时间
+	ChangesByDir            bool                       `json:"changesByDir,omitempty"`            // 文件栏改动页的文件按目录排成树，而不是平铺
+	IconSize                float32                    `json:"iconSize,omitempty"`                // 图标大小（iconSizes 的一档），0 表示默认
+	Theme                   string                     `json:"theme,omitempty"`                   // 窗口的深浅："light"、"dark"，空是跟随系统
+	ThemeLight              string                     `json:"themeLight,omitempty"`              // 浅色模式选用的内置或 L0 插件主题 ID，空为内置默认
+	ThemeDark               string                     `json:"themeDark,omitempty"`               // 深色模式选用的内置或 L0 插件主题 ID，空为内置默认
+	ThemeSplit              bool                       `json:"themeSplit,omitempty"`              // 是否在设置页分别指定浅色与深色主题（关闭时按家族一键联动）
+	ThemeAccent             string                     `json:"themeAccent,omitempty"`             // 可选强调色覆盖（#RRGGBB），空表示跟随主题默认强调色
+	ThemeMaterial           string                     `json:"themeMaterial,omitempty"`           // 窗口背景材质：空/"solid"（纯色）、"glass"（液态玻璃）、"native"（系统毛玻璃）
+	PaneDensity             string                     `json:"paneDensity,omitempty"`             // 终端与分栏密度：空/"compact"（紧凑贴边）、"comfortable"（舒展圆角留白）
+	InactivePaneDim         bool                       `json:"inactivePaneDim,omitempty"`         // 分栏时柔和压暗非聚焦窗格
+	ThemeSyncClaude         bool                       `json:"themeSyncClaude,omitempty"`         // 是否将明暗主题自动同步到 Claude Code CLI（dark-ansi / light-ansi）
+	UISmooth                bool                       `json:"uiSmooth,omitempty"`                // 界面文字用系统的字体平滑（更粗），默认不用
+	UIFont                  string                     `json:"uiFont,omitempty"`                  // 界面字体预设：空为内置 Geist + 苹方，"system" 退回系统默认字体
+	UIFontSize              float32                    `json:"uiFontSize,omitempty"`              // 界面正文字号，0 表示默认
+	UIWeight                int                        `json:"uiWeight,omitempty"`                // 界面正文字重，0 表示默认
+	UIBoldWeight            int                        `json:"uiBoldWeight,omitempty"`            // 界面标题的字重，0 表示默认
+	UpdateCheckedAt         time.Time                  `json:"updateCheckedAt,omitzero"`          // 上次成功检查更新的时间，距今满 6 小时才自动再查
+	UpdateDismissed         string                     `json:"updateDismissed,omitempty"`         // 在侧栏关掉了这个版本的"已就绪"卡片
+	PosseSkillsPrompted     string                     `json:"posseSkillsPrompted,omitempty"`     // 在侧栏关掉了这一版 Posse 技能的安装提示（skills.PosseVersion）
+	DisabledPosseSkills     []string                   `json:"disabledPosseSkills,omitempty"`     // 用户在设置页主动关闭的 Posse 核心内置技能名
+	PosseSyncClaudeOff      bool                       `json:"posseSyncClaudeOff,omitempty"`      // 默认 false（开启）：是否关闭 ~/.claude/skills 的 Posse 核心技能相对软链同步
+	PosseSyncAntigravityOff bool                       `json:"posseSyncAntigravityOff,omitempty"` // 默认 false（开启）：是否关闭 ~/.gemini/config/skills 的 Posse 核心技能相对软链同步
 	// GitConsoleCleared 是旧版在 Git 操作记录里点清空的时间（当时不分项目），更早的记录都不再显示
 	GitConsoleCleared time.Time `json:"gitConsoleCleared,omitzero"`
 	// GitConsoleClearedAt 是各项目在操作记录里点清空的时间，键是项目 ID，更早的不再显示

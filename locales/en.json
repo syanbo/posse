@@ -16024,5 +16024,228 @@
         "type": "int"
       }
     }
+  },
+  "settingsTabBuiltinSkills": "Built-in Skills",
+  "@settingsTabBuiltinSkills": {
+    "description": "Sidebar tab label for Built-in Skills in Settings."
+  },
+  "builtinSkillsCoreTitle": "Posse Core Skills",
+  "@builtinSkillsCoreTitle": {
+    "description": "Section title for Posse core built-in skills in Settings > Built-in Skills."
+  },
+  "builtinSkillsCoreNote": "Disabled skills are remembered and will not be reinstalled automatically on updates. Re-enabling takes effect in new sessions.",
+  "@builtinSkillsCoreNote": {
+    "description": "Footnote under the Posse Core Skills section."
+  },
+  "builtinSkillsOpenBoard": "Open Skills",
+  "@builtinSkillsOpenBoard": {
+    "description": "Button label to open the Skills view in the main window."
+  },
+  "builtinSkillsFixAll": "Update / Repair All",
+  "@builtinSkillsFixAll": {
+    "description": "Button label to install, update, or repair all enabled Posse core skills."
+  },
+  "builtinSkillsTriggerAuto": "Auto",
+  "@builtinSkillsTriggerAuto": {
+    "description": "Badge label indicating an agent can invoke this skill automatically."
+  },
+  "builtinSkillsTriggerManual": "Manual",
+  "@builtinSkillsTriggerManual": {
+    "description": "Badge label indicating this skill is invoked manually by the user."
+  },
+  "builtinSkillsBindContextMenu": "Session Menu",
+  "@builtinSkillsBindContextMenu": {
+    "description": "Badge label indicating posse-rename is bound to the session context menu."
+  },
+  "builtinSkillsStatusSynced": "Synced",
+  "@builtinSkillsStatusSynced": {
+    "description": "Status badge for a synced Posse core skill."
+  },
+  "builtinSkillsStatusDisabled": "Disabled",
+  "@builtinSkillsStatusDisabled": {
+    "description": "Status badge for a disabled Posse core skill."
+  },
+  "builtinSkillsStatusOutdated": "Update available",
+  "@builtinSkillsStatusOutdated": {
+    "description": "Status badge for an outdated Posse core skill."
+  },
+  "builtinSkillsStatusTaken": "Custom",
+  "@builtinSkillsStatusTaken": {
+    "description": "Status badge when a user-managed skill has the same name as a Posse core skill."
+  },
+  "builtinSkillsStatusMissing": "Missing",
+  "@builtinSkillsStatusMissing": {
+    "description": "Status badge when an enabled Posse core skill file is missing on disk."
+  },
+  "builtinSkillsTakenHint": "Using your custom skill with the same name. Posse will not overwrite or remove it.",
+  "@builtinSkillsTakenHint": {
+    "description": "Hint text shown when a user-managed skill shadows a Posse core skill."
+  },
+  "builtinSkillsMissingHint": "SKILL.md is missing on disk. Click Restore to sync it again.",
+  "@builtinSkillsMissingHint": {
+    "description": "Hint text shown when an enabled Posse core skill is missing on disk."
+  },
+  "builtinSkillsRestore": "Restore",
+  "@builtinSkillsRestore": {
+    "description": "Button label to restore a missing Posse core skill."
+  },
+  "builtinSkillsTasksDesc": "Dispatch work to other Agent terminals, coordinate in parallel, and merge worktrees via posse task.",
+  "@builtinSkillsTasksDesc": {
+    "description": "Short description for the posse-tasks built-in skill."
+  },
+  "builtinSkillsRenameDesc": "Name the current session (MMDD｜type｜summary) via /posse-rename and the session context menu (hides the menu item when disabled).",
+  "@builtinSkillsRenameDesc": {
+    "description": "Short description for the posse-rename built-in skill."
+  },
+  "builtinSkillsLearnDesc": "Turn reusable session lessons into reviewable proposals for role MEMORY.md, SOUL.md, or AGENTS.md.",
+  "@builtinSkillsLearnDesc": {
+    "description": "Short description for the posse-learn built-in skill."
+  },
+  "builtinSkillsCLIDesc": "Operate workspaces, discussions, bots, schedules, Feishu bridges, and remote hosts via posse CLI.",
+  "@builtinSkillsCLIDesc": {
+    "description": "Short description for the posse-cli built-in skill."
+  },
+  "builtinSkillsSyncTitle": "Sync Target Directories",
+  "@builtinSkillsSyncTitle": {
+    "description": "Section title for built-in skill sync target directories."
+  },
+  "builtinSkillsSyncNote": "When enabled, Posse maintains relative symlinks pointing to ~/.agents/skills.",
+  "@builtinSkillsSyncNote": {
+    "description": "Footnote under the Sync Target Directories section."
+  },
+  "builtinSkillsSyncSharedTitle": "Standard Shared Directory",
+  "@builtinSkillsSyncSharedTitle": {
+    "description": "Row title for the standard ~/.agents/skills directory."
+  },
+  "builtinSkillsSyncPrimaryBadge": "Primary",
+  "@builtinSkillsSyncPrimaryBadge": {
+    "description": "Badge marking ~/.agents/skills as the primary skill directory."
+  },
+  "builtinSkillsSyncSharedNote": "Read directly by Codex, Cursor, Grok, OpenCode, and other standard Agents.",
+  "@builtinSkillsSyncSharedNote": {
+    "description": "Description for the standard ~/.agents/skills directory."
+  },
+  "builtinSkillsSyncDefaultOn": "Default On",
+  "@builtinSkillsSyncDefaultOn": {
+    "description": "Status label indicating the primary directory is always enabled."
+  },
+  "builtinSkillsSyncSymlinkBadge": "Symlink",
+  "@builtinSkillsSyncSymlinkBadge": {
+    "description": "Badge marking a relative symlink target directory."
+  },
+  "builtinSkillsPluginTitle": "Plugin Built-in Skills",
+  "@builtinSkillsPluginTitle": {
+    "description": "Section title listing built-in skills provided by enabled plugins."
+  },
+  "builtinSkillsManagePlugins": "Manage in Plugins",
+  "@builtinSkillsManagePlugins": {
+    "description": "Link button label jumping from Built-in Skills to Plugins settings."
+  },
+  "builtinSkillsPluginEmpty": "No enabled plugins provide built-in skills.",
+  "@builtinSkillsPluginEmpty": {
+    "description": "Empty state text when no enabled plugin provides built-in skills."
+  },
+  "pluginsSkillSingle": "Skill · {name}",
+  "@pluginsSkillSingle": {
+    "description": "Chip label for a plugin that bundles a single skill.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsSkillSingleAvail": "Includes Skill · {name}",
+  "@pluginsSkillSingleAvail": {
+    "description": "Chip label for an uninstalled official plugin that bundles a single skill.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsSkillCount": "{count, plural, one {1 Skill} other {# Skills}}",
+  "@pluginsSkillCount": {
+    "description": "Aggregated chip label for a plugin that bundles multiple skills.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsSkillCountAvail": "{count, plural, one {Includes 1 Skill} other {Includes # Skills}}",
+  "@pluginsSkillCountAvail": {
+    "description": "Aggregated chip label for an uninstalled plugin that bundles multiple skills.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsSkillSyncedTip": "Synced to Agent skill directories. Click to inspect in Skills.",
+  "@pluginsSkillSyncedTip": {
+    "description": "Tooltip for an enabled plugin skill chip."
+  },
+  "pluginsSkillDisabledTip": "Plugin is disabled. Enable the plugin to sync this skill.",
+  "@pluginsSkillDisabledTip": {
+    "description": "Tooltip for a disabled plugin skill chip."
+  },
+  "pluginsSkillInstallTip": "Synced to Agent skill directories after installing this plugin.",
+  "@pluginsSkillInstallTip": {
+    "description": "Tooltip for an uninstalled plugin skill chip."
+  },
+  "pluginsViewSkills": "View Built-in Skills",
+  "@pluginsViewSkills": {
+    "description": "Context menu action in a plugin row to inspect its built-in skills."
+  },
+  "pluginsThemesCount": "{count, plural, one {1 Theme} other {# Themes}}",
+  "@pluginsThemesCount": {
+    "description": "Chip label for themes contributed by a plugin.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "tabRenameSkillMissing": "posse-rename skill is not installed. Enable or restore it in Settings > Built-in Skills.",
+  "@tabRenameSkillMissing": {
+    "description": "Error banner shown when triggering /posse-rename but the skill file is missing on disk."
+  },
+  "skillsManageInBuiltin": "Manage in Settings",
+  "@skillsManageInBuiltin": {
+    "description": "Button label in the Skills view to open Settings > Built-in Skills."
+  },
+  "skillsManageInPlugins": "Manage in Plugins",
+  "@skillsManageInPlugins": {
+    "description": "Button label in the Skills view to open Settings > Plugins for a plugin-managed skill."
+  },
+  "skillsPluginManagedNote": "Managed by plugin \"{plugin}\". Disable or remove the plugin to remove this skill.",
+  "@skillsPluginManagedNote": {
+    "description": "Explanatory text shown in the Skills view for a skill managed by a Posse plugin.",
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsDisableAndRemove": "Disable & Remove",
+  "@skillsDisableAndRemove": {
+    "description": "Button label in the Skills view to disable and remove a Posse core built-in skill."
+  },
+  "skillsPosseDisableConfirm": "Disable and remove {name}?",
+  "@skillsPosseDisableConfirm": {
+    "description": "Confirmation title before disabling and removing a Posse core built-in skill.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsPosseDisableBody": "Posse will remember this choice and will not reinstall it on future updates.",
+  "@skillsPosseDisableBody": {
+    "description": "Confirmation body before disabling and removing a Posse core built-in skill."
+  },
+  "skillsPosseRenameDisableBody": "Session context menus will hide the /posse-rename action. Posse will remember this choice and will not reinstall it on future updates.",
+  "@skillsPosseRenameDisableBody": {
+    "description": "Confirmation body before disabling and removing the posse-rename skill."
   }
 }

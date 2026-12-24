@@ -52,15 +52,16 @@ var (
 		settingsBoardID:   {},
 	}
 	settingsNavTriggers = map[string]*line.Trigger{
-		settingsRouteGeneral:    {},
-		settingsRouteAgent:      {},
-		settingsRouteProfile:    {},
-		settingsRouteAppearance: {},
-		settingsRouteTerminal:   {},
-		settingsRouteKeys:       {},
-		settingsRoutePlugins:    {},
-		settingsRouteMobile:     {},
-		settingsRouteNotify:     {},
+		settingsRouteGeneral:       {},
+		settingsRouteAgent:         {},
+		settingsRouteBuiltinSkills: {},
+		settingsRouteProfile:       {},
+		settingsRouteAppearance:    {},
+		settingsRouteTerminal:      {},
+		settingsRouteKeys:          {},
+		settingsRoutePlugins:       {},
+		settingsRouteMobile:        {},
+		settingsRouteNotify:        {},
 	}
 )
 

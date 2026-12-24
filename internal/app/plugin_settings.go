@@ -182,27 +182,36 @@ func (a *app) renderInstalledPluginRow(m locales.Messages, zh bool, pal palette,
 	isBusy := ph.busyID == id
 	anyBusy := ph.busyID != "" || ph.stoppingID == id
 	rowErr := ph.itemErr[id]
-
-	statusLabel, statusColor := m.PluginsStatusIdle(), s.Palette.TextMuted
-	switch {
-	case p.LoadErr != "":
-		statusLabel, statusColor = p.LoadErr, s.Palette.Danger
-	case !enabled:
-		statusLabel = m.PluginsStatusDisabled()
-	case st.Running:
-		statusLabel, statusColor = m.PluginsStatusRunning(formatPluginMemory(st.MemoryKB)), pal.sage
+	skillNames := plugin.PluginSkillNames(p)
+	var cliCmds []string
+	for _, c := range p.Manifest.Contributes.CLI {
+		if c.Name != "" {
+			cliCmds = append(cliCmds, "posse "+c.Name)
+		}
 	}
+	themeCount := len(p.Manifest.Contributes.Themes)
 
 	ui.Row().Key("inst:"+id).Style(s.Gap(12), s.Align(s.Center), s.Padding(6, 0)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				bodyText(name, s.FontWeight(s.Weight(fwMedium)), s.MaxLines(1))
+			// 方案 C：标题行单行稳态展示「官方（前置）+ 名称 + 版本 + 更新徽标 + 运行状态」，异步回填不折行不抖动。
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinHeight(sz(22)), s.MinWidth(0)).Children(func() {
 				if plugin.IsOfficialID(id) {
 					pluginOfficialBadge(m.PluginsOfficialBadge())
 				}
+				bodyText(name, s.FontWeight(s.Weight(fwMedium)), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)).Tooltip(name)
 				smallText(p.Manifest.Version, pal.faint, s.NoShrink(true))
 				if canUpdate {
 					pluginUpdateBadge(m.PluginsUpdateAvailable(upd.Version))
+				}
+				switch {
+				case p.LoadErr != "":
+					smallText(p.LoadErr, s.Palette.Danger, s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)).Tooltip(p.LoadErr)
+				case !enabled:
+					pluginTitleStatus(m.PluginsStatusDisabled(), pal.faint, false, false)
+				case st.Running:
+					pluginTitleStatus(m.PluginsStatusRunning(formatPluginMemory(st.MemoryKB)), pal.sage, true, true)
+				default:
+					pluginTitleStatus(m.PluginsStatusIdle(), s.Palette.TextMuted, false, false)
 				}
 			})
 			if desc != "" {
@@ -216,12 +225,14 @@ func (a *app) renderInstalledPluginRow(m locales.Messages, zh bool, pal palette,
 						owner.setPluginEnabled(id, !enabled)
 					}
 				})
-			} else {
-				smallText(statusLabel, statusColor, s.SingleLine(true), s.Ellipsis("…"))
+			} else if len(skillNames) > 0 || len(cliCmds) > 0 || themeCount > 0 {
+				owner.renderPluginContribStrip(m, pal, id, skillNames, cliCmds, themeCount, true, enabled)
+			} else if offEntry != nil && (len(offEntry.Skills) > 0 || len(offEntry.CLICommands) > 0) {
+				ui.Box().Style(s.MinHeight(sz(24)))
 			}
 		})
 
-		// 方案 A：右侧常驻固定 2 槽（定宽主按钮 + ⋯ 更多菜单），避免异步回填运行态/更新态撑宽挤压左侧折行。
+		// 右侧常驻固定 2 槽（定宽主按钮 + ⋯ 更多菜单），避免异步回填运行态/更新态撑宽挤压左侧折行。
 		ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Align(s.Center)).Children(func() {
 			if canUpdate {
 				lbl := m.PluginsUpdate()
@@ -247,6 +258,9 @@ func (a *app) renderInstalledPluginRow(m locales.Messages, zh bool, pal palette,
 
 			more := pressable(iconButton(iconMore, m.PluginsMoreActions()).Key("more:" + id).Tooltip(m.PluginsMoreActions()).Disabled(anyBusy))
 			menuButtonKey(more, "plugin-more:"+id, func(pm *popMenu) {
+				if len(skillNames) > 0 && pm.Item(m.PluginsViewSkills()).Icon(iconSkill).Disabled(!enabled).Chosen() {
+					owner.openSkillInMainWindow(skillNames[0])
+				}
 				if canUpdate && offEntry != nil && pm.Item(m.PluginsUpdateTo(upd.Version)).Icon(iconRefresh).Chosen() {
 					owner.updateOfficialPlugin(*offEntry)
 				}
@@ -286,23 +300,31 @@ func (a *app) renderAvailableOfficialPluginRow(m locales.Messages, pal palette, 
 	title, desc := officialPluginLabels(m, offEntry)
 	isBusy := ph.busyID == id
 	rowErr := ph.itemErr[id]
+	var cliCmds []string
+	for _, c := range offEntry.CLICommands {
+		if c != "" {
+			cliCmds = append(cliCmds, "posse "+c)
+		}
+	}
 
 	ui.Row().Key("off:"+id).Style(s.Gap(12), s.Align(s.Center), s.Padding(6, 0)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				bodyText(title, s.FontWeight(s.Weight(fwMedium)), s.MaxLines(1))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinHeight(sz(22)), s.MinWidth(0)).Children(func() {
 				pluginOfficialBadge(m.PluginsOfficialBadge())
+				bodyText(title, s.FontWeight(s.Weight(fwMedium)), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)).Tooltip(title)
+				if isBusy {
+					pluginTitleStatus(m.PluginsStatusInstalling(), s.Palette.TextMuted, false, false)
+				} else {
+					pluginTitleStatus(m.PluginsStatusNotInstalled(), pal.faint, false, false)
+				}
 			})
 			mutedText(desc, s.MaxLines(2), s.LineHeight(1.4)).Tooltip(desc)
-			switch {
-			case rowErr != "":
+			if rowErr != "" {
 				owner.renderPluginRowError(m, id, rowErr, func() {
 					owner.installOfficialPlugin(offEntry)
 				})
-			case isBusy:
-				smallText(m.PluginsStatusInstalling(), s.Palette.TextMuted, s.SingleLine(true), s.Ellipsis("…"))
-			default:
-				smallText(m.PluginsStatusNotInstalled(), pal.faint, s.SingleLine(true))
+			} else if len(offEntry.Skills) > 0 || len(cliCmds) > 0 {
+				owner.renderPluginContribStrip(m, pal, id, offEntry.Skills, cliCmds, 0, false, false)
 			}
 		})
 		lbl := m.PluginsInstall()
@@ -317,9 +339,144 @@ func (a *app) renderAvailableOfficialPluginRow(m locales.Messages, pal palette, 
 	})
 }
 
+func pluginTitleStatus(label string, col s.Color, showDot, pill bool) {
+	t := curTheme()
+	if pill {
+		ui.Row().Style(
+			s.Gap(4),
+			s.Align(s.Center),
+			s.Padding(2, 6),
+			s.Radius(full(sz(20))),
+			s.Background(soft(t, col)),
+			s.NoShrink(true),
+		).Children(func() {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(full(6)), s.Background(col), s.NoShrink(true))
+			smallText(label, col, s.FontWeight(s.Weight(fwMedium)), s.SingleLine(true))
+		})
+		return
+	}
+	ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		smallText("·", col, s.NoShrink(true))
+		if showDot {
+			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(full(5)), s.Background(col), s.NoShrink(true))
+		}
+		smallText(label, col, s.SingleLine(true))
+	})
+}
+
+func (a *app) renderPluginContribStrip(m locales.Messages, pal palette, pluginID string, skillNames, cliCmds []string, themeCount int, installed, enabled bool) {
+	owner := a.windowOwner()
+	active := installed && enabled
+	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true), s.MinHeight(sz(24))).Children(func() {
+		if len(skillNames) > 0 {
+			var tip string
+			switch {
+			case !installed:
+				tip = m.PluginsSkillInstallTip()
+			case !enabled:
+				tip = m.PluginsSkillDisabledTip()
+			default:
+				tip = m.PluginsSkillSyncedTip()
+			}
+			bg := pal.wash
+			fg := s.Palette.Text
+			iconCol := s.Palette.Accent
+			if !active {
+				fg = pal.faint
+				iconCol = pal.faint
+			}
+			if len(skillNames) == 1 {
+				skName := skillNames[0]
+				lbl := m.PluginsSkillSingle(skName)
+				if !installed {
+					lbl = m.PluginsSkillSingleAvail(skName)
+				}
+				content := func() {
+					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+						styledIcon(iconSkill, fsSmall, iconCol)
+						smallText(lbl, fg, s.FontWeight(s.Weight(fwMedium)), s.SingleLine(true))
+					})
+				}
+				if active {
+					pressable(ui.ButtonBase().Key("plugin-skill:"+pluginID+":"+skName).Style(
+						s.Padding(2, 6),
+						s.Radius(rSmall),
+						s.Background(bg),
+						s.BorderWidth(hairline),
+						s.BorderColor(pal.line),
+						s.Hover(s.Background(pal.tint)),
+						hoverColorTransition,
+						s.NoShrink(true),
+					).Label(lbl).Tooltip(tip).Children(content)).OnClick(func() {
+						owner.openSkillInMainWindow(skName)
+					})
+				} else {
+					ui.Box().Key("plugin-skill:"+pluginID+":"+skName).Style(
+						s.Padding(2, 6),
+						s.Radius(rSmall),
+						s.Background(bg),
+						s.BorderWidth(hairline),
+						s.BorderColor(pal.line),
+						s.NoShrink(true),
+					).Tooltip(tip).Children(content)
+				}
+			} else {
+				lbl := m.PluginsSkillCount(len(skillNames))
+				if !installed {
+					lbl = m.PluginsSkillCountAvail(len(skillNames))
+				}
+				fullTip := strings.Join(skillNames, " · ") + "\n" + tip
+				chip := pressable(ui.ButtonBase().Key("plugin-skills-pop:"+pluginID).Style(
+					s.Padding(2, 6),
+					s.Radius(rSmall),
+					s.Background(bg),
+					s.BorderWidth(hairline),
+					s.BorderColor(pal.line),
+					s.Hover(s.Background(pal.tint)),
+					hoverColorTransition,
+					s.NoShrink(true),
+				).Label(lbl).Tooltip(fullTip).Children(func() {
+					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+						styledIcon(iconSkill, fsSmall, iconCol)
+						smallText(lbl, fg, s.FontWeight(s.Weight(fwMedium)), s.SingleLine(true))
+						styledIcon(iconDown, fsSmall, pal.faint)
+					})
+				}))
+				menuButtonKey(chip, "plugin-skills-menu:"+pluginID, func(pm *popMenu) {
+					for _, skName := range skillNames {
+						if pm.Item(skName).Icon(iconSkill).Disabled(!active).Chosen() {
+							owner.openSkillInMainWindow(skName)
+						}
+					}
+				})
+			}
+		}
+		for _, cli := range cliCmds {
+			ui.Box().Style(
+				s.Padding(2, 6),
+				s.Radius(rSmall),
+				s.Background(pal.wash),
+				s.NoShrink(true),
+			).Children(func() {
+				smallText(cli, s.Palette.TextMuted, s.Font(monoFont), s.SingleLine(true))
+			})
+		}
+		if themeCount > 0 {
+			ui.Box().Style(
+				s.Padding(2, 6),
+				s.Radius(rSmall),
+				s.Background(pal.wash),
+				s.NoShrink(true),
+			).Children(func() {
+				smallText(m.PluginsThemesCount(themeCount), s.Palette.TextMuted, s.SingleLine(true))
+			})
+		}
+	})
+}
+
 func (a *app) renderPluginRowError(m locales.Messages, id, errMsg string, onRetry func()) {
 	owner := a.windowOwner()
-	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MinWidth(0), s.MinHeight(sz(24))).Children(func() {
 		smallText(errMsg, s.Palette.Danger, s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)).Tooltip(errMsg)
 		if onRetry != nil {
 			pressable(ui.ButtonBase().Key("retry:"+id).Style(s.Padding(0, 2), s.NoShrink(true)).Label(m.CommonRetry()).OnClick(func() {

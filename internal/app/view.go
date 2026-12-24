@@ -4579,7 +4579,7 @@ func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, rev
 			}
 			a.startRename(l, term)
 		}
-		if canSkillRename(term, canWrite) {
+		if a.canSkillRenameTerm(term, canWrite) {
 			if m.Item(l.TabRenameWithSkill(skillRenameCommand(term.Agent))).Icon(iconSkill).Chosen() {
 				a.renameWithSkill(l, term)
 			}

@@ -31,16 +31,17 @@ var posseAppIconImage = sync.OnceValue(func() ui.ImageSource {
 const settingsBoardID = "settings"
 
 const (
-	settingsRouteAbout      = "about"
-	settingsRouteGeneral    = "general"
-	settingsRouteProfile    = "profile"
-	settingsRouteAppearance = "appearance"
-	settingsRouteTerminal   = "terminal"
-	settingsRouteAgent      = "agent"
-	settingsRouteKeys       = "keys"
-	settingsRoutePlugins    = "plugins"
-	settingsRouteMobile     = "mobile"
-	settingsRouteNotify     = "notify"
+	settingsRouteAbout         = "about"
+	settingsRouteGeneral       = "general"
+	settingsRouteProfile       = "profile"
+	settingsRouteAppearance    = "appearance"
+	settingsRouteTerminal      = "terminal"
+	settingsRouteAgent         = "agent"
+	settingsRouteBuiltinSkills = "builtin-skills"
+	settingsRouteKeys          = "keys"
+	settingsRoutePlugins       = "plugins"
+	settingsRouteMobile        = "mobile"
+	settingsRouteNotify        = "notify"
 )
 
 // settingsWindowState 保存独立设置窗口的句柄、导航历史栈、全局搜索与窗口内确认框状态。
@@ -78,7 +79,8 @@ type settingsNavItem struct {
 // settingsNavItems 是独立设置窗口左侧的分类列表（顶部另有 Posse 服务摘要行，经细线分隔后以统一间距排列）。
 var settingsNavItems = []settingsNavItem{
 	{settingsRouteGeneral, locales.Messages.SettingsTabGeneral, line.Settings()},
-	{settingsRouteAgent, locales.Messages.SettingsTabAgent, line.Sparkles()},
+	{settingsRouteAgent, locales.Messages.SettingsTabAgent, line.CPU()},
+	{settingsRouteBuiltinSkills, locales.Messages.SettingsTabBuiltinSkills, line.Sparkles()},
 	{settingsRouteProfile, locales.Messages.SettingsTabProfile, line.Users()},
 	{settingsRouteAppearance, locales.Messages.SettingsTabAppearance, line.Palette()},
 	{settingsRouteTerminal, locales.Messages.SettingsTabTerminal, line.Terminal()},
@@ -473,6 +475,10 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 			kw(en.SettingsPermissionTitle(), zh.SettingsPermissionTitle(), en.SettingsPermissionAsk(), zh.SettingsPermissionAsk(), en.SettingsPermissionSkip(), zh.SettingsPermissionSkip())},
 		{settingsRouteAgent, "usage", m.UsageTitle(), "",
 			kw(en.UsageTitle(), zh.UsageTitle(), "plan quota grok codex")},
+		{settingsRouteBuiltinSkills, "builtin-skills", m.BuiltinSkillsCoreTitle(), m.BuiltinSkillsCoreNote(),
+			kw(en.SettingsTabBuiltinSkills(), zh.SettingsTabBuiltinSkills(), en.BuiltinSkillsCoreTitle(), zh.BuiltinSkillsCoreTitle(),
+				en.BuiltinSkillsSyncTitle(), zh.BuiltinSkillsSyncTitle(), en.BuiltinSkillsPluginTitle(), zh.BuiltinSkillsPluginTitle(),
+				"skill skills posse-tasks posse-rename posse-learn posse-cli symlink claude antigravity")},
 		{settingsRouteKeys, "keys", m.SettingsTabKeys(), m.KeysDoubleShift(),
 			kw(en.SettingsTabKeys(), zh.SettingsTabKeys(), en.KeysDoubleShift(), zh.KeysDoubleShift(), "shortcut keymap")},
 		{settingsRoutePlugins, "plugins", m.PluginsInstalledTitle(), m.PluginsInstalledNote(),
@@ -510,6 +516,8 @@ func settingsRouteTitle(m locales.Messages, route string) string {
 		return m.SettingsTabTerminal()
 	case settingsRouteAgent:
 		return m.SettingsTabAgent()
+	case settingsRouteBuiltinSkills:
+		return m.SettingsTabBuiltinSkills()
 	case settingsRouteKeys:
 		return m.SettingsTabKeys()
 	case settingsRoutePlugins:
@@ -697,6 +705,10 @@ func (a *app) settingsWindowView() {
 								owner.pluginSettings()
 								return
 							}
+							if k.route == settingsRouteBuiltinSkills {
+								owner.builtinSkillsSettings()
+								return
+							}
 							owner.reactiveOn((*appSignals).settingsSig, func() {
 								switch k.route {
 								case settingsRouteAbout:
@@ -861,6 +873,10 @@ func (a *app) settingsDetailHeader(route string) {
 					a.markDirty()
 				})
 			}
+		case settingsRouteBuiltinSkills:
+			pressable(compactButton(m.BuiltinSkillsOpenBoard())).Key("builtin-open-board").OnClick(func() {
+				a.openSkillInMainWindow("")
+			})
 		case settingsRoutePlugins:
 			iconButton(iconRefresh, m.PluginsReload()).Key("plugins-reload").Tooltip(m.PluginsReload()).OnClick(func() {
 				a.loadPluginsAndThemes()
