@@ -447,9 +447,12 @@ func (d *Daemon) roleDocGet(ctx context.Context, raw json.RawMessage, label stri
 	if err != nil {
 		return nil, err
 	}
-	r, _, err := d.resolveRoleForSelfOrParams(ctx, p.ID, cmp.Or(p.Bot, p.Role), p.Self, p.Caller)
+	r, info, err := d.resolveRoleForSelfOrParams(ctx, p.ID, cmp.Or(p.Bot, p.Role), p.Self, p.Caller)
 	if err != nil {
 		return nil, err
+	}
+	if info.Trust == store.TrustExternal && r.ID != info.BotID {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session cannot read another role's %s", label)
 	}
 	content, updatedAt, err := read(r.ID)
 	if err != nil {
@@ -518,9 +521,12 @@ func (d *Daemon) roleSoulSet(ctx context.Context, raw json.RawMessage) (any, err
 	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
 		return nil, err
 	}
-	r, _, err := d.resolveRoleForSelfOrParams(ctx, p.ID, cmp.Or(p.Bot, p.Role), p.Self, p.Caller)
+	r, info, err := d.resolveRoleForSelfOrParams(ctx, p.ID, cmp.Or(p.Bot, p.Role), p.Self, p.Caller)
 	if err != nil {
 		return nil, err
+	}
+	if info.Trust == store.TrustExternal {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session cannot modify role soul")
 	}
 	content, updatedAt, err := d.writeRoleSoul(r.ID, p.Content)
 	if err != nil {

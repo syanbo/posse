@@ -285,7 +285,9 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	if b, ok := d.activeLarkBinding(disc.Key); ok {
 		boundEnv = d.larkApprovalEnv(b)
 	}
-	switch m.Permission {
+	// 单群信任域上限：启动权限取 min(成员角色权限, 飞书群上限)，防止开放群以 skip 进程启动后无法降权。
+	effPerm := d.effectiveMemberPermission(disc.Key, m.Permission)
+	switch effPerm {
 	case store.BotPermAsk:
 		permOverride = agent.PermissionAsk
 		externalApproval = true
@@ -323,7 +325,7 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	}
 	if projPath != "" {
 		notesDir = filepath.Join(projPath, ".posse", "discussions")
-		if m.Permission == store.BotPermReadOnly {
+		if effPerm == store.BotPermReadOnly {
 			// 提前创建目录，确保 Codex Seatbelt 沙盒能够正确挂载该目录的可写规则。
 			_ = os.MkdirAll(notesDir, 0o700)
 		}

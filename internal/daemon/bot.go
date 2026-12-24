@@ -88,6 +88,11 @@ func (d *Daemon) roleGet(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "get role: %v", err)
 	}
+	if info, cerr := d.resolveRoleCaller(ctx, ""); cerr != nil {
+		return nil, cerr
+	} else if info.Trust == store.TrustExternal && r.ID != info.BotID {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session cannot inspect another role")
+	}
 	return r, nil
 }
 

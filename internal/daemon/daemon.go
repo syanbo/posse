@@ -889,6 +889,32 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		return ""
 	})
+	d.perms.SetExecContextResolver(func(terminalID string) execPermContext {
+		var runGen int64
+		if s := d.liveSession(terminalID); s != nil {
+			runGen = s.runGen
+		}
+		if d.store != nil && terminalID != "" {
+			if xs, err := d.store.ActiveExecutions(); err == nil {
+				for _, x := range xs {
+					if x.Worker == terminalID {
+						ownerBypass := false
+						if x.Trust == store.TrustOwner {
+							ownerBypass = d.larkChatOwnerBypass(x.Discussion)
+						}
+						return execPermContext{
+							ExecID:       x.ID,
+							RunGen:       runGen,
+							CallerOpenID: x.CallerOpenID,
+							Trust:        x.Trust,
+							OwnerBypass:  ownerBypass,
+						}
+					}
+				}
+			}
+		}
+		return execPermContext{RunGen: runGen, Trust: store.TrustOwner}
+	})
 	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, d.taskNotify)
 
 	if err := d.launcher.EnsureAntigravityHooks(); err != nil {
@@ -1037,6 +1063,7 @@ func Run(ctx context.Context, cfg Config) error {
 	d.initDirectQUIC()
 	d.newMobile()
 	srv := rpc.NewServer()
+	srv.SetAuth(d.authorizeExternalCallerRPC)
 	d.register(srv, cancel)
 	d.rpcSrv = srv
 	go d.agentLoop(ctx)

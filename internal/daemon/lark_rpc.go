@@ -486,6 +486,7 @@ func (d *Daemon) updateLarkChatOverride(botID, chatID string, expectedRev int64,
 		if err := d.saveLarkConfigLocked(&cfg); err != nil {
 			return lark.BotConfig{}, err
 		}
+		d.revokeRemovedLarkCallers(prevBot, nextBot)
 		d.reconcileLarkChatBindings(opCtx, prevBot, nextBot, chatID)
 		d.reloadLarkGateway(cfg)
 		return nextBot, nil
@@ -627,10 +628,12 @@ func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
 		a.Model != b.Model ||
 		a.Effort != b.Effort ||
 		a.PermissionMode != b.PermissionMode ||
+		a.EffectiveMaxPerm != b.EffectiveMaxPerm ||
 		a.Role != b.Role
 }
 
 func (d *Daemon) reconcileLarkBotChanges(ctx context.Context, prevBot, nextBot lark.BotConfig) {
+	d.revokeRemovedLarkCallers(prevBot, nextBot)
 	bindings, err := d.store.ListLarkBindings(nextBot.ID)
 	if err != nil || len(bindings) == 0 {
 		return
@@ -642,6 +645,109 @@ func (d *Daemon) reconcileLarkBotChanges(ctx context.Context, prevBot, nextBot l
 		}
 		seen[b.ChatID] = true
 		d.reconcileLarkChatBindings(ctx, prevBot, nextBot, b.ChatID)
+	}
+}
+
+// revokeRemovedLarkCallers 在同事被移出单聊/应用/群白名单、群策略收紧或外部单聊被关闭时，立即取消其排队轮次、
+// 停掉正在运行的 worker（并取消挂起审批、托管子任务与规则缓存），并停用对应非主人 p2p 绑定（含销毁空闲终端）。
+func (d *Daemon) revokeRemovedLarkCallers(prevBot, nextBot lark.BotConfig) {
+	if d.store == nil {
+		return
+	}
+	ownerOpenID := ""
+	if cfg, err := lark.LoadConfig(d.cfg.Home); err == nil {
+		ownerOpenID = strings.TrimSpace(cfg.OwnerOpenID)
+	}
+	removed := map[string]bool{}
+	extDisabled := prevBot.ExternalDM != nil && prevBot.ExternalDM.Policy == lark.ExternalDMAllowlist &&
+		(nextBot.ExternalDM == nil || nextBot.ExternalDM.Policy != lark.ExternalDMAllowlist)
+	nextExtSet := map[string]bool{}
+	if nextBot.ExternalDM != nil && nextBot.ExternalDM.Policy == lark.ExternalDMAllowlist {
+		for _, u := range nextBot.ExternalDM.AllowedUsers {
+			nextExtSet[u] = true
+		}
+	}
+	if prevBot.ExternalDM != nil {
+		for _, u := range prevBot.ExternalDM.AllowedUsers {
+			if extDisabled || !nextExtSet[u] {
+				removed[u] = true
+			}
+		}
+	}
+	nextAppSet := map[string]bool{}
+	for _, u := range nextBot.AllowedUsers {
+		nextAppSet[u] = true
+	}
+	for _, u := range prevBot.AllowedUsers {
+		if !nextAppSet[u] && !nextExtSet[u] {
+			removed[u] = true
+		}
+	}
+
+	bindings, err := d.store.ListLarkBindings(nextBot.ID)
+	if err != nil || len(bindings) == 0 {
+		return
+	}
+	changed := false
+	for _, b := range bindings {
+		if !b.Active {
+			continue
+		}
+		isExternalP2P := strings.EqualFold(b.ChatType, "p2p") && !b.IsOwner
+		nextEff, _ := nextBot.EffectiveForChat(b.ChatID)
+		xs, err := d.store.Executions(b.DiscussionKey)
+		if err != nil {
+			continue
+		}
+		touchedThisBinding := false
+		for _, x := range xs {
+			if x.Trust != store.TrustExternal {
+				continue
+			}
+			callerAllowed := true
+			if x.CallerOpenID != "" {
+				if isExternalP2P {
+					_, callerAllowed, _ = nextBot.EffectiveForP2P(x.CallerOpenID, ownerOpenID)
+				} else {
+					callerAllowed = nextEff.AllowsTrigger(x.CallerOpenID, ownerOpenID, b.ChatID)
+				}
+			}
+			shouldRevoke := removed[x.CallerOpenID] || !callerAllowed || (extDisabled && isExternalP2P)
+			if !shouldRevoke {
+				continue
+			}
+			touchedThisBinding = true
+			if store.ExecPending(x.State) {
+				_, _ = d.store.CancelExecution(x.ID)
+				d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "caller removed from allowlist")
+				changed = true
+				continue
+			}
+			if store.ExecActive(x.State) {
+				// 先把执行与任务结为 stopped，再终止终端，避免终端退出回调抢先写成 interrupted
+				d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "caller removed from allowlist", false, time.Now())
+				if x.Worker != "" {
+					d.perms.CancelTerminal(x.Worker)
+					d.destroyTerminal(x.Worker, 2*time.Second)
+				}
+				d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "caller removed from allowlist")
+				changed = true
+			}
+		}
+		if isExternalP2P && (extDisabled || touchedThisBinding) {
+			d.cancelOriginTasksForDiscussion(b.DiscussionKey, "", "caller removed from allowlist")
+			if m, merr := d.store.Member(b.MemberID); merr == nil && m.Worker != "" {
+				d.perms.CancelTerminal(m.Worker)
+				d.destroyTerminal(m.Worker, 2*time.Second)
+			}
+			_ = d.store.DeactivateLarkBinding(b.BotID, b.ChatID)
+			changed = true
+		} else if touchedThisBinding {
+			d.cancelOriginTasksForDiscussion(b.DiscussionKey, "", "caller removed from allowlist")
+		}
+	}
+	if changed {
+		d.taskNotify()
 	}
 }
 
@@ -715,6 +821,17 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 		if !rerouted {
 			if m, err := d.store.Member(b.MemberID); err == nil && m.Worker != "" {
 				d.perms.CancelTerminal(m.Worker)
+				// 群权限上限发生变化（尤其是从 skip 收紧到 ask/readonly）时，立即停掉空闲旧 worker 强制按新权限重启；
+				// 若当前有轮次在跑，则标记 ApplyPending 让下一轮派发前强制轮换。
+				if prevEff.EffectiveMaxPerm != nextEff.EffectiveMaxPerm {
+					if !hasRunning {
+						d.destroyTerminal(m.Worker, 2*time.Second)
+					} else {
+						nextM := m
+						nextM.ApplyPending = true
+						_, _, _ = d.commitMemberConfig(m, nextM)
+					}
+				}
 			}
 			if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextRole); rerr == nil {
 				continue
@@ -739,12 +856,49 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 }
 
 // validateEffectiveLarkBot 校验机器人自身及每个群分身合并后的模型/思考深度，
-// 对已缓存的模型目录额外检查已知模型是否支持目标档位。
+// 对已缓存的模型目录额外检查已知模型是否支持目标档位，并强制校验 externalDm 的 Agent 白名单与独立工作区目录隔离。
 func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 	if err := lark.ValidateEffectiveBot(bot); err != nil {
 		return err
 	}
 	norm := lark.NormalizeBot(bot)
+	if norm.ExternalDM != nil && norm.ExternalDM.Policy == lark.ExternalDMAllowlist && d.store != nil {
+		extRole, err := d.store.FindBot(norm.ExternalDM.TargetBotID)
+		if err != nil {
+			return fmt.Errorf("externalDm.targetBotId %q not found", norm.ExternalDM.TargetBotID)
+		}
+		ag := agent.NormalizeName(extRole.Agent)
+		if ag != "antigravity" && ag != "claude" {
+			return fmt.Errorf("externalDm only supports antigravity or claude roles (got %q)", extRole.Agent)
+		}
+		ownerWSID := norm.WorkspaceID
+		if norm.OwnerDM != nil && norm.OwnerDM.WorkspaceID != "" {
+			ownerWSID = norm.OwnerDM.WorkspaceID
+		}
+		if ownerWSID == "" {
+			ownerRoleID := norm.TargetBotID
+			if norm.OwnerDM != nil && norm.OwnerDM.TargetBotID != "" {
+				ownerRoleID = norm.OwnerDM.TargetBotID
+			}
+			if ownerRoleID != "" {
+				if ownRole, rerr := d.store.FindBot(ownerRoleID); rerr == nil && ownRole.DefaultWorkspaceID != "" {
+					ownerWSID = ownRole.DefaultWorkspaceID
+				}
+			}
+		}
+		host := larkHost{d: d}
+		extW, err1 := host.resolveWorkspace(norm.ExternalDM.WorkspaceID)
+		if err1 != nil {
+			return fmt.Errorf("externalDm.workspaceId %q not found", norm.ExternalDM.WorkspaceID)
+		}
+		if ownerWSID != "" {
+			if ownW, err2 := host.resolveWorkspace(ownerWSID); err2 == nil {
+				if extW.ID == ownW.ID || (extW.Path != "" && ownW.Path != "" && samePath(extW.Path, ownW.Path)) {
+					return errors.New("externalDm workspace must not point to the same directory as ownerDm workspace")
+				}
+			}
+		}
+	}
 	if norm.TargetBotID == "" && norm.Agent != "" {
 		if cat, ok := d.cachedAgentModels(norm.Agent); ok {
 			if err := agent.ValidateModelWithCatalog(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}, &cat); err != nil {

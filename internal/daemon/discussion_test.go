@@ -1577,7 +1577,7 @@ func TestDiscussionInlinePermissionAndInterruptPrev(t *testing.T) {
 	holdRes := make(chan string, 1)
 	go func() {
 		holdRes <- d.perms.Hold(context.Background(), x1.Worker, "claude",
-			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}`), nil, nil)
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil)
 	}()
 
 	var permID string
@@ -1586,7 +1586,7 @@ func TestDiscussionInlinePermissionAndInterruptPrev(t *testing.T) {
 		v := call(t, d.discShow, map[string]any{"discussion": disc.Key}).(discView)
 		if len(v.Permissions) == 1 {
 			p := v.Permissions[0]
-			if p.ExecID != x1.ID || p.Worker != x1.Worker || p.Member != m1.ID || p.Tool != "Bash" || p.Summary != "git push origin main" || p.RuleLabel == "" {
+			if p.ExecID != x1.ID || p.Worker != x1.Worker || p.Member != m1.ID || p.Tool != "Bash" || p.Summary != "go test ./..." || p.RuleLabel == "" {
 				t.Fatalf("unexpected perm info: %+v", p)
 			}
 			permID = p.ID
@@ -1615,7 +1615,7 @@ func TestDiscussionInlinePermissionAndInterruptPrev(t *testing.T) {
 		t.Fatalf("permissions still pending after decide: %+v", v.Permissions)
 	}
 	if got := d.perms.Hold(context.Background(), x1.Worker, "claude",
-		json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}`), nil, nil); got != "allow" {
+		json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil); got != "allow" {
 		t.Fatalf("cached session rule returned %q, want allow", got)
 	}
 

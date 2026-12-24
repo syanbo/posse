@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"posse/internal/agent"
 	"posse/internal/lark"
@@ -12,12 +13,14 @@ import (
 )
 
 type larkState struct {
-	mu           sync.Mutex
-	cfgMu        sync.Mutex // 串行化 lark-bots.json 读改写与 Reload，防止并发写丢更新
-	gw           *lark.Gateway
-	client       lark.Client
-	execModels   map[string]execModelSnap // 按 execID 记录实时采样与终态冻结，防止停终端或复用 worker 后结果卡错标
-	execModelSeq uint64
+	mu              sync.Mutex
+	cfgMu           sync.Mutex // 串行化 lark-bots.json 读改写与 Reload，防止并发写丢更新
+	extQuotaMu      sync.Mutex // 串行化外部单聊并发与频次配额校验，防并发消息 TOCTOU 击穿上限
+	extQuotaPending map[string][]time.Time
+	gw              *lark.Gateway
+	client          lark.Client
+	execModels      map[string]execModelSnap // 按 execID 记录实时采样与终态冻结，防止停终端或复用 worker 后结果卡错标
+	execModelSeq    uint64
 }
 
 type larkPermAdapter struct{ d *Daemon }
@@ -30,16 +33,21 @@ func (a larkPermAdapter) WatchPermission(req PermRequest) bool {
 	cfgModel, cfgEffort := a.d.configuredModelForTerminal(req.TerminalID)
 	model, effort := a.d.resolveLarkModel("", req.Agent, cfgModel, cfgEffort, req.TerminalID, true)
 	return gw.WatchPermission(lark.PermNotice{
-		ID:          req.ID,
-		TerminalID:  req.TerminalID,
-		Agent:       req.Agent,
-		Model:       model,
-		Effort:      effort,
-		Workspace:   req.Workspace,
-		Tool:        req.Tool,
-		Summary:     req.Summary,
-		FullCommand: req.FullCommand,
-		RuleLabel:   req.RuleLabel,
+		ID:                 req.ID,
+		ExecID:             req.ExecID,
+		TerminalID:         req.TerminalID,
+		CallerOpenID:       req.CallerOpenID,
+		Trust:              req.Trust,
+		Agent:              req.Agent,
+		Model:              model,
+		Effort:             effort,
+		Workspace:          req.Workspace,
+		Tool:               req.Tool,
+		Summary:            req.Summary,
+		FullCommand:        req.FullCommand,
+		BlockedSegments:    req.BlockedSegments,
+		RuleLabel:          req.RuleLabel,
+		AllowRoundEligible: req.AllowRoundEligible,
 	})
 }
 
@@ -201,16 +209,63 @@ func (d *Daemon) larkApprovalEnv(b store.LarkBinding) []string {
 	}
 }
 
+// larkChatMaxPermission 返回讨论关联飞书会话的启动权限上限（"" 表示不额外收紧）。
+// 非主人 1:1 单聊（externalDm）优先采用 ExternalDM.MaxPermission（默认 readonly）。
+func (d *Daemon) larkChatMaxPermission(discKey string) string {
+	b, ok := d.activeLarkBinding(discKey)
+	if !ok {
+		return ""
+	}
+	bot, ok := d.larkBotByID(b.BotID)
+	if !ok {
+		return ""
+	}
+	if strings.EqualFold(b.ChatType, "p2p") && !b.IsOwner && bot.ExternalDM != nil {
+		if bot.ExternalDM.MaxPermission != "" {
+			return bot.ExternalDM.MaxPermission
+		}
+		return lark.PermReadOnly
+	}
+	return bot.EffectiveMaxPermissionForChat(b.ChatID)
+}
+
+// effectiveMemberPermission 计算讨论成员在飞书群/外部单聊上限压制后的最终生效权限。
+func (d *Daemon) effectiveMemberPermission(discKey, rawPerm string) string {
+	rawPerm = strings.TrimSpace(rawPerm)
+	if rawPerm == "" {
+		return ""
+	}
+	return lark.CapPermission(rawPerm, d.larkChatMaxPermission(discKey))
+}
+
+// larkChatOwnerBypass 报告讨论关联飞书群是否允许主人触发 ask 角色时免审（开放群默认关闭）。
+func (d *Daemon) larkChatOwnerBypass(discKey string) bool {
+	b, ok := d.activeLarkBinding(discKey)
+	if !ok {
+		return false
+	}
+	bot, ok := d.larkBotByID(b.BotID)
+	if !ok {
+		return false
+	}
+	return bot.EffectiveOwnerBypassForChat(b.ChatID)
+}
+
 // larkLaunchOptions 是没带权限的旧成员沿用的绑定级权限（带权限的成员见 memberLaunchOptions）。
 func (d *Daemon) larkLaunchOptions(discKey string) (permOverride string, externalApproval bool, extraEnv []string) {
 	b, ok := d.activeLarkBinding(discKey)
 	if !ok {
 		return "", false, nil
 	}
-	if b.PermissionMode == lark.PermSkip {
+	effPerm := lark.CapPermission(b.PermissionMode, d.larkChatMaxPermission(discKey))
+	switch effPerm {
+	case lark.PermReadOnly:
+		return agent.PermissionReadOnly, false, append(d.larkApprovalEnv(b), "POSSE_READONLY=1")
+	case lark.PermSkip:
 		return agent.PermissionSkip, false, nil
+	default:
+		return agent.PermissionAsk, true, d.larkApprovalEnv(b)
 	}
-	return agent.PermissionAsk, true, d.larkApprovalEnv(b)
 }
 
 func (d *Daemon) larkOnExecFinished(discKey, execID, outcome, body string, actions ...string) {

@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -12,21 +14,61 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/rpc"
+	"posse/internal/store"
 )
+
+// execPermContext 描述某终端当前活跃执行的不可变身份上下文，用于绑定四元组 allow_round 与按信任域隔离 sessionRules。
+type execPermContext struct {
+	ExecID       string
+	RunGen       int64
+	CallerOpenID string
+	Trust        string // owner | system | external（空值按 owner 处理）
+	OwnerBypass  bool   // 当前所属群是否允许主人触发 ask 角色时免审（开放群默认关闭）
+}
+
+type roundRuleKey struct {
+	execID       string
+	terminalID   string
+	runGen       int64
+	callerOpenID string
+}
+
+type sessionRuleScope struct {
+	terminalID string
+	trust      string
+}
+
+func normalizePermTrust(trust string) string {
+	switch strings.ToLower(strings.TrimSpace(trust)) {
+	case store.TrustExternal:
+		return store.TrustExternal
+	case store.TrustSystem:
+		return store.TrustSystem
+	default:
+		return store.TrustOwner
+	}
+}
 
 // PermRequest 是一条挂起等待用户决策的工具权限请求（兼容 Antigravity PreToolUse 与 Claude PermissionRequest）。
 type PermRequest struct {
-	ID          string          `json:"id"`
-	TerminalID  string          `json:"terminalId"`
-	Agent       string          `json:"agent"`
-	Tool        string          `json:"tool"`
-	Summary     string          `json:"summary"`
-	FullCommand string          `json:"fullCommand,omitempty"`
-	Workspace   string          `json:"workspace,omitempty"`
-	RuleKeys    []string        `json:"-"` // 用于「本会话允许同类」精确匹配（复合命令需每段均命中）
-	RuleLabel   string          `json:"ruleLabel,omitempty"`
-	Payload     json.RawMessage `json:"-"`
-	CreatedAt   time.Time       `json:"createdAt"`
+	ID                 string          `json:"id"`
+	TerminalID         string          `json:"terminalId"`
+	ExecID             string          `json:"execId,omitempty"`
+	RunGen             int64           `json:"-"`
+	CallerOpenID       string          `json:"callerOpenId,omitempty"`
+	Trust              string          `json:"trust,omitempty"`
+	Agent              string          `json:"agent"`
+	Tool               string          `json:"tool"`
+	Summary            string          `json:"summary"`
+	FullCommand        string          `json:"fullCommand,omitempty"`
+	Workspace          string          `json:"workspace,omitempty"`
+	BlockedSegments    []string        `json:"blockedSegments,omitempty"` // 复合命令中未通过只读白名单的具体命令段
+	RuleKeys           []string        `json:"-"`                         // 用于「本会话允许同类」精确匹配（复合命令需每段均命中）
+	RuleLabel          string          `json:"ruleLabel,omitempty"`
+	AllowRoundEligible bool            `json:"allowRoundEligible,omitempty"` // 仅主人轮次且非高危写命令时允许展示/授予「本轮允许」
+	RoundDangerous     bool            `json:"-"`                            // true 表示高危写命令，即便本轮已授权 allow_round 仍须单独审批
+	Payload            json.RawMessage `json:"-"`
+	CreatedAt          time.Time       `json:"createdAt"`
 }
 
 // ResolvedPerm 记录近期已裁决（含超时/取消）的审批回显，供跨端状态同步与前端展示决策来源。
@@ -73,13 +115,28 @@ type permissionHub struct {
 	waits         map[string]*permWaiter
 	resolved      map[string]ResolvedPerm // reqID -> 最近已裁决记录（有界缓存）
 	resolvedOrder []string
-	sessionRules  map[string]map[string]bool // terminalID -> 已在本会话放行的同类规则键集合
+	sessionRules  map[sessionRuleScope]map[string]bool // (terminalID, trust) -> 已在本会话放行的同类规则键集合
+	roundRules    map[roundRuleKey]bool                // (execID, terminalID, runGen, callerOpenID) -> 主人本轮放行标记
 	watcher       PermWatcher
 	discWorker    func(terminalID string) bool
 	onChange      func()
 	rootsFor      func(terminalID string) agent.ScratchRoots // 按终端读取对应飞书机器人的只读白名单配置
 	workspaceFor  func(terminalID string) string             // 按终端读取工作目录，供审批卡展示作用域
+	execCtxFor    func(terminalID string) execPermContext    // 按终端查询当前活跃执行的不可变信任上下文
 	timeout       time.Duration                              // 审批挂起时长，默认 3 分钟（测试可覆写）
+}
+
+func (h *permissionHub) clearTerminalRulesLocked(terminalID string) {
+	for sc := range h.sessionRules {
+		if sc.terminalID == terminalID {
+			delete(h.sessionRules, sc)
+		}
+	}
+	for rk := range h.roundRules {
+		if rk.terminalID == terminalID {
+			delete(h.roundRules, rk)
+		}
+	}
 }
 
 func (h *permissionHub) ClearTerminal(terminalID string) {
@@ -87,17 +144,17 @@ func (h *permissionHub) ClearTerminal(terminalID string) {
 		return
 	}
 	h.mu.Lock()
-	delete(h.sessionRules, terminalID)
+	h.clearTerminalRulesLocked(terminalID)
 	h.mu.Unlock()
 }
 
-// CancelTerminal 清理该终端已缓存的同类放行规则，并立即拒绝并唤醒所有挂起中的审批等待（同步关闭飞书审批卡）。
+// CancelTerminal 清理该终端已缓存的同类与本轮放行规则，并立即拒绝并唤醒所有挂起中的审批等待（同步关闭飞书审批卡）。
 func (h *permissionHub) CancelTerminal(terminalID string) {
 	if terminalID == "" {
 		return
 	}
 	h.mu.Lock()
-	delete(h.sessionRules, terminalID)
+	h.clearTerminalRulesLocked(terminalID)
 	for _, w := range h.waits {
 		if w != nil && w.req.TerminalID == terminalID {
 			h.resolveLocked(w, "deny", "cancelled", false)
@@ -121,13 +178,14 @@ func (h *permissionHub) HasPending(terminalID string) bool {
 	return false
 }
 
-func (h *permissionHub) isSessionAllowed(terminalID string, keys []string) bool {
+func (h *permissionHub) isSessionAllowed(terminalID, trust string, keys []string) bool {
 	if terminalID == "" || len(keys) == 0 {
 		return false
 	}
+	sc := sessionRuleScope{terminalID: terminalID, trust: normalizePermTrust(trust)}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	rules := h.sessionRules[terminalID]
+	rules := h.sessionRules[sc]
 	if len(rules) == 0 {
 		return false
 	}
@@ -137,6 +195,15 @@ func (h *permissionHub) isSessionAllowed(terminalID string, keys []string) bool 
 		}
 	}
 	return true
+}
+
+func (h *permissionHub) isRoundAllowed(rk roundRuleKey) bool {
+	if rk.execID == "" || rk.terminalID == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.roundRules[rk]
 }
 
 // TerminalFor 返回挂起审批请求所属的终端 ID（不存在时返回空串）。
@@ -231,6 +298,22 @@ func (h *permissionHub) SetWorkspaceResolver(fn func(terminalID string) string) 
 	h.mu.Unlock()
 }
 
+func (h *permissionHub) SetExecContextResolver(fn func(terminalID string) execPermContext) {
+	h.mu.Lock()
+	h.execCtxFor = fn
+	h.mu.Unlock()
+}
+
+func (h *permissionHub) execContextForTerminal(terminalID string) execPermContext {
+	h.mu.Lock()
+	fn := h.execCtxFor
+	h.mu.Unlock()
+	if fn != nil && terminalID != "" {
+		return fn(terminalID)
+	}
+	return execPermContext{Trust: store.TrustOwner}
+}
+
 func (h *permissionHub) workspaceForTerminal(terminalID string) string {
 	h.mu.Lock()
 	fn := h.workspaceFor
@@ -285,14 +368,15 @@ func (h *permissionHub) resolveLocked(w *permWaiter, behavior, source string, al
 		delete(h.waits, w.req.ID)
 	}
 	if allowSession && w.req.TerminalID != "" && len(w.req.RuleKeys) > 0 {
+		sc := sessionRuleScope{terminalID: w.req.TerminalID, trust: normalizePermTrust(w.req.Trust)}
 		if h.sessionRules == nil {
-			h.sessionRules = map[string]map[string]bool{}
+			h.sessionRules = map[sessionRuleScope]map[string]bool{}
 		}
-		if h.sessionRules[w.req.TerminalID] == nil {
-			h.sessionRules[w.req.TerminalID] = map[string]bool{}
+		if h.sessionRules[sc] == nil {
+			h.sessionRules[sc] = map[string]bool{}
 		}
 		for _, k := range w.req.RuleKeys {
-			h.sessionRules[w.req.TerminalID][k] = true
+			h.sessionRules[sc][k] = true
 		}
 	}
 	h.recordResolvedLocked(w.req, behavior, source, w.isDiscussion)
@@ -354,10 +438,13 @@ func (h *permissionHub) larkTimeout() time.Duration {
 	return 3 * time.Minute
 }
 
-// Decide 由飞书卡片回调或测试提交审批决策（allow | allow_session | deny）。
+// Decide 由飞书卡片回调、桌面/手机端或测试提交审批决策（allow | allow_session | allow_round | deny）。
 func (h *permissionHub) Decide(reqID, behavior, source string) bool {
-	if behavior != "allow" && behavior != "allow_session" && behavior != "deny" {
+	if behavior != "allow" && behavior != "allow_session" && behavior != "allow_round" && behavior != "deny" {
 		return false
+	}
+	if behavior == "allow_round" {
+		return h.decideAllowRound(reqID, source)
 	}
 	outBehavior := behavior
 	outSource := source
@@ -376,6 +463,91 @@ func (h *permissionHub) Decide(reqID, behavior, source string) bool {
 	return won
 }
 
+// decideAllowRound 处理「本轮允许」：仅主人轮次、当前执行未切换且非高危请求才写入四元组白名单，
+// 并顺带放行同一轮次下已挂起的其他非高危并行审批请求；否则安全降级为单次 allow。
+func (h *permissionHub) decideAllowRound(reqID, source string) bool {
+	h.mu.Lock()
+	w := h.waits[reqID]
+	if w == nil {
+		h.mu.Unlock()
+		return false
+	}
+	reqSnap := w.req
+	watcher := h.watcher
+	h.mu.Unlock()
+
+	grantRound := reqSnap.AllowRoundEligible &&
+		normalizePermTrust(reqSnap.Trust) == store.TrustOwner &&
+		reqSnap.ExecID != "" &&
+		reqSnap.TerminalID != "" &&
+		!reqSnap.RoundDangerous
+	if grantRound {
+		// 再次复核终端当前活跃执行是否仍为同一轮次，防止轮次切换后误授下一轮
+		cur := h.execContextForTerminal(reqSnap.TerminalID)
+		if cur.ExecID != reqSnap.ExecID || cur.RunGen != reqSnap.RunGen || normalizePermTrust(cur.Trust) != store.TrustOwner {
+			grantRound = false
+		}
+	}
+
+	outSource := source
+	if grantRound {
+		if outSource != "" {
+			outSource += ":round"
+		} else {
+			outSource = "round"
+		}
+	}
+
+	var siblingResolved []string
+	h.mu.Lock()
+	curW := h.waits[reqID]
+	if curW != w {
+		h.mu.Unlock()
+		return false
+	}
+	won, _ := h.resolveLocked(curW, "allow", outSource, false)
+	if won && grantRound {
+		rk := roundRuleKey{
+			execID:       reqSnap.ExecID,
+			terminalID:   reqSnap.TerminalID,
+			runGen:       reqSnap.RunGen,
+			callerOpenID: reqSnap.CallerOpenID,
+		}
+		if h.roundRules == nil {
+			h.roundRules = map[roundRuleKey]bool{}
+		}
+		// 顺手清理同一终端历史旧轮次的 roundRules，避免长期复用终端 map 无限增长
+		for old := range h.roundRules {
+			if old.terminalID == rk.terminalID && old.execID != rk.execID {
+				delete(h.roundRules, old)
+			}
+		}
+		h.roundRules[rk] = true
+		for _, other := range h.waits {
+			if other == nil || other.decided || other.req.RoundDangerous {
+				continue
+			}
+			if other.req.ExecID == rk.execID &&
+				other.req.TerminalID == rk.terminalID &&
+				other.req.RunGen == rk.runGen &&
+				other.req.CallerOpenID == rk.callerOpenID &&
+				normalizePermTrust(other.req.Trust) == store.TrustOwner {
+				if swon, _ := h.resolveLocked(other, "allow", outSource, false); swon {
+					siblingResolved = append(siblingResolved, other.req.ID)
+				}
+			}
+		}
+	}
+	h.mu.Unlock()
+
+	if watcher != nil {
+		for _, sid := range siblingResolved {
+			watcher.PermissionResolved(sid, "allow", outSource)
+		}
+	}
+	return won
+}
+
 // Hold 同时协调飞书审批与手机审批。
 // - 若当前终端已经通过「本会话允许同类」记住了该请求的全部规则键，立即返回 allow，不再弹飞书卡片；
 // - 当飞书网关认领该终端时，挂起最多 3 分钟，期间手机、飞书卡片按钮或桌面键入任一触发即结束；
@@ -388,24 +560,54 @@ func (h *permissionHub) Hold(
 	lastInput func() time.Time,
 ) string {
 	roots := h.rootsForTerminal(terminalID)
-	tool, summary, fullCmd, ruleKeys, ruleLabel := parsePermPayloadDetailed(agentName, payload, roots)
-	if h.isSessionAllowed(terminalID, ruleKeys) {
+	workspace := h.workspaceForTerminal(terminalID)
+	tool, summary, fullCmd, blockedSegs, ruleKeys, ruleLabel, toolArgs := parsePermPayloadDetailed(agentName, payload, workspace, roots)
+	ectx := h.execContextForTerminal(terminalID)
+	trust := normalizePermTrust(ectx.Trust)
+	if ectx.ExecID != "" {
+		// 轮次已切换时顺手清理本终端历史轮次遗留的 roundRules
+		h.pruneStaleRoundRules(terminalID, ectx.ExecID)
+	}
+	roundDangerous := isDangerousForRoundAllow(tool, fullCmd, toolArgs, workspace, roots)
+	// 自用群或显式开启 ownerBypass 的群：主人触发的非高危工具调用免审直通。
+	if !roundDangerous && trust == store.TrustOwner && ectx.OwnerBypass {
+		return "allow"
+	}
+	if !roundDangerous && trust == store.TrustOwner && ectx.ExecID != "" {
+		rk := roundRuleKey{
+			execID:       ectx.ExecID,
+			terminalID:   terminalID,
+			runGen:       ectx.RunGen,
+			callerOpenID: ectx.CallerOpenID,
+		}
+		if h.isRoundAllowed(rk) {
+			return "allow"
+		}
+	}
+	if h.isSessionAllowed(terminalID, trust, ruleKeys) {
 		return "allow"
 	}
 	var buf [12]byte
 	_, _ = rand.Read(buf[:])
 	req := PermRequest{
-		ID:          "perm_" + hex.EncodeToString(buf[:]),
-		TerminalID:  terminalID,
-		Agent:       agentName,
-		Tool:        tool,
-		Summary:     summary,
-		FullCommand: fullCmd,
-		Workspace:   h.workspaceForTerminal(terminalID),
-		RuleKeys:    ruleKeys,
-		RuleLabel:   ruleLabel,
-		Payload:     payload,
-		CreatedAt:   time.Now(),
+		ID:                 "perm_" + hex.EncodeToString(buf[:]),
+		TerminalID:         terminalID,
+		ExecID:             ectx.ExecID,
+		RunGen:             ectx.RunGen,
+		CallerOpenID:       ectx.CallerOpenID,
+		Trust:              trust,
+		Agent:              agentName,
+		Tool:               tool,
+		Summary:            summary,
+		FullCommand:        fullCmd,
+		Workspace:          workspace,
+		BlockedSegments:    blockedSegs,
+		RuleKeys:           ruleKeys,
+		RuleLabel:          ruleLabel,
+		AllowRoundEligible: trust == store.TrustOwner && ectx.ExecID != "" && !roundDangerous,
+		RoundDangerous:     roundDangerous,
+		Payload:            payload,
+		CreatedAt:          time.Now(),
 	}
 
 	h.mu.Lock()
@@ -415,8 +617,7 @@ func (h *permissionHub) Hold(
 	h.mu.Unlock()
 
 	isDiscussion := isDisc != nil && isDisc(terminalID)
-	watchedByLark := watcher != nil && watcher.WatchPermission(req)
-	if !watchedByLark && !isDiscussion {
+	if watcher == nil && !isDiscussion {
 		if mobileHold != nil {
 			return mobileHold(ctx)
 		}
@@ -428,6 +629,7 @@ func (h *permissionHub) Hold(
 		base = lastInput()
 	}
 
+	// 先登记等待项，再通知外部审批端（如飞书发卡），防止卡片送达后、发卡命令尚未返回前用户抢先点击被误判超时。
 	ch := make(chan permOutcome, 1)
 	w := &permWaiter{req: req, ch: ch, isDiscussion: isDiscussion}
 	h.mu.Lock()
@@ -436,10 +638,11 @@ func (h *permissionHub) Hold(
 	}
 	h.waits[req.ID] = w
 	h.mu.Unlock()
-	if onChange != nil {
-		onChange()
-	}
+	registered := true
 	defer func() {
+		if !registered {
+			return
+		}
 		h.mu.Lock()
 		if h.waits[req.ID] == w {
 			delete(h.waits, req.ID)
@@ -449,6 +652,28 @@ func (h *permissionHub) Hold(
 			onChange()
 		}
 	}()
+
+	watchedByLark := watcher != nil && watcher.WatchPermission(req)
+	if !watchedByLark && !isDiscussion {
+		h.mu.Lock()
+		decided := w.decided
+		out := w.outcome
+		if h.waits[req.ID] == w {
+			delete(h.waits, req.ID)
+		}
+		h.mu.Unlock()
+		registered = false
+		if decided {
+			return out.behavior
+		}
+		if mobileHold != nil {
+			return mobileHold(ctx)
+		}
+		return ""
+	}
+	if onChange != nil {
+		onChange()
+	}
 
 	holdCtx, cancel := context.WithTimeout(ctx, h.larkTimeout())
 	defer cancel()
@@ -500,15 +725,14 @@ done:
 
 // parsePermPayloadWithRoots 从 Claude PermissionRequest 或 Antigravity PreToolUse 负载中提取工具名、摘要与本会话同类规则键。
 func parsePermPayloadWithRoots(agentName string, payload json.RawMessage, roots agent.ScratchRoots) (tool, summary string, ruleKeys []string, ruleLabel string) {
-	tool, summary, _, ruleKeys, ruleLabel = parsePermPayloadDetailed(agentName, payload, roots)
+	tool, summary, _, _, ruleKeys, ruleLabel, _ = parsePermPayloadDetailed(agentName, payload, "", roots)
 	return
 }
 
-func parsePermPayloadDetailed(agentName string, payload json.RawMessage, roots agent.ScratchRoots) (tool, summary, fullCmd string, ruleKeys []string, ruleLabel string) {
+func parsePermPayloadDetailed(agentName string, payload json.RawMessage, workspace string, roots agent.ScratchRoots) (tool, summary, fullCmd string, blockedSegs []string, ruleKeys []string, ruleLabel string, args map[string]any) {
 	if len(payload) == 0 {
-		return "", "", "", nil, ""
+		return "", "", "", nil, nil, "", nil
 	}
-	var args map[string]any
 	if agentName == "antigravity" {
 		var p struct {
 			ToolCall struct {
@@ -530,15 +754,211 @@ func parsePermPayloadDetailed(agentName string, payload json.RawMessage, roots a
 		}
 	}
 	if tool == "" {
-		return "", "", "", nil, ""
+		return "", "", "", nil, nil, "", nil
 	}
 	summary = permArgsSummary(args)
 	fullCmd = permArgsFull(args)
-	ruleKeys, ruleLabel = derivePermRuleWithRoots(tool, args, roots)
-	return tool, summary, fullCmd, ruleKeys, ruleLabel
+	if tool == "run_command" || tool == "Bash" || tool == "bash" {
+		if segs, ok := agent.NonReadOnlySegmentsWithRoots(fullCmd, roots); ok && len(segs) > 0 {
+			for _, seg := range segs {
+				if s := strings.TrimSpace(seg); s != "" {
+					blockedSegs = append(blockedSegs, s)
+				}
+			}
+		}
+	}
+	ruleKeys, ruleLabel = derivePermRuleWithRoots(tool, args, workspace, roots)
+	return tool, summary, fullCmd, blockedSegs, ruleKeys, ruleLabel, args
 }
 
-func derivePermRuleWithRoots(tool string, args map[string]any, roots agent.ScratchRoots) ([]string, string) {
+func (h *permissionHub) pruneStaleRoundRules(terminalID, activeExecID string) {
+	if terminalID == "" || activeExecID == "" {
+		return
+	}
+	h.mu.Lock()
+	for rk := range h.roundRules {
+		if rk.terminalID == terminalID && rk.execID != activeExecID {
+			delete(h.roundRules, rk)
+		}
+	}
+	h.mu.Unlock()
+}
+
+// roundDangerousCommands 列出即便授予「本轮允许（allow_round）」或开启 ownerBypass 也绝不豁免的
+// 破坏性/提权/远程命令及通用解释器/包装命令（与 noSessionRuleCommands 对齐，防通过 env/command/bash/python 绕过）。
+var roundDangerousCommands = map[string]bool{
+	"rm": true, "mv": true, "cp": true,
+	"ssh": true, "scp": true, "rsync": true,
+	"chmod": true, "chown": true, "dd": true,
+	"kill": true, "killall": true, "pkill": true, "launchctl": true,
+	"sudo": true, "eval": true, "osascript": true,
+	"sh": true, "bash": true, "zsh": true, "fish": true,
+	"python": true, "python3": true,
+	"node": true, "deno": true, "bun": true,
+	"ruby": true, "perl": true, "php": true,
+	"env": true, "xargs": true, "curl": true,
+	"command": true, "builtin": true, "exec": true, "nohup": true, "timeout": true, "nice": true,
+	"npx": true, "uvx": true, "pipx": true,
+}
+
+func isDangerousGitSubcommand(fields []string) bool {
+	sub := firstSubcommandSkippingFlags(fields[1:], true)
+	switch strings.ToLower(sub) {
+	case "push", "reset", "clean", "remote", "config":
+		return true
+	}
+	return false
+}
+
+func isDangerousFindCommand(fields []string) bool {
+	for _, a := range fields[1:] {
+		switch strings.ToLower(a) {
+		case "-delete", "-exec", "-execdir", "-ok", "-okdir":
+			return true
+		}
+	}
+	return false
+}
+
+func firstSubcommandSkippingFlags(rest []string, skipGitValueFlags bool) string {
+	for j := 0; j < len(rest); j++ {
+		a := rest[j]
+		if a == "--" {
+			break
+		}
+		if skipGitValueFlags && (a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "-c" || a == "--namespace" || a == "--super-prefix") {
+			j++
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		return a
+	}
+	return ""
+}
+
+func isWriteOrEditTool(tool string) bool {
+	switch tool {
+	case "write_file", "write_to_file", "Write",
+		"edit_file", "replace_file_content", "multi_replace_file_content", "Edit", "MultiEdit", "NotebookEdit":
+		return true
+	}
+	return false
+}
+
+func isSensitiveWriteTarget(raw, workspace string, roots agent.ScratchRoots) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if agent.IsSensitiveReadPathInDir(s, workspace, roots) {
+		return true
+	}
+	home, _ := os.UserHomeDir()
+	p := s
+	if strings.HasPrefix(p, "~/") && home != "" {
+		p = filepath.Join(home, strings.TrimPrefix(p, "~/"))
+	} else if !filepath.IsAbs(p) && workspace != "" {
+		p = filepath.Join(workspace, p)
+	}
+	clean := filepath.ToSlash(filepath.Clean(p))
+	lower := strings.ToLower(clean)
+	// 拦截 .git/hooks 与 .git/config 写入，防止通过写入 git hook 提权执行任意命令
+	if strings.Contains(lower, "/.git/hooks/") || strings.HasSuffix(lower, "/.git/hooks") ||
+		strings.HasSuffix(lower, "/.git/config") || lower == ".git/config" || strings.HasPrefix(lower, ".git/hooks/") {
+		return true
+	}
+	// 拦截用户主目录下任意点文件/点目录写入（如 ~/.zshrc、~/.bashrc、~/.gitconfig 等，显式讨论笔记目录除外）
+	if home != "" {
+		homeSlash := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(home)), "/")
+		if strings.HasPrefix(lower, strings.ToLower(homeSlash)+"/") {
+			rel := clean[len(homeSlash)+1:]
+			if strings.HasPrefix(rel, ".") && !agent.IsSafeDiscussionWritePath(p, roots) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasDangerousWriteArgs(tool string, args map[string]any, workspace string, roots agent.ScratchRoots) bool {
+	if !isWriteOrEditTool(tool) || len(args) == 0 {
+		return false
+	}
+	for _, k := range []string{"Path", "TargetFile", "AbsolutePath", "file_path", "path", "notebook_path", "File"} {
+		if v, ok := args[k].(string); ok && isSensitiveWriteTarget(v, workspace, roots) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDangerousForRoundAllow(tool, fullCmd string, args map[string]any, workspace string, roots agent.ScratchRoots) bool {
+	if hasDangerousWriteArgs(tool, args, workspace, roots) {
+		return true
+	}
+	if tool != "run_command" && tool != "Bash" && tool != "bash" {
+		return false
+	}
+	segs, ok := agent.NonReadOnlySegmentsWithRoots(fullCmd, roots)
+	if !ok {
+		return true
+	}
+	for _, seg := range segs {
+		fields, _, pok := agent.ParseSegmentForRuleKey(seg)
+		if !pok || len(fields) == 0 {
+			return true
+		}
+		cmd := strings.ToLower(fields[0])
+		if idx := strings.LastIndex(cmd, "/"); idx >= 0 {
+			cmd = cmd[idx+1:]
+		}
+		if roundDangerousCommands[cmd] {
+			return true
+		}
+		switch cmd {
+		case "git":
+			if isDangerousGitSubcommand(fields) {
+				return true
+			}
+		case "find":
+			if isDangerousFindCommand(fields) {
+				return true
+			}
+		case "lark-cli":
+			var pos []string
+			for j := 1; j < len(fields) && len(pos) < 2; j++ {
+				a := fields[j]
+				if a == "--" {
+					break
+				}
+				if a == "--profile" || a == "--as" || a == "--format" || a == "--jq" || a == "-q" || a == "--output" || a == "--output-dir" || a == "-o" {
+					j++
+					continue
+				}
+				if strings.HasPrefix(a, "-") {
+					continue
+				}
+				pos = append(pos, a)
+			}
+			if len(pos) >= 2 {
+				sub := strings.ToLower(pos[1])
+				for _, bad := range []string{"send", "reply", "delete", "remove"} {
+					if strings.Contains(sub, bad) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func derivePermRuleWithRoots(tool string, args map[string]any, workspace string, roots agent.ScratchRoots) ([]string, string) {
+	if hasDangerousWriteArgs(tool, args, workspace, roots) {
+		return nil, ""
+	}
 	switch tool {
 	case "run_command", "Bash", "bash":
 		cmdLine := ""
@@ -569,7 +989,8 @@ func derivePermRuleWithRoots(tool string, args map[string]any, roots agent.Scrat
 	}
 }
 
-// noSessionRuleCommands 列出通用解释器/包装命令与高风险排查工具：未通过只读白名单时绝不生成「本会话允许同类」规则键。
+// noSessionRuleCommands 列出通用解释器/包装命令、高风险排查工具与破坏性系统/远程命令：
+// 未通过只读白名单时绝不生成「本会话允许同类」规则键，强制单次审批。
 var noSessionRuleCommands = map[string]bool{
 	"bash": true, "sh": true, "zsh": true, "fish": true,
 	"python": true, "python3": true,
@@ -578,6 +999,11 @@ var noSessionRuleCommands = map[string]bool{
 	"osascript": true, "eval": true, "sudo": true, "xargs": true,
 	"npx": true, "uvx": true, "pipx": true, "env": true, "printenv": true,
 	"curl": true, "glab": true, "aliyun": true, "ossutil": true, "tccli": true,
+	"rm": true, "mv": true, "cp": true,
+	"ssh": true, "scp": true, "rsync": true,
+	"chmod": true, "chown": true, "dd": true,
+	"kill": true, "killall": true, "pkill": true, "launchctl": true,
+	"command": true, "builtin": true, "exec": true, "nohup": true, "timeout": true, "nice": true,
 }
 
 func deriveCommandRuleKeysWithRoots(cmdLine string, roots agent.ScratchRoots) ([]string, string) {
@@ -600,6 +1026,9 @@ func deriveCommandRuleKeysWithRoots(cmdLine string, roots agent.ScratchRoots) ([
 			return nil, ""
 		}
 		if noSessionRuleCommands[strings.ToLower(fields[0])] {
+			return nil, ""
+		}
+		if strings.EqualFold(fields[0], "find") && isDangerousFindCommand(fields) {
 			return nil, ""
 		}
 		if agent.HasUnsafeRuleOutputFlag(fields) {
@@ -645,8 +1074,18 @@ func commandSegmentLabelArgs(fields []string) string {
 			}
 			parts = append(parts, a)
 		}
-		if len(parts) > 0 {
+		// 外发消息或删除类 lark-cli 命令禁止生成会话级同类放行规则
+		if len(parts) >= 2 {
+			sub := strings.ToLower(parts[1])
+			for _, bad := range []string{"send", "reply", "delete", "remove"} {
+				if strings.Contains(sub, bad) {
+					return ""
+				}
+			}
 			return cmd + " " + strings.Join(parts, " ")
+		}
+		if len(parts) > 0 {
+			return cmd + " " + parts[0]
 		}
 		return cmd
 	case "posse":
@@ -671,12 +1110,18 @@ func commandSegmentLabelArgs(fields []string) string {
 			if a == "--" {
 				break
 			}
-			if a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "-c" {
+			if a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "-c" || a == "--namespace" || a == "--super-prefix" {
 				j++
 				continue
 			}
 			if strings.HasPrefix(a, "-") {
 				continue
+			}
+			if cmd == "git" {
+				switch strings.ToLower(a) {
+				case "push", "reset", "clean", "checkout", "rebase", "remote", "config":
+					return ""
+				}
 			}
 			return cmd + " " + a
 		}
@@ -769,12 +1214,12 @@ func (d *Daemon) permissionDecide(ctx context.Context, raw json.RawMessage) (any
 	}
 	var p struct {
 		PermID   string `json:"permId"`
-		Behavior string `json:"behavior"` // allow | allow_session | deny
+		Behavior string `json:"behavior"` // allow | allow_session | allow_round | deny
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	if p.PermID == "" || (p.Behavior != "allow" && p.Behavior != "allow_session" && p.Behavior != "deny") {
+	if p.PermID == "" || (p.Behavior != "allow" && p.Behavior != "allow_session" && p.Behavior != "allow_round" && p.Behavior != "deny") {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid permission decision")
 	}
 	ok := d.perms.Decide(p.PermID, p.Behavior, "desktop")

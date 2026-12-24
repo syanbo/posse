@@ -370,7 +370,7 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	} else {
 		t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr, roleSoul)
 	}
-	if m.Permission == store.BotPermReadOnly && !agent.SupportsHardReadOnly(m.Agent) {
+	if d.effectiveMemberPermission(disc.Key, m.Permission) == store.BotPermReadOnly && !agent.SupportsHardReadOnly(m.Agent) {
 		fail(fmt.Sprintf("%s does not support strict read-only mode", m.Agent))
 		return
 	}
@@ -2708,7 +2708,7 @@ func (d *Daemon) discPermissionDecideFrom(raw json.RawMessage, source string) (a
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
-	if p.PermID == "" || (p.Behavior != "allow" && p.Behavior != "allow_session" && p.Behavior != "deny") {
+	if p.PermID == "" || (p.Behavior != "allow" && p.Behavior != "allow_session" && p.Behavior != "allow_round" && p.Behavior != "deny") {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid permission decision")
 	}
 	tid := d.perms.TerminalFor(p.PermID)
@@ -3059,7 +3059,11 @@ func (d *Daemon) discMention(ctx context.Context, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
-	if err := authorizeExecWorker(x, p.Caller); err != nil {
+	caller, _, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
+	if err != nil {
+		return nil, err
+	}
+	if err := authorizeExecWorker(x, caller); err != nil {
 		return nil, err
 	}
 	switch {
@@ -3087,6 +3091,10 @@ func (d *Daemon) discMention(ctx context.Context, raw json.RawMessage) (any, err
 	target, err := d.resolveMemberOrRole(ctx, disc, p.To, x.Member)
 	if err != nil {
 		return nil, err
+	}
+	// 外部发起的轮次严禁通过成员互 @ 转手给非只读成员（如 skip / ask），防信任级别绕过提权。
+	if x.Trust == store.TrustExternal && target.Permission != store.BotPermReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external execution cannot mention non-readonly member %q", target.Name)
 	}
 	// 请求 ID 按这一轮、对象和正文固定：响应丢了重跑同一条命令认回已经发出的那条
 	clientID := "dg-" + x.ID + "-" + target.ID
@@ -3183,7 +3191,11 @@ func (d *Daemon) discSummarize(ctx context.Context, raw json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
-	if err := authorizeExecWorker(x, p.Caller); err != nil {
+	caller, _, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
+	if err != nil {
+		return nil, err
+	}
+	if err := authorizeExecWorker(x, caller); err != nil {
 		return nil, err
 	}
 	body := strings.TrimSpace(p.Body)
@@ -3195,7 +3207,7 @@ func (d *Daemon) discSummarize(ctx context.Context, raw json.RawMessage) (any, e
 	case !utf8.ValidString(body):
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "summary is not valid UTF-8")
 	}
-	disc, err := d.store.SetSummary(store.SummaryInput{RoundCheck: store.RoundCheck{Exec: x.ID, TaskID: x.TaskID, Worker: p.Caller}, Body: body, At: time.Now()})
+	disc, err := d.store.SetSummary(store.SummaryInput{RoundCheck: store.RoundCheck{Exec: x.ID, TaskID: x.TaskID, Worker: caller}, Body: body, At: time.Now()})
 	switch {
 	case errors.Is(err, store.ErrStaleRound):
 		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is %s; find your current request with: posse discussion pending", x.ID, x.State)
@@ -3234,7 +3246,7 @@ func (d *Daemon) discRead(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, err
 	}
 	if p.Execution == "" {
-		return d.discReadRange(p)
+		return d.discReadRange(ctx, p)
 	}
 	x, err := d.execSel(p.Execution)
 	if err != nil {
@@ -3247,7 +3259,12 @@ func (d *Daemon) discRead(ctx context.Context, raw json.RawMessage) (any, error)
 	case !store.ExecActive(x.State):
 		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is %s; find your current request with: posse discussion pending", x.ID, x.State)
 	}
-	if err := authorizeExecWorker(x, p.Caller); err != nil {
+	info, err := d.resolveRoleCaller(ctx, p.Caller)
+	if err != nil {
+		return nil, err
+	}
+	caller := cmpOr(info.TerminalID, p.Caller)
+	if err := authorizeExecWorker(x, caller); err != nil {
 		return nil, err
 	}
 	page, _, err := d.store.ReadContext(x.ID, p.Cursor, discReadBudget)
@@ -3257,23 +3274,34 @@ func (d *Daemon) discRead(ctx context.Context, raw json.RawMessage) (any, error)
 	return page, nil
 }
 
-// discReadRange 按消息序号补读讨论：讨论 worker 只能读自己所属的讨论。不推进接收位置。
-func (d *Daemon) discReadRange(p discReadParams) (any, error) {
+// discReadRange 按消息序号补读讨论：讨论 worker 只能读自己所属的讨论（优先按内核 peerPID 识别终端，防清环境变量跨讨论读取）。不推进接收位置。
+func (d *Daemon) discReadRange(ctx context.Context, p discReadParams) (any, error) {
 	disc, err := d.discussion(p.Discussion)
 	if err != nil {
 		return nil, err
 	}
-	if p.Caller != "" {
+	info, err := d.resolveRoleCaller(ctx, p.Caller)
+	if err != nil {
+		return nil, err
+	}
+	caller := cmpOr(info.TerminalID, p.Caller)
+	if caller != "" {
 		ok := false
-		if ts, err := d.store.Tasks(store.TaskFilter{Worker: p.Caller}); err == nil {
+		if ts, err := d.store.Tasks(store.TaskFilter{Worker: caller}); err == nil {
 			for _, t := range ts {
 				if t.DiscussionID == disc.Key {
 					ok = true
+					break
 				}
 			}
 		}
 		if !ok {
-			return nil, rpc.Errorf(rpc.CodeConflict, "terminal %s is not a worker of discussion %s", p.Caller, disc.Key)
+			if m, err := d.store.MemberByWorker(caller); err == nil && m.Discussion == disc.Key {
+				ok = true
+			}
+		}
+		if !ok {
+			return nil, rpc.Errorf(rpc.CodePermissionDenied, "terminal %s is not a worker of discussion %s", caller, disc.Key)
 		}
 	}
 	if p.From <= 0 {
@@ -3323,7 +3351,11 @@ func (d *Daemon) discAck(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := authorizeExecWorker(x, p.Caller); err != nil {
+	caller, _, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
+	if err != nil {
+		return nil, err
+	}
+	if err := authorizeExecWorker(x, caller); err != nil {
 		return nil, err
 	}
 	if !store.ExecActive(x.State) {
@@ -3342,9 +3374,16 @@ func (d *Daemon) discPending(ctx context.Context, raw json.RawMessage) (any, err
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	t, err := d.resolveDiscTask(p.Task, p.Caller)
+	caller, info, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
 	if err != nil {
 		return nil, err
+	}
+	t, err := d.resolveDiscTask(p.Task, caller)
+	if err != nil {
+		return nil, err
+	}
+	if info.Trust == store.TrustExternal && t.Worker != caller {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session cannot inspect another worker's pending discussion task")
 	}
 	res := map[string]any{"task": t.ID, "discussion": t.DiscussionID}
 	if x, err := d.store.ActiveExecutionForTask(t.ID); err == nil {

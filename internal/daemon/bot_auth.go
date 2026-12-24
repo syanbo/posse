@@ -13,6 +13,7 @@ import (
 type roleCallerInfo struct {
 	TerminalID  string
 	BotID       string
+	Trust       string // 当前活跃执行的不可变信任级别（owner | system | external）
 	IsReadOnly  bool
 	IsWorker    bool
 	IsLark      bool
@@ -63,6 +64,18 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 	}
 
 	if d.store != nil {
+		if xs, err := d.store.ActiveExecutions(); err == nil {
+			for _, x := range xs {
+				if x.Worker == callerID {
+					info.Trust = x.Trust
+					break
+				}
+			}
+		}
+		if info.Trust == "" && callerID != "" {
+			// 托管子任务终端不在 disc_executions 中，沿 task_origins / coordinator 链继承发起轮次的信任级别，防派生子终端逃逸外部 RPC 白名单。
+			info.Trust = d.inheritWorkerTrust(callerID)
+		}
 		if d.store.IsLarkTerminal(callerID) {
 			info.IsLark = true
 			info.IsWorker = true
@@ -118,6 +131,69 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 	return info, nil
 }
 
+// inheritWorkerTrust 沿 tasks / task_origins / coordinator 链向上追溯终端继承的信任级别（最多 4 层防环）。
+func (d *Daemon) inheritWorkerTrust(workerID string) string {
+	if d.store == nil || workerID == "" {
+		return ""
+	}
+	visited := map[string]bool{}
+	cur := workerID
+	for depth := 0; depth < 4 && cur != "" && !visited[cur]; depth++ {
+		visited[cur] = true
+		if xs, err := d.store.ActiveExecutions(); err == nil {
+			for _, x := range xs {
+				if x.Worker == cur && x.Trust != "" {
+					return x.Trust
+				}
+			}
+		}
+		tasks, err := d.store.Tasks(store.TaskFilter{Worker: cur})
+		if err != nil || len(tasks) == 0 {
+			return ""
+		}
+		// 优先检查正在运行的任务，否则取最近一条
+		var picked store.Task
+		found := false
+		for i := len(tasks) - 1; i >= 0; i-- {
+			if tasks[i].Status == store.TaskRunning {
+				picked = tasks[i]
+				found = true
+				break
+			}
+		}
+		if !found {
+			picked = tasks[len(tasks)-1]
+		}
+		if origin, oerr := d.store.TaskOrigin(picked.ID); oerr == nil {
+			if origin.OriginExec != "" {
+				if ox, xerr := d.store.Execution(origin.OriginExec); xerr == nil && ox.Trust != "" {
+					return ox.Trust
+				}
+			}
+			// 托管子任务找不到原执行时保守按外部信任处理，防止误放行
+			return store.TrustExternal
+		}
+		cur = strings.TrimSpace(picked.Coordinator)
+	}
+	return ""
+}
+
+// resolveAuthoritativeCaller 解析权威调用终端 ID（优先内核 peerPID），并在外部调用方缺少终端身份时拒绝。
+func (d *Daemon) resolveAuthoritativeCaller(ctx context.Context, callerParam string) (string, roleCallerInfo, error) {
+	info, err := d.resolveRoleCaller(ctx, callerParam)
+	if err != nil {
+		return "", roleCallerInfo{}, err
+	}
+	caller := info.TerminalID
+	if caller == "" {
+		caller = strings.TrimSpace(callerParam)
+	}
+	if info.Trust == store.TrustExternal && caller == "" {
+		return "", info, rpc.Errorf(rpc.CodePermissionDenied, "external caller requires verified terminal identity")
+	}
+	return caller, info, nil
+}
+
 func sessionCommandReadOnly(cmd []string) bool {
 	if len(cmd) == 0 {
 		return false
@@ -166,8 +242,57 @@ func (d *Daemon) resolveRoleForSelfOrParams(ctx context.Context, id, sel string,
 	return r, info, rerr
 }
 
-// authorizeRoleMemoryWrite 校验角色记忆写权限：只读会话仅允许非飞书/非定时的交互会话对自身角色执行受限长度的 --append。
+// externalCallerAllowedRPCMethods 是外部触发轮次（trust=external）在 daemon 侧允许调用的最小 RPC 白名单（默认拒绝其余全部 RPC）。
+// 通过 Unix Socket 内核 peerPID 反查终端与活跃执行信任级别，即使子进程清空所有 POSSE_* 环境变量也无法绕过。
+var externalCallerAllowedRPCMethods = map[string]bool{
+	"hook.event":           true,
+	"hook.permission.hold": true,
+	"discussion.read":      true,
+	"discussion.ack":       true,
+	"discussion.pending":   true,
+	"discussion.summarize": true,
+	"discussion.mention":   true,
+	"task.done":            true,
+	"task.ask":             true,
+	"task.check":           true,
+	"task.show":            true,
+	"task.list":            true,
+	"task.inbox":           true,
+	"task.start":           true,
+	"bot.get":              true,
+	"role.get":             true,
+	"bot.soul.get":         true,
+	"role.soul.get":        true,
+	"bot.memory.get":       true,
+	"role.memory.get":      true,
+	"workspace.current":    true,
+	"daemon.status":        true,
+	"version":              true,
+}
+
+// authorizeExternalCallerRPC 在 RPC 分发前按内核 peerPID 校验外部轮次的最小方法白名单：
+// 只要对端进程属于正在执行 trust=external 轮次的托管终端，非白名单方法（如 history.*、project.*、lark.*、跨讨论列表、流式接管等）一律硬拒绝。
+func (d *Daemon) authorizeExternalCallerRPC(ctx context.Context, method string, stream bool) error {
+	info, err := d.resolveRoleCaller(ctx, "")
+	if err != nil {
+		return err
+	}
+	if !info.FromPeerPID || info.Trust != store.TrustExternal {
+		return nil
+	}
+	if stream || !externalCallerAllowedRPCMethods[method] {
+		return rpc.Errorf(rpc.CodePermissionDenied, "RPC method %q is not allowed for external caller sessions", method)
+	}
+	return nil
+}
+
+// authorizeRoleMemoryWrite 校验角色记忆写权限：
+// 1. 外部触发轮次（trust=external，无论 readonly/ask/skip）一律硬拒绝修改全局共享角色记忆，防跨用户投毒；
+// 2. 只读会话仅允许非飞书/非定时的交互会话对自身角色执行受限长度的 --append。
 func (d *Daemon) authorizeRoleMemoryWrite(info roleCallerInfo, selfFlag bool, target store.Bot, mode, content string) error {
+	if info.Trust == store.TrustExternal {
+		return rpc.Errorf(rpc.CodePermissionDenied, "external caller session cannot write shared role memory")
+	}
 	if !info.IsReadOnly {
 		return nil
 	}

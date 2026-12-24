@@ -167,8 +167,8 @@ func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 		if m.Worker == termID {
 			b, err := h.d.store.LarkBindingByDiscussion(m.Discussion)
 			if err == nil && b.Active {
-				// 成员显式权限覆盖绑定权限，避免默认 skip 绑定吞掉同群 ask 成员的审批卡
-				switch m.Permission {
+				// 使用受群/外部单聊 maxPermission 压制后的有效权限，避免 skip 角色被压成 ask 后误判免审导致审批卡不发
+				switch h.d.effectiveMemberPermission(m.Discussion, m.Permission) {
 				case store.BotPermAsk:
 					b.PermissionMode = lark.PermAsk
 				case store.BotPermSkip, store.BotPermReadOnly:
@@ -625,8 +625,19 @@ func (h larkHost) MatchesBotOrMember(bot lark.BotConfig, chatID, text string) bo
 	return err == nil
 }
 
+func larkTrustForOwner(isOwner bool) string {
+	if isOwner {
+		return store.TrustOwner
+	}
+	return store.TrustExternal
+}
+
 func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) ([]string, error) {
-	return h.PostFromLarkWithCard(b, body, metaHeader, attachments, nil, isOwner)
+	return h.PostFromLarkCaller(b, body, metaHeader, attachments, nil, isOwner, "", "")
+}
+
+func (h larkHost) PostFromLarkWithCard(b store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool) ([]string, error) {
+	return h.PostFromLarkCaller(b, body, metaHeader, attachments, card, isOwner, "", "")
 }
 
 // PostLarkChatter 仅把飞书群内未触发机器人的普通消息/只读卡片落库为上下文记录（Targets 为空，不派发执行）。
@@ -655,7 +666,7 @@ func (h larkHost) PostLarkChatter(b store.LarkBinding, senderID, senderName, bod
 	return nil
 }
 
-func (h larkHost) PostFromLarkWithCard(b store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool) ([]string, error) {
+func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool, callerOpenID, callerAppID string) ([]string, error) {
 	disc, err := h.d.store.Discussion(b.DiscussionKey)
 	if err != nil {
 		return nil, err
@@ -724,18 +735,24 @@ func (h larkHost) PostFromLarkWithCard(b store.LarkBinding, body, metaHeader str
 		}
 	}
 	_, xs, _, err := h.d.store.PostMessageMulti(store.PostInput{
-		Discussion:  disc.Key,
-		Body:        fullBody,
-		Target:      targets[0],
-		Targets:     targets,
-		ClientID:    "lark-" + store.NewID(""),
-		Attachments: atts,
-		Card:        card,
-		At:          time.Now(),
+		Discussion:   disc.Key,
+		Body:         fullBody,
+		Target:       targets[0],
+		Targets:      targets,
+		ClientID:     "lark-" + store.NewID(""),
+		Attachments:  atts,
+		Card:         card,
+		At:           time.Now(),
+		CallerOpenID: callerOpenID,
+		CallerAppID:  callerAppID,
+		Trust:        larkTrustForOwner(isOwner),
 	})
 	if err != nil {
 		cleanup()
 		return nil, err
+	}
+	if !isOwner && strings.EqualFold(b.ChatType, "p2p") {
+		h.consumeExternalQuotaReservation(b.BotID)
 	}
 	h.d.taskNotify()
 	h.d.discKick()
@@ -863,13 +880,26 @@ func (h larkHost) StopExecution(execID string) error {
 }
 
 func (h larkHost) RetryExecution(execID string) (string, error) {
+	return h.RetryExecutionCaller(execID, false, "", "")
+}
+
+func (h larkHost) RetryExecutionCaller(execID string, isOwner bool, callerOpenID, callerAppID string) (string, error) {
 	x, err := h.d.ownExecSel(execID)
 	if err != nil {
 		return "", err
 	}
-	nx, err := h.d.store.RetryExecution(x.ID, store.NewID("x_")+store.NewID(""), time.Now())
+	trust := ""
+	if callerOpenID != "" || callerAppID != "" || !isOwner {
+		trust = larkTrustForOwner(isOwner)
+	}
+	nx, err := h.d.store.RetryExecutionWithCaller(x.ID, store.NewID("x_")+store.NewID(""), callerOpenID, callerAppID, trust, time.Now())
 	if err != nil {
 		return "", err
+	}
+	if !isOwner {
+		if b, berr := h.d.store.LarkBindingByDiscussion(x.Discussion); berr == nil && strings.EqualFold(b.ChatType, "p2p") {
+			h.consumeExternalQuotaReservation(b.BotID)
+		}
 	}
 	h.d.taskNotify()
 	h.d.discKick()
@@ -892,20 +922,135 @@ func (h larkHost) PermissionStatus(permID string) (string, string, bool) {
 	return r.Behavior, r.Source, true
 }
 
+func (h larkHost) SavePermRequest(r store.LarkPermRequest) error {
+	return h.d.store.SaveLarkPermRequest(r)
+}
+
+func (h larkHost) GetPermRequest(permID string) (store.LarkPermRequest, error) {
+	return h.d.store.GetLarkPermRequest(permID)
+}
+
+func (h larkHost) UpdatePermRequestDecision(permID, state, decidedBy, decidedSource string) error {
+	return h.d.store.UpdateLarkPermRequestDecision(permID, state, decidedBy, decidedSource)
+}
+
+func (h larkHost) SavePermDelivery(d store.LarkPermDelivery) error {
+	return h.d.store.SaveLarkPermDelivery(d)
+}
+
+func (h larkHost) ListPermDeliveries(permID string) ([]store.LarkPermDelivery, error) {
+	return h.d.store.ListLarkPermDeliveries(permID)
+}
+
+const externalQuotaReserveTTL = 5 * time.Second
+
+func (h larkHost) consumeExternalQuotaReservation(botID string) {
+	if botID == "" {
+		return
+	}
+	h.d.lark.extQuotaMu.Lock()
+	defer h.d.lark.extQuotaMu.Unlock()
+	list := h.d.lark.extQuotaPending[botID]
+	if len(list) == 0 {
+		return
+	}
+	if len(list) == 1 {
+		delete(h.d.lark.extQuotaPending, botID)
+		return
+	}
+	h.d.lark.extQuotaPending[botID] = list[1:]
+}
+
+// CheckAndRecordExternalQuota 串行校验外部单聊的并发上限（含等待审批、排队与在途预占）和持久化每小时频率上限；通过后落盘计数并预占并发槽位。
+func (h larkHost) CheckAndRecordExternalQuota(botID, callerOpenID string, maxConcurrent, rateLimitPerHour int) error {
+	if botID == "" || callerOpenID == "" {
+		return nil
+	}
+	h.d.lark.extQuotaMu.Lock()
+	defer h.d.lark.extQuotaMu.Unlock()
+
+	now := time.Now()
+	// 清理超时的短期预占，防止 EnsureDiscussion 失败导致永久占槽
+	if h.d.lark.extQuotaPending != nil {
+		if list := h.d.lark.extQuotaPending[botID]; len(list) > 0 {
+			cutoff := now.Add(-externalQuotaReserveTTL)
+			kept := list[:0]
+			for _, ts := range list {
+				if ts.After(cutoff) {
+					kept = append(kept, ts)
+				}
+			}
+			if len(kept) == 0 {
+				delete(h.d.lark.extQuotaPending, botID)
+			} else {
+				h.d.lark.extQuotaPending[botID] = kept
+			}
+		}
+	}
+
+	if maxConcurrent > 0 {
+		inFlight := len(h.d.lark.extQuotaPending[botID])
+		bindings, err := h.d.store.ListLarkBindings(botID)
+		if err == nil {
+			extDiscs := map[string]bool{}
+			for _, b := range bindings {
+				if b.Active && strings.EqualFold(b.ChatType, "p2p") && !b.IsOwner {
+					extDiscs[b.DiscussionKey] = true
+				}
+			}
+			for discKey := range extDiscs {
+				xs, err := h.d.store.Executions(discKey)
+				if err != nil {
+					continue
+				}
+				for _, x := range xs {
+					if x.Trust == store.TrustExternal && (store.ExecActive(x.State) || store.ExecPending(x.State)) {
+						inFlight++
+					}
+				}
+			}
+		}
+		if inFlight >= maxConcurrent {
+			return fmt.Errorf("external DM concurrency limit reached (%d/%d); please wait for ongoing tasks to finish", inFlight, maxConcurrent)
+		}
+	}
+	if rateLimitPerHour > 0 {
+		cnt, err := h.d.store.CountLarkRateEvents(botID, callerOpenID, now.Add(-time.Hour))
+		if err != nil {
+			return err
+		}
+		if cnt >= rateLimitPerHour {
+			return fmt.Errorf("external DM hourly rate limit reached (%d/%d); please try again later", cnt, rateLimitPerHour)
+		}
+	}
+	if err := h.d.store.RecordLarkRateEvent(botID, callerOpenID, now); err != nil {
+		return err
+	}
+	if maxConcurrent > 0 {
+		if h.d.lark.extQuotaPending == nil {
+			h.d.lark.extQuotaPending = map[string][]time.Time{}
+		}
+		h.d.lark.extQuotaPending[botID] = append(h.d.lark.extQuotaPending[botID], now)
+	}
+	return nil
+}
+
 func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {
 	x, err := h.d.store.Execution(execID)
 	if err != nil {
 		return lark.ExecSnap{}, false
 	}
 	snap := lark.ExecSnap{
-		ID:         x.ID,
-		Discussion: x.Discussion,
-		MemberID:   x.Member,
-		Agent:      x.Agent,
-		Workspace:  x.WorkspaceLabel,
-		State:      x.State,
-		StartedAt:  x.StartedAt,
-		EndedAt:    x.EndedAt,
+		ID:              x.ID,
+		Discussion:      x.Discussion,
+		MemberID:        x.Member,
+		Agent:           x.Agent,
+		Workspace:       x.WorkspaceLabel,
+		State:           x.State,
+		StartedAt:       x.StartedAt,
+		EndedAt:         x.EndedAt,
+		PendingApproval: store.ExecActive(x.State) && h.d.perms.HasPending(x.Worker),
+		IsExternal:      x.Trust == store.TrustExternal,
 	}
 	cfgModel, cfgEffort := x.Model, x.Effort
 	if m, err := h.d.store.Member(x.Member); err == nil {
@@ -1018,6 +1163,10 @@ func (h larkHost) ResetResultAction(execID, acted string) error {
 // PostResultAction 由结果卡快捷操作按钮发起新一轮跟进：定向路由回原结果卡所属成员并引用原回复，
 // 并保持与 PostFromLark 一致的非主人权限边界（非默认写权限成员仅主人可触发）。
 func (h larkHost) PostResultAction(b store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool) ([]string, error) {
+	return h.PostResultActionCaller(b, sourceExecID, body, metaHeader, isOwner, "", "")
+}
+
+func (h larkHost) PostResultActionCaller(b store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool, callerOpenID, callerAppID string) ([]string, error) {
 	disc, err := h.d.store.Discussion(b.DiscussionKey)
 	if err != nil {
 		return nil, err
@@ -1062,16 +1211,22 @@ func (h larkHost) PostResultAction(b store.LarkBinding, sourceExecID, body, meta
 		clientID = "lark-action-" + sourceExecID
 	}
 	_, xs, _, err := h.d.store.PostMessageMulti(store.PostInput{
-		Discussion: disc.Key,
-		Body:       fullBody,
-		Quote:      quoteID,
-		Target:     targetID,
-		Targets:    []string{targetID},
-		ClientID:   clientID,
-		At:         time.Now(),
+		Discussion:   disc.Key,
+		Body:         fullBody,
+		Quote:        quoteID,
+		Target:       targetID,
+		Targets:      []string{targetID},
+		ClientID:     clientID,
+		At:           time.Now(),
+		CallerOpenID: callerOpenID,
+		CallerAppID:  callerAppID,
+		Trust:        larkTrustForOwner(isOwner),
 	})
 	if err != nil {
 		return nil, err
+	}
+	if !isOwner && strings.EqualFold(b.ChatType, "p2p") {
+		h.consumeExternalQuotaReservation(b.BotID)
 	}
 	h.d.taskNotify()
 	h.d.discKick()

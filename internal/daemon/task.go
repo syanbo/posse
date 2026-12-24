@@ -173,6 +173,11 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 	if p.Spec == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "spec required")
 	}
+	if preCaller, cerr := d.resolveRoleCaller(ctx, p.Caller); cerr != nil {
+		return nil, cerr
+	} else if preCaller.Trust == store.TrustExternal && !p.Dispatch {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session can only start tasks via managed --dispatch")
+	}
 	roleSel := cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.Bot), strings.TrimSpace(p.LegacyRID), strings.TrimSpace(p.Role))
 	var dispatchOrigin *store.TaskOrigin
 	if p.Dispatch {
@@ -529,9 +534,15 @@ func (d *Daemon) taskList(ctx context.Context, raw json.RawMessage) (any, error)
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	caller, info, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
+	if err != nil {
+		return nil, err
+	}
 	f := store.TaskFilter{}
-	if p.Caller != "" && !p.All {
-		f.Coordinator = &p.Caller
+	if info.Trust == store.TrustExternal {
+		f.Coordinator = &caller
+	} else if caller != "" && !p.All {
+		f.Coordinator = &caller
 	}
 	if p.Compact {
 		ts, err := d.store.TaskSummariesContext(ctx, f)
@@ -588,9 +599,16 @@ func (d *Daemon) taskShow(ctx context.Context, raw json.RawMessage) (any, error)
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	t, err := d.resolveTask(p.Task, p.Caller)
+	caller, callerInfo, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
 	if err != nil {
 		return nil, err
+	}
+	t, err := d.resolveTask(p.Task, caller)
+	if err != nil {
+		return nil, err
+	}
+	if callerInfo.Trust == store.TrustExternal && t.Worker != caller && t.Coordinator != caller {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session cannot view task %s", t.ID)
 	}
 	questions, err := d.store.OpenQuestions()
 	if err != nil {
@@ -733,14 +751,27 @@ func (d *Daemon) deliverOriginTaskResult(t store.Task, origin store.TaskOrigin, 
 	}
 	b.WriteString("\nRead the report above and output the final Feishu Card 2.0 response for this ticket directly.")
 
+	// 继承发起托管子任务的原轮次信任级别与调用者身份，防止外部报障经子任务回传后自动提权为 TrustOwner。
+	trust := store.TrustExternal
+	var callerOpenID, callerAppID string
+	if origin.OriginExec != "" {
+		if ox, oxerr := d.store.Execution(origin.OriginExec); oxerr == nil {
+			trust = ox.Trust
+			callerOpenID = ox.CallerOpenID
+			callerAppID = ox.CallerAppID
+		}
+	}
 	_, xs, _, perr := d.store.PostMessageMulti(store.PostInput{
-		Discussion: origin.DiscussionKey,
-		Body:       strings.TrimSpace(b.String()),
-		Quote:      origin.QuoteMsgID,
-		Target:     origin.MemberID,
-		Targets:    []string{origin.MemberID},
-		ClientID:   "origin-result-" + t.ID + "-" + status,
-		At:         time.Now(),
+		Discussion:   origin.DiscussionKey,
+		Body:         strings.TrimSpace(b.String()),
+		Quote:        origin.QuoteMsgID,
+		Target:       origin.MemberID,
+		Targets:      []string{origin.MemberID},
+		ClientID:     "origin-result-" + t.ID + "-" + status,
+		CallerOpenID: callerOpenID,
+		CallerAppID:  callerAppID,
+		Trust:        trust,
+		At:           time.Now(),
 	})
 	if perr != nil {
 		log.Printf("task %s: deliver origin result to discussion %s: %v", t.ID, origin.DiscussionKey, perr)
@@ -817,11 +848,15 @@ func (d *Daemon) taskDone(ctx context.Context, raw json.RawMessage) (any, error)
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	t, err := d.resolveTask(p.Task, p.Caller)
+	caller, _, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
 	if err != nil {
 		return nil, err
 	}
-	if err := authorizeWorker(t, p.Caller); err != nil {
+	t, err := d.resolveTask(p.Task, caller)
+	if err != nil {
+		return nil, err
+	}
+	if err := authorizeWorker(t, caller); err != nil {
 		return nil, err
 	}
 	if t.DiscussionID != "" {
@@ -883,11 +918,15 @@ func (d *Daemon) taskAsk(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	t, err := d.resolveTask(p.Task, p.Caller)
+	caller, _, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
 	if err != nil {
 		return nil, err
 	}
-	if err := authorizeWorker(t, p.Caller); err != nil {
+	t, err := d.resolveTask(p.Task, caller)
+	if err != nil {
+		return nil, err
+	}
+	if err := authorizeWorker(t, caller); err != nil {
 		return nil, err
 	}
 	var q store.Message
@@ -982,11 +1021,15 @@ func (d *Daemon) taskCheck(ctx context.Context, raw json.RawMessage) (any, error
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	t, err := d.resolveTask(p.Task, p.Caller)
+	caller, _, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
 	if err != nil {
 		return nil, err
 	}
-	if err := authorizeWorker(t, p.Caller); err != nil {
+	t, err := d.resolveTask(p.Task, caller)
+	if err != nil {
+		return nil, err
+	}
+	if err := authorizeWorker(t, caller); err != nil {
 		return nil, err
 	}
 	if t.DiscussionID != "" {
@@ -1042,6 +1085,13 @@ func (d *Daemon) taskWait(ctx context.Context, raw json.RawMessage) (any, error)
 	var p taskWaitParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
+	}
+	caller, info, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
+	if err != nil {
+		return nil, err
+	}
+	if info.Trust == store.TrustExternal || info.FromPeerPID {
+		p.Caller = caller
 	}
 	timeout := 10 * time.Minute
 	if p.TimeoutMs > 0 {

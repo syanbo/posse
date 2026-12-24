@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -192,5 +193,309 @@ func TestBotSkipEscalationRejectedFromTerminalPeer(t *testing.T) {
 	}
 	if _, err := d.roleChatConfig(guiCtx, escRaw); err != nil {
 		t.Fatalf("GUI escalating bot chat to skip failed: %v", err)
+	}
+}
+
+type raceTestPermWatcher struct {
+	hub *permissionHub
+	won bool
+}
+
+func (w *raceTestPermWatcher) WatchPermission(req PermRequest) bool {
+	// 模拟飞书卡片已送达但发卡 CLI 尚未返回时用户抢先点击「允许」
+	w.won = w.hub.Decide(req.ID, "allow", "feishu")
+	return true
+}
+
+func (w *raceTestPermWatcher) PermissionResolved(string, string, string) {}
+
+func TestPermissionHoldRegistersBeforeNotify(t *testing.T) {
+	hub := &permissionHub{timeout: 5 * time.Second}
+	watcher := &raceTestPermWatcher{hub: hub}
+	hub.SetWatcher(watcher)
+
+	got := hub.Hold(
+		context.Background(),
+		"t_race",
+		"claude",
+		json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`),
+		nil,
+		nil,
+	)
+	if !watcher.won {
+		t.Fatal("Decide called during WatchPermission returned false; waiter was not registered before notify")
+	}
+	if got != "allow" {
+		t.Fatalf("Hold returned %q, want allow", got)
+	}
+}
+
+func TestNoSessionRuleForDangerousCommands(t *testing.T) {
+	noRuleCmds := []string{
+		"rm a.txt",
+		"rm -rf /tmp/demo",
+		"mv a b",
+		"cp a b",
+		"ssh prod reboot",
+		"scp a.txt prod:/tmp/",
+		"chmod 777 script.sh",
+		"kill -9 1234",
+		"launchctl unload foo.plist",
+		"git push origin main",
+		"git push --force origin main",
+		"git reset --hard HEAD~1",
+		"git clean -fd",
+		"lark-cli im +messages-send --chat-id oc_1 --text hi --as bot",
+		"lark-cli base +record-delete --base-token b --table-id t --record-id r --as user",
+	}
+	for _, cmd := range noRuleCmds {
+		keys, lbl := deriveCommandRuleKeysWithRoots(cmd, agent.ScratchRoots{})
+		if len(keys) != 0 || lbl != "" {
+			t.Errorf("dangerous command %q unexpectedly produced session rule keys=%v label=%q", cmd, keys, lbl)
+		}
+	}
+
+	keys, lbl := deriveCommandRuleKeysWithRoots("go test ./...", agent.ScratchRoots{})
+	if len(keys) != 1 || keys[0] != "cmd:go test" || lbl != "go test" {
+		t.Fatalf("safe command rule = (%v, %q), want ([cmd:go test], go test)", keys, lbl)
+	}
+}
+
+type capturePermWatcher struct {
+	reqs     chan PermRequest
+	resolved chan string
+}
+
+func (w *capturePermWatcher) WatchPermission(req PermRequest) bool {
+	if w.reqs != nil {
+		w.reqs <- req
+	}
+	return true
+}
+
+func (w *capturePermWatcher) PermissionResolved(reqID, behavior, source string) {
+	if w.resolved != nil {
+		w.resolved <- reqID + ":" + behavior + ":" + source
+	}
+}
+
+func TestPermissionAllowRoundFourTupleAndDangerousGuard(t *testing.T) {
+	hub := &permissionHub{timeout: 5 * time.Second}
+	watcher := &capturePermWatcher{
+		reqs:     make(chan PermRequest, 8),
+		resolved: make(chan string, 8),
+	}
+	hub.SetWatcher(watcher)
+
+	curCtx := execPermContext{ExecID: "x_round_1", RunGen: 1, CallerOpenID: "ou_owner", Trust: store.TrustOwner}
+	hub.SetExecContextResolver(func(string) execPermContext { return curCtx })
+
+	// 1. 同一主人轮次并行挂起两个非高危请求；对第一个点 allow_round，应同时放行第二个并允许同轮后续非高危请求秒通过
+	res1 := make(chan string, 1)
+	res2 := make(chan string, 1)
+	go func() {
+		res1 <- hub.Hold(context.Background(), "t_r", "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"posse task show k_1 && go test ./..."}}`), nil, nil)
+	}()
+	req1 := <-watcher.reqs
+	if !req1.AllowRoundEligible {
+		t.Fatal("owner non-dangerous request should be allow_round eligible")
+	}
+	if len(req1.BlockedSegments) != 1 || req1.BlockedSegments[0] != "go test ./..." {
+		t.Fatalf("BlockedSegments = %v, want [go test ./...]", req1.BlockedSegments)
+	}
+
+	go func() {
+		res2 <- hub.Hold(context.Background(), "t_r", "claude",
+			json.RawMessage(`{"tool_name":"Edit","tool_input":{"file_path":"a.go"}}`), nil, nil)
+	}()
+	req2 := <-watcher.reqs
+	if !req2.AllowRoundEligible {
+		t.Fatal("second owner non-dangerous request should be allow_round eligible")
+	}
+
+	if !hub.Decide(req1.ID, "allow_round", "feishu") {
+		t.Fatal("Decide allow_round returned false")
+	}
+	if got := <-res1; got != "allow" {
+		t.Fatalf("req1 result = %q, want allow", got)
+	}
+	if got := <-res2; got != "allow" {
+		t.Fatalf("sibling req2 result = %q, want allow", got)
+	}
+
+	// 同轮第三个非高危请求应直接秒放行（不再发给 watcher）
+	if got := hub.Hold(context.Background(), "t_r", "claude",
+		json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil); got != "allow" {
+		t.Fatalf("third same-round call returned %q, want allow", got)
+	}
+	select {
+	case extra := <-watcher.reqs:
+		t.Fatalf("unexpected WatchPermission for round-allowed call: %+v", extra)
+	default:
+	}
+
+	// 2. 同轮高危命令（如 rm -rf）绝不因 allow_round 豁免，仍必须弹审批
+	resDanger := make(chan string, 1)
+	go func() {
+		resDanger <- hub.Hold(context.Background(), "t_r", "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/demo"}}`), nil, nil)
+	}()
+	reqDanger := <-watcher.reqs
+	if reqDanger.AllowRoundEligible {
+		t.Fatal("dangerous rm command must not be allow_round eligible")
+	}
+	hub.Decide(reqDanger.ID, "deny", "feishu")
+	if got := <-resDanger; got != "deny" {
+		t.Fatalf("dangerous call result = %q, want deny", got)
+	}
+
+	// 3. 切到下一轮（execID 改变）或切为外部同事轮次：allow_round 失效，且外部轮次不可授予 allow_round
+	curCtx = execPermContext{ExecID: "x_round_2", RunGen: 1, CallerOpenID: "ou_colleague", Trust: store.TrustExternal}
+	resExt := make(chan string, 1)
+	go func() {
+		resExt <- hub.Hold(context.Background(), "t_r", "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil)
+	}()
+	reqExt := <-watcher.reqs
+	if reqExt.AllowRoundEligible {
+		t.Fatal("external caller round must never be allow_round eligible")
+	}
+	// 即使误传 allow_round 给外部轮次，也只能降级为单次 allow，后续调用仍需审批
+	hub.Decide(reqExt.ID, "allow_round", "feishu")
+	if got := <-resExt; got != "allow" {
+		t.Fatalf("external downgraded allow_round = %q, want allow", got)
+	}
+	resExt2 := make(chan string, 1)
+	go func() {
+		resExt2 <- hub.Hold(context.Background(), "t_r", "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil)
+	}()
+	reqExt2 := <-watcher.reqs
+	hub.Decide(reqExt2.ID, "deny", "feishu")
+	if got := <-resExt2; got != "deny" {
+		t.Fatalf("second external call must not inherit allow_round, got %q", got)
+	}
+}
+
+func TestPermissionSessionRulesIsolatedByTrust(t *testing.T) {
+	hub := &permissionHub{timeout: 5 * time.Second}
+	watcher := &capturePermWatcher{reqs: make(chan PermRequest, 4)}
+	hub.SetWatcher(watcher)
+
+	curCtx := execPermContext{ExecID: "x_owner", RunGen: 1, CallerOpenID: "ou_owner", Trust: store.TrustOwner}
+	hub.SetExecContextResolver(func(string) execPermContext { return curCtx })
+
+	// 主人轮次点 allow_session 放行 go test
+	resOwner := make(chan string, 1)
+	go func() {
+		resOwner <- hub.Hold(context.Background(), "t_iso", "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil)
+	}()
+	reqOwner := <-watcher.reqs
+	hub.Decide(reqOwner.ID, "allow_session", "feishu")
+	if got := <-resOwner; got != "allow" {
+		t.Fatalf("owner allow_session = %q, want allow", got)
+	}
+	// 同一终端主人再次调用秒通过
+	if got := hub.Hold(context.Background(), "t_iso", "claude",
+		json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil); got != "allow" {
+		t.Fatalf("owner cached session rule = %q, want allow", got)
+	}
+
+	// 同一终端切为外部同事触发：绝不复用主人的 sessionRules，必须重新触发审批
+	curCtx = execPermContext{ExecID: "x_ext", RunGen: 1, CallerOpenID: "ou_colleague", Trust: store.TrustExternal}
+	resExt := make(chan string, 1)
+	go func() {
+		resExt <- hub.Hold(context.Background(), "t_iso", "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil)
+	}()
+	reqExt := <-watcher.reqs
+	hub.Decide(reqExt.ID, "deny", "feishu")
+	if got := <-resExt; got != "deny" {
+		t.Fatalf("external call on same terminal must not reuse owner session rule, got %q", got)
+	}
+}
+
+func TestDangerousBypassGuardsAndRoundRulesPruning(t *testing.T) {
+	hub := &permissionHub{timeout: 5 * time.Second}
+	watcher := &capturePermWatcher{reqs: make(chan PermRequest, 8)}
+	hub.SetWatcher(watcher)
+
+	curCtx := execPermContext{
+		ExecID:       "x_guard_1",
+		RunGen:       1,
+		CallerOpenID: "ou_owner",
+		Trust:        store.TrustOwner,
+		OwnerBypass:  true,
+	}
+	hub.SetExecContextResolver(func(string) execPermContext { return curCtx })
+
+	dangerousPayloads := []struct {
+		name    string
+		payload string
+	}{
+		{"git -C push", `{"tool_name":"Bash","tool_input":{"command":"git -C /tmp/repo push --force"}}`},
+		{"env rm", `{"tool_name":"Bash","tool_input":{"command":"env rm -rf /tmp/x"}}`},
+		{"command rm", `{"tool_name":"Bash","tool_input":{"command":"command rm -rf /tmp/x"}}`},
+		{"bash -c", `{"tool_name":"Bash","tool_input":{"command":"bash -c 'git push --force'"}}`},
+		{"find -delete", `{"tool_name":"Bash","tool_input":{"command":"find . -delete"}}`},
+		{"write zshrc", `{"tool_name":"Write","tool_input":{"file_path":"~/.zshrc"}}`},
+		{"write git hook", `{"tool_name":"Write","tool_input":{"file_path":"/tmp/repo/.git/hooks/pre-commit"}}`},
+		{"write ssh auth keys", `{"tool_name":"Write","tool_input":{"file_path":"~/.ssh/authorized_keys"}}`},
+	}
+
+	for _, tc := range dangerousPayloads {
+		t.Run(tc.name, func(t *testing.T) {
+			res := make(chan string, 1)
+			go func() {
+				res <- hub.Hold(context.Background(), "t_guard", "claude", json.RawMessage(tc.payload), nil, nil)
+			}()
+			req := <-watcher.reqs
+			if !req.RoundDangerous || req.AllowRoundEligible {
+				t.Fatalf("%s must be RoundDangerous and not allow_round eligible, got %+v", tc.name, req)
+			}
+			if len(req.RuleKeys) != 0 {
+				t.Fatalf("%s must not generate allow_session rule keys, got %v", tc.name, req.RuleKeys)
+			}
+			hub.Decide(req.ID, "deny", "feishu")
+			if got := <-res; got != "deny" {
+				t.Fatalf("%s result = %q, want deny", tc.name, got)
+			}
+		})
+	}
+
+	// 验证轮次切换时自动清理旧 roundRules，防止长期复用终端 map 累积
+	curCtx.OwnerBypass = false
+	curCtx.ExecID = "x_prune_1"
+	res := make(chan string, 1)
+	go func() {
+		res <- hub.Hold(context.Background(), "t_prune", "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil)
+	}()
+	req := <-watcher.reqs
+	hub.Decide(req.ID, "allow_round", "feishu")
+	<-res
+	hub.mu.Lock()
+	if len(hub.roundRules) != 1 {
+		hub.mu.Unlock()
+		t.Fatalf("expected 1 round rule, got %d", len(hub.roundRules))
+	}
+	hub.mu.Unlock()
+
+	curCtx.ExecID = "x_prune_2"
+	res2 := make(chan string, 1)
+	go func() {
+		res2 <- hub.Hold(context.Background(), "t_prune", "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil)
+	}()
+	req2 := <-watcher.reqs
+	hub.Decide(req2.ID, "deny", "feishu")
+	<-res2
+	hub.mu.Lock()
+	gotLen := len(hub.roundRules)
+	hub.mu.Unlock()
+	if gotLen != 0 {
+		t.Fatalf("expected stale roundRules for x_prune_1 to be pruned on x_prune_2, got %d", gotLen)
 	}
 }
