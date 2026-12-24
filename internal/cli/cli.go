@@ -121,6 +121,7 @@ func init() {
 		{"task start", "Dispatch a task to a new worker", "[--role R] [--agent " + agentList + "] [--model M] [--effort E] [--fast|--no-fast] [--title T] (--spec S | --spec-file F|- | SPEC) [--workspace W] [--worktree NAME [--base REF] [--repos A,B]] [-- command args...]", cmdTaskStart},
 		{"task list", "List the tasks you dispatched", "[--all]", cmdTaskList},
 		{"task show", "Show a task with its messages and the worker's screen", "<task>", cmdTaskShow},
+		{"task status", "Alias for task show", "<task>", cmdTaskShow},
 		{"task wait", "Wait for a worker to finish, ask or exit", "[--timeout 10m]", cmdTaskWait},
 		{"task inbox", "Read new messages from your workers without waiting", "", cmdTaskInbox},
 		{"task reply", "Answer a worker's question", "<message> <answer>", cmdTaskReply},

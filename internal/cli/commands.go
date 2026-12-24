@@ -1630,9 +1630,11 @@ func isSafeReadOnlyToolCall(socket string, payload []byte) bool {
 	}
 	roots := currentReadOnlyScratchRoots(socket)
 	switch p.ToolCall.Name {
-	case "read_file", "view_file", "grep_search", "find_by_name", "list_dir",
-		"view_file_outline", "view_code_item", "search_web",
-		"list_resources", "read_resource", "update_steps":
+	case "read_file", "view_file", "view_file_outline", "view_code_item":
+		return !hasSensitiveToolPath(p.ToolCall.Args, roots, false)
+	case "grep_search", "find_by_name", "list_dir":
+		return !hasSensitiveToolPath(p.ToolCall.Args, roots, true)
+	case "search_web", "list_resources", "read_resource", "update_steps":
 		return true
 	case "write_file", "write_to_file":
 		return isDiscussionNoteWrite(p.ToolCall.Args, roots)
@@ -1659,7 +1661,11 @@ func isSafeClaudeReadOnlyRequest(socket string, payload []byte) bool {
 	}
 	roots := currentReadOnlyScratchRoots(socket)
 	switch p.ToolName {
-	case "Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch":
+	case "Read":
+		return !hasSensitiveToolPath(p.ToolInput, roots, false)
+	case "Glob", "Grep", "LS":
+		return !hasSensitiveToolPath(p.ToolInput, roots, true)
+	case "WebFetch", "WebSearch":
 		return true
 	case "Write":
 		target, _ := p.ToolInput["file_path"].(string)
@@ -1670,6 +1676,76 @@ func isSafeClaudeReadOnlyRequest(socket string, payload []byte) bool {
 	default:
 		return agent.IsAllowedMCPToolCall("claude", p.ToolName, p.ToolInput, roots.AllowedMCPServers)
 	}
+}
+
+func hasSensitiveToolPath(args map[string]any, roots agent.ScratchRoots, checkAncestor bool) bool {
+	baseDir := ""
+	if v, ok := args["cwd"].(string); ok && strings.TrimSpace(v) != "" {
+		baseDir = strings.TrimSpace(v)
+	}
+	if baseDir == "" {
+		if v, ok := args["Cwd"].(string); ok && strings.TrimSpace(v) != "" {
+			baseDir = strings.TrimSpace(v)
+		}
+	}
+	if baseDir == "" {
+		baseDir = strings.TrimSpace(os.Getenv("POSSE_WORKSPACE_PATH"))
+	}
+	if baseDir == "" {
+		baseDir, _ = os.Getwd()
+	}
+	checkStr := func(s string, pathKey bool) bool {
+		if s == "" {
+			return false
+		}
+		if !pathKey && !strings.ContainsAny(s, "/\\~") && !strings.Contains(s, "$HOME") {
+			return false
+		}
+		if agent.IsSensitiveReadPathInDir(s, baseDir, roots) {
+			return true
+		}
+		if checkAncestor && pathKey && agent.IsSensitiveAncestorPathInDir(s, baseDir, roots) {
+			return true
+		}
+		return false
+	}
+	var walk func(v any, pathKey bool) bool
+	walk = func(v any, pathKey bool) bool {
+		switch x := v.(type) {
+		case string:
+			return checkStr(x, pathKey)
+		case []any:
+			for _, elem := range x {
+				if walk(elem, pathKey) {
+					return true
+				}
+			}
+		case []string:
+			for _, elem := range x {
+				if checkStr(elem, pathKey) {
+					return true
+				}
+			}
+		case map[string]any:
+			for k, elem := range x {
+				if walk(elem, isToolPathKey(k)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(args, false)
+}
+
+func isToolPathKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "path", "absolutepath", "targetfile", "file", "filepath", "file_path",
+		"searchpath", "searchdirectory", "directorypath", "directory", "dir",
+		"root", "pattern", "glob", "cwd", "paths", "files":
+		return true
+	}
+	return false
 }
 
 func isDiscussionNoteWrite(args map[string]any, roots agent.ScratchRoots) bool {

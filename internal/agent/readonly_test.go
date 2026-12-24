@@ -915,3 +915,63 @@ func TestRound2QueryCommandsAndTrustedScripts(t *testing.T) {
 		t.Fatal("curl must be denied when readOnlyHosts is empty")
 	}
 }
+
+func TestReadOnlyBlocksSensitivePathsAndLarkUserPrivacyDomains(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := ScratchRoots{
+		TmpDir:   t.TempDir(),
+		NotesDir: filepath.Join(home, ".posse", "notes-allowed-test"),
+	}
+
+	blocked := []string{
+		`cat ~/.ssh/id_rsa`,
+		`cat /Users/x/.ssh/id_rsa`,
+		`cat /Users/x/.posse/lark-bots.json`,
+		`head -n 5 ~/.posse/lark-bots.json`,
+		`ls -la ~/.aws`,
+		`rg secret ~/.gnupg`,
+		`rg --file=~/.ssh/id_rsa foo`,
+		`cat < ~/.ssh/id_rsa`,
+		`cat ~/.config/lark-cli/config.json`,
+		`cat ../../../../.ssh/id_rsa`,
+		`cat ../../../../.posse/lark-bots.json`,
+		`grep -rn appSecret ~`,
+		`rg -uuu PRIVATE ~`,
+		`find ~ -maxdepth 3`,
+		`rg -f/Users/dengbo/.ssh/id_rsa foo`,
+		`git -C/Users/dengbo/.posse log -p`,
+		`cat ~/.SSH/id_rsa`,
+		`cat /System/Volumes/Data/Users/dengbo/.ssh/id_rsa`,
+		`cat ~/.claude/projects/p1/session.jsonl`,
+		`cat ~/.gemini/antigravity-cli/brain/conv1/transcript.jsonl`,
+		`cat ~/.codex/sessions/s1.jsonl`,
+		`cat ~/.zsh_history`,
+		`lark-cli im +messages-search --as user --query salary`,
+		`lark-cli im +chat-messages-list --chat-id oc_1 --as user`,
+		`lark-cli docs +fetch --as user --doc x`,
+		`lark-cli drive +search --as=user --query secret`,
+		`lark-cli wiki +search --as user --query secret`,
+		`lark-cli contact +search-user --as user --query alice`,
+		`lark-cli im +messages-mget --message-ids om_1 --as invalid`,
+	}
+	for _, cmd := range blocked {
+		if IsSafeReadOnlyCommandLineWithRoots(cmd, roots) {
+			t.Errorf("command must be denied in readonly mode: %s", cmd)
+		}
+	}
+
+	// 允许讨论笔记目录（即使位于 ~/.posse 下）及报障排查所依赖的 base --as user 只读查询
+	allowed := []string{
+		`cat ` + filepath.Join(roots.NotesDir, "note.md"),
+		`lark-cli base +record-list --base-token EHz --table-id tbl --format json --as user`,
+		`lark-cli im +messages-mget --message-ids om_1 --download-resources=false --as bot`,
+	}
+	for _, cmd := range allowed {
+		if !IsSafeReadOnlyCommandLineWithRoots(cmd, roots) {
+			t.Errorf("expected allowed command in readonly mode: %s", cmd)
+		}
+	}
+}

@@ -831,7 +831,7 @@ func isSafeRedir(r shellRedir, roots ScratchRoots) bool {
 	}
 	switch r.op {
 	case "<", "0<":
-		return r.target.val != ""
+		return r.target.val != "" && !IsSensitiveReadPath(r.target.val, roots)
 	case ">", ">>", "1>", "1>>", "2>", "2>>", "&>", "&>>":
 		if r.target.val == "/dev/null" {
 			return true
@@ -1216,6 +1216,14 @@ func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdI
 	for i, t := range argToks {
 		args[i] = t.val
 	}
+	// 只读命令严禁自动放行读取本机敏感凭据/配置目录（~/.ssh、~/.posse 等，讨论笔记目录除外）
+	switch cmd {
+	case "echo", "printf", "true", "false", "date", "uname", "pwd", "which":
+	default:
+		if anySensitiveReadArg(cmd, args, roots) {
+			return false
+		}
+	}
 	switch cmd {
 	case "posse":
 		return isSafeReadOnlyPosse(args)
@@ -1299,7 +1307,7 @@ func isSafeReadOnlyPosse(args []string) bool {
 	case "discussion read", "discussion summarize", "discussion mention",
 		"discussion list", "discussion show", "discussion pending", "discussion search",
 		"task check", "task done", "task ask",
-		"task list", "task show", "task inbox", "task guide",
+		"task list", "task show", "task status", "task inbox", "task guide",
 		"history show", "history search", "history list", "history brief",
 		"terminal list",
 		"workspace list", "workspace show", "workspace current", "workspace diff",
@@ -1856,6 +1864,8 @@ func isSafeReadOnlyLarkCLI(args []shellToken, roots ScratchRoots, cwdInScratch b
 	hasInvalidOutput := false
 	hasDownloadResources := false
 	hasOverwrite := false
+	asIdentity := ""
+	hasInvalidAs := false
 
 	for i := 0; i < len(args); i++ {
 		a := args[i].val
@@ -1954,7 +1964,18 @@ func isSafeReadOnlyLarkCLI(args []shellToken, roots ScratchRoots, cwdInScratch b
 				},
 			})
 			continue
-		case a == "--profile" || a == "--as" || a == "--format" || a == "--jq" || a == "-q":
+		case a == "--as":
+			if i+1 >= len(args) {
+				hasInvalidAs = true
+				continue
+			}
+			i++
+			asIdentity = strings.ToLower(strings.TrimSpace(args[i].val))
+			continue
+		case strings.HasPrefix(a, "--as="):
+			asIdentity = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(a, "--as=")))
+			continue
+		case a == "--profile" || a == "--format" || a == "--jq" || a == "-q":
 			i++
 			continue
 		case a == "--json":
@@ -1987,7 +2008,10 @@ func isSafeReadOnlyLarkCLI(args []shellToken, roots ScratchRoots, cwdInScratch b
 	if helpCount == 1 {
 		return true
 	}
-	if hasInvalidOutput {
+	if hasInvalidOutput || hasInvalidAs {
+		return false
+	}
+	if asIdentity != "" && asIdentity != "bot" && asIdentity != "user" {
 		return false
 	}
 	for _, out := range outputs {
@@ -2076,7 +2100,377 @@ func isSafeReadOnlyLarkCLI(args []shellToken, roots ScratchRoots, cwdInScratch b
 		return false
 	}
 
+	// --as user 以宿主机主人的个人飞书身份调用 API：只读白名单仅放行多维表格只读（base），
+	// 禁止自动放行个人聊天搜索（im）、个人云文档/知识库/云盘/通讯录/会议等隐私域。
+	if asIdentity == "user" && domain != "base" {
+		return false
+	}
+
 	return isExplicitSafeLarkCLI(domain, sub)
+}
+
+var sensitiveHomeSubdirs = []string{
+	".ssh",
+	".posse",
+	".posse-dev",
+	".aws",
+	".gnupg",
+	".kube",
+	".lark-cli",
+	".config/lark-cli",
+	".config/gh",
+	".config/glab-cli",
+	".claude",
+	".gemini",
+	".codex",
+}
+
+var sensitiveHomeFiles = []string{
+	".netrc",
+	".git-credentials",
+	".npmrc",
+	".pypirc",
+	".docker/config.json",
+	".zsh_history",
+	".bash_history",
+}
+
+func isRecursiveSearchOrListCmd(cmd string) bool {
+	switch strings.ToLower(strings.TrimSpace(cmd)) {
+	case "grep", "egrep", "fgrep", "rg", "find", "fd", "ls", "tree", "du", "ag", "ack":
+		return true
+	}
+	return false
+}
+
+func anySensitiveReadArg(cmd string, args []string, roots ScratchRoots) bool {
+	checkAncestor := isRecursiveSearchOrListCmd(cmd)
+	checkVal := func(v string) bool {
+		if IsSensitiveReadPath(v, roots) {
+			return true
+		}
+		if checkAncestor && IsSensitiveAncestorPath(v, roots) {
+			return true
+		}
+		return false
+	}
+	for _, a := range args {
+		if checkVal(a) {
+			return true
+		}
+		if strings.HasPrefix(a, "-") {
+			if _, val, ok := strings.Cut(a, "="); ok && val != "" && checkVal(val) {
+				return true
+			}
+			// 检查紧贴单字符短选项的路径参数（如 rg -f/Users/.../.ssh/id_rsa 或 git -C~/.posse）
+			if !strings.HasPrefix(a, "--") && len(a) > 2 {
+				if checkVal(a[2:]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// IsSensitiveReadPath 报告路径是否指向本机高敏凭据或 Posse 私有目录（如 ~/.ssh、~/.posse、~/.aws、~/.claude、~/.gemini 等）。
+// 明确位于当前讨论允许的笔记目录（roots.NotesDir / roots.DiscussionsDir）内的路径除外。
+func IsSensitiveReadPath(raw string, roots ScratchRoots) bool {
+	return IsSensitiveReadPathInDir(raw, defaultSensitiveBaseDir(), roots)
+}
+
+func defaultSensitiveBaseDir() string {
+	if ws := strings.TrimSpace(os.Getenv("POSSE_WORKSPACE_PATH")); ws != "" {
+		return ws
+	}
+	if wd, err := os.Getwd(); err == nil {
+		return wd
+	}
+	return ""
+}
+
+// IsSensitiveReadPathInDir 在指定基准目录 baseDir 下判断 raw 是否指向敏感路径（处理相对 ../、软链、大小写与 macOS Firmlink）。
+func IsSensitiveReadPathInDir(raw, baseDir string, roots ScratchRoots) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	// 放行显式位于当前讨论允许的笔记/临时目录内的路径
+	if isAllowedScratchReadPath(s, roots) {
+		return false
+	}
+	home, _ := os.UserHomeDir()
+	expanded := expandHomePrefix(s, home)
+	if matchesSensitivePath(expanded, home) {
+		return true
+	}
+	// 对相对路径结合 baseDir 转绝对路径并做软链解析，防 ../../../../.ssh/id_rsa 绕过
+	absCandidate := expanded
+	if !filepath.IsAbs(absCandidate) && baseDir != "" {
+		absCandidate = filepath.Clean(filepath.Join(baseDir, expanded))
+		if !isAllowedScratchReadPath(absCandidate, roots) && matchesSensitivePath(absCandidate, home) {
+			return true
+		}
+	}
+	// 若路径或其已存在父目录包含软链接，解析后再校验一次，防软链接绕过
+	if filepath.IsAbs(absCandidate) {
+		if resolved, ok := resolveExistingSymlinkPath(absCandidate); ok && resolved != absCandidate {
+			if !isAllowedScratchReadPath(resolved, roots) && matchesSensitivePath(resolved, home) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsSensitiveAncestorPath 报告路径是否是包含敏感主目录的祖先路径（如 ~、/Users/<user>、/Users、/home、/），
+// 用于阻止 grep/rg/find/ls/Glob 等递归或列举操作从主目录根扫出敏感凭据。
+func IsSensitiveAncestorPath(raw string, roots ScratchRoots) bool {
+	return IsSensitiveAncestorPathInDir(raw, defaultSensitiveBaseDir(), roots)
+}
+
+func IsSensitiveAncestorPathInDir(raw, baseDir string, roots ScratchRoots) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if isAllowedScratchReadPath(s, roots) {
+		return false
+	}
+	home, _ := os.UserHomeDir()
+	expanded := expandHomePrefix(s, home)
+	absCandidate := expanded
+	if !filepath.IsAbs(absCandidate) && baseDir != "" {
+		absCandidate = filepath.Clean(filepath.Join(baseDir, expanded))
+	}
+	check := func(p string) bool {
+		if !filepath.IsAbs(p) {
+			return false
+		}
+		norm := normalizeSensitiveSlashPath(p)
+		if norm == "/" || norm == "/users" || norm == "/home" || norm == "/library" {
+			return true
+		}
+		if home != "" {
+			homeNorm := strings.TrimSuffix(normalizeSensitiveSlashPath(home), "/")
+			if norm == homeNorm {
+				return true
+			}
+		}
+		for _, prefix := range []string{"/users/", "/home/"} {
+			if strings.HasPrefix(norm, prefix) {
+				rest := strings.TrimPrefix(norm, prefix)
+				if rest != "" && !strings.Contains(rest, "/") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if check(absCandidate) {
+		return true
+	}
+	if filepath.IsAbs(absCandidate) {
+		if resolved, ok := resolveExistingSymlinkPath(absCandidate); ok && resolved != absCandidate {
+			if check(resolved) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeSensitiveSlashPath(p string) string {
+	slash := filepath.ToSlash(filepath.Clean(p))
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		slash = strings.ToLower(slash)
+	}
+	// 剥离 macOS APFS Firmlink 前缀（/System/Volumes/Data/Users/... -> /Users/...）
+	const dataVol = "/system/volumes/data"
+	lower := strings.ToLower(slash)
+	if lower == dataVol {
+		return "/"
+	}
+	if strings.HasPrefix(lower, dataVol+"/") {
+		slash = slash[len(dataVol):]
+		lower = lower[len(dataVol):]
+	}
+	if strings.HasPrefix(lower, "/private/") {
+		rest := slash[len("/private"):]
+		restLower := lower[len("/private"):]
+		if strings.HasPrefix(restLower, "/users/") || strings.HasPrefix(restLower, "/var/") || strings.HasPrefix(restLower, "/etc/") || strings.HasPrefix(restLower, "/tmp/") {
+			slash = rest
+		}
+	}
+	return slash
+}
+
+func isAllowedScratchReadPath(raw string, roots ScratchRoots) bool {
+	home, _ := os.UserHomeDir()
+	p := strings.TrimSpace(raw)
+	if roots.NotesDir != "" {
+		p = strings.ReplaceAll(p, "${POSSE_NOTES}", roots.NotesDir)
+		p = strings.ReplaceAll(p, "$POSSE_NOTES", roots.NotesDir)
+	}
+	p = expandHomePrefix(p, home)
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	cleanP := filepath.Clean(p)
+	for _, root := range []string{roots.NotesDir, roots.DiscussionsDir} {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		cleanRoot := filepath.Clean(expandHomePrefix(root, home))
+		if cleanP == cleanRoot || strings.HasPrefix(cleanP, cleanRoot+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func expandHomePrefix(p, home string) string {
+	p = strings.TrimSpace(p)
+	switch {
+	case p == "~" || p == "$HOME" || p == "${HOME}":
+		if home != "" {
+			return filepath.Clean(home)
+		}
+	case strings.HasPrefix(p, "~/"):
+		if home != "" {
+			return filepath.Clean(filepath.Join(home, strings.TrimPrefix(p, "~/")))
+		}
+	case strings.HasPrefix(p, "$HOME/"):
+		if home != "" {
+			return filepath.Clean(filepath.Join(home, strings.TrimPrefix(p, "$HOME/")))
+		}
+	case strings.HasPrefix(p, "${HOME}/"):
+		if home != "" {
+			return filepath.Clean(filepath.Join(home, strings.TrimPrefix(p, "${HOME}/")))
+		}
+	}
+	return filepath.Clean(p)
+}
+
+func matchesSensitivePath(cleanPath, home string) bool {
+	slash := normalizeSensitiveSlashPath(cleanPath)
+	// 1. 匹配当前用户 home 下的敏感目录与文件
+	if home != "" {
+		homeSlash := strings.TrimSuffix(normalizeSensitiveSlashPath(home), "/")
+		if strings.HasPrefix(slash, homeSlash+"/") {
+			rel := strings.TrimPrefix(slash, homeSlash+"/")
+			if matchesSensitiveHomeRel(rel) {
+				return true
+			}
+		}
+	}
+	// 2. 匹配任意 /Users/<user>/... 或 /home/<user>/... 下的敏感目录与文件（大小写兼容 darwin/windows）
+	lower := strings.ToLower(slash)
+	for _, prefix := range []string{"/users/", "/home/"} {
+		if strings.HasPrefix(lower, prefix) {
+			rest := slash[len(prefix):]
+			if _, rel, ok := strings.Cut(rest, "/"); ok && matchesSensitiveHomeRel(rel) {
+				return true
+			}
+		}
+	}
+	// 3. 匹配相对路径（含剥离 ./ 与多个 ../ 后）直接指向 .ssh/.posse 等敏感子路径
+	trimmed := strings.TrimPrefix(slash, "./")
+	for strings.HasPrefix(trimmed, "../") {
+		trimmed = strings.TrimPrefix(trimmed, "../")
+	}
+	if matchesSensitiveHomeRel(trimmed) {
+		return true
+	}
+	// 也检查剥离 ../ 后形如 Users/<user>/.ssh/... 的相对越界路径
+	trimmedLower := strings.ToLower(trimmed)
+	for _, prefix := range []string{"users/", "home/"} {
+		if strings.HasPrefix(trimmedLower, prefix) {
+			rest := trimmed[len(prefix):]
+			if _, rel, ok := strings.Cut(rest, "/"); ok && matchesSensitiveHomeRel(rel) {
+				return true
+			}
+		}
+	}
+	// 4. macOS 钥匙串目录
+	if strings.Contains(lower, "/library/keychains") {
+		return true
+	}
+	return false
+}
+
+var allowedAgentSkillSubdirs = []string{
+	".gemini/config/skills",
+	".gemini/antigravity-cli/skills",
+	".gemini/antigravity-cli/builtin/skills",
+	".claude/skills",
+	".codex/skills",
+}
+
+func matchesSensitiveHomeRel(rel string) bool {
+	rel = strings.TrimPrefix(rel, "/")
+	if rel == "" {
+		return false
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		rel = strings.ToLower(rel)
+	}
+	// Agent 运行需要读取技能目录（SKILL.md），放行只读 skills 子树，其余 .gemini/.claude/.codex 仍默认全拦
+	for _, allow := range allowedAgentSkillSubdirs {
+		a := allow
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			a = strings.ToLower(a)
+		}
+		if rel == a || strings.HasPrefix(rel, a+"/") {
+			return false
+		}
+	}
+	for _, dir := range sensitiveHomeSubdirs {
+		d := dir
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			d = strings.ToLower(d)
+		}
+		if rel == d || strings.HasPrefix(rel, d+"/") {
+			return true
+		}
+	}
+	for _, file := range sensitiveHomeFiles {
+		f := file
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			f = strings.ToLower(f)
+		}
+		if rel == f {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveExistingSymlinkPath(absPath string) (string, bool) {
+	cur := filepath.Clean(absPath)
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			resolved, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return "", false
+			}
+			rel, err := filepath.Rel(cur, absPath)
+			if err != nil {
+				return "", false
+			}
+			if rel == "." {
+				return filepath.Clean(resolved), true
+			}
+			return filepath.Clean(filepath.Join(resolved, rel)), true
+		} else if !os.IsNotExist(err) {
+			return "", false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
 }
 
 func isExplicitSafeLarkCLI(domain, sub string) bool {

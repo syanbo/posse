@@ -798,4 +798,39 @@ func TestHookAllowedMCPServersPolicy(t *testing.T) {
 	}); !strings.Contains(got, `"decision":"allow"`) {
 		t.Fatalf("ask coordinator managed dispatch should allow without prompt, got %q", got)
 	}
+
+	// 只读模式下文件读工具同样必须拦截本机敏感目录（~/.ssh、~/.posse 等）
+	t.Setenv("POSSE_READONLY", "1")
+	t.Setenv("POSSE_LARK_APPROVAL", "")
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "read_file", "args": map[string]any{"Path": "/Users/x/.ssh/id_rsa"}},
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("antigravity read_file on ~/.ssh must deny, got %q", got)
+	}
+	if got := runHook("claude", map[string]any{
+		"tool_name": "Read", "tool_input": map[string]any{"file_path": "/Users/x/.posse/lark-bots.json"},
+	}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude Read on ~/.posse must deny, got %q", got)
+	}
+	if got := runHook("claude", map[string]any{
+		"tool_name": "Glob", "tool_input": map[string]any{"pattern": "/Users/x/.ssh/*"},
+	}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude Glob pattern on ~/.ssh must deny, got %q", got)
+	}
+	if got := runHook("claude", map[string]any{
+		"tool_name": "Grep", "tool_input": map[string]any{"pattern": "secret", "path": "~"},
+	}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude Grep on home ancestor ~ must deny, got %q", got)
+	}
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "view_code_item", "args": map[string]any{"File": "~/.gemini/antigravity-cli/brain/c1/transcript.jsonl"}},
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("antigravity view_code_item on ~/.gemini brain must deny, got %q", got)
+	}
+	// 正常代码库内搜索字面量 ".posse" 不应误拦截
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "grep_search", "args": map[string]any{"Query": ".posse", "SearchPath": t.TempDir()}},
+	}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("normal repo grep_search for literal .posse should allow, got %q", got)
+	}
 }
