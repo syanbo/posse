@@ -267,3 +267,68 @@ func TestPosseNewerInstalled(t *testing.T) {
 		t.Fatalf("older install: %+v", st)
 	}
 }
+
+func TestSyncRemovePosseSkillAndTargets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// 1. 单独同步 posse-rename 到主目录 + Claude + Antigravity
+	if err := SyncPosseSkill(home, RenameSkill, true, true); err != nil {
+		t.Fatalf("SyncPosseSkill: %v", err)
+	}
+	if !HasSkillForAgent(home, RenameSkill, "claude") || !HasSkillForAgent(home, RenameSkill, "antigravity") || !HasSkillForAgent(home, RenameSkill, "codex") {
+		t.Fatalf("expected HasSkillForAgent true across agents after sync")
+	}
+	st := ReadPosse(home)
+	if !st.Claude || !st.Antigravity {
+		t.Fatalf("expected Claude and Antigravity linked: %+v", st)
+	}
+	if pend := st.PendingExcluding([]string{TasksSkill, LearnSkill, CLISkill}); len(pend) != 0 {
+		t.Fatalf("PendingExcluding should skip disabled skills, got %v", pend)
+	}
+
+	// 2. 关闭 Claude 软链目标：仅移除软链，不删主目录
+	if err := SetPosseSyncTarget(home, PosseSyncTargetClaude, false); err != nil {
+		t.Fatalf("SetPosseSyncTarget claude off: %v", err)
+	}
+	if HasSkillForAgent(home, RenameSkill, "claude") {
+		t.Fatalf("expected claude symlink removed")
+	}
+	if !HasSkillForAgent(home, RenameSkill, "codex") {
+		t.Fatalf("expected primary ~/.agents/skills preserved")
+	}
+
+	// 3. 安全移除 Posse 托管的 posse-rename
+	if err := RemovePosseSkill(home, RenameSkill); err != nil {
+		t.Fatalf("RemovePosseSkill: %v", err)
+	}
+	if HasSkillForAgent(home, RenameSkill, "codex") || HasSkillForAgent(home, RenameSkill, "antigravity") {
+		t.Fatalf("expected posse-rename removed from primary and antigravity")
+	}
+
+	// 4. 用户自建同名技能不允许被 RemovePosseSkill 删除，且 ParseMeta 正确识别插件标记
+	userDir := filepath.Join(home, ".agents", "skills", RenameSkill)
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "SKILL.md"), []byte("---\nname: posse-rename\ndescription: custom\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemovePosseSkill(home, RenameSkill); err == nil {
+		t.Fatalf("expected RemovePosseSkill to refuse user-managed skill")
+	}
+
+	m := ParseMeta("---\nname: posse-android\nmetadata:\n  managed-by: posse-plugin:posse.android\n---\n")
+	if m.Posse || m.PluginID != "posse.android" {
+		t.Fatalf("ParseMeta plugin marker = %+v, want PluginID=posse.android Posse=false", m)
+	}
+
+	lineNoAgy := PosseInstallLineForTargets("/tmp/src", home, []string{RenameSkill}, true, false)
+	if strings.Contains(lineNoAgy, ".gemini/config/skills") {
+		t.Fatalf("PosseInstallLineForTargets(antigravity=false) should omit antigravity symlink: %s", lineNoAgy)
+	}
+	lineWithAgy := PosseInstallLineForTargets("/tmp/src", home, []string{RenameSkill}, true, true)
+	if !strings.Contains(lineWithAgy, ".gemini/config/skills") {
+		t.Fatalf("PosseInstallLineForTargets(antigravity=true) should include antigravity symlink: %s", lineWithAgy)
+	}
+}

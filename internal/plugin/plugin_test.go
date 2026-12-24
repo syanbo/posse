@@ -1171,3 +1171,29 @@ func TestInstallerHTTPClientAndStallTimeout(t *testing.T) {
 		}
 	})
 }
+
+func TestPluginSkillNamesAndOfficialCatalogSkills(t *testing.T) {
+	got := PluginSkillNames(Installed{
+		Manifest: Manifest{
+			Contributes: Contributes{
+				Skills: []string{"skills/posse-android", "./skills/posse-android/", "skills/extra-tool", ""},
+			},
+		},
+	})
+	want := []string{"posse-android", "extra-tool"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("PluginSkillNames = %v, want %v", got, want)
+	}
+
+	catalog := OfficialCatalog()
+	byID := map[string]OfficialEntry{}
+	for _, e := range catalog {
+		byID[e.ID] = e
+	}
+	if len(byID[OfficialAndroid].Skills) != 1 || byID[OfficialAndroid].Skills[0] != "posse-android" {
+		t.Fatalf("android official skills = %v, want [posse-android]", byID[OfficialAndroid].Skills)
+	}
+	if len(byID[OfficialIOS].Skills) != 1 || byID[OfficialIOS].Skills[0] != "posse-ios" {
+		t.Fatalf("ios official skills = %v, want [posse-ios]", byID[OfficialIOS].Skills)
+	}
+}

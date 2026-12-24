@@ -14,6 +14,27 @@ const (
 	pluginSkillMarkerPref  = "managed-by: posse-plugin:"
 )
 
+// PluginSkillNames 提取插件清单中声明的内置 Skill 名称（去重、保持声明顺序）。
+func PluginSkillNames(p Installed) []string {
+	if len(p.Manifest.Contributes.Skills) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(p.Manifest.Contributes.Skills))
+	out := make([]string, 0, len(p.Manifest.Contributes.Skills))
+	for _, rel := range p.Manifest.Contributes.Skills {
+		name := filepath.Base(filepath.Clean(rel))
+		if name == "" || name == "." || name == string(filepath.Separator) {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
+}
+
 // SyncPluginSkills 在显式安装/启用单个插件时同步其随附的 skills/ 到用户全局技能目录：
 // ~/.agents/skills/<name>/SKILL.md、~/.claude/skills/<name> 和 ~/.gemini/config/skills/<name>。
 // 绝不在 daemon 启动扫描时调用全局清扫，避免 ~/.posse 与 ~/.posse-dev 互相删技能。

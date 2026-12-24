@@ -3,6 +3,7 @@ package skills
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,11 +29,16 @@ const (
 
 	// posseMarker 写在 frontmatter 的 metadata 里，认出 Posse 装的这一份（复制装的没有锁文件可查），
 	// 同名但没有它的是用户自己的，不覆盖。
-	posseMarker = "managed-by: posse"
+	posseMarker        = "managed-by: posse"
+	pluginMarkerPrefix = "managed-by: posse-plugin:"
 	// posseSkillsVersion 是自带技能内容的版本，跟着 posseMarker 写进 metadata。改了技能内容就加一
 	// （TestPosseSkillsVersion 守着），比装上的旧的 Posse 不去降级它。
 	posseSkillsVersion = 8
 	versionKey         = "posse-skills-version"
+
+	// PosseSyncTargetClaude / PosseSyncTargetAntigravity 是内置技能的独立软链目标标识。
+	PosseSyncTargetClaude      = "claude"
+	PosseSyncTargetAntigravity = "antigravity"
 )
 
 // posseMetadata 是 Posse 装的技能 frontmatter 里的 metadata：标记和内容的版本。
@@ -139,6 +145,16 @@ func isPosseFile(src string) bool {
 	return false
 }
 
+// pluginMarkerID 返回 SKILL.md frontmatter 里记录的托管插件 ID（managed-by: posse-plugin:<id>）。
+func pluginMarkerID(src string) string {
+	for _, l := range frontmatterLines(src) {
+		if id, ok := strings.CutPrefix(l, pluginMarkerPrefix); ok {
+			return strings.TrimSpace(id)
+		}
+	}
+	return ""
+}
+
 // fileVersion 是 Posse 装的 SKILL.md 记的内容版本，没记时是 0。
 func fileVersion(src string) int {
 	for _, l := range frontmatterLines(src) {
@@ -212,6 +228,10 @@ type PosseState struct {
 	// ClaudeTaken 是 ~/.claude/skills 里同名的一项是用户自己的（不是指向 Posse 那份的链接）：
 	// npx 的 -a claude-code 对一次装的所有技能都生效，有它时整批不给 Claude 建链接，免得换掉用户的。
 	ClaudeTaken []string
+	// Antigravity 是装了的那些在 ~/.gemini/config/skills 里有链接。
+	Antigravity bool
+	// AntigravityTaken 是 ~/.gemini/config/skills 里同名的一项是用户自己的（不是指向 Posse 那份的链接）。
+	AntigravityTaken []string
 	// NPX 是装了的那些经 npx skills 从 Posse 的来源装：锁文件里有记录。为假时是直接复制的。
 	NPX bool
 }
@@ -235,10 +255,28 @@ func (s PosseState) LinkClaude() bool {
 	return !s.Installed() || s.Claude
 }
 
+// LinkAntigravity 报告装、更新 Pending 时要不要给 Antigravity 建链接。
+func (s PosseState) LinkAntigravity() bool {
+	for _, n := range s.Pending() {
+		if contains(s.AntigravityTaken, n) {
+			return false
+		}
+	}
+	return !s.Installed() || s.Antigravity
+}
+
 // Pending 是要装或要更新的技能名，按 PosseSkills 的顺序。
 func (s PosseState) Pending() []string {
+	return s.PendingExcluding(nil)
+}
+
+// PendingExcluding 返回待安装或待更新的技能名，跳过用户在设置页主动关闭的技能。
+func (s PosseState) PendingExcluding(disabled []string) []string {
 	var out []string
 	for _, n := range PosseNames() {
+		if contains(disabled, n) {
+			continue
+		}
 		if contains(s.Missing, n) || contains(s.Outdated, n) {
 			out = append(out, n)
 		}
@@ -282,6 +320,11 @@ func ReadPosse(home string) PosseState {
 		} else if _, err := os.Lstat(filepath.Join(home, ".claude", "skills", s.Name)); err == nil {
 			st.ClaudeTaken = append(st.ClaudeTaken, s.Name)
 		}
+		if posseLinkedAt(home, filepath.Join(home, ".gemini", "config", "skills"), s.Name) {
+			st.Antigravity = true
+		} else if _, err := os.Lstat(filepath.Join(home, ".gemini", "config", "skills", s.Name)); err == nil {
+			st.AntigravityTaken = append(st.AntigravityTaken, s.Name)
+		}
 		if e, ok := lock[s.Name]; ok && e.SourceType == "local" && filepath.Clean(e.Source) == src {
 			st.NPX = true
 		}
@@ -291,7 +334,11 @@ func ReadPosse(home string) PosseState {
 
 // posseLinked 报告 ~/.claude/skills/<名字> 是指向 ~/.agents/skills/<名字> 的链接。
 func posseLinked(home, name string) bool {
-	at := filepath.Join(home, ".claude", "skills", name)
+	return posseLinkedAt(home, filepath.Join(home, ".claude", "skills"), name)
+}
+
+func posseLinkedAt(home, parentDir, name string) bool {
+	at := filepath.Join(parentDir, name)
 	t := linkTarget(at)
 	return t != "" && realDir(t) == realDir(filepath.Join(home, ".agents", "skills", name))
 }
@@ -304,7 +351,15 @@ func PosseInstall(source string, names []string, claude bool) Install {
 
 // PosseInstallLine 把补链接也交给安装终端，关闭窗口后安装仍能完整结束。
 func PosseInstallLine(source, home string, names []string, claude bool) string {
+	return PosseInstallLineForTargets(source, home, names, claude, true)
+}
+
+// PosseInstallLineForTargets 按 Claude 与 Antigravity 同步开关生成安装命令行。
+func PosseInstallLineForTargets(source, home string, names []string, claude, antigravity bool) string {
 	line := ShellLine(PosseInstall(source, names, claude).Args())
+	if !antigravity {
+		return line
+	}
 	for _, name := range PosseNames() {
 		if !contains(names, name) {
 			continue
@@ -360,4 +415,172 @@ func CopyPosse(home string, names []string, claude bool) error {
 		}
 	}
 	return LinkPosseAntigravity(home, names)
+}
+
+// SyncPosseSkill 安装或更新单个 Posse 核心内置技能，并按目标开关同步或清理 Claude / Antigravity 相对软链。
+// 若目标位置存在非 Posse 托管的用户同名技能，则不覆盖并返回 fs.ErrExist。
+func SyncPosseSkill(home, name string, linkClaude, linkAntigravity bool) error {
+	var target *PosseSkill
+	for _, s := range PosseSkills() {
+		if s.Name == name {
+			cp := s
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("unknown posse skill %q", name)
+	}
+	dir := filepath.Join(home, ".agents", "skills", target.Name)
+	file := filepath.Join(dir, "SKILL.md")
+	if b, err := os.ReadFile(file); err == nil && !isPosseFile(string(b)) {
+		return &fs.PathError{Op: "install", Path: file, Err: fs.ErrExist}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(file, []byte(target.Content), 0o644); err != nil {
+		return err
+	}
+	if err := syncPosseLink(home, filepath.Join(home, ".claude", "skills"), target.Name, dir, linkClaude); err != nil {
+		return err
+	}
+	if err := syncPosseLink(home, filepath.Join(home, ".gemini", "config", "skills"), target.Name, dir, linkAntigravity); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RemovePosseSkill 安全移除单个由 Posse 托管的核心内置技能及其在 Claude / Antigravity 中的相对软链。
+// 若磁盘上的同名技能不是由 Posse 托管，拒绝删除并返回错误。
+func RemovePosseSkill(home, name string) error {
+	if !contains(PosseNames(), name) {
+		return fmt.Errorf("unknown posse skill %q", name)
+	}
+	dir := filepath.Join(home, ".agents", "skills", name)
+	file := filepath.Join(dir, "SKILL.md")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			_ = removePosseLink(home, filepath.Join(home, ".claude", "skills"), name)
+			_ = removePosseLink(home, filepath.Join(home, ".gemini", "config", "skills"), name)
+			_ = removePosseLockEntry(home, name)
+			return nil
+		}
+		return err
+	}
+	if !isPosseFile(string(b)) {
+		return &fs.PathError{Op: "remove", Path: file, Err: fs.ErrPermission}
+	}
+	_ = removePosseLink(home, filepath.Join(home, ".claude", "skills"), name)
+	_ = removePosseLink(home, filepath.Join(home, ".gemini", "config", "skills"), name)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	_ = removePosseLockEntry(home, name)
+	return nil
+}
+
+// SetPosseSyncTarget 批量开启或关闭指定 Agent 目录（claude / antigravity）对已安装 Posse 核心技能的相对软链。
+// 仅操作指向 ~/.agents/skills/<name> 的软链，不覆盖也不删除用户自建同名目录。
+func SetPosseSyncTarget(home, target string, enabled bool) error {
+	var parentDir string
+	switch target {
+	case PosseSyncTargetClaude:
+		parentDir = filepath.Join(home, ".claude", "skills")
+	case PosseSyncTargetAntigravity:
+		parentDir = filepath.Join(home, ".gemini", "config", "skills")
+	default:
+		return fmt.Errorf("unknown posse sync target %q", target)
+	}
+	for _, s := range PosseSkills() {
+		dir := filepath.Join(home, ".agents", "skills", s.Name)
+		b, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+		if err != nil || !isPosseFile(string(b)) {
+			continue
+		}
+		if err := syncPosseLink(home, parentDir, s.Name, dir, enabled); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// HasSkillForAgent 快速检测指定 Agent 能否在本地技能目录读到目标技能（用于触发前兜底校验）。
+func HasSkillForAgent(home, name, agentName string) bool {
+	if home == "" || name == "" {
+		return false
+	}
+	check := func(dir string) bool {
+		info, err := os.Stat(filepath.Join(dir, name, "SKILL.md"))
+		return err == nil && !info.IsDir()
+	}
+	switch strings.ToLower(strings.TrimSpace(agentName)) {
+	case "claude":
+		return check(filepath.Join(home, ".claude", "skills"))
+	case "antigravity", "agy":
+		return check(filepath.Join(home, ".gemini", "config", "skills")) || check(filepath.Join(home, ".agents", "skills"))
+	default:
+		return check(filepath.Join(home, ".agents", "skills"))
+	}
+}
+
+func syncPosseLink(home, parentDir, name, targetDir string, enabled bool) error {
+	if !enabled {
+		return removePosseLink(home, parentDir, name)
+	}
+	if posseLinkedAt(home, parentDir, name) {
+		return nil
+	}
+	at := filepath.Join(parentDir, name)
+	if _, err := os.Lstat(at); err == nil {
+		// 用户已有同名自定义文件/目录，跳过不覆盖
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return MakeLink(at, targetDir)
+}
+
+func removePosseLink(home, parentDir, name string) error {
+	at := filepath.Join(parentDir, name)
+	fi, err := os.Lstat(at)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		return nil
+	}
+	if !posseLinkedAt(home, parentDir, name) {
+		return nil
+	}
+	return os.Remove(at)
+}
+
+func removePosseLockEntry(home, name string) error {
+	lockPath := filepath.Join(home, ".agents", ".skill-lock.json")
+	raw, err := os.ReadFile(lockPath)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+	skillsObj, ok := doc["skills"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	if _, exists := skillsObj[name]; !exists {
+		return nil
+	}
+	delete(skillsObj, name)
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(lockPath, append(out, '\n'), 0o644)
 }

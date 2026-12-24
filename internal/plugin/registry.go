@@ -20,6 +20,7 @@ type OfficialEntry struct {
 	Description    string   `json:"description"`
 	Platforms      []string `json:"platforms"`
 	CLICommands    []string `json:"cliCommands,omitempty"`
+	Skills         []string `json:"skills,omitempty"`
 	ManifestURL    string   `json:"manifestURL"`
 	FallbackGitHub string   `json:"fallbackGitHub,omitempty"`
 }
@@ -42,6 +43,7 @@ func OfficialCatalog() []OfficialEntry {
 			Description:    "Mirror Android screens, transfer files, manage Wi-Fi proxy/hotspot, and run posse android agent commands.",
 			Platforms:      []string{"darwin"},
 			CLICommands:    []string{"android"},
+			Skills:         []string{"posse-android"},
 			ManifestURL:    OfficialBaseURL + "/posse.android-manifest.json",
 			FallbackGitHub: OfficialGitHubRepo,
 		},
@@ -51,6 +53,7 @@ func OfficialCatalog() []OfficialEntry {
 			Description:    "Mirror, inspect with Vision OCR, and automate Xcode iOS Simulators and devices via posse ios.",
 			Platforms:      []string{"darwin"},
 			CLICommands:    []string{"ios"},
+			Skills:         []string{"posse-ios"},
 			ManifestURL:    OfficialBaseURL + "/posse.ios-manifest.json",
 			FallbackGitHub: OfficialGitHubRepo,
 		},

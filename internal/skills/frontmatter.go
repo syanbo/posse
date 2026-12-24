@@ -15,6 +15,8 @@ type Meta struct {
 	UserHidden bool
 	// Posse 是 Posse 自带、由 Posse 装的技能（metadata 里有它的标记，见 posse.go）。
 	Posse bool
+	// PluginID 是由 Posse 插件托管的技能归属插件 ID（metadata 里有 managed-by: posse-plugin:<id>）。
+	PluginID string
 }
 
 // parseMeta 读 SKILL.md 的头部。只认顶层的 键: 值，值可以带引号、写成 | 或 > 块，或者接着缩进折行；
@@ -63,6 +65,7 @@ func parseMeta(src string) Meta {
 		ModelOff:    fields["disable-model-invocation"] == "true",
 		UserHidden:  fields["user-invocable"] == "false",
 		Posse:       isPosseFile(src),
+		PluginID:    pluginMarkerID(src),
 	}
 }
 
