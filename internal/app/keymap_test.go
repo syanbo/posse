@@ -128,11 +128,13 @@ func TestRecordShortcut(t *testing.T) {
 	}
 }
 
-// 编辑器的命令改了键：新键绑上，旧键让出来。
+// 编辑器的命令：Posse 默认覆盖会先释放冲突内置键并绑定新默认键；用户改键同理。
 func TestEditorBindings(t *testing.T) {
 	a := previewApp(t)
-	if a.editorBindings() != nil {
-		t.Fatal("no changes, no bindings")
+	base := a.editorBindings()
+	if !slices.Contains(base, editor.Binding{Mods: ui.Cmd | ui.Alt, Key: ui.KeySemicolon, Command: editor.ToggleLineNumbers}) ||
+		!slices.Contains(base, editor.Binding{Mods: ui.Cmd, Key: ui.KeySemicolon, Command: editor.NoCommand}) {
+		t.Fatalf("default editor bindings should remap ToggleLineNumbers off Cmd+;: %v", base)
 	}
 	a.setKeys("editor.find", []keyCombo{{mods: ui.Cmd, key: ui.KeyJ}})
 	b := a.editorBindings()

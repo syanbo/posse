@@ -500,7 +500,7 @@ func toggleChipPad(label, tip string, on bool, pad float32) ui.Element {
 func (a *app) docEditorBindings() []editor.Binding {
 	base := a.editorBindings()
 	var out []editor.Binding
-	for _, id := range []string{"filesPanel", "commit", "push"} {
+	for _, id := range []string{"filesPanel", "commit", "push", "toggleSnippets"} {
 		for _, kc := range a.keysFor(id) {
 			if kc.thenKey != 0 {
 				continue

@@ -130,6 +130,7 @@ var paletteActions = []paletteAction{
 	{id: "settings", run: func(a *app, _ locales.Messages, _ *workspace) { a.openSettings() }},
 	{id: "switchTheme", run: func(a *app, _ locales.Messages, _ *workspace) { a.openThemePicker(themePickerHostMain) }},
 	{id: "toggleSidebar", run: func(a *app, _ locales.Messages, _ *workspace) { a.toggleSidebar() }},
+	{id: "toggleSnippets", run: func(a *app, _ locales.Messages, _ *workspace) { a.toggleSnippets() }},
 	{id: "screenSaver", ok: func(a *app, _ *workspace) bool { return a.windowOwner().ssIsDarwin() },
 		run: func(a *app, _ locales.Messages, _ *workspace) { a.windowOwner().startScreenSaver() }},
 	{id: "switchHost", ok: func(a *app, _ *workspace) bool { return a.views != nil },

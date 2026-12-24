@@ -84,6 +84,7 @@ var posseKeys = []keyAction{
 	{id: "prevTab", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysPrevTabLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyBracketLeft), k(ui.Ctrl|ui.Shift, ui.KeyTab)}},
 	{id: "selectTab", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysSelectTabLabel, def: []keyCombo{k(ui.Cmd, ui.Key1)}, fixed: true, text: "⌘1…9"},
 	{id: "toggleSidebar", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysToggleSidebarLabel, def: []keyCombo{k(ui.Cmd, ui.KeyB)}},
+	{id: "toggleSnippets", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.SnippetsTitle, def: []keyCombo{k(ui.Cmd, ui.KeySemicolon)}},
 	{id: "screenSaver", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysScreenSaverLabel, def: []keyCombo{k(ui.Cmd|ui.Alt|ui.Ctrl, ui.KeyL)}, note: locales.Messages.KeysScreenSaverNote},
 	{id: "switchHost", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysSwitchHostLabel, def: []keyCombo{k(ui.Ctrl|ui.Alt, ui.KeyH)}},
 	{id: "zoomIn", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysZoomInLabel, def: []keyCombo{k(ui.Cmd, ui.KeyEqual)}, note: locales.Messages.KeysZoomInNote},
@@ -224,18 +225,33 @@ var editorNotes = map[editor.Command]func(locales.Messages) string{
 	editor.FindPrevious: locales.Messages.KeysEditorFindNote,
 }
 
-var allKeyActions = buildKeyActions()
+// posseEditorKeyDefaults 是 Posse 为避让全局窗口快捷键而重设的编辑器默认键。
+// ⌘; 已分配给全局「常用片段」（toggleSnippets），编辑器「切换行号」改用 ⌥⌘; 并在 editorBindings 中自动让出 ⌘;。
+var posseEditorKeyDefaults = map[editor.Command][]keyCombo{
+	editor.ToggleLineNumbers: {k(ui.Cmd|ui.Alt, ui.KeySemicolon)},
+}
 
-func buildKeyActions() []keyAction {
-	out := slices.Clone(posseKeys)
+// editorBuiltinDefs 保存 mygo 编辑器原始内置默认键，供 editorBindings 释放被覆盖的旧键。
+var editorBuiltinDefs = func() map[editor.Command][]keyCombo {
 	defs := map[editor.Command][]keyCombo{}
 	for _, b := range editor.DefaultBindings() {
 		defs[b.Command] = append(defs[b.Command], keyCombo{b.Mods, b.Key, b.ThenMods, b.ThenKey})
 	}
+	return defs
+}()
+
+var allKeyActions = buildKeyActions()
+
+func buildKeyActions() []keyAction {
+	out := slices.Clone(posseKeys)
 	for _, g := range editorKeyLabels {
 		for i, cmd := range g.cmds {
+			def := editorBuiltinDefs[cmd]
+			if ov, ok := posseEditorKeyDefaults[cmd]; ok {
+				def = ov
+			}
 			out = append(out, keyAction{id: "editor." + cmd.String(), group: g.group, groupLabel: g.groupLabel, label: g.names[i], scope: scopeEditor,
-				def: defs[cmd], cmd: cmd, note: editorNotes[cmd]})
+				def: def, cmd: cmd, note: editorNotes[cmd]})
 		}
 	}
 	return out
@@ -332,8 +348,8 @@ func (a *app) withKey(label, id string) string {
 	return label
 }
 
-// editorBindings 是交给编辑器的按键：改过的命令先把默认的键让出来（NoCommand），再绑上新键。
-// 没改过时为 nil，编辑器用自己的默认。改过的表按 ui.json 缓存，ui.json 的 keys 变了才重算。
+// editorBindings 是交给编辑器的按键：用户改过或被 Posse 默认覆盖的命令，先把 mygo 内置默认键让出来（NoCommand），再绑上新键。
+// 按 ui.json 的 keys 缓存，keysVer 变了才重算。
 func (a *app) editorBindings() []editor.Binding {
 	// edBindKeys 记的是 keysVer+1，零值表示还没算过
 	if a.edBindKeys == a.keysVer+1 {
@@ -342,11 +358,16 @@ func (a *app) editorBindings() []editor.Binding {
 	a.edBindKeys = a.keysVer + 1
 	var out []editor.Binding
 	taken := map[keyCombo]bool{}
-	for _, ka := range allKeyActions {
-		if ka.scope != scopeEditor {
-			continue
+	overridden := func(ka *keyAction) bool {
+		if _, ok := a.state.Keys[ka.id]; ok {
+			return true
 		}
-		if _, ok := a.state.Keys[ka.id]; !ok {
+		_, ok := posseEditorKeyDefaults[ka.cmd]
+		return ok
+	}
+	for i := range allKeyActions {
+		ka := &allKeyActions[i]
+		if ka.scope != scopeEditor || !overridden(ka) {
 			continue
 		}
 		for _, kc := range a.keysFor(ka.id) {
@@ -354,14 +375,12 @@ func (a *app) editorBindings() []editor.Binding {
 			taken[kc] = true
 		}
 	}
-	for _, ka := range allKeyActions {
-		if ka.scope != scopeEditor {
+	for i := range allKeyActions {
+		ka := &allKeyActions[i]
+		if ka.scope != scopeEditor || !overridden(ka) {
 			continue
 		}
-		if _, ok := a.state.Keys[ka.id]; !ok {
-			continue
-		}
-		for _, kc := range ka.def {
+		for _, kc := range editorBuiltinDefs[ka.cmd] {
 			if !taken[kc] {
 				out = append(out, editor.Binding{Mods: kc.mods, Key: kc.key, ThenMods: kc.thenMods, ThenKey: kc.thenKey, Command: editor.NoCommand})
 				taken[kc] = true

@@ -838,3 +838,65 @@ func TestSnippetsManageModeToggleAndActions(t *testing.T) {
 		t.Fatal("Esc in normal mode should close snippets popover")
 	}
 }
+
+func TestToggleSnippetsShortcut(t *testing.T) {
+	a := previewApp(t)
+	a.home = t.TempDir()
+	tt := newTester(a.build, 1200, 760)
+	tt.Frame()
+
+	// 1. 默认 ⌘; 打开常用片段浮层；进入管理/编辑态后再按 ⌘; 关闭并复位内部状态
+	if a.snippetsOwner().open {
+		t.Fatal("snippets popover should start closed")
+	}
+	tt.Key(ui.Cmd, ui.KeySemicolon)
+	tt.Frame()
+	if !a.snippetsOwner().open {
+		t.Fatal("Cmd+; should open snippets popover")
+	}
+	st := a.snippetsOwner()
+	st.managing = true
+	st.query = "审查"
+	a.startEditSnippet(&st.items[0])
+	tt.Frame()
+	if !st.editing {
+		t.Fatal("expected snippets edit mode active")
+	}
+	tt.Key(ui.Cmd, ui.KeySemicolon)
+	tt.Frame()
+	if st.open || st.managing || st.editing || st.editID != "" {
+		t.Fatalf("pressing Cmd+; in edit mode must close and reset state: open=%v managing=%v editing=%v editID=%q", st.open, st.managing, st.editing, st.editID)
+	}
+	tt.Key(ui.Cmd, ui.KeySemicolon)
+	tt.Frame()
+	if !st.open || st.query != "" {
+		t.Fatalf("reopening via Cmd+; should reset query: open=%v query=%q", st.open, st.query)
+	}
+	tt.Key(ui.Cmd, ui.KeySemicolon)
+	tt.Frame()
+
+	// 2. 自定义改键后旧键失效、新键生效，且底栏按钮真实渲染的 Tooltip 同步刷新（无需切换语言）
+	a.setKeys("toggleSnippets", []keyCombo{{mods: ui.Cmd | ui.Shift, key: ui.KeySemicolon}})
+	tt.Frame()
+	if got := a.withKey("常用片段", "toggleSnippets"); got != "常用片段 ⇧⌘;" {
+		t.Fatalf("tooltip after rebind = %q", got)
+	}
+	if err := tt.Hover("常用片段"); err != nil {
+		t.Fatalf("hover snippets button: %v", err)
+	}
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("常用片段 ⇧⌘;") {
+		t.Fatalf("rendered tooltip did not refresh after rebind, texts=%v", tt.Texts())
+	}
+	tt.Key(ui.Cmd, ui.KeySemicolon)
+	tt.Frame()
+	if a.snippetsOwner().open {
+		t.Fatal("old key Cmd+; should no longer open snippets after rebind")
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeySemicolon)
+	tt.Frame()
+	if !a.snippetsOwner().open {
+		t.Fatal("rebound key Shift+Cmd+; should open snippets popover")
+	}
+}

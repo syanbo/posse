@@ -307,6 +307,43 @@ func (a *app) closeSnippets() {
 	st.setOpen(false)
 }
 
+// toggleSnippets 开关底栏左下角的常用片段浮层，供底栏按钮、全局快捷键（⌘;）与命令面板共用。
+func (a *app) toggleSnippets() {
+	st := a.ensureSnippetsLoaded(L())
+	if st.open {
+		a.closeSnippets()
+		a.markDirty()
+		return
+	}
+	// 与分支弹窗和右侧抽屉互斥
+	a.branchPop = nil
+	if a.state.RightPanel != "" {
+		a.state.RightPanel = ""
+		a.saveState()
+	}
+	if st.corrupt {
+		st.loaded = false
+	}
+	st = a.ensureSnippetsLoaded(L())
+	if st.loadErr != "" {
+		a.err = st.loadErr
+	}
+	st.managing = false
+	st.setEditing(false)
+	st.editID = ""
+	st.query = ""
+	if st.querySig != nil {
+		st.querySig.Set("")
+	}
+	st.hl = 0
+	st.scroll = ui.ScrollState{}
+	st.needScroll = false
+	st.focusQuery = true
+	st.setOpen(true)
+	st.bump()
+	a.markDirty()
+}
+
 func (a *app) persistSnippets(st *snippetsState) bool {
 	home := a.windowOwner().home
 	if st.corrupt {
@@ -726,7 +763,14 @@ func (a *app) snippetsButton() {
 		}),
 		hoverColorTransition,
 	)
-	b.Role(ui.RoleButton).Label(labelFn).Tooltip(labelFn)
+	tooltipFn := func() string {
+		a.sigs.track()
+		if ui.InWindow() {
+			_ = ui.Current().Locale()
+		}
+		return a.withKey(L().SnippetsTitle(), "toggleSnippets")
+	}
+	b.Role(ui.RoleButton).Label(labelFn).Tooltip(tooltipFn)
 	b.OnHover(func(in bool) {
 		a.overPanelButton = in
 	})
@@ -744,38 +788,7 @@ func (a *app) snippetsButton() {
 		)
 	})
 	b.OnClick(func() {
-		if st.open {
-			a.closeSnippets()
-			a.markDirty()
-			return
-		}
-		// 与分支弹窗和右侧抽屉互斥
-		a.branchPop = nil
-		if a.state.RightPanel != "" {
-			a.state.RightPanel = ""
-			a.saveState()
-		}
-		if st.corrupt {
-			st.loaded = false
-		}
-		st = a.ensureSnippetsLoaded(L())
-		if st.loadErr != "" {
-			a.err = st.loadErr
-		}
-		st.managing = false
-		st.setEditing(false)
-		st.editID = ""
-		st.query = ""
-		if st.querySig != nil {
-			st.querySig.Set("")
-		}
-		st.hl = 0
-		st.scroll = ui.ScrollState{}
-		st.needScroll = false
-		st.focusQuery = true
-		st.setOpen(true)
-		st.bump()
-		a.markDirty()
+		a.toggleSnippets()
 	})
 	ui.PopoverBase(b, openSig, func(panel ui.Element) {
 		a.snippetsPanel(floatingStatic(panel))

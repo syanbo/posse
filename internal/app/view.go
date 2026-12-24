@@ -1064,6 +1064,9 @@ func (a *app) bindWindowShortcuts() {
 	a.bindShortcut("toggleSidebar", guard(func() {
 		a.toggleSidebar()
 	}))
+	a.bindShortcut("toggleSnippets", guard(func() {
+		a.toggleSnippets()
+	}))
 	a.bindShortcut("switchHost", guard(func() {
 		if a.views != nil {
 			a.openHostMenu()
