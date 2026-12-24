@@ -13958,9 +13958,50 @@
   "@deviceControlPower": {
     "description": "Toolbar button to press device power key."
   },
+  "deviceControlVolumeUp": "Volume up",
+  "@deviceControlVolumeUp": {
+    "description": "Hardware bezel button to increase simulator volume."
+  },
+  "deviceControlVolumeDown": "Volume down",
+  "@deviceControlVolumeDown": {
+    "description": "Hardware bezel button to decrease simulator volume."
+  },
   "deviceControlRotate": "Rotate",
   "@deviceControlRotate": {
     "description": "Toolbar button to rotate device screen."
+  },
+  "deviceFoldClosed": "Closed",
+  "@deviceFoldClosed": {
+    "description": "Foldable simulator posture button for closed cover screen."
+  },
+  "deviceFoldHalf": "Half open",
+  "@deviceFoldHalf": {
+    "description": "Foldable simulator posture button for half-open inner screen."
+  },
+  "deviceFoldOpen": "Open",
+  "@deviceFoldOpen": {
+    "description": "Foldable simulator posture button for fully open inner screen."
+  },
+  "deviceFoldAngle": "Hinge angle",
+  "@deviceFoldAngle": {
+    "description": "Tooltip and label for foldable simulator continuous hinge angle control."
+  },
+  "deviceFoldBadgeOuter": "Cover",
+  "@deviceFoldBadgeOuter": {
+    "description": "Top bar badge showing foldable simulator is on outer cover display."
+  },
+  "deviceFoldBadgeInner": "Inner",
+  "@deviceFoldBadgeInner": {
+    "description": "Top bar badge showing foldable simulator is on inner unfolded display."
+  },
+  "deviceFoldBadgeHalf": "Half {angle}°",
+  "@deviceFoldBadgeHalf": {
+    "description": "Top bar badge showing foldable simulator is half open at a specific hinge angle.",
+    "placeholders": {
+      "angle": {
+        "type": "int"
+      }
+    }
   },
   "deviceControlFitWindow": "Fit window to screen",
   "@deviceControlFitWindow": {

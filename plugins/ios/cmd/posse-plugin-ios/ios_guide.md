@@ -78,7 +78,7 @@ posse ios screenshot [-u <udid>] [-o path] [--annotate]   # capture screenshot (
 | `record start [--out PATH] [--max-duration 60s] [-u UDID]` / `record stop [ID] [-u UDID]` / `record status [ID]` / `record --duration 4s [--out PATH] [-u UDID]` | Lossless 60fps MP4 recording (reuses open mirror stream or runs headless via `CoreMediaIO` on USB iPhone / `IOSurface` on Simulator; splits segments on rotation; writes `frames.json` with `diffRatio`, `nearBlack`, and same-process action `markers`). Pass `ID` to `record stop` to retrieve an auto-stopped recording. |
 | `record frames <ID> [--from 1.2s] [--to 2.0s] [--out-dir DIR] [--only-changed] [--threshold 0.005] [--format jpg\|png] [--scale 1.0] [--max 120]` | Export PNG/JPG frames for a time window from a finalized recording using macOS `AVAssetReader` (no `ffmpeg` required). |
 | `boot <udid>` / `shutdown <udid>` / `open-url <uri>` | Boot/shut down a simulator or open a URL/deep link on simulator. |
-| `sim rotate\|shake\|biometrics\|appearance\|location\|privacy\|status-bar\|cert\|addmedia\|container` | Manage simulator orientation, shake, Face ID (`enroll\|unenroll\|match\|fail`), appearance, GPS, privacy, status bar, trusted root CA certs (`cert`), media import (`addmedia`), and app container paths (`container`). |
+| `sim rotate\|pose\|shake\|biometrics\|appearance\|location\|privacy\|status-bar\|cert\|addmedia\|container` | Manage simulator orientation, foldable hinge pose (`pose [closed\|half\|open\|angle N]`), shake, Face ID (`enroll\|unenroll\|match\|fail`), appearance, GPS, privacy, status bar, trusted root CA certs (`cert`), media import (`addmedia`), and app container paths (`container`). |
 
 ## Rules & Limits
 

@@ -686,6 +686,12 @@ type Session struct {
 	lastDeliveredNs    atomic.Int64
 	refreshingDisplays atomic.Bool
 	refreshPending     atomic.Bool
+	foldAngle          float64
+	foldAngleSet       bool
+	foldRefreshGen     atomic.Uint64
+	physicalOrient     int
+	physicalOrientSet  bool
+	lastDisplayRot     string
 
 	hidMu         sync.Mutex
 	hidLease      *HIDLease
@@ -1583,8 +1589,9 @@ func (s *Session) sendButtonPresses(kind ButtonKind, count int) error {
 	if s.closedAtomic.Load() {
 		return errors.New("simulator session is closed")
 	}
-	disp := s.ActiveDisplayInfo()
-	sender, _, err := s.ensureHIDSender(context.Background(), disp)
+	// 硬件按键（电源/音量/Home）属于整机级 HID 输入，固定走主 DTUHID 通道，
+	// 避免折叠屏内屏活跃时误切到仅用于多屏触控的 Legacy Indigo 导致音量/锁屏失效。
+	sender, _, err := s.ensureHIDSender(context.Background(), DisplayInfo{Primary: true})
 	if err != nil {
 		return err
 	}

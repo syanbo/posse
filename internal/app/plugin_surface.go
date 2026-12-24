@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -100,6 +101,7 @@ type pluginDetachedWindow struct {
 	ignoreMoveUntil time.Time
 	lastBoundsW     int
 	lastBoundsH     int
+	resizeAnimGen   atomic.Uint64
 	sess            *pluginSurfaceSession
 	sysMenu         sysMenu
 }
@@ -157,6 +159,18 @@ type surfaceGestureState struct {
 	epoch   uint64
 }
 
+type surfaceMotionEvent struct {
+	seq  uint64
+	kind string // "unfold_start" | "fold_start" | "panel_unfolded" | "panel_folded" | "half_flex" | "rotate_start" | "rotate_settled" | "settle_neutral"
+	axis string
+}
+
+type foldAngleTarget struct {
+	seq   uint64
+	angle float64
+	mode  string // "jump" | "drag" | "preset"
+}
+
 type pluginSurfaceSession struct {
 	pluginID   string
 	platform   string
@@ -205,6 +219,57 @@ type pluginSurfaceSession struct {
 	throttleDropSig    *ui.Signal[string]
 	throttleUpProxySig *ui.Signal[string]
 
+	foldAngleSig      *ui.Signal[float64]
+	foldPoseSig       *ui.Signal[string]
+	foldSideSig       *ui.Signal[string]
+	foldAxisSig       *ui.Signal[string]
+	foldPctSig        *ui.Signal[int]
+	foldInnerReadySig *ui.Signal[bool]
+	foldCoverReadySig *ui.Signal[bool]
+	foldHoverSig      *ui.Signal[bool]
+	foldPeekSig       *ui.Signal[bool]
+	foldHoverBtnSig   *ui.Signal[string]
+	foldSliderDragSig *ui.Signal[bool]
+	foldPinnedSig     *ui.Signal[bool]
+	foldPillHovered   bool
+	foldSliderHovered bool
+	foldHoverTimer    *time.Timer
+	foldPeekTimer     *time.Timer
+	foldTrackRef      ui.Element
+
+	foldMu            sync.Mutex
+	foldTimer         *time.Timer
+	pendingFoldAngle  float64
+	foldLastSentAngle float64
+	foldLastSentValid bool
+	foldDraggingUntil time.Time
+	foldFlipAt        time.Time
+	foldInnerLumaA    float64
+	foldInnerLumaB    float64
+	foldInnerSharpA   float64
+	foldInnerSharpB   float64
+	foldCoverLuma     float64
+
+	foldable   bool
+	foldPose   string
+	foldSide   string // "cover" | "inner"
+	foldAngle  float64
+	foldAxis   string
+	foldInner  bool
+	foldInnerW int
+	foldInnerH int
+	foldCoverW int
+	foldCoverH int
+
+	foldTargetSig       *ui.Signal[foldAngleTarget]
+	foldTargetSeq       uint64
+	motionSig           *ui.Signal[surfaceMotionEvent]
+	motionSeq           uint64
+	pendingMotion       string
+	pendingMotionAxis   string
+	pendingMotionUntil  time.Time
+	motionFallbackTimer *time.Timer
+
 	volMu         sync.Mutex
 	macVolTimer   *time.Timer
 	devVolTimer   *time.Timer
@@ -213,6 +278,18 @@ type pluginSurfaceSession struct {
 
 	buf                   pluginSurfaceBuffer
 	bitmap                *ui.Bitmap
+	foldBufA              *image.RGBA
+	foldBufB              *image.RGBA
+	foldCoverBuf          *image.RGBA
+	foldBmpA              *ui.Bitmap
+	foldBmpB              *ui.Bitmap
+	foldCoverBmp          *ui.Bitmap
+	foldSplitAxis         string
+	foldCoverAxis         string
+	foldRefA              ui.Element
+	foldRefB              ui.Element
+	foldCoverRef          ui.Element
+	stageRef              ui.Element
 	lastFrame             *image.RGBA
 	frameW, frameH        int
 	fittedFrameW          int
@@ -524,6 +601,332 @@ func (s *pluginSurfaceSession) stopVolumeTimers() {
 	s.volMu.Unlock()
 }
 
+func (s *pluginSurfaceSession) ensureFoldAngleSig() *ui.Signal[float64] {
+	if s.foldAngleSig == nil {
+		s.foldAngleSig = ui.NewSignal(s.foldAngle)
+	}
+	return s.foldAngleSig
+}
+
+func (s *pluginSurfaceSession) ensureFoldPoseSig() *ui.Signal[string] {
+	if s.foldPoseSig == nil {
+		s.foldPoseSig = ui.NewSignal(cmp.Or(s.foldPose, foldPoseForSideAndAngle(s.foldSide, s.foldAngle)))
+	}
+	return s.foldPoseSig
+}
+
+func (s *pluginSurfaceSession) ensureFoldSideSig() *ui.Signal[string] {
+	if s.foldSideSig == nil {
+		initSide := s.foldSide
+		if initSide == "" {
+			if s.foldInner || s.foldPose == "open" || s.foldPose == "half" || s.foldAngle >= foldSwitchInnerDeg {
+				initSide = "inner"
+			} else {
+				initSide = "cover"
+			}
+		}
+		s.foldSide = initSide
+		s.foldSideSig = ui.NewSignal(initSide)
+	}
+	return s.foldSideSig
+}
+
+func (s *pluginSurfaceSession) ensureFoldAxisSig() *ui.Signal[string] {
+	if s.foldAxisSig == nil {
+		s.foldAxisSig = ui.NewSignal(cmp.Or(s.foldAxis, "vertical"))
+	}
+	return s.foldAxisSig
+}
+
+func (s *pluginSurfaceSession) ensureFoldPctSig() *ui.Signal[int] {
+	if s.foldPctSig == nil {
+		s.foldPctSig = ui.NewSignal(int(math.Round(clampFoldAngle(s.foldAngle) / 180 * 100)))
+	}
+	return s.foldPctSig
+}
+
+func (s *pluginSurfaceSession) ensureFoldInnerReadySig() *ui.Signal[bool] {
+	if s.foldInnerReadySig == nil {
+		s.foldInnerReadySig = ui.NewSignal(s.foldBmpA != nil && s.foldBmpB != nil)
+	}
+	return s.foldInnerReadySig
+}
+
+func (s *pluginSurfaceSession) ensureFoldCoverReadySig() *ui.Signal[bool] {
+	if s.foldCoverReadySig == nil {
+		s.foldCoverReadySig = ui.NewSignal(s.foldCoverBmp != nil)
+	}
+	return s.foldCoverReadySig
+}
+
+func (s *pluginSurfaceSession) ensureFoldHoverSig() *ui.Signal[bool] {
+	if s.foldHoverSig == nil {
+		s.foldHoverSig = ui.NewSignal(false)
+	}
+	return s.foldHoverSig
+}
+
+func (s *pluginSurfaceSession) ensureFoldPeekSig() *ui.Signal[bool] {
+	if s.foldPeekSig == nil {
+		s.foldPeekSig = ui.NewSignal(false)
+	}
+	return s.foldPeekSig
+}
+
+func (s *pluginSurfaceSession) ensureFoldPinnedSig() *ui.Signal[bool] {
+	if s.foldPinnedSig == nil {
+		s.foldPinnedSig = ui.NewSignal(false)
+	}
+	return s.foldPinnedSig
+}
+
+func (s *pluginSurfaceSession) ensureFoldHoverBtnSig() *ui.Signal[string] {
+	if s.foldHoverBtnSig == nil {
+		s.foldHoverBtnSig = ui.NewSignal("")
+	}
+	return s.foldHoverBtnSig
+}
+
+func (s *pluginSurfaceSession) ensureFoldSliderDragSig() *ui.Signal[bool] {
+	if s.foldSliderDragSig == nil {
+		s.foldSliderDragSig = ui.NewSignal(false)
+	}
+	return s.foldSliderDragSig
+}
+
+func (s *pluginSurfaceSession) syncFoldSignals() {
+	if s.foldAngleSig != nil && math.Abs(s.foldAngleSig.Peek()-s.foldAngle) >= 0.25 {
+		s.foldAngleSig.Set(s.foldAngle)
+	}
+	side := s.foldSide
+	if side == "" {
+		if s.foldInner || s.foldPose == "open" || s.foldPose == "half" {
+			side = "inner"
+		} else {
+			side = "cover"
+		}
+		s.foldSide = side
+	}
+	if s.foldSideSig != nil && s.foldSideSig.Peek() != side {
+		s.foldSideSig.Set(side)
+	}
+	pose := cmp.Or(s.foldPose, foldPoseForSideAndAngle(side, s.foldAngle))
+	if s.foldPoseSig != nil && s.foldPoseSig.Peek() != pose {
+		s.foldPoseSig.Set(pose)
+	}
+	pct := int(math.Round(clampFoldAngle(s.foldAngle) / 180 * 100))
+	if s.foldPctSig != nil && s.foldPctSig.Peek() != pct {
+		s.foldPctSig.Set(pct)
+	}
+	axis := cmp.Or(s.foldAxis, "vertical")
+	if s.foldAxisSig != nil && s.foldAxisSig.Peek() != axis {
+		s.foldAxisSig.Set(axis)
+	}
+	s.setFoldVisualAngle(s.foldAngle, "preset")
+}
+
+func (s *pluginSurfaceSession) ensureFoldTargetSig() *ui.Signal[foldAngleTarget] {
+	if s.foldTargetSig == nil {
+		s.foldTargetSig = ui.NewSignal(foldAngleTarget{angle: s.foldAngle, mode: "jump"})
+	}
+	return s.foldTargetSig
+}
+
+func (s *pluginSurfaceSession) setFoldVisualAngle(angle float64, mode string) {
+	if s == nil {
+		return
+	}
+	clamped := clampFoldAngle(angle)
+	mode = cmp.Or(mode, "preset")
+	sig := s.ensureFoldTargetSig()
+	if cur := sig.Peek(); cur.seq > 0 && math.Abs(cur.angle-clamped) < 0.25 && cur.mode == mode {
+		return
+	}
+	s.foldTargetSeq++
+	sig.Set(foldAngleTarget{seq: s.foldTargetSeq, angle: clamped, mode: mode})
+}
+
+// triggerFoldShelfPeek 在点击「合盖 / 半折 / 展开」预设按钮后自动露出滑块抽屉 1s，与 Claude 桌面端一致。
+func (s *pluginSurfaceSession) triggerFoldShelfPeek(owner *app) {
+	if s == nil {
+		return
+	}
+	if s.foldPeekTimer != nil {
+		s.foldPeekTimer.Stop()
+		s.foldPeekTimer = nil
+	}
+	peekSig := s.ensureFoldPeekSig()
+	if !peekSig.Peek() {
+		peekSig.Set(true)
+	}
+	s.foldPeekTimer = time.AfterFunc(1000*time.Millisecond, func() {
+		owner.runOnMainQuiet(func() {
+			s.foldPeekTimer = nil
+			if peekSig.Peek() {
+				peekSig.Set(false)
+			}
+		})
+	})
+}
+
+// setFoldHoverPart 合并底部姿态条与上方悬浮滑块的悬停态，离开后保留 400ms 宽限（对齐 Claude 桌面端），避免跨缝回弹。
+func (s *pluginSurfaceSession) setFoldHoverPart(owner *app, part string, in bool) {
+	if part == "pill" {
+		s.foldPillHovered = in
+	} else {
+		s.foldSliderHovered = in
+	}
+	if s.foldHoverTimer != nil {
+		s.foldHoverTimer.Stop()
+		s.foldHoverTimer = nil
+	}
+	hoverSig := s.ensureFoldHoverSig()
+	if s.foldPillHovered || s.foldSliderHovered {
+		if !hoverSig.Peek() {
+			hoverSig.Set(true)
+		}
+		return
+	}
+	s.foldHoverTimer = time.AfterFunc(400*time.Millisecond, func() {
+		owner.runOnMainQuiet(func() {
+			s.foldHoverTimer = nil
+			if s.foldPillHovered || s.foldSliderHovered || (s.foldSliderDragSig != nil && s.foldSliderDragSig.Peek()) {
+				return
+			}
+			if hoverSig.Peek() {
+				hoverSig.Set(false)
+			}
+		})
+	})
+}
+
+func (s *pluginSurfaceSession) stopFoldTimers() {
+	s.foldMu.Lock()
+	if s.foldTimer != nil {
+		s.foldTimer.Stop()
+		s.foldTimer = nil
+	}
+	s.foldMu.Unlock()
+	if s.foldHoverTimer != nil {
+		s.foldHoverTimer.Stop()
+		s.foldHoverTimer = nil
+	}
+	if s.foldPeekTimer != nil {
+		s.foldPeekTimer.Stop()
+		s.foldPeekTimer = nil
+	}
+	if s.motionFallbackTimer != nil {
+		s.motionFallbackTimer.Stop()
+		s.motionFallbackTimer = nil
+	}
+	s.pendingMotion = ""
+	s.foldPillHovered = false
+	s.foldSliderHovered = false
+	if s.foldPeekSig != nil {
+		s.foldPeekSig.Set(false)
+	}
+	if s.foldHoverBtnSig != nil {
+		s.foldHoverBtnSig.Set("")
+	}
+	if s.foldSliderDragSig != nil {
+		s.foldSliderDragSig.Set(false)
+	}
+}
+
+func (s *pluginSurfaceSession) ensureMotionSig() *ui.Signal[surfaceMotionEvent] {
+	if s.motionSig == nil {
+		s.motionSig = ui.NewSignal(surfaceMotionEvent{})
+	}
+	return s.motionSig
+}
+
+// triggerMotion 驱动视频画布 60fps 合成层过渡动画（折叠 3D 翻页 / 90° 旋转），并为等待帧切换的起势设置自动回正兜底。
+func (s *pluginSurfaceSession) triggerMotion(owner *app, kind, axis string) {
+	if s == nil {
+		return
+	}
+	if s.motionFallbackTimer != nil {
+		s.motionFallbackTimer.Stop()
+		s.motionFallbackTimer = nil
+	}
+	resolvedAxis := cmp.Or(axis, s.foldAxis, "vertical")
+	s.motionSeq++
+	seq := s.motionSeq
+	s.ensureMotionSig().Set(surfaceMotionEvent{
+		seq:  seq,
+		kind: kind,
+		axis: resolvedAxis,
+	})
+
+	var pending string
+	var fallbackDelay time.Duration
+	switch kind {
+	case "unfold_start":
+		pending = "unfold"
+		fallbackDelay = 1600 * time.Millisecond
+	case "fold_start":
+		pending = "fold"
+		fallbackDelay = 1600 * time.Millisecond
+	case "rotate_start":
+		pending = "rotate"
+		fallbackDelay = 650 * time.Millisecond
+	default:
+		s.pendingMotion = ""
+		s.pendingMotionUntil = time.Time{}
+		return
+	}
+	s.pendingMotion = pending
+	s.pendingMotionAxis = resolvedAxis
+	s.pendingMotionUntil = time.Now().Add(fallbackDelay + 400*time.Millisecond)
+	s.motionFallbackTimer = time.AfterFunc(fallbackDelay, func() {
+		owner.runOnMainQuiet(func() {
+			if s.motionSeq != seq || s.pendingMotion == "" {
+				return
+			}
+			s.pendingMotion = ""
+			s.motionFallbackTimer = nil
+			s.triggerMotion(owner, "settle_neutral", resolvedAxis)
+		})
+	})
+}
+
+// foldAxisForFrame 按当前亮屏（内屏/外屏）与帧宽高立即推导铰链折轴方向，
+// 使旋转或内外屏切换当帧即同步 3D 拆分轴与底部三按钮方向图标，不等待 1s 遥测。
+func foldAxisForFrame(inner bool, w, h int) string {
+	if w <= 0 || h <= 0 {
+		return ""
+	}
+	if inner {
+		if w >= h {
+			return "vertical"
+		}
+		return "horizontal"
+	}
+	if h >= w {
+		return "vertical"
+	}
+	return "horizontal"
+}
+
+func (s *pluginSurfaceSession) onFrameDimensionChanged(owner *app, prevW, prevH int) {
+	if s == nil || prevW <= 0 || prevH <= 0 || (s.frameW == prevW && s.frameH == prevH) {
+		return
+	}
+	now := time.Now()
+	if s.pendingMotion != "" && now.Before(s.pendingMotionUntil) {
+		pending := s.pendingMotion
+		s.pendingMotion = ""
+		if pending == "rotate" {
+			s.triggerMotion(owner, "rotate_settled", s.foldAxis)
+		}
+		return
+	}
+	// 非折叠屏的外部横竖屏切换仍播 90° 落位动画；折叠屏内外屏切换由连续 3D 铰链承接，避免与旋转动画叠撞。
+	if !s.foldable && s.frameW == prevH && s.frameH == prevW {
+		s.triggerMotion(owner, "rotate_settled", s.foldAxis)
+	}
+}
+
 func (s *pluginSurfaceSession) detached() bool {
 	return s != nil && s.detachedWin != nil
 }
@@ -548,6 +951,15 @@ func (s *pluginSurfaceSession) repaint(owner *app) {
 	}
 	if s.screenRef != (ui.Element{}) {
 		s.screenRef.Repaint()
+	}
+	if s.foldRefA != (ui.Element{}) {
+		s.foldRefA.Repaint()
+	}
+	if s.foldRefB != (ui.Element{}) {
+		s.foldRefB.Repaint()
+	}
+	if s.foldCoverRef != (ui.Element{}) {
+		s.foldCoverRef.Repaint()
 	}
 	if s.detachedWin != nil && s.detachedWin.win != nil {
 		s.detachedWin.win.Invalidate()
@@ -584,6 +996,7 @@ func (s *pluginSurfaceSession) closeResources() {
 	s.mu.Unlock()
 	s.stopInputQueue()
 	s.stopVolumeTimers()
+	s.stopFoldTimers()
 	s.stopAITimers()
 	if clipOff != nil {
 		clipOff()
@@ -678,6 +1091,31 @@ func (s *pluginSurfaceSession) enqueueInput(in plugin.SurfaceInput) {
 	s.inputMu.Unlock()
 }
 
+// classifyFoldFrame 在 SHM 新帧到达瞬间判定该帧属于内屏还是外屏：
+// 优先匹配已观测到的内外屏分辨率（含 90° 旋转互换），首次跨越面板时若非 90° 互换则立刻翻转 foldInner，
+// 彻底杜绝滑块快速跨过 25° 时将外屏误拆成双半页 3D 折叠。
+func (s *pluginSurfaceSession) classifyFoldFrame(w, h, prevW, prevH int) bool {
+	if s == nil || !s.foldable || w <= 0 || h <= 0 {
+		return false
+	}
+	matchDims := func(rw, rh int) bool {
+		return rw > 0 && rh > 0 && ((w == rw && h == rh) || (w == rh && h == rw))
+	}
+	if matchDims(s.foldInnerW, s.foldInnerH) {
+		return true
+	}
+	if matchDims(s.foldCoverW, s.foldCoverH) {
+		return false
+	}
+	if prevW > 0 && prevH > 0 && (w != prevW || h != prevH) {
+		isRot := w == prevH && h == prevW
+		if !isRot {
+			return !s.foldInner
+		}
+	}
+	return s.foldInner
+}
+
 // pullFrame 仅在主线程调用，确保 CopyFromSHM 的双缓冲切换与 ui.Bitmap.Update / Paint 完全串行无竞态。
 func (s *pluginSurfaceSession) pullFrame() bool {
 	if s == nil {
@@ -693,15 +1131,167 @@ func (s *pluginSurfaceSession) pullFrame() bool {
 	if err != nil || !ok || img == nil {
 		return false
 	}
+	prevW, prevH := s.frameW, s.frameH
 	s.lastFrame = img
 	s.frameW = meta.Width
 	s.frameH = meta.Height
 	if s.bitmap == nil {
 		s.bitmap = ui.NewBitmap(img)
-	} else {
+	} else if !s.foldable {
+		// 折叠屏走双半页/外屏独立纹理，跳过无用的整帧 s.bitmap 纹理上传（省去 4.6MB/帧 主线程开销）。
 		s.bitmap.Update(img)
 	}
+	if s.foldable {
+		isInner := s.classifyFoldFrame(meta.Width, meta.Height, prevW, prevH)
+		s.foldInner = isInner
+		s.foldMu.Lock()
+		suppressFoldEcho := time.Now().Before(s.foldDraggingUntil)
+		s.foldMu.Unlock()
+		frameAxis := foldAxisForFrame(isInner, meta.Width, meta.Height)
+		// 仅在首帧初始化或非折叠保护期的真实 90° 同屏旋转时同步折轴；
+		// 折叠/展开瞬间的唤醒过渡帧绝不翻转折轴，杜绝「错轴巨框乱飞」。
+		isPureRotate := prevW > 0 && prevH > 0 && meta.Width == prevH && meta.Height == prevW
+		if frameAxis != "" && (s.foldAxis == "" || (!suppressFoldEcho && isPureRotate && frameAxis != s.foldAxis)) {
+			s.foldAxis = frameAxis
+			if s.foldAxisSig != nil {
+				s.foldAxisSig.Set(frameAxis)
+			}
+			// 切轴后旧朝向缓存的半页/外屏纹理不再匹配，立即标记待刷新避免横竖半屏错位拉伸。
+			if s.foldInnerReadySig != nil {
+				s.foldInnerReadySig.Set(s.foldBmpA != nil && s.foldBmpB != nil && s.foldSplitAxis == frameAxis)
+			}
+			if s.foldCoverReadySig != nil {
+				s.foldCoverReadySig.Set(s.foldCoverBmp != nil && s.foldCoverAxis == frameAxis)
+			}
+		}
+		// 折叠保护期内若模拟器吐出与锁定折轴不符的瞬态唤醒帧，不污染当前轴纹理缓存；
+		// 同时冻结退场面板缓存，并在跨屏/切姿态过渡窗口（1.4s）内跳过 iOS 背光淡入期偏暗帧（< 98.5%）
+		// 以及进入半折 130° 时左半屏高斯模糊过渡帧（清晰度 < 90%），彻底消除动画结束瞬间的闪烁。
+		acceptFrame := !suppressFoldEcho || s.foldAxis == "" || frameAxis == "" || frameAxis == s.foldAxis
+		outgoingPanel := suppressFoldEcho && s.foldSide != "" && ((s.foldSide == "inner") != isInner)
+		curAxis := cmp.Or(s.foldAxis, "vertical")
+		inWakeFade := !s.foldFlipAt.IsZero() && time.Since(s.foldFlipAt) < 1400*time.Millisecond
+		if isInner {
+			s.foldInnerW, s.foldInnerH = meta.Width, meta.Height
+			hasCached := s.foldBmpA != nil && s.foldBmpB != nil && s.foldSplitAxis == curAxis
+			skipDim := hasCached && isFoldInnerTransitionArtifact(img, curAxis, s.foldInnerLumaA, s.foldInnerLumaB, s.foldInnerSharpA, s.foldInnerSharpB, inWakeFade)
+			if acceptFrame && !outgoingPanel && !skipDim {
+				// 过渡窗内冻结稳态亮度与边缘清晰度基准，防止多帧渐暗/渐糊（半折 130° 左半屏高斯模糊）逐帧拉低基准绕过过滤。
+				if !inWakeFade || (s.foldInnerLumaA < 6 && s.foldInnerLumaB < 6) {
+					if la, lb := rgbaHalfLumas(img, curAxis); la >= 6 && lb >= 6 {
+						s.foldInnerLumaA, s.foldInnerLumaB = la, lb
+					}
+					if sa, sb := rgbaHalfSharpness(img, curAxis); sa > 0 || sb > 0 {
+						s.foldInnerSharpA, s.foldInnerSharpB = sa, sb
+					}
+				}
+				s.syncFoldHalfBitmaps()
+			}
+		} else {
+			s.foldCoverW, s.foldCoverH = meta.Width, meta.Height
+			hasCached := s.foldCoverBmp != nil && s.foldCoverAxis == curAxis
+			skipDim := hasCached && isFoldWakeDimFrame(img, s.foldCoverLuma, inWakeFade)
+			if acceptFrame && !outgoingPanel && !skipDim {
+				if !inWakeFade || s.foldCoverLuma < 6 {
+					if luma := rgbaMeanLuma(img); luma >= 6 {
+						s.foldCoverLuma = luma
+					}
+				}
+				s.syncFoldCoverBitmap(img)
+			}
+		}
+	}
 	return true
+}
+
+func (s *pluginSurfaceSession) syncFoldCoverBitmap(img *image.RGBA) {
+	if s == nil || img == nil {
+		return
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 1 || h < 1 {
+		return
+	}
+	// 拷贝至独立缓冲，避免 SHM 双缓冲槽复用时覆盖已缓存的外屏画面。
+	if s.foldCoverBuf == nil || s.foldCoverBuf.Bounds().Dx() != w || s.foldCoverBuf.Bounds().Dy() != h {
+		s.foldCoverBuf = image.NewRGBA(image.Rect(0, 0, w, h))
+	}
+	if s.foldCoverBuf.Stride == img.Stride {
+		copy(s.foldCoverBuf.Pix, img.Pix[:h*img.Stride])
+	} else {
+		rowBytes := w * 4
+		for y := 0; y < h; y++ {
+			copy(s.foldCoverBuf.Pix[y*s.foldCoverBuf.Stride:y*s.foldCoverBuf.Stride+rowBytes], img.Pix[y*img.Stride:y*img.Stride+rowBytes])
+		}
+	}
+	s.foldCoverAxis = cmp.Or(foldAxisForFrame(false, w, h), s.foldAxis, "vertical")
+	if s.foldCoverBmp == nil {
+		s.foldCoverBmp = ui.NewBitmap(s.foldCoverBuf)
+	} else {
+		s.foldCoverBmp.Update(s.foldCoverBuf)
+	}
+	if s.foldCoverReadySig != nil {
+		s.foldCoverReadySig.Set(s.foldCoverAxis == cmp.Or(s.foldAxis, "vertical"))
+	}
+}
+
+// syncFoldHalfBitmaps 在折叠屏内屏帧到达时将当前帧拆分为左右（竖折）或上下（横折）两张复用位图，
+// 供两块独立 3D 透视铰链面板以 120fps 实时折合渲染；绝不覆盖外屏缓存位图。
+func (s *pluginSurfaceSession) syncFoldHalfBitmaps() {
+	if s == nil || !s.foldable || !s.foldInner || s.lastFrame == nil {
+		return
+	}
+	img := s.lastFrame
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 2 || h < 2 {
+		return
+	}
+	axis := cmp.Or(foldAxisForFrame(true, w, h), s.foldAxis, "vertical")
+	s.foldSplitAxis = axis
+	if axis == "horizontal" {
+		h1 := h / 2
+		h2 := h - h1
+		if s.foldBufA == nil || s.foldBufA.Bounds().Dx() != w || s.foldBufA.Bounds().Dy() != h1 {
+			s.foldBufA = image.NewRGBA(image.Rect(0, 0, w, h1))
+		}
+		if s.foldBufB == nil || s.foldBufB.Bounds().Dx() != w || s.foldBufB.Bounds().Dy() != h2 {
+			s.foldBufB = image.NewRGBA(image.Rect(0, 0, w, h2))
+		}
+		splitOff := h1 * img.Stride
+		copy(s.foldBufA.Pix, img.Pix[:splitOff])
+		copy(s.foldBufB.Pix, img.Pix[splitOff:splitOff+h2*img.Stride])
+	} else {
+		w1 := w / 2
+		w2 := w - w1
+		if s.foldBufA == nil || s.foldBufA.Bounds().Dx() != w1 || s.foldBufA.Bounds().Dy() != h {
+			s.foldBufA = image.NewRGBA(image.Rect(0, 0, w1, h))
+		}
+		if s.foldBufB == nil || s.foldBufB.Bounds().Dx() != w2 || s.foldBufB.Bounds().Dy() != h {
+			s.foldBufB = image.NewRGBA(image.Rect(0, 0, w2, h))
+		}
+		rowBytesA := w1 * 4
+		rowBytesB := w2 * 4
+		for y := 0; y < h; y++ {
+			srcRow := img.Pix[y*img.Stride:]
+			copy(s.foldBufA.Pix[y*s.foldBufA.Stride:y*s.foldBufA.Stride+rowBytesA], srcRow[:rowBytesA])
+			copy(s.foldBufB.Pix[y*s.foldBufB.Stride:y*s.foldBufB.Stride+rowBytesB], srcRow[rowBytesA:rowBytesA+rowBytesB])
+		}
+	}
+	if s.foldBmpA == nil {
+		s.foldBmpA = ui.NewBitmap(s.foldBufA)
+	} else {
+		s.foldBmpA.Update(s.foldBufA)
+	}
+	if s.foldBmpB == nil {
+		s.foldBmpB = ui.NewBitmap(s.foldBufB)
+	} else {
+		s.foldBmpB.Update(s.foldBufB)
+	}
+	if s.foldInnerReadySig != nil {
+		s.foldInnerReadySig.Set(s.foldSplitAxis == cmp.Or(s.foldAxis, "vertical"))
+	}
 }
 
 func (a *app) deviceDockWidth() float32 {
@@ -795,6 +1385,9 @@ func (a *app) onPluginSurfaceFrame(sig plugin.FrameSignal) {
 			hadBitmap := t.bitmap != nil
 			prevW, prevH := t.frameW, t.frameH
 			if t.pullFrame() {
+				if t.frameW != prevW || t.frameH != prevH {
+					t.onFrameDimensionChanged(owner, prevW, prevH)
+				}
 				if t.detached() && (t.frameW != prevW || t.frameH != prevH || t.fittedFrameW != t.frameW || t.fittedFrameH != t.frameH) {
 					owner.fitPluginSurfaceWindow(t, false)
 				}
@@ -884,6 +1477,52 @@ func (a *app) onPluginSurfaceState(st plugin.SurfaceState) {
 		}
 		if st.EncoderName != "" {
 			target.encoderName = st.EncoderName
+		}
+		if st.Foldable != nil {
+			prevFoldable := target.foldable
+			target.foldable = *st.Foldable
+			if prevFoldable != target.foldable && target.detached() {
+				owner.fitPluginSurfaceWindow(target, true)
+			}
+		}
+		target.foldMu.Lock()
+		suppressFoldEcho := time.Now().Before(target.foldDraggingUntil)
+		target.foldMu.Unlock()
+		if !suppressFoldEcho {
+			if st.FoldAxis != "" && target.foldAxis != st.FoldAxis {
+				target.foldAxis = st.FoldAxis
+				if target.foldAxisSig != nil {
+					target.foldAxisSig.Set(st.FoldAxis)
+				}
+				if target.foldInnerReadySig != nil {
+					target.foldInnerReadySig.Set(target.foldBmpA != nil && target.foldBmpB != nil && target.foldSplitAxis == st.FoldAxis)
+				}
+				if target.foldCoverReadySig != nil {
+					target.foldCoverReadySig.Set(target.foldCoverBmp != nil && target.foldCoverAxis == st.FoldAxis)
+				}
+				if target.lastFrame != nil && target.foldInner {
+					target.syncFoldHalfBitmaps()
+				}
+			}
+			// 外屏微启态停驻时（foldSide == "cover"）忽略模拟器静默回传的 closed/0°，避免松手 1.2s 后滑块意外弹回 0%。
+			keepCoverAjar := target.foldSide == "cover" && st.FoldPose == "closed" && (st.FoldAngle == nil || *st.FoldAngle == 0)
+			if !keepCoverAjar {
+				if st.FoldPose != "" {
+					target.foldPose = st.FoldPose
+					if st.FoldPose != "closed" {
+						target.foldSide = "inner"
+					} else {
+						target.foldSide = "cover"
+					}
+					if target.lastFrame == nil {
+						target.foldInner = target.foldSide == "inner"
+					}
+				}
+				if st.FoldAngle != nil {
+					target.foldAngle = *st.FoldAngle
+				}
+				target.syncFoldSignals()
+			}
 		}
 		if st.AIActive != nil {
 			if !*st.AIActive {
@@ -1226,6 +1865,7 @@ func (a *app) reconnectPluginSurface(sess *pluginSurfaceSession) {
 	sess.clearAIPointer()
 	sess.stopInputQueue()
 	sess.stopVolumeTimers()
+	sess.stopFoldTimers()
 	if oldClipOff != nil {
 		oldClipOff()
 	}
@@ -1353,6 +1993,67 @@ func (a *app) connectPluginSurface(ctx context.Context, sess *pluginSurfaceSessi
 			sess.throttleUpRate = 0
 			sess.throttleConns = 0
 			sess.encoderName = res.EncoderName
+			sess.foldable = res.Foldable
+			sess.foldPose = cmp.Or(res.FoldPose, foldPoseForAngle(res.FoldAngle))
+			sess.foldInner = sess.foldPose != "closed"
+			if sess.foldInner {
+				sess.foldSide = "inner"
+			} else {
+				sess.foldSide = "cover"
+			}
+			sess.foldAngle = res.FoldAngle
+			sess.foldAxis = cmp.Or(res.FoldAxis, "vertical")
+			sess.foldInnerW, sess.foldInnerH = 0, 0
+			sess.foldCoverW, sess.foldCoverH = 0, 0
+			sess.foldFlipAt = time.Time{}
+			sess.foldInnerLumaA, sess.foldInnerLumaB = 0, 0
+			sess.foldInnerSharpA, sess.foldInnerSharpB = 0, 0
+			sess.foldCoverLuma = 0
+			if sess.lastFrame != nil {
+				if sess.foldInner {
+					sess.foldInnerW, sess.foldInnerH = sess.frameW, sess.frameH
+					if la, lb := rgbaHalfLumas(sess.lastFrame, sess.foldAxis); la >= 6 && lb >= 6 {
+						sess.foldInnerLumaA, sess.foldInnerLumaB = la, lb
+					}
+					sess.foldInnerSharpA, sess.foldInnerSharpB = rgbaHalfSharpness(sess.lastFrame, sess.foldAxis)
+					sess.syncFoldHalfBitmaps()
+				} else {
+					sess.foldCoverW, sess.foldCoverH = sess.frameW, sess.frameH
+					if luma := rgbaMeanLuma(sess.lastFrame); luma >= 6 {
+						sess.foldCoverLuma = luma
+					}
+					sess.syncFoldCoverBitmap(sess.lastFrame)
+				}
+			}
+			sess.foldMu.Lock()
+			sess.foldDraggingUntil = time.Time{}
+			sess.foldLastSentValid = false
+			sess.foldMu.Unlock()
+			if sess.foldHoverSig != nil {
+				sess.foldHoverSig.Set(false)
+			}
+			if sess.foldPeekSig != nil {
+				sess.foldPeekSig.Set(false)
+			}
+			if sess.foldPinnedSig != nil {
+				sess.foldPinnedSig.Set(false)
+			}
+			sess.setFoldVisualAngle(sess.foldAngle, "jump")
+			if sess.foldSideSig != nil {
+				sess.foldSideSig.Set(sess.foldSide)
+			}
+			if sess.foldAngleSig != nil {
+				sess.foldAngleSig.Set(sess.foldAngle)
+			}
+			if sess.foldPoseSig != nil {
+				sess.foldPoseSig.Set(sess.foldPose)
+			}
+			if sess.foldPctSig != nil {
+				sess.foldPctSig.Set(int(math.Round(clampFoldAngle(sess.foldAngle) / 180 * 100)))
+			}
+			if sess.foldAxisSig != nil {
+				sess.foldAxisSig.Set(sess.foldAxis)
+			}
 			if res.ActionBanner != nil && res.ActionBanner.Text != "" {
 				cp := *res.ActionBanner
 				sess.actionBanner = &cp
@@ -1524,6 +2225,9 @@ func (a *app) fitPluginSurfaceWindow(s *pluginSurfaceSession, forceResize bool) 
 		return
 	}
 	chromeH := float64(titleHeight()) + float64(deviceStatusBarHeight()) + 2
+	if s.foldable {
+		chromeH += float64(deviceFoldBarHeight())
+	}
 	chromeW := 0.0
 	s.mu.Lock()
 	if s.result.ToolbarLayout == "right" {
@@ -1536,13 +2240,41 @@ func (a *app) fitPluginSurfaceWindow(s *pluginSurfaceSession, forceResize bool) 
 			return
 		}
 		win := s.detachedWin.win
+		wasFitted := s.fittedFrameW > 0 && s.fittedFrameH > 0
+		// 折叠屏采用 Claude 风格固定舞台视口：首次开窗定为舒适工作室尺寸，
+		// 后续开合/半折/90° 旋转在画布内原位 3D 过渡而不反复跳变窗口大小（仅手动点「贴合窗口」时调整）。
+		if s.foldable && !forceResize {
+			s.fittedFrameW, s.fittedFrameH = fw, fh
+			if wasFitted {
+				return
+			}
+			workArea := owner.displayWorkArea(win.Bounds())
+			studioW := 820
+			studioH := 700
+			if workArea.Width > 0 && studioW > workArea.Width-80 {
+				studioW = max(560, workArea.Width-80)
+			}
+			if workArea.Height > 0 && studioH > workArea.Height-80 {
+				studioH = max(520, workArea.Height-80)
+			}
+			s.detachedWin.resizeAnimGen.Add(1)
+			s.detachedWin.markIgnoreMove(220 * time.Millisecond)
+			win.SetContentSize(studioW, studioH)
+			win.SetAspectRatio(0)
+			b := win.Bounds()
+			s.detachedWin.lastBoundsW, s.detachedWin.lastBoundsH = b.Width, b.Height
+			if s.detachedWin.snapped {
+				owner.positionSnappedWindow(s.detachedWin)
+			}
+			return
+		}
 		curW, curH := win.ContentSize()
 		if curH <= 0 {
 			curH = 760
 		}
 		targetH := curH
-		// 若手机发生竖屏 <-> 横屏旋转，按视觉面积切换目标高度避免画面被压扁
-		if s.fittedFrameW > 0 && s.fittedFrameH > 0 {
+		// 若普通手机发生竖屏 <-> 横屏旋转，按视觉面积切换目标高度避免画面被压扁。
+		if !s.foldable && wasFitted {
 			wasPortrait := s.fittedFrameH > s.fittedFrameW
 			nowPortrait := fh > fw
 			if wasPortrait != nowPortrait {
@@ -1553,21 +2285,57 @@ func (a *app) fitPluginSurfaceWindow(s *pluginSurfaceSession, forceResize bool) 
 				}
 			}
 		}
-		canvasH := max(float64(targetH)-chromeH, 240)
-		targetW := int(math.Round(canvasH*float64(fw)/float64(fh) + chromeW))
+		extraPad := 0.0
+		if s.foldable {
+			extraPad = float64(deviceFoldStagePad() * 2)
+		}
+		canvasH := max(float64(targetH)-chromeH-extraPad, 240)
+		targetW := int(math.Round(canvasH*float64(fw)/float64(fh) + chromeW + extraPad))
 		if targetW > 1200 {
 			targetW = 1200
-			targetH = int(math.Round((float64(targetW)-chromeW)*float64(fh)/float64(fw) + chromeH))
+			targetH = int(math.Round((float64(targetW)-chromeW-extraPad)*float64(fh)/float64(fw) + chromeH + extraPad))
 		}
 		if targetW < 240 {
 			targetW = 240
-			targetH = int(math.Round((float64(targetW)-chromeW)*float64(fh)/float64(fw) + chromeH))
+			targetH = int(math.Round((float64(targetW)-chromeW-extraPad)*float64(fh)/float64(fw) + chromeH + extraPad))
 		}
 		targetH = min(max(targetH, 360), 1100)
 		s.fittedFrameW, s.fittedFrameH = fw, fh
+		aspect := float64(targetW) / float64(targetH)
+		if s.foldable {
+			aspect = 0
+		}
+		curB := win.Bounds()
+		if wasFitted && (targetW != curW || targetH != curH) && curB.Width > 0 && curB.Height > 0 {
+			dw := curB.Width - curW
+			dh := curB.Height - curH
+			outerW := targetW + dw
+			outerH := targetH + dh
+			var targetX, targetY int
+			if s.detachedWin.snapped && owner.win != nil {
+				mainB := owner.win.Bounds()
+				targetX, targetY = calcSnappedSurfacePos(mainB, owner.displayWorkArea(mainB), outerW, outerH)
+			} else {
+				workArea := owner.displayWorkArea(curB)
+				targetX = curB.X + (curB.Width-outerW)/2
+				targetY = curB.Y
+				if workArea.Width > 0 && workArea.Height > 0 {
+					targetX = min(max(targetX, workArea.X), max(workArea.X, workArea.X+workArea.Width-outerW))
+					targetY = min(max(targetY, workArea.Y), max(workArea.Y, workArea.Y+workArea.Height-outerH))
+				}
+			}
+			owner.animateDetachedWindowBounds(s.detachedWin, curB, mygo.Rectangle{
+				X:      targetX,
+				Y:      targetY,
+				Width:  outerW,
+				Height: outerH,
+			}, aspect)
+			return
+		}
+		s.detachedWin.resizeAnimGen.Add(1)
 		s.detachedWin.markIgnoreMove(220 * time.Millisecond)
 		win.SetContentSize(targetW, targetH)
-		win.SetAspectRatio(float64(targetW) / float64(targetH))
+		win.SetAspectRatio(aspect)
 		b := win.Bounds()
 		s.detachedWin.lastBoundsW, s.detachedWin.lastBoundsH = b.Width, b.Height
 		if s.detachedWin.snapped {
@@ -1589,6 +2357,50 @@ func (a *app) fitPluginSurfaceWindow(s *pluginSurfaceSession, forceResize bool) 
 	owner.state.SurfaceDockWidth = targetW
 	owner.saveState()
 	owner.markLayoutDirty()
+}
+
+// animateDetachedWindowBounds 在折叠屏开合或 90° 旋转时以 60fps 三次缓出平滑过渡独立窗尺寸，避免瞬间跳变。
+func (a *app) animateDetachedWindowBounds(slot *pluginDetachedWindow, from, to mygo.Rectangle, finalAspect float64) {
+	if slot == nil || slot.win == nil || slot.closing {
+		return
+	}
+	owner := a.windowOwner()
+	gen := slot.resizeAnimGen.Add(1)
+	const steps = 14
+	const stepDur = 16 * time.Millisecond
+	go func() {
+		for i := 1; i <= steps; i++ {
+			time.Sleep(stepDur)
+			if slot.closing || slot.resizeAnimGen.Load() != gen {
+				return
+			}
+			t := float64(i) / float64(steps)
+			ease := 1 - math.Pow(1-t, 3)
+			cur := mygo.Rectangle{
+				X:      from.X + int(math.Round(float64(to.X-from.X)*ease)),
+				Y:      from.Y + int(math.Round(float64(to.Y-from.Y)*ease)),
+				Width:  from.Width + int(math.Round(float64(to.Width-from.Width)*ease)),
+				Height: from.Height + int(math.Round(float64(to.Height-from.Height)*ease)),
+			}
+			isLast := i == steps
+			owner.runOnMainQuiet(func() {
+				if slot.closing || slot.win == nil || slot.resizeAnimGen.Load() != gen {
+					return
+				}
+				slot.markIgnoreMove(120 * time.Millisecond)
+				slot.win.SetBounds(cur)
+				slot.lastBoundsW, slot.lastBoundsH = cur.Width, cur.Height
+				if isLast {
+					if finalAspect > 0 {
+						slot.win.SetAspectRatio(finalAspect)
+					}
+					if slot.snapped {
+						owner.positionSnappedWindow(slot)
+					}
+				}
+			})
+		}
+	}()
 }
 
 const (
@@ -1840,6 +2652,10 @@ func (a *app) openPluginSurfaceWindow(s *pluginSurfaceSession, snapped bool) {
 	})
 
 	win.OnResize(func() {
+		if slot.isIgnoringMove() {
+			return
+		}
+		slot.resizeAnimGen.Add(1)
 		// 拖拽拉伸结束后微调一次锁定比例与宽度，避免固定标题栏/侧栏高度在大跨度缩放下累积黑边
 		resizeMu.Lock()
 		if time.Now().Before(ignoreResizeUntil) {
@@ -1854,11 +2670,22 @@ func (a *app) openPluginSurfaceWindow(s *pluginSurfaceSession, snapped bool) {
 				if slot.closing || slot.win == nil || slot.sess == nil || slot.sess.frameW <= 0 || slot.sess.frameH <= 0 {
 					return
 				}
+				if slot.sess.foldable {
+					b := slot.win.Bounds()
+					slot.lastBoundsW, slot.lastBoundsH = b.Width, b.Height
+					if slot.snapped {
+						owner.positionSnappedWindow(slot)
+					}
+					return
+				}
 				w, h := slot.win.ContentSize()
 				if h <= 0 {
 					return
 				}
 				chromeH := float64(titleHeight()) + float64(deviceStatusBarHeight()) + 2
+				if slot.sess.foldable {
+					chromeH += float64(deviceFoldBarHeight())
+				}
 				chromeW := 0.0
 				slot.sess.mu.Lock()
 				if slot.sess.result.ToolbarLayout == "right" {
@@ -1913,6 +2740,7 @@ func (a *app) openPluginSurfaceWindow(s *pluginSurfaceSession, snapped bool) {
 	win.OnHide(func() { slot.shown = false })
 	win.OnMinimize(func() { slot.shown = false })
 	win.OnClosed(func() {
+		slot.resizeAnimGen.Add(1)
 		resizeMu.Lock()
 		if resizeTimer != nil {
 			resizeTimer.Stop()
@@ -2416,11 +3244,26 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 			ui.Row().Style(style.NoShrink(true), style.Width(style.Fill), style.Height(titleHeight()), style.Padding(0, iconBarPad(), 0, leftPad), style.Gap(6), style.Align(style.Center), style.Background(pal.band)).DragWindow().Children(func() {
 				styledIcon(iconPhone, fsBody, style.Palette.TextMuted)
 				bodyText(cmp.Or(s.deviceName, s.deviceID, m.DeviceGroupTitle()), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
-				if res.DisplayBadge != "" {
-					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(pal.fill), style.NoShrink(true)).Children(func() {
-						mutedText(res.DisplayBadge, style.SingleLine(true))
+				ui.Dynamic(func() {
+					s.trackState()
+					if s.foldable {
+						s.ensureFoldPoseSig().Get()
+						s.ensureFoldAngleSig().Get()
+					}
+					badge, accented := surfaceDisplayBadge(L(), s, res.DisplayBadge)
+					if badge == "" {
+						return
+					}
+					bg := pal.fill
+					fg := style.Palette.TextMuted
+					if accented {
+						bg = pal.tint
+						fg = style.Palette.Accent
+					}
+					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(bg), style.NoShrink(true)).Children(func() {
+						smallText(badge, fg, style.FontFeatures("tnum"), style.SingleLine(true))
 					})
-				}
+				})
 				ui.Box().Style(style.Grow(1), style.MinWidth(0))
 				if s.detached() {
 					pin := iconButtonSized(iconPin, m.DevicePin(), sz(32), iconSize).Key("dev-pin").
@@ -2465,222 +3308,234 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 		hline()
 
 		// 中央区域：当插件声明右侧工具栏（AndroidMirror 风格）时，左画布 + 右 44px 竖向工具栏；
-		// 其他插件（如 iOS）继续保持全宽画布 + 底部工具栏。
+		// 折叠屏设备使用低眩光工作室灰黑舞台并在画布下方预留独立姿态条带，不遮挡手机屏幕。
 		ui.Row().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
-			// 视频画布区用纯黑底色承接手机屏幕，避免窗口微调比例时左右露出灰黑条
-			ui.Box().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(style.RGB(0, 0, 0))).Children(func() {
-				type canvasPhase struct {
-					phase   int // 0=connecting, 1=error(no frame), 2=canvas
-					errText string
-					sid     string
+			stageBg := func() style.Color {
+				s.trackState()
+				if s.foldable {
+					return foldStageBgColor()
 				}
-				ui.DynamicOn(func() canvasPhase {
-					owner.sigs.track()
-					s.pullFrame()
-					s.mu.Lock()
-					loading := s.loading
-					errText := s.err
-					sid := s.sessionID
-					s.mu.Unlock()
-					switch {
-					case errText != "" && s.bitmap == nil:
-						return canvasPhase{phase: 1, errText: errText}
-					case loading || s.bitmap == nil:
-						return canvasPhase{phase: 0, sid: sid}
-					default:
-						return canvasPhase{phase: 2, sid: sid}
+				return style.RGB(0, 0, 0)
+			}
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(stageBg)).Children(func() {
+				// 视频画布区，裁剪旋转/折叠过渡时的越界边角
+				ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(stageBg), style.Overflow(style.Clip)).Ref(&s.stageRef).Children(func() {
+					type canvasPhase struct {
+						phase   int // 0=connecting, 1=error(no frame), 2=canvas
+						errText string
+						sid     string
 					}
-				}, func(cp canvasPhase) {
-					switch cp.phase {
-					case 1:
-						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(cardPad), style.Gap(pageGap)).Children(func() {
-							ui.Icon(iconPhone).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.TextMuted))
-							smallText(cp.errText, style.Palette.Danger)
-							textButton(m.CommonRetry()).Key("dev-retry").OnClick(func() {
-								owner.reconnectPluginSurface(s)
+					ui.DynamicOn(func() canvasPhase {
+						owner.sigs.track()
+						s.pullFrame()
+						s.mu.Lock()
+						loading := s.loading
+						errText := s.err
+						sid := s.sessionID
+						s.mu.Unlock()
+						switch {
+						case errText != "" && s.bitmap == nil:
+							return canvasPhase{phase: 1, errText: errText}
+						case loading || s.bitmap == nil:
+							return canvasPhase{phase: 0, sid: sid}
+						default:
+							return canvasPhase{phase: 2, sid: sid}
+						}
+					}, func(cp canvasPhase) {
+						switch cp.phase {
+						case 1:
+							ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(cardPad), style.Gap(pageGap)).Children(func() {
+								ui.Icon(iconPhone).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.TextMuted))
+								smallText(cp.errText, style.Palette.Danger)
+								textButton(m.CommonRetry()).Key("dev-retry").OnClick(func() {
+									owner.reconnectPluginSurface(s)
+								})
 							})
-						})
-					case 0:
-						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
-							bodyText(m.DeviceConnecting(), style.TextColor(style.Palette.TextMuted))
-						})
-						if cp.sid != "" {
-							var cancel func()
-							var poll func()
-							poll = func() {
-								if s.pullFrame() {
-									s.invalidate(owner)
-									return
+						case 0:
+							ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+								bodyText(m.DeviceConnecting(), style.TextColor(style.Palette.TextMuted))
+							})
+							if cp.sid != "" {
+								var cancel func()
+								var poll func()
+								poll = func() {
+									if s.pullFrame() {
+										s.invalidate(owner)
+										return
+									}
+									cancel = afterUI(80*time.Millisecond, poll)
 								}
 								cancel = afterUI(80*time.Millisecond, poll)
+								ui.OnCleanup(func() {
+									if cancel != nil {
+										cancel()
+									}
+								})
 							}
-							cancel = afterUI(80*time.Millisecond, poll)
-							ui.OnCleanup(func() {
-								if cancel != nil {
-									cancel()
+						default:
+							s.mu.Lock()
+							res := s.result
+							s.mu.Unlock()
+							owner.drawPluginSurfaceCanvas(s, res)
+						}
+					})
+
+					// 画面状态遮罩层：断连重连 / 息屏唤醒 / 隐私保护（FLAG_SECURE），仅订阅当前会话信号。
+					ui.Dynamic(func() {
+						s.trackState()
+						if s.bitmap == nil {
+							return
+						}
+						switch {
+						case s.disconnected || s.err != "":
+							ov := ui.Column().Key("ov-disconnected").Style(
+								style.Position(style.Absolute),
+								style.Width(style.Fill),
+								style.Height(style.Fill),
+								style.Background(pal.scrim),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Padding(cardPad),
+								style.Gap(8),
+							)
+							// 消费断连遮罩背景的点击与滚轮，避免穿透命中下层画布。
+							ov.OnPointer(func(ui.PointerEvent) {})
+							ov.OnScroll(func(ui.ScrollEvent) bool { return true })
+							ov.Children(func() {
+								ui.Icon(iconPhone).Style(style.FontSize(tileMedium()), style.TextColor(white))
+								bodyText(m.DeviceDisconnectedTitle(), style.TextColor(white), style.FontWeight(style.Weight(fwMedium)))
+								if s.err != "" {
+									smallText(s.err, style.Palette.Danger)
 								}
+								pressable(accentButton(m.DeviceControlReconnect())).Key("ov-reconnect").OnClick(func() {
+									owner.reconnectPluginSurface(s)
+								})
+							})
+						case s.screenState == "off":
+							ov := ui.Column().Key("ov-screen-off").Style(
+								style.Position(style.Absolute),
+								style.Width(style.Fill),
+								style.Height(style.Fill),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Padding(cardPad),
+							).Role(ui.RoleButton).Label(m.DeviceScreenWake())
+							ov.OnClick(func() {
+								owner.invokeSurfaceAction(s, "wake")
+							})
+							ov.Children(func() {
+								// 居中圆角息屏浮卡：点按任意区域直接唤醒，不放厚重大按钮
+								ui.Column().Style(
+									style.MinWidth(sz(156)),
+									style.Padding(16),
+									style.Gap(8),
+									style.Radius(rCard),
+									style.Background(pal.band),
+									style.BorderWidth(hairline),
+									style.BorderColor(pal.line),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.Hover(style.Background(pal.wash)),
+									hoverColorTransition,
+								).Children(func() {
+									ui.Icon(iconMoonZzz).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.Text))
+									bodyText(m.DeviceScreenOffTitle(), style.TextColor(style.Palette.Text), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+									smallText(m.DeviceScreenOffHint(), style.Palette.TextMuted, style.SingleLine(true))
+								})
+							})
+						case s.screenState == "locked":
+							ui.Column().Key("ov-locked").Style(
+								style.Position(style.Absolute),
+								style.Width(style.Fill),
+								style.Height(style.Fill),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Padding(cardPad),
+							).IgnoreInput(true).Children(func() {
+								ui.Column().Style(
+									style.MinWidth(sz(156)),
+									style.Padding(16),
+									style.Gap(8),
+									style.Radius(rCard),
+									style.Background(pal.band),
+									style.BorderWidth(hairline),
+									style.BorderColor(pal.line),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+								).Children(func() {
+									ui.Icon(iconLock).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.Text))
+									bodyText(m.DeviceScreenLockedTitle(), style.TextColor(style.Palette.Text), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+									smallText(m.DeviceScreenLockedHint(), style.Palette.TextMuted, style.SingleLine(true))
+								})
+							})
+						case s.screenState == "protected":
+							ui.Column().Key("ov-protected").Style(
+								style.Position(style.Absolute),
+								style.Width(style.Fill),
+								style.Height(style.Fill),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Padding(cardPad),
+							).IgnoreInput(true).Children(func() {
+								ui.Column().Style(
+									style.MinWidth(sz(156)),
+									style.Padding(16),
+									style.Gap(8),
+									style.Radius(rCard),
+									style.Background(pal.band),
+									style.BorderWidth(hairline),
+									style.BorderColor(pal.line),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+								).Children(func() {
+									ui.Icon(iconLock).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.Text))
+									bodyText(m.DeviceScreenProtectedTitle(), style.TextColor(style.Palette.Text), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+									smallText(m.DeviceScreenProtectedHint(), style.Palette.TextMuted, style.SingleLine(true))
+								})
 							})
 						}
-					default:
+					})
+
+					// 本地触点/双指反馈 + Agent 虚拟点击/滑动光标叠层
+					owner.drawSurfaceOverlayMarks(s)
+
+					// 仅非右侧栏布局显示顶部浮层 toast（右侧栏布局已在底部状态栏展示，避免重复）
+					ui.Dynamic(func() {
+						s.trackState()
+						_ = curTheme()
 						s.mu.Lock()
-						res := s.result
+						isRightRail := s.result.ToolbarLayout == "right"
 						s.mu.Unlock()
-						owner.drawPluginSurfaceCanvas(s, res)
-					}
-				})
-
-				// 画面状态遮罩层：断连重连 / 息屏唤醒 / 隐私保护（FLAG_SECURE），仅订阅当前会话信号。
-				ui.Dynamic(func() {
-					s.trackState()
-					if s.bitmap == nil {
-						return
-					}
-					switch {
-					case s.disconnected || s.err != "":
-						ov := ui.Column().Key("ov-disconnected").Style(
-							style.Position(style.Absolute),
-							style.Width(style.Fill),
-							style.Height(style.Fill),
-							style.Background(pal.scrim),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.Padding(cardPad),
-							style.Gap(8),
-						)
-						// 消费断连遮罩背景的点击与滚轮，避免穿透命中下层画布。
-						ov.OnPointer(func(ui.PointerEvent) {})
-						ov.OnScroll(func(ui.ScrollEvent) bool { return true })
-						ov.Children(func() {
-							ui.Icon(iconPhone).Style(style.FontSize(tileMedium()), style.TextColor(white))
-							bodyText(m.DeviceDisconnectedTitle(), style.TextColor(white), style.FontWeight(style.Weight(fwMedium)))
-							if s.err != "" {
-								smallText(s.err, style.Palette.Danger)
-							}
-							pressable(accentButton(m.DeviceControlReconnect())).Key("ov-reconnect").OnClick(func() {
-								owner.reconnectPluginSurface(s)
-							})
-						})
-					case s.screenState == "off":
-						ov := ui.Column().Key("ov-screen-off").Style(
-							style.Position(style.Absolute),
-							style.Width(style.Fill),
-							style.Height(style.Fill),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.Padding(cardPad),
-						).Role(ui.RoleButton).Label(m.DeviceScreenWake())
-						ov.OnClick(func() {
-							owner.invokeSurfaceAction(s, "wake")
-						})
-						ov.Children(func() {
-							// 居中圆角息屏浮卡：点按任意区域直接唤醒，不放厚重大按钮
-							ui.Column().Style(
-								style.MinWidth(sz(156)),
-								style.Padding(16),
-								style.Gap(8),
-								style.Radius(rCard),
-								style.Background(pal.band),
-								style.BorderWidth(hairline),
-								style.BorderColor(pal.line),
-								style.Align(style.Center),
-								style.Justify(style.Center),
-								style.Hover(style.Background(pal.wash)),
-								hoverColorTransition,
-							).Children(func() {
-								ui.Icon(iconMoonZzz).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.Text))
-								bodyText(m.DeviceScreenOffTitle(), style.TextColor(style.Palette.Text), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-								smallText(m.DeviceScreenOffHint(), style.Palette.TextMuted, style.SingleLine(true))
-							})
-						})
-					case s.screenState == "locked":
-						ui.Column().Key("ov-locked").Style(
-							style.Position(style.Absolute),
-							style.Width(style.Fill),
-							style.Height(style.Fill),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.Padding(cardPad),
-						).IgnoreInput(true).Children(func() {
-							ui.Column().Style(
-								style.MinWidth(sz(156)),
-								style.Padding(16),
-								style.Gap(8),
-								style.Radius(rCard),
-								style.Background(pal.band),
-								style.BorderWidth(hairline),
-								style.BorderColor(pal.line),
-								style.Align(style.Center),
-								style.Justify(style.Center),
-							).Children(func() {
-								ui.Icon(iconLock).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.Text))
-								bodyText(m.DeviceScreenLockedTitle(), style.TextColor(style.Palette.Text), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-								smallText(m.DeviceScreenLockedHint(), style.Palette.TextMuted, style.SingleLine(true))
-							})
-						})
-					case s.screenState == "protected":
-						ui.Column().Key("ov-protected").Style(
-							style.Position(style.Absolute),
-							style.Width(style.Fill),
-							style.Height(style.Fill),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.Padding(cardPad),
-						).IgnoreInput(true).Children(func() {
-							ui.Column().Style(
-								style.MinWidth(sz(156)),
-								style.Padding(16),
-								style.Gap(8),
-								style.Radius(rCard),
-								style.Background(pal.band),
-								style.BorderWidth(hairline),
-								style.BorderColor(pal.line),
-								style.Align(style.Center),
-								style.Justify(style.Center),
-							).Children(func() {
-								ui.Icon(iconLock).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.Text))
-								bodyText(m.DeviceScreenProtectedTitle(), style.TextColor(style.Palette.Text), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-								smallText(m.DeviceScreenProtectedHint(), style.Palette.TextMuted, style.SingleLine(true))
-							})
-						})
-					}
-				})
-
-				// 本地触点/双指反馈 + Agent 虚拟点击/滑动光标叠层
-				owner.drawSurfaceOverlayMarks(s)
-
-				// 仅非右侧栏布局显示顶部浮层 toast（右侧栏布局已在底部状态栏展示，避免重复）
-				ui.Dynamic(func() {
-					s.trackState()
-					_ = curTheme()
-					s.mu.Lock()
-					isRightRail := s.result.ToolbarLayout == "right"
-					s.mu.Unlock()
-					if isRightRail {
-						return
-					}
-					if s.status != "" && time.Now().Before(s.statusUntil) {
-						toast := ui.Box().Style(style.Position(style.Absolute), style.Top(8), style.Left(pageGap), style.Padding(4, 8)).IgnoreInput(true)
-						if s.statusAnimatedUntil.Equal(s.statusUntil) {
-							floatingStatic(toast)
-						} else {
-							s.statusAnimatedUntil = s.statusUntil
-							floating(toast)
+						if isRightRail {
+							return
 						}
-						toast.Children(func() {
-							smallText(s.status, style.Palette.Text, style.SingleLine(true))
-						})
-						ui.OnCleanup(c.After(250*time.Millisecond, func() { s.bumpState(owner) }))
-					} else {
-						s.statusAnimatedUntil = time.Time{}
-					}
-				})
-				ui.DynamicOn(func() *pluginCapturePreview {
-					owner.sigs.track()
-					return s.preview
-				}, func(pv *pluginCapturePreview) {
-					if pv != nil {
-						owner.drawPluginCapturePreview(s)
-					}
+						if s.status != "" && time.Now().Before(s.statusUntil) {
+							toast := ui.Box().Style(style.Position(style.Absolute), style.Top(8), style.Left(pageGap), style.Padding(4, 8)).IgnoreInput(true)
+							if s.statusAnimatedUntil.Equal(s.statusUntil) {
+								floatingStatic(toast)
+							} else {
+								s.statusAnimatedUntil = s.statusUntil
+								floating(toast)
+							}
+							toast.Children(func() {
+								smallText(s.status, style.Palette.Text, style.SingleLine(true))
+							})
+							ui.OnCleanup(c.After(250*time.Millisecond, func() { s.bumpState(owner) }))
+						} else {
+							s.statusAnimatedUntil = time.Time{}
+						}
+					})
+					ui.DynamicOn(func() *pluginCapturePreview {
+						owner.sigs.track()
+						return s.preview
+					}, func(pv *pluginCapturePreview) {
+						if pv != nil {
+							owner.drawPluginCapturePreview(s)
+						}
+					})
+
+					// 折叠屏底部一体化三按钮胶囊 + 贴顶滑块抽屉（1:1 对齐 Claude 模拟器，居中悬浮于画布底缘）
+					owner.drawFoldPoseDock(s)
 				})
 			})
 
@@ -2735,13 +3590,84 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 	})
 }
 
-func surfacePixel(box ui.Rect, size image.Point, x, y float32) (image.Point, bool) {
+// surfaceFittedRectForFold 为折叠屏按「展开内屏 1:1 物理尺寸」作为参考基准计算渲染区域：
+// 内屏始终居中占满可用舞台；合盖外屏严格落在折叠后居中半幅机身（竖折宽为内屏 1/2、横折高为内屏 1/2），
+// 确保 0°↔180° 连续折合与触控坐标 0px 跳变。
+func surfaceFittedRectForFold(box ui.Rect, size image.Point, isInner bool, axis string) (ox, oy, fw, fh, scale float32) {
 	if size.X <= 0 || size.Y <= 0 || box.W <= 0 || box.H <= 0 {
+		return 0, 0, 0, 0, 0
+	}
+	padSide := deviceFoldStagePad() + sz(22)
+	padTop := deviceFoldStagePad() + sz(4)
+	// 底部留出三按钮胶囊 + 贴顶滑块抽屉与工作室呼吸留白，使机身占比与 Claude 桌面端（~68% 宽）一致。
+	padBottom := deviceFoldBarHeight() + sz(42)
+	availW := max(box.W-padSide*2, 1)
+	availH := max(box.H-padTop-padBottom, 1)
+	var refW, refH float32 = 1280, 900
+	if axis == "horizontal" {
+		refW, refH = 900, 1280
+	}
+	refScale := min(availW/refW, availH/refH)
+	bookW, bookH := refW*refScale, refH*refScale
+	bookX := (box.W - bookW) / 2
+	bookY := padTop + (availH-bookH)/2
+	if isInner {
+		return bookX, bookY, bookW, bookH, min(bookW/float32(size.X), bookH/float32(size.Y))
+	}
+	if axis == "horizontal" {
+		coverW, coverH := bookW, bookH/2
+		coverX, coverY := bookX, bookY+bookH/4
+		return coverX, coverY, coverW, coverH, min(coverW/float32(size.X), coverH/float32(size.Y))
+	}
+	coverW, coverH := bookW/2, bookH
+	coverX, coverY := bookX+bookW/4, bookY
+	return coverX, coverY, coverW, coverH, min(coverW/float32(size.X), coverH/float32(size.Y))
+}
+
+func surfaceFittedRect(box ui.Rect, size image.Point, foldable bool) (ox, oy, fw, fh, scale float32) {
+	if foldable {
+		return surfaceFittedRectForFold(box, size, true, "vertical")
+	}
+	if size.X <= 0 || size.Y <= 0 || box.W <= 0 || box.H <= 0 {
+		return 0, 0, 0, 0, 0
+	}
+	w, h := float32(size.X), float32(size.Y)
+	scale = min(box.W/w, box.H/h)
+	fw, fh = w*scale, h*scale
+	ox = (box.W - fw) / 2
+	oy = (box.H - fh) / 2
+	return ox, oy, fw, fh, scale
+}
+
+func surfacePixel(box ui.Rect, size image.Point, x, y float32) (image.Point, bool) {
+	return surfacePixelFor(box, size, x, y, false)
+}
+
+func surfacePixelFor(box ui.Rect, size image.Point, x, y float32, foldable bool) (image.Point, bool) {
+	ox, oy, _, _, scale := surfaceFittedRect(box, size, foldable)
+	if scale <= 0 {
 		return image.Point{}, false
 	}
 	w, h := float32(size.X), float32(size.Y)
-	scale := min(box.W/w, box.H/h)
-	dx, dy := (x-(box.W-w*scale)/2)/scale, (y-(box.H-h*scale)/2)/scale
+	dx, dy := (x-ox)/scale, (y-oy)/scale
+	inside := dx >= 0 && dy >= 0 && dx < w && dy < h
+	return image.Pt(max(0, min(int(dx), size.X-1)), max(0, min(int(dy), size.Y-1))), inside
+}
+
+func surfacePixelForSession(s *pluginSurfaceSession, box ui.Rect, size image.Point, x, y float32) (image.Point, bool) {
+	if s == nil || !s.foldable {
+		return surfacePixelFor(box, size, x, y, false)
+	}
+	isInner := s.foldInner
+	if s.foldSide != "" {
+		isInner = s.foldSide == "inner"
+	}
+	ox, oy, _, _, scale := surfaceFittedRectForFold(box, size, isInner, cmp.Or(s.foldAxis, "vertical"))
+	if scale <= 0 {
+		return image.Point{}, false
+	}
+	w, h := float32(size.X), float32(size.Y)
+	dx, dy := (x-ox)/scale, (y-oy)/scale
 	inside := dx >= 0 && dy >= 0 && dx < w && dy < h
 	return image.Pt(max(0, min(int(dx), size.X-1)), max(0, min(int(dy), size.Y-1))), inside
 }
@@ -2815,8 +3741,110 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 		})
 	}
 
+	animScale := ui.NewAnimated(1, ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut})
+	animRotZ := ui.NewAnimated(0, ui.Animation{Duration: 340 * time.Millisecond, Ease: ui.EaseOut})
+	animRotX := ui.NewAnimated(0, ui.Animation{Duration: 340 * time.Millisecond, Ease: ui.EaseOut})
+	animRotY := ui.NewAnimated(0, ui.Animation{Duration: 340 * time.Millisecond, Ease: ui.EaseOut})
+	animOp := ui.NewAnimated(1, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true})
+	originX := ui.NewSignal(float32(0.5))
+	originY := ui.NewSignal(float32(0.5))
+
+	// 折叠屏双独立 GPU 动画通道：
+	// - bendAngle：内屏对称折角（a4）与外屏微启角（0..22°），拖动走 ω=14 临界阻尼弹簧，预设走 420ms 柔和缓动；
+	// - flipProg：0.0(外屏) ↔ 1.0(内屏) 原子翻盖进度，仅在跨过 47°/53° 迟滞线时触发 520ms 刚体翻盖。
+	foldEase := ui.CubicBezier(0.30, 0.06, 0.20, 1.0)
+	foldBendPresetAnim := ui.Animation{Duration: 420 * time.Millisecond, Ease: foldEase}
+	foldBendDragSpring := ui.Animation{Spring: ui.SpringOptions{Stiffness: 196, Damping: 28, Mass: 1}}
+	foldFlipAnim := ui.Animation{Duration: 520 * time.Millisecond, Ease: foldEase}
+	bendAngle := ui.NewAnimated(float32(clampFoldAngle(s.foldAngle)), foldBendPresetAnim)
+	initFlip := float32(0)
+	if s.ensureFoldSideSig().Peek() == "inner" {
+		initFlip = 1
+	}
+	flipProg := ui.NewAnimated(initFlip, foldFlipAnim)
+	var lastFoldTargetSeq uint64
+	ui.Watch(s.ensureFoldTargetSig().Get, func(ev, _ foldAngleTarget) {
+		if ev.seq == 0 || ev.seq == lastFoldTargetSeq {
+			return
+		}
+		lastFoldTargetSeq = ev.seq
+		target := float32(clampFoldAngle(ev.angle))
+		switch ev.mode {
+		case "jump":
+			bendAngle.Jump(target)
+		case "drag":
+			bendAngle.Animate(target, foldBendDragSpring)
+		default:
+			bendAngle.Animate(target, foldBendPresetAnim)
+		}
+	})
+	ui.Watch(s.ensureFoldSideSig().Get, func(side, prev string) {
+		if side == prev {
+			return
+		}
+		if side == "inner" {
+			flipProg.Animate(1, foldFlipAnim)
+		} else {
+			flipProg.Animate(0, foldFlipAnim)
+		}
+	})
+
+	var lastMotionSeq uint64
+	ui.Watch(s.ensureMotionSig().Get, func(ev, _ surfaceMotionEvent) {
+		if ev.seq == 0 || ev.seq == lastMotionSeq {
+			return
+		}
+		lastMotionSeq = ev.seq
+		// 对齐 Claude 桌面端旋转曲线 Ty: 300ms cubic-bezier(0.4, 0.07, 0.67, 1)
+		rotEase := ui.CubicBezier(0.4, 0.07, 0.67, 1)
+		outAnim := ui.Animation{Duration: 300 * time.Millisecond, Ease: rotEase}
+		fadeAnim := ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true}
+		switch ev.kind {
+		case "rotate_start":
+			originX.Set(0.5)
+			originY.Set(0.5)
+		case "rotate_settled":
+			originX.Set(0.5)
+			originY.Set(0.5)
+			animRotZ.Jump(-90)
+			animRotZ.Animate(0, outAnim)
+			animScale.Jump(0.95)
+			animScale.Animate(1, outAnim)
+			animOp.Animate(1, fadeAnim)
+		case "settle_neutral":
+			animRotZ.Animate(0, outAnim)
+			animRotX.Animate(0, outAnim)
+			animRotY.Animate(0, outAnim)
+			animScale.Animate(1, outAnim)
+			animOp.Animate(1, fadeAnim)
+		}
+	})
+
 	screen.Children(func() {
-		ui.Image(s.bitmap).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
+		ui.DynamicOn(func() bool {
+			s.trackState()
+			return s.foldable
+		}, func(foldable bool) {
+			if foldable {
+				owner.drawFoldableBookCanvas(s, res, bendAngle, flipProg, animScale, animRotZ, animRotX, animRotY, animOp, originX, originY)
+				return
+			}
+			ui.Box().Key("dev-screen-motion-"+s.deviceID).Style(
+				style.Width(style.Fill),
+				style.Height(style.Fill),
+				ui.LivePose(func() style.Transform {
+					return style.Transform{
+						Scale:   animScale.Get(),
+						Rotate:  animRotZ.Get(),
+						OriginX: style.Frac(originX.Get()),
+						OriginY: style.Frac(originY.Get()),
+					}
+				}),
+				ui.LiveOpacity(animOp),
+			).Children(func() {
+				ui.Image(s.bitmap).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
+			})
+		})
 		ui.Dynamic(func() {
 			if !dropHotSig.Get() || !res.Drop.Enabled {
 				return
@@ -2907,7 +3935,7 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			}
 			box := s.screenRef.Bounds()
 			size := currentSize()
-			pt, inside := surfacePixel(box, size, ev.X, ev.Y)
+			pt, inside := surfacePixelForSession(s, box, size, ev.X, ev.Y)
 			if !inside {
 				return
 			}
@@ -2951,7 +3979,7 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			if !s.gesture.down {
 				return
 			}
-			pt, _ := surfacePixel(s.gesture.box, s.gesture.size, ev.X, ev.Y)
+			pt, _ := surfacePixelForSession(s, s.gesture.box, s.gesture.size, ev.X, ev.Y)
 			s.gesture.last = pt
 			if d := math.Hypot(float64(pt.X-s.gesture.start.X), float64(pt.Y-s.gesture.start.Y)); d > s.gesture.maxDist {
 				s.gesture.maxDist = d
@@ -2975,7 +4003,7 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			if !s.gesture.down {
 				return
 			}
-			pt, _ := surfacePixel(s.gesture.box, s.gesture.size, ev.X, ev.Y)
+			pt, _ := surfacePixelForSession(s, s.gesture.box, s.gesture.size, ev.X, ev.Y)
 			mode := s.gesture.mode
 			szPt := s.gesture.size
 			s.gesture = surfaceGestureState{}
@@ -3001,7 +4029,7 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 		}
 		box := s.screenRef.Bounds()
 		size := currentSize()
-		pt, inside := surfacePixel(box, size, ev.X, ev.Y)
+		pt, inside := surfacePixelForSession(s, box, size, ev.X, ev.Y)
 		if !inside {
 			pt = image.Pt(size.X/2, size.Y/2)
 		}
@@ -3259,6 +4287,13 @@ func (a *app) sendSurfaceInput(s *pluginSurfaceSession, in plugin.SurfaceInput) 
 }
 
 func (a *app) invokeSurfaceAction(s *pluginSurfaceSession, actionID string) {
+	if actionID == "rotate" && s != nil && !s.disconnected {
+		// 显式点击旋转时立刻解除折叠回声保护，确保旋转后的新折轴与新帧立即落位不延迟。
+		s.foldMu.Lock()
+		s.foldDraggingUntil = time.Time{}
+		s.foldMu.Unlock()
+		s.triggerMotion(a.windowOwner(), "rotate_start", s.foldAxis)
+	}
 	a.invokeSurfaceActionWithPayload(s, actionID, nil)
 }
 

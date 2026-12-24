@@ -41,6 +41,7 @@ type dtuhidXPCAPI struct {
 	dictSetBool    func(uintptr, *byte, bool)
 	dictSetUint64  func(uintptr, *byte, uint64)
 	dictSetDouble  func(uintptr, *byte, float64)
+	dictSetData    func(uintptr, *byte, unsafe.Pointer, uintptr)
 	dictSetValue   func(uintptr, *byte, uintptr)
 	cFree          func(unsafe.Pointer)
 	machTaskSelf   func() uint32
@@ -93,6 +94,7 @@ var loadDTUHIDXPC = sync.OnceValues(func() (*dtuhidXPCAPI, error) {
 		{&x.dictSetBool, "xpc_dictionary_set_bool"},
 		{&x.dictSetUint64, "xpc_dictionary_set_uint64"},
 		{&x.dictSetDouble, "xpc_dictionary_set_double"},
+		{&x.dictSetData, "xpc_dictionary_set_data"},
 		{&x.dictSetValue, "xpc_dictionary_set_value"},
 		{&x.cFree, "free"},
 		{&x.machTaskSelf, "mach_task_self"},
@@ -114,25 +116,30 @@ var loadDTUHIDXPC = sync.OnceValues(func() (*dtuhidXPCAPI, error) {
 
 // 预分配常用 C 字符串映射表，高频 60Hz 触控路径直接查表免分配。
 var xpcCStringTable = map[string][]byte{
-	"messageType":          cStringBytes("messageType"),
-	"isBarrier":            cStringBytes("isBarrier"),
-	"featureIdentifier":    cStringBytes("featureIdentifier"),
-	"payload":              cStringBytes("payload"),
-	"pointOne":             cStringBytes("pointOne"),
-	"pointTwo":             cStringBytes("pointTwo"),
-	"x":                    cStringBytes("x"),
-	"y":                    cStringBytes("y"),
-	"eventType":            cStringBytes("eventType"),
-	"edge":                 cStringBytes("edge"),
-	"target":               cStringBytes("target"),
-	"usagePage":            cStringBytes("usagePage"),
-	"usageCode":            cStringBytes("usageCode"),
-	"state":                cStringBytes("state"),
-	dtuhidServiceDigitizer: cStringBytes(dtuhidServiceDigitizer),
-	dtuhidMsgDigitizer:     cStringBytes(dtuhidMsgDigitizer),
-	dtuhidMsgButton:        cStringBytes(dtuhidMsgButton),
-	dtuhidMsgKeyboard:      cStringBytes(dtuhidMsgKeyboard),
-	dtuhidMsgConfigure:     cStringBytes(dtuhidMsgConfigure),
+	"messageType":              cStringBytes("messageType"),
+	"isBarrier":                cStringBytes("isBarrier"),
+	"featureIdentifier":        cStringBytes("featureIdentifier"),
+	"payload":                  cStringBytes("payload"),
+	"pointOne":                 cStringBytes("pointOne"),
+	"pointTwo":                 cStringBytes("pointTwo"),
+	"x":                        cStringBytes("x"),
+	"y":                        cStringBytes("y"),
+	"eventType":                cStringBytes("eventType"),
+	"edge":                     cStringBytes("edge"),
+	"target":                   cStringBytes("target"),
+	"usagePage":                cStringBytes("usagePage"),
+	"usage":                    cStringBytes("usage"),
+	"usageCode":                cStringBytes("usageCode"),
+	"version":                  cStringBytes("version"),
+	"data":                     cStringBytes("data"),
+	"state":                    cStringBytes("state"),
+	dtuhidServiceDigitizer:     cStringBytes(dtuhidServiceDigitizer),
+	dtuhidServiceVendorDefined: cStringBytes(dtuhidServiceVendorDefined),
+	dtuhidMsgDigitizer:         cStringBytes(dtuhidMsgDigitizer),
+	dtuhidMsgButton:            cStringBytes(dtuhidMsgButton),
+	dtuhidMsgKeyboard:          cStringBytes(dtuhidMsgKeyboard),
+	dtuhidMsgConfigure:         cStringBytes(dtuhidMsgConfigure),
+	dtuhidMsgVendorDefined:     cStringBytes(dtuhidMsgVendorDefined),
 }
 
 func cStringBytes(s string) []byte {
@@ -339,6 +346,12 @@ func (tr *dtuhidTransport) buildXPCDict(fields []wireField) uintptr {
 			tr.x.dictSetStr(d, k, xpcCString(f.Str))
 		case wireBool:
 			tr.x.dictSetBool(d, k, f.Bool)
+		case wireBytes:
+			var ptr unsafe.Pointer
+			if len(f.Bytes) > 0 {
+				ptr = unsafe.Pointer(&f.Bytes[0])
+			}
+			tr.x.dictSetData(d, k, ptr, uintptr(len(f.Bytes)))
 		case wireDict:
 			sub := tr.buildXPCDict(f.Dict)
 			tr.x.dictSetValue(d, k, sub)
@@ -534,6 +547,21 @@ func (tr *dtuhidTransport) KeyChord(ctx context.Context, mods []uint32, usage ui
 	waitErr := sleepWithCtx(ctx, 25*time.Millisecond)
 	releaseAll()
 	return waitErr
+}
+
+// VendorDefined 发送厂商自定义 HID 报告（如 iPhone Duo 铰链角度 0xFF61/0x5B）。
+func (tr *dtuhidTransport) VendorDefined(usagePage, usage uint16, version uint32, data []byte) error {
+	if tr.closed.Load() || tr.broken.Load() {
+		return errors.New("dtuhid connection is unavailable")
+	}
+	tr.sendMu.Lock()
+	if tr.closed.Load() || tr.broken.Load() {
+		tr.sendMu.Unlock()
+		return errors.New("dtuhid connection is unavailable")
+	}
+	tr.sendWireLocked(buildDTUHIDVendorDefinedWire(usagePage, usage, version, data))
+	tr.sendMu.Unlock()
+	return tr.Flush()
 }
 
 // Flush 通过 barrier 确保此前异步发出的触摸/按键消息均已被 dtuhidd 消费。

@@ -44603,6 +44603,38 @@ func (msgs Messages) DeviceControlPower() string {
 	return Catalog.Format(msgs.locale, "deviceControlPower", nil)
 }
 
+// DeviceControlVolumeUp says "Volume up"
+// in the language the app shows.
+//
+// Hardware bezel button to increase simulator volume.
+func DeviceControlVolumeUp() string {
+	return Catalog.Say("deviceControlVolumeUp", nil)
+}
+
+// DeviceControlVolumeUp says "Volume up"
+// in the language of msgs.
+//
+// Hardware bezel button to increase simulator volume.
+func (msgs Messages) DeviceControlVolumeUp() string {
+	return Catalog.Format(msgs.locale, "deviceControlVolumeUp", nil)
+}
+
+// DeviceControlVolumeDown says "Volume down"
+// in the language the app shows.
+//
+// Hardware bezel button to decrease simulator volume.
+func DeviceControlVolumeDown() string {
+	return Catalog.Say("deviceControlVolumeDown", nil)
+}
+
+// DeviceControlVolumeDown says "Volume down"
+// in the language of msgs.
+//
+// Hardware bezel button to decrease simulator volume.
+func (msgs Messages) DeviceControlVolumeDown() string {
+	return Catalog.Format(msgs.locale, "deviceControlVolumeDown", nil)
+}
+
 // DeviceControlRotate says "Rotate"
 // in the language the app shows.
 //
@@ -44617,6 +44649,120 @@ func DeviceControlRotate() string {
 // Toolbar button to rotate device screen.
 func (msgs Messages) DeviceControlRotate() string {
 	return Catalog.Format(msgs.locale, "deviceControlRotate", nil)
+}
+
+// DeviceFoldClosed says "Closed"
+// in the language the app shows.
+//
+// Foldable simulator posture button for closed cover screen.
+func DeviceFoldClosed() string {
+	return Catalog.Say("deviceFoldClosed", nil)
+}
+
+// DeviceFoldClosed says "Closed"
+// in the language of msgs.
+//
+// Foldable simulator posture button for closed cover screen.
+func (msgs Messages) DeviceFoldClosed() string {
+	return Catalog.Format(msgs.locale, "deviceFoldClosed", nil)
+}
+
+// DeviceFoldHalf says "Half open"
+// in the language the app shows.
+//
+// Foldable simulator posture button for half-open inner screen.
+func DeviceFoldHalf() string {
+	return Catalog.Say("deviceFoldHalf", nil)
+}
+
+// DeviceFoldHalf says "Half open"
+// in the language of msgs.
+//
+// Foldable simulator posture button for half-open inner screen.
+func (msgs Messages) DeviceFoldHalf() string {
+	return Catalog.Format(msgs.locale, "deviceFoldHalf", nil)
+}
+
+// DeviceFoldOpen says "Open"
+// in the language the app shows.
+//
+// Foldable simulator posture button for fully open inner screen.
+func DeviceFoldOpen() string {
+	return Catalog.Say("deviceFoldOpen", nil)
+}
+
+// DeviceFoldOpen says "Open"
+// in the language of msgs.
+//
+// Foldable simulator posture button for fully open inner screen.
+func (msgs Messages) DeviceFoldOpen() string {
+	return Catalog.Format(msgs.locale, "deviceFoldOpen", nil)
+}
+
+// DeviceFoldAngle says "Hinge angle"
+// in the language the app shows.
+//
+// Tooltip and label for foldable simulator continuous hinge angle control.
+func DeviceFoldAngle() string {
+	return Catalog.Say("deviceFoldAngle", nil)
+}
+
+// DeviceFoldAngle says "Hinge angle"
+// in the language of msgs.
+//
+// Tooltip and label for foldable simulator continuous hinge angle control.
+func (msgs Messages) DeviceFoldAngle() string {
+	return Catalog.Format(msgs.locale, "deviceFoldAngle", nil)
+}
+
+// DeviceFoldBadgeOuter says "Cover"
+// in the language the app shows.
+//
+// Top bar badge showing foldable simulator is on outer cover display.
+func DeviceFoldBadgeOuter() string {
+	return Catalog.Say("deviceFoldBadgeOuter", nil)
+}
+
+// DeviceFoldBadgeOuter says "Cover"
+// in the language of msgs.
+//
+// Top bar badge showing foldable simulator is on outer cover display.
+func (msgs Messages) DeviceFoldBadgeOuter() string {
+	return Catalog.Format(msgs.locale, "deviceFoldBadgeOuter", nil)
+}
+
+// DeviceFoldBadgeInner says "Inner"
+// in the language the app shows.
+//
+// Top bar badge showing foldable simulator is on inner unfolded display.
+func DeviceFoldBadgeInner() string {
+	return Catalog.Say("deviceFoldBadgeInner", nil)
+}
+
+// DeviceFoldBadgeInner says "Inner"
+// in the language of msgs.
+//
+// Top bar badge showing foldable simulator is on inner unfolded display.
+func (msgs Messages) DeviceFoldBadgeInner() string {
+	return Catalog.Format(msgs.locale, "deviceFoldBadgeInner", nil)
+}
+
+// DeviceFoldBadgeHalf says "Half {angle}°"
+// in the language the app shows.
+//
+// Top bar badge showing foldable simulator is half open at a specific hinge
+// angle.
+func DeviceFoldBadgeHalf(angle int) string {
+	return Catalog.Say("deviceFoldBadgeHalf", map[string]any{"angle": angle})
+}
+
+// DeviceFoldBadgeHalf says "Half {angle}°"
+// in the language of msgs.
+//
+// Top bar badge showing foldable simulator is half open at a specific hinge
+// angle.
+func (msgs Messages) DeviceFoldBadgeHalf(angle int) string {
+	return Catalog.Format(msgs.locale, "deviceFoldBadgeHalf", map[string]any{"angle": angle})
 }
 
 // DeviceControlFitWindow says "Fit window to screen"

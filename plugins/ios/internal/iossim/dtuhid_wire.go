@@ -1,12 +1,14 @@
 package iossim
 
 const (
-	dtuhidServiceDigitizer = "com.apple.coredevice.feature.remote.hid.digitizer"
+	dtuhidServiceDigitizer     = "com.apple.coredevice.feature.remote.hid.digitizer"
+	dtuhidServiceVendorDefined = "com.apple.coredevice.feature.remote.hid.vendordefined"
 
-	dtuhidMsgDigitizer = "IndigoDigitizerEvent"
-	dtuhidMsgButton    = "IndigoButtonEvent"
-	dtuhidMsgKeyboard  = "IndigoKeyboardButtonEvent"
-	dtuhidMsgConfigure = "IndigoKeyboardConfigureEvent"
+	dtuhidMsgDigitizer     = "IndigoDigitizerEvent"
+	dtuhidMsgButton        = "IndigoButtonEvent"
+	dtuhidMsgKeyboard      = "IndigoKeyboardButtonEvent"
+	dtuhidMsgConfigure     = "IndigoKeyboardConfigureEvent"
+	dtuhidMsgVendorDefined = "IndigoVendorDefinedEvent"
 
 	dtuhidButtonStateDown uint64 = 1
 	dtuhidButtonStateUp   uint64 = 2
@@ -26,17 +28,19 @@ const (
 	wireDouble
 	wireString
 	wireBool
+	wireBytes
 	wireDict
 )
 
 type wireField struct {
-	Key  string
-	Kind wireValueKind
-	U64  uint64
-	F64  float64
-	Str  string
-	Bool bool
-	Dict []wireField
+	Key   string
+	Kind  wireValueKind
+	U64   uint64
+	F64   float64
+	Str   string
+	Bool  bool
+	Bytes []byte
+	Dict  []wireField
 }
 
 // dtuhidWireMessage 描述发往 dtuhidd 的单条 XPC 协议信封，由纯 Go 构造并由 darwin 层直译为 xpc_dictionary。
@@ -142,5 +146,19 @@ func buildDTUHIDConfigureBarrierWire() dtuhidWireMessage {
 		MessageType:       dtuhidMsgConfigure,
 		IsBarrier:         true,
 		FeatureIdentifier: dtuhidServiceDigitizer,
+	}
+}
+
+func buildDTUHIDVendorDefinedWire(usagePage, usage uint16, version uint32, data []byte) dtuhidWireMessage {
+	return dtuhidWireMessage{
+		MessageType:       dtuhidMsgVendorDefined,
+		IsBarrier:         false,
+		FeatureIdentifier: dtuhidServiceVendorDefined,
+		Payload: []wireField{
+			{Key: "usagePage", Kind: wireUint64, U64: uint64(usagePage)},
+			{Key: "usage", Kind: wireUint64, U64: uint64(usage)},
+			{Key: "version", Kind: wireUint64, U64: uint64(version)},
+			{Key: "data", Kind: wireBytes, Bytes: data},
+		},
 	}
 }

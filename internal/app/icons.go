@@ -205,8 +205,15 @@ var (
 	iconPower        = compactIcon(`<path d="M12 4.25v7.25"/><path d="M7.35 6.85a7 7 0 1 0 9.3 0"/>`)
 	iconPhoneLock    = compactIcon(`<rect x="6.5" y="3.5" width="11" height="17" rx="2"/><rect x="9.75" y="11" width="4.5" height="3.75" rx=".75"/><path d="M10.75 11v-1.25a1.25 1.25 0 0 1 2.5 0V11"/>`)
 	iconRotateScreen = compactIcon(`<rect x="7" y="7.25" width="12.25" height="12.25" rx="2"/><path d="M4.75 11.25V8.25a3.5 3.5 0 0 1 3.5-3.5h2"/><path d="m8.5 3 2 1.75-2 1.75"/>`)
-	iconFitWindow    = compactIcon(`<rect x="3.75" y="5.25" width="16.5" height="13.5" rx="2"/><path d="M10.5 11.25 7.25 8m0 0h2.5m-2.5 0v2.5M13.5 12.75 16.75 16m0 0h-2.5m2.5 0v-2.5"/>`)
-	iconMoreCircle   = icon(`<circle cx="12" cy="12" r="8.25"/><circle cx="8.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="12" r="1" fill="currentColor" stroke="none"/>`)
+	// 折叠屏姿态图标（1:1 对齐 Claude 模拟器：竖折书本 / 横折笔记本，随旋转自动切换）
+	iconFoldClosedV = compactIcon(`<rect x="7" y="3.5" width="10" height="17" rx="2.25"/><path d="M9.75 3.5v17"/>`)
+	iconFoldHalfV   = compactIcon(`<path d="M4.25 5.5 12 7.25 19.75 5.5v13L12 16.75 4.25 18.5z"/><path d="M12 7.25v9.5"/>`)
+	iconFoldOpenV   = compactIcon(`<rect x="3.5" y="5.5" width="17" height="13" rx="2.25"/><path d="M12 5.5v2.2M12 16.3v2.2"/>`)
+	iconFoldClosedH = compactIcon(`<rect x="3.5" y="7" width="17" height="10" rx="2.25"/><path d="M3.5 9.75h17"/>`)
+	iconFoldHalfH   = compactIcon(`<path d="M5.5 4.25 7.25 12 5.5 19.75h13L16.75 12 18.5 4.25z"/><path d="M7.25 12h9.5"/>`)
+	iconFoldOpenH   = compactIcon(`<rect x="5.5" y="3.5" width="13" height="17" rx="2.25"/><path d="M5.5 12h2.2M16.3 12h2.2"/>`)
+	iconFitWindow   = compactIcon(`<rect x="3.75" y="5.25" width="16.5" height="13.5" rx="2"/><path d="M10.5 11.25 7.25 8m0 0h2.5m-2.5 0v2.5M13.5 12.75 16.75 16m0 0h-2.5m2.5 0v-2.5"/>`)
+	iconMoreCircle  = icon(`<circle cx="12" cy="12" r="8.25"/><circle cx="8.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="12" r="1" fill="currentColor" stroke="none"/>`)
 	// 息屏休眠图标：实心弯月配休眠 Zz 符号
 	iconMoonZzz = brandIcon(`M11.6 7.5a6.4 6.4 0 1 0 6.6 8.3 5.1 5.1 0 0 1-6.6-8.3ZM15 4.5h3.8v.9l-2.4 2.7h2.5v1H15v-.9l2.4-2.7H15v-1Zm3.6 5.1h2.9v.8l-1.7 1.9h1.8v.8h-3v-.8l1.7-1.9h-1.7v-.8Z`)
 	// AI 控制中星芒图标（对齐 SF Symbols sparkles 视觉体量）

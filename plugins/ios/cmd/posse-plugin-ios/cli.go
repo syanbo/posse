@@ -490,6 +490,10 @@ func performIOSKey(ctx context.Context, sess *iossim.Session, keyName string) er
 		return sess.AppSwitcher()
 	case "lock", "power":
 		return sess.Button(iossim.ButtonLock)
+	case "volume_up", "volumeup", "volup":
+		return sess.Button(iossim.ButtonVolumeUp)
+	case "volume_down", "volumedown", "voldown":
+		return sess.Button(iossim.ButtonVolumeDown)
 	default:
 		usage := mapKeyNameToHID(keyName)
 		if usage == 0 {
@@ -2537,7 +2541,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			pos = append(pos, rest[i])
 		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse ios sim <rotate|shake|biometrics|appearance|location|privacy|status-bar|cert|addmedia|container> [args...] [-u UDID]"))
+			return fail(errors.New("usage: posse ios sim <rotate|pose|shake|biometrics|appearance|location|privacy|status-bar|cert|addmedia|container> [args...] [-u UDID]"))
 		}
 		dev, err := resolveBootedSimulator(ctx, tc, udid)
 		if err != nil {
@@ -2549,13 +2553,100 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if len(pos) > 1 {
 				dir = pos[1]
 			}
-			if err := tc.Rotate(ctx, dev.UDID, dir); err != nil {
-				return fail(err)
-			}
-			s.hidPool.InvalidateDisplay(dev.UDID)
 			if surf := s.findSurfaceByUDID(dev.UDID); surf != nil && surf.sess != nil {
+				if surf.sess.FoldState().Foldable {
+					if _, err := surf.sess.RotateFoldable(ctx, dir); err != nil {
+						return fail(err)
+					}
+					time.Sleep(320 * time.Millisecond)
+				} else if err := tc.Rotate(ctx, dev.UDID, dir); err != nil {
+					return fail(err)
+				}
+				s.hidPool.InvalidateDisplay(dev.UDID)
 				surf.sess.RefreshDisplays()
+				s.pushFoldState(surf, surf.sess.FoldState())
+			} else {
+				displays, _ := tc.ListDisplays(ctx, dev.UDID)
+				if iossim.IsFoldableDisplays(displays) {
+					if _, _, err := iossim.RotateFoldableHeadless(ctx, tc, dev.UDID, s.hidPool, dir); err != nil {
+						return fail(err)
+					}
+				} else if err := tc.Rotate(ctx, dev.UDID, dir); err != nil {
+					return fail(err)
+				}
+				s.hidPool.InvalidateDisplay(dev.UDID)
 			}
+		case "pose":
+			if len(pos) == 1 {
+				displays, derr := tc.ListDisplays(ctx, dev.UDID)
+				if derr != nil {
+					return fail(derr)
+				}
+				act, _ := iossim.ActiveDisplay(displays)
+				var fs iossim.FoldState
+				if surf := s.findSurfaceByUDID(dev.UDID); surf != nil && surf.sess != nil {
+					fs = surf.sess.FoldState()
+				} else {
+					fs = iossim.ComputeFoldState(displays, act, 0, false)
+				}
+				return emit(map[string]any{
+					"udid":    dev.UDID,
+					"fold":    fs,
+					"display": act,
+				}, func() {
+					if !fs.Foldable {
+						fmt.Fprintf(out, "not foldable (display=%s %dx%d)\n", act.Name, act.Width, act.Height)
+						return
+					}
+					fmt.Fprintf(out, "pose=%s angle=%.0f axis=%s display=%s (%dx%d)\n", fs.Pose, fs.Angle, fs.Axis, act.Name, act.Width, act.Height)
+				})
+			}
+			var deg float64
+			if pos[1] == "angle" {
+				if len(pos) < 3 {
+					return fail(errors.New("usage: posse ios sim pose <closed|half|open|angle N> [-u UDID]"))
+				}
+				v, perr := strconv.ParseFloat(pos[2], 64)
+				if perr != nil {
+					return fail(fmt.Errorf("invalid hinge angle %q: %w", pos[2], perr))
+				}
+				deg = iossim.ClampHingeAngle(v)
+			} else if a, okPose := iossim.AngleForFoldPose(pos[1]); okPose {
+				deg = a
+			} else if v, perr := strconv.ParseFloat(pos[1], 64); perr == nil {
+				deg = iossim.ClampHingeAngle(v)
+			} else {
+				return fail(errors.New("usage: posse ios sim pose <closed|half|open|angle N> [-u UDID]"))
+			}
+
+			var fs iossim.FoldState
+			var act iossim.DisplayInfo
+			if surf := s.findSurfaceByUDID(dev.UDID); surf != nil && surf.sess != nil {
+				var serr error
+				fs, serr = surf.sess.SetHingeAngle(ctx, deg)
+				if serr != nil {
+					return fail(serr)
+				}
+				s.pushFoldState(surf, fs)
+				time.Sleep(650 * time.Millisecond)
+				surf.sess.RefreshDisplays()
+				act = surf.sess.ActiveDisplayInfo()
+				fs = surf.sess.FoldState()
+				s.pushFoldState(surf, fs)
+			} else {
+				var herr error
+				fs, act, herr = iossim.SetHingeAngleHeadless(ctx, tc, dev.UDID, s.hidPool, deg)
+				if herr != nil {
+					return fail(herr)
+				}
+			}
+			return emit(map[string]any{
+				"udid":    dev.UDID,
+				"fold":    fs,
+				"display": act,
+			}, func() {
+				fmt.Fprintf(out, "pose=%s angle=%.0f axis=%s display=%s (%dx%d)\n", fs.Pose, fs.Angle, fs.Axis, act.Name, act.Width, act.Height)
+			})
 		case "shake":
 			if err := tc.Shake(ctx, dev.UDID); err != nil {
 				return fail(err)

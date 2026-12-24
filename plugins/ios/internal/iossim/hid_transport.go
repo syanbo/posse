@@ -82,6 +82,11 @@ type HIDStatus struct {
 	CoreSimulatorVersion string           `json:"coreSimulatorVersion,omitempty"`
 }
 
+// vendorDefinedSender 为支持厂商自定义 HID 报告（如折叠屏铰链角度）的通道扩展接口。
+type vendorDefinedSender interface {
+	VendorDefined(usagePage, usage uint16, version uint32, data []byte) error
+}
+
 // hidSender 抽象最小模拟器输入发送器，供 DTUHID 与 Legacy Indigo 共同实现。
 type hidSender interface {
 	Kind() HIDTransportKind

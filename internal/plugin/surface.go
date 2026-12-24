@@ -68,6 +68,10 @@ type SurfaceOpenResult struct {
 	Height            int             `json:"height"`
 	Orientation       int             `json:"orientation"`
 	DisplayBadge      string          `json:"displayBadge,omitempty"` // 如 iPhone Duo 的外屏/内屏标识
+	Foldable          bool            `json:"foldable,omitempty"`
+	FoldPose          string          `json:"foldPose,omitempty"`  // "closed", "half", "open"
+	FoldAngle         float64         `json:"foldAngle,omitempty"` // 0..180 度
+	FoldAxis          string          `json:"foldAxis,omitempty"`  // "vertical", "horizontal"
 	ToolbarLayout     string          `json:"toolbarLayout,omitempty"`
 	Toolbar           []ToolbarItem   `json:"toolbar,omitempty"`
 	Drop              SurfaceDropSpec `json:"drop,omitzero"`
@@ -100,6 +104,10 @@ type SurfaceState struct {
 	Height                int                   `json:"height,omitempty"`
 	Orientation           int                   `json:"orientation"`
 	DisplayBadge          string                `json:"displayBadge,omitempty"`
+	Foldable              *bool                 `json:"foldable,omitempty"`
+	FoldPose              string                `json:"foldPose,omitempty"`
+	FoldAngle             *float64              `json:"foldAngle,omitempty"`
+	FoldAxis              string                `json:"foldAxis,omitempty"`
 	ScreenState           string                `json:"screenState,omitempty"` // "normal", "off", "waking", "protected"
 	DisplayOff            *bool                 `json:"displayOff,omitempty"`
 	AudioOn               *bool                 `json:"audioOn,omitempty"`

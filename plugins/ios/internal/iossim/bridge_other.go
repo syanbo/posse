@@ -33,9 +33,13 @@ func WaitVisualQuietHeadless(context.Context, Toolchain, string, time.Duration, 
 
 func (s *Session) ActiveDisplayInfo() DisplayInfo { return DisplayInfo{} }
 func (s *Session) Displays() []DisplayInfo        { return nil }
-func (s *Session) RefreshDisplays()               {}
-func (s *Session) LastFrame() *image.RGBA         { return nil }
-func (s *Session) LastFrameTime() time.Time       { return time.Time{} }
+func (s *Session) FoldState() FoldState           { return FoldState{} }
+func (s *Session) SetHingeAngle(context.Context, float64) (FoldState, error) {
+	return FoldState{}, ErrUnavailable
+}
+func (s *Session) RefreshDisplays()         {}
+func (s *Session) LastFrame() *image.RGBA   { return nil }
+func (s *Session) LastFrameTime() time.Time { return time.Time{} }
 func (s *Session) WaitVisualQuiet(context.Context, time.Duration, time.Duration) bool {
 	return false
 }
@@ -74,3 +78,9 @@ func (s *Session) Observe(context.Context) (*deviceui.Observation, error) {
 	return nil, ErrUnavailable
 }
 func (s *Session) Close() error { return nil }
+func (s *Session) RotateFoldable(context.Context, string) (FoldState, error) {
+	return FoldState{}, ErrUnavailable
+}
+func (s *Session) SetFoldableOrientation(context.Context, string) (FoldState, error) {
+	return FoldState{}, ErrUnavailable
+}

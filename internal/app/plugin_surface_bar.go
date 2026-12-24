@@ -26,6 +26,9 @@ func deviceRightRailWidth() float32  { return sz(42) }
 func deviceRailButtonBox() float32   { return sz(34) }
 func deviceRailIconSize() float32    { return navigationIcon() }
 func deviceStatusBarHeight() float32 { return sz(28) }
+func deviceFoldBarHeight() float32   { return sz(46) }
+func deviceFoldStagePad() float32    { return sz(38) }
+func foldStageBgColor() style.Color  { return style.RGB(20, 20, 22) }
 
 func isValidUpstreamProxy(raw string) bool {
 	s := strings.TrimSpace(raw)
@@ -1414,13 +1417,15 @@ func (a *app) drawPluginRebootConfirmDialogFor(hostWin *mygo.Window) {
 func (a *app) drawSurfaceOverlayMarks(s *pluginSurfaceSession) {
 	t, pal := curPalette()
 	toBox := func(box ui.Rect, px, py, fw, fh int) (float32, float32) {
-		if box.W <= 0 || box.H <= 0 || fw <= 0 || fh <= 0 {
+		var ox, oy, sc float32
+		if s.foldable {
+			ox, oy, _, _, sc = surfaceFittedRectForFold(box, image.Pt(fw, fh), s.foldInner, cmp.Or(s.foldAxis, "vertical"))
+		} else {
+			ox, oy, _, _, sc = surfaceFittedRect(box, image.Pt(fw, fh), false)
+		}
+		if sc <= 0 {
 			return 0, 0
 		}
-		w, h := float32(fw), float32(fh)
-		sc := min(box.W/w, box.H/h)
-		ox := (box.W - w*sc) / 2
-		oy := (box.H - h*sc) / 2
 		return ox + float32(px)*sc, oy + float32(py)*sc
 	}
 

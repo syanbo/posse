@@ -94,6 +94,13 @@ func (l *HIDLease) Status() HIDStatus {
 	return l.entry.status
 }
 
+func (l *HIDLease) PrimarySender() hidSender {
+	if l == nil || l.entry == nil {
+		return nil
+	}
+	return l.entry.primary
+}
+
 func (l *HIDLease) SenderForDisplay(disp DisplayInfo) hidSender {
 	if l == nil || l.entry == nil {
 		return nil

@@ -44,6 +44,10 @@ type DisplayInfo struct {
 	Scale             float64 `json:"scale"`
 	Primary           bool    `json:"primary"`
 	Active            bool    `json:"active"`
+	ReportedActive    bool    `json:"-"`
+	BacklightOn       bool    `json:"backlightOn,omitempty"`
+	BacklightOff      bool    `json:"-"`
+	Type              string  `json:"type,omitempty"`
 	Orientation       string  `json:"orientation"`
 	DeviceOrientation string  `json:"deviceOrientation,omitempty"`
 }
@@ -281,6 +285,7 @@ func parseDevicectlDisplays(raw []byte) ([]DisplayInfo, error) {
 				DisplayID          uint32          `json:"displayId"`
 				UniqueID           string          `json:"uniqueId"`
 				Name               string          `json:"name"`
+				Type               json.RawMessage `json:"type"`
 				Primary            bool            `json:"primary"`
 				Active             bool            `json:"active"`
 				BacklightState     string          `json:"backlightState"`
@@ -312,20 +317,44 @@ func parseDevicectlDisplays(raw []byte) ([]DisplayInfo, error) {
 		if scale <= 0 {
 			scale = 3
 		}
+		backlightOn := strings.EqualFold(d.BacklightState, "activeOn")
+		backlightOff := strings.EqualFold(d.BacklightState, "off")
 		out = append(out, DisplayInfo{
 			DisplayID:         d.DisplayID,
 			UniqueID:          d.UniqueID,
 			Name:              d.Name,
+			Type:              parseDevicectlDisplayType(d.Type),
 			Width:             w,
 			Height:            h,
 			Scale:             scale,
 			Primary:           d.Primary,
-			Active:            d.Active || strings.EqualFold(d.BacklightState, "activeOn"),
+			Active:            d.Active || backlightOn,
+			ReportedActive:    d.Active,
+			BacklightOn:       backlightOn,
+			BacklightOff:      backlightOff,
 			Orientation:       d.CurrentOrientation,
 			DeviceOrientation: devOrient,
 		})
 	}
 	return out, nil
+}
+
+func parseDevicectlDisplayType(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	// Xcode 27+ devicectl 将 Swift DisplayType 枚举编码为单键对象（如 {"integrated": {}}）。
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		for k := range obj {
+			return strings.TrimSpace(k)
+		}
+	}
+	return ""
 }
 
 func parseJSONSize(raw json.RawMessage) (int, int) {
@@ -366,8 +395,25 @@ func parseJSONBoundsSize(raw json.RawMessage) (int, int) {
 	return 0, 0
 }
 
-// ActiveDisplay 从显示器列表中优先挑选 active 屏幕，回退到 primary 屏幕。
+// ActiveDisplay 从显示器列表中挑选当前亮屏活跃屏：
+// 折叠屏切屏过渡期 devicectl 可能同时上报外屏 active=true/backlight=off 与内屏 active=false/backlight=activeOn，
+// 因此按「显式 active 且亮屏 > 亮屏 > active 且未明确息屏 > active > primary」优先排序。
 func ActiveDisplay(displays []DisplayInfo) (DisplayInfo, bool) {
+	for _, d := range displays {
+		if d.ReportedActive && d.BacklightOn {
+			return d, true
+		}
+	}
+	for _, d := range displays {
+		if d.BacklightOn {
+			return d, true
+		}
+	}
+	for _, d := range displays {
+		if d.Active && !d.BacklightOff {
+			return d, true
+		}
+	}
 	for _, d := range displays {
 		if d.Active {
 			return d, true
@@ -382,6 +428,17 @@ func ActiveDisplay(displays []DisplayInfo) (DisplayInfo, bool) {
 		return displays[0], true
 	}
 	return DisplayInfo{}, false
+}
+
+// IsFoldableDisplays 判断模拟器是否具备折叠多屏形态（至少 2 块集成屏幕，如 iPhone Duo 的 LCD 与 LCD-1）。
+func IsFoldableDisplays(displays []DisplayInfo) bool {
+	integrated := 0
+	for _, d := range displays {
+		if d.Type == "" || strings.EqualFold(d.Type, "integrated") {
+			integrated++
+		}
+	}
+	return integrated >= 2
 }
 
 func (tc Toolchain) Boot(ctx context.Context, udid string) error {

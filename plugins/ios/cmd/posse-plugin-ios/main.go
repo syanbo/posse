@@ -397,9 +397,14 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 
 	go s.runSurfaceTelemetry(surf)
 
+	fs := sess.FoldState()
 	return plugin.SurfaceOpenResult{
 		SessionID:     sid,
 		SHMGen:        surf.shmGen,
+		Foldable:      fs.Foldable,
+		FoldPose:      fs.Pose,
+		FoldAngle:     fs.Angle,
+		FoldAxis:      fs.Axis,
 		ToolbarLayout: "right",
 		EncoderName:   "IOSurface",
 		ClipboardMode: surf.clipboardMode,
@@ -627,6 +632,16 @@ func (s *iosPluginServer) runSurfaceTelemetry(surf *iosSurface) {
 				st.Height = h
 				st.Recording = &rec
 				st.RecordingElapsedSec = recSec
+				if !surf.physical && surf.sess != nil {
+					if fs := surf.sess.FoldState(); fs.Foldable {
+						f := true
+						ang := fs.Angle
+						st.Foldable = &f
+						st.FoldPose = fs.Pose
+						st.FoldAngle = &ang
+						st.FoldAxis = fs.Axis
+					}
+				}
 				if surf.physical && s.cond != nil {
 					st.Throttle = surfaceThrottleFromIOSStatus(s.cond.Status(surf.udid))
 				}
@@ -1010,23 +1025,67 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		return map[string]bool{"ok": true}, surf.sess.AppSwitcher()
 	case "lock":
 		return map[string]bool{"ok": true}, surf.sess.Button(iossim.ButtonLock)
+	case "volume_up":
+		return map[string]bool{"ok": true}, surf.sess.Button(iossim.ButtonVolumeUp)
+	case "volume_down":
+		return map[string]bool{"ok": true}, surf.sess.Button(iossim.ButtonVolumeDown)
 	case "rotate":
-		if err := tc.Rotate(ctx, surf.udid, "right"); err != nil {
+		if surf.sess.FoldState().Foldable {
+			if _, err := surf.sess.RotateFoldable(ctx, "right"); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+		} else if err := tc.Rotate(ctx, surf.udid, "right"); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 		// 旋转后主动刷新方向并重推当前帧（Home 屏等锁竖屏界面不会触发 IOSurface 重绘，
-		// 须立即按物理设备方向重绘画面，同时补刷一次以承接应用旋转动画结束后的界面方向）。
+		// 须立即按物理设备方向重绘画面，同时补刷两次以承接折叠屏旋转与过渡动画结束后的界面方向）。
 		s.hidPool.InvalidateDisplay(surf.udid)
 		surf.sess.RefreshDisplays()
+		s.pushFoldState(surf, surf.sess.FoldState())
 		go func() {
-			select {
-			case <-surf.ctx.Done():
-				return
-			case <-time.After(350 * time.Millisecond):
-				surf.sess.RefreshDisplays()
+			for _, delay := range []time.Duration{240 * time.Millisecond, 420 * time.Millisecond} {
+				select {
+				case <-surf.ctx.Done():
+					return
+				case <-time.After(delay):
+					surf.sess.RefreshDisplays()
+					s.pushFoldState(surf, surf.sess.FoldState())
+				}
 			}
 		}()
 		return map[string]bool{"ok": true}, nil
+	case "fold_pose":
+		var body struct {
+			Pose  string   `json:"pose,omitempty"`
+			Angle *float64 `json:"angle,omitempty"`
+		}
+		if len(p.Payload) > 0 {
+			_ = json.Unmarshal(p.Payload, &body)
+		}
+		var deg float64
+		if body.Angle != nil {
+			deg = iossim.ClampHingeAngle(*body.Angle)
+		} else if a, ok := iossim.AngleForFoldPose(body.Pose); ok {
+			deg = a
+		} else {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "fold_pose requires pose (closed|half|open) or angle (0..180)"}
+		}
+		fs, err := surf.sess.SetHingeAngle(ctx, deg)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		s.pushFoldState(surf, fs)
+		go func() {
+			for _, delay := range []time.Duration{400 * time.Millisecond, 950 * time.Millisecond} {
+				select {
+				case <-surf.ctx.Done():
+					return
+				case <-time.After(delay):
+					s.pushFoldState(surf, surf.sess.FoldState())
+				}
+			}
+		}()
+		return map[string]any{"ok": true, "fold": fs}, nil
 	case "shake":
 		return map[string]bool{"ok": true}, tc.Shake(ctx, surf.udid)
 	case "biometrics.match":
@@ -1038,6 +1097,20 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 	default:
 		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown action %q", p.ActionID)}
 	}
+}
+
+func (s *iosPluginServer) pushFoldState(surf *iosSurface, fs iossim.FoldState) {
+	if surf == nil || !fs.Foldable {
+		return
+	}
+	f := true
+	ang := fs.Angle
+	s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+		st.Foldable = &f
+		st.FoldPose = fs.Pose
+		st.FoldAngle = &ang
+		st.FoldAxis = fs.Axis
+	})
 }
 
 func (s *iosPluginServer) checkPhysicalLockStateAsync(surf *iosSurface) {
