@@ -1323,6 +1323,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("schedule.create", d.scheduleCreate)
 	srv.Handle("schedule.update", d.scheduleUpdate)
 	srv.Handle("schedule.reorder", d.scheduleReorder)
+	srv.Handle("schedule.exportPreview", d.scheduleExportPreview)
 	srv.Handle("schedule.export", d.scheduleExport)
 	srv.Handle("schedule.import", d.scheduleImport)
 	srv.Handle("schedule.delete", d.scheduleDelete)

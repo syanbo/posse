@@ -90,15 +90,30 @@ type schedulesView struct {
 	fLarkBot       string
 	fLarkChat      string
 
+	// 分享/导出定时任务对话框
+	exporting        bool
+	exportLoading    bool
+	exportBusy       bool
+	exportGen        uint64
+	exportTarget     scheduleInfo
+	exportErr        string
+	exportIncludeMem bool
+	exportPreview    *scheduleExportPreviewResult
+	exportSkills     map[string]bool
+	exportScripts    map[string]bool
+
 	// 导入分享的定时任务对话框
-	importing       bool
-	importBusy      bool
-	importGen       uint64
-	importRaw       string
-	importErr       string
-	importWorkspace string
-	importName      string
-	importRoleMode  int // 0 reuse, 1 create, 2 none
+	importing        bool
+	importBusy       bool
+	importGen        uint64
+	importRaw        string
+	importErr        string
+	importWorkspace  string
+	importName       string
+	importRoleMode   int  // 0 reuse, 1 create, 2 none
+	importSkillMode  int  // 0 bundle, 1 reuse, 2 none
+	importScripts    bool // 默认 true：安装随包脚本到任务专属目录
+	importInspectKey string
 }
 
 // isScheduleSuppressedTerminal 判断该终端当前是否仍处于定时任务归属的未读/运行期：
@@ -963,14 +978,14 @@ func (a *app) scheduleBoard() {
 		a.scheduleOverviewCard()
 	})
 	ui.Shortcut(0, ui.KeyDown, func() {
-		if a.sched.editing || a.sched.importing || a.confirming {
+		if a.sched.editing || a.sched.importing || a.sched.exporting || a.confirming {
 			return
 		}
 		a.stepSchedule(1)
 		a.markDirty()
 	})
 	ui.Shortcut(0, ui.KeyUp, func() {
-		if a.sched.editing || a.sched.importing || a.confirming {
+		if a.sched.editing || a.sched.importing || a.sched.exporting || a.confirming {
 			return
 		}
 		a.stepSchedule(-1)
@@ -1094,14 +1109,9 @@ func (a *app) scheduleActionCard(sc scheduleInfo) {
 						a.markDirty()
 					})
 				}
-				shareBtn := pressable(textButton(m.SchedShare()))
-				menuButton(shareBtn, func(menu *popMenu) {
-					if menu.Item(m.SchedCopyBundle()).Icon(iconCopy).Chosen() {
-						a.copyScheduleShareJSON(sc)
-					}
-					if menu.Item(m.SchedExportFile()).Icon(iconExport).Chosen() {
-						a.exportScheduleToFile(sc)
-					}
+				pressable(textButton(m.SchedShare())).OnClick(func() {
+					a.openScheduleExportDialog(sc)
+					a.markDirty()
 				})
 			})
 			if canWrite {

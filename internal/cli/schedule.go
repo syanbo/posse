@@ -400,6 +400,7 @@ func cmdScheduleExport(e *env, args []string) error {
 	fs := flag.NewFlagSet("schedule export", flag.ContinueOnError)
 	outFile := fs.String("o", "", "write bundle JSON to file path")
 	includeMem := fs.Bool("include-memory", false, "include cross-run memory.md in the exported bundle")
+	noAssets := fs.Bool("no-assets", false, "exclude referenced local skills and script files from the exported bundle")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -414,6 +415,7 @@ func cmdScheduleExport(e *env, args []string) error {
 	if err := e.call("schedule.export", map[string]any{
 		"id":            pos[0],
 		"includeMemory": *includeMem,
+		"autoAssets":    !*noAssets,
 	}, &raw); err != nil {
 		return err
 	}
@@ -441,6 +443,8 @@ func cmdScheduleImport(e *env, args []string) error {
 	workspace := fs.String("workspace", "", "")
 	name := fs.String("name", "", "")
 	roleMode := fs.String("role-mode", "reuse", "")
+	skillMode := fs.String("skill-mode", "bundle", "")
+	noScripts := fs.Bool("no-scripts", false, "")
 	enabled := fs.Bool("enabled", false, "")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -456,26 +460,31 @@ func cmdScheduleImport(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(text) > 512<<10 {
-		return fmt.Errorf("schedule bundle is too large (max 512 KiB)")
+	if len(text) > 2<<20 {
+		return fmt.Errorf("schedule bundle is too large (max 2 MiB)")
 	}
 	var bundle json.RawMessage
 	if err := json.Unmarshal([]byte(text), &bundle); err != nil {
 		return fmt.Errorf("invalid bundle JSON: %w", err)
 	}
 	var out struct {
-		Schedule   scheduleInfo `json:"schedule"`
-		RoleAction string       `json:"roleAction,omitempty"`
-		RoleName   string       `json:"roleName,omitempty"`
-		Warnings   []string     `json:"warnings,omitempty"`
+		Schedule         scheduleInfo `json:"schedule"`
+		RoleAction       string       `json:"roleAction,omitempty"`
+		RoleName         string       `json:"roleName,omitempty"`
+		InstalledSkills  []string     `json:"installedSkills,omitempty"`
+		ReusedSkills     []string     `json:"reusedSkills,omitempty"`
+		InstalledScripts []string     `json:"installedScripts,omitempty"`
+		Warnings         []string     `json:"warnings,omitempty"`
 	}
 	return e.do("schedule.import", map[string]any{
-		"bundle":    bundle,
-		"project":   *project,
-		"workspace": *workspace,
-		"name":      *name,
-		"roleMode":  *roleMode,
-		"enabled":   *enabled,
+		"bundle":        bundle,
+		"project":       *project,
+		"workspace":     *workspace,
+		"name":          *name,
+		"roleMode":      *roleMode,
+		"skillMode":     *skillMode,
+		"importScripts": !*noScripts,
+		"enabled":       *enabled,
 	}, &out, func() {
 		state := "paused"
 		if out.Schedule.Enabled {
@@ -484,6 +493,18 @@ func cmdScheduleImport(e *env, args []string) error {
 		fmt.Fprintf(e.out, "imported schedule %s (%s) [%s]\n", out.Schedule.ID, out.Schedule.Name, state)
 		if out.RoleAction != "" && out.RoleName != "" {
 			fmt.Fprintf(e.out, "  role: %s (%s)\n", out.RoleName, out.RoleAction)
+		}
+		if len(out.InstalledSkills) > 0 {
+			fmt.Fprintf(e.out, "  skills installed: %s\n", strings.Join(out.InstalledSkills, ", "))
+		}
+		if len(out.ReusedSkills) > 0 {
+			fmt.Fprintf(e.out, "  skills reused: %s\n", strings.Join(out.ReusedSkills, ", "))
+		}
+		if len(out.InstalledScripts) > 0 {
+			fmt.Fprintf(e.out, "  scripts installed (%d):\n", len(out.InstalledScripts))
+			for _, sp := range out.InstalledScripts {
+				fmt.Fprintf(e.out, "    - %s\n", sp)
+			}
 		}
 		for _, w := range out.Warnings {
 			fmt.Fprintf(e.out, "  warning: %s\n", w)

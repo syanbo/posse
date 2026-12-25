@@ -307,7 +307,7 @@ func TestSchedulePruneNeverDeletesUnownedWorktree(t *testing.T) {
 }
 
 func TestScheduleDesktopMethodsRegistered(t *testing.T) {
-	for _, m := range []string{"schedule.list", "schedule.show", "schedule.runs", "schedule.larkTargets", "schedule.export"} {
+	for _, m := range []string{"schedule.list", "schedule.show", "schedule.runs", "schedule.larkTargets", "schedule.exportPreview", "schedule.export"} {
 		w, ok := rpc.DesktopMethod(m)
 		if !ok || w {
 			t.Errorf("%s should be read-only desktop method, got write=%v ok=%v", m, w, ok)
@@ -1864,5 +1864,157 @@ func TestScheduleUserTakeoverRestoresTerminalUnreadAndPush(t *testing.T) {
 	d.afterAgent(s, term.AgentState{Status: agent.StatusWorking}, term.AgentState{Status: agent.StatusIdle})
 	if !s.isUnread() {
 		t.Fatalf("user manual turn after takeover must set normal terminal unread bell")
+	}
+}
+
+func TestScheduleShareBundledSkillsAndScriptsRoundTrip(t *testing.T) {
+	cur := time.Date(2026, 12, 25, 19, 30, 0, 0, time.UTC)
+	d, w, _, _ := newSchedDaemon(t, &cur)
+
+	// 准备外部脚本目录和技能目录（模拟荷光者这类强依赖 Skill + 多个脚本的真实任务）
+	extDir := t.TempDir()
+	scriptsDir := filepath.Join(extDir, "automations", "scripts")
+	skillDir := filepath.Join(extDir, "skills", "my-review")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	collectPy := filepath.Join(scriptsDir, "collect.py")
+	crossSh := filepath.Join(scriptsDir, "cross_end.sh")
+	skillMD := filepath.Join(skillDir, "SKILL.md")
+	helperMD := filepath.Join(skillDir, "rules.md")
+	secretEnv := filepath.Join(skillDir, ".env")
+
+	if err := os.WriteFile(collectPy, []byte("#!/usr/bin/env python3\nprint('COLLECT_OK')\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(crossSh, []byte("#!/bin/sh\necho CROSS_OK\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillMD, []byte("# Review Skill\nRun helper: "+crossSh+"\nRead "+helperMD+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helperMD, []byte("Rule 1: check everything.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 敏感文件 .env 绝不可被打包进分享包
+	if err := os.WriteFile(secretEnv, []byte("API_SECRET=top-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	created := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Skill Driven Review",
+		"expr":          "0 22 * * *",
+		"timezone":      "Asia/Shanghai",
+		"precheckCmd":   collectPy + " --check",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"agent":         "claude",
+		"permission":    store.SchedulePermReadOnly,
+		"prompt":        "Read " + skillMD + " and run " + collectPy + "; fallback /Users/alice/unbundled/missing.py",
+	}).(scheduleInfo)
+
+	// 1. schedule.exportPreview 应自动发现技能 my-review（2 个文件，不含 .env）和两份脚本（含 SKILL.md 二级引用的 cross_end.sh）
+	prev := call(t, d.scheduleExportPreview, map[string]any{"id": created.ID}).(scheduleExportPreviewResult)
+	if len(prev.Skills) != 1 || prev.Skills[0].ID != "my-review" || prev.Skills[0].FileCount != 2 {
+		t.Fatalf("unexpected discovered skills: %+v", prev.Skills)
+	}
+	if len(prev.Scripts) != 2 {
+		t.Fatalf("expected 2 discovered scripts (collect.py + cross_end.sh), got %+v", prev.Scripts)
+	}
+	if len(prev.UnbundledPaths) != 1 || !strings.Contains(prev.UnbundledPaths[0], "missing.py") {
+		t.Fatalf("expected unbundled missing.py path, got %+v", prev.UnbundledPaths)
+	}
+
+	// 2. schedule.export(autoAssets=true)：路径重写为占位符、绝不泄露 .env、hints 仅报未打包路径
+	bundle := call(t, d.scheduleExport, map[string]any{
+		"id":         created.ID,
+		"autoAssets": true,
+	}).(ScheduleBundle)
+	if len(bundle.Skills) != 1 || len(bundle.Scripts) != 2 {
+		t.Fatalf("expected 1 skill and 2 scripts in bundle, got skills=%d scripts=%d", len(bundle.Skills), len(bundle.Scripts))
+	}
+	rawBundle, _ := json.Marshal(bundle)
+	if strings.Contains(string(rawBundle), "top-secret") || strings.Contains(string(rawBundle), ".env") {
+		t.Fatalf("exported bundle leaked sensitive .env file")
+	}
+	if !strings.Contains(bundle.Schedule.PrecheckCmd, "{{POSSE_SCRIPT:collect.py}}") {
+		t.Fatalf("precheckCmd not rewritten to script placeholder: %q", bundle.Schedule.PrecheckCmd)
+	}
+	if !strings.Contains(bundle.Schedule.Prompt, "{{POSSE_SKILL:my-review}}/SKILL.md") || !strings.Contains(bundle.Schedule.Prompt, "{{POSSE_SCRIPT:collect.py}}") {
+		t.Fatalf("prompt not rewritten to placeholders: %q", bundle.Schedule.Prompt)
+	}
+	if bundle.Hints == nil || len(bundle.Hints.DetectedLocalPaths) != 1 || !strings.Contains(bundle.Hints.DetectedLocalPaths[0], "missing.py") {
+		t.Fatalf("hints should only report unbundled local path, got %+v", bundle.Hints)
+	}
+
+	// 3. 导入到全新目标 daemon d2：skillMode=bundle + importScripts=true
+	d2, w2, _, _ := newSchedDaemon(t, &cur)
+	res1 := call(t, d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(rawBundle),
+		"workspace": w2.ID,
+		"skillMode": "bundle",
+	}).(scheduleImportResult)
+	if len(res1.InstalledSkills) != 1 || res1.InstalledSkills[0] != "my-review" || len(res1.InstalledScripts) != 2 {
+		t.Fatalf("unexpected installed assets: %+v", res1)
+	}
+	// 落盘到 $POSSE_HOME/schedules/<newID>/{skills,scripts}，不污染目标工作区 w2.Path
+	if _, err := os.Stat(filepath.Join(w2.Path, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("bundle mode must not pollute target workspace .agents dir")
+	}
+	dstSkillMD := filepath.Join(d2.cfg.Home, "schedules", res1.Schedule.ID, "skills", "my-review", "SKILL.md")
+	dstCollect := filepath.Join(d2.cfg.Home, "schedules", res1.Schedule.ID, "scripts", "collect.py")
+	dstCross := filepath.Join(d2.cfg.Home, "schedules", res1.Schedule.ID, "scripts", "cross_end.sh")
+	skillBody, err := os.ReadFile(dstSkillMD)
+	if err != nil {
+		t.Fatalf("read installed SKILL.md: %v", err)
+	}
+	if !strings.Contains(string(skillBody), dstCross) {
+		t.Fatalf("installed SKILL.md should restore cross_end.sh path to %q, got %q", dstCross, string(skillBody))
+	}
+	if !strings.Contains(res1.Schedule.PrecheckCmd, dstCollect) || !strings.Contains(res1.Schedule.Prompt, dstSkillMD) {
+		t.Fatalf("imported schedule did not restore placeholders: precheck=%q prompt=%q", res1.Schedule.PrecheckCmd, res1.Schedule.Prompt)
+	}
+	if fi, err := os.Stat(dstCollect); err != nil || fi.Mode()&0o100 == 0 {
+		t.Fatalf("expected installed script %s to keep executable bit, err=%v mode=%v", dstCollect, err, fi)
+	}
+
+	// 4. skillMode=reuse：工作区已有 .agents/skills/my-review/SKILL.md 时直接复用本机技能
+	localSkillDir := filepath.Join(w2.Path, ".agents", "skills", "my-review")
+	if err := os.MkdirAll(localSkillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localSkillDir, "SKILL.md"), []byte("# Local Skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resReuse := call(t, d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(rawBundle),
+		"workspace": w2.ID,
+		"skillMode": "reuse",
+	}).(scheduleImportResult)
+	if len(resReuse.ReusedSkills) != 1 || resReuse.ReusedSkills[0] != "my-review" || len(resReuse.InstalledSkills) != 0 {
+		t.Fatalf("expected reuse of local workspace skill, got %+v", resReuse)
+	}
+	if !strings.Contains(resReuse.Schedule.Prompt, filepath.Join(localSkillDir, "SKILL.md")) {
+		t.Fatalf("reuse mode did not point prompt to local skill dir, got %q", resReuse.Schedule.Prompt)
+	}
+
+	// 5. 安全拦截：恶意路径穿越、敏感文件名、缺少 SKILL.md 的技能均被拒绝
+	for _, bad := range []string{
+		`{"schema":"posse.schedule.v1","version":1,"schedule":{"name":"X","expr":"0 9 * * *","agent":"claude","prompt":"p"},"scripts":[{"path":"../evil.sh","content":"echo 1"}]}`,
+		`{"schema":"posse.schedule.v1","version":1,"schedule":{"name":"X","expr":"0 9 * * *","agent":"claude","prompt":"p"},"scripts":[{"path":".env","content":"K=V"}]}`,
+		`{"schema":"posse.schedule.v1","version":1,"schedule":{"name":"X","expr":"0 9 * * *","agent":"claude","prompt":"p"},"skills":[{"name":"badskill","files":[{"path":"README.md","content":"no skill md"}]}]}`,
+	} {
+		if _, err := callErr(d2.scheduleImport, map[string]any{"bundle": json.RawMessage(bad), "workspace": w2.ID}); err == nil {
+			t.Fatalf("malicious asset bundle must be rejected: %s", bad)
+		}
+	}
+
+	// 6. 删除导入的任务应同步清理任务专属 scripts/ 与 skills/ 目录
+	call(t, d2.scheduleDelete, map[string]any{"id": res1.Schedule.ID})
+	if _, err := os.Stat(filepath.Join(d2.cfg.Home, "schedules", res1.Schedule.ID)); !os.IsNotExist(err) {
+		t.Fatalf("deleting schedule must clean up bundled assets dir")
 	}
 }

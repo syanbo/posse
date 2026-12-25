@@ -208,9 +208,11 @@ func (v *hostViews) show(id string) bool {
 	old.detachSkillRun()
 	old.unsavedSeq++
 	old.cancelConfirmation()
-	old.confirming, old.creating, old.sched.editing, old.sched.importing = false, false, false, false
+	old.confirming, old.creating, old.sched.editing, old.sched.importing, old.sched.exporting = false, false, false, false, false
 	old.sched.importGen++
-	old.sched.importRaw, old.sched.importErr = "", ""
+	old.sched.exportGen++
+	old.sched.importRaw, old.sched.importErr, old.sched.importInspectKey = "", "", ""
+	old.sched.exportPreview, old.sched.exportErr = nil, ""
 	old.confirmDo, old.confirmAltDo = nil, nil
 	old.promptDlg, old.unsaved, old.branchPop = nil, nil, nil
 	old.chatPicker = nil

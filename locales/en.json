@@ -12677,13 +12677,105 @@
   "@schedImportTrustedScriptsHint": {
     "description": "Notice shown in the schedule import preview when the source role had trusted scripts omitted from export."
   },
-  "schedImportFileTooLarge": "Selected file is too large (max 512 KiB).",
+  "schedImportFileTooLarge": "Selected file is too large (max 2 MiB).",
   "@schedImportFileTooLarge": {
     "description": "Error shown when a user selects an oversized schedule JSON file for import."
   },
   "schedImportInvalidCron": "Cron expression or timezone in the bundle is invalid.",
   "@schedImportInvalidCron": {
     "description": "Validation error shown in the schedule import preview when the cron expression or timezone cannot be parsed."
+  },
+  "schedExportTitle": "Share Schedule",
+  "@schedExportTitle": {
+    "description": "Heading of the dialog for exporting or copying a portable schedule bundle."
+  },
+  "schedExportScanning": "Scanning referenced skills and scripts…",
+  "@schedExportScanning": {
+    "description": "Loading text shown while scanning a schedule for referenced local skills and scripts."
+  },
+  "schedExportRoleIncluded": "Includes bound bot “{name}” and its SOUL.md",
+  "@schedExportRoleIncluded": {
+    "description": "Summary line indicating the schedule’s bound global bot and SOUL.md will be bundled.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedExportSkillsSection": "Referenced skills",
+  "@schedExportSkillsSection": {
+    "description": "Section heading for selecting discovered local skills to include in the share bundle."
+  },
+  "schedExportScriptsSection": "Referenced scripts",
+  "@schedExportScriptsSection": {
+    "description": "Section heading for selecting discovered local scripts to include in the share bundle."
+  },
+  "schedExportIncludeMemory": "Include cross-run memory (memory.md)",
+  "@schedExportIncludeMemory": {
+    "description": "Checkbox label to include the schedule’s cross-run memory.md in the exported bundle."
+  },
+  "schedExportAssetMeta": "{files} file(s), {size}",
+  "@schedExportAssetMeta": {
+    "description": "Compact metadata showing file count and byte size for a skill or script candidate.",
+    "placeholders": {
+      "files": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "schedExportUnbundledHint": "{count} local path(s) cannot be bundled automatically and will be flagged for the recipient.",
+  "@schedExportUnbundledHint": {
+    "description": "Notice shown when some referenced local paths cannot be packaged into the share bundle.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedExportSafetyNote": "Selected asset paths are rewritten to portable placeholders. Local IDs, Feishu targets, and trusted script allowlists are automatically stripped.",
+  "@schedExportSafetyNote": {
+    "description": "Footer helper note explaining path rewriting and redaction when sharing a schedule."
+  },
+  "schedImportSkillsLabel": "Bundled skills ({count})",
+  "@schedImportSkillsLabel": {
+    "description": "Label for choosing how to install skills bundled inside a shared schedule.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedImportSkillBundle": "Install with Schedule",
+  "@schedImportSkillBundle": {
+    "description": "Segmented option to install bundled skills into this schedule’s isolated directory."
+  },
+  "schedImportSkillReuse": "Reuse Local First",
+  "@schedImportSkillReuse": {
+    "description": "Segmented option to reuse an existing local skill with the same name or install into the schedule directory."
+  },
+  "schedImportSkillNone": "Skip Skills",
+  "@schedImportSkillNone": {
+    "description": "Segmented option to skip installing bundled skills."
+  },
+  "schedImportScriptsCheck": "Install {count} bundled script(s) into this schedule’s directory",
+  "@schedImportScriptsCheck": {
+    "description": "Checkbox label to install scripts included in a shared schedule bundle.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedImportInspectCode": "Inspect",
+  "@schedImportInspectCode": {
+    "description": "Toggle button label to expand and review the source code of a bundled script or skill file before importing."
+  },
+  "schedImportHideCode": "Hide",
+  "@schedImportHideCode": {
+    "description": "Toggle button label to collapse the source code preview of a bundled script or skill file."
   },
   "schedImportSubmit": "Import (Paused)",
   "@schedImportSubmit": {

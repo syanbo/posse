@@ -962,4 +962,69 @@ func TestScheduleSplitLayoutAndShareImportUI(t *testing.T) {
 	if a.isScheduleSuppressedTerminal(a.workspaces[0].Terminals[0]) {
 		t.Fatalf("expected terminal unsuppressed after schedule run ended and marked read")
 	}
+
+	// 6. 分享导出弹窗：展示自动扫描到的技能、脚本、记忆勾选项与复制/导出按钮
+	a.closeScheduleImportDialog()
+	a.openScheduleExportDialog(sc)
+	a.sched.exportLoading = false
+	a.sched.exportPreview = &scheduleExportPreviewResult{
+		ScheduleName: sc.Name,
+		HasRole:      true,
+		RoleName:     "Web Reviewer",
+		HasMemory:    true,
+		MemoryBytes:  512,
+		Skills: []scheduleAssetCandidate{{
+			ID: "my-review", Kind: "skill", Label: "my-review",
+			SourcePath: "/Users/alice/.agents/skills/my-review", FileCount: 2, Bytes: 2048, Selected: true,
+		}},
+		Scripts: []scheduleAssetCandidate{{
+			ID: "/Users/alice/scripts/collect.py", Kind: "script", Label: "collect.py",
+			SourcePath: "/Users/alice/scripts/collect.py", FileCount: 1, Bytes: 1024, Selected: true,
+		}},
+		UnbundledPaths: []string{"/Users/alice/missing.py"},
+	}
+	a.sched.exportSkills = map[string]bool{"my-review": true}
+	a.sched.exportScripts = map[string]bool{"/Users/alice/scripts/collect.py": true}
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText(m.SchedExportTitle()) || !tt.HasText("my-review") || !tt.HasText("collect.py") || !tt.HasText(m.SchedExportUnbundledHint(1)) {
+		t.Fatalf("export dialog missing discovered skill/script/unbundled hints")
+	}
+	if _, ok := tt.Find(m.SchedCopyBundle()); !ok {
+		t.Fatalf("export dialog missing copy button")
+	}
+	if _, ok := tt.Find(m.SchedExportFile()); !ok {
+		t.Fatalf("export dialog missing export file button")
+	}
+	a.closeScheduleExportDialog()
+
+	// 7. 导入弹窗随包技能与脚本源码审查：粘贴含 skills/scripts 的分享包，点击「查看源码」展开预览
+	a.openScheduleImportDialog()
+	a.sched.importRaw = `{
+		"schema": "posse.schedule.v1",
+		"version": 1,
+		"schedule": {
+			"name": "Self Contained",
+			"expr": "0 22 * * *",
+			"agent": "claude",
+			"permission": "readonly",
+			"prompt": "Read {{POSSE_SKILL:my-review}}/SKILL.md and run {{POSSE_SCRIPT:collect.py}}"
+		},
+		"skills": [{"name": "my-review", "files": [{"path": "SKILL.md", "content": "# My Review Skill\nDo checks."}]}],
+		"scripts": [{"path": "collect.py", "content": "#!/usr/bin/env python3\nprint('UNIQUE_SCRIPT_TOKEN')\n", "executable": true}]
+	}`
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText(m.SchedImportSkillsLabel(1)) || !tt.HasText(m.SchedImportScriptsCheck(1)) {
+		t.Fatalf("import dialog missing bundled skill/script controls")
+	}
+	if tt.HasText("UNIQUE_SCRIPT_TOKEN") {
+		t.Fatalf("script source should stay collapsed until inspected")
+	}
+	a.sched.importInspectKey = "script:collect.py"
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText("UNIQUE_SCRIPT_TOKEN") || !tt.HasText(m.SchedImportHideCode()) {
+		t.Fatalf("expected expanded script source code and hide toggle")
+	}
 }

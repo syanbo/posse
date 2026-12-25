@@ -40351,7 +40351,7 @@ func (msgs Messages) SchedImportTrustedScriptsHint() string {
 	return Catalog.Format(msgs.locale, "schedImportTrustedScriptsHint", nil)
 }
 
-// SchedImportFileTooLarge says "Selected file is too large (max 512 KiB)."
+// SchedImportFileTooLarge says "Selected file is too large (max 2 MiB)."
 // in the language the app shows.
 //
 // Error shown when a user selects an oversized schedule JSON file for
@@ -40360,7 +40360,7 @@ func SchedImportFileTooLarge() string {
 	return Catalog.Say("schedImportFileTooLarge", nil)
 }
 
-// SchedImportFileTooLarge says "Selected file is too large (max 512 KiB)."
+// SchedImportFileTooLarge says "Selected file is too large (max 2 MiB)."
 // in the language of msgs.
 //
 // Error shown when a user selects an oversized schedule JSON file for
@@ -40385,6 +40385,290 @@ func SchedImportInvalidCron() string {
 // expression or timezone cannot be parsed.
 func (msgs Messages) SchedImportInvalidCron() string {
 	return Catalog.Format(msgs.locale, "schedImportInvalidCron", nil)
+}
+
+// SchedExportTitle says "Share Schedule"
+// in the language the app shows.
+//
+// Heading of the dialog for exporting or copying a portable schedule
+// bundle.
+func SchedExportTitle() string {
+	return Catalog.Say("schedExportTitle", nil)
+}
+
+// SchedExportTitle says "Share Schedule"
+// in the language of msgs.
+//
+// Heading of the dialog for exporting or copying a portable schedule
+// bundle.
+func (msgs Messages) SchedExportTitle() string {
+	return Catalog.Format(msgs.locale, "schedExportTitle", nil)
+}
+
+// SchedExportScanning says "Scanning referenced skills and scripts…"
+// in the language the app shows.
+//
+// Loading text shown while scanning a schedule for referenced local skills
+// and scripts.
+func SchedExportScanning() string {
+	return Catalog.Say("schedExportScanning", nil)
+}
+
+// SchedExportScanning says "Scanning referenced skills and scripts…"
+// in the language of msgs.
+//
+// Loading text shown while scanning a schedule for referenced local skills
+// and scripts.
+func (msgs Messages) SchedExportScanning() string {
+	return Catalog.Format(msgs.locale, "schedExportScanning", nil)
+}
+
+// SchedExportRoleIncluded says "Includes bound bot “{name}” and its SOUL.md"
+// in the language the app shows.
+//
+// Summary line indicating the schedule’s bound global bot and SOUL.md
+// will be bundled.
+func SchedExportRoleIncluded(name string) string {
+	return Catalog.Say("schedExportRoleIncluded", map[string]any{"name": name})
+}
+
+// SchedExportRoleIncluded says "Includes bound bot “{name}” and its SOUL.md"
+// in the language of msgs.
+//
+// Summary line indicating the schedule’s bound global bot and SOUL.md
+// will be bundled.
+func (msgs Messages) SchedExportRoleIncluded(name string) string {
+	return Catalog.Format(msgs.locale, "schedExportRoleIncluded", map[string]any{"name": name})
+}
+
+// SchedExportSkillsSection says "Referenced skills"
+// in the language the app shows.
+//
+// Section heading for selecting discovered local skills to include in the
+// share bundle.
+func SchedExportSkillsSection() string {
+	return Catalog.Say("schedExportSkillsSection", nil)
+}
+
+// SchedExportSkillsSection says "Referenced skills"
+// in the language of msgs.
+//
+// Section heading for selecting discovered local skills to include in the
+// share bundle.
+func (msgs Messages) SchedExportSkillsSection() string {
+	return Catalog.Format(msgs.locale, "schedExportSkillsSection", nil)
+}
+
+// SchedExportScriptsSection says "Referenced scripts"
+// in the language the app shows.
+//
+// Section heading for selecting discovered local scripts to include in the
+// share bundle.
+func SchedExportScriptsSection() string {
+	return Catalog.Say("schedExportScriptsSection", nil)
+}
+
+// SchedExportScriptsSection says "Referenced scripts"
+// in the language of msgs.
+//
+// Section heading for selecting discovered local scripts to include in the
+// share bundle.
+func (msgs Messages) SchedExportScriptsSection() string {
+	return Catalog.Format(msgs.locale, "schedExportScriptsSection", nil)
+}
+
+// SchedExportIncludeMemory says "Include cross-run memory (memory.md)"
+// in the language the app shows.
+//
+// Checkbox label to include the schedule’s cross-run memory.md in the
+// exported bundle.
+func SchedExportIncludeMemory() string {
+	return Catalog.Say("schedExportIncludeMemory", nil)
+}
+
+// SchedExportIncludeMemory says "Include cross-run memory (memory.md)"
+// in the language of msgs.
+//
+// Checkbox label to include the schedule’s cross-run memory.md in the
+// exported bundle.
+func (msgs Messages) SchedExportIncludeMemory() string {
+	return Catalog.Format(msgs.locale, "schedExportIncludeMemory", nil)
+}
+
+// SchedExportAssetMeta says "{files} file(s), {size}"
+// in the language the app shows.
+//
+// Compact metadata showing file count and byte size for a skill or script
+// candidate.
+func SchedExportAssetMeta(files int, size string) string {
+	return Catalog.Say("schedExportAssetMeta", map[string]any{"files": files, "size": size})
+}
+
+// SchedExportAssetMeta says "{files} file(s), {size}"
+// in the language of msgs.
+//
+// Compact metadata showing file count and byte size for a skill or script
+// candidate.
+func (msgs Messages) SchedExportAssetMeta(files int, size string) string {
+	return Catalog.Format(msgs.locale, "schedExportAssetMeta", map[string]any{"files": files, "size": size})
+}
+
+// SchedExportUnbundledHint says "{count} local path(s) cannot be bundled automatically and will be flagged for the recipient."
+// in the language the app shows.
+//
+// Notice shown when some referenced local paths cannot be packaged into the
+// share bundle.
+func SchedExportUnbundledHint(count int) string {
+	return Catalog.Say("schedExportUnbundledHint", map[string]any{"count": count})
+}
+
+// SchedExportUnbundledHint says "{count} local path(s) cannot be bundled automatically and will be flagged for the recipient."
+// in the language of msgs.
+//
+// Notice shown when some referenced local paths cannot be packaged into the
+// share bundle.
+func (msgs Messages) SchedExportUnbundledHint(count int) string {
+	return Catalog.Format(msgs.locale, "schedExportUnbundledHint", map[string]any{"count": count})
+}
+
+// SchedExportSafetyNote says "Selected asset paths are rewritten to portable placeholders. Local IDs, Feishu targets, and trusted script allowlists…"
+// in the language the app shows.
+//
+// Footer helper note explaining path rewriting and redaction when sharing a
+// schedule.
+func SchedExportSafetyNote() string {
+	return Catalog.Say("schedExportSafetyNote", nil)
+}
+
+// SchedExportSafetyNote says "Selected asset paths are rewritten to portable placeholders. Local IDs, Feishu targets, and trusted script allowlists…"
+// in the language of msgs.
+//
+// Footer helper note explaining path rewriting and redaction when sharing a
+// schedule.
+func (msgs Messages) SchedExportSafetyNote() string {
+	return Catalog.Format(msgs.locale, "schedExportSafetyNote", nil)
+}
+
+// SchedImportSkillsLabel says "Bundled skills ({count})"
+// in the language the app shows.
+//
+// Label for choosing how to install skills bundled inside a shared
+// schedule.
+func SchedImportSkillsLabel(count int) string {
+	return Catalog.Say("schedImportSkillsLabel", map[string]any{"count": count})
+}
+
+// SchedImportSkillsLabel says "Bundled skills ({count})"
+// in the language of msgs.
+//
+// Label for choosing how to install skills bundled inside a shared
+// schedule.
+func (msgs Messages) SchedImportSkillsLabel(count int) string {
+	return Catalog.Format(msgs.locale, "schedImportSkillsLabel", map[string]any{"count": count})
+}
+
+// SchedImportSkillBundle says "Install with Schedule"
+// in the language the app shows.
+//
+// Segmented option to install bundled skills into this schedule’s
+// isolated directory.
+func SchedImportSkillBundle() string {
+	return Catalog.Say("schedImportSkillBundle", nil)
+}
+
+// SchedImportSkillBundle says "Install with Schedule"
+// in the language of msgs.
+//
+// Segmented option to install bundled skills into this schedule’s
+// isolated directory.
+func (msgs Messages) SchedImportSkillBundle() string {
+	return Catalog.Format(msgs.locale, "schedImportSkillBundle", nil)
+}
+
+// SchedImportSkillReuse says "Reuse Local First"
+// in the language the app shows.
+//
+// Segmented option to reuse an existing local skill with the same name or
+// install into the schedule directory.
+func SchedImportSkillReuse() string {
+	return Catalog.Say("schedImportSkillReuse", nil)
+}
+
+// SchedImportSkillReuse says "Reuse Local First"
+// in the language of msgs.
+//
+// Segmented option to reuse an existing local skill with the same name or
+// install into the schedule directory.
+func (msgs Messages) SchedImportSkillReuse() string {
+	return Catalog.Format(msgs.locale, "schedImportSkillReuse", nil)
+}
+
+// SchedImportSkillNone says "Skip Skills"
+// in the language the app shows.
+//
+// Segmented option to skip installing bundled skills.
+func SchedImportSkillNone() string {
+	return Catalog.Say("schedImportSkillNone", nil)
+}
+
+// SchedImportSkillNone says "Skip Skills"
+// in the language of msgs.
+//
+// Segmented option to skip installing bundled skills.
+func (msgs Messages) SchedImportSkillNone() string {
+	return Catalog.Format(msgs.locale, "schedImportSkillNone", nil)
+}
+
+// SchedImportScriptsCheck says "Install {count} bundled script(s) into this schedule’s directory"
+// in the language the app shows.
+//
+// Checkbox label to install scripts included in a shared schedule bundle.
+func SchedImportScriptsCheck(count int) string {
+	return Catalog.Say("schedImportScriptsCheck", map[string]any{"count": count})
+}
+
+// SchedImportScriptsCheck says "Install {count} bundled script(s) into this schedule’s directory"
+// in the language of msgs.
+//
+// Checkbox label to install scripts included in a shared schedule bundle.
+func (msgs Messages) SchedImportScriptsCheck(count int) string {
+	return Catalog.Format(msgs.locale, "schedImportScriptsCheck", map[string]any{"count": count})
+}
+
+// SchedImportInspectCode says "Inspect"
+// in the language the app shows.
+//
+// Toggle button label to expand and review the source code of a bundled
+// script or skill file before importing.
+func SchedImportInspectCode() string {
+	return Catalog.Say("schedImportInspectCode", nil)
+}
+
+// SchedImportInspectCode says "Inspect"
+// in the language of msgs.
+//
+// Toggle button label to expand and review the source code of a bundled
+// script or skill file before importing.
+func (msgs Messages) SchedImportInspectCode() string {
+	return Catalog.Format(msgs.locale, "schedImportInspectCode", nil)
+}
+
+// SchedImportHideCode says "Hide"
+// in the language the app shows.
+//
+// Toggle button label to collapse the source code preview of a bundled
+// script or skill file.
+func SchedImportHideCode() string {
+	return Catalog.Say("schedImportHideCode", nil)
+}
+
+// SchedImportHideCode says "Hide"
+// in the language of msgs.
+//
+// Toggle button label to collapse the source code preview of a bundled
+// script or skill file.
+func (msgs Messages) SchedImportHideCode() string {
+	return Catalog.Format(msgs.locale, "schedImportHideCode", nil)
 }
 
 // SchedImportSubmit says "Import (Paused)"

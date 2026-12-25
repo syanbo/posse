@@ -47,7 +47,7 @@ const (
 func DesktopMethod(method string) (write, allowed bool) {
 	switch method {
 	case "daemon.info", "daemon.status", "daemon.memory", "server.autostart.status", "mobile.devices", "relay.status", "tailscale.status", "project.list", "workspace.list", "workspace.show", "workspace.current", "workspace.diff", "usage.get", "agent.models",
-		"terminal.list", "terminal.show", "terminal.read", "terminal.wait", "terminal.cheatsheet", "terminal.turnSnapshots", "task.list", "task.show", "schedule.list", "schedule.show", "schedule.runs", "schedule.export", "schedule.larkTargets", "git.trace", "git.discover", "git.status", "git.branches", "git.file", "git.blobRange", "git.log", "git.commitFiles", "git.blame", "git.compare", "git.worktreeCompare", "git.pushPreview", "git.divergence", "git.remotesContaining",
+		"terminal.list", "terminal.show", "terminal.read", "terminal.wait", "terminal.cheatsheet", "terminal.turnSnapshots", "task.list", "task.show", "schedule.list", "schedule.show", "schedule.runs", "schedule.exportPreview", "schedule.export", "schedule.larkTargets", "git.trace", "git.discover", "git.status", "git.branches", "git.file", "git.blobRange", "git.log", "git.commitFiles", "git.blame", "git.compare", "git.worktreeCompare", "git.pushPreview", "git.divergence", "git.remotesContaining",
 		"history.list", "history.search", "history.show", "session.tools", "media.list", "media.path", "files.entry", "files.version", "files.stat", "files.readDirs", "files.readRange", "files.resourceRange", "files.resourceVersion", "files.list", "files.search", "files.symbols", "files.definition",
 		"plugin.list", "plugin.dump", "plugin.doctor", "plugin.scripts", "plugin.devices",
 		"desk.status", "desk.watch.windows", "direct.identity", "wol.info":
