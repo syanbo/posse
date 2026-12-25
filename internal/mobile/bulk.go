@@ -81,7 +81,7 @@ func (c *conn) sendBlobs(m map[string]any, prefix string, blobs map[string]uint3
 			}
 			bid := c.nextBlob.Add(1)
 			for off := 0; off < len(v); off += bulkChunk {
-				if err := c.sendBinary(bulkFrame(opBlobChunk, bid, v[off:min(off+bulkChunk, len(v))])); err != nil {
+				if err := c.sendBinaryRaw(bulkFrame(opBlobChunk, bid, v[off:min(off+bulkChunk, len(v))])); err != nil {
 					return err
 				}
 			}

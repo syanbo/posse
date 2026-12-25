@@ -1,8 +1,18 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/protocol/e2ee.dart';
+
+Uint8List _hex(String text) {
+  if (text.isEmpty) return Uint8List(0);
+  final out = Uint8List(text.length ~/ 2);
+  for (var i = 0; i < out.length; i++) {
+    out[i] = int.parse(text.substring(i * 2, i * 2 + 2), radix: 16);
+  }
+  return out;
+}
 
 void main() {
   test('transcript vector matches the Go fixture', () {
@@ -313,5 +323,165 @@ void main() {
           phone.openMessage(next, binary: false, direction: dirDesktopToMobile),
       throwsA(isA<E2eeException>()),
     );
+  });
+
+  test('shared deflate golden vectors match Go byte-for-byte', () {
+    final file = File('../testdata/mobile/deflate_vectors.json');
+    expect(file.existsSync(), isTrue, reason: '缺少共享黄金向量 ${file.path}');
+    final doc = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    expect(doc['capability'], 'posse.deflate.v1');
+
+    final sessMap = doc['session'] as Map<String, dynamic>;
+    final recvKey = _hex(sessMap['recv_key_hex'] as String);
+    final sendKey = _hex(sessMap['send_key_hex'] as String);
+    final sessionId = _hex(sessMap['id_hex'] as String);
+
+    E2eeSession makeDesk(int counter) => E2eeSession(
+      recvKey: recvKey,
+      sendKey: sendKey,
+      id: sessionId,
+      transcriptHash: Uint8List(32),
+    )
+      ..sendN = counter
+      ..recvN = counter;
+
+    for (final raw in doc['valid'] as List<dynamic>) {
+      final tc = raw as Map<String, dynamic>;
+      final name = tc['name'] as String;
+      final counter = tc['counter'] as int;
+      final baseKind = tc['base_kind'] as int;
+      final wireKind = tc['wire_kind'] as int;
+      final plain = Uint8List.fromList(base64Decode(tc['plain_b64'] as String));
+      final wirePayload = Uint8List.fromList(
+        base64Decode(tc['wire_payload_b64'] as String),
+      );
+      final wantFrame = Uint8List.fromList(
+        base64Decode(tc['frame_b64'] as String),
+      );
+
+      final desk = makeDesk(counter);
+      final gotFrame = desk.seal(
+        wirePayload,
+        direction: dirDesktopToMobile,
+        kind: wireKind,
+      );
+      expect(gotFrame, equals(wantFrame), reason: 'seal mismatch: $name');
+
+      final phone = makeDesk(counter).asPhone()..recvN = counter;
+      final (gotKind, gotPlain) = phone.openMessage(
+        wantFrame,
+        binary: true,
+        direction: dirDesktopToMobile,
+      );
+      expect(gotKind, baseKind, reason: 'logical kind mismatch: $name');
+      expect(gotPlain, equals(plain), reason: 'plain mismatch: $name');
+      expect(phone.recvN, counter + 1, reason: 'recvN mismatch: $name');
+    }
+
+    for (final raw in doc['reject'] as List<dynamic>) {
+      final tc = raw as Map<String, dynamic>;
+      final name = tc['name'] as String;
+      final dir = tc['dir'] as int;
+      final counter = tc['counter'] as int;
+      final frame = Uint8List.fromList(base64Decode(tc['frame_b64'] as String));
+      final reason = tc['reason'] as String;
+      final advances = tc['advances_recv_n'] as bool;
+
+      if (dir == dirDesktopToMobile) {
+        final phone = makeDesk(counter).asPhone()..recvN = counter;
+        if (reason == 'aead_failed') {
+          expect(
+            () => phone.openMessage(
+              frame,
+              binary: true,
+              direction: dirDesktopToMobile,
+            ),
+            throwsA(
+              isA<E2eeException>().having(
+                (e) => e is E2eeInflateException,
+                'isInflate',
+                isFalse,
+              ),
+            ),
+            reason: name,
+          );
+        } else {
+          expect(
+            () => phone.openMessage(
+              frame,
+              binary: true,
+              direction: dirDesktopToMobile,
+            ),
+            throwsA(isA<E2eeInflateException>()),
+            reason: name,
+          );
+        }
+        expect(
+          phone.recvN,
+          advances ? counter + 1 : counter,
+          reason: 'recvN after $name',
+        );
+      } else {
+        final desk = makeDesk(counter);
+        expect(
+          () => desk.openMessage(
+            frame,
+            binary: true,
+            direction: dirMobileToDesktop,
+          ),
+          throwsA(
+            isA<E2eeException>().having(
+              (e) => e is E2eeInflateException,
+              'isInflate',
+              isFalse,
+            ),
+          ),
+          reason: name,
+        );
+        expect(desk.recvN, counter, reason: 'recvN after $name');
+      }
+    }
+  });
+
+  test('inflateRawBounded enforces exact byte cap and rejects empty/bad input', () {
+    final exact = Uint8List(4096);
+    final exactComp = Uint8List.fromList(ZLibEncoder(raw: true).convert(exact));
+    expect(
+      inflateRawBounded(exactComp, maxBytes: 4096),
+      equals(exact),
+    );
+    expect(
+      () => inflateRawBounded(exactComp, maxBytes: 4095),
+      throwsA(isA<E2eeInflateException>()),
+    );
+    expect(
+      () => inflateRawBounded(Uint8List(0)),
+      throwsA(isA<E2eeInflateException>()),
+    );
+
+    // 非法 wireKind（非 0x00/0x01/0x80/0x81）在验签前即拒绝，不推进计数器。
+    final host = E2eeSession(
+      recvKey: repeated(1, 32),
+      sendKey: repeated(2, 32),
+      id: repeated(9, 32),
+      transcriptHash: Uint8List(32),
+    );
+    final phone = host.asPhone();
+    for (final badKind in [0x02, 0x40, 0x82, 0xc0]) {
+      final frame = host.seal(
+        Uint8List.fromList([0x03, 0x00]),
+        direction: dirDesktopToMobile,
+        kind: badKind,
+      );
+      expect(
+        () => phone.openMessage(
+          frame,
+          binary: true,
+          direction: dirDesktopToMobile,
+        ),
+        throwsA(isA<E2eeException>()),
+      );
+      expect(phone.recvN, 0);
+    }
   });
 }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -13,6 +14,12 @@ const dirMobileToDesktop = 0;
 const dirDesktopToMobile = 1;
 const kindText = 0;
 const kindBinary = 1;
+
+/// 帧首字节高位：置位表示负载在加密前经过 raw RFC 1951 deflate 压缩（仅电脑 → 手机方向）。
+const kindFlagDeflate = 0x80;
+
+/// 单帧 raw deflate 解压硬上限（8 MiB，与服务端 mquic.MaxMessage 对齐），防止解压炸弹耗尽内存。
+const maxInflatedBytes = 8 * 1024 * 1024;
 
 const payloadKinds = ['text', 'binary'];
 
@@ -31,6 +38,12 @@ class E2eeException implements Exception {
 class HostTooOld extends E2eeException {
   HostTooOld()
     : super('the computer rejected the handshake: Posse there is too old');
+}
+
+/// AEAD 验签通过（计数器已推进）后 raw deflate 解压损坏或超出 [maxInflatedBytes] 上限。
+/// 调用方必须立即断开连接，避免计数器失步或被恶意解压炸弹持续消耗内存。
+class E2eeInflateException extends E2eeException {
+  E2eeInflateException(super.message);
 }
 
 class HelloContext {
@@ -160,19 +173,72 @@ class E2eeSession {
     return plain;
   }
 
-  /// 解开收到的一帧，返回它的 kind（[kindText] 是 JSON）和明文；只收二进制帧。
+  /// 解开收到的一帧，返回剥离压缩标志后的逻辑 kind（[kindText] 是 JSON）和明文；只收二进制帧。
   (int, Uint8List) openMessage(
     Uint8List bytes, {
     required bool binary,
     required int direction,
   }) {
     if (!binary || bytes.isEmpty) throw E2eeException('bad frame');
-    final kind = bytes[0];
+    final wireKind = bytes[0];
+    final compressed = (wireKind & kindFlagDeflate) != 0;
+    final kind = wireKind & 0x7f;
     if (kind != kindText && kind != kindBinary) {
       throw E2eeException('bad frame');
     }
-    return (kind, open(bytes, direction: direction, kind: kind));
+    // 仅允许电脑 → 手机方向携带压缩标志；反向收到一律拒收且不推进计数器。
+    if (compressed && direction != dirDesktopToMobile) {
+      throw E2eeException('bad frame');
+    }
+    final plain = open(bytes, direction: direction, kind: wireKind);
+    if (!compressed) return (kind, plain);
+    return (kind, inflateRawBounded(plain));
   }
+}
+
+class _BoundedBytesSink implements Sink<List<int>> {
+  _BoundedBytesSink(this.maxBytes);
+
+  final int maxBytes;
+  final BytesBuilder _builder = BytesBuilder(copy: false);
+  int _total = 0;
+
+  @override
+  void add(List<int> chunk) {
+    _total += chunk.length;
+    if (_total > maxBytes) {
+      throw E2eeInflateException(
+        'inflated payload exceeds limit ($maxBytes bytes)',
+      );
+    }
+    _builder.add(chunk);
+  }
+
+  @override
+  void close() {}
+
+  Uint8List takeBytes() => _builder.takeBytes();
+}
+
+/// 解压 raw RFC 1951 deflate 负载，展开体积超过 [maxBytes] 时立即中断并抛出 [E2eeInflateException]。
+Uint8List inflateRawBounded(
+  Uint8List compressed, {
+  int maxBytes = maxInflatedBytes,
+}) {
+  if (compressed.isEmpty) {
+    throw E2eeInflateException('empty raw deflate stream');
+  }
+  final output = _BoundedBytesSink(maxBytes);
+  final input = ZLibDecoder(raw: true).startChunkedConversion(output);
+  try {
+    input.add(compressed);
+    input.close();
+  } on E2eeInflateException {
+    rethrow;
+  } catch (error) {
+    throw E2eeInflateException('invalid raw deflate stream: $error');
+  }
+  return output.takeBytes();
 }
 
 class KeyPair {

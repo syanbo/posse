@@ -31,6 +31,7 @@ const posseCapabilities = [
   'posse.models.v1',
   'posse.chat.v1',
   'posse.cheatsheet.v1',
+  'posse.deflate.v1',
 ];
 
 /// 大块数据的二进制帧（电脑的 internal/mobile/bulk.go）：u8 0x62、u8 版本 1、u8 操作、u8 0、
@@ -392,6 +393,10 @@ class PhoneRpc {
         }
         final decoded = _jsonUtf8.convert(plain);
         if (decoded is Map) _dispatch(decoded.cast<String, Object?>());
+      } on E2eeInflateException {
+        // AEAD 已通过但压缩流损坏或触达解压上限：立即断开重连，防止状态失步或继续消费炸弹帧。
+        _lost();
+        return;
       } catch (_) {
         if (++_bad >= 5) {
           _lost();

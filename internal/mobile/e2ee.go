@@ -78,6 +78,9 @@ const (
 	dirDesktopToMobile = 1
 	kindText           = 0
 	kindBinary         = 1
+	// kindFlagDeflate 置位表示负载在 secretbox 加密前经过 raw RFC 1951 deflate 压缩；
+	// 仅在协商 posse.deflate.v1 后用于电脑 → 手机方向，raw[0] 完整参与 nonce[14] 认证。
+	kindFlagDeflate = 0x80
 )
 
 // exactKeys 检查 JSON 对象的键恰好是 keys：手机对 ready 做同样严格的检查，这里对 hello 也照办。
@@ -272,6 +275,7 @@ func (s *session) openMessage(typ websocket.MessageType, raw []byte) (byte, []by
 		return 0, nil, errFrame
 	}
 	kind := raw[0]
+	// 手机 → 电脑方向禁用压缩，高位非零一律拒绝且不推进计数器。
 	if kind != kindText && kind != kindBinary {
 		return 0, nil, errFrame
 	}

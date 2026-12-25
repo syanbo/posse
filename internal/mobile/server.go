@@ -64,6 +64,7 @@ type Server struct {
 	maxUnauthConns int // 测试可覆盖；<= 0 时使用 defaultMaxUnauthConns
 
 	closing             atomic.Bool
+	disableDeflate      atomic.Bool // 测试与灰度回退开关：为 true 时不发送压缩帧
 	ticketStop          chan struct{}
 	ticketSweepOnce     sync.Once
 	ticketStopOnce      sync.Once
@@ -788,18 +789,27 @@ func (c *conn) handshake() error {
 	return c.sendJSON(map[string]any{"type": "e2ee_authenticated", "v": 2, "transcriptHashB64": th})
 }
 
-// sendJSON 加密一条 JSON 消息发给手机。
+// sendJSON 加密一条 JSON 消息发给手机；压缩在发送锁外执行，避免大快照阻塞心跳与按键回显。
 func (c *conn) sendJSON(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
+	kind, payload := prepareDesktopFrame(b, kindText, c.deflateEnabled())
 	return c.write(func() (websocket.MessageType, []byte) {
-		return websocket.MessageBinary, c.sess.seal(b, kindText)
+		return websocket.MessageBinary, c.sess.seal(payload, kind)
 	})
 }
 
 func (c *conn) sendBinary(p []byte) error {
+	kind, payload := prepareDesktopFrame(p, kindBinary, c.deflateEnabled())
+	return c.write(func() (websocket.MessageType, []byte) {
+		return websocket.MessageBinary, c.sess.seal(payload, kind)
+	})
+}
+
+// sendBinaryRaw 以未压缩二进制帧发送（如已压缩媒体 opBlobChunk），跳过 deflate 尝试。
+func (c *conn) sendBinaryRaw(p []byte) error {
 	return c.write(func() (websocket.MessageType, []byte) {
 		return websocket.MessageBinary, c.sess.seal(p, kindBinary)
 	})
