@@ -1392,9 +1392,6 @@ func (d *Daemon) workerGone(terminalID, reason string) {
 	}
 }
 
-// deliverSubmitDelay 是注入文本与发送回车之间的间隔，避免 TUI 将两者并作同一粘贴块而不提交。
-const deliverSubmitDelay = 150 * time.Millisecond
-
 type nudgeBatch struct {
 	text          string
 	ids           []string
@@ -1435,17 +1432,17 @@ func (d *Daemon) deliver(terminalID string) {
 	if !d.canSubmitDeliveredNudge(terminalID, s, runGen, prevInterrupt, prevSoftStop, batch.workerTaskIDs) {
 		return
 	}
-	payload := []byte(batch.text)
-	if batch.isNative {
-		payload = pasteNativeText(batch.text, s.BracketedPaste())
-	}
+	policy := agent.SendPolicyFor(name)
+	payload := policy.EncodeText(batch.text, s.BracketedPaste())
 	if err := s.Inject(payload); err != nil {
 		d.store.UnmarkNudged(batch.ids)
 		return
 	}
 	// 和 terminal send 一样：回车与文本分开到达，TUI 才会当作提交；
 	// 睡眠后必须复核终端、软停/中断标记与目标任务仍为 running，防止软停保活场景把已停轮次草稿重新提交。
-	time.Sleep(deliverSubmitDelay)
+	if delay := policy.EnterDelayFor(batch.text, agent.SendNudge); delay > 0 {
+		time.Sleep(delay)
+	}
 	if !d.canSubmitDeliveredNudge(terminalID, s, runGen, prevInterrupt, prevSoftStop, batch.workerTaskIDs) {
 		return
 	}

@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -207,7 +206,7 @@ func (a *app) focusTermMenuView(v *termView, wsID string) {
 }
 
 // applyTermSelection 将终端选中文本经清理与粘贴规则处理后填入当前终端；send 为真时额外发回车提交。
-// 直接走 terminal.Paste 以避免改写系统剪贴板；窗口态下延迟 120ms 发回车，避免 TUI 的括号粘贴吞掉回车。
+// 直接走 terminal.Paste 以避免改写系统剪贴板；窗口态下按统一发送策略延迟发回车，避免 TUI 的括号粘贴吞掉回车。
 func (a *app) applyTermSelection(lm locales.Messages, v *termView, st termMenuState, rawClean string, send bool) {
 	if rawClean == "" {
 		return
@@ -222,43 +221,36 @@ func (a *app) applyTermSelection(lm locales.Messages, v *termView, st termMenuSt
 	}
 	hadTerm := st.term != nil
 	var wantGen int64
+	var agentName string
 	if st.term != nil {
 		wantGen = st.term.RunGen
+		agentName = st.term.Agent
 	}
 	if !a.canWriteTermSelection(lm, req, v, termID, wantGen, hadTerm, send) {
 		return
 	}
-	// 快照未携带运行代次时补取最新代次，供延迟发送回车前复核。
+	// 快照未携带运行代次或最新 Agent 身份时补取最新值，供延迟发送回车前复核。
 	if termID != "" {
 		if _, liveTerm := a.findTerminal(termID); liveTerm != nil {
 			hadTerm = true
 			if wantGen == 0 {
 				wantGen = liveTerm.RunGen
 			}
+			agentName = liveTerm.Agent
 		}
 	}
 	pasteText := prepareSnippetPasteText(v, rawClean)
 	if pasteText == "" {
 		return
 	}
-	v.term.Paste(pasteText)
 	wsID := ""
 	if st.w != nil {
 		wsID = st.w.ID
 	}
-	a.focusTermMenuView(v, wsID)
-	if !send {
-		return
-	}
-	if ui.InWindow() {
-		afterUI(120*time.Millisecond, func() {
-			if a.canWriteTermSelection(lm, req, v, termID, wantGen, hadTerm, true) {
-				v.term.Send([]byte("\r"))
-			}
-		})
-		return
-	}
-	v.term.Send([]byte("\r"))
+	a.pasteAndSubmitTermView(v, agentName, pasteText, agent.SendInput, send,
+		func() { a.focusTermMenuView(v, wsID) },
+		func() bool { return a.canWriteTermSelection(lm, req, v, termID, wantGen, hadTerm, true) },
+	)
 }
 
 // writeClipboard 写剪贴板：菜单的回调里拿不到 ui.Context。

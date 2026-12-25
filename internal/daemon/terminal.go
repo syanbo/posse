@@ -927,10 +927,11 @@ func (d *Daemon) terminalRead(ctx context.Context, raw json.RawMessage) (any, er
 }
 
 type terminalSendParams struct {
-	Terminal string   `json:"terminal"`
-	Text     string   `json:"text"`
-	Enter    bool     `json:"enter"`
-	Keys     []string `json:"keys"`
+	Terminal  string   `json:"terminal"`
+	Text      string   `json:"text"`
+	Enter     bool     `json:"enter"`
+	Keys      []string `json:"keys"`
+	RequestID string   `json:"requestId,omitempty"`
 }
 
 var keyBytes = map[string]string{
@@ -953,6 +954,10 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	reqID := strings.TrimSpace(p.RequestID)
+	if len(reqID) > agent.MaxSendRequestIDLen {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "requestId too long")
+	}
 	s, err := d.sessionForRequest(ctx, p.Terminal)
 	if err != nil {
 		return nil, err
@@ -972,8 +977,25 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 		}
 		keys = append(keys, b)
 	}
+	var claim *agent.SendDedupClaim
+	if reqID != "" {
+		var hit bool
+		claim, _, hit, err = d.sendDedup.Begin(ctx, s.ID, reqID)
+		if err != nil {
+			return nil, err
+		}
+		if hit {
+			return map[string]any{"terminal": s.ID, "sent": true, "deduplicated": true}, nil
+		}
+		defer claim.Abort()
+	}
+	agentName := s.agentName()
+	if agentName == "" && p.Text != "" && s.BracketedPaste() {
+		agentName = d.foreground(s)
+	}
+	policy := agent.SendPolicyFor(agentName)
 	if p.Text != "" {
-		payload := pasteNativeText(p.Text, s.BracketedPaste())
+		payload := policy.EncodeText(p.Text, s.BracketedPaste())
 		if err := s.Send(payload); err != nil {
 			return nil, err
 		}
@@ -981,8 +1003,9 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 	}
 	if p.Enter {
 		if p.Text != "" {
-			// TUI 会把与文本同批到达的回车当成粘贴内容，分开发送才算提交
-			time.Sleep(120 * time.Millisecond)
+			if delay := policy.EnterDelayFor(p.Text, agent.SendInput); delay > 0 {
+				time.Sleep(delay)
+			}
 		}
 		keys = append(keys, "\r")
 	}
@@ -991,6 +1014,9 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 			return nil, err
 		}
 		d.noteTerminalUserInput(s, []byte(k))
+	}
+	if claim != nil {
+		claim.Commit(true)
 	}
 	if p.Text != "" || p.Enter || len(keys) > 0 {
 		d.markScheduleRunReadByWorker(s.ID)

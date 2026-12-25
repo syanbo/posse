@@ -193,24 +193,23 @@ func (a *app) canMountSkillTarget(ti terminalInfo) bool {
 	return a.isOpenTab(ti) || (!a.remoteHost() && isHiddenDiscWorker(ti)) || a.activeDiscTermView(ti.ID) != nil
 }
 
-// sendSkillCommandToView 通过已接入的 termView 粘贴文本并间隔 120ms 回车提交：
+// sendSkillCommandToView 通过已接入的 termView 按统一发送策略粘贴技能命令并延迟回车提交：
 // 与 daemon terminal.send 一致，避免 TUI 把紧随粘贴后的回车吞成换行或留在补全态。
 func (a *app) sendSkillCommandToView(tv *termView, cmd string) bool {
 	r := a.request()
 	if !a.skillTargetViewLive(tv) || tv.term == nil || tv.term.ReadOnly() || !r.mayWrite() {
 		return false
 	}
-	tv.term.Paste(cmd)
-	a.focusSkillTargetView(tv)
-	if ui.InWindow() {
-		afterUI(120*time.Millisecond, func() {
-			if a.skillTargetViewLive(tv) && tv.term != nil && !tv.term.ReadOnly() && r.canWrite() {
-				tv.term.Send([]byte("\r"))
-			}
-		})
-	} else {
-		tv.term.Send([]byte("\r"))
+	agentName := ""
+	if tv.id != "" {
+		if _, ti := a.findTerminal(tv.id); ti != nil {
+			agentName = ti.Agent
+		}
 	}
+	a.pasteAndSubmitTermView(tv, agentName, cmd, agent.SendSlashCommand, true,
+		func() { a.focusSkillTargetView(tv) },
+		func() bool { return a.skillTargetViewLive(tv) && tv.term != nil && !tv.term.ReadOnly() && r.canWrite() },
+	)
 	return true
 }
 
@@ -240,17 +239,10 @@ func (a *app) sendAgentSkillToView(r appRequest, tv *termView, termID, wantAgent
 	if !r.mayWrite() || !a.canCommitSkillEnter(r, tv, termID, wantAgent, wantGen, m) {
 		return false
 	}
-	tv.term.Paste(cmd)
-	a.focusSkillTargetView(tv)
-	if ui.InWindow() {
-		afterUI(120*time.Millisecond, func() {
-			if a.canCommitSkillEnter(r, tv, termID, wantAgent, wantGen, m) {
-				tv.term.Send([]byte("\r"))
-			}
-		})
-	} else {
-		tv.term.Send([]byte("\r"))
-	}
+	a.pasteAndSubmitTermView(tv, wantAgent, cmd, agent.SendSlashCommand, true,
+		func() { a.focusSkillTargetView(tv) },
+		func() bool { return a.canCommitSkillEnter(r, tv, termID, wantAgent, wantGen, m) },
+	)
 	return true
 }
 

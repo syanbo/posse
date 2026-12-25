@@ -47,6 +47,10 @@ type fakeHost struct {
 	// renameFn / restartFn 可选回调，供测试校验 terminal.rename / terminal.restart 参数与错误透传。
 	renameFn  func(id, name string) error
 	restartFn func(ctx context.Context, id string) error
+	// agents 覆盖指定终端上报给手机端发送策略的 Agent 名；未设置时沿用默认 "claude"。
+	agents map[string]string
+	// customTerms 允许单测注入自定义 host.Terminal（如捕获原始写入字节）。
+	customTerms map[string]host.Terminal
 }
 
 func (h *fakeHost) Desk(ctx context.Context, req DeskRequest, notify func(DeskEvent)) (DeskReady, error) {
@@ -103,10 +107,27 @@ func (h *fakeHost) State() State {
 func (h *fakeHost) Terminal(id string) host.Terminal {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if t, ok := h.customTerms[id]; ok {
+		return t
+	}
 	if t, ok := h.terms[id]; ok {
 		return host.Wrap(t)
 	}
 	return nil
+}
+
+func (h *fakeHost) TerminalAgent(id string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.agents != nil {
+		if ag, ok := h.agents[id]; ok {
+			return ag
+		}
+	}
+	if _, ok := h.terms[id]; ok {
+		return "claude"
+	}
+	return ""
 }
 
 func (h *fakeHost) TerminalSessionID(id string) string {
@@ -985,5 +1006,120 @@ func TestTerminalRenameAndRestartRPC(t *testing.T) {
 	busyResp := p.next(p.call("terminal.restart", map[string]any{"terminal": "busy"}))
 	if errObj, _ := busyResp["error"].(map[string]any); errObj == nil || errObj["code"] != rpc.CodeBusy {
 		t.Fatalf("expected busy, got %+v", busyResp)
+	}
+}
+
+type captureMobileTerm struct {
+	host.Terminal
+	mu         sync.Mutex
+	bracketed  bool
+	sessionID  string
+	writes     [][]byte
+	writeTimes []time.Time
+}
+
+func (c *captureMobileTerm) Running() bool        { return true }
+func (c *captureMobileTerm) BracketedPaste() bool { return c.bracketed }
+func (c *captureMobileTerm) Agent() host.AgentState {
+	return host.AgentState{SessionID: c.sessionID}
+}
+func (c *captureMobileTerm) Send(data []byte) error {
+	c.mu.Lock()
+	c.writes = append(c.writes, append([]byte(nil), data...))
+	c.writeTimes = append(c.writeTimes, time.Now())
+	c.mu.Unlock()
+	return nil
+}
+func (c *captureMobileTerm) snapshot() ([][]byte, []time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ws := make([][]byte, len(c.writes))
+	copy(ws, c.writes)
+	ts := make([]time.Time, len(c.writeTimes))
+	copy(ts, c.writeTimes)
+	return ws, ts
+}
+
+func TestMobileTerminalSendDedupAndAgentPolicy(t *testing.T) {
+	codexTerm := &captureMobileTerm{bracketed: true, sessionID: "sess-1"}
+	shellTerm := &captureMobileTerm{bracketed: true}
+	h := &fakeHost{
+		terms: map[string]*term.Terminal{},
+		customTerms: map[string]host.Terminal{
+			"t_codex": codexTerm,
+			"t_shell": shellTerm,
+		},
+		agents: map[string]string{
+			"t_codex": "codex",
+			"t_shell": "",
+		},
+	}
+	_, p := newHostPhone(t, h)
+	defer p.ws.CloseNow()
+
+	// 1. Codex 单行多字符走括号粘贴，同 requestId 重发只注入 1 次
+	r1 := result(t, p.next(p.call("terminal.sendForSession", map[string]any{
+		"terminal":          "t_codex",
+		"text":              "hello codex",
+		"enter":             true,
+		"expectedSessionId": "sess-1",
+		"requestId":         "mreq-1",
+	})))
+	send1 := r1["send"].(map[string]any)
+	if send1["accepted"] != true || send1["deduplicated"] != nil {
+		t.Fatalf("first send = %+v", send1)
+	}
+	r2 := result(t, p.next(p.call("terminal.sendForSession", map[string]any{
+		"terminal":          "t_codex",
+		"text":              "hello codex",
+		"enter":             true,
+		"expectedSessionId": "sess-1",
+		"requestId":         "mreq-1",
+	})))
+	send2 := r2["send"].(map[string]any)
+	if send2["accepted"] != true || send2["deduplicated"] != true {
+		t.Fatalf("duplicate send = %+v, want deduplicated: true", send2)
+	}
+	ws, _ := codexTerm.snapshot()
+	if len(ws) != 2 || string(ws[0]) != "\x1b[200~hello codex\x1b[201~" || string(ws[1]) != "\r" {
+		t.Fatalf("codex writes = %q, want 1 bracketed paste + 1 CR", ws)
+	}
+
+	// 2. 会话不匹配 refused 不污染去重缓存，随后修正会话 ID 可正常注入
+	refused := result(t, p.next(p.call("terminal.sendForSession", map[string]any{
+		"terminal":          "t_codex",
+		"text":              "after-refuse",
+		"enter":             false,
+		"expectedSessionId": "wrong-sess",
+		"requestId":         "mreq-2",
+	})))
+	if refused["send"].(map[string]any)["accepted"] != false {
+		t.Fatalf("expected refused, got %+v", refused)
+	}
+	retryOK := result(t, p.next(p.call("terminal.sendForSession", map[string]any{
+		"terminal":          "t_codex",
+		"text":              "after-refuse",
+		"enter":             false,
+		"expectedSessionId": "sess-1",
+		"requestId":         "mreq-2",
+	})))
+	if retryOK["send"].(map[string]any)["accepted"] != true || retryOK["send"].(map[string]any)["deduplicated"] != nil {
+		t.Fatalf("retry after refused = %+v", retryOK)
+	}
+
+	// 3. 普通 shell 保持单行原字节序列，且不带 requestId 时每次正常写入
+	for range 2 {
+		res := result(t, p.next(p.call("terminal.send", map[string]any{
+			"terminal": "t_shell",
+			"text":     "ls -la",
+			"enter":    false,
+		})))
+		if res["send"].(map[string]any)["accepted"] != true {
+			t.Fatalf("shell send = %+v", res)
+		}
+	}
+	shellWs, _ := shellTerm.snapshot()
+	if len(shellWs) != 2 || string(shellWs[0]) != "ls -la" || string(shellWs[1]) != "ls -la" {
+		t.Fatalf("shell writes = %q, want two raw \"ls -la\" writes", shellWs)
 	}
 }

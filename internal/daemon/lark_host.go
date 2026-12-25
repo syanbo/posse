@@ -1438,10 +1438,14 @@ func (h larkHost) CompactSession(b store.LarkBinding, instructions string) error
 			cmd = "/compact " + note
 		}
 	}
-	if err := s.Inject([]byte(cmd)); err != nil {
+	policy := agent.SendPolicyFor(name)
+	payload := policy.EncodeText(cmd, s.BracketedPaste())
+	if err := s.Inject(payload); err != nil {
 		return err
 	}
-	time.Sleep(150 * time.Millisecond)
+	if delay := policy.EnterDelayFor(cmd, agent.SendSlashCommand); delay > 0 {
+		time.Sleep(delay)
+	}
 	prevTurn := s.markOSCTurnBegun()
 	if err := s.Inject([]byte("\r")); err != nil {
 		s.restoreOSCTurn(prevTurn)

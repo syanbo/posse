@@ -1,0 +1,428 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"posse/internal/agent"
+	"posse/internal/host"
+	"posse/internal/rpc"
+	"posse/internal/store"
+)
+
+type sendWriteRecord struct {
+	data []byte
+	at   time.Time
+}
+
+type sendStubTerm struct {
+	host.Terminal
+	mu         sync.Mutex
+	running    bool
+	bracketed  bool
+	cursorApp  bool
+	agentState host.AgentState
+	lastInput  time.Time
+	writes     []sendWriteRecord
+	injects    []sendWriteRecord
+	onSend     func(data []byte) error
+}
+
+func (t *sendStubTerm) Running() bool         { return t.running }
+func (t *sendStubTerm) ExitCode() int         { return 0 }
+func (t *sendStubTerm) Foreground() int       { return 0 }
+func (t *sendStubTerm) CursorKeysApp() bool   { return t.cursorApp }
+func (t *sendStubTerm) BracketedPaste() bool  { return t.bracketed }
+func (t *sendStubTerm) Screen() []string      { return nil }
+func (t *sendStubTerm) LastOutput() time.Time { return time.Time{} }
+func (t *sendStubTerm) Close(time.Duration)   {}
+
+func (t *sendStubTerm) LastInput() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lastInput
+}
+
+func (t *sendStubTerm) Agent() host.AgentState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.agentState
+}
+
+func (t *sendStubTerm) SetAgent(s host.AgentState) {
+	t.mu.Lock()
+	t.agentState = s
+	t.mu.Unlock()
+}
+
+func (t *sendStubTerm) Send(data []byte) error {
+	if t.onSend != nil {
+		if err := t.onSend(data); err != nil {
+			return err
+		}
+	}
+	t.mu.Lock()
+	t.writes = append(t.writes, sendWriteRecord{data: append([]byte(nil), data...), at: time.Now()})
+	t.lastInput = time.Now()
+	t.mu.Unlock()
+	return nil
+}
+
+func (t *sendStubTerm) Inject(data []byte) error {
+	t.mu.Lock()
+	t.injects = append(t.injects, sendWriteRecord{data: append([]byte(nil), data...), at: time.Now()})
+	t.mu.Unlock()
+	return nil
+}
+
+func (t *sendStubTerm) snapshotWrites() []sendWriteRecord {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]sendWriteRecord, len(t.writes))
+	copy(out, t.writes)
+	return out
+}
+
+func (t *sendStubTerm) snapshotInjects() []sendWriteRecord {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]sendWriteRecord, len(t.injects))
+	copy(out, t.injects)
+	return out
+}
+
+func newSendStubDaemon(t *testing.T, id, agentName string, bracketed bool) (*Daemon, *sendStubTerm) {
+	t.Helper()
+	stub := &sendStubTerm{
+		running:   true,
+		bracketed: bracketed,
+	}
+	d := &Daemon{
+		instanceID: "send-test",
+		terms: map[string]*session{
+			id: {
+				ID:       id,
+				Terminal: stub,
+				agent:    agentName,
+				runGen:   1,
+			},
+		},
+	}
+	t.Cleanup(d.desktop.shutdown)
+	return d, stub
+}
+
+func TestTerminalSendPolicyShellCodexAndClaude(t *testing.T) {
+	t.Run("shell and vim preserve raw single-line bytes and never auto-enter", func(t *testing.T) {
+		d, stub := newSendStubDaemon(t, "t_shell", "", true)
+		raw, _ := json.Marshal(terminalSendParams{Terminal: "t_shell", Text: ":wq", Enter: false})
+		if _, err := d.terminalSend(context.Background(), raw); err != nil {
+			t.Fatal(err)
+		}
+		writes := stub.snapshotWrites()
+		if len(writes) != 1 || string(writes[0].data) != ":wq" {
+			t.Fatalf("shell writes = %+v, want exact raw \":wq\" without CR or bracketed paste", writes)
+		}
+
+		// 多行文本在开启括号粘贴时依然防逐行误执行
+		rawMulti, _ := json.Marshal(terminalSendParams{Terminal: "t_shell", Text: "echo 1\necho 2", Enter: false})
+		if _, err := d.terminalSend(context.Background(), rawMulti); err != nil {
+			t.Fatal(err)
+		}
+		writes = stub.snapshotWrites()
+		if len(writes) != 2 || string(writes[1].data) != "\x1b[200~echo 1\necho 2\x1b[201~" {
+			t.Fatalf("shell multiline writes = %q, want bracketed paste", string(writes[1].data))
+		}
+	})
+
+	t.Run("codex wraps single-line multi-char in bracketed paste but keeps single-char raw", func(t *testing.T) {
+		d, stub := newSendStubDaemon(t, "t_codex", "codex", true)
+		raw, _ := json.Marshal(terminalSendParams{Terminal: "t_codex", Text: "fix bug", Enter: true})
+		if _, err := d.terminalSend(context.Background(), raw); err != nil {
+			t.Fatal(err)
+		}
+		writes := stub.snapshotWrites()
+		if len(writes) != 2 {
+			t.Fatalf("writes len = %d, want 2 (paste + CR)", len(writes))
+		}
+		if string(writes[0].data) != "\x1b[200~fix bug\x1b[201~" || string(writes[1].data) != "\r" {
+			t.Fatalf("codex writes = [%q, %q], want bracketed paste then CR", writes[0].data, writes[1].data)
+		}
+		if gap := writes[1].at.Sub(writes[0].at); gap < 100*time.Millisecond {
+			t.Fatalf("codex enter gap = %v, want >= 100ms", gap)
+		}
+
+		// 确认菜单单字符保持裸写
+		rawSingle, _ := json.Marshal(terminalSendParams{Terminal: "t_codex", Text: "y", Enter: false})
+		if _, err := d.terminalSend(context.Background(), rawSingle); err != nil {
+			t.Fatal(err)
+		}
+		writes = stub.snapshotWrites()
+		if string(writes[2].data) != "y" {
+			t.Fatalf("codex single-char write = %q, want raw \"y\"", writes[2].data)
+		}
+	})
+
+	t.Run("claude slash command waits 300ms before CR", func(t *testing.T) {
+		d, stub := newSendStubDaemon(t, "t_claude", "claude", true)
+		raw, _ := json.Marshal(terminalSendParams{Terminal: "t_claude", Text: "/compact", Enter: true})
+		if _, err := d.terminalSend(context.Background(), raw); err != nil {
+			t.Fatal(err)
+		}
+		writes := stub.snapshotWrites()
+		if len(writes) != 2 {
+			t.Fatalf("writes len = %d, want 2", len(writes))
+		}
+		if string(writes[0].data) != "\x1b[200~/compact\x1b[201~" || string(writes[1].data) != "\r" {
+			t.Fatalf("claude writes = [%q, %q]", writes[0].data, writes[1].data)
+		}
+		if gap := writes[1].at.Sub(writes[0].at); gap < 270*time.Millisecond {
+			t.Fatalf("claude /compact enter gap = %v, want >= 270ms (300ms policy)", gap)
+		}
+	})
+}
+
+func TestTerminalSendRequestIDDedupAndConcurrency(t *testing.T) {
+	d, stub := newSendStubDaemon(t, "t_dedup", "codex", true)
+
+	// 1. 同 requestId 重发只注入 1 次，第二次返回 deduplicated: true
+	raw1, _ := json.Marshal(terminalSendParams{
+		Terminal:  "t_dedup",
+		Text:      "run tests",
+		Enter:     true,
+		RequestID: "req-abc",
+	})
+	res1, err := d.terminalSend(context.Background(), raw1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := res1.(map[string]any); m["sent"] != true || m["deduplicated"] != nil {
+		t.Fatalf("first response = %+v", m)
+	}
+	res2, err := d.terminalSend(context.Background(), raw1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := res2.(map[string]any); m["sent"] != true || m["deduplicated"] != true {
+		t.Fatalf("second response = %+v, want deduplicated: true", m)
+	}
+	if got := len(stub.snapshotWrites()); got != 2 {
+		t.Fatalf("writes after duplicate requestId = %d, want 2 (1 paste + 1 CR)", got)
+	}
+
+	// 2. 不同 requestId 正常注入
+	raw2, _ := json.Marshal(terminalSendParams{
+		Terminal:  "t_dedup",
+		Text:      "run tests",
+		Enter:     false,
+		RequestID: "req-def",
+	})
+	if _, err := d.terminalSend(context.Background(), raw2); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(stub.snapshotWrites()); got != 3 {
+		t.Fatalf("writes after new requestId = %d, want 3", got)
+	}
+
+	// 3. 不带 requestId 的老客户端行为 100% 不变：连续发送相同文本每次都写入
+	rawLegacy, _ := json.Marshal(terminalSendParams{Terminal: "t_dedup", Text: "ok", Enter: false})
+	if _, err := d.terminalSend(context.Background(), rawLegacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.terminalSend(context.Background(), rawLegacy); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(stub.snapshotWrites()); got != 5 {
+		t.Fatalf("writes after two legacy sends = %d, want 5", got)
+	}
+
+	// 4. 并发同 requestId 只注入 1 次
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	rawConc, _ := json.Marshal(terminalSendParams{
+		Terminal:  "t_dedup",
+		Text:      "parallel",
+		Enter:     true,
+		RequestID: "req-conc",
+	})
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := d.terminalSend(context.Background(), rawConc); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent send err: %v", err)
+	}
+	if got := len(stub.snapshotWrites()); got != 7 {
+		t.Fatalf("writes after 8 concurrent identical requestIds = %d, want 7 (5 + 2)", got)
+	}
+
+	// 5. 超长 requestId 拒绝
+	rawLong, _ := json.Marshal(terminalSendParams{
+		Terminal:  "t_dedup",
+		Text:      "x",
+		RequestID: strings.Repeat("a", agent.MaxSendRequestIDLen+1),
+	})
+	if _, err := d.terminalSend(context.Background(), rawLong); err == nil {
+		t.Fatal("expected error for overlong requestId")
+	} else {
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != rpc.CodeBadRequest {
+			t.Fatalf("unexpected error for overlong requestId: %v", err)
+		}
+	}
+
+	// 6. 首次写入失败时不污染缓存，重试同 requestId 可成功
+	failOnce := true
+	stub.onSend = func([]byte) error {
+		if failOnce {
+			failOnce = false
+			return errors.New("temporary write error")
+		}
+		return nil
+	}
+	rawRetry, _ := json.Marshal(terminalSendParams{
+		Terminal:  "t_dedup",
+		Text:      "retry-me",
+		Enter:     false,
+		RequestID: "req-retry",
+	})
+	if _, err := d.terminalSend(context.Background(), rawRetry); err == nil {
+		t.Fatal("expected first send to fail")
+	}
+	if res, err := d.terminalSend(context.Background(), rawRetry); err != nil {
+		t.Fatalf("retry after failed send should succeed, got %v", err)
+	} else if m := res.(map[string]any); m["deduplicated"] != nil {
+		t.Fatalf("retry after failure must not be marked deduplicated: %+v", m)
+	}
+}
+
+func TestLarkCompactSessionUsesUnifiedPolicy(t *testing.T) {
+	d, w := newTestDaemon(t)
+	now := time.Now()
+	discKey, err := d.store.CreateDiscussion(store.Discussion{
+		Key: "disc-compact", LocalID: "compact", Title: "Compact",
+		ProjectID: w.ProjectID, WorkspaceID: w.ID, Host: "me", CreatedAt: now,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid, _, err := d.store.AddMemberOnce(store.Member{
+		ID: "mb_compact", Discussion: discKey, Name: "ClaudeBot", Agent: "claude",
+		WorkspaceID: w.ID, Owner: "me", CreatedAt: now,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := &sendStubTerm{
+		running:    true,
+		bracketed:  true,
+		agentState: host.AgentState{Status: agent.StatusIdle, At: now},
+	}
+	s := &session{ID: "t_compact", Terminal: stub, agent: "claude", runGen: 1}
+	d.mu.Lock()
+	d.terms[s.ID] = s
+	d.mu.Unlock()
+	_, xBind, _, err := d.store.PostMessage(store.PostInput{
+		Discussion: discKey,
+		Body:       "init",
+		Target:     mid,
+		ExecID:     "x_compact_init",
+		At:         now,
+	})
+	if err != nil || xBind == nil {
+		t.Fatalf("PostMessage: %v", err)
+	}
+	if _, _, err := d.store.ClaimExecution(store.ClaimInput{
+		Exec:   xBind.ID,
+		TaskID: "k_compact",
+		At:     now,
+		Render: func(store.ContextSource) (string, []store.ContextEnd) { return "ctx", nil },
+	}); err != nil {
+		t.Fatalf("ClaimExecution: %v", err)
+	}
+	if err := d.store.BindWorker(xBind.ID, store.Task{
+		ID: "k_compact", WorkspaceID: w.ID, Worker: s.ID, Agent: "claude",
+		DiscussionID: discKey, Status: store.TaskRunning, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.store.FinishExecution(store.FinishInput{
+		RoundCheck: store.RoundCheck{TaskID: "k_compact", Exec: xBind.ID, Worker: s.ID},
+		Body:       "done",
+		Summary:    "done",
+		TaskMsg:    store.Message{ID: "m_compact_done", TaskID: "k_compact", Kind: "done", Body: "done", Outcome: store.TaskDone, CreatedAt: now.Add(time.Second)},
+		At:         now.Add(time.Second),
+		SkipAck:    true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	b := store.LarkBinding{DiscussionKey: discKey, MemberID: mid}
+	if err := (larkHost{d}).CompactSession(b, "focus\non   auth"); err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+	injects := stub.snapshotInjects()
+	if len(injects) != 2 {
+		t.Fatalf("injects len = %d, want 2", len(injects))
+	}
+	if string(injects[0].data) != "\x1b[200~/compact focus on auth\x1b[201~" || string(injects[1].data) != "\r" {
+		t.Fatalf("CompactSession injects = [%q, %q]", injects[0].data, injects[1].data)
+	}
+	if gap := injects[1].at.Sub(injects[0].at); gap < 270*time.Millisecond {
+		t.Fatalf("Claude CompactSession gap = %v, want >= 270ms (300ms policy)", gap)
+	}
+}
+
+func TestDeliverCodexNudgeUsesBracketedPaste(t *testing.T) {
+	d, w := newTestDaemon(t)
+	now := time.Now().Add(-10 * time.Second)
+	stub := &sendStubTerm{
+		running:    true,
+		bracketed:  true,
+		lastInput:  now,
+		agentState: host.AgentState{Status: agent.StatusIdle, At: now},
+	}
+	coord := &session{ID: "t_codex_coord", Terminal: stub, agent: "codex", runGen: 1, CreatedAt: now}
+	d.mu.Lock()
+	d.terms[coord.ID] = coord
+	d.mu.Unlock()
+
+	tk := store.Task{
+		ID: "k_codex_nudge", Title: "check", Spec: "check",
+		Coordinator: coord.ID, WorkspaceID: w.ID, Worker: "t_worker_done",
+		Agent: "codex", Status: store.TaskDone, CreatedAt: now,
+	}
+	if err := d.store.AddTask(tk); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store.AddMessage(store.Message{
+		ID: "m_codex_done", TaskID: tk.ID, Kind: "done", Body: "ok", Outcome: store.TaskDone, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	d.deliver(coord.ID)
+	injects := stub.snapshotInjects()
+	if len(injects) != 2 {
+		t.Fatalf("deliver injects len = %d, want 2", len(injects))
+	}
+	wantText := "\x1b[200~Posse: k_codex_nudge finished. Run `posse task inbox` to read.\x1b[201~"
+	if string(injects[0].data) != wantText || string(injects[1].data) != "\r" {
+		t.Fatalf("deliver injects = [%q, %q], want [%q, \"\\r\"]", injects[0].data, injects[1].data, wantText)
+	}
+	if gap := injects[1].at.Sub(injects[0].at); gap < 130*time.Millisecond {
+		t.Fatalf("deliver gap = %v, want >= 130ms (150ms nudge policy)", gap)
+	}
+}

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart' show openFiles;
@@ -84,6 +85,11 @@ class _ChatScreenState extends State<ChatScreen> {
   var _sessionEpoch = 0;
   final _inputDrafts = <(String?, String?), _InputDraft>{};
   final _submissions = <(String?, String?), _InputDraft>{};
+
+  /// 最近一次因响应丢失返回 unknown 的提交请求 ID，原样重发时复用同一 requestId 触发电脑端 60s 幂等去重。
+  final _retryRequestIds =
+      <(String?, String?), ({String signature, String requestId})>{};
+  var _reqSeq = 0;
   var _perm = const LivePermission();
   var _sending = false;
   var _loadingEarlier = false;
@@ -531,6 +537,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<SendOutcome> _send(
     String text, {
     List<List<int>>? keys,
+    String? requestId,
     required bool enter,
     required int epoch,
   }) async {
@@ -547,12 +554,18 @@ class _ChatScreenState extends State<ChatScreen> {
       keys: keys,
       expectedSessionId: tab.sessionId,
       requireSessionGuard: tab.agent == 'antigravity',
+      requestId: requestId,
       enter: enter,
     );
     if (!_isCurrent(epoch)) return outcome;
     final note = sendOutcomeText(l, outcome);
     _flash(note.isEmpty ? null : note);
     return outcome;
+  }
+
+  String _submissionSignature(String text, List<List<int>>? keys) {
+    final keySig = keys == null ? '' : keys.map(base64Encode).join('\x1f');
+    return '${tab.terminalId}\x00${tab.sessionId ?? ''}\x00$text\x00$keySig';
   }
 
   void _addImages(List<Uint8List> images) {
@@ -755,9 +768,24 @@ class _ChatScreenState extends State<ChatScreen> {
         }
         if (keys == null) text = imageMessage(caption, paths);
       }
-      accepted =
-          await _send(text, keys: keys, enter: true, epoch: epoch) ==
-          SendOutcome.accepted;
+      final sig = _submissionSignature(text, keys);
+      final prevRetry = _retryRequestIds[session];
+      final requestId = (prevRetry != null && prevRetry.signature == sig)
+          ? prevRetry.requestId
+          : 'chat-${DateTime.now().microsecondsSinceEpoch}-${_reqSeq++}';
+      final outcome = await _send(
+        text,
+        keys: keys,
+        requestId: requestId,
+        enter: true,
+        epoch: epoch,
+      );
+      if (outcome == SendOutcome.accepted) {
+        _retryRequestIds.remove(session);
+      } else {
+        _retryRequestIds[session] = (signature: sig, requestId: requestId);
+      }
+      accepted = outcome == SendOutcome.accepted;
       if (accepted) {
         echo?.sent = true;
       }

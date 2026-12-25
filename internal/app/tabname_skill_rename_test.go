@@ -374,18 +374,19 @@ func TestSkillRenameInWindowAsyncEnterAndStateRaceGuards(t *testing.T) {
 	if !waitConnContains(conn1, "\x1b[200~/posse-rename\x1b[201~", time.Second) {
 		t.Fatalf("expected immediate paste in window, got %q", conn1.String())
 	}
-	tt.Advance(60 * time.Millisecond)
+	// Claude 斜杠命令按策略需等待 300ms：140ms 时不得提前发送 CR，满 300ms 后再提交。
+	tt.Advance(140 * time.Millisecond)
 	tt.Frame()
 	if strings.Contains(conn1.String(), "\r") {
-		t.Fatalf("CR sent too early before 120ms elapsed: %q", conn1.String())
+		t.Fatalf("CR sent too early before claude 300ms slash delay elapsed: %q", conn1.String())
 	}
-	tt.Advance(80 * time.Millisecond)
+	tt.Advance(180 * time.Millisecond)
 	tt.Frame()
 	if !waitConnContains(conn1, "\x1b[200~/posse-rename\x1b[201~\r", time.Second) {
-		t.Fatalf("expected CR after 120ms timer fired, got %q", conn1.String())
+		t.Fatalf("expected CR after claude 300ms timer fired, got %q", conn1.String())
 	}
 
-	// 2. 120ms 延迟期间 Agent 进入 StatusWaiting：到期不得补发 CR，并写入等待确认提示
+	// 2. 延迟窗口内 Agent 进入 StatusWaiting：到期不得补发 CR，并写入等待确认提示
 	tmWait, connWait := newSkillRenameTestTerm(t, done)
 	a.panes[0] = &termView{id: "t1", term: tmWait, runGen: 1, painted: true, attached: time.Now()}
 	a.err = ""
@@ -397,16 +398,16 @@ func TestSkillRenameInWindowAsyncEnterAndStateRaceGuards(t *testing.T) {
 	}
 	tt.Advance(50 * time.Millisecond)
 	a.workspaces[0].Terminals[0].AgentState = &agentState{Status: agent.StatusWaiting}
-	tt.Advance(100 * time.Millisecond)
+	tt.Advance(280 * time.Millisecond)
 	tt.Frame()
 	if strings.Contains(connWait.String(), "\r") {
-		t.Fatalf("must not send CR after agent entered StatusWaiting during 120ms window: %q", connWait.String())
+		t.Fatalf("must not send CR after agent entered StatusWaiting during delay window: %q", connWait.String())
 	}
 	if a.err == "" {
-		t.Fatal("expected waiting error notice when 120ms enter was aborted due to StatusWaiting")
+		t.Fatal("expected waiting error notice when delayed enter was aborted due to StatusWaiting")
 	}
 
-	// 3. 120ms 延迟期间 Agent 退出跌落回普通 shell（Agent == ""）：到期绝不向 shell 补发 CR
+	// 3. 延迟窗口内 Agent 退出跌落回普通 shell（Agent == ""）：到期绝不向 shell 补发 CR
 	a.workspaces[0].Terminals[0].AgentState = nil
 	a.workspaces[0].Terminals[0].Agent = "claude"
 	tmShell, connShell := newSkillRenameTestTerm(t, done)
@@ -419,10 +420,10 @@ func TestSkillRenameInWindowAsyncEnterAndStateRaceGuards(t *testing.T) {
 	}
 	tt.Advance(50 * time.Millisecond)
 	a.workspaces[0].Terminals[0].Agent = ""
-	tt.Advance(100 * time.Millisecond)
+	tt.Advance(280 * time.Millisecond)
 	tt.Frame()
 	if strings.Contains(connShell.String(), "\r") {
-		t.Fatalf("must not send CR into shell after agent exited during 120ms window: %q", connShell.String())
+		t.Fatalf("must not send CR into shell after agent exited during delay window: %q", connShell.String())
 	}
 
 	// 4. pendingSkill 等待挂载期间目标终端变为 StatusWaiting 或退回普通 shell：flush 时取消且不发任何字节

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/history"
@@ -96,6 +95,11 @@ type HostBatteryProvider interface {
 // ChatProvider 是可选接口，供常驻进程向手机暴露草稿工作区的按需创建能力。
 type ChatProvider interface {
 	EnsureChat(ctx context.Context, name string) (string, error)
+}
+
+// TerminalAgentProvider 是可选接口，供常驻进程向手机服务报告指定终端当前运行的前台 Agent 名。
+type TerminalAgentProvider interface {
+	TerminalAgent(id string) string
 }
 
 // ResumeResult 是在电脑上继续一个历史会话的结果：会话所在的终端和工作区（手机上的 ID）。
@@ -1158,18 +1162,26 @@ func (c *conn) eventsStream(ctx contextDone, id string) {
 
 type contextDone interface{ Done() <-chan struct{} }
 
+func (s *Server) terminalAgent(id string) string {
+	if p, ok := s.host.(TerminalAgentProvider); ok {
+		return p.TerminalAgent(id)
+	}
+	return ""
+}
+
 func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) error {
 	var a struct {
 		termParams
 		Text string `json:"text"`
 		Raw  string `json:"raw"` // 终端按键的原始字节，标准 base64。有它就按字节写
-		// Posse 扩展：一串按键，每个是标准 base64，一个一个写、中间隔 [keyGap]。有它就不看 raw。
+		// Posse 扩展：一串按键，每个是标准 base64，一个一个写、中间隔 policy.KeyGap。有它就不看 raw。
 		// Cursor Agent 把一次读到的几个按键当成一段输入，Ctrl+U、退格原样插进输入框，只能分开送
 		RawKeys           []string `json:"rawKeys"`
 		Enter             bool     `json:"enter"`
 		Interrupt         bool     `json:"interrupt"`
 		InputKind         string   `json:"inputKind"`
 		ExpectedSessionID string   `json:"expectedSessionId"`
+		RequestID         string   `json:"requestId"`
 	}
 	if err := json.Unmarshal(p, &a); err != nil {
 		return errorf("invalid_params", "%v", err)
@@ -1177,10 +1189,15 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 	if requireSession && a.ExpectedSessionID == "" {
 		return errorf("invalid_params", "expectedSessionId is required")
 	}
+	reqID := strings.TrimSpace(a.RequestID)
+	if len(reqID) > agent.MaxSendRequestIDLen {
+		return errorf("invalid_params", "requestId too long")
+	}
 	t := c.srv.host.Terminal(a.Terminal)
 	if t == nil {
 		return errorf("not_found", "terminal %s not found", a.Terminal)
 	}
+	policy := agent.SendPolicyFor(c.srv.terminalAgent(a.Terminal))
 	// text 是 Unicode，按 UTF-8 写入。终端模拟器的按键是原始字节，若先按 Latin-1
 	// 塞进 text，这里再编成 UTF-8，0x80–0x9F 会变成 C1 控制符，中文就被拆碎。
 	var payload []byte
@@ -1201,7 +1218,29 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 		}
 		payload = b
 	default:
-		payload = pasteText(a.Text, t.BracketedPaste())
+		payload = policy.EncodeText(a.Text, t.BracketedPaste())
+	}
+	var claim *agent.SendDedupClaim
+	if reqID != "" && a.InputKind != "query-reply" {
+		dedupKey := reqID
+		if a.ExpectedSessionID != "" {
+			dedupKey = a.ExpectedSessionID + "\x00" + reqID
+		}
+		var cached any
+		var hit bool
+		var err error
+		claim, cached, hit, err = c.srv.sendDedup.Begin(c.ctx, a.Terminal, dedupKey)
+		if err != nil {
+			return err
+		}
+		if hit {
+			bytesWritten, _ := cached.(int)
+			return c.reply(id, map[string]any{"send": map[string]any{
+				"accepted": true, "handle": a.Terminal, "bytesWritten": bytesWritten, "deduplicated": true,
+				"writeSettlement": map[string]any{"outcome": "accepted"},
+			}})
+		}
+		defer claim.Abort()
 	}
 	n := 0
 	accepted, outcome := true, "accepted"
@@ -1224,7 +1263,7 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 	if a.InputKind != "query-reply" {
 		for i, k := range keys {
 			if i > 0 {
-				time.Sleep(keyGap)
+				time.Sleep(policy.KeyGap)
 			}
 			if !write(k) {
 				break
@@ -1236,7 +1275,13 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 		if accepted && a.Enter {
 			// TUI 会把与文本同批到达的回车当成粘贴内容，分开发送才算提交
 			if len(payload) > 0 || len(keys) > 0 {
-				time.Sleep(120 * time.Millisecond)
+				delay := policy.EnterDelay
+				if a.Text != "" {
+					delay = policy.EnterDelayFor(a.Text, agent.SendInput)
+				}
+				if delay > 0 {
+					time.Sleep(delay)
+				}
 			}
 			write([]byte("\r"))
 		}
@@ -1244,27 +1289,13 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 			write([]byte{3})
 		}
 	}
+	if claim != nil && accepted && outcome == "accepted" {
+		claim.Commit(n)
+	}
 	return c.reply(id, map[string]any{"send": map[string]any{
 		"accepted": accepted, "handle": a.Terminal, "bytesWritten": n,
 		"writeSettlement": map[string]any{"outcome": outcome},
 	}})
-}
-
-// keyGap 是 rawKeys 里相邻两个按键的间隔：Cursor Agent 实测隔 15ms 左右就分得开，紧挨着写会被并成一次读。
-const keyGap = 20 * time.Millisecond
-
-// pasteText 是输入框发来的一段文字。目标程序开启括号粘贴（DECSET 2004）时，
-// 多行或多字符单行文本都包进 ESC[200~ ... ESC[201~ 一次送入：
-// 1. 多行文本不会被当成多个回车拆半；
-// 2. 单行多字符文本在 Codex 等 TUI 中不会触发裸写突发粘贴检测（PasteBurst），避免 120ms 后的回车被吞成换行。
-// 单字符（如确认菜单里的 y / 1）保留裸键写入，避免只认 KeyEvent 的菜单忽略粘贴事件；
-// 去掉正文里的 ESC[201~ 防止提前闭合粘贴，未开括号粘贴时原样写。
-func pasteText(text string, bracketed bool) []byte {
-	if !bracketed || (!strings.ContainsAny(text, "\r\n") && (utf8.RuneCountInString(text) <= 1 || strings.HasPrefix(text, "\x1b"))) {
-		return []byte(text)
-	}
-	text = strings.ReplaceAll(text, "\x1b[201~", "")
-	return []byte("\x1b[200~" + text + "\x1b[201~")
 }
 
 func (c *conn) createTerminal(id string, p json.RawMessage) error {

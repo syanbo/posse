@@ -414,6 +414,17 @@ func (h mobileHost) Terminal(id string) host.Terminal {
 	return h.wrapTerminal(h.d.liveSession(id))
 }
 
+func (h mobileHost) TerminalAgent(id string) string {
+	s := h.d.liveSession(id)
+	if s == nil || !s.Running() {
+		return ""
+	}
+	if name := s.agentName(); name != "" {
+		return name
+	}
+	return h.d.foreground(s)
+}
+
 func (h mobileHost) TerminalSessionID(id string) string {
 	s := h.d.liveSession(id)
 	if s == nil || !s.Running() {

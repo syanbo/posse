@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/history"
@@ -254,16 +253,6 @@ func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.Conte
 		b.WriteString(userText)
 	}
 	return strings.TrimSpace(b.String())
-}
-
-// pasteNativeText 在目标终端开启括号粘贴模式时将多行或多字符用户输入包进 ESC[200~ ... ESC[201~，
-// 既防止 TUI 把换行当成提前提交，也避免单行多字符触发 Codex PasteBurst 把后续回车吞成换行。
-func pasteNativeText(text string, bracketed bool) []byte {
-	if !bracketed || (!strings.ContainsAny(text, "\r\n") && (utf8.RuneCountInString(text) <= 1 || strings.HasPrefix(text, "\x1b"))) {
-		return []byte(text)
-	}
-	text = strings.ReplaceAll(text, "\x1b[201~", "")
-	return []byte("\x1b[200~" + text + "\x1b[201~")
 }
 
 // discResume 为原生机器人会话通过 CLI 原生 --resume 懒恢复上次会话；调用方已持有 handoff.startMu 读锁。

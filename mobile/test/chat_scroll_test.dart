@@ -643,4 +643,76 @@ void main() {
     final listTop = tester.getTopLeft(find.byType(ListView)).dy;
     expect(tester.getTopLeft(head.first).dy, greaterThanOrEqualTo(listTop));
   });
+
+  testWidgets('响应丢失返回 unknown 后原样重发复用同一 requestId，成功后新发换新 ID', (tester) async {
+    final sendParams = <Map<String, Object?>>[];
+    var failFirst = true;
+    final rpc = _RetrySendRpc(
+      onSend: (params) async {
+        sendParams.add(Map<String, Object?>.from(params));
+        if (failFirst) {
+          failFirst = false;
+          throw RpcException('timeout', 'lost ack');
+        }
+        return {
+          'send': {
+            'accepted': true,
+            'writeSettlement': {'outcome': 'accepted'},
+          },
+        };
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(model: FakeModel(rpc), tab: tab),
+      ),
+    );
+    await tester.pump();
+
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'Retry same message');
+    await tester.pump();
+    await tester.tap(find.byReicon(Reicons.arrowUp));
+    await tester.pumpAndSettle();
+
+    // 首次超时返回 unknown，草稿保留在输入框中
+    expect(tester.widget<TextField>(field).controller!.text, 'Retry same message');
+    expect(sendParams.length, 1);
+    final firstReqId = sendParams[0]['requestId'] as String?;
+    expect(firstReqId, isNotNull);
+    expect(firstReqId, isNotEmpty);
+
+    // 原样重试必须携带同一个 requestId 触发服务端 60s 幂等去重
+    await tester.tap(find.byReicon(Reicons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sendParams.length, 2);
+    expect(sendParams[1]['requestId'], firstReqId);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+
+    // 成功后再次发送相同文案应生成新的 requestId，避免吞掉用户有意的重复发言
+    await tester.enterText(field, 'Retry same message');
+    await tester.pump();
+    await tester.tap(find.byReicon(Reicons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sendParams.length, 3);
+    expect(sendParams[2]['requestId'], isNot(firstReqId));
+  });
+}
+
+class _RetrySendRpc extends FakeRpc {
+  _RetrySendRpc({required this.onSend});
+  final Future<Map<String, Object?>> Function(Map<String, Object?> params) onSend;
+
+  @override
+  Future<Map<String, Object?>> call(
+    String method,
+    Map<String, Object?> params, {
+    Duration? timeout,
+  }) {
+    if (method == 'terminal.send') {
+      calls.add(method);
+      return onSend(params);
+    }
+    return super.call(method, params, timeout: timeout);
+  }
 }

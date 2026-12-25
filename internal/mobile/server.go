@@ -23,6 +23,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/mquic"
 	"posse/internal/projicon"
@@ -52,11 +53,12 @@ type Server struct {
 
 	q quicState
 
-	media    mediaCache
-	tools    toolsCache
-	repos    repoCache
-	treeList treeListCache
-	icons    projicon.Cache
+	media     mediaCache
+	tools     toolsCache
+	repos     repoCache
+	treeList  treeListCache
+	icons     projicon.Cache
+	sendDedup agent.SendDeduper
 
 	hostInFlight atomic.Int32
 
@@ -126,6 +128,14 @@ func New(home string, host Host, port int) (*Server, error) {
 	}
 	return &Server{host: host, home: home, pair: p, port: port, epoch: "posse:" + newUUID(),
 		conns: map[*conn]struct{}{}, tabs: map[string]*tabState{}, ticketStop: make(chan struct{})}, nil
+}
+
+// DropTerminalSendDedup 清理指定终端的短期发送去重缓存。
+func (s *Server) DropTerminalSendDedup(terminalID string) {
+	if s == nil {
+		return
+	}
+	s.sendDedup.DropTerminal(terminalID)
 }
 
 // Start 在拿到锁后先刷新磁盘最终配对状态并清扫过期票据；有正式设备或未过期独立票据时开始监听。

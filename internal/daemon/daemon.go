@@ -726,6 +726,7 @@ type Daemon struct {
 	media            mediaState
 	mobile           *mobile.Server
 	mobileReady      atomic.Bool
+	sendDedup        agent.SendDeduper
 	rpcSrv           *rpc.Server
 	direct           directQUICState
 	wol              wolState
@@ -1778,6 +1779,10 @@ func (d *Daemon) closeSessionLocked(s *session, grace time.Duration, forcePin, d
 			delete(d.terms, s.ID)
 		}
 		d.mu.Unlock()
+		d.sendDedup.DropTerminal(s.ID)
+		if d.mobile != nil {
+			d.mobile.DropTerminalSendDedup(s.ID)
+		}
 		return true, nil
 	}
 	s.Close(grace)
@@ -1786,6 +1791,10 @@ func (d *Daemon) closeSessionLocked(s *session, grace time.Duration, forcePin, d
 		delete(d.terms, s.ID)
 	}
 	d.mu.Unlock()
+	d.sendDedup.DropTerminal(s.ID)
+	if d.mobile != nil {
+		d.mobile.DropTerminalSendDedup(s.ID)
+	}
 	// 用户关的马上记成退出（onExit 要等 resumeSettle 才记）；常驻进程退出时关的留着恢复
 	if !d.exiting.Load() {
 		changed, err := d.store.ExitTerminalForGen(s.ID, s.runGen)

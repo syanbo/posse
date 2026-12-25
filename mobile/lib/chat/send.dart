@@ -9,6 +9,7 @@ enum SendOutcome { accepted, refused, unknown, macUpdateRequired }
 /// [raw] 是终端模拟器要写进 PTY 的原始字节。对话输入走 [text]，由服务端按 UTF-8 写入。
 /// 带 [raw] 时也按 UTF-8 解出一份 text：不认 raw 的旧版 Posse 照样收得到按键。
 /// [keys] 是一串按键，电脑一个一个写、中间隔一小会儿（`rawKeys`）；不认它的旧版 Posse 按 raw 一次写。
+/// [requestId] 可选，供响应丢失重发时触发电脑端短期幂等去重；旧版 Posse 会自动忽略未知字段。
 Future<SendOutcome> sendTerminal(
   PhoneRpc rpc, {
   required String terminal,
@@ -17,6 +18,7 @@ Future<SendOutcome> sendTerminal(
   List<List<int>>? keys,
   String? expectedSessionId,
   bool requireSessionGuard = false,
+  String? requestId,
   required bool enter,
 }) async {
   if (requireSessionGuard && (expectedSessionId?.isEmpty ?? true)) {
@@ -31,6 +33,7 @@ Future<SendOutcome> sendTerminal(
     final result = await rpc.call(method, {
       'terminal': terminal,
       'expectedSessionId': ?expectedSessionId,
+      if (requestId != null && requestId.isNotEmpty) 'requestId': requestId,
       if (keys != null) 'rawKeys': [for (final k in keys) base64.encode(k)],
       if (raw != null) ...{
         'raw': base64.encode(raw),
@@ -71,8 +74,8 @@ String sendOutcomeText(AppLocalizations l, SendOutcome outcome) =>
     };
 
 /// 清空 agent 的输入框，再执行一条斜杠命令（/compact）。[write] 往终端里写一串按键。
-/// 三步之间各隔 [gap]：挨得太近时 Claude Code 把回车和前面的字当成同一次粘贴，命令留在输入框里不执行
-/// （实测清空后马上写命令、120ms 后回车，斜杠菜单开着、没提交）。
+/// 三步之间各隔 [gap]（与电脑端 `agent.ClaudeSlashEnterDelay` 300ms 策略一致）：挨得太近时 Claude Code
+/// 把回车和前面的字当成同一次粘贴，命令留在输入框里不执行（实测清空后马上写命令、120ms 后回车，斜杠菜单开着、没提交）。
 Future<SendOutcome> sendAgentCommand(
   Future<SendOutcome> Function(List<int> raw) write,
   String command, {

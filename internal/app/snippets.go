@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -664,8 +663,10 @@ func (a *app) applySnippet(m locales.Messages, item promptSnippet, send bool) {
 	term := target.info
 	if !send {
 		a.closeSnippets()
-		tv.term.Paste(prepareSnippetPasteText(tv, rawClean))
-		a.focusSnippetTarget(tv, target.ws, term.ID, target.col, target.disc)
+		a.pasteAndSubmitTermView(tv, term.Agent, prepareSnippetPasteText(tv, rawClean), agent.SendInput, false,
+			func() { a.focusSnippetTarget(tv, target.ws, term.ID, target.col, target.disc) },
+			nil,
+		)
 		a.markDirty()
 		return
 	}
@@ -687,24 +688,20 @@ func (a *app) applySnippet(m locales.Messages, item promptSnippet, send bool) {
 		if !ok {
 			return
 		}
-		tv.term.Paste(prepareSnippetPasteText(tv, rawClean))
 		col := -1
 		if !disc {
 			col = slices.Index(a.panes[:], tv)
 		}
-		a.focusSnippetTarget(tv, w, liveTerm.ID, col, disc)
-		if ui.InWindow() {
-			afterUI(120*time.Millisecond, func() {
+		a.pasteAndSubmitTermView(tv, liveTerm.Agent, prepareSnippetPasteText(tv, rawClean), agent.SendInput, true,
+			func() { a.focusSnippetTarget(tv, w, liveTerm.ID, col, disc) },
+			func() bool {
 				if !req.canWrite() {
-					return
+					return false
 				}
-				if _, _, ok := a.canCommitSnippetTarget(m, tv, termID, wantGen, requireAgent, true); ok {
-					tv.term.Send([]byte("\r"))
-				}
-			})
-		} else {
-			tv.term.Send([]byte("\r"))
-		}
+				_, _, ok := a.canCommitSnippetTarget(m, tv, termID, wantGen, requireAgent, true)
+				return ok
+			},
+		)
 		a.markDirty()
 	}
 	if term.Agent == "" {
