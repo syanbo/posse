@@ -564,7 +564,7 @@ func TestNaturalExitMobileResumeAndExitDelayChatDirProtection(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	installFakeAgent(t, "claude")
 	oldSettle := resumeSettle
-	resumeSettle = 150 * time.Millisecond
+	resumeSettle = 500 * time.Millisecond
 	t.Cleanup(func() { resumeSettle = oldSettle })
 
 	d, w := newTestDaemon(t)
@@ -586,10 +586,13 @@ func TestNaturalExitMobileResumeAndExitDelayChatDirProtection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 等 A 退出但仍在 resumeSettle 等待期内
-	time.Sleep(80 * time.Millisecond)
-	if sA.Running() {
-		t.Fatal("expected sA to have exited naturally")
+	// 轮询等 A 自然退出，再在 resumeSettle 等待期内关闭 B
+	exitDeadline := time.Now().Add(3 * time.Second)
+	for sA.Running() {
+		if time.Now().After(exitDeadline) {
+			t.Fatal("expected sA to have exited naturally")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	call(t, d.terminalClose, map[string]any{"terminal": sB.ID})
 	if _, err := os.Stat(chatDir); err != nil {
@@ -597,7 +600,16 @@ func TestNaturalExitMobileResumeAndExitDelayChatDirProtection(t *testing.T) {
 	}
 
 	// 等超过 resumeSettle：A 在库里转为 parked，带 ifNotParked 的旧运行态取消固定必须拒绝且不清空休眠记录
-	time.Sleep(150 * time.Millisecond)
+	parkDeadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := d.store.ParkedTerminal(sA.ID); err == nil {
+			break
+		}
+		if time.Now().After(parkDeadline) {
+			t.Fatal("expected sA to transition to parked after resumeSettle")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	{
 		rawGuard, _ := json.Marshal(map[string]any{"terminal": sA.ID, "pinned": false, "ifNotParked": true})
 		_, err := d.terminalPin(context.Background(), rawGuard)

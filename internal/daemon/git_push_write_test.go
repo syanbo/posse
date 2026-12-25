@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -139,11 +141,22 @@ func TestDesktopGitPushWriteScenarios(t *testing.T) {
 	t.Run("more-commits", func(t *testing.T) {
 		t.Parallel()
 		_, w, socket, owner, p, _ := pushWriteFixture(t)
-		tree, tip := readGit(t, w.Path, "rev-parse", "HEAD^{tree}"), p.BranchOID
-		for range 500 {
-			tip = readGit(t, w.Path, "commit-tree", tree, "-p", tip, "-m", "pending")
+		// 单次 fast-import 生成 500 个提交，避免 500 次子进程 fork 耗尽桌面控制租期。
+		var stream strings.Builder
+		for i := range 500 {
+			fmt.Fprintf(&stream, "commit refs/heads/main\ncommitter Test <test@example.invalid> %d +0000\ndata 7\npending\n", 1700000000+i)
+			if i == 0 {
+				fmt.Fprintf(&stream, "from %s\n", p.BranchOID)
+			}
 		}
-		readGit(t, w.Path, "update-ref", "refs/heads/main", tip)
+		cmd := exec.Command("/usr/bin/git", "fast-import", "--quiet")
+		cmd.Dir = w.Path
+		cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+		cmd.Stdin = strings.NewReader(stream.String())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git fast-import: %s: %v", out, err)
+		}
+		tip := readGit(t, w.Path, "rev-parse", "refs/heads/main")
 		if preview, err := gitx.ReadPushPreviewChecked(gitx.WithReadLimit(t.Context(), rpc.GitReadLimit), w.Path, "main", 500); err != nil || !preview.More || len(preview.Plan.Commits) != 500 {
 			t.Fatalf("preview %+v %v", preview, err)
 		}

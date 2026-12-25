@@ -315,6 +315,8 @@ func TestStartMuAndTermLockNoDeadlock(t *testing.T) {
 // TestClaimExecutionPrefetchConcurrentCAS 验证角色记忆与附件预检在事务外并发执行时 CAS 语义严格成立且不死锁。
 func TestClaimExecutionPrefetchConcurrentCAS(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
+	// 暂停后台自动派发，避免 discKick 提前抢占执行项，确保由本测试的并发 CAS worker 竞争。
+	d.disc.waitLock.Store(true)
 	ctx := context.Background()
 
 	mem := "- 保持纯函数渲染"
