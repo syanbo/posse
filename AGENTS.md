@@ -21,3 +21,4 @@ go tool mygo vet && go tool mygo i18n check
 - 内存验收看 `footprint -p <pid>` 的 `phys_footprint`，不看 RSS。
 - `main` 保持线性历史：先 `git rebase main` 重跑测试，再 `git merge --ff-only`。
 - 发布与 vendored 上游升级手册：`docs/release.md`、`third_party/mygo/POSSE.md`、`third_party/kubai-icons/POSSE.md`、`mobile/third_party/flterm/POSSE.md`。
+- 事故复盘库：`docs/postmortems/`（排查同类故障或修改敏感模块前先检索；修复高复发、难排查或安全边界类 P0/P1 后按其 `README.md` 补记一篇）。
