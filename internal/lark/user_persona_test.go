@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -696,5 +697,147 @@ func TestUserPersonaDesignatedP2PColleagueChat(t *testing.T) {
 	}
 	if len(gw.ListUserDrafts("lbot_u_dm", "oc_dm_user", DraftStatusPending)) != 0 {
 		t.Fatalf("expected p2p pending draft superseded after human reply")
+	}
+}
+
+type fakeGateRetrierHost struct {
+	*fakeUserHost
+	gateRetries []struct {
+		execID string
+		prompt string
+	}
+}
+
+func (h *fakeGateRetrierHost) RetryForStyleGate(_ store.LarkBinding, sourceExecID, rewritePrompt string) (string, error) {
+	h.gateRetries = append(h.gateRetries, struct {
+		execID string
+		prompt string
+	}{execID: sourceExecID, prompt: rewritePrompt})
+	return fmt.Sprintf("exec_gate_%d", len(h.gateRetries)), nil
+}
+
+func TestUserPollerStickerFilterBatchCoalesceContextAndGateRetry(t *testing.T) {
+	client := &fakeUserClient{
+		ownerID: "ou_me",
+		recentMsgs: map[string][]FetchedMessage{
+			"oc_coffee": {{MessageID: "om_init", MessagePosition: json.Number("10")}},
+		},
+		polledMsgs: map[string][]FetchedMessage{},
+	}
+	baseHost := &fakeUserHost{
+		binding: store.LarkBinding{
+			BotID:         "lbot_coffee",
+			ChatID:        "oc_coffee",
+			ChatType:      "group",
+			DiscussionKey: "disc_user_1",
+			MemberID:      "m_1",
+			Active:        true,
+		},
+	}
+	host := &fakeGateRetrierHost{fakeUserHost: baseHost}
+	gw := NewGateway(t.TempDir(), client, host)
+	gw.debounceWindow = 0
+	gw.styleCheckFn = func(_ context.Context, body, _ string) StyleCheckResult {
+		if strings.Contains(body, "确实") {
+			return StyleCheckResult{Passed: false, Hits: []StyleHit{{ID: "R1", Level: "A", Name: "程度副词", Excerpt: "【确实】"}}}
+		}
+		return StyleCheckResult{Passed: true}
+	}
+	prefix := "🤖："
+	bot := NormalizeBot(BotConfig{
+		ID: "lbot_coffee", Name: "coffee", Profile: "p_coffee", Enabled: true,
+		IdentityMode: IdentityUser, WorkspaceID: "w_1", Agent: "antigravity",
+		Chats: []ChatOverride{{
+			ChatID: "oc_coffee", Name: "☕️ 咖啡",
+			ReplyTrigger: UserTriggerAll, OutboundMode: OutboundAuto, ReplyPrefix: &prefix,
+		}},
+	})
+	// 未显式配 GroupContextCount 时，个人分身群聊默认应为 10
+	if eff, _ := bot.EffectiveForChat("oc_coffee"); eff.GroupContextCount != 10 {
+		t.Fatalf("user-mode group default GroupContextCount = %d, want 10", eff.GroupContextCount)
+	}
+	gw.Reload(Config{OwnerOpenID: "ou_me", Bots: []BotConfig{bot}})
+	ctx := context.Background()
+
+	// 首次初始化水位
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_me"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 同批含：本人手打无前缀消息 + 本人带代发前缀消息 + 同事A纯 Sticker + 同事A连发两句 + 同事B独立发言
+	client.polledMsgs["oc_coffee"] = []FetchedMessage{
+		{
+			MessageID: "om_b1", MessagePosition: json.Number("25"), CreateTime: "2026-12-24 13:42:58",
+			MsgType: "text", Content: "我也看一眼",
+			Sender: FetchedSender{ID: "ou_b", Name: "吕笑海", SenderType: "user"},
+		},
+		{
+			MessageID: "om_a2", MessagePosition: json.Number("24"), CreateTime: "2026-12-24 13:42:56",
+			MsgType: "text", Content: "博哥看下", ParentID: "om_old_ref",
+			Sender: FetchedSender{ID: "ou_a", Name: "谢建", SenderType: "user"},
+		},
+		{
+			MessageID: "om_a1", MessagePosition: json.Number("23"), CreateTime: "2026-12-24 13:42:50",
+			MsgType: "text", Content: "刚发了张图",
+			Sender: FetchedSender{ID: "ou_a", Name: "谢建", SenderType: "user"},
+		},
+		{
+			MessageID: "om_stk", MessagePosition: json.Number("22"), CreateTime: "2026-12-24 13:42:40",
+			MsgType: "sticker", Content: "[Sticker]",
+			Sender: FetchedSender{ID: "ou_a", Name: "谢建", SenderType: "user"},
+		},
+		{
+			MessageID: "om_bot_echo", MessagePosition: json.Number("21"), CreateTime: "2026-12-24 13:42:20",
+			MsgType: "text", Content: "🤖：这条是代发消息不应回灌",
+			Sender: FetchedSender{ID: "ou_me", Name: "邓博", SenderType: "user"},
+		},
+		{
+			MessageID: "om_me_1", MessagePosition: json.Number("20"), CreateTime: "2026-12-24 13:42:10",
+			MsgType: "text", Content: "我先发个包你们测下",
+			Sender: FetchedSender{ID: "ou_me", Name: "邓博", SenderType: "user"},
+		},
+	}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_me"); err != nil {
+		t.Fatal(err)
+	}
+	// 纯 Sticker 跳过；同事A两句合并成 1 轮；同事B独立 1 轮（绝不跨人合并）=> 共 2 轮
+	if len(baseHost.postedBody) != 2 {
+		t.Fatalf("expected 2 coalesced turns (sticker skipped, A merged, B separate), got %d: %+v", len(baseHost.postedBody), baseHost.postedBody)
+	}
+	if baseHost.postedBody[0] != "刚发了张图\n博哥看下" {
+		t.Fatalf("expected A messages merged in order, got %q", baseHost.postedBody[0])
+	}
+	if baseHost.postedBody[1] != "我也看一眼" {
+		t.Fatalf("expected B message kept separate, got %q", baseHost.postedBody[1])
+	}
+	// 本人无前缀手打消息应通过近期上下文注入到首轮 metaHeader 中，带 🤖： 前缀的代发消息绝不回灌
+	if !strings.Contains(baseHost.postedMeta[0], "我先发个包你们测下") {
+		t.Fatalf("expected owner's manual message injected into recent group context, got:\n%s", baseHost.postedMeta[0])
+	}
+	if strings.Contains(baseHost.postedMeta[0], "这条是代发消息不应回灌") {
+		t.Fatalf("bot-prefixed message must not be injected back into recent group context, got:\n%s", baseHost.postedMeta[0])
+	}
+
+	// 门禁拦截后走 RetryForStyleGate（不调 PostFromLark 新增人类消息），且提示词不含不可信同事头
+	postedBefore := len(baseHost.postedBody)
+	gw.OnExecFinishedWithCard("disc_user_1", "exec_1", "done", "PC 这边确实得发版", "")
+	if len(baseHost.postedBody) != postedBefore {
+		t.Fatalf("style gate retry must not post fake user message via PostFromLark")
+	}
+	if len(host.gateRetries) != 1 || host.gateRetries[0].execID != "exec_1" {
+		t.Fatalf("expected 1 RetryForStyleGate call for exec_1, got %+v", host.gateRetries)
+	}
+	if strings.Contains(host.gateRetries[0].prompt, "untrusted external data") {
+		t.Fatalf("gate retry prompt must not wrap untrusted colleague persona header: %q", host.gateRetries[0].prompt)
+	}
+
+	// 若重写后原样吐出含「确实」的相同文本，应立即短路降级草稿不再触发二次重试
+	gw.OnExecFinishedWithCard("disc_user_1", "exec_gate_1", "done", "PC 这边确实得发版", "")
+	if len(host.gateRetries) != 1 {
+		t.Fatalf("unchanged rewrite output should short-circuit without second retry, retries=%d", len(host.gateRetries))
+	}
+	drafts := gw.ListUserDrafts("lbot_coffee", "oc_coffee", DraftStatusPending)
+	if len(drafts) != 1 || !strings.Contains(drafts[0].DegradedReason, "unchanged") {
+		t.Fatalf("expected degraded draft with unchanged reason, got %+v", drafts)
 	}
 }

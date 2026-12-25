@@ -44115,6 +44115,106 @@ func (msgs Messages) DiscChatterCollapse() string {
 	return Catalog.Format(msgs.locale, "discChatterCollapse", nil)
 }
 
+// DiscSilentSkipped says "{count} Feishu messages skipped silently"
+// in the language the app shows.
+//
+// Collapsed pill summarizing Feishu turns that ended with NO_REPLY.
+func DiscSilentSkipped(count int) string {
+	return Catalog.Say("discSilentSkipped", map[string]any{"count": count})
+}
+
+// DiscSilentSkipped says "{count} Feishu messages skipped silently"
+// in the language of msgs.
+//
+// Collapsed pill summarizing Feishu turns that ended with NO_REPLY.
+func (msgs Messages) DiscSilentSkipped(count int) string {
+	return Catalog.Format(msgs.locale, "discSilentSkipped", map[string]any{"count": count})
+}
+
+// DiscTurnSilent says "Silent"
+// in the language the app shows.
+//
+// Status tag for a Feishu turn that ended silently with NO_REPLY.
+func DiscTurnSilent() string {
+	return Catalog.Say("discTurnSilent", nil)
+}
+
+// DiscTurnSilent says "Silent"
+// in the language of msgs.
+//
+// Status tag for a Feishu turn that ended silently with NO_REPLY.
+func (msgs Messages) DiscTurnSilent() string {
+	return Catalog.Format(msgs.locale, "discTurnSilent", nil)
+}
+
+// DiscTurnsShowSilent says "Show silent ({count})"
+// in the language the app shows.
+//
+// Toggle button in the Turns tab to reveal silent NO_REPLY turns.
+func DiscTurnsShowSilent(count int) string {
+	return Catalog.Say("discTurnsShowSilent", map[string]any{"count": count})
+}
+
+// DiscTurnsShowSilent says "Show silent ({count})"
+// in the language of msgs.
+//
+// Toggle button in the Turns tab to reveal silent NO_REPLY turns.
+func (msgs Messages) DiscTurnsShowSilent(count int) string {
+	return Catalog.Format(msgs.locale, "discTurnsShowSilent", map[string]any{"count": count})
+}
+
+// DiscTurnsHideSilent says "Hide silent"
+// in the language the app shows.
+//
+// Toggle button in the Turns tab to hide silent NO_REPLY turns.
+func DiscTurnsHideSilent() string {
+	return Catalog.Say("discTurnsHideSilent", nil)
+}
+
+// DiscTurnsHideSilent says "Hide silent"
+// in the language of msgs.
+//
+// Toggle button in the Turns tab to hide silent NO_REPLY turns.
+func (msgs Messages) DiscTurnsHideSilent() string {
+	return Catalog.Format(msgs.locale, "discTurnsHideSilent", nil)
+}
+
+// DiscGateRetryDraft says "View pre-rewrite draft"
+// in the language the app shows.
+//
+// Toggle button to expand an earlier superseded draft rewritten by the
+// style gate.
+func DiscGateRetryDraft() string {
+	return Catalog.Say("discGateRetryDraft", nil)
+}
+
+// DiscGateRetryDraft says "View pre-rewrite draft"
+// in the language of msgs.
+//
+// Toggle button to expand an earlier superseded draft rewritten by the
+// style gate.
+func (msgs Messages) DiscGateRetryDraft() string {
+	return Catalog.Format(msgs.locale, "discGateRetryDraft", nil)
+}
+
+// DiscGateRetryDraftHide says "Hide pre-rewrite draft"
+// in the language the app shows.
+//
+// Toggle button to collapse an earlier superseded draft rewritten by the
+// style gate.
+func DiscGateRetryDraftHide() string {
+	return Catalog.Say("discGateRetryDraftHide", nil)
+}
+
+// DiscGateRetryDraftHide says "Hide pre-rewrite draft"
+// in the language of msgs.
+//
+// Toggle button to collapse an earlier superseded draft rewritten by the
+// style gate.
+func (msgs Messages) DiscGateRetryDraftHide() string {
+	return Catalog.Format(msgs.locale, "discGateRetryDraftHide", nil)
+}
+
 // DiscLarkSource says "Feishu group"
 // in the language the app shows.
 //

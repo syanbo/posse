@@ -6536,6 +6536,42 @@ abstract class AppLocalizations {
   /// **'Collapse'**
   String get discChatterCollapse;
 
+  /// Collapsed pill summarizing Feishu turns that ended with NO_REPLY.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} Feishu messages skipped silently'**
+  String discSilentSkipped(int count);
+
+  /// Status tag for a Feishu turn that ended silently with NO_REPLY.
+  ///
+  /// In en, this message translates to:
+  /// **'Silent'**
+  String get discTurnSilent;
+
+  /// Toggle button in the Turns tab to reveal silent NO_REPLY turns.
+  ///
+  /// In en, this message translates to:
+  /// **'Show silent ({count})'**
+  String discTurnsShowSilent(int count);
+
+  /// Toggle button in the Turns tab to hide silent NO_REPLY turns.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide silent'**
+  String get discTurnsHideSilent;
+
+  /// Toggle button to expand an earlier superseded draft rewritten by the style gate.
+  ///
+  /// In en, this message translates to:
+  /// **'View pre-rewrite draft'**
+  String get discGateRetryDraft;
+
+  /// Toggle button to collapse an earlier superseded draft rewritten by the style gate.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide pre-rewrite draft'**
+  String get discGateRetryDraftHide;
+
   /// Source tag on a message synced from a Feishu group.
   ///
   /// In en, this message translates to:

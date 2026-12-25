@@ -3,14 +3,28 @@ part of 'room.dart';
 /// 消息行和它下面的执行状态。和桌面一致：自己的话靠右、不铺底；Agent 和别人的话靠左，
 /// 名字在上；已经结束的执行收成一行小字。
 extension _MessageViews on _DiscussionRoomState {
-  /// 自己发的话（发言、回答）：作者是本机的人。飞书同事发的带外部 authorId。
-  bool own(DiscJson m) {
+  /// 自己发的话（发言、回答）：作者是本机的人。飞书同事发的带外部 authorId，或历史无外部 authorId 的分身/他名飞书消息。
+  bool own(DiscJson m, {FeishuDisplayMsg? parsedFeishu}) {
     final author = discText(m, 'authorId');
-    final other =
-        discText(m, 'authorName').isNotEmpty &&
+    final selfId = widget.self.isNotEmpty
+        ? widget.self
+        : discText(state.discussion, 'host');
+    final otherId =
         author.isNotEmpty &&
-        (widget.self.isEmpty || author != widget.self);
-    return !other && (m['kind'] == 'user' || m['kind'] == 'answer');
+        (author.startsWith('lark:') || (selfId.isNotEmpty && author != selfId));
+    final pf = parsedFeishu ?? parseFeishuDisplayBody(discText(m, 'body'));
+    final selfName = discText(ownProfile, 'name').trim().toLowerCase();
+    final legacyPeer =
+        !otherId &&
+        pf.fromFeishu &&
+        !pf.isGateRetry &&
+        (pf.hasPersona ||
+            (pf.sender.isNotEmpty &&
+                selfName.isNotEmpty &&
+                pf.sender.trim().toLowerCase() != selfName));
+    return !otherId &&
+        !legacyPeer &&
+        (m['kind'] == 'user' || m['kind'] == 'answer');
   }
 
   /// 问题下面一排按钮（选项、回答）共用的尺寸。
@@ -85,6 +99,13 @@ extension _MessageViews on _DiscussionRoomState {
       ),
       'wait' => ('●', c.honey, c.soft(c.honey)),
       'fail' => ('!', c.danger, c.soft(c.danger)),
+      'silent' => (
+        t.duration.isNotEmpty
+            ? '${l.discTurnSilent} · ${t.duration}'
+            : l.discTurnSilent,
+        c.faint,
+        c.wash,
+      ),
       _ => ('', c.muted, Colors.transparent),
     };
     return Padding(
@@ -171,6 +192,55 @@ extension _MessageViews on _DiscussionRoomState {
                 Text(
                   open ? l.discChatterCollapse : l.discChatterExpand,
                   style: TextStyle(fontSize: Fs.tiny, color: c.muted),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget silentGroupRow(DiscFeedItem item) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final open = expandedChatter.contains(item.key);
+    return Padding(
+      key: ValueKey(item.key),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Rd.pill),
+          onTap: () => update(() {
+            if (open) {
+              expandedChatter.remove(item.key);
+            } else {
+              expandedChatter.add(item.key);
+            }
+          }),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: c.card,
+              borderRadius: BorderRadius.circular(Rd.pill),
+              border: Border.all(color: c.line),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  l.discSilentSkipped(item.silentTurns.length),
+                  style: TextStyle(
+                    fontSize: Fs.small,
+                    fontWeight: Fw.medium,
+                    color: c.muted,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  open ? l.discChatterCollapse : l.discChatterExpand,
+                  style: TextStyle(fontSize: Fs.tiny, color: c.faint),
                 ),
               ],
             ),
@@ -362,18 +432,32 @@ extension _MessageViews on _DiscussionRoomState {
     );
   }
 
-  Widget message(DiscJson m) {
+  Widget message(
+    DiscJson m, {
+    FeishuDisplayQuote? syntheticQuote,
+    List<DiscJson> supersededDrafts = const [],
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final agentSide = isDiscAgentSide(m);
-    final mine = own(m);
     final rightSide = !agentSide;
     final rawBody = discText(m, 'body');
     final parsedFeishu = rightSide
         ? parseFeishuDisplayBody(rawBody)
         : FeishuDisplayMsg(fromFeishu: false, body: rawBody);
-    final body = parsedFeishu.body.isNotEmpty ? parsedFeishu.body : rawBody;
+    final mine = own(m, parsedFeishu: parsedFeishu);
+    final hasAtts = discList(m['attachments']).isNotEmpty;
+    var body = parsedFeishu.fromFeishu ? parsedFeishu.body : rawBody;
+    if (rightSide && hasAtts) {
+      body = stripFeishuImagePlaceholders(body);
+    }
     final larkPeer = isDiscLarkPeerMessage(m) || parsedFeishu.fromFeishu;
+    final displayAuthor = discAuthorName(m).trim().isNotEmpty
+        ? discAuthorName(m).trim()
+        : parsedFeishu.sender;
+    final activeQuote =
+        parsedFeishu.quote ??
+        (discText(m, 'quote').isEmpty ? syntheticQuote : null);
     final xs = agentSide ? execsFor(m) : const <DiscJson>[];
     final canAnswer =
         writable &&
@@ -425,11 +509,11 @@ extension _MessageViews on _DiscussionRoomState {
           stamp(m),
           style: TextStyle(fontSize: Fs.small, color: c.faint),
         ),
-        if (rightSide && !mine) ...[
+        if (rightSide && displayAuthor.isNotEmpty && (!mine || larkPeer)) ...[
           const SizedBox(width: 6),
           Flexible(
             child: Text(
-              discAuthorName(m),
+              displayAuthor,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -442,18 +526,58 @@ extension _MessageViews on _DiscussionRoomState {
         ],
         if (rightSide) ...[
           const SizedBox(width: 6),
-          mine ? selfAvatar(_avatar) : avatar(m),
+          mine
+              ? selfAvatar(_avatar)
+              : avatar(m, fallbackName: displayAuthor, forcePeer: true),
         ],
       ],
     );
     // 移动端左侧 Agent 头像已进标题行，正文直接占满全宽（省出 28px 阅读宽度）；右侧人类消息用紧凑气泡包裹。
+    final msgId = discText(m, 'id');
+    final draftOpen = expandedDrafts.contains(msgId);
     final bodyContent = Column(
       crossAxisAlignment: align,
       children: [
-        if (discText(m, 'quote').isNotEmpty || parsedFeishu.quote != null)
+        if (discText(m, 'quote').isNotEmpty || activeQuote != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: quoted(discText(m, 'quote'), feishuQuote: parsedFeishu.quote),
+            child: quoted(discText(m, 'quote'), feishuQuote: activeQuote),
+          ),
+        if (supersededDrafts.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                GestureDetector(
+                  onTap: () => update(() {
+                    if (draftOpen) {
+                      expandedDrafts.remove(msgId);
+                    } else {
+                      expandedDrafts.add(msgId);
+                    }
+                  }),
+                  child: Text(
+                    draftOpen ? l.discGateRetryDraftHide : l.discGateRetryDraft,
+                    style: TextStyle(fontSize: Fs.tiny, color: c.muted),
+                  ),
+                ),
+                if (draftOpen)
+                  for (final dr in supersededDrafts)
+                    Container(
+                      margin: const EdgeInsets.only(top: 4),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: c.wash,
+                        borderRadius: BorderRadius.circular(Rd.small),
+                      ),
+                      child: Text(
+                        discText(dr, 'body').trim(),
+                        style: TextStyle(fontSize: Fs.small, color: c.muted),
+                      ),
+                    ),
+              ],
+            ),
           ),
         if (tags.isNotEmpty)
           Padding(
@@ -702,15 +826,30 @@ extension _MessageViews on _DiscussionRoomState {
   }
 
   /// 作者的小头像：Agent 用它的色块，人用他的头像，没有头像画名字的第一个字。
-  Widget avatar(DiscJson m) {
+  Widget avatar(
+    DiscJson m, {
+    String fallbackName = '',
+    bool forcePeer = false,
+  }) {
     if (discAgentAuthor(m)) {
       return AgentTile(agent: discText(m, 'authorAgent'), size: _avatar);
     }
     final fp = discText(m, 'authorId');
-    if (fp.isNotEmpty && fp == widget.self) return selfAvatar(_avatar);
+    final selfId = widget.self.isNotEmpty
+        ? widget.self
+        : discText(state.discussion, 'host');
+    if (!forcePeer && fp.isNotEmpty && selfId.isNotEmpty && fp == selfId) {
+      return selfAvatar(_avatar);
+    }
+    final name = discAuthorName(m).trim().isNotEmpty
+        ? discAuthorName(m).trim()
+        : fallbackName;
+    final seed = (forcePeer && (fp.isEmpty || (selfId.isNotEmpty && fp == selfId)))
+        ? 'lark:${name.isNotEmpty ? name : 'peer'}'
+        : fp;
     return personAvatar(
-      const {},
-      discAuthorName(m),
+      seed.isNotEmpty ? {'id': seed} : const {},
+      name,
       _avatar,
     );
   }
@@ -750,12 +889,16 @@ extension _MessageViews on _DiscussionRoomState {
     final c = PosseColors.of(context);
     final l = context.l10n;
     var targetId = id;
-    if (targetId.isEmpty && feishuQuote != null && feishuQuote.msgId.isNotEmpty) {
-      final needle = 'message_id=${feishuQuote.msgId}';
-      final found = state.messages
-          .where((m) => discText(m, 'body').contains(needle))
-          .lastOrNull;
-      if (found != null) targetId = discText(found, 'id');
+    if (targetId.isEmpty && feishuQuote != null) {
+      if (feishuQuote.targetId.isNotEmpty) {
+        targetId = feishuQuote.targetId;
+      } else if (feishuQuote.msgId.isNotEmpty) {
+        final needle = 'message_id=${feishuQuote.msgId}';
+        final found = state.messages
+            .where((m) => discText(m, 'body').contains(needle))
+            .lastOrNull;
+        if (found != null) targetId = discText(found, 'id');
+      }
     }
     final q = targetId.isEmpty
         ? null
@@ -765,11 +908,15 @@ extension _MessageViews on _DiscussionRoomState {
         ? feishuQuote!.title
         : (feishuQuote?.text ?? '');
     if (q != null) {
-      if (author.isEmpty) author = discAuthorName(q);
+      final parsedQ = parseFeishuDisplayBody(discText(q, 'body'));
+      if (author.isEmpty) {
+        author = discAuthorName(q).trim().isNotEmpty
+            ? discAuthorName(q).trim()
+            : parsedQ.sender;
+      }
       if (summary.isEmpty) {
-        final parsedQ = parseFeishuDisplayBody(discText(q, 'body'));
         summary = plainSnippet(
-          parsedQ.body.isNotEmpty ? parsedQ.body : discText(q, 'body'),
+          parsedQ.fromFeishu ? parsedQ.body : discText(q, 'body'),
         );
       }
     }

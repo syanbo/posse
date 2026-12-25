@@ -1124,6 +1124,9 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 	}
 	if ov.GroupContextCount != nil {
 		eff.GroupContextCount = *ov.GroupContextCount
+	} else if eff.IsUserMode() && !ov.IsP2P() {
+		// 个人飞书分身群聊中本人手打消息不会落入讨论流，未显式关闭时默认增量注入近期 10 条群聊上下文（自动过滤 Agent 代发消息）。
+		eff.GroupContextCount = 10
 	} else if nmPolicy == NoMentionAll {
 		// 全群免 @ 模式下每条消息都会进入会话，未显式覆写时自动跳过拉取群聊近期上下文，避免重复注入；
 		// 仅白名单免 @ 模式下非白名单消息不会进会话，保留继承配置以便增量补齐上下文。

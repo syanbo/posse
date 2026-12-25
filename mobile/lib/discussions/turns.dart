@@ -8,26 +8,32 @@ class DiscTurnSummary {
     required this.key,
     required this.promptId,
     required this.title,
+    this.sender = '',
     required this.createdAt,
     required this.fromLark,
+    this.silent = false,
     required this.starred,
     required this.attention,
     required this.active,
     required this.statusKind,
     required this.duration,
+    this.msgIds = const [],
   });
 
   final int index;
   final String key;
   final String promptId;
   final String title;
+  final String sender;
   final String createdAt;
   final bool fromLark;
+  final bool silent;
   final bool starred;
   final bool attention;
   final bool active;
-  final String statusKind; // done | active | wait | fail | ''
+  final String statusKind; // done | active | wait | fail | silent | ''
   final String duration;
+  final List<String> msgIds;
 }
 
 enum DiscFeedItemKind {
@@ -35,6 +41,7 @@ enum DiscFeedItemKind {
   newer,
   turnDivider,
   chatterGroup,
+  silentGroup,
   execLeft,
   message,
 }
@@ -47,6 +54,10 @@ class DiscFeedItem {
     this.turn,
     this.execs = const [],
     this.chatterMsgs = const [],
+    this.silentTurns = const [],
+    this.msgIds = const [],
+    this.syntheticQuote,
+    this.supersededDrafts = const [],
   });
 
   final DiscFeedItemKind kind;
@@ -55,6 +66,10 @@ class DiscFeedItem {
   final DiscTurnSummary? turn;
   final List<DiscJson> execs;
   final List<DiscJson> chatterMsgs;
+  final List<DiscTurnSummary> silentTurns;
+  final List<String> msgIds;
+  final FeishuDisplayQuote? syntheticQuote;
+  final List<DiscJson> supersededDrafts;
 }
 
 bool isDiscLarkPeerMessage(DiscJson m) =>
@@ -70,12 +85,14 @@ bool isDiscAgentSide(DiscJson m) {
 
 class FeishuDisplayQuote {
   const FeishuDisplayQuote({
+    this.targetId = '',
     this.msgId = '',
     required this.author,
     required this.title,
     required this.text,
   });
 
+  final String targetId;
   final String msgId;
   final String author;
   final String title;
@@ -86,12 +103,51 @@ class FeishuDisplayMsg {
   const FeishuDisplayMsg({
     required this.fromFeishu,
     required this.body,
+    this.hasPersona = false,
+    this.isGateRetry = false,
+    this.sender = '',
     this.quote,
   });
 
   final bool fromFeishu;
+  final bool hasPersona;
+  final bool isGateRetry;
+  final String sender;
   final FeishuDisplayQuote? quote;
   final String body;
+}
+
+String _extractFeishuMetaSender(String head) {
+  var inner = head.trim();
+  if (inner.startsWith('[Feishu ')) {
+    inner = inner.substring('[Feishu '.length);
+  }
+  if (inner.endsWith(']')) {
+    inner = inner.substring(0, inner.length - 1);
+  }
+  inner = inner.trim();
+  if (inner.isEmpty) return '';
+  final match = RegExp(r'(?:^|[ \t])sender=').firstMatch(inner);
+  if (match == null) return '';
+  final rawVal = inner.substring(match.end);
+  if (rawVal.isEmpty || rawVal.startsWith(' ') || rawVal.startsWith('\t')) {
+    return '';
+  }
+  var val = rawVal;
+  final nextField = RegExp(r'[ \t]+[a-z_]+=').firstMatch(val);
+  if (nextField != null) {
+    val = val.substring(0, nextField.start);
+  }
+  val = val.trim();
+  if (val.isEmpty || val.contains('=')) return '';
+  if ((val.startsWith('ou_') ||
+          val.startsWith('on_') ||
+          val.startsWith('cli_')) &&
+      !val.contains(RegExp(r'\s')) &&
+      val.length >= 12) {
+    return '';
+  }
+  return val;
 }
 
 String _extractXmlAttr(String tag, String attr) {
@@ -106,6 +162,43 @@ String _extractXmlAttr(String tag, String attr) {
   return rest.substring(0, end).trim();
 }
 
+final _feishuBracketImgRe = RegExp(r'\[Image:\s*img_[^\]]+\]');
+final _feishuMdImgRe = RegExp(r'!\[[^\]]{0,48}\]\(img_[^)]{1,128}\)');
+
+String _replaceFeishuImageTokens(String s, String repl) {
+  if (!s.contains('img_')) return s;
+  return s
+      .replaceAll(_feishuBracketImgRe, repl)
+      .replaceAll(_feishuMdImgRe, repl);
+}
+
+/// 当消息已附带图片附件时，剥离正文里冗余的裸图片占位行，避免附件图上方再多一行占位文本。
+String stripFeishuImagePlaceholders(String raw) {
+  final stripped = _replaceFeishuImageTokens(raw, '');
+  final kept = <String>[];
+  for (final line in stripped.split('\n')) {
+    final tl = line.trim();
+    if (tl.isEmpty || tl == '🖼 image' || tl == '🖼 图片') continue;
+    kept.add(line);
+  }
+  return kept.join('\n').trim();
+}
+
+/// 判断飞书自主分流轮次的回复是否为静默哨兵（与桌面端及后端 gateway 保持一致）。
+bool isDiscNoReplyBody(String body) {
+  var s = body.trim();
+  while (s.startsWith('`') && s.endsWith('`') && s.length >= 2) {
+    s = s.substring(1, s.length - 1).trim();
+  }
+  if (s.isEmpty) return false;
+  final u = s.toUpperCase();
+  if (u == 'NO_REPLY' || u == 'NO_REPLY.' || u == 'NO_REPLY。') return true;
+  for (final sep in const [':', '：', ' -', ' (', '（', '\n']) {
+    if (u.startsWith('NO_REPLY$sep')) return true;
+  }
+  return false;
+}
+
 String _cleanFeishuInlineTags(String raw) {
   var s = raw;
   if (s.contains('<p>') || s.contains('</p>')) {
@@ -114,6 +207,7 @@ String _cleanFeishuInlineTags(String raw) {
         .replaceAll('<p>', '')
         .replaceAll('</p>', '');
   }
+  s = _replaceFeishuImageTokens(s, '🖼 image');
   if (!s.contains('<file ') && !s.contains('<image ')) return s.trim();
   return s.replaceAllMapped(RegExp(r'<(file|image)\s+[^>]*/>'), (m) {
     final kind = m.group(1);
@@ -123,6 +217,36 @@ String _cleanFeishuInlineTags(String raw) {
     }
     return '🖼 image';
   }).trim();
+}
+
+(String, bool) _stripFeishuUserPersonaBlock(String s) {
+  final nl = s.indexOf('\n');
+  if (nl < 0) return ('', true);
+  var rest = s.substring(nl + 1).replaceFirst(RegExp(r'^[\r\n]+'), '');
+  while (rest.isNotEmpty) {
+    final idx = rest.indexOf('\n');
+    final line = idx >= 0 ? rest.substring(0, idx) : rest;
+    final tl = line.trim();
+    if (tl.startsWith('The incoming message is ') ||
+        tl.startsWith('Draft a concise plain-text Feishu reply ') ||
+        tl.startsWith('If colleagues are chatting with each other')) {
+      if (idx < 0) return ('', true);
+      rest = rest.substring(idx + 1).replaceFirst(RegExp(r'^[\r\n]+'), '');
+      continue;
+    }
+    break;
+  }
+  rest = rest.replaceFirst(RegExp(r'^[\r\n]+'), '');
+  if (rest.startsWith('<user_chat_style')) {
+    final endTag = rest.indexOf('</user_chat_style>');
+    if (endTag < 0) {
+      return (rest, false);
+    }
+    rest = rest
+        .substring(endTag + '</user_chat_style>'.length)
+        .replaceFirst(RegExp(r'^[\r\n]+'), '');
+  }
+  return (rest, true);
 }
 
 final _recentGroupItemRe = RegExp(r'\n- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\] ');
@@ -184,16 +308,23 @@ FeishuDisplayMsg parseFeishuDisplayBody(String raw) {
     return const FeishuDisplayMsg(fromFeishu: false, body: '');
   }
   var fromFeishu = false;
+  var hasPersona = false;
+  var isGateRetry = false;
+  var sender = '';
   FeishuDisplayQuote? quote;
-  while (s.startsWith('[Feishu ')) {
+  while (s.startsWith('[Feishu ') &&
+      !s.startsWith('[Feishu User Persona Mode]')) {
     final nl = s.indexOf('\n');
     if (nl < 0) {
       fromFeishu = true;
+      if (sender.isEmpty) sender = _extractFeishuMetaSender(s);
       s = '';
       break;
     }
-    if (s.substring(0, nl).trim().endsWith(']')) {
+    final head = s.substring(0, nl).trim();
+    if (head.endsWith(']')) {
       fromFeishu = true;
+      if (sender.isEmpty) sender = _extractFeishuMetaSender(head);
       s = s.substring(nl + 1).replaceFirst(RegExp(r'^[\r\n]+'), '');
     } else {
       break;
@@ -201,6 +332,16 @@ FeishuDisplayMsg parseFeishuDisplayBody(String raw) {
   }
   while (true) {
     s = s.replaceFirst(RegExp(r'^[\r\n]+'), '');
+    if (s.startsWith('[Feishu User Persona Mode]')) {
+      fromFeishu = true;
+      hasPersona = true;
+      final (next, ok) = _stripFeishuUserPersonaBlock(s);
+      if (ok) {
+        s = next;
+        continue;
+      }
+      break;
+    }
     if (s.startsWith('[Auto-triage]')) {
       final idx = s.indexOf('\n\n');
       if (idx >= 0) {
@@ -301,11 +442,22 @@ FeishuDisplayMsg parseFeishuDisplayBody(String raw) {
     }
     break;
   }
-  s = _cleanFeishuInlineTags(s.trim());
+  final trimmed = s.trim();
+  if (trimmed.startsWith('[stop-slop gate retry ')) {
+    isGateRetry = true;
+  }
+  s = _cleanFeishuInlineTags(trimmed);
   if (s.isEmpty && !fromFeishu) {
     return FeishuDisplayMsg(fromFeishu: false, body: raw.trim(), quote: quote);
   }
-  return FeishuDisplayMsg(fromFeishu: fromFeishu, body: s, quote: quote);
+  return FeishuDisplayMsg(
+    fromFeishu: fromFeishu,
+    hasPersona: hasPersona,
+    isGateRetry: isGateRetry,
+    sender: sender,
+    body: s,
+    quote: quote,
+  );
 }
 
 String _firstCleanLineRaw(String raw) {
@@ -321,7 +473,7 @@ String _firstCleanLineRaw(String raw) {
 
 String _firstLinePlain(String raw) {
   final parsed = parseFeishuDisplayBody(raw);
-  return _firstCleanLineRaw(parsed.body.isNotEmpty ? parsed.body : raw);
+  return _firstCleanLineRaw(parsed.fromFeishu ? parsed.body : raw);
 }
 
 String _execDurationPure(DiscJson x) {
@@ -376,15 +528,18 @@ DiscFeedProjection buildDiscFeedItems({
       if (discText(p, 'execId').isNotEmpty) discText(p, 'execId'),
   };
 
-  List<DiscJson> execsForMsg(int at, DiscJson m) {
+  final allExecsByMsg = <String, List<DiscJson>>{};
+  for (final x in executions) {
+    final mid = discText(x, 'message');
+    if (mid.isNotEmpty) {
+      (allExecsByMsg[mid] ??= <DiscJson>[]).add(x);
+    }
+  }
+
+  List<DiscJson> execsForMsg(DiscJson m) {
     final list = executions
         .where((x) => !superseded.contains(discText(x, 'id')))
         .where((x) => x['message'] == m['id'] || x['id'] == m['execution'])
-        .where(
-          (x) => !messages
-              .skip(at + 1)
-              .any((later) => later['execution'] == x['id']),
-        )
         .toList();
     final targets = discTargets(m);
     if (targets.length > 1 && list.length > 1) {
@@ -409,7 +564,7 @@ DiscFeedProjection buildDiscFeedItems({
     return true;
   }
 
-  bool isChatterCandidate(int at, DiscJson m) {
+  bool isChatterCandidate(DiscJson m) {
     if (m['kind'] != 'user' ||
         discMap(m['card']).isNotEmpty ||
         m['keyAt'] != null ||
@@ -417,11 +572,24 @@ DiscFeedProjection buildDiscFeedItems({
       return false;
     }
     if (discTargets(m).isNotEmpty) return false;
-    return execsForMsg(at, m).isEmpty;
+    return execsForMsg(m).isEmpty;
   }
 
-  final entries = <({int turnIdx, List<DiscFeedItem> items})>[];
+  final entries =
+      <
+        ({
+          int turnIdx,
+          bool isTurnPrompt,
+          bool isNoReply,
+          bool superseded,
+          List<DiscFeedItem> items,
+        })
+      >[];
   final turns = <DiscTurnSummary>[];
+  final tHasReply = <bool>[];
+  final tAllNoReply = <bool>[];
+  final tHasNonReplySub = <bool>[];
+  final tHasDraftAttach = <bool>[];
   final execToTurn = <String, int>{};
   final qToTurn = <String, int>{};
   final turnByMsg = <String, int>{};
@@ -433,6 +601,9 @@ DiscFeedProjection buildDiscFeedItems({
       final cm = chatterBuf.first;
       entries.add((
         turnIdx: -1,
+        isTurnPrompt: false,
+        isNoReply: false,
+        superseded: false,
         items: [
           DiscFeedItem(
             kind: DiscFeedItemKind.message,
@@ -444,11 +615,13 @@ DiscFeedProjection buildDiscFeedItems({
     } else {
       final gid = 'chatter-${discText(chatterBuf.first, 'id')}';
       final snap = List<DiscJson>.of(chatterBuf);
+      final ids = [for (final cm in snap) discText(cm, 'id')];
       final list = <DiscFeedItem>[
         DiscFeedItem(
           kind: DiscFeedItemKind.chatterGroup,
           key: gid,
           chatterMsgs: snap,
+          msgIds: ids,
         ),
       ];
       if (expandedChatter.contains(gid)) {
@@ -462,7 +635,13 @@ DiscFeedProjection buildDiscFeedItems({
           );
         }
       }
-      entries.add((turnIdx: -1, items: list));
+      entries.add((
+        turnIdx: -1,
+        isTurnPrompt: false,
+        isNoReply: false,
+        superseded: false,
+        items: list,
+      ));
     }
     chatterBuf.clear();
   }
@@ -471,7 +650,7 @@ DiscFeedProjection buildDiscFeedItems({
     final m = messages[i];
     final id = discText(m, 'id');
     final kind = discText(m, 'kind');
-    if (isChatterCandidate(i, m)) {
+    if (isChatterCandidate(m)) {
       chatterBuf.add(m);
       continue;
     }
@@ -479,9 +658,12 @@ DiscFeedProjection buildDiscFeedItems({
 
     if (discMap(m['card']).isNotEmpty &&
         kind == 'user' &&
-        execsForMsg(i, m).isEmpty) {
+        execsForMsg(m).isEmpty) {
       entries.add((
         turnIdx: -1,
+        isTurnPrompt: false,
+        isNoReply: false,
+        superseded: false,
         items: [DiscFeedItem(kind: DiscFeedItemKind.message, key: id, msg: m)],
       ));
       continue;
@@ -491,11 +673,14 @@ DiscFeedProjection buildDiscFeedItems({
       var tidx = execToTurn[discText(m, 'execution')];
       tidx ??= turnByMsg[discText(m, 'quote')];
       if (tidx != null) {
-        var t = turns[tidx];
-        var starred = t.starred || m['keyAt'] != null;
+        final t = turns[tidx];
+        final starred = t.starred || m['keyAt'] != null;
         var attention = t.attention;
         var statusKind = t.statusKind;
+        var isNoReply = false;
+        var isSuperseded = false;
         if (kind == 'question') {
+          tHasNonReplySub[tidx] = true;
           final qid = discText(m, 'question');
           if (qid.isNotEmpty) qToTurn[qid] = tidx;
           final ex = execById[discText(m, 'execution')];
@@ -503,26 +688,57 @@ DiscFeedProjection buildDiscFeedItems({
             attention = true;
             statusKind = 'wait';
           }
+        } else if (kind == 'delegate') {
+          tHasNonReplySub[tidx] = true;
         }
-        if (kind == 'reply' && discText(m, 'outcome') == 'failed') {
-          attention = true;
-          statusKind = 'fail';
+        if (kind == 'reply') {
+          if (discText(m, 'outcome') == 'failed') {
+            attention = true;
+            statusKind = 'fail';
+          }
+          final hasExtra =
+              discList(m['attachments']).isNotEmpty ||
+              m['hasReport'] == true ||
+              discMap(m['card']).isNotEmpty;
+          if (hasExtra) tHasDraftAttach[tidx] = true;
+          isNoReply =
+              discText(m, 'outcome') != 'failed' &&
+              !hasExtra &&
+              isDiscNoReplyBody(discText(m, 'body'));
+          final xid = discText(m, 'execution');
+          isSuperseded =
+              xid.isNotEmpty &&
+              superseded.contains(xid) &&
+              !isNoReply &&
+              m['keyAt'] == null;
+          if (!tHasReply[tidx]) {
+            tHasReply[tidx] = true;
+            tAllNoReply[tidx] = isNoReply;
+          } else if (!isNoReply) {
+            tAllNoReply[tidx] = false;
+          }
         }
         turns[tidx] = DiscTurnSummary(
           index: t.index,
           key: t.key,
           promptId: t.promptId,
           title: t.title,
+          sender: t.sender,
           createdAt: t.createdAt,
           fromLark: t.fromLark,
+          silent: t.silent,
           starred: starred,
           attention: attention,
           active: t.active,
           statusKind: statusKind,
           duration: t.duration,
+          msgIds: [...t.msgIds, id],
         );
         entries.add((
           turnIdx: tidx,
+          isTurnPrompt: false,
+          isNoReply: isNoReply,
+          superseded: isSuperseded,
           items: [
             DiscFeedItem(kind: DiscFeedItemKind.message, key: id, msg: m),
           ],
@@ -531,6 +747,9 @@ DiscFeedProjection buildDiscFeedItems({
       }
       entries.add((
         turnIdx: -1,
+        isTurnPrompt: false,
+        isNoReply: false,
+        superseded: false,
         items: [DiscFeedItem(kind: DiscFeedItemKind.message, key: id, msg: m)],
       ));
       continue;
@@ -539,24 +758,29 @@ DiscFeedProjection buildDiscFeedItems({
     if (kind == 'answer') {
       final tidx = qToTurn[discText(m, 'question')];
       if (tidx != null) {
-        if (m['keyAt'] != null && !turns[tidx].starred) {
-          final t = turns[tidx];
-          turns[tidx] = DiscTurnSummary(
-            index: t.index,
-            key: t.key,
-            promptId: t.promptId,
-            title: t.title,
-            createdAt: t.createdAt,
-            fromLark: t.fromLark,
-            starred: true,
-            attention: t.attention,
-            active: t.active,
-            statusKind: t.statusKind,
-            duration: t.duration,
-          );
-        }
+        tHasNonReplySub[tidx] = true;
+        final t = turns[tidx];
+        turns[tidx] = DiscTurnSummary(
+          index: t.index,
+          key: t.key,
+          promptId: t.promptId,
+          title: t.title,
+          sender: t.sender,
+          createdAt: t.createdAt,
+          fromLark: t.fromLark,
+          silent: t.silent,
+          starred: t.starred || m['keyAt'] != null,
+          attention: t.attention,
+          active: t.active,
+          statusKind: t.statusKind,
+          duration: t.duration,
+          msgIds: [...t.msgIds, id],
+        );
         entries.add((
           turnIdx: tidx,
+          isTurnPrompt: false,
+          isNoReply: false,
+          superseded: false,
           items: [
             DiscFeedItem(kind: DiscFeedItemKind.message, key: id, msg: m),
           ],
@@ -565,14 +789,69 @@ DiscFeedProjection buildDiscFeedItems({
       }
     }
 
+    final parsed = parseFeishuDisplayBody(discText(m, 'body'));
+    if (kind == 'user' && parsed.isGateRetry && turns.isNotEmpty) {
+      var parentIdx = turns.length - 1;
+      for (var ei = entries.length - 1; ei >= 0; ei--) {
+        final e = entries[ei];
+        if (e.turnIdx >= 0 &&
+            e.items.length == 1 &&
+            e.items.first.kind == DiscFeedItemKind.message &&
+            e.items.first.msg?['kind'] == 'reply' &&
+            !e.isNoReply) {
+          parentIdx = e.turnIdx;
+          if (e.items.first.msg?['keyAt'] == null) {
+            entries[ei] = (
+              turnIdx: e.turnIdx,
+              isTurnPrompt: e.isTurnPrompt,
+              isNoReply: e.isNoReply,
+              superseded: true,
+              items: e.items,
+            );
+          }
+          break;
+        }
+      }
+      final mx = discText(m, 'execution');
+      if (mx.isNotEmpty) execToTurn[mx] = parentIdx;
+      for (final ax in allExecsByMsg[id] ?? const <DiscJson>[]) {
+        final axid = discText(ax, 'id');
+        if (axid.isNotEmpty) execToTurn[axid] = parentIdx;
+      }
+      final pt = turns[parentIdx];
+      turns[parentIdx] = DiscTurnSummary(
+        index: pt.index,
+        key: pt.key,
+        promptId: pt.promptId,
+        title: pt.title,
+        sender: pt.sender,
+        createdAt: pt.createdAt,
+        fromLark: pt.fromLark,
+        silent: pt.silent,
+        starred: pt.starred,
+        attention: pt.attention,
+        active: pt.active,
+        statusKind: pt.statusKind,
+        duration: pt.duration,
+        msgIds: [...pt.msgIds, id],
+      );
+      continue;
+    }
+
     // 人类指令开启新回合
-    final xs = execsForMsg(i, m);
+    final xs = execsForMsg(m);
     final tidx = turns.length;
     final leftExecs = <DiscJson>[];
     var attention = false;
     var active = false;
     var statusKind = '';
     var duration = '';
+    final mx = discText(m, 'execution');
+    if (mx.isNotEmpty) execToTurn[mx] = tidx;
+    for (final ax in allExecsByMsg[id] ?? const <DiscJson>[]) {
+      final axid = discText(ax, 'id');
+      if (axid.isNotEmpty) execToTurn[axid] = tidx;
+    }
     for (final x in xs) {
       final xid = discText(x, 'id');
       if (xid.isNotEmpty) execToTurn[xid] = tidx;
@@ -600,20 +879,29 @@ DiscFeedProjection buildDiscFeedItems({
           if (statusKind.isEmpty) statusKind = 'done';
       }
     }
+    final sender = discAuthorName(m).trim().isNotEmpty
+        ? discAuthorName(m).trim()
+        : parsed.sender;
     final summary = DiscTurnSummary(
       index: tidx + 1,
       key: id,
       promptId: id,
       title: _firstLinePlain(discText(m, 'body')),
+      sender: sender,
       createdAt: discText(m, 'createdAt'),
-      fromLark: isDiscLarkPeerMessage(m),
+      fromLark: isDiscLarkPeerMessage(m) || parsed.fromFeishu,
       starred: m['keyAt'] != null,
       attention: attention,
       active: active,
       statusKind: statusKind,
       duration: duration,
+      msgIds: [id],
     );
     turns.add(summary);
+    tHasReply.add(false);
+    tAllNoReply.add(false);
+    tHasNonReplySub.add(false);
+    tHasDraftAttach.add(false);
     turnByMsg[id] = tidx;
 
     final list = <DiscFeedItem>[
@@ -631,13 +919,105 @@ DiscFeedProjection buildDiscFeedItems({
           execs: leftExecs,
         ),
     ];
-    entries.add((turnIdx: tidx, items: list));
+    entries.add((
+      turnIdx: tidx,
+      isTurnPrompt: true,
+      isNoReply: false,
+      superseded: false,
+      items: list,
+    ));
   }
   flushChatter();
+
+  final turnHasFinalReply = List<bool>.filled(turns.length, false);
+  final turnSupersededDrafts = List<List<DiscJson>>.generate(
+    turns.length,
+    (_) => <DiscJson>[],
+  );
+  for (var i = 0; i < turns.length; i++) {
+    final t = turns[i];
+    if (t.fromLark &&
+        !t.active &&
+        !t.attention &&
+        !t.starred &&
+        !tHasNonReplySub[i] &&
+        !tHasDraftAttach[i] &&
+        tHasReply[i] &&
+        tAllNoReply[i]) {
+      turns[i] = DiscTurnSummary(
+        index: t.index,
+        key: t.key,
+        promptId: t.promptId,
+        title: t.title,
+        sender: t.sender,
+        createdAt: t.createdAt,
+        fromLark: t.fromLark,
+        silent: true,
+        starred: t.starred,
+        attention: t.attention,
+        active: t.active,
+        statusKind: 'silent',
+        duration: t.duration,
+        msgIds: t.msgIds,
+      );
+    }
+  }
+  for (final e in entries) {
+    if (e.turnIdx < 0 ||
+        e.items.length != 1 ||
+        e.items.first.kind != DiscFeedItemKind.message ||
+        e.items.first.msg?['kind'] != 'reply') {
+      continue;
+    }
+    if (e.superseded) {
+      turnSupersededDrafts[e.turnIdx].add(e.items.first.msg!);
+    } else if (!e.isNoReply) {
+      turnHasFinalReply[e.turnIdx] = true;
+    }
+  }
 
   final out = <DiscFeedItem>[
     if (more) const DiscFeedItem(kind: DiscFeedItemKind.older, key: 'older'),
   ];
+  final silentBuf = <({int turnIdx, List<DiscFeedItem> items})>[];
+  var lastVisualTurn = -1;
+  final attachedDrafts = List<bool>.filled(turns.length, false);
+
+  void flushSilent() {
+    if (silentBuf.isEmpty) return;
+    final first = turns[silentBuf.first.turnIdx];
+    final gid = 'silent-${first.promptId}';
+    final grpTurns = [for (final se in silentBuf) turns[se.turnIdx]];
+    final grpMsgIds = [for (final t in grpTurns) ...t.msgIds];
+    out.add(
+      DiscFeedItem(
+        kind: DiscFeedItemKind.silentGroup,
+        key: gid,
+        silentTurns: grpTurns,
+        msgIds: grpMsgIds,
+      ),
+    );
+    if (expandedChatter.contains(gid)) {
+      for (final se in silentBuf) {
+        for (final it in se.items) {
+          if (it.kind == DiscFeedItemKind.turnDivider) {
+            out.add(
+              DiscFeedItem(
+                kind: DiscFeedItemKind.turnDivider,
+                key: it.key,
+                turn: turns[se.turnIdx],
+              ),
+            );
+          } else {
+            out.add(it);
+          }
+        }
+      }
+    }
+    silentBuf.clear();
+    lastVisualTurn = -1;
+  }
+
   for (final e in entries) {
     if (filter.isNotEmpty) {
       if (e.turnIdx < 0) {
@@ -653,6 +1033,17 @@ DiscFeedProjection buildDiscFeedItems({
       if (filter == 'attention' && !t.attention) continue;
       if (filter == 'starred' && !t.starred) continue;
     }
+    if (e.turnIdx >= 0 && turns[e.turnIdx].silent) {
+      if (e.isNoReply) continue;
+      if (e.isTurnPrompt) {
+        silentBuf.add((turnIdx: e.turnIdx, items: e.items));
+        continue;
+      }
+    }
+    if (e.turnIdx >= 0 && e.superseded && turnHasFinalReply[e.turnIdx]) {
+      continue;
+    }
+    flushSilent();
     for (final it in e.items) {
       if (it.kind == DiscFeedItemKind.turnDivider && e.turnIdx >= 0) {
         out.add(
@@ -662,11 +1053,46 @@ DiscFeedProjection buildDiscFeedItems({
             turn: turns[e.turnIdx],
           ),
         );
+      } else if (it.kind == DiscFeedItemKind.message &&
+          e.turnIdx >= 0 &&
+          (it.msg?['kind'] == 'reply' || it.msg?['kind'] == 'question')) {
+        List<DiscJson> drafts = const [];
+        if (it.msg?['kind'] == 'reply' &&
+            !attachedDrafts[e.turnIdx] &&
+            turnSupersededDrafts[e.turnIdx].isNotEmpty) {
+          drafts = turnSupersededDrafts[e.turnIdx];
+          attachedDrafts[e.turnIdx] = true;
+        }
+        FeishuDisplayQuote? synQ;
+        if (discText(it.msg ?? {}, 'quote').isEmpty &&
+            lastVisualTurn != e.turnIdx) {
+          final t = turns[e.turnIdx];
+          final author = t.sender.isNotEmpty
+              ? '#${t.index} · ${t.sender}'
+              : '#${t.index}';
+          synQ = FeishuDisplayQuote(
+            targetId: t.promptId,
+            author: author,
+            title: '',
+            text: t.title,
+          );
+        }
+        out.add(
+          DiscFeedItem(
+            kind: it.kind,
+            key: it.key,
+            msg: it.msg,
+            syntheticQuote: synQ,
+            supersededDrafts: drafts,
+          ),
+        );
       } else {
         out.add(it);
       }
     }
+    lastVisualTurn = e.turnIdx >= 0 ? e.turnIdx : -1;
   }
+  flushSilent();
   if (moreAfter) {
     out.add(const DiscFeedItem(kind: DiscFeedItemKind.newer, key: 'newer'));
   }

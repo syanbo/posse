@@ -632,12 +632,35 @@ func larkTrustForOwner(isOwner bool) string {
 	return store.TrustExternal
 }
 
+// larkMessageAuthor 计算飞书入站消息的外部作者标识与显示名：
+// 非主人消息写入 "lark:<id>" 使前后端按飞书同事样式与隔离身份渲染；主人自己在飞书群发言保留本机身份（维持暖底气泡与主人头像），同时写入真实姓名供头部展示。
+func larkMessageAuthor(isOwner bool, callerOpenID, callerAppID, senderName string) (externalAuthorID, authorName string) {
+	sid := cmpOr(strings.TrimSpace(callerOpenID), strings.TrimSpace(callerAppID))
+	name := strings.TrimSpace(senderName)
+	if name != "" && (name == sid || isRawLarkSenderID(name)) {
+		name = ""
+	}
+	if !isOwner {
+		if sid != "" {
+			externalAuthorID = "lark:" + sid
+		} else {
+			externalAuthorID = "lark:member"
+		}
+	}
+	return externalAuthorID, name
+}
+
+func isRawLarkSenderID(name string) bool {
+	return (strings.HasPrefix(name, "ou_") || strings.HasPrefix(name, "on_") || strings.HasPrefix(name, "cli_")) &&
+		!strings.ContainsAny(name, " \t") && len(name) >= 12
+}
+
 func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) ([]string, error) {
-	return h.PostFromLarkCaller(b, body, metaHeader, attachments, nil, isOwner, "", "")
+	return h.PostFromLarkCaller(b, body, metaHeader, attachments, nil, isOwner, "", "", "")
 }
 
 func (h larkHost) PostFromLarkWithCard(b store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool) ([]string, error) {
-	return h.PostFromLarkCaller(b, body, metaHeader, attachments, card, isOwner, "", "")
+	return h.PostFromLarkCaller(b, body, metaHeader, attachments, card, isOwner, "", "", "")
 }
 
 // PostLarkChatter 仅把飞书群内未触发机器人的普通消息/只读卡片落库为上下文记录（Targets 为空，不派发执行）。
@@ -666,7 +689,7 @@ func (h larkHost) PostLarkChatter(b store.LarkBinding, senderID, senderName, bod
 	return nil
 }
 
-func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool, callerOpenID, callerAppID string) ([]string, error) {
+func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool, callerOpenID, callerAppID, senderName string) ([]string, error) {
 	disc, err := h.d.store.Discussion(b.DiscussionKey)
 	if err != nil {
 		return nil, err
@@ -734,18 +757,21 @@ func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader strin
 			fullBody = metaHeader
 		}
 	}
+	extAuthorID, authorName := larkMessageAuthor(isOwner, callerOpenID, callerAppID, senderName)
 	_, xs, _, err := h.d.store.PostMessageMulti(store.PostInput{
-		Discussion:   disc.Key,
-		Body:         fullBody,
-		Target:       targets[0],
-		Targets:      targets,
-		ClientID:     "lark-" + store.NewID(""),
-		Attachments:  atts,
-		Card:         card,
-		At:           time.Now(),
-		CallerOpenID: callerOpenID,
-		CallerAppID:  callerAppID,
-		Trust:        larkTrustForOwner(isOwner),
+		Discussion:       disc.Key,
+		Body:             fullBody,
+		Target:           targets[0],
+		Targets:          targets,
+		ClientID:         "lark-" + store.NewID(""),
+		Attachments:      atts,
+		Card:             card,
+		At:               time.Now(),
+		AuthorName:       authorName,
+		ExternalAuthorID: extAuthorID,
+		CallerOpenID:     callerOpenID,
+		CallerAppID:      callerAppID,
+		Trust:            larkTrustForOwner(isOwner),
 	})
 	if err != nil {
 		cleanup()
@@ -900,6 +926,20 @@ func (h larkHost) RetryExecutionCaller(execID string, isOwner bool, callerOpenID
 		if b, berr := h.d.store.LarkBindingByDiscussion(x.Discussion); berr == nil && strings.EqualFold(b.ChatType, "p2p") {
 			h.consumeExternalQuotaReservation(b.BotID)
 		}
+	}
+	h.d.taskNotify()
+	h.d.discKick()
+	return nx.ID, nil
+}
+
+// RetryForStyleGate 为个人飞书分身被出站门禁拦截的轮次排入原回合重写执行，不向讨论流插入伪造人类消息。
+func (h larkHost) RetryForStyleGate(b store.LarkBinding, sourceExecID, rewritePrompt string) (string, error) {
+	if !b.Active || strings.TrimSpace(sourceExecID) == "" || strings.TrimSpace(rewritePrompt) == "" {
+		return "", fmt.Errorf("invalid style gate retry arguments")
+	}
+	nx, err := h.d.store.RetryExecutionForGate(sourceExecID, store.NewID("x_")+store.NewID(""), rewritePrompt, time.Now())
+	if err != nil {
+		return "", err
 	}
 	h.d.taskNotify()
 	h.d.discKick()
@@ -1163,10 +1203,10 @@ func (h larkHost) ResetResultAction(execID, acted string) error {
 // PostResultAction 由结果卡快捷操作按钮发起新一轮跟进：定向路由回原结果卡所属成员并引用原回复，
 // 并保持与 PostFromLark 一致的非主人权限边界（非默认写权限成员仅主人可触发）。
 func (h larkHost) PostResultAction(b store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool) ([]string, error) {
-	return h.PostResultActionCaller(b, sourceExecID, body, metaHeader, isOwner, "", "")
+	return h.PostResultActionCaller(b, sourceExecID, body, metaHeader, isOwner, "", "", "")
 }
 
-func (h larkHost) PostResultActionCaller(b store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool, callerOpenID, callerAppID string) ([]string, error) {
+func (h larkHost) PostResultActionCaller(b store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool, callerOpenID, callerAppID, senderName string) ([]string, error) {
 	disc, err := h.d.store.Discussion(b.DiscussionKey)
 	if err != nil {
 		return nil, err
@@ -1210,17 +1250,20 @@ func (h larkHost) PostResultActionCaller(b store.LarkBinding, sourceExecID, body
 	if sourceExecID != "" {
 		clientID = "lark-action-" + sourceExecID
 	}
+	extAuthorID, authorName := larkMessageAuthor(isOwner, callerOpenID, callerAppID, senderName)
 	_, xs, _, err := h.d.store.PostMessageMulti(store.PostInput{
-		Discussion:   disc.Key,
-		Body:         fullBody,
-		Quote:        quoteID,
-		Target:       targetID,
-		Targets:      []string{targetID},
-		ClientID:     clientID,
-		At:           time.Now(),
-		CallerOpenID: callerOpenID,
-		CallerAppID:  callerAppID,
-		Trust:        larkTrustForOwner(isOwner),
+		Discussion:       disc.Key,
+		Body:             fullBody,
+		Quote:            quoteID,
+		Target:           targetID,
+		Targets:          []string{targetID},
+		ClientID:         clientID,
+		At:               time.Now(),
+		AuthorName:       authorName,
+		ExternalAuthorID: extAuthorID,
+		CallerOpenID:     callerOpenID,
+		CallerAppID:      callerAppID,
+		Trust:            larkTrustForOwner(isOwner),
 	})
 	if err != nil {
 		return nil, err
@@ -1523,6 +1566,38 @@ func stripFeishuMetaHeader(body string) string {
 		line := strings.TrimSpace(lines[i])
 		if line == "" {
 			i++
+			continue
+		}
+		if line == "[Feishu User Persona Mode]" {
+			i++
+			for i < len(lines) {
+				tl := strings.TrimSpace(lines[i])
+				if tl == "" {
+					i++
+					continue
+				}
+				if strings.HasPrefix(tl, "The incoming message is ") ||
+					strings.HasPrefix(tl, "Draft a concise plain-text Feishu reply ") ||
+					strings.HasPrefix(tl, "If colleagues are chatting with each other") {
+					i++
+					continue
+				}
+				break
+			}
+			if i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "<user_chat_style") {
+				closed := -1
+				for j := i; j < len(lines); j++ {
+					if strings.Contains(lines[j], "</user_chat_style>") {
+						closed = j
+						break
+					}
+				}
+				if closed >= 0 {
+					i = closed + 1
+					continue
+				}
+				break
+			}
 			continue
 		}
 		if strings.HasPrefix(line, "[Feishu ") || strings.HasPrefix(line, "[Auto-triage") {

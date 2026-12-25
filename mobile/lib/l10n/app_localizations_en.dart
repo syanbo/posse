@@ -3838,6 +3838,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discChatterCollapse => 'Collapse';
 
   @override
+  String discSilentSkipped(int count) {
+    return '$count Feishu messages skipped silently';
+  }
+
+  @override
+  String get discTurnSilent => 'Silent';
+
+  @override
+  String discTurnsShowSilent(int count) {
+    return 'Show silent ($count)';
+  }
+
+  @override
+  String get discTurnsHideSilent => 'Hide silent';
+
+  @override
+  String get discGateRetryDraft => 'View pre-rewrite draft';
+
+  @override
+  String get discGateRetryDraftHide => 'Hide pre-rewrite draft';
+
+  @override
   String get discLarkSource => 'Feishu group';
 
   @override

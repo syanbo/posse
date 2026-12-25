@@ -114,6 +114,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   /// 新版无框回合流与 4-Tab 详情抽屉本地状态
   String turnFilter = ''; // ''=全部 | 'attention'=待处理 | 'starred'=关键
   final expandedChatter = <String>{};
+  final expandedDrafts = <String>{};
+  bool showSilentTurns = false;
   final expandedCardPanels = <String>{};
   bool syncToLark = false;
   String botMemory = '';
@@ -575,10 +577,29 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     if (!mounted) return;
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
-    final items = currentFeed().items;
-    final index = items.indexWhere(
+    var items = currentFeed().items;
+    var index = items.indexWhere(
       (it) => it.kind == DiscFeedItemKind.message && it.msg?['id'] == id,
     );
+    if (index < 0) {
+      final group = items
+          .where(
+            (it) =>
+                (it.kind == DiscFeedItemKind.chatterGroup ||
+                    it.kind == DiscFeedItemKind.silentGroup) &&
+                it.msgIds.contains(id),
+          )
+          .firstOrNull;
+      if (group != null && !expandedChatter.contains(group.key)) {
+        setState(() => expandedChatter.add(group.key));
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        items = currentFeed().items;
+        index = items.indexWhere(
+          (it) => it.kind == DiscFeedItemKind.message && it.msg?['id'] == id,
+        );
+      }
+    }
     if (index >= 0 && scroll.hasClients) await observer.jumpTo(index: index);
   }
 
@@ -586,9 +607,15 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     final anchor = observer.observeFirstItem()?.index ?? 0;
     final prevItems = currentFeed().items;
     String id = '';
+    String anchorKey = '';
     if (prevItems.isNotEmpty) {
       final safe = anchor.clamp(0, prevItems.length - 1);
-      id = discText(prevItems[safe].msg ?? {}, 'id');
+      final cur = prevItems[safe];
+      anchorKey = cur.key;
+      id = discText(cur.msg ?? {}, 'id');
+      if (id.isEmpty && cur.msgIds.isNotEmpty) {
+        id = cur.msgIds.first;
+      }
     }
     if (id.isEmpty && state.messages.isNotEmpty) {
       id = discText(state.messages.first, 'id');
@@ -598,9 +625,14 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
     final items = currentFeed().items;
-    final index = items.indexWhere(
-      (it) => it.kind == DiscFeedItemKind.message && it.msg?['id'] == id,
+    var index = items.indexWhere(
+      (it) =>
+          (it.kind == DiscFeedItemKind.message && it.msg?['id'] == id) ||
+          (anchorKey.isNotEmpty && it.key == anchorKey),
     );
+    if (index < 0 && id.isNotEmpty) {
+      index = items.indexWhere((it) => it.msgIds.contains(id));
+    }
     if (index >= 0 && scroll.hasClients) await observer.jumpTo(index: index);
   }
 
@@ -1679,12 +1711,16 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                                         turnDividerRow(it.turn!),
                                       DiscFeedItemKind.chatterGroup =>
                                         chatterGroupRow(it),
+                                      DiscFeedItemKind.silentGroup =>
+                                        silentGroupRow(it),
                                       DiscFeedItemKind.execLeft => agentExecRow(
                                         it.msg!,
                                         it.execs,
                                       ),
                                       DiscFeedItemKind.message => message(
                                         it.msg!,
+                                        syntheticQuote: it.syntheticQuote,
+                                        supersededDrafts: it.supersededDrafts,
                                       ),
                                     };
                                   },

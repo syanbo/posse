@@ -232,19 +232,28 @@ type cardPoster interface {
 	PostFromLarkWithCard(binding store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool) (execIDs []string, err error)
 }
 
-// callerAwarePoster 由 Daemon 实现，在落库执行时一并写入不可变的发起人身份与信任级别。
+// callerAwarePoster 由 Daemon 实现，在落库执行时一并写入不可变的发起人身份、显示名与信任级别。
 type callerAwarePoster interface {
-	PostFromLarkCaller(binding store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool, callerOpenID, callerAppID string) (execIDs []string, err error)
+	PostFromLarkCaller(binding store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool, callerOpenID, callerAppID, senderName string) (execIDs []string, err error)
 }
 
-// callerAwareResultPoster 由 Daemon 实现，由结果卡快捷操作按钮发起跟进时落库操作人身份与信任级别。
+// callerAwareResultPoster 由 Daemon 实现，由结果卡快捷操作按钮发起跟进时落库操作人身份、显示名与信任级别。
 type callerAwareResultPoster interface {
-	PostResultActionCaller(binding store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool, callerOpenID, callerAppID string) (execIDs []string, err error)
+	PostResultActionCaller(binding store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool, callerOpenID, callerAppID, senderName string) (execIDs []string, err error)
+}
+
+type chatMemberLister interface {
+	ListChatMembers(ctx context.Context, profile, chatID string) ([]ChatSender, error)
 }
 
 // callerAwareRetrier 由 Daemon 实现，在重试轮次时将信任级别按 min(原轮次, 操作人) 落库。
 type callerAwareRetrier interface {
 	RetryExecutionCaller(execID string, isOwner bool, callerOpenID, callerAppID string) (newExecID string, err error)
+}
+
+// styleGateRetrier 由 Daemon 实现，在个人飞书分身出站门禁拦截后原回合排入重写执行，避免插入伪造人类消息。
+type styleGateRetrier interface {
+	RetryForStyleGate(binding store.LarkBinding, sourceExecID, rewritePrompt string) (newExecID string, err error)
 }
 
 // chatterPoster 由 Daemon 实现，在群开启「旁听同步普通消息」时仅将消息/只读卡片落库，不触发机器人执行。
@@ -411,37 +420,55 @@ type Gateway struct {
 	stopCancel        context.CancelFunc
 	cfg               Config
 	runners           map[string]*botRunner
-	chatWatermarks    map[string]time.Time          // botID:chatID -> 内存水位兜底（无持久 Host 时使用）
-	activeCards       map[string]*activeCard        // execID -> 正在轮询更新的进度卡
-	promptBriefs      map[string]string             // execID -> 原提问简短摘要，供重试后继续带出引用简介
-	resultBodies      map[string]string             // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
-	resultActionLocks map[string]*resultActionLock  // execID -> 串行化单张结果卡的按钮点击、回滚与 PatchCard
-	activePerms       map[string]*activePerm        // permID -> 正在等待审批的权限卡
-	permNotifyFailed  map[string]bool               // execID -> 最近一次飞书审批卡发送失败标记（用于原会话进度卡提示）
-	qCards            map[string]questionMem        // questionID -> 提问卡片上下文
-	patchingQ         map[string]bool               // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
-	staged            map[stagedKey]*stagedBatch    // 单聊纯附件暂存，等待后续指令一并提交
-	debounced         map[stagedKey]*debounceBatch  // 连续短文本入站防抖缓存
-	ctxIngested       map[string]*ctxWatermark      // bindingKey -> 最近已入库 Posse 的飞书群消息 ID（用于群聊上下文增量截断）
-	chatNames         map[string]*chatNameCacheSlot // profile -> 已加入飞书群名称缓存（用于动态群标题与侧栏展示）
-	userState         map[string]*userChatState     // botID:chatID -> 个人分身轮询游标与安全阀状态
-	userDrafts        map[string]*UserDraft         // draftID -> 个人分身待审/历史草稿
-	userRetries       map[string]userRetryMeta      // execID -> 个人分身门禁重写上下文
-	sendingDrafts     map[string]bool               // draftID -> 正在执行 ApproveUserDraft 发送，防并发双发
-	userInFlight      map[string]int                // botID:chatID -> 正在途发送计数，辅助识别真人手打
+	chatWatermarks    map[string]time.Time                  // botID:chatID -> 内存水位兜底（无持久 Host 时使用）
+	activeCards       map[string]*activeCard                // execID -> 正在轮询更新的进度卡
+	promptBriefs      map[string]string                     // execID -> 原提问简短摘要，供重试后继续带出引用简介
+	resultBodies      map[string]string                     // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
+	resultActionLocks map[string]*resultActionLock          // execID -> 串行化单张结果卡的按钮点击、回滚与 PatchCard
+	activePerms       map[string]*activePerm                // permID -> 正在等待审批的权限卡
+	permNotifyFailed  map[string]bool                       // execID -> 最近一次飞书审批卡发送失败标记（用于原会话进度卡提示）
+	qCards            map[string]questionMem                // questionID -> 提问卡片上下文
+	patchingQ         map[string]bool                       // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
+	staged            map[stagedKey]*stagedBatch            // 单聊纯附件暂存，等待后续指令一并提交
+	debounced         map[stagedKey]*debounceBatch          // 连续短文本入站防抖缓存
+	ctxIngested       map[string]*ctxWatermark              // bindingKey -> 最近已入库 Posse 的飞书群消息 ID（用于群聊上下文增量截断）
+	chatNames         map[string]*chatNameCacheSlot         // profile -> 已加入飞书群名称缓存（用于动态群标题与侧栏展示）
+	chatMembers       map[string]*chatNameCacheSlot         // profile\0chatID -> 飞书群成员/机器人显示名缓存
+	senderNames       map[string]map[string]senderNameEntry // profile -> (senderID -> 带 TTL 的显示名缓存)
+	senderMisses      map[string]time.Time                  // profile\0senderID -> 按消息兜底查名失败冷却
+	userState         map[string]*userChatState             // botID:chatID -> 个人分身轮询游标与安全阀状态
+	userDrafts        map[string]*UserDraft                 // draftID -> 个人分身待审/历史草稿
+	userRetries       map[string]userRetryMeta              // execID -> 个人分身门禁重写上下文
+	userPolledRecent  map[string]userRecentSlot             // botID:chatID -> 本轮轮询拉回的近期消息缓存（供 fetchGroupContext 复用）
+	sendingDrafts     map[string]bool                       // draftID -> 正在执行 ApproveUserDraft 发送，防并发双发
+	userInFlight      map[string]int                        // botID:chatID -> 正在途发送计数，辅助识别真人手打
 	loopCancel        context.CancelFunc
 }
 
+type userRecentSlot struct {
+	fetchedAt time.Time
+	msgs      []FetchedMessage
+}
+
 const (
-	maxCtxWatermarkIDs   = 64
-	chatNameCacheTTL     = 10 * time.Minute
-	chatNameFailCooldown = 30 * time.Second
-	chatNameFetchLimit   = 3 * time.Second
+	maxCtxWatermarkIDs     = 64
+	chatNameCacheTTL       = 10 * time.Minute
+	chatNameFailCooldown   = 30 * time.Second
+	chatNameFetchLimit     = 3 * time.Second
+	chatMemberCacheTTL     = 30 * time.Minute
+	chatMemberFailCooldown = 1 * time.Minute
+	chatMemberFetchLimit   = 3 * time.Second
+	senderMissCooldown     = 1 * time.Minute
 )
 
 type chatNameCacheSlot struct {
 	fetchedAt time.Time
 	names     map[string]string
+}
+
+type senderNameEntry struct {
+	name     string
+	cachedAt time.Time
 }
 
 type ctxWatermark struct {
@@ -489,9 +516,13 @@ func NewGateway(home string, client Client, host Host) *Gateway {
 		debounced:         map[stagedKey]*debounceBatch{},
 		ctxIngested:       map[string]*ctxWatermark{},
 		chatNames:         map[string]*chatNameCacheSlot{},
+		chatMembers:       map[string]*chatNameCacheSlot{},
+		senderNames:       map[string]map[string]senderNameEntry{},
+		senderMisses:      map[string]time.Time{},
 		userState:         map[string]*userChatState{},
 		userDrafts:        map[string]*UserDraft{},
 		userRetries:       map[string]userRetryMeta{},
+		userPolledRecent:  map[string]userRecentSlot{},
 		sendingDrafts:     map[string]bool{},
 		userInFlight:      map[string]int{},
 	}
@@ -510,6 +541,229 @@ func (g *Gateway) CachedChatName(profile, chatID string) string {
 	defer g.mu.Unlock()
 	if slot := g.chatNames[profile]; slot != nil {
 		return slot.names[chatID]
+	}
+	return ""
+}
+
+// normalizeSenderName 清洗飞书发送者显示名：去除会破坏信封头或注入键值的字符（换行/制表/方括号/等号）并折叠空白，过滤回退成裸 open_id/app_id 的无效值。
+func normalizeSenderName(name, senderID string) string {
+	cleaned := strings.NewReplacer("\r", " ", "\n", " ", "\t", " ", "]", "", "=", " ").Replace(name)
+	name = strings.Join(strings.Fields(cleaned), " ")
+	if name == "" {
+		return ""
+	}
+	if senderID != "" && name == strings.TrimSpace(senderID) {
+		return ""
+	}
+	if (strings.HasPrefix(name, "ou_") || strings.HasPrefix(name, "on_") || strings.HasPrefix(name, "cli_")) &&
+		!strings.ContainsAny(name, " \t") && len(name) >= 12 {
+		return ""
+	}
+	return name
+}
+
+func (g *Gateway) recordSenderName(profile, senderID, name string) {
+	profile = strings.TrimSpace(profile)
+	senderID = strings.TrimSpace(senderID)
+	name = normalizeSenderName(name, senderID)
+	if profile == "" || senderID == "" || name == "" {
+		return
+	}
+	now := g.now()
+	g.mu.Lock()
+	if g.senderNames == nil {
+		g.senderNames = map[string]map[string]senderNameEntry{}
+	}
+	if g.senderNames[profile] == nil {
+		g.senderNames[profile] = map[string]senderNameEntry{}
+	}
+	g.senderNames[profile][senderID] = senderNameEntry{name: name, cachedAt: now}
+	if g.senderMisses != nil {
+		delete(g.senderMisses, profile+"\x00"+senderID)
+	}
+	g.mu.Unlock()
+}
+
+func (g *Gateway) cachedSenderName(profile, chatID, senderID string) string {
+	profile = strings.TrimSpace(profile)
+	senderID = strings.TrimSpace(senderID)
+	if profile == "" || senderID == "" {
+		return ""
+	}
+	now := g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if chatID != "" {
+		if slot := g.chatMembers[profile+"\x00"+chatID]; slot != nil && now.Sub(slot.fetchedAt) < chatMemberCacheTTL {
+			if name := slot.names[senderID]; name != "" {
+				return name
+			}
+		}
+	}
+	if byProf := g.senderNames[profile]; byProf != nil {
+		if entry, ok := byProf[senderID]; ok && entry.name != "" && now.Sub(entry.cachedAt) < chatMemberCacheTTL {
+			return entry.name
+		}
+	}
+	return ""
+}
+
+// resolveSenderName 按 prefetched -> 内存缓存 -> 群成员列表缓存 -> 非主人按需 GetMessage 兜底的顺序解析飞书发送者真实姓名。
+func (g *Gateway) resolveSenderName(ctx context.Context, bot BotConfig, chatID, chatType, msgID, senderID string, isOwner bool, prefetched *FetchedMessage) string {
+	profile := strings.TrimSpace(bot.Profile)
+	chatID = strings.TrimSpace(chatID)
+	senderID = strings.TrimSpace(senderID)
+	if prefetched != nil {
+		pid := strings.TrimSpace(prefetched.Sender.ID)
+		if pid == "" {
+			pid = senderID
+		}
+		if name := normalizeSenderName(prefetched.Sender.Name, pid); name != "" {
+			g.recordSenderName(profile, pid, name)
+			if senderID != "" && senderID != pid {
+				g.recordSenderName(profile, senderID, name)
+			}
+			return name
+		}
+	}
+	if name := g.cachedSenderName(profile, chatID, senderID); name != "" {
+		return name
+	}
+
+	// 群聊按需拉取一次整群成员与外部机器人并缓存，后续同群全部成员 O(1) 命中
+	if chatType == "group" && profile != "" && chatID != "" && senderID != "" {
+		cacheKey := profile + "\x00" + chatID
+		now := g.now()
+		needFetch := true
+		g.mu.Lock()
+		if slot := g.chatMembers[cacheKey]; slot != nil && now.Sub(slot.fetchedAt) < chatMemberCacheTTL {
+			needFetch = false
+		}
+		g.mu.Unlock()
+
+		if needFetch {
+			var members []ChatSender
+			var err error
+			fetched := false
+			cctx, cancel := context.WithTimeout(ctx, chatMemberFetchLimit)
+			if bot.IsUserMode() {
+				if uc, ok := g.client.(UserClient); ok {
+					members, err = uc.ListChatMembersAsUser(cctx, profile, chatID)
+					fetched = true
+				}
+			} else if ml, ok := g.client.(chatMemberLister); ok {
+				members, err = ml.ListChatMembers(cctx, profile, chatID)
+				fetched = true
+			}
+			cancel()
+
+			if fetched {
+				if err != nil {
+					g.mu.Lock()
+					if g.chatMembers == nil {
+						g.chatMembers = map[string]*chatNameCacheSlot{}
+					}
+					var prev map[string]string
+					if cur := g.chatMembers[cacheKey]; cur != nil {
+						prev = cur.names
+					}
+					g.chatMembers[cacheKey] = &chatNameCacheSlot{
+						fetchedAt: g.now().Add(-chatMemberCacheTTL + chatMemberFailCooldown),
+						names:     prev,
+					}
+					g.mu.Unlock()
+				} else {
+					names := make(map[string]string, len(members))
+					for _, m := range members {
+						id := strings.TrimSpace(m.ID)
+						alt := strings.TrimSpace(m.AltID)
+						name := normalizeSenderName(m.Name, id)
+						if name == "" {
+							continue
+						}
+						if id != "" {
+							names[id] = name
+						}
+						if alt != "" && alt != name {
+							names[alt] = name
+						}
+					}
+					nowFetched := g.now()
+					g.mu.Lock()
+					if g.chatMembers == nil {
+						g.chatMembers = map[string]*chatNameCacheSlot{}
+					}
+					g.chatMembers[cacheKey] = &chatNameCacheSlot{fetchedAt: nowFetched, names: names}
+					if g.senderNames == nil {
+						g.senderNames = map[string]map[string]senderNameEntry{}
+					}
+					if g.senderNames[profile] == nil {
+						g.senderNames[profile] = map[string]senderNameEntry{}
+					}
+					for id, name := range names {
+						g.senderNames[profile][id] = senderNameEntry{name: name, cachedAt: nowFetched}
+						if g.senderMisses != nil {
+							delete(g.senderMisses, profile+"\x00"+id)
+						}
+					}
+					g.mu.Unlock()
+					if name := names[senderID]; name != "" {
+						return name
+					}
+				}
+			}
+		}
+	}
+
+	// 兜底：群成员未命中（如超大群/新成员/外部单聊）时，仅对非主人按需查一次 GetMessage 并带短期失败冷却
+	if !isOwner && profile != "" && msgID != "" {
+		missKey := ""
+		if senderID != "" {
+			missKey = profile + "\x00" + senderID
+			g.mu.Lock()
+			if until, ok := g.senderMisses[missKey]; ok && g.now().Before(until) {
+				g.mu.Unlock()
+				return ""
+			}
+			g.mu.Unlock()
+		}
+		var fetched FetchedMessage
+		var err error
+		didFetch := false
+		fctx, cancel := context.WithTimeout(ctx, chatMemberFetchLimit)
+		if bot.IsUserMode() {
+			if uc, ok := g.client.(UserClient); ok {
+				fetched, err = uc.GetMessageAsUser(fctx, profile, msgID, "")
+				didFetch = true
+			}
+		} else if fetcher, ok := g.client.(messageContextFetcher); ok {
+			fetched, err = fetcher.GetMessage(fctx, profile, msgID, "")
+			didFetch = true
+		}
+		cancel()
+		if didFetch {
+			if err == nil {
+				pid := strings.TrimSpace(fetched.Sender.ID)
+				if pid == "" {
+					pid = senderID
+				}
+				if name := normalizeSenderName(fetched.Sender.Name, pid); name != "" {
+					g.recordSenderName(profile, pid, name)
+					if senderID != "" && senderID != pid {
+						g.recordSenderName(profile, senderID, name)
+					}
+					return name
+				}
+			}
+			if missKey != "" {
+				g.mu.Lock()
+				if g.senderMisses == nil {
+					g.senderMisses = map[string]time.Time{}
+				}
+				g.senderMisses[missKey] = g.now().Add(senderMissCooldown)
+				g.mu.Unlock()
+			}
+		}
 	}
 	return ""
 }
@@ -726,6 +980,10 @@ func (g *Gateway) Stop() {
 		if b.timer != nil {
 			b.timer.Stop()
 		}
+		// 优雅退出或重载时同步刷出已入防抖池但尚未触发的批次，避免已推进水位/已 MarkEvent 的消息永久丢失。
+		flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		g.dispatchDebouncedBatch(flushCtx, b.bot, b.ev, b.topic, b.inThread, strings.Join(b.bodies, "\n"), append([]string(nil), b.msgIDs...), b.silentTriage, b.botSender, b.prefetched)
+		cancel()
 	}
 	for _, r := range runners {
 		r.cancel()
@@ -1341,6 +1599,8 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 	// 优先用 GetMessage 拉取可读渲染文本与真实发送者信息，并做防自循环第 3 道校验。
 	senderName := ""
 	var extCard *store.ExternalCard
+	var fetchedMsg *FetchedMessage
+	didFetchMsg := false
 	if ev.MessageType == "interactive" || (botSender && ev.SenderID == "") || prefetched != nil {
 		var fetched FetchedMessage
 		var ferr error
@@ -1348,11 +1608,13 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		if prefetched != nil {
 			fetched = *prefetched
 			hasFetched = true
+			didFetchMsg = true
 		} else if fetcher, ok := g.client.(messageContextFetcher); ok {
 			fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 			fetched, ferr = fetcher.GetMessage(fctx, bot.Profile, msgID, "")
 			cancel()
 			hasFetched = ferr == nil
+			didFetchMsg = true
 		}
 		if hasFetched {
 			if fetched.Deleted {
@@ -1361,9 +1623,18 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 			if botSender && (isSelfSenderID(ident, fetched.Sender.ID) || isSelfSenderID(ident, fetched.Sender.OpenBotID)) {
 				return
 			}
-			senderName = strings.TrimSpace(fetched.Sender.Name)
-			if senderName == "" {
-				senderName = strings.TrimSpace(fetched.Sender.ID)
+			fCopy := fetched
+			fetchedMsg = &fCopy
+			senderName = normalizeSenderName(fetched.Sender.Name, fetched.Sender.ID)
+			if senderName != "" {
+				g.recordSenderName(bot.Profile, fetched.Sender.ID, senderName)
+				if fetched.Sender.OpenBotID != "" && fetched.Sender.OpenBotID != fetched.Sender.ID {
+					g.recordSenderName(bot.Profile, fetched.Sender.OpenBotID, senderName)
+				}
+			}
+			cardSourceName := senderName
+			if cardSourceName == "" {
+				cardSourceName = strings.TrimSpace(fetched.Sender.ID)
 			}
 			if ev.MessageType == "interactive" {
 				if fc := strings.TrimSpace(fetched.Content); fc != "" {
@@ -1377,15 +1648,15 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 						body = fc
 					}
 				}
+				if parsedCard, plain := ParseExternalCard(ev, fetchedMsg, cardSourceName); parsedCard != nil {
+					extCard = parsedCard
+					if plain != "" {
+						body = plain
+					}
+				}
 			}
-		}
-		if ev.MessageType == "interactive" {
-			var fetchedPtr *FetchedMessage
-			if hasFetched {
-				fCopy := fetched
-				fetchedPtr = &fCopy
-			}
-			if parsedCard, plain := ParseExternalCard(ev, fetchedPtr, senderName); parsedCard != nil {
+		} else if ev.MessageType == "interactive" {
+			if parsedCard, plain := ParseExternalCard(ev, nil, senderName); parsedCard != nil {
 				extCard = parsedCard
 				if plain != "" {
 					body = plain
@@ -1480,6 +1751,47 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		contextBlocks = append(contextBlocks, quotedBlock)
 	}
 
+	callerOpenID, callerAppID := "", ""
+	if botSender {
+		fetchedSID := ""
+		fetchedBotOpenID := ""
+		if fetchedMsg != nil {
+			fetchedSID = strings.TrimSpace(fetchedMsg.Sender.ID)
+			fetchedBotOpenID = strings.TrimSpace(fetchedMsg.Sender.OpenBotID)
+		}
+		switch {
+		case strings.HasPrefix(fetchedSID, "cli_"):
+			callerAppID = fetchedSID
+		case strings.HasPrefix(strings.TrimSpace(ev.SenderID), "cli_"):
+			callerAppID = strings.TrimSpace(ev.SenderID)
+		case fetchedSID != "":
+			callerOpenID = fetchedSID
+		case fetchedBotOpenID != "":
+			callerOpenID = fetchedBotOpenID
+		default:
+			callerOpenID = strings.TrimSpace(ev.SenderID)
+		}
+	} else {
+		callerOpenID = strings.TrimSpace(ev.SenderID)
+		if callerOpenID == "" && fetchedMsg != nil {
+			callerOpenID = strings.TrimSpace(fetchedMsg.Sender.ID)
+		}
+	}
+	if senderName == "" {
+		lookupID := callerOpenID
+		if lookupID == "" {
+			lookupID = callerAppID
+		}
+		fallbackMsgID := msgID
+		if didFetchMsg {
+			fallbackMsgID = ""
+		}
+		senderName = g.resolveSenderName(ctx, bot, ev.ChatID, ev.ChatType, fallbackMsgID, lookupID, isOwner, fetchedMsg)
+	}
+	if extCard != nil && senderName != "" && normalizeSenderName(extCard.Source, "") == "" {
+		extCard.Source = senderName
+	}
+
 	// 在消息头部附上飞书坐标，方便技能（如报障排查）按 chat_id / parent_id 反查多维表格记录
 	var metaParts []string
 	metaParts = append(metaParts, "chat_id="+ev.ChatID)
@@ -1514,20 +1826,8 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		metaHeader = metaHeader + "\n\n" + strings.Join(contextBlocks, "\n\n")
 	}
 	var execIDs []string
-	callerOpenID, callerAppID := "", ""
-	if botSender {
-		if prefetched != nil && strings.HasPrefix(strings.TrimSpace(prefetched.Sender.ID), "cli_") {
-			callerAppID = strings.TrimSpace(prefetched.Sender.ID)
-		} else if strings.HasPrefix(strings.TrimSpace(ev.SenderID), "cli_") {
-			callerAppID = strings.TrimSpace(ev.SenderID)
-		} else {
-			callerOpenID = strings.TrimSpace(ev.SenderID)
-		}
-	} else {
-		callerOpenID = strings.TrimSpace(ev.SenderID)
-	}
 	if cp, ok := g.host.(callerAwarePoster); ok {
-		execIDs, err = cp.PostFromLarkCaller(binding, body, metaHeader, atts, extCard, isOwner, callerOpenID, callerAppID)
+		execIDs, err = cp.PostFromLarkCaller(binding, body, metaHeader, atts, extCard, isOwner, callerOpenID, callerAppID, senderName)
 	} else if extCard != nil {
 		if cp, ok := g.host.(cardPoster); ok {
 			execIDs, err = cp.PostFromLarkWithCard(binding, body, metaHeader, atts, extCard, isOwner)
@@ -3379,11 +3679,16 @@ func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev Card
 	if grantID != "" {
 		metaParts = append(metaParts, "action_grant="+grantID)
 	}
+	opID := strings.TrimSpace(ev.OperatorID)
+	senderName := g.resolveSenderName(ctx, effBot, chatID, binding.ChatType, "", opID, isOwner, nil)
+	if senderName != "" {
+		metaParts = append(metaParts, "sender="+senderName)
+	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
 	var execIDs []string
 	var perr error
 	if crp, ok := g.host.(callerAwareResultPoster); ok {
-		execIDs, perr = crp.PostResultActionCaller(binding, execID, actionLabel, metaHeader, isOwner, strings.TrimSpace(ev.OperatorID), "")
+		execIDs, perr = crp.PostResultActionCaller(binding, execID, actionLabel, metaHeader, isOwner, opID, "", senderName)
 	} else {
 		execIDs, perr = g.host.PostResultAction(binding, execID, actionLabel, metaHeader, isOwner)
 	}
@@ -4065,30 +4370,44 @@ func (g *Gateway) recordGroupChatter(ctx context.Context, bot BotConfig, ident B
 	senderID := strings.TrimSpace(ev.SenderID)
 	senderName := ""
 	var fetchedPtr *FetchedMessage
-	if fetcher, ok := g.client.(messageContextFetcher); ok && (ev.MessageType == "interactive" || senderName == "") {
-		fctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		fetched, ferr := fetcher.GetMessage(fctx, bot.Profile, msgID, "")
-		cancel()
-		if ferr == nil {
-			if fetched.Deleted {
-				return
+	didFetch := false
+	if ev.MessageType == "interactive" || (botSender && senderID == "") {
+		if fetcher, ok := g.client.(messageContextFetcher); ok {
+			fctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			fetched, ferr := fetcher.GetMessage(fctx, bot.Profile, msgID, "")
+			cancel()
+			didFetch = true
+			if ferr == nil {
+				if fetched.Deleted {
+					return
+				}
+				if botSender && (isSelfSenderID(ident, fetched.Sender.ID) || isSelfSenderID(ident, fetched.Sender.OpenBotID)) {
+					return
+				}
+				fc := fetched
+				fetchedPtr = &fc
+				if senderID == "" {
+					senderID = cmp.Or(strings.TrimSpace(fetched.Sender.ID), strings.TrimSpace(fetched.Sender.OpenBotID))
+				}
+				senderName = normalizeSenderName(fetched.Sender.Name, senderID)
+				if senderName != "" {
+					g.recordSenderName(bot.Profile, senderID, senderName)
+				}
 			}
-			if botSender && (isSelfSenderID(ident, fetched.Sender.ID) || isSelfSenderID(ident, fetched.Sender.OpenBotID)) {
-				return
-			}
-			fc := fetched
-			fetchedPtr = &fc
-			if senderID == "" {
-				senderID = strings.TrimSpace(fetched.Sender.ID)
-			}
-			senderName = strings.TrimSpace(fetched.Sender.Name)
 		}
+	}
+	if senderName == "" {
+		fallbackMsgID := msgID
+		if didFetch {
+			fallbackMsgID = ""
+		}
+		senderName = g.resolveSenderName(ctx, bot, ev.ChatID, ev.ChatType, fallbackMsgID, senderID, false, fetchedPtr)
 	}
 	if senderName == "" {
 		if botSender {
 			senderName = "Feishu Bot"
 		} else {
-			senderName = cmp.Or(senderID, "Feishu Member")
+			senderName = "Feishu Member"
 		}
 	}
 	body := strings.TrimSpace(ev.Content)
@@ -5093,8 +5412,9 @@ func (g *Gateway) enqueueTextDebounceWithPrefetched(bot BotConfig, ev MessageEve
 		maxWait = maxInboundDebounce
 	}
 	b := g.debounced[key]
-	// 同一人短时间内显式引用回复另一条不同消息（如连续引用两条报障单）：先同步派发完前一批次，再单独缓冲新消息，确保严格有序且不合并。
-	for b != nil && ev.ParentID != "" && b.ev.ParentID != ev.ParentID {
+	// 同一人短时间内显式引用回复两条不同消息（如连续引用两条报障单）：先同步派发完前一批次，再单独缓冲新消息，确保严格有序且不合并；
+	// 若前一条未带 ParentID 而后续补发带 ParentID，允许对称合并并保留该 ParentID。
+	for b != nil && ev.ParentID != "" && b.ev.ParentID != "" && b.ev.ParentID != ev.ParentID {
 		if b.timer != nil {
 			b.timer.Stop()
 		}
@@ -5551,11 +5871,16 @@ func (g *Gateway) submitStagedBatch(ctx context.Context, bot BotConfig, b *stage
 	if lastItem.msgID != "" {
 		metaParts = append(metaParts, "message_id="+lastItem.msgID)
 	}
+	stagedSenderID := strings.TrimSpace(b.senderID)
+	stagedSenderName := g.resolveSenderName(ctx, bot, b.chatID, b.chatType, lastItem.msgID, stagedSenderID, isOwner, nil)
+	if stagedSenderName != "" {
+		metaParts = append(metaParts, "sender="+stagedSenderName)
+	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
 
 	var execIDs []string
 	if cp, ok := g.host.(callerAwarePoster); ok {
-		execIDs, err = cp.PostFromLarkCaller(binding, "", metaHeader, atts, nil, isOwner, strings.TrimSpace(b.senderID), "")
+		execIDs, err = cp.PostFromLarkCaller(binding, "", metaHeader, atts, nil, isOwner, stagedSenderID, "", stagedSenderName)
 	} else {
 		execIDs, err = g.host.PostFromLark(binding, "", metaHeader, atts, isOwner)
 	}
@@ -5675,12 +6000,81 @@ func (g *Gateway) downloadAttachmentsList(ctx context.Context, bot BotConfig, it
 }
 
 func (g *Gateway) downloadEventAttachments(ctx context.Context, bot BotConfig, ev MessageEvent) ([]string, string) {
-	meta, ok := parseAttachmentMeta(ev)
-	if !ok {
-		return nil, ""
+	if meta, ok := parseAttachmentMeta(ev); ok {
+		atts, dir, _ := g.downloadAttachmentsList(ctx, bot, []stagedAttachment{meta})
+		return atts, dir
 	}
-	atts, dir, _ := g.downloadAttachmentsList(ctx, bot, []stagedAttachment{meta})
-	return atts, dir
+	// post 图文混排消息不进 parseAttachmentMeta（避免干扰 Bot 模式纯文字/富文本直通与暂存门禁），
+	// 仅在检测到内嵌图片/文件时按需拉取附件。
+	if ev.MessageType == "post" && postHasEmbeddedMedia(ev) {
+		msgID := ev.MsgID()
+		if msgID == "" {
+			return nil, ""
+		}
+		atts, dir, _ := g.downloadAttachmentsList(ctx, bot, []stagedAttachment{{msgID: msgID, kind: "image"}})
+		if len(atts) > 0 {
+			return atts, dir
+		}
+		keys := extractPostImageKeys(ev)
+		if len(keys) == 0 {
+			return nil, ""
+		}
+		items := make([]stagedAttachment, 0, len(keys))
+		for _, k := range keys {
+			items = append(items, stagedAttachment{msgID: msgID, fileKey: k, kind: "image"})
+		}
+		atts, dir, _ = g.downloadAttachmentsList(ctx, bot, items)
+		return atts, dir
+	}
+	return nil, ""
+}
+
+// postHasEmbeddedMedia 判断飞书 post 富文本消息是否内嵌图片或文件资源，纯文本 post 返回 false 避免额外网络请求。
+func postHasEmbeddedMedia(ev MessageEvent) bool {
+	for _, s := range []string{ev.Content, string(ev.RawContent)} {
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "img_") ||
+			strings.Contains(s, `"image_key"`) ||
+			strings.Contains(s, `"file_key"`) ||
+			strings.Contains(s, "<image ") ||
+			strings.Contains(s, "<file ") {
+			return true
+		}
+	}
+	return false
+}
+
+// extractPostImageKeys 从 post 文本或 JSON 中提取去重后的飞书 img_... 资源键，用作 messages-mget 未返回 Resources 时的下载兜底。
+func extractPostImageKeys(ev MessageEvent) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, src := range []string{ev.Content, string(ev.RawContent)} {
+		for off := 0; off < len(src); {
+			idx := strings.Index(src[off:], "img_")
+			if idx < 0 {
+				break
+			}
+			start := off + idx
+			end := start + 4
+			for end < len(src) {
+				ch := src[end]
+				if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+					end++
+				} else {
+					break
+				}
+			}
+			key := src[start:end]
+			if len(key) >= 12 && !seen[key] {
+				seen[key] = true
+				out = append(out, key)
+			}
+			off = end
+		}
+	}
+	return out
 }
 
 func (g *Gateway) fetchParentContext(ctx context.Context, bot BotConfig, parentID string) (block string, atts []string, tempDir string) {
@@ -5739,9 +6133,13 @@ func (g *Gateway) fetchParentContext(ctx context.Context, bot BotConfig, parentI
 		}
 		return "", nil, ""
 	}
-	sender := strings.TrimSpace(msg.Sender.Name)
-	if sender == "" {
-		sender = msg.Sender.ID
+	sender := normalizeSenderName(msg.Sender.Name, msg.Sender.ID)
+	if sender != "" {
+		g.recordSenderName(bot.Profile, msg.Sender.ID, sender)
+	} else if cached := g.cachedSenderName(bot.Profile, "", msg.Sender.ID); cached != "" {
+		sender = cached
+	} else {
+		sender = cmp.Or(strings.TrimSpace(msg.Sender.Name), strings.TrimSpace(msg.Sender.ID))
 	}
 	head := "[Quoted message " + parentID
 	if sender != "" {
@@ -5831,25 +6229,31 @@ func (g *Gateway) fetchGroupContext(ctx context.Context, bot BotConfig, ident Bo
 	if reqLimit > 50 {
 		reqLimit = 50
 	}
-	fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	var msgs []FetchedMessage
 	var err error
 	if bot.IsUserMode() {
-		uc, ok := g.client.(UserClient)
-		if !ok {
+		if cached, ok := g.getUserPolledRecent(bot.ID, binding.ChatID); ok {
+			msgs = cached
+		} else {
+			fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			uc, ok := g.client.(UserClient)
+			if !ok {
+				cancel()
+				return ""
+			}
+			msgs, err = uc.ListRecentMessagesAsUser(fctx, bot.Profile, binding.ChatID, reqLimit)
 			cancel()
-			return ""
 		}
-		msgs, err = uc.ListRecentMessagesAsUser(fctx, bot.Profile, binding.ChatID, reqLimit)
 	} else {
+		fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		fetcher, ok := g.client.(messageContextFetcher)
 		if !ok {
 			cancel()
 			return ""
 		}
 		msgs, err = fetcher.ListRecentMessages(fctx, bot.Profile, binding.ChatID, reqLimit)
+		cancel()
 	}
-	cancel()
 	if err != nil || len(msgs) == 0 {
 		return ""
 	}
@@ -5872,6 +6276,11 @@ func (g *Gateway) fetchGroupContext(ctx context.Context, bot BotConfig, ident Bo
 		userSelfID, userSentIDs = g.userSelfFilterIDs(bot.ID, binding.ChatID)
 	} else if ident.BotOpenID == "" && ident.BotAppID == "" {
 		ident = g.botIdentity(ctx, bot.ID, bot.Profile)
+	}
+
+	// 顺手把最近消息里的发送者显示名写入内存缓存，免去额外查群成员/GetMessage 请求
+	for _, m := range msgs {
+		g.recordSenderName(bot.Profile, m.Sender.ID, m.Sender.Name)
 	}
 
 	// API 返回按时间倒序（最新在前）：遇到上次已入库 Posse 的水位消息立即截断，再反转为时间正序
@@ -5922,12 +6331,12 @@ func (g *Gateway) fetchGroupContext(ctx context.Context, bot BotConfig, ident Bo
 	fmt.Fprintf(&b, "[Recent group messages (%d)]", len(kept))
 	total := 0
 	for _, m := range kept {
-		sender := strings.TrimSpace(m.Sender.Name)
+		sender := normalizeSenderName(m.Sender.Name, m.Sender.ID)
 		if sender == "" {
-			sender = m.Sender.ID
+			sender = g.cachedSenderName(bot.Profile, binding.ChatID, m.Sender.ID)
 		}
 		if sender == "" {
-			sender = m.Sender.SenderType
+			sender = cmp.Or(strings.TrimSpace(m.Sender.Name), strings.TrimSpace(m.Sender.ID), strings.TrimSpace(m.Sender.SenderType))
 		}
 		text := strings.TrimSpace(m.Content)
 		if m.MsgType == "interactive" && strings.HasPrefix(text, "{") {

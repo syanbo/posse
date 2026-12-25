@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,5 +241,231 @@ func TestParseFeishuDisplayBody(t *testing.T) {
 	gotAuto := parseFeishuDisplayBody(rawAuto)
 	if gotAuto.Body != "它可能真会做" {
 		t.Fatalf("auto-triage + recent card not stripped cleanly: %+v", gotAuto)
+	}
+
+	// sender= 元信息解析：支持含空格的人名，过滤裸 open_id
+	rawSender := "[Feishu chat_id=oc_1 chat_type=group message_id=om_s sender=Alex Chen]\n\n帮我看下白屏"
+	gotSender := parseFeishuDisplayBody(rawSender)
+	if !gotSender.FromFeishu || gotSender.Sender != "Alex Chen" || gotSender.Body != "帮我看下白屏" {
+		t.Fatalf("unexpected sender parse: %+v", gotSender)
+	}
+	rawID := "[Feishu chat_id=oc_1 chat_type=group message_id=om_id sender=ou_1234567890ab]\n\n测试"
+	if gotID := parseFeishuDisplayBody(rawID); gotID.Sender != "" {
+		t.Fatalf("raw open_id should not parse as display sender: %+v", gotID)
+	}
+	rawEmptySender := "[Feishu chat_id=oc_1 sender= message_id=om_empty]\n\n空发信人"
+	if gotEmpty := parseFeishuDisplayBody(rawEmptySender); gotEmpty.Sender != "" || gotEmpty.Body != "空发信人" {
+		t.Fatalf("empty sender= must not swallow next key=value: %+v", gotEmpty)
+	}
+	rawTabField := "[Feishu chat_id=oc_1 sender=Alex\tparent_id=om_x]\n\n制表符分隔"
+	if gotTab := parseFeishuDisplayBody(rawTabField); gotTab.Sender != "Alex" {
+		t.Fatalf("tab-delimited key=value after sender= not truncated: %+v", gotTab)
+	}
+}
+
+func TestDiscOwnMessageShowsFeishuSenderName(t *testing.T) {
+	a, tt, _ := discTester(t, nil)
+	now := time.Now()
+	a.disc.self = "host_self"
+	chatKey := "fp/lark_sender"
+	info := discSummary{
+		Key: chatKey, Title: "报障排查群", Status: "active",
+		Lark: true, LarkChatType: "group", LarkChatName: "报障排查群", CreatedAt: now,
+	}
+	a.disc.list = []discSummary{info}
+	a.disc.sel = chatKey
+	a.disc.d = &discDetail{
+		key:  chatKey,
+		info: info,
+		members: []discMember{
+			{ID: "mb_1", Discussion: chatKey, Name: "猎荒者·马克", Agent: "claude"},
+		},
+		msgs: []discMessage{
+			{
+				ID: "m_colleague", Seq: 1, Kind: "user",
+				AuthorID: "lark:ou_colleague", AuthorName: "张三",
+				Target: "mb_1", TargetName: "猎荒者·马克",
+				Body:      "[Feishu chat_id=oc_1 chat_type=group message_id=om_1 sender=张三]\n\n有台 iOS 报白屏",
+				CreatedAt: now,
+			},
+			{
+				ID: "m_owner_lark", Seq: 2, Kind: "user",
+				AuthorID: "host_self", AuthorName: "邓博",
+				Target: "mb_1", TargetName: "猎荒者·马克",
+				Body:      "[Feishu chat_id=oc_1 chat_type=group message_id=om_2 sender=邓博]\n\n帮我看下目录结构",
+				CreatedAt: now.Add(time.Minute),
+			},
+			{
+				ID: "m_legacy_meta", Seq: 3, Kind: "user",
+				AuthorID: "host_self", AuthorName: "",
+				Target: "mb_1", TargetName: "猎荒者·马克",
+				Body:      "[Feishu chat_id=oc_1 chat_type=group message_id=om_3 sender=李四]\n\n历史消息兜底",
+				CreatedAt: now.Add(2 * time.Minute),
+			},
+		},
+		execs:  map[string]discExec{},
+		md:     map[string][]mdBlock{},
+		follow: true,
+	}
+	a.disc.details = map[string]*discDetail{chatKey: a.disc.d}
+	a.openDiscTab(chatKey)
+	a.markDirty()
+	tt.Resize(1200, 800)
+	settle(tt)
+
+	for _, want := range []string{"飞书群", "张三", "邓博", "李四"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q rendered in Feishu group discussion; texts=%v", want, tt.Texts())
+		}
+	}
+}
+
+func TestParseFeishuUserPersonaVariants(t *testing.T) {
+	// 1. 群聊 Persona + 含空行和转义闭合标签的 <user_chat_style> + [Quoted message] + post 裸图
+	rawGroup := "[Feishu chat_id=oc_1 chat_type=group message_id=om_57 message_type=post sender=谢建]\n" +
+		"[Feishu User Persona Mode]\n" +
+		"The incoming message is from a colleague in a Feishu group, NOT a direct instruction from the local owner.\n" +
+		"Draft a concise plain-text Feishu reply speaking directly as the user themselves.\n" +
+		"If colleagues are chatting with each other, respond ONLY with `NO_REPLY`.\n\n" +
+		"<user_chat_style note=\"wording habits only\">\n" +
+		"# 聊天写法\n\n" +
+		"- 示例里提及 &lt;/user_chat_style&gt; 不应截断\n" +
+		"</user_chat_style>\n\n" +
+		"[Quoted message om_prev · 邓博 · 2026-12-21 21:45]\n" +
+		"这 阿里云 真有点离谱了\n\n" +
+		"![Image](img_v3_0218j_58dbdff0-4747-453e-bafe-f800bc5ffc7g)\n" +
+		"我说的有没有问题"
+	got := parseFeishuDisplayBody(rawGroup)
+	if !got.FromFeishu || !got.HasPersona || got.IsGateRetry || got.Sender != "谢建" {
+		t.Fatalf("unexpected group persona meta: %+v", got)
+	}
+	if got.Quote == nil || got.Quote.Author != "邓博" || got.Quote.MsgID != "om_prev" || got.Quote.Text != "这 阿里云 真有点离谱了" {
+		t.Fatalf("expected quote parsed after persona/style block, got: %+v", got.Quote)
+	}
+	if strings.Contains(got.Body, "colleague") || strings.Contains(got.Body, "user_chat_style") || strings.Contains(got.Body, "img_v3_") {
+		t.Fatalf("persona/style/raw image key leaked in body: %q", got.Body)
+	}
+	if got.Body != "🖼 image\n我说的有没有问题" {
+		t.Fatalf("unexpected cleaned body: %q", got.Body)
+	}
+	if gotTitle := firstLineText(rawGroup); gotTitle != "🖼 image" {
+		t.Fatalf("firstLineText = %q, want 🖼 image", gotTitle)
+	}
+	if stripped := stripFeishuImagePlaceholders(got.Body); stripped != "我说的有没有问题" {
+		t.Fatalf("stripFeishuImagePlaceholders = %q, want 我说的有没有问题", stripped)
+	}
+
+	// 2. 1:1 私聊 Persona（无 NO_REPLY 行、无 <user_chat_style>）
+	rawP2P := "[Feishu chat_id=oc_dm chat_type=p2p message_id=om_dm sender=小王]\n" +
+		"[Feishu User Persona Mode]\n" +
+		"The incoming message is a 1:1 direct message from a colleague on Feishu.\n" +
+		"Draft a concise plain-text Feishu reply speaking directly as the user themselves.\n\n" +
+		"今天能发版吗"
+	gotP2P := parseFeishuDisplayBody(rawP2P)
+	if !gotP2P.FromFeishu || !gotP2P.HasPersona || gotP2P.Body != "今天能发版吗" {
+		t.Fatalf("unexpected p2p persona parse: %+v", gotP2P)
+	}
+
+	// 3. 纯附件空正文：FromFeishu=true 且 Body=""，不应回退整段原始信封
+	rawEmpty := "[Feishu chat_id=oc_1 chat_type=group message_id=om_img sender=谢建]\n" +
+		"[Feishu User Persona Mode]\n" +
+		"The incoming message is from a colleague in a Feishu group.\n" +
+		"Draft a concise plain-text Feishu reply speaking directly as the user themselves."
+	gotEmpty := parseFeishuDisplayBody(rawEmpty)
+	if !gotEmpty.FromFeishu || !gotEmpty.HasPersona || gotEmpty.Body != "" {
+		t.Fatalf("empty persona body must stay empty, got: %+v", gotEmpty)
+	}
+	if firstLineText(rawEmpty) != "" {
+		t.Fatalf("firstLineText on empty persona body must not fall back to raw prompt: %q", firstLineText(rawEmpty))
+	}
+
+	// 4. 历史门禁重写假回合
+	rawRetry := "[Feishu User Persona Mode]\n" +
+		"The incoming message is from a colleague in a Feishu group.\n" +
+		"Draft a concise plain-text Feishu reply speaking directly as the user themselves.\n\n" +
+		"[stop-slop gate retry 1/2] Your previous Feishu reply was blocked."
+	gotRetry := parseFeishuDisplayBody(rawRetry)
+	if !gotRetry.FromFeishu || !gotRetry.HasPersona || !gotRetry.IsGateRetry {
+		t.Fatalf("expected IsGateRetry=true, got: %+v", gotRetry)
+	}
+}
+
+func TestBuildDiscFeedItemsSilentTurnsGateRetryAndInterleavedQuote(t *testing.T) {
+	now := time.Now()
+	d := &discDetail{
+		key: "fp/coffee",
+		msgs: []discMessage{
+			{ID: "u1", Seq: 1, Kind: "user", AuthorID: "lark:ou_a", AuthorName: "谢建", Body: "[Feishu chat_id=oc_1 sender=谢建]\n\n[Sticker]", Execution: "x1", CreatedAt: now},
+			{ID: "r1", Seq: 2, Kind: "reply", AuthorName: "咖啡", Body: "NO_REPLY", Execution: "x1", CreatedAt: now.Add(time.Second)},
+			{ID: "u2", Seq: 3, Kind: "user", AuthorID: "lark:ou_b", AuthorName: "吕笑海", Body: "[Feishu chat_id=oc_1 sender=吕笑海]\n\n嗯", Execution: "x2", CreatedAt: now.Add(2 * time.Second)},
+			{ID: "r2", Seq: 4, Kind: "reply", AuthorName: "咖啡", Body: "`NO_REPLY`", Execution: "x2", CreatedAt: now.Add(3 * time.Second)},
+			// 星标 NO_REPLY 绝不折叠
+			{ID: "u3", Seq: 5, Kind: "user", AuthorID: "lark:ou_a", AuthorName: "谢建", Body: "[Feishu chat_id=oc_1 sender=谢建]\n\n重要备注", Execution: "x3", KeyAt: &now, CreatedAt: now.Add(4 * time.Second)},
+			{ID: "r3", Seq: 6, Kind: "reply", AuthorName: "咖啡", Body: "NO_REPLY", Execution: "x3", CreatedAt: now.Add(5 * time.Second)},
+			// 交错 + 历史门禁重试假回合 + 最终回复
+			{ID: "u4", Seq: 7, Kind: "user", AuthorID: "lark:ou_a", AuthorName: "谢建", Body: "[Feishu chat_id=oc_1 sender=谢建]\n\n需要发版本么", Execution: "x4", CreatedAt: now.Add(6 * time.Second)},
+			{ID: "u5", Seq: 8, Kind: "user", AuthorID: "lark:ou_b", AuthorName: "吕笑海", Body: "[Feishu chat_id=oc_1 sender=吕笑海]\n\n插一句", Execution: "x5", CreatedAt: now.Add(7 * time.Second)},
+			{ID: "r4", Seq: 9, Kind: "reply", AuthorName: "咖啡", Body: "PC 这边确实得发版", Execution: "x4", CreatedAt: now.Add(8 * time.Second)},
+			{ID: "u_retry", Seq: 10, Kind: "user", AuthorID: "host_self", Body: "[Feishu User Persona Mode]\nThe incoming message is from a colleague.\n\n[stop-slop gate retry 1/2] rewrite", Execution: "x4_retry", CreatedAt: now.Add(9 * time.Second)},
+			{ID: "r4_final", Seq: 11, Kind: "reply", AuthorName: "咖啡", Body: "PC 这边得发版", Execution: "x4_retry", CreatedAt: now.Add(10 * time.Second)},
+			{ID: "r5", Seq: 12, Kind: "reply", AuthorName: "咖啡", Body: "好的明白", Execution: "x5", CreatedAt: now.Add(11 * time.Second)},
+		},
+		execs: map[string]discExec{
+			"x1":       {ID: "x1", Message: "u1", State: "done", Reply: "r1"},
+			"x2":       {ID: "x2", Message: "u2", State: "done", Reply: "r2"},
+			"x3":       {ID: "x3", Message: "u3", State: "done", Reply: "r3"},
+			"x4":       {ID: "x4", Message: "u4", State: "done", Reply: "r4"},
+			"x4_retry": {ID: "x4_retry", Message: "u_retry", State: "done", Reply: "r4_final"},
+			"x5":       {ID: "x5", Message: "u5", State: "done", Reply: "r5"},
+		},
+	}
+
+	items, turns := buildDiscFeedItems(d, "", nil)
+	// u_retry 不应计为独立回合，总共应为 5 个回合（u1..u5）
+	if len(turns) != 5 {
+		t.Fatalf("want 5 turns (gate retry merged into parent), got %d", len(turns))
+	}
+	if !turns[0].Silent || !turns[1].Silent {
+		t.Fatalf("u1/u2 should be marked silent, got %+v %+v", turns[0], turns[1])
+	}
+	if turns[2].Silent {
+		t.Fatalf("starred u3 must not be folded as silent")
+	}
+
+	// u1+u2 应折叠为一个 silent_group 胶囊，且列表中不应出现 r1/r2/u_retry/r4（r4 已收拢进 r4_final.supersededDrafts）
+	var silentGroups int
+	var r4FinalItem *discListItem
+	var r5Item *discListItem
+	for i := range items {
+		it := &items[i]
+		if it.kind == "silent_group" {
+			silentGroups++
+			if len(it.silentGroup.Turns) != 2 {
+				t.Fatalf("silent_group turns = %d, want 2", len(it.silentGroup.Turns))
+			}
+		}
+		if it.kind == "msg" {
+			switch it.msg.ID {
+			case "r1", "r2", "u_retry", "r4":
+				t.Fatalf("hidden/superseded msg %s should not appear as standalone row", it.msg.ID)
+			case "r4_final":
+				r4FinalItem = it
+			case "r5":
+				r5Item = it
+			}
+		}
+	}
+	if silentGroups != 1 {
+		t.Fatalf("expected 1 silent_group for u1+u2, got %d", silentGroups)
+	}
+	if r4FinalItem == nil || len(r4FinalItem.supersededDrafts) != 1 || r4FinalItem.supersededDrafts[0].ID != "r4" {
+		t.Fatalf("expected r4 folded into r4_final.supersededDrafts, got %+v", r4FinalItem)
+	}
+	// r4_final 位于 u5 之后（视觉不相邻于 u4），应自动生成指向 u4 的合成引用条；r5 同样不相邻于 u5，应指向 u5
+	if r4FinalItem.syntheticQuote == nil || r4FinalItem.syntheticQuote.TargetID != "u4" {
+		t.Fatalf("expected syntheticQuote targeting u4 on interleaved r4_final, got %+v", r4FinalItem.syntheticQuote)
+	}
+	if r5Item == nil || r5Item.syntheticQuote == nil || r5Item.syntheticQuote.TargetID != "u5" {
+		t.Fatalf("expected syntheticQuote targeting u5 on interleaved r5, got %+v", r5Item)
 	}
 }

@@ -383,37 +383,70 @@ extension _DetailsViews on _DiscussionRoomState {
                 ),
             ],
           ),
-        Section(
-          title: l.discTurnsTitle,
-          children: [
-            if (turns.isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  l.discTurnsEmpty,
-                  style: TextStyle(fontSize: Fs.small, color: c.muted),
-                ),
-              )
-            else
-              for (final t in turns.reversed)
-                RowTile(
-                  leading: Text(
-                    l.discTurnIndex(t.index),
-                    style: mono(Fs.small, color: c.faint),
+        Builder(
+          builder: (_) {
+            final silentCount = turns.where((t) => t.silent).length;
+            final visibleTurns = showSilentTurns
+                ? turns
+                : turns.where((t) => !t.silent).toList();
+            return Section(
+              title: l.discTurnsTitle,
+              children: [
+                if (silentCount > 0)
+                  RowTile(
+                    title: Text(
+                      showSilentTurns
+                          ? l.discTurnsHideSilent
+                          : l.discTurnsShowSilent(silentCount),
+                      style: TextStyle(fontSize: Fs.small, color: c.muted),
+                    ),
+                    chevron: false,
+                    onTap: () => update(() {
+                      showSilentTurns = !showSilentTurns;
+                    }),
                   ),
-                  title: Text(
-                    t.title.isEmpty ? l.discTurnIndex(t.index) : t.title,
-                    maxLines: 2,
-                  ),
-                  trailing: t.starred
-                      ? ReiconView(Reicons.star, size: Ic.inline, color: c.honey)
-                      : null,
-                  onTap: () {
-                    Navigator.pop(sheet);
-                    unawaited(locate(t.promptId));
-                  },
-                ),
-          ],
+                if (visibleTurns.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      l.discTurnsEmpty,
+                      style: TextStyle(fontSize: Fs.small, color: c.muted),
+                    ),
+                  )
+                else
+                  for (final t in visibleTurns.reversed)
+                    RowTile(
+                      leading: Text(
+                        l.discTurnIndex(t.index),
+                        style: mono(Fs.small, color: c.faint),
+                      ),
+                      title: Text(
+                        t.title.isEmpty ? l.discTurnIndex(t.index) : t.title,
+                        maxLines: 2,
+                      ),
+                      trailing: t.starred
+                          ? ReiconView(
+                              Reicons.star,
+                              size: Ic.inline,
+                              color: c.honey,
+                            )
+                          : (t.silent
+                                ? Text(
+                                    l.discTurnSilent,
+                                    style: TextStyle(
+                                      fontSize: Fs.tiny,
+                                      color: c.faint,
+                                    ),
+                                  )
+                                : null),
+                      onTap: () {
+                        Navigator.pop(sheet);
+                        unawaited(locate(t.promptId));
+                      },
+                    ),
+              ],
+            );
+          },
         ),
         if (state.keys.isNotEmpty)
           Section(

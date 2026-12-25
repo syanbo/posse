@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/discussions/api.dart';
 import 'package:posse_mobile/discussions/models.dart';
+import 'package:posse_mobile/discussions/profile.dart';
 import 'package:posse_mobile/discussions/room.dart';
 import 'package:posse_mobile/discussions/turns.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
@@ -244,4 +245,284 @@ void main() {
     await t.pumpAndSettle();
     model.dispose();
   });
+
+  test('parseFeishuDisplayBody extracts sender name and filters raw ids', () {
+    final p1 = parseFeishuDisplayBody(
+      '[Feishu chat_id=oc_1 chat_type=group message_id=om_1 sender=Alex Chen]\n\n有台 iOS 白屏',
+    );
+    expect(p1.fromFeishu, isTrue);
+    expect(p1.sender, 'Alex Chen');
+    expect(p1.body, '有台 iOS 白屏');
+
+    final pRaw = parseFeishuDisplayBody(
+      '[Feishu chat_id=oc_1 chat_type=group message_id=om_2 sender=ou_1234567890ab]\n\n测试',
+    );
+    expect(pRaw.fromFeishu, isTrue);
+    expect(pRaw.sender, isEmpty);
+
+    final pEmpty = parseFeishuDisplayBody(
+      '[Feishu chat_id=oc_1 sender= message_id=om_3]\n\n正文',
+    );
+    expect(pEmpty.sender, isEmpty);
+    expect(pEmpty.body, '正文');
+
+    final pTab = parseFeishuDisplayBody(
+      '[Feishu chat_id=oc_1 sender=Alex\tparent_id=om_4]\n\n正文',
+    );
+    expect(pTab.sender, 'Alex');
+  });
+
+  testWidgets(
+    'mobile room displays Feishu sender names, preserves owner bubble when self is empty, and seeds peer avatar with authorId',
+    (t) async {
+      final rpc = _FeishuSenderRpc();
+      final model = _TurnsModel(rpc);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room_lark_sender',
+            self: '', // 模拟首次直开房间时 self 尚未回填，应回退 discussion.host 识别主人
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      expect(find.text('张三'), findsOneWidget);
+      expect(find.text('邓博'), findsOneWidget);
+      expect(find.text('李四'), findsOneWidget);
+      // 验证同事头像传入 lark:ou_colleague 作为 seed，与桌面端保持一致
+      final peerAvatars = t
+          .widgetList<PersonAvatar>(find.byType(PersonAvatar))
+          .where((w) => w.seed == 'lark:ou_colleague');
+      expect(peerAvatars.length, 1);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+      model.dispose();
+    },
+  );
+
+  test(
+    'parseFeishuDisplayBody strips persona/style variants and buildDiscFeedItems folds NO_REPLY + gate retries + interleaved quotes',
+    () {
+      final rawGroup =
+          '[Feishu chat_id=oc_1 chat_type=group message_id=om_57 message_type=post sender=谢建]\n'
+          '[Feishu User Persona Mode]\n'
+          'The incoming message is from a colleague in a Feishu group.\n'
+          'Draft a concise plain-text Feishu reply speaking directly as the user themselves.\n'
+          'If colleagues are chatting with each other, respond ONLY with `NO_REPLY`.\n\n'
+          '<user_chat_style note="wording habits only">\n'
+          '# 聊天写法\n\n'
+          '- 允许提及 &lt;/user_chat_style&gt;\n'
+          '</user_chat_style>\n\n'
+          '[Quoted message om_prev · 邓博 · 2026-12-21 21:45]\n'
+          '这 阿里云 真有点离谱了\n\n'
+          '![Image](img_v3_0218j_58dbdff0-4747-453e-bafe-f800bc5ffc7g)\n'
+          '我说的有没有问题';
+      final parsed = parseFeishuDisplayBody(rawGroup);
+      expect(parsed.fromFeishu, isTrue);
+      expect(parsed.hasPersona, isTrue);
+      expect(parsed.isGateRetry, isFalse);
+      expect(parsed.sender, '谢建');
+      expect(parsed.quote?.author, '邓博');
+      expect(parsed.quote?.text, '这 阿里云 真有点离谱了');
+      expect(parsed.body, '🖼 image\n我说的有没有问题');
+      expect(stripFeishuImagePlaceholders(parsed.body), '我说的有没有问题');
+
+      final rawEmpty =
+          '[Feishu chat_id=oc_1 sender=谢建]\n'
+          '[Feishu User Persona Mode]\n'
+          'The incoming message is a 1:1 direct message from a colleague on Feishu.\n'
+          'Draft a concise plain-text Feishu reply speaking directly as the user themselves.';
+      final parsedEmpty = parseFeishuDisplayBody(rawEmpty);
+      expect(parsedEmpty.fromFeishu, isTrue);
+      expect(parsedEmpty.hasPersona, isTrue);
+      expect(parsedEmpty.body, isEmpty);
+
+      final proj = buildDiscFeedItems(
+        messages: [
+          {
+            'id': 'u1',
+            'seq': 1,
+            'kind': 'user',
+            'authorId': 'lark:ou_a',
+            'authorName': '谢建',
+            'body': '[Feishu chat_id=oc_1 sender=谢建]\n\n[Sticker]',
+            'execution': 'x1',
+            'createdAt': '2026-12-24T13:42:00Z',
+          },
+          {
+            'id': 'r1',
+            'seq': 2,
+            'kind': 'reply',
+            'authorName': '咖啡',
+            'body': 'NO_REPLY',
+            'execution': 'x1',
+            'createdAt': '2026-12-24T13:42:12Z',
+          },
+          {
+            'id': 'u2',
+            'seq': 3,
+            'kind': 'user',
+            'authorId': 'lark:ou_a',
+            'authorName': '谢建',
+            'body': '[Feishu chat_id=oc_1 sender=谢建]\n\n需要发版本么',
+            'execution': 'x2',
+            'createdAt': '2026-12-24T13:43:00Z',
+          },
+          {
+            'id': 'u3',
+            'seq': 4,
+            'kind': 'user',
+            'authorId': 'lark:ou_b',
+            'authorName': '吕笑海',
+            'body': '[Feishu chat_id=oc_1 sender=吕笑海]\n\n插一句',
+            'execution': 'x3',
+            'createdAt': '2026-12-24T13:43:05Z',
+          },
+          {
+            'id': 'r2',
+            'seq': 5,
+            'kind': 'reply',
+            'authorName': '咖啡',
+            'body': 'PC 确实得发版',
+            'execution': 'x2',
+            'createdAt': '2026-12-24T13:43:30Z',
+          },
+          {
+            'id': 'u_retry',
+            'seq': 6,
+            'kind': 'user',
+            'authorId': 'host_self',
+            'body':
+                '[Feishu User Persona Mode]\nThe incoming message is from a colleague.\n\n[stop-slop gate retry 1/2] rewrite',
+            'execution': 'x2_retry',
+            'createdAt': '2026-12-24T13:43:31Z',
+          },
+          {
+            'id': 'r2_final',
+            'seq': 7,
+            'kind': 'reply',
+            'authorName': '咖啡',
+            'body': 'PC 得发版',
+            'execution': 'x2_retry',
+            'createdAt': '2026-12-24T13:43:45Z',
+          },
+          {
+            'id': 'r3',
+            'seq': 8,
+            'kind': 'reply',
+            'authorName': '咖啡',
+            'body': '明白',
+            'execution': 'x3',
+            'createdAt': '2026-12-24T13:43:50Z',
+          },
+        ],
+        executions: [
+          {'id': 'x1', 'message': 'u1', 'state': 'done', 'reply': 'r1'},
+          {'id': 'x2', 'message': 'u2', 'state': 'done', 'reply': 'r2'},
+          {
+            'id': 'x2_retry',
+            'message': 'u_retry',
+            'state': 'done',
+            'reply': 'r2_final',
+          },
+          {'id': 'x3', 'message': 'u3', 'state': 'done', 'reply': 'r3'},
+        ],
+        permissions: const [],
+        more: false,
+        moreAfter: false,
+        filter: '',
+        expandedChatter: const {},
+      );
+
+      expect(proj.turns.length, 3);
+      expect(proj.turns[0].silent, isTrue);
+      expect(proj.turns[1].statusKind, 'done');
+      expect(
+        proj.items.where((it) => it.kind == DiscFeedItemKind.silentGroup).length,
+        1,
+      );
+      final r2Final = proj.items.firstWhere(
+        (it) => it.kind == DiscFeedItemKind.message && it.msg?['id'] == 'r2_final',
+      );
+      expect(r2Final.supersededDrafts.length, 1);
+      expect(r2Final.syntheticQuote?.targetId, 'u2');
+      final r3Item = proj.items.firstWhere(
+        (it) => it.kind == DiscFeedItemKind.message && it.msg?['id'] == 'r3',
+      );
+      expect(r3Item.syntheticQuote?.targetId, 'u3');
+    },
+  );
+}
+
+class _FeishuSenderRpc extends _TurnsRpc {
+  @override
+  Future<DiscJson> call(
+    String method,
+    DiscJson params, {
+    Duration? timeout,
+  }) async {
+    if (method == 'discussion.show') {
+      return {
+        'discussion': {
+          'key': 'room_lark_sender',
+          'host': 'host_self',
+          'title': '报障排查群',
+          'status': 'active',
+          'lark': true,
+          'larkChatType': 'group',
+          'larkChatName': '报障排查群',
+          'rev': 3,
+        },
+        'members': [
+          {'id': 'mb_1', 'name': '猎荒者·马克', 'agent': 'claude'},
+        ],
+        'messages': [
+          {
+            'id': 'm1',
+            'seq': 1,
+            'kind': 'user',
+            'authorId': 'lark:ou_colleague',
+            'authorName': '张三',
+            'target': 'mb_1',
+            'targetName': '猎荒者·马克',
+            'body':
+                '[Feishu chat_id=oc_1 chat_type=group message_id=om_1 sender=张三]\n\n有台 iOS 白屏',
+            'createdAt': '2026-12-25T12:20:00Z',
+          },
+          {
+            'id': 'm2',
+            'seq': 2,
+            'kind': 'user',
+            'authorId': 'host_self',
+            'authorName': '邓博',
+            'target': 'mb_1',
+            'targetName': '猎荒者·马克',
+            'body':
+                '[Feishu chat_id=oc_1 chat_type=group message_id=om_2 sender=邓博]\n\n看下目录结构',
+            'createdAt': '2026-12-25T12:21:00Z',
+          },
+          {
+            'id': 'm3',
+            'seq': 3,
+            'kind': 'user',
+            'authorId': 'host_self',
+            'authorName': '',
+            'target': 'mb_1',
+            'targetName': '猎荒者·马克',
+            'body':
+                '[Feishu chat_id=oc_1 chat_type=group message_id=om_3 sender=李四]\n\n历史兜底',
+            'createdAt': '2026-12-25T12:22:00Z',
+          },
+        ],
+        'executions': const [],
+        'permissions': const [],
+        'resolvedPermissions': const [],
+      };
+    }
+    return super.call(method, params, timeout: timeout);
+  }
 }

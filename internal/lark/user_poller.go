@@ -87,16 +87,17 @@ type userPollerDiskState struct {
 }
 
 type userRetryMeta struct {
-	BotID      string
-	ChatID     string
-	ChatName   string
-	ReplyTo    string
-	InThread   bool
-	Topic      string
-	SenderName string
-	SourceText string
-	StartedAt  time.Time
-	Attempt    int
+	BotID         string
+	ChatID        string
+	ChatName      string
+	ReplyTo       string
+	InThread      bool
+	Topic         string
+	SenderName    string
+	SourceText    string
+	PrevCleanBody string
+	StartedAt     time.Time
+	Attempt       int
 }
 
 type userSendTicket struct {
@@ -119,6 +120,9 @@ func (g *Gateway) ensureUserMapsLocked() {
 	}
 	if g.userRetries == nil {
 		g.userRetries = map[string]userRetryMeta{}
+	}
+	if g.userPolledRecent == nil {
+		g.userPolledRecent = map[string]userRecentSlot{}
 	}
 	if g.sendingDrafts == nil {
 		g.sendingDrafts = map[string]bool{}
@@ -483,6 +487,34 @@ func (g *Gateway) pollUserChatOnce(ctx context.Context, uc UserClient, bot BotCo
 
 	reached := cursor
 	prefix := ch.EffectiveReplyPrefix()
+	g.setUserPolledRecent(bot.ID, chatID, msgs)
+
+	type pendingWake struct {
+		ev           MessageEvent
+		raw          FetchedMessage
+		tsMs         int64
+		silentTriage bool
+		extraMsgIDs  []string
+	}
+	const batchCoalesceGapMs int64 = 45_000
+	var wakes []pendingWake
+
+	flushWakes := func() {
+		for _, w := range wakes {
+			// 非静默分流（明确 @我 或回复我）先异步贴 Typing 表情提示同事正在处理
+			if !w.silentTriage {
+				msgID := w.ev.MessageID
+				go func() {
+					rctx, rcancel := context.WithTimeout(g.backgroundCtx(), 5*time.Second)
+					defer rcancel()
+					_ = uc.AddReactionAsUser(rctx, bot.Profile, msgID, "Typing")
+				}()
+			}
+			g.dispatchUserPolledMessage(ctx, bot, w.ev, w.raw, w.silentTriage, w.extraMsgIDs)
+		}
+		wakes = nil
+	}
+
 	for _, item := range fresh {
 		m := item.msg
 		if item.hasPos && item.pos > reached {
@@ -548,6 +580,15 @@ func (g *Gateway) pollUserChatOnce(ctx context.Context, uc UserClient, bot BotCo
 			continue
 		}
 
+		// 预过滤纯 Sticker 表情包（照常推进 Cursor，不唤醒 Agent、不入讨论流）
+		parentID := strings.TrimSpace(m.ParentID)
+		if parentID == "" {
+			parentID = strings.TrimSpace(m.ReplyTo)
+		}
+		if isPureStickerMessage(m, parentID) {
+			continue
+		}
+
 		mentionedMe := false
 		for _, mt := range m.Mentions {
 			if mt.ID == selfUser || mt.OpenID == selfUser {
@@ -583,20 +624,6 @@ func (g *Gateway) pollUserChatOnce(ctx context.Context, uc UserClient, bot BotCo
 			continue
 		}
 
-		// 非静默分流（明确 @我 或回复我）先异步贴 Typing 表情提示同事正在处理
-		if !silentTriage {
-			msgID := m.MessageID
-			go func() {
-				rctx, rcancel := context.WithTimeout(g.backgroundCtx(), 5*time.Second)
-				defer rcancel()
-				_ = uc.AddReactionAsUser(rctx, bot.Profile, msgID, "Typing")
-			}()
-		}
-
-		parentID := strings.TrimSpace(m.ParentID)
-		if parentID == "" {
-			parentID = strings.TrimSpace(m.ReplyTo)
-		}
 		ev := MessageEvent{
 			EventID:     "userpoll:" + m.MessageID,
 			MessageID:   m.MessageID,
@@ -613,8 +640,61 @@ func (g *Gateway) pollUserChatOnce(ctx context.Context, uc UserClient, bot BotCo
 			CreateTime:  m.CreateTime,
 			Mentions:    m.Mentions,
 		}
-		g.dispatchUserPolledMessage(ctx, bot, ev, m, silentTriage)
+		// 同步批内同人合并：同一轮询批次内同一同事在 45s 内连发的 text/post（不含两个不同非空 ParentID），
+		// 合并为单轮执行（绝不跨人合并，避免污染发送者身份与回复目标）。
+		if n := len(wakes); n > 0 && canCoalesceUserPolled(wakes[n-1].ev, wakes[n-1].tsMs, ev, item.tsMs, batchCoalesceGapMs) {
+			prev := &wakes[n-1]
+			mergedBody := strings.TrimSpace(prev.ev.Content)
+			nextBody := strings.TrimSpace(ev.Content)
+			if mergedBody != "" && nextBody != "" {
+				mergedBody += "\n" + nextBody
+			} else if nextBody != "" {
+				mergedBody = nextBody
+			}
+			prevEv := prev.ev
+			prevHasPostMedia := prevEv.MessageType == "post" && postHasEmbeddedMedia(prevEv)
+			if prevHasPostMedia {
+				// 保留带内嵌图片的 post 的 MessageID/RawContent 以便 downloadEventAttachments 准确下载图片附件
+				prev.extraMsgIDs = append(prev.extraMsgIDs, ev.MessageID)
+				prev.ev.Content = mergedBody
+				if prev.ev.ParentID == "" && ev.ParentID != "" {
+					prev.ev.ParentID = ev.ParentID
+					if prev.ev.ReplyTo == "" {
+						prev.ev.ReplyTo = ev.ReplyTo
+					}
+				}
+				if len(ev.Mentions) > 0 {
+					prev.ev.Mentions = append(prev.ev.Mentions, ev.Mentions...)
+				}
+				prev.raw.Content = mergedBody
+			} else {
+				prev.extraMsgIDs = append(prev.extraMsgIDs, prevEv.MessageID)
+				prev.ev = ev
+				prev.ev.Content = mergedBody
+				if prev.ev.ParentID == "" && prevEv.ParentID != "" {
+					prev.ev.ParentID = prevEv.ParentID
+					if prev.ev.ReplyTo == "" {
+						prev.ev.ReplyTo = prevEv.ReplyTo
+					}
+				}
+				if len(prevEv.Mentions) > 0 {
+					prev.ev.Mentions = append(slices.Clone(prevEv.Mentions), ev.Mentions...)
+				}
+				prev.raw = m
+				prev.raw.Content = mergedBody
+			}
+			prev.tsMs = item.tsMs
+			prev.silentTriage = prev.silentTriage && silentTriage
+			continue
+		}
+		wakes = append(wakes, pendingWake{
+			ev:           ev,
+			raw:          m,
+			tsMs:         item.tsMs,
+			silentTriage: silentTriage,
+		})
 	}
+	flushWakes()
 
 	g.mu.Lock()
 	st = g.userChatStateLocked(bot.ID, chatID)
@@ -627,13 +707,82 @@ func (g *Gateway) pollUserChatOnce(ctx context.Context, uc UserClient, bot BotCo
 	return nil
 }
 
-func (g *Gateway) dispatchUserPolledMessage(ctx context.Context, bot BotConfig, ev MessageEvent, raw FetchedMessage, silentTriage bool) {
+func isPureStickerMessage(m FetchedMessage, parentID string) bool {
+	if strings.EqualFold(strings.TrimSpace(m.MsgType), "sticker") {
+		return true
+	}
+	return strings.TrimSpace(m.Content) == "[Sticker]" && len(m.Mentions) == 0 && parentID == ""
+}
+
+func canCoalesceUserPolled(prev MessageEvent, prevTs int64, next MessageEvent, nextTs, maxGapMs int64) bool {
+	if prev.SenderID == "" || prev.SenderID != next.SenderID {
+		return false
+	}
+	if prev.ThreadID != next.ThreadID {
+		return false
+	}
+	if !isCoalesceableUserType(prev.MessageType) || !isCoalesceableUserType(next.MessageType) {
+		return false
+	}
+	// 两条都是带内嵌媒体的 post 时不强合并，确保各自 MessageID 都能下载图片附件
+	if prev.MessageType == "post" && postHasEmbeddedMedia(prev) && next.MessageType == "post" && postHasEmbeddedMedia(next) {
+		return false
+	}
+	if prev.ParentID != "" && next.ParentID != "" && prev.ParentID != next.ParentID {
+		return false
+	}
+	if prevTs > 0 && nextTs > 0 && nextTs-prevTs > maxGapMs {
+		return false
+	}
+	return true
+}
+
+func isCoalesceableUserType(t string) bool {
+	return t == "" || t == "text" || t == "post"
+}
+
+func (g *Gateway) setUserPolledRecent(botID, chatID string, msgs []FetchedMessage) {
+	if botID == "" || chatID == "" || len(msgs) == 0 {
+		return
+	}
+	copied := append([]FetchedMessage(nil), msgs...)
+	g.mu.Lock()
+	g.ensureUserMapsLocked()
+	g.userPolledRecent[userChatKey(botID, chatID)] = userRecentSlot{
+		fetchedAt: g.now(),
+		msgs:      copied,
+	}
+	g.mu.Unlock()
+}
+
+func (g *Gateway) getUserPolledRecent(botID, chatID string) ([]FetchedMessage, bool) {
+	if botID == "" || chatID == "" {
+		return nil, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	slot, ok := g.userPolledRecent[userChatKey(botID, chatID)]
+	if !ok || len(slot.msgs) == 0 {
+		return nil, false
+	}
+	if g.now().Sub(slot.fetchedAt) > 10*time.Second {
+		return nil, false
+	}
+	return append([]FetchedMessage(nil), slot.msgs...), true
+}
+
+func (g *Gateway) dispatchUserPolledMessage(ctx context.Context, bot BotConfig, ev MessageEvent, raw FetchedMessage, silentTriage bool, extraMsgIDs []string) {
 	msgID := ev.MsgID()
 	if msgID == "" {
 		return
 	}
 	if fresh, err := g.host.MarkEvent(bot.ID, "msg:"+msgID); err == nil && !fresh {
 		return
+	}
+	for _, eid := range extraMsgIDs {
+		if eid != "" && eid != msgID {
+			_, _ = g.host.MarkEvent(bot.ID, "msg:"+eid)
+		}
 	}
 	effBot, _ := bot.EffectiveForChat(ev.ChatID)
 	body := strings.TrimSpace(ev.Content)
@@ -643,12 +792,26 @@ func (g *Gateway) dispatchUserPolledMessage(ctx context.Context, bot BotConfig, 
 	topic := strings.TrimSpace(ev.ThreadID)
 	inThread := topic != ""
 	// 复用现有防抖逻辑（单测 debounceWindow==0 时直接同步派发）
-	if g.getDebounceWindow() > 0 && (ev.MessageType == "" || ev.MessageType == "text") {
+	if g.getDebounceWindow() > 0 && (ev.MessageType == "" || ev.MessageType == "text") && len(extraMsgIDs) == 0 {
 		rawCopy := raw
 		g.enqueueTextDebounceWithPrefetched(effBot, ev, topic, inThread, body, silentTriage, false, &rawCopy)
 		return
 	}
-	g.dispatchMessage(ctx, effBot, BotIdentity{}, ev, topic, inThread, body, silentTriage, false, nil, &raw)
+	// 非 text 消息或已批内合并的消息：先取走同发送者仍在防抖池中的前序文本，防止文字晚于后续截图/富文本倒序入库。
+	if prev := g.takeDebounced(stagedKey{botID: effBot.ID, chatID: ev.ChatID, senderID: ev.SenderID}); prev != nil {
+		if prevText := strings.TrimSpace(strings.Join(prev.bodies, "\n")); prevText != "" {
+			body = prevText + "\n" + body
+		}
+		if ev.ParentID == "" && prev.ev.ParentID != "" {
+			ev.ParentID = prev.ev.ParentID
+			if ev.ReplyTo == "" {
+				ev.ReplyTo = prev.ev.ReplyTo
+			}
+		}
+		silentTriage = silentTriage && prev.silentTriage
+		extraMsgIDs = append(append([]string(nil), prev.msgIDs...), extraMsgIDs...)
+	}
+	g.dispatchMessage(ctx, effBot, BotIdentity{}, ev, topic, inThread, body, silentTriage, false, extraMsgIDs, &raw)
 }
 
 func (g *Gateway) recordUserExecMeta(execID string, meta userRetryMeta) {
@@ -757,18 +920,30 @@ func (g *Gateway) handleUserModeExecFinished(discKey, execID, outcome, body stri
 			if hasMeta {
 				attempt = meta.Attempt
 			}
-			if attempt < maxRetry && binding.Active && strings.TrimSpace(binding.MemberID) != "" {
+			// 若重写结果与上一版一字未改，直接短路降级草稿，避免浪费额外重试轮次。
+			unchanged := hasMeta && meta.PrevCleanBody != "" && cleanBody == meta.PrevCleanBody
+			if !unchanged && attempt < maxRetry && binding.Active && strings.TrimSpace(binding.MemberID) != "" {
 				nextAttempt := attempt + 1
 				retryPrompt := BuildStyleRewritePrompt(cleanBody, res.Hits, nextAttempt, maxRetry)
-				_, styleContent, _ := LoadStyleProfile(effBot.EffectiveStylePath)
-				metaHeader := BuildUserPersonaHeader(styleContent, binding.ChatType, false)
-				if newIDs, err := g.host.PostFromLark(binding, retryPrompt, metaHeader, nil, false); err == nil && len(newIDs) > 0 {
+				var newIDs []string
+				var retryErr error
+				if sr, ok := g.host.(styleGateRetrier); ok {
+					var nid string
+					nid, retryErr = sr.RetryForStyleGate(binding, execID, retryPrompt)
+					if retryErr == nil && nid != "" {
+						newIDs = []string{nid}
+					}
+				} else {
+					newIDs, retryErr = g.host.PostFromLark(binding, retryPrompt, "", nil, false)
+				}
+				if retryErr == nil && len(newIDs) > 0 {
 					nextMeta := meta
 					nextMeta.BotID = bot.ID
 					nextMeta.ChatID = binding.ChatID
 					nextMeta.ReplyTo = replyTo
 					nextMeta.InThread = inThread
 					nextMeta.Topic = topic
+					nextMeta.PrevCleanBody = cleanBody
 					nextMeta.Attempt = nextAttempt
 					if nextMeta.StartedAt.IsZero() {
 						nextMeta.StartedAt = g.now()
@@ -783,8 +958,12 @@ func (g *Gateway) handleUserModeExecFinished(discKey, execID, outcome, body stri
 					return
 				}
 			}
-			// 超过最大重写次数或重提失败：降级为草稿审核，绝不硬发带 AI 味的废话。
-			degradedReason = fmt.Sprintf("stop-slop gate blocked after %d retries", attempt)
+			// 超过最大重写次数、输出未变化或重提失败：降级为草稿审核，绝不硬发带 AI 味的废话。
+			if unchanged {
+				degradedReason = fmt.Sprintf("stop-slop gate retry %d produced unchanged draft", attempt)
+			} else {
+				degradedReason = fmt.Sprintf("stop-slop gate blocked after %d retries", attempt)
+			}
 			gateHits = res.Hits
 		} else if res.Skipped && res.SkipReason != "empty" && effBot.EffectiveOutboundMode == OutboundAuto {
 			// 自动直发模式下门禁不可用/超时时坚持 Fail-Closed，自动降级为草稿等待主人确认。

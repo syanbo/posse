@@ -919,3 +919,119 @@ func TestClaimExecutionDoesNotMergeLarkMessages(t *testing.T) {
 		t.Fatalf("second lark message state = %s, want %s (reason=%s)", after2.State, ExecQueued, after2.Reason)
 	}
 }
+
+func TestPostMessageExternalAuthorIDPreservesAccessGuard(t *testing.T) {
+	s := openTestStore(t)
+	d, a := newDiscussion(t, s)
+
+	// 本机房主代理投递飞书同事消息：Author 留空走房主门禁，落库 AuthorID 写入 ExternalAuthorID；
+	// 漏传 Trust 时必须 Fail-Closed 默认落库 TrustExternal 而非 TrustOwner。
+	msg, exec, _, err := s.PostMessage(PostInput{
+		Discussion:       d.Key,
+		Body:             "请排查白屏",
+		Target:           a.ID,
+		ClientID:         "lark-ext-author-1",
+		AuthorName:       "张三",
+		ExternalAuthorID: "lark:ou_zhangsan",
+		At:               time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("PostMessage with ExternalAuthorID: %v", err)
+	}
+	if msg.AuthorID != "lark:ou_zhangsan" || msg.AuthorName != "张三" {
+		t.Fatalf("msg author = (%q, %q), want (lark:ou_zhangsan, 张三)", msg.AuthorID, msg.AuthorName)
+	}
+	if exec == nil || exec.Trust != TrustExternal {
+		t.Fatalf("exec trust with ExternalAuthorID = %+v, want %q", exec, TrustExternal)
+	}
+
+	// 局域网未授权访客不能借 ExternalAuthorID 绕过 target.Allows 检查
+	_, _, _, err = s.PostMessage(PostInput{
+		Discussion:       d.Key,
+		Body:             "unauthorized",
+		Target:           a.ID,
+		ClientID:         "lan-bypass-attempt",
+		Author:           "fp_stranger",
+		AuthorName:       "陌生人",
+		ExternalAuthorID: "lark:ou_fake",
+		At:               time.Now(),
+	})
+	if !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("non-owner with ExternalAuthorID = %v, want ErrNotOwner", err)
+	}
+}
+
+func TestFinishExecutionInterleavedQuoteAndGateRetry(t *testing.T) {
+	s := openTestStore(t)
+	d, a := newDiscussion(t, s)
+	now := time.Now()
+
+	// 1. 紧邻回复不写 Quote
+	m1, x1, _, err := s.PostMessage(PostInput{
+		Discussion: d.Key, Body: "第一问", Target: a.ID,
+		ExternalAuthorID: "lark:ou_a", AuthorName: "谢建", Trust: TrustExternal, CallerOpenID: "ou_a", At: now,
+	})
+	if err != nil {
+		t.Fatalf("PostMessage m1: %v", err)
+	}
+	r := startRound(t, s, x1, "k_1", "t_1")
+	r1, err := s.FinishExecution(FinishInput{
+		RoundCheck: RoundCheck{Exec: r.ID, TaskID: "k_1", Worker: "t_1"},
+		Body:       "紧邻回复", SkipAck: true,
+		TaskMsg: Message{ID: "tm_1", TaskID: "k_1", Kind: "done", Body: "紧邻回复", Outcome: TaskDone, CreatedAt: now},
+		At:      now,
+	})
+	if err != nil {
+		t.Fatalf("FinishExecution x1: %v", err)
+	}
+	if r1.Quote != "" {
+		t.Fatalf("adjacent reply should have empty Quote, got %q", r1.Quote)
+	}
+
+	// 2. RetryExecutionForGate 允许从 ExecDone 链式重写，继承 TrustExternal/CallerOpenID，且 ClaimExecution 直接用预置纯净提示
+	nx, err := s.RetryExecutionForGate(x1.ID, "x1_gate", "[stop-slop gate retry 1/2] drop filler", now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("RetryExecutionForGate: %v", err)
+	}
+	if nx.RetryOf != x1.ID || nx.Message != m1.ID || nx.Trust != TrustExternal || nx.CallerOpenID != "ou_a" {
+		t.Fatalf("unexpected gate retry exec: %+v", nx)
+	}
+	// 期间有另一条消息插队入库
+	if _, _, _, err := s.PostMessage(PostInput{
+		Discussion: d.Key, Body: "插队消息", Target: a.ID,
+		ExternalAuthorID: "lark:ou_b", AuthorName: "吕笑海", At: now.Add(2 * time.Second),
+	}); err != nil {
+		t.Fatalf("PostMessage interleaved: %v", err)
+	}
+	renderCalled := false
+	claimed, ok, err := s.ClaimExecution(ClaimInput{
+		Exec: nx.ID, TaskID: "k_1", Reuse: true, At: now.Add(3 * time.Second),
+		Note: Message{ID: "tm_native_retry", TaskID: "k_1", Kind: MsgKindNativePrompt, CreatedAt: now.Add(3 * time.Second)},
+		Render: func(src ContextSource) (string, []ContextEnd) {
+			renderCalled = true
+			return "should not render", nil
+		},
+	})
+	if err != nil || !ok {
+		t.Fatalf("ClaimExecution nx: ok=%v err=%v", ok, err)
+	}
+	if renderCalled {
+		t.Fatalf("preset gate retry should skip Render and use stored rewrite prompt")
+	}
+	if gotCtx := s.ExecutionContext(claimed.ID); gotCtx != "[stop-slop gate retry 1/2] drop filler" {
+		t.Fatalf("ExecutionContext = %q", gotCtx)
+	}
+	// 因期间有插队消息，门禁重写完成的回复应自动写入 Quote=m1.ID
+	r2, err := s.FinishExecution(FinishInput{
+		RoundCheck: RoundCheck{Exec: nx.ID, TaskID: "k_1", Worker: "t_1"},
+		Body:       "重写后回复", SkipAck: true,
+		TaskMsg: Message{ID: "tm_2", TaskID: "k_1", Kind: "done", Body: "重写后回复", Outcome: TaskDone, CreatedAt: now.Add(4 * time.Second)},
+		At:      now.Add(4 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("FinishExecution nx: %v", err)
+	}
+	if r2.Quote != m1.ID {
+		t.Fatalf("interleaved reply Quote = %q, want %q", r2.Quote, m1.ID)
+	}
+}

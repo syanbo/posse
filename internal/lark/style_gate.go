@@ -392,10 +392,11 @@ func BuildUserPersonaHeader(styleContent, chatType string, silentTriage bool) st
 	return strings.TrimSpace(b.String())
 }
 
-// BuildStyleRewritePrompt 构造出站门禁拦截后的自动重写提示词。
+// BuildStyleRewritePrompt 构造出站门禁拦截后的自动重写提示词（直接注入原回合，不附加不可信同事头）。
 func BuildStyleRewritePrompt(prevDraft string, hits []StyleHit, attempt, maxRetry int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[stop-slop gate retry %d/%d] Your previous Feishu reply was blocked by the outbound style gate. Rewrite it as natural colleague chat text without changing any facts, environment names, or technical caveats. Output ONLY the rewritten reply text (no explanation, no prefix).\n", attempt, maxRetry)
+	fmt.Fprintf(&b, "[stop-slop gate retry %d/%d] Your previous Feishu reply was blocked by the deterministic outbound style gate.\n", attempt, maxRetry)
+	b.WriteString("You MUST remove or replace EVERY flagged word/pattern listed below (e.g. drop flagged filler adverbs, remove Markdown headings or bullet lists) so the deterministic checker passes on re-check. Keep all facts, environment names, and technical caveats intact. Your output MUST differ from Previous draft. Output ONLY the rewritten plain-text reply (no explanation, no prefix).\n")
 	b.WriteString("Flagged issues:\n")
 	for _, h := range hits {
 		if h.Excerpt != "" {

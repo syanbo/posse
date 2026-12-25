@@ -203,7 +203,7 @@ func TestSingleGroupMaxPermissionCapAndExternalMemoryHardDeny(t *testing.T) {
 		Active:        true,
 	}
 	host := larkHost{d: d}
-	extIDs, err := host.PostFromLarkCaller(b, "write memory please", "[Feishu]", nil, nil, false, "ou_colleague", "")
+	extIDs, err := host.PostFromLarkCaller(b, "write memory please", "[Feishu]", nil, nil, false, "ou_colleague", "", "张三")
 	if err != nil || len(extIDs) != 1 {
 		t.Fatalf("PostFromLarkCaller external: ids=%v err=%v", extIDs, err)
 	}
@@ -321,7 +321,7 @@ func TestSingleGroupMaxPermAskSendsApprovalCardOnSkipRole(t *testing.T) {
 	}
 
 	host := larkHost{d: d}
-	ids, err := host.PostFromLarkCaller(b, "run write", "[Feishu]", nil, nil, false, "ou_colleague", "")
+	ids, err := host.PostFromLarkCaller(b, "run write", "[Feishu]", nil, nil, false, "ou_colleague", "", "张三")
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("PostFromLarkCaller: ids=%v err=%v", ids, err)
 	}

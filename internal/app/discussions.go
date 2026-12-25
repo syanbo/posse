@@ -185,15 +185,18 @@ type discStatEntry struct {
 
 const discStatTTL = 5 * time.Second
 
-// discListItem 是消息虚拟列表的单行数据（分页、旁听折叠胶囊、带可选回合分隔线的正文消息、归左 Agent 执行行）。
+// discListItem 是消息虚拟列表的单行数据（分页、旁听/静默折叠胶囊、带可选回合分隔线的正文消息、归左 Agent 执行行）。
 type discListItem struct {
-	kind          string
-	msg           discMessage
-	turnIdx       int
-	hasTurnHeader bool
-	turnHeader    *discTurnSummary
-	execs         []discExec
-	chatter       discChatterGroup
+	kind             string
+	msg              discMessage
+	turnIdx          int
+	hasTurnHeader    bool
+	turnHeader       *discTurnSummary
+	execs            []discExec
+	chatter          discChatterGroup
+	silentGroup      discSilentGroup
+	syntheticQuote   *feishuDisplayQuote
+	supersededDrafts []discMessage
 }
 
 func discListItemKey(it discListItem) string {
@@ -204,6 +207,8 @@ func discListItemKey(it discListItem) string {
 		return "execleft-" + it.msg.ID
 	case "chatter_group":
 		return it.chatter.ID
+	case "silent_group":
+		return it.silentGroup.ID
 	default:
 		return it.kind
 	}
@@ -654,6 +659,8 @@ type discBoard struct {
 	pendingWorker     map[string]discBotPendingInfo
 	filter            map[string]string
 	chatterExpanded   map[string]bool
+	showSilentTurns   map[string]bool
+	draftOpen         map[string]bool
 	insTab            map[string]string
 	memCache          map[string]discBotMemCache
 
@@ -1138,6 +1145,9 @@ func discQuoteAuthor(m locales.Messages, d *discDetail, q *discMessage) string {
 	case q.AuthorName != "" && q.AuthorID != "":
 		return q.AuthorName
 	default:
+		if sender := parseFeishuDisplayBody(q.Body).Sender; sender != "" {
+			return sender
+		}
 		return m.DiscYou()
 	}
 }
@@ -2124,6 +2134,39 @@ func (a *app) discMessages(d *discDetail, isVisible func() bool) {
 	a.discThumbs.wanted = 0
 	const inset = discContentInset - discMessagePadX
 	items, turns := buildDiscFeedItems(d, b.filter[d.key], b.chatterExpanded)
+	// 若跳转目标藏在未展开的旁听/静默胶囊内，自动展开对应分组并重投影，确保精准滚到目标消息。
+	if isCurrent && b.reveal != "" {
+		foundMsg := false
+		var expandID string
+		for _, it := range items {
+			if it.kind == "msg" && it.msg.ID == b.reveal {
+				foundMsg = true
+				break
+			}
+			if it.kind == "chatter_group" {
+				for _, cm := range it.chatter.Msgs {
+					if cm.ID == b.reveal {
+						expandID = it.chatter.ID
+						break
+					}
+				}
+			} else if it.kind == "silent_group" {
+				for _, mid := range it.silentGroup.MsgIDs {
+					if mid == b.reveal {
+						expandID = it.silentGroup.ID
+						break
+					}
+				}
+			}
+		}
+		if !foundMsg && expandID != "" && !b.chatterExpanded[expandID] {
+			if b.chatterExpanded == nil {
+				b.chatterExpanded = map[string]bool{}
+			}
+			b.chatterExpanded[expandID] = true
+			items, turns = buildDiscFeedItems(d, b.filter[d.key], b.chatterExpanded)
+		}
+	}
 	rowCount := len(items)
 	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		a.discTurnFilterBar(d, turns)
@@ -2164,10 +2207,12 @@ func (a *app) discMessages(d *discDetail, isVisible func() bool) {
 							discLoadPageRow("newer", m.DiscLoadNewer(), b.older, func() { a.loadNewer(d.key); a.markDiscDirty() })
 						case "chatter_group":
 							a.discChatterGroupRow(it.chatter)
+						case "silent_group":
+							a.discSilentGroupRow(it.silentGroup)
 						case "exec_left":
 							a.discAgentExecRow(d, it.msg, it.execs)
 						default:
-							a.discMessageRowWithTurn(d, it.msg, it.turnHeader)
+							a.discMessageRowItem(d, it)
 						}
 					})
 				})
@@ -2301,18 +2346,26 @@ func countAfter(msgs []discMessage, seq int64) int {
 	return n
 }
 
-func (a *app) discMessageRowWithTurn(d *discDetail, msg discMessage, turnHeader *discTurnSummary) {
-	if turnHeader != nil {
-		ui.Column().Key("turnrow-"+msg.ID).Style(style.Gap(6), style.MinWidth(0)).Children(func() {
-			a.discTurnDividerRow(*turnHeader)
-			a.discMessageRow(d, msg)
+func (a *app) discMessageRowItem(d *discDetail, it discListItem) {
+	if it.turnHeader != nil {
+		ui.Column().Key("turnrow-"+it.msg.ID).Style(style.Gap(6), style.MinWidth(0)).Children(func() {
+			a.discTurnDividerRow(*it.turnHeader)
+			a.discMessageRowEx(d, it.msg, it.syntheticQuote, it.supersededDrafts)
 		})
 		return
 	}
-	a.discMessageRow(d, msg)
+	a.discMessageRowEx(d, it.msg, it.syntheticQuote, it.supersededDrafts)
+}
+
+func (a *app) discMessageRowWithTurn(d *discDetail, msg discMessage, turnHeader *discTurnSummary) {
+	a.discMessageRowItem(d, discListItem{kind: "msg", msg: msg, turnHeader: turnHeader})
 }
 
 func (a *app) discMessageRow(d *discDetail, msg discMessage) {
+	a.discMessageRowEx(d, msg, nil, nil)
+}
+
+func (a *app) discMessageRowEx(d *discDetail, msg discMessage, syntheticQuote *feishuDisplayQuote, supersededDrafts []discMessage) {
 	_, p := curPalette()
 	m := L()
 	b := &a.disc
@@ -2356,7 +2409,7 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 					a.discHoverActionBar(row, d, msg, archived)
 				})
 				if msg.Card != nil {
-					a.discMessageBody(d, msg, false)
+					a.discMessageBodyEx(d, msg, false, syntheticQuote, supersededDrafts)
 				} else {
 					// Agent 消息装进轻表面卡片容器，形成清晰的阅读边界与纸面层次感（对齐飞书卡片阅读体验）。
 					ui.Column().Style(
@@ -2364,7 +2417,7 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 						style.Background(p.card), style.BorderWidth(hairline), style.BorderColor(p.line),
 						style.MinWidth(0),
 					).Children(func() {
-						a.discMessageBody(d, msg, false)
+						a.discMessageBodyEx(d, msg, false, syntheticQuote, supersededDrafts)
 						if msg.Kind == "reply" {
 							a.discReplyFooter(d, msg)
 						}
@@ -2537,9 +2590,20 @@ func (a *app) discMessageContextMenu(target ui.Element, d *discDetail, msg discM
 func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, archived bool) {
 	t, p := curPalette()
 	m := L()
-	other := msg.AuthorName != "" && msg.AuthorID != "" && msg.AuthorID != a.disc.self
 	parsedMeta := parseFeishuDisplayBody(msg.Body)
 	larkPeer := isDiscLarkPeerMessage(msg) || parsedMeta.FromFeishu
+	resolvedName := strings.TrimSpace(msg.AuthorName)
+	if resolvedName == "" {
+		resolvedName = parsedMeta.Sender
+	}
+	selfID := cmp.Or(a.selfID(d), d.info.Host)
+	otherID := isDiscLarkPeerMessage(msg) || (msg.AuthorID != "" && selfID != "" && msg.AuthorID != selfID)
+	selfName := strings.TrimSpace(a.selfName(d))
+	// 历史飞书消息入库时未写 ExternalAuthorID（AuthorID==self）：
+	// 带 Persona 头的个人分身入站 100% 来自外部同事；普通飞书群历史消息则在解析出非本人姓名时兜底按外部同事样式渲染。
+	legacyPeer := !otherID && parsedMeta.FromFeishu && !parsedMeta.IsGateRetry &&
+		(parsedMeta.HasPersona || (parsedMeta.Sender != "" && selfName != "" && !strings.EqualFold(parsedMeta.Sender, selfName)))
+	other := (otherID && (resolvedName != "" || isDiscLarkPeerMessage(msg))) || legacyPeer
 	bubbleBg := p.tint
 	bubbleBorder := softBorder(t, style.Palette.Accent)
 	if other {
@@ -2549,13 +2613,26 @@ func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, a
 	author := cmp.Or(a.selfName(d), m.DiscYou())
 	avatar := a.selfAvatar()
 	authorID := a.selfID(d)
+	displayAuthor := ""
 	if other {
-		author = msg.AuthorName
-		authorID = msg.AuthorID
-		avatar = ""
-		if per := d.person(msg.AuthorID); per != nil {
-			author, avatar = cmp.Or(per.Name, author), per.Avatar
+		author = cmp.Or(resolvedName, m.DiscLarkSource())
+		displayAuthor = resolvedName
+		if legacyPeer {
+			authorID = "lark:" + cmp.Or(resolvedName, "peer")
+		} else {
+			authorID = msg.AuthorID
 		}
+		avatar = ""
+		if !legacyPeer {
+			if per := d.person(msg.AuthorID); per != nil {
+				author, avatar = cmp.Or(per.Name, author), per.Avatar
+				if per.Name != "" {
+					displayAuthor = per.Name
+				}
+			}
+		}
+	} else if larkPeer && resolvedName != "" {
+		displayAuthor = resolvedName
 	}
 	ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(4)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Start), style.Justify(style.End)).Children(func() {
@@ -2566,8 +2643,8 @@ func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, a
 						discTag(m.DiscLarkSource(), soft(t, p.sky), p.sky, style.NoShrink(true))
 					}
 					a.discMessageTags(d, msg, p.fill)
-					if other {
-						smallText(author, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+					if displayAuthor != "" {
+						smallText(displayAuthor, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
 					}
 				})
 				ui.Column().Style(
@@ -2756,6 +2833,7 @@ func (a *app) discStructHash(roomKey string) uint64 {
 		mixStr(m.ID)
 		mixU64(uint64(m.Seq))
 		mixStr(m.Kind)
+		mixStr(m.AuthorID)
 		mixStr(m.AuthorName)
 		mixStr(m.Outcome)
 		mixStr(m.Execution)
@@ -2903,7 +2981,33 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	mixU64(liveXor)
 	mixStr(b.filter[roomKey])
 	mixStr(b.insTab[roomKey])
+	mixBool(b.showSilentTurns[roomKey])
 	mixU64(uint64(len(b.chatterExpanded)))
+	var chatterXor uint64
+	for k, open := range b.chatterExpanded {
+		if !open {
+			continue
+		}
+		ch := uint64(offset64)
+		for i := 0; i < len(k); i++ {
+			ch = (ch ^ uint64(k[i])) * prime64
+		}
+		chatterXor ^= ch
+	}
+	mixU64(chatterXor)
+	mixU64(uint64(len(b.draftOpen)))
+	var draftXor uint64
+	for k, open := range b.draftOpen {
+		if !open {
+			continue
+		}
+		dh := uint64(offset64)
+		for i := 0; i < len(k); i++ {
+			dh = (dh ^ uint64(k[i])) * prime64
+		}
+		draftXor ^= dh
+	}
+	mixU64(draftXor)
 	mixU64(uint64(len(b.cardPanelOpen)))
 	return h
 }
@@ -3158,25 +3262,90 @@ func (a *app) sanitizeDiscComposerDraft(d *discDetail, members []discMember, glo
 // discMessageBody 是一条消息的内容：引用、正文（回复按 Markdown）、报告文件、附件。
 // 正文通过 discSig 响应式读取，流式输出只更新当前消息文本或局部 Markdown，不重建整页。
 func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
+	a.discMessageBodyEx(d, msg, inBubble, nil, nil)
+}
+
+func (a *app) discMessageBodyEx(d *discDetail, msg discMessage, inBubble bool, syntheticQuote *feishuDisplayQuote, supersededDrafts []discMessage) {
 	_, p := curPalette()
+	m := L()
 	parsedFeishu := parseFeishuDisplayBody(msg.Body)
-	if msg.Quote != "" || parsedFeishu.Quote != nil {
-		a.discInlineQuoteRow(d, msg, parsedFeishu.Quote)
+	activeQuote := parsedFeishu.Quote
+	if activeQuote == nil && msg.Quote == "" {
+		activeQuote = syntheticQuote
+	}
+	if msg.Quote != "" || activeQuote != nil {
+		a.discInlineQuoteRow(d, msg, activeQuote)
+	}
+	if len(supersededDrafts) > 0 {
+		open := a.disc.draftOpen[msg.ID]
+		lbl := m.DiscGateRetryDraft()
+		if open {
+			lbl = m.DiscGateRetryDraftHide()
+		}
+		ui.Column().Key("drafts-"+msg.ID).Style(style.Gap(4), style.MinWidth(0)).Children(func() {
+			toggle := ui.Row().Key("draft-toggle-"+msg.ID).Style(
+				style.Padding(2, 6), style.Radius(rSmall), style.Gap(4),
+				style.Background(style.Transparent), style.Hover(style.Background(p.wash)),
+				hoverColorTransition, style.Align(style.Center),
+			).Role(ui.RoleButton).Label(lbl)
+			pressable(toggle)
+			toggle.Children(func() {
+				mutedText(lbl, style.SingleLine(true))
+				ic := iconChevron
+				if open {
+					ic = iconDown
+				}
+				styledIcon(ic, fsSmall, style.Palette.TextMuted)
+			})
+			toggle.OnClick(func() {
+				if open {
+					delete(a.disc.draftOpen, msg.ID)
+				} else {
+					if a.disc.draftOpen == nil {
+						a.disc.draftOpen = map[string]bool{}
+					}
+					a.disc.draftOpen[msg.ID] = true
+				}
+				a.disc.uiRev++
+				a.markDiscDirty()
+			})
+			if open {
+				for _, dr := range supersededDrafts {
+					ui.Column().Key("draft-body-"+dr.ID).Style(
+						style.Padding(6, 12), style.Radius(rRow), style.Background(p.wash),
+					).Selectable().Children(func() {
+						smallText(strings.TrimSpace(dr.Body), style.Palette.TextMuted, style.LineHeight(1.45))
+					})
+				}
+			}
+		})
+	}
+	hasAtts := len(msg.Attachments) > 0
+	formatPlainBody := func(raw string) string {
+		pf := parseFeishuDisplayBody(raw)
+		out := raw
+		if pf.FromFeishu {
+			out = pf.Body
+		}
+		if hasAtts {
+			out = stripFeishuImagePlaceholders(out)
+		}
+		return strings.TrimSpace(out)
 	}
 	if msg.Card != nil {
 		a.discExternalCard(d, msg, msg.Card)
-	} else if strings.TrimSpace(msg.Body) != "" {
-		archived := !d.writable()
-		msgID := msg.ID
-		fallbackBody := msg.Body
-		liveBody := func() string {
-			a.sigs.discSig().Get()
-			if cur := d.msg(msgID); cur != nil {
-				return cur.Body
+	} else if msg.Kind == "reply" || msg.Kind == "delegate" {
+		if strings.TrimSpace(msg.Body) != "" {
+			archived := !d.writable()
+			msgID := msg.ID
+			fallbackBody := msg.Body
+			liveBody := func() string {
+				a.sigs.discSig().Get()
+				if cur := d.msg(msgID); cur != nil {
+					return cur.Body
+				}
+				return fallbackBody
 			}
-			return fallbackBody
-		}
-		if msg.Kind == "reply" || msg.Kind == "delegate" {
 			bodyEl := ui.Column().Key("body-md-" + msgID).Selectable()
 			bodyEl.Children(func() {
 				ui.DynamicOn(liveBody, func(raw string) {
@@ -3197,18 +3366,23 @@ func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
 				})
 			})
 			a.discMessageContextMenu(bodyEl, d, msg, archived)
-		} else {
-			displayBody := func() string {
-				raw := liveBody()
-				p := parseFeishuDisplayBody(raw)
-				if p.Body != "" {
-					return p.Body
-				}
-				return raw
-			}
-			bodyEl := ui.Text(displayBody).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Key("body-txt-" + msgID).Selectable()
-			a.discMessageContextMenu(bodyEl, d, msg, archived)
 		}
+	} else if initialText := formatPlainBody(msg.Body); initialText != "" {
+		archived := !d.writable()
+		msgID := msg.ID
+		fallbackBody := msg.Body
+		liveBody := func() string {
+			a.sigs.discSig().Get()
+			if cur := d.msg(msgID); cur != nil {
+				return cur.Body
+			}
+			return fallbackBody
+		}
+		displayBody := func() string {
+			return formatPlainBody(liveBody())
+		}
+		bodyEl := ui.Text(displayBody).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Key("body-txt-" + msgID).Selectable()
+		a.discMessageContextMenu(bodyEl, d, msg, archived)
 	}
 	if msg.Report != "" {
 		ui.Row().Children(func() {
@@ -3240,7 +3414,11 @@ func (a *app) discInlineQuoteRow(d *discDetail, msg discMessage, fq *feishuDispl
 	m := L()
 	targetID := msg.Quote
 	if targetID == "" && fq != nil {
-		targetID = resolveFeishuQuoteTarget(d, msg, fq)
+		if fq.TargetID != "" {
+			targetID = fq.TargetID
+		} else {
+			targetID = resolveFeishuQuoteTarget(d, msg, fq)
+		}
 	}
 	var q *discMessage
 	if targetID != "" {
@@ -3346,7 +3524,7 @@ func firstNonEmptyLine(s string) string {
 
 // firstLineText 是正文第一行有字的内容，自动剥离飞书入站信封与 Markdown 前缀记号。
 func firstLineText(s string) string {
-	if p := parseFeishuDisplayBody(s); p.Body != "" {
+	if p := parseFeishuDisplayBody(s); p.FromFeishu {
 		s = p.Body
 	}
 	for s != "" {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -33,13 +34,15 @@ type discTurnSummary struct {
 	Key        string    // 触发消息 ID（用于跳转定位与虚拟列表稳定键）
 	PromptID   string    // 触发消息 ID
 	Title      string    // 首行指令预览
+	Sender     string    // 触发人显示名（供非相邻回复合成引用条）
 	CreatedAt  time.Time // 回合开始时间
 	FromLark   bool      // 是否来自飞书群同事消息
+	Silent     bool      // 是否为 NO_REPLY 静默跳过回合
 	Starred    bool      // 回合内是否包含关键消息
 	Attention  bool      // 回合内是否待审批、待回答、同目录冲突、阻塞或失败待重试
 	Active     bool      // 回合内是否正在执行
 	StatusText string    // 分隔线右侧紧凑状态文案
-	StatusKind string    // "done" | "active" | "wait" | "fail" | ""
+	StatusKind string    // "done" | "active" | "wait" | "fail" | "silent" | ""
 	Duration   string    // 紧凑耗时
 	MsgIDs     []string  // 归属本回合的消息 ID（便于精确过滤与跳转）
 }
@@ -50,19 +53,87 @@ type discChatterGroup struct {
 	Msgs []discMessage
 }
 
-// feishuDisplayQuote 表示从飞书入站信封里解析出的结构化引用摘要（仅用于 UI 展示与点击跳转，不改动库内原文）。
-type feishuDisplayQuote struct {
-	MsgID  string
-	Author string
-	Title  string
-	Text   string
+// discSilentGroup 表示连续或单条以 NO_REPLY 静默结束的飞书回合分组（默认收起成胶囊，展开仅显示原消息与静默耗时）。
+type discSilentGroup struct {
+	ID     string
+	Turns  []discTurnSummary
+	MsgIDs []string
 }
 
-// feishuDisplayMsg 表示剥离飞书机器元信息（[Feishu ...] / [Recent group messages ...] / [Quoted message ...] / <card>）后的可读展示结构。
+// feishuDisplayQuote 表示从飞书入站信封或交错回合里解析出的结构化引用摘要（仅用于 UI 展示与点击跳转，不改动库内原文）。
+type feishuDisplayQuote struct {
+	TargetID string // 同讨论内目标消息 ID（交错回复合成引用时直接赋值）
+	MsgID    string
+	Author   string
+	Title    string
+	Text     string
+}
+
+// feishuDisplayMsg 表示剥离飞书机器元信息（[Feishu ...] / [Feishu User Persona Mode] / <user_chat_style> / [Recent group messages ...] / [Quoted message ...] / <card>）后的可读展示结构。
 type feishuDisplayMsg struct {
-	FromFeishu bool
-	Quote      *feishuDisplayQuote
-	Body       string
+	FromFeishu  bool
+	HasPersona  bool
+	IsGateRetry bool
+	Sender      string
+	Quote       *feishuDisplayQuote
+	Body        string
+}
+
+// extractFeishuMetaSender 从 [Feishu ... sender=xxx] 首行提取人类可读的发送者姓名（兼容带空格姓名，防空值吃后续字段，过滤裸 open_id/app_id）。
+func extractFeishuMetaSender(head string) string {
+	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(head), "[Feishu "), "]"))
+	if inner == "" {
+		return ""
+	}
+	idx := -1
+	if strings.HasPrefix(inner, "sender=") {
+		idx = 0
+	} else if pos := strings.Index(inner, " sender="); pos >= 0 {
+		idx = pos + 1
+	} else if pos := strings.Index(inner, "\tsender="); pos >= 0 {
+		idx = pos + 1
+	}
+	if idx < 0 {
+		return ""
+	}
+	rawVal := inner[idx+len("sender="):]
+	// sender= 后紧跟空白视为空值，避免误把下一个 key=value 字段当成姓名
+	if rawVal == "" || rawVal[0] == ' ' || rawVal[0] == '\t' {
+		return ""
+	}
+	val := rawVal
+	// 若 sender= 后面还有其他 key=value（历史或扩展字段），截断至下个字段前（同时识别空格与制表符）
+	for i := 0; i < len(val); i++ {
+		if val[i] != ' ' && val[i] != '\t' {
+			continue
+		}
+		rest := strings.TrimLeft(val[i+1:], " \t")
+		eq := strings.IndexByte(rest, '=')
+		if eq > 0 {
+			key := rest[:eq]
+			isKey := true
+			for j := 0; j < len(key); j++ {
+				ch := key[j]
+				if !((ch >= 'a' && ch <= 'z') || ch == '_') {
+					isKey = false
+					break
+				}
+			}
+			if isKey {
+				val = val[:i]
+				break
+			}
+		}
+	}
+	val = strings.TrimSpace(val)
+	if val == "" || strings.ContainsRune(val, '=') {
+		return ""
+	}
+	if (strings.HasPrefix(val, "ou_") || strings.HasPrefix(val, "on_") || strings.HasPrefix(val, "cli_")) &&
+		!strings.ContainsAny(val, " \t") && len(val) >= 12 {
+		return ""
+	}
+	return val
 }
 
 // parseFeishuDisplayBody 将飞书入站给 Agent 的上下文信封解析为干净的人类可读正文与结构化引用预览，
@@ -73,24 +144,40 @@ func parseFeishuDisplayBody(raw string) feishuDisplayMsg {
 		return feishuDisplayMsg{}
 	}
 	res := feishuDisplayMsg{Body: s}
-	// 1. 剥离首部 [Feishu ...] 元信息头
-	for strings.HasPrefix(s, "[Feishu ") {
+	// 1. 剥离首部 [Feishu ...] 元信息头（保留 [Feishu User Persona Mode] 交由下方整块剥离）
+	for strings.HasPrefix(s, "[Feishu ") && !strings.HasPrefix(s, "[Feishu User Persona Mode]") {
 		nl := strings.IndexByte(s, '\n')
 		if nl < 0 {
 			res.FromFeishu = true
+			if res.Sender == "" {
+				res.Sender = extractFeishuMetaSender(s)
+			}
 			s = ""
 			break
 		}
-		if strings.HasSuffix(strings.TrimSpace(s[:nl]), "]") {
+		head := strings.TrimSpace(s[:nl])
+		if strings.HasSuffix(head, "]") {
 			res.FromFeishu = true
+			if res.Sender == "" {
+				res.Sender = extractFeishuMetaSender(head)
+			}
 			s = strings.TrimLeft(s[nl+1:], "\r\n")
 		} else {
 			break
 		}
 	}
-	// 2. 循环剥离紧随其后的 [Auto-triage]、[Recent group messages (...)] 与 [Quoted message ...] 上下文块
+	// 2. 循环剥离紧随其后的 [Feishu User Persona Mode]（含 <user_chat_style>）、[Auto-triage]、[Recent group messages (...)] 与 [Quoted message ...] 上下文块
 	for {
 		s = strings.TrimLeft(s, "\r\n")
+		if strings.HasPrefix(s, "[Feishu User Persona Mode]") {
+			res.FromFeishu = true
+			res.HasPersona = true
+			if next, ok := stripFeishuUserPersonaBlock(s); ok {
+				s = next
+				continue
+			}
+			break
+		}
 		if strings.HasPrefix(s, "[Auto-triage]") {
 			if idx := strings.Index(s, "\n\n"); idx >= 0 {
 				s = strings.TrimLeft(s[idx+2:], "\r\n")
@@ -172,14 +259,52 @@ func parseFeishuDisplayBody(raw string) feishuDisplayMsg {
 		}
 		break
 	}
-	// 3. 清理行内飞书附件/富文本标签，转为友好展示文本
-	s = cleanFeishuInlineTags(strings.TrimSpace(s))
+	// 3. 标记门禁自动重写内部提示并清理行内飞书附件/富文本标签
+	trimmed := strings.TrimSpace(s)
+	if strings.HasPrefix(trimmed, "[stop-slop gate retry ") {
+		res.IsGateRetry = true
+	}
+	s = cleanFeishuInlineTags(trimmed)
 	if s == "" && !res.FromFeishu {
 		res.Body = strings.TrimSpace(raw)
 		return res
 	}
 	res.Body = s
 	return res
+}
+
+// stripFeishuUserPersonaBlock 剥离个人飞书分身注入的 [Feishu User Persona Mode] 英文指令行与可选 <user_chat_style>...</user_chat_style> 块。
+// 严格按固定前缀逐行跳过，避免误吞紧随其后的同事消息；<user_chat_style> 必须按字面闭合标签截断（跳过内部转义的 &lt;/user_chat_style&gt; 与空行）。
+func stripFeishuUserPersonaBlock(s string) (string, bool) {
+	nl := strings.IndexByte(s, '\n')
+	if nl < 0 {
+		return "", true
+	}
+	rest := strings.TrimLeft(s[nl+1:], "\r\n")
+	for rest != "" {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		tl := strings.TrimSpace(line)
+		if strings.HasPrefix(tl, "The incoming message is ") ||
+			strings.HasPrefix(tl, "Draft a concise plain-text Feishu reply ") ||
+			strings.HasPrefix(tl, "If colleagues are chatting with each other") {
+			if !hasNL {
+				return "", true
+			}
+			rest = strings.TrimLeft(after, "\r\n")
+			continue
+		}
+		break
+	}
+	rest = strings.TrimLeft(rest, "\r\n")
+	if strings.HasPrefix(rest, "<user_chat_style") {
+		endTag := strings.Index(rest, "</user_chat_style>")
+		if endTag < 0 {
+			// 未闭合时保守停在 <user_chat_style 处，避免误删被截断的用户正文
+			return rest, false
+		}
+		rest = strings.TrimLeft(rest[endTag+len("</user_chat_style>"):], "\r\n")
+	}
+	return rest, true
 }
 
 // stripFeishuRecentGroupBlock 精准跳过飞书网关注入的 [Recent group messages (N)] 整块上下文：
@@ -297,6 +422,7 @@ func cleanFeishuInlineTags(s string) string {
 		s = strings.ReplaceAll(s, "<p>", "")
 		s = strings.ReplaceAll(s, "</p>", "")
 	}
+	s = replaceFeishuImageTokens(s, "🖼 image")
 	if !strings.Contains(s, "<file ") && !strings.Contains(s, "<image ") {
 		return strings.TrimSpace(s)
 	}
@@ -335,6 +461,78 @@ func cleanFeishuInlineTags(s string) string {
 		s = s[pos+end+2:]
 	}
 	return strings.TrimSpace(out.String())
+}
+
+// replaceFeishuImageTokens 将飞书裸图片占位（[Image: img_...] 与 ![...](img_...)）替换为友好文本或空串。
+func replaceFeishuImageTokens(s, repl string) string {
+	if !strings.Contains(s, "img_") {
+		return s
+	}
+	var out strings.Builder
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "[Image: img_") {
+			if end := strings.IndexByte(s[i:], ']'); end > 0 {
+				out.WriteString(repl)
+				i += end + 1
+				continue
+			}
+		}
+		if strings.HasPrefix(s[i:], "![") {
+			if mid := strings.Index(s[i:], "](img_"); mid > 0 && mid < 48 {
+				if end := strings.IndexByte(s[i+mid+2:], ')'); end > 0 && end < 128 {
+					out.WriteString(repl)
+					i += mid + 2 + end + 1
+					continue
+				}
+			}
+		}
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
+}
+
+// stripFeishuImagePlaceholders 在消息已附带真实图片附件时，剥离正文里冗余的裸图片占位行，避免附件图上方再多一行 "🖼 image"。
+func stripFeishuImagePlaceholders(s string) string {
+	s = replaceFeishuImageTokens(s, "")
+	var kept []string
+	for _, line := range strings.Split(s, "\n") {
+		tl := strings.TrimSpace(line)
+		if tl == "" || tl == "🖼 image" {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+// isDiscNoReplyBody 判断飞书自主分流轮次的回复是否为静默哨兵（与 internal/lark/gateway.go:isNoReplyBody 保持一致）。
+func isDiscNoReplyBody(body string) bool {
+	s := strings.TrimSpace(body)
+	s = strings.Trim(s, "`")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	u := strings.ToUpper(s)
+	if !strings.HasPrefix(u, "NO_REPLY") {
+		return false
+	}
+	rest := u[len("NO_REPLY"):]
+	if rest == "" || rest == "." {
+		return true
+	}
+	r, size := utf8.DecodeRuneInString(rest)
+	switch r {
+	case 0x3002: // 全角句号
+		return len(rest) == size
+	case ':', 0xff1a, 0xff08, '\n': // 半/全角冒号、全角左括号、换行
+		return true
+	case ' ':
+		return strings.HasPrefix(rest, " -") || strings.HasPrefix(rest, " (")
+	default:
+		return false
+	}
 }
 
 // isDiscLarkPeerMessage 判断该消息是否为飞书群同步进来的同事发言（区别于本机主人自己）。
@@ -414,15 +612,37 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 	}
 	m := appL()
 	type rawEntry struct {
-		turnIdx int // -1 表示旁听/独立外部卡片
-		items   []discListItem
+		turnIdx      int // -1 表示旁听/独立外部卡片
+		isTurnPrompt bool
+		isNoReply    bool
+		superseded   bool
+		items        []discListItem
+	}
+	type turnMeta struct {
+		hasReply       bool
+		allNoReply     bool
+		hasNonReplySub bool
+		hasDraftAttach bool
 	}
 
 	var entries []rawEntry
 	var turns []discTurnSummary
+	var tmetas []turnMeta
 	execToTurn := map[string]int{}
 	qToTurn := map[string]int{}
 	turnByMsg := map[string]int{}
+
+	// 建立被重试替代的执行索引与每条消息对应的全部执行（含历史旧轮次），确保旧草稿与重试回复仍能归属原回合。
+	supersededExecs := map[string]bool{}
+	allExecsByMsg := map[string][]discExec{}
+	for _, x := range d.execs {
+		if x.RetryOf != "" {
+			supersededExecs[x.RetryOf] = true
+		}
+		if x.Message != "" {
+			allExecsByMsg[x.Message] = append(allExecsByMsg[x.Message], x)
+		}
+	}
 
 	// 预先为每个带待审批权限的执行建立索引，确保待审批回合稳定标为 attention。
 	execHasPerm := map[string]bool{}
@@ -459,10 +679,6 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 		chatterBuf = nil
 	}
 
-	appendToTurn := func(tidx int, it discListItem) {
-		entries = append(entries, rawEntry{turnIdx: tidx, items: []discListItem{it}})
-	}
-
 	for _, msg := range d.msgs {
 		if isDiscChatterCandidate(d, msg) {
 			chatterBuf = append(chatterBuf, msg)
@@ -487,24 +703,48 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 			}
 			if ok {
 				t := &turns[tidx]
+				tm := &tmetas[tidx]
 				t.MsgIDs = append(t.MsgIDs, msg.ID)
 				if msg.KeyAt != nil {
 					t.Starred = true
 				}
 				if msg.Kind == "question" {
+					tm.hasNonReplySub = true
 					qToTurn[msg.Question] = tidx
 					if !answered(d, msg) && d.execs[msg.Execution].State == "waiting" {
 						t.Attention = true
 						t.StatusKind = "wait"
 						t.StatusText = m.DiscExecWaiting()
 					}
+				} else if msg.Kind == "delegate" {
+					tm.hasNonReplySub = true
 				}
-				if msg.Kind == "reply" && msg.Outcome == "failed" {
-					t.Attention = true
-					t.StatusKind = "fail"
-					t.StatusText = m.CommonFailed()
+				isNoReply := false
+				isSuperseded := false
+				if msg.Kind == "reply" {
+					if msg.Outcome == "failed" {
+						t.Attention = true
+						t.StatusKind = "fail"
+						t.StatusText = m.CommonFailed()
+					}
+					if len(msg.Attachments) > 0 || msg.Report != "" || msg.Card != nil {
+						tm.hasDraftAttach = true
+					}
+					isNoReply = msg.Outcome != "failed" && len(msg.Attachments) == 0 && msg.Report == "" && msg.Card == nil && isDiscNoReplyBody(msg.Body)
+					isSuperseded = msg.Execution != "" && supersededExecs[msg.Execution] && !isNoReply && msg.KeyAt == nil
+					if !tm.hasReply {
+						tm.hasReply = true
+						tm.allNoReply = isNoReply
+					} else if !isNoReply {
+						tm.allNoReply = false
+					}
 				}
-				appendToTurn(tidx, discListItem{kind: "msg", msg: msg})
+				entries = append(entries, rawEntry{
+					turnIdx:    tidx,
+					isNoReply:  isNoReply,
+					superseded: isSuperseded,
+					items:      []discListItem{{kind: "msg", msg: msg, turnIdx: tidx}},
+				})
 				continue
 			}
 			// 孤立的历史回复/提问（翻页截断了父消息）：直接展示不丢消息
@@ -515,27 +755,66 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 		if msg.Kind == "answer" {
 			if tidx, ok := qToTurn[msg.Question]; ok {
 				t := &turns[tidx]
+				tmetas[tidx].hasNonReplySub = true
 				t.MsgIDs = append(t.MsgIDs, msg.ID)
 				if msg.KeyAt != nil {
 					t.Starred = true
 				}
-				appendToTurn(tidx, discListItem{kind: "msg", msg: msg})
+				entries = append(entries, rawEntry{
+					turnIdx: tidx,
+					items:   []discListItem{{kind: "msg", msg: msg, turnIdx: tidx}},
+				})
 				continue
 			}
+		}
+
+		parsed := parseFeishuDisplayBody(msg.Body)
+		// 2.5 历史 stop-slop 门禁自动重写假回合：不单起人类回合，归并回其对应的前序回合（优先找上一个刚产出非 NO_REPLY 回复的回合）
+		if msg.Kind == "user" && parsed.IsGateRetry && len(turns) > 0 {
+			parentIdx := len(turns) - 1
+			for ei := len(entries) - 1; ei >= 0; ei-- {
+				e := &entries[ei]
+				if e.turnIdx >= 0 && len(e.items) == 1 && e.items[0].kind == "msg" && e.items[0].msg.Kind == "reply" && !e.isNoReply {
+					parentIdx = e.turnIdx
+					if e.items[0].msg.KeyAt == nil {
+						e.superseded = true
+					}
+					break
+				}
+			}
+			if msg.Execution != "" {
+				execToTurn[msg.Execution] = parentIdx
+			}
+			for _, ax := range allExecsByMsg[msg.ID] {
+				execToTurn[ax.ID] = parentIdx
+			}
+			turns[parentIdx].MsgIDs = append(turns[parentIdx].MsgIDs, msg.ID)
+			continue
 		}
 
 		// 3. 人类指令（触发执行或普通发言）：起新回合（极简 1px 分隔线）
 		xs := d.execsFor(msg.ID, msg.targetList())
 		tidx := len(turns)
+		sender := strings.TrimSpace(msg.AuthorName)
+		if sender == "" {
+			sender = parsed.Sender
+		}
 		summary := discTurnSummary{
 			Index:     tidx + 1,
 			Key:       msg.ID,
 			PromptID:  msg.ID,
 			Title:     cmp.Or(firstLineText(msg.Body), m.DiscNoMessagesHint()),
+			Sender:    sender,
 			CreatedAt: msg.CreatedAt,
-			FromLark:  isDiscLarkPeerMessage(msg),
+			FromLark:  isDiscLarkPeerMessage(msg) || parsed.FromFeishu,
 			Starred:   msg.KeyAt != nil,
 			MsgIDs:    []string{msg.ID},
+		}
+		if msg.Execution != "" {
+			execToTurn[msg.Execution] = tidx
+		}
+		for _, ax := range allExecsByMsg[msg.ID] {
+			execToTurn[ax.ID] = tidx
 		}
 		var leftExecs []discExec
 		for _, x := range xs {
@@ -587,6 +866,7 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 			}
 		}
 		turns = append(turns, summary)
+		tmetas = append(tmetas, turnMeta{})
 		turnByMsg[msg.ID] = tidx
 
 		// 回合分隔线挂在触发消息自身顶部（turnIdx >= 0），避免 20px 细行与 100px 消息行交替导致虚拟列表高度估算抖动
@@ -599,19 +879,84 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 				execs: leftExecs,
 			})
 		}
-		entries = append(entries, rawEntry{turnIdx: tidx, items: turnItems})
+		entries = append(entries, rawEntry{turnIdx: tidx, isTurnPrompt: true, items: turnItems})
 	}
 	flushChatter()
 
-	// 组装最终虚拟列表项并按筛选条件过滤
+	// 标记 NO_REPLY 静默回合，并收集各回合被门禁重写替代的旧草稿（仅当同回合存在后续最终回复时折叠）。
+	turnHasFinalReply := make([]bool, len(turns))
+	turnSupersededDrafts := make([][]discMessage, len(turns))
+	for i := range turns {
+		t := &turns[i]
+		tm := tmetas[i]
+		if t.FromLark && !t.Active && !t.Attention && !t.Starred &&
+			!tm.hasNonReplySub && !tm.hasDraftAttach && tm.hasReply && tm.allNoReply {
+			t.Silent = true
+			t.StatusKind = "silent"
+			t.StatusText = m.DiscTurnSilent()
+		}
+	}
+	for _, e := range entries {
+		if e.turnIdx < 0 || len(e.items) != 1 || e.items[0].kind != "msg" || e.items[0].msg.Kind != "reply" {
+			continue
+		}
+		if e.superseded {
+			turnSupersededDrafts[e.turnIdx] = append(turnSupersededDrafts[e.turnIdx], e.items[0].msg)
+		} else if !e.isNoReply {
+			turnHasFinalReply[e.turnIdx] = true
+		}
+	}
+
+	// 二遍组装最终虚拟列表项：
+	// 1. 过滤待处理/关键；
+	// 2. 连续（含单条）静默回合折进 silent_group 胶囊（展开仅显触发消息与静默分隔线，隐藏字面 NO_REPLY 气泡）；
+	// 3. 被门禁重写替代的旧草稿收拢到最终回复气泡顶部折叠区；
+	// 4. 视觉不相邻且未带 Quote 的 reply/question 自动注入可点击的回合归属引用条。
 	out := make([]discListItem, 0, len(entries)*2+2)
 	if d.more {
 		out = append(out, discListItem{kind: "older"})
 	}
+	type silentEntry struct {
+		turnIdx int
+		items   []discListItem
+	}
+	var silentBuf []silentEntry
+	lastVisualTurn := -1
+	attachedDrafts := make([]bool, len(turns))
+
+	flushSilent := func() {
+		if len(silentBuf) == 0 {
+			return
+		}
+		first := turns[silentBuf[0].turnIdx]
+		grp := discSilentGroup{
+			ID:    "silent-" + first.PromptID,
+			Turns: make([]discTurnSummary, 0, len(silentBuf)),
+		}
+		for _, se := range silentBuf {
+			t := turns[se.turnIdx]
+			grp.Turns = append(grp.Turns, t)
+			grp.MsgIDs = append(grp.MsgIDs, t.MsgIDs...)
+		}
+		out = append(out, discListItem{kind: "silent_group", silentGroup: grp})
+		if expandedChatter[grp.ID] {
+			for _, se := range silentBuf {
+				for _, it := range se.items {
+					if it.hasTurnHeader {
+						t := turns[it.turnIdx]
+						it.turnHeader = &t
+					}
+					out = append(out, it)
+				}
+			}
+		}
+		silentBuf = nil
+		lastVisualTurn = -1
+	}
+
 	for _, e := range entries {
 		if filter != "" {
 			if e.turnIdx < 0 {
-				// 筛选待处理/关键回合时，隐藏非回合旁听杂项；但若单条消息本身是关键消息则保留
 				if filter == "starred" && len(e.items) == 1 && e.items[0].kind == "msg" && e.items[0].msg.KeyAt != nil {
 					out = append(out, e.items...)
 				}
@@ -625,14 +970,53 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 				continue
 			}
 		}
+		// 静默回合：触发消息归入 silent_group 胶囊，NO_REPLY 气泡直接隐藏
+		if e.turnIdx >= 0 && turns[e.turnIdx].Silent {
+			if e.isNoReply {
+				continue
+			}
+			if e.isTurnPrompt {
+				silentBuf = append(silentBuf, silentEntry{turnIdx: e.turnIdx, items: e.items})
+				continue
+			}
+		}
+		// 被门禁重写替代的旧草稿：若本回合已有后续最终回复，收拢进最终回复而不独立成行
+		if e.turnIdx >= 0 && e.superseded && turnHasFinalReply[e.turnIdx] {
+			continue
+		}
+		flushSilent()
 		for _, it := range e.items {
 			if it.hasTurnHeader {
 				t := turns[it.turnIdx]
 				it.turnHeader = &t
 			}
+			if it.kind == "msg" && e.turnIdx >= 0 && (it.msg.Kind == "reply" || it.msg.Kind == "question") {
+				if it.msg.Kind == "reply" && !attachedDrafts[e.turnIdx] && len(turnSupersededDrafts[e.turnIdx]) > 0 {
+					it.supersededDrafts = turnSupersededDrafts[e.turnIdx]
+					attachedDrafts[e.turnIdx] = true
+				}
+				if it.msg.Quote == "" && lastVisualTurn != e.turnIdx {
+					t := turns[e.turnIdx]
+					author := m.DiscTurnIndex(t.Index)
+					if t.Sender != "" {
+						author = m.DiscTurnIndex(t.Index) + " · " + t.Sender
+					}
+					it.syntheticQuote = &feishuDisplayQuote{
+						TargetID: t.PromptID,
+						Author:   author,
+						Text:     t.Title,
+					}
+				}
+			}
 			out = append(out, it)
 		}
+		if e.turnIdx >= 0 {
+			lastVisualTurn = e.turnIdx
+		} else {
+			lastVisualTurn = -1
+		}
 	}
+	flushSilent()
 	if d.moreAfter {
 		out = append(out, discListItem{kind: "newer"})
 	}
@@ -648,14 +1032,20 @@ func (a *app) discTurnFilterBar(d *discDetail, turns []discTurnSummary) {
 	}
 	_, p := curPalette()
 	m := L()
-	attentionCount, starredCount := 0, 0
+	visibleCount, attentionCount, starredCount := 0, 0, 0
 	for _, t := range turns {
+		if !t.Silent {
+			visibleCount++
+		}
 		if t.Attention {
 			attentionCount++
 		}
 		if t.Starred {
 			starredCount++
 		}
+	}
+	if visibleCount == 0 {
+		visibleCount = len(turns)
 	}
 	// 无待处理且无关键且当前未筛选时保持界面极度干净，不额外占位
 	if attentionCount == 0 && starredCount == 0 && cur == "" {
@@ -698,7 +1088,7 @@ func (a *app) discTurnFilterBar(d *discDetail, turns []discTurnSummary) {
 		style.Padding(6, discContentInset), style.Gap(6), style.Align(style.Center),
 		style.BorderWidth(0, 0, hairline, 0), style.BorderColor(p.line), style.NoShrink(true),
 	).Children(func() {
-		pill("all", m.DiscFilterAll(len(turns)), cur == "", func() { setFilter("") })
+		pill("all", m.DiscFilterAll(visibleCount), cur == "", func() { setFilter("") })
 		if attentionCount > 0 || cur == "attention" {
 			pill("attention", m.DiscFilterAttention(attentionCount), cur == "attention", func() { setFilter("attention") })
 		}
@@ -798,10 +1188,59 @@ func (a *app) discChatterGroupRow(grp discChatterGroup) {
 			if b.d != nil {
 				b.d.holdPlace()
 			}
-			if b.chatterExpanded == nil {
-				b.chatterExpanded = map[string]bool{}
+			if open {
+				delete(b.chatterExpanded, grp.ID)
+			} else {
+				if b.chatterExpanded == nil {
+					b.chatterExpanded = map[string]bool{}
+				}
+				b.chatterExpanded[grp.ID] = true
 			}
-			b.chatterExpanded[grp.ID] = !open
+			b.uiRev++
+			a.markDiscDirty()
+		})
+	})
+}
+
+// discSilentGroupRow 渲染以 NO_REPLY 静默跳过的飞书回合折叠胶囊（默认靠右收起，点击展开/收起原消息）。
+func (a *app) discSilentGroupRow(grp discSilentGroup) {
+	_, p := curPalette()
+	m := L()
+	b := &a.disc
+	open := b.chatterExpanded[grp.ID]
+	ui.Row().Key(grp.ID).Style(style.Padding(2, discMessagePadX), style.Justify(style.End)).Children(func() {
+		pill := ui.Row().Style(
+			style.Gap(6), style.Padding(4, 12), style.Radius(full(sz(24))),
+			style.Background(p.card), style.BorderWidth(hairline), style.BorderColor(p.line),
+			style.Hover(style.Background(p.wash)), hoverColorTransition, style.Align(style.Center),
+		).Role(ui.RoleButton).Label(m.DiscSilentSkipped(len(grp.Turns)))
+		pressable(pill)
+		pill.Children(func() {
+			larkIcon(smallIcon()-2, m.DiscLarkSource())
+			smallText(m.DiscSilentSkipped(len(grp.Turns)), style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.NoShrink(true))
+			toggleLbl := m.DiscChatterExpand()
+			if open {
+				toggleLbl = m.DiscChatterCollapse()
+			}
+			mutedText(toggleLbl, style.NoShrink(true))
+			ic := iconChevron
+			if open {
+				ic = iconDown
+			}
+			styledIcon(ic, fsSmall, style.Palette.TextMuted)
+		})
+		pill.OnClick(func() {
+			if b.d != nil {
+				b.d.holdPlace()
+			}
+			if open {
+				delete(b.chatterExpanded, grp.ID)
+			} else {
+				if b.chatterExpanded == nil {
+					b.chatterExpanded = map[string]bool{}
+				}
+				b.chatterExpanded[grp.ID] = true
+			}
 			b.uiRev++
 			a.markDiscDirty()
 		})
@@ -1225,16 +1664,57 @@ func (a *app) discInspectorTurnsTab(d *discDetail, archived, compact bool) {
 		hline()
 	}
 
+	silentCount := 0
+	for _, t := range turns {
+		if t.Silent {
+			silentCount++
+		}
+	}
+	showSilent := b.showSilentTurns[d.key]
+	visibleTurns := make([]discTurnSummary, 0, len(turns))
+	for _, t := range turns {
+		if t.Silent && !showSilent {
+			continue
+		}
+		visibleTurns = append(visibleTurns, t)
+	}
 	ui.Column().Key("bot-ins-turns-" + d.key).Style(style.Gap(8)).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			cardTitle(m.DiscTurnsTitle()).Style(style.Grow(1))
-			smallText(fmt.Sprint(len(turns)), p.faint, style.FontFeatures("tnum"))
+			if silentCount > 0 {
+				lbl := m.DiscTurnsShowSilent(silentCount)
+				if showSilent {
+					lbl = m.DiscTurnsHideSilent()
+				}
+				toggle := ui.Row().Key("turns-silent-toggle-"+d.key).Style(
+					style.Padding(2, 6), style.Radius(rRow),
+					style.Background(style.Transparent), style.Hover(style.Background(p.wash)),
+					hoverColorTransition, style.Align(style.Center), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(lbl)
+				pressable(toggle)
+				toggle.Children(func() {
+					mutedText(lbl, style.FontFeatures("tnum"), style.SingleLine(true))
+				})
+				toggle.OnClick(func() {
+					if b.showSilentTurns == nil {
+						b.showSilentTurns = map[string]bool{}
+					}
+					if showSilent {
+						delete(b.showSilentTurns, d.key)
+					} else {
+						b.showSilentTurns[d.key] = true
+					}
+					b.uiRev++
+					a.markDiscDirty()
+				})
+			}
+			smallText(fmt.Sprint(len(visibleTurns)), p.faint, style.FontFeatures("tnum"))
 		})
-		if len(turns) == 0 {
+		if len(visibleTurns) == 0 {
 			mutedText(m.DiscTurnsEmpty(), style.LineHeight(1.45))
 		} else {
-			for i := len(turns) - 1; i >= 0; i-- {
-				t := turns[i]
+			for i := len(visibleTurns) - 1; i >= 0; i-- {
+				t := visibleTurns[i]
 				borderCol := p.line
 				stCol := style.Palette.TextMuted
 				switch t.StatusKind {
@@ -1246,6 +1726,8 @@ func (a *app) discInspectorTurnsTab(d *discDetail, archived, compact bool) {
 					borderCol, stCol = softBorder(th, p.honey), p.honey
 				case "fail":
 					borderCol, stCol = softBorder(th, style.Palette.Danger), style.Palette.Danger
+				case "silent":
+					stCol = p.faint
 				}
 				card := ui.Column().Key("tnav-"+t.Key).Style(
 					style.Gap(4), style.Padding(8, 12), style.Radius(rControl),

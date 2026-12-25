@@ -364,9 +364,18 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	resumedNative := false
 	nativePrompt := ""
 	if native {
-		nativePrompt = nativeUserMessageText(capturedSrc)
-		_, hasLark := d.activeLarkBinding(disc.Key)
-		t.Spec = nativeBotStartPrompt(disc, m, capturedSrc, w, rolePtr, roleSoul, roleMemory, hasLark)
+		gateRewrite := ""
+		if cx.RetryOf != "" && capturedSrc.Request.ID == "" {
+			gateRewrite = strings.TrimSpace(d.store.ExecutionContext(cx.ID))
+		}
+		if gateRewrite != "" {
+			nativePrompt = gateRewrite
+			t.Spec = gateRewrite
+		} else {
+			nativePrompt = nativeUserMessageText(capturedSrc)
+			_, hasLark := d.activeLarkBinding(disc.Key)
+			t.Spec = nativeBotStartPrompt(disc, m, capturedSrc, w, rolePtr, roleSoul, roleMemory, hasLark)
+		}
 	} else {
 		t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr, roleSoul)
 	}

@@ -55,7 +55,7 @@ func TestExternalCallerRPCPeerPIDHardBlockAndCrossDiscReadDeny(t *testing.T) {
 		Active:        true,
 		IsOwner:       false,
 	}
-	extIDs, err := host.PostFromLarkCaller(b, "check info", "[Feishu]", nil, nil, false, "ou_colleague", "")
+	extIDs, err := host.PostFromLarkCaller(b, "check info", "[Feishu]", nil, nil, false, "ou_colleague", "", "张三")
 	if err != nil || len(extIDs) != 1 {
 		t.Fatalf("PostFromLarkCaller: ids=%v err=%v", extIDs, err)
 	}
@@ -202,7 +202,7 @@ func TestExternalDMValidationQuotaAndImmediateRevoke(t *testing.T) {
 	if err := d.store.SaveLarkBinding(b); err != nil {
 		t.Fatal(err)
 	}
-	ids, err := host.PostFromLarkCaller(b, "run task", "[Feishu]", nil, nil, false, "ou_colleague", "")
+	ids, err := host.PostFromLarkCaller(b, "run task", "[Feishu]", nil, nil, false, "ou_colleague", "", "张三")
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("PostFromLarkCaller: %v %v", ids, err)
 	}
@@ -283,7 +283,7 @@ func TestExternalSubtaskTrustInheritanceRPCBoundariesAndWorkspaceByNameValidatio
 	}
 	_ = d.store.SaveLarkBinding(b)
 	host := larkHost{d: d}
-	ids, err := host.PostFromLarkCaller(b, "investigate bug", "[Feishu]", nil, nil, false, "ou_colleague", "")
+	ids, err := host.PostFromLarkCaller(b, "investigate bug", "[Feishu]", nil, nil, false, "ou_colleague", "", "张三")
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("PostFromLarkCaller: %v %v", ids, err)
 	}

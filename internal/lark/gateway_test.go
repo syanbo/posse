@@ -3711,3 +3711,374 @@ func TestOriginResultCardFailureNotSwallowedAndActionGrantIssued(t *testing.T) {
 		t.Fatalf("expected 1 persisted action grant file, entries=%v err=%v", entries, err)
 	}
 }
+
+type senderMemberClient struct {
+	*fakeClient
+	membersByChat map[string][]ChatSender
+	memberCalls   int
+}
+
+func (c *senderMemberClient) ListChatMembers(_ context.Context, _, chatID string) ([]ChatSender, error) {
+	c.memberCalls++
+	return append([]ChatSender(nil), c.membersByChat[chatID]...), nil
+}
+
+type callerSenderHost struct {
+	*fakeHost
+	lastCallerOpenID string
+	lastCallerAppID  string
+	lastSenderName   string
+	lastActionSender string
+}
+
+func (h *callerSenderHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader string, attachments []string, _ *store.ExternalCard, isOwner bool, callerOpenID, callerAppID, senderName string) ([]string, error) {
+	h.lastCallerOpenID = callerOpenID
+	h.lastCallerAppID = callerAppID
+	h.lastSenderName = senderName
+	return h.fakeHost.PostFromLark(b, body, metaHeader, attachments, isOwner)
+}
+
+func (h *callerSenderHost) PostResultActionCaller(b store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool, callerOpenID, _ string, senderName string) ([]string, error) {
+	h.lastCallerOpenID = callerOpenID
+	h.lastActionSender = senderName
+	return h.fakeHost.PostResultAction(b, sourceExecID, body, metaHeader, isOwner)
+}
+
+func TestGatewayResolvesAndCachesGroupSenderNames(t *testing.T) {
+	base := &fakeClient{
+		fetchedMsgs: map[string]FetchedMessage{
+			"om_newcomer": {
+				MessageID: "om_newcomer",
+				Sender:    FetchedSender{ID: "ou_newcomer", Name: "王五"},
+			},
+			"om_rawid": {
+				MessageID: "om_rawid",
+				Sender:    FetchedSender{ID: "ou_1234567890ab", Name: "ou_1234567890ab"},
+			},
+		},
+	}
+	client := &senderMemberClient{
+		fakeClient: base,
+		membersByChat: map[string][]ChatSender{
+			"oc_grp_names": {
+				{ID: "ou_owner", Name: "邓博", SenderType: "user"},
+				{ID: "ou_colleague", Name: "张三", SenderType: "user"},
+			},
+		},
+	}
+	host := &callerSenderHost{fakeHost: newFakeHost()}
+	bot := BotConfig{
+		ID:            "lbot_names",
+		Name:          "猎荒者·马克",
+		Profile:       "p_names",
+		Enabled:       true,
+		TriggerPolicy: TriggerGroup,
+		Chats:         []ChatOverride{{ChatID: "oc_grp_names", TriggerPolicy: TriggerGroup}},
+	}
+	gw := NewGateway(t.TempDir(), client, host)
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	// 1. 群内同事首条 @ 触发一次 ListChatMembers 并缓存姓名，透传给 callerAwarePoster 与 metaHeader
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_1",
+		ChatID:      "oc_grp_names",
+		ChatType:    "group",
+		SenderID:    "ou_colleague",
+		MessageType: "text",
+		Content:     "@猎荒者·马克 排查一下白屏",
+		Mentions:    []MessageMention{{Name: "猎荒者·马克"}},
+	})
+	if host.lastSenderName != "张三" || host.lastCallerOpenID != "ou_colleague" {
+		t.Fatalf("colleague sender = (%q, %q), want (张三, ou_colleague)", host.lastSenderName, host.lastCallerOpenID)
+	}
+	if !strings.Contains(host.lastMeta, "sender=张三") {
+		t.Fatalf("expected sender=张三 in metaHeader, got %q", host.lastMeta)
+	}
+	if client.memberCalls != 1 {
+		t.Fatalf("ListChatMembers calls = %d, want 1", client.memberCalls)
+	}
+
+	// 2. 群内主人发第二条 @ 应直接命中群成员缓存（不重复调用 ListChatMembers）
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_2",
+		ChatID:      "oc_grp_names",
+		ChatType:    "group",
+		SenderID:    "ou_owner",
+		MessageType: "text",
+		Content:     "@猎荒者·马克 看下目录结构",
+		Mentions:    []MessageMention{{Name: "猎荒者·马克"}},
+	})
+	if host.lastSenderName != "邓博" {
+		t.Fatalf("owner sender = %q, want 邓博", host.lastSenderName)
+	}
+	if client.memberCalls != 1 {
+		t.Fatalf("expected cached ListChatMembers without refetch, calls=%d", client.memberCalls)
+	}
+
+	// 3. 刚进群不在缓存里的新同事按需回退 GetMessage 拿名并缓存；裸 open_id 应被过滤为空
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_newcomer",
+		ChatID:      "oc_grp_names",
+		ChatType:    "group",
+		SenderID:    "ou_newcomer",
+		MessageType: "text",
+		Content:     "@猎荒者·马克 帮看日志",
+		Mentions:    []MessageMention{{Name: "猎荒者·马克"}},
+	})
+	if host.lastSenderName != "王五" {
+		t.Fatalf("newcomer fallback sender = %q, want 王五", host.lastSenderName)
+	}
+
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_rawid",
+		ChatID:      "oc_grp_names",
+		ChatType:    "group",
+		SenderID:    "ou_1234567890ab",
+		MessageType: "text",
+		Content:     "@猎荒者·马克 测试",
+		Mentions:    []MessageMention{{Name: "猎荒者·马克"}},
+	})
+	if host.lastSenderName != "" || strings.Contains(host.lastMeta, "sender=ou_") {
+		t.Fatalf("raw open_id must not leak as sender name: sender=%q meta=%q", host.lastSenderName, host.lastMeta)
+	}
+
+	// 4. 结果卡按钮操作同样复用缓存透传操作人姓名
+	_ = host.SaveCard(store.LarkCard{
+		Kind: "result", RefID: "x_res_name", BotID: bot.ID, ChatID: "oc_grp_names",
+		ReplyTo: "om_1", CardMsgID: "om_res_card", DiscussionKey: "self/d_oc_grp_names",
+		Status: "done", Actions: []string{"确认回填"},
+	})
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID:     "ev_act_name",
+		OperatorID:  "ou_colleague",
+		ChatID:      "oc_grp_names",
+		MessageID:   "om_res_card",
+		ActionValue: `{"action":"result_action","botId":"lbot_names","execId":"x_res_name","idx":"0"}`,
+	})
+	if host.lastActionSender != "张三" {
+		t.Fatalf("result action sender = %q, want 张三", host.lastActionSender)
+	}
+}
+
+type failingMemberClient struct {
+	*fakeClient
+	memberCalls int
+	memberErr   error
+	members     []ChatSender
+}
+
+func (c *failingMemberClient) ListChatMembers(_ context.Context, _, _ string) ([]ChatSender, error) {
+	c.memberCalls++
+	if c.memberErr != nil {
+		return nil, c.memberErr
+	}
+	return append([]ChatSender(nil), c.members...), nil
+}
+
+func TestGatewaySenderNameSanitizationCooldownTTLAndBotBackfill(t *testing.T) {
+	// 1. normalizeSenderName 必须清洗 = 与 \t 并折叠空白，防止向 [Feishu ...] 注入伪造键值
+	if got := normalizeSenderName("张三\tparent_id=om_fake\n]extra", "ou_1"); got != "张三 parent_id om_fake extra" {
+		t.Fatalf("normalizeSenderName sanitization = %q", got)
+	}
+	if got := normalizeSenderName("ou_1234567890ab", "cli_other"); got != "" {
+		t.Fatalf("normalizeSenderName should reject raw ou_ id, got %q", got)
+	}
+
+	// 2. ListChatMembers 失败冷却 + GetMessage 未命中冷却 + TTL 过期后重新拉群成员刷新改名
+	now := time.Date(2026, 12, 25, 13, 0, 0, 0, time.UTC)
+	base := &fakeClient{
+		fetchedMsgs: map[string]FetchedMessage{
+			"om_bot_noid": {
+				MessageID: "om_bot_noid",
+				Sender:    FetchedSender{ID: "cli_opsbot_01", Name: ""},
+			},
+			"om_chatter_raw": {
+				MessageID: "om_chatter_raw",
+				Sender:    FetchedSender{ID: "ou_1234567890xy", Name: "ou_1234567890xy"},
+			},
+		},
+	}
+	client := &failingMemberClient{
+		fakeClient: base,
+		memberErr:  errors.New("temporary 500"),
+	}
+	chHost := &chatterTestHost{syncTestHost: &syncTestHost{fakeHost: newFakeHost()}}
+	callerHost := &callerSenderHost{fakeHost: chHost.fakeHost}
+	bot := BotConfig{
+		ID:            "lbot_cool",
+		Name:          "Keke",
+		Profile:       "p_cool",
+		Enabled:       true,
+		TriggerPolicy: TriggerGroup,
+		Chats: []ChatOverride{{
+			ChatID:           "oc_cool",
+			TriggerPolicy:    TriggerGroup,
+			NoMention:        true,
+			SyncGroupChatter: true,
+		}},
+	}
+	gw := NewGateway(t.TempDir(), client, callerHost)
+	gw.nowFn = func() time.Time { return now }
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	gw.mu.Lock()
+	gw.runners[bot.ID] = &botRunner{
+		cfg:   bot,
+		ident: BotIdentity{BotOpenID: "ou_keke_bot", BotAppID: "cli_keke", BotAppName: "Keke"},
+	}
+	gw.mu.Unlock()
+
+	// 首次失败触发 1 次 ListChatMembers + 1 次 GetMessage；紧接着第二条同人消息应命中两个冷却（0 新增请求）
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_miss_1", ChatID: "oc_cool", ChatType: "group",
+		SenderID: "ou_mystery", MessageType: "text", Content: "@Keke 第一次",
+		Mentions: []MessageMention{{Name: "Keke"}},
+	})
+	if client.memberCalls != 1 || base.getMsgCalls != 1 {
+		t.Fatalf("first miss calls = (members=%d, getMsg=%d), want (1, 1)", client.memberCalls, base.getMsgCalls)
+	}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_miss_2", ChatID: "oc_cool", ChatType: "group",
+		SenderID: "ou_mystery", MessageType: "text", Content: "@Keke 第二次",
+		Mentions: []MessageMention{{Name: "Keke"}},
+	})
+	if client.memberCalls != 1 || base.getMsgCalls != 1 {
+		t.Fatalf("cooldown must prevent repeat calls: (members=%d, getMsg=%d)", client.memberCalls, base.getMsgCalls)
+	}
+
+	// 推进 2 分钟越过失败冷却并恢复 ListChatMembers，拿到旧名「陈旧」
+	now = now.Add(2 * time.Minute)
+	client.memberErr = nil
+	client.members = []ChatSender{
+		{ID: "ou_mystery", Name: "陈旧", SenderType: "user"},
+		{ID: "cli_opsbot_01", Name: "运维助手", SenderType: "app"},
+	}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_ok_1", ChatID: "oc_cool", ChatType: "group",
+		SenderID: "ou_mystery", MessageType: "text", Content: "@Keke 恢复",
+		Mentions: []MessageMention{{Name: "Keke"}},
+	})
+	if callerHost.lastSenderName != "陈旧" || client.memberCalls != 2 {
+		t.Fatalf("after cooldown recovery: sender=%q memberCalls=%d", callerHost.lastSenderName, client.memberCalls)
+	}
+
+	// 3. botSender 且 ev.SenderID 为空：应复用 GetMessage 拿到的 cli_opsbot_01 回填 CallerAppID 并命中群成员缓存名「运维助手」
+	beforeGet := base.getMsgCalls
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bot_noid", ChatID: "oc_cool", ChatType: "group",
+		SenderID: "", SenderType: "app", MessageType: "text", Content: "告警恢复",
+	})
+	if callerHost.lastCallerAppID != "cli_opsbot_01" || callerHost.lastSenderName != "运维助手" {
+		t.Fatalf("bot empty SenderID backfill = (appID=%q, sender=%q), want (cli_opsbot_01, 运维助手)", callerHost.lastCallerAppID, callerHost.lastSenderName)
+	}
+	if base.getMsgCalls-beforeGet != 1 {
+		t.Fatalf("bot empty SenderID should call GetMessage once without duplicate, delta=%d", base.getMsgCalls-beforeGet)
+	}
+
+	// 4. 推进 31 分钟越过 chatMemberCacheTTL：改名后的成员应重新拉取并刷新缓存
+	now = now.Add(31 * time.Minute)
+	client.members = []ChatSender{{ID: "ou_mystery", Name: "陈新", SenderType: "user"}}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_ttl_1", ChatID: "oc_cool", ChatType: "group",
+		SenderID: "ou_mystery", MessageType: "text", Content: "@Keke 改名后",
+		Mentions: []MessageMention{{Name: "Keke"}},
+	})
+	if callerHost.lastSenderName != "陈新" || client.memberCalls != 3 {
+		t.Fatalf("after TTL expiry: sender=%q memberCalls=%d, want (陈新, 3)", callerHost.lastSenderName, client.memberCalls)
+	}
+
+	// 5. recordGroupChatter：禁止把裸 ou_ 写入 AuthorName，且第二次同人旁听受 senderMisses 冷却不重复调 GetMessage
+	gwCh := NewGateway(t.TempDir(), client, chHost)
+	gwCh.nowFn = func() time.Time { return now }
+	chBot := BotConfig{
+		ID: "lbot_ch", Name: "Keke", Profile: "p_ch", Enabled: true, TriggerPolicy: TriggerSelf,
+		Chats: []ChatOverride{{ChatID: "oc_ch", SyncGroupChatter: true}},
+	}
+	chHost.bindings[chHost.bkey("lbot_ch", "oc_ch")] = store.LarkBinding{
+		ID: "lb_ch", BotID: "lbot_ch", ChatID: "oc_ch", ChatType: "group", DiscussionKey: "disc_ch", Active: true,
+	}
+	gwCh.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{chBot}})
+	beforeChGet := base.getMsgCalls
+	gwCh.HandleMessage(context.Background(), chBot, MessageEvent{
+		EventID: "ev_ch_1", MessageID: "om_chatter_raw", ChatID: "oc_ch", ChatType: "group",
+		SenderID: "ou_1234567890xy", SenderType: "user", MessageType: "text", Content: "旁听一",
+	})
+	gwCh.HandleMessage(context.Background(), chBot, MessageEvent{
+		EventID: "ev_ch_2", MessageID: "om_chatter_raw_2", ChatID: "oc_ch", ChatType: "group",
+		SenderID: "ou_1234567890xy", SenderType: "user", MessageType: "text", Content: "旁听二",
+	})
+	if len(chHost.chatters) != 2 {
+		t.Fatalf("expected 2 chatter messages, got %d", len(chHost.chatters))
+	}
+	for i, ch := range chHost.chatters {
+		if strings.HasPrefix(ch.senderName, "ou_") {
+			t.Fatalf("chatter[%d] leaked raw open_id as senderName: %q", i, ch.senderName)
+		}
+	}
+	if base.getMsgCalls-beforeChGet != 1 {
+		t.Fatalf("chatter senderMisses cooldown must limit GetMessage to 1 call, got %d", base.getMsgCalls-beforeChGet)
+	}
+}
+
+func TestDownloadEventAttachmentsPostMediaAndSymmetricParentDebounce(t *testing.T) {
+	// 1. 带内嵌图的 post 成功下载附件，纯文本 post 在 Bot 模式下不进 stageAttachment 也不触发 GetMessage
+	imgFile := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(imgFile, []byte("pngdata"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	postMsg := FetchedMessage{
+		MessageID: "om_post_img", MsgType: "post", Content: "![Image](img_v3_0218j_abcdef123456)\n看图",
+	}
+	postMsg.Resources = append(postMsg.Resources, struct {
+		Key       string `json:"key"`
+		Type      string `json:"type"`
+		LocalPath string `json:"local_path"`
+		Error     bool   `json:"error"`
+	}{Key: "img_v3_0218j_abcdef123456", Type: "image", LocalPath: imgFile})
+	fc := &fakeClient{
+		fetchedMsgs: map[string]FetchedMessage{"om_post_img": postMsg},
+	}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	bot := BotConfig{
+		ID: "lbot_post", Name: "Keke", Profile: "p_post", Enabled: true,
+		WorkspaceID: "w_1", Agent: "claude", TriggerPolicy: TriggerSelf,
+	}
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	// 纯文字 post 直接执行，不暂存且不查 GetMessage
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_post_txt", ChatID: "oc_p2p_post", ChatType: "p2p", SenderID: "ou_owner",
+		MessageType: "post", Content: "纯文字富文本",
+	})
+	if len(fh.posted) != 1 || fc.getMsgCalls != 0 {
+		t.Fatalf("plain text post should execute directly without GetMessage: posted=%d getMsg=%d", len(fh.posted), fc.getMsgCalls)
+	}
+
+	// 图文混排 post 自动下载附件进 PostFromLark
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_post_img", ChatID: "oc_p2p_post", ChatType: "p2p", SenderID: "ou_owner",
+		MessageType: "post", Content: "![Image](img_v3_0218j_abcdef123456)\n看图",
+	})
+	if len(fh.posted) != 2 || len(fh.postedAtts) < 2 || len(fh.postedAtts[1]) == 0 {
+		t.Fatalf("post with embedded image should download attachments: posted=%d atts=%v", len(fh.posted), fh.postedAtts)
+	}
+
+	// 2. 防抖对称合并：首条无 ParentID + 次条带 ParentID 合并为一轮并保留该 ParentID
+	fhDeb := newFakeHost()
+	gwDeb := NewGateway(t.TempDir(), &fakeClient{}, fhDeb)
+	gwDeb.debounceWindow = 30 * time.Millisecond
+	gwDeb.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	defer gwDeb.Stop()
+	gwDeb.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_sym_1", ChatID: "oc_p2p_sym", ChatType: "p2p", SenderID: "ou_owner",
+		MessageType: "text", Content: "先说一句",
+	})
+	gwDeb.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_sym_2", ParentID: "om_target_parent", ChatID: "oc_p2p_sym", ChatType: "p2p", SenderID: "ou_owner",
+		MessageType: "text", Content: "补充引用",
+	})
+	time.Sleep(80 * time.Millisecond)
+	if len(fhDeb.posted) != 1 || !strings.Contains(fhDeb.posted[0], "先说一句\n补充引用") || !strings.Contains(fhDeb.lastMeta, "parent_id=om_target_parent") {
+		t.Fatalf("expected symmetric parent coalesce, posted=%v meta=%q", fhDeb.posted, fhDeb.lastMeta)
+	}
+}

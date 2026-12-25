@@ -13825,6 +13825,40 @@
   "@discChatterCollapse": {
     "description": "Button to collapse expanded Feishu group chatter."
   },
+  "discSilentSkipped": "{count} Feishu messages skipped silently",
+  "@discSilentSkipped": {
+    "description": "Collapsed pill summarizing Feishu turns that ended with NO_REPLY.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discTurnSilent": "Silent",
+  "@discTurnSilent": {
+    "description": "Status tag for a Feishu turn that ended silently with NO_REPLY."
+  },
+  "discTurnsShowSilent": "Show silent ({count})",
+  "@discTurnsShowSilent": {
+    "description": "Toggle button in the Turns tab to reveal silent NO_REPLY turns.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discTurnsHideSilent": "Hide silent",
+  "@discTurnsHideSilent": {
+    "description": "Toggle button in the Turns tab to hide silent NO_REPLY turns."
+  },
+  "discGateRetryDraft": "View pre-rewrite draft",
+  "@discGateRetryDraft": {
+    "description": "Toggle button to expand an earlier superseded draft rewritten by the style gate."
+  },
+  "discGateRetryDraftHide": "Hide pre-rewrite draft",
+  "@discGateRetryDraftHide": {
+    "description": "Toggle button to collapse an earlier superseded draft rewritten by the style gate."
+  },
   "discLarkSource": "Feishu group",
   "@discLarkSource": {
     "description": "Source tag on a message synced from a Feishu group."

@@ -3654,6 +3654,28 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discChatterCollapse => '收起';
 
   @override
+  String discSilentSkipped(int count) {
+    return '静默跳过 $count 条飞书消息';
+  }
+
+  @override
+  String get discTurnSilent => '已静默';
+
+  @override
+  String discTurnsShowSilent(int count) {
+    return '显示静默（$count）';
+  }
+
+  @override
+  String get discTurnsHideSilent => '隐藏静默';
+
+  @override
+  String get discGateRetryDraft => '查看门禁重写前草稿';
+
+  @override
+  String get discGateRetryDraftHide => '收起门禁重写前草稿';
+
+  @override
   String get discLarkSource => '飞书群';
 
   @override

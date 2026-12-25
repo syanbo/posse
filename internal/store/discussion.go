@@ -1726,9 +1726,12 @@ type PostInput struct {
 	// 局域网协作：发言的人（指纹，空是房主本机的用户）、他的名字和成员代际，@ 的人（只提醒）
 	Author     string
 	AuthorName string
-	Generation int64
-	Mention    string
-	Uploads    []string // 成员上传好的附件 ID（房主一侧）
+	// ExternalAuthorID 仅由可信平台网关（如飞书）在通过独立权限校验后写入消息的外部作者标识（如 "lark:ou_xxx"）；
+	// 为空时回退使用 Author。成员访问门禁仍按 Author（本机代理投递时为 d.Host）执行，不放开局域网越权。
+	ExternalAuthorID string
+	Generation       int64
+	Mention          string
+	Uploads          []string // 成员上传好的附件 ID（房主一侧）
 	// From 不为空时这条是成员 @ 成员：From 是发起的那一轮执行，作者记成它的成员，只允许单个 Target
 	From string
 	// PipelineHandoff 为 true 表示流水线模式第 k 棒正常完成后由系统自动交棒给第 k+1 棒：
@@ -1883,9 +1886,13 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 		if err != nil {
 			return err
 		}
+		msgAuthorID := author
+		if ext := strings.TrimSpace(in.ExternalAuthorID); ext != "" {
+			msgAuthorID = ext
+		}
 		msg = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: in.Discussion, Kind: DiscUser, Body: in.Body, Quote: in.Quote,
 			Attachments: in.Attachments, Card: in.Card, ClientID: in.ClientID, Rev: rev, CreatedAt: in.At,
-			AuthorID: author, AuthorName: in.AuthorName, Mention: in.Mention, MentionName: mentionName}
+			AuthorID: msgAuthorID, AuthorName: in.AuthorName, Mention: in.Mention, MentionName: mentionName}
 		if from.ID != "" {
 			msg.Kind, msg.AuthorMember, msg.AuthorName, msg.AuthorAgent = DiscDelegate, fromMember.ID, fromMember.Name, fromMember.Agent
 		}
@@ -1905,7 +1912,7 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 				}
 			}
 			if execTrust == "" {
-				if author == d.Host {
+				if author == d.Host && msgAuthorID == d.Host {
 					execTrust = TrustOwner
 				} else {
 					execTrust = TrustExternal
@@ -2539,6 +2546,62 @@ func (s *Store) RetryExecutionWithCaller(id, newID, callerOpenID, callerAppID, t
 	return nx, err
 }
 
+// RetryExecutionForGate 为已完成但被出站风格门禁拦截的轮次排入定向重写轮次（同一源消息、retry_of 链式唯一、严格继承原信任与调用方），
+// 将纯净重写指令持久化在 disc_executions.context 中，不向 disc_messages 插入伪造的人类消息。
+func (s *Store) RetryExecutionForGate(id, newID, rewritePrompt string, at time.Time) (Execution, error) {
+	rewritePrompt = strings.TrimSpace(rewritePrompt)
+	if rewritePrompt == "" {
+		return Execution{}, fmt.Errorf("%w: empty rewrite prompt", ErrConflict)
+	}
+	var nx Execution
+	err := s.withTx(func(tx *sql.Tx) error {
+		x, err := scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, id))
+		if err != nil {
+			return err
+		}
+		if err := activeDiscussion(tx, x.Discussion); err != nil {
+			return err
+		}
+		if x.State != ExecDone {
+			return fmt.Errorf("%w: execution is %s", ErrConflict, x.State)
+		}
+		m, err := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, x.Member))
+		if err != nil {
+			return err
+		}
+		if m.RemovedAt != nil {
+			return ErrMemberGone
+		}
+		rev, err := bump(tx, x.Discussion)
+		if err != nil {
+			return err
+		}
+		nx = Execution{ID: newID, Discussion: x.Discussion, Member: m.ID, Message: x.Message, RetryOf: x.ID, State: ExecQueued,
+			Agent: m.Agent, Model: m.Model, Effort: m.Effort, Role: m.Role, WorkspaceID: m.WorkspaceID, WorkspaceLabel: m.WorkspaceLabel,
+			ConfigVersion: m.ConfigVersion, ContextLen: len(rewritePrompt), Rev: rev, CreatedAt: at, Owner: m.Owner, Generation: m.Generation,
+			Root: x.Root, Depth: x.Depth, QueueOrder: nextMemberQueueOrder(tx, m.ID, ms(at)),
+			CallerOpenID: x.CallerOpenID, CallerAppID: x.CallerAppID, Trust: x.Trust}
+		if err := insertExecution(tx, nx); errors.Is(err, ErrConflict) {
+			return ErrRetried
+		} else if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE disc_executions SET context=? WHERE id=?`, rewritePrompt, nx.ID)
+		return err
+	})
+	return nx, err
+}
+
+// ExecutionContext 返回指定轮次持久化在 disc_executions.context 的完整文本。
+func (s *Store) ExecutionContext(execID string) string {
+	if execID == "" {
+		return ""
+	}
+	var ctxText string
+	_ = s.reader().QueryRow(`SELECT context FROM disc_executions WHERE id=?`, execID).Scan(&ctxText)
+	return ctxText
+}
+
 // --- 派发
 
 // ContextSource 是生成上下文快照要的讨论内容，由 store 在事务里取。
@@ -2687,9 +2750,18 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 				return nil
 			}
 		}
-		// 到这里这一轮确定能领：把紧跟着的同一个人的请求并进来，再冻结上下文。后面改不动这一行时整个回滚，并进来的不算
-		if err := mergeFollowers(tx, x, in.At); err != nil {
-			return err
+		// 门禁定向重写轮次（RetryOf 非空且预置了 context）：不合并其他排队请求，直接使用预置的纯净重写指令。
+		var presetCtx string
+		if x.RetryOf != "" && x.ContextLen > 0 {
+			_ = tx.QueryRow(`SELECT context FROM disc_executions WHERE id=?`, x.ID).Scan(&presetCtx)
+			presetCtx = strings.TrimSpace(presetCtx)
+		}
+		presetRewrite := presetCtx != ""
+		if !presetRewrite {
+			// 到这里这一轮确定能领：把紧跟着的同一个人的请求并进来，再冻结上下文。后面改不动这一行时整个回滚，并进来的不算
+			if err := mergeFollowers(tx, x, in.At); err != nil {
+				return err
+			}
 		}
 		src, err := contextSource(tx, x, m, in.Reuse)
 		if err != nil {
@@ -2701,7 +2773,13 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 			src.BotMemory = in.BotMemory
 		}
 		src.MissingAttachments = in.MissingAttachments
-		text, ends := in.Render(src)
+		var text string
+		var ends []ContextEnd
+		if presetRewrite {
+			text = presetCtx
+		} else {
+			text, ends = in.Render(src)
+		}
 		if in.Reuse {
 			note := in.Note
 			if note.Kind == MsgKindNativePrompt && note.Body == "" {
@@ -3279,8 +3357,9 @@ func (s *Store) FinishExecution(in FinishInput) (DiscMessage, error) {
 		if err != nil {
 			return err
 		}
+		quoteID := interleavedQuoteForExec(tx, x)
 		reply = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: x.Discussion, Kind: DiscReply, AuthorMember: m.ID, AuthorName: m.Name, AuthorAgent: m.Agent,
-			Body: in.Body, Execution: x.ID, Report: in.Report, Outcome: status, Rev: rev, CreatedAt: in.At}
+			Body: in.Body, Quote: quoteID, Execution: x.ID, Report: in.Report, Outcome: status, Rev: rev, CreatedAt: in.At}
 		if err := insertDiscMessageSrc(tx, &reply, in.TaskMsg.ID); err != nil {
 			return err
 		}
@@ -3292,6 +3371,26 @@ func (s *Store) FinishExecution(in FinishInput) (DiscMessage, error) {
 		return err
 	})
 	return reply, err
+}
+
+// interleavedQuoteForExec 仅在本轮执行期间同讨论出现了其他插队消息（seq > req.Seq 且非本轮或被替代前轮产物）时，
+// 返回源触发消息 ID 写入 reply/question 的 Quote 字段，保证跨页交错回复可精准回跳且不污染正常紧邻对话。
+func interleavedQuoteForExec(tx *sql.Tx, x Execution) string {
+	if x.Message == "" {
+		return ""
+	}
+	var reqSeq int64
+	if err := tx.QueryRow(`SELECT seq FROM disc_messages WHERE id=?`, x.Message).Scan(&reqSeq); err != nil || reqSeq <= 0 {
+		return ""
+	}
+	var one int
+	if err := tx.QueryRow(
+		`SELECT 1 FROM disc_messages WHERE discussion=? AND seq>? AND (kind='user' OR (execution!=? AND execution!=?)) LIMIT 1`,
+		x.Discussion, reqSeq, x.ID, x.RetryOf,
+	).Scan(&one); err == nil && one == 1 {
+		return x.Message
+	}
+	return ""
 }
 
 // AskInput 是成员在这一轮里提问。
@@ -3326,8 +3425,9 @@ func (s *Store) AskExecution(in AskInput) (DiscMessage, error) {
 		if err != nil {
 			return err
 		}
+		quoteID := interleavedQuoteForExec(tx, x)
 		q = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: x.Discussion, Kind: DiscQuestion, AuthorMember: m.ID, AuthorName: m.Name, AuthorAgent: m.Agent,
-			Body: in.TaskMsg.Body, Execution: x.ID, Question: in.TaskMsg.ID, Choices: in.Choices, Multi: in.Multi && len(in.Choices) > 0, Rev: rev, CreatedAt: in.At}
+			Body: in.TaskMsg.Body, Quote: quoteID, Execution: x.ID, Question: in.TaskMsg.ID, Choices: in.Choices, Multi: in.Multi && len(in.Choices) > 0, Rev: rev, CreatedAt: in.At}
 		if err := insertDiscMessageSrc(tx, &q, in.TaskMsg.ID); err != nil {
 			return err
 		}
