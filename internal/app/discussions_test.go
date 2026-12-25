@@ -635,7 +635,7 @@ func TestDiscussionSearchJumpsToOlder(t *testing.T) {
 				t.Fatalf("jump request %+v", p)
 			}
 			tt.Advance(250 * time.Millisecond)
-			pumpUntil("jumped message", func() bool { return a.disc.revealed == hit.ID })
+			pumpUntil("jumped message", func() bool { return a.disc.revealed == hit.ID && tt.HasText(hit.Body) })
 			if a.disc.d.msg(hit.ID) == nil || a.disc.flash != hit.ID || !tt.HasText(hit.Body) {
 				t.Fatalf("jumped message missing, flash %q", a.disc.flash)
 			}

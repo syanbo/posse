@@ -604,11 +604,12 @@ type discBoard struct {
 	details map[string]*discDetail // 已打开群聊 Tab 的详情缓存，支撑分屏多群聊同屏查看
 	// reveal 是下一帧要滚进视野的消息（滚过就清掉，revealed 记下最后滚到的那条）；
 	// flash 是跳过去后高亮两秒的消息（搜索结果、关键消息、引用）
-	reveal   string
-	revealed string
-	flash    string
-	flashAt  time.Time
-	older    bool // 正在取更早的一页
+	reveal    string
+	revealed  string
+	revealSeq uint64
+	flash     string
+	flashAt   time.Time
+	older     bool // 正在取更早的一页
 
 	// 输入区：当前草稿内嵌，切换后留在 drafts 中。
 	discDraft
@@ -2655,7 +2656,14 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	mixU64(uint64(len(b.hits)))
 	mixBool(b.sending)
 	mixBool(b.older)
-	mixStr(b.reveal)
+	// 消费 b.reveal 后值转入 b.revealed；哈希取两者非空值配合 revealSeq，
+	// 避免消费后下一帧 structHash 抖动重建 ui.List 冲掉刚下发的 ScrollTo。
+	revealKey := b.reveal
+	if revealKey == "" {
+		revealKey = b.revealed
+	}
+	mixStr(revealKey)
+	mixU64(b.revealSeq)
 	mixStr(b.flash)
 	mixBool(b.flash != "" && time.Since(b.flashAt) <= 2*time.Second)
 	mixStr(b.quote)
@@ -4449,6 +4457,7 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 				// 留在原来看的地方：原来最上面那条滚回视野，不高亮
 				if jump == "" && len(add) > 0 {
 					b.reveal = top
+					b.revealSeq++
 				}
 			case "newer":
 				if v.Discussion.Key != "" {
@@ -4466,12 +4475,13 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 					d.info = v.Discussion
 				}
 				d.msgs, d.more, d.moreAfter = v.Messages, v.More, v.MoreAfter
-				d.listEl, d.listReady = nil, false
+				d.listEl, d.listReady, d.scroll = nil, false, nil
 				d.trim(true)
 			}
 			if jump != "" {
 				if d.msg(jump) != nil {
 					b.reveal, b.flash, b.flashAt = jump, jump, time.Now()
+					b.revealSeq++
 				} else {
 					a.err = appL().DiscMessageGone()
 				}
@@ -4516,6 +4526,7 @@ func (a *app) discJump(d *discDetail, id string, seq int64) {
 	d.holdPlace()
 	if d.msg(id) != nil {
 		b.reveal, b.flash, b.flashAt = id, id, time.Now()
+		b.revealSeq++
 		a.markDiscDirty()
 		return
 	}
