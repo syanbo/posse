@@ -206,13 +206,10 @@ func TestTargetGitDivergenceRootOwnership(t *testing.T) {
 	for _, kind := range []string{"symlink-root", "subdirectory", "nested"} {
 		t.Run(kind, func(t *testing.T) {
 			a, f, v, _, tt := targetDivergenceFixture(t)
-			var calls atomic.Int32
-			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
-				if p.Method == "git.divergence" {
-					calls.Add(1)
-				}
-				return next(ctx, p)
-			})
+			// 排空 fixture 打开文件栏时已发出的初始 git.divergence，再切换根目录归属并开始计数。
+			waitTargetBase(t, v, tt)
+			v.git.cancelTargetBase()
+			v.git.baseTrack = nil
 			root := v.root
 			switch kind {
 			case "symlink-root":
@@ -223,9 +220,17 @@ func TestTargetGitDivergenceRootOwnership(t *testing.T) {
 			default:
 				v.realRoot = filepath.Dir(root)
 			}
+			var calls atomic.Int32
+			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+				if p.Method == "git.divergence" {
+					calls.Add(1)
+				}
+				return next(ctx, p)
+			})
+			a.markDirty()
 			if kind == "symlink-root" {
 				waitTargetBase(t, v, tt)
-				if !tt.HasText(locales.In("zh-Hans").BranchRelativeTo("base-main")) {
+				if calls.Load() == 0 || !tt.HasText(locales.In("zh-Hans").BranchRelativeTo("base-main")) {
 					t.Fatal("valid symlink root hidden")
 				}
 			} else {
