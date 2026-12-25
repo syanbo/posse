@@ -1118,8 +1118,7 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 		})
 
 		ui.Column().Style(style.Gap(8), style.Padding(8, 12), style.MinWidth(0)).Children(func() {
-			if strings.TrimSpace(card.Body) != "" {
-				blocks := parseMarkdown(strings.TrimSpace(card.Body))
+			if blocks := d.cachedMarkdown(msg.ID, card.Body); len(blocks) > 0 {
 				ui.Column().Key("extcard-body-" + msg.ID).Selectable().Children(func() {
 					mdView{size: fsSmall}.page(blocks)
 				})

@@ -11,6 +11,8 @@ import (
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
+	"posse/internal/store"
 )
 
 func TestWikiLinks(t *testing.T) {
@@ -340,4 +342,152 @@ func TestMarkdownCalloutParsingAndRender(t *testing.T) {
 	if blueAccent < 200 {
 		t.Fatalf("preview callout missing blue accent bar/tint pixels: got %d", blueAccent)
 	}
+}
+
+func TestMarkdownTableMeasureExactParity(t *testing.T) {
+	src := strings.Join([]string{
+		"| 指标 | 场景 | 中位 | 峰值 | 状态 | 备注 |",
+		"| --- | --- | ---: | ---: | --- | --- |",
+		"| phys_footprint | S1 前台空闲 | 246.2 MB | 246.2 MB | OK | trimAfter 2s 震荡 |",
+		"| phys_footprint | S2 最小化遮挡 | 129.0 MB | 134.9 MB | OK | DrawWhenOccluded=false |",
+		"| unmapped_gpu | S3 长讨论静置 | 82.7 MB | 82.7 MB | WARN | 反复释放与重建 |",
+		"| latency_p95 | S4 流式输出 | 1.00 ms | 4.50 ms | OK | |",
+		"| allocs_frame | S3 翻页慢帧 | 71604 | 121230 | WARN | `ShapeRichText` 同步排版 |",
+	}, "\n")
+	bs := parseMarkdown(src)
+	if len(bs) != 1 || bs[0].kind != mdTable {
+		t.Fatalf("expected single mdTable block, got %+v", bs)
+	}
+	tbl := bs[0]
+	cols := 6
+
+	// 用朴素逐词排版作为基准，验证优化后的 mdView.measure 计算出的 min/max 列宽逐位一致。
+	var gotMin, gotMax []float32
+	var wantMin, wantMax []float32
+	tt := newTester(func() {
+		v := mdView{size: 14}
+		v.measure(tbl, cols)
+		gotMin = slices.Clone(tbl.size.min)
+		gotMax = slices.Clone(tbl.size.max)
+
+		wantMin, wantMax = make([]float32, cols), make([]float32, cols)
+		pad := v.cellPad()
+		for ri, row := range tbl.rows {
+			header := ri == 0
+			attr := withUIFont(mygostyle.FontSize(v.body()))
+			if header {
+				attr = withUIFont(mygostyle.Of(mygostyle.FontSize(v.body()), mygostyle.FontWeight(mygostyle.Weight(fwBold))))
+			}
+			for ci, cell := range row {
+				if len(cell) == 0 {
+					wantMax[ci] = max(wantMax[ci], pad)
+					continue
+				}
+				w := ui.ShapeRichText(v.cellSpans(cell), attr, 0).Width
+				wantMax[ci] = max(wantMax[ci], w+pad)
+				for _, in := range cell {
+					sp := v.inlineSpan(in)
+					for _, word := range strings.Fields(in.text) {
+						var run []rune
+						flush := func() {
+							if len(run) > 0 {
+								sp.Text = string(run)
+								ww := ui.ShapeRichText([]ui.Span{sp}, attr, 0).Width
+								wantMin[ci] = max(wantMin[ci], ww+pad)
+								run = run[:0]
+							}
+						}
+						for _, ch := range word {
+							if !wideRune(ch) {
+								run = append(run, ch)
+								continue
+							}
+							flush()
+							sp.Text = string(rune(0x4E2D))
+							ww := ui.ShapeRichText([]ui.Span{sp}, attr, 0).Width
+							wantMin[ci] = max(wantMin[ci], ww+pad)
+						}
+						flush()
+					}
+				}
+			}
+		}
+	}, 800, 400)
+	tt.Frame()
+
+	if !reflect.DeepEqual(gotMin, wantMin) {
+		t.Fatalf("table min widths mismatch:\ngot:  %v\nwant: %v", gotMin, wantMin)
+	}
+	if !reflect.DeepEqual(gotMax, wantMax) {
+		t.Fatalf("table max widths mismatch:\ngot:  %v\nwant: %v", gotMax, wantMax)
+	}
+}
+
+func TestDiscExternalCardMarkdownCacheAndTrim(t *testing.T) {
+	a := previewApp(t)
+	previewDiscussion(a)
+	d := a.disc.d
+	msg := discMessage{
+		ID:   "m_ext_card_cache",
+		Seq:  999,
+		Kind: "card",
+		Card: &store.ExternalCard{
+			Title: "报障卡片",
+			Body:  "| 服务 | 耗时 | 状态 |\n| --- | ---: | --- |\n| api | 42 ms | OK |\n| worker | 18 ms | OK |",
+		},
+	}
+	d.msgs = append(d.msgs, msg)
+
+	tt := newTester(func() {
+		a.discExternalCard(d, msg, msg.Card)
+	}, 720, 320)
+	tt.Frame()
+
+	first, ok := d.md[msg.ID]
+	if !ok || len(first) == 0 || d.mdBody[msg.ID] == "" {
+		t.Fatalf("expected external card markdown cached in d.md/d.mdBody, got ok=%v len=%d", ok, len(first))
+	}
+	origSizePtr := first[0].size
+	if origSizePtr == nil || len(origSizePtr.min) == 0 {
+		t.Fatalf("expected cached table size measured on first render, got %+v", origSizePtr)
+	}
+
+	// 再次渲染复用同一 mdBlock 切片与 mdTableSize 指针，不重复 parseMarkdown 与表格 measure。
+	second := d.cachedMarkdown(msg.ID, msg.Card.Body)
+	if len(second) != len(first) || second[0].size != origSizePtr {
+		t.Fatal("cachedMarkdown did not reuse existing parsed blocks and table size pointer")
+	}
+
+	// 窗口裁剪移出该消息后，d.md 与 d.mdBody 同步清理，不残留正文字符串。
+	d.msgs = d.msgs[:len(d.msgs)-1]
+	d.trim(true)
+	if _, exists := d.md[msg.ID]; exists {
+		t.Fatal("d.trim did not evict external card from d.md")
+	}
+	if _, exists := d.mdBody[msg.ID]; exists {
+		t.Fatal("d.trim did not evict external card from d.mdBody")
+	}
+}
+
+func BenchmarkMarkdownTableMeasure(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString("| 指标 | 服务 | 中位 | 峰值 | 状态 | 备注 |\n")
+	sb.WriteString("| --- | --- | ---: | ---: | --- | --- |\n")
+	for i := range 20 {
+		fmt.Fprintf(&sb, "| metric_%02d | service-%d | %.1f MB | %.1f MB | OK | steady response %d ms |\n", i, i%4, 120.0+float64(i), 150.0+float64(i), 10+i)
+	}
+	bs := parseMarkdown(sb.String())
+	tbl := bs[0]
+	var view mdView
+	tt := newTester(func() {
+		view = mdView{size: 14}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			tbl.size = &mdTableSize{}
+			view.measure(tbl, 6)
+		}
+		b.StopTimer()
+	}, 900, 400)
+	tt.Frame()
 }

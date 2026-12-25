@@ -842,9 +842,15 @@ func (r mdView) table(b mdBlock) {
 // measure 量表格每列的最小宽和最大宽。最小宽按空格和每个汉字拆开量，和文字排版的断行处一致；
 // 汉字都一样宽，每种样式只量一个。
 func (r mdView) measure(b mdBlock, cols int) {
+	type wordKey struct {
+		style uint16
+		text  string
+	}
 	size := b.size
 	size.min, size.max = make([]float32, cols), make([]float32, cols)
 	cjk := map[uint16]float32{}
+	wordW := map[wordKey]float32{}
+	pad := r.cellPad()
 	baseAttr := func(header bool) mygostyle.Attr {
 		if header {
 			return withUIFont(mygostyle.Of(mygostyle.FontSize(r.body()), mygostyle.FontWeight(mygostyle.Weight(fwBold))))
@@ -855,9 +861,23 @@ func (r mdView) measure(b mdBlock, cols int) {
 		header := ri == 0
 		attr := baseAttr(header)
 		for ci, cell := range row {
+			if len(cell) == 0 {
+				size.max[ci] = max(size.max[ci], pad)
+				continue
+			}
 			spans := r.cellSpans(cell)
 			w := ui.ShapeRichText(spans, attr, 0).Width
-			size.max[ci] = max(size.max[ci], w+r.cellPad())
+			cellW := w + pad
+			size.max[ci] = max(size.max[ci], cellW)
+			// 整格宽度已不超过当前列最小宽时，格内任意拆词都不可能刷新最小宽，直接跳过逐词排版。
+			if cellW <= size.min[ci] {
+				continue
+			}
+			// 单段无空白且不含全角断行字时，整格本身即唯一词，直接复用刚量好的整格宽。
+			if len(cell) == 1 && isSingleNarrowWord(cell[0].text) {
+				size.min[ci] = max(size.min[ci], cellW)
+				continue
+			}
 			for _, in := range cell {
 				sp := r.inlineSpan(in)
 				key := uint16(in.style)
@@ -868,9 +888,15 @@ func (r mdView) measure(b mdBlock, cols int) {
 					var run []rune
 					flush := func() {
 						if len(run) > 0 {
-							sp.Text = string(run)
-							w := ui.ShapeRichText([]ui.Span{sp}, attr, 0).Width
-							size.min[ci] = max(size.min[ci], w+r.cellPad())
+							txt := string(run)
+							wk := wordKey{style: key, text: txt}
+							ww, ok := wordW[wk]
+							if !ok {
+								sp.Text = txt
+								ww = ui.ShapeRichText([]ui.Span{sp}, attr, 0).Width
+								wordW[wk] = ww
+							}
+							size.min[ci] = max(size.min[ci], ww+pad)
 							run = run[:0]
 						}
 					}
@@ -880,19 +906,32 @@ func (r mdView) measure(b mdBlock, cols int) {
 							continue
 						}
 						flush()
-						w, ok := cjk[key]
+						ww, ok := cjk[key]
 						if !ok {
 							sp.Text = string(rune(0x4E2D)) // 「中」：量一个全角字的宽度
-							w = ui.ShapeRichText([]ui.Span{sp}, attr, 0).Width
-							cjk[key] = w
+							ww = ui.ShapeRichText([]ui.Span{sp}, attr, 0).Width
+							cjk[key] = ww
 						}
-						size.min[ci] = max(size.min[ci], w+r.cellPad())
+						size.min[ci] = max(size.min[ci], ww+pad)
 					}
 					flush()
 				}
 			}
 		}
 	}
+}
+
+// isSingleNarrowWord 报告文本是否为不含空白和全角断行字符的单个词。
+func isSingleNarrowWord(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, ch := range s {
+		if unicode.IsSpace(ch) || wideRune(ch) {
+			return false
+		}
+	}
+	return true
 }
 
 // cellSpans 是格子里的文字按搭界面时的样式摆出来的 spans，量宽度用；搜索词的底色不影响宽度，不带。

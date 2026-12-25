@@ -279,6 +279,12 @@ func (d *discDetail) trim(keepNewest bool) {
 	for id := range d.md {
 		if !shown[id] {
 			delete(d.md, id)
+			delete(d.mdBody, id)
+		}
+	}
+	for id := range d.mdBody {
+		if !shown[id] {
+			delete(d.mdBody, id)
 		}
 	}
 	for id, x := range d.execs {
@@ -3362,6 +3368,30 @@ func (a *app) sanitizeDiscComposerDraft(d *discDetail, members []discMember, glo
 	return question
 }
 
+// cachedMarkdown 按消息 ID 与裁剪后原文复用解析好的 Markdown（含表格列宽缓存），避免滚动复用或卡片重挂载重复解析。
+func (d *discDetail) cachedMarkdown(id, raw string) []mdBlock {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if d == nil || id == "" {
+		return parseMarkdown(trimmed)
+	}
+	if d.md == nil {
+		d.md = map[string][]mdBlock{}
+	}
+	if d.mdBody == nil {
+		d.mdBody = map[string]string{}
+	}
+	blocks, ok := d.md[id]
+	if !ok || d.mdBody[id] != trimmed {
+		blocks = parseMarkdown(trimmed)
+		d.md[id] = blocks
+		d.mdBody[id] = trimmed
+	}
+	return blocks
+}
+
 // discMessageBody 是一条消息的内容：引用、正文（回复按 Markdown）、报告文件、附件。
 // 正文通过 discSig 响应式读取，流式输出只更新当前消息文本或局部 Markdown，不重建整页。
 func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
@@ -3452,19 +3482,7 @@ func (a *app) discMessageBodyEx(d *discDetail, msg discMessage, inBubble bool, s
 			bodyEl := ui.Column().Key("body-md-" + msgID).Selectable()
 			bodyEl.Children(func() {
 				ui.DynamicOn(liveBody, func(raw string) {
-					trimmed := strings.TrimSpace(raw)
-					if d.md == nil {
-						d.md = map[string][]mdBlock{}
-					}
-					if d.mdBody == nil {
-						d.mdBody = map[string]string{}
-					}
-					blocks, ok := d.md[msgID]
-					if !ok || d.mdBody[msgID] != trimmed {
-						blocks = parseMarkdown(trimmed)
-						d.md[msgID] = blocks
-						d.mdBody[msgID] = trimmed
-					}
+					blocks := d.cachedMarkdown(msgID, raw)
 					mdView{size: a.mdSize(), thinRule: true}.page(blocks)
 				})
 			})

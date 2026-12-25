@@ -143,6 +143,7 @@ func (a *app) loadMemory() {
 			qctx, qcancel := context.WithTimeout(ctx, 4*time.Second)
 			defer qcancel()
 			res, err := r.client.DaemonMemory(qctx, expanded)
+			selfKB := int64(procmem.Footprint(os.Getpid()) >> 10)
 			// 用 a.updateScoped(a.markMemoryDirty, ...) 而非 r.update：连接换代时也必须清掉 poll.busy，且仅刷新内存域。
 			a.updateScoped(a.markMemoryDirty, func() {
 				m := &a.mem
@@ -153,6 +154,9 @@ func (a *app) loadMemory() {
 				m.poll.done()
 				if ctx.Err() != nil || !r.current() {
 					return
+				}
+				if owner := a.windowOwner(); owner != nil {
+					owner.selfKB = selfKB
 				}
 				if err != nil {
 					var re *rpc.Error
@@ -224,9 +228,11 @@ func (a *app) loadMemory() {
 			rows = append(rows, r)
 		}
 		slices.SortFunc(rows, func(x, y memWorkspace) int { return cmp.Compare(y.kb, x.kb) })
+		selfKB := int64(procmem.Footprint(os.Getpid()) >> 10)
 		a.updateScoped(a.markMemoryDirty, func() {
 			m := &a.mem
 			m.poll.done()
+			a.selfKB = selfKB
 			m.rows, m.terms = rows, total
 			// 统计途中才展开的终端没有明细，接着再统计一次
 			for _, r := range rows {
@@ -286,6 +292,28 @@ func (a *app) memoryButton() {
 		vline().Style(s.Height(12), s.Margin(0, 2))
 		ui.Icon(iconTerminal).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		ui.Text(runText).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
+	})
+	hovering := false
+	b.OnHover(func(over bool) {
+		if over == hovering {
+			return
+		}
+		hovering = over
+		if owner := a.windowOwner(); owner != nil {
+			if over {
+				owner.memHover.Add(1)
+			} else {
+				owner.memHover.Add(-1)
+			}
+		}
+	})
+	ui.OnCleanup(func() {
+		if hovering {
+			hovering = false
+			if owner := a.windowOwner(); owner != nil {
+				owner.memHover.Add(-1)
+			}
+		}
 	})
 	openSig := ptrSignal(&m.open, func() {
 		if !m.open {
@@ -371,6 +399,12 @@ func remoteMemoryRows(res rpc.DaemonMemoryResult) []memWorkspace {
 }
 
 func (a *app) memoryPanel() {
+	if owner := a.windowOwner(); owner != nil {
+		owner.memOpen.Add(1)
+		ui.OnCleanup(func() {
+			owner.memOpen.Add(-1)
+		})
+	}
 	// 把 m.poll.due(memRefresh) 放进 memSig 动态域内，持续驱动 3 秒周期采样与 markMemoryDirty 原地刷新。
 	a.reactiveOn((*appSignals).memSig, func() {
 		l := L()

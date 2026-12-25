@@ -347,6 +347,8 @@ type app struct {
 	images             imagesView                // 右侧图片面板
 	mobile             mobileView                // 设置窗口「手机」页与底栏在线浮窗状态
 	mem                memView                   // 底栏的内存浮窗
+	memOpen            atomic.Int32              // 内存浮窗挂载计数（只由 windowOwner 持有），供后台轮询无锁读取
+	memHover           atomic.Int32              // 底栏内存芯片悬停计数（只由 windowOwner 持有），供后台轮询无锁读取
 	planOpen           bool                      // 状态栏的套餐用量详情
 	planScroll         ui.ScrollState            // 套餐用量浮层滚动位置（跨刷新保留）
 	scrollSlots        map[string]*keyedScroll   // 各响应式面板/浮层的持久化滚动位置槽位
@@ -900,6 +902,7 @@ type pollResult struct {
 	running     int
 	daemonMB    string
 	selfMB      string
+	termMB      string
 	totalMB     string
 	daemonKB    int64
 	selfKB      int64
@@ -1017,7 +1020,7 @@ func (a *app) refreshRequest(q appRequest) {
 		r.running, r.daemonKB, r.selfKB, r.termKB, r.awake = st.Running, st.FootprintKB, self, a.lastTerm, st.Awake
 		r.usage = st.Usage
 		r.daemonInfo = daemonStatus{Version: st.Version, Build: st.Build, Edition: st.Edition, Pid: st.Pid, Home: st.Home, Terminals: st.Terminals, StartedAt: st.StartedAt, MobileOnline: st.MobileOnline, DeskViewer: st.DeskViewer, DeskSeq: st.DeskSeq, DeskMissing: st.DeskMissing, Agents: st.Agents, Chat: st.Chat}
-		r.daemonMB, r.selfMB, r.totalMB = mb(st.FootprintKB), mb(self), mb(st.FootprintKB+self+a.lastTerm)
+		r.daemonMB, r.selfMB, r.termMB, r.totalMB = mb(st.FootprintKB), mb(self), mb(a.lastTerm), mb(st.FootprintKB+self+a.lastTerm)
 		if !q.client.Remote {
 			a.autoUpgrade(r.daemonInfo)
 		}
@@ -1026,7 +1029,7 @@ func (a *app) refreshRequest(q appRequest) {
 		return
 	}
 	force := a.pollForce.Swap(false)
-	if !force && !changed && a.lastPoll != nil && samePoll(a.lastPoll, &r) {
+	if !force && !changed && a.lastPoll != nil && (samePoll(a.lastPoll, &r) || a.skipSelfOnlyMemoryPoll(a.lastPoll, &r, q.client.Remote)) {
 		if r.err == "" && a.paneDue.Load() {
 			q.updateScoped(func() {}, func() {
 				if a.prunePanes(time.Now()) {
@@ -1125,11 +1128,54 @@ func samePoll(x, y *pollResult) bool {
 func samePollCore(x, y *pollResult) bool {
 	a, b := *x, *y
 	a.daemonKB, a.selfKB, a.termKB, b.daemonKB, b.selfKB, b.termKB = 0, 0, 0, 0, 0, 0
-	a.daemonMB, a.selfMB, a.totalMB, b.daemonMB, b.selfMB, b.totalMB = "", "", "", "", "", ""
+	a.daemonMB, a.selfMB, a.termMB, a.totalMB = "", "", "", ""
+	b.daemonMB, b.selfMB, b.termMB, b.totalMB = "", "", "", ""
 	a.running, b.running = 0, 0
 	a.awake, b.awake = nil, nil
 	a.usage, b.usage = nil, nil
 	return reflect.DeepEqual(a, b)
+}
+
+// idleSelfMemHysteresisKB 是无运行中终端且未查看内存浮层时，仅窗口自身内存上升触发底栏刷新的最小增量阈值，
+// 避免空闲态零星 Go 堆抖动反复重置 Metal 2 秒 trim 计时器。
+const idleSelfMemHysteresisKB = 16 << 10
+
+// samePollExceptSelf 比较两次正常轮询除窗口自身内存（selfKB/selfMB/totalMB）之外的全部界面可见字段。
+func samePollExceptSelf(x, y *pollResult) bool {
+	if x == nil || y == nil || x.err != "" || y.err != "" {
+		return false
+	}
+	a, b := *x, *y
+	a.daemonKB, a.selfKB, a.termKB = 0, 0, 0
+	b.daemonKB, b.selfKB, b.termKB = 0, 0, 0
+	a.selfMB, a.totalMB = "", ""
+	b.selfMB, b.totalMB = "", ""
+	return reflect.DeepEqual(a, b)
+}
+
+// skipSelfOnlyMemoryPoll 在轮询仅有窗口自身内存（selfMB）变化时决定是否跳过刷脏：
+// 窗口空闲满 Metal 2s trimAfter 会释放 ~76MB 显存使 selfMB 下降，若此时为了更新右下角底栏数字重绘，
+// 会立刻打断 trim 重建显存并在 3 秒后形成自激震荡。
+// 打开内存浮层或悬停在底栏内存芯片上时始终实时刷新；否则跳过仅 selfMB 下降、远端视图的本机 selfMB 变化，
+// 以及无运行中终端时低于迟滞阈值的微小上升。
+func (a *app) skipSelfOnlyMemoryPoll(prev, cur *pollResult, remote bool) bool {
+	if !samePollExceptSelf(prev, cur) {
+		return false
+	}
+	owner := a.windowOwner()
+	if owner != nil && (owner.memOpen.Load() > 0 || owner.memHover.Load() > 0) {
+		return false
+	}
+	if remote {
+		return true
+	}
+	if cur.selfKB <= prev.selfKB {
+		return true
+	}
+	if cur.running == 0 && cur.selfKB-prev.selfKB < idleSelfMemHysteresisKB {
+		return true
+	}
+	return false
 }
 
 // isDialError 判断是不是连不上常驻进程的 socket（没在运行）。

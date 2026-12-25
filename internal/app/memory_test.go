@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"posse/internal/client"
 	"posse/internal/procmem"
 	"posse/internal/rpc"
@@ -408,5 +410,205 @@ func TestTabMenuQuickRestartAndLegacyFeatureGate(t *testing.T) {
 		if it.label == m.TabQuickRestart() {
 			t.Fatalf("parked session must not expose %q", m.TabQuickRestart())
 		}
+	}
+}
+
+func TestSkipSelfOnlyMemoryPollBreaksTrimOscillation(t *testing.T) {
+	a := previewApp(t)
+	base := &pollResult{
+		running:  0,
+		daemonKB: 48 << 10,
+		selfKB:   246 << 10,
+		termKB:   0,
+		daemonMB: mb(48 << 10),
+		selfMB:   mb(246 << 10),
+		termMB:   mb(0),
+		totalMB:  mb((48 + 246) << 10),
+		projects: []project{{ID: "p1", Name: "Posse"}},
+	}
+	cloneWithSelf := func(running int, daemonKB, selfKB, termKB int64) *pollResult {
+		c := *base
+		c.running = running
+		c.daemonKB, c.selfKB, c.termKB = daemonKB, selfKB, termKB
+		c.daemonMB = mb(daemonKB)
+		c.selfMB = mb(selfKB)
+		c.termMB = mb(termKB)
+		c.totalMB = mb(daemonKB + selfKB + termKB)
+		return &c
+	}
+
+	// 1. 无终端空闲满 Metal trimAfter（2s）释放 78MB 显存导致 selfMB 下降：必须跳过刷脏，阻断 3s 自激震荡。
+	trimmed := cloneWithSelf(0, 48<<10, 168<<10, 0)
+	if !a.skipSelfOnlyMemoryPoll(base, trimmed, false) {
+		t.Fatal("idle selfMB drop after GPU trim should be skipped")
+	}
+
+	// 2. 无终端空闲态仅有微小上升（< 16MB 迟滞阈值）：跳过，避免重置 trim 计时器。
+	smallRise := cloneWithSelf(0, 48<<10, 250<<10, 0)
+	if !a.skipSelfOnlyMemoryPoll(base, smallRise, false) {
+		t.Fatal("small idle selfMB rise below hysteresis should be skipped")
+	}
+
+	// 3. 无终端但发生显著内存增长（>= 16MB，如连续翻页/加载大图）：允许刷新。
+	bigRise := cloneWithSelf(0, 48<<10, 270<<10, 0)
+	if a.skipSelfOnlyMemoryPoll(base, bigRise, false) {
+		t.Fatal("large selfMB rise above hysteresis should refresh")
+	}
+
+	// 4. 有后台运行终端（running > 0）时：selfMB 下降同样跳过（防止看讨论/文件时震荡），但上升实时刷新。
+	activeBase := cloneWithSelf(1, 48<<10, 280<<10, 120<<10)
+	activeDrop := cloneWithSelf(1, 48<<10, 202<<10, 120<<10)
+	if !a.skipSelfOnlyMemoryPoll(activeBase, activeDrop, false) {
+		t.Fatal("selfMB-only drop with background terminal should be skipped")
+	}
+	activeRise := cloneWithSelf(1, 48<<10, 282<<10, 120<<10)
+	if a.skipSelfOnlyMemoryPoll(activeBase, activeRise, false) {
+		t.Fatal("selfMB rise with running terminal should refresh immediately")
+	}
+
+	// 5. 非 selfMB 变化（daemonMB / termMB / running）绝不跳过。
+	daemonChanged := cloneWithSelf(0, 50<<10, 168<<10, 0)
+	if a.skipSelfOnlyMemoryPoll(base, daemonChanged, false) {
+		t.Fatal("daemonMB change must not be skipped")
+	}
+	termChanged := cloneWithSelf(1, 48<<10, 202<<10, 130<<10)
+	if a.skipSelfOnlyMemoryPoll(activeBase, termChanged, false) {
+		t.Fatal("termMB change must not be skipped")
+	}
+	runningChanged := cloneWithSelf(1, 48<<10, 168<<10, 0)
+	if a.skipSelfOnlyMemoryPoll(base, runningChanged, false) {
+		t.Fatal("running count change must not be skipped")
+	}
+
+	// 6. 打开内存浮窗或悬停底栏内存芯片时：即使仅 selfMB 下降也实时刷新。
+	a.memOpen.Add(1)
+	if a.skipSelfOnlyMemoryPoll(base, trimmed, false) {
+		t.Fatal("open memory popover must refresh selfMB drops immediately")
+	}
+	a.memOpen.Add(-1)
+
+	a.memHover.Add(1)
+	if a.skipSelfOnlyMemoryPoll(base, trimmed, false) {
+		t.Fatal("hovered memory button must refresh selfMB drops immediately")
+	}
+	a.memHover.Add(-1)
+
+	// 7. 远端主机视图底栏不展示本机 selfMB：浮窗关闭时忽略本机 selfMB 变化，打开时放行。
+	if !a.skipSelfOnlyMemoryPoll(base, bigRise, true) {
+		t.Fatal("remote host view with closed popover should skip local selfMB change")
+	}
+	a.memOpen.Add(1)
+	if a.skipSelfOnlyMemoryPoll(base, bigRise, true) {
+		t.Fatal("remote host view with open popover should refresh local selfMB")
+	}
+	a.memOpen.Add(-1)
+}
+
+func TestMemoryButtonHoverAndPopoverTrackInspectCounters(t *testing.T) {
+	a := previewApp(t)
+	a.loaded = true
+	a.selfKB = 128 << 10
+	a.daemon.FootprintKB = 48 << 10
+	a.mem.poll.at = time.Now().Add(time.Hour)
+	a.mem.rows = []memWorkspace{}
+
+	tt := newTester(func() { a.statusBarView() }, 960, 520)
+	tt.Frame()
+
+	if a.memHover.Load() != 0 || a.memOpen.Load() != 0 {
+		t.Fatalf("initial counters = (hover=%d, open=%d), want (0, 0)", a.memHover.Load(), a.memOpen.Load())
+	}
+
+	memLabel := mb(a.memoryTotalKB())
+	btn, ok := tt.Find(memLabel)
+	if !ok {
+		t.Fatalf("memory button %q not found in %v", memLabel, tt.Texts())
+	}
+
+	// 悬停进入/离开精确维护 memHover 计数。
+	tt.MoveTo(btn.Center())
+	tt.Frame()
+	if got := a.memHover.Load(); got != 1 {
+		t.Fatalf("memHover after hover enter = %d, want 1", got)
+	}
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
+	tt.Frame()
+	if got := a.memHover.Load(); got != 0 {
+		t.Fatalf("memHover after hover leave = %d, want 0", got)
+	}
+
+	// 点击展开与再次收起精确维护 memOpen 计数。
+	tt.ClickAt(btn.Center())
+	settle(tt)
+	if !a.mem.open || a.memOpen.Load() != 1 {
+		t.Fatalf("after opening popover: open=%v memOpen=%d, want true / 1", a.mem.open, a.memOpen.Load())
+	}
+	tt.ClickAt(btn.Center())
+	settle(tt)
+	if a.mem.open || a.memOpen.Load() != 0 {
+		t.Fatalf("after closing popover: open=%v memOpen=%d, want false / 0", a.mem.open, a.memOpen.Load())
+	}
+}
+
+func TestRefreshRequestSkipsSelfDropAndRefreshesWhenPopoverOpen(t *testing.T) {
+	a, f := requestTestApp(t, "selfmb-trim-poll")
+	takeRequestTestControl(t, a)
+	f.mu.Lock()
+	f.desktopCall = func(_ context.Context, call rpc.DesktopCall) (any, error) {
+		switch call.Method {
+		case "project.list":
+			return []project{}, nil
+		case "daemon.status":
+			return daemonStatus{Version: "0.1.99", FootprintKB: 48 << 10, Running: 0}, nil
+		case "workspace.list":
+			return []workspace{}, nil
+		case "task.list":
+			return []taskInfo{}, nil
+		case "schedule.list":
+			return []scheduleInfo{}, nil
+		}
+		return nil, nil
+	}
+	f.mu.Unlock()
+
+	// 首轮轮询建立基线。
+	a.refreshRequest(a.request())
+	a.runPending()
+	if a.lastPoll == nil {
+		t.Fatal("expected lastPoll after initial refreshRequest")
+	}
+
+	// 模拟刚完成活跃绘制时的未 trim 高水位（比当前真实 footprint 高 78MB），
+	// 下一次轮询读到较低的实时 selfKB 应被判定为 trim 回落而跳过，不推进 memSig 且保留高水位。
+	highSelf := a.lastPoll.selfKB + (78 << 10)
+	a.lastPoll.selfKB = highSelf
+	a.lastPoll.selfMB = mb(highSelf)
+	a.lastPoll.totalMB = mb(a.lastPoll.daemonKB + highSelf + a.lastPoll.termKB)
+	a.selfKB = highSelf
+
+	beforeMemSig := a.sigs.memSig().Peek()
+	beforeRev := a.sigs.ensure().Peek()
+	a.refreshRequest(a.request())
+	a.runPending()
+	if got := a.sigs.memSig().Peek(); got != beforeMemSig {
+		t.Fatalf("idle selfMB drop bumped memSig: %d -> %d", beforeMemSig, got)
+	}
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("idle selfMB drop bumped global rev: %d -> %d", beforeRev, got)
+	}
+	if a.lastPoll.selfKB != highSelf {
+		t.Fatalf("skipped poll overwrote lastPoll.selfKB: got %d want %d", a.lastPoll.selfKB, highSelf)
+	}
+
+	// 打开内存浮窗后再次轮询：必须立即推进 memSig 并同步真实 selfKB。
+	a.memOpen.Add(1)
+	defer a.memOpen.Add(-1)
+	a.refreshRequest(a.request())
+	a.runPending()
+	if got := a.sigs.memSig().Peek(); got != beforeMemSig+1 {
+		t.Fatalf("open popover poll did not bump memSig: %d -> %d", beforeMemSig, got)
+	}
+	if a.selfKB >= highSelf {
+		t.Fatalf("open popover poll did not refresh selfKB: got %d still >= %d", a.selfKB, highSelf)
 	}
 }
