@@ -2,11 +2,12 @@ import 'models.dart';
 
 /// 手机刚发出去、会话文件里还没有的一条话。
 class LocalEcho {
-  LocalEcho(this.text, this.images, this.sentAt);
+  LocalEcho(this.text, this.images, this.sentAt, {this.allImages = true});
 
   final String text;
   final int images;
   final DateTime sentAt;
+  final bool allImages;
 
   /// 终端已经收下；之前是"发送中"。
   var sent = false;
@@ -29,8 +30,18 @@ class LocalEchoes {
 
   bool get isEmpty => _items.isEmpty;
 
-  LocalEcho add(String text, {int images = 0, DateTime? now}) {
-    final echo = LocalEcho(text, images, now ?? DateTime.now());
+  LocalEcho add(
+    String text, {
+    int images = 0,
+    bool allImages = true,
+    DateTime? now,
+  }) {
+    final echo = LocalEcho(
+      text,
+      images,
+      now ?? DateTime.now(),
+      allImages: allImages,
+    );
     _items.add(echo);
     return echo;
   }

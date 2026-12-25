@@ -59,6 +59,7 @@ class _TermRpc implements PhoneRpc {
   var _nextSid = 1;
   var started = 0;
   var terminalSends = 0;
+  final sentPayloads = <({String text, bool enter})>[];
 
   int get latestSid => _nextSid - 1;
 
@@ -117,6 +118,10 @@ class _TermRpc implements PhoneRpc {
         return {'value': '/tmp/file $n.txt'};
       case 'terminal.send':
         terminalSends++;
+        sentPayloads.add((
+          text: (params['text'] as String?) ?? '',
+          enter: params['enter'] == true,
+        ));
         return {
           'send': {
             'accepted': true,
@@ -167,7 +172,7 @@ void main() {
   });
 
   testWidgets(
-    'terminal sends multiple selected files, shows multi-file progress, and inserts escaped paths into draft',
+    'terminal sends multiple selected files into attachment tray and composes escaped paths on send',
     (tester) async {
       FileSelectorPlatform.instance = _FileSelector([
         XFile.fromData(Uint8List.fromList([1, 2]), path: 'a.txt'),
@@ -208,7 +213,21 @@ void main() {
       final field = tester.widget<TextField>(
         find.byKey(const Key('terminal-draft-field')),
       );
-      expect(field.controller!.text, r'/tmp/file\ 1.txt /tmp/file\ 2.txt');
+      expect(field.controller!.text, isEmpty);
+      expect(find.byKey(const Key('composer-attachment-0')), findsOneWidget);
+      expect(find.byKey(const Key('composer-attachment-1')), findsOneWidget);
+      expect(find.text('a.txt'), findsOneWidget);
+      expect(find.text('b.txt'), findsOneWidget);
+
+      // 「仅填入（不回车）」应把托盘附件拼成单行转义路径
+      await tester.tap(find.byKey(const Key('terminal-draft-paste')));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(rpc.sentPayloads.length, 1);
+      expect(rpc.sentPayloads.last.enter, isFalse);
+      expect(rpc.sentPayloads.last.text, r'/tmp/file\ 1.txt /tmp/file\ 2.txt');
+      expect(find.byKey(const Key('composer-attachment-tray')), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
@@ -218,7 +237,7 @@ void main() {
   );
 
   testWidgets(
-    'terminal multi-select from gallery preserves already uploaded paths when a later file fails',
+    'terminal multi-select from gallery preserves already uploaded files in tray when a later file fails',
     (tester) async {
       final picker = _Picker([
         XFile.fromData(Uint8List.fromList([1]), path: '1.mov'),
@@ -255,7 +274,17 @@ void main() {
       final field = tester.widget<TextField>(
         find.byKey(const Key('terminal-draft-field')),
       );
-      expect(field.controller!.text, r'/tmp/file\ 1.txt /tmp/file\ 2.txt');
+      expect(field.controller!.text, isEmpty);
+      expect(find.text('1.mov'), findsOneWidget);
+      expect(find.text('2.mov'), findsOneWidget);
+      expect(find.byKey(const Key('composer-attachment-2')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('terminal-draft-send')));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(rpc.sentPayloads.last.enter, isTrue);
+      expect(rpc.sentPayloads.last.text, r'/tmp/file\ 1.txt /tmp/file\ 2.txt');
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
@@ -265,7 +294,7 @@ void main() {
   );
 
   testWidgets(
-    'collapsing temporary draft bar mid-upload re-expands it so uploaded paths stay visible',
+    'collapsing temporary draft bar mid-upload re-expands it so uploaded attachments stay visible in tray',
     (tester) async {
       FileSelectorPlatform.instance = _FileSelector([
         XFile.fromData(Uint8List.fromList([1, 2]), path: 'a.txt'),
@@ -308,7 +337,7 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('terminal-draft-field')), findsNothing);
 
-      // 上传完成后应重新展开草稿栏并展示路径，不落入隐藏输入框也不直灌 PTY
+      // 上传完成后应重新展开草稿栏并在托盘展示附件，不落入隐藏输入框也不直灌 PTY
       rpc.commitGate[2]!.complete();
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pump();
@@ -317,7 +346,9 @@ void main() {
       final field = tester.widget<TextField>(
         find.byKey(const Key('terminal-draft-field')),
       );
-      expect(field.controller!.text, r'/tmp/file\ 1.txt /tmp/file\ 2.txt');
+      expect(field.controller!.text, isEmpty);
+      expect(find.text('a.txt'), findsOneWidget);
+      expect(find.text('b.txt'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
@@ -327,7 +358,7 @@ void main() {
   );
 
   testWidgets(
-    'opening draft bar mid-upload delivers paths into newly opened draft instead of raw terminal',
+    'opening draft bar mid-upload delivers attachments into tray and keeps prefix command clean',
     (tester) async {
       FileSelectorPlatform.instance = _FileSelector([
         XFile.fromData(Uint8List.fromList([1, 2]), path: 'a.txt'),
@@ -378,7 +409,31 @@ void main() {
       final field = tester.widget<TextField>(
         find.byKey(const Key('terminal-draft-field')),
       );
-      expect(field.controller!.text, r'cat /tmp/file\ 1.txt /tmp/file\ 2.txt');
+      expect(field.controller!.text, 'cat');
+      expect(find.text('a.txt'), findsOneWidget);
+      expect(find.text('b.txt'), findsOneWidget);
+
+      // 点第一个附件，测试「插入路径到正文」可将单项转为正文路径
+      await tester.tap(find.byKey(const Key('composer-attachment-0')));
+      await tester.pump();
+      tester
+          .widget<RowTile>(find.byKey(const Key('attachment-sheet-insert-path')))
+          .onTap!();
+      await tester.pump();
+      expect(field.controller!.text, r'cat /tmp/file\ 1.txt');
+      expect(find.byKey(const Key('composer-attachment-0')), findsOneWidget);
+      expect(find.byKey(const Key('composer-attachment-1')), findsNothing);
+
+      // 发送时剩余托盘附件自动接在后面
+      await tester.tap(find.byKey(const Key('terminal-draft-send')));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(rpc.sentPayloads.last.enter, isTrue);
+      expect(
+        rpc.sentPayloads.last.text,
+        r'cat /tmp/file\ 1.txt /tmp/file\ 2.txt',
+      );
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

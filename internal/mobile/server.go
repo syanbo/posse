@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -154,6 +155,9 @@ func (s *Server) Start() error {
 	if expired := s.pair.pruneExpiredDedicated(time.Now()); len(expired) > 0 {
 		s.dropRelays(expired)
 	}
+	if strings.TrimSpace(s.home) != "" {
+		pruneExpiredUploads(filepath.Join(s.home, uploadSubdirName), time.Now(), uploadRetention)
+	}
 	s.startTicketSweeper()
 	hasDesktop := false
 	s.q.mu.Lock()
@@ -191,6 +195,7 @@ func (s *Server) startTicketSweeper() {
 			defer s.sweepWg.Done()
 			t := time.NewTicker(interval)
 			defer t.Stop()
+			lastUploadPrune := time.Now()
 			for {
 				select {
 				case <-s.ticketStop:
@@ -201,6 +206,10 @@ func (s *Server) startTicketSweeper() {
 					}
 					if expired := s.pair.pruneExpiredDedicated(now); len(expired) > 0 {
 						s.dropRelays(expired)
+					}
+					if strings.TrimSpace(s.home) != "" && now.Sub(lastUploadPrune) >= uploadPruneInterval {
+						lastUploadPrune = now
+						pruneExpiredUploads(filepath.Join(s.home, uploadSubdirName), now, uploadRetention)
 					}
 				}
 			}

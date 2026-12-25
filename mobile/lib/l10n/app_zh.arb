@@ -1187,5 +1187,13 @@
   "deskVirtualPickWindowTitle": "移入窗口到虚拟屏",
   "deskVirtualMovedNamed": "已将「{name}」移入虚拟屏",
   "discReplyPrefix": "回复：{summary}",
-  "discReplyTo": "回复 {author}：{summary}"
+  "discReplyTo": "回复 {author}：{summary}",
+  "composerRemoveAttachment": "移除附件",
+  "composerAttachmentCount": "{count, plural, other {{count} 个附件}}",
+  "composerAttachmentPathLabel": "电脑端路径",
+  "composerAttachmentPendingPath": "发送时自动上传到电脑",
+  "composerInsertRef": "插入引用 #{index}",
+  "composerInsertPath": "插入路径到正文",
+  "composerCopyPath": "复制路径",
+  "composerPathCopied": "已复制路径"
 }

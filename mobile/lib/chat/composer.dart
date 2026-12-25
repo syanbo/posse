@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
@@ -7,13 +5,14 @@ import '../ui/theme.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_controller.dart';
 import '../ui/reicon.dart';
+import 'composer_attachments.dart';
 
-/// 对话页底部的输入区：待发的图片、选图按钮、输入框和发送按钮。状态都在对话页里，这里只画。
+/// 对话页底部的输入区：待发附件托盘、选图/文件按钮、输入框和发送按钮。状态都在对话页里，这里只画。
 class ChatComposer extends StatelessWidget {
   const ChatComposer({
     super.key,
     required this.controller,
-    required this.images,
+    required this.attachments,
     required this.sending,
     required this.connected,
     required this.ended,
@@ -21,14 +20,15 @@ class ChatComposer extends StatelessWidget {
     required this.onChanged,
     required this.onSubmit,
     required this.onPickImage,
-    required this.onRemoveImage,
+    required this.onRemoveAttachment,
+    this.onTapAttachment,
     required this.onPaste,
     required this.onContentInserted,
     this.voice,
   });
 
   final TextEditingController controller;
-  final List<Uint8List> images;
+  final List<ComposerAttachment> attachments;
   final bool sending;
   final bool connected;
 
@@ -38,7 +38,8 @@ class ChatComposer extends StatelessWidget {
   final ValueChanged<String> onChanged;
   final VoidCallback onSubmit;
   final VoidCallback onPickImage;
-  final ValueChanged<int> onRemoveImage;
+  final ValueChanged<int> onRemoveAttachment;
+  final ValueChanged<int>? onTapAttachment;
 
   /// 菜单里的粘贴：只认文字和图片，由对话页读剪贴板。
   final VoidCallback onPaste;
@@ -145,7 +146,7 @@ class ChatComposer extends StatelessWidget {
         !sending &&
         !busyVoice &&
         connected &&
-        (images.isNotEmpty || controller.text.trim().isNotEmpty);
+        (attachments.isNotEmpty || controller.text.trim().isNotEmpty);
     return SafeArea(
       top: false,
       child: Padding(
@@ -168,71 +169,12 @@ class ChatComposer extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (images.isNotEmpty)
-                    SizedBox(
-                      height: 56,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
-                        itemCount: images.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 8),
-                        itemBuilder: (context, index) {
-                          return SizedBox(
-                            width: 48,
-                            height: 48,
-                            child: Stack(
-                              children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(
-                                    Rd.button,
-                                  ),
-                                  child: Image.memory(
-                                    images[index],
-                                    width: 48,
-                                    height: 48,
-                                    fit: BoxFit.cover,
-                                  ),
-                                ),
-                                Positioned(
-                                  top: 0,
-                                  right: 0,
-                                  child: Tooltip(
-                                    message: context.l10n.chatRemoveImage,
-                                    child: GestureDetector(
-                                      onTap: sending
-                                          ? null
-                                          : () => onRemoveImage(index),
-                                      child: const DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          color: PosseColors.scrimHeavy,
-                                          borderRadius: BorderRadius.only(
-                                            topRight: Radius.circular(
-                                              Rd.button,
-                                            ),
-                                            bottomLeft: Radius.circular(
-                                              Rd.button,
-                                            ),
-                                          ),
-                                        ),
-                                        child: SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: ReiconView(
-                                            Reicons.close,
-                                            size: Ic.inline,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ),
+                  ComposerAttachmentTray(
+                    attachments: attachments,
+                    enabled: !sending,
+                    onRemove: onRemoveAttachment,
+                    onTap: onTapAttachment,
+                  ),
                   Row(
                     // 单行时输入框和 34 的按钮同高；多行时按钮停在底部，不悬在框中间
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -244,7 +186,7 @@ class ChatComposer extends StatelessWidget {
                         onPressed: sending || !connected || busyVoice
                             ? null
                             : onPickImage,
-                        color: images.isEmpty ? c.muted : c.accent,
+                        color: attachments.isEmpty ? c.muted : c.accent,
                       ),
                       Expanded(
                         child: VoiceInlineField(

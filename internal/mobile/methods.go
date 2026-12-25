@@ -1447,8 +1447,128 @@ func (c *conn) dropUploads() {
 	c.smu.Unlock()
 }
 
-// saveImage 把图片存成临时文件，返回路径；手机随后把路径输入终端，和在电脑上粘贴图片一样。
-func saveImage(b64data string) (string, error) {
+const (
+	uploadSubdirName    = "t"
+	uploadRetention     = 24 * time.Hour
+	uploadPruneInterval = time.Hour
+)
+
+// uploadDir 返回手机上传附件的短路径根目录（优先 ~/.posse/t，权限 0700），
+// 避免 macOS $TMPDIR（/var/folders/.../T/）造成百字长路径；未配置 home 时回退系统临时目录。
+func (s *Server) uploadDir() (string, error) {
+	if s != nil && strings.TrimSpace(s.home) != "" {
+		dir := filepath.Join(s.home, uploadSubdirName)
+		if fi, err := os.Lstat(dir); err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+				return "", errors.New("upload directory is not a regular directory")
+			}
+			if fi.Mode().Perm() != 0o700 {
+				if err := os.Chmod(dir, 0o700); err != nil {
+					return "", err
+				}
+			}
+			return dir, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return "", err
+		}
+		return dir, nil
+	}
+	return os.TempDir(), nil
+}
+
+// createShortUploadFile 在 root 下生成短随机名文件（如 a3f2c1.png），避免覆盖已有文件。
+func createShortUploadFile(root, ext string) (*os.File, error) {
+	for range 8 {
+		path := filepath.Join(root, randHex(3)+ext)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+	}
+	return os.CreateTemp(root, "u-*"+ext)
+}
+
+// createShortUploadDir 在 root 下生成短随机子目录（优先 4 位十六进制如 a3f2），用来保留原文件名。
+func createShortUploadDir(root string) (string, error) {
+	for _, n := range []int{2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3} {
+		dir := filepath.Join(root, randHex(n))
+		err := os.Mkdir(dir, 0o700)
+		if err == nil {
+			return dir, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return os.MkdirTemp(root, "u-*")
+}
+
+// moveToShortUploadFile 把已落盘的临时文件改名为 root 下的短随机名文件，优先用硬链接保证不覆盖同名文件。
+func moveToShortUploadFile(root, tmp, ext string) (string, error) {
+	for range 8 {
+		dest := filepath.Join(root, randHex(3)+ext)
+		if err := os.Link(tmp, dest); err == nil {
+			_ = os.Remove(tmp)
+			return filepath.Clean(dest), nil
+		} else if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		break
+	}
+	for range 8 {
+		dest := filepath.Join(root, randHex(4)+ext)
+		if _, err := os.Lstat(dest); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if err := os.Rename(tmp, dest); err != nil {
+			return "", err
+		}
+		return filepath.Clean(dest), nil
+	}
+	return "", errors.New("failed to allocate unique upload filename")
+}
+
+// pruneExpiredUploads 清理超过 maxAge 的历史上传文件与目录，不跟随符号链接。
+func pruneExpiredUploads(root string, now time.Time, maxAge time.Duration) {
+	if root == "" || maxAge <= 0 {
+		return
+	}
+	fi, err := os.Lstat(root)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) <= maxAge {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+	}
+}
+
+// saveImage 把图片存成短路径临时文件，返回路径；手机随后把路径输入终端，和在电脑上粘贴图片一样。
+func saveImage(root, b64data string) (string, error) {
 	if i := strings.Index(b64data, ";base64,"); i >= 0 && strings.HasPrefix(b64data, "data:") {
 		b64data = b64data[i+len(";base64,"):]
 	}
@@ -1456,16 +1576,17 @@ func saveImage(b64data string) (string, error) {
 	if err != nil {
 		return "", errorf("invalid_params", "bad image data")
 	}
-	return saveImageBytes(data)
+	return saveImageBytes(root, data)
 }
 
-func saveImageBytes(data []byte) (string, error) {
-	f, err := os.CreateTemp("", "posse-mobile-*"+sniffExt(data))
+func saveImageBytes(root string, data []byte) (string, error) {
+	f, err := createShortUploadFile(root, sniffExt(data))
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	if _, err := f.Write(data); err != nil {
+		_ = os.Remove(f.Name())
 		return "", err
 	}
 	return filepath.Clean(f.Name()), nil
@@ -1491,37 +1612,41 @@ func sniffExt(data []byte) string {
 	return ext
 }
 
-// saveUpload 把收完的 raw 上传落成最终的文件：带了文件名的放进一个新的临时目录、用原名，
+// saveUpload 把收完的 raw 上传落成最终的文件：带了文件名的放进一个短 ID 子目录、用原名，
 // 没带的（剪贴板里的图片）按内容认扩展名。
-func saveUpload(u *upload) (string, error) {
+func saveUpload(root string, u *upload) (string, error) {
 	tmp := u.file.Name()
 	if err := u.file.Close(); err != nil {
 		os.Remove(tmp)
 		return "", err
 	}
 	u.file = nil
-	var dest string
 	if name := uploadName(u.name); name != "" {
-		dir, err := os.MkdirTemp("", "posse-mobile-*")
+		dir, err := createShortUploadDir(root)
 		if err != nil {
 			os.Remove(tmp)
 			return "", err
 		}
-		dest = filepath.Join(dir, name)
-	} else {
-		head := make([]byte, 16)
-		if f, err := os.Open(tmp); err == nil {
-			n, _ := io.ReadFull(f, head)
-			head = head[:n]
-			f.Close()
+		dest := filepath.Join(dir, name)
+		if err := os.Rename(tmp, dest); err != nil {
+			os.Remove(tmp)
+			os.RemoveAll(dir)
+			return "", err
 		}
-		dest = tmp + sniffExt(head)
+		return filepath.Clean(dest), nil
 	}
-	if err := os.Rename(tmp, dest); err != nil {
+	head := make([]byte, 16)
+	if f, err := os.Open(tmp); err == nil {
+		n, _ := io.ReadFull(f, head)
+		head = head[:n]
+		f.Close()
+	}
+	dest, err := moveToShortUploadFile(root, tmp, sniffExt(head))
+	if err != nil {
 		os.Remove(tmp)
 		return "", err
 	}
-	return filepath.Clean(dest), nil
+	return dest, nil
 }
 
 // uploadName 只留文件名本身：去掉目录、控制字符，. 和 .. 不要。
@@ -1563,7 +1688,11 @@ func (c *conn) image(id, method string, p json.RawMessage) error {
 	}
 	switch method {
 	case "clipboard.saveImageAsTempFile":
-		path, err := saveImage(a.ContentBase64)
+		root, err := c.srv.uploadDir()
+		if err != nil {
+			return err
+		}
+		path, err := saveImage(root, a.ContentBase64)
 		if err != nil {
 			return err
 		}
@@ -1573,7 +1702,11 @@ func (c *conn) image(id, method string, p json.RawMessage) error {
 			if a.ExpectedBytes > maxUpload {
 				return errorf("invalid_params", "bad upload size")
 			}
-			f, err := os.CreateTemp("", "posse-mobile-*.part")
+			root, err := c.srv.uploadDir()
+			if err != nil {
+				return err
+			}
+			f, err := os.CreateTemp(root, ".p-*.part")
 			if err != nil {
 				return err
 			}
@@ -1616,18 +1749,23 @@ func (c *conn) image(id, method string, p json.RawMessage) error {
 		u.data = append(u.data, a.ContentBase64...)
 		return c.reply(id, map[string]any{"received": len(u.data)})
 	case "clipboard.commitImageUpload":
+		root, err := c.srv.uploadDir()
+		if err != nil {
+			u.discard()
+			return err
+		}
 		if u.raw {
 			if u.bad || u.got != u.expect {
 				u.discard()
 				return errorf("invalid_params", "got %d of %d bytes", u.got, u.expect)
 			}
-			path, err := saveUpload(u)
+			path, err := saveUpload(root, u)
 			if err != nil {
 				return err
 			}
 			return c.reply(id, path)
 		}
-		path, err := saveImage(string(u.data))
+		path, err := saveImage(root, string(u.data))
 		if err != nil {
 			return err
 		}

@@ -15,6 +15,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_state.dart';
 import '../chat/chat.dart';
 import '../chat/clipboard_paste.dart';
+import '../chat/composer_attachments.dart';
 import '../chat/image_pick.dart';
 import '../chat/image_upload.dart';
 import '../chat/send.dart';
@@ -159,6 +160,14 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   final _focus = FocusNode();
   final _draftController = TextEditingController();
+  final _draftAttachments = <ComposerAttachment>[];
+  var _draftAttachmentSeq = 0;
+
+  int _nextDraftAttachmentRef() {
+    if (_draftAttachments.isEmpty) _draftAttachmentSeq = 0;
+    return ++_draftAttachmentSeq;
+  }
+
   final _draftFocus = FocusNode();
   late final VoiceController _voice;
   var _draftOpen = false;
@@ -445,9 +454,24 @@ class _TerminalScreenState extends State<TerminalScreen>
   /// 仅填入不回车：仅允许安全单行纯文本（防本地括号粘贴状态落后导致多行被执行），并等 RPC 回执确认后再清理已提交的草稿快照。
   Future<void> _pasteDraftToTerminal() async {
     final rpc = widget.model.rpc;
-    final snapshot = _draftController.text;
-    if (rpc == null || snapshot.trim().isEmpty || _draftSending) return;
-    final bytes = encodeSafeTerminalPaste(snapshot);
+    final textSnapshot = _draftController.text;
+    final attSnapshot = List<ComposerAttachment>.from(_draftAttachments);
+    if (rpc == null ||
+        (textSnapshot.trim().isEmpty && attSnapshot.isEmpty) ||
+        _draftSending) {
+      return;
+    }
+    if (textSnapshot.isNotEmpty &&
+        encodeSafeTerminalPaste(textSnapshot) == null) {
+      _flash(context.l10n.terminalDraftPasteUnsafe);
+      return;
+    }
+    final composed = composeTerminalDraftText(
+      textSnapshot,
+      attSnapshot,
+      singleLine: true,
+    );
+    final bytes = encodeSafeTerminalPaste(composed);
     if (bytes == null) {
       _flash(context.l10n.terminalDraftPasteUnsafe);
       return;
@@ -466,15 +490,19 @@ class _TerminalScreenState extends State<TerminalScreen>
         _flash(note);
         return;
       }
-      // 仅当输入框仍是本次提交的快照时清空，避免抹掉用户在等待回执期间新编辑的草稿。
-      if (_draftController.text == snapshot) {
-        _draftController.clear();
-        if (!widget.model.settings.terminalDraftOpenByDefault) {
-          setState(() {
-            _draftOpen = false;
-            _draftHeight = 0;
-          });
+      // 仅清理本次提交对应的文本快照和附件，避免抹掉等待回执期间新编辑的草稿。
+      final textMatches = _draftController.text == textSnapshot;
+      if (textMatches) _draftController.clear();
+      setState(() {
+        _draftAttachments.removeWhere(attSnapshot.contains);
+        if (textMatches &&
+            _draftAttachments.isEmpty &&
+            !widget.model.settings.terminalDraftOpenByDefault) {
+          _draftOpen = false;
+          _draftHeight = 0;
         }
+      });
+      if (textMatches && _draftAttachments.isEmpty) {
         _draftFocus.unfocus();
         _focus.requestFocus();
       }
@@ -485,14 +513,39 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   Future<void> _sendDraftToTerminal() async {
     final rpc = widget.model.rpc;
-    final snapshot = _draftController.text;
-    if (rpc == null || snapshot.trim().isEmpty || _draftSending) return;
+    final textSnapshot = _draftController.text;
+    final attSnapshot = List<ComposerAttachment>.from(_draftAttachments);
+    if (rpc == null ||
+        (textSnapshot.trim().isEmpty && attSnapshot.isEmpty) ||
+        _draftSending) {
+      return;
+    }
+    List<List<int>>? keys;
+    if (_liveTab.agent == 'antigravity' && attSnapshot.isNotEmpty) {
+      final paths = [
+        for (final a in attSnapshot)
+          if (a.remotePath case final p? when p.isNotEmpty) p,
+      ];
+      keys = antigravityImageKeys(
+        textSnapshot,
+        paths,
+        imageOnlyCaption: attSnapshot.every((a) => a.isImage)
+            ? context.l10n.chatImageCount(attSnapshot.length)
+            : context.l10n.composerAttachmentCount(attSnapshot.length),
+      );
+    }
+    final composed = composeTerminalDraftText(
+      textSnapshot,
+      attSnapshot,
+      singleLine: false,
+    );
     setState(() => _draftSending = true);
     try {
       final outcome = await sendTerminal(
         rpc,
         terminal: widget.tab.terminalId,
-        text: snapshot,
+        text: keys == null ? composed : '',
+        keys: keys,
         enter: true,
       );
       if (!mounted) return;
@@ -501,18 +554,54 @@ class _TerminalScreenState extends State<TerminalScreen>
         _flash(note);
         return;
       }
-      if (_draftController.text == snapshot) {
-        _draftController.clear();
-        if (!widget.model.settings.terminalDraftOpenByDefault) {
+      final textMatches = _draftController.text == textSnapshot;
+      if (textMatches) _draftController.clear();
+      setState(() {
+        _draftAttachments.removeWhere(attSnapshot.contains);
+        if (textMatches &&
+            _draftAttachments.isEmpty &&
+            !widget.model.settings.terminalDraftOpenByDefault) {
           _draftFocus.unfocus();
-          setState(() {
-            _draftOpen = false;
-            _draftHeight = 0;
-          });
+          _draftOpen = false;
+          _draftHeight = 0;
         }
-      }
+      });
     } finally {
       if (mounted) setState(() => _draftSending = false);
+    }
+  }
+
+  Future<void> _onTapDraftAttachment(int index) async {
+    if (index < 0 || index >= _draftAttachments.length || _draftSending) return;
+    final item = _draftAttachments[index];
+    final action = await showComposerAttachmentSheet(
+      context,
+      attachment: item,
+      index: index,
+    );
+    if (!mounted || action == null) return;
+    if (action == ComposerAttachmentAction.copyPath) {
+      final path = item.remotePath;
+      if (path == null || path.isEmpty) return;
+      await Clipboard.setData(ClipboardData(text: path));
+      if (mounted) _flash(context.l10n.composerPathCopied);
+      return;
+    }
+    if (_ended || _draftSending) return;
+    final liveIndex = _draftAttachments.indexOf(item);
+    if (liveIndex < 0) return;
+    switch (action) {
+      case ComposerAttachmentAction.insertRef:
+        _insertPathIntoDraft('#${item.resolvedRef(liveIndex)}');
+      case ComposerAttachmentAction.insertPath:
+        final path = item.remotePath;
+        if (path == null || path.isEmpty) return;
+        setState(() => _draftAttachments.removeAt(liveIndex));
+        _insertPathIntoDraft(shellPath(path));
+      case ComposerAttachmentAction.remove:
+        setState(() => _draftAttachments.removeAt(liveIndex));
+      case ComposerAttachmentAction.copyPath:
+        break;
     }
   }
 
@@ -639,6 +728,7 @@ class _TerminalScreenState extends State<TerminalScreen>
         // 正在终端打字时不抢走下一次键盘恢复目标。
         if (!_focus.hasFocus) _preferDraftFocus = true;
       } else if (_draftController.text.isEmpty &&
+          _draftAttachments.isEmpty &&
           !_voice.isBusy &&
           !_voice.hasFailedRetry) {
         _draftOpen = false;
@@ -1429,7 +1519,9 @@ class _TerminalScreenState extends State<TerminalScreen>
       if (ask == null || !mounted) return;
       final files = await pickAskedFiles(ask);
       if (files.isEmpty || !mounted) return;
-      final paths = <String>[];
+      final uploaded = <ComposerAttachment>[];
+      var previewBudget =
+          maxTrayPreviewBytes - trayPreviewBytes(_draftAttachments);
       setState(() {
         _upload = (0, files.length, 0);
         _uploadFile = true;
@@ -1449,17 +1541,39 @@ class _TerminalScreenState extends State<TerminalScreen>
               },
             ),
           );
-          paths.add(path);
+          if (!mounted) return;
+          final displayName = uploadName(file.name);
+          final isImg = isImageFile(displayName);
+          final preview = (toDraft || _draftVisible) && isImg
+              ? await readImagePreviewBytes(
+                  file,
+                  remainingBudget: previewBudget,
+                )
+              : null;
+          if (preview != null) previewBudget -= preview.length;
+          int? sizeBytes;
+          try {
+            sizeBytes = await file.length();
+          } catch (_) {}
+          uploaded.add(
+            ComposerAttachment(
+              name: displayName,
+              bytes: preview,
+              remotePath: path,
+              sizeBytes: sizeBytes,
+              isImage: isImg,
+              refNumber: (toDraft || _draftVisible)
+                  ? _nextDraftAttachmentRef()
+                  : null,
+            ),
+          );
         }
       } finally {
         if (mounted) {
           setState(() => _upload = null);
-          // 中间某个传失败了，已经传上去的几个路径照样写进去（报错由外层显示）
-          if (paths.isNotEmpty) {
-            _deliverUploadedPath(
-              paths.map(shellPath).join(' '),
-              toDraft: toDraft,
-            );
+          // 中间某个传失败了，已经传上去的几个附件照样保留（报错由外层显示）
+          if (uploaded.isNotEmpty) {
+            _deliverUploadedAttachments(uploaded, toDraft: toDraft);
           }
         }
       }
@@ -1470,13 +1584,25 @@ class _TerminalScreenState extends State<TerminalScreen>
     }
   }
 
-  /// 写入上传好的路径：发起或完成时草稿栏开着都进草稿（中途收起了就重新展开，免得落进看不见的输入框）。
-  void _deliverUploadedPath(String text, {required bool toDraft}) {
+  /// 交付已上传附件：发起或完成时草稿栏开着都收进草稿托盘（中途收起了就重新展开），
+  /// 不再把长路径裸塞进文本框；无草稿栏直输模式下仍直接粘贴短路径到 PTY。
+  void _deliverUploadedAttachments(
+    List<ComposerAttachment> items, {
+    required bool toDraft,
+  }) {
     if (toDraft || _draftVisible) {
-      if (!_draftVisible) setState(() => _draftOpen = true);
-      _insertPathIntoDraft(text);
+      setState(() {
+        if (!_draftVisible) _draftOpen = true;
+        _draftAttachments.addAll(items);
+      });
     } else {
-      _controller.paste(text);
+      final text = items
+          .map((a) => a.remotePath)
+          .whereType<String>()
+          .where((p) => p.isNotEmpty)
+          .map(shellPath)
+          .join(' ');
+      if (text.isNotEmpty) _controller.paste(text);
     }
   }
 
@@ -1530,7 +1656,18 @@ class _TerminalScreenState extends State<TerminalScreen>
       if (mounted) setState(() => _upload = null);
     }
     if (!mounted) return;
-    _deliverUploadedPath(path, toDraft: toDraft);
+    _deliverUploadedAttachments([
+      ComposerAttachment(
+        name: '',
+        bytes: bytes,
+        remotePath: path,
+        sizeBytes: bytes.length,
+        isImage: true,
+        refNumber: (toDraft || _draftVisible)
+            ? _nextDraftAttachmentRef()
+            : null,
+      ),
+    ], toDraft: toDraft);
   }
 
   /// 专用键和自定义键按程序当前的光标键模式编码，见 [cursorKeysApp]。
@@ -1556,10 +1693,14 @@ class _TerminalScreenState extends State<TerminalScreen>
     switch (clearKeyTarget(
       terminalFocused: _focus.hasFocus,
       draftVisible: _draftVisible,
-      draftHasText: _draftController.text.isNotEmpty,
+      draftHasText:
+          _draftController.text.isNotEmpty || _draftAttachments.isNotEmpty,
     )) {
       case ClearKeyTarget.draft:
         _draftController.clear();
+        if (_draftAttachments.isNotEmpty) {
+          setState(_draftAttachments.clear);
+        }
       case ClearKeyTarget.terminal:
         unawaited(_clearTerminalInput());
     }
@@ -2056,6 +2197,12 @@ class _TerminalScreenState extends State<TerminalScreen>
                         sending: _draftSending,
                         onSend: () => unawaited(_sendDraftToTerminal()),
                         onPasteOnly: () => unawaited(_pasteDraftToTerminal()),
+                        attachments: _draftAttachments,
+                        onRemoveAttachment: (index) => setState(
+                          () => _draftAttachments.removeAt(index),
+                        ),
+                        onTapAttachment: (index) =>
+                            unawaited(_onTapDraftAttachment(index)),
                         onCollapse: _draftPinned ? null : _collapseDraft,
                         onToggleKeyBar: dock.showExpandKeysInDraft
                             ? () => setState(
@@ -2101,7 +2248,9 @@ class _TerminalScreenState extends State<TerminalScreen>
                           ? _switchToDraftFromKeyBar
                           : null,
                       draftOpen: _draftOpen,
-                      hasDraft: _draftController.text.trim().isNotEmpty,
+                      hasDraft:
+                          _draftController.text.trim().isNotEmpty ||
+                          _draftAttachments.isNotEmpty,
                       voicePending: _voice.hasFailedRetry,
                       voiceActive: _voice.isBusy,
                       showKeyboard: !showDraft,

@@ -41,7 +41,7 @@ List<List<int>>? antigravityImageKeys(
     if (_agyImageExtension.hasMatch(path)) {
       keys.add(_bracketedPaste(shellPath(path)));
     } else {
-      links.add(path);
+      links.add(shellPath(path));
     }
   }
   if (keys.isEmpty) return null;

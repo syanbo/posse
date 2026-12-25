@@ -5722,5 +5722,47 @@
         "type": "String"
       }
     }
+  },
+  "composerRemoveAttachment": "Remove attachment",
+  "@composerRemoveAttachment": {
+    "description": "Tooltip and action label to remove an image or file from the composer attachment tray."
+  },
+  "composerAttachmentCount": "{count, plural, one {{count} attachment} other {{count} attachments}}",
+  "@composerAttachmentCount": {
+    "description": "Fallback label describing how many attachments are attached when sending without text.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerAttachmentPathLabel": "Saved on Mac",
+  "@composerAttachmentPathLabel": {
+    "description": "Section caption above the uploaded remote Mac path in the composer attachment preview sheet."
+  },
+  "composerAttachmentPendingPath": "Uploads to Mac when sent",
+  "@composerAttachmentPendingPath": {
+    "description": "Status line in the attachment preview sheet for a photo that will be uploaded upon sending."
+  },
+  "composerInsertRef": "Insert #{index}",
+  "@composerInsertRef": {
+    "description": "Action in the attachment preview sheet to insert a numbered reference like #1 into the composer text.",
+    "placeholders": {
+      "index": {
+        "type": "int"
+      }
+    }
+  },
+  "composerInsertPath": "Insert path into text",
+  "@composerInsertPath": {
+    "description": "Action in the attachment preview sheet to remove the tray item and insert its escaped Mac path at the text cursor."
+  },
+  "composerCopyPath": "Copy path",
+  "@composerCopyPath": {
+    "description": "Action in the attachment preview sheet to copy the remote Mac path to the phone clipboard."
+  },
+  "composerPathCopied": "Path copied",
+  "@composerPathCopied": {
+    "description": "Notice shown after copying an attachment’s remote Mac path."
   }
 }

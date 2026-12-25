@@ -52,6 +52,7 @@ class _Rpc implements PhoneRpc {
   /// 照 PhoneRpc.upload：换下来之后不接新的上传
   var draining = false;
   void Function()? onCommitted;
+  final sentTexts = <String>[];
 
   @override
   Future<RpcStream> subscribe(
@@ -79,6 +80,7 @@ class _Rpc implements PhoneRpc {
         await saveGate?.future;
         return {'value': '/tmp/photo.png'};
       case 'terminal.send':
+        sentTexts.add((params['text'] as String?) ?? '');
         return {
           'send': {
             'accepted': true,
@@ -143,7 +145,7 @@ void main() {
     FileSelectorPlatform.instance = savedSelector;
   });
 
-  testWidgets('a failure on the third file keeps the paths already uploaded', (
+  testWidgets('a failure on the third file keeps already uploaded files in tray', (
     tester,
   ) async {
     ImagePickerPlatform.instance = _Picker([_video(1), _video(2), _video(3)]);
@@ -158,8 +160,15 @@ void main() {
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pumpAndSettle();
     final field = tester.widget<TextField>(find.byType(TextField));
-    expect(field.controller!.text, contains('/tmp/up1.mov'));
-    expect(field.controller!.text, contains('/tmp/up2.mov'));
+    expect(field.controller!.text, isEmpty);
+    expect(find.byKey(const Key('composer-attachment-0')), findsOneWidget);
+    expect(find.byKey(const Key('composer-attachment-1')), findsOneWidget);
+    expect(find.byKey(const Key('composer-attachment-2')), findsNothing);
+    expect(find.text('clip1.mov'), findsOneWidget);
+    expect(find.text('clip2.mov'), findsOneWidget);
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    expect(rpc.sentTexts.last, '/tmp/up1.mov\n/tmp/up2.mov');
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -235,8 +244,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(UploadBar), findsNothing);
       final field = tester.widget<TextField>(find.byType(TextField));
-      expect(field.controller!.text, contains('/tmp/up1.mov'));
-      expect(field.controller!.text, contains('/tmp/up2.mov'));
+      expect(field.controller!.text, isEmpty);
+      expect(find.text('clip1.mov'), findsOneWidget);
+      expect(find.text('clip2.mov'), findsOneWidget);
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(rpc.sentTexts.last, contains('/tmp/up1.mov'));
+      expect(rpc.sentTexts.last, contains('/tmp/up2.mov'));
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -269,12 +283,14 @@ void main() {
         reason: 'the second file stayed on the draining connection',
       );
       final field = tester.widget<TextField>(find.byType(TextField));
-      expect(field.controller!.text, contains('/tmp/up1.mov'));
+      expect(field.controller!.text, isEmpty);
+      expect(find.text('clip1.mov'), findsOneWidget);
+      expect(find.text('clip2.mov'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );
 
-  testWidgets('picking multiple files from Files app uploads all and appends every path', (
+  testWidgets('picking multiple files from Files app uploads all into tray and sends paths on submit', (
     tester,
   ) async {
     final selector = _FileSelector([
@@ -303,7 +319,21 @@ void main() {
     expect(selector.openFilesCalls, 1);
     expect(rpc.started, 2);
     final field = tester.widget<TextField>(find.byType(TextField));
-    expect(field.controller!.text, '/tmp/up1.mov\n/tmp/up2.mov');
+    expect(field.controller!.text, isEmpty);
+    expect(find.text('report 1.pdf'), findsOneWidget);
+    expect(find.text('notes.txt'), findsOneWidget);
+
+    // 点托盘卡片弹出详情：插入引用 #1 后发送
+    await tester.tap(find.byKey(const Key('composer-attachment-0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('attachment-sheet-insert-ref')));
+    await tester.pumpAndSettle();
+    expect(field.controller!.text, '#1');
+
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    expect(rpc.sentTexts.last, '#1\n/tmp/up1.mov\n/tmp/up2.mov');
+    expect(find.byKey(const Key('composer-attachment-tray')), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 }

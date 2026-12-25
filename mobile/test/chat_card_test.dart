@@ -165,7 +165,7 @@ void main() {
         home: Scaffold(
           bottomNavigationBar: ChatComposer(
             controller: TextEditingController(),
-            images: const [],
+            attachments: const [],
             sending: false,
             connected: true,
             ended: false,
@@ -173,7 +173,7 @@ void main() {
             onChanged: (_) {},
             onSubmit: () {},
             onPickImage: () {},
-            onRemoveImage: (_) {},
+            onRemoveAttachment: (_) {},
             onPaste: () {},
             onContentInserted: (_) {},
           ),

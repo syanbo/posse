@@ -4016,4 +4016,37 @@ class AppLocalizationsZh extends AppLocalizations {
   String discReplyTo(String author, String summary) {
     return '回复 $author：$summary';
   }
+
+  @override
+  String get composerRemoveAttachment => '移除附件';
+
+  @override
+  String composerAttachmentCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个附件',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get composerAttachmentPathLabel => '电脑端路径';
+
+  @override
+  String get composerAttachmentPendingPath => '发送时自动上传到电脑';
+
+  @override
+  String composerInsertRef(int index) {
+    return '插入引用 #$index';
+  }
+
+  @override
+  String get composerInsertPath => '插入路径到正文';
+
+  @override
+  String get composerCopyPath => '复制路径';
+
+  @override
+  String get composerPathCopied => '已复制路径';
 }

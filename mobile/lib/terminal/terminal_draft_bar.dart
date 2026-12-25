@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../chat/composer_attachments.dart';
 import '../l10n/l10n.dart';
 import '../ui/theme.dart';
 import '../voice/voice_bar.dart';
@@ -70,6 +71,9 @@ class TerminalDraftBar extends StatefulWidget {
     required this.sending,
     required this.onSend,
     required this.onPasteOnly,
+    this.attachments = const [],
+    this.onRemoveAttachment,
+    this.onTapAttachment,
     this.onCollapse,
     this.onToggleKeyBar,
     this.keyBarOpen = false,
@@ -84,6 +88,9 @@ class TerminalDraftBar extends StatefulWidget {
   final bool sending;
   final VoidCallback onSend;
   final VoidCallback onPasteOnly;
+  final List<ComposerAttachment> attachments;
+  final ValueChanged<int>? onRemoveAttachment;
+  final ValueChanged<int>? onTapAttachment;
   final VoidCallback? onCollapse;
   final VoidCallback? onToggleKeyBar;
   final bool keyBarOpen;
@@ -157,10 +164,14 @@ class _TerminalDraftBarState extends State<TerminalDraftBar> {
     final voice = widget.voice;
     final text = widget.controller.text;
     final hasText = text.trim().isNotEmpty;
+    final hasAttachments = widget.attachments.isNotEmpty;
+    final hasContent = hasText || hasAttachments;
     final busyVoice = voice.isBusy;
-    final canAct = hasText && widget.canSend && !widget.sending && !busyVoice;
-    // 与「仅填入」的拦截用同一个判断：多行或含控制字符时先变淡，点了仍弹说明。
-    final pasteSafe = encodeSafeTerminalPaste(text) != null;
+    final canAct = hasContent && widget.canSend && !widget.sending && !busyVoice;
+    // 与「仅填入」的拦截用同一个判断：正文为空时只要有附件即可单行填入；有文字（含纯换行）则走安全校验。
+    final pasteSafe = text.isEmpty
+        ? hasAttachments
+        : encodeSafeTerminalPaste(text) != null;
     final focused = widget.focusNode.hasFocus;
 
     return Container(
@@ -189,108 +200,121 @@ class _TerminalDraftBarState extends State<TerminalDraftBar> {
                   ),
                 ),
                 padding: const EdgeInsets.all(4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (widget.onCollapse case final onCollapse?)
-                      ComposerIconButton(
-                        key: const Key('terminal-draft-collapse'),
-                        icon: Reicons.chevronDown,
-                        tooltip: l.terminalDraftHide,
-                        onPressed: busyVoice ? null : onCollapse,
-                      )
-                    else if (widget.onToggleKeyBar case final onToggleKeyBar?)
-                      ComposerIconButton(
-                        key: const Key('terminal-toggle-keybar'),
-                        icon: Reicons.command,
-                        tooltip: l.terminalToggleKeyBar,
-                        color: widget.keyBarOpen ? c.accent : null,
-                        onPressed: busyVoice ? null : onToggleKeyBar,
-                      )
-                    else
-                      const SizedBox(width: 4),
-                    Expanded(
-                      child: VoiceInlineField(
-                        controller: widget.controller,
-                        voice: voice,
-                        enabled: !widget.sending,
-                        padding: const EdgeInsets.all(6),
-                        child: TextField(
-                          key: const Key('terminal-draft-field'),
-                          controller: widget.controller,
-                          focusNode: widget.focusNode,
-                          minLines: 1,
-                          maxLines: 6,
-                          // 多行显示靠 maxLines 控制；keyboardType 用 text 配合 send，避免输入法强行把右下角覆写成换行
-                          keyboardType: TextInputType.text,
-                          textInputAction: TextInputAction.send,
-                          // 不可动态切换 enableInteractiveSelection：Flutter 在 didUpdateWidget 不会同步它到 iOS 原生层，
-                          // 空框获焦后锁死为 false 会导致键盘滑动移动光标失效；仅空框禁用放大镜以免干扰按住说话
-                          magnifierConfiguration: text.isEmpty
-                              ? TextMagnifierConfiguration.disabled
-                              : null,
-                          onEditingComplete: () =>
-                              widget.controller.clearComposing(),
-                          onSubmitted: (_) {
-                            if (canAct) widget.onSend();
-                          },
-                          // 草稿是要进终端的命令：iOS 的智能引号、破折号和自动更正会把 " -- 换成排版字符，命令直接坏掉
-                          autocorrect: false,
-                          smartQuotesType: SmartQuotesType.disabled,
-                          smartDashesType: SmartDashesType.disabled,
-                          style: TextStyle(
-                            fontSize: Fs.body,
-                            color: c.text,
-                            height: Lh.body,
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            filled: false,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            // 单行 21 + 6 + 6，不超过 34 的按钮：和内联语音态同高
-                            contentPadding: const EdgeInsets.all(6),
-                            hintText: l.terminalDraftHint,
-                            hintStyle: TextStyle(
-                              fontSize: Fs.body,
-                              color: c.faint,
+                    if (hasAttachments && widget.onRemoveAttachment != null)
+                      ComposerAttachmentTray(
+                        attachments: widget.attachments,
+                        enabled: !widget.sending && !busyVoice,
+                        onRemove: widget.onRemoveAttachment!,
+                        onTap: widget.onTapAttachment,
+                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (widget.onCollapse case final onCollapse?)
+                          ComposerIconButton(
+                            key: const Key('terminal-draft-collapse'),
+                            icon: Reicons.chevronDown,
+                            tooltip: l.terminalDraftHide,
+                            onPressed: busyVoice ? null : onCollapse,
+                          )
+                        else if (widget.onToggleKeyBar
+                            case final onToggleKeyBar?)
+                          ComposerIconButton(
+                            key: const Key('terminal-toggle-keybar'),
+                            icon: Reicons.command,
+                            tooltip: l.terminalToggleKeyBar,
+                            color: widget.keyBarOpen ? c.accent : null,
+                            onPressed: busyVoice ? null : onToggleKeyBar,
+                          )
+                        else
+                          const SizedBox(width: 4),
+                        Expanded(
+                          child: VoiceInlineField(
+                            controller: widget.controller,
+                            voice: voice,
+                            enabled: !widget.sending,
+                            padding: const EdgeInsets.all(6),
+                            child: TextField(
+                              key: const Key('terminal-draft-field'),
+                              controller: widget.controller,
+                              focusNode: widget.focusNode,
+                              minLines: 1,
+                              maxLines: 6,
+                              // 多行显示靠 maxLines 控制；keyboardType 用 text 配合 send，避免输入法强行把右下角覆写成换行
+                              keyboardType: TextInputType.text,
+                              textInputAction: TextInputAction.send,
+                              // 不可动态切换 enableInteractiveSelection：Flutter 在 didUpdateWidget 不会同步它到 iOS 原生层，
+                              // 空框获焦后锁死为 false 会导致键盘滑动移动光标失效；仅空框禁用放大镜以免干扰按住说话
+                              magnifierConfiguration: text.isEmpty
+                                  ? TextMagnifierConfiguration.disabled
+                                  : null,
+                              onEditingComplete: () =>
+                                  widget.controller.clearComposing(),
+                              onSubmitted: (_) {
+                                if (canAct) widget.onSend();
+                              },
+                              // 草稿是要进终端的命令：iOS 的智能引号、破折号和自动更正会把 " -- 换成排版字符，命令直接坏掉
+                              autocorrect: false,
+                              smartQuotesType: SmartQuotesType.disabled,
+                              smartDashesType: SmartDashesType.disabled,
+                              style: TextStyle(
+                                fontSize: Fs.body,
+                                color: c.text,
+                                height: Lh.body,
+                              ),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                filled: false,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                // 单行 21 + 6 + 6，不超过 34 的按钮：和内联语音态同高
+                                contentPadding: const EdgeInsets.all(6),
+                                hintText: l.terminalDraftHint,
+                                hintStyle: TextStyle(
+                                  fontSize: Fs.body,
+                                  color: c.faint,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                        if (busyVoice) VoiceInlineTrailing(controller: voice),
+                        if (!busyVoice)
+                          // 填入离发送隔一个麦克风：误触的后果是开始录音，不是执行命令
+                          ComposerIconButton(
+                            key: const Key('terminal-draft-paste'),
+                            icon: Reicons.input,
+                            tooltip: pasteSafe || !hasContent
+                                ? l.terminalDraftPaste
+                                : l.terminalDraftPasteUnsafe,
+                            onPressed: canAct ? widget.onPasteOnly : null,
+                            color: canAct && pasteSafe ? c.muted : c.faint,
+                          ),
+                        if (!busyVoice || voice.isHolding)
+                          VoiceMicButton(
+                            controller: voice,
+                            onPressed: widget.sending ? null : voice.start,
+                          ),
+                        if (!busyVoice) ...[
+                          const SizedBox(width: 4),
+                          ComposerSendButton(
+                            key: const Key('terminal-draft-send'),
+                            ready: canAct,
+                            busy: widget.sending,
+                            tooltip: l.terminalDraftSend,
+                            onPressed: widget.onSend,
+                            onLongPress: () => insertComposerNewline(
+                              widget.controller,
+                              focusNode: widget.focusNode,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    if (busyVoice) VoiceInlineTrailing(controller: voice),
-                    if (!busyVoice)
-                      // 填入离发送隔一个麦克风：误触的后果是开始录音，不是执行命令
-                      ComposerIconButton(
-                        key: const Key('terminal-draft-paste'),
-                        icon: Reicons.input,
-                        tooltip: pasteSafe || !hasText
-                            ? l.terminalDraftPaste
-                            : l.terminalDraftPasteUnsafe,
-                        onPressed: canAct ? widget.onPasteOnly : null,
-                        color: canAct && pasteSafe ? c.muted : c.faint,
-                      ),
-                    if (!busyVoice || voice.isHolding)
-                      VoiceMicButton(
-                        controller: voice,
-                        onPressed: widget.sending ? null : voice.start,
-                      ),
-                    if (!busyVoice) ...[
-                      const SizedBox(width: 4),
-                      ComposerSendButton(
-                        key: const Key('terminal-draft-send'),
-                        ready: canAct,
-                        busy: widget.sending,
-                        tooltip: l.terminalDraftSend,
-                        onPressed: widget.onSend,
-                        onLongPress: () => insertComposerNewline(
-                          widget.controller,
-                          focusNode: widget.focusNode,
-                        ),
-                      ),
-                    ],
                   ],
                 ),
               ),

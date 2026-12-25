@@ -113,7 +113,9 @@ class EchoBubble extends StatelessWidget {
             const SizedBox(height: 6),
             if (echo.images > 0)
               Text(
-                context.l10n.chatImageCount(echo.images),
+                echo.allImages
+                    ? context.l10n.chatImageCount(echo.images)
+                    : context.l10n.composerAttachmentCount(echo.images),
                 style: TextStyle(fontSize: Fs.small, color: muted),
               ),
             if (echo.text.isNotEmpty)

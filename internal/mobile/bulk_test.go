@@ -8,8 +8,8 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -112,7 +112,7 @@ func TestBulkFrames(t *testing.T) {
 		t.Fatalf("overflowed upload committed: %v", m)
 	}
 
-	// 带文件名的（视频、文件）放进新的临时目录、用原名；名字里的目录去掉
+	// 带文件名的（视频、文件）放进 home/t/<短ID> 子目录、用原名；名字里的目录去掉
 	video := append([]byte("\x00\x00\x00\x14ftypqt  "), data...)
 	start = result(t, p.next(p.call("clipboard.startImageUpload", map[string]any{"expectedBytes": len(video), "name": "../录屏 1.mov"})))
 	up = uint32(start["blob"].(float64))
@@ -121,12 +121,101 @@ func TestBulkFrames(t *testing.T) {
 	}
 	m = p.next(p.call("clipboard.commitImageUpload", map[string]any{"uploadId": start["uploadId"]}))
 	path, _ = m["result"].(string)
-	if filepath.Base(path) != "录屏 1.mov" || !strings.HasPrefix(filepath.Base(filepath.Dir(path)), "posse-mobile-") {
-		t.Fatalf("named upload %v", m)
+	shortID := filepath.Base(filepath.Dir(path))
+	parentName := filepath.Base(filepath.Dir(filepath.Dir(path)))
+	if filepath.Base(path) != "录屏 1.mov" || parentName != uploadSubdirName || len(shortID) < 4 || len(shortID) > 8 {
+		t.Fatalf("named upload %v (dir=%q parent=%q)", m, shortID, parentName)
 	}
 	defer os.RemoveAll(filepath.Dir(path))
 	if saved, _ := os.ReadFile(path); !bytes.Equal(saved, video) {
 		t.Fatal("saved video differs")
+	}
+}
+
+func TestShortUploadDirAndPrune(t *testing.T) {
+	home := t.TempDir()
+	srv := &Server{home: home}
+	root, err := srv.uploadDir()
+	if err != nil {
+		t.Fatalf("uploadDir: %v", err)
+	}
+	if root != filepath.Join(home, uploadSubdirName) {
+		t.Fatalf("root = %q", root)
+	}
+	if fi, err := os.Stat(root); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("dir perm = %v err=%v", fi.Mode().Perm(), err)
+	}
+
+	// 未命名图片落盘到短文件名
+	imgPath, err := saveImageBytes(root, []byte{0xff, 0xd8, 0xff, 0xe0})
+	if err != nil {
+		t.Fatalf("saveImageBytes: %v", err)
+	}
+	if filepath.Dir(imgPath) != root || filepath.Ext(imgPath) != ".jpg" || len(filepath.Base(imgPath)) != 10 {
+		t.Fatalf("unexpected short image path: %q", imgPath)
+	}
+
+	// 过期文件与子目录应被清理，新文件保留
+	now := time.Now()
+	oldFile := filepath.Join(root, "old123.png")
+	if err := os.WriteFile(oldFile, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldDir := filepath.Join(root, "a1b2")
+	if err := os.Mkdir(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "a.pdf"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expiredAt := now.Add(-25 * time.Hour)
+	_ = os.Chtimes(oldFile, expiredAt, expiredAt)
+	_ = os.Chtimes(oldDir, expiredAt, expiredAt)
+
+	pruneExpiredUploads(root, now, uploadRetention)
+
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Fatalf("oldFile still exists: %v", err)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("oldDir still exists: %v", err)
+	}
+	if _, err := os.Stat(imgPath); err != nil {
+		t.Fatalf("fresh image pruned unexpectedly: %v", err)
+	}
+	if fi, err := os.Stat(imgPath); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("image file perm = %v err=%v", fi.Mode().Perm(), err)
+	}
+
+	// 过期符号链接不得删掉外部目标文件
+	outside := t.TempDir()
+	target := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(root, "extlink")
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	pruneExpiredUploads(root, now.Add(48*time.Hour), uploadRetention)
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("symlink target was deleted: %v", err)
+	}
+
+	// home/t 为符号链接或普通文件时 uploadDir 必须拒绝
+	symHome := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(symHome, uploadSubdirName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Server{home: symHome}).uploadDir(); err == nil {
+		t.Fatal("uploadDir accepted symlink")
+	}
+	fileHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fileHome, uploadSubdirName), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Server{home: fileHome}).uploadDir(); err == nil {
+		t.Fatal("uploadDir accepted regular file")
 	}
 }
 

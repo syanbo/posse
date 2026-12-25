@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart' show openFiles;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:scrollview_observer/scrollview_observer.dart';
 
@@ -27,6 +27,7 @@ import '../ui/widgets.dart';
 import 'bubbles.dart';
 import 'cards.dart';
 import 'composer.dart';
+import 'composer_attachments.dart';
 import 'draft.dart';
 import 'echo.dart';
 import 'session_bar.dart';
@@ -60,7 +61,7 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-typedef _InputDraft = ({String caption, List<Uint8List> images});
+typedef _InputDraft = ({String caption, List<ComposerAttachment> attachments});
 
 class _ChatScreenState extends State<ChatScreen> {
   var _window = ChatWindow();
@@ -106,8 +107,14 @@ class _ChatScreenState extends State<ChatScreen> {
   /// 正在跑的附加次数：上一次还在传时又选了一次，先传完的那次不收起进度条
   var _attachRuns = 0;
 
-  /// 选好、还没发出去的图片。发出去时按顺序存到电脑的临时目录，再把路径写进终端。
-  final _pending = <Uint8List>[];
+  /// 托盘里的待发附件（未上传的相册图片或已上传的文件/视频）。
+  final _attachments = <ComposerAttachment>[];
+  var _attachmentSeq = 0;
+
+  int _nextAttachmentRef() {
+    if (_attachments.isEmpty) _attachmentSeq = 0;
+    return ++_attachmentSeq;
+  }
 
   /// 已经传到电脑上的图片和路径。发送失败后重发不再传一遍。
   final _uploaded = <Uint8List, String>{};
@@ -250,7 +257,7 @@ class _ChatScreenState extends State<ChatScreen> {
       );
       _inputDrafts[origin] = (
         caption: merged.text,
-        images: prev?.images ?? const [],
+        attachments: prev?.attachments ?? const [],
       );
       _retryRequestIds.remove(origin);
       return;
@@ -489,21 +496,28 @@ class _ChatScreenState extends State<ChatScreen> {
     _openGen++;
     _sessionEpoch++;
     _subscribedSession = null;
-    final sending = _submissions[previous]?.images;
-    final unsentImages = [
-      for (final image in _pending)
-        if (!(sending?.contains(image) ?? false)) image,
+    final sending = _submissions[previous]?.attachments;
+    final unsentAttachments = [
+      for (final item in _attachments)
+        if (!(sending?.contains(item) ?? false)) item,
     ];
-    if (_input.text.isNotEmpty || unsentImages.isNotEmpty) {
-      _inputDrafts[previous] = (caption: _input.text, images: unsentImages);
+    if (_input.text.isNotEmpty || unsentAttachments.isNotEmpty) {
+      _inputDrafts[previous] = (
+        caption: _input.text,
+        attachments: unsentAttachments,
+      );
     }
     final saved = _inputDrafts.remove(_session);
     _setInputProgrammatically(() {
       _input.text = saved?.caption ?? '';
     });
-    _pending
+    _attachments
       ..clear()
-      ..addAll(saved?.images ?? const []);
+      ..addAll(saved?.attachments ?? const []);
+    _attachmentSeq = _attachments.fold<int>(
+      0,
+      (m, a) => (a.refNumber ?? 0) > m ? a.refNumber! : m,
+    );
     _uploaded.clear();
     _window = ChatWindow();
     _echoes = LocalEchoes();
@@ -612,62 +626,104 @@ class _ChatScreenState extends State<ChatScreen> {
     return '${tab.terminalId}\x00${tab.sessionId ?? ''}\x00$text\x00$keySig';
   }
 
-  void _addImages(List<Uint8List> images) {
+  int get _imageCount =>
+      _attachments.where((a) => a.isImage && a.bytes != null).length;
+
+  void _addImages(List<Uint8List> images, {List<String>? names}) {
     if (!mounted || images.isEmpty) return;
     _retryRequestIds.remove(_session);
-    final room = maxChatImages - _pending.length;
-    setState(() => _pending.addAll(images.take(room)));
+    final room = maxChatImages - _imageCount;
+    if (room > 0) {
+      final take = images.length < room ? images.length : room;
+      setState(() {
+        for (var i = 0; i < take; i++) {
+          final bytes = images[i];
+          final name = names != null && i < names.length ? names[i] : '';
+          _attachments.add(
+            ComposerAttachment(
+              name: name,
+              bytes: bytes,
+              sizeBytes: bytes.length,
+              isImage: true,
+              refNumber: _nextAttachmentRef(),
+            ),
+          );
+        }
+      });
+    }
     if (images.length > room) {
       _flash(context.l10n.chatImageLimit(maxChatImages));
     }
   }
 
-  /// 视频和「文件」里的选了就传到电脑上，路径一个一行接在输入框后面，和图片的路径一样交给 agent 去读。
-  /// 照片不走这里：先在输入框上面预览，发送时才传。
+  /// 视频和「文件」里的选了就传到电脑上，传完放进输入胶囊顶部托盘，不再把长路径直接塞进正文；
+  /// 发送时再按托盘顺序拼装路径交给 agent。相册照片仍先预览、发送时再传。
   Future<void> _attachFiles(List<XFile> files) async {
     if (files.isEmpty || _rpc == null) return;
     final epoch = _sessionEpoch;
-    final paths = <String>[];
+    final origin = _session;
+    final uploaded = <ComposerAttachment>[];
+    var previewBudget =
+        maxTrayPreviewBytes - trayPreviewBytes(_attachments);
     _attachRuns++;
     try {
       for (final (i, file) in files.indexed) {
         if (!_isCurrent(epoch)) return;
         setState(() => _attach = (i, files.length, 0));
-        paths.add(
-          // 每份开始时取当前连接：选了几份、传第一份时换了连接，后面的走新连接
-          await uploadOnCurrent(
-            () => _isCurrent(epoch) ? _rpc : null,
-            (rpc) => uploadFile(
-              rpc,
-              file,
-              onProgress: (done) {
-                if (_isCurrent(epoch)) {
-                  setState(() => _attach = (i, files.length, done));
-                }
-              },
-            ),
+        final path =
+            // 每份开始时取当前连接：选了几份、传第一份时换了连接，后面的走新连接
+            await uploadOnCurrent(
+              () => _isCurrent(epoch) ? _rpc : null,
+              (rpc) => uploadFile(
+                rpc,
+                file,
+                onProgress: (done) {
+                  if (_isCurrent(epoch)) {
+                    setState(() => _attach = (i, files.length, done));
+                  }
+                },
+              ),
+            );
+        if (!mounted) return;
+        final displayName = uploadName(file.name);
+        final isImg = isImageFile(displayName);
+        final preview = isImg && _isCurrent(epoch)
+            ? await readImagePreviewBytes(file, remainingBudget: previewBudget)
+            : null;
+        if (preview != null) previewBudget -= preview.length;
+        int? sizeBytes;
+        try {
+          sizeBytes = await file.length();
+        } catch (_) {}
+        uploaded.add(
+          ComposerAttachment(
+            name: displayName,
+            bytes: preview,
+            remotePath: path,
+            sizeBytes: sizeBytes,
+            isImage: isImg,
+            refNumber: _isCurrent(epoch) ? _nextAttachmentRef() : null,
           ),
         );
       }
     } finally {
-      // 中间某个传失败了，已经传上去的几个照样接进输入框（报错由调用方显示）
+      // 中间某个传失败了，已经传上去的几个照样保留；若中途切了会话，写回原会话草稿避免静默丢附件
       if (_isCurrent(epoch)) {
         _attachRuns--;
         if (_attachRuns == 0) setState(() => _attach = null);
-        _appendPaths(paths);
+        if (uploaded.isNotEmpty) {
+          _retryRequestIds.remove(_session);
+          setState(() => _attachments.addAll(uploaded));
+        }
+      } else if (mounted && uploaded.isNotEmpty) {
+        final prev = _inputDrafts[origin];
+        _inputDrafts[origin] = (
+          caption: prev?.caption ?? '',
+          attachments: [...?prev?.attachments, ...uploaded],
+        );
+        _retryRequestIds.remove(origin);
       }
     }
-  }
-
-  void _appendPaths(List<String> paths) {
-    if (paths.isEmpty) return;
-    final text = _input.text;
-    final lines = paths.map(shellPath).join('\n');
-    _input.text = text.isEmpty || text.endsWith('\n')
-        ? '$text$lines'
-        : '$text\n$lines';
-    _input.selection = TextSelection.collapsed(offset: _input.text.length);
-    setState(() {});
   }
 
   void _insertText(String text) {
@@ -681,6 +737,64 @@ class _ChatScreenState extends State<ChatScreen> {
       selection: TextSelection.collapsed(offset: start + text.length),
     );
     setState(() {});
+  }
+
+  void _insertSpacedToken(String token) {
+    final sel = _input.selection;
+    final merged = insertPathDraft(
+      current: _input.text,
+      start: sel.isValid ? sel.start : _input.text.length,
+      end: sel.isValid ? sel.end : _input.text.length,
+      path: token,
+    );
+    _input.value = TextEditingValue(
+      text: merged.text,
+      selection: TextSelection.collapsed(offset: merged.cursor),
+    );
+    setState(() {});
+  }
+
+  Future<void> _onTapAttachment(int index) async {
+    if (index < 0 || index >= _attachments.length || _sending) return;
+    final epoch = _sessionEpoch;
+    final item = _attachments[index];
+    final action = await showComposerAttachmentSheet(
+      context,
+      attachment: item,
+      index: index,
+    );
+    if (!mounted || action == null) return;
+    if (action == ComposerAttachmentAction.copyPath) {
+      final path = item.remotePath;
+      if (path == null || path.isEmpty) return;
+      await Clipboard.setData(ClipboardData(text: path));
+      if (mounted) _flash(context.l10n.composerPathCopied);
+      return;
+    }
+    if (!_isCurrent(epoch) || _sending || _ended || !tab.eligible) return;
+    final liveIndex = _attachments.indexOf(item);
+    if (liveIndex < 0) return;
+    switch (action) {
+      case ComposerAttachmentAction.insertRef:
+        _insertSpacedToken('#${item.resolvedRef(liveIndex)}');
+      case ComposerAttachmentAction.insertPath:
+        final path = item.remotePath;
+        if (path == null || path.isEmpty) return;
+        setState(() {
+          _retryRequestIds.remove(_session);
+          final removed = _attachments.removeAt(liveIndex);
+          if (removed.bytes != null) _uploaded.remove(removed.bytes);
+        });
+        _insertSpacedToken(shellPath(path));
+      case ComposerAttachmentAction.remove:
+        setState(() {
+          _retryRequestIds.remove(_session);
+          final removed = _attachments.removeAt(liveIndex);
+          if (removed.bytes != null) _uploaded.remove(removed.bytes);
+        });
+      case ComposerAttachmentAction.copyPath:
+        break;
+    }
   }
 
   /// 文字插进输入框，图片加进待发列表。两边都没有就告诉用户。
@@ -726,16 +840,25 @@ class _ChatScreenState extends State<ChatScreen> {
         case ImageAsk.gallery:
           final picked = await pickGalleryMedia();
           final images = <Uint8List>[];
+          final imageNames = <String>[];
           final others = <XFile>[];
+          final room = (maxChatImages - _imageCount).clamp(0, maxChatImages);
+          var overflowImages = false;
           for (final file in picked) {
             if (isImageFile(file.name)) {
-              images.add(await file.readAsBytes());
+              if (images.length < room) {
+                images.add(await file.readAsBytes());
+                imageNames.add(uploadName(file.name));
+              } else {
+                overflowImages = true;
+              }
             } else {
               others.add(file);
             }
           }
           if (_isCurrent(epoch)) {
-            _addImages(images);
+            _addImages(images, names: imageNames);
+            if (overflowImages) _flash(l.chatImageLimit(maxChatImages));
             await _attachFiles(others);
           }
         case ImageAsk.camera:
@@ -752,66 +875,84 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  /// 有图就按顺序全部上传，等图片和说明都写入后提交。任何一张上传失败，恢复原草稿。
+  /// 有未上传图片就按顺序上传，等所有附件路径就绪后随正文提交。任何一张上传失败，恢复原草稿。
   Future<void> _submit() async {
     final current = _rpc;
-    final images = List<Uint8List>.from(_pending);
+    final attachments = List<ComposerAttachment>.from(_attachments);
     final caption = _input.text;
     if (current == null || _sending || !tab.eligible || _ended) return;
-    if (caption.trim().isEmpty && images.isEmpty) return;
+    if (caption.trim().isEmpty && attachments.isEmpty) return;
     final session = _session;
     final epoch = _sessionEpoch;
     final l = context.l10n;
+    final pendingImages = [
+      for (final a in attachments)
+        if (a.remotePath == null && a.bytes != null) a,
+    ];
     // 斜杠命令 agent 不记成用户消息，等不到对应的那条，不先画
     // 自己发的话无条件回到底部，不设保持位置：它晚一帧生效，会把刚贴底的画面拉回去
-    final echo = caption.trimLeft().startsWith('/') && images.isEmpty
+    final echo = caption.trimLeft().startsWith('/') && attachments.isEmpty
         ? null
-        : _echoes.add(caption.trim(), images: images.length);
+        : _echoes.add(
+            caption.trim(),
+            images: attachments.length,
+            allImages: attachments.every((a) => a.isImage),
+          );
     _stick = true;
     setState(() {
       _sending = true;
-      _submissions[session] = (caption: caption, images: images);
+      _submissions[session] = (caption: caption, attachments: attachments);
       // 输入框马上清空，话先画在对话末尾；没发出去再放回来
       _setInputProgrammatically(_input.clear);
-      if (images.isNotEmpty) _upload = (0, images.length, 0);
+      if (pendingImages.isNotEmpty) _upload = (0, pendingImages.length, 0);
     });
     _jumpToLatest();
     var accepted = false;
     try {
       var text = caption;
       List<List<int>>? keys;
-      if (images.isNotEmpty) {
+      if (attachments.isNotEmpty) {
+        var uploadIndex = 0;
         final paths = <String>[];
-        for (final (i, image) in images.indexed) {
+        for (final item in attachments) {
           if (!_isCurrent(epoch)) return;
-          setState(() => _upload = (i, images.length, 0));
-          final path =
-              _uploaded[image] ??
-              await uploadOnCurrent(
-                () => _isCurrent(epoch) ? _rpc : null,
-                (rpc) => uploadImage(
-                  rpc,
-                  image,
-                  onProgress: (done) {
-                    if (_isCurrent(epoch)) {
-                      setState(() => _upload = (i, images.length, done));
-                    }
-                  },
-                ),
-              );
-          if (!_isCurrent(epoch)) return;
-          _uploaded[image] = path;
-          paths.add(path);
+          var path = item.remotePath;
+          if (path == null && item.bytes != null) {
+            final idx = uploadIndex++;
+            setState(() => _upload = (idx, pendingImages.length, 0));
+            path =
+                _uploaded[item.bytes!] ??
+                await uploadOnCurrent(
+                  () => _isCurrent(epoch) ? _rpc : null,
+                  (rpc) => uploadImage(
+                    rpc,
+                    item.bytes!,
+                    onProgress: (done) {
+                      if (_isCurrent(epoch)) {
+                        setState(() => _upload = (idx, pendingImages.length, done));
+                      }
+                    },
+                  ),
+                );
+            if (!_isCurrent(epoch)) return;
+            _uploaded[item.bytes!] = path;
+            item.remotePath = path;
+          }
+          if (path != null && path.isNotEmpty) paths.add(path);
         }
         setState(() => _upload = null);
         if (tab.agent == 'antigravity') {
           keys = antigravityImageKeys(
             caption,
             paths,
-            imageOnlyCaption: l.chatImageCount(images.length),
+            imageOnlyCaption: attachments.every((a) => a.isImage)
+                ? l.chatImageCount(attachments.length)
+                : l.composerAttachmentCount(attachments.length),
           );
         }
-        if (keys == null) text = imageMessage(caption, paths);
+        if (keys == null) {
+          text = imageMessage(caption, paths.map(shellPath).toList());
+        }
       }
       final sig = _submissionSignature(text, keys);
       final prevRetry = _retryRequestIds[session];
@@ -853,32 +994,32 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!accepted) {
       // 失败时把发送内容还给原会话；它可能已经有一份新草稿。
       final draft = active
-          ? (caption: _input.text, images: _pending)
+          ? (caption: _input.text, attachments: _attachments)
           : _inputDrafts[session];
       final restored = (
         caption: [
           sent.caption,
           draft?.caption ?? '',
         ].where((text) => text.isNotEmpty).join('\n'),
-        images: {...sent.images, ...?draft?.images}.toList(),
+        attachments: {...sent.attachments, ...?draft?.attachments}.toList(),
       );
       if (active) {
         if (echo != null) _echoes.remove(echo);
         _setInputProgrammatically(() {
           _input.text = restored.caption;
         });
-        _pending
+        _attachments
           ..clear()
-          ..addAll(restored.images);
+          ..addAll(restored.attachments);
       } else {
         _inputDrafts[session] = restored;
       }
     }
     if (before != null) {
       if (accepted) {
-        _pending.removeWhere(sent.images.contains);
-        for (final image in sent.images) {
-          _uploaded.remove(image);
+        _attachments.removeWhere(sent.attachments.contains);
+        for (final item in sent.attachments) {
+          if (item.bytes != null) _uploaded.remove(item.bytes);
         }
       }
       _sending = false;
@@ -1177,7 +1318,7 @@ class _ChatScreenState extends State<ChatScreen> {
             if (tab.eligible || _ended)
               ChatComposer(
                 controller: _input,
-                images: _pending,
+                attachments: _attachments,
                 sending: _sending,
                 connected: _rpc != null,
                 ended: _ended,
@@ -1187,10 +1328,12 @@ class _ChatScreenState extends State<ChatScreen> {
                 onChanged: (_) => setState(() {}),
                 onSubmit: _submit,
                 onPickImage: _pickImage,
-                onRemoveImage: (index) => setState(() {
+                onRemoveAttachment: (index) => setState(() {
                   _retryRequestIds.remove(_session);
-                  _uploaded.remove(_pending.removeAt(index));
+                  final removed = _attachments.removeAt(index);
+                  if (removed.bytes != null) _uploaded.remove(removed.bytes);
                 }),
+                onTapAttachment: (index) => unawaited(_onTapAttachment(index)),
                 onPaste: () => unawaited(_pasteClipboard()),
                 onContentInserted: _onContentInserted,
                 voice: _voice,

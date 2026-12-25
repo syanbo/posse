@@ -4207,4 +4207,38 @@ class AppLocalizationsEn extends AppLocalizations {
   String discReplyTo(String author, String summary) {
     return 'Reply to $author: $summary';
   }
+
+  @override
+  String get composerRemoveAttachment => 'Remove attachment';
+
+  @override
+  String composerAttachmentCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count attachments',
+      one: '$count attachment',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get composerAttachmentPathLabel => 'Saved on Mac';
+
+  @override
+  String get composerAttachmentPendingPath => 'Uploads to Mac when sent';
+
+  @override
+  String composerInsertRef(int index) {
+    return 'Insert #$index';
+  }
+
+  @override
+  String get composerInsertPath => 'Insert path into text';
+
+  @override
+  String get composerCopyPath => 'Copy path';
+
+  @override
+  String get composerPathCopied => 'Path copied';
 }

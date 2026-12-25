@@ -7225,6 +7225,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Reply to {author}: {summary}'**
   String discReplyTo(String author, String summary);
+
+  /// Tooltip and action label to remove an image or file from the composer attachment tray.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove attachment'**
+  String get composerRemoveAttachment;
+
+  /// Fallback label describing how many attachments are attached when sending without text.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one {{count} attachment} other {{count} attachments}}'**
+  String composerAttachmentCount(int count);
+
+  /// Section caption above the uploaded remote Mac path in the composer attachment preview sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved on Mac'**
+  String get composerAttachmentPathLabel;
+
+  /// Status line in the attachment preview sheet for a photo that will be uploaded upon sending.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploads to Mac when sent'**
+  String get composerAttachmentPendingPath;
+
+  /// Action in the attachment preview sheet to insert a numbered reference like #1 into the composer text.
+  ///
+  /// In en, this message translates to:
+  /// **'Insert #{index}'**
+  String composerInsertRef(int index);
+
+  /// Action in the attachment preview sheet to remove the tray item and insert its escaped Mac path at the text cursor.
+  ///
+  /// In en, this message translates to:
+  /// **'Insert path into text'**
+  String get composerInsertPath;
+
+  /// Action in the attachment preview sheet to copy the remote Mac path to the phone clipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy path'**
+  String get composerCopyPath;
+
+  /// Notice shown after copying an attachment’s remote Mac path.
+  ///
+  /// In en, this message translates to:
+  /// **'Path copied'**
+  String get composerPathCopied;
 }
 
 class _AppLocalizationsDelegate
