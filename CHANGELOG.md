@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.0
+
+- 升级定时任务编排与分享能力：支持拖拽排序、双栏布局与全链路调度状态同步；定时任务分享支持自包含技能脚本打包、路径重写与导入源码审查；机器人侧栏定时任务子行改用定时图标并隐藏 `[Schedule]` 前缀。
+- 统一四端停止与核心执行稳定性：收敛桌面、手机、CLI 与飞书停止入口，支持原生会话单 `Esc` 软停与代次防误杀，修复权限收紧软停逃逸、停单级联取消托管子任务、执行阻塞事务竞争及过期成员绑定误标阻塞；角色记忆追加改走服务端去重模式并在不可读或超限时拒绝覆写；修复飞书发信人识别、回合展示与个人分身入站重试，补齐 PTY 耗尽中英文提示并在 `daemon status` 展示用量与上限。
+- 升级隐私屏保与桌面操作体验：隐私屏保收敛为纯密码解锁并支持穿透态实体键鼠唤醒；支持 macOS `NSFilePromiseReceiver` 异步文件承诺拖入（可直接从相册、微信等应用拖入文件）并修复多文件竞态与重复拖入问题；终端选中文本右键新增「填入终端」与「直接发送」，分隔线拖拽把手增加中点双向展开悬停动画，修复固定会话预览恢复焦点回退、套餐用量浮层刷新卡死与常用片段多余悬停提示。
+- 配合手机端 `0.2.0` 升级移动端协作与连接安全：手机端首页机器人列表同步对齐桌面端平铺可折叠子树并聚合运行中任务终端，讨论附件支持断点续传、活跃续期与断连无损续发；补齐手机端讨论/机器人记忆 RPC 白名单并加固 WS 与 QUIC 监听入口的 Origin 校验、认证前读上限与并发限流；修复官方 iOS 真机 Runner 状态同步并改为按需热插拔音频采集。
+
+### English
+
+- Upgraded Scheduled Tasks and sharing: added drag-and-drop reordering, split two-column layout, and end-to-end schedule state sync; schedule sharing now bundles self-contained skill scripts with path rewriting and pre-import source review; scheduled task sub-rows in the bot sidebar now use a schedule icon with the `[Schedule]` prefix stripped.
+- Unified cross-platform stop handling and execution reliability: consolidated desktop, mobile, CLI, and Feishu stop flows with single-`Esc` soft stop and generation guards, fixing permission-tightening soft-stop escapes, managed subtask cancellation on stop, execution-blocking transaction races, and stale member-binding mis-blocking; switched bot memory appends to server-side deduplication with read-failure/size guards; fixed Feishu sender attribution, turn display, and user-persona inbound retries, and added localized PTY exhaustion errors with usage/limit reporting in `daemon status`.
+- Improved privacy screensaver and desktop interactions: simplified privacy screensaver unlock to password-only with physical keyboard/mouse passthrough wake; added macOS `NSFilePromiseReceiver` async file-promise drag-and-drop with multi-file and duplicate-drop fixes; added "Insert into terminal" and "Send directly" to terminal selection context menus, centered hover expansion on splitter handles, and fixed focus restore from parked previews, quota popover refresh stalls, and noisy snippet tooltips.
+- Paired with mobile `0.2.0` for mobile collaboration and transport hardening: aligned the mobile Home bots list with the flat collapsible tree and running bot-task aggregation, added resumable discussion attachment uploads with active renewal and disconnect recovery, completed the mobile discussion/bot-memory RPC allowlist, and hardened mobile WS/QUIC listeners with Origin checks, pre-auth read caps, and unauthenticated concurrency limits; fixed physical iOS Runner status sync and switched audio capture to on-demand hot-plug.
+
 ## 0.1.99
 
 - 重构飞书权限模型、审批收件箱与多用户隔离：配置升级至 v5（支持自动备份、双算校验迁移与高版本只读防覆盖），支持专属审批群收件箱（`--approval-chat`，硬阻断入站触发并持久化审批来源与操作人）、四元组「本轮允许（`allow_round`）」放行同轮非高危调用，以及按群启动权限上限（`--max-permission`）与主人免审开关（`--owner-bypass`）；新增外部同事单聊隔离（`--ext-dm-*`，独立角色与物理工作区校验、并发与每小时配额持久化限流、移除白名单即时吊销在途任务与终端），并在常驻进程侧通过内核 `peer-PID` 白名单隔离外部轮次与托管子任务信任级别，收紧只读模式对敏感凭据目录（`~/.ssh`、`~/.posse`、本地 Agent 会话记录与祖先搜索路径）及 `lark-cli --as user` 隐私域的拦截。
