@@ -28,6 +28,8 @@
 | [011](./011-desk-viewer-close-sync-once-deadlock-and-topbar-flicker.md) | 远程桌面观看窗 sync.Once 关窗重入死锁与顶栏每秒闪烁 | P0 | 2026-12-17 | `internal/app` | `desk_viewer_test.go` |
 | [012](./012-virtual-display-exit-and-mobile-pip-handoff-race.md) | 虚拟屏退出竞态、移窗结果丢失与移动端全屏/小窗交接错乱 | P1 | 2026-12-21 | `internal/daemon`, `internal/desk`, `mobile/lib/desk` | `vdisplay_test.go`, `desk_pip_test.dart` |
 | [013](./013-flutter-tester-orphan-oom-from-parent-only-timeout.md) | 用外层超时包装杀 flutter test 遗留孤儿 flutter_tester 失控涨内存 | P1 | 2026-12-23 | `mobile/`, 测试基建 | `AGENTS.md` |
+| [014](./014-permission-tighten-applypending-soft-stop-escape.md) | 权限收紧置 ApplyPending 被静默丢弃与软停保活旧 skip 进程 | P0 | 2026-12-25 | `internal/daemon`, `internal/store` | `discussion_stop_test.go` |
+| [015](./015-macos-file-promise-duplicate-urilist-panic.md) | macOS 文件承诺含 public.url 触发重复 URIList 主线程 panic | P0 | 2026-12-25 | `third_party/mygo/internal/darwin` | `posse_drop_promise_test.go` |
 
 ## 新篇模板
 
