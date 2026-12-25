@@ -144,20 +144,20 @@ func (a *app) loadMemory() {
 			defer qcancel()
 			res, err := r.client.DaemonMemory(qctx, expanded)
 			selfKB := int64(procmem.Footprint(os.Getpid()) >> 10)
-			// 用 a.updateScoped(a.markMemoryDirty, ...) 而非 r.update：连接换代时也必须清掉 poll.busy，且仅刷新内存域。
-			a.updateScoped(a.markMemoryDirty, func() {
+			// 用 a.updateScoped(nil, ...) 而非 r.update：连接换代时也必须清掉 poll.busy，
+			// 仅在同代且浮窗仍打开时更新状态并推进 memSig。
+			a.updateScoped(nil, func() {
 				m := &a.mem
 				if m.loadGen != gen {
 					return
 				}
 				m.cancel = nil
 				m.poll.done()
-				if ctx.Err() != nil || !r.current() {
+				if ctx.Err() != nil || !r.current() || !m.open {
 					return
 				}
-				if owner := a.windowOwner(); owner != nil {
-					owner.selfKB = selfKB
-				}
+				defer a.markMemoryDirty()
+				a.setSelfKB(selfKB)
 				if err != nil {
 					var re *rpc.Error
 					if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
@@ -209,6 +209,8 @@ func (a *app) loadMemory() {
 	}
 	// 进程明细要逐个读 argv，只给展开了的终端算
 	expanded := maps.Clone(a.mem.expanded)
+	a.mem.loadGen++
+	gen := a.mem.loadGen
 	go func() {
 		rows := []memWorkspace{} // 非 nil：nil 表示还没统计完
 		var total int64
@@ -229,10 +231,16 @@ func (a *app) loadMemory() {
 		}
 		slices.SortFunc(rows, func(x, y memWorkspace) int { return cmp.Compare(y.kb, x.kb) })
 		selfKB := int64(procmem.Footprint(os.Getpid()) >> 10)
-		a.updateScoped(a.markMemoryDirty, func() {
+		a.updateScoped(nil, func() {
 			m := &a.mem
+			if m.loadGen != gen {
+				return
+			}
 			m.poll.done()
-			a.selfKB = selfKB
+			if !m.open {
+				return
+			}
+			a.setSelfKB(selfKB)
 			m.rows, m.terms = rows, total
 			// 统计途中才展开的终端没有明细，接着再统计一次
 			for _, r := range rows {
@@ -242,6 +250,7 @@ func (a *app) loadMemory() {
 					}
 				}
 			}
+			a.markMemoryDirty()
 		})
 	}()
 }

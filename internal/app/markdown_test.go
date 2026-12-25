@@ -353,20 +353,25 @@ func TestMarkdownTableMeasureExactParity(t *testing.T) {
 		"| unmapped_gpu | S3 长讨论静置 | 82.7 MB | 82.7 MB | WARN | 反复释放与重建 |",
 		"| latency_p95 | S4 流式输出 | 1.00 ms | 4.50 ms | OK | |",
 		"| allocs_frame | S3 翻页慢帧 | 71604 | 121230 | WARN | `ShapeRichText` 同步排版 |",
+		"| my-long-service-name | ***粗斜体*** [docs](https://example.com/a/b) `err_42` | 120\u00A0MB | 👩‍💻 | <kbd>⌘K</kbd> | x<sup>2</sup> |",
 	}, "\n")
-	bs := parseMarkdown(src)
+	bs := parseMarkdownDoc(src)
 	if len(bs) != 1 || bs[0].kind != mdTable {
 		t.Fatalf("expected single mdTable block, got %+v", bs)
 	}
 	tbl := bs[0]
 	cols := 6
 
-	// 用朴素逐词排版作为基准，验证优化后的 mdView.measure 计算出的 min/max 列宽逐位一致。
+	// 用朴素逐词排版作为基准，验证优化后的 mdView.measure 计算出的 min/max 列宽逐位一致，
+	// 并校验字号切换后 mdTableSize.key 失效重算。
 	var gotMin, gotMax []float32
 	var wantMin, wantMax []float32
+	var largerMax []float32
+	var keySmall, keyLarge [2]float32
 	tt := newTester(func() {
 		v := mdView{size: 14}
-		v.measure(tbl, cols)
+		v.table(tbl)
+		keySmall = tbl.size.key
 		gotMin = slices.Clone(tbl.size.min)
 		gotMax = slices.Clone(tbl.size.max)
 
@@ -412,6 +417,11 @@ func TestMarkdownTableMeasureExactParity(t *testing.T) {
 				}
 			}
 		}
+
+		vLarge := mdView{size: 20}
+		vLarge.table(tbl)
+		keyLarge = tbl.size.key
+		largerMax = slices.Clone(tbl.size.max)
 	}, 800, 400)
 	tt.Frame()
 
@@ -420,6 +430,14 @@ func TestMarkdownTableMeasureExactParity(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotMax, wantMax) {
 		t.Fatalf("table max widths mismatch:\ngot:  %v\nwant: %v", gotMax, wantMax)
+	}
+	if keySmall == keyLarge {
+		t.Fatalf("expected mdTableSize.key to change across font sizes: %v == %v", keySmall, keyLarge)
+	}
+	for ci := range cols {
+		if largerMax[ci] <= gotMax[ci] {
+			t.Fatalf("col %d max width did not grow after font size 14->20: %v -> %v", ci, gotMax[ci], largerMax[ci])
+		}
 	}
 }
 

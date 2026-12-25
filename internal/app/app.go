@@ -349,6 +349,7 @@ type app struct {
 	mem                memView                   // 底栏的内存浮窗
 	memOpen            atomic.Int32              // 内存浮窗挂载计数（只由 windowOwner 持有），供后台轮询无锁读取
 	memHover           atomic.Int32              // 底栏内存芯片悬停计数（只由 windowOwner 持有），供后台轮询无锁读取
+	displayedSelfKB    atomic.Int64              // 主线程最近一次写到界面的窗口自身内存（KB，只由 windowOwner 持有），供轮询无锁对齐 lastPoll
 	planOpen           bool                      // 状态栏的套餐用量详情
 	planScroll         ui.ScrollState            // 套餐用量浮层滚动位置（跨刷新保留）
 	scrollSlots        map[string]*keyedScroll   // 各响应式面板/浮层的持久化滚动位置槽位
@@ -1028,6 +1029,17 @@ func (a *app) refreshRequest(q appRequest) {
 	if !q.current() {
 		return
 	}
+	if a.lastPoll != nil {
+		if owner := a.windowOwner(); owner != nil {
+			if disp := owner.displayedSelfKB.Load(); disp > 0 && a.lastPoll.selfKB != disp {
+				a.lastPoll.selfKB = disp
+				a.lastPoll.selfMB = mb(disp)
+				if !q.client.Remote {
+					a.lastPoll.totalMB = mb(a.lastPoll.daemonKB + disp + a.lastPoll.termKB)
+				}
+			}
+		}
+	}
 	force := a.pollForce.Swap(false)
 	if !force && !changed && a.lastPoll != nil && (samePoll(a.lastPoll, &r) || a.skipSelfOnlyMemoryPoll(a.lastPoll, &r, q.client.Remote)) {
 		if r.err == "" && a.paneDue.Load() {
@@ -1055,7 +1067,8 @@ func (a *app) refreshRequest(q appRequest) {
 			a.daemon.Running = r.running
 			a.daemon.Awake = r.awake
 			a.daemon.Usage = r.usage
-			a.selfKB, a.termKB = r.selfKB, r.termKB
+			a.termKB = r.termKB
+			a.setSelfKB(r.selfKB)
 		})
 		if a.paneDue.Load() {
 			q.updateScoped(func() {}, func() {
@@ -1094,7 +1107,8 @@ func (a *app) refreshRequest(q appRequest) {
 		}
 		info := r.daemonInfo
 		info.FootprintKB, info.Running, info.Awake, info.Usage = r.daemonKB, r.running, r.awake, r.usage
-		a.daemon, a.selfKB, a.termKB = info, r.selfKB, r.termKB
+		a.daemon, a.termKB = info, r.termKB
+		a.setSelfKB(r.selfKB)
 		if q.client.Remote && info.Chat != nil {
 			a.chatDir = info.Chat.Path
 		}
@@ -1153,21 +1167,33 @@ func samePollExceptSelf(x, y *pollResult) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+// setSelfKB 在界面主线程更新窗口自身内存，并同步写入 windowOwner 与无锁展示基准，
+// 确保远端主机浮窗实时反映本机窗口内存，且短开闭浮窗后轮询基线不会与界面失步。
+func (a *app) setSelfKB(selfKB int64) {
+	a.selfKB = selfKB
+	if owner := a.windowOwner(); owner != nil {
+		if owner != a {
+			owner.selfKB = selfKB
+		}
+		owner.displayedSelfKB.Store(selfKB)
+	}
+}
+
 // skipSelfOnlyMemoryPoll 在轮询仅有窗口自身内存（selfMB）变化时决定是否跳过刷脏：
 // 窗口空闲满 Metal 2s trimAfter 会释放 ~76MB 显存使 selfMB 下降，若此时为了更新右下角底栏数字重绘，
 // 会立刻打断 trim 重建显存并在 3 秒后形成自激震荡。
-// 打开内存浮层或悬停在底栏内存芯片上时始终实时刷新；否则跳过仅 selfMB 下降、远端视图的本机 selfMB 变化，
-// 以及无运行中终端时低于迟滞阈值的微小上升。
+// 远端视图底栏不展示本机 selfKB，仅在打开内存浮窗时放行；本机视图在打开内存浮窗或悬停底栏内存芯片时放行，
+// 否则跳过仅 selfMB 下降及无运行中终端时低于迟滞阈值的微小上升。
 func (a *app) skipSelfOnlyMemoryPoll(prev, cur *pollResult, remote bool) bool {
 	if !samePollExceptSelf(prev, cur) {
 		return false
 	}
 	owner := a.windowOwner()
+	if remote {
+		return owner == nil || owner.memOpen.Load() <= 0
+	}
 	if owner != nil && (owner.memOpen.Load() > 0 || owner.memHover.Load() > 0) {
 		return false
-	}
-	if remote {
-		return true
 	}
 	if cur.selfKB <= prev.selfKB {
 		return true

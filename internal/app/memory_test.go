@@ -493,10 +493,15 @@ func TestSkipSelfOnlyMemoryPollBreaksTrimOscillation(t *testing.T) {
 	}
 	a.memHover.Add(-1)
 
-	// 7. 远端主机视图底栏不展示本机 selfMB：浮窗关闭时忽略本机 selfMB 变化，打开时放行。
+	// 7. 远端主机视图底栏不展示本机 selfMB：浮窗关闭时即便悬停底栏芯片也忽略本机 selfMB 变化，仅打开浮窗时放行。
 	if !a.skipSelfOnlyMemoryPoll(base, bigRise, true) {
 		t.Fatal("remote host view with closed popover should skip local selfMB change")
 	}
+	a.memHover.Add(1)
+	if !a.skipSelfOnlyMemoryPoll(base, trimmed, true) || !a.skipSelfOnlyMemoryPoll(base, bigRise, true) {
+		t.Fatal("remote host view with hover only (popover closed) must still skip local selfMB change")
+	}
+	a.memHover.Add(-1)
 	a.memOpen.Add(1)
 	if a.skipSelfOnlyMemoryPoll(base, bigRise, true) {
 		t.Fatal("remote host view with open popover should refresh local selfMB")
@@ -537,12 +542,26 @@ func TestMemoryButtonHoverAndPopoverTrackInspectCounters(t *testing.T) {
 		t.Fatalf("memHover after hover leave = %d, want 0", got)
 	}
 
-	// 点击展开与再次收起精确维护 memOpen 计数。
+	// 指针保持在底栏内存芯片上点击展开浮窗（触发 DynamicOn 重建）：memHover 必须仍精确保持 1，移出后归 0。
+	tt.MoveTo(btn.Center())
+	tt.Frame()
+	if got := a.memHover.Load(); got != 1 {
+		t.Fatalf("memHover before click-open = %d, want 1", got)
+	}
 	tt.ClickAt(btn.Center())
 	settle(tt)
 	if !a.mem.open || a.memOpen.Load() != 1 {
 		t.Fatalf("after opening popover: open=%v memOpen=%d, want true / 1", a.mem.open, a.memOpen.Load())
 	}
+	if got := a.memHover.Load(); got != 1 {
+		t.Fatalf("memHover after click-open rebuild = %d, want 1", got)
+	}
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
+	tt.Frame()
+	if got := a.memHover.Load(); got != 0 {
+		t.Fatalf("memHover after moving away from open button = %d, want 0", got)
+	}
+
 	tt.ClickAt(btn.Center())
 	settle(tt)
 	if a.mem.open || a.memOpen.Load() != 0 {
@@ -551,7 +570,13 @@ func TestMemoryButtonHoverAndPopoverTrackInspectCounters(t *testing.T) {
 }
 
 func TestRefreshRequestSkipsSelfDropAndRefreshesWhenPopoverOpen(t *testing.T) {
-	a, f := requestTestApp(t, "selfmb-trim-poll")
+	f, c := newHostControlFixture(t)
+	c.Remote = false
+	h := newHostSession("local-selfmb-trim-poll", "local")
+	if err := h.connect(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{c: c, host: h}
 	takeRequestTestControl(t, a)
 	f.mu.Lock()
 	f.desktopCall = func(_ context.Context, call rpc.DesktopCall) (any, error) {
@@ -584,7 +609,7 @@ func TestRefreshRequestSkipsSelfDropAndRefreshesWhenPopoverOpen(t *testing.T) {
 	a.lastPoll.selfKB = highSelf
 	a.lastPoll.selfMB = mb(highSelf)
 	a.lastPoll.totalMB = mb(a.lastPoll.daemonKB + highSelf + a.lastPoll.termKB)
-	a.selfKB = highSelf
+	a.setSelfKB(highSelf)
 
 	beforeMemSig := a.sigs.memSig().Peek()
 	beforeRev := a.sigs.ensure().Peek()
@@ -610,5 +635,180 @@ func TestRefreshRequestSkipsSelfDropAndRefreshesWhenPopoverOpen(t *testing.T) {
 	}
 	if a.selfKB >= highSelf {
 		t.Fatalf("open popover poll did not refresh selfKB: got %d still >= %d", a.selfKB, highSelf)
+	}
+}
+
+func TestRemoteMemoryPollUpdatesOwnerSelfKBAndSkipsHoverOnly(t *testing.T) {
+	v, local, remoteApp := hostViewsFixture(t)
+	h := remoteTestHost("remote")
+	h.Name = "bwh"
+	h.Target = "dev@bwh.example"
+	writeHostMenuConfig(t, local, h)
+	local.loadHostMenu()
+	if !v.activate("remote") {
+		t.Fatal("failed to activate remote view")
+	}
+
+	f, c := newHostControlFixture(t)
+	c.Remote = true
+	if err := remoteApp.host.connect(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	takeRequestTestControl(t, remoteApp)
+	f.mu.Lock()
+	f.desktopCall = func(_ context.Context, call rpc.DesktopCall) (any, error) {
+		switch call.Method {
+		case "project.list":
+			return []project{}, nil
+		case "daemon.status":
+			return daemonStatus{Version: "0.1.99", FootprintKB: 36 << 10, Running: 1}, nil
+		case "workspace.list":
+			return []workspace{}, nil
+		case "task.list":
+			return []taskInfo{}, nil
+		case "schedule.list":
+			return []scheduleInfo{}, nil
+		}
+		return nil, nil
+	}
+	f.mu.Unlock()
+
+	// 首轮远端轮询建立基线。
+	remoteApp.refreshRequest(remoteApp.request())
+	remoteApp.runPending()
+	if remoteApp.lastPoll == nil {
+		t.Fatal("expected remoteApp.lastPoll after initial poll")
+	}
+
+	// 模拟本机旧高水位（+78MB）：浮窗关闭仅悬停远端底栏芯片时，跳过本机 selfMB 变化且不推进 memSig。
+	highSelf := remoteApp.lastPoll.selfKB + (78 << 10)
+	remoteApp.lastPoll.selfKB = highSelf
+	remoteApp.lastPoll.selfMB = mb(highSelf)
+	remoteApp.setSelfKB(highSelf)
+	local.memHover.Add(1)
+	beforeRemoteMem := remoteApp.sigs.memSig().Peek()
+	beforeLocalMem := local.sigs.memSig().Peek()
+	remoteApp.refreshRequest(remoteApp.request())
+	remoteApp.runPending()
+	local.memHover.Add(-1)
+	if remoteApp.sigs.memSig().Peek() != beforeRemoteMem || local.sigs.memSig().Peek() != beforeLocalMem {
+		t.Fatalf("remote hover-only bumped memSig: remote %d->%d local %d->%d",
+			beforeRemoteMem, remoteApp.sigs.memSig().Peek(), beforeLocalMem, local.sigs.memSig().Peek())
+	}
+
+	// 打开远端内存浮窗（含远端旧 daemon remoteUnsupported 路径）：1s 轮询必须同步更新 local.selfKB 与浮窗读数。
+	remoteApp.mem.open = true
+	remoteApp.mem.remoteUnsupported = true
+	remoteApp.mem.remoteLegacyInstance = remoteApp.host.snapshot().Desktop.InstanceID
+	remoteApp.mem.poll.at = time.Now().Add(time.Hour)
+	tt := newTester(func() { remoteApp.memoryPanel() }, 420, 420)
+	settle(tt)
+	if local.memOpen.Load() != 1 {
+		t.Fatalf("local.memOpen = %d, want 1 while remote memoryPanel is mounted", local.memOpen.Load())
+	}
+	if !tt.HasText(mb(highSelf)) {
+		t.Fatalf("expected stale high selfMB %q before poll, texts=%v", mb(highSelf), tt.Texts())
+	}
+
+	remoteApp.refreshRequest(remoteApp.request())
+	remoteApp.runPending()
+	tt.Frame()
+	if local.selfKB >= highSelf {
+		t.Fatalf("remote poll with open popover did not update local.selfKB: got %d still >= %d", local.selfKB, highSelf)
+	}
+	if local.displayedSelfKB.Load() != local.selfKB {
+		t.Fatalf("local.displayedSelfKB = %d, want %d", local.displayedSelfKB.Load(), local.selfKB)
+	}
+	if !tt.HasText(mb(local.selfKB)) {
+		t.Fatalf("remote memoryPanel did not reflect updated local.selfKB %q, texts=%v", mb(local.selfKB), tt.Texts())
+	}
+}
+
+func TestShortOpenCloseMemoryPopoverSyncsLastPollBaselineAndLoadGen(t *testing.T) {
+	f, c := newHostControlFixture(t)
+	c.Remote = false
+	h := newHostSession("short-open-close", "local")
+	if err := h.connect(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{c: c, host: h}
+	takeRequestTestControl(t, a)
+	f.mu.Lock()
+	f.desktopCall = func(_ context.Context, call rpc.DesktopCall) (any, error) {
+		switch call.Method {
+		case "project.list":
+			return []project{}, nil
+		case "daemon.status":
+			return daemonStatus{Version: "0.1.99", FootprintKB: 48 << 10, Running: 1}, nil
+		case "workspace.list":
+			return []workspace{}, nil
+		case "task.list":
+			return []taskInfo{}, nil
+		case "schedule.list":
+			return []scheduleInfo{}, nil
+		}
+		return nil, nil
+	}
+	f.mu.Unlock()
+
+	// 1. 首轮建立基线并构造高水位 lastPoll（模拟历史峰值，之后空闲未更新 lastPoll）。
+	a.refreshRequest(a.request())
+	a.runPending()
+	realSelf := a.lastPoll.selfKB
+	highSelf := realSelf + (78 << 10)
+	a.lastPoll.selfKB = highSelf
+	a.lastPoll.selfMB = mb(highSelf)
+	a.lastPoll.totalMB = mb(a.lastPoll.daemonKB + highSelf + a.lastPoll.termKB)
+	a.setSelfKB(highSelf)
+
+	// 2. 模拟用户在 1s 轮询到来前短开闭浮窗：loadMemory 将界面 selfKB 刷低至低于当前真实值，随后关闭浮窗。
+	lowSelf := realSelf / 2
+	if realSelf-lowSelf < (2 << 10) {
+		lowSelf = max(int64(1<<10), realSelf-(2<<10))
+	}
+	a.setSelfKB(lowSelf)
+	if a.memOpen.Load() != 0 {
+		t.Fatalf("expected closed popover, got memOpen=%d", a.memOpen.Load())
+	}
+
+	// 3. 下一轮 1s 轮询读到高于 lowSelf 的真实 footprint：应先用 displayedSelfKB 对齐 lastPoll，
+	// 因而不再误判为 <= highSelf 而跳过，必须推进 memSig 并刷新 selfKB。
+	beforeMemSig := a.sigs.memSig().Peek()
+	a.refreshRequest(a.request())
+	a.runPending()
+	if got := a.sigs.memSig().Peek(); got != beforeMemSig+1 {
+		t.Fatalf("post-short-open-close poll did not bump memSig: %d -> %d", beforeMemSig, got)
+	}
+	if a.selfKB <= lowSelf {
+		t.Fatalf("post-short-open-close poll did not refresh selfKB above %d: got %d", lowSelf, a.selfKB)
+	}
+
+	// 4. 本机 loadMemory 在途期间关闭浮窗（cancelMemoryLoad 递增 loadGen 且 m.open=false）：
+	// 后台 goroutine 回调不得覆写 selfKB，也不得推进 memSig。
+	a.mem.open = true
+	a.mem.poll.busy = true
+	a.loadMemory()
+	a.mem.open = false
+	a.cancelMemoryLoad()
+	sentinelSelf := int64(777 << 10)
+	a.setSelfKB(sentinelSelf)
+	beforeCancelMemSig := a.sigs.memSig().Peek()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		a.pendingMu.Lock()
+		n := len(a.pending)
+		a.pendingMu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	a.runPending()
+	if got := a.sigs.memSig().Peek(); got != beforeCancelMemSig {
+		t.Fatalf("cancelled local loadMemory bumped memSig: %d -> %d", beforeCancelMemSig, got)
+	}
+	if a.selfKB != sentinelSelf {
+		t.Fatalf("cancelled local loadMemory overwrote selfKB: got %d want %d", a.selfKB, sentinelSelf)
 	}
 }
