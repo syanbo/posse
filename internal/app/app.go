@@ -974,7 +974,7 @@ func (a *app) refreshRequest(q appRequest) {
 	}
 	if err == nil {
 		// 旧版常驻进程或精简 mock 不含 schedule.list 时静默降级隐藏入口；非 unknown 失败保留上一份列表不清空
-		if serr := q.invoke(ctx, "schedule.list", nil, &r.schedules); serr != nil {
+		if serr := q.invoke(ctx, "schedule.list", map[string]any{"compact": true}, &r.schedules); serr != nil {
 			var re *rpc.Error
 			if errors.As(serr, &re) && re.Code == rpc.CodeUnknown {
 				r.schedUnsup = true
@@ -1095,9 +1095,10 @@ func (a *app) refreshRequest(q appRequest) {
 		if q.client.Remote && info.Chat != nil {
 			a.chatDir = info.Chat.Path
 		}
+		// 先建 task 索引再 apply，确保 noticeStatus 与 badgeCount 能准确识别定时任务 worker（避免首轮误弹终端完成通知）
+		a.applyTasks(r.tasks)
 		// apply 会就地排序，r 还要留给下次比较
 		a.apply(slices.Clone(r.projects), slices.Clone(r.workspaces))
-		a.applyTasks(r.tasks)
 		a.sched.unsupported = r.schedUnsup
 		if r.schedOK {
 			a.applySchedules(slices.Clone(r.schedules), r.schedDetail)
@@ -1291,9 +1292,15 @@ func (a *app) noticeStatus(w workspace, t terminalInfo) {
 		return
 	}
 	// 未固定的机器人后台 worker 完成汇报已由 discNotice 发讨论通知，不重复弹终端「已完成」通知；
+	// 定时任务专属 worker 完成汇报已由定时收件箱统一通知，同样不重复弹终端「已完成」通知；
 	// 工具权限等等待处理（StatusWaiting）保留通知，但正在看对应讨论会话时不打扰。
-	if isHiddenDiscWorker(t) && status != agent.StatusWaiting {
-		return
+	if status != agent.StatusWaiting {
+		if isHiddenDiscWorker(t) {
+			return
+		}
+		if a.isScheduleSuppressedTerminal(t) {
+			return
+		}
 	}
 	// 正在看的终端或所属讨论页不打扰
 	if a.displayed() == a && a.win != nil && a.win.IsFocused() {
@@ -1388,9 +1395,20 @@ func (a *app) badgeCount() int {
 			if t.Agent == "" || isHiddenDiscWorker(t) {
 				continue
 			}
-			if s := a.sessionStatus(t); s == agent.StatusWaiting || s == statusUnread {
+			s := a.sessionStatus(t)
+			// 定时任务回合进行中或收件箱仍有未读时，完成未读由下方定时任务未读数统一计入（避免双计与忽略 NotifyDesktop）；
+			// 若定时回合已结案且收件箱已读，用户接手该终端继续人工对话产生的新未读仍正常计入角标与桌面通知。
+			if s == statusUnread && a.isScheduleSuppressedTerminal(t) {
+				continue
+			}
+			if s == agent.StatusWaiting || s == statusUnread {
 				n++
 			}
+		}
+	}
+	for _, sc := range a.sched.list {
+		if sc.NotifyDesktop && sc.UnreadCount > 0 {
+			n += sc.UnreadCount
 		}
 	}
 	return n
@@ -2162,6 +2180,7 @@ func (a *app) saveStateFile() {
 	}
 	s := a.state
 	s.ProjectOrder = slices.Clone(s.ProjectOrder)
+	s.ScheduleOrder = slices.Clone(s.ScheduleOrder)
 	s.CollapsedSections = slices.Clone(s.CollapsedSections)
 	s.UsageOrder = slices.Clone(s.UsageOrder)
 	s.TopTiles = slices.Clone(s.TopTiles)

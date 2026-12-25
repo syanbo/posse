@@ -56,6 +56,49 @@ func (s *session) markRead() {
 	s.mu.Unlock()
 }
 
+func (s *session) markSchedTurnOwned(owned bool) {
+	s.mu.Lock()
+	s.schedTurnOwned = owned
+	if owned {
+		s.schedSuppressIdle = false
+	}
+	s.mu.Unlock()
+}
+
+func (s *session) isSchedTurnOwned() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.schedTurnOwned
+}
+
+// markSchedSuppressIdle 标记当前定时回合已静默或由用户主动停止结案，
+// 若终端已进入 idle 则立即清掉幽灵未读，否则留待紧随的 working->idle 一次性消费。
+func (s *session) markSchedSuppressIdle() {
+	s.mu.Lock()
+	s.schedSuppressIdle = true
+	if s.unread {
+		s.unread = false
+	}
+	s.mu.Unlock()
+}
+
+func (s *session) consumeSchedSuppressIdle() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.schedSuppressIdle {
+		return false
+	}
+	s.schedSuppressIdle = false
+	return true
+}
+
+func (s *session) clearSchedTurnOwnership() {
+	s.mu.Lock()
+	s.schedTurnOwned = false
+	s.schedSuppressIdle = false
+	s.mu.Unlock()
+}
+
 func (s *session) hasViewers() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

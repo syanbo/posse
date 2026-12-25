@@ -17,6 +17,7 @@ type ScratchRoots struct {
 	NotesDir          string   // 默认 os.Getenv("POSSE_NOTES")
 	DiscussionsDir    string   // 可选直接覆盖；为空时取 filepath.Join(NotesDir, "discussions")
 	TaskID            string   // 可选任务 ID（默认 os.Getenv("POSSE_TASK_ID")），用于放行 $POSSE_NOTES/tasks/<TaskID>/ 报告写入
+	ScheduleID        string   // 可选定时任务 ID（默认 os.Getenv("POSSE_SCHEDULE_ID")），用于放行 $POSSE_NOTES/schedules/<ScheduleID>/ 报告写入（含复用会话）
 	ReadOnlyHosts     []string // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
 	TrustedScripts    []string // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
 	AllowedMCPServers []string // 允许在 ask/readonly 下免审批放行的 MCP server 名称白名单（默认空 = 全部拦）
@@ -28,6 +29,7 @@ func DefaultScratchRoots() ScratchRoots {
 		TmpDir:            "/tmp",
 		NotesDir:          strings.TrimSpace(os.Getenv("POSSE_NOTES")),
 		TaskID:            strings.TrimSpace(os.Getenv("POSSE_TASK_ID")),
+		ScheduleID:        strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_ID")),
 		ReadOnlyHosts:     splitEnvList(os.Getenv("POSSE_LARK_READONLY_HOSTS"), ","),
 		TrustedScripts:    splitEnvList(os.Getenv("POSSE_LARK_TRUSTED_SCRIPTS"), ":"),
 		AllowedMCPServers: splitEnvList(os.Getenv("POSSE_LARK_ALLOWED_MCP_SERVERS"), ","),
@@ -1001,6 +1003,12 @@ func isSafePathInRoots(p string, allowNotesEnv, allowRoot, allowTmp bool, kind s
 		cleanTaskDir := filepath.Join(filepath.Clean(notes), "tasks", strings.TrimSpace(roots.TaskID))
 		if isRootNotSymlink(filepath.Dir(cleanTaskDir)) && isRootNotSymlink(cleanTaskDir) {
 			candidates = append(candidates, cleanTaskDir)
+		}
+	}
+	if notesValid && notes != "" && filepath.IsAbs(notes) && validScratchTaskID(strings.TrimSpace(roots.ScheduleID)) {
+		cleanSchedDir := filepath.Join(filepath.Clean(notes), "schedules", strings.TrimSpace(roots.ScheduleID))
+		if isRootNotSymlink(filepath.Dir(cleanSchedDir)) && isRootNotSymlink(cleanSchedDir) {
+			candidates = append(candidates, cleanSchedDir)
 		}
 	}
 

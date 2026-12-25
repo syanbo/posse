@@ -1220,14 +1220,23 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 			chosen := agent.NormalizeResumeModel(t.Agent, sc.Model, sc.Effort, sc.Fast)
 			perm := mapSchedulePermission(sc.Permission)
 			extraEnv := []string{"POSSE_SCHEDULE_ID=" + sc.ID}
+			if run.ID != "" {
+				extraEnv = append(extraEnv, "POSSE_SCHEDULE_RUN_ID="+run.ID)
+			}
 			if run.TaskID != "" {
 				extraEnv = append(extraEnv, "POSSE_TASK_ID="+run.TaskID)
+			}
+			if sc.UseMemory {
+				extraEnv = append(extraEnv, "POSSE_SCHEDULE_MEMORY="+d.scheduleMemoryPath(sc.ID))
 			}
 			if sc.BotID != "" {
 				extraEnv = append(extraEnv, "POSSE_BOT_ID="+sc.BotID, "POSSE_ROLE_ID="+sc.BotID)
 				if role, rerr := d.store.Bot(sc.BotID); rerr == nil {
-					if chosen.IsZero() && (role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent)) {
-						chosen = agent.NormalizeResumeModel(t.Agent, role.Model, role.Effort, sc.Fast)
+					// 绑定角色时优先采用角色最新模型/思考深度，避免沿用建定时任务时的旧快照
+					if role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent) {
+						if roleModel := agent.NormalizeResumeModel(t.Agent, role.Model, role.Effort, sc.Fast); !roleModel.IsZero() {
+							chosen = roleModel
+						}
 					}
 					perm = mapRolePermissionToAgent(role.Permission)
 				} else {
@@ -1240,7 +1249,7 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 			var notesDir string
 			if perm == agent.PermissionReadOnly {
 				extraEnv = append(extraEnv, "POSSE_READONLY=1")
-				notesDir = d.taskNotesDir(w, run.TaskID)
+				notesDir = d.scheduleNotesDir(w, sc.ID)
 			}
 			return agent.Model{
 				Name:       chosen.Name,

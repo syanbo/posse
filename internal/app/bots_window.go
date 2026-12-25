@@ -1332,7 +1332,12 @@ func (a *app) rolesUsageCard(m locales.Messages) {
 				usageChip("ru-disc-"+key, m.BotsUsageDiscBadge(), d.Title, false, func() { owner.openDiscussion(key); owner.focusMainWindow() })
 			}
 			for _, sc := range u.Schedules {
-				usageChip("ru-sc-"+sc.ID, m.BotsUsageSchedBadge(), sc.Name, true, nil)
+				scID := sc.ID
+				usageChip("ru-sc-"+scID, m.BotsUsageSchedBadge(), sc.Name, true, func() {
+					owner.openSchedule(scID)
+					owner.markDirty()
+					owner.focusMainWindow()
+				})
 			}
 			for i, b := range u.LarkBots {
 				botID := b.BotID

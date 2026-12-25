@@ -468,7 +468,10 @@ func (s *Store) MarkRunningTasksLost(at time.Time, keepWorkers []string) error {
 // DeleteEndedTasks 清掉已结束的任务及其消息。讨论成员当前绑定的任务两轮之间是 done/failed，
 // 还要接着复用，跳过；讨论历史另存在讨论表里，不随任务删掉。
 func (s *Store) DeleteEndedTasks() (int64, error) {
-	res, err := s.db.Exec(`DELETE FROM tasks WHERE status!='running' AND id NOT IN (SELECT task_id FROM disc_members WHERE task_id!='')`)
+	res, err := s.db.Exec(`DELETE FROM tasks
+		WHERE status!='running'
+		  AND id NOT IN (SELECT task_id FROM disc_members WHERE task_id!='')
+		  AND id NOT IN (SELECT task_id FROM schedule_runs WHERE task_id!='')`)
 	if err != nil {
 		return 0, err
 	}

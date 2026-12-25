@@ -12574,9 +12574,133 @@
   "@schedSessionReuseHint": {
     "description": "Helper hint explaining automatic fallback and rotation for scheduled session reuse."
   },
+  "schedNotifyDesktop": "Show desktop notification and badge on findings or failure",
+  "@schedNotifyDesktop": {
+    "description": "Checkbox label to show desktop notifications and Dock badge for this schedule."
+  },
   "schedNotifyMobile": "Send mobile push notification on findings or failure",
   "@schedNotifyMobile": {
     "description": "Checkbox label to notify paired phones."
+  },
+  "schedCancelRun": "Stop",
+  "@schedCancelRun": {
+    "description": "Button label on an active schedule run card to cancel the queued, prechecking, or running execution."
+  },
+  "schedShare": "Share",
+  "@schedShare": {
+    "description": "Button label to share or export a scheduled task bundle."
+  },
+  "schedCopyBundle": "Copy Share JSON",
+  "@schedCopyBundle": {
+    "description": "Menu item to copy the portable scheduled task bundle JSON to the clipboard."
+  },
+  "schedExportFile": "Export to File…",
+  "@schedExportFile": {
+    "description": "Menu item to save the portable scheduled task bundle JSON to a file."
+  },
+  "schedCopiedToast": "Copied schedule share JSON",
+  "@schedCopiedToast": {
+    "description": "Toast shown after copying a schedule bundle JSON to the clipboard."
+  },
+  "schedExportedToast": "Exported schedule to {path}",
+  "@schedExportedToast": {
+    "description": "Toast shown after saving a schedule bundle JSON to a local file.",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "schedImportEllipsis": "Import Schedule…",
+  "@schedImportEllipsis": {
+    "description": "Tooltip and button label to open the schedule import dialog."
+  },
+  "schedImportTitle": "Import Shared Schedule",
+  "@schedImportTitle": {
+    "description": "Heading of the dialog for importing a shared schedule bundle."
+  },
+  "schedImportChooseFile": "Choose File…",
+  "@schedImportChooseFile": {
+    "description": "Button in the schedule import dialog to pick a .posse-schedule.json file."
+  },
+  "schedImportPasteHint": "Paste shared schedule JSON (.posse-schedule.json) or choose a file",
+  "@schedImportPasteHint": {
+    "description": "Placeholder text for the bundle JSON text area in the schedule import dialog."
+  },
+  "schedImportInvalid": "Invalid schedule share JSON (expected posse.schedule.v1)",
+  "@schedImportInvalid": {
+    "description": "Validation hint when the pasted schedule import text is not a valid posse.schedule.v1 bundle."
+  },
+  "schedImportNameHint": "Schedule name (optional override)",
+  "@schedImportNameHint": {
+    "description": "Placeholder for optional schedule name override during import."
+  },
+  "schedImportRoleLabel": "Bundled bot ({name})",
+  "@schedImportRoleLabel": {
+    "description": "Label for choosing how to import the global bot bundled inside a shared schedule.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedImportRoleReuse": "Reuse or Create",
+  "@schedImportRoleReuse": {
+    "description": "Segmented option to reuse an existing bot with the same name or create it if missing."
+  },
+  "schedImportRoleCreate": "Always Create",
+  "@schedImportRoleCreate": {
+    "description": "Segmented option to always create a new bot copy when importing a schedule."
+  },
+  "schedImportRoleNone": "Skip Bot",
+  "@schedImportRoleNone": {
+    "description": "Segmented option to ignore the bundled bot and import the schedule standalone."
+  },
+  "schedImportPathWarn": "Contains {count} source-machine local path(s) — update them after importing.",
+  "@schedImportPathWarn": {
+    "description": "Warning shown in the schedule import preview when source-machine absolute paths are detected.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedImportLarkHint": "Original schedule had Feishu notifications; reconfigure locally if needed.",
+  "@schedImportLarkHint": {
+    "description": "Hint shown in the schedule import preview when the exported schedule originally had Feishu notifications."
+  },
+  "schedImportSkipDowngrade": "Skip-approval permissions in shared bundles are automatically downgraded to Ask on import for safety.",
+  "@schedImportSkipDowngrade": {
+    "description": "Security notice shown in the schedule import preview when the shared schedule or embedded role specifies skip permission."
+  },
+  "schedImportTrustedScriptsHint": "Trusted script allowlists from the source role are not imported for safety.",
+  "@schedImportTrustedScriptsHint": {
+    "description": "Notice shown in the schedule import preview when the source role had trusted scripts omitted from export."
+  },
+  "schedImportFileTooLarge": "Selected file is too large (max 512 KiB).",
+  "@schedImportFileTooLarge": {
+    "description": "Error shown when a user selects an oversized schedule JSON file for import."
+  },
+  "schedImportInvalidCron": "Cron expression or timezone in the bundle is invalid.",
+  "@schedImportInvalidCron": {
+    "description": "Validation error shown in the schedule import preview when the cron expression or timezone cannot be parsed."
+  },
+  "schedImportSubmit": "Import (Paused)",
+  "@schedImportSubmit": {
+    "description": "Submit button label to import a shared schedule in paused state."
+  },
+  "schedImportedToast": "Imported schedule “{name}”",
+  "@schedImportedToast": {
+    "description": "Toast shown after importing a shared schedule.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedMoreActions": "More Actions",
+  "@schedMoreActions": {
+    "description": "Tooltip and accessibility label for the overflow menu button on a schedule detail card."
   },
   "schedLarkTarget": "Lark Direct Push",
   "@schedLarkTarget": {
@@ -12613,6 +12737,10 @@
   "schedRunNeedsReview": "Needs Review",
   "@schedRunNeedsReview": {
     "description": "Schedule run status label: completed with findings waiting for review."
+  },
+  "schedRunDone": "Completed",
+  "@schedRunDone": {
+    "description": "Schedule run status label: completed with findings and already marked read/reviewed."
   },
   "schedRunSilentOK": "Silent OK",
   "@schedRunSilentOK": {
@@ -15158,7 +15286,7 @@
   "@deviceRunnerStop": {
     "description": "Button to stop the active PosseIOSRunner process on the USB iPhone."
   },
-  "deviceRunnerHint": "First-time launch requires Developer Mode enabled on iPhone and trusting your developer profile in Settings → General → VPN & Device Management.",
+  "deviceRunnerHint": "Signed via Xcode over USB tunnel only; shared by mirror and agents. Requires Developer Mode & profile trust on first use; stops after 180s idle (app stays installed until uninstalled).",
   "@deviceRunnerHint": {
     "description": "Guidance note explaining iOS Developer Mode and profile trust prerequisites."
   },

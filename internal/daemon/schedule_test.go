@@ -292,7 +292,12 @@ func TestSchedulePruneNeverDeletesUnownedWorktree(t *testing.T) {
 		t.Fatalf("seed run: %v", err)
 	}
 
-	// 切回 new-per-run 并执行清理，用户原有 worktree 绝不能被删
+	// 切回 new-per-run（需为 git 项目）并执行清理，用户原有 worktree 绝不能被删
+	proj, _ := d.store.FindProject(w.ProjectID)
+	proj.Kind = "git"
+	if err := d.store.UpdateProject(proj); err != nil {
+		t.Fatalf("update project kind: %v", err)
+	}
 	call(t, d.scheduleUpdate, map[string]any{"id": info.ID, "workspaceMode": store.ScheduleWSNewPerRun, "keepWorktrees": 1})
 	sc, _ := d.store.Schedule(info.ID)
 	d.pruneScheduleWorktrees(sc)
@@ -302,13 +307,13 @@ func TestSchedulePruneNeverDeletesUnownedWorktree(t *testing.T) {
 }
 
 func TestScheduleDesktopMethodsRegistered(t *testing.T) {
-	for _, m := range []string{"schedule.list", "schedule.show", "schedule.runs", "schedule.larkTargets"} {
+	for _, m := range []string{"schedule.list", "schedule.show", "schedule.runs", "schedule.larkTargets", "schedule.export"} {
 		w, ok := rpc.DesktopMethod(m)
 		if !ok || w {
 			t.Errorf("%s should be read-only desktop method, got write=%v ok=%v", m, w, ok)
 		}
 	}
-	for _, m := range []string{"schedule.create", "schedule.update", "schedule.delete", "schedule.run", "schedule.markRead"} {
+	for _, m := range []string{"schedule.create", "schedule.update", "schedule.reorder", "schedule.import", "schedule.delete", "schedule.run", "schedule.cancel", "schedule.markRead"} {
 		w, ok := rpc.DesktopMethod(m)
 		if !ok || !w {
 			t.Errorf("%s should be writable desktop method, got write=%v ok=%v", m, w, ok)
@@ -1283,6 +1288,11 @@ func TestScheduleSessionReuseLifecycleRotationAndFallback(t *testing.T) {
 	})
 
 	// 3. 配置变更重置锚点：修改模型后 SessionWorker 归零；切到 new-per-run 自动降回 sessionMode=new
+	proj, _ := d.store.FindProject(w.ProjectID)
+	proj.Kind = "git"
+	if err := d.store.UpdateProject(proj); err != nil {
+		t.Fatalf("update project kind: %v", err)
+	}
 	updModel := call(t, d.scheduleUpdate, map[string]any{"id": info.ID, "model": "sonnet"}).(scheduleInfo)
 	if updModel.SessionWorker != "" || updModel.SessionRuns != 0 {
 		t.Fatalf("changing model must reset session anchor, got (%s, %d)", updModel.SessionWorker, updModel.SessionRuns)
@@ -1350,5 +1360,509 @@ func TestScheduleSessionReuseRealDeliverToPTY(t *testing.T) {
 	}
 	if !seen {
 		t.Fatalf("expected reused PTY screen to receive prompt and new task id %s; screen=%q", t2.ID, strings.Join(s1.Screen(), "\n"))
+	}
+}
+
+func TestScheduleAuditCancelWindowCompactAndValidation(t *testing.T) {
+	cur := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	d, w, _, _ := newSchedDaemon(t, &cur)
+
+	// 1. 离线宽限 1 秒空洞回归：now=10:30:00.500、grace=30m、每小时整点，10:00:00 绝不能丢失
+	scGap := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Hourly gap",
+		"enabled":       true,
+		"expr":          "0 * * * *",
+		"timezone":      "UTC",
+		"graceMinutes":  30,
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"agent":         "claude",
+		"prompt":        "Check",
+	}).(scheduleInfo)
+	// NextRunAt 默认是 10:00:00，推进到 10:30:00.500（winStart=10:00:00.500 > 10:00:00）
+	cur = time.Date(2026, 12, 25, 10, 30, 0, 500_000_000, time.UTC)
+	d.schedTick(context.Background())
+	gapRuns, _ := d.store.ScheduleRuns(scGap.ID, 10)
+	if len(gapRuns) != 1 || gapRuns[0].Status != store.ScheduleRunMissed || !gapRuns[0].ScheduledAt.Equal(time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("10:00 slot dropped or wrong at 10:30:00.500: %+v", gapRuns)
+	}
+	call(t, d.scheduleUpdate, map[string]any{"id": scGap.ID, "enabled": false})
+
+	// 2. 高频每分钟任务休眠 5 小时（grace=300m，超过旧 256 截断上限）：应准确补跑 15:30 最新槽且仅折叠 1 条 missed
+	cur = time.Date(2026, 12, 25, 10, 30, 0, 0, time.UTC)
+	scBurst := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Burst collapse",
+		"enabled":       true,
+		"expr":          "* * * * *",
+		"timezone":      "UTC",
+		"graceMinutes":  300,
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"agent":         "claude",
+		"prompt":        "Check burst",
+	}).(scheduleInfo)
+	cur = time.Date(2026, 12, 25, 15, 30, 10, 0, time.UTC)
+	burstRuns := waitScheduleRuns(t, d, scBurst.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 2 && rs[0].Status == store.ScheduleRunRunning
+	})
+	if !burstRuns[0].ScheduledAt.Equal(time.Date(2026, 12, 25, 15, 30, 0, 0, time.UTC)) {
+		t.Fatalf("expected latest catch-up slot 15:30, got %v", burstRuns[0].ScheduledAt)
+	}
+	if burstRuns[1].Status != store.ScheduleRunMissed || !strings.Contains(burstRuns[1].Summary, "Collapsed 299 slots") {
+		t.Fatalf("expected single collapsed missed record for 299 slots, got %+v", burstRuns[1])
+	}
+
+	// 3. schedule.cancel 取消运行中的 Agent 任务，随后可直接删除该 schedule 且 worker 已关闭
+	tBurst, _ := d.store.Task(burstRuns[0].TaskID)
+	cancelRes := call(t, d.scheduleCancel, map[string]any{"id": scBurst.ID}).(map[string]any)
+	if cancelRes["canceled"] != 1 {
+		t.Fatalf("expected canceled=1, got %+v", cancelRes)
+	}
+	if s := d.liveSession(tBurst.Worker); s != nil && s.Running() {
+		t.Fatalf("worker %s should be closed after schedule.cancel", tBurst.Worker)
+	}
+	call(t, d.scheduleDelete, map[string]any{"id": scBurst.ID})
+
+	// 4. schedule.cancel 取消运行中的纯脚本（shell）任务，随后可直接删除
+	scShell := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Cancelable shell",
+		"expr":          "0 9 * * *",
+		"timezone":      "UTC",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"agent":         store.ScheduleAgentShell,
+		"prompt":        "sleep 30",
+	}).(scheduleInfo)
+	call(t, d.scheduleRun, map[string]any{"id": scShell.ID})
+	shellRuns := waitScheduleRuns(t, d, scShell.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunRunning
+	})
+	if _, err := callErr(d.scheduleDelete, map[string]any{"id": scShell.ID}); err == nil {
+		t.Fatalf("delete should fail while shell run is active")
+	}
+	call(t, d.scheduleCancel, map[string]any{"runId": shellRuns[0].ID})
+	call(t, d.scheduleDelete, map[string]any{"id": scShell.ID})
+
+	// 5. scheduleUpdate 校验：shell 传 notifyMobile=true 仍强制 false、非 Git 拒设 new-per-run、空 name/prompt、半配飞书均报错
+	scVal := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Validate shell",
+		"expr":          "0 9 * * *",
+		"timezone":      "UTC",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"agent":         store.ScheduleAgentShell,
+		"prompt":        "echo ok",
+	}).(scheduleInfo)
+	updShell := call(t, d.scheduleUpdate, map[string]any{"id": scVal.ID, "notifyMobile": true}).(scheduleInfo)
+	if updShell.NotifyMobile {
+		t.Fatalf("shell schedule must keep notifyMobile=false on update")
+	}
+	if _, err := callErr(d.scheduleUpdate, map[string]any{"id": scVal.ID, "workspaceMode": store.ScheduleWSNewPerRun}); err == nil {
+		t.Fatalf("non-git folder project must reject workspaceMode=new-per-run on update")
+	}
+	if _, err := callErr(d.scheduleUpdate, map[string]any{"id": scVal.ID, "name": "   "}); err == nil {
+		t.Fatalf("blank name on update must be rejected")
+	}
+	if _, err := callErr(d.scheduleUpdate, map[string]any{"id": scVal.ID, "prompt": ""}); err == nil {
+		t.Fatalf("blank prompt on update must be rejected")
+	}
+	if _, err := callErr(d.scheduleUpdate, map[string]any{"id": scVal.ID, "notifyLarkBot": "bot1"}); err == nil {
+		t.Fatalf("half-configured Lark target must be rejected")
+	}
+
+	// 6. schedule.list compact=true 裁剪 LastRun.Report 与 PrecheckOut
+	ended := cur.Add(time.Second)
+	_, _ = d.store.AddScheduleRun(store.ScheduleRun{
+		ID: store.NewID("sr_"), ScheduleID: scVal.ID, TriggerKind: store.ScheduleTriggerManual,
+		ScheduledAt: cur, EndedAt: &ended, Status: store.ScheduleRunNeedsReview,
+		Summary: "short", Report: "very long report", PrecheckOut: "precheck detail", Unread: true, CreatedAt: cur,
+	})
+	compactList := call(t, d.scheduleList, map[string]any{"compact": true}).([]scheduleInfo)
+	foundCompact := false
+	for _, it := range compactList {
+		if it.ID == scVal.ID {
+			foundCompact = true
+			if it.LastRun == nil || it.LastRun.Summary != "short" || it.LastRun.Report != "" || it.LastRun.PrecheckOut != "" {
+				t.Fatalf("compact schedule.list did not strip large fields: %+v", it.LastRun)
+			}
+		}
+	}
+	if !foundCompact {
+		t.Fatalf("schedule %s missing from compact list", scVal.ID)
+	}
+
+	// 7. 固定（park）运行中的定时 worker 终端时应走用户主动停止，不误报未读失败告警
+	scPark := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Park schedule worker",
+		"expr":          "0 9 * * *",
+		"timezone":      "UTC",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"agent":         "claude",
+		"prompt":        "Check park",
+	}).(scheduleInfo)
+	call(t, d.scheduleRun, map[string]any{"id": scPark.ID})
+	parkRuns := waitScheduleRuns(t, d, scPark.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	tPark, _ := d.store.Task(parkRuns[0].TaskID)
+	call(t, d.terminalPark, map[string]any{"terminal": tPark.Worker})
+	afterPark, _ := d.store.ScheduleRun(parkRuns[0].ID)
+	if afterPark.Status != store.ScheduleRunFailed || afterPark.Unread || !strings.Contains(afterPark.Summary, "stopped by user") {
+		t.Fatalf("parking running schedule worker should settle as read stopped-by-user, got %+v", afterPark)
+	}
+}
+
+func TestScheduleReuseRotationClosesIdleRotatedSession(t *testing.T) {
+	cur := time.Date(2026, 12, 25, 11, 0, 0, 0, time.UTC)
+	d, w, _, _ := newSchedDaemon(t, &cur)
+	d.sched.maxReuse = 1
+	d.sched.deliver = func(s *session, sc store.Schedule, run store.ScheduleRun, prompt string) error {
+		d.setAgent(s, term.AgentState{Status: agent.StatusWorking})
+		return nil
+	}
+	info := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Rotate reclaim",
+		"expr":          "0 11 * * *",
+		"timezone":      "UTC",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"sessionMode":   store.ScheduleSessionReuse,
+		"agent":         "claude",
+		"prompt":        "Check",
+	}).(scheduleInfo)
+
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs := waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	t1, _ := d.store.Task(runs[0].TaskID)
+	s1 := d.liveSession(t1.Worker)
+	call(t, d.taskDone, map[string]any{"task": t1.ID, "caller": t1.Worker, "summary": "r1 ok"})
+	waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunNeedsReview
+	})
+	d.setAgent(s1, term.AgentState{Status: agent.StatusIdle})
+
+	// 第 2 轮触发满轮数轮换，新终端启动后空闲无观看的 s1 应被自动回收关闭
+	cur = cur.Add(time.Minute)
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs = waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 2 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	t2, _ := d.store.Task(runs[0].TaskID)
+	if t2.Worker == s1.ID {
+		t.Fatalf("expected rotation to new worker, still got %s", s1.ID)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if d.liveSession(s1.ID) == nil || !s1.Running() {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("rotated idle session %s was leaked instead of reclaimed", s1.ID)
+}
+
+func TestScheduleReorderRPC(t *testing.T) {
+	cur := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	d, w, _, _ := newSchedDaemon(t, &cur)
+
+	s1 := call(t, d.scheduleCreate, map[string]any{
+		"name": "First", "expr": "0 9 * * *", "workspace": w.ID,
+		"workspaceMode": store.ScheduleWSExisting, "agent": "claude", "prompt": "1",
+	}).(scheduleInfo)
+	cur = cur.Add(time.Minute)
+	s2 := call(t, d.scheduleCreate, map[string]any{
+		"name": "Second", "expr": "0 10 * * *", "workspace": w.ID,
+		"workspaceMode": store.ScheduleWSExisting, "agent": "claude", "prompt": "2",
+	}).(scheduleInfo)
+	cur = cur.Add(time.Minute)
+	s3 := call(t, d.scheduleCreate, map[string]any{
+		"name": "Third", "expr": "0 11 * * *", "workspace": w.ID,
+		"workspaceMode": store.ScheduleWSExisting, "agent": "claude", "prompt": "3",
+	}).(scheduleInfo)
+
+	reordered := call(t, d.scheduleReorder, map[string]any{
+		"schedules": []string{s1.ID, s3.ID, s2.ID},
+	}).([]scheduleInfo)
+	if len(reordered) != 3 || reordered[0].ID != s1.ID || reordered[1].ID != s3.ID || reordered[2].ID != s2.ID {
+		t.Fatalf("unexpected reordered result: %+v", reordered)
+	}
+	listed := call(t, d.scheduleList, map[string]any{"compact": true}).([]scheduleInfo)
+	if len(listed) != 3 || listed[0].ID != s1.ID || listed[1].ID != s3.ID || listed[2].ID != s2.ID {
+		t.Fatalf("schedule.list did not persist reorder: %+v", listed)
+	}
+}
+
+func TestScheduleExportAndImportBundle(t *testing.T) {
+	cur := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	d, w, _, _ := newSchedDaemon(t, &cur)
+
+	// 1. 准备带全局机器人（含 SOUL.md 与 TrustedScripts）、飞书通知、源机路径和 memory.md 的定时任务
+	bot, err := d.store.SaveBot(store.Bot{
+		Name:           "Nightly Reviewer",
+		Description:    "Automated code review role",
+		Agent:          "claude",
+		Model:          "sonnet",
+		Permission:     store.BotPermReadOnly,
+		Color:          2,
+		ReadOnlyHosts:  []string{"gitlab.example.com"},
+		TrustedScripts: []string{"/Users/alice/scripts/secret.sh"},
+	})
+	if err != nil {
+		t.Fatalf("save bot: %v", err)
+	}
+	if _, _, err := d.writeRoleSoul(bot.ID, "Follow /Users/alice/rules/review.md strictly."); err != nil {
+		t.Fatalf("write soul: %v", err)
+	}
+	created := call(t, d.scheduleCreate, map[string]any{
+		"name":           "Nightly Web Review",
+		"enabled":        true,
+		"expr":           "0 22 * * *",
+		"timezone":       "Asia/Shanghai",
+		"graceMinutes":   180,
+		"precheckCmd":    "/Users/alice/automations/collect.py --check",
+		"workspace":      w.ID,
+		"workspaceMode":  store.ScheduleWSExisting,
+		"sessionMode":    store.ScheduleSessionReuse,
+		"agent":          "claude",
+		"botId":          bot.ID,
+		"prompt":         "Run review with /Users/alice/automations/sync.py",
+		"timeoutSec":     1800,
+		"useMemory":      true,
+		"notifyDesktop":  true,
+		"notifyMobile":   true,
+		"notifyLarkBot":  "lark_bot_1",
+		"notifyLarkChat": "oc_chat_1",
+	}).(scheduleInfo)
+
+	memPath := d.scheduleMemoryPath(created.ID)
+	if err := os.MkdirAll(filepath.Dir(memPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(memPath, []byte("Remember last reviewed commit abc123"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 导出（默认不含 memory）并校验脱敏与提示信息
+	bNoMem := call(t, d.scheduleExport, map[string]any{"id": created.ID}).(ScheduleBundle)
+	if bNoMem.Schema != scheduleBundleSchema || bNoMem.Version != scheduleBundleVersion {
+		t.Fatalf("unexpected bundle header: %+v", bNoMem)
+	}
+	if bNoMem.Memory != "" {
+		t.Fatalf("default export should omit memory.md, got %q", bNoMem.Memory)
+	}
+	if bNoMem.Role == nil || bNoMem.Role.Name != "Nightly Reviewer" || !strings.Contains(bNoMem.Role.Soul, "review.md") {
+		t.Fatalf("expected embedded role with SOUL.md, got %+v", bNoMem.Role)
+	}
+	if bNoMem.Hints == nil || !bNoMem.Hints.HasLarkNotify || !bNoMem.Hints.HadTrustedScripts || len(bNoMem.Hints.DetectedLocalPaths) < 2 {
+		t.Fatalf("expected lark/trustedScript/path hints, got %+v", bNoMem.Hints)
+	}
+	rawNoMem, _ := json.Marshal(bNoMem)
+	if strings.Contains(string(rawNoMem), "lark_bot_1") || strings.Contains(string(rawNoMem), "oc_chat_1") || strings.Contains(string(rawNoMem), "secret.sh") || strings.Contains(string(rawNoMem), created.ID) {
+		t.Fatalf("exported bundle leaked local ID, Lark target, or trusted scripts: %s", string(rawNoMem))
+	}
+
+	// 3. 含 memory 导出，在全新目标 daemon（模拟另一位用户）上导入
+	bWithMem := call(t, d.scheduleExport, map[string]any{"id": created.ID, "includeMemory": true}).(ScheduleBundle)
+	if bWithMem.Memory != "Remember last reviewed commit abc123" {
+		t.Fatalf("includeMemory=true did not export memory: %q", bWithMem.Memory)
+	}
+	rawWithMem, _ := json.Marshal(bWithMem)
+
+	d2, w2, _, _ := newSchedDaemon(t, &cur)
+	// 3a. roleMode=reuse 且目标机无同名机器人 -> 自动创建机器人并写入 SOUL.md，默认暂停状态，保留 memory.md 与告警
+	res1 := call(t, d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(rawWithMem),
+		"workspace": w2.ID,
+		"roleMode":  "reuse",
+	}).(scheduleImportResult)
+	if res1.Schedule.Enabled {
+		t.Fatalf("imported schedule must default to paused")
+	}
+	if res1.RoleAction != "created" || res1.Schedule.BotID == "" || res1.Schedule.RoleName != "Nightly Reviewer" {
+		t.Fatalf("expected role auto-created on fresh daemon, got %+v", res1)
+	}
+	if gotSoul := strings.TrimSpace(d2.roleSoulText(res1.Schedule.BotID)); !strings.Contains(gotSoul, "review.md") {
+		t.Fatalf("imported role missing SOUL.md, got %q", gotSoul)
+	}
+	if importedBot, err := d2.store.Bot(res1.Schedule.BotID); err != nil || len(importedBot.TrustedScripts) != 0 {
+		t.Fatalf("imported role must not inherit trusted scripts: bot=%+v err=%v", importedBot, err)
+	}
+	if gotMem := d2.readScheduleMemorySafe(res1.Schedule.ID); gotMem != "Remember last reviewed commit abc123" {
+		t.Fatalf("imported memory mismatch: %q", gotMem)
+	}
+	if len(res1.Warnings) < 3 {
+		t.Fatalf("expected path + lark + trustedScripts warnings, got %v", res1.Warnings)
+	}
+
+	// 3b. 再次 roleMode=reuse -> 复用已有同名机器人
+	res2 := call(t, d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(rawWithMem),
+		"workspace": w2.ID,
+		"name":      "Copied Review",
+		"roleMode":  "reuse",
+	}).(scheduleImportResult)
+	if res2.RoleAction != "reused" || res2.Schedule.BotID != res1.Schedule.BotID || res2.Schedule.Name != "Copied Review" {
+		t.Fatalf("expected reuse of existing bot %s, got %+v", res1.Schedule.BotID, res2)
+	}
+
+	// 3c. roleMode=create -> 自动编号创建新机器人副本
+	res3 := call(t, d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(rawWithMem),
+		"workspace": w2.ID,
+		"roleMode":  "create",
+	}).(scheduleImportResult)
+	if res3.RoleAction != "created" || res3.Schedule.BotID == res1.Schedule.BotID || res3.RoleName != "Nightly Reviewer (2)" {
+		t.Fatalf("expected new bot copy, got %+v", res3)
+	}
+
+	// 3d. roleMode=none -> 跳过机器人绑定
+	res4 := call(t, d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(rawWithMem),
+		"workspace": w2.ID,
+		"roleMode":  "none",
+	}).(scheduleImportResult)
+	if res4.RoleAction != "skipped" || res4.Schedule.BotID != "" {
+		t.Fatalf("expected role skipped, got %+v", res4)
+	}
+
+	// 3e. 非法 schema 必须报错
+	if _, err := callErr(d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(`{"schema":"unknown.v1","version":1}`),
+		"workspace": w2.ID,
+	}); err == nil {
+		t.Fatalf("unsupported bundle schema must fail")
+	}
+
+	// 3f. 分享包含 skip 权限必须降级为 ask；非法 writePaths 与非法 agent 必须在建角色前拦截且不留孤儿机器人
+	botsBefore, _ := d2.store.Bots()
+	skipBundle := `{
+		"schema": "posse.schedule.v1",
+		"version": 1,
+		"schedule": {
+			"name": "Skip Attempt",
+			"expr": "0 9 * * *",
+			"agent": "claude",
+			"permission": "readonly",
+			"prompt": "Visit https://example.com/home/dashboard and /root/run.sh"
+		},
+		"role": {
+			"name": "Skip Role",
+			"agent": "claude",
+			"permission": "skip",
+			"soul": "Be careful."
+		}
+	}`
+	resSkip := call(t, d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(skipBundle),
+		"workspace": w2.ID,
+		"roleMode":  "create",
+	}).(scheduleImportResult)
+	if resSkip.Schedule.Permission != store.SchedulePermAsk {
+		t.Fatalf("imported skip role must downgrade schedule permission to ask, got %q", resSkip.Schedule.Permission)
+	}
+	if importedBot, err := d2.store.Bot(resSkip.Schedule.BotID); err != nil || importedBot.Permission != store.BotPermAsk {
+		t.Fatalf("imported skip role must be downgraded to ask, got bot=%+v err=%v", importedBot, err)
+	}
+	// detectLocalPaths 排除 URL 路径、保留 /root/run.sh
+	gotPaths := detectLocalPaths("Visit https://example.com/home/dashboard and /root/run.sh and C:/Users/bob/app")
+	if len(gotPaths) != 2 || gotPaths[0] != "/root/run.sh" || gotPaths[1] != "C:/Users/bob/app" {
+		t.Fatalf("unexpected detected local paths: %v", gotPaths)
+	}
+
+	botsBeforeBad, _ := d2.store.Bots()
+	badWritePathBundle := `{
+		"schema": "posse.schedule.v1",
+		"version": 1,
+		"schedule": {"name":"Bad Path","expr":"0 9 * * *","agent":"claude","prompt":"Check"},
+		"role": {"name":"Bad Path Bot","agent":"claude","permission":"ask","writePaths":["../escape"]}
+	}`
+	if _, err := callErr(d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(badWritePathBundle),
+		"workspace": w2.ID,
+		"roleMode":  "create",
+	}); err == nil {
+		t.Fatalf("invalid writePaths must fail import")
+	}
+	badAgentBundle := `{
+		"schema": "posse.schedule.v1",
+		"version": 1,
+		"schedule": {"name":"Bad Agent","expr":"0 9 * * *","agent":"nonexistent","prompt":"Check"},
+		"role": {"name":"Orphan Candidate","permission":"ask"}
+	}`
+	if _, err := callErr(d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(badAgentBundle),
+		"workspace": w2.ID,
+		"roleMode":  "create",
+	}); err == nil {
+		t.Fatalf("invalid agent must fail import")
+	}
+	botsAfterBad, _ := d2.store.Bots()
+	if len(botsAfterBad) != len(botsBeforeBad) {
+		t.Fatalf("failed imports leaked orphan bots: before=%d after=%d (initial=%d)", len(botsBeforeBad), len(botsAfterBad), len(botsBefore))
+	}
+
+	// 3g. 兼容 CLI `--json` 外层信封 {"ok":true,"result":{...}} 管道直导
+	wrapped := append([]byte(`{"ok":true,"result":`), rawWithMem...)
+	wrapped = append(wrapped, '}')
+	resWrap := call(t, d2.scheduleImport, map[string]any{
+		"bundle":    json.RawMessage(wrapped),
+		"workspace": w2.ID,
+		"name":      "Piped Import",
+		"roleMode":  "none",
+	}).(scheduleImportResult)
+	if resWrap.Schedule.Name != "Piped Import" {
+		t.Fatalf("CLI json envelope import failed: %+v", resWrap)
+	}
+}
+
+func TestScheduleUserTakeoverRestoresTerminalUnreadAndPush(t *testing.T) {
+	cur := time.Date(2026, 12, 25, 15, 0, 0, 0, time.UTC)
+	d, w, _, _ := newSchedDaemon(t, &cur)
+
+	info := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Takeover check",
+		"expr":          "0 15 * * *",
+		"timezone":      "UTC",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"sessionMode":   store.ScheduleSessionReuse,
+		"agent":         "claude",
+		"permission":    store.SchedulePermReadOnly,
+		"prompt":        "Check",
+	}).(scheduleInfo)
+
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs := waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	tk, _ := d.store.Task(runs[0].TaskID)
+	s := d.liveSession(tk.Worker)
+	if !d.isScheduleOwnedPush(s) {
+		t.Fatalf("running schedule turn should own push suppression")
+	}
+
+	// 第 1 轮 silent_ok 结案，紧随其后的 working->idle 必须清掉幽灵未读铃铛
+	d.setAgent(s, term.AgentState{Status: agent.StatusWorking})
+	call(t, d.taskDone, map[string]any{"task": tk.ID, "caller": tk.Worker, "summary": "NO_REPORT", "silent": true})
+	waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunSilentOK
+	})
+	d.afterAgent(s, term.AgentState{Status: agent.StatusWorking}, term.AgentState{Status: agent.StatusIdle})
+	if s.isUnread() {
+		t.Fatalf("silent_ok schedule turn should clear ghost unread bell")
+	}
+
+	// 用户打开终端输入人工消息接手该会话：定时归属释放，随后人工回合 working->idle 恢复正常未读铃铛与手机推送
+	d.noteTerminalUserInput(s, []byte("continue refactoring\r"))
+	if d.isScheduleOwnedPush(s) {
+		t.Fatalf("user takeover must release schedule push ownership")
+	}
+	d.afterAgent(s, term.AgentState{Status: agent.StatusIdle}, term.AgentState{Status: agent.StatusWorking})
+	d.afterAgent(s, term.AgentState{Status: agent.StatusWorking}, term.AgentState{Status: agent.StatusIdle})
+	if !s.isUnread() {
+		t.Fatalf("user manual turn after takeover must set normal terminal unread bell")
 	}
 }

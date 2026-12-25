@@ -145,13 +145,19 @@ func TestMatchWritePathsAndSymlinkEscape(t *testing.T) {
 
 func TestReadOnlyScheduleMemoryWriteAndTaskNotes(t *testing.T) {
 	notes := filepath.Join(t.TempDir(), ".posse")
-	roots := ScratchRoots{NotesDir: notes, TaskID: "k_abc123"}
+	roots := ScratchRoots{NotesDir: notes, TaskID: "k_abc123", ScheduleID: "sc_reuse1"}
 
 	if !IsSafeDiscussionWritePath(filepath.Join(notes, "tasks", "k_abc123", "summary.md"), roots) {
 		t.Fatal("expected own task notes report to be allowed in readonly mode")
 	}
 	if IsSafeDiscussionWritePath(filepath.Join(notes, "tasks", "k_other", "summary.md"), roots) {
 		t.Fatal("other task notes dir must be rejected")
+	}
+	if !IsSafeDiscussionWritePath(filepath.Join(notes, "schedules", "sc_reuse1", "sr_round2.md"), roots) {
+		t.Fatal("expected own schedule notes report to be allowed in readonly reuse mode")
+	}
+	if IsSafeDiscussionWritePath(filepath.Join(notes, "schedules", "sc_other", "sr_round2.md"), roots) {
+		t.Fatal("other schedule notes dir must be rejected")
 	}
 
 	t.Setenv("POSSE_SCHEDULE_ID", "")

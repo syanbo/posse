@@ -521,6 +521,7 @@ func (a *app) build() {
 			return
 		}
 		a.scheduleDialog()
+		a.scheduleImportDialog()
 		a.editDiscussionDialog()
 		a.roleMultiPickerDialog()
 		a.tracesDialog()
@@ -647,7 +648,7 @@ func (a *app) openSelfReactiveDialogsMask() uint32 {
 			mask |= 1 << bit
 		}
 	}
-	set(1, a.sched.editing)
+	set(1, a.sched.editing || a.sched.importing)
 	set(3, a.disc.edit.open && a.disc.d != nil)
 	set(5, a.rolesOwner().roles.multiPicker.open)
 	set(14, a.traces.open)
@@ -2559,6 +2560,45 @@ func (h *dragHoldState) bind(e ui.Element, onDrag func(bool)) {
 	ui.OnCleanup(func() {
 		release(&pressed, &h.press, false)
 		release(&dragging, &h.drag, false)
+	})
+}
+
+// bindDragOnly 仅挂接 OnDragging 与清理（不覆写目标元素的 OnPointer），用于 ui.List.Reorder 自带拖拽源的行容器。
+func (h *dragHoldState) bindDragOnly(e ui.Element, onDrag func(bool)) {
+	if h == nil {
+		if onDrag != nil {
+			e.OnDragging(onDrag)
+		}
+		return
+	}
+	var dragging bool
+	release := func(bump bool) {
+		if !dragging {
+			return
+		}
+		dragging = false
+		if h.drag > 0 {
+			h.drag--
+		}
+		if bump && !h.active() && h.bump != nil {
+			h.bump()
+		}
+	}
+	e.OnDragging(func(on bool) {
+		if onDrag != nil {
+			onDrag(on)
+		}
+		if on {
+			if !dragging {
+				dragging = true
+				h.drag++
+			}
+		} else {
+			release(true)
+		}
+	})
+	ui.OnCleanup(func() {
+		release(false)
 	})
 }
 

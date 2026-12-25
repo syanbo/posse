@@ -175,6 +175,33 @@ func (s Schedule) Next(after time.Time, loc *time.Location) time.Time {
 	return time.Time{}
 }
 
+// RangeSummary 扫描 [from, to] 闭区间内的所有命中时刻（不截断在 256 个），
+// 以 O(1) 内存返回命中总数、最后一次命中 last，以及倒数第二次命中 prev（count>=2 时有效）。
+// 为防止异常超大时间跨度阻塞调度器，最多扫描 1,000,000 个命中槽（覆盖近 2 年每分钟触发）。
+func (s Schedule) RangeSummary(from, to time.Time, loc *time.Location) (count int, last, prev time.Time, capped bool) {
+	if loc == nil {
+		loc = time.Local
+	}
+	if from.After(to) {
+		return 0, time.Time{}, time.Time{}, false
+	}
+	const maxScan = 1_000_000
+	start := from.In(loc).Add(-time.Minute)
+	cur := s.Next(start, loc)
+	for !cur.IsZero() && !cur.After(to) {
+		if !cur.Before(from) {
+			prev = last
+			last = cur
+			count++
+			if count >= maxScan {
+				return count, last, prev, true
+			}
+		}
+		cur = s.Next(cur, loc)
+	}
+	return count, last, prev, false
+}
+
 // Between 返回 [from, to] 闭区间内的所有命中时刻，最多返回 limit 个（limit<=0 时默认 256）。
 func (s Schedule) Between(from, to time.Time, loc *time.Location, limit int) []time.Time {
 	if loc == nil {

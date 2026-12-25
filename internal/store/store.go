@@ -186,6 +186,7 @@ func Open(path string) (*Store, error) {
 		{"schedules", "session_mode", "TEXT NOT NULL DEFAULT 'new'"},
 		{"schedules", "session_worker", "TEXT NOT NULL DEFAULT ''"},
 		{"schedules", "session_runs", "INTEGER NOT NULL DEFAULT 0"},
+		{"schedules", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()

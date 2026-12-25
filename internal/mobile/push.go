@@ -147,9 +147,72 @@ func clip(s string, n int) string {
 	return s
 }
 
+// SchedulePush 描述一条定时任务专用手机推送，不要求关联终端仍存活（覆盖超时关闭、异常退出、预检失败与纯脚本模式）。
+type SchedulePush struct {
+	ScheduleID string
+	RunID      string
+	Title      string
+	Summary    string
+	Agent      string
+	Project    string
+	Space      string
+	Worktree   string
+	Terminal   string
+	ExtraBadge int // 未计入终端列表的定时任务未读数（保证至少包含当前这次未读运行）
+}
+
 // Notify 给注册过的手机推一条通知：kind 是 PushWaiting 或 PushDone，term 是常驻进程的终端 ID。
 // 在后台发，不等结果；手机开着 App、关了这一类、电脑没配中转时不推。返回有没有发给哪台手机。
 func (s *Server) Notify(term, kind string) bool {
+	st := s.host.State()
+	body, badge, ok := s.pushContent(st, term, kind)
+	if !ok {
+		return false
+	}
+	return s.dispatchPush(body, badge, term, kind)
+}
+
+// NotifySchedule 给注册过的手机推一条定时任务完成/异常通知，不受关联终端是否已关闭或仍处于 working 状态限制。
+func (s *Server) NotifySchedule(p SchedulePush) bool {
+	st := s.host.State()
+	name, _ := os.Hostname()
+	body := pushBody{
+		V:        1,
+		Kind:     PushDone,
+		Agent:    p.Agent,
+		Project:  clip(p.Project, 60),
+		Tab:      clip(p.Title, 80),
+		Message:  clip(p.Summary, 240),
+		Computer: b64(s.pair.pub),
+		Name:     strings.TrimSuffix(name, ".local"),
+		Worktree: p.Worktree,
+		Terminal: p.Terminal,
+	}
+	if p.Space != "" && p.Space != p.Project {
+		body.Space = clip(p.Space, 60)
+	}
+	badge := 0
+	for _, w := range st.Workspaces {
+		for _, t := range w.Terminals {
+			if t.Agent != "" && !t.Lost && !t.Tasks && (t.Status == "waiting" || t.Unread) {
+				badge++
+			}
+		}
+	}
+	if p.ExtraBadge > 0 {
+		badge += p.ExtraBadge
+	}
+	if badge == 0 {
+		badge = 1
+	}
+	collapseKey := "sched:" + p.ScheduleID
+	if p.RunID != "" {
+		collapseKey = "sched:" + p.ScheduleID + ":" + p.RunID
+	}
+	return s.dispatchPush(body, badge, collapseKey, PushDone)
+}
+
+func (s *Server) dispatchPush(body pushBody, badge int, collapseID, kind string) bool {
 	targets := s.pair.pushTargets()
 	if len(targets) == 0 {
 		return false
@@ -161,13 +224,8 @@ func (s *Server) Notify(term, kind string) bool {
 	if cfg.Relay == "" {
 		return false
 	}
-	st := s.host.State()
-	body, badge, ok := s.pushContent(st, term, kind)
-	if !ok {
-		return false
-	}
 	plain := pushPlain(body)
-	sum := sha256.Sum256([]byte("posse-push:" + b64(s.pair.pub) + ":" + term))
+	sum := sha256.Sum256([]byte("posse-push:" + b64(s.pair.pub) + ":" + collapseID))
 	sent := false
 	for _, t := range targets {
 		selected := kind == PushWaiting && t.Waiting || kind == PushDone && t.Done

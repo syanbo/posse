@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/agent"
 	"posse/internal/client"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -517,8 +518,8 @@ func TestScheduleDialogLarkTargetSelectAndFieldArea(t *testing.T) {
 		t.Fatalf("choose Lark target: %v", err)
 	}
 	tt.Frame()
-	if a.sched.fLarkTarget != 4 {
-		t.Fatalf("fLarkTarget = %d, want 4", a.sched.fLarkTarget)
+	if a.sched.fLarkBot != "b1" || a.sched.fLarkChat != "c4" || !a.sched.larkDirty {
+		t.Fatalf("Lark target = (%q, %q, dirty=%v), want (b1, c4, true)", a.sched.fLarkBot, a.sched.fLarkChat, a.sched.larkDirty)
 	}
 
 	// 点击提示词多行输入框并连续输入多行文本，每次 OnChange(markDirty) 重建弹窗时不应被名称框 AutoFocus 抢走焦点
@@ -615,5 +616,350 @@ func TestScheduleSessionReuseUI(t *testing.T) {
 	tt.Frame()
 	if !a.sched.fReuseSession {
 		t.Fatalf("expected fReuseSession=true when editing reuse schedule")
+	}
+}
+
+func TestScheduleAuditDesktopUI(t *testing.T) {
+	a := previewApp(t)
+	now := time.Date(2026, 12, 25, 16, 0, 0, 0, time.Local)
+
+	// 1. 活跃运行卡片展示「中止运行」按钮
+	activeSched := scheduleInfo{
+		Schedule: store.Schedule{
+			ID: "sc_act", Name: "Running script", Enabled: true, Expr: "0 9 * * *",
+			WorkspaceMode: store.ScheduleWSExisting, Agent: store.ScheduleAgentShell,
+			Prompt: "sleep 60", NotifyDesktop: true, TimeoutSec: 900, GraceMinutes: 30,
+		},
+	}
+	a.selected = taskBoardID
+	a.sched.list = []scheduleInfo{activeSched}
+	a.sched.sel = activeSched.ID
+	a.sched.detail = &scheduleDetail{
+		scheduleInfo: activeSched,
+		Runs: []store.ScheduleRun{{
+			ID: "sr_act1", ScheduleID: activeSched.ID, TriggerKind: store.ScheduleTriggerManual,
+			ScheduledAt: now, StartedAt: &now, Status: store.ScheduleRunRunning, CreatedAt: now,
+		}},
+	}
+	tt := newPreviewTester(a, true)
+	tt.Frame()
+	m := locales.In("zh-Hans")
+	if _, ok := tt.Find(m.SchedCancelRun()); !ok {
+		t.Fatalf("expected %q button on active schedule run card", m.SchedCancelRun())
+	}
+
+	// 2. badgeCount 计入 NotifyDesktop=true 的定时未读，不计入 NotifyDesktop=false，且不与定时终端双计
+	a.workspaces = []workspace{{
+		ID: "w1", ProjectID: "p1", Name: "main", Kind: "main",
+		Terminals: []terminalInfo{{
+			ID: "t_sched_w", WorkspaceID: "w1", Agent: "claude", Running: true, Unread: true,
+			AgentState: &agentState{Status: agent.StatusIdle},
+		}},
+	}}
+	a.indexWorkspaces()
+	a.applyTasks([]taskInfo{{ID: "k_s1", Worker: "t_sched_w", ScheduleID: "sc_desk", Status: "done"}})
+	a.sched.list = []scheduleInfo{
+		{Schedule: store.Schedule{ID: "sc_desk", NotifyDesktop: true}, UnreadCount: 2},
+		{Schedule: store.Schedule{ID: "sc_mute", NotifyDesktop: false}, UnreadCount: 5},
+	}
+	if got := a.badgeCount(); got != 2 {
+		t.Fatalf("badgeCount() = %d, want 2 (no double-count with schedule worker and ignore NotifyDesktop=false)", got)
+	}
+
+	// 3. applySchedules 遇到 lost 且 a.win == nil 时不应 panic
+	a.win = nil
+	a.sched.lastRunKey = map[string]string{"sc_desk": "sr_0:running"}
+	a.applySchedules([]scheduleInfo{{
+		Schedule: store.Schedule{ID: "sc_desk", Name: "Desk", NotifyDesktop: true},
+		LastRun:  &store.ScheduleRun{ID: "sr_1", ScheduleID: "sc_desk", Status: store.ScheduleRunLost, Unread: true},
+	}}, nil)
+
+	// 4. 远端视图编辑已绑定角色的定时任务，渲染弹窗绝不能静默清空 fBotID
+	v, _, remote := hostViewsFixture(t)
+	remote.host.current.Connected = true
+	remote.host.current.Controlled = true
+	remote.host.current.Client = nil
+	v.activate("remote")
+	remote.selected = taskBoardID
+	bound := scheduleInfo{
+		Schedule: store.Schedule{
+			ID: "sc_rem", Name: "Remote Role Sched", Expr: "0 9 * * *",
+			WorkspaceMode: store.ScheduleWSExisting, Agent: "claude", BotID: "b_rem1",
+			Prompt: "Check remote", NotifyDesktop: true,
+		},
+		RoleName: "Remote Reviewer",
+	}
+	remote.openScheduleDialog(&bound)
+	if !remote.sched.editing {
+		t.Fatalf("expected remote schedule dialog to open")
+	}
+	rt := newPreviewTester(remote, true)
+	rt.Frame()
+	if remote.sched.fBotID != "b_rem1" {
+		t.Fatalf("remote dialog clobbered bound role fBotID=%q, want b_rem1", remote.sched.fBotID)
+	}
+
+	// 5. needs_review 状态标签随 Unread 联动：未读显示「待审核」，标为已读后立即显示「已完成」，标回未读切回「待审核」
+	a2 := previewApp(t)
+	reviewSched := scheduleInfo{
+		Schedule: store.Schedule{
+			ID: "sc_rev", Name: "Review sync", Enabled: true, Expr: "0 22 * * *",
+			WorkspaceMode: store.ScheduleWSExisting, Agent: "antigravity",
+			Prompt: "Review", NotifyDesktop: true, TimeoutSec: 900, GraceMinutes: 30,
+		},
+		UnreadCount: 1,
+		LastRun: &store.ScheduleRun{
+			ID: "sr_rev1", ScheduleID: "sc_rev", Status: store.ScheduleRunRunning,
+		},
+	}
+	a2.selected = taskBoardID
+	a2.sched.list = []scheduleInfo{reviewSched}
+	a2.sched.sel = reviewSched.ID
+	a2.sched.detail = &scheduleDetail{
+		scheduleInfo: reviewSched,
+		Runs: []store.ScheduleRun{{
+			ID: "sr_rev1", ScheduleID: "sc_rev", TriggerKind: store.ScheduleTriggerCron,
+			ScheduledAt: now, StartedAt: &now, EndedAt: &now,
+			Status: store.ScheduleRunNeedsReview, Summary: "done", Unread: true, CreatedAt: now,
+		}},
+	}
+	tt2 := newPreviewTester(a2, true)
+	tt2.Frame()
+	if !tt2.HasText(m.SchedRunNeedsReview()) {
+		t.Fatalf("unread needs_review run should display %q", m.SchedRunNeedsReview())
+	}
+	// 侧栏在 LastRun 处于 running 时实时展示「运行中」
+	if !tt2.HasText(m.SchedRunRunning()) {
+		t.Fatalf("sidebar row should display %q when LastRun is active", m.SchedRunRunning())
+	}
+	a2.applyScheduleUnreadLocal("sc_rev", "sr_rev1", false)
+	a2.markDirty()
+	tt2.Frame()
+	if tt2.HasText(m.SchedRunNeedsReview()) || !tt2.HasText(m.SchedRunDone()) {
+		t.Fatalf("read needs_review run should switch from %q to %q", m.SchedRunNeedsReview(), m.SchedRunDone())
+	}
+	a2.applyScheduleUnreadLocal("sc_rev", "sr_rev1", true)
+	a2.markDirty()
+	tt2.Frame()
+	if !tt2.HasText(m.SchedRunNeedsReview()) {
+		t.Fatalf("marking run unread again should switch back to %q", m.SchedRunNeedsReview())
+	}
+
+	// 6. selectSchedule 重入上次离开的同一条定时任务时，不得因 sel 相同而跳过重新订阅与刷新
+	a2.setWantedSchedule("")
+	a2.refreshQueued.Store(true)
+	a2.selectSchedule("sc_rev")
+	if got := a2.wantedSchedule(); got != "sc_rev" {
+		t.Fatalf("re-entering same schedule should restore wantedSchedule, got %q", got)
+	}
+}
+
+func TestScheduleSidebarDragReorder(t *testing.T) {
+	a := previewApp(t)
+	now := time.Date(2026, 12, 25, 18, 0, 0, 0, time.Local)
+	a.selected = taskBoardID
+	a.sched.home = true
+	a.sched.list = []scheduleInfo{
+		{Schedule: store.Schedule{ID: "sc_1", Name: "任务甲", Enabled: true, Expr: "0 9 * * *", Agent: "claude", CreatedAt: now}},
+		{Schedule: store.Schedule{ID: "sc_2", Name: "任务乙", Enabled: true, Expr: "0 10 * * *", Agent: "claude", CreatedAt: now}},
+		{Schedule: store.Schedule{ID: "sc_3", Name: "任务丙", Enabled: true, Expr: "0 11 * * *", Agent: "claude", CreatedAt: now}},
+	}
+	tt := newPreviewTester(a, true)
+	tt.Frame()
+
+	r1, ok1 := tt.Find("任务甲")
+	r3, ok3 := tt.Find("任务丙")
+	if !ok1 || !ok3 {
+		t.Fatalf("missing schedule rows: ok1=%v ok3=%v", ok1, ok3)
+	}
+
+	// 单击选中第一项不受拖拽影响
+	if err := tt.Click("任务甲"); err != nil {
+		t.Fatalf("click first schedule: %v", err)
+	}
+	tt.Frame()
+	if a.sched.sel != "sc_1" {
+		t.Fatalf("click did not select sc_1, got %q", a.sched.sel)
+	}
+
+	// 按住「任务甲」向下拖到「任务丙」下半部并松手：顺序变为 乙、丙、甲
+	start := ui.Point{X: r1.X + r1.W/2, Y: r1.Y + r1.H/2}
+	end := ui.Point{X: r3.X + r3.W/2, Y: r3.Y + r3.H + 14}
+	tt.Press(start, 0)
+	tt.MoveTo(ui.Point{X: start.X, Y: start.Y + 12})
+	tt.Frame()
+	tt.MoveTo(end)
+	tt.Frame()
+	tt.Release(end)
+	tt.Frame()
+
+	gotIDs := scheduleIDs(a.sched.list)
+	wantIDs := []string{"sc_2", "sc_3", "sc_1"}
+	if strings.Join(gotIDs, ",") != strings.Join(wantIDs, ",") {
+		t.Fatalf("drag reorder got %v, want %v", gotIDs, wantIDs)
+	}
+
+	// 乐观提交期间收到旧顺序轮询，applySchedules 必须维持新顺序不回跳
+	a.sched.pendingOrder = wantIDs
+	a.applySchedules([]scheduleInfo{
+		{Schedule: store.Schedule{ID: "sc_1", Name: "任务甲", SortOrder: 1}},
+		{Schedule: store.Schedule{ID: "sc_2", Name: "任务乙", SortOrder: 2}},
+		{Schedule: store.Schedule{ID: "sc_3", Name: "任务丙", SortOrder: 3}},
+	}, nil)
+	if got := scheduleIDs(a.sched.list); strings.Join(got, ",") != strings.Join(wantIDs, ",") {
+		t.Fatalf("pendingOrder failed to guard against stale poll: got %v, want %v", got, wantIDs)
+	}
+}
+
+func TestScheduleSplitLayoutAndShareImportUI(t *testing.T) {
+	a := previewApp(t)
+	now := time.Date(2026, 12, 25, 19, 0, 0, 0, time.Local)
+	next := now.Add(time.Hour)
+	m := locales.In("zh-Hans")
+
+	sc := scheduleInfo{
+		Schedule: store.Schedule{
+			ID: "sc_split", Name: "荷光者 · 晚间审查", Enabled: true, Expr: "0 22 * * *",
+			Timezone: "Asia/Shanghai", WorkspaceMode: store.ScheduleWSExisting,
+			Agent: "claude", Permission: store.SchedulePermReadOnly,
+			Prompt: "Review recent commits", TimeoutSec: 1800, GraceMinutes: 180,
+			UseMemory: true, NotifyDesktop: true, NextRunAt: &next,
+		},
+		WorkspaceName: "repo/main",
+		UnreadCount:   1,
+	}
+	a.selected = taskBoardID
+	a.sched.list = []scheduleInfo{sc}
+	a.sched.sel = sc.ID
+	a.sched.detail = &scheduleDetail{
+		scheduleInfo: sc,
+		Memory:       "Last review summary",
+		Runs: []store.ScheduleRun{{
+			ID: "sr_sp1", ScheduleID: sc.ID, TriggerKind: store.ScheduleTriggerCron,
+			ScheduledAt: now, StartedAt: &now, EndedAt: &now,
+			Status: store.ScheduleRunNeedsReview, Summary: "Found 2 issues", Unread: true, CreatedAt: now,
+		}},
+	}
+
+	// 1. 宽屏方案 D 双栏：左栏操作卡 + 配置 + 记忆，右栏运行收件箱与就地「全部标为已读」
+	tt := newPreviewTester(a, true)
+	tt.Frame()
+	runBtn, okRun := tt.Find(m.SchedRunNow())
+	pauseBtn, okPause := tt.Find(m.SchedPause())
+	editBtn, okEdit := tt.Find(m.SchedEdit())
+	shareBtn, okShare := tt.Find(m.SchedShare())
+	moreBtn, okMore := tt.Find(m.SchedMoreActions())
+	markAllBtn, okMarkAll := tt.Find(m.SchedMarkAllRead())
+	if !okRun || !okPause || !okEdit || !okShare || !okMore || !okMarkAll {
+		t.Fatalf("missing Plan D controls: run=%v pause=%v edit=%v share=%v more=%v markAll=%v",
+			okRun, okPause, okEdit, okShare, okMore, okMarkAll)
+	}
+	// 操作按钮位于左栏卡片内，而非右栏运行收件箱上方（左栏按钮 X 明显小于右栏「全部标为已读」按钮 X）
+	if runBtn.X >= markAllBtn.X || shareBtn.X >= markAllBtn.X || pauseBtn.X >= markAllBtn.X || editBtn.X >= markAllBtn.X || moreBtn.X >= markAllBtn.X {
+		t.Fatalf("expected left-column action card (runX=%.0f) to sit left of right-column inbox markAll (X=%.0f)", runBtn.X, markAllBtn.X)
+	}
+
+	// 2. 侧栏顶栏提供导入按钮，点击打开「导入定时任务」弹窗并校验实时预览与非法 JSON 拦截
+	if _, ok := tt.Find(m.SchedImportEllipsis()); !ok {
+		t.Fatalf("expected sidebar import icon button %q", m.SchedImportEllipsis())
+	}
+	a.openScheduleImportDialog()
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText(m.SchedImportTitle()) {
+		t.Fatalf("expected import dialog title %q", m.SchedImportTitle())
+	}
+
+	// 粘贴非法 JSON -> 展示格式错误提示
+	a.sched.importRaw = `{"schema":"bad"}`
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText(m.SchedImportInvalid()) {
+		t.Fatalf("expected invalid bundle hint %q", m.SchedImportInvalid())
+	}
+
+	// 粘贴合法 posse.schedule.v1 分享包（含内嵌角色、源路径、飞书提示）-> 展示角色处理选项与路径/飞书提醒
+	a.sched.importRaw = `{
+		"schema": "posse.schedule.v1",
+		"version": 1,
+		"schedule": {
+			"name": "Shared Review",
+			"expr": "0 22 * * *",
+			"timezone": "Asia/Shanghai",
+			"agent": "claude",
+			"permission": "readonly",
+			"prompt": "Run /Users/alice/scripts/check.py"
+		},
+		"role": {
+			"name": "Shared Bot",
+			"agent": "claude",
+			"permission": "readonly",
+			"soul": "Be strict."
+		},
+		"hints": {
+			"hasLarkNotify": true,
+			"detectedLocalPaths": ["/Users/alice/scripts/check.py"]
+		}
+	}`
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText("Shared Review") || !tt.HasText(m.SchedImportRoleLabel("Shared Bot")) || !tt.HasText(m.SchedImportPathWarn(1)) || !tt.HasText(m.SchedImportLarkHint()) {
+		t.Fatalf("import preview missing expected role/path/lark hints")
+	}
+
+	// 3. 角色带 skip 权限 + URL 含 /home/ + 信任脚本提示：预览必须展示降级为「需审批」提醒、不误报 URL 为本地路径
+	a.sched.importRaw = `{
+		"schema": "posse.schedule.v1",
+		"version": 1,
+		"schedule": {
+			"name": "Skip Preview",
+			"expr": "0 22 * * *",
+			"agent": "claude",
+			"permission": "readonly",
+			"prompt": "Open https://example.com/home/dashboard"
+		},
+		"role": {
+			"name": "Risky Bot",
+			"agent": "claude",
+			"permission": "skip"
+		},
+		"hints": {"hadTrustedScripts": true}
+	}`
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText(m.SchedImportSkipDowngrade()) || !tt.HasText(m.SchedImportTrustedScriptsHint()) {
+		t.Fatalf("expected skip downgrade and trusted scripts hints in preview")
+	}
+	if tt.HasText(m.SchedImportPathWarn(1)) {
+		t.Fatalf("URL https://example.com/home/dashboard must not trigger local path warning")
+	}
+
+	// 4. 非法 Cron 表达式应在预览阶段直接提示错误
+	a.sched.importRaw = `{"schema":"posse.schedule.v1","version":1,"schedule":{"name":"Bad Cron","expr":"99 99 * * *","agent":"claude","prompt":"Check"}}`
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText(m.SchedImportInvalidCron()) {
+		t.Fatalf("expected invalid cron hint %q", m.SchedImportInvalidCron())
+	}
+
+	// 5. 用户接手已结案且收件箱已读的定时任务终端后，不再被 isScheduleSuppressedTerminal 屏蔽桌面通知与角标
+	a.workspaces = []workspace{{
+		ID: "w_takeover", ProjectID: "p1", Name: "main", Kind: "main",
+		Terminals: []terminalInfo{{
+			ID: "t_takeover", WorkspaceID: "w_takeover", Agent: "claude", Running: true, Unread: true,
+			AgentState: &agentState{Status: agent.StatusIdle},
+		}},
+	}}
+	a.indexWorkspaces()
+	a.applyTasks([]taskInfo{{ID: "k_takeover", Worker: "t_takeover", ScheduleID: "sc_split", Status: "done"}})
+	// 当收件箱有未读时由定时任务统一计入（避免双计）
+	a.sched.list[0].UnreadCount = 1
+	if !a.isScheduleSuppressedTerminal(a.workspaces[0].Terminals[0]) {
+		t.Fatalf("expected terminal suppressed while schedule has unread inbox items")
+	}
+	// 当定时任务已读结案后，用户继续人工对话产生的新终端未读恢复正常通知与角标
+	a.sched.list[0].UnreadCount = 0
+	if a.isScheduleSuppressedTerminal(a.workspaces[0].Terminals[0]) {
+		t.Fatalf("expected terminal unsuppressed after schedule run ended and marked read")
 	}
 }

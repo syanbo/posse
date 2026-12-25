@@ -10,6 +10,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/mobile"
+	"posse/internal/store"
 )
 
 // 手机推送的触发（详见 docs/features/mobile.md）：agent 进入等你处理，或从工作中停下、记成没看。
@@ -27,8 +28,100 @@ func (d *Daemon) schedulePush(s *session, prev, next string) {
 		return
 	}
 	if kind := pushKind(prev, next, s.isUnread()); kind != "" {
+		// 仅当本回合仍归属定时任务（或对应定时 run 仍活跃/未读）时跳过终端 PushDone，改由定时收件箱统一推送；
+		// 用户接手该终端继续人工对话后恢复常规手机完成推送，权限等待（PushWaiting）始终保留实时提醒。
+		if kind == mobile.PushDone && d.isScheduleOwnedPush(s) {
+			return
+		}
 		time.AfterFunc(pushDelay, func() { d.firePush(s, kind) })
 	}
+}
+
+func (d *Daemon) isScheduleOwnedPush(s *session) bool {
+	if s == nil {
+		return false
+	}
+	if s.isSchedTurnOwned() {
+		return true
+	}
+	if d.store == nil || s.ID == "" {
+		return false
+	}
+	_, run, err := d.store.ScheduleByWorker(s.ID)
+	if err != nil {
+		return false
+	}
+	return store.ScheduleRunActive(run.Status) || run.Unread
+}
+
+// scheduleMobilePush 延迟 pushDelay 后复核定时运行仍未读且 Mac 无人操作，通过定时专用通道推送到手机。
+func (d *Daemon) scheduleMobilePush(sc store.Schedule, run store.ScheduleRun) {
+	if d.mobile == nil || !sc.NotifyMobile || !run.Unread {
+		return
+	}
+	time.AfterFunc(pushDelay, func() {
+		d.fireSchedulePush(sc, run)
+	})
+}
+
+func (d *Daemon) fireSchedulePush(sc store.Schedule, run store.ScheduleRun) {
+	if d.mobile == nil || d.store == nil || !sc.NotifyMobile {
+		return
+	}
+	fresh, err := d.store.ScheduleRun(run.ID)
+	if err != nil || !fresh.Unread {
+		return
+	}
+	if idle, ok := hidIdle(); ok && idle < macActiveWithin {
+		return
+	}
+	projName := ""
+	if proj, perr := d.store.FindProject(sc.ProjectID); perr == nil {
+		projName = proj.Name
+	}
+	spaceName := ""
+	worktree := ""
+	wsID := fresh.WorkspaceID
+	if wsID == "" {
+		wsID = sc.WorkspaceID
+	}
+	if wsID != "" {
+		if w, werr := d.store.Workspace(wsID); werr == nil {
+			worktree = w.ID
+			spaceName = w.Name
+		}
+	}
+	termID := ""
+	if fresh.TaskID != "" {
+		if t, terr := d.store.Task(fresh.TaskID); terr == nil {
+			termID = t.Worker
+		}
+	}
+	extraBadge := 0
+	if counts, cerr := d.store.UnreadScheduleCounts(); cerr == nil {
+		if list, lerr := d.store.Schedules(); lerr == nil {
+			for _, item := range list {
+				if item.NotifyMobile {
+					extraBadge += counts[item.ID]
+				}
+			}
+		}
+	}
+	if extraBadge == 0 {
+		extraBadge = 1
+	}
+	d.mobile.NotifySchedule(mobile.SchedulePush{
+		ScheduleID: sc.ID,
+		RunID:      fresh.ID,
+		Title:      sc.Name,
+		Summary:    fresh.Summary,
+		Agent:      sc.Agent,
+		Project:    projName,
+		Space:      spaceName,
+		Worktree:   worktree,
+		Terminal:   termID,
+		ExtraBadge: extraBadge,
+	})
 }
 
 // pushKind 是这次状态变化该推哪一类，不推时为空。规则同桌面通知（noticeTitle）。

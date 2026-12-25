@@ -138,6 +138,8 @@ type session struct {
 	savedSet           bool      // saved 已成功同步到数据库；写库失败时不误认为数据库已一致
 	settleGen          uint64    // 已排好 resumeSettle 复查的退出代际，0 表示没有待复查的退出
 	unread             bool      // 本轮完成了还没看（unread.go）
+	schedTurnOwned     bool      // 当前回合由定时任务触发，供推送去重；用户接手输入后释放
+	schedSuppressIdle  bool      // 本轮定时任务以静默/主动停止结案，消费随后的单次 working->idle 幽灵未读
 	viewers            int       // 正看着它的手机页面数
 	runtime            string    // 拉起这个终端的常驻进程所在的副本目录，不在副本里运行时为空；它活着副本就不能删
 	// osc 是经 OSC 7501 报过状态的 agent（不是当前 agent 时不算），oscStatus/oscMsg 是它最近报的状态与说明（progstatus.go）
@@ -1100,17 +1102,24 @@ func Run(ctx context.Context, cfg Config) error {
 				d.reconcileDiscussions(false)
 				d.disc.waitLock.Store(false)
 				d.disc.mu.Unlock()
-				// 拿锁后复查一次调度 running/prechecking 对账，避免交接瞬间遗留的 prechecking 永远占槽
+				// 拿锁后复查一次调度 running/prechecking 对账，避免交接瞬间遗留的 prechecking 或已退回 Shell 的终端永远占槽
 				d.sched.mu.Lock()
 				var liveWorkers []string
 				d.mu.Lock()
-				for id := range d.terms {
-					liveWorkers = append(liveWorkers, id)
+				for id, s := range d.terms {
+					if s != nil && s.Running() && s.agentName() != "" {
+						liveWorkers = append(liveWorkers, id)
+					}
 				}
 				d.mu.Unlock()
-				_ = d.store.MarkRunningScheduleRunsLost(time.Now(), liveWorkers)
+				lostCount, _ := d.store.MarkRunningScheduleRunsLost(time.Now(), liveWorkers)
 				d.sched.waitLock.Store(false)
 				d.sched.mu.Unlock()
+				if lostCount > 0 {
+					d.bumpScheduleUnreadGen()
+					d.taskNotify()
+					d.emitEvent("schedule", "updated", "", 0)
+				}
 				d.larkStart(ctx)
 				d.discKick()
 				d.schedKick()
@@ -1160,7 +1169,7 @@ func reconcileRecords(st *store.Store, keep []string, handoff bool) error {
 		}},
 		{"prune ended terminals", st.PruneTerminals},
 		{"mark running tasks lost", func() error { return st.MarkRunningTasksLost(time.Now(), keep) }},
-		{"mark running schedule runs lost", func() error { return st.MarkRunningScheduleRunsLost(time.Now(), keep) }},
+		{"mark running schedule runs lost", func() error { _, err := st.MarkRunningScheduleRunsLost(time.Now(), keep); return err }},
 	}
 	for _, step := range steps {
 		err := step.run()
@@ -1313,8 +1322,12 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("schedule.runs", d.scheduleRuns)
 	srv.Handle("schedule.create", d.scheduleCreate)
 	srv.Handle("schedule.update", d.scheduleUpdate)
+	srv.Handle("schedule.reorder", d.scheduleReorder)
+	srv.Handle("schedule.export", d.scheduleExport)
+	srv.Handle("schedule.import", d.scheduleImport)
 	srv.Handle("schedule.delete", d.scheduleDelete)
 	srv.Handle("schedule.run", d.scheduleRun)
+	srv.Handle("schedule.cancel", d.scheduleCancel)
 	srv.Handle("schedule.markRead", d.scheduleMarkRead)
 	srv.Handle("schedule.memoryWrite", d.scheduleMemoryWrite)
 	srv.Handle("schedule.larkTargets", d.scheduleLarkTargets)
@@ -1736,6 +1749,9 @@ func (d *Daemon) closeSessionLocked(s *session, grace time.Duration, forcePin, d
 		s.pinned = true
 		s.mu.Unlock()
 		d.markParkedChanged()
+		// 固定休眠落盘成功后再中止关联的运行中定时任务与权限等待，防止随后 s.Close 触发 workerGone 误报失败。
+		d.perms.CancelTerminal(s.ID)
+		d.stopRunningScheduleTasksForWorker(s.ID)
 		s.Close(grace)
 		d.mu.Lock()
 		if d.terms[s.ID] == s {

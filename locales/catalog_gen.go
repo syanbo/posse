@@ -39973,6 +39973,24 @@ func (msgs Messages) SchedSessionReuseHint() string {
 	return Catalog.Format(msgs.locale, "schedSessionReuseHint", nil)
 }
 
+// SchedNotifyDesktop says "Show desktop notification and badge on findings or failure"
+// in the language the app shows.
+//
+// Checkbox label to show desktop notifications and Dock badge for this
+// schedule.
+func SchedNotifyDesktop() string {
+	return Catalog.Say("schedNotifyDesktop", nil)
+}
+
+// SchedNotifyDesktop says "Show desktop notification and badge on findings or failure"
+// in the language of msgs.
+//
+// Checkbox label to show desktop notifications and Dock badge for this
+// schedule.
+func (msgs Messages) SchedNotifyDesktop() string {
+	return Catalog.Format(msgs.locale, "schedNotifyDesktop", nil)
+}
+
 // SchedNotifyMobile says "Send mobile push notification on findings or failure"
 // in the language the app shows.
 //
@@ -39987,6 +40005,436 @@ func SchedNotifyMobile() string {
 // Checkbox label to notify paired phones.
 func (msgs Messages) SchedNotifyMobile() string {
 	return Catalog.Format(msgs.locale, "schedNotifyMobile", nil)
+}
+
+// SchedCancelRun says "Stop"
+// in the language the app shows.
+//
+// Button label on an active schedule run card to cancel the queued,
+// prechecking, or running execution.
+func SchedCancelRun() string {
+	return Catalog.Say("schedCancelRun", nil)
+}
+
+// SchedCancelRun says "Stop"
+// in the language of msgs.
+//
+// Button label on an active schedule run card to cancel the queued,
+// prechecking, or running execution.
+func (msgs Messages) SchedCancelRun() string {
+	return Catalog.Format(msgs.locale, "schedCancelRun", nil)
+}
+
+// SchedShare says "Share"
+// in the language the app shows.
+//
+// Button label to share or export a scheduled task bundle.
+func SchedShare() string {
+	return Catalog.Say("schedShare", nil)
+}
+
+// SchedShare says "Share"
+// in the language of msgs.
+//
+// Button label to share or export a scheduled task bundle.
+func (msgs Messages) SchedShare() string {
+	return Catalog.Format(msgs.locale, "schedShare", nil)
+}
+
+// SchedCopyBundle says "Copy Share JSON"
+// in the language the app shows.
+//
+// Menu item to copy the portable scheduled task bundle JSON to the
+// clipboard.
+func SchedCopyBundle() string {
+	return Catalog.Say("schedCopyBundle", nil)
+}
+
+// SchedCopyBundle says "Copy Share JSON"
+// in the language of msgs.
+//
+// Menu item to copy the portable scheduled task bundle JSON to the
+// clipboard.
+func (msgs Messages) SchedCopyBundle() string {
+	return Catalog.Format(msgs.locale, "schedCopyBundle", nil)
+}
+
+// SchedExportFile says "Export to File…"
+// in the language the app shows.
+//
+// Menu item to save the portable scheduled task bundle JSON to a file.
+func SchedExportFile() string {
+	return Catalog.Say("schedExportFile", nil)
+}
+
+// SchedExportFile says "Export to File…"
+// in the language of msgs.
+//
+// Menu item to save the portable scheduled task bundle JSON to a file.
+func (msgs Messages) SchedExportFile() string {
+	return Catalog.Format(msgs.locale, "schedExportFile", nil)
+}
+
+// SchedCopiedToast says "Copied schedule share JSON"
+// in the language the app shows.
+//
+// Toast shown after copying a schedule bundle JSON to the clipboard.
+func SchedCopiedToast() string {
+	return Catalog.Say("schedCopiedToast", nil)
+}
+
+// SchedCopiedToast says "Copied schedule share JSON"
+// in the language of msgs.
+//
+// Toast shown after copying a schedule bundle JSON to the clipboard.
+func (msgs Messages) SchedCopiedToast() string {
+	return Catalog.Format(msgs.locale, "schedCopiedToast", nil)
+}
+
+// SchedExportedToast says "Exported schedule to {path}"
+// in the language the app shows.
+//
+// Toast shown after saving a schedule bundle JSON to a local file.
+func SchedExportedToast(path string) string {
+	return Catalog.Say("schedExportedToast", map[string]any{"path": path})
+}
+
+// SchedExportedToast says "Exported schedule to {path}"
+// in the language of msgs.
+//
+// Toast shown after saving a schedule bundle JSON to a local file.
+func (msgs Messages) SchedExportedToast(path string) string {
+	return Catalog.Format(msgs.locale, "schedExportedToast", map[string]any{"path": path})
+}
+
+// SchedImportEllipsis says "Import Schedule…"
+// in the language the app shows.
+//
+// Tooltip and button label to open the schedule import dialog.
+func SchedImportEllipsis() string {
+	return Catalog.Say("schedImportEllipsis", nil)
+}
+
+// SchedImportEllipsis says "Import Schedule…"
+// in the language of msgs.
+//
+// Tooltip and button label to open the schedule import dialog.
+func (msgs Messages) SchedImportEllipsis() string {
+	return Catalog.Format(msgs.locale, "schedImportEllipsis", nil)
+}
+
+// SchedImportTitle says "Import Shared Schedule"
+// in the language the app shows.
+//
+// Heading of the dialog for importing a shared schedule bundle.
+func SchedImportTitle() string {
+	return Catalog.Say("schedImportTitle", nil)
+}
+
+// SchedImportTitle says "Import Shared Schedule"
+// in the language of msgs.
+//
+// Heading of the dialog for importing a shared schedule bundle.
+func (msgs Messages) SchedImportTitle() string {
+	return Catalog.Format(msgs.locale, "schedImportTitle", nil)
+}
+
+// SchedImportChooseFile says "Choose File…"
+// in the language the app shows.
+//
+// Button in the schedule import dialog to pick a .posse-schedule.json file.
+func SchedImportChooseFile() string {
+	return Catalog.Say("schedImportChooseFile", nil)
+}
+
+// SchedImportChooseFile says "Choose File…"
+// in the language of msgs.
+//
+// Button in the schedule import dialog to pick a .posse-schedule.json file.
+func (msgs Messages) SchedImportChooseFile() string {
+	return Catalog.Format(msgs.locale, "schedImportChooseFile", nil)
+}
+
+// SchedImportPasteHint says "Paste shared schedule JSON (.posse-schedule.json) or choose a file"
+// in the language the app shows.
+//
+// Placeholder text for the bundle JSON text area in the schedule import
+// dialog.
+func SchedImportPasteHint() string {
+	return Catalog.Say("schedImportPasteHint", nil)
+}
+
+// SchedImportPasteHint says "Paste shared schedule JSON (.posse-schedule.json) or choose a file"
+// in the language of msgs.
+//
+// Placeholder text for the bundle JSON text area in the schedule import
+// dialog.
+func (msgs Messages) SchedImportPasteHint() string {
+	return Catalog.Format(msgs.locale, "schedImportPasteHint", nil)
+}
+
+// SchedImportInvalid says "Invalid schedule share JSON (expected posse.schedule.v1)"
+// in the language the app shows.
+//
+// Validation hint when the pasted schedule import text is not a valid
+// posse.schedule.v1 bundle.
+func SchedImportInvalid() string {
+	return Catalog.Say("schedImportInvalid", nil)
+}
+
+// SchedImportInvalid says "Invalid schedule share JSON (expected posse.schedule.v1)"
+// in the language of msgs.
+//
+// Validation hint when the pasted schedule import text is not a valid
+// posse.schedule.v1 bundle.
+func (msgs Messages) SchedImportInvalid() string {
+	return Catalog.Format(msgs.locale, "schedImportInvalid", nil)
+}
+
+// SchedImportNameHint says "Schedule name (optional override)"
+// in the language the app shows.
+//
+// Placeholder for optional schedule name override during import.
+func SchedImportNameHint() string {
+	return Catalog.Say("schedImportNameHint", nil)
+}
+
+// SchedImportNameHint says "Schedule name (optional override)"
+// in the language of msgs.
+//
+// Placeholder for optional schedule name override during import.
+func (msgs Messages) SchedImportNameHint() string {
+	return Catalog.Format(msgs.locale, "schedImportNameHint", nil)
+}
+
+// SchedImportRoleLabel says "Bundled bot ({name})"
+// in the language the app shows.
+//
+// Label for choosing how to import the global bot bundled inside a shared
+// schedule.
+func SchedImportRoleLabel(name string) string {
+	return Catalog.Say("schedImportRoleLabel", map[string]any{"name": name})
+}
+
+// SchedImportRoleLabel says "Bundled bot ({name})"
+// in the language of msgs.
+//
+// Label for choosing how to import the global bot bundled inside a shared
+// schedule.
+func (msgs Messages) SchedImportRoleLabel(name string) string {
+	return Catalog.Format(msgs.locale, "schedImportRoleLabel", map[string]any{"name": name})
+}
+
+// SchedImportRoleReuse says "Reuse or Create"
+// in the language the app shows.
+//
+// Segmented option to reuse an existing bot with the same name or create it
+// if missing.
+func SchedImportRoleReuse() string {
+	return Catalog.Say("schedImportRoleReuse", nil)
+}
+
+// SchedImportRoleReuse says "Reuse or Create"
+// in the language of msgs.
+//
+// Segmented option to reuse an existing bot with the same name or create it
+// if missing.
+func (msgs Messages) SchedImportRoleReuse() string {
+	return Catalog.Format(msgs.locale, "schedImportRoleReuse", nil)
+}
+
+// SchedImportRoleCreate says "Always Create"
+// in the language the app shows.
+//
+// Segmented option to always create a new bot copy when importing a
+// schedule.
+func SchedImportRoleCreate() string {
+	return Catalog.Say("schedImportRoleCreate", nil)
+}
+
+// SchedImportRoleCreate says "Always Create"
+// in the language of msgs.
+//
+// Segmented option to always create a new bot copy when importing a
+// schedule.
+func (msgs Messages) SchedImportRoleCreate() string {
+	return Catalog.Format(msgs.locale, "schedImportRoleCreate", nil)
+}
+
+// SchedImportRoleNone says "Skip Bot"
+// in the language the app shows.
+//
+// Segmented option to ignore the bundled bot and import the schedule
+// standalone.
+func SchedImportRoleNone() string {
+	return Catalog.Say("schedImportRoleNone", nil)
+}
+
+// SchedImportRoleNone says "Skip Bot"
+// in the language of msgs.
+//
+// Segmented option to ignore the bundled bot and import the schedule
+// standalone.
+func (msgs Messages) SchedImportRoleNone() string {
+	return Catalog.Format(msgs.locale, "schedImportRoleNone", nil)
+}
+
+// SchedImportPathWarn says "Contains {count} source-machine local path(s) — update them after importing."
+// in the language the app shows.
+//
+// Warning shown in the schedule import preview when source-machine absolute
+// paths are detected.
+func SchedImportPathWarn(count int) string {
+	return Catalog.Say("schedImportPathWarn", map[string]any{"count": count})
+}
+
+// SchedImportPathWarn says "Contains {count} source-machine local path(s) — update them after importing."
+// in the language of msgs.
+//
+// Warning shown in the schedule import preview when source-machine absolute
+// paths are detected.
+func (msgs Messages) SchedImportPathWarn(count int) string {
+	return Catalog.Format(msgs.locale, "schedImportPathWarn", map[string]any{"count": count})
+}
+
+// SchedImportLarkHint says "Original schedule had Feishu notifications; reconfigure locally if needed."
+// in the language the app shows.
+//
+// Hint shown in the schedule import preview when the exported schedule
+// originally had Feishu notifications.
+func SchedImportLarkHint() string {
+	return Catalog.Say("schedImportLarkHint", nil)
+}
+
+// SchedImportLarkHint says "Original schedule had Feishu notifications; reconfigure locally if needed."
+// in the language of msgs.
+//
+// Hint shown in the schedule import preview when the exported schedule
+// originally had Feishu notifications.
+func (msgs Messages) SchedImportLarkHint() string {
+	return Catalog.Format(msgs.locale, "schedImportLarkHint", nil)
+}
+
+// SchedImportSkipDowngrade says "Skip-approval permissions in shared bundles are automatically downgraded to Ask on import for safety."
+// in the language the app shows.
+//
+// Security notice shown in the schedule import preview when the shared
+// schedule or embedded role specifies skip permission.
+func SchedImportSkipDowngrade() string {
+	return Catalog.Say("schedImportSkipDowngrade", nil)
+}
+
+// SchedImportSkipDowngrade says "Skip-approval permissions in shared bundles are automatically downgraded to Ask on import for safety."
+// in the language of msgs.
+//
+// Security notice shown in the schedule import preview when the shared
+// schedule or embedded role specifies skip permission.
+func (msgs Messages) SchedImportSkipDowngrade() string {
+	return Catalog.Format(msgs.locale, "schedImportSkipDowngrade", nil)
+}
+
+// SchedImportTrustedScriptsHint says "Trusted script allowlists from the source role are not imported for safety."
+// in the language the app shows.
+//
+// Notice shown in the schedule import preview when the source role had
+// trusted scripts omitted from export.
+func SchedImportTrustedScriptsHint() string {
+	return Catalog.Say("schedImportTrustedScriptsHint", nil)
+}
+
+// SchedImportTrustedScriptsHint says "Trusted script allowlists from the source role are not imported for safety."
+// in the language of msgs.
+//
+// Notice shown in the schedule import preview when the source role had
+// trusted scripts omitted from export.
+func (msgs Messages) SchedImportTrustedScriptsHint() string {
+	return Catalog.Format(msgs.locale, "schedImportTrustedScriptsHint", nil)
+}
+
+// SchedImportFileTooLarge says "Selected file is too large (max 512 KiB)."
+// in the language the app shows.
+//
+// Error shown when a user selects an oversized schedule JSON file for
+// import.
+func SchedImportFileTooLarge() string {
+	return Catalog.Say("schedImportFileTooLarge", nil)
+}
+
+// SchedImportFileTooLarge says "Selected file is too large (max 512 KiB)."
+// in the language of msgs.
+//
+// Error shown when a user selects an oversized schedule JSON file for
+// import.
+func (msgs Messages) SchedImportFileTooLarge() string {
+	return Catalog.Format(msgs.locale, "schedImportFileTooLarge", nil)
+}
+
+// SchedImportInvalidCron says "Cron expression or timezone in the bundle is invalid."
+// in the language the app shows.
+//
+// Validation error shown in the schedule import preview when the cron
+// expression or timezone cannot be parsed.
+func SchedImportInvalidCron() string {
+	return Catalog.Say("schedImportInvalidCron", nil)
+}
+
+// SchedImportInvalidCron says "Cron expression or timezone in the bundle is invalid."
+// in the language of msgs.
+//
+// Validation error shown in the schedule import preview when the cron
+// expression or timezone cannot be parsed.
+func (msgs Messages) SchedImportInvalidCron() string {
+	return Catalog.Format(msgs.locale, "schedImportInvalidCron", nil)
+}
+
+// SchedImportSubmit says "Import (Paused)"
+// in the language the app shows.
+//
+// Submit button label to import a shared schedule in paused state.
+func SchedImportSubmit() string {
+	return Catalog.Say("schedImportSubmit", nil)
+}
+
+// SchedImportSubmit says "Import (Paused)"
+// in the language of msgs.
+//
+// Submit button label to import a shared schedule in paused state.
+func (msgs Messages) SchedImportSubmit() string {
+	return Catalog.Format(msgs.locale, "schedImportSubmit", nil)
+}
+
+// SchedImportedToast says "Imported schedule “{name}”"
+// in the language the app shows.
+//
+// Toast shown after importing a shared schedule.
+func SchedImportedToast(name string) string {
+	return Catalog.Say("schedImportedToast", map[string]any{"name": name})
+}
+
+// SchedImportedToast says "Imported schedule “{name}”"
+// in the language of msgs.
+//
+// Toast shown after importing a shared schedule.
+func (msgs Messages) SchedImportedToast(name string) string {
+	return Catalog.Format(msgs.locale, "schedImportedToast", map[string]any{"name": name})
+}
+
+// SchedMoreActions says "More Actions"
+// in the language the app shows.
+//
+// Tooltip and accessibility label for the overflow menu button on a
+// schedule detail card.
+func SchedMoreActions() string {
+	return Catalog.Say("schedMoreActions", nil)
+}
+
+// SchedMoreActions says "More Actions"
+// in the language of msgs.
+//
+// Tooltip and accessibility label for the overflow menu button on a
+// schedule detail card.
+func (msgs Messages) SchedMoreActions() string {
+	return Catalog.Format(msgs.locale, "schedMoreActions", nil)
 }
 
 // SchedLarkTarget says "Lark Direct Push"
@@ -40131,6 +40579,24 @@ func SchedRunNeedsReview() string {
 // Schedule run status label: completed with findings waiting for review.
 func (msgs Messages) SchedRunNeedsReview() string {
 	return Catalog.Format(msgs.locale, "schedRunNeedsReview", nil)
+}
+
+// SchedRunDone says "Completed"
+// in the language the app shows.
+//
+// Schedule run status label: completed with findings and already marked
+// read/reviewed.
+func SchedRunDone() string {
+	return Catalog.Say("schedRunDone", nil)
+}
+
+// SchedRunDone says "Completed"
+// in the language of msgs.
+//
+// Schedule run status label: completed with findings and already marked
+// read/reviewed.
+func (msgs Messages) SchedRunDone() string {
+	return Catalog.Format(msgs.locale, "schedRunDone", nil)
 }
 
 // SchedRunSilentOK says "Silent OK"
@@ -48903,7 +49369,7 @@ func (msgs Messages) DeviceRunnerStop() string {
 	return Catalog.Format(msgs.locale, "deviceRunnerStop", nil)
 }
 
-// DeviceRunnerHint says "First-time launch requires Developer Mode enabled on iPhone and trusting your developer profile in Settings → Gener…"
+// DeviceRunnerHint says "Signed via Xcode over USB tunnel only; shared by mirror and agents. Requires Developer Mode & profile trust on first …"
 // in the language the app shows.
 //
 // Guidance note explaining iOS Developer Mode and profile trust
@@ -48912,7 +49378,7 @@ func DeviceRunnerHint() string {
 	return Catalog.Say("deviceRunnerHint", nil)
 }
 
-// DeviceRunnerHint says "First-time launch requires Developer Mode enabled on iPhone and trusting your developer profile in Settings → Gener…"
+// DeviceRunnerHint says "Signed via Xcode over USB tunnel only; shared by mirror and agents. Requires Developer Mode & profile trust on first …"
 // in the language of msgs.
 //
 // Guidance note explaining iOS Developer Mode and profile trust

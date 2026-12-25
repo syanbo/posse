@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"math"
 	"time"
@@ -27,10 +28,20 @@ func (a *app) markRead(cur *terminalInfo) {
 		a.updateBadge()
 	}
 	needSchedSeen := false
-	if a.viewing != "" && a.request().canWrite() {
-		if task := a.taskByWorker(cur.ID); task != nil && task.ScheduleID != "" {
-			if sc := a.scheduleByID(task.ScheduleID); sc != nil && sc.UnreadCount > 0 {
-				needSchedSeen = true
+	seenKey := ""
+	if a.viewing != "" {
+		seenKey = cur.ID
+		if a.request().canWrite() {
+			if task := a.taskByWorker(cur.ID); task != nil && task.ScheduleID != "" {
+				if sc := a.scheduleByID(task.ScheduleID); sc != nil && sc.UnreadCount > 0 {
+					needSchedSeen = true
+					lastID := ""
+					if sc.LastRun != nil {
+						lastID = sc.LastRun.ID
+					}
+					// 将定时任务未读数与最新运行 ID 纳入去重键，避免复用终端或停留观看时新一轮未读被旧 seenFor 挡住。
+					seenKey = fmt.Sprintf("%s|s:%s:%d:%s", cur.ID, sc.ID, sc.UnreadCount, lastID)
+				}
 			}
 		}
 	}
@@ -38,17 +49,23 @@ func (a *app) markRead(cur *terminalInfo) {
 		a.seenFor = ""
 		return
 	}
-	if a.seenFor == cur.ID {
+	if a.seenFor == seenKey {
 		return
 	}
-	a.seenFor = cur.ID
+	a.seenFor = seenKey
 	id := cur.ID
+	sentKey := seenKey
 	r := a.request()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := r.invoke(ctx, "terminal.seen", map[string]any{"terminal": id}, nil); err != nil {
 			log.Printf("terminal.seen %s: %v", id, err)
+			r.update(func() {
+				if a.seenFor == sentKey {
+					a.seenFor = ""
+				}
+			})
 			return
 		}
 		if needSchedSeen {
@@ -79,6 +96,13 @@ func (a *app) activeViewedTerminal() *terminalInfo {
 func (a *app) recheckFocusedRead() {
 	cur := a.activeViewedTerminal()
 	wasUnread := cur != nil && cur.Unread
+	if !wasUnread && cur != nil {
+		if task := a.taskByWorker(cur.ID); task != nil && task.ScheduleID != "" {
+			if sc := a.scheduleByID(task.ScheduleID); sc != nil && sc.UnreadCount > 0 {
+				wasUnread = true
+			}
+		}
+	}
 	a.markRead(cur)
 	if wasUnread {
 		a.markDirty()

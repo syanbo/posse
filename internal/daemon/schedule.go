@@ -25,7 +25,6 @@ import (
 	"posse/internal/gitx"
 	"posse/internal/history"
 	"posse/internal/lark"
-	"posse/internal/mobile"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -41,8 +40,9 @@ const (
 	schedDefaultKeepWT       = 3
 	schedDefaultTimeS        = 900 // 单次运行默认硬超时 15 分钟
 	schedJitterGrace         = 90 * time.Second
-	schedDefaultMaxReuseRuns = 6  // 同一复用会话连续承载的定时轮数上限，到达后自动轮换新会话
-	schedDefaultReuseMaxCtx  = 70 // 会话上下文占用率达到该阈值时自动轮换新会话
+	schedDefaultMaxReuseRuns = 6   // 同一复用会话连续承载的定时轮数上限，到达后自动轮换新会话
+	schedDefaultReuseMaxCtx  = 70  // 会话上下文占用率达到该阈值时自动轮换新会话
+	schedDefaultRetainRuns   = 200 // 单条定时任务保留的最近终态运行记录上限
 )
 
 // schedState 是定时任务调度器在内存里的协调态；定义和运行记录全部持久化在 SQLite。
@@ -196,15 +196,32 @@ func (d *Daemon) timeoutScheduleRun(sc store.Schedule, run store.ScheduleRun, no
 	if err != nil || !won {
 		return
 	}
+	// 重读已落库记录，避免 prechecking -> running 窗口期并发写入的 task_id/workspace_id 被旧快照漏关。
+	if fresh, ferr := d.store.ScheduleRun(run.ID); ferr == nil {
+		run = fresh
+	}
 	d.cancelInFlightRun(run.ID)
+	_ = d.store.SetScheduleLastRun(sc.ID, now, now)
+	var workerToClose string
 	if run.TaskID != "" {
 		if t, err := d.store.Task(run.TaskID); err == nil {
 			_, _ = d.store.FinishTask(t.ID, store.TaskStopped, summary, "", now)
 			_ = d.store.ClearScheduleSessionIfWorker(sc.ID, t.Worker, now)
-			if s := d.liveSession(t.Worker); s != nil {
-				go d.closeSession(s, 2*time.Second)
-			}
+			workerToClose = t.Worker
 		}
+	}
+	if workerToClose != "" {
+		go func(wid string) {
+			d.perms.CancelTerminal(wid)
+			if s := d.liveSession(wid); s != nil {
+				d.closeSession(s, 2*time.Second)
+			}
+			if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
+				d.pruneScheduleWorktrees(sc)
+			}
+		}(workerToClose)
+	} else if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
+		go d.pruneScheduleWorktrees(sc)
 	}
 	run.Status = store.ScheduleRunTimedOut
 	run.EndedAt = &now
@@ -215,9 +232,9 @@ func (d *Daemon) timeoutScheduleRun(sc store.Schedule, run store.ScheduleRun, no
 		d.archiveSupersededScheduleRuns(sc.ID, run)
 	}
 	d.taskNotify()
-	if unread {
-		d.notifyScheduleRun(sc, run)
-	}
+	d.emitEvent("schedule", "updated", sc.ID, 0)
+	d.notifyScheduleRun(sc, run, true)
+	d.pruneOldScheduleRuns(sc.ID)
 	d.schedKick()
 }
 
@@ -244,30 +261,29 @@ func (d *Daemon) evaluateSchedule(ctx context.Context, sc store.Schedule, now ti
 	grace := time.Duration(max(0, sc.GraceMinutes)) * time.Minute
 	effectiveGrace := max(grace, schedJitterGrace)
 
-	// 若离线时间很长，先精准提取宽限窗 [winStart, now] 内的槽位，避免前 256 个槽截断漏掉真正应补跑的最近一次
+	// 以 1ns 精度无缝切分 [prevNext, winStart-1ns] 与 [winStart, now]，并用 RangeSummary 避免 256 槽截断与内存膨胀
 	winStart := now.Add(-effectiveGrace)
-	var expired []time.Time
-	var eligible []time.Time
+	var expCount int
+	var lastExp time.Time
+	var expCapped bool
+	var eligCount int
+	var lastElig, prevElig time.Time
 	if prevNext.Before(winStart) {
-		expired = parsed.Between(prevNext, winStart.Add(-time.Second), loc, 256)
-		eligible = parsed.Between(winStart, now, loc, 256)
+		expCount, lastExp, _, expCapped = parsed.RangeSummary(prevNext, winStart.Add(-time.Nanosecond), loc)
+		eligCount, lastElig, prevElig, _ = parsed.RangeSummary(winStart, now, loc)
 	} else {
-		all := parsed.Between(prevNext, now, loc, 256)
-		for _, slot := range all {
-			if now.Sub(slot) <= effectiveGrace {
-				eligible = append(eligible, slot)
-			} else {
-				expired = append(expired, slot)
-			}
-		}
+		eligCount, lastElig, prevElig, _ = parsed.RangeSummary(prevNext, now, loc)
 	}
 
 	// 先落 missed/queued 记录再推进 next_run_at，避免崩溃时永久吞掉槽位
-	if len(expired) > 0 {
-		lastExp := expired[len(expired)-1]
+	if expCount > 0 {
 		summary := fmt.Sprintf("Missed while sleeping/offline (delayed > %dm).", max(0, sc.GraceMinutes))
-		if len(expired) > 1 {
-			summary = fmt.Sprintf("Missed %d+ scheduled slots while sleeping/offline (latest %s).", len(expired), lastExp.In(loc).Format("2006-01-02 15:04"))
+		if expCount > 1 {
+			suffix := ""
+			if expCapped {
+				suffix = "+"
+			}
+			summary = fmt.Sprintf("Missed %d%s scheduled slots while sleeping/offline (latest %s).", expCount, suffix, lastExp.In(loc).Format("2006-01-02 15:04"))
 		}
 		ended := now
 		_, _ = d.store.AddScheduleRun(store.ScheduleRun{
@@ -282,27 +298,30 @@ func (d *Daemon) evaluateSchedule(ctx context.Context, sc store.Schedule, now ti
 			CreatedAt:   now,
 		})
 	}
-	if len(eligible) > 0 {
-		chosen := eligible[len(eligible)-1]
+	if eligCount > 0 {
+		chosen := lastElig
 		kind := store.ScheduleTriggerCron
 		if now.Sub(chosen) > schedJitterGrace {
 			kind = store.ScheduleTriggerCatchup
 		}
-		if len(eligible) > 1 {
+		// 宽限窗内存在多个可补跑槽时合并为单条折叠记录，避免高频任务醒来瞬间刷爆运行收件箱。
+		if eligCount > 1 && !prevElig.IsZero() {
 			ended := now
-			for _, skipped := range eligible[:len(eligible)-1] {
-				_, _ = d.store.AddScheduleRun(store.ScheduleRun{
-					ID:          store.NewID("sr_"),
-					ScheduleID:  sc.ID,
-					TriggerKind: store.ScheduleTriggerCron,
-					ScheduledAt: skipped,
-					EndedAt:     &ended,
-					Status:      store.ScheduleRunMissed,
-					Summary:     "Collapsed into latest catch-up run after wake.",
-					Unread:      false,
-					CreatedAt:   now,
-				})
+			summary := "Collapsed into latest catch-up run after wake."
+			if eligCount > 2 {
+				summary = fmt.Sprintf("Collapsed %d slots into latest catch-up run after wake.", eligCount-1)
 			}
+			_, _ = d.store.AddScheduleRun(store.ScheduleRun{
+				ID:          store.NewID("sr_"),
+				ScheduleID:  sc.ID,
+				TriggerKind: store.ScheduleTriggerCron,
+				ScheduledAt: prevElig,
+				EndedAt:     &ended,
+				Status:      store.ScheduleRunMissed,
+				Summary:     summary,
+				Unread:      false,
+				CreatedAt:   now,
+			})
 		}
 		if _, _, err := d.enqueueScheduleRun(ctx, sc, chosen, kind, now); err != nil {
 			log.Printf("schedule %s enqueue: %v", sc.ID, err)
@@ -317,6 +336,10 @@ func (d *Daemon) evaluateSchedule(ctx context.Context, sc store.Schedule, now ti
 	}
 	if err := d.store.AdvanceScheduleNext(sc.ID, nextPtr, now); err != nil {
 		log.Printf("schedule %s advance next: %v", sc.ID, err)
+	}
+	if expCount > 0 || eligCount > 0 {
+		d.emitEvent("schedule", "updated", sc.ID, 0)
+		d.pruneOldScheduleRuns(sc.ID)
 	}
 }
 
@@ -382,7 +405,8 @@ func (d *Daemon) enqueueScheduleRun(_ context.Context, sc store.Schedule, schedu
 	return run, true, nil
 }
 
-func (d *Daemon) cancelScheduleRun(run store.ScheduleRun, now time.Time, reason string) {
+// cancelScheduleRunCore 原子将活跃 run 转为已取消终态并重读最新 task_id，返回待关闭的 worker ID（不在持 sched.mu 期间关终端）。
+func (d *Daemon) cancelScheduleRunCore(run store.ScheduleRun, now time.Time, reason string) (workerToClose string, canceled bool) {
 	won, err := d.store.FinishScheduleRunCAS(run.ID, []string{store.ScheduleRunQueued, store.ScheduleRunPrechecking, store.ScheduleRunRunning}, store.ScheduleRun{
 		EndedAt: &now,
 		Status:  store.ScheduleRunFailed,
@@ -390,18 +414,42 @@ func (d *Daemon) cancelScheduleRun(run store.ScheduleRun, now time.Time, reason 
 		Unread:  false,
 	})
 	if err != nil || !won {
-		return
+		return "", false
+	}
+	// 重读已落库记录，避免 prechecking -> running 瞬间并发绑定的 task_id 被旧快照遗漏导致孤儿终端。
+	if fresh, ferr := d.store.ScheduleRun(run.ID); ferr == nil {
+		run = fresh
 	}
 	d.cancelInFlightRun(run.ID)
 	if run.TaskID != "" {
 		if t, err := d.store.Task(run.TaskID); err == nil {
 			_, _ = d.store.FinishTask(t.ID, store.TaskStopped, reason, "", now)
 			_ = d.store.ClearScheduleSessionIfWorker(run.ScheduleID, t.Worker, now)
-			if s := d.liveSession(t.Worker); s != nil {
-				go d.closeSession(s, 2*time.Second)
-			}
+			workerToClose = t.Worker
 		}
 	}
+	return workerToClose, true
+}
+
+func (d *Daemon) cancelScheduleRun(run store.ScheduleRun, now time.Time, reason string) {
+	workerToClose, canceled := d.cancelScheduleRunCore(run, now, reason)
+	if !canceled {
+		return
+	}
+	d.taskNotify()
+	d.emitEvent("schedule", "updated", run.ScheduleID, 0)
+	if workerToClose != "" {
+		go func(wid, sid string) {
+			d.perms.CancelTerminal(wid)
+			if s := d.liveSession(wid); s != nil {
+				d.closeSession(s, 2*time.Second)
+			}
+			d.maybePruneScheduleWorktrees(sid)
+		}(workerToClose, run.ScheduleID)
+	} else {
+		d.maybePruneScheduleWorktrees(run.ScheduleID)
+	}
+	d.pruneOldScheduleRuns(run.ScheduleID)
 }
 
 func (d *Daemon) dispatchQueuedRuns(ctx context.Context, sc store.Schedule) {
@@ -513,13 +561,13 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 	// 1. Precheck 门控：仅对定时/补跑触发执行；manual 与 test 故意绕过以便验证
 	isScheduled := run.TriggerKind == store.ScheduleTriggerCron || run.TriggerKind == store.ScheduleTriggerCatchup
 	if isScheduled && strings.TrimSpace(sc.PrecheckCmd) != "" {
-		dir, derr := d.precheckDir(proj, sc)
+		dir, preWS, derr := d.precheckDir(proj, sc)
 		if derr != nil {
 			d.failScheduleRun(sc, run, derr.Error())
 			return
 		}
 		preSec := normalizePrecheckSec(sc.PrecheckSec)
-		exitCode, out, outcome, preErr := runSchedulePrecheck(opCtx, dir, sc.PrecheckCmd, preSec)
+		exitCode, out, outcome, preErr := runSchedulePrecheck(opCtx, dir, sc.PrecheckCmd, d.scheduleShellEnv(sc, run, preWS), preSec)
 		run.PrecheckExit = &exitCode
 		run.PrecheckOut = out
 		if runCtx.Err() != nil {
@@ -548,6 +596,8 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 			if won {
 				_ = d.store.SetScheduleLastRun(sc.ID, endNow, endNow)
 				d.taskNotify()
+				d.emitEvent("schedule", "updated", sc.ID, 0)
+				d.pruneOldScheduleRuns(sc.ID)
 				d.schedKick()
 			}
 			return
@@ -585,7 +635,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 	}
 
 	// 4. 若开启会话复用，在拿 handoff 锁前先做无锁预检（避免在读锁内读磁盘上下文日志）
-	reuseSess, nextReuseRuns := d.reusableScheduleSession(sc, effective, w)
+	reuseSess, nextReuseRuns, rotatedIdleWorker := d.reusableScheduleSession(sc, effective, w)
 
 	// 5. 构造 Task 与只读环境，并在 handoff.startMu.RLock() 内原子完成启动/复用+绑库
 	startNow := d.schedNow()
@@ -632,15 +682,20 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 			_, _ = d.store.FinishTask(t.ID, store.TaskStopped, "canceled during launch", "", d.schedNow())
 			return
 		}
+		run.TaskID = t.ID
+		reuseSess.markSchedTurnOwned(true)
 		reusePrompt := scheduleReusePromptWithRole(effective, run, t, memPath, nextReuseRuns, d.scheduleReuseCap(), rolePtr, roleMem)
 		if err := d.deliverScheduleReusePrompt(reuseSess, effective, run, t, reusePrompt, startNow); err != nil {
+			reuseSess.markSchedTurnOwned(false)
 			_, _ = d.store.FinishTask(t.ID, store.TaskFailed, err.Error(), "", d.schedNow())
+			_ = d.store.ClearScheduleSessionIfWorker(sc.ID, reuseSess.ID, d.schedNow())
 			d.failScheduleRun(sc, run, fmt.Sprintf("deliver to reused session failed: %v", err))
 			return
 		}
 		_ = d.store.SetScheduleSession(sc.ID, reuseSess.ID, nextReuseRuns, startNow)
 		_ = d.store.SetScheduleLastRun(sc.ID, startNow, startNow)
 		d.taskNotify()
+		d.emitEvent("schedule", "updated", sc.ID, 0)
 		return
 	}
 
@@ -650,7 +705,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 	} else {
 		m := scheduleAgentModel(effective)
 		if m.Permission == agent.PermissionReadOnly {
-			m.NotesDir = d.taskNotesDir(w, t.ID)
+			m.NotesDir = d.scheduleNotesDir(w, effective.ID)
 		}
 		s, err = d.startAgentLockedWithRole(w, "", effective.Agent, m, prompt, 0, 0, effective.BotID, env...)
 	}
@@ -663,6 +718,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		return
 	}
 	t.Worker = s.ID
+	s.markSchedTurnOwned(true)
 	if err := d.store.AddTask(t); err != nil {
 		d.handoff.startMu.RUnlock()
 		d.closeSession(s, 2*time.Second)
@@ -680,12 +736,17 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		_, _ = d.store.FinishTask(t.ID, store.TaskStopped, "canceled during launch", "", d.schedNow())
 		return
 	}
+	run.TaskID = t.ID
 	if effective.SessionMode == store.ScheduleSessionReuse && effective.WorkspaceMode == store.ScheduleWSExisting {
 		_ = d.store.SetScheduleSession(sc.ID, s.ID, 1, startNow)
+		if rotatedIdleWorker != "" && rotatedIdleWorker != s.ID {
+			go d.reclaimRotatedScheduleSession(rotatedIdleWorker)
+		}
 	}
 
 	_ = d.store.SetScheduleLastRun(sc.ID, startNow, startNow)
 	d.taskNotify()
+	d.emitEvent("schedule", "updated", sc.ID, 0)
 }
 
 func scheduleAgentModel(sc store.Schedule) agent.Model {
@@ -818,12 +879,14 @@ func (d *Daemon) executeScheduleShellRun(opCtx, runCtx context.Context, sc store
 		d.archiveSupersededScheduleRuns(sc.ID, run)
 	}
 	d.taskNotify()
+	d.emitEvent("schedule", "updated", sc.ID, 0)
 	if nextStatus == store.ScheduleRunNeedsReview || nextStatus == store.ScheduleRunFailed || nextStatus == store.ScheduleRunTimedOut {
-		d.notifyScheduleRun(sc, run)
+		d.notifyScheduleRun(sc, run, true)
 	}
 	if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
 		go d.pruneScheduleWorktrees(sc)
 	}
+	d.pruneOldScheduleRuns(sc.ID)
 	d.schedKick()
 }
 
@@ -947,15 +1010,15 @@ func (d *Daemon) validateScheduleAgent(sc store.Schedule) error {
 	return d.validateLaunchConfig(sc.Agent, agent.Model{Name: sc.Model, Effort: sc.Effort, Fast: sc.Fast}, "")
 }
 
-func (d *Daemon) precheckDir(proj store.Project, sc store.Schedule) (string, error) {
+func (d *Daemon) precheckDir(proj store.Project, sc store.Schedule) (string, store.Workspace, error) {
 	if sc.WorkspaceID != "" {
 		w, err := d.store.Workspace(sc.WorkspaceID)
 		if err != nil {
-			return "", fmt.Errorf("configured workspace %s no longer exists", sc.WorkspaceID)
+			return "", store.Workspace{}, fmt.Errorf("configured workspace %s no longer exists", sc.WorkspaceID)
 		}
-		return w.Path, nil
+		return w.Path, w, nil
 	}
-	return proj.Path, nil
+	return proj.Path, store.Workspace{ProjectID: proj.ID, Path: proj.Path}, nil
 }
 
 func (d *Daemon) failScheduleRun(sc store.Schedule, run store.ScheduleRun, reason string) {
@@ -982,7 +1045,9 @@ func (d *Daemon) failScheduleRun(sc store.Schedule, run store.ScheduleRun, reaso
 	d.bumpScheduleUnreadGen()
 	d.archiveSupersededScheduleRuns(sc.ID, run)
 	d.taskNotify()
-	d.notifyScheduleRun(sc, run)
+	d.emitEvent("schedule", "updated", sc.ID, 0)
+	d.notifyScheduleRun(sc, run, true)
+	d.pruneOldScheduleRuns(sc.ID)
 	d.schedKick()
 }
 
@@ -1062,30 +1127,45 @@ func (d *Daemon) onScheduleTaskEnded(taskID, taskStatus, summary, report string,
 		d.archiveSupersededScheduleRuns(sc.ID, run)
 	}
 	d.taskNotify()
+	d.emitEvent("schedule", "updated", sc.ID, 0)
 
-	if unread && (nextStatus == store.ScheduleRunNeedsReview || nextStatus == store.ScheduleRunFailed) {
-		d.notifyScheduleRun(sc, run)
+	// 静默结案或用户主动停止时抑制随后的单次 working->idle 幽灵未读铃铛，不误伤用户后续接手会话。
+	if !unread && run.TaskID != "" {
+		if t, terr := d.store.Task(run.TaskID); terr == nil && t.Worker != "" {
+			if s := d.liveSession(t.Worker); s != nil {
+				s.markSchedSuppressIdle()
+			}
+		}
+	}
+
+	// 团队飞书卡片与个人端 viewer 已读状态解耦；仅用户主动停止（TaskStopped）不发失败告警。
+	if nextStatus == store.ScheduleRunNeedsReview || (nextStatus == store.ScheduleRunFailed && taskStatus != store.TaskStopped) {
+		d.notifyScheduleRun(sc, run, true)
 	}
 	// 静默完成后自动释放调度专属 worker 终端，避免终端与临时 worktree 长期滞留无法回收；
-	// 若当前任务开启了会话复用且该终端就是锚定会话，则保留空闲终端供下一轮复用。
+	// 3 秒回调内重查最新 Schedule.SessionWorker，消除首轮极快 silent_ok 与 SetScheduleSession 落库的先后竞态。
 	if nextStatus == store.ScheduleRunSilentOK && run.TaskID != "" {
 		if t, terr := d.store.Task(run.TaskID); terr == nil && t.Worker != "" {
 			workerID := t.Worker
-			keepForReuse := sc.SessionMode == store.ScheduleSessionReuse && sc.SessionWorker == workerID
-			if !keepForReuse {
-				time.AfterFunc(3*time.Second, func() {
-					if s := d.liveSession(workerID); s != nil {
-						d.closeSession(s, 2*time.Second)
-					}
-					if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
-						d.pruneScheduleWorktrees(sc)
-					}
-				})
-			}
+			schedID := sc.ID
+			wsMode := sc.WorkspaceMode
+			time.AfterFunc(3*time.Second, func() {
+				if latest, lerr := d.store.Schedule(schedID); lerr == nil &&
+					latest.SessionMode == store.ScheduleSessionReuse && latest.SessionWorker == workerID {
+					return
+				}
+				if s := d.liveSession(workerID); s != nil {
+					d.closeSession(s, 2*time.Second)
+				}
+				if wsMode == store.ScheduleWSNewPerRun {
+					d.pruneScheduleWorktrees(sc)
+				}
+			})
 		}
 	} else if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
 		go d.pruneScheduleWorktrees(sc)
 	}
+	d.pruneOldScheduleRuns(sc.ID)
 	d.schedKick()
 }
 
@@ -1380,6 +1460,17 @@ func (d *Daemon) maybePruneScheduleWorktreesByWorker(workerID string) {
 	}
 }
 
+func (d *Daemon) pruneOldScheduleRuns(schedID string) {
+	if d.store == nil || schedID == "" {
+		return
+	}
+	go func(id string) {
+		if _, err := d.store.PruneScheduleRuns(id, schedDefaultRetainRuns); err != nil {
+			log.Printf("prune schedule runs %s: %v", id, err)
+		}
+	}(schedID)
+}
+
 func (d *Daemon) markScheduleRunReadByTask(taskID string) {
 	if d.store == nil || taskID == "" {
 		return
@@ -1389,7 +1480,16 @@ func (d *Daemon) markScheduleRunReadByTask(taskID string) {
 		return
 	}
 	d.taskNotify()
+	d.emitEvent("schedule", "updated", schedID, 0)
 	d.maybePruneScheduleWorktrees(schedID)
+}
+
+func (d *Daemon) hasActiveScheduleRunForWorker(workerID string) bool {
+	if d.store == nil || workerID == "" {
+		return false
+	}
+	_, run, err := d.store.ScheduleByWorker(workerID)
+	return err == nil && store.ScheduleRunActive(run.Status)
 }
 
 func (d *Daemon) markScheduleRunReadByWorker(workerID string) {
@@ -1401,6 +1501,7 @@ func (d *Daemon) markScheduleRunReadByWorker(workerID string) {
 		return
 	}
 	d.taskNotify()
+	d.emitEvent("schedule", "updated", schedID, 0)
 	d.maybePruneScheduleWorktrees(schedID)
 }
 
@@ -1413,18 +1514,15 @@ func (d *Daemon) markOwnedScheduleRunReadByWorkspace(workspaceID string) {
 		return
 	}
 	d.taskNotify()
+	d.emitEvent("schedule", "updated", schedID, 0)
 	d.maybePruneScheduleWorktrees(schedID)
 }
 
-func (d *Daemon) notifyScheduleRun(sc store.Schedule, run store.ScheduleRun) {
-	if sc.NotifyMobile && d.mobile != nil && run.TaskID != "" {
-		if t, err := d.store.Task(run.TaskID); err == nil && t.Worker != "" {
-			if s := d.liveSession(t.Worker); s != nil {
-				go d.firePush(s, mobile.PushDone)
-			}
-		}
+func (d *Daemon) notifyScheduleRun(sc store.Schedule, run store.ScheduleRun, allowLark bool) {
+	if run.Unread && sc.NotifyMobile && d.mobile != nil {
+		d.scheduleMobilePush(sc, run)
 	}
-	if strings.TrimSpace(sc.NotifyLarkBot) != "" && strings.TrimSpace(sc.NotifyLarkChat) != "" {
+	if allowLark && strings.TrimSpace(sc.NotifyLarkBot) != "" && strings.TrimSpace(sc.NotifyLarkChat) != "" {
 		go d.sendScheduleLarkCard(sc, run)
 	}
 }
@@ -1481,12 +1579,15 @@ func (d *Daemon) sendScheduleLarkCard(sc store.Schedule, run store.ScheduleRun) 
 }
 
 type limitedBuffer struct {
+	mu        sync.Mutex
 	limit     int
 	buf       bytes.Buffer
 	truncated bool
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	n := len(p)
 	if l.buf.Len() < l.limit {
 		rem := l.limit - l.buf.Len()
@@ -1503,6 +1604,8 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 }
 
 func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	s := strings.TrimSpace(l.buf.String())
 	if l.truncated {
 		return s + "\n...(truncated)"
@@ -1521,10 +1624,13 @@ const (
 
 // runSchedulePrecheck 在独立进程组内执行门控 Shell，超时强杀整个进程组并使用有界缓存防止 OOM 或挂死管道。
 // 语义约定：exit 0 通过；正常启动并显式返回 exit 1 跳过；其余非 0 退出码、启动失败或自身超时均记失败。
-func runSchedulePrecheck(ctx context.Context, dir, cmdStr string, timeoutSec int) (exitCode int, output string, outcome precheckOutcome, runErr error) {
+func runSchedulePrecheck(ctx context.Context, dir, cmdStr string, env []string, timeoutSec int) (exitCode int, output string, outcome precheckOutcome, runErr error) {
 	tctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
-	exitCode, output, runErr = runShellCommand(tctx, dir, cmdStr, append(os.Environ(), "GIT_TRACE2_EVENT=0"), schedMaxPrecheck)
+	if len(env) == 0 {
+		env = append(os.Environ(), "GIT_TRACE2_EVENT=0")
+	}
+	exitCode, output, runErr = runShellCommand(tctx, dir, cmdStr, env, schedMaxPrecheck)
 	if exitCode == 0 && runErr == nil {
 		return exitCode, output, precheckPassed, nil
 	}
@@ -1641,6 +1747,23 @@ func (d *Daemon) scheduleMemoryPath(scheduleID string) string {
 	return filepath.Join(d.cfg.Home, "schedules", scheduleID, "memory.md")
 }
 
+// scheduleNotesDir 为只读定时任务 worker 准备跨复用轮次稳定的受控报告目录 $PROJECT/.posse/schedules/<scheduleId>，
+// 供 Codex Seatbelt --add-dir 与 Claude/Antigravity 只读钩子统一放行。
+func (d *Daemon) scheduleNotesDir(w store.Workspace, scheduleID string) string {
+	if scheduleID == "" || d.store == nil {
+		return ""
+	}
+	proj, err := d.store.FindProject(w.ProjectID)
+	if err != nil || proj.Path == "" {
+		return ""
+	}
+	dir := filepath.Join(proj.Path, ".posse", "schedules", scheduleID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
+}
+
 // readScheduleMemorySafe 拒绝符号链接与非普通文件，并在读取阶段限长避免内存膨胀或阻塞 RPC。
 func (d *Daemon) readScheduleMemorySafe(scheduleID string) string {
 	p := d.scheduleMemoryPath(scheduleID)
@@ -1693,6 +1816,9 @@ func scheduleWorkerPromptWithRole(sc store.Schedule, run store.ScheduleRun, t st
 		b.WriteString("Before acting, read that file if it exists so you avoid repeating already-reported items.\n")
 		b.WriteString("Before finishing, update cross-run memory cleanly via: posse schedule memory-write --body \"<concise markdown>\"\n")
 	}
+	if mapSchedulePermission(sc.Permission) == agent.PermissionReadOnly {
+		fmt.Fprintf(&b, "\nIf you need to write a detailed report file in read-only mode, write it under $POSSE_NOTES/schedules/%s/%s.md.\n", sc.ID, run.ID)
+	}
 	b.WriteString("\nWhen finished, report back by running:\n")
 	fmt.Fprintf(&b, "  posse task done %s --summary \"<concise summary>\" [--report <path-to-report-file>] [--failed] [--silent]\n", t.ID)
 	b.WriteString("If everything is healthy and there is nothing worth notifying the user about, pass --silent (or start the summary with NO_REPORT) so Posse archives this run silently.\n")
@@ -1719,7 +1845,10 @@ func scheduleReusePromptWithRole(sc store.Schedule, run store.ScheduleRun, t sto
 		b.WriteString("Before acting, re-read that file if needed so you stay consistent with previous runs.\n")
 		b.WriteString("Before finishing, update cross-run memory cleanly via: posse schedule memory-write --body \"<concise markdown>\"\n")
 	}
-	b.WriteString("\nWhen finished, report back for THIS run using the new Task ID:\n")
+	if mapSchedulePermission(sc.Permission) == agent.PermissionReadOnly {
+		fmt.Fprintf(&b, "\nIf you need to write a detailed report file in read-only mode, write it under $POSSE_NOTES/schedules/%s/%s.md (do not use $POSSE_TASK_ID from earlier rounds).\n", sc.ID, run.ID)
+	}
+	b.WriteString("\nWhen finished, report back for THIS run using the new Task ID explicitly (do not rely on $POSSE_TASK_ID):\n")
 	fmt.Fprintf(&b, "  posse task done %s --summary \"<concise summary>\" [--report <path-to-report-file>] [--failed] [--silent]\n", t.ID)
 	b.WriteString("If everything is healthy and there is nothing worth notifying the user about, pass --silent (or start the summary with NO_REPORT) so Posse archives this run silently.\n")
 	b.WriteString("Do not ask interactive questions unless strictly blocked.\n\n")
@@ -1836,33 +1965,53 @@ func (d *Daemon) canReuseSessionLocked(s *session, effective store.Schedule, w s
 	return d.scheduleSessionMatchesConfig(s, effective, w) && d.scheduleSessionIdle(s)
 }
 
-// reusableScheduleSession 检查是否可安全复用上一次锚定终端：存活、空闲、配置一致、未达轮数与上下文阈值。
-func (d *Daemon) reusableScheduleSession(sc, effective store.Schedule, w store.Workspace) (*session, int) {
+// reusableScheduleSession 检查是否可安全复用上一次锚定终端：存活、空闲、配置一致、未达轮数与上下文阈值；
+// 若因达到轮数/上下文上限而触发轮换，返回可回收的旧空闲终端 ID 供新会话启动后释放内存（忙碌/固定/有观看者的旧终端绝不关闭）。
+func (d *Daemon) reusableScheduleSession(sc, effective store.Schedule, w store.Workspace) (*session, int, string) {
 	if effective.SessionMode != store.ScheduleSessionReuse || effective.WorkspaceMode != store.ScheduleWSExisting || effective.Agent == store.ScheduleAgentShell {
-		return nil, 0
+		return nil, 0, ""
 	}
 	if d.store == nil {
-		return nil, 0
+		return nil, 0, ""
 	}
 	latest, err := d.store.Schedule(sc.ID)
 	if err != nil || latest.SessionMode != store.ScheduleSessionReuse || latest.SessionWorker == "" {
-		return nil, 0
+		return nil, 0, ""
 	}
 	s := d.liveSession(latest.SessionWorker)
 	if !d.canReuseSessionLocked(s, effective, w) {
-		return nil, 0
+		return nil, 0, ""
 	}
 	curRuns := latest.SessionRuns
 	if curRuns <= 0 {
 		curRuns = 1
 	}
 	if curRuns >= d.scheduleReuseCap() {
-		return nil, 0
+		return nil, 0, latest.SessionWorker
 	}
 	if pct, ok := d.scheduleSessionContextPct(s); ok && pct >= d.scheduleReuseCtxCap() {
-		return nil, 0
+		return nil, 0, latest.SessionWorker
 	}
-	return s, curRuns + 1
+	return s, curRuns + 1, ""
+}
+
+// reclaimRotatedScheduleSession 释放因满轮数或高上下文被轮换淘汰的旧空闲终端，避免 Agent 进程长期滞留内存；
+// 若旧终端已被固定、有桌面/手机观看者、正在交互输入或仍有运行中任务，则保留不关。
+func (d *Daemon) reclaimRotatedScheduleSession(workerID string) {
+	if workerID == "" || d.store == nil {
+		return
+	}
+	s := d.liveSession(workerID)
+	if s == nil || !s.Running() || s.isPinned() || s.ViewerCount() > 0 || s.AttachCount() > 0 {
+		return
+	}
+	if !d.scheduleSessionIdle(s) {
+		return
+	}
+	if ts, err := d.store.Tasks(store.TaskFilter{Worker: workerID, Running: true}); err != nil || len(ts) > 0 {
+		return
+	}
+	d.closeSession(s, 2*time.Second)
 }
 
 func (d *Daemon) deliverScheduleReusePrompt(s *session, sc store.Schedule, run store.ScheduleRun, t store.Task, prompt string, at time.Time) error {
@@ -2089,10 +2238,41 @@ type scheduleLarkTarget struct {
 	Label   string `json:"label"`
 }
 
-func (d *Daemon) buildScheduleInfo(sc store.Schedule, unread map[string]int, idx *workspaceIndex) scheduleInfo {
+type scheduleListParams struct {
+	Compact bool `json:"compact,omitempty"`
+}
+
+func (d *Daemon) rejectReadOnlyScheduleCaller(ctx context.Context) error {
+	info, err := d.resolveRoleCaller(ctx, "")
+	if err != nil {
+		return err
+	}
+	if info.IsReadOnly {
+		return rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify schedules")
+	}
+	return nil
+}
+
+func validateLarkNotifyPair(botID, chatID string) error {
+	hasBot := strings.TrimSpace(botID) != ""
+	hasChat := strings.TrimSpace(chatID) != ""
+	if hasBot != hasChat {
+		return rpc.Errorf(rpc.CodeBadRequest, "notifyLarkBot and notifyLarkChat must both be set or both empty")
+	}
+	return nil
+}
+
+func (d *Daemon) buildScheduleInfo(sc store.Schedule, unread map[string]int, idx *workspaceIndex, bots map[string]store.Bot, latestRuns map[string]store.ScheduleRun) scheduleInfo {
 	info := scheduleInfo{Schedule: sc, UnreadCount: unread[sc.ID]}
 	if sc.BotID != "" && d.store != nil {
-		if r, err := d.store.Bot(sc.BotID); err == nil {
+		var r store.Bot
+		var ok bool
+		if bots != nil {
+			r, ok = bots[sc.BotID]
+		} else if found, err := d.store.Bot(sc.BotID); err == nil {
+			r, ok = found, true
+		}
+		if ok {
 			info.RoleName = r.Name
 			if ag := agent.NormalizeName(r.Agent); ag != "" {
 				info.Agent = ag
@@ -2121,23 +2301,40 @@ func (d *Daemon) buildScheduleInfo(sc store.Schedule, unread map[string]int, idx
 			}
 		}
 	}
-	if runs, err := d.store.ScheduleRuns(sc.ID, 1); err == nil && len(runs) > 0 {
+	if latestRuns != nil {
+		if r, ok := latestRuns[sc.ID]; ok {
+			info.LastRun = &r
+		}
+	} else if runs, err := d.store.ScheduleRuns(sc.ID, 1); err == nil && len(runs) > 0 {
 		r := runs[0]
 		info.LastRun = &r
 	}
 	return info
 }
 
-func (d *Daemon) scheduleList(ctx context.Context, _ json.RawMessage) (any, error) {
+func (d *Daemon) scheduleList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p scheduleListParams
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := rpc.Decode(raw, &p); err != nil {
+			return nil, err
+		}
+	}
 	list, err := d.store.SchedulesContext(ctx)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "list schedules: %v", err)
 	}
 	unread, _ := d.store.UnreadScheduleCountsContext(ctx)
 	idx, _ := d.loadWorkspaceIndexContext(ctx, true)
+	bots := map[string]store.Bot{}
+	if allBots, berr := d.store.BotsContext(ctx); berr == nil {
+		for _, b := range allBots {
+			bots[b.ID] = b
+		}
+	}
+	latestRuns, _ := d.store.LatestScheduleRunsContext(ctx, p.Compact)
 	out := make([]scheduleInfo, 0, len(list))
 	for _, sc := range list {
-		out = append(out, d.buildScheduleInfo(sc, unread, idx))
+		out = append(out, d.buildScheduleInfo(sc, unread, idx, bots, latestRuns))
 	}
 	return out, nil
 }
@@ -2189,7 +2386,7 @@ func (d *Daemon) scheduleShow(_ context.Context, raw json.RawMessage) (any, erro
 		mem = d.readScheduleMemorySafe(sc.ID)
 	}
 	return scheduleDetail{
-		scheduleInfo: d.buildScheduleInfo(sc, unread, nil),
+		scheduleInfo: d.buildScheduleInfo(sc, unread, nil, nil, nil),
 		Memory:       mem,
 		Runs:         runs,
 	}, nil
@@ -2207,7 +2404,10 @@ func (d *Daemon) scheduleRuns(_ context.Context, raw json.RawMessage) (any, erro
 	return runs, nil
 }
 
-func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) scheduleCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyScheduleCaller(ctx); err != nil {
+		return nil, err
+	}
 	p, err := decodeRPC[scheduleCreateParams](raw)
 	if err != nil {
 		return nil, err
@@ -2222,6 +2422,9 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 	}
 	if p.Prompt == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "schedule prompt required")
+	}
+	if err := validateLarkNotifyPair(p.NotifyLarkBot, p.NotifyLarkChat); err != nil {
+		return nil, err
 	}
 	roleSel := cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.Bot), strings.TrimSpace(p.LegacyRID), strings.TrimSpace(p.Role))
 	var roleID string
@@ -2239,16 +2442,18 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 		}
 		roleID = r.ID
 		perm = cmp.Or(r.Permission, store.BotPermAsk)
-		if p.Agent == "" {
-			if ag := agent.NormalizeName(r.Agent); ag != "" {
-				p.Agent = ag
-			} else {
-				picked, perr := d.pickDefaultMemberAgentFor(perm)
-				if perr != nil {
-					return nil, perr
-				}
-				p.Agent = picked
+		roleAg := agent.NormalizeName(r.Agent)
+		if roleAg != "" {
+			if p.Agent != "" && p.Agent != roleAg {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "agent conflicts with bound role agent %q", roleAg)
 			}
+			p.Agent = roleAg
+		} else if p.Agent == "" {
+			picked, perr := d.pickDefaultMemberAgentFor(perm)
+			if perr != nil {
+				return nil, perr
+			}
+			p.Agent = picked
 		}
 		modelName = r.Model
 		effort = r.Effort
@@ -2345,6 +2550,21 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 		nMob = *p.NotifyMobile
 	}
 
+	if isShell {
+		if err := d.deskRejectTerminalPeer(ctx, "schedule.create (agent=shell)"); err != nil {
+			return nil, err
+		}
+	} else if perm == store.SchedulePermSkip {
+		if err := d.deskRejectTerminalPeer(ctx, "schedule.create (permission=skip)"); err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(p.PrecheckCmd) != "" {
+		if err := d.deskRejectTerminalPeer(ctx, "schedule.create (precheckCmd)"); err != nil {
+			return nil, err
+		}
+	}
+
 	var nextPtr *time.Time
 	if p.Enabled {
 		nextPtr = &nextSlot
@@ -2385,11 +2605,15 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 	if err := d.store.AddSchedule(sc); err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "save schedule: %v", err)
 	}
+	d.emitEvent("schedule", "updated", sc.ID, 0)
 	d.schedKick()
-	return d.buildScheduleInfo(sc, nil, nil), nil
+	return d.buildScheduleInfo(sc, nil, nil, nil, nil), nil
 }
 
-func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) scheduleUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyScheduleCaller(ctx); err != nil {
+		return nil, err
+	}
 	p, err := decodeRPC[scheduleUpdateParams](raw)
 	if err != nil {
 		return nil, err
@@ -2405,9 +2629,11 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 	prevSessionConfig := sc
 	cronChanged := false
 	if p.Name != nil {
-		if n := strings.TrimSpace(*p.Name); n != "" {
-			sc.Name = n
+		n := strings.TrimSpace(*p.Name)
+		if n == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "schedule name required")
 		}
+		sc.Name = n
 	}
 	if p.Enabled != nil {
 		sc.Enabled = *p.Enabled
@@ -2513,7 +2739,10 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 			sc.Permission = cmp.Or(r.Permission, store.BotPermAsk)
 			sc.Model = r.Model
 			sc.Effort = r.Effort
-			if ag := agent.NormalizeName(r.Agent); ag != "" && p.Agent == nil {
+			if ag := agent.NormalizeName(r.Agent); ag != "" {
+				if p.Agent != nil && sc.Agent != ag {
+					return nil, rpc.Errorf(rpc.CodeBadRequest, "agent conflicts with bound role agent %q", ag)
+				}
 				sc.Agent = ag
 			} else if sc.Agent == "" || sc.Agent == store.ScheduleAgentShell {
 				picked, perr := d.pickDefaultMemberAgentFor(sc.Permission)
@@ -2523,6 +2752,15 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 				sc.Agent = picked
 			}
 		}
+	} else if sc.BotID != "" && p.Agent != nil {
+		if sc.Agent == store.ScheduleAgentShell {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "role and shell executor are exclusive")
+		}
+		if r, rerr := d.store.Bot(sc.BotID); rerr == nil {
+			if ag := agent.NormalizeName(r.Agent); ag != "" && sc.Agent != ag {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "agent conflicts with bound role agent %q", ag)
+			}
+		}
 	}
 	if sc.BotID != "" && sc.Agent == store.ScheduleAgentShell {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role and shell executor are exclusive")
@@ -2530,6 +2768,32 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 	if p.UseMemory != nil {
 		sc.UseMemory = *p.UseMemory
 	}
+	if p.Prompt != nil {
+		pr := strings.TrimSpace(*p.Prompt)
+		if pr == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "schedule prompt required")
+		}
+		sc.Prompt = pr
+	}
+	if p.TimeoutSec != nil {
+		sc.TimeoutSec = normalizeTimeoutSec(*p.TimeoutSec)
+	}
+	if p.NotifyDesktop != nil {
+		sc.NotifyDesktop = *p.NotifyDesktop
+	}
+	if p.NotifyMobile != nil {
+		sc.NotifyMobile = *p.NotifyMobile
+	}
+	if p.NotifyLarkBot != nil {
+		sc.NotifyLarkBot = strings.TrimSpace(*p.NotifyLarkBot)
+	}
+	if p.NotifyLarkChat != nil {
+		sc.NotifyLarkChat = strings.TrimSpace(*p.NotifyLarkChat)
+	}
+	if err := validateLarkNotifyPair(sc.NotifyLarkBot, sc.NotifyLarkChat); err != nil {
+		return nil, err
+	}
+	// 放行非 Git 项目校验与 shell 字段归一化：必须在 p.NotifyMobile / p.UseMemory 写入之后执行。
 	if sc.Agent == store.ScheduleAgentShell {
 		if explicitReuse {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "session reuse is not supported for shell executor")
@@ -2559,25 +2823,38 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", sc.Agent)
 		}
 	}
-	if p.Prompt != nil {
-		if pr := strings.TrimSpace(*p.Prompt); pr != "" {
-			sc.Prompt = pr
+	// 启用或显式切到 new-per-run 时复核项目存在性与 Git 能力，防止孤儿任务重新启用或非 Git 项目运行必败。
+	proj, projErr := d.store.FindProject(sc.ProjectID)
+	if sc.Enabled && projErr != nil {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "project not found")
+	}
+	if p.WorkspaceMode != nil && sc.WorkspaceMode == store.ScheduleWSNewPerRun && projErr == nil {
+		var refRepos int
+		if sc.WorkspaceID != "" {
+			if w, werr := d.store.Workspace(sc.WorkspaceID); werr == nil {
+				refRepos = len(w.Repos)
+			}
+		}
+		if proj.Kind != "git" && refRepos == 0 {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "project %s is not a git repository; switch workspace mode to existing", proj.Name)
 		}
 	}
-	if p.TimeoutSec != nil {
-		sc.TimeoutSec = normalizeTimeoutSec(*p.TimeoutSec)
+
+	if sc.Agent == store.ScheduleAgentShell {
+		if sc.Agent != prevSessionConfig.Agent || sc.Prompt != prevSessionConfig.Prompt {
+			if err := d.deskRejectTerminalPeer(ctx, "schedule.update (agent=shell)"); err != nil {
+				return nil, err
+			}
+		}
+	} else if sc.Permission == store.SchedulePermSkip && prevSessionConfig.Permission != store.SchedulePermSkip {
+		if err := d.deskRejectTerminalPeer(ctx, "schedule.update (permission=skip)"); err != nil {
+			return nil, err
+		}
 	}
-	if p.NotifyDesktop != nil {
-		sc.NotifyDesktop = *p.NotifyDesktop
-	}
-	if p.NotifyMobile != nil {
-		sc.NotifyMobile = *p.NotifyMobile
-	}
-	if p.NotifyLarkBot != nil {
-		sc.NotifyLarkBot = strings.TrimSpace(*p.NotifyLarkBot)
-	}
-	if p.NotifyLarkChat != nil {
-		sc.NotifyLarkChat = strings.TrimSpace(*p.NotifyLarkChat)
+	if sc.PrecheckCmd != "" && sc.PrecheckCmd != prevSessionConfig.PrecheckCmd {
+		if err := d.deskRejectTerminalPeer(ctx, "schedule.update (precheckCmd)"); err != nil {
+			return nil, err
+		}
 	}
 
 	now, nextSlot, err := d.validateScheduleCronNext(sc.Expr, sc.Timezone)
@@ -2608,12 +2885,38 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 		sc.SessionWorker = ""
 		sc.SessionRuns = 0
 	}
+	d.emitEvent("schedule", "updated", sc.ID, 0)
 	d.schedKick()
 	unread, _ := d.store.UnreadScheduleCounts()
-	return d.buildScheduleInfo(sc, unread, nil), nil
+	return d.buildScheduleInfo(sc, unread, nil, nil, nil), nil
 }
 
-func (d *Daemon) scheduleDelete(_ context.Context, raw json.RawMessage) (any, error) {
+type scheduleReorderParams struct {
+	Schedules []string `json:"schedules"`
+}
+
+func (d *Daemon) scheduleReorder(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyScheduleCaller(ctx); err != nil {
+		return nil, err
+	}
+	p, err := decodeRPC[scheduleReorderParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	d.sched.mu.Lock()
+	err = d.store.ReorderSchedules(p.Schedules)
+	d.sched.mu.Unlock()
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "reorder schedules: %v", err)
+	}
+	d.emitEvent("schedule", "updated", "", 0)
+	return d.scheduleList(ctx, nil)
+}
+
+func (d *Daemon) scheduleDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyScheduleCaller(ctx); err != nil {
+		return nil, err
+	}
 	p, err := decodeRPC[scheduleIDParams](raw)
 	if err != nil {
 		return nil, err
@@ -2622,7 +2925,7 @@ func (d *Daemon) scheduleDelete(_ context.Context, raw json.RawMessage) (any, er
 	d.sched.mu.Lock()
 	defer d.sched.mu.Unlock()
 	if active, err := d.store.ActiveScheduleRuns(id); err == nil && len(active) > 0 {
-		return nil, rpc.Errorf(rpc.CodeConflict, "schedule has active runs; pause or wait for them to finish before deleting")
+		return nil, rpc.Errorf(rpc.CodeConflict, "schedule has active runs; cancel or wait for them to finish before deleting")
 	}
 	if err := d.store.DeleteSchedule(id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -2634,17 +2937,23 @@ func (d *Daemon) scheduleDelete(_ context.Context, raw json.RawMessage) (any, er
 		log.Printf("remove schedule memory dir %s: %v", id, err)
 	}
 	d.taskNotify()
+	d.emitEvent("schedule", "updated", id, 0)
 	return map[string]string{"deleted": id}, nil
 }
 
 // scheduleRun 手动触发或试跑一次定时任务（故意绕过 Precheck，同 Orca 约定）。
 func (d *Daemon) scheduleRun(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyScheduleCaller(ctx); err != nil {
+		return nil, err
+	}
 	p, err := decodeRPC[scheduleIDParams](raw)
 	if err != nil {
 		return nil, err
 	}
+	d.sched.mu.Lock()
 	sc, err := d.store.Schedule(strings.TrimSpace(p.ID))
 	if err != nil {
+		d.sched.mu.Unlock()
 		return nil, rpc.Errorf(rpc.CodeNotFound, "schedule not found")
 	}
 	kind := store.ScheduleTriggerManual
@@ -2653,14 +2962,100 @@ func (d *Daemon) scheduleRun(ctx context.Context, raw json.RawMessage) (any, err
 	}
 	now := d.schedNow()
 	run, _, err := d.enqueueScheduleRun(ctx, sc, now, kind, now)
+	d.sched.mu.Unlock()
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "enqueue schedule run: %v", err)
 	}
+	d.emitEvent("schedule", "updated", sc.ID, 0)
 	d.schedKick()
 	return run, nil
 }
 
-func (d *Daemon) scheduleMarkRead(_ context.Context, raw json.RawMessage) (any, error) {
+// scheduleCancel 取消单次活跃定时运行（runId）或指定定时任务下的全部活跃运行（id），覆盖排队、门控、纯脚本与 Agent 运行态。
+func (d *Daemon) scheduleCancel(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyScheduleCaller(ctx); err != nil {
+		return nil, err
+	}
+	p, err := decodeRPC[scheduleIDParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	rid := strings.TrimSpace(p.RunID)
+	sid := strings.TrimSpace(p.ID)
+	if rid == "" && sid == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "id or runId required")
+	}
+
+	var workersToClose []string
+	var canceledIDs []string
+	affectedScheds := map[string]bool{}
+
+	d.sched.mu.Lock()
+	var targets []store.ScheduleRun
+	if rid != "" {
+		r, rerr := d.store.ScheduleRun(rid)
+		if errors.Is(rerr, store.ErrNotFound) {
+			d.sched.mu.Unlock()
+			return nil, rpc.Errorf(rpc.CodeNotFound, "schedule run not found")
+		}
+		if rerr != nil {
+			d.sched.mu.Unlock()
+			return nil, rpc.Errorf(rpc.CodeInternal, "load schedule run: %v", rerr)
+		}
+		if !store.ScheduleRunActive(r.Status) {
+			d.sched.mu.Unlock()
+			return nil, rpc.Errorf(rpc.CodeConflict, "schedule run is not active")
+		}
+		targets = []store.ScheduleRun{r}
+	} else {
+		if _, serr := d.store.Schedule(sid); serr != nil {
+			d.sched.mu.Unlock()
+			return nil, rpc.Errorf(rpc.CodeNotFound, "schedule not found")
+		}
+		active, aerr := d.store.ActiveScheduleRuns(sid)
+		if aerr != nil {
+			d.sched.mu.Unlock()
+			return nil, rpc.Errorf(rpc.CodeInternal, "list active schedule runs: %v", aerr)
+		}
+		targets = active
+	}
+	now := d.schedNow()
+	for _, r := range targets {
+		wid, ok := d.cancelScheduleRunCore(r, now, "Canceled by user.")
+		if !ok {
+			continue
+		}
+		canceledIDs = append(canceledIDs, r.ID)
+		affectedScheds[r.ScheduleID] = true
+		if wid != "" {
+			workersToClose = append(workersToClose, wid)
+		}
+	}
+	d.sched.mu.Unlock()
+
+	// 严格在释放 sched.mu 后同步关闭关联终端，既防止跨模块锁嵌套，又确保返回后可直接安全删除 schedule。
+	for _, wid := range workersToClose {
+		d.perms.CancelTerminal(wid)
+		if s := d.liveSession(wid); s != nil {
+			d.closeSession(s, 2*time.Second)
+		}
+	}
+	if len(canceledIDs) > 0 {
+		d.taskNotify()
+		for scID := range affectedScheds {
+			d.emitEvent("schedule", "updated", scID, 0)
+			d.maybePruneScheduleWorktrees(scID)
+			d.pruneOldScheduleRuns(scID)
+		}
+		d.schedKick()
+	}
+	return map[string]any{"canceled": len(canceledIDs), "runIds": canceledIDs}, nil
+}
+
+func (d *Daemon) scheduleMarkRead(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyScheduleCaller(ctx); err != nil {
+		return nil, err
+	}
 	p, err := decodeRPC[scheduleIDParams](raw)
 	if err != nil {
 		return nil, err
@@ -2714,12 +3109,17 @@ func (d *Daemon) scheduleMarkRead(_ context.Context, raw json.RawMessage) (any, 
 }
 
 // scheduleMemoryWrite 供正在运行的调度 worker 安全更新其所属定时任务的 memory.md（即使处于硬只读沙箱中也可写且绝不越权）。
-func (d *Daemon) scheduleMemoryWrite(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) scheduleMemoryWrite(ctx context.Context, raw json.RawMessage) (any, error) {
 	p, err := decodeRPC[scheduleMemoryWriteParams](raw)
 	if err != nil {
 		return nil, err
 	}
-	callerID := strings.TrimSpace(p.Caller)
+	// 经内核 peerPID 校验调用方终端身份，防止其他终端伪造 caller 篡改本定时任务的 memory.md。
+	callerInfo, err := d.resolveRoleCaller(ctx, p.Caller)
+	if err != nil {
+		return nil, err
+	}
+	callerID := strings.TrimSpace(callerInfo.TerminalID)
 	if callerID == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "caller terminal required")
 	}
@@ -2734,23 +3134,31 @@ func (d *Daemon) scheduleMemoryWrite(_ context.Context, raw json.RawMessage) (an
 	if len(p.Body) > schedMaxMemoryWrite {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "memory exceeds %d bytes", schedMaxMemoryWrite)
 	}
-	memPath := d.scheduleMemoryPath(sc.ID)
+	if err := d.writeScheduleMemoryAtomic(sc.ID, p.Body); err != nil {
+		return nil, err
+	}
+	d.emitEvent("schedule", "updated", sc.ID, 0)
+	return map[string]any{"scheduleId": sc.ID, "bytes": len(p.Body)}, nil
+}
+
+func (d *Daemon) writeScheduleMemoryAtomic(scheduleID, body string) error {
+	memPath := d.scheduleMemoryPath(scheduleID)
 	if err := os.MkdirAll(filepath.Dir(memPath), 0o700); err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "create memory dir: %v", err)
+		return rpc.Errorf(rpc.CodeInternal, "create memory dir: %v", err)
 	}
 	// 拒绝写入符号链接
 	if fi, serr := os.Lstat(memPath); serr == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return nil, rpc.Errorf(rpc.CodeConflict, "refusing to write symlink memory file")
+		return rpc.Errorf(rpc.CodeConflict, "refusing to write symlink memory file")
 	}
 	tmp := memPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(p.Body), 0o600); err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "write memory: %v", err)
+	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
+		return rpc.Errorf(rpc.CodeInternal, "write memory: %v", err)
 	}
 	if err := os.Rename(tmp, memPath); err != nil {
 		_ = os.Remove(tmp)
-		return nil, rpc.Errorf(rpc.CodeInternal, "save memory: %v", err)
+		return rpc.Errorf(rpc.CodeInternal, "save memory: %v", err)
 	}
-	return map[string]any{"scheduleId": sc.ID, "bytes": len(p.Body)}, nil
+	return nil
 }
 
 // scheduleLarkTargets 返回本节点已配置的飞书机器人及其已绑定群聊，供定时任务直推选择。

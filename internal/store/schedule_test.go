@@ -285,3 +285,215 @@ func TestScheduleSessionReusePersistence(t *testing.T) {
 		t.Fatalf("expected cleared session anchor, got %+v", got)
 	}
 }
+
+func TestDeleteEndedTasksPreservesScheduleTasksAndPruneRuns(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Truncate(time.Millisecond)
+	sc := Schedule{
+		ID:            NewID("sc_"),
+		Name:          "Prune check",
+		Expr:          "* * * * *",
+		ProjectID:     "p_1",
+		WorkspaceID:   "w_1",
+		WorkspaceMode: ScheduleWSExisting,
+		SessionMode:   ScheduleSessionReuse,
+		Agent:         "claude",
+		Permission:    SchedulePermReadOnly,
+		Prompt:        "Check",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := st.AddSchedule(sc); err != nil {
+		t.Fatalf("add schedule: %v", err)
+	}
+	// 普通已结束任务（会被 DeleteEndedTasks 删除）与定时关联任务（必须被保护）
+	if err := st.AddTask(Task{ID: "k_plain", Title: "plain", WorkspaceID: "w_1", Worker: "t_plain", Status: TaskDone, CreatedAt: now}); err != nil {
+		t.Fatalf("add plain task: %v", err)
+	}
+	// 1. 最老的已读终态 + 孤儿任务（应被 PruneScheduleRuns 裁剪并连带清理 tasks 行）
+	if err := st.AddTask(Task{ID: "k_old_drop", Title: "old", WorkspaceID: "w_1", Worker: "t_gone", Status: TaskDone, CreatedAt: now}); err != nil {
+		t.Fatalf("add old task: %v", err)
+	}
+	if _, err := st.AddScheduleRun(ScheduleRun{
+		ID: "sr_old_drop", ScheduleID: sc.ID, TriggerKind: ScheduleTriggerManual,
+		ScheduledAt: now.Add(-4 * time.Hour), Status: ScheduleRunSilentOK, TaskID: "k_old_drop",
+		Summary: "old", Report: "big report", PrecheckOut: "big precheck", Unread: false, CreatedAt: now.Add(-4 * time.Hour),
+	}); err != nil {
+		t.Fatalf("add sr_old_drop: %v", err)
+	}
+	// 2. 较老但关联了 parked 休眠终端的任务（必须被 PruneScheduleRuns 保护）
+	if err := st.AddTerminal(Terminal{ID: "t_parked_sched", WorkspaceID: "w_1", Agent: "claude", State: "parked", Pinned: true, CreatedAt: now}); err != nil {
+		t.Fatalf("add parked term: %v", err)
+	}
+	if err := st.AddTask(Task{ID: "k_parked", Title: "parked", WorkspaceID: "w_1", Worker: "t_parked_sched", Status: TaskDone, CreatedAt: now.Add(-3 * time.Hour)}); err != nil {
+		t.Fatalf("add parked task: %v", err)
+	}
+	if _, err := st.AddScheduleRun(ScheduleRun{
+		ID: "sr_parked", ScheduleID: sc.ID, TriggerKind: ScheduleTriggerManual,
+		ScheduledAt: now.Add(-3 * time.Hour), Status: ScheduleRunSilentOK, TaskID: "k_parked",
+		Summary: "parked", Unread: false, CreatedAt: now.Add(-3 * time.Hour),
+	}); err != nil {
+		t.Fatalf("add sr_parked: %v", err)
+	}
+	// 3. 较老但未读（必须被保护）
+	if _, err := st.AddScheduleRun(ScheduleRun{
+		ID: "sr_unread", ScheduleID: sc.ID, TriggerKind: ScheduleTriggerManual,
+		ScheduledAt: now.Add(-2 * time.Hour), Status: ScheduleRunNeedsReview,
+		Summary: "unread", Unread: true, CreatedAt: now.Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatalf("add sr_unread: %v", err)
+	}
+	// 4. 最新一条（包含大字段，测试 LatestScheduleRunsContext compact 裁剪）
+	if err := st.AddTask(Task{ID: "k_latest", Title: "latest", WorkspaceID: "w_1", Worker: "t_latest", Status: TaskDone, CreatedAt: now}); err != nil {
+		t.Fatalf("add latest task: %v", err)
+	}
+	if _, err := st.AddScheduleRun(ScheduleRun{
+		ID: "sr_latest", ScheduleID: sc.ID, TriggerKind: ScheduleTriggerManual,
+		ScheduledAt: now, Status: ScheduleRunNeedsReview, TaskID: "k_latest",
+		Summary: "latest summary", Report: "full report body", PrecheckOut: "precheck output", Unread: false, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("add sr_latest: %v", err)
+	}
+
+	// DeleteEndedTasks 只删 k_plain，必须保留定时关联的 k_old_drop / k_parked / k_latest
+	deleted, err := st.DeleteEndedTasks()
+	if err != nil || deleted != 1 {
+		t.Fatalf("DeleteEndedTasks = (%d, %v), want (1, nil)", deleted, err)
+	}
+	if _, err := st.Task("k_plain"); err == nil {
+		t.Fatalf("expected k_plain to be deleted")
+	}
+	for _, keepID := range []string{"k_old_drop", "k_parked", "k_latest"} {
+		if _, err := st.Task(keepID); err != nil {
+			t.Fatalf("expected schedule task %s to survive DeleteEndedTasks: %v", keepID, err)
+		}
+	}
+
+	// LatestScheduleRunsContext compact 模式应裁剪 Report 和 PrecheckOut
+	compactMap, err := st.LatestScheduleRunsContext(t.Context(), true)
+	if err != nil {
+		t.Fatalf("LatestScheduleRunsContext compact: %v", err)
+	}
+	if got := compactMap[sc.ID]; got.ID != "sr_latest" || got.Summary != "latest summary" || got.Report != "" || got.PrecheckOut != "" {
+		t.Fatalf("unexpected compact latest run: %+v", got)
+	}
+	fullMap, err := st.LatestScheduleRunsContext(t.Context(), false)
+	if err != nil {
+		t.Fatalf("LatestScheduleRunsContext full: %v", err)
+	}
+	if got := fullMap[sc.ID]; got.Report != "full report body" || got.PrecheckOut != "precheck output" {
+		t.Fatalf("unexpected full latest run: %+v", got)
+	}
+
+	// 额外插入一条普通非定时任务的已结束 task 及其未读消息（其终端已退出），
+	// 验证 PruneScheduleRuns 与 DeleteSchedule 绝不能误删普通 posse task 与收件箱消息。
+	if err := st.AddTask(Task{
+		ID: "k_regular_done", Coordinator: "t_coord", Worker: "t_regular_exited", WorkspaceID: "w_1",
+		Title: "Regular delegated task", Status: TaskDone, CreatedAt: now, EndedAt: &now,
+	}); err != nil {
+		t.Fatalf("add regular task: %v", err)
+	}
+	if err := st.AddMessage(Message{
+		ID: NewID("m_"), TaskID: "k_regular_done", Kind: "done", Body: "unread result", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("add regular task message: %v", err)
+	}
+
+	// PruneScheduleRuns(keep=1) 应裁剪 sr_old_drop 并清理孤儿 k_old_drop，保留 sr_parked/sr_unread/sr_latest 及普通 k_regular_done
+	pruned, err := st.PruneScheduleRuns(sc.ID, 1)
+	if err != nil || pruned != 1 {
+		t.Fatalf("PruneScheduleRuns = (%d, %v), want (1, nil)", pruned, err)
+	}
+	if _, err := st.ScheduleRun("sr_old_drop"); err == nil {
+		t.Fatalf("expected sr_old_drop to be pruned")
+	}
+	if _, err := st.Task("k_old_drop"); err == nil {
+		t.Fatalf("expected orphan task k_old_drop to be cleaned up with pruned run")
+	}
+	if _, err := st.Task("k_regular_done"); err != nil {
+		t.Fatalf("PruneScheduleRuns must never delete unrelated regular posse task: %v", err)
+	}
+	for _, keepRun := range []string{"sr_parked", "sr_unread", "sr_latest"} {
+		if _, err := st.ScheduleRun(keepRun); err != nil {
+			t.Fatalf("expected run %s to be protected from prune: %v", keepRun, err)
+		}
+	}
+
+	// DeleteSchedule 级联删除 schedule_runs 后同事务清理无活跃/休眠终端的孤儿 k_latest，同时保留关联 parked 终端的 k_parked 及普通 k_regular_done
+	if err := st.DeleteSchedule(sc.ID); err != nil {
+		t.Fatalf("DeleteSchedule: %v", err)
+	}
+	if _, err := st.Task("k_latest"); err == nil {
+		t.Fatalf("expected orphan k_latest to be deleted with schedule")
+	}
+	if _, err := st.Task("k_parked"); err != nil {
+		t.Fatalf("expected parked terminal task k_parked to survive DeleteSchedule: %v", err)
+	}
+	if _, err := st.Task("k_regular_done"); err != nil {
+		t.Fatalf("DeleteSchedule must never delete unrelated regular posse task: %v", err)
+	}
+	if msgs, err := st.Messages("k_regular_done"); err != nil || len(msgs) != 1 {
+		t.Fatalf("DeleteSchedule cascaded regular task messages: msgs=%+v err=%v", msgs, err)
+	}
+}
+
+func TestReorderSchedulesPersistence(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Truncate(time.Millisecond)
+	mk := func(id, name string, enabled bool, offset time.Duration) {
+		if err := st.AddSchedule(Schedule{
+			ID: id, Name: name, Enabled: enabled, Expr: "0 9 * * *",
+			ProjectID: "p_1", WorkspaceMode: ScheduleWSExisting, Agent: "claude",
+			Permission: SchedulePermReadOnly, Prompt: "Check",
+			CreatedAt: now.Add(offset), UpdatedAt: now.Add(offset),
+		}); err != nil {
+			t.Fatalf("add %s: %v", id, err)
+		}
+	}
+	mk("sc_a", "A", true, 0)
+	mk("sc_b", "B", true, time.Minute)
+	mk("sc_c", "C", false, 2*time.Minute)
+
+	// 默认按 enabled DESC, created_at DESC 排：sc_b, sc_a, sc_c
+	got, err := st.Schedules()
+	if err != nil || len(got) != 3 || got[0].ID != "sc_b" || got[1].ID != "sc_a" || got[2].ID != "sc_c" {
+		t.Fatalf("unexpected default order: %+v err=%v", got, err)
+	}
+
+	// 自定义排序：只传部分 ID 时，未列出的按原序续排在末尾
+	if err := st.ReorderSchedules([]string{"sc_c", "sc_a"}); err != nil {
+		t.Fatalf("ReorderSchedules: %v", err)
+	}
+	got, _ = st.Schedules()
+	if got[0].ID != "sc_c" || got[1].ID != "sc_a" || got[2].ID != "sc_b" {
+		t.Fatalf("unexpected custom order: %s, %s, %s", got[0].ID, got[1].ID, got[2].ID)
+	}
+
+	// UpdateSchedule 不能清零 sort_order
+	scC := got[0]
+	scC.Name = "C renamed"
+	if err := st.UpdateSchedule(scC); err != nil {
+		t.Fatalf("UpdateSchedule: %v", err)
+	}
+	got, _ = st.Schedules()
+	if got[0].ID != "sc_c" || got[0].SortOrder != 1 {
+		t.Fatalf("UpdateSchedule clobbered sort_order: %+v", got[0])
+	}
+
+	// 新增未排序的任务（sort_order=0）排在已自定义排序的任务之后
+	mk("sc_d", "D", true, 3*time.Minute)
+	got, _ = st.Schedules()
+	if len(got) != 4 || got[0].ID != "sc_c" || got[1].ID != "sc_a" || got[2].ID != "sc_b" || got[3].ID != "sc_d" {
+		t.Fatalf("new unsorted schedule broke custom order: %s, %s, %s, %s", got[0].ID, got[1].ID, got[2].ID, got[3].ID)
+	}
+}

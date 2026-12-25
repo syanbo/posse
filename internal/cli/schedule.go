@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -130,6 +132,8 @@ func cmdScheduleCreate(e *env, args []string) error {
 	ag := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
+	fast := fs.Bool("fast", false, "")
+	noFast := fs.Bool("no-fast", false, "")
 	perm := fs.String("permission", store.SchedulePermReadOnly, "")
 	prompt := fs.String("prompt", "", "")
 	command := fs.String("command", "", "")
@@ -139,6 +143,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 	grace := fs.Int("grace", 30, "")
 	overlap := fs.String("overlap", store.ScheduleOverlapSkip, "")
 	noMemory := fs.Bool("no-memory", false, "")
+	noDesktop := fs.Bool("no-desktop", false, "")
 	noMobile := fs.Bool("no-mobile", false, "")
 	larkBot := fs.String("lark-bot", "", "")
 	larkChat := fs.String("lark-chat", "", "")
@@ -146,6 +151,9 @@ func cmdScheduleCreate(e *env, args []string) error {
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
+	}
+	if *fast && *noFast {
+		return fmt.Errorf("--fast and --no-fast are exclusive")
 	}
 	if *prompt == "" && strings.TrimSpace(*command) != "" {
 		*prompt = *command
@@ -159,6 +167,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 	useMem := !*noMemory
+	notifyDesk := !*noDesktop
 	notifyMob := !*noMobile
 	params := map[string]any{
 		"name":           *name,
@@ -182,9 +191,15 @@ func cmdScheduleCreate(e *env, args []string) error {
 		"prompt":         *prompt,
 		"timeoutSec":     *timeoutSec,
 		"useMemory":      useMem,
+		"notifyDesktop":  notifyDesk,
 		"notifyMobile":   notifyMob,
 		"notifyLarkBot":  *larkBot,
 		"notifyLarkChat": *larkChat,
+	}
+	if *fast {
+		params["fast"] = true
+	} else if *noFast {
+		params["fast"] = false
 	}
 	if visited["workspace-mode"] {
 		params["workspaceMode"] = *wsMode
@@ -214,6 +229,8 @@ func cmdScheduleUpdate(e *env, args []string) error {
 	ag := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
+	fast := fs.Bool("fast", false, "")
+	noFast := fs.Bool("no-fast", false, "")
 	perm := fs.String("permission", "", "")
 	prompt := fs.String("prompt", "", "")
 	command := fs.String("command", "", "")
@@ -224,6 +241,8 @@ func cmdScheduleUpdate(e *env, args []string) error {
 	overlap := fs.String("overlap", "", "")
 	useMemory := fs.Bool("memory", false, "")
 	noMemory := fs.Bool("no-memory", false, "")
+	useDesktop := fs.Bool("desktop", false, "")
+	noDesktop := fs.Bool("no-desktop", false, "")
 	useMobile := fs.Bool("mobile", false, "")
 	noMobile := fs.Bool("no-mobile", false, "")
 	larkBot := fs.String("lark-bot", "", "")
@@ -245,8 +264,14 @@ func cmdScheduleUpdate(e *env, args []string) error {
 	if *enabled && *disabled {
 		return fmt.Errorf("--enabled and --disabled are exclusive")
 	}
+	if *fast && *noFast {
+		return fmt.Errorf("--fast and --no-fast are exclusive")
+	}
 	if *useMemory && *noMemory {
 		return fmt.Errorf("--memory and --no-memory are exclusive")
+	}
+	if *useDesktop && *noDesktop {
+		return fmt.Errorf("--desktop and --no-desktop are exclusive")
 	}
 	if *useMobile && *noMobile {
 		return fmt.Errorf("--mobile and --no-mobile are exclusive")
@@ -290,6 +315,11 @@ func cmdScheduleUpdate(e *env, args []string) error {
 	if visited["effort"] {
 		params["effort"] = *effort
 	}
+	if *fast {
+		params["fast"] = true
+	} else if *noFast {
+		params["fast"] = false
+	}
 	if visited["permission"] {
 		params["permission"] = *perm
 	}
@@ -317,6 +347,11 @@ func cmdScheduleUpdate(e *env, args []string) error {
 		params["useMemory"] = true
 	} else if *noMemory {
 		params["useMemory"] = false
+	}
+	if *useDesktop {
+		params["notifyDesktop"] = true
+	} else if *noDesktop {
+		params["notifyDesktop"] = false
 	}
 	if *useMobile {
 		params["notifyMobile"] = true
@@ -346,6 +381,115 @@ func cmdScheduleUpdate(e *env, args []string) error {
 
 func cmdScheduleEnable(e *env, args []string) error  { return cmdScheduleToggle(e, args, true) }
 func cmdScheduleDisable(e *env, args []string) error { return cmdScheduleToggle(e, args, false) }
+
+func cmdScheduleReorder(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("schedule reorder", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "schedule reorder"); err != nil {
+		return err
+	}
+	var list []scheduleInfo
+	return e.do("schedule.reorder", map[string]any{"schedules": pos}, &list, func() {
+		fmt.Fprintf(e.out, "reordered %d schedule(s)\n", len(list))
+	})
+}
+
+func cmdScheduleExport(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule export", flag.ContinueOnError)
+	outFile := fs.String("o", "", "write bundle JSON to file path")
+	includeMem := fs.Bool("include-memory", false, "include cross-run memory.md in the exported bundle")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "schedule export"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("unexpected extra argument %q (use -o <file> to write to a file)", pos[1])
+	}
+	var raw json.RawMessage
+	if err := e.call("schedule.export", map[string]any{
+		"id":            pos[0],
+		"includeMemory": *includeMem,
+	}, &raw); err != nil {
+		return err
+	}
+	pretty, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		pretty = raw
+	}
+	pretty = append(pretty, '\n')
+	if path := strings.TrimSpace(*outFile); path != "" {
+		if werr := os.WriteFile(path, pretty, 0o600); werr != nil {
+			return fmt.Errorf("write %s: %w", path, werr)
+		}
+		return e.emit(map[string]any{"path": path}, func() {
+			fmt.Fprintf(e.out, "exported schedule bundle to %s\n", path)
+		})
+	}
+	return e.emit(raw, func() {
+		_, _ = e.out.Write(pretty)
+	})
+}
+
+func cmdScheduleImport(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule import", flag.ContinueOnError)
+	project := fs.String("project", "", "")
+	workspace := fs.String("workspace", "", "")
+	name := fs.String("name", "", "")
+	roleMode := fs.String("role-mode", "reuse", "")
+	enabled := fs.Bool("enabled", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "schedule import"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("unexpected extra argument %q", pos[1])
+	}
+	text, err := readSpec("", pos[0])
+	if err != nil {
+		return err
+	}
+	if len(text) > 512<<10 {
+		return fmt.Errorf("schedule bundle is too large (max 512 KiB)")
+	}
+	var bundle json.RawMessage
+	if err := json.Unmarshal([]byte(text), &bundle); err != nil {
+		return fmt.Errorf("invalid bundle JSON: %w", err)
+	}
+	var out struct {
+		Schedule   scheduleInfo `json:"schedule"`
+		RoleAction string       `json:"roleAction,omitempty"`
+		RoleName   string       `json:"roleName,omitempty"`
+		Warnings   []string     `json:"warnings,omitempty"`
+	}
+	return e.do("schedule.import", map[string]any{
+		"bundle":    bundle,
+		"project":   *project,
+		"workspace": *workspace,
+		"name":      *name,
+		"roleMode":  *roleMode,
+		"enabled":   *enabled,
+	}, &out, func() {
+		state := "paused"
+		if out.Schedule.Enabled {
+			state = "enabled"
+		}
+		fmt.Fprintf(e.out, "imported schedule %s (%s) [%s]\n", out.Schedule.ID, out.Schedule.Name, state)
+		if out.RoleAction != "" && out.RoleName != "" {
+			fmt.Fprintf(e.out, "  role: %s (%s)\n", out.RoleName, out.RoleAction)
+		}
+		for _, w := range out.Warnings {
+			fmt.Fprintf(e.out, "  warning: %s\n", w)
+		}
+	})
+}
 
 func cmdScheduleToggle(e *env, args []string, enabled bool) error {
 	name := "schedule disable"
@@ -382,6 +526,39 @@ func cmdScheduleRun(e *env, args []string) error {
 	var out store.ScheduleRun
 	return e.do("schedule.run", map[string]any{"id": pos[0], "test": *testRun}, &out, func() {
 		fmt.Fprintf(e.out, "triggered %s (%s) -> %s\n", out.ID, out.TriggerKind, out.Status)
+	})
+}
+
+func cmdScheduleCancel(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule cancel", flag.ContinueOnError)
+	runID := fs.String("run", "", "specific schedule run ID")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	rid := strings.TrimSpace(*runID)
+	if rid == "" && len(pos) == 0 {
+		return need(nil, 1, "schedule cancel")
+	}
+	if len(pos) > 1 || (rid != "" && len(pos) > 0) {
+		return fmt.Errorf("usage: posse schedule cancel (<schedule> | --run RUN)")
+	}
+	params := map[string]any{}
+	if rid != "" {
+		params["runId"] = rid
+	} else {
+		params["id"] = pos[0]
+	}
+	var out struct {
+		Canceled int      `json:"canceled"`
+		RunIDs   []string `json:"runIds"`
+	}
+	return e.do("schedule.cancel", params, &out, func() {
+		if out.Canceled == 0 {
+			fmt.Fprintln(e.out, "no active schedule runs to cancel")
+			return
+		}
+		fmt.Fprintf(e.out, "canceled %d run(s): %s\n", out.Canceled, strings.Join(out.RunIDs, ", "))
 	})
 }
 

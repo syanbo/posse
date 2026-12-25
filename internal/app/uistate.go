@@ -19,6 +19,7 @@ type uiState struct {
 	SurfaceDockWidth        float32                    `json:"surfaceDockWidth,omitempty"`        // 最右侧通用设备停靠栏的宽度，0 表示默认（兼容回退 AndroidDockWidth）
 	Selected                string                     `json:"selected,omitempty"`                // 侧栏上次选中的一项，下次打开时选回来
 	ProjectOrder            []string                   `json:"projectOrder,omitempty"`            // 侧栏里项目的顺序，拖动调整
+	ScheduleOrder           []string                   `json:"scheduleOrder,omitempty"`           // 定时任务列表的顺序（连旧版常驻进程时本地兜底持久化）
 	RightPanel              string                     `json:"rightPanel,omitempty"`              // 右侧开着的浮层面板：panelUsage、panelImages、panelCheat 或空
 	FilesPanel              bool                       `json:"filesPanel,omitempty"`              // 旧版不分项目的文件栏开关，读到后记到当前项目上
 	FilesPanelWidth         float32                    `json:"filesPanelWidth,omitempty"`         // 文件栏的宽度，0 表示默认

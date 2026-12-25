@@ -80,14 +80,17 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 			info.IsLark = true
 			info.IsWorker = true
 		}
-		if sc, run, err := d.store.ScheduleByWorker(callerID); err == nil && run.Status == store.ScheduleRunRunning {
-			info.IsSchedule = true
-			info.IsWorker = true
-			if sc.BotID != "" {
-				info.BotID = sc.BotID
-			}
-			if strings.EqualFold(sc.Permission, store.SchedulePermReadOnly) {
-				info.IsReadOnly = true
+		if sc, run, err := d.store.ScheduleByWorker(callerID); err == nil {
+			isActiveReuse := sc.SessionMode == store.ScheduleSessionReuse && sc.SessionWorker == callerID
+			if run.Status == store.ScheduleRunRunning || isActiveReuse {
+				info.IsSchedule = true
+				info.IsWorker = true
+				if sc.BotID != "" {
+					info.BotID = sc.BotID
+				}
+				if strings.EqualFold(sc.Permission, store.SchedulePermReadOnly) {
+					info.IsReadOnly = true
+				}
 			}
 		}
 		if m, err := d.store.MemberByWorker(callerID); err == nil {

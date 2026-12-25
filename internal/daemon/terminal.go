@@ -1899,6 +1899,11 @@ func (d *Daemon) afterAgentWithBusy(s *session, prev host.AgentState, st host.Ag
 		s.noteBusy(st.At)
 	}
 	s.noteStatus(prev.Status, st.Status)
+	// 定时任务在回合内以 silent_ok 或主动停止结案后，仅消费紧随的一次 working->idle 清除幽灵未读铃铛，
+	// 避免误吞用户后续接手该终端继续人工对话产生的正常未读。
+	if st.Status == agent.StatusIdle && prev.Status == agent.StatusWorking && s.consumeSchedSuppressIdle() {
+		s.markRead()
+	}
 	d.schedulePush(s, prev.Status, st.Status)
 	d.refreshAwake()
 	if agent.Parked(s.Agent()) {

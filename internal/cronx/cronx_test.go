@@ -112,3 +112,35 @@ func TestInvalidCron(t *testing.T) {
 		t.Errorf("expected invalid timezone error")
 	}
 }
+
+func TestRangeSummaryNoTruncationAndSeamlessSplit(t *testing.T) {
+	s, loc, err := Validate("* * * * *", "UTC")
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	// 跨度 300 分钟（> 旧 256 上限），应准确返回 count=301 与最后两个槽
+	from := time.Date(2026, 12, 4, 0, 0, 0, 0, loc)
+	to := time.Date(2026, 12, 4, 5, 0, 0, 0, loc)
+	cnt, last, prev, capped := s.RangeSummary(from, to, loc)
+	if cnt != 301 || capped {
+		t.Fatalf("count=%d capped=%v, want 301/false", cnt, capped)
+	}
+	if !last.Equal(to) || !prev.Equal(to.Add(-time.Minute)) {
+		t.Fatalf("last=%v prev=%v, want %v / %v", last, prev, to, to.Add(-time.Minute))
+	}
+
+	// 验证以 1ns 精度切分 [prevNext, winStart-1ns] 与 [winStart, now] 在 :00.500 秒无空洞
+	hourly, _, err := Validate("0 * * * *", "UTC")
+	if err != nil {
+		t.Fatalf("validate hourly: %v", err)
+	}
+	prevNext := time.Date(2026, 12, 4, 9, 0, 0, 0, loc)
+	now := time.Date(2026, 12, 4, 10, 30, 0, 500_000_000, loc)
+	winStart := now.Add(-30 * time.Minute) // 10:00:00.500
+	expCnt, expLast, _, _ := hourly.RangeSummary(prevNext, winStart.Add(-time.Nanosecond), loc)
+	eligCnt, _, _, _ := hourly.RangeSummary(winStart, now, loc)
+	want10 := time.Date(2026, 12, 4, 10, 0, 0, 0, loc)
+	if expCnt != 2 || !expLast.Equal(want10) || eligCnt != 0 {
+		t.Fatalf("1ns split dropped slot: exp=(%d, %v) elig=%d", expCnt, expLast, eligCnt)
+	}
+}

@@ -217,6 +217,7 @@ func (d *Daemon) projectRm(ctx context.Context, raw json.RawMessage) (any, error
 			return nil, err
 		}
 		_ = d.store.DisableSchedulesForProject(proj.ID, time.Now())
+		d.emitEvent("schedule", "updated", "", 0)
 		out := map[string]any{"removed": proj.ID}
 		if len(left) > 0 {
 			out["left"], out["repoGone"] = left, true

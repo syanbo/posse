@@ -365,4 +365,8 @@ func (d *Daemon) noteTerminalUserInput(s *session, payload []byte) {
 		return
 	}
 	s.noteUserTyping(now)
+	// 用户在定时回合结束后继续向该终端输入人工消息：释放定时回合归属，恢复常规未读铃铛与手机推送。
+	if d != nil && !d.hasActiveScheduleRunForWorker(s.ID) {
+		s.clearSchedTurnOwnership()
+	}
 }

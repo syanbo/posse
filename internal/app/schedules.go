@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -15,6 +17,8 @@ import (
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
 	"posse/internal/agent"
+	"posse/internal/errtext"
+	"posse/internal/rpc"
 	"posse/internal/store"
 	"posse/locales"
 )
@@ -42,41 +46,81 @@ type scheduleLarkTarget struct {
 }
 
 type schedulesView struct {
-	list        []scheduleInfo
-	sel         string
-	scroll      string
-	home        bool
-	detail      *scheduleDetail
-	listScroll  *ui.ScrollState
-	lastRunKey  map[string]string
-	unsupported bool
-	larkTargets []scheduleLarkTarget
+	list             []scheduleInfo
+	sel              string
+	scroll           string
+	home             bool
+	detail           *scheduleDetail
+	listScroll       *ui.ScrollState
+	bodyW            float32 // 缓存最近一次非零主区宽度，避免窄屏脏刷新首帧短暂回落双栏引发重建抖动
+	lastRunKey       map[string]string
+	cancelingRuns    map[string]bool
+	pendingOrder     []string // 拖拽排序提交中的乐观顺序，防止下一次轮询回跳
+	orderSeq         uint64
+	orderLocalTarget string // 返回过 CodeUnknown 的 daemon 目标标识，实例变化后自动失效
+	unsupported      bool
+	larkTargets      []scheduleLarkTarget
 
 	// 新建/编辑定时任务对话框
-	editing       bool
-	focusName     bool
-	submitting    bool
-	dialogGen     uint64
-	editID        string
-	origWorkspace string
-	origBotID     string
-	origLarkBot   string
-	origLarkChat  string
-	larkLoaded    bool
-	fWorkspace    string
-	fName         string
-	fExpr         string
-	fTimezone     string
-	fBotID        string
-	fAgent        string
-	fWSMode       int // 0 new-per-run, 1 existing
-	fReuseSession bool
-	fPerm         int // 0 readonly, 1 ask, 2 skip
-	fPrecheck     string
-	fPrompt       string
-	fUseMemory    bool
-	fNotifyMobile bool
-	fLarkTarget   int // 0 none, 1..len(larkTargets)
+	editing        bool
+	focusName      bool
+	submitting     bool
+	dialogGen      uint64
+	editID         string
+	origWorkspace  string
+	origBotID      string
+	origRoleName   string
+	origLarkBot    string
+	origLarkChat   string
+	larkDirty      bool
+	fWorkspace     string
+	fName          string
+	fExpr          string
+	fTimezone      string
+	fBotID         string
+	fAgent         string
+	fWSMode        int // 0 new-per-run, 1 existing
+	fReuseSession  bool
+	fPerm          int // 0 readonly, 1 ask, 2 skip
+	fPrecheck      string
+	fPrompt        string
+	fUseMemory     bool
+	fNotifyDesktop bool
+	fNotifyMobile  bool
+	fLarkBot       string
+	fLarkChat      string
+
+	// 导入分享的定时任务对话框
+	importing       bool
+	importBusy      bool
+	importGen       uint64
+	importRaw       string
+	importErr       string
+	importWorkspace string
+	importName      string
+	importRoleMode  int // 0 reuse, 1 create, 2 none
+}
+
+// isScheduleSuppressedTerminal 判断该终端当前是否仍处于定时任务归属的未读/运行期：
+// 仅在关联定时任务仍在执行或收件箱仍有未读时由定时通道接管桌面通知与 Dock 角标，
+// 一旦用户接手已结案且已读的终端继续人工对话，恢复常规桌面通知与角标。
+func (a *app) isScheduleSuppressedTerminal(t terminalInfo) bool {
+	task := a.taskByWorker(t.ID)
+	if task == nil || task.ScheduleID == "" {
+		return false
+	}
+	if task.Status == "running" {
+		return true
+	}
+	if sc := a.scheduleByID(task.ScheduleID); sc != nil {
+		if sc.UnreadCount > 0 {
+			return true
+		}
+		if sc.LastRun != nil && store.ScheduleRunActive(sc.LastRun.Status) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) schedulesSupported() bool {
@@ -127,12 +171,15 @@ func (a *app) showScheduleHome() {
 }
 
 func (a *app) selectSchedule(id string) {
-	if a.sched.sel == id && !a.sched.home {
+	same := a.sched.sel == id && !a.sched.home
+	if same && a.wantedSchedule() == id && a.sched.detail != nil {
 		return
 	}
 	a.sched.home = false
-	a.sched.sel = id
-	a.sched.detail = nil
+	if !same {
+		a.sched.sel = id
+		a.sched.detail = nil
+	}
 	a.setWantedSchedule(id)
 	a.pollForce.Store(true)
 	if !a.refreshQueued.Swap(true) {
@@ -140,10 +187,142 @@ func (a *app) selectSchedule(id string) {
 	}
 }
 
+func (a *app) useServerScheduleOrder() bool {
+	if a.sched.orderLocalTarget != "" && a.sched.orderLocalTarget == a.projectOrderTargetKey() {
+		return false
+	}
+	return true
+}
+
+func hasServerScheduleOrder(list []scheduleInfo) bool {
+	for _, sc := range list {
+		if sc.SortOrder > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func scheduleIDs(list []scheduleInfo) []string {
+	ids := make([]string, len(list))
+	for i, sc := range list {
+		ids[i] = sc.ID
+	}
+	return ids
+}
+
+func sortSchedules(list []scheduleInfo, order []string) {
+	if len(list) <= 1 || len(order) == 0 {
+		return
+	}
+	rank := make(map[string]int, len(order))
+	for i, id := range order {
+		if _, exists := rank[id]; !exists {
+			rank[id] = i
+		}
+	}
+	slices.SortStableFunc(list, func(a, b scheduleInfo) int {
+		ra, oa := rank[a.ID]
+		rb, ob := rank[b.ID]
+		switch {
+		case oa && ob:
+			return ra - rb
+		case oa:
+			return -1
+		case ob:
+			return 1
+		default:
+			return 0
+		}
+	})
+}
+
+func (a *app) applyScheduleOrder(list []scheduleInfo) {
+	if a.useServerScheduleOrder() {
+		switch {
+		case len(a.sched.pendingOrder) > 0:
+			sortSchedules(list, a.sched.pendingOrder)
+		case hasServerScheduleOrder(list):
+			// 服务端已有自定义排序，直接以服务端返回的顺序为准，实现多端同步
+		case len(a.state.ScheduleOrder) > 0:
+			sortSchedules(list, a.state.ScheduleOrder)
+		}
+		return
+	}
+	sortSchedules(list, a.state.ScheduleOrder)
+}
+
+func (a *app) reorderSchedules(rows []int, to int) {
+	if !a.request().canWrite() || len(rows) == 0 || len(a.sched.list) <= 1 {
+		return
+	}
+	next := ui.MoveItems(a.sched.list, rows, to)
+	order := scheduleIDs(next)
+	if slices.Equal(order, scheduleIDs(a.sched.list)) {
+		return
+	}
+	a.sched.list = next
+	a.submitScheduleOrder(order)
+	a.markDirty()
+}
+
+func (a *app) submitScheduleOrder(order []string) {
+	r := a.request()
+	if !r.canWrite() {
+		return
+	}
+	ids := slices.Clone(order)
+	if !a.useServerScheduleOrder() || r.client == nil {
+		a.state.ScheduleOrder = ids
+		a.saveState()
+		return
+	}
+	targetKey := a.projectOrderTargetKey()
+	a.sched.orderSeq++
+	seq := a.sched.orderSeq
+	a.sched.pendingOrder = ids
+	go func() {
+		ctx, cancel := context.WithTimeout(a.windowContext(), 10*time.Second)
+		err := r.invoke(ctx, "schedule.reorder", map[string]any{"schedules": ids}, nil)
+		cancel()
+		a.update(func() {
+			if a.sched.orderSeq != seq {
+				return
+			}
+			a.sched.pendingOrder = nil
+			if err != nil {
+				var re *rpc.Error
+				if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
+					a.sched.orderLocalTarget = targetKey
+					a.state.ScheduleOrder = ids
+					a.saveState()
+					return
+				}
+				if r.current() {
+					a.err = errtext.Text(err)
+				}
+				a.pollForce.Store(true)
+				return
+			}
+			if r.current() {
+				a.state.ScheduleOrder = ids
+				a.saveState()
+			}
+		})
+		r.refresh()
+	}()
+}
+
 func (a *app) applySchedules(list []scheduleInfo, detail *scheduleDetail) {
+	a.applyScheduleOrder(list)
 	a.sched.list = list
 	if detail != nil && detail.ID == a.sched.sel {
 		a.sched.detail = detail
+	} else if a.sched.detail != nil && a.sched.detail.ID == a.sched.sel {
+		// 本次轮询未携带新 detail 时，同步列表里的最新配置/未读数，避免头部与侧栏不同步
+		if cur := a.scheduleByID(a.sched.sel); cur != nil {
+			a.sched.detail.scheduleInfo = *cur
+		}
 	}
 	if a.sched.sel != "" && a.scheduleByID(a.sched.sel) == nil {
 		a.sched.sel, a.sched.detail = "", nil
@@ -171,12 +350,12 @@ func (a *app) applySchedules(list []scheduleInfo, detail *scheduleDetail) {
 		switch sc.LastRun.Status {
 		case store.ScheduleRunNeedsReview:
 			title = m.SchedNoticeReview()
-		case store.ScheduleRunFailed, store.ScheduleRunTimedOut:
+		case store.ScheduleRunFailed, store.ScheduleRunTimedOut, store.ScheduleRunLost:
 			title = m.SchedNoticeFailed()
 		default:
 			continue
 		}
-		if a.state.NotifyOff || a.screenSaverActive() || (a.win.IsFocused() && a.selected == taskBoardID && !a.sched.home && a.sched.sel == sc.ID) {
+		if a.state.NotifyOff || a.screenSaverActive() || (a.win != nil && a.win.IsFocused() && a.selected == taskBoardID && !a.sched.home && a.sched.sel == sc.ID) {
 			continue
 		}
 		n := mygo.NewNotification(mygo.NotificationOptions{ID: "posse-sched:" + sc.ID + ":" + sc.LastRun.ID, Title: title, Body: sc.Name, Group: "tasks"})
@@ -186,6 +365,7 @@ func (a *app) applySchedules(list []scheduleInfo, detail *scheduleDetail) {
 			}
 		}()
 	}
+	a.updateBadge()
 }
 
 // --- 动作
@@ -200,11 +380,12 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 	s.submitting = false
 	s.dialogGen++
 	gen := s.dialogGen
-	s.larkLoaded = false
+	s.larkDirty = false
 	if edit != nil {
 		s.editID = edit.ID
 		s.origWorkspace = edit.WorkspaceName
 		s.origBotID = edit.BotID
+		s.origRoleName = edit.RoleName
 		s.origLarkBot = edit.NotifyLarkBot
 		s.origLarkChat = edit.NotifyLarkChat
 		s.fName = edit.Name
@@ -233,18 +414,15 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 		s.fPrecheck = edit.PrecheckCmd
 		s.fPrompt = edit.Prompt
 		s.fUseMemory = edit.UseMemory
+		s.fNotifyDesktop = edit.NotifyDesktop
 		s.fNotifyMobile = edit.NotifyMobile
-		s.fLarkTarget = 0
-		for i, lt := range s.larkTargets {
-			if lt.BotID == edit.NotifyLarkBot && lt.ChatID == edit.NotifyLarkChat {
-				s.fLarkTarget = i + 1
-				break
-			}
-		}
+		s.fLarkBot = edit.NotifyLarkBot
+		s.fLarkChat = edit.NotifyLarkChat
 	} else {
 		s.editID = ""
 		s.origWorkspace = ""
 		s.origBotID = ""
+		s.origRoleName = ""
 		s.origLarkBot = ""
 		s.origLarkChat = ""
 		s.fName = ""
@@ -271,8 +449,10 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 		s.fPrecheck = ""
 		s.fPrompt = ""
 		s.fUseMemory = true
+		s.fNotifyDesktop = true
 		s.fNotifyMobile = true
-		s.fLarkTarget = 0
+		s.fLarkBot = ""
+		s.fLarkChat = ""
 	}
 	if owner := a.rolesOwner(); owner != nil && len(owner.roles.list) == 0 && !owner.roles.loading {
 		owner.loadRoles()
@@ -290,16 +470,8 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 				if a.sched.dialogGen != gen {
 					return
 				}
+				// 仅刷新可选列表，绝不覆写用户已选或原配置的 fLarkBot/fLarkChat
 				a.sched.larkTargets = targets
-				a.sched.larkLoaded = true
-				if edit != nil {
-					for i, lt := range targets {
-						if lt.BotID == edit.NotifyLarkBot && lt.ChatID == edit.NotifyLarkChat {
-							a.sched.fLarkTarget = i + 1
-							break
-						}
-					}
-				}
 			})
 		}
 	}()
@@ -349,14 +521,24 @@ func (a *app) submitScheduleDialog(runTest bool) {
 		"precheckCmd":   strings.TrimSpace(s.fPrecheck),
 		"prompt":        strings.TrimSpace(s.fPrompt),
 		"useMemory":     useMem,
+		"notifyDesktop": s.fNotifyDesktop,
 		"notifyMobile":  notifyMob,
 	}
-	if s.fBotID != "" {
-		params["botId"] = s.fBotID
-	} else {
-		if editID != "" && s.origBotID != "" {
-			params["botId"] = ""
+	// 编辑态未变更绑定角色时不重传 botId，避免远端编辑或原角色状态变化时静默解绑/报错。
+	if editID == "" {
+		if s.fBotID != "" {
+			params["botId"] = s.fBotID
+		} else {
+			params["agent"] = s.fAgent
+			params["permission"] = perm
 		}
+	} else if s.fBotID != s.origBotID {
+		params["botId"] = s.fBotID
+		if s.fBotID == "" {
+			params["agent"] = s.fAgent
+			params["permission"] = perm
+		}
+	} else if s.fBotID == "" {
 		params["agent"] = s.fAgent
 		params["permission"] = perm
 	}
@@ -364,16 +546,11 @@ func (a *app) submitScheduleDialog(runTest bool) {
 	if w != nil && (editID == "" || s.fWorkspace != s.origWorkspace) {
 		params["workspace"] = w.ID
 	}
-	// 仅在加载完飞书目标后或新建时提交飞书配置，防止编辑态丢失原有 bot/chat
-	if editID == "" || s.larkLoaded {
-		larkBot, larkChat := "", ""
-		if s.fLarkTarget > 0 && s.fLarkTarget <= len(s.larkTargets) {
-			lt := s.larkTargets[s.fLarkTarget-1]
-			larkBot, larkChat = lt.BotID, lt.ChatID
-		}
-		if editID == "" || larkBot != s.origLarkBot || larkChat != s.origLarkChat {
-			params["notifyLarkBot"] = larkBot
-			params["notifyLarkChat"] = larkChat
+	// 仅在新建或用户显式改动过飞书下拉框时提交，防止远端或加载失败时静默覆盖原有配置。
+	if editID == "" || s.larkDirty {
+		if editID == "" || s.fLarkBot != s.origLarkBot || s.fLarkChat != s.origLarkChat {
+			params["notifyLarkBot"] = s.fLarkBot
+			params["notifyLarkChat"] = s.fLarkChat
 		}
 	}
 	s.submitting = true
@@ -419,6 +596,23 @@ func (a *app) toggleScheduleEnabled(sc scheduleInfo) {
 	}
 	r := a.request()
 	next := !sc.Enabled
+	// 乐观更新本地启停状态，图标与状态文案立即反馈，随后经 refresh 与后端对齐
+	for i := range a.sched.list {
+		if a.sched.list[i].ID == sc.ID {
+			a.sched.list[i].Enabled = next
+			if !next {
+				a.sched.list[i].NextRunAt = nil
+			}
+			break
+		}
+	}
+	if a.sched.detail != nil && a.sched.detail.ID == sc.ID {
+		a.sched.detail.Enabled = next
+		if !next {
+			a.sched.detail.NextRunAt = nil
+		}
+	}
+	a.markDirty()
 	go func() {
 		r.call("schedule.update", map[string]any{"id": sc.ID, "enabled": next}, nil, 10*time.Second)
 		r.refresh()
@@ -432,6 +626,25 @@ func (a *app) runScheduleNow(sc scheduleInfo) {
 	r := a.request()
 	go func() {
 		r.call("schedule.run", map[string]any{"id": sc.ID}, nil, 15*time.Second)
+		r.refresh()
+	}()
+}
+
+func (a *app) cancelScheduleRunUI(runID string) {
+	if !a.request().canWrite() || runID == "" || a.sched.cancelingRuns[runID] {
+		return
+	}
+	if a.sched.cancelingRuns == nil {
+		a.sched.cancelingRuns = map[string]bool{}
+	}
+	a.sched.cancelingRuns[runID] = true
+	a.markDirty()
+	r := a.request()
+	go func() {
+		r.call("schedule.cancel", map[string]any{"runId": runID}, nil, 15*time.Second)
+		r.update(func() {
+			delete(a.sched.cancelingRuns, runID)
+		})
 		r.refresh()
 	}()
 }
@@ -485,6 +698,8 @@ func (a *app) applyScheduleUnreadLocal(scheduleID, runID string, unread bool) {
 				a.sched.detail.Runs[i].Unread = false
 			}
 		}
+		a.updateBadge()
+		a.markDirty()
 		return
 	}
 	delta := 0
@@ -529,6 +744,8 @@ func (a *app) applyScheduleUnreadLocal(scheduleID, runID string, unread bool) {
 		}
 		break
 	}
+	a.updateBadge()
+	a.markDirty()
 }
 
 func (a *app) askDeleteSchedule(m locales.Messages, sc scheduleInfo) {
@@ -567,6 +784,10 @@ func (a *app) scheduleSidebar() {
 	m := L()
 	a.moduleHeader(a.moduleLabel(taskBoardID, m.SchedTitle()), func() {
 		if a.schedulesSupported() && a.request().canWrite() {
+			iconButton(iconImport, m.SchedImportEllipsis()).OnClick(func() {
+				a.openScheduleImportDialog()
+				a.markDirty()
+			})
 			iconButton(iconPlus, m.SchedNewEllipsis()).OnClick(func() {
 				a.openScheduleDialog(nil)
 				a.markDirty()
@@ -614,9 +835,15 @@ func (a *app) scheduleSidebarList() {
 	if a.sched.listScroll == nil {
 		a.sched.listScroll = ui.NewScrollState()
 	}
-	list := ui.List(a.sched.list, func(sc scheduleInfo) string { return sc.ID }, func(sc scheduleInfo, _ ui.ListRow) {
-		a.scheduleRow(sc)
+	canReorder := a.request().canWrite() && len(a.sched.list) > 1
+	list := ui.List(a.sched.list, func(sc scheduleInfo) string { return sc.ID }, func(sc scheduleInfo, lr ui.ListRow) {
+		a.scheduleRow(sc, lr, canReorder)
 	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0), style.Gap(4))
+	if canReorder {
+		list.Reorder(func(rows []int, to int) {
+			a.reorderSchedules(rows, to)
+		})
+	}
 	list.TrackScroll(a.sched.listScroll)
 	fadeEdges(list.Element, a.sched.listScroll, p.side)
 	if a.sched.scroll != "" {
@@ -630,11 +857,16 @@ func (a *app) scheduleSidebarList() {
 	}
 }
 
-func (a *app) scheduleRow(sc scheduleInfo) {
-	_, p := curPalette()
+func (a *app) scheduleRow(sc scheduleInfo, lr ui.ListRow, canReorder bool) {
+	t, p := curPalette()
 	m := L()
 	row := ui.Row().Key(sc.ID).Style(style.Margin(0, 8), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Start))
 	selectedBg(row, a.sched.sel == sc.ID && !a.sched.home)
+	if canReorder {
+		dragging := ui.NewSignal(false)
+		getDragHold(a).bindDragOnly(lr.Element(), dragging.Set)
+		dragDimOpacity(row, dragging)
+	}
 	row.Children(func() {
 		ui.Box().Style(style.Padding(2, 0, 0, 0)).Children(func() {
 			scheduleAgentTile(sc.Agent, smallIcon())
@@ -650,7 +882,9 @@ func (a *app) scheduleRow(sc scheduleInfo) {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				mutedText(sc.Expr, style.Font(monoFont), style.MaxLines(1), style.Shrink(1))
 				statusLbl, statusCol := m.SchedStatusPaused(), style.Palette.TextMuted
-				if sc.Enabled {
+				if sc.LastRun != nil && store.ScheduleRunActive(sc.LastRun.Status) {
+					statusLbl, statusCol = scheduleRunStatus(m, t, *sc.LastRun)
+				} else if sc.Enabled {
 					statusLbl, statusCol = m.SchedStatusEnabled(), p.sage
 				}
 				ui.Spacer()
@@ -696,31 +930,6 @@ func (a *app) scheduleBoard() {
 		}
 		titleText(label, fsTitle).Style(style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
 		ui.Spacer()
-		if sel != nil && !a.sched.home && a.request().canWrite() {
-			if sel.UnreadCount > 0 {
-				iconButton(iconCheck, m.SchedMarkAllRead()).OnClick(func() {
-					a.markScheduleRead(sel.ID, "")
-				})
-			}
-			iconButton(iconBolt, m.SchedRunNow()).OnClick(func() {
-				a.runScheduleNow(*sel)
-			})
-			toggleIcon, toggleLbl := iconPlay, m.SchedEnable()
-			if sel.Enabled {
-				toggleIcon, toggleLbl = iconPause, m.SchedPause()
-			}
-			iconButton(toggleIcon, toggleLbl).OnClick(func() {
-				a.toggleScheduleEnabled(*sel)
-			})
-			iconButton(iconPencil, m.SchedEdit()).OnClick(func() {
-				a.openScheduleDialog(sel)
-				a.markDirty()
-			})
-			iconButton(iconTrash, m.SchedDelete()).OnClick(func() {
-				a.askDeleteSchedule(m, *sel)
-				a.markDirty()
-			})
-		}
 		a.closeBoardButton()
 	})
 
@@ -728,22 +937,40 @@ func (a *app) scheduleBoard() {
 		a.scheduleEmptyBoard()
 		return
 	}
-	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+	body := ui.Column().Key("sched-board-body").Style(style.Grow(1), style.MinHeight(0))
+	body.Children(func() {
 		if sel != nil && !a.sched.home {
-			ui.ScrollView().TrackScroll(a.scrollSlot("sched-detail", sel.ID)).Style(style.Grow(1)).Children(func() { a.scheduleDetailView(*sel) })
+			bodySize := body.Size()
+			// 方案 D 响应式宽屏双栏：缓存非零宽度并按缩放后断点 sz(780) 切换，避免窄屏脏刷新闪建双栏拍掉菜单
+			ui.DynamicOn(func() bool {
+				measured := bodySize.Get().Width
+				if measured > 0 {
+					a.sched.bodyW = measured
+				}
+				w := cmp.Or(measured, a.sched.bodyW)
+				return w == 0 || w >= sz(780)
+			}, func(wide bool) {
+				if wide {
+					a.scheduleDetailSplit(*sel)
+					return
+				}
+				ui.ScrollView().TrackScroll(a.scrollSlot("sched-detail", sel.ID)).Style(style.Grow(1)).Children(func() {
+					a.scheduleDetailStacked(*sel)
+				})
+			})
 			return
 		}
 		a.scheduleOverviewCard()
 	})
 	ui.Shortcut(0, ui.KeyDown, func() {
-		if a.sched.editing || a.confirming {
+		if a.sched.editing || a.sched.importing || a.confirming {
 			return
 		}
 		a.stepSchedule(1)
 		a.markDirty()
 	})
 	ui.Shortcut(0, ui.KeyUp, func() {
-		if a.sched.editing || a.confirming {
+		if a.sched.editing || a.sched.importing || a.confirming {
 			return
 		}
 		a.stepSchedule(-1)
@@ -782,7 +1009,10 @@ func (a *app) scheduleEmptyBoard() {
 	var action func()
 	if a.request().canWrite() {
 		action = func() {
-			pressable(accentButton(m.SchedNewEllipsis())).OnClick(func() { a.openScheduleDialog(nil); a.markDirty() })
+			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+				pressable(accentButton(m.SchedNewEllipsis())).OnClick(func() { a.openScheduleDialog(nil); a.markDirty() })
+				pressable(textButton(m.SchedImportEllipsis())).OnClick(func() { a.openScheduleImportDialog(); a.markDirty() })
+			})
 		}
 	}
 	scheduleEmptyCard(m.SchedEmptyTitle(), "", true, action)
@@ -793,101 +1023,215 @@ func (a *app) scheduleOverviewCard() {
 	scheduleEmptyCard(m.SchedTitle(), m.SchedHomeNote(), true, nil)
 }
 
-func (a *app) scheduleDetailView(sc scheduleInfo) {
+// scheduleDetailSplit 为宽屏方案 D 左右双栏：左栏独立滚动承载操作、配置与记忆，右栏独立滚动专注运行收件箱与历史。
+func (a *app) scheduleDetailSplit(sc scheduleInfo) {
+	ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollSlot("sched-left", sc.ID)).Style(style.Width(sz(368)), style.NoShrink(true)).Children(func() {
+			ui.Column().Style(style.Gap(pageGap), style.Padding(pageGap, 0, pageGap+16, pageGap)).Children(func() {
+				a.scheduleActionCard(sc)
+				a.scheduleConfigCard(sc)
+				a.scheduleMemoryCard(sc)
+			})
+		})
+		ui.ScrollView().TrackScroll(a.scrollSlot("sched-runs", sc.ID)).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			ui.Column().Style(style.Gap(pageGap), style.Padding(pageGap, pageGap, pageGap+16, pageGap)).Children(func() {
+				a.scheduleRunsBlock(sc)
+			})
+		})
+	})
+}
+
+// scheduleDetailStacked 在窄屏自动折回单列纵向布局，复用同一组卡片组件。
+func (a *app) scheduleDetailStacked(sc scheduleInfo) {
+	ui.Column().Style(style.Gap(pageGap), style.Padding(pageGap, pageGap, pageGap+16, pageGap)).Children(func() {
+		a.scheduleActionCard(sc)
+		a.scheduleConfigCard(sc)
+		a.scheduleMemoryCard(sc)
+		a.scheduleRunsBlock(sc)
+	})
+}
+
+func (a *app) scheduleActionCard(sc scheduleInfo) {
+	t, p := curPalette()
+	m := L()
+	canWrite := a.request().canWrite()
+	card().Style(style.Padding(cardPad), style.Gap(10)).Children(func() {
+		// 状态、下次执行时间与启停按钮（右侧固定启停按钮，避免左侧折行把按钮挤到第二行最左）
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				statusLbl, statusCol := m.SchedStatusPaused(), style.Palette.TextMuted
+				if sc.LastRun != nil && store.ScheduleRunActive(sc.LastRun.Status) {
+					statusLbl, statusCol = scheduleRunStatus(m, t, *sc.LastRun)
+				} else if sc.Enabled {
+					statusLbl, statusCol = m.SchedStatusEnabled(), p.sage
+				}
+				smallText(statusLbl, statusCol, style.FontWeight(style.Weight(fwBold)))
+				if sc.Enabled && sc.NextRunAt != nil {
+					mutedText(m.SchedNextRun(sc.NextRunAt.Local()), style.FontFeatures("tnum"))
+				}
+			})
+			if canWrite {
+				toggleLbl := m.SchedEnable()
+				if sc.Enabled {
+					toggleLbl = m.SchedPause()
+				}
+				pressable(textButton(toggleLbl)).Style(style.NoShrink(true)).OnClick(func() {
+					a.toggleScheduleEnabled(sc)
+				})
+			}
+		})
+
+		// 主操作行：立即试跑 / 编辑 / 分享放左侧可折行区，「更多」固定右侧远离关闭页 ✕ 防误删
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				if canWrite {
+					pressable(accentButton(m.SchedRunNow())).OnClick(func() {
+						a.runScheduleNow(sc)
+					})
+					pressable(textButton(m.SchedEdit())).OnClick(func() {
+						scCopy := sc
+						a.openScheduleDialog(&scCopy)
+						a.markDirty()
+					})
+				}
+				shareBtn := pressable(textButton(m.SchedShare()))
+				menuButton(shareBtn, func(menu *popMenu) {
+					if menu.Item(m.SchedCopyBundle()).Icon(iconCopy).Chosen() {
+						a.copyScheduleShareJSON(sc)
+					}
+					if menu.Item(m.SchedExportFile()).Icon(iconExport).Chosen() {
+						a.exportScheduleToFile(sc)
+					}
+				})
+			})
+			if canWrite {
+				moreBtn := iconButton(iconMore, m.SchedMoreActions()).Style(style.NoShrink(true))
+				menuButton(moreBtn, func(menu *popMenu) {
+					if menu.Item(m.SchedDelete()).Icon(iconTrash).Danger().Chosen() {
+						a.askDeleteSchedule(m, sc)
+						a.markDirty()
+					}
+				})
+			}
+		})
+	})
+}
+
+func (a *app) scheduleConfigCard(sc scheduleInfo) {
+	_, p := curPalette()
+	m := L()
+	codeBox := func(text string, extra ...style.Attr) {
+		ui.Box().Style(style.Background(p.code), style.Radius(rRow), style.Padding(8, 12)).Children(func() {
+			ui.Text(text).Style(style.FontSize(fsSmall), style.Font(monoFont)).Style(extra...).Selectable()
+		})
+	}
+	a.block(m.SchedSectionConfig(), func() {
+		ui.Column().Style(style.Gap(8)).Children(func() {
+			ui.Row().Style(style.Gap(10), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				scheduleAgentTile(sc.Agent, smallIcon())
+				bodyText(scheduleAgentLabel(m, sc.Agent), style.FontWeight(style.Weight(fwMedium)))
+				if sc.RoleName != "" {
+					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.Shrink(1), style.MinWidth(0)).Children(func() {
+						mutedText(sc.RoleName, style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+					})
+				}
+				ui.Text(sc.Expr).Style(style.FontSize(fsCode), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
+				if sc.Timezone != "" {
+					mutedText(sc.Timezone, style.Font(monoFont))
+				}
+			})
+			ui.Row().Style(style.Gap(10), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				wsLabel := sc.WorkspaceName
+				if wsLabel == "" {
+					wsLabel = sc.ProjectName
+				}
+				if wsLabel != "" {
+					mutedText(wsLabel)
+				}
+				modeLbl := m.SchedWSNewPerRun()
+				if sc.WorkspaceMode == store.ScheduleWSExisting {
+					modeLbl = m.SchedWSExisting()
+				}
+				mutedText(modeLbl)
+				if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
+					if sc.BaseBranch != "" {
+						mutedText(sc.BaseBranch, style.Font(monoFont))
+					}
+					mutedText(m.SchedMetaWorktreeKeep(sc.KeepWorktrees), style.FontFeatures("tnum"))
+				}
+				if sc.Agent != store.ScheduleAgentShell && sc.SessionMode == store.ScheduleSessionReuse {
+					mutedText(m.SchedSessionReuse())
+				}
+				if sc.Agent != store.ScheduleAgentShell {
+					mutedText(schedulePermLabel(m, sc.Permission))
+				}
+				mutedText(m.SchedMetaTimeout(max(1, sc.TimeoutSec/60), sc.GraceMinutes), style.FontFeatures("tnum"))
+			})
+			if sc.PrecheckCmd != "" {
+				codeBox(sc.PrecheckCmd, style.TextColor(style.Palette.TextMuted))
+			}
+			if sc.Agent == store.ScheduleAgentShell {
+				codeBox(sc.Prompt, style.LineHeight(1.5))
+			} else {
+				bodyText(sc.Prompt, style.LineHeight(1.55)).Selectable()
+			}
+		})
+	})
+}
+
+func (a *app) scheduleMemoryCard(sc scheduleInfo) {
+	if !sc.UseMemory || sc.Agent == store.ScheduleAgentShell {
+		return
+	}
+	m := L()
+	var detail *scheduleDetail
+	if a.sched.detail != nil && a.sched.detail.ID == sc.ID {
+		detail = a.sched.detail
+	}
+	a.block(m.SchedSectionMemory(), func() {
+		if detail == nil {
+			mutedText(m.CommonLoading())
+		} else if strings.TrimSpace(detail.Memory) != "" {
+			mutedText(detail.Memory, style.LineHeight(1.55)).Selectable()
+		} else {
+			mutedText(m.SchedMemoryEmpty())
+		}
+	})
+}
+
+func (a *app) scheduleRunsBlock(sc scheduleInfo) {
 	_, p := curPalette()
 	m := L()
 	var detail *scheduleDetail
 	if a.sched.detail != nil && a.sched.detail.ID == sc.ID {
 		detail = a.sched.detail
 	}
-	codeBox := func(text string, extra ...style.Attr) {
-		ui.Box().Style(style.Background(p.code), style.Radius(rRow), style.Padding(8, 12)).Children(func() {
-			ui.Text(text).Style(style.FontSize(fsSmall), style.Font(monoFont)).Style(extra...).Selectable()
-		})
-	}
-
-	ui.Column().Style(style.Gap(pageGap), style.Padding(pageGap, pageGap, pageGap+16, pageGap)).Children(func() {
-		// 配置摘要卡片
-		a.block(m.SchedSectionConfig(), func() {
-			ui.Column().Style(style.Gap(8)).Children(func() {
-				ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
-					scheduleAgentTile(sc.Agent, smallIcon())
-					bodyText(scheduleAgentLabel(m, sc.Agent), style.FontWeight(style.Weight(fwMedium)))
-					if sc.RoleName != "" {
-						ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.NoShrink(true)).Children(func() {
-							mutedText(sc.RoleName, style.SingleLine(true))
-						})
-					}
-					ui.Text(sc.Expr).Style(style.FontSize(fsCode), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
-					if sc.Timezone != "" {
-						mutedText(sc.Timezone, style.Font(monoFont))
-					}
-					statusLbl, statusCol := m.SchedStatusPaused(), style.Palette.TextMuted
-					if sc.Enabled {
-						statusLbl, statusCol = m.SchedStatusEnabled(), p.sage
-					}
-					smallText(statusLbl, statusCol, style.FontWeight(style.Weight(fwMedium)))
-					if sc.Enabled && sc.NextRunAt != nil {
-						mutedText(m.SchedNextRun(sc.NextRunAt.Local()), style.FontFeatures("tnum"))
-					}
-				})
-				ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
-					wsLabel := sc.WorkspaceName
-					if wsLabel == "" {
-						wsLabel = sc.ProjectName
-					}
-					if wsLabel != "" {
-						mutedText(wsLabel)
-					}
-					modeLbl := m.SchedWSNewPerRun()
-					if sc.WorkspaceMode == store.ScheduleWSExisting {
-						modeLbl = m.SchedWSExisting()
-					}
-					mutedText(modeLbl)
-					if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
-						mutedText(m.SchedMetaWorktreeKeep(sc.KeepWorktrees), style.FontFeatures("tnum"))
-					}
-					if sc.Agent != store.ScheduleAgentShell && sc.SessionMode == store.ScheduleSessionReuse {
-						mutedText(m.SchedSessionReuse())
-					}
-					if sc.Agent != store.ScheduleAgentShell {
-						mutedText(schedulePermLabel(m, sc.Permission))
-					}
-					mutedText(m.SchedMetaTimeout(max(1, sc.TimeoutSec/60), sc.GraceMinutes), style.FontFeatures("tnum"))
-				})
-				if sc.PrecheckCmd != "" {
-					codeBox(sc.PrecheckCmd, style.TextColor(style.Palette.TextMuted))
-				}
-				if sc.Agent == store.ScheduleAgentShell {
-					codeBox(sc.Prompt, style.LineHeight(1.5))
-				} else {
-					bodyText(sc.Prompt, style.LineHeight(1.55)).Selectable()
-				}
-			})
-		})
-
-		// memory.md 卡片
-		if sc.UseMemory && sc.Agent != store.ScheduleAgentShell {
-			a.block(m.SchedSectionMemory(), func() {
-				if detail != nil && strings.TrimSpace(detail.Memory) != "" {
-					mutedText(detail.Memory, style.LineHeight(1.55)).Selectable()
-				} else {
-					mutedText(m.SchedMemoryEmpty())
-				}
-			})
-		}
-
-		// 运行收件箱卡片
-		a.block(m.SchedSectionRuns(), func() {
-			if detail == nil || len(detail.Runs) == 0 {
-				bodyText(m.SchedRunsEmpty(), style.TextColor(style.Palette.TextMuted))
-				return
+	card().Style(style.Padding(cardPad), style.Gap(10)).Children(func() {
+		// 收件箱标题行：左侧标题 + 未读计数，右侧就地放置「全部标为已读」
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			cardTitle(m.SchedSectionRuns())
+			if sc.UnreadCount > 0 {
+				smallText(fmt.Sprint(sc.UnreadCount), p.honey, style.FontWeight(style.Weight(fwBold)), style.FontFeatures("tnum"))
 			}
-			ui.Column().Style(style.Gap(8)).Children(func() {
-				for _, run := range detail.Runs {
-					a.scheduleRunCard(sc, run)
-				}
-			})
+			ui.Spacer()
+			if sc.UnreadCount > 0 && a.request().canWrite() {
+				pressable(textButton(m.SchedMarkAllRead())).OnClick(func() {
+					a.markScheduleRead(sc.ID, "")
+				})
+			}
+		})
+		if detail == nil {
+			bodyText(m.CommonLoading(), style.TextColor(style.Palette.TextMuted))
+			return
+		}
+		if len(detail.Runs) == 0 {
+			bodyText(m.SchedRunsEmpty(), style.TextColor(style.Palette.TextMuted))
+			return
+		}
+		ui.Column().Style(style.Gap(8)).Children(func() {
+			for _, run := range detail.Runs {
+				a.scheduleRunCard(sc, run)
+			}
 		})
 	})
 }
@@ -915,7 +1259,7 @@ func (a *app) scheduleRunTarget(sc scheduleInfo, run store.ScheduleRun) (wsID, t
 func (a *app) scheduleRunCard(sc scheduleInfo, run store.ScheduleRun) {
 	t, p := curPalette()
 	m := L()
-	lbl, col := scheduleRunStatus(m, t, run.Status)
+	lbl, col := scheduleRunStatus(m, t, run)
 	wsID, termID := a.scheduleRunTarget(sc, run)
 	ui.Column().Key(run.ID).Style(style.Background(p.code), style.Radius(rControl), style.Padding(12), style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
@@ -946,6 +1290,11 @@ func (a *app) scheduleRunCard(sc scheduleInfo, run store.ScheduleRun) {
 				openTarget(m.SchedOpenWorkspace(), func() { a.selected, a.revealSel = wsID, true })
 			}
 			if a.request().canWrite() {
+				if store.ScheduleRunActive(run.Status) {
+					rid := run.ID
+					canceling := a.sched.cancelingRuns[rid]
+					pressable(textButton(m.SchedCancelRun()).Disabled(canceling)).OnClick(func() { a.cancelScheduleRunUI(rid) })
+				}
 				if run.Unread {
 					pressable(textButton(m.SchedMarkRead())).OnClick(func() { a.setScheduleRunUnread(sc.ID, run.ID, false) })
 				} else if scheduleRunCanMarkUnread(run) {
@@ -1001,9 +1350,9 @@ func schedulePermLabel(m locales.Messages, perm string) string {
 	}
 }
 
-func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, style.Color) {
+func scheduleRunStatus(m locales.Messages, t *ui.Theme, run store.ScheduleRun) (string, style.Color) {
 	p := colors(t)
-	switch status {
+	switch run.Status {
 	case store.ScheduleRunQueued:
 		return m.SchedRunQueued(), p.sky
 	case store.ScheduleRunPrechecking:
@@ -1013,7 +1362,10 @@ func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, 
 	case store.ScheduleRunRunning:
 		return m.SchedRunRunning(), t.Accent
 	case store.ScheduleRunNeedsReview:
-		return m.SchedRunNeedsReview(), p.honey
+		if run.Unread {
+			return m.SchedRunNeedsReview(), p.honey
+		}
+		return m.SchedRunDone(), p.sage
 	case store.ScheduleRunSilentOK:
 		return m.SchedRunSilentOK(), p.sage
 	case store.ScheduleRunFailed:
@@ -1025,7 +1377,7 @@ func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, 
 	case store.ScheduleRunLost:
 		return m.SchedRunLost(), t.Danger
 	default:
-		return status, t.TextMuted
+		return run.Status, t.TextMuted
 	}
 }
 
@@ -1042,24 +1394,26 @@ func (a *app) scheduleDialog() {
 		bumpForm := func() { formRev.Update(func(n uint64) uint64 { return n + 1 }) }
 
 		type schedDialogKey struct {
-			editing      bool
-			dialogGen    uint64
-			editID       string
-			submitting   bool
-			canWrite     bool
-			workspace    string
-			botID        string
-			agent        string
-			wsMode       int
-			reuseSession bool
-			perm         int
-			larkTarget   int
-			useMemory    bool
-			notifyMobile bool
-			optionsHash  uint64
-			theme        *ui.Theme
-			locale       string
-			reduceMotion bool
+			editing       bool
+			dialogGen     uint64
+			editID        string
+			submitting    bool
+			canWrite      bool
+			workspace     string
+			botID         string
+			agent         string
+			wsMode        int
+			reuseSession  bool
+			perm          int
+			larkBot       string
+			larkChat      string
+			useMemory     bool
+			notifyDesktop bool
+			notifyMobile  bool
+			optionsHash   uint64
+			theme         *ui.Theme
+			locale        string
+			reduceMotion  bool
 		}
 		ui.DynamicOn(func() schedDialogKey {
 			a.sigs.track()
@@ -1104,24 +1458,26 @@ func (a *app) scheduleDialog() {
 				mixStr(s.larkTargets[i].Label)
 			}
 			return schedDialogKey{
-				editing:      true,
-				dialogGen:    s.dialogGen,
-				editID:       s.editID,
-				submitting:   s.submitting,
-				canWrite:     a.request().canWrite(),
-				workspace:    s.fWorkspace,
-				botID:        s.fBotID,
-				agent:        s.fAgent,
-				wsMode:       s.fWSMode,
-				reuseSession: s.fReuseSession,
-				perm:         s.fPerm,
-				larkTarget:   s.fLarkTarget,
-				useMemory:    s.fUseMemory,
-				notifyMobile: s.fNotifyMobile,
-				optionsHash:  h,
-				theme:        curTheme(),
-				locale:       c.Locale(),
-				reduceMotion: reduceMotion(c),
+				editing:       true,
+				dialogGen:     s.dialogGen,
+				editID:        s.editID,
+				submitting:    s.submitting,
+				canWrite:      a.request().canWrite(),
+				workspace:     s.fWorkspace,
+				botID:         s.fBotID,
+				agent:         s.fAgent,
+				wsMode:        s.fWSMode,
+				reuseSession:  s.fReuseSession,
+				perm:          s.fPerm,
+				larkBot:       s.fLarkBot,
+				larkChat:      s.fLarkChat,
+				useMemory:     s.fUseMemory,
+				notifyDesktop: s.fNotifyDesktop,
+				notifyMobile:  s.fNotifyMobile,
+				optionsHash:   h,
+				theme:         curTheme(),
+				locale:        c.Locale(),
+				reduceMotion:  reduceMotion(c),
 			}
 		}, func(k schedDialogKey) {
 			if !k.editing {
@@ -1194,7 +1550,7 @@ func (a *app) scheduleDialog() {
 							}
 						}
 					}
-					if len(availRoles) > 0 {
+					if len(availRoles) > 0 && (s.fBotID == "" || boundRole != nil) {
 						ui.Column().Style(style.Gap(6)).Children(func() {
 							mutedText(m.SchedRoleLabel())
 							roleEscaped := a.roleSelectButton(roleSelectOpts{
@@ -1221,9 +1577,43 @@ func (a *app) scheduleDialog() {
 								mutedText(m.SchedRoleInheritedHint())
 							}
 						})
+					} else if s.fBotID != "" {
+						// 角色列表尚在加载或原角色不在本机列表时保留只读展示并提供显式解绑，避免隐藏全部执行器配置。
+						roleLabel := s.origRoleName
+						if roleLabel == "" {
+							roleLabel = s.fBotID
+						}
+						ui.Column().Style(style.Gap(6)).Children(func() {
+							mutedText(m.SchedRoleLabel())
+							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+								bodyText(roleLabel, style.FontWeight(style.Weight(fwMedium)), style.Shrink(1), style.MinWidth(0), style.MaxLines(1))
+								ui.Spacer()
+								pressable(textButton(m.SchedRoleNone())).OnClick(func() {
+									s.fBotID = ""
+									a.markDirty()
+								})
+							})
+							mutedText(m.SchedRoleInheritedHint())
+						})
 					}
-				} else {
-					s.fBotID = ""
+				} else if s.fBotID != "" {
+					// 远端视图绝不静默清空 s.fBotID；以只读形式保留显示并允许显式解除绑定。
+					roleLabel := s.origRoleName
+					if roleLabel == "" {
+						roleLabel = s.fBotID
+					}
+					ui.Column().Style(style.Gap(6)).Children(func() {
+						mutedText(m.SchedRoleLabel())
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							bodyText(roleLabel, style.FontWeight(style.Weight(fwMedium)), style.Shrink(1), style.MinWidth(0), style.MaxLines(1))
+							ui.Spacer()
+							pressable(textButton(m.SchedRoleNone())).OnClick(func() {
+								s.fBotID = ""
+								a.markDirty()
+							})
+						})
+						mutedText(m.SchedRoleInheritedHint())
+					})
 				}
 
 				isShell := s.fBotID == "" && s.fAgent == store.ScheduleAgentShell
@@ -1291,27 +1681,47 @@ func (a *app) scheduleDialog() {
 				}
 				fieldAreaSig(promptSig, promptHint, 112).Key("sched-prompt")
 
-				if !isShell {
-					ui.Row().Style(style.Gap(16), style.Wrap(true)).Children(func() {
+				ui.Row().Style(style.Gap(16), style.Wrap(true)).Children(func() {
+					ui.Checkbox(ptrSignal(&s.fNotifyDesktop, a.markDirty), m.SchedNotifyDesktop()).Key("sched-desk")
+					if !isShell {
 						ui.Checkbox(ptrSignal(&s.fUseMemory, a.markDirty), m.SchedUseMemory()).Key("sched-mem")
 						ui.Checkbox(ptrSignal(&s.fNotifyMobile, a.markDirty), m.SchedNotifyMobile()).Key("sched-mob")
-					})
-				}
-
-				if len(s.larkTargets) > 0 {
-					if s.fLarkTarget < 0 || s.fLarkTarget > len(s.larkTargets) {
-						s.fLarkTarget = 0
 					}
-					keys := make([]string, 0, len(s.larkTargets)+1)
-					labels := make(map[string]string, len(s.larkTargets)+1)
+				})
+
+				if len(s.larkTargets) > 0 || (s.fLarkBot != "" && s.fLarkChat != "") {
+					larkKey := func(botID, chatID string) string {
+						if botID == "" || chatID == "" {
+							return ""
+						}
+						return botID + "|" + chatID
+					}
+					curKey := larkKey(s.fLarkBot, s.fLarkChat)
+					keys := make([]string, 0, len(s.larkTargets)+2)
+					labels := make(map[string]string, len(s.larkTargets)+2)
+					byKey := make(map[string]scheduleLarkTarget, len(s.larkTargets)+1)
 					keys = append(keys, "")
 					labels[""] = m.SchedLarkNone()
-					for i, lt := range s.larkTargets {
-						k := fmt.Sprintf("%d:%s:%s", i, lt.BotID, lt.ChatID)
+					for _, lt := range s.larkTargets {
+						k := larkKey(lt.BotID, lt.ChatID)
+						if k == "" {
+							continue
+						}
+						if _, dup := byKey[k]; dup {
+							continue
+						}
 						keys = append(keys, k)
 						labels[k] = lt.Label
+						byKey[k] = lt
 					}
-					selSig := ui.NewSignal(keys[s.fLarkTarget])
+					if curKey != "" {
+						if _, ok := byKey[curKey]; !ok {
+							keys = append(keys, curKey)
+							labels[curKey] = s.fLarkBot + " / " + s.fLarkChat
+							byKey[curKey] = scheduleLarkTarget{BotID: s.fLarkBot, ChatID: s.fLarkChat, Label: labels[curKey]}
+						}
+					}
+					selSig := ui.NewSignal(curKey)
 					ui.Column().Style(style.Gap(6)).Children(func() {
 						mutedText(m.SchedLarkTarget())
 						ui.SelectNamed(selSig, keys, func(v string) string {
@@ -1320,10 +1730,14 @@ func (a *app) scheduleDialog() {
 							}
 							return m.SchedLarkNone()
 						}).Key("sched-lark-target").Label(m.SchedLarkTarget()).Style(style.Height(sz(32))).OnChange(func() {
-							if idx := slices.Index(keys, selSig.Peek()); idx >= 0 {
-								s.fLarkTarget = idx
-								a.markDirty()
+							chosen := selSig.Peek()
+							if lt, ok := byKey[chosen]; ok {
+								s.fLarkBot, s.fLarkChat = lt.BotID, lt.ChatID
+							} else {
+								s.fLarkBot, s.fLarkChat = "", ""
 							}
+							s.larkDirty = true
+							a.markDirty()
 						})
 					})
 				}

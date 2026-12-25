@@ -102,7 +102,11 @@ Approving or denying permissions is human-only; calls from managed agent termina
   posse schedule list | show <schedule> [--limit N]
   posse schedule create --name N --cron EXPR (--role R | --agent A|shell) (--workspace W | --project P) (--prompt P | --command CMD)
   posse schedule update <schedule> [...]
+  posse schedule reorder <schedule>...
+  posse schedule export <schedule> [-o FILE] [--include-memory]
+  posse schedule import (<FILE> | -) (--workspace W | --project P) [--name N] [--role-mode reuse|create|none] [--enabled]
   posse schedule enable <schedule> | disable <schedule> | run <schedule> [--test]
+  posse schedule cancel (<schedule> | --run RUN)
   posse schedule runs [<schedule>] [--limit N]
   posse schedule lark-targets
   posse schedule mark-read (<schedule> | --run RUN [--unread])

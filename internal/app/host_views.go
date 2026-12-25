@@ -208,7 +208,9 @@ func (v *hostViews) show(id string) bool {
 	old.detachSkillRun()
 	old.unsavedSeq++
 	old.cancelConfirmation()
-	old.confirming, old.creating, old.sched.editing = false, false, false
+	old.confirming, old.creating, old.sched.editing, old.sched.importing = false, false, false, false
+	old.sched.importGen++
+	old.sched.importRaw, old.sched.importErr = "", ""
 	old.confirmDo, old.confirmAltDo = nil, nil
 	old.promptDlg, old.unsaved, old.branchPop = nil, nil, nil
 	old.chatPicker = nil
@@ -229,6 +231,7 @@ func (v *hostViews) show(id string) bool {
 	old.focused.Store(false)
 	old.viewing, old.seenFor = "", ""
 	old.pendingProjectOrder = nil
+	old.sched.pendingOrder = nil
 	next.viewing, next.seenFor = "", ""
 	next.viewGeneration.Add(1)
 	next.closeTargetPreviews()

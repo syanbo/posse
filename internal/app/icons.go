@@ -176,6 +176,8 @@ var (
 	// 一个节点分出两个：派发给 worker
 	iconTasks   = compactIcon(`<circle cx="6" cy="12" r="2.25"/><circle cx="18" cy="6" r="2.25"/><circle cx="18" cy="18" r="2.25"/><path d="M8.25 12h2.75M11 12V8.5a2.5 2.5 0 0 1 2.5-2.5h2.25M11 12v3.5a2.5 2.5 0 0 0 2.5 2.5h2.25"/>`)
 	iconBolt    = compactIcon(`<path d="M13 3.75 5.75 13h5.25l-.75 7.25L18.25 11H13z"/>`)
+	iconImport  = compactIcon(`<path d="M12 3.75v10.5M8.25 10.5 12 14.25l3.75-3.75M4.5 15.75v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/>`)
+	iconExport  = compactIcon(`<path d="M12 14.25V3.75M8.25 7.5 12 3.75 15.75 7.5M4.5 15.75v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/>`)
 	iconSliders = compactIcon(`<path d="M4.5 7h15M4.5 12h15M4.5 17h15"/><circle cx="9" cy="7" r="1.75" fill="currentColor"/><circle cx="15" cy="12" r="1.75" fill="currentColor"/><circle cx="10.5" cy="17" r="1.75" fill="currentColor"/>`)
 
 	// agent 色块里的图案，描边加粗才压得住色块
