@@ -1316,7 +1316,7 @@ func isSafeReadOnlyPosse(args []string) bool {
 		"discussion list", "discussion show", "discussion pending", "discussion search",
 		"task check", "task done", "task ask",
 		"task list", "task show", "task status", "task inbox", "task guide",
-		"history show", "history search", "history list", "history brief",
+		"history show", "history read", "history search", "history list", "history brief",
 		"terminal list",
 		"workspace list", "workspace show", "workspace current", "workspace diff",
 		"project list",

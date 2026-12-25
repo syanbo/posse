@@ -87,6 +87,8 @@ func TestIsSafeReadOnlyCommandLine(t *testing.T) {
 		`posse task close --help`,
 		`posse --json history list --limit 10`,
 		`posse history search "timeout" --here`,
+		`posse history read 3188e0dc-983d-43e9-840d-9668ceeddacd --around 12 --json`,
+		`posse --json history read 3188e0dc-983d-43e9-840d-9668ceeddacd --from 0 --to 5 --tools`,
 		`posse history brief`,
 		`posse discussion list`,
 		`posse discussion show d_1`,

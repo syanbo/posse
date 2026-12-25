@@ -63,6 +63,7 @@ type session struct {
 	ID            string
 	WorkspaceID   string
 	BotID         string // 可选：以全局角色启动的独立终端归属角色 ID
+	taskWorker    bool   // 启动时带有 POSSE_TASK_ID 环境变量的任务/讨论/定时 worker 终端
 	Dir           string
 	origDir       string // 启动时的原始目录（用于聊天子目录归属，不随恢复后的前台目录改变）
 	Command       []string
@@ -1437,6 +1438,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("history.list", d.historyList)
 	srv.Handle("history.brief", d.historyBrief)
 	srv.Handle("history.show", d.historyShow)
+	srv.Handle("history.read", d.historyRead)
 	srv.Handle("history.resume", d.historyResume)
 	srv.Handle("history.trash", d.historyTrash)
 	srv.Handle("history.index", d.historyIndexNow)

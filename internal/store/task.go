@@ -471,7 +471,8 @@ func (s *Store) DeleteEndedTasks() (int64, error) {
 	res, err := s.db.Exec(`DELETE FROM tasks
 		WHERE status!='running'
 		  AND id NOT IN (SELECT task_id FROM disc_members WHERE task_id!='')
-		  AND id NOT IN (SELECT task_id FROM schedule_runs WHERE task_id!='')`)
+		  AND id NOT IN (SELECT task_id FROM schedule_runs WHERE task_id!='')
+		  AND worker NOT IN (SELECT id FROM terminals WHERE state IN ('running','lost','parked'))`)
 	if err != nil {
 		return 0, err
 	}

@@ -29,7 +29,7 @@ func TestBriefRecentSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "posse history show <id>") || !strings.Contains(got, newer) || !strings.Contains(got, "newer title") || !strings.Contains(got, "new answer") {
+	if !strings.Contains(got, "posse history read <id> --around <seq>") || !strings.Contains(got, newer) || !strings.Contains(got, "newer title") || !strings.Contains(got, "new answer") {
 		t.Fatalf("brief:\n%s", got)
 	}
 	if !strings.Contains(got, older) || !strings.Contains(got, "old answer") {

@@ -176,8 +176,13 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 	}
 	if preCaller, cerr := d.resolveRoleCaller(ctx, p.Caller); cerr != nil {
 		return nil, cerr
-	} else if preCaller.Trust == store.TrustExternal && !p.Dispatch {
-		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session can only start tasks via managed --dispatch")
+	} else {
+		if preCaller.Trust == store.TrustExternal && !p.Dispatch {
+			return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session can only start tasks via managed --dispatch")
+		}
+		if preCaller.FromPeerPID && preCaller.TerminalID != "" {
+			p.Caller = preCaller.TerminalID
+		}
 	}
 	roleSel := cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.Bot), strings.TrimSpace(p.LegacyRID), strings.TrimSpace(p.Role))
 	var dispatchOrigin *store.TaskOrigin

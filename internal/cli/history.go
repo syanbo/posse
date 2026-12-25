@@ -111,7 +111,11 @@ func cmdHistorySearch(e *env, args []string) error {
 			if h.Cwd != "" {
 				fmt.Fprintf(e.out, "  %s\n", tildePath(h.Cwd))
 			}
-			fmt.Fprintf(e.out, "  %s: %s\n", h.Role, highlight(h.Snippet, h.Spans, bold))
+			if h.Role == "title" {
+				fmt.Fprintf(e.out, "  %s: %s\n", h.Role, highlight(h.Snippet, h.Spans, bold))
+			} else {
+				fmt.Fprintf(e.out, "  [%d] %s: %s\n", h.Seq, h.Role, highlight(h.Snippet, h.Spans, bold))
+			}
 		}
 	})
 }
@@ -213,6 +217,91 @@ func cmdHistoryShow(e *env, args []string) error {
 			fmt.Fprintf(e.out, "\n── %s", m.Role)
 			if !m.At.IsZero() {
 				fmt.Fprintf(e.out, "  %s", m.At.Local().Format("2006-01-02 15:04"))
+			}
+			fmt.Fprintf(e.out, "\n%s\n", strings.TrimSpace(m.Text))
+		}
+	})
+}
+
+func cmdHistoryRead(e *env, args []string) error {
+	fs := flag.NewFlagSet("history read", flag.ContinueOnError)
+	path := fs.String("path", "", "")
+	around := fs.Int("around", -1, "")
+	before := fs.Int("before", 3, "")
+	after := fs.Int("after", 3, "")
+	from := fs.Int("from", -1, "")
+	to := fs.Int("to", -1, "")
+	tools := fs.Bool("tools", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "history read"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse history read <session> [--path P] (--around SEQ [--before N] [--after N] | --from SEQ --to SEQ) [--tools]")
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	hasAround := visited["around"]
+	hasFrom, hasTo := visited["from"], visited["to"]
+	if hasAround && (hasFrom || hasTo) {
+		return fmt.Errorf("cannot combine --around with --from/--to")
+	}
+	if !hasAround && !hasFrom && !hasTo {
+		return fmt.Errorf("either --around or --from/--to is required")
+	}
+	if !hasAround && (visited["before"] || visited["after"]) {
+		return fmt.Errorf("--before and --after require --around")
+	}
+	if !hasAround && (hasFrom != hasTo) {
+		return fmt.Errorf("--from and --to must be specified together")
+	}
+	params := map[string]any{
+		"session": pos[0],
+		"tools":   *tools,
+	}
+	if p := strings.TrimSpace(*path); p != "" {
+		params["path"] = p
+	}
+	if hasAround {
+		params["around"] = *around
+		params["before"] = *before
+		params["after"] = *after
+	} else {
+		params["from"] = *from
+		params["to"] = *to
+	}
+	var res struct {
+		Session      history.Session       `json:"session"`
+		Messages     []history.ReadMessage `json:"messages"`
+		Total        int                   `json:"total"`
+		AnchorSeq    *int                  `json:"anchorSeq,omitempty"`
+		AnchorRole   string                `json:"anchorRole,omitempty"`
+		AnchorHidden bool                  `json:"anchorHidden,omitempty"`
+		Truncated    bool                  `json:"truncated,omitempty"`
+	}
+	return e.do("history.read", params, &res, func() {
+		s := res.Session
+		fmt.Fprintf(e.out, "%s  %s\n%s\n", s.Agent, s.ID, s.Title)
+		if s.Cwd != "" {
+			fmt.Fprintln(e.out, tildePath(s.Cwd))
+		}
+		fmt.Fprintf(e.out, "%d total messages, updated %s ago\n", res.Total, age(s.UpdatedAt))
+		if res.AnchorHidden && res.AnchorSeq != nil {
+			fmt.Fprintf(e.errOut, "(anchor seq %d role=%s hidden; pass --tools to include tool records)\n", *res.AnchorSeq, res.AnchorRole)
+		}
+		if res.Truncated {
+			fmt.Fprintln(e.errOut, "(output truncated to stay within per-read limits)")
+		}
+		for _, m := range res.Messages {
+			fmt.Fprintf(e.out, "\n── [%d] %s", m.Seq, m.Role)
+			if !m.At.IsZero() {
+				fmt.Fprintf(e.out, "  %s", m.At.Local().Format("2006-01-02 15:04"))
+			}
+			if m.Truncated {
+				fmt.Fprint(e.out, "  (truncated)")
 			}
 			fmt.Fprintf(e.out, "\n%s\n", strings.TrimSpace(m.Text))
 		}

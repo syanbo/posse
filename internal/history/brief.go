@@ -21,7 +21,7 @@ func (x *Index) Brief(ctx context.Context, cwd, skipID string, antigravityIDs ..
 	if strings.TrimRight(cwd, "/") == "" {
 		return "", nil
 	}
-	ss, err := x.Sessions(ctx, ListOptions{Cwd: cwd, Limit: briefLimit + 4, antigravityIDs: antigravityIDs})
+	ss, err := x.Sessions(ctx, ListOptions{Cwd: cwd, Limit: briefLimit + 4, AntigravityIDs: antigravityIDs})
 	if err != nil || len(ss) == 0 {
 		return "", err
 	}
@@ -42,7 +42,7 @@ func (x *Index) Brief(ctx context.Context, cwd, skipID string, antigravityIDs ..
 	if len(lines) == 0 {
 		return "", nil
 	}
-	return "Recent sessions in this directory. Read one with `posse history show <id>`.\n" + strings.Join(lines, "\n"), nil
+	return "Recent sessions in this directory. Search turns with `posse history search <query> --here` and read around a hit with `posse history read <id> --around <seq>`.\n" + strings.Join(lines, "\n"), nil
 }
 
 func briefLine(s Session, last string) string {

@@ -47,6 +47,7 @@ type historyState struct {
 	watchStop     *historyWatch                // 非空表示正在监视会话目录。
 	watchRoots    func() []string              // 测试替换要监视的目录，免得盯上用户本机的会话。
 	moveToTrash   func(string) (string, error) // 测试替换为隔离回收目录。
+	onUpdate      func()                       // 测试钩子：记录 updateHistory 触发次数。
 	// cancel 在常驻进程退出时停掉进行中的更新
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -176,6 +177,12 @@ func (d *Daemon) runHistoryUpdate(ctx context.Context, done chan struct{}, revis
 
 // updateHistory 默认起子进程更新索引；测试里 cfg.HistoryRoots 非空时在进程内更新。
 func (d *Daemon) updateHistory(ctx context.Context, progress func(history.Progress)) error {
+	d.history.mu.Lock()
+	hook := d.history.onUpdate
+	d.history.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	if d.cfg.HistoryRoots != nil {
 		idx, err := history.Open(HistoryDBPath(d.cfg.Home))
 		if err != nil {
@@ -362,13 +369,21 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 	if botEmpty {
 		return historySearchResult{Hits: []history.Hit{}, Status: d.historyStatus(ctx, indexing)}, nil
 	}
+	agyIDs, err := d.antigravityDirSessionIDs(ctx, p.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	exAgent, exSID := d.peerAgentSession(ctx)
 	opts := history.SearchOptions{
 		ListOptions: history.ListOptions{
-			Agent:      p.Agent,
-			Cwd:        p.Cwd,
-			SessionIDs: botIDs,
-			Paths:      botPaths,
-			Limit:      p.Limit,
+			Agent:            p.Agent,
+			Cwd:              p.Cwd,
+			SessionIDs:       botIDs,
+			Paths:            botPaths,
+			Limit:            p.Limit,
+			AntigravityIDs:   agyIDs,
+			ExcludeAgent:     exAgent,
+			ExcludeSessionID: exSID,
 		},
 		Role: p.Role,
 	}
@@ -395,12 +410,17 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 	if botEmpty {
 		return historyListResult{Sessions: []history.Session{}, Status: d.historyStatusFrom(ctx, indexing, nil, false)}, nil
 	}
+	agyIDs, err := d.antigravityDirSessionIDs(ctx, p.Cwd)
+	if err != nil {
+		return nil, err
+	}
 	ss, err := idx.Sessions(ctx, history.ListOptions{
-		Agent:      p.Agent,
-		Cwd:        p.Cwd,
-		SessionIDs: botIDs,
-		Paths:      botPaths,
-		Limit:      p.Limit,
+		Agent:          p.Agent,
+		Cwd:            p.Cwd,
+		SessionIDs:     botIDs,
+		Paths:          botPaths,
+		Limit:          p.Limit,
+		AntigravityIDs: agyIDs,
 	})
 	if err != nil {
 		return nil, err
@@ -436,15 +456,14 @@ func (d *Daemon) historyBrief(ctx context.Context, raw json.RawMessage) (any, er
 	}{Brief: brief, Status: d.historyStatus(ctx, indexing)}, nil
 }
 
-// indexedAntigravityBrief 补上 agy 原生摘要尚未记录工作目录的会话。
-func (d *Daemon) indexedAntigravityBrief(ctx context.Context, cwd, skip string) (string, error) {
-	idx, err := d.historyIndex()
-	if err != nil {
-		return "", err
+// antigravityDirSessionIDs 返回已登记在 cwd（含子目录）下的 Antigravity 会话 ID，用于补全原生摘要尚未写入目录的记录。
+func (d *Daemon) antigravityDirSessionIDs(ctx context.Context, cwd string) ([]string, error) {
+	if strings.TrimSpace(cwd) == "" || d.store == nil {
+		return nil, nil
 	}
 	dirs, err := d.store.AntigravitySessionDirs(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var ids []string
 	dirRoot := resolvePath(cwd)
@@ -452,6 +471,41 @@ func (d *Daemon) indexedAntigravityBrief(ctx context.Context, cwd, skip string) 
 		if rel, err := filepath.Rel(dirRoot, resolvePath(dir)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			ids = append(ids, id)
 		}
+	}
+	return ids, nil
+}
+
+// peerAgentSession 按对端内核 PeerPID 查找当前调用终端正在运行的 Agent 会话。
+func (d *Daemon) peerAgentSession(ctx context.Context) (agentName, sid string) {
+	peerPID, ok := rpc.PeerPID(ctx)
+	if !ok || peerPID <= 0 {
+		return "", ""
+	}
+	for _, s := range d.sessionsIn("") {
+		if s == nil || !s.Running() {
+			continue
+		}
+		if root := s.Pid(); root > 0 && isDescendantOrSamePID(root, peerPID) {
+			ag := normalizeHistoryAgent(s.agentName())
+			id := strings.TrimSpace(s.Agent().SessionID)
+			if ag != "" && id != "" {
+				return ag, id
+			}
+			return "", ""
+		}
+	}
+	return "", ""
+}
+
+// indexedAntigravityBrief 补上 agy 原生摘要尚未记录工作目录的会话。
+func (d *Daemon) indexedAntigravityBrief(ctx context.Context, cwd, skip string) (string, error) {
+	idx, err := d.historyIndex()
+	if err != nil {
+		return "", err
+	}
+	ids, err := d.antigravityDirSessionIDs(ctx, cwd)
+	if err != nil {
+		return "", err
 	}
 	return idx.Brief(ctx, cwd, skip, ids...)
 }
@@ -508,6 +562,97 @@ func (d *Daemon) findHistoryPath(ctx context.Context, path string) (history.Sess
 		return s, rpc.Errorf(rpc.CodeNotFound, "session file %q not indexed", path)
 	}
 	return s, err
+}
+
+type historyReadParams struct {
+	Session string `json:"session"`
+	Path    string `json:"path,omitempty"`
+	Around  *int   `json:"around,omitempty"`
+	Before  *int   `json:"before,omitempty"`
+	After   *int   `json:"after,omitempty"`
+	From    *int   `json:"from,omitempty"`
+	To      *int   `json:"to,omitempty"`
+	Tools   bool   `json:"tools,omitempty"`
+}
+
+type historyReadResult struct {
+	Session history.Session `json:"session"`
+	history.ReadResult
+}
+
+// authorizePersonalHistoryRead 仅放行本机顶层个人终端与本机管理端，拒绝所有任务/讨论/飞书/定时/角色 worker。
+func (d *Daemon) authorizePersonalHistoryRead(ctx context.Context) error {
+	info, err := d.resolveRoleCaller(ctx, "")
+	if err != nil {
+		return err
+	}
+	if info.Trust == store.TrustExternal || info.IsWorker || info.IsLark || info.IsSchedule || info.BotID != "" {
+		return rpc.Errorf(rpc.CodePermissionDenied, "history.read is only available from personal terminals")
+	}
+	return nil
+}
+
+// historyRead 按消息序号或锚点邻域受限读取当前索引快照，不触发增量索引等待。
+func (d *Daemon) historyRead(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizePersonalHistoryRead(ctx); err != nil {
+		return nil, err
+	}
+	var p historyReadParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	idx, err := d.historyIndex()
+	if err != nil {
+		return nil, err
+	}
+	var s history.Session
+	if strings.TrimSpace(p.Path) != "" {
+		s, err = idx.FindPath(ctx, strings.TrimSpace(p.Path))
+		if errors.Is(err, history.ErrNotFound) {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "session file %q not indexed", p.Path)
+		}
+	} else {
+		sid := strings.TrimSpace(p.Session)
+		if sid == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "session required")
+		}
+		s, err = idx.Find(ctx, sid)
+		if errors.Is(err, history.ErrNotFound) {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "session %q not found", sid)
+		}
+		if err != nil && strings.Contains(err.Error(), "ambiguous") {
+			return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	before, after := 3, 3
+	if p.Before != nil {
+		before = *p.Before
+	}
+	if p.After != nil {
+		after = *p.After
+	}
+	readRes, err := idx.Read(ctx, s, history.ReadOptions{
+		Around: p.Around,
+		Before: before,
+		After:  after,
+		From:   p.From,
+		To:     p.To,
+		Tools:  p.Tools,
+	})
+	if err != nil {
+		if errors.Is(err, history.ErrInvalidRange) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+		}
+		if errors.Is(err, history.ErrNotFound) {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "session %q not found", s.ID)
+		}
+		return nil, err
+	}
+	d.overlayLiveSessionTitle(&s)
+	return historyReadResult{Session: s, ReadResult: readRes}, nil
 }
 
 func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, error) {

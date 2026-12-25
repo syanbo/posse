@@ -58,6 +58,9 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 	}
 	if sess != nil {
 		info.BotID = strings.TrimSpace(sess.BotID)
+		if sess.taskWorker {
+			info.IsWorker = true
+		}
 		if sessionCommandReadOnly(sess.Command) {
 			info.IsReadOnly = true
 		}

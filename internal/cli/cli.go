@@ -235,6 +235,7 @@ func init() {
 		{"history list", "List recent sessions", "[--agent A] [--cwd DIR | --here] [--limit N]", cmdHistoryList},
 		{"history brief", "Summarize recent sessions in the current directory", "[--cwd DIR]", cmdHistoryBrief},
 		{"history show", "Print a session's messages", "<session> [--tail N] [--tools]", cmdHistoryShow},
+		{"history read", "Read a bounded range of a session's messages", "<session> [--path P] (--around SEQ [--before N] [--after N] | --from SEQ --to SEQ) [--tools]", cmdHistoryRead},
 		{"history resume", "Continue a past session in a new posse terminal", "<session> [--workspace W]", cmdHistoryResume},
 		{"history trash", "Move a past session's files to Trash", "<session> --path P", cmdHistoryTrash},
 		{"history index", "Update the session history index now", "[--rebuild]", cmdHistoryIndex},

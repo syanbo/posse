@@ -484,7 +484,10 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 		norm := agent.NormalizeResumeModel(agentName, revive.Model, revive.Effort, revive.Fast)
 		initModel, initEffort, initFast = norm.Name, norm.Effort, norm.Fast
 	}
-	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, BotID: revive.BotID, Dir: info.Dir, origDir: origDir, Command: cmd, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
+	isTaskWorker := slices.ContainsFunc(extraEnv, func(kv string) bool {
+		return strings.HasPrefix(kv, "POSSE_TASK_ID=")
+	})
+	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, BotID: revive.BotID, taskWorker: isTaskWorker, Dir: info.Dir, origDir: origDir, Command: cmd, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
 		agent: agentName, agentGen: agentGen, model: initModel, effort: initEffort, fast: cloneBoolPtr(initFast), hooked: agentName != "", name: revive.Title, pinned: revive.Pinned,
 		grokName: grokName, agentTitle: agentTitle, exitedSessionTitle: exitedSessionTitle, exitedTitle: exitedTitle,
 		runtime: d.runtime}

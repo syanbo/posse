@@ -18,6 +18,7 @@ Discover domain guides on demand:
   posse agent guide discussions    Discussions, waiting, and bot 1:1 chats
   posse agent guide bots           Global bots, memory, soul, discovery, and generation
   posse agent guide terminals      Terminal lifecycle, snapshots, and cheatsheets
+  posse agent guide history        Search past sessions and read bounded turns around a hit
   posse agent guide permissions    Inspect pending permission holds (human-only approval)
   posse agent guide schedules      Recurring scheduled background tasks
   posse agent guide lark           Feishu/Lark gateway status, chats, and drafts
@@ -81,6 +82,21 @@ Bot 1:1 chats:
   posse terminal seen <t> | cheatsheet <t> [--agent A]
   posse terminal snapshots [<t>] | undo [<t>] | redo [<t>]
   posse trace list | trace forget <path>...
+`,
+	"history": `# Posse Session History Recall Guide
+
+Recall past commands, decisions, and debugging context across agents without loading full transcripts:
+  posse history brief [--cwd DIR]
+  posse history list [--agent A] [--cwd DIR | --here] [--limit N]
+  posse history search <query> [--agent A] [--cwd DIR | --here] [--role user|assistant|tool] [--limit N] --json
+  posse history read <session> [--path P] --around <seq> [--before 3] [--after 3] [--tools] --json
+  posse history read <session> [--path P] --from <seq> --to <seq> [--tools] --json
+
+Recall workflow (personal terminals only; rejected in worker/bot/channel sessions):
+1. Start from the current workspace with ` + "`posse history search <query> --here --json`" + ` to locate candidate sessions and hit ` + "`seq`" + `.
+2. Read context around the hit with ` + "`posse history read <session> --around <seq> --json`" + ` (returns user/assistant turns, capped at 4 KiB/turn and 16 KiB/call).
+3. Pass ` + "`--tools`" + ` only when ` + "`anchorHidden`" + ` is true or you need exact shell commands and error outputs; for title-only hits (` + "`role == \"title\"`" + `), read the opening turns with ` + "`posse history read <session> --from 0 --to 5 --json`" + `.
+4. Verify historical conclusions against the current branch, files, and tests before acting; cite the source agent, session ID, timestamp, and message ` + "`seq`" + `.
 `,
 	"permissions": `# Posse Permissions Guide
 

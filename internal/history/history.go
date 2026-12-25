@@ -245,12 +245,14 @@ func groupKeyOf(alias string) string {
 }
 
 type ListOptions struct {
-	Agent          string
-	Cwd            string   // 只列这个目录（含子目录）里的会话
-	SessionIDs     []string // 可选：仅包含这些原生会话 ID（与 Paths 取并集）
-	Paths          []string // 可选：仅包含这些 transcript 文件路径（与 SessionIDs 取并集）
-	Limit          int
-	antigravityIDs []string
+	Agent            string
+	Cwd              string   // 只列这个目录（含子目录）里的会话
+	SessionIDs       []string // 可选：仅包含这些原生会话 ID（与 Paths 取并集）
+	Paths            []string // 可选：仅包含这些 transcript 文件路径（与 SessionIDs 取并集）
+	Limit            int
+	AntigravityIDs   []string
+	ExcludeAgent     string
+	ExcludeSessionID string
 }
 
 func (o ListOptions) where(alias string) (string, []any) {
@@ -264,12 +266,16 @@ func (o ListOptions) where(alias string) (string, []any) {
 	} else {
 		where = append(where, alias+"agent IN ("+supportedAgentsSQL+")")
 	}
+	if o.ExcludeAgent != "" && o.ExcludeSessionID != "" {
+		where = append(where, "NOT ("+alias+"agent = ? AND "+alias+"session_id = ?)")
+		args = append(args, o.ExcludeAgent, o.ExcludeSessionID)
+	}
 	if o.Cwd != "" {
 		cwd := strings.TrimRight(o.Cwd, "/")
 		match := alias + "cwd = ? OR " + alias + "cwd LIKE ? ESCAPE '\\'"
 		args = append(args, cwd, likeEscape(cwd)+"/%")
-		if len(o.antigravityIDs) != 0 {
-			ids, _ := json.Marshal(o.antigravityIDs)
+		if len(o.AntigravityIDs) != 0 {
+			ids, _ := json.Marshal(o.AntigravityIDs)
 			match += " OR (" + alias + "agent='antigravity' AND " + alias + "cwd='' AND " + alias + "session_id IN (SELECT value FROM json_each(?)))"
 			args = append(args, string(ids))
 		}
@@ -302,6 +308,7 @@ type part struct {
 	id     int64
 	path   string
 	offset int
+	count  int
 }
 
 // parts 按从早到晚列出 s 的各段；只有一段时返回 nil。
@@ -324,6 +331,7 @@ func (x *Index) parts(ctx context.Context, s Session) ([]part, error) {
 			return nil, err
 		}
 		p.offset = offset
+		p.count = n
 		offset += n
 		out = append(out, p)
 	}
