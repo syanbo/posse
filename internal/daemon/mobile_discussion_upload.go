@@ -32,22 +32,62 @@ func (d *Daemon) mobileStage(device string) (string, *sync.Mutex) {
 	return root, lock.(*sync.Mutex)
 }
 
+const mobileStageTTL = 2 * time.Hour
+
+// mobileStageNow 供单测稳定推进时间验证活跃续期与过期清理。
+var mobileStageNow = time.Now
+
 type mobileStageMeta struct {
 	Name    string
 	Size    int64
 	Ready   bool
 	Created time.Time
+	Updated time.Time `json:"Updated,omitempty"`
+}
+
+func (m mobileStageMeta) lastActive() time.Time {
+	if !m.Updated.IsZero() {
+		return m.Updated
+	}
+	return m.Created
+}
+
+func writeStageMeta(dir string, m mobileStageMeta, now time.Time) error {
+	m.Updated = now
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), b, 0600); err != nil {
+		return err
+	}
+	// 同步目录 mtime，使磁盘扫描与无主目录清理以最近写入时间为准
+	_ = os.Chtimes(dir, now, now)
+	return nil
 }
 
 func cleanMobileStages(root string) {
+	now := mobileStageNow()
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
-		if _, busy := mobileStagePins.Load(filepath.Join(root, e.Name())); busy {
+		dir := filepath.Join(root, e.Name())
+		if _, busy := mobileStagePins.Load(dir); busy {
 			continue
 		}
-		st, err := e.Info()
-		if err == nil && time.Since(st.ModTime()) > time.Hour {
-			_ = os.RemoveAll(filepath.Join(root, e.Name()))
+		expired := false
+		if st, err := e.Info(); err == nil && now.Sub(st.ModTime()) > mobileStageTTL {
+			expired = true
+		}
+		if !expired && e.IsDir() {
+			if b, err := os.ReadFile(filepath.Join(dir, "meta.json")); err == nil {
+				var m mobileStageMeta
+				if json.Unmarshal(b, &m) == nil && now.Sub(m.lastActive()) > mobileStageTTL {
+					expired = true
+				}
+			}
+		}
+		if expired {
+			_ = os.RemoveAll(dir)
 		}
 	}
 	_ = os.Remove(root) // 只有空目录才会删掉，尚未过期的暂存不受影响
@@ -66,7 +106,7 @@ func stagePath(root, id string) (string, error) {
 func readStage(dir string) (mobileStageMeta, error) {
 	var m mobileStageMeta
 	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
-	if err != nil || json.Unmarshal(b, &m) != nil || time.Since(m.Created) > time.Hour {
+	if err != nil || json.Unmarshal(b, &m) != nil || mobileStageNow().Sub(m.lastActive()) > mobileStageTTL {
 		return m, rpc.Errorf("upload_expired", "discussion upload expired; upload the file again")
 	}
 	return m, nil
@@ -98,13 +138,13 @@ func (d *Daemon) mobileDiscUpload(device, method string, raw json.RawMessage) (a
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
-		m := mobileStageMeta{Name: safeFileName(p.Name), Size: p.Size, Created: time.Now()}
-		b, _ := json.Marshal(m)
-		if err := os.WriteFile(filepath.Join(dir, "meta.json"), b, 0600); err != nil {
+		now := mobileStageNow()
+		m := mobileStageMeta{Name: safeFileName(p.Name), Size: p.Size, Created: now, Updated: now}
+		if err := os.WriteFile(filepath.Join(dir, "data"), nil, 0600); err != nil {
 			os.RemoveAll(dir)
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "data"), nil, 0600); err != nil {
+		if err := writeStageMeta(dir, m, now); err != nil {
 			os.RemoveAll(dir)
 			return nil, err
 		}
@@ -125,6 +165,21 @@ func (d *Daemon) mobileDiscUpload(device, method string, raw json.RawMessage) (a
 		return nil, err
 	}
 	switch method {
+	case "discussion.upload.status":
+		st, err := os.Stat(filepath.Join(dir, "data"))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, rpc.Errorf("upload_expired", "discussion upload expired; upload the file again")
+			}
+			return nil, err
+		}
+		return map[string]any{
+			"staged": p.Staged,
+			"name":   m.Name,
+			"size":   m.Size,
+			"offset": st.Size(),
+			"ready":  m.Ready,
+		}, nil
 	case "discussion.upload.chunk":
 		if m.Ready || len(p.Content) > 256<<10 || p.Offset < 0 || p.Offset+int64(len(p.Content)) > m.Size {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion upload")
@@ -142,14 +197,20 @@ func (d *Daemon) mobileDiscUpload(device, method string, raw json.RawMessage) (a
 			old := make([]byte, len(p.Content))
 			n, e := f.ReadAt(old, p.Offset)
 			if e == nil && n == len(old) && bytes.Equal(old, p.Content) {
+				_ = writeStageMeta(dir, m, mobileStageNow())
 				return map[string]any{"received": p.Offset + int64(len(p.Content))}, nil
 			}
 		}
 		if st.Size() != p.Offset {
 			return nil, rpc.Errorf(rpc.CodeConflict, "discussion upload offset does not match")
 		}
-		_, err = f.WriteAt(p.Content, p.Offset)
-		return map[string]any{"received": p.Offset + int64(len(p.Content))}, err
+		if _, err = f.WriteAt(p.Content, p.Offset); err != nil {
+			return nil, err
+		}
+		if err = writeStageMeta(dir, m, mobileStageNow()); err != nil {
+			return nil, err
+		}
+		return map[string]any{"received": p.Offset + int64(len(p.Content))}, nil
 	case "discussion.upload.commit":
 		st, err := os.Stat(filepath.Join(dir, "data"))
 		if err != nil {
@@ -159,8 +220,7 @@ func (d *Daemon) mobileDiscUpload(device, method string, raw json.RawMessage) (a
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion upload is incomplete")
 		}
 		m.Ready = true
-		b, _ := json.Marshal(m)
-		if err = os.WriteFile(filepath.Join(dir, "meta.json"), b, 0600); err != nil {
+		if err = writeStageMeta(dir, m, mobileStageNow()); err != nil {
 			return nil, err
 		}
 		return map[string]any{"staged": p.Staged, "name": m.Name, "size": m.Size}, nil
@@ -297,6 +357,12 @@ func (d *Daemon) mobileStageLoop(ctx context.Context) {
 		dirs, _ := os.ReadDir(root)
 		for _, dir := range dirs {
 			path := filepath.Join(root, dir.Name())
+			if !dir.IsDir() {
+				if st, err := dir.Info(); err == nil && mobileStageNow().Sub(st.ModTime()) > mobileStageTTL {
+					_ = os.Remove(path)
+				}
+				continue
+			}
 			lock, _ := mobileStageLocks.LoadOrStore(path, &sync.Mutex{})
 			mu := lock.(*sync.Mutex)
 			if mu.TryLock() {

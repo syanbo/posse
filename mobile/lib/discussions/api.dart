@@ -10,12 +10,44 @@ import '../app_state.dart';
 import '../protocol/rpc.dart';
 import 'models.dart';
 
+/// 讨论附件上传被用户主动取消时抛出，用于与网络异常区分并触发服务端暂存清理。
+class DiscussionUploadCancelled implements Exception {
+  const DiscussionUploadCancelled();
+
+  @override
+  String toString() => 'discussion upload cancelled';
+}
+
+/// 仅在用户主动取消或明确不可恢复的业务错误时中止服务端暂存；
+/// 断连、超时及结果未知异常一律保留暂存以支持断点续传。
+bool discUploadShouldAbort(Object error) {
+  if (error is DiscussionUploadCancelled) return true;
+  if (error is TimeoutException) return false;
+  if (error is RpcException) {
+    if (discResultUnknown(error)) return false;
+    if (error.code == 'upload_expired') return false;
+    return true;
+  }
+  return false;
+}
+
 class DiscussionApi {
   DiscussionApi(this.model) : computer = model.activeId;
   final PosseAppModel model;
   final String? computer;
+  final _resumable = <String, String>{};
+  static const _maxResumable = 32;
+
   bool get connected =>
       computer != null && computer == model.activeId && model.rpc != null;
+
+  void _rememberResumable(String key, String staged) {
+    _resumable.remove(key);
+    _resumable[key] = staged;
+    while (_resumable.length > _maxResumable) {
+      _resumable.remove(_resumable.keys.first);
+    }
+  }
 
   Future<DiscJson> call(String method, DiscJson params) =>
       callRpc('discussion.$method', params, timeout: Duration(minutes: method == 'post' ? 11 : 2));
@@ -36,7 +68,13 @@ class DiscussionApi {
     return result;
   }
 
-  Future<DiscJson> upload(XFile file, void Function(double) progress) async {
+  Future<DiscJson> upload(
+    XFile file,
+    void Function(double) progress, {
+    String? staged,
+    void Function(String staged)? onStaged,
+    bool Function()? isCancelled,
+  }) async {
     final size = await file.length();
     if (size > 20 * 1024 * 1024) {
       throw RpcException('discussion_file_large', '');
@@ -52,36 +90,125 @@ class DiscussionApi {
         name = '${name.substring(0, name.length - 4)}.jpg';
       }
     }
-    final upload = await call('upload.begin', {'name': name, 'size': size});
-    final id = discText(upload, 'staged');
-    try {
-      var offset = 0;
-      await for (final chunk in file.openRead()) {
-        for (var start = 0; start < chunk.length; start += 256 * 1024) {
-          final end = (start + 256 * 1024).clamp(0, chunk.length);
-          final part = chunk.sublist(start, end);
-          final params = {
-            'staged': id,
-            'offset': offset,
-            'content': base64Encode(part),
-          };
+    final sha = (await sha256.bind(file.openRead()).first).toString();
+    final resumeKey = '$name:$size:$sha';
+    var id = (staged != null && staged.isNotEmpty)
+        ? staged
+        : (_resumable[resumeKey] ?? '');
+    var offset = 0;
+    var alreadyReady = false;
+    var committedName = name;
+
+    // 恢复同一文件上传前先查询服务端已落盘偏移量，避免从头重传
+    if (id.isNotEmpty) {
+      if (isCancelled?.call() == true) {
+        _resumable.remove(resumeKey);
+        try {
+          await call('upload.abort', {'staged': id});
+        } catch (_) {}
+        throw const DiscussionUploadCancelled();
+      }
+      try {
+        final status = await call('upload.status', {'staged': id});
+        final serverOffset = discInt(status, 'offset');
+        final serverSize = discInt(status, 'size');
+        if (serverSize == size && serverOffset >= 0 && serverOffset <= size) {
+          offset = serverOffset;
+          alreadyReady = status['ready'] == true;
+          final serverName = discText(status, 'name');
+          if (serverName.isNotEmpty) committedName = serverName;
+        } else {
+          final staleId = id;
+          _resumable.remove(resumeKey);
+          id = '';
           try {
-            await call('upload.chunk', params);
-          } on TimeoutException {
-            if (!connected) rethrow;
-            await call('upload.chunk', params);
+            await call('upload.abort', {'staged': staleId});
+          } catch (_) {}
+        }
+      } on RpcException catch (e) {
+        if (discResultUnknown(e)) rethrow;
+        // 暂存已过期、旧服务端不支持 status 或业务拒绝时回退重新 begin
+        _resumable.remove(resumeKey);
+        id = '';
+      }
+    }
+
+    if (id.isEmpty) {
+      if (isCancelled?.call() == true) {
+        throw const DiscussionUploadCancelled();
+      }
+      final begun = await call('upload.begin', {'name': name, 'size': size});
+      id = discText(begun, 'staged');
+      offset = 0;
+    }
+
+    if (id.isNotEmpty) {
+      _rememberResumable(resumeKey, id);
+      onStaged?.call(id);
+    }
+
+    if (alreadyReady) {
+      _resumable.remove(resumeKey);
+      progress(1);
+      return {
+        'staged': id,
+        'name': committedName,
+        'size': size,
+        'sha': sha,
+      };
+    }
+
+    try {
+      if (offset > 0) {
+        progress(size == 0 ? 1 : offset / size);
+      }
+      if (offset < size) {
+        await for (final chunk in file.openRead(offset)) {
+          for (var start = 0; start < chunk.length; start += 256 * 1024) {
+            if (isCancelled?.call() == true) {
+              throw const DiscussionUploadCancelled();
+            }
+            final end = (start + 256 * 1024).clamp(0, chunk.length);
+            final part = chunk.sublist(start, end);
+            final params = {
+              'staged': id,
+              'offset': offset,
+              'content': base64Encode(part),
+            };
+            try {
+              await call('upload.chunk', params);
+            } on TimeoutException {
+              if (!connected) rethrow;
+              await call('upload.chunk', params);
+            }
+            offset += part.length;
+            progress(size == 0 ? 1 : offset / size);
           }
-          offset += part.length;
-          progress(size == 0 ? 1 : offset / size);
         }
       }
-      final result = await call('upload.commit', {'staged': id});
-      result['sha'] = (await sha256.bind(file.openRead()).first).toString();
-      return result;
-    } catch (_) {
+      if (isCancelled?.call() == true) {
+        throw const DiscussionUploadCancelled();
+      }
+      DiscJson result;
       try {
-        await call('upload.abort', {'staged': id});
-      } catch (_) {}
+        result = await call('upload.commit', {'staged': id});
+      } on TimeoutException {
+        if (!connected) rethrow;
+        result = await call('upload.commit', {'staged': id});
+      }
+      _resumable.remove(resumeKey);
+      progress(1);
+      result['sha'] = sha;
+      return result;
+    } catch (e) {
+      if (discUploadShouldAbort(e)) {
+        _resumable.remove(resumeKey);
+        try {
+          await call('upload.abort', {'staged': id});
+        } catch (_) {}
+      } else if (e is RpcException && e.code == 'upload_expired') {
+        _resumable.remove(resumeKey);
+      }
       rethrow;
     }
   }
