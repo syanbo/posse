@@ -944,6 +944,7 @@
   "voiceVocabHint": "Posse, worktree, rebase, Tailscale, QUIC…",
   "voiceVocabNote": "逗号分隔，转写时连同项目和分支名一起提示。",
   "settingsTerminalDraftDefault": "常驻语音与草稿输入栏",
+  "settingsTerminalKeyBarDefault": "默认展开快捷按键栏",
   "terminalKeyVoice": "草稿 / 语音",
   "terminalDraftHint": "输入或口述草稿…",
   "terminalDraftPaste": "填入终端（不回车）",

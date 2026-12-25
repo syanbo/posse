@@ -242,6 +242,7 @@ class AppSettings {
     this.voiceVocab = '',
     this.voiceAllowInsecureHttp = false,
     this.terminalDraftOpenByDefault = true,
+    this.terminalKeyBarOpenByDefault = false,
     Map<String, int>? deskDisplays,
     Map<String, int>? deskFps,
     Map<String, int>? deskResolution,
@@ -369,6 +370,9 @@ class AppSettings {
   /// 终端页默认展开底部草稿输入栏（Staged Input），方便主力终端用户直接打中文和语音。
   bool terminalDraftOpenByDefault;
 
+  /// 常驻草稿输入栏开启时，默认展开其下方的快捷按键栏（仍可通过草稿框左侧 ⌘ 随时收起/展开）。
+  bool terminalKeyBarOpenByDefault;
+
   /// 终端快捷键栏上的键和顺序（键盘开关除外，它固定在最左边），内置的和自己加的混排。
   List<BarKey> barKeys;
 
@@ -437,6 +441,7 @@ class AppSettings {
     'voiceVocab': voiceVocab,
     'voiceAllowInsecureHttp': voiceAllowInsecureHttp,
     'terminalDraftPinned': terminalDraftOpenByDefault,
+    'terminalKeyBarPinned': terminalKeyBarOpenByDefault,
     'barKeys': [for (final k in barKeys) k.toJson()],
     'barKeysVersion': barKeysVersion,
     if (quickCommandOrder.isNotEmpty) 'quickCommandOrder': quickCommandOrder,
@@ -658,6 +663,9 @@ class AppSettings {
       }
       if (map['terminalDraftPinned'] is bool) {
         out.terminalDraftOpenByDefault = map['terminalDraftPinned'] as bool;
+      }
+      if (map['terminalKeyBarPinned'] is bool) {
+        out.terminalKeyBarOpenByDefault = map['terminalKeyBarPinned'] as bool;
       }
       final bar = map['barKeys'];
       final custom = map['customKeys'];

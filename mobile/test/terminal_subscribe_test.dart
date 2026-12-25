@@ -443,7 +443,7 @@ void main() {
     expect(textInputCalls, contains('TextInput.setClient'));
     expect(textInputCalls, contains('TextInput.show'));
 
-    // 4. 切去终端后点键盘键收起，再经「⌘」拉出快捷键栏点开键盘，恢复到终端而非强行抢回草稿框
+    // 4. 切去终端后点键盘键收起回到草稿栏；再经「⌘」拉出快捷键栏时因上方有草稿框，不显示键盘键
     await tester.tapAt(visibleTerminalPoint());
     await tester.pump();
     expect(termNode().hasFocus, isTrue);
@@ -459,12 +459,9 @@ void main() {
 
     await tester.tap(find.byKey(const Key('terminal-toggle-keybar')));
     await tester.pump();
-    final kbOpen = find.byReicon(Reicons.keyboard);
-    expect(kbOpen, findsOneWidget);
-    await tester.tap(kbOpen);
-    await tester.pump();
-    expect(termNode().hasFocus, isTrue);
-    expect(draftNode().hasFocus, isFalse);
+    expect(find.byType(TerminalKeyBar), findsOneWidget);
+    expect(find.byReicon(Reicons.keyboard), findsNothing);
+    expect(find.byReicon(Reicons.keyboardHide), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
   });
@@ -599,21 +596,19 @@ void main() {
     expect(find.byKey(const Key('terminal-switch-to-draft')), findsOneWidget);
     expect(termNode().hasFocus, isTrue);
 
-    // 收起键盘后切回单行草稿栏；再展开快捷键栏点键盘键，仍应恢复到终端而非切给草稿框
+    // 收起键盘后切回单行草稿栏；再展开快捷键栏时因上方存在草稿输入框，不再显示键盘键
     await tester.tap(find.byReicon(Reicons.keyboardHide));
     await tester.pump();
     keyboardInset.value = 0;
     await tester.pump();
     expect(termNode().hasFocus, isFalse);
     expect(draftFinder, findsOneWidget);
-    FocusNode draftNode() => tester.widget<TextField>(draftFinder).focusNode!;
 
     await tester.tap(find.byKey(const Key('terminal-toggle-keybar')));
     await tester.pump();
-    await tester.tap(find.byReicon(Reicons.keyboard));
-    await tester.pump();
-    expect(termNode().hasFocus, isTrue);
-    expect(draftNode().hasFocus, isFalse);
+    expect(find.byType(TerminalKeyBar), findsOneWidget);
+    expect(find.byReicon(Reicons.keyboard), findsNothing);
+    expect(find.byReicon(Reicons.keyboardHide), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
   });
@@ -792,6 +787,96 @@ void main() {
       ),
       isTrue,
     );
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('默认展开快捷按键栏配置与键盘开关按草稿框显隐联动', (tester) async {
+    final rpc = _LiveRpc();
+    final model = _Model(rpc);
+    model.settings.terminalDraftOpenByDefault = true;
+    model.settings.terminalKeyBarOpenByDefault = true;
+    const tab = SessionTab(
+      worktreeId: 'w',
+      title: 'Antigravity',
+      terminalId: 't1',
+      agent: 'antigravity',
+      state: 'idle',
+    );
+    model.bind(tab);
+
+    final keyboardInset = ValueNotifier<double>(0);
+    addTearDown(keyboardInset.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<double>(
+          valueListenable: keyboardInset,
+          builder: (context, inset, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(viewInsets: EdgeInsets.only(bottom: inset)),
+            child: child!,
+          ),
+          child: TerminalScreen(model: model, tab: tab),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 1. 开启「默认展开快捷按键栏」后首帧即展开快捷键栏，⌘ 键始终保留且快捷键栏无键盘开关
+    expect(find.byKey(const Key('terminal-draft-field')), findsOneWidget);
+    expect(find.byKey(const Key('terminal-toggle-keybar')), findsOneWidget);
+    expect(find.byType(TerminalKeyBar), findsOneWidget);
+    expect(find.byReicon(Reicons.keyboard), findsNothing);
+    expect(find.byReicon(Reicons.keyboardHide), findsNothing);
+
+    // 2. 点 ⌘ 可手动收起与重新展开快捷键栏
+    await tester.tap(find.byKey(const Key('terminal-toggle-keybar')));
+    await tester.pump();
+    expect(find.byType(TerminalKeyBar), findsNothing);
+    await tester.tap(find.byKey(const Key('terminal-toggle-keybar')));
+    await tester.pump();
+    expect(find.byType(TerminalKeyBar), findsOneWidget);
+
+    // 3. 切入 PTY 直输（上方草稿框隐藏）时显示 ✎ 与键盘收起键；收起键盘回到草稿栏后快捷键栏仍保持展开且隐藏键盘键
+    final termFinder = find.byType(TerminalView);
+    await tester.tapAt(tester.getTopLeft(termFinder) + const Offset(40, 40));
+    await tester.pump();
+    keyboardInset.value = 300;
+    await tester.pump();
+    expect(find.byKey(const Key('terminal-draft-field')), findsNothing);
+    expect(find.byKey(const Key('terminal-switch-to-draft')), findsOneWidget);
+    expect(find.byReicon(Reicons.keyboardHide), findsOneWidget);
+
+    await tester.tap(find.byReicon(Reicons.keyboardHide));
+    await tester.pump();
+    keyboardInset.value = 0;
+    await tester.pump();
+    expect(find.byKey(const Key('terminal-draft-field')), findsOneWidget);
+    expect(find.byType(TerminalKeyBar), findsOneWidget);
+    expect(find.byReicon(Reicons.keyboard), findsNothing);
+    expect(find.byReicon(Reicons.keyboardHide), findsNothing);
+
+    // 4. 关闭「常驻语音与草稿输入栏」后无草稿框，快捷键栏显示键盘键；点麦克风展开临时草稿框后自动隐藏键盘键
+    model.settings.terminalDraftOpenByDefault = false;
+    model.bind(tab);
+    await tester.pump();
+    expect(find.byKey(const Key('terminal-draft-field')), findsNothing);
+    expect(find.byType(TerminalKeyBar), findsOneWidget);
+    expect(find.byReicon(Reicons.keyboard), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('terminal-key-voice')));
+    await tester.pump();
+    expect(find.byKey(const Key('terminal-draft-field')), findsOneWidget);
+    expect(find.byReicon(Reicons.keyboard), findsNothing);
+    expect(find.byReicon(Reicons.keyboardHide), findsNothing);
+
+    await tester.tap(find.byKey(const Key('terminal-draft-collapse')));
+    await tester.pump();
+    expect(find.byKey(const Key('terminal-draft-field')), findsNothing);
+    expect(find.byReicon(Reicons.keyboard), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
   });

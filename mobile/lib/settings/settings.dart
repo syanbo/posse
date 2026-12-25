@@ -193,6 +193,14 @@ class SettingsScreen extends StatelessWidget {
                           (s) => s.terminalDraftOpenByDefault = v,
                         ),
                       ),
+                      if (s.terminalDraftOpenByDefault)
+                        _Toggle(
+                          title: l.settingsTerminalKeyBarDefault,
+                          value: s.terminalKeyBarOpenByDefault,
+                          onChanged: (v) => model.updateSettings(
+                            (s) => s.terminalKeyBarOpenByDefault = v,
+                          ),
+                        ),
                     ],
                   ),
                   Section(

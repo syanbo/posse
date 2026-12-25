@@ -5762,6 +5762,12 @@ abstract class AppLocalizations {
   /// **'Persistent Voice & Draft Bar'**
   String get settingsTerminalDraftDefault;
 
+  /// Terminal settings toggle: keep the shortcut key bar expanded below the persistent draft input bar by default.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Shortcut Key Bar by Default'**
+  String get settingsTerminalKeyBarDefault;
+
   /// Label in key bar settings for the built-in staged draft and voice input button.
   ///
   /// In en, this message translates to:

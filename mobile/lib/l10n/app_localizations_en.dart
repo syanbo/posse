@@ -3386,6 +3386,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsTerminalDraftDefault => 'Persistent Voice & Draft Bar';
 
   @override
+  String get settingsTerminalKeyBarDefault =>
+      'Show Shortcut Key Bar by Default';
+
+  @override
   String get terminalKeyVoice => 'Draft / Voice';
 
   @override

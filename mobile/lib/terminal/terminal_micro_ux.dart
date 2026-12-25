@@ -26,16 +26,17 @@ TerminalTapDecision decideTerminalTap({
 }
 
 /// 方案 2（智能焦点伴生）底栏可见性计算：
-/// - 常驻草稿模式下：平时与焦在草稿栏只留单行草稿栏（省出 40px 终端高度）；
+/// - 常驻草稿模式下：默认仅显示草稿栏（若开启「默认展开快捷按键栏」或点草稿栏最左「⌘」，则在下方展开快捷键栏）；
 ///   点终端热区直输 PTY 且键盘弹起时自动切换为快捷键栏伴生键盘；
-///   平时也可点草稿栏最左「⌘」临时拉出快捷键栏。
-/// - 折叠草稿模式下（用户主动关掉常驻草稿）：保持原有快捷键栏常驻、草稿按需展开。
+/// - 折叠草稿模式下（用户主动关掉常驻草稿）：保持快捷键栏常驻、草稿按需展开；
+/// - 只要上方显示着草稿输入框，快捷键栏隐藏键盘开关，避免与草稿输入框冲突。
 class TerminalDockState {
   const TerminalDockState({
     required this.showDraft,
     required this.showKeyBar,
     required this.showSwitchToDraft,
     required this.showExpandKeysInDraft,
+    required this.showKeyboardToggle,
   });
 
   final bool showDraft;
@@ -46,6 +47,9 @@ class TerminalDockState {
 
   /// 在草稿栏最左侧显示「⌘」临时拉出/收起快捷键栏（方案 2 常驻草稿态时）。
   final bool showExpandKeysInDraft;
+
+  /// 快捷键栏是否显示最左侧键盘开关（上方有草稿输入框时隐藏）。
+  final bool showKeyboardToggle;
 }
 
 TerminalDockState resolveTerminalDock({
@@ -61,6 +65,7 @@ TerminalDockState resolveTerminalDock({
       showKeyBar: true,
       showSwitchToDraft: false,
       showExpandKeysInDraft: false,
+      showKeyboardToggle: !draftOpen,
     );
   }
   if (keyboardUp && terminalFocused) {
@@ -69,6 +74,7 @@ TerminalDockState resolveTerminalDock({
       showKeyBar: true,
       showSwitchToDraft: true,
       showExpandKeysInDraft: false,
+      showKeyboardToggle: true,
     );
   }
   return TerminalDockState(
@@ -76,6 +82,7 @@ TerminalDockState resolveTerminalDock({
     showKeyBar: manualKeyBarOpen,
     showSwitchToDraft: false,
     showExpandKeysInDraft: true,
+    showKeyboardToggle: false,
   );
 }
 

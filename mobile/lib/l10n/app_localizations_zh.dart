@@ -3224,6 +3224,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsTerminalDraftDefault => '常驻语音与草稿输入栏';
 
   @override
+  String get settingsTerminalKeyBarDefault => '默认展开快捷按键栏';
+
+  @override
   String get terminalKeyVoice => '草稿 / 语音';
 
   @override

@@ -50,7 +50,7 @@ void main() {
   });
 
   group('resolveTerminalDock 方案 2 智能焦点伴生状态机', () {
-    test('常驻草稿模式：空闲只显示单行草稿栏，按 ⌘ 可临时展开快捷键栏', () {
+    test('常驻草稿模式：空闲只显示单行草稿栏，按 ⌘ 可临时展开快捷键栏且不显示键盘开关', () {
       final idle = resolveTerminalDock(
         draftPinned: true,
         draftOpen: true,
@@ -62,6 +62,7 @@ void main() {
       expect(idle.showKeyBar, isFalse);
       expect(idle.showExpandKeysInDraft, isTrue);
       expect(idle.showSwitchToDraft, isFalse);
+      expect(idle.showKeyboardToggle, isFalse);
 
       final expanded = resolveTerminalDock(
         draftPinned: true,
@@ -73,9 +74,10 @@ void main() {
       expect(expanded.showDraft, isTrue);
       expect(expanded.showKeyBar, isTrue);
       expect(expanded.showExpandKeysInDraft, isTrue);
+      expect(expanded.showKeyboardToggle, isFalse);
     });
 
-    test('常驻草稿模式：键盘弹起且焦点在终端时自动切为伴生快捷键栏', () {
+    test('常驻草稿模式：键盘弹起且焦点在终端时自动切为伴生快捷键栏并保留键盘收起键', () {
       final pty = resolveTerminalDock(
         draftPinned: true,
         draftOpen: true,
@@ -87,9 +89,10 @@ void main() {
       expect(pty.showKeyBar, isTrue);
       expect(pty.showSwitchToDraft, isTrue);
       expect(pty.showExpandKeysInDraft, isFalse);
+      expect(pty.showKeyboardToggle, isTrue);
     });
 
-    test('折叠草稿模式：保持原有快捷键栏常驻、草稿按需展开行为', () {
+    test('折叠草稿模式：仅快捷键栏时显示键盘开关，展开临时草稿框时隐藏键盘开关', () {
       final legacy = resolveTerminalDock(
         draftPinned: false,
         draftOpen: false,
@@ -101,6 +104,18 @@ void main() {
       expect(legacy.showKeyBar, isTrue);
       expect(legacy.showSwitchToDraft, isFalse);
       expect(legacy.showExpandKeysInDraft, isFalse);
+      expect(legacy.showKeyboardToggle, isTrue);
+
+      final tempDraft = resolveTerminalDock(
+        draftPinned: false,
+        draftOpen: true,
+        keyboardUp: true,
+        terminalFocused: false,
+        manualKeyBarOpen: false,
+      );
+      expect(tempDraft.showDraft, isTrue);
+      expect(tempDraft.showKeyBar, isTrue);
+      expect(tempDraft.showKeyboardToggle, isFalse);
     });
   });
 

@@ -4582,6 +4582,10 @@
   "@settingsTerminalDraftDefault": {
     "description": "Terminal settings toggle: keep the editable voice and staged draft input bar pinned above the key bar by default."
   },
+  "settingsTerminalKeyBarDefault": "Show Shortcut Key Bar by Default",
+  "@settingsTerminalKeyBarDefault": {
+    "description": "Terminal settings toggle: keep the shortcut key bar expanded below the persistent draft input bar by default."
+  },
   "terminalKeyVoice": "Draft / Voice",
   "@terminalKeyVoice": {
     "description": "Label in key bar settings for the built-in staged draft and voice input button."

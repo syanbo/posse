@@ -163,6 +163,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   late final VoiceController _voice;
   var _draftOpen = false;
   var _wasDraftPinned = true;
+  var _wasKeyBarPinned = false;
   var _preferDraftFocus = true;
   var _draftHeight = 0.0;
   var _draftSending = false;
@@ -171,6 +172,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   var _draftSwitchPending = false;
 
   bool get _draftPinned => widget.model.settings.terminalDraftOpenByDefault;
+  bool get _keyBarPinned => widget.model.settings.terminalKeyBarOpenByDefault;
   bool get _draftVisible => _draftPinned || _draftOpen;
 
   void _wakeGhost() => _ghostWake.value++;
@@ -247,7 +249,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   void _syncPreferredFocus() {
     if (_focus.hasFocus) {
       _preferDraftFocus = false;
-      _manualKeyBarOpen = false;
+      if (!_keyBarPinned) _manualKeyBarOpen = false;
     } else if (_draftFocus.hasFocus) {
       _preferDraftFocus = true;
     }
@@ -302,6 +304,8 @@ class _TerminalScreenState extends State<TerminalScreen>
       ..onResize = _onResize;
     _scroll.addListener(_onScrollPositionChanged);
     _wasDraftPinned = _draftPinned;
+    _wasKeyBarPinned = _keyBarPinned;
+    _manualKeyBarOpen = _keyBarPinned;
     _draftOpen = _draftPinned;
     _preferDraftFocus = _draftPinned;
     _agentState = agentStateOf(_liveTab.state);
@@ -626,10 +630,12 @@ class _TerminalScreenState extends State<TerminalScreen>
     _agentState = agentState;
     _syncCursorAnchorMode(tab, agentState);
     final pinned = _draftPinned;
+    final keyBarPinned = _keyBarPinned;
     if (pinned != _wasDraftPinned) {
       _wasDraftPinned = pinned;
       if (pinned) {
         _draftOpen = true;
+        _manualKeyBarOpen = keyBarPinned;
         // 正在终端打字时不抢走下一次键盘恢复目标。
         if (!_focus.hasFocus) _preferDraftFocus = true;
       } else if (_draftController.text.isEmpty &&
@@ -639,8 +645,12 @@ class _TerminalScreenState extends State<TerminalScreen>
         _draftHeight = 0;
       }
     }
+    if (keyBarPinned != _wasKeyBarPinned) {
+      _wasKeyBarPinned = keyBarPinned;
+      _manualKeyBarOpen = keyBarPinned;
+    }
     final key =
-        '${tab.title}|${tab.agent}|${tab.sessionId}|${tab.state}|${tab.posse}|${tab.toolName}|${tab.pinned}|${tab.parked}|${tab.lark}|${widget.model.settings.terminalFontSize}|$pinned|$ended|${widget.model.rpc == null}';
+        '${tab.title}|${tab.agent}|${tab.sessionId}|${tab.state}|${tab.posse}|${tab.toolName}|${tab.pinned}|${tab.parked}|${tab.lark}|${widget.model.settings.terminalFontSize}|$pinned|$keyBarPinned|$ended|${widget.model.rpc == null}';
     if (key != _titleKey && mounted) setState(() => _titleKey = key);
   }
 
@@ -1799,10 +1809,11 @@ class _TerminalScreenState extends State<TerminalScreen>
           );
           final showDraft = dock.showDraft || _draftSwitchPending;
           final showKeyBar = dock.showKeyBar;
-          // 方案 2 常驻草稿模式以单行草稿栏（56px）为终端静态基准，较双栏常驻多出 40px 终端高度；
-          // 焦点切换至快捷键栏或临时拉出快捷键栏均通过 covered 走 keyboardLift，不触发 PTY resize。
+          // 常驻草稿模式默认以单行草稿栏（56px）为终端静态基准；开启默认展开快捷键栏时一并预留 40px 避免首帧遮挡底行；
+          // 临时展开/收起快捷键栏或切去 PTY 直输均通过 covered 走 keyboardLift，不触发 PTY resize。
           final baseDock = _draftPinned
-              ? terminalDraftBarBaseHeight
+              ? terminalDraftBarBaseHeight +
+                    (_keyBarPinned ? _keyBarHeight : 0.0)
               : _keyBarHeight;
           final height = math.max(0.0, body.maxHeight - baseDock - safe);
           // 横屏时刘海和圆角那侧让开：终端只占中间，两边露出的是同色的页面底，快捷键栏自己让
@@ -2093,6 +2104,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                       hasDraft: _draftController.text.trim().isNotEmpty,
                       voicePending: _voice.hasFailedRetry,
                       voiceActive: _voice.isBusy,
+                      showKeyboard: !showDraft,
                       keyboardUp: keyboardUp,
                       onKeyboard: _toggleKeyboard,
                     ),
@@ -2226,6 +2238,7 @@ class TerminalKeyBar extends StatelessWidget {
     this.hasDraft = false,
     this.voicePending = false,
     this.voiceActive = false,
+    this.showKeyboard = true,
   });
 
   final Future<void> Function(List<int> bytes) onKey;
@@ -2258,6 +2271,7 @@ class TerminalKeyBar extends StatelessWidget {
   /// 收起时还有待重试的录音：键上用琥珀色圆点提醒，否则这段录音就看不见了。
   final bool voicePending;
   final bool voiceActive;
+  final bool showKeyboard;
   final bool keyboardUp;
   final VoidCallback onKeyboard;
 
@@ -2506,6 +2520,7 @@ class TerminalKeyBar extends StatelessWidget {
   Widget _buildBar(BuildContext context) {
     final c = PosseColors.of(context);
     final shown = _visibleKeys;
+    final hasHeader = onSwitchToDraft != null || showKeyboard;
     return Container(
       color: c.band,
       child: SafeArea(
@@ -2516,18 +2531,22 @@ class TerminalKeyBar extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             buildDefaultDragHandles: false,
-            header: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (onSwitchToDraft != null) ...[
-                  _switchToDraftButton(context, c),
-                  const SizedBox(width: 6),
-                ],
-                _hideKeyboard(c),
-                const SizedBox(width: 6),
-              ],
-            ),
+            header: hasHeader
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (onSwitchToDraft != null) ...[
+                        _switchToDraftButton(context, c),
+                        const SizedBox(width: 6),
+                      ],
+                      if (showKeyboard) ...[
+                        _hideKeyboard(c),
+                        const SizedBox(width: 6),
+                      ],
+                    ],
+                  )
+                : null,
             itemCount: shown.length,
             onReorderItem: (from, to) {
               if (from == to) return;

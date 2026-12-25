@@ -314,12 +314,17 @@ void main() {
 
     test('AppSettings序列化与反序列化保留语音与明文开关配置，不存Key', () {
       expect(AppSettings().terminalDraftOpenByDefault, isTrue);
-      // 老版本（无 terminalDraftPinned 字段）升级后默认开启常驻语音/草稿栏
+      expect(AppSettings().terminalKeyBarOpenByDefault, isFalse);
+      // 老版本（无 terminalDraftPinned / terminalKeyBarPinned 字段）保持默认配置
       expect(
         AppSettings.decode(
           jsonEncode({'terminalDraftOpenByDefault': false}),
         ).terminalDraftOpenByDefault,
         isTrue,
+      );
+      expect(
+        AppSettings.decode(jsonEncode({})).terminalKeyBarOpenByDefault,
+        isFalse,
       );
       final s = AppSettings(
         voiceEngine: 'volcengine',
@@ -329,6 +334,7 @@ void main() {
         voiceVocab: 'Posse, flterm',
         voiceAllowInsecureHttp: true,
         terminalDraftOpenByDefault: false,
+        terminalKeyBarOpenByDefault: true,
       );
       final encoded = jsonEncode(s.toJson());
       final decoded = AppSettings.decode(encoded);
@@ -339,6 +345,7 @@ void main() {
       expect(decoded.voiceVocab, 'Posse, flterm');
       expect(decoded.voiceAllowInsecureHttp, isTrue);
       expect(decoded.terminalDraftOpenByDefault, isFalse);
+      expect(decoded.terminalKeyBarOpenByDefault, isTrue);
     });
 
     test('normalizeBarKeys把新增voice内置键插在paste后面', () {
