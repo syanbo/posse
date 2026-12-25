@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -111,7 +112,7 @@ type pluginHostState struct {
 	claudeSyncCurrent string
 	claudeSyncErr     string
 	claudeSyncMu      sync.Mutex
-	claudeSyncSeq     uint64
+	claudeSyncSeq     atomic.Uint64
 	subCancel         context.CancelFunc
 	addDlg            *pluginAddDialog
 	scriptDlg         *pluginNewScriptDialog
@@ -580,12 +581,16 @@ func (a *app) syncClaudeThemeAsync(force bool) {
 		return
 	}
 	ph := &owner.plugins
-	ph.claudeSyncSeq++
-	seq := ph.claudeSyncSeq
+	seq := ph.claudeSyncSeq.Add(1)
 	home := owner.home
 	dark := owner.effectiveThemeDark()
 	go func() {
 		ph.claudeSyncMu.Lock()
+		// 仅执行最新代次的同步，避免连续切主题时旧协程后拿到锁反向覆盖磁盘配置。
+		if ph.claudeSyncSeq.Load() != seq {
+			ph.claudeSyncMu.Unlock()
+			return
+		}
 		var (
 			res agent.ClaudeThemeSyncResult
 			err error
@@ -597,7 +602,7 @@ func (a *app) syncClaudeThemeAsync(force bool) {
 		}
 		ph.claudeSyncMu.Unlock()
 		owner.runOnMain(func() {
-			if ph.claudeSyncSeq != seq {
+			if ph.claudeSyncSeq.Load() != seq {
 				return
 			}
 			if err != nil {
@@ -617,8 +622,7 @@ func (a *app) syncClaudeThemeAsync(force bool) {
 func (a *app) restoreClaudeThemeAsync() {
 	owner := a.windowOwner()
 	ph := &owner.plugins
-	ph.claudeSyncSeq++
-	seq := ph.claudeSyncSeq
+	seq := ph.claudeSyncSeq.Add(1)
 	if owner.home == "" {
 		ph.claudeSyncStatus = ""
 		ph.claudeSyncCurrent = ""
@@ -628,10 +632,14 @@ func (a *app) restoreClaudeThemeAsync() {
 	home := owner.home
 	go func() {
 		ph.claudeSyncMu.Lock()
+		if ph.claudeSyncSeq.Load() != seq {
+			ph.claudeSyncMu.Unlock()
+			return
+		}
 		_, err := agent.RestoreClaudeTheme(home)
 		ph.claudeSyncMu.Unlock()
 		owner.runOnMain(func() {
-			if ph.claudeSyncSeq != seq {
+			if ph.claudeSyncSeq.Load() != seq {
 				return
 			}
 			ph.claudeSyncStatus = ""
