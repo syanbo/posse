@@ -138,6 +138,7 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
                   bottomInset: math.max(keyboard, pad.bottom),
                   initialTopInset: 48,
                   initialBottomInset: 64,
+                  navigatorKey: _navigator,
                   onExpandFullscreen: () {
                     final nav = _navigator.currentState;
                     if (nav == null) return;

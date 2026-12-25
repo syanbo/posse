@@ -80,6 +80,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   var _resolutionChoice = false;
   var _shieldSupported = false;
   var _shielded = false;
+  var _shieldBusy = false;
   var _virtualDisplaySupported = false;
   var _moveActiveWindowSupported = false;
   var _virtualActive = false;
@@ -123,6 +124,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   bool get docked => _dockSide != null;
   Rect? get rect => _rect;
   bool get virtualDisplaySupported => _virtualDisplaySupported;
+  bool get shieldSupported => _shieldSupported;
+  bool get shielded => _shielded;
+  bool get shieldBusy => _shieldBusy;
   bool get virtualActive =>
       _virtualActive ||
       _displays.watchingVirtual ||
@@ -433,6 +437,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _stats = const DeskStats();
     _macLocked = false;
     _noAccess = false;
+    _shieldSupported = false;
+    _shielded = false;
+    _shieldBusy = false;
     _cachedWindows = const [];
     _sourceCursor = 0;
     _virtualDebouncer.reset();
@@ -567,6 +574,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _resolutionChoice = handoff.resolutionChoice;
     _shieldSupported = handoff.shieldSupported;
     _shielded = handoff.shielded;
+    _shieldBusy = false;
     _virtualDisplaySupported = handoff.virtualDisplaySupported;
     _moveActiveWindowSupported = handoff.moveActiveWindowSupported;
     _virtualActive =
@@ -712,6 +720,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _sourceCursor = 0;
     _macLocked = false;
     _noAccess = false;
+    _shieldSupported = false;
+    _shielded = false;
+    _shieldBusy = false;
     _visible = false;
     _connecting = false;
     _up = false;
@@ -768,6 +779,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _sourceCursor = 0;
     _macLocked = false;
     _noAccess = false;
+    _shieldSupported = false;
+    _shielded = false;
+    _shieldBusy = false;
     if (!keepVisibleFlag) _visible = false;
     _connecting = false;
     _up = false;
@@ -816,6 +830,29 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     } finally {
       deskWatchBarrier.clear(done.future);
       if (!done.isCompleted) done.complete();
+    }
+  }
+
+  /// 开启或关闭远程电脑的实体屏隐私保护，返回电脑端确认后的实际保护状态。
+  Future<bool> setShield(bool on) async {
+    final rpc = _rpc;
+    if (rpc == null || !_up || !_shieldSupported) {
+      throw const PhoneError(PhoneError.notConnected);
+    }
+    if (_shieldBusy) return _shielded;
+    final gen = _gen;
+    _shieldBusy = true;
+    _notify();
+    try {
+      final result = await rpc.call('desk.shield', {'on': on});
+      final actual = result['shielded'] == true;
+      if (!_disposed && gen == _gen) {
+        _shielded = actual;
+      }
+      return actual;
+    } finally {
+      _shieldBusy = false;
+      _notify();
     }
   }
 

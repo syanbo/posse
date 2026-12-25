@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../app_state.dart' show friendlyError;
 import '../l10n/l10n.dart';
 import '../ui/reicon.dart';
 import '../ui/theme.dart';
+import '../ui/widgets.dart' show ConfirmTone, showPosseConfirm;
 import 'chrome.dart' show deskHapticFor;
 import 'desk_page.dart' show DeskSurfaceView;
 import 'events.dart';
@@ -33,6 +35,7 @@ class DeskPipOverlay extends StatefulWidget {
     this.edgeMargin = 4,
     this.initialTopInset = 0,
     this.initialBottomInset = 0,
+    this.navigatorKey,
     required this.onExpandFullscreen,
   });
 
@@ -46,6 +49,9 @@ class DeskPipOverlay extends StatefulWidget {
   /// 首次打开尚无持久化位置时的额外顶/底避让（避开顶栏与底栏），手动拖动后不受此限。
   final double initialTopInset;
   final double initialBottomInset;
+
+  /// 全局根层浮窗位于 [Navigator] 之上时用于弹出关闭保护二次确认框的导航键。
+  final GlobalKey<NavigatorState>? navigatorKey;
   final VoidCallback onExpandFullscreen;
 
   @override
@@ -55,7 +61,9 @@ class DeskPipOverlay extends StatefulWidget {
 class _DeskPipOverlayState extends State<DeskPipOverlay>
     with SingleTickerProviderStateMixin {
   static const _edgeDockTabHeight = 60.0;
+  static const _edgeDockTabShieldedHeight = 76.0;
   static const _pipCursorRingSize = 12.0;
+  static const _shieldNoteDuration = Duration(milliseconds: 2400);
 
   late final DeskGestures _gestures;
   final _watch = Stopwatch();
@@ -74,6 +82,9 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
   double? _dockDragOrigin;
   var _lastVisible = false;
   var _lastDocked = false;
+  var _confirmingShieldOff = false;
+  String? _shieldNote;
+  Timer? _shieldNoteTimer;
 
   Duration get _now => _watch.elapsed;
 
@@ -121,6 +132,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
+    _shieldNoteTimer?.cancel();
     _cancelTrackpadGestures();
     _ticker.dispose();
     _cursorTick.dispose();
@@ -209,8 +221,75 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
     _syncTicker();
   }
 
+  void _clearShieldNote({bool rebuild = false}) {
+    _shieldNoteTimer?.cancel();
+    _shieldNoteTimer = null;
+    if (_shieldNote == null) return;
+    if (rebuild && mounted) {
+      setState(() => _shieldNote = null);
+    } else {
+      _shieldNote = null;
+    }
+  }
+
+  void _showShieldNote(String text) {
+    _shieldNoteTimer?.cancel();
+    setState(() => _shieldNote = text);
+    _shieldNoteTimer = Timer(_shieldNoteDuration, () {
+      _shieldNoteTimer = null;
+      if (mounted) setState(() => _shieldNote = null);
+    });
+  }
+
+  Future<void> _onShieldTap() async {
+    final ctrl = widget.controller;
+    if (ctrl.shieldBusy || !ctrl.up || !ctrl.shieldSupported) return;
+    final turningOff = ctrl.shielded;
+    if (turningOff) {
+      _cancelTrackpadGestures();
+      final dialogContext =
+          widget.navigatorKey?.currentContext ??
+          (Navigator.maybeOf(context) != null ? context : null);
+      if (dialogContext == null) return;
+      final l = context.l10n;
+      // 浮窗位于 Navigator 之上，弹出底部确认框期间暂避让显示，防止小窗停在底部时遮挡确认按钮。
+      setState(() => _confirmingShieldOff = true);
+      final bool confirmed;
+      try {
+        confirmed = await showPosseConfirm(
+          dialogContext,
+          title: l.deskShieldOffConfirmTitle,
+          body: l.deskShieldOffConfirmBody,
+          confirm: l.deskShieldOffConfirmAction,
+          tone: ConfirmTone.warning,
+        );
+      } finally {
+        if (mounted) setState(() => _confirmingShieldOff = false);
+      }
+      if (!mounted ||
+          !confirmed ||
+          !ctrl.up ||
+          !ctrl.shieldSupported ||
+          !ctrl.shielded) {
+        return;
+      }
+    }
+    try {
+      final actual = await ctrl.setShield(!turningOff);
+      if (!mounted) return;
+      final l = context.l10n;
+      _showShieldNote(
+        actual ? l.deskShieldEnabledNote : l.deskShieldDisabledNote,
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      _showShieldNote(friendlyError(error, context.l10n));
+    }
+  }
+
   void _resetGestureState() {
     _cancelTrackpadGestures();
+    _clearShieldNote();
     _liveRect = null;
     _gestureOrigin = null;
     _gestureAccum = Offset.zero;
@@ -319,6 +398,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
   void _startResize(Size bounds) {
     if (_liveRect != null && !_resizing) return;
     _cancelTrackpadGestures();
+    _clearShieldNote();
     _gestureOrigin = _resolveRect(bounds);
     _gestureAccum = Offset.zero;
     setState(() {
@@ -385,7 +465,9 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
       listenable: widget.controller,
       builder: (context, _) {
         final ctrl = widget.controller;
-        if (!ctrl.visible) return const SizedBox.shrink();
+        if (!ctrl.visible || _confirmingShieldOff) {
+          return const SizedBox.shrink();
+        }
         final c = PosseColors.of(context);
         final l = context.l10n;
         return LayoutBuilder(
@@ -393,12 +475,16 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
             final bounds = constraints.biggest;
             if (ctrl.docked) {
               final left = ctrl.dockSide == DeskPipDockSide.left;
+              final dockShielded = ctrl.up && ctrl.shielded;
+              final tabHeight = dockShielded
+                  ? _edgeDockTabShieldedHeight
+                  : _edgeDockTabHeight;
               final minDockY = widget.topSafe + widget.edgeMargin;
               final maxDockY = math.max(
                 minDockY,
                 bounds.height -
                     widget.bottomInset -
-                    _edgeDockTabHeight -
+                    tabHeight -
                     widget.edgeMargin,
               );
               final dockTop =
@@ -436,7 +522,11 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
                         if (saved != null) ctrl.updateDockTop(saved);
                         setState(() => _liveDockTop = null);
                       },
-                      child: _EdgeDockTab(left: left, onTap: ctrl.undock),
+                      child: _EdgeDockTab(
+                        left: left,
+                        shielded: dockShielded,
+                        onTap: ctrl.undock,
+                      ),
                     ),
                   ),
                 ],
@@ -663,6 +753,21 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
                                         );
                                       },
                                     ),
+                                  // 右上角屏幕保护状态徽标（与全屏状态一致；支持时可一键开启，关闭需二次确认）
+                                  if (ctrl.up &&
+                                      (ctrl.shielded || ctrl.shieldSupported))
+                                    Positioned(
+                                      right: 2,
+                                      top: 2,
+                                      child: _PipShieldBadge(
+                                        shielded: ctrl.shielded,
+                                        supported: ctrl.shieldSupported,
+                                        busy: ctrl.shieldBusy,
+                                        onTap: ctrl.shieldSupported
+                                            ? () => unawaited(_onShieldTap())
+                                            : null,
+                                      ),
+                                    ),
                                   // 左下模式小徽标（仅流就绪时展示）
                                   if (ctrl.up)
                                     Positioned(
@@ -691,6 +796,48 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
                                                 color: ctrl.interactive
                                                     ? c.accent
                                                     : DeskColors.onPicture,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  // 屏幕保护切换反馈提示
+                                  if (_shieldNote case final note?
+                                      when !_resizing)
+                                    Center(
+                                      child: IgnorePointer(
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                          ),
+                                          child: DecoratedBox(
+                                            key: const Key(
+                                              'terminal-desk-pip-note',
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: PosseColors.scrimHeavy,
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                    Rd.button,
+                                                  ),
+                                            ),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 4,
+                                                  ),
+                                              child: Text(
+                                                note,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  fontSize: Fs.tiny,
+                                                  fontWeight: Fw.medium,
+                                                  color: DeskColors.onPicture,
+                                                ),
                                               ),
                                             ),
                                           ),
@@ -932,15 +1079,106 @@ class _PipIconButton extends StatelessWidget {
   }
 }
 
+class _PipShieldBadge extends StatelessWidget {
+  const _PipShieldBadge({
+    required this.shielded,
+    required this.supported,
+    required this.busy,
+    required this.onTap,
+  });
+
+  final bool shielded;
+  final bool supported;
+  final bool busy;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final interactive = supported && onTap != null;
+    final pill = Padding(
+      // 外扩 4pt 透明热区，使视觉胶囊对齐右上 6pt 边距的同时更易单手点中
+      padding: const EdgeInsets.all(4),
+      child: AnimatedOpacity(
+        opacity: busy ? 0.45 : 1,
+        duration: const Duration(milliseconds: 140),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: PosseColors.scrimHeavy,
+            borderRadius: BorderRadius.circular(Rd.pill),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ReiconView(
+                  shielded ? Reicons.shieldCheck : Reicons.shieldOff,
+                  size: Ic.glyph,
+                  color: shielded ? c.accent : DeskColors.onPicture,
+                ),
+                if (shielded) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    l.deskShieldBadge,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: Fs.tiny,
+                      fontWeight: Fw.medium,
+                      color: c.accent,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final badge = Semantics(
+      container: true,
+      button: interactive,
+      label: l.deskShieldTitle,
+      value: shielded ? l.deskShieldEnabledNote : l.deskShieldDisabledNote,
+      excludeSemantics: true,
+      child: interactive
+          ? GestureDetector(
+              key: const Key('terminal-desk-pip-shield'),
+              behavior: HitTestBehavior.opaque,
+              // 切换进行中吞掉连点，避免透传到底层触控板或观看态拖动
+              onTap: busy ? () {} : onTap,
+              child: pill,
+            )
+          : IgnorePointer(
+              key: const Key('terminal-desk-pip-shield'),
+              child: pill,
+            ),
+    );
+    return _maybeTooltip(
+      context,
+      shielded ? l.deskShieldEnabledNote : l.deskShieldTitle,
+      badge,
+    );
+  }
+}
+
 class _EdgeDockTab extends StatelessWidget {
-  const _EdgeDockTab({required this.left, required this.onTap});
+  const _EdgeDockTab({
+    required this.left,
+    this.shielded = false,
+    required this.onTap,
+  });
 
   final bool left;
+  final bool shielded;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
+    final l = context.l10n;
     final radius = left
         ? const BorderRadius.only(
             topRight: Radius.circular(Rd.card),
@@ -952,10 +1190,14 @@ class _EdgeDockTab extends StatelessWidget {
           );
     return _maybeTooltip(
       context,
-      context.l10n.deskPipTitleDesktop,
+      shielded
+          ? '${l.deskPipTitleDesktop} · ${l.deskShieldBadge}'
+          : l.deskPipTitleDesktop,
       Semantics(
+        container: true,
         button: true,
-        label: context.l10n.deskPipTitleDesktop,
+        label: l.deskPipTitleDesktop,
+        value: shielded ? l.deskShieldEnabledNote : null,
         child: Material(
           key: const Key('terminal-desk-pip-edge'),
           color: c.accent,
@@ -971,6 +1213,15 @@ class _EdgeDockTab extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   ReiconView(Reicons.window, size: Ic.inline, color: c.card),
+                  if (shielded) ...[
+                    const SizedBox(height: 4),
+                    ReiconView(
+                      key: const Key('terminal-desk-pip-edge-shield'),
+                      Reicons.shieldCheck,
+                      size: Ic.glyph,
+                      color: c.card,
+                    ),
+                  ],
                   const SizedBox(height: 4),
                   ReiconView(
                     left ? Reicons.chevronRight : Reicons.chevronLeft,

@@ -588,6 +588,169 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 15)),
   );
+
+  testWidgets(
+    'DeskPipOverlay displays privacy shield state, reflects live updates, toggles with off-confirm above Navigator, and shows docked shield icon',
+    (tester) async {
+      final rpc = _FakePipRpc();
+      final receiver = _FakePipReceiver();
+      final model = _FakePipModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+
+      final ctrl = DeskPipController(model);
+      addTearDown(ctrl.dispose);
+      final navigatorKey = GlobalKey<NavigatorState>();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigatorKey,
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => Stack(
+            children: [
+              child!,
+              Positioned.fill(
+                child: DeskPipOverlay(
+                  controller: ctrl,
+                  topSafe: 12,
+                  bottomInset: 64,
+                  navigatorKey: navigatorKey,
+                  onExpandFullscreen: () {},
+                ),
+              ),
+            ],
+          ),
+          home: const Scaffold(body: Center(child: Text('Home'))),
+        ),
+      );
+
+      unawaited(
+        ctrl.open(
+          initialSize: const Size(390, 844),
+          receiverOverride: receiver,
+        ),
+      );
+      for (var i = 0; i < 10 && !rpc.frames.hasListener; i++) {
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 9000,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+        'shield': true,
+        'shielded': false,
+      });
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      receiver.emitVideo();
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      final shieldBadge = find.byKey(const Key('terminal-desk-pip-shield'));
+      expect(shieldBadge, findsOneWidget);
+      expect(ctrl.shieldSupported, isTrue);
+      expect(ctrl.shielded, isFalse);
+      expect(find.text('保护'), findsNothing);
+
+      // 1. 失败时（如 Mac 未设屏保密码）展示友好错误并保持原状态
+      rpc.shieldError = RpcException(
+        'password_required',
+        'set a screen saver password on your Mac first',
+      );
+      await tester.tap(shieldBadge);
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(rpc.shieldCalls, [true]);
+      expect(ctrl.shielded, isFalse);
+      expect(find.text('请先在电脑端设置隐私屏保密码'), findsOneWidget);
+      expect(receiver.timeline, isEmpty);
+
+      // 2. 点击徽标一键开启屏幕保护，不透传给底层触控板
+      rpc.shieldError = null;
+      await tester.tap(shieldBadge);
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(rpc.shieldCalls, [true, true]);
+      expect(ctrl.shielded, isTrue);
+      expect(find.text('保护'), findsOneWidget);
+      expect(find.text('已开启屏幕保护'), findsOneWidget);
+      expect(receiver.timeline, isEmpty);
+
+      // 3. 贴边收折后在小耳朵上显示屏幕保护图标，展开后保留状态
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-dock')));
+      await tester.pump();
+      expect(
+        find.byKey(const Key('terminal-desk-pip-edge-shield')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-edge')));
+      await tester.pump();
+      expect(find.text('保护'), findsOneWidget);
+
+      // 4. 关闭屏幕保护需经底部确认框；点取消不关闭且小窗恢复可见
+      await tester.tap(shieldBadge);
+      await tester.pumpAndSettle();
+      expect(find.text('关闭屏幕保护？'), findsOneWidget);
+      expect(find.byKey(const Key('terminal-desk-pip')), findsNothing);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('terminal-desk-pip')), findsOneWidget);
+      expect(rpc.shieldCalls, [true, true]);
+      expect(ctrl.shielded, isTrue);
+
+      // 5. 确认关闭保护后发 RPC 并更新徽标与提示
+      await tester.tap(shieldBadge);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关闭保护'));
+      await tester.pumpAndSettle();
+      expect(rpc.shieldCalls, [true, true, false]);
+      expect(ctrl.shielded, isFalse);
+      expect(find.text('保护'), findsNothing);
+      expect(find.text('已关闭屏幕保护'), findsOneWidget);
+
+      // 6. Mac 侧实时推送 shielded / unshielded 状态，小窗实时同步并在 handoff 中保留
+      rpc.frames.add({'type': 'state', 'state': 'shielded'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(ctrl.shielded, isTrue);
+      expect(find.text('保护'), findsOneWidget);
+
+      final handoff = ctrl.takeHandoff();
+      expect(handoff, isNotNull);
+      expect(handoff!.shieldSupported, isTrue);
+      expect(handoff.shielded, isTrue);
+      // 交接后原控制器复位状态，避免残留
+      expect(ctrl.shieldSupported, isFalse);
+      expect(ctrl.shielded, isFalse);
+
+      ctrl.adoptHandoff(handoff);
+      await tester.pump();
+      expect(ctrl.shieldSupported, isTrue);
+      expect(ctrl.shielded, isTrue);
+      expect(find.text('保护'), findsOneWidget);
+
+      rpc.frames.add({'type': 'state', 'state': 'unshielded'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(ctrl.shielded, isFalse);
+      expect(find.text('保护'), findsNothing);
+
+      await tester.runAsync(() => ctrl.close());
+      await tester.pumpAndSettle();
+    },
+    timeout: const Timeout(Duration(seconds: 15)),
+  );
 }
 
 class _FakePipReceiver extends DeskReceiver {
@@ -642,6 +805,8 @@ class _FakePipReceiver extends DeskReceiver {
 
 class _FakePipRpc implements PhoneRpc {
   final frames = StreamController<Map<String, Object?>>.broadcast();
+  final shieldCalls = <bool>[];
+  Object? shieldError;
 
   @override
   final E2eeSession session = E2eeSession(
@@ -663,6 +828,12 @@ class _FakePipRpc implements PhoneRpc {
     Map<String, Object?> params, {
     Duration? timeout,
   }) async {
+    if (method == 'desk.shield') {
+      final on = params['on'] == true;
+      shieldCalls.add(on);
+      if (shieldError case final err?) throw err;
+      return {'shielded': on};
+    }
     if (method == 'desk.unsubscribe') {
       frames.add({'type': 'end', 'reason': 'unsubscribed'});
     }
