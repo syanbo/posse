@@ -487,9 +487,16 @@ func (p antigravityParser) meta(path string, st *fileState) error {
 	return nil
 }
 
+// antigravityFileURI 解析 agy 产出的本地路径：兼容旧版 file:// URI 与新版裸绝对路径，拒绝远端 URL 与相对路径。
 func antigravityFileURI(uri string) string {
+	if uri == "" || strings.ContainsRune(uri, 0) {
+		return ""
+	}
+	if filepath.IsAbs(uri) && !strings.HasPrefix(uri, "//") {
+		return filepath.Clean(uri)
+	}
 	u, err := url.Parse(uri)
-	if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") || !filepath.IsAbs(u.Path) {
+	if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") || !filepath.IsAbs(u.Path) || strings.HasPrefix(u.Path, "//") || strings.ContainsRune(u.Path, 0) {
 		return ""
 	}
 	return filepath.Clean(u.Path)
@@ -596,7 +603,7 @@ func decodeAntigravityLine(raw []byte, off int64) *ChatMessage {
 	for _, m := range r.Media {
 		if strings.HasPrefix(m.MIME, "image/") {
 			if path := antigravityFileURI(m.URI); path != "" {
-				blocks = append(blocks, ChatBlock{Type: "image", Path: path})
+				blocks = append(blocks, ChatBlock{Type: "image-ref", Path: path})
 			}
 		}
 	}

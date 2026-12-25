@@ -170,14 +170,47 @@ func TestAntigravityFullTranscript(t *testing.T) {
 
 func TestAntigravityMedia(t *testing.T) {
 	path := antigravityFixture(t, t.TempDir())
-	appendFile(t, path, `{"step_index":10,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"image","media":[{"mime_type":"image/png","uri":"file:///tmp/a%20b.png"}]}`, `{"step_index":11,"type":"GENERIC","media":[{"mime_type":"video/mp4","uri":"file:///tmp/movie.mp4"},{"mime_type":"image/png","uri":"https://example.com/not-local.png"}]}`)
+	appendFile(t, path,
+		`{"step_index":10,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"image","media":[{"mime_type":"image/png","uri":"file:///tmp/a%20b.png"},{"mime_type":"image/png","uri":"/tmp/100%20literal/paste.png"}]}`,
+		`{"step_index":11,"type":"GENERIC","media":[{"mime_type":"video/mp4","uri":"file:///tmp/movie.mp4"},{"mime_type":"video/mp4","uri":"/tmp/clip.mp4"},{"mime_type":"image/png","uri":"/tmp/.tempmediaStorage/shot.png"},{"mime_type":"image/png","uri":"https://example.com/not-local.png"},{"mime_type":"image/png","uri":"//example.com/proto-relative.png"},{"mime_type":"image/png","uri":"file://remote/tmp/r.png"},{"mime_type":"image/png","uri":"relative/img.png"}]}`,
+	)
 	images, err := NewImageScanner("antigravity", path).Scan()
-	if err != nil || len(images) != 1 || images[0].Path != "/tmp/a b.png" || !images[0].Pasted {
-		t.Fatal(images, err)
+	if err != nil || len(images) != 3 {
+		t.Fatalf("images = %+v, err = %v", images, err)
+	}
+	if images[0].Path != "/tmp/a b.png" || !images[0].Pasted {
+		t.Fatalf("images[0] = %+v", images[0])
+	}
+	if images[1].Path != "/tmp/100%20literal/paste.png" || !images[1].Pasted {
+		t.Fatalf("images[1] = %+v", images[1])
+	}
+	if images[2].Path != "/tmp/.tempmediaStorage/shot.png" || images[2].Pasted {
+		t.Fatalf("images[2] = %+v", images[2])
 	}
 	videos, err := NewVideoScanner("antigravity", path).Scan()
-	if err != nil || len(videos) != 1 || !strings.HasSuffix(videos[0].Path, "movie.mp4") {
-		t.Fatal(videos, err)
+	if err != nil || len(videos) != 2 || videos[0].Path != "/tmp/movie.mp4" || videos[1].Path != "/tmp/clip.mp4" {
+		t.Fatalf("videos = %+v, err = %v", videos, err)
+	}
+	// 对话流应输出与其他 agent 一致的 image-ref 块，兼容 file:// 与裸绝对路径。
+	page, err := ReadChatTail("antigravity", antigravitySID, path, 2, 0)
+	if err != nil || len(page.Messages) != 2 {
+		t.Fatalf("chat tail = %+v, err = %v", page, err)
+	}
+	gotUser := page.Messages[0].Blocks
+	if len(gotUser) != 3 || gotUser[1].Type != "image-ref" || gotUser[1].Path != "/tmp/a b.png" || gotUser[2].Type != "image-ref" || gotUser[2].Path != "/tmp/100%20literal/paste.png" {
+		t.Fatalf("user blocks = %+v", gotUser)
+	}
+	gotTool := page.Messages[1].Blocks
+	if len(gotTool) != 1 || gotTool[0].Type != "image-ref" || gotTool[0].Path != "/tmp/.tempmediaStorage/shot.png" {
+		t.Fatalf("tool blocks = %+v", gotTool)
+	}
+	for _, bad := range []string{"", "relative/a.png", "//example.com/a.png", "https://example.com/a.png", "file://remote/a.png", "file:////example.com/a.png", "/tmp/bad\x00.png", "file:///tmp/bad%00.png"} {
+		if got := antigravityFileURI(bad); got != "" {
+			t.Fatalf("antigravityFileURI(%q) = %q, want empty", bad, got)
+		}
+	}
+	if got := antigravityFileURI("file://localhost/tmp/a%20b.png"); got != "/tmp/a b.png" {
+		t.Fatalf("localhost file uri = %q", got)
 	}
 }
 

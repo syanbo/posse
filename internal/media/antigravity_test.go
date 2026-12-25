@@ -74,3 +74,63 @@ func TestAntigravityUploadsNewestFirst(t *testing.T) {
 		t.Fatalf("context uploads: %+v, %v", pasted, err)
 	}
 }
+
+func TestAntigravityBarePathMedia(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "brain", "session")
+	transcript := filepath.Join(root, ".system_generated", "logs", "transcript.jsonl")
+	uploadPath := filepath.Join(root, ".user_uploaded", "uploaded_1.png")
+	tempMediaPath := filepath.Join(root, ".tempmediaStorage", "media_1.png")
+	unreferencedPath := filepath.Join(root, ".tempmediaStorage", "unused.png")
+	clipPath := filepath.Join(root, ".tempmediaStorage", "clip.mp4")
+	for _, p := range []string{uploadPath, tempMediaPath, unreferencedPath, clipPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"step_index":1,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-25T01:00:00Z","content":"hi","media":[{"mime_type":"image/png","uri":"` + uploadPath + `"}]}` + "\n" +
+		`{"step_index":2,"type":"GENERIC","created_at":"2026-12-25T01:00:01Z","media":[{"mime_type":"image/png","uri":"` + tempMediaPath + `"},{"mime_type":"video/mp4","uri":"` + clipPath + `"}]}` + "\n"
+	if err := os.WriteFile(transcript, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(name string, pasted, made []Item) {
+		t.Helper()
+		if len(pasted) != 1 || pasted[0].Path != uploadPath || pasted[0].Tag != TagPasted {
+			t.Fatalf("%s pasted = %+v", name, pasted)
+		}
+		if len(made) != 2 {
+			t.Fatalf("%s made = %+v, want 2 items (image + video)", name, made)
+		}
+		var sawImg, sawVid bool
+		for _, it := range made {
+			switch it.Path {
+			case tempMediaPath:
+				sawImg = !it.Video
+			case clipPath:
+				sawVid = it.Video
+			case unreferencedPath:
+				t.Fatalf("%s unexpectedly included unreferenced %s", name, unreferencedPath)
+			}
+		}
+		if !sawImg || !sawVid {
+			t.Fatalf("%s missing expected media: sawImg=%v sawVid=%v made=%+v", name, sawImg, sawVid, made)
+		}
+	}
+
+	s1 := NewScanner("antigravity", "session", transcript)
+	p1, m1 := s1.Scan()
+	check("Scan", p1, m1)
+
+	s2 := NewScanner("antigravity", "session", transcript)
+	p2, m2, err := s2.ScanContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("ScanContext", p2, m2)
+}
