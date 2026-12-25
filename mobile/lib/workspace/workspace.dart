@@ -518,44 +518,51 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 
   /// 估算某项目收起后减少的可见子行数，用于同步预补偿滚动偏移防止上方大幅收起把当前项顶出视口。
-  int _expandedProjectRows(String name, List<WorktreeRow> rows) {
+  int _expandedProjectRows(
+    String name,
+    List<WorktreeRow> rows,
+    Map<String, Set<String>> hiddenBotTasks,
+  ) {
     if (model.isCollapsed(name)) return 0;
     if (rows.length == 1) {
-      return (model.tabs[rows.single.id] ?? const <SessionTab>[]).length;
+      return _workspaceVisibleTabs(rows.single.id, hiddenBotTasks).length;
     }
     var count = 0;
     for (final row in rows) {
       count += 1;
       if (!model.isWorkspaceCollapsed(row.id)) {
-        count += (model.tabs[row.id] ?? const <SessionTab>[]).length;
+        count += _workspaceVisibleTabs(row.id, hiddenBotTasks).length;
       }
     }
     return count;
   }
 
-  int _expandedDraftRows(WorktreeRow? chatRow, bool showDrafts) {
+  int _expandedDraftRows(
+    WorktreeRow? chatRow,
+    bool showDrafts,
+    Map<String, Set<String>> hiddenBotTasks,
+  ) {
     if (!showDrafts || chatRow == null || model.isCollapsed(_draftsCollapseKey)) {
       return 0;
     }
-    return (model.tabs[chatRow.id] ?? const <SessionTab>[]).length;
+    return _workspaceVisibleTabs(chatRow.id, hiddenBotTasks).length;
   }
 
-  int _botDisplayRowCount() {
+  int _botDisplayRowCount(Map<String, List<_HomeBotTask>> botTasksByRole) {
     if (model.botChatsMode) {
-      final (hot, standby) = _partitionHomeBots(model.botChatItems);
       var count = 0;
-      for (final item in hot) {
+      for (final item in model.botChatItems) {
         count++;
-        final chats = botChatsOf(item);
-        if (chats.length > 1) count += chats.length;
-        for (final g in discList(item['larkGroups'])) {
-          final d = discMap(g['discussion']);
-          if (d.isNotEmpty && discText(d, 'key').isNotEmpty) count++;
+        final bot = _botMetaOf(item);
+        final botId = discText(bot, 'id');
+        if (botId.isNotEmpty && model.isBotTreeOpen(botId)) {
+          count += botChatsOf(item).length;
+          for (final g in discList(item['larkGroups'])) {
+            final d = discMap(g['discussion']);
+            if (d.isNotEmpty && discText(d, 'key').isNotEmpty) count++;
+          }
+          count += (botTasksByRole[botId] ?? const <_HomeBotTask>[]).length;
         }
-      }
-      if (standby.isNotEmpty) {
-        count++;
-        if (_botDrawerExpanded) count += (standby.length + 1) ~/ 2;
       }
       return count + model.botOrphanLark.length;
     }
@@ -564,9 +571,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         .length;
   }
 
-  int _expandedBotRows(bool showBots) {
+  int _expandedBotRows(
+    bool showBots,
+    Map<String, List<_HomeBotTask>> botTasksByRole,
+  ) {
     if (!showBots || model.isCollapsed(_botsCollapseKey)) return 0;
-    return _botDisplayRowCount();
+    return _botDisplayRowCount(botTasksByRole);
   }
 
   int _prepareProjectDrag(
@@ -577,17 +587,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     required WorktreeRow? chatRow,
     required List<String> names,
     required Map<String, List<WorktreeRow>> projects,
+    required Map<String, List<_HomeBotTask>> botTasksByRole,
+    required Map<String, Set<String>> hiddenBotTasks,
     required VoidCallback onReady,
   }) {
     _closeSwipe();
     unawaited(HapticFeedback.mediumImpact());
     var totalExpanded =
-        _expandedDraftRows(chatRow, showDrafts) + _expandedBotRows(showBots);
+        _expandedDraftRows(chatRow, showDrafts, hiddenBotTasks) +
+        _expandedBotRows(showBots, botTasksByRole);
     var aboveExpanded = totalExpanded;
     for (var i = 0; i < names.length; i++) {
       final rows = projects[names[i]];
       if (rows == null) continue;
-      final n = _expandedProjectRows(names[i], rows);
+      final n = _expandedProjectRows(names[i], rows, hiddenBotTasks);
       totalExpanded += n;
       if (i < projectIndex) aboveExpanded += n;
     }
@@ -746,13 +759,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 
   var _openingBot = false;
-  var _botDrawerExpanded = false;
-  final _pinnedHotBots = <String>{};
 
-  Future<void> _openDiscussionRoom(BuildContext context, DiscJson disc) async {
+  Future<void> _openDiscussionRoom(
+    BuildContext context,
+    DiscJson disc, {
+    String? expandBotId,
+  }) async {
     final key = discText(disc, 'key');
     if (key.isEmpty) return;
     _closeSwipe();
+    if (expandBotId != null && expandBotId.isNotEmpty) {
+      model.setBotTreeOpen(expandBotId, true);
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => DiscussionRoom(
@@ -765,22 +783,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     if (mounted) unawaited(model.refreshBotChats());
   }
 
-  Future<void> _openBotDirect(
-    BuildContext context,
-    DiscJson item, {
-    bool pinHot = false,
-  }) async {
+  Future<void> _openBotDirect(BuildContext context, DiscJson item) async {
     if (_openingBot) return;
-    final bot = discMap(item['bot']).isNotEmpty
-        ? discMap(item['bot'])
-        : discMap(item['role']);
+    final bot = _botMetaOf(item);
     final id = discText(bot, 'id');
-    if (pinHot && id.isNotEmpty && !_pinnedHotBots.contains(id)) {
-      setState(() => _pinnedHotBots.add(id));
-    }
     final chats = botChatsOf(item);
     if (chats.isNotEmpty) {
-      await _openDiscussionRoom(context, chats.first);
+      await _openDiscussionRoom(context, chats.first, expandBotId: id);
       return;
     }
     if (id.isEmpty) return;
@@ -798,7 +807,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           discText(disc, 'key').isEmpty) {
         return;
       }
-      await _openDiscussionRoom(context, disc);
+      await _openDiscussionRoom(context, disc, expandBotId: id);
     } catch (error) {
       if (!context.mounted || !identical(model.rpc, startRpc)) return;
       ScaffoldMessenger.of(
@@ -814,9 +823,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     DiscJson item,
   ) async {
     if (_openingBot) return;
-    final bot = discMap(item['bot']).isNotEmpty
-        ? discMap(item['bot'])
-        : discMap(item['role']);
+    final bot = _botMetaOf(item);
     final id = discText(bot, 'id');
     if (id.isEmpty) return;
     final startRpc = model.rpc;
@@ -828,10 +835,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       if (!context.mounted || !identical(model.rpc, startRpc) || disc == null) {
         return;
       }
-      if (!_pinnedHotBots.contains(id)) {
-        setState(() => _pinnedHotBots.add(id));
-      }
-      await _openDiscussionRoom(context, disc);
+      await _openDiscussionRoom(context, disc, expandBotId: id);
     } catch (error) {
       if (!context.mounted || !identical(model.rpc, startRpc)) return;
       ScaffoldMessenger.of(
@@ -839,6 +843,80 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       ).showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
     } finally {
       _openingBot = false;
+    }
+  }
+
+  Future<void> _showBotActionsSheet(BuildContext context, DiscJson item) async {
+    final bot = _botMetaOf(item);
+    final botId = discText(bot, 'id');
+    if (botId.isEmpty) return;
+    final botName = discText(bot, 'name');
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: PosseColors.of(context).canvas,
+      showDragHandle: true,
+      builder: (sheet) {
+        final c = PosseColors.of(sheet);
+        final l = sheet.l10n;
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 0, 6, 10),
+                  child: Text(
+                    botName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: Fs.title,
+                      fontWeight: Fw.bold,
+                      color: c.text,
+                    ),
+                  ),
+                ),
+                Section(
+                  margin: EdgeInsets.zero,
+                  children: [
+                    RowTile(
+                      compact: true,
+                      chevron: false,
+                      leading: ReiconView(
+                        Reicons.add,
+                        size: Ic.medium,
+                        color: c.accent,
+                      ),
+                      title: Text(l.botsNewParallelChat),
+                      onTap: () => Navigator.of(sheet).pop('new'),
+                    ),
+                    RowTile(
+                      compact: true,
+                      chevron: false,
+                      leading: ReiconView(
+                        Reicons.chat,
+                        size: Ic.medium,
+                        color: c.accent,
+                      ),
+                      title: Text(l.botsMainChat),
+                      onTap: () => Navigator.of(sheet).pop('open'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (!context.mounted) return;
+    if (action == 'new') {
+      await _createBotParallelChat(context, item);
+    } else if (action == 'open') {
+      await _openBotDirect(context, item);
     }
   }
 
@@ -899,16 +977,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             model.error == null &&
             model.supportsChat);
     final showBots = model.hasHomeBots;
+    final botTasksByRole = _botTasksByRole();
+    final hiddenBotTasks = _hiddenBotTaskIdsByWorktree(botTasksByRole);
     final names = model.orderProjects(projects.keys.toList());
     final orderedWorktrees = <WorktreeRow>[
       ?chatRow,
       for (final name in names) ...projects[name]!,
     ];
+    final byStatus = model.settings.homeByStatus;
     final orderedTabs = <String, List<SessionTab>>{
       for (final row in orderedWorktrees)
         row.id: model.orderSessions(
           row.id,
-          model.tabs[row.id] ?? const <SessionTab>[],
+          byStatus
+              ? (model.tabs[row.id] ?? const <SessionTab>[])
+              : _workspaceVisibleTabs(row.id, hiddenBotTasks),
         ),
     };
     final treeIndex = HomeSessionIndex(
@@ -917,7 +1000,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       draftsLabel: l.homeDrafts,
       mainLabel: l.workspaceMain,
     );
-    final byStatus = model.settings.homeByStatus;
     var waiting = 0;
     for (final list in model.tabs.values) {
       waiting += list.where((t) => _stateOf(t) == AgentState.waiting).length;
@@ -1118,6 +1200,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                   context,
                                   chatRow,
                                   treeIndex,
+                                  hiddenBotTasks: hiddenBotTasks,
                                 ),
                               ),
                             ),
@@ -1136,7 +1219,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                     _dragFoldProjects ||
                                     model.isCollapsed(_botsCollapseKey),
                                 foldInstant: _dragFoldProjects,
-                                children: _botsSection(context),
+                                children: _botsSection(
+                                  context,
+                                  botTasksByRole: botTasksByRole,
+                                ),
                               ),
                             ),
                           SliverReorderableList(
@@ -1177,6 +1263,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                 chatRow: chatRow,
                                 names: names,
                                 projects: projects,
+                                botTasksByRole: botTasksByRole,
+                                hiddenBotTasks: hiddenBotTasks,
                               ),
                             ),
                           ),
@@ -1230,8 +1318,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   List<Widget> _draftsSection(
     BuildContext context,
     WorktreeRow? row,
-    HomeSessionIndex treeIndex,
-  ) {
+    HomeSessionIndex treeIndex, {
+    Map<String, Set<String>> hiddenBotTasks = const {},
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final collapsed = _dragFoldProjects || model.isCollapsed(_draftsCollapseKey);
@@ -1248,10 +1337,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       _ProjectHeader(
         name: l.homeDrafts,
         icon: _projectIcon(c, row, fallback: Reicons.edit),
-        count: row?.live ?? 0,
+        count: row == null ? 0 : _workspaceVisibleLiveCount(row, hiddenBotTasks),
         expandable: sessionList != null,
         collapsed: collapsed,
-        state: row == null ? AgentState.none : _projectState([row]),
+        state: row == null
+            ? AgentState.none
+            : _projectState([row], hiddenBotTasks: hiddenBotTasks),
         extraAction: addAction,
         onToggle: () {
           _closeSwipe();
@@ -1270,120 +1361,344 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     ];
   }
 
-  bool _discUnread(DiscJson disc) {
+  DiscJson _botMetaOf(DiscJson item) => discMap(item['bot']).isNotEmpty
+      ? discMap(item['bot'])
+      : discMap(item['role']);
+
+  int _discUnreadCount(DiscJson disc) {
     final key = discText(disc, 'key');
-    if (key.isEmpty) return false;
+    if (key.isEmpty) return 0;
     final read = model.botChatReads[key] ?? 0;
-    return discInt(disc, 'msgSeq') > read;
+    final seq = discInt(disc, 'msgSeq');
+    return seq > read ? seq - read : 0;
   }
 
-  static const _botSplitThreshold = 3;
+  bool _discUnread(DiscJson disc) => _discUnreadCount(disc) > 0;
 
-  ({
-    bool unread,
-    bool waiting,
-    bool working,
-    bool hasChildren,
-    DateTime? latestAt,
-  })
-  _botItemStats(DiscJson item) {
-    var unread = false;
-    var waiting = false;
-    var working = false;
-    DateTime? latestAt;
-    final chats = botChatsOf(item);
-    final groups = <DiscJson>[];
-    for (final g in discList(item['larkGroups'])) {
-      final d = discMap(g['discussion']);
-      if (d.isNotEmpty && discText(d, 'key').isNotEmpty) groups.add(d);
+  bool _isAggregatedBotTaskTab(SessionTab tab, Set<String> liveBotIds) {
+    if (tab.pinned || tab.parked || tab.posse == 'lost') return false;
+    final botId = tab.botId;
+    final taskId = tab.taskId;
+    if (botId == null || botId.isEmpty || taskId == null || taskId.isEmpty) {
+      return false;
     }
-    void accum(DiscJson d) {
-      if (discInt(d, 'questions') > 0) waiting = true;
-      if (discInt(d, 'active') > 0) working = true;
-      if (_discUnread(d)) unread = true;
-      final last = discMap(d['last']);
-      final raw = discText(last, 'createdAt').isNotEmpty
-          ? discText(last, 'createdAt')
-          : discText(d, 'createdAt');
-      final at = DateTime.tryParse(raw);
-      if (at != null && (latestAt == null || at.isAfter(latestAt!))) {
-        latestAt = at;
+    return liveBotIds.contains(botId);
+  }
+
+  /// 按桌面端优先级（手动改名 > 任务标题 > 清洗后的终端标题）解析机器人任务子行标题与定时任务标识。
+  ({String displayTitle, bool isSchedule}) _resolveBotTaskDisplay({
+    String? customName,
+    String? taskTitle,
+    required String rawTitle,
+    String? scheduleId,
+  }) {
+    final custom = customName?.trim() ?? '';
+    final task = taskTitle?.trim() ?? '';
+    final cleanedRaw = cleanTitle(rawTitle).trim();
+    final base = custom.isNotEmpty
+        ? custom
+        : task.isNotEmpty
+        ? task
+        : (cleanedRaw.isNotEmpty ? cleanedRaw : rawTitle.trim());
+    final cleanedBase = cleanTitle(base).trim();
+    final effective = cleanedBase.isNotEmpty ? cleanedBase : base;
+    final cleanedTask = task.isNotEmpty ? cleanTitle(task).trim() : null;
+    final isSched = isScheduleBotTask(
+      scheduleId: scheduleId,
+      taskTitle: cleanedTask,
+      title: effective,
+    );
+    return (
+      displayTitle: isSched ? stripScheduleTitlePrefix(effective) : effective,
+      isSchedule: isSched,
+    );
+  }
+
+  /// 按机器人 ID 汇总应展示在「机器人」卡片子树中的运行中任务终端：
+  /// 以 bot.chat.list 的 tasks 为基础，叠加 model.tabs 的实时状态与增量终端，按创建时间倒序排。
+  Map<String, List<_HomeBotTask>> _botTasksByRole() {
+    if (!model.botChatsMode || model.botChatItems.isEmpty) return const {};
+    final liveBotIds = <String>{};
+    for (final item in model.botChatItems) {
+      final id = discText(_botMetaOf(item), 'id');
+      if (id.isNotEmpty) liveBotIds.add(id);
+    }
+    if (liveBotIds.isEmpty) return const {};
+
+    final worktreeById = <String, WorktreeRow>{
+      for (final w in model.worktrees) w.id: w,
+    };
+    final worktreesFresher =
+        !model.tabsStale &&
+        model.lastWorktreesRefreshedAt != null &&
+        (model.lastBotChatsRefreshedAt == null ||
+            !model.lastWorktreesRefreshedAt!.isBefore(
+              model.lastBotChatsRefreshedAt!,
+            ));
+
+    final liveTabByTerminal = <String, SessionTab>{};
+    for (final list in model.tabs.values) {
+      for (final tab in list) {
+        liveTabByTerminal[tab.terminalId] = tab;
       }
     }
 
-    for (final ch in chats) {
-      accum(ch);
+    final byBot = <String, List<_HomeBotTask>>{};
+    final seenByBot = <String, Set<String>>{};
+
+    void addTask(String botId, _HomeBotTask task) {
+      final seen = seenByBot.putIfAbsent(botId, () => <String>{});
+      if (!seen.add(task.tab.terminalId)) return;
+      (byBot[botId] ??= []).add(task);
     }
-    for (final gd in groups) {
-      accum(gd);
+
+    for (final item in model.botChatItems) {
+      final botId = discText(_botMetaOf(item), 'id');
+      if (botId.isEmpty) continue;
+      for (final raw in botTasksOf(item)) {
+        final termId = discText(raw, 'terminalId');
+        if (termId.isEmpty) continue;
+        final liveTab = liveTabByTerminal[termId];
+        // 若实时列表里该终端已被手动固定或进入休眠/丢失，不再聚合在机器人名下
+        if (liveTab != null &&
+            (liveTab.pinned || liveTab.parked || liveTab.posse == 'lost')) {
+          continue;
+        }
+        final worktreeId = discText(raw, 'worktreeId').isNotEmpty
+            ? discText(raw, 'worktreeId')
+            : (liveTab?.worktreeId ?? discText(raw, 'workspaceId'));
+        // 当工作区/tabs 快照比 bot.chat.list 更新且已确认该工作区不存在此终端时，跳过旧快照幽灵行
+        if (liveTab == null && worktreesFresher && worktreeId.isNotEmpty) {
+          final wtRow = worktreeById[worktreeId];
+          if (wtRow != null &&
+              (wtRow.terminals == 0 || model.tabs.containsKey(worktreeId))) {
+            continue;
+          }
+        }
+        final schedId =
+            liveTab?.scheduleId ??
+            (discText(raw, 'scheduleId').isNotEmpty
+                ? discText(raw, 'scheduleId')
+                : null);
+        final taskTitle =
+            liveTab?.taskTitle ??
+            (discText(raw, 'taskTitle').isNotEmpty
+                ? discText(raw, 'taskTitle')
+                : null);
+        final customName =
+            liveTab?.customName ??
+            (discText(raw, 'customName').isNotEmpty
+                ? discText(raw, 'customName')
+                : null);
+        final createdAt =
+            (liveTab != null && liveTab.createdAt > 0
+                ? DateTime.fromMillisecondsSinceEpoch(liveTab.createdAt)
+                : DateTime.tryParse(discText(raw, 'createdAt'))?.toLocal());
+        final rawTitle = liveTab?.title ?? discText(raw, 'title');
+        final tab =
+            liveTab ??
+            SessionTab(
+              worktreeId: worktreeId,
+              title: rawTitle.isNotEmpty
+                  ? rawTitle
+                  : (discText(raw, 'agent').isNotEmpty
+                        ? discText(raw, 'agent')
+                        : 'shell'),
+              terminalId: termId,
+              customName: customName,
+              agent: discText(raw, 'agent').isNotEmpty
+                  ? discText(raw, 'agent')
+                  : null,
+              state: discText(raw, 'state').isNotEmpty
+                  ? discText(raw, 'state')
+                  : null,
+              sessionId: discText(raw, 'sessionId').isNotEmpty
+                  ? discText(raw, 'sessionId')
+                  : null,
+              taskId: discText(raw, 'taskId').isNotEmpty
+                  ? discText(raw, 'taskId')
+                  : null,
+              taskTitle: taskTitle,
+              botId: botId,
+              scheduleId: schedId,
+              createdAt: createdAt?.millisecondsSinceEpoch ?? 0,
+              transcriptPath: discText(raw, 'transcriptPath').isNotEmpty
+                  ? discText(raw, 'transcriptPath')
+                  : null,
+              toolName: discText(raw, 'toolName').isNotEmpty
+                  ? discText(raw, 'toolName')
+                  : null,
+              prompt: discText(raw, 'prompt').isNotEmpty
+                  ? discText(raw, 'prompt')
+                  : null,
+              posse: discText(raw, 'posseStatus').isNotEmpty
+                  ? discText(raw, 'posseStatus')
+                  : null,
+            );
+        final resolved = _resolveBotTaskDisplay(
+          customName: customName,
+          taskTitle: taskTitle,
+          rawTitle: rawTitle.isNotEmpty ? rawTitle : tab.title,
+          scheduleId: schedId,
+        );
+        addTask(
+          botId,
+          _HomeBotTask(
+            tab: tab,
+            displayTitle: resolved.displayTitle,
+            isSchedule: resolved.isSchedule,
+            createdAt: createdAt,
+          ),
+        );
+      }
+    }
+
+    // 补充实时订阅里刚创建但 bot.chat.list 尚未轮询到的任务终端
+    for (final list in model.tabs.values) {
+      for (final tab in list) {
+        if (!_isAggregatedBotTaskTab(tab, liveBotIds)) continue;
+        final botId = tab.botId!;
+        final resolved = _resolveBotTaskDisplay(
+          customName: tab.customName,
+          taskTitle: tab.taskTitle,
+          rawTitle: tab.title,
+          scheduleId: tab.scheduleId,
+        );
+        final createdAt = tab.createdAt > 0
+            ? DateTime.fromMillisecondsSinceEpoch(tab.createdAt)
+            : null;
+        addTask(
+          botId,
+          _HomeBotTask(
+            tab: tab,
+            displayTitle: resolved.displayTitle,
+            isSchedule: resolved.isSchedule,
+            createdAt: createdAt,
+          ),
+        );
+      }
+    }
+
+    for (final list in byBot.values) {
+      list.sort((a, b) {
+        final ta = a.createdAt;
+        final tb = b.createdAt;
+        if (ta != null && tb != null && !ta.isAtSameMomentAs(tb)) {
+          return tb.compareTo(ta);
+        }
+        if ((ta != null) != (tb != null)) return ta != null ? -1 : 1;
+        return a.tab.terminalId.compareTo(b.tab.terminalId);
+      });
+    }
+    return byBot;
+  }
+
+  Map<String, Set<String>> _hiddenBotTaskIdsByWorktree(
+    Map<String, List<_HomeBotTask>> botTasksByRole,
+  ) {
+    if (botTasksByRole.isEmpty) return const {};
+    final out = <String, Set<String>>{};
+    for (final list in botTasksByRole.values) {
+      for (final task in list) {
+        final wt = task.tab.worktreeId;
+        if (wt.isEmpty) continue;
+        (out[wt] ??= <String>{}).add(task.tab.terminalId);
+      }
+    }
+    return out;
+  }
+
+  List<SessionTab> _workspaceVisibleTabs(
+    String worktreeId,
+    Map<String, Set<String>> hiddenBotTasks,
+  ) {
+    final tabs = model.tabs[worktreeId] ?? const <SessionTab>[];
+    final hidden = hiddenBotTasks[worktreeId];
+    if (hidden == null || hidden.isEmpty || tabs.isEmpty) return tabs;
+    return [
+      for (final t in tabs)
+        if (!hidden.contains(t.terminalId)) t,
+    ];
+  }
+
+  int _workspaceVisibleLiveCount(
+    WorktreeRow row,
+    Map<String, Set<String>> hiddenBotTasks,
+  ) {
+    final hidden = hiddenBotTasks[row.id];
+    if (hidden == null || hidden.isEmpty) return row.live;
+    final liveTabs = model.tabs[row.id];
+    if (liveTabs != null) {
+      var deducted = 0;
+      for (final t in liveTabs) {
+        if (!t.parked && t.posse != 'lost' && hidden.contains(t.terminalId)) {
+          deducted++;
+        }
+      }
+      final rem = row.live - deducted;
+      return rem > 0 ? rem : 0;
+    }
+    final rem = row.live - hidden.length;
+    return rem > 0 ? rem : 0;
+  }
+
+  ({
+    int unread,
+    bool waiting,
+    bool working,
+    bool hasChildren,
+  })
+  _botItemStats(
+    DiscJson item, {
+    required List<DiscJson> chats,
+    required List<DiscJson> groups,
+    required List<_HomeBotTask> tasks,
+  }) {
+    var unread = 0;
+    var waiting = false;
+    var working = false;
+    void accumDisc(DiscJson d) {
+      if (discInt(d, 'questions') + discInt(d, 'requests') > 0) waiting = true;
+      if (discInt(d, 'active') > 0) working = true;
+      unread += _discUnreadCount(d);
+    }
+
+    for (final ch in chats) {
+      accumDisc(ch);
+    }
+    for (final g in groups) {
+      accumDisc(discMap(g['discussion']));
+    }
+    for (final bt in tasks) {
+      switch (_stateOf(bt.tab)) {
+        case AgentState.waiting:
+          waiting = true;
+        case AgentState.unread:
+          unread += 1;
+        case AgentState.working:
+        case AgentState.tasks:
+        case AgentState.starting:
+          working = true;
+        default:
+          break;
+      }
     }
     return (
       unread: unread,
       waiting: waiting,
       working: working,
-      hasChildren: chats.isNotEmpty || groups.isNotEmpty,
-      latestAt: latestAt,
+      hasChildren: chats.isNotEmpty || groups.isNotEmpty || tasks.isNotEmpty,
     );
   }
 
-  /// 对齐桌面端方案 C：不超过 3 个机器人直接平铺；超过 3 个时将有未读/待确认/工作中/手动点开的留在活跃区，
-  /// 全部静默时兜底保留最近活跃的前 3 个，其余收拢至底部折叠抽屉。
-  (List<DiscJson>, List<DiscJson>) _partitionHomeBots(List<DiscJson> items) {
-    if (items.length <= _botSplitThreshold) return (items, const []);
-    final stats = <int, ({bool unread, bool waiting, bool working, bool hasChildren, DateTime? latestAt})>{};
-    final hotIdx = <int>{};
-    for (var i = 0; i < items.length; i++) {
-      final st = _botItemStats(items[i]);
-      stats[i] = st;
-      final bot = discMap(items[i]['bot']).isNotEmpty
-          ? discMap(items[i]['bot'])
-          : discMap(items[i]['role']);
-      final id = discText(bot, 'id');
-      if (st.unread ||
-          st.waiting ||
-          st.working ||
-          (id.isNotEmpty && _pinnedHotBots.contains(id))) {
-        hotIdx.add(i);
-      }
-    }
-    if (hotIdx.isEmpty) {
-      final order = List<int>.generate(items.length, (i) => i);
-      order.sort((a, b) {
-        final sa = stats[a]!;
-        final sb = stats[b]!;
-        if (sa.hasChildren != sb.hasChildren) return sa.hasChildren ? -1 : 1;
-        final ta = sa.latestAt;
-        final tb = sb.latestAt;
-        if (ta != null && tb != null) {
-          final cmp = tb.compareTo(ta);
-          if (cmp != 0) return cmp;
-        } else if (ta != null || tb != null) {
-          return ta != null ? -1 : 1;
-        }
-        return a.compareTo(b);
-      });
-      for (final idx in order.take(_botSplitThreshold)) {
-        hotIdx.add(idx);
-      }
-    }
-    final hot = <DiscJson>[];
-    final standby = <DiscJson>[];
-    for (var i = 0; i < items.length; i++) {
-      if (hotIdx.contains(i)) {
-        hot.add(items[i]);
-      } else {
-        standby.add(items[i]);
-      }
-    }
-    return (hot, standby);
-  }
-
-  AgentState _botsState() {
+  AgentState _botsState(Map<String, List<_HomeBotTask>> botTasksByRole) {
     var hasWorking = false;
     var hasUnread = false;
     bool checkDisc(DiscJson disc) {
       if (disc.isEmpty || discText(disc, 'key').isEmpty) return false;
-      if (discInt(disc, 'questions') > 0) return true;
+      if (discInt(disc, 'questions') + discInt(disc, 'requests') > 0) {
+        return true;
+      }
       if (discInt(disc, 'active') > 0) hasWorking = true;
       if (_discUnread(disc)) hasUnread = true;
       return false;
@@ -1391,11 +1706,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
     if (model.botChatsMode) {
       for (final item in model.botChatItems) {
+        final botId = discText(_botMetaOf(item), 'id');
         for (final ch in botChatsOf(item)) {
           if (checkDisc(ch)) return AgentState.waiting;
         }
         for (final g in discList(item['larkGroups'])) {
           if (checkDisc(discMap(g['discussion']))) return AgentState.waiting;
+        }
+        for (final bt in botTasksByRole[botId] ?? const <_HomeBotTask>[]) {
+          switch (_stateOf(bt.tab)) {
+            case AgentState.waiting:
+              return AgentState.waiting;
+            case AgentState.working:
+            case AgentState.tasks:
+            case AgentState.starting:
+              hasWorking = true;
+            case AgentState.unread:
+              hasUnread = true;
+            default:
+              break;
+          }
         }
       }
       for (final o in model.botOrphanLark) {
@@ -1411,208 +1741,391 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return hasUnread ? AgentState.unread : AgentState.none;
   }
 
-  List<Widget> _botsSection(BuildContext context) {
+  List<Widget> _botsSection(
+    BuildContext context, {
+    required Map<String, List<_HomeBotTask>> botTasksByRole,
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final collapsed = _dragFoldProjects || model.isCollapsed(_botsCollapseKey);
-    final rows = <Widget>[];
-    var count = 0;
     if (model.botChatsMode) {
-      count = model.botChatItems.length + model.botOrphanLark.length;
-      final (hot, standby) = _partitionHomeBots(model.botChatItems);
-      for (final item in hot) {
-        final chats = botChatsOf(item);
-        final bot = discMap(item['bot']).isNotEmpty
-            ? discMap(item['bot'])
-            : discMap(item['role']);
-        final botName = discText(bot, 'name');
-        final primaryKey = botPrimaryChatKey(chats, botName);
-        rows.add(_homeBotRow(context, item, chats: chats));
-        if (chats.length > 1) {
-          for (final ch in chats) {
-            rows.add(
-              _homeBotChatSubRow(
-                context,
-                ch,
-                botName: botName,
-                primaryKey: primaryKey,
-              ),
-            );
-          }
-        }
-        for (final g in discList(item['larkGroups'])) {
-          final d = discMap(g['discussion']);
-          if (d.isNotEmpty && discText(d, 'key').isNotEmpty) {
-            rows.add(_homeBotGroupRow(context, g));
-          }
-        }
-      }
-      if (standby.isNotEmpty) {
-        rows.add(_homeBotStandbyDrawer(context, standby));
-      }
-      for (final o in model.botOrphanLark) {
-        rows.add(_homeLegacyDiscRow(context, o));
-      }
-    } else {
-      final active = model.legacyDiscussions
-          .where((x) => x['status'] != 'archived')
-          .toList();
-      count = active.length;
-      for (final item in active) {
-        rows.add(_homeLegacyDiscRow(context, item));
-      }
+      final count = model.botChatItems.length + model.botOrphanLark.length;
+      final hasItems = count > 0;
+      return [
+        _ProjectHeader(
+          name: l.discTitle,
+          icon: _projectIcon(c, null, fallback: Reicons.bot),
+          count: count,
+          expandable: hasItems,
+          collapsed: collapsed,
+          state: _botsState(botTasksByRole),
+          onToggle: () {
+            _closeSwipe();
+            model.toggleProject(_botsCollapseKey);
+          },
+        ),
+        if (hasItems)
+          _botsTreeBody(context, botTasksByRole: botTasksByRole),
+      ];
     }
+    final active = model.legacyDiscussions
+        .where((x) => x['status'] != 'archived')
+        .toList();
     return [
       _ProjectHeader(
         name: l.discTitle,
         icon: _projectIcon(c, null, fallback: Reicons.bot),
-        count: count,
-        expandable: rows.isNotEmpty,
+        count: active.length,
+        expandable: active.isNotEmpty,
         collapsed: collapsed,
-        state: _botsState(),
+        state: _botsState(botTasksByRole),
         onToggle: () {
           _closeSwipe();
           model.toggleProject(_botsCollapseKey);
         },
       ),
-      ...rows,
+      for (final item in active) _homeLegacyDiscRow(context, item),
     ];
   }
 
-  Widget _homeBotRow(
+  /// 对齐桌面端平铺三列网格：所有机器人直接平铺为可独立折叠子树，不再切「其他机器人」双列抽屉；
+  /// 展开后用左侧竖向 hairline 引导线列出并行 1:1 会话、归属飞书群与运行中任务终端。
+  Widget _botsTreeBody(
+    BuildContext context, {
+    required Map<String, List<_HomeBotTask>> botTasksByRole,
+  }) {
+    final c = PosseColors.of(context);
+    final now = DateTime.now();
+    final hasBots = model.botChatItems.isNotEmpty;
+    final hasOrphans = model.botOrphanLark.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final item in model.botChatItems)
+            _homeBotNode(
+              context,
+              item,
+              tasks:
+                  botTasksByRole[discText(_botMetaOf(item), 'id')] ??
+                  const <_HomeBotTask>[],
+              now: now,
+            ),
+          if (hasBots && hasOrphans)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Divider(height: 1, thickness: 1, color: c.line),
+            ),
+          for (final o in model.botOrphanLark)
+            _homeOrphanLarkRow(context, o, now: now),
+        ],
+      ),
+    );
+  }
+
+  Widget _homeBotNode(
     BuildContext context,
     DiscJson item, {
-    required List<DiscJson> chats,
+    required List<_HomeBotTask> tasks,
+    required DateTime now,
   }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
-    final bot = discMap(item['bot']).isNotEmpty
-        ? discMap(item['bot'])
-        : discMap(item['role']);
+    final bot = _botMetaOf(item);
     final botId = discText(bot, 'id');
-    final multi = chats.length > 1;
-    final dm = chats.isNotEmpty ? chats.first : <String, Object?>{};
-    final hasDm = dm.isNotEmpty;
-    final last = hasDm ? discMap(dm['last']) : <String, Object?>{};
-    final unread = !multi && hasDm && _discUnread(dm);
-    final anyUnread = chats.any(_discUnread);
-    final questions = !multi && hasDm && discInt(dm, 'questions') > 0;
-    final working = !multi && hasDm && discInt(dm, 'active') > 0;
-    final larkDmName = discText(item, 'larkDmAppName');
-    final agentName = discText(bot, 'agent');
-    final body = discText(last, 'body').replaceAll('\n', ' ');
-    final desc = discText(bot, 'description');
-    final preview = multi
-        ? (desc.isNotEmpty ? desc : l.botsChatCount(chats.length))
-        : questions
-        ? l.discWaiting
-        : body.isNotEmpty
-        ? body
-        : desc;
-    final state = multi
-        ? AgentState.none
-        : questions
-        ? AgentState.waiting
-        : working
-        ? AgentState.working
-        : unread
-        ? AgentState.unread
-        : AgentState.none;
-    final rpcCall = model.rpc?.call;
-    final leading = BotAvatar(
-      botId: botId,
-      name: discText(bot, 'name'),
-      avatar: discText(bot, 'avatar'),
-      size: _sessionTile,
-      call: rpcCall,
-      lark: larkDmName.isNotEmpty,
+    final botName = discText(bot, 'name');
+    final chats = botChatsOf(item);
+    final groups = <DiscJson>[
+      for (final g in discList(item['larkGroups']))
+        if (discText(discMap(g['discussion']), 'key').isNotEmpty) g,
+    ];
+    final st = _botItemStats(
+      item,
+      chats: chats,
+      groups: groups,
+      tasks: tasks,
     );
-    final boldName = multi ? anyUnread : unread;
-    final titleWidget = agentName.isEmpty && larkDmName.isNotEmpty
-        ? Row(
-            children: [
-              Flexible(
-                child: Text(
-                  discText(bot, 'name'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontWeight: boldName ? Fw.bold : Fw.medium),
+    final hasChildren = st.hasChildren;
+    final isOpen = hasChildren && botId.isNotEmpty && model.isBotTreeOpen(botId);
+    final hasLark =
+        discText(item, 'larkDmAppId').isNotEmpty ||
+        discText(item, 'larkDmAppName').isNotEmpty ||
+        groups.isNotEmpty;
+    final primaryKey = botPrimaryChatKey(chats, botName);
+    final showFoldedSignals = !isOpen && hasChildren;
+
+    final head = Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(Rd.button),
+      child: InkWell(
+        key: ValueKey('home-bot-row-$botId'),
+        borderRadius: BorderRadius.circular(Rd.button),
+        onTap: () {
+          _closeSwipe();
+          if (hasChildren && botId.isNotEmpty) {
+            model.toggleBotTree(botId);
+          } else {
+            unawaited(_openBotDirect(context, item));
+          }
+        },
+        onLongPress: botId.isEmpty
+            ? null
+            : () {
+                _closeSwipe();
+                unawaited(_showBotActionsSheet(context, item));
+              },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 40),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
+            child: Row(
+              children: [
+                // 固定宽度折叠槽，保证有无子会话的机器人头像严格垂直对齐
+                SizedBox(
+                  width: Ic.small,
+                  height: Ic.small,
+                  child: hasChildren
+                      ? Center(
+                          child: AnimatedRotation(
+                            turns: isOpen ? 0.25 : 0.0,
+                            duration: const Duration(milliseconds: 160),
+                            curve: Curves.easeOutCubic,
+                            child: ReiconView(
+                              Reicons.chevronRight,
+                              size: Ic.inline,
+                              color: c.faint,
+                            ),
+                          ),
+                        )
+                      : null,
                 ),
-              ),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: c.soft(c.sage),
-                  borderRadius: BorderRadius.circular(Rd.small),
+                const SizedBox(width: 8),
+                BotAvatar(
+                  botId: botId,
+                  name: botName,
+                  avatar: discText(bot, 'avatar'),
+                  size: Ic.button,
+                  call: model.rpc?.call,
+                  lark: hasLark,
                 ),
-                child: Text(
-                  l.botLarkDm,
-                  style: TextStyle(fontSize: Fs.tiny, color: c.sage),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    botName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: Fs.body,
+                      fontWeight: showFoldedSignals && st.unread > 0
+                          ? Fw.bold
+                          : Fw.medium,
+                      color: c.text,
+                    ),
+                  ),
                 ),
-              ),
-            ],
-          )
-        : Text(
-            discText(bot, 'name'),
-            style: TextStyle(fontWeight: boldName ? Fw.bold : Fw.medium),
-          );
-    final subtitleWidget = preview.isEmpty
-        ? null
-        : Text(
-            preview,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: questions ? c.honey : null),
-          );
-    final newBtn = botId.isEmpty
-        ? null
-        : IconButton(
-            key: ValueKey('home-bot-new-$botId'),
-            tooltip: l.botsNewParallelChat,
-            padding: const EdgeInsets.all(6),
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-            style: IconButton.styleFrom(
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                if (showFoldedSignals) ...[
+                  if (st.waiting) ...[
+                    const SizedBox(width: 6),
+                    const StatusHex(state: AgentState.waiting, size: Ic.inline),
+                  ] else if (st.working) ...[
+                    const SizedBox(width: 6),
+                    const StatusHex(state: AgentState.working, size: Ic.inline),
+                  ],
+                  if (st.unread > 0) ...[
+                    const SizedBox(width: 6),
+                    _botUnreadCountText(c, st.unread),
+                  ],
+                ],
+                if (botId.isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    key: ValueKey('home-bot-new-$botId'),
+                    tooltip: l.botsNewParallelChat,
+                    padding: const EdgeInsets.all(6),
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
+                    style: IconButton.styleFrom(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      _closeSwipe();
+                      unawaited(_createBotParallelChat(context, item));
+                    },
+                    icon: ReiconView(
+                      Reicons.add,
+                      size: Ic.small,
+                      color: c.muted,
+                    ),
+                  ),
+                ],
+              ],
             ),
-            onPressed: () => unawaited(_createBotParallelChat(context, item)),
-            icon: ReiconView(Reicons.add, size: Ic.small, color: c.muted),
-          );
-    final trailingWidget = state == AgentState.none
-        ? newBtn
-        : Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _botStateTrailing(context, state),
-              if (newBtn != null) ...[const SizedBox(width: 2), newBtn],
-            ],
-          );
-    return RowTile(
-      indent: _dividerInset - 14,
-      highlight: false,
-      chevron: false,
-      leading: leading,
-      title: titleWidget,
-      subtitle: subtitleWidget,
-      trailing: trailingWidget,
-      onTap: () => unawaited(_openBotDirect(context, item)),
+          ),
+        ),
+      ),
+    );
+
+    return Column(
+      key: ValueKey('home-bot-node-$botId'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        head,
+        if (hasChildren)
+          Fold(
+            open: isOpen,
+            child: Container(
+              // 引导线左边缘落在父行折叠槽中线（8 + 16/2 = 16）
+              margin: const EdgeInsets.fromLTRB(16, 2, 0, 4),
+              padding: const EdgeInsets.only(left: 6),
+              decoration: BoxDecoration(
+                border: Border(left: BorderSide(color: c.line)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final ch in chats)
+                    _homeBotChatSubRow(
+                      context,
+                      ch,
+                      botId: botId,
+                      botName: botName,
+                      primaryKey: primaryKey,
+                      now: now,
+                    ),
+                  for (final g in groups)
+                    _homeBotGroupRow(context, g, botId: botId, now: now),
+                  for (final bt in tasks)
+                    _homeBotTaskSubRow(context, bt, now: now),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _botUnreadCountText(PosseColors c, int count) => Text(
+    '$count',
+    maxLines: 1,
+    style: TextStyle(
+      fontSize: Fs.small,
+      fontWeight: Fw.medium,
+      color: c.muted,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    ),
+  );
+
+  /// 侧栏会话子行尾部信号（对齐桌面端 discRowStatusTail）：
+  /// 待确认/工作中优先展示状态灯；静止态有未读时仅显示未读数，避免与相对时间粘连；全已读时显示相对耗时。
+  Widget? _botDiscSubRowTail(
+    BuildContext context,
+    DiscJson disc, {
+    required DateTime now,
+  }) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final unread = _discUnreadCount(disc);
+    final waiting = discInt(disc, 'questions') + discInt(disc, 'requests') > 0;
+    final working = discInt(disc, 'active') > 0;
+    final statusGlyph = waiting
+        ? const StatusHex(state: AgentState.waiting, size: Ic.inline)
+        : working
+        ? const StatusHex(state: AgentState.working, size: Ic.inline)
+        : null;
+    if (statusGlyph != null || unread > 0) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ?statusGlyph,
+          if (statusGlyph != null && unread > 0) const SizedBox(width: 6),
+          if (unread > 0) _botUnreadCountText(c, unread),
+        ],
+      );
+    }
+    final at = discSummaryTime(disc);
+    if (at == null) return null;
+    return Text(
+      agoText(l, at, now),
+      maxLines: 1,
+      style: TextStyle(
+        fontSize: Fs.small,
+        color: c.faint,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
+  }
+
+  Widget _homeBotSubRowShell(
+    BuildContext context, {
+    Key? key,
+    required Widget icon,
+    required String title,
+    bool bold = false,
+    Widget? trailing,
+    required VoidCallback onTap,
+    VoidCallback? onLongPress,
+  }) {
+    final c = PosseColors.of(context);
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(Rd.button),
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(Rd.button),
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 40),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: Ic.medium,
+                  height: Ic.medium,
+                  child: Center(child: icon),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: Fs.small,
+                      fontWeight: bold ? Fw.bold : Fw.medium,
+                      color: c.text,
+                    ),
+                  ),
+                ),
+                if (trailing != null) ...[
+                  const SizedBox(width: 8),
+                  trailing,
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
   Widget _homeBotChatSubRow(
     BuildContext context,
     DiscJson chat, {
+    required String botId,
     required String botName,
     required String primaryKey,
+    required DateTime now,
   }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
-    final last = discMap(chat['last']);
+    final key = discText(chat, 'key');
     final unread = _discUnread(chat);
-    final questions = discInt(chat, 'questions') > 0;
-    final working = discInt(chat, 'active') > 0;
-    final body = discText(last, 'body').replaceAll('\n', ' ');
-    final preview = questions ? l.discWaiting : body;
+    final isLark = chat['lark'] == true;
     final title = botChatDisplayTitle(
       chat,
       botName: botName,
@@ -1620,276 +2133,173 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       mainLabel: l.botsMainChat,
       untitledLabel: l.botsUntitledChat,
     );
-    final state = questions
-        ? AgentState.waiting
-        : working
-        ? AgentState.working
-        : unread
-        ? AgentState.unread
-        : AgentState.none;
-    return RowTile(
-      indent: _dividerInset,
-      highlight: false,
-      title: Text(
-        title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: Fs.small,
-          fontWeight: unread ? Fw.bold : Fw.medium,
-        ),
-      ),
-      subtitle: preview.isNotEmpty
-          ? Text(
-              preview,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: questions ? c.honey : null),
-            )
-          : null,
-      trailing: state == AgentState.none
-          ? null
-          : _botStateTrailing(context, state),
-      onTap: () => unawaited(_openDiscussionRoom(context, chat)),
-    );
-  }
-
-  Widget _homeBotStandbyDrawer(BuildContext context, List<DiscJson> standby) {
-    final c = PosseColors.of(context);
-    final l = context.l10n;
-    final previewCount = standby.length > 4 ? 4 : standby.length;
-    const avatarSize = 20.0;
-    const step = 13.0;
-    final stackWidth = previewCount == 0
-        ? 0.0
-        : avatarSize + (previewCount - 1) * step;
-
-    Widget miniAvatar(DiscJson item) {
-      final bot = discMap(item['bot']).isNotEmpty
-          ? discMap(item['bot'])
-          : discMap(item['role']);
-      final rpcCall = model.rpc?.call;
-      return Container(
-        width: avatarSize,
-        height: avatarSize,
-        decoration: BoxDecoration(
-          color: c.card,
-          shape: BoxShape.circle,
-          border: Border.all(color: c.card, width: 1.5),
-        ),
-        child: BotAvatar(
-          botId: discText(bot, 'id'),
-          name: discText(bot, 'name'),
-          avatar: discText(bot, 'avatar'),
-          size: avatarSize - 3,
-          call: rpcCall,
-        ),
-      );
-    }
-
-    Widget standbyCard(DiscJson item) {
-      final bot = discMap(item['bot']).isNotEmpty
-          ? discMap(item['bot'])
-          : discMap(item['role']);
-      final botId = discText(bot, 'id');
-      final chats = botChatsOf(item);
-      final desc = discText(bot, 'description');
-      final sub = chats.isNotEmpty
-          ? l.botsChatCount(chats.length)
-          : desc;
-      final rpcCall = model.rpc?.call;
-      return Expanded(
-        child: Material(
-          key: ValueKey('home-bot-standby-$botId'),
-          color: c.wash,
-          borderRadius: BorderRadius.circular(Rd.button),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(Rd.button),
-            onTap: () =>
-                unawaited(_openBotDirect(context, item, pinHot: true)),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(Rd.button),
-                border: Border.all(color: c.line, width: 0.5),
-              ),
-              child: Row(
-                children: [
-                  BotAvatar(
-                    botId: botId,
-                    name: discText(bot, 'name'),
-                    avatar: discText(bot, 'avatar'),
-                    size: Ic.medium,
-                    call: rpcCall,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          discText(bot, 'name'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: Fs.small,
-                            fontWeight: Fw.medium,
-                            color: c.text,
-                          ),
-                        ),
-                        if (sub.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            sub,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: Fs.tiny,
-                              color: c.muted,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Material(
-            key: const ValueKey('home-bots-drawer'),
-            color: c.wash,
-            borderRadius: BorderRadius.circular(Rd.button),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(Rd.button),
-              onTap: () =>
-                  setState(() => _botDrawerExpanded = !_botDrawerExpanded),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(Rd.button),
-                  border: Border.all(color: c.line, width: 0.5),
-                ),
-                child: Row(
-                  children: [
-                    if (previewCount > 0) ...[
-                      SizedBox(
-                        width: stackWidth,
-                        height: avatarSize,
-                        child: Stack(
-                          children: [
-                            for (var i = 0; i < previewCount; i++)
-                              Positioned(
-                                left: i * step,
-                                child: miniAvatar(standby[i]),
-                              ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: Text(
-                        l.botsOtherDrawer(standby.length),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: Fs.small,
-                          color: c.muted,
-                        ),
-                      ),
-                    ),
-                    ReiconView(
-                      _botDrawerExpanded
-                          ? Reicons.chevronDown
-                          : Reicons.chevronRight,
-                      size: Ic.small,
-                      color: c.faint,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (_botDrawerExpanded) ...[
-            const SizedBox(height: 8),
-            for (var i = 0; i < standby.length; i += 2) ...[
-              if (i > 0) const SizedBox(height: 6),
-              Row(
-                children: [
-                  standbyCard(standby[i]),
-                  const SizedBox(width: 6),
-                  if (i + 1 < standby.length)
-                    standbyCard(standby[i + 1])
-                  else
-                    const Expanded(child: SizedBox()),
-                ],
-              ),
-            ],
-          ],
-        ],
+    return _homeBotSubRowShell(
+      context,
+      key: ValueKey('home-bot-chat-$key'),
+      icon: isLark
+          ? LarkIcon(size: Ic.inline, semanticsLabel: l.botLarkDm)
+          : ReiconView(Reicons.chat, size: Ic.inline, color: c.accent),
+      title: title,
+      bold: unread,
+      trailing: _botDiscSubRowTail(context, chat, now: now),
+      onTap: () => unawaited(
+        _openDiscussionRoom(context, chat, expandBotId: botId),
       ),
     );
   }
 
-  Widget _homeBotGroupRow(BuildContext context, DiscJson grp) {
-    final c = PosseColors.of(context);
+  Widget _homeBotGroupRow(
+    BuildContext context,
+    DiscJson grp, {
+    required String botId,
+    required DateTime now,
+  }) {
     final l = context.l10n;
     final disc = discMap(grp['discussion']);
-    final last = discMap(disc['last']);
+    final key = discText(disc, 'key');
     final unread = _discUnread(disc);
-    final questions = discInt(disc, 'questions') > 0;
-    final body = discText(last, 'body').replaceAll('\n', ' ');
-    final state = questions
-        ? AgentState.waiting
-        : unread
-        ? AgentState.unread
-        : AgentState.none;
-    return RowTile(
-      indent: _dividerInset,
-      highlight: false,
-      title: Row(
-        children: [
-          LarkIcon(size: Ic.inline, semanticsLabel: l.botLarkGroup),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              discText(grp, 'chatName'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: Fs.small,
-                fontWeight: unread ? Fw.bold : Fw.medium,
-              ),
+    final chatName = discText(grp, 'chatName').trim();
+    final title = chatName.isNotEmpty ? chatName : discText(disc, 'title');
+    final isP2p = discText(disc, 'larkChatType') == 'p2p';
+    return _homeBotSubRowShell(
+      context,
+      key: ValueKey(
+        'home-bot-group-${discText(grp, 'botId')}-${discText(grp, 'chatId')}-$key',
+      ),
+      icon: LarkIcon(
+        size: Ic.inline,
+        semanticsLabel: isP2p ? l.botLarkDm : l.botLarkGroup,
+      ),
+      title: title,
+      bold: unread,
+      trailing: _botDiscSubRowTail(context, disc, now: now),
+      onTap: () => unawaited(
+        _openDiscussionRoom(context, disc, expandBotId: botId),
+      ),
+    );
+  }
+
+  Widget _homeBotTaskSubRow(
+    BuildContext context,
+    _HomeBotTask task, {
+    required DateTime now,
+  }) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final state = _stateOf(task.tab);
+    final activeState = switch (state) {
+      AgentState.waiting ||
+      AgentState.unread ||
+      AgentState.working ||
+      AgentState.tasks ||
+      AgentState.starting => state,
+      _ => null,
+    };
+    final trailing = activeState != null
+        ? StatusHex(state: activeState, size: Ic.inline)
+        : (task.createdAt != null
+              ? Text(
+                  agoText(l, task.createdAt!, now),
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: Fs.small,
+                    color: c.faint,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                )
+              : null);
+    return _homeBotSubRowShell(
+      context,
+      key: ValueKey('home-bot-task-${task.tab.terminalId}'),
+      icon: ReiconView(
+        task.isSchedule ? Reicons.clock : Reicons.terminal,
+        size: Ic.inline,
+        color: c.accent,
+      ),
+      title: task.displayTitle,
+      bold: state == AgentState.unread || state == AgentState.waiting,
+      trailing: trailing,
+      onTap: () {
+        _closeSwipe();
+        openSession(context, model, task.tab);
+      },
+      onLongPress: () {
+        _closeSwipe();
+        unawaited(_openSessionMoreFromRow(context, task.tab));
+      },
+    );
+  }
+
+  /// 未归属具体机器人的独立飞书群：左侧占位与机器人行折叠槽同宽，图标列与上方头像严格垂直对齐。
+  Widget _homeOrphanLarkRow(
+    BuildContext context,
+    DiscJson disc, {
+    required DateTime now,
+  }) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final key = discText(disc, 'key');
+    final unread = _discUnread(disc);
+    final isLark = disc['lark'] == true;
+    final isP2p = discText(disc, 'larkChatType') == 'p2p';
+    final chatName = discText(disc, 'larkChatName').trim();
+    final title = chatName.isNotEmpty ? chatName : discText(disc, 'title');
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(Rd.button),
+      child: InkWell(
+        key: ValueKey('home-bot-orphan-$key'),
+        borderRadius: BorderRadius.circular(Rd.button),
+        onTap: () => unawaited(_openDiscussionRoom(context, disc)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 40),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
+            child: Row(
+              children: [
+                const SizedBox(width: Ic.small, height: Ic.small),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: Ic.button,
+                  height: Ic.button,
+                  child: Center(
+                    child: isLark
+                        ? LarkIcon(
+                            size: Ic.small,
+                            semanticsLabel: isP2p
+                                ? l.botLarkDm
+                                : l.botLarkGroup,
+                          )
+                        : ReiconView(
+                            Reicons.bot,
+                            size: Ic.small,
+                            color: c.accent,
+                          ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: Fs.body,
+                      fontWeight: unread ? Fw.bold : Fw.medium,
+                      color: c.text,
+                    ),
+                  ),
+                ),
+                if (_botDiscSubRowTail(context, disc, now: now)
+                    case final tail?) ...[
+                  const SizedBox(width: 8),
+                  tail,
+                ],
+              ],
             ),
           ),
-        ],
+        ),
       ),
-      subtitle: questions || body.isNotEmpty
-          ? Text(
-              questions ? l.discWaiting : body,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: questions ? c.honey : null),
-            )
-          : null,
-      trailing: state == AgentState.none
-          ? null
-          : _botStateTrailing(context, state),
-      onTap: () => unawaited(_openDiscussionRoom(context, disc)),
     );
   }
 
@@ -1970,6 +2380,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     required WorktreeRow? chatRow,
     required List<String> names,
     required Map<String, List<WorktreeRow>> projects,
+    required Map<String, List<_HomeBotTask>> botTasksByRole,
+    required Map<String, Set<String>> hiddenBotTasks,
   }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
@@ -1987,6 +2399,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           chatRow: chatRow,
           names: names,
           projects: projects,
+          botTasksByRole: botTasksByRole,
+          hiddenBotTasks: hiddenBotTasks,
           onReady: onReady,
         ),
         onCancelPrepare: _releaseProjectDrag,
@@ -2004,10 +2418,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             name: displayTitle,
             icon: _projectIcon(c, row),
             subtitle: model.settings.projectMetaHidden ? null : _where(c, row),
-            count: row.live,
+            count: _workspaceVisibleLiveCount(row, hiddenBotTasks),
             expandable: sessionList != null,
             collapsed: collapsed,
-            state: _projectState(rows),
+            state: _projectState(rows, hiddenBotTasks: hiddenBotTasks),
             extraAction: _newSessionButton(
               context,
               key: ValueKey('new-session-${row.id}'),
@@ -2040,10 +2454,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           subtitle: model.settings.projectMetaHidden || main.isChat
               ? null
               : Text(tildePath(main.path), style: mono(Fs.small, color: c.muted)),
-          count: rows.fold(0, (n, r) => n + r.live),
+          count: rows.fold(
+            0,
+            (n, r) => n + _workspaceVisibleLiveCount(r, hiddenBotTasks),
+          ),
           expandable: true,
           collapsed: collapsed,
-          state: _projectState(rows),
+          state: _projectState(rows, hiddenBotTasks: hiddenBotTasks),
           extraAction: _newSessionButton(
             context,
             key: ValueKey('new-session-project-$name'),
@@ -2060,7 +2477,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           },
         ),
       ),
-      for (final row in rows) _workspace(context, row, treeIndex),
+      for (final row in rows)
+        _workspace(context, row, treeIndex, hiddenBotTasks: hiddenBotTasks),
     ];
   }
 
@@ -2135,8 +2553,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   Widget _workspace(
     BuildContext context,
     WorktreeRow row,
-    HomeSessionIndex treeIndex,
-  ) {
+    HomeSessionIndex treeIndex, {
+    Map<String, Set<String>> hiddenBotTasks = const {},
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final title = row.isMain ? l.workspaceMain : row.name;
@@ -2172,10 +2591,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           subtitle: branch.isEmpty
               ? null
               : Text(branch, style: mono(Fs.small, color: c.muted)),
-          count: row.live,
+          count: _workspaceVisibleLiveCount(row, hiddenBotTasks),
           expandable: sessionList != null,
           collapsed: collapsed,
-          state: _projectState([row]),
+          state: _projectState([row], hiddenBotTasks: hiddenBotTasks),
           extraAction: _newSessionButton(
             context,
             key: ValueKey('new-session-${row.id}'),
@@ -2202,7 +2621,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 
   /// 项目里最需要注意的会话状态。收起时显示在项目行上，待处理不会被藏起来。
-  AgentState _projectState(List<WorktreeRow> rows) {
+  AgentState _projectState(
+    List<WorktreeRow> rows, {
+    Map<String, Set<String>> hiddenBotTasks = const {},
+  }) {
     var best = AgentState.none;
     // 照桌面 statusRank：待处理最要紧，其次是完成了还没看
     int rank(AgentState s) => switch (s) {
@@ -2215,7 +2637,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       _ => 0,
     };
     for (final row in rows) {
-      for (final tab in model.tabs[row.id] ?? const <SessionTab>[]) {
+      for (final tab in _workspaceVisibleTabs(row.id, hiddenBotTasks)) {
         final state = _stateOf(tab);
         if (rank(state) > rank(best)) best = state;
       }
@@ -4308,4 +4730,19 @@ List<String> updateRunOrder(
     out.insert(out.lastIndexWhere((x) => rank(x) >= r) + 1, id);
   }
   return out;
+}
+
+/// 聚合到首页「机器人」子树下展示的运行中任务终端。
+class _HomeBotTask {
+  const _HomeBotTask({
+    required this.tab,
+    required this.displayTitle,
+    required this.isSchedule,
+    this.createdAt,
+  });
+
+  final SessionTab tab;
+  final String displayTitle;
+  final bool isSchedule;
+  final DateTime? createdAt;
 }

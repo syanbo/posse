@@ -144,8 +144,13 @@ type Terminal struct {
 	Coordinator string
 	// TaskID 是该终端当前关联的任务 ID（与桌面 taskByWorker 同源），非任务 worker 为空。
 	TaskID string
+	// TaskTitle 是该终端当前关联任务的标题（用于机器人子树保持 手动改名 > 任务标题 > 终端标题 优先级）。
+	TaskTitle string
 	// DiscussionID 是该终端归属的机器人/讨论会话键；未固定（!Pinned）的后台 worker 不在项目工作区列表中重复露出。
 	DiscussionID string
+	// BotID 是以全局机器人启动的终端归属机器人 ID；ScheduleID 是该终端当前关联任务所属的定时任务 ID。
+	BotID      string
+	ScheduleID string
 }
 
 // regularMobileTerminals 过滤掉未手动固定的机器人/讨论后台 worker 终端（与桌面端 splitWorkspaceSessions 同口径）。
@@ -431,6 +436,18 @@ func (s *Server) sessionTabs(st State, w Workspace) map[string]any {
 		if t.TaskID != "" {
 			tab["taskId"] = t.TaskID
 		}
+		if t.TaskTitle != "" {
+			tab["taskTitle"] = t.TaskTitle
+		}
+		if t.BotID != "" {
+			tab["botId"] = t.BotID
+		}
+		if t.ScheduleID != "" {
+			tab["scheduleId"] = t.ScheduleID
+		}
+		if !t.CreatedAt.IsZero() {
+			tab["createdAt"] = ms(t.CreatedAt)
+		}
 		if t.Lark {
 			tab["lark"] = true
 		}
@@ -493,7 +510,7 @@ func tabsKey(w Workspace) []string {
 		if t.Lark {
 			flags += "L"
 		}
-		out = append(out, t.ID+"\x00"+t.Agent+"\x00"+tabTitle(t)+"\x00"+t.CustomName+"\x00"+state+"\x00"+posseStatus(t)+"\x00"+flags+"\x00"+t.SessionID+"\x00"+t.ToolName+"\x00"+t.Prompt+"\x00"+t.Coordinator+"\x00"+t.TaskID)
+		out = append(out, t.ID+"\x00"+t.Agent+"\x00"+tabTitle(t)+"\x00"+t.CustomName+"\x00"+state+"\x00"+posseStatus(t)+"\x00"+flags+"\x00"+t.SessionID+"\x00"+t.ToolName+"\x00"+t.Prompt+"\x00"+t.Coordinator+"\x00"+t.TaskID+"\x00"+t.TaskTitle+"\x00"+t.BotID+"\x00"+t.ScheduleID)
 	}
 	return out
 }

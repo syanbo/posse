@@ -223,4 +223,17 @@ func TestSessionTabsSessionIDCustomNameAndTaskID(t *testing.T) {
 	if res3["tabs"].([]map[string]any)[0]["taskId"] != "k_12345" {
 		t.Fatalf("taskId not emitted: %+v", res3["tabs"])
 	}
+
+	w.Terminals[0].BotID = "bot_1"
+	w.Terminals[0].ScheduleID = "sc_1"
+	w.Terminals[0].TaskTitle = "[Schedule] Nightly"
+	res4 := srv.sessionTabs(State{}, w)
+	v4 := res4["snapshotVersion"].(int)
+	if v4 == v3 {
+		t.Fatalf("snapshotVersion did not change on botId/scheduleId/taskTitle set: v3=%d v4=%d", v3, v4)
+	}
+	tab4 := res4["tabs"].([]map[string]any)[0]
+	if tab4["botId"] != "bot_1" || tab4["scheduleId"] != "sc_1" || tab4["taskTitle"] != "[Schedule] Nightly" {
+		t.Fatalf("botId/scheduleId/taskTitle not emitted: %+v", tab4)
+	}
 }

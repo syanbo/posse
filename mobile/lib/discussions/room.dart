@@ -1413,20 +1413,31 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                   leading: ReiconView(
                     Reicons.folder,
                     size: Ic.medium,
-                    color: w.workspaceId == curWsId ? c.accent : c.muted,
+                    color: (w.id == curWsId || w.workspaceId == curWsId)
+                        ? c.accent
+                        : c.muted,
                   ),
                   title: Text(worktreeLabel(w, l)),
-                  trailing: w.workspaceId == curWsId
-                      ? ReiconView(Reicons.check, size: Ic.small, color: c.accent)
+                  trailing: (w.id == curWsId || w.workspaceId == curWsId)
+                      ? ReiconView(
+                          Reicons.check,
+                          size: Ic.small,
+                          color: c.accent,
+                        )
                       : null,
-                  onTap: () => Navigator.of(sheetCtx).pop(w.workspaceId),
+                  onTap: () => Navigator.of(sheetCtx).pop(w.id),
                 ),
             ],
           ),
         );
       },
     );
-    if (picked == null || picked.isEmpty || picked == curWsId) return;
+    if (picked == null || picked.isEmpty) return;
+    final pickedRow = worktrees.where((w) => w.id == picked).firstOrNull;
+    if (picked == curWsId ||
+        (pickedRow != null && pickedRow.workspaceId == curWsId)) {
+      return;
+    }
     try {
       final res = await widget.api.callRpc('bot.chat.workspace', {
         'discussion': widget.room,

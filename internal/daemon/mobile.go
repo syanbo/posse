@@ -237,6 +237,18 @@ func (h mobileHost) State() mobile.State {
 		}
 	}
 	workerTitles, workerCoords, workerTasks, _ := d.store.WorkerTaskMeta(termIDs)
+	var schedByTask map[string]string
+	if len(workerTasks) > 0 {
+		taskIDs := make([]string, 0, len(workerTasks))
+		for _, tid := range workerTasks {
+			if tid != "" {
+				taskIDs = append(taskIDs, tid)
+			}
+		}
+		if len(taskIDs) > 0 {
+			schedByTask, _ = d.store.ScheduleIDsByTasks(taskIDs)
+		}
+	}
 	discMeta := d.discussionTerminals()
 	larkIDs := d.larkTerminalIDs()
 	// 和桌面侧栏一样：有进行中的任务、又阻塞在 posse task wait 上或停着，是在等派出去的任务
@@ -288,7 +300,10 @@ func (h mobileHost) State() mobile.State {
 				Lark:         larkIDs[s.ID],
 				Coordinator:  workerCoords[s.ID],
 				TaskID:       workerTasks[s.ID],
+				TaskTitle:    workerTitles[s.ID],
 				DiscussionID: discMeta[s.ID].DiscussionID,
+				BotID:        s.BotID,
+				ScheduleID:   schedByTask[workerTasks[s.ID]],
 			}
 			// 与桌面 terminalInfoWithMeta 对齐：仅在终端仍运行 agent 时透出状态与会话 ID，
 			// 避免 agent 退出回普通 shell 后继续暴露上一轮的残留 SessionID。

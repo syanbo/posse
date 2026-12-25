@@ -1,13 +1,16 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/history"
 	"posse/internal/lark"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -26,7 +29,28 @@ type roleChatGroupItem struct {
 	Discussion    *store.DiscussionSummary `json:"discussion,omitempty"`
 }
 
-// roleChatItem 汇总单个机器人的多条并行 1:1 直聊、飞书单聊绑定与名下飞书同事群分身。
+// roleChatTaskItem 描述聚合到某个机器人名下展示的运行中任务终端（供移动端与桌面端对齐展示与直达）。
+type roleChatTaskItem struct {
+	TerminalID     string    `json:"terminalId"`
+	WorkspaceID    string    `json:"workspaceId"`
+	WorktreeID     string    `json:"worktreeId"`
+	WorkspaceName  string    `json:"workspaceName,omitempty"`
+	Title          string    `json:"title"`
+	CustomName     string    `json:"customName,omitempty"`
+	TaskTitle      string    `json:"taskTitle,omitempty"`
+	TaskID         string    `json:"taskId"`
+	ScheduleID     string    `json:"scheduleId,omitempty"`
+	Agent          string    `json:"agent,omitempty"`
+	PosseStatus    string    `json:"posseStatus,omitempty"`
+	State          string    `json:"state,omitempty"`
+	SessionID      string    `json:"sessionId,omitempty"`
+	TranscriptPath string    `json:"transcriptPath,omitempty"`
+	ToolName       string    `json:"toolName,omitempty"`
+	Prompt         string    `json:"prompt,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+// roleChatItem 汇总单个机器人的多条并行 1:1 直聊、飞书单聊绑定、名下飞书同事群分身与运行中任务终端。
 type roleChatItem struct {
 	Bot           store.Bot                 `json:"bot"`
 	DirectChat    *store.DiscussionSummary  `json:"directChat,omitempty"`
@@ -34,6 +58,7 @@ type roleChatItem struct {
 	LarkDMAppID   string                    `json:"larkDmAppId,omitempty"`
 	LarkDMAppName string                    `json:"larkDmAppName,omitempty"`
 	LarkGroups    []roleChatGroupItem       `json:"larkGroups,omitempty"`
+	Tasks         []roleChatTaskItem        `json:"tasks,omitempty"`
 }
 
 // roleChatList 返回全量机器人的 1:1 直聊与飞书会话视图（供桌面侧栏与移动端共用）。
@@ -79,10 +104,18 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 		}
 	}
 
+	tasksByRole := d.roleChatTasksByBot(ctx, roles)
+	liveBots := make(map[string]bool, len(roles))
+	itemIdxByRole := make(map[string]int, len(roles))
+	for i, r := range roles {
+		liveBots[r.ID] = true
+		itemIdxByRole[r.ID] = i
+	}
+
 	usedDisc := map[string]bool{}
 	items := make([]roleChatItem, 0, len(roles))
 	for _, r := range roles {
-		it := roleChatItem{Bot: r}
+		it := roleChatItem{Bot: r, Tasks: tasksByRole[r.ID]}
 		if list := chatsByRole[r.ID]; len(list) > 0 {
 			it.Chats = append([]store.DiscussionSummary(nil), list...)
 			cp := list[0]
@@ -108,7 +141,7 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 			}
 			for _, ch := range app.Chats {
 				effBotID := ch.TargetBotID
-				if effBotID == "" {
+				if effBotID == "" && !app.IsUserMode() {
 					effBotID = app.TargetBotID
 				}
 				if effBotID != r.ID {
@@ -124,12 +157,12 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 					TriggerPolicy: eff.TriggerPolicy,
 					NoMention:     noMention,
 				}
-				if s, ok := byLarkChat[app.ID+"\x00"+ch.ChatID]; ok {
+				if s, ok := byLarkChat[app.ID+"\x00"+ch.ChatID]; ok && !usedDisc[s.Key] {
 					cp := s
 					grp.Discussion = &cp
 					usedDisc[s.Key] = true
 				} else if ch.DiscussionKey != "" {
-					if s, ok := byKey[ch.DiscussionKey]; ok {
+					if s, ok := byKey[ch.DiscussionKey]; ok && !usedDisc[s.Key] {
 						cp := s
 						grp.Discussion = &cp
 						usedDisc[s.Key] = true
@@ -138,38 +171,6 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 				it.LarkGroups = append(it.LarkGroups, grp)
 			}
 		}
-		// 补充：若该机器人已通过飞书同事群收到消息（未在 Chats 显式列出的动态群绑定），也归到名下不丢失
-		for _, s := range summaries {
-			if s.Status != store.DiscussionActive || s.Mirror || !s.Lark || s.LarkChatType != "group" || usedDisc[s.Key] {
-				continue
-			}
-			belongs := false
-			for _, mb := range s.MemberList {
-				if mb.BotID == r.ID {
-					belongs = true
-					break
-				}
-			}
-			if !belongs {
-				continue
-			}
-			appName := s.LarkBotID
-			for _, app := range cfg.Bots {
-				if app.ID == s.LarkBotID {
-					appName = cmpOr(app.Name, app.Profile)
-					break
-				}
-			}
-			cp := s
-			it.LarkGroups = append(it.LarkGroups, roleChatGroupItem{
-				BotID:      s.LarkBotID,
-				BotName:    appName,
-				ChatID:     s.LarkChatID,
-				ChatName:   cmpOr(resolveLarkGroupChatName(cfg, d.larkGateway(), s.LarkBotID, s.LarkChatID), cmpOr(s.Title, s.LarkChatID)),
-				Discussion: &cp,
-			})
-			usedDisc[s.Key] = true
-		}
 		// 将主聊天置顶为第一位，其余并行会话保持原有最近活跃倒序
 		if len(it.Chats) > 0 {
 			it.Chats = orderBotChatSummariesPrimaryFirst(it.Chats, r.Name)
@@ -177,6 +178,41 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 			it.DirectChat = &cp
 		}
 		items = append(items, it)
+	}
+
+	// 统一按与桌面端 larkSessionOwnerBotID 同构的归属规则归拢所有剩余活跃飞书会话（含仅配应用默认 TargetBotID 的动态群及非主人 p2p 单聊）
+	for _, s := range summaries {
+		if s.Status != store.DiscussionActive || s.Mirror || !s.Lark || usedDisc[s.Key] {
+			continue
+		}
+		ownerID := roleChatLarkOwnerBotID(cfg, liveBots, s)
+		if ownerID == "" {
+			continue
+		}
+		idx, ok := itemIdxByRole[ownerID]
+		if !ok {
+			continue
+		}
+		appName := s.LarkBotID
+		for _, app := range cfg.Bots {
+			if app.ID == s.LarkBotID {
+				appName = cmpOr(app.Name, app.Profile)
+				break
+			}
+		}
+		chatName := cmpOr(s.Title, s.LarkChatID)
+		if s.LarkChatType != "p2p" {
+			chatName = cmpOr(resolveLarkGroupChatName(cfg, d.larkGateway(), s.LarkBotID, s.LarkChatID), chatName)
+		}
+		cp := s
+		items[idx].LarkGroups = append(items[idx].LarkGroups, roleChatGroupItem{
+			BotID:      s.LarkBotID,
+			BotName:    appName,
+			ChatID:     s.LarkChatID,
+			ChatName:   chatName,
+			Discussion: &cp,
+		})
+		usedDisc[s.Key] = true
 	}
 
 	// 兜底保留尚未归属到任何机器人的活跃飞书会话（如未绑角色的旧飞书应用）
@@ -193,6 +229,177 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 		"items":          items,
 		"unassignedLark": unassignedLark,
 	}, nil
+}
+
+// roleChatLarkOwnerBotID 与桌面端 larkSessionOwnerBotID 同口径：
+//  1. 优先按 s.LarkBotID 匹配飞书应用配置：个人分身（UserMode）仅采纳显式群覆写 TargetBotID，
+//     普通机器人应用通过 EffectiveForChat 合并按群覆写与应用默认 TargetBotID；
+//  2. 若配置侧未指定或指向的机器人已被删除，回退到会话成员列表中首个存活的全局机器人。
+func roleChatLarkOwnerBotID(cfg lark.Config, liveBots map[string]bool, s store.DiscussionSummary) string {
+	if !s.Lark {
+		return ""
+	}
+	if s.LarkBotID != "" {
+		for _, app := range cfg.Bots {
+			if app.ID != s.LarkBotID {
+				continue
+			}
+			var cand string
+			if app.IsUserMode() {
+				if ov, ok := app.ChatOverrideOf(s.LarkChatID); ok {
+					cand = ov.TargetBotID
+				}
+			} else {
+				eff, _ := app.EffectiveForChat(s.LarkChatID)
+				cand = eff.TargetBotID
+			}
+			if cand != "" && liveBots[cand] {
+				return cand
+			}
+			break
+		}
+	}
+	for _, mb := range s.MemberList {
+		if mb.BotID != "" && liveBots[mb.BotID] {
+			return mb.BotID
+		}
+	}
+	return ""
+}
+
+// roleChatTasksByBot 汇总应聚合在机器人子树下展示的运行中任务终端，口径与桌面端 botTaskOwnerID 对齐：
+// 运行中、非讨论宿主、未手动置顶、归属存活全局机器人且关联了任务；按创建时间倒序排。
+func (d *Daemon) roleChatTasksByBot(ctx context.Context, roles []store.Bot) map[string][]roleChatTaskItem {
+	if len(roles) == 0 {
+		return nil
+	}
+	liveBots := make(map[string]bool, len(roles))
+	for _, r := range roles {
+		liveBots[r.ID] = true
+	}
+	byWS := d.sessionsByWorkspace()
+	var cands []*session
+	var termIDs []string
+	for _, ss := range byWS {
+		for _, s := range ss {
+			if !s.Running() || s.BotID == "" || !liveBots[s.BotID] {
+				continue
+			}
+			cands = append(cands, s)
+			termIDs = append(termIDs, s.ID)
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	workerTitles, _, workerTasks, _ := d.store.WorkerTaskMeta(termIDs)
+	if len(workerTasks) == 0 {
+		return nil
+	}
+	discMeta := d.discussionTerminalsContext(ctx)
+	coordinating := map[string]bool{}
+	if ts, err := d.store.Tasks(store.TaskFilter{Running: true}); err == nil {
+		for _, t := range ts {
+			if t.Coordinator != "" {
+				coordinating[t.Coordinator] = true
+			}
+		}
+	}
+	taskIDs := make([]string, 0, len(workerTasks))
+	for _, tid := range workerTasks {
+		if tid != "" {
+			taskIDs = append(taskIDs, tid)
+		}
+	}
+	var schedByTask map[string]string
+	if len(taskIDs) > 0 {
+		schedByTask, _ = d.store.ScheduleIDsByTasksContext(ctx, taskIDs)
+	}
+	wsByID := map[string]store.Workspace{}
+	if ws, err := d.store.Workspaces(""); err == nil {
+		for _, w := range ws {
+			wsByID[w.ID] = w
+		}
+	}
+	projName := map[string]string{}
+	if ps, err := d.store.Projects(); err == nil {
+		for _, p := range ps {
+			projName[p.ID] = p.Name
+		}
+	}
+
+	out := map[string][]roleChatTaskItem{}
+	for _, s := range cands {
+		tid := workerTasks[s.ID]
+		if tid == "" || discMeta[s.ID].DiscussionID != "" || !s.Running() {
+			continue
+		}
+		v := s.snapshotView()
+		if v.pinned || !s.Running() {
+			continue
+		}
+		a := v.state
+		w := wsByID[s.WorkspaceID]
+		wtID := w.ProjectID + "::" + s.WorkspaceID
+		wsName := w.Name
+		if w.ProjectID != "" && w.Kind == "main" && projName[w.ProjectID] != "" {
+			wsName = projName[w.ProjectID]
+		}
+		item := roleChatTaskItem{
+			TerminalID:    s.ID,
+			WorkspaceID:   s.WorkspaceID,
+			WorktreeID:    wtID,
+			WorkspaceName: wsName,
+			Title:         mobileTerminalTitle(v, workerTitles[s.ID]),
+			CustomName:    v.name,
+			TaskTitle:     workerTitles[s.ID],
+			TaskID:        tid,
+			ScheduleID:    schedByTask[tid],
+			Agent:         v.agent,
+			CreatedAt:     s.CreatedAt,
+		}
+		if v.agent != "" {
+			switch a.Status {
+			case agent.StatusStarting, agent.StatusWorking:
+				item.State = "working"
+			case agent.StatusWaiting:
+				item.State = "waiting"
+			case agent.StatusIdle:
+				item.State = "done"
+			}
+			waitingChildren := coordinating[s.ID] && (d.waitingTasks(s.ID) || a.Status == agent.StatusIdle)
+			switch {
+			case waitingChildren:
+				item.PosseStatus = "tasks"
+			case a.Status == agent.StatusIdle && v.unread:
+				item.PosseStatus = "unread"
+			case a.Status == agent.StatusIdle && a.BackgroundWait:
+				item.PosseStatus = "background"
+			case a.Status == agent.StatusStarting, a.Status == agent.StatusWorking, a.Status == agent.StatusWaiting, a.Status == agent.StatusIdle:
+				item.PosseStatus = string(a.Status)
+			}
+			item.SessionID = a.SessionID
+			item.ToolName = a.ToolName
+			item.Prompt = a.Prompt
+			if a.SessionID != "" {
+				item.TranscriptPath = cmp.Or(a.TranscriptPath, history.TranscriptPath(v.agent, a.SessionID, ""))
+			}
+		}
+		out[s.BotID] = append(out[s.BotID], item)
+	}
+	for botID, list := range out {
+		slices.SortFunc(list, func(x, y roleChatTaskItem) int {
+			if !x.CreatedAt.Equal(y.CreatedAt) {
+				if x.CreatedAt.After(y.CreatedAt) {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(x.TerminalID, y.TerminalID)
+		})
+		out[botID] = list
+	}
+	return out
 }
 
 // pickBotChatWorkspace 为机器人 1:1 直聊挑选默认工作区：显式参数（严格校验） → 角色默认工作区 → 首个非草稿工作区 → 任意工作区 → 自动创建草稿工作区。

@@ -152,6 +152,42 @@ String botChatDisplayTitle(
   return untitledLabel;
 }
 
+/// 从 bot.chat.list 的单项提取聚合在该机器人名下的运行中任务终端。
+List<DiscJson> botTasksOf(DiscJson item) => discList(
+  item['tasks'],
+).where((t) => discText(t, 'terminalId').isNotEmpty).toList();
+
+/// 判断机器人子树下的任务终端是否由定时任务触发（对齐桌面端 isScheduleBotTask）。
+bool isScheduleBotTask({
+  String? scheduleId,
+  String? taskTitle,
+  required String title,
+}) {
+  if (scheduleId != null && scheduleId.trim().isNotEmpty) return true;
+  if (taskTitle != null && taskTitle.trim().startsWith('[Schedule]')) {
+    return true;
+  }
+  return title.trim().startsWith('[Schedule]');
+}
+
+/// 剥离定时任务标题前冗余的 "[Schedule]" 前缀；剥完为空时保留原文（对齐桌面端 stripScheduleTitlePrefix）。
+String stripScheduleTitlePrefix(String title) {
+  final s = title.trim();
+  if (!s.startsWith('[Schedule]')) return s;
+  final rest = s.substring('[Schedule]'.length).trim();
+  return rest.isNotEmpty ? rest : s;
+}
+
+/// 返回讨论摘要最近活动时间（优先最后一条消息时间，其次创建时间）。
+DateTime? discSummaryTime(DiscJson disc) {
+  final last = discMap(disc['last']);
+  final raw = discText(last, 'createdAt').isNotEmpty
+      ? discText(last, 'createdAt')
+      : discText(disc, 'createdAt');
+  if (raw.isEmpty) return null;
+  return DateTime.tryParse(raw)?.toLocal();
+}
+
 /// 消息窗口与讨论版本分开：读旧历史时只更新状态，不把新增消息拼到旧页后面。
 class DiscussionState extends ChangeNotifier {
   DiscussionState(this.call, this.room);

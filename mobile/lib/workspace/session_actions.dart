@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -39,6 +40,7 @@ Future<bool> pinSession(
   }
   if (identical(model.rpc, startRpc)) {
     await model.refreshWorktrees();
+    if (model.hasHomeBots) unawaited(model.refreshBotChats());
   }
   return true;
 }
@@ -113,6 +115,7 @@ Future<bool> _applySessionName(
   }
   if (identical(model.rpc, startRpc)) {
     await model.refreshWorktrees();
+    if (model.hasHomeBots) unawaited(model.refreshBotChats());
   }
   return true;
 }
@@ -145,6 +148,7 @@ Future<bool> restartSession(
   }
   if (identical(model.rpc, startRpc)) {
     await model.refreshWorktrees();
+    if (model.hasHomeBots) unawaited(model.refreshBotChats());
   }
   if (context.mounted && identical(model.rpc, startRpc)) {
     ScaffoldMessenger.of(context)
@@ -213,6 +217,7 @@ Future<bool> closeSession(
   }
   if (identical(model.rpc, startRpc)) {
     await model.refreshWorktrees();
+    if (model.hasHomeBots) unawaited(model.refreshBotChats());
   }
   return true;
 }

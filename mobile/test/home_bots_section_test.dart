@@ -160,11 +160,21 @@ void main() {
       expect(draftY, lessThan(botsY));
       expect(botsY, lessThan(posseY));
 
-      // 展开态可见机器人、飞书群及待处理提示
+      // 展开态可见所有机器人父行（子树默认收起，不展示子行与旧副标题）
       expect(find.text('代码审查官'), findsOneWidget);
-      expect(find.text('研发群'), findsOneWidget);
       expect(find.text('发布管家'), findsOneWidget);
-      expect(find.text('自动打包发布'), findsOneWidget);
+      expect(find.text('研发群').hitTestable(), findsNothing);
+
+      // 点有子项的机器人行原地展开子树，可见主聊天与归属飞书群
+      await tester.tap(find.byKey(const ValueKey('home-bot-row-b1')));
+      await tester.pumpAndSettle();
+      expect(find.text('主聊天').hitTestable(), findsOneWidget);
+      expect(find.text('研发群').hitTestable(), findsOneWidget);
+
+      // 再次点击可折叠子树
+      await tester.tap(find.byKey(const ValueKey('home-bot-row-b1')));
+      await tester.pumpAndSettle();
+      expect(find.text('研发群').hitTestable(), findsNothing);
 
       // 点「机器人」标题行折叠卡片并记住折叠态
       await tester.tap(find.text('机器人'));
@@ -249,7 +259,7 @@ void main() {
   });
 
   testWidgets(
-    'home bots card partitions >3 bots into active + collapsible drawer, lists parallel chats and creates new chat',
+    'home bots card flattens >3 bots without standby drawer, toggles per-bot tree, and creates parallel chat',
     (tester) async {
       final rpc = _BotHomeRpc((method, params) async {
         if (method == 'bot.chat.list') {
@@ -352,19 +362,20 @@ void main() {
       await tester.pumpWidget(_wrap(model));
       await tester.pumpAndSettle();
 
-      // 超过 3 个机器人：活跃区仅展示活跃的架构师及其两条并行会话，其余 3 个折叠进底部抽屉
-      expect(find.text('重构认证'), findsOneWidget);
-      expect(find.text('数据库索引'), findsOneWidget);
-      expect(find.byKey(const ValueKey('home-bots-drawer')), findsOneWidget);
-      expect(find.text('其他 3 个机器人'), findsOneWidget);
-      expect(find.text('测试官'), findsNothing);
-
-      // 展开抽屉看到其余 3 个机器人卡片
-      await tester.tap(find.byKey(const ValueKey('home-bots-drawer')));
-      await tester.pumpAndSettle();
+      // 超过 3 个机器人：不再折叠进「其他机器人」抽屉，全部 4 个机器人直接平铺展示
+      expect(find.byKey(const ValueKey('home-bots-drawer')), findsNothing);
+      expect(find.text('架构师'), findsOneWidget);
       expect(find.text('前端'), findsOneWidget);
       expect(find.text('后端'), findsOneWidget);
       expect(find.text('测试官'), findsOneWidget);
+
+      // 默认子树收起，点击架构师行展开全部并行会话
+      expect(find.text('重构认证').hitTestable(), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('home-bot-row-b1')));
+      await tester.pumpAndSettle();
+      expect(find.text('主聊天').hitTestable(), findsOneWidget);
+      expect(find.text('重构认证').hitTestable(), findsOneWidget);
+      expect(find.text('数据库索引').hitTestable(), findsOneWidget);
 
       // 点架构师的 + 新建并行会话，选择 backend 工作项目调用 bot.chat.create
       await tester.tap(find.byKey(const ValueKey('home-bot-new-b1')));
@@ -377,7 +388,7 @@ void main() {
           (c) =>
               c.$1 == 'bot.chat.create' &&
               c.$2['id'] == 'b1' &&
-              c.$2['workspaceId'] == 'w2',
+              c.$2['workspaceId'] == 'p2::w2',
         ),
         isTrue,
       );
@@ -437,8 +448,10 @@ void main() {
       await tester.pumpWidget(_wrap(model));
       await tester.pumpAndSettle();
 
-      // 主行显示机器人名一次，子行中「主聊天」置顶在最上方，其余并行会话紧随其后
+      // 主行显示机器人名一次；展开子树后「主聊天」置顶在最上方，其余并行会话紧随其后
       expect(find.text('Architect'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('home-bot-row-b_arch')));
+      await tester.pumpAndSettle();
       expect(find.text('主聊天'), findsOneWidget);
       expect(find.text('你好'), findsOneWidget);
       expect(find.text('新会话'), findsOneWidget);
@@ -450,6 +463,298 @@ void main() {
         tester.getTopLeft(find.text('主聊天')).dy,
         lessThan(tester.getTopLeft(find.text('你好')).dy),
       );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'home bots tree aggregates running bot tasks, hides [Schedule] prefix, excludes them from workspace, and keeps pinned tasks',
+    (tester) async {
+      final rpc = _BotHomeRpc((method, params) async {
+        if (method == 'bot.chat.list') {
+          return {
+            'self': 'me',
+            'seq': 2,
+            'items': [
+              {
+                'bot': {
+                  'id': 'b1',
+                  'name': '荷光者',
+                  'agent': 'claude',
+                },
+                'chats': [
+                  {
+                    'key': 'dm_b1',
+                    'title': '荷光者',
+                    'createdAt': '2026-12-25T10:00:00Z',
+                    'msgSeq': 1,
+                  },
+                ],
+                'tasks': [
+                  {
+                    'terminalId': 'term_sched',
+                    'workspaceId': 'w1',
+                    'worktreeId': 'p1::w1',
+                    'title': '[Schedule] 晚间巡检',
+                    'taskId': 'k_sched',
+                    'scheduleId': 'sc_1',
+                    'agent': 'claude',
+                    'state': 'working',
+                    'posseStatus': 'working',
+                    'createdAt': '2026-12-25T19:30:00Z',
+                  },
+                  {
+                    'terminalId': 'term_norm',
+                    'workspaceId': 'w1',
+                    'worktreeId': 'p1::w1',
+                    'title': '核查列表回归',
+                    'taskId': 'k_norm',
+                    'agent': 'claude',
+                    'state': 'done',
+                    'posseStatus': 'idle',
+                    'createdAt': '2026-12-25T19:10:00Z',
+                  },
+                ],
+              },
+            ],
+            'unassignedLark': [
+              {
+                'key': 'orphan_1',
+                'title': '旧飞书群',
+                'lark': true,
+                'larkChatName': '内测反馈群',
+                'msgSeq': 2,
+              },
+            ],
+          };
+        }
+        return const {};
+      });
+
+      final model = _BotHomeModel(rpc)
+        ..worktrees = parseWorktrees([
+          {
+            'worktreeId': 'p1::w1',
+            'repo': 'posse',
+            'displayName': 'posse',
+            'path': '/Users/x/posse',
+            'isMainWorktree': true,
+            'liveTerminalCount': 4,
+            'posseTerminalCount': 4,
+          },
+        ])
+        ..tabs = {
+          'p1::w1': parseTabs('p1::w1', [
+            {
+              'type': 'terminal',
+              'terminal': 'term_sched',
+              'title': '[Schedule] 晚间巡检',
+              'launchAgent': 'claude',
+              'taskId': 'k_sched',
+              'botId': 'b1',
+              'scheduleId': 'sc_1',
+              'posseStatus': 'working',
+            },
+            {
+              'type': 'terminal',
+              'terminal': 'term_norm',
+              'title': '核查列表回归',
+              'launchAgent': 'claude',
+              'taskId': 'k_norm',
+              'botId': 'b1',
+              'posseStatus': 'idle',
+            },
+            {
+              'type': 'terminal',
+              'terminal': 'term_pinned',
+              'title': '手动固定任务',
+              'launchAgent': 'claude',
+              'taskId': 'k_pin',
+              'botId': 'b1',
+              'pinned': true,
+              'posseStatus': 'idle',
+            },
+            {
+              'type': 'terminal',
+              'terminal': 'term_regular',
+              'title': '常规开发终端',
+              'launchAgent': 'codex',
+              'posseStatus': 'idle',
+            },
+          ]),
+        };
+
+      await tester.pumpWidget(_wrap(model));
+      await tester.pumpAndSettle();
+
+      // 独立飞书群优先展示飞书群名
+      expect(find.text('内测反馈群'), findsOneWidget);
+
+      // 项目卡片不再重复展示已聚合到机器人名下的 2 条任务终端，仅保留手动固定与常规终端
+      expect(find.text('手动固定任务'), findsOneWidget);
+      expect(find.text('常规开发终端'), findsOneWidget);
+      expect(find.text('[Schedule] 晚间巡检'), findsNothing);
+      expect(find.text('核查列表回归').hitTestable(), findsNothing);
+
+      // 展开机器人子树：定时任务去掉 [Schedule] 前缀，普通任务正常展示
+      await tester.tap(find.byKey(const ValueKey('home-bot-row-b1')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('home-bot-task-term_sched')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home-bot-task-term_norm')), findsOneWidget);
+      expect(find.text('晚间巡检'), findsOneWidget);
+      expect(find.text('[Schedule] 晚间巡检'), findsNothing);
+      expect(find.text('核查列表回归'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'running tab keeps aggregated waiting bot tasks visible, cleans status prefix, and drops closed ghost tasks without over-deducting workspace count',
+    (tester) async {
+      final rpc = _BotHomeRpc((method, params) async {
+        if (method == 'bot.chat.list') {
+          return {
+            'self': 'me',
+            'seq': 3,
+            'items': [
+              {
+                'bot': {'id': 'b1', 'name': '荷光者', 'agent': 'claude'},
+                'tasks': [
+                  {
+                    'terminalId': 'term_wait',
+                    'workspaceId': 'w1',
+                    'worktreeId': 'p1::w1',
+                    'title': '✳ [Schedule] 定时等待审批',
+                    'taskId': 'k_wait',
+                    'agent': 'claude',
+                    'state': 'waiting',
+                    'posseStatus': 'waiting',
+                    'createdAt': '2026-12-25T19:35:00Z',
+                  },
+                  {
+                    'terminalId': 'term_only_prefix',
+                    'workspaceId': 'w1',
+                    'worktreeId': 'p1::w1',
+                    'title': '[Schedule]',
+                    'taskId': 'k_pref',
+                    'agent': 'claude',
+                    'state': 'done',
+                    'posseStatus': 'idle',
+                    'createdAt': '2026-12-25T19:30:00Z',
+                  },
+                  {
+                    'terminalId': 'term_task_title',
+                    'workspaceId': 'w1',
+                    'worktreeId': 'p1::w1',
+                    'title': '✳ Agent 覆盖标题',
+                    'taskTitle': '任务原名优先',
+                    'taskId': 'k_tt',
+                    'agent': 'claude',
+                    'state': 'done',
+                    'posseStatus': 'idle',
+                    'createdAt': '2026-12-25T19:25:00Z',
+                  },
+                  {
+                    'terminalId': 'term_ghost_closed',
+                    'workspaceId': 'w1',
+                    'worktreeId': 'p1::w1',
+                    'title': '已关闭幽灵任务',
+                    'taskId': 'k_ghost',
+                    'agent': 'claude',
+                    'state': 'working',
+                    'posseStatus': 'working',
+                    'createdAt': '2026-12-25T19:20:00Z',
+                  },
+                ],
+              },
+            ],
+            'unassignedLark': const <Object>[],
+          };
+        }
+        return const {};
+      });
+
+      final now = DateTime.now();
+      final model = _BotHomeModel(rpc)
+        ..worktrees = parseWorktrees([
+          {
+            'worktreeId': 'p1::w1',
+            'repo': 'posse',
+            'displayName': 'posse',
+            'path': '/Users/x/posse',
+            'isMainWorktree': true,
+            'liveTerminalCount': 4,
+            'posseTerminalCount': 4,
+          },
+        ])
+        ..tabs = {
+          'p1::w1': parseTabs('p1::w1', [
+            {
+              'type': 'terminal',
+              'terminal': 'term_wait',
+              'title': '✳ [Schedule] 定时等待审批',
+              'launchAgent': 'claude',
+              'taskId': 'k_wait',
+              'botId': 'b1',
+              'posseStatus': 'waiting',
+            },
+            {
+              'type': 'terminal',
+              'terminal': 'term_only_prefix',
+              'title': '[Schedule]',
+              'launchAgent': 'claude',
+              'taskId': 'k_pref',
+              'botId': 'b1',
+              'posseStatus': 'idle',
+            },
+            {
+              'type': 'terminal',
+              'terminal': 'term_task_title',
+              'title': '✳ Agent 覆盖标题',
+              'taskTitle': '任务原名优先',
+              'launchAgent': 'claude',
+              'taskId': 'k_tt',
+              'botId': 'b1',
+              'posseStatus': 'idle',
+            },
+            {
+              'type': 'terminal',
+              'terminal': 'term_regular',
+              'title': '常规终端',
+              'launchAgent': 'codex',
+              'posseStatus': 'idle',
+            },
+          ]),
+        };
+
+      await tester.pumpWidget(_wrap(model));
+      await tester.pumpAndSettle();
+      // 模拟随后完成了一次比 bot.chat.list 更新的工作区刷新（已确认 term_ghost_closed 退出）
+      model.lastWorktreesRefreshedAt = now.add(const Duration(seconds: 5));
+      model.notifyListeners();
+      await tester.pumpAndSettle();
+
+      // 展开机器人子树验证：
+      // 1) 清洗 ✳ 前缀后正确剥离 [Schedule] -> "定时等待审批"
+      // 2) 标题仅 "[Schedule]" 原样保留
+      // 3) taskTitle 优先于终端 OSC 标题 -> "任务原名优先"
+      // 4) 已关闭的 term_ghost_closed 不再残留幽灵行
+      await tester.tap(find.byKey(const ValueKey('home-bot-row-b1')));
+      await tester.pumpAndSettle();
+      expect(find.text('定时等待审批'), findsOneWidget);
+      expect(find.text('[Schedule]'), findsOneWidget);
+      expect(find.text('任务原名优先'), findsOneWidget);
+      expect(find.text('已关闭幽灵任务'), findsNothing);
+
+      // 切到「运行中」页签：机器人任务终端（含 waiting 态）完整可见，不因项目页过滤而消失
+      await tester.tap(find.text('运行中'));
+      await tester.pumpAndSettle();
+      expect(find.text('[Schedule] 定时等待审批'), findsOneWidget);
+      expect(find.text('常规终端'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();

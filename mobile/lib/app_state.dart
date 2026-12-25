@@ -1219,6 +1219,23 @@ class PosseAppModel extends ChangeNotifier {
   /// 首页派发树被用户手动折叠的父会话终端 ID（仅内存态，切电脑或断开时清空）。
   final Set<String> _collapsedSessionTrees = {};
 
+  /// 首页机器人子树展开态（对齐桌面端 botTreeOpenPtr：默认收起，点开或新建会话后展开，切电脑/断开时清空）。
+  final Map<String, bool> _botTreeOpen = {};
+
+  bool isBotTreeOpen(String botId) => _botTreeOpen[botId] ?? false;
+
+  void toggleBotTree(String botId) {
+    if (botId.isEmpty) return;
+    _botTreeOpen[botId] = !(_botTreeOpen[botId] ?? false);
+    notifyListeners();
+  }
+
+  void setBotTreeOpen(String botId, bool open) {
+    if (botId.isEmpty || (_botTreeOpen[botId] ?? false) == open) return;
+    _botTreeOpen[botId] = open;
+    notifyListeners();
+  }
+
   /// 首页「机器人」卡片数据（优先 bot.chat.list，旧桌面端降级 discussion.list）。
   bool botChatsLoaded = false;
   bool botChatsMode = true;
@@ -1232,6 +1249,8 @@ class PosseAppModel extends ChangeNotifier {
   int _botLoadSeq = 0;
   bool _botRefreshing = false;
   bool _botRefreshPending = false;
+  DateTime? lastBotChatsRefreshedAt;
+  DateTime? lastWorktreesRefreshedAt;
 
   /// 是否在首页「项目」顶部显示「机器人」卡片。
   bool get hasHomeBots =>
@@ -1338,6 +1357,8 @@ class PosseAppModel extends ChangeNotifier {
     _botSeq = 0;
     _botRefreshing = false;
     _botRefreshPending = false;
+    lastBotChatsRefreshedAt = null;
+    _botTreeOpen.clear();
   }
 
   /// 同步推进某条机器人/讨论会话的内存已读游标（单调递增，避免退出会话与在途轮询竞态导致未读红点消不掉）。
@@ -1428,6 +1449,7 @@ class PosseAppModel extends ChangeNotifier {
             botChatReads = readsNext;
             botSelf = discText(res, 'self');
             _botSeq = discInt(res, 'seq');
+            lastBotChatsRefreshedAt = DateTime.now();
             notifyListeners();
             return;
           }
@@ -2873,6 +2895,7 @@ class PosseAppModel extends ChangeNotifier {
         pruneMissingWorktrees: completeWorktrees,
       );
       tabsStale = false;
+      lastWorktreesRefreshedAt = DateTime.now();
       error = null;
       _updateBadge();
     } catch (caught) {

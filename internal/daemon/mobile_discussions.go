@@ -183,14 +183,20 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 }
 
 func (d *Daemon) mobileDiscOutput(v any) {
-	d.mobileDiscOutputKey(v, "")
+	wsByID := map[string]store.Workspace{}
+	if ws, err := d.store.Workspaces(""); err == nil {
+		for _, w := range ws {
+			wsByID[w.ID] = w
+		}
+	}
+	d.mobileDiscOutputKey(v, "", wsByID)
 }
 
-func (d *Daemon) mobileDiscOutputKey(v any, parentKey string) {
+func (d *Daemon) mobileDiscOutputKey(v any, parentKey string, wsByID map[string]store.Workspace) {
 	switch x := v.(type) {
 	case []any:
 		for _, child := range x {
-			d.mobileDiscOutputKey(child, parentKey)
+			d.mobileDiscOutputKey(child, parentKey, wsByID)
 		}
 	case map[string]any:
 		delete(x, "projectPath")
@@ -208,14 +214,16 @@ func (d *Daemon) mobileDiscOutputKey(v any, parentKey string) {
 		}
 		delete(x, "report")
 		if id, ok := x["workspaceId"].(string); ok && id != "" {
-			if w, err := d.store.Workspace(id); err == nil {
+			if w, ok := wsByID[id]; ok {
+				x["workspaceId"] = w.ProjectID + "::" + w.ID
+			} else if w, err := d.store.Workspace(id); err == nil {
 				x["workspaceId"] = w.ProjectID + "::" + w.ID
 			} else {
 				x["workspaceId"] = ""
 			}
 		}
 		for k, child := range x {
-			d.mobileDiscOutputKey(child, k)
+			d.mobileDiscOutputKey(child, k, wsByID)
 		}
 	}
 }

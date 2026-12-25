@@ -1212,7 +1212,7 @@ void main() {
       expect(find.text('这是正在流式输出的回复草稿'), findsOneWidget);
       expect(find.byKey(const ValueKey('disc-topbar-terminal')), findsOneWidget);
 
-      // 打开详情页点击切换工作项目并选择 backend（应传原始 workspaceId w2）
+      // 打开详情页点击切换工作项目并选择 backend（应传手机网关要求的 <projectId>::<workspaceId>）
       await t.tap(find.byTooltip('讨论详情'));
       await settle(t);
       expect(find.text('切换工作项目'), findsOneWidget);
@@ -1220,7 +1220,7 @@ void main() {
       await settle(t);
       await t.tap(find.text('backend'));
       await settle(t);
-      expect(switchedWs, 'w2');
+      expect(switchedWs, 'p2::w2');
 
       await t.pumpWidget(const SizedBox());
       await settle(t);

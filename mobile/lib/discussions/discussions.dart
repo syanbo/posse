@@ -37,7 +37,9 @@ Future<DiscJson?> createBotParallelChat(
     final defWsId = discText(bot, 'defaultWorkspaceId');
     final defRow = defWsId.isEmpty
         ? null
-        : worktrees.where((w) => w.workspaceId == defWsId).firstOrNull;
+        : worktrees
+              .where((w) => w.id == defWsId || w.workspaceId == defWsId)
+              .firstOrNull;
     final defLabel = defRow != null
         ? l.botsDefaultWorkspace(_pickerWorktreeLabel(defRow))
         : l.botsAutoWorkspace;
@@ -79,7 +81,7 @@ Future<DiscJson?> createBotParallelChat(
                     color: c.muted,
                   ),
                   title: Text(_pickerWorktreeLabel(w)),
-                  onTap: () => Navigator.of(sheetCtx).pop(w.workspaceId),
+                  onTap: () => Navigator.of(sheetCtx).pop(w.id),
                 ),
             ],
           ),

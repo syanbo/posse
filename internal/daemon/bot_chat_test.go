@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"posse/internal/lark"
 	"posse/internal/store"
@@ -724,5 +725,244 @@ func TestBotPrimaryChatImmutableAndAlwaysFirst(t *testing.T) {
 	items3 := listAny3.(map[string]any)["items"].([]roleChatItem)
 	if len(items3) != 1 || len(items3[0].Chats) != 3 || items3[0].Chats[0].Key != d1Next.Key {
 		t.Fatalf("after restoring old primary chat, expected %s first, got %+v", d1Next.Key, items3[0].Chats)
+	}
+}
+
+// TestRoleChatListIncludesBotTasksAndUserModeOwnership 验证：
+// 1) bot.chat.list 聚合运行中、未置顶、带 BotID 的任务终端并附带 scheduleId，按创建时间倒序排，排除已置顶终端；
+// 2) 个人分身（UserMode）飞书群仅在显式配置群级 TargetBotID 时归属到机器人，不误继承应用默认 TargetBotID。
+func TestRoleChatListIncludesBotTasksAndUserModeOwnership(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	ctx := context.Background()
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name:               "荷光者",
+		Agent:              "claude",
+		DefaultWorkspaceID: w.ID,
+		Permission:         store.BotPermAsk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 启动 3 个运行中终端：普通任务（较早）、定时任务（较晚）、已置顶任务（应排除）
+	sNormal, err := d.startTerminal(w, []string{"/bin/cat"}, "", 80, 24)
+	if err != nil {
+		t.Fatalf("start sNormal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSession(sNormal, 100*time.Millisecond) })
+	sSched, err := d.startTerminal(w, []string{"/bin/cat"}, "", 80, 24)
+	if err != nil {
+		t.Fatalf("start sSched: %v", err)
+	}
+	t.Cleanup(func() { d.closeSession(sSched, 100*time.Millisecond) })
+	sPinned, err := d.startTerminal(w, []string{"/bin/cat"}, "", 80, 24)
+	if err != nil {
+		t.Fatalf("start sPinned: %v", err)
+	}
+	t.Cleanup(func() { d.closeSession(sPinned, 100*time.Millisecond) })
+
+	now := time.Now()
+	d.mu.Lock()
+	sNormal.BotID = bot.ID
+	sNormal.CreatedAt = now.Add(-2 * time.Minute)
+	sSched.BotID = bot.ID
+	sSched.CreatedAt = now.Add(-1 * time.Minute)
+	sPinned.BotID = bot.ID
+	sPinned.CreatedAt = now
+	d.mu.Unlock()
+	sPinned.mu.Lock()
+	sPinned.pinned = true
+	sPinned.mu.Unlock()
+
+	if err := d.store.AddTask(store.Task{
+		ID:          "k_normal",
+		Title:       "核查移动端列表",
+		WorkspaceID: w.ID,
+		Worker:      sNormal.ID,
+		BotID:       bot.ID,
+		Status:      store.TaskRunning,
+		CreatedAt:   now.Add(-2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("add normal task: %v", err)
+	}
+	if err := d.store.AddTask(store.Task{
+		ID:          "k_sched",
+		Title:       "[Schedule] 晚间巡检",
+		WorkspaceID: w.ID,
+		Worker:      sSched.ID,
+		BotID:       bot.ID,
+		Status:      store.TaskRunning,
+		CreatedAt:   now.Add(-1 * time.Minute),
+	}); err != nil {
+		t.Fatalf("add sched task: %v", err)
+	}
+	if err := d.store.AddTask(store.Task{
+		ID:          "k_pinned",
+		Title:       "已固定任务",
+		WorkspaceID: w.ID,
+		Worker:      sPinned.ID,
+		BotID:       bot.ID,
+		Status:      store.TaskRunning,
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("add pinned task: %v", err)
+	}
+	if err := d.store.AddSchedule(store.Schedule{
+		ID:          "sc_night",
+		Name:        "晚间巡检",
+		Expr:        "0 21 * * *",
+		Timezone:    "Asia/Shanghai",
+		ProjectID:   w.ProjectID,
+		WorkspaceID: w.ID,
+		Prompt:      "check",
+		Enabled:     true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatalf("add schedule: %v", err)
+	}
+	if _, err := d.store.AddScheduleRun(store.ScheduleRun{
+		ID:          "sr_1",
+		ScheduleID:  "sc_night",
+		TriggerKind: store.ScheduleTriggerCron,
+		ScheduledAt: now,
+		Status:      store.ScheduleRunRunning,
+		TaskID:      "k_sched",
+		WorkspaceID: w.ID,
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("add schedule run: %v", err)
+	}
+
+	// 创建真实的飞书活跃会话，验证：
+	// 1) 非 UserMode 应用仅设应用默认 TargetBotID 时，未在 Chats 显式列出的动态群与非主人 p2p 单聊都归属到目标机器人；
+	// 2) TargetBotID 指向已删除机器人时，回退到 MemberList 中首个存活机器人；
+	// 3) 重复 Chats 指向同一讨论时不重复绑定同一个 discussion key。
+	addLarkDisc := func(id, title, botAppID, chatID, chatType, memberBotID string) string {
+		t.Helper()
+		discKey, err := d.store.CreateDiscussion(store.Discussion{
+			Key:         "self/" + id,
+			Title:       title,
+			ProjectID:   w.ProjectID,
+			WorkspaceID: w.ID,
+			Status:      store.DiscussionActive,
+		}, "self")
+		if err != nil {
+			t.Fatalf("create lark disc %s: %v", id, err)
+		}
+		memberID := ""
+		if memberBotID != "" {
+			mid, _, err := d.store.AddMemberOnce(store.Member{
+				Discussion:  discKey,
+				Name:        bot.Name,
+				Agent:       "claude",
+				WorkspaceID: w.ID,
+				BotID:       memberBotID,
+			}, "")
+			if err != nil {
+				t.Fatalf("add member %s: %v", id, err)
+			}
+			memberID = mid
+		}
+		if err := d.store.SaveLarkBinding(store.LarkBinding{
+			ID:            "lb_" + id,
+			BotID:         botAppID,
+			ChatID:        chatID,
+			ChatType:      chatType,
+			DiscussionKey: discKey,
+			MemberID:      memberID,
+			WorkspaceID:   w.ID,
+			Agent:         "claude",
+			Active:        true,
+		}); err != nil {
+			t.Fatalf("save lark binding %s: %v", id, err)
+		}
+		return discKey
+	}
+	dDynGroupKey := addLarkDisc("d_dyn_grp", "默认绑定动态群", "app_default", "oc_dyn_1", "group", "")
+	dColleagueP2PKey := addLarkDisc("d_peer_p2p", "同事私聊", "app_default", "oc_peer_1", "p2p", "")
+	dFallbackKey := addLarkDisc("d_fallback", "旧应用回退群", "app_deleted_target", "oc_fb_1", "group", bot.ID)
+	dDupSharedKey := addLarkDisc("d_dup_shared", "重复绑定群", "app_default", "oc_dup_1", "group", "")
+
+	// 配置一个 UserMode 个人分身 + 一个普通飞书机器人应用 + 一个 TargetBotID 已删的飞书应用
+	cfg := lark.Config{
+		Bots: []lark.BotConfig{
+			{
+				ID:           "u_persona",
+				Name:         "个人分身",
+				IdentityMode: lark.IdentityUser,
+				TargetBotID:  bot.ID,
+				Chats: []lark.ChatOverride{
+					{ChatID: "oc_unmapped", Name: "普通同事群"},
+					{ChatID: "oc_mapped", Name: "指定机器人群", TargetBotID: bot.ID},
+				},
+			},
+			{
+				ID:          "app_default",
+				Name:        "默认机器人应用",
+				TargetBotID: bot.ID,
+				Chats: []lark.ChatOverride{
+					{ChatID: "oc_dup_1", Name: "重复群A", DiscussionKey: dDupSharedKey},
+					{ChatID: "oc_dup_2", Name: "重复群B", DiscussionKey: dDupSharedKey},
+				},
+			},
+			{
+				ID:          "app_deleted_target",
+				Name:        "已删机器人应用",
+				TargetBotID: "bot_deleted_gone",
+			},
+		},
+	}
+	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
+		t.Fatalf("save lark config: %v", err)
+	}
+
+	listAny, err := d.roleChatList(ctx, nil)
+	if err != nil {
+		t.Fatalf("roleChatList: %v", err)
+	}
+	resMap := listAny.(map[string]any)
+	items := resMap["items"].([]roleChatItem)
+	unassigned := resMap["unassignedLark"].([]store.DiscussionSummary)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 bot item, got %d", len(items))
+	}
+	it := items[0]
+	if len(it.Tasks) != 2 {
+		t.Fatalf("expected 2 aggregated bot tasks (excluding pinned), got %+v", it.Tasks)
+	}
+	if it.Tasks[0].TerminalID != sSched.ID || it.Tasks[0].ScheduleID != "sc_night" || it.Tasks[0].TaskTitle != "[Schedule] 晚间巡检" || it.Tasks[0].WorktreeID != w.ProjectID+"::"+w.ID {
+		t.Fatalf("expected newest schedule task first with scheduleId/taskTitle/worktreeId, got %+v", it.Tasks[0])
+	}
+	if it.Tasks[1].TerminalID != sNormal.ID || it.Tasks[1].ScheduleID != "" || it.Tasks[1].TaskTitle != "核查移动端列表" {
+		t.Fatalf("expected older normal task second without scheduleId, got %+v", it.Tasks[1])
+	}
+	// 校验飞书群归属与去重：oc_unmapped 不得出现；oc_mapped、dDynGroupKey、dColleagueP2PKey、dFallbackKey 均应归入 bot；dDupSharedKey 仅绑定一次
+	seenChatID := map[string]bool{}
+	dupDiscCount := 0
+	seenDiscKey := map[string]int{}
+	for _, g := range it.LarkGroups {
+		seenChatID[g.ChatID] = true
+		if g.Discussion != nil {
+			seenDiscKey[g.Discussion.Key]++
+			if g.Discussion.Key == dDupSharedKey {
+				dupDiscCount++
+			}
+		}
+	}
+	if seenChatID["oc_unmapped"] || !seenChatID["oc_mapped"] {
+		t.Fatalf("unexpected UserMode chat mapping: %+v", it.LarkGroups)
+	}
+	for _, wantKey := range []string{dDynGroupKey, dColleagueP2PKey, dFallbackKey} {
+		if seenDiscKey[wantKey] != 1 {
+			t.Fatalf("expected lark discussion %s bound once to bot, got count=%d groups=%+v", wantKey, seenDiscKey[wantKey], it.LarkGroups)
+		}
+	}
+	if dupDiscCount != 1 {
+		t.Fatalf("expected shared discussion %s bound only once, got %d", dDupSharedKey, dupDiscCount)
+	}
+	if len(unassigned) != 0 {
+		t.Fatalf("expected 0 unassigned lark sessions, got %+v", unassigned)
 	}
 }

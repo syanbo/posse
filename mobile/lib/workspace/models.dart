@@ -66,6 +66,10 @@ class SessionTab {
     this.state,
     this.sessionId,
     this.taskId,
+    this.taskTitle,
+    this.botId,
+    this.scheduleId,
+    this.createdAt = 0,
     this.transcriptPath,
     this.toolName,
     this.prompt,
@@ -88,6 +92,18 @@ class SessionTab {
 
   /// 关联的任务 ID（同桌面端 taskByWorker，非任务 worker 或旧常驻进程为空）。
   final String? taskId;
+
+  /// 关联任务的原始标题（用于机器人子树保持 手动改名 > 任务标题 > 终端标题 优先级）。
+  final String? taskTitle;
+
+  /// 以全局机器人启动的终端归属机器人 ID（旧常驻进程为空）。
+  final String? botId;
+
+  /// 若关联任务由定时任务触发，则为对应定时任务 ID（旧常驻进程为空）。
+  final String? scheduleId;
+
+  /// 终端创建时间（Unix 毫秒时间戳，用于倒序排序与相对耗时展示）。
+  final int createdAt;
   final String? transcriptPath;
   final String? toolName;
   final String? prompt;
@@ -202,6 +218,22 @@ List<SessionTab> parseTabs(String worktreeId, Object? raw) {
       final String s when s.isNotEmpty => s,
       _ => null,
     };
+    final taskTitle = switch (item['taskTitle']) {
+      final String s when s.isNotEmpty => s,
+      _ => null,
+    };
+    final botId = switch (item['botId']) {
+      final String s when s.isNotEmpty => s,
+      _ => null,
+    };
+    final scheduleId = switch (item['scheduleId']) {
+      final String s when s.isNotEmpty => s,
+      _ => null,
+    };
+    final createdAt = switch (item['createdAt']) {
+      final num n => n.toInt(),
+      _ => 0,
+    };
     out.add(
       SessionTab(
         worktreeId: worktreeId,
@@ -212,6 +244,10 @@ List<SessionTab> parseTabs(String worktreeId, Object? raw) {
         state: state,
         sessionId: sessionId,
         taskId: taskId,
+        taskTitle: taskTitle,
+        botId: botId,
+        scheduleId: scheduleId,
+        createdAt: createdAt,
         transcriptPath: transcriptPath,
         toolName: toolName,
         prompt: prompt,
