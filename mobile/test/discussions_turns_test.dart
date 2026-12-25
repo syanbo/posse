@@ -7,6 +7,7 @@ import 'package:posse_mobile/discussions/models.dart';
 import 'package:posse_mobile/discussions/profile.dart';
 import 'package:posse_mobile/discussions/room.dart';
 import 'package:posse_mobile/discussions/turns.dart';
+import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
@@ -149,7 +150,16 @@ class _TurnsRpc implements PhoneRpc {
       case 'bot.memory.get':
         return {'content': memory};
       case 'bot.memory.set':
-        memory = discText(params, 'content');
+        final mode = discText(params, 'mode');
+        final content = discText(params, 'content');
+        if (mode == 'append') {
+          final bullet = content.startsWith('- ') ? content : '- $content';
+          memory = memory.trim().isEmpty
+              ? bullet
+              : '${memory.trimRight()}\n$bullet';
+        } else {
+          memory = content;
+        }
         return {'content': memory};
       case 'bot.soul.get':
         return {'content': soul};
@@ -245,6 +255,63 @@ void main() {
     await t.pumpAndSettle();
     model.dispose();
   });
+
+  testWidgets(
+    'mobile quick memory append uses server append mode without overwriting background writes',
+    (t) async {
+      final rpc = _TurnsRpc();
+      final model = _TurnsModel(rpc);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room_bot',
+            self: 'self',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      // 1. 打开「记忆」Tab，加载初始记忆到本地缓存
+      await t.tap(find.text('记忆'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('端到端测试严禁碰'), findsOneWidget);
+
+      // 2. 模拟 Agent 后台写入新记忆，而移动端缓存仍是旧版本
+      rpc.memory = '${rpc.memory}\n- 后台 Agent 刚写入的新结论';
+      rpc.calls.clear();
+
+      // 3. 在移动端快速追加一条新记忆：必须走 mode: 'append'，不额外调 bot.memory.get，也不覆写后台新条目
+      final quickInput = find.byType(TextField).last;
+      await t.enterText(quickInput, '手机端补充的注意点');
+      await t.tap(find.widgetWithText(FilledButton, '保存'));
+      await t.pumpAndSettle();
+
+      final memSets = rpc.calls
+          .where((c) => c.method == 'bot.memory.set')
+          .toList();
+      expect(memSets, hasLength(1));
+      expect(memSets.single.params, {
+        'id': 'bot_1',
+        'mode': 'append',
+        'content': '手机端补充的注意点',
+      });
+      expect(
+        rpc.calls.where((c) => c.method == 'bot.memory.get'),
+        isEmpty,
+      );
+      expect(find.textContaining('后台 Agent 刚写入的新结论'), findsOneWidget);
+      expect(find.textContaining('手机端补充的注意点'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+      model.dispose();
+    },
+  );
 
   test('parseFeishuDisplayBody extracts sender name and filters raw ids', () {
     final p1 = parseFeishuDisplayBody(

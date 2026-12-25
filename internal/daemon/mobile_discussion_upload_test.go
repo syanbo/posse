@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,5 +292,206 @@ func TestMobileDiscussionUploadResumeAcrossDaemonRestart(t *testing.T) {
 	got := readMobileDiscAttachmentAll(t, d2, "phone-restart", disc.Key, msg["id"].(string), att["id"].(string))
 	if gotSHA := sha256.Sum256(got); gotSHA != wantSHA {
 		t.Fatalf("sha256 mismatch after daemon restart: got %x, want %x", gotSHA, wantSHA)
+	}
+}
+
+func TestMobileDiscussionUploadHandoffGate(t *testing.T) {
+	d, _, disc := newDiscDaemon(t)
+	staged := mustMobileDisc(t, d, "phone-gate", "upload.begin", map[string]any{
+		"name": "gate.bin",
+		"size": 4,
+	})["staged"].(string)
+	mustMobileDisc(t, d, "phone-gate", "upload.chunk", map[string]any{
+		"staged":  staged,
+		"offset":  0,
+		"content": []byte("test"),
+	})
+	mustMobileDisc(t, d, "phone-gate", "upload.commit", map[string]any{"staged": staged})
+
+	checkAllBusy := func(phase string) {
+		t.Helper()
+		cases := []struct {
+			method string
+			params map[string]any
+		}{
+			{"upload.begin", map[string]any{"name": "next.bin", "size": 2}},
+			{"upload.status", map[string]any{"staged": staged}},
+			{"upload.chunk", map[string]any{"staged": staged, "offset": 0, "content": []byte("t")}},
+			{"upload.commit", map[string]any{"staged": staged}},
+			{"upload.abort", map[string]any{"staged": staged}},
+			{"post", map[string]any{
+				"discussion":  disc.Key,
+				"body":        "during handoff",
+				"clientId":    "handoff-" + phase,
+				"attachments": []any{map[string]any{"staged": staged}},
+			}},
+		}
+		for _, tc := range cases {
+			_, err := mobileDiscCall(d, "phone-gate", tc.method, tc.params)
+			re, ok := err.(*rpc.Error)
+			if !ok || re.Code != rpc.CodeBusy {
+				t.Fatalf("%s: %s got err=%v, want %s", phase, tc.method, err, rpc.CodeBusy)
+			}
+		}
+	}
+
+	// 1. 交接写封锁（desktop.blocked=true）期间，上传全流程与带附件发帖均须返回 busy
+	d.desktop.mu.Lock()
+	d.desktop.blocked = true
+	d.desktop.mu.Unlock()
+	checkAllBusy("desktop-blocked")
+	d.desktop.mu.Lock()
+	d.desktop.blocked = false
+	d.desktop.mu.Unlock()
+
+	// 2. 新进程交接后尚未拿到 possed.lock（waitLock=true）期间同样返回 busy，防跨代竞态
+	d.disc.waitLock.Store(true)
+	checkAllBusy("wait-lock")
+	d.disc.waitLock.Store(false)
+
+	// 3. 交接结束后暂存未被误删，可直接查询并发帖成功
+	st := mustMobileDisc(t, d, "phone-gate", "upload.status", map[string]any{"staged": staged})
+	if st["ready"] != true || st["offset"].(int64) != 4 {
+		t.Fatalf("stage damaged after handoff gate: %+v", st)
+	}
+	res := mustMobileDisc(t, d, "phone-gate", "post", map[string]any{
+		"discussion":  disc.Key,
+		"body":        "after handoff",
+		"clientId":    "handoff-recovered",
+		"attachments": []any{map[string]any{"staged": staged}},
+	})
+	if res["message"] == nil {
+		t.Fatalf("post after handoff failed: %+v", res)
+	}
+}
+
+func TestMobileDiscussionUploadStagePathCaseAndOverflow(t *testing.T) {
+	d, _, _ := newDiscDaemon(t)
+	root, _ := d.mobileStage("phone-case")
+
+	// 1. stagePath 必须拒绝任何包含大写字符的 ID，防止大小写不敏感 APFS 绕过 mobileStagePins
+	for _, badID := range []string{
+		"u_0123456789ABCDEF0123456789abcdef",
+		"U_0123456789abcdef0123456789abcdef",
+	} {
+		if _, err := stagePath(root, badID); err == nil {
+			t.Fatalf("stagePath accepted non-lowercase id %q", badID)
+		}
+	}
+
+	// 构造含字母的确定性小写暂存目录并在发送期间 pin，验证大写变体 abort 无法绕过 pin 删文件
+	lowerID := "u_abcdef0123456789abcdef0123456789"
+	upperID := "u_" + strings.ToUpper(lowerID[2:])
+	dir := filepath.Join(root, lowerID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data"), []byte("pin"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := mobileStageNow()
+	if err := writeStageMeta(dir, mobileStageMeta{Name: "pin.txt", Size: 3, Ready: true, Created: now}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := d.withMobileStages("phone-case", []string{lowerID}, func(atts []discAttachIn) (any, error) {
+			close(entered)
+			<-release
+			_, err := os.Stat(atts[0].Path)
+			return nil, err
+		})
+		done <- err
+	}()
+	<-entered
+
+	_, err := mobileDiscCall(d, "phone-case", "upload.abort", map[string]any{"staged": upperID})
+	if re, ok := err.(*rpc.Error); !ok || re.Code != "upload_expired" {
+		close(release)
+		t.Fatalf("uppercase abort got err=%v, want upload_expired", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("pinned stage file vanished after uppercase abort attempt: %v", err)
+	}
+
+	// 2. Offset + len 有符号溢出校验：MaxInt64 与边界超长写入均须返回 bad_request
+	staged := mustMobileDisc(t, d, "phone-case", "upload.begin", map[string]any{
+		"name": "overflow.bin",
+		"size": 10,
+	})["staged"].(string)
+	for _, tc := range []struct {
+		name    string
+		offset  int64
+		content []byte
+	}{
+		{"maxInt64+1", math.MaxInt64, []byte("a")},
+		{"maxInt64+0", math.MaxInt64, []byte{}},
+		{"maxInt64-2+4", math.MaxInt64 - 2, []byte("abcd")},
+		{"pastEnd", 8, []byte("abc")},
+	} {
+		_, err := mobileDiscCall(d, "phone-case", "upload.chunk", map[string]any{
+			"staged":  staged,
+			"offset":  tc.offset,
+			"content": tc.content,
+		})
+		if re, ok := err.(*rpc.Error); !ok || re.Code != rpc.CodeBadRequest {
+			t.Fatalf("%s: got err=%v, want %s", tc.name, err, rpc.CodeBadRequest)
+		}
+	}
+
+	// 0 字节文件收到非空 chunk 也必须被拒绝
+	zeroStaged := mustMobileDisc(t, d, "phone-case", "upload.begin", map[string]any{
+		"name": "empty.bin",
+		"size": 0,
+	})["staged"].(string)
+	_, err = mobileDiscCall(d, "phone-case", "upload.chunk", map[string]any{
+		"staged":  zeroStaged,
+		"offset":  0,
+		"content": []byte("x"),
+	})
+	if re, ok := err.(*rpc.Error); !ok || re.Code != rpc.CodeBadRequest {
+		t.Fatalf("non-empty chunk on zero-size upload got err=%v, want %s", err, rpc.CodeBadRequest)
+	}
+}
+
+func TestMobileDiscussionUploadStatusRenewsTTL(t *testing.T) {
+	d, _, disc := newDiscDaemon(t)
+	now := time.Now().Truncate(time.Second)
+	origNow := mobileStageNow
+	mobileStageNow = func() time.Time { return now }
+	t.Cleanup(func() { mobileStageNow = origNow })
+
+	staged := mustMobileDisc(t, d, "phone-ttl", "upload.begin", map[string]any{
+		"name": "renew.txt",
+		"size": 5,
+	})["staged"].(string)
+	mustMobileDisc(t, d, "phone-ttl", "upload.chunk", map[string]any{
+		"staged":  staged,
+		"offset":  0,
+		"content": []byte("hello"),
+	})
+	mustMobileDisc(t, d, "phone-ttl", "upload.commit", map[string]any{"staged": staged})
+
+	// 1h50m 后调用 upload.status，续期活跃时间戳
+	now = now.Add(110 * time.Minute)
+	st := mustMobileDisc(t, d, "phone-ttl", "upload.status", map[string]any{"staged": staged})
+	if st["ready"] != true || st["offset"].(int64) != 5 {
+		t.Fatalf("unexpected status before boundary: %+v", st)
+	}
+
+	// 再过 30m（距 commit 已 2h20m > 2h，但距 status 仅 30m），清理与发帖均应保留并成功
+	now = now.Add(30 * time.Minute)
+	root, _ := d.mobileStage("phone-ttl")
+	cleanMobileStages(root)
+	res := mustMobileDisc(t, d, "phone-ttl", "post", map[string]any{
+		"discussion":  disc.Key,
+		"body":        "after status renew",
+		"clientId":    "status-renew-post",
+		"attachments": []any{map[string]any{"staged": staged}},
+	})
+	if res["message"] == nil {
+		t.Fatalf("post failed after status TTL renewal: %+v", res)
 	}
 }

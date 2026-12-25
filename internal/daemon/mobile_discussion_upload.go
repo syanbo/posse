@@ -94,7 +94,8 @@ func cleanMobileStages(root string) {
 }
 
 func stagePath(root, id string) (string, error) {
-	if len(id) != 34 || !strings.HasPrefix(id, "u_") {
+	// 只接受全小写十六进制 ID，避免在大小写不敏感的 APFS 上通过大写变体绕过 mobileStagePins 键匹配。
+	if len(id) != 34 || !strings.HasPrefix(id, "u_") || id != strings.ToLower(id) {
 		return "", rpc.Errorf("upload_expired", "discussion upload expired; upload the file again")
 	}
 	if _, err := hex.DecodeString(id[2:]); err != nil {
@@ -112,172 +113,185 @@ func readStage(dir string) (mobileStageMeta, error) {
 	return m, nil
 }
 
-func (d *Daemon) mobileDiscUpload(device, method string, raw json.RawMessage) (any, error) {
-	var p struct {
-		Staged, Name string
-		Size, Offset int64
-		Content      []byte
-	}
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion upload")
-	}
-	root, mu := d.mobileStage(device)
-	mu.Lock()
-	defer mu.Unlock()
-	cleanMobileStages(root)
-	if method == "discussion.upload.begin" {
-		if p.Size < 0 || p.Size > discMaxAttachSize || safeFileName(p.Name) == "" {
+func (d *Daemon) mobileDiscUpload(ctx context.Context, device, method string, raw json.RawMessage) (any, error) {
+	return withWorkspaceOp(d, ctx, func(context.Context) (any, error) {
+		if !d.canDispatch() {
+			return nil, rpc.Errorf(rpc.CodeBusy, "workspace writes are blocked during handoff")
+		}
+		var p struct {
+			Staged, Name string
+			Size, Offset int64
+			Content      []byte
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion upload")
 		}
-		entries, _ := os.ReadDir(root)
-		if len(entries) >= 20 {
-			return nil, rpc.Errorf(rpc.CodeConflict, "too many discussion uploads; remove unused attachments first")
-		}
-		id := "u_" + randomStageID()
-		dir := filepath.Join(root, id)
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return nil, err
-		}
-		now := mobileStageNow()
-		m := mobileStageMeta{Name: safeFileName(p.Name), Size: p.Size, Created: now, Updated: now}
-		if err := os.WriteFile(filepath.Join(dir, "data"), nil, 0600); err != nil {
-			os.RemoveAll(dir)
-			return nil, err
-		}
-		if err := writeStageMeta(dir, m, now); err != nil {
-			os.RemoveAll(dir)
-			return nil, err
-		}
-		return map[string]any{"staged": id}, nil
-	}
-	dir, err := stagePath(root, p.Staged)
-	if err != nil {
-		return nil, err
-	}
-	if method == "discussion.upload.abort" {
-		if _, busy := mobileStagePins.Load(dir); busy {
-			return nil, rpc.Errorf(rpc.CodeConflict, "discussion attachment is being sent")
-		}
-		return map[string]any{"aborted": true}, os.RemoveAll(dir)
-	}
-	m, err := readStage(dir)
-	if err != nil {
-		return nil, err
-	}
-	switch method {
-	case "discussion.upload.status":
-		st, err := os.Stat(filepath.Join(dir, "data"))
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, rpc.Errorf("upload_expired", "discussion upload expired; upload the file again")
+		root, mu := d.mobileStage(device)
+		mu.Lock()
+		defer mu.Unlock()
+		cleanMobileStages(root)
+		if method == "discussion.upload.begin" {
+			if p.Size < 0 || p.Size > discMaxAttachSize || safeFileName(p.Name) == "" {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion upload")
 			}
-			return nil, err
-		}
-		return map[string]any{
-			"staged": p.Staged,
-			"name":   m.Name,
-			"size":   m.Size,
-			"offset": st.Size(),
-			"ready":  m.Ready,
-		}, nil
-	case "discussion.upload.chunk":
-		if m.Ready || len(p.Content) > 256<<10 || p.Offset < 0 || p.Offset+int64(len(p.Content)) > m.Size {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion upload")
-		}
-		f, err := os.OpenFile(filepath.Join(dir, "data"), os.O_RDWR, 0600)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		st, err := f.Stat()
-		if err != nil {
-			return nil, err
-		}
-		if p.Offset+int64(len(p.Content)) <= st.Size() {
-			old := make([]byte, len(p.Content))
-			n, e := f.ReadAt(old, p.Offset)
-			if e == nil && n == len(old) && bytes.Equal(old, p.Content) {
-				_ = writeStageMeta(dir, m, mobileStageNow())
-				return map[string]any{"received": p.Offset + int64(len(p.Content))}, nil
+			entries, _ := os.ReadDir(root)
+			if len(entries) >= 20 {
+				return nil, rpc.Errorf(rpc.CodeConflict, "too many discussion uploads; remove unused attachments first")
 			}
+			id := "u_" + randomStageID()
+			dir := filepath.Join(root, id)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return nil, err
+			}
+			now := mobileStageNow()
+			m := mobileStageMeta{Name: safeFileName(p.Name), Size: p.Size, Created: now, Updated: now}
+			if err := os.WriteFile(filepath.Join(dir, "data"), nil, 0600); err != nil {
+				os.RemoveAll(dir)
+				return nil, err
+			}
+			if err := writeStageMeta(dir, m, now); err != nil {
+				os.RemoveAll(dir)
+				return nil, err
+			}
+			return map[string]any{"staged": id}, nil
 		}
-		if st.Size() != p.Offset {
-			return nil, rpc.Errorf(rpc.CodeConflict, "discussion upload offset does not match")
-		}
-		if _, err = f.WriteAt(p.Content, p.Offset); err != nil {
-			return nil, err
-		}
-		if err = writeStageMeta(dir, m, mobileStageNow()); err != nil {
-			return nil, err
-		}
-		return map[string]any{"received": p.Offset + int64(len(p.Content))}, nil
-	case "discussion.upload.commit":
-		st, err := os.Stat(filepath.Join(dir, "data"))
+		dir, err := stagePath(root, p.Staged)
 		if err != nil {
 			return nil, err
 		}
-		if st.Size() != m.Size {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion upload is incomplete")
+		if method == "discussion.upload.abort" {
+			if _, busy := mobileStagePins.Load(dir); busy {
+				return nil, rpc.Errorf(rpc.CodeConflict, "discussion attachment is being sent")
+			}
+			return map[string]any{"aborted": true}, os.RemoveAll(dir)
 		}
-		m.Ready = true
-		if err = writeStageMeta(dir, m, mobileStageNow()); err != nil {
+		m, err := readStage(dir)
+		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"staged": p.Staged, "name": m.Name, "size": m.Size}, nil
-	}
-	return nil, rpc.Errorf("method_not_found", "unknown method %s", method)
+		switch method {
+		case "discussion.upload.status":
+			st, err := os.Stat(filepath.Join(dir, "data"))
+			if err != nil {
+				if os.IsNotExist(err) {
+					return nil, rpc.Errorf("upload_expired", "discussion upload expired; upload the file again")
+				}
+				return nil, err
+			}
+			// 查询状态时续期活跃时间戳，避免客户端刚查完 status 准备发帖时恰跨 2h 过期边界。
+			_ = writeStageMeta(dir, m, mobileStageNow())
+			return map[string]any{
+				"staged": p.Staged,
+				"name":   m.Name,
+				"size":   m.Size,
+				"offset": st.Size(),
+				"ready":  m.Ready,
+			}, nil
+		case "discussion.upload.chunk":
+			chunkLen := int64(len(p.Content))
+			if m.Ready || chunkLen > 256<<10 || p.Offset < 0 || p.Offset > m.Size-chunkLen {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion upload")
+			}
+			f, err := os.OpenFile(filepath.Join(dir, "data"), os.O_RDWR, 0600)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			st, err := f.Stat()
+			if err != nil {
+				return nil, err
+			}
+			if p.Offset <= st.Size()-chunkLen {
+				old := make([]byte, len(p.Content))
+				n, e := f.ReadAt(old, p.Offset)
+				if e == nil && n == len(old) && bytes.Equal(old, p.Content) {
+					_ = writeStageMeta(dir, m, mobileStageNow())
+					return map[string]any{"received": p.Offset + chunkLen}, nil
+				}
+			}
+			if st.Size() != p.Offset {
+				return nil, rpc.Errorf(rpc.CodeConflict, "discussion upload offset does not match")
+			}
+			if _, err = f.WriteAt(p.Content, p.Offset); err != nil {
+				return nil, err
+			}
+			if err = writeStageMeta(dir, m, mobileStageNow()); err != nil {
+				return nil, err
+			}
+			return map[string]any{"received": p.Offset + chunkLen}, nil
+		case "discussion.upload.commit":
+			st, err := os.Stat(filepath.Join(dir, "data"))
+			if err != nil {
+				return nil, err
+			}
+			if st.Size() != m.Size {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion upload is incomplete")
+			}
+			m.Ready = true
+			if err = writeStageMeta(dir, m, mobileStageNow()); err != nil {
+				return nil, err
+			}
+			return map[string]any{"staged": p.Staged, "name": m.Name, "size": m.Size}, nil
+		}
+		return nil, rpc.Errorf("method_not_found", "unknown method %s", method)
+	})
 }
 
 func (d *Daemon) mobileDiscPost(ctx context.Context, device string, raw json.RawMessage) (any, error) {
-	var p discPostParams
-	var input struct {
-		Attachments []struct {
-			Staged string  `json:"staged"`
-			Name   string  `json:"name"`
-			Path   *string `json:"path"`
-		} `json:"attachments"`
-	}
-	if json.Unmarshal(raw, &p) != nil || json.Unmarshal(raw, &input) != nil || p.ClientID == "" || len(input.Attachments) > discMaxAttachments {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion post")
-	}
-	for _, a := range input.Attachments {
-		if a.Path != nil {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion attachments require an upload token")
+	return withWorkspaceOp(d, ctx, func(opCtx context.Context) (any, error) {
+		if !d.canDispatch() {
+			return nil, rpc.Errorf(rpc.CodeBusy, "workspace writes are blocked during handoff")
 		}
-	}
-	disc, err := d.discussion(p.Discussion)
-	if err != nil {
-		return nil, err
-	}
-	finish := func(res any) (any, error) {
-		b, e := json.Marshal(res)
-		if e != nil {
-			return nil, e
+		var p discPostParams
+		var input struct {
+			Attachments []struct {
+				Staged string  `json:"staged"`
+				Name   string  `json:"name"`
+				Path   *string `json:"path"`
+			} `json:"attachments"`
 		}
-		var out any
-		if e = json.Unmarshal(b, &out); e != nil {
-			return nil, e
+		if json.Unmarshal(raw, &p) != nil || json.Unmarshal(raw, &input) != nil || p.ClientID == "" || len(input.Attachments) > discMaxAttachments {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion post")
 		}
-		d.mobileDiscOutput(out)
-		return out, nil
-	}
-	ids := make([]string, 0, len(input.Attachments))
-	for _, a := range input.Attachments {
-		ids = append(ids, a.Staged)
-	}
-	if m, xs, e := d.store.MessageByClientIDMulti(disc.Key, p.ClientID); e == nil {
-		d.releaseMobileStages(device, ids, true, false)
-		return finish(makePostResult(m, xs, true))
-	}
-	res, err := d.withMobileStages(device, ids, func(atts []discAttachIn) (any, error) {
-		p.Attachments = atts
-		b, _ := json.Marshal(p)
-		return d.discPost(ctx, b)
+		for _, a := range input.Attachments {
+			if a.Path != nil {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion attachments require an upload token")
+			}
+		}
+		disc, err := d.discussion(p.Discussion)
+		if err != nil {
+			return nil, err
+		}
+		finish := func(res any) (any, error) {
+			b, e := json.Marshal(res)
+			if e != nil {
+				return nil, e
+			}
+			var out any
+			if e = json.Unmarshal(b, &out); e != nil {
+				return nil, e
+			}
+			d.mobileDiscOutput(out)
+			return out, nil
+		}
+		ids := make([]string, 0, len(input.Attachments))
+		for _, a := range input.Attachments {
+			ids = append(ids, a.Staged)
+		}
+		if m, xs, e := d.store.MessageByClientIDMulti(disc.Key, p.ClientID); e == nil {
+			d.releaseMobileStages(device, ids, true, false)
+			return finish(makePostResult(m, xs, true))
+		}
+		res, err := d.withMobileStages(device, ids, func(atts []discAttachIn) (any, error) {
+			p.Attachments = atts
+			b, _ := json.Marshal(p)
+			return d.discPost(opCtx, b)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return finish(res)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return finish(res)
 }
 
 func (d *Daemon) withMobileStages(device string, ids []string, run func([]discAttachIn) (any, error)) (any, error) {

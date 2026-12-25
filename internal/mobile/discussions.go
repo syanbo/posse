@@ -7,6 +7,81 @@ import (
 	"time"
 )
 
+// DiscussionMethods 是手机协议允许透传给宿主机讨论处理器的 RPC 方法白名单。
+var DiscussionMethods = []string{
+	"discussion.list",
+	"discussion.show",
+	"discussion.search",
+	"discussion.create",
+	"discussion.update",
+	"discussion.archive",
+	"discussion.post",
+	"discussion.answer",
+	"discussion.key",
+	"discussion.cancel",
+	"discussion.stop",
+	"discussion.retry",
+	"discussion.confirm",
+	"discussion.isolate",
+	"discussion.interrupt_prev",
+	"discussion.permission.decide",
+	"discussion.queue.reorder",
+	"discussion.member.add",
+	"discussion.member.update",
+	"discussion.member.remove",
+	"discussion.member.restart",
+	"discussion.upload.begin",
+	"discussion.upload.status",
+	"discussion.upload.chunk",
+	"discussion.upload.commit",
+	"discussion.upload.abort",
+	"discussion.attachment.read",
+	"discussion.attachment.thumb",
+	"discussion.report.read",
+	"discussion.summary.clear",
+	"discussion.execution.trace",
+	"discussion.profile.get",
+	"discussion.profile.set",
+	"discussion.profile.avatar",
+	"bot.avatar",
+	"role.avatar",
+	"bot.memory.get",
+	"bot.memory.set",
+	"bot.soul.get",
+	"bot.soul.set",
+	"role.memory.get",
+	"role.memory.set",
+	"role.soul.get",
+	"role.soul.set",
+	"lark.chat.sync.set",
+	"bot.chat.list",
+	"bot.chat.open",
+	"bot.chat.create",
+	"bot.chat.workspace",
+	"bot.chat.config",
+	"bot.chat.reset",
+	"role.chat.list",
+	"role.chat.open",
+	"role.chat.create",
+	"role.chat.workspace",
+	"role.chat.config",
+	"role.chat.reset",
+}
+
+var discussionMethodSet = func() map[string]struct{} {
+	m := make(map[string]struct{}, len(DiscussionMethods))
+	for _, name := range DiscussionMethods {
+		m[name] = struct{}{}
+	}
+	return m
+}()
+
+// IsDiscussionMethod 判断方法是否属于手机端讨论/机器人/角色/飞书同步白名单。
+func IsDiscussionMethod(method string) bool {
+	_, ok := discussionMethodSet[method]
+	return ok
+}
+
 // 可选接口让旧 Host 保持原有能力；device 来自握手，不能由请求冒充。
 type discussionHost interface {
 	Discussions(context.Context, string, string, json.RawMessage) (any, error)

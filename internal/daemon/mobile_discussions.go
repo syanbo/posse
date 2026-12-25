@@ -51,7 +51,7 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 	}
 	marshal := func() json.RawMessage { b, _ := json.Marshal(p); return b }
 	if strings.HasPrefix(method, "discussion.upload.") {
-		return d.mobileDiscUpload(device, method, marshal())
+		return d.mobileDiscUpload(ctx, device, method, marshal())
 	}
 	if method == "discussion.report.read" {
 		return d.mobileDiscReport(marshal())
@@ -102,27 +102,7 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		p["limit"], _ = json.Marshal(q.Limit)
 		p["since"], _ = json.Marshal(q.Since)
 	}
-	handlers := map[string]func(context.Context, json.RawMessage) (any, error){
-		"discussion.list": d.discList, "discussion.show": d.discShow, "discussion.search": d.discSearch,
-		"discussion.create": d.discCreate, "discussion.update": d.discUpdate, "discussion.archive": d.discArchive,
-		"discussion.answer": d.discAnswer, "discussion.key": d.discKey, "discussion.cancel": d.discCancel,
-		"discussion.stop": d.discStop, "discussion.retry": d.discRetry, "discussion.confirm": d.discConfirm,
-		"discussion.isolate": d.discIsolate, "discussion.interrupt_prev": d.discInterruptPrev,
-		"discussion.permission.decide": d.discPermissionDecideMobile, "discussion.queue.reorder": d.discQueueReorder,
-		"discussion.member.add":    d.discMemberAdd,
-		"discussion.member.update": d.discMemberUpdate, "discussion.member.remove": d.discMemberRemove,
-		"discussion.member.restart": d.discMemberRestart,
-		"discussion.profile.get":    d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
-		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
-		"bot.avatar": d.roleAvatar, "role.avatar": d.roleAvatar,
-		"bot.memory.get": d.roleMemoryGet, "bot.memory.set": d.roleMemorySet,
-		"bot.soul.get": d.roleSoulGet, "bot.soul.set": d.roleSoulSet,
-		"role.memory.get": d.roleMemoryGet, "role.memory.set": d.roleMemorySet,
-		"role.soul.get": d.roleSoulGet, "role.soul.set": d.roleSoulSet,
-		"lark.chat.sync.set": d.larkChatSyncSet,
-		"bot.chat.list":      d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.create": d.roleChatCreate, "bot.chat.workspace": d.roleChatWorkspace, "bot.chat.config": d.roleChatConfig, "bot.chat.reset": d.roleChatReset,
-		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.create": d.roleChatCreate, "role.chat.workspace": d.roleChatWorkspace, "role.chat.config": d.roleChatConfig, "role.chat.reset": d.roleChatReset,
-	}
+	handlers := d.mobileDiscussionHandlers()
 	fn := handlers[method]
 	if fn == nil {
 		return nil, rpc.Errorf("method_not_found", "unknown method %s", method)
@@ -180,6 +160,53 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		out.(map[string]any)["reset"] = true
 	}
 	return out, nil
+}
+
+// mobileDiscussionDirectMethods 列出在 Discussions 入口前置分支直接处理的手机讨论方法。
+var mobileDiscussionDirectMethods = []string{
+	"discussion.upload.begin",
+	"discussion.upload.status",
+	"discussion.upload.chunk",
+	"discussion.upload.commit",
+	"discussion.upload.abort",
+	"discussion.report.read",
+	"discussion.attachment.read",
+	"discussion.attachment.thumb",
+	"discussion.post",
+}
+
+func (d *Daemon) mobileDiscussionHandlers() map[string]func(context.Context, json.RawMessage) (any, error) {
+	return map[string]func(context.Context, json.RawMessage) (any, error){
+		"discussion.list": d.discList, "discussion.show": d.discShow, "discussion.search": d.discSearch,
+		"discussion.create": d.discCreate, "discussion.update": d.discUpdate, "discussion.archive": d.discArchive,
+		"discussion.answer": d.discAnswer, "discussion.key": d.discKey, "discussion.cancel": d.discCancel,
+		"discussion.stop": d.discStop, "discussion.retry": d.discRetry, "discussion.confirm": d.discConfirm,
+		"discussion.isolate": d.discIsolate, "discussion.interrupt_prev": d.discInterruptPrev,
+		"discussion.permission.decide": d.discPermissionDecideMobile, "discussion.queue.reorder": d.discQueueReorder,
+		"discussion.member.add":    d.discMemberAdd,
+		"discussion.member.update": d.discMemberUpdate, "discussion.member.remove": d.discMemberRemove,
+		"discussion.member.restart": d.discMemberRestart,
+		"discussion.profile.get":    d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
+		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
+		"bot.avatar": d.roleAvatar, "role.avatar": d.roleAvatar,
+		"bot.memory.get": d.roleMemoryGet, "bot.memory.set": d.roleMemorySet,
+		"bot.soul.get": d.roleSoulGet, "bot.soul.set": d.roleSoulSet,
+		"role.memory.get": d.roleMemoryGet, "role.memory.set": d.roleMemorySet,
+		"role.soul.get": d.roleSoulGet, "role.soul.set": d.roleSoulSet,
+		"lark.chat.sync.set": d.larkChatSyncSet,
+		"bot.chat.list":      d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.create": d.roleChatCreate, "bot.chat.workspace": d.roleChatWorkspace, "bot.chat.config": d.roleChatConfig, "bot.chat.reset": d.roleChatReset,
+		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.create": d.roleChatCreate, "role.chat.workspace": d.roleChatWorkspace, "role.chat.config": d.roleChatConfig, "role.chat.reset": d.roleChatReset,
+	}
+}
+
+func (d *Daemon) mobileDiscussionMethods() []string {
+	handlers := d.mobileDiscussionHandlers()
+	out := make([]string, 0, len(mobileDiscussionDirectMethods)+len(handlers))
+	out = append(out, mobileDiscussionDirectMethods...)
+	for name := range handlers {
+		out = append(out, name)
+	}
+	return out
 }
 
 func (d *Daemon) mobileDiscOutput(v any) {

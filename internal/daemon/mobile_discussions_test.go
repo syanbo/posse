@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"posse/internal/mobile"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -321,5 +322,41 @@ func TestMobileBotMemoryAndSoulRPC(t *testing.T) {
 	}
 	if _, leaked := soulAny.(map[string]any)["path"]; leaked {
 		t.Fatalf("mobile bot.soul.set must strip host path, got %+v", soulAny)
+	}
+}
+
+func TestMobileDiscussionWhitelistAligned(t *testing.T) {
+	d, _, _ := newDiscDaemon(t)
+	daemonMethods := d.mobileDiscussionMethods()
+	daemonSet := make(map[string]bool, len(daemonMethods))
+	for _, m := range daemonMethods {
+		if daemonSet[m] {
+			t.Fatalf("duplicate method in daemon mobile discussion table: %s", m)
+		}
+		daemonSet[m] = true
+	}
+
+	mobileSet := make(map[string]bool, len(mobile.DiscussionMethods))
+	for _, m := range mobile.DiscussionMethods {
+		if mobileSet[m] {
+			t.Fatalf("duplicate method in mobile.DiscussionMethods: %s", m)
+		}
+		mobileSet[m] = true
+	}
+
+	for m := range daemonSet {
+		if !mobileSet[m] || !mobile.IsDiscussionMethod(m) {
+			t.Errorf("method %q is handled in mobile_discussions.go but missing from internal/mobile whitelist", m)
+		}
+	}
+	for m := range mobileSet {
+		if !daemonSet[m] {
+			t.Errorf("method %q is in internal/mobile whitelist but not handled in mobile_discussions.go", m)
+		}
+	}
+	for _, forbidden := range []string{"discussion.read", "discussion.ack", "discussion.pending", "discussion.attachments"} {
+		if daemonSet[forbidden] || mobileSet[forbidden] {
+			t.Errorf("worker-only method %q must not be exposed to mobile", forbidden)
+		}
 	}
 }

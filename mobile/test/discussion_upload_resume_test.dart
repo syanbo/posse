@@ -446,4 +446,153 @@ void main() {
       model.dispose();
     },
   );
+
+  test(
+    'busy and restarting during chunk, status, or commit keep stage without abort and resume cleanly',
+    () async {
+      expect(
+        discUploadShouldAbort(RpcException('busy', 'handoff in progress')),
+        isFalse,
+      );
+      expect(
+        discUploadShouldAbort(RpcException('restarting', 'daemon restarting')),
+        isFalse,
+      );
+
+      final dir = await Directory.systemTemp.createTemp('disc-handoff-');
+      addTearDown(() => dir.delete(recursive: true));
+      final raw = Uint8List.fromList(
+        List<int>.generate(600 * 1024, (i) => (i * 17 + 3) & 0xff),
+      );
+      final wantSha = sha256.convert(raw).toString();
+      final file = File('${dir.path}/handoff.bin');
+      await file.writeAsBytes(raw);
+
+      final rpc = _FakeUploadRpc();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      final api = DiscussionApi(model);
+
+      // 1. 第 2 片遇到交接 busy：不调 upload.abort，保留 _resumable 与服务端已传偏移
+      var chunkCount = 0;
+      rpc.intercept = (method, params) async {
+        if (method == 'discussion.upload.chunk') {
+          chunkCount++;
+          if (chunkCount == 2) {
+            throw RpcException('busy', 'workspace writes are blocked');
+          }
+        }
+        return rpc.defaultHandle(method, params);
+      };
+
+      await expectLater(
+        api.upload(XFile(file.path), (_) {}),
+        throwsA(isA<RpcException>().having((e) => e.code, 'code', 'busy')),
+      );
+      expect(
+        rpc.calls.where((c) => c.method == 'discussion.upload.abort'),
+        isEmpty,
+      );
+      final stagedId = rpc.stages.keys.single;
+      final savedOffset = rpc.stages[stagedId]!.bytes.length;
+      expect(savedOffset, greaterThan(0));
+
+      // 2. 重试时 upload.status 遇到 restarting：直接抛出，不删 _resumable，不回退重新 begin
+      rpc.calls.clear();
+      rpc.intercept = (method, params) async {
+        if (method == 'discussion.upload.status') {
+          throw RpcException('restarting', 'daemon restarting');
+        }
+        return rpc.defaultHandle(method, params);
+      };
+      await expectLater(
+        api.upload(XFile(file.path), (_) {}),
+        throwsA(
+          isA<RpcException>().having((e) => e.code, 'code', 'restarting'),
+        ),
+      );
+      expect(
+        rpc.calls.where((c) => c.method == 'discussion.upload.begin'),
+        isEmpty,
+      );
+      expect(
+        rpc.calls.where((c) => c.method == 'discussion.upload.abort'),
+        isEmpty,
+      );
+
+      // 3. upload.commit 遇到 restarting：同样不调 upload.abort
+      rpc.calls.clear();
+      rpc.intercept = (method, params) async {
+        if (method == 'discussion.upload.commit') {
+          throw RpcException('restarting', 'daemon restarting');
+        }
+        return rpc.defaultHandle(method, params);
+      };
+      await expectLater(
+        api.upload(XFile(file.path), (_) {}),
+        throwsA(
+          isA<RpcException>().having((e) => e.code, 'code', 'restarting'),
+        ),
+      );
+      expect(
+        rpc.calls.where((c) => c.method == 'discussion.upload.begin'),
+        isEmpty,
+      );
+      expect(
+        rpc.calls.where((c) => c.method == 'discussion.upload.abort'),
+        isEmpty,
+      );
+
+      // 4. 恢复正常后，沿用同一个 staged 完成 commit 且 SHA-256 一致
+      rpc.calls.clear();
+      rpc.intercept = null;
+      final res = await api.upload(XFile(file.path), (_) {});
+      expect(
+        rpc.calls.where((c) => c.method == 'discussion.upload.begin'),
+        isEmpty,
+      );
+      expect(res['staged'], stagedId);
+      expect(res['sha'], wantSha);
+      expect(sha256.convert(rpc.stages[stagedId]!.bytes).toString(), wantSha);
+    },
+  );
+
+  test(
+    'keepResumable retains committed stage when caller unmounts before upload returns',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('disc-unmount-');
+      addTearDown(() => dir.delete(recursive: true));
+      final raw = Uint8List.fromList([1, 2, 3, 4, 5, 6]);
+      final wantSha = sha256.convert(raw).toString();
+      final file = File('${dir.path}/doc.bin');
+      await file.writeAsBytes(raw);
+
+      final rpc = _FakeUploadRpc();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      final api = DiscussionApi(model);
+
+      // 模拟房间在 upload 返回时已 !mounted：保留 _resumable 索引，不留下孤儿暂存
+      final first = await api.upload(
+        XFile(file.path),
+        (_) {},
+        keepResumable: () => true,
+      );
+      final stagedId = first['staged'];
+
+      // 再次上传同一文件时，直接经 upload.status 复用已提交暂存，不重新 begin / chunk
+      rpc.calls.clear();
+      final reused = await api.upload(
+        XFile(file.path),
+        (_) {},
+        keepResumable: () => false,
+      );
+      expect(reused['staged'], stagedId);
+      expect(reused['sha'], wantSha);
+      expect(
+        rpc.calls.map((c) => c.method).toList(),
+        ['discussion.upload.status'],
+      );
+    },
+  );
 }

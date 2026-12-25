@@ -18,13 +18,17 @@ class DiscussionUploadCancelled implements Exception {
   String toString() => 'discussion upload cancelled';
 }
 
+/// 服务端交接或重启期间返回的临时错误：此时保留本地续传索引，不中止服务端暂存。
+bool _discUploadTransient(RpcException error) =>
+    error.code == 'busy' || error.code == 'restarting';
+
 /// 仅在用户主动取消或明确不可恢复的业务错误时中止服务端暂存；
-/// 断连、超时及结果未知异常一律保留暂存以支持断点续传。
+/// 断连、超时、交接/重启中及结果未知异常一律保留暂存以支持断点续传。
 bool discUploadShouldAbort(Object error) {
   if (error is DiscussionUploadCancelled) return true;
   if (error is TimeoutException) return false;
   if (error is RpcException) {
-    if (discResultUnknown(error)) return false;
+    if (discResultUnknown(error) || _discUploadTransient(error)) return false;
     if (error.code == 'upload_expired') return false;
     return true;
   }
@@ -74,6 +78,7 @@ class DiscussionApi {
     String? staged,
     void Function(String staged)? onStaged,
     bool Function()? isCancelled,
+    bool Function()? keepResumable,
   }) async {
     final size = await file.length();
     if (size > 20 * 1024 * 1024) {
@@ -126,7 +131,7 @@ class DiscussionApi {
           } catch (_) {}
         }
       } on RpcException catch (e) {
-        if (discResultUnknown(e)) rethrow;
+        if (discResultUnknown(e) || _discUploadTransient(e)) rethrow;
         // 暂存已过期、旧服务端不支持 status 或业务拒绝时回退重新 begin
         _resumable.remove(resumeKey);
         id = '';
@@ -148,7 +153,9 @@ class DiscussionApi {
     }
 
     if (alreadyReady) {
-      _resumable.remove(resumeKey);
+      if (keepResumable?.call() != true) {
+        _resumable.remove(resumeKey);
+      }
       progress(1);
       return {
         'staged': id,
@@ -196,7 +203,9 @@ class DiscussionApi {
         if (!connected) rethrow;
         result = await call('upload.commit', {'staged': id});
       }
-      _resumable.remove(resumeKey);
+      if (keepResumable?.call() != true) {
+        _resumable.remove(resumeKey);
+      }
       progress(1);
       result['sha'] = sha;
       return result;

@@ -530,18 +530,11 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     memoryNotice = '';
     memoryNotifier.value++;
     try {
-      var existing = botMemory;
-      if (!memoryLoaded) {
-        final cur = await widget.api.callRpc('bot.memory.get', {'id': botId});
-        existing = discText(cur, 'content');
-      }
-      final bullet = clean.startsWith('- ') ? clean : '- $clean';
-      final merged = existing.trim().isEmpty
-          ? bullet
-          : '${existing.trimRight()}\n$bullet';
+      // 直接走服务端带锁去重的 append 模式，避免用本地旧缓存整篇覆写后台新写入的记忆。
       final saved = await widget.api.callRpc('bot.memory.set', {
         'id': botId,
-        'content': merged,
+        'mode': 'append',
+        'content': clean,
       });
       botMemory = discText(saved, 'content');
       memoryLoaded = true;
@@ -729,7 +722,11 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                     a['sha']) {
               throw RpcException('discussion_reselect', '');
             }
-            final uploaded = await widget.api.upload(file, (_) {});
+            final uploaded = await widget.api.upload(
+              file,
+              (_) {},
+              keepResumable: () => !mounted,
+            );
             fresh.add(uploaded);
             localFiles[discText(uploaded, 'staged')] = file;
           }
@@ -819,9 +816,13 @@ class _DiscussionRoomState extends State<DiscussionRoom>
             uploadIndex = i;
             progress = 0;
           });
-          final result = await widget.api.upload(file, (v) {
-            if (mounted) setState(() => progress = v);
-          });
+          final result = await widget.api.upload(
+            file,
+            (v) {
+              if (mounted) setState(() => progress = v);
+            },
+            keepResumable: () => !mounted,
+          );
           if (!mounted) return;
           setState(() {
             attachments.add(result);
