@@ -60,6 +60,9 @@ type Server struct {
 
 	hostInFlight atomic.Int32
 
+	unauthConns    atomic.Int32
+	maxUnauthConns int // 测试可覆盖；<= 0 时使用 defaultMaxUnauthConns
+
 	closing             atomic.Bool
 	ticketStop          chan struct{}
 	ticketSweepOnce     sync.Once
@@ -84,8 +87,11 @@ func (s *Server) localAddrs() []string {
 const RelayPlaceholderEndpoint = "posse://relay"
 
 const (
-	ticketSweepInterval = time.Minute
-	pairRelayAckTimeout = 2 * time.Second
+	ticketSweepInterval   = time.Minute
+	pairRelayAckTimeout   = 2 * time.Second
+	preAuthReadLimit      = 64 << 10 // 认证前单帧读上限，E2EE 握手消息仅数百字节
+	postAuthReadLimit     = 4 << 20  // 认证后单帧读上限，兼容图片等分块上传
+	defaultMaxUnauthConns = 32       // 未认证连接并发上限，防止恶意探测耗尽握手资源
 )
 
 // PairOptions 控制 mobile.pair 的配对行为。
@@ -519,21 +525,64 @@ func (s *Server) dropDevices(ids []string) {
 	s.dropRelays(ids)
 }
 
+func (s *Server) maxUnauth() int32 {
+	if s.maxUnauthConns > 0 {
+		return int32(s.maxUnauthConns)
+	}
+	return defaultMaxUnauthConns
+}
+
+func (s *Server) acquireUnauth() bool {
+	limit := s.maxUnauth()
+	for {
+		cur := s.unauthConns.Load()
+		if cur >= limit {
+			return false
+		}
+		if s.unauthConns.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func (s *Server) releaseUnauth() {
+	s.unauthConns.Add(-1)
+}
+
+func hasOriginHeader(r *http.Request) bool {
+	for _, v := range r.Header.Values("Origin") {
+		if v != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
-	// 手机 App 的 WebSocket 不带 Origin；安全靠 E2EE 和设备 token
+	// 原生手机客户端从不发 Origin；凡携带非空 Origin 一律拒绝，阻断跨站、null Origin 与同源 DNS rebinding
+	if hasOriginHeader(r) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+	if !s.acquireUnauth() {
+		http.Error(w, "too many unauthenticated connections", http.StatusServiceUnavailable)
+		return
+	}
+	releaseUnauth := sync.OnceFunc(s.releaseUnauth)
+	defer releaseUnauth()
 	// 不开 permessage-deflate：消息都是密文（分帧 2 是密文的 base64，只有 HuffmanOnly 压得动、约少四分之一；
 	// 分帧 3 是原始密文，更压不动），websocket 库写死用 BestSpeed，Go 1.27 的 BestSpeed 遇到这种数据原样存储，开了只白费 CPU
 	// 留住接管下来的 TCP 连接：断了网的手机不回关闭帧时直接关它（websocket 库的 CloseNow 在关闭中会去等握手）
 	keep := &hijackKeeper{ResponseWriter: w}
-	ws, err := websocket.Accept(keep, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	ws, err := websocket.Accept(keep, r, nil)
 	if err != nil {
 		return
 	}
 	// 对端没发关闭帧就断开时，websocket 库只返回读错误、不关底层连接，要自己关
 	defer ws.CloseNow()
-	// 图片上传按块发，每块不超过几百 KB
-	ws.SetReadLimit(4 << 20)
-	s.serveWire(r.Context(), ws, keep.abort)
+	// 认证前收紧单帧读上限，E2EE 认证通过后再在 serveWire 中放开
+	ws.SetReadLimit(preAuthReadLimit)
+	s.serveWire(r.Context(), ws, keep.abort, releaseUnauth)
 }
 
 // hijackKeeper 在 websocket.Accept 接管连接时记下底层的 net.Conn。
@@ -568,14 +617,23 @@ func (k *hijackKeeper) abort() {
 }
 
 // serveWire 在一条已经连上的传输上握手，然后处理请求直到断开。
-// abort 立即断开这条传输的底层连接，没有时为空。
-func (s *Server) serveWire(parent context.Context, w wire, abort func()) {
+// abort 立即断开这条传输的底层连接，没有时为空；onAuthed 在认证通过后立即调用（用于释放未认证并发配额）。
+func (s *Server) serveWire(parent context.Context, w wire, abort func(), onAuthed func()) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	if rl, ok := w.(interface{ SetReadLimit(int64) }); ok {
+		rl.SetReadLimit(preAuthReadLimit)
+	}
 	c := &conn{srv: s, ws: w, ctx: ctx, cancel: cancel, abort: abort, streams: map[string]context.CancelFunc{}, streamGen: map[string]uint64{}, uploads: map[string]*upload{}}
 	c.lastRead.Store(time.Now().UnixNano())
 	if err := c.handshake(); err != nil {
 		return
+	}
+	if onAuthed != nil {
+		onAuthed()
+	}
+	if rl, ok := w.(interface{ SetReadLimit(int64) }); ok {
+		rl.SetReadLimit(postAuthReadLimit)
 	}
 	s.mu.Lock()
 	s.conns[c] = struct{}{}

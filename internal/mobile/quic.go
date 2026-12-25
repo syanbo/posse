@@ -565,6 +565,10 @@ func (s *Server) acceptQUIC(ln *quic.Listener, relay *net.UDPAddr) {
 			go onDesktop(qc)
 			continue
 		}
+		if !s.acquireUnauth() {
+			qc.CloseWithError(4029, "too many unauthenticated connections")
+			continue
+		}
 		log.Printf("mobile: quic connection from %s via %s", qc.RemoteAddr(), via)
 		go s.serveQUIC(qc)
 	}
@@ -590,6 +594,8 @@ func (s *Server) QUICPort() int {
 }
 
 func (s *Server) serveQUIC(qc *quic.Conn) {
+	releaseUnauth := sync.OnceFunc(s.releaseUnauth)
+	defer releaseUnauth()
 	ctx, cancel := context.WithTimeout(qc.Context(), 10*time.Second)
 	c, err := mquic.Accept(ctx, qc)
 	cancel()
@@ -597,10 +603,10 @@ func (s *Server) serveQUIC(qc *quic.Conn) {
 		qc.CloseWithError(0, "")
 		return
 	}
-	// 和 WebSocket 的读上限一致：手机发来的只有请求和分块上传的图片
-	c.ReadLimit = 4 << 20
+	// 认证前收紧单帧读上限，E2EE 认证通过后再在 serveWire 中放开
+	c.ReadLimit = preAuthReadLimit
 	w := &quicWire{c: c}
-	s.serveWire(qc.Context(), w, nil)
+	s.serveWire(qc.Context(), w, nil, releaseUnauth)
 	if !c.Closing() {
 		c.CloseNow()
 	}
@@ -759,4 +765,8 @@ func (w *quicWire) Write(ctx context.Context, typ websocket.MessageType, p []byt
 func (w *quicWire) Close(code websocket.StatusCode, reason string) error {
 	w.c.Close(uint16(code), reason)
 	return nil
+}
+
+func (w *quicWire) SetReadLimit(limit int64) {
+	w.c.ReadLimit = int(limit)
 }
