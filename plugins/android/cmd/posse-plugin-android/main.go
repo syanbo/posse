@@ -126,7 +126,7 @@ func main() {
 
 	if err := conn.SendHello(plugin.HelloMessage{
 		ID:           plugin.OfficialAndroid,
-		Version:      "0.2.3",
+		Version:      "0.2.4",
 		Capabilities: []string{"device.surface", "cli.rpc"},
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "posse-plugin-android: hello failed: %v\n", err)
