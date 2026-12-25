@@ -1013,11 +1013,49 @@ func (a *app) botTaskDisplayTitle(m locales.Messages, bt botTaskItem) string {
 	return cmp.Or(strings.TrimSpace(detail), strings.TrimSpace(name))
 }
 
+// isScheduleBotTask 判断机器人子树下的任务终端是否由定时任务触发。
+func isScheduleBotTask(bt botTaskItem, displayTitle string) bool {
+	if bt.task != nil {
+		if bt.task.ScheduleID != "" {
+			return true
+		}
+		if strings.HasPrefix(strings.TrimSpace(bt.task.Title), "[Schedule]") {
+			return true
+		}
+	}
+	return strings.HasPrefix(strings.TrimSpace(displayTitle), "[Schedule]")
+}
+
+// botTaskSubRowIcon 返回机器人子树下任务终端对应的子行图标与无障碍语义：定时任务用定时日历图标，普通任务用终端图标。
+func botTaskSubRowIcon(m locales.Messages, bt botTaskItem, displayTitle string) (*ui.SVG, string) {
+	if isScheduleBotTask(bt, displayTitle) {
+		return iconSchedule, m.SchedTitle()
+	}
+	return iconTerminal, ""
+}
+
+// stripScheduleTitlePrefix 剥离定时任务标题前冗余的 "[Schedule]" 前缀（侧栏已用 iconSchedule 标识）；剥完为空时保留原文。
+func stripScheduleTitlePrefix(title string) string {
+	s := strings.TrimSpace(title)
+	if !strings.HasPrefix(s, "[Schedule]") {
+		return s
+	}
+	if rest := strings.TrimSpace(strings.TrimPrefix(s, "[Schedule]")); rest != "" {
+		return rest
+	}
+	return s
+}
+
 // botTaskSubRow 渲染聚合到机器人子树下的运行中任务终端：与机器人并行会话子行共享紧凑单行网格，单击直接切入对应终端。
 func (a *app) botTaskSubRow(m locales.Messages, bt botTaskItem) {
 	_, p := curPalette()
 	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
-	displayTitle := a.botTaskDisplayTitle(m, bt)
+	rawTitle := a.botTaskDisplayTitle(m, bt)
+	ico, iconLabel := botTaskSubRowIcon(m, bt, rawTitle)
+	displayTitle := rawTitle
+	if ico == iconSchedule {
+		displayTitle = stripScheduleTitlePrefix(rawTitle)
+	}
 	selected := a.selected == bt.ws.ID && a.activeDiscKey() == "" && a.selectedSession(&bt.ws) == bt.term.ID
 	status := a.sessionStatus(bt.term)
 
@@ -1036,7 +1074,10 @@ func (a *app) botTaskSubRow(m locales.Messages, bt botTaskItem) {
 	selectedBg(row, selected)
 	row.Children(func() {
 		ui.Box().Style(style.Width(smallIcon()), style.Height(smallIcon()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-			styledIcon(iconTerminal, smallIcon()-2, style.Palette.Accent)
+			el := styledIcon(ico, smallIcon()-2, style.Palette.Accent)
+			if iconLabel != "" {
+				el.Label(iconLabel)
+			}
 		})
 		title := ui.Text(displayTitle).Style(style.FontSize(fsSmall), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		if selected {

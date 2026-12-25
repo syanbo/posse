@@ -1943,3 +1943,65 @@ func TestBotSidebarRoleTasksReviewRegressions(t *testing.T) {
 		t.Fatalf("collapsed multi-workspace projectHeader stole revealSel while viewing bot task: revealSel=%v keepWS=%q", a.revealSel, a.revealKeepWS)
 	}
 }
+
+func TestBotTaskSubRowUsesScheduleIconForScheduledTasks(t *testing.T) {
+	m := L()
+	// 1. ScheduleID 非空或 [Schedule] 标题兜底使用 iconSchedule；普通任务使用 iconTerminal
+	schedByID := botTaskItem{task: &taskInfo{ID: "k_s1", Title: "晚间审查", ScheduleID: "sc_1"}}
+	if ico, lbl := botTaskSubRowIcon(m, schedByID, "晚间审查"); ico != iconSchedule || lbl != m.SchedTitle() {
+		t.Fatalf("schedByID icon/label = (%v, %q), want (iconSchedule, %q)", ico == iconSchedule, lbl, m.SchedTitle())
+	}
+	schedByTitle := botTaskItem{task: &taskInfo{ID: "k_s2", Title: "[Schedule] 荷光者 · Web 22:00"}}
+	if ico, lbl := botTaskSubRowIcon(m, schedByTitle, "[Schedule] 荷光者 · Web 22:00"); ico != iconSchedule || lbl != m.SchedTitle() {
+		t.Fatalf("schedByTitle icon/label = (%v, %q), want (iconSchedule, %q)", ico == iconSchedule, lbl, m.SchedTitle())
+	}
+	normalTask := botTaskItem{task: &taskInfo{ID: "k_n1", Title: "报障排查"}}
+	if ico, lbl := botTaskSubRowIcon(m, normalTask, "报障排查"); ico != iconTerminal || lbl != "" {
+		t.Fatalf("normalTask icon/label = (%v, %q), want (iconTerminal, \"\")", ico == iconTerminal, lbl)
+	}
+
+	// 2. 侧栏渲染验证定时任务子行显示定时任务语义图标
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	now := time.Now()
+	a.projects = []project{{ID: "p_web", Name: "Web"}}
+	a.workspaces = []workspace{{
+		ID: "w_web", ProjectID: "p_web", Name: "main", Kind: "main", Path: "/Users/x/Web",
+		Terminals: []terminalInfo{{
+			ID: "t_sched", WorkspaceID: "w_web", Agent: "antigravity", BotID: "b_web",
+			Running: true, CreatedAt: now.Add(-16 * time.Hour),
+		}},
+	}}
+	a.indexWorkspaces()
+	a.applyTasks([]taskInfo{{
+		ID: "k_sched", Title: "[Schedule] 荷光者 · Web 22:00", Worker: "t_sched",
+		ScheduleID: "sc_web", Status: "running",
+	}})
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.roles.list = []store.Bot{{ID: "b_web", Name: "荷光者 · Web", Agent: "antigravity", Color: 2}}
+	a.setGroupChatsOpen(true)
+	*a.botTreeOpenPtr("b_web") = true
+	a.setSectionOpen("p_web", false)
+
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		})
+	}, 320, 720)
+	settle(tt)
+
+	if _, ok := tt.Find("荷光者 · Web 22:00"); !ok {
+		t.Fatalf("expected stripped schedule title '荷光者 · Web 22:00'; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("[Schedule] 荷光者 · Web 22:00"); ok {
+		t.Fatalf("redundant [Schedule] prefix should be stripped when schedule icon is shown; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find(m.SchedTitle()); !ok {
+		t.Fatalf("missing schedule icon accessibility label %q on bot task row", m.SchedTitle())
+	}
+	if got := stripScheduleTitlePrefix("[Schedule]"); got != "[Schedule]" {
+		t.Fatalf("empty stripped title should fall back to original, got %q", got)
+	}
+}
