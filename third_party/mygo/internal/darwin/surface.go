@@ -232,6 +232,9 @@ type surface struct {
 	// and above the web views; glassShown is their order, bottom to top.
 	glass      map[uint64]id
 	glassShown []id
+	// Posse：跟踪在途的 NSFilePromiseReceiver 异步拖入任务，窗口销毁时统一取消防崩溃。
+	destroyed    bool
+	promiseDrops map[*promiseDropTask]struct{}
 }
 
 func (w *window) createSurface(content NSRect) {
@@ -254,7 +257,10 @@ func (w *window) createSurface(content NSRect) {
 		s.newLink()
 	}
 	// Files dragged from other apps.
-	send(s.view, "registerForDraggedTypes:", uintptr(nsArray(nsString("public.file-url"))))
+	// Posse：同时注册 public.file-url、NSFilenamesPboardType 与 NSFilePromiseReceiver.readableDraggedTypes，
+	// 并在首个表面创建时触发一次后台过期临时目录清理。
+	registerSurfaceDropTypes(s.view, []transfer.Format{transfer.FileList})
+	startDropPromiseCleanupOnce()
 	w.surface = s
 	w.b.bySurface[s.view] = s
 	w.b.watchCommandKeyUps()
@@ -351,6 +357,8 @@ func (s *surface) relink() {
 }
 
 func (s *surface) destroy() {
+	s.destroyed = true
+	s.cancelPromiseDrops()
 	s.setASCIIInput(false)
 	s.CancelDataDrag()
 	if s.link != 0 {

@@ -185,17 +185,8 @@ func goOperations(n uint) transfer.Operation {
 }
 
 func (s *surface) SetDropFormats(formats []transfer.Format) {
-	var types []id
-	for _, f := range formats {
-		types = append(types, nsString(macType(f)))
-	}
-	if slices.Contains(formats, transfer.PNG) {
-		types = append(types, nsString(utTIFF))
-	}
-	if slices.Contains(formats, transfer.URIList) {
-		types = append(types, nsString("public.url"))
-	}
-	send(s.view, "registerForDraggedTypes:", uintptr(nsArray(types...)))
+	// Posse：统一通过 registerSurfaceDropTypes 注册，确保 FileList 同时附带 NSFilePromiseReceiver 类型。
+	registerSurfaceDropTypes(s.view, formats)
 }
 
 func (s *surface) StartDataDrag(r platform.DragRequest) {
@@ -311,9 +302,13 @@ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool 
 	inProcess := d.Session != "" || len(macDragSources) > 0 || len(macDragProviders) > 0 ||
 		(sendBool(info, "respondsToSelector:", uintptr(sel("draggingSource"))) && send(info, "draggingSource") != 0)
 	items := arrayItems(send(pb, "pasteboardItems"))
+	hasPromise := false
+	knownPromises := promiseTypes()
 	for _, item := range items {
+		itemHasRealFile := false
+		itemHasPromise := false
 		for _, t := range arrayItems(send(item, "types")) {
-			name := goString(t)
+			name := sanitizeUTF8(goString(t))
 			f := macClipboardFormat(name)
 			if name == utTIFF {
 				f = transfer.PNG
@@ -325,12 +320,31 @@ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool 
 			if !slices.Contains(d.Offer.Formats, f) {
 				d.Offer.Formats = append(d.Offer.Formats, f)
 			}
+			if isRealFileType(name) {
+				itemHasRealFile = true
+			}
+			if knownPromises[name] {
+				itemHasPromise = true
+			}
 			if f == transfer.FileList {
 				d.HasFiles = true
 				if !slices.Contains(d.Offer.Formats, transfer.URIList) {
 					d.Offer.Formats = append(d.Offer.Formats, transfer.URIList)
 				}
 			}
+		}
+		if itemHasPromise && !itemHasRealFile {
+			hasPromise = true
+		}
+	}
+	// Posse：仅文件承诺（无真实 file-url）时向引擎宣告 FileList/HasFiles，使悬停高亮与落点协商生效。
+	if hasPromise && d.Session == "" {
+		d.HasFiles = true
+		if !slices.Contains(d.Offer.Formats, transfer.FileList) {
+			d.Offer.Formats = append(d.Offer.Formats, transfer.FileList)
+		}
+		if !slices.Contains(d.Offer.Formats, transfer.URIList) {
+			d.Offer.Formats = append(d.Offer.Formats, transfer.URIList)
 		}
 	}
 	mods := eventMods(send(s.w.b.app, "currentEvent"))
@@ -358,12 +372,24 @@ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool 
 		return true
 	}
 	// The native pasteboard is only read after the content accepted formats.
-	var dataItems []transfer.Item
-	for _, item := range items {
+	repsByItem := make([][]transfer.Representation, len(items))
+	for i, item := range items {
 		reps, err := macClipboardReadItem(item, d.Formats)
 		if err != nil {
 			return false
 		}
+		repsByItem[i] = reps
+	}
+	// Posse：仅当存在无真实 file-url 的文件承诺且目标接受文件/URI 列表时走 NSFilePromiseReceiver 异步落盘；
+	// 真实 file-url 与进程内拖拽仍保持原同步路径。
+	if hasPromise && d.Session == "" &&
+		(slices.Contains(d.Formats, transfer.FileList) || slices.Contains(d.Formats, transfer.URIList)) {
+		if s.dropPromises(pb, items, repsByItem, x, y, mods, d) {
+			return true
+		}
+	}
+	var dataItems []transfer.Item
+	for _, reps := range repsByItem {
 		if len(reps) > 0 {
 			dataItems = append(dataItems, transfer.NewItem(reps...))
 		}
