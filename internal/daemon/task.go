@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"posse/internal/agent"
@@ -1424,6 +1425,11 @@ func (d *Daemon) deliver(terminalID string) {
 	runGen := s.runGen
 	prevInterrupt := s.lastInterrupt()
 	prevSoftStop := s.softStopSeq()
+	preInput := s.LastInput()
+	preTyping := s.lastUserTyping()
+	prevRoundAt := s.lastRoundStart()
+	prevBusy := s.lastBusy()
+	_, prevAgentGen := s.agentIdentity()
 	// 取提醒和记已提醒在锁里，hook 就不会再交同一条；打字在锁外，免得别的终端的 hook 跟着等
 	batch := d.takeNudgeBatch(terminalID, false, nativeScreenReady)
 	if batch.text == "" {
@@ -1432,6 +1438,8 @@ func (d *Daemon) deliver(terminalID string) {
 	if !d.canSubmitDeliveredNudge(terminalID, s, runGen, prevInterrupt, prevSoftStop, batch.workerTaskIDs) {
 		return
 	}
+	// 在写入 payload 前即刻递增确认序号，令尚未到期的旧确认协程失效，防止其在本次 EnterDelay 睡眠期间抢发 \r。
+	confirmSeq := s.nextConfirmSeq()
 	policy := agent.SendPolicyFor(name)
 	payload := policy.EncodeText(batch.text, s.BracketedPaste())
 	if err := s.Inject(payload); err != nil {
@@ -1439,24 +1447,28 @@ func (d *Daemon) deliver(terminalID string) {
 		return
 	}
 	// 和 terminal send 一样：回车与文本分开到达，TUI 才会当作提交；
-	// 睡眠后必须复核终端、软停/中断标记与目标任务仍为 running，防止软停保活场景把已停轮次草稿重新提交。
+	// 睡眠后必须复核终端、软停/中断标记、并发新投递、用户输入、轮次与目标任务仍一致，防止误提交。
 	if delay := policy.EnterDelayFor(batch.text, agent.SendNudge); delay > 0 {
 		time.Sleep(delay)
 	}
-	if !d.canSubmitDeliveredNudge(terminalID, s, runGen, prevInterrupt, prevSoftStop, batch.workerTaskIDs) {
+	if !d.canSubmitDeliveredNudge(terminalID, s, runGen, prevInterrupt, prevSoftStop, batch.workerTaskIDs) ||
+		s.currentConfirmSeq() != confirmSeq ||
+		!s.LastInput().Equal(preInput) || !s.lastUserTyping().Equal(preTyping) ||
+		!s.lastRoundStart().Equal(prevRoundAt) {
+		return
+	}
+	if _, curAgentGen := s.agentIdentity(); curAgentGen != prevAgentGen {
 		return
 	}
 	// 在发送回车之前先置位 oscTurn（失败时回滚），避免多核下子进程先发出 OSC 7501 working 被误当冷启动吞掉。
+	postEnterAt := time.Now()
 	prevTurn := s.markOSCTurnBegun()
 	if err := s.Inject([]byte("\r")); err != nil {
 		s.restoreOSCTurn(prevTurn)
 		d.store.UnmarkNudged(batch.ids)
 		return
 	}
-	// s.Inject 不更新人手 LastInput，此处记录写入后的输入快照，供单次确认窗口核对期间有无新的用户/外部输入。
-	postEnterAt := time.Now()
-	postEnterInput := s.LastInput()
-	prevUserTyping := s.lastUserTyping()
+	// s.Inject 不更新人手 LastInput/lastUserTyping，此处沿用注入前采集的输入与状态快照供单次确认窗口严格核对。
 	d.scheduleDeliverConfirm(deliverConfirmSpec{
 		source:        "deliver",
 		terminalID:    terminalID,
@@ -1464,17 +1476,33 @@ func (d *Daemon) deliver(terminalID string) {
 		agentName:     name,
 		sentText:      batch.text,
 		runGen:        runGen,
+		confirmSeq:    confirmSeq,
 		prevInterrupt: prevInterrupt,
 		prevSoftStop:  prevSoftStop,
 		postEnterAt:   postEnterAt,
-		postEnterIn:   postEnterInput,
-		prevTyping:    prevUserTyping,
+		postEnterIn:   preInput,
+		prevTyping:    preTyping,
+		prevRoundAt:   prevRoundAt,
+		prevBusy:      prevBusy,
+		prevAgentGen:  prevAgentGen,
 		workerTaskIDs: batch.workerTaskIDs,
 	})
 }
 
-// deliverConfirmDelay 是 deliver 与 CompactSession 首次注入 \r 后进行单次屏幕投递确认的等待窗口（包级可测）。
-var deliverConfirmDelay = 450 * time.Millisecond
+// deliverConfirmDelayNanos 是 deliver 与 CompactSession 首次注入 \r 后单次屏幕确认的原子等待窗口（默认 450ms）。
+var deliverConfirmDelayNanos atomic.Int64
+
+func init() {
+	deliverConfirmDelayNanos.Store(int64(450 * time.Millisecond))
+}
+
+func getDeliverConfirmDelay() time.Duration {
+	return time.Duration(deliverConfirmDelayNanos.Load())
+}
+
+func setDeliverConfirmDelay(d time.Duration) time.Duration {
+	return time.Duration(deliverConfirmDelayNanos.Swap(int64(d)))
+}
 
 type deliverConfirmSpec struct {
 	source        string
@@ -1490,14 +1518,17 @@ type deliverConfirmSpec struct {
 	postEnterAt   time.Time
 	postEnterIn   time.Time
 	prevTyping    time.Time
+	prevRoundAt   time.Time
+	prevBusy      time.Time
+	prevAgentGen  uint64
 	workerTaskIDs []string
 	extraCheck    func() bool
 }
 
 // scheduleDeliverConfirm 在首次 \r 注入后异步调度至多一次的严格条件屏幕确认与单次 \r 补发，
-// 不阻塞热路径并在常驻进程退出或会话关闭时立即中止，避免 goroutine/timer 泄漏。
+// 不阻塞热路径并在常驻进程退出或会话关闭时立即中止，避免 goroutine/timer 泄漏及 closeAll 退场竞态。
 func (d *Daemon) scheduleDeliverConfirm(spec deliverConfirmSpec) {
-	delay := deliverConfirmDelay
+	delay := getDeliverConfirmDelay()
 	if delay <= 0 || spec.session == nil || spec.terminalID == "" || strings.TrimSpace(spec.sentText) == "" {
 		return
 	}
@@ -1505,11 +1536,19 @@ func (d *Daemon) scheduleDeliverConfirm(spec deliverConfirmSpec) {
 	if !nativechat.SupportsPendingInput(spec.agentName) {
 		return
 	}
-	spec.confirmSeq = spec.session.nextConfirmSeq()
+	if spec.confirmSeq == 0 {
+		spec.confirmSeq = spec.session.nextConfirmSeq()
+	}
 	spec.confirmDelay = delay
 	exiting := d.exitDone()
 	closed := spec.session.closedDone()
+	d.confirmMu.Lock()
+	if d.confirmClosed || d.stopping.Load() || d.exiting.Load() {
+		d.confirmMu.Unlock()
+		return
+	}
 	d.confirmWG.Add(1)
+	d.confirmMu.Unlock()
 	go func() {
 		defer d.confirmWG.Done()
 		timer := time.NewTimer(delay)
@@ -1525,7 +1564,7 @@ func (d *Daemon) scheduleDeliverConfirm(spec deliverConfirmSpec) {
 	}()
 }
 
-// confirmSingleEnter 执行严格 fail-closed 核验：仅在全部 7 项条件同时成立且屏幕正向证明输入框仍残留本次文本时，
+// confirmSingleEnter 执行严格 fail-closed 核验：仅在全部条件同时成立且屏幕正向证明输入框仍残留本次文本时，
 // 补发精确 1 次 \r（绝不循环），且全程不持有 Daemon.mu / lockTerminal / nudgeMu。
 func (d *Daemon) confirmSingleEnter(spec deliverConfirmSpec) {
 	if d.stopping.Load() || d.exiting.Load() || d.handoff.active() {
@@ -1538,13 +1577,17 @@ func (d *Daemon) confirmSingleEnter(spec deliverConfirmSpec) {
 	if cur.currentConfirmSeq() != spec.confirmSeq {
 		return
 	}
-	if agent.NormalizeName(cur.agentName()) != spec.agentName {
+	curAgentName, curAgentGen := cur.agentIdentity()
+	if agent.NormalizeName(curAgentName) != spec.agentName || curAgentGen != spec.prevAgentGen {
 		return
 	}
 	if cur.softStopSeq() != spec.prevSoftStop || !cur.lastInterrupt().Equal(spec.prevInterrupt) {
 		return
 	}
 	if !cur.LastInput().Equal(spec.postEnterIn) || !cur.lastUserTyping().Equal(spec.prevTyping) {
+		return
+	}
+	if !cur.lastRoundStart().Equal(spec.prevRoundAt) || !cur.lastBusy().Equal(spec.prevBusy) {
 		return
 	}
 	if spec.source == "deliver" || len(spec.workerTaskIDs) > 0 {
@@ -1556,7 +1599,9 @@ func (d *Daemon) confirmSingleEnter(spec deliverConfirmSpec) {
 		return
 	}
 	st := cur.Agent()
-	if st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting || st.Status == agent.StatusExited ||
+	// 带后台子 agent 的 Parked 协调者主提示符已空闲可接收投递，此处仅拦截非 Parked 的 working 与等待/退出/错误态。
+	if (st.Status == agent.StatusWorking && !agent.Parked(st)) ||
+		st.Status == agent.StatusWaiting || st.Status == agent.StatusExited ||
 		st.Status == "error" || (st.Event == "StopFailure" && !st.At.IsZero() && st.At.After(spec.postEnterAt)) ||
 		cur.antigravityBusy() {
 		return

@@ -1441,6 +1441,13 @@ func (h larkHost) CompactSession(b store.LarkBinding, instructions string) error
 	runGen := s.runGen
 	prevInterrupt := s.lastInterrupt()
 	prevSoftStop := s.softStopSeq()
+	preInput := s.LastInput()
+	preTyping := s.lastUserTyping()
+	prevRoundAt := s.lastRoundStart()
+	prevBusy := s.lastBusy()
+	_, prevAgentGen := s.agentIdentity()
+	// 在写入 payload 前即刻递增确认序号，令尚未到期的旧确认协程失效，避免并发 /compact 抢发双回车。
+	confirmSeq := s.nextConfirmSeq()
 	policy := agent.SendPolicyFor(name)
 	payload := policy.EncodeText(cmd, s.BracketedPaste())
 	if err := s.Inject(payload); err != nil {
@@ -1449,51 +1456,66 @@ func (h larkHost) CompactSession(b store.LarkBinding, instructions string) error
 	if delay := policy.EnterDelayFor(cmd, agent.SendSlashCommand); delay > 0 {
 		time.Sleep(delay)
 	}
-	// 睡眠后复核会话存活、运行代次、未发生软停/中断且未进入等待审批态，避免补发误提交。
+	// 睡眠后复核会话存活、运行代次、确认序号、软停/中断、用户输入、轮次与等待审批态，避免补发误提交。
 	if h.d.stopping.Load() || h.d.handoff.active() {
 		return errors.New("Compact aborted because session state changed.")
 	}
 	cur := h.d.liveSession(m.Worker)
 	if cur == nil || cur != s || !cur.Running() || cur.runGen != runGen ||
+		cur.currentConfirmSeq() != confirmSeq ||
 		cur.softStopSeq() != prevSoftStop || !cur.lastInterrupt().Equal(prevInterrupt) ||
+		!cur.LastInput().Equal(preInput) || !cur.lastUserTyping().Equal(preTyping) ||
+		!cur.lastRoundStart().Equal(prevRoundAt) ||
 		cur.Agent().Status == agent.StatusWaiting {
 		return errors.New("Compact aborted because session state changed.")
 	}
+	if _, curAgentGen := cur.agentIdentity(); curAgentGen != prevAgentGen {
+		return errors.New("Compact aborted because session state changed.")
+	}
+	postEnterAt := time.Now()
 	prevTurn := s.markOSCTurnBegun()
 	if err := s.Inject([]byte("\r")); err != nil {
 		s.restoreOSCTurn(prevTurn)
 		return err
 	}
-	postEnterAt := time.Now()
-	postEnterInput := s.LastInput()
-	prevUserTyping := s.lastUserTyping()
 	discKey := b.DiscussionKey
 	memberID := m.ID
+	workerID := m.Worker
 	h.d.scheduleDeliverConfirm(deliverConfirmSpec{
 		source:        "compact",
-		terminalID:    m.Worker,
+		terminalID:    workerID,
 		session:       s,
 		agentName:     name,
 		sentText:      cmd,
 		runGen:        runGen,
+		confirmSeq:    confirmSeq,
 		prevInterrupt: prevInterrupt,
 		prevSoftStop:  prevSoftStop,
 		postEnterAt:   postEnterAt,
-		postEnterIn:   postEnterInput,
-		prevTyping:    prevUserTyping,
+		postEnterIn:   preInput,
+		prevTyping:    preTyping,
+		prevRoundAt:   prevRoundAt,
+		prevBusy:      prevBusy,
+		prevAgentGen:  prevAgentGen,
 		extraCheck: func() bool {
 			if h.d.store == nil {
+				return false
+			}
+			curM, merr := h.d.store.Member(memberID)
+			if merr != nil || curM.RemovedAt != nil || curM.Worker != workerID {
 				return false
 			}
 			if _, active := h.ActiveExecutionFor(discKey); active {
 				return false
 			}
-			if q, qerr := h.d.store.MemberQueue(memberID); qerr == nil {
-				for _, x := range q {
-					switch x.State {
-					case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecClaimed, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
-						return false
-					}
+			q, qerr := h.d.store.MemberQueue(memberID)
+			if qerr != nil {
+				return false
+			}
+			for _, x := range q {
+				switch x.State {
+				case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecClaimed, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
+					return false
 				}
 			}
 			return true

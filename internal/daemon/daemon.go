@@ -731,6 +731,8 @@ type Daemon struct {
 	waiting              map[string]int // 正阻塞在 task wait 里的派发方终端（同一终端可能同时有几次）
 	tchanged             chan struct{}  // 任务或消息变化时关闭并替换
 	nudgeMu              sync.Mutex
+	confirmMu            sync.Mutex     // 纯叶锁：串行化 scheduleDeliverConfirm 与 closeAll 对 confirmClosed / confirmWG.Add 的访问
+	confirmClosed        bool           // closeAll 置位后拒绝新投递确认入队，杜绝 Add/Wait 并发竞态
 	confirmWG            sync.WaitGroup // 跟踪 deliver/CompactSession 单次投递确认协程，关闭时安全排空
 	deliverConfirmResent atomic.Uint64  // 投递确认窗口内触发单次 \r 补发的累计计数（便于诊断与回归观测）
 	stopping             atomic.Bool
@@ -1271,9 +1273,16 @@ func (d *Daemon) closeAll() {
 	}
 	d.handoff.startMu.Unlock()
 	if handedOff {
+		d.confirmMu.Lock()
+		d.confirmClosed = true
+		d.confirmMu.Unlock()
+		d.confirmWG.Wait()
 		return
 	}
 	d.closeSessions(d.sessionsIn(""), 2*time.Second)
+	d.confirmMu.Lock()
+	d.confirmClosed = true
+	d.confirmMu.Unlock()
 	d.confirmWG.Wait()
 }
 

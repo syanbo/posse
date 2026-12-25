@@ -90,7 +90,8 @@ func antigravityInputBounds(screen []string) (top, bottom int) {
 		if line == screen[bottom] && i+1 < bottom && (screen[i+1] == ">" || strings.HasPrefix(screen[i+1], "> ")) {
 			return i, bottom
 		}
-		break
+		// 下方存在斜杠菜单或附加分隔线时，将当前横线视为新的候选底横线继续向上定位输入框。
+		bottom = i
 	}
 	return -1, -1
 }
@@ -113,6 +114,10 @@ var antigravityScreenBusyHints = []string{
 func antigravityInputText(screen []string) (string, bool) {
 	top, bottom := antigravityInputBounds(screen)
 	if top < 0 || bottom <= top+1 {
+		return "", false
+	}
+	lastNonEmpty := lastNonEmptyIndex(screen)
+	if lastNonEmpty < bottom || lastNonEmpty-bottom > 10 {
 		return "", false
 	}
 	var lines []string

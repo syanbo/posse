@@ -321,11 +321,84 @@ func currentInputText(agentName string, screen []string) (string, bool) {
 	}
 }
 
+// maxCodexInputTailGap 限制 Codex 底部输入框首行距屏幕最后一个非空行的最大行数，避免误命中上方历史对话中的 `› ` 行。
+const maxCodexInputTailGap = 12
+
+var cliExternalBusyHints = []string{
+	"esc to interrupt",
+	"tab to queue",
+	"esc to cancel",
+	"ctrl+c to stop",
+	"ctrl+c to cancel",
+	"do you want to proceed",
+	"enter to confirm",
+	"enter to select",
+	"y to confirm",
+	"waiting for decision",
+	"approve plan?",
+	"trust this workspace",
+	"do you trust",
+}
+
+func lastNonEmptyIndex(screen []string) int {
+	for i := len(screen) - 1; i >= 0; i-- {
+		if strings.TrimSpace(screen[i]) != "" {
+			return i
+		}
+	}
+	return -1
+}
+
+// hasExternalBusyHint 检查输入框上下邻近区域是否存在忙碌或交互确认提示，跳过输入框内部正文行本身。
+func hasExternalBusyHint(screen []string, bodyStart, bodyEnd int) bool {
+	last := lastNonEmptyIndex(screen)
+	if last < 0 {
+		return false
+	}
+	start := max(last-14, 0)
+	if bodyStart >= 0 {
+		start = min(start, max(bodyStart-4, 0))
+	}
+	for i := last; i >= start; i-- {
+		if i >= bodyStart && i < bodyEnd {
+			continue
+		}
+		if isExternalBusyLine(screen[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isExternalBusyLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, hint := range cliExternalBusyHints {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func isClaudePlaceholder(text string) bool {
+	t := strings.TrimSpace(text)
+	return strings.HasPrefix(t, `Try "`) && strings.HasSuffix(t, `"`) && !strings.Contains(t, "\n")
+}
+
+func isCodexPlaceholder(text string) bool {
+	return strings.EqualFold(strings.TrimSpace(text), "Ask Codex to do anything")
+}
+
 func claudeInputText(screen []string) (string, bool) {
 	top := inputTop("claude", screen)
 	if top < 0 || top+1 >= len(screen) {
 		return "", false
 	}
+	// 要求底部输入框存在完整闭合的下边框横线，避免残缺过渡帧或非输入框区域误判。
 	bottom := -1
 	for i := top + 2; i < len(screen); i++ {
 		if isRuleLine(screen[i]) {
@@ -333,51 +406,80 @@ func claudeInputText(screen []string) (string, bool) {
 			break
 		}
 	}
+	if bottom <= top+1 {
+		return "", false
+	}
+	if hasExternalBusyHint(screen, top+1, bottom) {
+		return "", false
+	}
 	var lines []string
 	first := strings.TrimSpace(strings.TrimPrefix(screen[top+1], "❯"))
 	lines = append(lines, first)
-	if bottom > top+1 {
-		for i := top + 2; i < bottom; i++ {
-			lines = append(lines, strings.TrimSpace(screen[i]))
-		}
-	} else {
-		for i := top + 2; i < len(screen); i++ {
-			trimmed := strings.TrimSpace(screen[i])
-			if trimmed == "" || isRuleLine(screen[i]) || isClaudeInputFooter(trimmed) {
-				break
-			}
-			lines = append(lines, trimmed)
-		}
+	for i := top + 2; i < bottom; i++ {
+		lines = append(lines, strings.TrimSpace(screen[i]))
 	}
 	text := strings.TrimSpace(strings.Join(lines, "\n"))
-	if text == "" {
+	if text == "" || isClaudePlaceholder(text) {
 		return "", false
 	}
 	return text, true
 }
 
 func codexInputText(screen []string) (string, bool) {
+	last := lastNonEmptyIndex(screen)
 	top := inputTop("codex", screen)
-	if top < 0 || top >= len(screen) {
+	if top < 0 || top > last || last-top > maxCodexInputTailGap {
 		return "", false
 	}
-	var lines []string
 	first := strings.TrimSpace(strings.TrimPrefix(screen[top], "›"))
-	lines = append(lines, first)
-	for i := top + 1; i < len(screen); i++ {
+	if first == "" || isCodexPlaceholder(first) {
+		return "", false
+	}
+	isSlash := strings.HasPrefix(first, "/")
+	lines := []string{first}
+	bodyEnd := top + 1
+	inBody := true
+	inSlashMenu := false
+	for i := top + 1; i <= last; i++ {
 		raw := screen[i]
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || isRuleLine(raw) || isCodexInputFooter(trimmed) {
-			break
+		if trimmed == "" {
+			inBody = false
+			continue
 		}
-		// Codex 多行输入续行与首行正文对齐（2 格缩进），非缩进行归属底部状态信息而非输入框正文。
-		if !strings.HasPrefix(raw, "  ") {
-			break
+		if isExternalBusyLine(raw) {
+			return "", false
 		}
-		lines = append(lines, trimmed)
+		if isCodexIdleFooter(trimmed) {
+			inBody = false
+			inSlashMenu = false
+			continue
+		}
+		if isCodexOutputLine(raw, trimmed) {
+			return "", false
+		}
+		if isSlash && strings.HasPrefix(trimmed, "/") {
+			// 单行斜杠命令下方紧贴的候选补全项跳过不拼入输入框正文。
+			inBody = false
+			inSlashMenu = true
+			continue
+		}
+		if inBody && strings.HasPrefix(raw, "  ") && !isRuleLine(raw) {
+			lines = append(lines, trimmed)
+			bodyEnd = i + 1
+			continue
+		}
+		if inSlashMenu && strings.HasPrefix(raw, "  ") && !isRuleLine(raw) {
+			continue
+		}
+		// 下方出现任何非空非空闲页脚行，说明该 `› ` 位于历史对话区而非当前底部输入框。
+		return "", false
+	}
+	if hasExternalBusyHint(screen, top, bodyEnd) {
+		return "", false
 	}
 	text := strings.TrimSpace(strings.Join(lines, "\n"))
-	if text == "" {
+	if text == "" || isCodexPlaceholder(text) {
 		return "", false
 	}
 	return text, true
@@ -388,20 +490,22 @@ func isRuleLine(line string) bool {
 	return trimmed != "" && strings.Trim(trimmed, "─━") == ""
 }
 
-func isClaudeInputFooter(trimmed string) bool {
+func isCodexIdleFooter(trimmed string) bool {
 	lower := strings.ToLower(trimmed)
 	return strings.Contains(lower, "for shortcuts") ||
-		strings.Contains(lower, "esc to interrupt") ||
-		strings.Contains(lower, "shift+tab")
+		strings.Contains(lower, "context ") ||
+		strings.Contains(lower, "% left") ||
+		strings.Contains(lower, "% used") ||
+		strings.Contains(lower, "window") ||
+		strings.Contains(trimmed, "⚠")
 }
 
-func isCodexInputFooter(trimmed string) bool {
-	lower := strings.ToLower(trimmed)
-	return strings.Contains(lower, "for shortcuts") ||
-		strings.Contains(lower, "context left") ||
-		strings.Contains(lower, "% left") ||
-		strings.Contains(lower, "esc to interrupt") ||
-		strings.Contains(lower, "tab to queue")
+func isCodexOutputLine(raw, trimmed string) bool {
+	return strings.HasPrefix(trimmed, "• ") ||
+		strings.HasPrefix(trimmed, "◦ ") ||
+		strings.HasPrefix(trimmed, "└") ||
+		codexWorkedRe.MatchString(raw) ||
+		boxRow(raw)
 }
 
 // minPendingPrefixRunes 是窄屏截断前缀/后缀匹配所需的最小非空字符数，避免短草稿巧合命中长指令。
@@ -434,7 +538,7 @@ func inputMatchesSent(inputText, sentText string) bool {
 			return true
 		}
 	}
-	if !hasLeadingEllipsis && utf8.RuneCountInString(inCompact) >= minPendingPrefixRunes {
+	if !hasLeadingEllipsis && hasTrailingEllipsis && utf8.RuneCountInString(inCompact) >= minPendingPrefixRunes {
 		if strings.HasPrefix(sentFullCompact, inCompact) || strings.HasPrefix(sentFirstCompact, inCompact) {
 			return true
 		}

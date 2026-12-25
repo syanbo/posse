@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,9 +17,8 @@ import (
 
 func setFastDeliverConfirmDelay(t *testing.T, d time.Duration) {
 	t.Helper()
-	prev := deliverConfirmDelay
-	deliverConfirmDelay = d
-	t.Cleanup(func() { deliverConfirmDelay = prev })
+	prev := setDeliverConfirmDelay(d)
+	t.Cleanup(func() { setDeliverConfirmDelay(prev) })
 }
 
 func pendingScreenFor(agentName, text string) []string {
@@ -228,20 +229,24 @@ func TestDeliverConfirmResendsSingleCRWhenPending(t *testing.T) {
 		resendFailed := make(chan struct{}, 1)
 		stub.mu.Lock()
 		stub.onInject = func(data []byte) error {
-			if string(data) == "\r" && crCalls.Add(1) == 2 {
-				select {
-				case resendFailed <- struct{}{}:
-				default:
+			if string(data) == "\r" {
+				switch crCalls.Add(1) {
+				case 1:
+					// 在首次 \r 写完、确认定时器尚未启动前同步复位 oscTurn，杜绝定时器抢跑
+					s.restoreOSCTurn(false)
+				case 2:
+					select {
+					case resendFailed <- struct{}{}:
+					default:
+					}
+					return errors.New("pty write failed")
 				}
-				return errors.New("pty write failed")
 			}
 			return nil
 		}
 		stub.mu.Unlock()
 
 		d.deliver(s.ID)
-		// 清掉首次 markOSCTurnBegun 以便准确观测补发失败后的回滚
-		s.restoreOSCTurn(false)
 
 		select {
 		case <-resendFailed:
@@ -260,14 +265,14 @@ func TestDeliverConfirmResendsSingleCRWhenPending(t *testing.T) {
 }
 
 func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
-	setFastDeliverConfirmDelay(t, 60*time.Millisecond)
+	setFastDeliverConfirmDelay(t, 45*time.Millisecond)
 	const prompt = "check deliver confirm guards"
 
 	cases := []struct {
-		name      string
-		agent     string
-		initScr   []string
-		duringWin func(d *Daemon, s *session, stub *sendStubTerm, tk store.Task)
+		name         string
+		agent        string
+		initScr      []string
+		onFirstEnter func(d *Daemon, s *session, stub *sendStubTerm, tk store.Task)
 	}{
 		{
 			name:    "already_submitted_empty_prompt",
@@ -278,7 +283,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "status_working",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
 				stub.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
 			},
 		},
@@ -293,6 +298,34 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			},
 		},
 		{
+			name:  "claude_esc_to_interrupt_footer",
+			agent: "claude",
+			initScr: []string{
+				"──────────────────────────────",
+				"❯ " + prompt,
+				"──────────────────────────────",
+				"  esc to interrupt · tab to queue",
+			},
+		},
+		{
+			name:  "codex_esc_to_interrupt_footer",
+			agent: "codex",
+			initScr: []string{
+				"• Streaming reply",
+				"› " + prompt,
+				"  esc to interrupt",
+			},
+		},
+		{
+			name:  "codex_history_echo_with_output_below",
+			agent: "codex",
+			initScr: []string{
+				"  Worked for 5s • 02:02",
+				"› " + prompt,
+				"• Working on it",
+			},
+		},
+		{
 			name:    "unrelated_user_draft",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", "user typed something else"),
@@ -301,7 +334,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "soft_stop_during_window",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
 				s.noteSoftStop()
 			},
 		},
@@ -309,7 +342,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "interrupt_during_window",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
 				s.noteInterrupt(time.Now())
 			},
 		},
@@ -317,7 +350,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "status_waiting_during_window",
 			agent:   "codex",
 			initScr: pendingScreenFor("codex", prompt),
-			duringWin: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
 				stub.SetAgent(host.AgentState{Status: agent.StatusWaiting, At: time.Now()})
 			},
 		},
@@ -325,7 +358,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "status_exited_during_window",
 			agent:   "codex",
 			initScr: pendingScreenFor("codex", prompt),
-			duringWin: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
 				stub.SetAgent(host.AgentState{Status: agent.StatusExited, At: time.Now()})
 			},
 		},
@@ -333,15 +366,41 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "stop_failure_during_window",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
 				stub.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "StopFailure", At: time.Now().Add(time.Millisecond)})
+			},
+		},
+		{
+			name:    "fast_round_lastBusy_changed",
+			agent:   "claude",
+			initScr: pendingScreenFor("claude", prompt),
+			onFirstEnter: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
+				s.noteBusy(time.Now())
+			},
+		},
+		{
+			name:    "agent_restarted_agentGen_changed",
+			agent:   "claude",
+			initScr: pendingScreenFor("claude", prompt),
+			onFirstEnter: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
+				s.mu.Lock()
+				s.agentGen++
+				s.mu.Unlock()
+			},
+		},
+		{
+			name:    "round_reused_lastRoundStart_changed",
+			agent:   "claude",
+			initScr: pendingScreenFor("claude", prompt),
+			onFirstEnter: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
+				s.noteRoundStart(time.Now())
 			},
 		},
 		{
 			name:    "user_input_via_send_during_window",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
 				_ = stub.Send([]byte("x"))
 			},
 		},
@@ -349,7 +408,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "user_typing_flag_during_window",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
 				s.noteUserTyping(time.Now())
 			},
 		},
@@ -357,7 +416,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "session_restarted_new_runGen",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(d *Daemon, s *session, stub *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(d *Daemon, s *session, stub *sendStubTerm, _ store.Task) {
 				replacement := &session{
 					ID:        s.ID,
 					Terminal:  stub,
@@ -374,7 +433,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "session_not_running",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.Task) {
 				stub.SetRunning(false)
 			},
 		},
@@ -382,7 +441,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "worker_task_finished",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(d *Daemon, _ *session, _ *sendStubTerm, tk store.Task) {
+			onFirstEnter: func(d *Daemon, _ *session, _ *sendStubTerm, tk store.Task) {
 				_, _ = d.store.FinishTask(tk.ID, store.TaskDone, "done", "", time.Now())
 			},
 		},
@@ -390,7 +449,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "daemon_stopping",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(d *Daemon, _ *session, _ *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(d *Daemon, _ *session, _ *sendStubTerm, _ store.Task) {
 				d.stopping.Store(true)
 			},
 		},
@@ -398,7 +457,7 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 			name:    "session_closed_cancels_timer",
 			agent:   "claude",
 			initScr: pendingScreenFor("claude", prompt),
-			duringWin: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
+			onFirstEnter: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.Task) {
 				s.Close(0)
 			},
 		},
@@ -418,15 +477,24 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d, s, stub, tk := setupDeliverWorkerFixture(t, tc.agent, prompt)
 			stub.SetScreen(tc.initScr)
+			if tc.onFirstEnter != nil {
+				var once sync.Once
+				stub.mu.Lock()
+				stub.onInject = func(data []byte) error {
+					if string(data) == "\r" {
+						// 在确认定时器尚未创建前同步施加状态变更，消除定时器抢跑
+						once.Do(func() { tc.onFirstEnter(d, s, stub, tk) })
+					}
+					return nil
+				}
+				stub.mu.Unlock()
+			}
 
 			d.deliver(s.ID)
 			if got := len(stub.snapshotInjects()); got != 2 {
 				t.Fatalf("initial injects = %d, want 2", got)
 			}
-			if tc.duringWin != nil {
-				tc.duringWin(d, s, stub, tk)
-			}
-			time.Sleep(140 * time.Millisecond)
+			time.Sleep(110 * time.Millisecond)
 			if got := len(stub.snapshotInjects()); got != 2 {
 				t.Fatalf("injects after confirm window = %d, want 2 (must not resend CR)", got)
 			}
@@ -437,8 +505,53 @@ func TestDeliverConfirmAbortsWhenAlreadySubmittedOrStateChanged(t *testing.T) {
 	}
 }
 
+func TestDeliverConfirmParkedCoordinatorAllowsSingleResend(t *testing.T) {
+	setFastDeliverConfirmDelay(t, 40*time.Millisecond)
+	d, w := newTestDaemon(t)
+	past := time.Now().Add(-10 * time.Second)
+	stub := &sendStubTerm{
+		running:   true,
+		bracketed: true,
+		lastInput: past,
+		agentState: host.AgentState{
+			Status:    agent.StatusWorking,
+			Event:     "Stop",
+			Subagents: []string{"sub-1"},
+			At:        past,
+		},
+	}
+	coord := &session{ID: "t_parked_coord", Terminal: stub, agent: "claude", runGen: 1, CreatedAt: past}
+	d.mu.Lock()
+	d.terms[coord.ID] = coord
+	d.mu.Unlock()
+
+	tk := store.Task{
+		ID: "k_parked_done", Title: "done", Spec: "done",
+		Coordinator: coord.ID, WorkspaceID: w.ID, Worker: "t_done_w",
+		Agent: "claude", Status: store.TaskDone, CreatedAt: past,
+	}
+	if err := d.store.AddTask(tk); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store.AddMessage(store.Message{
+		ID: "m_parked_done", TaskID: tk.ID, Kind: "done", Body: "ok", Outcome: store.TaskDone, CreatedAt: past,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantNudge := "Posse: k_parked_done finished. Run `posse task inbox` to read."
+	stub.SetScreen(pendingScreenFor("claude", wantNudge))
+
+	d.deliver(coord.ID)
+	waitFor(t, "parked coordinator single CR resend", func() bool {
+		return len(stub.snapshotInjects()) == 3
+	})
+	if d.deliverConfirmResent.Load() != 1 {
+		t.Fatalf("deliverConfirmResent = %d, want 1", d.deliverConfirmResent.Load())
+	}
+}
+
 func TestCompactSessionConfirmSingleCRAndGuards(t *testing.T) {
-	setFastDeliverConfirmDelay(t, 50*time.Millisecond)
+	setFastDeliverConfirmDelay(t, 45*time.Millisecond)
 
 	t.Run("claude_compact_with_instructions_resends_once", func(t *testing.T) {
 		d, _, stub, b, _ := setupCompactFixture(t, "claude")
@@ -457,7 +570,7 @@ func TestCompactSessionConfirmSingleCRAndGuards(t *testing.T) {
 		if string(injects[2].data) != "\r" {
 			t.Fatalf("resend payload = %q, want CR", injects[2].data)
 		}
-		time.Sleep(130 * time.Millisecond)
+		time.Sleep(110 * time.Millisecond)
 		if got := len(stub.snapshotInjects()); got != 3 {
 			t.Fatalf("injects after extra wait = %d, want 3 (at most one resend)", got)
 		}
@@ -474,70 +587,117 @@ func TestCompactSessionConfirmSingleCRAndGuards(t *testing.T) {
 			waitFor(t, ag+" compact single CR resend", func() bool {
 				return len(stub.snapshotInjects()) == 3
 			})
-			time.Sleep(120 * time.Millisecond)
+			time.Sleep(110 * time.Millisecond)
 			if got := len(stub.snapshotInjects()); got != 3 {
 				t.Fatalf("injects = %d, want 3", got)
 			}
 		})
 	}
 
+	t.Run("abort_initial_cr_when_user_inputs_during_enter_delay", func(t *testing.T) {
+		d, _, stub, b, _ := setupCompactFixture(t, "claude")
+		stub.SetScreen(pendingScreenFor("claude", "/compact"))
+		stub.mu.Lock()
+		stub.onInject = func(data []byte) error {
+			if string(data) != "\r" {
+				// 模拟 300ms EnterDelay 期间用户/外部写入输入
+				_ = stub.Send([]byte("u"))
+			}
+			return nil
+		}
+		stub.mu.Unlock()
+
+		if err := (larkHost{d}).CompactSession(b, ""); err == nil {
+			t.Fatal("CompactSession should abort when user input arrived during EnterDelay")
+		}
+		if got := len(stub.snapshotInjects()); got != 1 {
+			t.Fatalf("injects = %d, want 1 (only payload, no CR)", got)
+		}
+	})
+
 	guardCases := []struct {
-		name      string
-		initScr   []string
-		duringWin func(d *Daemon, s *session, stub *sendStubTerm, b store.LarkBinding, mid string)
+		name         string
+		agent        string
+		initScr      []string
+		onFirstEnter func(d *Daemon, s *session, stub *sendStubTerm, b store.LarkBinding, mid string)
 	}{
 		{
 			name:    "already_submitted_empty_prompt",
+			agent:   "claude",
 			initScr: emptyScreenFor("claude"),
 		},
 		{
+			name:  "codex_history_echo_compacting",
+			agent: "codex",
+			initScr: []string{
+				"  Worked for 12s • 02:02",
+				"› /compact",
+				"• Compacting conversation…",
+			},
+		},
+		{
 			name:    "status_working",
+			agent:   "claude",
 			initScr: pendingScreenFor("claude", "/compact"),
-			duringWin: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.LarkBinding, _ string) {
+			onFirstEnter: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.LarkBinding, _ string) {
 				stub.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
 			},
 		},
 		{
 			name:    "soft_stop",
+			agent:   "claude",
 			initScr: pendingScreenFor("claude", "/compact"),
-			duringWin: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.LarkBinding, _ string) {
+			onFirstEnter: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.LarkBinding, _ string) {
 				s.noteSoftStop()
 			},
 		},
 		{
 			name:    "interrupt",
+			agent:   "claude",
 			initScr: pendingScreenFor("claude", "/compact"),
-			duringWin: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.LarkBinding, _ string) {
+			onFirstEnter: func(_ *Daemon, s *session, _ *sendStubTerm, _ store.LarkBinding, _ string) {
 				s.noteInterrupt(time.Now())
 			},
 		},
 		{
 			name:    "status_waiting",
+			agent:   "claude",
 			initScr: pendingScreenFor("claude", "/compact"),
-			duringWin: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.LarkBinding, _ string) {
+			onFirstEnter: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.LarkBinding, _ string) {
 				stub.SetAgent(host.AgentState{Status: agent.StatusWaiting, At: time.Now()})
 			},
 		},
 		{
 			name:    "user_input",
+			agent:   "claude",
 			initScr: pendingScreenFor("claude", "/compact"),
-			duringWin: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.LarkBinding, _ string) {
+			onFirstEnter: func(_ *Daemon, _ *session, stub *sendStubTerm, _ store.LarkBinding, _ string) {
 				_ = stub.Send([]byte("a"))
 			},
 		},
 		{
 			name:    "runGen_replaced",
+			agent:   "claude",
 			initScr: pendingScreenFor("claude", "/compact"),
-			duringWin: func(d *Daemon, s *session, stub *sendStubTerm, _ store.LarkBinding, _ string) {
+			onFirstEnter: func(d *Daemon, s *session, stub *sendStubTerm, _ store.LarkBinding, _ string) {
 				d.mu.Lock()
 				d.terms[s.ID] = &session{ID: s.ID, Terminal: stub, agent: s.agent, runGen: s.runGen + 1}
 				d.mu.Unlock()
 			},
 		},
 		{
-			name:    "new_queued_round",
+			name:    "member_worker_unbound",
+			agent:   "claude",
 			initScr: pendingScreenFor("claude", "/compact"),
-			duringWin: func(d *Daemon, _ *session, _ *sendStubTerm, b store.LarkBinding, mid string) {
+			onFirstEnter: func(d *Daemon, _ *session, _ *sendStubTerm, _ store.LarkBinding, _ string) {
+				_ = d.store.UnbindTask("k_compact_claude")
+			},
+		},
+		{
+			name:    "new_queued_round",
+			agent:   "claude",
+			initScr: pendingScreenFor("claude", "/compact"),
+			onFirstEnter: func(d *Daemon, _ *session, _ *sendStubTerm, b store.LarkBinding, mid string) {
 				_, _, _, _ = d.store.PostMessage(store.PostInput{
 					Discussion: b.DiscussionKey,
 					Body:       "new round arrived",
@@ -551,16 +711,24 @@ func TestCompactSessionConfirmSingleCRAndGuards(t *testing.T) {
 
 	for _, tc := range guardCases {
 		t.Run("abort_"+tc.name, func(t *testing.T) {
-			d, s, stub, b, mid := setupCompactFixture(t, "claude")
+			d, s, stub, b, mid := setupCompactFixture(t, tc.agent)
 			stub.SetScreen(tc.initScr)
+			if tc.onFirstEnter != nil {
+				var once sync.Once
+				stub.mu.Lock()
+				stub.onInject = func(data []byte) error {
+					if string(data) == "\r" {
+						once.Do(func() { tc.onFirstEnter(d, s, stub, b, mid) })
+					}
+					return nil
+				}
+				stub.mu.Unlock()
+			}
 
 			if err := (larkHost{d}).CompactSession(b, ""); err != nil {
 				t.Fatalf("CompactSession: %v", err)
 			}
-			if tc.duringWin != nil {
-				tc.duringWin(d, s, stub, b, mid)
-			}
-			time.Sleep(130 * time.Millisecond)
+			time.Sleep(110 * time.Millisecond)
 			if got := len(stub.snapshotInjects()); got != 2 {
 				t.Fatalf("injects after confirm window = %d, want 2 (must not resend CR)", got)
 			}
@@ -569,6 +737,137 @@ func TestCompactSessionConfirmSingleCRAndGuards(t *testing.T) {
 			}
 		})
 	}
+}
+
+// P0-1 回归守卫：后台 go d.deliver 与 d.closeAll() 并发退场绝不触发 WaitGroup Add/Wait 竞态或 panic。
+func TestDeliverConfirmConcurrentCloseAllNoRace(t *testing.T) {
+	setFastDeliverConfirmDelay(t, 20*time.Millisecond)
+
+	for round := range 8 {
+		d, s, stub, tk := setupDeliverWorkerFixture(t, "claude", fmt.Sprintf("race-check-%d", round))
+		stub.SetScreen(pendingScreenFor("claude", fmt.Sprintf("race-check-%d", round)))
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			d.deliver(s.ID)
+		}()
+		go func() {
+			defer wg.Done()
+			time.Sleep(time.Duration(round%4) * 50 * time.Millisecond)
+			d.closeAll()
+		}()
+		wg.Wait()
+		// 再次调 scheduleDeliverConfirm 确认关闭后严格拒绝新入队
+		d.scheduleDeliverConfirm(deliverConfirmSpec{
+			source:        "deliver",
+			terminalID:    s.ID,
+			session:       s,
+			agentName:     "claude",
+			sentText:      tk.Title,
+			runGen:        s.runGen,
+			confirmSeq:    s.currentConfirmSeq(),
+			prevInterrupt: s.lastInterrupt(),
+			prevSoftStop:  s.softStopSeq(),
+			postEnterIn:   s.LastInput(),
+			prevTyping:    s.lastUserTyping(),
+		})
+	}
+}
+
+// P1-2 回归守卫：确认窗口内发起第二次 CompactSession 或 deliver，
+// 新投递在写入 payload 前即递增 confirmSeq，确保旧确认协程绝不在新投递 EnterDelay 睡眠期间抢发双回车。
+func TestDeliverAndCompactConcurrentSecondSendCancelsFirstConfirm(t *testing.T) {
+	t.Run("compact_second_call_cancels_first_confirm_before_sleep", func(t *testing.T) {
+		setFastDeliverConfirmDelay(t, 120*time.Millisecond)
+		d, _, stub, b, _ := setupCompactFixture(t, "claude")
+		stub.SetScreen(pendingScreenFor("claude", "/compact"))
+
+		if err := (larkHost{d}).CompactSession(b, ""); err != nil {
+			t.Fatalf("first CompactSession: %v", err)
+		}
+		if got := len(stub.snapshotInjects()); got != 2 {
+			t.Fatalf("after first compact injects = %d, want 2", got)
+		}
+
+		// 在第 1 次确认窗口（120ms）到期前启动第 2 次 CompactSession（Claude 需睡 300ms 才发首次 \r）
+		time.Sleep(40 * time.Millisecond)
+		secondDone := make(chan error, 1)
+		go func() {
+			secondDone <- (larkHost{d}).CompactSession(b, "")
+		}()
+
+		// 等第 2 次写入 payload 后且越过第 1 次 120ms 到期时间点，第 1 次绝不能提前打入 \r
+		waitFor(t, "second compact payload injected", func() bool {
+			return len(stub.snapshotInjects()) >= 3
+		})
+		time.Sleep(120 * time.Millisecond)
+		if got := len(stub.snapshotInjects()); got != 3 {
+			t.Fatalf("first confirm fired early during second compact sleep: injects = %d, want 3", got)
+		}
+
+		// 等第 2 次完成其自身首次 \r，再让屏幕清空，全程仅有第 2 次自己的 1 个 \r（累计 4 条注入）
+		stub.SetScreen(emptyScreenFor("claude"))
+		if err := <-secondDone; err != nil {
+			t.Fatalf("second CompactSession: %v", err)
+		}
+		time.Sleep(160 * time.Millisecond)
+		injects := stub.snapshotInjects()
+		if len(injects) != 4 {
+			t.Fatalf("final injects = %d, want 4 (2 per compact, zero early/double CR)", len(injects))
+		}
+		if gap := injects[3].at.Sub(injects[2].at); gap < 270*time.Millisecond {
+			t.Fatalf("second compact CR gap = %v, want >= 270ms", gap)
+		}
+	})
+
+	t.Run("deliver_second_call_cancels_first_confirm_before_sleep", func(t *testing.T) {
+		setFastDeliverConfirmDelay(t, 80*time.Millisecond)
+		const prompt = "same nudge prompt"
+		d, s, stub, tk := setupDeliverWorkerFixture(t, "claude", prompt)
+		stub.SetScreen(pendingScreenFor("claude", prompt))
+
+		d.deliver(s.ID)
+		if got := len(stub.snapshotInjects()); got != 2 {
+			t.Fatalf("after first deliver injects = %d, want 2", got)
+		}
+
+		// 投递第二条同类消息，在第 1 次确认（80ms）到期前发起第 2 次 deliver（150ms EnterDelay）
+		if err := d.store.AddMessage(store.Message{
+			ID:        "m_native_second",
+			TaskID:    tk.ID,
+			Kind:      store.MsgKindNativePrompt,
+			Body:      prompt,
+			CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(25 * time.Millisecond)
+		secondDone := make(chan struct{})
+		go func() {
+			defer close(secondDone)
+			d.deliver(s.ID)
+		}()
+
+		waitFor(t, "second deliver payload injected", func() bool {
+			return len(stub.snapshotInjects()) >= 3
+		})
+		time.Sleep(85 * time.Millisecond)
+		if got := len(stub.snapshotInjects()); got != 3 {
+			t.Fatalf("first deliver confirm fired early during second deliver sleep: injects = %d, want 3", got)
+		}
+
+		stub.SetScreen(emptyScreenFor("claude"))
+		<-secondDone
+		time.Sleep(120 * time.Millisecond)
+		if got := len(stub.snapshotInjects()); got != 4 {
+			t.Fatalf("final injects = %d, want 4", got)
+		}
+		if d.deliverConfirmResent.Load() != 0 {
+			t.Fatalf("deliverConfirmResent = %d, want 0", d.deliverConfirmResent.Load())
+		}
+	})
 }
 
 func TestTerminalSendNeverAutoConfirmsCR(t *testing.T) {
