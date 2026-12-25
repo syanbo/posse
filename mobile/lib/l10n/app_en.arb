@@ -3848,6 +3848,22 @@
   "@botNewChatActiveConfirm": {
     "description": "Confirmation message when starting a new bot chat while a round is still active."
   },
+  "discRestartSession": "Restart Session",
+  "@discRestartSession": {
+    "description": "Action in discussion details to clear agent context and start a fresh session without archiving."
+  },
+  "discRestartSessionSubtitle": "Clear context, keep chat history",
+  "@discRestartSessionSubtitle": {
+    "description": "Subtitle explaining that restarting the session clears context while keeping chat history."
+  },
+  "discRestartSessionActiveConfirm": "Active or queued requests will be stopped and agent context cleared without archiving the chat. Continue?",
+  "@discRestartSessionActiveConfirm": {
+    "description": "Confirmation dialog body when restarting a busy discussion session on mobile."
+  },
+  "discRestartSessionDone": "Session restarted; next message starts with fresh context",
+  "@discRestartSessionDone": {
+    "description": "Snackbar text shown after restarting a discussion session on mobile."
+  },
   "botLarkDm": "Feishu DM",
   "@botLarkDm": {
     "description": "Mobile bots: badge indicating Feishu DM sync."

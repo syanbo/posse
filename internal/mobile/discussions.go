@@ -30,6 +30,7 @@ var DiscussionMethods = []string{
 	"discussion.member.update",
 	"discussion.member.remove",
 	"discussion.member.restart",
+	"discussion.restart_session",
 	"discussion.upload.begin",
 	"discussion.upload.status",
 	"discussion.upload.chunk",

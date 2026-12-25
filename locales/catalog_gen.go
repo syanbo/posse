@@ -43793,6 +43793,76 @@ func (msgs Messages) DiscArchiveResetAction() string {
 	return Catalog.Format(msgs.locale, "discArchiveResetAction", nil)
 }
 
+// DiscRestartSession says "Restart Session"
+// in the language the app shows.
+//
+// Action to restart a discussion's agent session with fresh context without
+// archiving the discussion.
+func DiscRestartSession() string {
+	return Catalog.Say("discRestartSession", nil)
+}
+
+// DiscRestartSession says "Restart Session"
+// in the language of msgs.
+//
+// Action to restart a discussion's agent session with fresh context without
+// archiving the discussion.
+func (msgs Messages) DiscRestartSession() string {
+	return Catalog.Format(msgs.locale, "discRestartSession", nil)
+}
+
+// DiscRestartSessionActiveConfirmTitle says "Restart Session?"
+// in the language the app shows.
+//
+// Confirmation dialog title when restarting a discussion session that has
+// active or queued requests.
+func DiscRestartSessionActiveConfirmTitle() string {
+	return Catalog.Say("discRestartSessionActiveConfirmTitle", nil)
+}
+
+// DiscRestartSessionActiveConfirmTitle says "Restart Session?"
+// in the language of msgs.
+//
+// Confirmation dialog title when restarting a discussion session that has
+// active or queued requests.
+func (msgs Messages) DiscRestartSessionActiveConfirmTitle() string {
+	return Catalog.Format(msgs.locale, "discRestartSessionActiveConfirmTitle", nil)
+}
+
+// DiscRestartSessionActiveConfirmBody says "Active or queued requests will be stopped and agent context cleared. The discussion will not be archived."
+// in the language the app shows.
+//
+// Confirmation dialog body when restarting a busy discussion session
+// without archiving.
+func DiscRestartSessionActiveConfirmBody() string {
+	return Catalog.Say("discRestartSessionActiveConfirmBody", nil)
+}
+
+// DiscRestartSessionActiveConfirmBody says "Active or queued requests will be stopped and agent context cleared. The discussion will not be archived."
+// in the language of msgs.
+//
+// Confirmation dialog body when restarting a busy discussion session
+// without archiving.
+func (msgs Messages) DiscRestartSessionActiveConfirmBody() string {
+	return Catalog.Format(msgs.locale, "discRestartSessionActiveConfirmBody", nil)
+}
+
+// DiscRestartSessionDone says "Session restarted; next message starts with fresh context"
+// in the language the app shows.
+//
+// Success toast after restarting a discussion session with fresh context.
+func DiscRestartSessionDone() string {
+	return Catalog.Say("discRestartSessionDone", nil)
+}
+
+// DiscRestartSessionDone says "Session restarted; next message starts with fresh context"
+// in the language of msgs.
+//
+// Success toast after restarting a discussion session with fresh context.
+func (msgs Messages) DiscRestartSessionDone() string {
+	return Catalog.Format(msgs.locale, "discRestartSessionDone", nil)
+}
+
 // DiscBotGlobalSettings says "Global Bot Settings"
 // in the language the app shows.
 //

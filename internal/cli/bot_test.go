@@ -388,3 +388,54 @@ func TestBotCLICommandsAndChat(t *testing.T) {
 		t.Fatalf("bot chat reset failed (%d): out=%s err=%s", code, out, errOut)
 	}
 }
+
+func TestDiscussionRestartFreshCLI(t *testing.T) {
+	home := shortTempDir(t)
+	sock := filepath.Join(home, "possed.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := rpc.NewServer()
+	var gotParams []map[string]any
+	srv.Handle("discussion.restart_session", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		gotParams = append(gotParams, p)
+		return map[string]any{"discussion": "self/d_triage", "restarted": 1, "stopped": 0}, nil
+	})
+	go srv.Serve(ctx, ln)
+
+	run := func(args ...string) (string, string, int) {
+		var out, errOut bytes.Buffer
+		e := &env{home: home, socket: sock, out: &out, errOut: &errOut}
+		cmd, cargs := lookup(args)
+		if cmd == nil {
+			t.Fatalf("command not found: %v", args)
+		}
+		if err := cmd.run(e, cargs); err != nil {
+			return out.String(), err.Error(), 1
+		}
+		return out.String(), errOut.String(), 0
+	}
+
+	if out, errOut, code := run("discussion", "restart", "--fresh", "d_triage"); code != 0 || !strings.Contains(out, "restarted 1 session(s)") {
+		t.Fatalf("discussion restart --fresh discussion failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run("discussion", "restart", "--fresh", "--force", "mb_mark"); code != 0 {
+		t.Fatalf("discussion restart --fresh --force member failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if len(gotParams) != 2 {
+		t.Fatalf("expected 2 RPC calls, got %d", len(gotParams))
+	}
+	if gotParams[0]["discussion"] != "d_triage" || gotParams[0]["force"] != false {
+		t.Fatalf("unexpected first call params: %+v", gotParams[0])
+	}
+	if gotParams[1]["member"] != "mb_mark" || gotParams[1]["force"] != true {
+		t.Fatalf("unexpected second call params: %+v", gotParams[1])
+	}
+}

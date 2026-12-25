@@ -614,6 +614,22 @@ extension _DetailsViews on _DiscussionRoomState {
         ),
         Section(
           children: [
+            if (canRestartSession)
+              RowTile(
+                key: const ValueKey('disc-details-restart-session'),
+                leading: ReiconView(
+                  Reicons.refresh,
+                  size: Ic.medium,
+                  color: c.muted,
+                ),
+                title: Text(l.discRestartSession),
+                subtitle: Text(l.discRestartSessionSubtitle),
+                chevron: false,
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(restartSession());
+                },
+              ),
             if (canResetBotChat)
               RowTile(
                 key: const ValueKey('disc-details-reset'),

@@ -4754,6 +4754,30 @@ abstract class AppLocalizations {
   /// **'A reply is still in progress. Starting a new chat will stop this round and archive the current history while keeping SOUL and memory. Continue?'**
   String get botNewChatActiveConfirm;
 
+  /// Action in discussion details to clear agent context and start a fresh session without archiving.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart Session'**
+  String get discRestartSession;
+
+  /// Subtitle explaining that restarting the session clears context while keeping chat history.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear context, keep chat history'**
+  String get discRestartSessionSubtitle;
+
+  /// Confirmation dialog body when restarting a busy discussion session on mobile.
+  ///
+  /// In en, this message translates to:
+  /// **'Active or queued requests will be stopped and agent context cleared without archiving the chat. Continue?'**
+  String get discRestartSessionActiveConfirm;
+
+  /// Snackbar text shown after restarting a discussion session on mobile.
+  ///
+  /// In en, this message translates to:
+  /// **'Session restarted; next message starts with fresh context'**
+  String get discRestartSessionDone;
+
   /// Mobile bots: badge indicating Feishu DM sync.
   ///
   /// In en, this message translates to:

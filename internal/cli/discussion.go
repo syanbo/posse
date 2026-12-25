@@ -353,6 +353,8 @@ func cmdDiscussionRemoveMember(e *env, args []string) error {
 
 func cmdDiscussionRestart(e *env, args []string) error {
 	fs := flag.NewFlagSet("discussion restart", flag.ContinueOnError)
+	fresh := fs.Bool("fresh", false, "clear saved native agent context without archiving the discussion")
+	force := fs.Bool("force", false, "stop active or queued requests before restarting (with --fresh)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -360,8 +362,25 @@ func cmdDiscussionRestart(e *env, args []string) error {
 	if err := need(pos, 1, "discussion restart"); err != nil {
 		return err
 	}
-	return e.do("discussion.member.restart", map[string]any{"caller": caller(), "member": pos[0]}, nil, func() {
-		fmt.Fprintf(e.out, "restarting %s; its queued requests continue in a new worker\n", pos[0])
+	target := strings.TrimSpace(pos[0])
+	if *fresh {
+		params := map[string]any{"caller": caller(), "force": *force}
+		if strings.HasPrefix(target, "mb_") || strings.HasPrefix(target, "dmb_") {
+			params["member"] = target
+		} else {
+			params["discussion"] = target
+		}
+		var out struct {
+			Discussion string `json:"discussion"`
+			Restarted  int    `json:"restarted"`
+			Stopped    int    `json:"stopped"`
+		}
+		return e.do("discussion.restart_session", params, &out, func() {
+			fmt.Fprintf(e.out, "restarted %d session(s) in %s (stopped %d request(s)); discussion kept active\n", out.Restarted, out.Discussion, out.Stopped)
+		})
+	}
+	return e.do("discussion.member.restart", map[string]any{"caller": caller(), "member": target}, nil, func() {
+		fmt.Fprintf(e.out, "restarting %s; its queued requests continue in a new worker\n", target)
 	})
 }
 

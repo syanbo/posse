@@ -1346,6 +1346,87 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
+  Future<void> restartSession() async {
+    if (resetting) return;
+    final hasActive = state.executions.any(
+      (x) => const {
+        'queued',
+        'held',
+        'starting',
+        'running',
+        'waiting',
+        'blocked',
+      }.contains(x['state']),
+    );
+    var force = false;
+    if (hasActive) {
+      final l = context.l10n;
+      final ok = await showPosseConfirm(
+        context,
+        title: l.discRestartSession,
+        body: l.discRestartSessionActiveConfirm,
+        confirm: l.discRestartSession,
+      );
+      if (!ok || !mounted) return;
+      force = true;
+    }
+    resetting = true;
+    try {
+      await widget.api.callRpc('discussion.restart_session', {
+        'discussion': widget.room,
+        'force': force,
+      });
+      if (!mounted) return;
+      final l = context.l10n;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l.discRestartSessionDone)),
+      );
+      unawaited(poll());
+    } catch (e) {
+      if (!force &&
+          mounted &&
+          e.toString().contains('member has active or queued requests')) {
+        resetting = false;
+        final l = context.l10n;
+        final ok = await showPosseConfirm(
+          context,
+          title: l.discRestartSession,
+          body: l.discRestartSessionActiveConfirm,
+          confirm: l.discRestartSession,
+        );
+        if (!ok || !mounted) return;
+        resetting = true;
+        try {
+          await widget.api.callRpc('discussion.restart_session', {
+            'discussion': widget.room,
+            'force': true,
+          });
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(l.discRestartSessionDone)),
+          );
+          unawaited(poll());
+        } catch (e2) {
+          if (mounted) setState(() => error = e2);
+        }
+        return;
+      }
+      if (mounted) setState(() => error = e);
+    } finally {
+      resetting = false;
+    }
+  }
+
+  bool get canRestartSession {
+    if (!writable || state.discussion['mirror'] == true) return false;
+    final host = discText(state.discussion, 'host');
+    return activeMembers.any(
+      (m) =>
+          discMine(m, widget.self) ||
+          (host.isNotEmpty && discText(m, 'owner') == host),
+    );
+  }
+
   bool get canResetBotChat =>
       writable &&
       (discText(state.discussion, 'botId').isNotEmpty ||

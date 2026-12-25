@@ -13650,6 +13650,22 @@
   "@discArchiveResetAction": {
     "description": "Action button to archive the current bot chat and open a fresh one."
   },
+  "discRestartSession": "Restart Session",
+  "@discRestartSession": {
+    "description": "Action to restart a discussion's agent session with fresh context without archiving the discussion."
+  },
+  "discRestartSessionActiveConfirmTitle": "Restart Session?",
+  "@discRestartSessionActiveConfirmTitle": {
+    "description": "Confirmation dialog title when restarting a discussion session that has active or queued requests."
+  },
+  "discRestartSessionActiveConfirmBody": "Active or queued requests will be stopped and agent context cleared. The discussion will not be archived.",
+  "@discRestartSessionActiveConfirmBody": {
+    "description": "Confirmation dialog body when restarting a busy discussion session without archiving."
+  },
+  "discRestartSessionDone": "Session restarted; next message starts with fresh context",
+  "@discRestartSessionDone": {
+    "description": "Success toast after restarting a discussion session with fresh context."
+  },
   "discBotGlobalSettings": "Global Bot Settings",
   "@discBotGlobalSettings": {
     "description": "Button to open the global bot configuration window."

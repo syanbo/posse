@@ -4750,6 +4750,11 @@ func (g *Gateway) OnQuestionAnswered(questionID, answer string) {
 
 // CloseQuestionCardsForDiscussion 在飞书 /new 归档讨论前同步收拢该讨论所有挂起的问答卡片，避免残留可点击旧按钮。
 func (g *Gateway) CloseQuestionCardsForDiscussion(discKey string) {
+	g.CloseQuestionCardsForDiscussionWithLabel(discKey, "Reset by /new")
+}
+
+// CloseQuestionCardsForDiscussionWithLabel 同步收拢指定讨论所有挂起的问答卡片并回显本地化后的标签。
+func (g *Gateway) CloseQuestionCardsForDiscussionWithLabel(discKey, label string) {
 	if discKey == "" {
 		return
 	}
@@ -4761,9 +4766,9 @@ func (g *Gateway) CloseQuestionCardsForDiscussion(discKey string) {
 		}
 	}
 	g.mu.Unlock()
-	label := tr("Reset by /new")
+	text := tr(label)
 	for _, qid := range qids {
-		g.OnQuestionAnswered(qid, label)
+		g.OnQuestionAnswered(qid, text)
 	}
 }
 

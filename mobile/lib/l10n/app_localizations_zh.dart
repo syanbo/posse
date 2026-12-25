@@ -2691,6 +2691,19 @@ class AppLocalizationsZh extends AppLocalizations {
       '当前还有进行中的回复。现在换新会话会中止本轮并归档当前记录（保留 SOUL 与长期记忆），确定继续吗？';
 
   @override
+  String get discRestartSession => '重启会话';
+
+  @override
+  String get discRestartSessionSubtitle => '清空上下文，保留当前聊天记录';
+
+  @override
+  String get discRestartSessionActiveConfirm =>
+      '当前有进行中或排队中的请求。重启会话会中止这些请求并清空上下文，不会归档当前记录，确定继续吗？';
+
+  @override
+  String get discRestartSessionDone => '已重启会话，下条消息将开启新上下文';
+
+  @override
   String get botLarkDm => '飞书单聊';
 
   @override

@@ -158,21 +158,26 @@ func (a *app) discBotInspector(d *discDetail, members []discMember, archived, co
 				})
 			}
 		})
-		if !archived && d.hostRole() && d.info.BotID != "" {
+		if !archived && d.hostRole() && (d.info.BotID != "" || d.info.Lark) {
 			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
-				pressable(compactButton(m.DiscNewParallelAction()).Key("bot-ins-parallel")).OnClick(func() {
-					a.createBotChat(d.info.BotID, d.info.WorkspaceID)
+				pressable(compactButton(m.DiscRestartSession()).Key("bot-ins-restart-session")).OnClick(func() {
+					a.askRestartDiscSession(m, d.key, false)
 				})
-				pressable(compactButton(m.DiscArchiveResetAction()).Key("bot-ins-reset")).OnClick(func() {
-					owner := a.rolesOwner()
-					if owner == nil {
-						return
-					}
-					botID, discKey := d.info.BotID, d.key
-					a.confirm(m.DiscArchiveResetConfirmTitle(), m.DiscArchiveResetConfirmBody(), m.DiscArchiveResetAction(), func() {
-						owner.resetBotDirectChatConfirmed(botID, discKey)
+				if d.info.BotID != "" {
+					pressable(compactButton(m.DiscNewParallelAction()).Key("bot-ins-parallel")).OnClick(func() {
+						a.createBotChat(d.info.BotID, d.info.WorkspaceID)
 					})
-				})
+					pressable(compactButton(m.DiscArchiveResetAction()).Key("bot-ins-reset")).OnClick(func() {
+						owner := a.rolesOwner()
+						if owner == nil {
+							return
+						}
+						botID, discKey := d.info.BotID, d.key
+						a.confirm(m.DiscArchiveResetConfirmTitle(), m.DiscArchiveResetConfirmBody(), m.DiscArchiveResetAction(), func() {
+							owner.resetBotDirectChatConfirmed(botID, discKey)
+						})
+					})
+				}
 			})
 		}
 	})

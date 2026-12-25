@@ -1709,6 +1709,112 @@ func (s *Store) DrainMemberForReset(memberID, reason string, at time.Time) (stop
 	return stoppedExecs, workers, err
 }
 
+// RestartDiscussionSessions 在单写事务内原地重启讨论中指定成员的会话：解绑旧 worker 并清空原生会话锚点，
+// 保留讨论活跃状态、历史消息、recv_seq 与飞书绑定。force=false 时若有在途或排队请求返回 ErrBusyMember；
+// force=true 时同步中止对应在途与排队请求。
+func (s *Store) RestartDiscussionSessions(discKey string, memberIDs []string, force bool, reason string, at time.Time) (stoppedExecs []Execution, workers []string, cleared []Member, err error) {
+	if len(memberIDs) == 0 {
+		return nil, nil, nil, nil
+	}
+	err = s.withTx(func(tx *sql.Tx) error {
+		if aerr := activeDiscussion(tx, discKey); aerr != nil {
+			return aerr
+		}
+		seen := map[string]bool{}
+		targets := make([]Member, 0, len(memberIDs))
+		for _, id := range memberIDs {
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			m, merr := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, id))
+			if merr != nil {
+				return merr
+			}
+			if m.RemovedAt != nil {
+				return ErrMemberGone
+			}
+			if m.Discussion != discKey {
+				return fmt.Errorf("member %s not in discussion", id)
+			}
+			targets = append(targets, m)
+		}
+		if len(targets) == 0 {
+			return nil
+		}
+		allStates := append(append([]string{}, pendingStates...), activeStates...)
+		if !force {
+			for _, m := range targets {
+				var n int
+				if qerr := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE member=? AND state IN `+inList(allStates), m.ID).Scan(&n); qerr != nil {
+					return qerr
+				}
+				if n > 0 {
+					return ErrBusyMember
+				}
+			}
+		}
+		rev, berr := bump(tx, discKey)
+		if berr != nil {
+			return berr
+		}
+		workerSet := map[string]bool{}
+		addWorker := func(w string) {
+			if w != "" && !workerSet[w] {
+				workerSet[w] = true
+				workers = append(workers, w)
+			}
+		}
+		for _, m := range targets {
+			if force {
+				xs, qerr := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+inList(allStates)+` ORDER BY created_at, rowid`, m.ID)
+				if qerr != nil {
+					return qerr
+				}
+				for _, x := range xs {
+					nextState := ExecStopped
+					if ExecPending(x.State) {
+						nextState = ExecCancelled
+					}
+					if _, uerr := tx.Exec(`UPDATE disc_executions SET state=?, reason=?, ended_at=?, rev=? WHERE id=?`, nextState, reason, ms(at), rev, x.ID); uerr != nil {
+						return uerr
+					}
+					if x.TaskID != "" {
+						if _, terr := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), x.TaskID); terr != nil {
+							return terr
+						}
+					}
+					addWorker(x.Worker)
+					x.State = nextState
+					x.Reason = reason
+					t := at
+					x.EndedAt = &t
+					x.Rev = rev
+					stoppedExecs = append(stoppedExecs, x)
+				}
+			}
+			addWorker(m.Worker)
+			if m.TaskID != "" {
+				if _, terr := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), m.TaskID); terr != nil {
+					return terr
+				}
+			}
+			if _, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused='',
+				native_agent='', native_session_id='', native_transcript_path='', native_cwd='',
+				rev=? WHERE id=?`, rev, m.ID); uerr != nil {
+				return uerr
+			}
+			updated, uerr := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
+			if uerr != nil {
+				return uerr
+			}
+			cleared = append(cleared, updated)
+		}
+		return nil
+	})
+	return stoppedExecs, workers, cleared, err
+}
+
 // --- 消息
 
 // PostInput 是用户发一条消息。Target 或 Targets 不为空时同一事务里为每个目标各排一轮执行。

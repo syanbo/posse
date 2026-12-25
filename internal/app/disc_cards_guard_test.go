@@ -34,6 +34,9 @@ func buildBotCardsFixture(t *testing.T) (*app, *ui.Tester, *fakeDaemon) {
 		"bot.chat.reset": func(context.Context, json.RawMessage) (any, error) {
 			return map[string]any{"archived": "fp/bot_cards_1", "discussion": map[string]any{"key": "fp/bot_cards_new"}}, nil
 		},
+		"discussion.restart_session": func(context.Context, json.RawMessage) (any, error) {
+			return map[string]any{"discussion": "fp/bot_cards_1", "restarted": 1, "stopped": 0}, nil
+		},
 	})
 	now := time.Now()
 	t1 := now.Add(-12 * time.Minute)
@@ -449,6 +452,102 @@ func TestDiscCardsReviewGuards(t *testing.T) {
 		}
 		if a.confirming {
 			t.Fatal("must not pop a second confirmation dialog during archive reset")
+		}
+	})
+
+	t.Run("restart_session_idle_and_busy_for_lark_group", func(t *testing.T) {
+		a, tt, f := buildBotCardsFixture(t)
+		// 模拟飞书群聊讨论（BotID 为空，Lark=true），空闲时点击「重启会话」直接走 force=false 且不弹确认框
+		a.roles.list[0].WritePaths = nil
+		a.disc.d.keyMsgs = nil
+		a.disc.d.info.BotID = ""
+		a.disc.d.info.Lark = true
+		a.disc.d.info.LarkChatType = "group"
+		a.disc.d.execs = nil
+		a.markDirty()
+		tt.Resize(1360, 1200)
+		settle(tt)
+		if !tt.HasText("重启会话") {
+			t.Fatalf("expected restart session button in Feishu group inspector")
+		}
+		if err := tt.Click("重启会话"); err != nil {
+			t.Fatalf("click restart session (idle): %v", err)
+		}
+		settle(tt)
+		if a.confirming {
+			t.Fatal("idle restart session should not pop confirm dialog")
+		}
+		if p := waitCall(t, tt, f, "discussion.restart_session"); p["discussion"] != "fp/bot_cards_1" || p["force"] != false {
+			t.Fatalf("unexpected idle restart_session params: %+v", p)
+		}
+
+		// 模拟存在运行中请求：先弹二次确认框，确认后才以 force=true 发送 RPC
+		f.mu.Lock()
+		f.calls = nil
+		f.mu.Unlock()
+		a.disc.d.execs = map[string]discExec{"ex_run": {ID: "ex_run", Member: "m_bot", State: "running"}}
+		a.markDirty()
+		settle(tt)
+		if err := tt.Click("重启会话"); err != nil {
+			t.Fatalf("click restart session (busy): %v", err)
+		}
+		settle(tt)
+		if !a.confirming || a.confirmDo == nil {
+			t.Fatal("busy restart session must show confirmation dialog")
+		}
+		do := a.confirmDo
+		a.confirming = false
+		a.confirmDo = nil
+		done := make(chan struct{})
+		go func() {
+			do()
+			close(done)
+		}()
+		<-done
+		settle(tt)
+		if p := waitCall(t, tt, f, "discussion.restart_session"); p["discussion"] != "fp/bot_cards_1" || p["force"] != true {
+			t.Fatalf("unexpected busy restart_session params: %+v", p)
+		}
+	})
+
+	t.Run("lark_sidebar_row_context_menu_restart_session", func(t *testing.T) {
+		var calls int
+		a, tt, f := discTester(t, map[string]rpc.Handler{
+			"discussion.restart_session": func(_ context.Context, raw json.RawMessage) (any, error) {
+				calls++
+				return map[string]any{"discussion": "fp/d_lark_ctx", "restarted": 1, "stopped": 0}, nil
+			},
+		})
+		s := discSummary{
+			Key:          "fp/d_lark_ctx",
+			Title:        "报障排查",
+			Status:       "active",
+			Lark:         true,
+			LarkChatType: "group",
+		}
+		a.disc.list = []discSummary{s}
+		tt = newTester(func() {
+			a.botLarkSubRow(L(), s, false)
+		}, 480, 320)
+		tt.Frame()
+		row, ok := tt.Find("报障排查")
+		if !ok {
+			t.Fatalf("missing feishu group row: %v", tt.Texts())
+		}
+		tt.RightClickAt(row.Center())
+		tt.Frame()
+		if !tt.HasText("重启会话") || !tt.HasText("归档") {
+			t.Fatalf("feishu group context menu missing restart/archive: %v", tt.Texts())
+		}
+		if err := tt.Click("重启会话"); err != nil {
+			t.Fatalf("click context menu restart session: %v", err)
+		}
+		settle(tt)
+		if p := waitCall(t, tt, f, "discussion.restart_session"); p["discussion"] != "fp/d_lark_ctx" || p["force"] != false {
+			t.Fatalf("unexpected context menu restart_session params: %+v", p)
+		}
+		if calls != 1 {
+			t.Fatalf("expected 1 restart_session call, got %d", calls)
 		}
 	})
 

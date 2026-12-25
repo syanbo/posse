@@ -1876,6 +1876,8 @@ type discMemberParams struct {
 	Worktree   string `json:"worktree"` // 为成员新建这个名字的 git worktree，作为它的执行工作区
 	Base       string `json:"base"`
 	ApplyNow   bool   `json:"applyNow"` // 改配置后马上关掉旧 worker，下一轮按新配置启动
+	Fresh      bool   `json:"fresh"`    // 重启成员时同时清空原生会话上下文（不归档讨论）
+	Force      bool   `json:"force"`    // 强制中止在途/排队轮次后再重启
 	// ClientID 是这次添加的请求 ID：加入的讨论里经房主加，应答丢了用同一个 ID 重试不会加出两个
 	ClientID string `json:"clientId"`
 	// Access 是除了自己还有谁能 @ 它：空或 owner 是只有自己，all 是讨论里所有人，否则是逗号分隔的人（名字或指纹）
@@ -2183,6 +2185,7 @@ func (d *Daemon) discMemberRemove(ctx context.Context, raw json.RawMessage) (any
 }
 
 // discMemberRestart 是「重新启动并继续」：关掉不在了的（或卡住的）worker，恢复队列，下一轮新开 worker。
+// 传入 fresh=true 时原地清空该成员的原生会话上下文（不归档讨论）。
 func (d *Daemon) discMemberRestart(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p discMemberParams
 	if err := rpc.Decode(raw, &p); err != nil {
@@ -2191,16 +2194,145 @@ func (d *Daemon) discMemberRestart(ctx context.Context, raw json.RawMessage) (an
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
-	if m, err := d.memberSel(p.Member); err != nil {
+	m, err := d.memberSel(p.Member)
+	if err != nil {
 		return nil, err
-	} else if !d.mine(m.Owner) {
+	}
+	if !d.mine(m.Owner) {
 		return nil, notYours(m.Name)
+	}
+	if p.Fresh {
+		if _, _, err := d.restartDiscussionSessions(ctx, m.Discussion, []string{m.ID}, p.Force); err != nil {
+			return nil, err
+		}
+		return d.store.Member(m.ID)
 	}
 	if err := d.releaseWorker(p.Member, true); err != nil {
 		return nil, err
 	}
 	d.discKick()
 	return d.store.Member(p.Member)
+}
+
+type discRestartSessionParams struct {
+	Discussion string `json:"discussion"`
+	Member     string `json:"member"`
+	Force      bool   `json:"force"`
+	Caller     string `json:"caller,omitempty"`
+}
+
+// discRestartSession 原地重启讨论（或指定成员）的会话并清空原生上下文，不归档讨论、不解绑飞书群、不发群消息。
+func (d *Daemon) discRestartSession(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p discRestartSessionParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	discSel := strings.TrimSpace(p.Discussion)
+	memSel := strings.TrimSpace(p.Member)
+	if discSel == "" && memSel == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion or member is required")
+	}
+
+	var (
+		disc      store.Discussion
+		targetIDs []string
+		err       error
+	)
+	localOwner := func(dsk store.Discussion, owner string) bool {
+		if dsk.Mirror {
+			return false
+		}
+		return d.mine(owner) || (dsk.Host != "" && owner == dsk.Host)
+	}
+	if memSel != "" {
+		m, merr := d.memberSel(memSel)
+		if merr != nil {
+			return nil, merr
+		}
+		disc, err = d.discussion(m.Discussion)
+		if err != nil {
+			return nil, err
+		}
+		if !localOwner(disc, m.Owner) {
+			return nil, notYours(m.Name)
+		}
+		if discSel != "" {
+			wantDisc, derr := d.discussion(discSel)
+			if derr != nil {
+				return nil, derr
+			}
+			if wantDisc.Key != disc.Key {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "member %s not in discussion", m.ID)
+			}
+		}
+		targetIDs = []string{m.ID}
+	} else {
+		disc, err = d.discussion(discSel)
+		if err != nil {
+			return nil, err
+		}
+		if disc.Mirror {
+			return nil, notYours(disc.Title)
+		}
+		members, merr := d.store.Members(disc.Key)
+		if merr != nil {
+			return nil, discError(merr)
+		}
+		for _, m := range members {
+			if m.RemovedAt == nil && localOwner(disc, m.Owner) {
+				targetIDs = append(targetIDs, m.ID)
+			}
+		}
+		if len(targetIDs) == 0 {
+			return nil, rpc.Errorf(rpc.CodeConflict, "no local active members in discussion")
+		}
+	}
+
+	restarted, stopped, err := d.restartDiscussionSessions(ctx, disc.Key, targetIDs, p.Force)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"discussion": disc.Key,
+		"restarted":  restarted,
+		"stopped":    stopped,
+	}, nil
+}
+
+func (d *Daemon) restartDiscussionSessions(ctx context.Context, discKey string, targetIDs []string, force bool) (restarted, stopped int, err error) {
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer finish()
+	stoppedExecs, workers, cleared, err := d.store.RestartDiscussionSessions(discKey, targetIDs, force, "session restarted", time.Now())
+	if err != nil {
+		return 0, 0, discError(err)
+	}
+	for _, x := range stoppedExecs {
+		d.freezeExecModel(x.ID, x.Agent, x.Worker)
+		d.finalizeTraceAsync(x.ID, x.Worker)
+	}
+	for _, wid := range workers {
+		d.perms.CancelTerminal(wid)
+	}
+	for _, x := range stoppedExecs {
+		d.larkOnExecFinishedSync(discKey, x.ID, store.ExecStopped, "session restarted")
+	}
+	if len(stoppedExecs) > 0 {
+		if gw := d.larkGateway(); gw != nil {
+			gw.CloseQuestionCardsForDiscussionWithLabel(discKey, "session restarted")
+		}
+	}
+	for _, wid := range workers {
+		d.destroyTerminal(wid, 2*time.Second)
+	}
+	d.taskNotify()
+	d.discKick()
+	return len(cleared), len(stoppedExecs), nil
 }
 
 type discAttachIn struct {

@@ -5,6 +5,7 @@ package app
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"log"
 	"math"
@@ -642,7 +643,8 @@ type discBoard struct {
 	hits          []discMessage
 	searchQ       string // 已提交的搜索词
 	searchSeq     uint64
-	uiRev         uint64 // 讨论页本地交互代号（多选草稿、搜索等），后台轮询不推进
+	uiRev         uint64          // 讨论页本地交互代号（多选草稿、搜索等），后台轮询不推进
+	restarting    map[string]bool // 正在原地重启会话的讨论键，防止连点重入
 
 	edit discEditForm
 	self string // 本机安装身份（列表带回来）
@@ -1892,6 +1894,11 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 				}).Icon(iconFolder)
 			} else if pm.Item(m.BotsNewParallelChat()).Icon(iconPlus).Chosen() {
 				a.createBotChat(d.info.BotID, "")
+			}
+		}
+		if host && !archived && len(activeMembers(d)) > 0 {
+			if pm.Item(m.DiscRestartSession()).Icon(iconRefresh).Disabled(a.disc.restarting[d.key]).Chosen() {
+				a.askRestartDiscSession(m, d.key, false)
 			}
 		}
 		if host && !archived && (d.info.BotID != "" || d.info.Lark) {
@@ -4885,6 +4892,82 @@ func (a *app) askArchiveSummary(m locales.Messages, s discSummary) {
 		q.discCall("discussion.archive", map[string]any{"discussion": s.Key, "archived": true})
 	})
 	a.markDirty()
+}
+
+// askRestartDiscSession 原地重启讨论的本机会话（清空原生上下文、不归档讨论）。
+// 空闲时直接执行，有在途或排队请求时二次确认后强制中止并重启。
+func (a *app) askRestartDiscSession(m locales.Messages, key string, hasActive bool) {
+	if a.disc.restarting[key] {
+		return
+	}
+	if d := a.discDetailFor(key); d != nil {
+		for _, x := range d.execs {
+			switch x.State {
+			case "queued", "held", "blocked", "starting", "running", "waiting":
+				hasActive = true
+			}
+		}
+	}
+	q := a.discussionRequest()
+	if hasActive {
+		a.confirm(m.DiscRestartSessionActiveConfirmTitle(), m.DiscRestartSessionActiveConfirmBody(), m.DiscRestartSession(), func() {
+			q.startRestartDiscSession(key, true)
+		})
+		a.markDirty()
+		return
+	}
+	if a.disc.restarting == nil {
+		a.disc.restarting = map[string]bool{}
+	}
+	a.disc.restarting[key] = true
+	go q.restartDiscSession(key, false)
+}
+
+func (q discussionRequest) startRestartDiscSession(key string, force bool) {
+	// a.confirm 回调运行在后台协程，回到 UI 线程原子检查并标记去重后再发起 RPC。
+	q.app.update(func() {
+		if q.app.disc.restarting[key] {
+			return
+		}
+		if q.app.disc.restarting == nil {
+			q.app.disc.restarting = map[string]bool{}
+		}
+		q.app.disc.restarting[key] = true
+		go q.restartDiscSession(key, force)
+	})
+}
+
+func (q discussionRequest) restartDiscSession(key string, force bool) {
+	ctx, cancel := context.WithTimeout(q.app.windowContext(), 10*time.Second)
+	defer cancel()
+	err := q.invoke(ctx, "discussion.restart_session", map[string]any{
+		"discussion": key,
+		"force":      force,
+	}, nil)
+	if err != nil {
+		if !force && strings.Contains(err.Error(), store.ErrBusyMember.Error()) {
+			q.app.update(func() {
+				delete(q.app.disc.restarting, key)
+				m := appL()
+				q.app.confirm(m.DiscRestartSessionActiveConfirmTitle(), m.DiscRestartSessionActiveConfirmBody(), m.DiscRestartSession(), func() {
+					q.startRestartDiscSession(key, true)
+				})
+			})
+			return
+		}
+		q.app.update(func() {
+			delete(q.app.disc.restarting, key)
+			q.app.err = errtext.Text(err)
+		})
+		return
+	}
+	q.app.update(func() {
+		delete(q.app.disc.restarting, key)
+		q.app.err = ""
+		q.app.toasts = append(q.app.toasts, ui.Toast{Title: appL().DiscRestartSessionDone(), Type: "success"})
+		q.app.wakePoll()
+	})
+	q.refresh()
 }
 
 // askCleanAttachments 列出已归档讨论的附件和占的空间，确认后移到废纸篓；消息和附件信息留着。

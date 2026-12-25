@@ -2828,6 +2828,20 @@ class AppLocalizationsEn extends AppLocalizations {
       'A reply is still in progress. Starting a new chat will stop this round and archive the current history while keeping SOUL and memory. Continue?';
 
   @override
+  String get discRestartSession => 'Restart Session';
+
+  @override
+  String get discRestartSessionSubtitle => 'Clear context, keep chat history';
+
+  @override
+  String get discRestartSessionActiveConfirm =>
+      'Active or queued requests will be stopped and agent context cleared without archiving the chat. Continue?';
+
+  @override
+  String get discRestartSessionDone =>
+      'Session restarted; next message starts with fresh context';
+
+  @override
   String get botLarkDm => 'Feishu DM';
 
   @override

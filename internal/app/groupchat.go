@@ -946,6 +946,9 @@ func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, sele
 				})
 			}).Icon(iconFolder)
 		}
+		if !s.Mirror && s.Status != "archived" && pm.Item(m.DiscRestartSession()).Icon(iconRefresh).Disabled(a.disc.restarting[s.Key]).Chosen() {
+			a.askRestartDiscSession(m, s.Key, s.Active > 0 || s.Pending > 0)
+		}
 		if pm.Item(m.BotsResetThisChat()).Icon(iconRefresh).Chosen() {
 			a.resetBotDirectChat(r.ID, s.Key)
 		}
@@ -988,6 +991,11 @@ func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 		if pm.Item(m.GroupChatOpen()).Icon(iconDiscussion).Chosen() {
 			a.openDiscTab(s.Key)
 			a.markDirty()
+		}
+		if !s.Mirror && s.Status != "archived" {
+			if pm.Item(m.DiscRestartSession()).Icon(iconRefresh).Disabled(a.disc.restarting[s.Key]).Chosen() {
+				a.askRestartDiscSession(m, s.Key, s.Active > 0 || s.Pending > 0)
+			}
 		}
 		if !s.Mirror {
 			pm.Separator()
@@ -1162,6 +1170,11 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 		if pm.Item(m.GroupChatOpen()).Icon(iconDiscussion).Chosen() {
 			a.openDiscTab(s.Key)
 			a.markDirty()
+		}
+		if !archived && !s.Mirror && s.Members > 0 {
+			if pm.Item(m.DiscRestartSession()).Icon(iconRefresh).Disabled(a.disc.restarting[s.Key]).Chosen() {
+				a.askRestartDiscSession(m, s.Key, s.Active > 0 || s.Pending > 0)
+			}
 		}
 		pm.Separator()
 		if archived {

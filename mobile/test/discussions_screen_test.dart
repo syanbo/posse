@@ -1757,6 +1757,130 @@ void main() {
       model.dispose();
     },
   );
+
+  testWidgets(
+    'discussion details restarts session without archiving (idle direct + busy confirm)',
+    (t) async {
+      final rpc = DiscRpc();
+      var busy = false;
+      final restartCalls = <Map<String, dynamic>>[];
+      rpc.handler = (method, params) async {
+        if (method == 'discussion.show') {
+          return {
+            'discussion': {
+              'key': 'self/d_lark_triage',
+              'title': '报障排查',
+              'status': 'active',
+              'lark': true,
+              'larkChatType': 'group',
+              'projectName': 'Works',
+              'workspaceId': 'w1',
+              'rev': 5,
+              'msgSeq': 2,
+            },
+            'members': [
+              {
+                'id': 'mb_mark',
+                'name': '猎荒者 · 马克',
+                'agent': 'antigravity',
+                'botId': 'role_mark',
+                'workspaceId': 'w1',
+                'owner': 'self',
+              },
+            ],
+            'messages': [
+              {
+                'id': 'm1',
+                'seq': 1,
+                'kind': 'chat',
+                'authorName': '我',
+                'body': '查一下',
+                'createdAt': '2026-12-26T00:49:00Z',
+              },
+            ],
+            'executions': [
+              if (busy)
+                {
+                  'id': 'ex_busy',
+                  'member': 'mb_mark',
+                  'message': 'm1',
+                  'state': 'running',
+                },
+            ],
+          };
+        }
+        if (method == 'discussion.restart_session') {
+          restartCalls.add(Map<String, dynamic>.from(params));
+          return {
+            'discussion': params['discussion'],
+            'restarted': 1,
+            'stopped': params['force'] == true ? 1 : 0,
+          };
+        }
+        return {};
+      };
+
+      final model = DiscModel(rpc);
+      addTearDown(model.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: posseTheme(Brightness.light),
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'self/d_lark_triage',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      // 1. 空闲态点击重启会话：直接以 force=false 调用，不弹确认框
+      await t.tap(find.byTooltip('讨论详情'));
+      await settle(t);
+      final restartTile = find.byKey(
+        const ValueKey('disc-details-restart-session'),
+      );
+      expect(restartTile, findsOneWidget);
+      await t.tap(restartTile);
+      await settle(t);
+      expect(restartCalls.length, 1);
+      expect(restartCalls.first['discussion'], 'self/d_lark_triage');
+      expect(restartCalls.first['force'], false);
+
+      // 2. 忙碌态点击重启会话：先弹二次确认框，确认后以 force=true 调用
+      busy = true;
+      await t.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: posseTheme(Brightness.light),
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'self/d_lark_triage',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+      await t.tap(find.byTooltip('讨论详情'));
+      await settle(t);
+      await t.tap(restartTile);
+      await settle(t);
+      expect(restartCalls.length, 1); // 未确认前不发 RPC
+      expect(find.textContaining('不会归档当前记录'), findsOneWidget);
+      await t.tap(find.widgetWithText(FilledButton, '重启会话'));
+      await settle(t);
+      expect(restartCalls.length, 2);
+      expect(restartCalls.last['force'], true);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+    },
+  );
 }
 
 class _DiscImagePicker extends ImagePickerPlatform

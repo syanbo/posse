@@ -184,7 +184,7 @@ func init() {
 		{"discussion add-member", "Add an agent member (its worker starts when first @-mentioned)", "<discussion> --name N --agent " + agentList + " [--role R] [--model M] [--effort E] [--workspace W | --worktree NAME] [--access owner|all|PERSON,...] [--client-id ID]", cmdDiscussionAddMember},
 		{"discussion update-member", "Change a member; its current worker keeps the old settings unless --apply-now", "<member> [--name N] [--role R] [--agent A] [--model M] [--effort E] [--workspace W | --worktree NAME] [--access owner|all|PERSON,...] [--apply-now]", cmdDiscussionUpdateMember},
 		{"discussion remove-member", "Remove a member (finish or cancel its requests first)", "<member>", cmdDiscussionRemoveMember},
-		{"discussion restart", "Restart a member's worker and continue its paused requests", "<member>", cmdDiscussionRestart},
+		{"discussion restart", "Restart a member's worker (--fresh clears native context without archiving)", "[--fresh] [--force] <member|discussion>", cmdDiscussionRestart},
 		{"discussion post", "Post a message; --to sends it to one member as a request", "<discussion> [--to MEMBER] [--mention PERSON] [--quote MSG] [--attach FILE]... <text>", cmdDiscussionPost},
 		{"discussion wait", "Wait for a reply, question, permission hold, or settled executions in a discussion", "<discussion> [--exec X]... [--root X] [--after-seq N] [--until reply|question|permission|settled] [--timeout 10m]", cmdDiscussionWait},
 		{"discussion answer", "Answer a member's question (the question message ID that discussion show prints)", "<question> <answer>", cmdDiscussionAnswer},
