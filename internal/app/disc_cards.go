@@ -835,6 +835,11 @@ func (a *app) discMessageMoreButton(rowEl ui.Element, d *discDetail, msg discMes
 }
 
 func (a *app) populateDiscMessageMenu(pm *popMenu, target ui.Element, d *discDetail, msg discMessage, archived bool) {
+	if d != nil {
+		if cur := d.msg(msg.ID); cur != nil {
+			msg = *cur
+		}
+	}
 	m := L()
 	if !archived {
 		if pm.Item(m.DiscQuote()).Chosen() {

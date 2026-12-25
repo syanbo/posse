@@ -63,11 +63,13 @@ type discSilentGroup struct {
 
 // feishuDisplayQuote 表示从飞书入站信封或交错回合里解析出的结构化引用摘要（仅用于 UI 展示与点击跳转，不改动库内原文）。
 type feishuDisplayQuote struct {
-	TargetID string // 同讨论内目标消息 ID（交错回复合成引用时直接赋值）
-	MsgID    string
-	Author   string
-	Title    string
-	Text     string
+	TargetID   string // 同讨论内目标消息 ID（交错回复合成引用时直接赋值）
+	MsgID      string
+	Author     string
+	Title      string
+	Text       string
+	TurnKey    string // 非空时引用作者前缀按响应式回合序号渲染，避免前插旧页触发本行重建
+	TurnSender string
 }
 
 // feishuDisplayMsg 表示剥离飞书机器元信息（[Feishu ...] / [Feishu User Persona Mode] / <user_chat_style> / [Recent group messages ...] / [Quoted message ...] / <card>）后的可读展示结构。
@@ -1227,9 +1229,11 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 						author = m.DiscTurnIndex(t.Index) + " · " + t.Sender
 					}
 					it.syntheticQuote = &feishuDisplayQuote{
-						TargetID: t.PromptID,
-						Author:   author,
-						Text:     t.Title,
+						TargetID:   t.PromptID,
+						Author:     author,
+						Text:       t.Title,
+						TurnKey:    t.Key,
+						TurnSender: t.Sender,
 					}
 				}
 			}
@@ -1248,15 +1252,20 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 	return out, turns
 }
 
-// discTurnFilterBar 在消息流顶部渲染极简筛选条（全部 / 待处理 / 关键），仅存在多回合或筛选激活时显示。
-func (a *app) discTurnFilterBar(d *discDetail, turns []discTurnSummary) {
-	b := &a.disc
-	cur := b.filter[d.key]
-	if len(turns) == 0 && cur == "" {
-		return
+type discFilterBarKey struct {
+	show           bool
+	cur            string
+	visibleCount   int
+	attentionCount int
+	starredCount   int
+	larkGroup      bool
+	larkChatName   string
+}
+
+func discFilterBarState(d *discDetail, cur string, turns []discTurnSummary) discFilterBarKey {
+	if d == nil || (len(turns) == 0 && cur == "") {
+		return discFilterBarKey{}
 	}
-	_, p := curPalette()
-	m := L()
 	visibleCount, attentionCount, starredCount := 0, 0, 0
 	for _, t := range turns {
 		if !t.Silent {
@@ -1272,10 +1281,34 @@ func (a *app) discTurnFilterBar(d *discDetail, turns []discTurnSummary) {
 	if visibleCount == 0 {
 		visibleCount = len(turns)
 	}
-	// 无待处理且无关键且当前未筛选时保持界面极度干净，不额外占位
 	if attentionCount == 0 && starredCount == 0 && cur == "" {
+		return discFilterBarKey{}
+	}
+	return discFilterBarKey{
+		show:           true,
+		cur:            cur,
+		visibleCount:   visibleCount,
+		attentionCount: attentionCount,
+		starredCount:   starredCount,
+		larkGroup:      d.info.Lark && d.info.LarkChatType == "group",
+		larkChatName:   d.info.LarkChatName,
+	}
+}
+
+// discTurnFilterBar 在消息流顶部渲染极简筛选条（全部 / 待处理 / 关键），仅存在多回合或筛选激活时显示。
+func (a *app) discTurnFilterBar(d *discDetail, turns []discTurnSummary) {
+	a.discTurnFilterBarState(d, discFilterBarState(d, a.disc.filter[d.key], turns))
+}
+
+func (a *app) discTurnFilterBarState(d *discDetail, st discFilterBarKey) {
+	if !st.show {
 		return
 	}
+	b := &a.disc
+	cur := st.cur
+	_, p := curPalette()
+	m := L()
+	visibleCount, attentionCount, starredCount := st.visibleCount, st.attentionCount, st.starredCount
 	setFilter := func(next string) {
 		if b.filter == nil {
 			b.filter = map[string]string{}
@@ -1321,10 +1354,10 @@ func (a *app) discTurnFilterBar(d *discDetail, turns []discTurnSummary) {
 			pill("starred", m.DiscFilterStarred(starredCount), cur == "starred", func() { setFilter("starred") })
 		}
 		ui.Spacer()
-		if d.info.Lark && d.info.LarkChatType == "group" {
+		if st.larkGroup {
 			larkPill := m.DiscLarkSource()
-			if d.info.LarkChatName != "" {
-				larkPill = d.info.LarkChatName
+			if st.larkChatName != "" {
+				larkPill = st.larkChatName
 			}
 			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				larkIcon(smallIcon()-2, larkPill)
@@ -1336,6 +1369,10 @@ func (a *app) discTurnFilterBar(d *discDetail, turns []discTurnSummary) {
 
 // discTurnDividerRow 渲染无框极简 1px 回合分隔线（含 #N、时间、飞书来源、关键星标与紧凑状态微标）。
 func (a *app) discTurnDividerRow(t discTurnSummary) {
+	a.discTurnDividerRowLive(t, nil)
+}
+
+func (a *app) discTurnDividerRowLive(t discTurnSummary, turnIndexOf func(string) int) {
 	th, p := curPalette()
 	m := L()
 	lineColor := p.line
@@ -1352,7 +1389,19 @@ func (a *app) discTurnDividerRow(t discTurnSummary) {
 		style.Gap(8), style.Align(style.Center),
 	).Children(func() {
 		ui.Box().Style(style.Width(14), style.Height(hairline), style.Background(lineColor), style.NoShrink(true))
-		smallText(m.DiscTurnIndex(t.Index), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.NoShrink(true))
+		if turnIndexOf != nil {
+			turnKey := t.Key
+			fallbackIdx := t.Index
+			ui.Text(func() string {
+				idx := fallbackIdx
+				if cur := turnIndexOf(turnKey); cur > 0 {
+					idx = cur
+				}
+				return m.DiscTurnIndex(idx)
+			}).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.Font(monoFont), style.FontFeatures("tnum"), style.NoShrink(true))
+		} else {
+			smallText(m.DiscTurnIndex(t.Index), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.NoShrink(true))
+		}
 		if t.FromLark {
 			discTag(m.DiscLarkSource(), soft(th, p.sky), p.sky, style.NoShrink(true))
 		}
@@ -1423,7 +1472,7 @@ func (a *app) discChatterGroupRow(grp discChatterGroup) {
 			if b.d != nil {
 				b.d.holdPlace()
 			}
-			if open {
+			if b.chatterExpanded[grp.ID] {
 				delete(b.chatterExpanded, grp.ID)
 			} else {
 				if b.chatterExpanded == nil {
@@ -1468,7 +1517,7 @@ func (a *app) discSilentGroupRow(grp discSilentGroup) {
 			if b.d != nil {
 				b.d.holdPlace()
 			}
-			if open {
+			if b.chatterExpanded[grp.ID] {
 				delete(b.chatterExpanded, grp.ID)
 			} else {
 				if b.chatterExpanded == nil {
