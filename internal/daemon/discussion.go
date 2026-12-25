@@ -211,9 +211,22 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 		}
 		return false
 	}
+	// 硬停（EndTask）或外部解绑可能在 continueRound 持旧成员快照期间已清空 m.TaskID；
+	// 此时绝不能按过期绑定把排队轮次误标为 blocked，改为唤醒下一轮按最新成员状态重新派发。
+	staleMemberBinding := func() bool {
+		fresh, ferr := d.store.Member(m.ID)
+		if ferr != nil {
+			return false
+		}
+		if fresh.TaskID != m.TaskID {
+			d.discKick()
+			return true
+		}
+		return false
+	}
 	t, err := d.store.Task(m.TaskID)
 	if err != nil {
-		if relaunchDeadNative() {
+		if relaunchDeadNative() || staleMemberBinding() {
 			return
 		}
 		// 绑定的任务不在了（不应发生：绑定的任务不清理）：当作 worker 不在
@@ -225,14 +238,14 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 		return // 还在做上一轮（或别的原因），等它结束
 	case store.TaskDone, store.TaskFailed, store.TaskStopped:
 	default:
-		if relaunchDeadNative() {
+		if relaunchDeadNative() || staleMemberBinding() {
 			return
 		}
 		d.blockRound(m, x, "worker is no longer running")
 		return
 	}
 	if !d.workerAlive(t) {
-		if relaunchDeadNative() {
+		if relaunchDeadNative() || staleMemberBinding() {
 			return
 		}
 		d.blockRound(m, x, "worker is no longer running")
