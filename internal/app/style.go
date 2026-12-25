@@ -1399,6 +1399,27 @@ func elevSheet(e ui.Element) ui.Element {
 	return e.Style(style.BorderWidth(hairline, 0, 0, 0), style.BorderColor(p.line))
 }
 
+// elevAIPointerGlow 为投屏画布上的 AI 模拟指针提供强调色光晕投影。
+func elevAIPointerGlow(e ui.Element, inner, outer style.Color) ui.Element {
+	return e.Style(style.Shadow(
+		style.BoxShadow{Blur: 6, Color: inner},
+		style.BoxShadow{Blur: 12, Color: outer},
+	))
+}
+
+// elevDarkFloat / elevDarkDock / elevDarkThumb 为投屏暗色舞台上的悬浮胶囊与滑块提供统一投影。
+func elevDarkFloat(e ui.Element) ui.Element {
+	return e.Style(style.Shadow(style.BoxShadow{Y: 3, Blur: 10, Color: style.RGBA(0, 0, 0, 0.45)}))
+}
+
+func elevDarkDock(e ui.Element) ui.Element {
+	return e.Style(style.Shadow(style.BoxShadow{Y: 6, Blur: 18, Color: style.RGBA(0, 0, 0, 0.48)}))
+}
+
+func elevDarkThumb(e ui.Element) ui.Element {
+	return e.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 4, Color: style.RGBA(0, 0, 0, 0.45)}))
+}
+
 // hline、vline 是兄弟元素之间的分隔线；容器自己的上下左右边界用 BorderWidth(hairline, …)。
 // 列表、菜单里两组之间的线左右缩 6、上下留 4（Margin(4, 6)），和列表行的外边距对齐。
 func hline() ui.Element {

@@ -692,14 +692,13 @@ func (a *app) drawFoldPoseDock(s *pluginSurfaceSession) {
 				if label == "" {
 					return
 				}
-				ui.Box().Key("fold-floating-badge").Style(
-					style.Margin(0, 0, sz(5), 0),
-					style.Padding(3, 8),
+				elevDarkFloat(ui.Box().Key("fold-floating-badge").Style(
+					style.Margin(0, 0, 6, 0),
+					style.Padding(4, 8),
 					style.Radius(rRow),
 					style.Background(badgeBg),
 					style.BorderWidth(hairline),
 					style.BorderColor(dockBorder),
-					style.Shadow(style.BoxShadow{Y: 3, Blur: 10, Color: style.RGBA(0, 0, 0, 0.45)}),
 					ui.LivePose(func() style.Transform {
 						if dragging {
 							frac := min(max(thumbAngle.Get()/180, 0), 1)
@@ -714,7 +713,7 @@ func (a *app) drawFoldPoseDock(s *pluginSurfaceSession) {
 							return style.Transform{}
 						}
 					}),
-				).IgnoreInput(true).Children(func() {
+				)).IgnoreInput(true).Children(func() {
 					smallText(label, white, style.FontFeatures("tnum"), style.SingleLine(true))
 				})
 			})
@@ -728,7 +727,7 @@ func (a *app) drawFoldPoseDock(s *pluginSurfaceSession) {
 				style.Height(drawerH+pillH),
 			).Children(func() {
 				// 层 1：恒定底部三按钮胶囊底壳
-				ui.Box().Key("fold-pose-pill-bg").Style(
+				elevDarkDock(ui.Box().Key("fold-pose-pill-bg").Style(
 					style.Position(style.Absolute),
 					style.Left(0),
 					style.Right(0),
@@ -736,10 +735,9 @@ func (a *app) drawFoldPoseDock(s *pluginSurfaceSession) {
 					style.Height(pillH),
 					style.Radius(pillR),
 					style.Background(dockBg),
-					style.BorderWidth(1),
+					style.BorderWidth(hairline),
 					style.BorderColor(dockBorder),
-					style.Shadow(style.BoxShadow{Y: 6, Blur: 18, Color: style.RGBA(0, 0, 0, 0.48)}),
-				).IgnoreInput(true)
+				)).IgnoreInput(true)
 
 				// 层 2：无缝滑出式滑块抽屉（延伸 pillR 覆盖底部胶囊顶边，收起时不拦截点击）
 				shelfClipH := drawerH + pillR
@@ -759,7 +757,7 @@ func (a *app) drawFoldPoseDock(s *pluginSurfaceSession) {
 						style.Padding(pillPad, pillPad, joinPad+pillR, pillPad),
 						style.Radius(pillR, pillR, zeroR, zeroR),
 						style.Background(dockBg),
-						style.BorderWidth(1, 1, 0, 1),
+						style.BorderWidth(hairline, hairline, 0, hairline),
 						style.BorderColor(dockBorder),
 						ui.LivePose(func() style.Transform {
 							p := shelfAnim.Get()
@@ -818,7 +816,7 @@ func (a *app) drawFoldPoseDock(s *pluginSurfaceSession) {
 									return style.Transform{X: fillEnd - trackW}
 								}),
 							).IgnoreInput(true)
-							ui.Box().Key("fold-slider-thumb").Style(
+							elevDarkThumb(ui.Box().Key("fold-slider-thumb").Style(
 								style.Position(style.Absolute),
 								style.Left(0),
 								style.Top(0),
@@ -826,12 +824,11 @@ func (a *app) drawFoldPoseDock(s *pluginSurfaceSession) {
 								style.Height(thumbH),
 								style.Radius(thumbR),
 								style.Background(white),
-								style.Shadow(style.BoxShadow{Y: 1, Blur: 4, Color: style.RGBA(0, 0, 0, 0.45)}),
 								ui.LivePose(func() style.Transform {
 									frac := min(max(thumbAngle.Get()/180, 0), 1)
 									return style.Transform{X: frac * (trackW - thumbW)}
 								}),
-							).IgnoreInput(true)
+							)).IgnoreInput(true)
 						})
 					})
 				})

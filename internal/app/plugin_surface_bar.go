@@ -1211,7 +1211,7 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 // 避免传统带底色矩形按钮在 28px 细状态栏里显得拥挤生硬。
 func surfaceStatusBarAction(label, key string, pal palette) ui.Element {
 	btn := ui.Row().Key(key).Style(
-		style.Padding(2, 5),
+		style.Padding(2, 6),
 		style.Radius(rSmall),
 		style.Align(style.Center),
 		style.Justify(style.Center),
@@ -1259,7 +1259,7 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 				style.Grow(1),
 				style.MinWidth(0),
 				style.Height(style.Fill),
-				style.Padding(0, 10),
+				style.Padding(0, 12),
 				style.Gap(8),
 				style.Align(style.Center),
 			).Children(func() {
@@ -1451,7 +1451,7 @@ func (a *app) drawSurfaceOverlayMarks(s *pluginSurfaceSession) {
 						style.Height(dr*2),
 						style.Radius(full(dr*2)),
 						style.Background(pal.tint),
-						style.BorderWidth(1),
+						style.BorderWidth(hairline),
 						style.BorderColor(style.Palette.Accent),
 					).IgnoreInput(true)
 				}
@@ -1703,7 +1703,7 @@ func (a *app) drawSurfaceAIPointerOverlay(
 		ui.LivePose(ui.AnimatedPose{X: ptrX, Y: ptrY, Scale: ptrScale, Rotate: ptrRotate}),
 		ui.LiveOpacity(ptrOpacity),
 	).IgnoreInput(true).Children(func() {
-		ui.Box().Key("ai-ptr-glow").Style(
+		elevAIPointerGlow(ui.Box().Key("ai-ptr-glow").Style(
 			style.Position(style.Absolute),
 			style.Left(5),
 			style.Top(5),
@@ -1711,11 +1711,7 @@ func (a *app) drawSurfaceAIPointerOverlay(
 			style.Height(10),
 			style.Radius(full(10)),
 			style.Background(glowOuter),
-			style.Shadow(
-				style.BoxShadow{Blur: 6, Color: glowColor},
-				style.BoxShadow{Blur: 12, Color: glowOuter},
-			),
-		).IgnoreInput(true)
+		), glowColor, glowOuter).IgnoreInput(true)
 		ui.Icon(iconAIPointerFill).Key("ai-ptr-fill").Style(
 			style.Position(style.Absolute),
 			style.Left(0),

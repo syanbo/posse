@@ -228,7 +228,7 @@ func (a *app) discHistoryChatsView(d *discDetail, botID string) {
 								styledIcon(iconChat, smallIcon()-1, style.Palette.Accent)
 							}
 						})
-						ui.Column().Style(style.Gap(3), style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+						ui.Column().Style(style.Gap(4), style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 							ui.Row().Style(style.Height(sz(20)), style.Gap(6), style.Align(style.Center)).Children(func() {
 								ui.Text(title).Style(
 									style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)),
@@ -255,7 +255,7 @@ func (a *app) discHistoryChatsView(d *discDetail, botID string) {
 									}
 								}
 								if wsLabel != "" {
-									smallText(wsLabel, style.Palette.TextMuted, style.Font(monoFont), style.Padding(1, 5), style.Radius(rSmall), style.Background(p.wash), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+									smallText(wsLabel, style.Palette.TextMuted, style.Font(monoFont), style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 								}
 								ui.Spacer()
 								if archived && canWrite {

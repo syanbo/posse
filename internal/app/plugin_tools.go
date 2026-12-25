@@ -2017,7 +2017,7 @@ func (a *app) drawRunnerToolBody(ts *pluginToolState) {
 							}
 						})
 						if ch.Fix != "" {
-							smallText(errtext.Message(ch.Fix), style.Palette.Danger, style.Padding(0, 0, 0, 14))
+							smallText(errtext.Message(ch.Fix), style.Palette.Danger, style.Padding(0, 0, 0, 16))
 						}
 					})
 				}
