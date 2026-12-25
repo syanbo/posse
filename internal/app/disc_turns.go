@@ -1691,15 +1691,15 @@ func (a *app) appendDiscBotMemory(botID, note string) {
 	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		var curOut struct {
-			Content string `json:"content"`
-		}
-		_ = client.Call(ctx, "bot.memory.get", map[string]any{"id": botID}, &curOut)
-		merged := appendRoleMemoryNote(curOut.Content, note)
 		var setOut struct {
 			Content string `json:"content"`
 		}
-		err := client.Call(ctx, "bot.memory.set", map[string]any{"id": botID, "content": merged}, &setOut)
+		// 直接调用服务端带锁且去重的 append 模式，避免客户端先读后写吞错导致整篇覆盖历史记忆。
+		err := client.Call(ctx, "bot.memory.set", map[string]any{
+			"id":      botID,
+			"mode":    "append",
+			"content": note,
+		}, &setOut)
 		cancel()
 		owner.update(func() {
 			if owner.disc.memCache == nil {

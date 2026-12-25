@@ -98,3 +98,85 @@ func TestRoleLongTermMemoryAndPromptInjection(t *testing.T) {
 		t.Fatalf("deleting role should remove memory file, stat err=%v", err)
 	}
 }
+
+func TestAppendRoleMemoryRefusesOverwriteOnUnreadableOrOversizedFile(t *testing.T) {
+	d, _ := newTestDaemon(t)
+
+	// 1. 文件超过 16 KiB 上限时，append 必须报错且逐字节保留原文件不覆盖
+	oversizedID := "bot_oversized"
+	oversizedPath, ok := d.roleMemoryPath(oversizedID)
+	if !ok {
+		t.Fatal("invalid oversized role id")
+	}
+	if err := os.MkdirAll(filepath.Dir(oversizedPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	origOversized := strings.Repeat("- 保留历史记忆条目\n", 1000) // > 16 KiB
+	if len(origOversized) <= maxRoleMemoryBytes {
+		t.Fatalf("test fixture must exceed %d bytes, got %d", maxRoleMemoryBytes, len(origOversized))
+	}
+	if err := os.WriteFile(oversizedPath, []byte(origOversized), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.appendRoleMemory(oversizedID, "新增条目"); err == nil {
+		t.Fatal("expected appendRoleMemory to fail on oversized MEMORY.md")
+	}
+	gotOversized, err := os.ReadFile(oversizedPath)
+	if err != nil {
+		t.Fatalf("read oversized MEMORY.md after failed append: %v", err)
+	}
+	if string(gotOversized) != origOversized {
+		t.Fatalf("oversized MEMORY.md was modified/overwritten (len %d vs %d)", len(gotOversized), len(origOversized))
+	}
+
+	// 2. 文件存在但不可读（chmod 0000）时，append 必须报错且不覆盖原文件
+	if os.Geteuid() != 0 {
+		unreadableID := "bot_unreadable"
+		unreadablePath, ok := d.roleMemoryPath(unreadableID)
+		if !ok {
+			t.Fatal("invalid unreadable role id")
+		}
+		if err := os.MkdirAll(filepath.Dir(unreadablePath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		origUnreadable := "- 不可读但必须保留的原记忆\n"
+		if err := os.WriteFile(unreadablePath, []byte(origUnreadable), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(unreadablePath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(unreadablePath, 0o600) })
+
+		if _, _, err := d.appendRoleMemory(unreadableID, "新增条目"); err == nil {
+			t.Fatal("expected appendRoleMemory to fail on unreadable MEMORY.md")
+		}
+		if err := os.Chmod(unreadablePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gotUnreadable, err := os.ReadFile(unreadablePath)
+		if err != nil {
+			t.Fatalf("read unreadable MEMORY.md after failed append: %v", err)
+		}
+		if string(gotUnreadable) != origUnreadable {
+			t.Fatalf("unreadable MEMORY.md was overwritten: got %q, want %q", string(gotUnreadable), origUnreadable)
+		}
+	}
+
+	// 3. 文件不存在时正常新建，后续重复追加保持幂等去重
+	freshID := "bot_fresh"
+	got, _, err := d.appendRoleMemory(freshID, "首条记忆")
+	if err != nil {
+		t.Fatalf("appendRoleMemory(fresh): %v", err)
+	}
+	if got != "- 首条记忆" {
+		t.Fatalf("fresh append got %q, want %q", got, "- 首条记忆")
+	}
+	got2, _, err := d.appendRoleMemory(freshID, "首条记忆")
+	if err != nil {
+		t.Fatalf("appendRoleMemory(dedup): %v", err)
+	}
+	if got2 != "- 首条记忆" {
+		t.Fatalf("dedup append got %q, want %q", got2, "- 首条记忆")
+	}
+}

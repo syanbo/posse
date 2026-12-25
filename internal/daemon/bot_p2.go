@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,6 +155,46 @@ func normalizeRoleMemoryContent(raw string) string {
 	return normalizeRoleText(raw)
 }
 
+var errRoleFileTooLarge = errors.New("role memory is too long")
+
+// readBoundedRoleFileStrict 供 append 路径使用：文件不存在返回 exists=false；
+// 若文件存在但不可读、非普通文件或超过大小上限，明确返回错误，避免把原记忆当作空文件覆盖。
+func readBoundedRoleFileStrict(path string, maxBytes int64) (string, time.Time, bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", time.Time{}, false, nil
+	}
+	if err != nil {
+		return "", time.Time{}, true, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", time.Time{}, true, errors.New("role file is not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", time.Time{}, true, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", time.Time{}, true, err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", time.Time{}, true, errors.New("role file is not a regular file")
+	}
+	if fi.Size() > maxBytes {
+		return "", time.Time{}, true, errRoleFileTooLarge
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return "", time.Time{}, true, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return "", time.Time{}, true, errRoleFileTooLarge
+	}
+	return normalizeRoleText(string(raw)), fi.ModTime(), true, nil
+}
+
 func readBoundedRoleFile(path string, maxBytes int64) (string, time.Time, bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -218,16 +259,20 @@ func writeAtomicRoleFile(path, tmpPattern, content string) (time.Time, error) {
 
 // readRoleMemoryLocked 在调用方已持有 d.roleFileMu 时读取机器人记忆，优先 bots/<id>/ 并平滑回退旧 roles/<id>/ 与 role-memory/<id>.md。
 func (d *Daemon) readRoleMemoryLocked(roleID string) (string, time.Time, error) {
+	return d.readRoleMemoryWithReaderLocked(roleID, readBoundedRoleFile)
+}
+
+func (d *Daemon) readRoleMemoryWithReaderLocked(roleID string, reader func(string, int64) (string, time.Time, bool, error)) (string, time.Time, error) {
 	path, ok := d.roleMemoryPath(roleID)
 	if !ok {
 		return "", time.Time{}, nil
 	}
-	content, mod, exists, err := readBoundedRoleFile(path, maxRoleMemoryBytes)
+	content, mod, exists, err := reader(path, maxRoleMemoryBytes)
 	if err != nil || exists {
 		return content, mod, err
 	}
 	if legacyDir, ok := d.legacyRoleDirPath(roleID); ok {
-		content, mod, exists, err = readBoundedRoleFile(filepath.Join(legacyDir, "MEMORY.md"), maxRoleMemoryBytes)
+		content, mod, exists, err = reader(filepath.Join(legacyDir, "MEMORY.md"), maxRoleMemoryBytes)
 		if err != nil || exists {
 			return content, mod, err
 		}
@@ -236,7 +281,7 @@ func (d *Daemon) readRoleMemoryLocked(roleID string) (string, time.Time, error) 
 	if !ok {
 		return "", time.Time{}, nil
 	}
-	content, mod, _, err = readBoundedRoleFile(legacy, maxRoleMemoryBytes)
+	content, mod, _, err = reader(legacy, maxRoleMemoryBytes)
 	return content, mod, err
 }
 
@@ -298,8 +343,11 @@ func (d *Daemon) appendRoleMemory(roleID, raw string) (string, time.Time, error)
 	}
 	d.roleFileMu.Lock()
 	defer d.roleFileMu.Unlock()
-	cur, mod, err := d.readRoleMemoryLocked(roleID)
+	cur, mod, err := d.readRoleMemoryWithReaderLocked(roleID, readBoundedRoleFileStrict)
 	if err != nil {
+		if errors.Is(err, errRoleFileTooLarge) {
+			return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
+		}
 		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "read role memory: %v", err)
 	}
 	if !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "* ") && !strings.HasPrefix(note, "#") {

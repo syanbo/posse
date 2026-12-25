@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,9 +157,9 @@ func TestBotInspectorMemoryTabAndCard20RichRendering(t *testing.T) {
 		t.Fatalf("missing memory/soul sections; texts=%v", tt.Texts())
 	}
 
-	// 快速追加记忆触发 bot.memory.set
+	// 快速追加记忆应直接走服务端 mode=append，不再先读后整篇覆盖
 	a.appendDiscBotMemory("bot_dev", "新增规则：检查虚拟列表")
-	if p := waitCall(t, tt, f, "bot.memory.set"); p["id"] != "bot_dev" {
+	if p := waitCall(t, tt, f, "bot.memory.set"); p["id"] != "bot_dev" || p["mode"] != "append" || p["content"] != "新增规则：检查虚拟列表" {
 		t.Fatalf("unexpected bot.memory.set params: %+v", p)
 	}
 
@@ -565,5 +567,121 @@ func TestManagedSubtaskCardParsingTurnMergeAndQuoteCardCleanup(t *testing.T) {
 	}
 	if !strings.Contains(joined, "报障 20261225-2463") || !strings.Contains(joined, "k_212b79e4") || !strings.Contains(joined, "多维表格助手") || !strings.Contains(joined, "report.md") {
 		t.Fatalf("expected clean subtask card content in UI, got:\n%s", joined)
+	}
+}
+
+func TestAppendDiscBotMemoryUsesServerAppendAndPreservesHistory(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		getCalls atomic.Int32
+		stored   = "- 历史规则一：严禁碰 ~/.posse\n- 历史规则二：保留完整审计日志"
+	)
+	// 模拟服务端带锁去重 append；若客户端仍传整篇覆写（mode != "append"）立即失败。
+	serverAppend := func(note string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		line := strings.TrimSpace(note)
+		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") && !strings.HasPrefix(line, "#") {
+			line = "- " + line
+		}
+		for _, existing := range strings.Split(stored, "\n") {
+			if strings.TrimSpace(existing) == line {
+				return stored
+			}
+		}
+		if stored == "" {
+			stored = line
+		} else {
+			stored += "\n" + line
+		}
+		return stored
+	}
+
+	a, tt, _ := discTester(t, map[string]rpc.Handler{
+		"bot.memory.get": func(context.Context, json.RawMessage) (any, error) {
+			getCalls.Add(1)
+			return nil, rpc.Errorf(rpc.CodeInternal, "simulated memory read failure")
+		},
+		"bot.memory.set": func(_ context.Context, raw json.RawMessage) (any, error) {
+			var p struct {
+				ID      string `json:"id"`
+				Mode    string `json:"mode"`
+				Content string `json:"content"`
+			}
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, err
+			}
+			if p.ID != "bot_dev" {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "unexpected bot id %q", p.ID)
+			}
+			if p.Mode != "append" {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "expected mode=append, got %q", p.Mode)
+			}
+			return map[string]any{"id": p.ID, "content": serverAppend(p.Content)}, nil
+		},
+	})
+
+	waitSavingDone := func() discBotMemCache {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			st := a.disc.memCache["bot_dev"]
+			if !st.saving && (st.loaded || st.err != "") {
+				return st
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("appendDiscBotMemory did not settle: %+v", a.disc.memCache["bot_dev"])
+		return discBotMemCache{}
+	}
+
+	// 1. 即使 bot.memory.get 不可用，追加也不应调用 get 或清空历史记忆，且须保留原有条目。
+	a.appendDiscBotMemory("bot_dev", "新增规则：先备份再迁移")
+	st := waitSavingDone()
+	if st.err != "" {
+		t.Fatalf("unexpected append error: %s", st.err)
+	}
+	if got := getCalls.Load(); got != 0 {
+		t.Fatalf("appendDiscBotMemory must not call bot.memory.get, got %d call(s)", got)
+	}
+	want1 := "- 历史规则一：严禁碰 ~/.posse\n- 历史规则二：保留完整审计日志\n- 新增规则：先备份再迁移"
+	if st.memory != want1 {
+		t.Fatalf("memory after first append =\n%s\nwant:\n%s", st.memory, want1)
+	}
+
+	// 2. 并发另一写入方写入新条目后，客户端再次追加（含重复条目）时原有与并发条目均逐字保留并正常去重。
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		serverAppend("并发条目 A：飞书群审批不走自动放行")
+	}()
+	go func() {
+		defer wg.Done()
+		serverAppend("新增规则：先备份再迁移") // 重复条目，应幂等去重
+	}()
+	wg.Wait()
+
+	// 再次通过客户端追加同一条已存在记忆，验证去重且保留并发写入的条目 A。
+	a.appendDiscBotMemory("bot_dev", "新增规则：先备份再迁移")
+	st = waitSavingDone()
+	if st.err != "" {
+		t.Fatalf("unexpected dedup append error: %s", st.err)
+	}
+	want2 := want1 + "\n- 并发条目 A：飞书群审批不走自动放行"
+	if st.memory != want2 {
+		t.Fatalf("memory after concurrent + dedup append =\n%s\nwant:\n%s", st.memory, want2)
+	}
+
+	// 再追加全新条目，验证正常追加在末尾且历史条目一字不差。
+	a.appendDiscBotMemory("bot_dev", "新增规则：补齐回归单测")
+	st = waitSavingDone()
+	if st.err != "" {
+		t.Fatalf("unexpected second append error: %s", st.err)
+	}
+	want3 := want2 + "\n- 新增规则：补齐回归单测"
+	if st.memory != want3 {
+		t.Fatalf("memory after final append =\n%s\nwant:\n%s", st.memory, want3)
 	}
 }
