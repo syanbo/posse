@@ -64,6 +64,10 @@ func (a *app) skillTabs(sk skills.Skill) {
 		})
 	})
 	stripSize := strip.Size()
+	if r.reveal && activeRow != (ui.Element{}) && r.stripWidth > 0 {
+		activeRow.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		r.reveal = false
+	}
 	ui.Watch(func() float32 { return stripSize.Get().Width }, func(w, _ float32) {
 		if w <= 0 {
 			return

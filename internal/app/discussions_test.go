@@ -760,7 +760,9 @@ func TestDiscussionCleanAttachments(t *testing.T) {
 			}
 		}
 		if gone == len(files) {
-			break
+			if _, err := os.Stat(dir); err != nil {
+				break
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

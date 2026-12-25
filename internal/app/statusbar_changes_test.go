@@ -55,6 +55,7 @@ func TestStatusBarChangesChipLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.git.poll.at = time.Time{}
+	a.markDirty()
 	until(t, tt, "background changes count", func() bool {
 		return v.changeCount() == 2 && !v.git.poll.busy
 	})
@@ -432,6 +433,7 @@ func TestEmptyWorkspaceBackgroundRescanDiscoversNewRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.repos.scanAt = time.Now().Add(-2 * repoRescanEvery)
+	a.markDirty()
 	until(t, tt, "background rescan discovers sub-repo", func() bool {
 		return len(v.repos.list) == 1 && v.changeCount() == 1 && !v.git.poll.busy
 	})

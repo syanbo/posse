@@ -384,6 +384,8 @@ func TestWebAndHTMLToolbarStarButtons(t *testing.T) {
 	// HTML 预览顶栏应提供刷新按钮，点击时重载预览页；切到源码视图后隐藏刷新按钮
 	htmlTab.page = &htmlPage{view: &mygo.WebView{}}
 	var reloaded int
+	prevDestroyed := htmlViewDestroyed
+	htmlViewDestroyed = func(wv *mygo.WebView) bool { return wv == nil }
 	prevReload := reloadHTMLPage
 	reloadHTMLPage = func(wv *mygo.WebView, hard bool) {
 		if wv != htmlTab.page.view || hard {
@@ -391,7 +393,10 @@ func TestWebAndHTMLToolbarStarButtons(t *testing.T) {
 		}
 		reloaded++
 	}
-	t.Cleanup(func() { reloadHTMLPage = prevReload })
+	t.Cleanup(func() {
+		htmlViewDestroyed = prevDestroyed
+		reloadHTMLPage = prevReload
+	})
 	refreshLabel := a.withKey(L().CommonRefresh(), "webReload")
 	refreshRect, ok := ttHTML.Find(refreshLabel)
 	if !ok {

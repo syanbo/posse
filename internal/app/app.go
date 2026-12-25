@@ -2716,6 +2716,7 @@ func (a *app) openNewWorkspace() {
 	} else if len(a.projects) > 0 {
 		a.newProject = a.projects[0].Name
 	}
+	a.markDirty()
 }
 
 // projectRepos 是项目目录里找到的仓库（相对项目目录的路径）；项目的文件栏还没找过就先去找，找完下一帧再给。

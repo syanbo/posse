@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
-	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
 	"posse/internal/client"
@@ -476,7 +475,7 @@ func TestTurnSnapshotConfirmDialogUIRenderAndClick(t *testing.T) {
 		}},
 	}
 
-	ts := ui.NewTester(func() {
+	ts := newTester(func() {
 		a.confirmDialog()
 	}, 640, 480)
 	defer ts.Close()

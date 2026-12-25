@@ -36,9 +36,13 @@ func (p *htmlPage) destroy() {
 	}
 }
 
-// reloadHTMLPage 在测试里可替换，用于观测本地 HTML 预览页是否触发重载。
+// htmlViewDestroyed 与 reloadHTMLPage 在测试里可替换，用于无原生窗口环境下观测本地 HTML 预览页重载。
+var htmlViewDestroyed = func(wv *mygo.WebView) bool {
+	return wv == nil || wv.IsDestroyed()
+}
+
 var reloadHTMLPage = func(wv *mygo.WebView, hard bool) {
-	if wv == nil || wv.IsDestroyed() {
+	if htmlViewDestroyed(wv) {
 		return
 	}
 	if hard {
@@ -71,7 +75,7 @@ func (a *app) reloadHTMLPreview(w *workspace, v *filesView, d *fileDoc, hard boo
 		a.reloadRemoteHTML(w, d, pg)
 		return
 	}
-	if pg.view == nil || pg.view.IsDestroyed() || pg.err != "" {
+	if htmlViewDestroyed(pg.view) || pg.err != "" {
 		pg.destroy()
 		d.page = a.newHTMLPageIn(w, v, d)
 		return

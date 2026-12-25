@@ -314,7 +314,7 @@ func TestSkillBrowserTabOverflow(t *testing.T) {
 		a.selectSkillDocument(sk, filepath.Join(sk.Dir, name))
 		settle(tt)
 		tab, ok := tt.Find(name)
-		detail, _ := tt.Find("详情")
+		detail, _ := tt.Find(sk.Name)
 		panel, _ := tt.Find(a.withKey("开关文件栏", "filesPanel"))
 		if !ok || tab.X+tab.W/2 <= detail.X+detail.W || tab.X+tab.W/2 >= panel.X {
 			t.Fatalf("selected tab %s is outside the scrollable strip: tab=%v detail=%v panel=%v", name, tab, detail, panel)

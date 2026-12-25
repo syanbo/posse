@@ -20,7 +20,7 @@ func TestOpenCodeDesktopUICoverage(t *testing.T) {
 		a.daemon.Agents = []string{"antigravity", "claude", "codex", "grok", "opencode"}
 		a.creating = true
 		a.newProject = a.projects[0].Name
-		ttNew := ui.NewTester(a.newWorkspaceDialog, 1000, 720)
+		ttNew := newTester(a.newWorkspaceDialog, 1000, 720)
 		ttNew.SetLocale(lang)
 		dlg, ok := ttNew.AccessByRole(ui.RoleDialog, "")
 		if !ok {
@@ -30,8 +30,10 @@ func TestOpenCodeDesktopUICoverage(t *testing.T) {
 		if r, ok := ttNew.Find(locales.In(lang).NewWorkspaceCreate()); !ok {
 			t.Fatalf("%s: create button not found", lang)
 		} else if r.X+r.W > dlgRight-19 {
+			ttNew.Close()
 			t.Fatalf("%s: create button right %.1f overflows dialog inner right %.1f", lang, r.X+r.W, dlgRight-20)
 		}
+		ttNew.Close()
 	}
 
 	// OpenCode 未选模型且无默认模型时不展示兜底档位；选中带 variants 的模型后精确展示对应档位
