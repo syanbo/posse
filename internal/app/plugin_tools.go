@@ -178,6 +178,11 @@ type pluginToolState struct {
 	runnerCertName        string
 	runnerRunning         bool
 	runnerPort            int
+	runnerActiveTeamID    string
+	runnerActiveBundleID  string
+	runnerDirty           bool
+	runnerReloadPending   bool
+	runnerPreserveInputs  bool
 	runnerProfileExpires  string
 	runnerProfileDaysLeft int
 	runnerTeams           []deviceRunnerTeam
@@ -633,7 +638,38 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 			}
 		})
 	case "runner":
-		load("status", nil, func(raw json.RawMessage) {
+		ts.runnerDirty = false
+		ts.runnerPreserveInputs = false
+		a.reloadRunnerToolStatus(ts)
+	default:
+		ts.loading = false
+	}
+}
+
+// reloadRunnerToolPassive 响应投屏状态变化被动刷新 Runner 弹窗：保留用户未保存的输入，并在 loading 期间合并待刷请求避免丢状态。
+func (a *app) reloadRunnerToolPassive(ts *pluginToolState) {
+	if ts == nil || ts.kind != "runner" || ts.busy {
+		return
+	}
+	if ts.loading {
+		ts.runnerReloadPending = true
+		return
+	}
+	ts.runnerPreserveInputs = ts.runnerDirty
+	ts.loading = true
+	ts.err = ""
+	a.markDirty()
+	a.reloadRunnerToolStatus(ts)
+}
+
+func (a *app) reloadRunnerToolStatus(ts *pluginToolState) {
+	preserve := ts.runnerPreserveInputs
+	a.callDeviceTool(ts, "status", nil, func(raw json.RawMessage, err error) {
+		ts.loading = false
+		ts.runnerPreserveInputs = false
+		if err != nil {
+			ts.err = errtext.Text(err)
+		} else {
 			var r struct {
 				TeamID           string              `json:"teamId"`
 				BundleID         string              `json:"bundleId"`
@@ -641,36 +677,53 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 				CertName         string              `json:"certName"`
 				Running          bool                `json:"running"`
 				Port             int                 `json:"port"`
+				ActiveTeamID     string              `json:"activeTeamId"`
+				ActiveBundleID   string              `json:"activeBundleId"`
 				ProfileExpiresAt string              `json:"profileExpiresAt"`
 				ProfileDaysLeft  int                 `json:"profileDaysLeft"`
 				Teams            []deviceRunnerTeam  `json:"teams"`
 				Checks           []deviceRunnerCheck `json:"checks"`
 			}
 			if json.Unmarshal(raw, &r) == nil {
-				ts.runnerTeamID = r.TeamID
-				ts.runnerBundleID = r.BundleID
-				ts.runnerCertSHA1 = r.CertSHA1
-				ts.runnerCertName = r.CertName
 				ts.runnerRunning = r.Running
 				ts.runnerPort = r.Port
+				if r.Running {
+					ts.runnerActiveTeamID = cmp.Or(r.ActiveTeamID, r.TeamID)
+					ts.runnerActiveBundleID = cmp.Or(r.ActiveBundleID, r.BundleID)
+				} else {
+					ts.runnerActiveTeamID = ""
+					ts.runnerActiveBundleID = ""
+				}
 				ts.runnerProfileExpires = r.ProfileExpiresAt
 				ts.runnerProfileDaysLeft = r.ProfileDaysLeft
 				ts.runnerTeams = r.Teams
 				ts.runnerChecks = r.Checks
-				// 若尚未保存配置但 Xcode/钥匙串已有可用 Team，预填建议 Team ID 与默认包名。
-				if ts.runnerTeamID == "" && len(r.Teams) > 0 {
-					ts.runnerTeamID = r.Teams[0].TeamID
-					ts.runnerCertSHA1 = r.Teams[0].CertSHA1
-					ts.runnerCertName = r.Teams[0].Name
-					if ts.runnerTeamID != "" && ts.runnerBundleID == "" {
-						ts.runnerBundleID = "app.posse.iosrunner." + strings.ToLower(ts.runnerTeamID)
+				if !preserve {
+					ts.runnerTeamID = r.TeamID
+					ts.runnerBundleID = r.BundleID
+					ts.runnerCertSHA1 = r.CertSHA1
+					ts.runnerCertName = r.CertName
+					// 若尚未保存配置但 Xcode/钥匙串已有可用 Team，预填建议 Team ID 与默认包名。
+					if ts.runnerTeamID == "" && len(r.Teams) > 0 {
+						ts.runnerTeamID = r.Teams[0].TeamID
+						ts.runnerCertSHA1 = r.Teams[0].CertSHA1
+						ts.runnerCertName = r.Teams[0].Name
+						if ts.runnerTeamID != "" && ts.runnerBundleID == "" {
+							ts.runnerBundleID = "app.posse.iosrunner." + strings.ToLower(ts.runnerTeamID)
+						}
 					}
+					ts.runnerDirty = false
+					ts.loadedSeq++
 				}
 			}
-		})
-	default:
-		ts.loading = false
-	}
+		}
+		if ts.runnerReloadPending {
+			ts.runnerReloadPending = false
+			if a.windowOwner().pluginDev.tool == ts && !ts.busy {
+				a.reloadRunnerToolPassive(ts)
+			}
+		}
+	})
 }
 
 func (a *app) pluginDialogBelongsTo(dialogWin, hostWin *mygo.Window) bool {
@@ -1977,6 +2030,8 @@ func (a *app) drawRunnerToolBody(ts *pluginToolState) {
 					owner.runDeviceToolAction(ts, "stop", nil, true, func(_ json.RawMessage) {
 						ts.runnerRunning = false
 						ts.runnerPort = 0
+						ts.runnerActiveTeamID = ""
+						ts.runnerActiveBundleID = ""
 					})
 				})
 			}
@@ -2069,6 +2124,7 @@ func (a *app) drawRunnerToolBody(ts *pluginToolState) {
 								if ts.runnerBundleID == "" || strings.HasPrefix(ts.runnerBundleID, "app.posse.iosrunner") {
 									ts.runnerBundleID = "app.posse.iosrunner." + strings.ToLower(tm.TeamID)
 								}
+								ts.runnerDirty = true
 								ts.loadedSeq++
 								owner.markDirty()
 							})
@@ -2086,8 +2142,12 @@ func (a *app) drawRunnerToolBody(ts *pluginToolState) {
 		return ts.loadedSeq
 	}, func(_ uint64) {
 		ui.Column().Style(style.Gap(8)).Children(func() {
-			fieldInput(&ts.runnerTeamID, m.DeviceRunnerTeamID()).Key("runner-team-id")
-			fieldInput(&ts.runnerBundleID, m.DeviceRunnerBundleID()).Key("runner-bundle-id")
+			onEdit := func() {
+				ts.runnerDirty = true
+				owner.markDirty()
+			}
+			fieldInputSig(ptrSignal(&ts.runnerTeamID, onEdit), m.DeviceRunnerTeamID()).Key("runner-team-id")
+			fieldInputSig(ptrSignal(&ts.runnerBundleID, onEdit), m.DeviceRunnerBundleID()).Key("runner-bundle-id")
 			smallText(m.DeviceRunnerHint(), style.Palette.TextMuted)
 			owner.reactive(func() {
 				buildPayload := func(force bool) map[string]any {
@@ -2110,7 +2170,14 @@ func (a *app) drawRunnerToolBody(ts *pluginToolState) {
 						"forceRebuild": force,
 					}
 				}
-				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+				curTeam := strings.TrimSpace(ts.runnerTeamID)
+				curBundle := strings.TrimSpace(ts.runnerBundleID)
+				if curBundle == "" && curTeam != "" {
+					curBundle = "app.posse.iosrunner." + strings.ToLower(curTeam)
+				}
+				configChanged := !strings.EqualFold(curTeam, strings.TrimSpace(ts.runnerActiveTeamID)) ||
+					!strings.EqualFold(curBundle, strings.TrimSpace(ts.runnerActiveBundleID))
+				ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
 					pressable(textButton(m.DeviceRunnerSave())).Key("runner-save").Disabled(ts.busy).OnClick(func() {
 						owner.runDeviceToolAction(ts, "save", buildPayload(false), true, func(_ json.RawMessage) {
 							owner.reloadPluginTool(ts)
@@ -2121,11 +2188,13 @@ func (a *app) drawRunnerToolBody(ts *pluginToolState) {
 							owner.reloadPluginTool(ts)
 						})
 					})
-					pressable(accentButton(m.DeviceRunnerBuildAndStart())).Key("runner-start").Disabled(ts.busy).OnClick(func() {
-						owner.runDeviceToolAction(ts, "start", buildPayload(false), true, func(_ json.RawMessage) {
-							owner.reloadPluginTool(ts)
+					if !ts.runnerRunning || configChanged {
+						pressable(accentButton(m.DeviceRunnerBuildAndStart())).Key("runner-start").Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "start", buildPayload(false), true, func(_ json.RawMessage) {
+								owner.reloadPluginTool(ts)
+							})
 						})
-					})
+					}
 				})
 			})
 		})

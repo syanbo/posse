@@ -141,6 +141,7 @@ func main() {
 		fps:        60,
 		accurate:   true,
 	}
+	srv.runner.SetOnSessionStarted(srv.onRunnerSessionStarted)
 	srv.runner.SetOnSessionStopped(srv.onRunnerSessionStopped)
 	srv.cond = ioscond.NewManager(srv.onThrottleChanged)
 	srv.initRecordings()
@@ -194,7 +195,7 @@ func (s *iosPluginServer) registerHandlers() {
 			// closeAllSurfaces 会按 onlyIfFromUI=true 仅清理界面开启的弱网，保留 CLI/Agent 正在运行的弱网会话。
 			s.closeAllSurfaces()
 			s.stopAllLogStreams()
-			s.runner.CloseAll()
+			s.runner.StopAll()
 			s.hidPool.EvictIdle()
 		}
 	})
@@ -676,6 +677,9 @@ func (s *iosPluginServer) clearSurfaceBusy(surf *iosSurface) {
 }
 
 func (s *iosPluginServer) pushSurfaceState(surf *iosSurface, fill func(*plugin.SurfaceState)) {
+	if surf == nil || s.conn == nil {
+		return
+	}
 	surf.stateMu.Lock()
 	clipMode := surf.clipboardMode
 	busyMsg := surf.busyMessage
@@ -1229,8 +1233,12 @@ func (s *iosPluginServer) handlePhysicalToolbarAction(ctx context.Context, surf 
 		}
 	}
 	if actionID == "activate_runner" {
-		if _, _, err := s.requireOrStartPhysicalRunner(surf); err != nil {
+		sess, _, err := s.requireOrStartPhysicalRunner(surf)
+		if err != nil {
 			return nil, err
+		}
+		if sess != nil {
+			s.syncPhysicalRunnerBanner(surf.udid)
 		}
 		return map[string]bool{"ok": true}, nil
 	}

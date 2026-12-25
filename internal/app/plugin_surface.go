@@ -1549,12 +1549,22 @@ func (a *app) onPluginSurfaceState(st plugin.SurfaceState) {
 			target.throttleUpRate = st.Throttle.UpRateBps
 			target.throttleConns = st.Throttle.ActiveConns
 		}
+		bannerChanged := false
 		if st.ActionBanner != nil {
-			if st.ActionBanner.Text == "" {
-				target.actionBanner = nil
-			} else {
+			var next *plugin.SurfaceBanner
+			if st.ActionBanner.Text != "" {
 				cp := *st.ActionBanner
-				target.actionBanner = &cp
+				next = &cp
+			}
+			prev := target.actionBanner
+			if (prev == nil) != (next == nil) || (prev != nil && next != nil && *prev != *next) {
+				bannerChanged = true
+			}
+			target.actionBanner = next
+		}
+		if bannerChanged {
+			if tool := owner.pluginDev.tool; tool != nil && tool.kind == "runner" && tool.deviceID == target.deviceID && !tool.busy {
+				owner.reloadRunnerToolPassive(tool)
 			}
 		}
 		if st.BusyMessage != "" || target.busyMessage != "" {

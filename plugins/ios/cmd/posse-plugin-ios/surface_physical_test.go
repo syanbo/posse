@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"posse/internal/plugin"
 	"posse/plugins/ios/internal/ioscond"
 	"posse/plugins/ios/internal/iosrunner"
 )
@@ -246,5 +249,142 @@ func TestIOSThrottleSurfaceMappingAndFormat(t *testing.T) {
 	offSt := ioscond.Status{Active: true, Preset: "offline", Offline: true, DropPct: 100}
 	if got := formatIOSThrottleSpec(offSt); got != "100% packet loss / offline" {
 		t.Fatalf("formatIOSThrottleSpec(offline) = %q", got)
+	}
+}
+
+func TestPhysicalRunnerBannerSyncAndLifecyclePush(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	srvConn := plugin.NewConn(c1)
+	cliConn := plugin.NewConn(c2)
+	stateCh := make(chan plugin.SurfaceState, 8)
+	cliConn.OnEvent(func(event string, params json.RawMessage) {
+		if event != "surface.state" {
+			return
+		}
+		var st plugin.SurfaceState
+		if json.Unmarshal(params, &st) == nil {
+			stateCh <- st
+		}
+	})
+	srvConn.StartLoop()
+	cliConn.StartLoop()
+
+	dataDir := t.TempDir()
+	mgr := iosrunner.NewManager(dataDir)
+	defer mgr.CloseAll()
+
+	const udid = "00008120-000A084C01A1A01E"
+	const udid2 = "00008120-000A084C01A1A02F"
+	srv := &iosPluginServer{
+		conn:   srvConn,
+		runner: mgr,
+		surfaces: map[string]*iosSurface{
+			"ios_phys_1": {
+				id:          "ios_phys_1",
+				udid:        udid,
+				physical:    true,
+				encoderName: "CoreMediaIO",
+			},
+			"ios_phys_2": {
+				id:          "ios_phys_2",
+				udid:        udid2,
+				physical:    true,
+				encoderName: "CoreMediaIO",
+			},
+		},
+	}
+	mgr.SetOnSessionStarted(srv.onRunnerSessionStarted)
+	mgr.SetOnSessionStopped(srv.onRunnerSessionStopped)
+
+	// 0. pushSurfaceState 在 conn == nil 时安全空操作不 panic
+	(&iosPluginServer{}).pushSurfaceState(&iosSurface{id: "nil_conn", physical: true}, nil)
+
+	// 1. 未配置 Team 时，physicalActionBanner 返回只读观看引导
+	b1 := srv.physicalActionBanner(udid)
+	if b1 == nil || b1.Text != "View-only (USB L1)" {
+		t.Fatalf("unconfigured banner = %+v, want View-only (USB L1)", b1)
+	}
+
+	// 2. 通过 handleRunnerTool("save") 保存全局配置后，必须同步全部已打开的真机投屏窗为 Touch control idle
+	if _, err := srv.handleRunnerTool(context.Background(), udid, "save", json.RawMessage(`{"teamId":"MBNS5262S5","bundleId":"app.posse.iosrunner.mbns5262s5","certSha1":"AABBCC","certName":"Old Cert"}`)); err != nil {
+		t.Fatalf("handleRunnerTool(save) err = %v", err)
+	}
+	seenSaved := map[string]bool{}
+	for range 2 {
+		select {
+		case st := <-stateCh:
+			if st.ActionBanner == nil || st.ActionBanner.Text != "Touch control idle" {
+				t.Fatalf("after save ActionBanner = %+v, want Touch control idle", st.ActionBanner)
+			}
+			seenSaved[st.SessionID] = true
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for surface.state on all physical surfaces after save")
+		}
+	}
+	if !seenSaved["ios_phys_1"] || !seenSaved["ios_phys_2"] {
+		t.Fatalf("expected both physical surfaces synced after save, got %v", seenSaved)
+	}
+
+	// 3. onRunnerSessionStarted 遇到已不活跃的过期会话时，绝不可覆盖底栏为假 L2 状态
+	srv.onRunnerSessionStarted(udid, &iosrunner.Session{UDID: udid, Port: 54321})
+	select {
+	case st := <-stateCh:
+		t.Fatalf("stale onRunnerSessionStarted must not push state, got %+v", st)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// 4. handleRunnerTool("start") 删空 TeamID 必须返回 bad_request，不可静默回退旧配置
+	if _, err := srv.handleRunnerTool(context.Background(), udid, "start", json.RawMessage(`{"teamId":"","bundleId":"","certSha1":"","certName":""}`)); err == nil {
+		t.Fatal("expected bad_request when teamId is explicitly cleared")
+	}
+
+	// 5. handleRunnerTool("build") 切换新 Team 且传空 bundleId/certSha1 时，必须清空旧证书指纹并回落新默认包名
+	ctxCanceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _ = srv.handleRunnerTool(ctxCanceled, udid, "build", json.RawMessage(`{"teamId":"NEWTEAM999","bundleId":"","certSha1":"","certName":""}`))
+	savedCfg, err := iosrunner.LoadConfig(dataDir)
+	if err != nil {
+		t.Fatalf("LoadConfig err = %v", err)
+	}
+	if savedCfg.TeamID != "NEWTEAM999" || savedCfg.BundleID != "app.posse.iosrunner.newteam999" || savedCfg.CertSHA1 != "" || savedCfg.CertName != "" {
+		t.Fatalf("expected switched team with cleared cert and default bundle, got %+v", savedCfg)
+	}
+	// 排空 build 保存与 progress/defer 经管道异步投递的残留状态推送，避免干扰下一步断言
+	drainTimer := time.NewTimer(50 * time.Millisecond)
+	for {
+		select {
+		case <-stateCh:
+			if !drainTimer.Stop() {
+				select {
+				case <-drainTimer.C:
+				default:
+				}
+			}
+			drainTimer.Reset(50 * time.Millisecond)
+		case <-drainTimer.C:
+			goto drained
+		}
+	}
+drained:
+
+	// 6. syncPhysicalRunnerBanner 在不传 UDID 时（如 CLI runner setup）能同步所有真机投屏窗
+	srv.syncPhysicalRunnerBanner("")
+	seenGlobal := map[string]bool{}
+	for range 2 {
+		select {
+		case st := <-stateCh:
+			if st.ActionBanner == nil || st.ActionBanner.Text != "Touch control idle" {
+				t.Fatalf("after global sync ActionBanner = %+v, want Touch control idle", st.ActionBanner)
+			}
+			seenGlobal[st.SessionID] = true
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for surface.state after global sync")
+		}
+	}
+	if !seenGlobal["ios_phys_1"] || !seenGlobal["ios_phys_2"] {
+		t.Fatalf("expected both physical surfaces synced on global sync, got %v", seenGlobal)
 	}
 }

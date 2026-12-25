@@ -143,6 +143,7 @@ type Manager struct {
 	starting         map[string]chan struct{}
 	startCancel      map[string]context.CancelFunc
 	stopGen          map[string]uint64
+	onSessionStarted func(udid string, sess *Session)
 	onSessionStopped func(udid, reason string)
 	stopIdle         chan struct{}
 	stopOnce         sync.Once
@@ -167,7 +168,23 @@ func NewManager(dataDir string) *Manager {
 
 func (m *Manager) DataDir() string { return m.dataDir }
 
-// SetOnSessionStopped 注册 Runner 因空闲回收（"idle"）或进程意外退出（"exited"）而停止时的异步通知回调。
+// SetOnSessionStarted 注册 Runner 会话启动就绪时的异步通知回调，供投屏窗口跨 GUI/CLI 实时同步状态。
+func (m *Manager) SetOnSessionStarted(fn func(udid string, sess *Session)) {
+	m.mu.Lock()
+	m.onSessionStarted = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifySessionStarted(udid string, sess *Session) {
+	m.mu.Lock()
+	fn := m.onSessionStarted
+	m.mu.Unlock()
+	if fn != nil {
+		fn(udid, sess)
+	}
+}
+
+// SetOnSessionStopped 注册 Runner 因空闲回收（"idle"）、进程意外退出（"exited"）或主动停止（"manual"）时的通知回调。
 func (m *Manager) SetOnSessionStopped(fn func(udid, reason string)) {
 	m.mu.Lock()
 	m.onSessionStopped = fn
@@ -302,6 +319,7 @@ func (m *Manager) EnsureSession(ctx context.Context, udid string, onProgress fun
 		runCancel()
 
 		var discardSess *Session
+		started := false
 		m.mu.Lock()
 		delete(m.starting, key)
 		delete(m.startCancel, key)
@@ -315,6 +333,7 @@ func (m *Manager) EnsureSession(ctx context.Context, udid string, onProgress fun
 					go old.Close()
 				}
 				m.sessions[key] = sess
+				started = true
 				go m.watchSessionExit(key, sess)
 			}
 		}
@@ -322,6 +341,9 @@ func (m *Manager) EnsureSession(ctx context.Context, udid string, onProgress fun
 		m.mu.Unlock()
 		if discardSess != nil {
 			discardSess.Close()
+		}
+		if started {
+			m.notifySessionStarted(sess.UDID, sess)
 		}
 		return sess, err
 	}
@@ -340,10 +362,35 @@ func (m *Manager) StopSession(udid string) {
 	m.mu.Unlock()
 	if s != nil {
 		s.Close()
+		m.notifySessionStopped(s.UDID, "manual")
 	}
 }
 
-// CloseAll 停止所有 Runner 会话、取消全部在途冷启动并退出空闲清理协程。
+// StopAll 停止全部运行中的 Runner 会话并取消所有在途冷启动，但不关闭 Manager，后续仍可按需拉起。
+func (m *Manager) StopAll() {
+	m.mu.Lock()
+	for k := range m.sessions {
+		m.stopGen[k]++
+	}
+	for k, cancel := range m.startCancel {
+		m.stopGen[k]++
+		if cancel != nil {
+			cancel()
+		}
+	}
+	list := make([]*Session, 0, len(m.sessions))
+	for k, s := range m.sessions {
+		list = append(list, s)
+		delete(m.sessions, k)
+	}
+	m.mu.Unlock()
+	for _, s := range list {
+		s.Close()
+		m.notifySessionStopped(s.UDID, "manual")
+	}
+}
+
+// CloseAll 停止所有 Runner 会话、取消全部在途冷启动并退出空闲清理协程（仅用于插件进程退出）。
 func (m *Manager) CloseAll() {
 	m.stopOnce.Do(func() { close(m.stopIdle) })
 	m.mu.Lock()

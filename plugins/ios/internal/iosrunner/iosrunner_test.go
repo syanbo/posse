@@ -366,6 +366,77 @@ func TestManagerOnSessionStoppedIdleAndExit(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for exited stop callback")
 	}
+
+	// 3. 主动 StopSession 回调（reason="manual"），确保 CLI runner stop 与 GUI 停止都能同步投屏底栏
+	sManual := &Session{
+		UDID:     "00008110-000650201E614099",
+		done:     make(chan struct{}),
+		lastUsed: time.Now(),
+	}
+	close(sManual.done)
+	mgr.mu.Lock()
+	mgr.sessions["00008110000650201E614099"] = sManual
+	mgr.mu.Unlock()
+	mgr.StopSession(sManual.UDID)
+
+	select {
+	case ev := <-evCh:
+		if ev.udid != sManual.UDID || ev.reason != "manual" {
+			t.Fatalf("manual stop event = %+v, want udid=%q reason=manual", ev, sManual.UDID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for manual stop callback")
+	}
+
+	// 4. StopAll 停止全部会话并逐个触发 manual 回调，且不置死 Manager（后续仍可继续管理会话）
+	sAll1 := &Session{UDID: "00008110-000650201E614011", done: make(chan struct{}), lastUsed: time.Now()}
+	sAll2 := &Session{UDID: "00008110-000650201E614022", done: make(chan struct{}), lastUsed: time.Now()}
+	close(sAll1.done)
+	close(sAll2.done)
+	mgr.mu.Lock()
+	mgr.sessions["00008110000650201E614011"] = sAll1
+	mgr.sessions["00008110000650201E614022"] = sAll2
+	mgr.mu.Unlock()
+	mgr.StopAll()
+
+	gotAll := map[string]bool{}
+	for range 2 {
+		select {
+		case ev := <-evCh:
+			if ev.reason != "manual" {
+				t.Fatalf("StopAll event = %+v, want reason=manual", ev)
+			}
+			gotAll[ev.udid] = true
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for StopAll manual callbacks")
+		}
+	}
+	if !gotAll[sAll1.UDID] || !gotAll[sAll2.UDID] {
+		t.Fatalf("StopAll callbacks = %v, want both sessions", gotAll)
+	}
+	mgr.mu.Lock()
+	closedAfterStopAll := mgr.closed
+	mgr.mu.Unlock()
+	if closedAfterStopAll {
+		t.Fatal("StopAll must not mark Manager closed")
+	}
+
+	// 5. 启动回调注册与通知
+	startCh := make(chan string, 1)
+	mgr.SetOnSessionStarted(func(udid string, sess *Session) {
+		if sess != nil {
+			startCh <- udid
+		}
+	})
+	mgr.notifySessionStarted(sManual.UDID, sManual)
+	select {
+	case got := <-startCh:
+		if got != sManual.UDID {
+			t.Fatalf("started udid = %q, want %q", got, sManual.UDID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for session started callback")
+	}
 }
 
 func TestToDeviceUIObservationActivityIndicator(t *testing.T) {

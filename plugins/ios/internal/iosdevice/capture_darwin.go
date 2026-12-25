@@ -214,17 +214,21 @@ func (a *avCaptureAPI) symID(lib uintptr, name string) (objc.ID, error) {
 	return *p, nil
 }
 
-// CaptureSession 持有正在运行的 USB iPhone CoreMediaIO 60fps 画面 + 48kHz 音频采集会话。
+// CaptureSession 持有正在运行的 USB iPhone CoreMediaIO 60fps 画面采集会话，
+// 并按需热插拔 48kHz 音频输出（仅在开启声音或带声录屏时挂载，避免常亮 macOS 麦克风指示灯）。
 type CaptureSession struct {
-	api         *avCaptureAPI
-	udid        string
-	maxLongSide int
-	onFrame     func(img *image.RGBA, ptsUs int64)
+	api          *avCaptureAPI
+	udid         string
+	maxLongSide  int
+	onFrame      func(img *image.RGBA, ptsUs int64)
+	audioAllowed bool
 
+	// sessionMu 串行化 AVCaptureSession 的音频热插拔与 Close 停流；锁序固定为 sessionMu -> audioMu。
+	sessionMu   sync.Mutex
 	session     objc.ID
 	input       objc.ID
 	videoOutput objc.ID
-	audioOutput objc.ID
+	audioOutput atomic.Uintptr
 	delegate    objc.ID
 	videoQueue  uintptr
 	audioQueue  uintptr
@@ -235,13 +239,18 @@ type CaptureSession struct {
 	audioMu     sync.Mutex
 	audioReader *captureAudioReader
 
+	// 单测注入钩子，生产环境为 nil。
+	audioAccessFn func(context.Context) error
+	audioAttachFn func() error
+	audioDetachFn func()
+
 	closed    atomic.Bool
 	closeOnce sync.Once
 }
 
-// HasAudio 返回当前采集会话是否成功挂载了音频输出。
+// HasAudio 返回当前采集会话是否允许按需启用音频输出。
 func (c *CaptureSession) HasAudio() bool {
-	return c != nil && c.audioOutput != 0
+	return c != nil && c.audioAllowed && !c.closed.Load()
 }
 
 // OpenCapture 打开目标 USB iPhone 的 CoreMediaIO 实时画面与音频流（免签名 L1 通道）。
@@ -255,14 +264,12 @@ func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, err
 	}
 
 	// 1. 仅对 .video（不可传 .muxed）查询/申请相机权限；TCC 弹窗由系统展示给用户，绝不绕过。
+	// 音频输出与麦克风权限延迟到 OpenAudioReader 按需触发，避免仅投屏看画面时亮起 macOS 麦克风橙色指示灯。
 	if err := ensureVideoPermission(ctx, a); err != nil {
 		return nil, err
 	}
 
-	// 2. 音频权限为非阻断检查/申请：被拒或超时仅跳过 audioOutput，保证 60fps 免音频画面正常打开。
-	wantAudio := !opts.DisableAudio && ensureAudioPermission(ctx, a)
-
-	// 3. 轮询等待 CoreMediaIO DAL（由主线程 M0 CFRunLoop 驱动）注册 USB iOS 屏幕采集设备。
+	// 2. 轮询等待 CoreMediaIO DAL（由主线程 M0 CFRunLoop 驱动）注册 USB iOS 屏幕采集设备。
 	// 返回的 dev 已由 discoverIOSMuxedDevice 显式 retain，须由后续装配段释放。
 	dev, err := discoverIOSMuxedDevice(ctx, a, opts.UDID, opts.DeviceName)
 	if err != nil {
@@ -290,8 +297,8 @@ func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, err
 		}
 
 		ok := false
-		var videoOut, audioOut, delegate objc.ID
-		var videoQueue, audioQueue uintptr
+		var videoOut, delegate objc.ID
+		var videoQueue uintptr
 		defer func() {
 			if !ok {
 				if delegate != 0 {
@@ -301,14 +308,8 @@ func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, err
 				if videoOut != 0 {
 					videoOut.Send(objc.RegisterName("release"))
 				}
-				if audioOut != 0 {
-					audioOut.Send(objc.RegisterName("release"))
-				}
 				if videoQueue != 0 {
 					a.dispatchRelease(videoQueue)
-				}
-				if audioQueue != 0 {
-					a.dispatchRelease(audioQueue)
 				}
 				session.Send(objc.RegisterName("release"))
 				input.Send(objc.RegisterName("release"))
@@ -347,36 +348,11 @@ func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, err
 		}
 		session.Send(objc.RegisterName("addOutput:"), videoOut)
 
-		// 显式配置 48000Hz / 2ch / 16-bit Signed LE Interleaved LPCM 音频输出；配置失败时绝不裸挂原生格式。
-		if wantAudio {
-			audioOut = objcClass("AVCaptureAudioDataOutput").Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
-			if audioOut != 0 && objc.Send[bool](session, objc.RegisterName("canAddOutput:"), audioOut) {
-				if aSettings, serr := buildAudioOutputSettings(a); serr == nil {
-					audioOut.Send(objc.RegisterName("setAudioSettings:"), aSettings)
-					session.Send(objc.RegisterName("addOutput:"), audioOut)
-				} else {
-					audioOut.Send(objc.RegisterName("release"))
-					audioOut = 0
-				}
-			} else if audioOut != 0 {
-				audioOut.Send(objc.RegisterName("release"))
-				audioOut = 0
-			}
-		}
-
 		videoQueue = a.dispatchQueueCreate("app.posse.ios.capture.video", 0)
 		if videoQueue == 0 {
 			session.Send(objc.RegisterName("commitConfiguration"))
 			setupErr = errors.New("could not create video capture dispatch queue")
 			return
-		}
-		if audioOut != 0 {
-			audioQueue = a.dispatchQueueCreate("app.posse.ios.capture.audio", 0)
-			if audioQueue == 0 {
-				session.Send(objc.RegisterName("removeOutput:"), audioOut)
-				audioOut.Send(objc.RegisterName("release"))
-				audioOut = 0
-			}
 		}
 		delegate = objc.ID(a.delegateCls).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
 		if delegate == 0 {
@@ -386,23 +362,19 @@ func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, err
 		}
 
 		cs = &CaptureSession{
-			api:         a,
-			udid:        opts.UDID,
-			maxLongSide: opts.MaxLongSide,
-			onFrame:     opts.OnFrame,
-			session:     session,
-			input:       input,
-			videoOutput: videoOut,
-			audioOutput: audioOut,
-			delegate:    delegate,
-			videoQueue:  videoQueue,
-			audioQueue:  audioQueue,
+			api:          a,
+			udid:         opts.UDID,
+			maxLongSide:  opts.MaxLongSide,
+			onFrame:      opts.OnFrame,
+			audioAllowed: !opts.DisableAudio,
+			session:      session,
+			input:        input,
+			videoOutput:  videoOut,
+			delegate:     delegate,
+			videoQueue:   videoQueue,
 		}
 		activeCaptures.Store(delegate, cs)
 		videoOut.Send(objc.RegisterName("setSampleBufferDelegate:queue:"), delegate, videoQueue)
-		if audioOut != 0 && audioQueue != 0 {
-			audioOut.Send(objc.RegisterName("setSampleBufferDelegate:queue:"), delegate, audioQueue)
-		}
 		session.Send(objc.RegisterName("commitConfiguration"))
 		session.Send(objc.RegisterName("startRunning"))
 		ok = true
@@ -411,6 +383,111 @@ func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, err
 		return nil, setupErr
 	}
 	return cs, nil
+}
+
+func (c *CaptureSession) ensureAudioAccess(ctx context.Context) error {
+	if c.audioAccessFn != nil {
+		return c.audioAccessFn(ctx)
+	}
+	if c.api == nil {
+		return errors.New("USB iPhone audio capture is unavailable")
+	}
+	status, granted, err := requestAVPermission(ctx, c.api, "soun", 30*time.Second)
+	if err != nil {
+		if errors.Is(err, errPermissionTimeout) {
+			return errors.New("timed out waiting for microphone permission approval")
+		}
+		return err
+	}
+	if status == 1 || status == 2 || (status == 0 && !granted) {
+		return errors.New("USB iPhone audio capture is unavailable; grant Microphone access to PossePluginIOS.app in System Settings")
+	}
+	return nil
+}
+
+func (c *CaptureSession) attachAudioLocked() error {
+	if c.audioAttachFn != nil {
+		return c.audioAttachFn()
+	}
+	if c.audioOutput.Load() != 0 {
+		return nil
+	}
+	if c.api == nil || c.session == 0 || c.delegate == 0 {
+		return errors.New("USB iPhone capture session is not ready")
+	}
+	var attachErr error
+	c.api.withPool(func() {
+		audioOut := objcClass("AVCaptureAudioDataOutput").Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
+		if audioOut == 0 {
+			attachErr = errors.New("could not create AVCaptureAudioDataOutput")
+			return
+		}
+		aSettings, serr := buildAudioOutputSettings(c.api)
+		if serr != nil {
+			audioOut.Send(objc.RegisterName("release"))
+			attachErr = serr
+			return
+		}
+		audioOut.Send(objc.RegisterName("setAudioSettings:"), aSettings)
+
+		audioQueue := c.api.dispatchQueueCreate("app.posse.ios.capture.audio", 0)
+		if audioQueue == 0 {
+			audioOut.Send(objc.RegisterName("release"))
+			attachErr = errors.New("could not create audio capture dispatch queue")
+			return
+		}
+
+		c.session.Send(objc.RegisterName("beginConfiguration"))
+		if !objc.Send[bool](c.session, objc.RegisterName("canAddOutput:"), audioOut) {
+			c.session.Send(objc.RegisterName("commitConfiguration"))
+			c.api.dispatchRelease(audioQueue)
+			audioOut.Send(objc.RegisterName("release"))
+			attachErr = errors.New("cannot attach audio output to USB iPhone capture session")
+			return
+		}
+		c.session.Send(objc.RegisterName("addOutput:"), audioOut)
+		// 先发布 audioOutput 再挂 delegate，确保首帧音频到达 audioQueue 时就能匹配到输出对象。
+		c.audioQueue = audioQueue
+		c.audioOutput.Store(uintptr(audioOut))
+		audioOut.Send(objc.RegisterName("setSampleBufferDelegate:queue:"), c.delegate, audioQueue)
+		c.session.Send(objc.RegisterName("commitConfiguration"))
+	})
+	return attachErr
+}
+
+func (c *CaptureSession) detachAudioLocked() {
+	if c.audioDetachFn != nil {
+		c.audioDetachFn()
+		return
+	}
+	audioOut := objc.ID(c.audioOutput.Swap(0))
+	audioQueue := c.audioQueue
+	c.audioQueue = 0
+	if audioOut == 0 && audioQueue == 0 {
+		return
+	}
+	if c.api == nil {
+		return
+	}
+	c.api.withPool(func() {
+		if audioOut != 0 {
+			audioOut.Send(objc.RegisterName("setSampleBufferDelegate:queue:"), objc.ID(0), uintptr(0))
+		}
+		if audioQueue != 0 && c.api.noopDrainCB != 0 {
+			c.api.dispatchSyncF(audioQueue, nil, c.api.noopDrainCB)
+		}
+		if audioOut != 0 && c.session != 0 {
+			c.session.Send(objc.RegisterName("beginConfiguration"))
+			c.session.Send(objc.RegisterName("removeOutput:"), audioOut)
+			c.session.Send(objc.RegisterName("commitConfiguration"))
+		}
+		if audioOut != 0 {
+			audioOut.Send(objc.RegisterName("release"))
+		}
+		if audioQueue != 0 {
+			c.api.dispatchRelease(audioQueue)
+		}
+	})
 }
 
 var errPermissionTimeout = errors.New("timed out waiting for permission approval")
@@ -468,20 +545,6 @@ func ensureVideoPermission(ctx context.Context, a *avCaptureAPI) error {
 		return errors.New("camera permission is required to capture USB iPhone screen")
 	}
 	return nil
-}
-
-func ensureAudioPermission(ctx context.Context, a *avCaptureAPI) bool {
-	status, granted, err := requestAVPermission(ctx, a, "soun", 30*time.Second)
-	if err != nil {
-		return false
-	}
-	if status == 1 || status == 2 {
-		return false
-	}
-	if status == 0 {
-		return granted
-	}
-	return status == 3
 }
 
 func discoverIOSMuxedDevice(ctx context.Context, a *avCaptureAPI, udid, deviceName string) (objc.ID, error) {
@@ -587,8 +650,10 @@ func (c *CaptureSession) handleSampleBuffer(output objc.ID, sampleBuf uintptr) {
 	switch output {
 	case c.videoOutput:
 		c.handleVideoSample(sampleBuf, nowUs)
-	case c.audioOutput:
-		c.handleAudioSample(sampleBuf, nowUs)
+	default:
+		if audioOut := objc.ID(c.audioOutput.Load()); audioOut != 0 && output == audioOut {
+			c.handleAudioSample(sampleBuf, nowUs)
+		}
 	}
 }
 
@@ -698,24 +763,38 @@ func (c *CaptureSession) Close() error {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
 		c.audioMu.Lock()
-		if c.audioReader != nil {
-			_ = c.audioReader.Close()
-			c.audioReader = nil
-		}
+		reader := c.audioReader
+		c.audioReader = nil
 		c.audioMu.Unlock()
+		if reader != nil {
+			_ = reader.Close()
+		}
+
+		c.sessionMu.Lock()
+		defer c.sessionMu.Unlock()
+
+		if c.audioDetachFn != nil && reader != nil {
+			c.audioDetachFn()
+		}
+		if c.api == nil {
+			return
+		}
+		audioOut := objc.ID(c.audioOutput.Swap(0))
+		audioQueue := c.audioQueue
+		c.audioQueue = 0
 
 		c.api.withPool(func() {
 			if c.videoOutput != 0 {
 				c.videoOutput.Send(objc.RegisterName("setSampleBufferDelegate:queue:"), objc.ID(0), uintptr(0))
 			}
-			if c.audioOutput != 0 {
-				c.audioOutput.Send(objc.RegisterName("setSampleBufferDelegate:queue:"), objc.ID(0), uintptr(0))
+			if audioOut != 0 {
+				audioOut.Send(objc.RegisterName("setSampleBufferDelegate:queue:"), objc.ID(0), uintptr(0))
 			}
 			if c.videoQueue != 0 && c.api.noopDrainCB != 0 {
 				c.api.dispatchSyncF(c.videoQueue, nil, c.api.noopDrainCB)
 			}
-			if c.audioQueue != 0 && c.api.noopDrainCB != 0 {
-				c.api.dispatchSyncF(c.audioQueue, nil, c.api.noopDrainCB)
+			if audioQueue != 0 && c.api.noopDrainCB != 0 {
+				c.api.dispatchSyncF(audioQueue, nil, c.api.noopDrainCB)
 			}
 			if c.session != 0 {
 				c.session.Send(objc.RegisterName("stopRunning"))
@@ -729,9 +808,8 @@ func (c *CaptureSession) Close() error {
 				c.videoOutput.Send(objc.RegisterName("release"))
 				c.videoOutput = 0
 			}
-			if c.audioOutput != 0 {
-				c.audioOutput.Send(objc.RegisterName("release"))
-				c.audioOutput = 0
+			if audioOut != 0 {
+				audioOut.Send(objc.RegisterName("release"))
 			}
 			if c.input != 0 {
 				c.input.Send(objc.RegisterName("release"))
@@ -745,9 +823,8 @@ func (c *CaptureSession) Close() error {
 				c.api.dispatchRelease(c.videoQueue)
 				c.videoQueue = 0
 			}
-			if c.audioQueue != 0 {
-				c.api.dispatchRelease(c.audioQueue)
-				c.audioQueue = 0
+			if audioQueue != 0 {
+				c.api.dispatchRelease(audioQueue)
 			}
 		})
 	})

@@ -722,3 +722,148 @@ func TestPluginSettingsStableLayoutAndSignalIsolation(t *testing.T) {
 		t.Fatalf("expected remove confirmation dialog: confirming=%v texts=%v", a.settings.confirming, tt.Texts())
 	}
 }
+
+func TestPluginSurfaceActionBannerClearAndRunnerDialogRefresh(t *testing.T) {
+	a := &app{}
+	sess := &pluginSurfaceSession{
+		pluginID:  plugin.OfficialIOS,
+		deviceID:  "00008120-000A084C01A1A01E",
+		sessionID: "ios_1",
+		actionBanner: &plugin.SurfaceBanner{
+			Text:        "View-only (USB L1)",
+			ActionLabel: "Enable Touch Control",
+			ToolKind:    "runner",
+			Tone:        "info",
+		},
+	}
+	a.pluginDev.docked = sess
+	tool := &pluginToolState{
+		pluginID:       plugin.OfficialIOS,
+		deviceID:       sess.deviceID,
+		kind:           "runner",
+		sess:           sess,
+		runnerTeamID:   "UNSAVEDTEAM",
+		runnerBundleID: "app.posse.iosrunner.unsaved",
+		runnerDirty:    true,
+	}
+	a.pluginDev.tool = tool
+
+	drainLoading := func() {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a.runPending()
+			if !tool.loading {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for async tool reload to settle")
+	}
+
+	// 1. 收到非 nil 空 ActionBanner（Runner 启动后清空底栏）：清空旧提示条、触发被动刷新且保留用户未保存的输入
+	a.onPluginSurfaceState(plugin.SurfaceState{
+		SessionID:    "ios_1",
+		Ready:        true,
+		ActionBanner: &plugin.SurfaceBanner{},
+	})
+	a.runPending()
+	if sess.actionBanner != nil {
+		t.Fatalf("expected actionBanner cleared, got %+v", sess.actionBanner)
+	}
+	if !tool.loading || !tool.runnerPreserveInputs {
+		t.Fatalf("expected passive reload preserving dirty inputs, got loading=%v preserve=%v", tool.loading, tool.runnerPreserveInputs)
+	}
+	// 排空步骤 1 异步回调（避免后台 goroutine 污染后续断言），且未保存输入和 loadedSeq 必须完整保留
+	drainLoading()
+	if tool.runnerTeamID != "UNSAVEDTEAM" || tool.runnerBundleID != "app.posse.iosrunner.unsaved" || tool.loadedSeq != 0 {
+		t.Fatalf("passive reload overwrote dirty inputs: team=%q bundle=%q loadedSeq=%d", tool.runnerTeamID, tool.runnerBundleID, tool.loadedSeq)
+	}
+
+	// 2. 在 RPC 在途（loading == true）期间再次收到状态变更，应置位 runnerReloadPending 避免吞掉状态翻转
+	tool.loading = true
+	a.onPluginSurfaceState(plugin.SurfaceState{
+		SessionID: "ios_1",
+		Ready:     true,
+		ActionBanner: &plugin.SurfaceBanner{
+			Text:        "Touch control idle",
+			ActionLabel: "Activate",
+			ActionID:    "activate_runner",
+			Tone:        "info",
+		},
+	})
+	a.runPending()
+	if !tool.runnerReloadPending {
+		t.Fatal("expected runnerReloadPending while loading")
+	}
+	tool.loading = false
+	tool.runnerReloadPending = false
+
+	// 3. 相同 ActionBanner 重复到达不得再次触发弹窗重载，避免循环刷新
+	a.onPluginSurfaceState(plugin.SurfaceState{
+		SessionID: "ios_1",
+		Ready:     true,
+		ActionBanner: &plugin.SurfaceBanner{
+			Text:        "Touch control idle",
+			ActionLabel: "Activate",
+			ActionID:    "activate_runner",
+			Tone:        "info",
+		},
+	})
+	a.runPending()
+	if tool.loading {
+		t.Fatalf("duplicate identical actionBanner must not trigger runner dialog reload")
+	}
+}
+
+func TestRunnerToolBuildButtonVisibilityWhenRunning(t *testing.T) {
+	a := previewApp(t)
+	m := locales.In("zh-Hans")
+	ts := &pluginToolState{
+		pluginID:             plugin.OfficialIOS,
+		deviceID:             "00008120-000A084C01A1A01E",
+		kind:                 "runner",
+		runnerTeamID:         "MBNS5262S5",
+		runnerBundleID:       "app.posse.iosrunner.mbns5262s5",
+		runnerRunning:        true,
+		runnerPort:           51234,
+		runnerActiveTeamID:   "MBNS5262S5",
+		runnerActiveBundleID: "app.posse.iosrunner.mbns5262s5",
+	}
+	a.pluginDev.tool = ts
+
+	tt := newTester(func() { a.drawRunnerToolBody(ts) }, 560, 520)
+	settle(tt)
+
+	// 1. Runner 运行中且配置未改动：隐藏「编译并启用」，保留「停止 Runner / 保存配置 / 重新编译」
+	if tt.HasText(m.DeviceRunnerBuildAndStart()) {
+		t.Fatalf("running runner with unchanged config should hide %q, texts=%v", m.DeviceRunnerBuildAndStart(), tt.Texts())
+	}
+	if !tt.HasText(m.DeviceRunnerStop()) || !tt.HasText(m.DeviceRunnerRebuild()) {
+		t.Fatalf("expected stop & rebuild buttons, texts=%v", tt.Texts())
+	}
+
+	// 2. 通过真实输入框键入字符（走 fieldInputSig -> ptrSignal -> onEdit 链路）：自动标记 runnerDirty 并重新显示「编译并启用」
+	if err := tt.Click(m.DeviceRunnerTeamID()); err != nil {
+		t.Fatalf("click team input: %v", err)
+	}
+	tt.Type("X")
+	settle(tt)
+	if !ts.runnerDirty || !strings.Contains(ts.runnerTeamID, "X") {
+		t.Fatalf("typing into team input did not update dirty state: dirty=%v team=%q", ts.runnerDirty, ts.runnerTeamID)
+	}
+	if !tt.HasText(m.DeviceRunnerBuildAndStart()) {
+		t.Fatalf("typed TeamID change should show %q, texts=%v", m.DeviceRunnerBuildAndStart(), tt.Texts())
+	}
+
+	// 3. 恢复原 TeamID 但停止运行：重新显示「编译并启用」
+	ts.runnerTeamID = "MBNS5262S5"
+	ts.runnerRunning = false
+	ts.runnerActiveTeamID = ""
+	ts.runnerActiveBundleID = ""
+	a.markDirty()
+	settle(tt)
+	if !tt.HasText(m.DeviceRunnerBuildAndStart()) {
+		t.Fatalf("stopped runner should show %q, texts=%v", m.DeviceRunnerBuildAndStart(), tt.Texts())
+	}
+}

@@ -810,6 +810,7 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 		if targetUDID == "" {
 			targetUDID = udid
 		}
+		s.syncPhysicalRunnerBanner("")
 		buildRes, err := iosrunner.Build(ctx, iosrunner.BuildSpec{
 			DataDir:      dataDir,
 			UDID:         targetUDID,
@@ -821,9 +822,13 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 		if err != nil {
 			return fail(err)
 		}
+		reused := s.runner.ActiveSession(targetUDID) != nil
 		sess, err := s.runner.EnsureSession(ctx, targetUDID, nil)
 		if err != nil {
 			return fail(err)
+		}
+		if reused {
+			s.syncPhysicalRunnerBanner(sess.UDID)
 		}
 		return emit(map[string]any{
 			"ok":       true,
@@ -901,6 +906,7 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 		if err := iosrunner.SaveConfig(dataDir, cfg); err != nil {
 			return fail(err)
 		}
+		s.syncPhysicalRunnerBanner("")
 		return emit(cfg, func() {
 			fmt.Fprintf(out, "Saved Runner signing config: team=%s bundle=%s\n", cfg.TeamID, cfg.BundleID)
 		})
@@ -941,29 +947,62 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 		if err != nil {
 			return fail(err)
 		}
+		reused := s.runner != nil && s.runner.ActiveSession(physDev.UDID) != nil
 		sess, err := s.ensurePhysicalRunner(ctx, physDev)
 		if err != nil {
 			return fail(err)
+		}
+		if reused {
+			s.syncPhysicalRunnerBanner(sess.UDID)
 		}
 		return emit(map[string]any{"running": true, "udid": sess.UDID, "port": sess.Port, "teamId": sess.TeamID, "bundleId": sess.BundleID}, func() {
 			fmt.Fprintf(out, "Runner ready on %s (127.0.0.1:%d)\n", sess.UDID, sess.Port)
 		})
 
 	case "stop":
-		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
-		if err != nil {
-			if s.runner != nil {
-				s.runner.CloseAll()
+		wantUDID := strings.TrimSpace(udid)
+		if wantUDID == "" {
+			// 未指定 -u 时：仅接入 1 台真机则精准停该设备，0 台或多台则停止全部会话（绝不调用 CloseAll 置死 Manager）。
+			devs, _ := iosdevice.NewClient("").ListUSBDevices(ctx)
+			if len(devs) == 1 {
+				targetUDID := devs[0].UDID
+				wasActive := s.runner != nil && s.runner.ActiveSession(targetUDID) != nil
+				if s.runner != nil {
+					s.runner.StopSession(targetUDID)
+				}
+				if !wasActive {
+					s.syncPhysicalRunnerBanner(targetUDID)
+				}
+				return emit(map[string]any{"running": false, "udid": targetUDID}, func() {
+					fmt.Fprintf(out, "Stopped Posse Runner on %s\n", targetUDID)
+				})
 			}
+			if s.runner != nil {
+				s.runner.StopAll()
+			}
+			s.syncPhysicalRunnerBanner("")
 			return emit(map[string]any{"running": false}, func() {
 				fmt.Fprintln(out, "Stopped all Posse Runner sessions")
 			})
 		}
-		if s.runner != nil {
-			s.runner.StopSession(physDev.UDID)
+		physDev, err := s.resolvePhysicalIOSDevice(ctx, wantUDID)
+		targetUDID := physDev.UDID
+		if err != nil {
+			// 兼容真机刚拔线后按 UDID 停会话；若是拼错的不存在 UDID 则直接报错，绝不误杀其他真机。
+			if s.runner == nil || (s.runner.ActiveSession(wantUDID) == nil && !s.runner.IsStarting(wantUDID)) {
+				return fail(err)
+			}
+			targetUDID = wantUDID
 		}
-		return emit(map[string]any{"running": false, "udid": physDev.UDID}, func() {
-			fmt.Fprintf(out, "Stopped Posse Runner on %s\n", physDev.UDID)
+		wasActive := s.runner != nil && s.runner.ActiveSession(targetUDID) != nil
+		if s.runner != nil {
+			s.runner.StopSession(targetUDID)
+		}
+		if !wasActive {
+			s.syncPhysicalRunnerBanner(targetUDID)
+		}
+		return emit(map[string]any{"running": false, "udid": targetUDID}, func() {
+			fmt.Fprintf(out, "Stopped Posse Runner on %s\n", targetUDID)
 		})
 
 	default:

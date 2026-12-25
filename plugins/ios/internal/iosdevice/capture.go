@@ -124,10 +124,11 @@ func selectIOSMuxedCandidateWithHint(cands []muxedCandidate, udid, deviceName st
 }
 
 type captureAudioReader struct {
-	ch     chan devicemedia.AudioPacket
-	closed atomic.Bool
-	done   chan struct{}
-	once   sync.Once
+	ch      chan devicemedia.AudioPacket
+	closed  atomic.Bool
+	done    chan struct{}
+	once    sync.Once
+	onClose func()
 }
 
 func newCaptureAudioReader() *captureAudioReader {
@@ -168,17 +169,23 @@ func (r *captureAudioReader) NextAudio() (devicemedia.AudioPacket, error) {
 }
 
 func (r *captureAudioReader) Close() error {
+	var onClose func()
 	r.once.Do(func() {
 		r.closed.Store(true)
 		close(r.done)
+		onClose = r.onClose
 	})
+	if onClose != nil {
+		onClose()
+	}
 	return nil
 }
 
 // errCaptureUnavailable 在非 macOS 平台返回。
 var errCaptureUnavailable = errors.New("USB iPhone screen capture requires macOS")
 
-// OpenAudioReader 返回绑定到当前采集会话的实时音频流，供 devicemedia 按需开启播放或录屏混音。
+// OpenAudioReader 按需挂载 USB iPhone 音频输出并返回实时音频流；
+// 流关闭且无新订阅者时自动摘除 AVCaptureAudioDataOutput，避免仅看画面时触发 macOS 麦克风橙色指示灯。
 func (c *CaptureSession) OpenAudioReader(ctx context.Context) (devicemedia.AudioStream, error) {
 	if c == nil || c.closed.Load() {
 		return nil, errors.New("USB iPhone capture session is closed")
@@ -189,17 +196,56 @@ func (c *CaptureSession) OpenAudioReader(ctx context.Context) (devicemedia.Audio
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// 权限申请可能等待用户操作 macOS 弹窗，绝不可持 sessionMu 阻塞关窗流程。
+	if err := c.ensureAudioAccess(ctx); err != nil {
+		return nil, err
+	}
+
 	r := newCaptureAudioReader()
-	c.audioMu.Lock()
+	r.onClose = func() {
+		c.releaseAudioReader(r)
+	}
+
+	c.sessionMu.Lock()
 	if c.closed.Load() {
-		c.audioMu.Unlock()
+		c.sessionMu.Unlock()
+		r.onClose = nil
 		_ = r.Close()
 		return nil, errors.New("USB iPhone capture session is closed")
 	}
-	if c.audioReader != nil {
-		_ = c.audioReader.Close()
+	if err := c.attachAudioLocked(); err != nil {
+		c.sessionMu.Unlock()
+		r.onClose = nil
+		_ = r.Close()
+		return nil, err
 	}
+	c.audioMu.Lock()
+	old := c.audioReader
 	c.audioReader = r
 	c.audioMu.Unlock()
+	c.sessionMu.Unlock()
+
+	if old != nil {
+		_ = old.Close()
+	}
 	return r, nil
+}
+
+func (c *CaptureSession) releaseAudioReader(r *captureAudioReader) {
+	if c == nil || r == nil || c.closed.Load() {
+		return
+	}
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.closed.Load() {
+		return
+	}
+	c.audioMu.Lock()
+	if c.audioReader != r {
+		c.audioMu.Unlock()
+		return
+	}
+	c.audioReader = nil
+	c.audioMu.Unlock()
+	c.detachAudioLocked()
 }

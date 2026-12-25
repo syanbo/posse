@@ -443,7 +443,8 @@ func mapHostModsToRunnerMods(mods uint32) []string {
 
 func (s *iosPluginServer) physicalActionBanner(udid string) *plugin.SurfaceBanner {
 	if s.runner != nil && s.runner.ActiveSession(udid) != nil {
-		return nil
+		// 返回非 nil 空结构体而非 nil，确保经 SurfaceState(omitempty) 序列化后能显式清空客户端旧提示条。
+		return &plugin.SurfaceBanner{}
 	}
 	cfg, _ := iosrunner.LoadConfig(s.runnerDataDir())
 	if strings.TrimSpace(cfg.TeamID) == "" {
@@ -460,6 +461,47 @@ func (s *iosPluginServer) physicalActionBanner(udid string) *plugin.SurfaceBanne
 		ActionID:    "activate_runner",
 		Tone:        "info",
 	}
+}
+
+func (s *iosPluginServer) syncPhysicalRunnerBanner(udid string) {
+	if strings.TrimSpace(udid) != "" {
+		if surf := s.findSurfaceByUDID(udid); surf != nil && surf.physical {
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.ActionBanner = s.physicalActionBanner(surf.udid)
+			})
+		}
+		return
+	}
+	// 全局配置变更且未指定 UDID（如 CLI runner setup）时，同步所有已打开的真机投屏窗。
+	s.mu.Lock()
+	var list []*iosSurface
+	for _, surf := range s.surfaces {
+		if surf != nil && surf.physical {
+			list = append(list, surf)
+		}
+	}
+	s.mu.Unlock()
+	for _, surf := range list {
+		s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+			st.ActionBanner = s.physicalActionBanner(surf.udid)
+		})
+	}
+}
+
+func (s *iosPluginServer) onRunnerSessionStarted(udid string, sess *iosrunner.Session) {
+	// 放锁后回调前若会话已被并发停止或替换，绝不用过期启动事件覆盖最新底栏状态。
+	if s.runner == nil || sess == nil || s.runner.ActiveSession(udid) != sess {
+		return
+	}
+	surf := s.findSurfaceByUDID(udid)
+	if surf == nil || !surf.physical {
+		return
+	}
+	s.clearSurfaceBusy(surf)
+	s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+		st.StatusMessage = "Touch control active (L2)"
+		st.ActionBanner = s.physicalActionBanner(surf.udid)
+	})
 }
 
 func (s *iosPluginServer) onRunnerSessionStopped(udid, reason string) {
@@ -511,8 +553,10 @@ func (s *iosPluginServer) triggerRunnerColdStart(surf *iosSurface) {
 				st.StatusMessage = err.Error()
 				st.ActionBanner = s.physicalActionBanner(surf.udid)
 			} else {
-				st.StatusMessage = "Touch control active (L2)"
-				st.ActionBanner = &plugin.SurfaceBanner{}
+				if s.runner.ActiveSession(surf.udid) != nil {
+					st.StatusMessage = "Touch control active (L2)"
+				}
+				st.ActionBanner = s.physicalActionBanner(surf.udid)
 			}
 		})
 	}()
@@ -897,6 +941,8 @@ func (s *iosPluginServer) handleRunnerTool(ctx context.Context, udid, action str
 		}
 		if activeSess != nil {
 			res["port"] = activeSess.Port
+			res["activeTeamId"] = activeSess.TeamID
+			res["activeBundleId"] = activeSess.BundleID
 		}
 		if exp, daysLeft, ok := iosrunner.CachedBuildProfileExpiry(ctx, dataDir, udid); ok {
 			res["profileExpiresAt"] = exp.Format("2006-01-02")
@@ -940,43 +986,48 @@ func (s *iosPluginServer) handleRunnerTool(ctx context.Context, udid, action str
 		if err := iosrunner.SaveConfig(dataDir, cfg); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
-		if surf := s.findSurfaceByUDID(udid); surf != nil && surf.physical {
-			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.ActionBanner = s.physicalActionBanner(surf.udid)
-			})
-		}
+		// config.json 为全局共享，保存后同步全部已打开的真机投屏底栏。
+		s.syncPhysicalRunnerBanner("")
 		return map[string]any{"ok": true, "teamId": cfg.TeamID, "bundleId": cfg.BundleID}, nil
 
 	case "build", "start":
 		var d struct {
-			TeamID       string `json:"teamId"`
-			BundleID     string `json:"bundleId"`
-			CertSHA1     string `json:"certSha1"`
-			CertName     string `json:"certName"`
-			ForceRebuild bool   `json:"forceRebuild"`
+			TeamID       *string `json:"teamId"`
+			BundleID     *string `json:"bundleId"`
+			CertSHA1     *string `json:"certSha1"`
+			CertName     *string `json:"certName"`
+			ForceRebuild bool    `json:"forceRebuild"`
 		}
-		_ = json.Unmarshal(data, &d)
+		if len(strings.TrimSpace(string(data))) > 0 {
+			if err := json.Unmarshal(data, &d); err != nil {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
+			}
+		}
 		cfg, _ := iosrunner.LoadConfig(dataDir)
-		if strings.TrimSpace(d.TeamID) != "" {
-			cfg.TeamID = strings.TrimSpace(d.TeamID)
-			if strings.TrimSpace(d.BundleID) != "" {
-				cfg.BundleID = strings.TrimSpace(d.BundleID)
-			} else if cfg.BundleID == "" {
-				cfg.BundleID = iosrunner.DefaultBundleID(cfg.TeamID)
-			}
-			if strings.TrimSpace(d.CertSHA1) != "" {
-				cfg.CertSHA1 = strings.TrimSpace(d.CertSHA1)
-			}
-			if strings.TrimSpace(d.CertName) != "" {
-				cfg.CertName = strings.TrimSpace(d.CertName)
-			}
+		if d.TeamID != nil {
+			cfg.TeamID = strings.TrimSpace(*d.TeamID)
 			if err := iosrunner.ValidateTeamID(cfg.TeamID); err != nil {
 				return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
+			}
+			if d.BundleID != nil {
+				cfg.BundleID = strings.TrimSpace(*d.BundleID)
+			}
+			if cfg.BundleID == "" {
+				cfg.BundleID = iosrunner.DefaultBundleID(cfg.TeamID)
 			}
 			if err := iosrunner.ValidateBundleID(cfg.BundleID); err != nil {
 				return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 			}
-			_ = iosrunner.SaveConfig(dataDir, cfg)
+			if d.CertSHA1 != nil {
+				cfg.CertSHA1 = strings.TrimSpace(*d.CertSHA1)
+			}
+			if d.CertName != nil {
+				cfg.CertName = strings.TrimSpace(*d.CertName)
+			}
+			if err := iosrunner.SaveConfig(dataDir, cfg); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			s.syncPhysicalRunnerBanner("")
 		}
 		surf := s.findSurfaceByUDID(udid)
 		reportProgress := func(msg string) {
@@ -986,9 +1037,32 @@ func (s *iosPluginServer) handleRunnerTool(ctx context.Context, udid, action str
 		}
 		if surf != nil && surf.physical {
 			defer func() {
-				s.clearSurfaceBusy(surf)
-				s.pushSurfaceState(surf, nil)
+				surf.stateMu.Lock()
+				hadBusy := surf.busyMessage != ""
+				surf.busyMessage = ""
+				surf.busyProgress = 0
+				surf.stateMu.Unlock()
+				if hadBusy {
+					s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+						st.ActionBanner = s.physicalActionBanner(surf.udid)
+					})
+				}
 			}()
+		}
+		if action == "start" {
+			// 修改了签名 Team/Bundle 或要求强制重编时先停掉旧会话，避免 EnsureSession 静默复用旧配置。
+			if active := s.runner.ActiveSession(udid); active != nil {
+				wantBundle := strings.TrimSpace(cfg.BundleID)
+				if wantBundle == "" && strings.TrimSpace(cfg.TeamID) != "" {
+					wantBundle = iosrunner.DefaultBundleID(cfg.TeamID)
+				}
+				if d.ForceRebuild ||
+					(cfg.TeamID != "" && !strings.EqualFold(active.TeamID, cfg.TeamID)) ||
+					(wantBundle != "" && !strings.EqualFold(active.BundleID, wantBundle)) {
+					reportProgress("Restarting Posse Runner…")
+					s.runner.StopSession(udid)
+				}
+			}
 		}
 		if action == "build" || d.ForceRebuild {
 			res, err := iosrunner.Build(ctx, iosrunner.BuildSpec{
@@ -1007,15 +1081,18 @@ func (s *iosPluginServer) handleRunnerTool(ctx context.Context, udid, action str
 				return res, nil
 			}
 		}
+		reused := s.runner.ActiveSession(udid) != nil
 		sess, err := s.runner.EnsureSession(ctx, udid, reportProgress)
 		if err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
-		if surf != nil && surf.physical {
+		if surf != nil && surf.physical && reused {
 			s.clearSurfaceBusy(surf)
 			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.StatusMessage = "Touch control active (L2)"
-				st.ActionBanner = &plugin.SurfaceBanner{}
+				if s.runner.ActiveSession(surf.udid) == sess {
+					st.StatusMessage = "Touch control active (L2)"
+				}
+				st.ActionBanner = s.physicalActionBanner(surf.udid)
 			})
 		}
 		return map[string]any{
@@ -1027,12 +1104,15 @@ func (s *iosPluginServer) handleRunnerTool(ctx context.Context, udid, action str
 		}, nil
 
 	case "stop":
+		wasActive := s.runner.ActiveSession(udid) != nil
 		s.runner.StopSession(udid)
-		if surf := s.findSurfaceByUDID(udid); surf != nil && surf.physical {
-			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.StatusMessage = "Posse Runner stopped"
-				st.ActionBanner = s.physicalActionBanner(surf.udid)
-			})
+		if !wasActive {
+			if surf := s.findSurfaceByUDID(udid); surf != nil && surf.physical {
+				s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+					st.StatusMessage = "Posse Runner stopped"
+					st.ActionBanner = s.physicalActionBanner(surf.udid)
+				})
+			}
 		}
 		return map[string]any{"ok": true, "running": false}, nil
 

@@ -2,11 +2,15 @@ package iosdevice
 
 import (
 	"archive/zip"
+	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -310,5 +314,123 @@ func TestBuildDevicectlLaunchArgs(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestCaptureSessionOnDemandAudioLifecycle(t *testing.T) {
+	var attached atomic.Bool
+	var accessCount, attachCount, detachCount atomic.Int32
+
+	cs := &CaptureSession{
+		audioAllowed: true,
+		audioAccessFn: func(context.Context) error {
+			accessCount.Add(1)
+			return nil
+		},
+		audioAttachFn: func() error {
+			if attached.CompareAndSwap(false, true) {
+				attachCount.Add(1)
+			}
+			return nil
+		},
+		audioDetachFn: func() {
+			if attached.CompareAndSwap(true, false) {
+				detachCount.Add(1)
+			}
+		},
+	}
+
+	// 1. 刚打开投屏会话时支持音频，但尚未挂载 AVCaptureAudioDataOutput（不触发麦克风指示灯）
+	if !cs.HasAudio() {
+		t.Fatal("expected HasAudio() == true when audioAllowed")
+	}
+	if attached.Load() || accessCount.Load() != 0 || attachCount.Load() != 0 {
+		t.Fatalf("audio must stay detached before OpenAudioReader: attached=%v access=%d attach=%d", attached.Load(), accessCount.Load(), attachCount.Load())
+	}
+
+	// 2. 开启声音/录屏时按需挂载音频输出
+	r1, err := cs.OpenAudioReader(context.Background())
+	if err != nil {
+		t.Fatalf("first OpenAudioReader err = %v", err)
+	}
+	if !attached.Load() || attachCount.Load() != 1 || detachCount.Load() != 0 {
+		t.Fatalf("expected audio attached once: attached=%v attach=%d detach=%d", attached.Load(), attachCount.Load(), detachCount.Load())
+	}
+
+	// 3. 新流替换旧流时，关闭旧流不得误摘除正在使用的音频输出
+	r2, err := cs.OpenAudioReader(context.Background())
+	if err != nil {
+		t.Fatalf("replacement OpenAudioReader err = %v", err)
+	}
+	if !attached.Load() || attachCount.Load() != 1 || detachCount.Load() != 0 {
+		t.Fatalf("replacing audio reader must keep audio attached: attached=%v attach=%d detach=%d", attached.Load(), attachCount.Load(), detachCount.Load())
+	}
+	_ = r1.Close()
+	if !attached.Load() || detachCount.Load() != 0 {
+		t.Fatalf("closing superseded reader must not detach audio: attached=%v detach=%d", attached.Load(), detachCount.Load())
+	}
+
+	// 4. 关闭当前活跃流后立即卸载音频输出，熄灭麦克风指示灯
+	if err := r2.Close(); err != nil {
+		t.Fatalf("close active reader err = %v", err)
+	}
+	if attached.Load() || detachCount.Load() != 1 {
+		t.Fatalf("expected audio detached after closing active reader: attached=%v detach=%d", attached.Load(), detachCount.Load())
+	}
+
+	// 5. 再次开启声音时可重新挂载，随后与 CaptureSession.Close 并发关闭无死锁/无重复释放
+	r3, err := cs.OpenAudioReader(context.Background())
+	if err != nil {
+		t.Fatalf("re-open OpenAudioReader err = %v", err)
+	}
+	if !attached.Load() || attachCount.Load() != 2 {
+		t.Fatalf("expected audio re-attached: attached=%v attach=%d", attached.Load(), attachCount.Load())
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = r3.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		_ = cs.Close()
+	}()
+	wg.Wait()
+	if attached.Load() || detachCount.Load() != 2 {
+		t.Fatalf("expected clean detach on concurrent close: attached=%v detach=%d", attached.Load(), detachCount.Load())
+	}
+	if cs.HasAudio() {
+		t.Fatal("closed session must report HasAudio() == false")
+	}
+}
+
+func TestCaptureSessionOnDemandAudioDeniedAndDisabled(t *testing.T) {
+	// 1. DisableAudio=true（audioAllowed=false）不触发权限或挂载
+	disabled := &CaptureSession{audioAllowed: false}
+	if disabled.HasAudio() {
+		t.Fatal("disabled audio session must report HasAudio() == false")
+	}
+	if _, err := disabled.OpenAudioReader(context.Background()); err == nil {
+		t.Fatal("expected OpenAudioReader error when audio is disabled")
+	}
+
+	// 2. 麦克风权限被拒时绝不挂载音频输出
+	var attachCalled atomic.Bool
+	denied := &CaptureSession{
+		audioAllowed: true,
+		audioAccessFn: func(context.Context) error {
+			return errors.New("microphone permission denied")
+		},
+		audioAttachFn: func() error {
+			attachCalled.Store(true)
+			return nil
+		},
+	}
+	if _, err := denied.OpenAudioReader(context.Background()); err == nil {
+		t.Fatal("expected error when audio permission denied")
+	}
+	if attachCalled.Load() {
+		t.Fatal("audioAttachFn must not run when permission check fails")
 	}
 }
