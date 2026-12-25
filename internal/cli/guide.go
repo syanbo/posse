@@ -10,12 +10,12 @@ import (
 var posseGuides = map[string]string{
 	"overview": `# Posse CLI Overview
 
-Posse hosts managed terminals, workspaces, multi-agent tasks, discussions, bots, squads, schedules, Feishu bridges, remote Macs, and embedded web tabs.
+Posse hosts managed terminals, workspaces, multi-agent tasks, discussions, bots, schedules, Feishu bridges, remote Macs, and embedded web tabs.
 All commands accept --json and -h/--help.
 
 Discover domain guides on demand:
   posse agent guide tasks          Coordinate worker agents with posse task
-  posse agent guide discussions    Discussions, squads, waiting, and bot 1:1 chats
+  posse agent guide discussions    Discussions, waiting, and bot 1:1 chats
   posse agent guide bots           Global bots, memory, soul, discovery, and generation
   posse agent guide terminals      Terminal lifecycle, snapshots, and cheatsheets
   posse agent guide permissions    Inspect pending permission holds (human-only approval)
@@ -40,13 +40,7 @@ Quick reference:
   posse task retry <task>
   posse task close <task>
 `,
-	"discussions": `# Posse Discussions & Squads Guide
-
-Squads:
-  posse bot squad list | presets
-  posse bot squad save [--id ID] --name N [--mode free|pipeline|parallel] --bot B... [--lead B] [--auto-handoff]
-  posse bot squad launch <squad> --workspace W [--title T] [--isolate-worktrees]
-  posse bot squad rm <squad>
+	"discussions": `# Posse Discussions Guide
 
 Discussions:
   posse discussion list | create | show <d> | update <d> [--title T] [--description D]
