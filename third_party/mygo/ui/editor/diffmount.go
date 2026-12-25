@@ -3,6 +3,7 @@ package editor
 import (
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
@@ -406,7 +407,7 @@ func (d *DiffState) mountDivider() ui.Element {
 				// The bridge of connectors is there instead.
 				bg = style.Transparent
 			}
-			if held.Get() || div.FocusVisible() {
+			if div.FocusVisible() {
 				bg = style.Palette.Accent
 			}
 			return style.Background(bg)
@@ -436,34 +437,93 @@ func (d *DiffState) mountDivider() ui.Element {
 // mountGrip makes the handle the pointer drags the line between the sides
 // by, a few DIPs over either side, above what is over them.
 func (d *DiffState) mountGrip() ui.Element {
+	const (
+		hoverDelay   = 70 * time.Millisecond
+		expandTime   = 140 * time.Millisecond
+		collapseTime = 110 * time.Millisecond
+		dragInTime   = 120 * time.Millisecond
+	)
 	var grab float32
 	dragging := false
 	held, move, bridged := d.held, d.move, d.bridgeOn
 	div := d.divider
 	hovered := ui.NewSignal(false)
+	// Posse: center-outward animated divider hover/drag highlight matching app resize grips.
+	var grip ui.Element
+	hl := ui.NewAnimated(0, ui.Animation{Duration: expandTime, Ease: ui.EaseOut})
+	var cancelDelay func()
+	clearDelay := func() {
+		if cancelDelay != nil {
+			cancelDelay()
+			cancelDelay = nil
+		}
+	}
+	syncHL := func(immediate bool) {
+		clearDelay()
+		if dragging {
+			hl.Animate(1, ui.Animation{Duration: dragInTime, Ease: ui.EaseOut})
+			grip.Repaint()
+			return
+		}
+		if hovered.Peek() {
+			if immediate || hl.Peek() > 0.01 {
+				hl.Animate(1, ui.Animation{Duration: expandTime, Ease: ui.EaseOut})
+				grip.Repaint()
+				return
+			}
+			cancelDelay = d.c.After(hoverDelay, func() {
+				cancelDelay = nil
+				if hovered.Peek() && !dragging {
+					hl.Animate(1, ui.Animation{Duration: expandTime, Ease: ui.EaseOut})
+					grip.Repaint()
+				}
+			})
+			return
+		}
+		hl.Animate(0, ui.Animation{Duration: collapseTime, Ease: ui.EaseOut})
+		grip.Repaint()
+	}
 	// Posse: clear drag state if the divider grip unmounts mid-drag.
 	ui.OnCleanup(func() {
+		clearDelay()
 		if dragging {
 			dragging = false
 			d.SplitDragging = false
 			held.Set(false)
 		}
 	})
-	grip := ui.Box().Style(style.Cursor(style.CursorResizeEW)).OnHover(hovered.Set)
-	grip.Children(func() {
-		// The line, over the separators spanning the sides, as the
-		// divider is under them; with connectors, where the bridge is,
-		// only while the pointer is over it or it is held.
-		ui.Box().Style(style.Dynamic(func() style.Attr {
-			bg := style.Palette.Border
-			if bridged.Get() && !hovered.Get() {
-				bg = style.Transparent
+	grip = ui.Box().Style(style.Cursor(style.CursorResizeEW)).OnHover(func(in bool) {
+		hovered.Set(in)
+		syncHL(false)
+	})
+	ui.Watch(hl.Get, func(_, _ float32) { grip.Repaint() })
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		// Idle divider line (hidden when bridged connectors are drawn unless hovered/focused).
+		if !bridged.Peek() || hovered.Peek() || dragging || div.FocusVisible() {
+			bg := pt.Theme().Border
+			if div.FocusVisible() {
+				bg = pt.Theme().Accent
 			}
-			if held.Get() || div.FocusVisible() {
-				bg = style.Palette.Accent
-			}
-			return style.Of(style.Position(style.Absolute), style.Left((dividerGrip-1)/2), style.Top(0), style.Bottom(0), style.Width(1), style.Background(bg))
-		}))
+			pt.Fill(ui.Rect{X: r.X + (r.W-1)/2, Y: r.Y, W: 1, H: r.H}, bg, 0)
+		}
+		p := hl.Peek()
+		if p <= 0.004 || r.H <= 0 {
+			return
+		}
+		p = min(max(p, 0), 1)
+		t := pt.Theme()
+		accent := t.Accent
+		thick := float32(2)
+		glowAlpha := float32(0.18)
+		if !t.Dark {
+			glowAlpha = 0.12
+		}
+		length := r.H * p
+		midY := r.Y + r.H/2
+		bar := ui.Rect{X: r.X + (r.W-thick)/2, Y: midY - length/2, W: thick, H: length}
+		radius := thick / 2
+		pt.Shadow(bar, radius, 0, 0, 3.5, 0, accent.Alpha(glowAlpha*p))
+		pt.Fill(bar, accent.Alpha(p), radius)
 	})
 	return grip.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
@@ -472,6 +532,7 @@ func (d *DiffState) mountGrip() ui.Element {
 			dragging = true
 			d.SplitDragging = true
 			held.Set(true)
+			syncHL(true)
 			div.Focus()
 		case ui.PointerMove, ui.PointerRelease:
 			if dx := ev.Window.X - grab; dx != 0 {
@@ -483,6 +544,7 @@ func (d *DiffState) mountGrip() ui.Element {
 				dragging = false
 				d.SplitDragging = false
 				held.Set(false)
+				syncHL(true)
 				// Posse: notify settled split ratio when pointer drag ends.
 				if wasDragging && d.OnSplitChange != nil && d.Split != 0 {
 					d.OnSplitChange(d.Split)
@@ -493,6 +555,7 @@ func (d *DiffState) mountGrip() ui.Element {
 			dragging = false
 			d.SplitDragging = false
 			held.Set(false)
+			syncHL(true)
 			if wasDragging && d.OnSplitChange != nil && d.Split != 0 {
 				d.OnSplitChange(d.Split)
 			}

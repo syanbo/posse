@@ -586,15 +586,15 @@ func (a *app) filesPanelGrip() {
 		style.Bottom(0),
 		style.Right(func() float32 {
 			a.sigs.layoutSig().Get()
-			return a.filesPanelWidth() - 2
+			return a.filesPanelWidth() - 3
 		}),
 		style.Width(6),
 		style.Cursor(style.CursorResizeEW),
 	)
+	hl := newGripHighlight(grip, a.resizingPanel)
 	ui.OnCleanup(func() {
 		a.resizingPanel = false
 	})
-	var hovered bool
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
 			return
@@ -604,7 +604,7 @@ func (a *app) filesPanelGrip() {
 			filesPanelDragState.startX = ev.Window.X
 			filesPanelDragState.startW = a.filesPanelWidth()
 			a.resizingPanel = true
-			grip.Repaint()
+			hl.setDragging(true)
 		case ui.PointerMove:
 			if !a.resizingPanel {
 				return
@@ -621,18 +621,13 @@ func (a *app) filesPanelGrip() {
 			a.state.FilesPanelWidth = min(max(filesPanelDragState.startW-(ev.Window.X-filesPanelDragState.startX), filesPanelMin), filesPanelMax)
 			a.resizingPanel = false
 			a.saveState()
-			grip.Repaint()
+			hl.setDragging(false)
 			a.markLayoutDirty()
 		}
 	})
-	grip.OnHover(func(in bool) {
-		hovered = in
-		grip.Repaint()
-	})
+	grip.OnHover(hl.setHovered)
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if hovered || a.resizingPanel {
-			pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, style.Palette.Accent, 0)
-		}
+		hl.paint(pt, r, true, 0)
 	})
 }
 
@@ -652,7 +647,7 @@ func (a *app) rightPanelGrip(drag *rightPanelDrag, widthFn, maxWidthFn func() fl
 		style.Width(splitGripWidth),
 		style.Cursor(style.CursorResizeEW),
 	).KeepFocus()
-	var hovered bool
+	hl := newGripHighlight(grip, drag.start != 0)
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
 			return
@@ -661,7 +656,7 @@ func (a *app) rightPanelGrip(drag *rightPanelDrag, widthFn, maxWidthFn func() fl
 		case ui.PointerPress:
 			w := widthFn()
 			*drag = rightPanelDrag{start: w, width: w, grabX: ev.Window.X}
-			grip.Repaint()
+			hl.setDragging(true)
 		case ui.PointerMove, ui.PointerRelease, ui.PointerCancel:
 			if drag.start == 0 {
 				return
@@ -675,7 +670,7 @@ func (a *app) rightPanelGrip(drag *rightPanelDrag, widthFn, maxWidthFn func() fl
 					a.saveState()
 				}
 				*drag = rightPanelDrag{}
-				grip.Repaint()
+				hl.setDragging(false)
 				a.markLayoutDirty()
 				return
 			}
@@ -684,13 +679,8 @@ func (a *app) rightPanelGrip(drag *rightPanelDrag, widthFn, maxWidthFn func() fl
 			}
 		}
 	})
-	grip.OnHover(func(in bool) {
-		hovered = in
-		grip.Repaint()
-	})
+	grip.OnHover(hl.setHovered)
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if hovered || drag.start != 0 {
-			pt.Fill(ui.Rect{X: r.X + r.W/2 - focusRing, Y: r.Y, W: 2 * focusRing, H: r.H}, style.Palette.Accent, 0)
-		}
+		hl.paint(pt, r, true, 0)
 	})
 }

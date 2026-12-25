@@ -1450,7 +1450,129 @@ func vline() ui.Element {
 	return ui.Box().Style(style.Width(hairline), style.NoShrink(true), style.Background(p.line))
 }
 
-// resizeGrip 是在竖直分隔线（vline）上叠加的拖拽调宽热区：悬停或拖拽中绘出 2pt 强调竖条，
+const (
+	// 分隔线悬停展开与收起动画参数：悬停短延迟防鼠标快速划过误闪，离开和按下拖拽零延迟即时响应。
+	gripHoverDelay   = 70 * time.Millisecond
+	gripExpandTime   = 140 * time.Millisecond
+	gripCollapseTime = 110 * time.Millisecond
+	gripDragInTime   = 120 * time.Millisecond
+	gripBarThick     = float32(2)
+)
+
+// gripHighlight 为分隔线拖拽把手提供中心双向展开的高亮动画与统一绘制：
+// 悬停经短延迟后从分隔线几何中点向两端展开并同步淡入，附柔和微光；离开立即向中点收回淡出；
+// 按下拖拽跳过延迟即时展开，松手后若指针已离开则平滑收回。
+type gripHighlight struct {
+	grip        ui.Element
+	anim        *ui.Animated
+	c           *ui.Context
+	cancelDelay func()
+	hovered     bool
+	dragging    bool
+}
+
+func newGripHighlight(grip ui.Element, initialDragging bool) *gripHighlight {
+	initVal := float32(0)
+	if initialDragging {
+		initVal = 1
+	}
+	h := &gripHighlight{
+		grip:     grip,
+		anim:     ui.NewAnimated(initVal, ui.Animation{Duration: gripExpandTime, Ease: ui.EaseOut}),
+		c:        ui.Current(),
+		dragging: initialDragging,
+	}
+	ui.Watch(h.anim.Get, func(_, _ float32) { grip.Repaint() })
+	ui.OnCleanup(h.clearDelay)
+	return h
+}
+
+func (h *gripHighlight) clearDelay() {
+	if h.cancelDelay != nil {
+		h.cancelDelay()
+		h.cancelDelay = nil
+	}
+}
+
+func (h *gripHighlight) setHovered(in bool) {
+	if h.hovered == in {
+		return
+	}
+	h.hovered = in
+	h.sync(false)
+}
+
+func (h *gripHighlight) setDragging(on bool) {
+	if h.dragging == on {
+		return
+	}
+	h.dragging = on
+	h.sync(true)
+}
+
+func (h *gripHighlight) sync(immediate bool) {
+	h.clearDelay()
+	if h.dragging {
+		h.anim.Animate(1, ui.Animation{Duration: gripDragInTime, Ease: ui.EaseOut})
+		h.grip.Repaint()
+		return
+	}
+	if h.hovered {
+		// 已经展开或正在展开时无需再等延迟；从静息态悬停时延迟一拍避免鼠标划过误闪。
+		if immediate || h.anim.Peek() > 0.01 {
+			h.anim.Animate(1, ui.Animation{Duration: gripExpandTime, Ease: ui.EaseOut})
+			h.grip.Repaint()
+			return
+		}
+		h.cancelDelay = h.c.After(gripHoverDelay, func() {
+			h.cancelDelay = nil
+			if h.hovered && !h.dragging {
+				h.anim.Animate(1, ui.Animation{Duration: gripExpandTime, Ease: ui.EaseOut})
+				h.grip.Repaint()
+			}
+		})
+		return
+	}
+	h.anim.Animate(0, ui.Animation{Duration: gripCollapseTime, Ease: ui.EaseOut})
+	h.grip.Repaint()
+}
+
+// paint 按当前展开进度绘制居中分隔线高亮与柔光；vertical 为真画竖条，inset 为两端内缩（如圆角浮窗）。
+func (h *gripHighlight) paint(pt *ui.Painter, r ui.Rect, vertical bool, inset float32) {
+	p := h.anim.Peek()
+	if p <= 0.004 {
+		return
+	}
+	p = min(max(p, 0), 1)
+	span := r.W - 2*inset
+	if vertical {
+		span = r.H - 2*inset
+	}
+	if span <= 0 {
+		return
+	}
+	t := pt.Theme()
+	accent := t.Accent
+	thick := gripBarThick
+	glowAlpha := float32(0.18)
+	if !t.Dark {
+		glowAlpha = 0.12
+	}
+	length := span * p
+	var bar ui.Rect
+	if vertical {
+		midY := r.Y + r.H/2
+		bar = ui.Rect{X: r.X + (r.W-thick)/2, Y: midY - length/2, W: thick, H: length}
+	} else {
+		midX := r.X + r.W/2
+		bar = ui.Rect{X: midX - length/2, Y: r.Y + (r.H-thick)/2, W: length, H: thick}
+	}
+	radius := thick / 2
+	pt.Shadow(bar, radius, 0, 0, 3.5, 0, accent.Alpha(glowAlpha*p))
+	pt.Fill(bar, accent.Alpha(p), radius)
+}
+
+// resizeGrip 是在竖直分隔线（vline）上叠加的拖拽调宽热区：悬停或拖拽中自中点展开高亮竖条，
 // 拖动时按窗口 X 增量回调 onDrag，松手或取消时回调 onEnd。
 func resizeGrip(key string, onDrag func(dx float32), onEnd func()) ui.Element {
 	grip := ui.Box().Key(key).Style(
@@ -1461,19 +1583,17 @@ func resizeGrip(key string, onDrag func(dx float32), onEnd func()) ui.Element {
 		style.Width(7),
 		style.Cursor(style.CursorResizeEW),
 	)
-	var held, hot bool
+	hl := newGripHighlight(grip, false)
+	var held bool
 	var lastX float32
-	grip.OnHover(func(in bool) {
-		hot = in
-		grip.Repaint()
-	})
+	grip.OnHover(hl.setHovered)
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
 			if ev.Button == 0 {
 				held = true
 				lastX = ev.Window.X
-				grip.Repaint()
+				hl.setDragging(true)
 			}
 		case ui.PointerMove:
 			if held {
@@ -1489,14 +1609,12 @@ func resizeGrip(key string, onDrag func(dx float32), onEnd func()) ui.Element {
 				if onEnd != nil {
 					onEnd()
 				}
-				grip.Repaint()
+				hl.setDragging(false)
 			}
 		}
 	})
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if hot || held {
-			pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, pt.Theme().Accent, 0)
-		}
+		hl.paint(pt, r, true, 0)
 	})
 	return grip
 }

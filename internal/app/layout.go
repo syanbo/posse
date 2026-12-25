@@ -1520,24 +1520,22 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 	} else {
 		grip.Style(style.Left(0), style.Right(0), style.Top(gripOffset), style.Height(splitGripWidth), style.Cursor(style.CursorResizeNS))
 	}
+	hl := newGripHighlight(grip, a.resizingSplit == key)
 	endResize := func() bool {
 		if a.resizingSplit != key {
 			return false
 		}
 		a.resizingSplit, a.splitGrab = "", 0
+		hl.setDragging(false)
 		if a.splitDirty {
 			a.splitDirty = false
 			a.saveState()
 		}
 		return true
 	}
-	hovered := ui.NewSignal(false)
 	var lastPressAt time.Time
 	var lastPressPos float32
-	grip.OnHover(func(in bool) {
-		hovered.Set(in)
-		grip.Repaint()
-	})
+	grip.OnHover(hl.setHovered)
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		curW := a.workspace(wsID)
 		curN := a.nodeAt(path)
@@ -1563,6 +1561,7 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 				a.resizingSplit, a.splitGrab, a.splitDirty = "", 0, false
 				a.splitDbl = key
 				a.gripDrawn = true
+				hl.setDragging(false)
 				a.equalizeSplit(curW, curN)
 				a.markLayoutDirty()
 				return
@@ -1572,7 +1571,7 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 				a.resizingSplit = key
 				a.splitGrab = pos - at
 				a.gripDrawn = true
-				grip.Repaint()
+				hl.setDragging(true)
 			}
 		case ui.PointerMove:
 			if a.resizingSplit == key && a.splitDbl != key && curSize > 0 {
@@ -1583,12 +1582,11 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 					a.markLayoutDirty()
 				}
 			}
-		case ui.PointerRelease:
+		case ui.PointerRelease, ui.PointerCancel:
 			if a.splitDbl == key {
 				a.splitDbl = ""
 			}
 			if endResize() {
-				grip.Repaint()
 				a.markLayoutDirty()
 			}
 		}
@@ -1606,16 +1604,8 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 			a.splitDbl = ""
 		}
 	})
-	accent := style.Palette.Accent
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if !hovered.Peek() && a.resizingSplit != key {
-			return
-		}
-		if h {
-			pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
-		} else {
-			pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, accent, 0)
-		}
+		hl.paint(pt, r, h, 0)
 	})
 }
 

@@ -1394,17 +1394,14 @@ func (a *app) sidebarGrip() {
 		style.Bottom(0),
 		style.Left(func() float32 {
 			a.sigs.layoutSig().Get()
-			return navigationWidth() + a.sidebarWidth() - 2
+			return navigationWidth() + a.sidebarWidth() - 3
 		}),
 		style.Width(6),
 		style.Cursor(style.CursorResizeEW),
 	)
-	hovered := ui.NewSignal(false)
+	hl := newGripHighlight(grip, a.resizingSide)
 	var grabX, startW float32
-	grip.OnHover(func(in bool) {
-		hovered.Set(in)
-		grip.Repaint()
-	})
+	grip.OnHover(hl.setHovered)
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
@@ -1414,7 +1411,7 @@ func (a *app) sidebarGrip() {
 			a.resizingSide = true
 			grabX = ev.Window.X
 			startW = a.sidebarWidth()
-			grip.Repaint()
+			hl.setDragging(true)
 		case ui.PointerMove:
 			if !a.resizingSide {
 				return
@@ -1424,21 +1421,17 @@ func (a *app) sidebarGrip() {
 				a.state.SidebarWidth = next
 				a.markLayoutDirty()
 			}
-		case ui.PointerRelease:
+		case ui.PointerRelease, ui.PointerCancel:
 			if a.resizingSide {
 				a.resizingSide = false
 				a.saveState()
-				grip.Repaint()
+				hl.setDragging(false)
 				a.markLayoutDirty()
 			}
 		}
 	})
-	accent := style.Palette.Accent
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if !hovered.Peek() && !a.resizingSide {
-			return
-		}
-		pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
+		hl.paint(pt, r, true, 0)
 	})
 }
 

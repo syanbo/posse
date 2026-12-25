@@ -778,3 +778,151 @@ func TestWorkingStarVerticallyCentered(t *testing.T) {
 		}
 	}
 }
+
+// TestResizeGripCenterExpandAnimation 验证分隔线悬停/拖拽高亮的防误闪延迟、几何中点双向展开、
+// 离开即时向中点收回、以及按下拖拽跳过延迟的像素表现。
+func TestResizeGripCenterExpandAnimation(t *testing.T) {
+	const w, h = 120, 240
+	bg := style.Hex("#171716")
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		c.SetTheme(posseTheme(true))
+		ui.Box().Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Background(bg),
+		).Children(func() {
+			ui.Box().Style(
+				style.Position(style.Absolute),
+				style.Left(w/2),
+				style.Top(0),
+				style.Bottom(0),
+				style.Width(hairline),
+			).Children(func() {
+				resizeGrip("test-grip", nil, nil)
+			})
+		})
+	}, w, h, ui.TesterOptions{Now: time.Unix(1000, 0)})
+	tt.Frame()
+
+	bright := func(x, y int) int {
+		img := tt.Image()
+		sx := x * img.Rect.Dx() / w
+		sy := y * img.Rect.Dy() / h
+		c := img.RGBAAt(sx, sy)
+		return int(c.R)
+	}
+	baseR := bright(w/2, h/2)
+
+	// 1. 静息态无高亮
+	if got := bright(w/2, h/2); got != baseR {
+		t.Fatalf("idle center brightness = %d, want %d", got, baseR)
+	}
+
+	// 2. 快速划过（< gripHoverDelay）：MoveTo(+16ms) + Advance(20ms -> +36ms) = 52ms < 70ms，
+	// 期间未亮起；随后移出并推进 120ms，全程不应闪现高亮。
+	tt.MoveTo(ui.Point{X: w / 2, Y: h * 3 / 4})
+	tt.Advance(20 * time.Millisecond)
+	if got := bright(w/2, h/2); got > baseR+2 {
+		t.Fatalf("hovered ~52ms (within %v delay) already lit: %d > %d", gripHoverDelay, got, baseR)
+	}
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
+	tt.Advance(120 * time.Millisecond)
+	if got := bright(w/2, h/2); got > baseR+2 {
+		t.Fatalf("quick sweep flashed after leave: %d > %d", got, baseR)
+	}
+
+	// 3. 停留悬停（指针放在偏下方 3/4 处，验证仍从几何中点 h/2 对称展开）
+	// MoveTo(+16ms) + Advance(60ms -> +76ms) = 92ms，约进入 140ms 展开曲线 22ms（p≈0.40）
+	tt.MoveTo(ui.Point{X: w / 2, Y: h * 3 / 4})
+	tt.Advance(60 * time.Millisecond)
+	midDuring := bright(w/2, h/2)
+	topDuring := bright(w/2, 6)
+	botDuring := bright(w/2, h-6)
+	if midDuring <= baseR+8 {
+		t.Fatalf("mid-expand center not lit: mid=%d base=%d", midDuring, baseR)
+	}
+	if topDuring > baseR+4 || botDuring > baseR+4 {
+		t.Fatalf("mid-expand should not reach ends yet: top=%d bot=%d base=%d", topDuring, botDuring, baseR)
+	}
+
+	// 4. 展开完成：中点与上下两端均亮起
+	tt.Advance(200 * time.Millisecond)
+	midFull := bright(w/2, h/2)
+	topFull := bright(w/2, 6)
+	botFull := bright(w/2, h-6)
+	if midFull <= midDuring || topFull <= baseR+12 || botFull <= baseR+12 {
+		t.Fatalf("full-expand brightness too low: mid=%d (was %d) top=%d bot=%d base=%d",
+			midFull, midDuring, topFull, botFull, baseR)
+	}
+
+	// 5. 移出后立即开始向中点收回并淡出（无延迟）：MoveTo(+16ms) + Advance(10ms -> +26ms) = 42ms
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
+	tt.Advance(10 * time.Millisecond)
+	topLeave := bright(w/2, 6)
+	midLeave := bright(w/2, h/2)
+	if topLeave > baseR+4 {
+		t.Fatalf("leave retract should clear ends quickly: top=%d base=%d", topLeave, baseR)
+	}
+	if midLeave <= baseR+4 {
+		t.Fatalf("leave retract mid-flight should still show center: mid=%d base=%d", midLeave, baseR)
+	}
+	tt.Advance(150 * time.Millisecond)
+	if got := bright(w/2, h/2); got > baseR+2 {
+		t.Fatalf("after leave settled, center still lit: %d > %d", got, baseR)
+	}
+
+	// 6. 按下拖拽跳过悬停延迟，立即展开（Press(+16ms) + Advance(10ms -> +26ms) = 42ms < 70ms）
+	tt.MoveTo(ui.Point{X: w / 2, Y: h / 2})
+	tt.Press(ui.Point{X: w / 2, Y: h / 2}, 0)
+	tt.Advance(10 * time.Millisecond)
+	if got := bright(w/2, h/2); got <= baseR+12 {
+		t.Fatalf("drag press should bypass hover delay: mid=%d base=%d", got, baseR)
+	}
+	tt.Release(ui.Point{X: w / 2, Y: h / 2})
+}
+
+// TestVResizeGripHorizontalExpandAnimation 验证横向分隔条（vResizeGrip）静息态保留细线且悬停从水平中点双向展开。
+func TestVResizeGripHorizontalExpandAnimation(t *testing.T) {
+	const w, h = 240, 80
+	bg := style.Hex("#171716")
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		c.SetTheme(posseTheme(true))
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Background(bg),
+			style.Justify(style.Center),
+		).Children(func() {
+			vResizeGrip("test-vgrip", true, nil, nil, nil)
+		})
+	}, w, h, ui.TesterOptions{Now: time.Unix(2000, 0)})
+	tt.Frame()
+
+	bright := func(x, y int) int {
+		img := tt.Image()
+		sx := x * img.Rect.Dx() / w
+		sy := y * img.Rect.Dy() / h
+		return int(img.RGBAAt(sx, sy).R)
+	}
+	idleMid := bright(w/2, h/2)
+	idleEdge := bright(6, h/2)
+	// 悬停并推进到展开中途（MoveTo +16ms, Advance 60ms -> +76ms, 总计 92ms）：水平中点亮起、左右两端尚未到达
+	tt.MoveTo(ui.Point{X: w * 3 / 4, Y: h / 2})
+	tt.Advance(60 * time.Millisecond)
+	midDuring := bright(w/2, h/2)
+	leftDuring := bright(6, h/2)
+	rightDuring := bright(w-6, h/2)
+	if midDuring <= idleMid+8 {
+		t.Fatalf("horizontal mid-expand center not lit: mid=%d idle=%d", midDuring, idleMid)
+	}
+	if leftDuring > idleEdge+4 || rightDuring > idleEdge+4 {
+		t.Fatalf("horizontal mid-expand reached edges early: left=%d right=%d idle=%d", leftDuring, rightDuring, idleEdge)
+	}
+	// 展开完成：两端也亮起
+	tt.Advance(200 * time.Millisecond)
+	if leftFull, rightFull := bright(6, h/2), bright(w-6, h/2); leftFull <= idleEdge+12 || rightFull <= idleEdge+12 {
+		t.Fatalf("horizontal full-expand edges not lit: left=%d right=%d idle=%d", leftFull, rightFull, idleEdge)
+	}
+}

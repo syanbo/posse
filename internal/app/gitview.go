@@ -657,15 +657,13 @@ func clampSplit(s float32) float32 {
 	return 0.5
 }
 
-// vResizeGrip 是上下拖拽调高/调比例的分隔条：悬停或拖拽时高亮 2pt 强调线，drawIdle 为真时静息态绘出 hairline 细线。
+// vResizeGrip 是上下拖拽调高/调比例的分隔条：悬停或拖拽时自中点向两端展开高亮线，drawIdle 为真时静息态绘出 hairline 细线。
 func vResizeGrip(key string, drawIdle bool, resizing *bool, onDrag func(dy float32), onEnd func()) ui.Element {
 	grip := ui.Box().Key(key).Style(style.Height(5), style.NoShrink(true), style.Cursor(style.CursorResizeNS))
-	var held, hot bool
+	hl := newGripHighlight(grip, resizing != nil && *resizing)
+	var held bool
 	var lastY float32
-	grip.OnHover(func(in bool) {
-		hot = in
-		grip.Repaint()
-	})
+	grip.OnHover(hl.setHovered)
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
@@ -674,7 +672,7 @@ func vResizeGrip(key string, drawIdle bool, resizing *bool, onDrag func(dy float
 				if resizing != nil {
 					*resizing = true
 				}
-				grip.Repaint()
+				hl.setDragging(true)
 			}
 		case ui.PointerMove:
 			if held {
@@ -694,20 +692,15 @@ func vResizeGrip(key string, drawIdle bool, resizing *bool, onDrag func(dy float
 				if was && onEnd != nil {
 					onEnd()
 				}
-				grip.Repaint()
+				hl.setDragging(false)
 			}
 		}
 	})
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		active := hot || held || (resizing != nil && *resizing)
-		if !active && !drawIdle {
-			return
+		if drawIdle {
+			pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-hairline)/2, W: r.W, H: hairline}, colors(pt.Theme()).line, 0)
 		}
-		line, h := colors(pt.Theme()).line, float32(hairline)
-		if active {
-			line, h = pt.Theme().Accent, 2
-		}
-		pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-h)/2, W: r.W, H: h}, line, 0)
+		hl.paint(pt, r, false, 0)
 	})
 	return grip
 }

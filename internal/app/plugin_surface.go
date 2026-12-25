@@ -3162,12 +3162,14 @@ func (a *app) pluginSurfaceGrip() {
 		style.Width(splitGripWidth),
 		style.Cursor(style.CursorResizeEW),
 	).KeepFocus()
+	hl := newGripHighlight(grip, drag.start != 0)
 	ui.OnCleanup(func() {
 		// 拖动中途若面板被收起或切走，清理残留拖拽态避免卡死宽度。
 		if drag.start != 0 {
 			*drag = rightPanelDrag{}
 		}
 	})
+	grip.OnHover(hl.setHovered)
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
 			return
@@ -3176,6 +3178,7 @@ func (a *app) pluginSurfaceGrip() {
 		case ui.PointerPress:
 			width := owner.deviceDockWidth()
 			*drag = rightPanelDrag{start: width, width: width, grabX: ev.Window.X}
+			hl.setDragging(true)
 		case ui.PointerMove:
 			if drag.start == 0 {
 				return
@@ -3193,8 +3196,12 @@ func (a *app) pluginSurfaceGrip() {
 			owner.state.SurfaceDockWidth = w
 			owner.saveState()
 			*drag = rightPanelDrag{}
+			hl.setDragging(false)
 			owner.markLayoutDirty()
 		}
+	})
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		hl.paint(pt, r, true, 0)
 	})
 }
 

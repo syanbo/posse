@@ -1585,7 +1585,7 @@ func (a *app) discPanelGrip(drag *rightPanelDrag, dragRev *ui.Signal[uint64], bo
 		style.Width(splitGripWidth),
 		style.Cursor(style.CursorResizeEW),
 	).KeepFocus()
-	var hovered bool
+	hl := newGripHighlight(grip, drag.start != 0)
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
 			return
@@ -1595,7 +1595,7 @@ func (a *app) discPanelGrip(drag *rightPanelDrag, dragRev *ui.Signal[uint64], bo
 		case ui.PointerPress:
 			*drag = rightPanelDrag{start: width, width: width, grabX: ev.X}
 			dragRev.Update(func(n uint64) uint64 { return n + 1 })
-			grip.Repaint()
+			hl.setDragging(true)
 		case ui.PointerMove, ui.PointerRelease, ui.PointerCancel:
 			if drag.start == 0 {
 				return
@@ -1609,7 +1609,7 @@ func (a *app) discPanelGrip(drag *rightPanelDrag, dragRev *ui.Signal[uint64], bo
 				}
 				*drag = rightPanelDrag{}
 				dragRev.Update(func(n uint64) uint64 { return n + 1 })
-				grip.Repaint()
+				hl.setDragging(false)
 				a.markDiscDirty()
 				return
 			}
@@ -1617,14 +1617,9 @@ func (a *app) discPanelGrip(drag *rightPanelDrag, dragRev *ui.Signal[uint64], bo
 			grip.Repaint()
 		}
 	})
-	grip.OnHover(func(in bool) {
-		hovered = in
-		grip.Repaint()
-	})
+	grip.OnHover(hl.setHovered)
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if hovered || drag.start != 0 {
-			pt.Fill(ui.Rect{X: r.X + r.W/2 - focusRing, Y: r.Y, W: 2 * focusRing, H: r.H}, style.Palette.Accent, 0)
-		}
+		hl.paint(pt, r, true, 0)
 	})
 }
 

@@ -796,19 +796,17 @@ func (a *app) branchPopGrip(widthSig *ui.Signal[float32]) {
 	} else {
 		grip.Style(style.Right(0))
 	}
-	var held, hot bool
+	hl := newGripHighlight(grip, false)
+	var held bool
 	var lastX float32
-	grip.OnHover(func(in bool) {
-		hot = in
-		grip.Repaint()
-	})
+	grip.OnHover(hl.setHovered)
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
 			if ev.Button == 0 {
 				held = true
 				lastX = ev.Window.X
-				grip.Repaint()
+				hl.setDragging(true)
 			}
 		case ui.PointerMove:
 			if held {
@@ -827,14 +825,12 @@ func (a *app) branchPopGrip(widthSig *ui.Signal[float32]) {
 			if held {
 				held = false
 				a.saveState()
-				grip.Repaint()
+				hl.setDragging(false)
 			}
 		}
 	})
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if (hot || held) && r.H > 24 {
-			pt.Fill(ui.Rect{X: r.X + 2, Y: r.Y + 12, W: 2, H: r.H - 24}, pt.Theme().Accent, 1)
-		}
+		hl.paint(pt, r, true, 12)
 	})
 }
 

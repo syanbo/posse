@@ -953,11 +953,8 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH func() float32) {
 
 		// 拖拽顶边调抽屉高度，松手持久化到 ui.json。
 		grip := ui.Box().Key("web-dev-grip").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(-3), style.Height(6), style.Cursor(style.CursorResizeNS))
-		hovered := ui.NewSignal(false)
-		grip.OnHover(func(in bool) {
-			hovered.Set(in)
-			grip.Repaint()
-		})
+		hl := newGripHighlight(grip, wd.dev.resizing)
+		grip.OnHover(hl.setHovered)
 		var dragStartY, dragStartH float32
 		grip.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
@@ -968,7 +965,7 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH func() float32) {
 				dragStartY = ev.Window.Y
 				dragStartH = a.webDrawerHeight(availH())
 				wd.dev.resizing = true
-				grip.Repaint()
+				hl.setDragging(true)
 			case ui.PointerMove:
 				if wd.dev.resizing {
 					next := dragStartH - (ev.Window.Y - dragStartY)
@@ -977,21 +974,17 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH func() float32) {
 						a.markLayoutDirty()
 					}
 				}
-			case ui.PointerRelease:
+			case ui.PointerRelease, ui.PointerCancel:
 				if wd.dev.resizing {
 					wd.dev.resizing = false
 					a.saveState()
-					grip.Repaint()
+					hl.setDragging(false)
 					a.markLayoutDirty()
 				}
 			}
 		})
-		accent := style.Palette.Accent
 		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-			if !hovered.Peek() && !wd.dev.resizing {
-				return
-			}
-			pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, accent, 0)
+			hl.paint(pt, r, false, 0)
 		})
 	})
 }
