@@ -371,22 +371,8 @@ func remoteMemoryRows(res rpc.DaemonMemoryResult) []memWorkspace {
 }
 
 func (a *app) memoryPanel() {
-	if ui.InWindow() && a.sigs.postCtx.Load() == nil {
-		a.bindWindowCtx(ui.Current())
-	}
-	// memoryButton 位于 statusBar 的 statusSig 动态域内（inBuild > 0），
-	// 不能走 reactiveOn（会被 inBuild > 0 短路跳过订阅），须直接建独立 ui.Dynamic 订阅 memSig，
-	// 并把 m.poll.due(memRefresh) 放进该动态域内以持续驱动 3 秒周期采样与 markMemoryDirty 原地刷新。
-	ui.Dynamic(func() {
-		a.sigs.memSig().Get()
-		if ui.InWindow() {
-			c := ui.Current()
-			_ = currentTheme(c)
-			_ = reduceMotion(c)
-		}
-		a.sigs.inBuild++
-		defer func() { a.sigs.inBuild-- }()
-
+	// 把 m.poll.due(memRefresh) 放进 memSig 动态域内，持续驱动 3 秒周期采样与 markMemoryDirty 原地刷新。
+	a.reactiveOn((*appSignals).memSig, func() {
 		l := L()
 		m := &a.mem
 		if m.open && m.poll.due(memRefresh) {

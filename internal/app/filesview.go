@@ -1828,7 +1828,7 @@ func (a *app) markdownFileViewWith(d *fileDoc, scope ui.Element, view mdView, is
 				})
 			})
 		})
-		// 显式建独立 ui.Dynamic，避免外层 inBuild > 0 时 a.reactive 短路跳过 findStatusRev 订阅并产生 UntrackedRead。
+		// 显式建独立 ui.Dynamic 以隔离局部 findStatusRev 订阅，避免查找计数刷新扩散到外层文档视图。
 		ui.Dynamic(func() {
 			a.sigs.track()
 			if ui.InWindow() {

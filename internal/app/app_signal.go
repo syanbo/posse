@@ -32,17 +32,49 @@ type appSignals struct {
 	cardModeRev     *ui.Signal[uint64]
 	cardViewRev     *ui.Signal[uint64]
 	inBuild         int
+	reactiveSig     *ui.Signal[uint64] // 当前无条件 reactiveOn 订阅的信号，仅用于同域嵌套去重；按键门控的 ui.DynamicOn 不设置此字段
 	postCtx         atomic.Pointer[ui.Context]
+	postCtxMu       sync.Mutex
+	postCtxOrder    []*ui.Context       // 按挂载顺序保序，首个仍存活的上下文（通常为主窗）始终优先，避免设置/角色等副窗劫持主窗 postCtx
+	postCtxRefs     map[*ui.Context]int // 按上下文独立引用计数，兼顾动态重建「先建后清」与多窗口并发存活
 }
 
 // bindWindowCtx 记录当前挂载的窗口/Tester 上下文，供无窗口测试下后台 a.update 通过 c.Post 唤醒主线程消费 pending。
+// 按上下文独立维护引用计数与挂载顺序：动态重建（先建新子树、后清旧子树）不会误清存活上下文，
+// 独立设置窗/角色窗打开或关闭也不会劫持或清空仍存活的主窗口 postCtx。
 func (a *app) bindWindowCtx(c *ui.Context) {
 	if a == nil || c == nil {
 		return
 	}
-	a.sigs.postCtx.Store(c)
+	a.sigs.postCtxMu.Lock()
+	if a.sigs.postCtxRefs == nil {
+		a.sigs.postCtxRefs = map[*ui.Context]int{}
+	}
+	if a.sigs.postCtxRefs[c] == 0 {
+		a.sigs.postCtxOrder = append(a.sigs.postCtxOrder, c)
+	}
+	a.sigs.postCtxRefs[c]++
+	a.sigs.postCtx.Store(a.sigs.postCtxOrder[0])
+	a.sigs.postCtxMu.Unlock()
 	ui.OnCleanup(func() {
-		a.sigs.postCtx.CompareAndSwap(c, nil)
+		a.sigs.postCtxMu.Lock()
+		if n := a.sigs.postCtxRefs[c]; n > 1 {
+			a.sigs.postCtxRefs[c] = n - 1
+		} else if n == 1 {
+			delete(a.sigs.postCtxRefs, c)
+			for i, item := range a.sigs.postCtxOrder {
+				if item == c {
+					a.sigs.postCtxOrder = append(a.sigs.postCtxOrder[:i], a.sigs.postCtxOrder[i+1:]...)
+					break
+				}
+			}
+			if len(a.sigs.postCtxOrder) > 0 {
+				a.sigs.postCtx.Store(a.sigs.postCtxOrder[0])
+			} else {
+				a.sigs.postCtx.Store(nil)
+			}
+		}
+		a.sigs.postCtxMu.Unlock()
 	})
 }
 
@@ -300,25 +332,60 @@ func (a *app) reactive(fn func()) {
 	a.reactiveOn((*appSignals).ensure, fn)
 }
 
+// bumpedWithRev 报告 sig 是否会随全局 bump()（markDirty）同步推进。
+func (g *appSignals) bumpedWithRev(sig *ui.Signal[uint64]) bool {
+	switch sig {
+	case g.rev, g.memRev, g.statusRev, g.filesRev, g.discRev,
+		g.settingsRev, g.rolesRev, g.layoutRev, g.hoverPreviewRev,
+		g.gitConsoleRev, g.deviceRev, g.panelRev:
+		return true
+	default:
+		return false
+	}
+}
+
+// subsumedByActive 判断目标信号 sig 是否已被当前外层的无条件 reactiveOn 完全覆盖：
+// 一旦跨越 Owner.Run 非跟踪边界（如 ui.DynamicOn/ui.Show/ui.Popover），或外层只置 inBuild、
+// 订阅了不同细粒度域信号时，绝不短路，必须新建独立 ui.Dynamic 订阅。
+func (g *appSignals) subsumedByActive(sig *ui.Signal[uint64]) bool {
+	if !ui.Tracking() {
+		return false
+	}
+	active := g.reactiveSig
+	if active == nil {
+		return false
+	}
+	if active == sig {
+		return true
+	}
+	return sig == g.rev && g.bumpedWithRev(active)
+}
+
 // reactiveOn 用 ui.Dynamic 仅绑定指定域信号、窗口主题与减动效偏好，避免无关域刷新触发子树重建。
 func (a *app) reactiveOn(sel func(*appSignals) *ui.Signal[uint64], fn func()) {
-	if a.sigs.inBuild > 0 {
+	sig := sel(&a.sigs)
+	if a.sigs.subsumedByActive(sig) {
 		fn()
 		return
 	}
-	if ui.InWindow() && a.sigs.postCtx.Load() == nil {
+	if ui.InWindow() {
 		a.bindWindowCtx(ui.Current())
 	}
 	ui.Dynamic(func() {
-		sel(&a.sigs).Get()
+		sig.Get()
 		if ui.InWindow() {
 			c := ui.Current()
 			_ = currentTheme(c)
 			_ = reduceMotion(c)
 			_ = c.Locale()
 		}
+		prevSig := a.sigs.reactiveSig
+		a.sigs.reactiveSig = sig
 		a.sigs.inBuild++
-		defer func() { a.sigs.inBuild-- }()
+		defer func() {
+			a.sigs.inBuild--
+			a.sigs.reactiveSig = prevSig
+		}()
 		fn()
 	})
 }

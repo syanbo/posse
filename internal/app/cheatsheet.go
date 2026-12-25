@@ -56,6 +56,9 @@ func (a *app) pollCheat(cur *terminalInfo) {
 	v := &a.cheat
 	generation := a.viewGeneration.Load()
 	if v.term != cur.ID || v.agent != cur.Agent || v.agyDir != cur.AntigravityDir || !slices.Equal(v.agyDirs, cur.AntigravityDirs) || v.viewGeneration != generation {
+		if v.poll.cancel != nil {
+			v.poll.cancel()
+		}
 		*v = cheatView{term: cur.ID, agent: cur.Agent, agyDir: cur.AntigravityDir, agyDirs: cur.AntigravityDirs, viewGeneration: generation}
 	}
 	remote := a.remoteHost()
@@ -63,7 +66,11 @@ func (a *app) pollCheat(cur *terminalInfo) {
 	if !remote && v.loaded && v.version == "" && cur.Running {
 		every = cheatRetry
 	}
-	if !v.poll.due(every) {
+	if !v.poll.dueCallback(a.uiContext(), every, func() {
+		if a.state.RightPanel == panelCheat {
+			a.markRightPanelDirty()
+		}
+	}) {
 		return
 	}
 	id, agentName, pid, dir := cur.ID, cur.Agent, cur.Pid, cur.Dir

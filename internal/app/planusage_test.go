@@ -1,15 +1,21 @@
 package app
 
 import (
+	"encoding/json"
+	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
+	"posse/internal/plugin"
+	"posse/internal/rpc"
 	"posse/internal/usage"
 	"posse/locales"
 )
@@ -630,5 +636,503 @@ func TestPlanCompactModeAndToggles(t *testing.T) {
 	settle(st)
 	if a.state.UsageCompact {
 		t.Fatal("toggling settings compact switch did not disable UsageCompact")
+	}
+}
+
+// TestPlanPopoverUpdatesOnStatusDirty 回归验证：
+// 状态栏 planButtonReactive 在按键门控的 ui.DynamicOn（inBuild > 0）中挂载 Popover 时，
+// 浮层内部仍须独立订阅 statusSig；刷新结束（planBusy=false + markStatusDirty）与切「已用/剩余」必须即时重绘。
+func TestPlanPopoverUpdatesOnStatusDirty(t *testing.T) {
+	a := previewApp(t)
+	a.home = t.TempDir()
+	now := time.Now()
+	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
+		{Agent: "codex", Plan: "Plus", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+			{Minutes: 300, Percent: 10, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
+		}},
+	}}
+
+	tt := newTester(func() { a.statusBarView() }, 960, 520)
+	tt.Frame()
+
+	planBtn, ok := tt.Find(L().UsageTitle())
+	if !ok {
+		t.Fatalf("plan button missing in statusBarView: %v", tt.Texts())
+	}
+	// 点击打开浮层，触发 planButtonReactive（inBuild > 0）重建带 open=true 的 planButton。
+	tt.ClickAt(planBtn.Center())
+	settle(tt)
+	if !a.planOpen {
+		t.Fatal("clicking plan button did not open popover")
+	}
+	if _, ok := tt.Find(L().UsageRefreshTip()); !ok {
+		t.Fatalf("expected refresh button in open popover, texts=%v", tt.Texts())
+	}
+
+	// 进入刷新态：仅推进 statusSig，转圈出现且刷新按钮隐藏。
+	a.planBusy = true
+	a.markStatusDirty()
+	settle(tt)
+	if _, ok := tt.Find(L().UsageRefreshing()); !ok {
+		t.Fatalf("expected refreshing spinner after planBusy=true + markStatusDirty, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find(L().UsageRefreshTip()); ok {
+		t.Fatal("refresh button should be replaced by spinner while planBusy=true")
+	}
+
+	// 刷新完成：仅推进 statusSig，转圈消失、刷新按钮恢复且新读数落地。
+	a.planBusy = false
+	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
+		{Agent: "codex", Plan: "Plus", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+			{Minutes: 300, Percent: 35, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
+		}},
+	}}
+	a.markStatusDirty()
+	settle(tt)
+	if _, ok := tt.Find(L().UsageRefreshing()); ok {
+		t.Fatal("spinner remained stuck after planBusy=false + markStatusDirty")
+	}
+	if _, ok := tt.Find(L().UsageRefreshTip()); !ok {
+		t.Fatalf("refresh button did not return after planBusy=false, texts=%v", tt.Texts())
+	}
+	wantUsed := L().UsageShownPercent(L().UsageUsed(), "35%")
+	if !tt.HasText(wantUsed) {
+		t.Fatalf("expected updated usage %q in popover, texts=%v", wantUsed, tt.Texts())
+	}
+
+	// 在浮层内切换「剩余」（仅调 markStatusDirty），应立即生效。
+	if err := tt.Click(L().UsageRemaining()); err != nil {
+		t.Fatalf("click remaining toggle failed: %v", err)
+	}
+	settle(tt)
+	wantRem := L().UsageShownPercent(L().UsageRemaining(), "65%")
+	if !tt.HasText(wantRem) {
+		t.Fatalf("expected remaining usage %q after clicking toggle, texts=%v", wantRem, tt.Texts())
+	}
+}
+
+// TestPlanPopoverAsyncRefreshAndRemount 端到端覆盖真实 refreshPlanQuery 异步 RPC 回调链：
+// 1. 打开浮层自动补查 → 转圈出现 → RPC 返回带拓扑变更（planShapeHash 变化触发 planButtonReactive 重建）→ 转圈消失；
+// 2. 重建后的浮层再次点击手动刷新（拓扑不变、仅走 markStatusDirty）→ 转圈正常出现并在 RPC 返回后消失；
+// 3. 刷新失败走 markDirty 清理 planBusy 并暴露错误，再次点击重试恢复。
+func TestPlanPopoverAsyncRefreshAndRemount(t *testing.T) {
+	a := previewApp(t)
+	a.home = t.TempDir()
+	now := time.Now()
+	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
+		{Agent: "codex", Plan: "Plus", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+			{Minutes: 300, Percent: 10, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
+		}},
+		{Agent: "antigravity", Account: "dev@example.com"},
+	}, AntigravityReading: true}
+
+	sockDir, err := os.MkdirTemp("/tmp", "posse-plan-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "u.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	var (
+		step    atomic.Int32
+		started = make(chan int32, 8)
+		release = make(chan struct{})
+	)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var req rpc.Request
+				if json.NewDecoder(c).Decode(&req) != nil {
+					return
+				}
+				n := step.Add(1)
+				started <- n
+				<-release
+				var resp rpc.Response
+				switch n {
+				case 1:
+					// 第 1 次：Antigravity 读数落地，触发 planShapeHash 变化并在开窗态重挂 planButton+Popover。
+					st := planStatus{Usages: []usage.Usage{
+						{Agent: "codex", Plan: "Plus", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+							{Minutes: 300, Percent: 20, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
+						}},
+						{Agent: "antigravity", Plan: "Google AI Ultra", Account: "dev@example.com", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+							{QuotaID: "gemini-weekly", Name: "Gemini Models", Minutes: 10080, Percent: 55, ResetsAt: now.Add(48 * time.Hour).UnixMilli()},
+							{QuotaID: "gemini-5h", Name: "Gemini Models", Minutes: 300, Percent: 2, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
+						}},
+					}}
+					resp.Result, _ = json.Marshal(st)
+				case 2:
+					// 第 2 次：拓扑完全不变，仅数值变化，检验重挂后的 Popover 仍保持 statusSig 订阅。
+					st := planStatus{Usages: []usage.Usage{
+						{Agent: "codex", Plan: "Plus", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+							{Minutes: 300, Percent: 42, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
+						}},
+						{Agent: "antigravity", Plan: "Google AI Ultra", Account: "dev@example.com", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+							{QuotaID: "gemini-weekly", Name: "Gemini Models", Minutes: 10080, Percent: 55, ResetsAt: now.Add(48 * time.Hour).UnixMilli()},
+							{QuotaID: "gemini-5h", Name: "Gemini Models", Minutes: 300, Percent: 2, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
+						}},
+					}}
+					resp.Result, _ = json.Marshal(st)
+				case 3:
+					resp.Error = &rpc.Error{Code: rpc.CodeInternal, Message: "usage backend busy"}
+				default:
+					st := planStatus{Usages: []usage.Usage{
+						{Agent: "codex", Plan: "Plus", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+							{Minutes: 300, Percent: 48, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
+						}},
+						{Agent: "antigravity", Plan: "Google AI Ultra", Account: "dev@example.com", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+							{QuotaID: "gemini-weekly", Name: "Gemini Models", Minutes: 10080, Percent: 55, ResetsAt: now.Add(48 * time.Hour).UnixMilli()},
+							{QuotaID: "gemini-5h", Name: "Gemini Models", Minutes: 300, Percent: 2, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
+						}},
+					}}
+					resp.Result, _ = json.Marshal(st)
+				}
+				b, _ := json.Marshal(resp)
+				_, _ = c.Write(append(b, '\n'))
+			}(conn)
+		}
+	}()
+	a.c = &client.Client{Socket: sock}
+
+	waitReq := func(want int32) {
+		t.Helper()
+		select {
+		case got := <-started:
+			if got != want {
+				t.Fatalf("rpc step = %d, want %d", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for usage.refresh #%d", want)
+		}
+	}
+
+	tt := newTester(func() { a.statusBarView() }, 960, 560)
+	tt.Frame()
+	planBtn, ok := tt.Find(L().UsageTitle())
+	if !ok {
+		t.Fatalf("plan button missing: %v", tt.Texts())
+	}
+
+	// 1. 点击打开浮层，自动触发 Codex 补查（#1），期间显示转圈。
+	tt.ClickAt(planBtn.Center())
+	settle(tt)
+	waitReq(1)
+	if _, ok := tt.Find(L().UsageRefreshing()); !ok {
+		t.Fatalf("expected spinner during auto refresh #1, texts=%v", tt.Texts())
+	}
+	release <- struct{}{}
+	until(t, tt, "refresh #1 settled", func() bool {
+		_, spinning := tt.Find(L().UsageRefreshing())
+		return !a.planBusy && !spinning && tt.HasText("Google AI Ultra")
+	})
+
+	// 2. 重挂后的浮层点手动刷新（#2，拓扑不变仅 statusSig 刷新），转圈正常结束并展示 42%。
+	refreshBtn, ok := tt.Find(L().UsageRefreshTip())
+	if !ok {
+		t.Fatalf("refresh button missing after remount, texts=%v", tt.Texts())
+	}
+	tt.ClickAt(refreshBtn.Center())
+	settle(tt)
+	waitReq(2)
+	if _, ok := tt.Find(L().UsageRefreshing()); !ok {
+		t.Fatalf("expected spinner during manual refresh #2, texts=%v", tt.Texts())
+	}
+	release <- struct{}{}
+	want42 := L().UsageShownPercent(L().UsageUsed(), "42%")
+	until(t, tt, "refresh #2 settled", func() bool {
+		_, spinning := tt.Find(L().UsageRefreshing())
+		return !a.planBusy && !spinning && tt.HasText(want42)
+	})
+
+	// 3. 失败分支（#3）走 markDirty 清掉 planBusy 并记录 a.err，随后再次重试（#4）恢复。
+	refreshBtn, ok = tt.Find(L().UsageRefreshTip())
+	if !ok {
+		t.Fatal("refresh button missing before error case")
+	}
+	tt.ClickAt(refreshBtn.Center())
+	settle(tt)
+	waitReq(3)
+	release <- struct{}{}
+	until(t, tt, "refresh #3 error settled", func() bool {
+		_, spinning := tt.Find(L().UsageRefreshing())
+		return !a.planBusy && !spinning && a.err != ""
+	})
+	a.err = ""
+
+	refreshBtn, ok = tt.Find(L().UsageRefreshTip())
+	if !ok {
+		t.Fatal("refresh button missing after error recovery")
+	}
+	tt.ClickAt(refreshBtn.Center())
+	settle(tt)
+	waitReq(4)
+	release <- struct{}{}
+	want48 := L().UsageShownPercent(L().UsageUsed(), "48%")
+	until(t, tt, "refresh #4 retry settled", func() bool {
+		_, spinning := tt.Find(L().UsageRefreshing())
+		return !a.planBusy && !spinning && tt.HasText(want48)
+	})
+}
+
+// TestStatusBarPopoversReactiveIsolation 覆盖 statusBarView() 下的内存浮层与设备插件浮层：
+// 验证两者在按键门控 ui.DynamicOn（inBuild > 0）下均保持独立域订阅，且内存浮层响应语言切换。
+func TestStatusBarPopoversReactiveIsolation(t *testing.T) {
+	a := previewApp(t)
+	a.loaded = true
+	a.mem.poll.at = time.Now()
+	a.mem.rows = []memWorkspace{{id: "w1", label: "MemBefore", kb: 32 * 1024}}
+	a.mem.terms = 32 * 1024
+	a.selfKB = 64 * 1024
+	a.plugins.plugins = []plugin.Installed{{
+		State: plugin.EntryState{Enabled: true},
+		Manifest: plugin.Manifest{
+			ID:          "posse.test.device",
+			Contributes: plugin.Contributes{DeviceProvider: &plugin.DeviceProviderSpec{}},
+		},
+	}}
+	a.pluginDev.lastRefresh = time.Now()
+	a.pluginDev.devices = []plugin.DeviceInfo{{PluginID: "posse.test.device", Platform: "android", ID: "dev-1", Name: "PixelBefore", State: "online", Connected: true, Controllable: true}}
+
+	tt := newTester(func() { a.statusBarView() }, 960, 520)
+	tt.Frame()
+
+	// 1. 内存浮层：在 statusBarView() 中打开，markMemoryDirty 刷新且 SetLocale("en") 即时切换语言。
+	a.mem.open = true
+	a.markDirty()
+	settle(tt)
+	if !tt.HasText("MemBefore") {
+		t.Fatalf("expected MemBefore in statusBarView memory popover, texts=%v", tt.Texts())
+	}
+	a.mem.rows = []memWorkspace{{id: "w1", label: "MemAfter", kb: 48 * 1024}}
+	a.mem.terms = 48 * 1024
+	a.markMemoryDirty()
+	settle(tt)
+	if !tt.HasText("MemAfter") {
+		t.Fatalf("memory popover did not refresh on markMemoryDirty, texts=%v", tt.Texts())
+	}
+	tt.SetLocale("en")
+	settle(tt)
+	if !tt.HasText(locales.In("en").MemoryTitle()) {
+		t.Fatalf("memory popover did not update on locale switch to en, texts=%v", tt.Texts())
+	}
+	tt.SetLocale("zh-Hans")
+	a.mem.open = false
+	a.markDirty()
+	settle(tt)
+
+	// 2. 设备插件浮层：在 statusBarView() 中打开，markDeviceDirty 实时刷新设备列表。
+	a.pluginDev.popOpen = true
+	a.markDeviceDirty()
+	settle(tt)
+	if !tt.HasText("PixelBefore") {
+		t.Fatalf("expected PixelBefore in device popover, texts=%v", tt.Texts())
+	}
+	a.pluginDev.devices = []plugin.DeviceInfo{{PluginID: "posse.test.device", Platform: "android", ID: "dev-1", Name: "PixelAfter", State: "online", Connected: true, Controllable: true}}
+	a.markDeviceDirty()
+	settle(tt)
+	if !tt.HasText("PixelAfter") {
+		t.Fatalf("device popover did not refresh on markDeviceDirty, texts=%v", tt.Texts())
+	}
+}
+
+// TestReactiveOnSubscribesAcrossInBuildAndDomains 验证 reactiveOn 只在同域且未跨非跟踪边界时去重：
+// 覆盖按键门控 ui.DynamicOn、不同细粒度域、bumpedWithRev 正反分支，以及跨 Owner.Run 非跟踪边界不产生 UntrackedRead。
+func TestReactiveOnSubscribesAcrossInBuildAndDomains(t *testing.T) {
+	a := previewApp(t)
+	var (
+		keyedLabel        = "k-init"
+		pluginLabel       = "p-init"
+		statusLabel       = "s-init"
+		subsumedRevLabel  = "sr-init"
+		isolatedRevLabel  = "pr-init"
+		outerBuilds       = 0
+		nestedBuilds      = 0
+		statusOuterBuilds = 0
+		statusRevBuilds   = 0
+		pluginOuterBuilds = 0
+		pluginRevBuilds   = 0
+	)
+	localSig := ui.NewSignal("loc-init")
+	tt := newTester(func() {
+		// 1. 按键门控 ui.DynamicOn（inBuild++、不置 reactiveSig）内嵌 reactiveOn(statusSig)
+		ui.DynamicOn(func() int { return 1 }, func(int) {
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+			a.reactiveOn((*appSignals).statusSig, func() {
+				ui.Text(keyedLabel)
+			})
+		})
+		// 2. settingsSig 内嵌 pluginsSig：markPluginsDirty 仅推 pluginsSig 时仍应刷新内层
+		a.reactiveOn((*appSignals).settingsSig, func() {
+			a.reactiveOn((*appSignals).pluginsSig, func() {
+				ui.Text(pluginLabel)
+			})
+		})
+		// 3. rev 内嵌 statusSig + 同域 rev：statusSig 独立刷新，同域 rev 仍去重不重复构建
+		a.reactive(func() {
+			outerBuilds++
+			a.reactive(func() {
+				nestedBuilds++
+			})
+			a.reactiveOn((*appSignals).statusSig, func() {
+				ui.Text(statusLabel)
+			})
+		})
+		// 4. bumpedWithRev 正分支：statusSig 内嵌 rev 保持去重，且 markStatusDirty/markDirty 均可刷新
+		a.reactiveOn((*appSignals).statusSig, func() {
+			statusOuterBuilds++
+			a.reactive(func() {
+				statusRevBuilds++
+				ui.Text(subsumedRevLabel)
+			})
+			// 5. 跨 Owner.Run（ui.DynamicOn）非跟踪边界后同域 reactiveOn(statusSig) 不得短路，
+			//    既能正常响应局部 Signal 与 curTheme()，也不产生 UntrackedRead。
+			ui.DynamicOn(func() int { return 1 }, func(int) {
+				a.reactiveOn((*appSignals).statusSig, func() {
+					_ = curTheme()
+					ui.Text(localSig.Get())
+				})
+			})
+		})
+		// 6. bumpedWithRev 反分支：pluginsSig 不随 bump() 推进，内嵌 rev 不得去重，markDirty 须独立刷新内层
+		a.reactiveOn((*appSignals).pluginsSig, func() {
+			pluginOuterBuilds++
+			a.reactive(func() {
+				pluginRevBuilds++
+				ui.Text(isolatedRevLabel)
+			})
+		})
+	}, 400, 200)
+	tt.Frame()
+	if !tt.HasText("k-init") || !tt.HasText("p-init") || !tt.HasText("s-init") ||
+		!tt.HasText("sr-init") || !tt.HasText("pr-init") || !tt.HasText("loc-init") {
+		t.Fatalf("initial labels missing: %v", tt.Texts())
+	}
+	if outerBuilds == 0 || outerBuilds != nestedBuilds {
+		t.Fatalf("expected deduplicated initial rev builds, got outer=%d nested=%d", outerBuilds, nestedBuilds)
+	}
+	if statusOuterBuilds == 0 || statusOuterBuilds != statusRevBuilds {
+		t.Fatalf("expected statusSig->rev to be deduplicated, got outer=%d inner=%d", statusOuterBuilds, statusRevBuilds)
+	}
+	baseBuilds := outerBuilds
+	baseStatusBuilds := statusOuterBuilds
+
+	// 局部 Signal 在跨越 Owner.Run 后的同域 reactiveOn 内应独立响应且零 UntrackedRead。
+	localSig.Set("loc-updated")
+	tt.Frame()
+	if !tt.HasText("loc-updated") {
+		t.Fatalf("local signal inside cross-boundary reactiveOn did not update: %v", tt.Texts())
+	}
+	if statusOuterBuilds != baseStatusBuilds {
+		t.Fatalf("local signal update should not rebuild outer statusSig scope: before=%d after=%d", baseStatusBuilds, statusOuterBuilds)
+	}
+
+	keyedLabel = "k-updated"
+	statusLabel = "s-updated"
+	subsumedRevLabel = "sr-status"
+	a.markStatusDirty()
+	tt.Frame()
+	if !tt.HasText("k-updated") || !tt.HasText("s-updated") || !tt.HasText("sr-status") {
+		t.Fatalf("markStatusDirty did not update statusSig scopes: %v", tt.Texts())
+	}
+	if outerBuilds != baseBuilds {
+		t.Fatalf("markStatusDirty should not rebuild outer rev scope: before=%d after=%d", baseBuilds, outerBuilds)
+	}
+	if statusOuterBuilds != baseStatusBuilds+1 || statusRevBuilds != statusOuterBuilds {
+		t.Fatalf("expected statusSig->rev deduplicated after markStatusDirty: outer=%d inner=%d", statusOuterBuilds, statusRevBuilds)
+	}
+
+	pluginLabel = "p-updated"
+	a.markPluginsDirty()
+	tt.Frame()
+	if !tt.HasText("p-updated") {
+		t.Fatalf("markPluginsDirty did not update pluginsSig nested inside settingsSig: %v", tt.Texts())
+	}
+	afterPluginOuter := pluginOuterBuilds
+	afterPluginRev := pluginRevBuilds
+
+	isolatedRevLabel = "pr-dirty"
+	a.markDirty()
+	tt.Frame()
+	if outerBuilds != baseBuilds+1 || nestedBuilds != baseBuilds+1 {
+		t.Fatalf("same-domain nested reactive should stay deduplicated: outer=%d nested=%d want=%d", outerBuilds, nestedBuilds, baseBuilds+1)
+	}
+	if !tt.HasText("pr-dirty") {
+		t.Fatalf("markDirty did not refresh rev nested inside pluginsSig: %v", tt.Texts())
+	}
+	if pluginOuterBuilds != afterPluginOuter || pluginRevBuilds <= afterPluginRev {
+		t.Fatalf("expected pluginsSig->rev to refresh inner rev without rebuilding outer pluginsSig: outer %d->%d inner %d->%d",
+			afterPluginOuter, pluginOuterBuilds, afterPluginRev, pluginRevBuilds)
+	}
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("unexpected untracked reads across reactiveOn boundaries: %v", u)
+	}
+}
+
+// TestBindWindowCtxMultiWindowAndDynamicRebuild 验证 bindWindowCtx 按上下文独立计数并保序：
+// 1. 副窗口（如设置窗/角色窗）打开与关闭不会劫持或清空仍存活主窗口的 postCtx；
+// 2. 主窗口内 DynamicOn 先建新子树、后清旧子树重建后，postCtx 仍保持有效；
+// 3. 所有窗口关闭后，postCtx 干净归零不泄漏。
+func TestBindWindowCtxMultiWindowAndDynamicRebuild(t *testing.T) {
+	a := previewApp(t)
+	var mainCtx, auxCtx *ui.Context
+	branch := ui.NewSignal(1)
+
+	ttMain := newTester(func() {
+		mainCtx = ui.Current()
+		ui.DynamicOn(branch.Get, func(int) {
+			a.reactiveOn((*appSignals).statusSig, func() {
+				ui.Text("main")
+			})
+		})
+	}, 400, 200)
+	ttMain.Frame()
+	if mainCtx == nil || a.sigs.postCtx.Load() != mainCtx {
+		t.Fatalf("postCtx after main mount = %p, want mainCtx %p", a.sigs.postCtx.Load(), mainCtx)
+	}
+
+	// 打开共用同一 owner 的副窗口（如设置窗/角色窗），不得劫持主窗口的 postCtx。
+	ttAux := newTester(func() {
+		auxCtx = ui.Current()
+		a.reactiveOn((*appSignals).settingsSig, func() {
+			ui.Text("settings")
+		})
+	}, 400, 200)
+	ttAux.Frame()
+	if auxCtx == nil || auxCtx == mainCtx {
+		t.Fatalf("expected distinct auxCtx, got main=%p aux=%p", mainCtx, auxCtx)
+	}
+	if got := a.sigs.postCtx.Load(); got != mainCtx {
+		t.Fatalf("aux window hijacked postCtx: got %p, want mainCtx %p", got, mainCtx)
+	}
+
+	// 关闭副窗口后，主窗口的 postCtx 必须完好保留，不得被清成 nil。
+	ttAux.Close()
+	if got := a.sigs.postCtx.Load(); got != mainCtx {
+		t.Fatalf("closing aux window cleared or changed postCtx: got %p, want mainCtx %p", got, mainCtx)
+	}
+
+	// 主窗口 DynamicOn 重建（先建新子树再清理旧子树）后，postCtx 仍须有效。
+	branch.Set(2)
+	ttMain.Frame()
+	if got := a.sigs.postCtx.Load(); got != mainCtx {
+		t.Fatalf("main DynamicOn remount lost postCtx: got %p, want mainCtx %p", got, mainCtx)
+	}
+
+	// 全部窗口关闭后，postCtx 应归零。
+	ttMain.Close()
+	if got := a.sigs.postCtx.Load(); got != nil {
+		t.Fatalf("postCtx leaked after all windows closed: got %p", got)
 	}
 }

@@ -13,6 +13,13 @@ import (
 // for it, and counting the changes.
 type changeSig = *reactive.Signal[int]
 
+// Tracking reports whether the current call is inside a tracking reactive
+// scope (Dynamic, Memo, Watch source, or dynamic style binding).
+// Posse: 供 appSignals.subsumedByActive 判断是否跨越了 Owner.Run 非跟踪边界（如 DynamicOn/Show/Popover）。
+func Tracking() bool {
+	return reactive.Tracking()
+}
+
 // readChanges reads the signal at *s, made first, in a binding, memo or
 // effect: elsewhere, as in a view's body, the getter is read once, as its
 // value now.

@@ -2935,16 +2935,7 @@ func (a *app) pluginDeviceChip(w *workspace) {
 		popSig.Set(next)
 	})
 	ui.Popover(b, popSig, func(_ ui.Element) {
-		ui.Dynamic(func() {
-			owner.sigs.deviceSig().Get()
-			if ui.InWindow() {
-				wc := ui.Current()
-				_ = currentTheme(wc)
-				_ = reduceMotion(wc)
-				_ = wc.Locale()
-			}
-			owner.sigs.inBuild++
-			defer func() { owner.sigs.inBuild-- }()
+		owner.reactiveOn((*appSignals).deviceSig, func() {
 			owner.pluginDevicesPopover(w)
 		})
 	})

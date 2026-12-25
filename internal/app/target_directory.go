@@ -415,14 +415,27 @@ func (d *targetDirectory) createFolder(m locales.Messages) {
 }
 
 func (a *app) targetDirectoryDialog() {
-	if a.sigs.inBuild > 0 {
+	sig := a.sigs.ensure()
+	if a.sigs.subsumedByActive(sig) {
 		a.targetDirectoryDialogBody()
 		return
 	}
+	// 不调用 bindWindowCtx，避免无窗口独立单测把内存桩 RPC 回调抢先通过 c.Post 消费掉 pending 队列。
 	ui.Dynamic(func() {
-		a.sigs.track()
+		sig.Get()
+		if ui.InWindow() {
+			c := ui.Current()
+			_ = currentTheme(c)
+			_ = reduceMotion(c)
+			_ = c.Locale()
+		}
+		prevSig := a.sigs.reactiveSig
+		a.sigs.reactiveSig = sig
 		a.sigs.inBuild++
-		defer func() { a.sigs.inBuild-- }()
+		defer func() {
+			a.sigs.inBuild--
+			a.sigs.reactiveSig = prevSig
+		}()
 		a.targetDirectoryDialogBody()
 	})
 }

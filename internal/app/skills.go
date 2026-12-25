@@ -942,9 +942,12 @@ func (a *app) pollSkillsPanel(w *workspace) {
 		}
 	}
 	if p.key != w.Path || p.agyDir != agyDir || !slices.Equal(p.agyDirs, agyDirs) {
+		if p.poll.cancel != nil {
+			p.poll.cancel()
+		}
 		*p = skillsPanelView{key: w.Path, agyDir: agyDir, agyDirs: agyDirs}
 	}
-	if !p.poll.due(skillsRefresh) {
+	if !p.poll.dueCallback(a.uiContext(), skillsRefresh, a.markFilesDirty) {
 		return
 	}
 	key := w.Path
