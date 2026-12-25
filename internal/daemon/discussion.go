@@ -313,8 +313,13 @@ func roundNote(taskID, execID string) string {
 }
 
 func (d *Daemon) blockRound(m store.Member, x store.Execution, reason string) {
-	if _, err := d.store.BlockExecution(x.ID, m.ID, reason); err != nil {
+	changed, err := d.store.BlockExecution(x.ID, m.ID, m.TaskID, reason)
+	if err != nil {
 		log.Printf("discussion %s: block %s: %v", x.Discussion, x.ID, err)
+		return
+	}
+	if !changed {
+		d.discKick()
 	}
 }
 

@@ -180,3 +180,176 @@ func TestAppendRoleMemoryRefusesOverwriteOnUnreadableOrOversizedFile(t *testing.
 		t.Fatalf("dedup append got %q, want %q", got2, "- 首条记忆")
 	}
 }
+
+func TestRoleDocGetAndDetailStrictRejectsInvalidFilesWithoutLegacyFallback(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+
+	saveBot := func(name string) store.Bot {
+		t.Helper()
+		b, err := d.store.SaveBot(store.Bot{
+			Name:       name,
+			Agent:      "claude",
+			Permission: store.BotPermReadOnly,
+		})
+		if err != nil {
+			t.Fatalf("SaveBot(%s): %v", name, err)
+		}
+		return b
+	}
+
+	writeLegacy := func(botID, soul, mem string) {
+		t.Helper()
+		legacyDir, ok := d.legacyRoleDirPath(botID)
+		if !ok {
+			t.Fatal("invalid legacy role dir")
+		}
+		if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if soul != "" {
+			if err := os.WriteFile(filepath.Join(legacyDir, "SOUL.md"), []byte(soul), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if mem != "" {
+			if err := os.WriteFile(filepath.Join(legacyDir, "MEMORY.md"), []byte(mem), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 1. 新路径 MEMORY.md / SOUL.md 超 16KiB：roleMemoryGet / roleSoulGet / roleDetail 必须报错且不回退旧目录；
+	//    同时提示词注入 roleMemorySection / roleSoulText 保持安全降级不崩溃。
+	oversized := saveBot("OversizedRole")
+	writeLegacy(oversized.ID, "legacy soul fallback", "- legacy mem fallback")
+	memPath, _ := d.roleMemoryPath(oversized.ID)
+	soulPath, _ := d.roleSoulPath(oversized.ID)
+	if err := os.MkdirAll(filepath.Dir(memPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("- 超限记忆条目\n", 1500)
+	if err := os.WriteFile(memPath, []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(soulPath, []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	memReq, _ := json.Marshal(roleMemoryParams{ID: oversized.ID})
+	if res, err := d.roleMemoryGet(ctx, memReq); err == nil {
+		t.Fatalf("roleMemoryGet should fail on oversized file, got %+v", res)
+	}
+	if res, err := d.roleSoulGet(ctx, memReq); err == nil {
+		t.Fatalf("roleSoulGet should fail on oversized file, got %+v", res)
+	}
+	detReq, _ := json.Marshal(map[string]string{"id": oversized.ID})
+	if res, err := d.roleDetail(ctx, detReq); err == nil {
+		t.Fatalf("roleDetail should fail on oversized role files, got %+v", res)
+	}
+	// 提示词注入保持降级安全，不 panic
+	_ = d.roleMemorySection(oversized.ID)
+	_ = d.roleSoulText(oversized.ID)
+
+	// 2. 新路径为符号链接：严防通过 symlink 读取外部文件或穿透到旧目录。
+	symlinked := saveBot("SymlinkRole")
+	writeLegacy(symlinked.ID, "legacy soul should not leak", "- legacy mem should not leak")
+	targetFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(targetFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symMemPath, _ := d.roleMemoryPath(symlinked.ID)
+	symSoulPath, _ := d.roleSoulPath(symlinked.ID)
+	if err := os.MkdirAll(filepath.Dir(symMemPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetFile, symMemPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetFile, symSoulPath); err != nil {
+		t.Fatal(err)
+	}
+	symReq, _ := json.Marshal(roleMemoryParams{ID: symlinked.ID})
+	if res, err := d.roleMemoryGet(ctx, symReq); err == nil {
+		t.Fatalf("roleMemoryGet should fail on symlink, got %+v", res)
+	}
+	if res, err := d.roleSoulGet(ctx, symReq); err == nil {
+		t.Fatalf("roleSoulGet should fail on symlink, got %+v", res)
+	}
+	symDetReq, _ := json.Marshal(map[string]string{"id": symlinked.ID})
+	if res, err := d.roleDetail(ctx, symDetReq); err == nil {
+		t.Fatalf("roleDetail should fail on symlink, got %+v", res)
+	}
+
+	// 3. 新路径不可读（chmod 0000）：必须明确报错且不静默返回空串或穿透旧目录。
+	if os.Geteuid() != 0 {
+		unreadable := saveBot("UnreadableRole")
+		writeLegacy(unreadable.ID, "legacy soul", "- legacy mem")
+		unMemPath, _ := d.roleMemoryPath(unreadable.ID)
+		unSoulPath, _ := d.roleSoulPath(unreadable.ID)
+		if err := os.MkdirAll(filepath.Dir(unMemPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(unMemPath, []byte("- private memory\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(unSoulPath, []byte("private soul\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(unMemPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(unSoulPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(unMemPath, 0o600)
+			_ = os.Chmod(unSoulPath, 0o600)
+		})
+
+		unReq, _ := json.Marshal(roleMemoryParams{ID: unreadable.ID})
+		if res, err := d.roleMemoryGet(ctx, unReq); err == nil {
+			t.Fatalf("roleMemoryGet should fail on unreadable file, got %+v", res)
+		}
+		if res, err := d.roleSoulGet(ctx, unReq); err == nil {
+			t.Fatalf("roleSoulGet should fail on unreadable file, got %+v", res)
+		}
+		unDetReq, _ := json.Marshal(map[string]string{"id": unreadable.ID})
+		if res, err := d.roleDetail(ctx, unDetReq); err == nil {
+			t.Fatalf("roleDetail should fail on unreadable file, got %+v", res)
+		}
+	}
+}
+
+func TestAppendRoleMemoryMultilineNormalizeAndDedup(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	roleID := "bot_multiline_dedup"
+
+	got1, _, err := d.appendRoleMemory(roleID, "规则一\n\n- 规则二\n* 规则三\n## 分组\n规则一")
+	if err != nil {
+		t.Fatalf("first multiline append: %v", err)
+	}
+	want1 := "- 规则一\n- 规则二\n* 规则三\n## 分组"
+	if got1 != want1 {
+		t.Fatalf("first append =\n%q\nwant:\n%q", got1, want1)
+	}
+
+	// 再次追加相同的多行文本，必须完全幂等去重
+	got2, _, err := d.appendRoleMemory(roleID, "规则一\n规则二\n* 规则三\n## 分组")
+	if err != nil {
+		t.Fatalf("second duplicate multiline append: %v", err)
+	}
+	if got2 != want1 {
+		t.Fatalf("duplicate multiline append was not deduped:\n%q\nwant:\n%q", got2, want1)
+	}
+
+	// 混合已存在行与新行，仅追加未出现的新行
+	got3, _, err := d.appendRoleMemory(roleID, "规则二\n规则四\n- 规则四")
+	if err != nil {
+		t.Fatalf("mixed multiline append: %v", err)
+	}
+	want3 := want1 + "\n- 规则四"
+	if got3 != want3 {
+		t.Fatalf("mixed multiline append =\n%q\nwant:\n%q", got3, want3)
+	}
+}

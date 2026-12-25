@@ -91,6 +91,8 @@ func (d *Daemon) stopActiveExecution(ctx context.Context, x store.Execution, opt
 					stopAt := time.Now()
 					prevRoundAt := s.lastRoundStart()
 					runGen := s.runGen
+					// 先记录软停代次再发送 0x1b，防止处于 150ms 提交窗口的 deliver 醒来后补发 \r。
+					s.noteSoftStop()
 					// 严格只发送 1 次 0x1b：Claude/Codex/Grok 连按多次 Esc 会弹出回退菜单或清空输入框草稿。
 					_ = s.Inject([]byte{0x1b})
 					s.resetDiscussionTurn()
@@ -127,8 +129,8 @@ func (d *Daemon) stopActiveExecution(ctx context.Context, x store.Execution, opt
 }
 
 // shouldSoftStopExecution 判断当前停止请求是否走单 Esc 软停：
-// 仅普通用户主动停止允许软停；当讨论存在其他轮次在途子任务（hasOtherOrigins）
-// 或目标成员为原生 claude / codex 且无待生效权限/配置轮换时，优先保留热 worker。
+// 仅普通用户主动停止且成员不存在待生效权限/配置轮换时允许软停；
+// 满足前提后，当讨论存在其他轮次在途子任务（hasOtherOrigins）或目标成员为原生 claude / codex 时，优先保留热 worker。
 func (d *Daemon) shouldSoftStopExecution(x store.Execution, mode stopExecMode) bool {
 	if mode != stopExecUser {
 		return false
@@ -136,17 +138,22 @@ func (d *Daemon) shouldSoftStopExecution(x store.Execution, mode stopExecMode) b
 	if x.State != store.ExecRunning && x.State != store.ExecWaiting {
 		return false
 	}
-	if x.Worker == "" || x.TaskID == "" {
+	if x.Worker == "" || x.TaskID == "" || d.store == nil || x.Member == "" {
 		return false
 	}
 	s := d.liveSession(x.Worker)
 	if s == nil || !s.Running() {
 		return false
 	}
+	// 安全边界优先于 hasOtherRunningOrigins：凡权限或配置待轮换，一律强制硬停销毁旧 worker。
+	m, merr := d.store.Member(x.Member)
+	if merr != nil || m.ApplyPending || (m.WorkerConfig != 0 && m.WorkerConfig != m.ConfigVersion) {
+		return false
+	}
 	if d.hasOtherRunningOrigins(x.Discussion, x.ID) {
 		return true
 	}
-	return d.isNativeSoftStopAgent(x, s)
+	return d.isNativeSoftStopAgent(x, m, s)
 }
 
 // hasOtherRunningOrigins 检查讨论中是否存在属于其他轮次的在途托管子任务（需保留主会话终端承接并行单子）。
@@ -167,17 +174,12 @@ func (d *Daemon) hasOtherRunningOrigins(discKey, execID string) bool {
 }
 
 // isNativeSoftStopAgent 判定目标成员是否属于允许软停的原生 claude / codex 会话。
-// 若成员存在 ApplyPending（例如权限收紧待轮换），禁止保留旧 worker，强制走硬停让新配置立即生效。
-func (d *Daemon) isNativeSoftStopAgent(x store.Execution, s *session) bool {
-	if d.store == nil || x.Discussion == "" || x.Member == "" {
+func (d *Daemon) isNativeSoftStopAgent(x store.Execution, m store.Member, s *session) bool {
+	if d.store == nil || x.Discussion == "" {
 		return false
 	}
 	disc, derr := d.store.Discussion(x.Discussion)
-	if derr != nil {
-		return false
-	}
-	m, merr := d.store.Member(x.Member)
-	if merr != nil || m.ApplyPending || !d.isNativeBotSession(disc, m) {
+	if derr != nil || !d.isNativeBotSession(disc, m) {
 		return false
 	}
 	ag := agent.NormalizeName(cmp.Or(m.Agent, x.Agent))

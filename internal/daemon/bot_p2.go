@@ -155,10 +155,10 @@ func normalizeRoleMemoryContent(raw string) string {
 	return normalizeRoleText(raw)
 }
 
-var errRoleFileTooLarge = errors.New("role memory is too long")
+var errRoleFileTooLarge = errors.New("role file is too long")
 
-// readBoundedRoleFileStrict 供 append 路径使用：文件不存在返回 exists=false；
-// 若文件存在但不可读、非普通文件或超过大小上限，明确返回错误，避免把原记忆当作空文件覆盖。
+// readBoundedRoleFileStrict 供编辑读取与 append 路径使用：文件不存在返回 exists=false；
+// 若文件存在但不可读、为符号链接/非普通文件或超过大小上限，明确返回错误，避免静默返回空串或穿透回退旧目录。
 func readBoundedRoleFileStrict(path string, maxBytes int64) (string, time.Time, bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -170,7 +170,7 @@ func readBoundedRoleFileStrict(path string, maxBytes int64) (string, time.Time, 
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return "", time.Time{}, true, errors.New("role file is not a regular file")
 	}
-	f, err := os.Open(path)
+	f, err := openRoleFileNoFollow(path)
 	if err != nil {
 		return "", time.Time{}, true, err
 	}
@@ -294,6 +294,15 @@ func (d *Daemon) readRoleMemory(roleID string) (string, time.Time, error) {
 	return d.readRoleMemoryLocked(roleID)
 }
 
+func (d *Daemon) readRoleMemoryStrict(roleID string) (string, time.Time, error) {
+	if d.cfg.Home == "" || !validRoleMemoryID(roleID) {
+		return "", time.Time{}, nil
+	}
+	d.roleFileMu.Lock()
+	defer d.roleFileMu.Unlock()
+	return d.readRoleMemoryWithReaderLocked(roleID, readBoundedRoleFileStrict)
+}
+
 func (d *Daemon) writeRoleMemoryLocked(roleID, content string) (string, time.Time, error) {
 	if len(content) > maxRoleMemoryBytes {
 		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
@@ -350,44 +359,72 @@ func (d *Daemon) appendRoleMemory(roleID, raw string) (string, time.Time, error)
 		}
 		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "read role memory: %v", err)
 	}
-	if !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "* ") && !strings.HasPrefix(note, "#") {
-		note = "- " + note
-	}
-	// 精确条目去重：已存在完全相同的非空行时幂等返回，避免重复复盘撑爆配额
+	// 按行切分逐行规范化并精确去重：既防止多行文本重复追加漏去重，也防止单次入参内含重复行。
+	existing := map[string]bool{}
 	if cur != "" {
-		existing := map[string]bool{}
 		for _, line := range strings.Split(cur, "\n") {
 			if t := strings.TrimSpace(line); t != "" {
 				existing[t] = true
 			}
 		}
-		if existing[strings.TrimSpace(note)] {
-			return cur, mod, nil
-		}
 	}
-	next := note
+	var added []string
+	for _, rawLine := range strings.Split(note, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") && !strings.HasPrefix(line, "#") {
+			line = "- " + line
+		}
+		if existing[line] {
+			continue
+		}
+		existing[line] = true
+		added = append(added, line)
+	}
+	if len(added) == 0 {
+		return cur, mod, nil
+	}
+	next := strings.Join(added, "\n")
 	if cur != "" {
-		next = cur + "\n" + note
+		next = cur + "\n" + next
 	}
 	return d.writeRoleMemoryLocked(roleID, next)
 }
 
-func (d *Daemon) readRoleSoul(roleID string) (string, time.Time, error) {
+func (d *Daemon) readRoleSoulWithReaderLocked(roleID string, reader func(string, int64) (string, time.Time, bool, error)) (string, time.Time, error) {
 	path, ok := d.roleSoulPath(roleID)
 	if !ok {
 		return "", time.Time{}, nil
 	}
-	d.roleFileMu.Lock()
-	defer d.roleFileMu.Unlock()
-	content, mod, exists, err := readBoundedRoleFile(path, maxRoleSoulBytes)
+	content, mod, exists, err := reader(path, maxRoleSoulBytes)
 	if err != nil || exists {
 		return content, mod, err
 	}
 	if legacyDir, ok := d.legacyRoleDirPath(roleID); ok {
-		content, mod, _, err = readBoundedRoleFile(filepath.Join(legacyDir, "SOUL.md"), maxRoleSoulBytes)
+		content, mod, _, err = reader(filepath.Join(legacyDir, "SOUL.md"), maxRoleSoulBytes)
 		return content, mod, err
 	}
-	return content, mod, err
+	return "", time.Time{}, nil
+}
+
+func (d *Daemon) readRoleSoul(roleID string) (string, time.Time, error) {
+	if d.cfg.Home == "" || !validRoleMemoryID(roleID) {
+		return "", time.Time{}, nil
+	}
+	d.roleFileMu.Lock()
+	defer d.roleFileMu.Unlock()
+	return d.readRoleSoulWithReaderLocked(roleID, readBoundedRoleFile)
+}
+
+func (d *Daemon) readRoleSoulStrict(roleID string) (string, time.Time, error) {
+	if d.cfg.Home == "" || !validRoleMemoryID(roleID) {
+		return "", time.Time{}, nil
+	}
+	d.roleFileMu.Lock()
+	defer d.roleFileMu.Unlock()
+	return d.readRoleSoulWithReaderLocked(roleID, readBoundedRoleFileStrict)
 }
 
 func (d *Daemon) writeRoleSoul(roleID, raw string) (string, time.Time, error) {
@@ -504,6 +541,9 @@ func (d *Daemon) roleDocGet(ctx context.Context, raw json.RawMessage, label stri
 	}
 	content, updatedAt, err := read(r.ID)
 	if err != nil {
+		if errors.Is(err, errRoleFileTooLarge) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "role %s is too long", label)
+		}
 		return nil, rpc.Errorf(rpc.CodeInternal, "read role %s: %v", label, err)
 	}
 	return roleMemoryResult{
@@ -515,7 +555,7 @@ func (d *Daemon) roleDocGet(ctx context.Context, raw json.RawMessage, label stri
 }
 
 func (d *Daemon) roleMemoryGet(ctx context.Context, raw json.RawMessage) (any, error) {
-	return d.roleDocGet(ctx, raw, "memory", d.readRoleMemory)
+	return d.roleDocGet(ctx, raw, "memory", d.readRoleMemoryStrict)
 }
 
 func (d *Daemon) roleMemorySet(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -558,7 +598,7 @@ func (d *Daemon) roleMemorySet(ctx context.Context, raw json.RawMessage) (any, e
 }
 
 func (d *Daemon) roleSoulGet(ctx context.Context, raw json.RawMessage) (any, error) {
-	return d.roleDocGet(ctx, raw, "soul", d.readRoleSoul)
+	return d.roleDocGet(ctx, raw, "soul", d.readRoleSoulStrict)
 }
 
 func (d *Daemon) roleSoulSet(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -701,12 +741,18 @@ func (d *Daemon) roleDetail(_ context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	soul, soulAt, err := d.readRoleSoul(r.ID)
+	soul, soulAt, err := d.readRoleSoulStrict(r.ID)
 	if err != nil {
+		if errors.Is(err, errRoleFileTooLarge) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "role soul is too long")
+		}
 		return nil, rpc.Errorf(rpc.CodeInternal, "read role soul: %v", err)
 	}
-	mem, memAt, err := d.readRoleMemory(r.ID)
+	mem, memAt, err := d.readRoleMemoryStrict(r.ID)
 	if err != nil {
+		if errors.Is(err, errRoleFileTooLarge) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
+		}
 		return nil, rpc.Errorf(rpc.CodeInternal, "read role memory: %v", err)
 	}
 	usage, err := d.collectRoleUsage(r.ID)

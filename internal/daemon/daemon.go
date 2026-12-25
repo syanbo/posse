@@ -158,6 +158,7 @@ type session struct {
 	lastBusyAt             time.Time // 最近一次进入 working/waiting 的时间，供讨论 worker 退回空闲时核对是否已在本轮开始工作
 	lastIdleAt             time.Time // 最近一次进入 idle 的时间（不依赖外部调用方是否填充 AgentState.At）
 	lastInterruptAt        time.Time // 最近一次在终端内键入 Esc / Ctrl+C 的时间，用于区分主动中断与未汇报停下
+	softStopGen            uint64    // 讨论软停单调代次：deliver 在 150ms 提交窗口内检测软停避免补发 \r
 	lastUserTypingAt       time.Time // 最近一次真实键盘打字输入的时间（排除鼠标、焦点、终端查询应答）
 	lastRoundAt            time.Time // 最近一次向该 worker 派发讨论轮次的内存单调时间，避免与 SQLite 毫秒截断竞态
 	lastStopReply          string    // 本轮 Stop hook 携带的最后一条助手回复（未按状态摘要二次截断，受 Grok 32KB 载荷上限约束）
@@ -227,6 +228,20 @@ func (s *session) lastInterrupt() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastInterruptAt
+}
+
+func (s *session) noteSoftStop() uint64 {
+	s.mu.Lock()
+	s.softStopGen++
+	gen := s.softStopGen
+	s.mu.Unlock()
+	return gen
+}
+
+func (s *session) softStopSeq() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.softStopGen
 }
 
 func (s *session) noteUserTyping(at time.Time) {

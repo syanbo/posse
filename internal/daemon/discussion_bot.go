@@ -227,7 +227,7 @@ func (d *Daemon) applyRoleToMember(m store.Member, role store.Bot) (out store.Me
 func (d *Daemon) commitMemberConfig(m, next store.Member) (out store.Member, pending bool, err error) {
 	runtimeChanged := next.Agent != m.Agent || next.Model != m.Model || next.Effort != m.Effort ||
 		next.Permission != m.Permission || next.WorkspaceID != m.WorkspaceID
-	if runtimeChanged || m.ApplyPending {
+	if runtimeChanged || m.ApplyPending || next.ApplyPending {
 		old, updated, aerr := d.store.UpdateMemberApplyNow(next)
 		if aerr == nil {
 			if old.Worker != "" {

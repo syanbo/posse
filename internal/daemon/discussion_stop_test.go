@@ -22,14 +22,36 @@ type recordingTerminal struct {
 	host.Terminal
 	mu       sync.Mutex
 	injected [][]byte
+	onInject func([]byte)
 }
 
 func (r *recordingTerminal) Inject(data []byte) error {
 	cp := append([]byte(nil), data...)
 	r.mu.Lock()
 	r.injected = append(r.injected, cp)
+	cb := r.onInject
 	r.mu.Unlock()
-	return r.Terminal.Inject(data)
+	err := r.Terminal.Inject(data)
+	if cb != nil {
+		cb(cp)
+	}
+	return err
+}
+
+func (r *recordingTerminal) setOnInject(fn func([]byte)) {
+	r.mu.Lock()
+	r.onInject = fn
+	r.mu.Unlock()
+}
+
+func (r *recordingTerminal) snapshotInjected() [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([][]byte, len(r.injected))
+	for i, b := range r.injected {
+		out[i] = append([]byte(nil), b...)
+	}
+	return out
 }
 
 func (r *recordingTerminal) escCount() int {
@@ -673,5 +695,312 @@ func TestUnifiedStopCascadeCancelOriginSubtasksFourClients(t *testing.T) {
 				t.Fatalf("%s: expected exactly 1 Esc byte on coordinator soft stop, got %d (raw=%x)", ep.name, esc, coordRT.allInjected())
 			}
 		})
+	}
+}
+
+// TestP03LarkGroupTightenApplyPendingAndHasOtherOriginsForceHardStop 回归 P0-3 两条安全逃逸路径：
+// 1. 飞书群收紧 EffectiveMaxPerm 时成员自身字段未变，仅设 nextM.ApplyPending=true 调 commitMemberConfig 必须真实落库，并在停止时强制硬停；
+// 2. 即使讨论存在前序轮次的后台在途子任务（hasOtherRunningOrigins），凡 ApplyPending 或 WorkerConfig != ConfigVersion 一律强制硬停销毁旧 worker。
+func TestP03LarkGroupTightenApplyPendingAndHasOtherOriginsForceHardStop(t *testing.T) {
+	t.Run("explicit_apply_pending_without_member_field_change_persists_and_hard_stops", func(t *testing.T) {
+		d, _, disc, member, getTerms := setupNativeStopHarness(t, "claude")
+
+		// 将成员配置为 skip 模拟开放群免审批运行态
+		cur, err := d.store.Member(member.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur.Permission = store.BotPermSkip
+		if _, _, err := d.commitMemberConfig(member, cur); err != nil {
+			t.Fatalf("set skip permission: %v", err)
+		}
+
+		r1 := postTo(t, d, disc, "skip round", member.ID, "")
+		x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+
+		// 模拟 lark_rpc.go:829：仅飞书群 EffectiveMaxPerm 收紧，成员自身字段未变，仅置 ApplyPending=true
+		runningM, err := d.store.Member(member.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextM := runningM
+		nextM.ApplyPending = true
+		outM, pending, err := d.commitMemberConfig(runningM, nextM)
+		if err != nil {
+			t.Fatalf("commitMemberConfig: %v", err)
+		}
+		if !pending || !outM.ApplyPending {
+			t.Fatalf("expected ApplyPending=true persisted, got pending=%v member=%+v", pending, outM)
+		}
+		reloaded, err := d.store.Member(member.ID)
+		if err != nil || !reloaded.ApplyPending {
+			t.Fatalf("expected ApplyPending=true in store, got %+v err=%v", reloaded, err)
+		}
+
+		if _, err := d.discStop(context.Background(), mustJSON(map[string]any{"execution": x1.ID})); err != nil {
+			t.Fatalf("discStop: %v", err)
+		}
+		if esc := getTerms()[0].escCount(); esc != 0 {
+			t.Fatalf("tightened ApplyPending worker must hard-stop without Esc, got %d Esc bytes", esc)
+		}
+		if curSess := d.liveSession(x1.Worker); curSess != nil && curSess.Running() {
+			t.Fatal("tightened ApplyPending skip worker must be destroyed on stop")
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, d *Daemon, memberID string)
+	}{
+		{
+			name: "apply_pending_overrides_has_other_running_origins",
+			setup: func(t *testing.T, d *Daemon, memberID string) {
+				t.Helper()
+				curM, err := d.store.Member(memberID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nextM := curM
+				nextM.ApplyPending = true
+				if out, pending, err := d.commitMemberConfig(curM, nextM); err != nil || !pending || !out.ApplyPending {
+					t.Fatalf("commitMemberConfig ApplyPending: out=%+v pending=%v err=%v", out, pending, err)
+				}
+			},
+		},
+		{
+			name: "worker_config_drift_overrides_has_other_running_origins",
+			setup: func(t *testing.T, d *Daemon, memberID string) {
+				t.Helper()
+				curM, err := d.store.Member(memberID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// 通过 UpdateMember（applyPending=false）修改权限，仅推进 ConfigVersion 而不置 ApplyPending
+				nextM := curM
+				nextM.Permission = store.BotPermReadOnly
+				updated, err := d.store.UpdateMember(nextM)
+				if err != nil {
+					t.Fatalf("UpdateMember: %v", err)
+				}
+				if updated.ApplyPending || updated.WorkerConfig == 0 || updated.WorkerConfig == updated.ConfigVersion {
+					t.Fatalf("expected WorkerConfig != ConfigVersion with ApplyPending=false, got %+v", updated)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, w := newTestDaemon(t)
+			d.disc.settle = 0
+
+			coordBot, err := d.store.SaveBot(store.Bot{
+				Name: "主控", Agent: "claude", Permission: store.BotPermSkip, DefaultWorkspaceID: w.ID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			roBot, err := d.store.SaveBot(store.Bot{
+				Name: "只读助手", Agent: "antigravity", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+			member := openRaw.(map[string]any)["member"].(store.Member)
+
+			var coordRT *recordingTerminal
+			d.disc.launch = func(ws store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+				s, err := d.launchTerminalLocked(ws, []string{"/bin/cat"}, name, 80, 24, store.Terminal{Cwd: ws.Path, BotID: coordBot.ID}, env...)
+				if err != nil {
+					return nil, err
+				}
+				coordRT = &recordingTerminal{Terminal: s.Terminal}
+				s.Terminal = coordRT
+				s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+				return s, nil
+			}
+			fakeBin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(fakeBin, "agy"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
+
+			// 第 1 轮派出后台子任务 tOther 并汇报结束
+			r1 := postTo(t, d, disc, "查单 1", member.ID, "")
+			x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+			resOther, err := d.taskStartRun(context.Background(), taskStartParams{
+				Caller: x1.Worker, Dispatch: true, Role: roBot.Name, Title: "前序子任务", Spec: "保持运行",
+			})
+			if err != nil {
+				t.Fatalf("dispatch tOther: %v", err)
+			}
+			tOtherID := resOther.(taskInfo).ID
+			tOtherWorker := resOther.(taskInfo).Worker
+			t.Cleanup(func() { d.destroyTerminal(tOtherWorker, 100*time.Millisecond) })
+
+			readAll(t, d, x1)
+			if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+				"task": x1.TaskID, "caller": x1.Worker, "execution": x1.ID, "body": "已派单",
+			})); err != nil {
+				t.Fatalf("finish round 1: %v", err)
+			}
+			d.setAgent(d.liveSession(x1.Worker), host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+
+			// 第 2 轮在原 skip 主终端上运行，此时存在前序后台子任务（hasOtherRunningOrigins=true）
+			r2 := postTo(t, d, disc, "查单 2", member.ID, "")
+			x2 := waitExec(t, d, r2.Execution.ID, store.ExecRunning)
+			d.setAgent(d.liveSession(x2.Worker), host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+			coordRT.resetRecorded()
+
+			tc.setup(t, d, member.ID)
+
+			if _, err := d.discStop(context.Background(), mustJSON(map[string]any{"execution": x2.ID})); err != nil {
+				t.Fatalf("discStop: %v", err)
+			}
+			if esc := coordRT.escCount(); esc != 0 {
+				t.Fatalf("must hard-stop without Esc despite hasOtherRunningOrigins, got %d Esc bytes", esc)
+			}
+			if cur := d.liveSession(x2.Worker); cur != nil && cur.Running() {
+				t.Fatal("old skip coordinator worker must be destroyed despite hasOtherRunningOrigins")
+			}
+			// 前序后台子任务仍保持运行，不因主终端硬停受影响
+			if tOther, err := d.store.Task(tOtherID); err != nil || tOther.Status != store.TaskRunning {
+				t.Fatalf("other-round subtask should keep running, got %+v err=%v", tOther, err)
+			}
+		})
+	}
+}
+
+// TestDeliverSkipsCarriageReturnAfterSoftStopDuringSubmitDelay 验证 P1-5：
+// deliver 注入文本后在 150ms 提交窗口内收到单 Esc 软停，醒来复核后绝不再补发 \r 提交已停轮次草稿。
+func TestDeliverSkipsCarriageReturnAfterSoftStopDuringSubmitDelay(t *testing.T) {
+	d, _, disc, member, getTerms := setupNativeStopHarness(t, "claude")
+
+	// 第 1 轮跑通后进入空闲，为第 2 轮复用热 worker 做准备
+	r1 := postTo(t, d, disc, "round 1", member.ID, "")
+	x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+	s1 := d.liveSession(x1.Worker)
+	rt := getTerms()[0]
+	readAll(t, d, x1)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": x1.TaskID, "caller": x1.Worker, "execution": x1.ID, "body": "done 1",
+	})); err != nil {
+		t.Fatalf("finish round 1: %v", err)
+	}
+	d.setAgent(s1, host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	rt.resetRecorded()
+
+	// 先在空闲会话上手动构造第 2 轮 Claim + native_prompt，确保由本测试精确驱动 deliver 与 150ms 窗口内软停。
+	r2 := postTo(t, d, disc, "draft that gets soft stopped", member.ID, "")
+	x2 := waitExec(t, d, r2.Execution.ID, store.ExecRunning)
+	// 等 continueRound 触发的初始 deliver 完成，再模拟新一轮未投递消息并精确拦截 payload 注入瞬间。
+	waitFor(t, "initial round 2 delivery settled", func() bool {
+		return bytes.Contains(rt.allInjected(), []byte("\r"))
+	})
+	rt.resetRecorded()
+
+	// 写入一条新的未提醒 native_prompt（模拟刚投递进输入框的本轮文本），并把终端标记为 idle 触发 deliver。
+	d.setAgent(s1, host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	if err := d.store.AddMessage(store.Message{
+		ID:        store.NewID("m_"),
+		TaskID:    x2.TaskID,
+		Kind:      store.MsgKindNativePrompt,
+		Body:      "second draft to cancel",
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("AddMessage: %v", err)
+	}
+
+	payloadSent := make(chan struct{}, 1)
+	rt.setOnInject(func(b []byte) {
+		if bytes.Contains(b, []byte("second draft to cancel")) {
+			select {
+			case payloadSent <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	deliverDone := make(chan struct{})
+	go func() {
+		defer close(deliverDone)
+		d.deliver(s1.ID)
+	}()
+
+	select {
+	case <-payloadSent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for deliver to inject payload")
+	}
+
+	// 在 150ms 睡眠窗口内执行软停
+	if _, err := d.discStop(context.Background(), mustJSON(map[string]any{"execution": x2.ID})); err != nil {
+		t.Fatalf("discStop during deliver delay: %v", err)
+	}
+
+	select {
+	case <-deliverDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deliver did not finish")
+	}
+
+	var sawPayload, sawEsc, sawCR bool
+	for _, chunk := range rt.snapshotInjected() {
+		if bytes.Contains(chunk, []byte("second draft to cancel")) {
+			sawPayload = true
+		}
+		if bytes.Equal(chunk, []byte{0x1b}) {
+			sawEsc = true
+		}
+		if bytes.Equal(chunk, []byte("\r")) {
+			sawCR = true
+		}
+	}
+	if !sawPayload || !sawEsc {
+		t.Fatalf("expected payload and single Esc, got chunks=%q", rt.snapshotInjected())
+	}
+	if sawCR {
+		t.Fatalf("deliver must NOT inject \\r after soft stop during submit delay, chunks=%q", rt.snapshotInjected())
+	}
+}
+
+// TestBlockRoundCASSkipsBlockingOnStaleMemberSnapshot 验证 P1-5 daemon 层配合：
+// 当并发硬停已解绑成员 task_id，持旧快照调 blockRound 不会把排队轮次误标为 blocked，而是触发 discKick 继续派发。
+func TestBlockRoundCASSkipsBlockingOnStaleMemberSnapshot(t *testing.T) {
+	d, _, disc, member, _ := setupNativeStopHarness(t, "claude")
+
+	r1 := postTo(t, d, disc, "round 1", member.ID, "")
+	x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+	staleM, err := d.store.Member(member.ID)
+	if err != nil || staleM.TaskID == "" {
+		t.Fatalf("expected bound member, got %+v err=%v", staleM, err)
+	}
+
+	// 排入第 2 轮，但先暂停派发避免自动跑掉，然后用 EndTask 硬停清空 disc_members.task_id
+	r2 := postTo(t, d, disc, "round 2", member.ID, "")
+	if ok, err := d.store.EndTask(x1.TaskID, store.TaskStopped, nil, store.ExecStopped, "hard stopped", false, time.Now()); err != nil || !ok {
+		t.Fatalf("EndTask: ok=%v err=%v", ok, err)
+	}
+	d.destroyTerminal(x1.Worker, 100*time.Millisecond)
+
+	// 持旧快照 staleM（含过期 TaskID）调用 blockRound：CAS 必须拒绝标 blocked，并唤醒 discKick
+	d.blockRound(staleM, *r2.Execution, "worker is no longer running")
+
+	gotX2, err := d.store.Execution(r2.Execution.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotX2.State == store.ExecBlocked {
+		t.Fatalf("queued execution must not be marked blocked by stale member snapshot: %+v", gotX2)
+	}
+	gotM, err := d.store.Member(member.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotM.Paused != "" {
+		t.Fatalf("member must not be paused by stale blockRound: %+v", gotM)
 	}
 }

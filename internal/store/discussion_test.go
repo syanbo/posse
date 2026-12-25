@@ -338,7 +338,7 @@ func TestArchiveBlockedByWaitingAndBlocked(t *testing.T) {
 	s.EndTask("k_1", TaskExited, nil, ExecInterrupted, "worker exited", true, time.Now())
 	_, x2 := post(t, s, d, "next", m.ID, "")
 	s.SetMemberPaused(m.ID, "")
-	if ok, _ := s.BlockExecution(x2.ID, m.ID, "worker gone"); !ok {
+	if ok, _ := s.BlockExecution(x2.ID, m.ID, "k_1", "worker gone"); !ok {
 		t.Fatal("block")
 	}
 	if err := s.SetArchived(d.Key, true, time.Now()); !errors.Is(err, ErrBusyDiscuss) {
@@ -1033,5 +1033,90 @@ func TestFinishExecutionInterleavedQuoteAndGateRetry(t *testing.T) {
 	}
 	if r2.Quote != m1.ID {
 		t.Fatalf("interleaved reply Quote = %q, want %q", r2.Quote, m1.ID)
+	}
+}
+
+func TestBlockExecutionTaskIDCAS(t *testing.T) {
+	s := openTestStore(t)
+	d, m := newDiscussion(t, s)
+	_, x1 := post(t, s, d, "round 1", m.ID, "")
+	startRound(t, s, x1, "k_1", "t_1")
+	_, x2 := post(t, s, d, "round 2", m.ID, "")
+
+	// 硬停结束并解绑后，disc_members.task_id 已清空；持旧 task_id 调 BlockExecution 必须被写事务内 CAS 拒绝。
+	if ok, err := s.EndTask("k_1", TaskStopped, nil, ExecStopped, "stopped by user", false, time.Now()); err != nil || !ok {
+		t.Fatalf("EndTask: ok=%v err=%v", ok, err)
+	}
+	if ok, err := s.BlockExecution(x2.ID, m.ID, "k_1", "worker is no longer running"); err != nil || ok {
+		t.Fatalf("BlockExecution with stale task_id = (%v, %v), want (false, nil)", ok, err)
+	}
+	gotX2, err := s.Execution(x2.ID)
+	if err != nil || gotX2.State != ExecQueued {
+		t.Fatalf("x2 should stay queued after CAS rejection, got %+v err=%v", gotX2, err)
+	}
+	gotM, err := s.Member(m.ID)
+	if err != nil || gotM.Paused != "" {
+		t.Fatalf("member should not be paused after CAS rejection, got %+v err=%v", gotM, err)
+	}
+
+	// 新一轮绑定 k_2 并意外中断后，旧 expectedTaskID="k_1" 依然失败，匹配的 "k_2" 才允许标 blocked。
+	startRound(t, s, x2, "k_2", "t_2")
+	_, x3 := post(t, s, d, "round 3", m.ID, "")
+	if ok, err := s.EndTask("k_2", TaskExited, nil, ExecInterrupted, "worker exited", true, time.Now()); err != nil || !ok {
+		t.Fatalf("EndTask k_2: ok=%v err=%v", ok, err)
+	}
+	if err := s.SetMemberPaused(m.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.BlockExecution(x3.ID, m.ID, "k_1", "worker gone"); err != nil || ok {
+		t.Fatalf("BlockExecution with mismatched task_id = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := s.BlockExecution(x3.ID, m.ID, "k_2", "worker gone"); err != nil || !ok {
+		t.Fatalf("BlockExecution with matching task_id = (%v, %v), want (true, nil)", ok, err)
+	}
+	gotX3, err := s.Execution(x3.ID)
+	if err != nil || gotX3.State != ExecBlocked {
+		t.Fatalf("x3 should be blocked after matching CAS, got %+v err=%v", gotX3, err)
+	}
+	gotM, err = s.Member(m.ID)
+	if err != nil || gotM.Paused != "worker gone" {
+		t.Fatalf("member should be paused after matching CAS, got %+v err=%v", gotM, err)
+	}
+}
+
+func TestUpdateMemberWithPendingExplicitFlag(t *testing.T) {
+	s := openTestStore(t)
+	d, m := newDiscussion(t, s)
+	_, x := post(t, s, d, "run", m.ID, "")
+	startRound(t, s, x, "k_1", "t_1")
+
+	cur, err := s.Member(m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// UpdateMember（applyPending=false）不因入参 ApplyPending=true 误置 apply_pending。
+	nextNoPending := cur
+	nextNoPending.ApplyPending = true
+	gotNoPending, err := s.UpdateMember(nextNoPending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotNoPending.ApplyPending {
+		t.Fatalf("UpdateMember should not set apply_pending when applyPending=false: %+v", gotNoPending)
+	}
+
+	// 飞书群收紧权限上限时成员自身字段不变，但显式传入 next.ApplyPending=true 且 applyPending=true，必须真实落库。
+	nextPending := gotNoPending
+	nextPending.ApplyPending = true
+	gotPending, err := s.UpdateMemberWithPending(nextPending, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotPending.ApplyPending {
+		t.Fatalf("UpdateMemberWithPending must persist explicit ApplyPending=true: %+v", gotPending)
+	}
+	reloaded, err := s.Member(m.ID)
+	if err != nil || !reloaded.ApplyPending {
+		t.Fatalf("reloaded member lost ApplyPending=true: %+v err=%v", reloaded, err)
 	}
 }

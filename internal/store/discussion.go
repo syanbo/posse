@@ -1281,7 +1281,7 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 			version++
 		}
 		pending := old.ApplyPending
-		if applyPending && (configChanged || (old.Worker != "" && version != old.WorkerConfig)) {
+		if applyPending && (m.ApplyPending || configChanged || (old.Worker != "" && version != old.WorkerConfig)) {
 			pending = true
 		}
 		rev, err := bump(tx, old.Discussion)
@@ -2462,9 +2462,17 @@ func (s *Store) ReleaseHold(id string) (bool, error) {
 }
 
 // BlockExecution 上一轮的 worker 已不在：标成受阻，暂停成员队列，等用户「重新启动并继续」。
-func (s *Store) BlockExecution(id, memberID, reason string) (bool, error) {
+// 写事务内通过 expectedTaskID 做 CAS，防止并发硬停或解绑已清空/更换 disc_members.task_id 时误把排队轮次标成 blocked。
+func (s *Store) BlockExecution(id, memberID, expectedTaskID, reason string) (bool, error) {
 	changed := false
 	err := s.withTx(func(tx *sql.Tx) error {
+		var curTaskID string
+		if err := tx.QueryRow(`SELECT task_id FROM disc_members WHERE id=?`, memberID).Scan(&curTaskID); err != nil {
+			return err
+		}
+		if curTaskID != expectedTaskID {
+			return ErrConflict
+		}
 		x, err := scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, id))
 		if err != nil {
 			return err

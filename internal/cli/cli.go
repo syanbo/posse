@@ -196,7 +196,7 @@ func init() {
 		{"discussion search", "Search one discussion's messages", "<discussion> <query>", cmdDiscussionSearch},
 		{"discussion key", "Mark a key message (--off to unmark)", "<message> [--off]", cmdDiscussionKey},
 		{"discussion cancel", "Cancel a request that has not started", "<execution>", discExecCmd("discussion.cancel", "cancel")},
-		{"discussion stop", "Stop a running request (closes that member's worker)", "<execution>", discExecCmd("discussion.stop", "stop")},
+		{"discussion stop", "Stop a running request (soft-stops compatible warm workers; closes the worker otherwise)", "<execution>", discExecCmd("discussion.stop", "stop")},
 		{"discussion interrupt", "Interrupt a member's active request so a queued execution can run", "<execution> [--prev X]", cmdDiscussionInterrupt},
 		{"discussion reorder", "Reorder queued executions for a discussion member", "<discussion> [--member M] <execution>...", cmdDiscussionReorder},
 		{"discussion trace", "Show tool/execution trace summary for a local discussion execution", "<execution>", cmdDiscussionTrace},

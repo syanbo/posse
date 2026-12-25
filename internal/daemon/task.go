@@ -1392,6 +1392,16 @@ func (d *Daemon) workerGone(terminalID, reason string) {
 	}
 }
 
+// deliverSubmitDelay 是注入文本与发送回车之间的间隔，避免 TUI 将两者并作同一粘贴块而不提交。
+const deliverSubmitDelay = 150 * time.Millisecond
+
+type nudgeBatch struct {
+	text          string
+	ids           []string
+	isNative      bool
+	workerTaskIDs []string
+}
+
 // deliver 在终端里的 agent 空闲时输入一行提醒，告诉它有未读的任务消息。hook 已经交过的不再输入。
 // agent 正在工作时什么也不做，等它空闲（hooks 或标题报告 idle）时会再调用。
 func (d *Daemon) deliver(terminalID string) {
@@ -1414,41 +1424,82 @@ func (d *Daemon) deliver(terminalID string) {
 		time.AfterFunc(wait, func() { d.deliver(terminalID) })
 		return
 	}
+	runGen := s.runGen
+	prevInterrupt := s.lastInterrupt()
+	prevSoftStop := s.softStopSeq()
 	// 取提醒和记已提醒在锁里，hook 就不会再交同一条；打字在锁外，免得别的终端的 hook 跟着等
-	text, ids, isNative := d.takeNudgeFor(terminalID, false, nativeScreenReady)
-	if text == "" {
+	batch := d.takeNudgeBatch(terminalID, false, nativeScreenReady)
+	if batch.text == "" {
 		return
 	}
-	payload := []byte(text)
-	if isNative {
-		payload = pasteNativeText(text, s.BracketedPaste())
+	if !d.canSubmitDeliveredNudge(terminalID, s, runGen, prevInterrupt, prevSoftStop, batch.workerTaskIDs) {
+		return
+	}
+	payload := []byte(batch.text)
+	if batch.isNative {
+		payload = pasteNativeText(batch.text, s.BracketedPaste())
 	}
 	if err := s.Inject(payload); err != nil {
-		d.store.UnmarkNudged(ids)
+		d.store.UnmarkNudged(batch.ids)
 		return
 	}
 	// 和 terminal send 一样：回车与文本分开到达，TUI 才会当作提交；
+	// 睡眠后必须复核终端、软停/中断标记与目标任务仍为 running，防止软停保活场景把已停轮次草稿重新提交。
+	time.Sleep(deliverSubmitDelay)
+	if !d.canSubmitDeliveredNudge(terminalID, s, runGen, prevInterrupt, prevSoftStop, batch.workerTaskIDs) {
+		return
+	}
 	// 在发送回车之前先置位 oscTurn（失败时回滚），避免多核下子进程先发出 OSC 7501 working 被误当冷启动吞掉。
-	time.Sleep(150 * time.Millisecond)
 	prevTurn := s.markOSCTurnBegun()
 	if err := s.Inject([]byte("\r")); err != nil {
 		s.restoreOSCTurn(prevTurn)
-		d.store.UnmarkNudged(ids)
+		d.store.UnmarkNudged(batch.ids)
 		return
 	}
 }
 
+func (d *Daemon) canSubmitDeliveredNudge(terminalID string, s *session, runGen int64, prevInterrupt time.Time, prevSoftStop uint64, workerTaskIDs []string) bool {
+	if d.stopping.Load() || d.handoff.active() {
+		return false
+	}
+	cur := d.liveSession(terminalID)
+	if cur == nil || cur != s || !cur.Running() || cur.runGen != runGen {
+		return false
+	}
+	if cur.softStopSeq() != prevSoftStop || !cur.lastInterrupt().Equal(prevInterrupt) {
+		return false
+	}
+	if d.store != nil {
+		for _, taskID := range workerTaskIDs {
+			t, err := d.store.Task(taskID)
+			if err != nil || t.Status != store.TaskRunning {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // nudgeText 是给这个终端里的 agent 的一行提醒和它涵盖的消息；没有未提醒过的消息时为空。调用方持有 nudgeMu。
 func (d *Daemon) nudgeText(terminalID string) (text string, ids []string) {
-	text, ids, _ = d.nudgeTextFor(terminalID, false, false)
-	return text, ids
+	b := d.nudgeBatchFor(terminalID, false, false)
+	return b.text, b.ids
 }
 
 // nudgeTextFor 与 nudgeText 相同；viaHook 为 true 时跳过原生机器人会话的用户直接输入
 // （native_prompt 只通过 PTY 键盘注入，不走 Stop/PostToolUse hook 回包）；
 // nativeOnly 为 true 时仅取原生用户提示（供 --resume 屏幕就绪兜底投递）。
 func (d *Daemon) nudgeTextFor(terminalID string, viaHook, nativeOnly bool) (text string, ids []string, isNative bool) {
-	var notes []string
+	b := d.nudgeBatchFor(terminalID, viaHook, nativeOnly)
+	return b.text, b.ids, b.isNative
+}
+
+func (d *Daemon) nudgeBatchFor(terminalID string, viaHook, nativeOnly bool) nudgeBatch {
+	var (
+		notes []string
+		ids   []string
+		text  string
+	)
 	if !nativeOnly {
 		msgs, _ := d.store.Inbox(store.Inbox{Coordinator: &terminalID, Unread: true, Unnudged: true})
 		for _, m := range msgs {
@@ -1478,63 +1529,85 @@ func (d *Daemon) nudgeTextFor(terminalID string, viaHook, nativeOnly bool) (text
 			notes = append(notes[:3], fmt.Sprintf("%d more", len(notes)-3))
 		}
 		text = "Posse: " + strings.Join(notes, ", ") + ". Run `posse task inbox` to read."
-	} else {
-		ts, _ := d.store.Tasks(store.TaskFilter{Worker: terminalID, Running: true})
-		var nativeParts []string
-		var nativeIDs []string
-		for _, t := range ts {
-			msgs, _ := d.store.Inbox(store.Inbox{TaskID: t.ID, Unread: true, Unnudged: true})
-			if len(msgs) == 0 {
+		return nudgeBatch{text: text, ids: ids}
+	}
+	ts, _ := d.store.Tasks(store.TaskFilter{Worker: terminalID, Running: true})
+	var (
+		nativeParts    []string
+		nativeIDs      []string
+		nativeTaskIDs  []string
+		regularTaskIDs []string
+	)
+	for _, t := range ts {
+		msgs, _ := d.store.Inbox(store.Inbox{TaskID: t.ID, Unread: true, Unnudged: true})
+		if len(msgs) == 0 {
+			continue
+		}
+		var (
+			regularIDs  []string
+			hasNativeIn bool
+		)
+		for _, m := range msgs {
+			if m.Kind == store.MsgKindNativePrompt {
+				if !viaHook && strings.TrimSpace(m.Body) != "" {
+					nativeParts = append(nativeParts, strings.TrimSpace(m.Body))
+					nativeIDs = append(nativeIDs, m.ID)
+					hasNativeIn = true
+				}
 				continue
 			}
-			var regularIDs []string
-			for _, m := range msgs {
-				if m.Kind == store.MsgKindNativePrompt {
-					if !viaHook && strings.TrimSpace(m.Body) != "" {
-						nativeParts = append(nativeParts, strings.TrimSpace(m.Body))
-						nativeIDs = append(nativeIDs, m.ID)
-					}
-					continue
-				}
-				if !nativeOnly {
-					regularIDs = append(regularIDs, m.ID)
-				}
-			}
-			if len(regularIDs) == 0 {
-				continue
-			}
-			ids = append(ids, regularIDs...)
-			text = fmt.Sprintf("Posse: your coordinator sent a message for task %s. Run `posse task check %s`.", t.ID, t.ID)
-			if t.DiscussionID != "" {
-				// 讨论任务的 check 要带当前轮次；没有进行中的轮次时让它去领取，不给会被拒的命令
-				text = fmt.Sprintf("Posse: discussion message for task %s. Run `posse discussion pending %s`.", t.ID, t.ID)
-				if x, err := d.store.ActiveExecutionForTask(t.ID); err == nil {
-					text = fmt.Sprintf("Posse: discussion message for task %s, execution %s. Run `posse task check %s --execution %s`.", t.ID, x.ID, t.ID, x.ID)
-				}
+			if !nativeOnly {
+				regularIDs = append(regularIDs, m.ID)
 			}
 		}
-		if text == "" && len(nativeParts) > 0 {
-			return strings.Join(nativeParts, "\n\n"), nativeIDs, true
+		if hasNativeIn {
+			nativeTaskIDs = append(nativeTaskIDs, t.ID)
+		}
+		if len(regularIDs) == 0 {
+			continue
+		}
+		ids = append(ids, regularIDs...)
+		regularTaskIDs = append(regularTaskIDs, t.ID)
+		text = fmt.Sprintf("Posse: your coordinator sent a message for task %s. Run `posse task check %s`.", t.ID, t.ID)
+		if t.DiscussionID != "" {
+			// 讨论任务的 check 要带当前轮次；没有进行中的轮次时让它去领取，不给会被拒的命令
+			text = fmt.Sprintf("Posse: discussion message for task %s. Run `posse discussion pending %s`.", t.ID, t.ID)
+			if x, err := d.store.ActiveExecutionForTask(t.ID); err == nil {
+				text = fmt.Sprintf("Posse: discussion message for task %s, execution %s. Run `posse task check %s --execution %s`.", t.ID, x.ID, t.ID, x.ID)
+			}
 		}
 	}
-	return text, ids, false
+	if text == "" && len(nativeParts) > 0 {
+		return nudgeBatch{
+			text:          strings.Join(nativeParts, "\n\n"),
+			ids:           nativeIDs,
+			isNative:      true,
+			workerTaskIDs: nativeTaskIDs,
+		}
+	}
+	return nudgeBatch{text: text, ids: ids, workerTaskIDs: regularTaskIDs}
 }
 
 // takeNudge 取走给这个终端的提醒并记为已提醒，返回它涵盖的消息（供 hook 调用，自动跳过 native_prompt）。
 func (d *Daemon) takeNudge(terminalID string) (string, []string) {
-	text, ids, _ := d.takeNudgeFor(terminalID, true, false)
-	return text, ids
+	b := d.takeNudgeBatch(terminalID, true, false)
+	return b.text, b.ids
 }
 
 // takeNudgeFor 取走给这个终端的提醒并记为已提醒，并标明是否原生用户提示。
 func (d *Daemon) takeNudgeFor(terminalID string, viaHook, nativeOnly bool) (string, []string, bool) {
+	b := d.takeNudgeBatch(terminalID, viaHook, nativeOnly)
+	return b.text, b.ids, b.isNative
+}
+
+func (d *Daemon) takeNudgeBatch(terminalID string, viaHook, nativeOnly bool) nudgeBatch {
 	d.nudgeMu.Lock()
 	defer d.nudgeMu.Unlock()
-	text, ids, isNative := d.nudgeTextFor(terminalID, viaHook, nativeOnly)
-	if text != "" {
-		d.store.MarkNudged(ids, time.Now())
+	b := d.nudgeBatchFor(terminalID, viaHook, nativeOnly)
+	if b.text != "" {
+		d.store.MarkNudged(b.ids, time.Now())
 	}
-	return text, ids, isNative
+	return b
 }
 
 // stopDeliveryGrace 是本轮结束时交了提醒后，等 agent 接着做（发出下一个 hook 事件）的时间。测试里改短。
