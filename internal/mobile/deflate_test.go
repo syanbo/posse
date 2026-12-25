@@ -231,7 +231,9 @@ func buildDeflateGoldenFile() (deflateGoldenFile, error) {
 	tampered := sealDesktop(100, kindText, []byte(`{"id":"rpc-tamper","ok":true}`))
 	tampered[0] = kindText | kindFlagDeflate
 
-	// 拒收向量 2：corrupt_deflate_payload（合法 AEAD 0x80 帧，内部为非法 RFC 1951 保留块类型 BTYPE=11）
+	// 拒收向量 2：corrupt_deflate_payload（合法 AEAD 0x80 帧，内部为非法 RFC 1951 保留块类型 BTYPE=11）。
+	// 注：Dart dart:io 的 ZLibInflateFilter / RawZLibFilter 在 EOF 时不暴露 Z_STREAM_END，仅对 Z_DATA_ERROR 抛错；
+	// 传输截断完整性由外层 XSalsa20-Poly1305 AEAD 与服务端 w.Close() 保证，故此处测试双端必拒的非法块类型。
 	corruptDeflate := []byte{0x07, 0x00, 0x00, 0x00}
 	corruptFrame := sealDesktop(101, kindText|kindFlagDeflate, corruptDeflate)
 
@@ -1097,3 +1099,89 @@ func (w *captureWire) Write(_ context.Context, _ websocket.MessageType, p []byte
 }
 
 func (w *captureWire) Close(websocket.StatusCode, string) error { return nil }
+
+// 校验明文上界 deflateMaxPlainBytes（8 MiB）：恰好 8 MiB 允许压缩，8 MiB + 1 B 跳过压缩直通，避免触发手机防炸弹断连。
+func TestDeflatePlainMaxBound(t *testing.T) {
+	exact := make([]byte, deflateMaxPlainBytes)
+	wireKind, wirePayload := prepareDesktopFrame(exact, kindText, true)
+	if wireKind != kindText|kindFlagDeflate {
+		t.Fatalf("exact 8 MiB: wireKind = 0x%02x, want 0x80", wireKind)
+	}
+	if len(wirePayload) >= len(exact) {
+		t.Fatalf("exact 8 MiB not compressed: %d >= %d", len(wirePayload), len(exact))
+	}
+	inflated, err := inflateRawBoundedGo(wirePayload, testMaxInflatedBytes)
+	if err != nil || len(inflated) != len(exact) {
+		t.Fatalf("exact 8 MiB round-trip: len=%d err=%v", len(inflated), err)
+	}
+
+	over := make([]byte, deflateMaxPlainBytes+1)
+	overKind, overPayload := prepareDesktopFrame(over, kindText, true)
+	if overKind != kindText {
+		t.Fatalf("8 MiB + 1 B: wireKind = 0x%02x, want 0x00", overKind)
+	}
+	if len(overPayload) != len(over) {
+		t.Fatalf("8 MiB + 1 B payload length changed: %d != %d", len(overPayload), len(over))
+	}
+
+	// 验证 conn.prepareFrame 对 8 MiB + 1 B 也直接直通不压缩。
+	c := &conn{caps: map[string]struct{}{deflateCap: {}}}
+	gotKind, gotPayload := c.prepareFrame(over, kindBinary)
+	if gotKind != kindBinary || len(gotPayload) != len(over) {
+		t.Fatalf("conn.prepareFrame(8 MiB+1): kind=0x%02x len=%d", gotKind, len(gotPayload))
+	}
+}
+
+// 校验净省门槛 deflateMinGain = 64 B 的精确边界：净省 63 B 回退原文，净省 64 B 启用压缩。
+func TestDeflateMinGainBoundary(t *testing.T) {
+	incomp := deterministicHighEntropy(1024)
+	var plain63, plain64 []byte
+	for k := 1; k <= 256 && (plain63 == nil || plain64 == nil); k++ {
+		cand := make([]byte, len(incomp)+k)
+		copy(cand, incomp)
+		for i := len(incomp); i < len(cand); i++ {
+			cand[i] = 'A'
+		}
+		comp, err := deflateRaw(cand)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch len(cand) - len(comp) {
+		case deflateMinGain - 1:
+			plain63 = cand
+		case deflateMinGain:
+			plain64 = cand
+		}
+	}
+	if plain63 == nil || plain64 == nil {
+		t.Fatalf("failed to construct exact 63/64 gain samples: plain63=%v plain64=%v", plain63 != nil, plain64 != nil)
+	}
+
+	k63, p63 := prepareDesktopFrame(plain63, kindText, true)
+	if k63 != kindText || !bytes.Equal(p63, plain63) {
+		t.Fatalf("gain=63B expected fallback kindText, got 0x%02x len=%d", k63, len(p63))
+	}
+	k64, p64 := prepareDesktopFrame(plain64, kindText, true)
+	if k64 != kindText|kindFlagDeflate || len(plain64)-len(p64) != deflateMinGain {
+		t.Fatalf("gain=64B expected compressed 0x80 with gain 64, got 0x%02x gain=%d", k64, len(plain64)-len(p64))
+	}
+}
+
+// 校验 canTryDeflate 快路径：小帧、超 8 MiB 帧与 opBlobChunk 无需查环境变量或连接锁直接短路。
+func TestDeflateFastPath(t *testing.T) {
+	if canTryDeflate(make([]byte, deflateMinBytes-1), kindText) {
+		t.Fatal("below min bytes should short-circuit")
+	}
+	if canTryDeflate(make([]byte, deflateMaxPlainBytes+1), kindText) {
+		t.Fatal("above max plain bytes should short-circuit")
+	}
+	if canTryDeflate(bulkFrame(opBlobChunk, 1, make([]byte, 2048)), kindBinary) {
+		t.Fatal("opBlobChunk should short-circuit")
+	}
+	if !canTryDeflate(make([]byte, deflateMinBytes), kindText) {
+		t.Fatal("exact min bytes should pass fast path")
+	}
+	if !canTryDeflate(make([]byte, deflateMaxPlainBytes), kindBinary) {
+		t.Fatal("exact max plain bytes should pass fast path")
+	}
+}

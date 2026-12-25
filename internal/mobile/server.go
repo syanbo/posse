@@ -795,14 +795,14 @@ func (c *conn) sendJSON(v any) error {
 	if err != nil {
 		return err
 	}
-	kind, payload := prepareDesktopFrame(b, kindText, c.deflateEnabled())
+	kind, payload := c.prepareFrame(b, kindText)
 	return c.write(func() (websocket.MessageType, []byte) {
 		return websocket.MessageBinary, c.sess.seal(payload, kind)
 	})
 }
 
 func (c *conn) sendBinary(p []byte) error {
-	kind, payload := prepareDesktopFrame(p, kindBinary, c.deflateEnabled())
+	kind, payload := c.prepareFrame(p, kindBinary)
 	return c.write(func() (websocket.MessageType, []byte) {
 		return websocket.MessageBinary, c.sess.seal(payload, kind)
 	})

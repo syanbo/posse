@@ -5,6 +5,9 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/protocol/e2ee.dart';
+import 'package:posse_mobile/protocol/link.dart';
+import 'package:posse_mobile/protocol/pairing.dart';
+import 'package:posse_mobile/protocol/race.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/protocol/socket.dart';
 
@@ -271,6 +274,7 @@ void main() {
 
     await closedCompleter.future.timeout(const Duration(seconds: 3));
     expect(socket.closed, isTrue);
+    expect(rpc.inflateFailed, isTrue);
     await pendingExpect;
   });
 
@@ -308,6 +312,7 @@ void main() {
 
     await closedCompleter.future.timeout(const Duration(seconds: 3));
     expect(socket.closed, isTrue);
+    expect(rpc.inflateFailed, isTrue);
     await pendingExpect;
   });
 
@@ -355,6 +360,264 @@ void main() {
     final reply = await replyFuture;
     expect(reply['pong'], isTrue);
     expect(lost, isFalse);
+    expect(rpc.inflateFailed, isFalse);
     await rpc.close();
   });
+
+  test(
+    'PosseLink drops posse.deflate.v1 on reconnect after E2eeInflateException',
+    () async {
+      final hostKeys = generateKeyPair();
+      final offer = PairingOffer(
+        endpoint: 'ws://host',
+        endpoints: const ['ws://host'],
+        deviceToken: 'tok',
+        publicKeyB64: b64(hostKeys.publicKey),
+      );
+      final declaredPerConn = <List<String>>[];
+      var connIndex = 0;
+
+      final link = PosseLink(
+        offer: offer,
+        connect: (url, cancel) async {
+          final idx = ++connIndex;
+          final (client, host) = pipePair();
+          unawaited(
+            _serveMockHost(
+              host,
+              hostKeys,
+              'tok',
+              onCaps: (caps) => declaredPerConn.add(caps),
+              // 第 1 条连接收到首个普通请求后下发损坏压缩帧触发 E2eeInflateException；
+              // 第 2 条连接自动降级不再声明 posse.deflate.v1，正常回包自愈。
+              corruptOnFirstCall: idx == 1,
+            ),
+          );
+          return client;
+        },
+      )
+        ..reopenInitialDelay = const Duration(milliseconds: 20)
+        ..reopenMaxDelay = const Duration(milliseconds: 100)
+        ..latencyInterval = const Duration(seconds: 30);
+
+      final first = await link.start();
+      expect(declaredPerConn, hasLength(1));
+      expect(declaredPerConn[0], contains(deflateCapability));
+      expect(link.deflateDisabled, isFalse);
+
+      final reconnected = link.connections.first;
+      final firstCall = first.call('status.get', const {});
+      await expectLater(
+        firstCall,
+        throwsA(isA<RpcException>().having((e) => e.code, 'code', 'closed')),
+      );
+      expect(first.inflateFailed, isTrue);
+
+      final second = await reconnected.timeout(const Duration(seconds: 3));
+      expect(identical(second, first), isFalse);
+      expect(link.deflateDisabled, isTrue);
+      expect(declaredPerConn, hasLength(2));
+      expect(declaredPerConn[1], isNot(contains(deflateCapability)));
+
+      final status = await second.call('status.get', const {});
+      expect(status['ok'], isTrue);
+      await link.close();
+    },
+  );
+
+  test(
+    'PosseLink keeps exponential backoff across short-lived drops and resets after stable connection',
+    () async {
+      final hostKeys = generateKeyPair();
+      final offer = PairingOffer(
+        endpoint: 'ws://host',
+        endpoints: const ['ws://host'],
+        deviceToken: 'tok',
+        publicKeyB64: b64(hostKeys.publicKey),
+      );
+      final connectTimes = <DateTime>[];
+      var connIndex = 0;
+
+      final link = PosseLink(
+        offer: offer,
+        connect: (url, cancel) async {
+          final idx = ++connIndex;
+          connectTimes.add(DateTime.now());
+          final (client, host) = pipePair();
+          unawaited(
+            _serveMockHost(
+              host,
+              hostKeys,
+              'tok',
+              // 前 4 条连接在握手完成后立刻下发损坏压缩帧（短命连接 < 5s）；
+              // 第 5 条保持存活，供后续验证稳定存活后重置退避。
+              corruptImmediately: idx <= 4,
+            ),
+          );
+          return client;
+        },
+      )
+        ..reopenInitialDelay = const Duration(milliseconds: 40)
+        ..reopenMaxDelay = const Duration(milliseconds: 160)
+        ..stableConnectionDuration = const Duration(seconds: 5)
+        ..latencyInterval = const Duration(seconds: 30);
+
+      final reopens = <PhoneRpc>[];
+      final sub = link.connections.listen(reopens.add);
+      await link.start();
+
+      // 等待第 5 条稳定连接建立（总共 1 次 start + 4 次短命重连）
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (connectTimes.length < 5 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(connectTimes.length, 5);
+
+      // 4 次重连间隔对应 40ms -> 80ms -> 160ms -> 160ms（短命连接不重置退避）
+      final gaps = [
+        for (var i = 1; i < connectTimes.length; i++)
+          connectTimes[i].difference(connectTimes[i - 1]).inMilliseconds,
+      ];
+      expect(gaps[0], greaterThanOrEqualTo(30), reason: 'gaps=$gaps');
+      expect(gaps[1], greaterThanOrEqualTo(65), reason: 'gaps=$gaps');
+      expect(gaps[2], greaterThanOrEqualTo(135), reason: 'gaps=$gaps');
+      expect(gaps[3], greaterThanOrEqualTo(135), reason: 'gaps=$gaps');
+      expect(gaps[2], greaterThan(gaps[0] * 2), reason: 'backoff did not grow: $gaps');
+
+      // 调小稳定阈值，让第 5 条连接稳定存活超过阈值后再断开，验证下次重连重置回初始退避（40ms）
+      link.stableConnectionDuration = const Duration(milliseconds: 80);
+      await Future<void>.delayed(const Duration(milliseconds: 110));
+      final beforeStableDrop = DateTime.now();
+      final nextAfterStable = link.connections.first;
+      link.rpc!.drop();
+      await nextAfterStable.timeout(const Duration(seconds: 3));
+      final resetGap = connectTimes.last
+          .difference(beforeStableDrop)
+          .inMilliseconds;
+      expect(
+        resetGap,
+        lessThan(130),
+        reason: 'expected reset to initial 40ms backoff after stable connection, got ${resetGap}ms',
+      );
+
+      await sub.cancel();
+      await link.close();
+    },
+  );
+}
+
+Future<void> _serveMockHost(
+  ByteSocket host,
+  KeyPair hostKeys,
+  String token, {
+  void Function(List<String> caps)? onCaps,
+  bool corruptOnFirstCall = false,
+  bool corruptImmediately = false,
+}) async {
+  final reader = SocketReader(host.events);
+  try {
+    final helloEvent = await reader.next(CancelToken());
+    final helloMap =
+        jsonDecode(utf8.decode(helloEvent.bytes)) as Map<String, dynamic>;
+    final hello = Hello(
+      clientPublicKey: decode32(helloMap['clientPublicKeyB64'])!,
+      clientNonce: decode32(helloMap['clientNonceB64'])!,
+      context: const HelloContext(
+        protocol: protocolName,
+        initiator: 'mobile',
+        responder: 'desktop',
+        transport: 'direct',
+      ),
+    );
+    final desktopNonce = randomBytes(32);
+    final ready = Ready(
+      desktopPublicKey: hostKeys.publicKey,
+      clientNonce: hello.clientNonce,
+      desktopNonce: desktopNonce,
+      context: hello.context,
+    );
+    await host.sendText(jsonEncode(ready.toJson()));
+
+    final session = deriveSession(
+      shared: beforeNm(hello.clientPublicKey, hostKeys.secretKey),
+      transcript: encodeTranscript(hello, ready),
+      clientNonce: hello.clientNonce,
+      desktopNonce: desktopNonce,
+    );
+    final authEvent = await reader.next(CancelToken());
+    final (_, authPlain) = session.openMessage(
+      authEvent.bytes,
+      binary: authEvent.binary,
+      direction: dirMobileToDesktop,
+    );
+    final auth = jsonDecode(utf8.decode(authPlain)) as Map<String, dynamic>;
+    if (auth['deviceToken'] != token) {
+      await host.close();
+      return;
+    }
+    Future<void> sendJson(Map<String, Object?> payload) => host.sendBinary(
+      session.seal(
+        Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+        direction: dirDesktopToMobile,
+        kind: kindText,
+      ),
+    );
+    await sendJson({
+      'type': 'e2ee_authenticated',
+      'v': 2,
+      'transcriptHashB64': b64(session.transcriptHash),
+    });
+
+    var sentCorrupt = false;
+    while (true) {
+      final event = await reader.next(CancelToken());
+      final (kind, plain) = session.openMessage(
+        event.bytes,
+        binary: event.binary,
+        direction: dirMobileToDesktop,
+      );
+      if (kind != kindText) continue;
+      final req = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+      final method = req['method'] as String?;
+      if (method == 'runtime.clientCapabilities.update') {
+        final params = req['params'] as Map<String, dynamic>;
+        final caps = [
+          for (final c in params['capabilities'] as List<dynamic>) c as String,
+        ];
+        onCaps?.call(caps);
+        await sendJson({'id': req['id'], 'ok': true, 'result': {}});
+        if (corruptImmediately) {
+          await host.sendBinary(
+            session.seal(
+              Uint8List.fromList([0x07, 0x00, 0x00, 0x00]),
+              direction: dirDesktopToMobile,
+              kind: kindText | kindFlagDeflate,
+            ),
+          );
+          return;
+        }
+        continue;
+      }
+      if (corruptOnFirstCall && !sentCorrupt) {
+        sentCorrupt = true;
+        await host.sendBinary(
+          session.seal(
+            Uint8List.fromList([0x07, 0x00, 0x00, 0x00]),
+            direction: dirDesktopToMobile,
+            kind: kindText | kindFlagDeflate,
+          ),
+        );
+        return;
+      }
+      await sendJson({
+        'id': req['id'],
+        'ok': true,
+        'result': {'ok': true},
+      });
+    }
+  } catch (_) {
+  } finally {
+    await reader.cancel();
+    await host.close();
+  }
 }

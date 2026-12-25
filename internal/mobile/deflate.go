@@ -14,9 +14,11 @@ const (
 	// deflateCap 是手机经 runtime.clientCapabilities.update 声明的加密前压缩能力。
 	deflateCap = "posse.deflate.v1"
 
-	// 小于阈值或净省不足的帧直接发原始明文，避免小控制帧与不可压缩负载白耗 CPU 或反而膨胀。
-	deflateMinBytes = 1024
-	deflateMinGain  = 64
+	// 小于阈值或净省不足的帧直接发原始明文，避免小控制帧与不可压缩负载白耗 CPU 或反而膨胀；
+	// 超过客户端单帧解压上限（8 MiB）的明文也跳过压缩直通，避免合法大响应触发手机防炸弹断连。
+	deflateMinBytes      = 1024
+	deflateMaxPlainBytes = 8 << 20
+	deflateMinGain       = 64
 )
 
 var deflateWriterPool = sync.Pool{
@@ -56,12 +58,20 @@ func isBlobChunkFrame(p []byte) bool {
 	return len(p) >= bulkHeader && p[0] == bulkMagic && p[1] == bulkVersion && p[2] == opBlobChunk
 }
 
-// prepareDesktopFrame 在发送锁外决定是否压缩一帧，返回写入帧首字节及 nonce[14] 的最终 kind 与待加密载荷。
-func prepareDesktopFrame(plain []byte, baseKind byte, allowDeflate bool) (byte, []byte) {
-	if !allowDeflate || len(plain) < deflateMinBytes {
-		return baseKind, plain
+// canTryDeflate 在查询环境变量和连接能力锁前过滤必然不压缩的帧，让高频小帧与 opBlobChunk 零锁直通。
+func canTryDeflate(plain []byte, baseKind byte) bool {
+	if len(plain) < deflateMinBytes || len(plain) > deflateMaxPlainBytes {
+		return false
 	}
 	if baseKind == kindBinary && isBlobChunkFrame(plain) {
+		return false
+	}
+	return true
+}
+
+// prepareDesktopFrame 在发送锁外决定是否压缩一帧，返回写入帧首字节及 nonce[14] 的最终 kind 与待加密载荷。
+func prepareDesktopFrame(plain []byte, baseKind byte, allowDeflate bool) (byte, []byte) {
+	if !allowDeflate || !canTryDeflate(plain, baseKind) {
 		return baseKind, plain
 	}
 	comp, err := deflateRaw(plain)
@@ -69,6 +79,14 @@ func prepareDesktopFrame(plain []byte, baseKind byte, allowDeflate bool) (byte, 
 		return baseKind, plain
 	}
 	return baseKind | kindFlagDeflate, comp
+}
+
+// prepareFrame 先走无锁快路径过滤小帧、超大帧与 opBlobChunk，仅对候选帧检查环境变量与连接能力。
+func (c *conn) prepareFrame(plain []byte, baseKind byte) (byte, []byte) {
+	if !canTryDeflate(plain, baseKind) {
+		return baseKind, plain
+	}
+	return prepareDesktopFrame(plain, baseKind, c.deflateEnabled())
 }
 
 // deflateEnvDisabled 检查进程级回退开关：POSSE_DISABLE_MOBILE_DEFLATE=1 或 POSSE_MOBILE_DEFLATE=0 时禁用压缩。

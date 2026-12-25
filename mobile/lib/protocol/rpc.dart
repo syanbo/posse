@@ -9,6 +9,7 @@ import 'socket.dart';
 
 const posseClientName = 'posse-flutter';
 const posseClientVersion = 1;
+const deflateCapability = 'posse.deflate.v1';
 const posseCapabilities = [
   'posse.permission.v1',
   'posse.git.v1',
@@ -31,7 +32,7 @@ const posseCapabilities = [
   'posse.models.v1',
   'posse.chat.v1',
   'posse.cheatsheet.v1',
-  'posse.deflate.v1',
+  deflateCapability,
 ];
 
 /// 大块数据的二进制帧（电脑的 internal/mobile/bulk.go）：u8 0x62、u8 版本 1、u8 操作、u8 0、
@@ -136,11 +137,16 @@ class PhoneRpc {
   Duration callLagThreshold = const Duration(seconds: 2);
   var _closed = false;
   var _ended = false;
+  var _inflateFailed = false;
   var _unexpectedLoss = false;
   var _deliveredLoss = false;
   var _started = false;
   void Function()? _onClosed;
   Future<void> _tail = Future<void>.value();
+
+  /// 是否因 [E2eeInflateException]（损坏压缩流或触达解压上限）主动断开。
+  /// 供 [PosseLink] 在重连时自动摘除 [deflateCapability] 完成自愈降级。
+  bool get inflateFailed => _inflateFailed;
 
   /// 连接自己断掉时调用一次。主动 [close] 不触发，避免关掉之后又重连。
   void watchClose(void Function() callback) {
@@ -156,12 +162,22 @@ class PhoneRpc {
 
   /// [phone] 是 Posse 扩展：这台手机的安装 ID、型号和存着的这台电脑的全部 token，
   /// 电脑按它把同一台手机的配对合成一项、作废换掉的 token。
-  Future<void> declareCapabilities({Map<String, Object?>? phone}) async {
+  /// [disableDeflate] 为 true 时不上报 [deflateCapability]，用于在压缩异常后回退未压缩通道自愈。
+  Future<void> declareCapabilities({
+    Map<String, Object?>? phone,
+    bool disableDeflate = false,
+  }) async {
+    final capabilities = disableDeflate
+        ? [
+            for (final cap in posseCapabilities)
+              if (cap != deflateCapability) cap,
+          ]
+        : posseCapabilities;
     try {
       await call('runtime.clientCapabilities.update', {
         'client': posseClientName,
         'version': posseClientVersion,
-        'capabilities': posseCapabilities,
+        'capabilities': capabilities,
         'locale': posseLocale(),
         'phone': ?phone,
       });
@@ -394,7 +410,8 @@ class PhoneRpc {
         final decoded = _jsonUtf8.convert(plain);
         if (decoded is Map) _dispatch(decoded.cast<String, Object?>());
       } on E2eeInflateException {
-        // AEAD 已通过但压缩流损坏或触达解压上限：立即断开重连，防止状态失步或继续消费炸弹帧。
+        // AEAD 已通过但压缩流损坏或触达解压上限：标记异常并立即断开重连，防止状态失步或继续消费炸弹帧。
+        _inflateFailed = true;
         _lost();
         return;
       } catch (_) {

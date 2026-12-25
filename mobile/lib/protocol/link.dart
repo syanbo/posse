@@ -30,6 +30,7 @@ Future<PhoneRpc> handshake({
   required PairingOffer offer,
   required CancelToken cancel,
   Map<String, Object?>? phone,
+  bool disableDeflate = false,
 }) async {
   final keys = generateKeyPair();
   final clientNonce = randomBytes(32);
@@ -98,7 +99,7 @@ Future<PhoneRpc> handshake({
       throw E2eeException('authentication rejected');
     }
     rpc.start();
-    await rpc.declareCapabilities(phone: phone);
+    await rpc.declareCapabilities(phone: phone, disableDeflate: disableDeflate);
     return rpc;
   } catch (error) {
     await reader.cancel();
@@ -343,11 +344,35 @@ class PosseLink {
     int epoch, {
     bool drain = false,
   }) async {
-    // 套接字自己断了再握手。主动 close 不会进这里。先把死掉的连接放掉，界面才知道断了。
-    // 只看它还是不是当前连接，不看 epoch：切网络后另开的一轮会加 epoch，那一轮没连上时
-    // 这条还在用，它断了也要放掉，不然界面一直拿着死连接、不再重连。
+    final previous = rpc;
+    final previousUrl = url;
+    rpc = won.value;
+    url = won.url;
+    _adoptedAt = DateTime.now();
+    _peerRouteSeq++;
+    _peerRouteTimer?.cancel();
+    _peerRouteTimer = null;
+    if ((!isTsQuicUrl(won.url) || previousUrl != won.url) &&
+        peerRoute != null) {
+      peerRoute = null;
+      onPeerRoute?.call();
+    }
+    meter?.stop();
+    meter = null;
+    lastError = null;
+    // 先登记 rpc 再挂 watchClose：若连接在 declareCapabilities 与 _adopt 之间的微任务窗口内已断，
+    // watchClose 的同步回调能命中 identical(rpc, won.value)，不会漏掉断线重连。
     won.value.watchClose(() {
       if (_closed || !identical(rpc, won.value)) return;
+      if (won.value.inflateFailed) {
+        // 本连接因压缩流异常断开：该实例后续重连自动摘除 posse.deflate.v1 回退未压缩通道自愈。
+        _deflateDisabled = true;
+      }
+      final adoptedAt = _adoptedAt;
+      if (adoptedAt != null &&
+          DateTime.now().difference(adoptedAt) >= stableConnectionDuration) {
+        _reopenDelay = null;
+      }
       rpc = null;
       _peerRouteSeq++;
       _peerRouteTimer?.cancel();
@@ -361,46 +386,34 @@ class PosseLink {
       onActivity?.call();
       unawaited(_reopen());
     });
-    final previous = rpc;
-    final previousUrl = url;
-    rpc = won.value;
-    url = won.url;
-    _peerRouteSeq++;
-    _peerRouteTimer?.cancel();
-    _peerRouteTimer = null;
-    if ((!isTsQuicUrl(won.url) || previousUrl != won.url) &&
-        peerRoute != null) {
-      peerRoute = null;
-      onPeerRoute?.call();
-    }
-    meter?.stop();
-    final latest = LatencyMeter(
-      won.value,
-      interval: latencyInterval,
-      backgroundInterval: latencyBackgroundInterval,
-      timeout: latencyTimeout,
-      onChange: () {
-        if (identical(rpc, won.value)) {
-          onLatency?.call();
-        }
-      },
-    );
-    latest.setForeground(_foreground);
-    won.value.onCallLag = () {
-      if (identical(rpc, won.value)) latest.nudge();
-    };
-    meter = latest..start();
-    lastError = null;
-    if (!_ready.isClosed) _ready.add(won.value);
-    onActivity?.call();
-    if (isTsQuicUrl(won.url)) {
-      unawaited(_refreshPeerRoute(won.value, won.url));
-      _peerRouteTimer = Timer.periodic(_peerRoutePollInterval, (_) {
-        if (_closed || !identical(rpc, won.value) || url != won.url) return;
+    if (!_closed && identical(rpc, won.value)) {
+      final latest = LatencyMeter(
+        won.value,
+        interval: latencyInterval,
+        backgroundInterval: latencyBackgroundInterval,
+        timeout: latencyTimeout,
+        onChange: () {
+          if (identical(rpc, won.value)) {
+            onLatency?.call();
+          }
+        },
+      );
+      latest.setForeground(_foreground);
+      won.value.onCallLag = () {
+        if (identical(rpc, won.value)) latest.nudge();
+      };
+      meter = latest..start();
+      if (!_ready.isClosed) _ready.add(won.value);
+      onActivity?.call();
+      if (isTsQuicUrl(won.url)) {
         unawaited(_refreshPeerRoute(won.value, won.url));
-      });
+        _peerRouteTimer = Timer.periodic(_peerRoutePollInterval, (_) {
+          if (_closed || !identical(rpc, won.value) || url != won.url) return;
+          unawaited(_refreshPeerRoute(won.value, won.url));
+        });
+      }
+      if (isRelayQuicUrl(won.url)) unawaited(_punch(won.value, won.url, epoch));
     }
-    if (isRelayQuicUrl(won.url)) unawaited(_punch(won.value, won.url, epoch));
     if (drain) {
       unawaited(previous?.closeWhenIdle());
     } else {
@@ -467,6 +480,7 @@ class PosseLink {
         offer: offer,
         cancel: CancelToken(),
         phone: phone?.call(),
+        disableDeflate: _deflateDisabled,
       ).timeout(attemptTimeout);
     } catch (_) {
       unawaited(socket.close().catchError((Object _) {}));
@@ -569,6 +583,7 @@ class PosseLink {
         offer: offer,
         cancel: cancel,
         phone: phone?.call(),
+        disableDeflate: _deflateDisabled,
       );
     } catch (error) {
       unawaited(socket.close().catchError((Object _) {}));
@@ -645,15 +660,32 @@ class PosseLink {
 
   var _closed = false;
   var _reopening = false;
+  var _deflateDisabled = false;
+  DateTime? _adoptedAt;
+  Duration? _reopenDelay;
+
+  /// 当前连接实例是否已因压缩异常触发降级熔断（重连不再申报 posse.deflate.v1）。
+  bool get deflateDisabled => _deflateDisabled;
+
+  /// 断线重连退避的起始/封顶间隔及稳定连接判定阈值（测试可调小）。
+  Duration reopenInitialDelay = const Duration(milliseconds: 300);
+  Duration reopenMaxDelay = const Duration(seconds: 5);
+  Duration stableConnectionDuration = const Duration(seconds: 5);
 
   /// [_reopen] 正在两次重试之间等。
   var _waiting = false;
 
-  /// 断线后一直重连，间隔从 0.3 秒翻倍到 5 秒，连上或者 [close] 为止。电脑重启常驻进程时手机自己接上。
+  Duration _nextReopenDelay(Duration current) {
+    final doubled = current * 2;
+    return doubled > reopenMaxDelay ? reopenMaxDelay : doubled;
+  }
+
+  /// 断线后一直重连，间隔从 [reopenInitialDelay] 翻倍到 [reopenMaxDelay]，连上或者 [close] 为止。
+  /// 短命连接（存活不足 [stableConnectionDuration] 即断线）保留退避不重置，防止首屏异常触发高频重连死循环。
   Future<void> _reopen() async {
     if (_reopening) return;
     _reopening = true;
-    var delay = const Duration(milliseconds: 300);
+    var delay = _reopenDelay ?? reopenInitialDelay;
     try {
       while (!_closed && rpc == null) {
         _waiting = true;
@@ -664,12 +696,16 @@ class PosseLink {
         if (_closed || rpc != null) return;
         try {
           await open();
-          return;
+          // 建连成功先推进下一档退避，仅当连接稳定存活满 [stableConnectionDuration] 才在下次断线时清零。
+          delay = _nextReopenDelay(delay);
+          _reopenDelay = delay;
+          if (rpc != null) return;
+          // 极短命连接在 _adopt 期间即已同步断开时直接继续带退避重连，避免漏掉下一轮。
+          continue;
         } catch (_) {}
         // 局域网里电脑重启常驻进程只要几秒，间隔封顶 5 秒，回来得快
-        delay = delay * 2 > const Duration(seconds: 5)
-            ? const Duration(seconds: 5)
-            : delay * 2;
+        delay = _nextReopenDelay(delay);
+        _reopenDelay = delay;
       }
     } finally {
       _reopening = false;

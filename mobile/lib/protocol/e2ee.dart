@@ -196,7 +196,7 @@ class E2eeSession {
   }
 }
 
-class _BoundedBytesSink implements Sink<List<int>> {
+class _BoundedBytesSink extends ByteConversionSinkBase {
   _BoundedBytesSink(this.maxBytes);
 
   final int maxBytes;
@@ -215,12 +215,28 @@ class _BoundedBytesSink implements Sink<List<int>> {
   }
 
   @override
+  void addSlice(List<int> chunk, int start, int end, bool isLast) {
+    if (start == 0 && end == chunk.length) {
+      add(chunk);
+    } else if (chunk is Uint8List) {
+      add(Uint8List.sublistView(chunk, start, end));
+    } else {
+      add(chunk.sublist(start, end));
+    }
+    if (isLast) close();
+  }
+
+  @override
   void close() {}
 
   Uint8List takeBytes() => _builder.takeBytes();
 }
 
 /// 解压 raw RFC 1951 deflate 负载，展开体积超过 [maxBytes] 时立即中断并抛出 [E2eeInflateException]。
+///
+/// 说明：dart:io 原生 C zlib（ZLibInflateFilter / RawZLibFilter）在 EOF 时不暴露 Z_STREAM_END，
+/// 因此仅对非法编码（Z_DATA_ERROR，如非法块类型或损坏 Huffman 表）抛错，不会单独拒绝被截断的合法前缀；
+/// 帧传输截断与篡改完整性由外层 XSalsa20-Poly1305 AEAD 标签和服务端编码器 `w.Close()` 共同保证。
 Uint8List inflateRawBounded(
   Uint8List compressed, {
   int maxBytes = maxInflatedBytes,

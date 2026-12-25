@@ -459,6 +459,21 @@ void main() {
       throwsA(isA<E2eeInflateException>()),
     );
 
+    // 默认 maxInflatedBytes（8 MiB = 8,388,608 B）精确边界：恰好 8 MiB 放行，8 MiB + 1 B 拒绝。
+    final maxExactComp = Uint8List.fromList(
+      ZLibEncoder(raw: true).convert(Uint8List(maxInflatedBytes)),
+    );
+    final maxExactOut = inflateRawBounded(maxExactComp);
+    expect(maxExactOut.length, maxInflatedBytes);
+
+    final maxOverComp = Uint8List.fromList(
+      ZLibEncoder(raw: true).convert(Uint8List(maxInflatedBytes + 1)),
+    );
+    expect(
+      () => inflateRawBounded(maxOverComp),
+      throwsA(isA<E2eeInflateException>()),
+    );
+
     // 非法 wireKind（非 0x00/0x01/0x80/0x81）在验签前即拒绝，不推进计数器。
     final host = E2eeSession(
       recvKey: repeated(1, 32),
