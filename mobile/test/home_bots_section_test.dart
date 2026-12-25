@@ -4,7 +4,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
+import 'package:posse_mobile/ui/reicon.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/ui/widgets.dart';
 import 'package:posse_mobile/workspace/models.dart';
 import 'package:posse_mobile/workspace/workspace.dart';
 
@@ -598,7 +600,7 @@ void main() {
       expect(find.text('[Schedule] 晚间巡检'), findsNothing);
       expect(find.text('核查列表回归').hitTestable(), findsNothing);
 
-      // 展开机器人子树：定时任务去掉 [Schedule] 前缀，普通任务正常展示
+      // 展开机器人子树：定时任务去掉 [Schedule] 前缀，普通任务正常展示，子行统一使用满幅实心图标
       await tester.tap(find.byKey(const ValueKey('home-bot-row-b1')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('home-bot-task-term_sched')), findsOneWidget);
@@ -606,6 +608,33 @@ void main() {
       expect(find.text('晚间巡检'), findsOneWidget);
       expect(find.text('[Schedule] 晚间巡检'), findsNothing);
       expect(find.text('核查列表回归'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-chat-dm_b1')),
+          matching: find.byWidgetPredicate(
+            (w) => w is ReiconView && w.icon == Reicons.chatSolid,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-task-term_sched')),
+          matching: find.byWidgetPredicate(
+            (w) => w is ReiconView && w.icon == Reicons.scheduleSolid,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-task-term_norm')),
+          matching: find.byWidgetPredicate(
+            (w) => w is ReiconView && w.icon == Reicons.terminalSolid,
+          ),
+        ),
+        findsOneWidget,
+      );
 
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
@@ -758,6 +787,219 @@ void main() {
 
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'collapsed bots header does not show unread bell for chat/lark unreads, and preserves unread bell across all levels for unread bot task',
+    (tester) async {
+      final rpc = _BotHomeRpc((method, params) async {
+        if (method == 'bot.chat.list') {
+          return {
+            'self': 'me',
+            'seq': 1,
+            'items': [
+              {
+                'bot': {'id': 'b1', 'name': 'Keke', 'agent': 'claude'},
+                'chats': [
+                  {
+                    'key': 'dm_b1',
+                    'title': 'Keke',
+                    'msgSeq': 43,
+                  },
+                ],
+                'larkGroups': [
+                  {
+                    'chatName': '研发群',
+                    'discussion': {
+                      'key': 'grp_1',
+                      'title': '研发群',
+                      'msgSeq': 4,
+                    },
+                  },
+                ],
+              },
+              {
+                'bot': {'id': 'b2', 'name': '荷光者', 'agent': 'claude'},
+              },
+            ],
+            'unassignedLark': [
+              {
+                'key': 'orphan_coffee',
+                'title': '☕ 咖啡',
+                'lark': true,
+                'larkChatName': '☕ 咖啡',
+                'msgSeq': 250,
+              },
+            ],
+          };
+        }
+        return const {};
+      });
+
+      final unreadBellFinder = find.byWidgetPredicate(
+        (w) => w is StatusHex && w.state == AgentState.unread,
+      );
+
+      // 场景 1：仅机器人聊天/飞书群/独立飞书群有未读，无未读任务终端
+      final model = _BotHomeModel(rpc)
+        ..worktrees = parseWorktrees([
+          {
+            'worktreeId': 'p1::w1',
+            'repo': 'posse',
+            'displayName': 'posse',
+            'path': '/Users/x/posse',
+            'isMainWorktree': true,
+          },
+        ]);
+
+      await tester.pumpWidget(_wrap(model));
+      await tester.pumpAndSettle();
+
+      // 收起「机器人」卡片：标题栏不应出现橙色未读铃铛
+      await tester.tap(find.text('机器人'));
+      await tester.pumpAndSettle();
+      expect(model.isCollapsed('__posse_bots__'), isTrue);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bots-section')),
+          matching: unreadBellFinder,
+        ),
+        findsNothing,
+      );
+
+      // 场景 2：注入一条未读机器人任务终端，三级折叠/展开链路上铃铛均连贯可见
+      model.tabs = {
+        'p1::w1': parseTabs('p1::w1', [
+          {
+            'type': 'terminal',
+            'terminal': 'term_unread_task',
+            'title': '巡检已完成',
+            'launchAgent': 'claude',
+            'taskId': 'k_u1',
+            'botId': 'b2',
+            'posseStatus': 'unread',
+          },
+        ]),
+      };
+      model.notifyListeners();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // 1) 「机器人」收起态：头部出现未读铃铛
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bots-section')),
+          matching: unreadBellFinder,
+        ),
+        findsOneWidget,
+      );
+
+      // 2) 点开「机器人」卡片（荷光者子树仍收起）：铃铛落在荷光者父行上，不会消失
+      await tester.tap(find.text('机器人'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-row-b2')),
+          matching: unreadBellFinder,
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-row-b1')),
+          matching: unreadBellFinder,
+        ),
+        findsNothing,
+      );
+
+      // 3) 点开荷光者子树：父行收起信号隐藏，铃铛落在具体未读任务终端子行上
+      await tester.tap(find.byKey(const ValueKey('home-bot-row-b2')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-row-b2')),
+          matching: unreadBellFinder,
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-task-term_unread_task')),
+          matching: unreadBellFinder,
+        ),
+        findsOneWidget,
+      );
+
+      // 4) 反向折叠：收起荷光者子树后铃铛回到父行，再收起「机器人」卡片后铃铛回到顶层头部
+      await tester.tap(find.byKey(const ValueKey('home-bot-row-b2')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-row-b2')),
+          matching: unreadBellFinder,
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('机器人'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bots-section')),
+          matching: unreadBellFinder,
+        ),
+        findsOneWidget,
+      );
+
+      // 5) 信号优先级：同机器人下同时有 working 任务时，头部与父行优先展示 working 而非铃铛
+      model.tabs = {
+        'p1::w1': parseTabs('p1::w1', [
+          {
+            'type': 'terminal',
+            'terminal': 'term_unread_task',
+            'title': '巡检已完成',
+            'launchAgent': 'claude',
+            'taskId': 'k_u1',
+            'botId': 'b2',
+            'posseStatus': 'unread',
+          },
+          {
+            'type': 'terminal',
+            'terminal': 'term_working_task',
+            'title': '正在执行',
+            'launchAgent': 'claude',
+            'taskId': 'k_w1',
+            'botId': 'b2',
+            'posseStatus': 'working',
+          },
+        ]),
+      };
+      model.notifyListeners();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bots-section')),
+          matching: unreadBellFinder,
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bots-section')),
+          matching: find.byWidgetPredicate(
+            (w) => w is StatusHex && w.state == AgentState.working,
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
     },
   );
 }

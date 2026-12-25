@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:file_selector/file_selector.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:scrollview_observer/scrollview_observer.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -136,6 +137,11 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       state.discussion['status'] != 'archived';
   bool get atBottom => !scroll.hasClients || scroll.position.extentAfter < 48;
   bool wasAtBottom = true;
+  int _scrollGen = 0;
+  bool _pointerDown = false;
+  bool _userDragging = false;
+
+  bool get _userActive => _pointerDown || _userDragging;
 
   @override
   void initState() {
@@ -423,6 +429,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       return;
     }
     final follow = atBottom;
+    final genBefore = _scrollGen;
+    final prevRev = state.rev;
+    final prevLast = state.last;
+    final prevMsgLen = state.messages.length;
+    final prevExecLen = state.executions.length;
+    final prevPermLen = state.permissions.length;
     await state.poll();
     if (!mounted) return;
     // 已展开的过程面板：进行中或尚未固化时顺手刷新
@@ -436,9 +448,21 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         unawaited(loadTrace(id));
       }
     }
+    final hasActiveExec = state.executions.any(
+      (x) => const {'starting', 'running', 'waiting'}.contains(x['state']),
+    );
+    final changed =
+        state.rev != prevRev ||
+        state.last != prevLast ||
+        state.messages.length != prevMsgLen ||
+        state.executions.length != prevExecLen ||
+        state.permissions.length != prevPermLen ||
+        hasActiveExec;
     if (follow && state.latest) {
       markReadIfLatest();
-      await bottom();
+      if (changed && genBefore == _scrollGen && atBottom && !_userActive) {
+        await bottom();
+      }
     } else {
       markReadIfLatest(requireBottom: true);
     }
@@ -446,23 +470,36 @@ class _DiscussionRoomState extends State<DiscussionRoom>
 
   Future<void> bottom() async {
     if (!mounted) return;
+    final gen = ++_scrollGen;
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
+    if (!mounted || gen != _scrollGen || _pointerDown) return;
     if (!scroll.hasClients) {
       markReadIfLatest();
       return;
     }
-    if (state.messages.isNotEmpty) {
-      final index = state.messages.length - 1 + (state.more ? 1 : 0);
+    final items = currentFeed().items;
+    if (items.isNotEmpty) {
+      final index = items.length - 1;
+      // 按实际渲染的 feed items 尾下标定位（不能用 state.messages.length，否则回合分隔行与折叠组会导致索引错位），
       // 尾项已布局时直接对齐底部，避免轮询先跳到消息顶部再跳回来。
       if (observer.observeItem(index: index) == null) {
         await observer.jumpTo(index: index);
+        if (!mounted || !scroll.hasClients || gen != _scrollGen || _pointerDown) {
+          return;
+        }
       }
     }
-    if (!mounted || !scroll.hasClients) return;
-    if (scroll.offset != scroll.position.maxScrollExtent) {
-      scroll.jumpTo(scroll.position.maxScrollExtent);
+    // 尾项是超长 Markdown 或图片时，首次布局后 maxScrollExtent 可能继续增长，最多补齐 3 帧确保真正滚到底。
+    for (var i = 0; i < 3; i++) {
+      if (!mounted || !scroll.hasClients || gen != _scrollGen || _pointerDown) {
+        return;
+      }
+      final maxExtent = scroll.position.maxScrollExtent;
+      if ((maxExtent - scroll.offset).abs() < 0.5) break;
+      scroll.jumpTo(maxExtent);
+      await WidgetsBinding.instance.endOfFrame;
     }
+    if (!mounted || !scroll.hasClients || gen != _scrollGen) return;
     scrolled();
   }
 
@@ -563,13 +600,14 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   }
 
   Future<void> locate(String id) async {
+    final gen = ++_scrollGen;
     if (turnFilter.isNotEmpty) {
       setState(() => turnFilter = '');
     }
     await state.page(message: id);
-    if (!mounted) return;
+    if (!mounted || gen != _scrollGen) return;
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
+    if (!mounted || gen != _scrollGen) return;
     var items = currentFeed().items;
     var index = items.indexWhere(
       (it) => it.kind == DiscFeedItemKind.message && it.msg?['id'] == id,
@@ -586,17 +624,20 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       if (group != null && !expandedChatter.contains(group.key)) {
         setState(() => expandedChatter.add(group.key));
         await WidgetsBinding.instance.endOfFrame;
-        if (!mounted) return;
+        if (!mounted || gen != _scrollGen) return;
         items = currentFeed().items;
         index = items.indexWhere(
           (it) => it.kind == DiscFeedItemKind.message && it.msg?['id'] == id,
         );
       }
     }
-    if (index >= 0 && scroll.hasClients) await observer.jumpTo(index: index);
+    if (index >= 0 && scroll.hasClients && gen == _scrollGen) {
+      await observer.jumpTo(index: index);
+    }
   }
 
   Future<void> earlier() async {
+    final gen = ++_scrollGen;
     final anchor = observer.observeFirstItem()?.index ?? 0;
     final prevItems = currentFeed().items;
     String id = '';
@@ -614,9 +655,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       id = discText(state.messages.first, 'id');
     }
     await state.page(before: state.first);
-    if (!mounted) return;
+    if (!mounted || gen != _scrollGen) return;
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
+    if (!mounted || gen != _scrollGen) return;
     final items = currentFeed().items;
     var index = items.indexWhere(
       (it) =>
@@ -626,7 +667,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     if (index < 0 && id.isNotEmpty) {
       index = items.indexWhere((it) => it.msgIds.contains(id));
     }
-    if (index >= 0 && scroll.hasClients) await observer.jumpTo(index: index);
+    if (index >= 0 && scroll.hasClients && gen == _scrollGen) {
+      await observer.jumpTo(index: index);
+    }
   }
 
   Future<void> send() async {
@@ -1572,6 +1615,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     final feed = currentFeed();
     final items = feed.items;
     final turns = feed.turns;
+    final showJumpBottom = !atBottom && items.isNotEmpty;
+    // 与当帧实际渲染态对齐，避免从空筛选（ListView 卸载）切回长列表首帧 wasAtBottom 失步导致 ↓ 按钮不恢复。
+    wasAtBottom = !showJumpBottom;
     final attentionCount = turns.where((t) => t.attention).length;
     final starredCount = turns.where((t) => t.starred).length;
     final showFilterBar =
@@ -1763,66 +1809,91 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                                 ),
                         )
                       else
-                        // 消息高度在图片、Markdown 排好后才定下来，不滚动时也要重算是否在底部
-                        NotificationListener<ScrollMetricsNotification>(
-                          onNotification: (_) {
-                            scrolled();
-                            return false;
+                        // 消息高度在图片、Markdown 排好后才定下来，不滚动时也要重算是否在底部；
+                        // 任意触摸或用户主动滚动立即递增 _scrollGen，打断在途自动滚底避免抢手。
+                        Listener(
+                          behavior: HitTestBehavior.translucent,
+                          onPointerDown: (_) {
+                            _pointerDown = true;
+                            _scrollGen++;
                           },
-                          child: Builder(
-                            // 取 SideSafe 之后的 context，避免把已消费的 top/left/right 安全区重新注回滚动条
-                            builder: (innerContext) => MediaQuery.removePadding(
-                              context: innerContext,
-                              removeBottom: true,
-                              child: ListViewObserver(
-                                controller: observer,
-                                child: ListView.builder(
-                                  controller: scroll,
-                                  keyboardDismissBehavior:
-                                      ScrollViewKeyboardDismissBehavior.onDrag,
-                                  physics:
-                                      const AlwaysScrollableScrollPhysics(),
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 8,
+                          onPointerUp: (_) => _pointerDown = false,
+                          onPointerCancel: (_) => _pointerDown = false,
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: (n) {
+                              if (n is ScrollStartNotification &&
+                                  n.dragDetails != null) {
+                                _userDragging = true;
+                                _scrollGen++;
+                              } else if (n is ScrollEndNotification) {
+                                _userDragging = false;
+                              } else if (n is UserScrollNotification &&
+                                  n.direction != ScrollDirection.idle) {
+                                _scrollGen++;
+                              }
+                              return false;
+                            },
+                            child: NotificationListener<ScrollMetricsNotification>(
+                              onNotification: (_) {
+                                scrolled();
+                                return false;
+                              },
+                              child: Builder(
+                                // 取 SideSafe 之后的 context，避免把已消费的 top/left/right 安全区重新注回滚动条
+                                builder: (innerContext) => MediaQuery.removePadding(
+                                  context: innerContext,
+                                  removeBottom: true,
+                                  child: ListViewObserver(
+                                    controller: observer,
+                                    child: ListView.builder(
+                                      controller: scroll,
+                                      keyboardDismissBehavior:
+                                          ScrollViewKeyboardDismissBehavior.onDrag,
+                                      physics:
+                                          const AlwaysScrollableScrollPhysics(),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 8,
+                                      ),
+                                      itemCount: items.length,
+                                      itemBuilder: (_, i) {
+                                        final it = items[i];
+                                        return switch (it.kind) {
+                                          DiscFeedItemKind.older => EarlierRow(
+                                            loading: state.loading,
+                                            onLoad: earlier,
+                                          ),
+                                          DiscFeedItemKind.newer => Center(
+                                            child: TextButton(
+                                              onPressed: () =>
+                                                  state.page(after: state.last),
+                                              child: Text(l.discLater),
+                                            ),
+                                          ),
+                                          DiscFeedItemKind.turnDivider =>
+                                            turnDividerRow(it.turn!),
+                                          DiscFeedItemKind.chatterGroup =>
+                                            chatterGroupRow(it),
+                                          DiscFeedItemKind.silentGroup =>
+                                            silentGroupRow(it),
+                                          DiscFeedItemKind.execLeft => agentExecRow(
+                                            it.msg!,
+                                            it.execs,
+                                          ),
+                                          DiscFeedItemKind.message => message(
+                                            it.msg!,
+                                            syntheticQuote: it.syntheticQuote,
+                                            supersededDrafts: it.supersededDrafts,
+                                          ),
+                                        };
+                                      },
+                                    ),
                                   ),
-                                  itemCount: items.length,
-                                  itemBuilder: (_, i) {
-                                    final it = items[i];
-                                    return switch (it.kind) {
-                                      DiscFeedItemKind.older => EarlierRow(
-                                        loading: state.loading,
-                                        onLoad: earlier,
-                                      ),
-                                      DiscFeedItemKind.newer => Center(
-                                        child: TextButton(
-                                          onPressed: () =>
-                                              state.page(after: state.last),
-                                          child: Text(l.discLater),
-                                        ),
-                                      ),
-                                      DiscFeedItemKind.turnDivider =>
-                                        turnDividerRow(it.turn!),
-                                      DiscFeedItemKind.chatterGroup =>
-                                        chatterGroupRow(it),
-                                      DiscFeedItemKind.silentGroup =>
-                                        silentGroupRow(it),
-                                      DiscFeedItemKind.execLeft => agentExecRow(
-                                        it.msg!,
-                                        it.execs,
-                                      ),
-                                      DiscFeedItemKind.message => message(
-                                        it.msg!,
-                                        syntheticQuote: it.syntheticQuote,
-                                        supersededDrafts: it.supersededDrafts,
-                                      ),
-                                    };
-                                  },
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      if (!atBottom && state.messages.isNotEmpty)
+                      if (showJumpBottom)
                         Positioned(
                           right: 16,
                           bottom: 12,

@@ -1646,6 +1646,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     int unread,
     bool waiting,
     bool working,
+    bool taskUnread,
     bool hasChildren,
   })
   _botItemStats(
@@ -1657,6 +1658,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     var unread = 0;
     var waiting = false;
     var working = false;
+    var taskUnread = false;
     void accumDisc(DiscJson d) {
       if (discInt(d, 'questions') + discInt(d, 'requests') > 0) waiting = true;
       if (discInt(d, 'active') > 0) working = true;
@@ -1675,6 +1677,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           waiting = true;
         case AgentState.unread:
           unread += 1;
+          taskUnread = true;
         case AgentState.working:
         case AgentState.tasks:
         case AgentState.starting:
@@ -1687,6 +1690,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       unread: unread,
       waiting: waiting,
       working: working,
+      taskUnread: taskUnread,
       hasChildren: chats.isNotEmpty || groups.isNotEmpty || tasks.isNotEmpty,
     );
   }
@@ -1694,13 +1698,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   AgentState _botsState(Map<String, List<_HomeBotTask>> botTasksByRole) {
     var hasWorking = false;
     var hasUnread = false;
-    bool checkDisc(DiscJson disc) {
+    // botChatsMode 下讨论/飞书未读仅用灰色数字展示、不画铃铛，故不向头部冒泡 AgentState.unread，
+    // 避免收起时亮铃铛、点开后找不到铃铛；仅任务终端（子行会画铃铛）与旧版讨论降级分支冒泡未读铃铛。
+    bool checkDisc(DiscJson disc, {required bool trackUnread}) {
       if (disc.isEmpty || discText(disc, 'key').isEmpty) return false;
       if (discInt(disc, 'questions') + discInt(disc, 'requests') > 0) {
         return true;
       }
       if (discInt(disc, 'active') > 0) hasWorking = true;
-      if (_discUnread(disc)) hasUnread = true;
+      if (trackUnread && _discUnread(disc)) hasUnread = true;
       return false;
     }
 
@@ -1708,10 +1714,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       for (final item in model.botChatItems) {
         final botId = discText(_botMetaOf(item), 'id');
         for (final ch in botChatsOf(item)) {
-          if (checkDisc(ch)) return AgentState.waiting;
+          if (checkDisc(ch, trackUnread: false)) return AgentState.waiting;
         }
         for (final g in discList(item['larkGroups'])) {
-          if (checkDisc(discMap(g['discussion']))) return AgentState.waiting;
+          if (checkDisc(discMap(g['discussion']), trackUnread: false)) {
+            return AgentState.waiting;
+          }
         }
         for (final bt in botTasksByRole[botId] ?? const <_HomeBotTask>[]) {
           switch (_stateOf(bt.tab)) {
@@ -1729,12 +1737,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         }
       }
       for (final o in model.botOrphanLark) {
-        if (checkDisc(o)) return AgentState.waiting;
+        if (checkDisc(o, trackUnread: false)) return AgentState.waiting;
       }
     } else {
       for (final item in model.legacyDiscussions) {
         if (item['status'] == 'archived') continue;
-        if (checkDisc(item)) return AgentState.waiting;
+        if (checkDisc(item, trackUnread: true)) return AgentState.waiting;
       }
     }
     if (hasWorking) return AgentState.working;
@@ -1931,6 +1939,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                   ] else if (st.working) ...[
                     const SizedBox(width: 6),
                     const StatusHex(state: AgentState.working, size: Ic.inline),
+                  ] else if (st.taskUnread) ...[
+                    const SizedBox(width: 6),
+                    const StatusHex(state: AgentState.unread, size: Ic.inline),
                   ],
                   if (st.unread > 0) ...[
                     const SizedBox(width: 6),
@@ -2138,7 +2149,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       key: ValueKey('home-bot-chat-$key'),
       icon: isLark
           ? LarkIcon(size: Ic.inline, semanticsLabel: l.botLarkDm)
-          : ReiconView(Reicons.chat, size: Ic.inline, color: c.accent),
+          : ReiconView(Reicons.chatSolid, size: Ic.inline, color: c.accent),
       title: title,
       bold: unread,
       trailing: _botDiscSubRowTail(context, chat, now: now),
@@ -2212,7 +2223,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       context,
       key: ValueKey('home-bot-task-${task.tab.terminalId}'),
       icon: ReiconView(
-        task.isSchedule ? Reicons.clock : Reicons.terminal,
+        task.isSchedule ? Reicons.scheduleSolid : Reicons.terminalSolid,
         size: Ic.inline,
         color: c.accent,
       ),

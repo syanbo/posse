@@ -1881,6 +1881,161 @@ void main() {
       await settle(t);
     },
   );
+
+  testWidgets(
+    'bottom() uses projected feed tail index so multi-turn room with tall last reply reaches true bottom',
+    (t) async {
+      final messages = <Map<String, Object?>>[];
+      final executions = <Map<String, Object?>>[];
+      var seq = 1;
+      for (var turn = 1; turn <= 12; turn++) {
+        final reqId = 'm_req_$turn';
+        final execId = 'x_$turn';
+        messages.add({
+          'id': reqId,
+          'seq': seq++,
+          'kind': 'user',
+          'authorId': 'self',
+          'authorName': 'Me',
+          'body': '第 $turn 轮报障排查请求内容 ${List.filled(12, '细节').join(' ')}',
+          'targets': [
+            {'id': 'mb1', 'name': '猎荒者'},
+          ],
+          'createdAt': '2026-12-26T00:${turn.toString().padLeft(2, '0')}:00Z',
+        });
+        executions.add({
+          'id': execId,
+          'message': reqId,
+          'member': 'mb1',
+          'memberName': '猎荒者',
+          'state': 'done',
+          'createdAt': '2026-12-26T00:${turn.toString().padLeft(2, '0')}:01Z',
+          'finishedAt': '2026-12-26T00:${turn.toString().padLeft(2, '0')}:30Z',
+        });
+        final isLast = turn == 12;
+        final replyBody = isLast
+            ? '${List.generate(35, (i) => '长报告第 ${i + 1} 段：定位说明与证据核查内容').join('\n\n')}\n\nFINAL_TAIL_MARKER'
+            : '第 $turn 轮回复结论 ${List.filled(16, '说明').join(' ')}';
+        messages.add({
+          'id': 'm_rep_$turn',
+          'seq': seq++,
+          'kind': 'reply',
+          'authorId': 'self',
+          'authorMember': 'mb1',
+          'authorName': '猎荒者',
+          'authorAgent': 'claude',
+          'execution': execId,
+          'body': replyBody,
+          'createdAt': '2026-12-26T00:${turn.toString().padLeft(2, '0')}:30Z',
+        });
+      }
+
+      final rpc = DiscRpc();
+      rpc.handler = (method, params) async {
+        if (method == 'discussion.show') {
+          return {
+            'discussion': {
+              'key': 'self/d_tall_tail',
+              'title': '报障排查',
+              'status': 'active',
+              'rev': 1,
+              'msgSeq': seq - 1,
+            },
+            'members': [
+              {
+                'id': 'mb1',
+                'name': '猎荒者',
+                'agent': 'claude',
+                'status': 'active',
+                'owner': 'self',
+              },
+            ],
+            'messages': messages,
+            'executions': executions,
+            'live': const <String, Object?>{},
+          };
+        }
+        return const {};
+      };
+
+      final model = DiscModel(rpc);
+      addTearDown(model.dispose);
+
+      await t.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: posseTheme(Brightness.dark),
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'self/d_tall_tail',
+            self: 'self',
+          ),
+        ),
+      );
+      for (var i = 0; i < 15; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+
+      // 首次进入多回合房间后，应直接落到超长尾条的真实底部，「跳到最新」不残留
+      final dynamic roomState = t.state(find.byType(DiscussionRoom));
+      final ctl = roomState.scroll as ScrollController;
+      expect(find.textContaining('FINAL_TAIL_MARKER').hitTestable(), findsOneWidget);
+      expect(ctl.position.extentAfter, lessThan(1.0));
+      expect(find.byTooltip('跳到最新'), findsNothing);
+
+      // 停在距底部 20px 且无新消息时，空轮询 poll() 不应强制吸底
+      final nearBottom = (ctl.position.maxScrollExtent - 20.0).clamp(
+        0.0,
+        ctl.position.maxScrollExtent,
+      );
+      ctl.jumpTo(nearBottom);
+      await t.pump();
+      await (roomState.poll() as Future<void>);
+      await t.pump(const Duration(milliseconds: 50));
+      expect(ctl.offset, closeTo(nearBottom, 1.0));
+
+      // 手动上滑离开底部后出现「跳到最新」，从空筛选切回「全部」后「跳到最新」仍正常恢复
+      ctl.jumpTo((ctl.position.maxScrollExtent - 900).clamp(0.0, ctl.position.maxScrollExtent));
+      await settle(t);
+      expect(find.byTooltip('跳到最新'), findsOneWidget);
+
+      roomState.setState(() => roomState.turnFilter = 'starred');
+      await t.pump();
+      expect(find.byTooltip('跳到最新'), findsNothing);
+
+      roomState.setState(() => roomState.turnFilter = '');
+      await t.pump();
+      await t.pump();
+      expect(find.byTooltip('跳到最新'), findsOneWidget);
+
+      await t.tap(find.byTooltip('跳到最新'));
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.textContaining('FINAL_TAIL_MARKER').hitTestable(), findsOneWidget);
+      expect(ctl.position.extentAfter, lessThan(1.0));
+      expect(find.byTooltip('跳到最新'), findsNothing);
+
+      // 真实手势拖拽上滑后立即点击「跳到最新」也能一次回到底部（不被残留的 userScrollDirection 拦截）
+      await t.drag(find.byType(ListView).first, const Offset(0, 600));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 50));
+      expect(find.byTooltip('跳到最新'), findsOneWidget);
+
+      await t.tap(find.byTooltip('跳到最新'));
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.textContaining('FINAL_TAIL_MARKER').hitTestable(), findsOneWidget);
+      expect(ctl.position.extentAfter, lessThan(1.0));
+      expect(find.byTooltip('跳到最新'), findsNothing);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+    },
+  );
 }
 
 class _DiscImagePicker extends ImagePickerPlatform
