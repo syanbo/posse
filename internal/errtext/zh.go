@@ -534,6 +534,7 @@ var zh = [][2]string{
 	{srcNotEmpty, "{1} 不是空文件夹"},
 	{srcNoSpace, "磁盘空间不够，写不进 {1}"},
 	{srcPathOther, "{1}：{2}"},
+	{srcPTYExhausted, "系统伪终端（PTY）数量已达上限，请关闭闲置终端或调高 kern.tty.ptmx_max"},
 
 	// 局域网协作
 	{"the agent this request added was removed since; add it again from a new form", "这次添加的 Agent 后来已经移除了；要的话关掉表单重新添加"},

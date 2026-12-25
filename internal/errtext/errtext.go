@@ -51,21 +51,22 @@ var catalogs = map[Lang]*catalog{
 
 // 本包自己给出的说明（不是从别处传来的报错），和译文表用同一套格式串。
 const (
-	srcOldDaemon  = "the daemon is an older version and does not know this request; update it in Settings › About, terminals stay open"
-	srcTimeout    = "the daemon did not answer in time; try again later"
-	srcCanceled   = "canceled"
-	srcNoResponse = "the daemon disconnected before answering, probably restarting or updating; try again later"
-	srcDial       = "cannot connect to the daemon; try again later"
-	srcNetTimeout = "network request timed out; check your network or proxy settings"
-	srcNetFailed  = "could not reach the remote server; check your network or proxy settings"
-	srcNotExist   = "cannot find %s"
-	srcPermission = "no permission to access %s"
-	srcExist      = "%s already exists"
-	srcNotDir     = "%s is not a directory"
-	srcIsDir      = "%s is a directory"
-	srcNotEmpty   = "%s is not an empty directory"
-	srcNoSpace    = "not enough disk space to write %s"
-	srcPathOther  = "%s: %s"
+	srcOldDaemon    = "the daemon is an older version and does not know this request; update it in Settings › About, terminals stay open"
+	srcTimeout      = "the daemon did not answer in time; try again later"
+	srcCanceled     = "canceled"
+	srcNoResponse   = "the daemon disconnected before answering, probably restarting or updating; try again later"
+	srcDial         = "cannot connect to the daemon; try again later"
+	srcNetTimeout   = "network request timed out; check your network or proxy settings"
+	srcNetFailed    = "could not reach the remote server; check your network or proxy settings"
+	srcNotExist     = "cannot find %s"
+	srcPermission   = "no permission to access %s"
+	srcExist        = "%s already exists"
+	srcNotDir       = "%s is not a directory"
+	srcIsDir        = "%s is a directory"
+	srcNotEmpty     = "%s is not an empty directory"
+	srcNoSpace      = "not enough disk space to write %s"
+	srcPathOther    = "%s: %s"
+	srcPTYExhausted = "system pseudo-terminal (PTY) limit reached; close unused terminals or raise kern.tty.ptmx_max"
 )
 
 // Text 是 err 在界面上显示的文字（界面语言为 Current）。
@@ -114,6 +115,8 @@ func textIn(lang Lang, err error) string {
 			return sprintf(lang, srcNetTimeout)
 		}
 		return sprintf(lang, srcNetFailed)
+	case errors.Is(err, syscall.ENXIO):
+		return sprintf(lang, srcPTYExhausted)
 	case errors.As(err, &pe):
 		return pathText(lang, pe)
 	}
@@ -188,11 +191,59 @@ func Message(msg string) string { return MessageIn(Current(), msg) }
 
 // MessageIn 把一条报错的原文翻译成 lang。
 func MessageIn(lang Lang, msg string) string {
+	if isPTYExhaustedMessage(msg) {
+		return display(lang, sprintf(lang, srcPTYExhausted))
+	}
 	c := catalogs[lang]
 	if c == nil {
 		return display(lang, msg)
 	}
 	return c.match(msg, 0)
+}
+
+// isPTYExhaustedMessage 识别经 RPC 序列化后失去 syscall.ENXIO 类型的 PTY 耗尽报错原文。
+func isPTYExhaustedMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "device not configured"):
+		return true
+	case strings.Contains(lower, "out of pty"),
+		strings.Contains(lower, "no more ptys"),
+		strings.Contains(lower, "pty exhausted"):
+		return true
+	case strings.Contains(lower, "/dev/ptmx") &&
+		(strings.Contains(lower, "no such device or address") ||
+			strings.Contains(lower, "no space left on device") ||
+			strings.Contains(lower, "resource temporarily unavailable") ||
+			strings.Contains(lower, "too many open files") ||
+			hasWord(lower, "enxio")):
+		return true
+	case hasWord(lower, "enxio"):
+		return true
+	}
+	return false
+}
+
+func hasWord(s, word string) bool {
+	for i := 0; i < len(s); {
+		idx := strings.Index(s[i:], word)
+		if idx < 0 {
+			return false
+		}
+		start := i + idx
+		end := start + len(word)
+		leftOK := start == 0 || !isASCIIWordChar(s[start-1])
+		rightOK := end == len(s) || !isASCIIWordChar(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		i = start + 1
+	}
+	return false
+}
+
+func isASCIIWordChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
 }
 
 // display 是给人看之前的最后一步：英文源文本按 Go 的习惯小写开头，界面上要像一句话，首字母大写。

@@ -185,12 +185,23 @@ func cmdDaemonStatus(e *env, args []string) error {
 		Pid                int
 		StartedAt          time.Time
 		Terminals, Running int
+		PTY                *struct {
+			Active int `json:"active"`
+			Limit  int `json:"limit"`
+		} `json:"pty"`
 		RSSKB, FootprintKB int64
 	}
 	return e.do("daemon.status", nil, &st, func() {
 		fmt.Fprintf(e.out, "posse daemon %s, pid %d, up %s\nhome %s\nterminals %d (%d running), memory %.1f MB (rss %.1f MB)\n",
 			st.Version, st.Pid, time.Since(st.StartedAt).Round(time.Second), st.Home, st.Terminals, st.Running,
 			float64(st.FootprintKB)/1024, float64(st.RSSKB)/1024)
+		if st.PTY != nil {
+			if st.PTY.Limit > 0 {
+				fmt.Fprintf(e.out, "pty %d / %d (managed active / system limit)\n", st.PTY.Active, st.PTY.Limit)
+			} else {
+				fmt.Fprintf(e.out, "pty %d active\n", st.PTY.Active)
+			}
+		}
 	})
 }
 

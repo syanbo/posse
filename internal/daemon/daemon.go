@@ -1493,15 +1493,16 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 }
 
 type statusResult struct {
-	Version   string    `json:"version"`
-	Build     string    `json:"build"`
-	Edition   string    `json:"edition,omitempty"`
-	Pid       int       `json:"pid"`
-	Home      string    `json:"home"`
-	StartedAt time.Time `json:"startedAt"`
-	Terminals int       `json:"terminals"`
-	Running   int       `json:"running"`
-	RSSKB     int64     `json:"rssKB"`
+	Version   string     `json:"version"`
+	Build     string     `json:"build"`
+	Edition   string     `json:"edition,omitempty"`
+	Pid       int        `json:"pid"`
+	Home      string     `json:"home"`
+	StartedAt time.Time  `json:"startedAt"`
+	Terminals int        `json:"terminals"`
+	Running   int        `json:"running"`
+	PTY       *ptyStatus `json:"pty,omitempty"`
+	RSSKB     int64      `json:"rssKB"`
 	// FootprintKB 是 phys_footprint，与活动监视器一致；内存预算以它为准
 	FootprintKB int64        `json:"footprintKB"`
 	Awake       *awakeStatus `json:"awake,omitempty"`
@@ -1543,16 +1544,19 @@ func (d *Daemon) status(ctx context.Context, raw json.RawMessage) (any, error) {
 		}
 	}
 	d.mu.Lock()
-	total, running := len(d.terms), 0
+	total, running, activePTY := len(d.terms), 0, 0
 	for _, s := range d.terms {
 		if s.Running() {
 			running++
+			if s.Terminal != nil {
+				activePTY++
+			}
 		}
 	}
 	d.mu.Unlock()
 	r := statusResult{
 		Version: Version, Build: Build, Edition: Edition, Pid: os.Getpid(), Home: d.cfg.Home, StartedAt: d.started,
-		Terminals: total, Running: running,
+		Terminals: total, Running: running, PTY: d.ptyStatusSnapshot(activePTY),
 		RSSKB: int64(procmem.Resident(os.Getpid()) >> 10), FootprintKB: int64(procmem.Footprint(os.Getpid()) >> 10),
 	}
 	if d.awake != nil {

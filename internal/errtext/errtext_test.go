@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"posse/internal/rpc"
@@ -186,5 +187,50 @@ func TestCapitalize(t *testing.T) {
 	// 中文的路径不经 display：译文原样，没有译文的英文原文也不改
 	if got := MessageIn(ZH, "something new"); got != "something new" {
 		t.Errorf("MessageIn(zh, unknown) = %q", got)
+	}
+}
+
+func TestPTYExhaustedENXIO(t *testing.T) {
+	wantZH := "系统伪终端（PTY）数量已达上限，请关闭闲置终端或调高 kern.tty.ptmx_max"
+	wantEN := "System pseudo-terminal (PTY) limit reached; close unused terminals or raise kern.tty.ptmx_max"
+
+	errs := []error{
+		syscall.ENXIO,
+		fmt.Errorf("start terminal: %w", syscall.ENXIO),
+		&fs.PathError{Op: "open", Path: "/dev/ptmx", Err: syscall.ENXIO},
+		rpc.Errorf(rpc.CodeInternal, "open /dev/ptmx: device not configured"),
+		rpc.Errorf(rpc.CodeInternal, "cannot restart session: open /dev/ptmx: device not configured"),
+		rpc.Errorf(rpc.CodeInternal, "pty allocation failed: ENXIO"),
+		errors.New("out of pty devices"),
+		errors.New("open /dev/ptmx: no such device or address"),
+	}
+	for _, err := range errs {
+		gotZH := TextIn(ZH, err)
+		if gotZH != wantZH {
+			t.Errorf("TextIn(ZH, %v) = %q, want %q", err, gotZH, wantZH)
+		}
+		if strings.Contains(strings.ToLower(gotZH), "device not configured") || strings.Contains(gotZH, "/dev/ptmx") {
+			t.Errorf("TextIn(ZH, %v) leaked raw error: %q", err, gotZH)
+		}
+		gotEN := TextIn(EN, err)
+		if gotEN != wantEN {
+			t.Errorf("TextIn(EN, %v) = %q, want %q", err, gotEN, wantEN)
+		}
+		if strings.Contains(strings.ToLower(gotEN), "device not configured") || strings.Contains(gotEN, "/dev/ptmx") {
+			t.Errorf("TextIn(EN, %v) leaked raw error: %q", err, gotEN)
+		}
+	}
+
+	// 直接走 MessageIn 也必须返回可读的中英文提示
+	if got := MessageIn(ZH, "open /dev/ptmx: device not configured"); got != wantZH {
+		t.Errorf("MessageIn(ZH, ptmx ENXIO) = %q, want %q", got, wantZH)
+	}
+	if got := MessageIn(EN, "open /dev/ptmx: device not configured"); got != wantEN {
+		t.Errorf("MessageIn(EN, ptmx ENXIO) = %q, want %q", got, wantEN)
+	}
+
+	// 不相关错误不得被误判为 PTY 耗尽
+	if got := TextIn(ZH, errors.New("enxiofoo")); got != "enxiofoo" {
+		t.Errorf("unrelated word wrongly translated as ENXIO: %q", got)
 	}
 }
