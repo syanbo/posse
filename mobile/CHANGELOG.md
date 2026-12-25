@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.2.0
+
+- 重构首页机器人列表并聚合运行中任务终端（配合桌面端 `0.2.0`）：移除底部「其他机器人」双列抽屉，改为全部机器人直接平铺为可独立展开/收起的子树，支持长按快捷菜单与单行紧凑子行；运行中且未置顶的带角色任务终端自动聚合到对应机器人名下（定时任务改用定时图标并隐藏 `[Schedule]` 前缀），项目卡片不再重复展示，「运行中」页签保持完整可见；修复选具体工作区新建并行会话与切换工作区的网关参数校验。
+- 新增讨论附件断点续传与记忆安全追加：支持讨论附件续传状态查询、活跃续期清理与断连/交接重启期间无损续发；角色记忆追加改走服务端 `append` 去重模式，同步补齐讨论与机器人记忆 RPC 支持。
+- 升级远程桌面小窗与终端快捷栏体验：远程桌面小窗支持显示 Mac 隐私屏保状态并快捷切换；新增「默认展开快捷按键栏」配置，并按草稿栏显隐自动联动键盘开关。
+
+### English
+
+- Redesigned the Home Bots list with running bot-task aggregation (paired with desktop `0.2.0`): removed the standby drawer in favor of a flat collapsible per-bot tree with compact single-line sub-rows and long-press quick actions; unpinned running role-bound task terminals now group under their bot (scheduled tasks use a schedule icon with the `[Schedule]` prefix stripped) without duplicating in project cards while staying visible in the Running tab; fixed workspace parameter formatting when creating parallel chats or switching bot workspaces.
+- Added resumable discussion attachment uploads and safe memory appends: supports upload status probing, active TTL renewal, and lossless resume across disconnects or daemon handoffs; switched bot memory appends to server-side `append` mode with full mobile discussion/memory RPC support.
+- Improved Remote Desk PiP and terminal keyboard controls: the floating desktop PiP now reflects Mac privacy screensaver state with a quick toggle; added a "Show shortcut key bar by default" setting and linked the keyboard toggle with draft bar visibility.
+
 ## 0.1.69
 
 - 升级全局桌面小窗与终端单手操作（配合桌面端 `0.1.98`）：桌面小窗默认启用触控板模式并打通全屏/小窗光标交接，新增放下缩回体验；移除终端行尾微按钮并下移小幽灵，统一竖向 iOS 风格滚动条并修正安全区回注问题。
