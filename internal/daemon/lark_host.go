@@ -833,6 +833,15 @@ func (h larkHost) AnswerQuestion(questionID, body string) error {
 }
 
 func (h larkHost) StopExecution(execID string) error {
+	return h.stopExecutionWithMode(execID, stopExecUser)
+}
+
+// InterruptExecution 供飞书卡片「中断前一轮并放行」按钮调用，强制走硬停立即放行排队中的下一轮。
+func (h larkHost) InterruptExecution(execID string) error {
+	return h.stopExecutionWithMode(execID, stopExecForceHard)
+}
+
+func (h larkHost) stopExecutionWithMode(execID string, mode stopExecMode) error {
 	x, err := h.d.ownExecSel(execID)
 	if err != nil {
 		return err
@@ -840,81 +849,32 @@ func (h larkHost) StopExecution(execID string) error {
 	if !store.ExecActive(x.State) && x.State != store.ExecQueued && x.State != store.ExecHeld {
 		return nil
 	}
-	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
-	if err != nil {
-		return err
-	}
-	defer finish()
 	if x.State == store.ExecQueued || x.State == store.ExecHeld {
-		if ok, cerr := h.d.store.CancelExecution(x.ID); cerr != nil {
+		_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+		if err != nil {
+			return err
+		}
+		ok, cerr := h.d.store.CancelExecution(x.ID)
+		finish()
+		if cerr != nil {
 			return cerr
-		} else if ok {
+		}
+		if ok {
 			h.d.taskNotify()
 			h.d.discKick()
 			h.d.larkOnExecFinished(x.Discussion, x.ID, store.ExecCancelled, "stopped by the user")
-		}
-		return nil
-	}
-	h.d.freezeExecModel(x.ID, x.Agent, x.Worker)
-	h.d.finalizeTraceAsync(x.ID, x.Worker)
-	// 检查讨论中是否存在属于其他轮次的在途托管子任务（需保留主会话终端以承接那些并行单子）。
-	hasOtherOrigins := false
-	if runningOrigins, oerr := h.d.store.RunningTaskOriginsForDiscussion(x.Discussion); oerr == nil {
-		for _, o := range runningOrigins {
-			if o.OriginExec != x.ID {
-				hasOtherOrigins = true
-				break
-			}
-		}
-	}
-	// 先结算主轮次状态，再在 dispatchMu 串行保护下级联取消本轮派出的子任务，封死停止瞬间并发派单逃逸窗口。
-	if hasOtherOrigins {
-		if _, ok, ierr := h.d.store.StopRunningExecutionKeepWorker(x.TaskID, x.ID, "stopped by the user", time.Now()); ierr == nil && ok {
-			h.d.cancelOriginTasksForExec(x.Discussion, x.ID, "stopped by the user")
-			h.d.perms.CancelTerminal(x.Worker)
-			if s := h.d.liveSession(x.Worker); s != nil && s.Running() {
-				_ = s.Inject([]byte{0x1b})
-				s.resetDiscussionTurn()
-				workerID := x.Worker
-				memberID := x.Member
-				time.AfterFunc(5*time.Second, func() {
-					if h.d.stopping.Load() || h.d.store == nil {
-						return
-					}
-					cur := h.d.liveSession(workerID)
-					if cur == nil || !cur.Running() || cur.discussionReady() {
-						return
-					}
-					if m, merr := h.d.store.Member(memberID); merr != nil || m.Worker != workerID {
-						return
-					}
-					if active, aerr := h.d.store.ActiveExecutions(); aerr == nil {
-						for _, ax := range active {
-							if ax.Worker == workerID {
-								return
-							}
-						}
-					}
-					if _, rerr := h.d.store.ReleaseWorker(memberID, false); rerr == nil {
-						h.d.destroyTerminal(workerID, 2*time.Second)
-						h.d.discKick()
-					}
-				})
-			}
-			h.d.taskNotify()
-			h.d.discKick()
-			h.d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")
 			return nil
 		}
+		// 若排队轮次在取消瞬间已切入运行态，则转交统一停止核心处理，避免停单丢失。
+		cur, gerr := h.d.store.Execution(x.ID)
+		if gerr != nil || !store.ExecActive(cur.State) {
+			return nil
+		}
+		x = cur
 	}
-	h.d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
-	h.d.cancelOriginTasksForExec(x.Discussion, x.ID, "stopped by the user")
-	h.d.perms.CancelTerminal(x.Worker)
-	h.d.destroyTerminal(x.Worker, 2*time.Second)
-	h.d.taskNotify()
-	h.d.discKick()
-	h.d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")
-	return nil
+	return h.d.stopActiveExecution(context.Background(), x, stopExecOptions{
+		mode: mode,
+	})
 }
 
 func (h larkHost) RetryExecution(execID string) (string, error) {

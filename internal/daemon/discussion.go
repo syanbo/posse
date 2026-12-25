@@ -64,8 +64,9 @@ type discState struct {
 	// launch 拉起成员的 worker；测试里换成普通命令。调用时已持有 handoff.startMu 的读锁，里面要用不加锁的拉起
 	launch func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error)
 	// resume 为原生机器人会话懒恢复上次会话；测试可注入替身。调用时已持有 handoff.startMu 的读锁。
-	resume func(w store.Workspace, name, sessionID string, m agent.Model, env ...string) (*session, error)
-	trace  discTraceState
+	resume   func(w store.Workspace, name, sessionID string, m agent.Model, env ...string) (*session, error)
+	trace    discTraceState
+	softStop softStopState
 }
 
 func (d *Daemon) discLaunch(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
@@ -2586,22 +2587,10 @@ func (d *Daemon) decodeOwnDiscExec(raw json.RawMessage) (discExecParams, store.E
 }
 
 func (d *Daemon) stopActiveExecByUser(ctx context.Context, x store.Execution) error {
-	if x.State == store.ExecStarting {
-		return rpc.Errorf(rpc.CodeConflict, "execution %s is still starting; try again in a moment", x.ID)
-	}
-	_, err := withWorkspaceOp(d, ctx, func(context.Context) (struct{}, error) {
-		d.freezeExecModel(x.ID, x.Agent, x.Worker)
-		d.finalizeTraceAsync(x.ID, x.Worker)
-		d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
-		d.cancelOriginTasksForExec(x.Discussion, x.ID, "stopped by the user")
-		d.perms.CancelTerminal(x.Worker)
-		d.destroyTerminal(x.Worker, 2*time.Second)
-		d.taskNotify()
-		d.discKick()
-		d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")
-		return struct{}{}, nil
+	return d.stopActiveExecution(ctx, x, stopExecOptions{
+		mode:           stopExecUser,
+		rejectStarting: true,
 	})
-	return err
 }
 
 // discCancel 取消还没开始的请求；源消息不删。
@@ -2625,7 +2614,7 @@ func (d *Daemon) discCancel(ctx context.Context, raw json.RawMessage) (any, erro
 	return d.store.Execution(x.ID)
 }
 
-// discStop 停止进行中的轮次：沿用任务停止，关掉这个成员的专用 worker；后续请求重新启动 worker。
+// discStop 停止进行中的轮次：走统一停止核心（满足软停条件时单 Esc 保热会话，否则销毁 worker）。
 func (d *Daemon) discStop(ctx context.Context, raw json.RawMessage) (any, error) {
 	_, x, err := d.decodeOwnDiscExec(raw)
 	if err != nil {
@@ -2685,7 +2674,10 @@ func (d *Daemon) discInterruptPrev(ctx context.Context, raw json.RawMessage) (an
 		d.discKick()
 		return d.store.Execution(x.ID)
 	}
-	if err := d.stopActiveExecByUser(ctx, *prev); err != nil {
+	if err := d.stopActiveExecution(ctx, *prev, stopExecOptions{
+		mode:           stopExecForceHard,
+		rejectStarting: true,
+	}); err != nil {
 		return nil, err
 	}
 	return d.store.Execution(x.ID)

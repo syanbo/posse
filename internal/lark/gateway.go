@@ -211,6 +211,11 @@ type runningTaskStopper interface {
 	StopRunningTasksForBinding(b store.LarkBinding) (int, error)
 }
 
+// executionInterrupter 由 Daemon 实现，供飞书卡片「中断前一轮并放行」按钮强制硬停前序轮次。
+type executionInterrupter interface {
+	InterruptExecution(execID string) error
+}
+
 // queueController 由 Daemon 实现，供 `/queue` 查看与清空排队中的轮次。
 type queueController interface {
 	QueuedExecutions(b store.LarkBinding) []QueuedExecRef
@@ -3138,7 +3143,11 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 			if wantPrev != "" && prev.ID != wantPrev {
 				return
 			}
-			_ = g.host.StopExecution(prev.ID)
+			if intr, ok := g.host.(executionInterrupter); ok {
+				_ = intr.InterruptExecution(prev.ID)
+			} else {
+				_ = g.host.StopExecution(prev.ID)
+			}
 		}
 
 	case "exec_retry":
