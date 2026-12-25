@@ -288,7 +288,7 @@ func TestSHMRingConcurrentAndSCM_RIGHTS(t *testing.T) {
 	}()
 
 	frame := make([]byte, w*h*4)
-	for i := 1; i <= 400; i++ {
+	for i := 1; i <= 400 || (readFrames.Load() == 0 && i <= 4000); i++ {
 		v := byte(i % 251)
 		for p := 0; p < len(frame); p += 4 {
 			frame[p] = v
@@ -298,6 +298,9 @@ func TestSHMRingConcurrentAndSCM_RIGHTS(t *testing.T) {
 		}
 		if _, err := ringA.WriteRGBA(w, h, 0, int64(i), frame); err != nil {
 			t.Fatalf("WriteRGBA %d: %v", i, err)
+		}
+		if i%20 == 0 && readFrames.Load() == 0 {
+			time.Sleep(time.Millisecond)
 		}
 	}
 	stop.Store(true)

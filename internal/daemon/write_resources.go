@@ -172,7 +172,10 @@ func writeScope(ctx context.Context, paths []string, keys []string, allowGoneRep
 		common, err := gitx.CommonDirChecked(ctx, dir)
 		if err != nil {
 			// 已丢失主仓库时，残留 worktree 的 .git 仍指向失效位置；只能按路径协调清理。
-			if !allowGoneRepo || !strings.HasPrefix(err.Error(), "fatal: not a git repository:") {
+			msg := err.Error()
+			goneErr := strings.HasPrefix(msg, "fatal: not a git repository:") ||
+				strings.HasPrefix(msg, "fatal: gitfile does not point to a valid repository:")
+			if !allowGoneRepo || !goneErr {
 				return scope, err
 			}
 		} else if common != "" {

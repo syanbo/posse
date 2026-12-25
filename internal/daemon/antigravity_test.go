@@ -557,7 +557,7 @@ func TestAntigravityStopDeliveryRecoveryAndGuards(t *testing.T) {
 
 func TestAntigravityBackgroundWait(t *testing.T) {
 	origClear := antigravityStatuslineClearQuiet
-	antigravityStatuslineClearQuiet = 30 * time.Millisecond
+	antigravityStatuslineClearQuiet = 120 * time.Millisecond
 	t.Cleanup(func() { antigravityStatuslineClearQuiet = origClear })
 	setFastAntigravityApprovePlanQuiet(t, 40*time.Millisecond)
 
@@ -679,8 +679,18 @@ func TestAntigravityBackgroundWait(t *testing.T) {
 			ht.OSC, ht.OSCStatus, ht.AgyPreInvocationSeen, ht.Term.Agent.BackgroundWait)
 	}
 	s.Resume()
+	if st := s.Agent(); !st.BackgroundWait {
+		t.Fatalf("BackgroundWait lost after handoff resume: %+v", st)
+	}
 
 	// 8. 空闲期 statusLine 报 task_count=0：单份落在防抖窗口内也应预约到期复查并自动清回纯空闲，不依赖第二份报告。
+	// 前面 pauseForHandoff 耗时可能超过防抖窗口，这里先重新进入一次 BackgroundWait 获取新鲜的 cur.At。
+	preInv()
+	reportStatus(nextAt(time.Millisecond), 1, nil)
+	stopHook("NO_TOOL_CALL", false)
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("fresh Stop(fullyIdle=false) should set BackgroundWait: %+v", st)
+	}
 	reportStatus(nextAt(2*time.Millisecond), 0, nil)
 	if st := s.Agent(); !st.BackgroundWait {
 		t.Fatalf("early zero task_count should wait for settle window: %+v", st)

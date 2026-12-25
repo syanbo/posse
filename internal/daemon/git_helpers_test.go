@@ -489,7 +489,7 @@ func TestDesktopGitWriteContracts(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "started")
 			t.Setenv("GIT_TEST_STARTED", marker)
 			gitReadWrapper(t, `case " $* " in *" `+subcmd+` "*) /usr/bin/touch "$GIT_TEST_STARTED"; exec /bin/sleep 30;; esac`)
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			ctx = context.WithValue(ctx, desktopCallContext{}, desktopRequestContext{identity: owner})
 			raw, _ := json.Marshal(p)

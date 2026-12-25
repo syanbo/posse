@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -152,6 +153,20 @@ printf 'gemini-4-carbon-high\tGemini 4 Carbon (High)\n'`)
 	fresh := d.fetchAgentModels(context.Background(), "antigravity", false)
 	if len(fresh.Models) != 2 {
 		t.Fatalf("background refresh did not update cache: %+v", fresh)
+	}
+	// saveLastGood 在释放内存锁后异步写盘，等待 models.json 落盘完成再模拟重启。
+	diskSaved := false
+	diskDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(diskDeadline) {
+		raw, err := os.ReadFile(filepath.Join(d.cfg.Home, "models.json"))
+		if err == nil && strings.Contains(string(raw), "gemini-4-carbon") {
+			diskSaved = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !diskSaved {
+		t.Fatal("models.json did not persist refreshed models in time")
 	}
 
 	// 3. 模拟 daemon 重启（新建 Daemon 指向同一 Home）：从 models.json 载入 lastGood，首次拉取立刻返回不阻塞
