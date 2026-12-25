@@ -343,6 +343,7 @@ func TestPlanUsageDragReorderAndPersist(t *testing.T) {
 		t.Fatalf("status bar order not updated: 30%%=%+v 10%%=%+v", p30, p10)
 	}
 	// 持久化到 ui.json 后可重新读出
+	flushUIStateSaves()
 	loaded := loadUIState(a.home)
 	if !slices.Equal(loaded.UsageOrder, want) {
 		t.Fatalf("persisted UsageOrder = %v, want %v", loaded.UsageOrder, want)

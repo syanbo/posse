@@ -326,18 +326,25 @@ func writeSampleMP4(t *testing.T, path string, withAudio bool, durationSec int) 
 		totalSamples = max(durationSec*sampleRate, chunkSamples)
 	}
 
-	// 音视频轨交错写入，防止多秒合成时填满 AVAssetWriter 的交错缓冲。
+	// 音视频轨交错写入，防止多秒合成时填满 AVAssetWriter 的交错缓冲；
+	// 优先喂滞后轨，若滞后轨暂未就绪则允许另一条已就绪轨先写，避免 AVAssetWriter 内部缓冲互等死锁。
 	vIdx, aWritten := 0, 0
 	vDone, aDone := false, aInput == 0
-	deadline := time.Now().Add(15 * time.Second)
+	selStatus := objc.RegisterName("status")
+	deadline := time.Now().Add(45 * time.Second)
 	for !vDone || !aDone {
 		if time.Now().After(deadline) {
-			t.Fatal("AVAssetWriter write timed out")
+			t.Fatalf("AVAssetWriter write timed out (vIdx=%d/%d aWritten=%d/%d status=%d)", vIdx, frames, aWritten, totalSamples, sendIntRet(writer, selStatus))
+		}
+		if st := sendIntRet(writer, selStatus); st == 3 || st == 4 {
+			t.Fatalf("AVAssetWriter aborted with status %d", st)
 		}
 		vSec := float64(vIdx) / float64(fps)
 		aSec := float64(aWritten) / float64(sampleRate)
+		vReady := !vDone && sendBoolRet(vInput, selReady)
+		aReady := !aDone && sendBoolRet(aInput, selReady)
 		progressed := false
-		if !vDone && (aDone || vSec <= aSec) && sendBoolRet(vInput, selReady) {
+		if vReady && (aDone || vSec <= aSec || !aReady) {
 			var pb uintptr
 			if rc := cvCreate(0, w, h, cvPixelFormat32BGRA, 0, &pb); rc != 0 || pb == 0 {
 				t.Fatal("CVPixelBufferCreate failed")
@@ -368,7 +375,7 @@ func writeSampleMP4(t *testing.T, path string, withAudio bool, durationSec int) 
 			}
 			progressed = true
 		}
-		if !aDone && (vDone || aSec <= vSec) && sendBoolRet(aInput, selReady) {
+		if aReady && (vDone || aSec <= vSec || !vReady) {
 			n := min(chunkSamples, totalSamples-aWritten)
 			var block uintptr
 			nBytes := uintptr(n * 2)
@@ -405,10 +412,10 @@ func writeSampleMP4(t *testing.T, path string, withAudio bool, durationSec int) 
 	sendFinish(writer, objc.RegisterName("finishWritingWithCompletionHandler:"), blk)
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		writeErr = "finishWriting timed out"
 	}
-	if writeErr == "" && sendIntRet(writer, objc.RegisterName("status")) != 2 {
+	if writeErr == "" && sendIntRet(writer, selStatus) != 2 {
 		writeErr = "AVAssetWriter did not complete"
 	}
 	if writeErr != "" {

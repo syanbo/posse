@@ -731,7 +731,7 @@ func TestCollapseAndRevealCurrent(t *testing.T) {
 	// Markdown 的预览、源码切换是图标按钮
 	readme := filepath.Join(root, "README.md")
 	a.openFile(w, readme, 0, [2]int{})
-	tt.Frame()
+	until(t, tt, "readme loaded", func() bool { return tt.HasText("查看源码") })
 	if err := tt.Click("查看源码"); err != nil {
 		t.Fatal(err)
 	}
