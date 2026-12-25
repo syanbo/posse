@@ -795,7 +795,7 @@ func TestSnippetsManageModeToggleAndActions(t *testing.T) {
 		t.Fatalf("KeyUp should move selection back to 0, got %d", a.snippetsOwner().hl)
 	}
 
-	// 5. 列表内容单行截断且紧凑，悬停条目文字区显示完整正文 Tooltip（含多行原文）
+	// 5. 列表内容单行截断且紧凑，悬停条目文字区不弹出完整正文 Tooltip，按 Esc 直接关闭浮层
 	multiText := "第一行摘要\n第二行完整说明内容"
 	a.snippetsOwner().items[0].Text = multiText
 	a.snippetsOwner().bump()
@@ -814,24 +814,15 @@ func TestSnippetsManageModeToggleAndActions(t *testing.T) {
 			t.Fatalf("compact single-line row pitch = %v, want <= 48", deltaY)
 		}
 	}
-	if tt.HasText(multiText) {
-		t.Fatalf("multiline raw text %q should not appear before hovering tooltip", multiText)
-	}
 	if err := tt.Hover(snippetDisplayTitle(first)); err != nil {
 		t.Fatalf("hover snippet title: %v", err)
 	}
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText(multiText) {
-		t.Fatalf("hovering snippet row should show full text tooltip %q, texts=%v", multiText, tt.Texts())
+	if tt.HasText(multiText) {
+		t.Fatalf("hovering snippet row must not show full text tooltip %q, texts=%v", multiText, tt.Texts())
 	}
 
-	// Tooltip 展示中按 Esc 先收起 Tooltip，再按 Esc 关闭整个浮层
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if tt.HasText(multiText) {
-		t.Fatal("Esc while tooltip is open should dismiss tooltip")
-	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if a.snippetsOwner().open {

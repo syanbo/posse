@@ -990,7 +990,7 @@ func (a *app) snippetsListView(st *snippetsState) {
 							}
 						}
 						row.Children(func() {
-							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Tooltip(it.Text).TooltipPlacement(ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 6}).Children(func() {
+							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 								ui.Text(title).Style(
 									s.FontSize(fsBody),
 									s.FontWeight(s.Weight(fwMedium)),
