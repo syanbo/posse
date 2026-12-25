@@ -464,7 +464,7 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 		{settingsRouteTerminal, "termfont", m.SettingsTerminalTitle(), "",
 			kw(en.SettingsTerminalTitle(), zh.SettingsTerminalTitle(), en.SettingsTerminalFont(), zh.SettingsTerminalFont(), en.SettingsLineHeight(), zh.SettingsLineHeight())},
 		{settingsRouteTerminal, "termlink", m.SettingsTerminalInteractionTitle(), m.SettingsCopyOnSelect(),
-			kw(en.SettingsTerminalInteractionTitle(), zh.SettingsTerminalInteractionTitle(), en.SettingsCopyOnSelect(), zh.SettingsCopyOnSelect(), en.SettingsTerminalInlineImages(), zh.SettingsTerminalInlineImages(), en.SettingsLinkTitle(), zh.SettingsLinkTitle(), "kitty image graphics 内联图片")},
+			kw(en.SettingsTerminalInteractionTitle(), zh.SettingsTerminalInteractionTitle(), en.SettingsCopyOnSelect(), zh.SettingsCopyOnSelect(), en.SettingsTerminalInlineImages(), zh.SettingsTerminalInlineImages(), en.SettingsLinkTitle(), zh.SettingsLinkTitle(), "kitty image graphics")},
 		{settingsRouteTerminal, "editorfont", m.SettingsEditorTitle(), m.SettingsEditorNote(),
 			kw(en.SettingsEditorTitle(), zh.SettingsEditorTitle(), en.SettingsEditorFont(), zh.SettingsEditorFont(), "markdown diff")},
 		{settingsRouteTerminal, "autosave", m.SettingsAutoSaveTitle(), m.SettingsAutoSaveEnableNote(),

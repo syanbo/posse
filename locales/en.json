@@ -11307,27 +11307,6 @@
   "@pluginsOfficialIOSDesc": {
     "description": "Description for the official iOS plugin."
   },
-  "deviceApprovalPrompt": "Agent requests device control: {summary}",
-  "@deviceApprovalPrompt": {
-    "description": "Prompt text in the floating device approval bar.",
-    "placeholders": {
-      "summary": {
-        "type": "String"
-      }
-    }
-  },
-  "deviceApprovalAllowOnce": "Allow Once",
-  "@deviceApprovalAllowOnce": {
-    "description": "Button label to allow a single agent device control request."
-  },
-  "deviceApprovalAllowSession": "Allow Session",
-  "@deviceApprovalAllowSession": {
-    "description": "Button label to allow the requesting terminal session to control the device until exit or manual takeover."
-  },
-  "deviceApprovalDeny": "Deny",
-  "@deviceApprovalDeny": {
-    "description": "Button label to deny an agent device control request."
-  },
   "deviceGroupTitle": "Device Mirror",
   "@deviceGroupTitle": {
     "description": "Shortcut group title and tooltip for the unified device mirror surface."
