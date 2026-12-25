@@ -184,6 +184,7 @@ func (a *app) parkedPreviewFocused(w *workspace) bool {
 }
 
 // previewingParked 返回当前工作区正在预览的休眠固定会话；已恢复或不存在时自动退出预览。
+// 若该会话正由当前窗口的 openParked 唤醒中，暂缓自动退出，交给唤醒回调核对现场后统一收口并切到目标标签。
 func (a *app) previewingParked(w *workspace) *terminalInfo {
 	p := &a.parkedPreview
 	if p.termID == "" || w == nil || p.wsID != w.ID {
@@ -191,7 +192,7 @@ func (a *app) previewingParked(w *workspace) *terminalInfo {
 	}
 	for i := range w.Terminals {
 		if w.Terminals[i].ID == p.termID {
-			if !w.Terminals[i].Parked {
+			if !w.Terminals[i].Parked && !a.isResumingParked(p.termID) {
 				a.clearParkedPreview()
 				return nil
 			}

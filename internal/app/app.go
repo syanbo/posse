@@ -1197,7 +1197,8 @@ func (a *app) apply(ps []project, ws []workspace) {
 			delete(a.resumingParked, id)
 			continue
 		}
-		if _, t := a.findTerminal(id); t == nil || !t.Parked {
+		// 仅在终端已彻底消失时清理；已变为非休眠态时保留到 openParked 回调收尾，避免预览被提前自动清空。
+		if _, t := a.findTerminal(id); t == nil {
 			delete(a.resumingParked, id)
 		}
 	}
@@ -1920,6 +1921,11 @@ type parkResume struct {
 	seq uint64
 }
 
+func (a *app) isResumingParked(id string) bool {
+	entry, ok := a.resumingParked[id]
+	return ok && entry.req.current()
+}
+
 // openParked 经显式 terminal.resume 唤醒固定休眠会话，成功刷新后再退出预览并切到标签页；只读查看态不拉起进程。
 func (a *app) openParked(wsID string, term terminalInfo) {
 	r := a.request()
@@ -1957,11 +1963,17 @@ func (a *app) openParked(wsID string, term terminalInfo) {
 			r.refresh()
 		}
 		r.update(func() {
-			if cur, ok := a.resumingParked[term.ID]; ok && cur.seq == seq {
-				delete(a.resumingParked, term.ID)
-			}
+			defer func() {
+				if cur, ok := a.resumingParked[term.ID]; ok && cur.seq == seq {
+					delete(a.resumingParked, term.ID)
+				}
+			}()
 			if err != nil {
 				return
+			}
+			id := resumed.ID
+			if id == "" {
+				id = term.ID
 			}
 			curKey := ""
 			curPreviewFocused := false
@@ -1973,21 +1985,37 @@ func (a *app) openParked(wsID string, term terminalInfo) {
 			if a.pane >= 0 && a.pane < len(a.cols) {
 				curFocusPane = a.cols[a.pane].id
 			}
+			// 唤醒后的刷新若抢先触发了一帧布局同步，原本无活动标签的工作区或空预览格可能已自动把选中落到刚恢复的 id 上。
+			activeSame := a.activeTerm[wsID] == wantActive || (wantKey == "" && a.activeTerm[wsID] == id)
+			keySame := curKey == wantKey || (wantKey == "" && curKey == id)
 			stillHere := a.selected == wantWS &&
 				a.parkedPreview.termID == wantPreview &&
 				a.parkedPreview.paneID == wantPreviewPane &&
-				a.activeTerm[wsID] == wantActive &&
-				curKey == wantKey &&
+				activeSame &&
+				keySame &&
 				curFocusPane == wantFocusPane &&
 				curPreviewFocused == wantPreviewFocused
 			if !stillHere {
+				// 用户在等待期间已切走：若非焦点格仍挂着刚唤醒项的旧预览，顺手退出该失效预览，不抢当前焦点。
+				if a.parkedPreview.wsID == wsID && a.parkedPreview.termID == term.ID {
+					a.clearParkedPreview()
+				}
 				return
 			}
-			a.clearParkedPreview()
-			id := resumed.ID
-			if id == "" {
-				id = term.ID
+			// 预览撑着空分屏格时，先把刚恢复的会话放入该格再清预览，避免 clearParkedPreview 提前把空格收起。
+			if wantPreview == term.ID && wantPreviewPane != "" {
+				if saved, ok := a.layoutOf(wsID); ok {
+					st := saved.clone()
+					if l := st.leaf(wantPreviewPane); l != nil && len(l.Tabs) == 0 &&
+						!slices.ContainsFunc(st.Root.leaves(nil), func(leaf *paneNode) bool { return slices.Contains(leaf.Tabs, id) }) {
+						l.Tabs = append(l.Tabs, id)
+						l.Active = id
+						st.Focus = l.ID
+						a.setLayoutState(wsID, st, false)
+					}
+				}
 			}
+			a.clearParkedPreview()
 			a.openTerminal(wsID, id)
 		})
 	}()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -401,6 +402,175 @@ func TestOpenParkedDoesNotStealFocusAfterSwitchingFileAcrossPanes(t *testing.T) 
 	if a.activeTerm[w.ID] != filesTabID || v.cur != doc2 || a.pane != 1 {
 		t.Fatalf("resuming parked session must not steal focus from right pane file: active=%q cur=%v pane=%d", a.activeTerm[w.ID], v.cur, a.pane)
 	}
+}
+
+func TestOpenParkedFromPreviewActivatesResumedTerminal(t *testing.T) {
+	setup := func(t *testing.T, id string, terms []terminalInfo) (*app, *workspace, *hostControlFixture, *atomic.Bool) {
+		t.Helper()
+		a := previewApp(t)
+		reqApp, f := requestTestApp(t, id)
+		takeRequestTestControl(t, reqApp)
+		a.host = reqApp.host
+		w := &a.workspaces[0]
+		w.Terminals = slices.Clone(terms)
+		a.indexWorkspaces()
+		a.selected = w.ID
+		var resumed atomic.Bool
+		wsSnap := *w
+		projSnap := slices.Clone(a.projects)
+		f.mu.Lock()
+		f.desktopCall = func(_ context.Context, call rpc.DesktopCall) (any, error) {
+			switch call.Method {
+			case "terminal.resume":
+				resumed.Store(true)
+				for _, tm := range terms {
+					if tm.ID == "t-parked" {
+						tm.Parked = false
+						tm.Running = true
+						return tm, nil
+					}
+				}
+				return terminalInfo{ID: "t-parked", WorkspaceID: wsSnap.ID, Agent: "codex", Running: true, Pinned: true}, nil
+			case "project.list":
+				return projSnap, nil
+			case "daemon.status":
+				return daemonStatus{Version: "test"}, nil
+			case "workspace.list":
+				cur := wsSnap
+				cur.Terminals = slices.Clone(terms)
+				if resumed.Load() {
+					for i := range cur.Terminals {
+						if cur.Terminals[i].ID == "t-parked" {
+							cur.Terminals[i].Parked = false
+							cur.Terminals[i].Running = true
+						}
+					}
+				}
+				return []workspace{cur}, nil
+			case "task.list":
+				return []taskInfo{}, nil
+			case "schedule.list":
+				return []scheduleInfo{}, nil
+			default:
+				return nil, context.Canceled
+			}
+		}
+		f.mu.Unlock()
+		return a, w, f, &resumed
+	}
+
+	waitDone := func(t *testing.T, a *app, tt *ui.Tester) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			a.runPending()
+			if tt != nil {
+				tt.Frame()
+			}
+			if _, busy := a.resumingParked["t-parked"]; !busy {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("openParked did not finish in time")
+	}
+
+	t.Run("single_pane_switches_to_resumed_instead_of_previous", func(t *testing.T) {
+		a, w, _, _ := setup(t, "remote-open-parked-single", []terminalInfo{
+			{ID: "t-prev", WorkspaceID: "w1", Agent: "claude", Name: "前面的会话", Running: true},
+			{ID: "t-parked", WorkspaceID: "w1", Agent: "codex", Name: "目标固定会话", SessionID: "sid-target", Pinned: true, Parked: true},
+		})
+		a.activeTerm[w.ID] = "t-prev"
+		tt := newTester(a.build, 1000, 700)
+		tt.Frame()
+
+		a.previewParked(w.ID, w.Terminals[1])
+		tt.Frame()
+		a.openParked(w.ID, w.Terminals[1])
+		waitDone(t, a, tt)
+
+		w = a.workspace(w.ID)
+		if a.parkedPreview.termID != "" {
+			t.Fatalf("parkedPreview should be cleared after resume, got %q", a.parkedPreview.termID)
+		}
+		if a.activeTerm[w.ID] != "t-parked" {
+			t.Fatalf("activeTerm = %q, want t-parked (must not fall back to t-prev)", a.activeTerm[w.ID])
+		}
+		if cur := a.currentTerminal(w); cur == nil || cur.ID != "t-parked" {
+			t.Fatalf("currentTerminal = %+v, want t-parked", cur)
+		}
+	})
+
+	t.Run("empty_split_preview_pane_keeps_split_and_focuses_resumed", func(t *testing.T) {
+		a, w, _, _ := setup(t, "remote-open-parked-empty-split", []terminalInfo{
+			{ID: "t-right", WorkspaceID: "w1", Agent: "claude", Name: "右侧会话", Running: true},
+			{ID: "t-parked", WorkspaceID: "w1", Agent: "codex", Name: "左侧固定会话", SessionID: "sid-left", Pinned: true, Parked: true},
+		})
+		a.activeTerm[w.ID] = "t-gone"
+		a.state.Panes = map[string]layoutState{
+			w.ID: {
+				Focus: "p1",
+				Root: paneNode{
+					Split: splitH,
+					Kids: []paneNode{
+						{ID: "p1", Tabs: nil, Active: "", Share: 1},
+						{ID: "p2", Tabs: []string{"t-right"}, Active: "t-right", Share: 1},
+					},
+				},
+			},
+		}
+		a.parkedPreview = parkedPreviewView{wsID: w.ID, termID: "t-parked", paneID: "p1"}
+		tt := newTester(a.build, 1200, 700)
+		tt.Frame()
+
+		a.openParked(w.ID, w.Terminals[1])
+		waitDone(t, a, tt)
+		tt.Frame()
+
+		if len(a.cols) != 2 || a.pane != 0 || a.cols[0].active != "t-parked" || a.cols[1].active != "t-right" {
+			t.Fatalf("expected resumed session in left split pane p1, got cols=%+v pane=%d", a.cols, a.pane)
+		}
+		if a.activeTerm[w.ID] != "t-parked" {
+			t.Fatalf("activeTerm = %q, want t-parked", a.activeTerm[w.ID])
+		}
+	})
+
+	t.Run("closing_preview_during_resume_does_not_steal_focus", func(t *testing.T) {
+		a, w, f, _ := setup(t, "remote-open-parked-closed-preview", []terminalInfo{
+			{ID: "t-prev", WorkspaceID: "w1", Agent: "claude", Name: "前面的会话", Running: true},
+			{ID: "t-parked", WorkspaceID: "w1", Agent: "codex", Name: "目标固定会话", SessionID: "sid-target", Pinned: true, Parked: true},
+		})
+		a.activeTerm[w.ID] = "t-prev"
+		gate := make(chan struct{})
+		called := make(chan struct{})
+		f.mu.Lock()
+		orig := f.desktopCall
+		f.desktopCall = func(ctx context.Context, call rpc.DesktopCall) (any, error) {
+			if call.Method == "terminal.resume" {
+				close(called)
+				<-gate
+			}
+			return orig(ctx, call)
+		}
+		f.mu.Unlock()
+
+		tt := newTester(a.build, 1000, 700)
+		tt.Frame()
+		a.previewParked(w.ID, w.Terminals[1])
+		tt.Frame()
+		a.openParked(w.ID, w.Terminals[1])
+		<-called
+
+		// 等待恢复期间用户主动关掉预览退回前面的会话，恢复完成后不应抢走焦点。
+		a.clearParkedPreview()
+		tt.Frame()
+		close(gate)
+		waitDone(t, a, tt)
+
+		if a.activeTerm[w.ID] != "t-prev" {
+			t.Fatalf("activeTerm = %q, want t-prev after user closed preview", a.activeTerm[w.ID])
+		}
+	})
 }
 
 func TestAskCloseConfirmChoices(t *testing.T) {
