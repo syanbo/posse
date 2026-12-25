@@ -250,21 +250,53 @@ func TestHostTerminalReadOnlyContextMenuAndCopyOnSelectSync(t *testing.T) {
 	t.Cleanup(func() { remoteApp.panes[0] = nil })
 	v.active.Store(remoteApp)
 
-	// 1. 只读查看态下，终端右键菜单应禁用「粘贴」和「清屏」，避免静默失效。
+	// 1. 只读查看态下，终端右键菜单应禁用「粘贴」、「清屏」以及选区对应的「填入终端」「直接发送」，避免静默失效。
 	seq := 0
 	m := newPopMenu(&seq, -1)
-	remoteApp.termMenu(appL(), m, tv, "t1")
-	var pasteDisabled, clearDisabled, foundPaste, foundClear bool
+	remoteApp.termMenuSnapshot(appL(), m, tv, "t1", true, "hello remote")
+	var pasteDisabled, clearDisabled, insertDisabled, sendDisabled bool
+	var foundPaste, foundClear, foundInsert, foundSend bool
 	for _, it := range m.items {
 		switch it.label {
 		case appL().CommonPaste():
 			foundPaste, pasteDisabled = true, it.disabled
 		case appL().TermClear():
 			foundClear, clearDisabled = true, it.disabled
+		case appL().TermInsertSelection():
+			foundInsert, insertDisabled = true, it.disabled
+		case appL().TermSendSelection():
+			foundSend, sendDisabled = true, it.disabled
 		}
 	}
-	if !foundPaste || !pasteDisabled || !foundClear || !clearDisabled {
-		t.Fatalf("read-only termMenu items: paste=(%v,%v) clear=(%v,%v)", foundPaste, pasteDisabled, foundClear, clearDisabled)
+	if !foundPaste || !pasteDisabled || !foundClear || !clearDisabled || !foundInsert || !insertDisabled || !foundSend || !sendDisabled {
+		t.Fatalf("read-only termMenu items: paste=(%v,%v) clear=(%v,%v) insert=(%v,%v) send=(%v,%v)",
+			foundPaste, pasteDisabled, foundClear, clearDisabled, foundInsert, insertDisabled, foundSend, sendDisabled)
+	}
+
+	// 1b. 远端无写权限查看态（canWrite == false，即便终端视图本身未标只读）也必须禁用「填入终端」与「直接发送」。
+	viewerApp, _ := requestTestApp(t, "remote-viewer-sel")
+	rwTerm, err := terminal.New(terminal.Options{Conn: &hostViewConn{closed: make(chan struct{})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rwTerm.Close() })
+	rwTV := &termView{id: "t-viewer", term: rwTerm}
+	viewerApp.panes[0] = rwTV
+	viewerSeq := 0
+	viewerMenu := newPopMenu(&viewerSeq, -1)
+	viewerApp.termMenuSnapshot(appL(), viewerMenu, rwTV, "t-viewer", false, "echo hi")
+	var viewerInsertFound, viewerInsertDisabled, viewerSendFound, viewerSendDisabled bool
+	for _, it := range viewerMenu.items {
+		switch it.label {
+		case appL().TermInsertSelection():
+			viewerInsertFound, viewerInsertDisabled = true, it.disabled
+		case appL().TermSendSelection():
+			viewerSendFound, viewerSendDisabled = true, it.disabled
+		}
+	}
+	if !viewerInsertFound || !viewerInsertDisabled || !viewerSendFound || !viewerSendDisabled {
+		t.Fatalf("remote viewer (!canWrite) termMenu items: insert=(%v,%v) send=(%v,%v)",
+			viewerInsertFound, viewerInsertDisabled, viewerSendFound, viewerSendDisabled)
 	}
 
 	// 2. 在本机独立设置窗口开启「选中即复制」时，必须实时同步到当前已接入的远端终端。

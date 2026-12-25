@@ -27519,6 +27519,24 @@ func (msgs Messages) TermFitThisWindow() string {
 	return Catalog.Format(msgs.locale, "termFitThisWindow", nil)
 }
 
+// TermInsertSelection says "Insert into Terminal"
+// in the language the app shows.
+//
+// Terminal context menu item: inserts the selected text into the terminal
+// input without pressing Enter.
+func TermInsertSelection() string {
+	return Catalog.Say("termInsertSelection", nil)
+}
+
+// TermInsertSelection says "Insert into Terminal"
+// in the language of msgs.
+//
+// Terminal context menu item: inserts the selected text into the terminal
+// input without pressing Enter.
+func (msgs Messages) TermInsertSelection() string {
+	return Catalog.Format(msgs.locale, "termInsertSelection", nil)
+}
+
 // TermLoading says "Loading"
 // in the language the app shows.
 //
@@ -27617,6 +27635,24 @@ func TermReclaimSize() string {
 // again.
 func (msgs Messages) TermReclaimSize() string {
 	return Catalog.Format(msgs.locale, "termReclaimSize", nil)
+}
+
+// TermSendSelection says "Send Now"
+// in the language the app shows.
+//
+// Terminal context menu item: inserts the selected text into the terminal
+// and presses Enter to send or run it immediately.
+func TermSendSelection() string {
+	return Catalog.Say("termSendSelection", nil)
+}
+
+// TermSendSelection says "Send Now"
+// in the language of msgs.
+//
+// Terminal context menu item: inserts the selected text into the terminal
+// and presses Enter to send or run it immediately.
+func (msgs Messages) TermSendSelection() string {
+	return Catalog.Format(msgs.locale, "termSendSelection", nil)
 }
 
 // TermStart says "Start {name}"

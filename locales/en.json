@@ -8873,6 +8873,10 @@
   "@termFitThisWindow": {
     "description": "Button in the bar above a shared terminal: adopts this window's size for the terminal."
   },
+  "termInsertSelection": "Insert into Terminal",
+  "@termInsertSelection": {
+    "description": "Terminal context menu item: inserts the selected text into the terminal input without pressing Enter."
+  },
   "termLoading": "Loading",
   "@termLoading": {
     "description": "Accessibility label of the honeycomb loading animation."
@@ -8901,6 +8905,10 @@
   "termReclaimSize": "Resize for This Mac",
   "@termReclaimSize": {
     "description": "Button in the phone bar above a terminal: lays it out for the window again."
+  },
+  "termSendSelection": "Send Now",
+  "@termSendSelection": {
+    "description": "Terminal context menu item: inserts the selected text into the terminal and presses Enter to send or run it immediately."
   },
   "termStart": "Start {name}",
   "@termStart": {
