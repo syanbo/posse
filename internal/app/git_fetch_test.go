@@ -428,7 +428,7 @@ func TestTargetGitFetchSymlinkDiscovery(t *testing.T) {
 			a.scanRepos(v)
 			until(t, tt, "symlink repository discovered", func() bool { return v.repos.scanned && v.git.repo == alias && v.git.real == id.Root })
 			a.openBranches(&a.workspaces[0])
-			tt.Frame()
+			until(t, tt, "symlink fetch branch button", func() bool { return v.repos.scanned && tt.HasText(locales.In("zh-Hans").FetchManual()) })
 			clickFetch(t, tt)
 			until(t, tt, "symlink fetch", func() bool { return len(a.targetFetches) == 1 && a.targetFetches[0].done })
 			if got.Expected != id || got.WorkspacePath != path || v.git.repo == id.Root || a.fetchFor(v.git) != a.targetFetches[0] {

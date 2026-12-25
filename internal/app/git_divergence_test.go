@@ -318,6 +318,7 @@ func TestTargetGitDivergenceDiscoveryRetry(t *testing.T) {
 	if err := tt.Click(locales.In("zh-Hans").CommonRefresh()); err != nil {
 		t.Fatal(err)
 	}
+	until(t, tt, "discovery retried", func() bool { return v.repos.scanned && !v.repos.scanning && v.repos.err == "" })
 	waitTargetBase(t, v, tt)
 	if v.repos.err != "" || a.confirmDo != nil {
 		t.Fatal("discovery error retained or prepared write")

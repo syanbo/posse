@@ -201,7 +201,10 @@ func (a *app) statusBarView() {
 			}
 			branch := a.gitBranch(w)
 			if branch == "" {
-				a.branchPop = nil
+				// 远端工作区刚切换/重扫出仓库时 git.status 尚在途，不误关已打开的分支弹窗。
+				if v := a.files[w.ID]; !a.remoteHost() || v == nil || v.repos.err != "" || (v.repos.scanned && v.git.repo == "") {
+					a.branchPop = nil
+				}
 				return k
 			}
 			k.wsID = w.ID
@@ -381,8 +384,13 @@ func (a *app) statusBar(w *workspace) {
 			inBar := !a.state.GitInTabBar
 			switch {
 			case offline || w == nil || a.gitBranch(w) == "":
-				// 切到别的页面或远端断开时弹窗画不出来、也收不到点外面，不收掉的话回来又自己弹出
-				a.branchPop = nil
+				// 切到别的页面或远端断开时弹窗画不出来、也收不到点外面，不收掉的话回来又自己弹出；
+				// 远端仓库已发现但首帧 git.status 仍在途时保留弹窗。
+				if offline || w == nil {
+					a.branchPop = nil
+				} else if v := a.files[w.ID]; !a.remoteHost() || v == nil || v.repos.err != "" || (v.repos.scanned && v.git.repo == "") {
+					a.branchPop = nil
+				}
 			case inBar:
 				a.branchButton(w)
 				// Git 日志浮层从终端底边滑上来，开关挨着分支
