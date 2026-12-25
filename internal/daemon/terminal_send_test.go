@@ -30,7 +30,7 @@ type sendStubTerm struct {
 	lastInput  time.Time
 	writes     []sendWriteRecord
 	injects    []sendWriteRecord
-	onSend     func(data []byte) error
+	onSend     func(ctx context.Context, data []byte) error
 }
 
 func (t *sendStubTerm) Running() bool         { return t.running }
@@ -61,8 +61,12 @@ func (t *sendStubTerm) SetAgent(s host.AgentState) {
 }
 
 func (t *sendStubTerm) Send(data []byte) error {
+	return t.SendContext(context.Background(), data)
+}
+
+func (t *sendStubTerm) SendContext(ctx context.Context, data []byte) error {
 	if t.onSend != nil {
-		if err := t.onSend(data); err != nil {
+		if err := t.onSend(ctx, data); err != nil {
 			return err
 		}
 	}
@@ -283,9 +287,25 @@ func TestTerminalSendRequestIDDedupAndConcurrency(t *testing.T) {
 		}
 	}
 
-	// 6. 首次写入失败时不污染缓存，重试同 requestId 可成功
+	// 6. 同 requestId 复用于不同载荷必须返回 conflict，不得静默吞掉新指令（P2-2）
+	rawConflict, _ := json.Marshal(terminalSendParams{
+		Terminal:  "t_dedup",
+		Text:      "different command",
+		Enter:     true,
+		RequestID: "req-abc",
+	})
+	if _, err := d.terminalSend(context.Background(), rawConflict); err == nil {
+		t.Fatal("expected conflict error when reusing requestId with different payload")
+	} else {
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != rpc.CodeConflict {
+			t.Fatalf("unexpected error for requestId payload conflict: %v", err)
+		}
+	}
+
+	// 7. 首次写入失败时不污染缓存，重试同 requestId 可成功
 	failOnce := true
-	stub.onSend = func([]byte) error {
+	stub.onSend = func(_ context.Context, _ []byte) error {
 		if failOnce {
 			failOnce = false
 			return errors.New("temporary write error")
@@ -305,6 +325,29 @@ func TestTerminalSendRequestIDDedupAndConcurrency(t *testing.T) {
 		t.Fatalf("retry after failed send should succeed, got %v", err)
 	} else if m := res.(map[string]any); m["deduplicated"] != nil {
 		t.Fatalf("retry after failure must not be marked deduplicated: %+v", m)
+	}
+
+	// 8. 写阻塞或回车等待时响应 ctx 取消并及时释放 inflight 占位，后续同 requestId 重试可成功（P1-3）
+	stub.onSend = func(ctx context.Context, _ []byte) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	rawBlock, _ := json.Marshal(terminalSendParams{
+		Terminal:  "t_dedup",
+		Text:      "blocked-send",
+		Enter:     true,
+		RequestID: "req-block",
+	})
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := d.terminalSend(cancelCtx, rawBlock); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("blocked terminalSend err = %v, want DeadlineExceeded", err)
+	}
+	stub.onSend = nil
+	if res, err := d.terminalSend(context.Background(), rawBlock); err != nil {
+		t.Fatalf("retry after timed-out blocked send should succeed, got %v", err)
+	} else if m := res.(map[string]any); m["deduplicated"] != nil {
+		t.Fatalf("retry after cancelled write must not be deduplicated: %+v", m)
 	}
 }
 
@@ -383,6 +426,80 @@ func TestLarkCompactSessionUsesUnifiedPolicy(t *testing.T) {
 	if gap := injects[1].at.Sub(injects[0].at); gap < 270*time.Millisecond {
 		t.Fatalf("Claude CompactSession gap = %v, want >= 270ms (300ms policy)", gap)
 	}
+
+	// P2-4 回归守卫：300ms 睡眠期间收到软停或进入 StatusWaiting，唤醒后不得补发 \r
+	for _, tc := range []struct {
+		name   string
+		mutate func()
+	}{
+		{"softStop", func() { s.noteSoftStop() }},
+		{"interrupt", func() { s.noteInterrupt(time.Now()) }},
+		{"statusWaiting", func() { stub.SetAgent(host.AgentState{Status: agent.StatusWaiting, At: time.Now()}) }},
+	} {
+		t.Run("abort_on_"+tc.name, func(t *testing.T) {
+			stub.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+			before := len(stub.snapshotInjects())
+			go func() {
+				time.Sleep(60 * time.Millisecond)
+				tc.mutate()
+			}()
+			err := (larkHost{d}).CompactSession(b, "")
+			if err == nil {
+				t.Fatalf("CompactSession should abort when %s occurred during sleep", tc.name)
+			}
+			after := stub.snapshotInjects()
+			if len(after) != before+1 {
+				t.Fatalf("injects delta = %d, want 1 (only command text, no CR)", len(after)-before)
+			}
+		})
+	}
+}
+
+// P1-2 回归守卫：终端原地重启换代后（launchTerminalLocked 挂载新 *session），
+// 复用同一 terminalId 与同一 requestId 必须重新注入新进程而不被旧代次缓存吞掉。
+func TestTerminalRestartClearsSendDedup(t *testing.T) {
+	d, w := newTestDaemon(t)
+	s1, err := d.startTerminal(w, []string{"/bin/cat"}, "", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(terminalSendParams{
+		Terminal:  s1.ID,
+		Text:      "echo-restart-guard",
+		Enter:     true,
+		RequestID: "req-restart-1",
+	})
+	res1, err := d.terminalSend(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := res1.(map[string]any); m["deduplicated"] != nil {
+		t.Fatalf("first send = %+v", m)
+	}
+	// 同代次重发命中去重
+	resDup, err := d.terminalSend(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := resDup.(map[string]any); m["deduplicated"] != true {
+		t.Fatalf("same-gen resend = %+v, want deduplicated: true", m)
+	}
+	// 原地重启换代（复用同一 terminalId，runGen 递增）
+	s2, err := d.restartTerminal(context.Background(), s1.ID, 80, 24, time.Second)
+	if err != nil {
+		t.Fatalf("restartTerminal: %v", err)
+	}
+	if s2.ID != s1.ID || s2.runGen <= s1.runGen {
+		t.Fatalf("restarted session = (id=%s gen=%d), want same id %s and gen > %d", s2.ID, s2.runGen, s1.ID, s1.runGen)
+	}
+	resAfter, err := d.terminalSend(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := resAfter.(map[string]any); m["deduplicated"] != nil {
+		t.Fatalf("send after restartTerminal must not hit stale dedup cache: %+v", m)
+	}
+	waitScreen(t, s2, "echo-restart-guard")
 }
 
 func TestDeliverCodexNudgeUsesBracketedPaste(t *testing.T) {

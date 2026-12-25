@@ -1438,6 +1438,9 @@ func (h larkHost) CompactSession(b store.LarkBinding, instructions string) error
 			cmd = "/compact " + note
 		}
 	}
+	runGen := s.runGen
+	prevInterrupt := s.lastInterrupt()
+	prevSoftStop := s.softStopSeq()
 	policy := agent.SendPolicyFor(name)
 	payload := policy.EncodeText(cmd, s.BracketedPaste())
 	if err := s.Inject(payload); err != nil {
@@ -1445,6 +1448,16 @@ func (h larkHost) CompactSession(b store.LarkBinding, instructions string) error
 	}
 	if delay := policy.EnterDelayFor(cmd, agent.SendSlashCommand); delay > 0 {
 		time.Sleep(delay)
+	}
+	// 睡眠后复核会话存活、运行代次、未发生软停/中断且未进入等待审批态，避免补发误提交。
+	if h.d.stopping.Load() || h.d.handoff.active() {
+		return errors.New("Compact aborted because session state changed.")
+	}
+	cur := h.d.liveSession(m.Worker)
+	if cur == nil || cur != s || !cur.Running() || cur.runGen != runGen ||
+		cur.softStopSeq() != prevSoftStop || !cur.lastInterrupt().Equal(prevInterrupt) ||
+		cur.Agent().Status == agent.StatusWaiting {
+		return errors.New("Compact aborted because session state changed.")
 	}
 	prevTurn := s.markOSCTurnBegun()
 	if err := s.Inject([]byte("\r")); err != nil {

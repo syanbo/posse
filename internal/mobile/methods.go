@@ -1162,6 +1162,10 @@ func (c *conn) eventsStream(ctx contextDone, id string) {
 
 type contextDone interface{ Done() <-chan struct{} }
 
+// sendInputTimeout 限制手机端单次 terminal.send 的最长执行与等待时间，
+// 避免目标 PTY 输入队列写满阻塞单连接主循环并永久占住 inflight 去重槽位（单测可缩短）。
+var sendInputTimeout = 10 * time.Second
+
 func (s *Server) terminalAgent(id string) string {
 	if p, ok := s.host.(TerminalAgentProvider); ok {
 		return p.TerminalAgent(id)
@@ -1220,17 +1224,35 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 	default:
 		payload = policy.EncodeText(a.Text, t.BracketedPaste())
 	}
+	sendCtx, cancel := context.WithTimeout(c.ctx, sendInputTimeout)
+	defer cancel()
+
 	var claim *agent.SendDedupClaim
 	if reqID != "" && a.InputKind != "query-reply" {
 		dedupKey := reqID
 		if a.ExpectedSessionID != "" {
 			dedupKey = a.ExpectedSessionID + "\x00" + reqID
 		}
+		digest := agent.SendPayloadDigest(struct {
+			Terminal          string
+			Text              string
+			Raw               string
+			RawKeys           []string
+			Enter             bool
+			Interrupt         bool
+			ExpectedSessionID string
+		}{a.Terminal, a.Text, a.Raw, a.RawKeys, a.Enter, a.Interrupt, a.ExpectedSessionID})
 		var cached any
 		var hit bool
 		var err error
-		claim, cached, hit, err = c.srv.sendDedup.Begin(c.ctx, a.Terminal, dedupKey)
+		claim, cached, hit, err = c.srv.sendDedup.Begin(sendCtx, a.Terminal, dedupKey, digest)
 		if err != nil {
+			if errors.Is(err, agent.ErrSendRequestConflict) {
+				return errorf("conflict", "%v", err)
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return errorf("timeout", "terminal send timed out")
+			}
 			return err
 		}
 		if hit {
@@ -1252,18 +1274,38 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 			}
 			return false
 		}
-		if err := t.Send(p); err != nil {
+		if err := t.SendContext(sendCtx, p); err != nil {
 			accepted, outcome = false, "refused"
+			if n > 0 {
+				outcome = "unknown"
+			}
 			return false
 		}
 		n += len(p)
 		return true
 	}
+	sleep := func(d time.Duration) bool {
+		if d <= 0 {
+			return true
+		}
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return true
+		case <-sendCtx.Done():
+			accepted, outcome = false, "refused"
+			if n > 0 {
+				outcome = "unknown"
+			}
+			return false
+		}
+	}
 	// 终端查询由常驻进程里的内核应答，手机 xterm 的应答丢掉，免得程序收到两份
 	if a.InputKind != "query-reply" {
 		for i, k := range keys {
-			if i > 0 {
-				time.Sleep(policy.KeyGap)
+			if i > 0 && !sleep(policy.KeyGap) {
+				break
 			}
 			if !write(k) {
 				break
@@ -1279,8 +1321,8 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 				if a.Text != "" {
 					delay = policy.EnterDelayFor(a.Text, agent.SendInput)
 				}
-				if delay > 0 {
-					time.Sleep(delay)
+				if !sleep(delay) {
+					goto done
 				}
 			}
 			write([]byte("\r"))
@@ -1289,6 +1331,7 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 			write([]byte{3})
 		}
 	}
+done:
 	if claim != nil && accepted && outcome == "accepted" {
 		claim.Commit(n)
 	}

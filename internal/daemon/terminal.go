@@ -565,6 +565,11 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 		s.mu.Unlock()
 	}
 	s.resumeMu.Unlock()
+	// 新运行代次会话挂载完成后立即清空该终端 ID 的旧发送去重缓存，覆盖重启与休眠唤醒换代。
+	d.sendDedup.DropTerminal(id)
+	if d.mobile != nil {
+		d.mobile.DropTerminalSendDedup(id)
+	}
 	if receipt != nil {
 		committed.Store(true)
 		select {
@@ -949,6 +954,19 @@ func cursorKeysApp(b string) string {
 	return b
 }
 
+// liveTerminalAgent 返回终端当前真实运行的前台 Agent 名：先核对旧 Agent 是否已退出，
+// 当前未绑定 Agent 时再通过前台进程组即时识别在 shell 中手动启动的 Agent。
+func (d *Daemon) liveTerminalAgent(s *session) string {
+	if s == nil || !s.Running() {
+		return ""
+	}
+	d.checkAgentGone(s)
+	if name := s.agentName(); name != "" {
+		return name
+	}
+	return d.foreground(s)
+}
+
 func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p terminalSendParams
 	if err := rpc.Decode(raw, &p); err != nil {
@@ -979,9 +997,18 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 	}
 	var claim *agent.SendDedupClaim
 	if reqID != "" {
+		digest := agent.SendPayloadDigest(struct {
+			Terminal string
+			Text     string
+			Enter    bool
+			Keys     []string
+		}{s.ID, p.Text, p.Enter, p.Keys})
 		var hit bool
-		claim, _, hit, err = d.sendDedup.Begin(ctx, s.ID, reqID)
+		claim, _, hit, err = d.sendDedup.Begin(ctx, s.ID, reqID, digest)
 		if err != nil {
+			if errors.Is(err, agent.ErrSendRequestConflict) {
+				return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
+			}
 			return nil, err
 		}
 		if hit {
@@ -989,14 +1016,10 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 		}
 		defer claim.Abort()
 	}
-	agentName := s.agentName()
-	if agentName == "" && p.Text != "" && s.BracketedPaste() {
-		agentName = d.foreground(s)
-	}
-	policy := agent.SendPolicyFor(agentName)
+	policy := agent.SendPolicyFor(d.liveTerminalAgent(s))
 	if p.Text != "" {
 		payload := policy.EncodeText(p.Text, s.BracketedPaste())
-		if err := s.Send(payload); err != nil {
+		if err := s.SendContext(ctx, payload); err != nil {
 			return nil, err
 		}
 		d.noteTerminalUserInput(s, payload)
@@ -1004,13 +1027,19 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 	if p.Enter {
 		if p.Text != "" {
 			if delay := policy.EnterDelayFor(p.Text, agent.SendInput); delay > 0 {
-				time.Sleep(delay)
+				timer := time.NewTimer(delay)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				}
 			}
 		}
 		keys = append(keys, "\r")
 	}
 	for _, k := range keys {
-		if err := s.Send([]byte(k)); err != nil {
+		if err := s.SendContext(ctx, []byte(k)); err != nil {
 			return nil, err
 		}
 		d.noteTerminalUserInput(s, []byte(k))

@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 )
@@ -17,14 +20,25 @@ const (
 	MaxSendRequestIDLen = 128
 )
 
+// ErrSendRequestConflict 表示同一 requestId 在去重窗口内被复用于不同载荷的发送请求。
+var ErrSendRequestConflict = errors.New("requestId was already used with different parameters")
+
+// SendPayloadDigest 为发送请求的规范载荷生成 SHA-256 摘要，用于校验同 requestId 重试时参数是否一致。
+func SendPayloadDigest(v any) [32]byte {
+	data, _ := json.Marshal(v)
+	return sha256.Sum256(data)
+}
+
 type sendDedupEntry struct {
 	key       string
+	digest    [32]byte
 	value     any
 	expiresAt time.Time
 }
 
 type sendDedupFlight struct {
 	done      chan struct{}
+	digest    [32]byte
 	committed bool
 	value     any
 }
@@ -36,7 +50,7 @@ type sendDedupBucket struct {
 	lastUsed time.Time
 }
 
-// SendDeduper 为 terminal.send 提供按终端维度的短期有界幂等去重，支持并发同 requestId 合并等待。
+// SendDeduper 为 terminal.send 提供按终端维度的短期有界幂等去重，支持并发同 requestId 合并等待与载荷一致性校验。
 // 零值可直接使用（采用默认 TTL 与容量上限）。
 type SendDeduper struct {
 	mu             sync.Mutex
@@ -94,11 +108,12 @@ type SendDedupClaim struct {
 	once       sync.Once
 }
 
-// Begin 尝试开始或复用一个带 requestID 的发送请求。
+// Begin 尝试开始或复用一个带 requestID 的发送请求，并校验同 requestID 的载荷摘要是否一致。
 // 当 requestID 为空时直接旁路返回 (nil, nil, false, nil)，保持不带 requestId 客户端的原有行为。
-// 若同 (terminalID, requestID) 在 TTL 内已成功提交，直接返回 (nil, cached, true, nil)；
-// 若同请求正在执行中，则等待其完成并在其成功提交时复用结果，避免并发重发导致重复注入 PTY。
-func (d *SendDeduper) Begin(ctx context.Context, terminalID, requestID string) (claim *SendDedupClaim, cached any, hit bool, err error) {
+// 若同 (terminalID, requestID) 在 TTL 内已成功提交且摘要一致，返回 (nil, cached, true, nil)；
+// 若同请求正在执行中且摘要一致，等待其完成并在其成功提交时复用结果；
+// 若同 requestID 被复用于不同载荷（无论已完成还是在途），返回 ErrSendRequestConflict。
+func (d *SendDeduper) Begin(ctx context.Context, terminalID, requestID string, digest [32]byte) (claim *SendDedupClaim, cached any, hit bool, err error) {
 	if requestID == "" {
 		return nil, nil, false, nil
 	}
@@ -113,11 +128,19 @@ func (d *SendDeduper) Begin(ctx context.Context, terminalID, requestID string) (
 			d.pruneBucketLocked(b, now)
 			if e, ok := b.entries[requestID]; ok {
 				b.lastUsed = now
+				if e.digest != digest {
+					d.mu.Unlock()
+					return nil, nil, false, ErrSendRequestConflict
+				}
 				d.mu.Unlock()
 				return nil, e.value, true, nil
 			}
 			if fl, ok := b.inflight[requestID]; ok {
 				b.lastUsed = now
+				if fl.digest != digest {
+					d.mu.Unlock()
+					return nil, nil, false, ErrSendRequestConflict
+				}
 				d.mu.Unlock()
 				select {
 				case <-fl.done:
@@ -141,7 +164,7 @@ func (d *SendDeduper) Begin(ctx context.Context, terminalID, requestID string) (
 			}
 			d.buckets[terminalID] = b
 		}
-		fl := &sendDedupFlight{done: make(chan struct{})}
+		fl := &sendDedupFlight{done: make(chan struct{}), digest: digest}
 		b.inflight[requestID] = fl
 		b.lastUsed = now
 		d.mu.Unlock()
@@ -155,6 +178,7 @@ func (d *SendDeduper) Begin(ctx context.Context, terminalID, requestID string) (
 }
 
 // Commit 将本次发送结果记入短期去重缓存，并唤醒所有并发等待同一 requestId 的请求。
+// 若期间该终端已被 DropTerminal 清理或换代，仅唤醒同批次等待者而不再写回新桶，避免旧代次残留。
 func (c *SendDedupClaim) Commit(value any) {
 	if c == nil {
 		return
@@ -165,16 +189,15 @@ func (c *SendDedupClaim) Commit(value any) {
 		now := d.now()
 		c.flight.value = value
 		c.flight.committed = true
-		if b := d.buckets[c.terminalID]; b != nil {
-			if b.inflight[c.key] == c.flight {
-				delete(b.inflight, c.key)
-			}
+		if b := d.buckets[c.terminalID]; b != nil && b.inflight[c.key] == c.flight {
+			delete(b.inflight, c.key)
 			d.pruneBucketLocked(b, now)
 			if _, exists := b.entries[c.key]; !exists {
 				b.order = append(b.order, c.key)
 			}
 			b.entries[c.key] = sendDedupEntry{
 				key:       c.key,
+				digest:    c.flight.digest,
 				value:     value,
 				expiresAt: now.Add(d.effectiveTTL()),
 			}
@@ -199,10 +222,8 @@ func (c *SendDedupClaim) Abort() {
 	c.once.Do(func() {
 		d := c.d
 		d.mu.Lock()
-		if b := d.buckets[c.terminalID]; b != nil {
-			if b.inflight[c.key] == c.flight {
-				delete(b.inflight, c.key)
-			}
+		if b := d.buckets[c.terminalID]; b != nil && b.inflight[c.key] == c.flight {
+			delete(b.inflight, c.key)
 			if len(b.entries) == 0 && len(b.inflight) == 0 {
 				delete(d.buckets, c.terminalID)
 			}
@@ -212,19 +233,14 @@ func (c *SendDedupClaim) Abort() {
 	})
 }
 
-// DropTerminal 清除指定终端的全部已完成去重缓存（终端关闭时调用以释放内存）。
+// DropTerminal 直接摘除指定终端的去重桶（终端关闭、重启或恢复新代次时调用），
+// 防止旧代次在途 Commit 事后写回残留到新会话。
 func (d *SendDeduper) DropTerminal(terminalID string) {
 	if terminalID == "" {
 		return
 	}
 	d.mu.Lock()
-	if b := d.buckets[terminalID]; b != nil {
-		clear(b.entries)
-		b.order = nil
-		if len(b.inflight) == 0 {
-			delete(d.buckets, terminalID)
-		}
-	}
+	delete(d.buckets, terminalID)
 	d.mu.Unlock()
 }
 

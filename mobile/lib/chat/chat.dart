@@ -90,6 +90,8 @@ class _ChatScreenState extends State<ChatScreen> {
   final _retryRequestIds =
       <(String?, String?), ({String signature, String requestId})>{};
   var _reqSeq = 0;
+  var _programmaticInputUpdate = false;
+  var _lastInputText = '';
   var _perm = const LivePermission();
   var _sending = false;
   var _loadingEarlier = false;
@@ -186,7 +188,38 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     widget.model.addListener(_onModel);
     _scroll.addListener(_onScroll);
+    _input.addListener(_onInputChanged);
     _scheduleOpen();
+  }
+
+  void _setInputProgrammatically(void Function() fn) {
+    _programmaticInputUpdate = true;
+    try {
+      fn();
+      _lastInputText = _input.text;
+    } finally {
+      _programmaticInputUpdate = false;
+    }
+  }
+
+  void _onInputChanged() {
+    final text = _input.text;
+    if (text == _lastInputText) return;
+    _lastInputText = text;
+    if (!_programmaticInputUpdate) {
+      // 用户主动编辑或清空输入框后立即失效旧的 unknown 重试 requestId，防止后续重输同文案被误去重。
+      _retryRequestIds.remove(_session);
+    }
+  }
+
+  String? _lastUserMessageKey() {
+    for (var i = _window.messages.length - 1; i >= 0; i--) {
+      final m = _window.messages[i];
+      if (m.role == 'user') {
+        return '${m.id}\x00${m.timestamp}\x00${m.transcriptOffset}\x00${m.text}';
+      }
+    }
+    return null;
   }
 
   List<String> _voiceContextTerms() {
@@ -219,6 +252,7 @@ class _ChatScreenState extends State<ChatScreen> {
         caption: merged.text,
         images: prev?.images ?? const [],
       );
+      _retryRequestIds.remove(origin);
       return;
     }
     final sel = _input.selection;
@@ -267,6 +301,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _drop(_bound, chatSubId: _chatSubId, tabsId: _tabs?.id);
     unawaited(_chat?.cancel());
     unawaited(_tabs?.cancel());
+    _input.removeListener(_onInputChanged);
     _input.dispose();
     _voice.dispose();
     _scroll.dispose();
@@ -405,8 +440,15 @@ class _ChatScreenState extends State<ChatScreen> {
         if (frameHasReply(frame)) _draft = null;
         // 人往上翻着看时不裁窗口：裁掉的正是在看的那段，展开的工具组也会跟着收起。回到底部的下一帧再裁
         final atBottom = !_scroll.hasClients || _scroll.position.pixels <= 80;
+        final prevEchoCount = _echoes.items.length;
+        final prevLastUser = _lastUserMessageKey();
         _window.applyFrame(frame, limit: atBottom ? 40 : 0);
         _echoes.reconcile(_window.messages);
+        if (_echoes.items.length < prevEchoCount ||
+            _lastUserMessageKey() != prevLastUser) {
+          // 会话流已推进新的用户消息或对账消除回显，失效此前 unknown 重试 ID。
+          _retryRequestIds.remove(_session);
+        }
         _anchor(before);
         setState(() {});
         _loadEarlierIfAtTop();
@@ -456,7 +498,9 @@ class _ChatScreenState extends State<ChatScreen> {
       _inputDrafts[previous] = (caption: _input.text, images: unsentImages);
     }
     final saved = _inputDrafts.remove(_session);
-    _input.text = saved?.caption ?? '';
+    _setInputProgrammatically(() {
+      _input.text = saved?.caption ?? '';
+    });
     _pending
       ..clear()
       ..addAll(saved?.images ?? const []);
@@ -570,6 +614,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _addImages(List<Uint8List> images) {
     if (!mounted || images.isEmpty) return;
+    _retryRequestIds.remove(_session);
     final room = maxChatImages - _pending.length;
     setState(() => _pending.addAll(images.take(room)));
     if (images.length > room) {
@@ -727,7 +772,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _sending = true;
       _submissions[session] = (caption: caption, images: images);
       // 输入框马上清空，话先画在对话末尾；没发出去再放回来
-      _input.clear();
+      _setInputProgrammatically(_input.clear);
       if (images.isNotEmpty) _upload = (0, images.length, 0);
     });
     _jumpToLatest();
@@ -780,10 +825,10 @@ class _ChatScreenState extends State<ChatScreen> {
         enter: true,
         epoch: epoch,
       );
-      if (outcome == SendOutcome.accepted) {
-        _retryRequestIds.remove(session);
-      } else {
+      if (outcome == SendOutcome.unknown) {
         _retryRequestIds[session] = (signature: sig, requestId: requestId);
+      } else {
+        _retryRequestIds.remove(session);
       }
       accepted = outcome == SendOutcome.accepted;
       if (accepted) {
@@ -819,7 +864,9 @@ class _ChatScreenState extends State<ChatScreen> {
       );
       if (active) {
         if (echo != null) _echoes.remove(echo);
-        _input.text = restored.caption;
+        _setInputProgrammatically(() {
+          _input.text = restored.caption;
+        });
         _pending
           ..clear()
           ..addAll(restored.images);
@@ -1140,8 +1187,10 @@ class _ChatScreenState extends State<ChatScreen> {
                 onChanged: (_) => setState(() {}),
                 onSubmit: _submit,
                 onPickImage: _pickImage,
-                onRemoveImage: (index) =>
-                    setState(() => _uploaded.remove(_pending.removeAt(index))),
+                onRemoveImage: (index) => setState(() {
+                  _retryRequestIds.remove(_session);
+                  _uploaded.remove(_pending.removeAt(index));
+                }),
                 onPaste: () => unawaited(_pasteClipboard()),
                 onContentInserted: _onContentInserted,
                 voice: _voice,

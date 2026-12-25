@@ -400,7 +400,13 @@ void main() {
     await tester.tap(find.byReicon(Reicons.arrowUp));
     await tester.pumpAndSettle();
     expect(rpc.uploads, 2);
-    expect(rpc.requests, [request, request]);
+    expect(rpc.requests.length, 2);
+    // 非 unknown（refused）不得缓存旧 requestId：重发载荷一致但应生成新的 requestId（P1-1）
+    expect(rpc.requests[1]['requestId'], isNot(request['requestId']));
+    expect(
+      Map<String, Object?>.of(rpc.requests[1])..remove('requestId'),
+      Map<String, Object?>.of(request)..remove('requestId'),
+    );
   });
 
   testWidgets('停在中间发送后贴到底部，之后的回复不把它拉回去', (tester) async {
@@ -696,6 +702,78 @@ void main() {
     await tester.pumpAndSettle();
     expect(sendParams.length, 3);
     expect(sendParams[2]['requestId'], isNot(firstReqId));
+  });
+
+  testWidgets('unknown 回填后用户清空再输入同文案或会话流推进时均失效旧 requestId（P1-1）', (tester) async {
+    final sendParams = <Map<String, Object?>>[];
+    var nextOutcome = 'unknown';
+    final rpc = _RetrySendRpc(
+      onSend: (params) async {
+        sendParams.add(Map<String, Object?>.from(params));
+        if (nextOutcome == 'unknown') {
+          throw RpcException('timeout', 'lost ack');
+        }
+        if (nextOutcome == 'refused') {
+          return {
+            'send': {
+              'accepted': false,
+              'writeSettlement': {'outcome': 'refused'},
+            },
+          };
+        }
+        return {
+          'send': {
+            'accepted': true,
+            'writeSettlement': {'outcome': 'accepted'},
+          },
+        };
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(model: FakeModel(rpc), tab: tab),
+      ),
+    );
+    await tester.pump();
+
+    final field = find.byType(TextField);
+    // 1. 首次发「继续」返回 unknown 并回填输入框
+    await tester.enterText(field, '继续');
+    await tester.pump();
+    await tester.tap(find.byReicon(Reicons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, '继续');
+    final req1 = sendParams[0]['requestId'] as String;
+
+    // 2. 用户手动清空再重新输入「继续」：不得复用旧 req1，必须生成新 requestId
+    await tester.enterText(field, '');
+    await tester.pump();
+    await tester.enterText(field, '继续');
+    await tester.pump();
+    nextOutcome = 'unknown';
+    await tester.tap(find.byReicon(Reicons.arrowUp));
+    await tester.pumpAndSettle();
+    final req2 = sendParams[1]['requestId'] as String;
+    expect(req2, isNot(req1));
+
+    // 3. 收到 nativeChat 增量用户消息（说明此前发送实际已落盘），旧 req2 立即失效
+    rpc.chat.add({
+      'type': 'appended',
+      'messages': [text('u-arrived', 'user', '继续', 100)],
+    });
+    await tester.pumpAndSettle();
+    nextOutcome = 'refused';
+    await tester.tap(find.byReicon(Reicons.arrowUp));
+    await tester.pumpAndSettle();
+    final req3 = sendParams[2]['requestId'] as String;
+    expect(req3, isNot(req2));
+
+    // 4. 非 unknown（refused）不得缓存旧 requestId，直接再次点击重发应生成全新 req4
+    nextOutcome = 'accepted';
+    await tester.tap(find.byReicon(Reicons.arrowUp));
+    await tester.pumpAndSettle();
+    final req4 = sendParams[3]['requestId'] as String;
+    expect(req4, isNot(req3));
   });
 }
 

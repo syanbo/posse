@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1016,6 +1017,7 @@ type captureMobileTerm struct {
 	sessionID  string
 	writes     [][]byte
 	writeTimes []time.Time
+	onSend     func(ctx context.Context, data []byte) error
 }
 
 func (c *captureMobileTerm) Running() bool        { return true }
@@ -1024,6 +1026,14 @@ func (c *captureMobileTerm) Agent() host.AgentState {
 	return host.AgentState{SessionID: c.sessionID}
 }
 func (c *captureMobileTerm) Send(data []byte) error {
+	return c.SendContext(context.Background(), data)
+}
+func (c *captureMobileTerm) SendContext(ctx context.Context, data []byte) error {
+	if c.onSend != nil {
+		if err := c.onSend(ctx, data); err != nil {
+			return err
+		}
+	}
 	c.mu.Lock()
 	c.writes = append(c.writes, append([]byte(nil), data...))
 	c.writeTimes = append(c.writeTimes, time.Now())
@@ -1121,5 +1131,101 @@ func TestMobileTerminalSendDedupAndAgentPolicy(t *testing.T) {
 	shellWs, _ := shellTerm.snapshot()
 	if len(shellWs) != 2 || string(shellWs[0]) != "ls -la" || string(shellWs[1]) != "ls -la" {
 		t.Fatalf("shell writes = %q, want two raw \"ls -la\" writes", shellWs)
+	}
+
+	// 4. P2-2 守卫：同 requestId 但不同载荷返回 conflict，不静默吞掉不同内容
+	conflictResp := p.next(p.call("terminal.sendForSession", map[string]any{
+		"terminal":          "t_codex",
+		"text":              "other command",
+		"enter":             true,
+		"expectedSessionId": "sess-1",
+		"requestId":         "mreq-1",
+	}))
+	if errObj, _ := conflictResp["error"].(map[string]any); errObj == nil || errObj["code"] != "conflict" {
+		t.Fatalf("expected conflict on mismatched payload for same requestId, got %+v", conflictResp)
+	}
+
+	// 5. P2-3 守卫：部分写入（n > 0）后 SendContext 失败必须返回 outcome = "unknown" 而非 "refused"
+	writeCount := 0
+	codexTerm.onSend = func(_ context.Context, _ []byte) error {
+		writeCount++
+		if writeCount == 2 {
+			return errors.New("pty write broken on CR")
+		}
+		return nil
+	}
+	partial := result(t, p.next(p.call("terminal.sendForSession", map[string]any{
+		"terminal":          "t_codex",
+		"text":              "partial-fail",
+		"enter":             true,
+		"expectedSessionId": "sess-1",
+		"requestId":         "mreq-partial",
+	})))
+	partialSend := partial["send"].(map[string]any)
+	partialSettle := partialSend["writeSettlement"].(map[string]any)
+	if partialSend["accepted"] != false || partialSettle["outcome"] != "unknown" {
+		t.Fatalf("partial write failure = %+v, want accepted=false outcome=unknown", partialSend)
+	}
+	codexTerm.onSend = nil
+}
+
+// P1-3 回归守卫：手机端 terminal.send 目标 PTY 写阻塞超时时及时释放 inflight 占位，
+// 后续重连同 requestId 重试不被挂死并正常送达。
+func TestMobileTerminalSendTimeoutReleasesInflightForReconnectRetry(t *testing.T) {
+	oldTimeout := sendInputTimeout
+	sendInputTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { sendInputTimeout = oldTimeout })
+
+	var block atomic.Bool
+	block.Store(true)
+	termStub := &captureMobileTerm{
+		bracketed: true,
+		sessionID: "sess-timeout",
+		onSend: func(ctx context.Context, _ []byte) error {
+			if block.Load() {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		},
+	}
+	h := &fakeHost{
+		terms:       map[string]*term.Terminal{},
+		customTerms: map[string]host.Terminal{"t_block": termStub},
+		agents:      map[string]string{"t_block": "codex"},
+	}
+	srv, p1 := newHostPhone(t, h)
+	defer p1.ws.CloseNow()
+
+	// 连接 1 发送受 PTY 阻塞在 80ms 超时退出并释放 inflight
+	r1 := result(t, p1.next(p1.call("terminal.sendForSession", map[string]any{
+		"terminal":          "t_block",
+		"text":              "retry after timeout",
+		"enter":             false,
+		"expectedSessionId": "sess-timeout",
+		"requestId":         "mreq-timeout-1",
+	})))
+	if r1["send"].(map[string]any)["accepted"] != false {
+		t.Fatalf("expected timeout failure, got %+v", r1)
+	}
+
+	// 解除阻塞并用第二条连接（模拟重连）带着同一 requestId 重试，必须立即成功且不被挂死
+	block.Store(false)
+	p2 := pairTestPhone(t, srv)
+	defer p2.ws.CloseNow()
+	r2 := result(t, p2.next(p2.call("terminal.sendForSession", map[string]any{
+		"terminal":          "t_block",
+		"text":              "retry after timeout",
+		"enter":             false,
+		"expectedSessionId": "sess-timeout",
+		"requestId":         "mreq-timeout-1",
+	})))
+	send2 := r2["send"].(map[string]any)
+	if send2["accepted"] != true || send2["deduplicated"] != nil {
+		t.Fatalf("reconnect retry after timeout = %+v, want accepted without deduplicated", send2)
+	}
+	ws, _ := termStub.snapshot()
+	if len(ws) != 1 || string(ws[0]) != "\x1b[200~retry after timeout\x1b[201~" {
+		t.Fatalf("writes after reconnect retry = %q, want 1 bracketed write", ws)
 	}
 }

@@ -124,9 +124,24 @@ func IsSlashCommand(agentName, text string) bool {
 	return NormalizeName(agentName) == "codex" && strings.HasPrefix(trimmed, "$")
 }
 
+// stripBracketedPasteEnd 剔除 8-bit C1 CSI（\u009b 与原始字节 \x9b）并循环剥离 ESC[201~ 直至不动点，
+// 防止嵌套序列（如 \x1b[201\x1b[201~~）或 8-bit CSI 提前闭合括号粘贴注入控制字符。
+func stripBracketedPasteEnd(text string) string {
+	safe := text
+	for {
+		next := strings.ReplaceAll(safe, "\u009b", "")
+		next = strings.ReplaceAll(next, "\x9b", "")
+		next = strings.ReplaceAll(next, "\x1b[201~", "")
+		if next == safe {
+			return safe
+		}
+		safe = next
+	}
+}
+
 // EncodeText 按策略与终端 DECSET 2004 括号粘贴状态编码待写入 PTY 的文本字节。
 // 单字符（如权限/确认菜单 y / 1）与 ESC 开头的控制序列始终保持裸写；
-// 启用括号粘贴时会剥离正文内的 ESC[201~，防止提前闭合粘贴注入控制序列。
+// 启用括号粘贴时会循环剥离正文内的 ESC[201~ 与 8-bit CSI，防止提前闭合粘贴注入控制序列。
 func (p SendPolicy) EncodeText(text string, bracketed bool) []byte {
 	if text == "" {
 		return nil
@@ -140,7 +155,7 @@ func (p SendPolicy) EncodeText(text string, bracketed bool) []byte {
 			return []byte(text)
 		}
 	}
-	safe := strings.ReplaceAll(text, "\x1b[201~", "")
+	safe := stripBracketedPasteEnd(text)
 	return []byte("\x1b[200~" + safe + "\x1b[201~")
 }
 
