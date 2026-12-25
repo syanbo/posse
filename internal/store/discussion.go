@@ -3512,6 +3512,16 @@ func (s *Store) AnswerQuestion(in AnswerInput) (DiscMessage, error) {
 // 仅把处于 running/waiting 的这一轮结算为 interrupted、将任务置为 stopped 并清空未投递提示，
 // 保留成员对活 worker 的绑定，供用户点「重试」或继续 @ 时直接复用原终端上下文。
 func (s *Store) InterruptRunningExecution(taskID, execID, reason string, at time.Time) (Execution, bool, error) {
+	return s.settleRunningExecutionKeepWorker(taskID, execID, ExecInterrupted, reason, at)
+}
+
+// StopRunningExecutionKeepWorker 在用户主动停止本轮但讨论中仍有其他轮次的托管子任务需保留主会话终端时，
+// 把当前处于 running/waiting 的这一轮结算为 stopped（而非 interrupted），并清空未投递提示。
+func (s *Store) StopRunningExecutionKeepWorker(taskID, execID, reason string, at time.Time) (Execution, bool, error) {
+	return s.settleRunningExecutionKeepWorker(taskID, execID, ExecStopped, reason, at)
+}
+
+func (s *Store) settleRunningExecutionKeepWorker(taskID, execID, execState, reason string, at time.Time) (Execution, bool, error) {
 	if taskID == "" || execID == "" {
 		return Execution{}, false, nil
 	}
@@ -3528,7 +3538,7 @@ func (s *Store) InterruptRunningExecution(taskID, execID, reason string, at time
 		if x.State != ExecRunning && x.State != ExecWaiting {
 			return nil
 		}
-		ok, err := setExec(tx, x.Discussion, x.ID, "('running','waiting')", "state=?, reason=?, ended_at=?", ExecInterrupted, reason, ms(at))
+		ok, err := setExec(tx, x.Discussion, x.ID, "('running','waiting')", "state=?, reason=?, ended_at=?", execState, reason, ms(at))
 		if err != nil || !ok {
 			return err
 		}

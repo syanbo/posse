@@ -857,10 +857,20 @@ func (h larkHost) StopExecution(execID string) error {
 	}
 	h.d.freezeExecModel(x.ID, x.Agent, x.Worker)
 	h.d.finalizeTraceAsync(x.ID, x.Worker)
-	// 若该讨论仍有在途托管 origin 子任务，仅中断当前回合而保留主会话终端，避免误杀主会话；
-	// 先取消该终端全部挂起审批释放 PreToolUse 阻塞，并附带 5 秒兜底回收防单次 ESC 未停住导致队列死锁。
-	if runningOrigins, oerr := h.d.store.RunningTaskOriginsForDiscussion(x.Discussion); oerr == nil && len(runningOrigins) > 0 {
-		if _, ok, ierr := h.d.store.InterruptRunningExecution(x.TaskID, x.ID, "stopped by the user", time.Now()); ierr == nil && ok {
+	// 检查讨论中是否存在属于其他轮次的在途托管子任务（需保留主会话终端以承接那些并行单子）。
+	hasOtherOrigins := false
+	if runningOrigins, oerr := h.d.store.RunningTaskOriginsForDiscussion(x.Discussion); oerr == nil {
+		for _, o := range runningOrigins {
+			if o.OriginExec != x.ID {
+				hasOtherOrigins = true
+				break
+			}
+		}
+	}
+	// 先结算主轮次状态，再在 dispatchMu 串行保护下级联取消本轮派出的子任务，封死停止瞬间并发派单逃逸窗口。
+	if hasOtherOrigins {
+		if _, ok, ierr := h.d.store.StopRunningExecutionKeepWorker(x.TaskID, x.ID, "stopped by the user", time.Now()); ierr == nil && ok {
+			h.d.cancelOriginTasksForExec(x.Discussion, x.ID, "stopped by the user")
 			h.d.perms.CancelTerminal(x.Worker)
 			if s := h.d.liveSession(x.Worker); s != nil && s.Running() {
 				_ = s.Inject([]byte{0x1b})
@@ -898,6 +908,8 @@ func (h larkHost) StopExecution(execID string) error {
 		}
 	}
 	h.d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
+	h.d.cancelOriginTasksForExec(x.Discussion, x.ID, "stopped by the user")
+	h.d.perms.CancelTerminal(x.Worker)
 	h.d.destroyTerminal(x.Worker, 2*time.Second)
 	h.d.taskNotify()
 	h.d.discKick()
@@ -1533,6 +1545,15 @@ func (h larkHost) RunningTasksForDiscussion(discKey string) []lark.RunningTaskRe
 		})
 	}
 	return out
+}
+
+func (h larkHost) StopRunningTasksForBinding(b store.LarkBinding) (int, error) {
+	// 按绑定成员过滤（若存在 MemberID），避免共享多成员讨论中 @A /stop 误停 @B 的后台子任务。
+	n := h.d.cancelOriginTasksForDiscussion(b.DiscussionKey, b.MemberID, "stopped by the user")
+	if n > 0 {
+		h.d.taskNotify()
+	}
+	return n, nil
 }
 
 func (h larkHost) QueuedExecutions(b store.LarkBinding) []lark.QueuedExecRef {

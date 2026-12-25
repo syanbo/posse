@@ -22,9 +22,9 @@ import (
 	"posse/locales"
 )
 
-func deviceRightRailWidth() float32  { return sz(42) }
-func deviceRailButtonBox() float32   { return sz(34) }
-func deviceRailIconSize() float32    { return navigationIcon() }
+func deviceRightRailWidth() float32  { return sz(36) }
+func deviceRailButtonBox() float32   { return sz(28) }
+func deviceRailIconSize() float32    { return iconSize }
 func deviceStatusBarHeight() float32 { return sz(28) }
 func deviceFoldBarHeight() float32   { return sz(46) }
 func deviceFoldStagePad() float32    { return sz(38) }
@@ -250,7 +250,7 @@ func (a *app) drawPluginSurfaceRightRail(s *pluginSurfaceSession, res plugin.Sur
 		).Children(func() {
 			// 顶部导航区：返回 / 主页 / 最近
 			if len(navItems) > 0 {
-				ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(6, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
 					for _, item := range navItems {
 						it := item
 						glyph := surfaceToolbarIcon(s, it)
@@ -266,13 +266,13 @@ func (a *app) drawPluginSurfaceRightRail(s *pluginSurfaceSession, res plugin.Sur
 							})
 					}
 				})
-				hline()
+				hline().Style(style.Margin(0, 8))
 			}
 
-			// 中部高频控制区 + 「更多」入口（可滚动适配小窗，通栏分割线对齐原生工具条节奏）
+			// 中部高频控制区 + 「更多」入口（可滚动适配小窗，统一分组留白与按钮节奏）
 			ui.ScrollView().Key("rail-mid-"+s.deviceID).TrackScroll(midScroll).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-					ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(6, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
 						for _, item := range midItems {
 							it := item
 							switch it.ID {
@@ -330,8 +330,8 @@ func (a *app) drawPluginSurfaceRightRail(s *pluginSurfaceSession, res plugin.Sur
 						}
 					})
 					if len(moreItems) > 0 {
-						hline()
-						ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
+						hline().Style(style.Margin(0, 8))
+						ui.Column().Style(style.Width(style.Fill), style.Padding(6, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
 							owner.drawQuickActionsRailButton(s, moreItems)
 						})
 					}
@@ -339,8 +339,8 @@ func (a *app) drawPluginSurfaceRightRail(s *pluginSurfaceSession, res plugin.Sur
 			})
 
 			// 底部固定：快捷重连（对齐原生侧边栏底锚点）
-			hline()
-			ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0), style.Align(style.Center)).Children(func() {
+			hline().Style(style.Margin(0, 8))
+			ui.Column().Style(style.Width(style.Fill), style.Padding(6, 0), style.Align(style.Center)).Children(func() {
 				iconButtonSized(iconRefresh, m.DeviceControlReconnect(), deviceRailButtonBox(), deviceRailIconSize()).Key("rail-reconnect").
 					Style(style.TextColor(style.Palette.Text)).
 					OnClick(func() {
@@ -1263,18 +1263,62 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 				style.Gap(8),
 				style.Align(style.Center),
 			).Children(func() {
-				if s.aiActive {
-					ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						styledIcon(iconSparkles, sz(12), style.Palette.Accent)
-						smallText(m.DeviceStatusAIActive(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-					})
-					surfaceStatusBarAction(m.DeviceStatusEndAI(), "sb-end-ai", pal).OnClick(func() {
+				ui.DynamicOn(func() bool {
+					s.trackState()
+					return s.aiActive
+				}, func(active bool) {
+					if !active {
+						return
+					}
+					// 默认显示「AI 控制中」，悬停原地切换为居中「结束」并保持占位等宽，
+					// 既省掉独立按钮宽度，又避免鼠标停在右缘时因按钮缩窄触发反复进出抖动。
+					aiHovered := ui.NewSignal(false)
+					btn := ui.Box().Key("sb-end-ai").Style(
+						style.Padding(2, 6),
+						style.Radius(rSmall),
+						style.NoShrink(true),
+						style.Background(style.Transparent),
+						style.Hover(style.Background(pal.wash)),
+						hoverColorTransition,
+					).Role(ui.RoleButton).Label(m.DeviceStatusEndAI()).Tooltip(m.DeviceStatusEndAI())
+					pressable(btn)
+					btn.OnHover(func(in bool) { aiHovered.Set(in) })
+					btn.OnClick(func() {
+						aiHovered.Set(false)
 						s.clearAIPointer()
 						owner.sendSurfaceInput(s, plugin.SurfaceInput{Kind: "clear_cursor"})
 						owner.reclaimPluginDevice(s.pluginID, s.deviceID)
 						s.bumpState(owner)
 					})
-				}
+					btn.Children(func() {
+						ui.Row().Style(
+							style.Gap(4), style.Align(style.Center), style.NoShrink(true),
+							style.Opacity(func() float32 {
+								if aiHovered.Get() {
+									return 0
+								}
+								return 1
+							}),
+						).Children(func() {
+							styledIcon(iconSparkles, sz(12), style.Palette.Accent)
+							smallText(m.DeviceStatusAIActive(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+						})
+						ui.Row().Style(
+							style.Position(style.Absolute),
+							style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
+							style.Gap(4), style.Align(style.Center), style.Justify(style.Center),
+							style.Opacity(func() float32 {
+								if aiHovered.Get() {
+									return 1
+								}
+								return 0
+							}),
+						).Children(func() {
+							styledIcon(iconClose, sz(12), style.Palette.Danger)
+							smallText(m.DeviceStatusEndAI(), style.Palette.Danger, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+						})
+					})
+				})
 				switch {
 				case s.busyMessage != "":
 					smallText(errtext.Message(s.busyMessage), style.Palette.Text, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
@@ -1371,7 +1415,7 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 					style.Justify(style.Center),
 					style.NoShrink(true),
 				).Tooltip(tip).Children(func() {
-					mutedText(fpsText+" FPS", style.FontFeatures("tnum"), style.SingleLine(true))
+					mutedText(fpsText+"fps", style.FontFeatures("tnum"), style.SingleLine(true))
 				})
 			}
 		})

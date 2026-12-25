@@ -88,12 +88,11 @@ func hostChipLabel(text string, tnum bool) {
 	mutedText(text, attrs...)
 }
 
-// hostChip 画在状态栏内存按钮左边、a.loaded 判断之外，仅在需要引导或处理异常状态时出现：
-// 1. 尚无任何远程主机且在本机：轻量的「添加 SSH」入口；
-// 2. 远端连接/部署中：转圈 + 阶段文字，点击可取消；
-// 3. 远端查看中：眼睛图标 + 查看状态，点击可接管；
-// 4. 远端已断开：断线图标 + 已断开，点击可重连；
-// 5. 已有主机且在本机，或远端已正常控制：隐藏不占位（归属由导航栏选中磁贴和侧栏主机行表达）。
+// hostChip 画在状态栏内存按钮左边、a.loaded 判断之外，仅在需要处理异常或过渡状态时出现：
+// 1. 远端连接/部署中：转圈 + 阶段文字，点击可取消；
+// 2. 远端查看中（或本机被其他端接管处于只读查看态）：眼睛图标 + 查看状态，点击可接管；
+// 3. 远端已断开：断线图标 + 已断开，点击可重连；
+// 4. 本机正常使用或远端已正常控制：隐藏不占位（添加远程主机走左侧导航栏或主机菜单）。
 func (a *app) hostChip() {
 	if a.views == nil {
 		return
@@ -109,20 +108,8 @@ func (a *app) hostChip() {
 	}
 
 	if !a.remoteHost() {
-		// 本机处于只读查看态（例如被其他端持有控制）时照常显示查看芯片，不因已配远程主机而藏起异常状态。
+		// 本机处于只读查看态（例如被其他端持有控制）时照常显示查看芯片；正常使用时隐藏，不在底栏重复放「添加 SSH」入口。
 		if !s.Connected || s.Controlled {
-			if len(owner.hostMenu.hosts) > 0 {
-				return
-			}
-			b := hostChipRow(p).Label(m.HostAddItem()).Tooltip(a.withKey(m.HostAddItem(), "switchHost"))
-			b.Children(func() {
-				styledIcon(iconHost, fsBody, style.Palette.TextMuted)
-				mutedText(m.HostAddShort(), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
-			})
-			b.OnClick(func() {
-				a.openHostDialog(remote.Host{})
-				a.markDirty()
-			})
 			return
 		}
 	}

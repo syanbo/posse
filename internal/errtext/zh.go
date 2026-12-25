@@ -991,6 +991,7 @@ var zh = [][2]string{
 	{"read-only hosts and trusted scripts are managed on the bound global role", "只读域名与受信任脚本白名单由绑定的全局角色统一管理"},
 	{"No active round to stop.", "当前没有进行中的执行。"},
 	{"Stopped.", "已停止当前执行。"},
+	{"Stopped running background subtasks", "已停止运行中的后台子任务"},
 	{"Replied above — tap the quote to view the full result", "已回复，点击上方引用查看完整结果"},
 	{"Execution failed — tap the quote above for details", "执行失败，点击上方引用查看详情"},
 	{"Execution stopped — tap the quote above for details", "已停止，点击上方引用查看详情"},

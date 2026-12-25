@@ -600,6 +600,22 @@ func softBorder(t *ui.Theme, c style.Color) style.Color {
 	return c.Alpha(0.28)
 }
 
+// softBubble 是大块人类聊天消息气泡的轻淡底色，避免复用小徽标 20% 浓度的 tint 导致深色下大面积发闷。
+func softBubble(t *ui.Theme, c style.Color) style.Color {
+	if t.Dark {
+		return c.Alpha(0.09)
+	}
+	return c.Alpha(0.08)
+}
+
+// softBubbleBorder 是大块聊天消息气泡的柔和细描边。
+func softBubbleBorder(t *ui.Theme, c style.Color) style.Color {
+	if t.Dark {
+		return c.Alpha(0.18)
+	}
+	return c.Alpha(0.20)
+}
+
 // dataColor 是第 i 个数据色，超出或负数时安全循环。
 func dataColor(t *ui.Theme, i int) style.Color {
 	d := colors(t).data

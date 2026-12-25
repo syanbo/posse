@@ -176,7 +176,31 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 		t.Fatal("expected read-only subtask worker to be denied taskClose on sibling task")
 	}
 
-	// 4. 在途子任务存在时，StopExecution 释放挂起审批并仅中断主会话回合而不销毁主会话终端（H4）
+	// 4. 在途子任务属于前序轮次（x1），而当前正在跑另一轮（x2）时：
+	//    StopExecution(x2) 释放挂起审批、保留主会话终端与前序子任务 t1/t2，且把 x2 记为 stopped（而非 interrupted）
+	readAll(t, d, activeExes[0])
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": coordWorker, "execution": activeExes[0].ID, "body": "已派单给排查员",
+	})); err != nil {
+		t.Fatalf("finish coordinator round 1: %v", err)
+	}
+	if s := d.liveSession(coordWorker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "顺便帮我查另一条问题",
+	})); err != nil {
+		t.Fatalf("post round 2: %v", err)
+	}
+	d.dispatchAll()
+	activeExes2, _ := d.store.ActiveExecutions()
+	if len(activeExes2) == 0 || activeExes2[0].ID == activeExes[0].ID {
+		t.Fatalf("expected second coordinator exec to become active, got %+v", activeExes2)
+	}
+	if s := d.liveSession(coordWorker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	}
 	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, func() {})
 	holdDone := make(chan struct{})
 	holdPayload := mustJSON(map[string]any{
@@ -190,7 +214,7 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 	for time.Now().Before(deadlinePerm) && !d.perms.HasPending(coordWorker) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if err := (larkHost{d: d}).StopExecution(activeExes[0].ID); err != nil {
+	if err := (larkHost{d: d}).StopExecution(activeExes2[0].ID); err != nil {
 		t.Fatalf("StopExecution: %v", err)
 	}
 	select {
@@ -199,7 +223,13 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 		t.Fatal("StopExecution must cancel pending permission holds on preserved coordinator terminal")
 	}
 	if s := d.liveSession(coordWorker); s == nil || !s.Running() {
-		t.Fatal("StopExecution must preserve coordinator terminal while managed subtasks are running")
+		t.Fatal("StopExecution must preserve coordinator terminal while other rounds' managed subtasks are running")
+	}
+	if stoppedX2, err := d.store.Execution(activeExes2[0].ID); err != nil || stoppedX2.State != store.ExecStopped {
+		t.Fatalf("StopExecution keep-worker must record ExecStopped (not interrupted), got %+v err=%v", stoppedX2, err)
+	}
+	if t1Still, err := d.store.Task(t1ID); err != nil || t1Still.Status != store.TaskRunning {
+		t.Fatalf("stopping round 2 must not cancel round 1 subtask t1, got %+v err=%v", t1Still, err)
 	}
 
 	// 5. 两个子任务先后完成（B3 回归）：各自投递独立 exec，绝不被 mergeFollowers 合并，且卡片状态为 origin_result（H1）
@@ -296,5 +326,143 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 	}
 	if s := d.liveSession(t4Worker); s != nil && s.Running() {
 		t.Fatal("expected ResetBinding to close origin task t4 worker terminal")
+	}
+}
+
+func TestStopExecutionAndDiscStopCascadeCancelOriginSubtasks(t *testing.T) {
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	coordBot, err := d.store.SaveBot(store.Bot{
+		Name: "猎荒者主控", Agent: "antigravity", Permission: store.BotPermAsk, DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roBot, err := d.store.SaveBot(store.Bot{
+		Name: "飞雪", Agent: "antigravity", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: coordBot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+		return s, nil
+	}
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "agy"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
+
+	// 场景 1：飞书 StopExecution 停止本轮时，必须同步停止本轮派出的飞雪子任务并关闭其终端
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key, "body": "查单 A",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	m, _ := d.store.Member(member.ID)
+	ax1, err := d.store.ActiveExecutionForTask(m.TaskID)
+	if err != nil {
+		t.Fatalf("active exec 1: %v", err)
+	}
+	resA, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 A", Spec: "只读排查 A",
+	})
+	if err != nil {
+		t.Fatalf("dispatch A: %v", err)
+	}
+	tAID, tAWorker := resA.(taskInfo).ID, resA.(taskInfo).Worker
+	if err := (larkHost{d: d}).StopExecution(ax1.ID); err != nil {
+		t.Fatalf("StopExecution A: %v", err)
+	}
+	if tA, err := d.store.Task(tAID); err != nil || tA.Status != store.TaskStopped {
+		t.Fatalf("expected StopExecution to stop same-round subtask tA, got %+v err=%v", tA, err)
+	}
+	if s := d.liveSession(tAWorker); s != nil && s.Running() {
+		t.Fatal("expected StopExecution to close same-round subtask tA worker terminal")
+	}
+	if gotX1, err := d.store.Execution(ax1.ID); err != nil || gotX1.State != store.ExecStopped {
+		t.Fatalf("expected x1 state=stopped, got %+v err=%v", gotX1, err)
+	}
+
+	// 场景 2：桌面端 discStop 停止本轮时，同样必须级联停止本轮派出的子任务
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key, "body": "查单 B",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	m, _ = d.store.Member(member.ID)
+	ax2, err := d.store.ActiveExecutionForTask(m.TaskID)
+	if err != nil {
+		t.Fatalf("active exec 2: %v", err)
+	}
+	resB, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 B", Spec: "只读排查 B",
+	})
+	if err != nil {
+		t.Fatalf("dispatch B: %v", err)
+	}
+	tBID, tBWorker := resB.(taskInfo).ID, resB.(taskInfo).Worker
+	if _, err := d.discStop(context.Background(), mustJSON(map[string]any{"execution": ax2.ID})); err != nil {
+		t.Fatalf("discStop B: %v", err)
+	}
+	if tB, err := d.store.Task(tBID); err != nil || tB.Status != store.TaskStopped {
+		t.Fatalf("expected discStop to stop same-round subtask tB, got %+v err=%v", tB, err)
+	}
+	if s := d.liveSession(tBWorker); s != nil && s.Running() {
+		t.Fatal("expected discStop to close same-round subtask tB worker terminal")
+	}
+
+	// 场景 3：主会话空闲后仍有后台子任务在途时，StopRunningTasksForDiscussion 应全部停掉
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key, "body": "查单 C",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	m, _ = d.store.Member(member.ID)
+	ax3, _ := d.store.ActiveExecutionForTask(m.TaskID)
+	resC, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 C", Spec: "只读排查 C",
+	})
+	if err != nil {
+		t.Fatalf("dispatch C: %v", err)
+	}
+	tCID, tCWorker := resC.(taskInfo).ID, resC.(taskInfo).Worker
+	readAll(t, d, ax3)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": ax3.ID, "body": "已派单给飞雪",
+	})); err != nil {
+		t.Fatalf("finish round C: %v", err)
+	}
+	// 空闲后不应允许继续托管 --dispatch，防止停止瞬间偷跑孤儿子任务
+	if _, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "空闲派单", Spec: "应被拒绝",
+	}); err == nil {
+		t.Fatal("expected managed dispatch without active execution round to be rejected")
+	}
+	stoppedN, err := (larkHost{d: d}).StopRunningTasksForBinding(store.LarkBinding{DiscussionKey: disc.Key, MemberID: member.ID})
+	if err != nil || stoppedN != 1 {
+		t.Fatalf("StopRunningTasksForBinding = (%d, %v), want (1, nil)", stoppedN, err)
+	}
+	if tC, err := d.store.Task(tCID); err != nil || tC.Status != store.TaskStopped {
+		t.Fatalf("expected idle stop to stop subtask tC, got %+v err=%v", tC, err)
+	}
+	if s := d.liveSession(tCWorker); s != nil && s.Running() {
+		t.Fatal("expected idle stop to close subtask tC worker terminal")
 	}
 }

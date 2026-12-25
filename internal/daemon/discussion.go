@@ -2593,6 +2593,7 @@ func (d *Daemon) stopActiveExecByUser(ctx context.Context, x store.Execution) er
 		d.freezeExecModel(x.ID, x.Agent, x.Worker)
 		d.finalizeTraceAsync(x.ID, x.Worker)
 		d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
+		d.cancelOriginTasksForExec(x.Discussion, x.ID, "stopped by the user")
 		d.perms.CancelTerminal(x.Worker)
 		d.destroyTerminal(x.Worker, 2*time.Second)
 		d.taskNotify()

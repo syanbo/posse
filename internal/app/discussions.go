@@ -661,6 +661,7 @@ type discBoard struct {
 	chatterExpanded   map[string]bool
 	showSilentTurns   map[string]bool
 	draftOpen         map[string]bool
+	subtaskOpen       map[string]bool
 	insTab            map[string]string
 	memCache          map[string]discBotMemCache
 
@@ -1974,7 +1975,6 @@ func (a *app) discDetailUpper(d *discDetail, isVisible func() bool, col ui.Eleme
 		return true
 	}
 	a.discPausedBanner(d)
-	a.discTaskBar(d)
 	a.discQueueStrip(d)
 	return false
 }
@@ -2377,6 +2377,10 @@ func (a *app) discMessageRowEx(d *discDetail, msg discMessage, syntheticQuote *f
 	if b.flash == msg.ID {
 		row.Style(style.Background(p.mark))
 	}
+	if notice, ok := isManagedSubtaskMessage(msg); ok {
+		a.discManagedSubtaskRow(row, d, msg, notice, archived)
+		return
+	}
 	row.Children(func() {
 		if !agentSide {
 			a.discOwnMessage(row, d, msg, archived)
@@ -2577,6 +2581,97 @@ func (a *app) discMessageRowEx(d *discDetail, msg discMessage, syntheticQuote *f
 	a.discMessageContextMenu(row, d, msg, archived)
 }
 
+// discManagedSubtaskRow 将托管子任务回传消息渲染为中性系统回传卡片（左对齐、不冒充人类右侧气泡、隐藏英文 system 指令）。
+func (a *app) discManagedSubtaskRow(rowEl ui.Element, d *discDetail, msg discMessage, notice managedSubtaskNotice, archived bool) {
+	t, p := curPalette()
+	m := L()
+	statusBg, statusFg := soft(t, p.sage), p.sage
+	statusLabel := m.DiscSubtaskDone()
+	switch notice.Status {
+	case "failed":
+		statusBg, statusFg = soft(t, style.Palette.Danger), style.Palette.Danger
+		statusLabel = m.DiscSubtaskFailed()
+	case "exited":
+		statusBg, statusFg = soft(t, style.Palette.Danger), style.Palette.Danger
+		statusLabel = m.DiscSubtaskExited()
+	case "stopped":
+		statusBg, statusFg = p.wash, style.Palette.TextMuted
+		statusLabel = m.TasksStatusStopped()
+	}
+	longSummary := notice.Summary != "" && (len([]rune(notice.Summary)) > 140 || strings.Count(notice.Summary, "\n") >= 2)
+	expanded := a.disc.subtaskOpen[msg.ID]
+
+	rowEl.Children(func() {
+		ui.Box().Style(style.Width(tileMedium()), style.NoShrink(true))
+		ui.Box().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MaxWidth(style.Percent(82)), style.MinWidth(0)).Children(func() {
+			ui.Column().Key("subtask-card-"+msg.ID).Style(
+				style.MaxWidth(discLeftCardMaxW()), style.Gap(6), style.Padding(8, 12), style.Radius(rCard),
+				style.Background(p.card), style.BorderWidth(hairline), style.BorderColor(p.line),
+				style.MinWidth(0),
+			).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.MinHeight(compactBox())).Children(func() {
+					discTag(statusLabel, statusBg, statusFg, style.NoShrink(true))
+					if notice.Title != "" {
+						smallText(notice.Title, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+					}
+					if notice.TaskID != "" {
+						discTag(notice.TaskID, p.wash, style.Palette.TextMuted, style.Font(monoFont), style.NoShrink(true))
+					}
+					mutedText(m.AppTime(msg.CreatedAt.Local()), style.FontFeatures("tnum"), style.NoShrink(true))
+					ui.Spacer()
+					a.discHoverActionBar(rowEl, d, msg, archived)
+				})
+				if msg.Quote != "" {
+					a.discInlineQuoteRow(d, msg, nil)
+				}
+				if notice.Summary != "" {
+					attrs := []style.Attr{style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5)}
+					if longSummary && !expanded {
+						attrs = append(attrs, style.MaxLines(2))
+					}
+					sumEl := ui.Text(notice.Summary).Key("subtask-sum-" + msg.ID).Style(attrs...).Selectable()
+					a.discMessageContextMenu(sumEl, d, msg, archived)
+				}
+				if notice.Report != "" || longSummary {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						if notice.Report != "" {
+							chip := ui.Row().Key("subtask-report-"+msg.ID).Style(
+								style.Gap(6), style.Padding(4, 8), style.Radius(rRow), style.Align(style.Center),
+								style.Background(p.wash), style.Hover(style.Background(p.fill)), hoverColorTransition,
+							).Role(ui.RoleButton).Tooltip(notice.Report)
+							pressable(chip)
+							chip.Children(func() {
+								fileGlyph(notice.Report, fsSmall)
+								smallText(shortPath(notice.Report), style.Palette.Accent, style.Font(monoFont), style.MaxLines(1), style.Shrink(1))
+							})
+							chip.OnClick(func() { a.openDiscFile(notice.Report) })
+						}
+						if longSummary {
+							lbl := m.DiscSubtaskExpand()
+							if expanded {
+								lbl = m.DiscSubtaskCollapse()
+							}
+							pressable(compactButton(lbl).Key("subtask-toggle-" + msg.ID)).OnClick(func() {
+								if expanded {
+									delete(a.disc.subtaskOpen, msg.ID)
+								} else {
+									if a.disc.subtaskOpen == nil {
+										a.disc.subtaskOpen = map[string]bool{}
+									}
+									a.disc.subtaskOpen[msg.ID] = true
+								}
+								a.disc.uiRev++
+								a.markDiscDirty()
+							})
+						}
+					})
+				}
+			})
+		})
+	})
+	a.discMessageContextMenu(rowEl, d, msg, archived)
+}
+
 // discMessageContextMenu 为消息行及可选正文挂统一右键菜单（有选区时复制选区，否则复制整条正文），
 // 覆盖 Selectable() 的内置编辑菜单，避免正文右键找不到「引用 / 标为关键」。
 func (a *app) discMessageContextMenu(target ui.Element, d *discDetail, msg discMessage, archived bool) {
@@ -2604,11 +2699,11 @@ func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, a
 	legacyPeer := !otherID && parsedMeta.FromFeishu && !parsedMeta.IsGateRetry &&
 		(parsedMeta.HasPersona || (parsedMeta.Sender != "" && selfName != "" && !strings.EqualFold(parsedMeta.Sender, selfName)))
 	other := (otherID && (resolvedName != "" || isDiscLarkPeerMessage(msg))) || legacyPeer
-	bubbleBg := p.tint
-	bubbleBorder := softBorder(t, style.Palette.Accent)
+	bubbleBg := softBubble(t, style.Palette.Accent)
+	bubbleBorder := softBubbleBorder(t, style.Palette.Accent)
 	if other {
-		bubbleBg = soft(t, p.sky)
-		bubbleBorder = softBorder(t, p.sky)
+		bubbleBg = softBubble(t, p.sky)
+		bubbleBorder = softBubbleBorder(t, p.sky)
 	}
 	author := cmp.Or(a.selfName(d), m.DiscYou())
 	avatar := a.selfAvatar()
@@ -3008,6 +3103,19 @@ func (a *app) discStructHash(roomKey string) uint64 {
 		draftXor ^= dh
 	}
 	mixU64(draftXor)
+	mixU64(uint64(len(b.subtaskOpen)))
+	var subtaskXor uint64
+	for k, open := range b.subtaskOpen {
+		if !open {
+			continue
+		}
+		sh := uint64(offset64)
+		for i := 0; i < len(k); i++ {
+			sh = (sh ^ uint64(k[i])) * prime64
+		}
+		subtaskXor ^= sh
+	}
+	mixU64(subtaskXor)
 	mixU64(uint64(len(b.cardPanelOpen)))
 	return h
 }
@@ -3435,7 +3543,7 @@ func (a *app) discInlineQuoteRow(d *discDetail, msg discMessage, fq *feishuDispl
 			author = discQuoteAuthor(m, d, q)
 		}
 		if summary == "" {
-			summary = firstLineText(q.Body)
+			summary = discQuoteSummary(q)
 		}
 	}
 	if summary == "" {
@@ -3491,7 +3599,7 @@ func (a *app) quoteBlock(d *discDetail, id string, nested bool) {
 	text := m.DiscReplyPrefix(m.DiscQuotedEarlier())
 	if q != nil {
 		author := discQuoteAuthor(m, d, q)
-		summary := cmp.Or(firstLineText(q.Body), m.DiscQuotedEarlier())
+		summary := cmp.Or(discQuoteSummary(q), m.DiscQuotedEarlier())
 		if author != "" {
 			text = m.DiscReplyTo(author, summary)
 		} else {
@@ -3520,6 +3628,19 @@ func firstNonEmptyLine(s string) string {
 		}
 	}
 	return ""
+}
+
+// discQuoteSummary 提取被引用消息的干净首行摘要：第三方飞书卡片优先取结构化标题，其余走首行文本清洗。
+func discQuoteSummary(q *discMessage) string {
+	if q == nil {
+		return ""
+	}
+	if q.Card != nil {
+		if title := strings.TrimSpace(q.Card.Title); title != "" {
+			return title
+		}
+	}
+	return firstLineText(q.Body)
 }
 
 // firstLineText 是正文第一行有字的内容，自动剥离飞书入站信封与 Markdown 前缀记号。
@@ -3698,144 +3819,137 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 	if mine && d.writable() && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
 		pendingPerms = d.permsForExec(x.ID)
 	}
-	cardBg, railColor := p.wash, p.line
-	switch {
-	case len(pendingPerms) > 0 || x.State == "waiting" || x.State == "held" || x.State == "blocked":
-		railColor = p.honey
-		if x.State == "held" || x.State == "blocked" {
-			cardBg = soft(t, p.honey)
-		}
-	case x.State == "starting" || x.State == "running":
-		railColor = p.sky
-	case x.State == "failed" || x.State == "interrupted" || x.State == "revoked":
-		railColor = style.Palette.Danger
+	cardBg := p.wash
+	if x.State == "held" || x.State == "blocked" {
+		cardBg = soft(t, p.honey)
 	}
 	modelLabel := discExecModelLabel(x)
-	ui.Row().Key("exec-"+x.ID).Style(style.Gap(8), style.Padding(8, 12), style.Radius(rCard), style.Background(cardBg), style.Align(style.Stretch)).Children(func() {
-		accentBar(3, railColor)
-		ui.Column().Style(style.Gap(8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-				if showMember {
-					roleID := ""
-					if member != nil {
-						roleID = member.BotID
-					}
-					a.memberRoleAvatar(roleID, x.Agent, fsSmall)
-					smallText(name, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+	ui.Column().Key("exec-"+x.ID).Style(
+		style.Gap(8), style.Padding(8, 12), style.Radius(rCard),
+		style.Background(cardBg), style.BorderWidth(hairline), style.BorderColor(p.line),
+		style.MinWidth(0),
+	).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			if showMember {
+				roleID := ""
+				if member != nil {
+					roleID = member.BotID
 				}
-				switch glyph {
-				case "ended":
-					styledIcon(iconHexOutline, fsSmall, style.Palette.TextMuted)
-				case "failed":
-					styledIcon(iconHexOutline, fsSmall, style.Palette.Danger)
-				default:
-					statusGlyph(glyph, fsSmall)
-				}
-				color := style.Palette.TextMuted
-				switch x.State {
-				case "starting", "running":
-					color = p.sky
-				case "waiting", "held", "blocked":
-					color = p.honey
-				case "failed", "interrupted", "revoked":
-					color = style.Palette.Danger
-				}
-				smallText(text, color, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
-				if dur != "" {
-					execDurationView(x, style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"), style.NoShrink(true))
-				}
-				if modelLabel != "" {
-					discTag(modelLabel, p.fill, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true))
-				}
-				if mine && x.WorkspaceLabel != "" {
-					styledIcon(iconBranch, fsSmall, style.Palette.TextMuted)
-					mutedText(a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel), style.Font(monoFont), style.MaxLines(1), style.Shrink(1))
-				}
-				if x.RetryOf != "" {
-					mutedText(m.DiscRetried(), style.NoShrink(true))
-				}
-				if traceable {
-					a.discTraceToggle(x, traceOpen)
-				}
-			})
-			if mine && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
-				if pr, ok := d.progress[x.ID]; ok {
-					a.discProgressLine(pr)
-					if strings.TrimSpace(pr.Draft) != "" {
-						a.discLiveDraftBlock(x.ID, pr.Draft)
-					}
+				a.memberRoleAvatar(roleID, x.Agent, fsSmall)
+				smallText(name, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+			}
+			switch glyph {
+			case "ended":
+				styledIcon(iconHexOutline, fsSmall, style.Palette.TextMuted)
+			case "failed":
+				styledIcon(iconHexOutline, fsSmall, style.Palette.Danger)
+			default:
+				statusGlyph(glyph, fsSmall)
+			}
+			color := style.Palette.TextMuted
+			switch x.State {
+			case "starting", "running":
+				color = p.sky
+			case "waiting", "held", "blocked":
+				color = p.honey
+			case "failed", "interrupted", "revoked":
+				color = style.Palette.Danger
+			}
+			smallText(text, color, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+			if dur != "" {
+				execDurationView(x, style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"), style.NoShrink(true))
+			}
+			if modelLabel != "" {
+				discTag(modelLabel, p.fill, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true))
+			}
+			if mine && x.WorkspaceLabel != "" {
+				styledIcon(iconBranch, fsSmall, style.Palette.TextMuted)
+				mutedText(a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel), style.Font(monoFont), style.MaxLines(1), style.Shrink(1))
+			}
+			if x.RetryOf != "" {
+				mutedText(m.DiscRetried(), style.NoShrink(true))
+			}
+			if traceable {
+				a.discTraceToggle(x, traceOpen)
+			}
+		})
+		if mine && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
+			if pr, ok := d.progress[x.ID]; ok {
+				a.discProgressLine(pr)
+				if strings.TrimSpace(pr.Draft) != "" {
+					a.discLiveDraftBlock(x.ID, pr.Draft)
 				}
 			}
-			for _, perm := range pendingPerms {
-				a.discPermCard(perm)
+		}
+		for _, perm := range pendingPerms {
+			a.discPermCard(perm)
+		}
+		a.discResolvedPermStrip(d, x)
+		if traceOpen {
+			a.discTracePanel(d, x)
+		}
+		if x.Reason != "" && x.State != "done" {
+			mutedText(execReason(m, x), style.LineHeight(1.45)).Selectable()
+		}
+		if !d.writable() || !mine {
+			return
+		}
+		ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+			if d.alive(x) {
+				pressable(compactButton(m.DiscOpenTerminal())).OnClick(func() {
+					a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
+					a.markDirty()
+				})
 			}
-			a.discResolvedPermStrip(d, x)
-			if traceOpen {
-				a.discTracePanel(d, x)
-			}
-			if x.Reason != "" && x.State != "done" {
-				mutedText(execReason(m, x), style.LineHeight(1.45)).Selectable()
-			}
-			if !d.writable() || !mine {
-				return
-			}
-			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-				if d.alive(x) {
-					pressable(compactButton(m.DiscOpenTerminal())).OnClick(func() {
-						a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
-						a.markDirty()
-					})
-				}
-				switch x.State {
-				case "queued", "blocked":
-					if x.State == "queued" && d.isFirstPendingForMember(x.Member, x.ID) {
-						if prev := d.activeExecForMember(x.Member, x.ID); prev != nil && prev.State != "starting" {
-							pressable(compactAccentButton(m.DiscInterruptPrev())).OnClick(func() {
-								go a.discussionRequest().discCall("discussion.interrupt_prev", map[string]any{"execution": x.ID, "prevExec": prev.ID})
-							})
-						}
-					}
-					if x.State == "blocked" {
-						pressable(compactAccentButton(m.DiscRestartContinue())).OnClick(func() {
-							go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": x.Member})
+			switch x.State {
+			case "queued", "blocked":
+				if x.State == "queued" && d.isFirstPendingForMember(x.Member, x.ID) {
+					if prev := d.activeExecForMember(x.Member, x.ID); prev != nil && prev.State != "starting" {
+						pressable(compactAccentButton(m.DiscInterruptPrev())).OnClick(func() {
+							go a.discussionRequest().discCall("discussion.interrupt_prev", map[string]any{"execution": x.ID, "prevExec": prev.ID})
 						})
 					}
-					pressable(compactButton(m.CommonCancel())).OnClick(func() {
-						go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
+				}
+				if x.State == "blocked" {
+					pressable(compactAccentButton(m.DiscRestartContinue())).OnClick(func() {
+						go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": x.Member})
 					})
-				case "held":
-					// 同目录冲突默认优先引导新建独立 worktree；共用目录继续为次级按钮并明确提示冲突风险。
-					pressable(compactAccentButton(m.DiscIsolate()).Key("held-iso-" + x.ID)).OnClick(func() {
-						go a.discussionRequest().discCall("discussion.isolate", map[string]any{"execution": x.ID})
+				}
+				pressable(compactButton(m.CommonCancel())).OnClick(func() {
+					go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
+				})
+			case "held":
+				// 同目录冲突默认优先引导新建独立 worktree；共用目录继续为次级按钮并明确提示冲突风险。
+				pressable(compactAccentButton(m.DiscIsolate()).Key("held-iso-" + x.ID)).OnClick(func() {
+					go a.discussionRequest().discCall("discussion.isolate", map[string]any{"execution": x.ID})
+				})
+				pressable(compactButton(m.DiscContinueAnyway()).Key("held-cont-" + x.ID)).OnClick(func() {
+					go a.discussionRequest().discCall("discussion.confirm", map[string]any{"execution": x.ID})
+				})
+				pressable(compactButton(m.CommonCancel()).Key("held-cancel-" + x.ID)).OnClick(func() {
+					go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
+				})
+			case "running", "waiting":
+				pressable(compactButton(m.DiscStop())).OnClick(func() {
+					q := a.discussionRequest()
+					a.confirm(m.DiscStopConfirm(name), m.DiscStopBody(), m.DiscStop(), func() {
+						q.discCall("discussion.stop", map[string]any{"execution": x.ID})
 					})
-					pressable(compactButton(m.DiscContinueAnyway()).Key("held-cont-" + x.ID)).OnClick(func() {
-						go a.discussionRequest().discCall("discussion.confirm", map[string]any{"execution": x.ID})
-					})
-					pressable(compactButton(m.CommonCancel()).Key("held-cancel-" + x.ID)).OnClick(func() {
-						go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
-					})
-				case "running", "waiting":
-					pressable(compactButton(m.DiscStop())).OnClick(func() {
+				})
+			case "failed", "interrupted", "stopped", "cancelled":
+				if member != nil && member.RemovedAt == nil && !retried(d, x) {
+					pressable(compactButton(m.CommonRetry()).Key("retry-" + x.ID)).OnClick(func() {
 						q := a.discussionRequest()
-						a.confirm(m.DiscStopConfirm(name), m.DiscStopBody(), m.DiscStop(), func() {
-							q.discCall("discussion.stop", map[string]any{"execution": x.ID})
-						})
+						if x.State == "interrupted" || x.State == "stopped" {
+							a.confirm(m.DiscRetrySideEffectTitle(), m.DiscRetrySideEffectBody(), m.CommonRetry(), func() {
+								q.discCall("discussion.retry", map[string]any{"execution": x.ID})
+							})
+							return
+						}
+						go q.discCall("discussion.retry", map[string]any{"execution": x.ID})
 					})
-				case "failed", "interrupted", "stopped", "cancelled":
-					if member != nil && member.RemovedAt == nil && !retried(d, x) {
-						pressable(compactButton(m.CommonRetry()).Key("retry-" + x.ID)).OnClick(func() {
-							q := a.discussionRequest()
-							if x.State == "interrupted" || x.State == "stopped" {
-								a.confirm(m.DiscRetrySideEffectTitle(), m.DiscRetrySideEffectBody(), m.CommonRetry(), func() {
-									q.discCall("discussion.retry", map[string]any{"execution": x.ID})
-								})
-								return
-							}
-							go q.discCall("discussion.retry", map[string]any{"execution": x.ID})
-						})
-					}
 				}
-			})
+			}
 		})
 	})
 }

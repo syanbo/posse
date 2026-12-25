@@ -206,6 +206,11 @@ type runningTasksProvider interface {
 	RunningTasksForDiscussion(discKey string) []RunningTaskRef
 }
 
+// runningTaskStopper 由 Daemon 实现，供空闲态 `/stop` 终止当前绑定成员仍在后台运行的托管子任务。
+type runningTaskStopper interface {
+	StopRunningTasksForBinding(b store.LarkBinding) (int, error)
+}
+
 // queueController 由 Daemon 实现，供 `/queue` 查看与清空排队中的轮次。
 type queueController interface {
 	QueuedExecutions(b store.LarkBinding) []QueuedExecRef
@@ -2752,6 +2757,17 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		}
 		snap, ok := g.host.ActiveExecutionFor(binding.DiscussionKey)
 		if !ok {
+			if st, canStop := g.host.(runningTaskStopper); canStop {
+				n, serr := st.StopRunningTasksForBinding(binding)
+				if serr != nil {
+					g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", serr.Error())
+					return true
+				}
+				if n > 0 {
+					g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", fmt.Sprintf("%s (%d).", tr("Stopped running background subtasks"), n))
+					return true
+				}
+			}
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No active round to stop."))
 			return true
 		}

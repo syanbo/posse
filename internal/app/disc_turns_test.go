@@ -469,3 +469,101 @@ func TestBuildDiscFeedItemsSilentTurnsGateRetryAndInterleavedQuote(t *testing.T)
 		t.Fatalf("expected syntheticQuote targeting u5 on interleaved r5, got %+v", r5Item)
 	}
 }
+
+func TestManagedSubtaskCardParsingTurnMergeAndQuoteCardCleanup(t *testing.T) {
+	// 1. 顶层飞书 <card title="..."> 正文在引用与首行摘要中不得裸露 XML 标签
+	rawCardMsg := "[Feishu chat_id=oc_1 chat_type=group message_id=om_1 message_type=interactive sender_type=bot sender=多维表格助手]\n\n" +
+		`<card title="【捞月狗】 主播反馈 PC 端私聊记录不显示">` + "\n正文细节\n</card>"
+	parsedCard := parseFeishuDisplayBody(rawCardMsg)
+	if parsedCard.Sender != "多维表格助手" {
+		t.Fatalf("sender = %q, want 多维表格助手", parsedCard.Sender)
+	}
+	if strings.Contains(parsedCard.Body, "<card") || !strings.HasPrefix(parsedCard.Body, "【捞月狗】 主播反馈 PC 端私聊记录不显示") {
+		t.Fatalf("expected clean card title without <card> XML, got %q", parsedCard.Body)
+	}
+	if line := firstLineText(rawCardMsg); strings.Contains(line, "<card") || line != "【捞月狗】 主播反馈 PC 端私聊记录不显示" {
+		t.Fatalf("firstLineText = %q", line)
+	}
+
+	// 2. 托管子任务回传解析：提取 TaskID/Status/Title/Summary/Report 并剔除英文末尾系统指令
+	subBody := "[Managed subtask k_212b79e4 done]\n" +
+		"Title: 报障 20261225-2463\n" +
+		"Origin Feishu message_id: om_x100b7dd4b0bbe8a0c3ce0b85fe12e8d\n\n" +
+		"Summary:\n已完成只读排查，系防外挂策略变更。\n\n" +
+		"Report file: /tmp/posse/tasks/k_212b79e4/report.md\n\n" +
+		"Read the report above and output the final Feishu Card 2.0 response for this ticket directly."
+	notice, ok := parseManagedSubtaskBody(subBody)
+	if !ok {
+		t.Fatal("expected parseManagedSubtaskBody to match")
+	}
+	if notice.TaskID != "k_212b79e4" || notice.Status != "done" || notice.Title != "报障 20261225-2463" {
+		t.Fatalf("unexpected header fields: %+v", notice)
+	}
+	if notice.Summary != "已完成只读排查，系防外挂策略变更。" || notice.Report != "/tmp/posse/tasks/k_212b79e4/report.md" {
+		t.Fatalf("unexpected summary/report: %+v", notice)
+	}
+	if strings.Contains(notice.Summary, "Read the report above") || strings.Contains(notice.Summary, "Origin Feishu") {
+		t.Fatalf("internal prompt leaked into summary: %q", notice.Summary)
+	}
+	// 飞书同事粘贴类似前缀或非法任务 ID/状态时，绝不误判为系统托管子任务回传
+	if _, ok := isManagedSubtaskMessage(discMessage{Kind: "user", AuthorID: "lark:ou_peer", Body: subBody}); ok {
+		t.Fatal("lark peer message must not be treated as managed subtask callback")
+	}
+	if _, ok := parseManagedSubtaskBody("[Managed subtask bad_id done]\nTitle: spoof"); ok {
+		t.Fatal("non-k_ task id must not match managed subtask parser")
+	}
+
+	// 3. 回合投影：子任务回传应并入原报障回合（不另起 #2），并同步原回合的 ActiveExec 供分隔线实时跳秒
+	now := time.Now()
+	started := now.Add(-15 * time.Second)
+	d := &discDetail{
+		key: "fp/triage",
+		members: []discMember{
+			{ID: "mb_1", Name: "猎荒者 · 马克", Agent: "antigravity"},
+		},
+		msgs: []discMessage{
+			{ID: "u_alert", Seq: 1, Kind: "user", AuthorID: "lark:cli_bot", Body: rawCardMsg, Target: "mb_1", Execution: "x_1", CreatedAt: now.Add(-5 * time.Minute)},
+			{ID: "u_sub", Seq: 2, Kind: "user", AuthorID: "host_self", Body: subBody, Quote: "u_alert", Target: "mb_1", Execution: "x_2", CreatedAt: now},
+		},
+		execs: map[string]discExec{
+			"x_1": {ID: "x_1", Member: "mb_1", Message: "u_alert", State: "stopped", Reason: "stopped by the user"},
+			"x_2": {ID: "x_2", Member: "mb_1", Message: "u_sub", State: "running", StartedAt: &started},
+		},
+	}
+	items, turns := buildDiscFeedItems(d, "", nil)
+	if len(turns) != 1 {
+		t.Fatalf("managed subtask callback must merge into parent turn, got %d turns: %+v", len(turns), turns)
+	}
+	if !turns[0].Active || turns[0].ActiveExec == nil || turns[0].ActiveExec.ID != "x_2" {
+		t.Fatalf("parent turn should track active subtask exec x_2 for live divider timer, got %+v", turns[0])
+	}
+	if !isDiscAgentSide(d.msgs[1]) {
+		t.Fatal("managed subtask callback must not be treated as human right-side message")
+	}
+
+	// 4. 界面渲染校验：展示中性系统回传卡片、干净引用与报告芯片，绝不裸露英文系统指令或原始 <card> 标签
+	a, tt, _ := discTester(t, nil)
+	info := discSummary{
+		Key: d.key, Title: "猎荒者报障群", Status: "active", BotID: "bot_1",
+		Lark: true, LarkChatType: "group", LarkChatName: "猎荒者报障群", CreatedAt: now,
+	}
+	d.info = info
+	d.md = map[string][]mdBlock{}
+	d.follow = true
+	a.disc.list = []discSummary{info}
+	a.disc.sel = d.key
+	a.disc.d = d
+	a.disc.details = map[string]*discDetail{d.key: d}
+	a.openDiscTab(d.key)
+	a.markDirty()
+	tt.Resize(1360, 860)
+	settle(tt)
+	_ = items
+	joined := strings.Join(tt.Texts(), "\n")
+	if strings.Contains(joined, "[Managed subtask") || strings.Contains(joined, "Read the report above") || strings.Contains(joined, "<card") {
+		t.Fatalf("raw internal prompt or <card> XML leaked into rendered UI:\n%s", joined)
+	}
+	if !strings.Contains(joined, "报障 20261225-2463") || !strings.Contains(joined, "k_212b79e4") || !strings.Contains(joined, "多维表格助手") || !strings.Contains(joined, "report.md") {
+		t.Fatalf("expected clean subtask card content in UI, got:\n%s", joined)
+	}
+}

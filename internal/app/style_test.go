@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -696,5 +697,84 @@ func TestPosseLoaderResolvesPaletteToken(t *testing.T) {
 	}
 	if warmLit < 20 {
 		t.Fatalf("posseLoader missing accent-tinted hexagons: warmLit=%d", warmLit)
+	}
+}
+
+// TestWorkingStarVerticallyCentered 验证 workingStar 所有动画帧在内置 Geist 与系统字体下，
+// 字形墨迹中心都与盒子垂直中线对齐（避免旧的 0.125*size 补偿或回退字体行框差异造成明显偏移）。
+func TestWorkingStarVerticallyCentered(t *testing.T) {
+	t.Cleanup(func() {
+		applyPluginThemeSet(nil, nil)
+		setUIFont(uiFontChoiceGeist)
+	})
+	applyPluginThemeSet(nil, nil)
+
+	const (
+		box = 48
+		// 渲染在 48×48 画布正中，像素索引 [0..47] 的中心为 23.5。
+		boxCenter = float64(box-1) / 2.0
+	)
+	// 用真实 workingStar 配合 TesterOptions.Now 逐帧覆盖 starFrames 的 6 个不同字形，
+	// 同时在常用尺寸（fsSmall=12、smallIcon=14）与 2x 等效尺寸（28）下校验。
+	for _, choice := range []string{uiFontChoiceGeist, uiFontChoiceSystem} {
+		setUIFont(choice)
+		for _, size := range []float32{12, 14, 28} {
+			for frameIdx := range 6 {
+				glyph := starFrames[frameIdx]
+				// 偏移半帧，确保 NewTesterWith 首帧推进 16ms 后仍稳落在当前帧内。
+				at := time.Unix(0, int64(frameIdx)*int64(starFrame)+int64(starFrame/4))
+				tt := ui.NewTesterWith(func() {
+					c := ui.Current()
+					c.SetTheme(posseTheme(false))
+					ui.Box().Style(
+						style.Width(style.Fill),
+						style.Height(style.Fill),
+						style.Background(style.RGB(255, 255, 255)),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+					).Children(func() {
+						workingStar(size, style.RGB(0, 0, 0))
+					})
+				}, box, box, ui.TesterOptions{Now: at})
+				img := tt.Image()
+
+				minX, maxX, minY, maxY := box, -1, box, -1
+				var wSum, wySum float64
+				for y := img.Rect.Min.Y; y < img.Rect.Max.Y; y++ {
+					for x := img.Rect.Min.X; x < img.Rect.Max.X; x++ {
+						ink := float64(255 - int(img.RGBAAt(x, y).R))
+						if ink >= 8 {
+							if x < minX {
+								minX = x
+							}
+							if x > maxX {
+								maxX = x
+							}
+							if y < minY {
+								minY = y
+							}
+							if y > maxY {
+								maxY = y
+							}
+							wSum += ink
+							wySum += float64(y) * ink
+						}
+					}
+				}
+				if wSum == 0 {
+					t.Fatalf("choice=%q size=%.0f glyph=%s: no ink pixels painted", choice, size, glyph)
+				}
+				cy := float64(minY+maxY) / 2.0
+				wcy := wySum / wSum
+				dy := cy - boxCenter
+				wdy := wcy - boxCenter
+				t.Logf("choice=%-6q size=%2.0f glyph=%s inkY=[%2d..%2d] cy=%.2f(dy=%+.2f) wcy=%.2f(wdy=%+.2f) inkX=[%2d..%2d]",
+					choice, size, glyph, minY, maxY, cy, dy, wcy, wdy, minX, maxX)
+				if math.Abs(wdy) > 0.75 || math.Abs(dy) > 1.0 {
+					t.Errorf("choice=%q size=%.0f glyph=%s off-center vertically: inkY=[%d..%d] dy=%+.2f wdy=%+.2f (center=%.2f)",
+						choice, size, glyph, minY, maxY, dy, wdy, boxCenter)
+				}
+			}
+		}
 	}
 }

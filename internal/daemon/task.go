@@ -229,6 +229,9 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 				quoteMsgID = ax.Message
 			}
 		}
+		if originExec == "" {
+			return nil, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires an active execution round")
+		}
 		if originExec != "" {
 			if oc, ocerr := d.store.LarkCard("exec", originExec); ocerr == nil {
 				originReplyTo = strings.TrimSpace(oc.ReplyTo)
@@ -699,33 +702,61 @@ func (d *Daemon) authorizeTaskCoordinator(ctx context.Context, t store.Task, cal
 	return authorizeCoordinator(t, info.TerminalID)
 }
 
-// cancelOriginTasksForDiscussion 在飞书 /new 重置或讨论归档时同步关闭该讨论下全部在途托管子任务与子终端，
+// cancelOriginTasksForDiscussion 在飞书 /new 重置、讨论归档或空闲 /stop 时同步关闭该讨论下全部在途托管子任务与子终端，
 // 防止旧子任务继续消耗内存/额度或在共享讨论重置后把旧结果回传进新会话。
-func (d *Daemon) cancelOriginTasksForDiscussion(discKey, memberID, reason string) {
-	if discKey == "" || d.store == nil {
-		return
+func (d *Daemon) cancelOriginTasksForDiscussion(discKey, memberID, reason string) int {
+	return d.cancelOriginTasks(discKey, memberID, "", reason)
+}
+
+// cancelOriginTasksForExec 精准取消指定执行轮次（origin_exec == execID）派出的全部在途托管子任务，
+// 不影响同讨论下由其他独立轮次派出的并行子任务。
+func (d *Daemon) cancelOriginTasksForExec(discKey, execID, reason string) int {
+	if execID == "" {
+		return 0
 	}
+	return d.cancelOriginTasks(discKey, "", execID, reason)
+}
+
+func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason string) int {
+	if discKey == "" || d.store == nil {
+		return 0
+	}
+	// 与 taskStartRun(--dispatch) 共享 dispatchMu 串行化，避免主轮次刚结算瞬间在途派单落库后逃逸。
+	d.dispatchMu.Lock()
 	origins, err := d.store.RunningTaskOriginsForDiscussion(discKey)
 	if err != nil || len(origins) == 0 {
-		return
+		d.dispatchMu.Unlock()
+		return 0
 	}
 	now := time.Now()
+	stopped := 0
+	var workersToClose []string
 	for _, o := range origins {
 		if memberID != "" && o.MemberID != memberID {
+			continue
+		}
+		if execID != "" && o.OriginExec != execID {
 			continue
 		}
 		t, terr := d.store.Task(o.TaskID)
 		if terr != nil || t.Status != store.TaskRunning {
 			continue
 		}
-		_, _ = d.store.FinishTask(t.ID, store.TaskStopped, reason, "", now)
+		if ok, ferr := d.store.FinishTask(t.ID, store.TaskStopped, reason, "", now); ferr == nil && ok {
+			stopped++
+		}
 		if t.Worker != "" {
-			d.perms.CancelTerminal(t.Worker)
-			if s := d.liveSession(t.Worker); s != nil && s.Running() {
-				d.closeSession(s, 2*time.Second)
-			}
+			workersToClose = append(workersToClose, t.Worker)
 		}
 	}
+	d.dispatchMu.Unlock()
+	for _, wid := range workersToClose {
+		d.perms.CancelTerminal(wid)
+		if s := d.liveSession(wid); s != nil && s.Running() {
+			d.closeSession(s, 2*time.Second)
+		}
+	}
+	return stopped
 }
 
 // deliverOriginTaskResult 将托管子任务（task_origins）的终态直接投递回原讨论生成一条全新真实 exec，

@@ -13859,6 +13859,26 @@
   "@discGateRetryDraftHide": {
     "description": "Toggle button to collapse an earlier superseded draft rewritten by the style gate."
   },
+  "discSubtaskDone": "Background subtask finished",
+  "@discSubtaskDone": {
+    "description": "Status badge on a neutral system handoff card when a managed background subtask completes."
+  },
+  "discSubtaskFailed": "Background subtask failed",
+  "@discSubtaskFailed": {
+    "description": "Status badge on a neutral system handoff card when a managed background subtask fails."
+  },
+  "discSubtaskExited": "Background subtask exited",
+  "@discSubtaskExited": {
+    "description": "Status badge on a neutral system handoff card when a managed background subtask exits unexpectedly."
+  },
+  "discSubtaskExpand": "Show full summary",
+  "@discSubtaskExpand": {
+    "description": "Toggle button to expand a long summary on a managed background subtask handoff card."
+  },
+  "discSubtaskCollapse": "Collapse summary",
+  "@discSubtaskCollapse": {
+    "description": "Toggle button to collapse an expanded summary on a managed background subtask handoff card."
+  },
   "discLarkSource": "Feishu group",
   "@discLarkSource": {
     "description": "Source tag on a message synced from a Feishu group."

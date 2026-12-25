@@ -104,6 +104,12 @@ func (h *commandExtHost) RunningTasksForDiscussion(_ string) []RunningTaskRef {
 	return h.runningTasks
 }
 
+func (h *commandExtHost) StopRunningTasksForBinding(_ store.LarkBinding) (int, error) {
+	n := len(h.runningTasks)
+	h.runningTasks = nil
+	return n, nil
+}
+
 func (h *commandExtHost) QueuedExecutions(_ store.LarkBinding) []QueuedExecRef {
 	return h.queuedItems
 }
@@ -391,7 +397,7 @@ func TestCompactTasksRetryAndQueueCommands(t *testing.T) {
 		t.Fatalf("compactCalls = %v", fh.compactCalls)
 	}
 
-	// 2. /tasks 展示在途子任务；未授权成员拒绝
+	// 2. /tasks 展示在途子任务；未授权成员拒绝；空闲态 /stop 可停掉后台在途子任务
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
 		MessageID: "om_t1", ChatID: "oc_ops", ChatType: "group",
 		SenderID: "ou_member", Content: "@Keke /tasks", Mentions: []MessageMention{{Name: "Keke"}},
@@ -407,6 +413,13 @@ func TestCompactTasksRetryAndQueueCommands(t *testing.T) {
 	})
 	if len(fc.sent) != sentBefore {
 		t.Fatalf("unauthorized stranger /tasks must be silently dropped, got: %s", fc.sent[len(fc.sent)-1].cardJSON)
+	}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_stop_bg", ChatID: "oc_ops", ChatType: "group",
+		SenderID: "ou_member", Content: "@Keke /stop", Mentions: []MessageMention{{Name: "Keke"}},
+	})
+	if len(fh.runningTasks) != 0 || !strings.Contains(fc.sent[len(fc.sent)-1].cardJSON, tr("Stopped running background subtasks")) {
+		t.Fatalf("idle /stop should stop running background subtasks, got tasks=%v card=%s", fh.runningTasks, fc.sent[len(fc.sent)-1].cardJSON)
 	}
 
 	// 3. /queue 查看排队；非 Owner /queue clear 拒绝；Owner /queue clear 清空

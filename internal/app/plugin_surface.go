@@ -74,20 +74,21 @@ func (b *pluginSurfaceBuffer) Reset() {
 }
 
 type pluginDeviceState struct {
-	mu          sync.RWMutex
-	devices     []plugin.DeviceInfo
-	popOpen     bool
-	refreshing  bool
-	bootingID   string
-	err         string
-	docked      *pluginSurfaceSession
-	detached    []*pluginDetachedWindow
-	dockDrag    rightPanelDrag
-	lastRefresh time.Time
-	wireless    *pluginWirelessDialog
-	tool        *pluginToolState
-	rebootSess  *pluginSurfaceSession
-	rebootWin   *mygo.Window
+	mu            sync.RWMutex
+	devices       []plugin.DeviceInfo
+	popOpen       bool
+	refreshing    bool
+	bootingID     string
+	err           string
+	docked        *pluginSurfaceSession
+	detached      []*pluginDetachedWindow
+	dockDrag      rightPanelDrag
+	lastRefresh   time.Time
+	wireless      *pluginWirelessDialog
+	tool          *pluginToolState
+	rebootSess    *pluginSurfaceSession
+	rebootWin     *mygo.Window
+	lastFrameSize map[string][2]int // "pluginId:deviceId" → 最近一次画面宽高，重开同设备时直接按实测比例建窗不跳变
 }
 
 type pluginDetachedWindow struct {
@@ -2224,6 +2225,14 @@ func (a *app) fitPluginSurfaceWindow(s *pluginSurfaceSession, forceResize bool) 
 	if fw <= 0 || fh <= 0 {
 		return
 	}
+	if s.pluginID != "" && s.deviceID != "" {
+		owner.pluginDev.mu.Lock()
+		if owner.pluginDev.lastFrameSize == nil {
+			owner.pluginDev.lastFrameSize = map[string][2]int{}
+		}
+		owner.pluginDev.lastFrameSize[s.pluginID+":"+s.deviceID] = [2]int{fw, fh}
+		owner.pluginDev.mu.Unlock()
+	}
 	chromeH := float64(titleHeight()) + float64(deviceStatusBarHeight()) + 2
 	if s.foldable {
 		chromeH += float64(deviceFoldBarHeight())
@@ -2554,7 +2563,8 @@ func (a *app) openPluginSurfaceWindow(s *pluginSurfaceSession, snapped bool) {
 	mainB := owner.win.Bounds()
 	workArea := owner.displayWorkArea(mainB)
 
-	// 按手机实际宽高比贴合初始窗口尺寸，消除画面多余黑边；吸附模式下高度默认贴合主窗口（上限 760）
+	// 按手机实际宽高比贴合初始窗口尺寸，消除首次打开时先按 400px 胖窗再缩窄的跳变；
+	// 优先取当前帧或同设备历史缓存比例，首次无缓存时按常见全面屏 9:19.5 估算（Android/iOS 默认带右侧工具栏）。
 	winH := 760
 	if snapped && mainB.Height > 0 {
 		winH = min(max(mainB.Height, 480), 760)
@@ -2562,19 +2572,29 @@ func (a *app) openPluginSurfaceWindow(s *pluginSurfaceSession, snapped bool) {
 	if workArea.Height > 0 && winH > workArea.Height {
 		winH = max(360, workArea.Height)
 	}
-	winW := 400
-	if s.frameW > 0 && s.frameH > 0 {
-		canvasH := float64(winH) - float64(titleHeight()) - float64(deviceStatusBarHeight()) - 2
-		railW := 0.0
-		s.mu.Lock()
-		if s.result.ToolbarLayout == "right" {
-			railW = float64(deviceRightRailWidth()) + 1
+	initFW, initFH := s.frameW, s.frameH
+	if (initFW <= 0 || initFH <= 0) && s.pluginID != "" && s.deviceID != "" {
+		st.mu.RLock()
+		if cached, ok := st.lastFrameSize[s.pluginID+":"+s.deviceID]; ok && cached[0] > 0 && cached[1] > 0 {
+			initFW, initFH = cached[0], cached[1]
 		}
-		s.mu.Unlock()
-		if canvasH > 200 {
-			fitted := int(math.Round(canvasH*float64(s.frameW)/float64(s.frameH) + railW))
-			winW = min(max(fitted, 240), 960)
-		}
+		st.mu.RUnlock()
+	}
+	if initFW <= 0 || initFH <= 0 {
+		initFW, initFH = 1080, 2340
+	}
+	winW := 356
+	canvasH := float64(winH) - float64(titleHeight()) - float64(deviceStatusBarHeight()) - 2
+	railW := 0.0
+	s.mu.Lock()
+	layout := s.result.ToolbarLayout
+	s.mu.Unlock()
+	if layout == "right" || (layout == "" && (s.platform == "android" || s.platform == "ios")) {
+		railW = float64(deviceRightRailWidth()) + 1
+	}
+	if canvasH > 200 {
+		fitted := int(math.Round(canvasH*float64(initFW)/float64(initFH) + railW))
+		winW = min(max(fitted, 240), 960)
 	}
 
 	opts := mygo.WindowOptions{
@@ -3094,41 +3114,6 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 			wlRow.OnClick(func() {
 				owner.openPluginWirelessDialog()
 			})
-		}
-	})
-}
-
-// pluginSessionDeviceButton 在终端右上角会话工具条提供一键打开在线设备的入口。
-func (a *app) pluginSessionDeviceButton(_ *terminalInfo) {
-	if a.remoteHost() || !a.hasDeviceProviderPlugin() {
-		return
-	}
-	owner := a.windowOwner()
-	ready := readyPluginDevices(owner.pluginDev.devices)
-	if len(ready) == 0 {
-		return
-	}
-	_, pal := curPalette()
-	b := quietIconButton(iconPhone, L().DeviceGroupTitle(), buttonBox(), iconSize).Key("session-device-btn")
-	if len(owner.allPluginSurfaces()) > 0 {
-		b.Style(style.Background(pal.tint))
-	}
-	if len(ready) == 1 {
-		b.OnClick(func() {
-			owner.openPluginSurface(ready[0])
-		})
-		return
-	}
-	menuButton(b, func(pm *popMenu) {
-		for _, d := range ready {
-			glyph := iconPhone
-			if d.Kind == "wifi" {
-				glyph = iconWifi
-			}
-			checked := owner.findPluginSurfaceByDevice(d.PluginID, d.ID) != nil
-			if pm.Item(cmp.Or(d.Name, d.ID)).Icon(glyph).Checked(checked).Chosen() {
-				owner.openPluginSurface(d)
-			}
 		}
 	})
 }
@@ -4143,7 +4128,7 @@ func (a *app) drawPluginSurfaceToolbar(s *pluginSurfaceSession, res plugin.Surfa
 func surfaceToolbarIcon(s *pluginSurfaceSession, it plugin.ToolbarItem) *ui.SVG {
 	switch it.ID {
 	case "back":
-		return iconChevronLeft
+		return iconDeviceBack
 	case "home":
 		return iconHome
 	case "recent":

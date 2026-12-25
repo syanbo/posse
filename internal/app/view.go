@@ -3026,16 +3026,26 @@ func workingStar(size float32, color style.Color) ui.Element {
 		now := time.Duration(p.Now().UnixNano())
 		glyph := starFrames[int(now/starFrame)%len(starFrames)]
 		p.RepaintAfter(starFrame - now%starFrame)
-		fs := size * 1.15
-		l := p.ShapeText(glyph, style.FontSize(fs), 0)
-		w, h := l.Width, l.Height
-		// 按行框居中时星号的墨迹偏下约八分之一字号（实测），往上挪回来；"·" 本来就在中间
-		lift := size * 0.125
-		if glyph == "·" {
-			lift = size * 0.02
-		}
-		p.Text(l, r.X+(r.W-w)/2, r.Y+(r.H-h)/2-lift, color)
+		drawWorkingStarGlyph(p, r, glyph, size, color)
 	})
+}
+
+// drawWorkingStarGlyph 把单帧星号按字形墨迹中心垂直居中在 r 内。
+// 显式指定 system-ui，避免 Geist 中 "·" 偏低或 PingFang SC 截胡 "✽" 导致字形大小和高度跳变；
+// 再按各字形相对基线的实测墨迹中心对齐盒子中线，避免不同字体行框（ascent/descent）差异引入偏移。
+func drawWorkingStarGlyph(p *ui.Painter, r ui.Rect, glyph string, size float32, color style.Color) {
+	fs := size * 1.15
+	l := p.ShapeText(glyph, style.Of(style.Font("system-ui"), style.FontSize(fs)), 0)
+	x := r.X + (r.W-l.Width)/2
+	y := r.Y + (r.H-l.Height)/2
+	if len(l.Lines) > 0 {
+		aboveBase := fs * 0.315
+		if glyph == "·" {
+			aboveBase = fs * 0.355
+		}
+		y = r.Y + r.H/2 + aboveBase - l.Lines[0].Baseline
+	}
+	p.Text(l, x, y, color)
 }
 
 // 等待任务的波形照 Orca 后台任务的 Activity 图标：一段亮的像心电图一样从左边进、右边出（pulseSweep），
@@ -3676,7 +3686,6 @@ func (a *app) sessionButtons(cur *terminalInfo, rightmost bool) {
 			a.panelButton(panelUsage, iconExtensions, L().TabSessionTools())
 			a.panelButton(panelCheat, iconSlash, L().TabCheatSheet())
 		}
-		a.pluginSessionDeviceButton(cur)
 		hline().Style(style.Margin(2, 4))
 		quietIconButton(iconChevron, L().TabHideSessionButtons(), buttonBox(), iconSize-4).OnClick(func() {
 			toggle()

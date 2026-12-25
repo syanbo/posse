@@ -44215,6 +44215,96 @@ func (msgs Messages) DiscGateRetryDraftHide() string {
 	return Catalog.Format(msgs.locale, "discGateRetryDraftHide", nil)
 }
 
+// DiscSubtaskDone says "Background subtask finished"
+// in the language the app shows.
+//
+// Status badge on a neutral system handoff card when a managed background
+// subtask completes.
+func DiscSubtaskDone() string {
+	return Catalog.Say("discSubtaskDone", nil)
+}
+
+// DiscSubtaskDone says "Background subtask finished"
+// in the language of msgs.
+//
+// Status badge on a neutral system handoff card when a managed background
+// subtask completes.
+func (msgs Messages) DiscSubtaskDone() string {
+	return Catalog.Format(msgs.locale, "discSubtaskDone", nil)
+}
+
+// DiscSubtaskFailed says "Background subtask failed"
+// in the language the app shows.
+//
+// Status badge on a neutral system handoff card when a managed background
+// subtask fails.
+func DiscSubtaskFailed() string {
+	return Catalog.Say("discSubtaskFailed", nil)
+}
+
+// DiscSubtaskFailed says "Background subtask failed"
+// in the language of msgs.
+//
+// Status badge on a neutral system handoff card when a managed background
+// subtask fails.
+func (msgs Messages) DiscSubtaskFailed() string {
+	return Catalog.Format(msgs.locale, "discSubtaskFailed", nil)
+}
+
+// DiscSubtaskExited says "Background subtask exited"
+// in the language the app shows.
+//
+// Status badge on a neutral system handoff card when a managed background
+// subtask exits unexpectedly.
+func DiscSubtaskExited() string {
+	return Catalog.Say("discSubtaskExited", nil)
+}
+
+// DiscSubtaskExited says "Background subtask exited"
+// in the language of msgs.
+//
+// Status badge on a neutral system handoff card when a managed background
+// subtask exits unexpectedly.
+func (msgs Messages) DiscSubtaskExited() string {
+	return Catalog.Format(msgs.locale, "discSubtaskExited", nil)
+}
+
+// DiscSubtaskExpand says "Show full summary"
+// in the language the app shows.
+//
+// Toggle button to expand a long summary on a managed background subtask
+// handoff card.
+func DiscSubtaskExpand() string {
+	return Catalog.Say("discSubtaskExpand", nil)
+}
+
+// DiscSubtaskExpand says "Show full summary"
+// in the language of msgs.
+//
+// Toggle button to expand a long summary on a managed background subtask
+// handoff card.
+func (msgs Messages) DiscSubtaskExpand() string {
+	return Catalog.Format(msgs.locale, "discSubtaskExpand", nil)
+}
+
+// DiscSubtaskCollapse says "Collapse summary"
+// in the language the app shows.
+//
+// Toggle button to collapse an expanded summary on a managed background
+// subtask handoff card.
+func DiscSubtaskCollapse() string {
+	return Catalog.Say("discSubtaskCollapse", nil)
+}
+
+// DiscSubtaskCollapse says "Collapse summary"
+// in the language of msgs.
+//
+// Toggle button to collapse an expanded summary on a managed background
+// subtask handoff card.
+func (msgs Messages) DiscSubtaskCollapse() string {
+	return Catalog.Format(msgs.locale, "discSubtaskCollapse", nil)
+}
+
 // DiscLarkSource says "Feishu group"
 // in the language the app shows.
 //

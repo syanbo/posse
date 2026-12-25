@@ -111,27 +111,20 @@ func TestHostDialogValidationPasteAndSave(t *testing.T) {
 	}
 }
 
-func TestHostChipVisibilityAndZeroHostOpensDialog(t *testing.T) {
+func TestHostChipVisibility(t *testing.T) {
 	_, a, b := hostViewsFixture(t)
-	// 零主机且在本机：显示「添加 SSH」，点击直接打开添加弹窗
+	// 零主机且在本机正常使用：底栏保持干净，不再展示冗余的「添加 SSH」入口
 	tt := newTester(func() { a.reactive(a.hostChip) }, 400, 80)
 	settle(tt)
-	if !tt.HasText(locales.In("zh-Hans").HostAddShort()) {
-		t.Fatalf("zero-host chip missing Add SSH: %v", tt.Texts())
-	}
-	if err := tt.Click(locales.In("zh-Hans").HostAddItem()); err != nil {
-		t.Fatal(err)
-	}
-	settle(tt)
-	if !a.hostDlg.open {
-		t.Fatal("clicking zero-host chip did not open add dialog")
+	if len(tt.Texts()) != 0 || tt.HasText(locales.In("zh-Hans").HostAddShort()) {
+		t.Fatalf("local normal chip should stay hidden even with zero hosts: %v", tt.Texts())
 	}
 	// 已有主机且在本机正常控制时隐藏；但若本机意外退回只读查看态，仍必须显示查看芯片
 	writeHostMenuConfig(t, a, remoteTestHost("office"))
 	a.loadHostMenu()
 	a.markDirty()
 	settle(tt)
-	if tt.HasText(locales.In("zh-Hans").HostAddShort()) {
+	if len(tt.Texts()) != 0 {
 		t.Fatalf("local chip should hide when hosts exist: %v", tt.Texts())
 	}
 	a.host = newHostSession(localHostID, "Posse")

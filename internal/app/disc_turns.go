@@ -44,6 +44,7 @@ type discTurnSummary struct {
 	StatusText string    // 分隔线右侧紧凑状态文案
 	StatusKind string    // "done" | "active" | "wait" | "fail" | "silent" | ""
 	Duration   string    // 紧凑耗时
+	ActiveExec *discExec // 当前进行中的执行（用于分隔线与执行卡实时同秒跳动）
 	MsgIDs     []string  // 归属本回合的消息 ID（便于精确过滤与跳转）
 }
 
@@ -77,6 +78,69 @@ type feishuDisplayMsg struct {
 	Sender      string
 	Quote       *feishuDisplayQuote
 	Body        string
+}
+
+// managedSubtaskNotice 表示由 deliverOriginTaskResult 投递回讨论的托管子任务回传消息，
+// 解析后以中性系统回传卡片展示，不再冒充右侧人类消息气泡或裸露英文系统指令。
+type managedSubtaskNotice struct {
+	TaskID  string
+	Status  string // done | failed | exited | stopped
+	Title   string
+	Summary string
+	Report  string
+}
+
+// parseManagedSubtaskBody 解析以 `[Managed subtask <id> <status>]` 开头的托管子任务回传正文，
+// 提取标题、摘要与报告路径，并剔除仅供主会话 Agent 阅读的英文末尾指令与内部飞书 message_id。
+func parseManagedSubtaskBody(raw string) (managedSubtaskNotice, bool) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "[Managed subtask ") {
+		return managedSubtaskNotice{}, false
+	}
+	firstLine, rest, _ := strings.Cut(s, "\n")
+	head := strings.TrimSpace(firstLine)
+	if !strings.HasSuffix(head, "]") {
+		return managedSubtaskNotice{}, false
+	}
+	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(head, "[Managed subtask "), "]"))
+	fields := strings.Fields(inner)
+	if len(fields) != 2 || !strings.HasPrefix(fields[0], "k_") {
+		return managedSubtaskNotice{}, false
+	}
+	status := strings.ToLower(fields[1])
+	switch status {
+	case "done", "failed", "exited", "stopped":
+	default:
+		return managedSubtaskNotice{}, false
+	}
+	n := managedSubtaskNotice{
+		TaskID: fields[0],
+		Status: status,
+	}
+	inSummary := false
+	var summaryLines []string
+	for rest != "" {
+		line, next, _ := strings.Cut(rest, "\n")
+		rest = next
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case !inSummary && strings.HasPrefix(trimmed, "Title:"):
+			n.Title = strings.TrimSpace(strings.TrimPrefix(trimmed, "Title:"))
+		case !inSummary && strings.HasPrefix(trimmed, "Origin Feishu message_id:"):
+			// 内部飞书回帖锚点不展示给人类
+		case strings.HasPrefix(trimmed, "Report file:"):
+			inSummary = false
+			n.Report = strings.TrimSpace(strings.TrimPrefix(trimmed, "Report file:"))
+		case strings.HasPrefix(trimmed, "Read the report above and output the final Feishu Card"):
+			inSummary = false
+		case !inSummary && trimmed == "Summary:":
+			inSummary = true
+		case inSummary:
+			summaryLines = append(summaryLines, line)
+		}
+	}
+	n.Summary = strings.TrimSpace(strings.Join(summaryLines, "\n"))
+	return n, true
 }
 
 // extractFeishuMetaSender 从 [Feishu ... sender=xxx] 首行提取人类可读的发送者姓名（兼容带空格姓名，防空值吃后续字段，过滤裸 open_id/app_id）。
@@ -259,10 +323,13 @@ func parseFeishuDisplayBody(raw string) feishuDisplayMsg {
 		}
 		break
 	}
-	// 3. 标记门禁自动重写内部提示并清理行内飞书附件/富文本标签
+	// 3. 标记门禁自动重写内部提示，清理顶层飞书卡片 XML 与行内附件/富文本标签
 	trimmed := strings.TrimSpace(s)
 	if strings.HasPrefix(trimmed, "[stop-slop gate retry ") {
 		res.IsGateRetry = true
+	}
+	if cardText, ok := extractFeishuCardBodyText(trimmed); ok {
+		trimmed = cardText
 	}
 	s = cleanFeishuInlineTags(trimmed)
 	if s == "" && !res.FromFeishu {
@@ -271,6 +338,49 @@ func parseFeishuDisplayBody(raw string) feishuDisplayMsg {
 	}
 	res.Body = s
 	return res
+}
+
+// extractFeishuCardBodyText 将飞书消息正文里的顶层 <card title="...">...</card>（含被截断未闭合场景）
+// 提取为可读纯文本，避免在引用条、回合标题或排队预览中裸露原始 XML 标签。
+func extractFeishuCardBodyText(s string) (string, bool) {
+	if !strings.HasPrefix(s, "<card") {
+		return "", false
+	}
+	if len(s) > len("<card") {
+		next := s[len("<card")]
+		if next != ' ' && next != '\t' && next != '>' && next != '\n' && next != '\r' {
+			return "", false
+		}
+	}
+	chunk := s
+	after := ""
+	if endTag := strings.Index(s, "</card>"); endTag >= 0 {
+		chunk = s[:endTag]
+		after = strings.TrimSpace(s[endTag+len("</card>"):])
+	}
+	title := extractXMLAttr(chunk, "title")
+	subtitle := extractXMLAttr(chunk, "subtitle")
+	inner := ""
+	if gt := strings.IndexByte(chunk, '>'); gt >= 0 {
+		inner = strings.TrimSpace(chunk[gt+1:])
+	}
+	var parts []string
+	if title != "" {
+		parts = append(parts, title)
+	}
+	if subtitle != "" && subtitle != title {
+		parts = append(parts, subtitle)
+	}
+	if inner != "" {
+		parts = append(parts, inner)
+	}
+	if after != "" {
+		parts = append(parts, after)
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "\n"), true
 }
 
 // stripFeishuUserPersonaBlock 剥离个人飞书分身注入的 [Feishu User Persona Mode] 英文指令行与可选 <user_chat_style>...</user_chat_style> 块。
@@ -540,9 +650,20 @@ func isDiscLarkPeerMessage(msg discMessage) bool {
 	return strings.HasPrefix(msg.AuthorID, "lark:")
 }
 
+// isManagedSubtaskMessage 仅在系统回传消息（非飞书同事发言、非外部卡片）且正文符合严格头部格式时返回 true。
+func isManagedSubtaskMessage(msg discMessage) (managedSubtaskNotice, bool) {
+	if msg.Kind != "user" || msg.Card != nil || isDiscLarkPeerMessage(msg) {
+		return managedSubtaskNotice{}, false
+	}
+	return parseManagedSubtaskBody(msg.Body)
+}
+
 // isDiscAgentSide 判断该消息是否归属左侧「Agent / 系统卡片」泳道；其余人类消息归右侧泳道。
 func isDiscAgentSide(msg discMessage) bool {
 	if msg.Card != nil {
+		return true
+	}
+	if _, ok := isManagedSubtaskMessage(msg); ok {
 		return true
 	}
 	switch msg.Kind {
@@ -792,6 +913,106 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 			continue
 		}
 
+		// 2.6 托管子任务回传消息（[Managed subtask ...]）：不另起人类回合，优先并入原报障回合；
+		// 同时将其关联的新执行更新到原回合状态（含实时运行计时与左侧执行卡）。
+		if _, isSubtask := isManagedSubtaskMessage(msg); isSubtask {
+			xs := d.execsFor(msg.ID, msg.targetList())
+			parentIdx := -1
+			if msg.Quote != "" {
+				if tidx, ok := turnByMsg[msg.Quote]; ok {
+					parentIdx = tidx
+				}
+			}
+			var leftExecs []discExec
+			for _, x := range xs {
+				if execNeedsLeftRow(d, x) {
+					leftExecs = append(leftExecs, x)
+				}
+			}
+			subItems := make([]discListItem, 0, 1+len(leftExecs))
+			subItems = append(subItems, discListItem{kind: "msg", msg: msg, turnIdx: parentIdx})
+			if len(leftExecs) > 0 {
+				subItems = append(subItems, discListItem{
+					kind:  "exec_left",
+					msg:   msg,
+					execs: leftExecs,
+				})
+			}
+			if parentIdx >= 0 {
+				t := &turns[parentIdx]
+				tmetas[parentIdx].hasNonReplySub = true
+				t.MsgIDs = append(t.MsgIDs, msg.ID)
+				if msg.KeyAt != nil {
+					t.Starred = true
+				}
+				if msg.Execution != "" {
+					execToTurn[msg.Execution] = parentIdx
+				}
+				for _, ax := range allExecsByMsg[msg.ID] {
+					execToTurn[ax.ID] = parentIdx
+				}
+				for _, x := range xs {
+					execToTurn[x.ID] = parentIdx
+					if dur := formatExecDurationPure(x); dur != "" {
+						t.Duration = dur
+					}
+					if execDurationRunning(x) {
+						xc := x
+						t.ActiveExec = &xc
+					}
+					switch x.State {
+					case "running", "starting":
+						t.Active = true
+						if execHasPerm[x.ID] {
+							t.Attention = true
+							t.StatusKind = "wait"
+							t.StatusText = m.DiscPermRequired()
+						} else {
+							t.Attention = false
+							t.StatusKind = "active"
+							t.StatusText = m.CommonInProgress()
+						}
+					case "waiting", "held", "blocked":
+						t.Active = false
+						t.ActiveExec = nil
+						t.Attention = true
+						t.StatusKind = "wait"
+						t.StatusText, _ = execStatus(m, x)
+					case "failed", "interrupted", "revoked":
+						t.Active = false
+						t.ActiveExec = nil
+						t.Attention = true
+						t.StatusKind = "fail"
+						t.StatusText, _ = execStatus(m, x)
+					case "stopped", "cancelled":
+						t.Active = false
+						t.ActiveExec = nil
+						mem := d.member(x.Member)
+						if d.mine(x.Owner) && d.writable() && mem != nil && mem.RemovedAt == nil && !retried(d, x) {
+							t.Attention = true
+							t.StatusKind = "fail"
+						} else {
+							t.StatusKind = ""
+						}
+						t.StatusText, _ = execStatus(m, x)
+					case "queued":
+						if !t.Active {
+							t.StatusKind = "wait"
+							t.StatusText = m.DiscExecQueued()
+						}
+					case "done":
+						t.Active = false
+						t.ActiveExec = nil
+						t.Attention = false
+						t.StatusKind = "done"
+						t.StatusText = m.CommonDone()
+					}
+				}
+			}
+			entries = append(entries, rawEntry{turnIdx: parentIdx, items: subItems})
+			continue
+		}
+
 		// 3. 人类指令（触发执行或普通发言）：起新回合（极简 1px 分隔线）
 		xs := d.execsFor(msg.ID, msg.targetList())
 		tidx := len(turns)
@@ -824,6 +1045,10 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 			}
 			if dur := formatExecDurationPure(x); dur != "" && summary.Duration == "" {
 				summary.Duration = dur
+			}
+			if execDurationRunning(x) {
+				xc := x
+				summary.ActiveExec = &xc
 			}
 			switch x.State {
 			case "running", "starting":
@@ -1147,11 +1372,21 @@ func (a *app) discTurnDividerRow(t discTurnSummary) {
 			case "fail":
 				bg, fg = soft(th, style.Palette.Danger), style.Palette.Danger
 			}
-			badge := t.StatusText
-			if t.Duration != "" {
-				badge += " · " + t.Duration
+			if t.ActiveExec != nil && execDurationRunning(*t.ActiveExec) {
+				ui.Row().Key("tdiv-live-"+t.ActiveExec.ID).Style(
+					style.Padding(2, 6), style.Radius(rSmall), style.Background(bg),
+					style.Align(style.Center), style.NoShrink(true),
+				).Children(func() {
+					smallText(t.StatusText+" · ", fg, style.SingleLine(true), style.NoShrink(true))
+					execDurationView(*t.ActiveExec, style.FontSize(fsSmall), style.TextColor(fg), style.FontFeatures("tnum"), style.SingleLine(true))
+				})
+			} else {
+				badge := t.StatusText
+				if t.Duration != "" {
+					badge += " · " + t.Duration
+				}
+				discTag(badge, bg, fg, style.FontFeatures("tnum"), style.NoShrink(true))
 			}
-			discTag(badge, bg, fg, style.FontFeatures("tnum"), style.NoShrink(true))
 		}
 		ui.Box().Style(style.Grow(1), style.Height(hairline), style.Background(lineColor))
 	})

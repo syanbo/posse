@@ -214,9 +214,9 @@ func TestBotSessionCardsAndInteractionsGuard(t *testing.T) {
 		t.Fatalf("expected expanded writePaths list after click")
 	}
 
-	// 2. 目标 2：忙时排队按钮、待生效对比横幅、动态任务条、队列真实点击下移触发重排 RPC
-	if !tt.HasText("排队") || !tt.HasText("下轮待生效") || !tt.HasText("待审批（1）") || !tt.HasText("排队中（2）") {
-		t.Fatalf("missing composer/taskbar/queue indicators")
+	// 2. 目标 2：忙时排队按钮、待生效对比横幅、队列真实点击下移触发重排 RPC（已移除冗余底部任务条）
+	if !tt.HasText("排队") || !tt.HasText("下轮待生效") || !tt.HasText("排队中（2）") {
+		t.Fatalf("missing composer/queue indicators")
 	}
 	if err := tt.Click("下移"); err != nil {
 		t.Fatalf("click queue move down: %v", err)
@@ -230,12 +230,12 @@ func TestBotSessionCardsAndInteractionsGuard(t *testing.T) {
 		t.Fatalf("missing permission card full-command or resolved Feishu source echo")
 	}
 
-	// 4. 窄窗口下收起右侧抽屉后，主对话区与任务条正常排版无崩溃
+	// 4. 窄窗口下收起右侧抽屉后，主对话区与队列条正常排版无崩溃
 	a.setDiscPanel(false)
 	tt.Resize(820, 640)
 	settle(tt)
-	if !tt.HasText("待审批（1）") {
-		t.Fatal("task bar missing in narrow window")
+	if !tt.HasText("排队中（2）") {
+		t.Fatal("queue strip missing in narrow window")
 	}
 
 	// 5. 输出深色宽屏、浅色宽屏、深色窄屏三张真实无头渲染 PNG 截图供视觉复核
