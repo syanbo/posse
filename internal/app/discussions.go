@@ -597,10 +597,9 @@ func (d *discDetail) holdPlace() {
 		return
 	}
 	d.follow = false
+	d.pendingHoldPlace = true
 	if d.listEl != nil && d.listEl.Valid() {
 		d.listEl.HoldPlace()
-	} else {
-		d.pendingHoldPlace = true
 	}
 }
 
@@ -4665,6 +4664,10 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 					d.mdBody = map[string]string{}
 				}
 				for id, pm := range preMD {
+					// older/newer 边界消息若已在当前窗口内（可能刚收到更新的流式正文），跳过写回以免旧快照倒退覆盖。
+					if (mode == "older" || mode == "newer") && d.msg(id) != nil {
+						continue
+					}
 					if d.mdBody[id] != pm.body {
 						d.md[id] = pm.blocks
 						d.mdBody[id] = pm.body

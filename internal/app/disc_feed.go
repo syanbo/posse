@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/store"
 	"posse/locales"
 )
 
@@ -72,6 +73,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 	filterBarSig := ui.NewSignal(discFilterBarKey{})
 	scrollCmdSig := ui.NewSignal(discScrollCmd{revealRow: -1})
 	var nextCmdSeq uint64
+	var appliedCmdSeq uint64
 	var cancelFlashTimer func()
 	ui.OnCleanup(func() {
 		if cancelFlashTimer != nil {
@@ -204,6 +206,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 		}
 
 		// 4. 仅在消息流结构变化（或 reveal 需自动展开分组）时重投影行数据，纯流式正文与无关状态直接跳过
+		a.discThumbs.wanted = 0
 		feedHash := a.discFeedHash(d)
 		needRebuild := initial || !hasFeedHash || feedHash != lastFeedHash
 		if !needRebuild && isCurrent && b.reveal != "" {
@@ -214,7 +217,6 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			}
 		}
 		if needRebuild {
-			a.discThumbs.wanted = 0
 			items, turns := buildDiscFeedItems(d, b.filter[d.key], b.chatterExpanded)
 			if isCurrent && b.reveal != "" && expandHiddenReveal(items, b.reveal) {
 				items, turns = buildDiscFeedItems(d, b.filter[d.key], b.chatterExpanded)
@@ -402,7 +404,8 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			ui.DynamicOn(listSlotSig.Get, func(slot discListSlotKey) {
 				if !slot.hasRows {
 					d.listEl = nil
-					ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(s).Children(func() {
+					// 空态不绑定列表的 ScrollState，避免把非空态保存的锚点与偏移覆写归零。
+					ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 						ui.DynamicOn(emptyTextSig.Get, func(emptyText string) {
 							if emptyText != "" {
 								ui.Column().Style(style.Padding(12, inset, 16, inset), style.Gap(16)).Children(func() {
@@ -454,8 +457,12 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				})
 				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12, inset, 24, inset), style.Gap(12))
 
-				initCmd := scrollCmdSig.Peek()
-				appliedCmdSeq := initCmd.seq
+				// 仅消费尚未执行的新命令；listSlotSig 重建列表时不重放历史 revealRow / holdPlace。
+				initCmd := discScrollCmd{revealRow: -1}
+				if pending := scrollCmdSig.Peek(); pending.seq > appliedCmdSeq {
+					initCmd = pending
+					appliedCmdSeq = pending.seq
+				}
 				wantInitialScrollEnd := initCmd.scrollEnd || (!d.moreAfter && d.follow && initCmd.revealRow < 0 && !initCmd.holdPlace)
 				if wantInitialScrollEnd {
 					// 先把 ScrollState 的恢复意图指到底部，防止 TrackScroll 按旧行锚点拉回旧位置。
@@ -661,6 +668,61 @@ func discHashStrMapXor(h *uint64, m map[string]string) {
 	discHashU64(h, acc)
 }
 
+func (a *app) mixDiscRoleSig(h *uint64, roleID string) {
+	if roleID == "" {
+		discHashBool(h, false)
+		return
+	}
+	r := a.findGlobalRole(roleID)
+	discHashBool(h, r != nil)
+	if r != nil {
+		discHashStr(h, r.Name)
+		discHashStr(h, r.Avatar)
+		discHashU64(h, uint64(r.Color))
+	}
+}
+
+func (a *app) mixDiscWorkspaceSig(h *uint64, wsID string) {
+	if wsID == "" {
+		discHashBool(h, false)
+		return
+	}
+	w := a.workspace(wsID)
+	discHashBool(h, w != nil)
+	if w != nil {
+		discHashStr(h, w.Label)
+		discHashStr(h, w.Branch)
+		discHashStr(h, w.Path)
+	}
+}
+
+func mixDiscDeliverableSig(h *uint64, deliv *store.ExecTraceDeliverable) {
+	discHashBool(h, deliv != nil)
+	if deliv == nil {
+		return
+	}
+	discHashU64(h, uint64(len(deliv.Files)))
+	for i := range deliv.Files {
+		discHashStr(h, deliv.Files[i].Path)
+	}
+	discHashU64(h, uint64(len(deliv.Tests)))
+	for i := range deliv.Tests {
+		discHashStr(h, deliv.Tests[i].Status)
+		discHashStr(h, deliv.Tests[i].Command)
+	}
+}
+
+func (a *app) discAttachmentRoot(d *discDetail) string {
+	root := d.info.ProjectPath
+	for i := range a.projects {
+		if a.projects[i].ID == d.info.ProjectID {
+			root = a.projects[i].Path
+			break
+		}
+	}
+	return root
+}
+
 // discFeedHash 计算消息区行投影所需的最小结构指纹（零堆分配），
 // 显式排除 b.older、b.flash、b.quote、d.follow 与纯流式正文内容，供持久化列表快速跳过无意义重投影。
 func (a *app) discFeedHash(d *discDetail) uint64 {
@@ -669,6 +731,13 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 	discHashStr(&h, d.key)
 	discHashStr(&h, d.info.Status)
 	discHashStr(&h, d.info.BotID)
+	discHashStr(&h, d.info.WorkspaceID)
+	a.mixDiscWorkspaceSig(&h, d.info.WorkspaceID)
+	if owner := a.rolesOwner(); owner != nil {
+		discHashBool(&h, owner.roles.loaded)
+	} else {
+		discHashBool(&h, false)
+	}
 	discHashBool(&h, d.info.Lark)
 	discHashStr(&h, d.info.LarkChatType)
 	discHashStr(&h, d.info.LarkChatName)
@@ -705,11 +774,19 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		discHashU64(&th, uint64(td.Summary.Failed))
 		discHashU64(&th, uint64(len(td.Summary.Events)))
 		discHashU64(&th, uint64(len(td.Summary.Files)))
+		for i := range td.Summary.Files {
+			discHashStr(&th, td.Summary.Files[i].Path)
+		}
 		discHashU64(&th, uint64(len(td.Summary.Tests)))
+		for i := range td.Summary.Tests {
+			discHashStr(&th, td.Summary.Tests[i].Status)
+			discHashStr(&th, td.Summary.Tests[i].Command)
+		}
 		traceXor ^= th
 	}
 	discHashU64(&h, traceXor)
 
+	attRoot := a.discAttachmentRoot(d)
 	discHashU64(&h, uint64(len(d.msgs)))
 	for i := range d.msgs {
 		m := &d.msgs[i]
@@ -734,6 +811,10 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		discHashU64(&h, uint64(uintptr(unsafe.Pointer(m.Card))))
 		discHashU64(&h, uint64(len(m.Targets)))
 		discHashU64(&h, uint64(len(m.Attachments)))
+		for j := range m.Attachments {
+			abs := filepath.Join(attRoot, m.Attachments[j].Path)
+			discHashBool(&h, d.attachmentMissing(abs))
+		}
 		discHashU64(&h, uint64(len(m.Choices)))
 	}
 	discHashU64(&h, uint64(len(d.members)))
@@ -743,6 +824,9 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		discHashStr(&h, mem.Name)
 		discHashStr(&h, mem.Agent)
 		discHashStr(&h, mem.BotID)
+		a.mixDiscRoleSig(&h, mem.BotID)
+		discHashStr(&h, mem.WorkspaceID)
+		a.mixDiscWorkspaceSig(&h, mem.WorkspaceID)
 		discHashBool(&h, mem.RemovedAt != nil)
 	}
 	discHashU64(&h, uint64(len(d.execs)))
@@ -757,13 +841,14 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		discHashStr(&eh, x.Model)
 		discHashStr(&eh, x.Effort)
 		discHashStr(&eh, x.WorkspaceID)
+		a.mixDiscWorkspaceSig(&eh, x.WorkspaceID)
 		discHashStr(&eh, x.WorkspaceLabel)
 		discHashU64(&eh, uint64(x.TraceCount))
 		discHashU64(&eh, uint64(x.QueueOrder))
 		discHashU64(&eh, uint64(x.Acked))
 		discHashTimePtr(&eh, x.StartedAt)
 		discHashTimePtr(&eh, x.EndedAt)
-		discHashBool(&eh, x.Deliverable != nil)
+		mixDiscDeliverableSig(&eh, x.Deliverable)
 		discHashBool(&eh, x.Confirmed)
 		discHashBool(&eh, x.Terminal)
 		execXor ^= eh
@@ -866,21 +951,16 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		discHashStr(&h, ch)
 	}
 	if len(msg.Attachments) > 0 {
-		root := d.info.ProjectPath
-		for _, p := range a.projects {
-			if p.ID == d.info.ProjectID {
-				root = p.Path
-			}
-		}
+		root := a.discAttachmentRoot(d)
 		discHashU64(&h, uint64(len(msg.Attachments)))
 		for _, att := range msg.Attachments {
 			discHashStr(&h, att.ID)
 			discHashStr(&h, att.Name)
 			discHashStr(&h, att.Path)
 			discHashU64(&h, uint64(att.Size))
+			abs := filepath.Join(root, att.Path)
+			discHashBool(&h, d.attachmentMissing(abs))
 			if isImagePath(att.Name) {
-				abs := filepath.Join(root, att.Path)
-				discHashBool(&h, d.attachmentMissing(abs))
 				if th := a.discThumbs.m[abs]; th != nil {
 					discHashBool(&h, th.failed)
 					discHashBool(&h, th.bm != nil)
@@ -919,16 +999,28 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 			discHashStr(&h, pf.Quote.Author)
 			discHashStr(&h, pf.Quote.Title)
 			discHashStr(&h, pf.Quote.Text)
+			if msg.Quote == "" && pf.Quote.TargetID == "" && pf.Quote.MsgID != "" {
+				resolvedID := resolveFeishuQuoteTarget(d, msg, pf.Quote)
+				discHashStr(&h, resolvedID)
+				if resolvedID != "" {
+					if q := d.msg(resolvedID); q != nil {
+						discHashStr(&h, q.AuthorName)
+						discHashStr(&h, discQuoteSummary(q))
+					}
+				}
+			}
 		}
 	}
 	if it.turnHeader != nil {
 		t := it.turnHeader
-		// t.Index 由 turnIndexSig 响应式渲染，不入行指纹，避免前插旧页导致可见回合行重建
+		// t.Index 由 turnIndexSig 响应式渲染；运行中耗时由 execDurationView 局部定时刷新，均不入行指纹。
 		discHashBool(&h, true)
 		discHashStr(&h, t.Key)
 		discHashStr(&h, t.StatusKind)
 		discHashStr(&h, t.StatusText)
-		discHashStr(&h, t.Duration)
+		if t.ActiveExec == nil || !execDurationRunning(*t.ActiveExec) {
+			discHashStr(&h, t.Duration)
+		}
 		discHashBool(&h, t.Starred)
 		discHashBool(&h, t.FromLark)
 		discHashU64(&h, uint64(t.CreatedAt.UnixNano()))
@@ -971,6 +1063,7 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		if mem := d.member(msg.AuthorMember); mem != nil {
 			discHashStr(&h, mem.BotID)
 			discHashStr(&h, mem.Agent)
+			a.mixDiscRoleSig(&h, mem.BotID)
 		}
 	}
 	if msg.Kind == "reply" && msg.Execution != "" {
@@ -980,16 +1073,15 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 			discHashStr(&h, x.Model)
 			discHashStr(&h, x.Effort)
 			discHashStr(&h, x.WorkspaceID)
+			a.mixDiscWorkspaceSig(&h, x.WorkspaceID)
+			a.mixDiscWorkspaceSig(&h, d.info.WorkspaceID)
 			discHashStr(&h, x.WorkspaceLabel)
 			discHashStr(&h, x.Worker)
 			discHashU64(&h, uint64(x.TraceCount))
 			discHashTimePtr(&h, x.StartedAt)
 			discHashTimePtr(&h, x.EndedAt)
 			discHashBool(&h, d.alive(x))
-			if x.Deliverable != nil {
-				discHashU64(&h, uint64(len(x.Deliverable.Files)))
-				discHashU64(&h, uint64(len(x.Deliverable.Tests)))
-			}
+			mixDiscDeliverableSig(&h, x.Deliverable)
 			openKey := "reply-" + x.ID
 			discHashBool(&h, b.traceOpen[openKey])
 			discHashBool(&h, b.traceBusy[x.ID])
@@ -997,7 +1089,22 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 				discHashU64(&h, uint64(td.EventCount))
 				discHashU64(&h, uint64(td.UpdatedAt.UnixNano()))
 				discHashBool(&h, td.Finalized)
+				discHashU64(&h, uint64(td.Summary.Tools))
+				discHashU64(&h, uint64(td.Summary.Commands))
+				discHashU64(&h, uint64(td.Summary.Skills))
+				discHashU64(&h, uint64(td.Summary.MCP))
+				discHashU64(&h, uint64(td.Summary.Web))
+				discHashU64(&h, uint64(td.Summary.Failed))
 				discHashU64(&h, uint64(len(td.Summary.Events)))
+				discHashU64(&h, uint64(len(td.Summary.Files)))
+				for i := range td.Summary.Files {
+					discHashStr(&h, td.Summary.Files[i].Path)
+				}
+				discHashU64(&h, uint64(len(td.Summary.Tests)))
+				for i := range td.Summary.Tests {
+					discHashStr(&h, td.Summary.Tests[i].Status)
+					discHashStr(&h, td.Summary.Tests[i].Command)
+				}
 			}
 		}
 	}
@@ -1037,6 +1144,7 @@ func (a *app) mixDiscExecRowSig(h *uint64, d *discDetail, x discExec, includeMem
 	discHashStr(h, x.Model)
 	discHashStr(h, x.Effort)
 	discHashStr(h, x.WorkspaceID)
+	a.mixDiscWorkspaceSig(h, x.WorkspaceID)
 	discHashStr(h, x.WorkspaceLabel)
 	discHashStr(h, x.RetryOf)
 	discHashU64(h, uint64(x.TraceCount))
@@ -1046,10 +1154,7 @@ func (a *app) mixDiscExecRowSig(h *uint64, d *discDetail, x discExec, includeMem
 	discHashBool(h, x.Terminal)
 	discHashTimePtr(h, x.StartedAt)
 	discHashTimePtr(h, x.EndedAt)
-	if x.Deliverable != nil {
-		discHashU64(h, uint64(len(x.Deliverable.Files)))
-		discHashU64(h, uint64(len(x.Deliverable.Tests)))
-	}
+	mixDiscDeliverableSig(h, x.Deliverable)
 	discHashBool(h, d.alive(x))
 	discHashBool(h, retried(d, x))
 	discHashBool(h, d.hasVisibleReply(x.ID))
@@ -1060,13 +1165,14 @@ func (a *app) mixDiscExecRowSig(h *uint64, d *discDetail, x discExec, includeMem
 			discHashStr(h, prev.State)
 		}
 	}
-	if includeMember {
-		if mem := d.member(x.Member); mem != nil {
+	if mem := d.member(x.Member); mem != nil {
+		if includeMember {
 			discHashStr(h, mem.Name)
-			discHashStr(h, mem.BotID)
 			discHashStr(h, mem.Agent)
 			discHashBool(h, mem.RemovedAt != nil)
 		}
+		discHashStr(h, mem.BotID)
+		a.mixDiscRoleSig(h, mem.BotID)
 	}
 	if pr, ok := d.progress[x.ID]; ok {
 		discHashStr(h, pr.Phase)

@@ -4,6 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/rpc"
+	"posse/internal/store"
 )
 
 // TestDiscListPersistsAcrossLoadOlderAndPreparsesMarkdown 验证：
@@ -294,7 +300,15 @@ func TestDiscListRevealAutoExpandFilterEmptyAndRoomIsolation(t *testing.T) {
 		t.Fatalf("reveal target s1 not scrolled into view; texts=%v", tt.Texts())
 	}
 
-	// 2. 切到「关键」筛选（无关键消息 -> 空态），再切回「全部」（恢复非空列表）
+	// 2. 先滚回底部（d.follow=true），再切到「关键」筛选（0 条空态）后切回「全部」：
+	// 严禁重放旧的 s1 revealRow，必须精确停在底部最新消息。
+	a.disc.stickBottom()
+	a.markDiscDirty()
+	settle(tt)
+	if !d.follow || !tt.HasText("普通消息 40") {
+		t.Fatalf("expected at bottom before empty filter: follow=%v has40=%v", d.follow, tt.HasText("普通消息 40"))
+	}
+
 	if a.disc.filter == nil {
 		a.disc.filter = map[string]string{}
 	}
@@ -316,8 +330,10 @@ func TestDiscListRevealAutoExpandFilterEmptyAndRoomIsolation(t *testing.T) {
 	if d.listEl == nil || !d.listEl.Valid() {
 		t.Fatal("expected listEl restored after clearing empty filter")
 	}
-	if !tt.HasText("旁听目标消息") && !tt.HasText("普通消息 40") {
-		t.Fatalf("expected messages visible after clearing filter; texts=%v", tt.Texts())
+	s := d.scrollState()
+	if !d.follow || s.Y() < s.MaxY()-0.5 || !tt.HasText("普通消息 40") || tt.HasText("静默目标消息") {
+		t.Fatalf("clearing empty filter replayed stale reveal or lost bottom: Y=%v MaxY=%v follow=%v has40=%v hasS1=%v",
+			s.Y(), s.MaxY(), d.follow, tt.HasText("普通消息 40"), tt.HasText("静默目标消息"))
 	}
 
 	// 3. 切到第二个群聊 fp/d_2 再切回 fp/d_1：两房间列表实例与滚动状态互相隔离
@@ -352,6 +368,352 @@ func TestDiscListRevealAutoExpandFilterEmptyAndRoomIsolation(t *testing.T) {
 	settle(tt)
 	if a.disc.d != d || d.listEl == nil || !d.listEl.Valid() || d.listEl == d2.listEl {
 		t.Fatal("expected room 1 restored cleanly with its own listEl")
+	}
+}
+
+// TestDiscListEmptyFilterDoesNotReplayLoadOlderHoldPlace 验证：
+// 在执行过 loadOlder（留下已消费的 holdPlace/reveal 命令）并重新滚回底部后，
+// 切换空筛选再切回非空时不会重放旧 holdPlace/reveal，且非空态停留在底部最新消息；
+// 而在非吸底位置切空筛选再切回非空时，空态不会把 ScrollState 归零清空。
+func TestDiscListEmptyFilterDoesNotReplayLoadOlderHoldPlace(t *testing.T) {
+	a, tt, x, y := scrollTester(t, map[string]rpc.Handler{"discussion.show": msgPages(110)})
+	d := a.disc.d
+	for i := range d.msgs {
+		m := &d.msgs[i]
+		m.Seq += 50
+		m.ID = fmt.Sprintf("m%d", m.Seq)
+		m.Body = fmt.Sprintf("page message %d", m.Seq)
+	}
+	d.info.MsgSeq = 110
+	a.markDirty()
+	settle(tt)
+
+	// 1. 滚到顶部触发一次 loadOlder（加载 1..50 后 d.more=false），在 scrollCmdSig 中留下已消费的 holdPlace + revealRow
+	for range 20 {
+		tt.Scroll(ui.Point{X: x, Y: y}, 0, -1000)
+		tt.Frame()
+	}
+	settle(tt)
+	if err := tt.Click(L().DiscLoadOlder()); err != nil {
+		t.Fatalf("click load older: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (a.disc.older || d.msgs[0].Seq == 51) {
+		a.runPending()
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	settle(tt)
+
+	// 2. 回到最底部并恢复 d.follow=true（模拟用户滚动回底，无新 scrollCmdSig）
+	d.listEl.ScrollToEnd()
+	settle(tt)
+	s := d.scrollState()
+	if !d.follow || s.Y() < s.MaxY()-0.5 || !tt.HasText("page message 110") {
+		t.Fatalf("expected back at bottom before empty filter: Y=%v MaxY=%v follow=%v", s.Y(), s.MaxY(), d.follow)
+	}
+
+	// 3. 切到空筛选再切回「全部」：不应重放旧 holdPlace/reveal，必须仍停在底部
+	if a.disc.filter == nil {
+		a.disc.filter = map[string]string{}
+	}
+	a.disc.filter[d.key] = "starred"
+	a.disc.uiRev++
+	a.markDiscDirty()
+	settle(tt)
+	if d.listEl != nil {
+		t.Fatal("expected nil listEl in empty state")
+	}
+
+	delete(a.disc.filter, d.key)
+	a.disc.uiRev++
+	a.markDiscDirty()
+	settle(tt)
+	if !d.follow || s.Y() < s.MaxY()-0.5 || !tt.HasText("page message 110") {
+		t.Fatalf("empty filter round-trip lost bottom follow: Y=%v MaxY=%v follow=%v has110=%v",
+			s.Y(), s.MaxY(), d.follow, tt.HasText("page message 110"))
+	}
+
+	// 4. 在中间非吸底位置切到空筛选再切回「全部」：空态不归零 ScrollState，仍留在原滚动区域附近
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, -500)
+	settle(tt)
+	midY := s.Y()
+	if d.follow || midY <= 0 || midY >= s.MaxY()-100 {
+		t.Fatalf("expected mid scroll position: Y=%v MaxY=%v follow=%v", midY, s.MaxY(), d.follow)
+	}
+	a.disc.filter[d.key] = "starred"
+	a.disc.uiRev++
+	a.markDiscDirty()
+	settle(tt)
+	delete(a.disc.filter, d.key)
+	a.disc.uiRev++
+	a.markDiscDirty()
+	settle(tt)
+	if s.Y() <= 0 || d.follow {
+		t.Fatalf("empty state wiped ScrollState back to 0 or jumped to bottom: Y=%v want ~%v follow=%v", s.Y(), midY, d.follow)
+	}
+}
+
+func writeSmallTestPNG(t *testing.T, path string, col color.RGBA) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 64; x++ {
+			img.SetRGBA(x, y, col)
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDiscListThreeImagesRelayDecodeOnReusedRows 验证同屏 >= 3 条各自带 1 张真实 PNG 附件的消息：
+// 在 discThumbBusy=2 并发上限下，前 2 张解码完成后第 3 条被复用的行自动接力解码出非 nil Bitmap，
+// 且列表实例保持持久不重建。
+func TestDiscListThreeImagesRelayDecodeOnReusedRows(t *testing.T) {
+	a := previewApp(t)
+	previewDiscussion(a)
+	dir := t.TempDir()
+	d := a.disc.d
+	d.info.ProjectID = ""
+	d.info.ProjectPath = dir
+	d.execs = map[string]discExec{}
+	d.more, d.moreAfter = false, false
+
+	now := time.Now()
+	paths := make([]string, 3)
+	colorsList := []color.RGBA{{R: 220, G: 60, B: 60, A: 255}, {R: 60, G: 180, B: 80, A: 255}, {R: 60, G: 100, B: 220, A: 255}}
+	d.msgs = nil
+	for i := range 3 {
+		rel := fmt.Sprintf("att/img_%d.png", i+1)
+		abs := filepath.Join(dir, rel)
+		writeSmallTestPNG(t, abs, colorsList[i])
+		paths[i] = abs
+		d.msgs = append(d.msgs, discMessage{
+			ID: fmt.Sprintf("imgm%d", i+1), Seq: int64(i + 1), Kind: "user",
+			Body:        fmt.Sprintf("附带图片 %d", i+1),
+			Attachments: []discAttachment{{ID: fmt.Sprintf("att%d", i+1), Name: fmt.Sprintf("img_%d.png", i+1), Path: rel, Size: 120}},
+			CreatedAt:   now,
+		})
+	}
+	d.info.MsgSeq = 3
+	a.disc.panel, a.state.SidebarHidden = false, true
+	a.disc.stickBottom()
+
+	tt := newTester(a.build, 1200, 900)
+	for range 3 {
+		tt.Frame()
+	}
+	origList := d.listEl
+	if origList == nil || !origList.Valid() {
+		t.Fatal("expected mounted listEl")
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		a.runPending()
+		tt.Frame()
+		allReady := true
+		for _, abs := range paths {
+			th := a.discThumbs.m[abs]
+			if th == nil || th.bm == nil {
+				allReady = false
+				break
+			}
+		}
+		if allReady {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i, abs := range paths {
+		th := a.discThumbs.m[abs]
+		if th == nil || th.bm == nil {
+			t.Fatalf("image %d (%s) stayed undecoded after busy slots freed: th=%+v", i+1, abs, th)
+		}
+	}
+	if d.listEl != origList {
+		t.Fatal("listEl recreated during 3-image relay decode")
+	}
+}
+
+// TestDiscListRefreshesRoleAvatarAndMissingAttachment 验证：
+// 1. 首帧 a.roles.loaded=false 挂载后，模拟 bot.list 异步回填自定义角色信息并刷脏，已挂载消息行按角色头像重建且 listEl 保持同一实例；
+// 2. 删除附件文件并清空 statCache 后，已挂载消息行刷新显示附件缺失提示。
+func TestDiscListRefreshesRoleAvatarAndMissingAttachment(t *testing.T) {
+	a := previewApp(t)
+	previewDiscussion(a)
+	dir := t.TempDir()
+	rel := "att/doc.txt"
+	abs := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a.roles.loaded = false
+	a.roles.list = nil
+	d := a.disc.d
+	d.info.ProjectID = ""
+	d.info.ProjectPath = dir
+	d.members = []discMember{{
+		ID: "mb_custom", Discussion: d.key, Name: "架构审校", Agent: "claude", BotID: "r_custom",
+	}}
+	d.execs = map[string]discExec{}
+	d.msgs = []discMessage{
+		{
+			ID: "m_role_reply", Seq: 1, Kind: "reply",
+			AuthorMember: "mb_custom", AuthorName: "架构审校", AuthorAgent: "claude",
+			Body:        "角色头像与附件同步测试",
+			Attachments: []discAttachment{{ID: "f1", Name: "doc.txt", Path: rel, Size: 5}},
+			CreatedAt:   time.Now(),
+		},
+	}
+	d.info.MsgSeq = 1
+	d.more, d.moreAfter = false, false
+	a.disc.panel = false
+	a.disc.stickBottom()
+
+	tt := newTester(a.build, 1200, 720)
+	settle(tt)
+	origList := d.listEl
+	if origList == nil || !origList.Valid() {
+		t.Fatal("expected mounted listEl")
+	}
+	if tt.HasText(L().DiscAttachmentMissing()) {
+		t.Fatal("existing attachment unexpectedly shown as missing")
+	}
+
+	built := map[string]int{}
+	a.disc.onDiscRowBuild = func(key string) { built[key]++ }
+	defer func() { a.disc.onDiscRowBuild = nil }()
+
+	// 1. 模拟 bot.list 异步返回自定义角色头像并触发全窗刷脏
+	a.roles.loaded = true
+	a.roles.list = []store.Bot{{
+		ID:     "r_custom",
+		Name:   "架构审校",
+		Agent:  "claude",
+		Avatar: "bot-03",
+		Color:  4,
+	}}
+	a.markDiscDirty()
+	tt.Frame()
+	if d.listEl != origList {
+		t.Fatal("listEl recreated after async bot.list loaded")
+	}
+	if built["m_role_reply"] != 1 {
+		t.Fatalf("expected reply row rebuilt once to apply loaded role avatar, got %d (built=%v)", built["m_role_reply"], built)
+	}
+
+	// 2. 模拟清理附件：删文件并清空 statCache，刷脏后行应刷新显示附件缺失提示
+	clear(built)
+	if err := os.Remove(abs); err != nil {
+		t.Fatal(err)
+	}
+	clear(d.statCache)
+	a.markDiscDirty()
+	tt.Frame()
+	if d.listEl != origList {
+		t.Fatal("listEl recreated after attachment deletion")
+	}
+	if !tt.HasText(L().DiscAttachmentMissing()) {
+		t.Fatalf("expected missing attachment hint after file removed; texts=%v", tt.Texts())
+	}
+}
+
+// TestDiscListRunningTurnNoPerSecondRowRebuildAndFeishuQuoteRelay 验证：
+// 1. 运行中回合随 progress 每秒更新时，首条用户消息行（带 turnHeader）不因每秒变化的 t.Duration 重建；
+// 2. 飞书 om_ 引用在 loadOlder 补回原消息后，行指纹感知到解析出的目标 ID 并刷新该行。
+func TestDiscListRunningTurnNoPerSecondRowRebuildAndFeishuQuoteRelay(t *testing.T) {
+	a := previewApp(t)
+	previewDiscussion(a)
+	d := a.disc.d
+	started := time.Now().Add(-4 * time.Second)
+	d.info.Lark = true
+	d.members = []discMember{{ID: "mb1", Discussion: d.key, Name: "Claude 方案", Agent: "claude"}}
+	d.execs = map[string]discExec{
+		"x_run": {
+			ID: "x_run", Member: "mb1", Message: "u_run", State: "running",
+			Agent: "claude", StartedAt: &started, CreatedAt: started,
+		},
+	}
+	d.msgs = []discMessage{
+		{
+			ID: "u_run", Seq: 10, Kind: "user", Target: "mb1", TargetName: "Claude 方案", Execution: "x_run",
+			Body:      "[Feishu from=同事]\n[Quoted message om_old_1 · 张三 · 10:00]\n原始报错日志片段\n\n请按刚才的日志继续排查",
+			CreatedAt: started,
+		},
+	}
+	d.progress = map[string]discProgress{"x_run": {Phase: "running", Tool: "read", Events: 1}}
+	d.info.MsgSeq = 10
+	d.more, d.moreAfter = true, false
+	a.disc.panel = false
+	a.disc.stickBottom()
+
+	tt := newTester(a.build, 1200, 720)
+	settle(tt)
+	origList := d.listEl
+
+	built := map[string]int{}
+	a.disc.onDiscRowBuild = func(key string) { built[key]++ }
+	defer func() { a.disc.onDiscRowBuild = nil }()
+
+	// 1. 运行中回合 t.Duration 每秒变化不应改变 u_run 的行指纹；仅 exec_left 行随 progress 更新
+	xRun := d.execs["x_run"]
+	itA := discListItem{
+		kind: "msg", msg: d.msgs[0],
+		turnHeader: &discTurnSummary{Key: "u_run", StatusKind: "active", StatusText: "进行中", Duration: "4s", ActiveExec: &xRun},
+	}
+	itB := discListItem{
+		kind: "msg", msg: d.msgs[0],
+		turnHeader: &discTurnSummary{Key: "u_run", StatusKind: "active", StatusText: "进行中", Duration: "9s", ActiveExec: &xRun},
+	}
+	if a.discListRowSig(d, itA) != a.discListRowSig(d, itB) {
+		t.Fatal("running turn Duration change altered discListRowSig")
+	}
+	d.progress["x_run"] = discProgress{Phase: "running", Tool: "grep", Events: 2}
+	a.markDiscDirty()
+	tt.Frame()
+	if d.listEl != origList {
+		t.Fatal("listEl recreated during running progress tick")
+	}
+	if built["u_run"] != 0 {
+		t.Fatalf("running turn prompt row u_run should not rebuild on progress tick, got %d (built=%v)", built["u_run"], built)
+	}
+	if built["execleft-u_run"] != 1 {
+		t.Fatalf("expected execleft-u_run rebuilt on progress update, got %d", built["execleft-u_run"])
+	}
+
+	// 2. 模拟 loadOlder 前插包含 message_id=om_old_1 的原消息：u_run 的引用目标解析生效并刷新本行
+	clear(built)
+	d.holdPlace()
+	d.msgs = append([]discMessage{{
+		ID: "u_old", Seq: 9, Kind: "user", AuthorName: "张三",
+		Body:      "[Feishu message_id=om_old_1 from=张三]\n原始报错日志片段",
+		CreatedAt: started.Add(-time.Minute),
+	}}, d.msgs...)
+	d.invalidateIndex()
+	a.markDiscDirty()
+	tt.Frame()
+	if d.listEl != origList {
+		t.Fatal("listEl recreated when older message arrived")
+	}
+	if built["u_run"] != 1 {
+		t.Fatalf("expected u_run rebuilt once feishu om_old_1 quote target resolved, got %d (built=%v)", built["u_run"], built)
 	}
 }
 

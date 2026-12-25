@@ -50,7 +50,8 @@ type discThumbs struct {
 	ver  uint64 // 缩略图解码完成/失败或进入视口命中缓存时递增，供 discStructHash 感知变化
 	// wanted 是这一帧已经要了几张（消息区每帧开头清零）：超过 discThumbKeep 的不再要，
 	// 看得见的比缓存多时不会互相挤掉、一直重解
-	wanted int
+	wanted            int
+	wantedResetQueued bool
 }
 
 func (v *discThumbs) failed(path string) bool {
@@ -95,6 +96,7 @@ func (a *app) discThumb(path string, want bool) (*ui.Bitmap, float32, float32) {
 			v := &a.discThumbs
 			v.busy--
 			v.ver++
+			v.wanted = 0
 			th.busy = false
 			if err != nil {
 				th.failed = true
@@ -213,8 +215,20 @@ func (a *app) discImage(key, abs string) {
 			return
 		}
 		if r.Y+r.H >= view.Y-discThumbMargin && r.Y <= view.Y+view.H+discThumbMargin {
-			checked = true
-			if nextBM, nextW, nextH := a.discThumb(abs, true); nextBM != nil && (nextBM != bm || nextW != w || nextH != h) {
+			if c != nil && !a.discThumbs.wantedResetQueued {
+				a.discThumbs.wantedResetQueued = true
+				c.Post(func() {
+					a.discThumbs.wanted = 0
+					a.discThumbs.wantedResetQueued = false
+				})
+			}
+			nextBM, nextW, nextH := a.discThumb(abs, true)
+			// 仅在已命中缓存/失败或成功占用解码槽位入队后才置 checked=true；
+			// 因并发上限 discThumbBusy 或单帧配额暂未入队时保持 checked=false，待槽位释放后接力解码。
+			if th := a.discThumbs.m[abs]; th != nil && (th.bm != nil || th.busy || th.failed) {
+				checked = true
+			}
+			if nextBM != nil && (nextBM != bm || nextW != w || nextH != h) {
 				a.discThumbs.ver++
 				a.markDiscDirty()
 			}
@@ -225,6 +239,18 @@ func (a *app) discImage(key, abs string) {
 		if sz.Width > 0 {
 			checkVisible()
 		}
+	})
+	lastThumbVer := a.discThumbs.ver
+	ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
+		if bm != nil || checked {
+			return
+		}
+		curVer := a.discThumbs.ver
+		if curVer == lastThumbVer {
+			return
+		}
+		lastThumbVer = curVer
+		checkVisible()
 	})
 	box.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 		if bm != nil || checked || r.W <= 0 {

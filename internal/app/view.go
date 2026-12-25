@@ -2466,10 +2466,8 @@ func (h *dragHoldState) bindPress(e ui.Element) {
 				pressed = true
 				h.press++
 			}
-		case ui.PointerRelease:
+		case ui.PointerRelease, ui.PointerCancel:
 			release(true)
-		case ui.PointerCancel:
-			release(false)
 		}
 	})
 	ui.OnCleanup(func() {
