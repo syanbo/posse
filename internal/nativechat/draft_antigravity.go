@@ -72,7 +72,12 @@ func antigravityThoughtHeader(line string) bool {
 }
 
 func antigravityInputTop(screen []string) int {
-	bottom := -1
+	top, _ := antigravityInputBounds(screen)
+	return top
+}
+
+func antigravityInputBounds(screen []string) (top, bottom int) {
+	bottom = -1
 	for i := len(screen) - 1; i >= 0; i-- {
 		line := screen[i]
 		if line == "" || strings.Trim(line, "─") != "" {
@@ -83,11 +88,88 @@ func antigravityInputTop(screen []string) int {
 			continue
 		}
 		if line == screen[bottom] && i+1 < bottom && (screen[i+1] == ">" || strings.HasPrefix(screen[i+1], "> ")) {
-			return i
+			return i, bottom
 		}
 		break
 	}
-	return -1
+	return -1, -1
+}
+
+var antigravityScreenBusyHints = []string{
+	"esc to cancel",
+	"esc to interrupt",
+	"ctrl+c to stop",
+	"ctrl+c to cancel",
+	"enter to confirm",
+	"enter to select",
+	"enter to submit",
+	"y to confirm",
+	"waiting for decision",
+	"approve plan?",
+	"trust this workspace",
+	"do you trust",
+}
+
+func antigravityInputText(screen []string) (string, bool) {
+	top, bottom := antigravityInputBounds(screen)
+	if top < 0 || bottom <= top+1 {
+		return "", false
+	}
+	var lines []string
+	for i := top + 1; i < bottom; i++ {
+		trimmed := strings.TrimSpace(strings.Trim(strings.TrimSpace(screen[i]), "│"))
+		if i == top+1 {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
+		}
+		lines = append(lines, trimmed)
+	}
+	text := strings.TrimSpace(strings.Join(lines, "\n"))
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
+// antigravityBusyOnScreen 检查 Antigravity 输入框上/下方是否存在运行中指示或交互确认提示，
+// 跳过输入框内部文本本身，避免注入内容包含提示字样产生误判。
+func antigravityBusyOnScreen(screen []string) bool {
+	end := len(screen)
+	for end > 0 && strings.TrimSpace(screen[end-1]) == "" {
+		end--
+	}
+	if end == 0 {
+		return false
+	}
+	top, bottom := antigravityInputBounds(screen)
+	start := max(end-12, 0)
+	if top >= 0 {
+		start = min(start, max(top-4, 0))
+	}
+	for i := end - 1; i >= start; i-- {
+		if top >= 0 && i > top && i < bottom {
+			continue
+		}
+		trimmed := strings.TrimSpace(strings.Trim(strings.TrimSpace(screen[i]), "│"))
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "● Running ") || strings.HasPrefix(trimmed, "● Running(") {
+			return true
+		}
+		if r, size := utf8.DecodeRuneInString(trimmed); r >= 0x2800 && r <= 0x28FF {
+			rest := trimmed[size:]
+			if rest != "" && strings.TrimLeft(rest, " \t") != rest {
+				return true
+			}
+		}
+		lower := strings.ToLower(trimmed)
+		for _, hint := range antigravityScreenBusyHints {
+			if strings.Contains(lower, hint) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func antigravityFooterLine(line string) bool {

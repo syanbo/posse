@@ -1464,6 +1464,41 @@ func (h larkHost) CompactSession(b store.LarkBinding, instructions string) error
 		s.restoreOSCTurn(prevTurn)
 		return err
 	}
+	postEnterAt := time.Now()
+	postEnterInput := s.LastInput()
+	prevUserTyping := s.lastUserTyping()
+	discKey := b.DiscussionKey
+	memberID := m.ID
+	h.d.scheduleDeliverConfirm(deliverConfirmSpec{
+		source:        "compact",
+		terminalID:    m.Worker,
+		session:       s,
+		agentName:     name,
+		sentText:      cmd,
+		runGen:        runGen,
+		prevInterrupt: prevInterrupt,
+		prevSoftStop:  prevSoftStop,
+		postEnterAt:   postEnterAt,
+		postEnterIn:   postEnterInput,
+		prevTyping:    prevUserTyping,
+		extraCheck: func() bool {
+			if h.d.store == nil {
+				return false
+			}
+			if _, active := h.ActiveExecutionFor(discKey); active {
+				return false
+			}
+			if q, qerr := h.d.store.MemberQueue(memberID); qerr == nil {
+				for _, x := range q {
+					switch x.State {
+					case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecClaimed, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
+						return false
+					}
+				}
+			}
+			return true
+		},
+	})
 	return nil
 }
 

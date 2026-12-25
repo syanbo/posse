@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/history"
@@ -275,6 +276,206 @@ func IdleEmptyInput(agentName string, screen []string) bool {
 	default:
 		return false
 	}
+}
+
+// SupportsPendingInput 报告目标 Agent 是否具备可核验的底部输入框屏幕解析能力。
+func SupportsPendingInput(agentName string) bool {
+	switch agent.NormalizeName(agentName) {
+	case "claude", "codex", "antigravity":
+		return true
+	default:
+		return false
+	}
+}
+
+// PendingSubmittedInput 严格判断目标 CLI（claude / codex / antigravity）底部输入框是否仍残留本次已注入但未提交的文本。
+// 任一前置条件不满足、屏幕忙碌、输入框为空、显示无关草稿，或 Agent 不受支持时，均 fail-closed 返回 false。
+func PendingSubmittedInput(agentName string, screen []string, sentText string) bool {
+	name := agent.NormalizeName(agentName)
+	if !SupportsPendingInput(name) || strings.TrimSpace(sentText) == "" {
+		return false
+	}
+	if !InputReady(name, screen) || agent.ParseStatusLine(screen) != "" || IdleEmptyInput(name, screen) {
+		return false
+	}
+	if name == "antigravity" && antigravityBusyOnScreen(screen) {
+		return false
+	}
+	inputText, ok := currentInputText(name, screen)
+	if !ok {
+		return false
+	}
+	return inputMatchesSent(inputText, sentText)
+}
+
+func currentInputText(agentName string, screen []string) (string, bool) {
+	switch agentName {
+	case "claude":
+		return claudeInputText(screen)
+	case "codex":
+		return codexInputText(screen)
+	case "antigravity":
+		return antigravityInputText(screen)
+	default:
+		return "", false
+	}
+}
+
+func claudeInputText(screen []string) (string, bool) {
+	top := inputTop("claude", screen)
+	if top < 0 || top+1 >= len(screen) {
+		return "", false
+	}
+	bottom := -1
+	for i := top + 2; i < len(screen); i++ {
+		if isRuleLine(screen[i]) {
+			bottom = i
+			break
+		}
+	}
+	var lines []string
+	first := strings.TrimSpace(strings.TrimPrefix(screen[top+1], "❯"))
+	lines = append(lines, first)
+	if bottom > top+1 {
+		for i := top + 2; i < bottom; i++ {
+			lines = append(lines, strings.TrimSpace(screen[i]))
+		}
+	} else {
+		for i := top + 2; i < len(screen); i++ {
+			trimmed := strings.TrimSpace(screen[i])
+			if trimmed == "" || isRuleLine(screen[i]) || isClaudeInputFooter(trimmed) {
+				break
+			}
+			lines = append(lines, trimmed)
+		}
+	}
+	text := strings.TrimSpace(strings.Join(lines, "\n"))
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
+func codexInputText(screen []string) (string, bool) {
+	top := inputTop("codex", screen)
+	if top < 0 || top >= len(screen) {
+		return "", false
+	}
+	var lines []string
+	first := strings.TrimSpace(strings.TrimPrefix(screen[top], "›"))
+	lines = append(lines, first)
+	for i := top + 1; i < len(screen); i++ {
+		raw := screen[i]
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || isRuleLine(raw) || isCodexInputFooter(trimmed) {
+			break
+		}
+		// Codex 多行输入续行与首行正文对齐（2 格缩进），非缩进行归属底部状态信息而非输入框正文。
+		if !strings.HasPrefix(raw, "  ") {
+			break
+		}
+		lines = append(lines, trimmed)
+	}
+	text := strings.TrimSpace(strings.Join(lines, "\n"))
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
+func isRuleLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return trimmed != "" && strings.Trim(trimmed, "─━") == ""
+}
+
+func isClaudeInputFooter(trimmed string) bool {
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(lower, "for shortcuts") ||
+		strings.Contains(lower, "esc to interrupt") ||
+		strings.Contains(lower, "shift+tab")
+}
+
+func isCodexInputFooter(trimmed string) bool {
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(lower, "for shortcuts") ||
+		strings.Contains(lower, "context left") ||
+		strings.Contains(lower, "% left") ||
+		strings.Contains(lower, "esc to interrupt") ||
+		strings.Contains(lower, "tab to queue")
+}
+
+// minPendingPrefixRunes 是窄屏截断前缀/后缀匹配所需的最小非空字符数，避免短草稿巧合命中长指令。
+const minPendingPrefixRunes = 12
+
+func inputMatchesSent(inputText, sentText string) bool {
+	inNorm := normalizeSpaces(inputText)
+	sentFull := normalizeSpaces(sentText)
+	sentFirst := normalizeSpaces(firstNonEmptyLine(sentText))
+	if inNorm == "" || sentFull == "" || sentFirst == "" {
+		return false
+	}
+	if inNorm == sentFull || inNorm == sentFirst {
+		return true
+	}
+	hasLeadingEllipsis := strings.HasPrefix(inNorm, "…") || strings.HasPrefix(inNorm, "...")
+	hasTrailingEllipsis := strings.HasSuffix(inNorm, "…") || strings.HasSuffix(inNorm, "...")
+	inCore := trimEllipsis(inNorm)
+	inCompact := compactSpaces(inCore)
+	sentFullCompact := compactSpaces(sentFull)
+	sentFirstCompact := compactSpaces(sentFirst)
+	if inCompact == "" {
+		return false
+	}
+	if !hasLeadingEllipsis && !hasTrailingEllipsis {
+		if inCompact == sentFullCompact || inCompact == sentFirstCompact {
+			return true
+		}
+		if strings.HasPrefix(sentFullCompact, inCompact) && strings.HasPrefix(inCompact, sentFirstCompact) {
+			return true
+		}
+	}
+	if !hasLeadingEllipsis && utf8.RuneCountInString(inCompact) >= minPendingPrefixRunes {
+		if strings.HasPrefix(sentFullCompact, inCompact) || strings.HasPrefix(sentFirstCompact, inCompact) {
+			return true
+		}
+	}
+	if hasLeadingEllipsis && !hasTrailingEllipsis && utf8.RuneCountInString(inCompact) >= minPendingPrefixRunes {
+		if strings.HasSuffix(sentFullCompact, inCompact) || strings.HasSuffix(sentFirstCompact, inCompact) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeSpaces(s string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+}
+
+func compactSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func firstNonEmptyLine(s string) string {
+	for line := range strings.Lines(s) {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func trimEllipsis(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "...")
+	s = strings.TrimPrefix(s, "…")
+	s = strings.TrimSuffix(s, "...")
+	s = strings.TrimSuffix(s, "…")
+	return strings.TrimSpace(s)
 }
 
 func inputTop(agentName string, screen []string) int {

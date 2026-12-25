@@ -26,19 +26,49 @@ type sendStubTerm struct {
 	running    bool
 	bracketed  bool
 	cursorApp  bool
+	screen     []string
 	agentState host.AgentState
 	lastInput  time.Time
 	writes     []sendWriteRecord
 	injects    []sendWriteRecord
 	onSend     func(ctx context.Context, data []byte) error
+	onInject   func(data []byte) error
 }
 
-func (t *sendStubTerm) Running() bool         { return t.running }
-func (t *sendStubTerm) ExitCode() int         { return 0 }
-func (t *sendStubTerm) Foreground() int       { return 0 }
-func (t *sendStubTerm) CursorKeysApp() bool   { return t.cursorApp }
-func (t *sendStubTerm) BracketedPaste() bool  { return t.bracketed }
-func (t *sendStubTerm) Screen() []string      { return nil }
+func (t *sendStubTerm) Running() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.running
+}
+
+func (t *sendStubTerm) SetRunning(v bool) {
+	t.mu.Lock()
+	t.running = v
+	t.mu.Unlock()
+}
+
+func (t *sendStubTerm) ExitCode() int        { return 0 }
+func (t *sendStubTerm) Foreground() int      { return 0 }
+func (t *sendStubTerm) CursorKeysApp() bool  { return t.cursorApp }
+func (t *sendStubTerm) BracketedPaste() bool { return t.bracketed }
+
+func (t *sendStubTerm) Screen() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.screen) == 0 {
+		return nil
+	}
+	out := make([]string, len(t.screen))
+	copy(out, t.screen)
+	return out
+}
+
+func (t *sendStubTerm) SetScreen(lines []string) {
+	t.mu.Lock()
+	t.screen = append([]string(nil), lines...)
+	t.mu.Unlock()
+}
+
 func (t *sendStubTerm) LastOutput() time.Time { return time.Time{} }
 func (t *sendStubTerm) Close(time.Duration)   {}
 
@@ -78,6 +108,14 @@ func (t *sendStubTerm) SendContext(ctx context.Context, data []byte) error {
 }
 
 func (t *sendStubTerm) Inject(data []byte) error {
+	t.mu.Lock()
+	fn := t.onInject
+	t.mu.Unlock()
+	if fn != nil {
+		if err := fn(data); err != nil {
+			return err
+		}
+	}
 	t.mu.Lock()
 	t.injects = append(t.injects, sendWriteRecord{data: append([]byte(nil), data...), at: time.Now()})
 	t.mu.Unlock()

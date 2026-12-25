@@ -1453,6 +1453,125 @@ func (d *Daemon) deliver(terminalID string) {
 		d.store.UnmarkNudged(batch.ids)
 		return
 	}
+	// s.Inject 不更新人手 LastInput，此处记录写入后的输入快照，供单次确认窗口核对期间有无新的用户/外部输入。
+	postEnterAt := time.Now()
+	postEnterInput := s.LastInput()
+	prevUserTyping := s.lastUserTyping()
+	d.scheduleDeliverConfirm(deliverConfirmSpec{
+		source:        "deliver",
+		terminalID:    terminalID,
+		session:       s,
+		agentName:     name,
+		sentText:      batch.text,
+		runGen:        runGen,
+		prevInterrupt: prevInterrupt,
+		prevSoftStop:  prevSoftStop,
+		postEnterAt:   postEnterAt,
+		postEnterIn:   postEnterInput,
+		prevTyping:    prevUserTyping,
+		workerTaskIDs: batch.workerTaskIDs,
+	})
+}
+
+// deliverConfirmDelay 是 deliver 与 CompactSession 首次注入 \r 后进行单次屏幕投递确认的等待窗口（包级可测）。
+var deliverConfirmDelay = 450 * time.Millisecond
+
+type deliverConfirmSpec struct {
+	source        string
+	terminalID    string
+	session       *session
+	agentName     string
+	sentText      string
+	runGen        int64
+	confirmSeq    uint64
+	confirmDelay  time.Duration
+	prevInterrupt time.Time
+	prevSoftStop  uint64
+	postEnterAt   time.Time
+	postEnterIn   time.Time
+	prevTyping    time.Time
+	workerTaskIDs []string
+	extraCheck    func() bool
+}
+
+// scheduleDeliverConfirm 在首次 \r 注入后异步调度至多一次的严格条件屏幕确认与单次 \r 补发，
+// 不阻塞热路径并在常驻进程退出或会话关闭时立即中止，避免 goroutine/timer 泄漏。
+func (d *Daemon) scheduleDeliverConfirm(spec deliverConfirmSpec) {
+	delay := deliverConfirmDelay
+	if delay <= 0 || spec.session == nil || spec.terminalID == "" || strings.TrimSpace(spec.sentText) == "" {
+		return
+	}
+	spec.agentName = agent.NormalizeName(spec.agentName)
+	if !nativechat.SupportsPendingInput(spec.agentName) {
+		return
+	}
+	spec.confirmSeq = spec.session.nextConfirmSeq()
+	spec.confirmDelay = delay
+	exiting := d.exitDone()
+	closed := spec.session.closedDone()
+	d.confirmWG.Add(1)
+	go func() {
+		defer d.confirmWG.Done()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-exiting:
+			return
+		case <-closed:
+			return
+		}
+		d.confirmSingleEnter(spec)
+	}()
+}
+
+// confirmSingleEnter 执行严格 fail-closed 核验：仅在全部 7 项条件同时成立且屏幕正向证明输入框仍残留本次文本时，
+// 补发精确 1 次 \r（绝不循环），且全程不持有 Daemon.mu / lockTerminal / nudgeMu。
+func (d *Daemon) confirmSingleEnter(spec deliverConfirmSpec) {
+	if d.stopping.Load() || d.exiting.Load() || d.handoff.active() {
+		return
+	}
+	cur := d.liveSession(spec.terminalID)
+	if cur == nil || cur != spec.session || !cur.Running() || cur.runGen != spec.runGen {
+		return
+	}
+	if cur.currentConfirmSeq() != spec.confirmSeq {
+		return
+	}
+	if agent.NormalizeName(cur.agentName()) != spec.agentName {
+		return
+	}
+	if cur.softStopSeq() != spec.prevSoftStop || !cur.lastInterrupt().Equal(spec.prevInterrupt) {
+		return
+	}
+	if !cur.LastInput().Equal(spec.postEnterIn) || !cur.lastUserTyping().Equal(spec.prevTyping) {
+		return
+	}
+	if spec.source == "deliver" || len(spec.workerTaskIDs) > 0 {
+		if !d.canSubmitDeliveredNudge(spec.terminalID, spec.session, spec.runGen, spec.prevInterrupt, spec.prevSoftStop, spec.workerTaskIDs) {
+			return
+		}
+	}
+	if spec.extraCheck != nil && !spec.extraCheck() {
+		return
+	}
+	st := cur.Agent()
+	if st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting || st.Status == agent.StatusExited ||
+		st.Status == "error" || (st.Event == "StopFailure" && !st.At.IsZero() && st.At.After(spec.postEnterAt)) ||
+		cur.antigravityBusy() {
+		return
+	}
+	if !nativechat.PendingSubmittedInput(spec.agentName, cur.Screen(), spec.sentText) {
+		return
+	}
+	prevTurn := cur.markOSCTurnBegun()
+	if err := cur.Inject([]byte("\r")); err != nil {
+		cur.restoreOSCTurn(prevTurn)
+		log.Printf("%s confirm %s (%s): resend CR failed: %v", spec.source, spec.terminalID, spec.agentName, err)
+		return
+	}
+	d.deliverConfirmResent.Add(1)
+	log.Printf("%s confirm %s (%s): resent single CR after %s", spec.source, spec.terminalID, spec.agentName, spec.confirmDelay)
 }
 
 func (d *Daemon) canSubmitDeliveredNudge(terminalID string, s *session, runGen int64, prevInterrupt time.Time, prevSoftStop uint64, workerTaskIDs []string) bool {

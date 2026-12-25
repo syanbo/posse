@@ -164,10 +164,43 @@ type session struct {
 	lastStopReply          string    // 本轮 Stop hook 携带的最后一条助手回复（未按状态摘要二次截断，受 Grok 32KB 载荷上限约束）
 	lastStopReplyTruncated bool      // Stop hook 是否标记 last_assistant_message_truncated=true
 	lastStopReplyAt        time.Time
-	pushAt                 time.Time // 上次给手机推送这个终端的时间（push.go）
+	pushAt                 time.Time     // 上次给手机推送这个终端的时间（push.go）
+	closed                 bool          // session.Close 已触发，用于立即取消待确认的后台投递定时器
+	closedCh               chan struct{} // 懒初始化，在 Close 时关闭
+	confirmSeq             atomic.Uint64 // 单调递增的投递确认代次，较新投递自动令旧确认失效
+}
+
+func (s *session) closedDone() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closedCh == nil {
+		s.closedCh = make(chan struct{})
+		if s.closed {
+			close(s.closedCh)
+		}
+	}
+	return s.closedCh
+}
+
+func (s *session) nextConfirmSeq() uint64 {
+	return s.confirmSeq.Add(1)
+}
+
+func (s *session) currentConfirmSeq() uint64 {
+	return s.confirmSeq.Load()
 }
 
 func (s *session) Close(grace time.Duration) {
+	s.mu.Lock()
+	s.closed = true
+	if s.closedCh != nil {
+		select {
+		case <-s.closedCh:
+		default:
+			close(s.closedCh)
+		}
+	}
+	s.mu.Unlock()
 	s.closeTurnSnapshots()
 	if s.Terminal != nil {
 		s.Terminal.Close(grace)
@@ -694,11 +727,13 @@ type Daemon struct {
 	window       windowColors
 	inlineImages windowInlineImages
 
-	tmu      sync.Mutex
-	waiting  map[string]int // 正阻塞在 task wait 里的派发方终端（同一终端可能同时有几次）
-	tchanged chan struct{}  // 任务或消息变化时关闭并替换
-	nudgeMu  sync.Mutex
-	stopping atomic.Bool
+	tmu                  sync.Mutex
+	waiting              map[string]int // 正阻塞在 task wait 里的派发方终端（同一终端可能同时有几次）
+	tchanged             chan struct{}  // 任务或消息变化时关闭并替换
+	nudgeMu              sync.Mutex
+	confirmWG            sync.WaitGroup // 跟踪 deliver/CompactSession 单次投递确认协程，关闭时安全排空
+	deliverConfirmResent atomic.Uint64  // 投递确认窗口内触发单次 \r 补发的累计计数（便于诊断与回归观测）
+	stopping             atomic.Bool
 	// exiting 在常驻进程开始退出（收到信号、daemon.stop）时置上：这之后终端和 agent 的退出都不记，
 	// 留着等下次启动恢复
 	exiting         atomic.Bool
@@ -1239,6 +1274,7 @@ func (d *Daemon) closeAll() {
 		return
 	}
 	d.closeSessions(d.sessionsIn(""), 2*time.Second)
+	d.confirmWG.Wait()
 }
 
 func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
