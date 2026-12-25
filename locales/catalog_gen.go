@@ -38413,7 +38413,7 @@ func (msgs Messages) KeysScreenSaverLabel() string {
 	return Catalog.Format(msgs.locale, "keysScreenSaverLabel", nil)
 }
 
-// KeysScreenSaverNote says "Global shortcut; press again to unlock in shortcut mode."
+// KeysScreenSaverNote says "Global shortcut; starts the privacy screen or focuses the password prompt."
 // in the language the app shows.
 //
 // Shortcuts list: tooltip explaining the privacy screen saver global
@@ -38422,7 +38422,7 @@ func KeysScreenSaverNote() string {
 	return Catalog.Say("keysScreenSaverNote", nil)
 }
 
-// KeysScreenSaverNote says "Global shortcut; press again to unlock in shortcut mode."
+// KeysScreenSaverNote says "Global shortcut; starts the privacy screen or focuses the password prompt."
 // in the language of msgs.
 //
 // Shortcuts list: tooltip explaining the privacy screen saver global
@@ -38465,7 +38465,7 @@ func (msgs Messages) ScreenSaverTitle() string {
 	return Catalog.Format(msgs.locale, "screenSaverTitle", nil)
 }
 
-// ScreenSaverNote says "Does not replace system lock; requires the Posse window to stay open."
+// ScreenSaverNote says "Does not replace system lock; requires an unlock password and the Posse window open."
 // in the language the app shows.
 //
 // Settings › Keep Awake: helper note explaining privacy screen saver
@@ -38474,7 +38474,7 @@ func ScreenSaverNote() string {
 	return Catalog.Say("screenSaverNote", nil)
 }
 
-// ScreenSaverNote says "Does not replace system lock; requires the Posse window to stay open."
+// ScreenSaverNote says "Does not replace system lock; requires an unlock password and the Posse window open."
 // in the language of msgs.
 //
 // Settings › Keep Awake: helper note explaining privacy screen saver
@@ -38751,24 +38751,6 @@ func (msgs Messages) ScreenSaverIdleMinutes(count int) string {
 	return Catalog.Format(msgs.locale, "screenSaverIdleMinutes", map[string]any{"count": count})
 }
 
-// ScreenSaverUnlock says "Local Unlock"
-// in the language the app shows.
-//
-// Settings label for choosing how to unlock the privacy screen saver at
-// this Mac.
-func ScreenSaverUnlock() string {
-	return Catalog.Say("screenSaverUnlock", nil)
-}
-
-// ScreenSaverUnlock says "Local Unlock"
-// in the language of msgs.
-//
-// Settings label for choosing how to unlock the privacy screen saver at
-// this Mac.
-func (msgs Messages) ScreenSaverUnlock() string {
-	return Catalog.Format(msgs.locale, "screenSaverUnlock", nil)
-}
-
 // ScreenSaverUnlockNote says "For unlocking at the Mac only; phones always bypass it."
 // in the language the app shows.
 //
@@ -38787,38 +38769,54 @@ func (msgs Messages) ScreenSaverUnlockNote() string {
 	return Catalog.Format(msgs.locale, "screenSaverUnlockNote", nil)
 }
 
-// ScreenSaverUnlockShortcut says "Shortcut"
+// ScreenSaverUnlockPassword says "Unlock Password"
 // in the language the app shows.
 //
-// Screen saver unlock mode option: keyboard shortcut.
-func ScreenSaverUnlockShortcut() string {
-	return Catalog.Say("screenSaverUnlockShortcut", nil)
-}
-
-// ScreenSaverUnlockShortcut says "Shortcut"
-// in the language of msgs.
-//
-// Screen saver unlock mode option: keyboard shortcut.
-func (msgs Messages) ScreenSaverUnlockShortcut() string {
-	return Catalog.Format(msgs.locale, "screenSaverUnlockShortcut", nil)
-}
-
-// ScreenSaverUnlockPassword says "Separate Password"
-// in the language the app shows.
-//
-// Screen saver unlock mode option: local password separate from macOS login
-// password.
+// Settings row label for the local password required to unlock the privacy
+// screen saver.
 func ScreenSaverUnlockPassword() string {
 	return Catalog.Say("screenSaverUnlockPassword", nil)
 }
 
-// ScreenSaverUnlockPassword says "Separate Password"
+// ScreenSaverUnlockPassword says "Unlock Password"
 // in the language of msgs.
 //
-// Screen saver unlock mode option: local password separate from macOS login
-// password.
+// Settings row label for the local password required to unlock the privacy
+// screen saver.
 func (msgs Messages) ScreenSaverUnlockPassword() string {
 	return Catalog.Format(msgs.locale, "screenSaverUnlockPassword", nil)
+}
+
+// ScreenSaverPasswordRequiredNote says "Set a password before enabling the privacy screen; phones always bypass it."
+// in the language the app shows.
+//
+// Settings helper text shown when no screen saver password is set yet.
+func ScreenSaverPasswordRequiredNote() string {
+	return Catalog.Say("screenSaverPasswordRequiredNote", nil)
+}
+
+// ScreenSaverPasswordRequiredNote says "Set a password before enabling the privacy screen; phones always bypass it."
+// in the language of msgs.
+//
+// Settings helper text shown when no screen saver password is set yet.
+func (msgs Messages) ScreenSaverPasswordRequiredNote() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordRequiredNote", nil)
+}
+
+// ScreenSaverPasswordSet says "Set Password"
+// in the language the app shows.
+//
+// Button label to configure the screen saver unlock password.
+func ScreenSaverPasswordSet() string {
+	return Catalog.Say("screenSaverPasswordSet", nil)
+}
+
+// ScreenSaverPasswordSet says "Set Password"
+// in the language of msgs.
+//
+// Button label to configure the screen saver unlock password.
+func (msgs Messages) ScreenSaverPasswordSet() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordSet", nil)
 }
 
 // ScreenSaverShortcutLabel says "Global Shortcut"
@@ -38839,24 +38837,6 @@ func (msgs Messages) ScreenSaverShortcutLabel() string {
 	return Catalog.Format(msgs.locale, "screenSaverShortcutLabel", nil)
 }
 
-// ScreenSaverShortcutHint says "Current: {keys}"
-// in the language the app shows.
-//
-// Settings helper text displaying the current global shortcut in shortcut
-// unlock mode.
-func ScreenSaverShortcutHint(keys string) string {
-	return Catalog.Say("screenSaverShortcutHint", map[string]any{"keys": keys})
-}
-
-// ScreenSaverShortcutHint says "Current: {keys}"
-// in the language of msgs.
-//
-// Settings helper text displaying the current global shortcut in shortcut
-// unlock mode.
-func (msgs Messages) ScreenSaverShortcutHint(keys string) string {
-	return Catalog.Format(msgs.locale, "screenSaverShortcutHint", map[string]any{"keys": keys})
-}
-
 // ScreenSaverShortcutPasswordHint says "Current: {keys} (start shield or focus the local password prompt)"
 // in the language the app shows.
 //
@@ -38875,7 +38855,7 @@ func (msgs Messages) ScreenSaverShortcutPasswordHint(keys string) string {
 	return Catalog.Format(msgs.locale, "screenSaverShortcutPasswordHint", map[string]any{"keys": keys})
 }
 
-// ScreenSaverShortcutUnset says "No global shortcut set (press Esc to unlock locally in Shortcut mode)."
+// ScreenSaverShortcutUnset says "No global shortcut set (move the mouse or click the screen to enter password)."
 // in the language the app shows.
 //
 // Settings helper text shown when the user cleared the screen saver
@@ -38884,7 +38864,7 @@ func ScreenSaverShortcutUnset() string {
 	return Catalog.Say("screenSaverShortcutUnset", nil)
 }
 
-// ScreenSaverShortcutUnset says "No global shortcut set (press Esc to unlock locally in Shortcut mode)."
+// ScreenSaverShortcutUnset says "No global shortcut set (move the mouse or click the screen to enter password)."
 // in the language of msgs.
 //
 // Settings helper text shown when the user cleared the screen saver
@@ -39041,22 +39021,6 @@ func ScreenSaverPasswordHashFailed() string {
 // fails.
 func (msgs Messages) ScreenSaverPasswordHashFailed() string {
 	return Catalog.Format(msgs.locale, "screenSaverPasswordHashFailed", nil)
-}
-
-// ScreenSaverUnlockHint says "Press {keys} to unlock"
-// in the language the app shows.
-//
-// Subtle prompt shown on the screen saver overlay in shortcut unlock mode.
-func ScreenSaverUnlockHint(keys string) string {
-	return Catalog.Say("screenSaverUnlockHint", map[string]any{"keys": keys})
-}
-
-// ScreenSaverUnlockHint says "Press {keys} to unlock"
-// in the language of msgs.
-//
-// Subtle prompt shown on the screen saver overlay in shortcut unlock mode.
-func (msgs Messages) ScreenSaverUnlockHint(keys string) string {
-	return Catalog.Format(msgs.locale, "screenSaverUnlockHint", map[string]any{"keys": keys})
 }
 
 // ScreenSaverUnlockClickHint says "Click screen or press {keys} to enter password"

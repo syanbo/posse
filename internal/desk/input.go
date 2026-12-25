@@ -17,6 +17,10 @@ const (
 	// InputPlainLimit 是一条 input 明文的上限：数据报 1200 字节减去类型、计数器和 GCM 标签。
 	InputPlainLimit = PacketLimit - (1 + 8 + 16)
 
+	// RemoteInputUserData 是远程桌面注入事件写入 CGEventSource UserData 的专属标记，
+	// 供本机隐私屏保在穿透态区分手机远程注入与电脑实体键鼠操作。
+	RemoteInputUserData int64 = 0x504F53534544534B // "POSSEDSK"
+
 	EventMove    byte = 1
 	EventDown    byte = 2
 	EventUp      byte = 3

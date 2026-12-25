@@ -8,6 +8,9 @@ func SetScreenShieldPresentation(bool) {}
 // SetScreenShieldNotifySuppressed 在非 macOS 平台上为空操作。
 func SetScreenShieldNotifySuppressed(bool) {}
 
+// SetScreenShieldLocalInputMonitor 在非 macOS 平台上为空操作。
+func SetScreenShieldLocalInputMonitor(int64, func(bool)) {}
+
 // HideCursorUntilMouseMoves 在非 macOS 平台上为空操作。
 func HideCursorUntilMouseMoves(bool) {}
 

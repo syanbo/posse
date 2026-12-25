@@ -34,12 +34,8 @@ const (
 	screenSaverAutoDisplay = "display"
 	screenSaverAutoAlways  = "always"
 
-	screenSaverUnlockShortcut = "shortcut"
-	screenSaverUnlockPassword = "password"
-
 	screenSaverDefaultIdleMinutes        = 5
 	screenSaverDebounce                  = 300 * time.Millisecond
-	screenSaverWakeHint                  = 4 * time.Second
 	screenSaverWakePassword              = 20 * time.Second
 	screenSaverLocalProbeTimeout         = 2 * time.Second
 	screenSaverRemoteUnlockArmTimeout    = 8 * time.Second
@@ -106,8 +102,7 @@ type deskLocalEvent struct {
 type screenSaverState struct {
 	active          bool
 	style           string
-	unlock          string
-	salt            string // 活动会话冻结的密码盐快照，防止穿透期间修改设置破坏当前解锁
+	salt            string // 活动会话冻结的密码盐快照，防止穿透期间修改或清除设置破坏当前解锁
 	hash            string // 活动会话冻结的密码哈希快照
 	shields         map[int64]shieldWindow
 	displays        []screenSaverDisplay
@@ -139,12 +134,14 @@ type screenSaverState struct {
 	remoteUnlockArmed       bool      // 手机发密码解锁系统锁屏前已预垫黑窗，等待解锁确认
 	remoteUnlockArmDeadline time.Time // 预垫超时（密码输错未解锁时自动收起）
 	remoteUnlockSession     bool      // 本次活动屏保由手机远程解锁系统锁屏触发
+	localInputMonitorOn     bool      // 穿透态下本机实体键鼠监听是否已挂载
 	lastDaemonPid           int
 	excludeMu               sync.Mutex
 	excludeWins             []uint32
 	excludeVer              uint64
 	excludeAcked            uint64
 	excludeDeskSeq          uint64
+	excludeAckReason        string
 	excludeSending          bool
 
 	// 点阵时钟按秒缓存，并记录上一秒亮度快照用于秒变化时的平滑过渡。
@@ -163,40 +160,42 @@ type screenSaverState struct {
 	inputErr   string
 	focusInput bool
 
-	pwdEditing   bool
-	pwdSwitching bool
-	pwdDraft     string
-	pwdConfirm   string
-	pwdErr       string
+	pwdEditing     bool
+	pwdFocusReveal bool
+	pwdDraft       string
+	pwdConfirm     string
+	pwdErr         string
 
 	// 测试替身，生产为 nil
-	nowFn                 func() time.Time
-	idleFn                func() time.Duration
-	displaysFn            func() []screenSaverDisplay
-	cursorFn              func() mygo.Point
-	appActiveFn           func() bool
-	isDarwinFn            func() bool
-	hasModalFn            func() bool
-	newShieldFn           func(d screenSaverDisplay, onActivity func(clicked bool)) shieldWindow
-	openPanelFn           func(target screenSaverDisplay)
-	closePanelFn          func()
-	presentationFn        func(bool)
-	hideCursorFn          func(bool)
-	registerHotkeyFn      func(string, func()) error
-	unregisterFn          func(string)
-	focusPanelFn          func()
-	postMainFn            func(func())
-	probeLocalStatusFn    func(context.Context) (localDaemonSnapshot, bool)
-	showingRemoteFn       func() bool
-	setPanelPassthroughFn func(passthrough bool)
-	syncExcludeFn         func(ids []uint32) error
-	notifySuppressedFn    func(bool)
-	drawWhenOccludedFn    func(bool)
-	hideAuxFn             func()
-	restoreAuxFn          func(inactive bool)
-	syncMenuFn            func(blocking bool)
-	lockSystemFn          func() bool
-	systemLockedInitFn    func() bool
+	nowFn                  func() time.Time
+	idleFn                 func() time.Duration
+	displaysFn             func() []screenSaverDisplay
+	cursorFn               func() mygo.Point
+	appActiveFn            func() bool
+	isDarwinFn             func() bool
+	hasModalFn             func() bool
+	newShieldFn            func(d screenSaverDisplay, onActivity func(clicked bool)) shieldWindow
+	openPanelFn            func(target screenSaverDisplay)
+	closePanelFn           func()
+	presentationFn         func(bool)
+	hideCursorFn           func(bool)
+	registerHotkeyFn       func(string, func()) error
+	unregisterFn           func(string)
+	focusPanelFn           func()
+	postMainFn             func(func())
+	probeLocalStatusFn     func(context.Context) (localDaemonSnapshot, bool)
+	showingRemoteFn        func() bool
+	setPanelPassthroughFn  func(passthrough bool)
+	setLocalInputMonitorFn func(ignoreUserData int64, fn func(clicked bool))
+	syncExcludeFn          func(ids []uint32) error
+	syncExcludeAckFn       func(ids []uint32, ackSeq uint64, ackReason string) error
+	notifySuppressedFn     func(bool)
+	drawWhenOccludedFn     func(bool)
+	hideAuxFn              func()
+	restoreAuxFn           func(inactive bool)
+	syncMenuFn             func(blocking bool)
+	lockSystemFn           func() bool
+	systemLockedInitFn     func() bool
 }
 
 func callOr[T any](override, fallback func() T) T {
@@ -414,15 +413,11 @@ func decodeScreenSaverPassword(saltB64, hashB64 string) (salt, hash []byte, ok b
 }
 
 func (a *app) screenSaverHasPassword() bool {
+	if a.state.ScreenSaverUnlock == "shortcut" {
+		return false
+	}
 	_, _, ok := decodeScreenSaverPassword(a.state.ScreenSaverPasswordSalt, a.state.ScreenSaverPasswordHash)
 	return ok
-}
-
-func (a *app) screenSaverUnlockMode() string {
-	if a.state.ScreenSaverUnlock == screenSaverUnlockPassword && a.screenSaverHasPassword() {
-		return screenSaverUnlockPassword
-	}
-	return screenSaverUnlockShortcut
 }
 
 func (a *app) screenSaverRemoteUnlock() bool {
@@ -482,6 +477,9 @@ func (a *app) startScreenSaverWatch(ctx context.Context) {
 	})
 	mygo.Power.OnResume(func() {
 		owner.ssPostMain(func() { owner.onSystemSuspend(false) })
+	})
+	mygo.App.OnDidBecomeActive(func() {
+		owner.ssPostMain(owner.onScreenSaverAppActivated)
 	})
 
 	go func() {
@@ -599,6 +597,7 @@ func (a *app) onDeskLocalEvent(ev deskLocalEvent) {
 	switch ev.Event {
 	case "snapshot":
 		s.deskLocked = ev.Locked
+		owner.resetScreenSaverExcludeAck()
 		owner.syncScreenSaverDeskViewer(ev.Viewer)
 		// 冷启动或断线重连后立即对齐真实遮罩窗口集合（含空集），清除 daemon 中可能残留的旧进程窗口 ID。
 		owner.forceSyncScreenSaverExcludedWindows()
@@ -621,6 +620,10 @@ func (a *app) onDeskLocalEvent(ev deskLocalEvent) {
 	case "shield_on":
 		if ev.Viewer != "" {
 			owner.syncScreenSaverDeskViewer(ev.Viewer)
+		}
+		if !owner.screenSaverHasPassword() {
+			owner.forceSyncScreenSaverExcludedWindowsAckReason(ev.Seq, "password_required")
+			return
 		}
 		if !owner.ssIsDarwin() || owner.ssHasModal() || s.systemLocked || s.deskLocked || ev.Locked || s.systemSuspended {
 			owner.forceSyncScreenSaverExcludedWindowsAck(ev.Seq)
@@ -656,7 +659,7 @@ func (a *app) onDeskLocalEvent(ev deskLocalEvent) {
 func (a *app) onDeskUnlockAttempt(viewer string, deskLocked bool) {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	if !owner.ssIsDarwin() || !owner.screenSaverRemoteUnlock() || owner.ssHasModal() {
+	if !owner.ssIsDarwin() || !owner.screenSaverRemoteUnlock() || !owner.screenSaverHasPassword() || owner.ssHasModal() {
 		return
 	}
 	if deskLocked {
@@ -783,11 +786,100 @@ func (a *app) enterScreenSaverLocalUnlock() {
 		return
 	}
 	owner.screenSaver.localUnlocking = true
+	owner.syncScreenSaverLocalInputMonitor()
 	owner.syncScreenSaverTickFlag()
 	owner.applyScreenSaverShieldMouse()
 	owner.applyScreenSaverPanelMode()
 	owner.syncScreenSaverExcludedWindows()
 	owner.ssSyncMenu()
+}
+
+// syncScreenSaverLocalInputMonitor 仅在穿透态隐私屏保（手机连着、电脑未进入本地解锁）期间挂载实体键鼠监听，
+// 过滤带有 desk.RemoteInputUserData 标记的手机注入事件，让回到电脑前的物理操作可直接唤出本机密码框。
+func (a *app) syncScreenSaverLocalInputMonitor() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	want := owner.ssIsDarwin() && s.active && s.passthrough && !s.localUnlocking
+	if s.localInputMonitorOn == want {
+		return
+	}
+	s.localInputMonitorOn = want
+	var ignoreTag int64
+	var cb func(clicked bool)
+	if want {
+		ignoreTag = desk.RemoteInputUserData
+		cb = func(clicked bool) {
+			owner.ssPostMain(func() { owner.onScreenSaverLocalInput(clicked) })
+		}
+	}
+	if s.setLocalInputMonitorFn != nil {
+		s.setLocalInputMonitorFn(ignoreTag, cb)
+		return
+	}
+	mygo.SetScreenShieldLocalInputMonitor(ignoreTag, cb)
+}
+
+func (a *app) onScreenSaverLocalInput(_ bool) {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if !s.active || !s.passthrough || s.localUnlocking {
+		return
+	}
+	// 多屏环境下将密码浮窗移到当前实体指针所在的显示器。
+	if len(s.displays) > 0 {
+		target := pickDisplayForPoint(s.displays, owner.ssCursorPoint())
+		if target.ID != 0 && target.ID != s.panelDisplayID {
+			s.panelDisplayID = target.ID
+			owner.repositionScreenSaverPanel()
+		}
+	}
+	owner.enterScreenSaverLocalUnlock()
+	owner.wakeScreenSaver(true)
+}
+
+func (a *app) onScreenSaverAppActivated() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if !s.active || (s.passthrough && !s.localUnlocking) {
+		return
+	}
+	if owner.ssNow().Before(s.wakeUntil) && s.panel != nil {
+		if !s.panelFocused {
+			s.panel.Focus()
+			s.panelFocused = s.panel.IsFocused()
+		}
+		s.focusInput = true
+		owner.invalidateWin(s.panel)
+	}
+}
+
+func (a *app) openScreenSaverPasswordSetup() {
+	owner := a.windowOwner()
+	owner.screenSaver.resetPwdDraft(true)
+	owner.screenSaver.pwdFocusReveal = true
+	if owner.win != nil {
+		owner.openSettingsRoute(settingsRouteNotify)
+	}
+	owner.markDirty()
+}
+
+// startScreenSaverFromUser 供菜单、命令面板、设置页与快捷键等本机手动触发：
+// 已开启时唤出本机密码框；尚未设置密码时展开设密表单而不允许无密码黑屏。
+func (a *app) startScreenSaverFromUser() {
+	owner := a.windowOwner()
+	if !owner.ssIsDarwin() {
+		return
+	}
+	if owner.screenSaver.active {
+		owner.enterScreenSaverLocalUnlock()
+		owner.wakeScreenSaver(true)
+		return
+	}
+	if !owner.screenSaverHasPassword() {
+		owner.openScreenSaverPasswordSetup()
+		return
+	}
+	owner.startScreenSaver()
 }
 
 // handleScreenSaverHotkey 响应全局或窗口内屏保快捷键（统一 300ms 防抖）。
@@ -806,19 +898,15 @@ func (a *app) handleScreenSaverHotkey() {
 	}
 	owner.screenSaver.lastToggle = now
 	if !owner.screenSaver.active {
-		owner.startScreenSaver()
+		owner.startScreenSaverFromUser()
 		return
 	}
-	if owner.screenSaver.unlock == screenSaverUnlockShortcut {
-		owner.stopScreenSaver()
-		return
-	}
-	// 穿透期间在电脑上按全局快捷键，临时恢复遮罩拦截并唤出本地密码框解锁。
+	// 穿透或非穿透期间按全局快捷键，统一唤出并聚焦本机密码框。
 	owner.enterScreenSaverLocalUnlock()
 	owner.wakeScreenSaver(true)
 }
 
-// startScreenSaver 幂等开启全屏隐私屏保；若已开启则将焦点拉回交互浮窗。
+// startScreenSaver 幂等开启全屏隐私屏保；若未设置密码则静默跳过，若已开启则将焦点拉回密码浮窗。
 func (a *app) startScreenSaver() {
 	a.startScreenSaverInternal(false)
 }
@@ -826,6 +914,9 @@ func (a *app) startScreenSaver() {
 func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 	owner := a.windowOwner()
 	if !owner.ssIsDarwin() {
+		return
+	}
+	if !owner.screenSaverHasPassword() {
 		return
 	}
 	// 存在应用级模态框（如原生弹窗）时不覆盖，防止模态事件循环阻断密码框输入。
@@ -873,14 +964,9 @@ func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 		s.remoteUnlockArmDeadline = time.Time{}
 	}
 	s.style = owner.screenSaverStyle()
-	s.unlock = owner.screenSaverUnlockMode()
 	// 冻结当前会话的密码凭据快照，防止穿透期间被误清空或替换导致本地锁死。
-	if s.unlock == screenSaverUnlockPassword {
-		s.salt = owner.state.ScreenSaverPasswordSalt
-		s.hash = owner.state.ScreenSaverPasswordHash
-	} else {
-		s.salt, s.hash = "", ""
-	}
+	s.salt = owner.state.ScreenSaverPasswordSalt
+	s.hash = owner.state.ScreenSaverPasswordHash
 	s.displays = displays
 	s.clockDriftStep = 0
 	s.lastClockMinute = owner.ssNow().Unix() / 60
@@ -893,14 +979,12 @@ func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 		s.wakeUntil = time.Time{}
 		s.focusInput = false
 	} else {
-		s.wakeUntil = owner.ssNow().Add(screenSaverWakeHint)
-		if s.unlock == screenSaverUnlockPassword {
-			s.wakeUntil = owner.ssNow().Add(screenSaverWakePassword)
-			s.focusInput = true
-		}
+		s.wakeUntil = owner.ssNow().Add(screenSaverWakePassword)
+		s.focusInput = true
 	}
 
 	owner.syncScreenSaverTickFlag()
+	owner.syncScreenSaverLocalInputMonitor()
 	// 通知抑制独立于菜单栏展示选项，贯穿整个隐私屏保生命周期。
 	owner.ssSetNotifySuppressed(true)
 	// 穿透模式不隐藏系统菜单栏和 Dock，并允许底层窗口被黑屏遮挡时持续绘制。
@@ -944,6 +1028,7 @@ func (a *app) stopScreenSaverInternal(keepRemoteUnlock bool) {
 	s.panelDisplayID = 0
 	s.resetDotClock()
 
+	owner.syncScreenSaverLocalInputMonitor()
 	owner.syncScreenSaverTickFlag()
 	owner.closeScreenSaverWindows()
 	owner.syncScreenSaverExcludedWindows()
@@ -1031,9 +1116,7 @@ func (a *app) openScreenSaverWindows(displays []screenSaverDisplay) {
 	})
 	panel.OnFocus(func() {
 		s.panelFocused = true
-		if s.unlock == screenSaverUnlockPassword {
-			s.focusInput = true
-		}
+		s.focusInput = true
 		owner.invalidateWin(panel)
 	})
 	panel.OnBlur(func() {
@@ -1093,15 +1176,9 @@ func (a *app) wakeScreenSaver(focus bool) {
 		return
 	}
 	owner.ssSetCursorHidden(false)
-	dur := screenSaverWakeHint
-	if s.unlock == screenSaverUnlockPassword {
-		dur = screenSaverWakePassword
-	}
-	s.wakeUntil = owner.ssNow().Add(dur)
+	s.wakeUntil = owner.ssNow().Add(screenSaverWakePassword)
 	if focus {
-		if s.unlock == screenSaverUnlockPassword {
-			s.focusInput = true
-		}
+		s.focusInput = true
 		if s.focusPanelFn != nil {
 			s.focusPanelFn()
 		} else if s.panel != nil {
@@ -1109,6 +1186,24 @@ func (a *app) wakeScreenSaver(focus bool) {
 			s.panelFocused = s.panel.IsFocused()
 		}
 	}
+	owner.invalidateWin(s.panel)
+}
+
+func (a *app) dismissScreenSaverWake() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if !s.active {
+		return
+	}
+	s.wakeUntil = time.Time{}
+	s.input = ""
+	s.inputErr = ""
+	s.focusInput = false
+	if s.passthrough && s.localUnlocking {
+		owner.expireScreenSaverLocalUnlock()
+		return
+	}
+	owner.ssSetCursorHidden(true)
 	owner.invalidateWin(s.panel)
 }
 
@@ -1245,6 +1340,7 @@ func (a *app) expireScreenSaverLocalUnlock() {
 	s.input = ""
 	s.inputErr = ""
 	s.focusInput = false
+	owner.syncScreenSaverLocalInputMonitor()
 	owner.syncScreenSaverTickFlag()
 	owner.applyScreenSaverShieldMouse()
 	owner.applyScreenSaverPanelMode()
@@ -1326,6 +1422,7 @@ func (a *app) onScreenSaverDaemonLost() {
 	s := &owner.screenSaver
 	s.deskSubConnected = false
 	s.deskSeq = 0
+	owner.resetScreenSaverExcludeAck()
 	s.deskViewer = ""
 	s.deskLocked = false
 	s.remoteUnlockSession = false
@@ -1394,6 +1491,7 @@ func (a *app) applyScreenSaverPassthrough() {
 		owner.hideAuxWindowsForScreenSaver()
 	}
 	owner.ssSyncMenu()
+	owner.syncScreenSaverLocalInputMonitor()
 	owner.applyScreenSaverPanelMode()
 	owner.syncScreenSaverExcludedWindows()
 }
@@ -1441,8 +1539,18 @@ func (a *app) onLocalDaemonPid(pid int) {
 	if prev != 0 {
 		s.deskSubConnected = false
 		s.deskSeq = 0
+		owner.resetScreenSaverExcludeAck()
 		owner.forceSyncScreenSaverExcludedWindows()
 	}
+}
+
+func (a *app) resetScreenSaverExcludeAck() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	s.excludeMu.Lock()
+	s.excludeDeskSeq = 0
+	s.excludeAckReason = ""
+	s.excludeMu.Unlock()
 }
 
 func (a *app) collectScreenSaverWindowIDs() []uint32 {
@@ -1469,18 +1577,22 @@ func (a *app) collectScreenSaverWindowIDs() []uint32 {
 
 // syncScreenSaverExcludedWindows 把当前屏保窗口 ID 串行按序同步给本机常驻进程，确认后才去重，避免异步倒序或丢失。
 func (a *app) syncScreenSaverExcludedWindows() {
-	a.pushScreenSaverExcludedWindowsAck(false, 0)
+	a.pushScreenSaverExcludedWindowsAck(false, 0, "")
 }
 
 func (a *app) forceSyncScreenSaverExcludedWindows() {
-	a.pushScreenSaverExcludedWindowsAck(true, 0)
+	a.pushScreenSaverExcludedWindowsAck(true, 0, "")
 }
 
 func (a *app) forceSyncScreenSaverExcludedWindowsAck(ackSeq uint64) {
-	a.pushScreenSaverExcludedWindowsAck(true, ackSeq)
+	a.pushScreenSaverExcludedWindowsAck(true, ackSeq, "")
 }
 
-func (a *app) pushScreenSaverExcludedWindowsAck(force bool, ackSeq uint64) {
+func (a *app) forceSyncScreenSaverExcludedWindowsAckReason(ackSeq uint64, ackReason string) {
+	a.pushScreenSaverExcludedWindowsAck(true, ackSeq, ackReason)
+}
+
+func (a *app) pushScreenSaverExcludedWindowsAck(force bool, ackSeq uint64, ackReason string) {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
 	ids := owner.collectScreenSaverWindowIDs()
@@ -1491,11 +1603,29 @@ func (a *app) pushScreenSaverExcludedWindowsAck(force bool, ackSeq uint64) {
 	}
 	if ackSeq > s.excludeDeskSeq {
 		s.excludeDeskSeq = ackSeq
+		s.excludeAckReason = ackReason
+	} else if ackSeq == s.excludeDeskSeq && ackReason != "" {
+		s.excludeAckReason = ackReason
 	}
 	if changed || force || ackSeq > 0 || s.excludeAcked != s.excludeVer {
 		s.excludeVer++
 	} else {
 		s.excludeMu.Unlock()
+		return
+	}
+	if s.syncExcludeAckFn != nil {
+		ver := s.excludeVer
+		snap := slices.Clone(s.excludeWins)
+		seq := s.excludeDeskSeq
+		reason := s.excludeAckReason
+		s.excludeMu.Unlock()
+		if err := s.syncExcludeAckFn(snap, seq, reason); err == nil {
+			s.excludeMu.Lock()
+			if s.excludeAcked < ver {
+				s.excludeAcked = ver
+			}
+			s.excludeMu.Unlock()
+		}
 		return
 	}
 	if s.syncExcludeFn != nil {
@@ -1533,13 +1663,15 @@ func (a *app) drainScreenSaverExcludedWindows() {
 		ver := s.excludeVer
 		snap := slices.Clone(s.excludeWins)
 		ackSeq := s.excludeDeskSeq
+		ackReason := s.excludeAckReason
 		s.excludeMu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), screenSaverLocalProbeTimeout)
 		err := owner.c.Call(ctx, "desk.excludeWindows", struct {
-			Windows []uint32 `json:"windows"`
-			AckSeq  uint64   `json:"ackSeq,omitempty"`
-		}{Windows: snap, AckSeq: ackSeq}, nil)
+			Windows   []uint32 `json:"windows"`
+			AckSeq    uint64   `json:"ackSeq,omitempty"`
+			AckReason string   `json:"ackReason,omitempty"`
+		}{Windows: snap, AckSeq: ackSeq, AckReason: ackReason}, nil)
 		cancel()
 
 		s.excludeMu.Lock()
@@ -1594,14 +1726,14 @@ func (s *screenSaverState) resetDotClock() {
 	s.dotMorphStart = time.Time{}
 }
 
-func (s *screenSaverState) resetPwdDraft(editing, switching bool) {
-	s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr = editing, switching, "", "", ""
+func (s *screenSaverState) resetPwdDraft(editing bool) {
+	s.pwdEditing, s.pwdFocusReveal, s.pwdDraft, s.pwdConfirm, s.pwdErr = editing, false, "", "", ""
 }
 
 func (a *app) screenSaverCanAutoStart() bool {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	return owner.ssIsDarwin() && !s.active && !s.systemLocked && !s.deskLocked && !s.systemSuspended && !owner.isRecordingKey() && !owner.ssHasModal()
+	return owner.ssIsDarwin() && owner.screenSaverHasPassword() && !s.active && !s.systemLocked && !s.deskLocked && !s.systemSuspended && !owner.isRecordingKey() && !owner.ssHasModal()
 }
 
 // checkScreenSaverIdle 按本机空闲时长和自动策略决定是否自动开启屏保。
@@ -1725,15 +1857,7 @@ func (a *app) localAwakeMode() string {
 	return ""
 }
 
-func (a *app) screenSaverShortcutLabel() string {
-	if text := a.windowOwner().keyText("screenSaver"); text != "" {
-		return text
-	}
-	return shortcutText(0, ui.KeyEscape)
-}
-
-// bindScreenSaverPanelKeys 在屏保浮窗内独立绑定屏保快捷键，不受主窗口快捷键录制态影响；
-// 清空绑定时快捷键模式支持 Esc 兜底。
+// bindScreenSaverPanelKeys 在屏保浮窗内独立绑定屏保快捷键与 Esc 收起密码框，不受主窗口快捷键录制态影响。
 func (a *app) bindScreenSaverPanelKeys() {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
@@ -1749,18 +1873,9 @@ func (a *app) bindScreenSaverPanelKeys() {
 			owner.handleScreenSaverHotkey()
 		})
 	}
-	if s.unlock == screenSaverUnlockShortcut && len(keys) == 0 {
-		ui.Shortcut(0, ui.KeyEscape, func() {
-			if !s.active {
-				return
-			}
-			now := owner.ssNow()
-			if s.lastToggle.IsZero() || now.Sub(s.lastToggle) >= screenSaverDebounce {
-				s.lastToggle = now
-				owner.stopScreenSaver()
-			}
-		})
-	}
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		owner.dismissScreenSaverWake()
+	})
 }
 
 func (a *app) submitScreenSaverPassword(m locales.Messages) {
@@ -2053,24 +2168,33 @@ func (a *app) buildScreenSaverPanel() {
 	m := L()
 
 	root := ui.Column().Key("screensaver-panel").
+		Focusable().TabStop(false).FocusRing(false).
 		Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.Background(black), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Gap(screenSaverSlotGap()), mygostyle.Padding(20))
 
 	if !s.active {
 		return
 	}
 
-	type panelKeysState struct {
-		ver    int
-		unlock string
-	}
-	ui.DynamicOn(func() panelKeysState {
+	ui.DynamicOn(func() int {
 		owner.sigs.track()
-		return panelKeysState{ver: owner.keysVer, unlock: s.unlock}
-	}, func(panelKeysState) {
+		return owner.keysVer
+	}, func(int) {
 		owner.bindScreenSaverPanelKeys()
 	})
 	root.OnClick(func() {
 		owner.wakeScreenSaver(true)
+	})
+	root.OnPointerMove(func(_, _ float32) {
+		if !s.passthrough && !owner.ssNow().Before(s.wakeUntil) {
+			owner.wakeScreenSaver(false)
+		}
+	})
+	root.OnKey(func(k ui.KeyEvent) bool {
+		if !s.passthrough && !owner.ssNow().Before(s.wakeUntil) && k.Key != ui.KeyEscape {
+			owner.wakeScreenSaver(true)
+			return true
+		}
+		return false
 	})
 
 	// 跟踪唤醒超时与静默收尾：唤醒结束时清理密码输入、隐藏光标或在穿透态下交还穿透。
@@ -2127,7 +2251,6 @@ func (a *app) buildScreenSaverPanel() {
 			Children(func() {
 				const (
 					slotHidden = iota
-					slotShortcut
 					slotNeedFocus
 					slotPassword
 				)
@@ -2136,41 +2259,16 @@ func (a *app) buildScreenSaverPanel() {
 					if !s.active || !checkWake() {
 						return slotHidden
 					}
-					if s.unlock == screenSaverUnlockShortcut {
-						return slotShortcut
-					}
 					if !s.panelFocused || !owner.ssAppActive() {
 						return slotNeedFocus
 					}
 					return slotPassword
 				}, func(mode int) {
 					switch mode {
-					case slotShortcut:
-						ui.Column().Key("ss-shortcut-box").Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(12)).Children(func() {
-							// 快捷键模式下提供极简暗色胶囊本地解锁按钮：若外部软件静默截走 Carbon 全局热键仍可可靠退出。
-							btnH := sz(30)
-							btn := ui.ButtonBase().Key("ss-local-unlock").
-								Style(
-									mygostyle.Height(btnH),
-									mygostyle.Padding(0, 20),
-									mygostyle.Radius(full(btnH)),
-									mygostyle.BorderWidth(hairline),
-									mygostyle.BorderColor(screenSaverPillBorder),
-									mygostyle.Background(screenSaverPillBg),
-									mygostyle.Hover(mygostyle.Background(screenSaverPillHoverBg)),
-									hoverColorTransition,
-								).
-								Label(m.ScreenSaverUnlockAction())
-							btn.Children(func() {
-								smallText(m.ScreenSaverUnlockAction(), screenSaverClockFg, mygostyle.FontWeight(mygostyle.Weight(fwMedium)), mygostyle.SingleLine(true))
-							})
-							btn.OnClick(owner.stopScreenSaver)
-							ui.Text(func() string {
-								owner.sigs.track()
-								return m.ScreenSaverUnlockHint(owner.screenSaverShortcutLabel())
-							}).Key("ss-shortcut-hint").
-								Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(screenSaverHintFg), mygostyle.SingleLine(true))
-						})
+					case slotHidden:
+						if !s.passthrough {
+							root.Focus()
+						}
 
 					case slotNeedFocus:
 						ui.Row().Key("ss-focus-box").
@@ -2393,46 +2491,36 @@ func (a *app) screenSaverControls() {
 			})
 		})
 
-		// 第三组：本机操作（明确仅用于电脑前解除遮罩，与系统密码及手机穿透解耦）
+		// 第三组：本机解锁密码（隐私屏保统一使用独立密码解锁，手机端始终免密穿透）
 		settingsDivider()
-		settingsFormRow(m.ScreenSaverUnlock(), m.ScreenSaverUnlockNote(), func() {
-			sel := 0
-			if owner.screenSaverUnlockMode() == screenSaverUnlockPassword || s.pwdSwitching {
-				sel = 1
-			}
-			segmented(&sel, m.ScreenSaverUnlock(), m.ScreenSaverUnlockShortcut(), m.ScreenSaverUnlockPassword()).Key("ss-unlock").OnChange(func() {
-				if sel == 0 {
-					owner.state.ScreenSaverUnlock = screenSaverUnlockShortcut
-					s.resetPwdDraft(false, false)
-					owner.saveState()
-				} else if owner.screenSaverHasPassword() {
-					owner.state.ScreenSaverUnlock = screenSaverUnlockPassword
-					s.pwdEditing, s.pwdSwitching = false, false
-					owner.saveState()
-				} else {
-					// 尚未设密码或凭据已损坏时先展开内联设密表单，保存成功前不切换 unlock 字段，防止空密码锁屏。
-					s.resetPwdDraft(true, true)
+		hasPwd := owner.screenSaverHasPassword()
+		pwdNote := m.ScreenSaverPasswordRequiredNote()
+		if hasPwd {
+			pwdNote = m.ScreenSaverUnlockNote()
+		}
+		settingsFormRow(m.ScreenSaverUnlockPassword(), pwdNote, func() {
+			ui.Row().Key("ss-pwd-actions").Style(mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
+				if !hasPwd {
+					pressable(textButton(m.ScreenSaverPasswordSet())).Key("ss-pwd-set").OnClick(func() {
+						s.resetPwdDraft(true)
+						owner.markDirty()
+					})
+					return
 				}
-				owner.markDirty()
-			})
-		})
-
-		if owner.screenSaverUnlockMode() == screenSaverUnlockPassword && !s.pwdEditing {
-			ui.Row().Key("ss-pwd-actions").Style(mygostyle.Padding(0, cardPad, 12, cardPad), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
 				pressable(textButton(m.ScreenSaverPasswordChange())).Key("ss-pwd-change").OnClick(func() {
-					s.resetPwdDraft(true, false)
+					s.resetPwdDraft(true)
 					owner.markDirty()
 				})
 				pressable(textButton(m.ScreenSaverPasswordClear())).Key("ss-pwd-clear").OnClick(func() {
 					owner.state.ScreenSaverPasswordSalt = ""
 					owner.state.ScreenSaverPasswordHash = ""
-					owner.state.ScreenSaverUnlock = screenSaverUnlockShortcut
-					s.resetPwdDraft(false, false)
+					owner.state.ScreenSaverUnlock = ""
+					s.resetPwdDraft(false)
 					owner.saveState()
 					owner.markDirty()
 				})
 			})
-		}
+		})
 	})
 
 	ui.Show(func() bool {
@@ -2456,10 +2544,8 @@ func (a *app) screenSaverControls() {
 		case s.hotkeyConflict:
 			note = m.ScreenSaverShortcutConflict(s.conflictKeys)
 			noteColor = mygostyle.Palette.Danger
-		case owner.screenSaverUnlockMode() == screenSaverUnlockPassword:
-			note = m.ScreenSaverShortcutPasswordHint(keys)
 		default:
-			note = m.ScreenSaverShortcutHint(keys)
+			note = m.ScreenSaverShortcutPasswordHint(keys)
 		}
 		ui.Row().Key("ss-keys-row").Style(mygostyle.MinHeight(settingsRowMinHeight()), mygostyle.Padding(8, cardPad), mygostyle.Gap(12), mygostyle.Align(mygostyle.Center)).Children(func() {
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
@@ -2500,16 +2586,23 @@ func (a *app) screenSaverPasswordForm() {
 		}
 		owner.state.ScreenSaverPasswordSalt = salt
 		owner.state.ScreenSaverPasswordHash = hash
-		owner.state.ScreenSaverUnlock = screenSaverUnlockPassword
-		s.resetPwdDraft(false, false)
+		owner.state.ScreenSaverUnlock = "password"
+		s.resetPwdDraft(false)
 		owner.saveState()
 		owner.markDirty()
 	}
 
-	pwdField := func(key string, ptr *string, placeholder string) {
+	reveal := s.pwdFocusReveal
+	if reveal {
+		s.pwdFocusReveal = false
+	}
+	pwdField := func(key string, ptr *string, placeholder string, autoFocus bool) {
 		ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1)).Children(func() {
 			in := fieldInput(ptr, placeholder).Password(true)
 			in.Element.Key(key)
+			if autoFocus {
+				in.AutoFocus()
+			}
 			in.OnChange(func() {
 				if s.pwdErr != "" {
 					s.pwdErr = ""
@@ -2519,10 +2612,14 @@ func (a *app) screenSaverPasswordForm() {
 			in.OnSubmit(submit)
 		})
 	}
-	ui.Column().Key("ss-pwd-form").Style(mygostyle.Gap(8), mygostyle.Padding(12), mygostyle.Radius(rControl), mygostyle.Background(p.wash)).Children(func() {
+	form := ui.Column().Key("ss-pwd-form").Style(mygostyle.Gap(8), mygostyle.Padding(12), mygostyle.Radius(rControl), mygostyle.Background(p.wash))
+	if reveal {
+		form.ScrollIntoView(ui.ScrollIntoViewOptions{})
+	}
+	form.Children(func() {
 		ui.Row().Key("ss-pwd-inputs").Style(mygostyle.Gap(8)).Children(func() {
-			pwdField("ss-pwd-new", &s.pwdDraft, m.ScreenSaverPasswordNew())
-			pwdField("ss-pwd-confirm", &s.pwdConfirm, m.ScreenSaverPasswordConfirm())
+			pwdField("ss-pwd-new", &s.pwdDraft, m.ScreenSaverPasswordNew(), reveal)
+			pwdField("ss-pwd-confirm", &s.pwdConfirm, m.ScreenSaverPasswordConfirm(), false)
 		})
 		ui.Show(func() bool {
 			owner.sigs.track()
@@ -2535,7 +2632,7 @@ func (a *app) screenSaverPasswordForm() {
 		})
 		ui.Row().Key("ss-pwd-btns").Style(mygostyle.Gap(8), mygostyle.Justify(mygostyle.End)).Children(func() {
 			pressable(textButton(m.CommonCancel())).Key("ss-pwd-cancel").OnClick(func() {
-				s.resetPwdDraft(false, false)
+				s.resetPwdDraft(false)
 				owner.markDirty()
 			})
 			pressable(accentButton(m.CommonSave())).Key("ss-pwd-save").OnClick(submit)

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/desk/settings_sheet.dart';
 import 'package:posse_mobile/desk/unlock.dart';
+import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 
@@ -264,4 +265,26 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('privacy screen switch shows localized prompt when Mac password is unset', (
+    tester,
+  ) async {
+    final shielded = ValueNotifier<bool>(false);
+    addTearDown(shielded.dispose);
+    await _open(
+      tester,
+      model,
+      shielded: shielded,
+      onShieldChanged: (_) async {
+        throw RpcException(
+          'password_required',
+          'set a screen saver password on your Mac first',
+        );
+      },
+    );
+    await tester.tap(find.byKey(const Key('desk-shield-switch')));
+    await tester.pumpAndSettle();
+    expect(find.text('请先在电脑端设置隐私屏保密码'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

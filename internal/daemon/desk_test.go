@@ -640,6 +640,7 @@ func TestDeskShieldStateAndToggle(t *testing.T) {
 	}
 
 	rejectNext := false
+	rejectReason := ""
 	var rejectMu sync.Mutex
 	gotEvents := make(chan string, 4)
 	go func() {
@@ -657,10 +658,16 @@ func TestDeskShieldStateAndToggle(t *testing.T) {
 				gotEvents <- ev.Event
 				rejectMu.Lock()
 				reject := rejectNext
+				reason := rejectReason
 				rejectNext = false
+				rejectReason = ""
 				rejectMu.Unlock()
 				if reject {
-					raw, _ := json.Marshal(map[string]any{"windows": []uint32{}, "ackSeq": ev.Seq})
+					payload := map[string]any{"windows": []uint32{}, "ackSeq": ev.Seq}
+					if reason != "" {
+						payload["ackReason"] = reason
+					}
+					raw, _ := json.Marshal(payload)
 					_, _ = d.deskSetExcludeWindows(localCtx, raw)
 				} else {
 					raw, _ := json.Marshal(map[string]any{"windows": []uint32{901}, "ackSeq": ev.Seq})
@@ -729,6 +736,31 @@ func TestDeskShieldStateAndToggle(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("rejected Shield(true) took too long: %v", elapsed)
+	}
+
+	// GUI 因未设置密码拒绝开启并回报 ackReason=password_required：应返回明确错误码
+	rejectMu.Lock()
+	rejectNext = true
+	rejectReason = "password_required"
+	rejectMu.Unlock()
+	on, err = ready.Shield(context.Background(), true)
+	if on || err == nil || !strings.Contains(err.Error(), "password") {
+		t.Fatalf("password_required Shield(true) = (%v, %v), want password error", on, err)
+	}
+	if ev := <-gotEvents; ev != "shield_on" {
+		t.Fatalf("local event = %q, want shield_on", ev)
+	}
+
+	// P2-1 回归：跨 Daemon 重启残留的越界旧 ackSeq（大于当前 d.desk.seq）必须被忽略，不得污染后续回执
+	staleRaw, _ := json.Marshal(map[string]any{"windows": []uint32{}, "ackSeq": uint64(9999), "ackReason": "password_required"})
+	if _, err := d.deskSetExcludeWindows(localCtx, staleRaw); err != nil {
+		t.Fatalf("stale ackSeq call failed: %v", err)
+	}
+	d.desk.mu.Lock()
+	gotAckSeq, gotAckReason := d.desk.excludeAckSeq, d.desk.excludeAckReason
+	d.desk.mu.Unlock()
+	if gotAckSeq >= 9999 {
+		t.Fatalf("out-of-range ackSeq must be ignored, got excludeAckSeq=%d reason=%q", gotAckSeq, gotAckReason)
 	}
 
 	// 并发切换 excludeWindows：最终推送给观看端的保护态必须收敛到实际状态

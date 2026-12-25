@@ -141,7 +141,7 @@ func (a *app) awakeButton() {
 		if !a.remoteHost() && a.windowOwner().ssIsDarwin() {
 			m.Separator()
 			if m.Item(L().ScreenSaverStart()).Icon(iconLock).Keys(a.windowOwner().keyText("screenSaver")).Chosen() {
-				a.windowOwner().startScreenSaver()
+				a.windowOwner().startScreenSaverFromUser()
 			}
 		}
 	})

@@ -84,6 +84,33 @@ func TestKeyboardAutorepeatField(t *testing.T) {
 	})
 }
 
+func TestRemoteInputUserDataTag(t *testing.T) {
+	mac, err := loadMac()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mac.cgSource == nil || mac.cgSourceSetUserData == nil || mac.cgMouse == nil || mac.cgGetInt == nil {
+		t.Fatal("event source user data symbols missing")
+	}
+	const cgFieldEventSourceUserData = 42
+	mac.withPool(func() {
+		src := mac.cgSource(cgSourceHID)
+		if src == 0 {
+			t.Fatal("event source is nil")
+		}
+		defer mac.cfRelease(src)
+		mac.cgSourceSetUserData(src, RemoteInputUserData)
+		ev := mac.cgMouse(src, cgMouseMoved, cgPoint{X: 10, Y: 20}, cgButtonLeft)
+		if ev == 0 {
+			t.Fatal("mouse event is nil")
+		}
+		defer mac.cfRelease(ev)
+		if got := mac.cgGetInt(ev, cgFieldEventSourceUserData); got != RemoteInputUserData {
+			t.Fatalf("event source userData = %#x, want %#x", got, RemoteInputUserData)
+		}
+	})
+}
+
 func TestKeyLayoutLetters(t *testing.T) {
 	mac, err := loadMac()
 	if err != nil {

@@ -782,6 +782,7 @@ var zh = [][2]string{
 	{"desktop privacy shield cannot be changed right now", "当前状态暂不能切换屏幕保护"},
 	{"desktop privacy shield change is already in progress", "屏幕保护正在切换，请稍候"},
 	{"desktop privacy shield change timed out", "切换屏幕保护超时，请重试"},
+	{"set a screen saver password on your Mac first", "请先在电脑端设置隐私屏保密码"},
 	{"not watching the desktop", "当前没有在看桌面"},
 	{"remote desktop is not available on this host", "这台主机不支持看桌面"},
 	{"this computer supports none of the codecs the phone reported", "手机报的编码电脑都不支持"},

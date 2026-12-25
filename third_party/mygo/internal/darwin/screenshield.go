@@ -20,12 +20,26 @@ const (
 
 	// NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
 	shieldTrackingOptions = 0x01 | 0x02 | 0x80 | 0x200
+
+	// kCGEventSourceUserData 用于区分远程桌面注入与电脑实体键鼠输入。
+	cgFieldEventSourceUserData = 42
+	// 实体指针位移防抖阈值（曼哈顿距离 18pt），避免桌面轻微震动误唤醒密码框。
+	shieldLocalMoveThreshold = 18.0
 )
 
 var (
 	screenShieldPresentationOn   bool
 	screenShieldPrevOptions      uintptr
 	screenShieldNotifySuppressed bool
+
+	shieldLocalGlobal, shieldLocalLocal       id
+	shieldLocalGlobalBlk, shieldLocalLocalBlk objc.Block
+	shieldLocalBlocksMade                     bool
+	shieldRemoteUserData                      int64
+	shieldLocalIgnoreUserData                 int64
+	shieldLocalOnInput                        func(clicked bool)
+	shieldLocalMoveAnchor                     NSPoint
+	shieldLocalHasAnchor                      bool
 )
 
 // registerScreenShieldClasses 注册全屏隐私遮罩专用面板类与纯黑底视图类。
@@ -46,8 +60,11 @@ func registerScreenShieldClasses() {
 		method("cancelOperation:", func(self id, _ objc.SEL, _ id) {}),
 	})
 
-	fireActivity := func(self id, clicked bool) {
+	fireActivity := func(self, ev id, clicked bool) {
 		if theBackend == nil {
+			return
+		}
+		if shouldIgnoreScreenShieldViewEvent(screenShieldEventUserData(ev), shieldRemoteUserData) {
 			return
 		}
 		if w := theBackend.byShieldView[self]; w != nil && !w.closed && w.opts.OnActivity != nil {
@@ -56,13 +73,13 @@ func registerScreenShieldClasses() {
 	}
 	classDef("MyGoScreenShieldView", "NSView", nil, []objc.MethodDef{
 		method("acceptsFirstMouse:", func(self id, _ objc.SEL, _ id) bool { return true }),
-		method("mouseMoved:", func(self id, _ objc.SEL, _ id) { fireActivity(self, false) }),
-		method("mouseEntered:", func(self id, _ objc.SEL, _ id) { fireActivity(self, false) }),
-		method("mouseDown:", func(self id, _ objc.SEL, _ id) { fireActivity(self, true) }),
-		method("rightMouseDown:", func(self id, _ objc.SEL, _ id) { fireActivity(self, true) }),
-		method("otherMouseDown:", func(self id, _ objc.SEL, _ id) { fireActivity(self, true) }),
-		method("scrollWheel:", func(self id, _ objc.SEL, _ id) { fireActivity(self, false) }),
-		method("keyDown:", func(self id, _ objc.SEL, _ id) { fireActivity(self, true) }),
+		method("mouseMoved:", func(self id, _ objc.SEL, ev id) { fireActivity(self, ev, false) }),
+		method("mouseEntered:", func(self id, _ objc.SEL, ev id) { fireActivity(self, ev, false) }),
+		method("mouseDown:", func(self id, _ objc.SEL, ev id) { fireActivity(self, ev, true) }),
+		method("rightMouseDown:", func(self id, _ objc.SEL, ev id) { fireActivity(self, ev, true) }),
+		method("otherMouseDown:", func(self id, _ objc.SEL, ev id) { fireActivity(self, ev, true) }),
+		method("scrollWheel:", func(self id, _ objc.SEL, ev id) { fireActivity(self, ev, false) }),
+		method("keyDown:", func(self id, _ objc.SEL, ev id) { fireActivity(self, ev, true) }),
 	})
 }
 
@@ -125,14 +142,142 @@ func (w *window) cleanupScreenShield() {
 }
 
 // showScreenShield 按跨全屏 Space 安全顺序显示遮罩窗：
-// 先 orderFrontRegardless 挂到当前 Space，交互浮窗再成为 key window 并激活应用。
+// 先 orderFrontRegardless 挂到当前 Space 并同步 orderedIn 状态（清零 orderedOut 恢复表面绘制），
+// 交互浮窗再成为 key window 并激活应用。
 func (w *window) showScreenShield(activate bool) {
+	wasVisible := sendBool(w.win, "isVisible")
 	send(w.win, "orderFrontRegardless")
+	w.orderedIn(wasVisible)
 	if !activate || w.opts.Blank {
 		return
 	}
 	send(w.win, "makeKeyAndOrderFront:", 0)
 	send(w.b.app, "activateIgnoringOtherApps:", 1)
+}
+
+func screenShieldEventUserData(ev id) int64 {
+	if ev == 0 || cgEventGetIntegerValueField == nil {
+		return 0
+	}
+	cgEv := send(ev, "CGEvent")
+	if cgEv == 0 {
+		return 0
+	}
+	return cgEventGetIntegerValueField(uintptr(cgEv), cgFieldEventSourceUserData)
+}
+
+func shouldIgnoreScreenShieldViewEvent(userData, remoteUserData int64) bool {
+	return remoteUserData != 0 && userData == remoteUserData
+}
+
+// shouldTriggerScreenShieldLocalInput 过滤带远程注入标记的事件，仅对本机实体输入返回触发信号。
+func shouldTriggerScreenShieldLocalInput(evType int, userData, ignoreUserData int64, loc NSPoint, anchor *NSPoint, hasAnchor *bool) (trigger bool, clicked bool) {
+	if ignoreUserData != 0 && userData == ignoreUserData {
+		*anchor = loc
+		*hasAnchor = true
+		return false, false
+	}
+	switch evType {
+	case 1, 3, 25, 10: // NSEventTypeLeftMouseDown, RightMouseDown, OtherMouseDown, KeyDown
+		*anchor = loc
+		*hasAnchor = true
+		return true, true
+	case 2, 4, 26: // NSEventTypeLeftMouseUp, RightMouseUp, OtherMouseUp
+		*anchor = loc
+		*hasAnchor = true
+		return false, false
+	case 22: // NSEventTypeScrollWheel
+		*anchor = loc
+		*hasAnchor = true
+		return true, false
+	case 5, 6, 7, 27: // NSEventTypeMouseMoved, Left/Right/OtherMouseDragged
+		if !*hasAnchor {
+			*anchor = loc
+			*hasAnchor = true
+			return false, false
+		}
+		dx := loc.X - anchor.X
+		if dx < 0 {
+			dx = -dx
+		}
+		dy := loc.Y - anchor.Y
+		if dy < 0 {
+			dy = -dy
+		}
+		if dx+dy >= shieldLocalMoveThreshold {
+			*anchor = loc
+			return true, false
+		}
+		return false, false
+	default:
+		return false, false
+	}
+}
+
+func handleScreenShieldLocalMonitorEvent(ev id) {
+	cb := shieldLocalOnInput
+	if cb == nil || ev == 0 {
+		return
+	}
+	evType := sendInt(ev, "type")
+	userData := screenShieldEventUserData(ev)
+	loc := msgPoint(class("NSEvent"), sel("mouseLocation"))
+	if trigger, clicked := shouldTriggerScreenShieldLocalInput(evType, userData, shieldLocalIgnoreUserData, loc, &shieldLocalMoveAnchor, &shieldLocalHasAnchor); trigger {
+		cb(clicked)
+	}
+}
+
+// SetScreenShieldLocalInputMonitor 在穿透态隐私屏保期间监听本机实体键鼠输入，
+// 忽略携带 ignoreUserData 标记的远程注入事件；传 fn == nil 时卸载监听。
+func SetScreenShieldLocalInputMonitor(ignoreUserData int64, fn func(clicked bool)) {
+	if theBackend == nil || theBackend.app == 0 {
+		return
+	}
+	withPool(func() {
+		if fn == nil {
+			shieldLocalOnInput = nil
+			shieldLocalIgnoreUserData = 0
+			shieldLocalHasAnchor = false
+			if shieldLocalGlobal != 0 {
+				send(class("NSEvent"), "removeMonitor:", uintptr(shieldLocalGlobal))
+				release(shieldLocalGlobal)
+				shieldLocalGlobal = 0
+			}
+			if shieldLocalLocal != 0 {
+				send(class("NSEvent"), "removeMonitor:", uintptr(shieldLocalLocal))
+				release(shieldLocalLocal)
+				shieldLocalLocal = 0
+			}
+			return
+		}
+		loadSurface()
+		if ignoreUserData != 0 {
+			shieldRemoteUserData = ignoreUserData
+		}
+		shieldLocalIgnoreUserData = ignoreUserData
+		shieldLocalOnInput = fn
+		shieldLocalMoveAnchor = msgPoint(class("NSEvent"), sel("mouseLocation"))
+		shieldLocalHasAnchor = true
+		if shieldLocalGlobal != 0 || shieldLocalLocal != 0 {
+			return
+		}
+		if !shieldLocalBlocksMade {
+			shieldLocalBlocksMade = true
+			shieldLocalGlobalBlk = newBlock(func(_ objc.Block, ev id) {
+				handleScreenShieldLocalMonitorEvent(ev)
+			})
+			shieldLocalLocalBlk = newBlock(func(_ objc.Block, ev id) id {
+				handleScreenShieldLocalMonitorEvent(ev)
+				return ev
+			})
+		}
+		// 全局监听仅订阅鼠标按下/抬起/移动/拖拽与滚轮（无需额外输入监控 TCC 授权），
+		// 覆盖远程拖拽与松手以确保锚点实时对齐；本应用前台时额外监听按键。
+		const globalMask = 1<<1 | 1<<2 | 1<<3 | 1<<4 | 1<<25 | 1<<26 | 1<<5 | 1<<6 | 1<<7 | 1<<27 | 1<<22
+		const localMask = globalMask | 1<<10
+		shieldLocalGlobal = retain(send(class("NSEvent"), "addGlobalMonitorForEventsMatchingMask:handler:", globalMask, uintptr(shieldLocalGlobalBlk)))
+		shieldLocalLocal = retain(send(class("NSEvent"), "addLocalMonitorForEventsMatchingMask:handler:", localMask, uintptr(shieldLocalLocalBlk)))
+	})
 }
 
 // SetScreenShieldPresentation 在屏保开启期间自动隐藏菜单栏与 Dock 并禁用应用隐藏，

@@ -124,7 +124,7 @@ func (e *engine) injector() *injector {
 }
 
 func (e *engine) applyInput(events []Event) {
-	if len(events) == 0 {
+	if len(events) == 0 || e.stopping.Load() {
 		return
 	}
 	if hasActiveInputEvents(events) {
@@ -256,6 +256,9 @@ func (in *injector) prepare() {
 	}
 	if m.cgSource != nil {
 		in.source = m.cgSource(cgSourceHID)
+		if in.source != 0 && m.cgSourceSetUserData != nil {
+			m.cgSourceSetUserData(in.source, RemoteInputUserData)
+		}
 	}
 	in.layout = m.keyLayout()
 	in.haveLayout = len(in.layout) > 0
@@ -862,6 +865,7 @@ func (in *injector) releaseAll() {
 		in.mac.cfRelease(in.source)
 		in.source = 0
 	}
+	in.missing = true
 }
 
 func (in *injector) logf(format string, args ...any) {

@@ -149,7 +149,7 @@ type uiState struct {
 	ScreenSaverStyle              string `json:"screenSaverStyle,omitempty"`              // "" / "black"（纯黑）、"clock"（极简时钟）
 	ScreenSaverAuto               string `json:"screenSaverAuto,omitempty"`               // "" / "off"（关闭）、"display"（仅亮屏时）、"always"（始终）
 	ScreenSaverIdleMinutes        int    `json:"screenSaverIdleMinutes,omitempty"`        // 自动开启前的空闲分钟数，0 为默认 5 分钟
-	ScreenSaverUnlock             string `json:"screenSaverUnlock,omitempty"`             // "" / "shortcut"（快捷键）、"password"（密码）
+	ScreenSaverUnlock             string `json:"screenSaverUnlock,omitempty"`             // 兼容历史配置字段；运行时统一要求设置独立密码解锁
 	ScreenSaverPasswordSalt       string `json:"screenSaverPasswordSalt,omitempty"`       // 16 字节随机盐的 base64
 	ScreenSaverPasswordHash       string `json:"screenSaverPasswordHash,omitempty"`       // Argon2id 哈希的 base64
 	ScreenSaverRemoteUnlockOff    bool   `json:"screenSaverRemoteUnlockOff,omitempty"`    // 默认 false（开启）：手机输系统密码解锁 Mac 后自动保持黑屏遮罩
@@ -233,6 +233,12 @@ func loadUIState(home string) uiState {
 	}
 	if s.RightPanel == panelFiles {
 		s.RightPanel, s.FilesPanel = "", true
+	}
+	// 兼容旧版曾从独立密码切回快捷键解锁时残留的 Salt/Hash：收敛为纯密码模式后清空停用凭据，避免误锁死用户。
+	if s.ScreenSaverUnlock == "shortcut" {
+		s.ScreenSaverUnlock = ""
+		s.ScreenSaverPasswordSalt = ""
+		s.ScreenSaverPasswordHash = ""
 	}
 	// 历史以前也是浮层面板，现在在文件栏里
 	if s.RightPanel == panelHistory {

@@ -1511,7 +1511,7 @@ func (a *app) installMenu() {
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 			{Role: mygo.RoleAppMenu, Submenu: []*mygo.MenuItem{
 				{Label: locales.MenuStartScreenSaver(), Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.windowOwner().startScreenSaver()
+					a.windowOwner().startScreenSaverFromUser()
 				}},
 			}},
 			{Role: mygo.RoleEditMenu},
@@ -1701,7 +1701,7 @@ func (a *app) installMenu() {
 			{Role: mygo.RoleToggleFullScreen},
 			mygo.Separator(),
 			{Label: locales.MenuStartScreenSaver(), Hidden: !a.windowOwner().ssIsDarwin(), Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.update(func() { a.windowOwner().startScreenSaver() })
+				a.update(func() { a.windowOwner().startScreenSaverFromUser() })
 			}},
 			mygo.Separator(),
 			{Role: mygo.RoleFront},

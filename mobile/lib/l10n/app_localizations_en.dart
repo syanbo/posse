@@ -907,6 +907,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskShieldOffConfirmTitle => 'Turn off Privacy Screen?';
 
   @override
+  String get deskShieldPasswordRequired =>
+      'Set a screen saver password on your Mac first.';
+
+  @override
   String get deskShieldTitle => 'Privacy Screen';
 
   @override

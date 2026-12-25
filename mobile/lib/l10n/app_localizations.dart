@@ -1604,6 +1604,12 @@ abstract class AppLocalizations {
   /// **'Turn off Privacy Screen?'**
   String get deskShieldOffConfirmTitle;
 
+  /// Remote Desktop: error message shown when enabling the Mac privacy screen before a local unlock password is set.
+  ///
+  /// In en, this message translates to:
+  /// **'Set a screen saver password on your Mac first.'**
+  String get deskShieldPasswordRequired;
+
   /// Remote Desktop › settings sheet: toggle label for the Mac privacy screen.
   ///
   /// In en, this message translates to:

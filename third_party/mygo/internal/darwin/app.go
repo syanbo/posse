@@ -204,6 +204,7 @@ func (b *Backend) Run() error {
 }
 
 func (b *Backend) Quit() {
+	SetScreenShieldLocalInputMonitor(0, nil)
 	SetScreenShieldNotifySuppressed(false)
 	SetScreenShieldPresentation(false)
 	HideCursorUntilMouseMoves(false)
@@ -404,6 +405,7 @@ func registerAppDelegate() {
 			theBackend.handleQuitEvent(event, reply)
 		}),
 		method("applicationWillTerminate:", func(self id, _ objc.SEL, n id) {
+			SetScreenShieldLocalInputMonitor(0, nil)
 			SetScreenShieldNotifySuppressed(false)
 			SetScreenShieldPresentation(false)
 			HideCursorUntilMouseMoves(false)

@@ -10,13 +10,47 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"posse/internal/desk"
 )
+
+var (
+	testSSPwdOnce sync.Once
+	testSSSalt    string
+	testSSHash    string
+)
+
+func testDefaultScreenSaverCreds(t *testing.T) (string, string) {
+	t.Helper()
+	testSSPwdOnce.Do(func() {
+		var err error
+		testSSSalt, testSSHash, err = hashScreenSaverPassword("pass123")
+		if err != nil {
+			panic(err)
+		}
+	})
+	return testSSSalt, testSSHash
+}
+
+func seedTestScreenSaverPassword(t *testing.T, a *app) {
+	t.Helper()
+	salt, hash := testDefaultScreenSaverCreds(t)
+	a.state.ScreenSaverPasswordSalt = salt
+	a.state.ScreenSaverPasswordHash = hash
+}
+
+func clearTestScreenSaverPassword(a *app) {
+	a.state.ScreenSaverPasswordSalt = ""
+	a.state.ScreenSaverPasswordHash = ""
+	a.state.ScreenSaverUnlock = ""
+}
 
 type fakeShield struct {
 	id                int64
@@ -70,6 +104,8 @@ func newTestScreenSaverApp(t *testing.T, now *time.Time) *app {
 	a.screenSaver.hideCursorFn = func(bool) {}
 	a.screenSaver.focusPanelFn = func() { a.screenSaver.panelFocused = true }
 	a.screenSaver.postMainFn = func(fn func()) { fn() }
+	a.screenSaver.setLocalInputMonitorFn = func(int64, func(bool)) {}
+	seedTestScreenSaverPassword(t, a)
 	a.resetScreenSaverIdle()
 	return a
 }
@@ -99,21 +135,35 @@ func TestScreenSaverPasswordHash(t *testing.T) {
 		t.Fatalf("expected malformed salt to fail")
 	}
 
-	// 损坏凭据（非法 Base64 或非 16/32 字节长度）必须被拒绝并安全回退快捷键模式
+	// 损坏凭据（非法 Base64 或非 16/32 字节长度）必须被拒绝且不得开启无密码屏保
 	now := time.Date(2026, 12, 3, 20, 0, 0, 0, time.Local)
 	a := newTestScreenSaverApp(t, &now)
-	a.state.ScreenSaverUnlock = screenSaverUnlockPassword
 	a.state.ScreenSaverPasswordSalt = base64.StdEncoding.EncodeToString([]byte("short"))
 	a.state.ScreenSaverPasswordHash = base64.StdEncoding.EncodeToString([]byte("short-hash"))
 	if a.screenSaverHasPassword() {
 		t.Fatalf("corrupt salt/hash length must not count as valid password")
 	}
-	if got := a.screenSaverUnlockMode(); got != screenSaverUnlockShortcut {
-		t.Fatalf("unlock mode with corrupt credentials = %q, want shortcut", got)
-	}
 	a.startScreenSaver()
-	if a.screenSaver.unlock != screenSaverUnlockShortcut {
-		t.Fatalf("started screen saver unlock = %q, want shortcut fallback", a.screenSaver.unlock)
+	if a.screenSaverActive() {
+		t.Fatalf("screen saver must not start with corrupt credentials")
+	}
+
+	// P1-2 回归：历史配置曾从独立密码切回快捷键模式（ScreenSaverUnlock=="shortcut" 但残留 Salt/Hash），
+	// 升级后 loadUIState 必须清空停用的旧凭据，且 screenSaverHasPassword 兜底拒绝，防止误锁死用户。
+	legacyHome := t.TempDir()
+	legacyJSON := `{"screenSaverUnlock":"shortcut","screenSaverPasswordSalt":"` + salt1 + `","screenSaverPasswordHash":"` + hash1 + `"}`
+	if err := os.WriteFile(uiStatePath(legacyHome), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	migrated := loadUIState(legacyHome)
+	if migrated.ScreenSaverUnlock != "" || migrated.ScreenSaverPasswordSalt != "" || migrated.ScreenSaverPasswordHash != "" {
+		t.Fatalf("legacy shortcut state should clear stale password creds, got %+v", migrated)
+	}
+	a.state.ScreenSaverUnlock = "shortcut"
+	a.state.ScreenSaverPasswordSalt = salt1
+	a.state.ScreenSaverPasswordHash = hash1
+	if a.screenSaverHasPassword() {
+		t.Fatalf("screenSaverHasPassword must reject legacy shortcut state")
 	}
 }
 
@@ -141,6 +191,19 @@ func TestScreenSaverHotkeyLifecycle(t *testing.T) {
 		t.Fatalf("unexpected hotkey conflict")
 	}
 
+	// 未设密码时，按热键与手动触发均不得开启无密码黑屏，而是展开设密表单
+	clearTestScreenSaverPassword(a)
+	a.handleScreenSaverHotkey()
+	if a.screenSaverActive() {
+		t.Fatalf("hotkey must not start screen saver without password")
+	}
+	if !a.screenSaver.pwdEditing {
+		t.Fatalf("hotkey without password should open password setup form")
+	}
+	a.screenSaver.resetPwdDraft(false)
+	seedTestScreenSaverPassword(t, a)
+	now = now.Add(time.Second)
+
 	// 未开启屏保时正在录制快捷键：忽略全局热键
 	a.keyRec = &keyRecording{id: "screenSaver", idx: 0}
 	a.handleScreenSaverHotkey()
@@ -149,18 +212,14 @@ func TestScreenSaverHotkeyLifecycle(t *testing.T) {
 	}
 
 	// 从菜单手动开启屏保时自动结束录制，不阻断后续解锁
-	a.startScreenSaver()
+	a.startScreenSaverFromUser()
 	if !a.screenSaverActive() {
 		t.Fatalf("expected manual start to activate screen saver")
 	}
 	if a.keyRec != nil {
 		t.Fatalf("expected manual start to clear keyRec")
 	}
-	now = now.Add(time.Second)
-	a.handleScreenSaverHotkey()
-	if a.screenSaverActive() {
-		t.Fatalf("expected hotkey to unlock after clearing keyRec")
-	}
+	a.stopScreenSaver()
 
 	// 存在应用级模态对话框时延后开启，不盖住模态窗
 	a.screenSaver.hasModalFn = func() bool { return true }
@@ -171,7 +230,7 @@ func TestScreenSaverHotkeyLifecycle(t *testing.T) {
 	}
 	a.screenSaver.hasModalFn = func() bool { return false }
 
-	// 正常热键开启 + 300ms 防抖 + 解锁
+	// 正常热键开启 + 300ms 防抖 + 再次按全局快捷键不直接解锁，只拉焦点并续期唤醒
 	presCalls = nil
 	now = now.Add(time.Second)
 	a.handleScreenSaverHotkey()
@@ -182,42 +241,24 @@ func TestScreenSaverHotkeyLifecycle(t *testing.T) {
 		t.Fatalf("expected presentation(true), got %v", presCalls)
 	}
 
+	a.screenSaver.panelFocused = false
 	now = now.Add(150 * time.Millisecond)
 	a.handleScreenSaverHotkey()
-	if !a.screenSaverActive() {
-		t.Fatalf("expected debounce to keep screen saver active")
+	if a.screenSaver.panelFocused {
+		t.Fatalf("expected debounce to ignore second hotkey within 300ms")
 	}
 
 	now = now.Add(250 * time.Millisecond)
 	a.handleScreenSaverHotkey()
-	if a.screenSaverActive() {
-		t.Fatalf("expected shortcut mode hotkey to unlock")
-	}
-	if len(presCalls) != 2 || presCalls[1] {
-		t.Fatalf("expected presentation(false) on stop, got %v", presCalls)
-	}
-
-	// 密码模式下按全局快捷键不解锁，只拉焦点并续期唤醒
-	salt, hash, err := hashScreenSaverPassword("pass42")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.state.ScreenSaverUnlock = screenSaverUnlockPassword
-	a.state.ScreenSaverPasswordSalt = salt
-	a.state.ScreenSaverPasswordHash = hash
-	now = now.Add(time.Second)
-	a.handleScreenSaverHotkey()
-	if !a.screenSaverActive() || a.screenSaver.unlock != screenSaverUnlockPassword {
-		t.Fatalf("expected password mode screen saver active")
-	}
-	a.screenSaver.panelFocused = false
-	now = now.Add(time.Second)
-	a.handleScreenSaverHotkey()
 	if !a.screenSaverActive() {
-		t.Fatalf("password mode must not unlock via shortcut")
+		t.Fatalf("password-only screen saver must not unlock via shortcut")
 	}
 	if !a.screenSaver.panelFocused {
-		t.Fatalf("expected hotkey in password mode to focus panel")
+		t.Fatalf("expected hotkey while active to focus panel")
+	}
+	a.stopScreenSaver()
+	if len(presCalls) != 2 || presCalls[1] {
+		t.Fatalf("expected presentation(false) on stop, got %v", presCalls)
 	}
 
 	// 外部软件占用热键时记为冲突但不崩溃
@@ -252,6 +293,15 @@ func TestScreenSaverIdleAutoStart(t *testing.T) {
 	if a.screenSaverActive() {
 		t.Fatalf("auto=display must not start when awake mode is auto")
 	}
+
+	// 未设置密码时，即使满足空闲与亮屏条件也不得自动开启
+	a.daemon.Awake = &awakeStatus{Mode: "display", Active: true}
+	clearTestScreenSaverPassword(a)
+	a.checkScreenSaverIdle()
+	if a.screenSaverActive() {
+		t.Fatalf("idle auto-start must skip when no password is set")
+	}
+	seedTestScreenSaverPassword(t, a)
 
 	// 手机正在看桌面时跳过自动触发
 	a.daemon.Awake = &awakeStatus{Mode: "display", Active: true}
@@ -401,18 +451,28 @@ func TestScreenSaverPanelUI(t *testing.T) {
 	now := time.Date(2026, 12, 3, 20, 15, 0, 0, time.Local)
 	a := newTestScreenSaverApp(t, &now)
 	a.state.ScreenSaverStyle = screenSaverStyleClock
-	a.handleScreenSaverHotkey()
+	salt, hash, err := hashScreenSaverPassword("open99")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.state.ScreenSaverPasswordSalt = salt
+	a.state.ScreenSaverPasswordHash = hash
+	a.startScreenSaver()
+	a.screenSaver.panelFocused = false
 
 	tt := newTester(a.buildScreenSaverPanel, 480, 240)
 	tt.Frame()
 
-	// 点阵时钟（含秒）、快捷键提示与本地解锁按钮
+	// 点阵时钟（含秒）且具备真焦点守卫，不提供免密解锁按钮
 	clockRect, ok := tt.Find("20:15:00")
 	if !ok {
 		t.Fatalf("expected dot clock label 20:15:00")
 	}
-	if !tt.HasText("⌃⌥⌘L") || !tt.HasText("解锁") {
-		t.Fatalf("expected shortcut hint and local unlock button, got %v", tt.Texts())
+	if tt.HasText("解锁") {
+		t.Fatalf("password-only screen saver must not show shortcut unlock button")
+	}
+	if !strings.Contains(strings.Join(tt.Texts(), " "), "点击屏幕") {
+		t.Fatalf("expected focus guard prompt when unfocused, got %v", tt.Texts())
 	}
 
 	// 静默未唤醒态与唤醒态时钟几何坐标完全一致，无上下抖动
@@ -421,83 +481,50 @@ func TestScreenSaverPanelUI(t *testing.T) {
 	if idleRect, ok := tt.Find("20:15:00"); !ok || idleRect != clockRect {
 		t.Fatalf("clock shifted between awake (%+v) and idle (%+v)", clockRect, idleRect)
 	}
-	a.screenSaver.wakeUntil = now.Add(screenSaverWakeHint)
+	a.screenSaver.wakeUntil = now.Add(screenSaverWakePassword)
 	tt.Frame()
 
-	// 窗口内快捷键同样遵守 300ms 防抖
-	now = now.Add(100 * time.Millisecond)
-	tt.Key(ui.Cmd|ui.Alt|ui.Ctrl, ui.KeyL)
-	tt.Frame()
-	if !a.screenSaverActive() {
-		t.Fatalf("window shortcut inside 300ms debounce must not unlock")
-	}
-
-	// 超过 300ms 后点击本地「解锁」按钮可可靠退出（兜底外部应用截走全局热键）
-	now = now.Add(400 * time.Millisecond)
-	if err := tt.Click("解锁"); err != nil {
-		t.Fatalf("click local unlock button: %v", err)
-	}
-	tt.Frame()
-	if a.screenSaverActive() {
-		t.Fatalf("expected local unlock button to dismiss screen saver")
-	}
-
-	// 清空快捷键后提示并支持 Esc 解锁
-	a.setKeys("screenSaver", nil)
-	now = now.Add(time.Second)
-	a.startScreenSaver()
-	tt.Frame()
-	if !tt.HasText("⎋") {
-		t.Fatalf("expected Esc hint when shortcut cleared, got %v", tt.Texts())
-	}
-	now = now.Add(time.Second)
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if a.screenSaverActive() {
-		t.Fatalf("expected Esc to unlock when shortcut cleared")
-	}
-
-	// 密码模式：不显示本地解锁按钮，且具备真焦点守卫；切换焦点、打字、报错与跨整分钟均不抖动
-	salt, hash, err := hashScreenSaverPassword("open99")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.state.ScreenSaverUnlock = screenSaverUnlockPassword
-	a.state.ScreenSaverPasswordSalt = salt
-	a.state.ScreenSaverPasswordHash = hash
-	now = now.Add(time.Second)
-	a.startScreenSaver()
-	a.screenSaver.panelFocused = false
-	tt.Frame()
-	if tt.HasText("解锁") {
-		t.Fatalf("password mode must not show local unlock button")
-	}
-	if !strings.Contains(strings.Join(tt.Texts(), " "), "点击屏幕") {
-		t.Fatalf("expected focus guard prompt when unfocused, got %v", tt.Texts())
-	}
-	if unfocusedRect, ok := tt.Find("20:15:03"); !ok || unfocusedRect != clockRect {
-		t.Fatalf("clock shifted in unfocused password guard: got %+v want %+v", unfocusedRect, clockRect)
-	}
-
-	// 拿到真焦点后显示密码框：输错提示，点右侧提交按钮或回车输对解锁；全过程时钟与防烧屏偏移零抖动
+	// 拿到真焦点后显示密码框：按 Esc 主动收起密码框回纯黑，不退出屏保
 	a.screenSaver.panelFocused = true
 	a.screenSaver.focusInput = true
 	a.markDirty()
 	tt.Frame()
-	if focusedRect, ok := tt.Find("20:15:03"); !ok || focusedRect != clockRect {
+	if focusedRect, ok := tt.Find("20:15:00"); !ok || focusedRect != clockRect {
 		t.Fatalf("clock shifted when password input focused: got %+v want %+v", focusedRect, clockRect)
 	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !a.screenSaverActive() {
+		t.Fatalf("Esc must dismiss password prompt without unlocking screen saver")
+	}
+	if !a.screenSaver.wakeUntil.IsZero() {
+		t.Fatalf("Esc should clear wakeUntil")
+	}
+
+	// 建议-2 回归：非穿透屏保静默期敲普通按键（如空格）可直接唤醒密码框
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if a.screenSaver.wakeUntil.IsZero() || !a.screenSaver.panelFocused {
+		t.Fatalf("pressing an ordinary key while hidden should wake password prompt, wakeUntil=%v focused=%v", a.screenSaver.wakeUntil, a.screenSaver.panelFocused)
+	}
+
+	// 重新唤醒输入密码：输错提示，点右侧提交按钮或回车输对解锁；全过程时钟与防烧屏偏移零抖动
+	a.wakeScreenSaver(true)
+	a.screenSaver.panelFocused = true
+	a.screenSaver.focusInput = true
+	a.markDirty()
+	tt.Frame()
 	driftBefore := a.screenSaver.clockDriftStep
 	tt.Type("bad")
 	tt.Frame()
-	if typingRect, ok := tt.Find("20:15:03"); !ok || typingRect != clockRect {
+	if typingRect, ok := tt.Find("20:15:00"); !ok || typingRect != clockRect {
 		t.Fatalf("clock shifted while typing password: got %+v want %+v", typingRect, clockRect)
 	}
 	// 输入密码期间跳秒、跨整分钟只更新时刻数字，不触发防烧屏窗口偏移且时钟几何零抖动
 	now = now.Add(time.Second)
 	a.screenSaver.wakeUntil = now.Add(screenSaverWakePassword)
 	tt.Advance(time.Second)
-	if nextSecRect, ok := tt.Find("20:15:04"); !ok || nextSecRect != clockRect {
+	if nextSecRect, ok := tt.Find("20:15:01"); !ok || nextSecRect != clockRect {
 		t.Fatalf("clock shifted on second tick during password entry: got %+v want %+v", nextSecRect, clockRect)
 	}
 	now = now.Add(time.Minute)
@@ -506,7 +533,7 @@ func TestScreenSaverPanelUI(t *testing.T) {
 	if a.screenSaver.clockDriftStep != driftBefore {
 		t.Fatalf("clock drifted during active password entry: %d -> %d", driftBefore, a.screenSaver.clockDriftStep)
 	}
-	if nextMinRect, ok := tt.Find("20:16:04"); !ok || nextMinRect != clockRect {
+	if nextMinRect, ok := tt.Find("20:16:01"); !ok || nextMinRect != clockRect {
 		t.Fatalf("clock shifted on minute rollover during password entry: got %+v want %+v", nextMinRect, clockRect)
 	}
 	tt.Key(0, ui.KeyEnter)
@@ -514,7 +541,7 @@ func TestScreenSaverPanelUI(t *testing.T) {
 	if !a.screenSaverActive() || !tt.HasText("密码不正确") {
 		t.Fatalf("expected wrong password error, active=%v texts=%v", a.screenSaverActive(), tt.Texts())
 	}
-	if errRect, ok := tt.Find("20:16:04"); !ok || errRect != clockRect {
+	if errRect, ok := tt.Find("20:16:01"); !ok || errRect != clockRect {
 		t.Fatalf("clock shifted on wrong password error: got %+v want %+v", errRect, clockRect)
 	}
 
@@ -532,6 +559,7 @@ func TestScreenSaverPanelUI(t *testing.T) {
 func TestScreenSaverSettingsUI(t *testing.T) {
 	now := time.Date(2026, 12, 3, 20, 0, 0, 0, time.Local)
 	a := newTestScreenSaverApp(t, &now)
+	clearTestScreenSaverPassword(a)
 
 	a.openSettingsRoute(settingsRouteNotify)
 	tt := newTester(func() {
@@ -548,15 +576,15 @@ func TestScreenSaverSettingsUI(t *testing.T) {
 		t.Fatalf("unexpected remote unlock defaults: shield=%v relock=%v", a.screenSaverRemoteUnlock(), a.screenSaverRelockOnDisconnect())
 	}
 
-	// 滚到「本机解锁方式」区域，切到独立密码模式时未设密码：展开设密表单，但不直接落盘为 password 模式
+	// 滚到「解锁密码」区域：未设密码时展示「设置密码」按钮，点击展开设密表单
 	tt.Scroll(ui.Point{X: 560, Y: 400}, 0, 320)
 	tt.Frame()
-	if err := tt.Click("独立密码"); err != nil {
-		t.Fatalf("click password unlock: %v", err)
+	if err := tt.Click("设置密码"); err != nil {
+		t.Fatalf("click set password: %v", err)
 	}
 	tt.Frame()
-	if !a.screenSaver.pwdEditing || a.state.ScreenSaverUnlock == screenSaverUnlockPassword {
-		t.Fatalf("expected inline password form without switching unlock mode yet")
+	if !a.screenSaver.pwdEditing || a.screenSaverHasPassword() {
+		t.Fatalf("expected inline password form without saved password yet")
 	}
 	tt.Scroll(ui.Point{X: 560, Y: 400}, 0, 260)
 	tt.Frame()
@@ -576,26 +604,26 @@ func TestScreenSaverSettingsUI(t *testing.T) {
 	tt.Scroll(ui.Point{X: 560, Y: 400}, 0, 120)
 	tt.Frame()
 
-	// 一致时保存盐+哈希并切为密码模式
+	// 一致时保存盐+哈希
 	a.screenSaver.pwdConfirm = "abc123"
 	if err := tt.Click("保存"); err != nil {
 		t.Fatalf("click save: %v", err)
 	}
 	tt.Frame()
-	if a.state.ScreenSaverUnlock != screenSaverUnlockPassword || !a.screenSaverHasPassword() {
-		t.Fatalf("expected password mode saved with hash")
+	if !a.screenSaverHasPassword() {
+		t.Fatalf("expected password saved with hash")
 	}
 	if a.screenSaver.pwdDraft != "" || a.screenSaver.pwdConfirm != "" {
 		t.Fatalf("expected draft fields cleared after save")
 	}
 
-	// 清除密码回退快捷键模式
+	// 清除密码后变为未设密码态
 	if err := tt.Click("清除密码"); err != nil {
 		t.Fatalf("click clear password: %v", err)
 	}
 	tt.Frame()
-	if a.state.ScreenSaverUnlock != screenSaverUnlockShortcut || a.screenSaverHasPassword() {
-		t.Fatalf("expected clearing password to revert to shortcut unlock")
+	if a.screenSaverHasPassword() {
+		t.Fatalf("expected clearing password to remove stored hash")
 	}
 }
 
@@ -626,7 +654,6 @@ func TestPreviewScreenSaver(t *testing.T) {
 	}
 	a.state.ScreenSaverStyle = screenSaverStyleClock
 	a.state.ScreenSaverAuto = screenSaverAutoDisplay
-	a.state.ScreenSaverUnlock = screenSaverUnlockPassword
 	a.state.ScreenSaverPasswordSalt = salt
 	a.state.ScreenSaverPasswordHash = hash
 
@@ -656,13 +683,8 @@ func TestPreviewScreenSaver(t *testing.T) {
 	tt1.Frame()
 	saveTestPNG(t, filepath.Join(dir, "screensaver-panel-black.png"), tt1)
 
-	// 5. 屏保浮窗（快捷键解锁态）
+	// 5. 屏保浮窗（点阵时钟秒变化中段过渡态：35 -> 36，140ms）
 	a.screenSaver.style = screenSaverStyleClock
-	a.screenSaver.unlock = screenSaverUnlockShortcut
-	tt1.Frame()
-	saveTestPNG(t, filepath.Join(dir, "screensaver-panel-shortcut.png"), tt1)
-
-	// 6. 屏保浮窗（点阵时钟秒变化中段过渡态：35 -> 36，140ms）
 	now = now.Add(time.Second)
 	tt1.Frame()
 	now = now.Add(dotClockMorphDuration / 2)
@@ -785,13 +807,12 @@ func TestScreenSaverDeskPassthrough(t *testing.T) {
 		t.Fatalf("stop should clear notify suppression, got %v", notifyCalls)
 	}
 
-	// 4. 手机已在看桌面时手动开启屏保（密码模式）：冻结凭据、按全局快捷键临时恢复遮罩拦截并唤出密码框，
+	// 4. 手机已在看桌面时手动开启屏保：冻结凭据、支持实体键鼠/热键临时恢复遮罩拦截并唤出密码框，
 	// 20 秒后由定时 tick 不依赖重绘自动回落穿透态
 	salt, hash, err := hashScreenSaverPassword("pass123")
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.state.ScreenSaverUnlock = screenSaverUnlockPassword
 	a.state.ScreenSaverPasswordSalt = salt
 	a.state.ScreenSaverPasswordHash = hash
 	a.daemon.DeskViewer = "iPhone 16 Pro"
@@ -1170,7 +1191,6 @@ func TestScreenSaverPassthroughAuxWindowsAndMenu(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.screenSaver.unlock = screenSaverUnlockPassword
 	a.screenSaver.salt = salt
 	a.screenSaver.hash = hash
 	now = now.Add(time.Second)
@@ -1237,7 +1257,6 @@ func TestScreenSaverPassthroughAuxWindowsAndMenu(t *testing.T) {
 	}
 
 	// 8. P1 回归：穿透期间由 buildScreenSaverPanel 帧渲染抢先命中超时，必须同样恢复菜单与挂起辅助窗口
-	a.screenSaver.unlock = screenSaverUnlockPassword
 	a.screenSaver.salt = salt
 	a.screenSaver.hash = hash
 	now = now.Add(time.Second)
@@ -1437,5 +1456,92 @@ func TestScreenSaverRemoteShieldEvents(t *testing.T) {
 	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "", Seq: 10})
 	if lockCalls != 1 {
 		t.Fatalf("disconnect after mid-session shield_off must still relock system, lockCalls=%d", lockCalls)
+	}
+
+	// 未设密码时收到 shield_on 必须拒绝并回传 password_required 原因码
+	a.state.ScreenSaverRelockOnDisconnect = false
+	clearTestScreenSaverPassword(a)
+	var lastAckSeq uint64
+	var lastAckReason string
+	a.screenSaver.syncExcludeAckFn = func(ids []uint32, ackSeq uint64, ackReason string) error {
+		lastAckSeq = ackSeq
+		lastAckReason = ackReason
+		return nil
+	}
+	a.onDeskLocalEvent(deskLocalEvent{Event: "shield_on", Viewer: "iPhone", Seq: 11})
+	if a.screenSaverActive() {
+		t.Fatalf("shield_on without password must not activate screensaver")
+	}
+	if lastAckSeq != 11 || lastAckReason != "password_required" {
+		t.Fatalf("shield_on without password ack = (seq=%d, reason=%q), want (11, password_required)", lastAckSeq, lastAckReason)
+	}
+
+	// P2-1 回归：Daemon 失联/重连 snapshot 后清零旧 excludeDeskSeq 与 excludeAckReason，不把旧进程的 password_required 带入新 Daemon
+	a.onScreenSaverDaemonLost()
+	a.onDeskLocalEvent(deskLocalEvent{Event: "snapshot", Viewer: "", Seq: 1})
+	if lastAckSeq != 0 || lastAckReason != "" {
+		t.Fatalf("snapshot after daemon reconnect must reset stale ack, got (seq=%d, reason=%q)", lastAckSeq, lastAckReason)
+	}
+}
+
+// 手机连着开启屏幕保护进入穿透态后，电脑端自动挂载实体键鼠监听（带 desk.RemoteInputUserData 过滤远程注入）；
+// 本机实体操作立即将密码框唤出到指针所在屏幕，Esc 或 20 秒超时自动退回穿透态并重新挂载监听，输入正确密码可解除保护。
+func TestScreenSaverPassthroughLocalInputWake(t *testing.T) {
+	now := time.Date(2026, 12, 25, 19, 0, 0, 0, time.Local)
+	a := newTestScreenSaverApp(t, &now)
+
+	var monitorTag int64
+	var monitorCB func(bool)
+	monitorCalls := 0
+	a.screenSaver.setLocalInputMonitorFn = func(ignoreUserData int64, fn func(bool)) {
+		monitorCalls++
+		monitorTag = ignoreUserData
+		monitorCB = fn
+	}
+
+	// 手机端远程开启屏幕保护 -> 直接进入穿透态并挂载实体输入监听
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "iPhone 16 Pro", Seq: 1})
+	a.onDeskLocalEvent(deskLocalEvent{Event: "shield_on", Viewer: "iPhone 16 Pro", Seq: 2})
+	if !a.screenSaverActive() || !a.screenSaver.passthrough || a.screenSaver.localUnlocking {
+		t.Fatalf("expected active passthrough screensaver after mobile shield_on")
+	}
+	if monitorCB == nil || monitorTag != desk.RemoteInputUserData {
+		t.Fatalf("expected local input monitor registered with RemoteInputUserData (%#x), got tag=%#x cb=%v", desk.RemoteInputUserData, monitorTag, monitorCB != nil)
+	}
+
+	// 回到电脑端在副屏（ID=2，X=-1920..0）上动鼠标 -> 立刻切入本地解锁并把密码框移到副屏，同时卸载穿透监听
+	a.screenSaver.cursorFn = func() mygo.Point { return mygo.Point{X: -400, Y: 300} }
+	monitorCB(false)
+	if !a.screenSaver.localUnlocking {
+		t.Fatalf("physical input during passthrough must enter localUnlocking")
+	}
+	if a.screenSaver.panelDisplayID != 2 {
+		t.Fatalf("panelDisplayID = %d, want 2 (display under physical cursor)", a.screenSaver.panelDisplayID)
+	}
+	if !a.screenSaver.panelFocused || !a.screenSaver.focusInput {
+		t.Fatalf("expected password prompt focused on local input wake")
+	}
+	if monitorCB != nil {
+		t.Fatalf("local input monitor should be paused while localUnlocking is active")
+	}
+
+	// 按 Esc 立即收起密码框回纯黑穿透态，并重新挂载实体输入监听
+	a.dismissScreenSaverWake()
+	if a.screenSaver.localUnlocking || !a.screenSaver.passthrough || !a.screenSaverActive() {
+		t.Fatalf("Esc during passthrough localUnlocking should return to passthrough")
+	}
+	if monitorCB == nil || monitorTag != desk.RemoteInputUserData {
+		t.Fatalf("expected local input monitor re-armed after Esc dismiss")
+	}
+
+	// 再次物理点击唤出密码框并输入正确密码解锁 -> 卸载实体输入监听并退出屏保
+	monitorCB(true)
+	a.screenSaver.input = "pass123"
+	a.submitScreenSaverPassword(appL())
+	if a.screenSaverActive() {
+		t.Fatalf("expected correct password to unlock screen saver")
+	}
+	if monitorCB != nil {
+		t.Fatalf("local input monitor must be cleared after screen saver stops")
 	}
 }

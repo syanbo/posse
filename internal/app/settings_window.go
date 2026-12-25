@@ -498,7 +498,7 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 		{settingsRouteNotify, "awake", m.SettingsAwakeTitle(), m.AwakeRunningTip(),
 			kw(en.SettingsAwakeTitle(), zh.SettingsAwakeTitle(), "sleep display coffee")},
 		{settingsRouteNotify, "screensaver", m.ScreenSaverTitle(), m.ScreenSaverNote(),
-			kw(en.ScreenSaverTitle(), zh.ScreenSaverTitle(), en.ScreenSaverRemoteUnlock(), zh.ScreenSaverRemoteUnlock(), en.ScreenSaverRelockOnDisconnect(), zh.ScreenSaverRelockOnDisconnect(), en.ScreenSaverUnlock(), zh.ScreenSaverUnlock(), en.ScreenSaverUnlockPassword(), zh.ScreenSaverUnlockPassword())},
+			kw(en.ScreenSaverTitle(), zh.ScreenSaverTitle(), en.ScreenSaverRemoteUnlock(), zh.ScreenSaverRemoteUnlock(), en.ScreenSaverRelockOnDisconnect(), zh.ScreenSaverRelockOnDisconnect(), en.ScreenSaverUnlockPassword(), zh.ScreenSaverUnlockPassword())},
 	}
 }
 

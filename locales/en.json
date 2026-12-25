@@ -12153,7 +12153,7 @@
   "@keysScreenSaverLabel": {
     "description": "Shortcuts list: action name for toggling the full-screen privacy screen saver."
   },
-  "keysScreenSaverNote": "Global shortcut; press again to unlock in shortcut mode.",
+  "keysScreenSaverNote": "Global shortcut; starts the privacy screen or focuses the password prompt.",
   "@keysScreenSaverNote": {
     "description": "Shortcuts list: tooltip explaining the privacy screen saver global shortcut."
   },
@@ -12165,7 +12165,7 @@
   "@screenSaverTitle": {
     "description": "Settings › Keep Awake: section title for the full-screen privacy screen saver."
   },
-  "screenSaverNote": "Does not replace system lock; requires the Posse window to stay open.",
+  "screenSaverNote": "Does not replace system lock; requires an unlock password and the Posse window open.",
   "@screenSaverNote": {
     "description": "Settings › Keep Awake: helper note explaining privacy screen saver scope and limits."
   },
@@ -12238,34 +12238,25 @@
       }
     }
   },
-  "screenSaverUnlock": "Local Unlock",
-  "@screenSaverUnlock": {
-    "description": "Settings label for choosing how to unlock the privacy screen saver at this Mac."
-  },
   "screenSaverUnlockNote": "For unlocking at the Mac only; phones always bypass it.",
   "@screenSaverUnlockNote": {
     "description": "Settings helper text clarifying that screen saver unlock applies only locally at the Mac and not to phone remote desktop."
   },
-  "screenSaverUnlockShortcut": "Shortcut",
-  "@screenSaverUnlockShortcut": {
-    "description": "Screen saver unlock mode option: keyboard shortcut."
-  },
-  "screenSaverUnlockPassword": "Separate Password",
+  "screenSaverUnlockPassword": "Unlock Password",
   "@screenSaverUnlockPassword": {
-    "description": "Screen saver unlock mode option: local password separate from macOS login password."
+    "description": "Settings row label for the local password required to unlock the privacy screen saver."
+  },
+  "screenSaverPasswordRequiredNote": "Set a password before enabling the privacy screen; phones always bypass it.",
+  "@screenSaverPasswordRequiredNote": {
+    "description": "Settings helper text shown when no screen saver password is set yet."
+  },
+  "screenSaverPasswordSet": "Set Password",
+  "@screenSaverPasswordSet": {
+    "description": "Button label to configure the screen saver unlock password."
   },
   "screenSaverShortcutLabel": "Global Shortcut",
   "@screenSaverShortcutLabel": {
     "description": "Settings row label for the global shortcut that toggles or wakes the privacy screen saver."
-  },
-  "screenSaverShortcutHint": "Current: {keys}",
-  "@screenSaverShortcutHint": {
-    "description": "Settings helper text displaying the current global shortcut in shortcut unlock mode.",
-    "placeholders": {
-      "keys": {
-        "type": "String"
-      }
-    }
   },
   "screenSaverShortcutPasswordHint": "Current: {keys} (start shield or focus the local password prompt)",
   "@screenSaverShortcutPasswordHint": {
@@ -12276,7 +12267,7 @@
       }
     }
   },
-  "screenSaverShortcutUnset": "No global shortcut set (press Esc to unlock locally in Shortcut mode).",
+  "screenSaverShortcutUnset": "No global shortcut set (move the mouse or click the screen to enter password).",
   "@screenSaverShortcutUnset": {
     "description": "Settings helper text shown when the user cleared the screen saver shortcut."
   },
@@ -12320,15 +12311,6 @@
   "screenSaverPasswordHashFailed": "Failed to save password.",
   "@screenSaverPasswordHashFailed": {
     "description": "Error shown when generating salt or hashing the screen saver password fails."
-  },
-  "screenSaverUnlockHint": "Press {keys} to unlock",
-  "@screenSaverUnlockHint": {
-    "description": "Subtle prompt shown on the screen saver overlay in shortcut unlock mode.",
-    "placeholders": {
-      "keys": {
-        "type": "String"
-      }
-    }
   },
   "screenSaverUnlockClickHint": "Click screen or press {keys} to enter password",
   "@screenSaverUnlockClickHint": {

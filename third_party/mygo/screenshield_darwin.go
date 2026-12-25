@@ -21,6 +21,15 @@ func SetScreenShieldNotifySuppressed(suppress bool) {
 	onMain(func() { darwin.SetScreenShieldNotifySuppressed(suppress) })
 }
 
+// SetScreenShieldLocalInputMonitor 在穿透态隐私屏保期间监听本机实体键鼠输入，
+// 过滤带有 ignoreUserData 标记的远程注入事件；传 fn == nil 停止监听。
+func SetScreenShieldLocalInputMonitor(ignoreUserData int64, fn func(clicked bool)) {
+	if !App.IsReady() {
+		return
+	}
+	onMain(func() { darwin.SetScreenShieldLocalInputMonitor(ignoreUserData, fn) })
+}
+
 // HideCursorUntilMouseMoves 调用 NSCursor setHiddenUntilMouseMoves:，
 // 在屏保静止时隐藏系统鼠标指针，物理鼠标移动后由系统自动恢复。
 func HideCursorUntilMouseMoves(hide bool) {

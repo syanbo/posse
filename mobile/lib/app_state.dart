@@ -81,6 +81,7 @@ String friendlyError(Object error, AppLocalizations l) {
       'file_too_large' => l.errorFileTooLarge,
       'not_a_file' => l.errorNotAFile,
       'invalid_relative_path' => l.errorOutsideWorkspace,
+      'password_required' => l.deskShieldPasswordRequired,
       _ => error.message,
     };
   }

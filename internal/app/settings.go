@@ -291,7 +291,7 @@ func (a *app) screenSaverSection() {
 	m := L()
 	settingsSection(m.ScreenSaverTitle(), m.ScreenSaverNote(), func() {
 		pressable(compactButton(m.ScreenSaverStartNow()).Key("ss-start-now")).OnClick(func() {
-			owner.startScreenSaver()
+			owner.startScreenSaverFromUser()
 		})
 	}, func() {
 		owner.screenSaverControls()

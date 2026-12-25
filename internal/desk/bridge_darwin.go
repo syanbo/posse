@@ -141,31 +141,32 @@ type macAPI struct {
 	keyMatrix709                                                                         uintptr
 	keyPrimaries, keyTransfer, keyYCbCr, primaries709, transfer709, matrix709            uintptr
 
-	displayBounds func(uint32) cgRect
-	cgMouse       func(uintptr, uint32, cgPoint, uint32) uintptr
-	cgScroll      func(uintptr, uint32, uint32, int32, int32, int32) uintptr
-	cgKey         func(uintptr, uint16, bool) uintptr
-	cgSetInt      func(uintptr, uint32, int64)
-	cgGetInt      func(uintptr, uint32) int64
-	cgSetDouble   func(uintptr, uint32, float64)
-	cgSetType     func(uintptr, uint32)
-	cgSetLoc      func(uintptr, cgPoint)
-	cgSetFlags    func(uintptr, uint64)
-	cgUnicode     func(uintptr, uintptr, *uint16)
-	cgPost        func(uint32, uintptr)
-	cgPostPid     func(int32, uintptr)
-	cgGetLoc      func(uintptr) cgPoint
-	cgCreate      func(uintptr) uintptr
-	cgSource      func(int32) uintptr
-	axTrusted     func() bool
-	axTrustedOpts func(uintptr) bool
-	axPromptKey   uintptr
-	ucTranslate   func(uintptr, uint16, uint16, uint32, uint32, uint32, *uint32, uintptr, *uintptr, *uint16) int32
-	cfDataPtr     func(uintptr) unsafe.Pointer
-	tisASCII      func() uintptr
-	tisProp       func(uintptr, uintptr) uintptr
-	tisLayoutKey  uintptr
-	lmKbdType     func() uint8
+	displayBounds       func(uint32) cgRect
+	cgMouse             func(uintptr, uint32, cgPoint, uint32) uintptr
+	cgScroll            func(uintptr, uint32, uint32, int32, int32, int32) uintptr
+	cgKey               func(uintptr, uint16, bool) uintptr
+	cgSetInt            func(uintptr, uint32, int64)
+	cgGetInt            func(uintptr, uint32) int64
+	cgSetDouble         func(uintptr, uint32, float64)
+	cgSetType           func(uintptr, uint32)
+	cgSetLoc            func(uintptr, cgPoint)
+	cgSetFlags          func(uintptr, uint64)
+	cgUnicode           func(uintptr, uintptr, *uint16)
+	cgPost              func(uint32, uintptr)
+	cgPostPid           func(int32, uintptr)
+	cgGetLoc            func(uintptr) cgPoint
+	cgCreate            func(uintptr) uintptr
+	cgSource            func(int32) uintptr
+	cgSourceSetUserData func(uintptr, int64)
+	axTrusted           func() bool
+	axTrustedOpts       func(uintptr) bool
+	axPromptKey         uintptr
+	ucTranslate         func(uintptr, uint16, uint16, uint32, uint32, uint32, *uint32, uintptr, *uintptr, *uint16) int32
+	cfDataPtr           func(uintptr) unsafe.Pointer
+	tisASCII            func() uintptr
+	tisProp             func(uintptr, uintptr) uintptr
+	tisLayoutKey        uintptr
+	lmKbdType           func() uint8
 	// pmUserActive 是 IOPMAssertionDeclareUserActivity：屏幕熄了时点亮它
 	pmUserActive func(uintptr, uint32, *uint32) int32
 
@@ -431,6 +432,7 @@ func (m *macAPI) loadInput() {
 	m.cgGetLoc = softFn[func(uintptr) cgPoint](cg, "CGEventGetLocation")
 	m.cgCreate = softFn[func(uintptr) uintptr](cg, "CGEventCreate")
 	m.cgSource = softFn[func(int32) uintptr](cg, "CGEventSourceCreate")
+	m.cgSourceSetUserData = softFn[func(uintptr, int64)](cg, "CGEventSourceSetUserData")
 	m.cgWindowList = softFn[func(uint32, uint32) uintptr](cg, "CGWindowListCopyWindowInfo")
 
 	hi := softDl("/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices")

@@ -876,6 +876,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskShieldOffConfirmTitle => '关闭屏幕保护？';
 
   @override
+  String get deskShieldPasswordRequired => '请先在电脑端设置隐私屏保密码';
+
+  @override
   String get deskShieldTitle => '屏幕保护';
 
   @override

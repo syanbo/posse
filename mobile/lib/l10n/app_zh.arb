@@ -251,6 +251,7 @@
   "deskShieldOffConfirmAction": "关闭保护",
   "deskShieldOffConfirmBody": "关闭后，电脑实体屏幕会立刻恢复显示当前桌面内容。",
   "deskShieldOffConfirmTitle": "关闭屏幕保护？",
+  "deskShieldPasswordRequired": "请先在电脑端设置隐私屏保密码",
   "deskShieldTitle": "屏幕保护",
   "deskShortcuts": "快捷键",
   "deskShortcutAppWindows": "窗口",

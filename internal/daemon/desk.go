@@ -101,6 +101,7 @@ type deskState struct {
 	excludeSeq         uint64
 	excludeAppliedSeq  uint64        // 最近一次已写入 control 管道（或空闲落盘）的 excludeSeq
 	excludeAckSeq      uint64        // 本机 GUI 已消费并回执的最新 deskLocalEvent.Seq，供拒绝切换时立即唤醒
+	excludeAckReason   string        // 最近一次拒绝切换的原因码（如 password_required）
 	excludeNotify      chan struct{} // 每次非空 excludeWindows 落管道后关闭重建，唤醒等待预垫遮罩的锁屏解锁
 	shieldNotify       chan struct{} // 每次 excludeWindows 落管道或 ackSeq 推进后关闭重建，唤醒远程开关等待
 	excludeWriteMu     sync.Mutex    // 串行按序向 control 下发最新排除列表，防并发倒序
@@ -929,14 +930,20 @@ func (d *Daemon) deskExcludeWindows() []uint32 {
 
 // deskUpdateExcludeWindows 更新需排除的窗口 ID；若正在看桌面，串行按最新版本（含会话私有排除窗）向控制管道热更新。
 func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
-	d.deskUpdateExcludeWindowsAck(ids, 0)
+	d.deskUpdateExcludeWindowsAck(ids, 0, "")
 }
 
-func (d *Daemon) deskUpdateExcludeWindowsAck(ids []uint32, ackSeq uint64) {
+func (d *Daemon) deskUpdateExcludeWindowsAck(ids []uint32, ackSeq uint64, ackReason string) {
 	norm := desk.NormalizeWindowIDs(ids)
 	d.desk.mu.Lock()
-	if ackSeq > d.desk.excludeAckSeq {
-		d.desk.excludeAckSeq = ackSeq
+	// 仅采纳属于当前 Daemon 序号范围内的回执，丢弃跨进程重启残留的越界旧 ackSeq。
+	if ackSeq > 0 && ackSeq <= d.desk.seq {
+		if ackSeq > d.desk.excludeAckSeq {
+			d.desk.excludeAckSeq = ackSeq
+			d.desk.excludeAckReason = ackReason
+		} else if ackSeq == d.desk.excludeAckSeq && ackReason != "" {
+			d.desk.excludeAckReason = ackReason
+		}
 	}
 	if slices.Equal(d.desk.excludeWindows, norm) && d.desk.excludeAppliedSeq == d.desk.excludeSeq {
 		if d.desk.shieldNotify != nil {
@@ -1051,7 +1058,11 @@ func (d *Daemon) deskSetShield(ctx, runCtx context.Context, on bool) (bool, erro
 				return now, nil
 			}
 			if applied && d.desk.excludeAckSeq >= seq {
+				reason := d.desk.excludeAckReason
 				d.desk.mu.Unlock()
+				if reason == "password_required" {
+					return now, mobile.DeskError("password_required", "set a screen saver password on your Mac first")
+				}
 				return now, mobile.DeskError("unavailable", "desktop privacy shield cannot be changed right now")
 			}
 			if d.desk.shieldNotify == nil {
@@ -1103,8 +1114,9 @@ func (d *Daemon) deskSetExcludeWindows(ctx context.Context, raw json.RawMessage)
 		return nil, err
 	}
 	var p struct {
-		Windows []uint32 `json:"windows"`
-		AckSeq  uint64   `json:"ackSeq"`
+		Windows   []uint32 `json:"windows"`
+		AckSeq    uint64   `json:"ackSeq"`
+		AckReason string   `json:"ackReason"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
@@ -1113,7 +1125,7 @@ func (d *Daemon) deskSetExcludeWindows(ctx context.Context, raw json.RawMessage)
 	if len(norm) > desk.MaxExcludeWindows {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "too many excluded windows (max %d)", desk.MaxExcludeWindows)
 	}
-	d.deskUpdateExcludeWindowsAck(norm, p.AckSeq)
+	d.deskUpdateExcludeWindowsAck(norm, p.AckSeq, p.AckReason)
 	return map[string]bool{"ok": true}, nil
 }
 
