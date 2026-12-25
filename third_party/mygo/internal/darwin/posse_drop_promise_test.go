@@ -595,21 +595,36 @@ func TestPosseDropPromisesEndToEndAppKit(t *testing.T) {
 
 			s := &surface{w: &window{h: h}}
 			d := &platform.DataDragEvent{
-				Offer:    transfer.Offer{Formats: []transfer.Format{transfer.FileList}, Operations: transfer.Copy},
-				Formats:  []transfer.Format{transfer.FileList},
-				HasFiles: true,
+				Offer:     transfer.Offer{Formats: []transfer.Format{transfer.FileList}, Operations: transfer.Copy},
+				Operation: transfer.Copy,
+				Formats:   []transfer.Format{transfer.FileList},
+				HasFiles:  true,
 			}
 			if !s.dropPromises(pb, items, make([][]transfer.Representation, len(items)), 123, 456, platform.ModShift, d) {
 				t.Fatal("dropPromises returned false for real NSFilePromiseProvider pasteboard")
+			}
+
+			// P1-2：挂起异步任务返回前必须先发 DataDragLeave 停掉 16ms 边缘自动滚动与悬停蒙层。
+			initial := h.snapshot()
+			if len(initial) == 0 || initial[0].Kind != platform.DataDragLeave {
+				t.Fatalf("expected immediate DataDragLeave before async completion, got %+v", initial)
+			}
+			if initial[0].Drag == d {
+				t.Fatal("DataDragLeave must pass a shallow copy of DataDragEvent to avoid mutating d")
+			}
+			if d.Operation != transfer.Copy {
+				t.Fatalf("d.Operation mutated to %v, want Copy", d.Operation)
 			}
 
 			go func() {
 				deadline := time.Now().Add(5 * time.Second)
 				for time.Now().Before(deadline) {
 					evs := h.snapshot()
-					if len(evs) > 0 {
-						postDone.Do(func() { doneCh <- evs[0] })
-						return
+					for _, e := range evs {
+						if e.Kind == platform.DataDrop {
+							postDone.Do(func() { doneCh <- e })
+							return
+						}
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
@@ -739,13 +754,13 @@ func TestPosseDropPromisesEndToEndAppKit(t *testing.T) {
 		var evs []platform.SurfaceEvent
 		for time.Now().Before(deadline) {
 			evs = h.snapshot()
-			if len(evs) > 0 {
+			if len(evs) >= 2 {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		if len(evs) != 1 || evs[0].Kind != platform.DataDragLeave {
-			t.Fatalf("events = %+v, want single DataDragLeave", evs)
+		if len(evs) != 2 || evs[0].Kind != platform.DataDragLeave || evs[1].Kind != platform.DataDragLeave {
+			t.Fatalf("events = %+v, want [DataDragLeave, DataDragLeave]", evs)
 		}
 		if createdDir == "" {
 			t.Fatal("expected createdDir recorded")
@@ -754,4 +769,659 @@ func TestPosseDropPromisesEndToEndAppKit(t *testing.T) {
 			t.Fatalf("expected failed promise dir %s cleaned up, stat err=%v", createdDir, err)
 		}
 	})
+
+	t.Run("public_url_with_promise_dedups_urilist_without_panic", func(t *testing.T) {
+		origHook := receivePromisedFilesHook
+		t.Cleanup(func() { receivePromisedFilesHook = origHook })
+
+		receivePromisedFilesHook = func(r, dest, opts, queue id, reader objc.Block) int {
+			destDir := promiseURLToPath(dest)
+			blk := blockCopy(uintptr(reader))
+			go func() {
+				defer blockRelease(blk)
+				written := filepath.Join(destDir, "photo.png")
+				_ = os.WriteFile(written, []byte("from-promise"), 0o600)
+				withPool(func() {
+					callBlock(blk, uintptr(fileURL(written)), 0)
+				})
+			}()
+			return 1
+		}
+
+		h := &stubPromiseWindowHandler{}
+		var (
+			pb       id
+			delegate id
+			provider id
+			srcQueue id
+		)
+		withPool(func() {
+			srcQueue = send(send(class("NSOperationQueue"), "alloc"), "init")
+			delegate = send(send(class("PosseTestPromiseDelegate"), "alloc"), "init")
+			testPromiseMu.Lock()
+			testPromiseConfigs[delegate] = testPromiseConfig{
+				fileName: "photo.png",
+				payload:  []byte("from-promise"),
+				queue:    srcQueue,
+			}
+			testPromiseMu.Unlock()
+			provider = send(send(class("NSFilePromiseProvider"), "alloc"), "initWithFileType:delegate:",
+				uintptr(nsString("public.png")), uintptr(delegate))
+			pb = send(class("NSPasteboard"), "pasteboardWithUniqueName")
+			send(pb, "writeObjects:", uintptr(nsArray(provider)))
+
+			items := arrayItems(send(pb, "pasteboardItems"))
+			// 模拟同步阶段从同一剪贴板项的 public.url 读出了 URIList 以及附带文本，
+			// 且目标同时接受 FileList 与 URIList。
+			reps := [][]transfer.Representation{{
+				transfer.Bytes(transfer.URIList, []byte("https://example.com/photo.png")),
+				transfer.Bytes(transfer.Text, []byte("photo caption")),
+			}}
+			s := &surface{w: &window{h: h}}
+			d := &platform.DataDragEvent{
+				Offer:    transfer.Offer{Formats: []transfer.Format{transfer.FileList, transfer.URIList}, Operations: transfer.Copy},
+				Formats:  []transfer.Format{transfer.FileList, transfer.URIList, transfer.Text},
+				HasFiles: true,
+			}
+			if !s.dropPromises(pb, items, reps, 50, 60, 0, d) {
+				t.Fatal("dropPromises returned false")
+			}
+		})
+		defer func() {
+			withPool(func() {
+				testPromiseMu.Lock()
+				delete(testPromiseConfigs, delegate)
+				testPromiseMu.Unlock()
+				if pb != 0 {
+					send(pb, "releaseGlobally")
+				}
+				release(provider)
+				release(delegate)
+				release(srcQueue)
+			})
+		}()
+
+		var dropEv *platform.SurfaceEvent
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, e := range h.snapshot() {
+				if e.Kind == platform.DataDrop {
+					ev := e
+					dropEv = &ev
+					break
+				}
+			}
+			if dropEv != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if dropEv == nil {
+			t.Fatal("timed out waiting for DataDrop")
+		}
+		files, err := dropEv.Drag.Data.Files()
+		if err != nil || len(files) != 1 || filepath.Base(files[0]) != "photo.png" {
+			t.Fatalf("Files() = (%v, %v), want [*/photo.png]", files, err)
+		}
+		urls, err := dropEv.Drag.Data.URLs()
+		if err != nil || len(urls) != 1 || !strings.HasPrefix(urls[0], "file:///") {
+			t.Fatalf("URLs() = (%v, %v), want local file:// URL replacing public.url", urls, err)
+		}
+		txt, err := dropEv.Drag.Data.Read(transfer.Text)
+		if err != nil || string(txt) != "photo caption" {
+			t.Fatalf("Read(Text) = (%q, %v), want %q", string(txt), err, "photo caption")
+		}
+	})
+
+	t.Run("timeout_with_non_file_reps_never_emits_data_drop", func(t *testing.T) {
+		origHook := receivePromisedFilesHook
+		origTimeout := dropPromiseTimeout
+		origLogf := dropPromiseLogf
+		t.Cleanup(func() {
+			receivePromisedFilesHook = origHook
+			dropPromiseTimeout = origTimeout
+			dropPromiseLogf = origLogf
+		})
+		dropPromiseTimeout = 40 * time.Millisecond
+		dropPromiseLogf = func(string, ...any) {}
+
+		var createdDir string
+		receivePromisedFilesHook = func(r, dest, opts, queue id, reader objc.Block) int {
+			createdDir = promiseURLToPath(dest)
+			// 永不回调 reader，触发超时。
+			return 1
+		}
+
+		h := &stubPromiseWindowHandler{}
+		var (
+			pb       id
+			delegate id
+			provider id
+			srcQueue id
+		)
+		withPool(func() {
+			srcQueue = send(send(class("NSOperationQueue"), "alloc"), "init")
+			delegate = send(send(class("PosseTestPromiseDelegate"), "alloc"), "init")
+			testPromiseMu.Lock()
+			testPromiseConfigs[delegate] = testPromiseConfig{
+				fileName: "hang.png",
+				queue:    srcQueue,
+			}
+			testPromiseMu.Unlock()
+			provider = send(send(class("NSFilePromiseProvider"), "alloc"), "initWithFileType:delegate:",
+				uintptr(nsString("public.png")), uintptr(delegate))
+			pb = send(class("NSPasteboard"), "pasteboardWithUniqueName")
+			send(pb, "writeObjects:", uintptr(nsArray(provider)))
+
+			items := arrayItems(send(pb, "pasteboardItems"))
+			// 同步读取的非文件表示非空：若超时回调未检查 timedOut，会误发 DataDrop。
+			reps := [][]transfer.Representation{{
+				transfer.Bytes(transfer.Text, []byte("fallback text")),
+				transfer.Bytes(transfer.PNG, []byte("fake-png")),
+			}}
+			s := &surface{w: &window{h: h}}
+			d := &platform.DataDragEvent{
+				Offer:    transfer.Offer{Formats: []transfer.Format{transfer.FileList, transfer.Text}, Operations: transfer.Copy},
+				Formats:  []transfer.Format{transfer.FileList, transfer.Text, transfer.PNG},
+				HasFiles: true,
+			}
+			if !s.dropPromises(pb, items, reps, 10, 20, 0, d) {
+				t.Fatal("dropPromises returned false")
+			}
+		})
+		defer func() {
+			withPool(func() {
+				testPromiseMu.Lock()
+				delete(testPromiseConfigs, delegate)
+				testPromiseMu.Unlock()
+				if pb != 0 {
+					send(pb, "releaseGlobally")
+				}
+				release(provider)
+				release(delegate)
+				release(srcQueue)
+			})
+		}()
+
+		deadline := time.Now().Add(3 * time.Second)
+		var evs []platform.SurfaceEvent
+		for time.Now().Before(deadline) {
+			evs = h.snapshot()
+			if len(evs) >= 2 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if len(evs) != 2 {
+			t.Fatalf("events = %+v, want 2 DataDragLeave events", evs)
+		}
+		for i, ev := range evs {
+			if ev.Kind != platform.DataDragLeave {
+				t.Fatalf("evs[%d].Kind = %v, want DataDragLeave (must never emit DataDrop on timeout)", i, ev.Kind)
+			}
+		}
+		if createdDir == "" {
+			t.Fatal("expected createdDir recorded")
+		}
+		if _, err := os.Stat(createdDir); !os.IsNotExist(err) {
+			t.Fatalf("expected timed-out dir %s removed, stat err=%v", createdDir, err)
+		}
+	})
+
+	t.Run("mixed_real_file_and_promise_skips_real_receiver", func(t *testing.T) {
+		origHook := receivePromisedFilesHook
+		t.Cleanup(func() { receivePromisedFilesHook = origHook })
+
+		var hookCalls atomic.Int32
+		receivePromisedFilesHook = func(r, dest, opts, queue id, reader objc.Block) int {
+			hookCalls.Add(1)
+			destDir := promiseURLToPath(dest)
+			blk := blockCopy(uintptr(reader))
+			go func() {
+				defer blockRelease(blk)
+				written := filepath.Join(destDir, "promised.png")
+				_ = os.WriteFile(written, []byte("promised-bytes"), 0o600)
+				withPool(func() {
+					callBlock(blk, uintptr(fileURL(written)), 0)
+				})
+			}()
+			return 1
+		}
+
+		h := &stubPromiseWindowHandler{}
+		var (
+			pb       id
+			delegate id
+			provider id
+			srcQueue id
+		)
+		withPool(func() {
+			ptypes := promiseTypes()
+			var samplePromise string
+			for k := range ptypes {
+				samplePromise = k
+				break
+			}
+
+			srcQueue = send(send(class("NSOperationQueue"), "alloc"), "init")
+			delegate = send(send(class("PosseTestPromiseDelegate"), "alloc"), "init")
+			testPromiseMu.Lock()
+			testPromiseConfigs[delegate] = testPromiseConfig{
+				fileName: "promised.png",
+				payload:  []byte("promised-bytes"),
+				queue:    srcQueue,
+			}
+			testPromiseMu.Unlock()
+
+			// item 0 同时带 public.file-url 与承诺类型（write[0]=false）；item 1 为纯承诺（write[1]=true）。
+			realItem := autorelease(send(send(class("NSPasteboardItem"), "alloc"), "init"))
+			send(realItem, "setString:forType:", uintptr(nsString("file:///tmp/real.png")), uintptr(nsString("public.file-url")))
+			send(realItem, "setString:forType:", uintptr(nsString("public.png")), uintptr(nsString(samplePromise)))
+
+			provider = send(send(class("NSFilePromiseProvider"), "alloc"), "initWithFileType:delegate:",
+				uintptr(nsString("public.png")), uintptr(delegate))
+
+			pb = send(class("NSPasteboard"), "pasteboardWithUniqueName")
+			send(pb, "writeObjects:", uintptr(nsArray(realItem, provider)))
+
+			items := arrayItems(send(pb, "pasteboardItems"))
+			if len(items) != 2 {
+				t.Fatalf("pasteboard items = %d, want 2", len(items))
+			}
+			reps := [][]transfer.Representation{
+				{transfer.Bytes(transfer.FileList, []byte("file:///tmp/real.png"))},
+				nil,
+			}
+			s := &surface{w: &window{h: h}}
+			d := &platform.DataDragEvent{
+				Offer:    transfer.Offer{Formats: []transfer.Format{transfer.FileList}, Operations: transfer.Copy},
+				Formats:  []transfer.Format{transfer.FileList},
+				HasFiles: true,
+			}
+			if !s.dropPromises(pb, items, reps, 30, 40, 0, d) {
+				t.Fatal("dropPromises returned false for mixed drag")
+			}
+		})
+		defer func() {
+			withPool(func() {
+				testPromiseMu.Lock()
+				delete(testPromiseConfigs, delegate)
+				testPromiseMu.Unlock()
+				if pb != 0 {
+					send(pb, "releaseGlobally")
+				}
+				release(provider)
+				release(delegate)
+				release(srcQueue)
+			})
+		}()
+
+		var dropEv *platform.SurfaceEvent
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, e := range h.snapshot() {
+				if e.Kind == platform.DataDrop {
+					ev := e
+					dropEv = &ev
+					break
+				}
+			}
+			if dropEv != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if dropEv == nil {
+			t.Fatal("timed out waiting for mixed DataDrop")
+		}
+		if got := hookCalls.Load(); got != 1 {
+			t.Fatalf("receivePromisedFilesHook called %d times, want 1 (must skip real-file slot)", got)
+		}
+		files, err := dropEv.Drag.Data.Files()
+		if err != nil {
+			t.Fatalf("Files() failed: %v", err)
+		}
+		if len(files) != 2 || files[0] != "/tmp/real.png" || filepath.Base(files[1]) != "promised.png" {
+			t.Fatalf("mixed files = %v, want [/tmp/real.png */promised.png]", files)
+		}
+	})
+}
+
+func TestPossePromiseBuildItemsDedupURIList(t *testing.T) {
+	// P0-1：剪贴板项同时携带 public.url（已同步读取为 transfer.URIList）与文件承诺，
+	// 合并承诺生成的 FileList/URIList 时必须按 Format 去重，用本地 file:// 替换原有 URIList 且绝不 panic。
+	promisedPath := "/tmp/posse-drop-promise/drop-1/image 1.png"
+	reps := [][]transfer.Representation{{
+		transfer.Bytes(transfer.URIList, []byte("https://example.com/remote.png")),
+		transfer.Bytes(transfer.Text, []byte("remote caption")),
+	}}
+	out := buildPromiseDropItems(1, reps, []int{0}, map[int]bool{0: true}, map[int][]string{0: {promisedPath}}, true)
+	if len(out) != 1 {
+		t.Fatalf("len(out) = %d, want 1", len(out))
+	}
+	data := transfer.New(out...)
+	files, err := data.Files()
+	if err != nil || !slices.Equal(files, []string{promisedPath}) {
+		t.Fatalf("Files() = (%v, %v), want [%s]", files, err, promisedPath)
+	}
+	urls, err := data.URLs()
+	wantURL := localPathToFileURL(promisedPath)
+	if err != nil || !slices.Equal(urls, []string{wantURL}) {
+		t.Fatalf("URLs() = (%v, %v), want [%s]", urls, err, wantURL)
+	}
+	txt, err := data.Read(transfer.Text)
+	if err != nil || string(txt) != "remote caption" {
+		t.Fatalf("Read(Text) = (%q, %v), want %q", string(txt), err, "remote caption")
+	}
+
+	// 原表示同时含 FileList 与 URIList 时同样替换去重，不 panic。
+	repsBoth := [][]transfer.Representation{{
+		transfer.Bytes(transfer.FileList, []byte("file:///tmp/stale.png")),
+		transfer.Bytes(transfer.URIList, []byte("https://example.com/stale.png")),
+	}}
+	outBoth := buildPromiseDropItems(1, repsBoth, []int{0}, map[int]bool{0: true}, map[int][]string{0: {promisedPath}}, true)
+	filesBoth, err := transfer.New(outBoth...).Files()
+	if err != nil || !slices.Equal(filesBoth, []string{promisedPath}) {
+		t.Fatalf("replaced Files() = (%v, %v), want [%s]", filesBoth, err, promisedPath)
+	}
+}
+
+func TestPossePromiseMultiFileBeforeSetExpect(t *testing.T) {
+	// P1-1：单个 receiver 承诺多个文件，在 setExpect 调用前连续到达 2+ 个文件不得被初始占位 expect=1 截断丢弃。
+	t.Run("all_files_arrive_before_setExpect", func(t *testing.T) {
+		store := newPromiseStore(t.TempDir(), 24*time.Hour, 50, 1<<20, 16)
+		dir, rel, err := store.acquireDir()
+		if err != nil {
+			t.Fatalf("acquireDir: %v", err)
+		}
+		f1 := filepath.Join(dir, "1.png")
+		f2 := filepath.Join(dir, "2.png")
+		f3 := filepath.Join(dir, "3.png")
+		for _, f := range []string{f1, f2, f3} {
+			_ = os.WriteFile(f, []byte("ok"), 0o600)
+		}
+
+		var (
+			gotFiles map[int][]string
+			doneCh   = make(chan struct{})
+		)
+		task := newPromiseDropTask(
+			&surface{w: &window{h: &stubPromiseWindowHandler{}}},
+			store, dir, rel, 1, 5*time.Second,
+			func(fn func()) { fn() },
+			nil, nil,
+			func(files map[int][]string, timedOut bool) {
+				if timedOut {
+					t.Errorf("unexpected timeout")
+				}
+				gotFiles = files
+				close(doneCh)
+			},
+		)
+
+		// 3 个文件全部在 setExpect(0, 3) 之前到达。
+		task.record(0, f1, nil)
+		task.record(0, f2, nil)
+		task.record(0, f3, nil)
+		select {
+		case <-doneCh:
+			t.Fatal("task finished before markStarted")
+		default:
+		}
+
+		task.setExpect(0, 3)
+		select {
+		case <-doneCh:
+			t.Fatal("task finished before markStarted")
+		default:
+		}
+
+		task.markStarted()
+		select {
+		case <-doneCh:
+		case <-time.After(time.Second):
+			t.Fatal("timed out after markStarted")
+		}
+		if !slices.Equal(gotFiles[0], []string{f1, f2, f3}) {
+			t.Fatalf("gotFiles[0] = %v, want [%s %s %s]", gotFiles[0], f1, f2, f3)
+		}
+	})
+
+	t.Run("two_arrive_before_setExpect_third_arrives_after_markStarted", func(t *testing.T) {
+		store := newPromiseStore(t.TempDir(), 24*time.Hour, 50, 1<<20, 16)
+		dir, rel, err := store.acquireDir()
+		if err != nil {
+			t.Fatalf("acquireDir: %v", err)
+		}
+		f1 := filepath.Join(dir, "1.png")
+		f2 := filepath.Join(dir, "2.png")
+		f3 := filepath.Join(dir, "3.png")
+		for _, f := range []string{f1, f2, f3} {
+			_ = os.WriteFile(f, []byte("ok"), 0o600)
+		}
+
+		var (
+			gotFiles map[int][]string
+			doneCh   = make(chan struct{})
+		)
+		task := newPromiseDropTask(
+			&surface{w: &window{h: &stubPromiseWindowHandler{}}},
+			store, dir, rel, 1, 5*time.Second,
+			func(fn func()) { fn() },
+			nil, nil,
+			func(files map[int][]string, timedOut bool) {
+				if timedOut {
+					t.Errorf("unexpected timeout")
+				}
+				gotFiles = files
+				close(doneCh)
+			},
+		)
+
+		task.record(0, f1, nil)
+		task.record(0, f2, nil)
+		task.setExpect(0, 3)
+		task.markStarted()
+		select {
+		case <-doneCh:
+			t.Fatal("task finished with only 2/3 files")
+		default:
+		}
+
+		task.record(0, f3, nil)
+		select {
+		case <-doneCh:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for 3rd file")
+		}
+		if !slices.Equal(gotFiles[0], []string{f1, f2, f3}) {
+			t.Fatalf("gotFiles[0] = %v, want [%s %s %s]", gotFiles[0], f1, f2, f3)
+		}
+	})
+}
+
+func TestPossePairPromiseReceiversAndMixedBuild(t *testing.T) {
+	// P1-2：混合拖入时精准配对。
+	// item 0: public.file-url + promise (write[0]=false)
+	// item 1: promise-only (write[1]=true)
+	promised := []int{0, 1}
+	write := map[int]bool{0: false, 1: true}
+
+	// 场景 A：AppKit 返回 2 个 receiver（每项一个）-> 跳过 receiver 0，仅激活 receiver 1 并映射到 item 1。
+	activeA, targetsA := pairPromiseReceivers(promised, write, 2)
+	if !slices.Equal(activeA, []int{1}) || !slices.Equal(targetsA, []int{1}) {
+		t.Fatalf("len(receivers)==len(promised): got active=%v targets=%v, want [1] [1]", activeA, targetsA)
+	}
+
+	// 场景 B：AppKit 仅对纯承诺项返回 1 个 receiver -> 将 receiver 0 精准配对到 item 1，避免错位丢文件。
+	activeB, targetsB := pairPromiseReceivers(promised, write, 1)
+	if !slices.Equal(activeB, []int{0}) || !slices.Equal(targetsB, []int{1}) {
+		t.Fatalf("len(receivers)<len(promised): got active=%v targets=%v, want [0] [1]", activeB, targetsB)
+	}
+
+	reps := [][]transfer.Representation{
+		{transfer.Bytes(transfer.FileList, []byte("file:///tmp/real.png"))},
+		nil,
+	}
+	promisedPath := "/tmp/posse-drop-promise/drop-2/only.png"
+	out := buildPromiseDropItems(2, reps, targetsB, write, map[int][]string{0: {promisedPath}}, true)
+	files, err := transfer.New(out...).Files()
+	if err != nil || !slices.Equal(files, []string{"/tmp/real.png", promisedPath}) {
+		t.Fatalf("mixed paired Files() = (%v, %v), want [/tmp/real.png %s]", files, err, promisedPath)
+	}
+
+	// 场景 C：AppKit 返回的 receiver 多于 promised -> 跳过 write=false，多余 receiver 标记为 -1 走兜底补齐。
+	activeC, targetsC := pairPromiseReceivers(promised, write, 3)
+	if !slices.Equal(activeC, []int{1, 2}) || !slices.Equal(targetsC, []int{1, -1}) {
+		t.Fatalf("len(receivers)>len(promised): got active=%v targets=%v, want [1 2] [1 -1]", activeC, targetsC)
+	}
+	extraPath := "/tmp/posse-drop-promise/drop-2/extra.png"
+	outC := buildPromiseDropItems(2, reps, targetsC, write, map[int][]string{0: {promisedPath}, 1: {extraPath}}, false)
+	filesC, err := transfer.New(outC...).Files()
+	if err != nil || !slices.Equal(filesC, []string{"/tmp/real.png", promisedPath, extraPath}) {
+		t.Fatalf("extra receiver Files() = (%v, %v), want [/tmp/real.png %s %s]", filesC, err, promisedPath, extraPath)
+	}
+}
+
+func TestPossePromiseLateDirectoryBundleCleanupAndPathGuard(t *testing.T) {
+	origLogf := dropPromiseLogf
+	dropPromiseLogf = func(string, ...any) {}
+	t.Cleanup(func() { dropPromiseLogf = origLogf })
+
+	t.Run("late_rtfd_bundle_removed_on_timeout", func(t *testing.T) {
+		store := newPromiseStore(t.TempDir(), 24*time.Hour, 50, 1<<20, 16)
+		dir, rel, err := store.acquireDir()
+		if err != nil {
+			t.Fatalf("acquireDir: %v", err)
+		}
+		doneCh := make(chan struct{})
+		task := newPromiseDropTask(
+			&surface{w: &window{h: &stubPromiseWindowHandler{}}},
+			store, dir, rel, 1, 30*time.Millisecond,
+			func(fn func()) { fn() },
+			nil, nil,
+			func(map[int][]string, bool) { close(doneCh) },
+		)
+		task.markStarted()
+		<-doneCh
+
+		// 模拟超时后来源应用晚到写入一个非空 .rtfd 目录包。
+		bundle := filepath.Join(dir, "Note.rtfd")
+		if err := os.MkdirAll(bundle, 0o700); err != nil {
+			t.Fatalf("mkdir bundle: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(bundle, "TXT.rtf"), []byte("rtf"), 0o600); err != nil {
+			t.Fatalf("write rtf: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(bundle, "img.png"), []byte("png"), 0o600); err != nil {
+			t.Fatalf("write img: %v", err)
+		}
+
+		task.record(0, bundle, nil)
+		if _, err := os.Stat(bundle); !os.IsNotExist(err) {
+			t.Fatalf("expected late .rtfd bundle removed by os.RemoveAll, stat err=%v", err)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("expected empty parent dir removed, stat err=%v", err)
+		}
+	})
+
+	t.Run("normal_record_rejects_outside_and_escape_symlink", func(t *testing.T) {
+		store := newPromiseStore(t.TempDir(), 24*time.Hour, 50, 1<<20, 16)
+		dir, rel, err := store.acquireDir()
+		if err != nil {
+			t.Fatalf("acquireDir: %v", err)
+		}
+		outsideDir := t.TempDir()
+		outsideFile := filepath.Join(outsideDir, "secret.txt")
+		if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+			t.Fatalf("write outside: %v", err)
+		}
+		escapeLink := filepath.Join(dir, "escape.txt")
+		if err := os.Symlink(outsideFile, escapeLink); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		insideFile := filepath.Join(dir, "ok.png")
+		if err := os.WriteFile(insideFile, []byte("ok"), 0o600); err != nil {
+			t.Fatalf("write inside: %v", err)
+		}
+
+		var (
+			gotFiles map[int][]string
+			doneCh   = make(chan struct{})
+		)
+		task := newPromiseDropTask(
+			&surface{w: &window{h: &stubPromiseWindowHandler{}}},
+			store, dir, rel, 3, 5*time.Second,
+			func(fn func()) { fn() },
+			nil, nil,
+			func(files map[int][]string, timedOut bool) {
+				if timedOut {
+					t.Errorf("unexpected timeout")
+				}
+				gotFiles = files
+				close(doneCh)
+			},
+		)
+		task.setExpect(0, 1)
+		task.setExpect(1, 1)
+		task.setExpect(2, 1)
+		task.markStarted()
+
+		task.record(0, outsideFile, nil)
+		task.record(1, escapeLink, nil)
+		task.record(2, insideFile, nil)
+
+		select {
+		case <-doneCh:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for task completion")
+		}
+		if len(gotFiles[0]) != 0 || len(gotFiles[1]) != 0 {
+			t.Fatalf("outside/escape paths must not be recorded: got %v", gotFiles)
+		}
+		if !slices.Equal(gotFiles[2], []string{insideFile}) {
+			t.Fatalf("gotFiles[2] = %v, want [%s]", gotFiles[2], insideFile)
+		}
+		if _, err := os.Stat(outsideFile); err != nil {
+			t.Fatalf("outside file must remain untouched: %v", err)
+		}
+	})
+}
+
+func TestPossePromiseStoreAcquireDirConcurrentPrune(t *testing.T) {
+	// P2-2：acquireDir 将 MkdirTemp 与 active 登记放入同一 ps.mu 临界区，
+	// 并发 prune 绝不能误删刚分配的活跃目录。
+	base := t.TempDir()
+	store := newPromiseStore(base, time.Nanosecond, 1, 1, 1)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				store.prune(time.Now().Add(time.Hour), "")
+			}
+		}
+	}()
+
+	for range 40 {
+		dir, rel, err := store.acquireDir()
+		if err != nil {
+			t.Fatalf("acquireDir: %v", err)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			rel()
+			close(stop)
+			wg.Wait()
+			t.Fatalf("active dir %s vanished during concurrent prune: %v", dir, err)
+		}
+		rel()
+	}
+	close(stop)
+	wg.Wait()
 }

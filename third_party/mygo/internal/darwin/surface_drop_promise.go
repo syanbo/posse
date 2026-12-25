@@ -194,12 +194,13 @@ func (ps *promiseStore) acquireDir() (string, func(), error) {
 	// 为即将新建的目录预留 1 个目录名额。
 	ps.pruneWithReserve(ps.currentNow(), "", 1)
 
+	ps.mu.Lock()
 	dir, err := os.MkdirTemp(ps.baseDir, "drop-*")
 	if err != nil {
+		ps.mu.Unlock()
 		return "", nil, err
 	}
 	key := cleanPathKey(dir)
-	ps.mu.Lock()
 	ps.active[key] = struct{}{}
 	ps.mu.Unlock()
 
@@ -381,18 +382,19 @@ type promiseDropTask struct {
 	post    func(func())
 	timeout time.Duration
 
-	mu        sync.Mutex
-	expect    []int
-	seen      []int
-	files     map[int][]string
-	starting  bool
-	finished  bool
-	canceled  bool
-	timedOut  bool
-	timer     *time.Timer
-	onCancel  func()
-	onRelease func()
-	onFinish  func(files map[int][]string, timedOut bool)
+	mu          sync.Mutex
+	expect      []int
+	expectFixed []bool
+	seen        []int
+	files       map[int][]string
+	starting    bool
+	finished    bool
+	canceled    bool
+	timedOut    bool
+	timer       *time.Timer
+	onCancel    func()
+	onRelease   func()
+	onFinish    func(files map[int][]string, timedOut bool)
 }
 
 func newPromiseDropTask(
@@ -412,19 +414,20 @@ func newPromiseDropTask(
 		expect[i] = 1
 	}
 	t := &promiseDropTask{
-		s:         s,
-		store:     store,
-		dir:       dir,
-		relDir:    relDir,
-		post:      post,
-		timeout:   timeout,
-		expect:    expect,
-		seen:      make([]int, count),
-		files:     map[int][]string{},
-		starting:  true,
-		onCancel:  onCancel,
-		onRelease: onRelease,
-		onFinish:  onFinish,
+		s:           s,
+		store:       store,
+		dir:         dir,
+		relDir:      relDir,
+		post:        post,
+		timeout:     timeout,
+		expect:      expect,
+		expectFixed: make([]bool, count),
+		seen:        make([]int, count),
+		files:       map[int][]string{},
+		starting:    true,
+		onCancel:    onCancel,
+		onRelease:   onRelease,
+		onFinish:    onFinish,
 	}
 	if s != nil {
 		s.registerPromiseDrop(t)
@@ -440,36 +443,52 @@ func (t *promiseDropTask) setExpect(i, n int) {
 	if n < 1 {
 		n = 1
 	}
+	var deliver func()
 	t.mu.Lock()
-	if !t.finished && i >= 0 && i < len(t.expect) && n > t.expect[i] {
+	if !t.finished && i >= 0 && i < len(t.expect) {
 		t.expect[i] = n
+		t.expectFixed[i] = true
+		if !t.starting && t.allDoneLocked() {
+			deliver = t.finishLocked(false)
+		}
 	}
 	t.mu.Unlock()
+	t.dispatchDeliver(deliver)
 }
 
 // markStarted 标记所有 receiver 均已发出请求；若期间已全部完成则立即触发收尾。
 func (t *promiseDropTask) markStarted() {
+	var deliver func()
 	t.mu.Lock()
 	t.starting = false
 	if !t.finished && t.allDoneLocked() {
-		t.finishLocked(false)
+		deliver = t.finishLocked(false)
 	}
 	t.mu.Unlock()
+	t.dispatchDeliver(deliver)
 }
 
 // record 由后台队列在单个承诺文件落盘完成或失败时调用。
 func (t *promiseDropTask) record(i int, path string, err error) {
+	var deliver func()
 	t.mu.Lock()
 	if t.finished {
+		shouldClean := t.canceled || t.timedOut || !t.hasFileLocked(path)
 		t.mu.Unlock()
-		// 窗口已关闭或已超时后才晚到的文件，若在本次临时目录内则立即清理。
-		if path != "" && isPathWithinDir(t.dir, path) {
-			_ = os.Remove(path)
+		// 窗口已关闭或已超时后才晚到的文件（含 .rtfd/.pages 目录包），若在本次临时目录内则立即清理。
+		if shouldClean && path != "" && isPathWithinDir(t.dir, path) {
+			_ = os.RemoveAll(path)
 			_ = os.Remove(t.dir)
 		}
 		return
 	}
-	if i < 0 || i >= len(t.seen) || t.seen[i] >= t.expect[i] {
+	if i < 0 || i >= len(t.seen) {
+		t.mu.Unlock()
+		return
+	}
+	// 在 setExpect 确定该槽位真实文件数前（或任务尚在启动阶段），
+	// 不得用初始占位值 expect[i]=1 截断丢弃早到的第 2+ 个文件。
+	if !t.starting && t.expectFixed[i] && t.seen[i] >= t.expect[i] {
 		t.mu.Unlock()
 		return
 	}
@@ -477,12 +496,32 @@ func (t *promiseDropTask) record(i int, path string, err error) {
 	if err != nil {
 		dropPromiseLogf("mygo: file promise receiver %d failed: %v", i, err)
 	} else if path != "" {
-		t.files[i] = append(t.files[i], path)
+		if !isPathWithinDir(t.dir, path) {
+			dropPromiseLogf("mygo: file promise receiver %d returned path outside temp dir: %s", i, path)
+		} else {
+			t.files[i] = append(t.files[i], path)
+		}
 	}
 	if !t.starting && t.allDoneLocked() {
-		t.finishLocked(false)
+		deliver = t.finishLocked(false)
 	}
 	t.mu.Unlock()
+	t.dispatchDeliver(deliver)
+}
+
+func (t *promiseDropTask) hasFileLocked(path string) bool {
+	if path == "" {
+		return false
+	}
+	target := cleanPathKey(path)
+	for _, list := range t.files {
+		for _, p := range list {
+			if cleanPathKey(p) == target {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // onTimeout 在来源应用超时未完成写入时取消等待、清理半成品并记录日志。
@@ -495,9 +534,10 @@ func (t *promiseDropTask) onTimeout() {
 	received := t.totalFilesLocked()
 	expected := t.totalExpectedLocked()
 	t.timedOut = true
-	t.finishLocked(true)
+	deliver := t.finishLocked(true)
 	t.mu.Unlock()
 	dropPromiseLogf("mygo: file promise drop timed out after %v (dir=%s, received=%d/%d)", t.timeout, t.dir, received, expected)
+	t.dispatchDeliver(deliver)
 }
 
 // cancel 在窗口/表面销毁时由主线程调用，立即中止在途等待并清理半成品目录。
@@ -551,7 +591,7 @@ func (t *promiseDropTask) totalExpectedLocked() int {
 	return n
 }
 
-func (t *promiseDropTask) finishLocked(timedOut bool) {
+func (t *promiseDropTask) finishLocked(timedOut bool) func() {
 	t.finished = true
 	if t.timer != nil {
 		t.timer.Stop()
@@ -570,7 +610,7 @@ func (t *promiseDropTask) finishLocked(timedOut bool) {
 	t.onCancel = nil
 	t.onRelease = nil
 
-	deliver := func() {
+	return func() {
 		if t.s != nil {
 			t.s.unregisterPromiseDrop(t)
 		}
@@ -606,7 +646,12 @@ func (t *promiseDropTask) finishLocked(timedOut bool) {
 			onFinish(got, timedOut)
 		}
 	}
+}
 
+func (t *promiseDropTask) dispatchDeliver(deliver func()) {
+	if deliver == nil {
+		return
+	}
 	if t.post != nil {
 		t.post(deliver)
 	} else {
@@ -673,6 +718,71 @@ func localPathToFileURL(p string) string {
 	return (&url.URL{Scheme: "file", Path: p}).String()
 }
 
+// mergePromiseReps 将承诺文件生成的表示合入原有表示，同名格式用承诺生成的本地表示替换，
+// 避免同时含 public.url 与 NSFilePromiseProvider 时触发 transfer.NewItem 重复格式 panic。
+func mergePromiseReps(base, incoming []transfer.Representation) []transfer.Representation {
+	out := make([]transfer.Representation, 0, len(base)+len(incoming))
+	indexByFormat := make(map[transfer.Format]int, len(base)+len(incoming))
+	put := func(rep transfer.Representation) {
+		f := transfer.NewItem(rep).Formats()[0]
+		if idx, ok := indexByFormat[f]; ok {
+			out[idx] = rep
+			return
+		}
+		indexByFormat[f] = len(out)
+		out = append(out, rep)
+	}
+	for _, rep := range base {
+		put(rep)
+	}
+	for _, rep := range incoming {
+		put(rep)
+	}
+	return out
+}
+
+// pairPromiseReceivers 将 AppKit 返回的 NSFilePromiseReceiver 下标与仅承诺（write[at]==true）的剪贴板项配对：
+//   - 当 receiver 数量不少于全部含承诺项数量时，按原序一一对应并跳过已有真实 file-url（write[at]==false）的项，
+//     避免冗余落盘；多余的 receiver 标记目标项为 -1 交由兜底逻辑补齐。
+//   - 当 receiver 数量少于全部含承诺项数量（AppKit 仅对纯承诺项返回 receiver）时，
+//     将 receiver 与 write[at]==true 的项按顺序配对，避免错位丢文件。
+func pairPromiseReceivers(promised []int, write map[int]bool, receiverCount int) (activeReceivers []int, targetItems []int) {
+	if receiverCount <= 0 {
+		return nil, nil
+	}
+	if receiverCount < len(promised) {
+		var promiseOnly []int
+		for _, at := range promised {
+			if write[at] {
+				promiseOnly = append(promiseOnly, at)
+			}
+		}
+		for i := range receiverCount {
+			activeReceivers = append(activeReceivers, i)
+			if i < len(promiseOnly) {
+				targetItems = append(targetItems, promiseOnly[i])
+			} else {
+				targetItems = append(targetItems, -1)
+			}
+		}
+		return activeReceivers, targetItems
+	}
+	for i := range receiverCount {
+		if i < len(promised) {
+			at := promised[i]
+			if !write[at] {
+				continue
+			}
+			activeReceivers = append(activeReceivers, i)
+			targetItems = append(targetItems, at)
+			continue
+		}
+		activeReceivers = append(activeReceivers, i)
+		targetItems = append(targetItems, -1)
+	}
+	return activeReceivers, targetItems
+}
+
 // buildPromiseDropItems 将同步读取的非文件表示与异步落盘的承诺文件合并为 transfer.Item 列表。
 func buildPromiseDropItems(
 	itemCount int,
@@ -703,6 +813,7 @@ func buildPromiseDropItems(
 			r = slices.Clone(reps[i])
 		}
 		var more []transfer.Item
+		attachedFirst := false
 		for k, at := range promised {
 			if at != i {
 				continue
@@ -711,14 +822,13 @@ func buildPromiseDropItems(
 			if !write[i] {
 				continue
 			}
-			attachedFirst := false
 			for _, p := range files[k] {
 				fr := makeFileReps(p)
 				if len(fr) == 0 {
 					continue
 				}
 				if !attachedFirst {
-					r = append(r, fr...)
+					r = mergePromiseReps(r, fr)
 					attachedFirst = true
 				} else {
 					more = append(more, transfer.NewItem(fr...))
@@ -793,9 +903,29 @@ func (s *surface) dropPromises(
 		return false
 	}
 
+	activeIdxs, targetItems := pairPromiseReceivers(promised, write, len(receivers))
+	if len(activeIdxs) == 0 {
+		for _, r := range receivers {
+			release(r)
+		}
+		return false
+	}
+	keep := make(map[int]bool, len(activeIdxs))
+	for _, idx := range activeIdxs {
+		keep[idx] = true
+	}
+	activeReceivers := make([]id, 0, len(activeIdxs))
+	for i, r := range receivers {
+		if keep[i] {
+			activeReceivers = append(activeReceivers, r)
+		} else {
+			release(r)
+		}
+	}
+
 	dir, relDir, err := defaultPromiseStore.acquireDir()
 	if err != nil {
-		for _, r := range receivers {
+		for _, r := range activeReceivers {
 			release(r)
 		}
 		dropPromiseLogf("mygo: failed to create file promise temp dir: %v", err)
@@ -807,7 +937,7 @@ func (s *surface) dropPromises(
 		dest = retain(send(class("NSURL"), "fileURLWithPath:isDirectory:", uintptr(nsString(dir)), 1))
 	})
 	if dest == 0 {
-		for _, r := range receivers {
+		for _, r := range activeReceivers {
 			release(r)
 		}
 		defaultPromiseStore.removeDir(dir)
@@ -816,7 +946,7 @@ func (s *surface) dropPromises(
 
 	queue := send(send(class("NSOperationQueue"), "alloc"), "init")
 	releaseObjC := func() {
-		for _, r := range receivers {
+		for _, r := range activeReceivers {
 			release(r)
 		}
 		release(dest)
@@ -830,12 +960,23 @@ func (s *surface) dropPromises(
 	}
 
 	uris := slices.Contains(d.Formats, transfer.URIList)
+	// 在主线程预先捕获 backend，避免后台回调并发读取 s.w。
+	b := s.w.b
 	post := func(fn func()) {
-		if s.w != nil && s.w.b != nil {
-			s.w.b.runOnMain(fn)
+		if b != nil {
+			b.runOnMain(fn)
 			return
 		}
 		fn()
+	}
+
+	// 立即发出 DataDragLeave 停掉 DataDragOver 激活的 16ms 边缘自动滚动与悬停蒙层。
+	leave := *d
+	s.send(platform.SurfaceEvent{Kind: platform.DataDragLeave, Drag: &leave})
+	if s.destroyed || s.w == nil || s.w.closed {
+		releaseObjC()
+		defaultPromiseStore.removeDir(dir)
+		return true
 	}
 
 	task := newPromiseDropTask(
@@ -843,16 +984,22 @@ func (s *surface) dropPromises(
 		defaultPromiseStore,
 		dir,
 		relDir,
-		len(receivers),
+		len(activeReceivers),
 		dropPromiseTimeout,
 		post,
 		cancelObjC,
 		releaseObjC,
-		func(files map[int][]string, _ bool) {
-			out := buildPromiseDropItems(len(items), reps, promised, write, files, uris)
+		func(files map[int][]string, timedOut bool) {
+			if timedOut {
+				leave := *d
+				s.send(platform.SurfaceEvent{Kind: platform.DataDragLeave, Drag: &leave})
+				return
+			}
+			out := buildPromiseDropItems(len(items), reps, targetItems, write, files, uris)
 			if len(out) == 0 {
-				// 无任何文件成功落盘（超时或来源失败）时清理悬停高亮。
-				s.send(platform.SurfaceEvent{Kind: platform.DataDragLeave, Drag: d})
+				// 无任何文件成功落盘（来源失败）时清理悬停高亮。
+				leave := *d
+				s.send(platform.SurfaceEvent{Kind: platform.DataDragLeave, Drag: &leave})
 				return
 			}
 			d.Data = transfer.New(out...)
@@ -862,7 +1009,7 @@ func (s *surface) dropPromises(
 
 	withPool(func() {
 		opts := send(class("NSDictionary"), "dictionary")
-		for i, r := range receivers {
+		for i, r := range activeReceivers {
 			idx := i
 			reader := newBlock(func(_ objc.Block, u, nserr id) {
 				var (
