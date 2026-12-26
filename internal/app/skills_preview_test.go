@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"time"
 
 	"posse/internal/history"
@@ -115,7 +116,9 @@ func previewSkillsTab(a *app) {
 	a.state.FilesPanelTab = tabSkills
 	cat := previewSkills(homeDir)
 	for i := range cat.Skills {
-		cat.Skills[i].Dir = w.Path + cat.Skills[i].Dir[len("/Users/x/Desktop/AI/Apps"):]
+		if rest, ok := strings.CutPrefix(cat.Skills[i].Dir, "/Users/x/Desktop/AI/Apps"); ok {
+			cat.Skills[i].Dir = w.Path + rest
+		}
 	}
 	a.skillsTab = skillsPanelView{key: w.Path, real: w.Path, cat: cat, poll: panelPoll{at: time.Now()}}
 }

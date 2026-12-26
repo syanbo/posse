@@ -478,6 +478,7 @@ func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
 	a.populateRoleForm(&existing)
 	a.roles.form.avatarData = norm
 	a.saveRoleForm()
+	var gotAvatarSave map[string]any
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		a.runPending()
@@ -485,12 +486,16 @@ func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
 		got := savedParams
 		mu.Unlock()
 		if got != nil {
-			if got["avatarData"] == nil || got["avatarData"] == "" {
-				t.Fatalf("expected non-empty avatarData in save payload, got %#v", got)
-			}
+			gotAvatarSave = got
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if gotAvatarSave == nil {
+		t.Fatal("timed out waiting for role.save with avatarData")
+	}
+	if gotAvatarSave["avatarData"] == nil || gotAvatarSave["avatarData"] == "" {
+		t.Fatalf("expected non-empty avatarData in save payload, got %#v", gotAvatarSave)
 	}
 
 	// 2. 移除头像标志应随 role.save 发出 avatarRemove=true
@@ -501,6 +506,7 @@ func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
 	a.populateRoleForm(&existing)
 	a.roles.form.avatarRemove = true
 	a.saveRoleForm()
+	var gotAvatarRemove map[string]any
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		a.runPending()
@@ -508,12 +514,16 @@ func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
 		got := savedParams
 		mu.Unlock()
 		if got != nil {
-			if got["avatarRemove"] != true {
-				t.Fatalf("expected avatarRemove=true, got %#v", got)
-			}
+			gotAvatarRemove = got
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if gotAvatarRemove == nil {
+		t.Fatal("timed out waiting for role.save with avatarRemove")
+	}
+	if gotAvatarRemove["avatarRemove"] != true {
+		t.Fatalf("expected avatarRemove=true, got %#v", gotAvatarRemove)
 	}
 
 	// 3. 确认合法 SVG 头像可通过 readAvatarImage 栅格化

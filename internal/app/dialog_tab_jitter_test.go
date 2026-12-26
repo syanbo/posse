@@ -93,14 +93,15 @@ func TestQuickDialogTabSwitchNoPositionDriftOrFocusLoss(t *testing.T) {
 			}
 			qt.Frame()
 		}
-		if _, ok := qt.Find(m.QuickMore()); ok {
-			if err := qt.Click(m.QuickMore()); err != nil {
-				t.Fatalf("click quick more: %v", err)
-			}
-			qt.Frame()
-			if !qt.Focused(m.FilesQuickOpenPlaceholder()) {
-				t.Fatal("clicking quick 'More' lost search input focus")
-			}
+		if _, ok := qt.Find(m.QuickMore()); !ok {
+			t.Fatalf("quick 'More' button not found in %v", qt.Texts())
+		}
+		if err := qt.Click(m.QuickMore()); err != nil {
+			t.Fatalf("click quick more: %v", err)
+		}
+		qt.Frame()
+		if !qt.Focused(m.FilesQuickOpenPlaceholder()) {
+			t.Fatal("clicking quick 'More' lost search input focus")
 		}
 		qt.Type("main")
 		qt.Frame()
@@ -326,6 +327,7 @@ func TestHostDialogEditTabsStableGeometryAndDirtyWidth(t *testing.T) {
 // TestThemePickerModeSwitchKeepsFocusAndGeometry 验证主题选择器切换「跟随系统/浅色/深色」及键盘预览时：
 // 弹窗位置不动、搜索框焦点不断、已输入搜索词不丢失，且窗口 c.Theme() 实时同步生效。
 func TestThemePickerModeSwitchKeepsFocusAndGeometry(t *testing.T) {
+	t.Cleanup(func() { applyPluginThemeSet(nil, nil) })
 	a := previewApp(t)
 	a.openThemePicker(themePickerHostMain)
 
@@ -655,6 +657,7 @@ func TestAnchoredDialogsSmallWindowAndMaxFontFooterInViewport(t *testing.T) {
 	})
 
 	t.Run("theme-picker", func(t *testing.T) {
+		t.Cleanup(func() { applyPluginThemeSet(nil, nil) })
 		a := previewApp(t)
 		a.openThemePicker(themePickerHostMain)
 		m := locales.In("zh-Hans")

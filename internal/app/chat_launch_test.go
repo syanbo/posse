@@ -26,7 +26,7 @@ func TestChatDefaultLaunch(t *testing.T) {
 	}
 	started := make(chan launch, 8)
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	a.c = startLaunchTestServer(t, func(method string, raw json.RawMessage) (any, error) {
 		if method == "terminal.create" {
 			var p launch

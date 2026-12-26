@@ -319,7 +319,7 @@ func TestDiscussionPanelResize(t *testing.T) {
 	windowWidth := wide
 	a := previewApp(t)
 	previewDiscussion(a)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	tt := newPreviewTesterSize(a, true, wide, 760)
 	thread := a.disc.view
 	if width := wide - thread.X - thread.W; width != 260 {

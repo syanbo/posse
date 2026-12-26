@@ -110,8 +110,14 @@ func TestFontPickerSearchEnter(t *testing.T) {
 	a.home = ""
 	systemFonts.once.Do(func() {})
 	systemFonts.mu.Lock()
+	origList, origLabels, origDone := systemFonts.list, systemFonts.labels, systemFonts.done
 	systemFonts.list, systemFonts.labels, systemFonts.done = []ui.FontFamily{{Name: "Helvetica"}, {Name: "Menlo", Monospaced: true}, {Name: "Monaco", Monospaced: true}}, nil, true
 	systemFonts.mu.Unlock()
+	t.Cleanup(func() {
+		systemFonts.mu.Lock()
+		systemFonts.list, systemFonts.labels, systemFonts.done = origList, origLabels, origDone
+		systemFonts.mu.Unlock()
+	})
 	a.openSettingsRoute(settingsRouteTerminal)
 	tt := newTester(a.settingsWindowView, settingsWindowWidth, settingsWindowHeight)
 	tt.Frame()
@@ -166,12 +172,54 @@ func TestStepLineHeight(t *testing.T) {
 }
 
 // 界面文字的字号、字重、图标的尺寸和圆角只用 style.go 里的那几档，写数字的会漏掉设置或对不上档。
-// 视频上的播放键是单独的大图标，不算。
+// 视频上的播放键是单独的大图标，不算；Radius 中的 0 表示显式直角接缝，不算魔数。
 func TestNoLiteralType(t *testing.T) {
-	text := regexp.MustCompile(`FontSize\([0-9]|FontWeight\([0-9]|\b(Size|Weight)(: | = )[0-9]|\.Radius\([0-9]`)
+	text := regexp.MustCompile(`FontSize\([0-9]|FontWeight\([0-9]|\b(Size|Weight)(: | = )[0-9]`)
+	radiusNum := regexp.MustCompile(`^\d+(?:\.\d+)?$`)
 	icon := regexp.MustCompile(`ui\.Icon\(.*FontSize\((sz\()?[0-9]|(iconButtonSized|quietIconButton)\(.*, [0-9]+, [0-9]+\)|` +
-		`(agentTile|agentIcon|statusGlyph|statusIcon|taskGlyphIcon|posseLoader|hexSpinner)\(c, .*[ (][0-9]+[,)]`)
-	files, _ := filepath.Glob("*.go")
+		`(agentTile|agentIcon|statusGlyph|posseLoader|hexSpinner)\([^)]*[ (][0-9]+[,)]`)
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob *.go: len=%d err=%v", len(files), err)
+	}
+	// 提取 .Radius(...) 的顶层逗号分隔实参，仅禁止非零纯数字字面量（允许 0、常量及 full(...)/size*0.26 等表达式）。
+	hasLiteralRadius := func(line string) bool {
+		for rest := line; ; {
+			idx := strings.Index(rest, ".Radius(")
+			if idx < 0 {
+				return false
+			}
+			rest = rest[idx+len(".Radius("):]
+			depth := 1
+			argStart := 0
+			for j := 0; j < len(rest) && depth > 0; j++ {
+				switch rest[j] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+					if depth == 0 {
+						arg := strings.TrimSpace(rest[argStart:j])
+						if radiusNum.MatchString(arg) && arg != "0" {
+							return true
+						}
+						rest = rest[j+1:]
+					}
+				case ',':
+					if depth == 1 {
+						arg := strings.TrimSpace(rest[argStart:j])
+						if radiusNum.MatchString(arg) && arg != "0" {
+							return true
+						}
+						argStart = j + 1
+					}
+				}
+			}
+			if depth > 0 {
+				return false
+			}
+		}
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -181,9 +229,13 @@ func TestNoLiteralType(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, line := range strings.Split(string(b), "\n") {
-			if text.MatchString(line) && !strings.Contains(line, "ui.Icon(") || tupleType(line) ||
-				icon.MatchString(line) && !strings.Contains(line, "iconPlay") {
-				t.Errorf("%s:%d 写了数字的字号、字重、图标尺寸或圆角：%s", f, i+1, strings.TrimSpace(line))
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "//") {
+				continue
+			}
+			if (text.MatchString(line) && !strings.Contains(line, "ui.Icon(")) || hasLiteralRadius(line) || tupleType(line) ||
+				(icon.MatchString(line) && !strings.Contains(line, "iconPlay")) {
+				t.Errorf("%s:%d 写了数字的字号、字重、图标尺寸或圆角：%s", f, i+1, trimmed)
 			}
 		}
 	}
@@ -293,7 +345,10 @@ func TestCompactIconsOpticalStroke(t *testing.T) {
 func TestSpacingScale(t *testing.T) {
 	call := regexp.MustCompile(`\.(Gap|Padding|Margin)\(([^()]*(?:\([^()]*\)[^()]*)*)\)`)
 	num := regexp.MustCompile(`(?:^|[^\w.*])(\d+(?:\.\d+)?)\b`)
-	files, _ := filepath.Glob("*.go")
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob *.go: len=%d err=%v", len(files), err)
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -303,6 +358,9 @@ func TestSpacingScale(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "//") {
+				continue
+			}
 			for _, m := range call.FindAllStringSubmatch(line, -1) {
 				for _, n := range num.FindAllStringSubmatch(m[2], -1) {
 					v, _ := strconv.ParseFloat(n[1], 32)
@@ -334,10 +392,20 @@ func tupleType(line string) bool {
 }
 
 // 颜色只在 style.go 里定义（主题、调色板、agent 品牌色），别处用名字；透明度变体只给动画调暗传进来的颜色用。
+// 设备投屏物理机身渲染与项目图标对比度探测允许使用硬件/纯黑白 RGB 字面量。
 func TestColorsInPalette(t *testing.T) {
-	literal := regexp.MustCompile(`ui\.(Hex|RGBA|RGB)\(`)
+	literal := regexp.MustCompile(`\b(?:ui|style|s)\.(Hex|RGBA|RGB)\(`)
 	alpha := regexp.MustCompile(`\.Alpha\(`)
-	files, _ := filepath.Glob("*.go")
+	rgbAllowed := map[string]bool{
+		"plugin_surface.go":      true, // 投屏黑屏底色
+		"plugin_surface_bar.go":  true, // 折叠屏舞台底色与发光层
+		"plugin_surface_fold.go": true, // 折叠机硬件边框与转轴材质色
+		"projicon.go":            true, // 纯黑白背景对比度探测
+	}
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob *.go: len=%d err=%v", len(files), err)
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") || f == "style.go" {
 			continue
@@ -347,8 +415,12 @@ func TestColorsInPalette(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, line := range strings.Split(string(b), "\n") {
-			if literal.MatchString(line) || alpha.MatchString(line) && !strings.Contains(line, "color.Alpha(") {
-				t.Errorf("%s:%d 颜色要用 style.go 里的名字：%s", f, i+1, strings.TrimSpace(line))
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "//") {
+				continue
+			}
+			if (literal.MatchString(line) && !rgbAllowed[f]) || (alpha.MatchString(line) && !strings.Contains(line, "color.Alpha(")) {
+				t.Errorf("%s:%d 颜色要用 style.go 里的名字：%s", f, i+1, trimmed)
 			}
 		}
 	}

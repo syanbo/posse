@@ -325,12 +325,14 @@ func TestMemoryPopoverContextMenuRestartAndClose(t *testing.T) {
 	a.mem.poll.at = time.Now().Add(time.Hour)
 	ttViewer := newPreviewTester(a, false)
 	settle(ttViewer)
-	if rV, ok := ttViewer.Find("MemPopoverOnlyRow"); ok {
-		ttViewer.RightClickAt(rV.Center())
-		ttViewer.Frame()
-		if ttViewer.HasText(m.TabQuickRestart()) {
-			t.Fatal("viewer mode must not expose quick restart menu in memory popover")
-		}
+	rV, ok := ttViewer.Find("MemPopoverOnlyRow")
+	if !ok {
+		t.Fatalf("MemPopoverOnlyRow not found in viewer memory popover: %v", ttViewer.Texts())
+	}
+	ttViewer.RightClickAt(rV.Center())
+	ttViewer.Frame()
+	if ttViewer.HasText(m.TabQuickRestart()) {
+		t.Fatal("viewer mode must not expose quick restart menu in memory popover")
 	}
 }
 

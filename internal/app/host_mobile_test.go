@@ -92,6 +92,9 @@ func TestHostMobileTabControlViewOnlyAndCleanup(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	if a.hostDlg.mobile.loading || a.hostDlg.mobile.qr == nil {
+		t.Fatalf("expected pairing QR loaded, loading=%v qr=%v", a.hostDlg.mobile.loading, a.hostDlg.mobile.qr != nil)
+	}
 	if pairCalls.Load() != 1 || devCalls.Load() != 1 {
 		t.Fatalf("expected 1 pair & 1 devices call, got pair=%d dev=%d", pairCalls.Load(), devCalls.Load())
 	}
@@ -141,6 +144,9 @@ func TestHostMobileTabControlViewOnlyAndCleanup(t *testing.T) {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+	if a.hostDlg.mobile.loading || a.hostDlg.mobile.qr == nil {
+		t.Fatalf("expected pairing QR loaded, loading=%v qr=%v", a.hostDlg.mobile.loading, a.hostDlg.mobile.qr != nil)
 	}
 	previewDir := os.Getenv("POSSE_PREVIEW_DIR")
 	for _, dark := range []bool{false, true} {
@@ -234,6 +240,9 @@ func TestHostMobilePollReadOnlyStaleConfirmAndDialogReopenRace(t *testing.T) {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+	if a.hostDlg.mobile.loading || a.hostDlg.mobile.qr == nil {
+		t.Fatalf("expected pairing QR loaded, loading=%v qr=%v", a.hostDlg.mobile.loading, a.hostDlg.mobile.qr != nil)
 	}
 
 	// 2. P1-4 回归：例行轮询（poll=true）严格只读，绝不再触发写操作 mobile.pair。

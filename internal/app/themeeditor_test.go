@@ -17,11 +17,10 @@ import (
 // TestThemeEditorLifecycleAndPreviewIsolation 验证可视化主题编辑器的完整生命周期：
 // 打开预览不写 ui.json/Claude 配置 -> 改色实时预览 -> 还原 -> 取消无痕回滚 -> 保存新建 -> 原地编辑 -> 删除回退。
 func TestThemeEditorLifecycleAndPreviewIsolation(t *testing.T) {
-	home := t.TempDir()
-	t.Cleanup(flushUIStateSaves)
+	home := newTestHome(t)
 	t.Cleanup(func() { applyPluginThemeSet(nil, nil) })
 
-	claudeDir := t.TempDir()
+	claudeDir := newTestHome(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 	claudeSettings := filepath.Join(claudeDir, "settings.json")
 	if err := os.WriteFile(claudeSettings, []byte("{\"theme\":\"light-ansi\"}\n"), 0o600); err != nil {
@@ -152,7 +151,7 @@ func TestThemeEditorLifecycleAndPreviewIsolation(t *testing.T) {
 	a.closeThemeEditor()
 
 	// 6c. 导出后的 JSON 文件可经导入流程无损回载，且导出按钮与横幅在设置页正常渲染。
-	impHome := t.TempDir()
+	impHome := newTestHome(t)
 	b := previewApp(t)
 	b.home = impHome
 	b.loadPluginsAndThemes()

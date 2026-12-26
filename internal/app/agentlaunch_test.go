@@ -83,7 +83,7 @@ func sampleGrokCatalog() agent.ModelList {
 }
 
 func TestAgentLaunchStateCloneRace(t *testing.T) {
-	home := t.TempDir()
+	home := newTestHome(t)
 	a := &app{home: home}
 	// 模拟主线程连续改写 AgentLaunch 与触发异步 saveStateFile，验证 cloneAgentLaunch 隔离后台落盘协程与主线程改写（-race 无竞态）
 	for i := range 60 {
@@ -226,7 +226,7 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 		}
 	})
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	a.c = c
 	a.daemon.Agents = []string{"claude", "codex", "antigravity"}
 	a.modelCatalogs = map[string]agent.ModelList{"claude": sampleClaudeCatalog()}
@@ -568,7 +568,7 @@ func TestAgentLaunchNewWorkspaceAndDispatch(t *testing.T) {
 	})
 
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	a.c = c
 	a.daemon.Agents = []string{"claude", "codex", "antigravity"}
 	a.modelCatalogs = map[string]agent.ModelList{"claude": sampleClaudeCatalog()}
@@ -816,7 +816,7 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 	t.Run("viewer-no-chat-banner-and-no-pref-mutation", func(t *testing.T) {
 		a, _ := requestTestApp(t, "viewer-strict")
 		a.loaded = true
-		a.home = t.TempDir()
+		a.home = newTestHome(t)
 		a.state.AgentLaunch = map[string]agentLaunchPref{
 			"claude": {Model: "claude-opus-5-5", ModelLabel: "Opus 5.5"},
 		}

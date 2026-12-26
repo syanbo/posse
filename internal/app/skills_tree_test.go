@@ -162,7 +162,7 @@ func TestSkillTreeReopenScroll(t *testing.T) {
 func TestSkillFilePanelSlideResizeAndCompactSelection(t *testing.T) {
 	const wide = 1000
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	sk := skills.Skill{Name: "demo", Dir: t.TempDir()}
 	sk.File = filepath.Join(sk.Dir, "SKILL.md")
 	if err := os.WriteFile(sk.File, []byte("# Demo"), 0600); err != nil {
@@ -224,7 +224,7 @@ func TestSkillFilePanelSlideResizeAndCompactSelection(t *testing.T) {
 func TestSkillFilePanelReactiveSlideAndCompactNoFlash(t *testing.T) {
 	const wide = 1000
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	sk := skills.Skill{Name: "demo", Dir: t.TempDir()}
 	sk.File = filepath.Join(sk.Dir, "SKILL.md")
 	if err := os.WriteFile(sk.File, []byte("# Demo"), 0600); err != nil {

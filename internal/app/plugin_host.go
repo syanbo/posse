@@ -584,7 +584,9 @@ func (a *app) syncClaudeThemeAsync(force bool) {
 	seq := ph.claudeSyncSeq.Add(1)
 	home := owner.home
 	dark := owner.effectiveThemeDark()
+	uiSaveWG.Add(1)
 	go func() {
+		defer uiSaveWG.Done()
 		ph.claudeSyncMu.Lock()
 		// 仅执行最新代次的同步，避免连续切主题时旧协程后拿到锁反向覆盖磁盘配置。
 		if ph.claudeSyncSeq.Load() != seq {
@@ -630,7 +632,9 @@ func (a *app) restoreClaudeThemeAsync() {
 		return
 	}
 	home := owner.home
+	uiSaveWG.Add(1)
 	go func() {
+		defer uiSaveWG.Done()
 		ph.claudeSyncMu.Lock()
 		if ph.claudeSyncSeq.Load() != seq {
 			ph.claudeSyncMu.Unlock()

@@ -390,7 +390,7 @@ func TestSnippetsSplitColumnFocusCardModeAndDiscSubTab(t *testing.T) {
 
 func TestSnippetsStatusBarViewHostSwitchLocaleAndKeyboard(t *testing.T) {
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	w := &a.workspaces[0]
 	w.Path = t.TempDir()
 	w.Branch = "main"
@@ -832,7 +832,7 @@ func TestSnippetsManageModeToggleAndActions(t *testing.T) {
 
 func TestToggleSnippetsShortcut(t *testing.T) {
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
 

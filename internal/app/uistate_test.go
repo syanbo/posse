@@ -66,7 +66,7 @@ func TestUIStateRoundTrip(t *testing.T) {
 
 // 在侧栏里把 Server 拖到 Apps 上，顺序和 ui.json 都要变；选中项变化也要写进 ui.json。
 func TestSidebarReorderAndRemember(t *testing.T) {
-	home := t.TempDir()
+	home := newTestHome(t)
 	a := previewApp(t)
 	a.home = home
 	tt := newPreviewTester(a, true)
@@ -180,7 +180,7 @@ func TestSidebarTree(t *testing.T) {
 
 // 侧栏：拖右边缘调宽（有上下限），开关和 ⌘B 收起展开，都记进 ui.json。
 func TestSidebarToggleAndResize(t *testing.T) {
-	home := t.TempDir()
+	home := newTestHome(t)
 	a := previewApp(t)
 	a.home = home
 	tt := newPreviewTester(a, true)
@@ -295,7 +295,7 @@ func TestRightPanelDismiss(t *testing.T) {
 // 任务、历史、手机、设置页右上角的关闭回到上次看的工作区，⌘W 也一样；历史页的内容一起放掉。
 func TestCloseBoard(t *testing.T) {
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	// 回到有终端的工作区会去接常驻进程，预览里没有，从一个没终端的工作区开始
 	for _, w := range a.workspaces {
 		if len(w.Terminals) == 0 {

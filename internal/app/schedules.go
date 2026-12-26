@@ -1070,7 +1070,7 @@ func (a *app) scheduleActionCard(sc scheduleInfo) {
 	t, p := curPalette()
 	m := L()
 	canWrite := a.request().canWrite()
-	card().Style(style.Padding(cardPad), style.Gap(10)).Children(func() {
+	card().Style(style.Padding(cardPad), style.Gap(12)).Children(func() {
 		// 状态、下次执行时间与启停按钮（右侧固定启停按钮，避免左侧折行把按钮挤到第二行最左）
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Row().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
@@ -1137,7 +1137,7 @@ func (a *app) scheduleConfigCard(sc scheduleInfo) {
 	}
 	a.block(m.SchedSectionConfig(), func() {
 		ui.Column().Style(style.Gap(8)).Children(func() {
-			ui.Row().Style(style.Gap(10), style.Wrap(true), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 				scheduleAgentTile(sc.Agent, smallIcon())
 				bodyText(scheduleAgentLabel(m, sc.Agent), style.FontWeight(style.Weight(fwMedium)))
 				if sc.RoleName != "" {
@@ -1150,7 +1150,7 @@ func (a *app) scheduleConfigCard(sc scheduleInfo) {
 					mutedText(sc.Timezone, style.Font(monoFont))
 				}
 			})
-			ui.Row().Style(style.Gap(10), style.Wrap(true), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 				wsLabel := sc.WorkspaceName
 				if wsLabel == "" {
 					wsLabel = sc.ProjectName
@@ -1216,7 +1216,7 @@ func (a *app) scheduleRunsBlock(sc scheduleInfo) {
 	if a.sched.detail != nil && a.sched.detail.ID == sc.ID {
 		detail = a.sched.detail
 	}
-	card().Style(style.Padding(cardPad), style.Gap(10)).Children(func() {
+	card().Style(style.Padding(cardPad), style.Gap(12)).Children(func() {
 		// 收件箱标题行：左侧标题 + 未读计数，右侧就地放置「全部标为已读」
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			cardTitle(m.SchedSectionRuns())

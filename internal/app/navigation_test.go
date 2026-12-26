@@ -290,7 +290,7 @@ func TestMobileMovedFromNavigationToStatusBar(t *testing.T) {
 // 全局导航栏拖动排序：无缝热区落在磁贴间隙也能生效，跨分组不交换，远端主机磁贴同样支持无缝排序。
 func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	h1Cfg, h2Cfg := remoteTestHost("h1"), remoteTestHost("h2")
 	h1Cfg.Name, h2Cfg.Name = "Alpha", "Beta"
 	writeHostMenuConfig(t, a, h1Cfg, h2Cfg)

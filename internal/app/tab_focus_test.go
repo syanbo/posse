@@ -32,15 +32,25 @@ func TestSinglePaneTerminalTabClickRestoresFocus(t *testing.T) {
 			a.pane = 0
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				a.columnStrip(w, 0)
+				ui.Box().Style(s.Height(20)).Focusable().Label("Outside")
 				a.termPane(0, &w.Terminals[1])
 			})
 		})
 	}, 900, 480)
 	tt.Frame()
 
-	// 先点空白让终端失焦，再在单栏下点当前终端标签：必须通过 selectKey(..., true) 交回焦点。
+	// 先点外部可聚焦元素让终端真正失焦，再在单栏下点当前终端标签：必须通过 selectKey(..., true) 交回焦点。
 	a.focusTerm = false
-	tt.Click("Codex")
+	if err := tt.Click("Outside"); err != nil {
+		t.Fatalf("click Outside: %v", err)
+	}
+	tt.Frame()
+	if tt.Focused("Terminal") {
+		t.Fatal("Terminal should have lost focus before clicking active terminal tab")
+	}
+	if err := tt.Click("Codex"); err != nil {
+		t.Fatalf("click Codex tab: %v", err)
+	}
 	tt.Frame()
 	tt.Frame()
 	if !tt.Focused("Terminal") {
@@ -55,7 +65,9 @@ func TestSinglePaneTerminalTabClickRestoresFocus(t *testing.T) {
 	blurred = nil
 	a.focusTerm = false
 	tt.Frame()
-	tt.Click("Codex")
+	if err := tt.Click("Codex"); err != nil {
+		t.Fatalf("click Codex tab from web tab: %v", err)
+	}
 	tt.Frame()
 	if a.activeTerm[w.ID] != "t2" || len(blurred) != 1 || blurred[0] != webWV {
 		t.Fatalf("clicking terminal tab from web tab: active=%q blurred=%d, want t2/1", a.activeTerm[w.ID], len(blurred))

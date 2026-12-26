@@ -63,11 +63,10 @@ func TestChromeColorsVibrancy(t *testing.T) {
 
 // TestPhase3SettingsUIAndPaneLayout 验证设置页外观控件、材质/密度/压暗分栏渲染及磁盘热重载。
 func TestPhase3SettingsUIAndPaneLayout(t *testing.T) {
-	home := t.TempDir()
-	t.Cleanup(flushUIStateSaves)
+	home := newTestHome(t)
 	t.Cleanup(func() { applyPluginThemeSet(nil, nil) })
 
-	claudeDir := t.TempDir()
+	claudeDir := newTestHome(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 	claudeSettings := filepath.Join(claudeDir, "settings.json")
 	if err := os.WriteFile(claudeSettings, []byte("{\"theme\":\"dark\"}\n"), 0o600); err != nil {

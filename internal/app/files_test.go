@@ -354,7 +354,7 @@ func TestQuickOpenAndSearch(t *testing.T) {
 func TestFilesStateSaved(t *testing.T) {
 	a := previewApp(t)
 	root := filesWorkspace(t, a)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	w := &a.workspaces[0]
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
@@ -367,7 +367,7 @@ func TestFilesStateSaved(t *testing.T) {
 	// 改原来的不影响已经交出去的拷贝（go test -race 查得出共享）
 	a.saveState()
 	a.state.Files[w.ID].Open[0] = "changed"
-	time.Sleep(50 * time.Millisecond)
+	flushUIStateSaves()
 	saved := loadUIState(a.home)
 	if got := saved.Files[w.ID].Open[0]; got == "changed" {
 		t.Fatal("ui.json got the later change")

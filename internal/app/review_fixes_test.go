@@ -375,7 +375,7 @@ func TestReviewSelfReactiveDialogMaskIsolation(t *testing.T) {
 // 后台高频 markDirty 不会吞掉芯片点击，也不会在未布局窗口期误关双浮层。
 func TestReviewLaunchOverlaySurvivesBackgroundMarkDirty(t *testing.T) {
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	a.daemon.Agents = []string{"antigravity", "claude", "codex", "grok"}
 	a.modelCatalogs = map[string]agent.ModelList{
 		"codex": {

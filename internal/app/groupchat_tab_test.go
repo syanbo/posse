@@ -648,7 +648,7 @@ func TestPreviewGroupChatInWorkspace(t *testing.T) {
 // 5. 窄窗口详情栏关闭按钮持久化 DiscPanelHidden；
 // 6. 详情栏成员「更多」菜单在指针移入弹出项后保持打开可点。
 func TestGroupChatPollHostSwitchVanishedAndMemberMenu(t *testing.T) {
-	home := t.TempDir()
+	home := newTestHome(t)
 	a := previewApp(t)
 	offlineClient(t, a)
 	a.home = home

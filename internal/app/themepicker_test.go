@@ -269,7 +269,7 @@ func TestPluginDarkOnlyAlwaysDarkAndNamespaceIsolation(t *testing.T) {
 	}
 
 	// 4. 旧版已移除内置预设（如 forest-light / forest-dark）加载时归回默认，不误触发 ThemeSplit。
-	stale := &app{home: t.TempDir()}
+	stale := &app{home: newTestHome(t)}
 	stale.state.ThemeLight = "forest-light"
 	stale.state.ThemeDark = "forest-dark"
 	stale.loadPluginsAndThemes()

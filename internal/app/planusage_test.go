@@ -311,7 +311,7 @@ func TestAwakeButtonHiddenOnLinuxRemote(t *testing.T) {
 // 套餐用量浮层支持拖动排序并记进 ui.json，底栏与浮层共用同一顺序；拖动不关闭浮层。
 func TestPlanUsageDragReorderAndPersist(t *testing.T) {
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	now := time.Now()
 	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
 		{Agent: "claude", Plan: "Max 5x", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 300, Percent: 10}}},
@@ -644,7 +644,7 @@ func TestPlanCompactModeAndToggles(t *testing.T) {
 // 浮层内部仍须独立订阅 statusSig；刷新结束（planBusy=false + markStatusDirty）与切「已用/剩余」必须即时重绘。
 func TestPlanPopoverUpdatesOnStatusDirty(t *testing.T) {
 	a := previewApp(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	now := time.Now()
 	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
 		{Agent: "codex", Plan: "Plus", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{

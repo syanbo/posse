@@ -183,7 +183,7 @@ func TestOpenWorkspaceFileAndExternalTemporaryPreview(t *testing.T) {
 	}
 
 	a := newOpenTestApp(t, nil)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	a.projects = []project{{ID: "p1", Name: "repo", Path: outer, Kind: "git"}}
 	a.workspaces = []workspace{
 		{ID: "w_outer", ProjectID: "p1", Name: "main", Path: outer, Kind: "main"},

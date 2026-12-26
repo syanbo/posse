@@ -289,7 +289,11 @@ func TestFetchHistoryErrors(t *testing.T) {
 		a.request().fetchHistory(1)
 		close(done)
 	}()
+	deadline := time.Now().Add(3 * time.Second)
 	for calls.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for history.list request")
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	for range 3 {
@@ -325,10 +329,20 @@ func TestHistoryTickFollowsIndexGen(t *testing.T) {
 	h.indexGen, h.appliedGen = 2, 1
 	h.mu.Unlock()
 	a.historyTick()
-	for calls.Load() == 0 {
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		a.runPending()
+		h.mu.Lock()
+		applied := h.appliedGen
+		h.mu.Unlock()
+		if calls.Load() > 0 && applied == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for history.list apply: calls=%d appliedGen=%d", calls.Load(), applied)
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	a.runPending()
 	a.historyTick()
 	time.Sleep(30 * time.Millisecond)
 	if n := calls.Load(); n != 1 {
@@ -848,10 +862,12 @@ func TestHistoryReviewEdgeCases(t *testing.T) {
 		}, 620, 520)
 		tt.Frame()
 		// 悬停到卡片中心，只读视图也不应出现「在 Posse 里继续」或「移到废纸篓」
-		if r, ok := tt.Find("只读会话"); ok {
-			tt.MoveTo(r.Center())
-			tt.Frame()
+		r, ok := tt.Find("只读会话")
+		if !ok {
+			t.Fatalf("read-only session row not found in %v", tt.Texts())
 		}
+		tt.MoveTo(r.Center())
+		tt.Frame()
 		for _, forbidden := range []string{"在 Posse 里继续", "移到废纸篓"} {
 			if _, ok := tt.Find(forbidden); ok {
 				t.Fatalf("read-only viewer exposed write action %q: %v", forbidden, tt.Texts())

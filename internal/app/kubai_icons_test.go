@@ -106,10 +106,15 @@ func TestSettingsNavKubaiRowHoverDrivesIcon(t *testing.T) {
 		t.Fatal("expected row hover on label to drive kubaiLineNavIcon repaint")
 	}
 	// 点击该行应触发单次动效。
+	tt.Advance(240 * time.Millisecond)
+	hoverPix := append([]byte(nil), tt.Image().Pix...)
 	if err := tt.Click("通用"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(80 * time.Millisecond)
+	if string(tt.Image().Pix) == string(hoverPix) {
+		t.Fatal("expected clicking settings nav row to animate kubaiLineNavIcon")
+	}
 }
 
 // TestWorkspaceKubaiIconMapping 验证空工作区按草稿/worktree/主目录映射对应的 Kubai 图标。

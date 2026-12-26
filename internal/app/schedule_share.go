@@ -466,7 +466,7 @@ func (a *app) scheduleExportDialog() {
 			})
 
 			ui.ScrollView().Key("schedule-export-body").TrackScroll(a.scrollSlot("sched-export", "")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
-				ui.Column().Style(style.Background(p.code), style.Radius(rControl), style.Padding(10, 12), style.Gap(4)).Children(func() {
+				ui.Column().Style(style.Background(p.code), style.Radius(rControl), style.Padding(8, 12), style.Gap(4)).Children(func() {
 					bodyText(s.exportTarget.Name, style.FontWeight(style.Weight(fwMedium)))
 					if s.exportPreview != nil && s.exportPreview.HasRole {
 						mutedText(m.SchedExportRoleIncluded(s.exportPreview.RoleName))
@@ -490,7 +490,7 @@ func (a *app) scheduleExportDialog() {
 								sk := sk
 								checked := s.exportSkills[sk.ID]
 								sig := ui.NewSignal(checked)
-								ui.Column().Key("exp-sk-"+sk.ID).Style(style.Background(p.code), style.Radius(rRow), style.Padding(8, 10), style.Gap(2)).Children(func() {
+								ui.Column().Key("exp-sk-"+sk.ID).Style(style.Background(p.code), style.Radius(rRow), style.Padding(8, 12), style.Gap(2)).Children(func() {
 									ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 										ui.Checkbox(sig, sk.Label).OnChange(func() {
 											s.exportSkills[sk.ID] = sig.Peek()
@@ -512,7 +512,7 @@ func (a *app) scheduleExportDialog() {
 								sf := sf
 								checked := s.exportScripts[sf.ID]
 								sig := ui.NewSignal(checked)
-								ui.Column().Key("exp-sc-"+sf.ID).Style(style.Background(p.code), style.Radius(rRow), style.Padding(8, 10), style.Gap(2)).Children(func() {
+								ui.Column().Key("exp-sc-"+sf.ID).Style(style.Background(p.code), style.Radius(rRow), style.Padding(8, 12), style.Gap(2)).Children(func() {
 									ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 										ui.Checkbox(sig, sf.Label).OnChange(func() {
 											s.exportScripts[sf.ID] = sig.Peek()
@@ -836,7 +836,7 @@ func (a *app) scheduleImportDialog() {
 						return
 					}
 					effPerm, downgraded := previewEffectivePermission(prev, s.importRoleMode)
-					ui.Column().Style(style.Background(p.code), style.Radius(rControl), style.Padding(10, 12), style.Gap(8)).Children(func() {
+					ui.Column().Style(style.Background(p.code), style.Radius(rControl), style.Padding(8, 12), style.Gap(8)).Children(func() {
 						ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 							scheduleAgentTile(prev.Schedule.Agent, smallIcon())
 							bodyText(prev.Schedule.Name, style.FontWeight(style.Weight(fwMedium)))
@@ -961,7 +961,7 @@ func (a *app) scheduleImportAssetRow(key, label, content string) {
 		})
 		if expanded {
 			preview := truncate(content, 4000)
-			ui.ScrollView().Style(style.MaxHeight(180), style.Background(p.code), style.Radius(rSmall), style.Padding(8, 10)).Children(func() {
+			ui.ScrollView().Style(style.MaxHeight(180), style.Background(p.code), style.Radius(rSmall), style.Padding(8, 12)).Children(func() {
 				ui.Text(preview).Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.4)).Selectable()
 			})
 		}

@@ -46,7 +46,7 @@ func TestThemeSource(t *testing.T) {
 }
 
 func TestInlineImagesPreferenceAndStatusParams(t *testing.T) {
-	home := t.TempDir()
+	home := newTestHome(t)
 	a := &app{home: home}
 	a.syncInlineImagesAtom()
 	if !a.inlineImagesOn() || a.termImageLimitOption() != 0 || a.termImageLimitBytes() != 320<<20 {

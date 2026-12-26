@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -179,6 +180,11 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 	}
 	a.roles.loaded = true
 	a.lark.loaded = true
+	t.Cleanup(func() {
+		if a.panes[0] != nil && a.panes[0].term != nil {
+			_ = a.panes[0].term.Close()
+		}
+	})
 	syncFromDaemon(a)
 	w := a.workspace(wsID)
 	if w == nil || len(w.Terminals) != 2 {
@@ -312,8 +318,16 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 
 	// 7. 模拟真实 waiting 审批/提问态（真实 hook 协程在服务端挂起等待用户处理）：
 	// 验证底部居中琥珀等待浮卡及一键切回终端处理。
+	hookCtx, hookCancel := context.WithCancel(dctx)
+	var hookWG sync.WaitGroup
+	t.Cleanup(func() {
+		hookCancel()
+		hookWG.Wait()
+	})
+	hookWG.Add(1)
 	go func() {
-		err := c.Call(dctx, "hook.event", map[string]any{
+		defer hookWG.Done()
+		err := c.Call(hookCtx, "hook.event", map[string]any{
 			"terminalId": agentTerm.ID,
 			"agent":      "codex",
 			"event":      "PreToolUse",
@@ -325,7 +339,7 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 				},
 			},
 		}, nil)
-		if err != nil && dctx.Err() == nil {
+		if err != nil && hookCtx.Err() == nil {
 			t.Logf("PreToolUse hook returned err=%v", err)
 		}
 	}()

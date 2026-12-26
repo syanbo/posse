@@ -620,7 +620,7 @@ func TestColumnsReorderInColumn(t *testing.T) {
 // 拖分栏线：拖动途中实时改比例且不写盘、右侧热区也能抓中；拖过头停在最小宽度且回拉不空拖；松手写盘；双击平分且微动不回拉。
 func TestColumnsDividerDrag(t *testing.T) {
 	a, tt := twoColumnTester(t)
-	a.home = t.TempDir()
+	a.home = newTestHome(t)
 	stateFile := filepath.Join(a.home, "ui.json")
 	// 模块侧栏收起后，主区域仍需让出常驻图标栏。
 	left := navigationWidth()
