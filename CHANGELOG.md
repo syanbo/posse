@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.3
+
+- 修复括号粘贴破坏 UTF-8 中文并新增无接单看门狗：括号粘贴过滤改为按 UTF-8 字符解码，仅剔除 `U+009B` 与孤立非法字节，不再按裸字节删掉含 `0x9B` 续字节的汉字和标点；投递后新增无接单看门狗，未见进展时自动重投一次，仍未接单则快速中止讨论轮次或回退任务标记。
+- 新增飞书派单受理卡与 `/tasks` 单任务停止和重试：派单受理卡按运行中、已停止、已失败、已完成切换状态与按钮，`/tasks` 为每条运行中任务提供独立停止按钮；群成员按群策略享有停止与重试权限，重试持久化记录源任务防重，非主人重试统一按外部信任执行并拦截转发卡片越权点击。
+- 拆分托管 worktree 根目录并收口只读路径校验：为新建托管 worktree 拆出独立根目录并豁免历史目录，同时统一收口只读 `posse` 命令的路径参数校验。
+- 补齐关闭弹窗会话标题并配合手机端 `0.2.3` 升级：桌面端与手机端补齐关闭确认弹窗中的会话标题并清理旧多成员讨论残留，手机端同步修复后台 worker 终端误判结束，并统一机器人会话附件托盘与倒序定底。
+
+### English
+
+- Fixed UTF-8 corruption in bracketed paste and added a no-accept delivery watchdog: bracketed paste sanitization now decodes UTF-8 runes instead of stripping raw `0x9B` bytes (preserving valid CJK characters and punctuation containing `0x9B` continuation bytes), and post-delivery checks now retry once on no progress before failing the turn or reverting task nudge state.
+- Added per-task stop and retry controls on Feishu dispatch cards and `/tasks`: dispatch cards now update status and show stop/retry actions across running, stopped, failed, and completed states, and `/tasks` renders individual stop buttons per running task; group permissions follow group policy, retries persist source linkage against duplicates, non-owner retries run with external trust, and forwarded-card clicks are blocked.
+- Separated managed worktree root directories and tightened read-only path checks: isolated new managed worktrees under a dedicated root while grandfathering existing directories, and tightened path argument validation for read-only `posse` commands.
+- Added session titles to close dialogs and paired with mobile `0.2.3`: added session titles to close confirmation dialogs and removed legacy multi-member discussion leftovers on desktop and mobile, while mobile also fixed false background worker exit detection and unified bot-chat attachment trays and bottom-anchored lists.
+
 ## 0.2.2
 
 - 修复飞书审批卡误标只读命令段：常驻进程在解析 `BlockedSegments`、同类放行规则和本轮高危判定时，不再回退使用常驻进程自身工作目录（`~/.posse`），改按终端真实工作目录校验，避免管道中的 `jq`、`grep`、`head` 等只读命令被整段误判。
