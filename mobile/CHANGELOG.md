@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.2.3
+
+- 修复后台 worker 终端误判结束：仅在收到终端退出事件或服务端确认状态已退出时标记结束，避免查看运行中任务终端时误显已结束状态。
+- 统一机器人会话附件托盘与倒序定底（配合桌面端 `0.2.3`）：对齐机器人会话附件托盘交互与倒序贴底滚动，在关闭确认弹窗中补齐会话标题，并清理旧多成员讨论界面残留。
+
+### English
+
+- Fixed false exit detection on background worker terminals: terminals are now marked exited only on real exit events or server-confirmed exited status, avoiding spurious ended states while viewing running worker terminals.
+- Unified bot-chat attachment tray and reverse bottom-anchoring (paired with desktop `0.2.3`): aligned bot session attachment trays and bottom-anchored message lists, added session titles to close confirmation dialogs, and removed remaining legacy discussion UI code.
+
 ## 0.2.1
 
 - 升级加密链路压缩、重连退避与发送去重（配合桌面端 `0.2.1`）：支持经能力协商的端到端加密前 `raw deflate` 压缩（含 8 MiB 明文上限、防解压炸弹校验与异常降级熔断），为短命断连保持指数退避并修复 WebSocket 连接上下文超时；统一各端发送编码与间隔策略，支持 `terminal.send` 请求去重与失败安全重试。
