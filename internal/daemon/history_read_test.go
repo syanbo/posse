@@ -7,13 +7,17 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"posse/internal/agent"
 	"posse/internal/history"
 	"posse/internal/host"
+	"posse/internal/procmem"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -380,5 +384,181 @@ func TestHistoryReadAuthorizationAndNoRefreshBlock(t *testing.T) {
 	}
 	if clearedRes.(map[string]int64)["removed"] < 1 {
 		t.Fatalf("expected closed worker task to be removed, got %v", clearedRes)
+	}
+}
+
+// 验证 Carbon 审查发现的 P0/P1/Nit 安全边界：desktop.take+desktop.call 禁终端直连与透传 PeerPID、
+// terminal.create / history.resume / history.trash 门禁、过继给 PID 1 的后台子壳 SID 归属识别，以及 handoff 保留 TaskWorker。
+func TestHistorySecurityGatesDesktopCallAndOrphanSubshell(t *testing.T) {
+	d, w := newTestDaemon(t)
+	home := t.TempDir()
+	d.cfg.HistoryRoots = &history.Roots{Home: home}
+	t.Cleanup(d.closeHistory)
+	t.Cleanup(d.desktop.shutdown)
+	ctx := context.Background()
+
+	sid := "66666666-6666-4666-8666-666666666666"
+	cwdJSON, _ := json.Marshal(resolvePath(w.Path))
+	sessionFile := filepath.Join(home, ".claude", "projects", "-work", sid+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(sessionFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"type":"user","cwd":` + string(cwdJSON) + `,"sessionId":"` + sid + `","timestamp":"2026-12-22T10:00:00Z","message":{"role":"user","content":"guard check"}}` + "\n"
+	if err := os.WriteFile(sessionFile, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.historyIndexNow(ctx, json.RawMessage(`{"wait":true}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	bot, err := d.store.SaveBot(store.Bot{Name: "SecRole", Agent: "claude", Permission: store.BotPermAsk, DefaultWorkspaceID: w.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 启动受限角色终端，并在内部派生一个立即脱离父壳、过继给 PID 1 的后台孤儿进程
+	pidFile := filepath.Join(t.TempDir(), "orphan.pid")
+	d.handoff.startMu.RLock()
+	roleSess, err := d.launchTerminalLocked(w, []string{
+		"/bin/sh", "-c",
+		"(sleep 30 >/dev/null 2>&1 & echo $! > " + pidFile + "); exec /bin/cat",
+	}, "", 100, 20, store.Terminal{BotID: bot.ID})
+	roPersonalSess, err2 := d.launchTerminalLocked(w, []string{"/usr/bin/env", "POSSE_READONLY=1", "/bin/cat"}, "", 100, 20, store.Terminal{})
+	personalSess, err3 := d.launchTerminalLocked(w, []string{"/bin/cat"}, "", 100, 20, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil || err2 != nil || err3 != nil {
+		t.Fatalf("launch terminals: %v / %v / %v", err, err2, err3)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{roleSess, roPersonalSess, personalSess}, time.Second) })
+
+	// 1. P0-1: 托管终端子进程严禁直调 desktop.take 与 desktop.call
+	takeRaw, _ := json.Marshal(rpc.DesktopRequest{
+		InstanceID: d.instanceID,
+		ClientID:   "term-escape",
+		Label:      "escape",
+		Concurrent: true,
+	})
+	for _, peerPID := range []int{roleSess.Pid(), roPersonalSess.Pid(), personalSess.Pid()} {
+		if _, err := d.desktopTake(rpc.WithPeerPID(ctx, peerPID), takeRaw); err == nil {
+			t.Fatalf("expected desktop.take from terminal pid %d to be denied", peerPID)
+		} else if re := (*rpc.Error)(nil); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+			t.Fatalf("desktop.take err = %v, want permission_denied", err)
+		}
+	}
+	// 非终端本机桌面进程正常取得控制身份，但若携带终端 PeerPID 调用 desktop.call 仍必须被拦下
+	takenAny, err := d.desktopTake(rpc.WithPeerPID(ctx, os.Getpid()), takeRaw)
+	if err != nil {
+		t.Fatalf("GUI desktopTake: %v", err)
+	}
+	deskID := takenAny.(rpc.DesktopState).Identity("term-escape")
+	srv := rpc.NewServer()
+	srv.Handle("task.start", d.taskStart)
+	callRaw, _ := json.Marshal(rpc.DesktopCall{
+		Desktop:  deskID,
+		Sequence: 1,
+		Method:   "task.start",
+		Params:   json.RawMessage(`{"workspace":"` + w.ID + `","command":["/bin/cat"],"spec":"x"}`),
+	})
+	if _, err := d.desktopCall(srv, rpc.WithPeerPID(ctx, roleSess.Pid()), callRaw); err == nil {
+		t.Fatal("expected desktop.call from terminal peer to be denied")
+	} else if re := (*rpc.Error)(nil); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("desktop.call err = %v, want permission_denied", err)
+	}
+
+	// 2. P1-2: historyRecall=false 时个人终端不可调 history.resume / history.trash / history.index
+	resumeRaw, _ := json.Marshal(map[string]any{"session": sid, "workspace": w.ID})
+	trashRaw, _ := json.Marshal(map[string]any{"session": sid, "path": sessionFile})
+	indexRaw := json.RawMessage(`{"wait":false}`)
+	for _, op := range []struct {
+		name string
+		fn   func(context.Context, json.RawMessage) (any, error)
+		raw  json.RawMessage
+	}{
+		{"history.resume", d.historyResume, resumeRaw},
+		{"history.trash", d.historyTrash, trashRaw},
+		{"history.index", d.historyIndexNow, indexRaw},
+	} {
+		if _, err := op.fn(rpc.WithPeerPID(ctx, personalSess.Pid()), op.raw); err == nil {
+			t.Fatalf("expected %s denied when HistoryRecall is off", op.name)
+		} else if re := (*rpc.Error)(nil); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+			t.Fatalf("%s err = %v, want permission_denied", op.name, err)
+		}
+	}
+
+	// 开启 historyRecall=true 后，受限终端与只读个人终端仍不得调用 terminal.create / history.resume / history.trash
+	if err := agent.SetHistoryRecall(d.cfg.Home, true); err != nil {
+		t.Fatal(err)
+	}
+	createRaw, _ := json.Marshal(map[string]any{"workspace": w.ID, "command": []string{"/bin/cat"}})
+	for _, tc := range []struct {
+		name string
+		pid  int
+	}{
+		{"role terminal", roleSess.Pid()},
+		{"readonly personal terminal", roPersonalSess.Pid()},
+	} {
+		for _, op := range []struct {
+			name string
+			fn   func(context.Context, json.RawMessage) (any, error)
+			raw  json.RawMessage
+		}{
+			{"terminal.create", d.terminalCreate, createRaw},
+			{"history.resume", d.historyResume, resumeRaw},
+			{"history.trash", d.historyTrash, trashRaw},
+		} {
+			if _, err := op.fn(rpc.WithPeerPID(ctx, tc.pid), op.raw); err == nil {
+				t.Fatalf("%s must not execute %s", tc.name, op.name)
+			} else if re := (*rpc.Error)(nil); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+				t.Fatalf("%s %s err = %v, want permission_denied", tc.name, op.name, err)
+			}
+		}
+	}
+	// 但只读个人终端在开关开启后仍允许调用只读的 history.read
+	readRaw, _ := json.Marshal(map[string]any{"session": sid, "around": 0})
+	if _, err := d.historyRead(rpc.WithPeerPID(ctx, roPersonalSess.Pid()), readRaw); err != nil {
+		t.Fatalf("readonly personal terminal should still read history when enabled: %v", err)
+	}
+
+	// 3. P1-3: 等待后台孤儿进程过继给 PID 1，验证 SID 归属识别依然将其绑定到受限的 roleSess
+	var orphanPID int
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, rerr := os.ReadFile(pidFile); rerr == nil {
+			if p, serr := strconv.Atoi(strings.TrimSpace(string(b))); serr == nil && p > 1 {
+				if orphanPID == 0 {
+					orphanPID = p
+					t.Cleanup(func() { _ = syscall.Kill(p, syscall.SIGKILL) })
+				}
+				if procmem.Parent(p) == 1 {
+					break
+				}
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if orphanPID <= 1 {
+		t.Fatal("failed to capture background orphan PID")
+	}
+	if !isDescendantOrSamePID(roleSess.Pid(), orphanPID) {
+		t.Fatalf("expected orphan pid %d (ppid=%d) to remain bound to PTY session leader %d", orphanPID, procmem.Parent(orphanPID), roleSess.Pid())
+	}
+	if _, err := d.historyRead(rpc.WithPeerPID(ctx, orphanPID), readRaw); err == nil {
+		t.Fatal("reparented background orphan process must not bypass terminal history gate")
+	} else if re := (*rpc.Error)(nil); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("orphan history.read err = %v, want permission_denied", err)
+	}
+
+	// 4. Nit-2: 验证任务 Worker 终生标记写入 handoffTerm
+	personalSess.taskWorker = true
+	ht, f, err := pauseForHandoff(personalSess)
+	if f != nil {
+		f.Close()
+	}
+	personalSess.Resume()
+	if err != nil {
+		t.Fatalf("pauseForHandoff: %v", err)
+	}
+	if !ht.TaskWorker {
+		t.Fatal("expected handoffTerm.TaskWorker=true after pauseForHandoff")
 	}
 }

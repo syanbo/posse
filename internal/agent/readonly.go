@@ -1284,6 +1284,22 @@ func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdI
 }
 
 func isSafeReadOnlyPosse(args []string) bool {
+	// 跨机 --host 走远端代理且脱离本机只读上下文，除纯本地帮助查看外一律不自动放行。
+	hasHelp, hasRemoteHost := false, false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-h" || a == "--help" {
+			hasHelp = true
+		}
+		if a == "--host" || strings.HasPrefix(a, "--host=") {
+			hasRemoteHost = true
+		}
+	}
+	if hasRemoteHost && !hasHelp {
+		return false
+	}
 	// 对 posse role / bot 子命令使用未截断 `--` 的原始参数做严格匹配，防止 `-- OtherRole` 绕过位置参数检查。
 	if sub := firstPosseSubcommand(args); sub == "role" || sub == "bot" {
 		return isSafeReadOnlyPosseBot(args)

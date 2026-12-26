@@ -71,6 +71,9 @@ func (s *desktopSequences) add(n uint64) {
 }
 
 func (d *Daemon) desktopCall(srv *rpc.Server, ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "desktop.call"); err != nil {
+		return nil, err
+	}
 	p, err := decodeRPC[rpc.DesktopCall](raw)
 	if err != nil {
 		return nil, err
@@ -168,6 +171,9 @@ func (d *Daemon) desktopCall(srv *rpc.Server, ctx context.Context, raw json.RawM
 		return nil, err
 	}
 	opCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	if pid, ok := rpc.PeerPID(ctx); ok && pid > 0 {
+		opCtx = rpc.WithPeerPID(opCtx, pid)
+	}
 	opCtx = context.WithValue(opCtx, desktopCallContext{}, desktopRequestContext{identity: p.Desktop})
 	secret := desktopSecretResult(p.Method)
 	var direct chan json.RawMessage

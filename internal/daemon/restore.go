@@ -689,10 +689,14 @@ func isDescendantOrSamePID(rootPID, targetPID int) bool {
 			return true
 		}
 		if ppid <= 1 || seenParent[ppid] {
-			return false
+			break
 		}
 		seenParent[ppid] = true
 		cur = ppid
+	}
+	// 后台子壳退出后孤儿进程会被过继给 PID 1，此时父链中断但 POSIX 会话 ID 仍等于 PTY 会话首进程 rootPID。
+	if sid := procmem.SessionID(targetPID); sid > 0 && sid == rootPID {
+		return true
 	}
 	if walked {
 		return false

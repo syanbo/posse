@@ -15,6 +15,7 @@ import (
 
 	"posse/internal/remote"
 	"posse/internal/rpc"
+	"posse/internal/store"
 )
 
 const (
@@ -314,7 +315,12 @@ func (d *Daemon) hostCall(ctx context.Context, raw json.RawMessage) (any, error)
 	if !allowed {
 		return nil, rpc.Errorf(rpc.CodeMethodNotRemote, "method %q is not available through --host", method)
 	}
-	// 本机写门禁：识别调用方只读会话或 worker 终端，在发往远端前即拦截写操作
+	if strings.HasPrefix(method, "history.") {
+		if err := d.authorizeTerminalHistoryCaller(ctx, p.Caller); err != nil {
+			return nil, err
+		}
+	}
+	// 本机写门禁：识别调用方只读会话或受限/角色终端，在发往远端前即拦截写操作
 	if write {
 		info, rerr := d.resolveRoleCaller(ctx, p.Caller)
 		if rerr != nil {
@@ -323,7 +329,7 @@ func (d *Daemon) hostCall(ctx context.Context, raw json.RawMessage) (any, error)
 		if info.IsReadOnly {
 			return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot execute remote write %q", method)
 		}
-		if info.IsWorker || info.IsLark || info.IsSchedule {
+		if info.Trust == store.TrustExternal || info.IsWorker || info.IsLark || info.IsSchedule || info.BotID != "" {
 			return nil, rpc.Errorf(rpc.CodePermissionDenied, "worker terminal %s cannot execute remote write %q", info.TerminalID, method)
 		}
 	}

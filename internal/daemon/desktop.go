@@ -174,7 +174,10 @@ func (d *Daemon) desktopStatus(_ context.Context, raw json.RawMessage) (any, err
 	return d.desktopStateLocked(), nil
 }
 
-func (d *Daemon) desktopTake(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) desktopTake(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "desktop.take"); err != nil {
+		return nil, err
+	}
 	var p rpc.DesktopRequest
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err

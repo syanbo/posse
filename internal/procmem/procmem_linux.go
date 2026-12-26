@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // Footprint 返回进程在 Linux 上的 PSS（按共享页分摊的实际物理占用），读不到 smaps_rollup 时回退到 VmRSS。
@@ -59,6 +61,18 @@ func Parent(pid int) int {
 		return ppid
 	}
 	return 0
+}
+
+// SessionID 返回进程此刻所属的 POSIX 会话首进程 ID（SID）；取不到时返回 0。
+func SessionID(pid int) int {
+	if pid <= 0 {
+		return 0
+	}
+	sid, err := unix.Getsid(pid)
+	if err != nil || sid <= 0 {
+		return 0
+	}
+	return sid
 }
 
 // Children 返回进程此刻的直接子进程 PID（读取 /proc/<pid>/task/*/children，不扫描全系统进程表）。

@@ -766,6 +766,11 @@ type terminalCreateParams struct {
 }
 
 func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	if info, err := d.resolveRoleCaller(ctx, ""); err != nil {
+		return nil, err
+	} else if info.Trust == store.TrustExternal || info.IsReadOnly || info.IsWorker || info.IsLark || info.IsSchedule || info.BotID != "" {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "restricted or read-only terminal cannot create terminals")
+	}
 	var p terminalCreateParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err

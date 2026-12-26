@@ -139,6 +139,18 @@ func Parent(pid int) int {
 	return int(kp.Eproc.Ppid)
 }
 
+// SessionID 返回进程此刻所属的 POSIX 会话首进程 ID（SID）；取不到时返回 0。
+func SessionID(pid int) int {
+	if pid <= 0 {
+		return 0
+	}
+	sid, err := unix.Getsid(pid)
+	if err != nil || sid <= 0 {
+		return 0
+	}
+	return sid
+}
+
 // Children 返回进程此刻的直接子进程。只问这一个进程，不读全系统的进程表：
 // 窗口每几秒统计一次终端的进程树，读整张表每次要分配几百 KB。
 func Children(pid int) []int {

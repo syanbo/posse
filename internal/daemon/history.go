@@ -376,7 +376,7 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
-	exAgent, exSID := d.peerAgentSession(ctx)
+	exAgent, exSID, exPath, exCwd := d.peerAgentSession(ctx)
 	opts := history.SearchOptions{
 		ListOptions: history.ListOptions{
 			Agent:            p.Agent,
@@ -387,6 +387,8 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 			AntigravityIDs:   agyIDs,
 			ExcludeAgent:     exAgent,
 			ExcludeSessionID: exSID,
+			ExcludePath:      exPath,
+			ExcludeCwd:       exCwd,
 		},
 		Role: p.Role,
 	}
@@ -484,11 +486,11 @@ func (d *Daemon) antigravityDirSessionIDs(ctx context.Context, cwd string) ([]st
 	return ids, nil
 }
 
-// peerAgentSession 按对端内核 PeerPID 查找当前调用终端正在运行的 Agent 会话。
-func (d *Daemon) peerAgentSession(ctx context.Context) (agentName, sid string) {
+// peerAgentSession 按对端内核 PeerPID 查找当前调用终端正在运行的 Agent 会话及路径上下文。
+func (d *Daemon) peerAgentSession(ctx context.Context) (agentName, sid, transcriptPath, dir string) {
 	peerPID, ok := rpc.PeerPID(ctx)
 	if !ok || peerPID <= 0 {
-		return "", ""
+		return "", "", "", ""
 	}
 	for _, s := range d.sessionsIn("") {
 		if s == nil || !s.Running() {
@@ -496,14 +498,16 @@ func (d *Daemon) peerAgentSession(ctx context.Context) (agentName, sid string) {
 		}
 		if root := s.Pid(); root > 0 && isDescendantOrSamePID(root, peerPID) {
 			ag := normalizeHistoryAgent(s.agentName())
-			id := strings.TrimSpace(s.Agent().SessionID)
-			if ag != "" && id != "" {
-				return ag, id
+			st := s.Agent()
+			id := strings.TrimSpace(st.SessionID)
+			tp := strings.TrimSpace(st.TranscriptPath)
+			if ag != "" && (id != "" || tp != "") {
+				return ag, id, tp, strings.TrimSpace(s.Dir)
 			}
-			return "", ""
+			return "", "", "", ""
 		}
 	}
-	return "", ""
+	return "", "", "", ""
 }
 
 // indexedAntigravityBrief 补上 agy 原生摘要尚未记录工作目录的会话。
@@ -594,22 +598,41 @@ func (d *Daemon) historyRecallEnabled() bool {
 }
 
 // authorizeTerminalHistoryAccess 统一校验托管终端对 history.* 读取接口的访问权限：
-// 1. 桌面窗口、手机端与外部非托管管理端（FromPeerPID == false）始终放行；
+// 1. 桌面窗口、手机端与外部非托管管理端（FromPeerPID == false 且未声明终端身份）始终放行；
 // 2. 托管受限终端（任务/讨论/飞书/定时/角色 worker）一律拒绝全部历史查询，堵死借 history.show 绕过；
 // 3. 托管个人终端须在「设置 › Agent › 会话历史回溯」开启后方可按需检索与回读。
 func (d *Daemon) authorizeTerminalHistoryAccess(ctx context.Context) error {
-	info, err := d.resolveRoleCaller(ctx, "")
+	return d.authorizeTerminalHistoryCaller(ctx, "")
+}
+
+func (d *Daemon) authorizeTerminalHistoryCaller(ctx context.Context, caller string) error {
+	info, err := d.resolveRoleCaller(ctx, caller)
 	if err != nil {
 		return err
-	}
-	if !info.FromPeerPID {
-		return nil
 	}
 	if info.Trust == store.TrustExternal || info.IsWorker || info.IsLark || info.IsSchedule || info.BotID != "" {
 		return rpc.Errorf(rpc.CodePermissionDenied, "session history is only available from personal terminals")
 	}
+	if !info.FromPeerPID && info.TerminalID == "" {
+		return nil
+	}
 	if !d.historyRecallEnabled() {
 		return rpc.Errorf(rpc.CodePermissionDenied, "session history recall is disabled; enable it in Settings > Agent")
+	}
+	return nil
+}
+
+// authorizeTerminalHistoryWrite 在历史读取门禁之上进一步拒绝只读会话执行 history.resume / history.trash。
+func (d *Daemon) authorizeTerminalHistoryWrite(ctx context.Context) error {
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
+		return err
+	}
+	info, err := d.resolveRoleCaller(ctx, "")
+	if err != nil {
+		return err
+	}
+	if info.IsReadOnly {
+		return rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot resume or delete session history")
 	}
 	return nil
 }
@@ -928,6 +951,9 @@ type historyResumeResult struct {
 }
 
 func (d *Daemon) historyResume(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizeTerminalHistoryWrite(ctx); err != nil {
+		return nil, err
+	}
 	// 和待恢复终端、历史删除共用边界，检查运行状态后不能插入另一条恢复。
 	d.restoreMu.Lock()
 	locked := true
@@ -1063,6 +1089,9 @@ type historyIndexParams struct {
 }
 
 func (d *Daemon) historyIndexNow(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
+		return nil, err
+	}
 	var p historyIndexParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err

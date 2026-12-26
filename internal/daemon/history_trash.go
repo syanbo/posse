@@ -19,6 +19,9 @@ type historyTrashParams struct {
 }
 
 func (d *Daemon) historyTrash(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizeTerminalHistoryWrite(ctx); err != nil {
+		return nil, err
+	}
 	var p historyTrashParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err

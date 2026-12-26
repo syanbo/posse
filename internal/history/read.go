@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -383,20 +384,30 @@ func scanReadMessages(rows *sql.Rows, offset int) ([]ReadMessage, error) {
 	return out, rows.Err()
 }
 
-// clipUTF8Bytes 按最大字节数截断字符串，保证切点落在完整 UTF-8 字符边界上。
+// clipUTF8Bytes 清洗非法 UTF-8 字节后按最大字节数截断，保证输出始终为合法 UTF-8 且切点落在完整字符边界上。
 func clipUTF8Bytes(s string, maxBytes int) (string, bool) {
-	if len(s) <= maxBytes {
-		return s, false
-	}
 	if maxBytes <= 0 {
 		return "", len(s) > 0
 	}
-	i := maxBytes
-	for i > 0 && !utf8.RuneStart(s[i]) {
-		i--
+	truncated := false
+	if len(s) > maxBytes {
+		truncated = true
+		cut := maxBytes
+		for cut > 0 && maxBytes-cut < utf8.UTFMax && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
 	}
-	for i > 0 && !utf8.ValidString(s[:i]) {
-		i--
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\ufffd")
+		if len(s) > maxBytes {
+			truncated = true
+			cut := maxBytes
+			for cut > 0 && !utf8.RuneStart(s[cut]) {
+				cut--
+			}
+			s = s[:cut]
+		}
 	}
-	return s[:i], true
+	return s, truncated
 }

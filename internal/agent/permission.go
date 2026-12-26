@@ -61,7 +61,7 @@ type agentSettings struct {
 	WorkerIdleMinutes *int `json:"workerIdleMinutes,omitempty"`
 	// InlineImages 控制终端内联图片（Kitty 图形协议）与 agy 图形注入；nil 表示默认开启，确保旧配置升级后不静默关闭。
 	InlineImages *bool `json:"inlineImages,omitempty"`
-	// HistoryRecall 控制跨会话历史回溯（SessionStart 目录简报注入与个人终端 history.read 回读）；默认 false 关闭。
+	// HistoryRecall 控制托管个人终端访问 history.* 会话历史接口的总开关；默认 false 关闭。
 	HistoryRecall bool `json:"historyRecall,omitempty"`
 }
 

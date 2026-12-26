@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/remote"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -78,6 +79,8 @@ func TestHostCallProxyAllowlistSecurityAndReuse(t *testing.T) {
 		switch dc.Method {
 		case "daemon.status":
 			return map[string]any{"version": "0.1.96", "home": "/remote/home", "terminals": 2}, nil
+		case "history.search":
+			return map[string]any{"hits": []any{}}, nil
 		case "terminal.rename":
 			return map[string]any{"id": pm["terminal"], "name": pm["name"]}, nil
 		case "terminal.close":
@@ -182,5 +185,50 @@ func TestHostCallProxyAllowlistSecurityAndReuse(t *testing.T) {
 	}
 	if len(seenSeqs) != 2 {
 		t.Fatalf("outcome_unknown must not auto-retry (seenSeqs=%v)", seenSeqs)
+	}
+
+	// 6. history.* 跨机调用必须遵守本机 authorizeTerminalHistoryAccess 门禁，且独立角色终端（非只读）不得跨机读写历史或执行远端写操作
+	askRoleRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+		Name:       "Ask Role Remote Guard",
+		Agent:      "claude",
+		Permission: store.BotPermAsk,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	askRole := askRoleRes.(roleSaveResult).Bot
+	d.handoff.startMu.RLock()
+	roleSess, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{BotID: askRole.ID})
+	personalSess, err2 := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil || err2 != nil {
+		t.Fatalf("launch terminals: %v / %v", err, err2)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{roleSess, personalSess}, time.Second) })
+
+	histRemoteRaw, _ := json.Marshal(map[string]any{
+		"host":   savedHost.Name,
+		"method": "history.search",
+		"params": map[string]any{"query": "secret"},
+	})
+	// HistoryRecall 默认关闭时，个人终端经 --host 读取远端 history.* 须被拦截
+	_, err = d.hostCall(rpc.WithPeerPID(ctx, personalSess.Pid()), histRemoteRaw)
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("personal peer remote history.search with recall off = %v, want permission_denied", err)
+	}
+	// 开启 HistoryRecall 后，个人终端可调远端只读 history.search，但独立角色终端仍不得调远端 history.* 或远端写接口
+	if err := agent.SetHistoryRecall(d.cfg.Home, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.hostCall(rpc.WithPeerPID(ctx, personalSess.Pid()), histRemoteRaw); err != nil {
+		t.Fatalf("personal peer remote history.search with recall on failed: %v", err)
+	}
+	_, err = d.hostCall(rpc.WithPeerPID(ctx, roleSess.Pid()), histRemoteRaw)
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("role peer remote history.search = %v, want permission_denied", err)
+	}
+	_, err = d.hostCall(rpc.WithPeerPID(ctx, roleSess.Pid()), writeRaw)
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("role peer remote write = %v, want permission_denied", err)
 	}
 }

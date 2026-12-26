@@ -2,8 +2,11 @@ package history
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -265,5 +268,154 @@ func TestReadCodexMultiPartAndByteLimits(t *testing.T) {
 	}
 	if !rangeRes.Truncated || len(rangeRes.Messages) > MaxReadMessages || totalBytes > MaxReadTotalBytes {
 		t.Fatalf("budget exceeded: count=%d bytes=%d truncated=%v", len(rangeRes.Messages), totalBytes, rangeRes.Truncated)
+	}
+}
+
+func TestClipUTF8BytesInvalidPrefixAndBoundaries(t *testing.T) {
+	// 1. 前部第 10 字节含非法 UTF-8 的超长消息：不得退化截空后续正文，输出须为合法 UTF-8 且接近 4 KiB
+	raw := "0123456789\xff" + strings.Repeat("a", 5000)
+	got, trunc := clipUTF8Bytes(raw, MaxReadMessageByte)
+	if !trunc {
+		t.Fatal("expected truncated=true for 5011-byte input")
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("expected valid UTF-8 output")
+	}
+	if len(got) != MaxReadMessageByte {
+		t.Fatalf("len(got) = %d, want %d (must not drop text after byte 10)", len(got), MaxReadMessageByte)
+	}
+	if !strings.HasPrefix(got, "0123456789\ufffdaaa") {
+		t.Fatalf("unexpected prefix: %q", got[:20])
+	}
+
+	// 2. 短消息含非法 UTF-8：清洗为合法 UTF-8 且 truncated=false
+	short, shortTrunc := clipUTF8Bytes("ok\xfeend", MaxReadMessageByte)
+	if shortTrunc || !utf8.ValidString(short) || short != "ok\ufffdend" {
+		t.Fatalf("short invalid UTF-8 = (%q, %v), want (%q, false)", short, shortTrunc, "ok\ufffdend")
+	}
+
+	// 3. 临界长度消息因 1 字节非法字节替换为 3 字节 \ufffd 超出上限时，二次裁剪仍须合法且 <= maxBytes
+	edge := strings.Repeat("x", MaxReadMessageByte-1) + "\xff"
+	edgeGot, edgeTrunc := clipUTF8Bytes(edge, MaxReadMessageByte)
+	if !edgeTrunc || !utf8.ValidString(edgeGot) || len(edgeGot) > MaxReadMessageByte {
+		t.Fatalf("edge invalid UTF-8: len=%d valid=%v trunc=%v", len(edgeGot), utf8.ValidString(edgeGot), edgeTrunc)
+	}
+}
+
+func TestSubagentRecallExclusionAndSymlinkCwd(t *testing.T) {
+	home := t.TempDir()
+	root := t.TempDir()
+	realProjA := filepath.Join(root, "real-proj-a")
+	realProjB := filepath.Join(root, "real-proj-b")
+	linkProjA := filepath.Join(root, "link-proj-a")
+
+	// 创建真实目录与指向它的软链目录
+	writeFile(t, filepath.Join(realProjA, ".keep"), "")
+	writeFile(t, filepath.Join(realProjB, ".keep"), "")
+	if err := os.Symlink(realProjA, linkProjA); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	quoteJSON := func(v string) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	slugPath := func(dir string) string {
+		resolved := dir
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			resolved = r
+		}
+		return strings.TrimLeft(strings.ReplaceAll(resolved, string(filepath.Separator), "-"), "-")
+	}
+
+	// 1. Antigravity 空 cwd 主会话与子代理（parent = agyMain，存于 conversation_summaries.db）
+	agyMain := "aaaaaaaa-1111-4111-8111-111111111111"
+	agySub := "aaaaaaaa-2222-4222-8222-222222222222"
+	agyBase := AntigravityBase(home)
+	writeFile(t, filepath.Join(agyBase, "brain", agyMain, ".system_generated", "logs", "transcript.jsonl"),
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-20T07:00:00Z","content":"主会话派发 subagenttoken"}`,
+	)
+	writeFile(t, filepath.Join(agyBase, "brain", agySub, ".system_generated", "logs", "transcript.jsonl"),
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-20T07:00:02Z","content":"子代理深挖 agysubonlytoken"}`,
+	)
+	sumDB, err := sql.Open("sqlite", filepath.Join(agyBase, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE conversation_summaries (conversation_id TEXT, parent_conversation_id TEXT, nesting_depth INTEGER)`,
+		`CREATE TABLE conversation_parents (conversation_id TEXT, parent_id TEXT)`,
+		`INSERT INTO conversation_parents VALUES ('` + agySub + `', '` + agyMain + `')`,
+	} {
+		if _, err := sumDB.Exec(q); err != nil {
+			sumDB.Close()
+			t.Fatal(err)
+		}
+	}
+	sumDB.Close()
+
+	// 2. Claude 主会话 + 子代理（用于验证自排除同时剔除 parent = selfID，且软链目录可命中真实目录）
+	claudeSelf := "cccccccc-1111-4111-8111-111111111111"
+	claudeSub := "agent-sub1"
+	claudePeer := "cccccccc-3333-4333-8333-333333333333"
+	writeFile(t, filepath.Join(home, ".claude", "projects", "-proj-a", claudeSelf+".jsonl"),
+		`{"type":"user","cwd":`+quoteJSON(realProjA)+`,"sessionId":"`+claudeSelf+`","timestamp":"2026-12-20T08:00:00Z","message":{"role":"user","content":"self main sharedkw"}}`,
+	)
+	writeFile(t, filepath.Join(home, ".claude", "projects", "-proj-a", claudeSelf, "subagents", claudeSub+".jsonl"),
+		`{"type":"user","cwd":`+quoteJSON(realProjA)+`,"sessionId":"`+claudeSelf+`","timestamp":"2026-12-20T08:00:01Z","message":{"role":"user","content":"self subagent sharedkw"}}`,
+	)
+	writeFile(t, filepath.Join(home, ".claude", "projects", "-proj-a", claudePeer+".jsonl"),
+		`{"type":"user","cwd":`+quoteJSON(realProjA)+`,"sessionId":"`+claudePeer+`","timestamp":"2026-12-20T07:30:00Z","message":{"role":"user","content":"past claude sharedkw"}}`,
+	)
+
+	// 3. Grok/Cursor 同 session_id 跨目录独立会话（proj-a vs proj-b）
+	dupID := "dddddddd-1111-4111-8111-111111111111"
+	writeFile(t, filepath.Join(home, ".cursor", "projects", slugPath(realProjA), "agent-transcripts", dupID, dupID+".jsonl"),
+		`{"role":"user","message":{"content":[{"type":"text","text":"grok in projA dupkw"}]}}`,
+	)
+	writeFile(t, filepath.Join(home, ".cursor", "projects", slugPath(realProjB), "agent-transcripts", dupID, dupID+".jsonl"),
+		`{"role":"user","message":{"content":[{"type":"text","text":"grok in projB dupkw"}]}}`,
+	)
+
+	x := openIndex(t)
+	update(t, x, home)
+
+	// A. 用未解析软链 linkProjA 搜索 Antigravity 子代理独有词：必须能通过 parent=agyMain 召回子代理
+	subHits := search(t, x, "agysubonlytoken", SearchOptions{
+		ListOptions: ListOptions{Cwd: linkProjA, AntigravityIDs: []string{agyMain}},
+	})
+	if len(subHits) != 1 || subHits[0].ID != agySub {
+		t.Fatalf("Antigravity subagent hits via symlink cwd = %+v, want [%s]", subHits, agySub)
+	}
+
+	// B. 用未解析软链 linkProjA 搜索 sharedkw 并排除 claudeSelf：应命中 claudePeer，同时排除 claudeSelf 及其子代理 claudeSub
+	sharedHits := search(t, x, "sharedkw", SearchOptions{
+		ListOptions: ListOptions{
+			Cwd:              linkProjA,
+			ExcludeAgent:     "claude",
+			ExcludeSessionID: claudeSelf,
+			ExcludeCwd:       linkProjA,
+		},
+	})
+	if len(sharedHits) != 1 || sharedHits[0].ID != claudePeer {
+		t.Fatalf("sharedkw hits = %+v, want only peer %s (self and self-subagent excluded)", sharedHits, claudePeer)
+	}
+
+	// C. 当前终端在 proj-a 运行 dupID 时全局搜索 dupkw：只排除 proj-a，必须保留异目录 proj-b 的同 ID 会话
+	resolvedProjB := realProjB
+	if r, err := filepath.EvalSymlinks(realProjB); err == nil {
+		resolvedProjB = r
+	}
+	dupHits := search(t, x, "dupkw", SearchOptions{
+		ListOptions: ListOptions{
+			ExcludeAgent:     "grok",
+			ExcludeSessionID: dupID,
+			ExcludeCwd:       realProjA,
+		},
+	})
+	if len(dupHits) != 1 || dupHits[0].Cwd != resolvedProjB {
+		t.Fatalf("cross-dir same-ID hits = %+v, want projB (%s) session preserved", dupHits, resolvedProjB)
 	}
 }

@@ -273,11 +273,15 @@ func TestIsSafeReadOnlyCommandLine(t *testing.T) {
 		`lark-cli base +record-list --output /Users/x/a.json`,
 		`lark-cli base +record-list --output`,
 
-		// posse 写操作
+		// posse 写操作与跨机 --host 越界
 		`posse task close k_1`,
 		`posse terminal send t_1 x`,
 		`posse terminal create ws -- rm -rf / --help`,
 		`posse history resume abc`,
+		`posse history show s1 --host studio`,
+		`posse history read s1 --around 2 --host=studio`,
+		`posse --host studio history list`,
+		`posse role list --host studio`,
 		`posse workspace rm ws1`,
 		`posse lark add --profile p1`,
 

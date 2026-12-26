@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -253,6 +255,64 @@ type ListOptions struct {
 	AntigravityIDs   []string
 	ExcludeAgent     string
 	ExcludeSessionID string
+	ExcludePath      string
+	ExcludeCwd       string
+}
+
+func pathMatchTargets(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	cleaned := strings.TrimRight(filepath.Clean(raw), "/")
+	if cleaned == "" || cleaned == "." {
+		trimmed := strings.TrimRight(raw, "/")
+		if trimmed == "" {
+			return nil
+		}
+		return []string{trimmed}
+	}
+	var out []string
+	add := func(p string) {
+		p = strings.TrimRight(filepath.Clean(p), "/")
+		if p != "" && p != "." && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	add(cleaned)
+	if target, err := os.Readlink(cleaned); err == nil {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(cleaned), target)
+		}
+		add(target)
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		resolvedClean := strings.TrimRight(filepath.Clean(resolved), "/")
+		add(resolvedClean)
+		for _, prefix := range []string{"/private/var/", "/private/tmp/"} {
+			if strings.HasPrefix(resolvedClean, prefix) {
+				short := strings.TrimPrefix(resolvedClean, "/private")
+				if sr, serr := filepath.EvalSymlinks(short); serr == nil && strings.TrimRight(filepath.Clean(sr), "/") == resolvedClean {
+					add(short)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func cwdSQLMatch(alias, raw string) (string, []any) {
+	targets := pathMatchTargets(raw)
+	if len(targets) == 0 {
+		return "", nil
+	}
+	var clauses []string
+	var args []any
+	for _, cwd := range targets {
+		clauses = append(clauses, alias+"cwd = ? OR "+alias+"cwd LIKE ? ESCAPE '\\'")
+		args = append(args, cwd, likeEscape(cwd)+"/%")
+	}
+	return strings.Join(clauses, " OR "), args
 }
 
 func (o ListOptions) where(alias string) (string, []any) {
@@ -266,18 +326,43 @@ func (o ListOptions) where(alias string) (string, []any) {
 	} else {
 		where = append(where, alias+"agent IN ("+supportedAgentsSQL+")")
 	}
-	if o.ExcludeAgent != "" && o.ExcludeSessionID != "" {
-		where = append(where, "NOT ("+alias+"agent = ? AND "+alias+"session_id = ?)")
-		args = append(args, o.ExcludeAgent, o.ExcludeSessionID)
+	if o.ExcludeAgent != "" && (o.ExcludeSessionID != "" || o.ExcludePath != "") {
+		if o.ExcludeAgent != "codex" && o.ExcludePath != "" {
+			for _, p := range pathMatchTargets(o.ExcludePath) {
+				where = append(where, "NOT ("+alias+"agent = ? AND "+alias+"path = ?)")
+				args = append(args, o.ExcludeAgent, p)
+			}
+			if o.ExcludeSessionID != "" {
+				if cwdMatch, cwdArgs := cwdSQLMatch(alias, o.ExcludeCwd); cwdMatch != "" {
+					where = append(where, "NOT ("+alias+"agent = ? AND "+alias+"parent = ? AND (("+alias+"agent = 'antigravity' AND "+alias+"cwd = '') OR "+cwdMatch+"))")
+					args = append(append(args, o.ExcludeAgent, o.ExcludeSessionID), cwdArgs...)
+				} else {
+					where = append(where, "NOT ("+alias+"agent = ? AND "+alias+"parent = ?)")
+					args = append(args, o.ExcludeAgent, o.ExcludeSessionID)
+				}
+			}
+		} else if o.ExcludeSessionID != "" {
+			if o.ExcludeAgent != "codex" {
+				if cwdMatch, cwdArgs := cwdSQLMatch(alias, o.ExcludeCwd); cwdMatch != "" {
+					where = append(where, "NOT ("+alias+"agent = ? AND ("+alias+"session_id = ? OR "+alias+"parent = ?) AND (("+alias+"agent = 'antigravity' AND "+alias+"cwd = '') OR "+cwdMatch+"))")
+					args = append(append(args, o.ExcludeAgent, o.ExcludeSessionID, o.ExcludeSessionID), cwdArgs...)
+				} else {
+					where = append(where, "NOT ("+alias+"agent = ? AND ("+alias+"session_id = ? OR "+alias+"parent = ?))")
+					args = append(args, o.ExcludeAgent, o.ExcludeSessionID, o.ExcludeSessionID)
+				}
+			} else {
+				where = append(where, "NOT ("+alias+"agent = ? AND ("+alias+"session_id = ? OR "+alias+"parent = ?))")
+				args = append(args, o.ExcludeAgent, o.ExcludeSessionID, o.ExcludeSessionID)
+			}
+		}
 	}
 	if o.Cwd != "" {
-		cwd := strings.TrimRight(o.Cwd, "/")
-		match := alias + "cwd = ? OR " + alias + "cwd LIKE ? ESCAPE '\\'"
-		args = append(args, cwd, likeEscape(cwd)+"/%")
+		match, cwdArgs := cwdSQLMatch(alias, o.Cwd)
+		args = append(args, cwdArgs...)
 		if len(o.AntigravityIDs) != 0 {
 			ids, _ := json.Marshal(o.AntigravityIDs)
-			match += " OR (" + alias + "agent='antigravity' AND " + alias + "cwd='' AND " + alias + "session_id IN (SELECT value FROM json_each(?)))"
-			args = append(args, string(ids))
+			match += " OR (" + alias + "agent='antigravity' AND " + alias + "cwd='' AND (" + alias + "session_id IN (SELECT value FROM json_each(?)) OR " + alias + "parent IN (SELECT value FROM json_each(?))))"
+			args = append(args, string(ids), string(ids))
 		}
 		where = append(where, "("+match+")")
 	}
