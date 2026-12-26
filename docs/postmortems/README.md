@@ -33,6 +33,7 @@
 | [016](./016-desktop-call-and-orphan-subshell-peerpid-bypass.md) | 托管终端借 desktop.call 抹除 PeerPID 与后台孤儿进程脱离父链绕过门禁 | P0 | 2026-12-26 | `internal/daemon`, `internal/procmem` | `history_read_test.go`, `host_proxy_test.go` |
 | [017](./017-mobile-late-rootstate-coldstart-splash-freeze.md) | 移动端 late 字段懒求值导致冷启动永久卡死在闪屏页 | P0 | 2026-12-26 | `mobile/lib` | `splash_assets_test.dart` |
 | [018](./018-readonly-cd-uniq-plugin-symlink-and-terminal-rpc-escapes.md) | 只读命令 uniq/cd 绕过、插件软链逃逸与终端越权门禁漏网 | P0 | 2026-12-26 | `internal/agent`, `internal/plugin`, `internal/daemon` | `readonly_test.go`, `plugin_test.go`, `permission_rpc_test.go` |
+| [019](./019-bracketed-paste-raw-0x9b-utf8-corruption.md) | 括号粘贴按裸字节剥离 0x9B 破坏合法 UTF-8 中文导致消息截断与卡死 | P0 | 2026-12-27 | `internal/agent`, `internal/nativechat`, `internal/daemon` | `send_test.go`, `reply_test.go`, `deliver_confirm_test.go` |
 
 ## 新篇模板
 
