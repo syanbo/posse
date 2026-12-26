@@ -802,11 +802,13 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 			continue
 		}
 		// 查该讨论的全部执行，确保连同尚未启动的 queued/blocked 排队轮次一并取消；
-		// 留在原群聊时只取消原接待成员的排队轮次，不碰同群其他成员。
+		// 留在原群聊且群权限上限未变时只取消原接待成员的排队轮次；
+		// 若群权限上限变化，群内所有成员（含 @角色 拉入的其他成员）均受新上限约束，须统一取消排队并轮换 worker。
+		maxPermChanged := prevEff.EffectiveMaxPerm != nextEff.EffectiveMaxPerm
 		execs, _ := d.store.Executions(b.DiscussionKey)
-		hasRunning := false
+		runningByMember := map[string]bool{}
 		for _, x := range execs {
-			if !rerouted && x.Member != b.MemberID {
+			if !rerouted && !maxPermChanged && x.Member != b.MemberID {
 				continue
 			}
 			if store.ExecPending(x.State) {
@@ -815,23 +817,39 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 				continue
 			}
 			if store.ExecActive(x.State) {
-				hasRunning = true
+				runningByMember[x.Member] = true
 			}
 		}
+		hasRunning := len(runningByMember) > 0
 		if !rerouted {
-			if m, err := d.store.Member(b.MemberID); err == nil && m.Worker != "" {
+			var members []store.Member
+			if maxPermChanged {
+				if allM, merr := d.store.Members(b.DiscussionKey); merr == nil {
+					members = allM
+				}
+			} else if m, merr := d.store.Member(b.MemberID); merr == nil {
+				members = []store.Member{m}
+			}
+			for _, m := range members {
+				if m.Worker == "" {
+					continue
+				}
 				d.perms.CancelTerminal(m.Worker)
-				// 群权限上限发生变化（尤其是从 skip 收紧到 ask/readonly）时，立即停掉空闲旧 worker 强制按新权限重启；
-				// 若当前有轮次在跑，则标记 ApplyPending 让下一轮派发前强制轮换。
-				if prevEff.EffectiveMaxPerm != nextEff.EffectiveMaxPerm {
-					if !hasRunning {
-						d.destroyTerminal(m.Worker, 2*time.Second)
-					} else {
-						nextM := m
-						nextM.ApplyPending = true
-						_, _, _ = d.commitMemberConfig(m, nextM)
+				if !maxPermChanged {
+					continue
+				}
+				// 群权限上限发生变化（尤其是从 skip 收紧到 ask/readonly）时：
+				// 空闲旧 worker 须先解绑 disc_members.task_id/worker 再销毁终端，避免下条消息落入 ExecBlocked；
+				// 若当前有轮次在跑（或并发抢占无法安全解绑），则标记 ApplyPending 让下一轮派发前强制轮换。
+				if !runningByMember[m.ID] {
+					if old, rerr := d.store.ReleaseWorker(m.ID, false); rerr == nil {
+						d.closeDiscWorker(old.TaskID, old.Worker)
+						continue
 					}
 				}
+				nextM := m
+				nextM.ApplyPending = true
+				_, _, _ = d.commitMemberConfig(m, nextM)
 			}
 			if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextRole); rerr == nil {
 				continue

@@ -723,15 +723,19 @@ func (d *Daemon) defaultRolePresets() []roleSaveParams {
 	return out
 }
 
-func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) rolePresets(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		Bots  []roleSaveParams `json:"bots,omitempty"`
-		Roles []roleSaveParams `json:"roles,omitempty"`
+		Caller string           `json:"caller,omitempty"`
+		Bots   []roleSaveParams `json:"bots,omitempty"`
+		Roles  []roleSaveParams `json:"roles,omitempty"`
 	}
 	if len(raw) > 0 {
 		if err := rpc.Decode(raw, &p); err != nil {
 			return nil, err
 		}
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
+		return nil, err
 	}
 	templates := p.Bots
 	if len(templates) == 0 {
@@ -763,6 +767,11 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 		role, err := d.normalizeRoleParams(tpl)
 		if err != nil {
 			return nil, err
+		}
+		if role.Permission == store.BotPermSkip {
+			if err := d.deskRejectTerminalPeer(ctx, "bot.presets (permission=skip)"); err != nil {
+				return nil, err
+			}
 		}
 		role.ID = ""
 		normalized = append(normalized, role)

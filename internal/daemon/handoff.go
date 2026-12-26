@@ -248,6 +248,9 @@ type daemonHandoffResult struct {
 
 // daemonHandoff 是旧进程这边：拉起新进程、交出所有东西，成功后退出。
 func (d *Daemon) daemonHandoff(ctx context.Context, raw json.RawMessage, stop context.CancelFunc) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "daemon.handoff"); err != nil {
+		return nil, err
+	}
 	var p daemonHandoffParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err

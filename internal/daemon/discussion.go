@@ -1278,6 +1278,9 @@ func (d *Daemon) discCreate(ctx context.Context, raw json.RawMessage) (any, erro
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
+		return nil, err
+	}
 	if p.Title = strings.TrimSpace(p.Title); p.Title == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "title required")
 	}
@@ -1769,6 +1772,9 @@ func (d *Daemon) discUpdate(ctx context.Context, raw json.RawMessage) (any, erro
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
+		return nil, err
+	}
 	disc, err := d.discussion(p.Discussion)
 	if err != nil {
 		return nil, err
@@ -1956,6 +1962,9 @@ func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, e
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
+		return nil, err
+	}
 	disc, err := d.discussion(p.Discussion)
 	if err != nil {
 		return nil, err
@@ -2003,6 +2012,11 @@ func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, e
 		}
 	}
 	p.Permission = normalizeMemberPermission(p.Permission)
+	if p.Permission == store.BotPermSkip {
+		if err := d.deskRejectTerminalPeer(ctx, "discussion.member.add (permission=skip)"); err != nil {
+			return nil, err
+		}
+	}
 	if p.Name = strings.TrimSpace(p.Name); p.Name == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "name required")
 	}
@@ -2051,6 +2065,9 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
+		return nil, err
+	}
 	old, err := d.memberSel(p.Member)
 	if err != nil {
 		return nil, err
@@ -2082,6 +2099,11 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 	}
 	keep("permission", &p.Permission, old.Permission)
 	p.Permission = normalizeMemberPermission(p.Permission)
+	if p.Permission == store.BotPermSkip && old.Permission != store.BotPermSkip {
+		if err := d.deskRejectTerminalPeer(ctx, "discussion.member.update (permission=skip)"); err != nil {
+			return nil, err
+		}
+	}
 	access := old.Access
 	if _, ok := present["access"]; ok {
 		if access, err = d.memberAccess(disc, p.Access, cmpOr(old.Owner, disc.Host)); err != nil {
@@ -2164,6 +2186,9 @@ func (d *Daemon) discMemberRemove(ctx context.Context, raw json.RawMessage) (any
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
+		return nil, err
+	}
 	cur, err := d.memberSel(p.Member)
 	if err != nil {
 		return nil, err
@@ -2192,6 +2217,9 @@ func (d *Daemon) discMemberRestart(ctx context.Context, raw json.RawMessage) (an
 		return nil, err
 	}
 	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
 		return nil, err
 	}
 	m, err := d.memberSel(p.Member)
@@ -2228,6 +2256,9 @@ func (d *Daemon) discRestartSession(ctx context.Context, raw json.RawMessage) (a
 		return nil, err
 	}
 	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
 		return nil, err
 	}
 	discSel := strings.TrimSpace(p.Discussion)
@@ -2377,6 +2408,9 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, err
 	}
 	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
 		return nil, err
 	}
 	disc, err := d.discussion(p.Discussion)
@@ -2793,6 +2827,9 @@ func (d *Daemon) discInterruptPrev(ctx context.Context, raw json.RawMessage) (an
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
+		return nil, err
+	}
 	x, err := d.ownExecSel(p.Execution)
 	if err != nil {
 		return nil, err
@@ -2898,6 +2935,9 @@ func (d *Daemon) discQueueReorder(ctx context.Context, raw json.RawMessage) (any
 		return nil, err
 	}
 	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
 		return nil, err
 	}
 	disc, err := d.discussion(p.Discussion)
@@ -3033,6 +3073,9 @@ func (d *Daemon) discAnswer(ctx context.Context, raw json.RawMessage) (any, erro
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
+		return nil, err
+	}
 	// 也认讨论里那条问题消息的 ID（discussion show 印的 dm_…）：换成它对应的任务问题
 	if dm, err := d.store.DiscMessage(p.Question); err == nil {
 		if dm.Kind != store.DiscQuestion {
@@ -3094,6 +3137,9 @@ func (d *Daemon) discKey(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err := d.userOnly(raw); err != nil {
 		return nil, err
 	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
+		return nil, err
+	}
 	if err := d.store.SetKeyMessage(p.Message, p.On, time.Now()); err != nil {
 		return nil, discError(err)
 	}
@@ -3140,6 +3186,9 @@ func (d *Daemon) discArchive(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
 		return nil, err
 	}
 	disc, err := d.discussion(p.Discussion)
@@ -3317,6 +3366,9 @@ func (d *Daemon) discSummaryClear(ctx context.Context, raw json.RawMessage) (any
 		return nil, err
 	}
 	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, ""); err != nil {
 		return nil, err
 	}
 	disc, err := d.discussion(p.Discussion)

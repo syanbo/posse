@@ -236,10 +236,13 @@ func NonReadOnlySegmentsWithRoots(cmdLine string, roots ScratchRoots) ([]string,
 	var unapproved []string
 	cwdInScratch := false
 	inPipeline := false
+	// 跟踪前序 cd 可能抵达的工作目录集合（支持 &&、;、||），避免 cd 切到主目录或其子目录后借相对路径绕过敏感读拦截。
+	cwdCandidates := []string{defaultSensitiveBaseDir()}
+	cwdUnknown := false
 	for _, seg := range segs {
 		isPipeNext := seg.nextOp == "|" || seg.nextOp == "|&"
 		segCwdSafe := cwdInScratch
-		if !isSafeReadOnlySegmentInContext(seg.text, roots, segCwdSafe) {
+		if !isSafeReadOnlySegmentInContext(seg.text, roots, segCwdSafe, cwdCandidates, cwdUnknown) {
 			unapproved = append(unapproved, seg.text)
 			if !inPipeline && !isPipeNext {
 				cwdInScratch = false
@@ -247,6 +250,15 @@ func NonReadOnlySegmentsWithRoots(cmdLine string, roots ScratchRoots) ([]string,
 		} else if !inPipeline && !isPipeNext {
 			if cdSafe, isCD := classifyScratchCD(seg.text, roots); isCD {
 				cwdInScratch = cdSafe && seg.nextOp == "&&"
+				nextDirs, ok := resolveCDTargets(seg.text, cwdCandidates, roots)
+				if !ok {
+					cwdUnknown = true
+				} else if seg.nextOp == "&&" {
+					cwdCandidates = nextDirs
+				} else {
+					// `;` 或 `||` 后续段可能位于旧目录或新目录，合并两套候选保守校验
+					cwdCandidates = mergeDirCandidates(cwdCandidates, nextDirs)
+				}
 			}
 		}
 		inPipeline = isPipeNext
@@ -537,7 +549,7 @@ func isLarkBaseInlineJSONArgs(sub string, rest []string) bool {
 	return hasJSONFlag
 }
 
-func isSafeReadOnlySegmentInContext(seg string, roots ScratchRoots, cwdInScratch bool) bool {
+func isSafeReadOnlySegmentInContext(seg string, roots ScratchRoots, cwdInScratch bool, cwdCandidates []string, cwdUnknown bool) bool {
 	toks, redirs, ok := parseShellSegment(seg, true)
 	if !ok || len(toks) == 0 {
 		return false
@@ -547,7 +559,7 @@ func isSafeReadOnlySegmentInContext(seg string, roots ScratchRoots, cwdInScratch
 			return false
 		}
 	}
-	return isSafeReadOnlyTokensInContext(toks, roots, cwdInScratch)
+	return isSafeReadOnlyTokensInContext(toks, roots, cwdInScratch, cwdCandidates, cwdUnknown)
 }
 
 // IsSafeDiscussionWritePath 判断 write_file 等工具写入路径是否严格位于讨论笔记目录内（含软链接、硬链接与普通文件校验）。
@@ -1188,7 +1200,7 @@ func isAllowedReadOnlyHostToken(raw string, hosts []string) bool {
 	return isAllowedReadOnlyHostPort(raw, "", hosts)
 }
 
-func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdInScratch bool) bool {
+func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdInScratch bool, cwdCandidates []string, cwdUnknown bool) bool {
 	if len(tokens) == 0 {
 		return false
 	}
@@ -1228,7 +1240,7 @@ func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdI
 	switch cmd {
 	case "echo", "printf", "true", "false", "date", "uname", "pwd", "which":
 	default:
-		if anySensitiveReadArg(cmd, args, roots) {
+		if anySensitiveReadArgInDirs(cmd, args, cwdCandidates, cwdUnknown, roots) {
 			return false
 		}
 	}
@@ -1236,10 +1248,14 @@ func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdI
 	case "posse":
 		return isSafeReadOnlyPosse(args)
 	case "ls", "pwd", "cat", "head", "tail", "wc", "stat", "which",
-		"basename", "dirname", "realpath", "readlink", "echo", "printf", "nl", "date", "uname", "cd",
-		"grep", "egrep", "fgrep", "jq", "uniq", "cut", "tr", "diff", "comm", "true", "false",
+		"basename", "dirname", "realpath", "readlink", "echo", "printf", "nl", "date", "uname",
+		"grep", "egrep", "fgrep", "jq", "cut", "tr", "diff", "comm", "true", "false",
 		"du", "df", "od", "strings", "shasum", "md5", "column":
 		return true
+	case "cd":
+		return isSafeReadOnlyCD(args, cwdCandidates, cwdUnknown, roots)
+	case "uniq":
+		return isSafeReadOnlyUniq(args)
 	case "file":
 		return isSafeReadOnlyFile(args)
 	case "rg":
@@ -1593,6 +1609,190 @@ func isXXDNumber(s string) bool {
 		}
 	}
 	return true
+}
+
+func isSafeReadOnlyUniq(args []string) bool {
+	// POSIX/BSD/GNU uniq 的第 2 个位置参数是输出文件（创建/覆盖），只读白名单最多允许 1 个输入位置参数。
+	pos := 0
+	endFlags := false
+	isDigits := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !endFlags && a == "--" {
+			endFlags = true
+			continue
+		}
+		if !endFlags && strings.HasPrefix(a, "-") && a != "-" {
+			if strings.HasPrefix(a, "--") {
+				name, val, hasEq := strings.Cut(a, "=")
+				switch name {
+				case "--count", "--repeated", "--unique", "--ignore-case", "--zero-terminated":
+					if hasEq {
+						return false
+					}
+				case "--all-repeated", "--group":
+					// 可选 =METHOD
+				case "--skip-fields", "--skip-chars", "--check-chars":
+					if hasEq {
+						if !isDigits(val) {
+							return false
+						}
+					} else {
+						if i+1 >= len(args) || !isDigits(args[i+1]) {
+							return false
+						}
+						i++
+					}
+				default:
+					return false
+				}
+				continue
+			}
+			// 短选项组合：-c -d -D -u -i -z，以及带数值参数的 -f/-s/-w
+			shorts := a[1:]
+			for j := 0; j < len(shorts); j++ {
+				switch shorts[j] {
+				case 'c', 'd', 'D', 'u', 'i', 'z':
+				case 'f', 's', 'w':
+					rest := shorts[j+1:]
+					if rest != "" {
+						if !isDigits(rest) {
+							return false
+						}
+						j = len(shorts)
+					} else {
+						if i+1 >= len(args) || !isDigits(args[i+1]) {
+							return false
+						}
+						i++
+					}
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		pos++
+		if pos > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeReadOnlyCD(args []string, cwdCandidates []string, cwdUnknown bool, roots ScratchRoots) bool {
+	// 拒绝无参 cd（默认回到 $HOME）、cd -（依赖 OLDPWD）或携带不可静态解析变量的目标目录。
+	target := ""
+	endFlags := false
+	for _, a := range args {
+		if !endFlags && a == "--" {
+			endFlags = true
+			continue
+		}
+		if !endFlags && (a == "-L" || a == "-P") {
+			continue
+		}
+		if !endFlags && strings.HasPrefix(a, "-") {
+			return false
+		}
+		if target != "" {
+			return false
+		}
+		target = a
+	}
+	if target == "" || strings.Contains(target, "$") && !strings.HasPrefix(target, "$HOME") && !strings.HasPrefix(target, "${HOME}") && !strings.HasPrefix(target, "$POSSE_NOTES") && !strings.HasPrefix(target, "${POSSE_NOTES}") {
+		return false
+	}
+	if cwdUnknown && !filepath.IsAbs(expandCDTarget(target, roots)) {
+		return false
+	}
+	if len(cwdCandidates) == 0 {
+		cwdCandidates = []string{defaultSensitiveBaseDir()}
+	}
+	for _, base := range cwdCandidates {
+		if IsSensitiveReadPathInDir(target, base, roots) || IsSensitiveAncestorPathInDir(target, base, roots) {
+			return false
+		}
+	}
+	return true
+}
+
+func expandCDTarget(raw string, roots ScratchRoots) string {
+	home, _ := os.UserHomeDir()
+	p := strings.TrimSpace(raw)
+	if roots.NotesDir != "" {
+		p = strings.ReplaceAll(p, "${POSSE_NOTES}", roots.NotesDir)
+		p = strings.ReplaceAll(p, "$POSSE_NOTES", roots.NotesDir)
+	}
+	return expandHomePrefix(p, home)
+}
+
+func resolveCDTargets(seg string, cur []string, roots ScratchRoots) ([]string, bool) {
+	toks, _, ok := parseShellSegment(seg, true)
+	if !ok || len(toks) < 2 {
+		return nil, false
+	}
+	target := ""
+	endFlags := false
+	for _, t := range toks[1:] {
+		if !endFlags && t.val == "--" {
+			endFlags = true
+			continue
+		}
+		if !endFlags && (t.val == "-L" || t.val == "-P") {
+			continue
+		}
+		if !endFlags && strings.HasPrefix(t.val, "-") {
+			return nil, false
+		}
+		target = t.val
+	}
+	if target == "" {
+		return nil, false
+	}
+	expanded := expandCDTarget(target, roots)
+	if strings.Contains(expanded, "$") {
+		return nil, false
+	}
+	if filepath.IsAbs(expanded) {
+		return []string{filepath.Clean(expanded)}, true
+	}
+	if len(cur) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, len(cur))
+	for _, base := range cur {
+		if base == "" {
+			return nil, false
+		}
+		out = append(out, filepath.Clean(filepath.Join(base, expanded)))
+	}
+	return mergeDirCandidates(nil, out), true
+}
+
+func mergeDirCandidates(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, d := range list {
+			if d == "" || seen[d] {
+				continue
+			}
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func isSafeReadOnlyXXD(args []string) bool {
@@ -2167,16 +2367,36 @@ func isRecursiveSearchOrListCmd(cmd string) bool {
 	return false
 }
 
-func anySensitiveReadArg(cmd string, args []string, roots ScratchRoots) bool {
+func anySensitiveReadArgInDirs(cmd string, args []string, baseDirs []string, cwdUnknown bool, roots ScratchRoots) bool {
+	if len(baseDirs) == 0 {
+		baseDirs = []string{defaultSensitiveBaseDir()}
+	}
 	checkAncestor := isRecursiveSearchOrListCmd(cmd)
 	checkVal := func(v string) bool {
-		if IsSensitiveReadPath(v, roots) {
-			return true
+		if cwdUnknown {
+			// 工作目录未知时，非绝对路径无法确认是否落入敏感目录，直接保守拦截
+			s := strings.TrimSpace(v)
+			if s != "" && !strings.HasPrefix(s, "-") && !filepath.IsAbs(expandCDTarget(s, roots)) {
+				return true
+			}
 		}
-		if checkAncestor && IsSensitiveAncestorPath(v, roots) {
-			return true
+		for _, base := range baseDirs {
+			if IsSensitiveReadPathInDir(v, base, roots) {
+				return true
+			}
+			if checkAncestor && IsSensitiveAncestorPathInDir(v, base, roots) {
+				return true
+			}
 		}
 		return false
+	}
+	// 无显式路径参数的递归列举/搜索命令（如 cd ~/.config && ls / find / rg foo）隐式作用于当前工作目录 "."
+	if checkAncestor {
+		for _, base := range baseDirs {
+			if IsSensitiveReadPathInDir(".", base, roots) || IsSensitiveAncestorPathInDir(".", base, roots) {
+				return true
+			}
+		}
 	}
 	for _, a := range args {
 		if checkVal(a) {
@@ -2279,6 +2499,20 @@ func IsSensitiveAncestorPathInDir(raw, baseDir string, roots ScratchRoots) bool 
 			homeNorm := strings.TrimSuffix(normalizeSensitiveSlashPath(home), "/")
 			if norm == homeNorm {
 				return true
+			}
+			// 同时拦截包含多层敏感条目的父目录（如 ~/.config、~/.docker），防止 cd 或递归扫描越权读取子项。
+			if strings.HasPrefix(norm, homeNorm+"/") {
+				rel := strings.TrimPrefix(norm, homeNorm+"/")
+				for _, sub := range sensitiveHomeSubdirs {
+					if strings.HasPrefix(strings.ToLower(sub), rel+"/") {
+						return true
+					}
+				}
+				for _, f := range sensitiveHomeFiles {
+					if strings.HasPrefix(strings.ToLower(f), rel+"/") {
+						return true
+					}
+				}
 			}
 		}
 		for _, prefix := range []string{"/users/", "/home/"} {
