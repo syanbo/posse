@@ -487,10 +487,14 @@ void main() {
       connect: (url, cancel) async {
         dials++;
         final (client, host) = pipePair();
-        unawaited(_host(host, hostKeys, 'tok'));
+        unawaited(_host(host, hostKeys, 'tok', stay: true));
         return client;
       },
     );
+    addTearDown(() async {
+      await model.link?.close();
+      model.dispose();
+    });
     expect(await model.connectCode(code), isTrue);
     await model.disconnect();
     expect(model.rpc, isNull);
@@ -501,11 +505,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 500));
     expect(dials, before);
     expect(model.rpc, isNull);
-    // 假电脑回过 status.get 就不再回话，只等连上，不等工作区列表
-    unawaited(model.retry());
-    for (var i = 0; i < 100 && model.rpc == null; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    await model.retry();
     expect(model.rpc, isNotNull);
     expect(model.disconnected, isFalse);
   });
@@ -535,10 +535,14 @@ void main() {
         }
         final (client, host) = pipePair();
         hosts.add(host);
-        unawaited(_host(host, hostKeys, 'tok'));
+        unawaited(_host(host, hostKeys, 'tok', stay: true));
         return client;
       },
     );
+    addTearDown(() async {
+      await model.link?.close();
+      model.dispose();
+    });
     expect(await model.connectCode(code), isTrue);
 
     Future<void> until(bool Function() done) async {
@@ -963,8 +967,6 @@ void main() {
         expect(second.connectedUrl, lanUrl);
         await second.link?.close();
       },
-      // 测试用的电脑回完 status.get 就不再应答，首页的轮询每次连上都要等满 20 秒才超时
-      timeout: const Timeout(Duration(seconds: 90)),
     );
 
     test('a relay connection punches through to a direct one', () async {

@@ -232,18 +232,24 @@ func parseTestOffer(t *testing.T, info PairInfo) testOffer {
 }
 
 func dialPhone(t *testing.T, srv *Server, info PairInfo) *phone {
+	t.Helper()
 	offer := parseTestOffer(t, info)
-	ws, _, err := websocket.Dial(context.Background(), offer.Endpoint, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, offer.Endpoint, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { ws.CloseNow() })
 	ws.SetReadLimit(8 << 20)
 	return handshakePhone(t, ws, offer)
 }
 
 // handshakePhone 在连好的传输上走 hello、ready、auth。
 func handshakePhone(t *testing.T, ws phoneWire, offer testOffer) *phone {
-	ctx := context.Background()
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	cpub, cpriv, _ := box.GenerateKey(rand.Reader)
 	var cn [32]byte
 	rand.Read(cn[:])
@@ -252,10 +258,12 @@ func handshakePhone(t *testing.T, ws phoneWire, offer testOffer) *phone {
 		"capabilities": map[string]any{"framing": []int{framingBinary}, "payloadKinds": []string{"text", "binary"}},
 		"context":      map[string]any{"protocol": "orca-mobile-e2ee", "initiator": "mobile", "responder": "desktop", "transport": "direct"},
 	})
-	ws.Write(ctx, websocket.MessageText, hb)
+	if err := ws.Write(ctx, websocket.MessageText, hb); err != nil {
+		t.Fatalf("write e2ee_hello: %v", err)
+	}
 	_, rb, err := ws.Read(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read e2ee_ready: %v", err)
 	}
 	var r ready
 	json.Unmarshal(rb, &r)
@@ -275,7 +283,7 @@ func handshakePhone(t *testing.T, ws phoneWire, offer testOffer) *phone {
 	p.sendRaw(map[string]any{"type": "e2ee_auth", "v": 2, "transcriptHashB64": b64(s.transcriptHash), "deviceToken": offer.DeviceToken})
 	at, ab, err := ws.Read(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read e2ee_authenticated: %v", err)
 	}
 	if at != websocket.MessageBinary {
 		t.Fatalf("auth reply came as %v", at)
@@ -318,10 +326,13 @@ func (p *phone) open(raw []byte, kind byte) []byte {
 }
 
 func (p *phone) readLoop() {
+	defer func() {
+		close(p.resp)
+		close(p.binary)
+	}()
 	for {
 		typ, raw, err := p.ws.Read(context.Background())
 		if err != nil {
-			close(p.resp)
 			return
 		}
 		if typ != websocket.MessageBinary || len(raw) < 1 {

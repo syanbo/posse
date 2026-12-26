@@ -100,7 +100,8 @@ func TestQUICCloseDeliversLastMessage(t *testing.T) {
 	offer.DeviceToken = "not-a-device"
 	w := dialQUIC(t, "127.0.0.1:"+strconv.Itoa(q.Port), nil)
 	defer w.CloseNow()
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	cpub, cpriv, _ := box.GenerateKey(rand.Reader)
 	var cn [32]byte
 	hb, _ := json.Marshal(map[string]any{
@@ -108,7 +109,9 @@ func TestQUICCloseDeliversLastMessage(t *testing.T) {
 		"capabilities": map[string]any{"framing": []int{3}, "payloadKinds": []string{"text", "binary"}},
 		"context":      map[string]any{"protocol": "orca-mobile-e2ee", "initiator": "mobile", "responder": "desktop", "transport": "direct"},
 	})
-	w.Write(ctx, websocket.MessageText, hb)
+	if err := w.Write(ctx, websocket.MessageText, hb); err != nil {
+		t.Fatalf("write e2ee_hello: %v", err)
+	}
 	_, rb, err := w.Read(ctx)
 	if err != nil {
 		t.Fatal(err)

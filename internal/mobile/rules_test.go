@@ -12,7 +12,10 @@ import (
 // TestNoGlobalErrtext 手机服务按每个连接上报的 locale 翻译报错，不得使用依赖全局语言的 errtext.Current/Text/Message。
 func TestNoGlobalErrtext(t *testing.T) {
 	fset := token.NewFileSet()
-	files, _ := filepath.Glob("*.go")
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob *.go: len=%d err=%v", len(files), err)
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue

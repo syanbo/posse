@@ -345,7 +345,9 @@ void main() {
       ..sendN = counter
       ..recvN = counter;
 
-    for (final raw in doc['valid'] as List<dynamic>) {
+    final validCases = doc['valid'] as List<dynamic>;
+    expect(validCases, isNotEmpty);
+    for (final raw in validCases) {
       final tc = raw as Map<String, dynamic>;
       final name = tc['name'] as String;
       final counter = tc['counter'] as int;
@@ -378,7 +380,9 @@ void main() {
       expect(phone.recvN, counter + 1, reason: 'recvN mismatch: $name');
     }
 
-    for (final raw in doc['reject'] as List<dynamic>) {
+    final rejectCases = doc['reject'] as List<dynamic>;
+    expect(rejectCases, isNotEmpty);
+    for (final raw in rejectCases) {
       final tc = raw as Map<String, dynamic>;
       final name = tc['name'] as String;
       final dir = tc['dir'] as int;

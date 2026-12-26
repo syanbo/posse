@@ -728,9 +728,7 @@ void main() {
         worst[kind] = (max(m, missed), max(e, extra));
       },
     );
-    // ignore: avoid_print
-    print(
-      'ambiguous rounds $rounds, worst (missed deletions, extra typed) per kind: $worst',
-    );
+    expect(rounds, greaterThan(0));
+    expect(worst, isNotEmpty);
   });
 }

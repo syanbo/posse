@@ -22,7 +22,7 @@ void main() {
     lines = StreamIterator(
       echo.stdout.transform(utf8.decoder).transform(const LineSplitter()),
     );
-    await lines.moveNext();
+    expect(await lines.moveNext(), isTrue);
     final ports = lines.current.trim().split(' ');
     port = int.parse(ports[0]);
     relayPort = int.parse(ports[1]);
@@ -103,7 +103,12 @@ void main() {
 
   test('a prepared socket can be dropped without dialing', () async {
     final punch = await QuicConnection.prepare('127.0.0.1', relayPort);
+    expect(punch.public, startsWith('127.0.0.1:'));
     punch.close();
+    await expectLater(
+      punch.dial('127.0.0.1:$port'),
+      throwsA(isA<QuicException>()),
+    );
   });
 
   test('unanswered relay fails fast', () async {

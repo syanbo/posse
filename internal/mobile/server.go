@@ -600,9 +600,10 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	// 对端没发关闭帧就断开时，websocket 库只返回读错误、不关底层连接，要自己关
 	defer ws.CloseNow()
-	// 认证前收紧单帧读上限，E2EE 认证通过后再在 serveWire 中放开
+	// 认证前收紧单帧读上限，E2EE 认证通过后再在 serveWire 中放开；
+	// websocket.Accept 接管底层连接后不再沿用 r.Context()，生命周期由 serveWire 取消与 Server.Close 管控。
 	ws.SetReadLimit(preAuthReadLimit)
-	s.serveWire(r.Context(), ws, keep.abort, releaseUnauth)
+	s.serveWire(context.Background(), ws, keep.abort, releaseUnauth)
 }
 
 // hijackKeeper 在 websocket.Accept 接管连接时记下底层的 net.Conn。

@@ -483,7 +483,8 @@ func dialDeflatePhone(t *testing.T, ws phoneWire, offer testOffer) *deflatePhone
 // handshakePhoneRaw 完成握手但不启动后台 readLoop，便于测试自定义读循环捕获原始帧。
 func handshakePhoneRaw(t *testing.T, ws phoneWire, offer testOffer) *phone {
 	t.Helper()
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	pub, priv, err := box.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

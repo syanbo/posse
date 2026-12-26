@@ -122,10 +122,13 @@ func TestTailscaleListenerPairingQUICAndDeskReady(t *testing.T) {
 
 	// 2. 通过 ts TCP 监听建立 WebSocket 并完成 E2EE 握手，验证官方 Tailscale 手机首次扫码路径可用
 	offer := parseTestOffer(t, pair)
-	ws, _, err := websocket.Dial(context.Background(), "ws://"+tcpAddr.String(), nil)
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer dialCancel()
+	ws, _, err := websocket.Dial(dialCtx, "ws://"+tcpAddr.String(), nil)
 	if err != nil {
 		t.Fatalf("websocket.Dial ts tcp: %v", err)
 	}
+	t.Cleanup(func() { ws.CloseNow() })
 	ws.SetReadLimit(8 << 20)
 	p := handshakePhone(t, ws, offer)
 	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{

@@ -178,7 +178,7 @@ String stripFeishuImagePlaceholders(String raw) {
   final kept = <String>[];
   for (final line in stripped.split('\n')) {
     final tl = line.trim();
-    if (tl.isEmpty || tl == '🖼 image' || tl == '🖼 图片') continue;
+    if (tl.isEmpty || tl == '🖼 image') continue;
     kept.add(line);
   }
   return kept.join('\n').trim();

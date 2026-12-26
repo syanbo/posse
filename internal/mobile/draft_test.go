@@ -46,6 +46,7 @@ func loadDraftRecording(t *testing.T, path string) draftRecording {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer z.Close()
 	var rec draftRecording
 	if err := json.NewDecoder(z).Decode(&rec); err != nil {
 		t.Fatal(err)
@@ -336,7 +337,10 @@ func TestAntigravityDraftRequiresReplyBoundary(t *testing.T) {
 
 // 手机照帧拼出来的草稿要和电脑算出的一样；接着长的那些帧只带新加的部分。
 func TestDraftFrameAppend(t *testing.T) {
-	files, _ := filepath.Glob("testdata/draft/*.json.gz")
+	files, err := filepath.Glob("testdata/draft/*.json.gz")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no recordings: len=%d err=%v", len(files), err)
+	}
 	for _, path := range files {
 		t.Run(strings.TrimSuffix(filepath.Base(path), ".json.gz"), func(t *testing.T) {
 			rec := loadDraftRecording(t, path)

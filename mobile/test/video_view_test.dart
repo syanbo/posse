@@ -60,14 +60,17 @@ class _Player extends VideoPlayerPlatform with MockPlatformInterfaceMixin {
 
 void main() {
   late VideoPlayerPlatform saved;
+  late Directory tempDir;
   late File file;
   setUp(() {
     saved = VideoPlayerPlatform.instance;
-    file = File(
-      '${Directory.systemTemp.createTempSync('posse-video').path}/a.mp4',
-    )..writeAsBytesSync([0]);
+    tempDir = Directory.systemTemp.createTempSync('posse-video');
+    file = File('${tempDir.path}/a.mp4')..writeAsBytesSync([0]);
   });
-  tearDown(() => VideoPlayerPlatform.instance = saved);
+  tearDown(() {
+    VideoPlayerPlatform.instance = saved;
+    if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+  });
 
   Future<void> open(WidgetTester tester) async {
     await tester.pumpWidget(

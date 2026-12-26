@@ -49,7 +49,9 @@ void main() {
 
   test('input_wire 8 类事件编码/解码与 Go 逐字节一致', () {
     final inputWire = vectors['input_wire'] as Map<String, dynamic>;
-    for (final raw in inputWire['valid'] as List<dynamic>) {
+    final validCases = inputWire['valid'] as List<dynamic>;
+    expect(validCases, isNotEmpty);
+    for (final raw in validCases) {
       final tc = raw as Map<String, dynamic>;
       final name = tc['name'] as String;
       final wantHex = tc['wire'] as String;
@@ -111,7 +113,9 @@ void main() {
       );
     }
 
-    for (final raw in inputWire['invalid'] as List<dynamic>) {
+    final invalidCases = inputWire['invalid'] as List<dynamic>;
+    expect(invalidCases, isNotEmpty);
+    for (final raw in invalidCases) {
       final tc = raw as Map<String, dynamic>;
       final name = tc['name'] as String;
       final wire = _hex(tc['wire'] as String);

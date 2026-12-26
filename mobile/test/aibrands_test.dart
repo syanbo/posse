@@ -36,13 +36,12 @@ void main() {
         final goFile = File(
           '../internal/aibrands/assets/${b.slug}${color && b.hasColor ? '-color' : ''}.svg',
         );
-        if (goFile.existsSync()) {
-          expect(
-            raw,
-            goFile.readAsStringSync(),
-            reason: '$path drifted from Go asset',
-          );
-        }
+        expect(goFile.existsSync(), isTrue, reason: 'missing Go asset ${goFile.path}');
+        expect(
+          raw,
+          goFile.readAsStringSync(),
+          reason: '$path drifted from Go asset',
+        );
       }
 
       checkFile(false);
