@@ -888,12 +888,12 @@ func isSensitiveWriteTarget(raw, workspace string, roots agent.ScratchRoots) boo
 		strings.HasSuffix(lower, "/.git/config") || lower == ".git/config" || strings.HasPrefix(lower, ".git/hooks/") {
 		return true
 	}
-	// 拦截用户主目录下任意点文件/点目录写入（如 ~/.zshrc、~/.bashrc、~/.gitconfig 等，显式讨论笔记目录除外）
+	// 拦截用户主目录下任意点文件/点目录写入（如 ~/.zshrc、~/.bashrc、~/.gitconfig 等，显式讨论笔记目录与 Posse 托管 worktrees 除外）
 	if home != "" {
 		homeSlash := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(home)), "/")
 		if strings.HasPrefix(lower, strings.ToLower(homeSlash)+"/") {
 			rel := clean[len(homeSlash)+1:]
-			if strings.HasPrefix(rel, ".") && !agent.IsSafeDiscussionWritePath(p, roots) {
+			if strings.HasPrefix(rel, ".") && !agent.IsSafeDiscussionWritePath(p, roots) && !agent.IsPosseWorktreePath(p) {
 				return true
 			}
 		}

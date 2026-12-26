@@ -1115,3 +1115,97 @@ func TestReadOnlyBase64AndExplicitBaseDir(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlyAllowsPosseWorktreesButBlocksEscapeToPosseHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	posseHome := filepath.Join(home, ".posse")
+	wt := filepath.Join(posseHome, "worktrees", "heguangzhe-review")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secretDB := filepath.Join(posseHome, "posse.db")
+	if err := os.WriteFile(secretDB, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(wt, "escape.db")
+	if err := os.Symlink(secretDB, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POSSE_WORKSPACE_PATH", wt)
+	t.Setenv("POSSE_SCHEDULE_ID", "sc_review_1")
+	roots := DefaultScratchRoots()
+
+	// 在 ~/.posse/worktrees/<name> 下执行的定时任务收尾与只读查看命令必须正常放行
+	for _, okCmd := range []string{
+		`posse task done k_1 --summary "review done"`,
+		`posse schedule memory-write --body "2026-12-25 review done"`,
+		`ls -la`,
+		`git status`,
+		`grep -rn "foo" .`,
+	} {
+		if !IsSafeReadOnlyCommandLineWithBaseDir(okCmd, wt, roots) {
+			t.Errorf("expected command inside ~/.posse/worktrees to be allowed: %s", okCmd)
+		}
+	}
+
+	// 借 ../、软链或显式路径逃逸到 ~/.posse 凭据/数据库目录必须继续拦截
+	for _, badCmd := range []string{
+		`cat ../../posse.db`,
+		`cat < ../../posse.db`,
+		`cat escape.db`,
+		`cat ~/.posse/lark-bots.json`,
+		`cd ../.. && ls`,
+		`cd ~/.posse && ls`,
+		`grep -r "" ../..`,
+	} {
+		if IsSafeReadOnlyCommandLineWithBaseDir(badCmd, wt, roots) {
+			t.Errorf("expected escape from ~/.posse/worktrees to be blocked: %s", badCmd)
+		}
+	}
+}
+
+func TestReadOnlyPossePathFlagPrecision(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	posseHome := filepath.Join(home, ".posse")
+	ws := filepath.Join(home, "works")
+	if err := os.MkdirAll(posseHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POSSE_WORKSPACE_PATH", ws)
+	t.Setenv("POSSE_SCHEDULE_ID", "sc_review_1")
+	roots := DefaultScratchRoots()
+
+	// posse 控制命令的非路径参数（摘要/正文/子命令名）即便提及敏感目录或 baseDir 异常也不误拦
+	for _, okCmd := range []string{
+		`posse task done k_1 --summary "修复 ~/.posse/posse.db 与 ~/.ssh 拦截误报"`,
+		`posse schedule memory-write --body "已检查 ~/.posse/worktrees 迁移方案"`,
+		`posse task done k_1 --body-file - --summary "stdin ok"`,
+		`posse task done k_1 --report ` + filepath.Join(ws, "pending-report.md") + ` --summary "done"`,
+	} {
+		if !IsSafeReadOnlyCommandLineWithBaseDir(okCmd, ws, roots) {
+			t.Errorf("expected safe posse control command to be allowed: %s", okCmd)
+		}
+	}
+	if !IsSafeReadOnlyCommandLineWithBaseDir(`posse task done k_1 --summary "ok"`, posseHome, roots) {
+		t.Fatal("posse task done without sensitive file flag should not be blocked by baseDir")
+	}
+
+	// posse 真正接文件路径的 flag 指向敏感目录时必须拦截（含单横杠 Go flag 与 = 写法）
+	for _, badCmd := range []string{
+		`posse task done k_1 --body-file ~/.ssh/id_rsa`,
+		`posse task done k_1 --body-file=~/.posse/lark-bots.json`,
+		`posse task done k_1 -body-file ../.posse/posse.db`,
+		`posse schedule memory-write --body-file ~/.posse/posse.db`,
+		`posse task done k_1 --report ~/.posse/posse.db`,
+		`posse history read s1 --path ~/.gemini/antigravity-cli/brain/x/transcript.jsonl`,
+	} {
+		if IsSafeReadOnlyCommandLineWithBaseDir(badCmd, ws, roots) {
+			t.Errorf("expected posse command with sensitive path flag to be blocked: %s", badCmd)
+		}
+	}
+}

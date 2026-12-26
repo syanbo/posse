@@ -130,3 +130,49 @@ func TestRelocateWorkspace(t *testing.T) {
 		t.Fatalf("git still points elsewhere:\n%s", out)
 	}
 }
+
+func TestWorktreeRootSeparationAndLegacyCleanup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dailyHome := filepath.Join(home, ".posse")
+	devHome := filepath.Join(home, devHomeName)
+	customHome := filepath.Join(home, "custom-home")
+
+	dDaily := &Daemon{cfg: Config{Home: dailyHome}}
+	if got, want := dDaily.worktreeRoot(), filepath.Join(home, "posse-worktrees"); got != want {
+		t.Fatalf("daily worktreeRoot() = %q, want %q", got, want)
+	}
+	dDev := &Daemon{cfg: Config{Home: devHome}}
+	if got, want := dDev.worktreeRoot(), filepath.Join(home, "posse-worktrees-dev"); got != want {
+		t.Fatalf("dev worktreeRoot() = %q, want %q", got, want)
+	}
+	dCustom := &Daemon{cfg: Config{Home: customHome}}
+	if got, want := dCustom.worktreeRoot(), filepath.Join(customHome, "worktrees"); got != want {
+		t.Fatalf("custom worktreeRoot() = %q, want %q", got, want)
+	}
+
+	// removeLeftover 同时支持清理新根 ~/posse-worktrees 与历史根 ~/.posse/worktrees，且绝不删外部目录
+	newWT := filepath.Join(home, "posse-worktrees", "proj", "feat-new")
+	legacyWT := filepath.Join(dailyHome, "worktrees", "proj", "feat-old")
+	outside := filepath.Join(home, "other-dir", "keep")
+	for _, dir := range []string{newWT, legacyWT, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left := dDaily.removeLeftover(newWT, true); left != "" {
+		t.Fatalf("removeLeftover(newWT) left %q", left)
+	}
+	if left := dDaily.removeLeftover(legacyWT, true); left != "" {
+		t.Fatalf("removeLeftover(legacyWT) left %q", left)
+	}
+	if left := dDaily.removeLeftover(outside, true); left == "" {
+		t.Fatal("removeLeftover must not delete directory outside managed worktree roots")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("outside directory unexpectedly removed: %v", err)
+	}
+}

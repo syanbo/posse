@@ -1268,6 +1268,12 @@ func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdI
 	// 只读命令严禁自动放行读取本机敏感凭据/配置目录（~/.ssh、~/.posse 等，讨论笔记目录除外）
 	switch cmd {
 	case "echo", "printf", "true", "false", "date", "uname", "pwd", "which":
+	case "posse":
+		// posse 控制命令仅对真正接收文件路径的参数（--body-file/--report/--path 等）做敏感路径校验，
+		// 避免把子命令名、任务 ID、中文摘要文本误当相对文件路径拼在 baseDir 上拦截。
+		if anySensitivePossePathArg(args, cwdCandidates, cwdUnknown, roots) {
+			return false
+		}
 	default:
 		if anySensitiveReadArgInDirs(cmd, args, cwdCandidates, cwdUnknown, roots) {
 			return false
@@ -2462,6 +2468,60 @@ func isRecursiveSearchOrListCmd(cmd string) bool {
 	return false
 }
 
+func anySensitivePossePathArg(args []string, baseDirs []string, cwdUnknown bool, roots ScratchRoots) bool {
+	if len(baseDirs) == 0 {
+		baseDirs = []string{defaultSensitiveBaseDir()}
+	}
+	isPathFlag := func(name string) bool {
+		switch strings.ToLower(name) {
+		case "body-file", "report", "path", "file", "spec-file", "dir", "out", "o", "output", "output-dir":
+			return true
+		}
+		return false
+	}
+	checkPath := func(v string) bool {
+		s := strings.TrimSpace(v)
+		if s == "" || s == "-" {
+			return false
+		}
+		if cwdUnknown && !filepath.IsAbs(expandCDTarget(s, roots)) {
+			return true
+		}
+		for _, base := range baseDirs {
+			if IsSensitiveReadPathInDir(s, base, roots) {
+				return true
+			}
+		}
+		return false
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			continue
+		}
+		trimmed := strings.TrimLeft(a, "-")
+		if name, val, hasEq := strings.Cut(trimmed, "="); hasEq {
+			if isPathFlag(name) && checkPath(val) {
+				return true
+			}
+			continue
+		}
+		if isPathFlag(trimmed) {
+			if i+1 >= len(args) {
+				return true
+			}
+			i++
+			if checkPath(args[i]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func anySensitiveReadArgInDirs(cmd string, args []string, baseDirs []string, cwdUnknown bool, roots ScratchRoots) bool {
 	if len(baseDirs) == 0 {
 		baseDirs = []string{defaultSensitiveBaseDir()}
@@ -2760,6 +2820,53 @@ var allowedAgentSkillSubdirs = []string{
 	".codex/skills",
 }
 
+// allowedPosseWorktreeSubdirs 是 Posse 自身托管的 git worktree 根目录（存放用户代码工作区，不含凭据/配置库）。
+var allowedPosseWorktreeSubdirs = []string{
+	".posse/worktrees",
+	".posse-dev/worktrees",
+}
+
+// IsPosseWorktreePath 报告路径（解析已存在软链后）是否严格位于用户主目录下的 Posse 托管 worktrees 子树内。
+func IsPosseWorktreePath(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		return false
+	}
+	abs := expandHomePrefix(s, home)
+	if !filepath.IsAbs(abs) {
+		return false
+	}
+	match := func(p string) bool {
+		slash := normalizeSensitiveSlashPath(p)
+		homeSlash := strings.TrimSuffix(normalizeSensitiveSlashPath(home), "/")
+		if !strings.HasPrefix(slash, homeSlash+"/") {
+			return false
+		}
+		rel := strings.TrimPrefix(slash, homeSlash+"/")
+		for _, dir := range allowedPosseWorktreeSubdirs {
+			d := dir
+			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+				d = strings.ToLower(d)
+			}
+			if rel == d || strings.HasPrefix(rel, d+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	if !match(abs) {
+		return false
+	}
+	if resolved, ok := resolveExistingSymlinkPath(abs); ok && resolved != abs {
+		return match(resolved)
+	}
+	return true
+}
+
 func matchesSensitiveHomeRel(rel string) bool {
 	rel = strings.TrimPrefix(rel, "/")
 	if rel == "" {
@@ -2768,14 +2875,16 @@ func matchesSensitiveHomeRel(rel string) bool {
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		rel = strings.ToLower(rel)
 	}
-	// Agent 运行需要读取技能目录（SKILL.md），放行只读 skills 子树，其余 .gemini/.claude/.codex 仍默认全拦
-	for _, allow := range allowedAgentSkillSubdirs {
-		a := allow
-		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-			a = strings.ToLower(a)
-		}
-		if rel == a || strings.HasPrefix(rel, a+"/") {
-			return false
+	// Agent 运行需要读取技能目录（SKILL.md）与 Posse 托管的 git worktree 代码目录，其余 .posse/.gemini/.claude/.codex 仍默认全拦
+	for _, list := range [][]string{allowedAgentSkillSubdirs, allowedPosseWorktreeSubdirs} {
+		for _, allow := range list {
+			a := allow
+			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+				a = strings.ToLower(a)
+			}
+			if rel == a || strings.HasPrefix(rel, a+"/") {
+				return false
+			}
 		}
 	}
 	for _, dir := range sensitiveHomeSubdirs {

@@ -603,4 +603,30 @@ func TestPermissionParseUsesWorkspaceNotDaemonPosseCWD(t *testing.T) {
 	if isDangerousForRoundAllow(tool, fullCmd, args, baseDir, roots) {
 		t.Fatal("non-dangerous go test pipeline should not be marked roundDangerous when daemon cwd is ~/.posse")
 	}
+
+	// Posse 托管 worktrees 目录下的普通代码文件写入不被误判为敏感点目录写入，但 .git/hooks 与软链逃逸仍拦截
+	wt := filepath.Join(posseHome, "worktrees", "proj", "feat")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zshrc := filepath.Join(home, ".zshrc")
+	if err := os.WriteFile(zshrc, []byte("# rc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(wt, "rc_link")
+	if err := os.Symlink(zshrc, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+	if isSensitiveWriteTarget(filepath.Join(wt, "main.go"), wt, roots) {
+		t.Fatal("normal code file inside ~/.posse/worktrees should not be treated as sensitive write target")
+	}
+	if !isSensitiveWriteTarget(filepath.Join(wt, ".git", "hooks", "pre-commit"), wt, roots) {
+		t.Fatal(".git/hooks inside ~/.posse/worktrees must remain blocked")
+	}
+	if !isSensitiveWriteTarget(filepath.Join(posseHome, "lark-bots.json"), wt, roots) {
+		t.Fatal("~/.posse/lark-bots.json must remain blocked")
+	}
+	if !isSensitiveWriteTarget(escapeLink, wt, roots) {
+		t.Fatal("symlink inside ~/.posse/worktrees pointing to ~/.zshrc must remain blocked")
+	}
 }

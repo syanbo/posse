@@ -311,7 +311,7 @@ func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p work
 	}
 	var paths []string
 	if mode == "worktree" {
-		paths = append(paths, filepath.Join(d.cfg.Home, "worktrees", proj.Name, p.Name))
+		paths = append(paths, filepath.Join(d.worktreeRoot(), proj.Name, p.Name))
 		for _, rel := range p.Repos {
 			if filepath.IsAbs(rel) || upward(filepath.Clean(rel)) {
 				return store.Workspace{}, nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a git repository in project %s", rel, proj.Name)
@@ -354,7 +354,7 @@ func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p work
 			if ws, err := d.store.Workspaces(proj.ID); err == nil && slices.ContainsFunc(ws, func(o store.Workspace) bool { return o.Name == p.Name }) {
 				return w, nil, rpc.Errorf(rpc.CodeConflict, "workspace %s/%s already exists", proj.Name, p.Name)
 			}
-			w.Path = filepath.Join(d.cfg.Home, "worktrees", proj.Name, p.Name)
+			w.Path = filepath.Join(d.worktreeRoot(), proj.Name, p.Name)
 			if undoRepos, err = d.addRepoWorktrees(ctx, proj, &w, p.Repos, p.Base); err != nil {
 				return w, nil, err
 			}
@@ -367,7 +367,7 @@ func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p work
 		if w.BaseRef == "" {
 			w.BaseRef, _ = gitx.CurrentBranch(ctx, proj.Path)
 		}
-		w.Path = filepath.Join(d.cfg.Home, "worktrees", proj.Name, p.Name)
+		w.Path = filepath.Join(d.worktreeRoot(), proj.Name, p.Name)
 		if _, err := os.Stat(w.Path); err == nil {
 			return w, nil, rpc.Errorf(rpc.CodeConflict, "%s already exists", w.Path)
 		}
@@ -869,9 +869,37 @@ func projectGone(proj store.Project, ws []store.Workspace) bool {
 	return false
 }
 
+// worktreeRoot 返回新建 Posse 托管 git worktree 的根目录：
+// 日常数据目录（~/.posse）与开发数据目录（~/.posse-dev）存放数据库和凭据，为避免用户代码工作区
+// 与敏感点目录共用前缀，新建 worktree 默认分别落到 ~/posse-worktrees 与 ~/posse-worktrees-dev；
+// 其他显式指定的 POSSE_HOME（如隔离测试或服务端自定义目录）仍落在 $POSSE_HOME/worktrees。
+func (d *Daemon) worktreeRoot() string {
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		cfgClean := filepath.Clean(d.cfg.Home)
+		if cfgClean == filepath.Clean(filepath.Join(home, ".posse")) {
+			return filepath.Join(home, "posse-worktrees")
+		}
+		if cfgClean == filepath.Clean(filepath.Join(home, devHomeName)) {
+			return filepath.Join(home, "posse-worktrees-dev")
+		}
+	}
+	return filepath.Join(d.cfg.Home, "worktrees")
+}
+
+// managedWorktreeRoots 返回允许自动清理残余目录的全部托管 worktree 根目录（新根 + 历史 $POSSE_HOME/worktrees）。
+func (d *Daemon) managedWorktreeRoots() []string {
+	cur := d.worktreeRoot()
+	legacy := filepath.Join(d.cfg.Home, "worktrees")
+	if filepath.Clean(cur) == filepath.Clean(legacy) {
+		return []string{cur}
+	}
+	return []string{cur, legacy}
+}
+
 // removeLeftover 处理仓库已经不在的 worktree 工作区留下的目录，返回删完还在的目录（没有就是空）。
 // 仓库不在可能只是磁盘没挂载，目录里没提交的改动又没法用 git 查，discard 为真才删；不存在或是空目录直接当清理掉了。
-// 只删 $POSSE_HOME/worktrees 里面的，记录里的路径指到别处（attach 进来的、被改过的）就不碰。
+// 只删受管 worktree 根目录（~/posse-worktrees 与历史 $POSSE_HOME/worktrees）里面的，记录里的路径指到别处（attach 进来的、被改过的）就不碰。
 func (d *Daemon) removeLeftover(path string, discard bool) string {
 	entries, err := os.ReadDir(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -879,13 +907,24 @@ func (d *Daemon) removeLeftover(path string, discard bool) string {
 	}
 	// 两边都解析符号链接再比：中间哪一级是指到外面的链接，字面上在里面、删的却是外面的目录。
 	// 最后一级不解析，它是链接时删掉的只是链接本身
-	root, rootErr := filepath.EvalSymlinks(filepath.Join(d.cfg.Home, "worktrees"))
 	parent, parentErr := filepath.EvalSymlinks(filepath.Dir(filepath.Clean(path)))
-	if rootErr != nil || parentErr != nil {
+	if parentErr != nil {
 		return path
 	}
-	rel, relErr := filepath.Rel(root, filepath.Join(parent, filepath.Base(path)))
-	if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	target := filepath.Join(parent, filepath.Base(path))
+	insideManaged := false
+	for _, rawRoot := range d.managedWorktreeRoots() {
+		root, rootErr := filepath.EvalSymlinks(rawRoot)
+		if rootErr != nil {
+			continue
+		}
+		rel, relErr := filepath.Rel(root, target)
+		if relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			insideManaged = true
+			break
+		}
+	}
+	if !insideManaged {
 		return path
 	}
 	if err == nil && len(entries) == 0 {
