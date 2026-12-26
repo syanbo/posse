@@ -677,7 +677,6 @@ type Session struct {
 	active             DisplayInfo
 	lastFrame          *image.RGBA
 	scaledBuf          []byte
-	rotBuf             []byte
 	pendingTimer       *time.Timer
 	pendingDesc        objc.ID
 	closedAtomic       atomic.Bool
@@ -1717,11 +1716,6 @@ func (s *Session) Observe(ctx context.Context) (*deviceui.Observation, error) {
 		return nil, obsErr
 	}
 	return BuildObservation(rawNodes, physW, physH, scale, foreground, "axp-translator"), nil
-}
-
-// ObserveHeadless 在未开启画面流时一次性读取模拟器无障碍 UI 树（供无头 CLI 只读调用）。
-func ObserveHeadless(ctx context.Context, tc Toolchain, udid string) (*deviceui.Observation, error) {
-	return ObserveHeadlessWithPool(ctx, tc, udid, nil)
 }
 
 // ObserveHeadlessWithPool 复用 HIDPool 显示器缓存与 SimDevice 句柄缓存执行无头 AX 采集，

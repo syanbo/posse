@@ -1674,10 +1674,6 @@ func (a *app) markdownPreviewWith(w *workspace, d *fileDoc, scope ui.Element, t 
 	})
 }
 
-func (a *app) markdownFileView(d *fileDoc, scope ui.Element, view mdView) {
-	a.markdownFileViewWith(d, scope, view, func() bool { return a.docFocusPane }, nil)
-}
-
 func (a *app) markdownFileViewWith(d *fileDoc, scope ui.Element, view mdView, isFocusedPane func() bool, refreshImgs func() *mdImages) {
 	c := ui.Current()
 	f := &d.find

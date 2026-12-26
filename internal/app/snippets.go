@@ -166,11 +166,6 @@ func loadPromptSnippets(home string, l locales.Messages) []promptSnippet {
 	return items
 }
 
-func loadPromptSnippetsWithSource(home string, l locales.Messages) ([]promptSnippet, bool) {
-	items, fromDefault, _ := loadPromptSnippetsDetail(home, l)
-	return items, fromDefault
-}
-
 func loadPromptSnippetsDetail(home string, l locales.Messages) ([]promptSnippet, bool, error) {
 	path := snippetsPath(home)
 	if path == "" {

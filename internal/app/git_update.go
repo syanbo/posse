@@ -60,17 +60,11 @@ func init() {
 
 func (a *app) updateFor(g *gitState) *targetUpdateOperation     { return updateWriteSpec.findFor(a, g) }
 func (a *app) holdUpdate(s *targetUpdateOperation, g *gitState) { updateWriteSpec.hold(a, s, g) }
-func (a *app) releaseUpdate(s *targetUpdateOperation)           { updateWriteSpec.release(a, s) }
-func (a *app) reserveUpdate() bool                              { return updateWriteSpec.reserve(a, 0) }
 func (a *app) updateWritable(v *filesView) bool                 { return updateWriteSpec.writable(a, v, v.git) }
-func (a *app) queryUpdate(m locales.Messages, s *targetUpdateOperation) {
-	updateWriteSpec.query(a, m, s)
-}
 func (a *app) cancelUpdate(m locales.Messages, s *targetUpdateOperation) {
 	updateWriteSpec.cancel(a, m, s)
 }
-func (a *app) updateOperationState(s *targetUpdateOperation) { updateWriteSpec.operationState(a, s) }
-func (a *app) updateConsole(project string) []gitOpRecord    { return updateWriteSpec.console(a, project) }
+func (a *app) updateConsole(project string) []gitOpRecord { return updateWriteSpec.console(a, project) }
 func (a *app) updateConsoleRow(s *targetUpdateOperation, day string) {
 	updateWriteSpec.consoleRow(a, s, day, nil)
 }
@@ -134,8 +128,4 @@ func (a *app) executeUpdate(m locales.Messages, target gitOperationTarget, what 
 		return
 	}
 	updateWriteSpec.run(a, m, target, what, p, nil, gitExecHooks[rpc.GitUpdateParams, rpc.GitUpdateResult]{})
-}
-
-func (a *app) finishUpdate(s *targetUpdateOperation, out rpc.GitUpdateResult, r appRequest, m locales.Messages) {
-	updateWriteSpec.finish(a, s, out, r, m)
 }

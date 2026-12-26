@@ -1561,7 +1561,7 @@ func TestPreviewSettingsI18n(t *testing.T) {
 				name string
 				view func()
 			}{
-				{"chat-awake", func() { a.chatSettings(); a.awakeSettings() }},
+				{"chat-awake", func() { a.chatDirGrouped(); a.awakeSettings() }},
 				{"usage-settings", a.planSettings},
 				{"usage-panel", func() { a.state.UsageRemaining = false; a.planPanel(a.daemon.Usage.Usages) }},
 				{"usage-panel-remaining", func() { a.state.UsageRemaining = true; a.planPanel(a.daemon.Usage.Usages) }},

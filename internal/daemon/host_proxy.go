@@ -32,7 +32,6 @@ type hostProxyEntry struct {
 	seq         atomic.Uint64
 	lastUsed    time.Time
 	stopBeat    context.CancelFunc
-	closed      bool
 	releaseOnce sync.Once
 }
 

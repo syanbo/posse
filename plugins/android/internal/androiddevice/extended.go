@@ -142,25 +142,6 @@ func (d Device) SetMediaVolume(ctx context.Context, level int) (VolumeState, err
 	return d.MediaVolume(ctx)
 }
 
-// HardwareSerial 读取稳定的设备硬件序列号（用于归并同一物理设备的 USB 与 Wi-Fi 通道）。
-func (d Device) HardwareSerial(ctx context.Context) (string, error) {
-	out, err := d.run(ctx, "shell", "getprop", "ro.serialno")
-	if err != nil {
-		return "", err
-	}
-	s := strings.TrimSpace(out)
-	if s == "" || strings.EqualFold(s, "unknown") {
-		out2, err2 := d.run(ctx, "shell", "settings", "get", "secure", "android_id")
-		if err2 == nil {
-			s = strings.TrimSpace(out2)
-		}
-	}
-	if s == "" || strings.EqualFold(s, "null") || strings.EqualFold(s, "unknown") {
-		return "", errors.New("stable Android device serial unavailable")
-	}
-	return s, nil
-}
-
 // Details 读取设备系统属性、分辨率和电量摘要。
 func (d Device) Details(ctx context.Context) (DeviceDetails, error) {
 	const script = `printf 'sn=%s\nmf=%s\nmd=%s\nmk=%s\nmk2=%s\nver=%s\nsdk=%s\nabi=%s\n' "$(getprop ro.serialno)" "$(getprop ro.product.manufacturer)" "$(getprop ro.product.model)" "$(getprop ro.product.marketname)" "$(getprop ro.config.marketing_name)" "$(getprop ro.build.version.release)" "$(getprop ro.build.version.sdk)" "$(getprop ro.product.cpu.abi)"`
@@ -731,18 +712,6 @@ func trimTrailingPartialUTF8(b []byte) []byte {
 		}
 	}
 	return b
-}
-
-// ReadFileHead 读取设备文本文件开头片段（上限 256 KiB），用于诊断/预览。
-func (d Device) ReadFileHead(ctx context.Context, remote string, maxBytes int) ([]byte, error) {
-	if maxBytes <= 0 || maxBytes > 256*1024 {
-		maxBytes = 64 * 1024
-	}
-	res, err := d.ReadFile(ctx, remote, ReadFileOptions{MaxBytes: maxBytes})
-	if err != nil {
-		return nil, err
-	}
-	return res.Content, nil
 }
 
 // FindFiles 按名称关键字在设备目录中查找文件（最多返回 200 条）。

@@ -16,10 +16,6 @@ func OpenSession(context.Context, Toolchain, string, SessionOptions) (*Session, 
 	return nil, ErrUnavailable
 }
 
-func ObserveHeadless(context.Context, Toolchain, string) (*deviceui.Observation, error) {
-	return nil, ErrUnavailable
-}
-
 func ObserveHeadlessWithPool(context.Context, Toolchain, string, *HIDPool) (*deviceui.Observation, error) {
 	return nil, ErrUnavailable
 }

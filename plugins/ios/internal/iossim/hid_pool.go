@@ -164,10 +164,6 @@ func NewHIDPool() *HIDPool {
 	return newHIDPoolWithOpeners(openHIDTransport, openLegacyIndigoForDevice, defaultHIDPoolIdleTTL, defaultHIDOpenNegCacheTTL, time.Now)
 }
 
-func newHIDPoolWithOpener(opener hidTransportOpener, idleTTL time.Duration, nowFn func() time.Time) *HIDPool {
-	return newHIDPoolWithOpeners(opener, nil, idleTTL, defaultHIDOpenNegCacheTTL, nowFn)
-}
-
 func newHIDPoolWithOpeners(opener hidTransportOpener, legacyOpen legacyHIDOpener, idleTTL, negTTL time.Duration, nowFn func() time.Time) *HIDPool {
 	if idleTTL <= 0 {
 		idleTTL = defaultHIDPoolIdleTTL

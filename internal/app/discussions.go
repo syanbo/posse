@@ -1196,19 +1196,6 @@ func discQuoteAuthor(m locales.Messages, d *discDetail, q *discMessage) string {
 	}
 }
 
-func discLoadPageRow(key, label string, loading bool, onClick func()) {
-	ui.Row().Key(key).Style(style.Justify(style.Center)).Children(func() {
-		if loading {
-			label = L().CommonLoading()
-		}
-		pressable(textButton(label)).OnClick(func() {
-			if !loading {
-				onClick()
-			}
-		})
-	})
-}
-
 func discLoadPageRowLive(key, label string, loading func() bool, onClick func()) {
 	ui.Row().Key(key).Style(style.Justify(style.Center)).Children(func() {
 		ui.DynamicOn(loading, func(busy bool) {
@@ -2211,10 +2198,6 @@ func countAfter(msgs []discMessage, seq int64) int {
 	return n
 }
 
-func (a *app) discMessageRowItem(d *discDetail, it discListItem) {
-	a.discMessageRowItemLive(d, it, nil, nil)
-}
-
 func (a *app) discMessageRowItemLive(d *discDetail, it discListItem, flashSel *ui.Selector[string], turnIndexOf func(string) int) {
 	var chunkBlocks []mdBlock
 	if it.mdChunkCount > 1 {
@@ -2228,10 +2211,6 @@ func (a *app) discMessageRowItemLive(d *discDetail, it discListItem, flashSel *u
 		return
 	}
 	a.discMessageRowChunkLive(d, it.msg, it.syntheticQuote, it.supersededDrafts, flashSel, turnIndexOf, chunkBlocks)
-}
-
-func (a *app) discMessageRowWithTurn(d *discDetail, msg discMessage, turnHeader *discTurnSummary) {
-	a.discMessageRowItem(d, discListItem{kind: "msg", msg: msg, turnHeader: turnHeader})
 }
 
 func (a *app) discMessageRow(d *discDetail, msg discMessage) {
@@ -3566,33 +3545,6 @@ func resolveFeishuQuoteTarget(d *discDetail, msg discMessage, fq *feishuDisplayQ
 		}
 	}
 	return ""
-}
-
-// quoteBlock 保留供旧调用处或输入区外部引用复用。
-func (a *app) quoteBlock(d *discDetail, id string, nested bool) {
-	_, p := curPalette()
-	m := L()
-	q := d.msg(id)
-	text := m.DiscReplyPrefix(m.DiscQuotedEarlier())
-	if q != nil {
-		author := discQuoteAuthor(m, d, q)
-		summary := cmp.Or(discQuoteSummary(q), m.DiscQuotedEarlier())
-		if author != "" {
-			text = m.DiscReplyTo(author, summary)
-		} else {
-			text = m.DiscReplyPrefix(summary)
-		}
-	}
-	box := ui.Row().Key("q-"+id).Style(
-		style.Padding(2, 6), style.Radius(rSmall),
-		style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
-		style.Align(style.Center), style.MinWidth(0),
-	).Role(ui.RoleButton).Label(text)
-	pressable(box)
-	box.Children(func() {
-		mutedText(text, style.MaxLines(1), style.LineHeight(1.35), style.Shrink(1), style.MinWidth(0))
-	})
-	box.OnClick(func() { a.discJump(d, id, 0) })
 }
 
 // firstNonEmptyLine 返回首个非空行的去首尾空白文本，保留原字面符号（供已回答回显）。

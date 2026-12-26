@@ -173,11 +173,6 @@ func writeAtomic(path string, b []byte) error {
 	return nil
 }
 
-// SetName 改显示名（其他人看到的名字）；头像、私钥和指纹不变。
-func SetName(home, name string) (Identity, error) {
-	return update(home, func(f *identityFile) { f.Name = name })
-}
-
 // SetProfile 改名字和头像，nil 的一项不动：窗口和手机同时改不同的项时互不覆盖。
 // avatar 是 AvatarPath 下已存好的摘要，空是去掉头像。
 func SetProfile(home string, name, avatar *string) (Identity, error) {

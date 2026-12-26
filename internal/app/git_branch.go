@@ -61,19 +61,10 @@ func init() {
 
 func (a *app) branchFor(g *gitState) *targetBranchOperation     { return branchWriteSpec.findFor(a, g) }
 func (a *app) holdBranch(s *targetBranchOperation, g *gitState) { branchWriteSpec.hold(a, s, g) }
-func (a *app) releaseBranch(s *targetBranchOperation)           { branchWriteSpec.release(a, s) }
-func (a *app) reserveBranch() bool                              { return branchWriteSpec.reserve(a, 0) }
-func (a *app) branchWritable(v *filesView, g *gitState) bool {
-	return branchWriteSpec.writable(a, v, g)
-}
-func (a *app) queryBranch(m locales.Messages, s *targetBranchOperation) {
-	branchWriteSpec.query(a, m, s)
-}
 func (a *app) cancelBranch(m locales.Messages, s *targetBranchOperation) {
 	branchWriteSpec.cancel(a, m, s)
 }
-func (a *app) branchOperationState(s *targetBranchOperation) { branchWriteSpec.operationState(a, s) }
-func (a *app) branchConsole(project string) []gitOpRecord    { return branchWriteSpec.console(a, project) }
+func (a *app) branchConsole(project string) []gitOpRecord { return branchWriteSpec.console(a, project) }
 func (a *app) branchConsoleRow(s *targetBranchOperation, day string) {
 	branchWriteSpec.consoleRow(a, s, day, nil)
 }
@@ -131,18 +122,6 @@ func (a *app) startTargetBranch(m locales.Messages, target gitOperationTarget, w
 	} else {
 		send()
 	}
-}
-
-func (a *app) branchAfterQueue(m locales.Messages, target gitOperationTarget, what string, p rpc.GitBranchParams, check func() bool) {
-	branchWriteSpec.afterQueue(a, m, target, what, p, check, nil)
-}
-
-func (a *app) executeBranch(m locales.Messages, target gitOperationTarget, what string, p rpc.GitBranchParams) {
-	branchWriteSpec.execute(a, m, target, what, p, nil)
-}
-
-func (a *app) finishBranch(s *targetBranchOperation, out rpc.GitBranchResult, r appRequest, m locales.Messages) {
-	branchWriteSpec.finish(a, s, out, r, m)
 }
 
 func branchParams(target gitOperationTarget, b gitx.Branch, action string) rpc.GitBranchParams {

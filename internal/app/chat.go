@@ -630,25 +630,6 @@ func (a *app) chatFolderMenu(l locales.Messages, m *popMenu, term terminalInfo) 
 	}
 }
 
-// chatSettings 是设置页的聊天目录：显示在用的目录，可以换成别的或恢复默认。
-// 只在这里改（存在 agents.json），手机和 CLI 改不了，免得被远程指到任意目录。
-func (a *app) chatSettings() {
-	l := L()
-	settingsCard(l.ChatTitle(), l.ChatSettingsNote(), func() {
-		settingsRow(shortPath(a.chatPath()), func() {
-			if a.chatPath() != agent.DefaultChatDir() {
-				textButton(l.CommonResetToDefault()).OnClick(func() {
-					a.setChatDir("")
-					a.markDirty()
-				})
-			}
-			textButton(l.ChatChangeFolderButton()).OnClick(func() {
-				go a.pickChatDir(L())
-			})
-		})
-	})
-}
-
 func (a *app) pickChatDir(l locales.Messages) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.settingsDialogParent(), Title: l.ChatChooseFolderTitle(), ButtonLabel: l.ChatChooseButton(),
 		DefaultPath: nearestDir(a.chatPath()), Directory: true})

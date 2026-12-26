@@ -158,12 +158,8 @@ var (
 	iconPaperclip = compactIcon(`<path d="m18.5 11.25-6.6 6.6a4 4 0 0 1-5.66-5.66l6.95-6.95a2.65 2.65 0 0 1 3.75 3.75l-6.6 6.6a1.32 1.32 0 0 1-1.87-1.87l6.1-6.1"/>`)
 	// 两个人：讨论里参与的人（局域网协作）
 	iconPeople = compactIcon(`<circle cx="9" cy="8.5" r="3"/><path d="M3.75 19.25a5.25 5.25 0 0 1 10.5 0"/><path d="M15.25 5.6a3 3 0 0 1 0 5.8M17.25 14.3a5.25 5.25 0 0 1 3 4.95"/>`)
-	// 向两边发出的波：在局域网分享
-	iconShare = compactIcon(`<circle cx="12" cy="12" r="1.75"/><path d="M8.6 8.6a4.8 4.8 0 0 0 0 6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8M5.8 5.8a8.75 8.75 0 0 0 0 12.4M18.2 5.8a8.75 8.75 0 0 1 0 12.4"/>`)
 	// 两节链：邀请
-	iconLink = compactIcon(`<path d="M10.25 13.75a3.5 3.5 0 0 0 5 0l3-3a3.54 3.54 0 0 0-5-5l-1 1"/><path d="M13.75 10.25a3.5 3.5 0 0 0-5 0l-3 3a3.54 3.54 0 0 0 5 5l1-1"/>`)
-	// 门和向外的箭头：退出讨论
-	iconLeave   = compactIcon(`<path d="M13.75 4.75h-7a1.5 1.5 0 0 0-1.5 1.5v11.5a1.5 1.5 0 0 0 1.5 1.5h7"/><path d="M15.75 8.25 19.5 12l-3.75 3.75M19.25 12h-9.5"/>`)
+	iconLink    = compactIcon(`<path d="M10.25 13.75a3.5 3.5 0 0 0 5 0l3-3a3.54 3.54 0 0 0-5-5l-1 1"/><path d="M13.75 10.25a3.5 3.5 0 0 0-5 0l-3 3a3.54 3.54 0 0 0 5 5l1-1"/>`)
 	iconAt      = compactIcon(`<circle cx="12" cy="12" r="3.25"/><path d="M15.25 8.75v4.5a2.25 2.25 0 0 0 4.5 0V12a7.75 7.75 0 1 0-3.04 6.15"/>`)
 	iconMore    = icon(`<circle cx="6" cy="12" r=".9" fill="currentColor"/><circle cx="12" cy="12" r=".9" fill="currentColor"/><circle cx="18" cy="12" r=".9" fill="currentColor"/>`)
 	iconGrip    = icon(`<circle cx="9" cy="6.5" r="1" fill="currentColor"/><circle cx="15" cy="6.5" r="1" fill="currentColor"/><circle cx="9" cy="12" r="1" fill="currentColor"/><circle cx="15" cy="12" r="1" fill="currentColor"/><circle cx="9" cy="17.5" r="1" fill="currentColor"/><circle cx="15" cy="17.5" r="1" fill="currentColor"/>`)

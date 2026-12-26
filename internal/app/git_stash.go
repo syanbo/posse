@@ -61,24 +61,12 @@ func init() {
 	}
 }
 
-func (a *app) stashFor(g *gitState) *targetStashOperation             { return stashWriteSpec.findFor(a, g) }
-func (a *app) holdStash(s *targetStashOperation, g *gitState)         { stashWriteSpec.hold(a, s, g) }
-func (a *app) releaseStash(s *targetStashOperation)                   { stashWriteSpec.release(a, s) }
-func (a *app) reserveStash(retained int) bool                         { return stashWriteSpec.reserve(a, retained) }
-func (a *app) stashWritable(v *filesView, g *gitState) bool           { return stashWriteSpec.writable(a, v, g) }
-func (a *app) stashRejected(s *targetStashOperation)                  { stashWriteSpec.reject(a, s) }
-func (a *app) queryStash(m locales.Messages, s *targetStashOperation) { stashWriteSpec.query(a, m, s) }
-func (a *app) cancelStash(m locales.Messages, s *targetStashOperation) {
-	stashWriteSpec.cancel(a, m, s)
-}
-func (a *app) stashOperationState(s *targetStashOperation) { stashWriteSpec.operationState(a, s) }
-func (a *app) stashConsole(project string) []gitOpRecord   { return stashWriteSpec.console(a, project) }
+func (a *app) stashFor(g *gitState) *targetStashOperation     { return stashWriteSpec.findFor(a, g) }
+func (a *app) holdStash(s *targetStashOperation, g *gitState) { stashWriteSpec.hold(a, s, g) }
+func (a *app) stashWritable(v *filesView, g *gitState) bool   { return stashWriteSpec.writable(a, v, g) }
+func (a *app) stashConsole(project string) []gitOpRecord      { return stashWriteSpec.console(a, project) }
 func (a *app) stashConsoleRow(s *targetStashOperation, day string) {
 	stashWriteSpec.consoleRow(a, s, day, nil)
-}
-
-func (a *app) stashInputsCurrent(target gitOperationTarget, p rpc.GitStashParams) bool {
-	return stashWriteSpec.inputsCurrent(a, target, p)
 }
 
 func stashInputsMatch(g *gitState, p rpc.GitStashParams) bool {
@@ -100,16 +88,4 @@ func stashInputsMatch(g *gitState, p rpc.GitStashParams) bool {
 // 确认后仍核对点击时的 OID 和状态，不用新缓存替换原前提。
 func (a *app) startTargetStash(m locales.Messages, target gitOperationTarget, what string, p rpc.GitStashParams, check func() bool, completed func(rpc.GitStashResult)) {
 	stashWriteSpec.start(a, m, target, what, p, check, completed)
-}
-
-func (a *app) stashAfterQueue(m locales.Messages, target gitOperationTarget, what string, p rpc.GitStashParams, check func() bool, completed func(rpc.GitStashResult)) {
-	stashWriteSpec.afterQueue(a, m, target, what, p, check, completed)
-}
-
-func (a *app) executeStash(m locales.Messages, target gitOperationTarget, what string, p rpc.GitStashParams, completed func(rpc.GitStashResult)) {
-	stashWriteSpec.execute(a, m, target, what, p, completed)
-}
-
-func (a *app) finishStash(s *targetStashOperation, out rpc.GitStashResult, r appRequest, m locales.Messages) {
-	stashWriteSpec.finish(a, s, out, r, m)
 }

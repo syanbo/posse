@@ -61,15 +61,6 @@ func (a *app) captureTermMenuState(v *termView, id string) termMenuState {
 	}
 }
 
-// termMenu 是终端内容区的右键菜单（照 Orca 的终端菜单），换掉终端插件自带的英文菜单：
-// 清屏和 ⌘K 一样由常驻进程清，关闭和 ⌘W 一样先问；分栏和快捷键一样从右键的这一格分出去。
-func (a *app) termMenu(lm locales.Messages, m *popMenu, v *termView, id string) {
-	if v.term == nil {
-		return
-	}
-	a.termMenuWithState(lm, m, v, a.captureTermMenuState(v, id))
-}
-
 // termMenuSnapshot 使用单帧固定的 readOnly/sel 快照构建右键菜单。
 func (a *app) termMenuSnapshot(lm locales.Messages, m *popMenu, v *termView, id string, readOnly bool, sel string) {
 	if v.term == nil {

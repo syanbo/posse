@@ -57,28 +57,14 @@ func init() {
 
 func (a *app) historyFor(g *gitState) *targetHistoryOperation     { return historyWriteSpec.findFor(a, g) }
 func (a *app) holdHistory(s *targetHistoryOperation, g *gitState) { historyWriteSpec.hold(a, s, g) }
-func (a *app) releaseGitHistory(s *targetHistoryOperation)        { historyWriteSpec.release(a, s) }
-func (a *app) reserveHistory(retained int) bool                   { return historyWriteSpec.reserve(a, retained) }
 func (a *app) historyWritable(v *filesView, g *gitState) bool {
 	return historyWriteSpec.writable(a, v, g)
 }
-func (a *app) historyRejected(s *targetHistoryOperation) { historyWriteSpec.reject(a, s) }
-func (a *app) queryHistory(m locales.Messages, s *targetHistoryOperation) {
-	historyWriteSpec.query(a, m, s)
-}
-func (a *app) cancelHistory(m locales.Messages, s *targetHistoryOperation) {
-	historyWriteSpec.cancel(a, m, s)
-}
-func (a *app) historyOperationState(s *targetHistoryOperation) { historyWriteSpec.operationState(a, s) }
 func (a *app) historyConsole(project string) []gitOpRecord {
 	return historyWriteSpec.console(a, project)
 }
 func (a *app) historyConsoleRow(s *targetHistoryOperation, day string) {
 	historyWriteSpec.consoleRow(a, s, day, nil)
-}
-
-func (a *app) historyInputsCurrent(target gitOperationTarget, p rpc.GitHistoryParams) bool {
-	return historyWriteSpec.inputsCurrent(a, target, p)
 }
 
 func historyInputsMatch(g *gitState, p rpc.GitHistoryParams) bool {
@@ -88,16 +74,4 @@ func historyInputsMatch(g *gitState, p rpc.GitHistoryParams) bool {
 // 确认后仍核对点击时的 OID 和状态，不用新缓存替换原前提。
 func (a *app) startTargetHistory(m locales.Messages, target gitOperationTarget, what string, p rpc.GitHistoryParams, check func() bool, completed func(rpc.GitHistoryResult)) {
 	historyWriteSpec.start(a, m, target, what, p, check, completed)
-}
-
-func (a *app) historyAfterQueue(m locales.Messages, target gitOperationTarget, what string, p rpc.GitHistoryParams, check func() bool, completed func(rpc.GitHistoryResult)) {
-	historyWriteSpec.afterQueue(a, m, target, what, p, check, completed)
-}
-
-func (a *app) executeHistory(m locales.Messages, target gitOperationTarget, what string, p rpc.GitHistoryParams, completed func(rpc.GitHistoryResult)) {
-	historyWriteSpec.execute(a, m, target, what, p, completed)
-}
-
-func (a *app) finishHistory(s *targetHistoryOperation, out rpc.GitHistoryResult, r appRequest, m locales.Messages) {
-	historyWriteSpec.finish(a, s, out, r, m)
 }

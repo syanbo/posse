@@ -105,20 +105,6 @@ func Validate(expr, tz string) (Schedule, *time.Location, error) {
 	return s, loc, nil
 }
 
-// Matches 报告 t 所在的分钟是否命中调度表。
-func (s Schedule) Matches(t time.Time) bool {
-	if s.month&(1<<uint(t.Month())) == 0 {
-		return false
-	}
-	if !s.matchDay(t) {
-		return false
-	}
-	if s.hour&(1<<uint(t.Hour())) == 0 {
-		return false
-	}
-	return s.minute&(1<<uint(t.Minute())) != 0
-}
-
 func (s Schedule) matchDay(t time.Time) bool {
 	domMatch := s.dom&(1<<uint(t.Day())) != 0
 	dowMatch := s.dow&(1<<uint(t.Weekday())) != 0

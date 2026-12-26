@@ -267,11 +267,6 @@ func (o *overlayTracker) setTouch(ev TouchOverlay, now time.Time) {
 	}
 }
 
-func (o *overlayTracker) clearAll(now time.Time) {
-	o.setCursor(CursorOverlay{Kind: "clear"}, now)
-	clear(o.touches)
-}
-
 func (o *overlayTracker) evalCursor(now time.Time) overlaySnapshot {
 	var snap overlaySnapshot
 	c := &o.cursor

@@ -203,9 +203,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatPickFromFiles => 'Choose from Files';
 
   @override
-  String get chatPickFromLibrary => 'Choose a Photo or Video';
-
-  @override
   String get chatPickFromLibraryMulti => 'Choose Photos or Videos';
 
   @override
@@ -3708,28 +3705,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String botsOtherDrawer(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count other bots',
-      one: '1 other bot',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String botsChatCount(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count chats',
-      one: '1 chat',
-    );
-    return '$_temp0';
-  }
-
-  @override
   String get botsNewParallelChat => 'New chat';
 
   @override
@@ -3785,9 +3760,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get avatarPackPixels => 'Pixels';
-
-  @override
-  String get discPermAllowSession => 'Allow session';
 
   @override
   String discPermAllowSessionRule(String rule) {
@@ -3956,11 +3928,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String discQueueManage(int count) {
     return '$count queued';
-  }
-
-  @override
-  String discDeliverableFiles(int count) {
-    return '$count files changed';
   }
 
   @override

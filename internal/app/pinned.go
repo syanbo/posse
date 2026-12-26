@@ -23,10 +23,3 @@ func migrateNavigation(s *uiState) {
 		return id == "discussions" || id == "chat" || id == mobileBoardID
 	})
 }
-
-func (a *app) projectMain(projectID string) string {
-	if ws := a.byProject[projectID]; len(ws) > 0 {
-		return ws[0].ID
-	}
-	return ""
-}

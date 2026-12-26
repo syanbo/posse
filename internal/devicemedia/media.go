@@ -124,21 +124,6 @@ func (m *Media) SetTouch(ev TouchOverlay) {
 	}
 }
 
-// ClearOverlays 清除当前 AI 光标与触控叠加层。
-func (m *Media) ClearOverlays() {
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return
-	}
-	m.overlays.clearAll(time.Now())
-	r := m.recording
-	m.mu.Unlock()
-	if r != nil {
-		r.wakeOverlay()
-	}
-}
-
 func (m *Media) overlaySnapshotAt(now time.Time) overlaySnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()

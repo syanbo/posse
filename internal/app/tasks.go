@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -91,8 +90,6 @@ func elapsed(m locales.Messages, t time.Time) string {
 	}
 	return m.AppDays(int(d.Hours() / 24))
 }
-
-func randomSuffix() string { return fmt.Sprintf("%04x", time.Now().UnixNano()&0xffff) }
 
 func (a *app) workspaceByLabel(label string) *workspace {
 	for i := range a.workspaces {

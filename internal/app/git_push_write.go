@@ -75,11 +75,9 @@ func init() {
 
 func (a *app) pushFor(g *gitState) *targetPushOperation              { return pushWriteSpec.findFor(a, g) }
 func (a *app) holdPush(s *targetPushOperation, g *gitState)          { pushWriteSpec.hold(a, s, g) }
-func (a *app) releasePush(s *targetPushOperation)                    { pushWriteSpec.release(a, s) }
 func (a *app) reservePush() bool                                     { return pushWriteSpec.reserve(a, 0) }
 func (a *app) queryPush(m locales.Messages, s *targetPushOperation)  { pushWriteSpec.query(a, m, s) }
 func (a *app) cancelPush(m locales.Messages, s *targetPushOperation) { pushWriteSpec.cancel(a, m, s) }
-func (a *app) pushOperationState(s *targetPushOperation)             { pushWriteSpec.operationState(a, s) }
 func (a *app) pushConsole(project string) []gitOpRecord              { return pushWriteSpec.console(a, project) }
 func (a *app) pushConsoleRow(s *targetPushOperation, day string) {
 	pushWriteSpec.consoleRow(a, s, day, nil)
@@ -155,10 +153,6 @@ func (a *app) executePush(m locales.Messages, ps *pushState, target gitOperation
 		// 结果未知时不补读：补读会把预览标成加载中，另开推送的确认框出不来。
 		onDoneErr: func(_ *targetPushOperation) { a.reloadPushIfOpen(ps) },
 	})
-}
-
-func (a *app) finishPush(s *targetPushOperation, out rpc.GitPushResult, r appRequest, m locales.Messages) {
-	pushWriteSpec.finish(a, s, out, r, m)
 }
 
 func pushStatusText(m locales.Messages, s *targetPushOperation) string {

@@ -68,30 +68,14 @@ func (a *app) integrateFor(g *gitState) *targetIntegrateOperation {
 func (a *app) holdIntegrate(s *targetIntegrateOperation, g *gitState) {
 	integrateWriteSpec.hold(a, s, g)
 }
-func (a *app) releaseIntegrate(s *targetIntegrateOperation) { integrateWriteSpec.release(a, s) }
-func (a *app) reserveIntegrate() bool                       { return integrateWriteSpec.reserve(a, 0) }
 func (a *app) integrateWritable(v *filesView, g *gitState) bool {
 	return integrateWriteSpec.writable(a, v, g)
-}
-func (a *app) integrateRejected(s *targetIntegrateOperation) { integrateWriteSpec.reject(a, s) }
-func (a *app) queryIntegrate(m locales.Messages, s *targetIntegrateOperation) {
-	integrateWriteSpec.query(a, m, s)
-}
-func (a *app) cancelIntegrate(m locales.Messages, s *targetIntegrateOperation) {
-	integrateWriteSpec.cancel(a, m, s)
-}
-func (a *app) integrateOperationState(s *targetIntegrateOperation) {
-	integrateWriteSpec.operationState(a, s)
 }
 func (a *app) integrateConsole(project string) []gitOpRecord {
 	return integrateWriteSpec.console(a, project)
 }
 func (a *app) integrateConsoleRow(s *targetIntegrateOperation, day string) {
 	integrateWriteSpec.consoleRow(a, s, day, nil)
-}
-
-func (a *app) integrateInputsCurrent(target gitOperationTarget, p rpc.GitIntegrateParams) bool {
-	return integrateWriteSpec.inputsCurrent(a, target, p)
 }
 
 func (a *app) integrateTargetInputsMatch(target gitOperationTarget, p rpc.GitIntegrateParams) bool {
@@ -122,16 +106,4 @@ func integrateInputsMatch(g *gitState, p rpc.GitIntegrateParams) bool {
 func (a *app) startTargetIntegrate(m locales.Messages, target gitOperationTarget, what string, p rpc.GitIntegrateParams, check func() bool, completed func(rpc.GitIntegrateResult)) {
 	p.OIDs = slices.Clone(p.OIDs)
 	integrateWriteSpec.start(a, m, target, what, p, check, completed)
-}
-
-func (a *app) integrateAfterQueue(m locales.Messages, target gitOperationTarget, what string, p rpc.GitIntegrateParams, check func() bool, completed func(rpc.GitIntegrateResult)) {
-	integrateWriteSpec.afterQueue(a, m, target, what, p, check, completed)
-}
-
-func (a *app) executeIntegrate(m locales.Messages, target gitOperationTarget, what string, p rpc.GitIntegrateParams, completed func(rpc.GitIntegrateResult)) {
-	integrateWriteSpec.execute(a, m, target, what, p, completed)
-}
-
-func (a *app) finishIntegrate(s *targetIntegrateOperation, out rpc.GitIntegrateResult, r appRequest, m locales.Messages) {
-	integrateWriteSpec.finish(a, s, out, r, m)
 }

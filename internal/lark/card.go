@@ -548,11 +548,6 @@ type PermissionCardInput struct {
 	ResolvedSource   string
 }
 
-// BuildPermissionCard 生成工具权限审批卡片（支持待审批与已决两种状态，含「本会话允许同类」按钮）。
-func BuildPermissionCard(botID, botName, agentName, wsLabel, permID, tool, summary, ruleLabel, resolvedBehavior, resolvedSource string) string {
-	return BuildPermissionCardWithContext(botID, botName, agentName, wsLabel, "", permID, tool, summary, ruleLabel, resolvedBehavior, resolvedSource)
-}
-
 // BuildPermissionCardWithContext 在审批卡上补充执行目录与明确授权范围说明（单次 / 本会话同类 / 拒绝），并在已决态回显决策来源。
 func BuildPermissionCardWithContext(botID, botName, agentName, wsLabel, workDir, permID, tool, summary, ruleLabel, resolvedBehavior, resolvedSource string) string {
 	return BuildPermissionCardV2(PermissionCardInput{

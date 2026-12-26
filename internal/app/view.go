@@ -667,11 +667,6 @@ func (a *app) openSelfReactiveDialogsMask() uint32 {
 	return mask
 }
 
-// openDialogsMask 返回 22 个按需对话框的打开位掩码；全关时为 0，跳过整批对话框构造。
-func (a *app) openDialogsMask() uint32 {
-	return a.openLegacyDialogsMask() | a.openSelfReactiveDialogsMask()
-}
-
 // navViewKey 仅捕获全局导航栏依赖的状态，避免内存/用量/文件/输入等无关刷新重建导航磁贴与无障碍句柄。
 func (a *app) navViewKey(c *ui.Context) string {
 	local := a.windowOwner()

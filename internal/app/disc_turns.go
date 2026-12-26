@@ -1294,11 +1294,6 @@ func discFilterBarState(d *discDetail, cur string, turns []discTurnSummary) disc
 	}
 }
 
-// discTurnFilterBar 在消息流顶部渲染极简筛选条（全部 / 待处理 / 关键），仅存在多回合或筛选激活时显示。
-func (a *app) discTurnFilterBar(d *discDetail, turns []discTurnSummary) {
-	a.discTurnFilterBarState(d, discFilterBarState(d, a.disc.filter[d.key], turns))
-}
-
 func (a *app) discTurnFilterBarState(d *discDetail, st discFilterBarKey) {
 	if !st.show {
 		return
@@ -1366,11 +1361,7 @@ func (a *app) discTurnFilterBarState(d *discDetail, st discFilterBarKey) {
 	})
 }
 
-// discTurnDividerRow 渲染无框极简 1px 回合分隔线（含 #N、时间、飞书来源、关键星标与紧凑状态微标）。
-func (a *app) discTurnDividerRow(t discTurnSummary) {
-	a.discTurnDividerRowLive(t, nil)
-}
-
+// discTurnDividerRowLive 渲染无框极简 1px 回合分隔线（含 #N、时间、飞书来源、关键星标与紧凑状态微标）。
 func (a *app) discTurnDividerRowLive(t discTurnSummary, turnIndexOf func(string) int) {
 	th, p := curPalette()
 	m := L()

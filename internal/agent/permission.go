@@ -79,16 +79,6 @@ func WorkerIdleTTL(home string) time.Duration {
 	return DefaultWorkerIdleTTL
 }
 
-// SetWorkerIdleMinutes 持久化群聊空闲 Worker 回收阈值（分钟，<=0 表示关闭）。
-func SetWorkerIdleMinutes(home string, minutes int) error {
-	if minutes < 0 {
-		minutes = 0
-	}
-	s := loadSettings(home)
-	s.WorkerIdleMinutes = &minutes
-	return saveSettings(home, s)
-}
-
 func loadSettings(home string) agentSettings {
 	var s agentSettings
 	if b, err := os.ReadFile(settingsPath(home)); err == nil {

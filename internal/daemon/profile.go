@@ -167,14 +167,6 @@ func (d *Daemon) profileAvatar(ctx context.Context, raw json.RawMessage) (any, e
 	return map[string]any{"sha": p.SHA, "data": b}, nil
 }
 
-// pruneAvatars 在启动时清掉上次留下的、没人在用的个人头像与角色头像。
-func (d *Daemon) pruneAvatars() {
-	d.avatarMu.Lock()
-	defer d.avatarMu.Unlock()
-	d.pruneAvatarsLocked()
-	d.pruneRoleAvatarsLocked()
-}
-
 // pruneAvatarsLocked 仅保留本机当前在用的个人头像，回收已替换掉的旧头像文件。调用方持有 avatarMu。
 func (d *Daemon) pruneAvatarsLocked() {
 	keep := map[string]bool{}

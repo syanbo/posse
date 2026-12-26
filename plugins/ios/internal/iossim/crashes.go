@@ -320,11 +320,6 @@ func ReadCrashReport(filePath string, opts CrashReadOptions) (*CrashReport, erro
 	return parseCrashBytes(raw, filePath, info.Size(), info.ModTime(), isRetired, dirUDID, opts)
 }
 
-// ParseCrashBytes 解析内存中的 .ips 或 .crash 字节流。
-func ParseCrashBytes(raw []byte, name string, opts CrashReadOptions) (*CrashReport, error) {
-	return parseCrashBytes(raw, name, int64(len(raw)), time.Time{}, false, "", opts)
-}
-
 func parseCrashBytes(raw []byte, filePath string, size int64, modTime time.Time, isRetired bool, dirUDID string, opts CrashReadOptions) (*CrashReport, error) {
 	if opts.MaxFrames == 0 {
 		opts.MaxFrames = defaultCrashMaxFrames

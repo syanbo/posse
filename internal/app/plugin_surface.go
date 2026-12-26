@@ -231,7 +231,6 @@ type pluginSurfaceSession struct {
 	foldPeekSig       *ui.Signal[bool]
 	foldHoverBtnSig   *ui.Signal[string]
 	foldSliderDragSig *ui.Signal[bool]
-	foldPinnedSig     *ui.Signal[bool]
 	foldPillHovered   bool
 	foldSliderHovered bool
 	foldHoverTimer    *time.Timer
@@ -672,13 +671,6 @@ func (s *pluginSurfaceSession) ensureFoldPeekSig() *ui.Signal[bool] {
 		s.foldPeekSig = ui.NewSignal(false)
 	}
 	return s.foldPeekSig
-}
-
-func (s *pluginSurfaceSession) ensureFoldPinnedSig() *ui.Signal[bool] {
-	if s.foldPinnedSig == nil {
-		s.foldPinnedSig = ui.NewSignal(false)
-	}
-	return s.foldPinnedSig
 }
 
 func (s *pluginSurfaceSession) ensureFoldHoverBtnSig() *ui.Signal[string] {
@@ -1341,12 +1333,6 @@ func (a *app) invalidateDetachedPluginWindows() {
 			slot.win.Invalidate()
 		}
 	}
-}
-
-func (a *app) invalidatePluginDeviceWindows() {
-	owner := a.windowOwner()
-	owner.markDirty()
-	owner.invalidateDetachedPluginWindows()
 }
 
 func (a *app) findPluginSurfaceBySessionID(sessionID string) *pluginSurfaceSession {
@@ -2045,9 +2031,6 @@ func (a *app) connectPluginSurface(ctx context.Context, sess *pluginSurfaceSessi
 			}
 			if sess.foldPeekSig != nil {
 				sess.foldPeekSig.Set(false)
-			}
-			if sess.foldPinnedSig != nil {
-				sess.foldPinnedSig.Set(false)
 			}
 			sess.setFoldVisualAngle(sess.foldAngle, "jump")
 			if sess.foldSideSig != nil {
@@ -3630,10 +3613,6 @@ func surfaceFittedRect(box ui.Rect, size image.Point, foldable bool) (ox, oy, fw
 	ox = (box.W - fw) / 2
 	oy = (box.H - fh) / 2
 	return ox, oy, fw, fh, scale
-}
-
-func surfacePixel(box ui.Rect, size image.Point, x, y float32) (image.Point, bool) {
-	return surfacePixelFor(box, size, x, y, false)
 }
 
 func surfacePixelFor(box ui.Rect, size image.Point, x, y float32, foldable bool) (image.Point, bool) {

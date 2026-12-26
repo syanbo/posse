@@ -104,23 +104,3 @@ func cmpOr(a, b string) string {
 	}
 	return b
 }
-
-// SafeName 去掉路径分隔、控制字符和 ..，防止附件文件名逃逸目录。
-func SafeName(name string) string {
-	name = strings.Map(func(r rune) rune {
-		if r == '/' || r == '\\' || r == ':' || r < 0x20 || r == 0x7f {
-			return '_'
-		}
-		return r
-	}, strings.TrimSpace(name))
-	if name == "" || name == "." || name == ".." {
-		return "_"
-	}
-	if strings.HasPrefix(name, ".") {
-		name = "_" + name[1:]
-	}
-	if len(name) > 200 {
-		name = name[:200]
-	}
-	return name
-}

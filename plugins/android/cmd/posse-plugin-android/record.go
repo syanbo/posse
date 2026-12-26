@@ -257,7 +257,6 @@ func (s *androidPluginServer) initRecordings() {
 	type dirItem struct {
 		path    string
 		modTime time.Time
-		active  bool
 	}
 	var finished []dirItem
 	for _, ent := range entries {

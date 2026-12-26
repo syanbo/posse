@@ -13732,32 +13732,6 @@
   "@discConfigEffortAuto": {
     "description": "Thinking effort picker option for default effort."
   },
-  "discTaskBarRunning": "{name} is working",
-  "@discTaskBarRunning": {
-    "description": "Task bar status label while a bot member is running.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "discTaskBarWaiting": "Waiting for answer",
-  "@discTaskBarWaiting": {
-    "description": "Task bar status label when a question awaits user answer."
-  },
-  "discTaskBarApproval": "Approval needed ({count})",
-  "@discTaskBarApproval": {
-    "description": "Task bar status label when tool approvals are pending.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "discTaskBarConflict": "Workspace conflict",
-  "@discTaskBarConflict": {
-    "description": "Task bar status label when an execution is held for workspace conflict."
-  },
   "discTaskBarQueued": "{count} queued",
   "@discTaskBarQueued": {
     "description": "Task bar badge for queued executions.",
@@ -13766,10 +13740,6 @@
         "type": "int"
       }
     }
-  },
-  "discTaskBarJump": "Jump",
-  "@discTaskBarJump": {
-    "description": "Button in task bar to jump to the active or pending message."
   },
   "discQueueHeader": "Queue ({count})",
   "@discQueueHeader": {

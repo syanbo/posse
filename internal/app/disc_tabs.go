@@ -95,22 +95,6 @@ func (a *app) discLiveWorkers(d *discDetail) []discSubTab {
 	return out
 }
 
-// isBotManagedDisc 判断该会话是否归属机器人管理（机器人 1:1 直聊或单机器人飞书群分身），
-// 用于决定是否默认在顶栏自动挂出存活的 Agent 终端 Tab（旧多人群聊保持原样不挤占顶栏）。
-func isBotManagedDisc(d *discDetail) bool {
-	if d == nil {
-		return false
-	}
-	if d.info.BotID != "" {
-		return true
-	}
-	if d.info.Lark {
-		ms := activeMembers(d)
-		return len(ms) == 1 && ms[0].BotID != ""
-	}
-	return false
-}
-
 // syncDiscLiveWorkerTabs 清理历史遗留在 st.tabs 里的终端标签（机器人会话的原始终端已改为顶栏切换按钮，不再默认并排挂 Tab），
 // 并释放不再被任何房间展示的内嵌终端视图。
 func (a *app) syncDiscLiveWorkerTabs(d *discDetail, st *discTabState) {

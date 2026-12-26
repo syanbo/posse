@@ -57,10 +57,6 @@ func (d *discDraftContent) clearRecipients() {
 	d.targets, d.mention, d.autoTarget = nil, "", ""
 }
 
-func (d *discDraftContent) setMention(fp string) {
-	d.mention, d.targets, d.autoTarget = fp, nil, ""
-}
-
 type multiAnswerDraft struct {
 	selected []bool
 	note     string

@@ -723,12 +723,6 @@ done:
 	return out.behavior
 }
 
-// parsePermPayloadWithRoots 从 Claude PermissionRequest 或 Antigravity PreToolUse 负载中提取工具名、摘要与本会话同类规则键。
-func parsePermPayloadWithRoots(agentName string, payload json.RawMessage, roots agent.ScratchRoots) (tool, summary string, ruleKeys []string, ruleLabel string) {
-	tool, summary, _, _, ruleKeys, ruleLabel, _ = parsePermPayloadDetailed(agentName, payload, "", roots)
-	return
-}
-
 func parsePermPayloadDetailed(agentName string, payload json.RawMessage, workspace string, roots agent.ScratchRoots) (tool, summary, fullCmd string, blockedSegs []string, ruleKeys []string, ruleLabel string, args map[string]any) {
 	if len(payload) == 0 {
 		return "", "", "", nil, nil, "", nil

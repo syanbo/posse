@@ -58,26 +58,12 @@ func init() {
 
 func (a *app) commitFor(g *gitState) *targetCommitOperation     { return commitWriteSpec.findFor(a, g) }
 func (a *app) holdCommit(s *targetCommitOperation, g *gitState) { commitWriteSpec.hold(a, s, g) }
-func (a *app) releaseCommit(s *targetCommitOperation)           { commitWriteSpec.release(a, s) }
-func (a *app) reserveCommit(retained int) bool                  { return commitWriteSpec.reserve(a, retained) }
 func (a *app) commitWritable(v *filesView, g *gitState) bool {
 	return commitWriteSpec.writable(a, v, g)
 }
-func (a *app) commitRejected(s *targetCommitOperation) { commitWriteSpec.reject(a, s) }
-func (a *app) queryCommit(m locales.Messages, s *targetCommitOperation) {
-	commitWriteSpec.query(a, m, s)
-}
-func (a *app) cancelCommit(m locales.Messages, s *targetCommitOperation) {
-	commitWriteSpec.cancel(a, m, s)
-}
-func (a *app) commitOperationState(s *targetCommitOperation) { commitWriteSpec.operationState(a, s) }
-func (a *app) commitConsole(project string) []gitOpRecord    { return commitWriteSpec.console(a, project) }
+func (a *app) commitConsole(project string) []gitOpRecord { return commitWriteSpec.console(a, project) }
 func (a *app) commitConsoleRow(s *targetCommitOperation, day string) {
 	commitWriteSpec.consoleRow(a, s, day, nil)
-}
-
-func (a *app) commitInputsCurrent(target gitOperationTarget, p rpc.GitCommitParams) bool {
-	return commitWriteSpec.inputsCurrent(a, target, p)
 }
 
 func commitInputsMatch(g *gitState, p rpc.GitCommitParams) bool {
@@ -100,12 +86,4 @@ func (a *app) startTargetCommit(m locales.Messages, target gitOperationTarget, w
 
 func (a *app) commitAfterQueue(m locales.Messages, target gitOperationTarget, what string, p rpc.GitCommitParams, check func() bool, completed func(rpc.GitCommitResult)) {
 	commitWriteSpec.afterQueue(a, m, target, what, p, check, completed)
-}
-
-func (a *app) executeCommit(m locales.Messages, target gitOperationTarget, what string, p rpc.GitCommitParams, completed func(rpc.GitCommitResult)) {
-	commitWriteSpec.execute(a, m, target, what, p, completed)
-}
-
-func (a *app) finishCommit(s *targetCommitOperation, out rpc.GitCommitResult, r appRequest, m locales.Messages) {
-	commitWriteSpec.finish(a, s, out, r, m)
 }

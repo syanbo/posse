@@ -175,7 +175,6 @@ type mdLiveFoldDraw struct {
 type mdLiveCardDraw struct {
 	first, last int
 	topGap      float32
-	alert       mdLiveAlert
 	isCode      bool
 	isTable     bool
 	isFront     bool

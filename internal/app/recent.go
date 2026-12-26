@@ -128,11 +128,6 @@ func (a *app) projectRecentTarget(w *workspace) recentTarget {
 	return recentTarget{key: w.ProjectID, dirs: a.projectDirs(w)}
 }
 
-// pollRecent 在主线程调用：换了项目就重新查，到点了在后台刷新。
-func (a *app) pollRecent(w *workspace) {
-	a.pollRecentTarget(a.projectRecentTarget(w))
-}
-
 func (a *app) pollRecentTarget(target recentTarget) {
 	r := &a.recent
 	key := target.key
@@ -412,11 +407,6 @@ func topDirs(dirs []string) []string {
 		out = append(out, d)
 	}
 	return out
-}
-
-// recentAgentMenu 是项目历史搜索框右侧的按 agent 筛选漏斗，样式与全局历史页一致。
-func (a *app) recentAgentMenu(w *workspace) {
-	a.recentFilterMenu(a.projectRecentTarget(w), false, "", nil)
 }
 
 func (a *app) recentFilterMenu(target recentTarget, scopeFiltered bool, scopeTip string, extraMenu func(menu *popMenu)) {

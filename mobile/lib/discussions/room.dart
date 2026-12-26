@@ -262,12 +262,6 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
-  Future<void> editProfile() async {
-    if (!await openProfile(context, widget.api) || !mounted) return;
-    await loadProfile();
-    await state.poll();
-  }
-
   void changed() {
     pruneAnsweredMultiDrafts();
     syncClock();

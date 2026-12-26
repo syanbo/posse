@@ -386,12 +386,6 @@ abstract class AppLocalizations {
   /// **'Choose from Files'**
   String get chatPickFromFiles;
 
-  /// Terminal: item in the send-file sheet that opens the photo library.
-  ///
-  /// In en, this message translates to:
-  /// **'Choose a Photo or Video'**
-  String get chatPickFromLibrary;
-
   /// Chat: item in the attach sheet that opens the photo library with multiple selection.
   ///
   /// In en, this message translates to:
@@ -6344,18 +6338,6 @@ abstract class AppLocalizations {
   /// **'From {project}'**
   String homeLinkedFromProject(String project);
 
-  /// Home bots card: collapsed drawer row showing how many standby bots are folded.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 other bot} other{{count} other bots}}'**
-  String botsOtherDrawer(int count);
-
-  /// Home bots drawer: compact session count on a standby bot card.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 chat} other{{count} chats}}'**
-  String botsChatCount(int count);
-
   /// Action to create a new parallel chat session under a bot.
   ///
   /// In en, this message translates to:
@@ -6463,12 +6445,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Pixels'**
   String get avatarPackPixels;
-
-  /// Discussion permission card: allow similar tool calls for the rest of this session.
-  ///
-  /// In en, this message translates to:
-  /// **'Allow session'**
-  String get discPermAllowSession;
 
   /// Discussion permission card: allow a specific permission rule for the rest of this session.
   ///
@@ -6751,12 +6727,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count} queued'**
   String discQueueManage(int count);
-
-  /// Compact label for files changed in an execution.
-  ///
-  /// In en, this message translates to:
-  /// **'{count} files changed'**
-  String discDeliverableFiles(int count);
 
   /// Badge for a passing test command in execution deliverables.
   ///

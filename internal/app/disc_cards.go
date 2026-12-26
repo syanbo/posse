@@ -825,15 +825,6 @@ func (a *app) updateBotChatConfig(discKey string, patch map[string]any) {
 
 // --- 目标 3：可发现消息操作入口（固定高度零布局抖动，兼容文本选区与右键菜单）---
 
-func (a *app) discMessageMoreButton(rowEl ui.Element, d *discDetail, msg discMessage, archived bool) {
-	m := L()
-	btn := iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall).Key("msg-more-" + msg.ID)
-	pressable(btn)
-	menuButton(btn, func(pm *popMenu) {
-		a.populateDiscMessageMenu(pm, rowEl, d, msg, archived)
-	})
-}
-
 func (a *app) populateDiscMessageMenu(pm *popMenu, target ui.Element, d *discDetail, msg discMessage, archived bool) {
 	if d != nil {
 		if cur := d.msg(msg.ID); cur != nil {

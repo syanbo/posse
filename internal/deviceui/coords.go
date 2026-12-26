@@ -62,16 +62,6 @@ func (s *SnapshotStore) Save(obs *Observation, generation uint64) string {
 	return id
 }
 
-func (s *SnapshotStore) Clear() {
-	s.mu.Lock()
-	s.snapshotID = ""
-	s.generation = 0
-	s.physicalSize = image.Point{}
-	s.refs = nil
-	s.last = nil
-	s.mu.Unlock()
-}
-
 func (s *SnapshotStore) Last(expectedGen uint64) *Observation {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

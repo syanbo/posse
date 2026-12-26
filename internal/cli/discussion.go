@@ -707,25 +707,6 @@ func discExecCmd(method, verb string) func(e *env, args []string) error {
 
 // --- 局域网协作
 
-type discPerson struct {
-	FP, Name, State, Role string
-	Host, Online          bool
-	Generation            int64
-}
-
-type discRequest struct {
-	ID, FP, Name, Addr, State, Role string
-	CreatedAt                       time.Time
-}
-
-type discCollab struct {
-	Self, SelfName, HostName, State, Error, ListenError string
-	Host, Shared, Listening, Connected                  bool
-	People                                              []discPerson
-	Requests                                            []discRequest
-	Outbox, Rejected                                    int
-}
-
 func cmdDiscussionRetry(e *env, args []string) error {
 	fs := flag.NewFlagSet("discussion retry", flag.ContinueOnError)
 	pos, err := parse(fs, args)

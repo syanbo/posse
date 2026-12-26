@@ -632,19 +632,6 @@ func (a *app) workspaceLabel(m locales.Messages, w workspace) string {
 	return proj + " / " + w.Name
 }
 
-func roleSelectDot(selected bool) {
-	c := ui.Current()
-	p := colors(currentTheme(c))
-	szDot := iconSize
-	if selected {
-		ui.Box().Style(s.Width(szDot), s.Height(szDot), s.Radius(full(szDot)), s.Background(s.Palette.Accent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-			ui.Icon(iconCheck).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.AccentText))
-		})
-		return
-	}
-	ui.Box().Style(s.Width(szDot), s.Height(szDot), s.Radius(full(szDot)), s.Background(s.Transparent), s.BorderWidth(hairline), s.BorderColor(p.line), s.NoShrink(true))
-}
-
 func roleMenuTail(m locales.Messages, r store.Bot) {
 	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		if r.Agent != "" {

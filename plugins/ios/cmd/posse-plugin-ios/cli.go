@@ -3273,24 +3273,6 @@ func parseDeviceAndPosArgs(args []string, legacyMinWithUDID int) (udid string, p
 	return udid, pos
 }
 
-func parseScreenshotArgs(args []string) (udid, outPath string) {
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-u", "--udid":
-			if i+1 < len(args) {
-				i++
-				udid = args[i]
-			}
-		case "-o", "--out":
-			if i+1 < len(args) {
-				i++
-				outPath = args[i]
-			}
-		}
-	}
-	return udid, outPath
-}
-
 func parseSettleArg(args []string, i *int) (time.Duration, bool, error) {
 	sp, ok, err := parseSettleSpec(args, i)
 	return sp.Duration, ok, err

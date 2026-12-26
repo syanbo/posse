@@ -61,14 +61,13 @@ type vtDecoderAPI struct {
 	poolPush func() unsafe.Pointer
 	poolPop  func(unsafe.Pointer)
 
-	cfRelease   func(uintptr)
-	cfRetain    func(uintptr) uintptr
-	cfDictGet   func(uintptr, uintptr) uintptr
-	cfDictSet   func(uintptr, uintptr, uintptr)
-	cfArrayGet  func(uintptr, uintptr) uintptr
-	cfArrayCnt  func(uintptr) uintptr
-	cfTrue      uintptr
-	cfEmptyDict uintptr
+	cfRelease  func(uintptr)
+	cfRetain   func(uintptr) uintptr
+	cfDictGet  func(uintptr, uintptr) uintptr
+	cfDictSet  func(uintptr, uintptr, uintptr)
+	cfArrayGet func(uintptr, uintptr) uintptr
+	cfArrayCnt func(uintptr) uintptr
+	cfTrue     uintptr
 
 	cvWidth       func(uintptr) uintptr
 	cvHeight      func(uintptr) uintptr

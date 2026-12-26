@@ -196,9 +196,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatPickFromFiles => '从「文件」选择';
 
   @override
-  String get chatPickFromLibrary => '从相册选择照片或视频';
-
-  @override
   String get chatPickFromLibraryMulti => '从相册选择照片或视频';
 
   @override
@@ -3535,16 +3532,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String botsOtherDrawer(int count) {
-    return '其他 $count 个机器人';
-  }
-
-  @override
-  String botsChatCount(int count) {
-    return '$count 条会话';
-  }
-
-  @override
   String get botsNewParallelChat => '新建并行会话';
 
   @override
@@ -3599,9 +3586,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get avatarPackPixels => '像素';
-
-  @override
-  String get discPermAllowSession => '本会话允许';
 
   @override
   String discPermAllowSessionRule(String rule) {
@@ -3768,11 +3752,6 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String discQueueManage(int count) {
     return '$count 排队';
-  }
-
-  @override
-  String discDeliverableFiles(int count) {
-    return '本轮改动 $count 文件';
   }
 
   @override

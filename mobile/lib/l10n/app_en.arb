@@ -260,10 +260,6 @@
   "@chatPickFromFiles": {
     "description": "Chat and Terminal: item in the attach sheet that opens the system Files app."
   },
-  "chatPickFromLibrary": "Choose a Photo or Video",
-  "@chatPickFromLibrary": {
-    "description": "Terminal: item in the send-file sheet that opens the photo library."
-  },
   "chatPickFromLibraryMulti": "Choose Photos or Videos",
   "@chatPickFromLibraryMulti": {
     "description": "Chat: item in the attach sheet that opens the photo library with multiple selection."
@@ -5018,24 +5014,6 @@
       }
     }
   },
-  "botsOtherDrawer": "{count, plural, =1{1 other bot} other{{count} other bots}}",
-  "@botsOtherDrawer": {
-    "description": "Home bots card: collapsed drawer row showing how many standby bots are folded.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "botsChatCount": "{count, plural, =1{1 chat} other{{count} chats}}",
-  "@botsChatCount": {
-    "description": "Home bots drawer: compact session count on a standby bot card.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "botsNewParallelChat": "New chat",
   "@botsNewParallelChat": {
     "description": "Action to create a new parallel chat session under a bot."
@@ -5112,10 +5090,6 @@
   "avatarPackPixels": "Pixels",
   "@avatarPackPixels": {
     "description": "Name of the Pixels built-in avatar pack."
-  },
-  "discPermAllowSession": "Allow session",
-  "@discPermAllowSession": {
-    "description": "Discussion permission card: allow similar tool calls for the rest of this session."
   },
   "discPermAllowSessionRule": "Allow session: {rule}",
   "@discPermAllowSessionRule": {
@@ -5367,15 +5341,6 @@
   "discQueueManage": "{count} queued",
   "@discQueueManage": {
     "description": "Compact pill showing queued execution count above the composer.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "discDeliverableFiles": "{count} files changed",
-  "@discDeliverableFiles": {
-    "description": "Compact label for files changed in an execution.",
     "placeholders": {
       "count": {
         "type": "int"

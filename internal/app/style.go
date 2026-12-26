@@ -643,14 +643,12 @@ var (
 	white                      = style.Hex("#FFFFFF")
 	black                      = style.Hex("#000000")
 	qrMuted                    = style.Hex("#6B6966")
-	screenSaverClockFg         = style.Hex("#98989D")
 	screenSaverDotOff          = style.Hex("#17171B")
 	screenSaverDotOn           = style.Hex("#D4D4D8")
 	screenSaverDotCore         = style.Hex("#FFFFFF")
 	screenSaverDotGlow         = style.Hex("#FFFFFF1A")
 	screenSaverHintFg          = style.Hex("#71717A")
 	screenSaverPillBg          = style.Hex("#161618")
-	screenSaverPillHoverBg     = style.Hex("#202024")
 	screenSaverPillBorder      = style.Hex("#2A2A2E")
 	screenSaverPillFocusBorder = style.Hex("#45454B")
 	screenSaverSubmitReadyBg   = style.Hex("#D4D4D8")
@@ -2528,11 +2526,6 @@ func segmentedSig(sig *ui.Signal[int], label string, options ...string) ui.Eleme
 // segmentedSigKeepFocus 同 segmentedSig，但点击任意段时不抢走当前输入框焦点（如全局快速检索弹窗）。
 func segmentedSigKeepFocus(sig *ui.Signal[int], label string, options ...string) ui.Element {
 	return segmentedSigCore(sig, nil, label, nil, 12, nil, true, nil, options...)
-}
-
-// segmentedSigIcons 是带前置图标的持久信号版分段选择。
-func segmentedSigIcons(sig *ui.Signal[int], label string, pad float32, leads []func(), options ...string) ui.Element {
-	return segmentedSigCore(sig, nil, label, nil, pad, leads, false, nil, options...)
 }
 
 // segmentedSigDynamic 支持动态文案（如「设置 *」脏标）同时按 reserveLabels 锁定最小段宽，避免脏态变化引起分段宽抖动。

@@ -382,21 +382,6 @@ func (m Member) Allows(fp, host string) bool {
 	return fp != "" && slices.Contains(strings.Split(m.Access, ","), fp)
 }
 
-// NormalizeAccess 把访问设置整理成存的样子：所有人、空（只有拥有者），或者去重、排好序的指纹（去掉拥有者自己）。
-func NormalizeAccess(access, owner string) string {
-	if access == AccessAll || access == "" {
-		return access
-	}
-	var fps []string
-	for _, fp := range strings.Split(access, ",") {
-		if fp = strings.TrimSpace(fp); fp != "" && fp != owner && fp != AccessAll && !slices.Contains(fps, fp) {
-			fps = append(fps, fp)
-		}
-	}
-	slices.Sort(fps)
-	return strings.Join(fps, ",")
-}
-
 // Attachment 是消息附件的快照：文件复制在项目的 .posse/discussions/<讨论>/attachments/ 下，Path 相对项目目录。
 type Attachment struct {
 	ID   string `json:"id"`

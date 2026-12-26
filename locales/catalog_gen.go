@@ -44061,70 +44061,6 @@ func (msgs Messages) DiscConfigEffortAuto() string {
 	return Catalog.Format(msgs.locale, "discConfigEffortAuto", nil)
 }
 
-// DiscTaskBarRunning says "{name} is working"
-// in the language the app shows.
-//
-// Task bar status label while a bot member is running.
-func DiscTaskBarRunning(name string) string {
-	return Catalog.Say("discTaskBarRunning", map[string]any{"name": name})
-}
-
-// DiscTaskBarRunning says "{name} is working"
-// in the language of msgs.
-//
-// Task bar status label while a bot member is running.
-func (msgs Messages) DiscTaskBarRunning(name string) string {
-	return Catalog.Format(msgs.locale, "discTaskBarRunning", map[string]any{"name": name})
-}
-
-// DiscTaskBarWaiting says "Waiting for answer"
-// in the language the app shows.
-//
-// Task bar status label when a question awaits user answer.
-func DiscTaskBarWaiting() string {
-	return Catalog.Say("discTaskBarWaiting", nil)
-}
-
-// DiscTaskBarWaiting says "Waiting for answer"
-// in the language of msgs.
-//
-// Task bar status label when a question awaits user answer.
-func (msgs Messages) DiscTaskBarWaiting() string {
-	return Catalog.Format(msgs.locale, "discTaskBarWaiting", nil)
-}
-
-// DiscTaskBarApproval says "Approval needed ({count})"
-// in the language the app shows.
-//
-// Task bar status label when tool approvals are pending.
-func DiscTaskBarApproval(count int) string {
-	return Catalog.Say("discTaskBarApproval", map[string]any{"count": count})
-}
-
-// DiscTaskBarApproval says "Approval needed ({count})"
-// in the language of msgs.
-//
-// Task bar status label when tool approvals are pending.
-func (msgs Messages) DiscTaskBarApproval(count int) string {
-	return Catalog.Format(msgs.locale, "discTaskBarApproval", map[string]any{"count": count})
-}
-
-// DiscTaskBarConflict says "Workspace conflict"
-// in the language the app shows.
-//
-// Task bar status label when an execution is held for workspace conflict.
-func DiscTaskBarConflict() string {
-	return Catalog.Say("discTaskBarConflict", nil)
-}
-
-// DiscTaskBarConflict says "Workspace conflict"
-// in the language of msgs.
-//
-// Task bar status label when an execution is held for workspace conflict.
-func (msgs Messages) DiscTaskBarConflict() string {
-	return Catalog.Format(msgs.locale, "discTaskBarConflict", nil)
-}
-
 // DiscTaskBarQueued says "{count} queued"
 // in the language the app shows.
 //
@@ -44139,22 +44075,6 @@ func DiscTaskBarQueued(count int) string {
 // Task bar badge for queued executions.
 func (msgs Messages) DiscTaskBarQueued(count int) string {
 	return Catalog.Format(msgs.locale, "discTaskBarQueued", map[string]any{"count": count})
-}
-
-// DiscTaskBarJump says "Jump"
-// in the language the app shows.
-//
-// Button in task bar to jump to the active or pending message.
-func DiscTaskBarJump() string {
-	return Catalog.Say("discTaskBarJump", nil)
-}
-
-// DiscTaskBarJump says "Jump"
-// in the language of msgs.
-//
-// Button in task bar to jump to the active or pending message.
-func (msgs Messages) DiscTaskBarJump() string {
-	return Catalog.Format(msgs.locale, "discTaskBarJump", nil)
 }
 
 // DiscQueueHeader says "Queue ({count})"

@@ -301,11 +301,6 @@ func SelectedDeveloperDir() string {
 	return normalizeDeveloperDir(readXcodeSelectDir())
 }
 
-// ListInstalledXcodes 扫描本机全部已安装 Xcode（含 /Applications/Xcode*.app 与 xcode-select 指向），按版本降序返回。
-func ListInstalledXcodes(activeDeveloperDir string) []XcodeInfo {
-	return listInstalledXcodesWithSelected(activeDeveloperDir, SelectedDeveloperDir())
-}
-
 func listInstalledXcodesWithSelected(activeDeveloperDir, selDir string) []XcodeInfo {
 	actDir := normalizeDeveloperDir(activeDeveloperDir)
 	var cands []xcodeCandidate
