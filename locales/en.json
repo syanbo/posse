@@ -7001,6 +7001,18 @@
   "@settingsFontWeight": {
     "description": "Row label and stepper label: the font weight."
   },
+  "settingsHistoryRecallEnable": "Allow agents to recall recent sessions and read past turns",
+  "@settingsHistoryRecallEnable": {
+    "description": "Switch label of the Session History Recall card in Agent settings."
+  },
+  "settingsHistoryRecallNote": "Personal terminals only. Injects recent directory session summaries on startup and enables posse history read.",
+  "@settingsHistoryRecallNote": {
+    "description": "Note of the Session History Recall card in Agent settings."
+  },
+  "settingsHistoryRecallTitle": "Session History Recall",
+  "@settingsHistoryRecallTitle": {
+    "description": "Title of the Session History Recall card in Agent settings."
+  },
   "settingsIconLarge": "Large",
   "@settingsIconLarge": {
     "description": "Segment of the icon size row."

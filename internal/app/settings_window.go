@@ -473,6 +473,8 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 			kw(en.SettingsAgentsTitle(), zh.SettingsAgentsTitle(), "claude codex antigravity grok agy opencode")},
 		{settingsRouteAgent, "permission", m.SettingsPermissionTitle(), m.SettingsPermissionNote(),
 			kw(en.SettingsPermissionTitle(), zh.SettingsPermissionTitle(), en.SettingsPermissionAsk(), zh.SettingsPermissionAsk(), en.SettingsPermissionSkip(), zh.SettingsPermissionSkip())},
+		{settingsRouteAgent, "history-recall", m.SettingsHistoryRecallTitle(), m.SettingsHistoryRecallNote(),
+			kw(en.SettingsHistoryRecallTitle(), zh.SettingsHistoryRecallTitle(), en.SettingsHistoryRecallEnable(), zh.SettingsHistoryRecallEnable(), "history recall memory read brief")},
 		{settingsRouteAgent, "usage", m.UsageTitle(), "",
 			kw(en.UsageTitle(), zh.UsageTitle(), "plan quota grok codex")},
 		{settingsRouteBuiltinSkills, "builtin-skills", m.BuiltinSkillsCoreTitle(), m.BuiltinSkillsCoreNote(),

@@ -139,11 +139,9 @@ func (d *Daemon) sessionBrief(ctx context.Context, s *session, p hookEventParams
 		roleText = d.roleBrief(s.BotID)
 	}
 	var dirText string
-	if wantSessionBrief(p.Agent, p.Event, p.Payload, s.Command) && s.Dir != "" {
-		if idx, err := d.historyIndex(); err == nil {
-			if text, err := idx.Brief(ctx, s.Dir, agent.SessionOf(p.Payload)); err == nil {
-				dirText = text
-			}
+	if d.historyRecallEnabled() && wantSessionBrief(p.Agent, p.Event, p.Payload, s.Command) && s.Dir != "" {
+		if text, err := d.indexedAntigravityBrief(ctx, resolvePath(s.Dir), agent.SessionOf(p.Payload)); err == nil {
+			dirText = text
 		}
 	}
 	return joinBriefs(roleText, dirText)

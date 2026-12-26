@@ -267,11 +267,12 @@ func (a *app) terminalInteractionGrouped() {
 	})
 }
 
-// --- 6. Agent（各家开关 + 权限模式 + 套餐用量）
+// --- 6. Agent（各家开关 + 权限模式 + 会话历史回溯 + 套餐用量）
 
 func (a *app) settingsAgentPage() {
 	a.agentSettings()
 	a.permissionSettings()
+	a.historyRecallSettings()
 	a.planSettings()
 }
 
@@ -482,6 +483,23 @@ func (a *app) setPermission(mode string) {
 		}
 	}
 	a.permission = mode
+}
+
+func (a *app) historyRecallSettings() {
+	m := L()
+	settingsSection(m.SettingsHistoryRecallTitle(), m.SettingsHistoryRecallNote(), nil, func() {
+		a.settingsSwitchRow("historyRecall", m.SettingsHistoryRecallEnable(), "", a.historyRecall, a.setHistoryRecall)
+	})
+}
+
+func (a *app) setHistoryRecall(on bool) {
+	if a.home != "" {
+		if err := agent.SetHistoryRecall(a.home, on); err != nil {
+			a.err = errtext.Text(err)
+			return
+		}
+	}
+	a.historyRecall = on
 }
 
 // themeSources 是主题卡片的三档，下标即分段的位置；值存进 ui.json 的 theme

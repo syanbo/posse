@@ -37,7 +37,7 @@ func newHostApp(c *client.Client, home string) *app {
 	reserveSavedWebIDs(a.state.Files)
 	if !c.Remote {
 		a.permission, a.disabled, a.agentOrder = agent.PermissionMode(c.Home), agent.Disabled(c.Home), agent.Order(c.Home)
-		a.restoreAll, a.chatDir = agent.RestoreAll(c.Home), agent.ChatDir(c.Home)
+		a.restoreAll, a.historyRecall, a.chatDir = agent.RestoreAll(c.Home), agent.HistoryRecall(c.Home), agent.ChatDir(c.Home)
 	}
 	a.syncInlineImagesAtom()
 	return a

@@ -445,6 +445,16 @@ func (d *Daemon) historyBrief(ctx context.Context, raw json.RawMessage) (any, er
 	if !filepath.IsAbs(p.Cwd) || filepath.Dir(p.Cwd) == p.Cwd {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "history brief requires an absolute project directory")
 	}
+	if !d.historyRecallEnabled() {
+		if info, err := d.resolveRoleCaller(ctx, ""); err != nil {
+			return nil, err
+		} else if info.FromPeerPID {
+			return struct {
+				Brief  string        `json:"brief"`
+				Status historyStatus `json:"status"`
+			}{Brief: "", Status: d.historyStatus(ctx, false)}, nil
+		}
+	}
 	indexing := d.refreshHistory(ctx, false, historyWait)
 	brief, err := d.indexedAntigravityBrief(ctx, p.Cwd, p.Skip)
 	if err != nil {
@@ -580,8 +590,15 @@ type historyReadResult struct {
 	history.ReadResult
 }
 
-// authorizePersonalHistoryRead 仅放行本机顶层个人终端与本机管理端，拒绝所有任务/讨论/飞书/定时/角色 worker。
+func (d *Daemon) historyRecallEnabled() bool {
+	return agent.HistoryRecall(d.cfg.Home)
+}
+
+// authorizePersonalHistoryRead 要求设置页已开启历史回溯，且仅放行本机顶层个人终端与本机管理端，拒绝所有任务/讨论/飞书/定时/角色 worker。
 func (d *Daemon) authorizePersonalHistoryRead(ctx context.Context) error {
+	if !d.historyRecallEnabled() {
+		return rpc.Errorf(rpc.CodePermissionDenied, "session history recall is disabled; enable it in Settings > Agent")
+	}
 	info, err := d.resolveRoleCaller(ctx, "")
 	if err != nil {
 		return err

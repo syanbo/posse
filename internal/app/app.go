@@ -283,32 +283,33 @@ type app struct {
 	// frameSeq 每帧 build 递增，用于识别本帧未渲染的视频并自动暂停。
 	frameSeq uint64
 	// carryFind 是被常驻进程断开、等着重新接入的终端的查找栏，键是终端 ID
-	carryFind    map[string]termFind
-	fontSize     float32
-	editorSize   float32
-	termFamily   string // 终端字体，空是默认
-	editorFamily string // 编辑器字体，空是默认
-	settingsTab  string // 设置页左边选中的分类，空是第一个
-	settings     settingsWindowState
-	rolesWin     rolesWindowState
-	profile      profileState
-	lark         larkUIState
-	avatars      map[string]avatarEntry // 头像图片，键是摘要
-	roleAvatars  map[string]avatarEntry // 全局角色自定义头像缓存，键是摘要（仅由 windowOwner 持有）
-	locale       string                 // 设置页选的界面语言（mygo.App.ChosenLocale），空是跟随系统
-	termPick     fontPick
-	editorPick   fontPick
-	editorDemo   *editor.State // 设置页编辑器预览的只读编辑器，第一次打开时建
-	permission   string        // agent 的权限档位，存在 $POSSE_HOME/agents.json
-	disabled     []string      // 设置里关掉的 agent，也在 agents.json
-	agentOrder   []string      // 设置里拖动排序后的 agent 顺序，也在 agents.json
-	restoreAll   bool          // 常驻进程启动时恢复全部终端，也在 agents.json
-	chatDir      string        // 聊天磁贴的目录，也在 agents.json（chat.go）
-	chatAdding   *appRequest   // 正在登记聊天项目的固定请求，旧结果不清掉后来的请求。
-	chatPicker   *chatLaunchPicker
-	home         string          // $POSSE_HOME，ui.json 所在目录；为空时不保存
-	state        uiState         // 写进 ui.json 的界面状态
-	webHist      webHistoryStore // 网页与本地 HTML 访问历史（$POSSE_HOME/web-history.json）
+	carryFind     map[string]termFind
+	fontSize      float32
+	editorSize    float32
+	termFamily    string // 终端字体，空是默认
+	editorFamily  string // 编辑器字体，空是默认
+	settingsTab   string // 设置页左边选中的分类，空是第一个
+	settings      settingsWindowState
+	rolesWin      rolesWindowState
+	profile       profileState
+	lark          larkUIState
+	avatars       map[string]avatarEntry // 头像图片，键是摘要
+	roleAvatars   map[string]avatarEntry // 全局角色自定义头像缓存，键是摘要（仅由 windowOwner 持有）
+	locale        string                 // 设置页选的界面语言（mygo.App.ChosenLocale），空是跟随系统
+	termPick      fontPick
+	editorPick    fontPick
+	editorDemo    *editor.State // 设置页编辑器预览的只读编辑器，第一次打开时建
+	permission    string        // agent 的权限档位，存在 $POSSE_HOME/agents.json
+	disabled      []string      // 设置里关掉的 agent，也在 agents.json
+	agentOrder    []string      // 设置里拖动排序后的 agent 顺序，也在 agents.json
+	restoreAll    bool          // 常驻进程启动时恢复全部终端，也在 agents.json
+	historyRecall bool          // 允许个人终端回溯近期会话与调用 history read，也在 agents.json（默认关闭）
+	chatDir       string        // 聊天磁贴的目录，也在 agents.json（chat.go）
+	chatAdding    *appRequest   // 正在登记聊天项目的固定请求，旧结果不清掉后来的请求。
+	chatPicker    *chatLaunchPicker
+	home          string          // $POSSE_HOME，ui.json 所在目录；为空时不保存
+	state         uiState         // 写进 ui.json 的界面状态
+	webHist       webHistoryStore // 网页与本地 HTML 访问历史（$POSSE_HOME/web-history.json）
 
 	// 定时任务
 	sched  schedulesView

@@ -85,6 +85,8 @@ Bot 1:1 chats:
 `,
 	"history": `# Posse Session History Recall Guide
 
+Requires enabling "Session History Recall" in Settings > Agent (disabled by default).
+
 Recall past commands, decisions, and debugging context across agents without loading full transcripts:
   posse history brief [--cwd DIR]
   posse history list [--agent A] [--cwd DIR | --here] [--limit N]

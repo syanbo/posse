@@ -21537,6 +21537,54 @@ func (msgs Messages) SettingsFontWeight() string {
 	return Catalog.Format(msgs.locale, "settingsFontWeight", nil)
 }
 
+// SettingsHistoryRecallEnable says "Allow agents to recall recent sessions and read past turns"
+// in the language the app shows.
+//
+// Switch label of the Session History Recall card in Agent settings.
+func SettingsHistoryRecallEnable() string {
+	return Catalog.Say("settingsHistoryRecallEnable", nil)
+}
+
+// SettingsHistoryRecallEnable says "Allow agents to recall recent sessions and read past turns"
+// in the language of msgs.
+//
+// Switch label of the Session History Recall card in Agent settings.
+func (msgs Messages) SettingsHistoryRecallEnable() string {
+	return Catalog.Format(msgs.locale, "settingsHistoryRecallEnable", nil)
+}
+
+// SettingsHistoryRecallNote says "Personal terminals only. Injects recent directory session summaries on startup and enables posse history read."
+// in the language the app shows.
+//
+// Note of the Session History Recall card in Agent settings.
+func SettingsHistoryRecallNote() string {
+	return Catalog.Say("settingsHistoryRecallNote", nil)
+}
+
+// SettingsHistoryRecallNote says "Personal terminals only. Injects recent directory session summaries on startup and enables posse history read."
+// in the language of msgs.
+//
+// Note of the Session History Recall card in Agent settings.
+func (msgs Messages) SettingsHistoryRecallNote() string {
+	return Catalog.Format(msgs.locale, "settingsHistoryRecallNote", nil)
+}
+
+// SettingsHistoryRecallTitle says "Session History Recall"
+// in the language the app shows.
+//
+// Title of the Session History Recall card in Agent settings.
+func SettingsHistoryRecallTitle() string {
+	return Catalog.Say("settingsHistoryRecallTitle", nil)
+}
+
+// SettingsHistoryRecallTitle says "Session History Recall"
+// in the language of msgs.
+//
+// Title of the Session History Recall card in Agent settings.
+func (msgs Messages) SettingsHistoryRecallTitle() string {
+	return Catalog.Format(msgs.locale, "settingsHistoryRecallTitle", nil)
+}
+
 // SettingsIconLarge says "Large"
 // in the language the app shows.
 //

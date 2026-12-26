@@ -61,6 +61,8 @@ type agentSettings struct {
 	WorkerIdleMinutes *int `json:"workerIdleMinutes,omitempty"`
 	// InlineImages 控制终端内联图片（Kitty 图形协议）与 agy 图形注入；nil 表示默认开启，确保旧配置升级后不静默关闭。
 	InlineImages *bool `json:"inlineImages,omitempty"`
+	// HistoryRecall 控制跨会话历史回溯（SessionStart 目录简报注入与个人终端 history.read 回读）；默认 false 关闭。
+	HistoryRecall bool `json:"historyRecall,omitempty"`
 }
 
 // DefaultWorkerIdleTTL 是群聊空闲 Worker 的默认回收阈值（30 分钟）。
@@ -202,6 +204,21 @@ func RestoreAll(home string) bool { return loadSettings(home).RestoreAll }
 func SetRestoreAll(home string, on bool) error {
 	s := loadSettings(home)
 	s.RestoreAll = on
+	return saveSettings(home, s)
+}
+
+// HistoryRecall 报告是否开启跨会话历史回溯；未配置时默认关闭。
+func HistoryRecall(home string) bool {
+	if home == "" {
+		return false
+	}
+	return loadSettings(home).HistoryRecall
+}
+
+// SetHistoryRecall 持久化跨会话历史回溯开关到 $POSSE_HOME/agents.json。
+func SetHistoryRecall(home string, on bool) error {
+	s := loadSettings(home)
+	s.HistoryRecall = on
 	return saveSettings(home, s)
 }
 
