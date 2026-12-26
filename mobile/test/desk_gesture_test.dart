@@ -706,41 +706,206 @@ void main() {
     }
   });
 
-  test('trackpad: zoomAtCursor anchors pinch at cursor even in letterbox area', () {
-    final events = <DeskEvent>[];
-    // 200x400 容器配 2:1 画面，fit 在 y=[150, 250]，y=20 处于顶部黑边区域。
-    final g = DeskGestures(
-      width: 200,
-      height: 400,
-      aspect: 2,
-      onEvent: events.add,
-      zoomAtCursor: true,
-    )..trackpad = true;
-    g.cursor = const DeskPoint(0.25, 0.3);
-    final anchorBefore = g.cursorView;
+  test(
+    'trackpad: zoomAtCursor anchors pinch at cursor even in letterbox area',
+    () {
+      final events = <DeskEvent>[];
+      // 200x400 容器配 2:1 画面，fit 在 y=[150, 250]，y=20 处于顶部黑边区域。
+      final g = DeskGestures(
+        width: 200,
+        height: 400,
+        aspect: 2,
+        onEvent: events.add,
+        zoomAtCursor: true,
+      )..trackpad = true;
+      g.cursor = const DeskPoint(0.25, 0.3);
+      final anchorBefore = g.cursorView;
 
-    // 模拟下半屏独立触控板在局部顶部 (y=20) 双指捏合放大并伴随中点漂移。
-    g.down(1, 40, 20, Duration.zero);
-    g.down(2, 80, 20, Duration.zero);
-    g.move(1, 20, 30, const Duration(milliseconds: 20));
-    g.move(2, 120, 30, const Duration(milliseconds: 30));
-    g.up(1, 20, 30, const Duration(milliseconds: 50));
-    g.up(2, 120, 30, const Duration(milliseconds: 50));
+      // 模拟下半屏独立触控板在局部顶部 (y=20) 双指捏合放大并伴随中点漂移。
+      g.down(1, 40, 20, Duration.zero);
+      g.down(2, 80, 20, Duration.zero);
+      g.move(1, 20, 30, const Duration(milliseconds: 20));
+      g.move(2, 120, 30, const Duration(milliseconds: 30));
+      g.up(1, 20, 30, const Duration(milliseconds: 50));
+      g.up(2, 120, 30, const Duration(milliseconds: 50));
 
-    expect(g.viewport.zoom, closeTo(2.5, 1e-9));
-    expect(events, isEmpty);
-    // 远端指针在视图中的落点保持在捏合前的锚点位置（不随触控板手指中点偏移）。
-    expect(g.cursorView.dx, closeTo(anchorBefore.dx, 1e-6));
-    expect(g.cursorView.dy, closeTo(anchorBefore.dy, 1e-6));
-    final under = mapDesktop(
-      x: anchorBefore.dx,
-      y: anchorBefore.dy,
-      fit: g.fit,
-      viewport: g.viewport,
-    )!;
-    expect(under.x, closeTo(0.25, 1e-6));
-    expect(under.y, closeTo(0.3, 1e-6));
+      expect(g.viewport.zoom, closeTo(2.5, 1e-9));
+      expect(events, isEmpty);
+      // 远端指针在视图中的落点保持在捏合前的锚点位置（不随触控板手指中点偏移）。
+      expect(g.cursorView.dx, closeTo(anchorBefore.dx, 1e-6));
+      expect(g.cursorView.dy, closeTo(anchorBefore.dy, 1e-6));
+      final under = mapDesktop(
+        x: anchorBefore.dx,
+        y: anchorBefore.dy,
+        fit: g.fit,
+        viewport: g.viewport,
+      )!;
+      expect(under.x, closeTo(0.25, 1e-6));
+      expect(under.y, closeTo(0.3, 1e-6));
+    },
+  );
+
+  test('trackpad: zero or sub-frame dt does not spike pointer gain', () {
+    expect(deskPointerGain(3, Duration.zero), 1.0);
+    expect(deskPointerGain(3, const Duration(microseconds: -10)), 1.0);
+
+    final g = _gestures()..gestures.trackpad = true;
+    g.down(1, 100, 100, Duration.zero);
+    // 先慢速对准目标
+    g.move(1, 120, 100, const Duration(milliseconds: 400));
+    final aimedX = g.gestures.cursor.x;
+    expect(aimedX, closeTo(0.55, 1e-9));
+    // 紧接着同帧批处理（dt = 0 与 dt = 0.2ms）的 3px 抖动，不能触发 2.5 倍跳变
+    g.move(1, 123, 100, const Duration(milliseconds: 400));
+    expect(g.gestures.cursor.x - aimedX, closeTo(3 / 400, 1e-9));
+    g.move(1, 126, 100, const Duration(milliseconds: 400, microseconds: 200));
+    // 6ms 下限 + EMA 平滑后增益接近 1x（远低于旧版 2.5x = 7.5/400）
+    expect(g.gestures.cursor.x - aimedX, lessThan(8.5 / 400));
   });
+
+  test(
+    'trackpad: lift-off drift after settling rolls cursor back to aimed target',
+    () {
+      final g = _gestures()..gestures.trackpad = true;
+      g.down(1, 100, 100, Duration.zero);
+      g.move(1, 140, 100, const Duration(milliseconds: 400));
+      final aimed = g.gestures.cursor;
+      expect(aimed.x, closeTo(0.6, 1e-9));
+      expect(aimed.y, closeTo(0.5, 1e-9));
+
+      // 停稳 60ms 后抬手，抬指最后 30ms 电容屏产生 2 帧指腹滚动偏移
+      g.move(1, 142, 103, const Duration(milliseconds: 460));
+      g.move(1, 143, 105, const Duration(milliseconds: 475));
+      expect(g.gestures.cursor.x, isNot(closeTo(aimed.x, 1e-6)));
+
+      g.up(1, 143, 105, const Duration(milliseconds: 490));
+      expect(g.gestures.cursor.x, closeTo(aimed.x, 1e-9));
+      expect(g.gestures.cursor.y, closeTo(aimed.y, 1e-9));
+      final lastPoint = g.events.last as DeskPointEvent;
+      expect(lastPoint.at.x, closeTo(aimed.x, 1e-9));
+      expect(lastPoint.at.y, closeTo(aimed.y, 1e-9));
+
+      // 紧接着轻点应精确落在原对准位置
+      _tap(g, 200, 120, 600);
+      final tap = g.events.last as DeskTapEvent;
+      expect(tap.at.x, closeTo(aimed.x, 1e-9));
+      expect(tap.at.y, closeTo(aimed.y, 1e-9));
+    },
+  );
+
+  test('trackpad: sideways peel-off at end of fast swipe rolls back only the peel-off', () {
+    final g = _gestures()..gestures.trackpad = true;
+    g.down(1, 50, 100, Duration.zero);
+    g.move(1, 90, 100, const Duration(milliseconds: 20));
+    g.move(1, 130, 100, const Duration(milliseconds: 40));
+    final afterSwipe = g.gestures.cursor;
+    // 抬手前最后一帧横向剥离抖动 4px（方向与主滑移垂直）
+    g.move(1, 130, 104, const Duration(milliseconds: 52));
+    g.up(1, 130, 104, const Duration(milliseconds: 60));
+
+    expect(g.gestures.cursor.x, closeTo(afterSwipe.x, 1e-9));
+    expect(g.gestures.cursor.y, closeTo(afterSwipe.y, 1e-9));
+  });
+
+  test(
+    'trackpad: intentional small nudge followed by clean lift is preserved',
+    () {
+      final g = _gestures()..gestures.trackpad = true;
+      g.down(1, 100, 100, Duration.zero);
+      g.move(1, 140, 100, const Duration(milliseconds: 400));
+      g.move(1, 145, 100, const Duration(milliseconds: 500));
+      final nudged = g.gestures.cursor;
+      // 停稳超过抬指窗口（>45ms）再干净抬手，不回退
+      g.up(1, 145, 100, const Duration(milliseconds: 600));
+      expect(g.gestures.cursor.x, closeTo(nudged.x, 1e-9));
+      expect(g.gestures.cursor.y, closeTo(nudged.y, 1e-9));
+    },
+  );
+
+  test(
+    'trackpad: continuous fast swipe lifted mid-motion is not rolled back',
+    () {
+      final g = _gestures()..gestures.trackpad = true;
+      g.down(1, 40, 100, Duration.zero);
+      g.move(1, 80, 100, const Duration(milliseconds: 20));
+      g.move(1, 120, 100, const Duration(milliseconds: 40));
+      g.move(1, 126, 100, const Duration(milliseconds: 50));
+      final landed = g.gestures.cursor;
+      g.up(1, 126, 100, const Duration(milliseconds: 58));
+      expect(g.gestures.cursor.x, closeTo(landed.x, 1e-9));
+    },
+  );
+
+  test('trackpad: steady slow straight drag with 60Hz coalesced frame is not rolled back', () {
+    final g = _gestures()..gestures.trackpad = true;
+    g.down(1, 100, 100, Duration.zero);
+    // 模拟 60Hz 均匀慢拖（每帧 3.33px ≈ 208 px/s），末帧合并掉一帧（33ms / 6.67px）
+    var x = 100.0;
+    for (var i = 1; i <= 14; i++) {
+      x += 3.33;
+      g.move(1, x, 100, Duration(milliseconds: i * 16));
+    }
+    x += 6.67;
+    g.move(1, x, 100, const Duration(milliseconds: 14 * 16 + 33));
+    final landed = g.gestures.cursor;
+    g.up(1, x, 100, const Duration(milliseconds: 14 * 16 + 49));
+    expect(g.gestures.cursor.x, closeTo(landed.x, 1e-9));
+    expect(g.gestures.cursor.y, closeTo(landed.y, 1e-9));
+  });
+
+  test('trackpad: pause boundary preserves pre-pause fine nudge on lift', () {
+    final g = _gestures()..gestures.trackpad = true;
+    g.down(1, 100, 100, Duration.zero);
+    g.move(1, 130, 100, const Duration(milliseconds: 200));
+    // 停顿前最后一次有效微调在抬手前 45ms，停顿 40ms 后发生 3px 同向抬指漂移
+    g.move(1, 134, 100, const Duration(milliseconds: 245));
+    final aimed = g.gestures.cursor;
+    g.move(1, 137, 100, const Duration(milliseconds: 285));
+    g.up(1, 137, 100, const Duration(milliseconds: 290));
+    expect(g.gestures.cursor.x, closeTo(aimed.x, 1e-9));
+    expect(g.gestures.cursor.y, closeTo(aimed.y, 1e-9));
+  });
+
+  test('trackpad: three-finger drag lift does not jerk cursor on first up', () {
+    final g = _gestures()..gestures.trackpad = true;
+    _threeDrag(g, lift: false);
+    final beforeLift = g.gestures.cursor;
+    // 第一根抬起时坐标偏移 6px（模拟抬指漂移），不应把拖动物体甩偏
+    g.up(1, 146, 106, const Duration(milliseconds: 250));
+    g.up(2, 180, 100, const Duration(milliseconds: 260));
+    g.up(3, 220, 100, const Duration(milliseconds: 270));
+    expect(g.gestures.cursor.x, closeTo(beforeLift.x, 1e-9));
+    expect(g.gestures.cursor.y, closeTo(beforeLift.y, 1e-9));
+  });
+
+  test(
+    'DeskPointerClock preserves hardware intervals across batched frames',
+    () {
+      final clock = DeskPointerClock();
+      // 三个批处理事件在同一墙钟（500ms）到达，但硬件时间戳相隔 8ms
+      final t1 = clock.sample(
+        const Duration(milliseconds: 10000),
+        const Duration(milliseconds: 500),
+      );
+      final t2 = clock.sample(
+        const Duration(milliseconds: 10008),
+        const Duration(milliseconds: 500),
+      );
+      final t3 = clock.sample(
+        const Duration(milliseconds: 10016),
+        const Duration(milliseconds: 500),
+      );
+      expect(t2 - t1, const Duration(milliseconds: 8));
+      expect(t3 - t2, const Duration(milliseconds: 8));
+
+      // 无硬件时间戳（如单测构造的 PointerEvent）回退到页面时钟
+      final fallback = DeskPointerClock();
+      expect(
+        fallback.sample(Duration.zero, const Duration(milliseconds: 120)),
+        const Duration(milliseconds: 120),
+      );
+    },
+  );
 }
 
 void _threeDrag(_Harness g, {bool lift = true, int moveAt = 200}) {

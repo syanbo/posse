@@ -86,7 +86,12 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
   String? _shieldNote;
   Timer? _shieldNoteTimer;
 
+  final _pointerClock = DeskPointerClock();
+
   Duration get _now => _watch.elapsed;
+
+  Duration _pointerTime(PointerEvent event) =>
+      _pointerClock.sample(event.timeStamp, _now);
 
   @override
   void initState() {
@@ -187,7 +192,12 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
 
   void _onTrackpadPointerDown(PointerDownEvent e) {
     _activeTrackpadPointers.add(e.pointer);
-    _gestures.down(e.pointer, e.localPosition.dx, e.localPosition.dy, _now);
+    _gestures.down(
+      e.pointer,
+      e.localPosition.dx,
+      e.localPosition.dy,
+      _pointerTime(e),
+    );
     _lockTrackpadViewport();
     widget.controller.setCursor(_gestures.cursor);
     _cursorTick.value++;
@@ -196,7 +206,12 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
 
   void _onTrackpadPointerMove(PointerMoveEvent e) {
     if (!_activeTrackpadPointers.contains(e.pointer)) return;
-    _gestures.move(e.pointer, e.localPosition.dx, e.localPosition.dy, _now);
+    _gestures.move(
+      e.pointer,
+      e.localPosition.dx,
+      e.localPosition.dy,
+      _pointerTime(e),
+    );
     _lockTrackpadViewport();
     widget.controller.setCursor(_gestures.cursor);
     _cursorTick.value++;
@@ -205,7 +220,12 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
 
   void _onTrackpadPointerUp(PointerUpEvent e) {
     if (!_activeTrackpadPointers.remove(e.pointer)) return;
-    _gestures.up(e.pointer, e.localPosition.dx, e.localPosition.dy, _now);
+    _gestures.up(
+      e.pointer,
+      e.localPosition.dx,
+      e.localPosition.dy,
+      _pointerTime(e),
+    );
     _lockTrackpadViewport();
     widget.controller.setCursor(_gestures.cursor);
     _cursorTick.value++;
@@ -214,7 +234,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
 
   void _onTrackpadPointerCancel(PointerCancelEvent e) {
     if (!_activeTrackpadPointers.remove(e.pointer)) return;
-    _gestures.cancel(e.pointer, _now);
+    _gestures.cancel(e.pointer, _pointerTime(e));
     _lockTrackpadViewport();
     widget.controller.setCursor(_gestures.cursor);
     _cursorTick.value++;

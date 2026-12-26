@@ -2506,7 +2506,12 @@ class _DeskPageState extends State<DeskPage>
     }
   }
 
+  final _pointerClock = DeskPointerClock();
+
   Duration get _now => _watch.elapsed;
+
+  Duration _pointerTime(PointerEvent event) =>
+      _pointerClock.sample(event.timeStamp, _now);
 
   double get _aspect {
     if (_stats.width > 0 && _stats.height > 0) {
@@ -2615,7 +2620,7 @@ class _DeskPageState extends State<DeskPage>
           !_observeOnly &&
           !_gestures.trackpad &&
           _gestures.map(local.dx, local.dy) != null;
-      _gestures.down(event.pointer, local.dx, local.dy, _now);
+      _gestures.down(event.pointer, local.dx, local.dy, _pointerTime(event));
       if (onPicture) _marks.add(_Mark(event.pointer, local));
     });
   }
@@ -2623,7 +2628,7 @@ class _DeskPageState extends State<DeskPage>
   void _move(PointerMoveEvent event) {
     _pointer(() {
       final local = event.localPosition;
-      _gestures.move(event.pointer, local.dx, local.dy, _now);
+      _gestures.move(event.pointer, local.dx, local.dy, _pointerTime(event));
       final mark = _mark(event.pointer);
       if (mark == null || mark.fadeAt != null) return;
       mark.at = local;
@@ -2639,7 +2644,7 @@ class _DeskPageState extends State<DeskPage>
         event.pointer,
         event.localPosition.dx,
         event.localPosition.dy,
-        _now,
+        _pointerTime(event),
       );
       final mark = _mark(event.pointer);
       if (mark == null || mark.fadeAt != null) return;
@@ -2651,7 +2656,7 @@ class _DeskPageState extends State<DeskPage>
 
   void _cancel(PointerCancelEvent event) {
     _pointer(() {
-      _gestures.cancel(event.pointer, _now);
+      _gestures.cancel(event.pointer, _pointerTime(event));
       final mark = _mark(event.pointer);
       if (mark == null || mark.fadeAt != null) return;
       mark.solid = false;
@@ -2670,7 +2675,7 @@ class _DeskPageState extends State<DeskPage>
         event.pointer,
         event.localPosition.dx,
         event.localPosition.dy,
-        _now,
+        _pointerTime(event),
       );
       _syncStageFromPad();
     });
@@ -2684,7 +2689,7 @@ class _DeskPageState extends State<DeskPage>
         event.pointer,
         event.localPosition.dx,
         event.localPosition.dy,
-        _now,
+        _pointerTime(event),
       );
       _syncStageFromPad();
     });
@@ -2698,7 +2703,7 @@ class _DeskPageState extends State<DeskPage>
         event.pointer,
         event.localPosition.dx,
         event.localPosition.dy,
-        _now,
+        _pointerTime(event),
       );
       if (_observeOnly) _padGestures.releaseGrace();
       _syncStageFromPad();
@@ -2709,7 +2714,7 @@ class _DeskPageState extends State<DeskPage>
     if (_observeOnly && !_chromeHidden && !_padGestures.needsTick) return;
     _pointer(() {
       _syncPadFromStage();
-      _padGestures.cancel(event.pointer, _now);
+      _padGestures.cancel(event.pointer, _pointerTime(event));
       _syncStageFromPad();
     });
   }

@@ -23,6 +23,20 @@ const deskPointerSlow = 150.0;
 const deskPointerFast = 1500.0;
 const deskPointerMaxGain = 2.5;
 
+/// 触控板计算瞬时速度的最小有效时间间隔，防止批处理微间隔把抖动放大到最高倍率。
+const deskPointerMinDt = Duration(milliseconds: 6);
+const _deskPointerSpeedAlpha = 0.35;
+const _deskPointerSpeedResetGap = Duration(milliseconds: 80);
+
+/// 抬指防漂移窗口：松手前这段时间内的指腹滚动微位移会被识别并回退到停稳位置。
+const deskLiftWindow = Duration(milliseconds: 45);
+const deskLiftMaxPx = 10.0;
+// 60Hz 屏幕偶发合并一帧约 33ms，停顿阈值取 40ms 避免把单帧丢帧误判为停稳。
+const _deskLiftPauseGap = Duration(milliseconds: 40);
+const _deskLiftCreepSpeed = 60.0;
+const _deskLiftSpikeSpeed = 120.0;
+const _deskLiftHistoryKeep = Duration(milliseconds: 200);
+
 /// 触控板模式拖动中松手后，左键再按住这么久：手指放回来接着拖，屏幕小也能拖得远。
 const deskDragGrace = Duration(seconds: 1);
 
@@ -52,11 +66,39 @@ DeskTwoFinger? classifyTwoFinger(List<DeskSample> samples) {
 
 enum DeskTwoFinger { scroll, zoom }
 
-/// 手指在 [dt] 里走了 [distance] 逻辑像素时指针的倍数。
+/// 将系统触控采样时间戳对齐到页面单调时钟，保留硬件真实采样间隔，
+/// 避免 Flutter 同帧批处理把相邻 move 的间隔压成接近 0。
+class DeskPointerClock {
+  Duration? _offset;
+  Duration _last = Duration.zero;
+
+  Duration sample(Duration eventTimeStamp, Duration now) {
+    if (eventTimeStamp <= Duration.zero) {
+      if (now > _last) _last = now;
+      return _last;
+    }
+    var offset = _offset;
+    if (offset == null ||
+        (eventTimeStamp - offset - now).abs() >
+            const Duration(milliseconds: 500)) {
+      offset = eventTimeStamp - now;
+      _offset = offset;
+    }
+    var t = eventTimeStamp - offset;
+    if (t < _last) t = _last;
+    _last = t;
+    return t;
+  }
+}
+
+/// 手指在 [dt] 里走了 [distance] 逻辑像素时指针的倍数；无效或零间隔不触发加速。
 double deskPointerGain(double distance, Duration dt) {
   final seconds = dt.inMicroseconds / 1e6;
-  if (seconds <= 0) return deskPointerMaxGain;
-  final speed = distance / seconds;
+  if (seconds <= 0) return 1.0;
+  return deskPointerGainForSpeed(distance / seconds);
+}
+
+double deskPointerGainForSpeed(double speed) {
   final t = ((speed - deskPointerSlow) / (deskPointerFast - deskPointerSlow))
       .clamp(0.0, 1.0);
   return 1 + (deskPointerMaxGain - 1) * t;
@@ -84,6 +126,22 @@ class _Flick {
 
   Offset velocity;
   Duration at;
+}
+
+class _PointStep {
+  const _PointStep({
+    required this.time,
+    required this.dx,
+    required this.dy,
+    required this.cursorBefore,
+    required this.speedBefore,
+  });
+
+  final Duration time;
+  final double dx;
+  final double dy;
+  final DeskPoint cursorBefore;
+  final double speedBefore;
 }
 
 /// 看桌面的手势：直接点按，或把屏幕当触控板（[trackpad]）。不读时钟，时间由调用方传入。
@@ -124,6 +182,8 @@ class DeskGestures {
   /// 触控板模式下 Mac 指针在整屏上的位置。Mac 不报指针在哪，从画面中间开始。
   DeskPoint cursor = const DeskPoint(0.5, 0.5);
   Duration? _moveAt;
+  double? _pointerSpeed;
+  final _pointSteps = <_PointStep>[];
 
   /// 拖动中松手的时刻，左键还按着。
   Duration? _graceFrom;
@@ -263,6 +323,8 @@ class DeskGestures {
       _armed = false;
       _edgeAt = null;
       _moveAt = time;
+      _pointerSpeed = null;
+      _pointSteps.clear();
       return;
     }
     if (!_trackpad && !_anyOnPicture()) return;
@@ -308,7 +370,12 @@ class DeskGestures {
       if (finger.distanceFromOrigin() <= deskSlop) return;
       if (_trackpad) {
         _one = _One.pointing;
-        _nudge(finger.x - finger.originX, finger.y - finger.originY, time);
+        _nudge(
+          finger.x - finger.originX,
+          finger.y - finger.originY,
+          time,
+          recordLift: true,
+        );
         onEvent(DeskPointEvent(cursor));
         return;
       } else if (_armed || time - finger.downAt >= deskLongPress) {
@@ -324,7 +391,7 @@ class DeskGestures {
     if (_one == _One.panning) {
       _panBy(dx, dy);
     } else if (_one == _One.pointing) {
-      _nudge(dx, dy, time);
+      _nudge(dx, dy, time, recordLift: true);
       onEvent(DeskPointEvent(cursor));
     } else if (_one == _One.dragging) {
       onEvent(DeskDragEvent(DeskDragPhase.move, _dragPoint(finger)));
@@ -339,9 +406,8 @@ class DeskGestures {
     if (finger.distanceFromOrigin() > deskSlop) _touchMoved = true;
     if (_pad) {
       _touchDragged = true;
-      if (_fingers.length == 3) {
-        if (finger.distanceFromOrigin() > deskSlop) _padMoved = true;
-        _padStep(time);
+      if (_fingers.length == 3 && finger.distanceFromOrigin() > deskSlop) {
+        _padMoved = true;
       }
       _fingers.remove(id);
       _preparePadRemainder(time);
@@ -654,6 +720,8 @@ class DeskGestures {
   void _endOne(_Finger finger, Duration time) {
     if (_one == _One.dragging) {
       onEvent(DeskDragEvent(DeskDragPhase.up, _dragPoint(finger)));
+    } else if (_one == _One.pointing) {
+      _stabilizeLiftOff(time);
     } else if (_one == _One.pending &&
         finger.distanceFromOrigin() <= deskSlop) {
       _tap(finger.x, finger.y, time);
@@ -719,6 +787,8 @@ class DeskGestures {
     _oneId = null;
     _armed = false;
     _edgeAt = null;
+    _pointerSpeed = null;
+    _pointSteps.clear();
   }
 
   void _panBy(double dx, double dy) {
@@ -730,22 +800,113 @@ class DeskGestures {
     viewport.clamp();
   }
 
-  /// 触控板模式：手指移动 (dx, dy) 逻辑像素，指针按速度加速后跟着走；拖动时不加速，
+  /// 触控板模式：手指移动 (dx, dy) 逻辑像素，指针按平滑后的速度加速跟着走；拖动时不加速，
   /// 好对准放下的位置。放大时按看得见的画面换算，指针在屏幕上走的距离和缩放无关。
-  void _nudge(double dx, double dy, Duration time, {bool accelerate = true}) {
+  void _nudge(
+    double dx,
+    double dy,
+    Duration time, {
+    bool accelerate = true,
+    bool recordLift = false,
+  }) {
     final frame = fit;
     if (frame.width <= 0 || frame.height <= 0) return;
     final prev = _moveAt ?? time;
     _moveAt = time;
-    final gain = accelerate
-        ? deskPointerGain(Offset(dx, dy).distance, time - prev)
-        : 1.0;
+    final prevSpeed = _pointerSpeed ?? 0.0;
+    final before = cursor;
+    final gain = accelerate ? _smoothedPointerGain(dx, dy, time - prev) : 1.0;
     final scale = gain / viewport.zoom;
     cursor = DeskPoint(
       (cursor.x + dx * scale / frame.width).clamp(0.0, 1.0),
       (cursor.y + dy * scale / frame.height).clamp(0.0, 1.0),
     );
+    if (recordLift && (dx != 0 || dy != 0)) {
+      _pointSteps.add(
+        _PointStep(
+          time: time,
+          dx: dx,
+          dy: dy,
+          cursorBefore: before,
+          speedBefore: prevSpeed,
+        ),
+      );
+      final cutoff = time - _deskLiftHistoryKeep;
+      while (_pointSteps.length > 2 && _pointSteps[1].time < cutoff) {
+        _pointSteps.removeAt(0);
+      }
+    }
     _followCursor();
+  }
+
+  double _smoothedPointerGain(double dx, double dy, Duration dt) {
+    final dist = Offset(dx, dy).distance;
+    if (dist <= 0) return 1.0;
+    if (dt <= Duration.zero) {
+      return deskPointerGainForSpeed(_pointerSpeed ?? 0.0);
+    }
+    final effDt = dt < deskPointerMinDt ? deskPointerMinDt : dt;
+    final instant = dist / (effDt.inMicroseconds / 1e6);
+    final prev = _pointerSpeed;
+    final smoothed = prev == null || dt > _deskPointerSpeedResetGap
+        ? instant
+        : prev * (1 - _deskPointerSpeedAlpha) +
+              instant * _deskPointerSpeedAlpha;
+    _pointerSpeed = smoothed;
+    return deskPointerGainForSpeed(smoothed);
+  }
+
+  /// 抬指防漂移：松手前 [deskLiftWindow] 内若出现小幅指腹滚动漂移（停顿后再动、方向突折或近乎静止后突跳），
+  /// 将指针回退到抬指前的停稳位置并补发一次落点，避免「对准后一抬手又飘走」，同时保留连续匀速慢拖。
+  void _stabilizeLiftOff(Duration upTime) {
+    if (_pointSteps.length < 2) return;
+    var tailStart = _pointSteps.length;
+    var tailPath = 0.0;
+    var tailDx = 0.0;
+    var tailDy = 0.0;
+    for (var i = _pointSteps.length - 1; i >= 1; i--) {
+      final step = _pointSteps[i];
+      if (upTime - step.time > deskLiftWindow) break;
+      final d = Offset(step.dx, step.dy).distance;
+      if (tailPath + d > deskLiftMaxPx) break;
+      tailPath += d;
+      tailDx += step.dx;
+      tailDy += step.dy;
+      tailStart = i;
+      // 停顿边界即为抬指尾段起点，避免把停顿前的有效微调吞进回退段。
+      if (step.time - _pointSteps[i - 1].time >= _deskLiftPauseGap) break;
+    }
+    if (tailStart >= _pointSteps.length || tailPath <= 0) return;
+
+    final firstTail = _pointSteps[tailStart];
+    final prev = _pointSteps[tailStart - 1];
+    final gap = firstTail.time - prev.time;
+    final paused = gap >= _deskLiftPauseGap;
+    var turned = false;
+    final prevLen = Offset(prev.dx, prev.dy).distance;
+    final tailLen = Offset(tailDx, tailDy).distance;
+    if (prevLen > 0 && tailLen > 0) {
+      final cosAngle =
+          (prev.dx * tailDx + prev.dy * tailDy) / (prevLen * tailLen);
+      turned = cosAngle < 0.5;
+    }
+    final tailSpan = upTime - prev.time;
+    final tailSec =
+        (tailSpan < deskPointerMinDt ? deskPointerMinDt : tailSpan)
+            .inMicroseconds /
+        1e6;
+    final tailSpeed = tailPath / tailSec;
+    final peelSpike =
+        firstTail.speedBefore <= _deskLiftCreepSpeed &&
+        tailSpeed >= math.max(_deskLiftSpikeSpeed, firstTail.speedBefore * 2.0);
+    if (!paused && !turned && !peelSpike) return;
+
+    final anchor = firstTail.cursorBefore;
+    if (anchor.x != cursor.x || anchor.y != cursor.y) {
+      cursor = anchor;
+      _followCursor();
+      onEvent(DeskPointEvent(cursor));
+    }
   }
 
   /// 触控板模式下按在指针上之前先让它看得见：捏合缩放后指针可能在视口外面。
