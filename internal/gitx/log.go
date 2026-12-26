@@ -297,20 +297,50 @@ func Blame(ctx context.Context, dir, path string) ([]BlameLine, error) {
 				bl.Author, bl.Summary, bl.Time = m.author, m.summary, m.time
 			}
 			lines = append(lines, bl)
-		case len(l) >= 40 && looksLikeHash(l[:40]) && (len(l) == 40 || l[40] == ' '):
-			cur = l[:40]
+		case func() bool {
+			h, ok := parseBlameCommitHash(l)
+			if !ok {
+				return false
+			}
+			cur = h
 			if metas[cur] == nil {
 				metas[cur] = &meta{}
 			}
+			return true
+		}():
 		case strings.HasPrefix(l, "author "):
-			metas[cur].author = l[len("author "):]
+			if m := metas[cur]; m != nil {
+				m.author = l[len("author "):]
+			}
 		case strings.HasPrefix(l, "author-time "):
-			if sec, err := strconv.ParseInt(l[len("author-time "):], 10, 64); err == nil {
-				metas[cur].time = time.Unix(sec, 0)
+			if m := metas[cur]; m != nil {
+				if sec, err := strconv.ParseInt(l[len("author-time "):], 10, 64); err == nil {
+					m.time = time.Unix(sec, 0)
+				}
 			}
 		case strings.HasPrefix(l, "summary "):
-			metas[cur].summary = l[len("summary "):]
+			if m := metas[cur]; m != nil {
+				m.summary = l[len("summary "):]
+			}
 		}
 	}
 	return lines, nil
+}
+
+// parseBlameCommitHash 识别 git blame --porcelain 的提交首行哈希，兼容 SHA-1（40 位）与 SHA-256（64 位）。
+func parseBlameCommitHash(line string) (string, bool) {
+	head := line
+	if idx := strings.IndexByte(line, ' '); idx >= 0 {
+		head = line[:idx]
+	}
+	if len(head) != 40 && len(head) != 64 {
+		return "", false
+	}
+	for i := 0; i < len(head); i++ {
+		c := head[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return "", false
+		}
+	}
+	return head, true
 }

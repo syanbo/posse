@@ -59,6 +59,25 @@ type runningPlugin struct {
 	exited         chan struct{}
 }
 
+func (rp *runningPlugin) dead() bool {
+	if rp == nil {
+		return true
+	}
+	select {
+	case <-rp.exited:
+		return true
+	default:
+	}
+	if rp.conn != nil {
+		select {
+		case <-rp.conn.Done():
+			return true
+		default:
+		}
+	}
+	return false
+}
+
 func (rp *runningPlugin) applyTransactionEvent(ev TransactionEvent) (becameZero bool) {
 	if ev.ID == "" {
 		return false
@@ -157,10 +176,14 @@ func (m *Manager) EnsureRunning(ctx context.Context, id string) (*Conn, error) {
 			return nil, errors.New("plugin manager is stopped")
 		}
 		if rp, ok := m.running[id]; ok {
-			rp.lastUsedUnix.Store(time.Now().UnixNano())
-			conn := rp.conn
-			m.mu.Unlock()
-			return conn, nil
+			if rp.dead() {
+				delete(m.running, id)
+			} else {
+				rp.lastUsedUnix.Store(time.Now().UnixNano())
+				conn := rp.conn
+				m.mu.Unlock()
+				return conn, nil
+			}
 		}
 		if wait, ok := m.starting[id]; ok {
 			m.mu.Unlock()
@@ -177,9 +200,19 @@ func (m *Manager) EnsureRunning(ctx context.Context, id string) (*Conn, error) {
 
 		rp, err := m.startOne(ctx, id)
 
+		var stopLeaked *runningPlugin
 		m.mu.Lock()
 		delete(m.starting, id)
 		if err != nil {
+			m.lastErr[id] = err.Error()
+		} else if m.stopped {
+			// Shutdown 在 startOne 期间完成：绝不把新进程写入 m.running，交由锁外立即终止避免孤儿泄漏。
+			stopLeaked = rp
+			err = errors.New("plugin manager is stopped")
+		} else if rp.dead() {
+			// 进程或 RPC 连接在 plugin.init 或入表前已关闭：绝不将死连接写入 m.running 造成永久毒化。
+			stopLeaked = rp
+			err = errors.New("plugin exited during startup")
 			m.lastErr[id] = err.Error()
 		} else {
 			delete(m.lastErr, id)
@@ -188,6 +221,9 @@ func (m *Manager) EnsureRunning(ctx context.Context, id string) (*Conn, error) {
 		close(wait)
 		m.mu.Unlock()
 
+		if stopLeaked != nil {
+			_ = stopRunningPlugin(context.Background(), stopLeaked)
+		}
 		if err != nil {
 			return nil, err
 		}

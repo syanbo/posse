@@ -839,6 +839,13 @@ func extractTarGz(archivePath, dstDir string) error {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
+			// 再次校验已创建父目录与目标本身不经由符号链接逃逸
+			if _, err := ResolveInside(dstDir, clean); err != nil {
+				return fmt.Errorf("archive path rejected: %w", err)
+			}
+			if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("archive regular file %q collides with symlink", hdr.Name)
+			}
 			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
 			if err != nil {
 				return err
@@ -851,13 +858,8 @@ func extractTarGz(archivePath, dstDir string) error {
 				return err
 			}
 		case tar.TypeSymlink:
-			// 验证符号链接目标不逃逸出解压目录
-			if filepath.IsAbs(hdr.Linkname) {
-				return fmt.Errorf("archive symlink %q points to absolute path", hdr.Name)
-			}
-			joined := filepath.Clean(filepath.Join(filepath.Dir(clean), hdr.Linkname))
-			if _, err := ResolveInside(dstDir, joined); err != nil {
-				return fmt.Errorf("archive symlink %q escapes root", hdr.Name)
+			if err := validateArchiveSymlink(dstDir, clean, hdr.Linkname, hdr.Name); err != nil {
+				return err
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
@@ -867,6 +869,60 @@ func extractTarGz(archivePath, dstDir string) error {
 			}
 		}
 	}
+}
+
+// validateArchiveSymlink 在真实磁盘父目录解析完成后验证符号链接目标不会逃逸解压根目录，
+// 防御多层相对符号链接串联绕过纯词法路径拼接校验（Tar-Slip / Zip-Slip）。
+func validateArchiveSymlink(dstDir, cleanEntry, linkName, rawName string) error {
+	if filepath.IsAbs(linkName) {
+		return fmt.Errorf("archive symlink %q points to absolute path", rawName)
+	}
+	absRoot, err := filepath.Abs(dstDir)
+	if err != nil {
+		return err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		realRoot = absRoot
+	}
+	// 解析归档条目父目录在磁盘上的真实位置，防止前序软链缩短实际深度后令后续相对 .. 逃逸。
+	parent := filepath.Dir(filepath.Join(absRoot, cleanEntry))
+	probe := parent
+	var tail []string
+	var realParent string
+	for {
+		if rp, err := filepath.EvalSymlinks(probe); err == nil {
+			realParent = rp
+			for i := len(tail) - 1; i >= 0; i-- {
+				realParent = filepath.Join(realParent, tail[i])
+			}
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("archive symlink %q parent invalid: %w", rawName, err)
+		}
+		p := filepath.Dir(probe)
+		if p == probe {
+			realParent = parent
+			break
+		}
+		tail = append(tail, filepath.Base(probe))
+		probe = p
+	}
+	relParent, err := filepath.Rel(realRoot, realParent)
+	if err != nil || relParent == ".." || strings.HasPrefix(relParent, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("archive symlink %q parent escapes root", rawName)
+	}
+	resolvedDest := filepath.Clean(filepath.Join(realParent, linkName))
+	relDest, err := filepath.Rel(realRoot, resolvedDest)
+	if err != nil || relDest == ".." || strings.HasPrefix(relDest, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("archive symlink %q escapes root", rawName)
+	}
+	if relDest != "." {
+		if _, err := ResolveInside(realRoot, relDest); err != nil {
+			return fmt.Errorf("archive symlink %q escapes root", rawName)
+		}
+	}
+	return nil
 }
 
 func extractZip(archivePath, dstDir string) error {
@@ -901,12 +957,8 @@ func extractZip(archivePath, dstDir string) error {
 				return err
 			}
 			linkName := string(linkBytes)
-			if filepath.IsAbs(linkName) {
-				return fmt.Errorf("zip symlink %q points to absolute path", zf.Name)
-			}
-			joined := filepath.Clean(filepath.Join(filepath.Dir(clean), linkName))
-			if _, err := ResolveInside(dstDir, joined); err != nil {
-				return fmt.Errorf("zip symlink %q escapes root", zf.Name)
+			if err := validateArchiveSymlink(dstDir, clean, linkName, zf.Name); err != nil {
+				return err
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
@@ -918,6 +970,12 @@ func extractZip(archivePath, dstDir string) error {
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
+		}
+		if _, err := ResolveInside(dstDir, clean); err != nil {
+			return fmt.Errorf("archive path rejected: %w", err)
+		}
+		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("zip regular file %q collides with symlink", zf.Name)
 		}
 		rc, err := zf.Open()
 		if err != nil {

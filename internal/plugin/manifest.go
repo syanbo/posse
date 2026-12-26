@@ -4,6 +4,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -400,16 +401,45 @@ func ResolveInside(root, rel string) (string, error) {
 	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("path %q escapes root", rel)
 	}
-	// 如果目标已存在，校验软链目标也不逃逸出插件目录（开发期整个插件目录本身可以是软链，因此先解析 root）。
-	realRoot, err := filepath.EvalSymlinks(absRoot)
+	// 校验解析后的真实路径不逃逸出插件目录（开发期整个插件目录本身可以是软链，因此先解析 root）。
+	// 即使 root 或目标尚不存在（如解压新文件或新软链），都按最深已存在父目录一致做 EvalSymlinks，
+	// 防止前序软链将新建路径导向根目录之外，同时保证 macOS /var -> /private/var 前缀一致。
+	realRoot, err := evalPathPrefix(absRoot)
 	if err != nil {
-		realRoot = absRoot
+		return "", fmt.Errorf("resolve root %q: %w", absRoot, err)
 	}
-	if realTarget, err := filepath.EvalSymlinks(joined); err == nil {
-		relReal, err := filepath.Rel(realRoot, realTarget)
-		if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("symlink %q escapes plugin root", rel)
-		}
+	realTarget, err := evalPathPrefix(joined)
+	if err != nil {
+		return "", fmt.Errorf("resolve path %q: %w", rel, err)
+	}
+	relReal, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("symlink %q escapes plugin root", rel)
 	}
 	return joined, nil
+}
+
+// evalPathPrefix 解析路径中已存在前缀的真实路径（含符号链接）并拼回尚未创建的尾段。
+func evalPathPrefix(path string) (string, error) {
+	probe := path
+	var tail []string
+	for {
+		realProbe, err := filepath.EvalSymlinks(probe)
+		if err == nil {
+			out := realProbe
+			for i := len(tail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, tail[i])
+			}
+			return out, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return path, nil
+		}
+		tail = append(tail, filepath.Base(probe))
+		probe = parent
+	}
 }

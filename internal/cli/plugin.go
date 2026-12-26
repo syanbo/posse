@@ -278,28 +278,6 @@ func cmdPluginList(e *env, args []string) error {
 	if _, err := parse(flag.NewFlagSet("plugin list", flag.ContinueOnError), args); err != nil {
 		return err
 	}
-	reg, err := plugin.NewRegistry(e.home)
-	if err != nil {
-		return err
-	}
-	list := reg.List()
-	running := map[string]plugin.RuntimeStatus{}
-	if e.daemonUp() {
-		var resp struct {
-			Plugins []struct {
-				ID     string               `json:"id"`
-				Status plugin.RuntimeStatus `json:"status"`
-			} `json:"plugins"`
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		if rpc.Call(ctx, e.socket, "plugin.list", nil, &resp) == nil {
-			for _, it := range resp.Plugins {
-				running[it.ID] = it.Status
-			}
-		}
-		cancel()
-	}
-
 	type row struct {
 		ID      string `json:"id"`
 		Version string `json:"version"`
@@ -309,20 +287,77 @@ func cmdPluginList(e *env, args []string) error {
 		Source  string `json:"source,omitempty"`
 		Error   string `json:"error,omitempty"`
 	}
-	rows := make([]row, 0, len(list))
-	for _, p := range list {
-		st := running[p.Manifest.ID]
-		rows = append(rows, row{
-			ID:      p.Manifest.ID,
-			Version: p.Manifest.Version,
-			Runtime: p.Manifest.EffectiveRuntimeType(),
-			Enabled: p.State.Enabled,
-			Running: st.Running,
-			Source:  p.State.Source,
-			Error:   p.LoadErr,
-		})
+	var rows []row
+	official := plugin.OfficialCatalog()
+	if e.host != "" {
+		// 指定 --host 时必须经 host.call 查询远端宿主的插件列表，绝不能静默回读本机目录。
+		var resp struct {
+			Plugins []struct {
+				ID          string               `json:"id"`
+				Version     string               `json:"version"`
+				RuntimeType string               `json:"runtimeType"`
+				Enabled     bool                 `json:"enabled"`
+				Source      string               `json:"source"`
+				LoadErr     string               `json:"loadErr"`
+				Status      plugin.RuntimeStatus `json:"status"`
+			} `json:"plugins"`
+			Official []plugin.OfficialEntry `json:"official"`
+		}
+		if err := e.call("plugin.list", nil, &resp); err != nil {
+			return err
+		}
+		rows = make([]row, 0, len(resp.Plugins))
+		for _, p := range resp.Plugins {
+			rows = append(rows, row{
+				ID:      p.ID,
+				Version: p.Version,
+				Runtime: p.RuntimeType,
+				Enabled: p.Enabled,
+				Running: p.Status.Running,
+				Source:  p.Source,
+				Error:   p.LoadErr,
+			})
+		}
+		if len(resp.Official) > 0 {
+			official = resp.Official
+		}
+	} else {
+		reg, err := plugin.NewRegistry(e.home)
+		if err != nil {
+			return err
+		}
+		list := reg.List()
+		running := map[string]plugin.RuntimeStatus{}
+		if e.daemonUp() {
+			var resp struct {
+				Plugins []struct {
+					ID     string               `json:"id"`
+					Status plugin.RuntimeStatus `json:"status"`
+				} `json:"plugins"`
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if rpc.Call(ctx, e.socket, "plugin.list", nil, &resp) == nil {
+				for _, it := range resp.Plugins {
+					running[it.ID] = it.Status
+				}
+			}
+			cancel()
+		}
+		rows = make([]row, 0, len(list))
+		for _, p := range list {
+			st := running[p.Manifest.ID]
+			rows = append(rows, row{
+				ID:      p.Manifest.ID,
+				Version: p.Manifest.Version,
+				Runtime: p.Manifest.EffectiveRuntimeType(),
+				Enabled: p.State.Enabled,
+				Running: st.Running,
+				Source:  p.State.Source,
+				Error:   p.LoadErr,
+			})
+		}
 	}
-	return e.emit(map[string]any{"plugins": rows, "official": plugin.OfficialCatalog()}, func() {
+	return e.emit(map[string]any{"plugins": rows, "official": official}, func() {
 		if len(rows) == 0 {
 			fmt.Fprintln(e.out, "No plugins installed.")
 			return
