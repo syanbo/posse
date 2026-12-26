@@ -1,0 +1,1523 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Posse 使用文档 — v0.2.0</title>
+  <meta name="description" content="Posse v0.2.0 完整使用文档：安装配对、常驻进程与热升级、多 Agent 派单与定时调度、手机 120Hz 虚拟屏与隐私屏保穿透、飞书多机器人权限治理、CLI 速查与全量快捷键。" />
+  <meta name="theme-color" content="#0F0F0E" />
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="Posse 使用文档 — v0.2.0" />
+  <meta property="og:description" content="安装配对、多 Agent 任务编排、手机远程桌面与隐私屏保穿透、飞书多机器人、CLI 与全量快捷键参考。" />
+  <meta property="og:url" content="https://posse.shaoyan.uk/docs.html" />
+  <meta property="og:image" content="https://posse.shaoyan.uk/assets/hero.png" />
+  <link rel="icon" type="image/png" href="./assets/icon.png" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('posse-docs-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #F4F3F0;
+      --bg-elev: #FAF9F7;
+      --surface: #FFFFFF;
+      --surface-2: #F0EFEA;
+      --line: #DDDAD3;
+      --line-strong: #C9C5BC;
+      --text: #1B1A18;
+      --muted: #615E58;
+      --faint: #8F8B83;
+      --accent: #C15F3C;
+      --accent-soft: rgba(193, 95, 60, 0.10);
+      --sage: #2F7A48;
+      --sage-soft: rgba(47, 122, 72, 0.10);
+      --honey: #A66509;
+      --honey-soft: rgba(166, 101, 9, 0.10);
+      --code-bg: #171716;
+      --code-fg: #ECE9E2;
+      --inline-code-bg: #EAE8E2;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      --mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+    }
+    [data-theme="dark"] {
+      --bg: #0F0F0E;
+      --bg-elev: #151514;
+      --surface: #1B1B1A;
+      --surface-2: #242422;
+      --line: rgba(255, 255, 255, 0.085);
+      --line-strong: rgba(255, 255, 255, 0.16);
+      --text: #F2EFE9;
+      --muted: #A9A69E;
+      --faint: #75726B;
+      --accent: #D97757;
+      --accent-soft: rgba(217, 119, 87, 0.14);
+      --sage: #8DBB92;
+      --sage-soft: rgba(141, 187, 146, 0.14);
+      --honey: #F2AA2E;
+      --honey-soft: rgba(242, 170, 46, 0.14);
+      --code-bg: #0C0C0B;
+      --code-fg: #EAE6DE;
+      --inline-code-bg: rgba(255, 255, 255, 0.07);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.86em;
+      background: var(--inline-code-bg);
+      border: 1px solid var(--line);
+      padding: 1px 6px;
+      border-radius: 5px;
+    }
+    kbd {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--surface-2);
+      border: 1px solid var(--line-strong);
+      color: var(--text);
+      box-shadow: 0 1px 0 rgba(0, 0, 0, 0.15);
+      white-space: nowrap;
+    }
+
+    /* 顶部进度条 */
+    .progress {
+      position: fixed;
+      top: 0;
+      left: 0;
+      height: 2px;
+      width: 0;
+      z-index: 120;
+      background: linear-gradient(90deg, var(--accent), var(--honey));
+      box-shadow: 0 0 10px rgba(217, 119, 87, 0.65);
+    }
+
+    /* 顶栏 */
+    .header {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      height: 58px;
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid var(--line);
+    }
+    .header-in {
+      max-width: 1420px;
+      height: 100%;
+      margin: 0 auto;
+      padding: 0 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .h-left { display: flex; align-items: center; gap: 12px; }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand img { width: 26px; height: 26px; border-radius: 6px; }
+    .doc-badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .search-trigger {
+      flex: 1;
+      max-width: 390px;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 13px;
+      font-family: var(--sans);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      transition: border-color 140ms ease, color 140ms ease;
+    }
+    .search-trigger:hover { border-color: var(--line-strong); color: var(--text); }
+    .h-right { display: flex; align-items: center; gap: 10px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      font-family: var(--sans);
+      cursor: pointer;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+    .btn:hover { border-color: var(--line-strong); text-decoration: none; }
+    .btn-accent {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #16100C;
+    }
+    [data-theme="light"] .btn-accent { color: #FFFFFF; }
+    .menu-btn { display: none; }
+
+    /* 三栏文档主体 */
+    .shell {
+      max-width: 1420px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 268px minmax(0, 1fr) 216px;
+      min-height: calc(100vh - 58px);
+    }
+
+    /* 左侧目录 */
+    .sidebar {
+      position: sticky;
+      top: 58px;
+      height: calc(100vh - 58px);
+      overflow-y: auto;
+      padding: 22px 16px 40px;
+      border-right: 1px solid var(--line);
+      background: var(--bg-elev);
+    }
+    .side-group { margin-bottom: 20px; }
+    .side-group-title {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--faint);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 0 10px 6px;
+    }
+    .side-link {
+      display: block;
+      padding: 7px 10px;
+      border-radius: 8px;
+      color: var(--muted);
+      font-size: 13.5px;
+      font-weight: 500;
+      margin-bottom: 2px;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .side-link:hover {
+      background: var(--surface-2);
+      color: var(--text);
+      text-decoration: none;
+    }
+    .side-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 650;
+    }
+
+    /* 正文区域 */
+    .content {
+      padding: 36px 52px 96px;
+      max-width: 920px;
+      width: 100%;
+    }
+    .doc-hero {
+      padding-bottom: 26px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 36px;
+    }
+    .doc-hero h1 {
+      margin: 0 0 10px;
+      font-size: clamp(28px, 3.6vw, 38px);
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+    }
+    .doc-hero p { margin: 0; color: var(--muted); font-size: 15.5px; text-wrap: balance; }
+    .meta-chips { margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
+    .chip {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
+    }
+
+    .doc-sec {
+      scroll-margin-top: 78px;
+      padding-bottom: 44px;
+      margin-bottom: 44px;
+      border-bottom: 1px solid var(--line);
+    }
+    .doc-sec:last-of-type { border-bottom: none; }
+    .doc-sec h2 {
+      margin: 0 0 14px;
+      font-size: 24px;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .sec-num {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+    .doc-sec h3 {
+      margin: 26px 0 9px;
+      font-size: 16.5px;
+      letter-spacing: -0.01em;
+      scroll-margin-top: 78px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .anchor-copy {
+      opacity: 0;
+      border: none;
+      background: transparent;
+      color: var(--faint);
+      font-family: var(--mono);
+      font-size: 14px;
+      cursor: pointer;
+      padding: 0 4px;
+      transition: opacity 140ms ease, color 140ms ease;
+    }
+    .doc-sec h2:hover .anchor-copy,
+    .doc-sec h3:hover .anchor-copy,
+    .anchor-copy:focus { opacity: 1; color: var(--accent); }
+    .doc-sec p { margin: 0 0 12px; color: var(--muted); }
+    .doc-sec p strong, .doc-sec li strong { color: var(--text); }
+    .doc-sec ul, .doc-sec ol {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    /* 语法着色的终端代码块 */
+    .code-wrap {
+      position: relative;
+      margin: 12px 0 18px;
+      border-radius: 11px;
+      background: var(--code-bg);
+      border: 1px solid var(--line-strong);
+      overflow: hidden;
+    }
+    .code-head {
+      height: 35px;
+      padding: 0 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: #8E8B83;
+    }
+    .copy-btn {
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: #E7E4DC;
+      font-size: 11px;
+      font-family: var(--sans);
+      cursor: pointer;
+      transition: border-color 140ms ease, color 140ms ease;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: #EE9576; }
+    .code-wrap pre {
+      margin: 0;
+      padding: 14px 16px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.72;
+      color: var(--code-fg);
+      overflow-x: auto;
+    }
+    .tok-cmt { color: #7C7970; }
+    .tok-cmd { color: #EE9576; font-weight: 600; }
+    .tok-flg { color: #8AB0FF; }
+    .tok-str { color: #9AD0A0; }
+
+    /* 提示卡 */
+    .callout {
+      padding: 14px 16px;
+      border-radius: 11px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      margin: 14px 0 18px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .callout.tip { border-color: rgba(141, 187, 146, 0.36); background: var(--sage-soft); }
+    .callout.warn { border-color: rgba(242, 170, 46, 0.40); background: var(--honey-soft); }
+    .callout strong { color: var(--text); }
+
+    /* 文档内嵌实景图（支持点击放大灯箱） */
+    .doc-fig {
+      margin: 16px 0 20px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      background: var(--surface);
+    }
+    .doc-fig img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+    .doc-fig figcaption {
+      padding: 9px 14px;
+      font-size: 12px;
+      color: var(--faint);
+      border-top: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* 表格 */
+    .tbl-wrap {
+      overflow-x: auto;
+      margin: 12px 0 18px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: var(--surface);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 560px;
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--muted);
+      background: var(--surface-2);
+    }
+    tr:last-child td { border-bottom: none; }
+
+    /* CLI 与快捷键筛选器 */
+    .filter-bar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin: 12px 0 14px;
+    }
+    .fbtn {
+      padding: 5px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: var(--sans);
+      transition: border-color 140ms ease, color 140ms ease;
+    }
+    .fbtn:hover { color: var(--text); }
+    .fbtn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .finput {
+      flex: 1;
+      min-width: 200px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-family: var(--sans);
+      outline: none;
+    }
+    .finput:focus { border-color: var(--accent); }
+
+    /* FAQ 折叠卡 */
+    .faq-list { display: flex; flex-direction: column; gap: 10px; }
+    .faq-item {
+      border-radius: 11px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .faq-item summary {
+      padding: 14px 16px;
+      font-weight: 650;
+      font-size: 14.5px;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .faq-item summary::-webkit-details-marker { display: none; }
+    .faq-item summary::after {
+      content: "+";
+      font-family: var(--mono);
+      color: var(--accent);
+      font-size: 16px;
+      transition: transform 180ms ease;
+    }
+    .faq-item[open] summary::after { transform: rotate(45deg); }
+    .faq-body {
+      padding: 0 16px 15px;
+      color: var(--muted);
+      font-size: 14px;
+      border-top: 1px solid var(--line);
+      padding-top: 12px;
+    }
+
+    /* 右侧本页目录 */
+    .toc {
+      position: sticky;
+      top: 58px;
+      height: calc(100vh - 58px);
+      overflow-y: auto;
+      padding: 26px 18px;
+      border-left: 1px solid var(--line);
+      font-size: 12.5px;
+    }
+    .toc-title {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--faint);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 10px;
+    }
+    .toc a {
+      display: block;
+      padding: 5px 0 5px 10px;
+      border-left: 2px solid transparent;
+      color: var(--muted);
+      transition: color 130ms ease, border-color 130ms ease;
+    }
+    .toc a:hover { color: var(--text); text-decoration: none; }
+    .toc a.active {
+      border-left-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* ⌘K 搜索弹窗 */
+    .modal-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      background: rgba(10, 10, 9, 0.72);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 10vh 16px 20px;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 600px;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      border-radius: 15px;
+      overflow: hidden;
+      box-shadow: 0 28px 84px rgba(0, 0, 0, 0.55);
+    }
+    .modal-input-row {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .modal-input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-size: 15px;
+      font-family: var(--sans);
+      outline: none;
+    }
+    .modal-results { max-height: 380px; overflow-y: auto; padding: 8px; }
+    .res-item { display: block; padding: 10px 12px; border-radius: 9px; color: var(--text); cursor: pointer; }
+    .res-item:hover, .res-item.sel { background: var(--accent-soft); text-decoration: none; }
+    .res-title { font-weight: 650; font-size: 13.5px; }
+    .res-snip { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .res-empty { padding: 24px; text-align: center; color: var(--faint); font-size: 13px; }
+
+    /* 灯箱、返回顶部与 Toast */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 220;
+      background: rgba(10, 10, 9, 0.88);
+      backdrop-filter: blur(12px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 94vw;
+      max-height: 90vh;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 32px 96px rgba(0, 0, 0, 0.75);
+    }
+    .back-top {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 90;
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 15px;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: opacity 180ms ease, transform 180ms ease, border-color 140ms ease;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+    }
+    .back-top.show { opacity: 1; pointer-events: auto; transform: translateY(0); }
+    .back-top:hover { border-color: var(--accent); color: var(--accent); }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      z-index: 250;
+      transform: translate(-50%, 14px);
+      opacity: 0;
+      pointer-events: none;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 500;
+      transition: opacity 160ms ease, transform 200ms ease;
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    @keyframes flashSec {
+      0% { background: var(--accent-soft); }
+      100% { background: transparent; }
+    }
+    .flash { animation: flashSec 1.2s ease-out; border-radius: 10px; }
+
+    @media (max-width: 1160px) {
+      .shell { grid-template-columns: 240px minmax(0, 1fr); }
+      .toc { display: none; }
+    }
+    @media (max-width: 820px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidebar {
+        position: fixed;
+        left: 0;
+        top: 58px;
+        width: 270px;
+        z-index: 80;
+        transform: translateX(-105%);
+        transition: transform 200ms ease;
+        box-shadow: 20px 0 60px rgba(0, 0, 0, 0.45);
+      }
+      .sidebar.open { transform: translateX(0); }
+      .menu-btn { display: inline-flex; }
+      .content { padding: 24px 20px 72px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="progress" id="progressBar"></div>
+
+  <header class="header">
+    <div class="header-in">
+      <div class="h-left">
+        <button class="btn menu-btn" id="menuBtn" type="button">目录</button>
+        <a class="brand" href="./index.html">
+          <img src="./assets/icon.png" alt="Posse" />
+          <span>Posse</span>
+        </a>
+        <span class="doc-badge">使用文档 v0.2.0</span>
+      </div>
+
+      <button class="search-trigger" id="searchTrigger" type="button">
+        <span>搜索文档、CLI 命令或快捷键...</span>
+        <kbd>⌘K</kbd>
+      </button>
+
+      <div class="h-right">
+        <button class="btn" id="themeBtn" type="button">浅色阅读</button>
+        <a class="btn" href="./index.html">返回官网</a>
+        <a class="btn btn-accent" href="https://posse.shaoyan.uk/Posse.dmg">下载 macOS</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- 左侧导航树 -->
+    <aside class="sidebar" id="sidebar">
+      <div class="side-group">
+        <div class="side-group-title">起步</div>
+        <a class="side-link active" href="#quickstart">安装与快速上手</a>
+        <a class="side-link" href="#daemon">常驻进程与核心架构</a>
+        <a class="side-link" href="#agents">支持的 Agent 与状态</a>
+      </div>
+      <div class="side-group">
+        <div class="side-group-title">多 Agent 协作</div>
+        <a class="side-link" href="#tasks">任务派单与定时巡检</a>
+        <a class="side-link" href="#mobile">手机端与隐私屏保穿透</a>
+        <a class="side-link" href="#lark">飞书多机器人与角色</a>
+        <a class="side-link" href="#remote-host">SSH 与直连远程主机</a>
+      </div>
+      <div class="side-group">
+        <div class="side-group-title">工作台与扩展</div>
+        <a class="side-link" href="#git">多仓 Git、预览与历史</a>
+        <a class="side-link" href="#plugins">插件、设备操控与主题</a>
+      </div>
+      <div class="side-group">
+        <div class="side-group-title">参考与排障</div>
+        <a class="side-link" href="#cli">CLI 命令行速查</a>
+        <a class="side-link" href="#shortcuts">全量快捷键速查</a>
+        <a class="side-link" href="#faq">常见问题与排障</a>
+      </div>
+    </aside>
+
+    <!-- 文档正文 -->
+    <main class="content" id="docMain">
+      <div class="doc-hero">
+        <h1>Posse 使用文档</h1>
+        <p>面向 AI 编码 Agent 的 macOS 原生终端工作台手册。覆盖安装配对、多 Agent 任务编排、手机远程桌面与隐私屏保穿透、飞书多机器人权限治理、插件与完整命令行和快捷键参考。</p>
+        <div class="meta-chips">
+          <span class="chip">版本 v0.2.0</span>
+          <span class="chip">macOS 13+</span>
+          <span class="chip">MyGo + libghostty-vt</span>
+          <span class="chip">MIT 开源</span>
+        </div>
+      </div>
+
+      <!-- 01 快速上手 -->
+      <section class="doc-sec" id="quickstart">
+        <h2><span class="sec-num">01</span>安装与快速上手</h2>
+        <h3>安装 macOS 桌面端（macOS 13+）</h3>
+        <p>推荐通过 Homebrew 同时安装 <code>Posse.app</code> 与 <code>posse</code> CLI：</p>
+        <div class="code-wrap">
+          <div class="code-head"><span>Homebrew</span><button class="copy-btn" type="button">复制</button></div>
+          <pre>brew install --cask syanbo/tap/posse</pre>
+        </div>
+        <p>也可以直接下载 DMG 拖入「应用程序」，应用内置增量自动更新，并在设置里提供一键安装 <code>posse</code> CLI：</p>
+        <ul>
+          <li>Apple 芯片：<a href="https://posse.shaoyan.uk/Posse.dmg">https://posse.shaoyan.uk/Posse.dmg</a></li>
+          <li>Intel 芯片：<a href="https://posse.shaoyan.uk/Posse-Intel.dmg">https://posse.shaoyan.uk/Posse-Intel.dmg</a></li>
+        </ul>
+
+        <h3 id="install">安装手机端（Android / iOS）</h3>
+        <ul>
+          <li><strong>Android</strong>：手机浏览器访问 <a href="https://posse.shaoyan.uk/android/index.html">posse.shaoyan.uk/android/index.html</a> 下载安装，后续应用内自动检查并提示新版本。</li>
+          <li><strong>iOS</strong>：暂未上架 App Store，可用 Xcode + <code>fvm</code> + Go 自行编译安装（免费 Apple ID 可用，7 天重签）：</li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>iOS 源码编译（免费 Apple ID 可用）</span><button class="copy-btn" type="button">复制</button></div>
+          <pre># 1. 用 Xcode 打开 mobile/ios/Runner.xcworkspace，将签名 Team 与 Bundle Identifier 改为你自己的
+#    - 免费 Apple ID：移除 Runner 的 Push Notifications / App Groups，并删除 PushService target
+# 2. 连接 iPhone 并开启开发者模式后运行：
+cd mobile && fvm install && fvm flutter run --release</pre>
+        </div>
+
+        <h3>首次使用 3 步</h3>
+        <ol>
+          <li>点击桌面侧栏左下角 <strong>+</strong> 添加你的项目目录，选择主目录或创建独立 <code>git worktree</code> 工作区。</li>
+          <li>新建终端（<kbd>⌘T</kbd>），直接输入 <code>claude</code>、<code>codex</code>、<code>grok</code>、<code>agy</code> 或 <code>opencode</code>，Posse 会自动识别运行态与待审批状态。</li>
+          <li>点击侧栏「手机」或运行 <code>posse mobile pair</code> 扫码配对手机端。</li>
+        </ol>
+
+        <h3>从源码构建桌面端</h3>
+        <div class="code-wrap">
+          <div class="code-head"><span>macOS 源码构建</span><button class="copy-btn" type="button">复制</button></div>
+          <pre>export GOPROXY=https://goproxy.cn,direct
+git clone https://github.com/syanbo/posse.git && cd posse
+. scripts/ts-tags.sh && posse_apply_ts_tags && go build -o bin/posse ./cmd/posse
+. scripts/ts-tags.sh && posse_apply_ts_tags && go tool mygo build -platform darwin/arm64 -skip-dmg -sign - -skip-notarize</pre>
+        </div>
+        <div class="callout tip">
+          <strong>提示：</strong>临时签名（<code>-sign -</code>）的本地构建不会触发自动更新，也不会被官方发布版覆盖。
+        </div>
+      </section>
+
+      <!-- 02 常驻进程与核心架构 -->
+      <section class="doc-sec" id="daemon">
+        <h2><span class="sec-num">02</span>常驻进程与核心架构</h2>
+        <p>单个 <code>posse</code> 二进制同时承担原生桌面窗口、后台常驻进程（<code>posse daemon</code>）与命令行工具。所有终端 PTY 与工作区状态都由常驻进程托管，界面关闭时终端继续在后台运行。</p>
+
+        <h3>无损热升级交接</h3>
+        <p>升级新版 Posse 或执行 <code>posse daemon handoff</code> 时，新版常驻进程会与旧进程建立交接通道，把活跃 PTY 和工作区状态移交过去，随后窗口、手机与飞书客户端自动重连，正在干活的 Agent 不会被杀掉。</p>
+
+        <h3>常用 Daemon 运维命令</h3>
+        <div class="code-wrap">
+          <div class="code-head"><span>Daemon 状态、内存与防休眠</span><button class="copy-btn" type="button">复制</button></div>
+          <pre># 查看常驻进程状态、PTY 用量与上限
+posse daemon status
+
+# 查看 daemon 及各终端子进程树内存明细
+posse daemon memory
+
+# 设置防休眠策略（off 关 / auto 有任务时保活 / display 保持亮屏）
+posse daemon awake auto
+
+# 实时订阅常驻进程事件流（NDJSON）
+posse daemon events --topic terminal,task</pre>
+        </div>
+
+        <h3>零配置侵入原理</h3>
+        <p>Posse 不会向你的 <code>~/.claude</code> 或 <code>~/.codex</code> 写入侵入式配置。在 Posse 终端内运行时，通过 <code>$POSSE_HOME/bin</code> shim 与启动参数动态注入 hooks 和 <code>OSC 7501</code> 状态信号，退出 Posse 后原有环境保持干净。</p>
+      </section>
+
+      <!-- 03 支持的 Agent 与状态 -->
+      <section class="doc-sec" id="agents">
+        <h2><span class="sec-num">03</span>支持的 Agent 与状态识别</h2>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Agent</th>
+                <th>状态来源</th>
+                <th>远程审批</th>
+                <th>模型 / 思考深度示例</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Claude Code</strong></td>
+                <td><code>OSC 7501</code> + 启动注入 hooks</td>
+                <td>手机 / 飞书</td>
+                <td><code>--model opus|sonnet|haiku --effort low|medium|high|xhigh|max</code></td>
+              </tr>
+              <tr>
+                <td><strong>Codex</strong></td>
+                <td><code>OSC 7501</code> + 启动注入 hooks</td>
+                <td>—</td>
+                <td><code>--model gpt-5.5 --effort low|medium|high|xhigh</code></td>
+              </tr>
+              <tr>
+                <td><strong>Grok</strong></td>
+                <td><code>OSC 7501</code> + 终端标题</td>
+                <td>—</td>
+                <td><code>--model &lt;grok models&gt; --effort &lt;level&gt;</code></td>
+              </tr>
+              <tr>
+                <td><strong>Antigravity (<code>agy</code>)</strong></td>
+                <td><code>OSC 7501</code> + hooks</td>
+                <td>飞书</td>
+                <td>透传 <code>--model</code> 与 <code>--effort</code> 给 <code>agy</code></td>
+              </tr>
+              <tr>
+                <td><strong>OpenCode</strong></td>
+                <td>插件 hooks</td>
+                <td>—</td>
+                <td><code>--model provider/model --effort &lt;variant&gt;</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>四端统一停止与回合快照撤回</h3>
+        <ul>
+          <li><strong>统一软停</strong>：桌面、手机、CLI 与飞书共用停止入口，原生会话支持单次 <code>Esc</code> 软停与代次防误杀，停止父任务时会级联取消托管子任务。</li>
+          <li><strong>隐式回合快照</strong>：Posse 会按 Agent 回合自动记录工作区快照，改坏文件可以直接撤回：</li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>查看快照并撤回 / 重做上一轮改动</span><button class="copy-btn" type="button">复制</button></div>
+          <pre>posse terminal snapshots
+posse terminal undo
+posse terminal redo</pre>
+        </div>
+      </section>
+
+      <!-- 04 任务编排与定时调度 -->
+      <section class="doc-sec" id="tasks">
+        <h2><span class="sec-num">04</span>多 Agent 任务编排与定时调度</h2>
+        <p><code>posse task</code> 让主协调 Agent（或你本人）把独立子任务派给其他 Agent，每个 worker 在单独终端和独立 <code>git worktree</code> 中运行，互不踩文件。</p>
+
+        <figure class="doc-fig">
+          <img loading="lazy" decoding="async" src="./assets/tasks.png" alt="Posse 任务页：派发任务、定时任务、worker 提问与 worktree 改动" data-lightbox="./assets/tasks.png" />
+          <figcaption><span>任务页统一展示派发任务与定时任务，支持直接回复 worker 提问并检查 worktree 改动</span><span>点击查看大图</span></figcaption>
+        </figure>
+
+        <h3>典型派单与验收循环</h3>
+        <div class="code-wrap">
+          <div class="code-head"><span>派发并行任务并查看结果</span><button class="copy-btn" type="button">复制</button></div>
+          <pre># 1. 在独立 worktree 启动 Codex worker
+posse task start --agent codex --worktree fix-crash --effort high --title "修复启动空指针" --spec-file - &lt;&lt;'SPEC'
+目标：复现并修复 cmd/posse 启动时的空指针崩溃。
+验收：补充单元测试，确保 go test ./cmd/posse 通过。
+SPEC
+
+# 2. 查看 worker 发回的消息、提问或完成报告（非阻塞）
+posse task inbox
+
+# 3. 回答 worker 提问或追加后续要求（复用已有上下文）
+posse task reply &lt;message-id&gt; "保留现有接口签名，补一条回归测试"
+posse task send &lt;task-id&gt; "顺便把错误文案改成中文"
+
+# 4. 检查 worktree 改动并合并回主分支
+posse workspace diff fix-crash
+posse workspace merge fix-crash</pre>
+        </div>
+
+        <h3>定时巡检（<code>posse schedule</code>）与分享包</h3>
+        <p>定时任务支持按 cron 自动运行 Agent 或纯脚本，跨轮把经验沉淀到 <code>memory.md</code>；导出时可自动打包角色、<code>SOUL.md</code> 与引用的技能脚本并重写路径，导入方默认暂停且可审查源码。</p>
+        <div class="code-wrap">
+          <div class="code-head"><span>创建、立即触发与导出定时任务</span><button class="copy-btn" type="button">复制</button></div>
+          <pre># 创建每晚 2 点巡检任务（默认暂停，加 --enabled 立即启用）
+posse schedule create --name nightly-audit --cron "0 2 * * *" \
+  --agent claude --project myapp --permission readonly \
+  --prompt "检查昨日提交的潜在回归，将结论追加到 memory.md" --enabled
+
+# 手动试跑一次（绕过 precheck）
+posse schedule run nightly-audit --test
+
+# 导出为自包含分享包，供团队成员导入
+posse schedule export nightly-audit -o nightly-audit.json
+posse schedule import nightly-audit.json --project myapp</pre>
+        </div>
+      </section>
+
+      <!-- 05 手机端与隐私屏保穿透 -->
+      <section class="doc-sec" id="mobile">
+        <h2><span class="sec-num">05</span>手机端、远程桌面与隐私屏保穿透</h2>
+        <p>配对后，手机端可以通过局域网、内置 Tailscale 或自建中转连接到 Mac，所有流量走端到端加密（WebSocket / QUIC）。</p>
+
+        <figure class="doc-fig">
+          <img loading="lazy" decoding="async" src="./assets/mobile-desk.png" alt="手机横屏远程操控 Mac 桌面" data-lightbox="./assets/mobile-desk.png" />
+          <figcaption><span>手机横屏低延迟远程桌面：支持触控板手势、外接键盘直通与 120Hz 手机比例虚拟屏</span><span>点击查看大图</span></figcaption>
+        </figure>
+
+        <h3>连接方式配置</h3>
+        <div class="code-wrap">
+          <div class="code-head"><span>扫码配对与内置 Tailscale / 中转配置</span><button class="copy-btn" type="button">复制</button></div>
+          <pre># 终端打印配对二维码
+posse mobile pair
+
+# 开启内置 Tailscale 节点并登录（公网直连，无需公网 IP）
+posse mobile tailscale on
+posse mobile tailscale login
+
+# 或配置自建中转邀请码
+posse mobile relay set &lt;invite-code&gt;</pre>
+        </div>
+
+        <h3>120Hz 虚拟屏与隐私屏保穿透</h3>
+        <ul>
+          <li><strong>手机比例 120Hz 虚拟屏</strong>：适配手机横竖屏比例与原地快速旋转，支持按窗口 ID 精准移入虚拟屏，并在移动端终端页悬浮 2D 桌面小窗。</li>
+          <li><strong>隐私屏保穿透</strong>：在 Mac 按 <kbd>⌃⌥⌘L</kbd> 开启全屏纯黑或 5×7 LED 点阵时钟防窥遮罩。办公室旁人看不到屏幕内容，但手机端连上后可直接穿透遮罩操控底层真实桌面，断连自动恢复防护。</li>
+          <li><strong>弱网画质策略</strong>：结合拥塞档位自动降码率保证终端文字清晰，静帧 300ms 后自动补发一帧高清刷新。</li>
+        </ul>
+      </section>
+
+      <!-- 06 飞书多机器人与全局角色 -->
+      <section class="doc-sec" id="lark">
+        <h2><span class="sec-num">06</span>飞书多机器人网关与全局角色</h2>
+        <p>Posse 托管 <code>lark-cli</code> 长连接，把全局角色（<code>posse bot</code>）与飞书机器人解耦路由，在私聊或工作群里用 Card 2.0 呈现任务进度、模型切换、上下文占比与审批按钮。</p>
+
+        <h3>全局角色与长期记忆</h3>
+        <div class="code-wrap">
+          <div class="code-head"><span>创建角色、配置 SOUL 与长期记忆</span><button class="copy-btn" type="button">复制</button></div>
+          <pre># 从自然语言生成角色草稿，或扫描仓库内角色定义
+posse bot generate "只读代码审查员，关注并发与内存泄漏"
+posse bot discover --workspace myapp
+
+# 查看或追加角色长期记忆（服务端自动去重）
+posse bot memory qa-reviewer --append "发布前必须检查 CHANGELOG 中英文同步"</pre>
+        </div>
+
+        <h3>绑定飞书机器人与权限治理</h3>
+        <div class="code-wrap">
+          <div class="code-head"><span>添加飞书应用与按群细粒度路由</span><button class="copy-btn" type="button">复制</button></div>
+          <pre># 查看本机 lark-cli profile 并接入 Posse
+posse lark profiles
+posse lark add --profile mybot --name "研发助手" --workspace myapp --permission ask --trigger allowlist
+
+# 给特定群绑定独立角色与触发策略
+posse lark chat set mybot oc_xxxxxx --role-id qa-reviewer --trigger allowlist</pre>
+        </div>
+
+        <div class="callout warn">
+          <strong>安全与隔离机制：</strong>飞书网关支持独立审批群（<code>--approval-chat</code>）、每群权限上限（<code>--max-permission</code>）、同事外部私聊目录/并发/频控隔离，以及对 <code>~/.ssh</code>、<code>~/.posse</code> 与本地会话历史的只读保护。群内可用指令包括 <code>/tasks</code>、<code>/model</code>、<code>/compact</code>、<code>/retry</code>、<code>/queue</code>。
+        </div>
+      </section>
+
+      <!-- 07 SSH 与直连远程主机 -->
+      <section class="doc-sec" id="remote-host">
+        <h2><span class="sec-num">07</span>SSH 与 Direct QUIC 远程主机</h2>
+        <p>可以在本地 Posse 窗口里同时接入多台远程 macOS 或 Linux 无头主机，多台 Mac 并发连同一主机时各自适配屏幕字号，切走后台保活 3 分钟，重连自动恢复控制。</p>
+        <div class="code-wrap">
+          <div class="code-head"><span>添加远程主机、安装无头服务与远程代理</span><button class="copy-btn" type="button">复制</button></div>
+          <pre># 添加 SSH 远程主机并推送安装无头 Posse 服务端（附带 systemd / launchd 自启）
+posse remote add build-box user@10.0.0.12
+posse remote install build-box --systemd --start
+
+# 检查联通性或发送 Wake-on-LAN 唤醒包
+posse remote check build-box
+posse remote wake build-box
+
+# 通过 --host 直接在本地终端操作远端主机的工作区与任务
+posse --host build-box workspace list
+posse --host build-box daemon status</pre>
+        </div>
+        <p>两台 Mac 之间还支持通过 <code>posse direct listen</code> + <code>posse direct peer-add &lt;fingerprint&gt;</code> 建立基于 Ed25519 验签的 Direct QUIC 直连。</p>
+      </section>
+
+      <!-- 08 多仓 Git、预览与跨引擎历史 -->
+      <section class="doc-sec" id="git">
+        <h2><span class="sec-num">08</span>多仓库 Git、内置网页与跨引擎历史</h2>
+        <figure class="doc-fig">
+          <img loading="lazy" decoding="async" src="./assets/git.png" alt="Posse 多仓库 Git 与左右对照 Diff" data-lightbox="./assets/git.png" />
+          <figcaption><span>照 WebStorm 交互模型做的多仓库 Git：改动分组、左右对照 Diff、储藏树与单文件提交</span><span>点击查看大图</span></figcaption>
+        </figure>
+
+        <h3>多仓库 Git 与文件预览</h3>
+        <ul>
+          <li>按 <kbd>⇧⌘G</kbd> 打开改动面板，<kbd>⌘K</kbd> 提交，<kbd>⌥⌘Z</kbd> 回滚，<kbd>⌘9</kbd> 查看提交图，支持可展开储藏树、逐行 Annotate、分支比较与冲突解决。</li>
+          <li>Markdown 支持<strong>源码 / 实时编辑 / 预览</strong>三态切换（含 Mermaid、Callout、Wiki 链接）；拖入或用 <code>posse open &lt;path&gt;</code> 可临时预览图片、动图、视频与本地 HTML。</li>
+        </ul>
+
+        <h3>给 Agent 驱动的内置网页（<code>posse web</code>）</h3>
+        <div class="code-wrap">
+          <div class="code-head"><span>Agent 调试本地前端页面典型循环</span><button class="copy-btn" type="button">复制</button></div>
+          <pre>posse web open http://localhost:5173
+posse web wait
+posse web snapshot                 # 列出带 [eN] 引用的交互元素
+posse web fill e2 "admin"
+posse web click e5
+posse web errors                   # 检查控制台报错与失败请求
+posse web screenshot               # 截屏供视觉验收</pre>
+        </div>
+
+        <h3>跨引擎会话历史检索</h3>
+        <p>自动索引 Claude Code、Codex、Grok、Antigravity、OpenCode 与 Cursor IDE 的本地会话：</p>
+        <div class="code-wrap">
+          <div class="code-head"><span>全文检索并按原配置一键续聊</span><button class="copy-btn" type="button">复制</button></div>
+          <pre>posse history search "热升级" --here
+posse history show &lt;session-id&gt; --tail 20
+posse history resume &lt;session-id&gt;</pre>
+        </div>
+      </section>
+
+      <!-- 09 插件、设备操控与主题 -->
+      <section class="doc-sec" id="plugins">
+        <h2><span class="sec-num">09</span>通用插件、设备操控与主题定制</h2>
+        <h3>插件分层与官方移动设备插件</h3>
+        <ul>
+          <li><strong>L0 扩展</strong>：配色主题与技能包。</li>
+          <li><strong>L1 脚本</strong>：放在 <code>$POSSE_HOME/scripts</code> 的单文件脚本与动态 CLI（<code>posse run</code>）。</li>
+          <li><strong>L3 设备画布</strong>：共享内存高帧率投屏与控制。官方 <code>posse.android</code>（Android 真机）与 <code>posse.ios</code>（iOS 模拟器 + USB 真机，支持 Vision OCR 与无重编码录屏）从 GitHub Releases 按需下载并校验 Ed25519 签名，未启用时零常驻内存。</li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>安装与诊断官方插件</span><button class="copy-btn" type="button">复制</button></div>
+          <pre>posse plugin install posse.android
+posse plugin install posse.ios
+posse plugin list
+posse plugin doctor</pre>
+        </div>
+
+        <h3 id="themes">8 套主题家族与 22 色编辑器</h3>
+        <figure class="doc-fig">
+          <img loading="lazy" decoding="async" src="./assets/theme-editor.png" alt="Posse 22 色可视化主题编辑器与 HSV 调色工作台" data-lightbox="./assets/theme-editor.png" />
+          <figcaption><span>内置 22 色可视化编辑器与 HSV 调色板，同步驱动界面、16 色终端、Diff 与 Markdown</span><span>点击查看大图</span></figcaption>
+        </figure>
+        <div class="code-wrap">
+          <div class="code-head"><span>命令行热切主题与导入外部配色</span><button class="copy-btn" type="button">复制</button></div>
+          <pre>posse theme list
+posse theme set tokyo-night --material glass --inactive-dim true
+posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code</pre>
+        </div>
+      </section>
+
+      <!-- 10 CLI 速查 -->
+      <section class="doc-sec" id="cli">
+        <h2><span class="sec-num">10</span>CLI 命令行速查</h2>
+        <p>所有命令支持 <code>--help</code> 查看完整参数，大部分支持 <code>--json</code> 输出供脚本和 Agent 解析。</p>
+
+        <div class="filter-bar" id="cliFilters">
+          <button class="fbtn active" type="button" data-cat="all">全部</button>
+          <button class="fbtn" type="button" data-cat="core">工作区 / 终端</button>
+          <button class="fbtn" type="button" data-cat="agent">任务 / 定时 / 角色</button>
+          <button class="fbtn" type="button" data-cat="remote">手机 / 飞书 / 远程</button>
+          <button class="fbtn" type="button" data-cat="ext">网页 / 插件 / 主题</button>
+        </div>
+
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:36%">命令</th>
+                <th style="width:14%">分组</th>
+                <th style="width:50%">说明</th>
+              </tr>
+            </thead>
+            <tbody id="cliTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 11 快捷键速查 -->
+      <section class="doc-sec" id="shortcuts">
+        <h2><span class="sec-num">11</span>全量快捷键速查</h2>
+        <p>所有非固定快捷键均可在「设置 › 快捷键」（<kbd>⌘,</kbd>）里按作用域自定义。</p>
+
+        <div class="filter-bar">
+          <input class="finput" id="keyFilter" type="search" placeholder="筛选快捷键，如：分栏、提交、屏保、⌘D..." />
+        </div>
+
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:24%">快捷键</th>
+                <th style="width:18%">分类</th>
+                <th style="width:58%">操作说明</th>
+              </tr>
+            </thead>
+            <tbody id="keyTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 12 常见问题与排障 -->
+      <section class="doc-sec" id="faq">
+        <h2><span class="sec-num">12</span>常见问题与排障</h2>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Posse 会修改我的 ~/.claude 或 ~/.codex 配置文件吗？</summary>
+            <div class="faq-body">不会。Posse 在拉起 Agent 时通过启动参数和环境变量动态注入 hooks 与 <code>OSC 7501</code> 状态信号，不改动你原有的本地配置文件；在系统自带终端里照旧使用原有工具不会受影响。</div>
+          </details>
+          <details class="faq-item">
+            <summary>关掉 Posse 窗口或升级新版本，正在跑任务的 Agent 会中断吗？</summary>
+            <div class="faq-body">不会。所有终端由单个 Go 常驻进程（<code>posse daemon</code>）托管，桌面窗口只是客户端，随时可以关闭重开；应用升级时新旧常驻进程会无损交接活跃 PTY，正在运行的 Agent 全程保持在线。</div>
+          </details>
+          <details class="faq-item">
+            <summary>离开公司局域网后，手机端怎么连回 Mac？</summary>
+            <div class="faq-body">支持三种方式：同局域网直连、开启 Posse 内置 Tailscale 节点（<code>posse mobile tailscale on &amp;&amp; posse mobile tailscale login</code>，无需公网 IP）或接入自建中转（<code>posse mobile relay set</code>）。全链路走 WebSocket / QUIC 端到端加密。</div>
+          </details>
+          <details class="faq-item">
+            <summary>iOS 手机端用免费 Apple ID 自行编译有什么限制？</summary>
+            <div class="faq-body">使用免费 Apple ID 时，按文档步骤在 Xcode 里移除 <code>Runner</code> 的 Push Notifications 与 App Groups，并删除 <code>PushService</code> target 即可编译安装。除离线推送外其余功能（终端、远程桌面、屏保穿透、审批等）均正常，每 7 天需要重新签名一次。</div>
+          </details>
+          <details class="faq-item">
+            <summary>安装 Android / iOS 设备插件会拖慢日常内存占用吗？</summary>
+            <div class="faq-body">不会。官方 <code>posse.android</code> 与 <code>posse.ios</code> 插件按需从 GitHub Releases 下载并校验 Ed25519 签名；未激活投屏或控制时零常驻内存。可用 <code>posse daemon memory</code> 随时核查进程树内存明细。</div>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <!-- 右侧本页目录 -->
+    <aside class="toc" id="toc">
+      <div class="toc-title">本页章节</div>
+      <a href="#quickstart">01 安装与快速上手</a>
+      <a href="#daemon">02 常驻进程与架构</a>
+      <a href="#agents">03 支持的 Agent</a>
+      <a href="#tasks">04 派单与定时巡检</a>
+      <a href="#mobile">05 手机与屏保穿透</a>
+      <a href="#lark">06 飞书多机器人</a>
+      <a href="#remote-host">07 SSH 远程主机</a>
+      <a href="#git">08 Git、网页与历史</a>
+      <a href="#plugins">09 插件与主题</a>
+      <a href="#cli">10 CLI 速查</a>
+      <a href="#shortcuts">11 快捷键速查</a>
+      <a href="#faq">12 常见问题与排障</a>
+    </aside>
+  </div>
+
+  <!-- ⌘K 全局搜索弹窗 -->
+  <div class="modal-bg" id="searchModal" role="dialog" aria-modal="true" aria-label="文档搜索">
+    <div class="modal">
+      <div class="modal-input-row">
+        <span style="color:var(--accent); font-family:var(--mono); font-size:13px;">&gt;_</span>
+        <input class="modal-input" id="modalInput" type="search" placeholder="输入关键词搜索文档、命令、快捷键或 FAQ..." autocomplete="off" />
+        <kbd>Esc</kbd>
+      </div>
+      <div class="modal-results" id="modalResults"></div>
+    </div>
+  </div>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true">
+    <img id="lightboxImg" src="" alt="预览大图" />
+  </div>
+  <button class="back-top" id="backTop" type="button" aria-label="回到顶部">↑</button>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      const toastEl = document.getElementById('toast');
+      let toastTimer = null;
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1800);
+      }
+
+      /* 1. 深浅阅读主题切换与本地持久化 */
+      const root = document.documentElement;
+      const themeBtn = document.getElementById('themeBtn');
+      function syncThemeBtn() {
+        const dark = root.getAttribute('data-theme') === 'dark';
+        themeBtn.textContent = dark ? '浅色阅读' : '深色阅读';
+      }
+      syncThemeBtn();
+      themeBtn.addEventListener('click', function () {
+        const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        try { localStorage.setItem('posse-docs-theme', next); } catch (e) {}
+        syncThemeBtn();
+      });
+
+      /* 2. 移动端抽屉目录 */
+      const sidebar = document.getElementById('sidebar');
+      document.getElementById('menuBtn').addEventListener('click', function () {
+        sidebar.classList.toggle('open');
+      });
+      sidebar.querySelectorAll('a').forEach(function (a) {
+        a.addEventListener('click', function () { sidebar.classList.remove('open'); });
+      });
+
+      /* 3. 给所有章节标题加 # 复制锚点按钮 */
+      document.querySelectorAll('.doc-sec').forEach(function (sec) {
+        const h2 = sec.querySelector('h2');
+        if (h2 && sec.id) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'anchor-copy';
+          b.textContent = '#';
+          b.title = '复制章节链接';
+          b.addEventListener('click', function () {
+            const url = location.href.split('#')[0] + '#' + sec.id;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(url).catch(function () {});
+            }
+            history.replaceState(null, '', '#' + sec.id);
+            showToast('✓ 已复制章节链接 #' + sec.id);
+          });
+          h2.appendChild(b);
+        }
+      });
+
+      /* 4. 代码块轻量 Shell 语法着色 + 一键复制 */
+      function escHtml(s) {
+        return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      }
+      function highlightShell(raw) {
+        return raw.split('\n').map(function (line) {
+          const trimmed = line.trim();
+          if (trimmed.startsWith('#')) {
+            return '<span class="tok-cmt">' + escHtml(line) + '</span>';
+          }
+          let out = escHtml(line);
+          out = out.replace(/("[^"]*")/g, '<span class="tok-str">$1</span>');
+          out = out.replace(/(^|\s)(--[a-zA-Z0-9-]+|-[a-zA-Z])(?=\s|$)/g, '$1<span class="tok-flg">$2</span>');
+          out = out.replace(/^(\s*)(posse|brew|git|cd|export|go)\b/, '$1<span class="tok-cmd">$2</span>');
+          return out;
+        }).join('\n');
+      }
+      document.querySelectorAll('.code-wrap').forEach(function (box) {
+        const btn = box.querySelector('.copy-btn');
+        const pre = box.querySelector('pre');
+        if (!pre) return;
+        const raw = pre.textContent;
+        pre.innerHTML = highlightShell(raw);
+        if (btn) {
+          btn.addEventListener('click', function () {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(raw).catch(function () {});
+            }
+            btn.textContent = '已复制';
+            showToast('✓ 已复制代码片段');
+            setTimeout(function () { btn.textContent = '复制'; }, 1500);
+          });
+        }
+      });
+
+      /* 5. CLI 速查表数据与筛选 */
+      const cliRows = [
+        { cmd: 'posse open <path|url> [--line N]', cat: 'core', label: '工作区/终端', desc: '打开项目目录，或在标签栏临时预览外部文件/定位行号' },
+        { cmd: 'posse daemon status / memory / awake / handoff', cat: 'core', label: '工作区/终端', desc: '查看常驻状态与 PTY 上限、内存树、防休眠设置或热升级交接' },
+        { cmd: 'posse workspace create <proj> <name> --mode worktree --agent claude', cat: 'core', label: '工作区/终端', desc: '在独立 git worktree 创建工作区并拉起指定 Agent' },
+        { cmd: 'posse workspace diff / merge <ws>', cat: 'core', label: '工作区/终端', desc: '查看 worktree 相对基准分支改动并合并回主目录' },
+        { cmd: 'posse terminal create / read / send / wait', cat: 'core', label: '工作区/终端', desc: '创建终端、读取屏幕输出、发送按键或等待空闲/退出' },
+        { cmd: 'posse terminal snapshots / undo / redo', cat: 'core', label: '工作区/终端', desc: '列出 Agent 回合隐式快照并撤回或重做工作区修改' },
+        { cmd: 'posse history search <query> / resume <id>', cat: 'core', label: '工作区/终端', desc: '跨引擎增量全文检索本地会话，按原配置一键续聊' },
+        { cmd: 'posse task start / inbox / reply / send / retry / close', cat: 'agent', label: '编排/角色', desc: '多 Agent 任务派单、异步收件箱、回复提问、续派与重试' },
+        { cmd: 'posse schedule create / list / run / export / import', cat: 'agent', label: '编排/角色', desc: '创建与触发 cron 定时巡检，打包分享角色/技能脚本并审查导入' },
+        { cmd: 'posse bot list / add / discover / generate / memory / soul', cat: 'agent', label: '编排/角色', desc: '管理全局角色库、仓库角色发现、AI 生成草稿与长期记忆' },
+        { cmd: 'posse agent permission list / allow / deny', cat: 'agent', label: '编排/角色', desc: '查看并审批挂起的 Claude / Antigravity 工具权限请求（仅人工终端可用）' },
+        { cmd: 'posse mobile pair / devices / tailscale / relay', cat: 'remote', label: '远程/飞书', desc: '扫码配对手机端、管理已配对设备、启用内置 Tailscale 或中转' },
+        { cmd: 'posse lark profiles / add / chat set / status', cat: 'remote', label: '远程/飞书', desc: '托管 lark-cli 飞书机器人与按群路由策略' },
+        { cmd: 'posse remote add / install / check / wake', cat: 'remote', label: '远程/飞书', desc: '管理 SSH / Direct QUIC 远程主机、部署无头服务与局域网唤醒' },
+        { cmd: 'posse server install --launchd | --systemd', cat: 'remote', label: '远程/飞书', desc: '在 macOS 或 Linux 上安装常驻进程开机自启服务' },
+        { cmd: 'posse web open / snapshot / click / fill / screenshot / errors', cat: 'ext', label: '扩展/主题', desc: '驱动内置 WebKit 网页标签页做自动化调试与视觉截图' },
+        { cmd: 'posse plugin install / list / update / doctor / devices', cat: 'ext', label: '扩展/主题', desc: '按需安装并验签官方设备插件（posse.android / posse.ios）与自定义插件' },
+        { cmd: 'posse theme list / set / import / export', cat: 'ext', label: '扩展/主题', desc: '热切换主题、材质与分栏压暗，导入 Ghostty / iTerm2 / VS Code 配色' },
+        { cmd: 'posse run <script> [args...]', cat: 'ext', label: '扩展/主题', desc: '运行 $POSSE_HOME/scripts 下的 L1 单文件脚本' }
+      ];
+      const cliBody = document.getElementById('cliTableBody');
+      function renderCli(cat) {
+        const list = cat === 'all' ? cliRows : cliRows.filter(function (r) { return r.cat === cat; });
+        cliBody.innerHTML = list.map(function (r) {
+          return '<tr><td><code>' + escHtml(r.cmd) + '</code></td><td>' + r.label + '</td><td>' + r.desc + '</td></tr>';
+        }).join('');
+      }
+      document.querySelectorAll('#cliFilters .fbtn').forEach(function (b) {
+        b.addEventListener('click', function () {
+          document.querySelectorAll('#cliFilters .fbtn').forEach(function (x) { x.classList.toggle('active', x === b); });
+          renderCli(b.getAttribute('data-cat'));
+        });
+      });
+      renderCli('all');
+
+      /* 6. 全量快捷键表（核对自 internal/app/keymap.go） */
+      const keyRows = [
+        ['⌘T', '窗口', '新建终端标签'],
+        ['⌥⌘T', '窗口', '新建内置网页标签'],
+        ['⌘N', '窗口', '新建工作区'],
+        ['⇧⌘N', '窗口', '新建随时草稿'],
+        ['⌘B', '窗口', '收起 / 展开侧栏'],
+        ['⌘;', '窗口', '打开常用提示词片段弹窗'],
+        ['⇧⌘T', '窗口', '快速切换与实时预览配色主题'],
+        ['⌃⌥⌘L', '隐私屏保', '开启全屏防窥隐私屏保（纯黑 / 5×7 LED 点阵时钟）'],
+        ['⌃⌥H', '远程主机', '切换本地 / 远程主机'],
+        ['⌘,', '窗口', '打开独立设置窗口（支持 ⌘F 全局中英搜索）'],
+        ['⌘1…9', '标签页', '直接切换到第 1–9 个标签页'],
+        ['⇧⌘] / ⇧⌘[', '标签页', '切换到下一个 / 上一个标签页（也支持 ⌃Tab）'],
+        ['⌘D / ⇧⌘D', '终端分栏', '向右分栏 / 向下分栏'],
+        ['⌃⌘D', '终端分栏', '关闭当前分栏'],
+        ['⌘] / ⌘[', '终端分栏', '在当前分栏网格中切换下一格 / 上一格'],
+        ['⌘K', '终端 / 文件', '在终端中清屏；在文件/改动视图中提交 Git 改动'],
+        ['⇧⌘J', '终端', '切换卡片视图与原始终端视图'],
+        ['⇧Enter', '终端', '终端输入框内插入换行'],
+        ['⌘P / ⇧⌘P', '文件与导航', '快速打开文件 / 全局随处搜索'],
+        ['⇧⌘F', '文件与导航', '跨文件内容搜索'],
+        ['⌘L / ⇧⌘E', '文件与导航', '切换右侧文件面板 / 聚焦文件树'],
+        ['⇧⌘G', 'Git', '打开多仓库改动面板'],
+        ['⇧⌘K', 'Git', '推送到远程仓库（Push）'],
+        ['⌥⌘N', 'Git', '新建 Git 分支'],
+        ['⌘9', 'Git', '打开 Git 提交历史图'],
+        ['F7 / ⇧F7', 'Git Diff', '跳转到下一处 / 上一处代码差异'],
+        ['⌥⌘Z', 'Git Diff', '回滚当前改动块或选中文件'],
+        ['⌘R / ⇧⌘R', '内置网页', '刷新 / 强制刷新当前网页标签'],
+        ['⇧⌘M / ⌥⌘I', '内置网页', '切换手机视图模拟 / 打开 Web Inspector'],
+        ['⌃B / ⌃H / ⌃S', '设备投屏', '在设备画布中触发返回 / 主屏 / 多任务'],
+        ['⇧⌘S', '设备投屏', '截取当前设备投屏画面'],
+        ['⌃⌥Esc', '远程桌面', '释放远端 Mac 快捷键直通焦点']
+      ];
+      const keyBody = document.getElementById('keyTableBody');
+      const keyFilter = document.getElementById('keyFilter');
+      function renderKeys(q) {
+        const kw = (q || '').trim().toLowerCase();
+        const filtered = keyRows.filter(function (row) {
+          return !kw || row.join(' ').toLowerCase().indexOf(kw) !== -1;
+        });
+        keyBody.innerHTML = filtered.map(function (row) {
+          return '<tr><td><kbd>' + row[0] + '</kbd></td><td>' + row[1] + '</td><td>' + row[2] + '</td></tr>';
+        }).join('') || '<tr><td colspan="3" style="color:var(--faint); text-align:center;">没有匹配的快捷键</td></tr>';
+      }
+      keyFilter.addEventListener('input', function () { renderKeys(keyFilter.value); });
+      renderKeys('');
+
+      /* 7. 顶部进度条 + Scrollspy + 返回顶部 */
+      const progressBar = document.getElementById('progressBar');
+      const backTop = document.getElementById('backTop');
+      const sections = Array.from(document.querySelectorAll('.doc-sec'));
+      const sideLinks = Array.from(document.querySelectorAll('.side-link'));
+      const tocLinks = Array.from(document.querySelectorAll('.toc a'));
+      function onScroll() {
+        const max = document.documentElement.scrollHeight - window.innerHeight;
+        progressBar.style.width = (max > 0 ? Math.min(100, (window.scrollY / max) * 100) : 0) + '%';
+        backTop.classList.toggle('show', window.scrollY > 420);
+        let activeId = sections[0] ? sections[0].id : '';
+        for (let i = 0; i < sections.length; i++) {
+          if (sections[i].getBoundingClientRect().top <= 130) activeId = sections[i].id;
+        }
+        sideLinks.forEach(function (a) { a.classList.toggle('active', a.getAttribute('href') === '#' + activeId); });
+        tocLinks.forEach(function (a) { a.classList.toggle('active', a.getAttribute('href') === '#' + activeId); });
+      }
+      window.addEventListener('scroll', onScroll, { passive: true });
+      backTop.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: 'smooth' }); });
+      onScroll();
+
+      /* 8. ⌘K 实时全文搜索索引（涵盖章节、CLI、快捷键与 FAQ） */
+      const index = [];
+      sections.forEach(function (sec) {
+        const h2 = sec.querySelector('h2');
+        const numEl = h2 ? h2.querySelector('.sec-num') : null;
+        const numTxt = numEl ? numEl.textContent.trim() : '';
+        const h2Clone = h2 ? h2.cloneNode(true) : null;
+        if (h2Clone) {
+          h2Clone.querySelectorAll('.sec-num, .anchor-copy').forEach(function (n) { n.remove(); });
+        }
+        const rawTitle = h2Clone ? h2Clone.textContent.trim() : sec.id;
+        const title = numTxt ? (numTxt + ' · ' + rawTitle) : rawTitle;
+        const firstP = sec.querySelector('p, summary');
+        const fullText = sec.textContent.replace(/#/g, '').replace(/\s+/g, ' ').trim();
+        const snip = firstP ? firstP.textContent.replace(/\s+/g, ' ').trim().slice(0, 120) : fullText.slice(0, 120);
+        index.push({ id: sec.id, title: title, snip: snip, hay: (title + ' ' + fullText).toLowerCase() });
+      });
+      cliRows.forEach(function (r) {
+        index.push({ id: 'cli', title: r.cmd, snip: 'CLI · ' + r.desc, hay: (r.cmd + ' ' + r.desc + ' ' + r.label).toLowerCase() });
+      });
+      keyRows.forEach(function (r) {
+        index.push({ id: 'shortcuts', title: r[0] + ' · ' + r[2], snip: '快捷键 · ' + r[1], hay: r.join(' ').toLowerCase() });
+      });
+
+      const modal = document.getElementById('searchModal');
+      const modalInput = document.getElementById('modalInput');
+      const modalResults = document.getElementById('modalResults');
+      let selIdx = 0;
+      let curMatches = [];
+
+      function renderSearch(q) {
+        const kw = (q || '').trim().toLowerCase();
+        curMatches = kw
+          ? index.filter(function (item) { return item.hay.indexOf(kw) !== -1; }).slice(0, 14)
+          : index.slice(0, 12);
+        selIdx = 0;
+        if (!curMatches.length) {
+          modalResults.innerHTML = '<div class="res-empty">没有找到与 “' + escHtml(q) + '” 匹配的文档或命令</div>';
+          return;
+        }
+        modalResults.innerHTML = curMatches.map(function (item, idx) {
+          return '<div class="res-item' + (idx === 0 ? ' sel' : '') + '" data-idx="' + idx + '">' +
+            '<div class="res-title">' + escHtml(item.title) + '</div>' +
+            '<div class="res-snip">' + escHtml(item.snip) + '</div></div>';
+        }).join('');
+      }
+      function openSearch() {
+        modal.classList.add('open');
+        modalInput.value = '';
+        renderSearch('');
+        setTimeout(function () { modalInput.focus(); }, 20);
+      }
+      function closeSearch() { modal.classList.remove('open'); }
+      function jumpTo(item) {
+        if (!item) return;
+        closeSearch();
+        const el = document.getElementById(item.id);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          el.classList.remove('flash');
+          void el.offsetWidth;
+          el.classList.add('flash');
+        }
+      }
+
+      document.getElementById('searchTrigger').addEventListener('click', openSearch);
+      modal.addEventListener('click', function (e) { if (e.target === modal) closeSearch(); });
+      modalInput.addEventListener('input', function () { renderSearch(modalInput.value); });
+      modalResults.addEventListener('click', function (e) {
+        const row = e.target.closest('.res-item');
+        if (row) jumpTo(curMatches[Number(row.getAttribute('data-idx'))]);
+      });
+
+      /* 9. 灯箱 */
+      const lightbox = document.getElementById('lightbox');
+      const lightboxImg = document.getElementById('lightboxImg');
+      document.addEventListener('click', function (e) {
+        const img = e.target.closest('[data-lightbox]');
+        if (img) {
+          lightboxImg.src = img.getAttribute('data-lightbox');
+          lightbox.classList.add('open');
+        }
+      });
+      lightbox.addEventListener('click', function () { lightbox.classList.remove('open'); });
+
+      window.addEventListener('keydown', function (e) {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          if (modal.classList.contains('open')) closeSearch(); else openSearch();
+          return;
+        }
+        if (e.key === 'Escape') {
+          closeSearch();
+          lightbox.classList.remove('open');
+          return;
+        }
+        if (!modal.classList.contains('open')) return;
+        if (e.key === 'ArrowDown' && curMatches.length) {
+          e.preventDefault();
+          selIdx = (selIdx + 1) % curMatches.length;
+        } else if (e.key === 'ArrowUp' && curMatches.length) {
+          e.preventDefault();
+          selIdx = (selIdx - 1 + curMatches.length) % curMatches.length;
+        } else if (e.key === 'Enter' && curMatches[selIdx]) {
+          e.preventDefault();
+          jumpTo(curMatches[selIdx]);
+          return;
+        } else {
+          return;
+        }
+        modalResults.querySelectorAll('.res-item').forEach(function (el, idx) {
+          el.classList.toggle('sel', idx === selIdx);
+          if (idx === selIdx) el.scrollIntoView({ block: 'nearest' });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
