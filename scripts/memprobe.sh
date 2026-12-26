@@ -39,7 +39,8 @@ for i in range(n):
     p = json.load(open(os.path.join(tmp, f"{i}.json")))["processes"][0]
     parts = {"gpu": 0, "untagged": 0, "malloc": 0, "other": 0}
     for name, v in p["categories"].items():
-        parts[group(name)] += v.get("dirty", 0) + v.get("swapped", 0)
+        # Apple footprint -j 的 dirty 已包含 swapped（压缩页），二者相加会重复计入导致分类之和大于 phys_footprint。
+        parts[group(name)] += v.get("dirty", 0)
     samples.append((p["footprint"], parts))
 
 totals = [t for t, _ in samples]
