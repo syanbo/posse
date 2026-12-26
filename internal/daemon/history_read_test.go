@@ -97,6 +97,13 @@ func TestHistorySearchAntigravityDirAndSkipSelf(t *testing.T) {
 		"query": "targetkeyword",
 		"cwd":   resolvePath(w.Path),
 	})
+	// 默认关闭时，个人终端调用 history.search 也应被拒绝
+	if _, err := d.historySearch(peerCtx, rawSearch); err == nil {
+		t.Fatal("expected history.search from terminal peer to be denied when HistoryRecall is off")
+	}
+	if err := agent.SetHistoryRecall(d.cfg.Home, true); err != nil {
+		t.Fatal(err)
+	}
 	res, err := d.historySearch(peerCtx, rawSearch)
 	if err != nil {
 		t.Fatalf("historySearch: %v", err)
@@ -228,40 +235,45 @@ func TestHistoryReadAuthorizationAndNoRefreshBlock(t *testing.T) {
 	}
 
 	readRaw, _ := json.Marshal(map[string]any{"session": sid, "around": 0})
+	showRaw, _ := json.Marshal(map[string]any{"session": sid})
+	searchRaw, _ := json.Marshal(map[string]any{"query": "devicectl"})
+	listRaw, _ := json.Marshal(map[string]any{"limit": 5})
 	briefRaw, _ := json.Marshal(map[string]any{"cwd": resolvePath(w.Path)})
 
-	// 0. 默认关闭门禁：未开启 HistoryRecall 时，sessionBrief 不注入目录历史简报（角色 SOUL 照常），托管终端 history.brief 返回空，history.read 返回 permission_denied
+	allHistoryRPCs := []struct {
+		name string
+		fn   func(context.Context, json.RawMessage) (any, error)
+		raw  json.RawMessage
+	}{
+		{"history.read", d.historyRead, readRaw},
+		{"history.show", d.historyShow, showRaw},
+		{"history.search", d.historySearch, searchRaw},
+		{"history.list", d.historyList, listRaw},
+		{"history.brief", d.historyBrief, briefRaw},
+	}
+
+	// 0. 默认关闭门禁：托管个人终端调用全部 history.* 均返回 permission_denied（杜绝退回调 history.show）；桌面/非托管调用不受影响
 	if agent.HistoryRecall(d.cfg.Home) {
 		t.Fatal("HistoryRecall must default to false")
 	}
-	if got := d.sessionBrief(ctx, personalSess, hookEventParams{Agent: "claude", Event: "SessionStart", Payload: json.RawMessage(`{"source":"startup"}`)}); got != "" {
-		t.Fatalf("expected empty sessionBrief when HistoryRecall is off, got %q", got)
-	}
-	offBrief, err := d.historyBrief(rpc.WithPeerPID(ctx, personalSess.Pid()), briefRaw)
-	if err != nil {
-		t.Fatalf("historyBrief from peer when disabled: %v", err)
-	}
-	if b, _ := json.Marshal(offBrief); string(b) != "" && json.Valid(b) {
-		var parsed struct {
-			Brief string `json:"brief"`
-		}
-		_ = json.Unmarshal(b, &parsed)
-		if parsed.Brief != "" {
-			t.Fatalf("expected empty brief from terminal peer when disabled, got %q", parsed.Brief)
+	for _, rpcCase := range allHistoryRPCs {
+		if _, err := rpcCase.fn(rpc.WithPeerPID(ctx, personalSess.Pid()), rpcCase.raw); err == nil {
+			t.Fatalf("expected %s from personal terminal to be denied when HistoryRecall is off", rpcCase.name)
+		} else if re := (*rpc.Error)(nil); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+			t.Fatalf("disabled %s err = %v, want permission_denied", rpcCase.name, err)
 		}
 	}
-	if _, err := d.historyRead(rpc.WithPeerPID(ctx, personalSess.Pid()), readRaw); err == nil {
-		t.Fatal("expected history.read to be denied when HistoryRecall is disabled by default")
-	} else if re := (*rpc.Error)(nil); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
-		t.Fatalf("disabled history.read err = %v, want permission_denied", err)
+	// 非托管本机调用（模拟桌面窗口 / 管理端）在开关关闭时仍可正常浏览
+	if _, err := d.historyShow(rpc.WithPeerPID(ctx, os.Getpid()), showRaw); err != nil {
+		t.Fatalf("expected desktop/non-terminal history.show to remain available when HistoryRecall is off: %v", err)
 	}
 
-	// 开启设置开关后无需重启立即生效
+	// 开启设置开关后无需重启立即生效，但 SessionStart 依然零主动注入目录简报（仅角色终端注入 SOUL）
 	if err := agent.SetHistoryRecall(d.cfg.Home, true); err != nil {
 		t.Fatalf("SetHistoryRecall(true): %v", err)
 	}
-	if got := d.sessionBrief(ctx, personalSess, hookEventParams{Agent: "claude", Event: "SessionStart", Payload: json.RawMessage(`{"source":"startup"}`)}); got == "" {
-		t.Fatal("expected non-empty sessionBrief after enabling HistoryRecall")
+	if got := d.sessionBrief(ctx, personalSess, hookEventParams{Agent: "claude", Event: "SessionStart", Payload: json.RawMessage(`{"source":"startup"}`)}); got != "" {
+		t.Fatalf("expected sessionBrief to stay empty for personal terminal (no push summary), got %q", got)
 	}
 
 	// 1. TC-06: 故意将 lastRun 拨回 2 分钟前并挂载更新计数钩子，验证个人终端与本机非终端进程放行且 0 次触发索引更新
@@ -293,7 +305,7 @@ func TestHistoryReadAuthorizationAndNoRefreshBlock(t *testing.T) {
 		t.Fatalf("history.read triggered %d index updates on stale lastRun, want 0", n)
 	}
 
-	// 2. TC-05 常规受限终端：角色终端、讨论成员、飞书终端、定时任务均须被拒绝
+	// 2. TC-05 常规受限终端：即使开关开启，角色终端、讨论成员、飞书终端、定时任务调用全部 history.*（含 history.show）均须被拒绝
 	for _, tc := range []struct {
 		name string
 		pid  int
@@ -303,10 +315,12 @@ func TestHistoryReadAuthorizationAndNoRefreshBlock(t *testing.T) {
 		{"lark-bound worker", larkSess.Pid()},
 		{"schedule worker", schedSess.Pid()},
 	} {
-		_, err := d.historyRead(rpc.WithPeerPID(ctx, tc.pid), readRaw)
-		var re *rpc.Error
-		if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
-			t.Fatalf("%s history.read = %v, want permission_denied", tc.name, err)
+		for _, rpcCase := range allHistoryRPCs {
+			_, err := rpcCase.fn(rpc.WithPeerPID(ctx, tc.pid), rpcCase.raw)
+			var re *rpc.Error
+			if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+				t.Fatalf("%s %s = %v, want permission_denied", tc.name, rpcCase.name, err)
+			}
 		}
 	}
 

@@ -237,7 +237,7 @@ func posseDigest() string {
 // 改了技能内容要给 posseSkillsVersion 加一，再把这里换成新的摘要：
 // 不加版本，装着旧内容的旧 Posse 和新 Posse 会轮流把对方装的换掉。
 func TestPosseSkillsVersion(t *testing.T) {
-	const version, digest = 8, "5f05374964d6"
+	const version, digest = 9, "cc30b8771797"
 	if posseSkillsVersion != version || posseDigest() != digest {
 		t.Fatalf("skills content is %s at version %d: bump posseSkillsVersion and update this test", posseDigest(), posseSkillsVersion)
 	}
@@ -256,7 +256,7 @@ func TestPosseNewerInstalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(home, ".agents", "skills", TasksSkill, "SKILL.md")
-	newer := strings.Replace(PosseSkills()[0].Content, versionKey+`: "8"`, versionKey+`: "9"`, 1) + "newer body\n"
+	newer := strings.Replace(PosseSkills()[0].Content, versionKey+`: "9"`, versionKey+`: "10"`, 1) + "newer body\n"
 	os.WriteFile(file, []byte(newer), 0o644)
 	if st := ReadPosse(home); !st.Current() {
 		t.Fatalf("newer install treated as outdated: %+v", st)

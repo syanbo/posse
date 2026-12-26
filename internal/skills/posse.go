@@ -33,7 +33,7 @@ const (
 	pluginMarkerPrefix = "managed-by: posse-plugin:"
 	// posseSkillsVersion 是自带技能内容的版本，跟着 posseMarker 写进 metadata。改了技能内容就加一
 	// （TestPosseSkillsVersion 守着），比装上的旧的 Posse 不去降级它。
-	posseSkillsVersion = 8
+	posseSkillsVersion = 9
 	versionKey         = "posse-skills-version"
 
 	// PosseSyncTargetClaude / PosseSyncTargetAntigravity 是内置技能的独立软链目标标识。
@@ -74,10 +74,10 @@ Run ` + "`posse role learn-guide`" + ` and follow it strictly: inspect existing 
 
 var cliSkill = `---
 name: posse-cli
-description: "Operate Posse workspaces, terminals, discussions, squads, bots, schedules, Feishu bridges, remote Macs (--host), embedded web tabs, local agent assets, and real-time events via the posse CLI. Use when running inside Posse (POSSE_TERMINAL_ID is set) and you need to query or orchestrate Posse beyond posse task."
+description: "Operate Posse workspaces, terminals, discussions, bots, schedules, Feishu bridges, remote Macs (--host), embedded web tabs, past session history, local agent assets, and real-time events via the posse CLI. Use when running inside Posse (POSSE_TERMINAL_ID is set) and you need to query or orchestrate Posse beyond posse task, or recall past session commands and decisions."
 ` + posseMetadata + `---
 
-Run ` + "`posse agent guide`" + ` to list available operational domains, then run ` + "`posse agent guide <topic>`" + ` (for example ` + "`posse agent guide discussions`" + `, ` + "`posse agent guide remote`" + `, ` + "`posse agent guide events`" + `, ` + "`posse agent guide assets`" + `) for the exact commands of this Posse version. Pass ` + "`--json`" + ` for structured output.
+Run ` + "`posse agent guide`" + ` to list available operational domains, then run ` + "`posse agent guide <topic>`" + ` (for example ` + "`posse agent guide history`" + `, ` + "`posse agent guide discussions`" + `, ` + "`posse agent guide remote`" + `, ` + "`posse agent guide events`" + `, ` + "`posse agent guide assets`" + `) for the exact commands of this Posse version. Pass ` + "`--json`" + ` for structured output.
 `
 
 // TasksFrontmatter 是编排技能的头部，不带 Posse 的标记：`posse task guide --skill` 给用户自己放的技能用，

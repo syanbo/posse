@@ -358,6 +358,9 @@ func (d *Daemon) resolveHistoryBotFilter(ctx context.Context, p historyQueryPara
 }
 
 func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
+		return nil, err
+	}
 	p, idx, indexing, err := d.prepareHistoryQuery(ctx, raw)
 	if err != nil {
 		return nil, err
@@ -399,6 +402,9 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 }
 
 func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
+		return nil, err
+	}
 	p, idx, indexing, err := d.prepareHistoryQuery(ctx, raw)
 	if err != nil {
 		return nil, err
@@ -434,6 +440,9 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 }
 
 func (d *Daemon) historyBrief(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
+		return nil, err
+	}
 	var p struct {
 		Cwd  string `json:"cwd"`
 		Skip string `json:"skip"`
@@ -444,16 +453,6 @@ func (d *Daemon) historyBrief(ctx context.Context, raw json.RawMessage) (any, er
 	p.Cwd = filepath.Clean(p.Cwd)
 	if !filepath.IsAbs(p.Cwd) || filepath.Dir(p.Cwd) == p.Cwd {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "history brief requires an absolute project directory")
-	}
-	if !d.historyRecallEnabled() {
-		if info, err := d.resolveRoleCaller(ctx, ""); err != nil {
-			return nil, err
-		} else if info.FromPeerPID {
-			return struct {
-				Brief  string        `json:"brief"`
-				Status historyStatus `json:"status"`
-			}{Brief: "", Status: d.historyStatus(ctx, false)}, nil
-		}
 	}
 	indexing := d.refreshHistory(ctx, false, historyWait)
 	brief, err := d.indexedAntigravityBrief(ctx, p.Cwd, p.Skip)
@@ -594,24 +593,30 @@ func (d *Daemon) historyRecallEnabled() bool {
 	return agent.HistoryRecall(d.cfg.Home)
 }
 
-// authorizePersonalHistoryRead 要求设置页已开启历史回溯，且仅放行本机顶层个人终端与本机管理端，拒绝所有任务/讨论/飞书/定时/角色 worker。
-func (d *Daemon) authorizePersonalHistoryRead(ctx context.Context) error {
-	if !d.historyRecallEnabled() {
-		return rpc.Errorf(rpc.CodePermissionDenied, "session history recall is disabled; enable it in Settings > Agent")
-	}
+// authorizeTerminalHistoryAccess 统一校验托管终端对 history.* 读取接口的访问权限：
+// 1. 桌面窗口、手机端与外部非托管管理端（FromPeerPID == false）始终放行；
+// 2. 托管受限终端（任务/讨论/飞书/定时/角色 worker）一律拒绝全部历史查询，堵死借 history.show 绕过；
+// 3. 托管个人终端须在「设置 › Agent › 会话历史回溯」开启后方可按需检索与回读。
+func (d *Daemon) authorizeTerminalHistoryAccess(ctx context.Context) error {
 	info, err := d.resolveRoleCaller(ctx, "")
 	if err != nil {
 		return err
 	}
+	if !info.FromPeerPID {
+		return nil
+	}
 	if info.Trust == store.TrustExternal || info.IsWorker || info.IsLark || info.IsSchedule || info.BotID != "" {
-		return rpc.Errorf(rpc.CodePermissionDenied, "history.read is only available from personal terminals")
+		return rpc.Errorf(rpc.CodePermissionDenied, "session history is only available from personal terminals")
+	}
+	if !d.historyRecallEnabled() {
+		return rpc.Errorf(rpc.CodePermissionDenied, "session history recall is disabled; enable it in Settings > Agent")
 	}
 	return nil
 }
 
 // historyRead 按消息序号或锚点邻域受限读取当前索引快照，不触发增量索引等待。
 func (d *Daemon) historyRead(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.authorizePersonalHistoryRead(ctx); err != nil {
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
 		return nil, err
 	}
 	var p historyReadParams
@@ -673,6 +678,9 @@ func (d *Daemon) historyRead(ctx context.Context, raw json.RawMessage) (any, err
 }
 
 func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
+		return nil, err
+	}
 	var p historyShowParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err

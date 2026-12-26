@@ -44,7 +44,7 @@ func TestAntigravityTaskHandoff(t *testing.T) {
 	if out := string(b); !strings.Contains(out, "Previous task context") || !strings.Contains(out, "55555555-5555-4555-8555-555555555555") || strings.Contains(out, "66666666-6666-4666-8666-666666666666") {
 		t.Fatalf("unexpected brief: %s", out)
 	}
-	if prompt := workerPrompt(store.Task{ID: "k_test", Agent: "antigravity", Spec: "Original spec"}, w); !strings.Contains(prompt, "`posse history brief`") || !strings.HasSuffix(prompt, "Original spec") {
+	if prompt := workerPrompt(store.Task{ID: "k_test", Agent: "antigravity", Spec: "Original spec"}, w); strings.Contains(prompt, "posse history") || !strings.HasSuffix(prompt, "Original spec") {
 		t.Fatal(prompt)
 	}
 }
@@ -117,33 +117,6 @@ func TestAntigravityBriefUsesKnownDirectory(t *testing.T) {
 	}
 	check("")
 	check(known)
-}
-
-func TestWantSessionBrief(t *testing.T) {
-	startup := json.RawMessage(`{"source":"startup","session_id":"s1"}`)
-	if !wantSessionBrief("claude", "SessionStart", startup, nil) {
-		t.Fatal("claude startup")
-	}
-	if !wantSessionBrief("codex", "SessionStart", json.RawMessage(`{}`), []string{"zsh", "-lc", "codex"}) {
-		t.Fatal("codex new session")
-	}
-	for _, c := range []struct {
-		agent, event string
-		payload      string
-		cmd          []string
-	}{
-		{"claude", "SessionStart", `{"source":"resume"}`, nil},
-		{"claude", "SessionStart", `{"source":"compact"}`, nil},
-		{"claude", "SessionStart", `{"source":"clear"}`, nil},
-		{"claude", "UserPromptSubmit", `{"source":"startup"}`, nil},
-		{"grok", "SessionStart", `{"source":"startup"}`, nil},
-		{"codex", "SessionStart", `{}`, []string{"zsh", "-lc", "codex resume 'sid'"}},
-		{"claude", "SessionStart", `{"source":"startup"}`, []string{"zsh", "-lc", "claude --resume 'sid'"}},
-	} {
-		if wantSessionBrief(c.agent, c.event, json.RawMessage(c.payload), c.cmd) {
-			t.Fatalf("should skip %s %s %s", c.agent, c.event, c.payload)
-		}
-	}
 }
 
 func TestWantRoleBriefReinjectsOnClaudeCompactAndClear(t *testing.T) {

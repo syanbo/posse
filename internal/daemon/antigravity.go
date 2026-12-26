@@ -402,13 +402,8 @@ func (d *Daemon) antigravityHook(ctx context.Context, s *session, p hookEventPar
 			!slices.ContainsFunc(payload.Workspaces, func(path string) bool { return resolvePath(path) == dir }) {
 			return hookEventResult{}
 		}
-		d.refreshHistory(ctx, false, 500*time.Millisecond)
-		var dirBrief string
-		if brief, err := d.indexedAntigravityBrief(ctx, dir, payload.Session); err == nil {
-			dirBrief = brief
-		}
-		if combined := joinBriefs(d.roleBrief(s.BotID), dirBrief); combined != "" {
-			return hookEventResult{Brief: combined}
+		if roleText := d.roleBrief(s.BotID); roleText != "" {
+			return hookEventResult{Brief: roleText}
 		}
 	}
 	return hookEventResult{}

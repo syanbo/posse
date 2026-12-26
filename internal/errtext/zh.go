@@ -1266,6 +1266,6 @@ var zh = [][2]string{
 	{"invalid rule filename", "规则文件名格式无效"},
 	{"invalid memory filename", "记忆文件名格式无效"},
 	{"session history recall is disabled; enable it in Settings > Agent", "会话历史回溯已关闭，请在「设置 › Agent」中开启"},
-	{"history.read is only available from personal terminals", "history.read 仅可在个人终端中使用"},
+	{"session history is only available from personal terminals", "会话历史仅可在个人终端中查询"},
 	{"not found", "找不到"},
 }

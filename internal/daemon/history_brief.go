@@ -6,27 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"posse/internal/agent"
 	"posse/internal/store"
 )
-
-// wantSessionBrief 是新开的 Claude、Codex 才带上这段目录里的近期会话。
-// 恢复、压缩、清空都不带：Claude 看 source，Codex 的 SessionStart 不带 source，再看启动命令是不是恢复。
-func wantSessionBrief(agentName, event string, payload json.RawMessage, command []string) bool {
-	if event != "SessionStart" || (agentName != "claude" && agentName != "codex") {
-		return false
-	}
-	var src struct {
-		Source string `json:"source"`
-	}
-	json.Unmarshal(payload, &src)
-	switch src.Source {
-	case "", "startup":
-	default:
-		return false
-	}
-	return !commandResumes(command)
-}
 
 // wantRoleBrief 决定是否在该 hook 事件注入角色档案（SOUL.md / MEMORY.md / 可写路径）。
 // Claude 在新开、/compact 与 /clear 后都重新注入，避免压缩或清空上下文后丢失角色人设与记忆；
@@ -119,30 +100,13 @@ func (d *Daemon) roleBrief(roleID string) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func joinBriefs(parts ...string) string {
-	var out []string
-	for _, p := range parts {
-		if t := strings.TrimSpace(p); t != "" {
-			out = append(out, t)
-		}
-	}
-	return strings.Join(out, "\n\n")
-}
-
-// sessionBrief 从已有索引读这个终端所在目录的最近几条会话，并在角色终端启动或压缩/清空后附上角色档案说明。不在这里刷新索引：hook 只有两秒。
-func (d *Daemon) sessionBrief(ctx context.Context, s *session, p hookEventParams) string {
+// sessionBrief 在角色终端启动或压缩/清空后附上角色档案说明（SOUL.md / MEMORY.md）。不自动注入目录历史会话简报。
+func (d *Daemon) sessionBrief(_ context.Context, s *session, p hookEventParams) string {
 	if s == nil {
 		return ""
 	}
-	var roleText string
 	if s.BotID != "" && wantRoleBrief(p.Agent, p.Event, p.Payload, s.Command) {
-		roleText = d.roleBrief(s.BotID)
+		return d.roleBrief(s.BotID)
 	}
-	var dirText string
-	if d.historyRecallEnabled() && wantSessionBrief(p.Agent, p.Event, p.Payload, s.Command) && s.Dir != "" {
-		if text, err := d.indexedAntigravityBrief(ctx, resolvePath(s.Dir), agent.SessionOf(p.Payload)); err == nil {
-			dirText = text
-		}
-	}
-	return joinBriefs(roleText, dirText)
+	return ""
 }
