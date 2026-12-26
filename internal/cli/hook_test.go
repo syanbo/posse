@@ -836,4 +836,10 @@ func TestHookAllowedMCPServersPolicy(t *testing.T) {
 	}); !strings.Contains(got, `"decision":"allow"`) {
 		t.Fatalf("normal repo grep_search for literal .posse should allow, got %q", got)
 	}
+	// run_command 显式传 Cwd 指向敏感目录时，即便 POSSE_WORKSPACE_PATH 安全也必须拦截
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "cat id_rsa", "Cwd": "/Users/x/.ssh"}},
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("antigravity run_command with sensitive Cwd must deny, got %q", got)
+	}
 }

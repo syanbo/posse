@@ -584,6 +584,8 @@ func TestRound2QueryCommandsAndTrustedScripts(t *testing.T) {
 		`glab api --method=get -H "Accept: application/json" projects/123`,
 		`glab api -H "Content-Type: application/json" projects/123`,
 		`GITLAB_HOST=gitlab.corp.laoyuegou.com glab api projects/123/issues`,
+		`GITLAB_HOST=gitlab.corp.laoyuegou.com glab api "projects/beast%2Fjing/repository/files/service%2Fgo.mod?ref=master" 2>&1 | jq -r '.content // empty' | base64 -d 2>/dev/null | grep -E "go-zero|module" | head -n 5`,
+		`GITLAB_HOST=gitlab.corp.laoyuegou.com glab api "projects/beast%2Fimapi/search?scope=blobs&search=%E6%9F%A5%E8%AF%A2" 2>&1 | jq -r '.[].path' | head -c 1000`,
 		`GITLAB_HOST=gitlab.corp.laoyuegou.com glab mr list -R group/proj`,
 		`glab repo view group/proj`,
 		`glab repo view https://gitlab.corp.laoyuegou.com/group/proj`,
@@ -663,7 +665,19 @@ func TestRound2QueryCommandsAndTrustedScripts(t *testing.T) {
 		`glab api projects/../graphql`,
 		`glab api https://evil.com/api/v4/projects`,
 		`glab api //evil.com/api/v4/projects`,
-		`glab api projects/123%2F456/issues`,
+		`glab api projects/123%2e%2e/issues`,
+		`glab api projects/foo%2F..%2Fgraphql`,
+		`glab api projects/foo%252e%252e/issues`,
+		`glab api %67raphql`,
+		`glab api api/%67%72aphql?query=x`,
+		`glab api projects/foo%2F%2Fbar`,
+		`glab api %2Fprojects/1/issues`,
+		`glab api projects/1%2F`,
+		`glab api projects/foo%5cbar`,
+		`glab api projects/foo%00bar`,
+		`glab api projects/1/issues?q=%0d%0aX-Injected:1`,
+		`glab api projects/1/issues#frag`,
+		`glab api projects/foo%ZZbar`,
 		`glab api 'projects\123'`,
 		`glab api --hostname evil.com projects/1/issues`,
 		`glab api -f title=x projects/1/issues`,
@@ -1038,6 +1052,7 @@ func TestReadOnlyCDTracksCWDAndBlocksSensitiveAncestors(t *testing.T) {
 		`cd ~/.config && cat gh/hosts.yml`,
 		`cd ~/.config && grep -r "" .`,
 		`cd ~/.ssh && cat id_rsa`,
+		`cd ~/.ssh && cat < id_rsa`,
 		`cd $HOME && ls`,
 		`grep -r "" ~/.config`,
 		`grep -r "" ~/.docker`,
@@ -1045,6 +1060,58 @@ func TestReadOnlyCDTracksCWDAndBlocksSensitiveAncestors(t *testing.T) {
 	for _, cmd := range blocked {
 		if IsSafeReadOnlyCommandLineWithRoots(cmd, roots) {
 			t.Errorf("expected sensitive cd/ancestor command to be blocked: %s", cmd)
+		}
+	}
+}
+
+func TestReadOnlyBase64AndExplicitBaseDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	posseHome := filepath.Join(home, ".posse")
+	ws := filepath.Join(home, "works")
+	if err := os.MkdirAll(posseHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟常驻进程自身 cwd 位于 ~/.posse 且未设置 POSSE_WORKSPACE_PATH
+	t.Setenv("POSSE_WORKSPACE_PATH", "")
+	t.Chdir(posseHome)
+
+	roots := ScratchRoots{ReadOnlyHosts: []string{"gitlab.corp.laoyuegou.com"}}
+	// 显式传入真实工作目录 ws 时，jq/base64/grep/head 等安全只读段不得因 daemon cwd=~/.posse 被误判
+	cmd := `go test ./... | jq -r '.content // empty' | base64 -d 2>/dev/null | grep -E "go-zero|module" | head -n 5`
+	segs, ok := NonReadOnlySegmentsWithBaseDir(cmd, ws, roots)
+	if !ok {
+		t.Fatal("expected valid shell command")
+	}
+	if len(segs) != 1 || segs[0] != "go test ./..." {
+		t.Fatalf("NonReadOnlySegmentsWithBaseDir = %v, want [go test ./...]", segs)
+	}
+
+	// base64 写文件参数或读敏感路径必须拦截
+	for _, bad := range []string{
+		`base64 -d -o /tmp/out.bin`,
+		`base64 -do /tmp/out.bin`,
+		`base64 --output=/tmp/out.bin`,
+		`base64 a.txt b.txt`,
+		`base64 -d -i ~/.ssh/id_rsa`,
+		`base64 ~/.posse/posse.db`,
+	} {
+		if IsSafeReadOnlyCommandLineWithBaseDir(bad, ws, roots) {
+			t.Errorf("expected unsafe base64 command to be blocked: %s", bad)
+		}
+	}
+	for _, good := range []string{
+		`base64 -d`,
+		`base64 -D`,
+		`base64 --decode`,
+		`base64 -w 0 file.txt`,
+		`base64 -b 76 -i file.txt`,
+	} {
+		if !IsSafeReadOnlyCommandLineWithBaseDir(good, ws, roots) {
+			t.Errorf("expected safe base64 command to be allowed: %s", good)
 		}
 	}
 }

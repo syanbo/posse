@@ -19,6 +19,7 @@ import (
 	"posse/internal/agent"
 	"posse/internal/history"
 	"posse/internal/rpc"
+	"posse/internal/store"
 	"posse/internal/term"
 	"posse/internal/usage"
 )
@@ -678,6 +679,35 @@ func (d *Daemon) usageReport(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	if p.Agent != "claude" {
+		return map[string]bool{"updated": false}, nil
+	}
+	callerInfo, cerr := d.resolveRoleCaller(ctx, p.Terminal)
+	if cerr != nil {
+		return nil, cerr
+	}
+	if callerInfo.FromPeerPID && callerInfo.TerminalID != "" {
+		p.Terminal = callerInfo.TerminalID
+	}
+	if callerInfo.Trust == store.TrustExternal {
+		// 外部触发轮次仅允许回写本终端当前活跃会话的模型与上下文读数，不得篡改其他会话或宿主机全局额度。
+		s := d.liveSession(p.Terminal)
+		if s == nil || !s.Running() {
+			return map[string]bool{"updated": false}, nil
+		}
+		var meta struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(p.Payload, &meta) != nil {
+			return map[string]bool{"updated": false}, nil
+		}
+		liveSID := strings.TrimSpace(s.Agent().SessionID)
+		if liveSID == "" || strings.TrimSpace(meta.SessionID) != liveSID {
+			return map[string]bool{"updated": false}, nil
+		}
+		d.recordClaudeStatuslineModel(p.Terminal, p.Payload)
+		if err := history.ReportClaudeContext(d.cfg.Home, p.Payload); err != nil {
+			log.Printf("save Claude context: %v", err)
+		}
 		return map[string]bool{"updated": false}, nil
 	}
 	d.recordClaudeStatuslineModel(p.Terminal, p.Payload)

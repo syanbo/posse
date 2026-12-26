@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -562,5 +563,44 @@ func TestBotPresetsAndDiscussionMemberSkipEscalationRejectedFromTerminal(t *test
 	_, err = d.discMemberUpdate(termCtx, updSkipRaw)
 	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
 		t.Fatalf("discMemberUpdate(ask->skip) from terminal peer = %v, want permission_denied", err)
+	}
+}
+
+func TestPermissionParseUsesWorkspaceNotDaemonPosseCWD(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("POSSE_WORKSPACE_PATH", "")
+	posseHome := filepath.Join(home, ".posse")
+	ws := filepath.Join(home, "works")
+	if err := os.MkdirAll(posseHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 复现生产常驻进程冷启动与热交接时的真实 cwd=~/.posse
+	t.Chdir(posseHome)
+
+	payload, _ := json.Marshal(map[string]any{
+		"toolCall": map[string]any{
+			"name": "run_command",
+			"args": map[string]any{
+				"CommandLine": `go test ./... | jq -r '.Action' | grep -E "PASS|FAIL" | head -n 5`,
+			},
+		},
+	})
+	roots := agent.ScratchRoots{ReadOnlyHosts: []string{"gitlab.corp.laoyuegou.com"}}
+	tool, _, fullCmd, blockedSegs, ruleKeys, ruleLabel, args, baseDir := parsePermPayloadDetailed("antigravity", payload, ws, roots)
+	if tool != "run_command" {
+		t.Fatalf("tool = %q, want run_command", tool)
+	}
+	if len(blockedSegs) != 1 || blockedSegs[0] != "go test ./..." {
+		t.Fatalf("blockedSegs = %v, want [go test ./...]", blockedSegs)
+	}
+	if len(ruleKeys) != 1 || ruleKeys[0] != "cmd:go test" || ruleLabel != "go test" {
+		t.Fatalf("rule = (%v, %q), want ([cmd:go test], go test)", ruleKeys, ruleLabel)
+	}
+	if isDangerousForRoundAllow(tool, fullCmd, args, baseDir, roots) {
+		t.Fatal("non-dangerous go test pipeline should not be marked roundDangerous when daemon cwd is ~/.posse")
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"posse/internal/host"
 	"posse/internal/procmem"
 	"posse/internal/rpc"
+	"posse/internal/store"
 	"posse/internal/usage"
 )
 
@@ -88,6 +89,13 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 	if p.Payload.Product != "antigravity" || time.Since(p.At) > antigravityReportFresh || time.Until(p.At) > time.Second {
 		return nil, nil
 	}
+	callerInfo, cerr := d.resolveRoleCaller(ctx, p.Terminal)
+	if cerr != nil {
+		return nil, cerr
+	}
+	if callerInfo.FromPeerPID && callerInfo.TerminalID != "" {
+		p.Terminal = callerInfo.TerminalID
+	}
 	s := d.liveSession(p.Terminal)
 	if s == nil || !s.Running() || d.foreground(s) != "antigravity" {
 		return nil, nil
@@ -109,7 +117,8 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 		s.agyReportMu.Unlock()
 		return nil, nil
 	}
-	if d.usageAgentOn("antigravity") {
+	// 外部触发轮次仅更新本终端自身模型、上下文与子代理状态，不写宿主机全局额度与切号缓存。
+	if callerInfo.Trust != store.TrustExternal && d.usageAgentOn("antigravity") {
 		email := strings.TrimSpace(p.Payload.Email)
 		active := d.activeAntigravityAccount()
 		// 本地凭据已指向另一账号时，忽略换号前旧 agy 终端上报的额度与档位，防止回写污染新账号。

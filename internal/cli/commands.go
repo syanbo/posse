@@ -1631,6 +1631,7 @@ func isSafeReadOnlyToolCall(socket string, payload []byte) bool {
 		return false
 	}
 	var p struct {
+		Cwd      string `json:"cwd"`
 		ToolCall struct {
 			Name string         `json:"name"`
 			Args map[string]any `json:"args"`
@@ -1642,16 +1643,16 @@ func isSafeReadOnlyToolCall(socket string, payload []byte) bool {
 	roots := currentReadOnlyScratchRoots(socket)
 	switch p.ToolCall.Name {
 	case "read_file", "view_file", "view_file_outline", "view_code_item":
-		return !hasSensitiveToolPath(p.ToolCall.Args, roots, false)
+		return !hasSensitiveToolPath(p.ToolCall.Args, p.Cwd, roots, false)
 	case "grep_search", "find_by_name", "list_dir":
-		return !hasSensitiveToolPath(p.ToolCall.Args, roots, true)
+		return !hasSensitiveToolPath(p.ToolCall.Args, p.Cwd, roots, true)
 	case "search_web", "list_resources", "read_resource", "update_steps":
 		return true
 	case "write_file", "write_to_file":
 		return isDiscussionNoteWrite(p.ToolCall.Args, roots)
 	case "run_command":
 		cmdLine, _ := p.ToolCall.Args["CommandLine"].(string)
-		return agent.IsSafeReadOnlyCommandLineWithRoots(cmdLine, roots)
+		return agent.IsSafeReadOnlyCommandLineWithBaseDir(cmdLine, toolCallBaseDir(p.ToolCall.Args, p.Cwd), roots)
 	default:
 		// 显式拒绝所有写文件、子 Agent、工作流、Swarm 及未在白名单内的 MCP 工具
 		return agent.IsAllowedMCPToolCall("antigravity", p.ToolCall.Name, p.ToolCall.Args, roots.AllowedMCPServers)
@@ -1664,6 +1665,7 @@ func isSafeClaudeReadOnlyRequest(socket string, payload []byte) bool {
 		return false
 	}
 	var p struct {
+		Cwd       string         `json:"cwd"`
 		ToolName  string         `json:"tool_name"`
 		ToolInput map[string]any `json:"tool_input"`
 	}
@@ -1673,9 +1675,9 @@ func isSafeClaudeReadOnlyRequest(socket string, payload []byte) bool {
 	roots := currentReadOnlyScratchRoots(socket)
 	switch p.ToolName {
 	case "Read":
-		return !hasSensitiveToolPath(p.ToolInput, roots, false)
+		return !hasSensitiveToolPath(p.ToolInput, p.Cwd, roots, false)
 	case "Glob", "Grep", "LS":
-		return !hasSensitiveToolPath(p.ToolInput, roots, true)
+		return !hasSensitiveToolPath(p.ToolInput, p.Cwd, roots, true)
 	case "WebFetch", "WebSearch":
 		return true
 	case "Write":
@@ -1683,28 +1685,38 @@ func isSafeClaudeReadOnlyRequest(socket string, payload []byte) bool {
 		return agent.IsSafeDiscussionWritePath(target, roots)
 	case "Bash":
 		cmdLine, _ := p.ToolInput["command"].(string)
-		return agent.IsSafeReadOnlyCommandLineWithRoots(cmdLine, roots)
+		return agent.IsSafeReadOnlyCommandLineWithBaseDir(cmdLine, toolCallBaseDir(p.ToolInput, p.Cwd), roots)
 	default:
 		return agent.IsAllowedMCPToolCall("claude", p.ToolName, p.ToolInput, roots.AllowedMCPServers)
 	}
 }
 
-func hasSensitiveToolPath(args map[string]any, roots agent.ScratchRoots, checkAncestor bool) bool {
-	baseDir := ""
-	if v, ok := args["cwd"].(string); ok && strings.TrimSpace(v) != "" {
-		baseDir = strings.TrimSpace(v)
+func toolCallBaseDir(args map[string]any, payloadCwd string) string {
+	ws := strings.TrimSpace(payloadCwd)
+	if ws == "" {
+		ws = strings.TrimSpace(os.Getenv("POSSE_WORKSPACE_PATH"))
 	}
-	if baseDir == "" {
-		if v, ok := args["Cwd"].(string); ok && strings.TrimSpace(v) != "" {
-			baseDir = strings.TrimSpace(v)
+	for _, key := range []string{"cwd", "Cwd"} {
+		if v, ok := args[key].(string); ok {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				continue
+			}
+			if filepath.IsAbs(v) || ws == "" {
+				return v
+			}
+			return filepath.Clean(filepath.Join(ws, v))
 		}
 	}
-	if baseDir == "" {
-		baseDir = strings.TrimSpace(os.Getenv("POSSE_WORKSPACE_PATH"))
+	if ws != "" {
+		return ws
 	}
-	if baseDir == "" {
-		baseDir, _ = os.Getwd()
-	}
+	wd, _ := os.Getwd()
+	return wd
+}
+
+func hasSensitiveToolPath(args map[string]any, payloadCwd string, roots agent.ScratchRoots, checkAncestor bool) bool {
+	baseDir := toolCallBaseDir(args, payloadCwd)
 	checkStr := func(s string, pathKey bool) bool {
 		if s == "" {
 			return false

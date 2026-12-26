@@ -218,13 +218,24 @@ type shellSegmentOp struct {
 
 // IsSafeReadOnlyCommandLineWithRoots 使用指定 ScratchRoots 判断 shell 命令行是否安全只读。
 func IsSafeReadOnlyCommandLineWithRoots(cmdLine string, roots ScratchRoots) bool {
-	unapproved, ok := NonReadOnlySegmentsWithRoots(cmdLine, roots)
+	return IsSafeReadOnlyCommandLineWithBaseDir(cmdLine, "", roots)
+}
+
+// IsSafeReadOnlyCommandLineWithBaseDir 在指定工作目录 baseDir 下判断 shell 命令行是否安全只读。
+func IsSafeReadOnlyCommandLineWithBaseDir(cmdLine, baseDir string, roots ScratchRoots) bool {
+	unapproved, ok := NonReadOnlySegmentsWithBaseDir(cmdLine, baseDir, roots)
 	return ok && len(unapproved) == 0
 }
 
 // NonReadOnlySegmentsWithRoots 切分命令行并结合前序 `cd <安全目录> &&` 上下文过滤已证明安全的只读段，
 // 返回仍需人工审批的原始命令段切片；语法不安全或切分失败时返回 ok=false。
 func NonReadOnlySegmentsWithRoots(cmdLine string, roots ScratchRoots) ([]string, bool) {
+	return NonReadOnlySegmentsWithBaseDir(cmdLine, "", roots)
+}
+
+// NonReadOnlySegmentsWithBaseDir 在指定工作目录 baseDir 下切分命令行并过滤已证明安全的只读段。
+// baseDir 为空时回退 defaultSensitiveBaseDir()；常驻进程等自身 cwd 为 ~/.posse 的调用方必须显式传入终端工作目录。
+func NonReadOnlySegmentsWithBaseDir(cmdLine, baseDir string, roots ScratchRoots) ([]string, bool) {
 	normalized := NormalizeShellLine(cmdLine)
 	if HasUnsafeShellSyntax(normalized) {
 		return nil, false
@@ -236,8 +247,12 @@ func NonReadOnlySegmentsWithRoots(cmdLine string, roots ScratchRoots) ([]string,
 	var unapproved []string
 	cwdInScratch := false
 	inPipeline := false
+	initBase := strings.TrimSpace(baseDir)
+	if initBase == "" {
+		initBase = defaultSensitiveBaseDir()
+	}
 	// 跟踪前序 cd 可能抵达的工作目录集合（支持 &&、;、||），避免 cd 切到主目录或其子目录后借相对路径绕过敏感读拦截。
-	cwdCandidates := []string{defaultSensitiveBaseDir()}
+	cwdCandidates := []string{initBase}
 	cwdUnknown := false
 	for _, seg := range segs {
 		isPipeNext := seg.nextOp == "|" || seg.nextOp == "|&"
@@ -555,7 +570,7 @@ func isSafeReadOnlySegmentInContext(seg string, roots ScratchRoots, cwdInScratch
 		return false
 	}
 	for _, r := range redirs {
-		if r.target.hasSentryTokenVar || !isSafeRedir(r, roots) {
+		if r.target.hasSentryTokenVar || !isSafeRedirInDirs(r, cwdCandidates, cwdUnknown, roots) {
 			return false
 		}
 	}
@@ -829,7 +844,7 @@ func readShellToken(s string, i int, strictExpansions bool) (shellToken, int, bo
 	}, i, hasToken, true
 }
 
-func isSafeRedir(r shellRedir, roots ScratchRoots) bool {
+func isSafeRedirInDirs(r shellRedir, baseDirs []string, cwdUnknown bool, roots ScratchRoots) bool {
 	if r.isDup {
 		if r.target.quoted {
 			return false
@@ -845,7 +860,21 @@ func isSafeRedir(r shellRedir, roots ScratchRoots) bool {
 	}
 	switch r.op {
 	case "<", "0<":
-		return r.target.val != "" && !IsSensitiveReadPath(r.target.val, roots)
+		if r.target.val == "" {
+			return false
+		}
+		if cwdUnknown && !filepath.IsAbs(expandCDTarget(r.target.val, roots)) {
+			return false
+		}
+		if len(baseDirs) == 0 {
+			baseDirs = []string{defaultSensitiveBaseDir()}
+		}
+		for _, base := range baseDirs {
+			if IsSensitiveReadPathInDir(r.target.val, base, roots) {
+				return false
+			}
+		}
+		return true
 	case ">", ">>", "1>", "1>>", "2>", "2>>", "&>", "&>>":
 		if r.target.val == "/dev/null" {
 			return true
@@ -1256,6 +1285,8 @@ func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdI
 		return isSafeReadOnlyCD(args, cwdCandidates, cwdUnknown, roots)
 	case "uniq":
 		return isSafeReadOnlyUniq(args)
+	case "base64":
+		return isSafeReadOnlyBase64(args)
 	case "file":
 		return isSafeReadOnlyFile(args)
 	case "rg":
@@ -1605,6 +1636,70 @@ func isXXDNumber(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeReadOnlyBase64(args []string) bool {
+	// 仅允许只读编解码参数，显式拒绝 -o/--output 等写文件选项与任意未知组合参数，且最多 1 个输入位置参数。
+	pos := 0
+	endFlags := false
+	isDigits := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !endFlags && a == "--" {
+			endFlags = true
+			continue
+		}
+		if !endFlags && strings.HasPrefix(a, "-") && a != "-" {
+			switch {
+			case a == "-d" || a == "-D" || a == "--decode" || a == "--ignore-garbage":
+				continue
+			case a == "-i" || a == "--input":
+				if i+1 >= len(args) || args[i+1] == "" {
+					return false
+				}
+				i++
+				continue
+			case strings.HasPrefix(a, "--input="):
+				if strings.TrimPrefix(a, "--input=") == "" {
+					return false
+				}
+				continue
+			case a == "-b" || a == "--break" || a == "-w" || a == "--wrap":
+				if i+1 >= len(args) || !isDigits(args[i+1]) {
+					return false
+				}
+				i++
+				continue
+			case strings.HasPrefix(a, "--break="):
+				if !isDigits(strings.TrimPrefix(a, "--break=")) {
+					return false
+				}
+				continue
+			case strings.HasPrefix(a, "--wrap="):
+				if !isDigits(strings.TrimPrefix(a, "--wrap=")) {
+					return false
+				}
+				continue
+			default:
+				return false
+			}
+		}
+		pos++
+		if pos > 1 {
 			return false
 		}
 	}
@@ -3197,7 +3292,7 @@ func isSafeReadOnlyGlabAPI(argToks []shellToken) bool {
 	}
 	raw := pos[0]
 	if raw == "" || strings.Contains(raw, "://") || strings.HasPrefix(raw, "//") ||
-		strings.Contains(raw, "..") || strings.Contains(raw, "\\") || strings.Contains(raw, "%") ||
+		strings.Contains(raw, "..") || strings.Contains(raw, "\\") || strings.Contains(raw, "#") ||
 		strings.ContainsAny(raw, " \t\r\n") {
 		return false
 	}
@@ -3206,17 +3301,50 @@ func isSafeReadOnlyGlabAPI(argToks []shellToken) bool {
 			return false
 		}
 	}
-	p := raw
-	if idx := strings.IndexAny(p, "?#"); idx >= 0 {
-		p = p[:idx]
-	}
-	p = strings.ToLower(strings.Trim(p, "/"))
-	if p == "" {
+	pathPart, queryPart, hasQuery := strings.Cut(raw, "?")
+	lowerPath := strings.ToLower(pathPart)
+	// 禁止路径段双重百分号编码（%25）与首尾编码斜杠，防止借 %252e%252e / %2567raphql 绕过路径校验。
+	if strings.Contains(lowerPath, "%25") || strings.HasPrefix(lowerPath, "%2f") || strings.HasSuffix(lowerPath, "%2f") {
 		return false
 	}
-	for _, seg := range strings.Split(p, "/") {
-		if seg == "" || seg == "graphql" {
+	decodedPath, err := url.PathUnescape(pathPart)
+	if err != nil {
+		return false
+	}
+	for i := 0; i < len(decodedPath); i++ {
+		if decodedPath[i] < 0x20 || decodedPath[i] == 0x7f {
 			return false
+		}
+	}
+	if strings.Contains(decodedPath, "://") || strings.HasPrefix(decodedPath, "//") ||
+		strings.Contains(decodedPath, "..") || strings.Contains(decodedPath, "\\") ||
+		strings.ContainsAny(decodedPath, "?#") {
+		return false
+	}
+	checkSegments := func(s string) bool {
+		trimmed := strings.ToLower(strings.Trim(s, "/"))
+		if trimmed == "" {
+			return false
+		}
+		for _, seg := range strings.Split(trimmed, "/") {
+			if seg == "" || seg == "." || seg == ".." || seg == "graphql" {
+				return false
+			}
+		}
+		return true
+	}
+	if !checkSegments(pathPart) || !checkSegments(decodedPath) {
+		return false
+	}
+	if hasQuery {
+		decodedQuery, err := url.QueryUnescape(queryPart)
+		if err != nil {
+			return false
+		}
+		for i := 0; i < len(decodedQuery); i++ {
+			if decodedQuery[i] < 0x20 || decodedQuery[i] == 0x7f {
+				return false
+			}
 		}
 	}
 	return true

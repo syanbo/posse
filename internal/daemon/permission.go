@@ -561,14 +561,14 @@ func (h *permissionHub) Hold(
 ) string {
 	roots := h.rootsForTerminal(terminalID)
 	workspace := h.workspaceForTerminal(terminalID)
-	tool, summary, fullCmd, blockedSegs, ruleKeys, ruleLabel, toolArgs := parsePermPayloadDetailed(agentName, payload, workspace, roots)
+	tool, summary, fullCmd, blockedSegs, ruleKeys, ruleLabel, toolArgs, baseDir := parsePermPayloadDetailed(agentName, payload, workspace, roots)
 	ectx := h.execContextForTerminal(terminalID)
 	trust := normalizePermTrust(ectx.Trust)
 	if ectx.ExecID != "" {
 		// 轮次已切换时顺手清理本终端历史轮次遗留的 roundRules
 		h.pruneStaleRoundRules(terminalID, ectx.ExecID)
 	}
-	roundDangerous := isDangerousForRoundAllow(tool, fullCmd, toolArgs, workspace, roots)
+	roundDangerous := isDangerousForRoundAllow(tool, fullCmd, toolArgs, baseDir, roots)
 	// 自用群或显式开启 ownerBypass 的群：主人触发的非高危工具调用免审直通。
 	if !roundDangerous && trust == store.TrustOwner && ectx.OwnerBypass {
 		return "allow"
@@ -723,37 +723,41 @@ done:
 	return out.behavior
 }
 
-func parsePermPayloadDetailed(agentName string, payload json.RawMessage, workspace string, roots agent.ScratchRoots) (tool, summary, fullCmd string, blockedSegs []string, ruleKeys []string, ruleLabel string, args map[string]any) {
+func parsePermPayloadDetailed(agentName string, payload json.RawMessage, workspace string, roots agent.ScratchRoots) (tool, summary, fullCmd string, blockedSegs []string, ruleKeys []string, ruleLabel string, args map[string]any, baseDir string) {
 	if len(payload) == 0 {
-		return "", "", "", nil, nil, "", nil
+		return "", "", "", nil, nil, "", nil, strings.TrimSpace(workspace)
 	}
+	payloadCwd := ""
 	if agentName == "antigravity" {
 		var p struct {
+			Cwd      string `json:"cwd"`
 			ToolCall struct {
 				Name string         `json:"name"`
 				Args map[string]any `json:"args"`
 			} `json:"toolCall"`
 		}
 		if json.Unmarshal(payload, &p) == nil && p.ToolCall.Name != "" {
-			tool, args = p.ToolCall.Name, p.ToolCall.Args
+			tool, args, payloadCwd = p.ToolCall.Name, p.ToolCall.Args, p.Cwd
 		}
 	}
 	if tool == "" {
 		var p struct {
+			Cwd       string         `json:"cwd"`
 			ToolName  string         `json:"tool_name"`
 			ToolInput map[string]any `json:"tool_input"`
 		}
 		if json.Unmarshal(payload, &p) == nil && p.ToolName != "" {
-			tool, args = p.ToolName, p.ToolInput
+			tool, args, payloadCwd = p.ToolName, p.ToolInput, p.Cwd
 		}
 	}
 	if tool == "" {
-		return "", "", "", nil, nil, "", nil
+		return "", "", "", nil, nil, "", nil, strings.TrimSpace(workspace)
 	}
 	summary = permArgsSummary(args)
 	fullCmd = permArgsFull(args)
+	baseDir = permBaseDir(args, payloadCwd, workspace)
 	if tool == "run_command" || tool == "Bash" || tool == "bash" {
-		if segs, ok := agent.NonReadOnlySegmentsWithRoots(fullCmd, roots); ok && len(segs) > 0 {
+		if segs, ok := agent.NonReadOnlySegmentsWithBaseDir(fullCmd, baseDir, roots); ok && len(segs) > 0 {
 			for _, seg := range segs {
 				if s := strings.TrimSpace(seg); s != "" {
 					blockedSegs = append(blockedSegs, s)
@@ -761,8 +765,29 @@ func parsePermPayloadDetailed(agentName string, payload json.RawMessage, workspa
 			}
 		}
 	}
-	ruleKeys, ruleLabel = derivePermRuleWithRoots(tool, args, workspace, roots)
-	return tool, summary, fullCmd, blockedSegs, ruleKeys, ruleLabel, args
+	ruleKeys, ruleLabel = derivePermRuleWithRoots(tool, args, baseDir, roots)
+	return tool, summary, fullCmd, blockedSegs, ruleKeys, ruleLabel, args, baseDir
+}
+
+// permBaseDir 解析工具调用的实际工作目录，避免常驻进程自身 cwd（~/.posse）污染只读段与敏感路径判定。
+func permBaseDir(args map[string]any, payloadCwd, workspace string) string {
+	ws := strings.TrimSpace(payloadCwd)
+	if ws == "" {
+		ws = strings.TrimSpace(workspace)
+	}
+	for _, key := range []string{"cwd", "Cwd"} {
+		if v, ok := args[key].(string); ok {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				continue
+			}
+			if filepath.IsAbs(v) || ws == "" {
+				return v
+			}
+			return filepath.Clean(filepath.Join(ws, v))
+		}
+	}
+	return ws
 }
 
 func (h *permissionHub) pruneStaleRoundRules(terminalID, activeExecID string) {
@@ -895,7 +920,7 @@ func isDangerousForRoundAllow(tool, fullCmd string, args map[string]any, workspa
 	if tool != "run_command" && tool != "Bash" && tool != "bash" {
 		return false
 	}
-	segs, ok := agent.NonReadOnlySegmentsWithRoots(fullCmd, roots)
+	segs, ok := agent.NonReadOnlySegmentsWithBaseDir(fullCmd, permBaseDir(args, "", workspace), roots)
 	if !ok {
 		return true
 	}
@@ -962,7 +987,7 @@ func derivePermRuleWithRoots(tool string, args map[string]any, workspace string,
 				break
 			}
 		}
-		return deriveCommandRuleKeysWithRoots(cmdLine, roots)
+		return deriveCommandRuleKeysWithBaseDir(cmdLine, permBaseDir(args, "", workspace), roots)
 	case "call_mcp_tool":
 		srv, _ := args["ServerName"].(string)
 		tn, _ := args["ToolName"].(string)
@@ -1001,8 +1026,12 @@ var noSessionRuleCommands = map[string]bool{
 }
 
 func deriveCommandRuleKeysWithRoots(cmdLine string, roots agent.ScratchRoots) ([]string, string) {
+	return deriveCommandRuleKeysWithBaseDir(cmdLine, "", roots)
+}
+
+func deriveCommandRuleKeysWithBaseDir(cmdLine, baseDir string, roots agent.ScratchRoots) ([]string, string) {
 	// 与 CLI 共用前序 `cd <安全目录> &&` 上下文过滤已证明安全的只读段，仅对需审批段生成规则键
-	segs, ok := agent.NonReadOnlySegmentsWithRoots(cmdLine, roots)
+	segs, ok := agent.NonReadOnlySegmentsWithBaseDir(cmdLine, baseDir, roots)
 	if !ok || len(segs) == 0 {
 		return nil, ""
 	}
