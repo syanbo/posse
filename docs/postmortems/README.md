@@ -30,6 +30,7 @@
 | [013](./013-flutter-tester-orphan-oom-from-parent-only-timeout.md) | 用外层超时包装杀 flutter test 遗留孤儿 flutter_tester 失控涨内存 | P1 | 2026-12-23 | `mobile/`, 测试基建 | `AGENTS.md` |
 | [014](./014-permission-tighten-applypending-soft-stop-escape.md) | 权限收紧置 ApplyPending 被静默丢弃与软停保活旧 skip 进程 | P0 | 2026-12-25 | `internal/daemon`, `internal/store` | `discussion_stop_test.go` |
 | [015](./015-macos-file-promise-duplicate-urilist-panic.md) | macOS 文件承诺含 public.url 触发重复 URIList 主线程 panic | P0 | 2026-12-25 | `third_party/mygo/internal/darwin` | `posse_drop_promise_test.go` |
+| [016](./016-desktop-call-and-orphan-subshell-peerpid-bypass.md) | 托管终端借 desktop.call 抹除 PeerPID 与后台孤儿进程脱离父链绕过门禁 | P0 | 2026-12-26 | `internal/daemon`, `internal/procmem` | `history_read_test.go`, `host_proxy_test.go` |
 
 ## 新篇模板
 
