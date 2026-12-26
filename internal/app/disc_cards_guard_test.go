@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -511,10 +512,10 @@ func TestDiscCardsReviewGuards(t *testing.T) {
 	})
 
 	t.Run("lark_sidebar_row_context_menu_restart_session", func(t *testing.T) {
-		var calls int
+		var calls atomic.Int32
 		a, tt, f := discTester(t, map[string]rpc.Handler{
 			"discussion.restart_session": func(_ context.Context, raw json.RawMessage) (any, error) {
-				calls++
+				calls.Add(1)
 				return map[string]any{"discussion": "fp/d_lark_ctx", "restarted": 1, "stopped": 0}, nil
 			},
 		})
@@ -546,8 +547,8 @@ func TestDiscCardsReviewGuards(t *testing.T) {
 		if p := waitCall(t, tt, f, "discussion.restart_session"); p["discussion"] != "fp/d_lark_ctx" || p["force"] != false {
 			t.Fatalf("unexpected context menu restart_session params: %+v", p)
 		}
-		if calls != 1 {
-			t.Fatalf("expected 1 restart_session call, got %d", calls)
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("expected 1 restart_session call, got %d", got)
 		}
 	})
 
