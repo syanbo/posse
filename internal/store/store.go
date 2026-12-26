@@ -260,11 +260,18 @@ func Open(path string) (*Store, error) {
 		{"disc_executions", "caller_app_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_executions", "trust", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_messages", "card_json", "TEXT NOT NULL DEFAULT ''"},
-		{"task_origins", "thread_id", "TEXT NOT NULL DEFAULT ''"}} {
+		{"task_origins", "thread_id", "TEXT NOT NULL DEFAULT ''"},
+		{"task_origins", "retry_of", "TEXT NOT NULL DEFAULT ''"},
+		{"task_origins", "trust", "TEXT NOT NULL DEFAULT ''"},
+		{"task_origins", "caller_open_id", "TEXT NOT NULL DEFAULT ''"}} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS task_origins_retry_of ON task_origins(retry_of) WHERE retry_of != '';`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate task_origins_retry_of: %w", err)
 	}
 	if err := mergeCursorIntoGrok(db); err != nil {
 		db.Close()

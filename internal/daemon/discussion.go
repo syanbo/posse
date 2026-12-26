@@ -1081,6 +1081,7 @@ func (d *Daemon) sweepStuckOriginTasks() {
 			}
 			t, _ = d.store.Task(t.ID)
 			d.deliverOriginTaskResult(t, origin, store.TaskFailed, reason, "")
+			d.larkOnOriginTaskUpdated(origin)
 		}
 	}
 }

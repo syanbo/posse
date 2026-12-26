@@ -101,6 +101,9 @@ CREATE TABLE IF NOT EXISTS task_origins (
 	reply_to TEXT NOT NULL DEFAULT '',
 	thread_id TEXT NOT NULL DEFAULT '',
 	quote_msg_id TEXT NOT NULL DEFAULT '',
+	retry_of TEXT NOT NULL DEFAULT '',
+	trust TEXT NOT NULL DEFAULT '',
+	caller_open_id TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_origins_disc ON task_origins(discussion_key);
@@ -116,6 +119,9 @@ type TaskOrigin struct {
 	ReplyTo       string    `json:"replyTo,omitempty"`
 	ThreadID      string    `json:"threadId,omitempty"`
 	QuoteMsgID    string    `json:"quoteMsgId,omitempty"`
+	RetryOf       string    `json:"retryOf,omitempty"`
+	Trust         string    `json:"trust,omitempty"`
+	CallerOpenID  string    `json:"callerOpenId,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
@@ -124,10 +130,13 @@ func saveTaskOrigin(db execer, o TaskOrigin) error {
 		o.CreatedAt = time.Now()
 	}
 	_, err := db.Exec(
-		`INSERT INTO task_origins(task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?)
-		 ON CONFLICT(task_id) DO UPDATE SET discussion_key=excluded.discussion_key, member_id=excluded.member_id, origin_exec=excluded.origin_exec, reply_to=excluded.reply_to, thread_id=excluded.thread_id, quote_msg_id=excluded.quote_msg_id`,
-		o.TaskID, o.DiscussionKey, o.MemberID, o.OriginExec, o.ReplyTo, o.ThreadID, o.QuoteMsgID, ms(o.CreatedAt),
+		`INSERT INTO task_origins(task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,retry_of,trust,caller_open_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT(task_id) DO UPDATE SET discussion_key=excluded.discussion_key, member_id=excluded.member_id, origin_exec=excluded.origin_exec, reply_to=excluded.reply_to, thread_id=excluded.thread_id, quote_msg_id=excluded.quote_msg_id, retry_of=excluded.retry_of, trust=excluded.trust, caller_open_id=excluded.caller_open_id`,
+		o.TaskID, o.DiscussionKey, o.MemberID, o.OriginExec, o.ReplyTo, o.ThreadID, o.QuoteMsgID, o.RetryOf, o.Trust, o.CallerOpenID, ms(o.CreatedAt),
 	)
+	if err != nil && o.RetryOf != "" && strings.Contains(err.Error(), "task_origins.retry_of") {
+		return ErrRetried
+	}
 	return err
 }
 
@@ -153,9 +162,9 @@ func (s *Store) TaskOrigin(taskID string) (TaskOrigin, error) {
 	var o TaskOrigin
 	var created int64
 	err := s.reader().QueryRow(
-		`SELECT task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,created_at FROM task_origins WHERE task_id=?`,
+		`SELECT task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,retry_of,trust,caller_open_id,created_at FROM task_origins WHERE task_id=?`,
 		taskID,
-	).Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &created)
+	).Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &o.RetryOf, &o.Trust, &o.CallerOpenID, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return o, ErrNotFound
 	}
@@ -163,13 +172,22 @@ func (s *Store) TaskOrigin(taskID string) (TaskOrigin, error) {
 	return o, err
 }
 
+// HasRetriedOrigin 判断指定托管子任务是否已有持久化重试派生任务，重启/热交接后依然生效。
+func (s *Store) HasRetriedOrigin(taskID string) bool {
+	if taskID == "" {
+		return false
+	}
+	var one int
+	return s.reader().QueryRow(`SELECT 1 FROM task_origins WHERE retry_of=? LIMIT 1`, taskID).Scan(&one) == nil
+}
+
 func (s *Store) RunningTaskOriginsForDiscussion(discKey string) ([]TaskOrigin, error) {
 	rows, err := s.reader().Query(
-		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.created_at
+		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.retry_of,o.trust,o.caller_open_id,o.created_at
 		 FROM task_origins o
 		 JOIN tasks t ON t.id = o.task_id
 		 WHERE o.discussion_key=? AND t.status=?
-		 ORDER BY o.created_at ASC`,
+		 ORDER BY o.created_at ASC, o.rowid ASC`,
 		discKey, TaskRunning,
 	)
 	if err != nil {
@@ -180,7 +198,37 @@ func (s *Store) RunningTaskOriginsForDiscussion(discKey string) ([]TaskOrigin, e
 	for rows.Next() {
 		var o TaskOrigin
 		var created int64
-		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &created); err != nil {
+		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &o.RetryOf, &o.Trust, &o.CallerOpenID, &created); err != nil {
+			return nil, err
+		}
+		o.CreatedAt = fromMS(created)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// TaskOriginsForExec 返回指定讨论执行轮次派出的全部托管子任务（含已结束与重试产生的任务），按创建时间与行序升序。
+func (s *Store) TaskOriginsForExec(discKey, originExec string) ([]TaskOrigin, error) {
+	if discKey == "" || originExec == "" {
+		return nil, nil
+	}
+	rows, err := s.reader().Query(
+		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.retry_of,o.trust,o.caller_open_id,o.created_at
+		 FROM task_origins o
+		 JOIN tasks t ON t.id = o.task_id
+		 WHERE o.discussion_key=? AND o.origin_exec=?
+		 ORDER BY o.created_at ASC, o.rowid ASC`,
+		discKey, originExec,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskOrigin
+	for rows.Next() {
+		var o TaskOrigin
+		var created int64
+		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &o.RetryOf, &o.Trust, &o.CallerOpenID, &created); err != nil {
 			return nil, err
 		}
 		o.CreatedAt = fromMS(created)
@@ -191,11 +239,11 @@ func (s *Store) RunningTaskOriginsForDiscussion(discKey string) ([]TaskOrigin, e
 
 func (s *Store) AllRunningTaskOrigins() ([]TaskOrigin, error) {
 	rows, err := s.reader().Query(
-		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.created_at
+		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.retry_of,o.trust,o.caller_open_id,o.created_at
 		 FROM task_origins o
 		 JOIN tasks t ON t.id = o.task_id
 		 WHERE t.status=?
-		 ORDER BY o.created_at ASC`,
+		 ORDER BY o.created_at ASC, o.rowid ASC`,
 		TaskRunning,
 	)
 	if err != nil {
@@ -206,7 +254,7 @@ func (s *Store) AllRunningTaskOrigins() ([]TaskOrigin, error) {
 	for rows.Next() {
 		var o TaskOrigin
 		var created int64
-		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &created); err != nil {
+		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &o.RetryOf, &o.Trust, &o.CallerOpenID, &created); err != nil {
 			return nil, err
 		}
 		o.CreatedAt = fromMS(created)

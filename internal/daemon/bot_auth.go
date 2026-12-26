@@ -171,6 +171,9 @@ func (d *Daemon) inheritWorkerTrust(workerID string) string {
 			picked = tasks[len(tasks)-1]
 		}
 		if origin, oerr := d.store.TaskOrigin(picked.ID); oerr == nil {
+			if origin.Trust != "" {
+				return origin.Trust
+			}
 			if origin.OriginExec != "" {
 				if ox, xerr := d.store.Execution(origin.OriginExec); xerr == nil && ox.Trust != "" {
 					return ox.Trust

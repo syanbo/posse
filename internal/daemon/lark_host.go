@@ -1590,6 +1590,105 @@ func (h larkHost) StopRunningTasksForBinding(b store.LarkBinding) (int, error) {
 	return n, nil
 }
 
+func (h larkHost) originTaskRef(o store.TaskOrigin, tk store.Task, retried, archived bool) lark.OriginTaskRef {
+	return lark.OriginTaskRef{
+		ID:            tk.ID,
+		Title:         tk.Title,
+		Status:        tk.Status,
+		DiscussionKey: o.DiscussionKey,
+		MemberID:      o.MemberID,
+		OriginExec:    o.OriginExec,
+		Retried:       retried,
+		Archived:      archived,
+		CreatedAt:     tk.CreatedAt,
+	}
+}
+
+func (h larkHost) OriginTasksForExec(discKey, originExec string) []lark.OriginTaskRef {
+	if discKey == "" || originExec == "" || h.d.store == nil {
+		return nil
+	}
+	origins, err := h.d.store.TaskOriginsForExec(discKey, originExec)
+	if err != nil || len(origins) == 0 {
+		return nil
+	}
+	archived := false
+	if disc, derr := h.d.store.Discussion(discKey); derr != nil || disc.Status != store.DiscussionActive {
+		archived = true
+	}
+	retried := make(map[string]bool, len(origins))
+	for _, o := range origins {
+		if o.RetryOf != "" {
+			retried[o.RetryOf] = true
+		}
+	}
+	out := make([]lark.OriginTaskRef, 0, len(origins))
+	for _, o := range origins {
+		tk, terr := h.d.store.Task(o.TaskID)
+		if terr != nil {
+			continue
+		}
+		out = append(out, h.originTaskRef(o, tk, retried[o.TaskID] || h.d.store.HasRetriedOrigin(o.TaskID), archived))
+	}
+	return out
+}
+
+func (h larkHost) OriginTaskByID(taskID string) (lark.OriginTaskRef, bool) {
+	if taskID == "" || h.d.store == nil {
+		return lark.OriginTaskRef{}, false
+	}
+	o, err := h.d.store.TaskOrigin(taskID)
+	if err != nil {
+		return lark.OriginTaskRef{}, false
+	}
+	tk, err := h.d.store.Task(taskID)
+	if err != nil {
+		return lark.OriginTaskRef{}, false
+	}
+	archived := false
+	if disc, derr := h.d.store.Discussion(o.DiscussionKey); derr != nil || disc.Status != store.DiscussionActive {
+		archived = true
+	}
+	return h.originTaskRef(o, tk, h.d.store.HasRetriedOrigin(o.TaskID), archived), true
+}
+
+func (h larkHost) StopOriginTask(b store.LarkBinding, taskID string) (lark.OriginTaskRef, bool, error) {
+	// 单任务按钮已显式指定 taskID 并校验 DiscussionKey 归属，不按当前默认 MemberID 限制，兼容同群 @其他成员与 /role 切换；
+	// 飞书侧回调会同步刷新受理卡，此处传 notifyLark=false 避免双重 PatchCard。
+	stopped, origin, err := h.d.stopOriginTask(b.DiscussionKey, "", taskID, "stopped by the user", false)
+	if err != nil {
+		return lark.OriginTaskRef{}, false, err
+	}
+	if ref, ok := h.OriginTaskByID(taskID); ok {
+		return ref, stopped, nil
+	}
+	return lark.OriginTaskRef{
+		ID:            taskID,
+		DiscussionKey: origin.DiscussionKey,
+		MemberID:      origin.MemberID,
+		OriginExec:    origin.OriginExec,
+	}, stopped, nil
+}
+
+func (h larkHost) RetryOriginTask(b store.LarkBinding, taskID string, isOwner bool, operatorID string) (lark.OriginTaskRef, error) {
+	newTask, newOrigin, err := h.d.retryOriginTask(b.DiscussionKey, "", taskID, isOwner, operatorID)
+	if err != nil {
+		return lark.OriginTaskRef{}, err
+	}
+	if ref, ok := h.OriginTaskByID(newTask.ID); ok {
+		return ref, nil
+	}
+	return lark.OriginTaskRef{
+		ID:            newTask.ID,
+		Title:         newTask.Title,
+		Status:        newTask.Status,
+		DiscussionKey: newOrigin.DiscussionKey,
+		MemberID:      newOrigin.MemberID,
+		OriginExec:    newOrigin.OriginExec,
+		CreatedAt:     newTask.CreatedAt,
+	}, nil
+}
+
 func (h larkHost) QueuedExecutions(b store.LarkBinding) []lark.QueuedExecRef {
 	q, err := h.d.store.MemberQueue(b.MemberID)
 	if err != nil || len(q) == 0 {

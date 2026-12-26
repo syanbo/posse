@@ -20,6 +20,10 @@ func tr(en string) string {
 	return errtext.MessageIn(errtext.SystemLang(), en)
 }
 
+func trErr(err error) string {
+	return errtext.TextIn(errtext.SystemLang(), err)
+}
+
 func card20(title, template string, elements []any) string {
 	card := map[string]any{
 		"schema": "2.0",
@@ -304,9 +308,10 @@ func BuildProgressClosedCard(botName, agentName, wsLabel, outcome, elapsed strin
 	})
 }
 
-// ResultCardOptions 携带结果卡页脚的附加运行态指标（如会话上下文占用百分比）。
+// ResultCardOptions 携带结果卡页脚的附加运行态指标（如会话上下文占用百分比）及本轮派出的托管子任务快照。
 type ResultCardOptions struct {
-	ContextPct *int
+	ContextPct      *int
+	DispatchedTasks []OriginTaskRef
 }
 
 // BuildResultCard 生成执行结束后的最终结果卡片；若正文超长返回 truncated=true 供调用方补发完整 .md 文件。
@@ -340,6 +345,16 @@ func BuildResultCardWithOptions(botID, botName, agentName, wsLabel, execID, outc
 		template = "grey"
 		label = tr("Stopped")
 	}
+	var taskNote string
+	var taskElems []any
+	if outcome == "done" && len(actions) == 0 && actedAction == "" && len(opts.DispatchedTasks) > 0 {
+		if dtTmpl, dtLabel, dtNote, dtElems, ok := resolveDispatchedTaskControls(botID, execID, opts.DispatchedTasks); ok {
+			template = dtTmpl
+			label = dtLabel
+			taskNote = dtNote
+			taskElems = dtElems
+		}
+	}
 	body = strings.TrimSpace(body)
 	// 仅对单行短系统失败/中断原因走 errtext 本地化，避免误改多行 Markdown 失败报告正文。
 	if outcome != "done" && body != "" && !strings.Contains(body, "\n") && len(body) <= 256 {
@@ -353,8 +368,15 @@ func BuildResultCardWithOptions(botID, botName, agentName, wsLabel, execID, outc
 		body = truncateUTF8(body, maxCardMarkdownBytes-160) + "\n\n---\n*" + tr("Output truncated; full report attached as Markdown file.") + "*"
 	}
 	elems := []any{mdElement(body)}
+	if taskNote != "" {
+		elems = append(elems, mdElement("<font color='grey'>"+taskNote+"</font>"))
+	}
 	elems = append(elems, resultFooterElements(elapsed, traceCount, opts.ContextPct)...)
-	elems = append(elems, resultActionElements(botID, execID, outcome, actions, actedAction)...)
+	if len(taskElems) > 0 {
+		elems = append(elems, taskElems...)
+	} else {
+		elems = append(elems, resultActionElements(botID, execID, outcome, actions, actedAction)...)
+	}
 	return card20(cardTitle(botName, agentName, wsLabel, label), template, elems), truncated, false
 }
 
@@ -376,6 +398,15 @@ func buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed s
 		return "", false
 	}
 
+	var taskNote string
+	var taskElems []any
+	taskTmpl, taskLabel := "", ""
+	if len(actions) == 0 && actedAction == "" && len(opts.DispatchedTasks) > 0 {
+		if dtTmpl, dtLabel, dtNote, dtElems, ok := resolveDispatchedTaskControls(botID, execID, opts.DispatchedTasks); ok {
+			taskTmpl, taskLabel, taskNote, taskElems = dtTmpl, dtLabel, dtNote, dtElems
+		}
+	}
+
 	hdr, hasCustomHeader := doc["header"].(map[string]any)
 	customTitle := ""
 	if hasCustomHeader {
@@ -383,7 +414,11 @@ func buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed s
 	}
 	if customTitle == "" {
 		template := "green"
-		if hasCustomHeader {
+		label := tr("Done")
+		if taskTmpl != "" {
+			template = taskTmpl
+			label = taskLabel
+		} else if hasCustomHeader {
 			if t, ok := hdr["template"].(string); ok && allowedCardHeaderTemplates[t] {
 				template = t
 			}
@@ -393,9 +428,19 @@ func buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed s
 		}
 		hdr["title"] = map[string]any{
 			"tag":     "plain_text",
-			"content": cardTitle(botName, agentName, wsLabel, tr("Done")),
+			"content": cardTitle(botName, agentName, wsLabel, label),
 		}
 		hdr["template"] = template
+		doc["header"] = hdr
+	} else if taskTmpl != "" {
+		hdr["template"] = taskTmpl
+		doc["header"] = hdr
+		if taskNote == "" && taskLabel != "" && taskTmpl != "blue" {
+			taskNote = taskLabel
+		}
+	} else if len(actions) == 0 && actedAction == "" && len(opts.DispatchedTasks) > 0 {
+		// 自定义派单受理卡自带蓝头时，子任务全部完成后显式切回绿头，避免卡面一直停在蓝头
+		hdr["template"] = "green"
 		doc["header"] = hdr
 	} else if _, hasTmpl := hdr["template"]; !hasTmpl {
 		hdr["template"] = "green"
@@ -416,10 +461,17 @@ func buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed s
 	if s := formatContextPct(opts.ContextPct); s != "" {
 		footerParts = append(footerParts, s)
 	}
+	if taskNote != "" {
+		elems = append(elems, mdElement("<font color='grey'>"+taskNote+"</font>"))
+	}
 	if len(footerParts) > 0 {
 		elems = append(elems, mdElement("<font color='grey'>"+strings.Join(footerParts, " · ")+"</font>"))
 	}
-	elems = append(elems, resultActionElements(botID, execID, "done", actions, actedAction)...)
+	if len(taskElems) > 0 {
+		elems = append(elems, taskElems...)
+	} else {
+		elems = append(elems, resultActionElements(botID, execID, "done", actions, actedAction)...)
+	}
 	bodyMap["elements"] = elems
 	doc["body"] = bodyMap
 
@@ -527,6 +579,141 @@ func resultActionElements(botID, execID, outcome string, actions []string, acted
 		}
 	}
 	return elems
+}
+
+func taskButtonLabel(prefix string, tk OriginTaskRef, single bool) string {
+	if single {
+		return prefix
+	}
+	label := strings.TrimSpace(oneLine(tk.Title, 18))
+	if label == "" {
+		label = tk.ID
+	}
+	return prefix + " " + label
+}
+
+// resolveDispatchedTaskControls 按某轮执行派出的托管子任务最新状态决定派单受理卡的头部配色与底部「停止 / 重试」按钮。
+func resolveDispatchedTaskControls(botID, execID string, tasks []OriginTaskRef) (template, label, statusNote string, actionElems []any, active bool) {
+	if len(tasks) == 0 {
+		return "", "", "", nil, false
+	}
+	archived := false
+	var current []OriginTaskRef
+	for _, tk := range tasks {
+		if tk.Archived {
+			archived = true
+		}
+		if !tk.Retried {
+			current = append(current, tk)
+		}
+	}
+	if len(current) == 0 {
+		current = tasks[len(tasks)-1:]
+	}
+	var running, retryable []OriginTaskRef
+	hasFailed := false
+	for _, tk := range current {
+		switch tk.Status {
+		case store.TaskRunning:
+			running = append(running, tk)
+		case store.TaskStopped:
+			retryable = append(retryable, tk)
+		case store.TaskFailed, store.TaskExited, store.TaskLost:
+			retryable = append(retryable, tk)
+			hasFailed = true
+		}
+	}
+	if len(running) > 0 {
+		btns := make([]map[string]any, 0, len(running))
+		for _, tk := range running {
+			btns = append(btns, cbButton(taskButtonLabel(tr("Stop"), tk, len(current) == 1), "danger", map[string]any{
+				"action": "task_stop",
+				"botId":  botID,
+				"execId": execID,
+				"taskId": tk.ID,
+			}))
+		}
+		note := ""
+		if len(tasks) > len(current) {
+			ids := make([]string, 0, len(running))
+			for _, tk := range running {
+				ids = append(ids, "`"+tk.ID+"`")
+			}
+			note = fmt.Sprintf("%s: %s", tr("Retried subtask"), strings.Join(ids, ", "))
+		}
+		return "blue", tr("Running"), note, []any{buttonRow(btns...)}, true
+	}
+	if archived {
+		return "grey", tr("Stopped"), "", nil, true
+	}
+	if len(retryable) > 0 {
+		tmpl := "grey"
+		lbl := tr("Stopped")
+		if hasFailed {
+			tmpl = "red"
+			lbl = tr("Failed")
+		}
+		btns := make([]map[string]any, 0, len(retryable))
+		for _, tk := range retryable {
+			btns = append(btns, cbButton(taskButtonLabel(tr("Retry"), tk, len(current) == 1), "primary_filled", map[string]any{
+				"action": "task_retry",
+				"botId":  botID,
+				"execId": execID,
+				"taskId": tk.ID,
+			}))
+		}
+		return tmpl, lbl, "", []any{buttonRow(btns...)}, true
+	}
+	return "", "", "", nil, false
+}
+
+// BuildRunningTasksCard 生成 `/tasks` 在途后台子任务卡片，并为每条在途任务提供独立「停止」按钮。
+func BuildRunningTasksCard(botID, botName, chatID string, tasks []RunningTaskRef) string {
+	title := botName + " — " + tr("Running subtasks")
+	if len(tasks) == 0 {
+		return BuildNoticeCard(title, "grey", tr("No running background subtasks."))
+	}
+	lines := make([]string, 0, len(tasks))
+	btns := make([]map[string]any, 0, len(tasks))
+	for i, tk := range tasks {
+		elapsed := ""
+		if !tk.CreatedAt.IsZero() {
+			elapsed = FormatDuration(time.Since(tk.CreatedAt))
+		}
+		tTitle := strings.ReplaceAll(oneLine(tk.Title, 60), "`", "'")
+		if tTitle == "" {
+			tTitle = tk.ID
+		}
+		meta := FormatModelLabel(tk.Agent, tk.Model, "")
+		parts := []string{fmt.Sprintf("%d. `%s` **%s**", i+1, tk.ID, tTitle)}
+		if meta != "" {
+			parts = append(parts, meta)
+		}
+		if elapsed != "" {
+			parts = append(parts, elapsed)
+		}
+		lines = append(lines, strings.Join(parts, " · "))
+		btnText := tr("Stop")
+		if len(tasks) > 1 {
+			short := strings.TrimSpace(oneLine(tk.Title, 18))
+			if short == "" {
+				short = tk.ID
+			}
+			btnText = tr("Stop") + " " + short
+		}
+		btns = append(btns, cbButton(btnText, "danger", map[string]any{
+			"action":    "task_stop",
+			"botId":     botID,
+			"taskId":    tk.ID,
+			"chatId":    chatID,
+			"fromTasks": "1",
+		}))
+	}
+	elems := []any{
+		mdElement(strings.Join(lines, "\n")),
+		buttonRow(btns...),
+	}
+	return card20(title, "blue", elems)
 }
 
 // PermissionCardInput 承载审批卡片所需的全部来源、拦截段与按钮控制信息。

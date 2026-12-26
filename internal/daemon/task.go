@@ -734,6 +734,7 @@ func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason string) int
 	now := time.Now()
 	stopped := 0
 	var workersToClose []string
+	var stoppedOrigins []store.TaskOrigin
 	for _, o := range origins {
 		if memberID != "" && o.MemberID != memberID {
 			continue
@@ -747,6 +748,7 @@ func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason string) int
 		}
 		if ok, ferr := d.store.FinishTask(t.ID, store.TaskStopped, reason, "", now); ferr == nil && ok {
 			stopped++
+			stoppedOrigins = append(stoppedOrigins, o)
 		}
 		if t.Worker != "" {
 			workersToClose = append(workersToClose, t.Worker)
@@ -759,7 +761,227 @@ func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason string) int
 			d.closeSession(s, 2*time.Second)
 		}
 	}
+	for _, o := range stoppedOrigins {
+		d.larkOnOriginTaskUpdated(o)
+	}
 	return stopped
+}
+
+// stopOriginTask 精准停止单条托管子任务及其 worker 终端，不影响同讨论下其他并行子任务。
+func (d *Daemon) stopOriginTask(discKey, memberID, taskID, reason string, notifyLark bool) (bool, store.TaskOrigin, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || d.store == nil {
+		return false, store.TaskOrigin{}, rpc.Errorf(rpc.CodeBadRequest, "task ID required")
+	}
+	d.dispatchMu.Lock()
+	origin, err := d.store.TaskOrigin(taskID)
+	if err != nil {
+		d.dispatchMu.Unlock()
+		return false, store.TaskOrigin{}, err
+	}
+	if discKey != "" && origin.DiscussionKey != discKey {
+		d.dispatchMu.Unlock()
+		return false, store.TaskOrigin{}, rpc.Errorf(rpc.CodeNotFound, "task %s not found in discussion", taskID)
+	}
+	if memberID != "" && origin.MemberID != "" && origin.MemberID != memberID {
+		d.dispatchMu.Unlock()
+		return false, store.TaskOrigin{}, rpc.Errorf(rpc.CodeNotFound, "task %s does not belong to member", taskID)
+	}
+	t, terr := d.store.Task(taskID)
+	if terr != nil {
+		d.dispatchMu.Unlock()
+		return false, origin, terr
+	}
+	if t.Status != store.TaskRunning {
+		d.dispatchMu.Unlock()
+		return false, origin, nil
+	}
+	ok, ferr := d.store.FinishTask(t.ID, store.TaskStopped, reason, "", time.Now())
+	if ferr != nil {
+		d.dispatchMu.Unlock()
+		return false, origin, ferr
+	}
+	workerID := ""
+	if ok {
+		workerID = t.Worker
+	}
+	d.dispatchMu.Unlock()
+	if workerID != "" {
+		d.perms.CancelTerminal(workerID)
+		if s := d.liveSession(workerID); s != nil && s.Running() {
+			d.closeSession(s, 2*time.Second)
+		}
+	}
+	if ok {
+		d.taskNotify()
+		if notifyLark {
+			d.larkOnOriginTaskUpdated(origin)
+		}
+	}
+	return ok, origin, nil
+}
+
+// retryOriginTask 克隆原托管子任务的规格与归属重新派发一条严格只读子任务，受同讨论并发上限与持久化防重保护。
+// 非主人点击重试时显式覆写 origin.Trust 为 TrustExternal 并记录点击者身份，防止继承原主人轮次的 TrustOwner。
+func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool, callerOpenID string) (store.Task, store.TaskOrigin, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || d.store == nil {
+		return store.Task{}, store.TaskOrigin{}, rpc.Errorf(rpc.CodeBadRequest, "task ID required")
+	}
+	d.dispatchMu.Lock()
+	defer d.dispatchMu.Unlock()
+
+	oldOrigin, err := d.store.TaskOrigin(taskID)
+	if err != nil {
+		return store.Task{}, store.TaskOrigin{}, err
+	}
+	if discKey != "" && oldOrigin.DiscussionKey != discKey {
+		return store.Task{}, store.TaskOrigin{}, rpc.Errorf(rpc.CodeNotFound, "task %s not found in discussion", taskID)
+	}
+	if memberID != "" && oldOrigin.MemberID != "" && oldOrigin.MemberID != memberID {
+		return store.Task{}, store.TaskOrigin{}, rpc.Errorf(rpc.CodeNotFound, "task %s does not belong to member", taskID)
+	}
+	disc, derr := d.store.Discussion(oldOrigin.DiscussionKey)
+	if derr != nil || disc.Status != store.DiscussionActive {
+		return store.Task{}, oldOrigin, store.ErrArchived
+	}
+	oldTask, terr := d.store.Task(taskID)
+	if terr != nil {
+		return store.Task{}, oldOrigin, terr
+	}
+	if oldTask.Status != store.TaskStopped && oldTask.Status != store.TaskFailed && oldTask.Status != store.TaskExited && oldTask.Status != store.TaskLost {
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "task %s is %s and cannot be retried", taskID, oldTask.Status)
+	}
+	if d.store.HasRetriedOrigin(taskID) {
+		return store.Task{}, oldOrigin, store.ErrRetried
+	}
+	running, rerr := d.store.RunningTaskOriginsForDiscussion(oldOrigin.DiscussionKey)
+	if rerr != nil {
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeInternal, "check active dispatched tasks: %v", rerr)
+	}
+	if maxDispatchedTasksPerDiscussion > 0 && len(running) >= maxDispatchedTasksPerDiscussion {
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "too many active dispatched tasks (%d/%d); wait for one to finish", len(running), maxDispatchedTasksPerDiscussion)
+	}
+	w, werr := d.store.Workspace(oldTask.WorkspaceID)
+	if werr != nil {
+		return store.Task{}, oldOrigin, werr
+	}
+	var rolePtr *store.Bot
+	var roleSoul, roleMem string
+	agentName := agent.NormalizeName(oldTask.Agent)
+	modelName := oldTask.Model
+	effort := oldTask.Effort
+	if oldTask.BotID != "" {
+		r, rerr := d.store.FindBot(oldTask.BotID)
+		if rerr != nil {
+			return store.Task{}, oldOrigin, rerr
+		}
+		perm := r.Permission
+		if perm == "" {
+			perm = store.BotPermAsk
+		}
+		if perm != store.BotPermReadOnly {
+			return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target role (got %q)", perm)
+		}
+		rolePtr = &r
+		roleSoul = d.roleSoulText(r.ID)
+		roleMem = d.roleMemorySection(r.ID)
+		// 角色仍在时优先采用最新 agent/model/effort 配置，便于主人修正模型后直接点「重试」生效
+		if roleAgent := agent.NormalizeName(r.Agent); roleAgent != "" {
+			agentName = roleAgent
+		}
+		if strings.TrimSpace(r.Model) != "" {
+			modelName = r.Model
+			effort = r.Effort
+		} else if strings.TrimSpace(r.Effort) != "" {
+			effort = r.Effort
+		}
+	} else if oldTask.Permission != store.BotPermReadOnly {
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target role (got %q)", oldTask.Permission)
+	}
+	if agentName == "" {
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeBadRequest, "agent required (%s)", strings.Join(agent.Known, ", "))
+	}
+	if !agent.SupportsHardReadOnly(agentName) {
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
+	}
+	if err := d.checkEnabled(agentName); err != nil {
+		return store.Task{}, oldOrigin, err
+	}
+	if slices.Contains(agent.Known, agentName) && !d.agentInstalled(agentName) {
+		have := "none of " + strings.Join(agent.Known, ", ")
+		if got := d.enabledAgents(); len(got) > 0 {
+			have = strings.Join(got, ", ")
+		}
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeBadRequest, "%s is not installed on this Mac (installed: %s)", agentName, have)
+	}
+	m := agent.Model{Name: modelName, Effort: effort, Fast: oldTask.Fast}
+	if err := d.validateLaunchConfig(agentName, m, ""); err != nil {
+		return store.Task{}, oldOrigin, err
+	}
+
+	coordinator := oldTask.Coordinator
+	if oldOrigin.MemberID != "" {
+		if mem, merr := d.store.Member(oldOrigin.MemberID); merr == nil && strings.TrimSpace(mem.Worker) != "" {
+			coordinator = mem.Worker
+		}
+	}
+
+	t := store.Task{
+		ID:          store.NewID("k_"),
+		Title:       oldTask.Title,
+		Spec:        oldTask.Spec,
+		Coordinator: coordinator,
+		WorkspaceID: w.ID,
+		Agent:       agentName,
+		BotID:       oldTask.BotID,
+		Permission:  store.BotPermReadOnly,
+		Model:       modelName,
+		Effort:      effort,
+		Fast:        oldTask.Fast,
+		Group:       oldTask.Group,
+		Status:      store.TaskRunning,
+		CreatedAt:   time.Now(),
+	}
+	newOrigin := store.TaskOrigin{
+		DiscussionKey: oldOrigin.DiscussionKey,
+		MemberID:      oldOrigin.MemberID,
+		OriginExec:    oldOrigin.OriginExec,
+		ReplyTo:       oldOrigin.ReplyTo,
+		ThreadID:      oldOrigin.ThreadID,
+		QuoteMsgID:    oldOrigin.QuoteMsgID,
+		RetryOf:       taskID,
+		Trust:         oldOrigin.Trust,
+		CallerOpenID:  oldOrigin.CallerOpenID,
+	}
+	if !isOwner {
+		newOrigin.Trust = store.TrustExternal
+		newOrigin.CallerOpenID = strings.TrimSpace(callerOpenID)
+	}
+	env := []string{"POSSE_TASK_ID=" + t.ID, "POSSE_READONLY=1"}
+	if rolePtr != nil {
+		env = append(env, "POSSE_BOT_ID="+rolePtr.ID, "POSSE_ROLE_ID="+rolePtr.ID)
+	}
+	notesDir := d.taskNotesDir(w, t.ID)
+
+	d.handoff.startMu.RLock()
+	m.Worker = true
+	m.Permission = mapRolePermissionToAgent(store.BotPermReadOnly)
+	m.NotesDir = notesDir
+	s, serr := d.startAgentLockedValidatedWithRole(w, "", agentName, m, workerPromptWithRole(t, w, rolePtr, roleSoul, roleMem, true), 0, 0, oldTask.BotID, env...)
+	if serr != nil {
+		d.handoff.startMu.RUnlock()
+		return store.Task{}, oldOrigin, serr
+	}
+	t.Worker = s.ID
+	addErr := d.store.AddTaskWithOrigin(t, &newOrigin)
+	d.handoff.startMu.RUnlock()
+	if addErr != nil {
+		d.closeSession(s, 2*time.Second)
+		return store.Task{}, oldOrigin, addErr
+	}
+	d.taskNotify()
+	return t, newOrigin, nil
 }
 
 // deliverOriginTaskResult 将托管子任务（task_origins）的终态直接投递回原讨论生成一条全新真实 exec，
@@ -785,10 +1007,14 @@ func (d *Daemon) deliverOriginTaskResult(t store.Task, origin store.TaskOrigin, 
 	}
 	b.WriteString("\nRead the report above and output the final Feishu Card 2.0 response for this ticket directly.")
 
-	// 继承发起托管子任务的原轮次信任级别与调用者身份，防止外部报障经子任务回传后自动提权为 TrustOwner。
+	// 继承发起托管子任务的原轮次信任级别与调用者身份，防止外部报障经子任务回传后自动提权为 TrustOwner；
+	// 若本条子任务经非主人重试显式降级为 TrustExternal（origin.Trust 非空），优先采用显式降级结果。
 	trust := store.TrustExternal
 	var callerOpenID, callerAppID string
-	if origin.OriginExec != "" {
+	if origin.Trust != "" {
+		trust = origin.Trust
+		callerOpenID = origin.CallerOpenID
+	} else if origin.OriginExec != "" {
 		if ox, oxerr := d.store.Execution(origin.OriginExec); oxerr == nil {
 			trust = ox.Trust
 			callerOpenID = ox.CallerOpenID
@@ -916,6 +1142,7 @@ func (d *Daemon) taskDone(ctx context.Context, raw json.RawMessage) (any, error)
 		_ = d.store.AddMessage(done)
 		t, _ = d.store.Task(t.ID)
 		d.deliverOriginTaskResult(t, origin, status, p.Summary, p.Report)
+		d.larkOnOriginTaskUpdated(origin)
 		d.scheduleOriginWorkerReclaim(t.ID, t.Worker)
 		return d.taskInfo(t, nil, nil), nil
 	}
@@ -1338,6 +1565,9 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	d.destroyTerminal(t.Worker, 2*time.Second)
 	d.taskNotify()
 	t, _ = d.store.Task(t.ID)
+	if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
+		d.larkOnOriginTaskUpdated(origin)
+	}
 	d.onScheduleTaskEnded(t.ID, store.TaskStopped, "stopped by user", "", false)
 	d.markScheduleRunReadByTask(t.ID)
 	d.maybePruneScheduleWorktreesByTask(t.ID)
@@ -1388,6 +1618,7 @@ func (d *Daemon) workerGone(terminalID, reason string) {
 			if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
 				t, _ = d.store.Task(t.ID)
 				d.deliverOriginTaskResult(t, origin, store.TaskExited, "worker exited unexpectedly: "+reason, "")
+				d.larkOnOriginTaskUpdated(origin)
 				continue
 			}
 			go d.deliver(t.Coordinator)

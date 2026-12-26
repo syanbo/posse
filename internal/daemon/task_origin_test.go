@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -464,5 +465,163 @@ func TestStopExecutionAndDiscStopCascadeCancelOriginSubtasks(t *testing.T) {
 	}
 	if s := d.liveSession(tCWorker); s != nil && s.Running() {
 		t.Fatal("expected idle stop to close subtask tC worker terminal")
+	}
+}
+
+func TestOriginTaskSingleStopAndRetry(t *testing.T) {
+	d, w := newTestDaemon(t)
+	d.disc.settle = 0
+
+	coordBot, err := d.store.SaveBot(store.Bot{
+		Name: "猎荒者主控", Agent: "antigravity", Permission: store.BotPermAsk, DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roBot, err := d.store.SaveBot(store.Bot{
+		Name: "飞雪", Agent: "antigravity", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	d.disc.launch = func(ws store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(ws, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: ws.Path, BotID: coordBot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+		return s, nil
+	}
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "agy"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
+
+	lh := larkHost{d: d}
+	binding := store.LarkBinding{DiscussionKey: disc.Key, MemberID: member.ID}
+
+	// 同讨论并行派发两单 A、B（各自有独立 origin_exec）
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{"discussion": disc.Key, "body": "查单 A"})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	m, _ := d.store.Member(member.ID)
+	axA, _ := d.store.ActiveExecutionForTask(m.TaskID)
+	resA, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 A", Spec: "只读排查 A",
+	})
+	if err != nil {
+		t.Fatalf("dispatch A: %v", err)
+	}
+	tAID, tAWorker := resA.(taskInfo).ID, resA.(taskInfo).Worker
+	readAll(t, d, axA)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": axA.ID, "body": "已派单 A",
+	})); err != nil {
+		t.Fatalf("finish round A: %v", err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{"discussion": disc.Key, "body": "查单 B"})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	m, _ = d.store.Member(member.ID)
+	axB, _ := d.store.ActiveExecutionForTask(m.TaskID)
+	if axB.ID == "" {
+		t.Fatal("expected active exec B")
+	}
+	resB, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 B", Spec: "只读排查 B",
+	})
+	if err != nil {
+		t.Fatalf("dispatch B: %v", err)
+	}
+	tBID, tBWorker := resB.(taskInfo).ID, resB.(taskInfo).Worker
+	readAll(t, d, axB)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": axB.ID, "body": "已派单 B",
+	})); err != nil {
+		t.Fatalf("finish round B: %v", err)
+	}
+
+	// 1. 即使 binding.MemberID 切换为其他成员（兼容同群 @其他成员 / /role 切换），精准停止 A 仍成功且不影响并行 B
+	otherMemberBinding := store.LarkBinding{DiscussionKey: disc.Key, MemberID: "mem_other"}
+	refA, stopped, err := lh.StopOriginTask(otherMemberBinding, tAID)
+	if err != nil || !stopped || refA.OriginExec != axA.ID {
+		t.Fatalf("StopOriginTask(A) = (%+v, %v, %v), want stopped with originExec=%s", refA, stopped, err, axA.ID)
+	}
+	if tA, _ := d.store.Task(tAID); tA.Status != store.TaskStopped {
+		t.Fatalf("expected tA stopped, got %q", tA.Status)
+	}
+	if s := d.liveSession(tAWorker); s != nil && s.Running() {
+		t.Fatal("expected tA worker terminal closed")
+	}
+	if tB, _ := d.store.Task(tBID); tB.Status != store.TaskRunning {
+		t.Fatalf("expected parallel tB still running, got %q", tB.Status)
+	}
+	if s := d.liveSession(tBWorker); s == nil || !s.Running() {
+		t.Fatal("expected parallel tB worker terminal still running")
+	}
+
+	// 2. 非主人重试 A：克隆原任务与 origin_exec 拉起全新只读子任务，强制持久化 retry_of 并降级 TrustExternal
+	retriedRef, err := lh.RetryOriginTask(binding, tAID, false, "ou_colleague")
+	if err != nil {
+		t.Fatalf("RetryOriginTask(A): %v", err)
+	}
+	if retriedRef.ID == "" || retriedRef.ID == tAID || retriedRef.OriginExec != axA.ID || retriedRef.Status != store.TaskRunning {
+		t.Fatalf("unexpected retriedRef: %+v", retriedRef)
+	}
+	newTask, _ := d.store.Task(retriedRef.ID)
+	if newTask.Permission != store.BotPermReadOnly || newTask.WorkspaceID != w.ID || newTask.Title != "报障 A" {
+		t.Fatalf("retried task lost security or spec snapshot: %+v", newTask)
+	}
+	newOrigin, oerr := d.store.TaskOrigin(retriedRef.ID)
+	if oerr != nil || newOrigin.RetryOf != tAID || newOrigin.Trust != store.TrustExternal || newOrigin.CallerOpenID != "ou_colleague" {
+		t.Fatalf("retried origin missing persistent retry_of or external trust downgrade: %+v err=%v", newOrigin, oerr)
+	}
+	if gotTrust := d.inheritWorkerTrust(newTask.Worker); gotTrust != store.TrustExternal {
+		t.Fatalf("inheritWorkerTrust(retried worker) = %q, want %q", gotTrust, store.TrustExternal)
+	}
+	// 持久化防重：同一旧任务二次重试必须返回 store.ErrRetried
+	if _, err := lh.RetryOriginTask(binding, tAID, true, "ou_owner"); !errors.Is(err, store.ErrRetried) {
+		t.Fatalf("second RetryOriginTask(A) err = %v, want store.ErrRetried", err)
+	}
+	// OriginTasksForExec 应同时包含已标记 retried 的旧任务与最新运行任务
+	execTasks := lh.OriginTasksForExec(disc.Key, axA.ID)
+	if len(execTasks) != 2 || !execTasks[0].Retried || execTasks[1].ID != retriedRef.ID || execTasks[1].Status != store.TaskRunning {
+		t.Fatalf("OriginTasksForExec(axA) = %+v, want [retried old, running new]", execTasks)
+	}
+
+	// 3. 角色被改成非 readonly 时，禁止通过重试提权
+	if _, _, err := lh.StopOriginTask(binding, retriedRef.ID); err != nil {
+		t.Fatalf("stop retriedRef: %v", err)
+	}
+	roBot.Permission = store.BotPermAsk
+	if _, err := d.store.SaveBot(roBot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lh.RetryOriginTask(binding, retriedRef.ID, true, "ou_owner"); err == nil {
+		t.Fatal("expected RetryOriginTask to reject non-readonly role escalation")
+	}
+	roBot.Permission = store.BotPermReadOnly
+	_, _ = d.store.SaveBot(roBot)
+
+	// 4. 讨论归档后禁止重试，返回 store.ErrArchived
+	if err := d.store.SetArchived(disc.Key, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lh.RetryOriginTask(binding, retriedRef.ID, true, "ou_owner"); !errors.Is(err, store.ErrArchived) {
+		t.Fatalf("RetryOriginTask on archived discussion err = %v, want store.ErrArchived", err)
 	}
 }
