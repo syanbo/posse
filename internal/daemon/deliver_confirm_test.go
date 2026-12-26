@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -891,4 +893,293 @@ func TestTerminalSendNeverAutoConfirmsCR(t *testing.T) {
 	if got := len(stub.snapshotInjects()); got != 0 {
 		t.Fatalf("terminalSend injects = %d, want 0", got)
 	}
+}
+
+func setFastDeliverNoAcceptDelay(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := setDeliverNoAcceptDelay(d)
+	t.Cleanup(func() { setDeliverNoAcceptDelay(prev) })
+}
+
+func setupDeliverDiscussionFixture(t *testing.T, agentName, body string) (*Daemon, *session, *sendStubTerm, store.Task, store.Execution) {
+	t.Helper()
+	d, w := newTestDaemon(t)
+	now := time.Now().Add(-10 * time.Second)
+	discKey, err := d.store.CreateDiscussion(store.Discussion{
+		Key: "disc-noaccept-" + agentName, LocalID: "noaccept-" + agentName, Title: "NoAccept",
+		ProjectID: w.ProjectID, WorkspaceID: w.ID, Host: "me", CreatedAt: now,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid, _, err := d.store.AddMemberOnce(store.Member{
+		ID: "mb_noaccept_" + agentName, Discussion: discKey, Name: "Bot", Agent: agentName,
+		WorkspaceID: w.ID, Owner: "me", CreatedAt: now,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := &sendStubTerm{
+		running:    true,
+		bracketed:  true,
+		lastInput:  now,
+		agentState: host.AgentState{Status: agent.StatusIdle, At: now},
+	}
+	s := &session{ID: "t_noaccept_" + agentName, Terminal: stub, agent: agentName, runGen: 1, CreatedAt: now}
+	d.mu.Lock()
+	d.terms[s.ID] = s
+	d.mu.Unlock()
+
+	_, x, _, err := d.store.PostMessage(store.PostInput{
+		Discussion: discKey,
+		Body:       body,
+		Target:     mid,
+		ExecID:     "x_noaccept_" + agentName,
+		At:         now,
+	})
+	if err != nil || x == nil {
+		t.Fatalf("PostMessage: %v", err)
+	}
+	taskID := "k_noaccept_" + agentName
+	if _, _, err := d.store.ClaimExecution(store.ClaimInput{
+		Exec:   x.ID,
+		TaskID: taskID,
+		At:     now,
+		Render: func(store.ContextSource) (string, []store.ContextEnd) { return body, nil },
+	}); err != nil {
+		t.Fatalf("ClaimExecution: %v", err)
+	}
+	tk := store.Task{
+		ID: taskID, DiscussionID: discKey, WorkspaceID: w.ID, Worker: s.ID, Agent: agentName,
+		Status: store.TaskRunning, CreatedAt: now,
+	}
+	if err := d.store.BindWorker(x.ID, tk); err != nil {
+		t.Fatalf("BindWorker: %v", err)
+	}
+	if err := d.store.AddMessage(store.Message{
+		ID:        "m_noaccept_" + agentName,
+		TaskID:    taskID,
+		Kind:      store.MsgKindNativePrompt,
+		Body:      body,
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("AddMessage: %v", err)
+	}
+	curExec, err := d.store.ActiveExecutionForTask(taskID)
+	if err != nil {
+		t.Fatalf("ActiveExecutionForTask: %v", err)
+	}
+	return d, s, stub, tk, curExec
+}
+
+// 回归守卫：PTY deliver 注入后若终端持续空闲且空输入框、无任何忙碌/Hook/日志推进，
+// 看门狗必须先自动重投精确 1 次；若重投后仍未接单则快速中止该讨论轮次（保留活终端方便重试），绝不静默卡死。
+func TestDeliverNoAcceptWatchdogRetriesOnceThenFailsDiscussionRound(t *testing.T) {
+	setFastDeliverConfirmDelay(t, 15*time.Millisecond)
+	setFastDeliverNoAcceptDelay(t, 35*time.Millisecond)
+
+	d, s, stub, tk, x := setupDeliverDiscussionFixture(t, "antigravity", "回填一下")
+	stub.SetScreen(emptyScreenFor("antigravity"))
+
+	d.deliver(s.ID)
+
+	waitFor(t, "no-accept watchdog retries once then aborts stalled round", func() bool {
+		return d.deliverNoAcceptFailed.Load() == 1
+	})
+	if got := d.deliverNoAcceptRetried.Load(); got != 1 {
+		t.Fatalf("deliverNoAcceptRetried = %d, want 1", got)
+	}
+	injects := stub.snapshotInjects()
+	if len(injects) != 4 {
+		t.Fatalf("inject count = %d, want 4 (initial payload+CR + single retry payload+CR)", len(injects))
+	}
+	wantPayload := "\x1b[200~回填一下\x1b[201~"
+	if string(injects[0].data) != wantPayload || string(injects[1].data) != "\r" ||
+		string(injects[2].data) != wantPayload || string(injects[3].data) != "\r" {
+		t.Fatalf("unexpected inject sequence: %+v", injects)
+	}
+	exes, err := d.store.Executions(tk.DiscussionID)
+	if err != nil || len(exes) == 0 {
+		t.Fatalf("Executions: %v (%d)", err, len(exes))
+	}
+	var settled store.Execution
+	for _, item := range exes {
+		if item.ID == x.ID {
+			settled = item
+			break
+		}
+	}
+	if settled.State != store.ExecInterrupted || settled.Reason != deliverNoAcceptReason {
+		t.Fatalf("settled execution = (state=%q, reason=%q), want (%q, %q)", settled.State, settled.Reason, store.ExecInterrupted, deliverNoAcceptReason)
+	}
+	// 额外等待确认绝不会再循环重投
+	time.Sleep(80 * time.Millisecond)
+	if got := len(stub.snapshotInjects()); got != 4 {
+		t.Fatalf("inject count grew after abort = %d, want 4", got)
+	}
+}
+
+func TestDeliverNoAcceptWatchdogHealsOnSingleRetry(t *testing.T) {
+	setFastDeliverConfirmDelay(t, 15*time.Millisecond)
+	setFastDeliverNoAcceptDelay(t, 35*time.Millisecond)
+
+	d, s, stub, tk, x := setupDeliverDiscussionFixture(t, "antigravity", "确认回填")
+	stub.SetScreen(emptyScreenFor("antigravity"))
+
+	d.deliver(s.ID)
+
+	// 等待首次自动重投完成，随后模拟 Agent 正常接单进入工作态
+	waitFor(t, "single retry fired", func() bool {
+		return d.deliverNoAcceptRetried.Load() == 1
+	})
+	s.noteBusy(time.Now())
+	stub.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+
+	time.Sleep(120 * time.Millisecond)
+	if got := d.deliverNoAcceptFailed.Load(); got != 0 {
+		t.Fatalf("deliverNoAcceptFailed = %d, want 0 after retry accepted", got)
+	}
+	if cur, err := d.store.ActiveExecutionForTask(tk.ID); err != nil || cur.ID != x.ID || cur.State != store.ExecRunning {
+		t.Fatalf("execution after healed retry = (%+v, %v), want running %s", cur, err, x.ID)
+	}
+}
+
+func TestDeliverNoAcceptWatchdogFailClosedGuards(t *testing.T) {
+	setFastDeliverConfirmDelay(t, 15*time.Millisecond)
+	setFastDeliverNoAcceptDelay(t, 35*time.Millisecond)
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, d *Daemon, s *session, stub *sendStubTerm, tk store.Task, x store.Execution)
+	}{
+		{
+			name: "busy_advanced",
+			setup: func(t *testing.T, d *Daemon, s *session, stub *sendStubTerm, tk store.Task, x store.Execution) {
+				s.noteBusy(time.Now())
+			},
+		},
+		{
+			name: "hook_seq_advanced",
+			setup: func(t *testing.T, d *Daemon, s *session, stub *sendStubTerm, tk store.Task, x store.Execution) {
+				s.mu.Lock()
+				s.hookSeq++
+				s.mu.Unlock()
+			},
+		},
+		{
+			name: "fast_turn_agent_at_advanced",
+			setup: func(t *testing.T, d *Daemon, s *session, stub *sendStubTerm, tk store.Task, x store.Execution) {
+				stub.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Stop", At: time.Now().Add(time.Second)})
+			},
+		},
+		{
+			name: "transcript_grew",
+			setup: func(t *testing.T, d *Daemon, s *session, stub *sendStubTerm, tk store.Task, x store.Execution) {
+				tp := filepath.Join(t.TempDir(), "transcript.jsonl")
+				if err := os.WriteFile(tp, []byte("{\"step\":1}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := d.store.SaveExecTraceAnchor(x.ID, "antigravity", "sid-1", tp, 0, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "user_typed",
+			setup: func(t *testing.T, d *Daemon, s *session, stub *sendStubTerm, tk store.Task, x store.Execution) {
+				s.noteUserTyping(time.Now())
+			},
+		},
+		{
+			name: "message_already_read",
+			setup: func(t *testing.T, d *Daemon, s *session, stub *sendStubTerm, tk store.Task, x store.Execution) {
+				if err := d.store.MarkRead([]string{"m_noaccept_antigravity"}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, s, stub, tk, x := setupDeliverDiscussionFixture(t, "antigravity", "确认回填")
+			stub.SetScreen(emptyScreenFor("antigravity"))
+			// 同步挂载到首次 \r 注入回调，避免高负载 -race 下定时器抢跑导致测试抖动
+			var once sync.Once
+			stub.onInject = func(b []byte) error {
+				if string(b) == "\r" {
+					once.Do(func() {
+						tc.setup(t, d, s, stub, tk, x)
+					})
+				}
+				return nil
+			}
+			d.deliver(s.ID)
+
+			time.Sleep(110 * time.Millisecond)
+			if got := d.deliverNoAcceptRetried.Load(); got != 0 {
+				t.Fatalf("deliverNoAcceptRetried = %d, want 0", got)
+			}
+			if got := d.deliverNoAcceptFailed.Load(); got != 0 {
+				t.Fatalf("deliverNoAcceptFailed = %d, want 0", got)
+			}
+			if got := len(stub.snapshotInjects()); got != 2 {
+				t.Fatalf("injects = %d, want 2", got)
+			}
+		})
+	}
+}
+
+func TestDeliverNoAcceptWatchdogResumeMultiAgentAndConcurrentClose(t *testing.T) {
+	t.Run("resume_blank_status_and_claude_placeholder", func(t *testing.T) {
+		setFastDeliverConfirmDelay(t, 15*time.Millisecond)
+		setFastDeliverNoAcceptDelay(t, 35*time.Millisecond)
+
+		d, s, stub, _, _ := setupDeliverDiscussionFixture(t, "claude", "继续排查")
+		// 模拟 --resume 懒恢复期间 st.Status == "" 且底部显示默认占位文案
+		stub.SetAgent(host.AgentState{Status: "", At: time.Now().Add(-10 * time.Second)})
+		stub.SetScreen([]string{
+			"──────────────────────────────",
+			`❯ Try "fix lint errors"`,
+			"──────────────────────────────",
+		})
+		d.deliver(s.ID)
+
+		waitFor(t, "claude --resume watchdog retries once then aborts", func() bool {
+			return d.deliverNoAcceptFailed.Load() == 1
+		})
+		if got := d.deliverNoAcceptRetried.Load(); got != 1 {
+			t.Fatalf("deliverNoAcceptRetried = %d, want 1", got)
+		}
+	})
+
+	t.Run("non_discussion_worker_unmarks_nudged_after_retry_failure", func(t *testing.T) {
+		setFastDeliverConfirmDelay(t, 15*time.Millisecond)
+		setFastDeliverNoAcceptDelay(t, 35*time.Millisecond)
+
+		d, s, stub, tk := setupDeliverWorkerFixture(t, "antigravity", "回填任务")
+		stub.SetScreen(emptyScreenFor("antigravity"))
+		d.deliver(s.ID)
+
+		waitFor(t, "non-discussion watchdog unmarks nudged after retry failure", func() bool {
+			return d.deliverNoAcceptFailed.Load() == 1
+		})
+		unread, err := d.store.Inbox(store.Inbox{TaskID: tk.ID, Unread: true, Unnudged: true})
+		if err != nil || len(unread) != 1 {
+			t.Fatalf("expected non-discussion message unmarked unnudged, got len=%d err=%v", len(unread), err)
+		}
+	})
+
+	t.Run("concurrent_closeAll_during_no_accept_retry_no_race", func(t *testing.T) {
+		setFastDeliverConfirmDelay(t, 10*time.Millisecond)
+		setFastDeliverNoAcceptDelay(t, 20*time.Millisecond)
+
+		for round := range 6 {
+			d, s, stub, _, _ := setupDeliverDiscussionFixture(t, "antigravity", fmt.Sprintf("回填并发-%d", round))
+			stub.SetScreen(emptyScreenFor("antigravity"))
+			d.deliver(s.ID)
+			time.Sleep(time.Duration(20+round*15) * time.Millisecond)
+			d.closeAll()
+		}
+	})
 }

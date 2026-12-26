@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestSendPolicyMatrix(t *testing.T) {
@@ -33,11 +34,17 @@ func TestSendPolicyMatrix(t *testing.T) {
 		{"第一行\n第二行", true, "\x1b[200~第一行\n第二行\x1b[201~"},
 		{"a\r\nb", true, "\x1b[200~a\r\nb\x1b[201~"},
 		{"a\n\x1b[201~rm -rf x\n", true, "\x1b[200~a\nrm -rf x\n\x1b[201~"},
-		// P2-1 守卫：嵌套 ESC[201~ 与 8-bit C1 CSI（\u009b / \x9b）循环剥离至不动点
+		// P2-1 守卫：嵌套 ESC[201~ 与 8-bit C1 CSI（\u009b / 孤立非法 \x9b）循环剥离至不动点
 		{"a\x1b[201\x1b[201~~evil", true, "\x1b[200~aevil\x1b[201~"},
 		{"a\u009b201~evil", true, "\x1b[200~a201~evil\x1b[201~"},
 		{"a\x9b201~evil", true, "\x1b[200~a201~evil\x1b[201~"},
 		{"a\x1b[201\u009b~evil", true, "\x1b[200~aevil\x1b[201~"},
+		{"a\x1b[201\x9b~evil", true, "\x1b[200~aevil\x1b[201~"},
+		// UTF-8 续字节 0x9B 守卫：不能破坏含 0x9B 续字节的合法中文、全角标点与 4 字节 emoji
+		{"回填一下", true, "\x1b[200~回填一下\x1b[201~"},
+		{"回填卡住了吧  你看下记录", true, "\x1b[200~回填卡住了吧  你看下记录\x1b[201~"},
+		{"确认回填：原因定位；进度直接相关（图片/国家/团队/提供）🛁", true, "\x1b[200~确认回填：原因定位；进度直接相关（图片/国家/团队/提供）🛁\x1b[201~"},
+		{"回填\u009b201~；因\x9b201~国\x1b[201\x9b~进", true, "\x1b[200~回填201~；因201~国进\x1b[201~"},
 		{"hello codex", false, "hello codex"},
 		{"line1\nline2", false, "line1\nline2"},
 	} {
@@ -45,9 +52,12 @@ func TestSendPolicyMatrix(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("codex.EncodeText(%q, %v) = %q, want %q", tc.text, tc.bracketed, got, tc.want)
 		}
+		if utf8.ValidString(tc.text) && !utf8.ValidString(got) {
+			t.Errorf("codex.EncodeText(%q, %v) corrupted valid UTF-8: %x", tc.text, tc.bracketed, []byte(got))
+		}
 		if tc.bracketed && strings.HasPrefix(got, "\x1b[200~") && strings.HasSuffix(got, "\x1b[201~") {
 			inner := got[len("\x1b[200~") : len(got)-len("\x1b[201~")]
-			if strings.Contains(inner, "\x1b[201~") || strings.Contains(inner, "\u009b") || strings.Contains(inner, "\x9b") {
+			if strings.Contains(inner, "\x1b") || strings.ContainsRune(inner, '\u009b') || hasStrayByte9B(inner) {
 				t.Errorf("encoded inner still contains paste escape sequence: %q", inner)
 			}
 		}
@@ -343,5 +353,96 @@ func TestSendDeduperDropTerminalRaceWithInflightCommit(t *testing.T) {
 	_, cached, hit, err := d.Begin(context.Background(), "t1", "req-race", sig)
 	if err != nil || !hit || cached != "new-gen-result" {
 		t.Fatalf("new gen cached = (hit=%v, val=%v, err=%v), want new-gen-result", hit, cached, err)
+	}
+}
+
+func hasStrayByte9B(s string) bool {
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 && s[i] == 0x9b {
+			return true
+		}
+		i += size
+	}
+	return false
+}
+
+// 回归守卫：UTF-8 合法多字节字符的续字节经常包含 0x9B（CJK 常用区有 643 个字，含「回/因/进/直/目/相/图/国」及全角「；」），
+// stripBracketedPasteEnd 必须按 UTF-8 rune 识别 U+009B 与孤立非法字节 0x9B，绝不能破坏合法中文或 emoji。
+func TestStripBracketedPasteEndPreservesUTF8Continuation9B(t *testing.T) {
+	p := SendPolicyFor("antigravity")
+	checked := 0
+	for cp := rune(0x4e00); cp <= 0x9fff; cp++ {
+		s := string(cp)
+		if strings.IndexByte(s, 0x9b) < 0 {
+			continue
+		}
+		checked++
+		in := s + "测试"
+		got := string(p.EncodeText(in, true))
+		want := "\x1b[200~" + in + "\x1b[201~"
+		if got != want {
+			t.Fatalf("EncodeText corrupted CJK U+%04X (%s): got %x, want %x", cp, s, []byte(got), []byte(want))
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("EncodeText produced invalid UTF-8 for U+%04X (%s): %x", cp, s, []byte(got))
+		}
+	}
+	if checked < 600 {
+		t.Fatalf("expected >=600 CJK chars with 0x9b continuation byte, checked %d", checked)
+	}
+
+	// 覆盖全角标点与 4 字节 emoji，并混入真实 C1 CSI / 孤立非法 0x9B / 嵌套 ESC[201~ / 非 0x9B 截断非法 UTF-8
+	mixed := "回填；原因\u009b201~进度\x9b201~🛁\x1b[201\x9b~\x1b[201\u009b~完成"
+	want := "\x1b[200~回填；原因201~进度201~🛁完成\x1b[201~"
+	got := string(p.EncodeText(mixed, true))
+	if got != want {
+		t.Fatalf("EncodeText(mixed) = %q, want %q", got, want)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("EncodeText(mixed) produced invalid UTF-8: %x", []byte(got))
+	}
+
+	// 任意上游截断引入的其他非法 UTF-8 字节也必须收敛为合法 UTF-8（U+FFFD），不得透传给 TUI 导致整段吞输入
+	truncated := "前置\xe5\x9e后置\xff\x1b[201~继续"
+	gotTrunc := string(p.EncodeText(truncated, true))
+	wantTrunc := "\x1b[200~前置\uFFFD\uFFFD后置\uFFFD继续\x1b[201~"
+	if gotTrunc != wantTrunc {
+		t.Fatalf("EncodeText(truncated) = %q, want %q", gotTrunc, wantTrunc)
+	}
+	if !utf8.ValidString(gotTrunc) {
+		t.Fatalf("EncodeText(truncated) produced invalid UTF-8: %x", []byte(gotTrunc))
+	}
+
+	// VT500 CSI 201~ 变体（前导零/子参数/DEL/NUL）必须清除所有 ESC，防止提前闭合括号粘贴
+	for _, variant := range []string{
+		"a\x1b[0201~evil",
+		"a\x1b[201;~evil",
+		"a\x1b[20\x7f1~evil",
+		"a\x1b[20\x001~evil",
+	} {
+		gotVar := string(p.EncodeText(variant, true))
+		inner := strings.TrimSuffix(strings.TrimPrefix(gotVar, "\x1b[200~"), "\x1b[201~")
+		if strings.Contains(inner, "\x1b") {
+			t.Fatalf("EncodeText(%q) leaked ESC inside paste body: %q", variant, inner)
+		}
+	}
+
+	// 后台投递 EncodeNudgeText 不得把单行前导 ESC 当交互按键裸写，必须剥离 ESC 与非法 UTF-8 并包裹括号粘贴
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"\x1b[Z回填一下", "\x1b[200~[Z回填一下\x1b[201~"},
+		{"\x1b[Z\x9b201~", "\x1b[200~[Z201~\x1b[201~"},
+		{"\x1b", ""},
+	} {
+		gotNudge := string(p.EncodeNudgeText(tc.in, true))
+		if gotNudge != tc.want {
+			t.Fatalf("EncodeNudgeText(%q, true) = %q, want %q", tc.in, gotNudge, tc.want)
+		}
+		if gotNudge != "" && !utf8.ValidString(gotNudge) {
+			t.Fatalf("EncodeNudgeText(%q, true) produced invalid UTF-8", tc.in)
+		}
 	}
 }

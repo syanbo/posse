@@ -1431,6 +1431,7 @@ func (d *Daemon) deliver(terminalID string) {
 	preTyping := s.lastUserTyping()
 	prevRoundAt := s.lastRoundStart()
 	prevBusy := s.lastBusy()
+	prevHookSeq := s.currentHookSeq()
 	_, prevAgentGen := s.agentIdentity()
 	// 取提醒和记已提醒在锁里，hook 就不会再交同一条；打字在锁外，免得别的终端的 hook 跟着等
 	batch := d.takeNudgeBatch(terminalID, false, nativeScreenReady)
@@ -1443,7 +1444,10 @@ func (d *Daemon) deliver(terminalID string) {
 	// 在写入 payload 前即刻递增确认序号，令尚未到期的旧确认协程失效，防止其在本次 EnterDelay 睡眠期间抢发 \r。
 	confirmSeq := s.nextConfirmSeq()
 	policy := agent.SendPolicyFor(name)
-	payload := policy.EncodeText(batch.text, s.BracketedPaste())
+	payload := policy.EncodeNudgeText(batch.text, s.BracketedPaste())
+	if len(payload) == 0 {
+		return
+	}
 	if err := s.Inject(payload); err != nil {
 		d.store.UnmarkNudged(batch.ids)
 		return
@@ -1481,21 +1485,30 @@ func (d *Daemon) deliver(terminalID string) {
 		confirmSeq:    confirmSeq,
 		prevInterrupt: prevInterrupt,
 		prevSoftStop:  prevSoftStop,
+		prevOSCTurn:   prevTurn,
 		postEnterAt:   postEnterAt,
 		postEnterIn:   preInput,
 		prevTyping:    preTyping,
 		prevRoundAt:   prevRoundAt,
 		prevBusy:      prevBusy,
+		prevHookSeq:   prevHookSeq,
 		prevAgentGen:  prevAgentGen,
 		workerTaskIDs: batch.workerTaskIDs,
+		messageIDs:    batch.ids,
 	})
 }
+
+const deliverNoAcceptReason = "prompt was not accepted by agent terminal"
 
 // deliverConfirmDelayNanos 是 deliver 与 CompactSession 首次注入 \r 后单次屏幕确认的原子等待窗口（默认 450ms）。
 var deliverConfirmDelayNanos atomic.Int64
 
+// deliverNoAcceptDelayNanos 是 deliver 注入正文与回车后检测终端完全未接单（空输入框且无工作/Hook/日志推进）的等待窗口（默认 6 秒）。
+var deliverNoAcceptDelayNanos atomic.Int64
+
 func init() {
 	deliverConfirmDelayNanos.Store(int64(450 * time.Millisecond))
+	deliverNoAcceptDelayNanos.Store(int64(6 * time.Second))
 }
 
 func getDeliverConfirmDelay() time.Duration {
@@ -1504,6 +1517,14 @@ func getDeliverConfirmDelay() time.Duration {
 
 func setDeliverConfirmDelay(d time.Duration) time.Duration {
 	return time.Duration(deliverConfirmDelayNanos.Swap(int64(d)))
+}
+
+func getDeliverNoAcceptDelay() time.Duration {
+	return time.Duration(deliverNoAcceptDelayNanos.Load())
+}
+
+func setDeliverNoAcceptDelay(d time.Duration) time.Duration {
+	return time.Duration(deliverNoAcceptDelayNanos.Swap(int64(d)))
 }
 
 type deliverConfirmSpec struct {
@@ -1517,17 +1538,22 @@ type deliverConfirmSpec struct {
 	confirmDelay  time.Duration
 	prevInterrupt time.Time
 	prevSoftStop  uint64
+	prevOSCTurn   bool
 	postEnterAt   time.Time
 	postEnterIn   time.Time
 	prevTyping    time.Time
 	prevRoundAt   time.Time
 	prevBusy      time.Time
+	prevHookSeq   uint64
 	prevAgentGen  uint64
 	workerTaskIDs []string
+	messageIDs    []string
+	retryCount    int
 	extraCheck    func() bool
 }
 
 // scheduleDeliverConfirm 在首次 \r 注入后异步调度至多一次的严格条件屏幕确认与单次 \r 补发，
+// 并在 source=="deliver" 且绑定 worker 任务时追加无接单看门狗（空框且无任何进展时自动重投 1 次，仍未接单则快速中止），
 // 不阻塞热路径并在常驻进程退出或会话关闭时立即中止，避免 goroutine/timer 泄漏及 closeAll 退场竞态。
 func (d *Daemon) scheduleDeliverConfirm(spec deliverConfirmSpec) {
 	delay := getDeliverConfirmDelay()
@@ -1562,13 +1588,90 @@ func (d *Daemon) scheduleDeliverConfirm(spec deliverConfirmSpec) {
 		case <-closed:
 			return
 		}
-		d.confirmSingleEnter(spec)
+		if resentAt, resent := d.confirmSingleEnter(spec); resent {
+			spec.postEnterAt = resentAt
+		}
+		if spec.source != "deliver" || len(spec.workerTaskIDs) == 0 {
+			return
+		}
+		noAcceptDelay := getDeliverNoAcceptDelay()
+		if noAcceptDelay <= 0 {
+			return
+		}
+		watchTimer := time.NewTimer(noAcceptDelay)
+		defer watchTimer.Stop()
+		select {
+		case <-watchTimer.C:
+		case <-exiting:
+			return
+		case <-closed:
+			return
+		}
+		d.checkDeliverNoAccept(spec, exiting, closed)
 	}()
 }
 
 // confirmSingleEnter 执行严格 fail-closed 核验：仅在全部条件同时成立且屏幕正向证明输入框仍残留本次文本时，
 // 补发精确 1 次 \r（绝不循环），且全程不持有 Daemon.mu / lockTerminal / nudgeMu。
-func (d *Daemon) confirmSingleEnter(spec deliverConfirmSpec) {
+func (d *Daemon) confirmSingleEnter(spec deliverConfirmSpec) (time.Time, bool) {
+	if d.stopping.Load() || d.exiting.Load() || d.handoff.active() {
+		return time.Time{}, false
+	}
+	cur := d.liveSession(spec.terminalID)
+	if cur == nil || cur != spec.session || !cur.Running() || cur.runGen != spec.runGen {
+		return time.Time{}, false
+	}
+	if cur.currentConfirmSeq() != spec.confirmSeq {
+		return time.Time{}, false
+	}
+	curAgentName, curAgentGen := cur.agentIdentity()
+	if agent.NormalizeName(curAgentName) != spec.agentName || curAgentGen != spec.prevAgentGen {
+		return time.Time{}, false
+	}
+	if cur.softStopSeq() != spec.prevSoftStop || !cur.lastInterrupt().Equal(spec.prevInterrupt) {
+		return time.Time{}, false
+	}
+	if !cur.LastInput().Equal(spec.postEnterIn) || !cur.lastUserTyping().Equal(spec.prevTyping) {
+		return time.Time{}, false
+	}
+	if !cur.lastRoundStart().Equal(spec.prevRoundAt) || !cur.lastBusy().Equal(spec.prevBusy) {
+		return time.Time{}, false
+	}
+	if spec.source == "deliver" || len(spec.workerTaskIDs) > 0 {
+		if !d.canSubmitDeliveredNudge(spec.terminalID, spec.session, spec.runGen, spec.prevInterrupt, spec.prevSoftStop, spec.workerTaskIDs) {
+			return time.Time{}, false
+		}
+	}
+	if spec.extraCheck != nil && !spec.extraCheck() {
+		return time.Time{}, false
+	}
+	st := cur.Agent()
+	// 带后台子 agent 的 Parked 协调者与 Codex 后台复用（discussionDelivery）主提示符已可接收投递，
+	// 此处仅拦截非豁免的 working 与等待/退出/错误态。
+	if (st.Status == agent.StatusWorking && !agent.Parked(st) && !cur.discussionDelivery()) ||
+		st.Status == agent.StatusWaiting || st.Status == agent.StatusExited ||
+		st.Status == "error" || (st.Event == "StopFailure" && !st.At.IsZero() && st.At.After(spec.postEnterAt)) ||
+		cur.antigravityBusy() {
+		return time.Time{}, false
+	}
+	if !nativechat.PendingSubmittedInput(spec.agentName, cur.Screen(), spec.sentText) {
+		return time.Time{}, false
+	}
+	resentAt := time.Now()
+	prevTurn := cur.markOSCTurnBegun()
+	if err := cur.Inject([]byte("\r")); err != nil {
+		cur.restoreOSCTurn(prevTurn)
+		log.Printf("%s confirm %s (%s): resend CR failed: %v", spec.source, spec.terminalID, spec.agentName, err)
+		return time.Time{}, false
+	}
+	d.deliverConfirmResent.Add(1)
+	log.Printf("%s confirm %s (%s): resent single CR after %s", spec.source, spec.terminalID, spec.agentName, spec.confirmDelay)
+	return resentAt, true
+}
+
+// checkDeliverNoAccept 核验投递后终端是否完全未接收输入（空输入框 + 零忙碌/Hook/状态/日志推进）：
+// 所有 fail-closed 守卫同时满足时，首次自动重投 1 次，重投后仍未接单则对运行中的讨论轮次快速中止并通知飞书/前端展示重试入口。
+func (d *Daemon) checkDeliverNoAccept(spec deliverConfirmSpec, exiting, closed <-chan struct{}) {
 	if d.stopping.Load() || d.exiting.Load() || d.handoff.active() {
 		return
 	}
@@ -1592,33 +1695,186 @@ func (d *Daemon) confirmSingleEnter(spec deliverConfirmSpec) {
 	if !cur.lastRoundStart().Equal(spec.prevRoundAt) || !cur.lastBusy().Equal(spec.prevBusy) {
 		return
 	}
-	if spec.source == "deliver" || len(spec.workerTaskIDs) > 0 {
-		if !d.canSubmitDeliveredNudge(spec.terminalID, spec.session, spec.runGen, spec.prevInterrupt, spec.prevSoftStop, spec.workerTaskIDs) {
-			return
-		}
+	if cur.currentHookSeq() != spec.prevHookSeq {
+		return
 	}
-	if spec.extraCheck != nil && !spec.extraCheck() {
+	if !d.canSubmitDeliveredNudge(spec.terminalID, spec.session, spec.runGen, spec.prevInterrupt, spec.prevSoftStop, spec.workerTaskIDs) {
+		return
+	}
+	if d.perms.HasPending(spec.terminalID) {
 		return
 	}
 	st := cur.Agent()
-	// 带后台子 agent 的 Parked 协调者主提示符已空闲可接收投递，此处仅拦截非 Parked 的 working 与等待/退出/错误态。
-	if (st.Status == agent.StatusWorking && !agent.Parked(st)) ||
-		st.Status == agent.StatusWaiting || st.Status == agent.StatusExited ||
-		st.Status == "error" || (st.Event == "StopFailure" && !st.At.IsZero() && st.At.After(spec.postEnterAt)) ||
-		cur.antigravityBusy() {
+	// 对齐 deliver() 的就绪态：涵盖空闲、--resume 懒恢复（"" / starting）与 Codex 后台复用（discussionDelivery）；
+	// 排除 Notification（60s idle_prompt）等纯空闲提醒对 st.At 的刷新，防止误当成极快回合漏检。
+	readyStatus := st.Status == agent.StatusIdle || cur.discussionDelivery() || st.Status == "" || st.Status == agent.StatusStarting
+	stateAdvanced := !st.At.IsZero() && st.At.After(spec.postEnterAt) && st.Event != "Notification"
+	if !readyStatus || len(st.Subagents) > 0 || cur.antigravityBusy() || stateAdvanced {
 		return
 	}
-	if !nativechat.PendingSubmittedInput(spec.agentName, cur.Screen(), spec.sentText) {
+	if !nativechat.IdleEmptyInput(spec.agentName, cur.Screen()) {
 		return
 	}
+	if len(spec.messageIDs) > 0 && !d.hasUnreadMessageIDs(spec.workerTaskIDs, spec.messageIDs) {
+		return
+	}
+	if d.anyWorkerTranscriptAdvanced(cur, spec.workerTaskIDs) {
+		return
+	}
+	if spec.retryCount == 0 {
+		d.retryUnacceptedDelivery(cur, spec, exiting, closed)
+		return
+	}
+	d.failUnacceptedDelivery(cur, spec)
+}
+
+func (d *Daemon) hasUnreadMessageIDs(taskIDs, msgIDs []string) bool {
+	if d.store == nil || len(msgIDs) == 0 {
+		return false
+	}
+	want := make(map[string]bool, len(msgIDs))
+	for _, id := range msgIDs {
+		want[id] = true
+	}
+	for _, tid := range taskIDs {
+		msgs, err := d.store.Inbox(store.Inbox{TaskID: tid, Unread: true})
+		if err != nil {
+			continue
+		}
+		for _, m := range msgs {
+			if want[m.ID] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *Daemon) anyWorkerTranscriptAdvanced(cur *session, taskIDs []string) bool {
+	if d.store == nil {
+		return false
+	}
+	agentState := cur.Agent()
+	agentName := cur.agentName()
+	for _, tid := range taskIDs {
+		t, err := d.store.Task(tid)
+		if err != nil || t.DiscussionID == "" {
+			continue
+		}
+		x, err := d.store.ActiveExecutionForTask(tid)
+		if err != nil || x.State != store.ExecRunning {
+			continue
+		}
+		tr, err := d.store.ExecTrace(x.ID)
+		if err == nil && tr.TranscriptPath == "" && (agentState.TranscriptPath != "" || agentState.SessionID != "") {
+			d.ensureTracePath(x.ID, agentName, agentState.SessionID, agentState.TranscriptPath)
+			tr, err = d.store.ExecTrace(x.ID)
+		}
+		if err != nil || tr.TranscriptPath == "" {
+			continue
+		}
+		if fi, statErr := os.Stat(tr.TranscriptPath); statErr == nil && fi.Size() > tr.StartOffset {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Daemon) retryUnacceptedDelivery(cur *session, spec deliverConfirmSpec, exiting, closed <-chan struct{}) {
+	retrySeq := cur.nextConfirmSeq()
+	policy := agent.SendPolicyFor(spec.agentName)
+	payload := policy.EncodeNudgeText(spec.sentText, cur.BracketedPaste())
+	if len(payload) == 0 {
+		d.failUnacceptedDelivery(cur, spec)
+		return
+	}
+	if err := cur.Inject(payload); err != nil {
+		log.Printf("deliver watchdog %s (%s): retry payload inject failed: %v", spec.terminalID, spec.agentName, err)
+		if cur.Running() {
+			d.failUnacceptedDelivery(cur, spec)
+		}
+		return
+	}
+	if delay := policy.EnterDelayFor(spec.sentText, agent.SendNudge); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-exiting:
+			return
+		case <-closed:
+			return
+		}
+	}
+	if !d.canSubmitDeliveredNudge(spec.terminalID, cur, spec.runGen, spec.prevInterrupt, spec.prevSoftStop, spec.workerTaskIDs) ||
+		cur.currentConfirmSeq() != retrySeq ||
+		!cur.LastInput().Equal(spec.postEnterIn) || !cur.lastUserTyping().Equal(spec.prevTyping) ||
+		!cur.lastRoundStart().Equal(spec.prevRoundAt) || !cur.lastBusy().Equal(spec.prevBusy) ||
+		cur.currentHookSeq() != spec.prevHookSeq {
+		return
+	}
+	if _, curAgentGen := cur.agentIdentity(); curAgentGen != spec.prevAgentGen {
+		return
+	}
+	postEnterAt := time.Now()
 	prevTurn := cur.markOSCTurnBegun()
 	if err := cur.Inject([]byte("\r")); err != nil {
 		cur.restoreOSCTurn(prevTurn)
-		log.Printf("%s confirm %s (%s): resend CR failed: %v", spec.source, spec.terminalID, spec.agentName, err)
+		log.Printf("deliver watchdog %s (%s): retry CR inject failed: %v", spec.terminalID, spec.agentName, err)
+		if cur.Running() {
+			d.failUnacceptedDelivery(cur, spec)
+		}
 		return
 	}
-	d.deliverConfirmResent.Add(1)
-	log.Printf("%s confirm %s (%s): resent single CR after %s", spec.source, spec.terminalID, spec.agentName, spec.confirmDelay)
+	d.deliverNoAcceptRetried.Add(1)
+	log.Printf("deliver watchdog %s (%s): prompt unaccepted while idle at empty prompt; retried once", spec.terminalID, spec.agentName)
+	retrySpec := spec
+	retrySpec.confirmSeq = retrySeq
+	retrySpec.postEnterAt = postEnterAt
+	retrySpec.retryCount = spec.retryCount + 1
+	d.scheduleDeliverConfirm(retrySpec)
+}
+
+func (d *Daemon) failUnacceptedDelivery(cur *session, spec deliverConfirmSpec) {
+	if d.store == nil {
+		return
+	}
+	aborted := 0
+	unmarkedNonDisc := false
+	for _, tid := range spec.workerTaskIDs {
+		t, err := d.store.Task(tid)
+		if err != nil || t.Status != store.TaskRunning {
+			continue
+		}
+		if t.DiscussionID == "" {
+			unmarkedNonDisc = true
+			continue
+		}
+		x, err := d.store.ActiveExecutionForTask(t.ID)
+		if err != nil || x.State != store.ExecRunning {
+			continue
+		}
+		updated, ok, ierr := d.store.InterruptRunningExecution(t.ID, x.ID, deliverNoAcceptReason, time.Now())
+		if ierr != nil || !ok {
+			continue
+		}
+		aborted++
+		cur.resetDiscussionTurn()
+		cur.restoreOSCTurn(spec.prevOSCTurn)
+		d.freezeExecModel(updated.ID, updated.Agent, updated.Worker)
+		d.finalizeTraceAsync(updated.ID, updated.Worker)
+		d.taskNotify()
+		d.discKick()
+		d.larkOnExecFinished(updated.Discussion, updated.ID, store.ExecInterrupted, deliverNoAcceptReason)
+	}
+	if unmarkedNonDisc && len(spec.messageIDs) > 0 {
+		d.store.UnmarkNudged(spec.messageIDs)
+		cur.restoreOSCTurn(spec.prevOSCTurn)
+	}
+	if aborted > 0 || unmarkedNonDisc {
+		d.deliverNoAcceptFailed.Add(1)
+		log.Printf("deliver watchdog %s (%s): prompt still unaccepted after retry (aborted=%d unmarkedNonDisc=%v)", spec.terminalID, spec.agentName, aborted, unmarkedNonDisc)
+	}
 }
 
 func (d *Daemon) canSubmitDeliveredNudge(terminalID string, s *session, runGen int64, prevInterrupt time.Time, prevSoftStop uint64, workerTaskIDs []string) bool {

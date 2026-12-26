@@ -960,6 +960,7 @@ var zh = [][2]string{
 	{"You do not have permission to stop this round.", "你没有权限停止当前轮次。"},
 	{"You do not have permission to retry this round.", "你没有权限重试该轮次。"},
 	{"execution timed out without progress", "执行长时间无进展，已自动超时中止"},
+	{"prompt was not accepted by agent terminal", "终端未接收输入，已自动中止"},
 	{"dispatched task timed out without progress", "托管排查子任务长时间无进展，已自动超时中止"},
 	{"too many active dispatched tasks (%d/%d); wait for one to finish", "当前在途托管排查任务已达上限（{1}/{2}），请等待已有任务完成后再派单"},
 	{"managed dispatch requires a strict read-only target role (got %q)", "托管派单目标角色必须是严格只读权限（当前为 {1}）"},

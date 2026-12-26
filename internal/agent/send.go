@@ -124,24 +124,59 @@ func IsSlashCommand(agentName, text string) bool {
 	return NormalizeName(agentName) == "codex" && strings.HasPrefix(trimmed, "$")
 }
 
-// stripBracketedPasteEnd 剔除 8-bit C1 CSI（\u009b 与原始字节 \x9b）并循环剥离 ESC[201~ 直至不动点，
-// 防止嵌套序列（如 \x1b[201\x1b[201~~）或 8-bit CSI 提前闭合括号粘贴注入控制字符。
+// sanitizeBracketedPasteUTF8 剔除 Unicode C1 CSI（U+009B）与孤立非法字节 0x9B，
+// 并将其他非法 UTF-8 孤立字节替换为 U+FFFD，避免按裸字节替换误伤合法多字节字符（如「回」E5 9B 9E、
+// 「因」E5 9B A0、「；」EF BC 9B），同时保证注入终端括号粘贴的正文始终是合法 UTF-8。
+func sanitizeBracketedPasteUTF8(s string) string {
+	if strings.IndexByte(s, 0x9b) < 0 && utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == '\u009b' {
+			changed = true
+			i += size
+			continue
+		}
+		if r == utf8.RuneError && size == 1 {
+			changed = true
+			if s[i] != 0x9b {
+				b.WriteRune(utf8.RuneError)
+			}
+			i++
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+// stripBracketedPasteEnd 剔除 8-bit C1 CSI（U+009B 与孤立非法字节 0x9B）、清洗非法 UTF-8、
+// 循环剥离 ESC[201~ 至不动点，并清理正文残留的 ESC（0x1B），
+// 防止带前导零/子参数/DEL/NUL 的 CSI 201~ 变体（如 \x1b[0201~、\x1b[20\x7f1~）提前闭合括号粘贴。
 func stripBracketedPasteEnd(text string) string {
 	safe := text
 	for {
-		next := strings.ReplaceAll(safe, "\u009b", "")
-		next = strings.ReplaceAll(next, "\x9b", "")
+		next := sanitizeBracketedPasteUTF8(safe)
 		next = strings.ReplaceAll(next, "\x1b[201~", "")
 		if next == safe {
-			return safe
+			break
 		}
 		safe = next
 	}
+	return strings.ReplaceAll(safe, "\x1b", "")
 }
 
 // EncodeText 按策略与终端 DECSET 2004 括号粘贴状态编码待写入 PTY 的文本字节。
 // 单字符（如权限/确认菜单 y / 1）与 ESC 开头的控制序列始终保持裸写；
-// 启用括号粘贴时会循环剥离正文内的 ESC[201~ 与 8-bit CSI，防止提前闭合粘贴注入控制序列。
+// 启用括号粘贴时会清洗非法 UTF-8、8-bit CSI 与 ESC 逃逸序列，防止提前闭合粘贴注入控制字符。
 func (p SendPolicy) EncodeText(text string, bracketed bool) []byte {
 	if text == "" {
 		return nil
@@ -156,6 +191,27 @@ func (p SendPolicy) EncodeText(text string, bracketed bool) []byte {
 		}
 	}
 	safe := stripBracketedPasteEnd(text)
+	return []byte("\x1b[200~" + safe + "\x1b[201~")
+}
+
+// EncodeNudgeText 用于后台自动投递（deliver）纯文本提示词与任务提醒：
+// 不把以 ESC 开头的文本当作交互按键裸写，始终清洗控制逃逸序列与非法 UTF-8，
+// 防止外部单行消息（如 "\x1b[Z..."）绕过括号粘贴直接向 Agent PTY 注入控制按键。
+func (p SendPolicy) EncodeNudgeText(text string, bracketed bool) []byte {
+	if text == "" {
+		return nil
+	}
+	safe := stripBracketedPasteEnd(text)
+	if safe == "" {
+		return nil
+	}
+	if !bracketed {
+		return []byte(safe)
+	}
+	multiline := strings.ContainsAny(safe, "\r\n")
+	if !multiline && (!p.BracketedSingleLine || utf8.RuneCountInString(safe) <= 1) {
+		return []byte(safe)
+	}
 	return []byte("\x1b[200~" + safe + "\x1b[201~")
 }
 

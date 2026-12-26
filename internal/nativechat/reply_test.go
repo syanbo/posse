@@ -117,6 +117,26 @@ func TestInputReadyIdleEmptyAndTerminalRoundReply(t *testing.T) {
 	if !IdleEmptyInput("claude", claudeIdle) {
 		t.Fatal("expected IdleEmptyInput true for empty claude prompt")
 	}
+	claudePlaceholder := []string{"────────", `❯ Try "fix lint errors"`, "────────"}
+	if !IdleEmptyInput("claude", claudePlaceholder) {
+		t.Fatal("expected IdleEmptyInput true for claude placeholder prompt")
+	}
+	claudeBusyFooter := []string{"────────", "❯ ", "────────", "  esc to interrupt · tab to queue"}
+	if IdleEmptyInput("claude", claudeBusyFooter) {
+		t.Fatal("expected IdleEmptyInput false when claude shows busy footer")
+	}
+	codexPlaceholder := []string{"• Done", "› Ask Codex to do anything", "  gpt-5.4 · 10% left · ~/work"}
+	if !IdleEmptyInput("codex", codexPlaceholder) {
+		t.Fatal("expected IdleEmptyInput true for codex placeholder prompt")
+	}
+	codexBusyFooter := []string{"› ", "  esc to interrupt"}
+	if IdleEmptyInput("codex", codexBusyFooter) {
+		t.Fatal("expected IdleEmptyInput false when codex shows busy footer")
+	}
+	codexHistoricalPrompt := []string{"› ", "• Streaming reply"}
+	if IdleEmptyInput("codex", codexHistoricalPrompt) {
+		t.Fatal("expected IdleEmptyInput false when codex has output below prompt")
+	}
 
 	// 3. TerminalRoundReply 拦截未完结 tool-call 与末尾 tool 记录，仅放行纯文本终态 assistant 回复
 	midTool := []history.ChatMessage{

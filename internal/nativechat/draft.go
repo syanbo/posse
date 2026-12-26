@@ -261,18 +261,53 @@ func IdleEmptyInput(agentName string, screen []string) bool {
 		if top < 0 || top+1 >= len(screen) {
 			return false
 		}
-		rest := strings.TrimSpace(strings.TrimPrefix(screen[top+1], "❯"))
-		return rest == ""
+		bottom := len(screen)
+		for i := top + 2; i < len(screen); i++ {
+			if isRuleLine(screen[i]) {
+				bottom = i
+				break
+			}
+		}
+		if hasExternalBusyHint(screen, top+1, bottom) {
+			return false
+		}
+		var lines []string
+		lines = append(lines, strings.TrimSpace(strings.TrimPrefix(screen[top+1], "❯")))
+		for i := top + 2; i < bottom; i++ {
+			lines = append(lines, strings.TrimSpace(screen[i]))
+		}
+		text := strings.TrimSpace(strings.Join(lines, "\n"))
+		return text == "" || isClaudePlaceholder(text)
 	case "codex":
 		if agent.ParseStatusLine(screen) != "" {
 			return false
 		}
+		last := lastNonEmptyIndex(screen)
 		top := inputTop("codex", screen)
-		if top < 0 || top >= len(screen) {
+		if top < 0 || top > last || last-top > maxCodexInputTailGap {
 			return false
 		}
-		rest := strings.TrimSpace(strings.TrimPrefix(screen[top], "›"))
-		return rest == ""
+		first := strings.TrimSpace(strings.TrimPrefix(screen[top], "›"))
+		if first != "" && !isCodexPlaceholder(first) {
+			return false
+		}
+		for i := top + 1; i <= last; i++ {
+			raw := screen[i]
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			if isExternalBusyLine(raw) || isCodexOutputLine(raw, trimmed) {
+				return false
+			}
+			if !isCodexIdleFooter(trimmed) {
+				return false
+			}
+		}
+		if hasExternalBusyHint(screen, top, top+1) {
+			return false
+		}
+		return true
 	default:
 		return false
 	}
