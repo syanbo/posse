@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.1
+
+- 新增跨引擎会话历史按需回溯与角色记忆治理：新增默认关闭的「设置 › Agent › 会话历史回溯」开关与 `posse history read` 受限片段精读（支持 `--around` 邻域与 `--from/--to` 区间，单条上限 4 KiB、单次上限 16 KiB / 30 条并剥离思考过程）；`history search` / `list` 支持 `--since` 与 `--branch` 过滤，加入近期衰减与标题加权排序并补齐命中上下文线索，同时移除启动简报自动注入；角色 `MEMORY.md` 新增 L2 溯源锚点统计与 4000 字节尾部优先注入裁剪。
+- 收紧跨通道权限边界与投递可靠性：基于内核 `PeerPID` 与 POSIX 会话组 `SID` 统一加固 `history.*`、`desktop.take/call`、`host.call`、`terminal.create` 及只读 `--host` 调用门禁，修复后台孤儿子进程绕过、只读角色 `uniq`/`cd` 逃逸与飞书群权限收敛缺口；为 `deliver` 与 `CompactSession` 增加严格条件投递确认与单次补发，统一四端 `terminal.send` 编码节拍与请求去重，并支持讨论原地清空重启（`--fresh`）免归档。
+- 优化长讨论渲染性能、远程桌面与日常交互：长讨论改用持久虚拟消息列表与超长 Markdown 块级虚拟化，消除翻页整表重建与入屏慢帧，修复等长改文漏刷、空态跳行与角色头像刷新；切断空闲态状态栏内存轮询自激重绘以消除 GPU 显存震荡，修复远程桌面缩放阻塞、丢包重组竞态、观看窗与内嵌终端问题，以及日程间距与主题同步落盘竞态。
+- 升级官方设备插件（`posse.android` `0.2.4`、`posse.ios` `0.2.7`）、上线官网文档并配合手机端 `0.2.1` 升级：加固插件包解压软链越界拦截，修复启动崩溃缓存污染、远程插件列表与 SHA-256 Git Blame；上线 Posse 官网与使用文档（含两个官方设备插件专章）；配合手机端 `0.2.1` 支持经能力协商的 E2EE 加密前 `raw deflate` 压缩、降级熔断与短命连接退避，统一输入区附件托盘，消除对话页后台重建发热与远程桌面触控板抬指漂移，并修复冷启动闪屏卡死与机器人未读状态同步。
+
+### English
+
+- Added opt-in cross-agent session history recall and role memory governance: added a default-off "Session History Recall" toggle under Settings > Agent and `posse history read` bounded snippet reads (`--around` neighborhood and `--from/--to` range with 4 KiB/message and 16 KiB/30-message caps, stripping reasoning blocks); added `--since` and `--branch` filters, calibrated logarithmic recency decay with title boost, and richer search cues to `history search` / `list` while removing automatic session-start brief injection; added L2 provenance anchor telemetry and 4000-byte tail-preserving prompt injection trimming for role `MEMORY.md`.
+- Hardened cross-channel security gates and delivery reliability: unified kernel `PeerPID` and POSIX `SID` session-group attribution across `history.*`, `desktop.take/call`, `host.call`, `terminal.create`, and read-only `--host` calls, closing orphan-subshell bypasses, read-only `uniq`/`cd` escapes, and Feishu group permission gaps; added conditional delivery confirmation with single retry to `deliver` and `CompactSession`, unified cross-platform `terminal.send` pacing and request deduplication, and added in-place discussion restart (`--fresh`) without archiving.
+- Improved long-discussion rendering performance, Remote Desk, and desktop polish: introduced persistent virtualized message lists and block-level Markdown virtualization for long discussions (fixing equal-length edit refreshes, empty-state jumps, and bot avatar updates); stopped idle status-bar memory-poll self-redraws to eliminate GPU memory oscillation, and fixed Remote Desk scaling stalls, packet reassembly races, viewer window and embedded terminal glitches, schedule spacing, and theme-sync persistence races.
+- Upgraded official device plugins (`posse.android` `0.2.4`, `posse.ios` `0.2.7`), launched the official website/docs, and paired with mobile `0.2.1`: blocked archive symlink-escape extraction and fixed startup crash cache pollution, remote plugin listing, and SHA-256 Git blame; launched the Posse website and documentation with dedicated official device plugin guides; paired with mobile `0.2.1` for capability-negotiated pre-E2EE `raw deflate` compression with fallback circuit-breakers and short-drop backoff, a unified attachment tray, chat thermal/rebuild fixes, Remote Desk trackpad lift-drift fixes, and cold-start splash and bot unread fixes.
+
 ## 0.2.0
 
 - 升级定时任务编排与分享能力：支持拖拽排序、双栏布局与全链路调度状态同步；定时任务分享支持自包含技能脚本打包、路径重写与导入源码审查；机器人侧栏定时任务子行改用定时图标并隐藏 `[Schedule]` 前缀。
