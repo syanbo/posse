@@ -175,10 +175,12 @@ func TestAutoFetchTargetDefersPreparation(t *testing.T) {
 	for _, block := range []string{"identity", "busy", "capacity", "invalid-identity"} {
 		t.Run(block, func(t *testing.T) {
 			var calls atomic.Int32
-			a, _, v, _, discoveries := autoFetchFixture(t, true, true, func(_ context.Context, _ rpc.DesktopCall, q rpc.GitFetchParams) (any, error) {
+			a, _, v, baseTT, discoveries := autoFetchFixture(t, true, true, func(_ context.Context, _ rpc.DesktopCall, q rpc.GitFetchParams) (any, error) {
 				calls.Add(1)
 				return fetchResultFixture(q, rpc.GitFetchSucceeded), nil
 			})
+			// 关闭 fixture 初始创建的 Tester，避免僵尸窗口上下文滞留在 postCtxOrder[0] 吞掉新 Tester 的回调。
+			baseTT.Close()
 			id := v.git.identity
 			switch block {
 			case "identity":

@@ -445,8 +445,11 @@ func TestManualFetchLocalCompatibility(t *testing.T) {
 	gitRun(t, root, "clone", "-q", root, remote)
 	gitRun(t, remote, "branch", "fetch-only")
 	gitRun(t, root, "remote", "add", "origin", remote)
+	// 抑制自动 Fetch 抢跑，确保按钮处于就绪态以测试手动点击 Fetch。
+	a.fetchAt = map[string]time.Time{a.workspaces[0].ProjectID: time.Now()}
+	prevTrace := gitx.Trace
 	a.traceGit()
-	defer func() { gitx.Trace = nil }()
+	t.Cleanup(func() { gitx.Trace = prevTrace })
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
 	v := openChanges(t, a, tt)

@@ -565,7 +565,7 @@ func TestTurnSnapshotEmptyRepoForcedTrackedIgnoredAndSubmodule(t *testing.T) {
 		t.Fatalf("first.go after redo = %q", got)
 	}
 
-	// 2. git add -f 已提交的被忽略文件 + 瞬时 index.lock 退避重试 + 无 index 时 HEAD 兜底
+	// 2. git add -f 已提交的被忽略文件 + 瞬时 index.lock 退避重试
 	dir := initSnapTestRepo(t)
 	writeTestFile(t, dir, "build/forced.txt", "tracked-ignored\n")
 	runTestGit(t, dir, "add", "-f", "build/forced.txt")
@@ -576,10 +576,13 @@ func TestTurnSnapshotEmptyRepoForcedTrackedIgnoredAndSubmodule(t *testing.T) {
 	if err := os.WriteFile(lockFile, []byte("lock"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	unlockDone := make(chan struct{})
 	go func() {
+		defer close(unlockDone)
 		time.Sleep(30 * time.Millisecond)
 		_ = os.Remove(lockFile)
 	}()
+	t.Cleanup(func() { <-unlockDone })
 	beforeTracked, err := CaptureWorktreeSnapshot(ctx, dir)
 	if err != nil {
 		t.Fatalf("expected transient index.lock backoff to succeed, got %v", err)

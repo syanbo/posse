@@ -11,10 +11,11 @@ import (
 func TestIntegratePreservesWorkspaceMerge(t *testing.T) {
 	for _, hasConflict := range []bool{false, true} {
 		t.Run(map[bool]string{false: "no-ff", true: "abort"}[hasConflict], func(t *testing.T) {
-			dir := newRepo(t)
+			var dir string
 			if hasConflict {
 				dir = conflict(t)
 			} else {
+				dir = newRepo(t)
 				gitIn(t, dir, "switch", "-c", "side")
 				write(t, filepath.Join(dir, "side"), "side")
 				gitIn(t, dir, "add", "side")

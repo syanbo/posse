@@ -59,7 +59,7 @@ func TestGitPushClientPreparedAndStatus(t *testing.T) {
 		t.Fatalf("execute %+v %v", out, err)
 	}
 	if _, err := op.Execute(t.Context()); err == nil || calls.Load() != 1 {
-		t.Fatal("fetch replayed")
+		t.Fatal("push replayed")
 	}
 	for _, next := range []string{"running", "done", "unknown"} {
 		state := next
@@ -78,9 +78,13 @@ func TestGitPushClientPreparedAndStatus(t *testing.T) {
 func TestGitPushClientRejectsResult(t *testing.T) {
 	p := clientPushTarget()
 	for name, mutate := range map[string]func(*rpc.GitPushResult){
-		"target":       func(r *rpc.GitPushResult) { r.Target.Expected.RootInode++ },
-		"state":        func(r *rpc.GitPushResult) { r.Status = "unknown" },
-		"started":      func(r *rpc.GitPushResult) { r.Started = false },
+		"target":             func(r *rpc.GitPushResult) { r.Target.Expected.RootInode++ },
+		"state":              func(r *rpc.GitPushResult) { r.Status = "unknown" },
+		"started":            func(r *rpc.GitPushResult) { r.Started = false },
+		"rejected-succeeded": func(r *rpc.GitPushResult) { r.Rejected = true },
+		"rejected-unstarted": func(r *rpc.GitPushResult) {
+			r.Rejected, r.Status, r.Started, r.Error = true, rpc.GitFetchFailed, false, rpc.Errorf(rpc.CodeConflict, "rejected")
+		},
 		"nil-logs":     func(r *rpc.GitPushResult) { r.Logs = nil },
 		"missing-logs": func(r *rpc.GitPushResult) { r.Logs = []gitx.Run{} },
 		"error":        func(r *rpc.GitPushResult) { r.Error = rpc.Errorf(rpc.CodeInternal, "bad") },

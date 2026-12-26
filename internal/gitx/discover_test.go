@@ -236,3 +236,28 @@ func TestDiscoverNestedAliases(t *testing.T) {
 		t.Fatalf("inner via z: %q %v (aliases %v)", root, ok, d.Repos[1].Aliases)
 	}
 }
+
+// 工作区路径经过符号链接时，仓库根目录换成工作区路径的写法。
+func TestShownRoot(t *testing.T) {
+	real := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(real, "repo", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(real, "repo"), link); err != nil {
+		t.Fatal(err)
+	}
+	top, err := filepath.EvalSymlinks(filepath.Join(real, "repo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ShownRoot(link, top); got != link {
+		t.Errorf("root: %q", got)
+	}
+	if got := ShownRoot(filepath.Join(link, "sub"), top); got != link {
+		t.Errorf("subdir workspace: %q", got)
+	}
+	if got := ShownRoot(link, ""); got != "" {
+		t.Errorf("not a repo: %q", got)
+	}
+}

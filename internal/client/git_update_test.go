@@ -59,7 +59,7 @@ func TestGitUpdateClientPreparedAndStatus(t *testing.T) {
 		t.Fatalf("execute %+v %v", out, err)
 	}
 	if _, err := op.Execute(t.Context()); err == nil || calls.Load() != 1 {
-		t.Fatal("fetch replayed")
+		t.Fatal("update replayed")
 	}
 	for _, next := range []string{"running", "done", "unknown"} {
 		state := next

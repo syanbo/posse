@@ -38,6 +38,9 @@ func requireIntegrateCmd(t *testing.T, out rpc.GitIntegrateResult, args ...strin
 func TestDesktopGitIntegratePreconditions(t *testing.T) {
 	for _, action := range []string{rpc.GitIntegrateMerge, rpc.GitIntegrateRebase, rpc.GitIntegrateCheckoutRebase} {
 		for _, change := range []string{"target", "head", "current", "identity", "registration", "remote"} {
+			if action == rpc.GitIntegrateCheckoutRebase && change == "remote" {
+				continue
+			}
 			t.Run(action+"/"+change, func(t *testing.T) {
 				t.Parallel()
 				d, socket, owner, base := gitWriteFixture(t, true)
@@ -58,9 +61,6 @@ func TestDesktopGitIntegratePreconditions(t *testing.T) {
 				case "registration":
 					gitMust(t, d.store.SetWorkspacePath(base.WorkspaceID, t.TempDir(), ""))
 				case "remote":
-					if action == rpc.GitIntegrateCheckoutRebase {
-						return
-					}
 					p.Remote, p.Branch = true, "origin/topic"
 					readGit(t, root, "update-ref", "refs/remotes/origin/topic", p.Head)
 					readGit(t, root, "update-ref", "refs/remotes/origin/topic", gitCommitFile(t, root, "later", "later"))
@@ -111,8 +111,18 @@ func TestDesktopGitIntegrateMergeAndFlows(t *testing.T) {
 			t.Fatal("lost merge parents or MERGE_MSG", out)
 		}
 	})
-	for _, value := range []string{"missing", "", " \n", "x\x00y", string([]byte{0xff}), strings.Repeat("x", rpc.GitCommitMessageLimit+1)} {
-		t.Run("merge-msg-"+string(rune(len(value)+65)), func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{name: "missing", value: "missing"},
+		{name: "empty", value: ""},
+		{name: "whitespace", value: " \n"},
+		{name: "nul", value: "x\x00y"},
+		{name: "invalid-utf8", value: string([]byte{0xff})},
+		{name: "over-limit", value: strings.Repeat("x", rpc.GitCommitMessageLimit+1)},
+	} {
+		t.Run("merge-msg-"+tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, socket, owner, base := gitWriteFixture(t, true)
 			root := base.Expected.Root
@@ -121,10 +131,10 @@ func TestDesktopGitIntegrateMergeAndFlows(t *testing.T) {
 			gitWriteFile(t, root, "a.txt", "resolved")
 			readGit(t, root, "add", "a.txt")
 			file := filepath.Join(base.Expected.GitDir, "MERGE_MSG")
-			if value == "missing" {
+			if tc.value == "missing" {
 				os.Remove(file)
 			} else {
-				gitMust(t, os.WriteFile(file, []byte(value), 0600))
+				gitMust(t, os.WriteFile(file, []byte(tc.value), 0600))
 			}
 			out := gitWriteRPC[rpc.GitIntegrateResult](t, socket, owner, 2, "git.integrate", integrateParams(t, base, rpc.GitIntegrateContinue, ""))
 			assertGitConflict(t, out.Status, out.Started, out.Logs)

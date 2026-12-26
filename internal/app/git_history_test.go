@@ -193,7 +193,7 @@ func TestTargetGitHistoryRediscoveryHold(t *testing.T) {
 
 func TestLocalDesktopHistoryRediscoveryHold(t *testing.T) {
 	runLocalRediscoveryHoldContract(t, historyWriteContract, func(g *gitState) *targetHistoryOperation {
-		return &targetHistoryOperation{params: rpc.GitHistoryParams{GitFetchParams: rpc.GitFetchParams{Expected: g.identity}}, unknown: true, what: "Merge"}
+		return &targetHistoryOperation{params: rpc.GitHistoryParams{GitFetchParams: rpc.GitFetchParams{Expected: g.identity}}, unknown: true, what: "History"}
 	})
 }
 

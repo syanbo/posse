@@ -104,6 +104,7 @@ func TestTargetGitCompareProduction(t *testing.T) {
 				t.Fatal("comparison diff did not use fixed target commit and DiffBase")
 			}
 			v.cur = d
+			tt.Close()
 			tt = newTester(a.build, 1000, 760)
 			tt.Frame()
 			if !tt.HasText(m.LogMoreCommitCount(1000)) {

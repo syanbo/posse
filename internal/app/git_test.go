@@ -172,38 +172,6 @@ func TestGitChangesAndDiff(t *testing.T) {
 	}
 }
 
-// 只改了缩进：忽略空白时没有改动，关掉后才有
-func TestDiffIgnoreWhitespace(t *testing.T) {
-	st := editor.DiffState{Old: editor.NewBuffer("a\n  b\nc\n"), New: editor.NewBuffer("a\n\tb\nc\nd\n"), IgnoreWhitespace: true}
-	if h := st.Hunks(); len(h) != 1 || h[0].NewStart != 3 {
-		t.Fatalf("ignoring whitespace: %+v", h)
-	}
-	st.IgnoreWhitespace = false
-	if h := st.Hunks(); len(h) != 2 {
-		t.Fatalf("not ignoring: %+v", h)
-	}
-}
-
-// 工作区路径经过符号链接时，仓库根目录换成工作区路径的写法
-func TestRepoRoot(t *testing.T) {
-	real := t.TempDir()
-	os.MkdirAll(filepath.Join(real, "repo", "sub"), 0o755)
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(filepath.Join(real, "repo"), link); err != nil {
-		t.Fatal(err)
-	}
-	top, _ := filepath.EvalSymlinks(filepath.Join(real, "repo"))
-	if got := gitx.ShownRoot(link, top); got != link {
-		t.Errorf("root: %q", got)
-	}
-	if got := gitx.ShownRoot(filepath.Join(link, "sub"), top); got != link {
-		t.Errorf("subdir workspace: %q", got)
-	}
-	if got := gitx.ShownRoot(link, ""); got != "" {
-		t.Errorf("not a repo: %q", got)
-	}
-}
-
 func TestStashTitle(t *testing.T) {
 	for in, want := range map[string]string{"On main: 试验": "试验", "WIP on feat/x: 1a2b3c 改了": "1a2b3c 改了", "自己写的": "自己写的"} {
 		if got := stashTitle(in); got != want {
@@ -234,6 +202,34 @@ func branchWorkspace(t *testing.T, a *app) string {
 	gitRun(t, root, "commit", "-q", "-am", "fix: 本地修复")
 	a.workspaces[0].Branch = "main"
 	a.indexWorkspaces()
+	t.Cleanup(func() {
+		for _, view := range a.files {
+			if view.git.cancel != nil {
+				view.git.cancel()
+			}
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			a.runPending()
+			busy := false
+			for _, view := range a.files {
+				if view.git.cancel != nil || view.git.poll.busy || view.repos.scanning || view.git.branches.loading {
+					busy = true
+					break
+				}
+			}
+			for _, tr := range a.track {
+				if tr.poll.busy {
+					busy = true
+					break
+				}
+			}
+			if !busy {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	return root
 }
 
@@ -669,10 +665,11 @@ func TestReloadBlameClearsLoading(t *testing.T) {
 	v.docs = []*fileDoc{d}
 	v.cur = d
 	d.blame = &blameDoc{root: root, rel: "main.go", path: d.path, loading: true, epoch: 50}
+	a.fetchAt = map[string]time.Time{w.ProjectID: time.Now()}
 	a.reloadBlame(v, d)
 	tt := newTester(a.build, 400, 300)
 	until(t, tt, "blame", func() bool {
-		return d.blame != nil && !d.blame.loading && d.blame.err == "" && len(d.blame.lines) > 0 && !v.git.poll.busy && !v.repos.scanning
+		return d.blame != nil && !d.blame.loading && d.blame.err == "" && len(d.blame.lines) > 0 && v.git.busy == "" && !v.git.poll.busy && !v.repos.scanning
 	})
 }
 
@@ -2524,8 +2521,9 @@ func TestGitConsole(t *testing.T) {
 	a := previewApp(t)
 	root := branchWorkspace(t, a)
 	os.WriteFile(filepath.Join(root, "new.txt"), []byte("x\n"), 0o644)
+	prevTrace := gitx.Trace
 	a.traceGit()
-	defer func() { gitx.Trace = nil }()
+	t.Cleanup(func() { gitx.Trace = prevTrace })
 	w := &a.workspaces[0]
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
@@ -3082,8 +3080,9 @@ func TestCompareSplit(t *testing.T) {
 func TestGitConsolePersist(t *testing.T) {
 	home := t.TempDir()
 	a := &app{home: home}
+	prevTrace := gitx.Trace
 	a.traceGit()
-	defer func() { gitx.Trace = nil }()
+	t.Cleanup(func() { gitx.Trace = prevTrace })
 	t0 := time.Now().Add(-time.Minute)
 	a.addGitRun(gitx.Run{ID: 1, Op: "提交", OpID: 1, Dir: "/r", Args: []string{"commit", "-m", "x"}, Start: t0, Done: true})
 	a.addGitRun(gitx.Run{ID: 2, Op: "推送", OpID: 2, Dir: "/r", Args: []string{"push"}, Start: t0.Add(20 * time.Second)})

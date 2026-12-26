@@ -61,7 +61,7 @@ func TestGitStashClientLostResponseQueriesOriginal(t *testing.T) {
 		result, _ := json.Marshal(op)
 		json.NewEncoder(conn).Encode(rpc.Response{Result: result})
 	})
-	c := (&Client{Socket: socket}).WithDesktop(rpc.DesktopIdentity{ClientID: "paths", InstanceID: "daemon", Epoch: 1})
+	c := (&Client{Socket: socket}).WithDesktop(rpc.DesktopIdentity{ClientID: "stash", InstanceID: "daemon", Epoch: 1})
 	op, err := c.PrepareGitStash(p)
 	if err != nil {
 		t.Fatal(err)

@@ -466,8 +466,11 @@ func TestDesktopGitWriteContracts(t *testing.T) {
 		t.Run("bounded/"+op, func(t *testing.T) {
 			_, root, socket, owner, method, p, _, subcmd, limit, wantRef := setupRemoteOp(t, op)
 			gitReadWrapper(t, `case " $* " in *" `+subcmd+` "*) i=0; while test $i -lt 10000; do printf 'ordinary progress\n'; i=$((i+1)); done; printf 'remote: secret server message\nFrom https://person:private-value@example.invalid/repo?key=hidden-value\n' >&2;; esac`)
-			out := gitWriteRPC[rpc.GitFetchResult](t, socket, owner, 1, method, p)
-			raw, _ := json.Marshal(out)
+			raw := gitWriteRPC[json.RawMessage](t, socket, owner, 1, method, p)
+			var out rpc.GitFetchResult
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatalf("unmarshal bounded %s: %v", op, err)
+			}
 			if out.Status != rpc.GitFetchSucceeded || !out.LogsTruncated || len(raw) > limit {
 				t.Fatalf("bounded %s: %+v (%d)", op, out, len(raw))
 			}

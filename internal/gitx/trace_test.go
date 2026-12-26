@@ -36,8 +36,9 @@ func TestTrace(t *testing.T) {
 	gitIn(t, dir, "init", "-q")
 	var mu sync.Mutex
 	var runs []Run
+	prevTrace := Trace
 	Trace = func(r Run) { mu.Lock(); runs = append(runs, r); mu.Unlock() }
-	defer func() { Trace = nil }()
+	t.Cleanup(func() { Trace = prevTrace })
 	ctx := context.Background()
 	runRaw(ctx, dir, nil, nil, "status", "--porcelain=v2")
 	runRaw(ctx, dir, nil, nil, "branch", "-D", "nope")

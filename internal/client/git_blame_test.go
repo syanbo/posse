@@ -68,6 +68,13 @@ func TestGitBlameClientRejects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			out := clientBlameResult(p, "one\n")
 			change(&out)
+			if name == "utf8" {
+				// JSON 会把无效 UTF-8 替换为 U+FFFD，此处直接检验行校验器本身拒绝非法 UTF-8。
+				if gitx.ValidBlameLine(out.Lines[0], len(out.Head)) {
+					t.Fatal("invalid utf-8 blame line accepted")
+				}
+				return
+			}
 			calls := 0
 			c := fileTestClient(t, func(rpc.DesktopCall) (any, error) { calls++; return out, nil })
 			_, err := c.GitBlame(t.Context(), p)
