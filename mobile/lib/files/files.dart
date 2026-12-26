@@ -1045,6 +1045,9 @@ class _FileViewerState extends State<FileViewer> {
     final rpc = widget.model.rpc;
     if (rpc == null) {
       if (!quiet || _text == null) {
+        // initState 同步阶段不可访问 context.l10n（dependOnInheritedWidget），延后到微任务等挂载完成。
+        await Future<void>.microtask(() {});
+        if (!mounted || widget.model.rpc != null) return;
         setState(() => _error = context.l10n.errorNotConnected);
       }
       return;
@@ -1384,6 +1387,9 @@ class _DirectoryBodyState extends State<_DirectoryBody> {
     final rpc = widget.model.rpc;
     if (rpc == null) {
       if (!quiet || _entries == null) {
+        // initState 同步阶段不可访问 context.l10n（dependOnInheritedWidget），延后到微任务等挂载完成。
+        await Future<void>.microtask(() {});
+        if (!mounted || widget.model.rpc != null) return;
         setState(() => _error = context.l10n.errorNotConnected);
       }
       return;

@@ -111,8 +111,8 @@ class _ChatScreenState extends State<ChatScreen> {
   final _attachments = <ComposerAttachment>[];
   var _attachmentSeq = 0;
 
-  int _nextAttachmentRef() {
-    if (_attachments.isEmpty) _attachmentSeq = 0;
+  int _nextAttachmentRef({bool hasPending = false}) {
+    if (_attachments.isEmpty && !hasPending) _attachmentSeq = 0;
     return ++_attachmentSeq;
   }
 
@@ -763,7 +763,9 @@ class _ChatScreenState extends State<ChatScreen> {
             remotePath: path,
             sizeBytes: sizeBytes,
             isImage: isImg,
-            refNumber: _isCurrent(epoch) ? _nextAttachmentRef() : null,
+            refNumber: _isCurrent(epoch)
+                ? _nextAttachmentRef(hasPending: uploaded.isNotEmpty)
+                : null,
           ),
         );
       }

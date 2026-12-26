@@ -1662,9 +1662,13 @@ class PosseAppModel extends ChangeNotifier {
     unawaited(push?.setLanguage(posseLocale()).catchError((Object _) {}));
     final o = offer;
     if (o == null) return;
+    final activeLink = link;
     unawaited(
-      link?.rpc
-          ?.declareCapabilities(phone: _phoneInfo(o))
+      activeLink?.rpc
+          ?.declareCapabilities(
+            phone: _phoneInfo(o),
+            disableDeflate: activeLink.deflateDisabled,
+          )
           .catchError((Object _) {}),
     );
   }
@@ -1950,7 +1954,10 @@ class PosseAppModel extends ChangeNotifier {
       // 新扫的码或原位刷新的码顶掉了同一项里的旧码：落盘确认后再报一次，电脑那边安全作废旧码与旧中转出口
       unawaited(
         created.rpc
-            ?.declareCapabilities(phone: _phoneInfo(parsed))
+            ?.declareCapabilities(
+              phone: _phoneInfo(parsed),
+              disableDeflate: created.deflateDisabled,
+            )
             .catchError((Object _) {}),
       );
       // 先离开配对页。工作区列表回来再补，不让扫码结果卡在「正在连接」。

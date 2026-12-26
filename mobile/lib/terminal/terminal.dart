@@ -163,8 +163,8 @@ class _TerminalScreenState extends State<TerminalScreen>
   final _draftAttachments = <ComposerAttachment>[];
   var _draftAttachmentSeq = 0;
 
-  int _nextDraftAttachmentRef() {
-    if (_draftAttachments.isEmpty) _draftAttachmentSeq = 0;
+  int _nextDraftAttachmentRef({bool hasPending = false}) {
+    if (_draftAttachments.isEmpty && !hasPending) _draftAttachmentSeq = 0;
     return ++_draftAttachmentSeq;
   }
 
@@ -1563,7 +1563,7 @@ class _TerminalScreenState extends State<TerminalScreen>
               sizeBytes: sizeBytes,
               isImage: isImg,
               refNumber: (toDraft || _draftVisible)
-                  ? _nextDraftAttachmentRef()
+                  ? _nextDraftAttachmentRef(hasPending: uploaded.isNotEmpty)
                   : null,
             ),
           );

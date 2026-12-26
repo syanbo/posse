@@ -92,15 +92,7 @@ func (s *Server) HoldPermission(ctx context.Context, terminalID string, payload 
 	frame := map[string]any{
 		"type": "permission", "requestId": id, "terminal": terminalID, "tool": tool, "input": input,
 	}
-	delivered := false
-	for _, t := range targets {
-		if t.conn.stream(t.reqID, frame) == nil {
-			delivered = true
-		}
-	}
-	if !delivered {
-		return ""
-	}
+	// 先注册 perms[id] 再向各订阅连接推送：避免慢连接阻塞写锁期间，快连接率先回传 decide 命中 not_found 竞态丢单。
 	ch := make(chan string, 1)
 	s.permMu.Lock()
 	if s.perms == nil {
@@ -113,6 +105,15 @@ func (s *Server) HoldPermission(ctx context.Context, terminalID string, payload 
 		delete(s.perms, id)
 		s.permMu.Unlock()
 	}()
+	delivered := false
+	for _, t := range targets {
+		if t.conn.stream(t.reqID, frame) == nil {
+			delivered = true
+		}
+	}
+	if !delivered {
+		return ""
+	}
 	if lastInput != nil && !lastInput().Equal(base) {
 		return ""
 	}

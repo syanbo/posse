@@ -1197,7 +1197,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       case MemberOutcome.open:
         worker(row!);
       case MemberOutcome.resume:
-        await action('member.resume', {'member': row!['id']});
+        await action('member.restart', {'member': row!['id']});
       case MemberOutcome.restart:
         await action('member.restart', {
           'member': row!['id'],

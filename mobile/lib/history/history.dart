@@ -76,6 +76,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final seq = ++_seq;
     final rpc = widget.model.rpc;
     if (rpc == null) {
+      // initState 同步阶段不可访问 context.l10n（dependOnInheritedWidget），延后到微任务等挂载完成。
+      await Future<void>.microtask(() {});
+      if (!mounted || seq != _seq || widget.model.rpc != null) return;
       setState(() {
         _loading = false;
         _error = context.l10n.errorNotConnected;

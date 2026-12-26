@@ -92,7 +92,8 @@ func (c *conn) toolsMethod(req request, p json.RawMessage) bool {
 			return
 		}
 		c.reply(req.ID, map[string]any{
-			"found": found, "skills": u.Skills, "mcp": u.MCP, "cli": u.CLI, "events": u.Events,
+			"found": found, "skills": u.Skills, "mcp": u.MCP, "cli": u.CLI,
+			"web": u.Web, "searches": u.Searches, "events": u.Events,
 		})
 	}()
 	return true

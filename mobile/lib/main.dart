@@ -42,7 +42,9 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
   final _light = posseTheme(Brightness.light);
   final _dark = posseTheme(Brightness.dark);
   bool _splash = true;
-  late (String, String, bool, bool) _rootState = _captureRootState();
+  // 必须在 initState 立即初始化而非用 late 懒求值：否则首次 notifyListeners() 时
+  // 才触发 _captureRootState()，导致 next == _rootState 恒真，跳过 setState 卡死在闪屏页。
+  late (String, String, bool, bool) _rootState;
 
   (String, String, bool, bool) _captureRootState() => (
     widget.model.settings.theme,
@@ -54,6 +56,7 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _rootState = _captureRootState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(voicePlatform.cleanupStaleAudio());
     widget.model.addListener(_rebuild);
