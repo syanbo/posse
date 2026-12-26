@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -352,4 +353,83 @@ func TestAppendRoleMemoryMultilineNormalizeAndDedup(t *testing.T) {
 	if got3 != want3 {
 		t.Fatalf("mixed multiline append =\n%q\nwant:\n%q", got3, want3)
 	}
+}
+
+func TestRoleMemoryProvenanceMetricsAndTailInjection(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+
+	resAny, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+		Name:       "AnchorGuard",
+		Agent:      "claude",
+		Permission: store.BotPermAsk,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot := resAny.(roleSaveResult).Bot
+
+	// 1. 验证各类 L2 溯源锚点识别（文件、含数字的 commit SHA、单测名、会话/任务/复盘编号），且纯 a-f 英文单词不误判为 SHA
+	sample := strings.Join([]string{
+		"# Memory",
+		"- [2026-12-26] gofmt must use GOROOT binary (ref: AGENTS.md)",
+		"- [2026-12-26] propagate PeerPID into desktop.call opCtx (5a41bbb2)",
+		"- [2026-12-26] check orphan subshell SID (TestHistorySecurityGatesDesktopCallAndOrphanSubshell)",
+		"- [2026-12-26] reconnect root cause (session 11111111-1111-4111-8111-111111111111#14)",
+		"- [2026-12-26] effaced facade acceded beaded without real reference",
+		"- vague unanchored rule that can go stale silently",
+	}, "\n")
+	setRaw, _ := json.Marshal(roleMemoryParams{ID: bot.ID, Mode: "set", Content: sample})
+	setResAny, err := d.roleMemorySet(ctx, setRaw)
+	if err != nil {
+		t.Fatalf("roleMemorySet: %v", err)
+	}
+	mr := setResAny.(roleMemoryResult)
+	if mr.Entries != 6 || mr.AnchoredEntries != 4 || mr.UnanchoredEntries != 2 || mr.InjectLimitBytes != maxRoleMemoryInjectBytes || mr.InjectTruncated {
+		t.Fatalf("unexpected provenance metrics: %+v", mr)
+	}
+
+	// 2. 验证超过 4000B 注入上限时，roleMemorySection 采用尾部优先保留最新追加的条目（5/5 存活，对比旧头部截断 0/5）
+	var lines []string
+	for i := 0; i < 45; i++ {
+		lines = append(lines, fmt.Sprintf("- [2026-11-01] historical rule #%02d %s (ref: old.go)", i, strings.Repeat("x", 60)))
+	}
+	if _, _, err := d.writeRoleMemory(bot.ID, strings.Join(lines, "\n")); err != nil {
+		t.Fatal(err)
+	}
+	newNotes := []string{
+		"[2026-12-26] fresh lesson alpha (ref: internal/history/history.go:830)",
+		"[2026-12-26] fresh lesson beta (ref: 5a41bbb2)",
+		"[2026-12-26] fresh lesson gamma (ref: TestSearchRecencyDecayVsLexicalPrecision)",
+		"[2026-12-26] fresh lesson delta (ref: postmortem 016)",
+		"[2026-12-26] fresh lesson epsilon (ref: k_8e1eba73)",
+	}
+	for _, n := range newNotes {
+		if _, _, err := d.appendRoleMemory(bot.ID, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	getRaw, _ := json.Marshal(roleMemoryParams{ID: bot.ID})
+	getRes := mustRoleMemoryResult(t, d, ctx, getRaw)
+	if !getRes.InjectTruncated || getRes.Bytes <= maxRoleMemoryInjectBytes {
+		t.Fatalf("expected oversized memory > %d bytes, got %+v", maxRoleMemoryInjectBytes, getRes)
+	}
+	section := d.roleMemorySection(bot.ID)
+	for _, n := range newNotes {
+		if !strings.Contains(section, n) {
+			t.Fatalf("newly appended note %q lost from roleMemorySection", n)
+		}
+	}
+	if strings.Contains(section, lines[0]) {
+		t.Fatal("oldest overflowing entry should be trimmed before newest entries")
+	}
+}
+
+func mustRoleMemoryResult(t *testing.T, d *Daemon, ctx context.Context, raw json.RawMessage) roleMemoryResult {
+	t.Helper()
+	anyRes, err := d.roleMemoryGet(ctx, raw)
+	if err != nil {
+		t.Fatalf("roleMemoryGet: %v", err)
+	}
+	return anyRes.(roleMemoryResult)
 }

@@ -283,10 +283,13 @@ func TestRoleCLICommands(t *testing.T) {
 		t.Fatalf("role clear-avatar failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	// 6. 角色长期记忆、SOUL.md、--self 互斥校验与 learn-guide
-	if out, errOut, code := run(false, "role", "memory", "Ops", "--set", "- keep read-only"); code != 0 || !strings.Contains(out, "- keep read-only") {
+	if out, errOut, code := run(false, "role", "memory", "Ops", "--set", "- keep read-only"); code != 0 || !strings.Contains(out, "- keep read-only") || !strings.Contains(errOut, "lack L2 provenance refs") {
 		t.Fatalf("role memory --set failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "memory", "Ops", "--append", "check locks"); code != 0 || !strings.Contains(out, "- keep read-only\n- check locks") {
+	if out, errOut, code := run(false, "role", "memory", "Ops", "--set", "- [2026-12-26] keep read-only (ref: internal/daemon/bot_p2.go)"); code != 0 || !strings.Contains(out, "bot_p2.go") || strings.Contains(errOut, "lack L2 provenance refs") {
+		t.Fatalf("anchored role memory --set should emit no unanchored tip (%d): out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run(false, "role", "memory", "Ops", "--append", "check locks"); code != 0 || !strings.Contains(out, "bot_p2.go)\n- check locks") || !strings.Contains(errOut, "1/2 memory entries lack L2 provenance refs") {
 		t.Fatalf("role memory --append failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	if out, errOut, code := run(false, "role", "memory", "--self", "--append", "self note"); code != 0 || !strings.Contains(out, "- self note") {
@@ -304,7 +307,7 @@ func TestRoleCLICommands(t *testing.T) {
 	if out, errOut, code := run(false, "role", "soul", "Ops"); code != 0 || !strings.Contains(out, "# Soul: Ops") {
 		t.Fatalf("role soul get failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "learn-guide"); code != 0 || !strings.Contains(out, "Posse Learn") {
+	if out, errOut, code := run(false, "role", "learn-guide"); code != 0 || !strings.Contains(out, "Posse Learn") || !strings.Contains(out, "(ref:") || !strings.Contains(out, "4000 bytes") {
 		t.Fatalf("role learn-guide failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	if out, errOut, code := run(false, "role", "rm", "Ops"); code != 0 {

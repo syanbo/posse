@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -36,10 +38,127 @@ type roleMemoryParams struct {
 }
 
 type roleMemoryResult struct {
-	ID        string    `json:"id"`
-	Content   string    `json:"content"`
-	Bytes     int       `json:"bytes"`
-	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+	ID                string    `json:"id"`
+	Content           string    `json:"content"`
+	Bytes             int       `json:"bytes"`
+	InjectLimitBytes  int       `json:"injectLimitBytes,omitempty"`
+	InjectTruncated   bool      `json:"injectTruncated,omitempty"`
+	Entries           int       `json:"entries,omitempty"`
+	AnchoredEntries   int       `json:"anchoredEntries,omitempty"`
+	UnanchoredEntries int       `json:"unanchoredEntries,omitempty"`
+	UpdatedAt         time.Time `json:"updatedAt,omitempty"`
+}
+
+var (
+	reRoleNumberedBullet = regexp.MustCompile(`^\d+[.)]\s+\S`)
+	reRoleExplicitRef    = regexp.MustCompile(`(?i)(?:\(\s*ref\s*:|\[\s*ref\s*:|\bref:\s*\S)`)
+	reRoleFileRef        = regexp.MustCompile(`\b[\w./-]+\.(?:go|dart|ts|tsx|js|jsx|py|rs|c|h|cc|cpp|m|mm|swift|kt|java|rb|sh|zsh|sql|json|yaml|yml|toml|arb|md|html|css)(?::\d+(?:-\d+)?)?\b`)
+	reRoleCommitWord     = regexp.MustCompile(`(?i)\bcommit\s+[0-9a-f]{7,40}\b`)
+	reRoleHexToken       = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+	reRoleTestSymbol     = regexp.MustCompile(`\bTest[A-Z][A-Za-z0-9_]*\b`)
+	reRoleSessionOrTask  = regexp.MustCompile(`(?i)(?:\b(?:session|conv|task)\s*[:#]?\s*[a-z0-9_-]{6,}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:#\d+)?\b|\bk_[0-9a-f]{6,}\b|\bpostmortems?[ /#-]*\d{3}\b)`)
+)
+
+// hasRoleMemoryProvenanceAnchor 判断单条角色记忆是否携带可回查的 L2 溯源锚点（文件路径、含数字的 Git SHA、单测名或会话/任务 ID）。
+func hasRoleMemoryProvenanceAnchor(line string) bool {
+	if reRoleExplicitRef.MatchString(line) || reRoleFileRef.MatchString(line) ||
+		reRoleCommitWord.MatchString(line) || reRoleTestSymbol.MatchString(line) ||
+		reRoleSessionOrTask.MatchString(line) {
+		return true
+	}
+	for _, tok := range reRoleHexToken.FindAllString(line, -1) {
+		hasDigit := false
+		for i := 0; i < len(tok); i++ {
+			if tok[i] >= '0' && tok[i] <= '9' {
+				hasDigit = true
+				break
+			}
+		}
+		if hasDigit {
+			return true
+		}
+	}
+	return false
+}
+
+// AnalyzeRoleMemory 统计角色 MEMORY.md 中的条目总数与携带 L2 溯源锚点的条目数。
+func AnalyzeRoleMemory(content string) (entries, anchored int) {
+	for _, raw := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		isBullet := strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || reRoleNumberedBullet.MatchString(line)
+		if !isBullet {
+			continue
+		}
+		entries++
+		if hasRoleMemoryProvenanceAnchor(line) {
+			anchored++
+		}
+	}
+	return entries, anchored
+}
+
+// trimRoleMemoryTailForInject 在超出提示词注入上限时优先保留末尾新追加的完整行，避免 append 的最新经验被头部截断静默丢弃。
+func trimRoleMemoryTailForInject(content string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(content) <= maxBytes {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	var kept []string
+	used := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		need := len(lines[i])
+		if len(kept) > 0 {
+			need++ // '\n'
+		}
+		if used+need > maxBytes {
+			break
+		}
+		kept = append(kept, lines[i])
+		used += need
+	}
+	if len(kept) == 0 {
+		last := lines[len(lines)-1]
+		if len(last) <= maxBytes {
+			return last
+		}
+		cut := len(last) - maxBytes
+		for cut < len(last) && !utf8.RuneStart(last[cut]) {
+			cut++
+		}
+		return last[cut:]
+	}
+	for l, r := 0, len(kept)-1; l < r; l, r = l+1, r-1 {
+		kept[l], kept[r] = kept[r], kept[l]
+	}
+	return strings.Join(kept, "\n")
+}
+
+func newRoleMemoryResult(id, content string, updatedAt time.Time, isMemory bool) roleMemoryResult {
+	limit := maxRoleSoulInjectBytes
+	if isMemory {
+		limit = maxRoleMemoryInjectBytes
+	}
+	res := roleMemoryResult{
+		ID:               id,
+		Content:          content,
+		Bytes:            len(content),
+		InjectLimitBytes: limit,
+		InjectTruncated:  len(content) > limit,
+		UpdatedAt:        updatedAt,
+	}
+	if isMemory && content != "" {
+		entries, anchored := AnalyzeRoleMemory(content)
+		res.Entries = entries
+		res.AnchoredEntries = anchored
+		res.UnanchoredEntries = entries - anchored
+	}
+	return res
 }
 
 func validRoleMemoryID(id string) bool {
@@ -487,7 +606,7 @@ func (d *Daemon) roleSoulText(roleID string) string {
 	return content
 }
 
-// roleMemorySection 读取角色长期记忆并裁剪到安全提示长度，供独立角色终端、群聊、任务与定时共用。
+// roleMemorySection 读取角色长期记忆并按尾部优先裁剪到安全提示长度，供独立角色终端、群聊、任务与定时共用。
 func (d *Daemon) roleMemorySection(roleID string) string {
 	if roleID == "" {
 		return ""
@@ -497,9 +616,9 @@ func (d *Daemon) roleMemorySection(roleID string) string {
 		return ""
 	}
 	if len(content) > maxRoleMemoryInjectBytes {
-		content = trimUTF8Bytes(content, maxRoleMemoryInjectBytes)
+		content = trimRoleMemoryTailForInject(content, maxRoleMemoryInjectBytes)
 	}
-	return "Role Long-Term Memory (accumulated conventions & lessons for this role):\n" + content
+	return "Role Long-Term Memory (accumulated conventions & lessons for this role; verify (ref: ...) anchors against current code if refactored):\n" + content
 }
 
 func (d *Daemon) resolveRoleByParams(id, sel string) (store.Bot, error) {
@@ -546,12 +665,7 @@ func (d *Daemon) roleDocGet(ctx context.Context, raw json.RawMessage, label stri
 		}
 		return nil, rpc.Errorf(rpc.CodeInternal, "read role %s: %v", label, err)
 	}
-	return roleMemoryResult{
-		ID:        r.ID,
-		Content:   content,
-		Bytes:     len(content),
-		UpdatedAt: updatedAt,
-	}, nil
+	return newRoleMemoryResult(r.ID, content, updatedAt, label == "memory"), nil
 }
 
 func (d *Daemon) roleMemoryGet(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -589,12 +703,7 @@ func (d *Daemon) roleMemorySet(ctx context.Context, raw json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
-	return roleMemoryResult{
-		ID:        r.ID,
-		Content:   content,
-		Bytes:     len(content),
-		UpdatedAt: updatedAt,
-	}, nil
+	return newRoleMemoryResult(r.ID, content, updatedAt, true), nil
 }
 
 func (d *Daemon) roleSoulGet(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -620,12 +729,7 @@ func (d *Daemon) roleSoulSet(ctx context.Context, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
-	return roleMemoryResult{
-		ID:        r.ID,
-		Content:   content,
-		Bytes:     len(content),
-		UpdatedAt: updatedAt,
-	}, nil
+	return newRoleMemoryResult(r.ID, content, updatedAt, false), nil
 }
 
 // --- 角色引用反查（role.usage）与详情聚合（role.detail）

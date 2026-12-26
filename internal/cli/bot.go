@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/daemon"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -485,9 +486,14 @@ func cmdRoleMemory(e *env, args []string) error {
 	}
 
 	type memResp struct {
-		ID      string `json:"id"`
-		Content string `json:"content"`
-		Bytes   int    `json:"bytes"`
+		ID                string `json:"id"`
+		Content           string `json:"content"`
+		Bytes             int    `json:"bytes"`
+		InjectLimitBytes  int    `json:"injectLimitBytes,omitempty"`
+		InjectTruncated   bool   `json:"injectTruncated,omitempty"`
+		Entries           int    `json:"entries,omitempty"`
+		AnchoredEntries   int    `json:"anchoredEntries,omitempty"`
+		UnanchoredEntries int    `json:"unanchoredEntries,omitempty"`
 	}
 	baseParams := func() map[string]any {
 		m := map[string]any{"caller": os.Getenv("POSSE_TERMINAL_ID")}
@@ -526,7 +532,26 @@ func cmdRoleMemory(e *env, args []string) error {
 			return err
 		}
 	}
+	if out.InjectLimitBytes == 0 {
+		out.InjectLimitBytes = 4000
+		out.InjectTruncated = out.Bytes > out.InjectLimitBytes
+	}
+	if out.Entries == 0 && out.Content != "" {
+		entries, anchored := daemon.AnalyzeRoleMemory(out.Content)
+		out.Entries = entries
+		out.AnchoredEntries = anchored
+		out.UnanchoredEntries = entries - anchored
+	}
+	wrote := visited["set"] || visited["append"]
 	return e.emit(out, func() {
+		if wrote {
+			if out.InjectTruncated && out.InjectLimitBytes > 0 {
+				fmt.Fprintf(e.errOut, "(note: MEMORY.md is %d/%d bytes; older entries exceed prompt injection budget — compact with --set)\n", out.Bytes, out.InjectLimitBytes)
+			}
+			if out.UnanchoredEntries > 0 {
+				fmt.Fprintf(e.errOut, "(tip: %d/%d memory entries lack L2 provenance refs; prefer adding (ref: file.go | commit SHA | TestName | session ID#seq))\n", out.UnanchoredEntries, out.Entries)
+			}
+		}
 		if out.Content == "" {
 			fmt.Fprintln(e.out, "(empty)")
 			return
@@ -561,9 +586,11 @@ func cmdRoleSoul(e *env, args []string) error {
 		return fmt.Errorf("use at most one of --set or --clear")
 	}
 	type soulResp struct {
-		ID      string `json:"id"`
-		Content string `json:"content"`
-		Bytes   int    `json:"bytes"`
+		ID               string `json:"id"`
+		Content          string `json:"content"`
+		Bytes            int    `json:"bytes"`
+		InjectLimitBytes int    `json:"injectLimitBytes,omitempty"`
+		InjectTruncated  bool   `json:"injectTruncated,omitempty"`
 	}
 	p := map[string]any{"caller": os.Getenv("POSSE_TERMINAL_ID")}
 	if *selfFlag {
@@ -589,6 +616,9 @@ func cmdRoleSoul(e *env, args []string) error {
 		}
 	}
 	return e.emit(out, func() {
+		if visited["set"] && out.InjectTruncated && out.InjectLimitBytes > 0 {
+			fmt.Fprintf(e.errOut, "(note: SOUL.md is %d/%d bytes; trailing content exceeds prompt injection budget)\n", out.Bytes, out.InjectLimitBytes)
+		}
 		if out.Content == "" {
 			fmt.Fprintln(e.out, "(empty)")
 			return
@@ -619,8 +649,12 @@ Present your proposed diff and questions to the user in the language used in the
     posse role soul <role>
 - If Posse daemon is unavailable, fall back to proposing edits for the repository's AGENTS.md only.
 
-## 3. Route Each Lesson to the Right Home
-- Role MEMORY.md (default for role-specific lessons): recurring conventions, pitfalls, debugging recipes, and commands for that role. Keep entries concise; prefer merging or updating existing bullets over duplicating them. If approaching the 4096-byte prompt injection budget, propose a deduplicated/trimmed replacement.
+## 3. Route Each Lesson to the Right Home & Attach L2 Provenance Anchors
+- Role MEMORY.md (default for role-specific lessons): recurring conventions, pitfalls, debugging recipes, and commands for that role.
+  - Format every bullet with a date and at least one verifiable L2 provenance anchor so future sessions can verify in one hop whether the rule still holds after refactors:
+    - [YYYY-MM-DD] <concise rule or fix> (ref: <path/file.go[:line] | commit SHA | TestName | session <id>#<seq>>)
+  - Keep entries concise; prefer merging or replacing superseded bullets whose (ref: ...) targets moved or changed rather than stacking conflicting rules.
+  - Prompt injection is capped at 4000 bytes (newest trailing entries win when oversized); when approaching 4000 bytes, propose a deduplicated/compacted --set replacement.
 - Role SOUL.md (low-frequency): changes to persona, tone, decision posture, or review principles. Never put hard permission/write-path limits only in SOUL.md; those belong in structured role settings.
 - Repository AGENTS.md: build, test, or workflow invariants that apply to every role working in this repository.
 

@@ -68,7 +68,10 @@ Bot 1:1 chats:
   posse bot generate <prompt> [--locale L]
   posse bot memory (<bot> | --self) [--set TEXT | --append TEXT | --clear]
   posse bot soul (<bot> | --self) [--set TEXT | --clear]
+  posse bot learn-guide
   posse agent models <agent> [--refresh]
+
+Attach L2 provenance anchors to MEMORY.md bullets (for example: ` + "`- [YYYY-MM-DD] rule (ref: path/file.go | commit SHA | TestName | session ID#seq)`" + `) and keep MEMORY.md within its 4000-byte prompt injection budget.
 `,
 	"terminals": `# Posse Terminals Guide
 
@@ -89,13 +92,13 @@ Requires enabling "Session History Recall" in Settings > Agent (disabled by defa
 
 Recall past commands, decisions, and debugging context across agents without loading full transcripts:
   posse history brief [--cwd DIR]
-  posse history list [--agent A] [--cwd DIR | --here] [--limit N]
-  posse history search <query> [--agent A] [--cwd DIR | --here] [--role user|assistant|tool] [--limit N] --json
+  posse history list [--agent A] [--cwd DIR | --here] [--since 7d|YYYY-MM-DD] [--branch B] [--limit N]
+  posse history search <query> [--agent A] [--cwd DIR | --here] [--since 7d|YYYY-MM-DD] [--branch B] [--role user|assistant|tool] [--limit N] --json
   posse history read <session> [--path P] --around <seq> [--before 3] [--after 3] [--tools] --json
   posse history read <session> [--path P] --from <seq> --to <seq> [--tools] --json
 
 Recall workflow (personal terminals only; rejected in worker/bot/channel sessions):
-1. Start from the current workspace with ` + "`posse history search <query> --here --json`" + ` to locate candidate sessions and hit ` + "`seq`" + `.
+1. Start from the current workspace with ` + "`posse history search <query> --here --json`" + ` (add ` + "`--since 7d`" + ` or ` + "`--branch <name>`" + ` after refactors/migrations to drop superseded discussions) to locate candidate sessions, dates, branches, and hit ` + "`seq`" + ` / ` + "`messages`" + `.
 2. Read context around the hit with ` + "`posse history read <session> --around <seq> --json`" + ` (returns user/assistant turns, capped at 4 KiB/turn and 16 KiB/call).
 3. Pass ` + "`--tools`" + ` only when ` + "`anchorHidden`" + ` is true or you need exact shell commands and error outputs; for title-only hits (` + "`role == \"title\"`" + `), read the opening turns with ` + "`posse history read <session> --from 0 --to 5 --json`" + `.
 4. Verify historical conclusions against the current branch, files, and tests before acting; cite the source agent, session ID, timestamp, and message ` + "`seq`" + `.
