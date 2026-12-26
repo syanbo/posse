@@ -209,6 +209,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 		a.discThumbs.wanted = 0
 		feedHash := a.discFeedHash(d)
 		needRebuild := initial || !hasFeedHash || feedHash != lastFeedHash
+		rowsChanged := false
 		if !needRebuild && isCurrent && b.reveal != "" {
 			if idx, ok := itemIdxByKey[b.reveal]; !ok || idx >= len(curItems) || curItems[idx].kind != "msg" {
 				if expandHiddenReveal(curItems, b.reveal) {
@@ -287,7 +288,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				itemByKey[k] = it
 				itemIdxByKey[k] = i
 			}
-			rowsChanged := initial || !slices.Equal(curRows, rows)
+			rowsChanged = initial || !slices.Equal(curRows, rows)
 			curItems = items
 			curRows = rows
 			lastFeedHash = feedHash
@@ -321,7 +322,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 		wantScrollEnd := false
 		if initial {
 			wantScrollEnd = followEnd || d.pendingScrollEnd
-		} else if d.pendingScrollEnd && !d.moreAfter {
+		} else if !d.moreAfter && (d.pendingScrollEnd || (followEnd && rowsChanged && !wantHold)) {
 			wantScrollEnd = true
 		}
 		if d.pendingScrollEnd {
@@ -439,23 +440,30 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 						b.onDiscRowBuild(r.key)
 					}
 					withMenuHold(menuHold, func() {
-						switch it.kind {
-						case "older":
-							discLoadPageRowLive("older", m.DiscLoadOlder(), olderSig.Get, func() { a.loadOlder(d.key); a.markDiscDirty() })
-						case "newer":
-							discLoadPageRowLive("newer", m.DiscLoadNewer(), olderSig.Get, func() { a.loadNewer(d.key); a.markDiscDirty() })
-						case "chatter_group":
-							a.discChatterGroupRow(it.chatter)
-						case "silent_group":
-							a.discSilentGroupRow(it.silentGroup)
-						case "exec_left":
-							a.discAgentExecRow(d, it.msg, it.execs)
-						default:
-							a.discMessageRowItemLive(d, it, flashSel, turnIndexOf)
+						if it.kind == "msg_md" {
+							a.discMessageMDChunkRowLive(d, it, flashSel)
+							return
 						}
+						// 以行顶 12px 内边距替代 ui.List 统一 Gap(12)，保证同消息内 msg + msg_md 续块 0px 贴合无缝。
+						ui.Box().Style(style.Padding(discFeedRowGap, 0, 0, 0)).Children(func() {
+							switch it.kind {
+							case "older":
+								discLoadPageRowLive("older", m.DiscLoadOlder(), olderSig.Get, func() { a.loadOlder(d.key); a.markDiscDirty() })
+							case "newer":
+								discLoadPageRowLive("newer", m.DiscLoadNewer(), olderSig.Get, func() { a.loadNewer(d.key); a.markDiscDirty() })
+							case "chatter_group":
+								a.discChatterGroupRow(it.chatter)
+							case "silent_group":
+								a.discSilentGroupRow(it.silentGroup)
+							case "exec_left":
+								a.discAgentExecRow(d, it.msg, it.execs)
+							default:
+								a.discMessageRowItemLive(d, it, flashSel, turnIndexOf)
+							}
+						})
 					})
 				})
-				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12, inset, 24, inset), style.Gap(12))
+				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, inset, 24, inset))
 
 				// 仅消费尚未执行的新命令；listSlotSig 重建列表时不重放历史 revealRow / holdPlace。
 				initCmd := discScrollCmd{revealRow: -1}
@@ -746,6 +754,8 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 	discHashBool(&h, b.sending)
 	discHashU64(&h, b.uiRev)
 	discHashU64(&h, a.discThumbs.ver)
+	discHashF32(&h, a.mdSize())
+	discHashBool(&h, d.disableMDChunk)
 	discHashStr(&h, b.filter[d.key])
 	discHashBool(&h, b.showSilentTurns[d.key])
 	discHashBoolMapXor(&h, b.chatterExpanded)
@@ -792,6 +802,7 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		m := &d.msgs[i]
 		discHashStr(&h, m.ID)
 		discHashU64(&h, uint64(m.Seq))
+		discHashU64(&h, uint64(m.Rev))
 		discHashStr(&h, m.Kind)
 		discHashStr(&h, m.AuthorID)
 		discHashStr(&h, m.AuthorMember)
@@ -806,6 +817,13 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		discHashStr(&h, m.MentionName)
 		discHashStr(&h, m.KeyBy)
 		discHashBool(&h, strings.TrimSpace(m.Body) != "")
+		if (m.Kind == "reply" || m.Kind == "delegate") && m.Card == nil {
+			streaming := d.isMessageStreaming(*m)
+			discHashBool(&h, streaming)
+			if !streaming {
+				discFeedBodyHashSample(&h, m.Body)
+			}
+		}
 		discHashBool(&h, m.KeyAt != nil)
 		discHashBool(&h, m.Multi)
 		discHashU64(&h, uint64(uintptr(unsafe.Pointer(m.Card))))
@@ -914,9 +932,25 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 			a.mixDiscExecRowSig(&h, d, x, true)
 		}
 		return h
+	case "msg_md":
+		msg := it.msg
+		isLast := it.mdChunkIdx == it.mdChunkCount-1
+		discHashStr(&h, msg.ID)
+		discHashStr(&h, msg.Kind)
+		discHashBool(&h, d.writable())
+		discHashF32(&h, a.mdSize())
+		discHashU64(&h, uint64(it.mdChunkIdx))
+		discHashU64(&h, uint64(it.mdChunkCount))
+		discHashU64(&h, uint64(it.mdTopGap))
+		discHashU64(&h, it.mdChunkSig)
+		if isLast {
+			a.mixDiscMessageTailSig(&h, d, msg)
+		}
+		return h
 	}
 
 	msg := it.msg
+	splitFirst := it.mdChunkCount > 1
 	discHashStr(&h, msg.ID)
 	discHashU64(&h, uint64(msg.Seq))
 	discHashStr(&h, msg.Kind)
@@ -928,7 +962,9 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 	discHashStr(&h, msg.Execution)
 	discHashStr(&h, msg.Question)
 	discHashStr(&h, msg.Quote)
-	discHashStr(&h, msg.Report)
+	if !splitFirst {
+		discHashStr(&h, msg.Report)
+	}
 	discHashStr(&h, msg.Mention)
 	discHashStr(&h, msg.MentionName)
 	discHashStr(&h, msg.KeyBy)
@@ -938,6 +974,11 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 	discHashBool(&h, d.writable())
 	discHashBool(&h, d.info.BotID != "")
 	discHashBool(&h, strings.TrimSpace(msg.Body) != "")
+	discHashU64(&h, uint64(it.mdChunkCount))
+	if splitFirst {
+		discHashU64(&h, it.mdChunkSig)
+		discHashF32(&h, a.mdSize())
+	}
 
 	targets := msg.targetList()
 	discHashU64(&h, uint64(len(targets)))
@@ -950,25 +991,8 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 	for _, ch := range msg.Choices {
 		discHashStr(&h, ch)
 	}
-	if len(msg.Attachments) > 0 {
-		root := a.discAttachmentRoot(d)
-		discHashU64(&h, uint64(len(msg.Attachments)))
-		for _, att := range msg.Attachments {
-			discHashStr(&h, att.ID)
-			discHashStr(&h, att.Name)
-			discHashStr(&h, att.Path)
-			discHashU64(&h, uint64(att.Size))
-			abs := filepath.Join(root, att.Path)
-			discHashBool(&h, d.attachmentMissing(abs))
-			if isImagePath(att.Name) {
-				if th := a.discThumbs.m[abs]; th != nil {
-					discHashBool(&h, th.failed)
-					discHashBool(&h, th.bm != nil)
-					discHashU64(&h, uint64(math.Float32bits(th.w)))
-					discHashU64(&h, uint64(math.Float32bits(th.h)))
-				}
-			}
-		}
+	if !splitFirst && len(msg.Attachments) > 0 {
+		a.mixDiscAttachmentsSig(&h, d, msg.Attachments)
 	}
 	if msg.Card != nil {
 		discHashU64(&h, uint64(uintptr(unsafe.Pointer(msg.Card))))
@@ -1066,47 +1090,8 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 			a.mixDiscRoleSig(&h, mem.BotID)
 		}
 	}
-	if msg.Kind == "reply" && msg.Execution != "" {
-		if x, ok := d.execs[msg.Execution]; ok {
-			discHashStr(&h, x.ID)
-			discHashStr(&h, x.State)
-			discHashStr(&h, x.Model)
-			discHashStr(&h, x.Effort)
-			discHashStr(&h, x.WorkspaceID)
-			a.mixDiscWorkspaceSig(&h, x.WorkspaceID)
-			a.mixDiscWorkspaceSig(&h, d.info.WorkspaceID)
-			discHashStr(&h, x.WorkspaceLabel)
-			discHashStr(&h, x.Worker)
-			discHashU64(&h, uint64(x.TraceCount))
-			discHashTimePtr(&h, x.StartedAt)
-			discHashTimePtr(&h, x.EndedAt)
-			discHashBool(&h, d.alive(x))
-			mixDiscDeliverableSig(&h, x.Deliverable)
-			openKey := "reply-" + x.ID
-			discHashBool(&h, b.traceOpen[openKey])
-			discHashBool(&h, b.traceBusy[x.ID])
-			if td, ok := b.traceData[x.ID]; ok {
-				discHashU64(&h, uint64(td.EventCount))
-				discHashU64(&h, uint64(td.UpdatedAt.UnixNano()))
-				discHashBool(&h, td.Finalized)
-				discHashU64(&h, uint64(td.Summary.Tools))
-				discHashU64(&h, uint64(td.Summary.Commands))
-				discHashU64(&h, uint64(td.Summary.Skills))
-				discHashU64(&h, uint64(td.Summary.MCP))
-				discHashU64(&h, uint64(td.Summary.Web))
-				discHashU64(&h, uint64(td.Summary.Failed))
-				discHashU64(&h, uint64(len(td.Summary.Events)))
-				discHashU64(&h, uint64(len(td.Summary.Files)))
-				for i := range td.Summary.Files {
-					discHashStr(&h, td.Summary.Files[i].Path)
-				}
-				discHashU64(&h, uint64(len(td.Summary.Tests)))
-				for i := range td.Summary.Tests {
-					discHashStr(&h, td.Summary.Tests[i].Status)
-					discHashStr(&h, td.Summary.Tests[i].Command)
-				}
-			}
-		}
+	if !splitFirst {
+		a.mixDiscReplyAndDelegateSig(&h, d, msg, targets)
 	}
 	if msg.Kind == "question" {
 		ans, ok := d.answerBody(msg.Question)
@@ -1122,14 +1107,90 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 			}
 		}
 	}
-	if msg.Kind == "delegate" {
-		xs := d.execsFor(msg.ID, targets)
-		discHashU64(&h, uint64(len(xs)))
-		for _, x := range xs {
-			a.mixDiscExecRowSig(&h, d, x, false)
+	return h
+}
+
+func (a *app) mixDiscAttachmentsSig(h *uint64, d *discDetail, atts []discAttachment) {
+	root := a.discAttachmentRoot(d)
+	discHashU64(h, uint64(len(atts)))
+	for _, att := range atts {
+		discHashStr(h, att.ID)
+		discHashStr(h, att.Name)
+		discHashStr(h, att.Path)
+		discHashU64(h, uint64(att.Size))
+		abs := filepath.Join(root, att.Path)
+		discHashBool(h, d.attachmentMissing(abs))
+		if isImagePath(att.Name) {
+			if th := a.discThumbs.m[abs]; th != nil {
+				discHashBool(h, th.failed)
+				discHashBool(h, th.bm != nil)
+				discHashU64(h, uint64(math.Float32bits(th.w)))
+				discHashU64(h, uint64(math.Float32bits(th.h)))
+			}
 		}
 	}
-	return h
+}
+
+func (a *app) mixDiscMessageTailSig(h *uint64, d *discDetail, msg discMessage) {
+	discHashStr(h, msg.Report)
+	if len(msg.Attachments) > 0 {
+		a.mixDiscAttachmentsSig(h, d, msg.Attachments)
+	}
+	targets := msg.targetList()
+	a.mixDiscReplyAndDelegateSig(h, d, msg, targets)
+}
+
+func (a *app) mixDiscReplyAndDelegateSig(h *uint64, d *discDetail, msg discMessage, targets []discTargetRef) {
+	b := &a.disc
+	if msg.Kind == "reply" && msg.Execution != "" {
+		if x, ok := d.execs[msg.Execution]; ok {
+			discHashStr(h, x.ID)
+			discHashStr(h, x.State)
+			discHashStr(h, x.Model)
+			discHashStr(h, x.Effort)
+			discHashStr(h, x.WorkspaceID)
+			a.mixDiscWorkspaceSig(h, x.WorkspaceID)
+			a.mixDiscWorkspaceSig(h, d.info.WorkspaceID)
+			discHashStr(h, x.WorkspaceLabel)
+			discHashStr(h, x.Worker)
+			discHashU64(h, uint64(x.TraceCount))
+			discHashTimePtr(h, x.StartedAt)
+			discHashTimePtr(h, x.EndedAt)
+			discHashBool(h, d.alive(x))
+			mixDiscDeliverableSig(h, x.Deliverable)
+			openKey := "reply-" + x.ID
+			discHashBool(h, b.traceOpen[openKey])
+			discHashBool(h, b.traceBusy[x.ID])
+			if td, ok := b.traceData[x.ID]; ok {
+				discHashU64(h, uint64(td.EventCount))
+				discHashU64(h, uint64(td.UpdatedAt.UnixNano()))
+				discHashBool(h, td.Finalized)
+				discHashU64(h, uint64(td.Summary.Tools))
+				discHashU64(h, uint64(td.Summary.Commands))
+				discHashU64(h, uint64(td.Summary.Skills))
+				discHashU64(h, uint64(td.Summary.MCP))
+				discHashU64(h, uint64(td.Summary.Web))
+				discHashU64(h, uint64(td.Summary.Failed))
+				discHashU64(h, uint64(len(td.Summary.Events)))
+				discHashU64(h, uint64(len(td.Summary.Files)))
+				for i := range td.Summary.Files {
+					discHashStr(h, td.Summary.Files[i].Path)
+				}
+				discHashU64(h, uint64(len(td.Summary.Tests)))
+				for i := range td.Summary.Tests {
+					discHashStr(h, td.Summary.Tests[i].Status)
+					discHashStr(h, td.Summary.Tests[i].Command)
+				}
+			}
+		}
+	}
+	if msg.Kind == "delegate" {
+		xs := d.execsFor(msg.ID, targets)
+		discHashU64(h, uint64(len(xs)))
+		for _, x := range xs {
+			a.mixDiscExecRowSig(h, d, x, false)
+		}
+	}
 }
 
 func (a *app) mixDiscExecRowSig(h *uint64, d *discDetail, x discExec, includeMember bool) {

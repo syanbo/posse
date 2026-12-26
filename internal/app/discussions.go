@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -186,7 +187,7 @@ type discStatEntry struct {
 
 const discStatTTL = 5 * time.Second
 
-// discListItem 是消息虚拟列表的单行数据（分页、旁听/静默折叠胶囊、带可选回合分隔线的正文消息、归左 Agent 执行行）。
+// discListItem 是消息虚拟列表的单行数据（分页、旁听/静默折叠胶囊、带可选回合分隔线的正文消息、超长 Markdown 续块、归左 Agent 执行行）。
 type discListItem struct {
 	kind             string
 	msg              discMessage
@@ -198,12 +199,19 @@ type discListItem struct {
 	silentGroup      discSilentGroup
 	syntheticQuote   *feishuDisplayQuote
 	supersededDrafts []discMessage
+	mdChunkIdx       int
+	mdChunkCount     int
+	mdBlocks         []mdBlock
+	mdTopGap         discMDGapKind
+	mdChunkSig       uint64
 }
 
 func discListItemKey(it discListItem) string {
 	switch it.kind {
 	case "msg":
 		return it.msg.ID
+	case "msg_md":
+		return "msg-md:" + it.msg.ID + ":" + strconv.Itoa(it.mdChunkIdx)
 	case "exec_left":
 		return "execleft-" + it.msg.ID
 	case "chatter_group":
@@ -238,6 +246,8 @@ type discDetail struct {
 	rev              int64
 	md               map[string][]mdBlock                 // 消息 ID → 解析好的 Markdown，配合 mdBody 按正文变化增量重解析
 	mdBody           map[string]string                    // 消息 ID → 已解析的原文，用于流式正文更新时精准失效缓存
+	mdChunks         map[string][]discMDChunk             // 消息 ID → 块级虚拟化切分结果缓存（nil 表示未超阈值无需拆分）
+	disableMDChunk   bool                                 // 仅单测/基准开关：关闭块级虚拟化用于同场景对比基线
 	live             map[string]string                    // worker 终端的实时状态，每次轮询都换
 	progress         map[string]discProgress              // 本机活跃执行的实时进度，每次轮询都换
 	perms            []discPerm                           // 本机活跃 worker 上挂起等待裁决的权限请求，每次轮询都换
@@ -261,6 +271,7 @@ type discDetail struct {
 	answeredBody map[string]string
 	execSig      [3]int64
 	execByMsg    map[string][]string
+	execByReply  map[string]string
 	retriedExec  map[string]bool
 	statCache    map[string]discStatEntry
 }
@@ -291,11 +302,18 @@ func (d *discDetail) trim(keepNewest bool) {
 		if !shown[id] {
 			delete(d.md, id)
 			delete(d.mdBody, id)
+			delete(d.mdChunks, id)
 		}
 	}
 	for id := range d.mdBody {
 		if !shown[id] {
 			delete(d.mdBody, id)
+			delete(d.mdChunks, id)
+		}
+	}
+	for id := range d.mdChunks {
+		if !shown[id] {
+			delete(d.mdChunks, id)
 		}
 	}
 	for id, x := range d.execs {
@@ -356,6 +374,11 @@ func (d *discDetail) ensureExecIndex() {
 	} else {
 		clear(d.execByMsg)
 	}
+	if d.execByReply == nil {
+		d.execByReply = make(map[string]string, len(d.execs))
+	} else {
+		clear(d.execByReply)
+	}
 	if d.retriedExec == nil {
 		d.retriedExec = make(map[string]bool)
 	} else {
@@ -364,6 +387,9 @@ func (d *discDetail) ensureExecIndex() {
 	for id, x := range d.execs {
 		if x.Message != "" {
 			d.execByMsg[x.Message] = append(d.execByMsg[x.Message], id)
+		}
+		if x.Reply != "" {
+			d.execByReply[x.Reply] = id
 		}
 		if x.RetryOf != "" {
 			d.retriedExec[x.RetryOf] = true
@@ -2190,14 +2216,18 @@ func (a *app) discMessageRowItem(d *discDetail, it discListItem) {
 }
 
 func (a *app) discMessageRowItemLive(d *discDetail, it discListItem, flashSel *ui.Selector[string], turnIndexOf func(string) int) {
+	var chunkBlocks []mdBlock
+	if it.mdChunkCount > 1 {
+		chunkBlocks = it.mdBlocks
+	}
 	if it.turnHeader != nil {
 		ui.Column().Key("turnrow-"+it.msg.ID).Style(style.Gap(6), style.MinWidth(0)).Children(func() {
 			a.discTurnDividerRowLive(*it.turnHeader, turnIndexOf)
-			a.discMessageRowLive(d, it.msg, it.syntheticQuote, it.supersededDrafts, flashSel, turnIndexOf)
+			a.discMessageRowChunkLive(d, it.msg, it.syntheticQuote, it.supersededDrafts, flashSel, turnIndexOf, chunkBlocks)
 		})
 		return
 	}
-	a.discMessageRowLive(d, it.msg, it.syntheticQuote, it.supersededDrafts, flashSel, turnIndexOf)
+	a.discMessageRowChunkLive(d, it.msg, it.syntheticQuote, it.supersededDrafts, flashSel, turnIndexOf, chunkBlocks)
 }
 
 func (a *app) discMessageRowWithTurn(d *discDetail, msg discMessage, turnHeader *discTurnSummary) {
@@ -2213,13 +2243,24 @@ func (a *app) discMessageRowEx(d *discDetail, msg discMessage, syntheticQuote *f
 }
 
 func (a *app) discMessageRowLive(d *discDetail, msg discMessage, syntheticQuote *feishuDisplayQuote, supersededDrafts []discMessage, flashSel *ui.Selector[string], turnIndexOf func(string) int) {
+	a.discMessageRowChunkLive(d, msg, syntheticQuote, supersededDrafts, flashSel, turnIndexOf, nil)
+}
+
+func (a *app) discMessageRowChunkLive(d *discDetail, msg discMessage, syntheticQuote *feishuDisplayQuote, supersededDrafts []discMessage, flashSel *ui.Selector[string], turnIndexOf func(string) int, splitFirstBlocks []mdBlock) {
 	_, p := curPalette()
 	m := L()
 	b := &a.disc
 	archived := !d.writable()
+	splitFirst := len(splitFirstBlocks) > 0
 	// 新布局规范（方案 C v4）：Agent 与第三方系统卡片全靠左（92% 宽幅），所有人类消息（自己、飞书同事、协作同事）全部靠右！
 	agentSide := isDiscAgentSide(msg)
-	row := ui.Row().Key(msg.ID).Style(style.Gap(12), style.Align(style.Start), style.Padding(4, discMessagePadX), style.Radius(rControl))
+	rowPadBottom := float32(4)
+	rowRadius := style.Radius(rControl)
+	if splitFirst {
+		rowPadBottom = 0
+		rowRadius = style.Radius(rControl, rControl, 0, 0)
+	}
+	row := ui.Row().Key(msg.ID).Style(style.Gap(12), style.Align(style.Start), style.Padding(4, discMessagePadX, rowPadBottom, discMessagePadX), rowRadius)
 	// 消息不铺底色，只有跳过去时高亮一下；持久列表内通过 O(1) 选择器响应式变色，不重建行或整表
 	if flashSel != nil {
 		msgID := msg.ID
@@ -2270,6 +2311,15 @@ func (a *app) discMessageRowLive(d *discDetail, msg discMessage, syntheticQuote 
 				})
 				if msg.Card != nil {
 					a.discMessageBodyLive(d, msg, false, syntheticQuote, supersededDrafts, turnIndexOf)
+				} else if splitFirst {
+					// 分块首行：底部去圆角与下边框，直接无缝衔接后续 msg_md 分块；尾注与附件挂在末块。
+					ui.Column().Style(
+						style.Gap(8), style.Padding(12, 16, 0, 16), style.Radius(rCard, rCard, 0, 0),
+						style.Background(p.card), style.BorderWidth(hairline, hairline, 0, hairline), style.BorderColor(p.line),
+						style.MinWidth(0),
+					).Children(func() {
+						a.discMessageBodyChunkLive(d, msg, false, syntheticQuote, supersededDrafts, turnIndexOf, splitFirstBlocks)
+					})
 				} else {
 					// Agent 消息装进轻表面卡片容器，形成清晰的阅读边界与纸面层次感（对齐飞书卡片阅读体验）。
 					ui.Column().Style(
@@ -2421,8 +2471,8 @@ func (a *app) discMessageRowLive(d *discDetail, msg discMessage, syntheticQuote 
 						}
 					}
 				}
-				// 成员委派成员的请求仍附在左侧委派行下方；用户发出的执行已独立归位到 exec_left 行，不在此重复。
-				if msg.Kind == "delegate" {
+				// 成员委派成员的请求仍附在左侧委派行下方；分块消息的执行卡挂在末块下方；用户发出的执行已独立归位到 exec_left 行。
+				if msg.Kind == "delegate" && !splitFirst {
 					if xs := d.execsFor(msg.ID, msg.targetList()); len(xs) > 0 {
 						ui.Column().Style(style.Gap(6)).Children(func() {
 							for _, x := range xs {
@@ -3243,6 +3293,9 @@ func (d *discDetail) cachedMarkdown(id, raw string) []mdBlock {
 		blocks = parseMarkdown(trimmed)
 		d.md[id] = blocks
 		d.mdBody[id] = trimmed
+		if d.mdChunks != nil {
+			delete(d.mdChunks, id)
+		}
 	}
 	return blocks
 }
@@ -3258,6 +3311,10 @@ func (a *app) discMessageBodyEx(d *discDetail, msg discMessage, inBubble bool, s
 }
 
 func (a *app) discMessageBodyLive(d *discDetail, msg discMessage, inBubble bool, syntheticQuote *feishuDisplayQuote, supersededDrafts []discMessage, turnIndexOf func(string) int) {
+	a.discMessageBodyChunkLive(d, msg, inBubble, syntheticQuote, supersededDrafts, turnIndexOf, nil)
+}
+
+func (a *app) discMessageBodyChunkLive(d *discDetail, msg discMessage, inBubble bool, syntheticQuote *feishuDisplayQuote, supersededDrafts []discMessage, turnIndexOf func(string) int, splitFirstBlocks []mdBlock) {
 	_, p := curPalette()
 	m := L()
 	parsedFeishu := parseFeishuDisplayBody(msg.Body)
@@ -3326,6 +3383,14 @@ func (a *app) discMessageBodyLive(d *discDetail, msg discMessage, inBubble bool,
 	}
 	if msg.Card != nil {
 		a.discExternalCard(d, msg, msg.Card)
+	} else if len(splitFirstBlocks) > 0 {
+		// 分块首行：直接渲染预切分的首块 Markdown，不挂 DynamicOn(liveBody) 避免其他消息流式更新时误唤醒。
+		archived := !d.writable()
+		bodyEl := ui.Column().Key("body-md-" + msg.ID).Selectable()
+		bodyEl.Children(func() {
+			mdView{size: a.mdSize(), thinRule: true}.page(splitFirstBlocks)
+		})
+		a.discMessageContextMenu(bodyEl, d, msg, archived)
 	} else if msg.Kind == "reply" || msg.Kind == "delegate" {
 		if strings.TrimSpace(msg.Body) != "" {
 			archived := !d.writable()
@@ -3364,6 +3429,14 @@ func (a *app) discMessageBodyLive(d *discDetail, msg discMessage, inBubble bool,
 		bodyEl := ui.Text(displayBody).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Key("body-txt-" + msgID).Selectable()
 		a.discMessageContextMenu(bodyEl, d, msg, archived)
 	}
+	if len(splitFirstBlocks) == 0 {
+		a.discMessageTailChips(d, msg)
+	}
+}
+
+// discMessageTailChips 渲染消息尾部的报告文件芯片与附件列表（单行消息与分块末行共用）。
+func (a *app) discMessageTailChips(d *discDetail, msg discMessage) {
+	_, p := curPalette()
 	if msg.Report != "" {
 		ui.Row().Children(func() {
 			chip := ui.Row().Key("report-"+msg.ID).Style(
@@ -4622,21 +4695,31 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 		// 在后台 goroutine 预解析新页 Markdown（goldmark 与词法器均无共享可变状态），
 		// 仅通过主线程回调写入 d.md/d.mdBody，消除翻页行首入视口时的同步解析尖刺。
 		type preParsedMD struct {
-			body   string
-			blocks []mdBlock
+			body      string
+			blocks    []mdBlock
+			hasChunks bool
+			chunks    []discMDChunk
 		}
 		var preMD map[string]preParsedMD
 		if err == nil && len(v.Messages) > 0 {
 			preMD = make(map[string]preParsedMD, len(v.Messages))
 			for _, msg := range v.Messages {
 				raw := ""
+				canChunk := false
 				if msg.Card != nil {
 					raw = strings.TrimSpace(msg.Card.Body)
 				} else if msg.Kind == "reply" || msg.Kind == "delegate" {
 					raw = strings.TrimSpace(msg.Body)
+					canChunk = true
 				}
 				if raw != "" {
-					preMD[msg.ID] = preParsedMD{body: raw, blocks: parseMarkdown(raw)}
+					blocks := parseMarkdown(raw)
+					pm := preParsedMD{body: raw, blocks: blocks}
+					if canChunk {
+						pm.hasChunks = true
+						pm.chunks = splitMDBlocks(blocks)
+					}
+					preMD[msg.ID] = pm
 				}
 			}
 		}
@@ -4663,6 +4746,9 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 				if d.mdBody == nil {
 					d.mdBody = map[string]string{}
 				}
+				if d.mdChunks == nil {
+					d.mdChunks = map[string][]discMDChunk{}
+				}
 				for id, pm := range preMD {
 					// older/newer 边界消息若已在当前窗口内（可能刚收到更新的流式正文），跳过写回以免旧快照倒退覆盖。
 					if (mode == "older" || mode == "newer") && d.msg(id) != nil {
@@ -4671,6 +4757,11 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 					if d.mdBody[id] != pm.body {
 						d.md[id] = pm.blocks
 						d.mdBody[id] = pm.body
+						if pm.hasChunks {
+							d.mdChunks[id] = pm.chunks
+						} else {
+							delete(d.mdChunks, id)
+						}
 					}
 				}
 			}

@@ -66,23 +66,24 @@ type mdCodeToken struct {
 }
 
 type mdBlock struct {
-	kind        mdKind
-	level       int        // 标题级别
-	inlines     []mdInline // 段落和标题
-	code        string     // 代码块
-	lang        string     // 代码块的语言（围栏后面写的）
-	codeTokens  []mdCodeToken
-	blocks      []mdBlock // 引用的内容
-	alert       mdLiveAlert
-	alertTitle  string
-	alertInline bool
-	items       []mdItem // 列表项
-	ordered     bool
-	start       int
-	rows        [][][]mdInline // 表格，第一行是表头
-	align       []mygostyle.Alignment
-	size        *mdTableSize // 表格量好的列宽，块复制时共用
-	meta        []mdField    // 文件开头的 YAML 头部
+	kind           mdKind
+	level          int        // 标题级别
+	inlines        []mdInline // 段落和标题
+	code           string     // 代码块
+	lang           string     // 代码块的语言（围栏后面写的）
+	codeTokens     []mdCodeToken
+	blocks         []mdBlock // 引用的内容
+	alert          mdLiveAlert
+	alertTitle     string
+	alertInline    bool
+	items          []mdItem // 列表项
+	ordered        bool
+	start          int
+	minMarkerChars int            // 拆分超大有序列表时保持所有分段序号栏宽一致
+	rows           [][][]mdInline // 表格，第一行是表头
+	align          []mygostyle.Alignment
+	size           *mdTableSize // 表格量好的列宽，块复制时共用
+	meta           []mdField    // 文件开头的 YAML 头部
 	// 以下只出自文件预览里的 HTML（markdown_html.go）
 	textAlign mygostyle.Alignment // 段落、标题的对齐（align="center" 等）
 	grid      *mdGrid             // HTML 表格：格子里是任意的块
@@ -454,20 +455,30 @@ func (r mdView) lead() float32 { return 1.5 }
 // mono 是代码块的字号：正文的 85%（行内代码按所在文字的 85%，见 spans）。
 func (r mdView) mono() float32 { return r.body() * 0.85 }
 
+// chunkGap 返回分块虚拟化相邻 chunk 之间的精确垂直间距，与 page / list 共用同一套间距规则。
+func (r mdView) chunkGap(kind discMDGapKind) float32 {
+	switch kind {
+	case discMDGapListItem:
+		return r.gapEm(4)
+	case discMDGapHeading:
+		return r.gapEm(24)
+	case discMDGapRule:
+		if r.thinRule {
+			return r.gapEm(12)
+		}
+		return r.gapEm(24)
+	case discMDGapPara:
+		return r.gapEm(16)
+	default:
+		return 0
+	}
+}
+
 // page 搭一串块，块与块之间照 GitHub：一般空 16，标题上面和分割线上下空 24；不看源文件里的空行。
 func (r mdView) page(bs []mdBlock) {
 	for i, b := range bs {
 		if i > 0 {
-			gap := r.gapEm(16)
-			if b.kind == mdHeading {
-				gap = r.gapEm(24)
-			} else if b.kind == mdRule || bs[i-1].kind == mdRule {
-				if r.thinRule {
-					gap = r.gapEm(12)
-				} else {
-					gap = r.gapEm(24)
-				}
-			}
+			gap := r.chunkGap(mdGapBetweenBlocks(bs[i-1], b))
 			ui.Box().Style(mygostyle.Height(gap), mygostyle.NoShrink(true))
 		}
 		r.block(b)
@@ -642,7 +653,7 @@ func (r mdView) list(b mdBlock) {
 	width := r.gapEm(32)
 	if b.ordered {
 		// 序号长了（100.、xviii.）栏放宽，不压到正文上；等宽数字约 0.6 个字宽
-		n := 0
+		n := b.minMarkerChars
 		for i := range b.items {
 			n = max(n, len(listNumber(b.start+i, r.depth))+1)
 		}

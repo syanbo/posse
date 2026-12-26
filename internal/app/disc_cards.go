@@ -878,10 +878,10 @@ func (a *app) populateDiscMessageMenu(pm *popMenu, target ui.Element, d *discDet
 				text = strings.Join(parts, "\n")
 			}
 		}
-		mygo.Clipboard.WriteText(text)
+		writeTextClipboard(text)
 	}
 	if pm.Item(m.DiscCopyID()).Chosen() {
-		mygo.Clipboard.WriteText(msg.ID)
+		writeTextClipboard(msg.ID)
 	}
 }
 

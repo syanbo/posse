@@ -1173,7 +1173,7 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 						t := turns[it.turnIdx]
 						it.turnHeader = &t
 					}
-					out = append(out, it)
+					out = appendDiscFeedItem(d, out, it)
 				}
 			}
 		}
@@ -1185,7 +1185,7 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 		if filter != "" {
 			if e.turnIdx < 0 {
 				if filter == "starred" && len(e.items) == 1 && e.items[0].kind == "msg" && e.items[0].msg.KeyAt != nil {
-					out = append(out, e.items...)
+					out = appendDiscFeedItem(d, out, e.items[0])
 				}
 				continue
 			}
@@ -1237,7 +1237,7 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 					}
 				}
 			}
-			out = append(out, it)
+			out = appendDiscFeedItem(d, out, it)
 		}
 		if e.turnIdx >= 0 {
 			lastVisualTurn = e.turnIdx
