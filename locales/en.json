@@ -16488,5 +16488,241 @@
   "skillsPosseRenameDisableBody": "Session context menus will hide the /posse-rename action. Posse will remember this choice and will not reinstall it on future updates.",
   "@skillsPosseRenameDisableBody": {
     "description": "Confirmation body before disabling and removing the posse-rename skill."
+  },
+  "botsShareBtn": "Share",
+  "@botsShareBtn": {
+    "description": "Button label in the bot detail header to open the bot export/share dialog."
+  },
+  "botsShareMenu": "Share Bot…",
+  "@botsShareMenu": {
+    "description": "Context menu item on a bot row in the sidebar to share/export the bot."
+  },
+  "botsShareUnsavedTip": "Save unsaved changes before sharing",
+  "@botsShareUnsavedTip": {
+    "description": "Tooltip on the disabled Share button when the bot form has unsaved edits."
+  },
+  "botsImportEllipsis": "Import…",
+  "@botsImportEllipsis": {
+    "description": "Button label in the Bots window to open the bot import dialog."
+  },
+  "botsExportTitle": "Share Bot",
+  "@botsExportTitle": {
+    "description": "Title of the bot export/share dialog."
+  },
+  "botsExportFormatLabel": "Export format",
+  "@botsExportFormatLabel": {
+    "description": "Label of the export format switcher in the bot export dialog."
+  },
+  "botsExportFormatJSON": "Bundle (.posse-bot.json)",
+  "@botsExportFormatJSON": {
+    "description": "Option label for exporting a self-contained JSON bot bundle."
+  },
+  "botsExportFormatMD": "Markdown (.md)",
+  "@botsExportFormatMD": {
+    "description": "Option label for exporting a repository-compatible Markdown bot definition."
+  },
+  "botsExportScanning": "Scanning referenced skills and scripts…",
+  "@botsExportScanning": {
+    "description": "Loading text while scanning a bot for referenced local skills and scripts."
+  },
+  "botsExportSkillsSection": "Referenced skills (bundled when checked)",
+  "@botsExportSkillsSection": {
+    "description": "Section title listing local skills discovered from a bot's SOUL.md."
+  },
+  "botsExportScriptsSection": "Referenced scripts (bundled when checked)",
+  "@botsExportScriptsSection": {
+    "description": "Section title listing local script files discovered from a bot's SOUL.md."
+  },
+  "botsExportIncludeMemory": "Include long-term memory (MEMORY.md)",
+  "@botsExportIncludeMemory": {
+    "description": "Checkbox label in the bot export dialog to include MEMORY.md."
+  },
+  "botsExportAllowlistsTitle": "Allowlists included in export",
+  "@botsExportAllowlistsTitle": {
+    "description": "Section title in the bot export dialog showing read-only hosts and MCP servers that will be exported."
+  },
+  "botsExportCustomAvatarNote": "Custom uploaded avatars are not exported; recipients will see the default avatar.",
+  "@botsExportCustomAvatarNote": {
+    "description": "Note shown in the bot export dialog when the bot has a custom uploaded PNG avatar."
+  },
+  "botsExportMarkdownNote": "Markdown exports basic settings and SOUL.md for repository sharing (.posse/bots/), without MEMORY.md or bundled assets.",
+  "@botsExportMarkdownNote": {
+    "description": "Note shown when Markdown export format is selected in the bot export dialog."
+  },
+  "botsExportSafetyNote": "Local IDs, default workspace bindings, custom avatars, trusted scripts, and Feishu bindings are stripped automatically; selected asset paths become portable placeholders.",
+  "@botsExportSafetyNote": {
+    "description": "Footer safety explanation in the bot export dialog."
+  },
+  "botsCopyBundle": "Copy Config",
+  "@botsCopyBundle": {
+    "description": "Button label to copy the exported bot bundle or Markdown to the clipboard."
+  },
+  "botsExportFile": "Export File…",
+  "@botsExportFile": {
+    "description": "Button label to save the exported bot bundle or Markdown to a file."
+  },
+  "botsCopiedNotice": "Bot config copied",
+  "@botsCopiedNotice": {
+    "description": "Notice shown after copying a bot bundle or Markdown to the clipboard."
+  },
+  "botsExportedNotice": "Exported to {file}",
+  "@botsExportedNotice": {
+    "description": "Notice shown after saving an exported bot file.",
+    "placeholders": {
+      "file": {
+        "type": "String"
+      }
+    }
+  },
+  "botsImportTitle": "Import Bot",
+  "@botsImportTitle": {
+    "description": "Title of the bot import dialog."
+  },
+  "botsImportChooseFile": "Choose File…",
+  "@botsImportChooseFile": {
+    "description": "Button label to pick a .json or .md bot file to import."
+  },
+  "botsImportPasteHint": "Paste a bot share JSON bundle or Markdown with YAML frontmatter, or choose a file above…",
+  "@botsImportPasteHint": {
+    "description": "Placeholder text for the multiline paste box in the bot import dialog."
+  },
+  "botsImportInvalid": "Invalid format: provide a posse.bot.v1 JSON bundle or Markdown with frontmatter",
+  "@botsImportInvalid": {
+    "description": "Validation error shown when pasted or loaded import content is neither valid JSON nor valid Markdown."
+  },
+  "botsImportFileTooLarge": "File exceeds the 2 MiB limit",
+  "@botsImportFileTooLarge": {
+    "description": "Error shown when the selected bot import file is larger than 2 MiB."
+  },
+  "botsImportFormatJSON": "JSON Bundle",
+  "@botsImportFormatJSON": {
+    "description": "Badge showing that the parsed bot import payload is a posse.bot.v1 JSON bundle."
+  },
+  "botsImportFormatMD": "Markdown",
+  "@botsImportFormatMD": {
+    "description": "Badge showing that the parsed bot import payload is a Markdown bot definition."
+  },
+  "botsImportWorkspaceLabel": "Default workspace (optional)",
+  "@botsImportWorkspaceLabel": {
+    "description": "Label of the optional default workspace picker in the bot import dialog."
+  },
+  "botsImportWorkspaceNone": "None",
+  "@botsImportWorkspaceNone": {
+    "description": "Option meaning no default workspace is assigned on bot import."
+  },
+  "botsImportNameHint": "Custom name (leave blank to keep original)",
+  "@botsImportNameHint": {
+    "description": "Placeholder text for the optional name override field in the bot import dialog."
+  },
+  "botsImportSoulLabel": "SOUL.md",
+  "@botsImportSoulLabel": {
+    "description": "Label for the collapsible SOUL.md preview row in the bot import dialog."
+  },
+  "botsImportMemoryCheck": "Import long-term memory MEMORY.md ({size})",
+  "@botsImportMemoryCheck": {
+    "description": "Checkbox label in the bot import dialog to optionally import bundled MEMORY.md.",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "botsImportAllowlistsCheck": "Import host and MCP server allowlists",
+  "@botsImportAllowlistsCheck": {
+    "description": "Checkbox label in the bot import dialog controlling whether readOnlyHosts and allowedMcpServers are imported."
+  },
+  "botsImportAllowlistsSub": "Allows read-only access to listed HTTPS hosts and listed MCP servers without approval",
+  "@botsImportAllowlistsSub": {
+    "description": "Helper note under the allowlists checkbox explaining what enabling it permits."
+  },
+  "botsImportWritePathsLabel": "Writable paths",
+  "@botsImportWritePathsLabel": {
+    "description": "Label above the list of writePaths in the bot import preview card."
+  },
+  "botsImportSkillsLabel": "Bundled skills ({count})",
+  "@botsImportSkillsLabel": {
+    "description": "Label of the bundled skills installation mode picker in the bot import dialog.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "botsImportSkillBundle": "Install for bot",
+  "@botsImportSkillBundle": {
+    "description": "Option to install bundled skills into the imported bot's isolated directory."
+  },
+  "botsImportSkillReuse": "Reuse local",
+  "@botsImportSkillReuse": {
+    "description": "Option to reuse matching locally installed skills when importing a bot."
+  },
+  "botsImportSkillNone": "Skip",
+  "@botsImportSkillNone": {
+    "description": "Option to skip installing bundled skills when importing a bot."
+  },
+  "botsImportScriptsCheck": "Install {count} bundled script(s) for this bot",
+  "@botsImportScriptsCheck": {
+    "description": "Checkbox label to install bundled scripts into the imported bot's directory.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "botsImportSkipDowngrade": "Original bot used skip permission; it will be downgraded to Ask for safety.",
+  "@botsImportSkipDowngrade": {
+    "description": "Warning shown when importing a bot whose original permission was skip."
+  },
+  "botsImportReadOnlyDowngrade": "{agent} does not support strict read-only mode; permission will adjust to Ask.",
+  "@botsImportReadOnlyDowngrade": {
+    "description": "Warning shown when importing a read-only bot whose agent does not support strict read-only mode.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
+  "botsImportConflictRename": "A bot with this name already exists; it will be imported as \"{name}\" without overwriting.",
+  "@botsImportConflictRename": {
+    "description": "Notice shown when importing a bot whose name collides with an existing local bot.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "botsImportPathWarn": "Detected {count} source-machine path(s); review and update them after import.",
+  "@botsImportPathWarn": {
+    "description": "Warning shown when unbundled source-machine local paths remain in the bot payload.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "botsImportTrustedScriptsHint": "Trusted script allowlist was not included for safety.",
+  "@botsImportTrustedScriptsHint": {
+    "description": "Hint shown when the source bot had trusted scripts that were omitted on export."
+  },
+  "botsImportCustomAvatarHint": "Custom uploaded avatar was not exported; the default avatar will be used.",
+  "@botsImportCustomAvatarHint": {
+    "description": "Hint shown when the source bot had a custom uploaded avatar that was omitted on export."
+  },
+  "botsImportSubmit": "Import Bot",
+  "@botsImportSubmit": {
+    "description": "Submit button label in the bot import dialog."
+  },
+  "botsImportedNotice": "Imported bot \"{name}\"",
+  "@botsImportedNotice": {
+    "description": "Notice shown in the Bots window after successfully importing a bot.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "botsImportWarningsTitle": "Import Notes",
+  "@botsImportWarningsTitle": {
+    "description": "Heading of the dismissible warnings banner shown after importing a bot with warnings."
   }
 }

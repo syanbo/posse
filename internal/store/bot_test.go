@@ -126,6 +126,39 @@ func TestBotsCRUDAndReorder(t *testing.T) {
 	}
 }
 
+func TestInsertBotWithPresetIDAndConflict(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	presetID := NewID("bot_")
+	b1, err := s.InsertBot(Bot{
+		ID:                presetID,
+		Name:              "Reviewer",
+		Agent:             "codex",
+		Permission:        BotPermReadOnly,
+		Color:             2,
+		ReadOnlyHosts:     []string{"api.github.com"},
+		AllowedMCPServers: []string{"github"},
+	})
+	if err != nil {
+		t.Fatalf("InsertBot b1: %v", err)
+	}
+	if b1.ID != presetID || b1.SortOrder != 1 {
+		t.Fatalf("unexpected b1: %+v", b1)
+	}
+	// 同名忽略大小写冲突
+	if _, err := s.InsertBot(Bot{ID: NewID("bot_"), Name: "reviewer"}); !errors.Is(err, ErrBotNameTaken) {
+		t.Fatalf("duplicate InsertBot err = %v, want ErrBotNameTaken", err)
+	}
+	// 空名拒绝
+	if _, err := s.InsertBot(Bot{ID: NewID("bot_"), Name: "   "}); !errors.Is(err, ErrBotNameEmpty) {
+		t.Fatalf("empty name InsertBot err = %v, want ErrBotNameEmpty", err)
+	}
+}
+
 func TestMigrateLegacyRolesToBots(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy.db")
 	rawDB, err := sql.Open("sqlite", "file:"+dbPath)

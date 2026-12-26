@@ -249,13 +249,11 @@ func (s *Store) FindBotContext(ctx context.Context, sel string) (Bot, error) {
 	return scanBot(s.reader().QueryRowContext(ctx, `SELECT `+botCols+` FROM bots WHERE id=? OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, sel, sel, sel))
 }
 
-// SaveBot 新建（ID 为空）或更新（ID 非空且须已存在）全局机器人；同名冲突返回 ErrBotNameTaken。
-func (s *Store) SaveBot(b Bot) (Bot, error) {
+func prepareBotForSave(b Bot) (Bot, string, string, string, string, error) {
 	b.Name = strings.TrimSpace(b.Name)
 	if b.Name == "" {
-		return Bot{}, ErrBotNameEmpty
+		return Bot{}, "", "", "", "", ErrBotNameEmpty
 	}
-	now := time.Now()
 	if b.Permission == "" {
 		b.Permission = BotPermAsk
 	}
@@ -277,6 +275,68 @@ func (s *Store) SaveBot(b Bot) (Bot, error) {
 		raw, _ := json.Marshal(b.AllowedMCPServers)
 		mcpJSON = string(raw)
 	}
+	return b, hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, nil
+}
+
+// InsertBot 插入一个全新全局机器人，支持调用方预分配 ID（为空时自动生成）；同名冲突返回 ErrBotNameTaken。
+func (s *Store) InsertBot(b Bot) (Bot, error) {
+	b, hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, err := prepareBotForSave(b)
+	if err != nil {
+		return Bot{}, err
+	}
+	now := time.Now()
+	b.ID = strings.TrimSpace(b.ID)
+	if b.ID == "" {
+		b.ID = NewID("bot_")
+	}
+	if b.CreatedAt.IsZero() {
+		b.CreatedAt = now
+	}
+	b.UpdatedAt = now
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Bot{}, err
+	}
+	defer tx.Rollback()
+
+	var conflictID string
+	err = tx.QueryRow(`SELECT id FROM bots WHERE LOWER(name)=LOWER(?) LIMIT 1`, b.Name).Scan(&conflictID)
+	if err == nil {
+		return Bot{}, ErrBotNameTaken
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Bot{}, err
+	}
+
+	if b.SortOrder <= 0 {
+		var maxOrder int
+		_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM bots`).Scan(&maxOrder)
+		b.SortOrder = maxOrder + 1
+	}
+	_, err = tx.Exec(`INSERT INTO bots(`+botCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		b.ID, b.Name, b.Description, b.Agent, b.Model, b.Effort,
+		b.Permission, b.Color, b.Avatar, b.DefaultWorkspaceID,
+		hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, b.SortOrder, ms(b.CreatedAt), ms(b.UpdatedAt))
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return Bot{}, ErrBotNameTaken
+		}
+		return Bot{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Bot{}, err
+	}
+	return b, nil
+}
+
+// SaveBot 新建（ID 为空）或更新（ID 非空且须已存在）全局机器人；同名冲突返回 ErrBotNameTaken。
+func (s *Store) SaveBot(b Bot) (Bot, error) {
+	b, hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, err := prepareBotForSave(b)
+	if err != nil {
+		return Bot{}, err
+	}
+	now := time.Now()
 
 	tx, err := s.db.Begin()
 	if err != nil {

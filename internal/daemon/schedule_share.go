@@ -1,18 +1,14 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -29,17 +25,16 @@ import (
 const (
 	scheduleBundleSchema      = "posse.schedule.v1"
 	scheduleBundleVersion     = 1
-	maxScheduleBundleBytes    = 2 << 20   // 整包 JSON 上限 2 MiB（支持附带多个脚本文本与技能目录）
-	maxScheduleAssetFileBytes = 256 << 10 // 单个脚本或技能文件上限 256 KiB
-	maxScheduleBundleSkills   = 16
-	maxScheduleSkillFiles     = 32
-	maxScheduleBundleScripts  = 64
+	maxScheduleBundleBytes    = maxShareBundleBytes
+	maxScheduleAssetFileBytes = maxShareAssetFileBytes
+	maxScheduleBundleSkills   = maxShareBundleSkills
+	maxScheduleSkillFiles     = maxShareSkillFiles
+	maxScheduleBundleScripts  = maxShareBundleScripts
 	maxScheduleNameBytes      = 200
 	maxSchedulePromptBytes    = 64 << 10
 	maxSchedulePrecheckBytes  = 8 << 10
-	maxDetectedLocalPaths     = 10
 
-	schedPlaceholderWorkspace = "{{POSSE_WORKSPACE}}"
+	schedPlaceholderWorkspace = sharePlaceholderWorkspace
 )
 
 // ScheduleBundle 是面向跨用户/跨设备完整分享的定时任务自包含配置包：
@@ -97,18 +92,9 @@ type ScheduleBundleRole struct {
 	Soul              string   `json:"soul,omitempty"`
 }
 
-// ScheduleBundleSkill 保存随包附带的单个技能目录及其纯文本文件列表（必须包含 SKILL.md）。
-type ScheduleBundleSkill struct {
-	Name  string               `json:"name"`
-	Files []ScheduleBundleFile `json:"files"`
-}
-
-// ScheduleBundleFile 保存随包附带的单个脚本文本或技能内文件。
-type ScheduleBundleFile struct {
-	Path       string `json:"path"`
-	Content    string `json:"content"`
-	Executable bool   `json:"executable,omitempty"`
-}
+// ScheduleBundleSkill 与 ScheduleBundleFile 复用共享资产包类型，保持 JSON 协议完全向后兼容。
+type ScheduleBundleSkill = ShareBundleSkill
+type ScheduleBundleFile = ShareBundleFile
 
 // ScheduleBundleHints 提示导入方源任务的上下文信息与需适配项。
 type ScheduleBundleHints struct {
@@ -123,15 +109,7 @@ type scheduleExportPreviewParams struct {
 	ID string `json:"id"`
 }
 
-type scheduleAssetCandidate struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"` // skill | script
-	Label      string `json:"label"`
-	SourcePath string `json:"sourcePath"`
-	FileCount  int    `json:"fileCount"`
-	Bytes      int    `json:"bytes"`
-	Selected   bool   `json:"selected"`
-}
+type scheduleAssetCandidate = shareAssetCandidate
 
 type scheduleExportPreviewResult struct {
 	ScheduleName   string                   `json:"scheduleName"`
@@ -173,428 +151,6 @@ type scheduleImportResult struct {
 	Warnings         []string     `json:"warnings,omitempty"`
 }
 
-var (
-	localAbsPathRe   = regexp.MustCompile(`(?:/Users/[^\s"'` + "`" + `<>|;,)\]}]+|/home/[^\s"'` + "`" + `<>|;,)\]}]+|/root/[^\s"'` + "`" + `<>|;,)\]}]+|[A-Za-z]:[/\\]Users[/\\][^\s"'` + "`" + `<>|;,)\]}]+)`)
-	assetRefPathRe   = regexp.MustCompile(`(?:/[^\s"'` + "`" + `<>|;,)\]}]+|~/[^\s"'` + "`" + `<>|;,)\]}]+|\$HOME/[^\s"'` + "`" + `<>|;,)\]}]+|\.{1,2}/[^\s"'` + "`" + `<>|;,)\]}]+|[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|mts|rb|pl|lua|sql|md))`)
-	validSkillNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-)
-
-func isLocalPathLeftBoundary(b byte) bool {
-	switch b {
-	case ' ', '\t', '\r', '\n', '"', '\'', '`', '(', '=', ',', ':', ';', '[', '{':
-		return true
-	default:
-		return false
-	}
-}
-
-func isPathRightBoundary(b byte) bool {
-	switch b {
-	case ' ', '\t', '\r', '\n', '"', '\'', '`', ')', ']', '}', ',', ';', ':', '/', '\\', '|', '&', '>', '<':
-		return true
-	default:
-		return false
-	}
-}
-
-func detectLocalPaths(texts ...string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, txt := range texts {
-		for _, loc := range localAbsPathRe.FindAllStringIndex(txt, -1) {
-			// 排除紧跟在域名/字母/路径段后的 URL（如 https://example.com/home/dashboard）
-			if loc[0] > 0 && !isLocalPathLeftBoundary(txt[loc[0]-1]) {
-				continue
-			}
-			p := strings.TrimRight(txt[loc[0]:loc[1]], ".,:;")
-			if p == "" || seen[p] {
-				continue
-			}
-			seen[p] = true
-			out = append(out, p)
-			if len(out) >= maxDetectedLocalPaths {
-				return out
-			}
-		}
-	}
-	return out
-}
-
-func skillPlaceholder(name string) string { return "{{POSSE_SKILL:" + name + "}}" }
-func scriptPlaceholder(rel string) string { return "{{POSSE_SCRIPT:" + rel + "}}" }
-
-// replacePathBoundary 在字符串中按路径边界精确替换 oldPath -> replacement，
-// 避免把 /path/foo 错替换进 /path/foobar 或 URL 片段。
-func replacePathBoundary(text, oldPath, replacement string) string {
-	if text == "" || oldPath == "" || oldPath == replacement {
-		return text
-	}
-	var b strings.Builder
-	start := 0
-	for {
-		idx := strings.Index(text[start:], oldPath)
-		if idx < 0 {
-			b.WriteString(text[start:])
-			break
-		}
-		absIdx := start + idx
-		endIdx := absIdx + len(oldPath)
-		leftOK := absIdx == 0 || isLocalPathLeftBoundary(text[absIdx-1])
-		rightOK := endIdx == len(text) || isPathRightBoundary(text[endIdx])
-		if leftOK && rightOK {
-			b.WriteString(text[start:absIdx])
-			b.WriteString(replacement)
-			start = endIdx
-			continue
-		}
-		b.WriteString(text[start : absIdx+1])
-		start = absIdx + 1
-	}
-	return b.String()
-}
-
-type pathReplacement struct {
-	old string
-	new string
-}
-
-func applyPathReplacements(text string, reps []pathReplacement) string {
-	for _, r := range reps {
-		text = replacePathBoundary(text, r.old, r.new)
-	}
-	return text
-}
-
-func isSensitiveAssetFileName(name string) bool {
-	low := strings.ToLower(strings.TrimSpace(name))
-	if low == "" {
-		return true
-	}
-	if low == ".env" || strings.HasPrefix(low, ".env.") || strings.HasSuffix(low, ".env") {
-		return true
-	}
-	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".crt", ".cer"} {
-		if strings.HasSuffix(low, ext) {
-			return true
-		}
-	}
-	for _, kw := range []string{"id_rsa", "id_ed25519", "id_ecdsa", "credentials", "secret", ".netrc", ".npmrc", ".pypirc"} {
-		if strings.Contains(low, kw) {
-			return true
-		}
-	}
-	return false
-}
-
-func isIgnoredSkillEntry(name string) bool {
-	switch name {
-	case ".git", "node_modules", "__pycache__", ".venv", "venv", ".DS_Store", ".pytest_cache", ".mypy_cache":
-		return true
-	}
-	return false
-}
-
-var allowedScriptExts = map[string]bool{
-	".py": true, ".sh": true, ".bash": true, ".zsh": true,
-	".js": true, ".mjs": true, ".cjs": true, ".ts": true, ".mts": true,
-	".rb": true, ".pl": true, ".lua": true, ".sql": true, ".awk": true, ".jq": true,
-	".yaml": true, ".yml": true, ".toml": true, ".json": true, ".md": true, ".txt": true,
-}
-
-func isBundleableScriptFile(absPath string, data []byte, mode fs.FileMode) bool {
-	base := filepath.Base(absPath)
-	if isSensitiveAssetFileName(base) {
-		return false
-	}
-	ext := strings.ToLower(filepath.Ext(base))
-	if allowedScriptExts[ext] {
-		return true
-	}
-	// 无扩展名但带 shebang 且具可执行位的文本脚本也允许打包
-	if ext == "" && mode&0o111 != 0 && bytes.HasPrefix(data, []byte("#!")) {
-		return true
-	}
-	return false
-}
-
-func readSafeTextAssetFile(absPath string, maxBytes int) ([]byte, fs.FileMode, bool) {
-	fi, err := os.Lstat(absPath)
-	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		return nil, 0, false
-	}
-	if fi.Size() > int64(maxBytes) {
-		return nil, 0, false
-	}
-	data, err := os.ReadFile(absPath)
-	if err != nil || len(data) > maxBytes {
-		return nil, 0, false
-	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		return nil, 0, false
-	}
-	return data, fi.Mode(), true
-}
-
-func isValidSkillDirName(name string) bool {
-	if !validSkillNameRe.MatchString(name) {
-		return false
-	}
-	return name != "." && name != ".."
-}
-
-func cleanBundleRelPath(rel string) (string, bool) {
-	if rel == "" || strings.ContainsRune(rel, 0) || strings.ContainsRune(rel, '\\') {
-		return "", false
-	}
-	for _, r := range rel {
-		if r < 0x20 || r == 0x7f {
-			return "", false
-		}
-	}
-	if strings.HasPrefix(rel, "/") || strings.Contains(rel, ":") {
-		return "", false
-	}
-	cleaned := path.Clean(rel)
-	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
-		return "", false
-	}
-	for _, seg := range strings.Split(cleaned, "/") {
-		if seg == "" || seg == "." || seg == ".." || isIgnoredSkillEntry(seg) {
-			return "", false
-		}
-	}
-	if isSensitiveAssetFileName(path.Base(cleaned)) {
-		return "", false
-	}
-	return cleaned, true
-}
-
-type discoveredSkill struct {
-	name       string
-	dir        string
-	rawAliases []string // 原文中出现过的不同写法（如 ~/... 或未 Clean 路径）
-	files      []ScheduleBundleFile
-	totalBytes int
-}
-
-type discoveredScript struct {
-	absPath    string
-	relPath    string
-	rawAliases []string
-	content    string
-	executable bool
-	size       int
-}
-
-type discoveredAssets struct {
-	skills         []discoveredSkill
-	scripts        []discoveredScript
-	unbundledPaths []string
-}
-
-func extractRawAssetRefs(texts ...string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, txt := range texts {
-		for _, loc := range assetRefPathRe.FindAllStringIndex(txt, -1) {
-			if loc[0] > 0 && !isLocalPathLeftBoundary(txt[loc[0]-1]) {
-				continue
-			}
-			raw := strings.TrimRight(txt[loc[0]:loc[1]], ".,:;")
-			if raw == "" || seen[raw] {
-				continue
-			}
-			// 跳过明显非文件系统路径的短片段（如 /api/v1 或 /dev/null）
-			if strings.HasPrefix(raw, "/dev/") || strings.HasPrefix(raw, "/proc/") || strings.HasPrefix(raw, "/sys/") {
-				continue
-			}
-			seen[raw] = true
-			out = append(out, raw)
-		}
-	}
-	return out
-}
-
-func resolveAssetRefPath(raw, baseDir, userHome string) (string, bool) {
-	p := raw
-	switch {
-	case strings.HasPrefix(p, "~/"):
-		if userHome == "" {
-			return "", false
-		}
-		p = filepath.Join(userHome, p[2:])
-	case strings.HasPrefix(p, "$HOME/"):
-		if userHome == "" {
-			return "", false
-		}
-		p = filepath.Join(userHome, p[len("$HOME/"):])
-	case filepath.IsAbs(p):
-		p = filepath.Clean(p)
-	default:
-		if baseDir == "" {
-			return "", false
-		}
-		p = filepath.Clean(filepath.Join(baseDir, p))
-	}
-	return p, true
-}
-
-// findSkillRootForPath 若 absPath 指向某个技能的 SKILL.md 或技能目录内部文件，返回技能根目录和技能名。
-func findSkillRootForPath(absPath string) (skillDir, skillName string, ok bool) {
-	fi, err := os.Lstat(absPath)
-	if err != nil || fi.Mode()&os.ModeSymlink != 0 {
-		return "", "", false
-	}
-	dir := absPath
-	if !fi.IsDir() {
-		if filepath.Base(absPath) == "SKILL.md" {
-			skillDir = filepath.Dir(absPath)
-			skillName = filepath.Base(skillDir)
-			if isValidSkillDirName(skillName) {
-				return skillDir, skillName, true
-			}
-			return "", "", false
-		}
-		dir = filepath.Dir(absPath)
-	}
-	// 向上最多查找 3 层，确认是否位于存在 SKILL.md 的技能目录内
-	cur := dir
-	for depth := 0; depth < 4 && cur != "" && cur != filepath.Dir(cur); depth++ {
-		if sfi, serr := os.Lstat(filepath.Join(cur, "SKILL.md")); serr == nil && sfi.Mode().IsRegular() && sfi.Mode()&os.ModeSymlink == 0 {
-			name := filepath.Base(cur)
-			if isValidSkillDirName(name) {
-				return cur, name, true
-			}
-			return "", "", false
-		}
-		cur = filepath.Dir(cur)
-	}
-	return "", "", false
-}
-
-func collectSkillDir(skillDir, skillName string) (discoveredSkill, bool) {
-	var files []ScheduleBundleFile
-	totalBytes := 0
-	hasSkillMD := false
-
-	err := filepath.WalkDir(skillDir, func(p string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if p == skillDir {
-			return nil
-		}
-		name := entry.Name()
-		if isIgnoredSkillEntry(name) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		// 拒绝符号链接
-		if entry.Type()&os.ModeSymlink != 0 {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if isSensitiveAssetFileName(name) {
-			return nil
-		}
-		rel, err := filepath.Rel(skillDir, p)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		cleaned, ok := cleanBundleRelPath(rel)
-		if !ok {
-			return nil
-		}
-		data, mode, ok := readSafeTextAssetFile(p, maxScheduleAssetFileBytes)
-		if !ok {
-			return nil
-		}
-		if len(files) >= maxScheduleSkillFiles {
-			return fs.SkipAll
-		}
-		if cleaned == "SKILL.md" {
-			hasSkillMD = true
-		}
-		files = append(files, ScheduleBundleFile{
-			Path:       cleaned,
-			Content:    string(data),
-			Executable: mode&0o111 != 0,
-		})
-		totalBytes += len(data)
-		return nil
-	})
-	if err != nil || !hasSkillMD || len(files) == 0 {
-		return discoveredSkill{}, false
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	return discoveredSkill{
-		name:       skillName,
-		dir:        skillDir,
-		files:      files,
-		totalBytes: totalBytes,
-	}, true
-}
-
-func assignScriptBundlePaths(scripts []discoveredScript) {
-	if len(scripts) == 0 {
-		return
-	}
-	if len(scripts) == 1 {
-		scripts[0].relPath = filepath.Base(scripts[0].absPath)
-		return
-	}
-	// 计算所有脚本目录的公共祖先前缀，保留最短且无冲突的相对路径
-	dirs := make([][]string, len(scripts))
-	for i, s := range scripts {
-		d := filepath.ToSlash(filepath.Dir(s.absPath))
-		dirs[i] = strings.Split(strings.Trim(d, "/"), "/")
-	}
-	commonLen := len(dirs[0])
-	for _, segs := range dirs[1:] {
-		if len(segs) < commonLen {
-			commonLen = len(segs)
-		}
-		for k := 0; k < commonLen; k++ {
-			if segs[k] != dirs[0][k] {
-				commonLen = k
-				break
-			}
-		}
-	}
-	used := map[string]int{}
-	for i := range scripts {
-		base := filepath.Base(scripts[i].absPath)
-		tail := dirs[i][commonLen:]
-		var rel string
-		if len(tail) == 0 {
-			rel = base
-		} else {
-			rel = path.Join(append(slices.Clone(tail), base)...)
-		}
-		cleaned, ok := cleanBundleRelPath(rel)
-		if !ok {
-			cleaned = base
-		}
-		if used[cleaned] > 0 {
-			used[cleaned]++
-			ext := path.Ext(cleaned)
-			stem := strings.TrimSuffix(cleaned, ext)
-			cleaned = fmt.Sprintf("%s-%d%s", stem, used[cleaned], ext)
-		} else {
-			used[cleaned] = 1
-		}
-		scripts[i].relPath = cleaned
-	}
-}
-
 func (d *Daemon) scheduleBaseDir(sc store.Schedule) string {
 	if sc.WorkspaceID != "" {
 		if w, err := d.store.Workspace(sc.WorkspaceID); err == nil && w.Path != "" {
@@ -610,157 +166,7 @@ func (d *Daemon) scheduleBaseDir(sc store.Schedule) string {
 }
 
 func (d *Daemon) discoverScheduleAssets(sc store.Schedule, soulText string) discoveredAssets {
-	baseDir := d.scheduleBaseDir(sc)
-	userHome, _ := os.UserHomeDir()
-
-	skillByDir := map[string]*discoveredSkill{}
-	skillByName := map[string]string{} // name -> dir（防止同名技能冲突）
-	scriptByAbs := map[string]*discoveredScript{}
-	unbundledSeen := map[string]bool{}
-	var unbundled []string
-
-	addUnbundled := func(p string) {
-		if p != "" && !unbundledSeen[p] {
-			unbundledSeen[p] = true
-			unbundled = append(unbundled, p)
-		}
-	}
-
-	scanRefs := func(refs []string, recordUnbundled bool) {
-		for _, raw := range refs {
-			abs, ok := resolveAssetRefPath(raw, baseDir, userHome)
-			if !ok {
-				continue
-			}
-			if skillDir, skillName, isSkill := findSkillRootForPath(abs); isSkill {
-				if existing, ok := skillByDir[skillDir]; ok {
-					// 记录原文里对应的技能目录别名
-					if alias := deriveDirAlias(raw, abs, skillDir); alias != "" && !slices.Contains(existing.rawAliases, alias) {
-						existing.rawAliases = append(existing.rawAliases, alias)
-					}
-					continue
-				}
-				if _, taken := skillByName[skillName]; taken {
-					if recordUnbundled {
-						addUnbundled(raw)
-					}
-					continue
-				}
-				if len(skillByDir) >= maxScheduleBundleSkills {
-					if recordUnbundled {
-						addUnbundled(raw)
-					}
-					continue
-				}
-				if sk, ok := collectSkillDir(skillDir, skillName); ok {
-					if alias := deriveDirAlias(raw, abs, skillDir); alias != "" && alias != skillDir {
-						sk.rawAliases = append(sk.rawAliases, alias)
-					}
-					skillByDir[skillDir] = &sk
-					skillByName[skillName] = skillDir
-					continue
-				}
-			}
-
-			// 若已落在某个已收集技能目录下则不重复当作独立脚本
-			if isInsideAnyDir(abs, skillByDir) {
-				continue
-			}
-
-			if existing, ok := scriptByAbs[abs]; ok {
-				if raw != abs && !slices.Contains(existing.rawAliases, raw) {
-					existing.rawAliases = append(existing.rawAliases, raw)
-				}
-				continue
-			}
-			data, mode, ok := readSafeTextAssetFile(abs, maxScheduleAssetFileBytes)
-			if !ok || !isBundleableScriptFile(abs, data, mode) {
-				if recordUnbundled && localAbsPathRe.MatchString(raw) {
-					addUnbundled(raw)
-				}
-				continue
-			}
-			if len(scriptByAbs) >= maxScheduleBundleScripts {
-				if recordUnbundled {
-					addUnbundled(raw)
-				}
-				continue
-			}
-			scFile := &discoveredScript{
-				absPath:    abs,
-				content:    string(data),
-				executable: mode&0o111 != 0,
-				size:       len(data),
-			}
-			if raw != abs {
-				scFile.rawAliases = append(scFile.rawAliases, raw)
-			}
-			scriptByAbs[abs] = scFile
-		}
-	}
-
-	// 第一轮：扫描任务 precheckCmd、prompt 与绑定角色 SOUL.md
-	scanRefs(extractRawAssetRefs(sc.PrecheckCmd, sc.Prompt, soulText), true)
-
-	// 第二轮：扫描已发现技能的 SKILL.md 内部进一步引用的外部脚本（覆盖技能驱动自动化脚本的常见模式）
-	var skillDocs []string
-	for _, sk := range skillByDir {
-		for _, f := range sk.files {
-			if f.Path == "SKILL.md" {
-				skillDocs = append(skillDocs, f.Content)
-			}
-		}
-	}
-	if len(skillDocs) > 0 {
-		scanRefs(extractRawAssetRefs(skillDocs...), false)
-	}
-
-	// 再次过滤：如果第二轮有新技能覆盖了第一轮收集到的单个脚本，避免重复打包
-	var skills []discoveredSkill
-	for _, sk := range skillByDir {
-		skills = append(skills, *sk)
-	}
-	sort.Slice(skills, func(i, j int) bool { return skills[i].name < skills[j].name })
-
-	var scripts []discoveredScript
-	for abs, sf := range scriptByAbs {
-		if isInsideAnyDir(abs, skillByDir) {
-			continue
-		}
-		scripts = append(scripts, *sf)
-	}
-	sort.Slice(scripts, func(i, j int) bool { return scripts[i].absPath < scripts[j].absPath })
-	assignScriptBundlePaths(scripts)
-
-	return discoveredAssets{
-		skills:         skills,
-		scripts:        scripts,
-		unbundledPaths: unbundled,
-	}
-}
-
-func deriveDirAlias(raw, resolvedAbs, targetDir string) string {
-	rel, err := filepath.Rel(targetDir, resolvedAbs)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return ""
-	}
-	if rel == "." {
-		return raw
-	}
-	suffix := "/" + filepath.ToSlash(rel)
-	if strings.HasSuffix(raw, suffix) {
-		return strings.TrimSuffix(raw, suffix)
-	}
-	return ""
-}
-
-func isInsideAnyDir(absPath string, skillByDir map[string]*discoveredSkill) bool {
-	for dir := range skillByDir {
-		if absPath == dir || strings.HasPrefix(absPath, dir+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
+	return discoverTextAssets(d.scheduleBaseDir(sc), sc.PrecheckCmd, sc.Prompt, soulText)
 }
 
 // unmarshalScheduleBundle 解析分享包，兼容直接传入 JSON 对象、序列化后的 JSON 字符串，以及 CLI --json 包装的 {"ok":true,"result":{...}}。
@@ -816,7 +222,9 @@ func (d *Daemon) scheduleExportPreview(_ context.Context, raw json.RawMessage) (
 		if r, rerr := d.store.Bot(sc.BotID); rerr == nil {
 			res.HasRole = true
 			res.RoleName = r.Name
-			soulText = strings.TrimSpace(d.roleSoulText(r.ID))
+			if fullSoul, _, serr := d.readRoleSoulStrict(r.ID); serr == nil {
+				soulText = fullSoul
+			}
 		}
 	}
 	if sc.UseMemory && sc.Agent != store.ScheduleAgentShell {
@@ -897,7 +305,9 @@ func (d *Daemon) scheduleExport(_ context.Context, raw json.RawMessage) (any, er
 	var hadTrustedScripts bool
 	if sc.BotID != "" {
 		if r, rerr := d.store.Bot(sc.BotID); rerr == nil {
-			soulText = strings.TrimSpace(d.roleSoulText(r.ID))
+			if fullSoul, _, serr := d.readRoleSoulStrict(r.ID); serr == nil {
+				soulText = fullSoul
+			}
 			hadTrustedScripts = len(r.TrustedScripts) > 0
 			bundle.Role = &ScheduleBundleRole{
 				Name:              r.Name,
@@ -961,9 +371,7 @@ func (d *Daemon) scheduleExport(_ context.Context, raw json.RawMessage) (any, er
 			})
 		}
 	}
-	if baseDir := d.scheduleBaseDir(sc); baseDir != "" && filepath.Clean(baseDir) != string(filepath.Separator) {
-		reps = append(reps, pathReplacement{old: baseDir, new: schedPlaceholderWorkspace})
-	}
+	reps = append(reps, workspacePathReplacements(d.scheduleBaseDir(sc))...)
 	// 长路径优先替换，避免工作区前缀误拆技能/脚本路径
 	sort.Slice(reps, func(i, j int) bool { return len(reps[i].old) > len(reps[j].old) })
 
@@ -1011,14 +419,6 @@ func (d *Daemon) scheduleExport(_ context.Context, raw json.RawMessage) (any, er
 		bundle.Hints = hints
 	}
 	return bundle, nil
-}
-
-func (sk ScheduleBundleSkill) filesForScan() []string {
-	out := make([]string, 0, len(sk.Files))
-	for _, f := range sk.Files {
-		out = append(out, f.Content)
-	}
-	return out
 }
 
 type preparedImportRole struct {
@@ -1124,111 +524,6 @@ func prepareImportRole(br ScheduleBundleRole) (preparedImportRole, []string, err
 		},
 		soul: soul,
 	}, warnings, nil
-}
-
-// validateImportAssets 在写库与落盘前严格校验随包技能与脚本的文件名、相对路径、数量、体积与 UTF-8 合法性。
-func validateImportAssets(skills []ScheduleBundleSkill, scripts []ScheduleBundleFile) ([]ScheduleBundleSkill, []ScheduleBundleFile, error) {
-	if len(skills) > maxScheduleBundleSkills {
-		return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "too many bundled skills")
-	}
-	if len(scripts) > maxScheduleBundleScripts {
-		return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "too many bundled scripts")
-	}
-
-	cleanSkills := make([]ScheduleBundleSkill, 0, len(skills))
-	seenSkill := map[string]bool{}
-	for _, sk := range skills {
-		name := strings.TrimSpace(sk.Name)
-		if !isValidSkillDirName(name) || seenSkill[name] {
-			return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid bundled skill name %q", sk.Name)
-		}
-		seenSkill[name] = true
-		if len(sk.Files) == 0 || len(sk.Files) > maxScheduleSkillFiles {
-			return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid bundled skill files for %q", name)
-		}
-		seenFile := map[string]bool{}
-		hasSkillMD := false
-		files := make([]ScheduleBundleFile, 0, len(sk.Files))
-		for _, f := range sk.Files {
-			rel, ok := cleanBundleRelPath(f.Path)
-			if !ok || seenFile[rel] {
-				return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid bundled asset path %q", f.Path)
-			}
-			if len(f.Content) > maxScheduleAssetFileBytes || strings.ContainsRune(f.Content, 0) || !utf8.ValidString(f.Content) {
-				return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid bundled asset content for %q", rel)
-			}
-			seenFile[rel] = true
-			if rel == "SKILL.md" {
-				hasSkillMD = true
-			}
-			files = append(files, ScheduleBundleFile{Path: rel, Content: f.Content, Executable: f.Executable})
-		}
-		if !hasSkillMD {
-			return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "bundled skill %q missing SKILL.md", name)
-		}
-		cleanSkills = append(cleanSkills, ScheduleBundleSkill{Name: name, Files: files})
-	}
-
-	cleanScripts := make([]ScheduleBundleFile, 0, len(scripts))
-	seenScript := map[string]bool{}
-	for _, f := range scripts {
-		rel, ok := cleanBundleRelPath(f.Path)
-		if !ok || seenScript[rel] {
-			return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid bundled asset path %q", f.Path)
-		}
-		if len(f.Content) > maxScheduleAssetFileBytes || strings.ContainsRune(f.Content, 0) || !utf8.ValidString(f.Content) {
-			return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid bundled asset content for %q", rel)
-		}
-		seenScript[rel] = true
-		cleanScripts = append(cleanScripts, ScheduleBundleFile{Path: rel, Content: f.Content, Executable: f.Executable})
-	}
-	return cleanSkills, cleanScripts, nil
-}
-
-// findExistingLocalSkill 按工作区与常见用户技能目录查找本机已安装的同名技能（存在普通 SKILL.md）。
-func findExistingLocalSkill(skillName, wsPath, projPath string) string {
-	userHome, _ := os.UserHomeDir()
-	var dirs []string
-	if wsPath != "" {
-		dirs = append(dirs, filepath.Join(wsPath, ".agents", "skills", skillName))
-	}
-	if projPath != "" && projPath != wsPath {
-		dirs = append(dirs, filepath.Join(projPath, ".agents", "skills", skillName))
-	}
-	if userHome != "" {
-		dirs = append(dirs,
-			filepath.Join(userHome, ".agents", "skills", skillName),
-			filepath.Join(userHome, ".claude", "skills", skillName),
-			filepath.Join(userHome, ".gemini", "config", "skills", skillName),
-		)
-	}
-	for _, dir := range dirs {
-		if fi, err := os.Lstat(filepath.Join(dir, "SKILL.md")); err == nil && fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
-			return dir
-		}
-	}
-	return ""
-}
-
-func writeAssetFileSafe(rootDir, relPath, content string, executable bool) (string, error) {
-	full := filepath.Join(rootDir, filepath.FromSlash(relPath))
-	if !strings.HasPrefix(full, rootDir+string(filepath.Separator)) {
-		return "", rpc.Errorf(rpc.CodeBadRequest, "invalid bundled asset path %q", relPath)
-	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-		return "", err
-	}
-	if fi, err := os.Lstat(full); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return "", rpc.Errorf(rpc.CodeConflict, "refusing to overwrite symlink asset")
-	}
-	mode := fs.FileMode(0o600)
-	if executable {
-		mode = 0o700
-	}
-	if err := os.WriteFile(full, []byte(content), mode); err != nil {
-		return "", err
-	}
-	return full, nil
 }
 
 // scheduleImport 导入他人分享的自包含定时任务配置包：
@@ -1670,13 +965,9 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 
 func (d *Daemon) createPreparedImportRole(pr preparedImportRole) (store.Bot, error) {
 	baseName := pr.bot.Name
-	candidateName := baseName
 	for attempt := 0; attempt < 20; attempt++ {
-		if attempt > 0 {
-			candidateName = fmt.Sprintf("%s (%d)", baseName, attempt+1)
-		}
 		b := pr.bot
-		b.Name = candidateName
+		b.Name = renameBotWithSuffix(baseName, attempt)
 		saved, err := d.store.SaveBot(b)
 		if errors.Is(err, store.ErrBotNameTaken) {
 			continue

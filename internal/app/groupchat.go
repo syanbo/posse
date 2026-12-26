@@ -522,6 +522,9 @@ func (a *app) buildBotContextMenu(pm *popMenu, m locales.Messages, r store.Bot) 
 	if pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
 		a.openRolesWindowToRole(r.ID)
 	}
+	if pm.Item(m.BotsShareMenu()).Icon(iconExport).Chosen() {
+		a.openRolesWindowExportBot(r.ID)
+	}
 }
 
 // discUnreadCount 以与侧栏「草稿 / 项目」行尾数量一致的纯等宽次要文字样式渲染未读数。

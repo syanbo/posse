@@ -888,7 +888,7 @@ func isSensitiveWriteTarget(raw, workspace string, roots agent.ScratchRoots) boo
 		strings.HasSuffix(lower, "/.git/config") || lower == ".git/config" || strings.HasPrefix(lower, ".git/hooks/") {
 		return true
 	}
-	// 拦截用户主目录下任意点文件/点目录写入（如 ~/.zshrc、~/.bashrc、~/.gitconfig 等，显式讨论笔记目录与 Posse 托管 worktrees 除外）
+	// 拦截用户主目录下任意点文件/点目录写入（如 ~/.zshrc、~/.bashrc、~/.gitconfig、~/.posse/{bots,schedules}/ 等，显式讨论笔记目录与 Posse 托管 worktrees 除外）
 	if home != "" {
 		homeSlash := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(home)), "/")
 		if strings.HasPrefix(lower, strings.ToLower(homeSlash)+"/") {
@@ -896,6 +896,15 @@ func isSensitiveWriteTarget(raw, workspace string, roots agent.ScratchRoots) boo
 			if strings.HasPrefix(rel, ".") && !agent.IsSafeDiscussionWritePath(p, roots) && !agent.IsPosseWorktreePath(p) {
 				return true
 			}
+		}
+	}
+	// 同步拦截自定义 POSSE_HOME（非 $HOME/.posse）下的 bots/schedules 随包资产与档案目录写入
+	if posseHome := strings.TrimSpace(os.Getenv("POSSE_HOME")); posseHome != "" {
+		phSlash := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(posseHome)), "/")
+		phLower := strings.ToLower(phSlash)
+		if strings.HasPrefix(lower, phLower+"/bots/") || lower == phLower+"/bots" ||
+			strings.HasPrefix(lower, phLower+"/schedules/") || lower == phLower+"/schedules" {
+			return true
 		}
 	}
 	return false

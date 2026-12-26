@@ -616,6 +616,9 @@ func (a *app) rolesEmptyState(m locales.Messages) {
 				owner.importRolePresets(m)
 				owner.markDirty()
 			})
+			pressable(textButton(m.BotsImportEllipsis())).Disabled(owner.roles.form.busy).OnClick(func() {
+				owner.openBotImportDialog()
+			})
 			pressable(textButton(m.BotsNew())).Disabled(owner.roles.form.busy).OnClick(func() {
 				owner.startNewRoleDraftInWindow()
 				owner.markRolesDirty()

@@ -53442,3 +53442,833 @@ func SkillsPosseRenameDisableBody() string {
 func (msgs Messages) SkillsPosseRenameDisableBody() string {
 	return Catalog.Format(msgs.locale, "skillsPosseRenameDisableBody", nil)
 }
+
+// BotsShareBtn says "Share"
+// in the language the app shows.
+//
+// Button label in the bot detail header to open the bot export/share
+// dialog.
+func BotsShareBtn() string {
+	return Catalog.Say("botsShareBtn", nil)
+}
+
+// BotsShareBtn says "Share"
+// in the language of msgs.
+//
+// Button label in the bot detail header to open the bot export/share
+// dialog.
+func (msgs Messages) BotsShareBtn() string {
+	return Catalog.Format(msgs.locale, "botsShareBtn", nil)
+}
+
+// BotsShareMenu says "Share Bot…"
+// in the language the app shows.
+//
+// Context menu item on a bot row in the sidebar to share/export the bot.
+func BotsShareMenu() string {
+	return Catalog.Say("botsShareMenu", nil)
+}
+
+// BotsShareMenu says "Share Bot…"
+// in the language of msgs.
+//
+// Context menu item on a bot row in the sidebar to share/export the bot.
+func (msgs Messages) BotsShareMenu() string {
+	return Catalog.Format(msgs.locale, "botsShareMenu", nil)
+}
+
+// BotsShareUnsavedTip says "Save unsaved changes before sharing"
+// in the language the app shows.
+//
+// Tooltip on the disabled Share button when the bot form has unsaved edits.
+func BotsShareUnsavedTip() string {
+	return Catalog.Say("botsShareUnsavedTip", nil)
+}
+
+// BotsShareUnsavedTip says "Save unsaved changes before sharing"
+// in the language of msgs.
+//
+// Tooltip on the disabled Share button when the bot form has unsaved edits.
+func (msgs Messages) BotsShareUnsavedTip() string {
+	return Catalog.Format(msgs.locale, "botsShareUnsavedTip", nil)
+}
+
+// BotsImportEllipsis says "Import…"
+// in the language the app shows.
+//
+// Button label in the Bots window to open the bot import dialog.
+func BotsImportEllipsis() string {
+	return Catalog.Say("botsImportEllipsis", nil)
+}
+
+// BotsImportEllipsis says "Import…"
+// in the language of msgs.
+//
+// Button label in the Bots window to open the bot import dialog.
+func (msgs Messages) BotsImportEllipsis() string {
+	return Catalog.Format(msgs.locale, "botsImportEllipsis", nil)
+}
+
+// BotsExportTitle says "Share Bot"
+// in the language the app shows.
+//
+// Title of the bot export/share dialog.
+func BotsExportTitle() string {
+	return Catalog.Say("botsExportTitle", nil)
+}
+
+// BotsExportTitle says "Share Bot"
+// in the language of msgs.
+//
+// Title of the bot export/share dialog.
+func (msgs Messages) BotsExportTitle() string {
+	return Catalog.Format(msgs.locale, "botsExportTitle", nil)
+}
+
+// BotsExportFormatLabel says "Export format"
+// in the language the app shows.
+//
+// Label of the export format switcher in the bot export dialog.
+func BotsExportFormatLabel() string {
+	return Catalog.Say("botsExportFormatLabel", nil)
+}
+
+// BotsExportFormatLabel says "Export format"
+// in the language of msgs.
+//
+// Label of the export format switcher in the bot export dialog.
+func (msgs Messages) BotsExportFormatLabel() string {
+	return Catalog.Format(msgs.locale, "botsExportFormatLabel", nil)
+}
+
+// BotsExportFormatJSON says "Bundle (.posse-bot.json)"
+// in the language the app shows.
+//
+// Option label for exporting a self-contained JSON bot bundle.
+func BotsExportFormatJSON() string {
+	return Catalog.Say("botsExportFormatJSON", nil)
+}
+
+// BotsExportFormatJSON says "Bundle (.posse-bot.json)"
+// in the language of msgs.
+//
+// Option label for exporting a self-contained JSON bot bundle.
+func (msgs Messages) BotsExportFormatJSON() string {
+	return Catalog.Format(msgs.locale, "botsExportFormatJSON", nil)
+}
+
+// BotsExportFormatMD says "Markdown (.md)"
+// in the language the app shows.
+//
+// Option label for exporting a repository-compatible Markdown bot
+// definition.
+func BotsExportFormatMD() string {
+	return Catalog.Say("botsExportFormatMD", nil)
+}
+
+// BotsExportFormatMD says "Markdown (.md)"
+// in the language of msgs.
+//
+// Option label for exporting a repository-compatible Markdown bot
+// definition.
+func (msgs Messages) BotsExportFormatMD() string {
+	return Catalog.Format(msgs.locale, "botsExportFormatMD", nil)
+}
+
+// BotsExportScanning says "Scanning referenced skills and scripts…"
+// in the language the app shows.
+//
+// Loading text while scanning a bot for referenced local skills and
+// scripts.
+func BotsExportScanning() string {
+	return Catalog.Say("botsExportScanning", nil)
+}
+
+// BotsExportScanning says "Scanning referenced skills and scripts…"
+// in the language of msgs.
+//
+// Loading text while scanning a bot for referenced local skills and
+// scripts.
+func (msgs Messages) BotsExportScanning() string {
+	return Catalog.Format(msgs.locale, "botsExportScanning", nil)
+}
+
+// BotsExportSkillsSection says "Referenced skills (bundled when checked)"
+// in the language the app shows.
+//
+// Section title listing local skills discovered from a bot's SOUL.md.
+func BotsExportSkillsSection() string {
+	return Catalog.Say("botsExportSkillsSection", nil)
+}
+
+// BotsExportSkillsSection says "Referenced skills (bundled when checked)"
+// in the language of msgs.
+//
+// Section title listing local skills discovered from a bot's SOUL.md.
+func (msgs Messages) BotsExportSkillsSection() string {
+	return Catalog.Format(msgs.locale, "botsExportSkillsSection", nil)
+}
+
+// BotsExportScriptsSection says "Referenced scripts (bundled when checked)"
+// in the language the app shows.
+//
+// Section title listing local script files discovered from a bot's SOUL.md.
+func BotsExportScriptsSection() string {
+	return Catalog.Say("botsExportScriptsSection", nil)
+}
+
+// BotsExportScriptsSection says "Referenced scripts (bundled when checked)"
+// in the language of msgs.
+//
+// Section title listing local script files discovered from a bot's SOUL.md.
+func (msgs Messages) BotsExportScriptsSection() string {
+	return Catalog.Format(msgs.locale, "botsExportScriptsSection", nil)
+}
+
+// BotsExportIncludeMemory says "Include long-term memory (MEMORY.md)"
+// in the language the app shows.
+//
+// Checkbox label in the bot export dialog to include MEMORY.md.
+func BotsExportIncludeMemory() string {
+	return Catalog.Say("botsExportIncludeMemory", nil)
+}
+
+// BotsExportIncludeMemory says "Include long-term memory (MEMORY.md)"
+// in the language of msgs.
+//
+// Checkbox label in the bot export dialog to include MEMORY.md.
+func (msgs Messages) BotsExportIncludeMemory() string {
+	return Catalog.Format(msgs.locale, "botsExportIncludeMemory", nil)
+}
+
+// BotsExportAllowlistsTitle says "Allowlists included in export"
+// in the language the app shows.
+//
+// Section title in the bot export dialog showing read-only hosts and MCP
+// servers that will be exported.
+func BotsExportAllowlistsTitle() string {
+	return Catalog.Say("botsExportAllowlistsTitle", nil)
+}
+
+// BotsExportAllowlistsTitle says "Allowlists included in export"
+// in the language of msgs.
+//
+// Section title in the bot export dialog showing read-only hosts and MCP
+// servers that will be exported.
+func (msgs Messages) BotsExportAllowlistsTitle() string {
+	return Catalog.Format(msgs.locale, "botsExportAllowlistsTitle", nil)
+}
+
+// BotsExportCustomAvatarNote says "Custom uploaded avatars are not exported; recipients will see the default avatar."
+// in the language the app shows.
+//
+// Note shown in the bot export dialog when the bot has a custom uploaded
+// PNG avatar.
+func BotsExportCustomAvatarNote() string {
+	return Catalog.Say("botsExportCustomAvatarNote", nil)
+}
+
+// BotsExportCustomAvatarNote says "Custom uploaded avatars are not exported; recipients will see the default avatar."
+// in the language of msgs.
+//
+// Note shown in the bot export dialog when the bot has a custom uploaded
+// PNG avatar.
+func (msgs Messages) BotsExportCustomAvatarNote() string {
+	return Catalog.Format(msgs.locale, "botsExportCustomAvatarNote", nil)
+}
+
+// BotsExportMarkdownNote says "Markdown exports basic settings and SOUL.md for repository sharing (.posse/bots/), without MEMORY.md or bundled assets."
+// in the language the app shows.
+//
+// Note shown when Markdown export format is selected in the bot export
+// dialog.
+func BotsExportMarkdownNote() string {
+	return Catalog.Say("botsExportMarkdownNote", nil)
+}
+
+// BotsExportMarkdownNote says "Markdown exports basic settings and SOUL.md for repository sharing (.posse/bots/), without MEMORY.md or bundled assets."
+// in the language of msgs.
+//
+// Note shown when Markdown export format is selected in the bot export
+// dialog.
+func (msgs Messages) BotsExportMarkdownNote() string {
+	return Catalog.Format(msgs.locale, "botsExportMarkdownNote", nil)
+}
+
+// BotsExportSafetyNote says "Local IDs, default workspace bindings, custom avatars, trusted scripts, and Feishu bindings are stripped automaticall…"
+// in the language the app shows.
+//
+// Footer safety explanation in the bot export dialog.
+func BotsExportSafetyNote() string {
+	return Catalog.Say("botsExportSafetyNote", nil)
+}
+
+// BotsExportSafetyNote says "Local IDs, default workspace bindings, custom avatars, trusted scripts, and Feishu bindings are stripped automaticall…"
+// in the language of msgs.
+//
+// Footer safety explanation in the bot export dialog.
+func (msgs Messages) BotsExportSafetyNote() string {
+	return Catalog.Format(msgs.locale, "botsExportSafetyNote", nil)
+}
+
+// BotsCopyBundle says "Copy Config"
+// in the language the app shows.
+//
+// Button label to copy the exported bot bundle or Markdown to the
+// clipboard.
+func BotsCopyBundle() string {
+	return Catalog.Say("botsCopyBundle", nil)
+}
+
+// BotsCopyBundle says "Copy Config"
+// in the language of msgs.
+//
+// Button label to copy the exported bot bundle or Markdown to the
+// clipboard.
+func (msgs Messages) BotsCopyBundle() string {
+	return Catalog.Format(msgs.locale, "botsCopyBundle", nil)
+}
+
+// BotsExportFile says "Export File…"
+// in the language the app shows.
+//
+// Button label to save the exported bot bundle or Markdown to a file.
+func BotsExportFile() string {
+	return Catalog.Say("botsExportFile", nil)
+}
+
+// BotsExportFile says "Export File…"
+// in the language of msgs.
+//
+// Button label to save the exported bot bundle or Markdown to a file.
+func (msgs Messages) BotsExportFile() string {
+	return Catalog.Format(msgs.locale, "botsExportFile", nil)
+}
+
+// BotsCopiedNotice says "Bot config copied"
+// in the language the app shows.
+//
+// Notice shown after copying a bot bundle or Markdown to the clipboard.
+func BotsCopiedNotice() string {
+	return Catalog.Say("botsCopiedNotice", nil)
+}
+
+// BotsCopiedNotice says "Bot config copied"
+// in the language of msgs.
+//
+// Notice shown after copying a bot bundle or Markdown to the clipboard.
+func (msgs Messages) BotsCopiedNotice() string {
+	return Catalog.Format(msgs.locale, "botsCopiedNotice", nil)
+}
+
+// BotsExportedNotice says "Exported to {file}"
+// in the language the app shows.
+//
+// Notice shown after saving an exported bot file.
+func BotsExportedNotice(file string) string {
+	return Catalog.Say("botsExportedNotice", map[string]any{"file": file})
+}
+
+// BotsExportedNotice says "Exported to {file}"
+// in the language of msgs.
+//
+// Notice shown after saving an exported bot file.
+func (msgs Messages) BotsExportedNotice(file string) string {
+	return Catalog.Format(msgs.locale, "botsExportedNotice", map[string]any{"file": file})
+}
+
+// BotsImportTitle says "Import Bot"
+// in the language the app shows.
+//
+// Title of the bot import dialog.
+func BotsImportTitle() string {
+	return Catalog.Say("botsImportTitle", nil)
+}
+
+// BotsImportTitle says "Import Bot"
+// in the language of msgs.
+//
+// Title of the bot import dialog.
+func (msgs Messages) BotsImportTitle() string {
+	return Catalog.Format(msgs.locale, "botsImportTitle", nil)
+}
+
+// BotsImportChooseFile says "Choose File…"
+// in the language the app shows.
+//
+// Button label to pick a .json or .md bot file to import.
+func BotsImportChooseFile() string {
+	return Catalog.Say("botsImportChooseFile", nil)
+}
+
+// BotsImportChooseFile says "Choose File…"
+// in the language of msgs.
+//
+// Button label to pick a .json or .md bot file to import.
+func (msgs Messages) BotsImportChooseFile() string {
+	return Catalog.Format(msgs.locale, "botsImportChooseFile", nil)
+}
+
+// BotsImportPasteHint says "Paste a bot share JSON bundle or Markdown with YAML frontmatter, or choose a file above…"
+// in the language the app shows.
+//
+// Placeholder text for the multiline paste box in the bot import dialog.
+func BotsImportPasteHint() string {
+	return Catalog.Say("botsImportPasteHint", nil)
+}
+
+// BotsImportPasteHint says "Paste a bot share JSON bundle or Markdown with YAML frontmatter, or choose a file above…"
+// in the language of msgs.
+//
+// Placeholder text for the multiline paste box in the bot import dialog.
+func (msgs Messages) BotsImportPasteHint() string {
+	return Catalog.Format(msgs.locale, "botsImportPasteHint", nil)
+}
+
+// BotsImportInvalid says "Invalid format: provide a posse.bot.v1 JSON bundle or Markdown with frontmatter"
+// in the language the app shows.
+//
+// Validation error shown when pasted or loaded import content is neither
+// valid JSON nor valid Markdown.
+func BotsImportInvalid() string {
+	return Catalog.Say("botsImportInvalid", nil)
+}
+
+// BotsImportInvalid says "Invalid format: provide a posse.bot.v1 JSON bundle or Markdown with frontmatter"
+// in the language of msgs.
+//
+// Validation error shown when pasted or loaded import content is neither
+// valid JSON nor valid Markdown.
+func (msgs Messages) BotsImportInvalid() string {
+	return Catalog.Format(msgs.locale, "botsImportInvalid", nil)
+}
+
+// BotsImportFileTooLarge says "File exceeds the 2 MiB limit"
+// in the language the app shows.
+//
+// Error shown when the selected bot import file is larger than 2 MiB.
+func BotsImportFileTooLarge() string {
+	return Catalog.Say("botsImportFileTooLarge", nil)
+}
+
+// BotsImportFileTooLarge says "File exceeds the 2 MiB limit"
+// in the language of msgs.
+//
+// Error shown when the selected bot import file is larger than 2 MiB.
+func (msgs Messages) BotsImportFileTooLarge() string {
+	return Catalog.Format(msgs.locale, "botsImportFileTooLarge", nil)
+}
+
+// BotsImportFormatJSON says "JSON Bundle"
+// in the language the app shows.
+//
+// Badge showing that the parsed bot import payload is a posse.bot.v1 JSON
+// bundle.
+func BotsImportFormatJSON() string {
+	return Catalog.Say("botsImportFormatJSON", nil)
+}
+
+// BotsImportFormatJSON says "JSON Bundle"
+// in the language of msgs.
+//
+// Badge showing that the parsed bot import payload is a posse.bot.v1 JSON
+// bundle.
+func (msgs Messages) BotsImportFormatJSON() string {
+	return Catalog.Format(msgs.locale, "botsImportFormatJSON", nil)
+}
+
+// BotsImportFormatMD says "Markdown"
+// in the language the app shows.
+//
+// Badge showing that the parsed bot import payload is a Markdown bot
+// definition.
+func BotsImportFormatMD() string {
+	return Catalog.Say("botsImportFormatMD", nil)
+}
+
+// BotsImportFormatMD says "Markdown"
+// in the language of msgs.
+//
+// Badge showing that the parsed bot import payload is a Markdown bot
+// definition.
+func (msgs Messages) BotsImportFormatMD() string {
+	return Catalog.Format(msgs.locale, "botsImportFormatMD", nil)
+}
+
+// BotsImportWorkspaceLabel says "Default workspace (optional)"
+// in the language the app shows.
+//
+// Label of the optional default workspace picker in the bot import dialog.
+func BotsImportWorkspaceLabel() string {
+	return Catalog.Say("botsImportWorkspaceLabel", nil)
+}
+
+// BotsImportWorkspaceLabel says "Default workspace (optional)"
+// in the language of msgs.
+//
+// Label of the optional default workspace picker in the bot import dialog.
+func (msgs Messages) BotsImportWorkspaceLabel() string {
+	return Catalog.Format(msgs.locale, "botsImportWorkspaceLabel", nil)
+}
+
+// BotsImportWorkspaceNone says "None"
+// in the language the app shows.
+//
+// Option meaning no default workspace is assigned on bot import.
+func BotsImportWorkspaceNone() string {
+	return Catalog.Say("botsImportWorkspaceNone", nil)
+}
+
+// BotsImportWorkspaceNone says "None"
+// in the language of msgs.
+//
+// Option meaning no default workspace is assigned on bot import.
+func (msgs Messages) BotsImportWorkspaceNone() string {
+	return Catalog.Format(msgs.locale, "botsImportWorkspaceNone", nil)
+}
+
+// BotsImportNameHint says "Custom name (leave blank to keep original)"
+// in the language the app shows.
+//
+// Placeholder text for the optional name override field in the bot import
+// dialog.
+func BotsImportNameHint() string {
+	return Catalog.Say("botsImportNameHint", nil)
+}
+
+// BotsImportNameHint says "Custom name (leave blank to keep original)"
+// in the language of msgs.
+//
+// Placeholder text for the optional name override field in the bot import
+// dialog.
+func (msgs Messages) BotsImportNameHint() string {
+	return Catalog.Format(msgs.locale, "botsImportNameHint", nil)
+}
+
+// BotsImportSoulLabel says "SOUL.md"
+// in the language the app shows.
+//
+// Label for the collapsible SOUL.md preview row in the bot import dialog.
+func BotsImportSoulLabel() string {
+	return Catalog.Say("botsImportSoulLabel", nil)
+}
+
+// BotsImportSoulLabel says "SOUL.md"
+// in the language of msgs.
+//
+// Label for the collapsible SOUL.md preview row in the bot import dialog.
+func (msgs Messages) BotsImportSoulLabel() string {
+	return Catalog.Format(msgs.locale, "botsImportSoulLabel", nil)
+}
+
+// BotsImportMemoryCheck says "Import long-term memory MEMORY.md ({size})"
+// in the language the app shows.
+//
+// Checkbox label in the bot import dialog to optionally import bundled
+// MEMORY.md.
+func BotsImportMemoryCheck(size string) string {
+	return Catalog.Say("botsImportMemoryCheck", map[string]any{"size": size})
+}
+
+// BotsImportMemoryCheck says "Import long-term memory MEMORY.md ({size})"
+// in the language of msgs.
+//
+// Checkbox label in the bot import dialog to optionally import bundled
+// MEMORY.md.
+func (msgs Messages) BotsImportMemoryCheck(size string) string {
+	return Catalog.Format(msgs.locale, "botsImportMemoryCheck", map[string]any{"size": size})
+}
+
+// BotsImportAllowlistsCheck says "Import host and MCP server allowlists"
+// in the language the app shows.
+//
+// Checkbox label in the bot import dialog controlling whether readOnlyHosts
+// and allowedMcpServers are imported.
+func BotsImportAllowlistsCheck() string {
+	return Catalog.Say("botsImportAllowlistsCheck", nil)
+}
+
+// BotsImportAllowlistsCheck says "Import host and MCP server allowlists"
+// in the language of msgs.
+//
+// Checkbox label in the bot import dialog controlling whether readOnlyHosts
+// and allowedMcpServers are imported.
+func (msgs Messages) BotsImportAllowlistsCheck() string {
+	return Catalog.Format(msgs.locale, "botsImportAllowlistsCheck", nil)
+}
+
+// BotsImportAllowlistsSub says "Allows read-only access to listed HTTPS hosts and listed MCP servers without approval"
+// in the language the app shows.
+//
+// Helper note under the allowlists checkbox explaining what enabling it
+// permits.
+func BotsImportAllowlistsSub() string {
+	return Catalog.Say("botsImportAllowlistsSub", nil)
+}
+
+// BotsImportAllowlistsSub says "Allows read-only access to listed HTTPS hosts and listed MCP servers without approval"
+// in the language of msgs.
+//
+// Helper note under the allowlists checkbox explaining what enabling it
+// permits.
+func (msgs Messages) BotsImportAllowlistsSub() string {
+	return Catalog.Format(msgs.locale, "botsImportAllowlistsSub", nil)
+}
+
+// BotsImportWritePathsLabel says "Writable paths"
+// in the language the app shows.
+//
+// Label above the list of writePaths in the bot import preview card.
+func BotsImportWritePathsLabel() string {
+	return Catalog.Say("botsImportWritePathsLabel", nil)
+}
+
+// BotsImportWritePathsLabel says "Writable paths"
+// in the language of msgs.
+//
+// Label above the list of writePaths in the bot import preview card.
+func (msgs Messages) BotsImportWritePathsLabel() string {
+	return Catalog.Format(msgs.locale, "botsImportWritePathsLabel", nil)
+}
+
+// BotsImportSkillsLabel says "Bundled skills ({count})"
+// in the language the app shows.
+//
+// Label of the bundled skills installation mode picker in the bot import
+// dialog.
+func BotsImportSkillsLabel(count int) string {
+	return Catalog.Say("botsImportSkillsLabel", map[string]any{"count": count})
+}
+
+// BotsImportSkillsLabel says "Bundled skills ({count})"
+// in the language of msgs.
+//
+// Label of the bundled skills installation mode picker in the bot import
+// dialog.
+func (msgs Messages) BotsImportSkillsLabel(count int) string {
+	return Catalog.Format(msgs.locale, "botsImportSkillsLabel", map[string]any{"count": count})
+}
+
+// BotsImportSkillBundle says "Install for bot"
+// in the language the app shows.
+//
+// Option to install bundled skills into the imported bot's isolated
+// directory.
+func BotsImportSkillBundle() string {
+	return Catalog.Say("botsImportSkillBundle", nil)
+}
+
+// BotsImportSkillBundle says "Install for bot"
+// in the language of msgs.
+//
+// Option to install bundled skills into the imported bot's isolated
+// directory.
+func (msgs Messages) BotsImportSkillBundle() string {
+	return Catalog.Format(msgs.locale, "botsImportSkillBundle", nil)
+}
+
+// BotsImportSkillReuse says "Reuse local"
+// in the language the app shows.
+//
+// Option to reuse matching locally installed skills when importing a bot.
+func BotsImportSkillReuse() string {
+	return Catalog.Say("botsImportSkillReuse", nil)
+}
+
+// BotsImportSkillReuse says "Reuse local"
+// in the language of msgs.
+//
+// Option to reuse matching locally installed skills when importing a bot.
+func (msgs Messages) BotsImportSkillReuse() string {
+	return Catalog.Format(msgs.locale, "botsImportSkillReuse", nil)
+}
+
+// BotsImportSkillNone says "Skip"
+// in the language the app shows.
+//
+// Option to skip installing bundled skills when importing a bot.
+func BotsImportSkillNone() string {
+	return Catalog.Say("botsImportSkillNone", nil)
+}
+
+// BotsImportSkillNone says "Skip"
+// in the language of msgs.
+//
+// Option to skip installing bundled skills when importing a bot.
+func (msgs Messages) BotsImportSkillNone() string {
+	return Catalog.Format(msgs.locale, "botsImportSkillNone", nil)
+}
+
+// BotsImportScriptsCheck says "Install {count} bundled script(s) for this bot"
+// in the language the app shows.
+//
+// Checkbox label to install bundled scripts into the imported bot's
+// directory.
+func BotsImportScriptsCheck(count int) string {
+	return Catalog.Say("botsImportScriptsCheck", map[string]any{"count": count})
+}
+
+// BotsImportScriptsCheck says "Install {count} bundled script(s) for this bot"
+// in the language of msgs.
+//
+// Checkbox label to install bundled scripts into the imported bot's
+// directory.
+func (msgs Messages) BotsImportScriptsCheck(count int) string {
+	return Catalog.Format(msgs.locale, "botsImportScriptsCheck", map[string]any{"count": count})
+}
+
+// BotsImportSkipDowngrade says "Original bot used skip permission; it will be downgraded to Ask for safety."
+// in the language the app shows.
+//
+// Warning shown when importing a bot whose original permission was skip.
+func BotsImportSkipDowngrade() string {
+	return Catalog.Say("botsImportSkipDowngrade", nil)
+}
+
+// BotsImportSkipDowngrade says "Original bot used skip permission; it will be downgraded to Ask for safety."
+// in the language of msgs.
+//
+// Warning shown when importing a bot whose original permission was skip.
+func (msgs Messages) BotsImportSkipDowngrade() string {
+	return Catalog.Format(msgs.locale, "botsImportSkipDowngrade", nil)
+}
+
+// BotsImportReadOnlyDowngrade says "{agent} does not support strict read-only mode; permission will adjust to Ask."
+// in the language the app shows.
+//
+// Warning shown when importing a read-only bot whose agent does not support
+// strict read-only mode.
+func BotsImportReadOnlyDowngrade(agent string) string {
+	return Catalog.Say("botsImportReadOnlyDowngrade", map[string]any{"agent": agent})
+}
+
+// BotsImportReadOnlyDowngrade says "{agent} does not support strict read-only mode; permission will adjust to Ask."
+// in the language of msgs.
+//
+// Warning shown when importing a read-only bot whose agent does not support
+// strict read-only mode.
+func (msgs Messages) BotsImportReadOnlyDowngrade(agent string) string {
+	return Catalog.Format(msgs.locale, "botsImportReadOnlyDowngrade", map[string]any{"agent": agent})
+}
+
+// BotsImportConflictRename says "A bot with this name already exists; it will be imported as \"{name}\" without overwriting."
+// in the language the app shows.
+//
+// Notice shown when importing a bot whose name collides with an existing
+// local bot.
+func BotsImportConflictRename(name string) string {
+	return Catalog.Say("botsImportConflictRename", map[string]any{"name": name})
+}
+
+// BotsImportConflictRename says "A bot with this name already exists; it will be imported as \"{name}\" without overwriting."
+// in the language of msgs.
+//
+// Notice shown when importing a bot whose name collides with an existing
+// local bot.
+func (msgs Messages) BotsImportConflictRename(name string) string {
+	return Catalog.Format(msgs.locale, "botsImportConflictRename", map[string]any{"name": name})
+}
+
+// BotsImportPathWarn says "Detected {count} source-machine path(s); review and update them after import."
+// in the language the app shows.
+//
+// Warning shown when unbundled source-machine local paths remain in the bot
+// payload.
+func BotsImportPathWarn(count int) string {
+	return Catalog.Say("botsImportPathWarn", map[string]any{"count": count})
+}
+
+// BotsImportPathWarn says "Detected {count} source-machine path(s); review and update them after import."
+// in the language of msgs.
+//
+// Warning shown when unbundled source-machine local paths remain in the bot
+// payload.
+func (msgs Messages) BotsImportPathWarn(count int) string {
+	return Catalog.Format(msgs.locale, "botsImportPathWarn", map[string]any{"count": count})
+}
+
+// BotsImportTrustedScriptsHint says "Trusted script allowlist was not included for safety."
+// in the language the app shows.
+//
+// Hint shown when the source bot had trusted scripts that were omitted on
+// export.
+func BotsImportTrustedScriptsHint() string {
+	return Catalog.Say("botsImportTrustedScriptsHint", nil)
+}
+
+// BotsImportTrustedScriptsHint says "Trusted script allowlist was not included for safety."
+// in the language of msgs.
+//
+// Hint shown when the source bot had trusted scripts that were omitted on
+// export.
+func (msgs Messages) BotsImportTrustedScriptsHint() string {
+	return Catalog.Format(msgs.locale, "botsImportTrustedScriptsHint", nil)
+}
+
+// BotsImportCustomAvatarHint says "Custom uploaded avatar was not exported; the default avatar will be used."
+// in the language the app shows.
+//
+// Hint shown when the source bot had a custom uploaded avatar that was
+// omitted on export.
+func BotsImportCustomAvatarHint() string {
+	return Catalog.Say("botsImportCustomAvatarHint", nil)
+}
+
+// BotsImportCustomAvatarHint says "Custom uploaded avatar was not exported; the default avatar will be used."
+// in the language of msgs.
+//
+// Hint shown when the source bot had a custom uploaded avatar that was
+// omitted on export.
+func (msgs Messages) BotsImportCustomAvatarHint() string {
+	return Catalog.Format(msgs.locale, "botsImportCustomAvatarHint", nil)
+}
+
+// BotsImportSubmit says "Import Bot"
+// in the language the app shows.
+//
+// Submit button label in the bot import dialog.
+func BotsImportSubmit() string {
+	return Catalog.Say("botsImportSubmit", nil)
+}
+
+// BotsImportSubmit says "Import Bot"
+// in the language of msgs.
+//
+// Submit button label in the bot import dialog.
+func (msgs Messages) BotsImportSubmit() string {
+	return Catalog.Format(msgs.locale, "botsImportSubmit", nil)
+}
+
+// BotsImportedNotice says "Imported bot \"{name}\""
+// in the language the app shows.
+//
+// Notice shown in the Bots window after successfully importing a bot.
+func BotsImportedNotice(name string) string {
+	return Catalog.Say("botsImportedNotice", map[string]any{"name": name})
+}
+
+// BotsImportedNotice says "Imported bot \"{name}\""
+// in the language of msgs.
+//
+// Notice shown in the Bots window after successfully importing a bot.
+func (msgs Messages) BotsImportedNotice(name string) string {
+	return Catalog.Format(msgs.locale, "botsImportedNotice", map[string]any{"name": name})
+}
+
+// BotsImportWarningsTitle says "Import Notes"
+// in the language the app shows.
+//
+// Heading of the dismissible warnings banner shown after importing a bot
+// with warnings.
+func BotsImportWarningsTitle() string {
+	return Catalog.Say("botsImportWarningsTitle", nil)
+}
+
+// BotsImportWarningsTitle says "Import Notes"
+// in the language of msgs.
+//
+// Heading of the dismissible warnings banner shown after importing a bot
+// with warnings.
+func (msgs Messages) BotsImportWarningsTitle() string {
+	return Catalog.Format(msgs.locale, "botsImportWarningsTitle", nil)
+}

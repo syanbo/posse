@@ -100,6 +100,8 @@ type rolesWindowState struct {
 	masterScroll keyedScroll
 	detailScroll keyedScroll
 
+	share botShareDialogState
+
 	sysMenu sysMenu
 }
 
@@ -313,6 +315,7 @@ func (a *app) resetRolesWindowClosedState() {
 	rw.confirming = false
 	rw.confirmDo = nil
 	rw.confirmSecondaryDo = nil
+	rw.share.reset()
 	rw.sysMenu.close()
 	owner.roles.form = roleFormState{seq: owner.roles.form.seq + 1}
 }
@@ -392,6 +395,10 @@ func (a *app) selectRoleInWindow(roleID string) {
 		return
 	}
 	owner.rolesWin.selectedBotID = r.ID
+	if owner.rolesWin.share.importWarnBotID != r.ID {
+		owner.rolesWin.share.importWarnBotID = ""
+		owner.rolesWin.share.importWarnings = nil
+	}
 	owner.populateRoleForm(r)
 	owner.loadRoleDetail(r.ID, owner.roles.form.seq)
 }
@@ -851,6 +858,12 @@ func (a *app) rolesWindowView() {
 
 				switch rw.tab {
 				case 0:
+					pressable(textButton(m.BotsImportEllipsis())).Disabled(owner.roles.form.busy || owner.roles.form.aiBusy).OnClick(func() {
+						owner.guardRolesWindowLeave(func() {
+							owner.openBotImportDialog()
+						})
+						owner.markRolesDirty()
+					})
 					pressable(accentButton(m.BotsNew())).Disabled(owner.roles.form.busy || owner.roles.form.aiBusy).OnClick(func() {
 						owner.guardRolesWindowLeave(func() {
 							owner.startNewRoleDraftInWindow()
@@ -939,6 +952,8 @@ func (a *app) rolesWindowView() {
 		})
 	})
 	owner.larkChatEditorDialog()
+	owner.botExportDialog()
+	owner.botImportDialog()
 	// 确认弹窗挂在顶层，由 dialogOpenCondSig 自响应显隐，避免 rolesSig 重建时把刚关闭的弹窗重新挂出。
 	owner.rolesConfirmDialog()
 	owner.rolesSysMenuView()
@@ -1123,6 +1138,14 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 				pressable(textButton(m.BotsOpenDirectChat())).OnClick(func() { owner.openBotDirectChat(f.id) })
 				// 动作级工作区下拉：「启动终端 ▾」
 				owner.roleStartTerminalMenuButton(m, f.id)
+				shareBtn := pressable(textButton(m.BotsShareBtn())).Disabled(f.busy || hk.dirty).OnClick(func() {
+					if r := owner.findGlobalRole(f.id); r != nil {
+						owner.openBotExportDialog(*r)
+					}
+				})
+				if hk.dirty {
+					shareBtn.Tooltip(m.BotsShareUnsavedTip())
+				}
 				if hk.dirty {
 					pressable(accentButton(m.CommonSave())).Disabled(f.busy || !hk.canSave).OnClick(func() {
 						owner.saveRoleForm()
@@ -1142,6 +1165,9 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 		ui.Column().Style(style.Padding(16), style.Gap(16)).Disabled(f.busy).Children(func() {
 			if f.err != "" {
 				rolesAlertBox(style.Palette.Danger, f.err)
+			}
+			if !isDraft && f.id != "" {
+				owner.botImportWarningsBanner(m, f.id)
 			}
 			if f.legacyMigrated {
 				rolesAlertBox(p.honey, m.BotsLegacyMigratedNotice())

@@ -46,6 +46,19 @@ func (a *app) openRolesWindowToRole(roleID string) {
 	})
 }
 
+// openRolesWindowExportBot 唤起「机器人」管理窗、定位到指定机器人并打开分享弹窗（经未保存守卫保护防双模态叠出）。
+func (a *app) openRolesWindowExportBot(roleID string) {
+	a.openRolesWindowTab(0, func(owner *app) {
+		if roleID == "" {
+			return
+		}
+		owner.selectRoleInWindow(roleID)
+		if r := owner.findGlobalRole(roleID); r != nil {
+			owner.openBotExportDialog(*r)
+		}
+	})
+}
+
 // openRolesWindowToLark 唤起「机器人」管理窗并切到「飞书应用」Tab（可选定位指定飞书应用）。
 func (a *app) openRolesWindowToLark(botID string) {
 	a.openRolesWindowTab(1, func(owner *app) {

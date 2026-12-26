@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"syscall"
 )
@@ -15,4 +16,24 @@ func openRoleFileNoFollow(path string) (*os.File, error) {
 		return nil, errors.New("role file is not a regular file")
 	}
 	return f, err
+}
+
+// writeFileNoFollow 在 Unix 下用 O_NOFOLLOW 写入文件，拒绝覆盖符号链接目标。
+func writeFileNoFollow(path string, data []byte, mode fs.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, mode)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return errors.New("refusing to overwrite symlink asset")
+		}
+		return err
+	}
+	_, werr := f.Write(data)
+	if werr == nil {
+		werr = f.Chmod(mode)
+	}
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
 }

@@ -2830,6 +2830,39 @@ var allowedPosseWorktreeSubdirs = []string{
 	".posse-dev/worktrees",
 }
 
+// isAllowedPosseBundleAssetRel 判断 home 相对路径是否严格落在 Posse 随包技能/脚本只读资产目录内
+// （.posse/{bots,schedules}/<id>/{skills,scripts}[/...] 及 .posse-dev 同等目录）。
+// 同目录下的 SOUL.md、MEMORY.md、posse.db、lark-bots.json、role-policies.json 等仍保持敏感拦截。
+func isAllowedPosseBundleAssetRel(rel string) bool {
+	for _, prefix := range []string{
+		".posse/bots/",
+		".posse/schedules/",
+		".posse-dev/bots/",
+		".posse-dev/schedules/",
+	} {
+		rest, ok := strings.CutPrefix(rel, prefix)
+		if !ok {
+			continue
+		}
+		id, tail, ok := strings.Cut(rest, "/")
+		if !ok || id == "" || len(id) > 64 || id == "." || id == ".." {
+			return false
+		}
+		for i := 0; i < len(id); i++ {
+			c := id[i]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+				continue
+			}
+			return false
+		}
+		if tail == "skills" || strings.HasPrefix(tail, "skills/") || tail == "scripts" || strings.HasPrefix(tail, "scripts/") {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
 // IsPosseWorktreePath 报告路径（解析已存在软链后）是否严格位于用户主目录下的 Posse 托管 worktrees 子树内。
 func IsPosseWorktreePath(raw string) bool {
 	s := strings.TrimSpace(raw)
@@ -2879,7 +2912,10 @@ func matchesSensitiveHomeRel(rel string) bool {
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		rel = strings.ToLower(rel)
 	}
-	// Agent 运行需要读取技能目录（SKILL.md）与 Posse 托管的 git worktree 代码目录，其余 .posse/.gemini/.claude/.codex 仍默认全拦
+	// Agent 运行需要读取技能目录（SKILL.md）、Posse 随包技能/脚本资产目录与托管 git worktree 代码目录，其余 .posse/.gemini/.claude/.codex 仍默认全拦
+	if isAllowedPosseBundleAssetRel(rel) {
+		return false
+	}
 	for _, list := range [][]string{allowedAgentSkillSubdirs, allowedPosseWorktreeSubdirs} {
 		for _, allow := range list {
 			a := allow

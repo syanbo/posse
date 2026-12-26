@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -1083,6 +1085,170 @@ func cmdBotChatSend(e *env, args []string) error {
 		fmt.Fprintf(e.out, "sent #%d to %s (%s)\n", posted.Message.Seq, opened.Discussion.Key, opened.Discussion.Title)
 		if waitRes != nil {
 			printDiscWait(e.out, *waitRes)
+		}
+	})
+}
+
+func cmdBotExport(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot export", flag.ContinueOnError)
+	outFile := fs.String("o", "", "write bundle to file path")
+	format := fs.String("format", "json", "export format (json|md)")
+	includeMem := fs.Bool("include-memory", false, "include bot MEMORY.md in the exported JSON bundle")
+	noAssets := fs.Bool("no-assets", false, "exclude referenced local skills and script files from the exported JSON bundle")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "bot export"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("unexpected extra argument %q (use -o <file> to write to a file)", pos[1])
+	}
+	fmtNorm := strings.ToLower(strings.TrimSpace(*format))
+	if fmtNorm == "" {
+		fmtNorm = "json"
+	}
+	if fmtNorm == "markdown" {
+		fmtNorm = "md"
+	}
+	if fmtNorm != "json" && fmtNorm != "md" {
+		return fmt.Errorf("unsupported format %q (json, md)", *format)
+	}
+	if fmtNorm == "md" && *includeMem {
+		return fmt.Errorf("cannot combine --format md with --include-memory")
+	}
+
+	params := map[string]any{
+		"bot":           pos[0],
+		"format":        fmtNorm,
+		"includeMemory": *includeMem,
+		"autoAssets":    fmtNorm == "json" && !*noAssets,
+		"caller":        os.Getenv("POSSE_TERMINAL_ID"),
+	}
+	var raw json.RawMessage
+	if err := e.call("bot.export", params, &raw); err != nil {
+		return err
+	}
+
+	if fmtNorm == "md" {
+		var mdRes struct {
+			Format   string `json:"format"`
+			Filename string `json:"filename"`
+			Content  string `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &mdRes); err != nil {
+			return fmt.Errorf("decode markdown export: %w", err)
+		}
+		if path := strings.TrimSpace(*outFile); path != "" {
+			if werr := os.WriteFile(path, []byte(mdRes.Content), 0o600); werr != nil {
+				return fmt.Errorf("write %s: %w", path, werr)
+			}
+			return e.emit(map[string]any{"path": path, "format": "md"}, func() {
+				fmt.Fprintf(e.out, "exported bot markdown to %s\n", path)
+			})
+		}
+		return e.emit(raw, func() {
+			_, _ = fmt.Fprint(e.out, mdRes.Content)
+		})
+	}
+
+	pretty, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		pretty = raw
+	}
+	pretty = append(pretty, '\n')
+	if path := strings.TrimSpace(*outFile); path != "" {
+		if werr := os.WriteFile(path, pretty, 0o600); werr != nil {
+			return fmt.Errorf("write %s: %w", path, werr)
+		}
+		return e.emit(map[string]any{"path": path, "format": "json"}, func() {
+			fmt.Fprintf(e.out, "exported bot bundle to %s\n", path)
+		})
+	}
+	return e.emit(raw, func() {
+		_, _ = e.out.Write(pretty)
+	})
+}
+
+func cmdBotImport(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot import", flag.ContinueOnError)
+	name := fs.String("name", "", "override imported bot name")
+	workspace := fs.String("workspace", "", "optional default workspace ID or name")
+	onConflict := fs.String("on-conflict", "rename", "conflict handling (rename|fail)")
+	skillMode := fs.String("skill-mode", "bundle", "bundled skill install mode (bundle|reuse|none)")
+	noScripts := fs.Bool("no-scripts", false, "skip installing bundled scripts")
+	noMemory := fs.Bool("no-memory", false, "skip importing bundled MEMORY.md")
+	noAllowlists := fs.Bool("no-allowlists", false, "skip importing readOnlyHosts and allowedMcpServers")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "bot import"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("unexpected extra argument %q", pos[1])
+	}
+	text, err := readSpec("", pos[0])
+	if err != nil {
+		return err
+	}
+	if len(text) > 2<<20 {
+		return fmt.Errorf("bot bundle is too large (max 2 MiB)")
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return fmt.Errorf("bot bundle is empty")
+	}
+
+	params := map[string]any{
+		"name":             strings.TrimSpace(*name),
+		"workspace":        strings.TrimSpace(*workspace),
+		"onConflict":       strings.TrimSpace(*onConflict),
+		"skillMode":        strings.TrimSpace(*skillMode),
+		"importScripts":    !*noScripts,
+		"importMemory":     !*noMemory,
+		"importAllowlists": !*noAllowlists,
+		"caller":           os.Getenv("POSSE_TERMINAL_ID"),
+	}
+	if pos[0] != "-" {
+		params["filename"] = filepath.Base(pos[0])
+	}
+	if (trimmed[0] == '{' || trimmed[0] == '"') && json.Valid([]byte(trimmed)) {
+		params["bundle"] = json.RawMessage(trimmed)
+	} else {
+		params["markdown"] = text
+	}
+
+	var out struct {
+		Bot              store.Bot `json:"bot"`
+		Format           string    `json:"format"`
+		RenamedFrom      string    `json:"renamedFrom,omitempty"`
+		InstalledSkills  []string  `json:"installedSkills,omitempty"`
+		ReusedSkills     []string  `json:"reusedSkills,omitempty"`
+		InstalledScripts []string  `json:"installedScripts,omitempty"`
+		Warnings         []string  `json:"warnings,omitempty"`
+	}
+	return e.do("bot.import", params, &out, func() {
+		fmt.Fprintf(e.out, "imported bot %s (%s) [perm=%s]\n", out.Bot.ID, out.Bot.Name, out.Bot.Permission)
+		if out.RenamedFrom != "" {
+			fmt.Fprintf(e.out, "  renamed from: %s\n", out.RenamedFrom)
+		}
+		if len(out.InstalledSkills) > 0 {
+			fmt.Fprintf(e.out, "  skills installed: %s\n", strings.Join(out.InstalledSkills, ", "))
+		}
+		if len(out.ReusedSkills) > 0 {
+			fmt.Fprintf(e.out, "  skills reused: %s\n", strings.Join(out.ReusedSkills, ", "))
+		}
+		if len(out.InstalledScripts) > 0 {
+			fmt.Fprintf(e.out, "  scripts installed (%d):\n", len(out.InstalledScripts))
+			for _, sp := range out.InstalledScripts {
+				fmt.Fprintf(e.out, "    - %s\n", sp)
+			}
+		}
+		for _, w := range out.Warnings {
+			fmt.Fprintf(e.out, "  warning: %s\n", w)
 		}
 	})
 }

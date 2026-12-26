@@ -392,6 +392,107 @@ func TestBotCLICommandsAndChat(t *testing.T) {
 	}
 }
 
+func TestBotExportAndImportCLI(t *testing.T) {
+	home := shortTempDir(t)
+	sock := filepath.Join(home, "possed.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		ln.Close()
+	})
+
+	var gotImport map[string]any
+	srv := rpc.NewServer()
+	srv.Handle("bot.export", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Bot    string `json:"bot"`
+			Format string `json:"format"`
+		}
+		_ = rpc.Decode(raw, &p)
+		if p.Format == "md" {
+			return map[string]any{
+				"format":   "md",
+				"filename": "reviewer.md",
+				"content":  "---\nname: Reviewer\npermission: readonly\n---\n\nCheck diffs.\n",
+			}, nil
+		}
+		return map[string]any{
+			"schema":  "posse.bot.v1",
+			"version": 1,
+			"bot": map[string]any{
+				"name":       p.Bot,
+				"permission": "readonly",
+				"soul":       "Check diffs.",
+			},
+		}, nil
+	})
+	srv.Handle("bot.import", func(_ context.Context, raw json.RawMessage) (any, error) {
+		gotImport = nil
+		_ = json.Unmarshal(raw, &gotImport)
+		return map[string]any{
+			"bot":              store.Bot{ID: "bot_new", Name: "Reviewer (2)", Permission: "ask"},
+			"format":           "json",
+			"renamedFrom":      "Reviewer",
+			"installedSkills":  []string{"audit"},
+			"installedScripts": []string{"/tmp/check.sh"},
+			"warnings":         []string{"downgraded skip to ask"},
+		}, nil
+	})
+	go srv.Serve(ctx, ln)
+
+	run := func(jsonOut bool, args ...string) (string, string, int) {
+		var out, errOut bytes.Buffer
+		e := &env{home: home, socket: sock, out: &out, errOut: &errOut, json: jsonOut}
+		cmd, cargs := lookup(args)
+		if cmd == nil {
+			t.Fatalf("command not found: %v", args)
+		}
+		if err := cmd.run(e, cargs); err != nil {
+			return out.String(), err.Error(), 1
+		}
+		return out.String(), errOut.String(), 0
+	}
+
+	// 1. JSON 导出到文件
+	jsonPath := filepath.Join(t.TempDir(), "reviewer.posse-bot.json")
+	if out, errOut, code := run(false, "bot", "export", "Reviewer", "-o", jsonPath); code != 0 || !strings.Contains(out, jsonPath) {
+		t.Fatalf("bot export -o failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if data, err := os.ReadFile(jsonPath); err != nil || !strings.Contains(string(data), `"posse.bot.v1"`) {
+		t.Fatalf("exported json content mismatch: %q (%v)", string(data), err)
+	}
+
+	// 2. Markdown 导出 + --include-memory 互斥报错
+	if _, errOut, code := run(false, "bot", "export", "Reviewer", "--format", "md", "--include-memory"); code == 0 || !strings.Contains(errOut, "include-memory") {
+		t.Fatalf("expected conflict error for --format md --include-memory, got code=%d err=%q", code, errOut)
+	}
+	mdPath := filepath.Join(t.TempDir(), "reviewer.md")
+	if out, errOut, code := run(false, "bot", "export", "Reviewer", "--format", "md", "-o", mdPath); code != 0 || !strings.Contains(out, mdPath) {
+		t.Fatalf("bot export --format md -o failed (%d): out=%s err=%s", code, out, errOut)
+	}
+
+	// 3. 导入 JSON 文件并校验参数传递与输出
+	out, errOut, code := run(false, "bot", "import", jsonPath, "--on-conflict", "fail", "--skill-mode", "reuse", "--no-scripts", "--no-memory", "--no-allowlists")
+	if code != 0 || !strings.Contains(out, "imported bot bot_new") || !strings.Contains(out, "warning: downgraded skip to ask") {
+		t.Fatalf("bot import json failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if gotImport["onConflict"] != "fail" || gotImport["skillMode"] != "reuse" || gotImport["importScripts"] != false || gotImport["importMemory"] != false || gotImport["importAllowlists"] != false {
+		t.Fatalf("unexpected import RPC params: %+v", gotImport)
+	}
+
+	// 4. 导入 Markdown 文件自动走 markdown 字段并带 filename
+	if _, errOut, code := run(false, "bot", "import", mdPath); code != 0 {
+		t.Fatalf("bot import md failed (%d): err=%s", code, errOut)
+	}
+	if md, ok := gotImport["markdown"].(string); !ok || gotImport["filename"] != "reviewer.md" || !strings.Contains(md, "name: Reviewer") {
+		t.Fatalf("unexpected markdown import params: %+v", gotImport)
+	}
+}
+
 func TestDiscussionRestartFreshCLI(t *testing.T) {
 	home := shortTempDir(t)
 	sock := filepath.Join(home, "possed.sock")
