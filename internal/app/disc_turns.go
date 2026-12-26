@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -1580,24 +1579,6 @@ func (a *app) discHoverActionBar(rowEl ui.Element, d *discDetail, msg discMessag
 		ui.Watch(func() bool { return st.openGenSig.Get() != 0 }, func(v, _ bool) { menuOpen.Set(v) })
 		ui.OnCleanup(func() { menuOpen.Set(false) })
 	})
-}
-
-func (a *app) copyDiscMessageText(target ui.Element, msg discMessage) {
-	text := msg.Body
-	if target.Valid() {
-		if sels := target.SelectedTexts(); len(sels) > 0 {
-			var parts []string
-			for _, sel := range sels {
-				if sel.Text != "" {
-					parts = append(parts, sel.Text)
-				}
-			}
-			if len(parts) > 0 {
-				text = strings.Join(parts, "\n")
-			}
-		}
-	}
-	mygo.Clipboard.WriteText(text)
 }
 
 // --- 右侧 4-Tab 详情栏（环境 / 记忆 / 回合 / 飞书）与机器人长期记忆读写 ---

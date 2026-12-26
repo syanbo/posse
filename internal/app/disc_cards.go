@@ -866,6 +866,8 @@ func (a *app) populateDiscMessageMenu(pm *popMenu, target ui.Element, d *discDet
 		}
 	}
 	if pm.Item(m.CommonCopy()).Chosen() {
+		// 右键正文/续块时 target 为对应的 Selectable 容器，优先复制当前选区；
+		// 顶栏「...」菜单传入的是首行外层 row（不含跨行续块选区作用域），无选区时统一回退复制整条完整正文。
 		text := msg.Body
 		if sels := target.SelectedTexts(); len(sels) > 0 {
 			var parts []string

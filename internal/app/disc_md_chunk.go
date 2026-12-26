@@ -1,6 +1,7 @@
 package app
 
 import (
+	"hash/maphash"
 	"math"
 	"strings"
 
@@ -293,18 +294,19 @@ func mixMDInlines(h *uint64, ins []mdInline) {
 }
 
 // isMessageStreaming 报告该消息关联的执行是否仍在活跃运行或待执行，流式写入期间保持单行动态渲染。
+// delegate 消息落库即定稿，其 msg.Execution 指向下游被委派成员的执行而非自身正文流式写入，不视作流式。
 func (d *discDetail) isMessageStreaming(msg discMessage) bool {
-	if d == nil || len(d.execs) == 0 {
+	if d == nil || len(d.execs) == 0 || msg.Kind != "reply" {
 		return false
 	}
 	if msg.Execution != "" {
-		if x, ok := d.execs[msg.Execution]; ok && (store.ExecActive(x.State) || store.ExecPending(x.State)) {
+		if x, ok := d.execs[msg.Execution]; ok && x.Message != msg.ID && (store.ExecActive(x.State) || store.ExecPending(x.State)) {
 			return true
 		}
 	}
 	d.ensureExecIndex()
 	if execID := d.execByReply[msg.ID]; execID != "" {
-		if x, ok := d.execs[execID]; ok && (store.ExecActive(x.State) || store.ExecPending(x.State)) {
+		if x, ok := d.execs[execID]; ok && x.Message != msg.ID && (store.ExecActive(x.State) || store.ExecPending(x.State)) {
 			return true
 		}
 	}
@@ -470,12 +472,13 @@ func (a *app) discMessageMDChunkRowLive(d *discDetail, it discListItem, flashSel
 	a.discMessageContextMenu(row, d, msg, archived)
 }
 
-func discFeedBodyHashSample(h *uint64, body string) {
-	n := len(body)
-	discHashU64(h, uint64(n))
-	if n > 0 {
-		discHashU64(h, uint64(body[0])|uint64(body[n/2])<<8|uint64(body[n-1])<<16)
-	}
+// discFeedBodySeed 为非流式 reply/delegate 正文全量零分配哈希提供进程内稳定种子，
+// 确保等长中段正文更新 100% 触发 discFeedHash 失效与分块重切分，且不影响流式消息热路径。
+var discFeedBodySeed = maphash.MakeSeed()
+
+func discFeedBodyHash(h *uint64, body string) {
+	discHashU64(h, uint64(len(body)))
+	discHashU64(h, maphash.String(discFeedBodySeed, body))
 }
 
 func discHashF32(h *uint64, v float32) {

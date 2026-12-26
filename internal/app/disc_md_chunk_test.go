@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image/color"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -591,6 +594,533 @@ func TestDiscMDChunkContextMenuFlashRevealAndLoadOlder(t *testing.T) {
 	// 后台预切分缓存已填充给尚未滚入视口的 old_99（8 KB 长报告）
 	if chunks := d.mdChunks["old_99"]; len(chunks) < 6 {
 		t.Fatalf("expected background pre-chunked mdChunks for offscreen old_99, got %d chunks", len(chunks))
+	}
+}
+
+// TestDiscMDChunkDelegateWithActiveDownstreamExec 验证 P1-1：
+// 超长 delegate 消息落库即定稿，即便其 msg.Execution / Targets 指向活跃运行中的下游执行，
+// 仍保持块级虚拟化不退化、下游 execCard 挂载在末块，且下游执行完成后零行裂变、首/中块零重建。
+func TestDiscMDChunkDelegateWithActiveDownstreamExec(t *testing.T) {
+	now := time.Now()
+	longBody := make8KLongMarkdownReport("DELEG")
+
+	a := previewApp(t)
+	previewDiscussion(a)
+	d := a.disc.d
+	d.members = []discMember{
+		{ID: "mb1", Discussion: d.key, Name: "Claude 方案", Agent: "claude"},
+		{ID: "mb2", Discussion: d.key, Name: "Codex 审查", Agent: "codex"},
+	}
+	d.msgs = []discMessage{
+		{
+			ID: "deg_1", Seq: 1, Kind: "delegate",
+			AuthorMember: "mb1", AuthorName: "Claude 方案", AuthorAgent: "claude",
+			Target: "mb2", TargetName: "Codex 审查", Execution: "x_down1",
+			Targets: []discTargetRef{
+				{ID: "mb2", Name: "Codex 审查", Execution: "x_down1"},
+				{ID: "mb1", Name: "Claude 方案", Execution: "x_down2"},
+			},
+			Body:      longBody,
+			CreatedAt: now,
+		},
+	}
+	d.execs = map[string]discExec{
+		"x_down1": {ID: "x_down1", Member: "mb2", Message: "deg_1", State: "running", Agent: "codex", CreatedAt: now},
+		"x_down2": {ID: "x_down2", Member: "mb1", Message: "deg_1", State: "queued", Agent: "claude", CreatedAt: now.Add(time.Second)},
+	}
+	d.info.MsgSeq = 1
+	d.more, d.moreAfter = false, false
+	a.disc.panel, a.state.SidebarHidden = false, true
+	a.disc.stickBottom()
+
+	if d.isMessageStreaming(d.msgs[0]) {
+		t.Fatal("delegate message must not be treated as streaming even while downstream exec is active")
+	}
+	itemsBefore, _ := buildDiscFeedItems(d, "", nil)
+	var chunkKeys []string
+	for _, it := range itemsBefore {
+		if it.msg.ID == "deg_1" {
+			chunkKeys = append(chunkKeys, discListItemKey(it))
+		}
+	}
+	if len(chunkKeys) < 6 {
+		t.Fatalf("expected active-downstream delegate message split into >= 6 chunks, got %d (%v)", len(chunkKeys), chunkKeys)
+	}
+
+	// 足够高的视口挂载全部块，确认下游执行卡渲染在末块下方。
+	tt := newTester(a.build, 1200, 4200)
+	settle(tt)
+	origList := d.listEl
+	if origList == nil || !origList.Valid() {
+		t.Fatal("expected mounted listEl")
+	}
+	if !tt.HasText(L().DiscExecQueued()) {
+		t.Fatalf("expected downstream delegate execCard rendered on last chunk; texts=%v", tt.Texts())
+	}
+
+	built := map[string]int{}
+	a.disc.onDiscRowBuild = func(key string) { built[key]++ }
+	defer func() { a.disc.onDiscRowBuild = nil }()
+
+	// 下游 x_down1 完成（x_down2 仍排队）：行数量不裂变，d.listEl 不重建，仅末块重建更新 execCard，首块与中间续块零重建。
+	x1 := d.execs["x_down1"]
+	x1.State = "done"
+	d.execs["x_down1"] = x1
+	a.markDiscDirty()
+	settle(tt)
+
+	if d.listEl != origList {
+		t.Fatal("listEl recreated when delegate downstream exec finished")
+	}
+	itemsAfter, _ := buildDiscFeedItems(d, "", nil)
+	if len(itemsAfter) != len(itemsBefore) {
+		t.Fatalf("delegate chunk count changed on downstream completion: before=%d after=%d", len(itemsBefore), len(itemsAfter))
+	}
+	lastKey := chunkKeys[len(chunkKeys)-1]
+	if built[lastKey] != 1 {
+		t.Fatalf("expected only last chunk %s rebuilt on downstream exec update, got built=%v", lastKey, built)
+	}
+	for _, k := range chunkKeys[:len(chunkKeys)-1] {
+		if built[k] > 0 {
+			t.Fatalf("non-last delegate chunk %s unexpectedly rebuilt on downstream exec update: %v", k, built)
+		}
+	}
+}
+
+// TestDiscMDChunkEqualLengthMidBodyEditRefreshes 验证 P1-2：
+// 无 Execution 或已定稿的分块消息在 Rev 不变的情况下发生等长中段替换（不动首/中/尾字节）时，
+// discFeedHash 必然变化，触发缓存失效与续块正文即时刷新。
+func TestDiscMDChunkEqualLengthMidBodyEditRefreshes(t *testing.T) {
+	now := time.Now()
+	bodyBefore := make8KLongMarkdownReport("EQEDIT")
+	// 选一个避开首/正中/尾字节的表格单元格等长子串进行替换
+	oldSeg := "60.4 ms"
+	newSeg := "07.9 ms"
+	idx := strings.Index(bodyBefore, oldSeg)
+	if idx <= 0 || idx == len(bodyBefore)/2 || idx+len(oldSeg) >= len(bodyBefore)-1 {
+		t.Fatalf("unexpected target offset %d in len=%d", idx, len(bodyBefore))
+	}
+	bodyAfter := bodyBefore[:idx] + newSeg + bodyBefore[idx+len(oldSeg):]
+	if len(bodyAfter) != len(bodyBefore) ||
+		bodyAfter[0] != bodyBefore[0] ||
+		bodyAfter[len(bodyAfter)/2] != bodyBefore[len(bodyBefore)/2] ||
+		bodyAfter[len(bodyAfter)-1] != bodyBefore[len(bodyBefore)-1] {
+		t.Fatal("test fixture must be strictly equal-length with identical first/mid/last bytes")
+	}
+
+	a := previewApp(t)
+	previewDiscussion(a)
+	d := a.disc.d
+	d.execs = map[string]discExec{} // 无 Execution 绑定
+	d.msgs = []discMessage{
+		{
+			ID: "r_eqedit", Seq: 1, Rev: 7, Kind: "reply",
+			AuthorMember: "mb1", AuthorName: "Claude 方案", AuthorAgent: "claude",
+			Body: bodyBefore, CreatedAt: now,
+		},
+	}
+	d.info.MsgSeq = 1
+	d.more, d.moreAfter = false, false
+	a.disc.panel, a.state.SidebarHidden = false, true
+	a.disc.stickBottom()
+
+	tt := newTester(a.build, 1200, 4200)
+	settle(tt)
+	origList := d.listEl
+	if !tt.HasText(oldSeg) {
+		t.Fatalf("expected initial cell text %q rendered", oldSeg)
+	}
+	hashBefore := a.discFeedHash(d)
+
+	// 原地等长替换中段正文且保持 Rev 不变
+	d.msgs[0].Body = bodyAfter
+	hashAfter := a.discFeedHash(d)
+	if hashAfter == hashBefore {
+		t.Fatal("discFeedHash did not change after equal-length mid-body edit")
+	}
+	a.markDiscDirty()
+	settle(tt)
+
+	if d.listEl != origList {
+		t.Fatal("listEl recreated on equal-length mid-body edit")
+	}
+	if !tt.HasText(newSeg) || tt.HasText(oldSeg) {
+		t.Fatalf("chunked markdown did not refresh equal-length mid-body edit: hasNew=%v hasOld=%v", tt.HasText(newSeg), tt.HasText(oldSeg))
+	}
+}
+
+// TestDiscMDChunkStreamingViaExecByReplyFallback 验证 P2-2：
+// 当 reply 消息未填 msg.Execution、仅通过 d.execs[id].Reply == msg.ID（d.execByReply）关联活跃执行时，
+// 流式运行期间保持单行不拆分，执行完成并刷新索引后平滑切分为多块。
+func TestDiscMDChunkStreamingViaExecByReplyFallback(t *testing.T) {
+	now := time.Now()
+	longBody := make8KLongMarkdownReport("BYREPLY")
+
+	a := previewApp(t)
+	previewDiscussion(a)
+	d := a.disc.d
+	d.execs = map[string]discExec{
+		"x_by_reply": {ID: "x_by_reply", Member: "mb1", Message: "u_br", Reply: "r_by_reply", State: "running", CreatedAt: now},
+	}
+	d.msgs = []discMessage{
+		{ID: "u_br", Seq: 1, Kind: "user", Body: "按 Reply 字段关联执行", Target: "mb1", CreatedAt: now},
+		{ID: "r_by_reply", Seq: 2, Kind: "reply", AuthorMember: "mb1", AuthorName: "Claude 方案", AuthorAgent: "claude", Execution: "", Body: longBody, CreatedAt: now},
+	}
+	d.info.MsgSeq = 2
+	d.more, d.moreAfter = false, false
+	a.disc.panel, a.state.SidebarHidden = false, true
+	a.disc.stickBottom()
+
+	if !d.isMessageStreaming(d.msgs[1]) {
+		t.Fatal("expected isMessageStreaming=true via execByReply fallback when msg.Execution is empty")
+	}
+	tt := newTester(a.build, 1200, 760)
+	settle(tt)
+	origList := d.listEl
+	itemsWhileRunning, _ := buildDiscFeedItems(d, "", nil)
+	for _, it := range itemsWhileRunning {
+		if it.kind == "msg_md" {
+			t.Fatalf("reply streaming via execByReply must not split while running: %+v", it)
+		}
+	}
+
+	x := d.execs["x_by_reply"]
+	x.State = "done"
+	d.execs["x_by_reply"] = x
+	d.invalidateIndex()
+	a.markDiscDirty()
+	settle(tt)
+
+	if d.listEl != origList {
+		t.Fatal("listEl recreated on execByReply streaming->done transition")
+	}
+	if d.isMessageStreaming(d.msgs[1]) {
+		t.Fatal("expected isMessageStreaming=false once execByReply exec finished")
+	}
+	mdChunks := 0
+	itemsAfter, _ := buildDiscFeedItems(d, "", nil)
+	for _, it := range itemsAfter {
+		if it.msg.ID == "r_by_reply" && it.kind == "msg_md" {
+			mdChunks++
+		}
+	}
+	if mdChunks == 0 {
+		t.Fatal("expected r_by_reply to split into msg_md chunks after completion")
+	}
+}
+
+// TestDiscMDChunkLastChunkReportAndAttachmentThumbRelay 验证 P2-3(1)：
+// 带 Report 与真实 PNG 附件的分块长消息在后台缩略图解码完成（a.discThumbs.ver++）与附件文件被删后，
+// d.listEl 保持同一实例、仅末块重建刷新，首块与中间续块零重建。
+func TestDiscMDChunkLastChunkReportAndAttachmentThumbRelay(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	rel := "att/chart.png"
+	abs := filepath.Join(dir, rel)
+	writeSmallTestPNG(t, abs, color.RGBA{R: 40, G: 160, B: 220, A: 255})
+
+	a := previewApp(t)
+	previewDiscussion(a)
+	d := a.disc.d
+	d.info.ProjectID = ""
+	d.info.ProjectPath = dir
+	d.execs = map[string]discExec{}
+	d.msgs = []discMessage{
+		{
+			ID: "r_att", Seq: 1, Kind: "reply",
+			AuthorMember: "mb1", AuthorName: "Claude 方案", AuthorAgent: "claude",
+			Body:        make8KLongMarkdownReport("ATT"),
+			Report:      filepath.Join(dir, "report.md"),
+			Attachments: []discAttachment{{ID: "att1", Name: "chart.png", Path: rel, Size: 128}},
+			CreatedAt:   now,
+		},
+	}
+	d.info.MsgSeq = 1
+	d.more, d.moreAfter = false, false
+	a.disc.panel, a.state.SidebarHidden = false, true
+	a.disc.stickBottom()
+
+	items, _ := buildDiscFeedItems(d, "", nil)
+	var chunkKeys []string
+	for _, it := range items {
+		if it.msg.ID == "r_att" {
+			chunkKeys = append(chunkKeys, discListItemKey(it))
+		}
+	}
+	if len(chunkKeys) < 6 {
+		t.Fatalf("expected >= 6 chunks for r_att, got %d", len(chunkKeys))
+	}
+	lastKey := chunkKeys[len(chunkKeys)-1]
+
+	// 先占满并发解码槽，确保首帧稳定挂载未解码占位态（避免小 PNG 在 newTester 阶段提前解完）。
+	a.discThumbs.busy = discThumbBusy
+
+	// 足够高视口同时挂载首/中/末全部块
+	tt := newTester(a.build, 1200, 4200)
+	settle(tt)
+	origList := d.listEl
+	if origList == nil || !origList.Valid() {
+		t.Fatal("expected mounted listEl")
+	}
+	if th := a.discThumbs.m[abs]; th != nil && th.bm != nil {
+		t.Fatal("expected thumbnail still undecoded while busy slots are full")
+	}
+
+	built := map[string]int{}
+	a.disc.onDiscRowBuild = func(key string) { built[key]++ }
+	defer func() { a.disc.onDiscRowBuild = nil }()
+
+	// 1. 释放解码并发槽并推进 discThumbs.ver，触发真实后台 PNG 缩略图接力解码：
+	//    d.listEl 保持同一实例，仅末块重建刷新，首块与中间续块零重建。
+	a.discThumbs.busy = 0
+	a.discThumbs.ver++
+	a.markDiscDirty()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		a.runPending()
+		tt.Frame()
+		if th := a.discThumbs.m[abs]; th != nil && th.bm != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	a.runPending()
+	tt.Frame()
+	if th := a.discThumbs.m[abs]; th == nil || th.bm == nil {
+		t.Fatalf("expected decoded PNG thumbnail for last-chunk attachment, got %+v", th)
+	}
+	if d.listEl != origList {
+		t.Fatal("listEl recreated on last-chunk thumbnail decode")
+	}
+	if built[lastKey] != 1 {
+		t.Fatalf("expected last chunk %s rebuilt once after thumbnail decoded, got built=%v", lastKey, built)
+	}
+	for _, k := range chunkKeys[:len(chunkKeys)-1] {
+		if built[k] > 0 {
+			t.Fatalf("non-last chunk %s unexpectedly rebuilt on thumbnail decode: %v", k, built)
+		}
+	}
+
+	// 2. 删除附件文件并清 statCache：仍仅末块重建并展示缺失提示，首/中块零重建
+	clear(built)
+	if err := os.Remove(abs); err != nil {
+		t.Fatal(err)
+	}
+	clear(d.statCache)
+	a.markDiscDirty()
+	tt.Frame()
+	if d.listEl != origList {
+		t.Fatal("listEl recreated on last-chunk attachment missing")
+	}
+	if built[lastKey] != 1 {
+		t.Fatalf("expected last chunk %s rebuilt once on attachment removal, got built=%v", lastKey, built)
+	}
+	for _, k := range chunkKeys[:len(chunkKeys)-1] {
+		if built[k] > 0 {
+			t.Fatalf("non-last chunk %s unexpectedly rebuilt on attachment removal: %v", k, built)
+		}
+	}
+	if !tt.HasText(L().DiscAttachmentMissing()) {
+		t.Fatalf("expected missing attachment hint on last chunk; texts=%v", tt.Texts())
+	}
+}
+
+// TestDiscMDChunkTaskListCheckboxesAcrossChunks 验证 P2-3(2)：
+// 超长无序与有序任务列表（- [x] / - [ ] 与 1. [x] / 2. [ ]）跨 chunk 拆段后，
+// 每项勾选态（mdItem.check）完整保留且文本左缘与未拆分版本像素对齐（<= 1px）。
+func TestDiscMDChunkTaskListCheckboxesAcrossChunks(t *testing.T) {
+	now := time.Now()
+	var sb strings.Builder
+	sb.WriteString("## 任务清单跨块验证\n\n")
+	for i := 1; i <= 14; i++ {
+		mark := " "
+		if i%2 == 1 {
+			mark = "x"
+		}
+		fmt.Fprintf(&sb, "- [%s] 无序任务项 #%02d：核对拆段勾选态与复选框对齐\n", mark, i)
+	}
+	sb.WriteString("\n### 有序任务清单\n\n")
+	for i := 1; i <= 12; i++ {
+		mark := " "
+		if i%2 == 0 {
+			mark = "x"
+		}
+		fmt.Fprintf(&sb, "%d. [%s] 有序任务项 #%02d：核对序号与复选框对齐\n", i, mark, i)
+	}
+	body := sb.String()
+
+	// 1. 校验拆段后的 mdItem.check 完整无损
+	chunks := splitMDBlocks(parseMarkdown(body))
+	if len(chunks) < 4 {
+		t.Fatalf("expected task list report split into >= 4 chunks, got %d", len(chunks))
+	}
+	var unordChecks, ordChecks []int8
+	for _, ch := range chunks {
+		for _, bl := range ch.blocks {
+			if bl.kind != mdList {
+				continue
+			}
+			for _, it := range bl.items {
+				if bl.ordered {
+					ordChecks = append(ordChecks, it.check)
+				} else {
+					unordChecks = append(unordChecks, it.check)
+				}
+			}
+		}
+	}
+	if len(unordChecks) != 14 || len(ordChecks) != 12 {
+		t.Fatalf("task item counts mismatch: unordered=%d ordered=%d", len(unordChecks), len(ordChecks))
+	}
+	for i, c := range unordChecks {
+		want := int8(1)
+		if (i+1)%2 == 1 {
+			want = 2
+		}
+		if c != want {
+			t.Fatalf("unordered task #%d check=%d want %d", i+1, c, want)
+		}
+	}
+	for i, c := range ordChecks {
+		want := int8(1)
+		if (i+1)%2 == 0 {
+			want = 2
+		}
+		if c != want {
+			t.Fatalf("ordered task #%d check=%d want %d", i+1, c, want)
+		}
+	}
+
+	// 2. 校验拆分 vs 未拆分渲染的水平 X 对齐与相对 Y 偏移一致（<= 1px）
+	measure := func(disableChunk bool) map[string]ui.Rect {
+		a := previewApp(t)
+		previewDiscussion(a)
+		d := a.disc.d
+		d.disableMDChunk = disableChunk
+		d.execs = map[string]discExec{}
+		d.msgs = []discMessage{
+			{ID: "r_task", Seq: 1, Kind: "reply", AuthorMember: "mb1", AuthorName: "Claude 方案", AuthorAgent: "claude", Body: body, CreatedAt: now},
+		}
+		d.info.MsgSeq = 1
+		d.more, d.moreAfter = false, false
+		a.disc.panel, a.state.SidebarHidden = false, true
+		a.disc.stickBottom()
+
+		tt := newTester(a.build, 1200, 2800)
+		settle(tt)
+		probes := []string{
+			"无序任务项 #01：核对拆段勾选态与复选框对齐",
+			"无序任务项 #09：核对拆段勾选态与复选框对齐",
+			"无序任务项 #14：核对拆段勾选态与复选框对齐",
+			"有序任务项 #01：核对序号与复选框对齐",
+			"有序任务项 #10：核对序号与复选框对齐",
+			"有序任务项 #12：核对序号与复选框对齐",
+		}
+		out := make(map[string]ui.Rect, len(probes))
+		for _, p := range probes {
+			r, ok := tt.Find(p)
+			if !ok {
+				t.Fatalf("disableChunk=%v missing task text %q", disableChunk, p)
+			}
+			out[p] = r
+		}
+		return out
+	}
+
+	unsplit := measure(true)
+	chunked := measure(false)
+	anchor := "无序任务项 #01：核对拆段勾选态与复选框对齐"
+	bu, bc := unsplit[anchor], chunked[anchor]
+	for label, ru := range unsplit {
+		rc := chunked[label]
+		dx := math.Abs(float64((rc.X - bc.X) - (ru.X - bu.X)))
+		dy := math.Abs(float64((rc.Y - bc.Y) - (ru.Y - bu.Y)))
+		if dx > 1.0 || dy > 1.0 {
+			t.Fatalf("task checkbox layout drift at %q: dx=%.2f dy=%.2f (unsplit=%+v chunked=%+v)", label, dx, dy, ru, rc)
+		}
+	}
+}
+
+// TestDiscMDChunkStreamingMidViewportHoldPlaceNoJump 验证 P2-3(3)：
+// 当用户滚停在超长流式消息自身中段（首行已滚出视口上方、末行在视口下方）时，
+// 流式结束切换为分块行后，d.listEl 保持同一实例且视口内正在阅读的文本坐标不跳动（|dy| <= 2px）。
+func TestDiscMDChunkStreamingMidViewportHoldPlaceNoJump(t *testing.T) {
+	now := time.Now()
+	longBody := make8KLongMarkdownReport("MIDHOLD")
+
+	a := previewApp(t)
+	previewDiscussion(a)
+	d := a.disc.d
+	d.execs = map[string]discExec{
+		"x_mid": {ID: "x_mid", Member: "mb1", Message: "u_mid", Reply: "r_mid", State: "running", CreatedAt: now},
+	}
+	d.msgs = []discMessage{
+		{ID: "u_mid", Seq: 1, Kind: "user", Body: "生成超长报告用于中段锚定验证", Target: "mb1", Execution: "x_mid", CreatedAt: now},
+		{ID: "r_mid", Seq: 2, Kind: "reply", AuthorMember: "mb1", AuthorName: "Claude 方案", AuthorAgent: "claude", Execution: "x_mid", Body: longBody, CreatedAt: now},
+	}
+	d.info.MsgSeq = 2
+	d.more, d.moreAfter = false, false
+	a.disc.panel, a.state.SidebarHidden = false, true
+	a.disc.stickBottom()
+
+	tt := newTester(a.build, 1200, 760)
+	settle(tt)
+	view := a.disc.view
+	cx, cy := view.X+view.W/2, view.Y+view.H/2
+	origList := d.listEl
+
+	// 从底部向上滚到超长流式消息自身中段，使 MIDHOLD-B15 位于视口中部，同时顶部标题滚出视口上方。
+	var midText string
+	var beforeRect ui.Rect
+	for range 30 {
+		found := false
+		for _, tx := range tt.Texts() {
+			if strings.Contains(tx, "MIDHOLD-B15") {
+				if r, ok := tt.Find(tx); ok && r.H > 0 && r.Y >= view.Y+120 && r.Y+r.H <= view.Y+view.H-120 {
+					midText = tx
+					beforeRect = r
+					found = true
+					break
+				}
+			}
+		}
+		if found {
+			break
+		}
+		tt.Scroll(ui.Point{X: cx, Y: cy}, 0, -200)
+		tt.Frame()
+	}
+	settle(tt)
+	if midText == "" {
+		t.Fatalf("could not position MIDHOLD-B15 inside mid viewport %+v", view)
+	}
+	if d.follow {
+		t.Fatal("expected d.follow=false while reading mid section of streaming reply")
+	}
+	if headerR, ok := tt.Find("MIDHOLD 线上慢帧排查总结"); ok && headerR.Y >= view.Y {
+		t.Fatalf("expected message header scrolled above viewport top, got header=%+v view=%+v", headerR, view)
+	}
+
+	// 模拟流式结束：从单行平滑拆分为多块，视口中段正在阅读的文本坐标不得跳动
+	x := d.execs["x_mid"]
+	x.State = "done"
+	d.execs["x_mid"] = x
+	a.markDiscDirty()
+	settle(tt)
+
+	if d.listEl != origList {
+		t.Fatal("listEl recreated when mid-viewport streaming reply finalized")
+	}
+	if d.follow {
+		t.Fatal("mid-viewport reader unexpectedly jumped back to follow-bottom")
+	}
+	afterRect, ok := tt.Find(midText)
+	if !ok {
+		t.Fatalf("mid-viewport text %q disappeared after streaming->chunked transition", midText)
+	}
+	if dy := math.Abs(float64(afterRect.Y - beforeRect.Y)); dy > 2.0 {
+		t.Fatalf("mid-viewport text jumped on streaming->chunked transition: beforeY=%.2f afterY=%.2f (dy=%.2f)",
+			beforeRect.Y, afterRect.Y, dy)
 	}
 }
 

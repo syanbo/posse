@@ -821,7 +821,7 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 			streaming := d.isMessageStreaming(*m)
 			discHashBool(&h, streaming)
 			if !streaming {
-				discFeedBodyHashSample(&h, m.Body)
+				discFeedBodyHash(&h, m.Body)
 			}
 		}
 		discHashBool(&h, m.KeyAt != nil)
