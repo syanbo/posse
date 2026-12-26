@@ -131,9 +131,34 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// 电脑推来的 agent 状态行（终端底部转圈那一行），没有时为空。
   String? _status;
+  final _statusText = ValueNotifier<String?>(null);
 
   /// 电脑推来的、agent 正在写的那段回复（posse.draft.v1），没有时为空。
   String? _draft;
+  final _draftText = ValueNotifier<String?>(null);
+
+  /// 缓存已折叠的消息列表与稳定行键，避免同帧 `_tail()` / `_anchor()` / `build()` 重复折叠。
+  int _windowVersion = 0;
+  int _cachedTranscriptVersion = -1;
+  bool? _cachedShowReasoning;
+  List<TranscriptEntry> _cachedEntries = const [];
+  List<String> _cachedEntryKeys = const [];
+
+  (List<TranscriptEntry>, List<String>) _foldedTranscript(bool showReasoning) {
+    if (_cachedTranscriptVersion == _windowVersion &&
+        _cachedShowReasoning == showReasoning) {
+      return (_cachedEntries, _cachedEntryKeys);
+    }
+    final entries = foldTranscript(
+      showReasoning ? _window.messages : withoutReasoning(_window.messages),
+    ).toList();
+    final keys = transcriptKeys(entries);
+    _cachedTranscriptVersion = _windowVersion;
+    _cachedShowReasoning = showReasoning;
+    _cachedEntries = entries;
+    _cachedEntryKeys = keys;
+    return (entries, keys);
+  }
 
   /// 电脑那边草稿的全文：后续帧多半只带新加的一段（append），要接在它后面。
   /// 正式回复到了只藏起 [_draft]，这份留着，电脑接着往同一块后面加时才接得上。
@@ -288,8 +313,17 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _onModel() {
     if (!mounted) return;
-    // 断线时草稿不再更新，撤掉；连上后电脑会重新推
-    if (widget.model.rpc == null) _setDraft(null);
+    // 断线时草稿与状态行不再更新，撤掉并同步连接态；连上后电脑会重新推
+    if (widget.model.rpc == null) {
+      final hadRows = _draft != null || _status != null;
+      final before = hadRows ? _tail() : null;
+      _draft = null;
+      _draftText.value = null;
+      _status = null;
+      _statusText.value = null;
+      if (before != null) _anchor(before);
+      if (hadRows || _bound != null) setState(() {});
+    }
     if (widget.model.rpc != _bound || _subscribedSession != _session) {
       _scheduleOpen();
     }
@@ -310,6 +344,8 @@ class _ChatScreenState extends State<ChatScreen> {
     unawaited(_tabs?.cancel());
     _input.removeListener(_onInputChanged);
     _input.dispose();
+    _statusText.dispose();
+    _draftText.dispose();
     _voice.dispose();
     _scroll.dispose();
     super.dispose();
@@ -353,9 +389,17 @@ class _ChatScreenState extends State<ChatScreen> {
     _chatSubId = null;
     _drop(previous, chatSubId: previousChat, tabsId: previousTabs?.id);
     if (_gone || !identical(rpc, _rpc)) return;
+    final hadResetRows = _status != null || _draft != null;
+    final resetBefore = hadResetRows ? _tail() : null;
     _status = null;
+    _statusText.value = null;
     _draft = null;
+    _draftText.value = null;
     _draftBase = '';
+    if (resetBefore != null && mounted) {
+      _anchor(resetBefore);
+      setState(() {});
+    }
     try {
       if (reconnect) {
         final tabs = await rpc.subscribe('session.tabs.subscribe', {
@@ -417,10 +461,20 @@ class _ChatScreenState extends State<ChatScreen> {
           final text = frame['text'];
           final next = text is String && text.isNotEmpty ? text : null;
           if (next != _status) {
-            final before = _tail();
+            final wasWorking = _working;
+            final nextWorking =
+                !_ended &&
+                _rpc != null &&
+                (agentStateOf(tab.state) == AgentState.working || next != null);
+            final before = nextWorking != wasWorking ? _tail() : null;
             _status = next;
-            _anchor(before);
-            setState(() {});
+            _statusText.value = next;
+            // 状态行已显示且仍在显示时仅局部刷新文字，避免每 500ms 重建整页与 SelectionArea；
+            // 显隐翻转时使用修改前快照做滚动锚定，防止上滑翻历史时视口跳行。
+            if (before != null) {
+              _anchor(before);
+              setState(() {});
+            }
           }
           return;
         }
@@ -444,12 +498,16 @@ class _ChatScreenState extends State<ChatScreen> {
         }
         final before = _tail();
         // 正式的回复到了，草稿让位；电脑那边也会跟着推空草稿，这里不等它
-        if (frameHasReply(frame)) _draft = null;
+        if (frameHasReply(frame)) {
+          _draft = null;
+          _draftText.value = null;
+        }
         // 人往上翻着看时不裁窗口：裁掉的正是在看的那段，展开的工具组也会跟着收起。回到底部的下一帧再裁
         final atBottom = !_scroll.hasClients || _scroll.position.pixels <= 80;
         final prevEchoCount = _echoes.items.length;
         final prevLastUser = _lastUserMessageKey();
         _window.applyFrame(frame, limit: atBottom ? 40 : 0);
+        _windowVersion++;
         _echoes.reconcile(_window.messages);
         if (_echoes.items.length < prevEchoCount ||
             _lastUserMessageKey() != prevLastUser) {
@@ -520,9 +578,12 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     _uploaded.clear();
     _window = ChatWindow();
+    _windowVersion++;
     _echoes = LocalEchoes();
     _perm = const LivePermission();
     _status = _draft = _notice = null;
+    _statusText.value = null;
+    _draftText.value = null;
     _draftBase = '';
     _newBelow = _stick = _loadingEarlier = false;
     _sending = _submissions.containsKey(_session);
@@ -578,6 +639,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final beforeCount = _window.messages.length;
       final tail = _tail();
       _window.applyOlderPage(page);
+      _windowVersion++;
       _anchor(tail);
       setState(() {});
       if (_window.messages.length > beforeCount) _loadEarlierIfAtTop();
@@ -663,8 +725,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final epoch = _sessionEpoch;
     final origin = _session;
     final uploaded = <ComposerAttachment>[];
-    var previewBudget =
-        maxTrayPreviewBytes - trayPreviewBytes(_attachments);
+    var previewBudget = maxTrayPreviewBytes - trayPreviewBytes(_attachments);
     _attachRuns++;
     try {
       for (final (i, file) in files.indexed) {
@@ -929,7 +990,9 @@ class _ChatScreenState extends State<ChatScreen> {
                     item.bytes!,
                     onProgress: (done) {
                       if (_isCurrent(epoch)) {
-                        setState(() => _upload = (idx, pendingImages.length, done));
+                        setState(
+                          () => _upload = (idx, pendingImages.length, done),
+                        );
                       }
                     },
                   ),
@@ -1088,12 +1151,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final approval = _visibleApproval();
     final canvas = Theme.of(context).scaffoldBackgroundColor;
     final settings = widget.model.settings;
-    final entries = foldTranscript(
-      settings.showReasoning
-          ? _window.messages
-          : withoutReasoning(_window.messages),
-    ).toList();
-    final entryKeys = transcriptKeys(entries);
+    final (entries, entryKeys) = _foldedTranscript(settings.showReasoning);
     final c = PosseColors.of(context);
     final echoes = _echoes.items;
     final working = _working;
@@ -1129,7 +1187,8 @@ class _ChatScreenState extends State<ChatScreen> {
               final action = await showSessionMore(
                 context,
                 tab: tab,
-                switchLabel: widget.onOpenTerminal == null || _ended || tab.parked
+                switchLabel:
+                    widget.onOpenTerminal == null || _ended || tab.parked
                     ? null
                     : context.l10n.chatSwitchToTerminal,
                 switchIcon: Reicons.terminal,
@@ -1253,7 +1312,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                       c,
                                       index,
                                       working: working,
-                                      draft: draft,
+                                      hasDraft: draft != null,
                                       echoes: echoes,
                                       entries: entries,
                                       settings: settings,
@@ -1348,7 +1407,7 @@ class _ChatScreenState extends State<ChatScreen> {
     PosseColors c,
     int index, {
     required bool working,
-    required String? draft,
+    required bool hasDraft,
     required List<LocalEcho> echoes,
     required List<TranscriptEntry> entries,
     required AppSettings settings,
@@ -1356,12 +1415,23 @@ class _ChatScreenState extends State<ChatScreen> {
     var at = index;
     if (working) {
       if (at == 0) {
-        return WorkingRow(status: _status, tool: tab.toolName);
+        return ValueListenableBuilder<String?>(
+          valueListenable: _statusText,
+          builder: (_, status, _) =>
+              WorkingRow(status: status, tool: tab.toolName),
+        );
       }
       at--;
     }
-    if (draft != null) {
-      if (at == 0) return DraftBubble(text: draft, agent: tab.agent);
+    if (hasDraft) {
+      if (at == 0) {
+        return ValueListenableBuilder<String?>(
+          valueListenable: _draftText,
+          builder: (_, text, _) => text == null
+              ? const SizedBox.shrink()
+              : DraftBubble(text: text, agent: tab.agent),
+        );
+      }
       at--;
     }
     if (at < echoes.length) {
@@ -1410,8 +1480,21 @@ class _ChatScreenState extends State<ChatScreen> {
   /// 草稿变了：断线、撤掉都传 null。
   void _setDraft(String? next) {
     if (!mounted || next == _draft) return;
+    final hadDraft = _draft != null;
+    final hasDraft = next != null;
+    final atBottom =
+        !_scroll.hasClients ||
+        _scroll.position.pixels <= _chatObserver.fixedPositionOffset;
+    if (hadDraft && hasDraft && atBottom) {
+      // 贴底流式追加仅局部刷新 DraftBubble，避免每帧重建整个 SelectionArea 与历史消息列表。
+      _draft = next;
+      _draftText.value = next;
+      if (_stick) _jumpToLatest();
+      return;
+    }
     final before = _tail();
     _draft = next;
+    _draftText.value = next;
     _anchor(before);
     setState(() {});
   }
@@ -1419,11 +1502,7 @@ class _ChatScreenState extends State<ChatScreen> {
   /// 倒序列表的下标顺序：下标 0 是视觉底部。不含「更早的消息」那一行，它只加在尾部。
   ChatTail _tail() {
     final settings = widget.model.settings;
-    final entries = foldTranscript(
-      settings.showReasoning
-          ? _window.messages
-          : withoutReasoning(_window.messages),
-    ).toList();
+    final (entries, ids) = _foldedTranscript(settings.showReasoning);
     final echoes = _echoes.items;
     final keys = <String>[];
     final sizes = <int>[];
@@ -1440,7 +1519,6 @@ class _ChatScreenState extends State<ChatScreen> {
       keys.add('echo:${identityHashCode(echo)}');
       sizes.add(echo.text.length + echo.images);
     }
-    final ids = transcriptKeys(entries);
     for (var i = entries.length - 1; i >= 0; i--) {
       keys.add(ids[i]);
       sizes.add(entrySize(entries[i]));

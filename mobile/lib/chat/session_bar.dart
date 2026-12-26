@@ -170,17 +170,20 @@ extension on SessionTitle {
                   minGap: 4,
                   children: [
                     ContextMeter(tab: tab, model: model, gap: 0),
-                    LatencyLabel(
-                      latency: model.latency,
-                      unresponsive: model.unresponsive,
-                      route: shortRouteLabel(
-                        l,
-                        model.connectedUrl,
-                        peerRoute: model.tailscalePeerRoute,
+                    ValueListenableBuilder<int>(
+                      valueListenable: model.latencyNotifier,
+                      builder: (context, _, _) => LatencyLabel(
+                        latency: model.latency,
+                        unresponsive: model.unresponsive,
+                        route: shortRouteLabel(
+                          l,
+                          model.connectedUrl,
+                          peerRoute: model.tailscalePeerRoute,
+                        ),
+                        alignment: AlignmentDirectional.centerStart,
+                        gap: 0,
+                        size: Ic.inline,
                       ),
-                      alignment: AlignmentDirectional.centerStart,
-                      gap: 0,
-                      size: Ic.inline,
                     ),
                     HostBatteryLabel(
                       battery: model.hostBattery,

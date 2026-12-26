@@ -12,6 +12,7 @@ import 'l10n/l10n.dart';
 import 'ui/keyboard.dart';
 import 'ui/splash.dart';
 import 'ui/theme.dart';
+import 'ui/widgets.dart' show setStatusClocksActive;
 import 'update/update.dart';
 import 'voice/voice_service.dart';
 import 'workspace/workspace.dart';
@@ -41,6 +42,14 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
   final _light = posseTheme(Brightness.light);
   final _dark = posseTheme(Brightness.dark);
   bool _splash = true;
+  late (String, String, bool, bool) _rootState = _captureRootState();
+
+  (String, String, bool, bool) _captureRootState() => (
+    widget.model.settings.theme,
+    widget.model.settings.language,
+    widget.model.restored,
+    widget.model.offer == null && widget.model.computers.isEmpty,
+  );
 
   @override
   void initState() {
@@ -66,9 +75,11 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
     switch (state) {
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
+        setStatusClocksActive(false);
         if (!_away) widget.model.presence(foreground: false);
         _away = true;
       case AppLifecycleState.resumed:
+        setStatusClocksActive(true);
         if (_away) {
           widget.model.presence(foreground: true);
           unawaited(widget.model.wake());
@@ -89,7 +100,18 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
   }
 
   @override
+  void didUpdateWidget(PosseApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      oldWidget.model.removeListener(_rebuild);
+      widget.model.addListener(_rebuild);
+      _rootState = _captureRootState();
+    }
+  }
+
+  @override
   void dispose() {
+    if (_away) setStatusClocksActive(true);
     WidgetsBinding.instance.removeObserver(this);
     widget.model.removeListener(_rebuild);
     widget.model.dispose();
@@ -98,6 +120,9 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
 
   void _rebuild() {
     syncKeepAlive(widget.model.settings.backgroundKeep);
+    final next = _captureRootState();
+    if (next == _rootState) return;
+    _rootState = next;
     if (mounted) setState(() {});
   }
 

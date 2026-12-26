@@ -69,7 +69,12 @@ class _ContextMeterState extends State<ContextMeter> {
   var _unsupported = false;
 
   bool get _applies =>
-      const {'claude', 'codex', 'antigravity', 'opencode'}.contains(widget.tab.agent) &&
+      const {
+        'claude',
+        'codex',
+        'antigravity',
+        'opencode',
+      }.contains(widget.tab.agent) &&
       (widget.tab.sessionId?.isNotEmpty ?? false);
 
   @override
@@ -276,8 +281,12 @@ class _ContextRing extends StatefulWidget {
 }
 
 class _ContextRingState extends State<_ContextRing>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
+  /// 跨过 90% 阈值后轻柔呼吸 3 个周期即停在满不透明度，避免常驻 60/120Hz 满帧空转耗电发热。
+  static const _maxPulseCycles = 3;
+
   AnimationController? _pulse;
+  int _completedCycles = 0;
 
   bool get _shouldPulse => widget.percent >= 90;
 
@@ -290,24 +299,54 @@ class _ContextRingState extends State<_ContextRing>
   @override
   void didUpdateWidget(_ContextRing old) {
     super.didUpdateWidget(old);
-    if ((old.percent >= 90) != _shouldPulse) _syncPulse();
+    if ((old.percent >= 90) != _shouldPulse) {
+      if (_shouldPulse) _completedCycles = 0;
+      _syncPulse();
+    }
+  }
+
+  void _onPulseStatus(AnimationStatus status) {
+    final pulse = _pulse;
+    if (pulse == null || !_shouldPulse) return;
+    if (status == AnimationStatus.dismissed) {
+      pulse.forward();
+    } else if (status == AnimationStatus.completed) {
+      _completedCycles++;
+      if (_completedCycles < _maxPulseCycles) {
+        pulse.reverse();
+      } else {
+        // 播完有限周期后立即释放控制器与外层 AnimatedBuilder，直接回到静态高亮圆环。
+        _syncPulse();
+        if (mounted) setState(() {});
+      }
+    }
   }
 
   void _syncPulse() {
-    final active = _shouldPulse && !reduceMotionOf(context);
+    final active =
+        _shouldPulse &&
+        !reduceMotionOf(context) &&
+        _completedCycles < _maxPulseCycles;
     if (active && _pulse == null) {
-      _pulse = AnimationController(
+      final ctrl = AnimationController(
         vsync: this,
         duration: const Duration(milliseconds: 1600),
-      )..repeat(reverse: true);
+        value: 1.0,
+      );
+      ctrl.addStatusListener(_onPulseStatus);
+      ctrl.reverse();
+      _pulse = ctrl;
     } else if (!active && _pulse != null) {
-      _pulse!.dispose();
+      _pulse!
+        ..removeStatusListener(_onPulseStatus)
+        ..dispose();
       _pulse = null;
     }
   }
 
   @override
   void dispose() {
+    _pulse?.removeStatusListener(_onPulseStatus);
     _pulse?.dispose();
     super.dispose();
   }
@@ -562,12 +601,7 @@ class _ContextMeterSheetState extends State<_ContextMeterSheet> {
                               ),
                             ),
                           ),
-                          if (resetText(
-                                l,
-                                row.window.resetsAt,
-                                now,
-                                h24: h24,
-                              )
+                          if (resetText(l, row.window.resetsAt, now, h24: h24)
                               case final reset when reset.isNotEmpty) ...[
                             const SizedBox(width: 8),
                             Flexible(
@@ -592,9 +626,9 @@ class _ContextMeterSheetState extends State<_ContextMeterSheet> {
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(Rd.pill),
                               child: LinearProgressIndicator(
-                                value: (shownPercent(row.window, remaining) /
-                                        100)
-                                    .clamp(0.0, 1.0),
+                                value:
+                                    (shownPercent(row.window, remaining) / 100)
+                                        .clamp(0.0, 1.0),
                                 minHeight: 4,
                                 color: _levelColor(
                                   c,

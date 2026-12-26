@@ -82,8 +82,8 @@ class AgentTile extends StatelessWidget {
         border: agent == 'codex'
             ? Border.all(color: Brand.codexEdge)
             : agent == 'opencode' && c.dark
-                ? Border.all(color: Brand.opencodeDarkEdge)
-                : null,
+            ? Border.all(color: Brand.opencodeDarkEdge)
+            : null,
       ),
       alignment: Alignment.center,
       child: agent == 'codex'
@@ -296,18 +296,21 @@ class StatusHex extends StatelessWidget {
     if (state == AgentState.background) {
       return ReiconView(Reicons.clock, size: size, color: color);
     }
-    final animate = !still && this.color == null;
+    final tickerOn = TickerMode.valuesOf(context).enabled;
+    final animate = !still && this.color == null && tickerOn;
     if (state == AgentState.tasks) {
-      return CustomPaint(
+      final child = CustomPaint(
         size: Size.square(size),
         painter: _PulsePainter(color, animate: animate),
       );
+      return animate ? RepaintBoundary(child: child) : child;
     }
     if (state == AgentState.unread) {
-      return CustomPaint(
+      final child = CustomPaint(
         size: Size.square(size),
         painter: _BellPainter(color, animate: animate),
       );
+      return animate ? RepaintBoundary(child: child) : child;
     }
     return CustomPaint(
       size: Size.square(size),
@@ -320,17 +323,66 @@ class StatusHex extends StatelessWidget {
 const _starFrames = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 const _starFrame = Duration(milliseconds: 160);
 
-/// 按固定周期加一的时钟：用它的图标一起变，屏幕上没有它们时停掉计时器。
+/// 按固定周期加一的时钟：用它的图标一起变，屏幕上没有它们或 App 退后台时停掉计时器；
+/// 支持配置单周期内的活动窗（[activeMs]/[cycleMs]），静息阶段整段休眠不空跑定时器。
+/// 相位完全按自身 Timer 推进（不读宿主墙钟），既免疫系统校时跳变，也在 FakeAsync 单测中严格确定。
 class _Clock extends ValueNotifier<int> {
-  _Clock(this.period) : super(0);
+  _Clock(this.period, {this.activeMs, this.cycleMs}) : super(0);
 
   final Duration period;
+  final int? activeMs;
+  final int? cycleMs;
   Timer? _timer;
+  bool _active = true;
+  int _phaseMs = 0;
+
+  bool get isRunning => _timer?.isActive ?? false;
+  int get phaseMs => _phaseMs;
+
+  void setActive(bool active) {
+    if (_active == active) return;
+    _active = active;
+    if (!active) {
+      _timer?.cancel();
+      _timer = null;
+    } else if (hasListeners) {
+      _phaseMs = 0;
+      value++;
+      _schedule();
+    }
+  }
+
+  void _schedule() {
+    if (!_active || !hasListeners || _timer != null) return;
+    final cycle = cycleMs;
+    final active = activeMs;
+    if (cycle == null || active == null) {
+      _timer = Timer.periodic(period, (_) => value++);
+      return;
+    }
+    _armNext(cycle, active);
+  }
+
+  void _armNext(int cycle, int active) {
+    if (!_active || !hasListeners) return;
+    final stepMs = _phaseMs < active
+        ? math.min(period.inMilliseconds, active - _phaseMs)
+        : math.max(1, cycle - _phaseMs);
+    _timer = Timer(Duration(milliseconds: stepMs), () {
+      _timer = null;
+      if (!_active || !hasListeners) return;
+      _phaseMs = (_phaseMs + stepMs) % cycle;
+      value++;
+      _armNext(cycle, active);
+    });
+  }
 
   @override
   void addListener(VoidCallback listener) {
+    final wasEmpty = !hasListeners;
     super.addListener(listener);
-    _timer ??= Timer.periodic(period, (_) => value++);
+    if (wasEmpty) _phaseMs = 0;
+    _schedule();
   }
 
   @override
@@ -339,11 +391,41 @@ class _Clock extends ValueNotifier<int> {
     if (!hasListeners) {
       _timer?.cancel();
       _timer = null;
+      _phaseMs = 0;
     }
   }
 }
 
 final _starClock = _Clock(_starFrame);
+
+/// 等任务的波形和没看的铃铛各用独立周期时钟，静息阶段休眠不空跑 50ms 定时器。
+final _pulseClock = _Clock(
+  const Duration(milliseconds: 50),
+  activeMs: _pulseSweep,
+  cycleMs: _pulseSweep + _pulseRest,
+);
+final _bellClock = _Clock(
+  const Duration(milliseconds: 50),
+  activeMs: _bellRing,
+  cycleMs: _bellRing + _bellRest,
+);
+
+/// App 前后台切换时启停全局状态图标时钟，避免开启 iOS 后台静音保活后定时器在后台持续空转。
+void setStatusClocksActive(bool active) {
+  _starClock.setActive(active);
+  _pulseClock.setActive(active);
+  _bellClock.setActive(active);
+}
+
+@visibleForTesting
+bool get statusClocksRunning =>
+    _starClock.isRunning || _pulseClock.isRunning || _bellClock.isRunning;
+
+@visibleForTesting
+int get bellClockTicks => _bellClock.value;
+
+@visibleForTesting
+int get pulseClockTicks => _pulseClock.value;
 
 class WorkingStar extends StatelessWidget {
   const WorkingStar({super.key, required this.size, required this.color});
@@ -351,48 +433,55 @@ class WorkingStar extends StatelessWidget {
   final double size;
   final Color color;
 
+  Widget _glyphText(String glyph) {
+    // Android 把 ✳（默认 emoji 样式）交给彩色 emoji 字体、不认 U+FE0E，会画成绿色。
+    // 换成同样是星号、只有文字样式的 ✱，系统的符号字体里有
+    if (glyph == '✳' && defaultTargetPlatform == TargetPlatform.android) {
+      glyph = '✱';
+    }
+    // 行高 1、上下均分时星号的墨迹本来就在正中，不用像桌面端那样往上挪
+    // 字号比格子大一点，放在 OverflowBox 里居中，不被格子挤得折行
+    return OverflowBox(
+      maxWidth: size * 2,
+      maxHeight: size * 2,
+      child: Text(
+        // U+FE0E 要文字样式：不然 iOS 把 ✳ 画成绿色 emoji
+        '$glyph\uFE0E',
+        textAlign: TextAlign.center,
+        textHeightBehavior: const TextHeightBehavior(
+          leadingDistribution: TextLeadingDistribution.even,
+        ),
+        style: TextStyle(
+          fontSize: size * 1.15,
+          height: 1,
+          color: color,
+          fontFamilyFallback: const ['Apple Symbols', 'Menlo'],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return SizedBox.square(
-      dimension: size,
-      child: ValueListenableBuilder<int>(
-        valueListenable: _starClock,
-        builder: (context, tick, _) {
-          var glyph = _starFrames[tick % _starFrames.length];
-          // Android 把 ✳（默认 emoji 样式）交给彩色 emoji 字体、不认 U+FE0E，会画成绿色。
-          // 换成同样是星号、只有文字样式的 ✱，系统的符号字体里有
-          if (glyph == '✳' && defaultTargetPlatform == TargetPlatform.android) {
-            glyph = '✱';
-          }
-          // 行高 1、上下均分时星号的墨迹本来就在正中，不用像桌面端那样往上挪
-          // 字号比格子大一点，放在 OverflowBox 里居中，不被格子挤得折行
-          return OverflowBox(
-            maxWidth: size * 2,
-            maxHeight: size * 2,
-            child: Text(
-              // U+FE0E 要文字样式：不然 iOS 把 ✳ 画成绿色 emoji
-              '$glyph\uFE0E',
-              textAlign: TextAlign.center,
-              textHeightBehavior: const TextHeightBehavior(
-                leadingDistribution: TextLeadingDistribution.even,
-              ),
-              style: TextStyle(
-                fontSize: size * 1.15,
-                height: 1,
-                color: color,
-                fontFamilyFallback: const ['Apple Symbols', 'Menlo'],
-              ),
-            ),
-          );
-        },
+    // 被压在底层路由（TickerMode=false）时不订阅全局时钟，避免离屏持续唤醒渲染管线。
+    if (!TickerMode.valuesOf(context).enabled) {
+      return SizedBox.square(
+        dimension: size,
+        child: _glyphText(_starFrames[2]),
+      );
+    }
+    return RepaintBoundary(
+      child: SizedBox.square(
+        dimension: size,
+        child: ValueListenableBuilder<int>(
+          valueListenable: _starClock,
+          builder: (context, tick, _) =>
+              _glyphText(_starFrames[tick % _starFrames.length]),
+        ),
       ),
     );
   }
 }
-
-/// 等任务的波形和没看的铃铛共用一个时钟，按时间算这一帧，几个图标一起动。
-/// 只让画笔重画、不重建控件；屏幕上没有它们时停掉计时器。
-final _frameClock = _Clock(const Duration(milliseconds: 50));
 
 /// 等任务的波形照桌面端 waitingPulse：一段亮的像心电图一样从左进、右出（1 秒，两头加减速），停 0.3 秒再来。
 const _pulseSweep = 1000;
@@ -417,7 +506,7 @@ final _pulse = () {
 
 class _PulsePainter extends CustomPainter {
   _PulsePainter(this.color, {required this.animate})
-    : super(repaint: animate ? _frameClock : null);
+    : super(repaint: animate ? _pulseClock : null);
 
   final Color color;
   final bool animate;
@@ -437,8 +526,7 @@ class _PulsePainter extends CustomPainter {
       return;
     }
     canvas.drawPath(_pulse, stroke(color.withValues(alpha: 0.3)));
-    final at =
-        DateTime.now().millisecondsSinceEpoch % (_pulseSweep + _pulseRest);
+    final at = _pulseClock.phaseMs;
     if (at >= _pulseSweep) return;
     final x = at / _pulseSweep;
     final head = x * x * (3 - 2 * x) * (1 + _pulseLen);
@@ -465,7 +553,7 @@ const _bellSwing = 16.0;
 
 class _BellPainter extends CustomPainter {
   _BellPainter(this.color, {required this.animate})
-    : super(repaint: animate ? _frameClock : null);
+    : super(repaint: animate ? _bellClock : null);
 
   final Color color;
   final bool animate;
@@ -473,7 +561,7 @@ class _BellPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (animate) {
-      final d = DateTime.now().millisecondsSinceEpoch % (_bellRing + _bellRest);
+      final d = _bellClock.phaseMs;
       if (d < _bellRing) {
         final x = d / _bellRing;
         final angle = _bellSwing * (1 - x) * math.sin(x * 3 * 2 * math.pi);
@@ -1643,11 +1731,7 @@ class SendNowGlyph extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ReiconView(
-          Reicons.chevronUp,
-          size: size * 0.85,
-          color: color,
-        ),
+        ReiconView(Reicons.chevronUp, size: size * 0.85, color: color),
         ReiconView(Reicons.returnKey, size: size, color: color),
       ],
     );

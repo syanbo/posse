@@ -195,10 +195,7 @@ class _PairScreenState extends State<PairScreen> {
             if (canScan) ...[
               FilledButton.icon(
                 onPressed: busy ? null : _scan,
-                icon: const ReiconView(
-                  Reicons.qrScan,
-                  size: Ic.medium,
-                ),
+                icon: const ReiconView(Reicons.qrScan, size: Ic.medium),
                 label: Text(busy ? l.pairConnecting : l.pairScanButton),
               ),
               const SizedBox(height: 10),
@@ -466,6 +463,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   final ValueNotifier<String?> _openSwipe = ValueNotifier(null);
   final ScrollController _scroll = ScrollController();
   String? _lastActiveId;
+  bool? _visible;
+  bool _dirtyWhileHidden = false;
 
   PosseAppModel get model => widget.model;
 
@@ -473,30 +472,70 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   void initState() {
     super.initState();
     _lastActiveId = model.activeId;
+    widget.model.addListener(_onModelChanged);
     if (model.rpc != null && !model.botChatsLoaded) {
       unawaited(model.refreshBotChats());
     }
   }
 
   @override
-  void didUpdateWidget(WorkspaceScreen old) {
-    super.didUpdateWidget(old);
-    if (_lastActiveId != model.activeId) {
-      _lastActiveId = model.activeId;
-      if (_dragFoldProjects) {
-        _projectDragToken++;
-        _dragFoldProjects = false;
-      }
-      if (_openSwipe.value != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _closeSwipe();
-        });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (visible != _visible) {
+      final wasHidden = _visible == false;
+      _visible = visible;
+      widget.model.setHomeVisible(this, visible);
+      if (wasHidden && visible && _dirtyWhileHidden) {
+        _dirtyWhileHidden = false;
+        _syncActiveComputerChange();
+        if (mounted) setState(() {});
       }
     }
   }
 
+  void _onModelChanged() {
+    if (!mounted) return;
+    if (_visible == false) {
+      _dirtyWhileHidden = true;
+      return;
+    }
+    _syncActiveComputerChange();
+    setState(() {});
+  }
+
+  void _syncActiveComputerChange() {
+    if (_lastActiveId == model.activeId) return;
+    _lastActiveId = model.activeId;
+    if (_dragFoldProjects) {
+      _projectDragToken++;
+      _dragFoldProjects = false;
+    }
+    if (_openSwipe.value != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _closeSwipe();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(WorkspaceScreen old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.model, widget.model)) {
+      old.model.removeListener(_onModelChanged);
+      old.model.setHomeVisible(this, false);
+      widget.model.addListener(_onModelChanged);
+      if (_visible case final visible?) {
+        widget.model.setHomeVisible(this, visible);
+      }
+    }
+    _syncActiveComputerChange();
+  }
+
   @override
   void dispose() {
+    widget.model.removeListener(_onModelChanged);
+    widget.model.setHomeVisible(this, false);
     _openSwipe.dispose();
     _scroll.dispose();
     super.dispose();
@@ -542,7 +581,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     bool showDrafts,
     Map<String, Set<String>> hiddenBotTasks,
   ) {
-    if (!showDrafts || chatRow == null || model.isCollapsed(_draftsCollapseKey)) {
+    if (!showDrafts ||
+        chatRow == null ||
+        model.isCollapsed(_draftsCollapseKey)) {
       return 0;
     }
     return _workspaceVisibleTabs(chatRow.id, hiddenBotTasks).length;
@@ -798,9 +839,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     _openingBot = true;
     final l = context.l10n;
     try {
-      final res = await DiscussionApi(model).callRpc('bot.chat.open', {
-        'id': id,
-      });
+      final res = await DiscussionApi(model)
+          .callRpc('bot.chat.open', {'id': id});
       final disc = discMap(res['discussion']);
       if (!context.mounted ||
           !identical(model.rpc, startRpc) ||
@@ -810,9 +850,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       await _openDiscussionRoom(context, disc, expandBotId: id);
     } catch (error) {
       if (!context.mounted || !identical(model.rpc, startRpc)) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
     } finally {
       _openingBot = false;
     }
@@ -838,9 +877,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       await _openDiscussionRoom(context, disc, expandBotId: id);
     } catch (error) {
       if (!context.mounted || !identical(model.rpc, startRpc)) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
     } finally {
       _openingBot = false;
     }
@@ -939,9 +977,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       _openWorkspace(context, row);
     } catch (error) {
       if (!context.mounted || !identical(model.rpc, startRpc)) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
     } finally {
       if (model.isOpeningDraftsFor(startRpc)) {
         model.setOpeningDrafts(null);
@@ -1047,17 +1084,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       if (!model.connecting)
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: LatencyLabel(
-                            latency: model.latency,
-                            unresponsive: model.unresponsive,
-                            route: shortRouteLabel(
-                              l,
-                              model.connectedUrl,
-                              peerRoute: model.tailscalePeerRoute,
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: model.latencyNotifier,
+                            builder: (context, _, _) => LatencyLabel(
+                              latency: model.latency,
+                              unresponsive: model.unresponsive,
+                              route: shortRouteLabel(
+                                l,
+                                model.connectedUrl,
+                                peerRoute: model.tailscalePeerRoute,
+                              ),
+                              alignment: AlignmentDirectional.centerEnd,
+                              gap: 0,
+                              size: Ic.small,
                             ),
-                            alignment: AlignmentDirectional.centerEnd,
-                            gap: 0,
-                            size: Ic.small,
                           ),
                         ),
                       IconButton(
@@ -1094,11 +1134,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 ),
               ),
             ),
-            icon: ReiconView(
-              Reicons.settings,
-              size: Ic.button,
-              color: c.text,
-            ),
+            icon: ReiconView(Reicons.settings, size: Ic.button, color: c.text),
           ),
           const SizedBox(width: 10),
         ],
@@ -1323,7 +1359,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
-    final collapsed = _dragFoldProjects || model.isCollapsed(_draftsCollapseKey);
+    final collapsed =
+        _dragFoldProjects || model.isCollapsed(_draftsCollapseKey);
     final sessionList = row == null
         ? null
         : _sessionsWidget(context, row, treeIndex);
@@ -1337,7 +1374,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       _ProjectHeader(
         name: l.homeDrafts,
         icon: _projectIcon(c, row, fallback: Reicons.edit),
-        count: row == null ? 0 : _workspaceVisibleLiveCount(row, hiddenBotTasks),
+        count: row == null
+            ? 0
+            : _workspaceVisibleLiveCount(row, hiddenBotTasks),
         expandable: sessionList != null,
         collapsed: collapsed,
         state: row == null
@@ -1490,10 +1529,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             (discText(raw, 'customName').isNotEmpty
                 ? discText(raw, 'customName')
                 : null);
-        final createdAt =
-            (liveTab != null && liveTab.createdAt > 0
-                ? DateTime.fromMillisecondsSinceEpoch(liveTab.createdAt)
-                : DateTime.tryParse(discText(raw, 'createdAt'))?.toLocal());
+        final createdAt = (liveTab != null && liveTab.createdAt > 0
+            ? DateTime.fromMillisecondsSinceEpoch(liveTab.createdAt)
+            : DateTime.tryParse(discText(raw, 'createdAt'))?.toLocal());
         final rawTitle = liveTab?.title ?? discText(raw, 'title');
         final tab =
             liveTab ??
@@ -1642,13 +1680,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return rem > 0 ? rem : 0;
   }
 
-  ({
-    int unread,
-    bool waiting,
-    bool working,
-    bool taskUnread,
-    bool hasChildren,
-  })
+  ({int unread, bool waiting, bool working, bool taskUnread, bool hasChildren})
   _botItemStats(
     DiscJson item, {
     required List<DiscJson> chats,
@@ -1772,8 +1804,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             model.toggleProject(_botsCollapseKey);
           },
         ),
-        if (hasItems)
-          _botsTreeBody(context, botTasksByRole: botTasksByRole),
+        if (hasItems) _botsTreeBody(context, botTasksByRole: botTasksByRole),
       ];
     }
     final active = model.legacyDiscussions
@@ -1848,14 +1879,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       for (final g in discList(item['larkGroups']))
         if (discText(discMap(g['discussion']), 'key').isNotEmpty) g,
     ];
-    final st = _botItemStats(
-      item,
-      chats: chats,
-      groups: groups,
-      tasks: tasks,
-    );
+    final st = _botItemStats(item, chats: chats, groups: groups, tasks: tasks);
     final hasChildren = st.hasChildren;
-    final isOpen = hasChildren && botId.isNotEmpty && model.isBotTreeOpen(botId);
+    final isOpen =
+        hasChildren && botId.isNotEmpty && model.isBotTreeOpen(botId);
     final hasLark =
         discText(item, 'larkDmAppId').isNotEmpty ||
         discText(item, 'larkDmAppName').isNotEmpty ||
@@ -2112,10 +2139,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     ),
                   ),
                 ),
-                if (trailing != null) ...[
-                  const SizedBox(width: 8),
-                  trailing,
-                ],
+                if (trailing != null) ...[const SizedBox(width: 8), trailing],
               ],
             ),
           ),
@@ -2153,9 +2177,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       title: title,
       bold: unread,
       trailing: _botDiscSubRowTail(context, chat, now: now),
-      onTap: () => unawaited(
-        _openDiscussionRoom(context, chat, expandBotId: botId),
-      ),
+      onTap: () =>
+          unawaited(_openDiscussionRoom(context, chat, expandBotId: botId)),
     );
   }
 
@@ -2184,9 +2207,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       title: title,
       bold: unread,
       trailing: _botDiscSubRowTail(context, disc, now: now),
-      onTap: () => unawaited(
-        _openDiscussionRoom(context, disc, expandBotId: botId),
-      ),
+      onTap: () =>
+          unawaited(_openDiscussionRoom(context, disc, expandBotId: botId)),
     );
   }
 
@@ -2464,7 +2486,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           ),
           subtitle: model.settings.projectMetaHidden || main.isChat
               ? null
-              : Text(tildePath(main.path), style: mono(Fs.small, color: c.muted)),
+              : Text(
+                  tildePath(main.path),
+                  style: mono(Fs.small, color: c.muted),
+                ),
           count: rows.fold(
             0,
             (n, r) => n + _workspaceVisibleLiveCount(r, hiddenBotTasks),
@@ -2550,11 +2575,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       child: OverflowBox(
         maxWidth: Ic.button + 2,
         maxHeight: Ic.button + 2,
-        child: ReiconView(
-          fallback,
-          size: Ic.button + 2,
-          color: c.accent,
-        ),
+        child: ReiconView(fallback, size: Ic.button + 2, color: c.accent),
       ),
     );
   }
@@ -2783,10 +2804,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 
   /// 生成会话行左滑露出的操作按钮；断线时不露出操作按钮。
-  List<SwipeAction> _sessionSwipeActions(
-    BuildContext context,
-    SessionTab tab,
-  ) {
+  List<SwipeAction> _sessionSwipeActions(BuildContext context, SessionTab tab) {
     if (model.rpc == null) return const [];
     final l = context.l10n;
     final moreAction = SwipeAction(
@@ -3380,23 +3398,20 @@ class _SessionReorderListState extends State<_SessionReorderList> {
       return;
     }
     _autoScrollDelta = delta;
-    _autoScrollTimer ??= Timer.periodic(
-      const Duration(milliseconds: 16),
-      (_) {
-        if (!mounted || _dragTabs == null || !widget.outerScroll.hasClients) {
-          _stopAutoScroll();
-          return;
-        }
-        final p = widget.outerScroll.position;
-        final next = (p.pixels + _autoScrollDelta).clamp(
-          p.minScrollExtent,
-          p.maxScrollExtent,
-        );
-        if (next != p.pixels) {
-          widget.outerScroll.jumpTo(next);
-        }
-      },
-    );
+    _autoScrollTimer ??= Timer.periodic(const Duration(milliseconds: 16), (_) {
+      if (!mounted || _dragTabs == null || !widget.outerScroll.hasClients) {
+        _stopAutoScroll();
+        return;
+      }
+      final p = widget.outerScroll.position;
+      final next = (p.pixels + _autoScrollDelta).clamp(
+        p.minScrollExtent,
+        p.maxScrollExtent,
+      );
+      if (next != p.pixels) {
+        widget.outerScroll.jumpTo(next);
+      }
+    });
   }
 
   @override

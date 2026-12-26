@@ -1102,6 +1102,37 @@ class PosseAppModel extends ChangeNotifier {
   /// 文件树与文本文件的轻量内存缓存（按电脑隔离，带容量上限与内存警告清理）。
   final FileCache fileCache = FileCache();
 
+  /// 高频延迟读数通知（QUIC 每秒读取平滑 RTT），与全量 model 通知解耦，避免每秒重建整棵根路由树。
+  final ValueNotifier<int> latencyNotifier = ValueNotifier<int>(0);
+
+  final Set<Object> _visibleHomes = {};
+  bool _homeVisibilityTracked = false;
+  int _bgPollTicks = 0;
+
+  bool get _homeVisible => !_homeVisibilityTracked || _visibleHomes.isNotEmpty;
+
+  @visibleForTesting
+  bool get homeVisible => _homeVisible;
+
+  /// 由首页路由按实例令牌同步可见性：支持配对页 ↔ 首页重挂载与多实例交错过渡，
+  /// 用户在子页对话时放宽首页列表后台轮询间隔（3s → 15s），返回首页后立即刷新。
+  void setHomeVisible(Object owner, bool visible) {
+    if (_disposed) return;
+    final wasVisible = _homeVisible;
+    _homeVisibilityTracked = true;
+    final changed = visible
+        ? _visibleHomes.add(owner)
+        : _visibleHomes.remove(owner);
+    if (!changed && wasVisible == _homeVisible) return;
+    final nowVisible = _homeVisible;
+    if (nowVisible == wasVisible) return;
+    _bgPollTicks = 0;
+    if (nowVisible && !appAway && rpc != null) {
+      unawaited(refreshWorktrees(poll: true));
+      unawaited(refreshBotChats());
+    }
+  }
+
   PosseLink? _connectingLink;
   bool _tsReadyDuringConnect = false;
 
@@ -1277,6 +1308,7 @@ class PosseAppModel extends ChangeNotifier {
     hostBattery = next;
     notifyListeners();
   }
+
   List<RemoteHostSummary> remoteHosts = const [];
   var remoteHostsLoading = false;
   Object? remoteHostsError;
@@ -1787,7 +1819,9 @@ class PosseAppModel extends ChangeNotifier {
         notifyListeners();
       };
       created.onLatency = () {
-        if (gen == _connectGen && identical(link, created)) notifyListeners();
+        if (gen == _connectGen && identical(link, created) && !_disposed) {
+          latencyNotifier.value++;
+        }
       };
       created.onPeerRoute = () {
         if (gen == _connectGen && identical(link, created)) notifyListeners();
@@ -1810,11 +1844,12 @@ class PosseAppModel extends ChangeNotifier {
       final isFirstEver = saved.computers.isEmpty;
       final retryWindow = isFirstEver
           ? firstConnectWindow
-          : (isNewRemotePair &&
-                _hasPrivateLanAddress(parsed, created.quicUrls))
+          : (isNewRemotePair && _hasPrivateLanAddress(parsed, created.quicUrls))
           ? remoteLanConnectWindow
           : null;
-      final budget = retryWindow == null ? null : _ForegroundBudget(retryWindow);
+      final budget = retryWindow == null
+          ? null
+          : _ForegroundBudget(retryWindow);
       var tsRetried = false;
       while (true) {
         _tsReadyDuringConnect = false;
@@ -1930,11 +1965,15 @@ class PosseAppModel extends ChangeNotifier {
       // 等的时候用户断开了：不再起轮询
       if (gen != _connectGen) return false;
       _poll?.cancel();
+      _bgPollTicks = 0;
       _poll = Timer.periodic(const Duration(seconds: 3), (_) {
-        if (!appAway) {
-          unawaited(refreshWorktrees(poll: true));
-          unawaited(refreshBotChats());
+        if (appAway) return;
+        if (!_homeVisible) {
+          _bgPollTicks++;
+          if (_bgPollTicks % 5 != 0) return;
         }
+        unawaited(refreshWorktrees(poll: true));
+        unawaited(refreshBotChats());
       });
       return true;
     } catch (caught) {
@@ -2140,7 +2179,10 @@ class PosseAppModel extends ChangeNotifier {
           projectOrder: List.of(
             old.projectOrder.isNotEmpty ? old.projectOrder : other.projectOrder,
           ),
-          sessionOrder: _mergeSessionOrder(old.sessionOrder, other.sessionOrder),
+          sessionOrder: _mergeSessionOrder(
+            old.sessionOrder,
+            other.sessionOrder,
+          ),
           collapsed: List.of(
             old.collapsed.isNotEmpty ? old.collapsed : other.collapsed,
           ),
@@ -3099,6 +3141,7 @@ class PosseAppModel extends ChangeNotifier {
     tailscale.removeListener(_onTailscaleChanged);
     tailscale.onBecameRunning = null;
     tailscale.dispose();
+    latencyNotifier.dispose();
     super.dispose();
   }
 }

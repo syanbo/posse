@@ -236,13 +236,16 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
 
   PhoneRpc? _boundRpc;
   String? _boundComputerId;
+  bool _hadLatencyRow = false;
 
   @override
   void initState() {
     super.initState();
     _boundRpc = widget.model.rpc;
     _boundComputerId = widget.model.activeId;
+    _hadLatencyRow = widget.model.latency != null || widget.model.unresponsive;
     widget.model.addListener(_onModelChanged);
+    widget.model.latencyNotifier.addListener(_onLatencyChanged);
     _pollTimer = Timer.periodic(_autoRefreshInterval, (_) {
       if (!mounted ||
           widget.model.rpc == null ||
@@ -264,9 +267,27 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
   void dispose() {
     _pollTimer?.cancel();
     widget.model.removeListener(_onModelChanged);
+    widget.model.latencyNotifier.removeListener(_onLatencyChanged);
     _loadGen++;
     _memGen++;
     super.dispose();
+  }
+
+  void _onLatencyChanged() {
+    if (!mounted) return;
+    final hasLatency =
+        widget.model.latency != null || widget.model.unresponsive;
+    if (hasLatency == _hadLatencyRow) return;
+    _hadLatencyRow = hasLatency;
+    // route 为空时外层连接行依赖 hasLatency 决定是否入列，布尔翻转时重建一次以保持分隔线一致。
+    if (routeLabel(
+          context.l10n,
+          widget.model.connectedUrl,
+          peerRoute: widget.model.tailscalePeerRoute,
+        ) ==
+        null) {
+      setState(() {});
+    }
   }
 
   void _onModelChanged() {
@@ -364,14 +385,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       final memGen = ++_memGen;
       final expanded = _expanded.toList()..sort();
       futures.add(
-        _fetchMemory(
-          rpc,
-          computerId,
-          epoch,
-          memGen,
-          expanded,
-          silent: silent,
-        ),
+        _fetchMemory(rpc, computerId, epoch, memGen, expanded, silent: silent),
       );
     }
     await Future.wait(futures);
@@ -678,9 +692,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     final connected = widget.model.rpc != null;
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(title.isEmpty ? l.hostDetailsTitle : title),
-      ),
+      appBar: AppBar(title: Text(title.isEmpty ? l.hostDetailsTitle : title)),
       body: SideSafe(
         child: !connected
             ? Center(
@@ -713,9 +725,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
                     else if (!_infoUnsupported)
                       Section(
                         title: l.hostSectionResources,
-                        children: [
-                          _fullWidthNote(c, l.hostDetailLegacyNote),
-                        ],
+                        children: [_fullWidthNote(c, l.hostDetailLegacyNote)],
                       ),
                   ],
                 ),
@@ -737,7 +747,9 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
         : (live?.platform.isNotEmpty == true
               ? live!.platform
               : (saved?.platform ?? ''));
-    final arch = info?.arch.isNotEmpty == true ? info!.arch : (live?.arch ?? '');
+    final arch = info?.arch.isNotEmpty == true
+        ? info!.arch
+        : (live?.arch ?? '');
     final edition = info?.edition.isNotEmpty == true
         ? info!.edition
         : (live?.edition.isNotEmpty == true
@@ -770,56 +782,67 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       widget.model.connectedUrl,
       peerRoute: widget.model.tailscalePeerRoute,
     );
-    final hasLatency =
-        widget.model.latency != null || widget.model.unresponsive;
-    if (route != null || hasLatency) {
+    if (route != null ||
+        widget.model.latency != null ||
+        widget.model.unresponsive) {
       rows.add(
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  l.hostFieldConnection,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: Fs.body, color: c.muted),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 2,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Wrap(
-                    alignment: WrapAlignment.end,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 2,
-                    children: [
-                      if (route != null)
-                        Text(
-                          route,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: Fs.body, color: c.text),
-                        ),
-                      if (hasLatency)
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerRight,
-                          child: LatencyLabel(
-                            latency: widget.model.latency,
-                            unresponsive: widget.model.unresponsive,
-                            gap: 0,
-                          ),
-                        ),
-                    ],
+        ValueListenableBuilder<int>(
+          valueListenable: widget.model.latencyNotifier,
+          builder: (context, _, _) {
+            final hasLatency =
+                widget.model.latency != null || widget.model.unresponsive;
+            if (route == null && !hasLatency) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      l.hostFieldConnection,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: Fs.body, color: c.muted),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Wrap(
+                        alignment: WrapAlignment.end,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 2,
+                        children: [
+                          if (route != null)
+                            Text(
+                              route,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: Fs.body,
+                                color: c.text,
+                              ),
+                            ),
+                          if (hasLatency)
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerRight,
+                              child: LatencyLabel(
+                                latency: widget.model.latency,
+                                unresponsive: widget.model.unresponsive,
+                                gap: 0,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         ),
       );
     }

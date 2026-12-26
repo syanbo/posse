@@ -3449,7 +3449,10 @@ class _DeskPageState extends State<DeskPage>
                         if (_debugOpen)
                           RepaintBoundary(
                             child: ListenableBuilder(
-                              listenable: widget.model,
+                              listenable: Listenable.merge([
+                                widget.model,
+                                widget.model.latencyNotifier,
+                              ]),
                               builder: (context, _) =>
                                   ValueListenableBuilder<DeskStats>(
                                     valueListenable: _statsTick,
@@ -3613,7 +3616,11 @@ class _DeskPageState extends State<DeskPage>
   }
 
   Widget _statusPill() => ListenableBuilder(
-    listenable: Listenable.merge([widget.model, _shieldState]),
+    listenable: Listenable.merge([
+      widget.model,
+      widget.model.latencyNotifier,
+      _shieldState,
+    ]),
     builder: (context, _) => ValueListenableBuilder<DeskStats>(
       valueListenable: _statsTick,
       builder: (context, stats, _) => DeskStatusPill(
