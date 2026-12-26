@@ -328,11 +328,21 @@ extension _ComposerViews on _DiscussionRoomState {
                 },
           onTap: () => locate(quote),
         ),
-      // 回答不带附件：回答模式下先藏起来，回到发言时还在
-      if (answering.isEmpty)
-        for (final a in attachments)
-          chip(discText(a, 'name'), locked ? null : () => removeAttachment(a)),
     ];
+    // 回答不带附件：回答模式下先藏起来，回到发言时还在
+    final trayAttachments = answering.isEmpty
+        ? [
+            for (final a in attachments)
+              ComposerAttachment(
+                name: discText(a, 'name'),
+                bytes: attachmentPreviews[discText(a, 'staged')],
+                sizeBytes: a['size'] is num ? (a['size'] as num).toInt() : null,
+                isImage:
+                    isImageFile(discText(a, 'name')) ||
+                    discText(a, 'type').startsWith('image/'),
+              ),
+          ]
+        : const <ComposerAttachment>[];
     final directBot = singleDirectBot;
     final hint = answering.isNotEmpty
         ? l.discAnswerHint
@@ -447,6 +457,34 @@ extension _ComposerViews on _DiscussionRoomState {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          if (trayAttachments.isNotEmpty)
+                            ComposerAttachmentTray(
+                              attachments: trayAttachments,
+                              enabled:
+                                  !locked &&
+                                  !sending &&
+                                  !uploading &&
+                                  !busyVoice,
+                              showRef: false,
+                              onRemove: (index) {
+                                if (index >= 0 && index < attachments.length) {
+                                  unawaited(
+                                    removeAttachment(attachments[index]),
+                                  );
+                                }
+                              },
+                              onTap: (index) {
+                                if (index >= 0 &&
+                                    index < trayAttachments.length) {
+                                  unawaited(
+                                    openAttachmentPreview(
+                                      index,
+                                      trayAttachments[index],
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
                           if (chips.isNotEmpty)
                             Padding(
                               padding: const EdgeInsets.fromLTRB(6, 4, 6, 2),
@@ -475,7 +513,9 @@ extension _ComposerViews on _DiscussionRoomState {
                                     : pickAttachment,
                                 color: answering.isNotEmpty
                                     ? c.faint
-                                    : c.muted,
+                                    : (trayAttachments.isEmpty
+                                          ? c.muted
+                                          : c.accent),
                               ),
                               Expanded(
                                 child: VoiceInlineField(
@@ -656,5 +696,30 @@ extension _ComposerViews on _DiscussionRoomState {
       update(() => pickingAttachment = false);
     }
     if (photo != null && mounted) await attach(photo: photo);
+  }
+
+  /// 点击托盘里的待发附件弹出预览与移出面板（讨论附件不暴露宿主机磁盘路径）。
+  Future<void> openAttachmentPreview(int index, ComposerAttachment item) async {
+    if (index < 0 || index >= attachments.length) return;
+    final target = attachments[index];
+    final action = await showComposerAttachmentSheet(
+      context,
+      attachment: item,
+      index: index,
+      showRef: false,
+      showPath: false,
+    );
+    if (!mounted || action != ComposerAttachmentAction.remove) return;
+    if (!writable ||
+        answering.isNotEmpty ||
+        pending != null ||
+        sending ||
+        uploading ||
+        voice.isBusy) {
+      return;
+    }
+    if (attachments.contains(target)) {
+      await removeAttachment(target);
+    }
   }
 }

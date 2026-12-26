@@ -138,6 +138,8 @@ Future<ComposerAttachmentAction?> showComposerAttachmentSheet(
   BuildContext context, {
   required ComposerAttachment attachment,
   required int index,
+  bool showRef = true,
+  bool showPath = true,
 }) {
   FocusManager.instance.primaryFocus?.unfocus();
   return showModalBottomSheet<ComposerAttachmentAction>(
@@ -197,7 +199,7 @@ Future<ComposerAttachmentAction?> showComposerAttachmentSheet(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '#$ref $title',
+                          showRef ? '#$ref $title' : title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -222,53 +224,58 @@ Future<ComposerAttachmentAction?> showComposerAttachmentSheet(
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
+              if (showPath) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.code,
+                    borderRadius: BorderRadius.circular(Rd.button),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l.composerAttachmentPathLabel,
+                        style: TextStyle(fontSize: Fs.tiny, color: c.faint),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        path.isNotEmpty
+                            ? path
+                            : l.composerAttachmentPendingPath,
+                        style: path.isNotEmpty
+                            ? mono(Fs.small, color: c.muted, height: Lh.code)
+                            : TextStyle(fontSize: Fs.small, color: c.muted),
+                      ),
+                    ],
+                  ),
                 ),
-                decoration: BoxDecoration(
-                  color: c.code,
-                  borderRadius: BorderRadius.circular(Rd.button),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      l.composerAttachmentPathLabel,
-                      style: TextStyle(fontSize: Fs.tiny, color: c.faint),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      path.isNotEmpty ? path : l.composerAttachmentPendingPath,
-                      style: path.isNotEmpty
-                          ? mono(Fs.small, color: c.muted, height: Lh.code)
-                          : TextStyle(fontSize: Fs.small, color: c.muted),
-                    ),
-                  ],
-                ),
-              ),
+              ],
               const SizedBox(height: 12),
               Section(
                 inset: 48,
                 margin: EdgeInsets.zero,
                 children: [
-                  RowTile(
-                    key: const Key('attachment-sheet-insert-ref'),
-                    leading: ReiconView(
-                      Reicons.quote,
-                      size: Ic.button,
-                      color: c.accent,
+                  if (showRef)
+                    RowTile(
+                      key: const Key('attachment-sheet-insert-ref'),
+                      leading: ReiconView(
+                        Reicons.quote,
+                        size: Ic.button,
+                        color: c.accent,
+                      ),
+                      title: Text(l.composerInsertRef(ref)),
+                      chevron: false,
+                      onTap: () => Navigator.of(
+                        sheet,
+                      ).pop(ComposerAttachmentAction.insertRef),
                     ),
-                    title: Text(l.composerInsertRef(ref)),
-                    chevron: false,
-                    onTap: () => Navigator.of(
-                      sheet,
-                    ).pop(ComposerAttachmentAction.insertRef),
-                  ),
-                  if (path.isNotEmpty) ...[
+                  if (showPath && path.isNotEmpty) ...[
                     RowTile(
                       key: const Key('attachment-sheet-insert-path'),
                       leading: ReiconView(
@@ -322,7 +329,7 @@ Future<ComposerAttachmentAction?> showComposerAttachmentSheet(
   );
 }
 
-/// 输入胶囊顶部的统一横向附件托盘：图片展示 48×48 缩略图，文件展示类型图标卡片，均带 `#编号` 与删除角标。
+/// 输入胶囊顶部的统一横向附件托盘：图片展示 48×48 缩略图，文件展示类型图标卡片，均带删除角标（可选 `#编号`）。
 class ComposerAttachmentTray extends StatelessWidget {
   const ComposerAttachmentTray({
     super.key,
@@ -330,12 +337,14 @@ class ComposerAttachmentTray extends StatelessWidget {
     required this.enabled,
     required this.onRemove,
     this.onTap,
+    this.showRef = true,
   });
 
   final List<ComposerAttachment> attachments;
   final bool enabled;
   final ValueChanged<int> onRemove;
   final ValueChanged<int>? onTap;
+  final bool showRef;
 
   @override
   Widget build(BuildContext context) {
@@ -358,6 +367,7 @@ class ComposerAttachmentTray extends StatelessWidget {
               item: item,
               title: item.displayName(l),
               enabled: enabled,
+              showRef: showRef,
               removeTooltip: l.chatRemoveImage,
               colors: c,
               onTap: onTap == null ? null : () => onTap!(index),
@@ -369,6 +379,7 @@ class ComposerAttachmentTray extends StatelessWidget {
             item: item,
             title: item.displayName(l),
             enabled: enabled,
+            showRef: showRef,
             removeTooltip: l.composerRemoveAttachment,
             colors: c,
             onTap: onTap == null ? null : () => onTap!(index),
@@ -386,6 +397,7 @@ class _ImageTile extends StatelessWidget {
     required this.item,
     required this.title,
     required this.enabled,
+    required this.showRef,
     required this.removeTooltip,
     required this.colors,
     required this.onRemove,
@@ -396,6 +408,7 @@ class _ImageTile extends StatelessWidget {
   final ComposerAttachment item;
   final String title;
   final bool enabled;
+  final bool showRef;
   final String removeTooltip;
   final PosseColors colors;
   final VoidCallback onRemove;
@@ -433,26 +446,27 @@ class _ImageTile extends StatelessWidget {
                 ),
               ),
             ),
-            Positioned(
-              left: 2,
-              bottom: 2,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: PosseColors.scrimHeavy,
-                  borderRadius: BorderRadius.circular(Rd.small),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 2,
+            if (showRef)
+              Positioned(
+                left: 2,
+                bottom: 2,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: PosseColors.scrimHeavy,
+                    borderRadius: BorderRadius.circular(Rd.small),
                   ),
-                  child: Text(
-                    '#$ref',
-                    style: mono(Fs.tiny, color: Colors.white),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      '#$ref',
+                      style: mono(Fs.tiny, color: Colors.white),
+                    ),
                   ),
                 ),
               ),
-            ),
             Positioned(
               top: 0,
               right: 0,
@@ -495,6 +509,7 @@ class _FileTile extends StatelessWidget {
     required this.item,
     required this.title,
     required this.enabled,
+    required this.showRef,
     required this.removeTooltip,
     required this.colors,
     required this.onRemove,
@@ -505,6 +520,7 @@ class _FileTile extends StatelessWidget {
   final ComposerAttachment item;
   final String title;
   final bool enabled;
+  final bool showRef;
   final String removeTooltip;
   final PosseColors colors;
   final VoidCallback onRemove;
@@ -514,6 +530,7 @@ class _FileTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final ref = item.resolvedRef(index);
     final size = item.formattedSize;
+    final hasMeta = showRef || size != null;
     return GestureDetector(
       key: Key('composer-attachment-$index'),
       onTap: enabled ? onTap : null,
@@ -548,33 +565,36 @@ class _FileTile extends StatelessWidget {
                           color: colors.text,
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '#$ref',
-                            style: TextStyle(
-                              fontSize: Fs.tiny,
-                              color: colors.muted,
-                            ),
-                          ),
-                          if (size != null) ...[
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                size,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                      if (hasMeta) ...[
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (showRef)
+                              Text(
+                                '#$ref',
                                 style: TextStyle(
                                   fontSize: Fs.tiny,
                                   color: colors.muted,
                                 ),
                               ),
-                            ),
+                            if (showRef && size != null)
+                              const SizedBox(width: 6),
+                            if (size != null)
+                              Flexible(
+                                child: Text(
+                                  size,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: Fs.tiny,
+                                    color: colors.muted,
+                                  ),
+                                ),
+                              ),
                           ],
-                        ],
-                      ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

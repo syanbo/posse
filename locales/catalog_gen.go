@@ -31381,7 +31381,7 @@ func (msgs Messages) DiscArchiveBlockedBody(list string) string {
 	return Catalog.Format(msgs.locale, "discArchiveBlockedBody", map[string]any{"list": list})
 }
 
-// DiscArchiveBody says "The discussion becomes read-only. History, attachments, and terminals are kept, and you can restore it later."
+// DiscArchiveBody says "The chat becomes read-only. History, attachments, and terminals are kept, and you can restore it later."
 // in the language the app shows.
 //
 // Archive confirmation body.
@@ -31389,7 +31389,7 @@ func DiscArchiveBody() string {
 	return Catalog.Say("discArchiveBody", nil)
 }
 
-// DiscArchiveBody says "The discussion becomes read-only. History, attachments, and terminals are kept, and you can restore it later."
+// DiscArchiveBody says "The chat becomes read-only. History, attachments, and terminals are kept, and you can restore it later."
 // in the language of msgs.
 //
 // Archive confirmation body.
@@ -31429,7 +31429,7 @@ func (msgs Messages) DiscArchivedBadge() string {
 	return Catalog.Format(msgs.locale, "discArchivedBadge", nil)
 }
 
-// DiscArchivedNote says "This discussion is archived and read-only."
+// DiscArchivedNote says "This chat is archived and read-only."
 // in the language the app shows.
 //
 // Discussion: note in place of the input of an archived discussion.
@@ -31437,7 +31437,7 @@ func DiscArchivedNote() string {
 	return Catalog.Say("discArchivedNote", nil)
 }
 
-// DiscArchivedNote says "This discussion is archived and read-only."
+// DiscArchivedNote says "This chat is archived and read-only."
 // in the language of msgs.
 //
 // Discussion: note in place of the input of an archived discussion.
@@ -32119,7 +32119,7 @@ func (msgs Messages) DiscNoticeReply(name string) string {
 	return Catalog.Format(msgs.locale, "discNoticeReply", map[string]any{"name": name})
 }
 
-// DiscOpen says "Open Discussion"
+// DiscOpen says "Open Chat"
 // in the language the app shows.
 //
 // Task detail of a discussion worker: button that opens its discussion.
@@ -32127,7 +32127,7 @@ func DiscOpen() string {
 	return Catalog.Say("discOpen", nil)
 }
 
-// DiscOpen says "Open Discussion"
+// DiscOpen says "Open Chat"
 // in the language of msgs.
 //
 // Task detail of a discussion worker: button that opens its discussion.
@@ -32345,7 +32345,7 @@ func (msgs Messages) DiscSearch() string {
 	return Catalog.Format(msgs.locale, "discSearch", nil)
 }
 
-// DiscSearchPlaceholder says "Search this discussion"
+// DiscSearchPlaceholder says "Search this chat"
 // in the language the app shows.
 //
 // Discussion search field placeholder.
@@ -32353,7 +32353,7 @@ func DiscSearchPlaceholder() string {
 	return Catalog.Say("discSearchPlaceholder", nil)
 }
 
-// DiscSearchPlaceholder says "Search this discussion"
+// DiscSearchPlaceholder says "Search this chat"
 // in the language of msgs.
 //
 // Discussion search field placeholder.
@@ -32459,7 +32459,7 @@ func (msgs Messages) DiscSummarizeBy(name string) string {
 	return Catalog.Format(msgs.locale, "discSummarizeBy", map[string]any{"name": name})
 }
 
-// DiscSummarizeRequest says "Summarize this discussion so far and save it as the discussion summary: decisions, open questions, and who is doing w…"
+// DiscSummarizeRequest says "Summarize this chat so far and save it as the chat summary: decisions, open questions, and who is doing what."
 // in the language the app shows.
 //
 // Discussion: text of the request sent to a member when the user picks Have
@@ -32468,7 +32468,7 @@ func DiscSummarizeRequest() string {
 	return Catalog.Say("discSummarizeRequest", nil)
 }
 
-// DiscSummarizeRequest says "Summarize this discussion so far and save it as the discussion summary: decisions, open questions, and who is doing w…"
+// DiscSummarizeRequest says "Summarize this chat so far and save it as the chat summary: decisions, open questions, and who is doing what."
 // in the language of msgs.
 //
 // Discussion: text of the request sent to a member when the user picks Have
@@ -32723,7 +32723,7 @@ func (msgs Messages) SettingsProfileTitle() string {
 	return Catalog.Format(msgs.locale, "settingsProfileTitle", nil)
 }
 
-// SettingsProfileNote says "Used across all discussions and paired phones."
+// SettingsProfileNote says "Used across all chats and paired phones."
 // in the language the app shows.
 //
 // Note under the profile card title.
@@ -32731,7 +32731,7 @@ func SettingsProfileNote() string {
 	return Catalog.Say("settingsProfileNote", nil)
 }
 
-// SettingsProfileNote says "Used across all discussions and paired phones."
+// SettingsProfileNote says "Used across all chats and paired phones."
 // in the language of msgs.
 //
 // Note under the profile card title.
@@ -36811,7 +36811,7 @@ func (msgs Messages) BotsDeleteConfirm(name string) string {
 	return Catalog.Format(msgs.locale, "botsDeleteConfirm", map[string]any{"name": name})
 }
 
-// BotsDeleteConfirmBody says "Existing discussions keep their history."
+// BotsDeleteConfirmBody says "Existing chats keep their history."
 // in the language the app shows.
 //
 // Confirmation dialog body when deleting a global role.
@@ -36819,7 +36819,7 @@ func BotsDeleteConfirmBody() string {
 	return Catalog.Say("botsDeleteConfirmBody", nil)
 }
 
-// BotsDeleteConfirmBody says "Existing discussions keep their history."
+// BotsDeleteConfirmBody says "Existing chats keep their history."
 // in the language of msgs.
 //
 // Confirmation dialog body when deleting a global role.
@@ -43755,7 +43755,7 @@ func (msgs Messages) DiscSummaryEmpty() string {
 	return Catalog.Format(msgs.locale, "discSummaryEmpty", nil)
 }
 
-// DiscSummaryPrompt says "Please summarize the key conclusions, changes, and open items of this conversation so far and save it as the discussi…"
+// DiscSummaryPrompt says "Please summarize the key conclusions, changes, and open items of this conversation so far and save it as the chat sum…"
 // in the language the app shows.
 //
 // Prompt sent to the bot when the user clicks Generate or Update summary.
@@ -43763,7 +43763,7 @@ func DiscSummaryPrompt() string {
 	return Catalog.Say("discSummaryPrompt", nil)
 }
 
-// DiscSummaryPrompt says "Please summarize the key conclusions, changes, and open items of this conversation so far and save it as the discussi…"
+// DiscSummaryPrompt says "Please summarize the key conclusions, changes, and open items of this conversation so far and save it as the chat sum…"
 // in the language of msgs.
 //
 // Prompt sent to the bot when the user clicks Generate or Update summary.
@@ -43877,7 +43877,7 @@ func (msgs Messages) DiscRestartSessionActiveConfirmTitle() string {
 	return Catalog.Format(msgs.locale, "discRestartSessionActiveConfirmTitle", nil)
 }
 
-// DiscRestartSessionActiveConfirmBody says "Active or queued requests will be stopped and agent context cleared. The discussion will not be archived."
+// DiscRestartSessionActiveConfirmBody says "Active or queued requests will be stopped and agent context cleared. The chat will not be archived."
 // in the language the app shows.
 //
 // Confirmation dialog body when restarting a busy discussion session
@@ -43886,7 +43886,7 @@ func DiscRestartSessionActiveConfirmBody() string {
 	return Catalog.Say("discRestartSessionActiveConfirmBody", nil)
 }
 
-// DiscRestartSessionActiveConfirmBody says "Active or queued requests will be stopped and agent context cleared. The discussion will not be archived."
+// DiscRestartSessionActiveConfirmBody says "Active or queued requests will be stopped and agent context cleared. The chat will not be archived."
 // in the language of msgs.
 //
 // Confirmation dialog body when restarting a busy discussion session
@@ -52979,7 +52979,7 @@ func (msgs Messages) BuiltinSkillsLearnDesc() string {
 	return Catalog.Format(msgs.locale, "builtinSkillsLearnDesc", nil)
 }
 
-// BuiltinSkillsCLIDesc says "Operate workspaces, discussions, bots, schedules, Feishu bridges, and remote hosts via posse CLI."
+// BuiltinSkillsCLIDesc says "Operate workspaces, bots, schedules, Feishu bridges, and remote hosts via posse CLI."
 // in the language the app shows.
 //
 // Short description for the posse-cli built-in skill.
@@ -52987,7 +52987,7 @@ func BuiltinSkillsCLIDesc() string {
 	return Catalog.Say("builtinSkillsCLIDesc", nil)
 }
 
-// BuiltinSkillsCLIDesc says "Operate workspaces, discussions, bots, schedules, Feishu bridges, and remote hosts via posse CLI."
+// BuiltinSkillsCLIDesc says "Operate workspaces, bots, schedules, Feishu bridges, and remote hosts via posse CLI."
 // in the language of msgs.
 //
 // Short description for the posse-cli built-in skill.

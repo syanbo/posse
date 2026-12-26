@@ -4961,6 +4961,15 @@ func (a *app) confirmDialog() {
 			}
 			ui.Column().Style(style.Width(340), style.Gap(8)).Children(func() {
 				titleText(a.confirmTitle, fsTitle)
+				if a.confirmSubtitle != "" {
+					bodyText(
+						a.confirmSubtitle,
+						style.FontWeight(style.Weight(fwMedium)),
+						style.TextColor(style.Palette.Text),
+						style.LineHeight(1.4),
+						style.MaxLines(2),
+					).Tooltip(a.confirmSubtitle)
+				}
 				if a.confirmBody != "" {
 					bodyText(a.confirmBody, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 				}

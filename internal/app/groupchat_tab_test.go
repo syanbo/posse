@@ -236,7 +236,7 @@ func TestGroupChatRightPanelMutualExclusion(t *testing.T) {
 	if a.filesPanelOpen() {
 		t.Fatal("workspace files panel must stay closed while viewing standalone group chat")
 	}
-	if !tt.HasText("搜索这个讨论") {
+	if !tt.HasText("搜索这个会话") {
 		t.Fatal("default-open group chat detail panel missing")
 	}
 	if err := tt.Click("隐藏详情"); err != nil {
@@ -250,7 +250,7 @@ func TestGroupChatRightPanelMutualExclusion(t *testing.T) {
 		t.Fatalf("click show disc-panel failed: %v", err)
 	}
 	settle(tt)
-	if !a.disc.panel || a.state.DiscPanelHidden || !tt.HasText("搜索这个讨论") {
+	if !a.disc.panel || a.state.DiscPanelHidden || !tt.HasText("搜索这个会话") {
 		t.Fatalf("opening group chat detail panel failed: panel=%v hidden=%v", a.disc.panel, a.state.DiscPanelHidden)
 	}
 	if !a.state.FilesPanels[w.ProjectID] {
@@ -435,7 +435,7 @@ func TestDiscWorkersCollapsedStatusBadge(t *testing.T) {
 	a.openDiscTab("fp/d_1")
 	tt := newPreviewTesterSize(a, true, 1280, 760)
 	settle(tt)
-	if !tt.HasText("搜索这个讨论") {
+	if !tt.HasText("搜索这个会话") {
 		t.Fatal("expected chat info tab content by default in right sidebar")
 	}
 	a.disc.rightTab = discRightFiles

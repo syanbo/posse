@@ -10198,7 +10198,7 @@
       }
     }
   },
-  "discArchiveBody": "The discussion becomes read-only. History, attachments, and terminals are kept, and you can restore it later.",
+  "discArchiveBody": "The chat becomes read-only. History, attachments, and terminals are kept, and you can restore it later.",
   "@discArchiveBody": {
     "description": "Archive confirmation body."
   },
@@ -10215,7 +10215,7 @@
   "@discArchivedBadge": {
     "description": "Discussion header: badge of an archived discussion."
   },
-  "discArchivedNote": "This discussion is archived and read-only.",
+  "discArchivedNote": "This chat is archived and read-only.",
   "@discArchivedNote": {
     "description": "Discussion: note in place of the input of an archived discussion."
   },
@@ -10431,7 +10431,7 @@
       }
     }
   },
-  "discOpen": "Open Discussion",
+  "discOpen": "Open Chat",
   "@discOpen": {
     "description": "Task detail of a discussion worker: button that opens its discussion."
   },
@@ -10505,7 +10505,7 @@
   "@discSearch": {
     "description": "Discussion details panel: submit the search field."
   },
-  "discSearchPlaceholder": "Search this discussion",
+  "discSearchPlaceholder": "Search this chat",
   "@discSearchPlaceholder": {
     "description": "Discussion search field placeholder."
   },
@@ -10543,7 +10543,7 @@
       }
     }
   },
-  "discSummarizeRequest": "Summarize this discussion so far and save it as the discussion summary: decisions, open questions, and who is doing what.",
+  "discSummarizeRequest": "Summarize this chat so far and save it as the chat summary: decisions, open questions, and who is doing what.",
   "@discSummarizeRequest": {
     "description": "Discussion: text of the request sent to a member when the user picks Have X Summarize. It is posted as the user's message."
   },
@@ -10617,7 +10617,7 @@
   "@settingsProfileTitle": {
     "description": "Title of the profile card in Settings."
   },
-  "settingsProfileNote": "Used across all discussions and paired phones.",
+  "settingsProfileNote": "Used across all chats and paired phones.",
   "@settingsProfileNote": {
     "description": "Note under the profile card title."
   },
@@ -11713,7 +11713,7 @@
       }
     }
   },
-  "botsDeleteConfirmBody": "Existing discussions keep their history.",
+  "botsDeleteConfirmBody": "Existing chats keep their history.",
   "@botsDeleteConfirmBody": {
     "description": "Confirmation dialog body when deleting a global role."
   },
@@ -13642,7 +13642,7 @@
   "@discSummaryEmpty": {
     "description": "Empty state note in the discussion summary section."
   },
-  "discSummaryPrompt": "Please summarize the key conclusions, changes, and open items of this conversation so far and save it as the discussion summary.",
+  "discSummaryPrompt": "Please summarize the key conclusions, changes, and open items of this conversation so far and save it as the chat summary.",
   "@discSummaryPrompt": {
     "description": "Prompt sent to the bot when the user clicks Generate or Update summary."
   },
@@ -13670,7 +13670,7 @@
   "@discRestartSessionActiveConfirmTitle": {
     "description": "Confirmation dialog title when restarting a discussion session that has active or queued requests."
   },
-  "discRestartSessionActiveConfirmBody": "Active or queued requests will be stopped and agent context cleared. The discussion will not be archived.",
+  "discRestartSessionActiveConfirmBody": "Active or queued requests will be stopped and agent context cleared. The chat will not be archived.",
   "@discRestartSessionActiveConfirmBody": {
     "description": "Confirmation dialog body when restarting a busy discussion session without archiving."
   },
@@ -16342,7 +16342,7 @@
   "@builtinSkillsLearnDesc": {
     "description": "Short description for the posse-learn built-in skill."
   },
-  "builtinSkillsCLIDesc": "Operate workspaces, discussions, bots, schedules, Feishu bridges, and remote hosts via posse CLI.",
+  "builtinSkillsCLIDesc": "Operate workspaces, bots, schedules, Feishu bridges, and remote hosts via posse CLI.",
   "@builtinSkillsCLIDesc": {
     "description": "Short description for the posse-cli built-in skill."
   },

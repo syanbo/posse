@@ -533,11 +533,12 @@ type app struct {
 	// 共享的右侧启动配置面板临时编辑态（搜索词、提示词、打开的 agent）
 	launchPanel launchPanelState
 
-	confirming   bool
-	confirmTitle string
-	confirmBody  string
-	confirmVerb  string // 确认按钮的文字，说清楚会发生什么
-	confirmDo    func()
+	confirming      bool
+	confirmTitle    string
+	confirmSubtitle string
+	confirmBody     string
+	confirmVerb     string // 确认按钮的文字，说清楚会发生什么
+	confirmDo       func()
 	// confirmAltVerb、confirmAltDo 是确认框的另一个动作（confirmChoice），排在确认按钮左边；为空时没有
 	confirmAltVerb string
 	confirmAltDo   func()
@@ -2422,6 +2423,21 @@ func (a *app) startRoleTerminal(workspaceID, roleID string) {
 	}()
 }
 
+// closeSessionSubtitle 提取关闭确认弹窗中展示的会话标题；若与 Agent 默认名或普通 shell 重复则省略。
+func closeSessionSubtitle(t terminalInfo, label string) string {
+	title := strings.TrimSpace(termTitle(t))
+	if title == "" {
+		return ""
+	}
+	if strings.EqualFold(title, label) ||
+		strings.EqualFold(title, displayAgent(t)) ||
+		strings.EqualFold(title, "claude code") ||
+		strings.EqualFold(title, "shell") {
+		return ""
+	}
+	return title
+}
+
 func (a *app) askClose(m locales.Messages, t terminalInfo) {
 	r := a.request()
 	// 普通关闭绝不删除已休眠的固定会话，避免重复点关闭误删记录；删除只走显式「取消固定」。
@@ -2436,8 +2452,10 @@ func (a *app) askClose(m locales.Messages, t terminalInfo) {
 	if name == "" {
 		name = m.TermName()
 	}
+	subtitle := closeSessionSubtitle(t, name)
 	if t.Agent != "" && !t.Pinned && a.supportsPin() {
 		a.confirmCancelChoice(m.AppCloseConfirm(name), m.AppClosePinOfferBody(), m.CommonClose(), func() { r.closeTerminal(t.ID) }, m.AppPinAndClose(), func() { r.parkTerminal(t.ID) })
+		a.confirmSubtitle = subtitle
 		return
 	}
 	body := m.AppCloseBody()
@@ -2445,6 +2463,7 @@ func (a *app) askClose(m locales.Messages, t terminalInfo) {
 		body = m.AppClosePinnedBody()
 	}
 	a.confirm(m.AppCloseConfirm(name), body, m.CommonClose(), func() { r.closeTerminal(t.ID) })
+	a.confirmSubtitle = subtitle
 }
 
 // askCloseAll 一次关掉几个终端：有程序在运行时只问一次；跳过已休眠项，已固定的运行中会话会一起休眠保留在侧栏。
@@ -2768,7 +2787,7 @@ func (a *app) cancelConfirmation() {
 func (a *app) confirm(title, body, verb string, do func()) {
 	a.cancelConfirmation()
 	a.confirmSeq++
-	a.confirmTitle, a.confirmBody, a.confirmVerb, a.confirmDo = title, body, verb, do
+	a.confirmTitle, a.confirmSubtitle, a.confirmBody, a.confirmVerb, a.confirmDo = title, "", body, verb, do
 	a.confirmAltVerb, a.confirmAltDo = "", nil
 	a.confirmFocusCancel = false
 	a.confirming = true

@@ -900,4 +900,81 @@ void main() {
     expect(find.text('复制恢复命令'), findsNothing);
     expect(find.text('复制交接'), findsOneWidget);
   });
+
+  testWidgets('closeSessionSubtitle resolves session title and PosseConfirm renders subtitle', (
+    tester,
+  ) async {
+    expect(
+      closeSessionSubtitle(
+        const SessionTab(
+          worktreeId: 'p1::w1',
+          title: '✳ 1227｜文档｜登录页协议',
+          terminalId: 't1',
+          agent: 'antigravity',
+        ),
+        'Antigravity',
+      ),
+      '1227｜文档｜登录页协议',
+    );
+    expect(
+      closeSessionSubtitle(
+        const SessionTab(
+          worktreeId: 'p1::w1',
+          title: 'Antigravity',
+          customName: '自定义会话名',
+          terminalId: 't2',
+          agent: 'antigravity',
+        ),
+        'Antigravity',
+      ),
+      '自定义会话名',
+    );
+    expect(
+      closeSessionSubtitle(
+        const SessionTab(
+          worktreeId: 'p1::w1',
+          title: 'Antigravity',
+          terminalId: 't3',
+          agent: 'antigravity',
+        ),
+        'Antigravity',
+      ),
+      isNull,
+    );
+    expect(
+      closeSessionSubtitle(
+        const SessionTab(
+          worktreeId: 'p1::w1',
+          title: '✳ Claude Code',
+          terminalId: 't4',
+          agent: 'claude',
+        ),
+        'Claude',
+      ),
+      isNull,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const Scaffold(
+          body: PosseConfirm(
+            title: '关闭这个会话？',
+            subtitle: '1227｜文档｜登录页协议',
+            body: '里面正在运行的程序会被结束。',
+            confirm: '关闭',
+            tone: ConfirmTone.danger,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('关闭这个会话？'), findsOneWidget);
+    expect(find.text('1227｜文档｜登录页协议'), findsOneWidget);
+    expect(find.text('里面正在运行的程序会被结束。'), findsOneWidget);
+  });
 }

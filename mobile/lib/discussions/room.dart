@@ -12,7 +12,9 @@ import 'package:scrollview_observer/scrollview_observer.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
+import '../chat/anchor.dart';
 import '../chat/bubbles.dart';
+import '../chat/composer_attachments.dart';
 import '../chat/image_pick.dart';
 import '../chat/markdown_view.dart';
 import '../files/save.dart';
@@ -66,6 +68,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   final scroll = ScrollController();
   late final observer = ListObserverController(controller: scroll)
     ..cacheJumpIndexOffset = false;
+  late final ChatScrollObserver chatObserver = ChatScrollObserver(observer)
+    ..fixedPositionOffset = 48
+    ..toRebuildScrollViewCallback = () {
+      if (mounted) setState(() {});
+    };
+  ChatTail _lastTail = const ChatTail([], []);
   Timer? timer, saveTimer, clockTimer;
   bool foreground = true,
       sending = false,
@@ -100,6 +108,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   int read = 0;
   List<DiscJson> attachments = [];
   final localFiles = <String, XFile>{};
+  /// 仅留内存的待发图片预览字节（按 staged 索引，不写入草稿持久化）。
+  final attachmentPreviews = <String, Uint8List>{};
   DiscJson? pending;
 
   /// 操作的报错。放在 notifier 里：详情页是压在上面的另一个页面，房间页 setState 不会重画它，
@@ -135,7 +145,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       state.discussion.isNotEmpty &&
       widget.api.connected &&
       state.discussion['status'] != 'archived';
-  bool get atBottom => !scroll.hasClients || scroll.position.extentAfter < 48;
+  /// 列表采用倒序（reverse: true），pixels == 0 即视觉最底部。
+  bool get atBottom => !scroll.hasClients || scroll.position.pixels < 48;
   bool wasAtBottom = true;
   int _scrollGen = 0;
   bool _pointerDown = false;
@@ -262,10 +273,83 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
+  int _feedItemSize(DiscFeedItem it) {
+    var size = 0;
+    if (it.msg case final m?) {
+      size += discText(m, 'body').length;
+      size += discList(m['attachments']).length * 100;
+      if (m['hasReport'] == true) size += 80;
+    }
+    for (final x in it.execs) {
+      final id = discText(x, 'id');
+      size += discText(x, 'state').length + discText(x, 'reason').length + 32;
+      final prog = discMap(state.progress[id]);
+      if (prog.isNotEmpty) {
+        size += discText(prog, 'draft').length + discText(prog, 'detail').length;
+      }
+      if (expandedTrace.contains(id)) {
+        size += discInt(traceCache[id] ?? const {}, 'eventCount') * 16 + 64;
+      }
+    }
+    for (final p in state.permissions) {
+      final eid = discText(p, 'execId');
+      if (it.execs.any((x) => discText(x, 'id') == eid)) {
+        size += discText(p, 'summary').length + 120;
+      }
+    }
+    size += it.msgIds.length * 8 + it.supersededDrafts.length * 16;
+    return size;
+  }
+
+  /// 生成与倒序列表一致的尾快照（下标 0 为视觉最底部），供 [anchorPlan] 判定视口补偿。
+  ChatTail _feedTail([List<DiscFeedItem>? items]) {
+    final list = items ?? currentFeed().items;
+    final keys = <String>[];
+    final sizes = <int>[];
+    for (var i = list.length - 1; i >= 0; i--) {
+      final it = list[i];
+      keys.add(it.key);
+      sizes.add(_feedItemSize(it));
+    }
+    return ChatTail(keys, sizes);
+  }
+
+  ScrollPhysics _listPhysics(BuildContext context) {
+    final platform = Theme.of(context).platform;
+    if (platform == TargetPlatform.iOS || platform == TargetPlatform.macOS) {
+      return ChatObserverBouncingScrollPhysics(
+        observer: chatObserver,
+        parent: const AlwaysScrollableScrollPhysics(),
+      );
+    }
+    return ChatObserverClampingScrollPhysics(
+      observer: chatObserver,
+      parent: const AlwaysScrollableScrollPhysics(),
+    );
+  }
+
   void changed() {
     pruneAnsweredMultiDrafts();
     syncClock();
-    if (mounted) setState(() {});
+    final nextTail = _feedTail();
+    final beforeTail = _lastTail;
+    _lastTail = nextTail;
+    if (!mounted) return;
+    // 上滑阅读旧消息期间，底部插入新消息、增高或 500 条滑窗裁剪尾部时，通过 ChatScrollObserver
+    // 锁定当前视口参照行，避免画面随新消息向下跳移。
+    if (scroll.hasClients && !atBottom && beforeTail.keys.isNotEmpty) {
+      final first = observer.observeFirstItem()?.index ?? 0;
+      final plan = anchorPlan(beforeTail, nextTail, from: first);
+      if (plan != null) {
+        chatObserver.standby(
+          mode: ChatScrollObserverHandleMode.specified,
+          refIndexType: ChatScrollObserverRefIndexType.itemIndex,
+          refItemIndex: plan.before,
+          refItemIndexAfterUpdate: plan.after,
+        );
+      }
+    }
+    setState(() {});
   }
 
   bool isQuestionAnswered(String question) =>
@@ -462,6 +546,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
+  /// 倒序列表的底部固定在 0：首次进房首帧即定在最底，无需多帧补跳；上滑后点「跳到最新」也一次到位。
   Future<void> bottom() async {
     if (!mounted) return;
     final gen = ++_scrollGen;
@@ -471,29 +556,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       markReadIfLatest();
       return;
     }
-    final items = currentFeed().items;
-    if (items.isNotEmpty) {
-      final index = items.length - 1;
-      // 按实际渲染的 feed items 尾下标定位（不能用 state.messages.length，否则回合分隔行与折叠组会导致索引错位），
-      // 尾项已布局时直接对齐底部，避免轮询先跳到消息顶部再跳回来。
-      if (observer.observeItem(index: index) == null) {
-        await observer.jumpTo(index: index);
-        if (!mounted || !scroll.hasClients || gen != _scrollGen || _pointerDown) {
-          return;
-        }
-      }
+    if (scroll.offset > 0.5) {
+      scroll.jumpTo(0);
     }
-    // 尾项是超长 Markdown 或图片时，首次布局后 maxScrollExtent 可能继续增长，最多补齐 3 帧确保真正滚到底。
-    for (var i = 0; i < 3; i++) {
-      if (!mounted || !scroll.hasClients || gen != _scrollGen || _pointerDown) {
-        return;
-      }
-      final maxExtent = scroll.position.maxScrollExtent;
-      if ((maxExtent - scroll.offset).abs() < 0.5) break;
-      scroll.jumpTo(maxExtent);
-      await WidgetsBinding.instance.endOfFrame;
-    }
-    if (!mounted || !scroll.hasClients || gen != _scrollGen) return;
     scrolled();
   }
 
@@ -626,44 +691,54 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       }
     }
     if (index >= 0 && scroll.hasClients && gen == _scrollGen) {
-      await observer.jumpTo(index: index);
+      final listIndex = items.length - 1 - index;
+      // 倒序列表主轴向上，alignment=1 + viewportDimension 将目标消息顶边对齐到视口顶边，
+      // 避免长消息跳到结尾或回合提问贴底遮住下方回复。
+      await observer.jumpTo(
+        index: listIndex,
+        alignment: 1.0,
+        offset: (_) => scroll.position.viewportDimension,
+      );
     }
   }
 
+  /// 更早的消息追加在倒序列表尾部（视觉顶部），常规情况不移动偏移；若触发 500 条滑窗尾部裁剪，
+  /// 由 [changed] 里的 [chatObserver.standby] 自动按参照行补偿视口。
   Future<void> earlier() async {
     final gen = ++_scrollGen;
-    final anchor = observer.observeFirstItem()?.index ?? 0;
-    final prevItems = currentFeed().items;
-    String id = '';
-    String anchorKey = '';
-    if (prevItems.isNotEmpty) {
-      final safe = anchor.clamp(0, prevItems.length - 1);
-      final cur = prevItems[safe];
-      anchorKey = cur.key;
-      id = discText(cur.msg ?? {}, 'id');
-      if (id.isEmpty && cur.msgIds.isNotEmpty) {
-        id = cur.msgIds.first;
-      }
-    }
-    if (id.isEmpty && state.messages.isNotEmpty) {
-      id = discText(state.messages.first, 'id');
-    }
     await state.page(before: state.first);
     if (!mounted || gen != _scrollGen) return;
-    await WidgetsBinding.instance.endOfFrame;
+    scrolled();
+  }
+
+  /// 历史窗口加载更新的一页后，将上一页最后一条消息对齐到视口顶部，避免倒序下直接跳到新 50 条最底跳过中间内容。
+  Future<void> newer() async {
+    final gen = ++_scrollGen;
+    final anchorId = state.messages.isEmpty
+        ? ''
+        : discText(state.messages.last, 'id');
+    await state.page(after: state.last);
     if (!mounted || gen != _scrollGen) return;
-    final items = currentFeed().items;
-    var index = items.indexWhere(
-      (it) =>
-          (it.kind == DiscFeedItemKind.message && it.msg?['id'] == id) ||
-          (anchorKey.isNotEmpty && it.key == anchorKey),
-    );
-    if (index < 0 && id.isNotEmpty) {
-      index = items.indexWhere((it) => it.msgIds.contains(id));
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || gen != _scrollGen || !scroll.hasClients) return;
+    if (anchorId.isNotEmpty) {
+      final items = currentFeed().items;
+      final feedIdx = items.indexWhere(
+        (it) =>
+            (it.kind == DiscFeedItemKind.message &&
+                it.msg?['id'] == anchorId) ||
+            it.msgIds.contains(anchorId),
+      );
+      if (feedIdx >= 0) {
+        final listIndex = items.length - 1 - feedIdx;
+        await observer.jumpTo(
+          index: listIndex,
+          alignment: 1.0,
+          offset: (_) => scroll.position.viewportDimension,
+        );
+      }
     }
-    if (index >= 0 && scroll.hasClients && gen == _scrollGen) {
-      await observer.jumpTo(index: index);
-    }
+    if (mounted && gen == _scrollGen) scrolled();
   }
 
   Future<void> send() async {
@@ -728,6 +803,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         if (!answered) {
           attachments = [];
           localFiles.clear();
+          attachmentPreviews.clear();
         }
         clientId = '';
         pending = null;
@@ -737,23 +813,48 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     } catch (e) {
       if (!mounted) return;
       if (e is RpcException && e.code == 'upload_expired') {
-        // 只更换过期的上传凭据，消息身份及正文保持不变。
+        // 只更换过期的上传凭据，消息身份及正文保持不变；全部重传成功后再原子替换本地与预览映射。
+        final fresh = <DiscJson>[];
+        final freshFiles = <String, XFile>{};
+        final freshPreviews = <String, Uint8List>{};
+        void abortFresh() {
+          for (final u in fresh) {
+            final sid = discText(u, 'staged');
+            if (sid.isEmpty) continue;
+            unawaited(
+              widget.api
+                  .call('upload.abort', {'staged': sid})
+                  .catchError((Object _) => <String, Object?>{}),
+            );
+          }
+        }
+
         try {
-          final fresh = <DiscJson>[];
+          var previewBudget = maxTrayPreviewBytes;
           for (final a in attachments) {
-            var file = localFiles[discText(a, 'staged')];
+            final oldStaged = discText(a, 'staged');
+            var file = localFiles[oldStaged];
             if (file == null || !await File(file.path).exists()) {
-              if (!mounted) return;
+              if (!mounted) {
+                abortFresh();
+                return;
+              }
               final ok = await showPosseConfirm(
                 context,
                 title: discText(a, 'name'),
                 body: context.l10n.discDraftFilesExpired,
                 confirm: context.l10n.discAddFile,
               );
-              if (!ok || !mounted) return;
+              if (!ok || !mounted) {
+                abortFresh();
+                return;
+              }
               file = await openFile();
             }
-            if (file == null) return;
+            if (file == null) {
+              abortFresh();
+              return;
+            }
             if (await file.length() != discInt(a, 'size') ||
                 (await sha256.bind(file.openRead()).first).toString() !=
                     a['sha']) {
@@ -764,18 +865,43 @@ class _DiscussionRoomState extends State<DiscussionRoom>
               (_) {},
               keepResumable: () => !mounted,
             );
+            final newStaged = discText(uploaded, 'staged');
             fresh.add(uploaded);
-            localFiles[discText(uploaded, 'staged')] = file;
+            freshFiles[newStaged] = file;
+            final existing = attachmentPreviews[oldStaged];
+            if (existing != null && existing.isNotEmpty) {
+              freshPreviews[newStaged] = existing;
+              previewBudget -= existing.length;
+            } else {
+              final bytes = await readImagePreviewBytes(
+                file,
+                remainingBudget: previewBudget,
+              );
+              if (bytes != null && bytes.isNotEmpty) {
+                freshPreviews[newStaged] = bytes;
+                previewBudget -= bytes.length;
+              }
+            }
           }
-          if (!mounted) return;
+          if (!mounted) {
+            abortFresh();
+            return;
+          }
           setState(() {
             attachments = fresh;
+            localFiles
+              ..clear()
+              ..addAll(freshFiles);
+            attachmentPreviews
+              ..clear()
+              ..addAll(freshPreviews);
             pending!['attachments'] = fresh
                 .map((a) => {'staged': a['staged'], 'name': a['name']})
                 .toList();
           });
           await save();
         } catch (retryError) {
+          abortFresh();
           if (mounted) setState(() => error = retryError);
         }
       } else {
@@ -861,9 +987,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
             keepResumable: () => !mounted,
           );
           if (!mounted) return;
+          final staged = discText(result, 'staged');
+          await cacheAttachmentPreview(staged, file);
+          if (!mounted) return;
           setState(() {
             attachments.add(result);
-            localFiles[discText(result, 'staged')] = file;
+            localFiles[staged] = file;
           });
           scheduleSave();
         }
@@ -880,8 +1009,30 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
+  int previewBytesTotal() {
+    var total = 0;
+    for (final b in attachmentPreviews.values) {
+      total += b.length;
+    }
+    return total;
+  }
+
+  Future<void> cacheAttachmentPreview(String staged, XFile file) async {
+    if (staged.isEmpty) return;
+    final remaining = maxTrayPreviewBytes - previewBytesTotal();
+    final bytes = await readImagePreviewBytes(file, remainingBudget: remaining);
+    if (bytes != null && bytes.isNotEmpty) {
+      attachmentPreviews[staged] = bytes;
+    }
+  }
+
   Future<void> removeAttachment(DiscJson a) async {
-    setState(() => attachments.remove(a));
+    final staged = discText(a, 'staged');
+    setState(() {
+      attachments.remove(a);
+      localFiles.remove(staged);
+      attachmentPreviews.remove(staged);
+    });
     scheduleSave();
     try {
       await widget.api.call('upload.abort', {'staged': a['staged']});
@@ -1150,19 +1301,43 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   }
 
   void worker(DiscJson row) {
-    final worktree = discText(row, 'workspaceId'),
+    final rawWorktree = discText(row, 'workspaceId'),
         terminal = discText(row, 'worker');
-    if (worktree.isEmpty || terminal.isEmpty || !discMine(row, widget.self)) {
+    if (rawWorktree.isEmpty ||
+        terminal.isEmpty ||
+        !discMine(row, widget.self)) {
       return;
     }
+    final worktree =
+        widget.api.model.worktrees
+            .where((w) => w.id == rawWorktree || w.workspaceId == rawWorktree)
+            .firstOrNull
+            ?.id ??
+        rawWorktree;
+    // 执行行（Execution）不含 name 字段，只带 member ID，从成员列表反查展示名。
+    var title = discText(row, 'name');
+    if (title.isEmpty) {
+      final memberId = discText(row, 'member');
+      if (memberId.isNotEmpty) {
+        final member = state.members
+            .where((m) => discText(m, 'id') == memberId)
+            .firstOrNull;
+        if (member != null) title = discText(member, 'name');
+      }
+    }
+    final agent = discText(row, 'agent');
+    if (title.isEmpty) title = agent;
+    final taskId = discText(row, 'taskId');
     openSession(
       context,
       widget.api.model,
       SessionTab(
         worktreeId: worktree,
         terminalId: terminal,
-        title: discText(row, 'name'),
-        agent: discText(row, 'agent'),
+        title: title,
+        agent: agent.isEmpty ? null : agent,
+        taskId: taskId.isEmpty ? null : taskId,
+        unlisted: true,
       ),
     );
   }
@@ -1839,46 +2014,68 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                                   removeBottom: true,
                                   child: ListViewObserver(
                                     controller: observer,
-                                    child: ListView.builder(
-                                      controller: scroll,
-                                      keyboardDismissBehavior:
-                                          ScrollViewKeyboardDismissBehavior.onDrag,
-                                      physics:
-                                          const AlwaysScrollableScrollPhysics(),
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 8,
-                                      ),
-                                      itemCount: items.length,
-                                      itemBuilder: (_, i) {
-                                        final it = items[i];
-                                        return switch (it.kind) {
-                                          DiscFeedItemKind.older => EarlierRow(
-                                            loading: state.loading,
-                                            onLoad: earlier,
-                                          ),
-                                          DiscFeedItemKind.newer => Center(
-                                            child: TextButton(
-                                              onPressed: () =>
-                                                  state.page(after: state.last),
-                                              child: Text(l.discLater),
-                                            ),
-                                          ),
-                                          DiscFeedItemKind.turnDivider =>
-                                            turnDividerRow(it.turn!),
-                                          DiscFeedItemKind.chatterGroup =>
-                                            chatterGroupRow(it),
-                                          DiscFeedItemKind.silentGroup =>
-                                            silentGroupRow(it),
-                                          DiscFeedItemKind.execLeft => agentExecRow(
-                                            it.msg!,
-                                            it.execs,
-                                          ),
-                                          DiscFeedItemKind.message => message(
-                                            it.msg!,
-                                            syntheticQuote: it.syntheticQuote,
-                                            supersededDrafts: it.supersededDrafts,
-                                          ),
+                                    child: Builder(
+                                      builder: (_) {
+                                        final rowIndex = <String, int>{
+                                          for (var i = 0; i < items.length; i++)
+                                            items[items.length - 1 - i].key: i,
                                         };
+                                        return ListView.builder(
+                                          controller: scroll,
+                                          reverse: true,
+                                          keyboardDismissBehavior:
+                                              ScrollViewKeyboardDismissBehavior
+                                                  .onDrag,
+                                          physics: _listPhysics(innerContext),
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 8,
+                                          ),
+                                          itemCount: items.length,
+                                          findChildIndexCallback: (key) =>
+                                              key is ValueKey<String>
+                                              ? rowIndex[key.value]
+                                              : null,
+                                          itemBuilder: (_, i) {
+                                            final it =
+                                                items[items.length - 1 - i];
+                                            return KeyedSubtree(
+                                              key: ValueKey(it.key),
+                                              child: switch (it.kind) {
+                                                DiscFeedItemKind.older =>
+                                                  EarlierRow(
+                                                    loading: state.loading,
+                                                    onLoad: earlier,
+                                                  ),
+                                                DiscFeedItemKind.newer =>
+                                                  Center(
+                                                    child: TextButton(
+                                                      onPressed: newer,
+                                                      child: Text(l.discLater),
+                                                    ),
+                                                  ),
+                                                DiscFeedItemKind.turnDivider =>
+                                                  turnDividerRow(it.turn!),
+                                                DiscFeedItemKind.chatterGroup =>
+                                                  chatterGroupRow(it),
+                                                DiscFeedItemKind.silentGroup =>
+                                                  silentGroupRow(it),
+                                                DiscFeedItemKind.execLeft =>
+                                                  agentExecRow(
+                                                    it.msg!,
+                                                    it.execs,
+                                                  ),
+                                                DiscFeedItemKind.message =>
+                                                  message(
+                                                    it.msg!,
+                                                    syntheticQuote:
+                                                        it.syntheticQuote,
+                                                    supersededDrafts:
+                                                        it.supersededDrafts,
+                                                  ),
+                                              },
+                                            );
+                                          },
+                                        );
                                       },
                                     ),
                                   ),

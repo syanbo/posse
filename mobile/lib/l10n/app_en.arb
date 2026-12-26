@@ -3832,10 +3832,6 @@
   "@discTitle": {
     "description": "Mobile bots list title and toolbar button tooltip."
   },
-  "discEmpty": "No bots yet. Create one on your Mac.",
-  "@discEmpty": {
-    "description": "Mobile bots: empty state text"
-  },
   "botNewChat": "Reset this chat",
   "@botNewChat": {
     "description": "Mobile bots: archive the current 1:1 bot chat and start fresh."
@@ -3867,10 +3863,6 @@
   "botLarkGroup": "Feishu Group",
   "@botLarkGroup": {
     "description": "Mobile bots: badge indicating a Feishu group route."
-  },
-  "discArchived": "Archived",
-  "@discArchived": {
-    "description": "Mobile discussions: Archived"
   },
   "discName": "Name",
   "@discName": {
@@ -3904,7 +3896,7 @@
   "@discSearch": {
     "description": "Mobile discussions: Search messages"
   },
-  "discDetails": "Discussion details",
+  "discDetails": "Chat details",
   "@discDetails": {
     "description": "Mobile discussions: Discussion details"
   },
@@ -3980,7 +3972,7 @@
   "@discSend": {
     "description": "Mobile discussions: Send"
   },
-  "discMessageHint": "Message the discussion…",
+  "discMessageHint": "Send a message…",
   "@discMessageHint": {
     "description": "Mobile discussions: Message the discussion…"
   },
@@ -3992,7 +3984,7 @@
   "@discLatest": {
     "description": "Mobile discussions: Jump to latest"
   },
-  "discReadOnly": "This discussion is archived",
+  "discReadOnly": "This chat is archived",
   "@discReadOnly": {
     "description": "Mobile discussions: This discussion is archived"
   },
@@ -4000,7 +3992,7 @@
   "@discOffline": {
     "description": "Mobile discussions: Disconnected. Your draft is kept."
   },
-  "discRename": "Edit discussion",
+  "discRename": "Edit chat",
   "@discRename": {
     "description": "Mobile discussions: Edit discussion"
   },
@@ -4068,7 +4060,7 @@
   "@discEditDraft": {
     "description": "Mobile discussions: Edit as a new message"
   },
-  "discEditDraftWarning": "The previous message may already have been sent. Check the discussion before sending a new message.",
+  "discEditDraftWarning": "The previous message may already have been sent. Check the chat before sending a new message.",
   "@discEditDraftWarning": {
     "description": "Mobile discussions: The previous message may already have been sent. Check the discussion before sending a new message."
   },
@@ -4156,7 +4148,7 @@
   "@profileTitle": {
     "description": "Profile screen title and the settings section title: the user's name and avatar."
   },
-  "profileNote": "Used in all discussions on {computer}.",
+  "profileNote": "Used in all chats on {computer}.",
   "@profileNote": {
     "description": "Profile screen: note that the profile belongs to the currently connected computer.",
     "placeholders": {
@@ -4299,7 +4291,7 @@
   "@discSummaryClear": {
     "description": "Mobile discussions: details action and confirm button removing the summary"
   },
-  "discSummarizeRequest": "Summarize this discussion so far and save it as the discussion summary: decisions, open questions, and who is doing what.",
+  "discSummarizeRequest": "Summarize this chat so far and save it as the chat summary: decisions, open questions, and who is doing what.",
   "@discSummarizeRequest": {
     "description": "Mobile discussions: text of the request posted to an agent when the user taps Update summary"
   },

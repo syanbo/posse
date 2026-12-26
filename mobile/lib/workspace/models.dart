@@ -78,6 +78,7 @@ class SessionTab {
     this.parked = false,
     this.lark = false,
     this.coordinatorId,
+    this.unlisted = false,
   });
 
   final String worktreeId;
@@ -118,6 +119,38 @@ class SessionTab {
 
   /// 派发这个 worker 会话的父终端 ID（与桌面端 coordOf 同源），非 agent 派发或旧常驻进程为空。
   final String? coordinatorId;
+
+  /// 未列入常规工作区会话列表（model.tabs）的后台终端（如未固定的机器人/讨论 worker）：
+  /// 不可仅因不在 model.tabs 中就判为已结束，须以终端流结束或 not_found 为准。
+  final bool unlisted;
+
+  /// 返回保留原字段但强制更新 [unlisted] 的副本，避免固定后切页丢失后台 worker 标记。
+  SessionTab withUnlisted([bool value = true]) {
+    if (unlisted == value) return this;
+    return SessionTab(
+      worktreeId: worktreeId,
+      title: title,
+      terminalId: terminalId,
+      customName: customName,
+      agent: agent,
+      state: state,
+      sessionId: sessionId,
+      taskId: taskId,
+      taskTitle: taskTitle,
+      botId: botId,
+      scheduleId: scheduleId,
+      createdAt: createdAt,
+      transcriptPath: transcriptPath,
+      toolName: toolName,
+      prompt: prompt,
+      posse: posse,
+      pinned: pinned,
+      parked: parked,
+      lark: lark,
+      coordinatorId: coordinatorId,
+      unlisted: value,
+    );
+  }
 
   /// 首页和会话顶栏画的状态。
   AgentState get shown => shownStateOf(state, posse);

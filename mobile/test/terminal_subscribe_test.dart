@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
+import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/terminal/frames.dart';
 import 'package:posse_mobile/terminal/terminal.dart';
@@ -880,4 +881,227 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('unlisted discussion worker subscribes without false ended state and ends on stream end', (
+    tester,
+  ) async {
+    final rpc = _LiveRpc();
+    final model = _Model(rpc)
+      ..worktrees = const [
+        WorktreeRow(
+          id: 'p1::w1',
+          repo: 'posse',
+          name: 'posse',
+          path: '/posse',
+          branch: 'main',
+          live: 0,
+          isMain: true,
+        ),
+      ];
+    const tab = SessionTab(
+      worktreeId: 'p1::w1',
+      title: '猎荒者·马克',
+      terminalId: 't_worker',
+      agent: 'antigravity',
+      unlisted: true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: TerminalScreen(model: model, tab: tab),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 未在 model.tabs 中露出的讨论后台 worker 不应误判为已结束，且必须正常订阅终端流
+    expect(find.text('会话已经结束'), findsNothing);
+    expect(rpc.subscriptions, isNotEmpty);
+    expect(rpc.subscriptions.last['terminal'], 't_worker');
+
+    rpc.pushSnapshot(rpc.latestSid, cols: 45, rows: 30, text: 'working...');
+    await tester.pump();
+    expect(find.byType(PosseLoader), findsNothing);
+    expect(find.text('会话已经结束'), findsNothing);
+
+    // 固定后出现在 model.tabs，再取消固定移出 model.tabs 时仍保持运行态
+    model.bind(
+      const SessionTab(
+        worktreeId: 'p1::w1',
+        title: '猎荒者·马克',
+        terminalId: 't_worker',
+        agent: 'antigravity',
+        pinned: true,
+        unlisted: true,
+      ),
+    );
+    await tester.pump();
+    expect(find.text('会话已经结束'), findsNothing);
+
+    model.tabs = const {};
+    model.notifyListeners();
+    await tester.pump();
+    expect(find.text('会话已经结束'), findsNothing);
+
+    // 收到流结束帧后转为已结束并提示终端已退出
+    rpc._streams[rpc.latestSid]!.add({'type': 'end'});
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('会话已经结束'), findsOneWidget);
+    expect(find.byType(NoticeBar), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('unlisted discussion worker transitions to ended when subscribe fails with not_found', (
+    tester,
+  ) async {
+    final model = _Model(_RefusingRpc())
+      ..worktrees = const [
+        WorktreeRow(
+          id: 'p1::w1',
+          repo: 'posse',
+          name: 'posse',
+          path: '/posse',
+          branch: 'main',
+          live: 0,
+          isMain: true,
+        ),
+      ];
+    const tab = SessionTab(
+      worktreeId: 'p1::w1',
+      title: '猎荒者·马克',
+      terminalId: 't1',
+      agent: 'antigravity',
+      unlisted: true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: TerminalScreen(model: model, tab: tab),
+      ),
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+
+    expect(find.text('会话已经结束'), findsOneWidget);
+    expect(find.byType(NoticeBar), findsOneWidget);
+    expect(find.byType(PosseLoader), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('unlisted worker keeps unlisted flag when pinned and re-probes on new RPC after end', (
+    tester,
+  ) async {
+    final rpc1 = _LiveRpc();
+    final rpc2 = _LiveRpc();
+    final model = _SwitchableModel(rpc1)
+      ..worktrees = const [
+        WorktreeRow(
+          id: 'p1::w1',
+          repo: 'posse',
+          name: 'posse',
+          path: '/posse',
+          branch: 'main',
+          live: 0,
+          isMain: true,
+        ),
+      ];
+    SessionTab? switchedToChat;
+    const tab = SessionTab(
+      worktreeId: 'p1::w1',
+      title: '猎荒者·马克',
+      terminalId: 't_worker',
+      agent: 'antigravity',
+      unlisted: true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: TerminalScreen(
+          model: model,
+          tab: tab,
+          onOpenChat: (t) => switchedToChat = t,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    rpc1.pushSnapshot(rpc1.latestSid, cols: 45, rows: 30, text: 'live-1');
+    await tester.pump();
+
+    // 1. 固定后出现在 model.tabs（带 sessionId），切到对话页时必须保留 unlisted=true
+    model.bind(
+      const SessionTab(
+        worktreeId: 'p1::w1',
+        title: '猎荒者·马克',
+        terminalId: 't_worker',
+        agent: 'antigravity',
+        sessionId: 'sid-1',
+        pinned: true,
+      ),
+    );
+    await tester.pump();
+    tester
+        .widget<IconButton>(find.widgetWithReicon(IconButton, Reicons.more))
+        .onPressed!();
+    await tester.pump();
+    final switchRow = find.ancestor(
+      of: find.byReicon(Reicons.chat),
+      matching: find.byType(RowTile),
+    );
+    tester.widget<RowTile>(switchRow).onTap!();
+    await tester.pump();
+    expect(switchedToChat?.unlisted, isTrue);
+
+    // 2. 取消固定移出 model.tabs，在旧 RPC 收到 end 标记已结束后，切到新 RPC 应放行重新订阅恢复
+    model.tabs = const {};
+    model.notifyListeners();
+    await tester.pump();
+    rpc1._streams[rpc1.latestSid]!.add({'type': 'end'});
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('会话已经结束'), findsOneWidget);
+
+    model.switchRpc(rpc2);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(rpc2.subscriptions, isNotEmpty);
+    expect(rpc2.subscriptions.last['terminal'], 't_worker');
+    expect(find.text('会话已经结束'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+
+class _SwitchableModel extends PosseAppModel {
+  _SwitchableModel(this._rpc)
+    : super(store: MemoryPairingStore(), settingsStore: MemorySettingsStore());
+
+  PhoneRpc? _rpc;
+
+  @override
+  PhoneRpc? get rpc => _rpc;
+
+  void bind(SessionTab tab) {
+    tabs = {
+      tab.worktreeId: [tab],
+    };
+    notifyListeners();
+  }
+
+  void switchRpc(PhoneRpc? next) {
+    _rpc = next;
+    notifyListeners();
+  }
 }

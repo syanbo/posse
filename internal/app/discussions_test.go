@@ -181,7 +181,7 @@ func TestDiscussionTitleBar(t *testing.T) {
 	}
 	click(t, tt, "显示详情")
 	tt.Advance(250 * time.Millisecond)
-	if _, ok := tt.Find("环境"); !ok || !tt.HasText("搜索这个讨论") {
+	if _, ok := tt.Find("环境"); !ok || !tt.HasText("搜索这个会话") {
 		t.Fatal("compact details panel did not open with search and inspector tabs")
 	}
 	click(t, tt, "隐藏详情")
@@ -218,7 +218,7 @@ func TestDiscussionPanelRemountLayout(t *testing.T) {
 			mounted.Set(true)
 			tt.Frame()
 			tt.Advance(40 * time.Millisecond)
-			if !tt.HasText("搜索这个讨论") {
+			if !tt.HasText("搜索这个会话") {
 				t.Fatal("open details missing after mount")
 			}
 			title, okTitle := tt.Find(d.info.Title)
@@ -269,7 +269,7 @@ func TestDiscussionPanelSlide(t *testing.T) {
 			tt.Frame()
 			fieldX := func() float32 {
 				t.Helper()
-				r, ok := tt.Find("搜索这个讨论")
+				r, ok := tt.Find("搜索这个会话")
 				if !ok || r.W <= 0 || r.X >= float32(width) {
 					t.Fatalf("search field outside visible panel: %+v", r)
 				}
@@ -298,7 +298,7 @@ func TestDiscussionPanelSlide(t *testing.T) {
 			tt.Advance(450 * time.Millisecond)
 			click(t, tt, "隐藏详情")
 			tt.Advance(500 * time.Millisecond)
-			if tt.HasText("搜索这个讨论") {
+			if tt.HasText("搜索这个会话") {
 				t.Fatal("closed panel still exposes its search field")
 			}
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -307,7 +307,7 @@ func TestDiscussionPanelSlide(t *testing.T) {
 				t.Fatalf("reduced motion opened at %v, want %v", x, open)
 			}
 			click(t, tt, "隐藏详情")
-			if tt.HasText("搜索这个讨论") {
+			if tt.HasText("搜索这个会话") {
 				t.Fatal("reduced motion left the closing panel visible")
 			}
 		})
@@ -327,7 +327,7 @@ func TestDiscussionPanelResize(t *testing.T) {
 	}
 	fieldX := func() float32 {
 		t.Helper()
-		r, ok := tt.Find("搜索这个讨论")
+		r, ok := tt.Find("搜索这个会话")
 		if !ok {
 			t.Fatal("details search field missing")
 		}
@@ -617,7 +617,7 @@ func TestDiscussionSearchJumpsToOlder(t *testing.T) {
 					return cond()
 				})
 			}
-			click(t, tt, "搜索这个讨论")
+			click(t, tt, "搜索这个会话")
 			tt.Type("没有这个词")
 			click(t, tt, "搜索")
 			pumpUntil("empty results", func() bool { return tt.HasText("没有结果") })
@@ -625,7 +625,7 @@ func TestDiscussionSearchJumpsToOlder(t *testing.T) {
 			if _, ok := tt.Find("环境"); !ok || tt.HasText("没有结果") {
 				t.Fatal("clearing search did not restore the details panel")
 			}
-			click(t, tt, "搜索这个讨论")
+			click(t, tt, "搜索这个会话")
 			tt.Type("旧消息")
 			tt.Key(0, ui.KeyEnter)
 			pumpUntil("search result", func() bool { return tt.HasText(hit.Body) })
@@ -963,7 +963,7 @@ func TestDiscussionSwitchWithPanelOpen(t *testing.T) {
 	if a.disc.searchSeq != 4 || a.disc.searchQ != "" {
 		t.Fatalf("switch reused an old search generation or query: %d %q", a.disc.searchSeq, a.disc.searchQ)
 	}
-	if tt.HasText("更多") || tt.HasText("2 个成员") || tt.HasText("搜索这个讨论") {
+	if tt.HasText("更多") || tt.HasText("2 个成员") || tt.HasText("搜索这个会话") {
 		t.Fatal("previous discussion's actions survived the switch")
 	}
 }

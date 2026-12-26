@@ -4730,12 +4730,6 @@ abstract class AppLocalizations {
   /// **'Bots'**
   String get discTitle;
 
-  /// Mobile bots: empty state text
-  ///
-  /// In en, this message translates to:
-  /// **'No bots yet. Create one on your Mac.'**
-  String get discEmpty;
-
   /// Mobile bots: archive the current 1:1 bot chat and start fresh.
   ///
   /// In en, this message translates to:
@@ -4783,12 +4777,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Feishu Group'**
   String get botLarkGroup;
-
-  /// Mobile discussions: Archived
-  ///
-  /// In en, this message translates to:
-  /// **'Archived'**
-  String get discArchived;
 
   /// Mobile discussions: Name
   ///
@@ -4841,7 +4829,7 @@ abstract class AppLocalizations {
   /// Mobile discussions: Discussion details
   ///
   /// In en, this message translates to:
-  /// **'Discussion details'**
+  /// **'Chat details'**
   String get discDetails;
 
   /// Mobile discussions: Agents
@@ -4955,7 +4943,7 @@ abstract class AppLocalizations {
   /// Mobile discussions: Message the discussion…
   ///
   /// In en, this message translates to:
-  /// **'Message the discussion…'**
+  /// **'Send a message…'**
   String get discMessageHint;
 
   /// Mobile discussions: Load newer messages
@@ -4973,7 +4961,7 @@ abstract class AppLocalizations {
   /// Mobile discussions: This discussion is archived
   ///
   /// In en, this message translates to:
-  /// **'This discussion is archived'**
+  /// **'This chat is archived'**
   String get discReadOnly;
 
   /// Mobile discussions: Disconnected. Your draft is kept.
@@ -4985,7 +4973,7 @@ abstract class AppLocalizations {
   /// Mobile discussions: Edit discussion
   ///
   /// In en, this message translates to:
-  /// **'Edit discussion'**
+  /// **'Edit chat'**
   String get discRename;
 
   /// Mobile discussions: Archive
@@ -5087,7 +5075,7 @@ abstract class AppLocalizations {
   /// Mobile discussions: The previous message may already have been sent. Check the discussion before sending a new message.
   ///
   /// In en, this message translates to:
-  /// **'The previous message may already have been sent. Check the discussion before sending a new message.'**
+  /// **'The previous message may already have been sent. Check the chat before sending a new message.'**
   String get discEditDraftWarning;
 
   /// Mobile discussions: No messages yet
@@ -5219,7 +5207,7 @@ abstract class AppLocalizations {
   /// Profile screen: note that the profile belongs to the currently connected computer.
   ///
   /// In en, this message translates to:
-  /// **'Used in all discussions on {computer}.'**
+  /// **'Used in all chats on {computer}.'**
   String profileNote(String computer);
 
   /// Settings: subtitle of the profile row.
@@ -5399,7 +5387,7 @@ abstract class AppLocalizations {
   /// Mobile discussions: text of the request posted to an agent when the user taps Update summary
   ///
   /// In en, this message translates to:
-  /// **'Summarize this discussion so far and save it as the discussion summary: decisions, open questions, and who is doing what.'**
+  /// **'Summarize this chat so far and save it as the chat summary: decisions, open questions, and who is doing what.'**
   String get discSummarizeRequest;
 
   /// Mobile discussions: state of a request handled in the round of the request sent just before it

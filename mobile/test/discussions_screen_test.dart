@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -9,14 +10,16 @@ import 'package:image_picker_platform_interface/image_picker_platform_interface.
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:posse_mobile/app_state.dart';
+import 'package:posse_mobile/chat/session_bar.dart';
 import 'package:posse_mobile/discussions/api.dart';
 import 'package:posse_mobile/discussions/room.dart';
-import 'package:posse_mobile/discussions/discussions.dart';
 import 'package:posse_mobile/discussions/models.dart';
 import 'package:posse_mobile/discussions/member_form.dart';
 import 'package:posse_mobile/workspace/models.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
+import 'package:posse_mobile/terminal/frames.dart';
+import 'package:posse_mobile/ui/loading.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 
@@ -219,9 +222,11 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      final controller = t.widget<ListView>(find.byType(ListView)).controller!;
-      expect(controller.position.extentAfter, 0);
-      final initial = controller.offset;
+      final listView = t.widget<ListView>(find.byType(ListView));
+      expect(listView.reverse, isTrue);
+      final controller = listView.controller!;
+      expect(controller.offset, 0);
+      final initialExtent = controller.position.maxScrollExtent;
       final offsets = <double>[];
       void record() => offsets.add(controller.offset);
       controller.addListener(record);
@@ -229,23 +234,25 @@ void main() {
         await t.pump(const Duration(seconds: 2));
         await t.pumpAndSettle();
       }
-      expect(
-        offsets.where((offset) => (offset - initial).abs() > 0.01),
-        isEmpty,
-      );
+      expect(offsets.where((offset) => offset.abs() > 0.01), isEmpty);
       controller.removeListener(record);
       count++;
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
-      expect(controller.position.extentAfter, 0);
-      expect(controller.offset, greaterThan(initial));
-      controller.jumpTo(controller.offset - 200);
+      expect(controller.offset, 0);
+      expect(controller.position.maxScrollExtent, greaterThan(initialExtent));
+      controller.jumpTo(200);
       await t.pumpAndSettle();
       final reading = controller.offset;
+      final anchorFinder = find.textContaining('Message 4').first;
+      expect(anchorFinder, findsOneWidget);
+      final beforeY = t.getTopLeft(anchorFinder).dy;
       count++;
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
-      expect(controller.offset, reading);
+      // 倒序列表底部插入新消息时，视口锚点补偿应增大 offset，使正在阅读的历史消息纵坐标保持不动
+      expect(controller.offset, greaterThan(reading));
+      expect(t.getTopLeft(anchorFinder).dy, closeTo(beforeY, 1.5));
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
       await t.pumpAndSettle();
@@ -323,7 +330,7 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    await t.tap(find.byTooltip('讨论详情'));
+    await t.tap(find.byTooltip('会话详情'));
     await t.pumpAndSettle();
     // 详情页开着：每 2 秒的轮询照常
     final before = rpc.calls.where((c) => c.method == 'discussion.show').length;
@@ -394,7 +401,19 @@ void main() {
 
   testWidgets('old desktop gives upgrade message', (t) async {
     final model = DiscModel(DiscRpc()..old = true);
-    await t.pumpWidget(MaterialApp(home: DiscussionsScreen(model: model)));
+    await t.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: DiscussionRoom(
+          api: DiscussionApi(model),
+          room: 'room',
+          self: 'self',
+        ),
+      ),
+    );
     await t.pumpAndSettle();
     expect(
       find.text(lookupAppLocalizations(const Locale('zh')).errorOldDesktop),
@@ -959,7 +978,7 @@ void main() {
       expect(find.text('回答 Claude 方案'), findsOneWidget);
 
       // 讨论详情点自己的 Agent 进入成员编辑页
-      await t.tap(find.byTooltip('讨论详情'));
+      await t.tap(find.byTooltip('会话详情'));
       await t.pumpAndSettle();
       await t.tap(find.text('Claude 方案').last);
       await t.pumpAndSettle();
@@ -971,56 +990,12 @@ void main() {
     },
   );
 
-  testWidgets('bots list renders 1:1 bots, feishu groups, and /new reset', (
+  testWidgets('bot room supports /new reset via details panel and composer', (
     t,
   ) async {
     final rpc = DiscRpc();
-    String? openedRoleId;
     String? resetRoom;
     rpc.handler = (method, params) async {
-      if (method == 'bot.chat.list') {
-        return {
-          'seq': 1,
-          'self': 'self',
-          'items': [
-            {
-              'bot': {
-                'id': 'bot_dev',
-                'name': '研发搭档',
-                'description': '日常编码助手',
-              },
-              'larkDmAppName': 'Posse 主助手',
-              'larkGroups': [
-                {
-                  'botId': 'lbot_1',
-                  'botName': 'Posse 主助手',
-                  'chatId': 'oc_pay',
-                  'chatName': '支付值班群',
-                  'discussion': {
-                    'key': 'self/d_grp',
-                    'title': '支付值班群',
-                    'status': 'active',
-                    'msgSeq': 2,
-                    'lark': true,
-                  },
-                },
-              ],
-            },
-          ],
-          'unassignedLark': [],
-        };
-      }
-      if (method == 'bot.chat.open') {
-        openedRoleId = params['id'] as String?;
-        return {
-          'discussion': {
-            'key': 'self/d_dm',
-            'title': '研发搭档',
-            'status': 'active',
-            'botId': 'bot_dev',
-          },
-        };
-      }
       if (method == 'bot.chat.reset') {
         resetRoom = params['discussion'] as String?;
         return {
@@ -1067,23 +1042,19 @@ void main() {
         locale: const Locale('zh'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: DiscussionsScreen(model: model),
+        home: DiscussionRoom(
+          api: DiscussionApi(model),
+          room: 'self/d_dm',
+          self: 'self',
+        ),
       ),
     );
     await t.pumpAndSettle();
-    expect(find.text('机器人'), findsOneWidget);
-    expect(find.text('研发搭档'), findsOneWidget);
-    expect(find.text('飞书单聊'), findsOneWidget);
-    expect(find.text('支付值班群'), findsOneWidget);
-
-    await t.tap(find.text('研发搭档'));
-    await t.pumpAndSettle();
-    expect(openedRoleId, 'bot_dev');
     // 顶栏不再裸挂 /new 文字按钮，统一收进详情面板（且输入框支持直接发 /new）
     expect(find.text('/new 换新'), findsNothing);
     expect(find.text('重置当前会话'), findsNothing);
 
-    await t.tap(find.byTooltip('讨论详情'));
+    await t.tap(find.byTooltip('会话详情'));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('disc-details-reset')), findsOneWidget);
     await t.tap(find.byKey(const ValueKey('disc-details-reset')));
@@ -1213,7 +1184,7 @@ void main() {
       expect(find.byKey(const ValueKey('disc-topbar-terminal')), findsOneWidget);
 
       // 打开详情页点击切换工作项目并选择 backend（应传手机网关要求的 <projectId>::<workspaceId>）
-      await t.tap(find.byTooltip('讨论详情'));
+      await t.tap(find.byTooltip('会话详情'));
       await settle(t);
       expect(find.text('切换工作项目'), findsOneWidget);
       await t.tap(find.text('切换工作项目'));
@@ -1582,7 +1553,7 @@ void main() {
       );
       await settle(t);
 
-      // 1. 「添加图片」多选 7 张，确认传给相册的 limit=10 且全部上传展示
+      // 1. 「添加图片」多选 7 张，确认传给相册的 limit=10 且在统一附件托盘中以缩略图卡片展示（不带 #编号）
       picker.files = [
         for (var i = 1; i <= 7; i++)
           XFile.fromData(Uint8List.fromList([i, i, i]), path: 'img$i.jpg'),
@@ -1594,8 +1565,16 @@ void main() {
       await settle(t);
       expect(picker.lastOptions?.allowMultiple, isTrue);
       expect(picker.lastOptions?.limit, 10);
-      for (var i = 1; i <= 7; i++) {
-        expect(find.text('img$i.jpg'), findsOneWidget);
+      expect(find.byKey(const Key('composer-attachment-tray')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('composer-attachment-tray')),
+          matching: find.text('#1'),
+        ),
+        findsNothing,
+      );
+      for (var i = 0; i < 7; i++) {
+        expect(find.byKey(Key('composer-attachment-$i')), findsOneWidget);
       }
 
       // 2. 已有 7 个附件（剩余 3 个名额），从「文件」多选 4 个：仅上传前 3 个并提示上限
@@ -1610,6 +1589,16 @@ void main() {
       await t.tap(find.byKey(const Key('file-ask-files')));
       await t.runAsync(() => Future<void>.delayed(Duration.zero));
       await settle(t);
+      final trayList = find.descendant(
+        of: find.byKey(const Key('composer-attachment-tray')),
+        matching: find.byType(Scrollable),
+      );
+      await t.scrollUntilVisible(
+        find.text('doc3.pdf'),
+        120,
+        scrollable: trayList,
+      );
+      await settle(t);
       expect(find.text('doc1.pdf'), findsOneWidget);
       expect(find.text('doc2.pdf'), findsOneWidget);
       expect(find.text('doc3.pdf'), findsOneWidget);
@@ -1617,13 +1606,8 @@ void main() {
       expect(find.text('每条消息最多 10 个附件'), findsOneWidget);
 
       // 3. 移除 3 个后（剩余 3 个名额），再选 3 个且第 2 个失败：第 1 个已传附件保留
-      for (final name in ['doc1.pdf', 'doc2.pdf', 'doc3.pdf']) {
-        final chipRow = find
-            .ancestor(of: find.text(name), matching: find.byType(Row))
-            .first;
-        await t.tap(
-          find.descendant(of: chipRow, matching: find.byReicon(Reicons.close)),
-        );
+      for (var i = 0; i < 3; i++) {
+        await t.tap(find.byKey(const Key('composer-attachment-remove-7')));
         await settle(t);
       }
       failCommitAt = nextStaged + 2;
@@ -1638,6 +1622,12 @@ void main() {
       await settle(t);
       await t.tap(find.byKey(const Key('file-ask-files')));
       await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await settle(t);
+      await t.scrollUntilVisible(
+        find.text('ok1.txt'),
+        120,
+        scrollable: trayList,
+      );
       await settle(t);
       expect(find.text('ok1.txt'), findsOneWidget);
       expect(find.text('fail2.txt'), findsNothing);
@@ -1656,6 +1646,12 @@ void main() {
       await settle(t);
       await t.tap(find.byKey(const Key('file-ask-files')));
       await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await settle(t);
+      await t.scrollUntilVisible(
+        find.text('recover2.txt'),
+        120,
+        scrollable: trayList,
+      );
       await settle(t);
       expect(find.text('recover1.txt'), findsOneWidget);
       expect(find.text('recover2.txt'), findsOneWidget);
@@ -1749,8 +1745,21 @@ void main() {
       await t.runAsync(() => Future<void>.delayed(Duration.zero));
       await settle(t);
       expect(find.byType(UploadBar), findsNothing);
+      expect(find.byKey(const Key('composer-attachment-tray')), findsOneWidget);
+      expect(find.byKey(const Key('composer-attachment-0')), findsOneWidget);
+      expect(find.byKey(const Key('composer-attachment-1')), findsOneWidget);
+
+      // 点击第一张图片缩略图弹出预览面板：展示原文件名且隐藏宿主机路径/插入引用，可从面板移出附件
+      await t.tap(find.byKey(const Key('composer-attachment-0')));
+      await settle(t);
       expect(find.text('first.jpg'), findsOneWidget);
-      expect(find.text('second.jpg'), findsOneWidget);
+      expect(find.byKey(const Key('attachment-sheet-insert-ref')), findsNothing);
+      expect(find.byKey(const Key('attachment-sheet-insert-path')), findsNothing);
+      expect(find.byKey(const Key('attachment-sheet-copy-path')), findsNothing);
+      await t.tap(find.byKey(const Key('attachment-sheet-remove')));
+      await settle(t);
+      expect(find.byKey(const Key('composer-attachment-0')), findsOneWidget);
+      expect(find.byKey(const Key('composer-attachment-1')), findsNothing);
 
       await t.pumpWidget(const SizedBox());
       await settle(t);
@@ -1838,7 +1847,7 @@ void main() {
       await settle(t);
 
       // 1. 空闲态点击重启会话：直接以 force=false 调用，不弹确认框
-      await t.tap(find.byTooltip('讨论详情'));
+      await t.tap(find.byTooltip('会话详情'));
       await settle(t);
       final restartTile = find.byKey(
         const ValueKey('disc-details-restart-session'),
@@ -1866,7 +1875,7 @@ void main() {
         ),
       );
       await settle(t);
-      await t.tap(find.byTooltip('讨论详情'));
+      await t.tap(find.byTooltip('会话详情'));
       await settle(t);
       await t.tap(restartTile);
       await settle(t);
@@ -1978,26 +1987,23 @@ void main() {
         await t.pump(const Duration(milliseconds: 50));
       }
 
-      // 首次进入多回合房间后，应直接落到超长尾条的真实底部，「跳到最新」不残留
+      // 首次进入多回合房间后，倒序列表首帧即定在超长尾条真实底部（offset == 0），无顶到底跳动且「跳到最新」不残留
       final dynamic roomState = t.state(find.byType(DiscussionRoom));
       final ctl = roomState.scroll as ScrollController;
       expect(find.textContaining('FINAL_TAIL_MARKER').hitTestable(), findsOneWidget);
-      expect(ctl.position.extentAfter, lessThan(1.0));
+      expect(ctl.offset, lessThan(1.0));
       expect(find.byTooltip('跳到最新'), findsNothing);
 
       // 停在距底部 20px 且无新消息时，空轮询 poll() 不应强制吸底
-      final nearBottom = (ctl.position.maxScrollExtent - 20.0).clamp(
-        0.0,
-        ctl.position.maxScrollExtent,
-      );
+      const nearBottom = 20.0;
       ctl.jumpTo(nearBottom);
       await t.pump();
       await (roomState.poll() as Future<void>);
       await t.pump(const Duration(milliseconds: 50));
       expect(ctl.offset, closeTo(nearBottom, 1.0));
 
-      // 手动上滑离开底部后出现「跳到最新」，从空筛选切回「全部」后「跳到最新」仍正常恢复
-      ctl.jumpTo((ctl.position.maxScrollExtent - 900).clamp(0.0, ctl.position.maxScrollExtent));
+      // 手动上滑离开底部后出现「跳到最新」；切到空筛选再切回「全部」后倒序列表直接定底，再次上滑「跳到最新」仍正常恢复
+      ctl.jumpTo(900.0.clamp(0.0, ctl.position.maxScrollExtent));
       await settle(t);
       expect(find.byTooltip('跳到最新'), findsOneWidget);
 
@@ -2008,6 +2014,11 @@ void main() {
       roomState.setState(() => roomState.turnFilter = '');
       await t.pump();
       await t.pump();
+      expect(ctl.offset, lessThan(1.0));
+      expect(find.byTooltip('跳到最新'), findsNothing);
+
+      ctl.jumpTo(900.0.clamp(0.0, ctl.position.maxScrollExtent));
+      await settle(t);
       expect(find.byTooltip('跳到最新'), findsOneWidget);
 
       await t.tap(find.byTooltip('跳到最新'));
@@ -2015,7 +2026,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 50));
       }
       expect(find.textContaining('FINAL_TAIL_MARKER').hitTestable(), findsOneWidget);
-      expect(ctl.position.extentAfter, lessThan(1.0));
+      expect(ctl.offset, lessThan(1.0));
       expect(find.byTooltip('跳到最新'), findsNothing);
 
       // 真实手势拖拽上滑后立即点击「跳到最新」也能一次回到底部（不被残留的 userScrollDirection 拦截）
@@ -2029,7 +2040,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 50));
       }
       expect(find.textContaining('FINAL_TAIL_MARKER').hitTestable(), findsOneWidget);
-      expect(ctl.position.extentAfter, lessThan(1.0));
+      expect(ctl.offset, lessThan(1.0));
       expect(find.byTooltip('跳到最新'), findsNothing);
 
       await t.pumpWidget(const SizedBox());
@@ -2109,6 +2120,179 @@ void main() {
       await settle(t);
     },
   );
+
+  testWidgets(
+    '打开 worker 终端可反查成员标题并订阅未列入 model.tabs 的后台 worker 终端',
+    (t) async {
+      final rpc = _WorkerDiscRpc()
+        ..handler = (method, params) async {
+          if (method == 'discussion.show') {
+            return {
+              'discussion': {
+                'key': 'self/d_lark',
+                'title': '报障排查',
+                'status': 'active',
+                'rev': 1,
+                'msgSeq': 1,
+                'workspaceId': 'p1::w1',
+              },
+              'members': [
+                {
+                  'id': 'm_mark',
+                  'name': '猎荒者·马克',
+                  'agent': 'antigravity',
+                  'owner': 'self',
+                  'workspaceId': 'p1::w1',
+                  'worker': 't_mark',
+                },
+              ],
+              'messages': [
+                {
+                  'id': 'msg_1',
+                  'seq': 1,
+                  'kind': 'request',
+                  'author': 'self',
+                  'authorName': '邓博',
+                  'body': '确认回填',
+                  'createdAt': '2026-12-27T02:09:00Z',
+                },
+              ],
+              'executions': [
+                {
+                  'id': 'x_1',
+                  'message': 'msg_1',
+                  'member': 'm_mark',
+                  'agent': 'antigravity',
+                  'owner': 'self',
+                  'workspaceId': 'p1::w1',
+                  'worker': 't_mark',
+                  'state': 'running',
+                  'terminal': true,
+                  'startedAt': '2026-12-27T02:09:00Z',
+                },
+              ],
+              'live': {'t_mark': 'working'},
+            };
+          }
+          return {};
+        };
+      final model = DiscModel(rpc)
+        ..worktrees = const [
+          WorktreeRow(
+            id: 'p1::w1',
+            repo: 'posse',
+            name: 'posse',
+            path: '/posse',
+            branch: 'main',
+            live: 0,
+            isMain: true,
+          ),
+        ];
+      addTearDown(model.dispose);
+      addTearDown(rpc.dispose);
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'self/d_lark',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      final l = lookupAppLocalizations(const Locale('zh'));
+      await t.tap(find.text(l.discOpenWorker));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 200));
+
+      expect(
+        find.descendant(
+          of: find.byType(SessionTitle),
+          matching: find.text('猎荒者·马克'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(l.chatStateEnded), findsNothing);
+      expect(find.byType(PosseLoader), findsNothing);
+      expect(
+        rpc.terminalSubscriptions.any((p) => p['terminal'] == 't_mark'),
+        isTrue,
+      );
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+    },
+  );
+}
+
+class _WorkerDiscRpc extends DiscRpc {
+  final binaryCtl = StreamController<Uint8List>.broadcast();
+  final terminalSubscriptions = <Map<String, Object?>>[];
+  final _streams = <StreamController<Map<String, Object?>>>[];
+
+  @override
+  Stream<Uint8List> get binary => binaryCtl.stream;
+
+  @override
+  Future<RpcStream> subscribe(
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    if (method == 'terminal.subscribe') {
+      terminalSubscriptions.add(Map<String, Object?>.from(params));
+    }
+    late final StreamController<Map<String, Object?>> ctl;
+    final sid = _streams.length + 1;
+    ctl = StreamController<Map<String, Object?>>.broadcast(
+      onListen: () {
+        scheduleMicrotask(() {
+          if (!ctl.isClosed) {
+            ctl.add({'type': 'subscribed', 'streamId': sid});
+            _pushSnapshot(sid);
+          }
+        });
+      },
+    );
+    _streams.add(ctl);
+    return RpcStream('sub-$sid', ctl.stream, () async {
+      if (!ctl.isClosed) await ctl.close();
+    });
+  }
+
+  void _pushSnapshot(int sid) {
+    if (binaryCtl.isClosed) return;
+    Uint8List frame(int op, List<int> payload) {
+      final out = Uint8List(16 + payload.length);
+      out[0] = termFrameMagic;
+      out[1] = termFrameVersion;
+      out[2] = op;
+      ByteData.sublistView(out).setUint32(4, sid, Endian.little);
+      out.setRange(16, out.length, payload);
+      return out;
+    }
+
+    binaryCtl.add(
+      frame(
+        termOpSnapshotStart,
+        utf8.encode(jsonEncode({'cols': 45, 'rows': 30})),
+      ),
+    );
+    binaryCtl.add(frame(termOpSnapshotChunk, utf8.encode('worker live')));
+    binaryCtl.add(frame(termOpSnapshotEnd, const []));
+  }
+
+  void dispose() {
+    for (final s in _streams) {
+      unawaited(s.close());
+    }
+    unawaited(binaryCtl.close());
+  }
 }
 
 class _DiscImagePicker extends ImagePickerPlatform

@@ -2815,9 +2815,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discTitle => 'Bots';
 
   @override
-  String get discEmpty => 'No bots yet. Create one on your Mac.';
-
-  @override
   String get botNewChat => 'Reset this chat';
 
   @override
@@ -2845,9 +2842,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get botLarkGroup => 'Feishu Group';
 
   @override
-  String get discArchived => 'Archived';
-
-  @override
   String get discName => 'Name';
 
   @override
@@ -2872,7 +2866,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discSearch => 'Search messages';
 
   @override
-  String get discDetails => 'Discussion details';
+  String get discDetails => 'Chat details';
 
   @override
   String get discMembers => 'Agents';
@@ -2929,7 +2923,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discSend => 'Send';
 
   @override
-  String get discMessageHint => 'Message the discussion…';
+  String get discMessageHint => 'Send a message…';
 
   @override
   String get discLater => 'Load newer messages';
@@ -2938,13 +2932,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discLatest => 'Jump to latest';
 
   @override
-  String get discReadOnly => 'This discussion is archived';
+  String get discReadOnly => 'This chat is archived';
 
   @override
   String get discOffline => 'Disconnected. Your draft is kept.';
 
   @override
-  String get discRename => 'Edit discussion';
+  String get discRename => 'Edit chat';
 
   @override
   String get discArchive => 'Archive';
@@ -2999,7 +2993,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discEditDraftWarning =>
-      'The previous message may already have been sent. Check the discussion before sending a new message.';
+      'The previous message may already have been sent. Check the chat before sending a new message.';
 
   @override
   String get discNoMessages => 'No messages yet';
@@ -3068,7 +3062,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String profileNote(String computer) {
-    return 'Used in all discussions on $computer.';
+    return 'Used in all chats on $computer.';
   }
 
   @override
@@ -3167,7 +3161,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discSummarizeRequest =>
-      'Summarize this discussion so far and save it as the discussion summary: decisions, open questions, and who is doing what.';
+      'Summarize this chat so far and save it as the chat summary: decisions, open questions, and who is doing what.';
 
   @override
   String get discStateMerged => 'Merged into the previous request';

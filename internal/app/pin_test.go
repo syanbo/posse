@@ -599,32 +599,52 @@ func TestAskCloseConfirmChoices(t *testing.T) {
 	}
 	a.remoteInfo = nil
 
-	// 3. 已固定的运行中 Agent 会话：两按钮确认框，正文说明会保留在侧栏
-	pinned := terminalInfo{ID: "t2", Agent: "claude", Running: true, Pinned: true}
+	// 3. 已固定的运行中 Agent 会话：两按钮确认框，正文说明会保留在侧栏；有明确会话标题时展示副标题
+	pinned := terminalInfo{ID: "t2", Agent: "claude", Running: true, Pinned: true, SessionTitle: "1227｜文档｜登录页协议自动续行"}
 	a.askClose(m, pinned)
-	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppClosePinnedBody() {
-		t.Fatalf("pinned close confirm = alt:%v body:%q", a.confirmAltDo != nil, a.confirmBody)
+	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppClosePinnedBody() || a.confirmSubtitle != "1227｜文档｜登录页协议自动续行" {
+		t.Fatalf("pinned close confirm = alt:%v body:%q subtitle:%q", a.confirmAltDo != nil, a.confirmBody, a.confirmSubtitle)
+	}
+	ttPinned := newTester(a.confirmDialog, 600, 400)
+	ttPinned.Frame()
+	if !ttPinned.HasText("1227｜文档｜登录页协议自动续行") {
+		t.Fatalf("expected session title in close confirm dialog, got texts=%v", ttPinned.Texts())
 	}
 
-	// 4. 已固定但 agent 已退回 shell 的会话：关闭确认仍按固定会话提示且保留原 agent 名称
-	exitedPinned := terminalInfo{ID: "t2b", ExitedAgent: "antigravity", Running: true, Pinned: true}
+	// 4. 已固定但 agent 已退回 shell 的会话：关闭确认仍按固定会话提示且保留原 agent 名称；默认同名标题与 Claude Code 不重复展示副标题
+	exitedPinned := terminalInfo{ID: "t2b", ExitedAgent: "antigravity", Title: "Antigravity", Running: true, Pinned: true}
 	a.askClose(m, exitedPinned)
-	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppClosePinnedBody() || a.confirmTitle != m.AppCloseConfirm("Antigravity") {
-		t.Fatalf("exited pinned close confirm = title:%q alt:%v body:%q", a.confirmTitle, a.confirmAltDo != nil, a.confirmBody)
+	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppClosePinnedBody() || a.confirmTitle != m.AppCloseConfirm("Antigravity") || a.confirmSubtitle != "" {
+		t.Fatalf("exited pinned close confirm = title:%q subtitle:%q alt:%v body:%q", a.confirmTitle, a.confirmSubtitle, a.confirmAltDo != nil, a.confirmBody)
+	}
+	defaultClaude := terminalInfo{ID: "t2d", Agent: "claude", Title: "✳ Claude Code", Running: true, Pinned: true}
+	a.askClose(m, defaultClaude)
+	if a.confirmSubtitle != "" {
+		t.Fatalf("default Claude Code title should not emit confirmSubtitle, got %q", a.confirmSubtitle)
 	}
 
 	// 5. 未固定且 agent 已退回 shell 的会话：回到普通终端确认文案
 	exitedUnpinned := terminalInfo{ID: "t2c", ExitedAgent: "antigravity", Running: true}
 	a.askClose(m, exitedUnpinned)
-	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppCloseBody() || a.confirmTitle != m.AppCloseConfirm(m.TermName()) {
-		t.Fatalf("exited unpinned close confirm = title:%q alt:%v body:%q", a.confirmTitle, a.confirmAltDo != nil, a.confirmBody)
+	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppCloseBody() || a.confirmTitle != m.AppCloseConfirm(m.TermName()) || a.confirmSubtitle != "" {
+		t.Fatalf("exited unpinned close confirm = title:%q subtitle:%q alt:%v body:%q", a.confirmTitle, a.confirmSubtitle, a.confirmAltDo != nil, a.confirmBody)
 	}
 
-	// 6. 普通 Shell：保持原两按钮与原文案
+	// 6. 普通 Shell：保持原两按钮与原文案；无自定义名时无副标题，重命名后展示自定义标题
 	shell := terminalInfo{ID: "t3", Running: true}
 	a.askClose(m, shell)
-	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppCloseBody() {
-		t.Fatalf("shell close confirm = alt:%v body:%q", a.confirmAltDo != nil, a.confirmBody)
+	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppCloseBody() || a.confirmSubtitle != "" {
+		t.Fatalf("shell close confirm = alt:%v body:%q subtitle:%q", a.confirmAltDo != nil, a.confirmBody, a.confirmSubtitle)
+	}
+	namedShell := terminalInfo{ID: "t3b", Name: "后端日志", Running: true}
+	a.askClose(m, namedShell)
+	if a.confirmSubtitle != "后端日志" {
+		t.Fatalf("named shell close confirm subtitle = %q, want %q", a.confirmSubtitle, "后端日志")
+	}
+	// 普通 confirm 调用必须清掉前一次遗留的 confirmSubtitle
+	a.confirm("普通确认", "正文", "确定", nil)
+	if a.confirmSubtitle != "" {
+		t.Fatalf("confirm() did not clear previous confirmSubtitle: %q", a.confirmSubtitle)
 	}
 }
 

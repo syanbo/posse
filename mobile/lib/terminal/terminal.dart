@@ -80,6 +80,8 @@ class _TerminalScreenState extends State<TerminalScreen>
   // 收到 end 帧的同一连接上最多借一次刷新自动重订（承接电脑端快速重启），避免真正退出后反复重订。
   PhoneRpc? _endOnRpc;
   var _reattachAfterEnd = false;
+  // 未列入工作区常规会话列表的后台 worker 终端仅在流结束或订阅返回 not_found 时置为已结束。
+  var _unlistedEnded = false;
   var _cols = 0;
   var _rows = 0;
   /// 本地 flterm 最近一次完成布局并同步 resize 后的格子尺寸。
@@ -676,6 +678,16 @@ class _TerminalScreenState extends State<TerminalScreen>
   AgentState? _agentState;
 
   void _onModel() {
+    // 断线重连换到新 RPC 连接时，放行未列入常规标签的后台 worker 重新探测一次远端存活态。
+    if (widget.tab.unlisted &&
+        _unlistedEnded &&
+        widget.model.rpc != null &&
+        _endOnRpc != null &&
+        !identical(_endOnRpc, widget.model.rpc)) {
+      _unlistedEnded = false;
+      _endOnRpc = null;
+      _reattachAfterEnd = false;
+    }
     final ended = _ended;
     if (ended) {
       _resizeTimer?.cancel();
@@ -897,8 +909,11 @@ class _TerminalScreenState extends State<TerminalScreen>
           if (type == 'subscribed' && sid is num) {
             _endOnRpc = null;
             _reattachAfterEnd = false;
-            if (_notice == context.l10n.terminalExited) {
-              setState(() => _notice = null);
+            if (_unlistedEnded || _notice == context.l10n.terminalExited) {
+              setState(() {
+                _unlistedEnded = false;
+                if (_notice == context.l10n.terminalExited) _notice = null;
+              });
             }
             for (final piece in _asm.accept(sid.toInt())) {
               _applyPiece(piece);
@@ -910,7 +925,11 @@ class _TerminalScreenState extends State<TerminalScreen>
             _endOnRpc = rpc;
             _reattachAfterEnd = true;
             if (!widget.model.isRestarting(widget.tab.terminalId)) {
-              setState(() => _notice = context.l10n.terminalExited);
+              if (widget.tab.unlisted) _resizeTimer?.cancel();
+              setState(() {
+                if (widget.tab.unlisted) _unlistedEnded = true;
+                _notice = context.l10n.terminalExited;
+              });
             }
           }
         },
@@ -918,14 +937,40 @@ class _TerminalScreenState extends State<TerminalScreen>
           // 订阅被拒的错误回复在订阅返回之后才到，从这里来；断线由重连接手，不提示
           if (!mounted || gen != _gen) return;
           if (error is RpcException && error.code == 'closed') return;
-          setState(() => _notice = friendlyError(error, context.l10n));
+          final gone =
+              widget.tab.unlisted &&
+              error is RpcException &&
+              error.code == 'not_found';
+          if (gone) {
+            _stream = null;
+            _bound = null;
+            _endOnRpc = rpc;
+            _resizeTimer?.cancel();
+            unawaited(_binary?.cancel());
+            _binary = null;
+          }
+          setState(() {
+            if (gone) _unlistedEnded = true;
+            _notice = friendlyError(error, context.l10n);
+          });
         },
       );
     } catch (error) {
       if (gen != _gen || !mounted) return;
       await _binary?.cancel();
       _binary = null;
-      setState(() => _notice = friendlyError(error, context.l10n));
+      final gone =
+          widget.tab.unlisted &&
+          error is RpcException &&
+          error.code == 'not_found';
+      if (gone) {
+        _endOnRpc = rpc;
+        _resizeTimer?.cancel();
+      }
+      setState(() {
+        if (gone) _unlistedEnded = true;
+        _notice = friendlyError(error, context.l10n);
+      });
     } finally {
       if (oldRpc != null && oldStream != null) {
         await _drop(oldRpc, oldStream);
@@ -1798,6 +1843,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   }
 
   /// 连着电脑、工作区列表也回来了，却找不到这个终端或已转为休眠态（parked）：它已经关掉了，不再输入或自动重订。
+  /// 未列入工作区常规会话列表的后台 worker 终端（如机器人/讨论 worker）不在 model.tabs 里，以订阅流结束/not_found 为准。
   bool get _ended {
     final model = widget.model;
     if (model.rpc == null || model.worktrees.isEmpty) return false;
@@ -1805,13 +1851,19 @@ class _TerminalScreenState extends State<TerminalScreen>
     final current = tabs
         .where((t) => t.terminalId == widget.tab.terminalId)
         .firstOrNull;
-    return current == null || current.parked;
+    if (current != null) return current.parked;
+    if (widget.tab.unlisted) return _unlistedEnded;
+    return true;
   }
 
   /// 首页每 3 秒刷新的那份标签里找这个终端，状态跟着变；找不到就用打开时的。
+  /// 若最初以 unlisted 后台 worker 身份打开，即使被固定出现在 model.tabs，也要保留 unlisted 标记，
+  /// 避免切到对话页或后续取消固定时丢失标记导致误判已结束。
   SessionTab get _liveTab {
     for (final tab in widget.model.tabs[widget.tab.worktreeId] ?? const []) {
-      if (tab.terminalId == widget.tab.terminalId) return tab;
+      if (tab.terminalId == widget.tab.terminalId) {
+        return widget.tab.unlisted ? tab.withUnlisted() : tab;
+      }
     }
     return widget.tab;
   }
@@ -1912,8 +1964,14 @@ class _TerminalScreenState extends State<TerminalScreen>
                     identical(openedRpc, widget.model.rpc)) {
                   _endOnRpc = null;
                   _reattachAfterEnd = false;
-                  if (_notice == this.context.l10n.terminalExited) {
-                    setState(() => _notice = null);
+                  if (_unlistedEnded ||
+                      _notice == this.context.l10n.terminalExited) {
+                    setState(() {
+                      _unlistedEnded = false;
+                      if (_notice == this.context.l10n.terminalExited) {
+                        _notice = null;
+                      }
+                    });
                   }
                   _schedule(fresh: true);
                 }

@@ -15,6 +15,7 @@ import '../ui/reicon.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../workspace/models.dart';
+import '../workspace/session_actions.dart' show closeSessionSubtitle;
 import '../workspace/workspace.dart' show openSession;
 
 const _autoRefreshInterval = Duration(seconds: 10);
@@ -596,11 +597,24 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
   }) async {
     final l = context.l10n;
     final who = agent == null ? null : chatWho(l, 'assistant', agent);
+    final subtitle = who == null
+        ? null
+        : closeSessionSubtitle(
+            tab ??
+                SessionTab(
+                  worktreeId: '',
+                  title: label,
+                  terminalId: term.id,
+                  agent: agent,
+                ),
+            who,
+          );
     final ok = await showPosseConfirm(
       context,
       title: who == null
           ? l.sessionCloseTerminalConfirm
           : l.sessionCloseSessionConfirm,
+      subtitle: subtitle,
       body: who == null
           ? l.sessionCloseTerminalBody(label)
           : l.sessionCloseSessionBody(who),

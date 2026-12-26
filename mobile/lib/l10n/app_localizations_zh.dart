@@ -2678,9 +2678,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discTitle => '机器人';
 
   @override
-  String get discEmpty => '还没有机器人，请在电脑端创建';
-
-  @override
   String get botNewChat => '重置当前会话';
 
   @override
@@ -2707,9 +2704,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get botLarkGroup => '飞书群';
 
   @override
-  String get discArchived => '已归档';
-
-  @override
   String get discName => '名称';
 
   @override
@@ -2734,7 +2728,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discSearch => '搜索消息';
 
   @override
-  String get discDetails => '讨论详情';
+  String get discDetails => '会话详情';
 
   @override
   String get discMembers => 'Agent 成员';
@@ -2791,7 +2785,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discSend => '发送';
 
   @override
-  String get discMessageHint => '在讨论中发言…';
+  String get discMessageHint => '输入消息…';
 
   @override
   String get discLater => '加载更新的消息';
@@ -2800,13 +2794,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discLatest => '跳到最新';
 
   @override
-  String get discReadOnly => '此讨论已归档，只能阅读';
+  String get discReadOnly => '此会话已归档，只能阅读';
 
   @override
   String get discOffline => '连接已断开，草稿已保留。';
 
   @override
-  String get discRename => '编辑讨论';
+  String get discRename => '编辑会话';
 
   @override
   String get discArchive => '归档';
@@ -2857,7 +2851,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discEditDraft => '作为新消息编辑';
 
   @override
-  String get discEditDraftWarning => '上一条消息可能已经发出。请先查看讨论，再发送新消息。';
+  String get discEditDraftWarning => '上一条消息可能已经发出。请先查看会话，再发送新消息。';
 
   @override
   String get discNoMessages => '还没有消息';
@@ -2924,12 +2918,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String profileNote(String computer) {
-    return '用于 $computer 上的所有讨论。';
+    return '用于 $computer 上的所有会话。';
   }
 
   @override
   String profileRowNote(String computer) {
-    return '$computer 的讨论资料';
+    return '$computer 的个人资料';
   }
 
   @override
@@ -3022,7 +3016,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get discSummarizeRequest =>
-      '总结这个讨论到目前为止的内容，并保存为讨论摘要：已经定下的结论、还没解决的问题、谁在做什么。';
+      '总结这个会话到目前为止的内容，并保存为会话摘要：已经定下的结论、还没解决的问题、谁在做什么。';
 
   @override
   String get discStateMerged => '已并入上一条请求';

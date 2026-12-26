@@ -158,6 +158,25 @@ Future<bool> restartSession(
   return true;
 }
 
+/// 提取关闭 Agent 会话弹窗中展示的会话标题；若与 Agent 默认名或 shell 重复则省略。
+String? closeSessionSubtitle(SessionTab tab, String? agentDisplayName) {
+  final custom = tab.customName?.trim();
+  final raw = (custom != null && custom.isNotEmpty)
+      ? custom
+      : cleanTitle(tab.title).trim();
+  if (raw.isEmpty) return null;
+  final lower = raw.toLowerCase();
+  if (lower == 'shell' || lower == 'claude code') return null;
+  if (agentDisplayName != null && lower == agentDisplayName.toLowerCase()) {
+    return null;
+  }
+  final agent = tab.agent?.trim();
+  if (agent != null && agent.isNotEmpty && lower == agent.toLowerCase()) {
+    return null;
+  }
+  return raw;
+}
+
 /// 确认后关闭一个会话或终端，返回是否关掉了。未固定的 Agent 会话在服务端支持时额外提供「固定并关闭」选项。
 Future<bool> closeSession(
   BuildContext context,
@@ -173,11 +192,13 @@ Future<bool> closeSession(
   if (startRpc == null) return false;
   final l = context.l10n;
   final who = tab.agent == null ? null : chatWho(l, 'assistant', tab.agent);
+  final subtitle = who == null ? null : closeSessionSubtitle(tab, who);
   final bool pinBeforeClose;
   if (who != null && !tab.pinned && model.supportsPin) {
     final choice = await showPosseConfirmChoice(
       context,
       title: l.sessionCloseSessionConfirm,
+      subtitle: subtitle,
       body: l.sessionClosePinOfferBody(who),
       confirm: l.commonClose,
       secondary: l.sessionPinAndClose,
@@ -191,6 +212,7 @@ Future<bool> closeSession(
       title: who == null
           ? l.sessionCloseTerminalConfirm
           : l.sessionCloseSessionConfirm,
+      subtitle: subtitle,
       body: who == null
           ? l.sessionCloseTerminalBody(cleanTitle(tab.title))
           : (tab.pinned

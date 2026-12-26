@@ -682,6 +682,7 @@ enum ConfirmChoice { cancel, primary, secondary }
 Future<bool> showPosseConfirm(
   BuildContext context, {
   required String title,
+  String? subtitle,
   String? body,
   required String confirm,
   ConfirmTone tone = ConfirmTone.normal,
@@ -689,6 +690,7 @@ Future<bool> showPosseConfirm(
   final choice = await showPosseConfirmChoice(
     context,
     title: title,
+    subtitle: subtitle,
     body: body,
     confirm: confirm,
     tone: tone,
@@ -700,6 +702,7 @@ Future<bool> showPosseConfirm(
 Future<ConfirmChoice> showPosseConfirmChoice(
   BuildContext context, {
   required String title,
+  String? subtitle,
   String? body,
   required String confirm,
   String? secondary,
@@ -715,6 +718,7 @@ Future<ConfirmChoice> showPosseConfirmChoice(
         : null,
     builder: (_) => PosseConfirm(
       title: title,
+      subtitle: subtitle,
       body: body,
       confirm: confirm,
       secondary: secondary,
@@ -730,6 +734,7 @@ class PosseConfirm extends StatelessWidget {
   const PosseConfirm({
     super.key,
     required this.title,
+    this.subtitle,
     this.body,
     required this.confirm,
     this.secondary,
@@ -737,6 +742,7 @@ class PosseConfirm extends StatelessWidget {
   });
 
   final String title;
+  final String? subtitle;
   final String? body;
   final String confirm;
   final String? secondary;
@@ -749,6 +755,7 @@ class PosseConfirm extends StatelessWidget {
     final route = reduceMotionOf(context)
         ? null
         : ModalRoute.of(context)?.animation;
+    final subtitle = this.subtitle;
     final body = this.body;
     final size = MediaQuery.sizeOf(context);
     final safeBottom = MediaQuery.paddingOf(context).bottom;
@@ -776,6 +783,20 @@ class PosseConfirm extends StatelessWidget {
               color: c.text,
             ),
           ),
+          if (subtitle != null && subtitle.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              subtitle,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: Fs.body,
+                fontWeight: Fw.medium,
+                height: Lh.body,
+                color: c.text,
+              ),
+            ),
+          ],
           if (body != null && body.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(

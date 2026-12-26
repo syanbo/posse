@@ -533,13 +533,19 @@ class _ChatScreenState extends State<ChatScreen> {
     final next = nextTabs
         .where((t) => t.terminalId == widget.tab.terminalId)
         .firstOrNull;
-    if ((next == null || next.parked) && _ended) {
-      if (next != null) _tab = next;
+    final effectiveNext = (next != null && widget.tab.unlisted)
+        ? next.withUnlisted()
+        : next;
+    final nextEnded = effectiveNext != null
+        ? effectiveNext.parked
+        : !widget.tab.unlisted;
+    if (nextEnded && _ended) {
+      if (effectiveNext != null) _tab = effectiveNext;
       setState(() {});
       return;
     }
-    _ended = next == null || next.parked;
-    if (next != null) _tab = next;
+    _ended = nextEnded;
+    if (effectiveNext != null) _tab = effectiveNext;
     if (_session != identity) {
       _switchSession(identity);
     } else {
