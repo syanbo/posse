@@ -724,7 +724,8 @@
         <div class="side-group-title">多 Agent 协作</div>
         <a class="side-link" href="#tasks">任务派单与定时巡检</a>
         <a class="side-link" href="#mobile">手机端与隐私屏保穿透</a>
-        <a class="side-link" href="#lark">飞书多机器人与角色</a>
+        <a class="side-link" href="#bots">机器人（Bots）使用指南</a>
+        <a class="side-link" href="#lark">飞书多机器人网关</a>
         <a class="side-link" href="#remote-host">SSH 与直连远程主机</a>
       </div>
       <div class="side-group">
@@ -896,8 +897,8 @@ posse terminal redo</pre>
         <p><code>posse task</code> 让主协调 Agent（或你本人）把独立子任务派给其他 Agent，每个 worker 在单独终端和独立 <code>git worktree</code> 中运行，互不踩文件。</p>
 
         <figure class="doc-fig">
-          <img loading="lazy" decoding="async" src="./assets/tasks.png" alt="Posse 任务页：派发任务、定时任务、worker 提问与 worktree 改动" data-lightbox="./assets/tasks.png" />
-          <figcaption><span>任务页统一展示派发任务与定时任务，支持直接回复 worker 提问并检查 worktree 改动</span><span>点击查看大图</span></figcaption>
+          <img loading="lazy" decoding="async" src="./assets/schedules.png" alt="Posse v0.2.0 定时任务双栏视图：任务配置、分享打包、跨次 memory.md 与右侧运行收件箱" data-lightbox="./assets/schedules.png" />
+          <figcaption><span>定时任务双栏视图：集中展示 cron 配置、precheck、跨次 memory.md、打包分享按钮与右侧待审核收件箱</span><span>点击查看大图</span></figcaption>
         </figure>
 
         <h3>典型派单与验收循环</h3>
@@ -969,43 +970,126 @@ posse mobile relay set &lt;invite-code&gt;</pre>
           <li><strong>隐私屏保穿透</strong>：在 Mac 按 <kbd>⌃⌥⌘L</kbd> 开启全屏纯黑或 5×7 LED 点阵时钟防窥遮罩。办公室旁人看不到屏幕内容，但手机端连上后可直接穿透遮罩操控底层真实桌面，断连自动恢复防护。</li>
           <li><strong>弱网画质策略</strong>：结合拥塞档位自动降码率保证终端文字清晰，静帧 300ms 后自动补发一帧高清刷新。</li>
         </ul>
+        <figure class="doc-fig" style="max-width:560px;">
+          <img loading="lazy" decoding="async" src="./assets/screensaver.png" alt="Posse 隐私屏保设置面板：手机解锁后保持遮屏、断开锁回系统锁屏、极简时钟与全局快捷键" data-lightbox="./assets/screensaver.png" />
+          <figcaption><span>设置中的「隐私屏保」卡片：配置手机解锁后保持遮屏、断开自动锁回系统锁屏与 5×7 极简时钟</span><span>点击查看大图</span></figcaption>
+        </figure>
       </section>
 
-      <!-- 06 飞书多机器人与全局角色 -->
-      <section class="doc-sec" id="lark">
-        <h2><span class="sec-num">06</span>飞书多机器人网关与全局角色</h2>
-        <p>Posse 托管 <code>lark-cli</code> 长连接，把全局角色（<code>posse bot</code>）与飞书机器人解耦路由，在私聊或工作群里用 Card 2.0 呈现任务进度、模型切换、上下文占比与审批按钮。</p>
+      <!-- 06 机器人（Bots）使用指南 -->
+      <section class="doc-sec" id="bots">
+        <h2><span class="sec-num">06</span>机器人（Bots）使用指南</h2>
+        <p>在 Posse 里，<strong>机器人</strong>是可复用的 AI 协作者配置体，独立保存在 <code>bots/&lt;id&gt;/</code> 目录（包含 <code>SOUL.md</code> 与 <code>MEMORY.md</code>）。配置一次后，同一个机器人可以同时用于四个场景：<strong>侧栏 1:1 对话</strong>、<strong>一键直启终端</strong>、<strong>派单与定时巡检</strong>，以及<strong>派驻到飞书单聊或同事群</strong>。</p>
 
-        <h3>全局角色与长期记忆</h3>
-        <div class="code-wrap">
-          <div class="code-head"><span>创建角色、配置 SOUL 与长期记忆</span><button class="copy-btn" type="button">复制</button></div>
-          <pre># 从自然语言生成角色草稿，或扫描仓库内角色定义
-posse bot generate "只读代码审查员，关注并发与内存泄漏"
-posse bot discover --workspace myapp
+        <figure class="doc-fig">
+          <img loading="lazy" decoding="async" src="./assets/roles.png" alt="机器人配置弹框：头像、权限档位、文件可写范围、SOUL 与飞书派驻" data-lightbox="./assets/roles.png" />
+          <figcaption><span>机器人配置面板：集中管理头像、引擎与模型、权限档位、文件可写范围、长期记忆与飞书派驻</span><span>点击查看大图</span></figcaption>
+        </figure>
 
-# 查看或追加角色长期记忆（服务端自动去重）
-posse bot memory qa-reviewer --append "发布前必须检查 CHANGELOG 中英文同步"</pre>
+        <h3>4 种创建方式</h3>
+        <ul>
+          <li><strong>导入推荐预设</strong>：在机器人窗口点击「导入推荐机器人」或运行 <code>posse bot init-presets</code>，一键添加 4 个常用角色：<strong>架构师</strong>（只读拆解方案与风险）、<strong>前端</strong>（布局与视觉实现）、<strong>后端</strong>（数据模型、接口与单测）、<strong>审查官</strong>（只读审查边界与安全隐患）。</li>
+          <li><strong>一句话 AI 生成</strong>：在新建面板输入一句描述（如“专注 Go 并发审查的只读机器人”），或执行 <code>posse bot generate</code>，自动生成名称、权限与 <code>SOUL.md</code> 草稿，核对保存即可。</li>
+          <li><strong>仓库发现并转存</strong>：切换到「仓库发现」或运行 <code>posse bot discover</code>，自动扫描项目仓库里的角色定义并一键转存到本机机器人库。</li>
+          <li><strong>手动新建</strong>：自定义圆形头像（20 MB 以内 PNG / JPEG / GIF / WebP / SVG）、色标、默认工作区与固定/不固定引擎。</li>
+        </ul>
+
+        <h3>SOUL.md 与 MEMORY.md（各 4096 B 注入预算）</h3>
+        <ul>
+          <li><strong><code>SOUL.md</code>（我是谁）</strong>：定义角色定位、沟通语气、操作步骤与交付标准，界面提供「填入风格模板」一键起步，也可通过 <code>posse bot soul &lt;bot&gt;</code> 读写。</li>
+          <li><strong><code>MEMORY.md</code>（长期记忆）</strong>：沉淀项目约定、常见坑位与审查清单，随该机器人的 1:1 对话、直启终端、派发任务与定时巡检自动注入；推荐在对话中用 <code>/posse-learn</code> 提案沉淀，或用 <code>posse bot memory &lt;bot&gt; --append</code> 追加（服务端自动去重，超限或不可读时拒绝覆写）。</li>
+        </ul>
+
+        <h3>能力与安全边界</h3>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:24%">配置项</th>
+                <th style="width:76%">作用与生效范围</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>权限模式</strong></td>
+                <td><code>readonly</code>（只读，禁止改文件）、<code>ask</code>（需审批）、<code>skip</code>（跳过工具审批，自动执行命令与修改文件）。</td>
+              </tr>
+              <tr>
+                <td><strong>文件可写范围（WritePaths）</strong></td>
+                <td>用 glob 限制可改路径（如 <code>internal/app/**</code>、<code>docs/**</code>）；留空允许修改工作区内任意文件。<strong>硬拦截对 Claude 与 Antigravity 的文件写工具生效</strong>；Codex、Grok 与 OpenCode 作提示词软约束。</td>
+              </tr>
+              <tr>
+                <td><strong>只读主机 / 受信脚本 / MCP 白名单</strong></td>
+                <td>分别通过 <code>--read-only-host</code>（如 <code>sentry.example.com</code>）、<code>--trusted-script</code> 与 <code>allowedMcpServers</code> 细粒度放行该机器人可访问的外部资源与 MCP 工具。</td>
+              </tr>
+              <tr>
+                <td><strong>引用保护</strong></td>
+                <td>删除机器人前自动检查是否被定时任务或飞书机器人引用（<code>posse bot usage &lt;bot&gt;</code>），仍被引用时会阻止误删；已有历史对话记录不受删除影响。</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
 
-        <h3>绑定飞书机器人与权限治理</h3>
+        <h3>1:1 对话与常用 CLI</h3>
+        <p>在桌面侧栏展开「机器人」即可直接开启 1:1 对话：支持同一机器人建多个并行对话、消息队列排队、顶栏一键切换<strong>原始终端视图</strong>、底部动态切换工作区与权限档位（下轮生效），以及发 <code>/new</code>（或 <code>posse bot chat reset</code>）归档换新。正在运行的角色任务终端与定时巡检子行也会聚合显示在对应机器人下方。</p>
+        <figure class="doc-fig">
+          <img loading="lazy" decoding="async" src="./assets/bot-chat.png" alt="机器人 1:1 对话界面：消息排队、下轮待生效配置、右侧环境/记忆/回合面板与文件可写范围" data-lightbox="./assets/bot-chat.png" />
+          <figcaption><span>机器人 1:1 对话：左侧聚合机器人会话，底部支持排队与下轮配置切换，右侧三栏面板实时查看执行环境、记忆与回合</span><span>点击查看大图</span></figcaption>
+        </figure>
         <div class="code-wrap">
-          <div class="code-head"><span>添加飞书应用与按群细粒度路由</span><button class="copy-btn" type="button">复制</button></div>
+          <div class="code-head"><span>机器人创建、1:1 对话、SOUL 与记忆常用命令</span><button class="copy-btn" type="button">复制</button></div>
+          <pre># 1. 导入 4 个推荐预设 / 一句话生成 / 扫描仓库角色
+posse bot init-presets
+posse bot generate "专注 Go 并发与内存泄漏检查的只读审查官"
+posse bot discover --workspace myapp
+
+# 2. 手动新建并配置边界
+posse bot add --name "值班排查" --agent claude --permission readonly \
+  --read-only-host sentry.example.com --workspace myapp
+
+# 3. 读写 SOUL.md 与长期记忆（服务端自动去重）
+posse bot soul "值班排查" --set "# 值班排查\n结论先行，引用精确文件路径与行号。"
+posse bot memory "值班排查" --append "发布前先核对 CHANGELOG 中英文同步"
+
+# 4. 打开或通过命令行与机器人 1:1 对话（支持并行新开与重置）
+posse bot chat "审查官" --workspace myapp
+posse bot chat send "审查官" "检查本次 diff 的并发安全" --wait
+posse bot chat reset "审查官"
+
+# 5. 查看机器人详情与被哪些对话/定时/飞书引用
+posse bot show "审查官"
+posse bot usage "审查官"</pre>
+        </div>
+
+        <div class="callout tip">
+          <strong>配合派单与定时任务：</strong>用 <code>posse task start --role "审查官" ...</code> 或 <code>posse schedule create --role "值班排查" ...</code> 可以直接复用机器人的模型、权限、<code>SOUL.md</code> 与 <code>MEMORY.md</code>，不用重复写提示词。
+        </div>
+      </section>
+
+      <!-- 07 飞书多机器人网关 -->
+      <section class="doc-sec" id="lark">
+        <h2><span class="sec-num">07</span>飞书多机器人网关</h2>
+        <p>Posse 托管 <code>lark-cli</code> 长连接，把上面配置好的机器人一键派驻到飞书单聊或同事群，用 Card 2.0 呈现任务进度、模型切换、上下文占比与审批按钮；引擎、模型、权限与记忆由绑定的机器人统一管理。</p>
+
+        <h3>接入飞书应用与按群派驻</h3>
+        <div class="code-wrap">
+          <div class="code-head"><span>添加飞书应用并绑定机器人路由</span><button class="copy-btn" type="button">复制</button></div>
           <pre># 查看本机 lark-cli profile 并接入 Posse
 posse lark profiles
 posse lark add --profile mybot --name "研发助手" --workspace myapp --permission ask --trigger allowlist
 
-# 给特定群绑定独立角色与触发策略
+# 给特定群绑定独立机器人与触发策略
 posse lark chat set mybot oc_xxxxxx --role-id qa-reviewer --trigger allowlist</pre>
         </div>
 
         <div class="callout warn">
-          <strong>安全与隔离机制：</strong>飞书网关支持独立审批群（<code>--approval-chat</code>）、每群权限上限（<code>--max-permission</code>）、同事外部私聊目录/并发/频控隔离，以及对 <code>~/.ssh</code>、<code>~/.posse</code> 与本地会话历史的只读保护。群内可用指令包括 <code>/tasks</code>、<code>/model</code>、<code>/compact</code>、<code>/retry</code>、<code>/queue</code>。
+          <strong>安全与隔离机制：</strong>飞书网关支持独立审批群（<code>--approval-chat</code>）、每群权限上限（<code>--max-permission</code>）、同事外部私聊目录/并发/频控隔离，以及对 <code>~/.ssh</code>、<code>~/.posse</code> 与本地会话历史的只读保护。若将含长期记忆或受信脚本白名单的机器人派驻到公开/白名单群，界面会主动提醒隔离隐私，建议为同事群单独建只读机器人。群内可用指令包括 <code>/tasks</code>、<code>/model</code>、<code>/compact</code>、<code>/retry</code>、<code>/queue</code>。
         </div>
       </section>
 
-      <!-- 07 SSH 与直连远程主机 -->
+      <!-- 08 SSH 与直连远程主机 -->
       <section class="doc-sec" id="remote-host">
-        <h2><span class="sec-num">07</span>SSH 与 Direct QUIC 远程主机</h2>
+        <h2><span class="sec-num">08</span>SSH 与 Direct QUIC 远程主机</h2>
         <p>可以在本地 Posse 窗口里同时接入多台远程 macOS 或 Linux 无头主机，多台 Mac 并发连同一主机时各自适配屏幕字号，切走后台保活 3 分钟，重连自动恢复控制。</p>
         <div class="code-wrap">
           <div class="code-head"><span>添加远程主机、安装无头服务与远程代理</span><button class="copy-btn" type="button">复制</button></div>
@@ -1024,9 +1108,9 @@ posse --host build-box daemon status</pre>
         <p>两台 Mac 之间还支持通过 <code>posse direct listen</code> + <code>posse direct peer-add &lt;fingerprint&gt;</code> 建立基于 Ed25519 验签的 Direct QUIC 直连。</p>
       </section>
 
-      <!-- 08 多仓 Git、预览与跨引擎历史 -->
+      <!-- 09 多仓 Git、预览与跨引擎历史 -->
       <section class="doc-sec" id="git">
-        <h2><span class="sec-num">08</span>多仓库 Git、内置网页与跨引擎历史</h2>
+        <h2><span class="sec-num">09</span>多仓库 Git、内置网页与跨引擎历史</h2>
         <figure class="doc-fig">
           <img loading="lazy" decoding="async" src="./assets/git.png" alt="Posse 多仓库 Git 与左右对照 Diff" data-lightbox="./assets/git.png" />
           <figcaption><span>照 WebStorm 交互模型做的多仓库 Git：改动分组、左右对照 Diff、储藏树与单文件提交</span><span>点击查看大图</span></figcaption>
@@ -1060,9 +1144,9 @@ posse history resume &lt;session-id&gt;</pre>
         </div>
       </section>
 
-      <!-- 09 插件、设备操控与主题 -->
+      <!-- 10 插件、设备操控与主题 -->
       <section class="doc-sec" id="plugins">
-        <h2><span class="sec-num">09</span>通用插件、设备操控与主题定制</h2>
+        <h2><span class="sec-num">10</span>通用插件、设备操控与主题定制</h2>
         <h3>插件分层与官方移动设备插件</h3>
         <ul>
           <li><strong>L0 扩展</strong>：配色主题与技能包。</li>
@@ -1090,15 +1174,15 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
         </div>
       </section>
 
-      <!-- 10 CLI 速查 -->
+      <!-- 11 CLI 速查 -->
       <section class="doc-sec" id="cli">
-        <h2><span class="sec-num">10</span>CLI 命令行速查</h2>
+        <h2><span class="sec-num">11</span>CLI 命令行速查</h2>
         <p>所有命令支持 <code>--help</code> 查看完整参数，大部分支持 <code>--json</code> 输出供脚本和 Agent 解析。</p>
 
         <div class="filter-bar" id="cliFilters">
           <button class="fbtn active" type="button" data-cat="all">全部</button>
           <button class="fbtn" type="button" data-cat="core">工作区 / 终端</button>
-          <button class="fbtn" type="button" data-cat="agent">任务 / 定时 / 角色</button>
+          <button class="fbtn" type="button" data-cat="agent">任务 / 定时 / 机器人</button>
           <button class="fbtn" type="button" data-cat="remote">手机 / 飞书 / 远程</button>
           <button class="fbtn" type="button" data-cat="ext">网页 / 插件 / 主题</button>
         </div>
@@ -1117,9 +1201,9 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
         </div>
       </section>
 
-      <!-- 11 快捷键速查 -->
+      <!-- 12 快捷键速查 -->
       <section class="doc-sec" id="shortcuts">
-        <h2><span class="sec-num">11</span>全量快捷键速查</h2>
+        <h2><span class="sec-num">12</span>全量快捷键速查</h2>
         <p>所有非固定快捷键均可在「设置 › 快捷键」（<kbd>⌘,</kbd>）里按作用域自定义。</p>
 
         <div class="filter-bar">
@@ -1140,9 +1224,9 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
         </div>
       </section>
 
-      <!-- 12 常见问题与排障 -->
+      <!-- 13 常见问题与排障 -->
       <section class="doc-sec" id="faq">
-        <h2><span class="sec-num">12</span>常见问题与排障</h2>
+        <h2><span class="sec-num">13</span>常见问题与排障</h2>
         <div class="faq-list">
           <details class="faq-item" open>
             <summary>Posse 会修改我的 ~/.claude 或 ~/.codex 配置文件吗？</summary>
@@ -1176,13 +1260,14 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
       <a href="#agents">03 支持的 Agent</a>
       <a href="#tasks">04 派单与定时巡检</a>
       <a href="#mobile">05 手机与屏保穿透</a>
-      <a href="#lark">06 飞书多机器人</a>
-      <a href="#remote-host">07 SSH 远程主机</a>
-      <a href="#git">08 Git、网页与历史</a>
-      <a href="#plugins">09 插件与主题</a>
-      <a href="#cli">10 CLI 速查</a>
-      <a href="#shortcuts">11 快捷键速查</a>
-      <a href="#faq">12 常见问题与排障</a>
+      <a href="#bots">06 机器人（Bots）</a>
+      <a href="#lark">07 飞书多机器人</a>
+      <a href="#remote-host">08 SSH 远程主机</a>
+      <a href="#git">09 Git、网页与历史</a>
+      <a href="#plugins">10 插件与主题</a>
+      <a href="#cli">11 CLI 速查</a>
+      <a href="#shortcuts">12 快捷键速查</a>
+      <a href="#faq">13 常见问题与排障</a>
     </aside>
   </div>
 
@@ -1306,7 +1391,9 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
         { cmd: 'posse history search <query> / resume <id>', cat: 'core', label: '工作区/终端', desc: '跨引擎增量全文检索本地会话，按原配置一键续聊' },
         { cmd: 'posse task start / inbox / reply / send / retry / close', cat: 'agent', label: '编排/角色', desc: '多 Agent 任务派单、异步收件箱、回复提问、续派与重试' },
         { cmd: 'posse schedule create / list / run / export / import', cat: 'agent', label: '编排/角色', desc: '创建与触发 cron 定时巡检，打包分享角色/技能脚本并审查导入' },
-        { cmd: 'posse bot list / add / discover / generate / memory / soul', cat: 'agent', label: '编排/角色', desc: '管理全局角色库、仓库角色发现、AI 生成草稿与长期记忆' },
+        { cmd: 'posse bot init-presets / list / add / discover / generate / usage', cat: 'agent', label: '编排/机器人', desc: '导入推荐预设、管理机器人库、仓库发现、AI 生成草稿与引用检查' },
+        { cmd: 'posse bot chat / chat create / chat send / chat config / chat reset', cat: 'agent', label: '编排/机器人', desc: '打开或并行新建机器人 1:1 对话、发送指令、调整工作区与权限或重置会话' },
+        { cmd: 'posse bot soul / memory <bot> [--set|--append|--clear]', cat: 'agent', label: '编排/机器人', desc: '读写机器人的 SOUL.md 角色规则与 MEMORY.md 长期记忆（服务端去重）' },
         { cmd: 'posse agent permission list / allow / deny', cat: 'agent', label: '编排/角色', desc: '查看并审批挂起的 Claude / Antigravity 工具权限请求（仅人工终端可用）' },
         { cmd: 'posse mobile pair / devices / tailscale / relay', cat: 'remote', label: '远程/飞书', desc: '扫码配对手机端、管理已配对设备、启用内置 Tailscale 或中转' },
         { cmd: 'posse lark profiles / add / chat set / status', cat: 'remote', label: '远程/飞书', desc: '托管 lark-cli 飞书机器人与按群路由策略' },

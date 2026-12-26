@@ -241,6 +241,16 @@
       box-shadow: 0 1px 0 rgba(255,255,255,0.4) inset, 0 14px 36px rgba(217, 119, 87, 0.48);
     }
     .btn-sm { padding: 7px 13px; font-size: 12.5px; border-radius: 8px; }
+    .btn-docs {
+      background: rgba(217, 119, 87, 0.13);
+      border-color: rgba(217, 119, 87, 0.42);
+      color: var(--accent-hi);
+    }
+    .btn-docs:hover {
+      background: rgba(217, 119, 87, 0.22);
+      border-color: rgba(238, 149, 118, 0.68);
+      color: #FFFFFF;
+    }
 
     /* Hero 区域（收紧垂直节奏，14 寸屏首屏可见交互主舞台） */
     .hero {
@@ -1279,9 +1289,9 @@
           <a href="#remote">手机与屏保穿透</a>
           <a href="#showcase">真实界面</a>
           <a href="#cli">CLI 与能力</a>
-          <a class="docs-link" href="./docs.html"><span class="docs-dot"></span>使用文档</a>
         </div>
         <div class="nav-actions">
+          <a class="btn btn-sm btn-docs" href="./docs.html"><span class="docs-dot"></span>使用文档</a>
           <a class="btn btn-sm" href="https://github.com/syanbo/posse" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a class="btn btn-sm btn-primary" href="#download">下载 macOS</a>
         </div>
@@ -1398,7 +1408,7 @@
           <div class="theme-chips">
             <button class="tchip active" type="button" data-preset="posse"><i style="background:#D97757"></i>Posse 默认</button>
             <button class="tchip" type="button" data-preset="tokyo"><i style="background:#7AA2F7"></i>Tokyo Night</button>
-            <button class="tchip" type="button" data-preset="catppuccin"><i style="background:#CBA6F7"></i>Catppuccin</button>
+            <button class="tchip" type="button" data-preset="abyssal"><i style="background:#56B6C2"></i>Abyssal Trench</button>
             <button class="tchip" type="button" data-preset="amber"><i style="background:#F2AA2E"></i>Cathode Amber</button>
             <button class="tchip" type="button" data-preset="merino"><i style="background:#C15F3C"></i>浅色 Merino</button>
           </div>
@@ -1621,7 +1631,7 @@
             <button class="gtab active" type="button" data-gal="tasks">任务编排与定时调度</button>
             <button class="gtab" type="button" data-gal="mobile">手机终端与首页</button>
             <button class="gtab" type="button" data-gal="git">WebStorm 风格 Git</button>
-            <button class="gtab" type="button" data-gal="roles">全局角色与飞书绑定</button>
+            <button class="gtab" type="button" data-gal="roles">机器人与能力边界</button>
             <button class="gtab" type="button" data-gal="history">跨引擎会话历史</button>
             <button class="gtab" type="button" data-gal="themes">主题与 22 色编辑器</button>
           </div>
@@ -1714,10 +1724,10 @@
             <h4>手机端、Tailscale 与屏保穿透</h4>
             <p>120Hz 虚拟屏、2D 桌面小窗、<code>⌃⌥⌘L</code> 防窥屏保穿透与弱网配置。</p>
           </a>
-          <a class="doc-link-card" href="./docs.html#lark">
-            <span class="tag">04 · FEISHU GATEWAY</span>
-            <h4>飞书多机器人与权限隔离</h4>
-            <p><code>lark-cli</code> 绑定、独立审批群、外部私聊隔离、群命令 <code>/tasks</code> <code>/model</code> <code>/retry</code>。</p>
+          <a class="doc-link-card" href="./docs.html#bots">
+            <span class="tag">04 · BOTS &amp; FEISHU</span>
+            <h4>机器人（Bots）与飞书网关</h4>
+            <p>1:1 对话、<code>SOUL.md</code> 与 <code>MEMORY.md</code>、<code>WritePaths</code> 文件可写硬拦截、飞书派驻与独立审批群。</p>
           </a>
           <a class="doc-link-card" href="./docs.html#cli">
             <span class="tag">05 · CLI REFERENCE</span>
@@ -2015,7 +2025,7 @@
       const presets = {
         posse: { bg:'#1C1C1B', side:'#161615', border:'rgba(255,255,255,0.09)', text:'#F2EFE9', muted:'#9C9991', accent:'#D97757', green:'#8DBB92', blue:'#7AA2F7' },
         tokyo: { bg:'#1A1B26', side:'#16161E', border:'#2F3549', text:'#C0CAF5', muted:'#787C99', accent:'#7AA2F7', green:'#9ECE6A', blue:'#7DCFFF' },
-        catppuccin: { bg:'#1E1E2E', side:'#181825', border:'#313244', text:'#CDD6F4', muted:'#9399B2', accent:'#CBA6F7', green:'#A6E3A1', blue:'#89B4FA' },
+        abyssal: { bg:'#0F1722', side:'#0B121B', border:'#203147', text:'#D7E6F5', muted:'#7F97B2', accent:'#56B6C2', green:'#7CCBA2', blue:'#7AA2F7' },
         amber: { bg:'#15120D', side:'#100E0A', border:'#352A1B', text:'#F6DFB7', muted:'#A68B61', accent:'#F2AA2E', green:'#B8C97E', blue:'#E0A75E' },
         merino: { bg:'#FFFFFF', side:'#F6F5F1', border:'#DDD9D0', text:'#1D1B18', muted:'#6E6A63', accent:'#C15F3C', green:'#2E7D44', blue:'#3266CC' }
       };
@@ -2160,14 +2170,14 @@
       const galleryKeys = ['tasks', 'mobile', 'git', 'roles', 'history', 'themes'];
       const galleryData = {
         tasks: {
-          title: '多 Agent 派单与定时巡检',
-          desc: '同一任务面板管理 posse task 派发任务与 posse schedule 定时巡检。worker 遇到歧义直接在任务页发起单选/多选提问，worktree 改动摘要一目了然。',
+          title: '定时巡检双栏视图与多 Agent 派单',
+          desc: '同一工作台管理 posse schedule 定时巡检与 posse task 派发任务。新版双栏布局把 cron 配置、precheck、跨次 memory.md 记忆与右侧待审核收件箱一屏呈现。',
           points: [
-            '指定 Agent、模型、思考深度与独立 git worktree 隔离改动',
-            '定时任务支持拖拽排序、双栏布局与跨轮 memory.md 记忆',
-            '支持将定时任务连同技能脚本打包分享，导入时可审查源码'
+            '定时任务支持拖拽排序、双栏布局、跨轮 memory.md 与技能脚本打包分享',
+            'posse task 支持指定 Agent、模型、思考深度与独立 git worktree 隔离改动',
+            '任务提问支持单选/多选与 worktree 改动摘要一键验收'
           ],
-          media: '<img loading="lazy" decoding="async" src="./assets/tasks.png" alt="任务页" data-lightbox="./assets/tasks.png" />',
+          media: '<img loading="lazy" decoding="async" src="./assets/schedules.png" alt="定时任务双栏布局与运行收件箱" data-lightbox="./assets/schedules.png" />',
           doc: './docs.html#tasks'
         },
         mobile: {
@@ -2196,15 +2206,18 @@
           doc: './docs.html#git'
         },
         roles: {
-          title: '全局角色库与飞书机器人绑定',
-          desc: '把常用工作流沉淀为带头像、SOUL 指令、长期记忆和文件可写范围的全局角色，一键直启终端或绑定到指定飞书机器人。',
+          title: '机器人（Bots）与 1:1 对话',
+          desc: '把常用工作流沉淀为带内置头像、SOUL.md 指令、MEMORY.md 长期记忆和文件可写范围的机器人，统一用于侧栏 1:1 对话、直启终端、派单/定时任务和飞书派驻。',
           points: [
-            '只读 / 审批 / 自动三档权限控制与文件可写路径限制',
-            '支持仓库角色自动发现（posse bot discover）与一句话 AI 生成',
-            '与飞书多机器人解耦路由，同事外部会话严格隔离'
+            '独立机器人管理窗口，内置架构师 / 前端 / 后端 / 审查官 4 套预设与 AI 生成',
+            '1:1 对话支持消息排队、下轮待生效配置、右侧环境/记忆/回合面板与切原始终端',
+            '只读 / 需审批 / 自动三档权限，支持 WritePaths 硬拦截与 MCP / 受信脚本白名单'
           ],
-          media: '<img loading="lazy" decoding="async" src="./assets/roles.png" alt="全局角色弹框" data-lightbox="./assets/roles.png" />',
-          doc: './docs.html#lark'
+          media: '<div class="dual-theme-pair">' +
+            '<img loading="lazy" decoding="async" src="./assets/bot-chat.png" alt="机器人 1:1 对话与右侧环境/记忆/回合面板" data-lightbox="./assets/bot-chat.png" />' +
+            '<img loading="lazy" decoding="async" src="./assets/roles.png" alt="独立机器人管理窗口：头像、权限档位与飞书派驻" data-lightbox="./assets/roles.png" />' +
+            '</div>',
+          doc: './docs.html#bots'
         },
         history: {
           title: '跨引擎会话历史全文检索',
