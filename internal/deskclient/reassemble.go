@@ -172,8 +172,8 @@ func (r *Reassembler) PushTail(tailSeq uint16, now time.Time) {
 	if !r.started {
 		return
 	}
-	// PacketTail 带的是下一待发序号 c.seq，最后一个发出的视频包是 tailSeq-1
-	lastSent := tailSeq - 1
+	// 发送端 fireTail() 写入的就是最后一个已发视频包序号（c.seq - 1），此处不再重复减 1。
+	lastSent := tailSeq
 	if !seqAfter(lastSent, r.maxSeq) {
 		return
 	}
@@ -267,6 +267,15 @@ func (r *Reassembler) advanceDropTo(target uint16) {
 			r.winLoss++
 		}
 		r.expectSeq++
+	}
+	// 窗口跳跃时同步推进 r.maxSeq 并清除所有早于新窗口的缺口记录，避免后续 PushVideo 重新写入数千个过期 missing 条目。
+	for s := range r.missing {
+		if seqBefore(s, target) {
+			delete(r.missing, s)
+		}
+	}
+	if seqBefore(r.maxSeq, target-1) {
+		r.maxSeq = target - 1
 	}
 	// 同步清理已落到新窗口之前的奇偶校验槽位（SF-5）
 	for i := range r.parity {

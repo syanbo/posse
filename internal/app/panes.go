@@ -2,9 +2,16 @@ package app
 
 import "slices"
 
-// live 报告 v 还接入着：没被切走，也没因重新接入换成新的视图。回调和后台任务回来时用它判断还能不能动 v。
+// live 报告 v 还接入着：既涵盖主工作区面板（a.panes），也涵盖机器人/群聊内嵌原始终端子标签（a.disc.termViews）。
+// 回调和后台任务回来时用它判断还能不能动 v。
 func (a *app) live(v *termView) bool {
-	return v != nil && slices.Contains(a.panes[:], v) && v.current()
+	if v == nil || !v.current() {
+		return false
+	}
+	if slices.Contains(a.panes[:], v) {
+		return true
+	}
+	return a.disc.termViews != nil && a.disc.termViews[v.id] == v
 }
 
 func (v *termView) current() bool {

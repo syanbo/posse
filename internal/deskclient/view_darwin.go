@@ -398,7 +398,10 @@ func (nv *NativeView) NativeView() uintptr {
 }
 
 func (nv *NativeView) DisplayLayer() uintptr {
-	return uintptr(nv.layer)
+	nv.mu.Lock()
+	l := nv.layer
+	nv.mu.Unlock()
+	return uintptr(l)
 }
 
 func (nv *NativeView) SetVideoSize(w, h int) {

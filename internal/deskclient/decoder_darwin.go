@@ -256,6 +256,10 @@ func NewVideoDecoder(displayLayer uintptr, onDecodedLTR func(uint64), onSizeChan
 	if err := vtAPI.load(); err != nil {
 		return nil, err
 	}
+	// 持有独立的 displayLayer 引用计数，确保在 Close() 完成 vtWaitAsync + vtInvalidate 前回调线程绝不会遇到已释放对象（UAF）。
+	if displayLayer != 0 && vtAPI.cfRetain != nil {
+		vtAPI.cfRetain(displayLayer)
+	}
 	id := vtNextID.Add(1)
 	d := &VideoDecoder{
 		id:             id,
@@ -299,6 +303,13 @@ func (d *VideoDecoder) Close() {
 	vtDecodersMu.Lock()
 	delete(vtDecoders, d.id)
 	vtDecodersMu.Unlock()
+	// 须在 vtWaitAsync + vtInvalidate 彻底排空所有异步回调之后再清空并释放 displayLayer，避免回调竞态读。
+	if layer := d.displayLayer; layer != 0 {
+		d.displayLayer = 0
+		if vtAPI.cfRelease != nil {
+			vtAPI.cfRelease(uintptr(layer))
+		}
+	}
 }
 
 func (d *VideoDecoder) Decode(f AssembledFrame) error {

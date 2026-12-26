@@ -815,6 +815,20 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	if audioPlayer != nil {
 		udpCfg.OnAudio = audioPlayer.FeedPacket
 	}
+	// 在启动 UDP 接收与解码前即先登记 decoder/audioPlayer，确保并发 close() 必定按顺序先停解码器再释放 NativeView。
+	dw.mu.Lock()
+	if dw.closing.Load() || dw.sessionGen != gen || ctx.Err() != nil {
+		dw.mu.Unlock()
+		if audioPlayer != nil {
+			audioPlayer.Close()
+		}
+		dec.Close()
+		_ = conn.Close()
+		return
+	}
+	dw.decoder = dec
+	dw.audioPlayer = audioPlayer
+	dw.mu.Unlock()
 	if ready.Cursor {
 		udpCfg.OnCursor = func(shape desk.CursorShape) {
 			if dw.owner != nil && dw.win != nil && !dw.closing.Load() {
@@ -843,6 +857,14 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	}
 	udpSess, err := deskclient.Start(ctx, udpCfg)
 	if err != nil {
+		dw.mu.Lock()
+		if dw.decoder == dec {
+			dw.decoder = nil
+		}
+		if dw.audioPlayer == audioPlayer {
+			dw.audioPlayer = nil
+		}
+		dw.mu.Unlock()
 		if audioPlayer != nil {
 			audioPlayer.Close()
 		}
@@ -853,14 +875,15 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	}
 	udpPtr.Store(udpSess)
 
-	var cbSync *desk.ClipboardSyncer
-	if ready.Clipboard {
-		cbSync = desk.NewClipboardSyncer(nil)
-		cbSync.SyncInitial()
-	}
-
+	// 先于 SyncInitial 将 udpSess 纳入 dw 管理，避免关窗竞态漏关 UDP 接收协程。
 	dw.mu.Lock()
-	if dw.sessionGen != gen || ctx.Err() != nil {
+	if dw.closing.Load() || dw.sessionGen != gen || ctx.Err() != nil {
+		if dw.decoder == dec {
+			dw.decoder = nil
+		}
+		if dw.audioPlayer == audioPlayer {
+			dw.audioPlayer = nil
+		}
 		dw.mu.Unlock()
 		if audioPlayer != nil {
 			audioPlayer.Close()
@@ -871,8 +894,34 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		return
 	}
 	dw.udpSess = udpSess
-	dw.decoder = dec
-	dw.audioPlayer = audioPlayer
+	dw.mu.Unlock()
+
+	var cbSync *desk.ClipboardSyncer
+	if ready.Clipboard {
+		cbSync = desk.NewClipboardSyncer(nil)
+		cbSync.SyncInitial()
+	}
+
+	dw.mu.Lock()
+	if dw.closing.Load() || dw.sessionGen != gen || ctx.Err() != nil {
+		if dw.udpSess == udpSess {
+			dw.udpSess = nil
+		}
+		if dw.decoder == dec {
+			dw.decoder = nil
+		}
+		if dw.audioPlayer == audioPlayer {
+			dw.audioPlayer = nil
+		}
+		dw.mu.Unlock()
+		if audioPlayer != nil {
+			audioPlayer.Close()
+		}
+		udpSess.Close()
+		dec.Close()
+		_ = conn.Close()
+		return
+	}
 	dw.cbSync = cbSync
 	dw.state = deskViewerStreaming
 	dw.mu.Unlock()
@@ -1134,7 +1183,11 @@ func (dw *deskViewerWindow) ensureNativeView() (*deskclient.NativeView, uint32, 
 	if r.err != nil {
 		return nil, 0, r.err
 	}
+	r.nv.SetWindowKey(dw.windowKey.Load())
+	// 在 dw.mu 锁内复查 closing，防止 close() 在无锁窗口切入导致新创建的 NativeView 及本地事件监听永久泄漏。
+	dw.mu.Lock()
 	if dw.closing.Load() {
+		dw.mu.Unlock()
 		cleanup := func() { r.nv.Close() }
 		if dw.win != nil {
 			dw.owner.runOnMainQuiet(cleanup)
@@ -1143,8 +1196,6 @@ func (dw *deskViewerWindow) ensureNativeView() (*deskclient.NativeView, uint32, 
 		}
 		return nil, 0, context.Canceled
 	}
-	r.nv.SetWindowKey(dw.windowKey.Load())
-	dw.mu.Lock()
 	dw.nativeView = r.nv
 	dw.mu.Unlock()
 	dw.invalidate()

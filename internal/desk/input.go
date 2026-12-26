@@ -424,7 +424,7 @@ const inputWindow = 1024
 
 func reliableKind(kind byte) bool {
 	switch kind {
-	case EventDown, EventUp, EventScroll, EventKeyDown, EventKeyUp, EventText, EventPassword:
+	case EventDown, EventUp, EventScroll, EventKeyDown, EventKeyUp, EventText, EventPassword, EventMagnify:
 		return true
 	default:
 		return false

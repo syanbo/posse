@@ -2209,7 +2209,8 @@ func (a *app) attachView(id string) *termView {
 			openErr := conn.OpenErr()
 			r.update(func() {
 				i := slices.Index(a.panes[:], v)
-				if i < 0 {
+				inDisc := i < 0 && a.disc.termViews != nil && a.disc.termViews[id] == v
+				if i < 0 && !inDisc {
 					return
 				}
 				if exited, _ := conn.Exited(); !exited {
@@ -2219,8 +2220,12 @@ func (a *app) attachView(id string) *termView {
 						}
 						time.AfterFunc(time.Second, func() {
 							r.update(func() {
+								if !v.current() {
+									return
+								}
 								idx := slices.Index(a.panes[:], v)
-								if idx < 0 || !v.current() {
+								inDiscNow := idx < 0 && a.disc.termViews != nil && a.disc.termViews[id] == v
+								if idx < 0 && !inDiscNow {
 									return
 								}
 								if w, _ := a.findTerminal(id); w != nil && w.Missing {
@@ -2228,7 +2233,11 @@ func (a *app) attachView(id string) *termView {
 								}
 								a.rememberFind(v)
 								v.term.Close()
-								a.panes[idx] = nil
+								if idx >= 0 {
+									a.panes[idx] = nil
+								} else {
+									delete(a.disc.termViews, id)
+								}
 							})
 						})
 						return
@@ -2236,7 +2245,11 @@ func (a *app) attachView(id string) *termView {
 					// 重新接入的是同一个终端：查找栏照旧（开着的由 termFindBar 按原来的词再搜，关着的留着上次的词）
 					a.rememberFind(v)
 					v.term.Close()
-					a.panes[i] = nil
+					if i >= 0 {
+						a.panes[i] = nil
+					} else {
+						delete(a.disc.termViews, id)
+					}
 				}
 			})
 			if openErr == nil {
@@ -2289,6 +2302,7 @@ func (a *app) saveStateFile() {
 	s.HostOrder = slices.Clone(s.HostOrder)
 	s.DisconnectedHosts = slices.Clone(s.DisconnectedHosts)
 	s.PinnedWorkspaces = slices.Clone(s.PinnedWorkspaces)
+	s.DisabledPosseSkills = slices.Clone(s.DisabledPosseSkills)
 	s.TermOrder = maps.Clone(s.TermOrder)
 	s.TermNames = maps.Clone(s.TermNames)
 	s.TermNameBases = maps.Clone(s.TermNameBases)

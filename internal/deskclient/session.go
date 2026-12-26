@@ -171,6 +171,18 @@ func Start(ctx context.Context, cfg Config) (*Session, error) {
 	if conn == nil && tsConn == nil && relayConn == nil {
 		return nil, errors.New("deskclient: no reachable UDP route to host")
 	}
+	if err := ctx.Err(); err != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if tsConn != nil {
+			_ = tsConn.Close()
+		}
+		if relayConn != nil {
+			_ = relayConn.Close()
+		}
+		return nil, err
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	s := &Session{
