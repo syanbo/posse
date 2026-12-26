@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Posse 使用文档 — v0.2.0</title>
-  <meta name="description" content="Posse v0.2.0 完整使用文档：安装配对、常驻进程与热升级、多 Agent 派单与定时调度、手机 120Hz 虚拟屏与隐私屏保穿透、飞书多机器人权限治理、CLI 速查与全量快捷键。" />
+  <title>Posse 使用文档 — v0.2.1</title>
+  <meta name="description" content="Posse v0.2.1 完整使用文档：安装配对、常驻进程与热升级、多 Agent 派单与定时调度、手机 120Hz 虚拟屏与隐私屏保穿透、飞书多机器人权限治理、posse.android 与 posse.ios 官方设备插件、CLI 速查与全量快捷键。" />
   <meta name="theme-color" content="#0F0F0E" />
   <meta property="og:type" content="article" />
-  <meta property="og:title" content="Posse 使用文档 — v0.2.0" />
+  <meta property="og:title" content="Posse 使用文档 — v0.2.1" />
   <meta property="og:description" content="安装配对、多 Agent 任务编排、手机远程桌面与隐私屏保穿透、飞书多机器人、CLI 与全量快捷键参考。" />
   <meta property="og:url" content="https://posse.shaoyan.uk/docs.html" />
   <meta property="og:image" content="https://posse.shaoyan.uk/assets/hero.png" />
@@ -695,7 +695,7 @@
           <img src="./assets/icon.png" alt="Posse" />
           <span>Posse</span>
         </a>
-        <span class="doc-badge">使用文档 v0.2.0</span>
+        <span class="doc-badge">使用文档 v0.2.1</span>
       </div>
 
       <button class="search-trigger" id="searchTrigger" type="button">
@@ -747,7 +747,7 @@
         <h1>Posse 使用文档</h1>
         <p>面向 AI 编码 Agent 的 macOS 原生终端工作台手册。覆盖安装配对、多 Agent 任务编排、手机远程桌面与隐私屏保穿透、飞书多机器人权限治理、插件与完整命令行和快捷键参考。</p>
         <div class="meta-chips">
-          <span class="chip">版本 v0.2.0</span>
+          <span class="chip">版本 v0.2.1</span>
           <span class="chip">macOS 13+</span>
           <span class="chip">MyGo + libghostty-vt</span>
           <span class="chip">MIT 开源</span>
@@ -1138,27 +1138,82 @@ posse web screenshot               # 截屏供视觉验收</pre>
         <p>自动索引 Claude Code、Codex、Grok、Antigravity、OpenCode 与 Cursor IDE 的本地会话：</p>
         <div class="code-wrap">
           <div class="code-head"><span>全文检索并按原配置一键续聊</span><button class="copy-btn" type="button">复制</button></div>
-          <pre>posse history search "热升级" --here
-posse history show &lt;session-id&gt; --tail 20
+          <pre>posse history search "热升级" --here --since 30d
+posse history read &lt;session-id&gt; --around 18
 posse history resume &lt;session-id&gt;</pre>
         </div>
       </section>
 
       <!-- 10 插件、设备操控与主题 -->
       <section class="doc-sec" id="plugins">
-        <h2><span class="sec-num">10</span>通用插件、设备操控与主题定制</h2>
-        <h3>插件分层与官方移动设备插件</h3>
+        <h2><span class="sec-num">10</span>通用插件、官方移动设备插件与主题定制</h2>
+        <h3>插件分层、按需验签与画布抢占保护</h3>
         <ul>
-          <li><strong>L0 扩展</strong>：配色主题与技能包。</li>
-          <li><strong>L1 脚本</strong>：放在 <code>$POSSE_HOME/scripts</code> 的单文件脚本与动态 CLI（<code>posse run</code>）。</li>
-          <li><strong>L3 设备画布</strong>：共享内存高帧率投屏与控制。官方 <code>posse.android</code>（Android 真机）与 <code>posse.ios</code>（iOS 模拟器 + USB 真机，支持 Vision OCR 与无重编码录屏）从 GitHub Releases 按需下载并校验 Ed25519 签名，未启用时零常驻内存。</li>
+          <li><strong>L0 扩展</strong>：配色主题与技能包（常驻零进程开销）。</li>
+          <li><strong>L1 脚本</strong>：放在 <code>$POSSE_HOME/scripts</code> 的单文件脚本与动态 CLI（<code>posse run &lt;script&gt;</code>）。</li>
+          <li><strong>L3 设备画布与 RPC 插件</strong>：独立子进程通过本地 RPC + 共享内存（<code>surface.shm</code>）向 Posse 提供高帧率设备投屏画布、动态 CLI 子命令与内置技能。官方插件从 GitHub Releases 按需下载，安装时强制校验 Ed25519 签名；仅在打开设备面板、投屏画布或调用对应 CLI 时按需拉起，闲置 300 秒自动退出，未激活时零常驻内存。</li>
         </ul>
+        <div class="callout tip">
+          <strong>用户操作最高优先级</strong>：Agent 正在执行设备点击、滑动或输入时，只要你在 Posse 的投屏画布上点击或拖动，Posse 会立即取消在途 Agent 指令并把控制权交还给你，防止人机抢屏。
+        </div>
         <div class="code-wrap">
-          <div class="code-head"><span>安装与诊断官方插件</span><button class="copy-btn" type="button">复制</button></div>
+          <div class="code-head"><span>按需安装、升级与诊断官方设备插件</span><button class="copy-btn" type="button">复制</button></div>
           <pre>posse plugin install posse.android
 posse plugin install posse.ios
 posse plugin list
+posse plugin update
 posse plugin doctor</pre>
+        </div>
+
+        <h3 id="plugin-android">官方插件一：posse.android（Android 真机与模拟器）</h3>
+        <p>
+          <code>posse.android</code> 内置双架构 ADB 与 <code>scrcpy-server</code>，无需额外部署 MCP 服务或独立 <code>scrcpy</code>，安装后自动向 Posse 终端同步 <code>posse-android</code> 技能（兼容 Android 真机/模拟器及 HarmonyOS 2–4 AOSP 兼容层）：
+        </p>
+        <ul>
+          <li><strong>桌面共享内存投屏与设备工具箱</strong>：支持最高原始分辨率 / 60fps 投屏（可在「设置 › 插件」调整最高分辨率、帧率、码率与音频转发）、右侧硬件键快捷栏、双向文本与图片剪贴板、无线调试发现、<code>.apk</code> / <code>.apks</code> / <code>.xapk</code> / Split Bundle 安装、设备文件浏览互传以及 Wi-Fi 代理与热点管理。</li>
+          <li><strong><code>[eN]</code> UI 树、Vision OCR 与选择器自动化</strong>：<code>posse android observe</code> 通过 UiAutomation 输出带物理像素 <code>bounds</code> 与交互特征的紧凑 <code>[eN]</code> 节点树；遇到 Canvas / WebView / 游戏画面或长文本内的富文本 <code>ClickableSpan</code> 链接时，可用 <code>observe --ocr</code> 或 <code>tap-text</code> 调用本机 Vision OCR 定位点击。<code>tap</code>、<code>fill</code>、<code>swipe</code>、<code>key</code> 与 <code>batch</code> 默认等待转场停稳并返回最新 UI 树。</li>
+          <li><strong>无重编码录屏抽帧、只读诊断与单机弱网</strong>：<code>record start/stop</code> 直接复用投屏 H.264 码流（或后台无头拉流）无重编码直通录制分段 MP4，生成含帧差 <code>diffRatio</code>、黑屏标记与同进程操作时间轴的 <code>frames.json</code>，并通过内置 VideoToolbox 解码器按时间窗导出变化帧（<code>record frames</code>，无需安装 <code>ffmpeg</code>）；内置白名单只读 <code>dumpsys</code>（<code>window</code> / <code>SurfaceFlinger</code> / <code>gfxinfo</code> / <code>activity</code> / <code>meminfo</code>）、<code>logcat</code>、<code>prop</code> 与基于本地代理 + <code>adb reverse</code> 的单设备弱网模拟 <code>throttle</code>（关闭或退出自动恢复原代理）。</li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>posse android 常用操控与闪屏/冷启动排查示例</span><button class="copy-btn" type="button">复制</button></div>
+          <pre>posse android guide                                        # 查看当前插件版本完整指南
+posse android devices                                      # 列出已连接 Android 设备与绑定状态
+posse android install ./app-debug.apk                      # 安装 APK / APKS / XAPK
+posse android observe                                      # 读取带 [e1]..[eN] 引用的紧凑 UI 树
+posse android tap --text "同意并登录" --timeout 3s          # 按实时选择器点击，跨分辨率免硬编码坐标
+posse android tap-text "隐私政策"                          # Vision OCR 识别点击富文本链接或 Canvas 文字
+posse android fill e2 "13800138000" --clear --enter        # 清空输入框、粘贴 UTF-8 文本并回车
+posse android throttle 4g_weak --bypass localhost          # 仅对该设备模拟弱网（throttle off 自动恢复）
+posse android dumpsys gfxinfo com.demo.app framestats      # 只读查询渲染帧耗时与窗口状态
+posse android record start --out /tmp/repro.mp4            # H.264 无重编码录屏
+posse android record stop --json                           # 输出 MP4 与带操作锚点的 frames.json
+posse android record frames &lt;rec-id&gt; --from 0.2s --to 1.2s --only-changed</pre>
+        </div>
+
+        <h3 id="plugin-ios">官方插件二：posse.ios（iOS 模拟器与 USB 真机）</h3>
+        <p>
+          <code>posse.ios</code> 原生打通 Xcode 模拟器与 USB 连接的 iPhone 真机，安装后自动同步 <code>posse-ios</code> 技能，可在「设置 › 插件」调整采集帧率（30 / 60fps）、高精度中文 OCR 与模拟器 HID 通道（<code>auto</code> / <code>dtuhid</code> / <code>indigo</code>）：
+        </p>
+        <ul>
+          <li><strong>iOS 模拟器（零签名开箱即用）</strong>：集成 CoreSimulator、AXPTranslator、DTUHID XPC 输入连接池与 IOSurface 画面采集，支持 <code>[eN]</code> UI 树与 Vision OCR、<code>.app</code> 安装与环境变量注入冷重启（<code>launch --restart --env K=V</code>）、系统与应用弹窗处理（<code>alert</code>）、开关/滑块操作（<code>perform</code>）、崩溃报告列表与故障线程堆栈解析（<code>crashes</code>），以及 <code>sim</code> 环境控制（旋转、折叠屏铰链角度 <code>pose</code>、Face ID 匹配/失败、深浅色外观、GPS 定位、隐私权限、状态栏覆盖、受信任根证书与媒体导入）。</li>
+          <li><strong>USB 真机 L1（零签名即插即用）</strong>：插线即可开启 CoreMediaIO 60fps 视频 + 48kHz 音频投屏与录制、<code>.ipa</code> / <code>.app</code> 安装卸载与带环境变量启动、实时 USB <code>syslog</code>（<code>logs</code>）、真机崩溃日志解析（<code>crashes</code>）、开发签名应用容器与崩溃文件只读拉取（<code>pull</code>）、截屏，以及基于 iOS 原生 <code>ConditionInducer</code> 的内核级弱网模拟（<code>throttle</code>，无需 HTTP 代理或 <code>sudo</code>，覆盖 TCP / UDP / DNS / QUIC，拔线或退出自动恢复）。</li>
+          <li><strong>USB 真机 L2（自研 <code>PosseIOSRunner</code> 触控与无障碍自动化）</strong>：运行一次 <code>posse ios runner init --team &lt;TEAM_ID&gt;</code>（或在界面打开 Runner 向导）完成开发者签名安装后，插件会按需拉起内置 Swift Runner 并在闲置 180 秒后自动回收，解锁真机完整 <code>[eN]</code> UI 树（原生与 Flutter 应用默认可读，稀疏界面自动融合 Vision OCR 且跳过聚焦密码框）、写操作 Auto-Settle 动画自动停稳、<code>scroll-to</code> 确定性翻页查找、双指 <code>pinch</code> 缩放与输入读回校验。</li>
+          <li><strong>60fps 无损录屏与免 <code>ffmpeg</code> 抽帧</strong>：<code>record start/stop</code> 通过真机 <code>CoreMediaIO</code> 或模拟器 <code>IOSurface</code> 录制 60fps MP4（旋转自动分段）并写入 <code>frames.json</code>，<code>record frames</code> 直接用 macOS <code>AVAssetReader</code> 导出变化帧。</li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>posse ios 模拟器与 USB 真机操控示例</span><button class="copy-btn" type="button">复制</button></div>
+          <pre>posse ios guide                                            # 查看当前插件版本完整指南
+posse ios devices                                          # 列出 USB iPhone 真机、模拟器与 Xcode 运行时
+posse ios runner doctor                                    # 检查 Xcode、Apple Team、USB 与真机开发者模式
+posse ios runner init --team &lt;TEAM_ID&gt;                     # 一次性引导签名并安装真机 PosseIOSRunner
+posse ios launch com.demo.app --restart --env API_ENV=dev  # 注入环境变量并冷重启应用（模拟器/真机通用）
+posse ios observe                                          # 读取 [eN] 无障碍树（稀疏时自动融合 Vision OCR）
+posse ios scroll-to "开发者选项" --tap                      # 确定性滚动直到目标出现并点击（到底自动停）
+posse ios fill e3 "你好 Posse" --clear --enter              # UTF-8/中文输入并带读回校验
+posse ios alert accept                                     # 识别并确认系统或应用弹窗
+posse ios throttle 3g                                      # USB 真机 ConditionInducer 内核级弱网（throttle off 恢复）
+posse ios crashes --latest --process MyApp                 # 解析最近一次崩溃摘要与故障线程堆栈
+posse ios sim pose half                                    # 控制折叠屏模拟器铰链开合、Face ID 或 GPS</pre>
         </div>
 
         <h3 id="themes">8 套主题家族与 22 色编辑器</h3>
@@ -1184,7 +1239,7 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
           <button class="fbtn" type="button" data-cat="core">工作区 / 终端</button>
           <button class="fbtn" type="button" data-cat="agent">任务 / 定时 / 机器人</button>
           <button class="fbtn" type="button" data-cat="remote">手机 / 飞书 / 远程</button>
-          <button class="fbtn" type="button" data-cat="ext">网页 / 插件 / 主题</button>
+          <button class="fbtn" type="button" data-cat="ext">网页 / 设备插件 / 主题</button>
         </div>
 
         <div class="tbl-wrap">
@@ -1264,7 +1319,7 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
       <a href="#lark">07 飞书多机器人</a>
       <a href="#remote-host">08 SSH 远程主机</a>
       <a href="#git">09 Git、网页与历史</a>
-      <a href="#plugins">10 插件与主题</a>
+      <a href="#plugins">10 官方插件与主题</a>
       <a href="#cli">11 CLI 速查</a>
       <a href="#shortcuts">12 快捷键速查</a>
       <a href="#faq">13 常见问题与排障</a>
@@ -1388,7 +1443,7 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
         { cmd: 'posse workspace diff / merge <ws>', cat: 'core', label: '工作区/终端', desc: '查看 worktree 相对基准分支改动并合并回主目录' },
         { cmd: 'posse terminal create / read / send / wait', cat: 'core', label: '工作区/终端', desc: '创建终端、读取屏幕输出、发送按键或等待空闲/退出' },
         { cmd: 'posse terminal snapshots / undo / redo', cat: 'core', label: '工作区/终端', desc: '列出 Agent 回合隐式快照并撤回或重做工作区修改' },
-        { cmd: 'posse history search <query> / resume <id>', cat: 'core', label: '工作区/终端', desc: '跨引擎增量全文检索本地会话，按原配置一键续聊' },
+        { cmd: 'posse history search <query> / read <id> / resume <id>', cat: 'core', label: '工作区/终端', desc: '跨引擎全文检索本地会话（支持时间/分支过滤）、按需精读片段或按原配置续聊' },
         { cmd: 'posse task start / inbox / reply / send / retry / close', cat: 'agent', label: '编排/角色', desc: '多 Agent 任务派单、异步收件箱、回复提问、续派与重试' },
         { cmd: 'posse schedule create / list / run / export / import', cat: 'agent', label: '编排/角色', desc: '创建与触发 cron 定时巡检，打包分享角色/技能脚本并审查导入' },
         { cmd: 'posse bot init-presets / list / add / discover / generate / usage', cat: 'agent', label: '编排/机器人', desc: '导入推荐预设、管理机器人库、仓库发现、AI 生成草稿与引用检查' },
@@ -1401,6 +1456,10 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
         { cmd: 'posse server install --launchd | --systemd', cat: 'remote', label: '远程/飞书', desc: '在 macOS 或 Linux 上安装常驻进程开机自启服务' },
         { cmd: 'posse web open / snapshot / click / fill / screenshot / errors', cat: 'ext', label: '扩展/主题', desc: '驱动内置 WebKit 网页标签页做自动化调试与视觉截图' },
         { cmd: 'posse plugin install / list / update / doctor / devices', cat: 'ext', label: '扩展/主题', desc: '按需安装并验签官方设备插件（posse.android / posse.ios）与自定义插件' },
+        { cmd: 'posse android devices / observe / tap / tap-text / fill / batch', cat: 'ext', label: '扩展/设备', desc: 'Android 真机投屏操控：[eN] UI 树、Vision OCR 富文本点击、UTF-8 输入与批处理' },
+        { cmd: 'posse android record / dumpsys / logcat / throttle / install', cat: 'ext', label: '扩展/设备', desc: 'Android H.264 无重编码录屏抽帧（免 ffmpeg）、白名单 dumpsys 诊断、单机弱网与包安装' },
+        { cmd: 'posse ios devices / runner / observe / scroll-to / tap / fill / alert', cat: 'ext', label: '扩展/设备', desc: 'iOS 模拟器与 USB 真机操控：PosseIOSRunner 引导签名、Auto-Settle 点击与确定性滚动' },
+        { cmd: 'posse ios record / crashes / logs / pull / throttle / sim', cat: 'ext', label: '扩展/设备', desc: 'iOS 60fps 无损录屏抽帧、崩溃堆栈解析、真机 ConditionInducer 内核级弱网与模拟器控制' },
         { cmd: 'posse theme list / set / import / export', cat: 'ext', label: '扩展/主题', desc: '热切换主题、材质与分栏压暗，导入 Ghostty / iTerm2 / VS Code 配色' },
         { cmd: 'posse run <script> [args...]', cat: 'ext', label: '扩展/主题', desc: '运行 $POSSE_HOME/scripts 下的 L1 单文件脚本' }
       ];

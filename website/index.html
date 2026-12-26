@@ -1102,6 +1102,7 @@
     .span-7 { grid-column: span 7; }
     .span-5 { grid-column: span 5; }
     .span-6 { grid-column: span 6; }
+    .span-12 { grid-column: span 12; }
     .cli-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
     .cli-btn {
       font-family: var(--mono);
@@ -1258,7 +1259,7 @@
       .wb-pane + .wb-pane { border-left: none; border-top: 1px solid var(--demo-border); }
       .pillars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .docs-grid { grid-template-columns: 1fr; }
-      .span-7, .span-5, .span-6 { grid-column: span 12; }
+      .span-7, .span-5, .span-6, .span-12 { grid-column: span 12; }
     }
     @media (max-width: 600px) {
       .pillars, .dual-theme-pair { grid-template-columns: 1fr; }
@@ -1282,7 +1283,7 @@
         <a class="brand" href="#">
           <img src="./assets/icon.png" alt="Posse" />
           <span>Posse</span>
-          <span class="ver-pill">v0.2.0</span>
+          <span class="ver-pill">v0.2.1</span>
         </a>
         <div class="nav-links">
           <a href="#architecture">常驻架构</a>
@@ -1353,7 +1354,7 @@
                     <button class="wb-tab" type="button" data-scene="git">多仓 Git Diff</button>
                     <button class="wb-tab" type="button" data-scene="schedule">定时巡检与飞书</button>
                   </div>
-                  <span style="font-family:var(--mono); font-size:11px; color:var(--demo-green);">● daemon v0.2.0</span>
+                  <span style="font-family:var(--mono); font-size:11px; color:var(--demo-green);">● daemon v0.2.1</span>
                 </div>
 
                 <div class="wb-body">
@@ -1471,7 +1472,7 @@
 
         <div class="topo-card">
           <div class="topo-head">
-            <span class="topo-status" id="topoBadge">● daemon v0.2.0 · 4 条端侧链路活跃</span>
+            <span class="topo-status" id="topoBadge">● daemon v0.2.1 · 4 条端侧链路活跃</span>
             <button class="btn btn-sm btn-primary" id="runHandoff" type="button">▶ 模拟热升级 PTY 无损交接</button>
           </div>
 
@@ -1534,7 +1535,7 @@
                 <rect id="daemonRect" x="395" y="96" width="195" height="108" rx="15" fill="#1D1917" stroke="#D97757" stroke-width="1.6" filter="url(#glowSoft)" />
                 <text x="415" y="128" fill="#D97757" font-size="11" font-family="SF Mono, monospace" id="daemonTag">SINGLE GO DAEMON</text>
                 <text x="415" y="152" fill="#FFFFFF" font-size="16" font-weight="700">posse daemon</text>
-                <text x="415" y="173" fill="#A9A69E" font-size="11.5" font-family="SF Mono, monospace" id="daemonVer">v0.2.0 · 托管全部 PTY</text>
+                <text x="415" y="173" fill="#A9A69E" font-size="11.5" font-family="SF Mono, monospace" id="daemonVer">v0.2.1 · 托管全部 PTY</text>
                 <text x="415" y="190" fill="#8DBB92" font-size="11" font-family="SF Mono, monospace" id="daemonState">● hot-handoff ready</text>
               </g>
 
@@ -1662,6 +1663,8 @@
                 <button class="cli-btn" type="button" data-cmd="task">task start</button>
                 <button class="cli-btn" type="button" data-cmd="schedule">schedule export</button>
                 <button class="cli-btn" type="button" data-cmd="plugin">plugin list</button>
+                <button class="cli-btn" type="button" data-cmd="android">android observe</button>
+                <button class="cli-btn" type="button" data-cmd="ios">ios observe</button>
                 <button class="cli-btn" type="button" data-cmd="web">web snapshot</button>
               </div>
               <div class="cli-out" id="cliOut"></div>
@@ -1684,19 +1687,49 @@
 
           <div class="spot-card span-6">
             <div class="spot-inner">
-              <h3 style="margin:0 0 8px; font-size:17.5px;">按需加载的真机与模拟器操控</h3>
-              <p style="margin:0; font-size:13.5px; color:var(--muted);">
-                官方 <code>posse.android</code> 与 <code>posse.ios</code> 插件支持无重编码录屏、共享内存设备画布与 Vision OCR 识屏。安装时校验 Ed25519 签名，未启用时不占常驻内存。
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+                <h3 style="margin:0; font-size:17.5px;">官方插件 <code>posse.android</code></h3>
+                <span style="font-family:var(--mono); font-size:11px; color:var(--sage); padding:2px 8px; border-radius:999px; border:1px solid rgba(141,187,146,0.3); background:rgba(141,187,146,0.1);">Android 真机 / 模拟器</span>
+              </div>
+              <p style="margin:0 0 12px; font-size:13.5px; color:var(--muted);">
+                内置双架构 ADB 与 <code>scrcpy-server</code>，提供共享内存高帧率投屏、双向剪贴板、无线发现、文件传输与代理/热点开关（兼容 HarmonyOS 2–4）。
               </p>
+              <ul style="margin:0 0 14px; padding-left:18px; color:var(--muted); font-size:13px; display:flex; flex-direction:column; gap:6px;">
+                <li><code>posse android observe</code> 输出紧凑 <code>[eN]</code> 控件树，Canvas / 富文本支持本机 Vision OCR 识屏点击</li>
+                <li>H.264 无重编码直通录屏与内置 VideoToolbox 按时间窗抽帧（免装 <code>ffmpeg</code>）</li>
+                <li>内置白名单 <code>dumpsys</code> / <code>logcat</code> / <code>prop</code> 诊断与单设备弱网 <code>throttle</code></li>
+              </ul>
+              <a href="./docs.html#plugin-android" style="color:var(--accent-hi); font-weight:600; font-size:13.5px;">查看 posse.android 插件文档 →</a>
             </div>
           </div>
 
           <div class="spot-card span-6">
             <div class="spot-inner">
-              <h3 style="margin:0 0 8px; font-size:17.5px;">内置网页标签与三态文档预览</h3>
-              <p style="margin:0; font-size:13.5px; color:var(--muted);">
-                <code>posse web</code> 让 Agent 直接操作内置 WebKit 标签页（<code>snapshot</code> / <code>click</code> / <code>fill</code> / <code>screenshot</code> / <code>errors</code>）；文件区自带 Markdown 源码/实时编辑/预览三态切换、Mermaid、图片、视频与本地 HTML 预览。
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+                <h3 style="margin:0; font-size:17.5px;">官方插件 <code>posse.ios</code></h3>
+                <span style="font-family:var(--mono); font-size:11px; color:#7AA2F7; padding:2px 8px; border-radius:999px; border:1px solid rgba(122,162,247,0.32); background:rgba(122,162,247,0.1);">iOS 模拟器 + USB 真机</span>
+              </div>
+              <p style="margin:0 0 12px; font-size:13.5px; color:var(--muted);">
+                同时覆盖 Xcode 模拟器（零签名）与 USB 真机（CoreMediaIO 60fps 音视频投屏 + 自研 Swift <code>PosseIOSRunner</code> 触控自动化）。
               </p>
+              <ul style="margin:0 0 14px; padding-left:18px; color:var(--muted); font-size:13px; display:flex; flex-direction:column; gap:6px;">
+                <li>写操作默认 Auto-Settle 等待动画停稳并返回新 UI 树，支持 <code>scroll-to</code>、<code>alert</code>、双指缩放与折叠屏开合姿态</li>
+                <li>USB 真机零签名支持 <code>ConditionInducer</code> 内核级弱网模拟、实时 syslog、沙盒文件拉取与崩溃堆栈解析</li>
+                <li>60fps 无损 MP4 录屏与 <code>AVAssetReader</code> 变化帧导出；点击画布即时中断在途 Agent 操作</li>
+              </ul>
+              <a href="./docs.html#plugin-ios" style="color:var(--accent-hi); font-weight:600; font-size:13.5px;">查看 posse.ios 插件文档 →</a>
+            </div>
+          </div>
+
+          <div class="spot-card span-12">
+            <div class="spot-inner" style="display:flex; justify-content:space-between; align-items:center; gap:18px; flex-wrap:wrap;">
+              <div style="flex:1; min-width:260px;">
+                <h3 style="margin:0 0 6px; font-size:17px;">按需验签加载 + 内置 WebKit 网页自动化与三态文档预览</h3>
+                <p style="margin:0; font-size:13.5px; color:var(--muted);">
+                  官方设备插件从 GitHub Releases 按需下载并校验 Ed25519 签名，闲置自动退出，未启用零常驻内存；<code>posse web</code> 支持驱动内置 WebKit 标签页（<code>snapshot</code> / <code>click</code> / <code>fill</code> / <code>screenshot</code> / <code>errors</code>），文件区自带 Markdown 三态编辑、Mermaid 与本地 HTML 预览。
+                </p>
+              </div>
+              <a class="btn btn-sm" href="./docs.html#plugins">插件与扩展机制 →</a>
             </div>
           </div>
         </div>
@@ -1729,15 +1762,15 @@
             <h4>机器人（Bots）与飞书网关</h4>
             <p>1:1 对话、<code>SOUL.md</code> 与 <code>MEMORY.md</code>、<code>WritePaths</code> 文件可写硬拦截、飞书派驻与独立审批群。</p>
           </a>
-          <a class="doc-link-card" href="./docs.html#cli">
-            <span class="tag">05 · CLI REFERENCE</span>
-            <h4>完整命令行参考</h4>
-            <p>按模块整理的 <code>daemon</code> / <code>workspace</code> / <code>terminal</code> / <code>web</code> / <code>plugin</code> / <code>theme</code> 常用命令。</p>
+          <a class="doc-link-card" href="./docs.html#plugins">
+            <span class="tag">05 · DEVICE PLUGINS</span>
+            <h4>Android 与 iOS 官方设备插件</h4>
+            <p><code>posse.android</code> 与 <code>posse.ios</code> 按需验签安装、共享内存投屏、<code>[eN]</code> UI 树 / Vision OCR、无损录屏抽帧与真机弱网模拟。</p>
           </a>
-          <a class="doc-link-card" href="./docs.html#shortcuts">
-            <span class="tag">06 · KEYMAP &amp; FAQ</span>
-            <h4>全量快捷键与常见问题</h4>
-            <p>窗口、分栏终端、WebStorm 风格 Git、网页标签与设备画布默认快捷键与排障说明。</p>
+          <a class="doc-link-card" href="./docs.html#cli">
+            <span class="tag">06 · CLI, KEYMAP &amp; FAQ</span>
+            <h4>完整命令行、快捷键与排障</h4>
+            <p>按模块整理的 <code>posse</code> CLI 速查表、窗口/分栏/WebStorm 风格 Git/设备投屏全量快捷键与常见问题。</p>
           </a>
         </div>
       </section>
@@ -1755,7 +1788,7 @@
       </section>
 
       <footer>
-        <div>Posse v0.2.0 · MIT License（“Posse”名称及应用图标不随代码授权）</div>
+        <div>Posse v0.2.1 · MIT License（“Posse”名称及应用图标不随代码授权）</div>
         <div style="display:flex; gap:18px; flex-wrap:wrap;">
           <a href="./docs.html">使用文档</a>
           <a href="./docs.html#faq">常见问题</a>
@@ -2085,10 +2118,10 @@
         document.querySelectorAll('.flow-pulse').forEach(function (p) { p.classList.add('fast'); });
 
         const stages = [
-          { t: 0, pct: 22, stroke: '#F2AA2E', badge: '● 阶段 1/4 · 新版 posse daemon v0.2.1 启动', ver: 'v0.2.0 → v0.2.1', st: '● opening handoff socket', msg: '[1/4] 新版 daemon 已拉起，与旧常驻进程建立本地交接通道。' },
+          { t: 0, pct: 22, stroke: '#F2AA2E', badge: '● 阶段 1/4 · 新版 posse daemon v0.2.2 启动', ver: 'v0.2.1 → v0.2.2', st: '● opening handoff socket', msg: '[1/4] 新版 daemon 已拉起，与旧常驻进程建立本地交接通道。' },
           { t: 1000, pct: 55, stroke: '#F2AA2E', badge: '● 阶段 2/4 · 无损移交活跃 PTY 文件描述符', ver: 'transferring 4 PTYs', st: '● SCM_RIGHTS handoff', msg: '[2/4] 正在移交 4 个活跃 PTY 与工作区元数据，运行中的 Claude / Codex 不收 SIGHUP。' },
-          { t: 2100, pct: 84, stroke: '#7AA2F7', badge: '● 阶段 3/4 · 窗口 / 手机 / 飞书自动重连', ver: 'v0.2.1 · 4 PTYs intact', st: '● reattaching clients', msg: '[3/4] 桌面窗口、Tailscale 手机端与飞书长连接无感切至新进程，旧进程安全退出。' },
-          { t: 3150, pct: 100, stroke: '#8DBB92', badge: '● 热升级完成 · daemon v0.2.1（0 终端中断）', ver: 'v0.2.1 · 托管全部 PTY', st: '● hot-handoff complete', msg: '[4/4] 交接完成：版本已升至 v0.2.1，所有运行中的 Agent 全程未断线。' }
+          { t: 2100, pct: 84, stroke: '#7AA2F7', badge: '● 阶段 3/4 · 窗口 / 手机 / 飞书自动重连', ver: 'v0.2.2 · 4 PTYs intact', st: '● reattaching clients', msg: '[3/4] 桌面窗口、Tailscale 手机端与飞书长连接无感切至新进程，旧进程安全退出。' },
+          { t: 3150, pct: 100, stroke: '#8DBB92', badge: '● 热升级完成 · daemon v0.2.2（0 终端中断）', ver: 'v0.2.2 · 托管全部 PTY', st: '● hot-handoff complete', msg: '[4/4] 交接完成：版本已升至 v0.2.2，所有运行中的 Agent 全程未断线。' }
         ];
         stages.forEach(function (s, idx) {
           setTimeout(function () {
@@ -2224,7 +2257,7 @@
           desc: '对 Claude Code、Codex、Grok、Antigravity、OpenCode 以及 Cursor IDE 的本地历史做增量全文索引，按关键词秒查并一键按原配置续聊。',
           points: [
             '展示原始模型、思考深度与工作目录',
-            '支持 posse history search 命令行检索与 resume 续聊',
+            '支持 posse history search / read 命令行按需回溯与 resume 续聊',
             '终端按轮次自动记录隐式快照，支持 undo / redo 撤回改动'
           ],
           media: '<img loading="lazy" decoding="async" src="./assets/history.png" alt="会话历史全文搜索" data-lightbox="./assets/history.png" />',
@@ -2278,7 +2311,7 @@
       const cliSnippets = {
         status: [
           '$ posse daemon status',
-          'daemon:     running (v0.2.0, pid 48210)',
+          'daemon:     running (v0.2.1, pid 48210)',
           'socket:     ~/.posse/daemon.sock',
           'pty usage:  7 / 128 active',
           'clients:    1 macOS window · 1 mobile (Tailscale QUIC) · 2 lark bots',
@@ -2300,10 +2333,25 @@
         ],
         plugin: [
           '$ posse plugin list',
-          'ID              TIER  STATUS     IDLE MEM  SIGNATURE',
-          'posse.android   L3    installed  0 MB      Ed25519 verified',
-          'posse.ios       L3    installed  0 MB      Ed25519 verified',
-          'tokyo-night     L0    built-in   —         built-in'
+          'ID              TIER  VER    STATUS     IDLE MEM  SIGNATURE',
+          'posse.android   L3    0.2.4  installed  0 MB      Ed25519 verified',
+          'posse.ios       L3    0.2.7  installed  0 MB      Ed25519 verified',
+          'tokyo-night     L0    —      built-in   —         built-in'
+        ],
+        android: [
+          '$ posse android observe && posse android tap --text "登录"',
+          '[device]    Pixel 8 (USB · 1080x2400 · mirror 60fps SHM)',
+          '[e1]        EditText id="phone_input" text="13800138000" [84,612 996,748]',
+          '[e2]        CheckBox id="agree_box" checked=true [84,792 148,856]',
+          '[e3]        Button text="登录" clickable [84,910 996,1042]',
+          '→ 已点击 [e3] 并等待 300ms 转场停稳，自动返回新页面 UI 树'
+        ],
+        ios: [
+          '$ posse ios scroll-to "Developer" --tap && posse ios crashes --latest',
+          '[device]    iPhone 16 Pro (USB · CoreMediaIO 60fps · PosseIOSRunner ready)',
+          '[scroll]    2 pages down -> matched [e7] Cell "Developer" (auto-settled)',
+          '[crashes]   no new crash reports in last 1h (0 ips)',
+          '→ 支持模拟器零签名操控、USB 真机 ConditionInducer 内核级弱网与无损录屏抽帧'
         ],
         web: [
           '$ posse web open http://localhost:5173 && posse web snapshot',
