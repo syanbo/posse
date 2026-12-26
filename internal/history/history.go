@@ -402,11 +402,11 @@ func (o ListOptions) where(alias string) (string, []any) {
 	}
 	if !o.Since.IsZero() {
 		sinceMS := ms(o.Since)
-		where = append(where, "(("+alias+"agent = 'codex' AND "+alias+"session_id IN (SELECT session_id FROM sessions WHERE agent = 'codex' AND updated_at >= ?)) OR ("+alias+"agent <> 'codex' AND "+alias+"updated_at >= ?))")
+		where = append(where, "(("+alias+"agent = 'codex' AND "+alias+"session_id IN (SELECT session_id FROM sessions WHERE agent = 'codex' AND messages > 0 AND updated_at >= ?)) OR ("+alias+"agent <> 'codex' AND "+alias+"updated_at >= ?))")
 		args = append(args, sinceMS, sinceMS)
 	}
 	if branch := strings.TrimSpace(o.Branch); branch != "" {
-		where = append(where, "(("+alias+"agent = 'codex' AND "+alias+"session_id IN (SELECT session_id FROM sessions WHERE agent = 'codex' AND branch = ?)) OR ("+alias+"agent <> 'codex' AND "+alias+"branch = ?))")
+		where = append(where, "(("+alias+"agent = 'codex' AND "+alias+"session_id IN (SELECT session_id FROM sessions WHERE agent = 'codex' AND messages > 0 AND branch = ?)) OR ("+alias+"agent <> 'codex' AND "+alias+"branch = ?))")
 		args = append(args, branch, branch)
 	}
 	if len(o.SessionIDs) != 0 || len(o.Paths) != 0 {

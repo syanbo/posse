@@ -369,7 +369,8 @@ func TestRoleMemoryProvenanceMetricsAndTailInjection(t *testing.T) {
 	}
 	bot := resAny.(roleSaveResult).Bot
 
-	// 1. 验证各类 L2 溯源锚点识别（文件、含数字的 commit SHA、单测名、会话/任务/复盘编号），且纯 a-f 英文单词不误判为 SHA
+	// 1. 验证各类 L2 溯源锚点识别（文件、同时含数字与 a-f 的 commit SHA、单测名、会话/任务/复盘编号），
+	//    且纯 a-f 英文词、纯数字常量（20261226 / 129600000）以及 "session history" / "task worker" 等普通英文词组不误判为锚点
 	sample := strings.Join([]string{
 		"# Memory",
 		"- [2026-12-26] gofmt must use GOROOT binary (ref: AGENTS.md)",
@@ -377,6 +378,7 @@ func TestRoleMemoryProvenanceMetricsAndTailInjection(t *testing.T) {
 		"- [2026-12-26] check orphan subshell SID (TestHistorySecurityGatesDesktopCallAndOrphanSubshell)",
 		"- [2026-12-26] reconnect root cause (session 11111111-1111-4111-8111-111111111111#14)",
 		"- [2026-12-26] effaced facade acceded beaded without real reference",
+		"- [2026-12-26] session history and task worker timeout 129600000 on 20261226 without real anchor",
 		"- vague unanchored rule that can go stale silently",
 	}, "\n")
 	setRaw, _ := json.Marshal(roleMemoryParams{ID: bot.ID, Mode: "set", Content: sample})
@@ -385,8 +387,12 @@ func TestRoleMemoryProvenanceMetricsAndTailInjection(t *testing.T) {
 		t.Fatalf("roleMemorySet: %v", err)
 	}
 	mr := setResAny.(roleMemoryResult)
-	if mr.Entries != 6 || mr.AnchoredEntries != 4 || mr.UnanchoredEntries != 2 || mr.InjectLimitBytes != maxRoleMemoryInjectBytes || mr.InjectTruncated {
+	if mr.Entries != 7 || mr.AnchoredEntries != 4 || mr.UnanchoredEntries != 3 || mr.InjectLimitBytes != maxRoleMemoryInjectBytes || mr.InjectTruncated {
 		t.Fatalf("unexpected provenance metrics: %+v", mr)
+	}
+	// 直接传入带尾换行的超长单行，trimRoleMemoryTailForInject 也不得退化为空串
+	if tail := trimRoleMemoryTailForInject(strings.Repeat("汉", 2000)+"\n", maxRoleMemoryInjectBytes); tail == "" || len(tail) > maxRoleMemoryInjectBytes {
+		t.Fatalf("unexpected single-line tail trim len=%d", len(tail))
 	}
 
 	// 2. 验证超过 4000B 注入上限时，roleMemorySection 采用尾部优先保留最新追加的条目（5/5 存活，对比旧头部截断 0/5）

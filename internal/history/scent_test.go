@@ -65,6 +65,14 @@ func TestParseSinceAndSinceBranchFilters(t *testing.T) {
 		cxMeta("2026-12-26T09:00:00Z", "feat-scent", `,"history_base":{"thread_id":"cx_span","end_ordinal_exclusive":2}`),
 		cxMsg("2026-12-26T09:00:01Z", "AgentMessage", "part2 followup today"),
 	)
+	// 另造一个 11 月有消息、12-26 仅有空 session_meta（messages=0）的 Codex 会话：不应因空续写段混入 --since 7d
+	writeFile(t, filepath.Join(day1, "rollout-2026-11-10T08-00-00-cx_empty_tail.jsonl"),
+		`{"timestamp":"2026-11-10T08:00:00Z","type":"session_meta","payload":{"id":"cx_empty_tail","cwd":"/work/posse","git":{"branch":"old-br"},"timestamp":"2026-11-10T08:00:00Z","source":"cli","thread_source":"user","history_mode":"paginated"}}`,
+		cxMsg("2026-11-10T08:00:01Z", "UserMessage", "stale migrationkeyword before empty tail"),
+	)
+	writeFile(t, filepath.Join(day2, "rollout-2026-12-26T10-00-00-cx_empty_tail_p2.jsonl"),
+		`{"timestamp":"2026-12-26T10:00:00Z","type":"session_meta","payload":{"id":"cx_empty_tail","cwd":"/work/posse","git":{"branch":"feat-scent"},"timestamp":"2026-12-26T10:00:00Z","source":"cli","thread_source":"user","history_mode":"paginated","history_base":{"thread_id":"cx_empty_tail","end_ordinal_exclusive":2}}}`,
+	)
 
 	x := openIndex(t)
 	update(t, x, home)

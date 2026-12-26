@@ -56,25 +56,43 @@ var (
 	reRoleCommitWord     = regexp.MustCompile(`(?i)\bcommit\s+[0-9a-f]{7,40}\b`)
 	reRoleHexToken       = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
 	reRoleTestSymbol     = regexp.MustCompile(`\bTest[A-Z][A-Za-z0-9_]*\b`)
-	reRoleSessionOrTask  = regexp.MustCompile(`(?i)(?:\b(?:session|conv|task)\s*[:#]?\s*[a-z0-9_-]{6,}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:#\d+)?\b|\bk_[0-9a-f]{6,}\b|\bpostmortems?[ /#-]*\d{3}\b)`)
+	reRoleSessionKeyword = regexp.MustCompile(`(?i)\b(?:session|conv|task)\s*[:#]?\s*([a-z0-9_-]{6,}(?:#\d+)?)\b`)
+	reRoleSessionIDToken = regexp.MustCompile(`(?i)(?:\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:#\d+)?\b|\bk_[0-9a-f]{6,}\b|\bpostmortems?[ /#-]*\d{3}\b)`)
 )
 
-// hasRoleMemoryProvenanceAnchor 判断单条角色记忆是否携带可回查的 L2 溯源锚点（文件路径、含数字的 Git SHA、单测名或会话/任务 ID）。
+// hasRoleMemoryProvenanceAnchor 判断单条角色记忆是否携带可回查的 L2 溯源锚点（文件路径、同时含数字与 a-f 的 Git SHA、单测名或会话/任务 ID）。
 func hasRoleMemoryProvenanceAnchor(line string) bool {
 	if reRoleExplicitRef.MatchString(line) || reRoleFileRef.MatchString(line) ||
 		reRoleCommitWord.MatchString(line) || reRoleTestSymbol.MatchString(line) ||
-		reRoleSessionOrTask.MatchString(line) {
+		reRoleSessionIDToken.MatchString(line) {
 		return true
 	}
+	for _, m := range reRoleSessionKeyword.FindAllStringSubmatch(line, -1) {
+		if len(m) > 1 && hasIDIndicatorChar(m[1]) {
+			return true
+		}
+	}
 	for _, tok := range reRoleHexToken.FindAllString(line, -1) {
-		hasDigit := false
+		hasDigit, hasHexAlpha := false, false
 		for i := 0; i < len(tok); i++ {
-			if tok[i] >= '0' && tok[i] <= '9' {
+			switch {
+			case tok[i] >= '0' && tok[i] <= '9':
 				hasDigit = true
-				break
+			case tok[i] >= 'a' && tok[i] <= 'f':
+				hasHexAlpha = true
 			}
 		}
-		if hasDigit {
+		if hasDigit && hasHexAlpha {
+			return true
+		}
+	}
+	return false
+}
+
+func hasIDIndicatorChar(tok string) bool {
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '#' {
 			return true
 		}
 	}
@@ -105,6 +123,10 @@ func trimRoleMemoryTailForInject(content string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
 	}
+	if len(content) <= maxBytes {
+		return content
+	}
+	content = strings.TrimRight(content, "\r\n")
 	if len(content) <= maxBytes {
 		return content
 	}
