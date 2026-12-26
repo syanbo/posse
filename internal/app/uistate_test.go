@@ -573,3 +573,16 @@ func TestWebTabsPersistAndLazyRestore(t *testing.T) {
 		t.Fatalf("split-pane web tab not restored into original column: %+v", c.cols)
 	}
 }
+
+func TestSaveStateFileClonesDisabledPosseSkillsNoRace(t *testing.T) {
+	a := &app{home: t.TempDir()}
+	a.state.DisabledPosseSkills = []string{"skill-a", "skill-b", "skill-c"}
+
+	a.saveStateFile()
+	a.setPosseSkillDisabled("skill-a", false)
+	uiSaveWG.Wait()
+
+	if len(a.state.DisabledPosseSkills) != 2 {
+		t.Fatalf("DisabledPosseSkills = %v, want 2 items", a.state.DisabledPosseSkills)
+	}
+}

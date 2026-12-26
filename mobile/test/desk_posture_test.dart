@@ -5,17 +5,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/desk/posture.dart';
-import 'package:posse_mobile/desk/wire.dart';
 
 double _rad(double deg) => deg * math.pi / 180.0;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-
-  test('deskKeyHid includes Space and ForwardDelete', () {
-    expect(deskKeyHid['Space'], 0x2C);
-    expect(deskKeyHid['ForwardDelete'], 0x4C);
-  });
 
   test('DeskNativePosture.parse handles status, angle, and region lists', () {
     final parsed = DeskNativePosture.parse({

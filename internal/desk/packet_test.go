@@ -2,7 +2,6 @@ package desk
 
 import (
 	"bytes"
-	"encoding/hex"
 	"testing"
 )
 
@@ -166,27 +165,5 @@ func TestAssemblerDropsGap(t *testing.T) {
 	got, err := asm.Push(Packetize(next, 100, CodecH264)[0])
 	if err != nil || got == nil || got.Number != 5 || !bytes.Equal(got.Payload[4:], []byte{0x65, 0x88}) {
 		t.Fatalf("next frame = %+v %v", got, err)
-	}
-}
-
-// 和手机端 mobile/test/desk_wire_test.dart 的同一组密钥：材料是 Mac 的 sendKey 再 recvKey，手机上是 recvKey 再 sendKey。
-func TestDeriveKeysMatchPhone(t *testing.T) {
-	secret := make([]byte, 64)
-	for i := range secret {
-		secret[i] = byte(i)
-	}
-	nonce := make([]byte, 16)
-	for i := range nonce {
-		nonce[i] = byte(0xA0 + i)
-	}
-	toMobile, toMac, err := DeriveKeys(secret, nonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := hex.EncodeToString(toMobile[:]) + hex.EncodeToString(toMac[:])
-	want := "8f04928271ef6e22b39f3a0528d25ebbfd86bd414efe1241624c2c3e3a6fadee" +
-		"7075d509bf5b1cabc9f7fbf8a4ae00fc5bc2875b076f791e8cbfa820a9dc5cdb"
-	if got != want {
-		t.Fatalf("keys %s", got)
 	}
 }

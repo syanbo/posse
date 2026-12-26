@@ -20,7 +20,7 @@
 - `internal/agent/readonly.go`：新增 `isSafeReadOnlyUniq`、`isSafeReadOnlyCD`、跨分句 CWD 追踪与敏感父目录检查。
 - `internal/plugin/{manifest,installer}.go`：新增 `evalPathPrefix` 递归解析已存在父路径（兼容 macOS `/var -> /private/var`），解压阶段增加 `validateArchiveSymlink` 与写文件前软链碰撞拒绝。
 - `internal/daemon/{handoff,bot,discussion,lark_rpc}.go`：补齐 `ctx` 门禁，收紧飞书群权限时遍历同群全部成员并走 `ReleaseWorker + closeDiscWorker`（忙碌时置 `ApplyPending`）。
-- 守卫测试：`internal/agent/readonly_audit_test.go`、`internal/plugin/security_lifecycle_test.go`、`internal/daemon/audit_fixes_test.go`。
+- 守卫测试：`internal/agent/readonly_test.go`、`internal/plugin/plugin_test.go`、`internal/daemon/{handoff,permission_rpc,lark_chain}_test.go`。
 
 ## 教训
 

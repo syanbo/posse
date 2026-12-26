@@ -1,7 +1,12 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_mobile/app_state.dart';
+import 'package:posse_mobile/files/files.dart';
+import 'package:posse_mobile/history/history.dart';
 import 'package:posse_mobile/history/models.dart';
-import 'package:flutter/widgets.dart' show Locale;
 import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/protocol/rpc.dart';
+import 'package:posse_mobile/ui/theme.dart';
 
 final zh = lookupAppLocalizations(const Locale('zh'));
 final en = lookupAppLocalizations(const Locale('en'));
@@ -162,4 +167,45 @@ void main() {
       ['', 'codex', 'antigravity', 'claude', 'grok', 'opencode'],
     );
   });
+
+  testWidgets(
+    'disconnected HistoryScreen and FileViewer do not throw context.l10n initState FlutterError',
+    (tester) async {
+      final model = _DisconnectedModel();
+      addTearDown(model.dispose);
+      Widget wrap(Widget child) => MaterialApp(
+        theme: posseTheme(Brightness.light),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('zh'),
+        home: child,
+      );
+
+      await tester.pumpWidget(wrap(HistoryScreen(model: model)));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('还没连上电脑'), findsOneWidget);
+
+      await tester.pumpWidget(
+        wrap(FileViewer(model: model, worktree: 'w', path: '/a.txt')),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('还没连上电脑'), findsOneWidget);
+
+      await tester.pumpWidget(
+        wrap(FileViewer(model: model, worktree: 'w', path: '/')),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('还没连上电脑'), findsOneWidget);
+    },
+  );
+}
+
+class _DisconnectedModel extends PosseAppModel {
+  _DisconnectedModel()
+    : super(store: MemoryPairingStore(), settingsStore: MemorySettingsStore());
+  @override
+  PhoneRpc? get rpc => null;
 }

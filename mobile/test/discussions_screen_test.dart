@@ -2036,6 +2036,79 @@ void main() {
       await settle(t);
     },
   );
+
+  testWidgets(
+    'resuming a paused discussion member calls discussion.member.restart instead of nonexistent member.resume',
+    (t) async {
+      final rpc = DiscRpc()
+        ..handler = (method, params) async {
+          if (method == 'discussion.show') {
+            return {
+              'discussion': {
+                'key': 'room',
+                'title': 'Audit room',
+                'status': 'active',
+                'rev': 1,
+                'msgSeq': 0,
+              },
+              'members': [
+                {
+                  'id': 'mb_paused',
+                  'name': 'PausedBot',
+                  'agent': 'claude',
+                  'owner': 'self',
+                  'paused': 'daemon restarted',
+                },
+              ],
+              'messages': <Object?>[],
+              'executions': <Object?>[],
+              'questions': <Object?>[],
+            };
+          }
+          if (method == 'discussion.member.resume') {
+            throw RpcException('method_not_found', 'Unknown method: $method');
+          }
+          return {};
+        };
+      final model = DiscModel(rpc);
+      addTearDown(model.dispose);
+      final api = DiscussionApi(model);
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: DiscussionRoom(api: api, room: 'room', self: 'self'),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final l = lookupAppLocalizations(const Locale('zh'));
+      await t.tap(find.byTooltip(l.discDetails));
+      await t.pumpAndSettle();
+      await t.tap(find.text('PausedBot'));
+      await t.pumpAndSettle();
+      await t.tap(find.text(l.discResume));
+      await t.pumpAndSettle();
+
+      expect(
+        rpc.calls.where((c) => c.method == 'discussion.member.resume'),
+        isEmpty,
+      );
+      expect(
+        rpc.calls.where(
+          (c) =>
+              c.method == 'discussion.member.restart' &&
+              c.params['member'] == 'mb_paused',
+        ),
+        isNotEmpty,
+      );
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+    },
+  );
 }
 
 class _DiscImagePicker extends ImagePickerPlatform

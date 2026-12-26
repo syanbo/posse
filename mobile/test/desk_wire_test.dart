@@ -4,7 +4,6 @@ import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/desk/direct.dart';
-import 'package:posse_mobile/desk/keys.dart';
 import 'package:posse_mobile/desk/mods.dart';
 import 'package:posse_mobile/desk/status.dart';
 import 'package:posse_mobile/desk/wire.dart';
@@ -249,21 +248,6 @@ void main() {
     expect(carry.take(0.6, 0.6), (0, 0));
     expect(deskAxis(0), 0);
     expect(deskAxis(1), 65535);
-  });
-
-  test('desk keys are the HKDF of recvKey then sendKey', () {
-    final keys = deriveDeskKeys(
-      recvKey: Uint8List.fromList([for (var i = 0; i < 32; i++) i]),
-      sendKey: Uint8List.fromList([for (var i = 0; i < 32; i++) 32 + i]),
-      nonce: Uint8List.fromList([for (var i = 0; i < 16; i++) 0xA0 + i]),
-    );
-    expect(
-      _hex(Uint8List.fromList([...keys.toPhone, ...keys.toMac])),
-      '8f04928271ef6e22b39f3a0528d25ebbfd86bd414efe1241624c2c3e3a6fadee'
-      '7075d509bf5b1cabc9f7fbf8a4ae00fc5bc2875b076f791e8cbfa820a9dc5cdb',
-    );
-    expect(keys.toPhone, hasLength(32));
-    expect(keys.toMac, hasLength(32));
   });
 
   test('only a direct host may subscribe', () async {

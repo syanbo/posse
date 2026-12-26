@@ -336,4 +336,25 @@ void main() {
     expect(find.byKey(const Key('composer-attachment-tray')), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'multi-selecting attachments from empty tray numbers refs sequentially (#1, #2)',
+    (tester) async {
+      ImagePickerPlatform.instance = _Picker([_video(1), _video(2)]);
+      final rpc = _Rpc(failAt: -1);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatScreen(model: _Model(rpc), tab: _tab),
+        ),
+      );
+      await tester.pump();
+      await _pickVideos(tester);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+
+      expect(find.text('#1'), findsOneWidget);
+      expect(find.text('#2'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

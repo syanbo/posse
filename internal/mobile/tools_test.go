@@ -42,3 +42,34 @@ func TestSessionTools(t *testing.T) {
 		t.Fatalf("incremental %v", m)
 	}
 }
+
+func TestSessionToolsIncludesWebAndSearches(t *testing.T) {
+	transcript := filepath.Join(t.TempDir(), "web-only.jsonl")
+	lines := `{"type":"assistant","timestamp":"2026-12-26T08:00:00.000Z","message":{"content":[{"type":"tool_use","name":"WebSearch","input":{"query":"posse remote"}}]}` + "}\n" +
+		`{"type":"assistant","timestamp":"2026-12-26T08:00:02.000Z","message":{"content":[{"type":"tool_use","name":"WebFetch","input":{"url":"https://docs.example.com/guide"}}]}` + "}\n"
+	if err := os.WriteFile(transcript, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, p := newDirPhone(t, "")
+	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
+		"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.tools.v1"},
+	})))
+	args := map[string]any{"agent": "claude", "sessionId": "posse-tools-web-test", "transcriptPath": transcript}
+	got := result(t, p.next(p.call("session.tools", args)))
+
+	if got["found"] != true {
+		t.Fatalf("found = %v, want true", got["found"])
+	}
+	if got["searches"] != float64(1) {
+		t.Fatalf("searches = %v, want 1 (full=%v)", got["searches"], got)
+	}
+	web, _ := got["web"].([]any)
+	if len(web) != 1 {
+		t.Fatalf("web = %v, want 1 host entry", got["web"])
+	}
+	entry := web[0].(map[string]any)
+	if entry["host"] != "docs.example.com" || entry["count"] != float64(1) {
+		t.Fatalf("web[0] = %v", entry)
+	}
+}

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -5,7 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_mobile/app_state.dart';
+import 'package:posse_mobile/main.dart';
+import 'package:posse_mobile/protocol/pairing.dart';
 import 'package:posse_mobile/ui/splash.dart';
+import 'package:posse_mobile/workspace/workspace.dart';
 
 // 原生闪屏的标志图和 slogan 图由 lib/ui/splash.dart 画出来：
 //   POSSE_SPLASH_EXPORT=1 fvm flutter test test/splash_assets_test.dart   写原生闪屏的标志、slogan 和 Flutter 用的 slogan 图
@@ -107,4 +113,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(done, isTrue);
   });
+
+  testWidgets(
+    'PosseApp cold start eagerly captures initial root state so restore() dismisses splash and shows WorkspaceScreen',
+    (tester) async {
+      final store = MemoryPairingStore();
+      const offer = PairingOffer(
+        endpoint: 'ws://127.0.0.1:6790',
+        endpoints: ['ws://127.0.0.1:6790'],
+        deviceToken: 'tok',
+        publicKeyB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      );
+      final offerJson = jsonEncode({
+        'endpoint': offer.endpoint,
+        'endpoints': offer.endpoints,
+        'deviceToken': offer.deviceToken,
+        'publicKeyB64': offer.publicKeyB64,
+      });
+      final saved = SavedComputers(
+        computers: [
+          SavedComputer(id: computerId(offer), name: 'DevMac', code: offerJson),
+        ],
+        active: computerId(offer),
+      );
+      await store.write(saved.encode());
+
+      final model = PosseAppModel(
+        store: store,
+        settingsStore: MemorySettingsStore(),
+        connect: (_, _) => Completer<dynamic>().future.then((v) => throw v),
+      );
+
+      await tester.pumpWidget(PosseApp(model: model));
+      // 推进超过 PosseSplash 最小展示时长 + 淡出动画
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(model.restored, isTrue);
+      expect(find.byType(PosseSplash), findsNothing);
+      expect(find.byType(WorkspaceScreen), findsOneWidget);
+    },
+  );
 }

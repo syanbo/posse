@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -13,6 +15,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/host"
+	"posse/internal/rpc"
 	"posse/internal/store"
 )
 
@@ -342,4 +345,47 @@ func TestHandoffCarriesOSCAndBackgroundWaitTransient(t *testing.T) {
 			t.Fatalf("Approve plan after handoff lost BackgroundWait: %+v", st)
 		}
 	})
+}
+
+func TestDaemonHandoffRejectedFromManagedTerminal(t *testing.T) {
+	d, w := newTestDaemon(t)
+	ctx := context.Background()
+
+	// 挂载真实 unix listener，确保不会在 d.ln == nil 处提前返回
+	sockDir, err := os.MkdirTemp("/tmp", "posse-hd-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	uln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(sockDir, "possed.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uln.Close()
+	d.ln = newGateListener(uln)
+
+	d.handoff.startMu.RLock()
+	s, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch stub terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{s}, time.Second) })
+
+	marker := filepath.Join(t.TempDir(), "handoff-ran.txt")
+	script := filepath.Join(t.TempDir(), "probe.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ran > "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, _ := json.Marshal(daemonHandoffParams{Exe: script})
+	termCtx := rpc.WithPeerPID(ctx, s.Pid())
+	_, err = d.daemonHandoff(termCtx, raw, func() {})
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("daemonHandoff from terminal peer = %v, want permission_denied", err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatalf("daemonHandoff executed arbitrary binary despite rejection: %v", statErr)
+	}
 }

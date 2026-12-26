@@ -50,20 +50,42 @@ func TestPosseDiffSplitResetAndUnmountCleanup(t *testing.T) {
 		t.Fatalf("direct SplitPercent clobbered: got %v want 35", d.SplitPercent)
 	}
 
-	// Reset back to 50/50 and start dragging the divider, then unmount mid-drag.
+	// Reset back to 50/50, drag divider to ~0.7 and release: old divider position must no longer drag.
 	d.SplitPercent = 0
 	d.root.Relayout()
 	tt.Frame()
 	tt.Frame()
 
 	tt.Press(ui.Point{X: 300, Y: 150}, 0)
-	tt.MoveTo(ui.Point{X: 340, Y: 150})
+	tt.MoveTo(ui.Point{X: 320, Y: 150})
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 420, Y: 150})
+	tt.Frame()
+	if !d.SplitDragging || d.Split < 0.65 || d.Split > 0.75 {
+		t.Fatalf("expected SplitDragging and split~0.7, got dragging=%v split=%v", d.SplitDragging, d.Split)
+	}
+	tt.Release(ui.Point{X: 420, Y: 150})
+	tt.Frame()
+	tt.Frame()
+	if d.SplitDragging || d.Split < 0.65 {
+		t.Fatalf("after release: dragging=%v split=%v", d.SplitDragging, d.Split)
+	}
+	tt.Press(ui.Point{X: 300, Y: 150}, 0)
+	tt.MoveTo(ui.Point{X: 200, Y: 150})
+	tt.Frame()
+	if d.SplitDragging {
+		t.Fatal("old divider position still drags")
+	}
+	tt.Release(ui.Point{X: 200, Y: 150})
+
+	// Start dragging at the new divider position, then unmount mid-drag; OnCleanup must clear SplitDragging.
+	tt.Press(ui.Point{X: 420, Y: 150}, 0)
+	tt.MoveTo(ui.Point{X: 380, Y: 150})
 	tt.Frame()
 	if !d.SplitDragging {
 		t.Fatal("expected SplitDragging to be true during divider drag")
 	}
 
-	// Unmount the DiffView while still dragging; OnCleanup must clear SplitDragging.
 	show.Set(false)
 	tt.Frame()
 	if d.SplitDragging {

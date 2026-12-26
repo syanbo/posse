@@ -2005,3 +2005,29 @@ func TestBotTaskSubRowUsesScheduleIconForScheduledTasks(t *testing.T) {
 		t.Fatalf("empty stripped title should fall back to original, got %q", got)
 	}
 }
+
+func TestLiveIncludesEmbeddedDiscussionTermViews(t *testing.T) {
+	a := &app{}
+	tv := &termView{id: "t_disc_embed"}
+	tv.term = interactivePreviewShell(t, a, tv)
+	a.disc.termViews = map[string]*termView{tv.id: tv}
+
+	if !a.live(tv) {
+		t.Fatal("app.live(tv) returned false for embedded discussion terminal view")
+	}
+	if !a.termKey(tv, tv.id, ui.Cmd, ui.KeyF) {
+		t.Fatal("Cmd+F on embedded discussion terminal view was not handled")
+	}
+	if !tv.find.open {
+		t.Fatal("Cmd+F did not open terminal find bar on embedded discussion terminal view")
+	}
+	if !a.termFindText(tv, "hello") || tv.find.query != "hello" {
+		t.Fatalf("termFindText failed on embedded discussion terminal: query=%q", tv.find.query)
+	}
+
+	// 视图被替换后旧引用不再视为 live
+	a.disc.termViews[tv.id] = &termView{id: tv.id}
+	if a.live(tv) {
+		t.Fatal("replaced embedded discussion terminal view should not be live")
+	}
+}

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/protocol/e2ee.dart';
 import 'package:posse_mobile/protocol/link.dart';
 import 'package:posse_mobile/protocol/pairing.dart';
@@ -504,6 +505,53 @@ void main() {
       await link.close();
     },
   );
+
+  test('localeChanged preserves disableDeflate when link disabled deflate', () {
+    final fakeRpc = _DeflateCapRpc();
+    final model = PosseAppModel(
+      store: MemoryPairingStore(),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(model.dispose);
+    model.offer = const PairingOffer(
+      endpoint: 'ws://127.0.0.1:6790',
+      endpoints: ['ws://127.0.0.1:6790'],
+      deviceToken: 'tok',
+      publicKeyB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+    );
+    model.link = _DeflateDisabledLink(fakeRpc);
+
+    model.localeChanged();
+
+    expect(fakeRpc.disableDeflateCalls, [true]);
+  });
+}
+
+class _DeflateCapRpc implements PhoneRpc {
+  final disableDeflateCalls = <bool>[];
+
+  @override
+  Future<void> declareCapabilities({
+    Map<String, Object?>? phone,
+    bool disableDeflate = false,
+  }) async {
+    disableDeflateCalls.add(disableDeflate);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _DeflateDisabledLink implements PosseLink {
+  _DeflateDisabledLink(this.rpc);
+  @override
+  final PhoneRpc? rpc;
+  @override
+  bool get deflateDisabled => true;
+  @override
+  Future<void> close() async {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 Future<void> _serveMockHost(

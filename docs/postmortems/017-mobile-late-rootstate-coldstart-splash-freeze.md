@@ -19,7 +19,7 @@ Dart 的带初始化表达式的 `late` 字段在首次被读取时才求值。�
 ## 修复与守卫
 
 - `mobile/lib/main.dart`：移除字段声明处的懒初始化表达式，改为在 `initState()` 中立即执行 `_rootState = _captureRootState()`，在监听模型变更前锁定初始状态。
-- 守卫测试：`mobile/test/audit_fixes_test.dart`（`PosseApp cold start eagerly captures initial root state so restore() dismisses splash and shows WorkspaceScreen`）。
+- 守卫测试：`mobile/test/splash_assets_test.dart`（`PosseApp cold start eagerly captures initial root state so restore() dismisses splash and shows WorkspaceScreen`）。
 
 ## 教训
 

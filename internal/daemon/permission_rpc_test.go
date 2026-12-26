@@ -499,3 +499,68 @@ func TestDangerousBypassGuardsAndRoundRulesPruning(t *testing.T) {
 		t.Fatalf("expected stale roundRules for x_prune_1 to be pruned on x_prune_2, got %d", gotLen)
 	}
 }
+
+func TestBotPresetsAndDiscussionMemberSkipEscalationRejectedFromTerminal(t *testing.T) {
+	d, w, disc := newDiscDaemon(t)
+	ctx := context.Background()
+
+	d.handoff.startMu.RLock()
+	s, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch stub terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{s}, time.Second) })
+
+	termCtx := rpc.WithPeerPID(ctx, s.Pid())
+	guiCtx := rpc.WithPeerPID(ctx, os.Getpid())
+
+	// 1. bot.presets 禁止托管终端新建 permission=skip 机器人
+	presetRaw, _ := json.Marshal(map[string]any{
+		"bots": []map[string]any{
+			{"name": "PresetSkip", "agent": "claude", "permission": store.BotPermSkip},
+		},
+	})
+	_, err = d.rolePresets(termCtx, presetRaw)
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("rolePresets(skip) from terminal peer = %v, want permission_denied", err)
+	}
+
+	// 2. discussion.member.add 禁止托管终端添加 permission=skip 成员
+	addSkipRaw, _ := json.Marshal(map[string]any{
+		"discussion": disc.Key,
+		"name":       "EscSkip",
+		"agent":      "claude",
+		"workspace":  w.ID,
+		"permission": store.BotPermSkip,
+	})
+	_, err = d.discMemberAdd(termCtx, addSkipRaw)
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("discMemberAdd(skip) from terminal peer = %v, want permission_denied", err)
+	}
+
+	// 3. GUI 添加 ask 成员后，托管终端禁止通过 discussion.member.update 提权到 skip
+	addAskRaw, _ := json.Marshal(map[string]any{
+		"discussion": disc.Key,
+		"name":       "AskMem",
+		"agent":      "claude",
+		"workspace":  w.ID,
+		"permission": store.BotPermAsk,
+	})
+	added, err := d.discMemberAdd(guiCtx, addAskRaw)
+	if err != nil {
+		t.Fatalf("gui discMemberAdd(ask): %v", err)
+	}
+	mem := added.(store.Member)
+
+	updSkipRaw, _ := json.Marshal(map[string]any{
+		"member":     mem.ID,
+		"permission": store.BotPermSkip,
+		"applyNow":   true,
+	})
+	_, err = d.discMemberUpdate(termCtx, updSkipRaw)
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("discMemberUpdate(ask->skip) from terminal peer = %v, want permission_denied", err)
+	}
+}

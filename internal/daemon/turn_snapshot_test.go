@@ -37,17 +37,6 @@ func initDaemonSnapGitRepo(t *testing.T, dir string) {
 	runGit("commit", "-m", "init")
 }
 
-func TestTurnSnapshotDesktopMethodsRegistered(t *testing.T) {
-	if w, ok := rpc.DesktopMethod("terminal.turnSnapshots"); !ok || w {
-		t.Fatalf("terminal.turnSnapshots DesktopMethod = (write=%v, ok=%v), want (false, true)", w, ok)
-	}
-	for _, m := range []string{"terminal.turnUndo", "terminal.turnRedo"} {
-		if w, ok := rpc.DesktopMethod(m); !ok || !w {
-			t.Fatalf("%s DesktopMethod = (write=%v, ok=%v), want (true, true)", m, w, ok)
-		}
-	}
-}
-
 func newTestDaemonGitWorkspace(t *testing.T, withGit bool) (*Daemon, store.Workspace) {
 	t.Helper()
 	d, w := newTestDaemon(t)

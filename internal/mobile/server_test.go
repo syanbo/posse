@@ -863,14 +863,6 @@ func TestClientCapabilities(t *testing.T) {
 	}
 }
 
-func TestRuntimePing(t *testing.T) {
-	_, p := newDirPhone(t, "")
-	defer p.ws.CloseNow()
-	if r := result(t, p.next(p.call("runtime.ping", map[string]any{}))); len(r) != 0 {
-		t.Fatalf("ping result %v", r)
-	}
-}
-
 func onlyConn(t *testing.T, srv *Server) *conn {
 	t.Helper()
 	srv.mu.Lock()

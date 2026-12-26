@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 func readWorktreeTest(t *testing.T, root, revision, baseline string) (WorktreeComparison, error) {
@@ -121,5 +123,59 @@ func TestWorktreeCompareConversionsAndLimits(t *testing.T) {
 	}
 	if _, err := readWorktreeTest(t, root, "HEAD", ""); !errors.Is(err, ErrFileUnmerged) {
 		t.Fatalf("conflict index %v", err)
+	}
+}
+
+func TestWorktreeCompareCancelCleanup(t *testing.T) {
+	root := t.TempDir()
+	initRepo(t, root)
+	ctx := historyContext(t)
+	id, err := RepositoryIdentityChecked(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	tmp := t.TempDir()
+	script := "#!/bin/sh\ncase \" $* \" in *\" diff --no-ext-diff \"*) /usr/bin/touch \"$WORKTREE_CANCEL_MARKER\"; exec /bin/sleep 10;; esac\nexec /usr/bin/git \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("WORKTREE_CANCEL_MARKER", marker)
+	t.Setenv("TMPDIR", tmp)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { _, err := ReadWorktreeComparison(ctx, id, "HEAD", ""); result <- err }()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case err := <-result:
+			t.Fatalf("returned before cancel: %v", err)
+		case <-deadline.C:
+			t.Fatal("diff never started")
+		case <-ticker.C:
+			if _, err := os.Stat(marker); err == nil {
+				cancel()
+				goto canceled
+			}
+		}
+	}
+canceled:
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancel did not finish")
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("temp leaked %+v %v", entries, err)
 	}
 }

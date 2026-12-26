@@ -31,8 +31,8 @@
 | [014](./014-permission-tighten-applypending-soft-stop-escape.md) | 权限收紧置 ApplyPending 被静默丢弃与软停保活旧 skip 进程 | P0 | 2026-12-25 | `internal/daemon`, `internal/store` | `discussion_stop_test.go` |
 | [015](./015-macos-file-promise-duplicate-urilist-panic.md) | macOS 文件承诺含 public.url 触发重复 URIList 主线程 panic | P0 | 2026-12-25 | `third_party/mygo/internal/darwin` | `posse_drop_promise_test.go` |
 | [016](./016-desktop-call-and-orphan-subshell-peerpid-bypass.md) | 托管终端借 desktop.call 抹除 PeerPID 与后台孤儿进程脱离父链绕过门禁 | P0 | 2026-12-26 | `internal/daemon`, `internal/procmem` | `history_read_test.go`, `host_proxy_test.go` |
-| [017](./017-mobile-late-rootstate-coldstart-splash-freeze.md) | 移动端 late 字段懒求值导致冷启动永久卡死在闪屏页 | P0 | 2026-12-26 | `mobile/lib` | `audit_fixes_test.dart` |
-| [018](./018-readonly-cd-uniq-plugin-symlink-and-terminal-rpc-escapes.md) | 只读命令 uniq/cd 绕过、插件软链逃逸与终端越权门禁漏网 | P0 | 2026-12-26 | `internal/agent`, `internal/plugin`, `internal/daemon` | `readonly_audit_test.go`, `security_lifecycle_test.go`, `audit_fixes_test.go` |
+| [017](./017-mobile-late-rootstate-coldstart-splash-freeze.md) | 移动端 late 字段懒求值导致冷启动永久卡死在闪屏页 | P0 | 2026-12-26 | `mobile/lib` | `splash_assets_test.dart` |
+| [018](./018-readonly-cd-uniq-plugin-symlink-and-terminal-rpc-escapes.md) | 只读命令 uniq/cd 绕过、插件软链逃逸与终端越权门禁漏网 | P0 | 2026-12-26 | `internal/agent`, `internal/plugin`, `internal/daemon` | `readonly_test.go`, `plugin_test.go`, `permission_rpc_test.go` |
 
 ## 新篇模板
 
