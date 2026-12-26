@@ -1269,5 +1269,6 @@ var zh = [][2]string{
 	{"session history is only available from personal terminals", "会话历史仅可在个人终端中查询"},
 	{"restricted or read-only terminal cannot create terminals", "受限或只读终端不能新建顶层终端"},
 	{"read-only session cannot resume or delete session history", "只读会话不能恢复或删除历史会话"},
+	{"invalid since filter %q (use duration like 24h/7d/2w, YYYY-MM-DD, or RFC3339)", "无效的时间过滤条件「{1}」（请使用 24h/7d/2w、YYYY-MM-DD 或 RFC3339 时间）"},
 	{"not found", "找不到"},
 }

@@ -106,3 +106,96 @@ func TestHistoryReadCLIAndGuide(t *testing.T) {
 		t.Fatalf("unexpected JSON stdout:\n%s", out)
 	}
 }
+
+func TestHistorySearchScentOutputAndSinceBranchFlags(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "posse-hist-scent-cli-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+
+	// 非法 --since 在本地直接拦截，不发 RPC
+	for _, bad := range []string{"0d", "-7d", "invalid-date"} {
+		if code, _, _ := runCLI(t, home, "history", "search", "PeerPID", "--since", bad); code == 0 {
+			t.Fatalf("expected invalid --since %q to fail", bad)
+		}
+		if code, _, _ := runCLI(t, home, "history", "list", "--since", bad); code == 0 {
+			t.Fatalf("expected history list --since %q to fail", bad)
+		}
+	}
+
+	sock := filepath.Join(home, "possed.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		ln.Close()
+	})
+
+	var searchParams, listParams map[string]any
+	updated := time.Date(2026, 12, 25, 16, 40, 0, 0, time.Local)
+	hitAt := time.Date(2026, 12, 25, 16, 15, 0, 0, time.Local)
+	srv := rpc.NewServer()
+	srv.Handle("history.search", func(_ context.Context, raw json.RawMessage) (any, error) {
+		if err := json.Unmarshal(raw, &searchParams); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"hits": []history.Hit{{
+				Session: history.Session{
+					Agent:     "codex",
+					ID:        "cx_scent_1",
+					Title:     "Tighten PeerPID gate",
+					Cwd:       "/work/posse",
+					Branch:    "history-scent",
+					Parent:    "aaaaaaaa-1111-4111-8111-111111111111",
+					Messages:  48,
+					UpdatedAt: updated,
+				},
+				Matches: 4,
+				Role:    "assistant",
+				Seq:     42,
+				At:      hitAt,
+				Snippet: "verified PeerPID and SID check",
+			}},
+			"status": map[string]any{"sessions": 10, "messages": 200},
+		}, nil
+	})
+	srv.Handle("history.list", func(_ context.Context, raw json.RawMessage) (any, error) {
+		if err := json.Unmarshal(raw, &listParams); err != nil {
+			return nil, err
+		}
+		return map[string]any{"sessions": []history.Session{}}, nil
+	})
+	go srv.Serve(ctx, ln)
+
+	code, out, errOut := runCLI(t, home, "history", "search", "PeerPID", "--since", "7d", "--branch", "history-scent")
+	if code != 0 {
+		t.Fatalf("history search failed (%d): %s %s", code, out, errOut)
+	}
+	if searchParams["since"] != "7d" || searchParams["branch"] != "history-scent" {
+		t.Fatalf("expected since/branch forwarded, got %+v", searchParams)
+	}
+	for _, wantCue := range []string{
+		"2026-12-25 (",
+		"4 matches",
+		"branch:history-scent",
+		"parent:aaaaaaaa-111",
+		"[42/48] assistant (16:15):",
+	} {
+		if !strings.Contains(out, wantCue) {
+			t.Fatalf("missing high-scent cue %q in search stdout:\n%s", wantCue, out)
+		}
+	}
+
+	code, _, errOut = runCLI(t, home, "history", "list", "--since", "2026-12-01", "--branch", "main")
+	if code != 0 {
+		t.Fatalf("history list --since --branch failed (%d): %s", code, errOut)
+	}
+	if listParams["since"] != "2026-12-01" || listParams["branch"] != "main" {
+		t.Fatalf("expected list since/branch forwarded, got %+v", listParams)
+	}
+}

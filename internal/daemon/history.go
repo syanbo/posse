@@ -283,20 +283,32 @@ type historyQueryParams struct {
 	Query   string `json:"query"`
 	Agent   string `json:"agent"`
 	Cwd     string `json:"cwd"`
+	Since   string `json:"since,omitempty"`
+	Branch  string `json:"branch,omitempty"`
 	BotID   string `json:"botId,omitempty"`
 	BotOnly bool   `json:"botOnly,omitempty"`
 	Role    string `json:"role"`
 	Limit   int    `json:"limit"`
 	StaleOK bool   `json:"staleOk,omitempty"`
+
+	sinceAt time.Time
 }
 
-func (p historyQueryParams) validate() error {
+func (p *historyQueryParams) validate(now time.Time) error {
 	if p.Agent != "" && !contains(history.Agents, p.Agent) {
 		return rpc.Errorf(rpc.CodeBadRequest, "unknown agent %q (known: %s)", p.Agent, strings.Join(history.Agents, ", "))
 	}
 	if p.Role != "" && !contains([]string{"user", "assistant", "tool"}, p.Role) {
 		return rpc.Errorf(rpc.CodeBadRequest, "role must be user, assistant or tool")
 	}
+	if strings.TrimSpace(p.Since) != "" {
+		t, err := history.ParseSince(p.Since, now)
+		if err != nil {
+			return rpc.Errorf(rpc.CodeBadRequest, "invalid since filter %q (use duration like 24h/7d/2w, YYYY-MM-DD, or RFC3339)", p.Since)
+		}
+		p.sinceAt = t
+	}
+	p.Branch = strings.TrimSpace(p.Branch)
 	return nil
 }
 
@@ -326,7 +338,7 @@ func (d *Daemon) prepareHistoryQuery(ctx context.Context, raw json.RawMessage) (
 	if err != nil {
 		return historyQueryParams{}, nil, false, err
 	}
-	if err := p.validate(); err != nil {
+	if err := p.validate(time.Now()); err != nil {
 		return historyQueryParams{}, nil, false, err
 	}
 	wait := historyWait
@@ -381,6 +393,8 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 		ListOptions: history.ListOptions{
 			Agent:            p.Agent,
 			Cwd:              p.Cwd,
+			Since:            p.sinceAt,
+			Branch:           p.Branch,
 			SessionIDs:       botIDs,
 			Paths:            botPaths,
 			Limit:            p.Limit,
@@ -425,6 +439,8 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 	ss, err := idx.Sessions(ctx, history.ListOptions{
 		Agent:          p.Agent,
 		Cwd:            p.Cwd,
+		Since:          p.sinceAt,
+		Branch:         p.Branch,
 		SessionIDs:     botIDs,
 		Paths:          botPaths,
 		Limit:          p.Limit,
@@ -437,7 +453,7 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 		ss = []history.Session{}
 	}
 	d.overlayLiveSessionTitles(ss)
-	haveRoots := p.Agent == "" && p.Cwd == "" && p.Limit == 0 && !botFiltered
+	haveRoots := p.Agent == "" && p.Cwd == "" && p.sinceAt.IsZero() && p.Branch == "" && p.Limit == 0 && !botFiltered
 	return historyListResult{Sessions: ss, Status: d.historyStatusFrom(ctx, indexing, ss, haveRoots)}, nil
 }
 

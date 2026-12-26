@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -248,15 +249,48 @@ func groupKeyOf(alias string) string {
 
 type ListOptions struct {
 	Agent            string
-	Cwd              string   // 只列这个目录（含子目录）里的会话
-	SessionIDs       []string // 可选：仅包含这些原生会话 ID（与 Paths 取并集）
-	Paths            []string // 可选：仅包含这些 transcript 文件路径（与 SessionIDs 取并集）
+	Cwd              string    // 只列这个目录（含子目录）里的会话
+	Since            time.Time // 可选：只列最后更新时间不早于该时刻的会话
+	Branch           string    // 可选：只列记录了该 Git 分支的会话
+	SessionIDs       []string  // 可选：仅包含这些原生会话 ID（与 Paths 取并集）
+	Paths            []string  // 可选：仅包含这些 transcript 文件路径（与 SessionIDs 取并集）
 	Limit            int
 	AntigravityIDs   []string
 	ExcludeAgent     string
 	ExcludeSessionID string
 	ExcludePath      string
 	ExcludeCwd       string
+}
+
+// ParseSince 解析 --since 时间过滤参数，支持正相对时长（如 12h、7d、2w）、本地日期 YYYY-MM-DD 或 RFC3339。
+func ParseSince(raw string, now time.Time) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	lower := strings.ToLower(s)
+	if len(lower) >= 2 && (strings.HasSuffix(lower, "d") || strings.HasSuffix(lower, "w")) {
+		unit := 24 * time.Hour
+		if strings.HasSuffix(lower, "w") {
+			unit = 7 * 24 * time.Hour
+		}
+		if n, err := strconv.Atoi(lower[:len(lower)-1]); err == nil && n > 0 && n <= 36500 {
+			return now.Add(-time.Duration(n) * unit), nil
+		}
+	}
+	if d, err := time.ParseDuration(lower); err == nil && d > 0 {
+		return now.Add(-d), nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02", s, now.Location()); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("invalid since filter %q (use duration like 24h/7d/2w, YYYY-MM-DD, or RFC3339)", raw)
 }
 
 func pathMatchTargets(raw string) []string {
@@ -365,6 +399,15 @@ func (o ListOptions) where(alias string) (string, []any) {
 			args = append(args, string(ids), string(ids))
 		}
 		where = append(where, "("+match+")")
+	}
+	if !o.Since.IsZero() {
+		sinceMS := ms(o.Since)
+		where = append(where, "(("+alias+"agent = 'codex' AND "+alias+"session_id IN (SELECT session_id FROM sessions WHERE agent = 'codex' AND updated_at >= ?)) OR ("+alias+"agent <> 'codex' AND "+alias+"updated_at >= ?))")
+		args = append(args, sinceMS, sinceMS)
+	}
+	if branch := strings.TrimSpace(o.Branch); branch != "" {
+		where = append(where, "(("+alias+"agent = 'codex' AND "+alias+"session_id IN (SELECT session_id FROM sessions WHERE agent = 'codex' AND branch = ?)) OR ("+alias+"agent <> 'codex' AND "+alias+"branch = ?))")
+		args = append(args, branch, branch)
 	}
 	if len(o.SessionIDs) != 0 || len(o.Paths) != 0 {
 		var parts []string
@@ -767,11 +810,12 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 
 type SearchOptions struct {
 	ListOptions
-	Role string // 只搜某一类消息：user | assistant | tool
+	Role string    // 只搜某一类消息：user | assistant | tool
+	Now  time.Time // 可选：测试注入的当前参考时刻，零值时取 time.Now()
 }
 
-// Search 全文搜索，每个会话一条结果。标题命中的排在前面，其余按最相关的一条消息排，
-// 同一会话里命中的消息越多越靠前。没有消息同时含所有词时，退而返回含任一词的结果，any 为真。
+// Search 全文搜索，每个会话一条结果。结合 FTS5 词法相关度、标题命中加权（-4.0）与对数时间衰减（1.2*ln(1+age/1.5d)）排序，
+// 既让重构后的近期会话优先浮出，又保留强词法精确命中的跨月召回。没有消息同时含所有词时退而返回含任一词的结果，any 为真。
 func (x *Index) Search(ctx context.Context, query string, o SearchOptions) (hits []Hit, any bool, err error) {
 	terms := parseTerms(query)
 	if len(terms) == 0 {
@@ -837,11 +881,19 @@ func (x *Index) search(ctx context.Context, terms []term, match string, o Search
 	LEFT JOIN best b ON b.agent = c.agent AND b.gkey = c.gkey
 	LEFT JOIN messages m ON m.id = b.id
 	LEFT JOIN titled t ON t.agent = c.agent AND t.gkey = c.gkey
-	ORDER BY title_hit DESC, COALESCE(b.rank - 0.5 * ln(b.n), 0) ASC, sm.updated_at DESC LIMIT ?`
+	ORDER BY (
+		CASE WHEN COALESCE(b.n, 0) > 0 THEN b.rank - 0.5 * ln(b.n) ELSE -10.0 END
+		- CASE WHEN t.agent IS NOT NULL THEN 4.0 ELSE 0.0 END
+		+ CASE WHEN sm.updated_at > 0 AND sm.updated_at < ? THEN 1.2 * ln(1.0 + (? - sm.updated_at) / 129600000.0) ELSE 0.0 END
+	) ASC, sm.updated_at DESC LIMIT ?`
+	nowMS := ms(o.Now)
+	if nowMS <= 0 {
+		nowMS = time.Now().UnixMilli()
+	}
 	all := append(msgArgs, match, match)
 	all = append(all, args...)
 	all = append(all, args...)
-	all = append(all, limit)
+	all = append(all, nowMS, nowMS, limit)
 	rows, err := x.db.QueryContext(ctx, q, all...)
 	if err != nil {
 		return nil, err

@@ -25,10 +25,12 @@ type historyStatus struct {
 	Error    string
 }
 
-func addHistoryFilters(fs *flag.FlagSet) (agent, cwd *string, here *bool, limit *int) {
+func addHistoryFilters(fs *flag.FlagSet) (agent, cwd *string, here *bool, since, branch *string, limit *int) {
 	agent = fs.String("agent", "", "")
 	cwd = fs.String("cwd", "", "")
 	here = fs.Bool("here", false, "")
+	since = fs.String("since", "", "")
+	branch = fs.String("branch", "", "")
 	limit = fs.Int("limit", 0, "")
 	return
 }
@@ -66,13 +68,16 @@ func (e *env) historyNote(st historyStatus) {
 
 func cmdHistorySearch(e *env, args []string) error {
 	fs := flag.NewFlagSet("history search", flag.ContinueOnError)
-	agent, cwd, here, limit := addHistoryFilters(fs)
+	agent, cwd, here, since, branch, limit := addHistoryFilters(fs)
 	role := fs.String("role", "", "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if err := need(pos, 1, "history search"); err != nil {
+		return err
+	}
+	if _, err := history.ParseSince(*since, time.Now()); err != nil {
 		return err
 	}
 	dir, err := historyCwd(*cwd, *here)
@@ -85,6 +90,12 @@ func cmdHistorySearch(e *env, args []string) error {
 		Status historyStatus
 	}
 	params := map[string]any{"query": strings.Join(pos, " "), "agent": *agent, "cwd": dir, "role": *role, "limit": *limit}
+	if s := strings.TrimSpace(*since); s != "" {
+		params["since"] = s
+	}
+	if b := strings.TrimSpace(*branch); b != "" {
+		params["branch"] = b
+	}
 	return e.do("history.search", params, &res, func() {
 		e.historyNote(res.Status)
 		if len(res.Hits) == 0 {
@@ -106,7 +117,24 @@ func cmdHistorySearch(e *env, args []string) error {
 			case h.Matches > 1:
 				matches = fmt.Sprintf("%d matches", h.Matches)
 			}
-			fmt.Fprintf(e.out, "%s  %s  %s ago  %s\n", h.ID, h.Agent, age(h.UpdatedAt), matches)
+			when := age(h.UpdatedAt) + " ago"
+			if !h.UpdatedAt.IsZero() {
+				when = fmt.Sprintf("%s (%s ago)", h.UpdatedAt.Local().Format("2006-01-02"), age(h.UpdatedAt))
+			}
+			var meta strings.Builder
+			if h.Branch != "" {
+				meta.WriteString("  branch:")
+				meta.WriteString(h.Branch)
+			}
+			if h.Parent != "" {
+				p := h.Parent
+				if len(p) > 12 {
+					p = p[:12]
+				}
+				meta.WriteString("  parent:")
+				meta.WriteString(p)
+			}
+			fmt.Fprintf(e.out, "%s  %s  %s  %s%s\n", h.ID, h.Agent, when, matches, meta.String())
 			fmt.Fprintf(e.out, "  %s\n", oneLine(h.Title, 100))
 			if h.Cwd != "" {
 				fmt.Fprintf(e.out, "  %s\n", tildePath(h.Cwd))
@@ -114,7 +142,15 @@ func cmdHistorySearch(e *env, args []string) error {
 			if h.Role == "title" {
 				fmt.Fprintf(e.out, "  %s: %s\n", h.Role, highlight(h.Snippet, h.Spans, bold))
 			} else {
-				fmt.Fprintf(e.out, "  [%d] %s: %s\n", h.Seq, h.Role, highlight(h.Snippet, h.Spans, bold))
+				posTag := fmt.Sprintf("[%d]", h.Seq)
+				if h.Messages > 0 {
+					posTag = fmt.Sprintf("[%d/%d]", h.Seq, h.Messages)
+				}
+				atTag := ""
+				if !h.At.IsZero() {
+					atTag = fmt.Sprintf(" (%s)", h.At.Local().Format("15:04"))
+				}
+				fmt.Fprintf(e.out, "  %s %s%s: %s\n", posTag, h.Role, atTag, highlight(h.Snippet, h.Spans, bold))
 			}
 		}
 	})
@@ -122,8 +158,11 @@ func cmdHistorySearch(e *env, args []string) error {
 
 func cmdHistoryList(e *env, args []string) error {
 	fs := flag.NewFlagSet("history list", flag.ContinueOnError)
-	agent, cwd, here, limit := addHistoryFilters(fs)
+	agent, cwd, here, since, branch, limit := addHistoryFilters(fs)
 	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	if _, err := history.ParseSince(*since, time.Now()); err != nil {
 		return err
 	}
 	dir, err := historyCwd(*cwd, *here)
@@ -138,7 +177,14 @@ func cmdHistoryList(e *env, args []string) error {
 		Sessions []history.Session
 		Status   historyStatus
 	}
-	return e.do("history.list", map[string]any{"agent": *agent, "cwd": dir, "limit": n}, &res, func() {
+	params := map[string]any{"agent": *agent, "cwd": dir, "limit": n}
+	if s := strings.TrimSpace(*since); s != "" {
+		params["since"] = s
+	}
+	if b := strings.TrimSpace(*branch); b != "" {
+		params["branch"] = b
+	}
+	return e.do("history.list", params, &res, func() {
 		e.historyNote(res.Status)
 		if len(res.Sessions) == 0 {
 			fmt.Fprintln(e.out, "no sessions")
