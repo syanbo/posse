@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.2.1
+
+- 升级加密链路压缩、重连退避与发送去重（配合桌面端 `0.2.1`）：支持经能力协商的端到端加密前 `raw deflate` 压缩（含 8 MiB 明文上限、防解压炸弹校验与异常降级熔断），为短命断连保持指数退避并修复 WebSocket 连接上下文超时；统一各端发送编码与间隔策略，支持 `terminal.send` 请求去重与失败安全重试。
+- 降低对话页发热耗电并优化远程桌面触控：切断对话页根组件树无关重建、后台离屏动画唤醒与满帧脉冲刷新；消除远程桌面触控板抬指漂移与批处理零间隔增益尖峰。
+- 优化附件输入与日常交互稳定性：统一输入区附件托盘并缩短电脑端上传临时路径；修复冷启动闪屏卡死、网址工具展示遗漏、权限审批竞态、机器人未读铃铛与子行实心图标状态，以及讨论室图片识别与滚底对齐偏差。
+
+### English
+
+- Added negotiated E2EE compression, reconnect backoff, and send deduplication (paired with desktop `0.2.1`): introduced capability-negotiated pre-encryption `raw deflate` compression (with an 8 MiB plaintext cap, decompression bomb guard, and fallback circuit-breaker), preserved exponential backoff across short-lived drops, and fixed WebSocket connect context timeouts; unified cross-client send encoding and pacing with `terminal.send` request deduplication and safe retries.
+- Reduced chat-page thermal/battery drain and refined Remote Desk trackpad input: eliminated root widget tree rebuilds, offscreen animation wakeups, and full-frame pulse redraws while hidden; fixed Remote Desk trackpad finger-lift drift and zero-dt batch gain spikes.
+- Unified composer attachments and fixed startup/session UI bugs: consolidated the input attachment tray with shorter host upload temp paths; fixed cold-start splash hangs, omitted URL tool cards, permission approval races, bot unread bell and solid sub-row icon states, and discussion room image detection and bottom-scroll alignment.
+
 ## 0.2.0
 
 - 重构首页机器人列表并聚合运行中任务终端（配合桌面端 `0.2.0`）：移除底部「其他机器人」双列抽屉，改为全部机器人直接平铺为可独立展开/收起的子树，支持长按快捷菜单与单行紧凑子行；运行中且未置顶的带角色任务终端自动聚合到对应机器人名下（定时任务改用定时图标并隐藏 `[Schedule]` 前缀），项目卡片不再重复展示，「运行中」页签保持完整可见；修复选具体工作区新建并行会话与切换工作区的网关参数校验。
