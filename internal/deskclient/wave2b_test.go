@@ -38,6 +38,16 @@ func TestWave2BAudioAndCursorOverEncryptedUDP(t *testing.T) {
 			ToMac:    toMac,
 		})
 	}()
+	t.Cleanup(func() {
+		_ = framesW.Close()
+		_ = ctrlW.Close()
+		_ = srvConn.Close()
+		select {
+		case <-serveDone:
+		case <-time.After(3 * time.Second):
+			t.Error("desk.Serve did not exit on cleanup")
+		}
+	})
 
 	gotAudio := make(chan desk.AudioPacket, 4)
 	gotCursor := make(chan desk.CursorShape, 4)
@@ -59,13 +69,7 @@ func TestWave2BAudioAndCursorOverEncryptedUDP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer func() {
-		sess.Close()
-		_ = framesW.Close()
-		_ = ctrlW.Close()
-		_ = srvConn.Close()
-		<-serveDone
-	}()
+	t.Cleanup(sess.Close)
 
 	// 先发配置帧建立会话，再下发标准 I-Beam 光标与 Opus 音频包
 	if err := desk.WriteFrame(framesW, desk.Frame{

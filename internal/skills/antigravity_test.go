@@ -70,10 +70,18 @@ func TestAntigravityManifestPaths(t *testing.T) {
 			t.Fatal(name)
 		}
 	}
+	wantHiddenDir := realDir(filepath.Join(home, ".gemini", "skills", "hidden"))
+	foundHiddenOn := false
 	for _, s := range cat.Skills {
-		if s.Name == "hidden" && s.Agents[Antigravity].State == On && s.Dir != realDir(filepath.Join(home, ".gemini", "skills", "hidden")) {
-			t.Fatal(s)
+		if s.Name == "hidden" && s.Agents[Antigravity].State == On {
+			if s.Dir != wantHiddenDir {
+				t.Fatal(s)
+			}
+			foundHiddenOn = true
 		}
+	}
+	if !foundHiddenOn {
+		t.Fatalf("expected %s to remain On for Antigravity, got %+v", wantHiddenDir, cat.Skills)
 	}
 }
 
@@ -210,13 +218,23 @@ func TestAntigravityMCP(t *testing.T) {
 	if len(cat.Servers) != 2 {
 		t.Fatal(cat)
 	}
+	var foundOne, foundRemote bool
 	for _, s := range cat.Servers {
-		if s.Name == "one" && s.Agents[Antigravity].State != Off {
-			t.Fatal(s)
+		if s.Name == "one" {
+			foundOne = true
+			if s.Agents[Antigravity].State != Off {
+				t.Fatal(s)
+			}
 		}
-		if s.Name == "remote" && (s.Defs[0].URL != "https://example.com/mcp" || s.Defs[0].Transport != "http") {
-			t.Fatal(s)
+		if s.Name == "remote" {
+			foundRemote = true
+			if len(s.Defs) == 0 || s.Defs[0].URL != "https://example.com/mcp" || s.Defs[0].Transport != "http" {
+				t.Fatal(s)
+			}
 		}
+	}
+	if !foundOne || !foundRemote {
+		t.Fatalf("missing expected MCP servers (one=%v remote=%v): %+v", foundOne, foundRemote, cat.Servers)
 	}
 }
 

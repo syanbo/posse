@@ -165,10 +165,28 @@ func TestServePinsFPS(t *testing.T) {
 	framesR, framesW := io.Pipe()
 	log := &controlLog{}
 	changes := make(chan uint32)
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		done <- Serve(framesR, log, CastConfig{Conn: conn, ToMobile: toMobile, ToMac: toMac, FPS: 15, FPSChanges: changes})
+		defer close(done)
+		_ = Serve(framesR, log, CastConfig{Conn: conn, ToMobile: toMobile, ToMac: toMac, FPS: 15, FPSChanges: changes})
 	}()
+	t.Cleanup(func() {
+		_ = framesW.Close()
+		_ = conn.Close()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("Serve did not return on cleanup")
+		}
+	})
+	sendChange := func(fps uint32) {
+		t.Helper()
+		select {
+		case changes <- fps:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out sending FPS change %d", fps)
+		}
+	}
 	var seen []Control
 	waitFPS := func(want uint32) {
 		t.Helper()
@@ -185,7 +203,7 @@ func TestServePinsFPS(t *testing.T) {
 	}
 	WriteFrame(framesW, Frame{Kind: KindConfig, Payload: MarshalConfig(Config{Codec: CodecHEVC, Width: 1920, Height: 1080})})
 	waitFPS(15)
-	changes <- 30
+	sendChange(30)
 	waitFPS(30)
 	// 切到另一块屏：新画面按满码率起步，手选的 30 帧照旧，不发别的帧率
 	WriteFrame(framesW, Frame{Kind: KindConfig, Payload: MarshalConfig(Config{Codec: CodecHEVC, Width: 2560, Height: 1440})})
@@ -193,7 +211,7 @@ func TestServePinsFPS(t *testing.T) {
 	if f, ok := lastOf(log.take(t), CtrlFPS); ok {
 		t.Fatalf("new picture changed the pinned fps to %d", f.FPS)
 	}
-	changes <- 0
+	sendChange(0)
 	waitFPS(60)
 	framesW.Close()
 	select {

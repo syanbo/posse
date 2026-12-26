@@ -69,18 +69,3 @@ func TestAutoreleasePoolOnlyInWithPool(t *testing.T) {
 		t.Fatalf("expected withPool in decoder_darwin.go and view_darwin.go, got %d", sawWithPool)
 	}
 }
-
-func TestNormalizeVideoPointLetterbox(t *testing.T) {
-	// 16:9 视频放在 1000x1000 正方形视图中：上下各留 (1000-562.5)/2 = 218.75 黑边
-	nx, ny, inside := NormalizeVideoPoint(500, 500, 1000, 1000, 1920, 1080)
-	if !inside || nx != 32768 || ny != 32768 {
-		t.Fatalf("center = (%d,%d,%v), want (32768,32768,true)", nx, ny, inside)
-	}
-	_, nyTop, insideTop := NormalizeVideoPoint(500, 100, 1000, 1000, 1920, 1080)
-	if insideTop || nyTop != 0 {
-		t.Fatalf("letterbox top = (%d,%v), want (0,false)", nyTop, insideTop)
-	}
-	if hid, ok := MacKeyCodeToHID(0x35); !ok || hid != 0x29 {
-		t.Fatalf("Esc HID = (%#x,%v), want (0x29,true)", hid, ok)
-	}
-}

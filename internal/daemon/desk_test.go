@@ -21,9 +21,9 @@ import (
 
 // fakeDeskProc 照子进程的样子：先写 first 里的帧，再按 video 为真每 20ms 写一帧视频；控制管道读到 EOF 就退出。
 type fakeDeskProc struct {
-	fr, fw *os.File
-	cr, cw *os.File
-	done   chan struct{}
+	fr   *os.File
+	cw   *os.File
+	done chan struct{}
 }
 
 func newFakeDeskProc(t *testing.T, first []desk.Frame, video bool) *fakeDeskProc {
@@ -34,14 +34,22 @@ func newFakeDeskProc(t *testing.T, first []desk.Frame, video bool) *fakeDeskProc
 	}
 	cr, cw, err := os.Pipe()
 	if err != nil {
+		_ = fr.Close()
+		_ = fw.Close()
 		t.Fatal(err)
 	}
-	p := &fakeDeskProc{fr: fr, fw: fw, cr: cr, cw: cw, done: make(chan struct{})}
+	p := &fakeDeskProc{fr: fr, cw: cw, done: make(chan struct{})}
 	stop := make(chan struct{})
 	go func() {
+		defer cr.Close()
 		io.Copy(io.Discard, cr)
 		close(stop)
 	}()
+	t.Cleanup(func() {
+		_ = cw.Close()
+		_ = fr.Close()
+		<-p.done
+	})
 	go func() {
 		defer func() {
 			fw.Close()
@@ -790,7 +798,7 @@ func TestDeskShieldStateAndToggle(t *testing.T) {
 			drain = false
 		}
 	}
-	if lastState != "" && lastState != "unshielded" {
+	if lastState != "unshielded" {
 		t.Fatalf("final pushed shield state = %q, want unshielded", lastState)
 	}
 }

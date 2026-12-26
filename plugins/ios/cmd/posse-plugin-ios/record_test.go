@@ -1,3 +1,5 @@
+//go:build darwin
+
 package main
 
 import (
@@ -81,7 +83,13 @@ func TestIOSRecorderRotationSegmentsMarkersAndFramesExport(t *testing.T) {
 	// 段 1（旋转为横屏 128x96：蓝帧）
 	rec.enqueueFrame(iosSolidFrame(128, 96, color.RGBA{30, 30, 230, 255}), 1_120_000, nowNs+130*int64(time.Millisecond))
 
-	<-rec.firstFrame
+	select {
+	case <-rec.firstFrame:
+	case <-rec.done:
+		t.Fatalf("writer loop exited before firstFrame (receipt=%+v)", rec.receipt)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for firstFrame")
+	}
 	rc, err := srv.stopRecording(context.Background(), recID, "", "stopped")
 	if err != nil {
 		t.Fatalf("stopRecording: %v", err)

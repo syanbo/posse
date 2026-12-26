@@ -82,6 +82,7 @@ func TestHookLargePayloadKeepsAttribution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
 	go func() { w.Write(big); w.Close() }()
 	defer func(f *os.File) { os.Stdin = f }(os.Stdin)
 	os.Stdin = r
@@ -108,7 +109,7 @@ type hookParams struct {
 }
 
 func TestHookWritesSessionBrief(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	sock := filepath.Join(dir, "s.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -125,6 +126,7 @@ func TestHookWritesSessionBrief(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
 	w.Close()
 	defer func(f *os.File) { os.Stdin = f }(os.Stdin)
 	os.Stdin = r
@@ -143,7 +145,7 @@ func TestHookWritesSessionBrief(t *testing.T) {
 }
 
 func TestHookDeliverBeatsBrief(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	sock := filepath.Join(dir, "s.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -160,6 +162,7 @@ func TestHookDeliverBeatsBrief(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
 	w.Close()
 	defer func(f *os.File) { os.Stdin = f }(os.Stdin)
 	os.Stdin = r

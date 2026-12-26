@@ -167,8 +167,14 @@ func TestDecimateDragPathAndOutcomeUnknown(t *testing.T) {
 }
 
 func TestPhysicalGestureAggCloseNoPanicAndLiftedTrails(t *testing.T) {
-	// 并发 close() 与 enqueue() 绝不得触发 send on closed channel panic。
+	// 并发 close() 与 enqueue() 绝不得触发 send on closed channel panic，且 close() 必须清空残留的 pointers/lifted 轨迹状态。
 	g := newPhysicalGestureAgg()
+	g.mu.Lock()
+	g.pointers[1] = &pointerTrail{startX: 10, startY: 20}
+	g.lifted = []*pointerTrail{{startX: 30, startY: 40}}
+	g.hadTwoFing = true
+	g.mu.Unlock()
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -178,7 +184,18 @@ func TestPhysicalGestureAggCloseNoPanicAndLiftedTrails(t *testing.T) {
 	}()
 	g.close()
 	<-done
-	g.enqueue(func() {})
+
+	g.mu.Lock()
+	closed, ptrs, lifted, twoFing := g.closed, len(g.pointers), len(g.lifted), g.hadTwoFing
+	g.mu.Unlock()
+	if !closed || ptrs != 0 || lifted != 0 || twoFing {
+		t.Fatalf("close did not clear gesture state: closed=%v ptrs=%d lifted=%d twoFing=%v", closed, ptrs, lifted, twoFing)
+	}
+	ranAfterClose := false
+	g.enqueue(func() { ranAfterClose = true })
+	if ranAfterClose {
+		t.Fatal("enqueue after close must not run callback")
+	}
 }
 
 func TestParsePhysicalVirtualPath(t *testing.T) {

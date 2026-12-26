@@ -4077,8 +4077,21 @@ func TestDownloadEventAttachmentsPostMediaAndSymmetricParentDebounce(t *testing.
 		MessageID: "om_sym_2", ParentID: "om_target_parent", ChatID: "oc_p2p_sym", ChatType: "p2p", SenderID: "ou_owner",
 		MessageType: "text", Content: "补充引用",
 	})
-	time.Sleep(80 * time.Millisecond)
-	if len(fhDeb.posted) != 1 || !strings.Contains(fhDeb.posted[0], "先说一句\n补充引用") || !strings.Contains(fhDeb.lastMeta, "parent_id=om_target_parent") {
-		t.Fatalf("expected symmetric parent coalesce, posted=%v meta=%q", fhDeb.posted, fhDeb.lastMeta)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		fhDeb.mu.Lock()
+		n := len(fhDeb.posted)
+		fhDeb.mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	fhDeb.mu.Lock()
+	posted := append([]string(nil), fhDeb.posted...)
+	lastMeta := fhDeb.lastMeta
+	fhDeb.mu.Unlock()
+	if len(posted) != 1 || !strings.Contains(posted[0], "先说一句\n补充引用") || !strings.Contains(lastMeta, "parent_id=om_target_parent") {
+		t.Fatalf("expected symmetric parent coalesce, posted=%v meta=%q", posted, lastMeta)
 	}
 }

@@ -289,10 +289,17 @@ func TestDaemonUserPersonaP2PDoesNotReuseOwnerBotChat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roleChatList failed: %v", err)
 	}
+	foundRole := false
 	for _, it := range listRes.(map[string]any)["items"].([]roleChatItem) {
-		if it.Bot.ID == role.ID && it.LarkDMAppID != "" {
-			t.Fatalf("IdentityUser bot must not appear as role LarkDMAppID, got %q", it.LarkDMAppID)
+		if it.Bot.ID == role.ID {
+			foundRole = true
+			if it.LarkDMAppID != "" {
+				t.Fatalf("IdentityUser bot must not appear as role LarkDMAppID, got %q", it.LarkDMAppID)
+			}
 		}
+	}
+	if !foundRole {
+		t.Fatalf("role %q missing from roleChatList items", role.ID)
 	}
 
 	ctx := context.Background()

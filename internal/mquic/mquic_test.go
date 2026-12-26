@@ -40,15 +40,18 @@ func TestDialOverCustomPacketConn(t *testing.T) {
 	}
 	defer ln.Close()
 
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
 	srvErr := make(chan error, 1)
 	go func() {
-		qc, err := ln.Accept(context.Background())
+		qc, err := ln.Accept(ctx)
 		if err != nil {
 			srvErr <- err
 			return
 		}
 		defer qc.CloseWithError(0, "")
-		c, err := Accept(context.Background(), qc)
+		c, err := Accept(ctx, qc)
 		if err != nil {
 			srvErr <- err
 			return
@@ -70,8 +73,6 @@ func TestDialOverCustomPacketConn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListenUDP client: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	c, err := DialOver(ctx, cliPC, srvPC.LocalAddr(), TSConfig())
 	if err != nil {
 		t.Fatalf("DialOver: %v", err)
@@ -95,7 +96,12 @@ func TestDialOverCustomPacketConn(t *testing.T) {
 	if _, _, _, ok := nilConn.RTTStats(); ok {
 		t.Fatal("nil Conn RTTStats() should return ok=false")
 	}
-	if err := <-srvErr; err != nil {
-		t.Fatalf("server err: %v", err)
+	select {
+	case err := <-srvErr:
+		if err != nil {
+			t.Fatalf("server err: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server goroutine")
 	}
 }

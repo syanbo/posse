@@ -20,9 +20,10 @@ import (
 // 读到的控制消息放进 controls。
 type scriptDeskProc struct {
 	exitErr  error
-	fr, fw   *os.File
-	cr, cw   *os.File
+	fr       *os.File
+	cw       *os.File
 	done     chan struct{}
+	ctrlDone chan struct{}
 	stop     chan struct{}
 	stopOnce sync.Once
 	controls chan desk.Control
@@ -36,10 +37,14 @@ func newScriptDeskProc(t *testing.T, first []desk.Frame, video bool, live time.D
 	}
 	cr, cw, err := os.Pipe()
 	if err != nil {
+		_ = fr.Close()
+		_ = fw.Close()
 		t.Fatal(err)
 	}
-	p := &scriptDeskProc{fr: fr, fw: fw, cr: cr, cw: cw, done: make(chan struct{}), stop: make(chan struct{}), controls: make(chan desk.Control, 64)}
+	p := &scriptDeskProc{fr: fr, cw: cw, done: make(chan struct{}), ctrlDone: make(chan struct{}), stop: make(chan struct{}), controls: make(chan desk.Control, 64)}
 	go func() {
+		defer close(p.ctrlDone)
+		defer cr.Close()
 		for {
 			c, err := desk.ReadControl(cr)
 			if err != nil {
@@ -52,6 +57,13 @@ func newScriptDeskProc(t *testing.T, first []desk.Frame, video bool, live time.D
 			}
 		}
 	}()
+	t.Cleanup(func() {
+		p.halt()
+		_ = cw.Close()
+		_ = fr.Close()
+		<-p.done
+		<-p.ctrlDone
+	})
 	go func() {
 		defer func() {
 			fw.Close()
@@ -94,7 +106,7 @@ func (p *scriptDeskProc) halt()                   { p.stopOnce.Do(func() { close
 func (p *scriptDeskProc) Frames() io.ReadCloser   { return p.fr }
 func (p *scriptDeskProc) Control() io.WriteCloser { return p.cw }
 func (p *scriptDeskProc) Wait() error             { <-p.done; return p.exitErr }
-func (p *scriptDeskProc) Kill() error             { p.halt(); return nil }
+func (p *scriptDeskProc) Kill() error             { p.halt(); _ = p.cw.Close(); return nil }
 
 func displaysFrame(current uint32) desk.Frame {
 	b, _ := json.Marshal(desk.Displays{Current: current, List: []desk.Display{{ID: current}}})

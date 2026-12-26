@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"posse/internal/remote"
@@ -83,5 +82,4 @@ func TestPhaseDRemoteDirectAddAndAppWebCLI(t *testing.T) {
 	if code, _, _ := runCLI(t, home, "app", "select"); code == 0 {
 		t.Fatal("expected app select with no flags to fail")
 	}
-	_ = filepath.Join(home, "hosts.json")
 }

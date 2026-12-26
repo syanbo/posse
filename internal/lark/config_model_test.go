@@ -162,7 +162,7 @@ func TestStatusIncludesModelLine(t *testing.T) {
 	}
 
 	// 验证存在活跃绑定时也显示模型
-	host.bindings[bot.ID+"|oc_status|"] = store.LarkBinding{
+	host.bindings[host.bkey(bot.ID, "oc_status")] = store.LarkBinding{
 		ID:            "lb_1",
 		BotID:         bot.ID,
 		ChatID:        "oc_status",
@@ -183,8 +183,8 @@ func TestStatusIncludesModelLine(t *testing.T) {
 		Content:     "/status",
 	})
 	cardJSON = cli.sent[len(cli.sent)-1].cardJSON
-	if !strings.Contains(cardJSON, "gemini-4-neon (high)") {
-		t.Fatalf("active binding status card should contain model/effort, got: %s", cardJSON)
+	if !strings.Contains(cardJSON, "gemini-4-neon (high)") || !strings.Contains(cardJSON, "disc_1") {
+		t.Fatalf("active binding status card should contain model/effort and discussion key, got: %s", cardJSON)
 	}
 
 	// I5 回归：仅配置 Effort 且模型为空时，/status 仍应展示档位而非丢弃

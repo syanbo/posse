@@ -561,10 +561,11 @@ func TestCursorIDEStampIgnoresSHM(t *testing.T) {
 	// 不覆盖正被 WAL 映射的 -shm 文件，仅推进其 mtime，验证缓存戳不变。
 	shmPath := dbPath + "-shm"
 	future := time.Now().Add(time.Hour)
-	if _, err := os.Stat(shmPath); err == nil {
-		if err := os.Chtimes(shmPath, future, future); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := os.Stat(shmPath); err != nil {
+		t.Fatalf("expected WAL -shm file %s to exist: %v", shmPath, err)
+	}
+	if err := os.Chtimes(shmPath, future, future); err != nil {
+		t.Fatal(err)
 	}
 	if after := cursorDBStamp(dbPath); after != before {
 		t.Fatalf("cursorDBStamp changed on -shm mtime update: %s -> %s", before, after)

@@ -370,7 +370,8 @@ func TestPermissionHubNoWhitelistPoisoningAndDiscussionIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	payload := json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}`)
+	// 使用会生成 RuleKeys 的普通命令（高危命令如 git push 本身不写入 sessionRules，无法检验防污染）。
+	payload := json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`)
 	hold1 := make(chan string, 1)
 	go func() {
 		hold1 <- d.perms.Hold(context.Background(), "t_disc_perm", "claude", payload, nil, nil)

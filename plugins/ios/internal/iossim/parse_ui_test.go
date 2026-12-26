@@ -96,10 +96,17 @@ func TestBuildObservationNoFalseOccludedForStickyBarCardAndRichEditor(t *testing
 	}
 	obs := BuildObservation(raw, 1206, 2622, 3, "Shop", "axp-translator")
 	for _, wantVisible := range []string{"立即购买", "查看详情", "@Alice"} {
+		found := false
 		for _, n := range obs.Nodes {
-			if n.Text == wantVisible && n.HasTrait("occluded") {
-				t.Fatalf("legitimate foreground node %q must NOT be marked occluded", wantVisible)
+			if n.Text == wantVisible {
+				found = true
+				if n.HasTrait("occluded") {
+					t.Fatalf("legitimate foreground node %q must NOT be marked occluded", wantVisible)
+				}
 			}
+		}
+		if !found {
+			t.Fatalf("expected foreground node %q in obs.Nodes, got %+v", wantVisible, obs.Nodes)
 		}
 	}
 }

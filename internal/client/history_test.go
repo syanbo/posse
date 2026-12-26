@@ -35,6 +35,9 @@ func startHistoryDaemon(t *testing.T, roots string) *Client {
 	for i := 0; i < 100 && !c.Up(); i++ {
 		time.Sleep(20 * time.Millisecond)
 	}
+	if !c.Up() {
+		t.Fatalf("test history daemon did not become ready at %s", c.Socket)
+	}
 	return c
 }
 

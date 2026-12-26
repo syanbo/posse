@@ -88,10 +88,17 @@ func TestMobileBranchFollowsHead(t *testing.T) {
 	d, w := newTestDaemon(t)
 	os.MkdirAll(filepath.Join(w.Path, ".git"), 0o755)
 	os.WriteFile(filepath.Join(w.Path, ".git", "HEAD"), []byte("ref: refs/heads/develop_710\n"), 0o644)
+	found := false
 	for _, mw := range (mobileHost{d}).State().Workspaces {
-		if mw.ID == w.ID && mw.Branch != "develop_710" {
-			t.Fatalf("branch = %q, want develop_710", mw.Branch)
+		if mw.ID == w.ID {
+			found = true
+			if mw.Branch != "develop_710" {
+				t.Fatalf("branch = %q, want develop_710", mw.Branch)
+			}
 		}
+	}
+	if !found {
+		t.Fatalf("workspace %q missing from mobile state", w.ID)
 	}
 }
 
@@ -501,14 +508,19 @@ func TestCodexSessionStartAfterClaudeExitResetsState(t *testing.T) {
 	if st.Status == agent.StatusExited || st.Title != "" || st.SessionID != "new-codex" {
 		t.Fatalf("cursor state inherited claude: %+v", st)
 	}
+	found := false
 	for _, mw := range (mobileHost{d}).State().Workspaces {
 		for _, mt := range mw.Terminals {
 			if mt.ID == s.ID {
+				found = true
 				if mt.Agent != "codex" || mt.Status == agent.StatusExited || mt.Title != "" || mt.SessionID != "new-codex" {
 					t.Fatalf("mobile cursor = %+v", mt)
 				}
 			}
 		}
+	}
+	if !found {
+		t.Fatalf("terminal %q missing from mobile state", s.ID)
 	}
 	r, err := d.store.TerminalResume(s.ID)
 	if err != nil || r.Agent != "codex" || r.SessionID != "new-codex" || r.SessionTitle != "" || r.Label != "" || r.FallbackTitle != "" {
@@ -616,12 +628,19 @@ func TestConfirmedOSCTitleIsolatedAcrossAgentSwitchAndClear(t *testing.T) {
 	if info := d.terminalInfo(s); info.Agent != "claude" || info.Title != "" || info.FallbackTitle != "" {
 		t.Fatalf("desktop new claude leaked previous OSC: %+v", info)
 	}
+	foundNewClaude := false
 	for _, mw := range (mobileHost{d}).State().Workspaces {
 		for _, mt := range mw.Terminals {
-			if mt.ID == s.ID && mt.Title != "" {
-				t.Fatalf("mobile new claude leaked previous OSC: %+v", mt)
+			if mt.ID == s.ID {
+				foundNewClaude = true
+				if mt.Title != "" {
+					t.Fatalf("mobile new claude leaked previous OSC: %+v", mt)
+				}
 			}
 		}
+	}
+	if !foundNewClaude {
+		t.Fatalf("terminal %q missing from mobile state", s.ID)
 	}
 	if r, err := d.store.TerminalResume(s.ID); err != nil || r.Agent != "claude" || r.Label != "" || r.FallbackTitle != "" {
 		t.Fatalf("stored new claude leaked previous OSC: %+v, %v", r, err)
@@ -653,12 +672,19 @@ func TestConfirmedOSCTitleIsolatedAcrossAgentSwitchAndClear(t *testing.T) {
 	if info := d.terminalInfo(c); info.Title != "Confirmed Claude OSC" || info.FallbackTitle != "Confirmed Claude OSC" {
 		t.Fatalf("desktop cleared OSC = %+v", info)
 	}
+	foundCleared := false
 	for _, mw := range (mobileHost{d}).State().Workspaces {
 		for _, mt := range mw.Terminals {
-			if mt.ID == c.ID && mt.Title != "Confirmed Claude OSC" {
-				t.Fatalf("mobile cleared OSC = %+v", mt)
+			if mt.ID == c.ID {
+				foundCleared = true
+				if mt.Title != "Confirmed Claude OSC" {
+					t.Fatalf("mobile cleared OSC = %+v", mt)
+				}
 			}
 		}
+	}
+	if !foundCleared {
+		t.Fatalf("terminal %q missing from mobile state", c.ID)
 	}
 	if r, err := d.store.TerminalResume(c.ID); err != nil || r.FallbackTitle != "Confirmed Claude OSC" || r.Label != "Confirmed Claude OSC" {
 		t.Fatalf("stored cleared OSC = %+v, %v", r, err)
@@ -821,12 +847,19 @@ func TestStartupLoginShellOSCTitleNotAttributedToExecAgent(t *testing.T) {
 	if info := d.terminalInfo(s); info.Title != "" || info.FallbackTitle != "" {
 		t.Fatalf("desktop attributed login shell OSC to claude: %+v", info)
 	}
+	found := false
 	for _, mw := range (mobileHost{d}).State().Workspaces {
 		for _, mt := range mw.Terminals {
-			if mt.ID == s.ID && mt.Title != "" {
-				t.Fatalf("mobile attributed login shell OSC to claude: %+v", mt)
+			if mt.ID == s.ID {
+				found = true
+				if mt.Title != "" {
+					t.Fatalf("mobile attributed login shell OSC to claude: %+v", mt)
+				}
 			}
 		}
+	}
+	if !found {
+		t.Fatalf("terminal %q missing from mobile state", s.ID)
 	}
 	d.saveResume(s, false)
 	if r, err := d.store.TerminalResume(s.ID); err != nil || r.Label != "" || r.FallbackTitle != "" {
@@ -903,12 +936,19 @@ func TestStartupDistinctSameAgentProcessGroupRejectsOldOSC(t *testing.T) {
 	if info := d.terminalInfo(s); info.Title != "" || info.FallbackTitle != "" {
 		t.Fatalf("desktop leaked old claude group OSC: %+v", info)
 	}
+	found := false
 	for _, mw := range (mobileHost{d}).State().Workspaces {
 		for _, mt := range mw.Terminals {
-			if mt.ID == s.ID && mt.Title != "" {
-				t.Fatalf("mobile leaked old claude group OSC: %+v", mt)
+			if mt.ID == s.ID {
+				found = true
+				if mt.Title != "" {
+					t.Fatalf("mobile leaked old claude group OSC: %+v", mt)
+				}
 			}
 		}
+	}
+	if !found {
+		t.Fatalf("terminal %q missing from mobile state", s.ID)
 	}
 	d.saveResume(s, false)
 	if r, err := d.store.TerminalResume(s.ID); err != nil || r.Label != "" || r.FallbackTitle != "" {

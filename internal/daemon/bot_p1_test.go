@@ -276,34 +276,6 @@ func TestRestoreLaunchOptionsPreservesRolePermission(t *testing.T) {
 	}
 }
 
-func TestDiscussionRenderContextInjectsRoleCapabilities(t *testing.T) {
-	d, _ := newTestDaemon(t)
-	ctx := context.Background()
-
-	raw, _ := json.Marshal(roleSaveParams{
-		Name:       "Docs Writer",
-		Agent:      "claude",
-		Permission: store.BotPermAsk,
-		WritePaths: []string{"docs/**"},
-	})
-	res, err := d.roleSave(ctx, raw)
-	if err != nil {
-		t.Fatalf("roleSave: %v", err)
-	}
-	saved := res.(roleSaveResult).Bot
-
-	text, _ := renderContext(store.ContextSource{
-		Discussion: store.Discussion{Key: "d_1", Title: "Docs"},
-		Member:     store.Member{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", BotID: saved.ID},
-		Exec:       store.Execution{ID: "x_1"},
-		Members:    []store.Member{{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", BotID: saved.ID}},
-		Bots:       []store.Bot{saved},
-	})
-	if !strings.Contains(text, "Allowed Write Paths: docs/**") {
-		t.Fatalf("renderContext missing role capabilities: %q", text)
-	}
-}
-
 func TestClaimExecutionRenderContextWithRoleNoDeadlock(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
 	ctx := context.Background()

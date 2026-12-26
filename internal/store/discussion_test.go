@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -450,16 +451,30 @@ func TestAckContiguous(t *testing.T) {
 	if mem.RecvSeq != 0 {
 		t.Fatalf("recv %d after partial read", mem.RecvSeq)
 	}
+	full := p1.Text
+	if !utf8.ValidString(p1.Text) {
+		t.Fatalf("first page split mid-rune: %q", p1.Text)
+	}
 	for from := p1.To; ; {
-		p, _, _ := s.ReadContext(r.ID, from, 7)
-		if !strings.HasPrefix(p.Text, "") || len(p.Text) == 0 && !p.Complete {
+		p, _, err := s.ReadContext(r.ID, from, 7)
+		if err != nil {
+			t.Fatalf("ReadContext(%d): %v", from, err)
+		}
+		if !utf8.ValidString(p.Text) {
+			t.Fatalf("page split mid-rune at %d: %q", from, p.Text)
+		}
+		if len(p.Text) == 0 && !p.Complete {
 			t.Fatal("empty page")
 		}
+		full += p.Text
 		s.AckContext(r.ID, p.From, p.To)
 		if p.Complete {
 			break
 		}
 		from = p.To
+	}
+	if !strings.Contains(full, "#1 "+strings.Repeat("中", 10)) || !strings.Contains(full, "#2 second") {
+		t.Fatalf("reassembled context missing expected messages: %q", full)
 	}
 	mem, _ = s.Member(m.ID)
 	if mem.RecvSeq != 3 {

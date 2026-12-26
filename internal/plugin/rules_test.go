@@ -12,7 +12,10 @@ import (
 // TestNoUIHexOrScannerInPlugin 插件颜色解析须用不 panic 的 ParseColor，RPC 读行禁 bufio.Scanner（64 KiB 上限）。
 func TestNoUIHexOrScannerInPlugin(t *testing.T) {
 	fset := token.NewFileSet()
-	files, _ := filepath.Glob("*.go")
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob *.go: len=%d err=%v", len(files), err)
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue

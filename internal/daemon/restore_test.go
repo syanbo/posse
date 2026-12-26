@@ -588,12 +588,19 @@ func TestCurrentHandoffEmptyTitleDoesNotAdoptStaleOSC(t *testing.T) {
 	if info := d2.terminalInfo(got); info.Agent != "codex" || info.Title != "" || info.FallbackTitle != "" {
 		t.Fatalf("adopted codex desktop leaked stale OSC: %+v", info)
 	}
+	foundAdopted := false
 	for _, mw := range (mobileHost{d2}).State().Workspaces {
 		for _, mt := range mw.Terminals {
-			if mt.ID == s.ID && (mt.Agent != "codex" || mt.Title != "") {
-				t.Fatalf("adopted codex mobile leaked stale OSC: %+v", mt)
+			if mt.ID == s.ID {
+				foundAdopted = true
+				if mt.Agent != "codex" || mt.Title != "" {
+					t.Fatalf("adopted codex mobile leaked stale OSC: %+v", mt)
+				}
 			}
 		}
+	}
+	if !foundAdopted {
+		t.Fatalf("adopted terminal %q missing from mobile state", s.ID)
 	}
 	d2.saveResume(got, false)
 	if r, err := d2.store.TerminalResume(s.ID); err != nil || r.Agent != "codex" || r.Label != "" || r.FallbackTitle != "" {

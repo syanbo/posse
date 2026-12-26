@@ -39,6 +39,9 @@ func startDaemon(t *testing.T) *Client {
 	for i := 0; i < 100 && !c.Up(); i++ {
 		time.Sleep(20 * time.Millisecond)
 	}
+	if !c.Up() {
+		t.Fatalf("test daemon did not become ready at %s", c.Socket)
+	}
 	return c
 }
 

@@ -12,7 +12,10 @@ import (
 // TestPTYNoBlockingFdOrSetsize PTY 主端交给 Go 轮询器管理，严禁调 .Fd() 或 pty.Setsize 把它切回阻塞模式。
 func TestPTYNoBlockingFdOrSetsize(t *testing.T) {
 	fset := token.NewFileSet()
-	files, _ := filepath.Glob("*.go")
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob *.go: len=%d err=%v", len(files), err)
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue

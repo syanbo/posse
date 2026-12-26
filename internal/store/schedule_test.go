@@ -121,9 +121,9 @@ func TestScheduleCRUDAndIdempotency(t *testing.T) {
 		t.Fatalf("expected second CAS finish rejected: won=%v err=%v", won2, err)
 	}
 	// 无活跃运行与活跃任务时，仅未读标记不再阻拦 ScheduleWorkspaceBlocked
-	blocked, _ = st.ScheduleWorkspaceBlocked("w_owned")
-	if blocked {
-		t.Fatalf("expected finished workspace unblocked at store level even when unread")
+	blocked, err = st.ScheduleWorkspaceBlocked("w_owned")
+	if err != nil || blocked {
+		t.Fatalf("expected finished workspace unblocked at store level even when unread: blocked=%v err=%v", blocked, err)
 	}
 
 	// 同工作区存在活跃 task（例如用户通过 task.send 追问重新打开）时必须阻拦清理
