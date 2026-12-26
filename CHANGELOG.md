@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.2
+
+- 修复飞书审批卡误标只读命令段：常驻进程在解析 `BlockedSegments`、同类放行规则和本轮高危判定时，不再回退使用常驻进程自身工作目录（`~/.posse`），改按终端真实工作目录校验，避免管道中的 `jq`、`grep`、`head` 等只读命令被整段误判。
+- 补齐只读排查白名单：`glab api` 在保留防路径穿越、`%25` 双编码和 `graphql` 拦截的前提下，放行 GitLab 标准的百分号编码项目/文件路径（如 `%2F`）与查询参数；支持无写文件参数（不含 `-o`/`--output`）的只读 `base64` 编解码，同时让 CLI Hook 的 `run_command`/`Bash` 校验读取显式 `cwd`。
+- 修复飞书外部触发轮次的结果卡页脚缺失上下文百分比与真实模型名：将 `statusline.antigravity` 和 `usage.report` 加入外部轮次最小 RPC 白名单，并通过内核 `peerPID` 与会话 ID 校验限制其仅更新本终端状态、不修改宿主机全局额度。
+
+### English
+
+- Fixed false-positive blocked segments in Feishu approval cards: daemon-side `BlockedSegments`, session rule derivation, and round-allow danger checks now evaluate commands against the terminal's actual working directory instead of falling back to the daemon's own `~/.posse` cwd, preventing harmless pipeline commands (`jq`, `grep`, `head`) from being flagged.
+- Completed read-only inspection allowlists: `glab api` now permits standard percent-encoded GitLab project/file paths (such as `%2F`) and query parameters while continuing to block path traversal, `%25` double-encoding, control characters, and `graphql`; added read-only `base64` support (rejecting `-o`/`--output` file writes) and propagated explicit tool `cwd` into CLI hook command checks.
+- Fixed missing context usage percentage and reported model labels in Feishu result card footers during external-caller turns by allowing `statusline.antigravity` and `usage.report` in the external RPC allowlist, gated by kernel `peerPID` and active session ID checks without touching global host quota state.
+
 ## 0.2.1
 
 - 新增跨引擎会话历史按需回溯与角色记忆治理：新增默认关闭的「设置 › Agent › 会话历史回溯」开关与 `posse history read` 受限片段精读（支持 `--around` 邻域与 `--from/--to` 区间，单条上限 4 KiB、单次上限 16 KiB / 30 条并剥离思考过程）；`history search` / `list` 支持 `--since` 与 `--branch` 过滤，加入近期衰减与标题加权排序并补齐命中上下文线索，同时移除启动简报自动注入；角色 `MEMORY.md` 新增 L2 溯源锚点统计与 4000 字节尾部优先注入裁剪。
