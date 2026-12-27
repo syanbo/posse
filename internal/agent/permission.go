@@ -28,6 +28,17 @@ func SupportsHardReadOnly(name string) bool {
 	}
 }
 
+// SupportsExternalReadOnly 报告该 agent 在外部不可信触发（trust=external）下是否具备敏感路径读拦截能力：
+// Codex 默认只读沙箱无 shell 级 PreToolUse 钩子且可读 ~/.zshrc、~/.tccli 等凭据文件，外部只读场景暂不放行。
+func SupportsExternalReadOnly(name string) bool {
+	switch NormalizeName(name) {
+	case "claude", "antigravity":
+		return true
+	default:
+		return false
+	}
+}
+
 // skipArgs 是各家跳过审批的参数，和 Orca 的 YOLO_TUI_AGENT_ARGS 一致。
 var skipArgs = map[string][]string{
 	"antigravity": {"--dangerously-skip-permissions"},
@@ -249,7 +260,13 @@ func (l Launcher) permissionArgsFor(name, override string) []string {
 }
 
 func (l Launcher) permissionArgsForModel(name string, m Model) []string {
-	mode := m.Permission
+	mode := strings.TrimSpace(m.Permission)
+	if mode == "" {
+		mode = PermissionMode(l.Home)
+	} else if mode != PermissionAsk && mode != PermissionSkip && mode != PermissionReadOnly {
+		// 非空非法权限值按最保守只读降级，避免 fail-open 回退到全局 skip
+		mode = PermissionReadOnly
+	}
 	if mode == PermissionReadOnly {
 		// 显式只读绝不回退用户全局 skip 配置
 		switch name {
@@ -267,9 +284,6 @@ func (l Launcher) permissionArgsForModel(name string, m Model) []string {
 		default:
 			return nil
 		}
-	}
-	if mode != PermissionAsk && mode != PermissionSkip {
-		mode = PermissionMode(l.Home)
 	}
 	if mode == PermissionSkip {
 		return skipArgs[name]

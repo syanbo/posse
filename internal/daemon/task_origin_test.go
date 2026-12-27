@@ -722,4 +722,67 @@ func TestReadOnlyCoordinatorManagedDispatchAndNoNesting(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("readonly top-level coordinator taskClose failed: %v", err)
 	}
+
+	// 4. P0-8 回归：只读会话（即使非外部触发）禁止通过非 --dispatch 的 task.start 启动命令或 skip 角色
+	skipBot, err := d.store.SaveBot(store.Bot{
+		Name: "高权限角色", Permission: store.BotPermSkip, Agent: "antigravity", DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Workspace: w.ID, Command: []string{"true"}, Spec: "escape cmd",
+	}); err == nil {
+		t.Fatal("expected read-only session non-dispatch command task to be denied")
+	}
+	if _, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Workspace: w.ID, Role: skipBot.Name, Spec: "escape skip role",
+	}); err == nil {
+		t.Fatal("expected read-only session non-dispatch skip role task to be denied")
+	}
+
+	// 5. P0-2 回归：外部触发（TrustExternal）下禁止派发 Codex 只读角色
+	codexRO, err := d.store.SaveBot(store.Bot{
+		Name: "Codex只读排查员", Permission: store.BotPermReadOnly, Agent: "codex", DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeExes, _ := d.store.ActiveExecutions()
+	if len(activeExes) > 0 {
+		readAll(t, d, activeExes[0])
+		if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+			"task": m.TaskID, "caller": m.Worker, "execution": activeExes[0].ID, "body": "完成首轮",
+		})); err != nil {
+			t.Fatalf("finish round 1: %v", err)
+		}
+		if s := d.liveSession(m.Worker); s != nil {
+			s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+		}
+	}
+	extBind := store.LarkBinding{
+		ID: "lb_ext_ro", BotID: "lbot_1", ChatID: "oc_ext_ro", ChatType: "group",
+		DiscussionKey: disc.Key, MemberID: member.ID, WorkspaceID: w.ID, Agent: "antigravity", Active: true,
+	}
+	if err := d.store.SaveLarkBinding(extBind); err != nil {
+		t.Fatal(err)
+	}
+	extIDs, err := (larkHost{d: d}).PostFromLarkCaller(extBind, "外部排查请求", "[Feishu]", nil, nil, false, "ou_colleague", "", "张三")
+	if err != nil || len(extIDs) != 1 {
+		t.Fatalf("PostFromLarkCaller external: ids=%v err=%v", extIDs, err)
+	}
+	d.dispatchAll()
+	extExec := waitExec(t, d, extIDs[0], store.ExecRunning)
+	if extExec.Trust != store.TrustExternal {
+		t.Fatalf("expected TrustExternal, got %q", extExec.Trust)
+	}
+	if m2, merr := d.store.Member(member.ID); merr == nil && m2.Worker != "" {
+		if _, err := d.taskStartRun(context.Background(), taskStartParams{
+			Caller: m2.Worker, Dispatch: true, Role: codexRO.Name, Title: "外部Codex", Spec: "应拒绝",
+		}); err == nil {
+			t.Fatal("expected external read-only dispatch to codex role to be denied")
+		}
+	} else {
+		t.Fatalf("missing coordinator worker on external round: m=%+v err=%v", m2, merr)
+	}
 }

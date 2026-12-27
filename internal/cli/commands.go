@@ -1264,7 +1264,7 @@ func cmdHook(e *env, args []string) error {
 			if isSafeReadOnlyToolCall(socket, payload) || isSafeManagedDispatchToolCall(payload) {
 				hookReply = `{"decision":"allow"}`
 			} else {
-				hookReply = `{"decision":"deny","reason":"Blocked by Posse read-only role"}`
+				hookReply = antigravityDenyDecision(readOnlyDenyReason("antigravity", payload))
 			}
 			return nil
 		}
@@ -1300,7 +1300,7 @@ func cmdHook(e *env, args []string) error {
 			if isSafeClaudeReadOnlyRequest(socket, payload) || isSafeClaudeManagedDispatchRequest(payload) {
 				fmt.Fprintln(e.out, claudePreToolDecision("allow", ""))
 			} else {
-				fmt.Fprintln(e.out, claudePreToolDecision("deny", "Blocked by Posse read-only role"))
+				fmt.Fprintln(e.out, claudePreToolDecision("deny", readOnlyDenyReason("claude", payload)))
 			}
 			return nil
 		}
@@ -1480,6 +1480,43 @@ func antigravityDenyDecision(reason string) string {
 	}
 	b, _ := json.Marshal(map[string]string{"decision": "deny", "reason": reason})
 	return string(b)
+}
+
+// readOnlyDenyReason 为只读角色被拦截的 shell 命令补充离线只读沙箱改写指引，减少无效试错。
+func readOnlyDenyReason(agentName string, payload []byte) string {
+	const base = "Blocked by Posse read-only role"
+	if len(payload) == 0 {
+		return base
+	}
+	var cmdLine string
+	switch agentName {
+	case "antigravity":
+		var p struct {
+			ToolCall struct {
+				Name string         `json:"name"`
+				Args map[string]any `json:"args"`
+			} `json:"toolCall"`
+		}
+		if json.Unmarshal(payload, &p) == nil && p.ToolCall.Name == "run_command" {
+			cmdLine, _ = p.ToolCall.Args["CommandLine"].(string)
+		}
+	case "claude":
+		var p struct {
+			ToolName  string         `json:"tool_name"`
+			ToolInput map[string]any `json:"tool_input"`
+		}
+		if json.Unmarshal(payload, &p) == nil && p.ToolName == "Bash" {
+			cmdLine, _ = p.ToolInput["command"].(string)
+		}
+	}
+	cmdLine = strings.TrimSpace(cmdLine)
+	if cmdLine == "" {
+		return base
+	}
+	if len(cmdLine) <= 240 && !strings.ContainsAny(cmdLine, "\n\r") {
+		return base + "; for offline read-only analysis retry with: posse sandbox exec -- /bin/sh -c " + agent.Quote(cmdLine)
+	}
+	return base + "; for offline read-only analysis use: posse sandbox exec -- <command>"
 }
 
 // loadRolePolicyForHook 读取指定角色的安全策略：

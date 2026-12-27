@@ -174,11 +174,16 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 	if p.Spec == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "spec required")
 	}
+	preCallerTrust := ""
 	if preCaller, cerr := d.resolveRoleCaller(ctx, p.Caller); cerr != nil {
 		return nil, cerr
 	} else {
+		preCallerTrust = preCaller.Trust
 		if preCaller.Trust == store.TrustExternal && !p.Dispatch {
 			return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session can only start tasks via managed --dispatch")
+		}
+		if preCaller.IsReadOnly && !p.Dispatch {
+			return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session can only start tasks via managed --dispatch")
 		}
 		if preCaller.FromPeerPID && preCaller.TerminalID != "" {
 			p.Caller = preCaller.TerminalID
@@ -300,6 +305,9 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 		}
 		if taskPerm == store.BotPermReadOnly && !agent.SupportsHardReadOnly(p.Agent) {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", p.Agent)
+		}
+		if taskPerm == store.BotPermReadOnly && preCallerTrust == store.TrustExternal && !agent.SupportsExternalReadOnly(p.Agent) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support external read-only mode", p.Agent)
 		}
 		if roleAgent == "" || p.Agent == roleAgent {
 			if p.Model.Name == "" {
@@ -924,6 +932,9 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 	}
 	if !agent.SupportsHardReadOnly(agentName) {
 		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
+	}
+	if !isOwner && !agent.SupportsExternalReadOnly(agentName) {
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeBadRequest, "%s does not support external read-only mode", agentName)
 	}
 	if err := d.checkEnabled(agentName); err != nil {
 		return store.Task{}, oldOrigin, err

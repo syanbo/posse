@@ -238,7 +238,7 @@ func NonReadOnlySegmentsWithRoots(cmdLine string, roots ScratchRoots) ([]string,
 func NonReadOnlySegmentsWithBaseDir(cmdLine, baseDir string, roots ScratchRoots) ([]string, bool) {
 	normalized := NormalizeShellLine(cmdLine)
 	if HasUnsafeShellSyntax(normalized) {
-		if isSafeTrustedScriptHeredoc(cmdLine, roots) {
+		if isSafeTrustedScriptHeredoc(cmdLine, roots) || isSafePosseSandboxHeredoc(cmdLine) {
 			return nil, true
 		}
 		return nil, false
@@ -1272,6 +1272,10 @@ func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdI
 	switch cmd {
 	case "echo", "printf", "true", "false", "date", "uname", "pwd", "which":
 	case "posse":
+		// 规范形态的 posse sandbox exec 在 OS 内核只读沙箱内运行，直接放行且不误用外层 posse 路径参数启发式规则。
+		if isSafeReadOnlyPosseSandbox(args) {
+			return true
+		}
 		// posse 控制命令仅对真正接收文件路径的参数（--body-file/--report/--path 等）做敏感路径校验，
 		// 避免把子命令名、任务 ID、中文摘要文本误当相对文件路径拼在 baseDir 上拦截。
 		if anySensitivePossePathArg(args, cwdCandidates, cwdUnknown, roots) {
@@ -2449,9 +2453,24 @@ var sensitiveHomeSubdirs = []string{
 	".config/lark-cli",
 	".config/gh",
 	".config/glab-cli",
+	".config/gcloud",
+	".config/sentry",
+	".aliyun",
+	".tccli",
+	".azure",
+	".terraform.d",
 	".claude",
 	".gemini",
 	".codex",
+	"Library/Cookies",
+	"Library/Application Support/mygo",
+	"Library/Application Support/Google/Chrome",
+	"Library/Application Support/Chromium",
+	"Library/Application Support/Arc",
+	"Library/Application Support/Microsoft Edge",
+	"Library/Application Support/BraveSoftware",
+	"Library/Application Support/Firefox",
+	"Library/Safari",
 }
 
 var sensitiveHomeFiles = []string{
@@ -2459,9 +2478,35 @@ var sensitiveHomeFiles = []string{
 	".git-credentials",
 	".npmrc",
 	".pypirc",
+	".sentryclirc",
+	".cargo/credentials",
+	".cargo/credentials.toml",
+	".m2/settings.xml",
+	".gradle/gradle.properties",
 	".docker/config.json",
+	".zshrc",
+	".zshenv",
+	".zprofile",
+	".zlogin",
+	".bashrc",
+	".bash_profile",
+	".profile",
 	".zsh_history",
 	".bash_history",
+}
+
+// SensitiveHomeSubdirs 返回用户主目录下需要禁止只读角色读取的敏感子目录只读副本（SSOT）。
+func SensitiveHomeSubdirs() []string {
+	out := make([]string, len(sensitiveHomeSubdirs))
+	copy(out, sensitiveHomeSubdirs)
+	return out
+}
+
+// SensitiveHomeFiles 返回用户主目录下需要禁止只读角色读取的敏感文件只读副本（SSOT）。
+func SensitiveHomeFiles() []string {
+	out := make([]string, len(sensitiveHomeFiles))
+	copy(out, sensitiveHomeFiles)
+	return out
 }
 
 func isRecursiveSearchOrListCmd(cmd string) bool {
@@ -2809,11 +2854,38 @@ func matchesSensitivePath(cleanPath, home string) bool {
 			}
 		}
 	}
-	// 4. macOS 钥匙串目录
+	// 4. macOS 钥匙串目录与 Linux /proc/*/environ 进程环境变量文件
 	if strings.Contains(lower, "/library/keychains") {
 		return true
 	}
+	if matchesProcEnvironPath(lower) || matchesProcEnvironPath("/"+trimmedLower) {
+		return true
+	}
 	return false
+}
+
+// matchesProcEnvironPath 识别 /proc/self/environ、/proc/thread-self/environ 及 /proc/<pid>/environ。
+func matchesProcEnvironPath(lowerSlash string) bool {
+	if !strings.HasPrefix(lowerSlash, "/proc/") {
+		return false
+	}
+	rest := strings.TrimPrefix(lowerSlash, "/proc/")
+	seg, tail, ok := strings.Cut(rest, "/")
+	if !ok || tail != "environ" {
+		return false
+	}
+	if seg == "self" || seg == "thread-self" {
+		return true
+	}
+	if seg == "" {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 var allowedAgentSkillSubdirs = []string{
@@ -4829,6 +4901,104 @@ func parseManagedDispatchTokens(s string) ([]shellToken, bool) {
 		toks = append(toks, shellToken{val: b.String(), quoted: quoted})
 	}
 	return toks, true
+}
+
+// isSafeReadOnlyPosseSandbox 严格校验 posse sandbox exec 规范只读形态：
+// 仅放行可选前置 --json + sandbox exec + 收紧参数（--net=none / --timeout=<合法时长>）+ 非空内层命令；
+// 严禁 --host、--mode、--allow-write 或任何未知参数。
+func isSafeReadOnlyPosseSandbox(args []string) bool {
+	i := 0
+	for i < len(args) && args[i] == "--json" {
+		i++
+	}
+	if i+1 >= len(args) || args[i] != "sandbox" || args[i+1] != "exec" {
+		return false
+	}
+	i += 2
+	for i < len(args) {
+		a := args[i]
+		if a == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			break
+		}
+		switch {
+		case a == "-h" || a == "--help":
+			return true
+		case a == "--net":
+			if i+1 >= len(args) || !strings.EqualFold(strings.TrimSpace(args[i+1]), "none") {
+				return false
+			}
+			i += 2
+		case strings.HasPrefix(a, "--net="):
+			if !strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(a, "--net=")), "none") {
+				return false
+			}
+			i++
+		case a == "--timeout":
+			if i+1 >= len(args) || !isValidSandboxTimeout(args[i+1]) {
+				return false
+			}
+			i += 2
+		case strings.HasPrefix(a, "--timeout="):
+			if !isValidSandboxTimeout(strings.TrimPrefix(a, "--timeout=")) {
+				return false
+			}
+			i++
+		default:
+			return false
+		}
+	}
+	return i < len(args) && strings.TrimSpace(args[i]) != ""
+}
+
+func isValidSandboxTimeout(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	// 仅接受正时长字面量（由 sandbox CLI 再做上限 30m 强校验）
+	hasDigit := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			hasDigit = true
+			continue
+		}
+		if c == '.' || c == 'h' || c == 'm' || c == 's' || c == 'u' || c == 'n' {
+			continue
+		}
+		return false
+	}
+	return hasDigit
+}
+
+// isSafePosseSandboxHeredoc 允许单条 posse sandbox exec 命令携带末尾单个单引号 heredoc（如 <<'PY'），
+// 严格禁止头部包含多段管道/逻辑连接符/重定向/命令替换，并要求定界符仅出现在最后一行。
+func isSafePosseSandboxHeredoc(cmdLine string) bool {
+	cmdLine = strings.TrimSpace(cmdLine)
+	if cmdLine == "" || strings.ContainsAny(cmdLine, "\r\x00") {
+		return false
+	}
+	header, ok := splitSafeManagedDispatchHeader(cmdLine)
+	if !ok || HasUnsafeShellSyntax(header) {
+		return false
+	}
+	toks, redirs, parsed := parseShellSegment(header, true)
+	if !parsed || len(toks) == 0 || len(redirs) > 0 || anySentryToken(toks) {
+		return false
+	}
+	cmd, ok := resolveTrustedCommand(toks[0])
+	if !ok || cmd != "posse" {
+		return false
+	}
+	args := make([]string, len(toks)-1)
+	for i, t := range toks[1:] {
+		args[i] = t.val
+	}
+	return isSafeReadOnlyPosseSandbox(args)
 }
 
 // isSafeTrustedScriptHeredoc 允许单条直接调用显式信任脚本（TrustedScripts）的命令携带末尾单引号 heredoc（如 <<'PY'），

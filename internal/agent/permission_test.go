@@ -145,6 +145,19 @@ func TestPermissionReadOnlyIsolation(t *testing.T) {
 	if SupportsHardReadOnly("grok") {
 		t.Fatal("grok must not report hard read-only support")
 	}
+	if !SupportsExternalReadOnly("claude") || !SupportsExternalReadOnly("antigravity") {
+		t.Fatal("expected claude and antigravity to support external read-only")
+	}
+	if SupportsExternalReadOnly("codex") || SupportsExternalReadOnly("grok") {
+		t.Fatal("codex and grok must not report external read-only support")
+	}
+	// 非空非法权限值必须 fail-closed 到只读，绝不回退到全局 skip
+	if got := l.permissionArgsForModel("codex", Model{Permission: "unknown-mode"}); len(got) == 0 || got[0] != "-s" {
+		t.Fatalf("unknown permission must fail-closed to codex read-only args, got %v", got)
+	}
+	if got := l.permissionArgsForModel("claude", Model{Permission: "unknown-mode"}); len(got) == 0 || got[0] != "--disallowedTools" {
+		t.Fatalf("unknown permission must fail-closed to claude read-only args, got %v", got)
+	}
 
 	// Codex: -s read-only -a never + --add-dir notes
 	r, err := l.Launch("codex", Model{Permission: PermissionReadOnly, NotesDir: "/tmp/proj/.posse/discussions"}, "review")

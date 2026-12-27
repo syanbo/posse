@@ -111,6 +111,9 @@ Approving or denying permissions is human-only; calls from managed agent termina
   posse agent permission list [--terminal T] [--resolved]
   posse agent permission allow <permId> [--session]
   posse agent permission deny <permId>
+
+Offline read-only OS sandbox (no network, HOME denied by default, only private scratch writable):
+  posse sandbox exec [--net=none] [--timeout=10m] [--] <command> [args...]
 `,
 	"schedules": `# Posse Schedules Guide
 

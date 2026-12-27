@@ -287,6 +287,7 @@ func init() {
 		{"agent instructions read", "Read an agent instruction file from the scanned catalog", "<path|name> [--dir D]", cmdAgentInstructionsRead},
 		{"agent instructions create", "Create an agent instruction or rule file from a template", "--kind KIND [--dir D] [--rule NAME]", cmdAgentInstructionsCreate},
 		{"agent exec", "Run claude, codex, grok, agy or opencode with the hooks and permission mode Posse injects (used by the shims in $POSSE_HOME/bin)", "<command> -- [args...]", cmdAgentExec},
+		{"sandbox exec", "Run a command inside Posse's built-in offline read-only OS sandbox", "[--net=none] [--timeout=10m] [--] <command> [args...]", cmdSandboxExec},
 		{"plugin init", "Scaffold a new custom plugin or script", "<id> [--template theme|script|cli] [--dir DIR]", cmdPluginInit},
 		{"plugin link", "Link a local plugin directory for development", "<dir>", cmdPluginLink},
 		{"plugin install", "Install an official plugin, local directory, or archive", "<id | dir | archive> [--sha256 HASH]", cmdPluginInstall},
@@ -369,8 +370,8 @@ func Main(args []string) int {
 			return 2
 		}
 	}
-	// agent 常先试 --help 看用法；posse run <script> --help 交给脚本自身处理
-	if wantsHelp(cargs) && (cmd.name != "run" || len(cargs) == 0 || strings.HasPrefix(cargs[0], "-")) {
+	// agent 常先试 --help 看用法；posse run <script> --help 与 posse sandbox exec <cmd> --help 交给子命令自身处理
+	if wantsHelp(cargs) && ((cmd.name != "run" && cmd.name != "sandbox exec") || len(cargs) == 0 || strings.HasPrefix(cargs[0], "-")) {
 		fmt.Fprintf(e.out, "Usage: posse %s\n\n%s\n", cmd.usage(), cmd.summary)
 		return 0
 	}
@@ -468,6 +469,18 @@ func usage(w io.Writer) {
 }
 
 func (e *env) fail(err error) int {
+	var ec *exitCodeError
+	if errors.As(err, &ec) {
+		if !ec.silent && ec.err != nil {
+			if e.json {
+				b, _ := json.Marshal(map[string]any{"ok": false, "error": &rpc.Error{Code: "error", Message: ec.err.Error()}})
+				fmt.Fprintln(e.out, string(b))
+			} else {
+				fmt.Fprintln(e.errOut, "posse:", ec.err)
+			}
+		}
+		return ec.code
+	}
 	var re *rpc.Error
 	if e.json {
 		if !errors.As(err, &re) {

@@ -629,4 +629,26 @@ func TestPermissionParseUsesWorkspaceNotDaemonPosseCWD(t *testing.T) {
 	if !isSensitiveWriteTarget(escapeLink, wt, roots) {
 		t.Fatal("symlink inside ~/.posse/worktrees pointing to ~/.zshrc must remain blocked")
 	}
+
+	// 规范 posse sandbox exec 在 ask 模式下无阻断段；非法 posse sandbox 参数禁止生成 allow_session 规则且视为 roundDangerous
+	goodSbx, _ := json.Marshal(map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `posse sandbox exec -- python3 -c "print(1)"`}},
+	})
+	_, _, _, goodBlocked, _, _, _, _ := parsePermPayloadDetailed("antigravity", goodSbx, ws, roots)
+	if len(goodBlocked) != 0 {
+		t.Fatalf("valid posse sandbox exec should have 0 blocked segments, got %v", goodBlocked)
+	}
+	badSbx, _ := json.Marshal(map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `posse sandbox exec --mode workspace -- echo hi`}},
+	})
+	bTool, _, bCmd, bBlocked, bKeys, bLabel, bArgs, bDir := parsePermPayloadDetailed("antigravity", badSbx, ws, roots)
+	if len(bBlocked) == 0 {
+		t.Fatal("invalid posse sandbox exec --mode workspace must be blocked")
+	}
+	if len(bKeys) != 0 || bLabel != "" {
+		t.Fatalf("posse sandbox must never generate allow_session rule keys, got keys=%v label=%q", bKeys, bLabel)
+	}
+	if !isDangerousForRoundAllow(bTool, bCmd, bArgs, bDir, roots) {
+		t.Fatal("non-readonly posse sandbox call must be marked roundDangerous")
+	}
 }

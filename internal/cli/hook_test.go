@@ -824,6 +824,26 @@ func TestHookAllowedMCPServersPolicy(t *testing.T) {
 	}); !strings.Contains(got, `"decision":"allow"`) {
 		t.Fatalf("ask coordinator managed dispatch should allow without prompt, got %q", got)
 	}
+	// ask 外部审批模式下规范 posse sandbox exec 同样免弹窗直接放行
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `posse sandbox exec -- python3 -c "print(1)"`}},
+	}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("ask external approval should allow posse sandbox exec without prompt, got %q", got)
+	}
+
+	// 只读模式下 posse sandbox exec 放行；普通白名单外 shell 命令拒绝时附带沙箱改写指引
+	t.Setenv("POSSE_READONLY", "1")
+	t.Setenv("POSSE_LARK_APPROVAL", "")
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "posse sandbox exec -- python3 - <<'PY'\nprint(1)\nPY"}},
+	}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("readonly mode should allow posse sandbox exec heredoc, got %q", got)
+	}
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `python3 -c "print(1)"`}},
+	}); !strings.Contains(got, `"decision":"deny"`) || !strings.Contains(got, "posse sandbox exec -- /bin/sh -c") {
+		t.Fatalf("readonly deny should include sandbox rewrite hint, got %q", got)
+	}
 
 	// 只读模式下文件读工具同样必须拦截本机敏感目录（~/.ssh、~/.posse 等）
 	t.Setenv("POSSE_READONLY", "1")

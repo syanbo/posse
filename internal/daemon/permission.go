@@ -954,6 +954,11 @@ func isDangerousForRoundAllow(tool, fullCmd string, args map[string]any, workspa
 			if isDangerousFindCommand(fields) {
 				return true
 			}
+		case "posse":
+			// 规范形态的 posse sandbox exec 已由只读白名单提前过滤；落到此处的非规范 posse sandbox 调用视为高危，禁止 allow_round/ownerBypass 放行。
+			if strings.EqualFold(firstSubcommandSkippingFlags(fields[1:], false), "sandbox") {
+				return true
+			}
 		case "lark-cli":
 			var pos []string
 			for j := 1; j < len(fields) && len(pos) < 2; j++ {
@@ -1133,6 +1138,10 @@ func commandSegmentLabelArgs(fields []string) string {
 			parts = append(parts, a)
 		}
 		if len(parts) > 0 {
+			// 禁止为 posse sandbox 生成会话级同类规则键，防止将来扩展沙箱档位时被粗放行
+			if strings.EqualFold(parts[0], "sandbox") {
+				return ""
+			}
 			return cmd + " " + strings.Join(parts, " ")
 		}
 		return cmd
