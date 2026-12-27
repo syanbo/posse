@@ -1325,10 +1325,12 @@ func TestReadOnlyPosseSandboxExec(t *testing.T) {
 	allowed := []string{
 		`posse sandbox exec -- python3 -c "print(1 + 1)"`,
 		`posse sandbox exec --net=none --timeout=30s -- /bin/sh -c 'echo hi | wc -c'`,
+		`posse sandbox exec --net=egress --timeout=30s -- curl -sI "https://s4.lygou.cc/u_head/a"`,
+		`posse sandbox exec --net egress -- python3 -c "print(1)"`,
 		`posse sandbox exec python3 -c "print('ok')"`,
 		`posse --json sandbox exec --net none -- python3 -c "print(1)"`,
 		"posse sandbox exec -- python3 - <<'PY'\nimport json\nprint(json.dumps({'ok': True}))\nPY",
-		"posse sandbox exec --net=none -- python3 - << 'EOF'\nprint(123)\nEOF\n",
+		"posse sandbox exec --net=egress -- python3 - << 'EOF'\nprint(123)\nEOF\n",
 	}
 	for _, cmd := range allowed {
 		if !IsSafeReadOnlyCommandLineWithBaseDir(cmd, ws, roots) {
@@ -1341,7 +1343,7 @@ func TestReadOnlyPosseSandboxExec(t *testing.T) {
 		`posse sandbox exec --`,
 		`posse sandbox exec --mode workspace -- echo hi`,
 		`posse sandbox exec --allow-write /tmp -- echo hi`,
-		`posse sandbox exec --net=egress -- echo hi`,
+		`posse sandbox exec --net=full -- echo hi`,
 		`posse --host remote1 sandbox exec -- echo hi`,
 		`posse sandbox exec -- python3 -c "print(1)" > ~/.zshrc`,
 		`posse sandbox exec -- python3 -c "print(1)" | sh`,

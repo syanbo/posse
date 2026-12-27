@@ -83,14 +83,14 @@ func cmdSandboxExec(e *env, args []string) error {
 		}
 	}
 
-	if netMode != sandbox.NetNone {
-		return &exitCodeError{code: 2, err: fmt.Errorf("unsupported --net %q (only %q is allowed)", netMode, sandbox.NetNone)}
+	if netMode != sandbox.NetNone && netMode != sandbox.NetEgress {
+		return &exitCodeError{code: 2, err: fmt.Errorf("unsupported --net %q (allowed: %q, %q)", netMode, sandbox.NetNone, sandbox.NetEgress)}
 	}
 	if timeout <= 0 || timeout > sandbox.MaxTimeout {
 		return &exitCodeError{code: 2, err: fmt.Errorf("--timeout must be between 1ms and %s", sandbox.MaxTimeout)}
 	}
 	if len(argv) == 0 {
-		return &exitCodeError{code: 2, err: errors.New("usage: posse sandbox exec [--net=none] [--timeout=10m] [--] <command> [args...]")}
+		return &exitCodeError{code: 2, err: errors.New("usage: posse sandbox exec [--net=none|egress] [--timeout=10m] [--] <command> [args...]")}
 	}
 
 	home, err := os.UserHomeDir()
@@ -151,13 +151,33 @@ func cmdSandboxExec(e *env, args []string) error {
 		}
 	}
 
+	var egressProxy *sandbox.EgressProxy
+	egressPort := 0
+	if netMode == sandbox.NetEgress {
+		roots := currentReadOnlyScratchRoots(e.socket)
+		if len(roots.ReadOnlyHosts) == 0 {
+			return &exitCodeError{code: 2, err: errors.New("--net=egress requires non-empty readOnlyHosts on the current bot policy")}
+		}
+		var perr error
+		egressProxy, perr = sandbox.StartEgressProxy(sandbox.EgressConfig{
+			AllowedHosts:  roots.ReadOnlyHosts,
+			UpstreamProxy: sandbox.DetectHostUpstreamProxy(os.Environ()),
+		})
+		if perr != nil {
+			return &exitCodeError{code: 126, err: fmt.Errorf("%w: start egress proxy: %v", sandbox.ErrUnavailable, perr)}
+		}
+		defer egressProxy.Close()
+		egressPort = egressProxy.Port()
+	}
+
 	spec := sandbox.Spec{
 		ReadRoots:  readRoots,
 		WriteRoots: writeRoots,
 		DenyRead:   sandbox.DefaultSensitiveDenyPaths(realHome),
 		Home:       realHome,
 		Net:        netMode,
-		Env:        sandbox.FilteredEnv(os.Environ(), realHome, scratch),
+		EgressPort: egressPort,
+		Env:        sandbox.FilteredEnvWithEgress(os.Environ(), realHome, scratch, egressPort),
 		Dir:        workDir,
 		Timeout:    timeout,
 	}

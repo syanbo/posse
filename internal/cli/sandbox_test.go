@@ -27,7 +27,8 @@ func TestSandboxExecCLIValidationAndFailClosed(t *testing.T) {
 		{"sandbox", "exec", "--"},
 		{"sandbox", "exec", "--mode", "workspace", "--", "echo", "hi"},
 		{"sandbox", "exec", "--allow-write", "/tmp", "--", "echo", "hi"},
-		{"sandbox", "exec", "--net=egress", "--", "echo", "hi"},
+		{"sandbox", "exec", "--net=full", "--", "echo", "hi"},
+		{"sandbox", "exec", "--net=egress", "--", "echo", "hi"}, // 未配置角色 readOnlyHosts 时 fail-closed
 		{"sandbox", "exec", "--timeout=45m", "--", "echo", "hi"},
 		{"sandbox", "exec", "--timeout=0s", "--", "echo", "hi"},
 	}

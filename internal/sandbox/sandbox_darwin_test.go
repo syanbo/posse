@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -237,5 +238,153 @@ func TestSeatbeltExitCodeTimeoutAndUnavailableFailClosed(t *testing.T) {
 	code, err = Run(context.Background(), broken, spec, []string{"/bin/echo", "never"}, nil, &out, &errBuf)
 	if code != 126 || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("unavailable backend = (%d, %v), want (126, ErrUnavailable)", code, err)
+	}
+}
+
+func TestSeatbeltEgressProxyCurlAndPythonDarwin(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found")
+	}
+
+	// 启动目标 HTTP 测试服务器 + 模拟上游代理（验证沙箱内无法直连上游代理，只能走 Posse EgressProxy）
+	originLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer originLn.Close()
+	go func() {
+		for {
+			c, err := originLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 4096)
+				_, _ = conn.Read(buf)
+				_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nEGRESS_OK\n"))
+			}(c)
+		}
+	}()
+	originAddr := originLn.Addr().String()
+
+	// 模拟上游 HTTP 代理：仅把 CONNECT allowed.cdn:80 转发给 originLn
+	upLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upLn.Close()
+	upPort := upLn.Addr().(*net.TCPAddr).Port
+	go func() {
+		for {
+			c, err := upLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(cc net.Conn) {
+				defer cc.Close()
+				buf := make([]byte, 2048)
+				n, err := cc.Read(buf)
+				if err != nil {
+					return
+				}
+				line := strings.SplitN(string(buf[:n]), "\r\n", 2)[0]
+				if !strings.HasPrefix(line, "CONNECT allowed.cdn:80 ") {
+					_, _ = cc.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
+					return
+				}
+				up, err := net.Dial("tcp", originAddr)
+				if err != nil {
+					_, _ = cc.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+					return
+				}
+				defer up.Close()
+				_, _ = cc.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+				done := make(chan struct{})
+				go func() {
+					_, _ = io.Copy(up, cc)
+					close(done)
+				}()
+				_, _ = io.Copy(cc, up)
+				<-done
+			}(c)
+		}
+	}()
+
+	eg, err := StartEgressProxy(EgressConfig{
+		AllowedHosts:  []string{"allowed.cdn"},
+		UpstreamProxy: fmt.Sprintf("http://127.0.0.1:%d", upPort),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eg.Close()
+
+	root, err := os.MkdirTemp("/tmp", "posse-sbxeg-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	fakeHome := filepath.Join(root, "h")
+	scratch := filepath.Join(root, "sc")
+	_ = os.MkdirAll(fakeHome, 0o700)
+	_ = os.MkdirAll(scratch, 0o700)
+
+	spec := Spec{
+		Home:       fakeHome,
+		ReadRoots:  []string{scratch},
+		WriteRoots: []string{scratch},
+		DenyRead:   DefaultSensitiveDenyPaths(fakeHome),
+		Net:        NetEgress,
+		EgressPort: eg.Port(),
+		Env:        FilteredEnvWithEgress(os.Environ(), fakeHome, scratch, eg.Port()),
+		Dir:        scratch,
+		Timeout:    15 * time.Second,
+	}
+
+	script := fmt.Sprintf(`
+import os, socket, subprocess, urllib.request, urllib.error
+
+# 1. 禁止直连上游代理端口（模拟 Surge 6152 跳板被内核封死）
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    s.settimeout(1.0)
+    s.connect(("127.0.0.1", %d))
+    raise SystemExit("FAIL: directly connected upstream proxy!")
+except OSError:
+    pass
+finally:
+    s.close()
+
+# 2. python urllib 经 Posse EgressProxy 访问白名单域名成功
+with urllib.request.urlopen("http://allowed.cdn/test", timeout=5) as r:
+    assert r.status == 200
+    assert r.read().strip() == b"EGRESS_OK"
+
+# 3. python urllib 访问非白名单域名返回 403
+try:
+    urllib.request.urlopen("http://evil.example.com/steal", timeout=5)
+    raise SystemExit("FAIL: evil host succeeded")
+except urllib.error.HTTPError as e:
+    assert e.code == 403, f"want 403 got {e.code}"
+
+# 4. macOS /usr/bin/curl 经 Posse EgressProxy 访问白名单域名成功且访问非法域名返回 403
+p_ok = subprocess.run(["/usr/bin/curl", "-sS", "--max-time", "5", "http://allowed.cdn/test"], capture_output=True, text=True)
+assert p_ok.returncode == 0 and p_ok.stdout.strip() == "EGRESS_OK", f"curl ok failed: rc={p_ok.returncode} out={p_ok.stdout!r} err={p_ok.stderr!r}"
+
+p_bad = subprocess.run(["/usr/bin/curl", "-sS", "-o", "/dev/null", "-w", "%%{http_code}", "--max-time", "5", "http://evil.example.com/steal"], capture_output=True, text=True)
+assert p_bad.stdout.strip() == "403", f"curl bad want 403 got rc={p_bad.returncode} out={p_bad.stdout!r} err={p_bad.stderr!r}"
+
+# 5. security list-keychains 在 NetEgress 下依然被拒
+assert subprocess.run(["/usr/bin/security", "list-keychains"], capture_output=True).returncode != 0
+
+print("EGRESS_CURL_AND_PYTHON_OK")
+`, upPort)
+
+	var out, errBuf bytes.Buffer
+	code, err := Run(context.Background(), Default(), spec, []string{py, "-"}, strings.NewReader(script), &out, &errBuf)
+	if err != nil || code != 0 || !strings.Contains(out.String(), "EGRESS_CURL_AND_PYTHON_OK") {
+		t.Fatalf("egress sandbox test failed: code=%d err=%v stdout=%q stderr=%q", code, err, out.String(), errBuf.String())
 	}
 }

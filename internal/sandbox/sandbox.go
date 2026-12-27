@@ -21,7 +21,8 @@ import (
 type Net string
 
 const (
-	NetNone Net = "none"
+	NetNone   Net = "none"
+	NetEgress Net = "egress" // Phase 1b：仅允许连接 Posse 专属域名白名单出站代理回环端口
 
 	DefaultTimeout = 10 * time.Minute
 	MaxTimeout     = 30 * time.Minute
@@ -36,7 +37,8 @@ type Spec struct {
 	WriteRoots []string      // 允许写入的根目录（仅私有 scratch 与受控任务报告目录）
 	DenyRead   []string      // 读白名单内的二次覆盖拒绝路径（SSOT 敏感目录与文件）
 	Home       string        // 默认拒读的主目录根
-	Net        Net           // 网络模式（Phase 1 仅支持 NetNone）
+	Net        Net           // 网络模式：NetNone（完全断网）或 NetEgress（仅连 EgressPort 本地白名单代理）
+	EgressPort int           // 仅 NetEgress 生效：本次调用专属回环代理端口（1..65535）
 	Env        []string      // 清洗后的白名单环境变量
 	Dir        string        // 子进程工作目录
 	Timeout    time.Duration // 单次执行超时（默认 10m，上限 30m）
@@ -169,6 +171,26 @@ func FilteredEnv(base []string, home, scratchDir string) []string {
 		out = append(out, "TMPDIR="+scratchDir)
 	}
 	out = append(out, "PYTHONDONTWRITEBYTECODE=1")
+	return out
+}
+
+// FilteredEnvWithEgress 在白名单清洗基础上为 NetEgress 注入专属本地回环代理环境变量，
+// 并显式清空 NO_PROXY 防止沙箱内客户端绕过代理尝试直连。
+func FilteredEnvWithEgress(base []string, home, scratchDir string, egressPort int) []string {
+	out := FilteredEnv(base, home, scratchDir)
+	if egressPort > 0 && egressPort <= 65535 {
+		proxyURL := fmt.Sprintf("http://127.0.0.1:%d", egressPort)
+		out = append(out,
+			"HTTP_PROXY="+proxyURL,
+			"HTTPS_PROXY="+proxyURL,
+			"ALL_PROXY="+proxyURL,
+			"http_proxy="+proxyURL,
+			"https_proxy="+proxyURL,
+			"all_proxy="+proxyURL,
+			"NO_PROXY=",
+			"no_proxy=",
+		)
+	}
 	return out
 }
 

@@ -287,7 +287,7 @@ func init() {
 		{"agent instructions read", "Read an agent instruction file from the scanned catalog", "<path|name> [--dir D]", cmdAgentInstructionsRead},
 		{"agent instructions create", "Create an agent instruction or rule file from a template", "--kind KIND [--dir D] [--rule NAME]", cmdAgentInstructionsCreate},
 		{"agent exec", "Run claude, codex, grok, agy or opencode with the hooks and permission mode Posse injects (used by the shims in $POSSE_HOME/bin)", "<command> -- [args...]", cmdAgentExec},
-		{"sandbox exec", "Run a command inside Posse's built-in offline read-only OS sandbox", "[--net=none] [--timeout=10m] [--] <command> [args...]", cmdSandboxExec},
+		{"sandbox exec", "Run a command inside Posse's built-in read-only OS sandbox (offline or allowlisted egress)", "[--net=none|egress] [--timeout=10m] [--] <command> [args...]", cmdSandboxExec},
 		{"plugin init", "Scaffold a new custom plugin or script", "<id> [--template theme|script|cli] [--dir DIR]", cmdPluginInit},
 		{"plugin link", "Link a local plugin directory for development", "<dir>", cmdPluginLink},
 		{"plugin install", "Install an official plugin, local directory, or archive", "<id | dir | archive> [--sha256 HASH]", cmdPluginInstall},

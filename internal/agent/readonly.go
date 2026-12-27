@@ -4928,12 +4928,17 @@ func isSafeReadOnlyPosseSandbox(args []string) bool {
 		case a == "-h" || a == "--help":
 			return true
 		case a == "--net":
-			if i+1 >= len(args) || !strings.EqualFold(strings.TrimSpace(args[i+1]), "none") {
+			if i+1 >= len(args) {
+				return false
+			}
+			v := strings.ToLower(strings.TrimSpace(args[i+1]))
+			if v != "none" && v != "egress" {
 				return false
 			}
 			i += 2
 		case strings.HasPrefix(a, "--net="):
-			if !strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(a, "--net=")), "none") {
+			v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(a, "--net=")))
+			if v != "none" && v != "egress" {
 				return false
 			}
 			i++

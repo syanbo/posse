@@ -69,7 +69,8 @@ func TestProfileSeatbeltValidationErrors(t *testing.T) {
 	badSpecs := []Spec{
 		{Home: "relative/home", WriteRoots: []string{dir}, Net: NetNone},
 		{Home: dir, WriteRoots: nil, Net: NetNone},
-		{Home: dir, WriteRoots: []string{dir}, Net: Net("egress")},
+		{Home: dir, WriteRoots: []string{dir}, Net: NetEgress, EgressPort: 0},
+		{Home: dir, WriteRoots: []string{dir}, Net: Net("full")},
 		{Home: dir + "\x00bad", WriteRoots: []string{dir}, Net: NetNone},
 		{Home: string([]byte{0xff, 0xfe}), WriteRoots: []string{dir}, Net: NetNone},
 	}

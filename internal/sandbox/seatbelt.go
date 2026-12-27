@@ -14,8 +14,14 @@ func ProfileSeatbelt(s Spec) (string, []string, error) {
 	if net == "" {
 		net = NetNone
 	}
-	if net != NetNone {
-		return "", nil, fmt.Errorf("unsupported sandbox network mode %q (only %q is allowed)", net, NetNone)
+	switch net {
+	case NetNone:
+	case NetEgress:
+		if s.EgressPort < 1 || s.EgressPort > 65535 {
+			return "", nil, fmt.Errorf("egress network mode requires valid EgressPort (1..65535), got %d", s.EgressPort)
+		}
+	default:
+		return "", nil, fmt.Errorf("unsupported sandbox network mode %q", net)
 	}
 	home, err := ResolveRealPath(s.Home)
 	if err != nil {
@@ -99,14 +105,22 @@ func ProfileSeatbelt(s Spec) (string, []string, error) {
 	}
 	b.WriteString("  (regex #\"/\\.env(\\.[^/]*)?$\"))\n")
 
-	// 4. 网络与 IPC 隔离：全断 TCP/UDP/DNS/Unix socket，收紧 Mach/AppleEvents/LaunchServices
+	// 4. 网络与 IPC 隔离：全断 TCP/UDP/DNS/Unix socket；NetEgress 仅额外放行本次调用专属回环端口。
 	b.WriteString("(deny network*)\n")
+	if net == NetEgress {
+		fmt.Fprintf(&b, "(allow network-outbound (remote ip \"localhost:%d\"))\n", s.EgressPort)
+	}
 	b.WriteString("(deny mach-lookup)\n")
 	b.WriteString("(allow mach-lookup\n")
 	b.WriteString("  (global-name \"com.apple.trustd.agent\")\n")
 	b.WriteString("  (global-name \"com.apple.system.opendirectoryd.libinfo\")\n")
 	b.WriteString("  (global-name \"com.apple.system.notification_center\")\n")
-	b.WriteString("  (global-name \"com.apple.logd\"))\n")
+	b.WriteString("  (global-name \"com.apple.logd\")\n")
+	if net == NetEgress {
+		// macOS /usr/bin/curl 走 Security/SystemConfiguration 校验证书链与代理配置所需最小只读服务
+		b.WriteString("  (global-name \"com.apple.SystemConfiguration.configd\")\n")
+	}
+	b.WriteString(")\n")
 	b.WriteString("(deny appleevent-send)\n")
 	b.WriteString("(deny lsopen)\n")
 
