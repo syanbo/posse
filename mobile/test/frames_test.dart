@@ -82,6 +82,8 @@ void main() {
     expect(byLabel['↓'], [0x1b, 0x5b, 0x42]);
     expect(byLabel['←'], [0x1b, 0x5b, 0x44]);
     expect(byLabel['→'], [0x1b, 0x5b, 0x43]);
+    expect(byLabel[spaceKey], [0x20]);
+    expect(labels.indexOf(spaceKey), labels.indexOf('→') + 1);
   });
 
   test(

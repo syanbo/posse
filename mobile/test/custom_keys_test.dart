@@ -77,6 +77,7 @@ void main() {
       '↓',
       '←',
       '→',
+      spaceKey,
       '/clear',
       'image',
       'paste',
@@ -153,6 +154,7 @@ void main() {
       '↓',
       '←',
       '→',
+      spaceKey,
     ]);
   });
 
@@ -172,6 +174,7 @@ void main() {
         '↓',
         '←',
         '→',
+        spaceKey,
         sendNowLabel,
       ];
       final s = AppSettings.decode(

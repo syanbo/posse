@@ -237,6 +237,7 @@ String describeBuiltin(AppLocalizations l, String name) => switch (name) {
   '↓' => l.keysDown,
   '←' => l.keysLeft,
   '→' => l.keysRight,
+  spaceKey => l.keysSpace,
   _ => name,
 };
 

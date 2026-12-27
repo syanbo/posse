@@ -1701,6 +1701,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get keysShiftTab => 'Shift + Tab：切换模式';
 
   @override
+  String get keysSpace => '空格：多选勾选';
+
+  @override
   String get keysSpecialWhich => '哪个键';
 
   @override
@@ -2350,6 +2353,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get terminalKeyClear => '清空';
+
+  @override
+  String get terminalKeySpace => '空格';
 
   @override
   String get terminalNotInWorkspace => '这个文件不在当前工作区里，手机上打不开';

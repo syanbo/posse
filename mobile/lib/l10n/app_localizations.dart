@@ -3098,6 +3098,12 @@ abstract class AppLocalizations {
   /// **'Shift + Tab: switch mode'**
   String get keysShiftTab;
 
+  /// Key bar settings: built-in Space key for multi-select checkboxes and paging.
+  ///
+  /// In en, this message translates to:
+  /// **'Space: toggle selection'**
+  String get keysSpace;
+
   /// Key editor: label of the special key choices.
   ///
   /// In en, this message translates to:
@@ -4267,6 +4273,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Clear'**
   String get terminalKeyClear;
+
+  /// Terminal key bar: key cap of the Space key.
+  ///
+  /// In en, this message translates to:
+  /// **'Space'**
+  String get terminalKeySpace;
 
   /// Terminal: notice after tapping a path outside the workspace.
   ///

@@ -1774,6 +1774,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get keysShiftTab => 'Shift + Tab: switch mode';
 
   @override
+  String get keysSpace => 'Space: toggle selection';
+
+  @override
   String get keysSpecialWhich => 'Which Key';
 
   @override
@@ -2453,6 +2456,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get terminalKeyClear => 'Clear';
+
+  @override
+  String get terminalKeySpace => 'Space';
 
   @override
   String get terminalNotInWorkspace =>

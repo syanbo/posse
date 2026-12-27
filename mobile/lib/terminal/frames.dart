@@ -139,9 +139,12 @@ class TermKey {
   final String id;
   final List<int> bytes;
 
-  /// 键帽上的文字：清空键按界面语言写，其余就是代号。
-  String label(AppLocalizations l) =>
-      id == clearInputKey ? l.terminalKeyClear : id;
+  /// 键帽上的文字：清空、空格按界面语言写，其余就是代号。
+  String label(AppLocalizations l) => switch (id) {
+    clearInputKey => l.terminalKeyClear,
+    spaceKey => l.terminalKeySpace,
+    _ => id,
+  };
 }
 
 /// 程序开着光标键应用模式（DECCKM）时，方向键、Home、End 换成 ESC O 开头的编码：
@@ -161,6 +164,9 @@ const sendNowLabel = '⌃↩\uFE0E';
 
 /// 清空输入框的键的代号。按下后由终端页按有没有 agent 发 [clearLines] 或只清当前行。
 const clearInputKey = 'clear';
+
+/// 空格键的代号（多选菜单勾选、翻页等场景使用，发 ASCII 0x20）。
+const spaceKey = 'Space';
 
 /// 清空 agent 的多行输入框：Ctrl+E 到行尾、Ctrl+U 删到行首，再退格并到上一行，重复下去。
 /// Claude Code 和 Codex 的 Ctrl+U 都只删当前这一行；光标一般在最后一行，往上删 [lines] 行就清空了，
@@ -219,6 +225,8 @@ const termKeys = <TermKey>[
   TermKey('↓', [0x1b, 0x5b, 0x42]),
   TermKey('←', [0x1b, 0x5b, 0x44]),
   TermKey('→', [0x1b, 0x5b, 0x43]),
+  // 紧跟方向键之后，方便多选菜单里上下移动后直接按空格勾选
+  TermKey(spaceKey, [0x20]),
 ];
 
 /// Claude Code 每条回复前的圆点是 ⏺（U+23FA）。手机的等宽字体里没有它，iOS 退到 Apple Color Emoji，

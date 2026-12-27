@@ -2424,6 +2424,10 @@
   "@keysShiftTab": {
     "description": "Key bar settings: built-in Shift+Tab key."
   },
+  "keysSpace": "Space: toggle selection",
+  "@keysSpace": {
+    "description": "Key bar settings: built-in Space key for multi-select checkboxes and paging."
+  },
   "keysSpecialWhich": "Which Key",
   "@keysSpecialWhich": {
     "description": "Key editor: label of the special key choices."
@@ -3343,6 +3347,10 @@
   "terminalKeyClear": "Clear",
   "@terminalKeyClear": {
     "description": "Terminal key bar: key cap of the key that clears the input."
+  },
+  "terminalKeySpace": "Space",
+  "@terminalKeySpace": {
+    "description": "Terminal key bar: key cap of the Space key."
   },
   "terminalNotInWorkspace": "This file isn’t in the current workspace and can’t be opened on the phone",
   "@terminalNotInWorkspace": {
