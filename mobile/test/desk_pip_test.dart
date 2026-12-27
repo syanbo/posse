@@ -13,6 +13,7 @@ import 'package:posse_mobile/desk/pip_handoff.dart';
 import 'package:posse_mobile/desk/pip_overlay.dart';
 import 'package:posse_mobile/desk/plugin.dart';
 import 'package:posse_mobile/desk/toolbar.dart';
+import 'package:posse_mobile/desk/unlock.dart';
 import 'package:posse_mobile/desk/wire.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/e2ee.dart';
@@ -751,6 +752,382 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 15)),
   );
+
+  testWidgets(
+    'DeskPipOverlay supports lock-screen password entry, remember-on-unlock, one-tap saved unlock, forget, docked lock icon, and handoff',
+    (tester) async {
+      final rpc = _FakePipRpc();
+      final receiver = _FakePipReceiver();
+      final model = _FakePipModel(rpc);
+      final passwords = _MemoryPasswordStore();
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+
+      final ctrl = DeskPipController(model, passwords: passwords);
+      addTearDown(ctrl.dispose);
+      final navigatorKey = GlobalKey<NavigatorState>();
+
+      // 验证最小宽度 204×132 下锁屏胶囊无溢出
+      ctrl.updateRect(const Rect.fromLTWH(20, 80, 204, 132));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigatorKey,
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => Stack(
+            children: [
+              child!,
+              Positioned.fill(
+                child: DeskPipOverlay(
+                  controller: ctrl,
+                  topSafe: 12,
+                  bottomInset: 64,
+                  navigatorKey: navigatorKey,
+                  onExpandFullscreen: () {},
+                ),
+              ),
+            ],
+          ),
+          home: const Scaffold(body: Center(child: Text('Home'))),
+        ),
+      );
+
+      unawaited(
+        ctrl.open(
+          initialSize: const Size(390, 844),
+          receiverOverride: receiver,
+        ),
+      );
+      for (var i = 0; i < 10 && !rpc.frames.hasListener; i++) {
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 9000,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+        'password': true,
+      });
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      receiver.emitVideo();
+      await tester.pump();
+
+      // 1. 收到 locked 后显示锁屏胶囊（未保存密码时展示「输入密码」，无钥匙按钮）
+      rpc.frames.add({'type': 'state', 'state': 'locked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      expect(find.byKey(const Key('terminal-desk-pip-locked')), findsOneWidget);
+      expect(find.byKey(const Key('terminal-desk-pip-unlock')), findsOneWidget);
+      expect(
+        find.byKey(const Key('terminal-desk-pip-unlock-edit')),
+        findsNothing,
+      );
+      expect(find.text('输入密码'), findsOneWidget);
+
+      // 2. 点击「输入密码」：小窗暂避让隐藏并弹出输入底栏；输入密码、勾记住并提交
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-unlock')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('terminal-desk-pip')), findsNothing);
+      expect(find.byKey(const Key('desk-password')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('desk-password')), 'Pass!1');
+      await tester.tap(find.byKey(const Key('desk-password-remember')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('desk-unlock-send')));
+      await tester.pumpAndSettle();
+
+      // 恢复小窗、仅发出密码事件（不透传触控板点击）、进入冷却中
+      expect(find.byKey(const Key('terminal-desk-pip')), findsOneWidget);
+      expect(receiver.timeline.length, 1);
+      expect(receiver.timeline.single.kind, deskEventPassword);
+      expect(receiver.timeline.single.text, 'Pass!1');
+      expect(find.text('正在解锁…'), findsOneWidget);
+
+      // 3. 收到 password_typed 后再收到 unlocked：写入钥匙串并提示「已记住密码」
+      rpc.frames.add({'type': 'state', 'state': 'password_typed'});
+      rpc.frames.add({'type': 'state', 'state': 'unlocked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      expect(find.byKey(const Key('terminal-desk-pip-locked')), findsNothing);
+      expect(passwords.entries['pip-test-key'], 'Pass!1');
+      expect(find.text('已记住密码'), findsOneWidget);
+
+      // 4. 再次锁屏：识别到已保存密码，展示「解锁」与钥匙按钮；贴边收折显示锁图标
+      rpc.frames.add({'type': 'state', 'state': 'locked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      expect(find.byKey(const Key('terminal-desk-pip-locked')), findsOneWidget);
+      expect(
+        find.byKey(const Key('terminal-desk-pip-unlock-edit')),
+        findsOneWidget,
+      );
+      expect(find.text('解锁'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-dock')));
+      await tester.pump();
+      expect(
+        find.byKey(const Key('terminal-desk-pip-edge-lock')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-edge')));
+      await tester.pump();
+
+      // 5. 一键解锁：无需弹窗直接发送已存密码，且冷却期间连点不重发
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-unlock')));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      expect(receiver.timeline.length, 2);
+      expect(receiver.timeline.last.kind, deskEventPassword);
+      expect(receiver.timeline.last.text, 'Pass!1');
+      expect(find.text('正在解锁…'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-unlock')));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      expect(receiver.timeline.length, 2);
+
+      // 收到 unlocked 提前结束冷却
+      rpc.frames.add({'type': 'state', 'state': 'unlocked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(ctrl.unlocking, isFalse);
+
+      // 6. Handoff 交接保留锁屏状态并重查钥匙串
+      rpc.frames.add({'type': 'state', 'state': 'locked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      final handoff = ctrl.takeHandoff();
+      expect(handoff, isNotNull);
+      expect(handoff!.macLocked, isTrue);
+      expect(handoff.passwordEvent, isTrue);
+
+      ctrl.adoptHandoff(handoff);
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(ctrl.macLocked, isTrue);
+      expect(ctrl.passwordSaved, isTrue);
+      expect(find.text('解锁'), findsOneWidget);
+
+      // 7. 点击钥匙按钮忘掉密码：删除钥匙串记录并切回「输入密码」
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-unlock-edit')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-password-forget')));
+      await tester.pumpAndSettle();
+
+      expect(passwords.entries, isEmpty);
+      expect(ctrl.passwordSaved, isFalse);
+      expect(find.text('输入密码'), findsOneWidget);
+      expect(find.text('已忘掉记住的密码'), findsOneWidget);
+
+      await tester.runAsync(() => ctrl.close());
+      await tester.pumpAndSettle();
+    },
+    timeout: const Timeout(Duration(seconds: 15)),
+  );
+
+  testWidgets(
+    'DeskPipOverlay guards against old desktop without password event and skips saving if unlocked without password_typed',
+    (tester) async {
+      final rpc = _FakePipRpc();
+      final receiver = _FakePipReceiver();
+      final model = _FakePipModel(rpc);
+      final passwords = _MemoryPasswordStore();
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+
+      final ctrl = DeskPipController(model, passwords: passwords);
+      addTearDown(ctrl.dispose);
+      final navigatorKey = GlobalKey<NavigatorState>();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigatorKey,
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => Stack(
+            children: [
+              child!,
+              Positioned.fill(
+                child: DeskPipOverlay(
+                  controller: ctrl,
+                  topSafe: 12,
+                  bottomInset: 64,
+                  navigatorKey: navigatorKey,
+                  onExpandFullscreen: () {},
+                ),
+              ),
+            ],
+          ),
+          home: const Scaffold(body: Center(child: Text('Home'))),
+        ),
+      );
+
+      // 场景 A：旧版电脑（ready 无 password: true）提示升级且不弹输入框
+      unawaited(
+        ctrl.open(
+          initialSize: const Size(390, 844),
+          receiverOverride: receiver,
+        ),
+      );
+      for (var i = 0; i < 10 && !rpc.frames.hasListener; i++) {
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 9000,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+      });
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      rpc.frames.add({'type': 'state', 'state': 'locked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-unlock')));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(find.byKey(const Key('desk-password')), findsNothing);
+      expect(find.byKey(const Key('terminal-desk-pip-note')), findsOneWidget);
+      expect(receiver.timeline, isEmpty);
+
+      await tester.runAsync(() => ctrl.close());
+      await tester.pumpAndSettle();
+
+      // 场景 B：未收到 password_typed 就 unlocked（如本机 Touch ID 解锁）时不得保存密码
+      unawaited(
+        ctrl.open(
+          initialSize: const Size(390, 844),
+          receiverOverride: receiver,
+        ),
+      );
+      for (var i = 0; i < 10 && !rpc.frames.hasListener; i++) {
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 9000,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+        'password': true,
+      });
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      rpc.frames.add({'type': 'state', 'state': 'locked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-unlock')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('desk-password')), 'WrongPw');
+      await tester.tap(find.byKey(const Key('desk-password-remember')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('desk-unlock-send')));
+      await tester.pumpAndSettle();
+
+      // 跳过 password_typed 直接 unlocked
+      rpc.frames.add({'type': 'state', 'state': 'unlocked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      expect(passwords.entries, isEmpty);
+      expect(ctrl.passwordSaved, isFalse);
+
+      // 场景 C：密码弹层打开期间 Mac 已在本地解锁，提交时提示「Mac 已经解锁，密码没有发送」且不发包
+      final beforeCount = receiver.timeline.length;
+      rpc.frames.add({'type': 'state', 'state': 'locked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-unlock')));
+      await tester.pumpAndSettle();
+      rpc.frames.add({'type': 'state', 'state': 'unlocked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.enterText(find.byKey(const Key('desk-password')), 'LatePw');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('desk-unlock-send')));
+      await tester.pumpAndSettle();
+
+      expect(receiver.timeline.length, beforeCount);
+      expect(find.text('Mac 已经解锁，密码没有发送'), findsOneWidget);
+
+      // 场景 D：密码弹层打开期间小窗被关闭，迟到的「忘掉密码」提交被 sessionGen 忽略不误删钥匙串
+      passwords.entries['pip-test-key'] = 'KeepMe';
+      rpc.frames.add({'type': 'state', 'state': 'locked'});
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(ctrl.passwordSaved, isTrue);
+
+      await tester.tap(find.byKey(const Key('terminal-desk-pip-unlock-edit')));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => ctrl.close());
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('desk-password-forget')));
+      await tester.pumpAndSettle();
+
+      expect(passwords.entries['pip-test-key'], 'KeepMe');
+    },
+    timeout: const Timeout(Duration(seconds: 15)),
+  );
+}
+
+class _MemoryPasswordStore extends DeskPasswordStore {
+  final entries = <String, String>{};
+
+  @override
+  Future<bool> has(String key) async => entries.containsKey(key);
+
+  @override
+  Future<String?> read(String key) async => entries[key];
+
+  @override
+  Future<bool> save(String key, String password) async {
+    entries[key] = password;
+    return true;
+  }
+
+  @override
+  Future<int> count() async => entries.length;
+
+  @override
+  Future<void> forget(String key) async {
+    entries.remove(key);
+  }
+
+  @override
+  Future<void> forgetAll() async {
+    entries.clear();
+  }
 }
 
 class _FakePipReceiver extends DeskReceiver {

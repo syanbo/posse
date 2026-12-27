@@ -16,6 +16,7 @@ import 'events.dart';
 import 'gestures.dart';
 import 'pip_controller.dart';
 import 'pip_geometry.dart';
+import 'unlock.dart';
 import 'viewport.dart' show fitContain;
 
 /// App 全局 2D 画中画（PiP）桌面悬浮小窗：
@@ -61,9 +62,9 @@ class DeskPipOverlay extends StatefulWidget {
 class _DeskPipOverlayState extends State<DeskPipOverlay>
     with SingleTickerProviderStateMixin {
   static const _edgeDockTabHeight = 60.0;
-  static const _edgeDockTabShieldedHeight = 76.0;
+  static const _edgeDockBadgeExtraHeight = 16.0;
   static const _pipCursorRingSize = 12.0;
-  static const _shieldNoteDuration = Duration(milliseconds: 2400);
+  static const _pipNoteDuration = Duration(milliseconds: 2400);
 
   late final DeskGestures _gestures;
   final _watch = Stopwatch();
@@ -82,9 +83,10 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
   double? _dockDragOrigin;
   var _lastVisible = false;
   var _lastDocked = false;
-  var _confirmingShieldOff = false;
-  String? _shieldNote;
-  Timer? _shieldNoteTimer;
+  var _suspendingForModal = false;
+  String? _pipNote;
+  Timer? _pipNoteTimer;
+  StreamSubscription<DeskPipPasswordNotice>? _passwordNoticeSub;
 
   final _pointerClock = DeskPointerClock();
 
@@ -118,6 +120,9 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
     _lastDocked = widget.controller.docked;
     _lastCanControl = widget.controller.interactive && widget.controller.up;
     widget.controller.addListener(_onControllerChanged);
+    _passwordNoticeSub = widget.controller.passwordNotices.listen(
+      _onPasswordNotice,
+    );
   }
 
   @override
@@ -125,19 +130,24 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_onControllerChanged);
+      unawaited(_passwordNoticeSub?.cancel());
       _resetGestureState();
       _syncControllerCursor(force: true);
       _lastVisible = widget.controller.visible;
       _lastDocked = widget.controller.docked;
       _lastCanControl = widget.controller.interactive && widget.controller.up;
       widget.controller.addListener(_onControllerChanged);
+      _passwordNoticeSub = widget.controller.passwordNotices.listen(
+        _onPasswordNotice,
+      );
     }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
-    _shieldNoteTimer?.cancel();
+    unawaited(_passwordNoticeSub?.cancel());
+    _pipNoteTimer?.cancel();
     _cancelTrackpadGestures();
     _ticker.dispose();
     _cursorTick.dispose();
@@ -241,39 +251,87 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
     _syncTicker();
   }
 
-  void _clearShieldNote({bool rebuild = false}) {
-    _shieldNoteTimer?.cancel();
-    _shieldNoteTimer = null;
-    if (_shieldNote == null) return;
+  void _clearPipNote({bool rebuild = false}) {
+    _pipNoteTimer?.cancel();
+    _pipNoteTimer = null;
+    if (_pipNote == null) return;
     if (rebuild && mounted) {
-      setState(() => _shieldNote = null);
+      setState(() => _pipNote = null);
     } else {
-      _shieldNote = null;
+      _pipNote = null;
     }
   }
 
-  void _showShieldNote(String text) {
-    _shieldNoteTimer?.cancel();
-    setState(() => _shieldNote = text);
-    _shieldNoteTimer = Timer(_shieldNoteDuration, () {
-      _shieldNoteTimer = null;
-      if (mounted) setState(() => _shieldNote = null);
+  void _showPipNote(String text) {
+    _pipNoteTimer?.cancel();
+    setState(() => _pipNote = text);
+    _pipNoteTimer = Timer(_pipNoteDuration, () {
+      _pipNoteTimer = null;
+      if (mounted) setState(() => _pipNote = null);
     });
+  }
+
+  void _onPasswordNotice(DeskPipPasswordNotice notice) {
+    if (!mounted) return;
+    final l = context.l10n;
+    final text = switch (notice) {
+      DeskPipPasswordNotice.saved => l.deskPasswordSaved,
+      DeskPipPasswordNotice.saveFailed => l.deskPasswordSaveFailed,
+      DeskPipPasswordNotice.forgotten => l.deskPasswordForgotten,
+      DeskPipPasswordNotice.alreadyUnlocked => l.deskAlreadyUnlocked,
+      DeskPipPasswordNotice.oldDesktop => l.errorOldDesktop,
+    };
+    _showPipNote(text);
+  }
+
+  BuildContext? _resolveModalContext() =>
+      widget.navigatorKey?.currentContext ??
+      (Navigator.maybeOf(context) != null ? context : null);
+
+  Future<void> _onUnlockSavedTap() async {
+    _cancelTrackpadGestures();
+    await widget.controller.unlockWithSavedPassword();
+  }
+
+  Future<void> _onAskPasswordTap() async {
+    final ctrl = widget.controller;
+    if (_suspendingForModal || !ctrl.canSendPassword()) return;
+    _cancelTrackpadGestures();
+    final dialogContext = _resolveModalContext();
+    if (dialogContext == null) return;
+    final sessionGen = ctrl.sessionGen;
+    // 浮窗位于 Navigator 之上，弹出密码输入底栏期间暂避让显示，避免遮挡输入框与按钮。
+    setState(() => _suspendingForModal = true);
+    final MacPasswordAnswer? answer;
+    try {
+      answer = await askMacPassword(
+        dialogContext,
+        canRemember: ctrl.canRememberPassword,
+        saved: ctrl.passwordSaved,
+      );
+    } finally {
+      if (mounted) setState(() => _suspendingForModal = false);
+    }
+    if (!mounted || answer == null) return;
+    await ctrl.submitPasswordAnswer(answer, sessionGen: sessionGen);
   }
 
   Future<void> _onShieldTap() async {
     final ctrl = widget.controller;
-    if (ctrl.shieldBusy || !ctrl.up || !ctrl.shieldSupported) return;
+    if (_suspendingForModal ||
+        ctrl.shieldBusy ||
+        !ctrl.up ||
+        !ctrl.shieldSupported) {
+      return;
+    }
     final turningOff = ctrl.shielded;
     if (turningOff) {
       _cancelTrackpadGestures();
-      final dialogContext =
-          widget.navigatorKey?.currentContext ??
-          (Navigator.maybeOf(context) != null ? context : null);
+      final dialogContext = _resolveModalContext();
       if (dialogContext == null) return;
       final l = context.l10n;
       // 浮窗位于 Navigator 之上，弹出底部确认框期间暂避让显示，防止小窗停在底部时遮挡确认按钮。
-      setState(() => _confirmingShieldOff = true);
+      setState(() => _suspendingForModal = true);
       final bool confirmed;
       try {
         confirmed = await showPosseConfirm(
@@ -284,7 +342,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
           tone: ConfirmTone.warning,
         );
       } finally {
-        if (mounted) setState(() => _confirmingShieldOff = false);
+        if (mounted) setState(() => _suspendingForModal = false);
       }
       if (!mounted ||
           !confirmed ||
@@ -298,18 +356,18 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
       final actual = await ctrl.setShield(!turningOff);
       if (!mounted) return;
       final l = context.l10n;
-      _showShieldNote(
+      _showPipNote(
         actual ? l.deskShieldEnabledNote : l.deskShieldDisabledNote,
       );
     } on Object catch (error) {
       if (!mounted) return;
-      _showShieldNote(friendlyError(error, context.l10n));
+      _showPipNote(friendlyError(error, context.l10n));
     }
   }
 
   void _resetGestureState() {
     _cancelTrackpadGestures();
-    _clearShieldNote();
+    _clearPipNote();
     _liveRect = null;
     _gestureOrigin = null;
     _gestureAccum = Offset.zero;
@@ -418,7 +476,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
   void _startResize(Size bounds) {
     if (_liveRect != null && !_resizing) return;
     _cancelTrackpadGestures();
-    _clearShieldNote();
+    _clearPipNote();
     _gestureOrigin = _resolveRect(bounds);
     _gestureAccum = Offset.zero;
     setState(() {
@@ -485,7 +543,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
       listenable: widget.controller,
       builder: (context, _) {
         final ctrl = widget.controller;
-        if (!ctrl.visible || _confirmingShieldOff) {
+        if (!ctrl.visible || _suspendingForModal) {
           return const SizedBox.shrink();
         }
         final c = PosseColors.of(context);
@@ -496,9 +554,11 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
             if (ctrl.docked) {
               final left = ctrl.dockSide == DeskPipDockSide.left;
               final dockShielded = ctrl.up && ctrl.shielded;
-              final tabHeight = dockShielded
-                  ? _edgeDockTabShieldedHeight
-                  : _edgeDockTabHeight;
+              final dockLocked = ctrl.up && ctrl.macLocked;
+              final tabHeight =
+                  _edgeDockTabHeight +
+                  (dockShielded ? _edgeDockBadgeExtraHeight : 0) +
+                  (dockLocked ? _edgeDockBadgeExtraHeight : 0);
               final minDockY = widget.topSafe + widget.edgeMargin;
               final maxDockY = math.max(
                 minDockY,
@@ -545,6 +605,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
                       child: _EdgeDockTab(
                         left: left,
                         shielded: dockShielded,
+                        locked: dockLocked,
                         onTap: ctrl.undock,
                       ),
                     ),
@@ -822,45 +883,78 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
                                         ),
                                       ),
                                     ),
-                                  // 屏幕保护切换反馈提示
-                                  if (_shieldNote case final note?
-                                      when !_resizing)
+                                  // 中央锁屏一键解锁胶囊与操作反馈提示（同列排布避免互相遮挡）
+                                  if (!_resizing &&
+                                      ((ctrl.up && ctrl.macLocked) ||
+                                          _pipNote != null))
                                     Center(
-                                      child: IgnorePointer(
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 10,
-                                          ),
-                                          child: DecoratedBox(
-                                            key: const Key(
-                                              'terminal-desk-pip-note',
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: PosseColors.scrimHeavy,
-                                              borderRadius:
-                                                  BorderRadius.circular(
-                                                    Rd.button,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (_pipNote case final note?)
+                                              IgnorePointer(
+                                                child: DecoratedBox(
+                                                  key: const Key(
+                                                    'terminal-desk-pip-note',
                                                   ),
-                                            ),
-                                            child: Padding(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 8,
-                                                    vertical: 4,
+                                                  decoration: BoxDecoration(
+                                                    color:
+                                                        PosseColors.scrimHeavy,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          Rd.button,
+                                                        ),
                                                   ),
-                                              child: Text(
-                                                note,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                textAlign: TextAlign.center,
-                                                style: TextStyle(
-                                                  fontSize: Fs.tiny,
-                                                  fontWeight: Fw.medium,
-                                                  color: DeskColors.onPicture,
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 8,
+                                                          vertical: 4,
+                                                        ),
+                                                    child: Text(
+                                                      note,
+                                                      maxLines: 2,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      textAlign:
+                                                          TextAlign.center,
+                                                      style: TextStyle(
+                                                        fontSize: Fs.tiny,
+                                                        fontWeight: Fw.medium,
+                                                        color: DeskColors
+                                                            .onPicture,
+                                                      ),
+                                                    ),
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                          ),
+                                            if (_pipNote != null &&
+                                                ctrl.up &&
+                                                ctrl.macLocked)
+                                              const SizedBox(height: 6),
+                                            if (ctrl.up && ctrl.macLocked)
+                                              _PipLockPill(
+                                                maxWidth: math.max(
+                                                  0,
+                                                  viewSize.width - 16,
+                                                ),
+                                                showLabel:
+                                                    viewSize.width >= 260,
+                                                passwordSaved:
+                                                    ctrl.passwordSaved,
+                                                unlocking: ctrl.unlocking,
+                                                onUnlockSaved: () => unawaited(
+                                                  _onUnlockSavedTap(),
+                                                ),
+                                                onAskPassword: () => unawaited(
+                                                  _onAskPasswordTap(),
+                                                ),
+                                              ),
+                                          ],
                                         ),
                                       ),
                                     ),
@@ -1184,15 +1278,135 @@ class _PipShieldBadge extends StatelessWidget {
   }
 }
 
+class _PipLockPill extends StatelessWidget {
+  const _PipLockPill({
+    required this.maxWidth,
+    required this.showLabel,
+    required this.passwordSaved,
+    required this.unlocking,
+    required this.onUnlockSaved,
+    required this.onAskPassword,
+  });
+
+  final double maxWidth;
+  final bool showLabel;
+  final bool passwordSaved;
+  final bool unlocking;
+  final VoidCallback onUnlockSaved;
+  final VoidCallback onAskPassword;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final buttonStyle = FilledButton.styleFrom(
+      minimumSize: const Size(0, 28),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      shape: const StadiumBorder(),
+      textStyle: const TextStyle(fontSize: Fs.small, fontWeight: Fw.medium),
+    );
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      // 吞掉胶囊区域点击命中，避免透传到底层触控板或观看态拖动
+      onTap: () {},
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Semantics(
+            container: true,
+            label: showLabel ? null : l.deskMacLocked,
+            child: Material(
+              key: const Key('terminal-desk-pip-locked'),
+              color: c.glass,
+              shape: StadiumBorder(side: BorderSide(color: c.line)),
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ReiconView(Reicons.lock, size: Ic.small, color: c.muted),
+                    if (showLabel) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        l.deskMacLocked,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(fontSize: Fs.small, color: c.text),
+                      ),
+                    ],
+                    const SizedBox(width: 6),
+                    if (passwordSaved) ...[
+                      _maybeTooltip(
+                        context,
+                        l.deskChangePasswordTip,
+                        Semantics(
+                          button: true,
+                          enabled: !unlocking,
+                          label: l.deskChangePasswordTip,
+                          child: InkWell(
+                            key: const Key('terminal-desk-pip-unlock-edit'),
+                            borderRadius: BorderRadius.circular(Rd.pill),
+                            onTap: unlocking ? null : onAskPassword,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                              child: Center(
+                                child: Opacity(
+                                  opacity: unlocking ? 0.45 : 1,
+                                  child: ReiconView(
+                                    Reicons.key,
+                                    size: Ic.inline,
+                                    color: c.muted,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      FilledButton(
+                        key: const Key('terminal-desk-pip-unlock'),
+                        style: buttonStyle,
+                        onPressed: unlocking ? null : onUnlockSaved,
+                        child: Text(unlocking ? l.deskUnlocking : l.deskUnlock),
+                      ),
+                    ] else
+                      FilledButton(
+                        key: const Key('terminal-desk-pip-unlock'),
+                        style: buttonStyle,
+                        onPressed: unlocking ? null : onAskPassword,
+                        child: Text(
+                          unlocking ? l.deskUnlocking : l.deskEnterPassword,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _EdgeDockTab extends StatelessWidget {
   const _EdgeDockTab({
     required this.left,
     this.shielded = false,
+    this.locked = false,
     required this.onTap,
   });
 
   final bool left;
   final bool shielded;
+  final bool locked;
   final VoidCallback onTap;
 
   @override
@@ -1208,16 +1422,27 @@ class _EdgeDockTab extends StatelessWidget {
             topLeft: Radius.circular(Rd.card),
             bottomLeft: Radius.circular(Rd.card),
           );
+    final statusParts = <String>[
+      if (locked) l.deskMacLocked,
+      if (shielded) l.deskShieldBadge,
+    ];
+    final tooltipText = statusParts.isEmpty
+        ? l.deskPipTitleDesktop
+        : '${l.deskPipTitleDesktop} · ${statusParts.join(' · ')}';
+    final semanticValueParts = <String>[
+      if (locked) l.deskMacLocked,
+      if (shielded) l.deskShieldEnabledNote,
+    ];
     return _maybeTooltip(
       context,
-      shielded
-          ? '${l.deskPipTitleDesktop} · ${l.deskShieldBadge}'
-          : l.deskPipTitleDesktop,
+      tooltipText,
       Semantics(
         container: true,
         button: true,
         label: l.deskPipTitleDesktop,
-        value: shielded ? l.deskShieldEnabledNote : null,
+        value: semanticValueParts.isEmpty
+            ? null
+            : semanticValueParts.join(' · '),
         child: Material(
           key: const Key('terminal-desk-pip-edge'),
           color: c.accent,
@@ -1233,6 +1458,15 @@ class _EdgeDockTab extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   ReiconView(Reicons.window, size: Ic.inline, color: c.card),
+                  if (locked) ...[
+                    const SizedBox(height: 4),
+                    ReiconView(
+                      key: const Key('terminal-desk-pip-edge-lock'),
+                      Reicons.lock,
+                      size: Ic.glyph,
+                      color: c.card,
+                    ),
+                  ],
                   if (shielded) ...[
                     const SizedBox(height: 4),
                     ReiconView(

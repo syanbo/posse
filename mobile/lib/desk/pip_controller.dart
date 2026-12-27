@@ -16,8 +16,18 @@ import 'keys.dart';
 import 'pip_geometry.dart';
 import 'pip_handoff.dart';
 import 'plugin.dart';
+import 'unlock.dart';
 import 'virtual_display.dart';
 import 'wire.dart';
+
+/// 小窗锁屏解锁与密码存储状态反馈（由界面层按当前语言转成提示文案）。
+enum DeskPipPasswordNotice {
+  saved,
+  saveFailed,
+  forgotten,
+  alreadyUnlocked,
+  oldDesktop,
+}
 
 /// App 全局 2D 画中画桌面悬浮窗控制器（挂载在 [PosseAppModel] 上）。
 /// - 跨终端、聊天、文件与首页全程保活不断流，仅在用户主动关闭、断连或切电脑时释放；
@@ -26,7 +36,8 @@ import 'wire.dart';
 /// - 贴边收折自动降为 5fps 省电并记住停靠纵坐标，展开或交接全屏时恢复原帧率；
 /// - 2D 拖拽缩放松手防抖 280ms 原地重配 Mac 虚拟屏比例。
 class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
-  DeskPipController(this.model) {
+  DeskPipController(this.model, {DeskPasswordStore? passwords})
+    : _passwords = passwords ?? const DeskPasswordStore() {
     _link = DeskInputLink(
       onPacket: (packet) {
         _packets.add(packet);
@@ -86,6 +97,12 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   var _virtualActive = false;
   var _macLocked = false;
   var _noAccess = false;
+  var _passwordSaved = false;
+  final DeskPasswordStore _passwords;
+  final _unlockGate = DeskUnlockGate();
+  Timer? _unlockTick;
+  ({String key, String password, DateTime at, bool waitTyped})? _pendingSave;
+  final _passwordNotices = StreamController<DeskPipPasswordNotice>.broadcast();
   var _disposed = false;
   var _punchAsked = false;
   var _gen = 0;
@@ -127,6 +144,13 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   bool get shieldSupported => _shieldSupported;
   bool get shielded => _shielded;
   bool get shieldBusy => _shieldBusy;
+  bool get macLocked => _macLocked;
+  bool get passwordEvent => _passwordEvent;
+  bool get passwordSaved => _passwordSaved;
+  bool get canRememberPassword => _computerKey != null;
+  int get sessionGen => _gen;
+  bool get unlocking => _unlockGate.busy(DateTime.now());
+  Stream<DeskPipPasswordNotice> get passwordNotices => _passwordNotices.stream;
   bool get virtualActive =>
       _virtualActive ||
       _displays.watchingVirtual ||
@@ -437,6 +461,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _stats = const DeskStats();
     _macLocked = false;
     _noAccess = false;
+    _resetUnlockState();
     _shieldSupported = false;
     _shielded = false;
     _shieldBusy = false;
@@ -583,6 +608,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         handoff.displays.virtualDisplay != null;
     _macLocked = handoff.macLocked;
     _noAccess = handoff.noAccess;
+    _resetUnlockState();
 
     _visible = true;
     _connecting = false;
@@ -641,6 +667,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _statsSub = _receiver!.stats().listen(_onStats);
     if (_link.needsRetry) {
       _link.retransmit();
+    }
+    if (_macLocked) {
+      unawaited(_checkSaved(gen));
     }
     _notify();
 
@@ -720,6 +749,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _sourceCursor = 0;
     _macLocked = false;
     _noAccess = false;
+    _resetUnlockState();
     _shieldSupported = false;
     _shielded = false;
     _shieldBusy = false;
@@ -779,6 +809,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _sourceCursor = 0;
     _macLocked = false;
     _noAccess = false;
+    _resetUnlockState();
     _shieldSupported = false;
     _shielded = false;
     _shieldBusy = false;
@@ -831,6 +862,130 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       deskWatchBarrier.clear(done.future);
       if (!done.isCompleted) done.complete();
     }
+  }
+
+  void _resetUnlockState() {
+    _passwordSaved = false;
+    _unlockGate.clear();
+    _unlockTick?.cancel();
+    _unlockTick = null;
+    _pendingSave = null;
+  }
+
+  void _emitPasswordNotice(DeskPipPasswordNotice notice) {
+    if (!_disposed && !_passwordNotices.isClosed) {
+      _passwordNotices.add(notice);
+    }
+  }
+
+  Future<void> _checkSaved(int gen) async {
+    final key = _computerKey;
+    final saved = key != null && await _passwords.has(key);
+    if (_disposed || gen != _gen) return;
+    if (saved != _passwordSaved) {
+      _passwordSaved = saved;
+      _notify();
+    }
+  }
+
+  /// 旧电脑不认密码事件时不发，避免解锁瞬间把明文打进最前面的 App。
+  bool canSendPassword() {
+    if (!_up || _disposed) return false;
+    if (_unlockGate.busy(DateTime.now())) return false;
+    if (_passwordEvent) return true;
+    _emitPasswordNotice(DeskPipPasswordNotice.oldDesktop);
+    return false;
+  }
+
+  /// 向锁屏中的远程 Mac 发送登录密码（带防连点冷却）。
+  bool sendPassword(String password) {
+    if (!_up || _disposed || !_passwordEvent) return false;
+    if (!_macLocked) {
+      _emitPasswordNotice(DeskPipPasswordNotice.alreadyUnlocked);
+      return false;
+    }
+    if (_unlockGate.busy(DateTime.now())) return false;
+    if (!_link.password(password)) return false;
+    _unlockGate.sent(DateTime.now());
+    _unlockTick?.cancel();
+    _unlockTick = Timer(DeskUnlockGate.wait, () {
+      _unlockTick = null;
+      _notify();
+    });
+    _notify();
+    return true;
+  }
+
+  /// 用本机钥匙串里记住的登录密码一键解锁电脑。
+  Future<bool> unlockWithSavedPassword() async {
+    if (!canSendPassword()) return false;
+    final key = _computerKey;
+    if (key == null) return false;
+    final gen = _gen;
+    final password = await _passwords.read(key);
+    if (_disposed || gen != _gen || !_up) return false;
+    if (password == null) {
+      await _checkSaved(gen);
+      return false;
+    }
+    return sendPassword(password);
+  }
+
+  /// 处理密码输入底栏返回的结果（忘掉已存密码，或发送密码并按选择记住/清除）。
+  /// [sessionGen] 用于丢弃弹窗期间已关窗、重连或切电脑后迟到的旧结果。
+  Future<void> submitPasswordAnswer(
+    MacPasswordAnswer answer, {
+    int? sessionGen,
+  }) async {
+    if (_disposed || (sessionGen != null && sessionGen != _gen)) return;
+    final key = _computerKey;
+    final gen = _gen;
+    final password = answer.password;
+    if (password == null) {
+      if (key == null) return;
+      await _passwords.forget(key);
+      if (_disposed || gen != _gen) return;
+      _passwordSaved = false;
+      _notify();
+      _emitPasswordNotice(DeskPipPasswordNotice.forgotten);
+      return;
+    }
+    final sent = sendPassword(password);
+    if (key == null) return;
+    if (answer.remember) {
+      if (!sent) return;
+      _pendingSave = (
+        key: key,
+        password: password,
+        at: DateTime.now(),
+        waitTyped: true,
+      );
+    } else if (_passwordSaved) {
+      await _passwords.forget(key);
+      if (_disposed || gen != _gen) return;
+      _passwordSaved = false;
+      _notify();
+    }
+  }
+
+  Future<void> _savePending(int gen) async {
+    final pending = _pendingSave;
+    _pendingSave = null;
+    if (pending == null ||
+        !deskSaveOnUnlock(
+          sentAt: pending.at,
+          now: DateTime.now(),
+          waitTyped: pending.waitTyped,
+        )) {
+      return;
+    }
+    final ok = await _passwords.save(pending.key, pending.password);
+    if (_disposed || gen != _gen) return;
+    _passwordSaved = ok;
+    _notify();
+    _emitPasswordNotice(
+      ok ? DeskPipPasswordNotice.saved : DeskPipPasswordNotice.saveFailed,
+    );
   }
 
   /// 开启或关闭远程电脑的实体屏隐私保护，返回电脑端确认后的实际保护状态。
@@ -996,9 +1151,24 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
           case 'locked':
             _macLocked = true;
             _notify();
+            unawaited(_checkSaved(gen));
           case 'unlocked':
+            _unlockGate.clear();
+            _unlockTick?.cancel();
+            _unlockTick = null;
             _macLocked = false;
             _notify();
+            unawaited(_savePending(gen));
+          case 'password_typed':
+            final pending = _pendingSave;
+            if (pending != null) {
+              _pendingSave = (
+                key: pending.key,
+                password: pending.password,
+                at: pending.at,
+                waitTyped: false,
+              );
+            }
           case 'no_accessibility':
             _noAccess = true;
             _notify();
@@ -1268,6 +1438,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     model.removeListener(_onModelChanged);
     unawaited(close());
+    _unlockTick?.cancel();
+    _unlockTick = null;
+    unawaited(_passwordNotices.close());
     _moveFlusher.dispose();
     _virtualDebouncer.dispose();
     super.dispose();
