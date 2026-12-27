@@ -1261,7 +1261,7 @@ func cmdHook(e *env, args []string) error {
 	// 4. 普通终端：直接 allow。
 	if args[0] == "antigravity" && args[1] == "PreToolUse" {
 		if os.Getenv("POSSE_READONLY") == "1" {
-			if isSafeReadOnlyToolCall(socket, payload) {
+			if isSafeReadOnlyToolCall(socket, payload) || isSafeManagedDispatchToolCall(payload) {
 				hookReply = `{"decision":"allow"}`
 			} else {
 				hookReply = `{"decision":"deny","reason":"Blocked by Posse read-only role"}`
@@ -1297,7 +1297,7 @@ func cmdHook(e *env, args []string) error {
 	// 2. 非只读但绑定了全局角色：校验文件写工具的 WritePaths 白名单，越界时硬拒绝；放行时绝不输出 allow，以免绕过 ask 审批。
 	if args[0] == "claude" && args[1] == "PreToolUse" {
 		if os.Getenv("POSSE_READONLY") == "1" {
-			if isSafeClaudeReadOnlyRequest(socket, payload) {
+			if isSafeClaudeReadOnlyRequest(socket, payload) || isSafeClaudeManagedDispatchRequest(payload) {
 				fmt.Fprintln(e.out, claudePreToolDecision("allow", ""))
 			} else {
 				fmt.Fprintln(e.out, claudePreToolDecision("deny", "Blocked by Posse read-only role"))
@@ -1317,7 +1317,7 @@ func cmdHook(e *env, args []string) error {
 	// Claude 的 PermissionRequest 可以在 stdout 带回决定。其余事件仍是 2 秒，并且不输出。
 	if args[0] == "claude" && args[1] == "PermissionRequest" {
 		if os.Getenv("POSSE_READONLY") == "1" {
-			if isSafeClaudeReadOnlyRequest(socket, payload) {
+			if isSafeClaudeReadOnlyRequest(socket, payload) || isSafeClaudeManagedDispatchRequest(payload) {
 				fmt.Fprintln(e.out, permissionDecision("allow"))
 			} else {
 				fmt.Fprintln(e.out, permissionDecision("deny"))
@@ -1584,10 +1584,23 @@ func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
 	return currentLarkScratchRoots()
 }
 
-// isSafeManagedDispatchToolCall 仅在 ask 外部审批模式下放行受控托管派单命令形态，
-// 绝不放行只读角色（POSSE_READONLY=1），实际权限与并发上限由 daemon 侧强校验。
+// managedDispatchAllowedInHook 报告当前 hook 上下文是否允许快速放行受控托管派单命令形态：
+// 只读角色（POSSE_READONLY=1）仅在顶层讨论主会话（携带 POSSE_DISCUSSION 且非定时任务）下放行，
+// 托管子任务 worker、定时任务与独立只读终端均不放行；daemon 侧仍通过内核 peerPID 与讨论成员表做终极校验。
+func managedDispatchAllowedInHook() bool {
+	if strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_ID")) != "" {
+		return false
+	}
+	if os.Getenv("POSSE_READONLY") == "1" {
+		return strings.TrimSpace(os.Getenv("POSSE_DISCUSSION")) != ""
+	}
+	return true
+}
+
+// isSafeManagedDispatchToolCall 在 ask 外部审批模式或顶层只读讨论主会话下放行受控托管派单命令形态，
+// 实际权限与并发上限由 daemon 侧强校验。
 func isSafeManagedDispatchToolCall(payload []byte) bool {
-	if len(payload) == 0 || os.Getenv("POSSE_READONLY") == "1" {
+	if len(payload) == 0 || !managedDispatchAllowedInHook() {
 		return false
 	}
 	var p struct {
@@ -1603,10 +1616,10 @@ func isSafeManagedDispatchToolCall(payload []byte) bool {
 	return agent.IsSafeManagedDispatchCommandLine(cmdLine)
 }
 
-// isSafeClaudeManagedDispatchRequest 仅在 Claude ask 外部审批模式下放行受控托管派单命令形态，
-// 绝不放行只读角色（POSSE_READONLY=1），实际权限与并发上限由 daemon 侧强校验。
+// isSafeClaudeManagedDispatchRequest 在 Claude ask 外部审批模式或顶层只读讨论主会话下放行受控托管派单命令形态，
+// 实际权限与并发上限由 daemon 侧强校验。
 func isSafeClaudeManagedDispatchRequest(payload []byte) bool {
-	if len(payload) == 0 || os.Getenv("POSSE_READONLY") == "1" {
+	if len(payload) == 0 || !managedDispatchAllowedInHook() {
 		return false
 	}
 	var p struct {

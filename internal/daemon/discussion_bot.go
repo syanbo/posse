@@ -316,6 +316,9 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	if m.BotID != "" {
 		extraEnv = append(extraEnv, "POSSE_BOT_ID="+m.BotID, "POSSE_ROLE_ID="+m.BotID)
 	}
+	if disc.Key != "" {
+		extraEnv = append(extraEnv, "POSSE_DISCUSSION="+disc.Key)
+	}
 	// 优先取本机工作区所属项目路径（避免 Mirror 群聊误用房主机器路径），仅放行 .posse/discussions 子目录。
 	var projPath string
 	if p, err := d.store.FindProject(w.ProjectID); err == nil && p.Path != "" {

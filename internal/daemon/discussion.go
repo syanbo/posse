@@ -412,7 +412,7 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 		return
 	}
 	permOverride, externalApproval, notesDir, roleEnv := d.memberLaunchOptions(disc, m, w)
-	envVars := append([]string{"POSSE_TASK_ID=" + t.ID, "POSSE_DISCUSSION=" + disc.Key}, roleEnv...)
+	envVars := append([]string{"POSSE_TASK_ID=" + t.ID}, roleEnv...)
 	launchModel := agent.Model{Name: m.Model, Effort: m.Effort, Permission: permOverride, ExternalApproval: externalApproval, NotesDir: notesDir}
 	var s *session
 	if native && canResumeNativeSession(m, w) {

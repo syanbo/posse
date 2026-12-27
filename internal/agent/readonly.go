@@ -238,6 +238,9 @@ func NonReadOnlySegmentsWithRoots(cmdLine string, roots ScratchRoots) ([]string,
 func NonReadOnlySegmentsWithBaseDir(cmdLine, baseDir string, roots ScratchRoots) ([]string, bool) {
 	normalized := NormalizeShellLine(cmdLine)
 	if HasUnsafeShellSyntax(normalized) {
+		if isSafeTrustedScriptHeredoc(cmdLine, roots) {
+			return nil, true
+		}
 		return nil, false
 	}
 	segs, ok := splitShellSegmentsWithOps(normalized)
@@ -1389,6 +1392,7 @@ func isSafeReadOnlyPosse(args []string) bool {
 		"terminal list",
 		"workspace list", "workspace show", "workspace current", "workspace diff",
 		"project list",
+		"agent guide",
 		"lark list", "lark profiles", "lark status",
 		"daemon status":
 		return true
@@ -4789,6 +4793,27 @@ func parseManagedDispatchTokens(s string) ([]shellToken, bool) {
 		toks = append(toks, shellToken{val: b.String(), quoted: quoted})
 	}
 	return toks, true
+}
+
+// isSafeTrustedScriptHeredoc 允许单条直接调用显式信任脚本（TrustedScripts）的命令携带末尾单引号 heredoc（如 <<'PY'），
+// 严格禁止头部包含多段管道/逻辑连接符/重定向/命令替换/未允许变量展开，并要求定界符仅出现在最后一行。
+func isSafeTrustedScriptHeredoc(cmdLine string, roots ScratchRoots) bool {
+	if len(roots.TrustedScripts) == 0 {
+		return false
+	}
+	cmdLine = strings.TrimSpace(cmdLine)
+	if cmdLine == "" || strings.ContainsAny(cmdLine, "\r\x00") {
+		return false
+	}
+	header, ok := splitSafeManagedDispatchHeader(cmdLine)
+	if !ok || HasUnsafeShellSyntax(header) {
+		return false
+	}
+	toks, redirs, parsed := parseShellSegment(header, true)
+	if !parsed || len(toks) == 0 || len(redirs) > 0 || anySentryToken(toks) {
+		return false
+	}
+	return isTrustedScriptCall(toks, roots)
 }
 
 // isTrustedScriptCall 检查命令行是否直接调用白名单脚本。

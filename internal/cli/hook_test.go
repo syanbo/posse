@@ -786,12 +786,35 @@ func TestHookAllowedMCPServersPolicy(t *testing.T) {
 		t.Fatalf("unlisted claude MCP must deny, got %q", got)
 	}
 
-	// 只读子 worker（POSSE_READONLY=1）禁止嵌套托管派单
+	// 只读子 worker（POSSE_READONLY=1，无 POSSE_DISCUSSION）禁止嵌套托管派单
+	t.Setenv("POSSE_DISCUSSION", "")
+	t.Setenv("POSSE_SCHEDULE_ID", "")
 	if got := runHook("antigravity", map[string]any{
 		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `posse task start --dispatch --role "猎荒者·排查员" --spec "nested"`}},
 	}); !strings.Contains(got, `"decision":"deny"`) {
 		t.Fatalf("readonly worker must not nest managed dispatch, got %q", got)
 	}
+
+	// 顶层只读讨论主会话（POSSE_READONLY=1 + POSSE_DISCUSSION 非空）允许受控托管派单，定时任务即便伪造讨论 ID 仍被拒绝
+	t.Setenv("POSSE_DISCUSSION", "d_triage")
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `posse task start --dispatch --role "猎荒者·排查员" --reply-to om_1 --spec "check"`}},
+	}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("readonly top-level discussion coordinator should allow managed dispatch, got %q", got)
+	}
+	if got := runHook("claude", map[string]any{
+		"tool_name": "Bash", "tool_input": map[string]any{"command": `posse task start --dispatch --role "猎荒者·排查员" --reply-to om_1 --spec "check"`},
+	}); !strings.Contains(got, `"permissionDecision":"allow"`) {
+		t.Fatalf("claude readonly top-level discussion coordinator should allow managed dispatch, got %q", got)
+	}
+	t.Setenv("POSSE_SCHEDULE_ID", "sc_1")
+	if got := runHook("antigravity", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `posse task start --dispatch --role "猎荒者·排查员" --spec "sched"`}},
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("scheduled worker must not run managed dispatch, got %q", got)
+	}
+	t.Setenv("POSSE_SCHEDULE_ID", "")
+	t.Setenv("POSSE_DISCUSSION", "")
 
 	// ask 外部审批模式下托管派单形态直接放行（无需弹窗审批）
 	t.Setenv("POSSE_READONLY", "")

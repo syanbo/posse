@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -623,5 +624,102 @@ func TestOriginTaskSingleStopAndRetry(t *testing.T) {
 	}
 	if _, err := lh.RetryOriginTask(binding, retriedRef.ID, true, "ou_owner"); !errors.Is(err, store.ErrArchived) {
 		t.Fatalf("RetryOriginTask on archived discussion err = %v, want store.ErrArchived", err)
+	}
+}
+
+func TestReadOnlyCoordinatorManagedDispatchAndNoNesting(t *testing.T) {
+	d, w := newTestDaemon(t)
+	d.disc.settle = 0
+	roCoord, err := d.store.SaveBot(store.Bot{
+		Name: "只读总调度", Permission: store.BotPermReadOnly, Agent: "antigravity", DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roWorker, err := d.store.SaveBot(store.Bot{
+		Name: "只读排查员", Permission: store.BotPermReadOnly, Agent: "antigravity", DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": roCoord.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	var launchedEnv []string
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		launchedEnv = slices.Clone(env)
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: roCoord.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+		return s, nil
+	}
+	fakeBin := t.TempDir()
+	fakeAgy := filepath.Join(fakeBin, "agy")
+	if err := os.WriteFile(fakeAgy, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "[Feishu chat_id=oc_triage message_id=om_ro_1]\n新报障测试",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+
+	m, err := d.store.Member(member.ID)
+	if err != nil || m.Worker == "" {
+		t.Fatalf("missing readonly coordinator worker: m=%+v err=%v", m, err)
+	}
+	if !slices.Contains(launchedEnv, "POSSE_DISCUSSION="+disc.Key) || !slices.Contains(launchedEnv, "POSSE_READONLY=1") {
+		t.Fatalf("launched readonly coordinator missing POSSE_DISCUSSION or POSSE_READONLY: %v", launchedEnv)
+	}
+	// 确认恢复启动参数同样保留 POSSE_DISCUSSION 与 POSSE_READONLY=1
+	if term, terr := d.store.TerminalResume(m.Worker); terr == nil {
+		_, renv := d.restoreLaunchOptions(term, w)
+		if !slices.Contains(renv, "POSSE_DISCUSSION="+disc.Key) || !slices.Contains(renv, "POSSE_READONLY=1") {
+			t.Fatalf("restoreLaunchOptions missing POSSE_DISCUSSION or POSSE_READONLY: %v", renv)
+		}
+	}
+
+	// 1. 顶层只读讨论主会话允许 --dispatch 派发只读子 worker
+	res, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roWorker.Name, Title: "只读单", Spec: "排查",
+	})
+	if err != nil {
+		t.Fatalf("readonly top-level coordinator dispatch failed: %v", err)
+	}
+	subID := res.(taskInfo).ID
+	subWorker := res.(taskInfo).Worker
+
+	// 2. 派出的只读子 worker 严禁嵌套派单
+	if _, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: subWorker, Dispatch: true, Role: roWorker.Name, Title: "嵌套", Spec: "应拒绝",
+	}); err == nil {
+		t.Fatal("expected dispatched child worker to be blocked from nesting managed dispatch")
+	}
+
+	// 3. 派出的只读子 worker 严禁关闭/操控自己或兄弟任务；顶层只读主调度允许管控自己派出的子任务
+	if _, err := d.taskClose(context.Background(), mustJSON(map[string]any{
+		"task": subID, "caller": subWorker,
+	})); err == nil {
+		t.Fatal("expected dispatched child worker to be blocked from closing dispatched task")
+	}
+	if _, err := d.taskSend(context.Background(), mustJSON(map[string]any{
+		"task": subID, "caller": m.Worker, "body": "补充线索",
+	})); err != nil {
+		t.Fatalf("readonly top-level coordinator taskSend failed: %v", err)
+	}
+	if _, err := d.taskClose(context.Background(), mustJSON(map[string]any{
+		"task": subID, "caller": m.Worker,
+	})); err != nil {
+		t.Fatalf("readonly top-level coordinator taskClose failed: %v", err)
 	}
 }

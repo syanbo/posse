@@ -1209,3 +1209,60 @@ func TestReadOnlyPossePathFlagPrecision(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlyAgentGuideAndTrustedScriptHeredoc(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "ro-exec.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	untrusted := filepath.Join(dir, "other.sh")
+	if err := os.WriteFile(untrusted, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roots := ScratchRoots{
+		TmpDir:         "/tmp",
+		TrustedScripts: []string{script},
+	}
+
+	// posse agent guide 属于纯本地帮助查看，应免审放行
+	for _, cmd := range []string{
+		`posse agent guide`,
+		`posse agent guide lark`,
+		`posse --json agent guide tasks`,
+	} {
+		if !IsSafeReadOnlyCommandLineWithRoots(cmd, roots) {
+			t.Errorf("expected posse agent guide allowed: %s", cmd)
+		}
+	}
+
+	// 显式信任脚本支持单引号 heredoc（供沙箱执行多行 python3 分析脚本）
+	goodHeredocs := []string{
+		script + " python3 - <<'PY'\nimport json\nprint(1 + 1)\nPY",
+		script + " -- python3 - << 'EOF'\nfor i in range(3):\n    print(i)\nEOF\n",
+		"sh " + script + " python3 - <<'PY'\nprint('ok')\nPY",
+	}
+	for _, cmd := range goodHeredocs {
+		if !IsSafeReadOnlyCommandLineWithRoots(cmd, roots) {
+			t.Errorf("expected trusted script single-quoted heredoc allowed:\n%s", cmd)
+		}
+	}
+
+	// 严禁未加单引号 heredoc、提前闭合注入、尾部管道/命令拼接、非信任脚本 heredoc 与凭据变量
+	badHeredocs := []string{
+		script + " python3 - <<PY\n$(id)\nPY",
+		script + " python3 - <<\"PY\"\n$(id)\nPY",
+		script + " python3 - <<'PY'\nprint(1)\nPY\nrm -rf /\nPY",
+		script + " python3 - <<'PY' | sh\nprint(1)\nPY",
+		script + " python3 - <<'PY'; id\nprint(1)\nPY",
+		"echo hi && " + script + " python3 - <<'PY'\nprint(1)\nPY",
+		untrusted + " python3 - <<'PY'\nprint(1)\nPY",
+		"python3 - <<'PY'\nprint(1)\nPY",
+		script + " --token \"$SENTRY_AUTH_TOKEN\" python3 - <<'PY'\nprint(1)\nPY",
+	}
+	for _, cmd := range badHeredocs {
+		if IsSafeReadOnlyCommandLineWithRoots(cmd, roots) {
+			t.Errorf("expected unsafe heredoc blocked:\n%s", cmd)
+		}
+	}
+}

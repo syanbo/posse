@@ -204,8 +204,11 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 		if callerInfo.TerminalID == "" {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch requires a live discussion worker caller")
 		}
-		if callerInfo.IsReadOnly {
-			return nil, rpc.Errorf(rpc.CodeConflict, "read-only role cannot nest managed dispatch")
+		if callerInfo.IsSchedule {
+			return nil, rpc.Errorf(rpc.CodeConflict, "scheduled worker cannot nest managed dispatch")
+		}
+		if d.isDispatchedTaskWorker(callerInfo.TerminalID) {
+			return nil, rpc.Errorf(rpc.CodeConflict, "dispatched task worker cannot nest managed dispatch")
 		}
 		m, merr := d.store.MemberByWorker(callerInfo.TerminalID)
 		if merr != nil || m.Discussion == "" {
@@ -679,9 +682,26 @@ func isValidLarkMessageID(id string) bool {
 	return true
 }
 
+// isDispatchedTaskWorker 报告该终端是否为托管派发出的子任务 worker，用于禁止任何子任务嵌套派单。
+func (d *Daemon) isDispatchedTaskWorker(termID string) bool {
+	if termID == "" || d.store == nil {
+		return false
+	}
+	tasks, err := d.store.Tasks(store.TaskFilter{Worker: termID})
+	if err != nil {
+		return false
+	}
+	for _, t := range tasks {
+		if _, err := d.store.TaskOrigin(t.ID); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // authorizeTaskCoordinator 校验派发方控制权限：
 // 先经 resolveRoleCaller 按内核 peerPID 解析真实调用方，防止只读子进程 env -u POSSE_TERMINAL_ID 绕过；
-// 托管 origin 任务仅允许同讨论内对应的非只读主控成员（或宿主机外部/桌面用户）控制。
+// 托管 origin 任务仅允许同讨论内对应的主控成员（或宿主机外部/桌面用户）控制，子任务 worker 无法越权操作。
 func (d *Daemon) authorizeTaskCoordinator(ctx context.Context, t store.Task, caller string) error {
 	info, cerr := d.resolveRoleCaller(ctx, caller)
 	if cerr != nil {
@@ -694,8 +714,8 @@ func (d *Daemon) authorizeTaskCoordinator(ctx context.Context, t store.Task, cal
 		if info.TerminalID == "" {
 			return nil
 		}
-		if info.IsReadOnly {
-			return rpc.Errorf(rpc.CodeConflict, "read-only role %s cannot control dispatched task %s", info.TerminalID, t.ID)
+		if d.isDispatchedTaskWorker(info.TerminalID) {
+			return rpc.Errorf(rpc.CodeConflict, "dispatched task worker %s cannot control dispatched task %s", info.TerminalID, t.ID)
 		}
 		if m, merr := d.store.MemberByWorker(info.TerminalID); merr == nil && m.Discussion == origin.DiscussionKey && m.ID == origin.MemberID {
 			return nil
