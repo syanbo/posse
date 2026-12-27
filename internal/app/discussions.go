@@ -4534,6 +4534,86 @@ func (a *app) sendDiscMessage(key string, params map[string]any) {
 	}()
 }
 
+// insertDiscSnippet 将提示词片段填入当前机器人对话输入框并聚焦，清空旧失败 clientId 防去重吞消息。
+func (a *app) insertDiscSnippet(key, text string) {
+	a = a.windowOwner()
+	b := &a.disc
+	if b.sel != key {
+		return
+	}
+	if strings.TrimSpace(b.text) == "" {
+		b.text = text
+	} else {
+		b.text = strings.TrimRight(b.text, "\n") + "\n" + text
+	}
+	b.clientID = ""
+	b.focusInput = key
+	b.saveDraft()
+	a.markDiscDirty()
+}
+
+// sendDiscSnippetDirect 向机器人对话直发纯文本片段：不走 beginSend/finishSend，绝不清空用户未发草稿或删除草稿附件。
+func (a *app) sendDiscSnippetDirect(d *discDetail, text string) {
+	a = a.windowOwner()
+	b := &a.disc
+	if d == nil || !d.writable() || b.sel != d.key || b.sending {
+		return
+	}
+	clean := strings.TrimSpace(text)
+	if clean == "" {
+		return
+	}
+	members := activeMembers(d)
+	question := a.sanitizeDiscComposerDraft(d, members, a.availableGlobalRoles())
+	if question != nil {
+		b.sending = true
+		// typed=false 确保回答问题时不动用户输入框里未发出的草稿
+		a.sendDiscAnswer(question.Question, clean, false)
+		a.markDiscDirty()
+		return
+	}
+	// /new 为机器人直聊重置指令，避免片段直发误重置会话，降级为填入输入框供用户确认
+	if clean == "/new" && d.hostRole() && (d.info.BotID != "" || d.info.Lark) {
+		a.insertDiscSnippet(d.key, clean)
+		return
+	}
+	firstTarget := ""
+	if len(b.targets) > 0 {
+		firstTarget = b.targets[0]
+	}
+	clientID := fmt.Sprintf("sn_%x", time.Now().UnixNano())
+	params := map[string]any{
+		"discussion": d.key,
+		"body":       clean,
+		"target":     firstTarget,
+		"mention":    b.mention,
+		"clientId":   clientID,
+	}
+	if d.info.Lark && d.info.LarkChatType == "group" && b.syncToLark {
+		params["syncToLark"] = true
+	}
+	if len(b.targets) > 1 {
+		params["targets"] = slices.Clone(b.targets)
+	}
+	key := d.key
+	q := a.discussionRequest()
+	b.sending = true
+	a.markDiscDirty()
+	go func() {
+		var r struct{ Message discMessage }
+		err := q.call("discussion.post", params, &r, 30*time.Second)
+		a.update(func() {
+			b.sending = false
+			if err == nil && q.current() && a.activeDiscKey() == key {
+				b.stickBottom()
+				a.markDiscRead(key, r.Message.Seq)
+			}
+			a.markDiscDirty()
+		})
+		q.refresh()
+	}()
+}
+
 // sendDiscAnswer 在界面线程捕获来源草稿；点选项回答不动输入框里的正文。
 func (a *app) sendDiscAnswer(question, text string, typed bool) {
 	a = a.windowOwner()

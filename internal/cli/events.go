@@ -26,7 +26,7 @@ type streamEvent struct {
 
 func cmdEvents(e *env, args []string) error {
 	fs := flag.NewFlagSet("daemon events", flag.ContinueOnError)
-	topicsRaw := fs.String("topic", "", "comma-separated topics (terminal,discussion,task,permission,schedule,lark,plugin,system)")
+	topicsRaw := fs.String("topic", "", "comma-separated topics (terminal,discussion,task,permission,schedule,lark,plugin,snippets,system)")
 	resource := fs.String("resource", "", "optional resource ID filter")
 	since := fs.Uint64("since", 0, "replay events after this sequence number")
 	limit := fs.Int("limit", 0, "stop after receiving N events (0 = stream until interrupted)")

@@ -71,6 +71,7 @@ void main() {
         Finder barIcon(ReiconData icon) =>
             find.descendant(of: bar, matching: find.byReicon(icon));
         final keyboard = barIcon(Reicons.keyboard);
+        final snippets = barIcon(Reicons.snippets);
         final image = barIcon(Reicons.attach);
         final paste = barIcon(Reicons.paste);
 
@@ -79,7 +80,7 @@ void main() {
         final keyboardAt = tester.getCenter(keyboard);
         await drag(
           tester.getCenter(find.text('Esc')),
-          tester.getCenter(image) - const Offset(15, 0),
+          tester.getCenter(snippets) - const Offset(15, 0),
         );
         expect(model.settings.barKeys.first.builtin, 'Esc');
         expect(
@@ -112,9 +113,9 @@ void main() {
           lessThan(tester.getCenter(find.text('发送文件（照片、视频、文件）')).dy),
         );
         final handles = find.byReicon(Reicons.dragHandle);
-        // 设置里把粘贴（索引 3：Esc, commands, image, paste）放到最前，返回的工具条实例未被替换。
+        // 设置里把粘贴（索引 4：Esc, commands, snippets, image, paste）放到最前，返回的工具条实例未被替换。
         await drag(
-          tester.getCenter(handles.at(3)),
+          tester.getCenter(handles.at(4)),
           tester.getCenter(handles.at(0)) - const Offset(0, 30),
           hold: false,
         );
@@ -210,9 +211,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('编辑快捷键'), findsNothing);
 
-    // 把 Esc 拖到最上面（前面依次是 image、paste、voice、commands）
+    // 把 Esc 拖到最上面（前面依次是 commands、snippets、image、paste、voice）
     final handles = find.byReicon(Reicons.dragHandle);
-    final esc = tester.getCenter(handles.at(4));
+    final esc = tester.getCenter(handles.at(5));
     final top = tester.getCenter(handles.at(0));
     final drag = await tester.startGesture(esc);
     await tester.pump(const Duration(milliseconds: 100));

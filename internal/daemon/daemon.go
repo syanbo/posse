@@ -720,6 +720,8 @@ type Daemon struct {
 	writes     writecoord.Coordinator
 
 	avatarMu      sync.Mutex                                                          // 头像落盘、改引用和回收不交错（profile.go）
+	snippetsMu    sync.Mutex                                                          // 叶锁：保护 snippets.json 读写与 snippetsRev 推进
+	snippetsRev   atomic.Int64                                                        // 常用提示词片段单调版本号，供桌面与手机同步对齐
 	roleFileMu    sync.Mutex                                                          // 叶锁：仅保护 roles/<id>/{SOUL,MEMORY}.md 与旧 role-memory/<id>.md 文件读写
 	rolePolicyMu  sync.Mutex                                                          // 叶锁：串行化 role-policies.json 快照读与原子替换，防旧快照覆盖
 	roleGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI
@@ -947,6 +949,7 @@ func Run(ctx context.Context, cfg Config) error {
 	d := &Daemon{cfg: cfg, store: st, started: time.Now(), terms: map[string]*session{}, tchanged: make(chan struct{}),
 		launcher: agent.Launcher{Exe: hookExe, Home: cfg.Home}, runtime: spawn.RuntimeDirFor(exe, cfg.Home, Edition),
 		awake: newAwake(cfg.Home), userZdotdir: userZdotdir(cfg.Home), host: host.Local{}}
+	d.initSnippetsRev()
 	d.perms.SetRootsResolver(d.larkReadOnlyRoots)
 	d.perms.SetWorkspaceResolver(func(terminalID string) string {
 		if s := d.liveSession(terminalID); s != nil {
@@ -1360,6 +1363,10 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("terminal.create", d.terminalCreate)
 	srv.Handle("terminal.list", d.terminalList)
 	srv.Handle("terminal.cheatsheet", d.terminalCheatsheet)
+	srv.Handle("snippets.list", d.snippetsList)
+	srv.Handle("snippets.save", d.snippetsSave)
+	srv.Handle("snippets.delete", d.snippetsDelete)
+	srv.Handle("snippets.reorder", d.snippetsReorder)
 	srv.Handle("terminal.show", d.terminalShow)
 	srv.Handle("terminal.read", d.terminalRead)
 	srv.Handle("terminal.send", d.terminalSend)
@@ -1594,6 +1601,8 @@ type statusResult struct {
 	GitTraceSeq int64 `json:"gitTraceSeq,omitempty"`
 	// HistoryGen 是会话索引做完的次数。历史页开着时看到它变了再刷新；旧窗口不认识这个字段。
 	HistoryGen uint64 `json:"historyGen,omitempty"`
+	// SnippetsRev 是常用片段库的版本号，桌面端看到变化后静默拉取同步。
+	SnippetsRev int64 `json:"snippetsRev,omitempty"`
 	// MobileOnline 是现在连着的手机的名字，界面在侧栏「手机」上标出来
 	MobileOnline []string `json:"mobileOnline,omitempty"`
 	// DeskViewer 是正在看桌面的手机，界面在手机页写出来并给「停止」（desk.stop）
@@ -1650,6 +1659,7 @@ func (d *Daemon) status(ctx context.Context, raw json.RawMessage) (any, error) {
 	r.Usage = d.usageSnapshot(!isDesktopRequest(ctx))
 	r.GitTraceSeq = d.gitTrace.latest()
 	r.HistoryGen = d.historyGeneration()
+	r.SnippetsRev = d.snippetsRevision()
 	if d.mobile != nil {
 		for _, dv := range d.mobile.Devices() {
 			if dv.Online {

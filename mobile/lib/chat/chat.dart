@@ -33,6 +33,8 @@ import 'echo.dart';
 import 'session_bar.dart';
 import 'media.dart';
 import 'tools.dart';
+import '../snippets/snippets_model.dart';
+import '../snippets/snippets_sheet.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_controller.dart';
@@ -659,6 +661,44 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   bool _isCurrent(int epoch) => mounted && epoch == _sessionEpoch;
+
+  Future<void> _openSnippets() async {
+    if (_ended || _sending) return;
+    final picked = await showSnippetsSheet(
+      context,
+      model: widget.model,
+      allowSend: _rpc != null && !_ended && tab.eligible,
+    );
+    if (!mounted || _ended || picked == null) return;
+    final clean = sanitizeSnippetForTerminal(picked.text);
+    if (clean.isEmpty) return;
+    if (!picked.send) {
+      final sel = _input.selection;
+      final cur = _input.text;
+      final start = sel.isValid ? sel.start.clamp(0, cur.length) : cur.length;
+      final end = sel.isValid ? sel.end.clamp(start, cur.length) : cur.length;
+      final nextText = cur.replaceRange(start, end, clean);
+      _input.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: start + clean.length),
+      );
+      setState(() {});
+      return;
+    }
+    final l = context.l10n;
+    if (_visibleApproval() != null ||
+        agentStateOf(tab.state) == AgentState.waiting) {
+      _flash(l.snippetsAgentWaiting);
+      return;
+    }
+    final epoch = _sessionEpoch;
+    setState(() => _sending = true);
+    try {
+      await _send(clean, enter: true, epoch: epoch);
+    } finally {
+      if (_isCurrent(epoch)) setState(() => _sending = false);
+    }
+  }
 
   Future<SendOutcome> _send(
     String text, {
@@ -1395,6 +1435,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 onChanged: (_) => setState(() {}),
                 onSubmit: _submit,
                 onPickImage: _pickImage,
+                onPickSnippet: () => unawaited(_openSnippets()),
                 onRemoveAttachment: (index) => setState(() {
                   _retryRequestIds.remove(_session);
                   final removed = _attachments.removeAt(index);

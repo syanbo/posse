@@ -4214,4 +4214,116 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get botPermSkip => 'Auto';
+
+  @override
+  String get keysSnippets => 'Prompt snippets';
+
+  @override
+  String get snippetsTitle => 'Snippets';
+
+  @override
+  String get snippetsSearchHint => 'Search snippets…';
+
+  @override
+  String get snippetsNew => 'New Snippet';
+
+  @override
+  String get snippetsEdit => 'Edit Snippet';
+
+  @override
+  String get snippetsTitleLabel => 'Title (optional)';
+
+  @override
+  String get snippetsTitleHint => 'e.g. Review code';
+
+  @override
+  String get snippetsBodyLabel => 'Content';
+
+  @override
+  String get snippetsBodyHint => 'Enter a reusable prompt…';
+
+  @override
+  String get snippetsPin => 'Pin';
+
+  @override
+  String get snippetsUnpin => 'Unpin';
+
+  @override
+  String get snippetsPinToggle => 'Pin to top';
+
+  @override
+  String get snippetsInsert => 'Insert';
+
+  @override
+  String get snippetsSend => 'Send directly';
+
+  @override
+  String get snippetsCopy => 'Copy text';
+
+  @override
+  String get snippetsCopied => 'Snippet copied';
+
+  @override
+  String get snippetsDelete => 'Delete snippet';
+
+  @override
+  String get snippetsDeleteConfirmTitle => 'Delete snippet?';
+
+  @override
+  String snippetsDeleteConfirmBody(String title) {
+    return 'This deletes “$title” from both Mac and phone.';
+  }
+
+  @override
+  String get snippetsEmpty => 'No snippets yet. Tap + to create one.';
+
+  @override
+  String get snippetsNoMatch => 'No matching snippets';
+
+  @override
+  String get snippetsUpgradeHint =>
+      'Update Posse on Mac to edit and sync snippets';
+
+  @override
+  String get snippetsOfflineHint =>
+      'Offline read-only mode. Connect to Mac to edit and sync.';
+
+  @override
+  String get snippetsSendShellTitle => 'Send directly to shell?';
+
+  @override
+  String get snippetsSendShellBody =>
+      'This terminal is not running an AI agent. Sending directly will press Enter and run this text as a command.';
+
+  @override
+  String get snippetsSendLarkTitle => 'Send directly to Feishu group?';
+
+  @override
+  String get snippetsSendLarkBody =>
+      'This chat syncs messages to the Feishu group. Sending directly will post this snippet to the group chat.';
+
+  @override
+  String get snippetsAgentWaiting =>
+      'Agent is waiting for confirmation. Handle the prompt before sending.';
+
+  @override
+  String get snippetsDefaultReviewTitle => 'Review Code';
+
+  @override
+  String get snippetsDefaultReviewText =>
+      'Review the current changes and highlight potential bugs, edge cases, concurrency hazards, and regressions, ordered by severity with concrete fixes.';
+
+  @override
+  String get snippetsDefaultRestateTitle => 'Restate Goal First';
+
+  @override
+  String get snippetsDefaultRestateText =>
+      'Do not edit code yet. First restate my goal in your own words, list the affected scope, and outline your plan for confirmation.';
+
+  @override
+  String get snippetsDefaultSummaryTitle => 'Summarize Changes';
+
+  @override
+  String get snippetsDefaultSummaryText =>
+      'Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaining risks separately.';
 }

@@ -129,6 +129,7 @@ type daemonStatus struct {
 	StartedAt    time.Time         `json:"startedAt"`
 	GitTraceSeq  int64             `json:"gitTraceSeq"`  // 终端 git 命令记录的最新序号，旧常驻进程没有时为 0
 	HistoryGen   uint64            `json:"historyGen"`   // 会话索引做完的次数，旧常驻进程没有时为 0
+	SnippetsRev  int64             `json:"snippetsRev"`  // 常用提示词片段版本号，旧常驻进程没有时为 0
 	MobileOnline []string          `json:"mobileOnline"` // 现在连着的手机，旧常驻进程没有这个字段
 	DeskViewer   string            `json:"deskViewer"`   // 正在看桌面的手机
 	DeskSeq      uint64            `json:"deskSeq"`      // 远程桌面状态单调序号
@@ -973,6 +974,9 @@ func (a *app) refreshRequest(q appRequest) {
 			a.history.mu.Lock()
 			a.history.indexGen = st.HistoryGen
 			a.history.mu.Unlock()
+			if !q.client.Remote && a == a.windowOwner() {
+				a.noteSnippetsRevFromPoll(st.SnippetsRev)
+			}
 		}
 	}
 	if err == nil {
@@ -1157,6 +1161,7 @@ func samePoll(x, y *pollResult) bool {
 func samePollCore(x, y *pollResult) bool {
 	a, b := *x, *y
 	a.daemonKB, a.selfKB, a.termKB, b.daemonKB, b.selfKB, b.termKB = 0, 0, 0, 0, 0, 0
+	a.daemonInfo.SnippetsRev, b.daemonInfo.SnippetsRev = 0, 0
 	a.daemonMB, a.selfMB, a.termMB, a.totalMB = "", "", "", ""
 	b.daemonMB, b.selfMB, b.termMB, b.totalMB = "", "", "", ""
 	a.running, b.running = 0, 0

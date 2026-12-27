@@ -23,6 +23,7 @@ import 'protocol/tailscale_service.dart';
 import 'push/push.dart';
 import 'settings/custom_keys.dart';
 import 'settings/phone_model.dart';
+import 'snippets/snippets_model.dart';
 import 'terminal/frames.dart';
 import 'workspace/agent_models.dart';
 import 'workspace/models.dart';
@@ -768,6 +769,9 @@ class HostStatusInfo {
   bool get chatSupported =>
       serverCapabilities?.contains('posse.chat.v1') ?? false;
 
+  bool get snippetsSupported =>
+      serverCapabilities?.contains('posse.snippets.v1') ?? false;
+
   bool get isServer => platform == 'linux' || edition == 'headless';
 }
 
@@ -1059,6 +1063,7 @@ class PosseAppModel extends ChangeNotifier {
   PosseAppModel({
     PairingStore? store,
     SettingsStore? settingsStore,
+    SnippetsStore? snippetsStore,
     SocketConnector? connect,
     QuicPuncher? punch,
     PushPlatform? push,
@@ -1072,6 +1077,11 @@ class PosseAppModel extends ChangeNotifier {
                ? ChannelPush()
                : null),
        settingsStore = settingsStore ?? PrefsSettingsStore(),
+       snippetsStore =
+           snippetsStore ??
+           (store is MemoryPairingStore || settingsStore is MemorySettingsStore
+               ? MemorySnippetsStore()
+               : PrefsSnippetsStore()),
        connect = connect ?? connectAny,
        // 换了连接器（测试）时默认不打洞：打洞要真的 UDP
        punch = punch ?? (connect == null ? punchQuic : null),
@@ -1088,7 +1098,19 @@ class PosseAppModel extends ChangeNotifier {
 
   final PairingStore store;
   final SettingsStore settingsStore;
+  final SnippetsStore snippetsStore;
   var settings = AppSettings();
+
+  /// 常用提示词片段（按当前宿主机公钥分桶缓存，并与电脑端 Daemon 实时对齐）。
+  List<PromptSnippet> snippets = const [];
+  var snippetsRev = 0;
+  var snippetsLoaded = false;
+  var snippetsFromDefault = false;
+  var _snippetsHostKey = '';
+  var _snippetsSeq = 0;
+
+  bool get snippetsSupported => hostStatus?.snippetsSupported ?? false;
+  bool get canEditSnippets => rpc != null && snippetsSupported;
   final SocketConnector connect;
   final QuicPuncher? punch;
   final TailscaleController tailscale;
@@ -1768,6 +1790,7 @@ class PosseAppModel extends ChangeNotifier {
       );
       next = created;
       final id = computerId(parsed);
+      _switchSnippetsHost(id);
       final seededQuic = initialQuicUrls != null && initialQuicUrls.isNotEmpty
           ? List.of(initialQuicUrls)
           : List.of(
@@ -2308,6 +2331,13 @@ class PosseAppModel extends ChangeNotifier {
       );
       hostStatus = info;
       hostBattery = HostBatteryInfo.tryParse(status['hostBattery']);
+      final statusSnippetsRev = (status['snippetsRev'] as num?)?.toInt();
+      if (info.snippetsSupported &&
+          (!snippetsLoaded ||
+              (statusSnippetsRev != null &&
+                  statusSnippetsRev != snippetsRev))) {
+        unawaited(refreshSnippets(force: true));
+      }
       if (info.remoteSupported) {
         unawaited(refreshRemoteHosts());
       } else if (remoteHosts.isNotEmpty || remoteHostsError != null) {
@@ -2936,6 +2966,12 @@ class PosseAppModel extends ChangeNotifier {
       if (!identical(current, rpc) || seq < _worktreeApplied) return;
       _worktreeApplied = seq;
       hostBattery = HostBatteryInfo.tryParse(result['hostBattery']);
+      final remoteSnippetsRev = (result['snippetsRev'] as num?)?.toInt();
+      if (snippetsSupported &&
+          remoteSnippetsRev != null &&
+          (remoteSnippetsRev != snippetsRev || !snippetsLoaded)) {
+        unawaited(refreshSnippets(force: true));
+      }
       worktrees = rows;
       tabs = {for (var i = 0; i < live.length; i++) live[i].id: lists[i]};
       _pruneSessionOrder(
@@ -3129,6 +3165,178 @@ class PosseAppModel extends ChangeNotifier {
       }
       await refreshWorktrees();
       await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+  }
+
+  void _switchSnippetsHost(String hostKey) {
+    if (hostKey == _snippetsHostKey) return;
+    _snippetsHostKey = hostKey;
+    final seq = ++_snippetsSeq;
+    snippets = const [];
+    snippetsRev = 0;
+    snippetsLoaded = false;
+    snippetsFromDefault = false;
+    if (hostKey.isEmpty) return;
+    unawaited(() async {
+      final cached = await snippetsStore.read(hostKey);
+      if (_disposed || seq != _snippetsSeq || cached == null) return;
+      if (snippetsLoaded && snippetsRev >= cached.rev) return;
+      snippets = cached.items;
+      snippetsRev = cached.rev;
+      snippetsFromDefault = cached.fromDefault;
+      snippetsLoaded = true;
+      notifyListeners();
+    }());
+  }
+
+  List<PromptSnippet> _parseSnippetsList(Object? raw) {
+    if (raw is! List) return const [];
+    return normalizeSnippetOrder([
+      for (final entry in raw)
+        if (PromptSnippet.fromJson(entry) case final item?) item,
+    ]);
+  }
+
+  Future<void> _applySnippetsSnapshot({
+    required String hostKey,
+    required int rev,
+    required List<PromptSnippet> items,
+    bool fromDefault = false,
+  }) async {
+    snippets = normalizeSnippetOrder(items);
+    snippetsRev = rev;
+    snippetsFromDefault = fromDefault;
+    snippetsLoaded = true;
+    notifyListeners();
+    if (hostKey.isNotEmpty) {
+      await snippetsStore.write(
+        hostKey,
+        SnippetsCacheEntry(
+          rev: rev,
+          items: snippets,
+          fromDefault: fromDefault,
+        ),
+      );
+    }
+  }
+
+  /// 从宿主机拉取最新常用提示词片段列表并写入按宿主机隔离的本地缓存。
+  Future<void> refreshSnippets({bool force = false}) async {
+    final current = rpc;
+    if (current == null || !snippetsSupported) return;
+    if (!force && snippetsLoaded) return;
+    final gen = _connectGen;
+    final seq = _snippetsSeq;
+    final hostKey = _snippetsHostKey;
+    try {
+      final res = await current.call('snippets.list', {
+        'locale': posseLocale(),
+      });
+      if (_disposed ||
+          gen != _connectGen ||
+          seq != _snippetsSeq ||
+          !identical(current, rpc)) {
+        return;
+      }
+      if (res is! Map) return;
+      final rev = (res['rev'] as num?)?.toInt() ?? snippetsRev;
+      final items = _parseSnippetsList(res['items']);
+      final fromDefault = res['fromDefault'] == true;
+      await _applySnippetsSnapshot(
+        hostKey: hostKey,
+        rev: rev,
+        items: items,
+        fromDefault: fromDefault,
+      );
+    } catch (_) {}
+  }
+
+  Future<PromptSnippet> saveSnippet({
+    String id = '',
+    String title = '',
+    required String text,
+    bool pinned = false,
+  }) async {
+    final current = rpc;
+    if (current == null || !snippetsSupported) {
+      throw StateError('snippets unavailable');
+    }
+    final gen = _connectGen;
+    final seq = _snippetsSeq;
+    final hostKey = _snippetsHostKey;
+    final res = await current.call('snippets.save', {
+      if (id.isNotEmpty) 'id': id,
+      'title': title,
+      'text': text,
+      'pinned': pinned,
+      'locale': posseLocale(),
+    });
+    if (res is! Map) throw StateError('invalid snippets.save response');
+    final rev = (res['rev'] as num?)?.toInt() ?? (snippetsRev + 1);
+    final items = _parseSnippetsList(res['items']);
+    final saved =
+        PromptSnippet.fromJson(res['item']) ??
+        PromptSnippet(id: id, title: title, text: text, pinned: pinned);
+    if (!_disposed &&
+        gen == _connectGen &&
+        seq == _snippetsSeq &&
+        identical(current, rpc)) {
+      await _applySnippetsSnapshot(hostKey: hostKey, rev: rev, items: items);
+    }
+    return saved;
+  }
+
+  Future<void> deleteSnippet(String id) async {
+    final current = rpc;
+    if (current == null || !snippetsSupported) {
+      throw StateError('snippets unavailable');
+    }
+    final gen = _connectGen;
+    final seq = _snippetsSeq;
+    final hostKey = _snippetsHostKey;
+    final res = await current.call('snippets.delete', {
+      'id': id,
+      'locale': posseLocale(),
+    });
+    if (res is! Map) throw StateError('invalid snippets.delete response');
+    final rev = (res['rev'] as num?)?.toInt() ?? (snippetsRev + 1);
+    final items = _parseSnippetsList(res['items']);
+    if (!_disposed &&
+        gen == _connectGen &&
+        seq == _snippetsSeq &&
+        identical(current, rpc)) {
+      await _applySnippetsSnapshot(hostKey: hostKey, rev: rev, items: items);
+    }
+  }
+
+  Future<void> reorderSnippets(List<PromptSnippet> ordered) async {
+    final current = rpc;
+    if (current == null || !snippetsSupported) {
+      throw StateError('snippets unavailable');
+    }
+    final gen = _connectGen;
+    final seq = _snippetsSeq;
+    final hostKey = _snippetsHostKey;
+    final normalized = normalizeSnippetOrder(ordered);
+    // 拖拽落位瞬间先过渡为新顺序防止列表闪回，随后以宿主机权威回包覆盖
+    snippets = normalized;
+    notifyListeners();
+    final res = await current.call('snippets.reorder', {
+      'ids': [for (final it in normalized) it.id],
+      'pinnedIds': [
+        for (final it in normalized)
+          if (it.pinned) it.id,
+      ],
+      'locale': posseLocale(),
+    });
+    if (res is! Map) throw StateError('invalid snippets.reorder response');
+    final rev = (res['rev'] as num?)?.toInt() ?? (snippetsRev + 1);
+    final items = _parseSnippetsList(res['items']);
+    if (!_disposed &&
+        gen == _connectGen &&
+        seq == _snippetsSeq &&
+        identical(current, rpc)) {
+      await _applySnippetsSnapshot(hostKey: hostKey, rev: rev, items: items);
     }
   }
 

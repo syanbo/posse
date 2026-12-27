@@ -1,62 +1,58 @@
 package app
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
-	"os"
-	"path/filepath"
+	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/client"
+	"posse/internal/snippets"
 	"posse/locales"
 )
 
 const (
-	snippetsFileName       = "snippets.json"
-	snippetsBackupFileName = "snippets.json.bak"
+	snippetsFileName       = snippets.FileName
+	snippetsBackupFileName = snippets.BackupFileName
 	snippetsPopWidth       = 420
 )
 
-type promptSnippet struct {
-	ID    string `json:"id"`
-	Title string `json:"title,omitempty"`
-	Text  string `json:"text"`
-}
-
-type snippetsFile struct {
-	Version int             `json:"version"`
-	Items   []promptSnippet `json:"items"`
-}
+type promptSnippet = snippets.Item
 
 // snippetsState 保存常用提示词片段列表及底栏浮层状态，挂载在 windowOwner 上供本机多窗口与远端主机视图共用。
 type snippetsState struct {
-	loaded      bool
-	fromDefault bool
-	corrupt     bool
-	loadErr     string
-	defaultTag  string
-	items       []promptSnippet
-	open        bool
-	openSig     *ui.Signal[bool]
-	managing    bool
-	editing     bool
-	editingSig  *ui.Signal[bool]
-	rev         *ui.Signal[uint64]
-	query       string
-	querySig    *ui.Signal[string]
-	hl          int
-	needScroll  bool
-	scroll      ui.ScrollState
-	editID      string
-	titleSig    *ui.Signal[string]
-	textSig     *ui.Signal[string]
-	focusEdit   bool
-	focusQuery  bool
+	loaded          bool
+	fromDefault     bool
+	corrupt         bool
+	loadErr         string
+	defaultTag      string
+	rev             int64
+	seenDaemonRev   atomic.Int64
+	fetching        bool
+	saving          bool
+	items           []promptSnippet
+	open            bool
+	openSig         *ui.Signal[bool]
+	editing         bool
+	editingSig      *ui.Signal[bool]
+	uiRev           *ui.Signal[uint64]
+	query           string
+	querySig        *ui.Signal[string]
+	hl              int
+	confirmDeleteID string
+	needScroll      bool
+	scroll          ui.ScrollState
+	editID          string
+	titleSig        *ui.Signal[string]
+	textSig         *ui.Signal[string]
+	pinnedSig       *ui.Signal[bool]
+	focusEdit       bool
+	focusQuery      bool
 }
 
 func (st *snippetsState) ensureOpenSig() *ui.Signal[bool] {
@@ -69,9 +65,10 @@ func (st *snippetsState) ensureOpenSig() *ui.Signal[bool] {
 func (st *snippetsState) setOpen(open bool) {
 	st.open = open
 	if !open {
-		st.managing = false
 		st.setEditing(false)
 		st.editID = ""
+		st.confirmDeleteID = ""
+		st.saving = false
 	}
 	if st.openSig != nil && st.openSig.Peek() != open {
 		st.openSig.Set(open)
@@ -93,15 +90,15 @@ func (st *snippetsState) setEditing(editing bool) {
 }
 
 func (st *snippetsState) ensureRev() *ui.Signal[uint64] {
-	if st.rev == nil {
-		st.rev = ui.NewSignal(uint64(0))
+	if st.uiRev == nil {
+		st.uiRev = ui.NewSignal(uint64(0))
 	}
-	return st.rev
+	return st.uiRev
 }
 
 func (st *snippetsState) bump() {
-	if st.rev != nil {
-		st.rev.Update(func(n uint64) uint64 { return n + 1 })
+	if st.uiRev != nil {
+		st.uiRev.Update(func(n uint64) uint64 { return n + 1 })
 	}
 }
 
@@ -119,164 +116,53 @@ func (st *snippetsState) ensureEditSigs() {
 	if st.textSig == nil {
 		st.textSig = ui.NewSignal("")
 	}
-}
-
-func newSnippetID() string {
-	var buf [6]byte
-	_, _ = rand.Read(buf[:])
-	return "sn_" + hex.EncodeToString(buf[:])
+	if st.pinnedSig == nil {
+		st.pinnedSig = ui.NewSignal(false)
+	}
 }
 
 func defaultPromptSnippets(l locales.Messages) []promptSnippet {
-	return []promptSnippet{
-		{
-			ID:    "default_review",
-			Title: l.SnippetsDefaultReviewTitle(),
-			Text:  l.SnippetsDefaultReviewText(),
-		},
-		{
-			ID:    "default_restate",
-			Title: l.SnippetsDefaultRestateTitle(),
-			Text:  l.SnippetsDefaultRestateText(),
-		},
-		{
-			ID:    "default_summary",
-			Title: l.SnippetsDefaultSummaryTitle(),
-			Text:  l.SnippetsDefaultSummaryText(),
-		},
-	}
-}
-
-func snippetsPath(home string) string {
-	if home == "" {
-		return ""
-	}
-	return filepath.Join(home, snippetsFileName)
-}
-
-func snippetsBackupPath(home string) string {
-	if home == "" {
-		return ""
-	}
-	return filepath.Join(home, snippetsBackupFileName)
+	return snippets.DefaultItems(l)
 }
 
 func loadPromptSnippets(home string, l locales.Messages) []promptSnippet {
-	items, _, _ := loadPromptSnippetsDetail(home, l)
+	items, _, _, _ := snippets.LoadDetail(home, l)
 	return items
-}
-
-func loadPromptSnippetsDetail(home string, l locales.Messages) ([]promptSnippet, bool, error) {
-	path := snippetsPath(home)
-	if path == "" {
-		return defaultPromptSnippets(l), true, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return defaultPromptSnippets(l), true, nil
-		}
-		return nil, false, err
-	}
-	var f snippetsFile
-	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, false, err
-	}
-	out := make([]promptSnippet, 0, len(f.Items))
-	seen := map[string]bool{}
-	for _, it := range f.Items {
-		text := strings.TrimSpace(it.Text)
-		if text == "" {
-			continue
-		}
-		id := strings.TrimSpace(it.ID)
-		if id == "" || seen[id] {
-			id = newSnippetID()
-		}
-		seen[id] = true
-		out = append(out, promptSnippet{
-			ID:    id,
-			Title: strings.TrimSpace(it.Title),
-			Text:  text,
-		})
-	}
-	return out, false, nil
-}
-
-func writeAtomicFile0600(path string, data []byte) error {
-	if path == "" {
-		return nil
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
-}
-
-func backupCorruptPromptSnippets(home string) error {
-	src := snippetsPath(home)
-	dst := snippetsBackupPath(home)
-	if src == "" || dst == "" {
-		return nil
-	}
-	raw, err := os.ReadFile(src)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	return writeAtomicFile0600(dst, raw)
-}
-
-func savePromptSnippets(home string, items []promptSnippet) error {
-	path := snippetsPath(home)
-	if path == "" {
-		return nil
-	}
-	if items == nil {
-		items = []promptSnippet{}
-	}
-	data, err := json.MarshalIndent(snippetsFile{Version: 1, Items: items}, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	return writeAtomicFile0600(path, data)
 }
 
 func (a *app) snippetsOwner() *snippetsState {
 	return &a.windowOwner().snippets
 }
 
+// localSnippetsClient 返回本机常驻进程客户端（远端主机视图仍读写本机个人片段库）。
+func (a *app) localSnippetsClient() *client.Client {
+	owner := a.windowOwner()
+	if owner == nil || owner.c == nil || owner.c.Remote {
+		return nil
+	}
+	return owner.c
+}
+
+func (a *app) snippetsLocale() string {
+	if ui.InWindow() {
+		if loc := ui.Current().Locale(); loc != "" {
+			return loc
+		}
+	}
+	if L().SnippetsTitle() == "Snippets" {
+		return "en"
+	}
+	return "zh-Hans"
+}
+
 func (a *app) ensureSnippetsLoaded(l locales.Messages) *snippetsState {
 	st := a.snippetsOwner()
 	if !st.loaded {
-		var err error
-		st.items, st.fromDefault, err = loadPromptSnippetsDetail(a.windowOwner().home, l)
+		items, rev, fromDefault, err := snippets.LoadDetail(a.windowOwner().home, l)
+		st.items = items
+		st.rev = rev
+		st.seenDaemonRev.Store(rev)
+		st.fromDefault = fromDefault
 		st.defaultTag = l.SnippetsDefaultReviewTitle()
 		st.loaded = true
 		if err != nil {
@@ -291,6 +177,74 @@ func (a *app) ensureSnippetsLoaded(l locales.Messages) *snippetsState {
 		st.defaultTag = l.SnippetsDefaultReviewTitle()
 	}
 	return st
+}
+
+// noteSnippetsRevFromPoll 在轮询协程中检测到本机常驻进程片段版本号变化时触发静默拉取，只推进局部 uiRev，不调全局 markDirty。
+func (a *app) noteSnippetsRevFromPoll(daemonRev int64) {
+	if daemonRev <= 0 {
+		return
+	}
+	owner := a.windowOwner()
+	st := &owner.snippets
+	if st.seenDaemonRev.Load() == daemonRev {
+		return
+	}
+	st.seenDaemonRev.Store(daemonRev)
+	owner.update(func() {
+		owner.refreshSnippetsFromDaemon()
+	})
+}
+
+func (a *app) refreshSnippetsFromDaemon() {
+	c := a.localSnippetsClient()
+	if c == nil {
+		return
+	}
+	owner := a.windowOwner()
+	st := &owner.snippets
+	if st.fetching {
+		return
+	}
+	st.fetching = true
+	loc := a.snippetsLocale()
+	go func() {
+		ctx, cancel := context.WithTimeout(owner.windowContext(), 3*time.Second)
+		var res snippets.ListResult
+		err := c.Call(ctx, "snippets.list", map[string]any{"locale": loc}, &res)
+		cancel()
+		owner.update(func() {
+			st.fetching = false
+			if err != nil {
+				return
+			}
+			a.applySnippetsListResult(st, res)
+		})
+	}()
+}
+
+func (a *app) applySnippetsListResult(st *snippetsState, res snippets.ListResult) {
+	prevID := ""
+	if filtered := filterPromptSnippets(st.items, st.query); st.hl >= 0 && st.hl < len(filtered) {
+		prevID = filtered[st.hl].ID
+	}
+	st.items = snippets.NormalizeOrder(res.Items)
+	st.rev = res.Rev
+	st.seenDaemonRev.Store(res.Rev)
+	st.fromDefault = res.FromDefault
+	st.corrupt = res.Corrupt
+	st.loadErr = res.LoadErr
+	st.loaded = true
+	st.defaultTag = L().SnippetsDefaultReviewTitle()
+	if st.confirmDeleteID != "" && !slices.ContainsFunc(st.items, func(it promptSnippet) bool { return it.ID == st.confirmDeleteID }) {
+		st.confirmDeleteID = ""
+	}
+	if prevID != "" {
+		filtered := filterPromptSnippets(st.items, st.query)
+		if idx := slices.IndexFunc(filtered, func(it promptSnippet) bool { return it.ID == prevID }); idx >= 0 {
+			st.hl = idx
+		}
+	}
+	st.bump()
 }
 
 func (a *app) closeSnippets() {
@@ -322,9 +276,9 @@ func (a *app) toggleSnippets() {
 	if st.loadErr != "" {
 		a.err = st.loadErr
 	}
-	st.managing = false
 	st.setEditing(false)
 	st.editID = ""
+	st.confirmDeleteID = ""
 	st.query = ""
 	if st.querySig != nil {
 		st.querySig.Set("")
@@ -335,23 +289,27 @@ func (a *app) toggleSnippets() {
 	st.focusQuery = true
 	st.setOpen(true)
 	st.bump()
+	a.refreshSnippetsFromDaemon()
 	a.markDirty()
 }
 
-func (a *app) persistSnippets(st *snippetsState) bool {
+func (a *app) persistSnippetsLocal(st *snippetsState) bool {
 	home := a.windowOwner().home
 	if st.corrupt {
-		if err := backupCorruptPromptSnippets(home); err != nil {
+		if err := snippets.BackupCorrupt(home); err != nil {
 			a.err = err.Error()
 			a.markDirty()
 			return false
 		}
 	}
-	if err := savePromptSnippets(home, st.items); err != nil {
+	nextRev := st.rev + 1
+	if err := snippets.Save(home, nextRev, st.items); err != nil {
 		a.err = err.Error()
 		a.markDirty()
 		return false
 	}
+	st.rev = nextRev
+	st.seenDaemonRev.Store(nextRev)
 	st.corrupt = false
 	st.loadErr = ""
 	return true
@@ -360,14 +318,17 @@ func (a *app) persistSnippets(st *snippetsState) bool {
 func (a *app) startEditSnippet(it *promptSnippet) {
 	st := a.ensureSnippetsLoaded(L())
 	st.ensureEditSigs()
+	st.confirmDeleteID = ""
 	if it != nil {
 		st.editID = it.ID
 		st.titleSig.Set(it.Title)
 		st.textSig.Set(it.Text)
+		st.pinnedSig.Set(it.Pinned)
 	} else {
 		st.editID = ""
 		st.titleSig.Set("")
 		st.textSig.Set("")
+		st.pinnedSig.Set(false)
 	}
 	st.focusEdit = true
 	st.setEditing(true)
@@ -377,6 +338,7 @@ func (a *app) startEditSnippet(it *promptSnippet) {
 func (a *app) cancelEditSnippet() {
 	st := a.snippetsOwner()
 	st.editID = ""
+	st.saving = false
 	st.focusQuery = true
 	st.setEditing(false)
 	st.bump()
@@ -385,45 +347,85 @@ func (a *app) cancelEditSnippet() {
 func (a *app) saveEditSnippet() bool {
 	st := a.ensureSnippetsLoaded(L())
 	st.ensureEditSigs()
+	if st.saving {
+		return false
+	}
 	title := strings.TrimSpace(st.titleSig.Peek())
 	text := strings.TrimSpace(st.textSig.Peek())
+	pinned := st.pinnedSig.Peek()
 	if text == "" {
 		return false
 	}
+
+	if c := a.localSnippetsClient(); c != nil {
+		owner := a.windowOwner()
+		editID := st.editID
+		loc := a.snippetsLocale()
+		st.saving = true
+		st.bump()
+		go func() {
+			ctx, cancel := context.WithTimeout(owner.windowContext(), 5*time.Second)
+			var res snippets.MutateResult
+			err := c.Call(ctx, "snippets.save", map[string]any{
+				"id":     editID,
+				"title":  title,
+				"text":   text,
+				"pinned": pinned,
+				"locale": loc,
+			}, &res)
+			cancel()
+			owner.update(func() {
+				st.saving = false
+				if err != nil {
+					owner.err = err.Error()
+					st.bump()
+					owner.markDirty()
+					return
+				}
+				st.items = snippets.NormalizeOrder(res.Items)
+				st.rev = res.Rev
+				st.seenDaemonRev.Store(res.Rev)
+				st.fromDefault = false
+				st.corrupt = false
+				st.loadErr = ""
+				st.editID = ""
+				st.hl = 0
+				if res.Item != nil {
+					if idx := slices.IndexFunc(filterPromptSnippets(st.items, st.query), func(it promptSnippet) bool { return it.ID == res.Item.ID }); idx >= 0 {
+						st.hl = idx
+					}
+				}
+				st.scroll = ui.ScrollState{}
+				st.needScroll = true
+				st.focusQuery = true
+				st.setEditing(false)
+				st.bump()
+			})
+		}()
+		return true
+	}
+
+	// 离线/无常驻进程（如纯 UI 单元测试）直接原子写盘
 	prevItems := slices.Clone(st.items)
 	prevFromDefault := st.fromDefault
-	if st.editID == "" {
-		st.items = append([]promptSnippet{{
-			ID:    newSnippetID(),
-			Title: title,
-			Text:  text,
-		}}, st.items...)
-	} else {
-		updated := false
-		for i := range st.items {
-			if st.items[i].ID == st.editID {
-				st.items[i].Title = title
-				st.items[i].Text = text
-				updated = true
-				break
-			}
-		}
-		if !updated {
-			st.items = append([]promptSnippet{{
-				ID:    st.editID,
-				Title: title,
-				Text:  text,
-			}}, st.items...)
-		}
+	nextItems, saved, err := snippets.Upsert(st.items, st.fromDefault, st.editID, title, text, pinned)
+	if err != nil {
+		a.err = err.Error()
+		a.markDirty()
+		return false
 	}
+	st.items = nextItems
 	st.fromDefault = false
-	if !a.persistSnippets(st) {
+	if !a.persistSnippetsLocal(st) {
 		st.items = prevItems
 		st.fromDefault = prevFromDefault
 		return false
 	}
 	st.editID = ""
 	st.hl = 0
+	if idx := slices.IndexFunc(filterPromptSnippets(st.items, st.query), func(it promptSnippet) bool { return it.ID == saved.ID }); idx >= 0 {
+		st.hl = idx
+	}
 	st.scroll = ui.ScrollState{}
 	st.needScroll = true
 	st.focusQuery = true
@@ -432,18 +434,168 @@ func (a *app) saveEditSnippet() bool {
 	return true
 }
 
-func (a *app) deleteSnippet(id string) {
+func (a *app) togglePinSnippet(id string) {
 	st := a.ensureSnippetsLoaded(L())
+	idx := slices.IndexFunc(st.items, func(it promptSnippet) bool { return it.ID == id })
+	if idx < 0 {
+		return
+	}
+	it := st.items[idx]
+	nextPinned := !it.Pinned
+	st.confirmDeleteID = ""
+
+	if c := a.localSnippetsClient(); c != nil {
+		owner := a.windowOwner()
+		loc := a.snippetsLocale()
+		go func() {
+			ctx, cancel := context.WithTimeout(owner.windowContext(), 5*time.Second)
+			var res snippets.MutateResult
+			err := c.Call(ctx, "snippets.save", map[string]any{
+				"id":     it.ID,
+				"title":  it.Title,
+				"text":   it.Text,
+				"pinned": nextPinned,
+				"locale": loc,
+			}, &res)
+			cancel()
+			owner.update(func() {
+				if err != nil {
+					owner.err = err.Error()
+					owner.markDirty()
+					return
+				}
+				st.items = snippets.NormalizeOrder(res.Items)
+				st.rev = res.Rev
+				st.seenDaemonRev.Store(res.Rev)
+				st.fromDefault = false
+				if pos := slices.IndexFunc(filterPromptSnippets(st.items, st.query), func(x promptSnippet) bool { return x.ID == it.ID }); pos >= 0 {
+					st.hl = pos
+					st.needScroll = true
+				}
+				st.bump()
+			})
+		}()
+		return
+	}
+
 	prevItems := slices.Clone(st.items)
 	prevFromDefault := st.fromDefault
-	for i := range st.items {
-		if st.items[i].ID == id {
-			st.items = append(st.items[:i], st.items[i+1:]...)
-			break
-		}
+	nextItems, _, err := snippets.Upsert(st.items, st.fromDefault, it.ID, it.Title, it.Text, nextPinned)
+	if err != nil {
+		return
 	}
+	st.items = nextItems
 	st.fromDefault = false
-	if !a.persistSnippets(st) {
+	if !a.persistSnippetsLocal(st) {
+		st.items = prevItems
+		st.fromDefault = prevFromDefault
+		return
+	}
+	if pos := slices.IndexFunc(filterPromptSnippets(st.items, st.query), func(x promptSnippet) bool { return x.ID == it.ID }); pos >= 0 {
+		st.hl = pos
+		st.needScroll = true
+	}
+	st.bump()
+}
+
+func (a *app) moveSnippet(id string, delta int) {
+	st := a.ensureSnippetsLoaded(L())
+	st.confirmDeleteID = ""
+	nextItems, ok := snippets.Move(st.items, id, delta)
+	if !ok {
+		return
+	}
+	if c := a.localSnippetsClient(); c != nil {
+		owner := a.windowOwner()
+		loc := a.snippetsLocale()
+		ids := make([]string, len(nextItems))
+		for i, it := range nextItems {
+			ids[i] = it.ID
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(owner.windowContext(), 5*time.Second)
+			var res snippets.MutateResult
+			err := c.Call(ctx, "snippets.reorder", map[string]any{
+				"ids":    ids,
+				"locale": loc,
+			}, &res)
+			cancel()
+			owner.update(func() {
+				if err != nil {
+					owner.err = err.Error()
+					owner.markDirty()
+					return
+				}
+				st.items = snippets.NormalizeOrder(res.Items)
+				st.rev = res.Rev
+				st.seenDaemonRev.Store(res.Rev)
+				st.fromDefault = false
+				if pos := slices.IndexFunc(filterPromptSnippets(st.items, st.query), func(x promptSnippet) bool { return x.ID == id }); pos >= 0 {
+					st.hl = pos
+					st.needScroll = true
+				}
+				st.bump()
+			})
+		}()
+		return
+	}
+
+	prevItems := slices.Clone(st.items)
+	prevFromDefault := st.fromDefault
+	st.items = nextItems
+	st.fromDefault = false
+	if !a.persistSnippetsLocal(st) {
+		st.items = prevItems
+		st.fromDefault = prevFromDefault
+		return
+	}
+	if pos := slices.IndexFunc(filterPromptSnippets(st.items, st.query), func(x promptSnippet) bool { return x.ID == id }); pos >= 0 {
+		st.hl = pos
+		st.needScroll = true
+	}
+	st.bump()
+}
+
+func (a *app) deleteSnippet(id string) {
+	st := a.ensureSnippetsLoaded(L())
+	st.confirmDeleteID = ""
+
+	if c := a.localSnippetsClient(); c != nil {
+		owner := a.windowOwner()
+		loc := a.snippetsLocale()
+		go func() {
+			ctx, cancel := context.WithTimeout(owner.windowContext(), 5*time.Second)
+			var res snippets.MutateResult
+			err := c.Call(ctx, "snippets.delete", map[string]any{
+				"id":     id,
+				"locale": loc,
+			}, &res)
+			cancel()
+			owner.update(func() {
+				if err != nil {
+					owner.err = err.Error()
+					owner.markDirty()
+					return
+				}
+				st.items = snippets.NormalizeOrder(res.Items)
+				st.rev = res.Rev
+				st.seenDaemonRev.Store(res.Rev)
+				st.fromDefault = false
+				if st.hl >= len(st.items) {
+					st.hl = max(0, len(st.items)-1)
+				}
+				st.focusQuery = true
+				st.bump()
+			})
+		}()
+		return
+	}
+
+	prevItems := slices.Clone(st.items)
+	prevFromDefault := st.fromDefault
+	st.items, _ = snippets.Delete(st.items, id)
+	st.fromDefault = false
+	if !a.persistSnippetsLocal(st) {
 		st.items = prevItems
 		st.fromDefault = prevFromDefault
 		return
@@ -489,12 +641,24 @@ func snippetDisplayPreview(it promptSnippet) string {
 	return strings.ReplaceAll(text, "\n", " ")
 }
 
+type snippetTargetKind uint8
+
+const (
+	snippetTargetNone snippetTargetKind = iota
+	snippetTargetTerminal
+	snippetTargetDiscussion
+)
+
 type snippetTarget struct {
-	view *termView
-	info *terminalInfo
-	ws   *workspace
-	col  int
-	disc bool
+	kind       snippetTargetKind
+	view       *termView
+	info       *terminalInfo
+	ws         *workspace
+	col        int
+	disc       bool
+	discKey    string
+	discDetail *discDetail
+	syncToLark bool
 }
 
 func snippetTermInfoLive(ti *terminalInfo) bool {
@@ -514,27 +678,52 @@ func snippetTermViewUsable(tv *termView) bool {
 }
 
 func (t snippetTarget) canDeliver(req appRequest) bool {
-	return req.canWrite() &&
-		t.view != nil &&
-		snippetTermViewUsable(t.view) &&
-		!t.view.term.ReadOnly() &&
-		snippetTermInfoLive(t.info)
+	switch t.kind {
+	case snippetTargetTerminal:
+		return req.canWrite() &&
+			t.view != nil &&
+			snippetTermViewUsable(t.view) &&
+			!t.view.term.ReadOnly() &&
+			snippetTermInfoLive(t.info)
+	case snippetTargetDiscussion:
+		return req.canWrite() && t.discDetail != nil && t.discDetail.writable()
+	default:
+		return false
+	}
 }
 
 func (a *app) resolveSnippetTarget() snippetTarget {
 	if roomKey := a.activeDiscKey(); roomKey != "" {
-		sub, ok := a.activeDiscSubTab(a.disc.tabStates[roomKey])
-		if !ok || sub.termID == "" {
-			return snippetTarget{col: -1, disc: true}
-		}
-		w, ti := a.findTerminal(sub.termID)
-		if !snippetTermInfoLive(ti) {
+		sub, hasSub := a.activeDiscSubTab(a.disc.tabStates[roomKey])
+		if hasSub {
+			// 内嵌文档/Diff 子标签激活时主界面并非聊天输入框，禁止盲发给后台机器人。
+			if sub.termID == "" {
+				return snippetTarget{col: -1, disc: true}
+			}
+			w, ti := a.findTerminal(sub.termID)
+			if !snippetTermInfoLive(ti) {
+				return snippetTarget{info: ti, ws: w, col: -1, disc: true}
+			}
+			if tv := a.activeDiscTermView(ti.ID); tv != nil && a.skillTargetViewLive(tv) && snippetTermViewUsable(tv) {
+				return snippetTarget{kind: snippetTargetTerminal, view: tv, info: ti, ws: w, col: -1, disc: true}
+			}
 			return snippetTarget{info: ti, ws: w, col: -1, disc: true}
 		}
-		if tv := a.activeDiscTermView(ti.ID); tv != nil && a.skillTargetViewLive(tv) && snippetTermViewUsable(tv) {
-			return snippetTarget{view: tv, info: ti, ws: w, col: -1, disc: true}
+		// 机器人主聊天页：严格校验焦点群聊匹配且可写、当前不在发送中
+		if a == a.windowOwner() && a.disc.sel == roomKey && !a.disc.sending {
+			if d := a.discDetailFor(roomKey); d != nil && d.writable() {
+				syncLark := d.info.Lark && d.info.LarkChatType == "group" && a.disc.syncToLark
+				return snippetTarget{
+					kind:       snippetTargetDiscussion,
+					col:        -1,
+					disc:       true,
+					discKey:    roomKey,
+					discDetail: d,
+					syncToLark: syncLark,
+				}
+			}
 		}
-		return snippetTarget{info: ti, ws: w, col: -1, disc: true}
+		return snippetTarget{col: -1, disc: true}
 	}
 	if !a.workspaceModule() {
 		return snippetTarget{col: -1}
@@ -547,12 +736,12 @@ func (a *app) resolveSnippetTarget() snippetTarget {
 	if snippetTermInfoLive(cur) {
 		if a.pane >= 0 && a.pane < len(a.panes) {
 			if tv := a.panes[a.pane]; tv != nil && tv.id == cur.ID && a.live(tv) && snippetTermViewUsable(tv) {
-				return snippetTarget{view: tv, info: cur, ws: w, col: a.pane}
+				return snippetTarget{kind: snippetTargetTerminal, view: tv, info: cur, ws: w, col: a.pane}
 			}
 		}
 		for i, tv := range a.panes {
 			if tv != nil && tv.id == cur.ID && a.live(tv) && snippetTermViewUsable(tv) {
-				return snippetTarget{view: tv, info: cur, ws: w, col: i}
+				return snippetTarget{kind: snippetTargetTerminal, view: tv, info: cur, ws: w, col: i}
 			}
 		}
 	}
@@ -564,7 +753,7 @@ func (a *app) resolveSnippetTarget() snippetTarget {
 		for j := range w.Terminals {
 			ti := &w.Terminals[j]
 			if ti.ID == tv.id && a.isOpenTab(*ti) && snippetTermInfoLive(ti) {
-				return snippetTarget{view: tv, info: ti, ws: w, col: i}
+				return snippetTarget{kind: snippetTargetTerminal, view: tv, info: ti, ws: w, col: i}
 			}
 		}
 	}
@@ -632,8 +821,8 @@ func (a *app) canCommitSnippetTarget(m locales.Messages, tv *termView, termID st
 	return w, ti, true
 }
 
-// applySnippet 将片段填入当前焦点终端；send 为真时额外发回车提交。
-// 统一走 termView 通道兼容远端主机与讨论内嵌终端；普通 shell 直接发送前弹确认框防误执行命令，agent 等待审批态拦截发送。
+// applySnippet 将片段填入当前焦点终端或机器人对话输入框；send 为真时额外提交发送。
+// 普通 shell 直接发送前弹确认框防误执行命令；开启飞书群同步的机器人对话直接发送前弹确认框防外泄；agent 等待审批态拦截发送。
 func (a *app) applySnippet(m locales.Messages, item promptSnippet, send bool) {
 	req := a.request()
 	if !req.mayWrite() {
@@ -654,6 +843,46 @@ func (a *app) applySnippet(m locales.Messages, item promptSnippet, send bool) {
 		a.markDirty()
 		return
 	}
+
+	if target.kind == snippetTargetDiscussion {
+		d := target.discDetail
+		if !send {
+			a.closeSnippets()
+			a.insertDiscSnippet(target.discKey, rawClean)
+			a.markDirty()
+			return
+		}
+		commitDisc := func() {
+			if !req.mayWrite() {
+				return
+			}
+			live := a.discDetailFor(target.discKey)
+			if live == nil || !live.writable() || a.windowOwner().disc.sel != target.discKey {
+				return
+			}
+			a.sendDiscSnippetDirect(live, rawClean)
+			a.markDirty()
+		}
+		if target.syncToLark {
+			a.closeSnippets()
+			label := strings.TrimSpace(d.info.Title)
+			if label == "" {
+				label = m.GroupChatTitle()
+			}
+			a.confirm(
+				m.SnippetsSendLarkTitle(),
+				m.SnippetsSendLarkBody(label),
+				m.SnippetsSend(),
+				commitDisc,
+			)
+			a.markDirty()
+			return
+		}
+		a.closeSnippets()
+		commitDisc()
+		return
+	}
+
 	tv := target.view
 	term := target.info
 	if !send {
@@ -726,9 +955,9 @@ func (a *app) snippetsButton() {
 		if st.open != on {
 			st.open = on
 			if !on {
-				st.managing = false
 				st.setEditing(false)
 				st.editID = ""
+				st.confirmDeleteID = ""
 			}
 			a.markDirty()
 		}
@@ -809,6 +1038,7 @@ func (a *app) snippetsListView(st *snippetsState) {
 	onQueryChanged := func() {
 		st.query = qSig.Peek()
 		st.hl = 0
+		st.confirmDeleteID = ""
 		st.scroll = ui.ScrollState{}
 		st.needScroll = true
 		st.bump()
@@ -820,17 +1050,76 @@ func (a *app) snippetsListView(st *snippetsState) {
 		return L().SnippetsSearchPlaceholder()
 	}
 
-	root := ui.Column().Style(s.Gap(6)).OverlayShortcut(0, ui.KeyEscape, func() {
-		if st.managing {
-			st.managing = false
-			st.bump()
+	moveSelection := func(delta int) {
+		a.ensureSnippetsLoaded(L())
+		filtered := filterPromptSnippets(st.items, st.query)
+		if len(filtered) == 0 {
 			return
 		}
-		a.closeSnippets()
-		a.markDirty()
-	})
+		cur := st.hl
+		if cur < 0 {
+			cur = 0
+		}
+		next := min(max(cur+delta, 0), len(filtered)-1)
+		if next != st.hl || st.confirmDeleteID != "" {
+			st.hl = next
+			st.confirmDeleteID = ""
+			st.needScroll = true
+			st.bump()
+		}
+	}
+	applySelected := func(send bool) {
+		l := L()
+		a.ensureSnippetsLoaded(l)
+		if !a.resolveSnippetTarget().canDeliver(a.request()) {
+			return
+		}
+		filtered := filterPromptSnippets(st.items, st.query)
+		if st.hl >= 0 && st.hl < len(filtered) {
+			a.applySnippet(l, filtered[st.hl], send)
+		}
+	}
+	editSelected := func() {
+		a.ensureSnippetsLoaded(L())
+		filtered := filterPromptSnippets(st.items, st.query)
+		if st.hl >= 0 && st.hl < len(filtered) {
+			it := filtered[st.hl]
+			a.startEditSnippet(&it)
+		}
+	}
+
+	// 快捷键统一挂在浮层根容器，焦点移出搜索框后仍可拦截 Cmd+N / Cmd+E / Cmd+Enter，避免穿透到全局工作区快捷键。
+	root := ui.Column().Style(s.Gap(6)).
+		OverlayShortcut(0, ui.KeyEscape, func() {
+			if st.confirmDeleteID != "" {
+				st.confirmDeleteID = ""
+				st.bump()
+				return
+			}
+			a.closeSnippets()
+			a.markDirty()
+		}).
+		OverlayShortcut(ui.Cmd, ui.KeyN, func() {
+			a.startEditSnippet(nil)
+		}).
+		OverlayShortcut(ui.Cmd, ui.KeyE, func() {
+			editSelected()
+		}).
+		OverlayShortcut(ui.Cmd, ui.KeyEnter, func() {
+			applySelected(true)
+		}).
+		OverlayShortcut(0, ui.KeyDown, func() {
+			moveSelection(1)
+		}).
+		OverlayShortcut(0, ui.KeyUp, func() {
+			moveSelection(-1)
+		}).
+		OverlayShortcut(0, ui.KeyEnter, func() {
+			applySelected(false)
+		})
+
 	root.Children(func() {
-		// 顶栏搜索框保持稳定挂载，不放入下方列表 Dynamic，避免键入或后台状态刷新时销毁重建输入框打断 IME 组合态。
+		// 顶栏搜索框保持稳定挂载，不放入下方列表 Dynamic，避免键入或后台同步刷新时销毁重建打断 IME 组合态。
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
 				searchIn = fieldBox(qSig, &st.query, "", 0, 0, true, nil, onQueryChanged)
@@ -841,58 +1130,10 @@ func (a *app) snippetsListView(st *snippetsState) {
 					st.focusQuery = false
 				}
 				searchIn.OnChange(onQueryChanged)
-				searchIn.OnShortcut(0, ui.KeyDown, func() {
-					a.ensureSnippetsLoaded(L())
-					filtered := filterPromptSnippets(st.items, st.query)
-					if len(filtered) > 0 {
-						cur := st.hl
-						if cur < 0 {
-							cur = 0
-						}
-						st.hl = min(cur+1, len(filtered)-1)
-						st.needScroll = true
-						st.bump()
-					}
-				})
-				searchIn.OnShortcut(0, ui.KeyUp, func() {
-					a.ensureSnippetsLoaded(L())
-					filtered := filterPromptSnippets(st.items, st.query)
-					if len(filtered) > 0 {
-						st.hl = max(st.hl-1, 0)
-						st.needScroll = true
-						st.bump()
-					}
-				})
-				searchIn.OnShortcut(ui.Cmd, ui.KeyEnter, func() {
-					if st.managing {
-						return
-					}
-					l := L()
-					a.ensureSnippetsLoaded(l)
-					if !a.resolveSnippetTarget().canDeliver(a.request()) {
-						return
-					}
-					filtered := filterPromptSnippets(st.items, st.query)
-					if st.hl >= 0 && st.hl < len(filtered) {
-						a.applySnippet(l, filtered[st.hl], true)
-					}
-				})
-				searchIn.OnSubmit(func() {
-					l := L()
-					a.ensureSnippetsLoaded(l)
-					filtered := filterPromptSnippets(st.items, st.query)
-					if st.hl < 0 || st.hl >= len(filtered) {
-						return
-					}
-					if st.managing {
-						a.startEditSnippet(&filtered[st.hl])
-						return
-					}
-					if !a.resolveSnippetTarget().canDeliver(a.request()) {
-						return
-					}
-					a.applySnippet(l, filtered[st.hl], false)
-				})
+				searchIn.OnShortcut(0, ui.KeyDown, func() { moveSelection(1) })
+				searchIn.OnShortcut(0, ui.KeyUp, func() { moveSelection(-1) })
+				searchIn.OnShortcut(ui.Cmd, ui.KeyEnter, func() { applySelected(true) })
+				searchIn.OnSubmit(func() { applySelected(false) })
 			})
 			ui.Dynamic(func() {
 				rev.Get()
@@ -901,21 +1142,19 @@ func (a *app) snippetsListView(st *snippetsState) {
 					_ = ui.Current().Locale()
 				}
 				l := L()
-				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					compactIconButton(iconPlus, l.SnippetsNew()).Key("snippets-new").OnClick(func() {
-						a.startEditSnippet(nil)
-					})
-					if st.managing {
-						compactTintButton(l.SnippetsBack()).Key("snippets-manage").OnClick(func() {
-							st.managing = false
-							st.bump()
-						})
-					} else {
-						compactButton(l.SnippetsManage()).Key("snippets-manage").OnClick(func() {
-							st.managing = true
-							st.bump()
-						})
-					}
+				_, p := curPalette()
+				tip := l.SnippetsNew() + " " + shortcutText(ui.Cmd, ui.KeyN)
+				addBtn := quietIconButton(iconPlus, l.SnippetsNew(), sz(30), smallIcon()).
+					Key("snippets-new").
+					Tooltip(tip).
+					Style(
+						s.Radius(rControl),
+						s.Background(p.fill),
+						s.TextColor(s.Palette.Accent),
+						s.Hover(s.Background(p.fillHi), s.TextColor(s.Palette.Accent)),
+					)
+				addBtn.OnClick(func() {
+					a.startEditSnippet(nil)
 				})
 			})
 		})
@@ -934,8 +1173,18 @@ func (a *app) snippetsListView(st *snippetsState) {
 			l := L()
 			a.ensureSnippetsLoaded(l)
 			_, p := curPalette()
-			canDeliver := a.resolveSnippetTarget().canDeliver(a.request())
+			target := a.resolveSnippetTarget()
+			canDeliver := target.canDeliver(a.request())
+			searching := strings.TrimSpace(st.query) != ""
 			filtered := filterPromptSnippets(st.items, st.query)
+			if !canDeliver {
+				ui.Text(l.SnippetsNoTarget()).Style(
+					s.FontSize(fsSmall),
+					s.TextColor(s.Palette.TextMuted),
+					s.Padding(0, 4),
+				)
+			}
+
 			if len(filtered) == 0 {
 				st.hl = -1
 			} else if st.hl < 0 {
@@ -944,10 +1193,18 @@ func (a *app) snippetsListView(st *snippetsState) {
 				st.hl = len(filtered) - 1
 			}
 
+			if !canDeliver {
+				ui.Text(l.SnippetsNoTarget()).Style(
+					s.FontSize(fsSmall),
+					s.TextColor(s.Palette.TextMuted),
+					s.Padding(0, 4),
+				)
+			}
+
 			if len(filtered) == 0 {
 				msg := l.SnippetsEmpty()
 				msgColor := s.Palette.TextMuted
-				if strings.TrimSpace(st.query) != "" {
+				if searching {
 					msg = l.SnippetsNoMatch()
 				} else if st.loadErr != "" {
 					msg = st.loadErr
@@ -956,76 +1213,157 @@ func (a *app) snippetsListView(st *snippetsState) {
 				ui.Column().Style(s.Padding(20, 8), s.Align(s.Center), s.Gap(4)).Children(func() {
 					ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(msgColor))
 				})
-				return
-			}
+			} else {
+				ui.ScrollView().TrackScroll(&st.scroll).Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.MaxHeight(412), s.Margin(0, -8)).Children(func() {
+					ui.Column().Style(s.Gap(2), s.Padding(0, 12, 0, 8)).Children(func() {
+						for i, item := range filtered {
+							it := item
+							idx := i
 
-			ui.ScrollView().TrackScroll(&st.scroll).Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.MaxHeight(460), s.Margin(0, -8)).Children(func() {
-				ui.Column().Style(s.Gap(2), s.Padding(0, 12, 0, 8)).Children(func() {
-					for i, item := range filtered {
-						it := item
-						idx := i
-						title := snippetDisplayTitle(it)
-						preview := snippetDisplayPreview(it)
-						row := ui.Row().Key(it.ID).Style(
-							s.Padding(4, 8),
-							s.Gap(8),
-							s.Radius(rRow),
-							s.Align(s.Center),
-							s.Hover(s.Background(p.wash)),
-							hoverColorTransition,
-						)
-						if idx == st.hl {
-							row.Style(s.Background(p.wash))
-							if st.needScroll {
-								st.needScroll = false
-								row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+							title := snippetDisplayTitle(it)
+							preview := snippetDisplayPreview(it)
+							selected := idx == st.hl
+							confirming := st.confirmDeleteID == it.ID
+							canMoveUp := !searching && idx > 0 && filtered[idx-1].Pinned == it.Pinned
+							canMoveDown := !searching && idx+1 < len(filtered) && filtered[idx+1].Pinned == it.Pinned
+
+							// 每行保持局部 hoverSig 仅控制行尾工具显隐，避免悬停移动时重建整张列表；行高严格等高，防止双击位移误触。
+							hoverSig := ui.NewSignal(false)
+							row := ui.Row().Key(it.ID).Style(
+								s.Padding(6, 8),
+								s.Gap(8),
+								s.Radius(rRow),
+								s.Align(s.Center),
+								hoverColorTransition,
+							)
+							if selected {
+								row.Style(s.Background(p.tint))
+								if st.needScroll {
+									st.needScroll = false
+									row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+								}
+							} else {
+								row.Style(s.Background(s.Transparent), s.Hover(s.Background(p.wash)))
 							}
-						}
-						row.Children(func() {
-							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-								ui.Text(title).Style(
-									s.FontSize(fsBody),
-									s.FontWeight(s.Weight(fwMedium)),
-									s.SingleLine(true),
-								)
-								if preview != "" {
-									ui.Text(preview).Style(
-										s.FontSize(fsSmall),
-										s.TextColor(s.Palette.TextMuted),
-										s.SingleLine(true),
-									)
-								}
+							row.OnHover(func(in bool) {
+								hoverSig.Set(in)
 							})
-							ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-								if st.managing {
-									compactButton(l.SnippetsEdit()).Key("snippet-edit-" + it.ID).OnClick(func() {
-										a.startEditSnippet(&it)
-									})
-									compactDangerButton(l.SnippetsDelete()).Key("snippet-delete-" + it.ID).OnClick(func() {
-										a.deleteSnippet(it.ID)
-										if searchIn != nil {
-											searchIn.Focus()
-										}
-									})
-									return
-								}
-								insertBtn := compactButton(l.SnippetsInsert()).Key("snippet-insert-" + it.ID).Disabled(!canDeliver)
-								insertBtn.OnClick(func() {
-									a.applySnippet(l, it, false)
-								})
-								sendBtn := compactTintButton(l.SnippetsSend()).Key("snippet-send-" + it.ID).Disabled(!canDeliver)
-								sendBtn.OnClick(func() {
-									a.applySnippet(l, it, true)
-								})
-							})
-						})
-					}
-				})
-			})
 
-			if !st.managing && !canDeliver {
-				hline().Style(s.Margin(2, 0))
-				mutedText(l.SnippetsNoTerminal(), s.FontSize(fsSmall), s.Padding(2, 4))
+							row.Children(func() {
+								// 点击左侧文字区直接填入输入框/终端（与手机端一致），与右侧图标区隔离防误触。
+								textArea := ui.Column().Key("snippet-body-"+it.ID).Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2))
+								textArea.OnPointer(func(ev ui.PointerEvent) {
+									if ev.Kind != ui.PointerPress || ev.Button != 0 {
+										return
+									}
+									if canDeliver {
+										a.applySnippet(l, it, false)
+										return
+									}
+									if st.hl != idx || st.confirmDeleteID != "" {
+										st.hl = idx
+										st.confirmDeleteID = ""
+										st.bump()
+									}
+								})
+								textArea.Children(func() {
+									ui.Row().Style(s.Gap(4), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+										if it.Pinned {
+											styledIcon(iconPinBadge, fsSmall, s.Palette.Accent)
+										}
+										titleColor := s.Palette.Text
+										if selected {
+											titleColor = s.Palette.Accent
+										}
+										ui.Text(title).Style(
+											s.FontSize(fsBody),
+											s.FontWeight(s.Weight(fwMedium)),
+											s.TextColor(titleColor),
+											s.SingleLine(true),
+											s.Grow(1),
+											s.Shrink(1),
+											s.MinWidth(0),
+										)
+									})
+									if preview != "" {
+										ui.Text(preview).Style(
+											s.FontSize(fsSmall),
+											s.TextColor(s.Palette.TextMuted),
+											s.MaxLines(1),
+										)
+									}
+								})
+
+								// 行尾动作区：待确认删除时独占；平时悬停/选中展开管理图标，最右侧固定展示直发纸飞机图标（与手机端一致）
+								ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+									if confirming {
+										compactDangerButton(l.SnippetsConfirmDelete()).Key("snippet-delete-confirm-" + it.ID).OnClick(func() {
+											a.deleteSnippet(it.ID)
+											if searchIn != nil {
+												searchIn.Focus()
+											}
+										})
+										quietIconButton(iconClose, l.CommonCancel(), compactBox(), smallIcon()).Key("snippet-delete-cancel-" + it.ID).OnClick(func() {
+											st.confirmDeleteID = ""
+											st.bump()
+										})
+										return
+									}
+									ui.DynamicOn(func() bool {
+										return hoverSig.Get() || selected
+									}, func(showTools bool) {
+										if !showTools {
+											return
+										}
+										ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+											pinTip := l.SnippetsPin()
+											pinIcon := iconPin
+											if it.Pinned {
+												pinTip = l.SnippetsUnpin()
+												pinIcon = iconPinBadge
+											}
+											pinBtn := quietIconButton(pinIcon, pinTip, compactBox(), smallIcon()).Key("snippet-pin-" + it.ID)
+											if it.Pinned {
+												pinBtn.Style(s.TextColor(s.Palette.Accent))
+											}
+											pinBtn.OnClick(func() {
+												a.togglePinSnippet(it.ID)
+											})
+											if canMoveUp {
+												quietIconButton(iconUp, l.SnippetsMoveUp(), compactBox(), smallIcon()).Key("snippet-up-" + it.ID).OnClick(func() {
+													a.moveSnippet(it.ID, -1)
+												})
+											}
+											if canMoveDown {
+												quietIconButton(iconDown, l.SnippetsMoveDown(), compactBox(), smallIcon()).Key("snippet-down-" + it.ID).OnClick(func() {
+													a.moveSnippet(it.ID, 1)
+												})
+											}
+											quietIconButton(iconPencil, l.SnippetsEdit(), compactBox(), smallIcon()).Key("snippet-edit-" + it.ID).OnClick(func() {
+												a.startEditSnippet(&it)
+											})
+											quietIconButton(iconTrash, l.SnippetsDelete(), compactBox(), smallIcon()).Key("snippet-delete-" + it.ID).OnClick(func() {
+												st.hl = idx
+												st.confirmDeleteID = it.ID
+												st.bump()
+											})
+										})
+									})
+									if canDeliver {
+										sendTip := l.SnippetsSend() + " " + shortcutText(ui.Cmd, ui.KeyEnter)
+										sendBtn := quietIconButton(iconSend, l.SnippetsSend(), compactBox(), smallIcon()).
+											Key("snippet-send-" + it.ID).
+											Tooltip(sendTip).
+											Style(s.TextColor(s.Palette.Accent))
+										sendBtn.OnClick(func() {
+											a.applySnippet(l, it, true)
+										})
+									}
+								})
+							})
+						}
+					})
+				})
 			}
 		})
 	})
@@ -1058,9 +1396,13 @@ func (a *app) snippetsEditView(st *snippetsState) {
 		return L().SnippetsBodyPlaceholder()
 	}
 
-	root := ui.Column().Style(s.Gap(8)).OverlayShortcut(0, ui.KeyEscape, func() {
-		a.cancelEditSnippet()
-	})
+	root := ui.Column().Style(s.Gap(8)).
+		OverlayShortcut(0, ui.KeyEscape, func() {
+			a.cancelEditSnippet()
+		}).
+		OverlayShortcut(ui.Cmd, ui.KeyEnter, func() {
+			a.saveEditSnippet()
+		})
 	root.Children(func() {
 		ui.Dynamic(func() {
 			if ui.InWindow() {
@@ -1094,7 +1436,7 @@ func (a *app) snippetsEditView(st *snippetsState) {
 		})
 		ui.Column().Style(s.Gap(4)).Children(func() {
 			ui.Text(bodyLabelFn).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-			bodyIn := fieldAreaSig(st.textSig, "", 120)
+			bodyIn := fieldAreaSig(st.textSig, "", 132)
 			bodyIn.Placeholder(bodyPlaceholderFn)
 			bodyIn.Element.Key("snippets-edit-body").Label(bodyPlaceholderFn)
 			bodyIn.OnSubmit(func() {
@@ -1102,17 +1444,20 @@ func (a *app) snippetsEditView(st *snippetsState) {
 			})
 		})
 		ui.Dynamic(func() {
+			rev := st.ensureRev()
+			rev.Get()
 			if ui.InWindow() {
 				_ = currentTheme(ui.Current())
 				_ = ui.Current().Locale()
 			}
 			l := L()
 			empty := strings.TrimSpace(st.textSig.Get()) == ""
-			ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
-				textButton(l.CommonCancel()).Key("snippets-edit-cancel").OnClick(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Checkbox(st.pinnedSig, l.SnippetsPinToggleLabel()).Key("snippets-edit-pin").Style(s.Grow(1))
+				textButton(l.CommonCancel()).Key("snippets-edit-cancel").Disabled(st.saving).OnClick(func() {
 					a.cancelEditSnippet()
 				})
-				accentButton(l.CommonSave()).Key("snippets-edit-save").Disabled(empty).OnClick(func() {
+				accentButton(l.CommonSave()).Key("snippets-edit-save").Disabled(empty || st.saving).OnClick(func() {
 					a.saveEditSnippet()
 				})
 			})

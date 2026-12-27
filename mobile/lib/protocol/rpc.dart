@@ -32,6 +32,7 @@ const posseCapabilities = [
   'posse.models.v1',
   'posse.chat.v1',
   'posse.cheatsheet.v1',
+  'posse.snippets.v1',
   deflateCapability,
 ];
 

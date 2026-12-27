@@ -437,8 +437,8 @@ func TestSnippetsStatusBarViewHostSwitchLocaleAndKeyboard(t *testing.T) {
 	if a.branchPop != nil || a.state.RightPanel != "" {
 		t.Fatalf("opening snippets must close branchPop and RightPanel, got branchPop=%v RightPanel=%q", a.branchPop, a.state.RightPanel)
 	}
-	if !tt.HasText(mZH.SnippetsDefaultReviewTitle()) || !tt.HasText(mZH.SnippetsNoTerminal()) {
-		t.Fatalf("snippets popover missing default item or no-terminal hint: %v", tt.Texts())
+	if !tt.HasText(mZH.SnippetsDefaultReviewTitle()) || !tt.HasText(mZH.SnippetsNoTarget()) {
+		t.Fatalf("snippets popover missing default item or no-target hint: %v", tt.Texts())
 	}
 
 	// 无可投递终端时在搜索框按回车：不得关闭浮层或刷出全局报错
@@ -670,7 +670,7 @@ func TestSnippetsClosesOnDockedDrawerToggle(t *testing.T) {
 	}
 }
 
-func TestSnippetsManageModeToggleAndActions(t *testing.T) {
+func TestSnippetsCompactCardPinReorderInlineDeleteAndDiscTarget(t *testing.T) {
 	a := previewApp(t)
 	a.home = t.TempDir()
 	w := &a.workspaces[0]
@@ -694,139 +694,146 @@ func TestSnippetsManageModeToggleAndActions(t *testing.T) {
 	}, 900, 600)
 	tt.Frame()
 
-	// 1. 默认模式：顶栏「管理」在「新建」右侧，行内仅显示「输入」「发送」，不显示「编辑」「删除」
+	// 1. 打开精简单栏浮层：无底栏、顶栏仅 + 图标、每行展示直发图标，选中行展示置顶/排序/编辑/删除图标
 	tt.Click(mZH.SnippetsTitle())
 	tt.Frame()
-	newEl, ok := tt.Find(mZH.SnippetsNew())
-	if !ok {
-		t.Fatalf("new button %q not found: %v", mZH.SnippetsNew(), tt.Texts())
+	if _, ok := tt.Find(mZH.SnippetsNew()); !ok {
+		t.Fatalf("top add icon button label %q not found", mZH.SnippetsNew())
 	}
-	manageEl, ok := tt.Find(mZH.SnippetsManage())
-	if !ok {
-		t.Fatalf("manage button %q not found: %v", mZH.SnippetsManage(), tt.Texts())
-	}
-	if manageEl.X <= newEl.X {
-		t.Fatalf("manage button (x=%v) must sit to the right of new button (x=%v)", manageEl.X, newEl.X)
-	}
-	if !tt.HasText(mZH.SnippetsInsert()) || !tt.HasText(mZH.SnippetsSend()) {
-		t.Fatalf("normal mode should show insert & send: %v", tt.Texts())
-	}
-	if tt.HasText(mZH.SnippetsEdit()) || tt.HasText(mZH.SnippetsDelete()) || tt.HasText(mZH.SnippetsBack()) {
-		t.Fatalf("normal mode must hide edit/delete/back: %v", tt.Texts())
+	if _, ok := tt.Find(mZH.SnippetsSend()); !ok {
+		t.Fatalf("inline send icon button label %q not found", mZH.SnippetsSend())
 	}
 
-	// 2. 点击「管理」：按钮变成「返回」，行内显示「编辑」「删除」并隐藏「输入」「发送」
-	tt.Click(mZH.SnippetsManage())
+	// 2. 置顶第二条片段：应自动移动到首位（无分组 header 占位，行内图钉标示置顶）
+	secondID := a.snippetsOwner().items[1].ID
+	a.togglePinSnippet(secondID)
 	tt.Frame()
-	if !a.snippetsOwner().managing {
-		t.Fatal("clicking manage should enter managing mode")
-	}
-	if !tt.HasText(mZH.SnippetsBack()) || tt.HasText(mZH.SnippetsManage()) {
-		t.Fatalf("manage mode should swap Manage to Back: %v", tt.Texts())
-	}
-	if !tt.HasText(mZH.SnippetsEdit()) || !tt.HasText(mZH.SnippetsDelete()) {
-		t.Fatalf("manage mode should show edit & delete: %v", tt.Texts())
-	}
-	if tt.HasText(mZH.SnippetsInsert()) || tt.HasText(mZH.SnippetsSend()) {
-		t.Fatalf("manage mode must hide insert & send: %v", tt.Texts())
+	if !a.snippetsOwner().items[0].Pinned || a.snippetsOwner().items[0].ID != secondID {
+		t.Fatalf("expected pinned %s at index 0, got %+v", secondID, a.snippetsOwner().items)
 	}
 
-	// 管理态下按 Cmd+Enter 不得向终端发送文本
-	tt.Key(ui.Cmd, ui.KeyEnter)
+	// 3. 普通组内上移/下移，跨分组移动拒绝
+	normalFirst := a.snippetsOwner().items[1].ID
+	normalSecond := a.snippetsOwner().items[2].ID
+	a.moveSnippet(normalSecond, -1)
 	tt.Frame()
-	if conn.String() != "" {
-		t.Fatalf("Cmd+Enter in manage mode must not write to terminal, got %q", conn.String())
+	if a.snippetsOwner().items[1].ID != normalSecond || a.snippetsOwner().items[2].ID != normalFirst {
+		t.Fatalf("expected normal items swapped, got %+v", a.snippetsOwner().items)
+	}
+	a.moveSnippet(normalSecond, -1)
+	if a.snippetsOwner().items[0].ID != secondID {
+		t.Fatalf("normal item must not cross pinned boundary: %+v", a.snippetsOwner().items)
 	}
 
-	// 管理态下点击「编辑」进入编辑页，保存后仍留在管理态，方便连续维护多条片段
-	tt.Click(mZH.SnippetsEdit())
-	tt.Frame()
-	if !a.snippetsOwner().editing || !tt.HasText(mZH.SnippetsEditTitle()) {
-		t.Fatalf("clicking Edit should open edit view: editing=%v texts=%v", a.snippetsOwner().editing, tt.Texts())
-	}
-	a.snippetsOwner().titleSig.Set("代码深查")
-	tt.Frame()
-	tt.Click(mZH.CommonSave())
-	tt.Frame()
-	if a.snippetsOwner().editing || !a.snippetsOwner().managing || !tt.HasText("代码深查") || !tt.HasText(mZH.SnippetsBack()) {
-		t.Fatalf("saving edit from manage mode should stay in manage mode: editing=%v managing=%v texts=%v", a.snippetsOwner().editing, a.snippetsOwner().managing, tt.Texts())
-	}
-
-	// 管理态下点击「删除」删除对应片段
+	// 4. 点击当前选中行的删除图标进入 inline 二次确认，按 Esc 取消确认不关浮层；再次点击确认删除才真正删掉
 	beforeCount := len(a.snippetsOwner().items)
-	tt.Click(mZH.SnippetsDelete())
+	if err := tt.Click(mZH.SnippetsDelete()); err != nil {
+		t.Fatalf("click delete icon: %v", err)
+	}
+	tt.Frame()
+	if a.snippetsOwner().confirmDeleteID == "" || !tt.HasText(mZH.SnippetsConfirmDelete()) {
+		t.Fatalf("expected inline confirm delete button, confirmID=%q texts=%v", a.snippetsOwner().confirmDeleteID, tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !a.snippetsOwner().open || a.snippetsOwner().confirmDeleteID != "" {
+		t.Fatalf("first Esc should cancel delete confirm while keeping popover open: open=%v confirmID=%q", a.snippetsOwner().open, a.snippetsOwner().confirmDeleteID)
+	}
+	if err := tt.Click(mZH.SnippetsDelete()); err != nil {
+		t.Fatalf("re-click delete icon: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(mZH.SnippetsConfirmDelete()); err != nil {
+		t.Fatalf("click confirm delete: %v", err)
+	}
 	tt.Frame()
 	if len(a.snippetsOwner().items) != beforeCount-1 {
-		t.Fatalf("items count = %d, want %d after delete", len(a.snippetsOwner().items), beforeCount-1)
+		t.Fatalf("items count = %d, want %d after confirmed delete", len(a.snippetsOwner().items), beforeCount-1)
 	}
 
-	// 3. 点击「返回」恢复高频默认态：隐藏「编辑」「删除」，恢复「输入」「发送」与「管理」
-	tt.Click(mZH.SnippetsBack())
+	// 5. Cmd+E 直接进入当前高亮项编辑页并支持切换置顶
+	tt.Key(ui.Cmd, ui.KeyE)
 	tt.Frame()
-	if a.snippetsOwner().managing {
-		t.Fatal("clicking Back should exit managing mode")
+	if !a.snippetsOwner().editing || !tt.HasText(mZH.SnippetsEditTitle()) {
+		t.Fatalf("Cmd+E should open edit view: editing=%v texts=%v", a.snippetsOwner().editing, tt.Texts())
 	}
-	if !tt.HasText(mZH.SnippetsManage()) || !tt.HasText(mZH.SnippetsInsert()) || !tt.HasText(mZH.SnippetsSend()) {
-		t.Fatalf("normal mode not restored after clicking Back: %v", tt.Texts())
+	a.snippetsOwner().titleSig.Set("代码深查")
+	a.snippetsOwner().pinnedSig.Set(true)
+	tt.Frame()
+	if err := tt.Click(mZH.CommonSave()); err != nil {
+		t.Fatalf("save edit: %v", err)
 	}
-	if tt.HasText(mZH.SnippetsEdit()) || tt.HasText(mZH.SnippetsDelete()) {
-		t.Fatalf("edit/delete should be hidden after clicking Back: %v", tt.Texts())
+	tt.Frame()
+	if a.snippetsOwner().editing || !tt.HasText("代码深查") {
+		t.Fatalf("expected saved title visible: editing=%v texts=%v", a.snippetsOwner().editing, tt.Texts())
 	}
 
-	// 4. 管理态按 Esc 先退出管理态（不关浮层）；上下键仍可切换选中态
-	tt.Click(mZH.SnippetsManage())
-	tt.Frame()
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if a.snippetsOwner().managing || !a.snippetsOwner().open {
-		t.Fatalf("first Esc in manage mode should exit manage mode while keeping popover open: managing=%v open=%v", a.snippetsOwner().managing, a.snippetsOwner().open)
+	// 6. 单击片段行正文区直接填入终端（不回车）
+	wantText := a.snippetsOwner().items[0].Text
+	if err := tt.Click("代码深查"); err != nil {
+		t.Fatalf("click snippet row to insert: %v", err)
 	}
-	if err := tt.Click(mZH.SnippetsSearchPlaceholder()); err != nil {
-		t.Fatalf("focus search input: %v", err)
-	}
-	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if a.snippetsOwner().hl != 1 {
-		t.Fatalf("KeyDown should move selection to 1, got %d", a.snippetsOwner().hl)
-	}
-	tt.Key(0, ui.KeyUp)
-	tt.Frame()
-	if a.snippetsOwner().hl != 0 {
-		t.Fatalf("KeyUp should move selection back to 0, got %d", a.snippetsOwner().hl)
-	}
-
-	// 5. 列表内容单行截断且紧凑，悬停条目文字区不弹出完整正文 Tooltip，按 Esc 直接关闭浮层
-	multiText := "第一行摘要\n第二行完整说明内容"
-	a.snippetsOwner().items[0].Text = multiText
-	a.snippetsOwner().bump()
-	tt.Frame()
-	first := a.snippetsOwner().items[0]
-	row1, ok1 := tt.Find(snippetDisplayTitle(first))
-	if !ok1 {
-		t.Fatalf("first snippet title %q not found", snippetDisplayTitle(first))
-	}
-	if len(a.snippetsOwner().items) >= 2 {
-		row2, ok2 := tt.Find(snippetDisplayTitle(a.snippetsOwner().items[1]))
-		if !ok2 {
-			t.Fatalf("second snippet title not found")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(conn.String(), wantText) {
+			break
 		}
-		if deltaY := row2.Y - row1.Y; deltaY > 48 {
-			t.Fatalf("compact single-line row pitch = %v, want <= 48", deltaY)
-		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if err := tt.Hover(snippetDisplayTitle(first)); err != nil {
-		t.Fatalf("hover snippet title: %v", err)
+	if !strings.Contains(conn.String(), wantText) {
+		t.Fatalf("expected terminal write containing snippet text, got %q", conn.String())
 	}
-	tt.Advance(700 * time.Millisecond)
-	tt.Frame()
-	if tt.HasText(multiText) {
-		t.Fatalf("hovering snippet row must not show full text tooltip %q, texts=%v", multiText, tt.Texts())
-	}
-
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
 	if a.snippetsOwner().open {
-		t.Fatal("Esc in normal mode should close snippets popover")
+		t.Fatal("popover should close after insert")
+	}
+
+	// 7. 机器人对话目标：主聊天页可填入输入框且不丢失原草稿；打开文档子标签时不可投递；开启飞书群同步时直发弹二次确认
+	roomKey := "bot-room-1"
+	a.selected = discTabKey(roomKey)
+	a.disc.sel = roomKey
+	a.disc.details = map[string]*discDetail{
+		roomKey: {
+			key: roomKey,
+			info: discSummary{
+				Key:          roomKey,
+				Title:        "研发群",
+				Status:       "active",
+				Lark:         true,
+				LarkChatType: "group",
+			},
+		},
+	}
+	a.disc.text = "已有草稿"
+	a.disc.clientID = "stale-id"
+	a.disc.syncToLark = true
+
+	target := a.resolveSnippetTarget()
+	if target.kind != snippetTargetDiscussion || !target.syncToLark || !target.canDeliver(a.request()) {
+		t.Fatalf("expected writable discussion target with syncToLark, got %+v", target)
+	}
+	// 填入机器人草稿应换行追加、清空旧 clientID 并设置焦点
+	a.applySnippet(mZH, promptSnippet{ID: "x", Title: "T", Text: "请先复述计划"}, false)
+	if a.disc.text != "已有草稿\n请先复述计划" || a.disc.clientID != "" || a.disc.focusInput != roomKey {
+		t.Fatalf("unexpected disc draft after insert: text=%q clientID=%q focus=%q", a.disc.text, a.disc.clientID, a.disc.focusInput)
+	}
+	// 飞书群同步开启时直发必须弹确认框而非直接发送
+	a.confirmTitle = ""
+	a.confirmDo = nil
+	a.applySnippet(mZH, promptSnippet{ID: "x", Title: "T", Text: "敏感内部提示词"}, true)
+	if a.confirmDo == nil || a.confirmTitle != mZH.SnippetsSendLarkTitle() {
+		t.Fatalf("expected lark group send confirmation, got title=%q do=%v", a.confirmTitle, a.confirmDo != nil)
+	}
+	a.confirmTitle = ""
+	a.confirmDo = nil
+
+	// 机器人内嵌文档子标签（hasSub=true 且 termID=""）不可向后台聊天盲发
+	tabSt := a.discTabsFor(roomKey)
+	tabSt.tabs = []discSubTab{{key: "doc:README.md"}}
+	tabSt.active = "doc:README.md"
+	docTarget := a.resolveSnippetTarget()
+	if docTarget.canDeliver(a.request()) {
+		t.Fatalf("doc sub-tab inside discussion must not be deliverable, got %+v", docTarget)
 	}
 }
 
@@ -846,7 +853,7 @@ func TestToggleSnippetsShortcut(t *testing.T) {
 		t.Fatal("Cmd+; should open snippets popover")
 	}
 	st := a.snippetsOwner()
-	st.managing = true
+	st.confirmDeleteID = st.items[0].ID
 	st.query = "审查"
 	a.startEditSnippet(&st.items[0])
 	tt.Frame()
@@ -855,8 +862,8 @@ func TestToggleSnippetsShortcut(t *testing.T) {
 	}
 	tt.Key(ui.Cmd, ui.KeySemicolon)
 	tt.Frame()
-	if st.open || st.managing || st.editing || st.editID != "" {
-		t.Fatalf("pressing Cmd+; in edit mode must close and reset state: open=%v managing=%v editing=%v editID=%q", st.open, st.managing, st.editing, st.editID)
+	if st.open || st.confirmDeleteID != "" || st.editing || st.editID != "" {
+		t.Fatalf("pressing Cmd+; in edit mode must close and reset state: open=%v confirmDeleteID=%q editing=%v editID=%q", st.open, st.confirmDeleteID, st.editing, st.editID)
 	}
 	tt.Key(ui.Cmd, ui.KeySemicolon)
 	tt.Frame()

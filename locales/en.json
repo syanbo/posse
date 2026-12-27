@@ -16188,10 +16188,6 @@
   "@snippetsBodyPlaceholder": {
     "description": "Placeholder for the snippet body textarea."
   },
-  "snippetsInsert": "Insert",
-  "@snippetsInsert": {
-    "description": "Action button on a snippet row that pastes the snippet into the active terminal without pressing Enter."
-  },
   "snippetsSend": "Send",
   "@snippetsSend": {
     "description": "Action button on a snippet row that pastes the snippet into the active terminal and presses Enter."
@@ -16202,7 +16198,48 @@
   },
   "snippetsDelete": "Delete",
   "@snippetsDelete": {
-    "description": "Action button on a snippet row in manage mode to delete the prompt snippet."
+    "description": "Action button on a snippet row to delete the prompt snippet."
+  },
+  "snippetsConfirmDelete": "Confirm delete",
+  "@snippetsConfirmDelete": {
+    "description": "Inline confirmation button shown before deleting a prompt snippet."
+  },
+  "snippetsPin": "Pin",
+  "@snippetsPin": {
+    "description": "Action button tooltip to pin a prompt snippet to the top."
+  },
+  "snippetsUnpin": "Unpin",
+  "@snippetsUnpin": {
+    "description": "Action button tooltip to unpin a prompt snippet."
+  },
+  "snippetsMoveUp": "Move up",
+  "@snippetsMoveUp": {
+    "description": "Action button tooltip to move a prompt snippet up within its section."
+  },
+  "snippetsMoveDown": "Move down",
+  "@snippetsMoveDown": {
+    "description": "Action button tooltip to move a prompt snippet down within its section."
+  },
+  "snippetsPinToggleLabel": "Pin to top",
+  "@snippetsPinToggleLabel": {
+    "description": "Checkbox label inside the snippet editor to pin the snippet to the top."
+  },
+  "snippetsSendLarkTitle": "Send directly to Feishu group?",
+  "@snippetsSendLarkTitle": {
+    "description": "Confirmation dialog title before sending a snippet directly into a Feishu group chat."
+  },
+  "snippetsSendLarkBody": "“{label}” syncs messages to the Feishu group. Sending directly will post this snippet to the group chat.",
+  "@snippetsSendLarkBody": {
+    "description": "Confirmation dialog body before sending a snippet directly into a Feishu group chat.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "snippetsNoTarget": "Switch to a writable terminal or bot chat first",
+  "@snippetsNoTarget": {
+    "description": "Notice shown when no live writable terminal or active bot chat is available for snippet delivery."
   },
   "snippetsEmpty": "No snippets yet. Click New to add one.",
   "@snippetsEmpty": {
@@ -16273,14 +16310,6 @@
         "type": "String"
       }
     }
-  },
-  "snippetsManage": "Manage",
-  "@snippetsManage": {
-    "description": "Compact button label to enter snippet management mode for editing and deleting items."
-  },
-  "snippetsBack": "Back",
-  "@snippetsBack": {
-    "description": "Compact button label to exit snippet management mode and return to insert/send actions."
   },
   "pluginsOfficialTitle": "Official Plugins",
   "@pluginsOfficialTitle": {

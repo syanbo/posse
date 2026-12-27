@@ -4034,4 +4034,111 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get botPermSkip => '自动';
+
+  @override
+  String get keysSnippets => '常用片段';
+
+  @override
+  String get snippetsTitle => '常用片段';
+
+  @override
+  String get snippetsSearchHint => '搜索常用片段…';
+
+  @override
+  String get snippetsNew => '新建片段';
+
+  @override
+  String get snippetsEdit => '编辑片段';
+
+  @override
+  String get snippetsTitleLabel => '标题（可选）';
+
+  @override
+  String get snippetsTitleHint => '例如：审查代码';
+
+  @override
+  String get snippetsBodyLabel => '内容';
+
+  @override
+  String get snippetsBodyHint => '输入常用提示词…';
+
+  @override
+  String get snippetsPin => '置顶';
+
+  @override
+  String get snippetsUnpin => '取消置顶';
+
+  @override
+  String get snippetsPinToggle => '置顶到顶部';
+
+  @override
+  String get snippetsInsert => '填入';
+
+  @override
+  String get snippetsSend => '直接发送';
+
+  @override
+  String get snippetsCopy => '复制全文';
+
+  @override
+  String get snippetsCopied => '已复制片段';
+
+  @override
+  String get snippetsDelete => '删除片段';
+
+  @override
+  String get snippetsDeleteConfirmTitle => '删除常用片段？';
+
+  @override
+  String snippetsDeleteConfirmBody(String title) {
+    return '将同步从电脑和手机删除「$title」。';
+  }
+
+  @override
+  String get snippetsEmpty => '还没有常用片段，点右上角 + 新建';
+
+  @override
+  String get snippetsNoMatch => '没有匹配的片段';
+
+  @override
+  String get snippetsUpgradeHint => '升级电脑端 Posse 后可编辑并双向同步片段';
+
+  @override
+  String get snippetsOfflineHint => '离线只读模式，连上电脑后可编辑同步';
+
+  @override
+  String get snippetsSendShellTitle => '直接发送到普通终端？';
+
+  @override
+  String get snippetsSendShellBody => '当前终端没有运行 AI Agent，直接发送会回车执行这段文本。';
+
+  @override
+  String get snippetsSendLarkTitle => '直接发送到飞书群？';
+
+  @override
+  String get snippetsSendLarkBody => '当前会话已开启同步到飞书群，直接发送会把这段提示词发进群聊。';
+
+  @override
+  String get snippetsAgentWaiting => '当前 Agent 正在等待确认，请先处理审批后再发送';
+
+  @override
+  String get snippetsDefaultReviewTitle => '审查代码';
+
+  @override
+  String get snippetsDefaultReviewText =>
+      '审查当前改动，重点指出潜在 Bug、边界条件、并发安全和回归风险，按严重程度列出问题与具体修改建议。';
+
+  @override
+  String get snippetsDefaultRestateTitle => '先复述目的';
+
+  @override
+  String get snippetsDefaultRestateText =>
+      '先不要动手改代码。先用自己的话复述我想要达成什么目的、涉及哪些影响范围，以及你打算怎么实现，确认后再开始。';
+
+  @override
+  String get snippetsDefaultSummaryTitle => '总结改动与验证';
+
+  @override
+  String get snippetsDefaultSummaryText =>
+      '简洁总结这次改了哪些文件、核心原因和已执行的验证结果；如果有未验证项或遗留风险请单独列出。';
 }

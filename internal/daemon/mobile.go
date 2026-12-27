@@ -23,6 +23,7 @@ import (
 	"posse/internal/mobile"
 	"posse/internal/procmem"
 	"posse/internal/rpc"
+	"posse/internal/snippets"
 	"posse/internal/store"
 	"posse/internal/usage"
 )
@@ -128,6 +129,26 @@ func (h mobileHost) EnsureChat(ctx context.Context, name string) (string, error)
 
 func (h mobileHost) TerminalCheatsheet(ctx context.Context, terminalID, agentName string) (cheatsheet.TerminalInfo, error) {
 	return h.d.terminalCheatsheetInfo(ctx, terminalID, agentName)
+}
+
+func (h mobileHost) SnippetsRev() int64 {
+	return h.d.snippetsRevision()
+}
+
+func (h mobileHost) SnippetsList(locale string) snippets.ListResult {
+	return h.d.snippetsListData(locale)
+}
+
+func (h mobileHost) SnippetsSave(locale, id, title, text string, pinned bool) (snippets.MutateResult, error) {
+	return h.d.snippetsSaveData(locale, id, title, text, pinned)
+}
+
+func (h mobileHost) SnippetsDelete(locale, id string) (snippets.MutateResult, error) {
+	return h.d.snippetsDeleteData(locale, id)
+}
+
+func (h mobileHost) SnippetsReorder(locale string, ids []string, pinnedIDs []string, hasPinned bool) (snippets.MutateResult, error) {
+	return h.d.snippetsReorderData(locale, ids, pinnedIDs, hasPinned)
 }
 
 func buildMobileHostMeta(goos, goarch, edition string, managed bool, version, commit string) mobile.HostMeta {

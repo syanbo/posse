@@ -64,6 +64,7 @@ void main() {
     // 存下的顺序不变，重复的 Esc 去掉；没存的内置键插在默认顺序里它前面那个键后面（quickCommandsKey 排在最前）
     expect(names, [
       quickCommandsKey,
+      snippetsKey,
       'Esc',
       'Tab',
       'Enter',
@@ -98,8 +99,16 @@ void main() {
       }),
     );
     expect(
-      [for (final k in back.barKeys) k.builtin ?? k.custom!.shown].take(6),
-      [quickCommandsKey, 'image', 'paste', 'voice', '/compact', 'Esc'],
+      [for (final k in back.barKeys) k.builtin ?? k.custom!.shown].take(7),
+      [
+        quickCommandsKey,
+        snippetsKey,
+        'image',
+        'paste',
+        'voice',
+        '/compact',
+        'Esc',
+      ],
     );
     expect([
       for (final k in AppSettings.decode(null).barKeys) k.builtin,
@@ -128,6 +137,7 @@ void main() {
     final names = [for (final k in normalizeBarKeys(keys)) k.builtin];
     expect(names, [
       quickCommandsKey,
+      snippetsKey,
       'image',
       'paste',
       'voice',
@@ -202,9 +212,9 @@ void main() {
         ?BarKey.fromJson({'builtin': name}),
     ];
     final norm = normalizeBarKeys(keys);
-    expect(norm[1].builtin, clearInputKey);
+    expect(norm[2].builtin, clearInputKey);
     expect(
-      norm[1].termKey?.label(lookupAppLocalizations(const Locale('zh'))),
+      norm[2].termKey?.label(lookupAppLocalizations(const Locale('zh'))),
       '清空',
     );
     expect(norm.where((k) => k.builtin == clearInputKey).length, 1);

@@ -21,7 +21,7 @@ const (
 // Event 是 events.subscribe 下发的一条轻量事件帧（仅带资源引用与版本号，不含重载荷）。
 type Event struct {
 	Seq        uint64 `json:"seq"`
-	Topic      string `json:"topic"`                // terminal | discussion | task | permission | schedule | lark | plugin | system
+	Topic      string `json:"topic"`                // terminal | discussion | task | permission | schedule | lark | plugin | snippets | system
 	Kind       string `json:"kind"`                 // updated | resync | heartbeat
 	ResourceID string `json:"resourceId,omitempty"` // 相关资源 ID（可选）
 	Rev        int64  `json:"rev,omitempty"`
@@ -152,6 +152,7 @@ var validEventTopics = map[string]bool{
 	"schedule":   true,
 	"lark":       true,
 	"plugin":     true,
+	"snippets":   true,
 	"system":     true,
 }
 

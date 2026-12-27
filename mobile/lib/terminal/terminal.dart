@@ -34,6 +34,8 @@ import 'frames.dart';
 import 'keyboard_lift.dart';
 import 'link_target.dart';
 import 'quick_commands_sheet.dart';
+import '../snippets/snippets_model.dart';
+import '../snippets/snippets_sheet.dart';
 import 'term_colors.dart';
 import 'terminal_draft_bar.dart';
 import 'terminal_scrollbar.dart';
@@ -1773,6 +1775,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   QuickCommandsData? _cachedQuickCommands;
   String? _cachedQuickCommandsLocale;
   var _openingQuickCommands = false;
+  var _openingSnippets = false;
 
   /// 打开当前 agent 的快捷命令面板，选中后不清空不回车直接填入底部草稿输入框。
   Future<void> _openQuickCommands() async {
@@ -1817,6 +1820,54 @@ class _TerminalScreenState extends State<TerminalScreen>
       _insertSelectionToDraft(inserted);
     } finally {
       _openingQuickCommands = false;
+    }
+  }
+
+  Future<void> _openSnippets() async {
+    if (_openingSnippets || _ended) return;
+    _openingSnippets = true;
+    try {
+      _dismissKeyboard();
+      final picked = await showSnippetsSheet(
+        context,
+        model: widget.model,
+        allowSend: !_ended && widget.model.rpc != null,
+      );
+      if (!mounted || _ended || picked == null) return;
+      final clean = sanitizeSnippetForTerminal(picked.text);
+      if (clean.isEmpty) return;
+      if (!picked.send) {
+        _insertSelectionToDraft(clean);
+        return;
+      }
+      final tab = _liveTab;
+      final l = context.l10n;
+      if (agentStateOf(tab.state) == AgentState.waiting) {
+        _flash(l.snippetsAgentWaiting);
+        return;
+      }
+      if ((tab.agent ?? '').isEmpty) {
+        final ok = await showPosseConfirm(
+          context,
+          title: l.snippetsSendShellTitle,
+          body: l.snippetsSendShellBody,
+          confirm: l.snippetsSend,
+        );
+        if (!ok || !mounted || _ended) return;
+      }
+      final rpc = widget.model.rpc;
+      if (rpc == null) return;
+      final outcome = await sendTerminal(
+        rpc,
+        terminal: widget.tab.terminalId,
+        text: clean,
+        enter: true,
+      );
+      if (!mounted) return;
+      final note = sendOutcomeText(l, outcome);
+      if (note.isNotEmpty) _flash(note);
+    } finally {
+      _openingSnippets = false;
     }
   }
 
@@ -2293,6 +2344,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                       onQuickCommands: () => unawaited(_openQuickCommands()),
                       showQuickCommands:
                           (_liveTab.agent?.isNotEmpty ?? false) && !_ended,
+                      onSnippets: _ended ? null : () => unawaited(_openSnippets()),
                       onClear: _onClearKey,
                       onCustom: (key) => _sendKey(key.bytes, enter: key.enter),
                       onImage: widget.model.rpc == null || _busy
@@ -2438,6 +2490,7 @@ class TerminalKeyBar extends StatelessWidget {
     required this.onKeyboard,
     this.onQuickCommands,
     this.showQuickCommands = false,
+    this.onSnippets,
     required this.onClear,
     this.onVoice,
     this.onSwitchToDraft,
@@ -2451,6 +2504,7 @@ class TerminalKeyBar extends StatelessWidget {
   final Future<void> Function(List<int> bytes) onKey;
   final VoidCallback? onQuickCommands;
   final bool showQuickCommands;
+  final VoidCallback? onSnippets;
   final VoidCallback onClear;
 
   final PosseAppModel model;
@@ -2583,6 +2637,15 @@ class TerminalKeyBar extends StatelessWidget {
             ),
           ),
         ),
+      );
+    }
+    if (key.builtin == snippetsKey) {
+      return _iconKey(
+        c,
+        icon: Reicons.snippets,
+        size: Ic.medium,
+        label: context.l10n.snippetsTitle,
+        onTap: onSnippets,
       );
     }
     if (key.builtin == 'voice') {

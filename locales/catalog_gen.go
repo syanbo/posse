@@ -52415,24 +52415,6 @@ func (msgs Messages) SnippetsBodyPlaceholder() string {
 	return Catalog.Format(msgs.locale, "snippetsBodyPlaceholder", nil)
 }
 
-// SnippetsInsert says "Insert"
-// in the language the app shows.
-//
-// Action button on a snippet row that pastes the snippet into the active
-// terminal without pressing Enter.
-func SnippetsInsert() string {
-	return Catalog.Say("snippetsInsert", nil)
-}
-
-// SnippetsInsert says "Insert"
-// in the language of msgs.
-//
-// Action button on a snippet row that pastes the snippet into the active
-// terminal without pressing Enter.
-func (msgs Messages) SnippetsInsert() string {
-	return Catalog.Format(msgs.locale, "snippetsInsert", nil)
-}
-
 // SnippetsSend says "Send"
 // in the language the app shows.
 //
@@ -52470,8 +52452,7 @@ func (msgs Messages) SnippetsEdit() string {
 // SnippetsDelete says "Delete"
 // in the language the app shows.
 //
-// Action button on a snippet row in manage mode to delete the prompt
-// snippet.
+// Action button on a snippet row to delete the prompt snippet.
 func SnippetsDelete() string {
 	return Catalog.Say("snippetsDelete", nil)
 }
@@ -52479,10 +52460,159 @@ func SnippetsDelete() string {
 // SnippetsDelete says "Delete"
 // in the language of msgs.
 //
-// Action button on a snippet row in manage mode to delete the prompt
-// snippet.
+// Action button on a snippet row to delete the prompt snippet.
 func (msgs Messages) SnippetsDelete() string {
 	return Catalog.Format(msgs.locale, "snippetsDelete", nil)
+}
+
+// SnippetsConfirmDelete says "Confirm delete"
+// in the language the app shows.
+//
+// Inline confirmation button shown before deleting a prompt snippet.
+func SnippetsConfirmDelete() string {
+	return Catalog.Say("snippetsConfirmDelete", nil)
+}
+
+// SnippetsConfirmDelete says "Confirm delete"
+// in the language of msgs.
+//
+// Inline confirmation button shown before deleting a prompt snippet.
+func (msgs Messages) SnippetsConfirmDelete() string {
+	return Catalog.Format(msgs.locale, "snippetsConfirmDelete", nil)
+}
+
+// SnippetsPin says "Pin"
+// in the language the app shows.
+//
+// Action button tooltip to pin a prompt snippet to the top.
+func SnippetsPin() string {
+	return Catalog.Say("snippetsPin", nil)
+}
+
+// SnippetsPin says "Pin"
+// in the language of msgs.
+//
+// Action button tooltip to pin a prompt snippet to the top.
+func (msgs Messages) SnippetsPin() string {
+	return Catalog.Format(msgs.locale, "snippetsPin", nil)
+}
+
+// SnippetsUnpin says "Unpin"
+// in the language the app shows.
+//
+// Action button tooltip to unpin a prompt snippet.
+func SnippetsUnpin() string {
+	return Catalog.Say("snippetsUnpin", nil)
+}
+
+// SnippetsUnpin says "Unpin"
+// in the language of msgs.
+//
+// Action button tooltip to unpin a prompt snippet.
+func (msgs Messages) SnippetsUnpin() string {
+	return Catalog.Format(msgs.locale, "snippetsUnpin", nil)
+}
+
+// SnippetsMoveUp says "Move up"
+// in the language the app shows.
+//
+// Action button tooltip to move a prompt snippet up within its section.
+func SnippetsMoveUp() string {
+	return Catalog.Say("snippetsMoveUp", nil)
+}
+
+// SnippetsMoveUp says "Move up"
+// in the language of msgs.
+//
+// Action button tooltip to move a prompt snippet up within its section.
+func (msgs Messages) SnippetsMoveUp() string {
+	return Catalog.Format(msgs.locale, "snippetsMoveUp", nil)
+}
+
+// SnippetsMoveDown says "Move down"
+// in the language the app shows.
+//
+// Action button tooltip to move a prompt snippet down within its section.
+func SnippetsMoveDown() string {
+	return Catalog.Say("snippetsMoveDown", nil)
+}
+
+// SnippetsMoveDown says "Move down"
+// in the language of msgs.
+//
+// Action button tooltip to move a prompt snippet down within its section.
+func (msgs Messages) SnippetsMoveDown() string {
+	return Catalog.Format(msgs.locale, "snippetsMoveDown", nil)
+}
+
+// SnippetsPinToggleLabel says "Pin to top"
+// in the language the app shows.
+//
+// Checkbox label inside the snippet editor to pin the snippet to the top.
+func SnippetsPinToggleLabel() string {
+	return Catalog.Say("snippetsPinToggleLabel", nil)
+}
+
+// SnippetsPinToggleLabel says "Pin to top"
+// in the language of msgs.
+//
+// Checkbox label inside the snippet editor to pin the snippet to the top.
+func (msgs Messages) SnippetsPinToggleLabel() string {
+	return Catalog.Format(msgs.locale, "snippetsPinToggleLabel", nil)
+}
+
+// SnippetsSendLarkTitle says "Send directly to Feishu group?"
+// in the language the app shows.
+//
+// Confirmation dialog title before sending a snippet directly into a Feishu
+// group chat.
+func SnippetsSendLarkTitle() string {
+	return Catalog.Say("snippetsSendLarkTitle", nil)
+}
+
+// SnippetsSendLarkTitle says "Send directly to Feishu group?"
+// in the language of msgs.
+//
+// Confirmation dialog title before sending a snippet directly into a Feishu
+// group chat.
+func (msgs Messages) SnippetsSendLarkTitle() string {
+	return Catalog.Format(msgs.locale, "snippetsSendLarkTitle", nil)
+}
+
+// SnippetsSendLarkBody says "“{label}” syncs messages to the Feishu group. Sending directly will post this snippet to the group chat."
+// in the language the app shows.
+//
+// Confirmation dialog body before sending a snippet directly into a Feishu
+// group chat.
+func SnippetsSendLarkBody(label string) string {
+	return Catalog.Say("snippetsSendLarkBody", map[string]any{"label": label})
+}
+
+// SnippetsSendLarkBody says "“{label}” syncs messages to the Feishu group. Sending directly will post this snippet to the group chat."
+// in the language of msgs.
+//
+// Confirmation dialog body before sending a snippet directly into a Feishu
+// group chat.
+func (msgs Messages) SnippetsSendLarkBody(label string) string {
+	return Catalog.Format(msgs.locale, "snippetsSendLarkBody", map[string]any{"label": label})
+}
+
+// SnippetsNoTarget says "Switch to a writable terminal or bot chat first"
+// in the language the app shows.
+//
+// Notice shown when no live writable terminal or active bot chat is
+// available for snippet delivery.
+func SnippetsNoTarget() string {
+	return Catalog.Say("snippetsNoTarget", nil)
+}
+
+// SnippetsNoTarget says "Switch to a writable terminal or bot chat first"
+// in the language of msgs.
+//
+// Notice shown when no live writable terminal or active bot chat is
+// available for snippet delivery.
+func (msgs Messages) SnippetsNoTarget() string {
+	return Catalog.Format(msgs.locale, "snippetsNoTarget", nil)
 }
 
 // SnippetsEmpty says "No snippets yet. Click New to add one."
@@ -52707,42 +52837,6 @@ func DiscReplyTo(author string, summary string) string {
 // quoted message.
 func (msgs Messages) DiscReplyTo(author string, summary string) string {
 	return Catalog.Format(msgs.locale, "discReplyTo", map[string]any{"author": author, "summary": summary})
-}
-
-// SnippetsManage says "Manage"
-// in the language the app shows.
-//
-// Compact button label to enter snippet management mode for editing and
-// deleting items.
-func SnippetsManage() string {
-	return Catalog.Say("snippetsManage", nil)
-}
-
-// SnippetsManage says "Manage"
-// in the language of msgs.
-//
-// Compact button label to enter snippet management mode for editing and
-// deleting items.
-func (msgs Messages) SnippetsManage() string {
-	return Catalog.Format(msgs.locale, "snippetsManage", nil)
-}
-
-// SnippetsBack says "Back"
-// in the language the app shows.
-//
-// Compact button label to exit snippet management mode and return to
-// insert/send actions.
-func SnippetsBack() string {
-	return Catalog.Say("snippetsBack", nil)
-}
-
-// SnippetsBack says "Back"
-// in the language of msgs.
-//
-// Compact button label to exit snippet management mode and return to
-// insert/send actions.
-func (msgs Messages) SnippetsBack() string {
-	return Catalog.Format(msgs.locale, "snippetsBack", nil)
 }
 
 // PluginsOfficialTitle says "Official Plugins"

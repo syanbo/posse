@@ -539,6 +539,9 @@ func (s *Server) status() map[string]any {
 	if _, ok := s.host.(ChatProvider); ok {
 		caps = append(caps, "posse.chat.v1")
 	}
+	if _, ok := s.host.(SnippetsProvider); ok {
+		caps = append(caps, "posse.snippets.v1")
+	}
 	caps = append(caps, "posse.cheatsheet.v1")
 	out := map[string]any{
 		"runtimeId": s.epoch, "protocolVersion": 3, "minCompatibleMobileVersion": 2,
@@ -575,6 +578,9 @@ func (s *Server) status() map[string]any {
 		if bat := p.HostBattery(); bat != nil {
 			out["hostBattery"] = bat
 		}
+	}
+	if p, ok := s.host.(SnippetsProvider); ok {
+		out["snippetsRev"] = p.SnippetsRev()
 	}
 	if hasRemote {
 		if existing, ok := out["hostCapabilities"].([]string); ok {
@@ -745,6 +751,9 @@ func (c *conn) dispatch(req request) error {
 			if bat := p.HostBattery(); bat != nil {
 				resp["hostBattery"] = bat
 			}
+		}
+		if p, ok := s.host.(SnippetsProvider); ok {
+			resp["snippetsRev"] = p.SnippetsRev()
 		}
 		return c.reply(req.ID, resp)
 	case "ui.get":
@@ -1065,6 +1074,9 @@ func (c *conn) dispatch(req request) error {
 		return nil
 	}
 	if c.cheatsheetMethod(req, p) {
+		return nil
+	}
+	if c.snippetsMethod(req, p) {
 		return nil
 	}
 	if c.fileMethod(req, p) {

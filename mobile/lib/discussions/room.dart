@@ -34,6 +34,8 @@ import 'turns.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_controller.dart';
+import '../snippets/snippets_model.dart';
+import '../snippets/snippets_sheet.dart';
 import '../ui/reicon.dart';
 
 part 'room_composer.dart';
@@ -739,6 +741,102 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       }
     }
     if (mounted && gen == _scrollGen) scrolled();
+  }
+
+  Future<void> openSnippets() async {
+    if (!writable || pending != null || sending || uploading || voice.isBusy) {
+      return;
+    }
+    final picked = await showSnippetsSheet(
+      context,
+      model: widget.api.model,
+      allowSend: writable && pending == null && !sending && !uploading,
+    );
+    if (!mounted || picked == null) return;
+    final clean = picked.text.trim();
+    if (clean.isEmpty) return;
+    if (!picked.send) {
+      _insertSnippetToInput(clean);
+      return;
+    }
+    await sendSnippetDirect(clean);
+  }
+
+  void _insertSnippetToInput(String text) {
+    final sel = input.selection;
+    final cur = input.text;
+    final start = sel.isValid ? sel.start.clamp(0, cur.length) : cur.length;
+    final end = sel.isValid ? sel.end.clamp(start, cur.length) : cur.length;
+    final nextText = cur.replaceRange(start, end, text);
+    input.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: start + text.length),
+    );
+    clientId = '';
+    setState(() {});
+    scheduleSave();
+  }
+
+  /// 直发纯文本提示词片段：独立请求，绝不改写或清空用户未发草稿与附件；飞书群同步开启时弹二次确认。
+  Future<void> sendSnippetDirect(String text) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    if (!writable || pending != null || sending || uploading || voice.isBusy) {
+      return;
+    }
+    if (answering.isEmpty && canResetBotChat && clean == '/new') {
+      _insertSnippetToInput(clean);
+      return;
+    }
+    if (answering.isEmpty && isLarkGroup && syncToLark) {
+      final l = context.l10n;
+      final ok = await showPosseConfirm(
+        context,
+        title: l.snippetsSendLarkTitle,
+        body: l.snippetsSendLarkBody,
+        confirm: l.snippetsSend,
+      );
+      if (!ok || !mounted || !writable || pending != null || sending) return;
+    }
+    setState(() {
+      sending = true;
+      error = null;
+    });
+    final directClientId = discRequestId();
+    final isAnswer = answering.isNotEmpty;
+    final payload = isAnswer
+        ? <String, Object?>{
+            'question': answering,
+            'body': clean,
+            'clientId': directClientId,
+          }
+        : <String, Object?>{
+            'discussion': widget.room,
+            'body': clean,
+            'target': targets.isEmpty ? '' : targets.first,
+            if (targets.length > 1) 'targets': List<String>.from(targets),
+            'mention': mention,
+            'clientId': directClientId,
+            if (isLarkGroup && syncToLark) 'syncToLark': true,
+          };
+    try {
+      await widget.api.call(isAnswer ? 'answer' : 'post', payload);
+      if (!mounted) return;
+      setState(() {
+        sending = false;
+        if (isAnswer) {
+          answering = '';
+          answerTo = '';
+        }
+      });
+      await latest();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        sending = false;
+        error = friendlyError(e, context.l10n);
+      });
+    }
   }
 
   Future<void> send() async {

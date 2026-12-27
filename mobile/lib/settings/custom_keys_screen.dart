@@ -177,6 +177,7 @@ class _KeyRow extends StatelessWidget {
             'paste' => const _KeyCap(icon: Reicons.paste),
             'voice' => const _KeyCap(icon: Reicons.mic),
             quickCommandsKey => const _KeyCap(label: quickCommandsLabel),
+            snippetsKey => const _KeyCap(icon: Reicons.snippets),
             sendNowLabel => _KeyCap(glyph: SendNowGlyph(color: c.text)),
             _ => _KeyCap(
               label: custom?.shown ?? item.termKey?.label(l) ?? item.builtin,
@@ -223,6 +224,7 @@ String describeBuiltin(AppLocalizations l, String name) => switch (name) {
   'paste' => l.keysPaste,
   'voice' => l.terminalKeyVoice,
   quickCommandsKey => l.keysQuickCommands,
+  snippetsKey => l.keysSnippets,
   'Esc' => l.keysEsc,
   'Tab' => l.keysTab,
   'Enter' => l.keysEnter,

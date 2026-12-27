@@ -20,6 +20,7 @@ class ChatComposer extends StatelessWidget {
     required this.onChanged,
     required this.onSubmit,
     required this.onPickImage,
+    this.onPickSnippet,
     required this.onRemoveAttachment,
     this.onTapAttachment,
     required this.onPaste,
@@ -38,6 +39,7 @@ class ChatComposer extends StatelessWidget {
   final ValueChanged<String> onChanged;
   final VoidCallback onSubmit;
   final VoidCallback onPickImage;
+  final VoidCallback? onPickSnippet;
   final ValueChanged<int> onRemoveAttachment;
   final ValueChanged<int>? onTapAttachment;
 
@@ -188,6 +190,17 @@ class ChatComposer extends StatelessWidget {
                             : onPickImage,
                         color: attachments.isEmpty ? c.muted : c.accent,
                       ),
+                      if (onPickSnippet != null)
+                        ComposerIconButton(
+                          key: const Key('chat-composer-snippets'),
+                          icon: Reicons.snippets,
+                          iconSize: Ic.medium,
+                          tooltip: context.l10n.snippetsTitle,
+                          onPressed: sending || busyVoice
+                              ? null
+                              : onPickSnippet,
+                          color: c.muted,
+                        ),
                       Expanded(
                         child: VoiceInlineField(
                           controller: controller,

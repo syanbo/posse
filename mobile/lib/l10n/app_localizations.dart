@@ -7255,6 +7255,210 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Auto'**
   String get botPermSkip;
+
+  /// Name of the built-in toolbar key that opens reusable prompt snippets.
+  ///
+  /// In en, this message translates to:
+  /// **'Prompt snippets'**
+  String get keysSnippets;
+
+  /// Title and tooltip for reusable prompt snippets.
+  ///
+  /// In en, this message translates to:
+  /// **'Snippets'**
+  String get snippetsTitle;
+
+  /// Placeholder text for searching snippets in the mobile sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Search snippets…'**
+  String get snippetsSearchHint;
+
+  /// Heading for creating a new snippet.
+  ///
+  /// In en, this message translates to:
+  /// **'New Snippet'**
+  String get snippetsNew;
+
+  /// Heading and menu action for editing an existing snippet.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Snippet'**
+  String get snippetsEdit;
+
+  /// Label for optional snippet title input.
+  ///
+  /// In en, this message translates to:
+  /// **'Title (optional)'**
+  String get snippetsTitleLabel;
+
+  /// Placeholder for optional snippet title input.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. Review code'**
+  String get snippetsTitleHint;
+
+  /// Label for snippet content input.
+  ///
+  /// In en, this message translates to:
+  /// **'Content'**
+  String get snippetsBodyLabel;
+
+  /// Placeholder for snippet content input.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a reusable prompt…'**
+  String get snippetsBodyHint;
+
+  /// Action to pin a snippet to the top.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin'**
+  String get snippetsPin;
+
+  /// Action to unpin a snippet.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpin'**
+  String get snippetsUnpin;
+
+  /// Toggle label inside the snippet editor to pin to top.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin to top'**
+  String get snippetsPinToggle;
+
+  /// Action to insert a snippet into the composer without sending.
+  ///
+  /// In en, this message translates to:
+  /// **'Insert'**
+  String get snippetsInsert;
+
+  /// Action to send a snippet directly.
+  ///
+  /// In en, this message translates to:
+  /// **'Send directly'**
+  String get snippetsSend;
+
+  /// Menu action to copy full snippet text.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy text'**
+  String get snippetsCopy;
+
+  /// Toast after copying snippet text.
+  ///
+  /// In en, this message translates to:
+  /// **'Snippet copied'**
+  String get snippetsCopied;
+
+  /// Menu action to delete a snippet.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete snippet'**
+  String get snippetsDelete;
+
+  /// Confirmation title before deleting a snippet.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete snippet?'**
+  String get snippetsDeleteConfirmTitle;
+
+  /// Confirmation body before deleting a snippet.
+  ///
+  /// In en, this message translates to:
+  /// **'This deletes “{title}” from both Mac and phone.'**
+  String snippetsDeleteConfirmBody(String title);
+
+  /// Empty state when there are no snippets.
+  ///
+  /// In en, this message translates to:
+  /// **'No snippets yet. Tap + to create one.'**
+  String get snippetsEmpty;
+
+  /// Empty state when search matches no snippets.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching snippets'**
+  String get snippetsNoMatch;
+
+  /// Read-only banner shown when connected to an older Mac host without snippet sync.
+  ///
+  /// In en, this message translates to:
+  /// **'Update Posse on Mac to edit and sync snippets'**
+  String get snippetsUpgradeHint;
+
+  /// Read-only banner shown when disconnected from the host.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline read-only mode. Connect to Mac to edit and sync.'**
+  String get snippetsOfflineHint;
+
+  /// Confirmation title when sending a snippet directly to a plain shell terminal.
+  ///
+  /// In en, this message translates to:
+  /// **'Send directly to shell?'**
+  String get snippetsSendShellTitle;
+
+  /// Confirmation body when sending a snippet directly to a plain shell terminal.
+  ///
+  /// In en, this message translates to:
+  /// **'This terminal is not running an AI agent. Sending directly will press Enter and run this text as a command.'**
+  String get snippetsSendShellBody;
+
+  /// Confirmation title when sending a snippet directly to a bot chat synced to a Feishu group.
+  ///
+  /// In en, this message translates to:
+  /// **'Send directly to Feishu group?'**
+  String get snippetsSendLarkTitle;
+
+  /// Confirmation body when sending a snippet directly to a bot chat synced to a Feishu group.
+  ///
+  /// In en, this message translates to:
+  /// **'This chat syncs messages to the Feishu group. Sending directly will post this snippet to the group chat.'**
+  String get snippetsSendLarkBody;
+
+  /// Notice when blocking direct snippet send while an agent waits for approval.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent is waiting for confirmation. Handle the prompt before sending.'**
+  String get snippetsAgentWaiting;
+
+  /// Default seeded prompt snippet title for code review.
+  ///
+  /// In en, this message translates to:
+  /// **'Review Code'**
+  String get snippetsDefaultReviewTitle;
+
+  /// Default seeded prompt snippet content for code review.
+  ///
+  /// In en, this message translates to:
+  /// **'Review the current changes and highlight potential bugs, edge cases, concurrency hazards, and regressions, ordered by severity with concrete fixes.'**
+  String get snippetsDefaultReviewText;
+
+  /// Default seeded prompt snippet title asking the agent to restate intent before editing.
+  ///
+  /// In en, this message translates to:
+  /// **'Restate Goal First'**
+  String get snippetsDefaultRestateTitle;
+
+  /// Default seeded prompt snippet content asking the agent to restate intent before editing.
+  ///
+  /// In en, this message translates to:
+  /// **'Do not edit code yet. First restate my goal in your own words, list the affected scope, and outline your plan for confirmation.'**
+  String get snippetsDefaultRestateText;
+
+  /// Default seeded prompt snippet title for summarizing edits and verification.
+  ///
+  /// In en, this message translates to:
+  /// **'Summarize Changes'**
+  String get snippetsDefaultSummaryTitle;
+
+  /// Default seeded prompt snippet content for summarizing edits and verification.
+  ///
+  /// In en, this message translates to:
+  /// **'Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaining risks separately.'**
+  String get snippetsDefaultSummaryText;
 }
 
 class _AppLocalizationsDelegate

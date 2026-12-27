@@ -517,6 +517,17 @@ extension _ComposerViews on _DiscussionRoomState {
                                           ? c.muted
                                           : c.accent),
                               ),
+                              ComposerIconButton(
+                                key: const Key('room-composer-snippets'),
+                                icon: Reicons.snippets,
+                                iconSize: Ic.medium,
+                                tooltip: l.snippetsTitle,
+                                onPressed:
+                                    locked || sending || uploading || busyVoice
+                                    ? null
+                                    : () => unawaited(openSnippets()),
+                                color: c.muted,
+                              ),
                               Expanded(
                                 child: VoiceInlineField(
                                   controller: input,

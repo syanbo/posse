@@ -198,6 +198,9 @@ const exitAgentLabel = 'Exit';
 const quickCommandsKey = 'commands';
 const quickCommandsLabel = '/';
 
+/// 常用提示词片段抽屉键代号（所有终端含普通 shell 均可用）。
+const snippetsKey = 'snippets';
+
 /// 软键盘上方的专用键。方向键是 VT 的 A/B/C/D，不带回车。
 const termKeys = <TermKey>[
   TermKey('Esc', [0x1b]),

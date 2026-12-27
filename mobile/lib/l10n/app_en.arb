@@ -5737,5 +5737,146 @@
   "botPermSkip": "Auto",
   "@botPermSkip": {
     "description": "Badge for a bot that runs without asking for approval."
+  },
+  "keysSnippets": "Prompt snippets",
+  "@keysSnippets": {
+    "description": "Name of the built-in toolbar key that opens reusable prompt snippets."
+  },
+  "snippetsTitle": "Snippets",
+  "@snippetsTitle": {
+    "description": "Title and tooltip for reusable prompt snippets."
+  },
+  "snippetsSearchHint": "Search snippets…",
+  "@snippetsSearchHint": {
+    "description": "Placeholder text for searching snippets in the mobile sheet."
+  },
+  "snippetsNew": "New Snippet",
+  "@snippetsNew": {
+    "description": "Heading for creating a new snippet."
+  },
+  "snippetsEdit": "Edit Snippet",
+  "@snippetsEdit": {
+    "description": "Heading and menu action for editing an existing snippet."
+  },
+  "snippetsTitleLabel": "Title (optional)",
+  "@snippetsTitleLabel": {
+    "description": "Label for optional snippet title input."
+  },
+  "snippetsTitleHint": "e.g. Review code",
+  "@snippetsTitleHint": {
+    "description": "Placeholder for optional snippet title input."
+  },
+  "snippetsBodyLabel": "Content",
+  "@snippetsBodyLabel": {
+    "description": "Label for snippet content input."
+  },
+  "snippetsBodyHint": "Enter a reusable prompt…",
+  "@snippetsBodyHint": {
+    "description": "Placeholder for snippet content input."
+  },
+  "snippetsPin": "Pin",
+  "@snippetsPin": {
+    "description": "Action to pin a snippet to the top."
+  },
+  "snippetsUnpin": "Unpin",
+  "@snippetsUnpin": {
+    "description": "Action to unpin a snippet."
+  },
+  "snippetsPinToggle": "Pin to top",
+  "@snippetsPinToggle": {
+    "description": "Toggle label inside the snippet editor to pin to top."
+  },
+  "snippetsInsert": "Insert",
+  "@snippetsInsert": {
+    "description": "Action to insert a snippet into the composer without sending."
+  },
+  "snippetsSend": "Send directly",
+  "@snippetsSend": {
+    "description": "Action to send a snippet directly."
+  },
+  "snippetsCopy": "Copy text",
+  "@snippetsCopy": {
+    "description": "Menu action to copy full snippet text."
+  },
+  "snippetsCopied": "Snippet copied",
+  "@snippetsCopied": {
+    "description": "Toast after copying snippet text."
+  },
+  "snippetsDelete": "Delete snippet",
+  "@snippetsDelete": {
+    "description": "Menu action to delete a snippet."
+  },
+  "snippetsDeleteConfirmTitle": "Delete snippet?",
+  "@snippetsDeleteConfirmTitle": {
+    "description": "Confirmation title before deleting a snippet."
+  },
+  "snippetsDeleteConfirmBody": "This deletes “{title}” from both Mac and phone.",
+  "@snippetsDeleteConfirmBody": {
+    "description": "Confirmation body before deleting a snippet.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "snippetsEmpty": "No snippets yet. Tap + to create one.",
+  "@snippetsEmpty": {
+    "description": "Empty state when there are no snippets."
+  },
+  "snippetsNoMatch": "No matching snippets",
+  "@snippetsNoMatch": {
+    "description": "Empty state when search matches no snippets."
+  },
+  "snippetsUpgradeHint": "Update Posse on Mac to edit and sync snippets",
+  "@snippetsUpgradeHint": {
+    "description": "Read-only banner shown when connected to an older Mac host without snippet sync."
+  },
+  "snippetsOfflineHint": "Offline read-only mode. Connect to Mac to edit and sync.",
+  "@snippetsOfflineHint": {
+    "description": "Read-only banner shown when disconnected from the host."
+  },
+  "snippetsSendShellTitle": "Send directly to shell?",
+  "@snippetsSendShellTitle": {
+    "description": "Confirmation title when sending a snippet directly to a plain shell terminal."
+  },
+  "snippetsSendShellBody": "This terminal is not running an AI agent. Sending directly will press Enter and run this text as a command.",
+  "@snippetsSendShellBody": {
+    "description": "Confirmation body when sending a snippet directly to a plain shell terminal."
+  },
+  "snippetsSendLarkTitle": "Send directly to Feishu group?",
+  "@snippetsSendLarkTitle": {
+    "description": "Confirmation title when sending a snippet directly to a bot chat synced to a Feishu group."
+  },
+  "snippetsSendLarkBody": "This chat syncs messages to the Feishu group. Sending directly will post this snippet to the group chat.",
+  "@snippetsSendLarkBody": {
+    "description": "Confirmation body when sending a snippet directly to a bot chat synced to a Feishu group."
+  },
+  "snippetsAgentWaiting": "Agent is waiting for confirmation. Handle the prompt before sending.",
+  "@snippetsAgentWaiting": {
+    "description": "Notice when blocking direct snippet send while an agent waits for approval."
+  },
+  "snippetsDefaultReviewTitle": "Review Code",
+  "@snippetsDefaultReviewTitle": {
+    "description": "Default seeded prompt snippet title for code review."
+  },
+  "snippetsDefaultReviewText": "Review the current changes and highlight potential bugs, edge cases, concurrency hazards, and regressions, ordered by severity with concrete fixes.",
+  "@snippetsDefaultReviewText": {
+    "description": "Default seeded prompt snippet content for code review."
+  },
+  "snippetsDefaultRestateTitle": "Restate Goal First",
+  "@snippetsDefaultRestateTitle": {
+    "description": "Default seeded prompt snippet title asking the agent to restate intent before editing."
+  },
+  "snippetsDefaultRestateText": "Do not edit code yet. First restate my goal in your own words, list the affected scope, and outline your plan for confirmation.",
+  "@snippetsDefaultRestateText": {
+    "description": "Default seeded prompt snippet content asking the agent to restate intent before editing."
+  },
+  "snippetsDefaultSummaryTitle": "Summarize Changes",
+  "@snippetsDefaultSummaryTitle": {
+    "description": "Default seeded prompt snippet title for summarizing edits and verification."
+  },
+  "snippetsDefaultSummaryText": "Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaining risks separately.",
+  "@snippetsDefaultSummaryText": {
+    "description": "Default seeded prompt snippet content for summarizing edits and verification."
   }
 }
