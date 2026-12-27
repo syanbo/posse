@@ -874,17 +874,18 @@ Future<void> showTerminalSessionSwitcherSheet(
     isScrollControlled: true,
     useSafeArea: true,
     constraints: BoxConstraints(
+      minWidth: double.infinity,
       maxHeight: MediaQuery.sizeOf(context).height * 0.7,
     ),
-    builder: (sheetCtx) => SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
+    builder: (sheetCtx) {
+      final pad = MediaQuery.paddingOf(sheetCtx);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(pad.left + 16, 0, pad.right + 16, 12),
+            child: Text(
               l.terminalGhostSessions,
               style: TextStyle(
                 fontSize: Fs.title,
@@ -892,104 +893,116 @@ Future<void> showTerminalSessionSwitcherSheet(
                 color: c.text,
               ),
             ),
-            const SizedBox(height: 12),
-            if (!hasOtherSessions)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 20),
-                child: Center(
-                  child: Text(
-                    l.terminalGhostSessionsEmpty,
-                    style: TextStyle(fontSize: Fs.body, color: c.muted),
-                  ),
-                ),
-              )
-            else
-              Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: items.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 6),
-                  itemBuilder: (context, i) {
-                    final (wt, tab) = items[i];
-                    final isCurrent = tab.terminalId == current.terminalId;
-                    final title = cleanTitle(tab.title).isEmpty
-                        ? (tab.agent ?? l.sessionTerminal)
-                        : cleanTitle(tab.title);
-                    final subtitle = _worktreeTitle(wt, l);
-                    return Material(
-                      color: isCurrent ? c.tint : c.fill,
-                      borderRadius: BorderRadius.circular(Rd.card),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(Rd.card),
-                        onTap: () {
-                          Navigator.of(sheetCtx).pop();
-                          if (!isCurrent) onSelect(tab);
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          child: Row(
-                            children: [
-                              AgentTile(
-                                agent: tab.agent,
-                                size: Ic.large,
-                                pinned: tab.pinned,
-                                lark: tab.lark,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: Fs.body,
-                                        fontWeight: Fw.medium,
-                                        color: isCurrent ? c.accent : c.text,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      subtitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: Fs.small,
-                                        color: c.muted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              StatusHex(state: tab.shown),
-                              if (isCurrent) ...[
-                                const SizedBox(width: 8),
-                                ReiconView(
-                                  Reicons.check,
-                                  size: Ic.small,
-                                  color: c.accent,
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+          ),
+          if (!hasOtherSessions)
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                pad.left + 16,
+                20,
+                pad.right + 16,
+                pad.bottom + 20,
+              ),
+              child: Center(
+                child: Text(
+                  l.terminalGhostSessionsEmpty,
+                  style: TextStyle(fontSize: Fs.body, color: c.muted),
                 ),
               ),
-          ],
-        ),
-      ),
-    ),
+            )
+          else
+            Flexible(
+              child: ListView.separated(
+                key: const Key('terminal-session-switcher-list'),
+                shrinkWrap: true,
+                // 列表内容直接延伸至底部安全区，末尾留出 pad.bottom + 16 避让 Home Indicator
+                padding: EdgeInsets.fromLTRB(
+                  pad.left + 16,
+                  0,
+                  pad.right + 16,
+                  pad.bottom + 16,
+                ),
+                itemCount: items.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
+                itemBuilder: (context, i) {
+                  final (wt, tab) = items[i];
+                  final isCurrent = tab.terminalId == current.terminalId;
+                  final title = cleanTitle(tab.title).isEmpty
+                      ? (tab.agent ?? l.sessionTerminal)
+                      : cleanTitle(tab.title);
+                  final subtitle = _worktreeTitle(wt, l);
+                  return Material(
+                    color: isCurrent ? c.tint : c.fill,
+                    borderRadius: BorderRadius.circular(Rd.card),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(Rd.card),
+                      onTap: () {
+                        Navigator.of(sheetCtx).pop();
+                        if (!isCurrent) onSelect(tab);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            AgentTile(
+                              agent: tab.agent,
+                              size: Ic.large,
+                              pinned: tab.pinned,
+                              lark: tab.lark,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: Fs.body,
+                                      fontWeight: Fw.medium,
+                                      color: isCurrent ? c.accent : c.text,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: Fs.small,
+                                      color: c.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            StatusHex(state: tab.shown),
+                            if (isCurrent) ...[
+                              const SizedBox(width: 8),
+                              ReiconView(
+                                Reicons.check,
+                                size: Ic.small,
+                                color: c.accent,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      );
+    },
   );
 }
 

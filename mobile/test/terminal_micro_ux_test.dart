@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/terminal/terminal_ghost_handle.dart';
 import 'package:posse_mobile/terminal/terminal_micro_ux.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/workspace/models.dart';
 
 Widget _wrap(Widget child) => MaterialApp(
   locale: const Locale('zh'),
@@ -483,5 +485,79 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(emitted, [9, 8, 9]);
     });
+  });
+
+  testWidgets('切会话底部面板延伸至底部安全区并保留列表末尾安全间距', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.viewPadding = const FakeViewPadding(top: 47, bottom: 34);
+    tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+    addTearDown(tester.view.reset);
+
+    final model = PosseAppModel(
+      store: MemoryPairingStore(),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(model.dispose);
+
+    const wt = WorktreeRow(
+      id: 'wt_1',
+      repo: 'posse',
+      name: 'main',
+      path: '/tmp/posse',
+      branch: 'main',
+      live: 12,
+      isMain: true,
+    );
+    final tabs = [
+      for (var i = 0; i < 12; i++)
+        SessionTab(
+          terminalId: 't_$i',
+          worktreeId: wt.id,
+          title: 'Session $i',
+          agent: 'claude',
+          state: 'working',
+        ),
+    ];
+    model.worktrees = const [wt];
+    model.tabs = {wt.id: tabs};
+
+    SessionTab? selected;
+    await tester.pumpWidget(
+      _wrap(
+        Builder(
+          builder: (context) => Center(
+            child: TextButton(
+              onPressed: () => showTerminalSessionSwitcherSheet(
+                context,
+                model: model,
+                current: tabs.first,
+                onSelect: (tab) => selected = tab,
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byKey(const Key('terminal-session-switcher-list'));
+    expect(listFinder, findsOneWidget);
+    // 列表滚动视口须贴齐屏幕最底边（844），不被外层 SafeArea/Padding 截断在安全区上方
+    expect(tester.getRect(listFinder).bottom, closeTo(844, 0.5));
+
+    final listView = tester.widget<ListView>(listFinder);
+    final pad = listView.padding! as EdgeInsets;
+    expect(pad.bottom, closeTo(34 + 16, 0.5));
+    expect(pad.left, closeTo(16, 0.5));
+    expect(pad.right, closeTo(16, 0.5));
+
+    // 点击其他会话触发回调并收起弹框
+    await tester.tap(find.text('Session 1'));
+    await tester.pumpAndSettle();
+    expect(selected?.terminalId, 't_1');
   });
 }
