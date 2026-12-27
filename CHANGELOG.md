@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.4
+
+- 支持顶层只读讨论主会话托管派单与管控：允许绑定 `readonly` 角色的顶层讨论成员发起 `posse task start --dispatch` 并对自派子任务执行 `task send` / `task close`，同时保持重启恢复的 `POSSE_DISCUSSION` 环境变量；托管子 Worker 与定时任务仍严格禁止嵌套派单或越权操作。
+- 补齐只读白名单并支持信任脚本单引号 heredoc：将 `posse agent guide` 加入只读命令白名单；显式配置在 `trustedScripts` 中的脚本支持末尾单个单引号 heredoc（如 `<<'PY'`），同时拒绝双引号/无引号展开、提前闭合定界符注入与管道/分号拼接。
+
+### English
+
+- Enabled managed dispatch for top-level read-only discussion coordinators: top-level discussion members bound to a `readonly` role can now run `posse task start --dispatch` and control their own dispatched subtasks (`task send` / `task close`), with `POSSE_DISCUSSION` preserved across restores, while dispatched child workers and scheduled tasks remain strictly blocked from nesting or cross-task control.
+- Expanded read-only allowlists and trusted-script heredoc support: added `posse agent guide` to the read-only `posse` allowlist and permitted trailing single-quoted heredocs (such as `<<'PY'`) on direct `trustedScripts` invocations while rejecting unquoted/double-quoted expansion, early delimiter injection, and piped or chained commands.
+
 ## 0.2.3
 
 - 修复括号粘贴破坏 UTF-8 中文并新增无接单看门狗：括号粘贴过滤改为按 UTF-8 字符解码，仅剔除 `U+009B` 与孤立非法字节，不再按裸字节删掉含 `0x9B` 续字节的汉字和标点；投递后新增无接单看门狗，未见进展时自动重投一次，仍未接单则快速中止讨论轮次或回退任务标记。
