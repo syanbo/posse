@@ -58,6 +58,9 @@ class LatencyMeter {
   var _stopped = false;
   var _started = false;
   var _foreground = true;
+
+  /// 为 true 时（如 PosseLink.wake 正在先建后断竞速），暂停本测量器的 drop 权限以免提前把 rpc 置空。
+  var suppressDrop = false;
   Timer? _timer;
   Timer? _transportTimer;
 
@@ -230,6 +233,10 @@ class LatencyMeter {
     }
     if (_stopped) return;
     if (_missed >= misses) {
+      if (suppressDrop) {
+        if (_snapshot() != before) onChange();
+        return;
+      }
       stop();
       rpc.drop();
     }

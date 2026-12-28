@@ -49,12 +49,13 @@ type QUICOptions struct {
 // quicState 是手机服务的 QUIC 这一侧：局域网上和 WebSocket 同一个端口号的 UDP，
 // 加上可选的内置 Tailscale 监听（QUIC + TCP WS），以及每台手机一个登记在中转上的出口 socket。
 type quicState struct {
-	mu     sync.Mutex
-	opts   QUICOptions
-	tls    *tls.Config
-	port   int
-	closed bool
-	lan    *quic.Transport
+	mu       sync.Mutex
+	opts     QUICOptions
+	tls      *tls.Config
+	resetKey *quic.StatelessResetKey
+	port     int
+	closed   bool
+	lan      *quic.Transport
 
 	tsTr      *quic.Transport
 	tsLN      net.Listener
@@ -105,9 +106,20 @@ func (q *quicState) quicConfigLocked(ts bool) *quic.Config {
 		return mquic.DesktopConfig()
 	}
 	if ts {
-		return mquic.TSConfig()
+		return mquic.MobileTSConfig()
 	}
-	return mquic.Config()
+	return mquic.MobileConfig()
+}
+
+func (s *Server) statelessResetKeyLocked() *quic.StatelessResetKey {
+	if s.q.resetKey == nil {
+		var seed []byte
+		if s.pair != nil {
+			seed = s.pair.priv[:]
+		}
+		s.q.resetKey = mquic.DeriveStatelessResetKey(seed)
+	}
+	return s.q.resetKey
 }
 
 // startQUIC 在 WebSocket 监听上之后调用（调用方持有 s.mu）。开不了只记日志：手机还能走 WebSocket。
@@ -132,7 +144,7 @@ func (s *Server) startQUIC(port int, httpSrv *http.Server) {
 		if err != nil {
 			log.Printf("mobile: quic: listen on udp %d: %v", port, err)
 		} else {
-			tr := &quic.Transport{Conn: pc}
+			tr := &quic.Transport{Conn: pc, StatelessResetKey: s.statelessResetKeyLocked()}
 			ln, err := tr.Listen(q.tls, q.quicConfigLocked(false))
 			if err != nil {
 				tr.Close()
@@ -243,7 +255,7 @@ func (s *Server) syncTailscaleLocked(httpSrv *http.Server) {
 			log.Printf("mobile: tailscale quic listen on %s:%d: %v", ip, q.port, err)
 			needRetry = true
 		} else {
-			tr := &quic.Transport{Conn: pc}
+			tr := &quic.Transport{Conn: pc, StatelessResetKey: s.statelessResetKeyLocked()}
 			ln, err := tr.Listen(q.tls, q.quicConfigLocked(true))
 			if err != nil {
 				tr.Close()
@@ -470,7 +482,7 @@ func (s *Server) relayLockedWithErr(device string, checkCap bool) (*relayPath, e
 			log.Printf("mobile: punch: packet from phone %s reached the mac", from)
 		}
 	}
-	tr := &quic.Transport{Conn: rc}
+	tr := &quic.Transport{Conn: rc, StatelessResetKey: s.statelessResetKeyLocked()}
 	ln, err := tr.Listen(q.tls, q.quicConfigLocked(false))
 	if err != nil {
 		rc.Close()

@@ -14,6 +14,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -87,8 +88,9 @@ func ParseClose(p []byte) (uint16, string, error) {
 	return binary.BigEndian.Uint16(p), string(p[2:]), nil
 }
 
-// Config 是两端共用的 QUIC 参数。保活短于常见家用路由器回收 UDP 映射的 30 秒，也给中转续上会话。
-func Config() *quic.Config {
+// MobileConfig 是手机端与 Mac 之间的 QUIC 参数（与 DesktopConfig 彻底拆分，互不牵连）。
+// 保持 30s 空闲超时与 10s 保活，避免延长僵尸连接寿命。
+func MobileConfig() *quic.Config {
 	return &quic.Config{
 		HandshakeIdleTimeout: 8 * time.Second,
 		MaxIdleTimeout:       30 * time.Second,
@@ -96,14 +98,35 @@ func Config() *quic.Config {
 	}
 }
 
-// TSConfig 是经内置 Tailscale（tsnet 用户态 netstack）运行 QUIC 时的参数：
+// Config 为兼容别名，等价于 MobileConfig。
+func Config() *quic.Config { return MobileConfig() }
+
+// MobileTSConfig 是经内置 Tailscale（tsnet 用户态 netstack）运行手机 QUIC 时的参数：
 // Tailscale 默认 MTU 为 1280 字节，gVisor gonet 不会返回 syscall.EMSGSIZE 触发回退，
 // 因此固定 InitialPacketSize=1200 并关闭 Path MTU 探测。
-func TSConfig() *quic.Config {
-	c := Config()
+func MobileTSConfig() *quic.Config {
+	c := MobileConfig()
 	c.InitialPacketSize = 1200
 	c.DisablePathMTUDiscovery = true
 	return c
+}
+
+// TSConfig 为兼容别名，等价于 MobileTSConfig。
+func TSConfig() *quic.Config { return MobileTSConfig() }
+
+// DeriveStatelessResetKey 由宿主机持久化密钥派生确定性 32 字节 StatelessResetKey，
+// 使手机在 daemon 重启或连接被服务端清理后收到 Stateless Reset 立即感知断链，无需空等超时。
+func DeriveStatelessResetKey(seed []byte) *quic.StatelessResetKey {
+	var key quic.StatelessResetKey
+	if len(seed) == 0 {
+		_, _ = rand.Read(key[:])
+		return &key
+	}
+	h := sha256.New()
+	h.Write([]byte("posse-mquic-stateless-reset-v1:"))
+	h.Write(seed)
+	copy(key[:], h.Sum(nil))
+	return &key
 }
 
 // ServerTLS 每次启动生成一张自签名证书。

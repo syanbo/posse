@@ -165,12 +165,23 @@ class PosseLink {
   Duration latencyBackgroundInterval = const Duration(seconds: 8);
   Duration latencyTimeout = const Duration(seconds: 3);
   var _foreground = true;
+  DateTime? _awayAt;
 
-  /// App 前后台切换：同步调整延迟探测节拍（后台拉长 ping 间隔，省电并避免频繁唤醒基带）。
+  /// App 前后台切换：同步调整延迟探测节拍（后台拉长 ping 间隔，省电并避免频繁唤醒基带），
+  /// 并记录离场时刻供 [wake] 决定是否立即并行预拨新连接。
   void setForeground(bool foreground) {
+    if (_foreground == foreground) return;
     _foreground = foreground;
+    if (!foreground) {
+      _awayAt = DateTime.now();
+    } else {
+      // 保留 _awayAt 供紧随其后的 wake() 读取离场时长，wake 收尾再清零
+    }
     meter?.setForeground(foreground);
   }
+
+  /// 当前是否正处于回前台单飞唤醒/先建后断收敛期。
+  bool get resuming => _wakeInFlight != null;
 
   /// 这次连上的是配对码里的哪个地址（几个地址同时试，先握手成功的那个）。
   String? url;
@@ -610,29 +621,250 @@ class PosseLink {
   /// 回到前台时等电脑回话最多这么久。往返平时几十到几百毫秒，经中转也不过半秒。
   Duration wakeProbe = const Duration(seconds: 2);
 
-  /// 从后台回到前台：iOS 在后台冻住 App，连接多半已经死了（NAT 映射过期、电脑那边超时），
-  /// 等测延迟连着超时三次要十几秒，这期间界面没反应。马上测一次，[wakeProbe] 内没回话就断开重连；
-  /// 本来就断着的不等退避，马上连。
-  Future<void> wake() async {
-    if (_closed) return;
+  /// 退后台超过此时长时，[wake] 立即并行启动 preDial（无需先等 [wakePreDialProbeDelay]）。
+  Duration wakePreDialAway = const Duration(seconds: 20);
+
+  /// 短暂退后台时，旧连接探活超过此时长未回即并行启动 preDial，实现先建后断。
+  Duration wakePreDialProbeDelay = const Duration(milliseconds: 350);
+
+  Future<PhoneRpc?>? _wakeInFlight;
+
+  /// 构造当前候选地址列表与需延迟的 Tailscale DERP 集合（供 open 与 wake preDial 复用）。
+  Future<(List<String>, Set<String>, bool)> _buildCandidates() async {
+    final quic = [
+      for (final u in quicUrls)
+        if (!isTsQuicUrl(u)) u,
+    ];
+    final dialUrls = [
+      for (final u in offer.dialUrls)
+        if (!isTsQuicUrl(u) && !isRelayPlaceholderEndpoint(u)) u,
+    ];
+    final baseUrls = [...quic, ...dialUrls];
+    final tsUrls = (tailscaleRunning?.call() ?? false)
+        ? deriveTsQuicUrls(baseUrls)
+        : const <String>[];
+    final hasRelay = quic.any(isRelayQuicUrl);
+    final derpDelayed = await _derpDelayedTsUrls(tsUrls, hasRelay);
+    final hasQuic = quic.isNotEmpty || tsUrls.isNotEmpty;
+    final candidates = <String>[
+      ...quic,
+      for (final u in tsUrls)
+        if (!derpDelayed.contains(u)) u,
+      ...dialUrls,
+      for (final u in tsUrls)
+        if (derpDelayed.contains(u)) u,
+    ];
+    return (candidates, derpDelayed, hasQuic);
+  }
+
+  /// 使用独立 CancelToken 竞速预拨一条新连接，**不递增 `_epoch`**（避免误杀旧连接上进行中的打洞/QUIC 升级）。
+  Future<RaceResult<PhoneRpc>> _preDial(CancelToken outerCancel) async {
+    final (candidates, derpDelayed, hasQuic) = await _buildCandidates();
+    if (_closed || outerCancel.cancelled) throw const RaceCancelled();
+    if (candidates.isEmpty) throw StateError('no reachable endpoint');
+    final activeTokens = <CancelToken>[];
+    final abort = Completer<RaceResult<PhoneRpc>>();
+    void onOuterCancel() {
+      for (final t in activeTokens) {
+        t.cancel();
+      }
+      if (!abort.isCompleted) abort.completeError(const RaceCancelled());
+    }
+
+    outerCancel.onCancel(onOuterCancel);
+    try {
+      final raceFuture = raceEndpoints<PhoneRpc>(
+        urls: candidates,
+        attempt: (url, cancel) async {
+          activeTokens.add(cancel);
+          if (_closed || outerCancel.cancelled) {
+            cancel.cancel();
+            throw const RaceCancelled();
+          }
+          if (derpDelayed.contains(url)) {
+            await Future<void>.delayed(tsDerpDelay);
+            if (cancel.cancelled || outerCancel.cancelled) {
+              throw const RaceCancelled();
+            }
+          } else if (hasQuic && !isAnyQuicUrl(url)) {
+            await Future<void>.delayed(quicHeadStart);
+            if (cancel.cancelled || outerCancel.cancelled) {
+              throw const RaceCancelled();
+            }
+          }
+          return _timedAttempt(url, cancel);
+        },
+        abandon: (value) => value.close(),
+        decisive: (error) =>
+            error is HostTooOld ||
+            error is RpcException ||
+            (error is E2eeException &&
+                error.message == 'authentication rejected'),
+        preserveError: (error) =>
+            error is HostTooOld ||
+            error is E2eeException ||
+            error is RpcException,
+      );
+      raceFuture.ignore();
+      final won = await Future.any([raceFuture, abort.future]);
+      if (_closed || outerCancel.cancelled) {
+        await won.value.close();
+        throw const RaceCancelled();
+      }
+      return won;
+    } finally {
+      outerCancel.removeListener(onOuterCancel);
+    }
+  }
+
+  /// 从后台回到前台（单飞并发控制）：
+  /// - 若当前无连接：零退避立刻拨号并等待收敛；
+  /// - 若当前有连接：暂停旧 LatencyMeter 的 drop 权限，发起探活并在离场 >= 20s 或探活超 350ms 未回时
+  ///   使用独立 CancelToken 并行预拨新连接（先建后断，期间不把 rpc 置空）；
+  ///   探活先成功则取消预拨，预拨先成功则精确按旧连接存活态决定 drain 后原子替换，两者皆败才 drop 旧连接。
+  Future<PhoneRpc?> wake() {
+    if (_closed) return Future<PhoneRpc?>.value(null);
+    final existing = _wakeInFlight;
+    if (existing != null) return existing;
+    final run = _runWake();
+    _wakeInFlight = run;
+    onActivity?.call();
+    return run.whenComplete(() {
+      if (identical(_wakeInFlight, run)) {
+        _wakeInFlight = null;
+        _awayAt = null;
+        if (!_closed) onActivity?.call();
+      }
+    });
+  }
+
+  Future<PhoneRpc?> _runWake() async {
+    if (_closed) return null;
     onTailscaleWake?.call();
     final current = rpc;
     if (current == null) {
-      if (!_reopening || _waiting) unawaited(_wakeOpen ??= _openOnWake());
-      return;
+      if (!_reopening || _waiting) {
+        final w = _wakeOpen ??= _openOnWake();
+        await w;
+      }
+      return rpc;
     }
     final currentUrl = url;
-    final alive = await (meter?.probe(wakeProbe) ?? Future.value(true));
-    if (!alive && !_closed && identical(rpc, current)) {
-      current.drop();
-      return;
+    final currentMeter = meter;
+    final awayDuration = _awayAt == null
+        ? Duration.zero
+        : DateTime.now().difference(_awayAt!);
+    currentMeter?.suppressDrop = true;
+    final preDialCancel = CancelToken();
+    Timer? preDialTimer;
+    Completer<void>? wakeOpenCompleter;
+    var preDialStarted = false;
+    var probeDone = false;
+    var probeAlive = false;
+    var settled = false;
+    final resultCompleter = Completer<PhoneRpc?>();
+
+    void finishWake(PhoneRpc? out) {
+      if (settled) return;
+      settled = true;
+      preDialTimer?.cancel();
+      preDialCancel.cancel();
+      if (!resultCompleter.isCompleted) resultCompleter.complete(out);
     }
-    if (alive &&
-        !_closed &&
-        identical(rpc, current) &&
-        currentUrl != null &&
-        isTsQuicUrl(currentUrl)) {
-      unawaited(_refreshPeerRoute(current, currentUrl));
+
+    void startPreDial() {
+      if (preDialStarted || settled || _closed) return;
+      preDialStarted = true;
+      wakeOpenCompleter = Completer<void>();
+      _wakeOpen ??= wakeOpenCompleter!.future;
+      unawaited(
+        _preDial(preDialCancel).then(
+          (won) async {
+            try {
+              if (settled || _closed || !identical(rpc, current)) {
+                await won.value.close();
+                return;
+              }
+              settled = true;
+              preDialTimer?.cancel();
+              // 仅旧连接已明确探活成功时才 drain: true；死/半开连接立刻 drain: false 避免挂起调用空等 20s。
+              final oldAlive = probeDone && probeAlive;
+              final nextEpoch = ++_epoch;
+              await _adopt(won, nextEpoch, drain: oldAlive);
+              unawaited(
+                _learnQuic(
+                  won.value,
+                  nextEpoch,
+                  upgrade: !isAnyQuicUrl(won.url),
+                ),
+              );
+              if (!resultCompleter.isCompleted) resultCompleter.complete(rpc);
+            } finally {
+              if (wakeOpenCompleter != null && !wakeOpenCompleter!.isCompleted) {
+                wakeOpenCompleter!.complete();
+              }
+              if (identical(_wakeOpen, wakeOpenCompleter?.future)) {
+                _wakeOpen = null;
+              }
+            }
+          },
+          onError: (_) {
+            if (wakeOpenCompleter != null && !wakeOpenCompleter!.isCompleted) {
+              wakeOpenCompleter!.complete();
+            }
+            if (identical(_wakeOpen, wakeOpenCompleter?.future)) {
+              _wakeOpen = null;
+            }
+            if (!settled && probeDone && !probeAlive) {
+              if (!_closed && identical(rpc, current)) {
+                current.drop();
+              }
+              finishWake(rpc);
+            }
+          },
+        ),
+      );
+    }
+
+    try {
+      if (awayDuration >= wakePreDialAway) {
+        startPreDial();
+      } else {
+        preDialTimer = Timer(wakePreDialProbeDelay, startPreDial);
+      }
+
+      unawaited(
+        (currentMeter?.probe(wakeProbe) ?? Future<bool>.value(true)).then((alive) {
+          probeDone = true;
+          probeAlive = alive;
+          if (settled || _closed) return;
+          if (alive && identical(rpc, current)) {
+            if (currentUrl != null && isTsQuicUrl(currentUrl)) {
+              unawaited(_refreshPeerRoute(current, currentUrl));
+            }
+            finishWake(current);
+            return;
+          }
+          // 旧连接探活明确失败：若尚未启动 preDial 则立刻启动，否则等进行中的 preDial 收敛。
+          if (!preDialStarted) {
+            preDialTimer?.cancel();
+            startPreDial();
+          } else if (wakeOpenCompleter?.isCompleted ?? false) {
+            if (!_closed && identical(rpc, current)) {
+              current.drop();
+            }
+            finishWake(rpc);
+          }
+        }),
+      );
+
+      return await resultCompleter.future;
+    } finally {
+      preDialTimer?.cancel();
+      preDialCancel.cancel();
+      if (identical(meter, currentMeter)) {
+        currentMeter?.suppressDrop = false;
+      }
     }
   }
 

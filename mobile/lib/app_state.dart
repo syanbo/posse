@@ -149,6 +149,9 @@ class FirstConnectFailed implements Exception {
   const FirstConnectFailed();
 }
 
+/// 手机与宿主机主控连接的对外状态（区分先建后断恢复期与真正断线重连期）。
+enum PosseLinkStatus { connected, resuming, reconnecting, disconnected, failed }
+
 /// 保存配对过的电脑。内容是 [SavedComputers] 的 JSON；旧版只存一个配对码，读的时候兼容。
 abstract class PairingStore {
   Future<String?> read();
@@ -1368,6 +1371,21 @@ class PosseAppModel extends ChangeNotifier {
   var saved = SavedComputers();
 
   PhoneRpc? get rpc => link?.rpc;
+
+  /// 回前台先建后断收敛期（保留旧 rpc 不置空，UI 保持原状态行不闪黄色重连条）。
+  bool get resuming => (link?.resuming ?? false) && rpc != null;
+
+  /// 明确的五态连接状态，供顶栏与会话状态行区分恢复期与真实重连期。
+  PosseLinkStatus get linkStatus {
+    if (disconnected && !connecting) return PosseLinkStatus.disconnected;
+    if (!connecting && !disconnected && link == null) {
+      return PosseLinkStatus.failed;
+    }
+    if (rpc != null) {
+      return resuming ? PosseLinkStatus.resuming : PosseLinkStatus.connected;
+    }
+    return PosseLinkStatus.reconnecting;
+  }
 
   /// 当前已连接主机的公钥，未连接时为 null。
   String? get currentPublicKey => offer?.publicKeyB64;

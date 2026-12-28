@@ -22,6 +22,30 @@ func TestTSConfigParams(t *testing.T) {
 	}
 }
 
+func TestMobileAndDesktopConfigsAreIndependent(t *testing.T) {
+	mob := MobileConfig()
+	desk := DesktopConfig()
+	if mob.MaxIdleTimeout != 30*time.Second || desk.MaxIdleTimeout != 30*time.Second {
+		t.Fatalf("timeouts = (mobile=%v, desktop=%v), want both 30s", mob.MaxIdleTimeout, desk.MaxIdleTimeout)
+	}
+	if mob.KeepAlivePeriod != 10*time.Second || desk.KeepAlivePeriod != 10*time.Second {
+		t.Fatalf("keepalives = (mobile=%v, desktop=%v), want both 10s", mob.KeepAlivePeriod, desk.KeepAlivePeriod)
+	}
+	if mob.MaxIncomingStreams != 0 || desk.MaxIncomingStreams != desktopMaxIncomingStreams {
+		t.Fatalf("MaxIncomingStreams = (mobile=%d, desktop=%d)", mob.MaxIncomingStreams, desk.MaxIncomingStreams)
+	}
+	mob.MaxIdleTimeout = 90 * time.Second
+	if freshDesk := DesktopConfig(); freshDesk.MaxIdleTimeout != 30*time.Second {
+		t.Fatalf("mutating MobileConfig affected DesktopConfig: %v", freshDesk.MaxIdleTimeout)
+	}
+	k1 := DeriveStatelessResetKey([]byte("seed-a"))
+	k2 := DeriveStatelessResetKey([]byte("seed-a"))
+	k3 := DeriveStatelessResetKey([]byte("seed-b"))
+	if *k1 != *k2 || *k1 == *k3 {
+		t.Fatal("DeriveStatelessResetKey determinism/separation failed")
+	}
+}
+
 func TestDialOverCustomPacketConn(t *testing.T) {
 	tlsCfg, err := ServerTLS()
 	if err != nil {

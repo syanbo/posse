@@ -165,17 +165,22 @@ func LoadOrCreateDesktopIdentity(home string) (*DesktopIdentity, error) {
 	return id, nil
 }
 
-// DesktopConfig 返回启用高并发多流（MaxIncomingStreams=256）的 QUIC 配置，供桌面直连与共享监听使用。
+// DesktopConfig 返回独立的 Mac-to-Mac 多流（MaxIncomingStreams=256）QUIC 字面量配置，
+// 不复用 MobileConfig，确保未来调整移动端超时参数时互不影响。
 func DesktopConfig() *quic.Config {
-	c := Config()
-	c.MaxIncomingStreams = desktopMaxIncomingStreams
-	return c
+	return &quic.Config{
+		HandshakeIdleTimeout: 8 * time.Second,
+		MaxIdleTimeout:       30 * time.Second,
+		KeepAlivePeriod:      10 * time.Second,
+		MaxIncomingStreams:   desktopMaxIncomingStreams,
+	}
 }
 
-// DesktopTSConfig 返回经内置 Tailscale netstack 运行的多流 QUIC 配置。
+// DesktopTSConfig 返回经内置 Tailscale netstack 运行的独立多流 QUIC 配置。
 func DesktopTSConfig() *quic.Config {
-	c := TSConfig()
-	c.MaxIncomingStreams = desktopMaxIncomingStreams
+	c := DesktopConfig()
+	c.InitialPacketSize = 1200
+	c.DisablePathMTUDiscovery = true
 	return c
 }
 

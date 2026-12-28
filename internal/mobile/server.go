@@ -662,7 +662,27 @@ func (s *Server) serveWire(parent context.Context, w wire, abort func(), onAuthe
 	}
 	s.mu.Lock()
 	s.conns[c] = struct{}{}
+	var stale []*conn
+	now := time.Now()
+	for other := range s.conns {
+		if other == c || other.deviceID == "" || other.deviceID != c.deviceID {
+			continue
+		}
+		last := other.lastRead.Load()
+		if last <= 0 || now.Sub(time.Unix(0, last)) < stallQuiet {
+			continue
+		}
+		other.smu.Lock()
+		busyUpload := len(other.uploads) > 0
+		other.smu.Unlock()
+		if !busyUpload {
+			stale = append(stale, other)
+		}
+	}
 	s.mu.Unlock()
+	if len(stale) > 0 {
+		go closeConns(stale, websocket.StatusGoingAway, "replaced")
+	}
 	defer func() {
 		s.mu.Lock()
 		delete(s.conns, c)

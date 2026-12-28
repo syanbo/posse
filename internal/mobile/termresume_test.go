@@ -237,3 +237,35 @@ func TestPermissionTargetsSkipsStaleLastRead(t *testing.T) {
 		t.Fatalf("stale lastRead conn should be skipped, got %d", len(got))
 	}
 }
+
+func TestNewAuthDropsStaleQuietSameDeviceConn(t *testing.T) {
+	oldQuiet := stallQuiet
+	stallQuiet = 120 * time.Millisecond
+	t.Cleanup(func() { stallQuiet = oldQuiet })
+
+	h := &fakeHost{terms: map[string]*term.Terminal{}}
+	srv := newTestServer(t, h)
+	info, err := srv.Pair(false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dialPhone(t, srv, info)
+	c1 := onlyConn(t, srv)
+	// 将旧连接标记为已安静超过 stallQuiet 且无在途上传
+	c1.lastRead.Store(time.Now().Add(-time.Second).UnixNano())
+
+	// 同设备（复用 info）建立第二条连接：服务端认证后必须主动清理旧安静连接
+	_ = dialPhone(t, srv, info)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.mu.Lock()
+		_, stillThere := srv.conns[c1]
+		srv.mu.Unlock()
+		if !stillThere {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("stale quiet same-device connection was not closed after new auth")
+}
