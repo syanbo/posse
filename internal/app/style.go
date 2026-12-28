@@ -616,6 +616,11 @@ func softBubbleBorder(t *ui.Theme, c style.Color) style.Color {
 	return c.Alpha(0.20)
 }
 
+// noticeTextColor 是提示条与状态胶囊里的柔和正文字色，比 TextMuted 清晰但弱于终端正文。
+func noticeTextColor() style.Color {
+	return style.Palette.Text.Alpha(0.86)
+}
+
 // dataColor 是第 i 个数据色，超出或负数时安全循环。
 func dataColor(t *ui.Theme, i int) style.Color {
 	d := colors(t).data
@@ -2084,6 +2089,7 @@ type styledButtonSpec struct {
 	bg, hoverBg              style.Color
 	icon                     *ui.SVG
 	iconGap                  float32
+	iconColor                style.Color
 	textColor                style.Color
 	extra                    []style.Attr
 }
@@ -2108,7 +2114,11 @@ func styledButton(label string, sp styledButtonSpec) ui.Element {
 	b := ui.ButtonBase().Style(attrs...).Label(label)
 	b.Children(func() {
 		if sp.icon != nil {
-			styledIcon(sp.icon, sp.fontSize, style.Palette.TextMuted)
+			iconCol := sp.iconColor
+			if iconCol == (style.Color{}) {
+				iconCol = style.Palette.TextMuted
+			}
+			styledIcon(sp.icon, sp.fontSize, iconCol)
 		}
 		tAttrs := []style.Attr{
 			style.FontSize(sp.fontSize),
@@ -2158,6 +2168,21 @@ func compactTintButton(label string) ui.Element {
 	t, p := curPalette()
 	return styledButton(label, styledButtonSpec{
 		height: sz(24), radius: rRow, fontSize: fsSmall, pad: style.Padding(0, 8),
+		bg: p.tint, hoverBg: softHover(t, style.Palette.Accent), textColor: style.Palette.Accent,
+	})
+}
+
+// compactTintPillButton 是嵌在全圆角状态胶囊内的紧凑强调按钮（与外层 sz(36) 胶囊 + 6px 内边距同心）。
+func compactTintPillButton(ic *ui.SVG, label string) ui.Element {
+	t, p := curPalette()
+	h := sz(24)
+	pad := style.Padding(0, 12)
+	if ic != nil {
+		pad = style.Padding(0, 12, 0, 8)
+	}
+	return styledButton(label, styledButtonSpec{
+		height: h, radius: full(h), fontSize: fsSmall, pad: pad,
+		icon: ic, iconGap: 4, iconColor: style.Palette.Accent,
 		bg: p.tint, hoverBg: softHover(t, style.Palette.Accent), textColor: style.Palette.Accent,
 	})
 }

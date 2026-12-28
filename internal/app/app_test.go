@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -414,7 +416,8 @@ func TestSessionButtonsFold(t *testing.T) {
 	}
 }
 
-// 收回尺寸失败时保留手机尺寸提示，不能把点击误当作目标已经完成调整。
+// 收回尺寸失败时保留手机尺寸提示，不能把点击误当作目标已经完成调整；
+// 同时校验状态胶囊紧贴终端左上角（不把按钮推到宽屏最右端）并在窄窗口下不溢出。
 func TestPhoneSizedBar(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
@@ -422,8 +425,22 @@ func TestPhoneSizedBar(t *testing.T) {
 	a.selected, a.activeTerm["w1"] = "w1", a.workspaces[0].Terminals[0].ID
 	tt := newTester(a.build, 1200, 760)
 	settle(tt)
-	if !tt.HasText("手机正在看这个终端，按手机屏幕排版") {
+	msgRect, ok := tt.Find("手机正在看这个终端，按手机屏幕排版")
+	if !ok {
 		t.Fatalf("bar missing: %v", tt.Texts())
+	}
+	btnRect, ok := tt.Find("改回电脑尺寸")
+	if !ok {
+		t.Fatalf("reclaim button missing: %v", tt.Texts())
+	}
+	// 紧凑胶囊应让操作按钮紧邻提示文案右侧，不再拉远到窗口最右端
+	if gap := btnRect.X - (msgRect.X + msgRect.W); gap < 0 || gap > 80 {
+		t.Fatalf("reclaim button too far from notice text: gap=%.1f (msg=%+v btn=%+v)", gap, msgRect, btnRect)
+	}
+	tt.MoveTo(btnRect.Center())
+	tt.Frame()
+	if got := tt.Cursor(); got != style.CursorPointer {
+		t.Fatalf("reclaim button cursor = %v, want CursorPointer", got)
 	}
 	if err := tt.Click("改回电脑尺寸"); err != nil {
 		t.Fatal(err)
@@ -437,6 +454,33 @@ func TestPhoneSizedBar(t *testing.T) {
 	}
 	if !a.workspaces[0].Terminals[0].PhoneSized || !tt.HasText("手机正在看这个终端，按手机屏幕排版") {
 		t.Fatal("failed reclaim hid the phone size state")
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		render := func(name string, dark bool, w, h int, setup func(*app)) {
+			p := previewApp(t)
+			offlineClient(t, p)
+			p.selected, p.activeTerm["w1"] = "w1", p.workspaces[0].Terminals[0].ID
+			setup(p)
+			pt := newPreviewTesterSize(p, dark, w, h)
+			settle(pt)
+			savePNG(t, pt, name)
+		}
+		render("phone-sized-dark.png", true, 1280, 760, func(p *app) {
+			p.workspaces[0].Terminals[0].PhoneSized = true
+		})
+		render("phone-sized-light.png", false, 1280, 760, func(p *app) {
+			p.workspaces[0].Terminals[0].PhoneSized = true
+		})
+		render("phone-sized-narrow.png", true, 680, 760, func(p *app) {
+			p.workspaces[0].Terminals[0].PhoneSized = true
+		})
+		render("phone-sized-comfortable.png", true, 1280, 760, func(p *app) {
+			p.state.PaneDensity = paneDensityComfortable
+			p.workspaces[0].Terminals[0].PhoneSized = true
+		})
+		render("missing-bar-dark.png", true, 1280, 760, func(p *app) {
+			p.workspaces[0].Missing = true
+		})
 	}
 }
 

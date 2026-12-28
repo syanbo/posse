@@ -3760,10 +3760,19 @@ func (a *app) terminalSizeHeld(pane int, term *terminalInfo) (kind, label string
 }
 
 func paneNoticeBar(key string, icon *ui.SVG, iconCol style.Color, msg, tip string, actions func()) {
-	_, p := curPalette()
-	ui.Row().Key(key).Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
-		styledIcon(icon, fsBody, iconCol)
-		txt := mutedText(msg, style.SingleLine(true), style.Shrink(1))
+	t := curTheme()
+	ui.Row().Key(key).Style(
+		style.Height(sz(36)),
+		style.NoShrink(true),
+		style.Padding(0, 12, 0, 16),
+		style.Gap(8),
+		style.Align(style.Center),
+		style.Background(softBubble(t, iconCol)),
+		style.BorderColor(softBubbleBorder(t, iconCol)),
+		style.BorderWidth(0, 0, hairline, 0),
+	).Children(func() {
+		styledIcon(icon, smallIcon(), iconCol)
+		txt := smallText(msg, noticeTextColor(), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 		if tip != "" {
 			txt.Tooltip(tip)
 		}
@@ -3772,9 +3781,10 @@ func paneNoticeBar(key string, icon *ui.SVG, iconCol style.Color, msg, tip strin
 	})
 }
 
-// sizeHeldBar 是终端上方的一行：手机或另一台电脑正控制这个终端的尺寸；
-// 本端仍可直接输入，也可以一键把尺寸切回当前窗口。
+// sizeHeldBar 在终端左上方内嵌一枚紧凑状态胶囊：提示手机或另一台电脑正控制尺寸，
+// 让状态与「改回电脑尺寸」操作紧贴窄终端内容区上方，不再横跨空白拉远视线。
 func (a *app) sizeHeldBar(id, kind, label string) {
+	t, p := curPalette()
 	m := L()
 	icon, msg, btn := iconPhone, m.TermPhoneSized(), m.TermReclaimSize()
 	if kind == "desktop" {
@@ -3785,8 +3795,53 @@ func (a *app) sizeHeldBar(id, kind, label string) {
 			msg = m.TermDesktopSizedUnnamed()
 		}
 	}
-	paneNoticeBar("phone-sized", icon, style.Palette.Accent, msg, "", func() {
-		pressable(textButton(btn)).OnClick(func() { a.reclaimSize(m, id) })
+	pillH := sz(36)
+	badge := sz(24)
+	ui.Row().Key("phone-sized").Style(
+		style.NoShrink(true),
+		style.Background(style.Palette.Background),
+		style.Padding(8, 12, 2, 12),
+		style.Align(style.Center),
+	).Children(func() {
+		ui.Row().Key("phone-sized-pill").Style(
+			style.Height(pillH),
+			style.Shrink(1),
+			style.MinWidth(0),
+			style.Padding(0, 6),
+			style.Gap(8),
+			style.Radius(full(pillH)),
+			style.Align(style.Center),
+			style.Background(softBubble(t, style.Palette.Accent)),
+			style.BorderWidth(hairline),
+			style.BorderColor(softBubbleBorder(t, style.Palette.Accent)),
+		).Children(func() {
+			ui.Box().Style(
+				style.Width(badge),
+				style.Height(badge),
+				style.Radius(full(badge)),
+				style.Background(p.tint),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.NoShrink(true),
+			).Children(func() {
+				styledIcon(icon, fsSmall, style.Palette.Accent)
+			})
+			ui.Text(msg).Style(
+				style.FontSize(fsSmall),
+				style.TextColor(noticeTextColor()),
+				style.Margin(0, 0, 2*cjkLift, 0),
+				style.SingleLine(true),
+				style.Shrink(1),
+				style.MinWidth(0),
+			).Tooltip(msg)
+			ui.Box().Style(
+				style.Width(hairline),
+				style.Height(sz(12)),
+				style.NoShrink(true),
+				style.Background(softBubbleBorder(t, style.Palette.Accent)),
+			)
+			pressable(compactTintPillButton(iconFitWindow, btn)).OnClick(func() { a.reclaimSize(m, id) })
+		})
 	})
 }
 
@@ -3794,8 +3849,8 @@ func (a *app) sizeHeldBar(id, kind, label string) {
 func (a *app) missingBar(w *workspace) {
 	m := L()
 	paneNoticeBar("missing", iconInfo, style.Palette.Danger, m.TabMissingFolder(shortPath(w.Path)), w.Path, func() {
-		pressable(textButton(m.TabLocateFolder())).OnClick(func() { a.relocateWorkspace(m, *w) })
-		pressable(textButton(missingRemoveLabel(m, w))).OnClick(func() { a.askRemoveMissing(m, *w) })
+		pressable(compactButton(m.TabLocateFolder())).OnClick(func() { a.relocateWorkspace(m, *w) })
+		pressable(compactButton(missingRemoveLabel(m, w))).OnClick(func() { a.askRemoveMissing(m, *w) })
 	})
 }
 
