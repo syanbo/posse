@@ -60,6 +60,9 @@ func (s *Server) permissionTargets(terminalID string) []permTarget {
 		if c.background.Load() || !c.hasCapability("posse.permission.v1") {
 			continue
 		}
+		if last := c.lastRead.Load(); last > 0 && time.Since(time.Unix(0, last)) >= stallQuiet {
+			continue
+		}
 		c.smu.Lock()
 		for _, w := range c.chatWatch {
 			if w.terminal == terminalID && w.reqID != "" {

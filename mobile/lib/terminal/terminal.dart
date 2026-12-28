@@ -655,6 +655,10 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   /// 切到过后台（hidden、paused）。下拉控制中心、来电横幅只到 inactive，回来时不算。
   var _wentAway = false;
+  int? _termEpoch;
+  int? _lastSeq;
+  var _dirty = false;
+  var _forceFullSnapshot = false;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -662,13 +666,20 @@ class _TerminalScreenState extends State<TerminalScreen>
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
         _wentAway = true;
-        _clearPendingPieces();
+        _clearPendingPieces(markDirtyIfDropped: true);
       case AppLifecycleState.resumed:
-        // 从后台回来重取一次画面：后台期间连接可能卡过，留着的半截画面不会自己好。
-        // 只是 inactive 一下（控制中心）不重订：会丢掉选区和回滚位置，Mac 上还多占一次尺寸
+        // 仅在后台期间丢过暂存/出现序号缺口、流已断、RPC 换过或尺寸变脏时才重订；
+        // 连接一直健康且未丢字时零重订、不复位画面与回滚区。
         if (_wentAway) {
           _wentAway = false;
-          _schedule(fresh: true);
+          final needResync =
+              _dirty ||
+              _stream == null ||
+              !identical(widget.model.rpc, _bound) ||
+              _resizes.isDirty;
+          if (needResync) {
+            _schedule(fresh: _forceFullSnapshot || _resizes.isDirty);
+          }
         }
       case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
@@ -849,13 +860,24 @@ class _TerminalScreenState extends State<TerminalScreen>
     _clearPendingPieces();
     final cols = _cols;
     final rows = _rows;
-    // 先用新尺寸订阅，再退掉旧的。常驻进程的尺寸锁定是叠起来的：先退旧的会有一瞬间没有手机，
-    // 终端退回桌面的宽度，agent 按桌面宽度重画一遍，屏幕就乱了。
+    final canTryResume =
+        !fresh &&
+        !_forceFullSnapshot &&
+        !desk &&
+        _termEpoch != null &&
+        _termEpoch! > 0 &&
+        _lastSeq != null &&
+        !_resizes.isDirty &&
+        _painted;
+    // 先用新尺寸订阅并等新流 subscribed 帧落地，再退掉旧的。常驻进程的尺寸锁定是叠起来的：
+    // 先退旧的会有一瞬间没有手机，终端退回桌面的宽度，agent 按桌面宽度重画一遍，屏幕就乱了。
     final oldRpc = _bound;
     final oldStream = _stream;
     final oldBinary = _binary;
     _asm.expect();
-    _bullets = BulletFix();
+    if (!canTryResume) {
+      _bullets = BulletFix();
+    }
     _binary = rpc.binary.listen(
       (bytes) {
         if (!mounted || gen != _gen) return;
@@ -864,16 +886,22 @@ class _TerminalScreenState extends State<TerminalScreen>
       },
       onDone: () {
         if (gen != _gen) return;
+        _dirty = true;
         _stream = null;
         _bound = null;
       },
     );
     await oldBinary?.cancel();
+    final subscribedReady = Completer<void>();
+    void signalSubscribed() {
+      if (!subscribedReady.isCompleted) subscribedReady.complete();
+    }
     try {
       // 电脑布局不带手机尺寸：常驻进程不改终端尺寸，电脑上照常
       final stream = await rpc.subscribe('terminal.subscribe', {
         'terminal': widget.tab.terminalId,
         if (!desk) 'viewport': {'cols': cols, 'rows': rows},
+        if (canTryResume) 'resume': {'epoch': _termEpoch, 'seq': _lastSeq},
       });
       if (gen != _gen || !mounted) {
         await _drop(rpc, stream);
@@ -909,6 +937,15 @@ class _TerminalScreenState extends State<TerminalScreen>
             }
           }
           if (type == 'subscribed' && sid is num) {
+            final ep = frame['epoch'];
+            if (ep is num && ep > 0) _termEpoch = ep.toInt();
+            final resumed = frame['resumed'] == true;
+            if (resumed) {
+              _dirty = false;
+              _forceFullSnapshot = false;
+            } else {
+              _bullets = BulletFix();
+            }
             _endOnRpc = null;
             _reattachAfterEnd = false;
             if (_unlistedEnded || _notice == context.l10n.terminalExited) {
@@ -920,8 +957,10 @@ class _TerminalScreenState extends State<TerminalScreen>
             for (final piece in _asm.accept(sid.toInt())) {
               _applyPiece(piece);
             }
+            signalSubscribed();
           }
           if (frame['type'] == 'end') {
+            signalSubscribed();
             _stream = null;
             _bound = null;
             _endOnRpc = rpc;
@@ -936,6 +975,7 @@ class _TerminalScreenState extends State<TerminalScreen>
           }
         },
         onError: (Object error) {
+          signalSubscribed();
           // 订阅被拒的错误回复在订阅返回之后才到，从这里来；断线由重连接手，不提示
           if (!mounted || gen != _gen) return;
           if (error is RpcException && error.code == 'closed') return;
@@ -956,8 +996,18 @@ class _TerminalScreenState extends State<TerminalScreen>
             _notice = friendlyError(error, context.l10n);
           });
         },
+        onDone: signalSubscribed,
       );
+      // 跨连接换流时先等新流首个 subscribed 帧（上限 2s）再退订旧流，防旧退订抢先清掉 HoldSize 导致尺寸翻转。
+      if (oldRpc != null && oldStream != null && !identical(oldRpc, rpc)) {
+        try {
+          await subscribedReady.future.timeout(const Duration(seconds: 2));
+        } on Object {
+          // 超时后照常释放旧流
+        }
+      }
     } catch (error) {
+      signalSubscribed();
       if (gen != _gen || !mounted) return;
       await _binary?.cancel();
       _binary = null;
@@ -1369,7 +1419,13 @@ class _TerminalScreenState extends State<TerminalScreen>
   var _pendingBytes = 0;
   var _pendingToken = 0;
 
-  void _clearPendingPieces() {
+  void _clearPendingPieces({bool markDirtyIfDropped = false}) {
+    if (markDirtyIfDropped &&
+        _pendingPieces != null &&
+        _pendingPieces!.isNotEmpty) {
+      _dirty = true;
+      _forceFullSnapshot = true;
+    }
     _pendingPieces = null;
     _pendingBytes = 0;
     _pendingToken++;
@@ -1398,6 +1454,8 @@ class _TerminalScreenState extends State<TerminalScreen>
             (piece.rows > 0 && piece.rows != _viewRows));
     if (needsLayout) {
       if (_wentAway) {
+        _dirty = true;
+        _forceFullSnapshot = true;
         _clearPendingPieces();
         return;
       }
@@ -1421,6 +1479,8 @@ class _TerminalScreenState extends State<TerminalScreen>
     }
     if (_pendingPieces != null) {
       if (_wentAway) {
+        _dirty = true;
+        _forceFullSnapshot = true;
         _clearPendingPieces();
         return;
       }
@@ -1430,6 +1490,8 @@ class _TerminalScreenState extends State<TerminalScreen>
         return;
       }
       if (_pendingBytes + piece.bytes.length > _maxPendingBytes) {
+        _dirty = true;
+        _forceFullSnapshot = true;
         _clearPendingPieces();
         // 增量积压超限时主动重取一份最新快照，避免静默清空待写快照造成白屏。
         _schedule(fresh: true);
@@ -1448,10 +1510,33 @@ class _TerminalScreenState extends State<TerminalScreen>
     if (piece.snapshot) {
       _controller.clearSelection();
       _cursorAnchor.invalidateLearnedOffset();
-      _apply(_resetBytes);
+      final okReset = _apply(_resetBytes);
+      final okBody = _apply(piece.bytes);
+      if (okReset && okBody) {
+        if (piece.epoch > 0) _termEpoch = piece.epoch;
+        _lastSeq = piece.seq;
+        _dirty = false;
+        _forceFullSnapshot = false;
+      } else {
+        _dirty = true;
+        _forceFullSnapshot = true;
+      }
+      if (!_painted) setState(() => _painted = true);
+      return;
     }
-    _apply(piece.bytes);
-    if (piece.snapshot && !_painted) setState(() => _painted = true);
+    if (piece.seq > 0 &&
+        _lastSeq != null &&
+        piece.seq - piece.bytes.length != _lastSeq) {
+      _dirty = true;
+      _forceFullSnapshot = true;
+    }
+    final ok = _apply(piece.bytes);
+    if (ok) {
+      if (piece.seq > 0) _lastSeq = piece.seq;
+    } else {
+      _dirty = true;
+      _forceFullSnapshot = true;
+    }
   }
 
   /// 新订阅从快照开始，切开的半个字符不能接到上一次的输出上。
@@ -1460,12 +1545,14 @@ class _TerminalScreenState extends State<TerminalScreen>
   /// 电脑那边程序按它配色的终端颜色，没收到（旧版常驻进程）时照手机主题画。
   TermColors? _colors;
 
-  void _apply(Uint8List bytes) {
+  bool _apply(Uint8List bytes) {
     _applying = true;
     try {
       _controller.write(_bullets.apply(bytes));
+      return true;
     } catch (error) {
       if (mounted) setState(() => _notice = friendlyError(error, context.l10n));
+      return false;
     } finally {
       _applying = false;
     }

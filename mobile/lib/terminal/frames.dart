@@ -39,9 +39,18 @@ TermFrame? parseTermFrame(Uint8List bytes) {
 }
 
 class TermBytes {
-  const TermBytes.output(this.bytes) : snapshot = false, cols = 0, rows = 0;
-  const TermBytes.snapshot(this.bytes, {this.cols = 0, this.rows = 0})
-    : snapshot = true;
+  const TermBytes.output(this.bytes, {this.seq = 0})
+    : snapshot = false,
+      cols = 0,
+      rows = 0,
+      epoch = 0;
+  const TermBytes.snapshot(
+    this.bytes, {
+    this.cols = 0,
+    this.rows = 0,
+    this.seq = 0,
+    this.epoch = 0,
+  }) : snapshot = true;
 
   final Uint8List bytes;
   final bool snapshot;
@@ -49,6 +58,10 @@ class TermBytes {
   /// 快照时终端的列数、行数（快照开头的元数据里带着），电脑布局按它排；不知道时为 0。
   final int cols;
   final int rows;
+
+  /// 流字节序号与终端纪元（用于检测后台丢帧缺口与 `posse.termresume.v1` 增量续接）。
+  final int seq;
+  final int epoch;
 }
 
 /// 把 Orca 的 16 字节头帧收成「要写进终端的一段字节」。
@@ -61,6 +74,8 @@ class TermAssembler {
   var _open = false;
   var _cols = 0;
   var _rows = 0;
+  var _seq = 0;
+  var _epoch = 0;
   int? _sid;
   var _waiting = false; // 换了订阅、还不知道新编号
   final _pending = <TermFrame>[];
@@ -106,11 +121,15 @@ class TermAssembler {
         _open = true;
         _cols = 0;
         _rows = 0;
+        _seq = frame.seq;
+        _epoch = 0;
         try {
           final meta = jsonDecode(utf8.decode(frame.payload));
           if (meta is Map) {
             if (meta['cols'] is num) _cols = (meta['cols'] as num).toInt();
             if (meta['rows'] is num) _rows = (meta['rows'] as num).toInt();
+            if (meta['seq'] is num) _seq = (meta['seq'] as num).toInt();
+            if (meta['epoch'] is num) _epoch = (meta['epoch'] as num).toInt();
           }
         } catch (_) {}
         return null;
@@ -122,10 +141,19 @@ class TermAssembler {
         _open = false;
         final bytes = _chunks.toBytes();
         _chunks.clear();
-        return TermBytes.snapshot(bytes, cols: _cols, rows: _rows);
+        return TermBytes.snapshot(
+          bytes,
+          cols: _cols,
+          rows: _rows,
+          seq: _seq,
+          epoch: _epoch,
+        );
       case termOpOutput:
         if (_open || frame.payload.isEmpty) return null;
-        return TermBytes.output(Uint8List.fromList(frame.payload));
+        return TermBytes.output(
+          Uint8List.fromList(frame.payload),
+          seq: frame.seq,
+        );
       default:
         return null;
     }
@@ -278,6 +306,7 @@ class ResizeGate {
 
   /// 本地尺寸变过。动画途中的尺寸不逐个 [report]（等稳定下来才报），但本地内容已经按它们裁过了。
   void changed() => _dirty = true;
+  bool get isDirty => _dirty;
 
   /// 记下 flterm 报上来的尺寸，返回要不要按 [cols]、[rows] 重新订阅。
   bool report(int c, int r) {

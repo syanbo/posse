@@ -377,30 +377,41 @@ class _ChatScreenState extends State<ChatScreen> {
     final reconnect = !identical(rpc, _bound);
     if (!reconnect && _subscribedSession == _session) return;
     final gen = ++_openGen;
+    final sameSessionReconnect =
+        reconnect && _subscribedSession == _session && _chat != null;
     final previous = _bound;
     final previousChat = _chatSubId;
+    final previousChatStream = _chat;
     final previousTabs = reconnect ? _tabs : null;
-    if (reconnect) {
-      _bound = null;
-      _tabs = null;
+    var oldDropped = false;
+    void dropPrevious() {
+      if (oldDropped) return;
+      oldDropped = true;
+      unawaited(previousChatStream?.cancel());
+      unawaited(previousTabs?.cancel());
+      _drop(previous, chatSubId: previousChat, tabsId: previousTabs?.id);
     }
-    // 未开始监听的单订阅流关闭时不会完成 Future；订阅映射已同步移除。
-    unawaited(_chat?.cancel());
-    unawaited(previousTabs?.cancel());
-    _chat = null;
-    _chatSubId = null;
-    _drop(previous, chatSubId: previousChat, tabsId: previousTabs?.id);
-    if (_gone || !identical(rpc, _rpc)) return;
-    final hadResetRows = _status != null || _draft != null;
-    final resetBefore = hadResetRows ? _tail() : null;
-    _status = null;
-    _statusText.value = null;
-    _draft = null;
-    _draftText.value = null;
-    _draftBase = '';
-    if (resetBefore != null && mounted) {
-      _anchor(resetBefore);
-      setState(() {});
+
+    if (!sameSessionReconnect) {
+      if (reconnect) {
+        _bound = null;
+        _tabs = null;
+      }
+      _chat = null;
+      _chatSubId = null;
+      dropPrevious();
+      if (_gone || !identical(rpc, _rpc)) return;
+      final hadResetRows = _status != null || _draft != null;
+      final resetBefore = hadResetRows ? _tail() : null;
+      _status = null;
+      _statusText.value = null;
+      _draft = null;
+      _draftText.value = null;
+      _draftBase = '';
+      if (resetBefore != null && mounted) {
+        _anchor(resetBefore);
+        setState(() {});
+      }
     }
     try {
       if (reconnect) {
@@ -422,7 +433,10 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       if (gen != _openGen || _gone) return;
       _subscribedSession = _session;
-      if (!tab.eligible) return;
+      if (!tab.eligible) {
+        dropPrevious();
+        return;
+      }
       final subId =
           '${tab.agent}:${tab.sessionId}:${identityHashCode(this)}:$gen';
       final chat = await rpc.subscribe('nativeChat.subscribe', {
@@ -444,8 +458,10 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mounted) return;
       await routeSettled(context);
       if (gen != _openGen || _gone) return;
+      // 先连后断：同会话重连保留旧 _status/_draft，直到新流首帧到达再退订旧流，避免闪跳。
       chat.frames.listen((frame) {
         if (!mounted || gen != _openGen || !identical(rpc, _rpc)) return;
+        dropPrevious();
         if (frame['type'] == 'permission') {
           final id = frame['requestId'];
           if (id is! String || id.isEmpty) return;
@@ -519,8 +535,9 @@ class _ChatScreenState extends State<ChatScreen> {
         _anchor(before);
         setState(() {});
         _loadEarlierIfAtTop();
-      }, onError: (Object _) {});
+      }, onError: (Object _) => dropPrevious(), onDone: dropPrevious);
     } catch (error) {
+      dropPrevious();
       if (gen != _openGen || _gone) return;
       _subscribedSession = null;
       if (mounted) setState(() => _notice = friendlyError(error, context.l10n));

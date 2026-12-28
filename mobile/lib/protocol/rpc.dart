@@ -27,6 +27,7 @@ const posseCapabilities = [
   'posse.bulk.v1',
   'posse.push.v1',
   'posse.termcolors.v1',
+  'posse.termresume.v1',
   'posse.host.v1',
   'posse.remote.v1',
   'posse.models.v1',

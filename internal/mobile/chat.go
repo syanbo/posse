@@ -183,6 +183,30 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		return
 	}
 	for {
+		if c.background.Load() {
+			// 手机在后台时暂停推送增量消息与状态行，避免写满已冻结的 socket 触发写超时断链；
+			// 切回前台由 foregroundSignal 立即唤醒并一次性补齐最新增量。
+			fg := c.foregroundSignal()
+			select {
+			case <-ctx.Done():
+				return
+			case <-fg:
+			}
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+			ok, wait = c.chatTick(reqID, &a, &path, &pos, &inode, &cursor, &announced, &ready, &delay, draft.Note)
+			if !ok {
+				return
+			}
+			arm(wait)
+			if !sendStatus() {
+				return
+			}
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -190,9 +214,15 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		case <-timer.C:
 		case <-recheck:
 			recheck = nil
+			if c.background.Load() {
+				continue
+			}
 			if !sendStatus() {
 				return
 			}
+			continue
+		}
+		if c.background.Load() {
 			continue
 		}
 		ok, wait = c.chatTick(reqID, &a, &path, &pos, &inode, &cursor, &announced, &ready, &delay, draft.Note)

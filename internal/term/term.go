@@ -85,6 +85,20 @@ type AgentState struct {
 
 var libOnce sync.Once
 var libErr error
+var termEpochSeq atomic.Uint64
+
+const termResumeRingCap = 2 << 20 // 2MB 原始输出环形缓冲，供断链重连增量续接
+
+func nextTermEpoch() uint64 {
+	seq := termEpochSeq.Add(1)
+	// 严格控制在 IEEE-754 53 位安全整数范围内，防止经 JSON float64 往返丢失低位。
+	const maxSafeEpoch = (uint64(1) << 52) - 1
+	ep := ((uint64(time.Now().UnixMilli()) << 10) ^ (seq & 0x3ff)) & maxSafeEpoch
+	if ep == 0 {
+		ep = (seq & maxSafeEpoch) | 1
+	}
+	return ep
+}
 
 // Preload 提前加载 libghostty-vt，供无头服务端在启动阶段早失败检查。
 func Preload() error { return loadLib() }
@@ -153,7 +167,15 @@ type Terminal struct {
 	tail       []byte // 读到的输出末尾没写完的转义序列或 UTF-8 字符，交接时带过去
 	titleDirty bool
 	prog       progScanner
-	idle       *time.Timer
+
+	// posse.termresume.v1 增量续接状态（受 smu 保护）
+	epoch         uint64
+	outSeq        uint64
+	lastResizeSeq uint64
+	outRing       []byte
+	outRingHead   int
+	outRingLen    int
+	idle          *time.Timer
 
 	// pmu 串行化调整 PTY 尺寸和关闭 PTY
 	pmu       sync.Mutex
@@ -295,6 +317,7 @@ func newTerminal(o Options) *Terminal {
 		onTitle:     o.OnTitle,
 		onProg:      o.OnProgramStatus,
 		scrollback:  o.Scrollback,
+		epoch:       nextTermEpoch(),
 	}
 	if o.Colors != nil {
 		c := *o.Colors
@@ -433,6 +456,7 @@ func (t *Terminal) readLoop() {
 					title, titled = t.emu.Title(), true
 				}
 			}
+			t.appendOutRingLocked(buf[:n])
 			t.broadcast(buf[:n])
 			t.smu.Unlock()
 			t.lastOutput.Store(time.Now().UnixNano())
@@ -513,6 +537,8 @@ func (t *Terminal) ClearContext(ctx context.Context, redraw bool) error {
 		}
 	}
 	t.broadcast(clearSeq)
+	t.lastResizeSeq = t.outSeq
+	t.epoch = nextTermEpoch()
 	t.smu.Unlock()
 	t.notify()
 	if redraw {
@@ -722,6 +748,97 @@ func (t *Terminal) kickKeyLocked(key string) {
 // Watch 与 Attach 相同但不改尺寸，接入者也不接管终端查询的应答。
 func (t *Terminal) Watch() ([]byte, *Subscriber) {
 	return t.subscribe(&Subscriber{C: make(chan []byte, 1024), quiet: true})
+}
+
+// appendOutRingLocked 将新读到的原始字节写入 2MB 环形缓冲并推进 outSeq（调用方持有 smu）。
+func (t *Terminal) appendOutRingLocked(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	t.outSeq += uint64(len(p))
+	if len(p) >= termResumeRingCap {
+		if len(t.outRing) < termResumeRingCap {
+			t.outRing = make([]byte, termResumeRingCap)
+		}
+		copy(t.outRing, p[len(p)-termResumeRingCap:])
+		t.outRingHead = 0
+		t.outRingLen = termResumeRingCap
+		return
+	}
+	if len(t.outRing) < termResumeRingCap {
+		need := t.outRingLen + len(p)
+		if need > len(t.outRing) {
+			nextCap := max(len(t.outRing)*2, 64<<10)
+			for nextCap < need && nextCap < termResumeRingCap {
+				nextCap *= 2
+			}
+			if nextCap > termResumeRingCap {
+				nextCap = termResumeRingCap
+			}
+			grown := make([]byte, nextCap)
+			if t.outRingLen > 0 {
+				t.copyRingLocked(grown, t.outRingLen)
+			}
+			t.outRing = grown
+			t.outRingHead = 0
+		}
+	}
+	capN := len(t.outRing)
+	writePos := (t.outRingHead + t.outRingLen) % capN
+	first := min(len(p), capN-writePos)
+	copy(t.outRing[writePos:], p[:first])
+	if rem := len(p) - first; rem > 0 {
+		copy(t.outRing[0:], p[first:])
+	}
+	if t.outRingLen+len(p) <= capN {
+		t.outRingLen += len(p)
+	} else {
+		overflow := t.outRingLen + len(p) - capN
+		t.outRingHead = (t.outRingHead + overflow) % capN
+		t.outRingLen = capN
+	}
+}
+
+func (t *Terminal) copyRingLocked(dst []byte, n int) {
+	if n <= 0 || len(t.outRing) == 0 {
+		return
+	}
+	capN := len(t.outRing)
+	start := (t.outRingHead + t.outRingLen - n) % capN
+	first := min(n, capN-start)
+	copy(dst, t.outRing[start:start+first])
+	if rem := n - first; rem > 0 {
+		copy(dst[first:], t.outRing[0:rem])
+	}
+}
+
+// WatchResume 在持有 smu 下原子订阅输出：若 epoch 匹配、未跨尺寸/清屏变更且缺口仍在 2MB 环内，
+// 返回增量字节 [seq, outSeq) 与 resumed=true；否则回退完整快照。
+func (t *Terminal) WatchResume(epoch, seq uint64) (delta, snap []byte, resumed bool, curEpoch, curSeq uint64, sub *Subscriber) {
+	s := &Subscriber{C: make(chan []byte, 1024), quiet: true}
+	t.smu.Lock()
+	defer t.smu.Unlock()
+	s.grid[0], s.grid[1] = t.Size()
+	curEpoch = t.epoch
+	curSeq = t.outSeq
+	if epoch != 0 && epoch == t.epoch && seq >= t.lastResizeSeq && seq <= t.outSeq && t.outSeq-seq <= uint64(t.outRingLen) {
+		want := int(t.outSeq - seq)
+		if want > 0 {
+			delta = make([]byte, want)
+			t.copyRingLocked(delta, want)
+		}
+		resumed = true
+	} else if t.emu != nil {
+		snap = t.emu.Snapshot()
+		snap = append(snap[:len(snap):len(snap)], t.tail...)
+	}
+	if t.ended {
+		close(s.C)
+		return delta, snap, resumed, curEpoch, curSeq, s
+	}
+	t.subs[s] = struct{}{}
+	t.updateAnswer()
+	return delta, snap, resumed, curEpoch, curSeq, s
 }
 
 func (t *Terminal) WatchSize() ([]byte, *Subscriber, int, int) {
@@ -1216,6 +1333,8 @@ func (t *Terminal) resize(cols, rows int, external bool) {
 		if t.emu.Resize(cols, rows, 8, 16) == nil {
 			t.storeSize(cols, rows)
 			if c, r := t.Size(); c != oldCols || r != oldRows {
+				t.lastResizeSeq = t.outSeq
+				t.epoch = nextTermEpoch()
 				for sub := range t.subs {
 					if sub.fixedGrid || (external && !sub.quiet) {
 						sub.kicked.Store(true)

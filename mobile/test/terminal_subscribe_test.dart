@@ -70,13 +70,37 @@ class _Model extends PosseAppModel {
   }
 }
 
-Uint8List _encodeTermFrame(int op, int sid, Uint8List payload) {
+class _SwappableTermModel extends PosseAppModel {
+  _SwappableTermModel(this._rpc)
+    : super(store: MemoryPairingStore(), settingsStore: MemorySettingsStore());
+
+  PhoneRpc? _rpc;
+
+  @override
+  PhoneRpc? get rpc => _rpc;
+
+  void swapRpc(PhoneRpc? next) {
+    _rpc = next;
+    notifyListeners();
+  }
+
+  void bind(SessionTab tab) {
+    tabs = {
+      tab.worktreeId: [tab],
+    };
+    notifyListeners();
+  }
+}
+
+Uint8List _encodeTermFrame(int op, int sid, Uint8List payload, {int seq = 0}) {
   final out = Uint8List(16 + payload.length);
   out[0] = termFrameMagic;
   out[1] = termFrameVersion;
   out[2] = op;
   final data = ByteData.sublistView(out);
   data.setUint32(4, sid, Endian.little);
+  data.setUint32(8, (seq >> 32) & 0xffffffff, Endian.little);
+  data.setUint32(12, seq & 0xffffffff, Endian.little);
   out.setRange(16, out.length, payload);
   return out;
 }
@@ -84,8 +108,12 @@ Uint8List _encodeTermFrame(int op, int sid, Uint8List payload) {
 class _LiveRpc implements PhoneRpc {
   final binaryCtl = StreamController<Uint8List>.broadcast();
   final subscriptions = <Map<String, Object?>>[];
+  final unsubscribedIds = <String>[];
   final _streams = <int, StreamController<Map<String, Object?>>>{};
   var _nextSid = 1;
+  var _seq = 0;
+  bool deferSubscribed = false;
+  int epoch = 42;
 
   int get latestSid => _nextSid - 1;
 
@@ -101,25 +129,68 @@ class _LiveRpc implements PhoneRpc {
     final sid = _nextSid++;
     final frames = StreamController<Map<String, Object?>>();
     _streams[sid] = frames;
-    scheduleMicrotask(() {
-      if (!frames.isClosed) {
-        frames.add({'type': 'subscribed', 'streamId': sid});
-      }
-    });
+    if (!deferSubscribed) {
+      scheduleMicrotask(() {
+        if (!frames.isClosed) {
+          frames.add({
+            'type': 'subscribed',
+            'streamId': sid,
+            'epoch': epoch,
+            'seq': _seq,
+          });
+        }
+      });
+    }
     return RpcStream('rpc-$sid', frames.stream, () async {
       await frames.close();
     });
   }
 
-  void pushSnapshot(int sid, {required int cols, required int rows, String text = 'hello'}) {
-    final meta = utf8.encode(jsonEncode({'cols': cols, 'rows': rows}));
-    binaryCtl.add(_encodeTermFrame(termOpSnapshotStart, sid, Uint8List.fromList(meta)));
-    binaryCtl.add(_encodeTermFrame(termOpSnapshotChunk, sid, Uint8List.fromList(utf8.encode(text))));
-    binaryCtl.add(_encodeTermFrame(termOpSnapshotEnd, sid, Uint8List(0)));
+  void emitSubscribed(int sid, {bool resumed = false}) {
+    final f = _streams[sid];
+    if (f != null && !f.isClosed) {
+      f.add({
+        'type': 'subscribed',
+        'streamId': sid,
+        'epoch': epoch,
+        'seq': _seq,
+        if (resumed) 'resumed': true,
+      });
+    }
   }
 
-  void pushOutput(int sid, String text) {
-    binaryCtl.add(_encodeTermFrame(termOpOutput, sid, Uint8List.fromList(utf8.encode(text))));
+  void pushSnapshot(
+    int sid, {
+    required int cols,
+    required int rows,
+    String text = 'hello',
+  }) {
+    final meta = utf8.encode(
+      jsonEncode({'cols': cols, 'rows': rows, 'seq': _seq, 'epoch': epoch}),
+    );
+    binaryCtl.add(
+      _encodeTermFrame(
+        termOpSnapshotStart,
+        sid,
+        Uint8List.fromList(meta),
+        seq: _seq,
+      ),
+    );
+    binaryCtl.add(
+      _encodeTermFrame(
+        termOpSnapshotChunk,
+        sid,
+        Uint8List.fromList(utf8.encode(text)),
+        seq: _seq,
+      ),
+    );
+    binaryCtl.add(_encodeTermFrame(termOpSnapshotEnd, sid, Uint8List(0), seq: _seq));
+  }
+
+  void pushOutput(int sid, String text, {int? seqOverride}) {
+    final bytes = Uint8List.fromList(utf8.encode(text));
+    _seq = seqOverride ?? (_seq + bytes.length);
+    binaryCtl.add(_encodeTermFrame(termOpOutput, sid, bytes, seq: _seq));
   }
 
   @override
@@ -128,6 +199,11 @@ class _LiveRpc implements PhoneRpc {
     Map<String, Object?> params, {
     Duration? timeout,
   }) async {
+    if (method == 'terminal.unsubscribe') {
+      final id = params['requestId'];
+      if (id is String) unsubscribedIds.add(id);
+      return {'unsubscribed': true};
+    }
     if (method == 'terminal.send') {
       return {
         'send': {
@@ -359,6 +435,61 @@ void main() {
     await tester.pump();
     expect(rpc.subscriptions.length, greaterThan(beforeBgSubs));
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('未丢暂存且连接健康时回前台不重订，换连接等新流 subscribed 再退旧流并携带 resume', (
+    tester,
+  ) async {
+    final rpc1 = _LiveRpc();
+    final rpc2 = _LiveRpc()..deferSubscribed = true;
+    final model = _SwappableTermModel(rpc1);
+    const tab = SessionTab(worktreeId: 'w', title: 'bash', terminalId: 't1');
+    model.bind(tab);
+
+    await tester.pumpWidget(
+      MaterialApp(home: TerminalScreen(model: model, tab: tab)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+    expect(rpc1.subscriptions, hasLength(1));
+    rpc1.pushSnapshot(rpc1.latestSid, cols: 80, rows: 24, text: 'line1\r\n');
+    rpc1.pushOutput(rpc1.latestSid, 'line2\r\n');
+    await tester.pump();
+
+    // 1) 未丢暂存、无序号缺口、同连接存活：前后台切换不触发多余重订
+    final subsBeforeBg = rpc1.subscriptions.length;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(rpc1.subscriptions.length, subsBeforeBg);
+
+    // 2) 切换新 RPC：携带 resume(epoch, seq)，且在新流 subscribed 到达前不得退订旧流
+    model.swapRpc(rpc2);
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    expect(rpc2.subscriptions, hasLength(1));
+    final resumeArg = rpc2.subscriptions.first['resume'] as Map<String, Object?>?;
+    expect(resumeArg, isNotNull);
+    expect(resumeArg!['epoch'], 42);
+    expect(resumeArg['seq'], 7);
+    expect(rpc1.unsubscribedIds, isEmpty);
+
+    // 新流发出 subscribed(resumed: true) 后，才在旧连接退订旧流
+    rpc2.emitSubscribed(rpc2.latestSid, resumed: true);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(rpc1.unsubscribedIds, ['rpc-1']);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
   });
 
   testWidgets('草稿框获焦且键盘弹起时点击终端顺滑切焦点且不收起键盘', (tester) async {

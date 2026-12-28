@@ -285,6 +285,11 @@ func (l *local) Watch() ([]byte, Subscription) {
 	return snap, &localSub{l.t, sub}
 }
 
+func (l *local) WatchResume(epoch, seq uint64) ([]byte, []byte, bool, uint64, uint64, Subscription) {
+	delta, snap, resumed, curEpoch, curSeq, sub := l.t.WatchResume(epoch, seq)
+	return delta, snap, resumed, curEpoch, curSeq, &localSub{l.t, sub}
+}
+
 type localSub struct {
 	t   *term.Terminal
 	sub *term.Subscriber

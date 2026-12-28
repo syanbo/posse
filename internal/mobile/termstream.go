@@ -52,10 +52,20 @@ type viewport struct {
 	Rows int `json:"rows"`
 }
 
+type termResumeReq struct {
+	Epoch uint64 `json:"epoch"`
+	Seq   uint64 `json:"seq"`
+}
+
+type resumableTerminal interface {
+	WatchResume(epoch, seq uint64) (delta, snap []byte, resumed bool, curEpoch, curSeq uint64, sub host.Subscription)
+}
+
 func (c *conn) subscribeTerminal(id string, p json.RawMessage) error {
 	var a struct {
-		Terminal string    `json:"terminal"`
-		Viewport *viewport `json:"viewport"`
+		Terminal string         `json:"terminal"`
+		Viewport *viewport      `json:"viewport"`
+		Resume   *termResumeReq `json:"resume"`
 	}
 	if err := json.Unmarshal(p, &a); err != nil {
 		return errorf("invalid_params", "%v", err)
@@ -73,7 +83,7 @@ func (c *conn) subscribeTerminal(id string, p json.RawMessage) error {
 	if v := a.Viewport; v != nil && v.Cols >= 20 && v.Rows >= 8 && t.Running() {
 		t.HoldSize(key, min(v.Cols, 500), min(v.Rows, 200))
 	}
-	go c.terminalStream(c.startStream(id), id, t, key)
+	go c.terminalStream(c.startStream(id), id, t, key, a.Resume)
 	return nil
 }
 
@@ -83,8 +93,9 @@ func holdKey() string { return fmt.Sprintf("mobile:%d", holdSeq.Add(1)) }
 
 var holdSeq atomic.Uint64
 
-// terminalStream 先发快照再推实时输出。尺寸变了（另一台手机或界面）就重发一份快照，手机据此重排。
-func (c *conn) terminalStream(ctx context.Context, id string, t host.Terminal, key string) {
+// terminalStream 先发快照（或 posse.termresume.v1 增量续接）再推实时输出。
+// 尺寸变了（另一台手机或界面）就重发一份快照，手机据此重排。
+func (c *conn) terminalStream(ctx context.Context, id string, t host.Terminal, key string, resumeReq *termResumeReq) {
 	defer t.ReleaseSize(key)
 	viewKey := "term:" + id
 	c.watchView(viewKey, t.Info().ID)
@@ -96,8 +107,31 @@ func (c *conn) terminalStream(ctx context.Context, id string, t host.Terminal, k
 	// 只给声明了 posse.termcolors.v1 的手机：旧版客户端不认这条消息
 	colors, withColors := t.Colors(), c.hasCapability(termColorsCap)
 	inlineImages := t.ImageLimit() > 0
+	withResume := c.hasCapability(termResumeCap)
+	rt, hasRT := t.(resumableTerminal)
+	tryResume := resumeReq != nil && withResume && hasRT
 	for {
-		snap, sub := t.Watch()
+		var snap []byte
+		var delta []byte
+		var sub host.Subscription
+		var epoch uint64
+		resumed := false
+		if hasRT {
+			var reqEpoch, reqSeq uint64
+			if tryResume {
+				reqEpoch, reqSeq = resumeReq.Epoch, resumeReq.Seq
+			}
+			var curSeq uint64
+			delta, snap, resumed, epoch, curSeq, sub = rt.WatchResume(reqEpoch, reqSeq)
+			if resumed {
+				seq = reqSeq
+			} else {
+				seq = curSeq
+			}
+		} else {
+			snap, sub = t.Watch()
+		}
+		tryResume = false
 		cols, rows := t.Size()
 		inlineImages = t.ImageLimit() > 0
 		if kind == "scrollback" {
@@ -105,31 +139,62 @@ func (c *conn) terminalStream(ctx context.Context, id string, t host.Terminal, k
 			if withColors {
 				msg["colors"] = colors
 			}
+			if epoch != 0 {
+				msg["epoch"] = epoch
+				msg["seq"] = seq
+			}
+			if resumed {
+				msg["resumed"] = true
+			}
 			if c.stream(id, msg) != nil {
 				sub.Close()
 				return
 			}
 		}
-		meta, _ := json.Marshal(map[string]any{"kind": kind, "cols": cols, "rows": rows, "displayMode": "auto", "seq": seq})
-		ok := c.sendBinary(streamFrame(opSnapshotStart, sid, seq, meta)) == nil
-		for len(snap) > 0 && ok {
-			n := utf8Complete(snap[:min(len(snap), snapshotChunk)])
-			if n == 0 {
-				n = min(len(snap), snapshotChunk)
+		var initCarry []byte
+		if resumed {
+			// 增量续接：跳过快照重置，仅按 UTF-8 完整边界发出断链期间的增量输出。
+			rem := delta
+			for len(rem) > 0 {
+				chunk := rem[:min(len(rem), maxOutput)]
+				n := utf8Complete(chunk)
+				if n == 0 {
+					initCarry = append([]byte(nil), rem...)
+					break
+				}
+				seq += uint64(n)
+				if c.sendBinary(streamFrame(opOutput, sid, seq, chunk[:n])) != nil {
+					sub.Close()
+					return
+				}
+				rem = rem[n:]
 			}
-			ok = c.sendBinary(streamFrame(opSnapshotChunk, sid, seq, snap[:n])) == nil
-			snap = snap[n:]
-		}
-		if !ok || c.sendBinary(streamFrame(opSnapshotEnd, sid, seq, nil)) != nil {
-			sub.Close()
-			return
+		} else {
+			metaMap := map[string]any{"kind": kind, "cols": cols, "rows": rows, "displayMode": "auto", "seq": seq}
+			if epoch != 0 {
+				metaMap["epoch"] = epoch
+			}
+			meta, _ := json.Marshal(metaMap)
+			ok := c.sendBinary(streamFrame(opSnapshotStart, sid, seq, meta)) == nil
+			for len(snap) > 0 && ok {
+				n := utf8Complete(snap[:min(len(snap), snapshotChunk)])
+				if n == 0 {
+					n = min(len(snap), snapshotChunk)
+				}
+				ok = c.sendBinary(streamFrame(opSnapshotChunk, sid, seq, snap[:n])) == nil
+				snap = snap[n:]
+			}
+			if !ok || c.sendBinary(streamFrame(opSnapshotEnd, sid, seq, nil)) != nil {
+				sub.Close()
+				return
+			}
 		}
 		kind = "resized"
 		var watch *host.Colors
 		if withColors {
 			watch = &colors
 		}
-		switch c.pump(ctx, id, sid, &seq, t, sub, cols, rows, watch, &inlineImages) {
+		switch c.pump(ctx, id, sid, &seq, initCarry, t, sub, cols, rows, watch, &inlineImages) {
 		case pumpStop:
 			sub.Close()
 			return
@@ -151,16 +216,68 @@ const (
 // termColorsCap 是手机能照电脑的配色画终端（订阅时的 colors、配色变了推的 colors 消息）
 const termColorsCap = "posse.termcolors.v1"
 
+// termResumeCap 是手机支持按 (epoch, seq) 增量续接终端流，避免重连整屏复位
+const termResumeCap = "posse.termresume.v1"
+
 // pump 转发输出直到流被取消、程序结束，或需要重发快照（尺寸变化、接入者跟不上被断开）。
-func (c *conn) pump(ctx context.Context, id string, sid uint32, seq *uint64, t host.Terminal, sub host.Subscription, cols, rows int, colors *host.Colors, inlineImages *bool) int {
+// 连接处于后台（background=true）时暂停向冻结 socket 写出，仅排空 sub.Output 并置脏标记；
+// 回前台后若有漏出内容则一次性 resync，无新输出则零成本继续。终端 HoldSize 在后台保持不变。
+func (c *conn) pump(ctx context.Context, id string, sid uint32, seq *uint64, carry []byte, t host.Terminal, sub host.Subscription, cols, rows int, colors *host.Colors, inlineImages *bool) int {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
-	var carry []byte
 	for {
+		if c.background.Load() {
+			bgDirty := len(carry) > 0
+			carry = nil
+			exited := false
+			fg := c.foregroundSignal()
+			for c.background.Load() {
+				if exited {
+					select {
+					case <-ctx.Done():
+						return pumpStop
+					case <-fg:
+					}
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return pumpStop
+				case <-fg:
+				case chunk, ok := <-sub.Output():
+					if !ok {
+						if !t.Running() {
+							exited = true
+							continue
+						}
+						bgDirty = true
+						exited = true
+						continue
+					}
+					sub.Received(chunk)
+					bgDirty = true
+				}
+			}
+			if ctx.Err() != nil {
+				return pumpStop
+			}
+			if !t.Running() {
+				return pumpExited
+			}
+			if bgDirty {
+				return pumpResync
+			}
+			if c2, r2 := t.Size(); c2 != cols || r2 != rows {
+				return pumpResync
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return pumpStop
 		case <-tick.C:
+			if c.background.Load() {
+				continue
+			}
 			if c2, r2 := t.Size(); c2 != cols || r2 != rows {
 				return pumpResync
 			}
@@ -185,6 +302,11 @@ func (c *conn) pump(ctx context.Context, id string, sid uint32, seq *uint64, t h
 				return pumpResync
 			}
 			sub.Received(chunk)
+			if c.background.Load() {
+				// 刚切后台期间到达的输出先记脏，转入外层后台停写等待回前台统一 resync。
+				carry = append(carry, chunk...)
+				continue
+			}
 			buf := append(carry, chunk...)
 		drain:
 			for len(buf) < maxOutput {

@@ -725,6 +725,7 @@ type conn struct {
 	viewMu  sync.Mutex
 	views   map[string]*connView
 	viewSeq uint64
+	fgCh    chan struct{} // 后台停写期间等待回前台唤醒的广播通道（受 viewMu 保护）
 
 	// 正在看的桌面（打洞、切屏的入口），这次观看结束时清掉；gen 认出是哪次订阅设的
 	desk               *DeskReady
@@ -835,6 +836,25 @@ func (c *conn) unwatchView(key string) {
 	}
 }
 
+var closedSignal = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
+// foregroundSignal 在连接处于后台时返回待关闭通道，切回前台瞬间关闭以唤醒后台停写的终端与聊天流。
+func (c *conn) foregroundSignal() <-chan struct{} {
+	c.viewMu.Lock()
+	defer c.viewMu.Unlock()
+	if !c.background.Load() {
+		return closedSignal
+	}
+	if c.fgCh == nil {
+		c.fgCh = make(chan struct{})
+	}
+	return c.fgCh
+}
+
 // setBackground 原子更新前后台标记并同步前台 View 租约（不释放终端 HoldSize）。
 func (c *conn) setBackground(bg bool) {
 	c.viewMu.Lock()
@@ -852,6 +872,10 @@ func (c *conn) setBackground(bg bool) {
 			rel()
 		}
 		return
+	}
+	if c.fgCh != nil {
+		close(c.fgCh)
+		c.fgCh = nil
 	}
 	type want struct {
 		key      string
