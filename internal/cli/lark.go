@@ -253,6 +253,7 @@ func cmdLarkEdit(e *env, args []string) error {
 	extDMRole := fs.String("ext-dm-role", "", "dedicated role ID or name for external colleague DMs")
 	extDMWS := fs.String("ext-dm-workspace", "", "dedicated workspace ID or name for external colleague DMs")
 	extDMMaxPerm := fs.String("ext-dm-max-perm", "", "max permission for external colleague DMs (readonly|ask)")
+	extDMMinSandbox := fs.String("ext-dm-min-sandbox", "", "min sandbox boundary for external colleague DMs (readonly|workspace|default)")
 	extDMMaxConc := fs.Int("ext-dm-max-concurrent", 0, "max concurrent external DM runs (0=unlimited)")
 	extDMRate := fs.Int("ext-dm-rate-limit", 0, "max external DM runs per user per hour (0=unlimited)")
 	clearExtDMUsers := fs.Bool("clear-ext-dm-users", false, "clear external DM allowlist")
@@ -334,7 +335,7 @@ func cmdLarkEdit(e *env, args []string) error {
 			bot.Approval = &lark.ApprovalConfig{Target: lark.ApprovalTargetChat, ChatID: bot.ApprovalChatID}
 		}
 	}
-	if visited["ext-dm-policy"] || visited["ext-dm-role"] || visited["ext-dm-workspace"] || visited["ext-dm-max-perm"] ||
+	if visited["ext-dm-policy"] || visited["ext-dm-role"] || visited["ext-dm-workspace"] || visited["ext-dm-max-perm"] || visited["ext-dm-min-sandbox"] ||
 		visited["ext-dm-max-concurrent"] || visited["ext-dm-rate-limit"] || visited["ext-dm-user"] || *clearExtDMUsers {
 		if bot.ExternalDM == nil {
 			bot.ExternalDM = &lark.ExternalDMConfig{Policy: lark.ExternalDMOff, MaxPermission: lark.PermReadOnly}
@@ -350,6 +351,16 @@ func cmdLarkEdit(e *env, args []string) error {
 		}
 		if visited["ext-dm-max-perm"] {
 			bot.ExternalDM.MaxPermission = strings.ToLower(strings.TrimSpace(*extDMMaxPerm))
+		}
+		if visited["ext-dm-min-sandbox"] {
+			switch strings.ToLower(strings.TrimSpace(*extDMMinSandbox)) {
+			case "", "default":
+				bot.ExternalDM.MinSandbox = ""
+			case lark.SandboxReadOnly, lark.SandboxWorkspace:
+				bot.ExternalDM.MinSandbox = strings.ToLower(strings.TrimSpace(*extDMMinSandbox))
+			default:
+				return fmt.Errorf("lark edit: invalid --ext-dm-min-sandbox %q (readonly|workspace|default)", *extDMMinSandbox)
+			}
 		}
 		if visited["ext-dm-max-concurrent"] {
 			bot.ExternalDM.MaxConcurrent = *extDMMaxConc
@@ -671,6 +682,9 @@ func formatLarkChatRow(r larkChatRow) string {
 	if r.MaxPermission != "" {
 		line += "  maxPerm=" + r.MaxPermission
 	}
+	if r.MinSandbox != "" {
+		line += "  minSandbox=" + r.MinSandbox
+	}
 	if r.OwnerBypass != nil {
 		line += fmt.Sprintf("  ownerBypass=%v", *r.OwnerBypass)
 	}
@@ -724,6 +738,7 @@ func cmdLarkChatSet(e *env, args []string) error {
 	ws := fs.String("workspace", "", "Posse workspace ID or name (empty inherits)")
 	trigger := fs.String("trigger", "", "who can trigger (self|allowlist|group, empty inherits)")
 	maxPerm := fs.String("max-permission", "", "per-group startup permission cap (readonly|ask|skip, empty inherits)")
+	minSandbox := fs.String("min-sandbox", "", "per-group sandbox boundary cap (readonly|workspace|host|default, empty inherits)")
 	ownerBypass := fs.String("owner-bypass", "", "owner bypass for ask roles in this group (on|off|default)")
 	groupCtx := fs.String("group-context", "", "auto-include latest N group messages (0-50, empty inherits)")
 	noMention := fs.String("no-mention", "", "trigger without @mention (off|all|allowlist|true|false)")
@@ -828,6 +843,16 @@ func cmdLarkChatSet(e *env, args []string) error {
 			ov.MaxPermission = strings.ToLower(strings.TrimSpace(*maxPerm))
 		default:
 			return fmt.Errorf("lark chat set: invalid --max-permission %q (readonly|ask|skip)", *maxPerm)
+		}
+	}
+	if visited["min-sandbox"] {
+		switch strings.ToLower(strings.TrimSpace(*minSandbox)) {
+		case "", "default":
+			ov.MinSandbox = ""
+		case lark.SandboxReadOnly, lark.SandboxWorkspace, lark.SandboxHost:
+			ov.MinSandbox = strings.ToLower(strings.TrimSpace(*minSandbox))
+		default:
+			return fmt.Errorf("lark chat set: invalid --min-sandbox %q (readonly|workspace|host|default)", *minSandbox)
 		}
 	}
 	if visited["owner-bypass"] {

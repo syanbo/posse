@@ -34,7 +34,9 @@ type roleSaveParams struct {
 	Agent              string    `json:"agent,omitempty"`
 	Model              string    `json:"model,omitempty"`
 	Effort             string    `json:"effort,omitempty"`
-	Permission         string    `json:"permission,omitempty"` // readonly | ask | skip
+	Permission         string    `json:"permission,omitempty"`   // readonly | ask | skip
+	Sandbox            string    `json:"sandbox,omitempty"`      // "" 派生自 permission | readonly | workspace | host
+	ClearSandbox       bool      `json:"clearSandbox,omitempty"` // 显式清空 sandbox 回到按 permission 派生
 	Color              int       `json:"color"`
 	Avatar             string    `json:"avatar,omitempty"`
 	AvatarPath         string    `json:"avatarPath,omitempty"`
@@ -112,6 +114,7 @@ func (d *Daemon) syncRolePolicies() {
 	for _, r := range roles {
 		policies[r.ID] = agent.BotPolicyEntry{
 			Permission:        r.Permission,
+			Sandbox:           r.Sandbox,
 			WritePaths:        r.WritePaths,
 			ReadOnlyHosts:     r.ReadOnlyHosts,
 			TrustedScripts:    r.TrustedScripts,
@@ -153,6 +156,13 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Bot, error) {
 	case store.BotPermReadOnly, store.BotPermAsk, store.BotPermSkip:
 	default:
 		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "invalid permission %q", p.Permission)
+	}
+	sandbox := strings.ToLower(strings.TrimSpace(p.Sandbox))
+	if p.ClearSandbox {
+		sandbox = ""
+	}
+	if err := agent.ValidatePermissionSandbox(perm, sandbox); err != nil {
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	if agentName != "" && perm == store.BotPermReadOnly && !agent.SupportsHardReadOnly(agentName) {
 		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
@@ -225,6 +235,7 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Bot, error) {
 		Model:              model,
 		Effort:             effort,
 		Permission:         perm,
+		Sandbox:            sandbox,
 		Color:              p.Color,
 		DefaultWorkspaceID: wsID,
 		ReadOnlyHosts:      hosts,
@@ -260,17 +271,38 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	// 禁止托管终端子进程新建 skip 机器人或把非 skip 机器人提权到 skip；
-	// 已有 skip 机器人编辑描述/模型等其他字段或降权到 ask/readonly 仍放行。
-	if role.Permission == store.BotPermSkip {
-		alreadySkip := false
-		if role.ID != "" {
-			if cur, cerr := d.store.Bot(role.ID); cerr == nil && cur.Permission == store.BotPermSkip {
-				alreadySkip = true
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &rawFields)
+	_, hasSandboxKey := rawFields["sandbox"]
+	var prevBot store.Bot
+	hasPrevBot := false
+	if role.ID != "" {
+		if cur, cerr := d.store.Bot(role.ID); cerr == nil {
+			prevBot = cur
+			hasPrevBot = true
+			// 旧客户端（如未适配 sandbox 字段的移动端）编辑其他字段时保留既有 sandbox，避免静默放宽回 host。
+			if !hasSandboxKey && !p.ClearSandbox && role.Sandbox == "" && cur.Sandbox != "" {
+				if agent.ValidatePermissionSandbox(role.Permission, cur.Sandbox) == nil {
+					role.Sandbox = cur.Sandbox
+				}
 			}
 		}
+	}
+	// 禁止托管终端子进程新建 skip 机器人、将非 skip 机器人提权到 skip，或放宽既有机器人的 sandbox 边界；
+	// 已有 skip 机器人编辑描述/模型等其他字段或降权/收紧边界仍放行。
+	if role.Permission == store.BotPermSkip {
+		alreadySkip := hasPrevBot && prevBot.Permission == store.BotPermSkip
 		if !alreadySkip {
 			if err := d.deskRejectTerminalPeer(ctx, "bot.save (permission=skip)"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if hasPrevBot {
+		oldEff := agent.EffectivePolicy(prevBot.Permission, prevBot.Sandbox, "", "", "")
+		newEff := agent.EffectivePolicy(role.Permission, role.Sandbox, "", "", "")
+		if agent.SandboxRank(newEff.Sandbox) > agent.SandboxRank(oldEff.Sandbox) {
+			if err := d.deskRejectTerminalPeer(ctx, "bot.save (widen sandbox)"); err != nil {
 				return nil, err
 			}
 		}

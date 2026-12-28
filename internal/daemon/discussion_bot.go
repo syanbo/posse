@@ -180,6 +180,7 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 		Owner:          self.ID,
 		BotID:          role.ID,
 		Permission:     perm,
+		Sandbox:        role.Sandbox,
 	}
 	memberID, _, err := d.store.AddMemberOnce(m, clientID)
 	if err != nil {
@@ -196,6 +197,7 @@ func (d *Daemon) applyRoleToMember(m store.Member, role store.Bot) (out store.Me
 	next.BotID = role.ID
 	next.Role = strings.TrimSpace(role.Description)
 	next.Permission = normalizeMemberPermission(role.Permission)
+	next.Sandbox = role.Sandbox
 	if a := agent.NormalizeName(role.Agent); a != "" {
 		next.Agent = a
 		next.Model = role.Model
@@ -215,18 +217,18 @@ func (d *Daemon) applyRoleToMember(m store.Member, role store.Bot) (out store.Me
 			next.Name = role.Name
 		}
 	}
-	if next.Name == m.Name && next.BotID == m.BotID && next.Role == m.Role && next.Permission == m.Permission &&
+	if next.Name == m.Name && next.BotID == m.BotID && next.Role == m.Role && next.Permission == m.Permission && next.Sandbox == m.Sandbox &&
 		next.Agent == m.Agent && next.Model == m.Model && next.Effort == m.Effort {
 		return m, false, nil
 	}
 	return d.commitMemberConfig(m, next)
 }
 
-// commitMemberConfig 写入成员新配置：Agent、模型、思考深度、权限或工作区变了（或已有待生效配置）且成员空闲时立即应用并关掉旧 worker，
+// commitMemberConfig 写入成员新配置：Agent、模型、思考深度、权限、沙箱边界或工作区变了（或已有待生效配置）且成员空闲时立即应用并关掉旧 worker，
 // 成员忙时（含 starting 尚未 BindWorker 的阶段）先写配置并标记 apply_pending=true，等当前轮次结束、下轮派发前自动轮换 worker 生效。
 func (d *Daemon) commitMemberConfig(m, next store.Member) (out store.Member, pending bool, err error) {
 	runtimeChanged := next.Agent != m.Agent || next.Model != m.Model || next.Effort != m.Effort ||
-		next.Permission != m.Permission || next.WorkspaceID != m.WorkspaceID
+		next.Permission != m.Permission || next.Sandbox != m.Sandbox || next.WorkspaceID != m.WorkspaceID
 	if runtimeChanged || m.ApplyPending || next.ApplyPending {
 		old, updated, aerr := d.store.UpdateMemberApplyNow(next)
 		if aerr == nil {
@@ -276,20 +278,22 @@ func (d *Daemon) resolveMemberOrRole(ctx context.Context, disc store.Discussion,
 	return m, nil
 }
 
-// memberLaunchOptions 以成员自己的权限为准拉起 worker，同时输出 Codex 只读放行目录：
+// memberLaunchOptions 以成员自己的权限与沙箱边界为准拉起 worker，同时输出 Codex 只读放行目录：
 // 飞书绑定只决定「需审批」时把审批卡发到飞书，不能把同群其他角色的「自动通过」带给本成员；
 // 只有没带权限的旧成员（飞书旧版直接建的成员）才沿用绑定上的权限模式。
-func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w store.Workspace) (permOverride string, externalApproval bool, notesDir string, extraEnv []string) {
-	larkPerm, larkExternal, larkEnv := d.larkLaunchOptions(disc.Key)
+func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w store.Workspace) (permOverride, sandboxOverride string, externalApproval bool, notesDir string, extraEnv []string) {
+	larkPerm, larkSandbox, larkExternal, larkEnv := d.larkLaunchOptions(disc.Key)
 	var boundEnv []string
 	if b, ok := d.activeLarkBinding(disc.Key); ok {
 		boundEnv = d.larkApprovalEnv(b)
 	}
-	// 单群信任域上限：启动权限取 min(成员角色权限, 飞书群上限)，防止开放群以 skip 进程启动后无法降权。
+	// 单群信任域上限与隔离下限：启动策略经 EffectivePolicy 统一计算，防止开放群以 skip/host 进程启动后无法降权。
 	effPerm := d.effectiveMemberPermission(disc.Key, m.Permission)
+	effPolicy := d.effectiveMemberPolicy(disc.Key, m.Permission, m.Sandbox)
 	switch effPerm {
 	case store.BotPermAsk:
 		permOverride = agent.PermissionAsk
+		sandboxOverride = effPolicy.Sandbox
 		externalApproval = true
 		if boundEnv != nil {
 			extraEnv = append(extraEnv, boundEnv...)
@@ -297,14 +301,23 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 		extraEnv = append(extraEnv, "POSSE_EXTERNAL_APPROVAL=1")
 	case store.BotPermSkip:
 		permOverride = agent.PermissionSkip
+		sandboxOverride = effPolicy.Sandbox
 	case store.BotPermReadOnly:
 		// 只读角色优先级最高：绝不因飞书 skip 或全局 skip 放开写权限；飞书环境仍带上供 hook 读机器人白名单
 		permOverride = agent.PermissionReadOnly
+		sandboxOverride = agent.SandboxReadOnly
 		extraEnv = append(extraEnv, boundEnv...)
 		extraEnv = append(extraEnv, "POSSE_READONLY=1")
 	default:
-		permOverride, externalApproval = larkPerm, larkExternal
+		permOverride, sandboxOverride, externalApproval = larkPerm, larkSandbox, larkExternal
 		extraEnv = append(extraEnv, larkEnv...)
+		if m.Sandbox != "" {
+			sandboxOverride = agent.CapSandbox(m.Sandbox, d.larkChatMinSandbox(disc.Key))
+		} else if sandboxOverride == "" {
+			if minSB := d.larkChatMinSandbox(disc.Key); minSB != "" {
+				sandboxOverride = minSB
+			}
+		}
 		// 本地群聊未显式选权限且全局模式为 ask 时，同步开启外部审批，避免隐藏后台 PTY 弹原生确认框卡死。
 		if !externalApproval && permOverride == "" && agent.PermissionMode(d.cfg.Home) == agent.PermissionAsk {
 			externalApproval = true
@@ -312,6 +325,9 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 		if externalApproval {
 			extraEnv = append(extraEnv, "POSSE_EXTERNAL_APPROVAL=1")
 		}
+	}
+	if sandboxOverride != "" {
+		extraEnv = append(extraEnv, "POSSE_SANDBOX="+sandboxOverride)
 	}
 	if m.BotID != "" {
 		extraEnv = append(extraEnv, "POSSE_BOT_ID="+m.BotID, "POSSE_ROLE_ID="+m.BotID)
@@ -333,7 +349,7 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 			_ = os.MkdirAll(notesDir, 0o700)
 		}
 	}
-	return permOverride, externalApproval, notesDir, extraEnv
+	return permOverride, sandboxOverride, externalApproval, notesDir, extraEnv
 }
 
 // isASCIIAlphaNum 判断是否为 ASCII 字母或数字，用于区分邮箱地址（foo@bar.com）与中文无空格自然 @（如"请让@架构师"）。

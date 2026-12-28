@@ -153,14 +153,17 @@ func cmdSandboxExec(e *env, args []string) error {
 
 	var egressProxy *sandbox.EgressProxy
 	egressPort := 0
+	var serviceURLs map[sandbox.ReverseProxyService]string
 	if netMode == sandbox.NetEgress {
 		roots := currentReadOnlyScratchRoots(e.socket)
 		if len(roots.ReadOnlyHosts) == 0 {
 			return &exitCodeError{code: 2, err: errors.New("--net=egress requires non-empty readOnlyHosts on the current bot policy")}
 		}
+		upstreams := sandbox.ResolveHostUpstreams(e.home, os.Environ(), roots.ReadOnlyHosts)
 		var perr error
 		egressProxy, perr = sandbox.StartEgressProxy(sandbox.EgressConfig{
 			AllowedHosts:  roots.ReadOnlyHosts,
+			Upstreams:     upstreams,
 			UpstreamProxy: sandbox.DetectHostUpstreamProxy(os.Environ()),
 		})
 		if perr != nil {
@@ -168,6 +171,12 @@ func cmdSandboxExec(e *env, args []string) error {
 		}
 		defer egressProxy.Close()
 		egressPort = egressProxy.Port()
+		if active := egressProxy.ActiveServices(); len(active) > 0 {
+			serviceURLs = make(map[sandbox.ReverseProxyService]string, len(active))
+			for _, svc := range active {
+				serviceURLs[svc] = egressProxy.ServiceBaseURL(svc)
+			}
+		}
 	}
 
 	spec := sandbox.Spec{
@@ -177,7 +186,7 @@ func cmdSandboxExec(e *env, args []string) error {
 		Home:       realHome,
 		Net:        netMode,
 		EgressPort: egressPort,
-		Env:        sandbox.FilteredEnvWithEgress(os.Environ(), realHome, scratch, egressPort),
+		Env:        sandbox.FilteredEnvWithEgressServices(os.Environ(), realHome, scratch, egressPort, serviceURLs),
 		Dir:        workDir,
 		Timeout:    timeout,
 	}

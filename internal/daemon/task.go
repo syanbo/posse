@@ -386,12 +386,13 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "spec required")
 	}
 	preCallerTrust := ""
-	callerMaxPerm := ""
+	var callerMaxPerm, callerMinSandbox string
 	if preCaller, cerr := d.resolveRoleCaller(ctx, p.Caller); cerr != nil {
 		return taskInfo{}, false, false, cerr
 	} else {
 		preCallerTrust = preCaller.Trust
 		callerMaxPerm = preCaller.Permission
+		callerMinSandbox = preCaller.Sandbox
 		if preCaller.Trust == store.TrustExternal && !p.Dispatch {
 			return taskInfo{}, false, false, rpc.Errorf(rpc.CodePermissionDenied, "external session can only start tasks via managed --dispatch")
 		}
@@ -487,7 +488,7 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		}
 	}
 	var rolePtr *store.Bot
-	var taskPerm string
+	var taskPerm, taskSandbox string
 	if roleSel != "" {
 		if len(p.Command) > 0 {
 			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "role and command are exclusive")
@@ -497,13 +498,12 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 			return taskInfo{}, false, false, rerr
 		}
 		rolePtr = &r
-		taskPerm = r.Permission
+		eff := agent.EffectivePolicy(r.Permission, r.Sandbox, callerMaxPerm, callerMinSandbox, preCallerTrust)
+		taskPerm = eff.Permission
 		if taskPerm == "" {
 			taskPerm = store.BotPermAsk
 		}
-		if callerMaxPerm != "" {
-			taskPerm = tightenPermission(taskPerm, callerMaxPerm)
-		}
+		taskSandbox = eff.Sandbox
 		if p.Dispatch && taskPerm != store.BotPermReadOnly {
 			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target role (got %q)", taskPerm)
 		}
@@ -533,10 +533,12 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 				p.Model.Effort = r.Effort
 			}
 		}
-	} else if callerMaxPerm != "" {
-		// 非角色子任务也必须受调用方终端的权限上限约束，防止 ask/readonly 终端借 task.start/start_group 提权为 skip。
+	} else if callerMaxPerm != "" || callerMinSandbox != "" {
+		// 非角色子任务也必须受调用方终端的权限与沙箱上限约束，防止 workspace 沙箱或 ask 终端借 task.start/start_group 提权为 skip+host。
 		basePerm := agent.PermissionMode(d.cfg.Home)
-		taskPerm = tightenPermission(basePerm, callerMaxPerm)
+		eff := agent.EffectivePolicy(basePerm, "", callerMaxPerm, callerMinSandbox, preCallerTrust)
+		taskPerm = eff.Permission
+		taskSandbox = eff.Sandbox
 	}
 	switch {
 	case p.Agent == "" && len(p.Command) == 0:
@@ -576,7 +578,7 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		roleMem = d.roleMemorySection(rolePtr.ID)
 	}
 	t := store.Task{ID: store.NewID("k_"), Title: p.Title, Spec: p.Spec, Coordinator: p.Caller, WorkspaceID: w.ID,
-		Agent: p.Agent, BotID: roleID, Permission: taskPerm, Model: p.Model.Name, Effort: p.Model.Effort, Fast: p.Model.Fast, Group: p.Group, Status: store.TaskRunning, CreatedAt: time.Now()}
+		Agent: p.Agent, BotID: roleID, Permission: taskPerm, Sandbox: taskSandbox, Model: p.Model.Name, Effort: p.Model.Effort, Fast: p.Model.Fast, Group: p.Group, Status: store.TaskRunning, CreatedAt: time.Now()}
 	if t.Title == "" {
 		t.Title = firstLine(p.Spec, 60)
 	}
@@ -584,6 +586,9 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 	var notesDir string
 	if rolePtr != nil {
 		env = append(env, "POSSE_BOT_ID="+rolePtr.ID, "POSSE_ROLE_ID="+rolePtr.ID)
+	}
+	if taskSandbox != "" {
+		env = append(env, "POSSE_SANDBOX="+taskSandbox)
 	}
 	if taskPerm == store.BotPermReadOnly {
 		env = append(env, "POSSE_READONLY=1")
@@ -605,6 +610,9 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		m.Worker = true
 		if taskPerm != "" {
 			m.Permission = mapRolePermissionToAgent(taskPerm)
+		}
+		if taskSandbox != "" {
+			m.Sandbox = taskSandbox
 		}
 		if notesDir != "" {
 			m.NotesDir = notesDir
@@ -1212,6 +1220,7 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 		Agent:       agentName,
 		BotID:       oldTask.BotID,
 		Permission:  store.BotPermReadOnly,
+		Sandbox:     agent.SandboxReadOnly,
 		Model:       modelName,
 		Effort:      effort,
 		Fast:        oldTask.Fast,
@@ -1234,7 +1243,7 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 		newOrigin.Trust = store.TrustExternal
 		newOrigin.CallerOpenID = strings.TrimSpace(callerOpenID)
 	}
-	env := []string{"POSSE_TASK_ID=" + t.ID, "POSSE_READONLY=1"}
+	env := []string{"POSSE_TASK_ID=" + t.ID, "POSSE_READONLY=1", "POSSE_SANDBOX=" + agent.SandboxReadOnly}
 	if rolePtr != nil {
 		env = append(env, "POSSE_BOT_ID="+rolePtr.ID, "POSSE_ROLE_ID="+rolePtr.ID)
 	}
@@ -1243,6 +1252,7 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 	d.handoff.startMu.RLock()
 	m.Worker = true
 	m.Permission = mapRolePermissionToAgent(store.BotPermReadOnly)
+	m.Sandbox = agent.SandboxReadOnly
 	m.NotesDir = notesDir
 	s, serr := d.startAgentLockedValidatedWithRole(w, "", agentName, m, workerPromptWithRole(t, w, rolePtr, roleSoul, roleMem, true), 0, 0, oldTask.BotID, env...)
 	if serr != nil {

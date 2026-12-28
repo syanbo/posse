@@ -352,9 +352,10 @@ type Member struct {
 	// Access 是除了拥有者还有谁能 @ 它、让它执行：空是只有拥有者，AccessAll 是讨论里所有人，
 	// 否则是逗号分隔、排好序的指纹。只有拥有者能改；拥有者的电脑按本机确认过的这份核对，不信房主那份
 	Access string `json:"access,omitempty"`
-	// BotID、Permission 是本机扩展字段：不进局域网协议同步，兼容旧版房主与加入者。
+	// BotID、Permission、Sandbox 是本机扩展字段：不进局域网协议同步，兼容旧版房主与加入者。
 	BotID      string `json:"botId,omitempty"`
 	Permission string `json:"permission,omitempty"` // "" 继承 | "ask" | "skip" | "readonly"
+	Sandbox    string `json:"sandbox,omitempty"`    // "" 继承/派生 | "readonly" | "workspace" | "host"
 	// Native* 记录该成员最近一次原生交互会话（Claude/Codex/Antigravity/Grok）的续接锚点；
 	// 空闲 PTY 回收或重启后通过 --resume 懒恢复同一原生会话，不进局域网协议同步。
 	NativeAgent          string `json:"nativeAgent,omitempty"`
@@ -579,7 +580,7 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	return d, err
 }
 
-const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission,native_agent,native_session_id,native_transcript_path,native_cwd,apply_pending`
+const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission,sandbox,native_agent,native_session_id,native_transcript_path,native_cwd,apply_pending`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
@@ -587,7 +588,7 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var removed sql.NullInt64
 	var applyPending int
 	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Role, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
-		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.BotID, &m.Permission,
+		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.BotID, &m.Permission, &m.Sandbox,
 		&m.NativeAgent, &m.NativeSessionID, &m.NativeTranscriptPath, &m.NativeCWD, &applyPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
@@ -1202,8 +1203,8 @@ func addMember(tx *sql.Tx, m Member, client string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,bot_id,permission) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?)`,
-		m.ID, m.Discussion, m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.BotID, m.Permission)
+	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,bot_id,permission,sandbox) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Discussion, m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.BotID, m.Permission, m.Sandbox)
 	return err
 }
 
@@ -1261,7 +1262,7 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 			return err
 		}
 		version := old.ConfigVersion
-		configChanged := old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission
+		configChanged := old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission || old.Sandbox != m.Sandbox
 		if configChanged {
 			version++
 		}
@@ -1273,13 +1274,13 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, apply_pending=?,
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, sandbox=?, apply_pending=?,
 			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
 			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
 			rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, boolInt(pending),
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, m.Sandbox, boolInt(pending),
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err
@@ -1344,20 +1345,20 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 			return ErrBusyMember
 		}
 		version := old.ConfigVersion
-		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission {
+		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission || old.Sandbox != m.Sandbox {
 			version++
 		}
 		rev, err := bump(tx, old.Discussion)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, apply_pending=0,
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, sandbox=?, apply_pending=0,
 			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
 			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
 			task_id='', worker='', worker_config=0, paused='', rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission,
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, m.Sandbox,
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err

@@ -1223,6 +1223,7 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 		if sc, run, serr := d.store.ScheduleByWorker(t.ID); serr == nil {
 			chosen := agent.NormalizeResumeModel(t.Agent, sc.Model, sc.Effort, sc.Fast)
 			perm := mapSchedulePermission(sc.Permission)
+			sandbox := sc.Sandbox
 			extraEnv := []string{"POSSE_SCHEDULE_ID=" + sc.ID}
 			if run.ID != "" {
 				extraEnv = append(extraEnv, "POSSE_SCHEDULE_RUN_ID="+run.ID)
@@ -1243,24 +1244,29 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 						}
 					}
 					perm = mapRolePermissionToAgent(role.Permission)
+					sandbox = role.Sandbox
 				} else {
 					perm = agent.PermissionReadOnly
+					sandbox = agent.SandboxReadOnly
 				}
 			}
 			if chosen.IsZero() {
 				chosen = sessionModel
 			}
+			eff := agent.EffectivePolicy(perm, sandbox, "", "", "")
 			var notesDir string
-			if perm == agent.PermissionReadOnly {
+			if eff.Permission == agent.PermissionReadOnly {
 				extraEnv = append(extraEnv, "POSSE_READONLY=1")
 				notesDir = d.scheduleNotesDir(w, sc.ID)
 			}
+			extraEnv = append(extraEnv, "POSSE_SANDBOX="+eff.Sandbox)
 			return agent.Model{
 				Name:       chosen.Name,
 				Effort:     chosen.Effort,
 				Fast:       chosen.Fast,
 				Worker:     true,
-				Permission: perm,
+				Permission: eff.Permission,
+				Sandbox:    eff.Sandbox,
 				NotesDir:   notesDir,
 			}, extraEnv
 		}
@@ -1277,14 +1283,26 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 						chosen.Name = role.Model
 						chosen.Effort = role.Effort
 					}
-					chosen.Permission = mapRolePermissionToAgent(role.Permission)
+					eff := agent.EffectivePolicy(role.Permission, role.Sandbox, "", "", "")
+					chosen.Permission = eff.Permission
+					chosen.Sandbox = eff.Sandbox
 				} else if task.Permission == store.BotPermReadOnly {
 					chosen.Permission = agent.PermissionReadOnly
+					chosen.Sandbox = agent.SandboxReadOnly
 				} else {
 					chosen.Permission = agent.PermissionAsk
+					if task.Sandbox != "" {
+						chosen.Sandbox = agent.CapSandbox(task.Sandbox, "")
+					}
 				}
 			} else if task.Permission == store.BotPermReadOnly {
 				chosen.Permission = agent.PermissionReadOnly
+				chosen.Sandbox = agent.SandboxReadOnly
+			} else if task.Sandbox != "" {
+				chosen.Sandbox = agent.CapSandbox(task.Sandbox, "")
+			}
+			if chosen.Sandbox != "" {
+				extraEnv = append(extraEnv, "POSSE_SANDBOX="+chosen.Sandbox)
 			}
 			if chosen.Permission == agent.PermissionReadOnly {
 				extraEnv = append(extraEnv, "POSSE_READONLY=1")
@@ -1292,7 +1310,7 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 			}
 			return chosen, extraEnv
 		}
-		// 3. 绑定全局角色的独立终端继承角色权限、环境变量（POSSE_ROLE_ID / POSSE_READONLY）与模型，角色已删时降级为需审批防止提权
+		// 3. 绑定全局角色的独立终端继承角色权限、沙箱边界、环境变量（POSSE_ROLE_ID / POSSE_READONLY / POSSE_SANDBOX）与模型，角色已删时降级为需审批防止提权
 		if t.BotID != "" {
 			chosen := sessionModel
 			extraEnv := []string{"POSSE_BOT_ID=" + t.BotID, "POSSE_ROLE_ID=" + t.BotID}
@@ -1301,15 +1319,13 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 					chosen.Name = role.Model
 					chosen.Effort = role.Effort
 				}
-				switch role.Permission {
-				case store.BotPermReadOnly:
-					chosen.Permission = agent.PermissionReadOnly
+				eff := agent.EffectivePolicy(role.Permission, role.Sandbox, "", "", "")
+				chosen.Permission = eff.Permission
+				chosen.Sandbox = eff.Sandbox
+				if eff.Permission == agent.PermissionReadOnly {
 					extraEnv = append(extraEnv, "POSSE_READONLY=1")
-				case store.BotPermSkip:
-					chosen.Permission = agent.PermissionSkip
-				default:
-					chosen.Permission = agent.PermissionAsk
 				}
+				extraEnv = append(extraEnv, "POSSE_SANDBOX="+eff.Sandbox)
 				if t.Agent == "grok" || t.Agent == "opencode" {
 					chosen.RoleBrief = d.roleBrief(t.BotID)
 				}
@@ -1325,7 +1341,7 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 	if err != nil {
 		return sessionModel, nil
 	}
-	permOverride, extApproval, notesDir, extraEnv := d.memberLaunchOptions(disc, m, w)
+	permOverride, sandboxOverride, extApproval, notesDir, extraEnv := d.memberLaunchOptions(disc, m, w)
 	chosen := agent.NormalizeResumeModel(t.Agent, m.Model, m.Effort, nil)
 	if chosen.IsZero() {
 		chosen = sessionModel
@@ -1336,6 +1352,7 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 		Fast:             chosen.Fast,
 		Worker:           true,
 		Permission:       permOverride,
+		Sandbox:          sandboxOverride,
 		ExternalApproval: extApproval,
 		NotesDir:         notesDir,
 	}, extraEnv

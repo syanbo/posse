@@ -417,9 +417,11 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 		d.store.StartFailed(x.ID, "", true)
 		return
 	}
-	permOverride, externalApproval, notesDir, roleEnv := d.memberLaunchOptions(disc, m, w)
+	permOverride, sandboxOverride, externalApproval, notesDir, roleEnv := d.memberLaunchOptions(disc, m, w)
+	t.Permission = permOverride
+	t.Sandbox = sandboxOverride
 	envVars := append([]string{"POSSE_TASK_ID=" + t.ID}, roleEnv...)
-	launchModel := agent.Model{Name: m.Model, Effort: m.Effort, Permission: permOverride, ExternalApproval: externalApproval, NotesDir: notesDir}
+	launchModel := agent.Model{Name: m.Model, Effort: m.Effort, Permission: permOverride, Sandbox: sandboxOverride, ExternalApproval: externalApproval, NotesDir: notesDir}
 	var s *session
 	if native && canResumeNativeSession(m, w) {
 		s, err = d.discResume(w, m.Agent, m.NativeSessionID, launchModel, m.BotID, envVars...)
@@ -1895,9 +1897,10 @@ type discMemberParams struct {
 	ClientID string `json:"clientId"`
 	// Access 是除了自己还有谁能 @ 它：空或 owner 是只有自己，all 是讨论里所有人，否则是逗号分隔的人（名字或指纹）
 	Access     string `json:"access"`
-	BotID      string `json:"botId"`      // 可选：从全局机器人库导入时传入，自动补齐缺省配置
-	LegacyRID  string `json:"roleId"`     // 兼容旧客户端传入的 roleId
-	Permission string `json:"permission"` // 可选："" 继承 | "ask" | "skip" | "readonly"
+	BotID      string `json:"botId"`             // 可选：从全局机器人库导入时传入，自动补齐缺省配置
+	LegacyRID  string `json:"roleId"`            // 兼容旧客户端传入的 roleId
+	Permission string `json:"permission"`        // 可选："" 继承 | "ask" | "skip" | "readonly"
+	Sandbox    string `json:"sandbox,omitempty"` // 可选："" 继承/派生 | "readonly" | "workspace" | "host"
 }
 
 // memberAccess 保留接口兼容：局域网协作下线后仅区分个人/全体。
@@ -2007,6 +2010,9 @@ func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, e
 		if strings.TrimSpace(p.Permission) == "" {
 			p.Permission = role.Permission
 		}
+		if strings.TrimSpace(p.Sandbox) == "" {
+			p.Sandbox = role.Sandbox
+		}
 		if strings.TrimSpace(p.Workspace) == "" && strings.TrimSpace(p.Worktree) == "" && role.DefaultWorkspaceID != "" {
 			if w, werr := d.store.Workspace(role.DefaultWorkspaceID); werr == nil && (disc.Mirror || w.ProjectID == disc.ProjectID) {
 				p.Workspace = w.ID
@@ -2019,6 +2025,10 @@ func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, e
 		}
 	}
 	p.Permission = normalizeMemberPermission(p.Permission)
+	p.Sandbox = strings.ToLower(strings.TrimSpace(p.Sandbox))
+	if err := agent.ValidatePermissionSandbox(p.Permission, p.Sandbox); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	}
 	if p.Permission == store.BotPermSkip {
 		if err := d.deskRejectTerminalPeer(ctx, "discussion.member.add (permission=skip)"); err != nil {
 			return nil, err
@@ -2044,7 +2054,7 @@ func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	m := store.Member{ID: store.NewID("dmb_") + store.NewID(""), Discussion: disc.Key, Name: p.Name, Role: strings.TrimSpace(p.Role), Agent: p.Agent,
 		Model: p.Model, Effort: p.Effort, WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), CreatedAt: time.Now(), Owner: self.ID, Access: access,
-		BotID: p.BotID, Permission: p.Permission}
+		BotID: p.BotID, Permission: p.Permission, Sandbox: p.Sandbox}
 	memberID, _, err := d.store.AddMemberOnce(m, p.ClientID)
 	if err != nil {
 		return nil, discError(err)
@@ -2105,9 +2115,24 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 		p.BotID = old.BotID
 	}
 	keep("permission", &p.Permission, old.Permission)
+	keep("sandbox", &p.Sandbox, old.Sandbox)
 	p.Permission = normalizeMemberPermission(p.Permission)
+	p.Sandbox = strings.ToLower(strings.TrimSpace(p.Sandbox))
+	if _, hasSandbox := present["sandbox"]; !hasSandbox && p.Permission == store.BotPermReadOnly && p.Sandbox != "" && p.Sandbox != agent.SandboxReadOnly {
+		p.Sandbox = agent.SandboxReadOnly
+	}
+	if err := agent.ValidatePermissionSandbox(p.Permission, p.Sandbox); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	}
 	if p.Permission == store.BotPermSkip && old.Permission != store.BotPermSkip {
 		if err := d.deskRejectTerminalPeer(ctx, "discussion.member.update (permission=skip)"); err != nil {
+			return nil, err
+		}
+	}
+	oldEffSB := agent.EffectivePolicy(old.Permission, old.Sandbox, "", "", "").Sandbox
+	newEffSB := agent.EffectivePolicy(p.Permission, p.Sandbox, "", "", "").Sandbox
+	if agent.SandboxRank(newEffSB) > agent.SandboxRank(oldEffSB) {
+		if err := d.deskRejectTerminalPeer(ctx, "discussion.member.update (widen sandbox)"); err != nil {
 			return nil, err
 		}
 	}
@@ -2137,7 +2162,7 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 		label = d.workspaceLabel(w)
 	}
 	nm := store.Member{ID: old.ID, Name: p.Name, Role: strings.TrimSpace(p.Role), Agent: p.Agent, Model: p.Model, Effort: p.Effort,
-		WorkspaceID: w.ID, WorkspaceLabel: label, Access: access, BotID: p.BotID, Permission: p.Permission}
+		WorkspaceID: w.ID, WorkspaceLabel: label, Access: access, BotID: p.BotID, Permission: p.Permission, Sandbox: p.Sandbox}
 	if p.ApplyNow {
 		var finish func()
 		ctx, finish, err = d.beginWorkspaceOperation(ctx)

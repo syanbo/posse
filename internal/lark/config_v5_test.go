@@ -103,4 +103,37 @@ func TestValidateEffectiveBotRejectsExternalDMAnyAndInvalidCaps(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected error for invalid chat maxPermission")
 	}
+	if err := ValidateEffectiveBot(BotConfig{
+		ID:         "b1",
+		Profile:    "p1",
+		ExternalDM: &ExternalDMConfig{Policy: ExternalDMAllowlist, MinSandbox: SandboxHost},
+	}); err == nil {
+		t.Fatal("expected error for externalDm.minSandbox=host")
+	}
+	if err := ValidateEffectiveBot(BotConfig{
+		ID:      "b1",
+		Profile: "p1",
+		Chats:   []ChatOverride{{ChatID: "oc_1", MinSandbox: "container"}},
+	}); err == nil {
+		t.Fatal("expected error for invalid chat minSandbox")
+	}
+
+	bot := NormalizeBot(BotConfig{
+		ID:      "b2",
+		Profile: "p2",
+		GroupDefaults: &GroupDefaultsConfig{
+			TriggerPolicy: TriggerSelf,
+			MinSandbox:    SandboxWorkspace,
+		},
+		Chats: []ChatOverride{
+			{ChatID: "oc_inherit"},
+			{ChatID: "oc_ro", MinSandbox: SandboxReadOnly},
+		},
+	})
+	if eff, _ := bot.EffectiveForChat("oc_inherit"); eff.EffectiveMinSandbox != SandboxWorkspace {
+		t.Fatalf("oc_inherit EffectiveMinSandbox = %q, want workspace", eff.EffectiveMinSandbox)
+	}
+	if eff, _ := bot.EffectiveForChat("oc_ro"); eff.EffectiveMinSandbox != SandboxReadOnly {
+		t.Fatalf("oc_ro EffectiveMinSandbox = %q, want readonly", eff.EffectiveMinSandbox)
+	}
 }

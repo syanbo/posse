@@ -61,7 +61,7 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		perm, ext, _, env := d.memberLaunchOptions(disc, m, w)
+		perm, _, ext, _, env := d.memberLaunchOptions(disc, m, w)
 		if perm != c.perm || ext != c.external {
 			t.Fatalf("%s: perm=%q external=%v, want %q %v", c.role.Name, perm, ext, c.perm, c.external)
 		}

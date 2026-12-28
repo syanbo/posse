@@ -15,7 +15,8 @@ type roleCallerInfo struct {
 	TerminalID  string
 	BotID       string
 	Trust       string // 当前活跃执行的不可变信任级别（owner | system | external）
-	Permission  string // 调用方权限上限（readonly | ask | skip，空串表示不受限）
+	Permission  string // 调用方终端生效的权限上限（非空时派生子 worker 不得越过）
+	Sandbox     string // 调用方终端生效的沙箱上限（非空时派生子 worker 不得越过）
 	IsReadOnly  bool
 	IsWorker    bool
 	IsLark      bool
@@ -23,25 +24,34 @@ type roleCallerInfo struct {
 	FromPeerPID bool
 }
 
-func permissionStrictness(perm string) int {
-	switch strings.ToLower(strings.TrimSpace(perm)) {
-	case agent.PermissionReadOnly:
-		return 3
-	case agent.PermissionAsk:
-		return 2
+func tightenCallerPolicy(info *roleCallerInfo, perm, sandbox string) {
+	if p := strings.ToLower(strings.TrimSpace(perm)); p != "" {
+		if info.Permission == "" || callerPermRank(p) < callerPermRank(info.Permission) {
+			info.Permission = p
+		}
+		if p == agent.PermissionReadOnly {
+			info.IsReadOnly = true
+		}
+	}
+	if s, ok := agent.NormalizeSandbox(sandbox); ok && s != "" {
+		info.Sandbox = agent.CapSandbox(info.Sandbox, s)
+	}
+}
+
+func callerPermRank(p string) int {
+	switch strings.ToLower(strings.TrimSpace(p)) {
 	case agent.PermissionSkip:
+		return 2
+	case agent.PermissionAsk:
 		return 1
 	default:
 		return 0
 	}
 }
 
-func tightenPermission(cur, candidate string) string {
-	cand := strings.ToLower(strings.TrimSpace(candidate))
-	if permissionStrictness(cand) > permissionStrictness(cur) {
-		return cand
-	}
-	return cur
+func sessionCommandWorkspaceSandbox(cmd []string) bool {
+	joined := strings.Join(cmd, " ")
+	return strings.Contains(joined, "workspace-write") || strings.Contains(joined, "POSSE_SANDBOX=workspace")
 }
 
 // resolveRoleCaller 优先通过 Unix Socket 内核 peerPID 匹配所属运行中终端，再与调用方传入的 caller 交叉校验，
@@ -87,6 +97,9 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 		if sessionCommandReadOnly(sess.Command) {
 			info.IsReadOnly = true
 		}
+		if sessionCommandWorkspaceSandbox(sess.Command) {
+			tightenCallerPolicy(&info, "", agent.SandboxWorkspace)
+		}
 	}
 
 	if d.store != nil {
@@ -117,7 +130,7 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 				if strings.EqualFold(sc.Permission, store.SchedulePermReadOnly) {
 					info.IsReadOnly = true
 				}
-				info.Permission = tightenPermission(info.Permission, sc.Permission)
+				tightenCallerPolicy(&info, sc.Permission, "")
 			}
 		}
 		if m, err := d.store.MemberByWorker(callerID); err == nil {
@@ -128,7 +141,7 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 			if m.Permission == store.BotPermReadOnly {
 				info.IsReadOnly = true
 			}
-			info.Permission = tightenPermission(info.Permission, m.Permission)
+			tightenCallerPolicy(&info, m.Permission, "")
 		}
 		if tasks, err := d.store.Tasks(store.TaskFilter{Worker: callerID}); err == nil && len(tasks) > 0 {
 			info.IsWorker = true
@@ -140,7 +153,7 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 				if t.Permission == store.BotPermReadOnly {
 					info.IsReadOnly = true
 				}
-				info.Permission = tightenPermission(info.Permission, t.Permission)
+				tightenCallerPolicy(&info, t.Permission, t.Sandbox)
 				if t.Status == store.TaskRunning {
 					if t.BotID != "" {
 						info.BotID = t.BotID
@@ -159,12 +172,13 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 				if r.Permission == store.BotPermReadOnly {
 					info.IsReadOnly = true
 				}
-				info.Permission = tightenPermission(info.Permission, r.Permission)
+				tightenCallerPolicy(&info, r.Permission, r.Sandbox)
 			}
 		}
 	}
 	if info.IsReadOnly {
 		info.Permission = agent.PermissionReadOnly
+		info.Sandbox = agent.SandboxReadOnly
 	}
 	return info, nil
 }

@@ -33,6 +33,7 @@ type Schedule struct {
 	Effort         string     `json:"effort,omitempty"`        // 可选思考深度
 	Fast           *bool      `json:"fast,omitempty"`          // 可选快速模式
 	Permission     string     `json:"permission"`              // readonly | ask | skip
+	Sandbox        string     `json:"sandbox,omitempty"`       // "" 派生 | readonly | workspace | host
 	Prompt         string     `json:"prompt"`                  // 自包含任务指令
 	TimeoutSec     int        `json:"timeoutSec"`              // 单次运行硬超时秒数，默认 900
 	UseMemory      bool       `json:"useMemory"`               // 是否挂载 $POSSE_HOME/schedules/<id>/memory.md
@@ -145,6 +146,7 @@ CREATE TABLE IF NOT EXISTS schedules (
 	effort TEXT NOT NULL DEFAULT '',
 	fast INTEGER,
 	permission TEXT NOT NULL DEFAULT 'readonly',
+	sandbox TEXT NOT NULL DEFAULT '',
 	prompt TEXT NOT NULL,
 	timeout_sec INTEGER NOT NULL DEFAULT 900,
 	use_memory INTEGER NOT NULL DEFAULT 1,
@@ -184,7 +186,7 @@ CREATE INDEX IF NOT EXISTS schedule_runs_status ON schedule_runs(status);
 CREATE INDEX IF NOT EXISTS schedule_runs_unread_task ON schedule_runs(task_id) WHERE unread=1;
 `
 
-const scheduleCols = `id,name,enabled,expr,timezone,grace_minutes,overlap_policy,precheck_cmd,precheck_sec,project_id,workspace_id,workspace_mode,session_mode,session_worker,session_runs,base_branch,keep_worktrees,agent,bot_id,model,effort,fast,permission,prompt,timeout_sec,use_memory,notify_desktop,notify_mobile,notify_lark_bot,notify_lark_chat,sort_order,next_run_at,last_run_at,created_at,updated_at`
+const scheduleCols = `id,name,enabled,expr,timezone,grace_minutes,overlap_policy,precheck_cmd,precheck_sec,project_id,workspace_id,workspace_mode,session_mode,session_worker,session_runs,base_branch,keep_worktrees,agent,bot_id,model,effort,fast,permission,sandbox,prompt,timeout_sec,use_memory,notify_desktop,notify_mobile,notify_lark_bot,notify_lark_chat,sort_order,next_run_at,last_run_at,created_at,updated_at`
 
 const scheduleRunCols = `id,schedule_id,trigger_kind,scheduled_at,started_at,ended_at,status,task_id,workspace_id,owned_workspace,precheck_exit,precheck_out,summary,report,unread,created_at`
 
@@ -196,7 +198,7 @@ func scanSchedule(row interface{ Scan(...any) error }) (Schedule, error) {
 	err := row.Scan(
 		&s.ID, &s.Name, &enabled, &s.Expr, &s.Timezone, &s.GraceMinutes, &s.OverlapPolicy,
 		&s.PrecheckCmd, &s.PrecheckSec, &s.ProjectID, &s.WorkspaceID, &s.WorkspaceMode, &s.SessionMode, &s.SessionWorker, &s.SessionRuns, &s.BaseBranch, &s.KeepWorktrees,
-		&s.Agent, &s.BotID, &s.Model, &s.Effort, &fast, &s.Permission, &s.Prompt, &s.TimeoutSec,
+		&s.Agent, &s.BotID, &s.Model, &s.Effort, &fast, &s.Permission, &s.Sandbox, &s.Prompt, &s.TimeoutSec,
 		&useMem, &nDesk, &nMob, &s.NotifyLarkBot, &s.NotifyLarkChat, &s.SortOrder, &nextRun, &lastRun, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -293,10 +295,10 @@ func (s *Store) AddSchedule(sc Schedule) error {
 	if sessMode == "" {
 		sessMode = ScheduleSessionNew
 	}
-	_, err := s.db.Exec(`INSERT INTO schedules(`+scheduleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.Exec(`INSERT INTO schedules(`+scheduleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sc.ID, sc.Name, boolInt(sc.Enabled), sc.Expr, sc.Timezone, sc.GraceMinutes, sc.OverlapPolicy,
 		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sessMode, sc.SessionWorker, sc.SessionRuns, sc.BaseBranch, sc.KeepWorktrees,
-		sc.Agent, sc.BotID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
+		sc.Agent, sc.BotID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Sandbox, sc.Prompt, sc.TimeoutSec,
 		boolInt(sc.UseMemory), boolInt(sc.NotifyDesktop), boolInt(sc.NotifyMobile), sc.NotifyLarkBot, sc.NotifyLarkChat, sc.SortOrder,
 		nullableMS(sc.NextRunAt), nullableMS(sc.LastRunAt), ms(sc.CreatedAt), ms(sc.UpdatedAt),
 	)
@@ -311,13 +313,13 @@ func (s *Store) UpdateSchedule(sc Schedule) error {
 	res, err := s.db.Exec(`UPDATE schedules SET
 		name=?, enabled=?, expr=?, timezone=?, grace_minutes=?, overlap_policy=?,
 		precheck_cmd=?, precheck_sec=?, project_id=?, workspace_id=?, workspace_mode=?, session_mode=?, base_branch=?, keep_worktrees=?,
-		agent=?, bot_id=?, model=?, effort=?, fast=?, permission=?, prompt=?, timeout_sec=?,
+		agent=?, bot_id=?, model=?, effort=?, fast=?, permission=?, sandbox=?, prompt=?, timeout_sec=?,
 		use_memory=?, notify_desktop=?, notify_mobile=?, notify_lark_bot=?, notify_lark_chat=?,
 		next_run_at=?, last_run_at=?, updated_at=?
 		WHERE id=?`,
 		sc.Name, boolInt(sc.Enabled), sc.Expr, sc.Timezone, sc.GraceMinutes, sc.OverlapPolicy,
 		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sessMode, sc.BaseBranch, sc.KeepWorktrees,
-		sc.Agent, sc.BotID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
+		sc.Agent, sc.BotID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Sandbox, sc.Prompt, sc.TimeoutSec,
 		boolInt(sc.UseMemory), boolInt(sc.NotifyDesktop), boolInt(sc.NotifyMobile), sc.NotifyLarkBot, sc.NotifyLarkChat,
 		nullableMS(sc.NextRunAt), nullableMS(sc.LastRunAt), ms(sc.UpdatedAt), sc.ID,
 	)

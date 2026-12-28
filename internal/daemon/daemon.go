@@ -763,6 +763,7 @@ type Daemon struct {
 	pluginSubs      pluginSubHub
 	pluginCLIMu     sync.Mutex
 	pluginCLIActive map[uint64]pluginActiveCLICall
+	sandboxHealth   sandboxHealthState
 	pluginCLISeq    uint64
 	noParked        bool
 	termLocksMu     sync.Mutex
@@ -1132,6 +1133,7 @@ func Run(ctx context.Context, cfg Config) error {
 	d.rpcSrv = srv
 	go d.agentLoop(ctx)
 	go d.detectLoop(ctx)
+	go d.startSandboxSelfTest(ctx)
 	d.disc.settle = discSettle
 	go d.discLoop(ctx)
 	go d.schedLoop(ctx)
@@ -1601,8 +1603,9 @@ type statusResult struct {
 	// DeskMissing 是看桌面缺的系统授权：screen、accessibility。看过一次才知道
 	DeskMissing []string `json:"deskMissing,omitempty"`
 	// Agents 是本机装了的 agent，界面和手机只列这些；还没检测完时为 null
-	Agents []string         `json:"agents"`
-	Chat   rpc.ChatLocation `json:"chat"`
+	Agents  []string         `json:"agents"`
+	Chat    rpc.ChatLocation `json:"chat"`
+	Sandbox *sandboxStatus   `json:"sandbox,omitempty"`
 }
 
 func (d *Daemon) status(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1656,6 +1659,7 @@ func (d *Daemon) status(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	r.DeskViewer, r.DeskMissing, r.DeskSeq = d.deskStatusWithSeq()
 	r.Agents = d.installedAgents()
+	r.Sandbox = d.sandboxStatusSnapshot()
 	var err error
 	r.Chat, err = d.chatLocationContext(ctx)
 	return r, err

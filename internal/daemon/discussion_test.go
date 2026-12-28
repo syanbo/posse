@@ -1557,14 +1557,14 @@ func TestDiscussionInlinePermissionAndInterruptPrev(t *testing.T) {
 	// 0. 验证本地未绑飞书群聊的 memberLaunchOptions：RolePermAsk 与全局 ask 均注入 POSSE_EXTERNAL_APPROVAL=1 且不串入 POSSE_LARK_APPROVAL
 	askMem := m1
 	askMem.Permission = store.BotPermAsk
-	perm, ext, _, env := d.memberLaunchOptions(disc, askMem, w)
+	perm, _, ext, _, env := d.memberLaunchOptions(disc, askMem, w)
 	if perm != agent.PermissionAsk || !ext || !slices.Contains(env, "POSSE_EXTERNAL_APPROVAL=1") || slices.Contains(env, "POSSE_LARK_APPROVAL=1") {
 		t.Fatalf("local RolePermAsk launch opts = (perm=%q ext=%v env=%v)", perm, ext, env)
 	}
 	if err := agent.SetPermissionMode(d.cfg.Home, agent.PermissionAsk); err != nil {
 		t.Fatal(err)
 	}
-	_, extDefault, _, envDefault := d.memberLaunchOptions(disc, m1, w)
+	_, _, extDefault, _, envDefault := d.memberLaunchOptions(disc, m1, w)
 	if !extDefault || !slices.Contains(envDefault, "POSSE_EXTERNAL_APPROVAL=1") {
 		t.Fatalf("local default+global-ask launch opts = (ext=%v env=%v)", extDefault, envDefault)
 	}

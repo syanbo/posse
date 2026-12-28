@@ -20,6 +20,7 @@ type Task struct {
 	Agent       string `json:"agent,omitempty"`
 	BotID       string `json:"botId,omitempty"`      // 可选：派发时绑定的全局机器人 ID
 	Permission  string `json:"permission,omitempty"` // 启动时的权限快照（readonly | ask | skip），供角色删除后重启/恢复防提权
+	Sandbox     string `json:"sandbox,omitempty"`    // 启动时的沙箱边界快照（readonly | workspace | host），供重启/恢复防放宽
 	Model       string `json:"model,omitempty"`      // 模型、思考深度与快速模式，为空是 agent 自己的默认设置
 	Effort      string `json:"effort,omitempty"`
 	Fast        *bool  `json:"fast,omitempty"`
@@ -263,13 +264,13 @@ func (s *Store) AllRunningTaskOrigins() ([]TaskOrigin, error) {
 	return out, rows.Err()
 }
 
-const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,bot_id,permission,model,effort,fast,grp,status,summary,report,created_at,ended_at,discussion_id`
+const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,bot_id,permission,sandbox,model,effort,fast,grp,status,summary,report,created_at,ended_at,discussion_id`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var created int64
 	var fast, ended sql.NullInt64
-	err := row.Scan(&t.ID, &t.Title, &t.Spec, &t.Coordinator, &t.WorkspaceID, &t.Worker, &t.Agent, &t.BotID, &t.Permission, &t.Model, &t.Effort, &fast, &t.Group,
+	err := row.Scan(&t.ID, &t.Title, &t.Spec, &t.Coordinator, &t.WorkspaceID, &t.Worker, &t.Agent, &t.BotID, &t.Permission, &t.Sandbox, &t.Model, &t.Effort, &fast, &t.Group,
 		&t.Status, &t.Summary, &t.Report, &created, &ended, &t.DiscussionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
@@ -301,8 +302,8 @@ func addTask(db execer, t Task) error {
 			fast = 0
 		}
 	}
-	_, err := db.Exec(`INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
-		t.ID, t.Title, t.Spec, t.Coordinator, t.WorkspaceID, t.Worker, t.Agent, t.BotID, t.Permission, t.Model, t.Effort, fast, t.Group, t.Status, t.Summary, t.Report, ms(t.CreatedAt), t.DiscussionID)
+	_, err := db.Exec(`INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
+		t.ID, t.Title, t.Spec, t.Coordinator, t.WorkspaceID, t.Worker, t.Agent, t.BotID, t.Permission, t.Sandbox, t.Model, t.Effort, fast, t.Group, t.Status, t.Summary, t.Report, ms(t.CreatedAt), t.DiscussionID)
 	return err
 }
 

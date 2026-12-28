@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"posse/internal/agent"
 	"posse/internal/host"
 	"posse/internal/rpc"
+	"posse/internal/sandbox"
 	"posse/internal/store"
 )
 
@@ -395,6 +397,19 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 			"POSSE_RESUME_TOKEN="+receipt.token,
 		)
 	}
+	execArgv := argv
+	var wsCacheDir string
+	workspaceSandboxed := false
+	if shouldWrapWorkspaceProcess(agentName, env, execArgv) {
+		wrapped, cacheDir, wenv, werr := d.wrapWorkspaceProcess(ctx, id, agentName, w, dir, env, receipt, execArgv)
+		if werr != nil {
+			return nil, rpc.Errorf(rpc.CodeInternal, "workspace sandbox unavailable: %v", werr)
+		}
+		execArgv = wrapped
+		wsCacheDir = cacheDir
+		env = wenv
+		workspaceSandboxed = true
+	}
 	var earlyStatuses []host.ProgramStatus
 	ptyExited := make(chan struct{})
 	var exitOnce sync.Once
@@ -409,6 +424,9 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 		}
 	}
 	onExit := func(_ string, code int) {
+		if wsCacheDir != "" {
+			_ = os.RemoveAll(wsCacheDir)
+		}
 		exitedCode.Store(int64(code))
 		exitOnce.Do(func() { close(ptyExited) })
 		if committed.Load() {
@@ -435,12 +453,15 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 		}
 	}
 	t, err := d.terminalHost().Start(host.StartOptions{
-		ID: id, WorkspaceID: w.ID, Dir: dir, Command: argv, Env: env,
+		ID: id, WorkspaceID: w.ID, Dir: dir, Command: execArgv, Env: env,
 		Cols: cols, Rows: rows, Scrollback: d.cfg.Scrollback, CreatedAt: revive.CreatedAt,
 		OnTitle: onStartTitle, OnTitleMeta: onTitleMeta, OnExit: onExit, OnProgramStatus: onProgramStatus, Colors: d.window.current(),
 		ImageLimit: d.kittyImageLimitPtr(),
 	})
 	if err != nil {
+		if wsCacheDir != "" {
+			_ = os.RemoveAll(wsCacheDir)
+		}
 		// 仅在目录本身于预检后失效时改写报错，避免把 shell 缺失误报成目录问题。
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ENOTDIR) {
 			if dirErr := validateTerminalDir(dir); dirErr != nil {
@@ -477,6 +498,8 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 	if receipt != nil {
 		cmd = storeArgv
 		resumeToken = receipt.token
+	} else if workspaceSandboxed {
+		cmd = storeArgv
 	}
 	var initModel, initEffort string
 	var initFast *bool
@@ -821,15 +844,13 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 			model.Effort = role.Effort
 		}
 		extraEnv := []string{"POSSE_BOT_ID=" + role.ID, "POSSE_ROLE_ID=" + role.ID}
-		switch role.Permission {
-		case store.BotPermReadOnly:
-			model.Permission = agent.PermissionReadOnly
+		eff := agent.EffectivePolicy(role.Permission, role.Sandbox, "", "", "")
+		model.Permission = eff.Permission
+		model.Sandbox = eff.Sandbox
+		if eff.Permission == agent.PermissionReadOnly {
 			extraEnv = append(extraEnv, "POSSE_READONLY=1")
-		case store.BotPermAsk:
-			model.Permission = agent.PermissionAsk
-		case store.BotPermSkip:
-			model.Permission = agent.PermissionSkip
 		}
+		extraEnv = append(extraEnv, "POSSE_SANDBOX="+eff.Sandbox)
 		if ag == "grok" || ag == "opencode" {
 			model.RoleBrief = d.roleBrief(role.ID)
 		}
@@ -2082,3 +2103,100 @@ func (d *Daemon) agentLoop(ctx context.Context) {
 }
 
 const agentTick = 2 * time.Second
+
+// workspaceSandboxBackendOverride 仅用于单测注入模拟失效的沙箱后端，生产环境恒为 nil（走 sandbox.Default()）。
+var (
+	workspaceSandboxBackendMu       sync.RWMutex
+	workspaceSandboxBackendOverride sandbox.Backend
+)
+
+func currentWorkspaceSandboxBackend() sandbox.Backend {
+	workspaceSandboxBackendMu.RLock()
+	defer workspaceSandboxBackendMu.RUnlock()
+	return workspaceSandboxBackendOverride
+}
+
+func envLastValue(env []string, key string) string {
+	prefix := key + "="
+	for i := len(env) - 1; i >= 0; i-- {
+		if strings.HasPrefix(env[i], prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(env[i], prefix))
+		}
+	}
+	return ""
+}
+
+func envHasKey(env []string, key string) bool {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldWrapWorkspaceProcess(agentName string, env, argv []string) bool {
+	if len(argv) == 0 || !sandbox.SupportsWorkspaceProcessAgent(agentName) {
+		return false
+	}
+	if envLastValue(env, "POSSE_READONLY") == "1" {
+		return false
+	}
+	return strings.EqualFold(envLastValue(env, "POSSE_SANDBOX"), agent.SandboxWorkspace)
+}
+
+// wrapWorkspaceProcess 为工作区档（sandbox=workspace）下的 Claude / Antigravity 整进程包裹 OS 级 Seatbelt 写隔离，
+// 并将交互 shell 与 Go 编译缓存重定向到终端独占临时目录，避免写 ~/.cache 或 ~/Library/Caches 触发 EPERM 报错。
+func (d *Daemon) wrapWorkspaceProcess(ctx context.Context, termID, agentName string, w store.Workspace, dir string, env []string, receipt *parkedResumeReceipt, argv []string) ([]string, string, []string, error) {
+	userHome, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(userHome) == "" {
+		return nil, "", nil, fmt.Errorf("%w: resolve user home directory", sandbox.ErrUnavailable)
+	}
+	wsDir := strings.TrimSpace(w.Path)
+	if wsDir == "" {
+		wsDir = strings.TrimSpace(dir)
+	}
+	var extraWrites []string
+	if notes := envLastValue(env, "POSSE_NOTES"); notes != "" && filepath.IsAbs(notes) {
+		extraWrites = append(extraWrites, notes)
+	}
+	if receipt != nil && strings.TrimSpace(receipt.dir) != "" {
+		extraWrites = append(extraWrites, receipt.dir)
+	}
+
+	cacheDir := filepath.Join(os.TempDir(), "posse-ws-cache", termID)
+	tmpSubDir := filepath.Join(cacheDir, "tmp")
+	if err := os.MkdirAll(tmpSubDir, 0o700); err != nil {
+		return nil, "", nil, fmt.Errorf("create workspace sandbox cache dir: %w", err)
+	}
+
+	spec := sandbox.WorkspaceProcessSpec{
+		Agent:           agentName,
+		Home:            userHome,
+		PosseHome:       d.cfg.Home,
+		WorkspaceDir:    wsDir,
+		ScratchDir:      cacheDir,
+		ExtraWriteRoots: extraWrites,
+	}
+	wrapped, err := sandbox.WrapWorkspaceProcessArgv(ctx, currentWorkspaceSandboxBackend(), spec, argv)
+	if err != nil {
+		_ = os.RemoveAll(cacheDir)
+		return nil, "", nil, err
+	}
+
+	wenv := append([]string(nil), env...)
+	// 始终将 TMPDIR 指向本终端独占 scratch，避免写宿主机全局 /tmp 或其他会话临时目录
+	wenv = append(wenv, "TMPDIR="+tmpSubDir)
+	for _, kv := range [][2]string{
+		{"XDG_CACHE_HOME", filepath.Join(cacheDir, "xdg")},
+		{"ZSH_COMPDUMP", filepath.Join(cacheDir, ".zcompdump")},
+		{"STARSHIP_CACHE", filepath.Join(cacheDir, "starship")},
+		{"GOCACHE", filepath.Join(cacheDir, "go-build")},
+	} {
+		if !envHasKey(wenv, kv[0]) {
+			wenv = append(wenv, kv[0]+"="+kv[1])
+		}
+	}
+	return wrapped, cacheDir, wenv, nil
+}

@@ -155,7 +155,7 @@ func TestHistoryReadAuthorizationAndNoRefreshBlock(t *testing.T) {
 
 	personalSess := launch(store.Terminal{})
 
-	bot, err := d.store.SaveBot(store.Bot{Name: "Reviewer", Agent: "claude", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID})
+	bot, err := d.store.SaveBot(store.Bot{Name: "Reviewer", Agent: "claude", Permission: store.BotPermAsk, DefaultWorkspaceID: w.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

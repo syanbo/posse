@@ -169,7 +169,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	for _, c := range [][2]string{{"projects", "setup_trust_hash"}, {"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"tasks", "bot_id"}, {"tasks", "permission"}, {"schedules", "bot_id"}, {"terminals", "bot_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}, {"bots", "write_paths"}, {"bots", "allowed_mcp_servers"}} {
+	for _, c := range [][2]string{{"projects", "setup_trust_hash"}, {"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"tasks", "bot_id"}, {"tasks", "permission"}, {"tasks", "sandbox"}, {"schedules", "bot_id"}, {"schedules", "sandbox"}, {"terminals", "bot_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}, {"bots", "sandbox"}, {"bots", "write_paths"}, {"bots", "allowed_mcp_servers"}} {
 		if err := addColumn(db, c[0], c[1], "TEXT NOT NULL DEFAULT ''"); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -214,6 +214,7 @@ func Open(path string) (*Store, error) {
 		{"disc_messages", "multi", "INTEGER NOT NULL DEFAULT 0"},
 		{"disc_members", "bot_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "permission", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "sandbox", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "context_since_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "client_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_bindings", "exclusive", "INTEGER NOT NULL DEFAULT 0"},

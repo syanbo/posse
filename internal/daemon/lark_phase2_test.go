@@ -171,7 +171,7 @@ func TestSingleGroupMaxPermissionCapAndExternalMemoryHardDeny(t *testing.T) {
 		Owner:       id.ID,
 		CreatedAt:   time.Now(),
 	}
-	perm, extApp, _, env := d.memberLaunchOptions(disc, skipMem, w)
+	perm, _, extApp, _, env := d.memberLaunchOptions(disc, skipMem, w)
 	if perm != agent.PermissionAsk || !extApp || !slices.Contains(env, "POSSE_EXTERNAL_APPROVAL=1") {
 		t.Fatalf("group maxPermission=ask failed to cap skip role: perm=%q ext=%v env=%v", perm, extApp, env)
 	}

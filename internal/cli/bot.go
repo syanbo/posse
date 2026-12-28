@@ -42,6 +42,9 @@ func cmdRoleList(e *env, args []string) error {
 				agentStr = "-"
 			}
 			line := fmt.Sprintf("%-14s  %-16s  perm=%-8s  agent=%-11s", r.ID, r.Name, r.Permission, agentStr)
+			if r.Sandbox != "" {
+				line += "  sandbox=" + r.Sandbox
+			}
 			if r.Model != "" {
 				line += "  model=" + r.Model
 			}
@@ -126,6 +129,9 @@ func cmdRoleShow(e *env, args []string) error {
 		fmt.Fprintf(e.out, "id:          %s\n", r.ID)
 		fmt.Fprintf(e.out, "name:        %s\n", r.Name)
 		fmt.Fprintf(e.out, "permission:  %s\n", r.Permission)
+		if r.Sandbox != "" {
+			fmt.Fprintf(e.out, "sandbox:     %s\n", r.Sandbox)
+		}
 		fmt.Fprintf(e.out, "color:       %d\n", r.Color)
 		if r.Avatar != "" {
 			fmt.Fprintf(e.out, "avatar:      %s\n", r.Avatar)
@@ -203,6 +209,7 @@ func cmdRoleAdd(e *env, args []string) error {
 	model := fs.String("model", "", "default model")
 	effort := fs.String("effort", "", "default reasoning effort")
 	perm := fs.String("permission", store.BotPermAsk, "permission mode (readonly|ask|skip)")
+	sandbox := fs.String("sandbox", "", "sandbox boundary (readonly|workspace|host; empty derives from permission)")
 	ws := fs.String("workspace", "", "optional default workspace ID or name")
 	color := fs.Int("color", 0, "palette color index (0..5)")
 	avatar := fs.String("avatar", "", "optional custom avatar image path")
@@ -216,7 +223,7 @@ func cmdRoleAdd(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 0 || strings.TrimSpace(*name) == "" {
-		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--avatar PATH] [--write-path P]... [--read-only-host HOST]... [--trusted-script PATH]... [--allow-mcp-server NAME]...")
+		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--sandbox readonly|workspace|host] [--workspace W] [--color 0..5] [--avatar PATH] [--write-path P]... [--read-only-host HOST]... [--trusted-script PATH]... [--allow-mcp-server NAME]...")
 	}
 	params := map[string]any{
 		"name":               *name,
@@ -225,6 +232,7 @@ func cmdRoleAdd(e *env, args []string) error {
 		"model":              *model,
 		"effort":             *effort,
 		"permission":         *perm,
+		"sandbox":            *sandbox,
 		"defaultWorkspaceId": *ws,
 		"color":              *color,
 		"avatarPath":         *avatar,
@@ -255,6 +263,8 @@ func cmdRoleEdit(e *env, args []string) error {
 	model := fs.String("model", "", "default model")
 	effort := fs.String("effort", "", "default reasoning effort")
 	perm := fs.String("permission", "", "permission mode (readonly|ask|skip)")
+	sandbox := fs.String("sandbox", "", "sandbox boundary (readonly|workspace|host)")
+	clearSandbox := fs.Bool("clear-sandbox", false, "clear explicit sandbox and derive from permission")
 	ws := fs.String("workspace", "", "default workspace ID or name (empty string clears when passed)")
 	color := fs.Int("color", 0, "palette color index (0..5)")
 	avatar := fs.String("avatar", "", "custom avatar image path")
@@ -276,7 +286,7 @@ func cmdRoleEdit(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 1 {
-		return fmt.Errorf("usage: posse role edit <role> [--name N] [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--avatar PATH] [--clear-avatar]")
+		return fmt.Errorf("usage: posse role edit <role> [--name N] [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--sandbox readonly|workspace|host] [--clear-sandbox] [--workspace W] [--color 0..5] [--avatar PATH] [--clear-avatar]")
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -311,6 +321,14 @@ func cmdRoleEdit(e *env, args []string) error {
 	}
 	if set["permission"] {
 		cur.Permission = *perm
+		if !set["sandbox"] && !*clearSandbox && cur.Permission == store.BotPermReadOnly && cur.Sandbox != "" && cur.Sandbox != agent.SandboxReadOnly {
+			cur.Sandbox = ""
+		}
+	}
+	if *clearSandbox {
+		cur.Sandbox = ""
+	} else if set["sandbox"] {
+		cur.Sandbox = *sandbox
 	}
 	if set["workspace"] {
 		cur.DefaultWorkspaceID = *ws
@@ -346,6 +364,7 @@ func cmdRoleEdit(e *env, args []string) error {
 		"model":              cur.Model,
 		"effort":             cur.Effort,
 		"permission":         cur.Permission,
+		"sandbox":            cur.Sandbox,
 		"color":              cur.Color,
 		"avatar":             cur.Avatar,
 		"defaultWorkspaceId": cur.DefaultWorkspaceID,
@@ -353,6 +372,9 @@ func cmdRoleEdit(e *env, args []string) error {
 		"readOnlyHosts":      cur.ReadOnlyHosts,
 		"trustedScripts":     cur.TrustedScripts,
 		"caller":             os.Getenv("POSSE_TERMINAL_ID"),
+	}
+	if *clearSandbox {
+		params["clearSandbox"] = true
 	}
 	if *clearAllowMCP || set["allow-mcp-server"] {
 		params["allowedMcpServers"] = cur.AllowedMCPServers
@@ -958,6 +980,7 @@ func cmdBotChatConfig(e *env, args []string) error {
 	fs := flag.NewFlagSet("bot chat config", flag.ContinueOnError)
 	ws := fs.String("workspace", "", "workspace ID or name")
 	perm := fs.String("permission", "", "permission mode (readonly|ask|skip)")
+	sandbox := fs.String("sandbox", "", "sandbox boundary (readonly|workspace|host)")
 	model := fs.String("model", "", "model override")
 	effort := fs.String("effort", "", "reasoning effort override")
 	pos, err := parse(fs, args)
@@ -968,7 +991,7 @@ func cmdBotChatConfig(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 1 {
-		return fmt.Errorf("usage: posse bot chat config <discussion> [--workspace W] [--permission readonly|ask|skip] [--model M] [--effort E]")
+		return fmt.Errorf("usage: posse bot chat config <discussion> [--workspace W] [--permission readonly|ask|skip] [--sandbox readonly|workspace|host] [--model M] [--effort E]")
 	}
 	params := map[string]any{
 		"discussion": pos[0],
@@ -982,6 +1005,8 @@ func cmdBotChatConfig(e *env, args []string) error {
 			params["workspace"] = *ws
 		case "permission":
 			params["permission"] = *perm
+		case "sandbox":
+			params["sandbox"] = *sandbox
 		case "model":
 			params["model"] = *model
 		case "effort":
@@ -989,7 +1014,7 @@ func cmdBotChatConfig(e *env, args []string) error {
 		}
 	})
 	if !changed {
-		return fmt.Errorf("nothing to change: pass --workspace, --permission, --model or --effort")
+		return fmt.Errorf("nothing to change: pass --workspace, --permission, --sandbox, --model or --effort")
 	}
 	var out map[string]any
 	if err := e.call("bot.chat.config", params, &out); err != nil {

@@ -627,6 +627,7 @@ func (d *Daemon) createBotChatAtLocked(ctx context.Context, r store.Bot, explici
 		WorkspaceLabel: d.workspaceLabel(w),
 		BotID:          r.ID,
 		Permission:     perm,
+		Sandbox:        r.Sandbox,
 		Owner:          id.ID,
 		CreatedAt:      time.Now(),
 	}
@@ -712,6 +713,7 @@ type botActiveWorkerConfig struct {
 	Model          string `json:"model,omitempty"`
 	Effort         string `json:"effort,omitempty"`
 	Permission     string `json:"permission,omitempty"`
+	Sandbox        string `json:"sandbox,omitempty"`
 	WorkspaceID    string `json:"workspaceId,omitempty"`
 	WorkspaceLabel string `json:"workspaceLabel,omitempty"`
 	ConfigVersion  int64  `json:"configVersion,omitempty"`
@@ -739,13 +741,19 @@ func (d *Daemon) activeWorkerConfigForMember(prevMember, curMember store.Member)
 		Model:          prevMember.Model,
 		Effort:         prevMember.Effort,
 		Permission:     prevMember.Permission,
+		Sandbox:        prevMember.Sandbox,
 		WorkspaceID:    prevMember.WorkspaceID,
 		WorkspaceLabel: prevMember.WorkspaceLabel,
 		ConfigVersion:  prevMember.WorkerConfig,
 	}
 	if taskID != "" {
-		if t, err := d.store.Task(taskID); err == nil && t.Permission != "" {
-			cfg.Permission = t.Permission
+		if t, err := d.store.Task(taskID); err == nil {
+			if t.Permission != "" {
+				cfg.Permission = t.Permission
+			}
+			if t.Sandbox != "" {
+				cfg.Sandbox = t.Sandbox
+			}
 		}
 	}
 	if activeExec != nil {
@@ -775,10 +783,10 @@ func (d *Daemon) roleChatWorkspace(ctx context.Context, raw json.RawMessage) (an
 	if wsSel == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "workspace is required")
 	}
-	return d.applyBotChatConfig(ctx, p.Caller, p.Discussion, &wsSel, nil, nil, nil)
+	return d.applyBotChatConfig(ctx, p.Caller, p.Discussion, &wsSel, nil, nil, nil, nil)
 }
 
-// roleChatConfig 修改单条机器人直聊会话的运行环境配置（工作区、权限、模型、思考深度），
+// roleChatConfig 修改单条机器人直聊会话的运行环境配置（工作区、权限、沙箱边界、模型、思考深度），
 // 仅作用于当前会话及其成员，绝不修改全局机器人默认配置或其他并行会话。
 func (d *Daemon) roleChatConfig(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
@@ -786,6 +794,7 @@ func (d *Daemon) roleChatConfig(ctx context.Context, raw json.RawMessage) (any, 
 		WorkspaceID *string `json:"workspaceId,omitempty"`
 		Workspace   *string `json:"workspace,omitempty"`
 		Permission  *string `json:"permission,omitempty"`
+		Sandbox     *string `json:"sandbox,omitempty"`
 		Model       *string `json:"model,omitempty"`
 		Effort      *string `json:"effort,omitempty"`
 		Caller      string  `json:"caller,omitempty"`
@@ -797,13 +806,13 @@ func (d *Daemon) roleChatConfig(ctx context.Context, raw json.RawMessage) (any, 
 	if wsPtr == nil {
 		wsPtr = p.Workspace
 	}
-	if wsPtr == nil && p.Permission == nil && p.Model == nil && p.Effort == nil {
+	if wsPtr == nil && p.Permission == nil && p.Sandbox == nil && p.Model == nil && p.Effort == nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "at least one config field is required")
 	}
-	return d.applyBotChatConfig(ctx, p.Caller, p.Discussion, wsPtr, p.Permission, p.Model, p.Effort)
+	return d.applyBotChatConfig(ctx, p.Caller, p.Discussion, wsPtr, p.Permission, p.Sandbox, p.Model, p.Effort)
 }
 
-func (d *Daemon) applyBotChatConfig(ctx context.Context, caller, discKey string, wsSel, permPtr, modelPtr, effortPtr *string) (any, error) {
+func (d *Daemon) applyBotChatConfig(ctx context.Context, caller, discKey string, wsSel, permPtr, sandboxPtr, modelPtr, effortPtr *string) (any, error) {
 	// 拒绝所有 worker/任务/定时/飞书终端及只读会话调用，防止 ask 等受限 worker 自行提权到 skip 或篡改运行目录。
 	info, err := d.resolveRoleCaller(ctx, caller)
 	if err != nil {
@@ -856,6 +865,12 @@ func (d *Daemon) applyBotChatConfig(ctx context.Context, caller, discKey string,
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid permission %q", rawPerm)
 		}
 	}
+	if sandboxPtr != nil {
+		rawSandbox := strings.ToLower(strings.TrimSpace(*sandboxPtr))
+		if rawSandbox != "" && rawSandbox != agent.SandboxReadOnly && rawSandbox != agent.SandboxWorkspace && rawSandbox != agent.SandboxHost {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid sandbox %q", *sandboxPtr)
+		}
+	}
 
 	_, finish, err := d.beginWorkspaceOperation(ctx)
 	if err != nil {
@@ -885,20 +900,40 @@ func (d *Daemon) applyBotChatConfig(ctx context.Context, caller, discKey string,
 		next.WorkspaceID = targetWS.ID
 		next.WorkspaceLabel = d.workspaceLabel(targetWS)
 	}
+	effectivePrevPerm := targetMember.Permission
+	effectivePrevSandbox := targetMember.Sandbox
+	if (effectivePrevPerm == "" || effectivePrevSandbox == "") && disc.BotID != "" {
+		if b, berr := d.store.Bot(disc.BotID); berr == nil {
+			if effectivePrevPerm == "" {
+				effectivePrevPerm = b.Permission
+			}
+			if effectivePrevSandbox == "" {
+				effectivePrevSandbox = b.Sandbox
+			}
+		}
+	}
 	if permPtr != nil {
 		next.Permission = normalizeMemberPermission(*permPtr)
-		if next.Permission == store.BotPermSkip {
-			effectivePrev := targetMember.Permission
-			if effectivePrev == "" && disc.BotID != "" {
-				if b, berr := d.store.Bot(disc.BotID); berr == nil {
-					effectivePrev = b.Permission
-				}
+		if next.Permission == store.BotPermSkip && effectivePrevPerm != store.BotPermSkip {
+			if err := d.deskRejectTerminalPeer(ctx, "bot.chat.config (permission=skip)"); err != nil {
+				return nil, err
 			}
-			if effectivePrev != store.BotPermSkip {
-				if err := d.deskRejectTerminalPeer(ctx, "bot.chat.config (permission=skip)"); err != nil {
-					return nil, err
-				}
-			}
+		}
+	}
+	if sandboxPtr != nil {
+		next.Sandbox = strings.ToLower(strings.TrimSpace(*sandboxPtr))
+	} else if permPtr != nil && next.Permission == store.BotPermReadOnly && next.Sandbox != "" && next.Sandbox != agent.SandboxReadOnly {
+		next.Sandbox = agent.SandboxReadOnly
+	}
+	effNextPerm := cmpOr(next.Permission, effectivePrevPerm)
+	if err := agent.ValidatePermissionSandbox(effNextPerm, next.Sandbox); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	}
+	oldEff := agent.EffectivePolicy(effectivePrevPerm, effectivePrevSandbox, "", "", "")
+	newEff := agent.EffectivePolicy(effNextPerm, next.Sandbox, "", "", "")
+	if agent.SandboxRank(newEff.Sandbox) > agent.SandboxRank(oldEff.Sandbox) {
+		if err := d.deskRejectTerminalPeer(ctx, "bot.chat.config (widen sandbox)"); err != nil {
+			return nil, err
 		}
 	}
 	if next.Permission == store.BotPermReadOnly && !agent.SupportsHardReadOnly(targetMember.Agent) {

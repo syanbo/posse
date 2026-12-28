@@ -369,7 +369,7 @@ func TestDaemonLarkBotRPC(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	permMode, extApproval, extraEnv := d.larkLaunchOptions(disc1.Key)
+	permMode, _, extApproval, extraEnv := d.larkLaunchOptions(disc1.Key)
 	if permMode != agent.PermissionAsk || !extApproval {
 		t.Fatalf("unexpected launch options: perm=%q ext=%v", permMode, extApproval)
 	}

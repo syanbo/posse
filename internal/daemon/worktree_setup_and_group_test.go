@@ -259,7 +259,7 @@ func TestTaskGroupNudgeAggregationAndFilters(t *testing.T) {
 	} else if re, ok := err.(*rpc.Error); !ok || re.Code != rpc.CodeBadRequest {
 		t.Fatalf("unexpected error type/code: %v", err)
 	}
-	roTask := store.Task{ID: "k_ro_caller", Title: "ro", Spec: "s", WorkspaceID: "w1", Worker: "t_ro_caller", Agent: "claude", Permission: store.BotPermReadOnly, Status: store.TaskRunning, CreatedAt: now}
+	roTask := store.Task{ID: "k_ro_caller", Title: "ro", Spec: "s", WorkspaceID: "w1", Worker: "t_ro_caller", Agent: "claude", Permission: store.BotPermReadOnly, Sandbox: "readonly", Status: store.TaskRunning, CreatedAt: now}
 	if err := d.store.AddTask(roTask); err != nil {
 		t.Fatal(err)
 	}
@@ -328,14 +328,14 @@ func TestSetupSecurityAndCallerPolicyCeilings(t *testing.T) {
 
 	if err := d.store.AddTask(store.Task{
 		ID: "k_sec_ro", Title: "ro", Spec: "s", WorkspaceID: mainWS.ID, Worker: roSess.ID,
-		Agent: "claude", Permission: store.BotPermReadOnly,
+		Agent: "claude", Permission: store.BotPermReadOnly, Sandbox: agent.SandboxReadOnly,
 		Status: store.TaskRunning, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.store.AddTask(store.Task{
-		ID: "k_sec_ask", Title: "ask", Spec: "s", WorkspaceID: mainWS.ID, Worker: normalSess.ID,
-		Agent: "codex", Permission: store.BotPermAsk,
+		ID: "k_sec_ws", Title: "ws", Spec: "s", WorkspaceID: mainWS.ID, Worker: normalSess.ID,
+		Agent: "codex", Permission: store.BotPermAsk, Sandbox: agent.SandboxWorkspace,
 		Status: store.TaskRunning, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
@@ -363,15 +363,16 @@ func TestSetupSecurityAndCallerPolicyCeilings(t *testing.T) {
 		t.Fatal("readonly peer must not call workspace.create")
 	}
 
-	// P0-2: ask 权限调用方派子任务时，调用方上限必须压制子任务权限，防止提权至 skip。
+	// P0-2: workspace 沙箱调用方派子任务时，调用方上限必须压制子任务权限与沙箱，防止提权至 skip/host。
 	callerInfo, err := d.resolveRoleCaller(normalCtx, "")
 	if err != nil {
 		t.Fatalf("resolveRoleCaller: %v", err)
 	}
-	if callerInfo.Permission != agent.PermissionAsk {
+	if callerInfo.Permission != agent.PermissionAsk || callerInfo.Sandbox != agent.SandboxWorkspace {
 		t.Fatalf("unexpected caller ceiling: %+v", callerInfo)
 	}
-	if got := tightenPermission(agent.PermissionSkip, callerInfo.Permission); got != agent.PermissionAsk {
-		t.Fatalf("child policy escaped caller ceiling: got %q, want %q", got, agent.PermissionAsk)
+	eff := agent.EffectivePolicy(agent.PermissionSkip, agent.SandboxHost, callerInfo.Permission, callerInfo.Sandbox, "")
+	if eff.Permission != agent.PermissionAsk || eff.Sandbox != agent.SandboxWorkspace {
+		t.Fatalf("child policy escaped caller ceiling: %+v", eff)
 	}
 }

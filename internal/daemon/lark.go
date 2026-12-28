@@ -229,6 +229,23 @@ func (d *Daemon) larkChatMaxPermission(discKey string) string {
 	return bot.EffectiveMaxPermissionForChat(b.ChatID)
 }
 
+// larkChatMinSandbox 返回讨论关联飞书会话的沙箱隔离下限（"" 表示不额外收紧）。
+// 非主人 1:1 单聊（externalDm）优先采用 ExternalDM.MinSandbox。
+func (d *Daemon) larkChatMinSandbox(discKey string) string {
+	b, ok := d.activeLarkBinding(discKey)
+	if !ok {
+		return ""
+	}
+	bot, ok := d.larkBotByID(b.BotID)
+	if !ok {
+		return ""
+	}
+	if strings.EqualFold(b.ChatType, "p2p") && !b.IsOwner && bot.ExternalDM != nil {
+		return bot.ExternalDM.MinSandbox
+	}
+	return bot.EffectiveMinSandboxForChat(b.ChatID)
+}
+
 // effectiveMemberPermission 计算讨论成员在飞书群/外部单聊上限压制后的最终生效权限。
 func (d *Daemon) effectiveMemberPermission(discKey, rawPerm string) string {
 	rawPerm = strings.TrimSpace(rawPerm)
@@ -236,6 +253,11 @@ func (d *Daemon) effectiveMemberPermission(discKey, rawPerm string) string {
 		return ""
 	}
 	return lark.CapPermission(rawPerm, d.larkChatMaxPermission(discKey))
+}
+
+// effectiveMemberPolicy 计算讨论成员在飞书群/外部单聊权限上限与隔离下限压制后的最终生效策略。
+func (d *Daemon) effectiveMemberPolicy(discKey, rawPerm, rawSandbox string) agent.Policy {
+	return agent.EffectivePolicy(rawPerm, rawSandbox, d.larkChatMaxPermission(discKey), d.larkChatMinSandbox(discKey), "")
 }
 
 // larkChatOwnerBypass 报告讨论关联飞书群是否允许主人触发 ask 角色时免审（开放群默认关闭）。
@@ -251,20 +273,21 @@ func (d *Daemon) larkChatOwnerBypass(discKey string) bool {
 	return bot.EffectiveOwnerBypassForChat(b.ChatID)
 }
 
-// larkLaunchOptions 是没带权限的旧成员沿用的绑定级权限（带权限的成员见 memberLaunchOptions）。
-func (d *Daemon) larkLaunchOptions(discKey string) (permOverride string, externalApproval bool, extraEnv []string) {
+// larkLaunchOptions 是没带权限的旧成员沿用的绑定级权限与沙箱边界（带权限的成员见 memberLaunchOptions）。
+func (d *Daemon) larkLaunchOptions(discKey string) (permOverride, sandboxOverride string, externalApproval bool, extraEnv []string) {
 	b, ok := d.activeLarkBinding(discKey)
 	if !ok {
-		return "", false, nil
+		return "", "", false, nil
 	}
-	effPerm := lark.CapPermission(b.PermissionMode, d.larkChatMaxPermission(discKey))
-	switch effPerm {
-	case lark.PermReadOnly:
-		return agent.PermissionReadOnly, false, append(d.larkApprovalEnv(b), "POSSE_READONLY=1")
-	case lark.PermSkip:
-		return agent.PermissionSkip, false, nil
+	eff := agent.EffectivePolicy(b.PermissionMode, "", d.larkChatMaxPermission(discKey), d.larkChatMinSandbox(discKey), "")
+	sandboxOverride = eff.Sandbox
+	switch eff.Permission {
+	case agent.PermissionReadOnly:
+		return agent.PermissionReadOnly, sandboxOverride, false, append(d.larkApprovalEnv(b), "POSSE_READONLY=1")
+	case agent.PermissionSkip:
+		return agent.PermissionSkip, sandboxOverride, false, nil
 	default:
-		return agent.PermissionAsk, true, d.larkApprovalEnv(b)
+		return agent.PermissionAsk, sandboxOverride, true, d.larkApprovalEnv(b)
 	}
 }
 

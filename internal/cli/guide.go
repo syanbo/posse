@@ -112,7 +112,7 @@ Approving or denying permissions is human-only; calls from managed agent termina
   posse agent permission allow <permId> [--session]
   posse agent permission deny <permId>
 
-Read-only OS sandbox (HOME denied by default, only private scratch writable; --net=egress restricts outbound to bot readOnlyHosts):
+Read-only OS sandbox (HOME denied by default, only private scratch writable; --net=egress restricts outbound to bot readOnlyHosts and exposes read-only Sentry/GitLab reverse proxy via POSSE_SENTRY_PROXY_URL / POSSE_GITLAB_PROXY_URL when configured):
   posse sandbox exec [--net=none|egress] [--timeout=10m] [--] <command> [args...]
 `,
 	"schedules": `# Posse Schedules Guide

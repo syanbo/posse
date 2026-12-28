@@ -629,6 +629,7 @@ func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
 		a.Effort != b.Effort ||
 		a.PermissionMode != b.PermissionMode ||
 		a.EffectiveMaxPerm != b.EffectiveMaxPerm ||
+		a.EffectiveMinSandbox != b.EffectiveMinSandbox ||
 		a.Role != b.Role
 }
 
@@ -803,12 +804,12 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 		}
 		// 查该讨论的全部执行，确保连同尚未启动的 queued/blocked 排队轮次一并取消；
 		// 留在原群聊且群权限上限未变时只取消原接待成员的排队轮次；
-		// 若群权限上限变化，群内所有成员（含 @角色 拉入的其他成员）均受新上限约束，须统一取消排队并轮换 worker。
-		maxPermChanged := prevEff.EffectiveMaxPerm != nextEff.EffectiveMaxPerm
+		// 若群权限上限或沙箱隔离下限变化，群内所有成员（含 @角色 拉入的其他成员）均受新策略约束，须统一取消排队并轮换 worker。
+		policyChanged := prevEff.EffectiveMaxPerm != nextEff.EffectiveMaxPerm || prevEff.EffectiveMinSandbox != nextEff.EffectiveMinSandbox
 		execs, _ := d.store.Executions(b.DiscussionKey)
 		runningByMember := map[string]bool{}
 		for _, x := range execs {
-			if !rerouted && !maxPermChanged && x.Member != b.MemberID {
+			if !rerouted && !policyChanged && x.Member != b.MemberID {
 				continue
 			}
 			if store.ExecPending(x.State) {
@@ -823,7 +824,7 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 		hasRunning := len(runningByMember) > 0
 		if !rerouted {
 			var members []store.Member
-			if maxPermChanged {
+			if policyChanged {
 				if allM, merr := d.store.Members(b.DiscussionKey); merr == nil {
 					members = allM
 				}
@@ -835,10 +836,10 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 					continue
 				}
 				d.perms.CancelTerminal(m.Worker)
-				if !maxPermChanged {
+				if !policyChanged {
 					continue
 				}
-				// 群权限上限发生变化（尤其是从 skip 收紧到 ask/readonly）时：
+				// 群权限上限或沙箱隔离下限发生变化（尤其是收紧到 readonly/workspace/ask）时：
 				// 空闲旧 worker 须先解绑 disc_members.task_id/worker 再销毁终端，避免下条消息落入 ExecBlocked；
 				// 若当前有轮次在跑（或并发抢占无法安全解绑），则标记 ApplyPending 让下一轮派发前强制轮换。
 				if !runningByMember[m.ID] {

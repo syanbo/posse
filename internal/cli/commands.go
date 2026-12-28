@@ -189,6 +189,11 @@ func cmdDaemonStatus(e *env, args []string) error {
 			Active int `json:"active"`
 			Limit  int `json:"limit"`
 		} `json:"pty"`
+		Sandbox *struct {
+			Backend   string `json:"backend"`
+			Available bool   `json:"available"`
+			Error     string `json:"error,omitempty"`
+		} `json:"sandbox,omitempty"`
 		RSSKB, FootprintKB int64
 	}
 	return e.do("daemon.status", nil, &st, func() {
@@ -200,6 +205,13 @@ func cmdDaemonStatus(e *env, args []string) error {
 				fmt.Fprintf(e.out, "pty %d / %d (managed active / system limit)\n", st.PTY.Active, st.PTY.Limit)
 			} else {
 				fmt.Fprintf(e.out, "pty %d active\n", st.PTY.Active)
+			}
+		}
+		if st.Sandbox != nil {
+			if st.Sandbox.Available {
+				fmt.Fprintf(e.out, "sandbox %s (ok)\n", st.Sandbox.Backend)
+			} else {
+				fmt.Fprintf(e.out, "sandbox %s UNAVAILABLE: %s\n", st.Sandbox.Backend, st.Sandbox.Error)
 			}
 		}
 	})
@@ -1599,6 +1611,7 @@ func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 	defer cancel()
 	var role struct {
 		Permission        string   `json:"permission"`
+		Sandbox           string   `json:"sandbox"`
 		WritePaths        []string `json:"writePaths"`
 		ReadOnlyHosts     []string `json:"readOnlyHosts"`
 		TrustedScripts    []string `json:"trustedScripts"`
@@ -1614,6 +1627,7 @@ func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 	}
 	return agent.BotPolicyEntry{
 		Permission:        role.Permission,
+		Sandbox:           role.Sandbox,
 		WritePaths:        role.WritePaths,
 		ReadOnlyHosts:     role.ReadOnlyHosts,
 		TrustedScripts:    role.TrustedScripts,
@@ -1621,32 +1635,60 @@ func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 	}, true
 }
 
-// checkRoleWritePaths 校验 Claude / Antigravity 非只读机器人的文件写工具是否落在 WritePaths 白名单内。
-// 无 POSSE_BOT_ID / POSSE_ROLE_ID 或非写文件工具直接放行；配置了 WritePaths 但目标越界、无法解析或策略不可读时 fail-closed 拒绝。
+// checkRoleWritePaths 校验 Claude / Antigravity 非只读机器人的文件写工具是否落在沙箱边界与 WritePaths 白名单内。
+// 无 POSSE_BOT_ID / POSSE_ROLE_ID 且无收紧 POSSE_SANDBOX 时直接放行；策略不可读或目标越界时 fail-closed 拒绝。
 func checkRoleWritePaths(socket, agentName string, payload []byte) (bool, string) {
 	roleID := strings.TrimSpace(os.Getenv("POSSE_BOT_ID"))
 	if roleID == "" {
 		roleID = strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
 	}
-	if roleID == "" {
+	envSandbox := strings.ToLower(strings.TrimSpace(os.Getenv("POSSE_SANDBOX")))
+	if roleID == "" && (envSandbox == "" || envSandbox == agent.SandboxHost) {
 		return true, ""
 	}
 	isWrite, targetPath, hookCwd := agent.ExtractWriteTarget(agentName, payload)
 	if !isWrite {
 		return true, ""
 	}
-	entry, ok := loadRolePolicyForHook(socket, roleID)
-	if !ok {
-		return false, "Blocked by Posse role policy: unable to verify role writePaths"
+	var entry agent.BotPolicyEntry
+	if roleID != "" {
+		var ok bool
+		entry, ok = loadRolePolicyForHook(socket, roleID)
+		if !ok {
+			return false, "Blocked by Posse role policy: unable to verify role writePaths"
+		}
+		if entry.Permission == "readonly" {
+			return false, "Blocked by Posse read-only role"
+		}
 	}
-	if entry.Permission == "readonly" {
-		return false, "Blocked by Posse read-only role"
+	effSandbox := envSandbox
+	if entry.Sandbox != "" {
+		if effSandbox == "" {
+			effSandbox = entry.Sandbox
+		} else {
+			effSandbox = agent.CapSandbox(effSandbox, entry.Sandbox)
+		}
+	}
+	wsRoot := strings.TrimSpace(os.Getenv("POSSE_WORKSPACE_PATH"))
+	roots := agent.DefaultScratchRoots()
+	switch effSandbox {
+	case agent.SandboxReadOnly:
+		if targetPath == "" || !agent.IsSafeDiscussionWritePath(targetPath, roots) {
+			return false, "Blocked by Posse readonly sandbox: file writes outside controlled notes directory are denied"
+		}
+	case agent.SandboxWorkspace:
+		matched, resolved := agent.MatchWorkspaceSandboxWrite(wsRoot, hookCwd, targetPath, roots)
+		if !matched {
+			shown := targetPath
+			if shown == "" {
+				shown = resolved
+			}
+			return false, fmt.Sprintf("Blocked by Posse workspace sandbox: %q is outside workspace or targets protected .git metadata", shown)
+		}
 	}
 	if len(entry.WritePaths) == 0 {
 		return true, ""
 	}
-	wsRoot := strings.TrimSpace(os.Getenv("POSSE_WORKSPACE_PATH"))
-	roots := agent.DefaultScratchRoots()
 	matched, resolved := agent.MatchWritePaths(wsRoot, hookCwd, targetPath, entry.WritePaths, roots)
 	if matched {
 		return true, ""

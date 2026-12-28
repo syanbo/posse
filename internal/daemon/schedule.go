@@ -534,6 +534,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		roleSoul = d.roleSoulText(r.ID)
 		roleMem = d.roleMemorySection(r.ID)
 		effective.Permission = cmp.Or(r.Permission, store.BotPermAsk)
+		effective.Sandbox = r.Sandbox
 		if ag := agent.NormalizeName(r.Agent); ag != "" {
 			effective.Agent = ag
 		} else if effective.Agent == "" || effective.Agent == store.ScheduleAgentShell {
@@ -647,6 +648,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		Agent:       effective.Agent,
 		BotID:       effective.BotID,
 		Permission:  effective.Permission,
+		Sandbox:     agent.EffectivePolicy(effective.Permission, effective.Sandbox, "", "", "").Sandbox,
 		Model:       effective.Model,
 		Effort:      effective.Effort,
 		Fast:        effective.Fast,
@@ -750,12 +752,14 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 }
 
 func scheduleAgentModel(sc store.Schedule) agent.Model {
+	eff := agent.EffectivePolicy(mapSchedulePermission(sc.Permission), sc.Sandbox, "", "", "")
 	return agent.Model{
 		Name:       sc.Model,
 		Effort:     sc.Effort,
 		Fast:       sc.Fast,
 		Worker:     true,
-		Permission: mapSchedulePermission(sc.Permission),
+		Permission: eff.Permission,
+		Sandbox:    eff.Sandbox,
 	}
 }
 
@@ -771,8 +775,10 @@ func scheduleLaunchEnv(sc store.Schedule, run store.ScheduleRun, t store.Task, m
 	if memPath != "" {
 		env = append(env, "POSSE_SCHEDULE_MEMORY="+memPath)
 	}
+	eff := agent.EffectivePolicy(mapSchedulePermission(sc.Permission), sc.Sandbox, "", "", "")
+	env = append(env, "POSSE_SANDBOX="+eff.Sandbox)
 	// P0-1：Claude 与 Antigravity 的硬只读钩子依赖 POSSE_READONLY=1 激活
-	if mapSchedulePermission(sc.Permission) == agent.PermissionReadOnly {
+	if eff.Permission == agent.PermissionReadOnly {
 		env = append(env, "POSSE_READONLY=1")
 	}
 	return env

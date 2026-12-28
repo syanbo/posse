@@ -886,3 +886,71 @@ func TestHookAllowedMCPServersPolicy(t *testing.T) {
 		t.Fatalf("antigravity run_command with sensitive Cwd must deny, got %q", got)
 	}
 }
+
+func TestHookWorkspaceSandboxGuards(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	notes := filepath.Join(t.TempDir(), ".posse")
+	if err := os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(notes, "discussions", "m1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POSSE_TERMINAL_ID", "t_ws")
+	t.Setenv("POSSE_READONLY", "")
+	t.Setenv("POSSE_SANDBOX", "workspace")
+	t.Setenv("POSSE_WORKSPACE_PATH", ws)
+	t.Setenv("POSSE_NOTES", notes)
+	t.Setenv("POSSE_BOT_ID", "")
+	t.Setenv("POSSE_ROLE_ID", "")
+	t.Setenv("POSSE_SOCKET", "")
+
+	runPre := func(agentName string, body map[string]any) string {
+		raw, _ := json.Marshal(body)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, _ = w.Write(raw)
+			_ = w.Close()
+		}()
+		orig := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = orig
+			_ = r.Close()
+		}()
+		var out, errOut bytes.Buffer
+		if err := cmdHook(&env{out: &out, errOut: &errOut}, []string{agentName, "PreToolUse"}); err != nil {
+			t.Fatalf("%s PreToolUse: %v", agentName, err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+
+	// Claude: 允许工作区内文件与受控笔记，拒绝工作区外与 .git/hooks、.git/config
+	if got := runPre("claude", map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": filepath.Join(ws, "app.go")}}); strings.Contains(got, `"deny"`) {
+		t.Fatalf("claude workspace Write inside ws denied: %q", got)
+	}
+	if got := runPre("claude", map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": filepath.Join(outside, "evil.go")}}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude workspace Write outside ws must deny, got %q", got)
+	}
+	if got := runPre("claude", map[string]any{"tool_name": "Edit", "tool_input": map[string]any{"file_path": filepath.Join(ws, ".git", "hooks", "pre-commit")}}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude workspace Edit .git/hooks must deny, got %q", got)
+	}
+	if got := runPre("claude", map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": filepath.Join(ws, ".git", "config")}}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude workspace Write .git/config must deny, got %q", got)
+	}
+
+	// Antigravity: 允许工作区内文件，拒绝工作区外与 .git/hooks
+	if got := runPre("antigravity", map[string]any{"toolCall": map[string]any{"name": "write_file", "args": map[string]any{"Path": filepath.Join(ws, "ok.go")}}}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("antigravity workspace write_file inside ws should allow, got %q", got)
+	}
+	if got := runPre("antigravity", map[string]any{"toolCall": map[string]any{"name": "write_file", "args": map[string]any{"Path": filepath.Join(outside, "bad.go")}}}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("antigravity workspace write_file outside ws must deny, got %q", got)
+	}
+	if got := runPre("antigravity", map[string]any{"toolCall": map[string]any{"name": "edit_file", "args": map[string]any{"Path": filepath.Join(ws, ".git", "hooks", "pre-push")}}}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("antigravity workspace edit_file .git/hooks must deny, got %q", got)
+	}
+}

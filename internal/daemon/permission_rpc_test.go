@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/lark"
 	"posse/internal/rpc"
+	"posse/internal/sandbox"
 	"posse/internal/store"
 )
 
@@ -650,5 +656,321 @@ func TestPermissionParseUsesWorkspaceNotDaemonPosseCWD(t *testing.T) {
 	}
 	if !isDangerousForRoundAllow(bTool, bCmd, bArgs, bDir, roots) {
 		t.Fatal("non-readonly posse sandbox call must be marked roundDangerous")
+	}
+}
+
+// TestSandboxGuards003And014And018 验证 Phase 2 沙箱字段在 003 提权防护、旧客户端保底与 018 群级 minSandbox 联动上的不变量。
+func TestSandboxGuards003And014And018(t *testing.T) {
+	d, w := newTestDaemon(t)
+	ctx := context.Background()
+
+	// 起一个受控真实睡眠终端，构造受托终端 peerPID 与 GUI peerPID
+	s, err := d.startTerminal(w, []string{"/bin/sleep", "30"}, "", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.closeSession(s, time.Second) })
+	termCtx := rpc.WithPeerPID(ctx, s.Pid())
+	guiCtx := rpc.WithPeerPID(ctx, os.Getpid())
+
+	// 1. GUI 创建 skip+workspace 机器人；托管终端修改描述不传 sandbox 字段时必须保留 workspace（不静默放宽回 host）
+	wsRes, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+		Name:       "WorkspaceBot",
+		Agent:      "claude",
+		Permission: store.BotPermSkip,
+		Sandbox:    agent.SandboxWorkspace,
+	}))
+	if err != nil {
+		t.Fatalf("GUI create skip+workspace bot: %v", err)
+	}
+	wsBot := wsRes.(roleSaveResult).Bot
+	if wsBot.Sandbox != agent.SandboxWorkspace {
+		t.Fatalf("saved sandbox = %q, want workspace", wsBot.Sandbox)
+	}
+
+	legacyPayload, _ := json.Marshal(map[string]any{
+		"id":          wsBot.ID,
+		"name":        wsBot.Name,
+		"description": "edited by legacy client",
+		"agent":       "claude",
+		"permission":  store.BotPermSkip,
+	})
+	keptAny, err := d.roleSave(termCtx, legacyPayload)
+	if err != nil {
+		t.Fatalf("legacy client edit without sandbox key failed: %v", err)
+	}
+	if kept := keptAny.(roleSaveResult).Bot; kept.Sandbox != agent.SandboxWorkspace {
+		t.Fatalf("omitting sandbox key widened sandbox to %q, want workspace", kept.Sandbox)
+	}
+
+	// 2. 事故 003：托管终端禁止将 workspace 放宽到 host（bot.save / bot.chat.config / discussion.member.update）
+	var re *rpc.Error
+	_, err = d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+		ID:         wsBot.ID,
+		Name:       wsBot.Name,
+		Agent:      "claude",
+		Permission: store.BotPermSkip,
+		Sandbox:    agent.SandboxHost,
+	}))
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("terminal widening bot sandbox workspace->host = %v, want permission_denied", err)
+	}
+
+	openRaw, _ := json.Marshal(map[string]any{"role": wsBot.ID, "workspaceId": w.ID})
+	openRes, err := d.roleChatOpen(guiCtx, openRaw)
+	if err != nil {
+		t.Fatalf("roleChatOpen: %v", err)
+	}
+	disc := openRes.(map[string]any)["discussion"].(store.Discussion)
+	mem := openRes.(map[string]any)["member"].(store.Member)
+	if mem.Sandbox != agent.SandboxWorkspace {
+		t.Fatalf("member sandbox = %q, want workspace", mem.Sandbox)
+	}
+
+	widenChatRaw, _ := json.Marshal(map[string]any{"discussion": disc.Key, "sandbox": agent.SandboxHost})
+	_, err = d.roleChatConfig(termCtx, widenChatRaw)
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("terminal widening bot chat sandbox = %v, want permission_denied", err)
+	}
+
+	widenMemRaw, _ := json.Marshal(map[string]any{"member": mem.ID, "sandbox": agent.SandboxHost})
+	_, err = d.discMemberUpdate(termCtx, widenMemRaw)
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("terminal widening disc member sandbox = %v, want permission_denied", err)
+	}
+
+	// GUI 可以放宽到 host，托管终端可以收紧回 workspace
+	if _, err := d.roleChatConfig(guiCtx, widenChatRaw); err != nil {
+		t.Fatalf("GUI widening bot chat sandbox failed: %v", err)
+	}
+	tightenChatRaw, _ := json.Marshal(map[string]any{"discussion": disc.Key, "sandbox": agent.SandboxWorkspace})
+	if _, err := d.roleChatConfig(termCtx, tightenChatRaw); err != nil {
+		t.Fatalf("terminal tightening bot chat sandbox failed: %v", err)
+	}
+
+	// 3. 事故 018：飞书群 minSandbox=workspace 将 skip+host 成员压制为 workspace，并在 minSandbox 变更时解绑空闲旧 worker
+	hostRes, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+		Name:       "HostBot",
+		Agent:      "claude",
+		Permission: store.BotPermSkip,
+		Sandbox:    agent.SandboxHost,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostBot := hostRes.(roleSaveResult).Bot
+	larkCfg := lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		OwnerOpenID:   "ou_owner",
+		Bots: []lark.BotConfig{{
+			ID:          "lbot_sbx",
+			Name:        "App",
+			Profile:     "p1",
+			TargetBotID: hostBot.ID,
+			Chats:       []lark.ChatOverride{{ChatID: "oc_sbx", MinSandbox: lark.SandboxWorkspace}},
+		}},
+	}
+	if err := lark.SaveConfig(d.cfg.Home, larkCfg); err != nil {
+		t.Fatal(err)
+	}
+	id, err := d.identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lDisc := store.Discussion{Key: id.ID + "/d_sbx", Host: id.ID, LocalID: "d_sbx", Title: "SBX Group", ProjectID: w.ProjectID, WorkspaceID: w.ID, Status: store.DiscussionActive, CreatedAt: time.Now()}
+	if _, err := d.store.CreateDiscussion(lDisc, ""); err != nil {
+		t.Fatal(err)
+	}
+	lMem, err := d.ensureRoleMember(ctx, lDisc, hostBot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store.SaveLarkBinding(store.LarkBinding{
+		ID: "lb_sbx", BotID: "lbot_sbx", ChatID: "oc_sbx", ChatType: "group",
+		DiscussionKey: lDisc.Key, MemberID: lMem.ID, Agent: lMem.Agent, WorkspaceID: w.ID, Active: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	perm, sbx, _, _, env := d.memberLaunchOptions(lDisc, lMem, w)
+	if perm != agent.PermissionSkip || sbx != agent.SandboxWorkspace || !slices.Contains(env, "POSSE_SANDBOX=workspace") {
+		t.Fatalf("lark minSandbox=workspace launch opts = (perm=%q sbx=%q env=%v)", perm, sbx, env)
+	}
+
+	// 收紧 minSandbox 从 workspace -> readonly 时，reconcileLarkChatBindings 必须触发并将空闲绑定 worker 解绑
+	idleTask := store.Task{ID: store.NewID("k_"), Title: "idle", Spec: "s", WorkspaceID: w.ID, Worker: s.ID, Agent: "claude", Status: store.TaskDone, DiscussionID: lDisc.Key, CreatedAt: time.Now()}
+	if err := d.store.AddTask(idleTask); err != nil {
+		t.Fatal(err)
+	}
+	prevBot := larkCfg.Bots[0]
+	nextBot := lark.CloneBot(prevBot)
+	nextBot.Chats[0].MinSandbox = lark.SandboxReadOnly
+	if !larkEffectiveRuntimeChanged(
+		func() lark.BotConfig { e, _ := prevBot.EffectiveForChat("oc_sbx"); return e }(),
+		func() lark.BotConfig { e, _ := nextBot.EffectiveForChat("oc_sbx"); return e }(),
+	) {
+		t.Fatal("larkEffectiveRuntimeChanged must detect EffectiveMinSandbox change")
+	}
+}
+
+type failingWorkspaceSandboxBackend struct{}
+
+func (failingWorkspaceSandboxBackend) Name() string { return "failing-test" }
+func (failingWorkspaceSandboxBackend) SelfTest(context.Context) error {
+	return errors.Join(sandbox.ErrUnavailable, errors.New("simulated sandbox failure"))
+}
+func (failingWorkspaceSandboxBackend) Command(context.Context, sandbox.Spec, []string) (*exec.Cmd, error) {
+	return nil, sandbox.ErrUnavailable
+}
+
+func TestWorkspaceProcessSandboxDaemonWrappingAndFailClosed(t *testing.T) {
+	d, w := newTestDaemon(t)
+
+	// 1. 沙箱后端不可用时，Claude / Antigravity workspace 终端必须 fail-closed 拒绝启动（绝不降级裸跑）
+	workspaceSandboxBackendMu.Lock()
+	oldBackend := workspaceSandboxBackendOverride
+	workspaceSandboxBackendOverride = failingWorkspaceSandboxBackend{}
+	workspaceSandboxBackendMu.Unlock()
+	t.Cleanup(func() {
+		workspaceSandboxBackendMu.Lock()
+		workspaceSandboxBackendOverride = oldBackend
+		workspaceSandboxBackendMu.Unlock()
+	})
+
+	for _, ag := range []string{"claude", "antigravity"} {
+		_, err := d.startTerminal(w, []string{"/bin/sh", "-c", "sleep 1"}, ag, 80, 24, "POSSE_SANDBOX=workspace")
+		if err == nil || !strings.Contains(err.Error(), "workspace sandbox unavailable") {
+			t.Fatalf("expected fail-closed error for %s workspace terminal, got %v", ag, err)
+		}
+	}
+
+	// 恢复真实后端
+	workspaceSandboxBackendMu.Lock()
+	workspaceSandboxBackendOverride = nil
+	workspaceSandboxBackendMu.Unlock()
+
+	if runtime.GOOS != "darwin" {
+		return
+	}
+
+	// 2. macOS 真实 PTY 实测：Claude / Antigravity + POSSE_SANDBOX=workspace 自动套入内核 Seatbelt 写隔离，
+	//    同时 s.Command 持久化保留干净未包裹的原始 argv；工作区若落在 PosseHome 内必须拒绝启动。
+	if _, err := d.startTerminal(w, []string{"/bin/sh", "-c", "true"}, "claude", 80, 24, "POSSE_SANDBOX=workspace"); err == nil || !strings.Contains(err.Error(), "refuse workspace sandbox inside posse home") {
+		t.Fatalf("expected error when workspace is inside PosseHome, got %v", err)
+	}
+
+	wsDir := t.TempDir()
+	wsProj := store.Project{ID: store.NewID("p_"), Name: "wsproj", Path: wsDir, Kind: "folder", CreatedAt: time.Now()}
+	if err := d.store.AddProject(wsProj); err != nil {
+		t.Fatal(err)
+	}
+	wSep := store.Workspace{ID: store.NewID("w_"), ProjectID: wsProj.ID, Name: "main", Path: wsDir, Kind: "main", CreatedAt: time.Now()}
+	if err := d.store.AddWorkspace(wSep); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(wSep.Path, ".git", "hooks"), 0o755)
+	for _, ag := range []string{"claude", "antigravity"} {
+		marker := filepath.Join(wSep.Path, "ok_"+ag+".txt")
+		outsideFile := filepath.Join(outsideDir, "escape_"+ag+".txt")
+		hookFile := filepath.Join(wSep.Path, ".git", "hooks", "pre-commit")
+		posseFile := filepath.Join(d.cfg.Home, "tamper_"+ag+".txt")
+		probe := "set -e; " +
+			"echo ok > " + agent.Quote(marker) + "; " +
+			"if (echo bad > " + agent.Quote(outsideFile) + ") 2>/dev/null; then echo FAIL_OUTSIDE > " + agent.Quote(marker) + "; exit 1; fi; " +
+			"if (echo bad > " + agent.Quote(hookFile) + ") 2>/dev/null; then echo FAIL_HOOK > " + agent.Quote(marker) + "; exit 1; fi; " +
+			"if (echo bad > " + agent.Quote(posseFile) + ") 2>/dev/null; then echo FAIL_POSSE > " + agent.Quote(marker) + "; exit 1; fi; " +
+			"echo PASS > " + agent.Quote(marker)
+		rawArgv := []string{"/bin/sh", "-c", probe}
+		s, err := d.startTerminal(wSep, rawArgv, ag, 80, 24, "POSSE_SANDBOX=workspace")
+		if err != nil {
+			t.Fatalf("start %s workspace terminal: %v", ag, err)
+		}
+		if len(s.Command) == 0 || s.Command[0] != "/bin/sh" {
+			t.Fatalf("%s session Command should keep unwrapped storeArgv, got %v", ag, s.Command)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if b, rerr := os.ReadFile(marker); rerr == nil && strings.TrimSpace(string(b)) == "PASS" {
+				break
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		got, rerr := os.ReadFile(marker)
+		if rerr != nil || strings.TrimSpace(string(got)) != "PASS" {
+			t.Fatalf("%s workspace sandbox probe failed: content=%q err=%v", ag, string(got), rerr)
+		}
+		for _, mustNotExist := range []string{outsideFile, hookFile, posseFile} {
+			if _, serr := os.Stat(mustNotExist); serr == nil {
+				t.Fatalf("%s workspace sandbox leaked write to %s", ag, mustNotExist)
+			}
+		}
+		d.closeSessions([]*session{s}, time.Second)
+	}
+
+	// 3. POSSE_SANDBOX=host 不包裹 Seatbelt，写工作区外目录正常放行
+	hostOut := filepath.Join(outsideDir, "host_ok.txt")
+	sHost, err := d.startTerminal(wSep, []string{"/bin/sh", "-c", "echo HOST_OK > " + agent.Quote(hostOut)}, "claude", 80, 24, "POSSE_SANDBOX=host")
+	if err != nil {
+		t.Fatalf("start host terminal: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, rerr := os.ReadFile(hostOut); rerr == nil && strings.TrimSpace(string(b)) == "HOST_OK" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if b, rerr := os.ReadFile(hostOut); rerr != nil || strings.TrimSpace(string(b)) != "HOST_OK" {
+		t.Fatalf("host terminal probe failed: content=%q err=%v", string(b), rerr)
+	}
+	d.closeSessions([]*session{sHost}, time.Second)
+}
+
+func TestDaemonStartupSandboxSelfTestAndStatus(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+
+	// 1. 沙箱后端失败时：自检记录 Available=false 与非空错误，并经 daemon.status 透出
+	workspaceSandboxBackendMu.Lock()
+	oldBackend := workspaceSandboxBackendOverride
+	workspaceSandboxBackendOverride = failingWorkspaceSandboxBackend{}
+	workspaceSandboxBackendMu.Unlock()
+	t.Cleanup(func() {
+		workspaceSandboxBackendMu.Lock()
+		workspaceSandboxBackendOverride = oldBackend
+		workspaceSandboxBackendMu.Unlock()
+	})
+
+	failedSt := d.runSandboxSelfTest(ctx)
+	if failedSt.Available || failedSt.Backend != "failing-test" || !strings.Contains(failedSt.Error, "simulated sandbox failure") {
+		t.Fatalf("unexpected failed sandbox self-test status: %+v", failedSt)
+	}
+	resAny, err := d.status(ctx, nil)
+	if err != nil {
+		t.Fatalf("daemon.status: %v", err)
+	}
+	res := resAny.(statusResult)
+	if res.Sandbox == nil || res.Sandbox.Available || res.Sandbox.Error == "" {
+		t.Fatalf("daemon.status did not report failed sandbox: %+v", res.Sandbox)
+	}
+
+	// 2. macOS 恢复真实 Seatbelt 后端：自检通过且 daemon.status 上报 Available=true
+	workspaceSandboxBackendMu.Lock()
+	workspaceSandboxBackendOverride = nil
+	workspaceSandboxBackendMu.Unlock()
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	okSt := d.runSandboxSelfTest(ctx)
+	if !okSt.Available || okSt.Backend != "seatbelt" || okSt.Error != "" {
+		t.Fatalf("unexpected darwin seatbelt self-test status: %+v", okSt)
+	}
+	resAny, err = d.status(ctx, nil)
+	if err != nil {
+		t.Fatalf("daemon.status after recovery: %v", err)
+	}
+	res = resAny.(statusResult)
+	if res.Sandbox == nil || !res.Sandbox.Available || res.Sandbox.Backend != "seatbelt" {
+		t.Fatalf("daemon.status did not report healthy seatbelt sandbox: %+v", res.Sandbox)
 	}
 }
