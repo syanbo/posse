@@ -2,7 +2,10 @@
 
 package darwin
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestPosseShouldRestoreSurfaceResponder(t *testing.T) {
 	load()
@@ -60,8 +63,11 @@ func TestPosseSuppressForeground(t *testing.T) {
 		}
 		got := (&Backend{app: app, background: true}).suppressForeground()
 		want := !sendBool(app, "isActive")
+		if front := send(workspace(), "frontmostApplication"); front != 0 {
+			want = sendInt(front, "processIdentifier") != os.Getpid()
+		}
 		if got != want {
-			t.Fatalf("suppressForeground() = %v, want %v (isActive=%v)", got, want, !want)
+			t.Fatalf("suppressForeground() = %v, want %v", got, want)
 		}
 	})
 }

@@ -1215,10 +1215,18 @@ func (w *window) IsAlwaysOnTop() bool {
 	return sendInt(w.win, "level") != nsNormalWindowLevel
 }
 
-// Posse：以 MYGO_DEV_BACKGROUND=1 启动且应用当前不处于系统前台活跃态时，
-// 保持后台不抢焦点，避免将窗口顶到用户活跃应用上方。
+// Posse：以 MYGO_DEV_BACKGROUND=1 启动且本进程不是系统真实前台应用时，
+// 保持后台不抢焦点、避免将窗口顶到其他应用上方。
+// 必须以 NSWorkspace.frontmostApplication.processIdentifier 为准，
+// 不能依赖 NSApp.isActive（cua-driver 后台 SLPS 激活事件会让进程内 NSApp.isActive 暂时为 true）。
 func (b *Backend) suppressForeground() bool {
-	return b != nil && b.background && b.app != 0 && !sendBool(b.app, "isActive")
+	if b == nil || !b.background || b.app == 0 {
+		return false
+	}
+	if front := send(workspace(), "frontmostApplication"); front != 0 {
+		return sendInt(front, "processIdentifier") != os.Getpid()
+	}
+	return !sendBool(b.app, "isActive")
 }
 
 func (w *window) Show() {
