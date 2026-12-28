@@ -200,8 +200,13 @@ void main() {
         ),
       );
 
+      expect(find.byKey(const Key('terminal-ghost-bee')), findsOneWidget);
+      expect(find.byKey(const Key('terminal-ghost-close')), findsNothing);
+
       await tester.tap(find.byKey(const Key('terminal-ghost-handle')));
-      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('terminal-ghost-close')), findsOneWidget);
+      expect(find.byKey(const Key('terminal-ghost-bee')), findsNothing);
       expect(find.byKey(const Key('terminal-ghost-sessions')), findsOneWidget);
       expect(find.byKey(const Key('terminal-ghost-desk')), findsNothing);
       expect(find.byKey(const Key('terminal-ghost-desk-pip')), findsOneWidget);

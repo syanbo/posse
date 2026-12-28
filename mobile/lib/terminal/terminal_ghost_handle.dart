@@ -479,26 +479,40 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
                           key: _anchorKey,
                           width: TerminalGhostHandle.handleSize,
                           height: TerminalGhostHandle.handleSize,
+                          // 收起态去掉外层圆形底框让像素小蜜蜂自由悬浮；仅铺无边界径向柔影，防止与底层终端文字粘连。
                           decoration: BoxDecoration(
-                            color: (_railOpen || _radialOpen)
-                                ? c.accent
-                                : c.raised.withValues(alpha: 0.94),
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: c.shadow,
-                                blurRadius: 10,
-                                offset: const Offset(0, 2),
-                              ),
-                            ],
+                            gradient: RadialGradient(
+                              colors: [
+                                c.shadow,
+                                c.shadow.withValues(alpha: 0),
+                              ],
+                              stops: const [0.22, 1.0],
+                            ),
                           ),
                           alignment: Alignment.center,
-                          child: ReiconView(
-                            _railOpen ? Reicons.close : Reicons.sparkle,
-                            size: Ic.medium,
-                            color: (_railOpen || _radialOpen)
-                                ? Colors.white
-                                : c.text,
+                          child: AnimatedSwitcher(
+                            duration: reduced
+                                ? Duration.zero
+                                : const Duration(milliseconds: 140),
+                            transitionBuilder: (child, anim) => FadeTransition(
+                              opacity: anim,
+                              child: ScaleTransition(
+                                scale: Tween<double>(
+                                  begin: 0.84,
+                                  end: 1.0,
+                                ).animate(anim),
+                                child: child,
+                              ),
+                            ),
+                            child: ReiconView(
+                              _railOpen ? Reicons.hexClose : Reicons.pixelBee,
+                              key: ValueKey(
+                                _railOpen
+                                    ? 'terminal-ghost-close'
+                                    : 'terminal-ghost-bee',
+                              ),
+                              size: Ic.hero,
+                            ),
                           ),
                         ),
                       ),
