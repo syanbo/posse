@@ -82,7 +82,8 @@ type deskState struct {
 	cancel         context.CancelFunc
 	doneCh         chan struct{} // 当前代次清理协程退出时关闭
 	notify         func(mobile.DeskEvent)
-	control        io.Writer // 正在观看时的加锁控制管道，用于热更新排除窗口
+	session        *deskSession // 当前活跃采集会话（两维状态机与可切换事件出口）
+	control        io.Writer    // 正在观看时的加锁控制管道，用于热更新排除窗口
 	statsFn        func() desk.CastStats
 	congestion     desk.CongestionSnapshot // 实时远程桌面链路拥塞状态，供后台大文件上传协同退让
 	pacerOnce      sync.Once
@@ -110,7 +111,9 @@ type deskState struct {
 	subs               map[*deskSubscriber]struct{}
 	outgoingWatchPeers map[string]int // 本机主动向外发起的桌面观看目标（instanceID 或 fingerprint），仅用于 desk.watch.open 防环（NH-4）
 	// 最近一次知道的缺失授权：screen（屏幕录制）、accessibility（辅助功能）。只有看过一次才知道。
-	missing []string
+	missing     []string
+	pauseGrace  time.Duration // 仅测试可覆盖，<= 0 时用默认 deskPauseGrace
+	detachGrace time.Duration // 仅测试可覆盖，<= 0 时用默认 deskDetachGrace
 }
 
 type deskStartRequest struct {
@@ -178,6 +181,19 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 	replacing := false
 
 	d.desk.mu.Lock()
+	// 同设备（非空 DeviceID）在会话仍活着（含暂停或分离宽限）时重新 subscribe：原地挂回原采集进程与虚拟屏，不冷重建。
+	if !req.Force && req.DeviceID != "" {
+		if s := d.desk.session; s != nil && !s.closing && !d.desk.stopped && s.runCtx.Err() == nil && s.deviceID == req.DeviceID {
+			sameGen := s.gen
+			d.desk.mu.Unlock()
+			ready, err := d.deskReattachLocked(ctx, req.DeviceID, req.Secret, req.Nonce, req.Codecs, nil, false, notify)
+			if err == nil {
+				return deskStartReady{DeskReady: ready, gen: sameGen}, nil
+			}
+			// 恰好在间隙里进入 Closing：重新取锁走正常等待清理与冷启动路径
+			d.desk.mu.Lock()
+		}
+	}
 	// 旧会话已被取消、正在收尾清理时，在 takeoverMu 内等它释放再继续，避免快速重订误报 busy。
 	if d.desk.viewer != "" && !req.Force && d.desk.runCtx != nil && d.desk.runCtx.Err() != nil && d.desk.doneCh != nil {
 		waitDone := d.desk.doneCh
@@ -192,8 +208,9 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 	if d.desk.viewer != "" {
 		if !req.Force {
 			curViewer := d.desk.viewer
+			isPaused := d.desk.session != nil && d.desk.session.paused
 			d.desk.mu.Unlock()
-			return deskStartReady{}, mobile.DeskError("busy", fmt.Sprintf("%s is watching this computer’s desktop", curViewer))
+			return deskStartReady{}, mobile.DeskError("busy", busyErrorMsg(curViewer, isPaused))
 		}
 		// 原子代次抢占（MF-3）：推进代次，令旧清理协程按 gen 守卫抑制清空 viewer、
 		// 抑制 deskAwake(false) 与抑制空 Viewer:"" 广播，防止隐私屏保误触自动重锁或闪现桌面。
@@ -201,11 +218,21 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 		prevCancel = d.desk.cancel
 		prevDone = d.desk.doneCh
 		prevWatch = d.desk.watch
+		if prevSess := d.desk.session; prevSess != nil {
+			prevSess.closing = true
+			clear(prevSess.resumeToken)
+			prevSess.resumeToken = nil
+			if prevSess.graceTimer != nil {
+				prevSess.graceTimer.Stop()
+				prevSess.graceTimer = nil
+			}
+		}
 		d.desk.gen++
 		d.desk.runCtx = nil
 		d.desk.cancel = nil
 		d.desk.doneCh = nil
 		d.desk.notify = nil
+		d.desk.session = nil
 		d.desk.control = nil
 		d.desk.statsFn = nil
 		d.desk.watch = nil
@@ -240,6 +267,7 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 			d.desk.cancel = nil
 			d.desk.doneCh = nil
 			d.desk.notify = nil
+			d.desk.session = nil
 			d.desk.control = nil
 			d.desk.statsFn = nil
 			d.desk.watch = nil
@@ -364,13 +392,43 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		abort()
 		return deskStartReady{}, err
 	}
-	runCtx, cancel := context.WithCancel(ctx)
+	// 有 DeviceID 的手机会话 runCtx 与单条传输连接解耦（断链进入 Detached 宽限）；
+	// 无 DeviceID 的桌面端观看/旧调用仍由 ctx 同步取消，避免取消后立即重订命中调度竞态误报 busy。
+	var runCtx context.Context
+	var cancel context.CancelFunc
+	if req.DeviceID != "" {
+		runCtx, cancel = context.WithCancel(context.Background())
+	} else {
+		runCtx, cancel = context.WithCancel(ctx)
+	}
+	attachCtx, attachCancel := context.WithCancel(ctx)
 	doneCh := make(chan struct{})
+	sink := newDeskAttachSink(notify)
+	var initToken []byte
+	if req.DeviceID != "" {
+		initToken = newResumeToken()
+	}
+	sess := &deskSession{
+		gen:          myGen,
+		deviceID:     req.DeviceID,
+		viewer:       req.Device,
+		codec:        codec,
+		runCtx:       runCtx,
+		runCancel:    cancel,
+		doneCh:       doneCh,
+		routes:       conn,
+		attachGen:    1,
+		attached:     true,
+		resumeToken:  initToken,
+		sink:         sink,
+		attachCancel: attachCancel,
+	}
 	d.desk.mu.Lock()
 	d.desk.runCtx = runCtx
 	d.desk.cancel = cancel
 	d.desk.doneCh = doneCh
-	d.desk.notify = notify
+	d.desk.notify = sink.send
+	d.desk.session = sess
 	initShielded := len(d.desk.excludeWindows) > 0
 	d.desk.notifiedShielded = initShielded
 	d.desk.locked = initLocked
@@ -392,9 +450,11 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		return p, h, st, e
 	}, proc, req.Display, out)
 	control := desk.LockWriter(helper)
+	sess.control = control
 	var virtualMu sync.Mutex
 	var activeVirtual *desk.VirtualDisplaySpec
-	// 子进程意外重启后在切换到新管道前立即重放排除窗口集合与活跃虚拟屏，避免重启空档采到黑屏或丢失虚拟屏。
+	// 子进程意外重启后在切换到新管道前立即重放排除窗口集合、活跃虚拟屏与暂停状态，
+	// 避免重启空档采到黑屏、丢失虚拟屏或暂停期全速编码。
 	helper.onRestart = func(w io.Writer) error {
 		cur := mergedExclude()
 		lastSpawnMu.Lock()
@@ -413,7 +473,14 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		}
 		virtualMu.Unlock()
 		if vspec != nil {
-			return desk.WriteControl(w, desk.Control{Kind: desk.CtrlVirtualDisplay, VirtualDisplay: vspec})
+			if err := desk.WriteControl(w, desk.Control{Kind: desk.CtrlVirtualDisplay, VirtualDisplay: vspec}); err != nil {
+				return err
+			}
+		}
+		if d.deskSessionPaused(myGen) {
+			if err := desk.WriteControl(w, desk.Control{Kind: desk.CtrlPause, Paused: true}); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -436,12 +503,24 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 	var wmu sync.Mutex
 	fpsChanges := make(chan uint32)
 	resolutionChanges := make(chan desk.ResolutionChange)
+	ctrlReady := make(chan *desk.CastControl, 1)
 	go func() {
 		done <- desk.Serve(io.MultiReader(bytes.NewReader(head), frames), control, desk.CastConfig{
 			Conn: conn, ToMobile: toMobile, ToMac: toMac, IsRelay: conn.IsRelay,
 			FPS: req.FPS, FPSChanges: fpsChanges,
 			Resolution: req.Resolution, ResolutionChanges: resolutionChanges,
 			DirectMaxBitrate: req.DirectMaxBitrate,
+			OnControlReady: func(cc *desk.CastControl) {
+				d.desk.mu.Lock()
+				if d.desk.session == sess {
+					sess.castCtrl = cc
+				}
+				d.desk.mu.Unlock()
+				select {
+				case ctrlReady <- cc:
+				default:
+				}
+			},
 			OnStatsReady: func(fn func() desk.CastStats) {
 				d.desk.mu.Lock()
 				if d.desk.gen == myGen {
@@ -487,7 +566,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 			},
 			OnInput: desk.NewInputForwarderWithHook(control, d.deskOnInputEvents),
 			OnDisplays: func(ds desk.Displays) {
-				notify(mobile.DeskEvent{Type: "displays", Current: ds.Current, Displays: ds.List, Window: ds.Window, Gone: ds.Gone})
+				d.deskEmitDisplays(myGen, ds)
 			},
 			OnWindows: func(b []byte) {
 				select {
@@ -501,17 +580,17 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 				case desk.StatusLocked:
 					// 锁屏时照常采集，手机在锁屏界面上输密码解锁
 					d.deskSetLocked(true)
-					notify(mobile.DeskEvent{Type: "state", State: "locked"})
+					d.deskEmitEvent(myGen, mobile.DeskEvent{Type: "state", State: "locked"})
 				case desk.StatusUnlocked:
 					d.deskSetLocked(false)
-					notify(mobile.DeskEvent{Type: "state", State: "unlocked"})
+					d.deskEmitEvent(myGen, mobile.DeskEvent{Type: "state", State: "unlocked"})
 				case desk.StatusPasswordTyped:
 					d.deskBroadcastCurrent("password_typed")
-					notify(mobile.DeskEvent{Type: "state", State: "password_typed"})
+					d.deskEmitEvent(myGen, mobile.DeskEvent{Type: "state", State: "password_typed"})
 				case desk.StatusNoAccessibility:
-					notify(mobile.DeskEvent{Type: "state", State: "no_accessibility"})
+					d.deskEmitEvent(myGen, mobile.DeskEvent{Type: "state", State: "no_accessibility"})
 				case desk.StatusAccessibility:
-					notify(mobile.DeskEvent{Type: "state", State: "accessibility"})
+					d.deskEmitEvent(myGen, mobile.DeskEvent{Type: "state", State: "accessibility"})
 				}
 			},
 		})
@@ -532,6 +611,8 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 			served = true
 		case <-runCtx.Done():
 		}
+		// 在 cancel() 之前采样上游 ctx 取消态，避免 cancel() 本身把异常退出误判为 unsubscribed。
+		callerCanceled := req.DeviceID == "" && ctx.Err() != nil
 		// 关控制管道子进程就退出、松开按着的键；关 UDP 让 Serve 返回
 		helper.close()
 		conn.Close()
@@ -546,11 +627,23 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		isCurrent := d.desk.gen == myGen
 		byUser := isCurrent && d.desk.stopped
 		takenOver := !isCurrent
+		wasUnsub := sess.unsubscribed
+		sess.closing = true
+		clear(sess.resumeToken)
+		sess.resumeToken = nil
+		if sess.graceTimer != nil {
+			sess.graceTimer.Stop()
+			sess.graceTimer = nil
+		}
+		finalSink := sess.sink
+		sess.sink = nil
+		finalAttachCancel := sess.attachCancel
+		sess.attachCancel = nil
 		var endSeq uint64
 		var endedWatch *deskWatchActive
 		if isCurrent {
 			endedWatch = d.desk.watch
-			d.desk.viewer, d.desk.locked, d.desk.runCtx, d.desk.cancel, d.desk.doneCh, d.desk.notify, d.desk.control, d.desk.statsFn, d.desk.watch, d.desk.sessionExclude, d.desk.stopped = "", false, nil, nil, nil, nil, nil, nil, nil, nil, false
+			d.desk.viewer, d.desk.locked, d.desk.runCtx, d.desk.cancel, d.desk.doneCh, d.desk.notify, d.desk.session, d.desk.control, d.desk.statsFn, d.desk.watch, d.desk.sessionExclude, d.desk.stopped = "", false, nil, nil, nil, nil, nil, nil, nil, nil, nil, false
 			d.desk.congestion = desk.CongestionSnapshot{}
 			for id, ch := range d.desk.dropWaiters {
 				close(ch)
@@ -564,6 +657,9 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 			endSeq = d.desk.seq
 		}
 		d.desk.mu.Unlock()
+		if finalAttachCancel != nil {
+			finalAttachCancel()
+		}
 		if endedWatch != nil {
 			endedWatch.cancelActiveDrop()
 		}
@@ -573,12 +669,14 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		}
 		// 状态与子进程均已清完，先释放 doneCh，避免旧半开连接的阻塞写拖住 takeoverMu。
 		closeDone()
-		reason := deskEndReason(serveErr, byUser, ctx.Err() != nil)
+		reason := deskEndReason(serveErr, byUser, wasUnsub || callerCanceled)
 		if takenOver {
 			reason = "taken_over"
 		}
 		log.Printf("desk: %s stopped: %s (%v)", req.Device, reason, serveErr)
-		notify(mobile.DeskEvent{Type: "end", Reason: reason})
+		if finalSink != nil {
+			finalSink.closeWithEnd(reason)
+		}
 	}()
 	base := mobile.DeskReady{Port: port, Codec: codec, TSHost: tsHost, TSPort: conn.TSPort(), Relay: relay, RelayToken: relayToken,
 		Shielded: initShielded,
@@ -723,8 +821,15 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 			return deskPunch(ctx, conn, phone)
 		}
 	}
+	sess.baseReady = base
+	// 等 Serve 同步注册完 CastControl，避免刚发完 ready 紧跟的 desk.pause 命中空指针。
+	select {
+	case <-ctrlReady:
+	case <-doneCh:
+	}
+	go d.deskWatchAttach(attachCtx, sess, 1)
 	ready := deskStartReady{
-		DeskReady: base,
+		DeskReady: d.deskBindReady(sess, 1, false),
 		gen:       myGen,
 		VirtualDisplay: func(spec desk.VirtualDisplaySpec) error {
 			if err := spec.Validate(); err != nil {
@@ -933,6 +1038,15 @@ func (d *Daemon) deskStop(ctx context.Context, _ json.RawMessage) (any, error) {
 	cancel := d.desk.cancel
 	if cancel != nil {
 		d.desk.stopped = true
+		if s := d.desk.session; s != nil {
+			s.closing = true
+			clear(s.resumeToken)
+			s.resumeToken = nil
+			if s.graceTimer != nil {
+				s.graceTimer.Stop()
+				s.graceTimer = nil
+			}
+		}
 	}
 	d.desk.mu.Unlock()
 	if cancel == nil {

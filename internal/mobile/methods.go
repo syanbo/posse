@@ -839,6 +839,10 @@ func (c *conn) dispatch(req request) error {
 		return c.subscribeTerminal(req.ID, p)
 	case "desk.subscribe":
 		return c.deskSubscribe(req.ID, p)
+	case "desk.resume":
+		return c.deskResumeRPC(req.ID, p)
+	case "desk.pause":
+		return c.deskPauseRPC(req.ID, p)
 	case "desk.unsubscribe":
 		return c.deskUnsubscribe(req.ID)
 	case "desk.punch":

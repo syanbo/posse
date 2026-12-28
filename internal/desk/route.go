@@ -57,9 +57,10 @@ type Routes struct {
 	token    []byte
 	cred     *deskrelay.Credential
 
-	in   chan routedPacket
-	done chan struct{}
-	once sync.Once
+	in       chan routedPacket
+	done     chan struct{}
+	wakeRead chan struct{}
+	once     sync.Once
 
 	mu        sync.Mutex
 	via       map[string]net.PacketConn
@@ -68,6 +69,7 @@ type Routes struct {
 	deadline  time.Time
 	acked     bool
 	denied    bool
+	tsAlive   bool
 
 	public    atomic.Pointer[netip.AddrPort] // 最近一次探测回来的公网地址
 	lastPunch atomic.Int64
@@ -104,9 +106,11 @@ func ListenRoutesWithOptions(opts RouteOptions) (*Routes, error) {
 		tsIsDERP:  opts.TSIsDERP,
 		in:        make(chan routedPacket, 256),
 		done:      make(chan struct{}),
+		wakeRead:  make(chan struct{}, 1),
 		via:       map[string]net.PacketConn{},
 		tsPeers:   map[string]bool{},
 		derpCache: map[string]derpCacheEntry{},
+		tsAlive:   tsConn != nil,
 	}
 	if opts.Relay != "" {
 		addr, err := net.ResolveUDPAddr("udp4", opts.Relay)
@@ -142,12 +146,73 @@ func ListenRoutesWithOptions(opts RouteOptions) (*Routes, error) {
 // Port 是告诉手机直连用的端口。
 func (r *Routes) Port() int { return r.lan.LocalAddr().(*net.UDPAddr).Port }
 
-// TSPort 返回内置 Tailscale UDP 监听的本地端口，未启用时返回 0。
+// TSPort 返回内置 Tailscale UDP 监听的本地端口，未启用或已退出时返回 0。
 func (r *Routes) TSPort() int {
-	if r.ts == nil {
+	r.mu.Lock()
+	ts := r.ts
+	alive := r.tsAlive
+	r.mu.Unlock()
+	if ts == nil || !alive {
 		return 0
 	}
-	return udpPortOf(r.ts.LocalAddr())
+	return udpPortOf(ts.LocalAddr())
+}
+
+// EnsureTS 在内置 Tailscale 重启导致旧 ts socket 退出后按需重开 UDP 监听，返回当前可用端口。
+func (r *Routes) EnsureTS(listen func(port int) (net.PacketConn, error), isDERP func(net.Addr) bool) int {
+	r.mu.Lock()
+	if r.ts != nil && r.tsAlive {
+		port := udpPortOf(r.ts.LocalAddr())
+		r.mu.Unlock()
+		return port
+	}
+	r.mu.Unlock()
+	if listen == nil {
+		return 0
+	}
+	select {
+	case <-r.done:
+		return 0
+	default:
+	}
+	lanPort := r.Port()
+	var pc net.PacketConn
+	var err error
+	if pc, err = listen(lanPort); err != nil {
+		if pc, err = listen(0); err != nil {
+			log.Printf("desk: tailscale relisten: %v", err)
+			return 0
+		}
+	}
+	r.mu.Lock()
+	select {
+	case <-r.done:
+		r.mu.Unlock()
+		pc.Close()
+		return 0
+	default:
+	}
+	if r.ts != nil && r.tsAlive {
+		port := udpPortOf(r.ts.LocalAddr())
+		r.mu.Unlock()
+		pc.Close()
+		return port
+	}
+	old := r.ts
+	r.ts = pc
+	r.tsAlive = true
+	if isDERP != nil {
+		r.tsIsDERP = isDERP
+	}
+	clear(r.tsPeers)
+	clear(r.derpCache)
+	port := udpPortOf(pc.LocalAddr())
+	r.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+	go r.readTS(pc)
+	return port
 }
 
 func udpPortOf(a net.Addr) int {
@@ -176,21 +241,23 @@ func (r *Routes) IsRelay(a net.Addr) bool {
 	if r.isDeskRelay(a) {
 		return true
 	}
-	if r.ts == nil || r.tsIsDERP == nil || a == nil {
+	if a == nil {
 		return false
 	}
 	key := a.String()
 	r.mu.Lock()
+	hasTS := r.ts != nil
+	isDERP := r.tsIsDERP
 	fromTS := r.tsPeers[key]
 	entry, cached := r.derpCache[key]
 	r.mu.Unlock()
-	if !fromTS {
+	if !hasTS || isDERP == nil || !fromTS {
 		return false
 	}
 	if cached && time.Since(entry.at) < derpCacheTTL {
 		return entry.isDERP
 	}
-	derp := r.tsIsDERP(a)
+	derp := isDERP(a)
 	r.mu.Lock()
 	// 查询期间若来源已切回 LAN/中转，不写入过期缓存
 	if !r.tsPeers[key] {
@@ -287,6 +354,13 @@ func (r *Routes) readUDP(sock *net.UDPConn) {
 }
 
 func (r *Routes) readTS(sock net.PacketConn) {
+	defer func() {
+		r.mu.Lock()
+		if r.ts == sock {
+			r.tsAlive = false
+		}
+		r.mu.Unlock()
+	}()
 	buf := make([]byte, PacketLimit+1)
 	for {
 		n, rawAddr, err := sock.ReadFrom(buf)
@@ -372,27 +446,40 @@ func (r *Routes) PunchTo(peer *net.UDPAddr, d time.Duration) {
 }
 
 func (r *Routes) ReadFrom(b []byte) (int, net.Addr, error) {
-	r.mu.Lock()
-	deadline := r.deadline
-	r.mu.Unlock()
-	var timeout <-chan time.Time
-	if !deadline.IsZero() {
-		d := time.Until(deadline)
-		if d <= 0 {
-			return 0, nil, os.ErrDeadlineExceeded
+	for {
+		r.mu.Lock()
+		deadline := r.deadline
+		r.mu.Unlock()
+		var timeout <-chan time.Time
+		var timer *time.Timer
+		if !deadline.IsZero() {
+			d := time.Until(deadline)
+			if d <= 0 {
+				return 0, nil, os.ErrDeadlineExceeded
+			}
+			timer = time.NewTimer(d)
+			timeout = timer.C
 		}
-		t := time.NewTimer(d)
-		defer t.Stop()
-		timeout = t.C
-	}
-	select {
-	case p := <-r.in:
-		r.noteVia(p)
-		return copy(b, p.data), p.addr, nil
-	case <-timeout:
-		return 0, nil, os.ErrDeadlineExceeded
-	case <-r.done:
-		return 0, nil, net.ErrClosed
+		select {
+		case p := <-r.in:
+			if timer != nil {
+				timer.Stop()
+			}
+			r.noteVia(p)
+			return copy(b, p.data), p.addr, nil
+		case <-timeout:
+			return 0, nil, os.ErrDeadlineExceeded
+		case <-r.wakeRead:
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
+		case <-r.done:
+			if timer != nil {
+				timer.Stop()
+			}
+			return 0, nil, net.ErrClosed
+		}
 	}
 }
 
@@ -461,8 +548,12 @@ func (r *Routes) Close() error {
 	if r.out != nil {
 		r.out.Close()
 	}
-	if r.ts != nil {
-		r.ts.Close()
+	r.mu.Lock()
+	ts := r.ts
+	r.tsAlive = false
+	r.mu.Unlock()
+	if ts != nil {
+		ts.Close()
 	}
 	return r.lan.Close()
 }
@@ -475,6 +566,10 @@ func (r *Routes) SetReadDeadline(t time.Time) error {
 	r.mu.Lock()
 	r.deadline = t
 	r.mu.Unlock()
+	select {
+	case r.wakeRead <- struct{}{}:
+	default:
+	}
 	return nil
 }
 

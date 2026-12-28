@@ -400,3 +400,171 @@ func TestDeskVirtualDisplayAndMoveActiveWindowRPC(t *testing.T) {
 		}
 	}
 }
+
+type fakeDeskResumeHost struct {
+	*fakeHost
+	resumeFn func(ctx context.Context, req DeskResumeRequest, notify func(DeskEvent)) (DeskReady, error)
+	revokeFn func(deviceIDs []string)
+}
+
+func (h *fakeDeskResumeHost) DeskResume(ctx context.Context, req DeskResumeRequest, notify func(DeskEvent)) (DeskReady, error) {
+	if h.resumeFn == nil {
+		return DeskReady{}, DeskError("session_ended", "desktop session ended")
+	}
+	return h.resumeFn(ctx, req, notify)
+}
+
+func (h *fakeDeskResumeHost) DeskRevoke(deviceIDs []string) {
+	if h.revokeFn != nil {
+		h.revokeFn(deviceIDs)
+	}
+}
+
+func TestDeskPauseResumeAndRevokeRPC(t *testing.T) {
+	base := &fakeHost{terms: map[string]*term.Terminal{}}
+	pauseCh := make(chan bool, 4)
+	unsubCh := make(chan struct{}, 2)
+	resumeReqs := make(chan DeskResumeRequest, 2)
+	revokedCh := make(chan []string, 2)
+
+	base.desk = func(ctx context.Context, req DeskRequest, notify func(DeskEvent)) (DeskReady, error) {
+		if req.DeviceID == "" {
+			t.Errorf("expected authenticated DeviceID on DeskRequest")
+		}
+		return DeskReady{
+			Port:           45001,
+			Codec:          "hevc",
+			ResumeToken:    "tok-1",
+			PauseGraceSec:  60,
+			DetachGraceSec: 20,
+			Pause: func(paused bool) (bool, int, error) {
+				pauseCh <- paused
+				return paused, 60, nil
+			},
+			Unsubscribe: func() {
+				unsubCh <- struct{}{}
+				notify(DeskEvent{Type: "end", Reason: "unsubscribed"})
+			},
+		}, nil
+	}
+	h := &fakeDeskResumeHost{
+		fakeHost: base,
+		resumeFn: func(ctx context.Context, req DeskResumeRequest, notify func(DeskEvent)) (DeskReady, error) {
+			resumeReqs <- req
+			if req.Token != "tok-1" {
+				return DeskReady{}, DeskError("session_ended", "desktop session ended")
+			}
+			// 续接 ready 之前先推状态快照，客户端必须按 ready -> state 顺序收到
+			notify(DeskEvent{Type: "state", State: "locked"})
+			return DeskReady{
+				Port:           45001,
+				Codec:          "hevc",
+				ResumeToken:    "tok-2",
+				PauseGraceSec:  60,
+				DetachGraceSec: 20,
+				Resumed:        true,
+				Pause: func(paused bool) (bool, int, error) {
+					pauseCh <- paused
+					return paused, 60, nil
+				},
+			}, nil
+		},
+		revokeFn: func(deviceIDs []string) {
+			revokedCh <- append([]string(nil), deviceIDs...)
+		},
+	}
+
+	srv, p := newHostPhone(t, h)
+	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
+		"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.desk.v1"},
+	})))
+
+	// 未订阅时 desk.pause 返回 unavailable；缺参数返回 bad_params
+	if m := p.next(p.call("desk.pause", map[string]any{})); m["ok"] != false {
+		t.Fatalf("desk.pause missing paused: %v", m)
+	}
+	if m := p.next(p.call("desk.pause", map[string]any{"paused": true})); m["ok"] != false {
+		t.Fatalf("desk.pause without watching: %v", m)
+	}
+
+	// 1) desk.subscribe 下发 pause 与 resume 元数据
+	subID := p.call("desk.subscribe", map[string]any{"width": 1170, "height": 2532, "codecs": []string{"hevc"}})
+	ready := result(t, p.next(subID))
+	if ready["pause"] != true {
+		t.Fatalf("ready missing pause=true: %v", ready)
+	}
+	resMeta, _ := ready["resume"].(map[string]any)
+	if resMeta["token"] != "tok-1" || resMeta["graceSec"] != float64(60) || resMeta["detachGraceSec"] != float64(20) {
+		t.Fatalf("ready resume meta = %v", resMeta)
+	}
+
+	// 2) desk.pause(true/false)
+	pr := result(t, p.next(p.call("desk.pause", map[string]any{"paused": true})))
+	if pr["paused"] != true || pr["graceSec"] != float64(60) || !<-pauseCh {
+		t.Fatalf("desk.pause(true) = %v", pr)
+	}
+	pr = result(t, p.next(p.call("desk.pause", map[string]any{"paused": false})))
+	if pr["paused"] != false || <-pauseCh {
+		t.Fatalf("desk.pause(false) = %v", pr)
+	}
+
+	// 3) desk.resume 空 token 或错 token 返回 session_ended
+	for _, params := range []any{map[string]any{}, map[string]any{"token": "wrong"}} {
+		m := p.next(p.call("desk.resume", params))
+		if m["ok"] != false {
+			t.Fatalf("desk.resume(%v) should fail: %v", params, m)
+		}
+		if e, _ := m["error"].(map[string]any); e["code"] != "session_ended" {
+			t.Fatalf("desk.resume(%v) error = %v, want session_ended", params, e)
+		}
+	}
+	<-resumeReqs
+
+	// 4) desk.resume 携带有效 token 返回 resumed=true、新 token 并补发缓冲状态
+	resID := p.call("desk.resume", map[string]any{"token": "tok-1", "codecs": []string{"hevc"}})
+	resReady := result(t, p.next(resID))
+	if resReady["type"] != "ready" || resReady["resumed"] != true {
+		t.Fatalf("desk.resume ready = %v", resReady)
+	}
+	if rm, _ := resReady["resume"].(map[string]any); rm["token"] != "tok-2" {
+		t.Fatalf("desk.resume rotated token = %v", rm)
+	}
+	req := <-resumeReqs
+	if req.DeviceID == "" || len(req.Secret) != 64 || len(req.Nonce) != 16 {
+		t.Fatalf("invalid DeskResumeRequest: %+v", req)
+	}
+	stEv, ok := p.nextWithin(resID, 2*time.Second)
+	if !ok {
+		t.Fatal("missing replayed state event after desk.resume ready")
+	}
+	if r := result(t, stEv); r["type"] != "state" || r["state"] != "locked" {
+		t.Fatalf("replayed state = %v", r)
+	}
+
+	// 5) 重新订阅后 desk.unsubscribe 必须先触发 ready.Unsubscribe()
+	subID2 := p.call("desk.subscribe", map[string]any{"width": 1170, "height": 2532, "codecs": []string{"hevc"}})
+	result(t, p.next(subID2))
+	result(t, p.next(p.call("desk.unsubscribe", map[string]any{})))
+	select {
+	case <-unsubCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("desk.unsubscribe did not call ready.Unsubscribe")
+	}
+
+	// 6) 移除设备必须同步调用 DeskRevoke
+	devs := srv.Devices()
+	if len(devs) == 0 {
+		t.Fatal("expected at least one paired device")
+	}
+	if ok, err := srv.RemoveDevice(devs[0].ID); err != nil || !ok {
+		t.Fatalf("RemoveDevice = (%v, %v)", ok, err)
+	}
+	select {
+	case ids := <-revokedCh:
+		if len(ids) != 1 || ids[0] != devs[0].ID {
+			t.Fatalf("DeskRevoke ids = %v, want [%s]", ids, devs[0].ID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RemoveDevice did not invoke DeskRevoke")
+	}
+}

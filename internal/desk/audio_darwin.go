@@ -366,6 +366,17 @@ func (e *OpusEncoder) NextSeq() uint16 {
 	return e.seq
 }
 
+// Reset 清空尚未凑满一帧的 PCM 残留缓冲，防止暂停恢复后拼接旧样本产生音频跳变。
+func (e *OpusEncoder) Reset() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.fifo = e.fifo[:0]
+	e.feedReady = false
+	e.mu.Unlock()
+}
+
 func (e *OpusEncoder) Close() {
 	e.mu.Lock()
 	if e.closed {

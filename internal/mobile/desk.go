@@ -16,7 +16,8 @@ import (
 
 // DeskRequest 是一次订阅交给常驻进程的参数。
 type DeskRequest struct {
-	Device string // 手机的名字，桌面手机页显示"谁在看"
+	DeviceID string // 认证后的设备 ID（来自握手 token，不信客户端自报）；Mac 端 desk.watch 为空
+	Device   string // 手机的名字，桌面手机页显示"谁在看"
 	// Secret 和 Nonce 派生 UDP 两个方向的密钥（desk.DeriveKeys）
 	Secret     []byte
 	Nonce      []byte
@@ -25,6 +26,22 @@ type DeskRequest struct {
 	Display    uint32   // 手机记着的上次看的屏（CGDirectDisplayID），0 或已经不在了看主屏
 	FPS        uint32   // 手机手选的帧率上限（60、30、15），0 是跟着码率自动选
 	Resolution uint32   // 720、1080、1440，0 是自动
+}
+
+// DeskResumeRequest 是同设备新连接经 desk.resume 原地续接在保桌面会话的参数。
+type DeskResumeRequest struct {
+	DeviceID string
+	Device   string
+	Token    string
+	Secret   []byte
+	Nonce    []byte
+	Codecs   []string
+}
+
+// DeskResumeProvider 是可选接口，供常驻进程支持远程桌面跨连接续接与设备撤销即时终止。
+type DeskResumeProvider interface {
+	DeskResume(ctx context.Context, req DeskResumeRequest, notify func(DeskEvent)) (DeskReady, error)
+	DeskRevoke(deviceIDs []string)
 }
 
 // DeskVirtualDisplaySpec 是手机端请求创建、原地重配或销毁（宽高为 0）Mac 虚拟屏的参数。
@@ -65,6 +82,15 @@ type DeskReady struct {
 	VirtualDisplay func(spec DeskVirtualDisplaySpec) error `json:"-"`
 	// MoveActiveWindow 将指定窗口（id > 0）或当前前台活跃窗口（id == 0）移入虚拟屏居中适配（desk.moveActiveWindow）。
 	MoveActiveWindow func(windowID uint32) error `json:"-"`
+	// Pause 进入或退出显式后台暂停态（desk.pause），返回实际暂停态与宽限秒数。
+	Pause func(paused bool) (pausedNow bool, graceSec int, err error) `json:"-"`
+	// Unsubscribe 显式关闭整个远程桌面会话（desk.unsubscribe），与连接断开进入 Detached 宽限区分。
+	Unsubscribe func() `json:"-"`
+	// ResumeToken 供同设备跨连接经 desk.resume 原地续接；仅内存、仅经 E2EE ready 帧下发，每次续接轮换。
+	ResumeToken    string `json:"-"`
+	PauseGraceSec  int    `json:"-"`
+	DetachGraceSec int    `json:"-"`
+	Resumed        bool   `json:"-"`
 }
 
 // DeskEvent 是订阅期间推给手机的事件。Type 是 state 或 end；State、Reason 是固定的词，见 docs/features/mobile.md。
@@ -119,6 +145,7 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 	nonce := make([]byte, 16)
 	rand.Read(nonce)
 	req := DeskRequest{
+		DeviceID:   c.deviceID,
 		Device:     c.srv.pair.device(c.deviceID).Name,
 		Secret:     c.sess.deskSecret(),
 		Nonce:      nonce,
@@ -128,13 +155,52 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 		FPS:        deskFPS(p.FPS),
 		Resolution: deskResolution(p.Resolution),
 	}
+	return c.runDeskAttach(id, nonce, func(ctx context.Context, notify func(DeskEvent)) (DeskReady, error) {
+		return c.srv.host.Desk(ctx, req, notify)
+	})
+}
+
+// deskResumeRPC 是 desk.resume：同设备新连接携带 resumeToken 原地挂回处于暂停或分离宽限中的桌面会话。
+func (c *conn) deskResumeRPC(id string, raw json.RawMessage) error {
+	if !c.hasCapability("posse.desk.v1") {
+		return c.fail(id, "unsupported", "client did not declare posse.desk.v1")
+	}
+	dp, ok := c.srv.host.(DeskResumeProvider)
+	if !ok {
+		return c.fail(id, "session_ended", "desktop session ended")
+	}
+	var p struct {
+		Token  string   `json:"token"`
+		Codecs []string `json:"codecs"`
+		Width  int      `json:"width"`
+		Height int      `json:"height"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p.Token == "" {
+		return c.fail(id, "session_ended", "desktop session ended")
+	}
+	nonce := make([]byte, 16)
+	rand.Read(nonce)
+	req := DeskResumeRequest{
+		DeviceID: c.deviceID,
+		Device:   c.srv.pair.device(c.deviceID).Name,
+		Token:    p.Token,
+		Secret:   c.sess.deskSecret(),
+		Nonce:    nonce,
+		Codecs:   p.Codecs,
+	}
+	return c.runDeskAttach(id, nonce, func(ctx context.Context, notify func(DeskEvent)) (DeskReady, error) {
+		return dp.DeskResume(ctx, req, notify)
+	})
+}
+
+func (c *conn) runDeskAttach(id string, nonce []byte, attach func(ctx context.Context, notify func(DeskEvent)) (DeskReady, error)) error {
 	// 一条连接同时只看一次，新的订阅换掉旧的
 	ctx, gen := c.startKeyedStream("desk")
-	// 拉起采集要几百毫秒，不能占着这条连接串行处理请求的循环
+	// 拉起采集或跨连接挂载不能占着这条连接串行处理请求的循环
 	go func() {
 		defer c.endStreamGen("desk", gen)
 		ended := make(chan struct{})
-		// 采集一开始就报屏列表，可能比下面的 ready 还早：ready 发出去之前的事件先攒着，手机总是先收到 ready
+		// 采集一开始就报屏列表或 resume 补推状态，可能比 ready 还早：ready 发出去之前的事件先攒着，手机总是先收到 ready
 		var nmu sync.Mutex
 		var held []DeskEvent
 		readySent := false
@@ -157,7 +223,7 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 				close(ended)
 			}
 		}
-		ready, err := c.srv.host.Desk(ctx, req, notify)
+		ready, err := attach(ctx, notify)
 		if err != nil {
 			c.replyOrFail(id, nil, err)
 			return
@@ -183,6 +249,19 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 		}
 		if ready.MoveActiveWindow != nil {
 			frame["moveActiveWindow"] = true
+		}
+		if ready.Pause != nil {
+			frame["pause"] = true
+		}
+		if ready.ResumeToken != "" {
+			frame["resume"] = map[string]any{
+				"token":          ready.ResumeToken,
+				"graceSec":       ready.PauseGraceSec,
+				"detachGraceSec": ready.DetachGraceSec,
+			}
+		}
+		if ready.Resumed {
+			frame["resumed"] = true
 		}
 		if ready.TSHost != "" && ready.TSPort > 0 {
 			frame["tsHost"] = ready.TSHost
@@ -217,6 +296,32 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 		case <-ended:
 		case <-c.ctx.Done():
 		}
+	}()
+	return nil
+}
+
+// deskPauseRPC 是 desk.pause：通知当前连接的桌面会话进入或退出显式暂停态。
+func (c *conn) deskPauseRPC(id string, raw json.RawMessage) error {
+	var p *struct {
+		Paused *bool `json:"paused"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p == nil || p.Paused == nil {
+		return c.fail(id, "bad_params", "paused is required")
+	}
+	c.smu.Lock()
+	var pauseFn func(bool) (bool, int, error)
+	if c.desk != nil && c.deskCtx.Err() == nil {
+		pauseFn = c.desk.Pause
+	}
+	c.smu.Unlock()
+	if pauseFn == nil {
+		return c.fail(id, "unavailable", "not watching the desktop")
+	}
+	want := *p.Paused
+	// 写控制管道与等待 caster 命令回执不占住连接的串行请求循环
+	go func() {
+		pausedNow, graceSec, err := pauseFn(want)
+		c.replyOrFail(id, map[string]any{"paused": pausedNow, "graceSec": graceSec}, err)
 	}()
 	return nil
 }
@@ -511,6 +616,15 @@ func (c *conn) deskMoveActiveWindowRPC(id string, raw json.RawMessage) error {
 }
 
 func (c *conn) deskUnsubscribe(id string) error {
+	c.smu.Lock()
+	var unsub func()
+	if c.desk != nil {
+		unsub = c.desk.Unsubscribe
+	}
+	c.smu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
 	c.stopStream("desk")
 	return c.reply(id, map[string]any{"unsubscribed": true})
 }

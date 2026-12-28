@@ -59,6 +59,11 @@ type engine struct {
 	// locked 是 Mac 锁着屏：照常采集，打字按键码注入
 	locked   atomic.Bool
 	dropping atomic.Bool
+	// paused 是显式后台暂停标志（CtrlPause）：独立于 fpsCap，暂停时将 SCStream 间隔降到 1s 并短路编码/音频/光标。
+	paused       atomic.Bool
+	pauseMu      sync.Mutex
+	pauseRunning bool
+	encReopen    atomic.Bool
 
 	// win 是只看的那个窗口（ID 为 0 看整块屏），和 displayID 一起在 streamMu 下改，读用 winMu
 	winMu sync.Mutex
@@ -679,8 +684,13 @@ func (e *engine) streamConfig() objc.ID {
 		// 本机环回调试时自动排除自身进程输出，避免产生声学回授
 		m.setInt(cfg, m.sel("setExcludesCurrentProcessAudio:"), 1)
 	}
-	// 比理论帧间隔短 15%（0.85/fps），避免 ScreenCaptureKit 节拍抖动导致掉半帧。
-	m.setTime(cfg, m.sel("setMinimumFrameInterval:"), cmMake(85, int32(fps)*100))
+	if e.paused.Load() {
+		// 暂停期只拉长 SCStream 采集间隔到 1s，不改 fpsCap，避免污染编码器预期帧率与恢复首帧时长。
+		m.setTime(cfg, m.sel("setMinimumFrameInterval:"), cmMake(1, 1))
+	} else {
+		// 比理论帧间隔短 15%（0.85/fps），避免 ScreenCaptureKit 节拍抖动导致掉半帧。
+		m.setTime(cfg, m.sel("setMinimumFrameInterval:"), cmMake(85, int32(fps)*100))
+	}
 	if m.keyMatrix709 != 0 {
 		m.setPtr(cfg, m.sel("setColorMatrix:"), m.keyMatrix709)
 	}
@@ -723,7 +733,11 @@ func (e *engine) setFPS(fps uint32) {
 			return
 		}
 	case <-time.After(2 * time.Second):
-		// 回调还可能来，block 不能放
+		// 后台等待迟到的 ScreenCaptureKit 回调再释放 block，防止耗尽 purego callback 槽位
+		go func(b objc.Block, c <-chan string) {
+			<-c
+			b.Release()
+		}(block, done)
 		e.logf("frame rate %d: no answer from ScreenCaptureKit", fps)
 		return
 	}
@@ -731,6 +745,140 @@ func (e *engine) setFPS(fps uint32) {
 	// 按当前运动/静止状态串行更新，消除与编码器属性设置的并发竞态及静止帧误覆写。
 	e.fpsDirty.Store(true)
 	e.logf("frame rate cap %d", fps)
+}
+
+// setPaused 切换采集子进程的显式暂停态（II′）：
+// 串行更新 SCStream 采集间隔防止快速切前后台乱序反转；恢复时清音频缓冲并用缓存帧立刻出 IDR。
+func (e *engine) setPaused(p bool) {
+	prev := e.paused.Swap(p)
+	e.pauseMu.Lock()
+	needWorker := !e.pauseRunning
+	e.pauseRunning = true
+	e.pauseMu.Unlock()
+	if needWorker {
+		go e.runPauseWorker()
+	}
+	if !p {
+		if enc := e.audioEnc.Load(); enc != nil {
+			enc.Reset()
+		}
+		e.force.Store(true)
+		if prev {
+			go e.resumeFirstFrame()
+		}
+	}
+}
+
+func (e *engine) runPauseWorker() {
+	for {
+		want := e.paused.Load()
+		e.applyPauseStreamConfig(want)
+		e.pauseMu.Lock()
+		if e.stopping.Load() || e.paused.Load() == want {
+			e.pauseRunning = false
+			e.pauseMu.Unlock()
+			return
+		}
+		e.pauseMu.Unlock()
+	}
+}
+
+func (e *engine) applyPauseStreamConfig(want bool) {
+	e.streamMu.Lock()
+	defer e.streamMu.Unlock()
+	if e.stream == 0 || e.stopping.Load() {
+		return
+	}
+	done := make(chan string, 1)
+	block := objc.NewBlock(func(_ objc.Block, err objc.ID) {
+		msg := ""
+		if err != 0 {
+			msg = e.mac.goString(e.mac.init(err, e.mac.sel("localizedDescription")))
+		}
+		done <- msg
+	})
+	e.mac.withPool(func() {
+		cfg := e.streamConfig()
+		e.mac.updateConfig(e.stream, e.mac.sel("updateConfiguration:completionHandler:"), cfg, uintptr(block))
+		e.mac.release(cfg, e.mac.sel("release"))
+	})
+	select {
+	case msg := <-done:
+		block.Release()
+		if msg != "" {
+			e.logf("pause=%v updateConfiguration: %s", want, msg)
+		}
+	case <-time.After(2 * time.Second):
+		go func(b objc.Block, c <-chan string) {
+			<-c
+			b.Release()
+		}(block, done)
+		e.logf("pause=%v updateConfiguration timed out", want)
+	}
+}
+
+// kickKeyframe 用缓存的最新帧立刻编出一帧 IDR（静止屏也可立即响应恢复或关键帧请求）。
+// 严格遵守锁序：不取 streamMu，先在 lastMu 内取并 retain 帧与会话，解锁后再进 encMu 核对并编码。
+func (e *engine) kickKeyframe() bool {
+	if e.stopping.Load() || e.dropping.Load() || e.paused.Load() {
+		return false
+	}
+	e.lastMu.Lock()
+	img := e.last
+	lastSess := e.lastSession
+	if img != 0 && lastSess != 0 {
+		e.mac.cfRetain(img)
+		e.mac.cfRetain(lastSess)
+	} else {
+		img, lastSess = 0, 0
+	}
+	e.lastMu.Unlock()
+	if img == 0 {
+		return false
+	}
+	defer e.dropLast(img, lastSess)
+
+	e.encMu.Lock()
+	valid := e.enc != 0 && e.enc == lastSess
+	if valid && e.mac.pixBufWidth != nil && e.mac.pixBufHeight != nil {
+		ew := int(e.encWidth.Load())
+		eh := int(e.encHeight.Load())
+		if ew > 0 && eh > 0 && (int(e.mac.pixBufWidth(img)) != ew || int(e.mac.pixBufHeight(img)) != eh) {
+			valid = false
+		}
+	}
+	e.encMu.Unlock()
+	if !valid {
+		return false
+	}
+	e.force.Store(true)
+	e.encode(img, lastSess)
+	return true
+}
+
+func (e *engine) resumeFirstFrame() {
+	if e.kickKeyframe() {
+		return
+	}
+	e.encodeMu.Lock()
+	before := e.frameNumber
+	e.encodeMu.Unlock()
+	select {
+	case <-e.stop:
+		return
+	case <-time.After(300 * time.Millisecond):
+	}
+	if e.stopping.Load() || e.paused.Load() {
+		return
+	}
+	e.encodeMu.Lock()
+	after := e.frameNumber
+	e.encodeMu.Unlock()
+	if after > before {
+		return
+	}
+	// 缓存帧已失效且 300ms 内屏幕无新样本时重建流，确保 SCK 立即交出首帧。
+	_ = e.rebuildDisplay(0)
 }
 
 func (e *engine) openEncoder(codec byte) error {
@@ -1039,7 +1187,13 @@ func (e *engine) onSample(stream, sample uintptr) {
 	if session == 0 {
 		return
 	}
-	e.keepLast(img, session)
+	if e.paused.Load() {
+		// 暂停期只更新最新缓存帧供恢复立刻出 IDR，不叫醒 refine、不编码、不写管道。
+		e.keepLast(img, session, false)
+		e.mac.cfRelease(session)
+		return
+	}
+	e.keepLast(img, session, true)
 	e.encode(img, session)
 	e.mac.cfRelease(session)
 }
@@ -1101,8 +1255,8 @@ func (e *engine) refineWait() time.Duration {
 	return max(refineIdle, 3*time.Second/time.Duration(fps))
 }
 
-// keepLast 留住刚采到的一帧和它交给的编码器（都 retain，编码器留着地址就不会被新会话复用），叫醒 refine。
-func (e *engine) keepLast(img, session uintptr) {
+// keepLast 留住刚采到的一帧和它交给的编码器（都 retain，编码器留着地址就不会被新会话复用），按 wakeRefine 叫醒 refine。
+func (e *engine) keepLast(img, session uintptr, wakeRefine bool) {
 	e.mac.cfRetain(img)
 	e.mac.cfRetain(session)
 	budget := stillRefineBudgetFor(e.currentBitrate())
@@ -1113,9 +1267,11 @@ func (e *engine) keepLast(img, session uintptr) {
 	e.last, e.lastSession, e.lastAt, e.refineLeft, e.refinePass = img, session, time.Now(), budget, 0
 	e.lastMu.Unlock()
 	e.dropLast(oldImg, oldSession)
-	select {
-	case e.wake <- struct{}{}:
-	default:
+	if wakeRefine {
+		select {
+		case e.wake <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -1150,6 +1306,9 @@ func (e *engine) refine() {
 
 // refineOnce 等画面真正停住后，按静止收敛节奏切换低 ExpectedFrameRate + 0.25s 突发窗口补清文字。
 func (e *engine) refineOnce() bool {
+	if e.paused.Load() {
+		return false
+	}
 	fps := e.fpsCap.Load()
 	if fps == 0 {
 		fps = 60
@@ -1163,7 +1322,7 @@ func (e *engine) refineOnce() bool {
 		return false
 	case <-time.After(wait):
 	}
-	if e.stopping.Load() || e.dropping.Load() {
+	if e.stopping.Load() || e.dropping.Load() || e.paused.Load() {
 		return false
 	}
 	// 严重拥塞时暂停静止文字补帧，优先把带宽留给实时交互画面与恢复包。
@@ -1350,10 +1509,37 @@ func (e *engine) encodeFrameWithPass(img, session uintptr, still bool, pass int,
 // encodeFailLimit 次编码连着失败就退出，由常驻进程重新拉起子进程、重开编码器（RustDesk 硬件编码连续失败 3 次也是重建）。
 const encodeFailLimit = 3
 
+const vtInvalidSessionErr int32 = -12903
+
 func (e *engine) encodeFailed(status int32) {
+	// 暂停或息屏恢复后偶发 VideoToolbox 会话失效（-12903）：原地重开编码器，不杀子进程、不毁虚拟屏。
+	if status == vtInvalidSessionErr && !e.stopping.Load() && e.encReopen.CompareAndSwap(false, true) {
+		go e.reopenEncoderInPlace()
+		return
+	}
 	if e.encodeFails.Add(1) == encodeFailLimit {
 		go e.halt(fmt.Errorf("desk: encoding failed %d times in a row (%d)", encodeFailLimit, status))
 	}
+}
+
+func (e *engine) reopenEncoderInPlace() {
+	defer e.encReopen.Store(false)
+	e.streamMu.Lock()
+	defer e.streamMu.Unlock()
+	if e.stopping.Load() || e.width <= 0 || e.height <= 0 {
+		return
+	}
+	e.closeEncoder()
+	if err := e.openEncoder(e.codec); err != nil {
+		e.logf("reopen encoder after invalid session: %v", err)
+		if e.encodeFails.Add(1) >= encodeFailLimit {
+			go e.halt(err)
+		}
+		return
+	}
+	e.encodeFails.Store(0)
+	e.force.Store(true)
+	e.logf("reopened encoder in place after kVTInvalidSessionErr")
 }
 
 func vtOut(_, source uintptr, status int32, _ uint32, sample uintptr) {
@@ -1718,6 +1904,13 @@ func (e *engine) control() {
 		switch c.Kind {
 		case CtrlKeyframe:
 			e.force.Store(true)
+			if !e.paused.Load() {
+				go e.kickKeyframe()
+			}
+		case CtrlPause:
+			e.setPaused(c.Paused)
+		case CtrlReleaseInput:
+			e.releaseInput()
 		case CtrlAckFrame:
 			e.ackLTRFrame(c.Frame)
 		case CtrlLTRRefresh:
@@ -2514,7 +2707,7 @@ func streamDidOutput(_ objc.ID, _ objc.SEL, stream objc.ID, sample unsafe.Pointe
 
 func (e *engine) onAudioSample(stream, sample uintptr) {
 	enc := e.audioEnc.Load()
-	if e.stopping.Load() || enc == nil || e.live.Load() != stream {
+	if e.stopping.Load() || e.paused.Load() || enc == nil || e.live.Load() != stream {
 		return
 	}
 	pkts := enc.PushSampleBuffer(sample)
@@ -2582,6 +2775,9 @@ func (e *engine) cursorLoop() {
 		case <-tick.C:
 			if e.stopping.Load() {
 				return
+			}
+			if e.paused.Load() {
+				continue
 			}
 			if hasSeed {
 				seed, ok := CurrentCursorSeed()

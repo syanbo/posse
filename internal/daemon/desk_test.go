@@ -787,19 +787,32 @@ func TestDeskShieldStateAndToggle(t *testing.T) {
 	wg.Wait()
 	d.deskUpdateExcludeWindows(nil)
 	lastState := ""
-	drain := true
-	for drain {
+	deadline := time.After(time.Second)
+	for lastState != "unshielded" {
 		select {
 		case ev := <-events:
 			if ev.Type == "state" && (ev.State == "shielded" || ev.State == "unshielded") {
 				lastState = ev.State
 			}
-		default:
-			drain = false
+		case <-deadline:
+			t.Fatalf("final pushed shield state = %q, want unshielded", lastState)
 		}
 	}
-	if lastState != "unshielded" {
-		t.Fatalf("final pushed shield state = %q, want unshielded", lastState)
+	// 再等短暂窗口确认没有乱序滞后的 shielded 覆盖最终 unshielded
+	quiet := time.NewTimer(30 * time.Millisecond)
+	defer quiet.Stop()
+	for {
+		select {
+		case ev := <-events:
+			if ev.Type == "state" && (ev.State == "shielded" || ev.State == "unshielded") {
+				lastState = ev.State
+			}
+		case <-quiet.C:
+			if lastState != "unshielded" {
+				t.Fatalf("final pushed shield state = %q, want unshielded", lastState)
+			}
+			return
+		}
 	}
 }
 

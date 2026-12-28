@@ -119,6 +119,58 @@ type CastConfig struct {
 	OnDropResult func(DropResult)
 	// OnMoveWindowResult 在采集子进程完成窗口移入虚拟屏后回传结果。
 	OnMoveWindowResult func(MoveWindowResult)
+	// OnControlReady 在 Serve 启动后回传运行态控制句柄（暂停/恢复、无钥分离、原子换钥附着）。
+	OnControlReady func(*CastControl)
+}
+
+type castCmdKind int
+
+const (
+	castCmdPause castCmdKind = iota
+	castCmdDetach
+	castCmdAttach
+)
+
+type castCmd struct {
+	kind     castCmdKind
+	paused   bool
+	toMobile [32]byte
+	toMac    [32]byte
+	done     chan error
+}
+
+// CastControl 暴露给 daemon 管理单个正在运行的 caster：所有状态转换均通过 recv 协程串行执行。
+type CastControl struct {
+	c *caster
+}
+
+// SetPaused 进入或退出显式暂停态；暂停期间停发一切 UDP 包并下发 CtrlReleaseInput/CtrlPause。
+func (cc *CastControl) SetPaused(paused bool) error {
+	return cc.c.execCmd(castCmd{kind: castCmdPause, paused: paused})
+}
+
+// Detach 在挂接断开时立刻清掉收发密钥并清空对端地址，丢弃所有入站包（含键鼠输入）。
+func (cc *CastControl) Detach() error {
+	return cc.c.execCmd(castCmd{kind: castCmdDetach})
+}
+
+// Attach 在同设备续接新控制连接时原子替换收发密钥并解除暂停（sendN、InputOrder 与 inputAck 均不复位）。
+func (cc *CastControl) Attach(toMobile, toMac [32]byte) error {
+	return cc.c.execCmd(castCmd{kind: castCmdAttach, toMobile: toMobile, toMac: toMac})
+}
+
+// IsPaused 返回当前是否处于显式暂停或分离态（供 helper.onRestart 补发 CtrlPause）。
+func (cc *CastControl) IsPaused() bool {
+	cc.c.mu.Lock()
+	defer cc.c.mu.Unlock()
+	return cc.c.explicitPaused || cc.c.detached
+}
+
+// IsDetached 返回当前是否处于无钥分离态。
+func (cc *CastControl) IsDetached() bool {
+	cc.c.mu.Lock()
+	defer cc.c.mu.Unlock()
+	return cc.c.detached
 }
 
 // CastStats 描述当前远程桌面流媒体发送侧的实时脱敏诊断快照。
@@ -190,11 +242,15 @@ func Serve(frames io.Reader, control io.Writer, cfg CastConfig) error {
 		onStatus: cfg.OnStatus, onDisplays: cfg.OnDisplays, onWindows: cfg.OnWindows, onInput: cfg.OnInput, onCongestion: cfg.OnCongestion, onDropResult: cfg.OnDropResult, onMoveWindowResult: cfg.OnMoveWindowResult, verbose: cfg.Verbose, isRelay: cfg.IsRelay,
 		bitrate: start, directCeil: directCeil, fps: 60, autoFPS: 60, pinned: PinnedFPS(int64(cfg.FPS)), fullBit: start, codec: CodecHEVC,
 		resolution: PinnedResolution(int64(cfg.Resolution)),
+		cmdCh:      make(chan castCmd, 8),
 		stopped:    make(chan struct{}), quietDeadline: now.Add(helloWait),
 	}
 	c.rate.reset(now, start, relayCeil)
 	if cfg.OnStatsReady != nil {
 		cfg.OnStatsReady(c.stats)
+	}
+	if cfg.OnControlReady != nil {
+		cfg.OnControlReady(&CastControl{c: c})
 	}
 	readDone := make(chan error, 1)
 	go func() { readDone <- c.readFrames(frames) }()
@@ -405,9 +461,13 @@ type caster struct {
 	seenHello     bool
 	// pausedAt 是 reportQuiet 没有报告、停发画面的时刻，没暂停时为零；mu 保护
 	pausedAt time.Time
-	stopped  chan struct{}
-	stopOnce sync.Once
-	stopErr  error
+	// explicitPaused 是手机经 desk.pause 进入的显式暂停态；detached 是挂接断开后的无钥态；均由 mu 保护
+	explicitPaused bool
+	detached       bool
+	cmdCh          chan castCmd
+	stopped        chan struct{}
+	stopOnce       sync.Once
+	stopErr        error
 }
 
 type ownSample struct {
@@ -592,25 +652,25 @@ func (c *caster) readFrames(frames io.Reader) error {
 func (c *caster) paused() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return !c.pausedAt.IsZero()
+	return c.detached || c.explicitPaused || !c.pausedAt.IsZero()
 }
 
 // pause 在 reportQuiet 没有报告时停发画面，返回是不是刚停的。
 func (c *caster) pause() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.pausedAt.IsZero() {
+	if c.detached || c.explicitPaused || !c.pausedAt.IsZero() {
 		return false
 	}
 	c.pausedAt = time.Now()
 	return true
 }
 
-// resume 在暂停后又收到手机的包时接着发：路刚恢复，码率从一半起步，先丢掉普通帧、要一个关键帧，
-// 手机解码器在断流后等的就是它。
+// resume 在因 reportQuiet 自动暂停后又收到手机的包时接着发：路刚恢复，码率从一半起步，先丢掉普通帧、要一个关键帧。
+// 显式暂停或无钥分离态绝不由此处解除，防止迟到 report 打穿暂停宽限。
 func (c *caster) resume() {
 	c.mu.Lock()
-	if c.pausedAt.IsZero() {
+	if c.detached || c.explicitPaused || c.pausedAt.IsZero() {
 		c.mu.Unlock()
 		return
 	}
@@ -741,7 +801,7 @@ func (c *caster) dropQueued(keepKey bool) {
 
 // nextLocked 在没有正在发的帧时取出排头，标成正在发。调用方持有 mu。
 func (c *caster) nextLocked() (Frame, bool) {
-	if c.busy || len(c.queue) == 0 {
+	if c.busy || len(c.queue) == 0 || c.detached || c.explicitPaused || !c.pausedAt.IsZero() {
 		return Frame{}, false
 	}
 	f := c.queue[0]
@@ -931,14 +991,20 @@ func (c *caster) observeCapture() {
 
 func (c *caster) send(kind byte, plain []byte) error {
 	c.mu.Lock()
+	if c.detached || c.explicitPaused || !c.pausedAt.IsZero() || c.sealAEAD == nil {
+		c.mu.Unlock()
+		return nil
+	}
+	// sendN 永不复位，且 (n, sealAEAD) 在同一临界区内快照，彻底杜绝换钥并发导致 AES-GCM nonce 复用。
 	c.sendN++
 	n := c.sendN
+	aead := c.sealAEAD
 	c.mu.Unlock()
 	peer := c.currentPeer()
 	if peer == nil {
 		return nil
 	}
-	pkt, err := Seal(c.sealAEAD, DirToMobile, kind, n, plain)
+	pkt, err := Seal(aead, DirToMobile, kind, n, plain)
 	if err != nil {
 		return err
 	}
@@ -946,27 +1012,156 @@ func (c *caster) send(kind byte, plain []byte) error {
 	return err
 }
 
+func (c *caster) execCmd(cmd castCmd) error {
+	cmd.done = make(chan error, 1)
+	select {
+	case c.cmdCh <- cmd:
+	case <-c.stopped:
+		return errors.New("desk: cast stopped")
+	}
+	// 立即打断 recv 的 ReadFrom，让命令在毫秒内生效，不等 200ms 读超时。
+	_ = c.conn.SetReadDeadline(time.Now())
+	select {
+	case err := <-cmd.done:
+		return err
+	case <-c.stopped:
+		return errors.New("desk: cast stopped")
+	}
+}
+
+func (c *caster) clearPeer() {
+	c.peerMu.Lock()
+	c.peer = nil
+	c.peerRelay = false
+	c.directAt = time.Time{}
+	c.peerMu.Unlock()
+}
+
+// drainCmds 只在 recv 协程内执行，保证 openAEAD、replay、seenHello 与 quietDeadline 零并发访问。
+func (c *caster) drainCmds() {
+	for {
+		select {
+		case cmd := <-c.cmdCh:
+			cmd.done <- c.applyCmd(cmd)
+		default:
+			return
+		}
+	}
+}
+
+func (c *caster) applyCmd(cmd castCmd) error {
+	switch cmd.kind {
+	case castCmdPause:
+		if cmd.paused {
+			c.mu.Lock()
+			c.explicitPaused = true
+			if c.pausedAt.IsZero() {
+				c.pausedAt = time.Now()
+			}
+			c.sendGen++
+			c.dropQueued(false)
+			c.waitKey = true
+			c.mu.Unlock()
+			_ = WriteControl(c.control, Control{Kind: CtrlReleaseInput})
+			_ = WriteControl(c.control, Control{Kind: CtrlPause, Paused: true})
+			return nil
+		}
+		c.mu.Lock()
+		c.explicitPaused = false
+		c.pausedAt = time.Time{}
+		c.waitKey = true
+		// CtrlPause(0) 会立刻触发 kickKeyframe，这里推进 lastKey 防止紧随其后的重复 askKey。
+		c.lastKey = time.Now()
+		c.mu.Unlock()
+		if c.seenHello {
+			c.quietDeadline = time.Now().Add(reportQuiet)
+		} else {
+			c.quietDeadline = time.Now().Add(helloWait)
+		}
+		// 显式暂停恢复沿用原码率与缩放档，不做减半，避免掉入低帧档触发 CtrlScale 全量重建。
+		_ = WriteControl(c.control, Control{Kind: CtrlPause, Paused: false})
+		return nil
+
+	case castCmdDetach:
+		c.openAEAD = nil
+		c.seenHello = false
+		c.mu.Lock()
+		c.detached = true
+		c.sealAEAD = nil
+		c.sendGen++
+		c.dropQueued(false)
+		c.waitKey = true
+		c.ackedFrame = 0
+		c.latestFrame = 0
+		c.lastRefresh = time.Time{}
+		c.mu.Unlock()
+		c.clearPeer()
+		_ = WriteControl(c.control, Control{Kind: CtrlReleaseInput})
+		_ = WriteControl(c.control, Control{Kind: CtrlPause, Paused: true})
+		return nil
+
+	case castCmdAttach:
+		sealAEAD, err := NewAEAD(cmd.toMobile)
+		if err != nil {
+			return err
+		}
+		openAEAD, err := NewAEAD(cmd.toMac)
+		if err != nil {
+			return err
+		}
+		c.openAEAD = openAEAD
+		c.replay = Replay{}
+		c.seenHello = false
+		c.quietDeadline = time.Now().Add(helloWait)
+		c.mu.Lock()
+		c.detached = false
+		c.explicitPaused = false
+		c.pausedAt = time.Time{}
+		c.sealAEAD = sealAEAD
+		c.sendGen++
+		c.dropQueued(false)
+		c.waitKey = true
+		c.ackedFrame = 0
+		c.latestFrame = 0
+		c.lastRefresh = time.Time{}
+		c.lastKey = time.Now()
+		c.mu.Unlock()
+		c.clearPeer()
+		_ = WriteControl(c.control, Control{Kind: CtrlPause, Paused: false})
+		return nil
+	}
+	return nil
+}
+
 func (c *caster) recv() {
 	buf := make([]byte, PacketLimit)
 	for {
-		wait := time.Until(c.quietDeadline)
-		if wait <= 0 {
-			if c.seenHello && c.pause() {
-				log.Printf("desk: no report for %.0fs, pausing the picture", reportQuiet.Seconds())
-				c.quietDeadline = time.Now().Add(reportGone - reportQuiet)
-				continue
+		c.drainCmds()
+		c.mu.Lock()
+		holdGrace := c.detached || c.explicitPaused
+		c.mu.Unlock()
+
+		wait := 200 * time.Millisecond
+		if !holdGrace {
+			until := time.Until(c.quietDeadline)
+			if until <= 0 {
+				if c.seenHello && c.pause() {
+					log.Printf("desk: no report for %.0fs, pausing the picture", reportQuiet.Seconds())
+					c.quietDeadline = time.Now().Add(reportGone - reportQuiet)
+					continue
+				}
+				if c.seenHello {
+					log.Printf("desk: no report for %.0fs", reportGone.Seconds())
+					c.stop(ErrNoReport)
+				} else {
+					log.Printf("desk: no hello for %.0fs", helloWait.Seconds())
+					c.stop(ErrNoHello)
+				}
+				return
 			}
-			if c.seenHello {
-				log.Printf("desk: no report for %.0fs", reportGone.Seconds())
-				c.stop(ErrNoReport)
-			} else {
-				log.Printf("desk: no hello for %.0fs", helloWait.Seconds())
-				c.stop(ErrNoHello)
+			if until < wait {
+				wait = until
 			}
-			return
-		}
-		if wait > 200*time.Millisecond {
-			wait = 200 * time.Millisecond
 		}
 		_ = c.conn.SetReadDeadline(time.Now().Add(wait))
 		n, addr, err := c.conn.ReadFrom(buf)
@@ -976,25 +1171,42 @@ func (c *caster) recv() {
 			}
 			continue
 		}
+		c.drainCmds()
+		// Detached 无钥态丢弃一切入站包（含键鼠输入），确保断链与撤销后旧 UDP 密钥彻底作废。
+		if c.openAEAD == nil {
+			continue
+		}
 		kind, counter, plain, err := Open(c.openAEAD, DirToMac, buf[:n])
 		if err != nil || !c.replay.Accept(counter) {
 			continue
 		}
+		c.mu.Lock()
+		isExplicitPaused := c.explicitPaused
+		c.mu.Unlock()
 		switch kind {
 		case PacketHello:
 			c.notePeer(addr)
 			if !c.seenHello {
 				c.seenHello = true
-				c.quietDeadline = time.Now().Add(reportQuiet)
+				if !isExplicitPaused {
+					c.quietDeadline = time.Now().Add(reportQuiet)
+				}
 			}
-			c.mu.Lock()
-			cur := c.lastCursor
-			c.mu.Unlock()
-			if len(cur) > 0 {
-				_ = c.send(PacketCursor, cur)
+			if !isExplicitPaused {
+				c.mu.Lock()
+				cur := c.lastCursor
+				c.mu.Unlock()
+				if len(cur) > 0 {
+					_ = c.send(PacketCursor, cur)
+				}
 			}
 			log.Printf("desk: hello from %s", addr)
 		case PacketReport:
+			// 显式暂停期间迟到的 report 只更新对端地址，绝不解除暂停或缩短宽限。
+			if isExplicitPaused {
+				c.notePeer(addr)
+				continue
+			}
 			// 解得开的报告和 hello 一样证明手机在：hello 丢了、报告到了时也从这里起算，不再等满 helloWait 按没有 hello 断开
 			c.seenHello = true
 			c.quietDeadline = time.Now().Add(reportQuiet)
@@ -1002,6 +1214,9 @@ func (c *caster) recv() {
 			c.resume()
 			c.onReport(plain)
 		case PacketKeyframe:
+			if isExplicitPaused {
+				continue
+			}
 			if len(plain) >= 1 && plain[0] == 1 {
 				if len(plain) >= 3 {
 					rttMs := min(binary.BigEndian.Uint16(plain[1:3]), 500)
@@ -1014,6 +1229,9 @@ func (c *caster) recv() {
 				c.askKey()
 			}
 		case PacketNack:
+			if isExplicitPaused {
+				continue
+			}
 			c.resend(plain)
 		case PacketInput:
 			if c.onInput != nil {
@@ -1022,7 +1240,7 @@ func (c *caster) recv() {
 				prevAck := c.inputAck
 				c.inputAck = ack
 				c.mu.Unlock()
-				if ack != prevAck || InputHasReliable(plain) {
+				if !isExplicitPaused && (ack != prevAck || InputHasReliable(plain)) {
 					c.sendBeat()
 				}
 			}
@@ -1396,6 +1614,7 @@ func (c *caster) resync() {
 	c.latestFrame = 0
 	c.lastRefresh = time.Time{}
 	bitrate, fps := c.bitrate, c.fps
+	paused := c.explicitPaused || c.detached
 	c.mu.Unlock()
 	log.Printf("desk: helper restarted, bitrate %d, frame rate cap %d, picture scale 1/%d", bitrate, fps, max(c.scale, 1))
 	_ = WriteControl(c.control, Control{Kind: CtrlBitrate, Bitrate: bitrate})
@@ -1403,6 +1622,9 @@ func (c *caster) resync() {
 		_ = WriteControl(c.control, Control{Kind: CtrlFPS, FPS: fps})
 	}
 	_ = WriteControl(c.control, Control{Kind: CtrlResolution, Resolution: c.resolution, Scale: max(c.scale, 1)})
+	if paused {
+		_ = WriteControl(c.control, Control{Kind: CtrlPause, Paused: true})
+	}
 }
 
 // askKey 让子进程出一个关键帧。两次请求至少隔 keyGap，慢链路上还要隔上一个关键帧发送时长的两倍；

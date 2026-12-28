@@ -543,6 +543,10 @@ func (s *Server) dropDevices(ids []string) {
 	// 撤销设备不能让调用方等断网的手机一条 5 秒：一起关、限时，过时的直接断开底层连接
 	closeConns(drop, 4001, "Unauthorized")
 	s.dropRelays(ids)
+	// 同步终止被撤销设备的在保远程桌面会话（含处于暂停/分离宽限的会话），禁止旧会话继续保活。
+	if dp, ok := s.host.(DeskResumeProvider); ok {
+		dp.DeskRevoke(ids)
+	}
 }
 
 func (s *Server) maxUnauth() int32 {

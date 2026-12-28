@@ -10,4 +10,5 @@ func NewOpusEncoder() (*OpusEncoder, error)             { return nil, errors.New
 func (*OpusEncoder) PushInterleaved([]float32) [][]byte { return nil }
 func (*OpusEncoder) PushSampleBuffer(uintptr) [][]byte  { return nil }
 func (*OpusEncoder) NextSeq() uint16                    { return 0 }
+func (*OpusEncoder) Reset()                             {}
 func (*OpusEncoder) Close()                             {}
