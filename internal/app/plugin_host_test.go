@@ -407,6 +407,28 @@ func TestSnappedPluginSurfacePositionAndToggle(t *testing.T) {
 	if slot1.snapped || !slot2.snapped {
 		t.Fatalf("expected docking slot2 to unsnap slot1")
 	}
+
+	// 5. 设备独立窗不得设置 Parent，避免 macOS 子窗强制盖在主窗上方及跨屏抢切 Space
+	snappedOpts := pluginSurfaceWindowOptions("CLS AL30", 360, 760, true, mygo.Rectangle{X: 100, Y: 80, Width: 1000, Height: 760}, wa, "dev:cls", nil)
+	if snappedOpts.Parent != nil {
+		t.Fatalf("snapped plugin window must not set Parent")
+	}
+	if snappedOpts.Position == nil || snappedOpts.Position.X != 1100 || snappedOpts.Position.Y != 80 {
+		t.Fatalf("snapped plugin window Position = %+v, want (1100,80)", snappedOpts.Position)
+	}
+	if snappedOpts.StateKey != "" {
+		t.Fatalf("snapped plugin window StateKey = %q, want empty", snappedOpts.StateKey)
+	}
+	freeOpts := pluginSurfaceWindowOptions("CLS AL30", 360, 760, false, mygo.Rectangle{X: 100, Y: 80, Width: 1000, Height: 760}, wa, "dev:cls", nil)
+	if freeOpts.Parent != nil {
+		t.Fatalf("free plugin window must not set Parent")
+	}
+	if freeOpts.Position != nil {
+		t.Fatalf("free plugin window Position = %+v, want nil", freeOpts.Position)
+	}
+	if freeOpts.StateKey != "dev:cls" {
+		t.Fatalf("free plugin window StateKey = %q, want %q", freeOpts.StateKey, "dev:cls")
+	}
 }
 
 func TestPrepareSafeLocalFileAndAndroidFilesRoot(t *testing.T) {

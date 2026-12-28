@@ -2536,6 +2536,30 @@ func (a *app) snapPluginSurfaceWindow(slot *pluginDetachedWindow) {
 	}
 }
 
+func pluginSurfaceWindowOptions(title string, winW, winH int, snapped bool, mainB, workArea mygo.Rectangle, stateKey string, content mygo.Content) mygo.WindowOptions {
+	// 不设置 Parent：macOS 下 mygo 会在父窗聚焦或排入时把子窗重新盖回父窗上方，
+	// 导致重叠时点主窗要两次才退后、跨屏点主窗也强行抬起或切回手机窗所在空间；
+	// 显式置顶由标题栏图钉按钮的 SetAlwaysOnTop 控制，生命周期由主窗 OnClosed 清理。
+	opts := mygo.WindowOptions{
+		Title:                title,
+		Width:                winW,
+		Height:               winH,
+		MinWidth:             240,
+		MinHeight:            360,
+		Hidden:               true,
+		TitleBarStyle:        mygo.TitleBarHidden,
+		TrafficLightPosition: &mygo.Point{X: trafficLightX, Y: 13},
+		Content:              content,
+	}
+	if snapped && mainB.Width > 0 && mainB.Height > 0 {
+		x, y := calcSnappedSurfacePos(mainB, workArea, winW, winH)
+		opts.Position = &mygo.Point{X: x, Y: y}
+	} else {
+		opts.StateKey = stateKey
+	}
+	return opts
+}
+
 func (a *app) openPluginSurfaceWindow(s *pluginSurfaceSession, snapped bool) {
 	owner := a.windowOwner()
 	st := &owner.pluginDev
@@ -2590,24 +2614,16 @@ func (a *app) openPluginSurfaceWindow(s *pluginSurfaceSession, snapped bool) {
 		winW = min(max(fitted, 240), 960)
 	}
 
-	opts := mygo.WindowOptions{
-		Title:                cmp.Or(s.deviceName, s.deviceID, appL().DeviceGroupTitle()),
-		Width:                winW,
-		Height:               winH,
-		MinWidth:             240,
-		MinHeight:            360,
-		Hidden:               true,
-		Parent:               owner.win,
-		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: trafficLightX, Y: 13},
-		Content:              ui.View(func() { owner.pluginDetachedView(slot) }),
-	}
-	if snapped && mainB.Width > 0 && mainB.Height > 0 {
-		x, y := calcSnappedSurfacePos(mainB, workArea, winW, winH)
-		opts.Position = &mygo.Point{X: x, Y: y}
-	} else {
-		opts.StateKey = s.stateKey
-	}
+	opts := pluginSurfaceWindowOptions(
+		cmp.Or(s.deviceName, s.deviceID, appL().DeviceGroupTitle()),
+		winW,
+		winH,
+		snapped,
+		mainB,
+		workArea,
+		s.stateKey,
+		ui.View(func() { owner.pluginDetachedView(slot) }),
+	)
 
 	win := mygo.NewWindow(opts)
 	slot.win = win
