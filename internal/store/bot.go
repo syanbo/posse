@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS bots (
 	trusted_scripts TEXT NOT NULL DEFAULT '',
 	write_paths TEXT NOT NULL DEFAULT '',
 	allowed_mcp_servers TEXT NOT NULL DEFAULT '',
+	allowed_plugins TEXT NOT NULL DEFAULT '',
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
@@ -69,6 +70,7 @@ type Bot struct {
 	TrustedScripts     []string  `json:"trustedScripts,omitempty"`
 	WritePaths         []string  `json:"writePaths,omitempty"`
 	AllowedMCPServers  []string  `json:"allowedMcpServers,omitempty"`
+	AllowedPlugins     []string  `json:"allowedPlugins,omitempty"`
 	SortOrder          int       `json:"sortOrder,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
 	UpdatedAt          time.Time `json:"updatedAt"`
@@ -79,16 +81,16 @@ var (
 	ErrBotNameTaken = errors.New("bot name already exists")
 )
 
-const botCols = `id,name,description,agent,model,effort,permission,sandbox,color,avatar,default_workspace_id,readonly_hosts,trusted_scripts,write_paths,allowed_mcp_servers,sort_order,created_at,updated_at`
+const botCols = `id,name,description,agent,model,effort,permission,sandbox,color,avatar,default_workspace_id,readonly_hosts,trusted_scripts,write_paths,allowed_mcp_servers,allowed_plugins,sort_order,created_at,updated_at`
 
 func scanBot(row interface{ Scan(...any) error }) (Bot, error) {
 	var b Bot
-	var hostsJSON, scriptsJSON, writePathsJSON, mcpJSON string
+	var hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, pluginsJSON string
 	var created, updated int64
 	err := row.Scan(
 		&b.ID, &b.Name, &b.Description, &b.Agent, &b.Model, &b.Effort,
 		&b.Permission, &b.Sandbox, &b.Color, &b.Avatar, &b.DefaultWorkspaceID,
-		&hostsJSON, &scriptsJSON, &writePathsJSON, &mcpJSON, &b.SortOrder, &created, &updated,
+		&hostsJSON, &scriptsJSON, &writePathsJSON, &mcpJSON, &pluginsJSON, &b.SortOrder, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, ErrNotFound
@@ -108,6 +110,9 @@ func scanBot(row interface{ Scan(...any) error }) (Bot, error) {
 	}
 	if mcpJSON != "" {
 		_ = json.Unmarshal([]byte(mcpJSON), &b.AllowedMCPServers)
+	}
+	if pluginsJSON != "" {
+		_ = json.Unmarshal([]byte(pluginsJSON), &b.AllowedPlugins)
 	}
 	b.CreatedAt = fromMS(created)
 	b.UpdatedAt = fromMS(updated)
@@ -251,16 +256,16 @@ func (s *Store) FindBotContext(ctx context.Context, sel string) (Bot, error) {
 	return scanBot(s.reader().QueryRowContext(ctx, `SELECT `+botCols+` FROM bots WHERE id=? OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, sel, sel, sel))
 }
 
-func prepareBotForSave(b Bot) (Bot, string, string, string, string, error) {
+func prepareBotForSave(b Bot) (Bot, string, string, string, string, string, error) {
 	b.Name = strings.TrimSpace(b.Name)
 	if b.Name == "" {
-		return Bot{}, "", "", "", "", ErrBotNameEmpty
+		return Bot{}, "", "", "", "", "", ErrBotNameEmpty
 	}
 	if b.Permission == "" {
 		b.Permission = BotPermAsk
 	}
 	b.Color = NormalizeBotColor(b.Color)
-	var hostsJSON, scriptsJSON, writePathsJSON, mcpJSON string
+	var hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, pluginsJSON string
 	if len(b.ReadOnlyHosts) > 0 {
 		raw, _ := json.Marshal(b.ReadOnlyHosts)
 		hostsJSON = string(raw)
@@ -277,12 +282,16 @@ func prepareBotForSave(b Bot) (Bot, string, string, string, string, error) {
 		raw, _ := json.Marshal(b.AllowedMCPServers)
 		mcpJSON = string(raw)
 	}
-	return b, hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, nil
+	if len(b.AllowedPlugins) > 0 {
+		raw, _ := json.Marshal(b.AllowedPlugins)
+		pluginsJSON = string(raw)
+	}
+	return b, hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, pluginsJSON, nil
 }
 
 // InsertBot 插入一个全新全局机器人，支持调用方预分配 ID（为空时自动生成）；同名冲突返回 ErrBotNameTaken。
 func (s *Store) InsertBot(b Bot) (Bot, error) {
-	b, hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, err := prepareBotForSave(b)
+	b, hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, pluginsJSON, err := prepareBotForSave(b)
 	if err != nil {
 		return Bot{}, err
 	}
@@ -316,10 +325,10 @@ func (s *Store) InsertBot(b Bot) (Bot, error) {
 		_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM bots`).Scan(&maxOrder)
 		b.SortOrder = maxOrder + 1
 	}
-	_, err = tx.Exec(`INSERT INTO bots(`+botCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err = tx.Exec(`INSERT INTO bots(`+botCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		b.ID, b.Name, b.Description, b.Agent, b.Model, b.Effort,
 		b.Permission, b.Sandbox, b.Color, b.Avatar, b.DefaultWorkspaceID,
-		hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, b.SortOrder, ms(b.CreatedAt), ms(b.UpdatedAt))
+		hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, pluginsJSON, b.SortOrder, ms(b.CreatedAt), ms(b.UpdatedAt))
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return Bot{}, ErrBotNameTaken
@@ -334,7 +343,7 @@ func (s *Store) InsertBot(b Bot) (Bot, error) {
 
 // SaveBot 新建（ID 为空）或更新（ID 非空且须已存在）全局机器人；同名冲突返回 ErrBotNameTaken。
 func (s *Store) SaveBot(b Bot) (Bot, error) {
-	b, hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, err := prepareBotForSave(b)
+	b, hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, pluginsJSON, err := prepareBotForSave(b)
 	if err != nil {
 		return Bot{}, err
 	}
@@ -367,10 +376,10 @@ func (s *Store) SaveBot(b Bot) (Bot, error) {
 			_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM bots`).Scan(&maxOrder)
 			b.SortOrder = maxOrder + 1
 		}
-		_, err = tx.Exec(`INSERT INTO bots(`+botCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err = tx.Exec(`INSERT INTO bots(`+botCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			b.ID, b.Name, b.Description, b.Agent, b.Model, b.Effort,
 			b.Permission, b.Sandbox, b.Color, b.Avatar, b.DefaultWorkspaceID,
-			hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, b.SortOrder, ms(b.CreatedAt), ms(b.UpdatedAt))
+			hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, pluginsJSON, b.SortOrder, ms(b.CreatedAt), ms(b.UpdatedAt))
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Bot{}, ErrBotNameTaken
@@ -393,10 +402,10 @@ func (s *Store) SaveBot(b Bot) (Bot, error) {
 			b.SortOrder = existingOrder
 		}
 		b.UpdatedAt = now
-		_, err = tx.Exec(`UPDATE bots SET name=?, description=?, agent=?, model=?, effort=?, permission=?, sandbox=?, color=?, avatar=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, write_paths=?, allowed_mcp_servers=?, sort_order=?, updated_at=? WHERE id=?`,
+		_, err = tx.Exec(`UPDATE bots SET name=?, description=?, agent=?, model=?, effort=?, permission=?, sandbox=?, color=?, avatar=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, write_paths=?, allowed_mcp_servers=?, allowed_plugins=?, sort_order=?, updated_at=? WHERE id=?`,
 			b.Name, b.Description, b.Agent, b.Model, b.Effort,
 			b.Permission, b.Sandbox, b.Color, b.Avatar, b.DefaultWorkspaceID,
-			hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, b.SortOrder, ms(b.UpdatedAt), b.ID)
+			hostsJSON, scriptsJSON, writePathsJSON, mcpJSON, pluginsJSON, b.SortOrder, ms(b.UpdatedAt), b.ID)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Bot{}, ErrBotNameTaken

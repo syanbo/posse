@@ -545,6 +545,7 @@ func snapshotRoleForm(f *roleFormState) string {
 		strings.Join(f.readOnlyHosts, "\x1f"),
 		strings.Join(f.trustedScripts, "\x1f"),
 		strings.Join(f.allowedMCPServers, "\x1f"),
+		strings.Join(f.allowedPlugins, "\x1f"),
 		f.soul,
 		f.memory,
 	}, "\x1e")
@@ -569,6 +570,7 @@ func roleBotDigest(b store.Bot) string {
 		strings.Join(b.ReadOnlyHosts, "\x1f"),
 		strings.Join(b.TrustedScripts, "\x1f"),
 		strings.Join(b.AllowedMCPServers, "\x1f"),
+		strings.Join(b.AllowedPlugins, "\x1f"),
 	}, "\x1e")
 }
 
@@ -1804,6 +1806,7 @@ func (a *app) populateRoleForm(r *store.Bot) {
 		readOnlyHosts:     slices.Clone(r.ReadOnlyHosts),
 		trustedScripts:    slices.Clone(r.TrustedScripts),
 		allowedMCPServers: slices.Clone(r.AllowedMCPServers),
+		allowedPlugins:    slices.Clone(r.AllowedPlugins),
 		writePaths:        slices.Clone(r.WritePaths),
 		syncedDigest:      roleBotDigest(*r),
 	}

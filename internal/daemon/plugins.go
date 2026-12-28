@@ -517,6 +517,9 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := d.authorizePluginCLIExec(ctx, p.PluginID); err != nil {
+		return nil, err
+	}
 	deviceID := p.DeviceID
 	mutating := false
 	if inst, ok := d.plugins.Registry().Get(p.PluginID); ok &&

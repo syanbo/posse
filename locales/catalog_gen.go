@@ -37599,6 +37599,40 @@ func (msgs Messages) BotsAllowedMCPServersPlaceholder() string {
 	return Catalog.Format(msgs.locale, "botsAllowedMCPServersPlaceholder", nil)
 }
 
+// BotsAllowedPluginsLabel says "Allowed Plugins"
+// in the language the app shows.
+//
+// Field label for Posse plugin IDs allowed for this bot under external or
+// read-only sessions.
+func BotsAllowedPluginsLabel() string {
+	return Catalog.Say("botsAllowedPluginsLabel", nil)
+}
+
+// BotsAllowedPluginsLabel says "Allowed Plugins"
+// in the language of msgs.
+//
+// Field label for Posse plugin IDs allowed for this bot under external or
+// read-only sessions.
+func (msgs Messages) BotsAllowedPluginsLabel() string {
+	return Catalog.Format(msgs.locale, "botsAllowedPluginsLabel", nil)
+}
+
+// BotsAllowedPluginsPlaceholder says "e.g. posse.android"
+// in the language the app shows.
+//
+// Placeholder for adding an allowed Posse plugin ID.
+func BotsAllowedPluginsPlaceholder() string {
+	return Catalog.Say("botsAllowedPluginsPlaceholder", nil)
+}
+
+// BotsAllowedPluginsPlaceholder says "e.g. posse.android"
+// in the language of msgs.
+//
+// Placeholder for adding an allowed Posse plugin ID.
+func (msgs Messages) BotsAllowedPluginsPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsAllowedPluginsPlaceholder", nil)
+}
+
 // BotsChipAdd says "Add"
 // in the language the app shows.
 //

@@ -11926,6 +11926,14 @@
   "@botsAllowedMCPServersPlaceholder": {
     "description": "Placeholder for adding an allowed MCP server name."
   },
+  "botsAllowedPluginsLabel": "Allowed Plugins",
+  "@botsAllowedPluginsLabel": {
+    "description": "Field label for Posse plugin IDs allowed for this bot under external or read-only sessions."
+  },
+  "botsAllowedPluginsPlaceholder": "e.g. posse.android",
+  "@botsAllowedPluginsPlaceholder": {
+    "description": "Placeholder for adding an allowed Posse plugin ID."
+  },
   "botsChipAdd": "Add",
   "@botsChipAdd": {
     "description": "Button to append an item to a role capability list (write paths, hosts, scripts)."

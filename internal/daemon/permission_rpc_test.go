@@ -974,3 +974,182 @@ func TestDaemonStartupSandboxSelfTestAndStatus(t *testing.T) {
 		t.Fatalf("daemon.status did not report healthy seatbelt sandbox: %+v", res.Sandbox)
 	}
 }
+
+func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
+	d, w, disc := newDiscDaemon(t)
+	ctx := context.Background()
+	guiCtx := rpc.WithPeerPID(ctx, os.Getpid())
+
+	// 1. 拒绝通配符插件白名单
+	badPlugins := []string{"posse.*"}
+	if _, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+		Name:           "BadPluginBot",
+		Agent:          "claude",
+		Permission:     store.BotPermReadOnly,
+		AllowedPlugins: &badPlugins,
+	})); err == nil {
+		t.Fatal("expected wildcard allowedPlugins to be rejected")
+	}
+
+	// 2. 创建带 posse.android 白名单的只读机器人（嘉莉场景）与无白名单只读机器人，验证策略快照与持久化
+	androidOnly := []string{"posse.android"}
+	resAllow, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+		Name:               "JialiPluginBot",
+		Agent:              "claude",
+		Permission:         store.BotPermReadOnly,
+		DefaultWorkspaceID: w.ID,
+		AllowedPlugins:     &androidOnly,
+	}))
+	if err != nil {
+		t.Fatalf("create JialiPluginBot: %v", err)
+	}
+	allowBot := resAllow.(roleSaveResult).Bot
+	if !slices.Equal(allowBot.AllowedPlugins, []string{"posse.android"}) {
+		t.Fatalf("saved AllowedPlugins = %v, want [posse.android]", allowBot.AllowedPlugins)
+	}
+	snap, ok, err := agent.LoadBotPolicy(d.cfg.Home, allowBot.ID)
+	if err != nil || !ok || !slices.Equal(snap.AllowedPlugins, []string{"posse.android"}) {
+		t.Fatalf("bot-policies.json snapshot = (%+v, %v, %v), want allowedPlugins=[posse.android]", snap, ok, err)
+	}
+
+	resDeny, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+		Name:               "NoPluginBot",
+		Agent:              "claude",
+		Permission:         store.BotPermReadOnly,
+		DefaultWorkspaceID: w.ID,
+	}))
+	if err != nil {
+		t.Fatalf("create NoPluginBot: %v", err)
+	}
+	denyBot := resDeny.(roleSaveResult).Bot
+
+	// 3. 托管终端不得放宽 allowedPlugins；省略 allowedPlugins 更新简介时必须保留原白名单
+	d.handoff.startMu.RLock()
+	normalSess, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 80, 24, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch normal terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{normalSess}, time.Second) })
+	normalTermCtx := rpc.WithPeerPID(ctx, normalSess.Pid())
+
+	widenPlugins := []string{"posse.android", "posse.ios"}
+	var re *rpc.Error
+	if _, err := d.roleSave(normalTermCtx, roleStage1JSON(t, roleSaveParams{
+		ID:             allowBot.ID,
+		Name:           allowBot.Name,
+		Agent:          allowBot.Agent,
+		Permission:     allowBot.Permission,
+		AllowedPlugins: &widenPlugins,
+	})); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("terminal widening allowedPlugins = %v, want permission_denied", err)
+	}
+	keptRes, err := d.roleSave(normalTermCtx, roleStage1JSON(t, roleSaveParams{
+		ID:          allowBot.ID,
+		Name:        allowBot.Name,
+		Description: "desc updated",
+		Agent:       allowBot.Agent,
+		Permission:  allowBot.Permission,
+	}))
+	if err != nil {
+		t.Fatalf("update desc without allowedPlugins: %v", err)
+	}
+	if !slices.Equal(keptRes.(roleSaveResult).Bot.AllowedPlugins, []string{"posse.android"}) {
+		t.Fatalf("omitting allowedPlugins dropped list: %v", keptRes.(roleSaveResult).Bot.AllowedPlugins)
+	}
+
+	// 4. 经真实飞书外部轮次（trust=external）验证：plugin.cliExec 仅放行 allowedPlugins 内的插件，跨插件与其余 plugin.* 一律拒绝
+	id, err := d.identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid, _, err := d.store.AddMemberOnce(store.Member{
+		ID:          store.NewID("mb_"),
+		Discussion:  disc.Key,
+		Name:        allowBot.Name,
+		Agent:       "claude",
+		WorkspaceID: w.ID,
+		BotID:       allowBot.ID,
+		Permission:  store.BotPermReadOnly,
+		Owner:       id.ID,
+		CreatedAt:   time.Now(),
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := larkHost{d: d}
+	extIDs, err := host.PostFromLarkCaller(store.LarkBinding{
+		ID:            "lb_plug_allow",
+		BotID:         "lbot_1",
+		ChatID:        "oc_ext_plug",
+		ChatType:      "group",
+		DiscussionKey: disc.Key,
+		MemberID:      mid,
+		WorkspaceID:   w.ID,
+		Agent:         "claude",
+		Active:        true,
+		IsOwner:       false,
+	}, "check media", "[Feishu]", nil, nil, false, "ou_colleague", "", "同事")
+	if err != nil || len(extIDs) != 1 {
+		t.Fatalf("PostFromLarkCaller: ids=%v err=%v", extIDs, err)
+	}
+	extExec := waitExec(t, d, extIDs[0], store.ExecRunning)
+	extSess := d.liveSession(extExec.Worker)
+	if extSess == nil || extSess.Pid() <= 0 {
+		t.Fatalf("expected live worker session for %s", extExec.Worker)
+	}
+	extCtx := rpc.WithPeerPID(ctx, extSess.Pid())
+
+	if err := d.authorizeExternalCallerRPC(extCtx, "plugin.cliExec", false); err != nil {
+		t.Fatalf("external authorizeExternalCallerRPC(plugin.cliExec) = %v, want nil", err)
+	}
+	for _, blocked := range []string{"plugin.list", "plugin.deviceAction", "plugin.setSettings"} {
+		if err := d.authorizeExternalCallerRPC(extCtx, blocked, false); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+			t.Fatalf("external authorizeExternalCallerRPC(%q) = %v, want permission_denied", blocked, err)
+		}
+	}
+	if err := d.authorizePluginCLIExec(extCtx, "posse.android"); err != nil {
+		t.Fatalf("JialiBot external posse.android = %v, want nil", err)
+	}
+	if err := d.authorizePluginCLIExec(extCtx, "posse.ios"); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("JialiBot external posse.ios = %v, want permission_denied", err)
+	}
+
+	// 5. 未授权机器人（NoPluginBot）即使在内部只读终端也被拒绝调用 posse.android
+	d.handoff.startMu.RLock()
+	roDenySess, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 80, 24, store.Terminal{BotID: denyBot.ID})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch deny readonly terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{roDenySess}, time.Second) })
+	roDenyCtx := rpc.WithPeerPID(ctx, roDenySess.Pid())
+	if err := d.authorizePluginCLIExec(roDenyCtx, "posse.android"); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("NoPluginBot readonly posse.android = %v, want permission_denied", err)
+	}
+
+	// 6. 宿主正常非只读终端不受限
+	if err := d.authorizePluginCLIExec(normalTermCtx, "posse.android"); err != nil {
+		t.Fatalf("normal non-readonly terminal posse.android = %v, want nil", err)
+	}
+
+	// 7. 桌面表单清空最后一枚插件标签时发送空数组 []，必须清除数据库与 bot-policies.json 快照中的 allowedPlugins
+	emptyPlugins := []string{}
+	clearedRes, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+		ID:             allowBot.ID,
+		Name:           allowBot.Name,
+		Agent:          allowBot.Agent,
+		Permission:     allowBot.Permission,
+		AllowedPlugins: &emptyPlugins,
+	}))
+	if err != nil {
+		t.Fatalf("clear allowedPlugins with []: %v", err)
+	}
+	if len(clearedRes.(roleSaveResult).Bot.AllowedPlugins) != 0 {
+		t.Fatalf("expected empty AllowedPlugins after clearing, got %v", clearedRes.(roleSaveResult).Bot.AllowedPlugins)
+	}
+	snapAfter, ok, err := agent.LoadBotPolicy(d.cfg.Home, allowBot.ID)
+	if err != nil || !ok || len(snapAfter.AllowedPlugins) != 0 {
+		t.Fatalf("expected cleared allowedPlugins in snapshot, got (%+v, %v, %v)", snapAfter, ok, err)
+	}
+}

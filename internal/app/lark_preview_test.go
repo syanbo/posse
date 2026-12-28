@@ -384,6 +384,20 @@ func TestSandboxAlertBannerMainAndRolesWindow(t *testing.T) {
 	if ttRoles.HasText("沙箱自检失败") {
 		t.Fatal("sandbox alert banner should hide when sandbox is available")
 	}
+
+	// 3. 机器人能力卡片展示「允许的插件」及已配置插件标签
+	a.roles.list = []store.Bot{{
+		ID:             "bot_jiali",
+		Name:           "生态部 · 嘉莉",
+		Agent:          "antigravity",
+		Permission:     store.BotPermReadOnly,
+		AllowedPlugins: []string{"posse.android"},
+	}}
+	a.openRolesWindowToRole("bot_jiali")
+	ttCaps := newRolesPreviewTesterSize(a, true, rolesWindowWidth, 1800)
+	if !ttCaps.HasText("允许的插件") || !ttCaps.HasText("posse.android") {
+		t.Fatal("expected allowedPlugins field and posse.android chip in bot editor")
+	}
 }
 
 func TestLarkChatEditorNarrowWindowNoOverflow(t *testing.T) {

@@ -47,6 +47,7 @@ type roleSaveParams struct {
 	TrustedScripts     []string  `json:"trustedScripts,omitempty"`
 	WritePaths         []string  `json:"writePaths,omitempty"`
 	AllowedMCPServers  *[]string `json:"allowedMcpServers,omitempty"`
+	AllowedPlugins     *[]string `json:"allowedPlugins,omitempty"`
 	Soul               *string   `json:"soul,omitempty"`
 	Memory             *string   `json:"memory,omitempty"`
 	Caller             string    `json:"caller,omitempty"`
@@ -119,6 +120,7 @@ func (d *Daemon) syncRolePolicies() {
 			ReadOnlyHosts:     r.ReadOnlyHosts,
 			TrustedScripts:    r.TrustedScripts,
 			AllowedMCPServers: r.AllowedMCPServers,
+			AllowedPlugins:    r.AllowedPlugins,
 		}
 	}
 	if err := agent.SaveBotPolicies(d.cfg.Home, policies); err != nil {
@@ -193,6 +195,14 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Bot, error) {
 		}
 		allowedMCP = cleaned
 	}
+	var allowedPlugins []string
+	if p.AllowedPlugins != nil {
+		cleaned, ok := agent.CleanPluginIDs(*p.AllowedPlugins)
+		if !ok {
+			return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "invalid allowedPlugins entry (use exact plugin ID without wildcards)")
+		}
+		allowedPlugins = cleaned
+	}
 	var writePaths []string
 	if perm != store.BotPermReadOnly {
 		writePaths = cleanStringSlice(p.WritePaths)
@@ -242,6 +252,7 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Bot, error) {
 		TrustedScripts:     scripts,
 		WritePaths:         writePaths,
 		AllowedMCPServers:  allowedMCP,
+		AllowedPlugins:     allowedPlugins,
 	}, nil
 }
 
@@ -307,6 +318,21 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 			}
 		}
 	}
+	// 禁止托管终端子进程为机器人新增任何 allowedPlugins 授权（仅允许桌面端或宿主机直接操作授权；收窄或保持不变放行）。
+	if p.AllowedPlugins != nil {
+		var prevPlugins []string
+		if hasPrevBot {
+			prevPlugins = prevBot.AllowedPlugins
+		}
+		for _, pid := range role.AllowedPlugins {
+			if !agent.IsAllowedPluginID(pid, prevPlugins) {
+				if err := d.deskRejectTerminalPeer(ctx, "bot.save (widen allowedPlugins)"); err != nil {
+					return nil, err
+				}
+				break
+			}
+		}
+	}
 	if p.Soul != nil && len(normalizeRoleText(*p.Soul)) > maxRoleSoulBytes {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role soul is too long")
 	}
@@ -337,19 +363,24 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 
 	d.avatarMu.Lock()
 	var prevAvatar, prevName string
-	var prevMCP []string
+	var prevMCP, prevPlugins []string
 	hasPrev := false
 	if role.ID != "" {
 		if cur, cerr := d.store.Bot(role.ID); cerr == nil {
 			prevAvatar = cur.Avatar
 			prevName = cur.Name
 			prevMCP = cur.AllowedMCPServers
+			prevPlugins = cur.AllowedPlugins
 			hasPrev = true
 		}
 	}
 	if p.AllowedMCPServers == nil && hasPrev {
 		// 未显式传 allowedMcpServers 的客户端（如桌面表单未编辑该字段）保留既有 MCP 白名单
 		role.AllowedMCPServers = prevMCP
+	}
+	if p.AllowedPlugins == nil && hasPrev {
+		// 未显式传 allowedPlugins 的客户端保留既有插件白名单
+		role.AllowedPlugins = prevPlugins
 	}
 	switch {
 	case p.AvatarRemove:

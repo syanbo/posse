@@ -63,6 +63,25 @@ func CleanMCPServerNames(raw []string) ([]string, bool) {
 	return out, true
 }
 
+// CleanPluginIDs 校验并清洗允许外部/只读机器人经 plugin.cliExec 调用的插件 ID 白名单（精确匹配，禁止通配符）。
+func CleanPluginIDs(raw []string) ([]string, bool) {
+	return CleanMCPServerNames(raw)
+}
+
+// IsAllowedPluginID 报告 pluginID 是否命中机器人显式配置的插件白名单（大小写不敏感精确匹配）。
+func IsAllowedPluginID(pluginID string, allowedPlugins []string) bool {
+	pluginID = strings.TrimSpace(pluginID)
+	if pluginID == "" || len(allowedPlugins) == 0 {
+		return false
+	}
+	for _, a := range allowedPlugins {
+		if strings.EqualFold(strings.TrimSpace(a), pluginID) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsAllowedMCPToolCall 判断当前 MCP 工具调用是否命中机器人显式配置的 MCP server 白名单。
 // Antigravity 支持 Lazy（call_mcp_tool + args.ServerName）与 Eager（mcp_<server>_<tool>）；
 // Claude 支持 mcp__<server>__<tool>。未命中或白名单为空一律返回 false。

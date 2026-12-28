@@ -53,11 +53,13 @@ type roleFormState struct {
 	readOnlyHosts     []string
 	trustedScripts    []string
 	allowedMCPServers []string
+	allowedPlugins    []string
 	writePaths        []string
 	newWritePath      string
 	newHost           string
 	newScript         string
 	newMCPServer      string
+	newPlugin         string
 	soul              string
 	soulLoaded        bool
 	soulDirty         bool
@@ -273,6 +275,8 @@ func (a *app) saveRoleForm() {
 	f.newScript = ""
 	f.allowedMCPServers = appendUniqueTrimmed(f.allowedMCPServers, f.newMCPServer)
 	f.newMCPServer = ""
+	f.allowedPlugins = appendUniqueTrimmed(f.allowedPlugins, f.newPlugin)
+	f.newPlugin = ""
 
 	if strings.TrimSpace(f.memoryQuick) != "" {
 		f.memory = appendRoleMemoryNote(f.memory, f.memoryQuick)
@@ -302,7 +306,8 @@ func (a *app) saveRoleForm() {
 		"defaultWorkspaceId": f.wsID,
 		"readOnlyHosts":      slices.Clone(f.readOnlyHosts),
 		"trustedScripts":     slices.Clone(f.trustedScripts),
-		"allowedMcpServers":  slices.Clone(f.allowedMCPServers),
+		"allowedMcpServers":  nonNilStrings(f.allowedMCPServers),
+		"allowedPlugins":     nonNilStrings(f.allowedPlugins),
 		"writePaths":         slices.Clone(f.writePaths),
 	}
 	if f.soulLoaded || f.soulDirty || f.legacyMigrated || f.id == "" {
@@ -351,6 +356,8 @@ func (a *app) saveRoleForm() {
 			owner.roles.form.origModel = saved.Model
 			owner.roles.form.origEffort = saved.Effort
 			owner.roles.form.modelDirty = false
+			owner.roles.form.allowedMCPServers = slices.Clone(saved.AllowedMCPServers)
+			owner.roles.form.allowedPlugins = slices.Clone(saved.AllowedPlugins)
 			owner.roles.form.syncedDigest = roleBotDigest(saved)
 			owner.roles.form.savedSnap = snapshotRoleForm(&owner.roles.form)
 

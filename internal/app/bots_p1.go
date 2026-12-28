@@ -29,6 +29,13 @@ func appendUniqueTrimmed(dst []string, raw string) []string {
 	return append(dst, v)
 }
 
+func nonNilStrings(src []string) []string {
+	if len(src) == 0 {
+		return []string{}
+	}
+	return slices.Clone(src)
+}
+
 // loadRepoRoles 异步扫描指定工作区目录内的仓库级角色定义（.posse/roles、.claude/agents、.cursor/agents）。
 func (a *app) loadRepoRoles(wsID string, force bool) {
 	owner := a.rolesOwner()
@@ -161,6 +168,7 @@ func (a *app) importRepoRole(m locales.Messages, dr roleDiscovered) {
 		"readOnlyHosts":     slices.Clone(r.ReadOnlyHosts),
 		"trustedScripts":    slices.Clone(r.TrustedScripts),
 		"allowedMcpServers": slices.Clone(r.AllowedMCPServers),
+		"allowedPlugins":    slices.Clone(r.AllowedPlugins),
 	}
 	if strings.TrimSpace(dr.Soul) != "" {
 		params["soul"] = dr.Soul
@@ -228,10 +236,11 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 			})
 		}
 
-		// 2. 只读主机白名单、受信脚本与允许的 MCP 服务（透出后端已有字段）
+		// 2. 只读主机白名单、受信脚本、允许的 MCP 服务与允许的插件（透出后端已有字段）
 		roleChipListField(m, "role-host", m.BotsReadOnlyHostsLabel(), m.BotsReadOnlyHostsPlaceholder(), "", &f.readOnlyHosts, &f.newHost, owner.markRolesDirty)
 		roleChipListField(m, "role-script", m.BotsTrustedScriptsLabel(), m.BotsTrustedScriptsPlaceholder(), "", &f.trustedScripts, &f.newScript, owner.markRolesDirty)
 		roleChipListField(m, "role-mcp", m.BotsAllowedMCPServersLabel(), m.BotsAllowedMCPServersPlaceholder(), "", &f.allowedMCPServers, &f.newMCPServer, owner.markRolesDirty)
+		roleChipListField(m, "role-plugin", m.BotsAllowedPluginsLabel(), m.BotsAllowedPluginsPlaceholder(), "", &f.allowedPlugins, &f.newPlugin, owner.markRolesDirty)
 	})
 }
 

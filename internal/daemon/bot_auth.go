@@ -325,6 +325,8 @@ var externalCallerAllowedRPCMethods = map[string]bool{
 	"workspace.current":      true,
 	"daemon.status":          true,
 	"version":                true,
+	// plugin.cliExec 进入 handler 后由 authorizePluginCLIExec 按机器人 allowedPlugins 精确鉴权，其余 plugin.* 管理接口仍一律拒绝。
+	"plugin.cliExec": true,
 }
 
 // authorizeExternalCallerRPC 在 RPC 分发前按内核 peerPID 校验外部轮次的最小方法白名单：
@@ -339,6 +341,31 @@ func (d *Daemon) authorizeExternalCallerRPC(ctx context.Context, method string, 
 	}
 	if stream || !externalCallerAllowedRPCMethods[method] {
 		return rpc.Errorf(rpc.CodePermissionDenied, "RPC method %q is not allowed for external caller sessions", method)
+	}
+	return nil
+}
+
+// authorizePluginCLIExec 在 plugin.cliExec 入口按内核 peerPID 校验外部触发与只读机器人的插件白名单：
+// 1. 宿主手动终端或非只读内部会话沿用原行为直接放行；
+// 2. trust=external 或只读终端必须绑定具体机器人，且目标 pluginID 显式命中该机器人的 AllowedPlugins 白名单，否则硬拒绝。
+func (d *Daemon) authorizePluginCLIExec(ctx context.Context, pluginID string) error {
+	info, err := d.resolveRoleCaller(ctx, "")
+	if err != nil {
+		return err
+	}
+	if info.Trust != store.TrustExternal && !info.IsReadOnly {
+		return nil
+	}
+	pluginID = strings.TrimSpace(pluginID)
+	if pluginID == "" || info.BotID == "" || d.store == nil {
+		return rpc.Errorf(rpc.CodePermissionDenied, "plugin %q is not allowed for restricted or external caller sessions", pluginID)
+	}
+	bot, err := d.store.Bot(info.BotID)
+	if err != nil {
+		return rpc.Errorf(rpc.CodePermissionDenied, "plugin %q is not allowed for bot %q", pluginID, info.BotID)
+	}
+	if !agent.IsAllowedPluginID(pluginID, bot.AllowedPlugins) {
+		return rpc.Errorf(rpc.CodePermissionDenied, "plugin %q is not in bot %q allowedPlugins", pluginID, bot.ID)
 	}
 	return nil
 }

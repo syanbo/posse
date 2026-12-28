@@ -2260,6 +2260,8 @@
   "botsTrustedScriptsPlaceholder": "例如：/usr/local/bin/diag.sh",
   "botsAllowedMCPServersLabel": "允许的 MCP 服务",
   "botsAllowedMCPServersPlaceholder": "例如：analytics-lab",
+  "botsAllowedPluginsLabel": "允许的插件",
+  "botsAllowedPluginsPlaceholder": "例如：posse.android",
   "botsChipAdd": "添加",
   "botsChipRemove": "移除",
   "botsMemoryHint": "随机器人对话、终端、任务与定时自动注入；推荐用 /posse-learn 提案沉淀。",

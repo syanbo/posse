@@ -245,6 +245,7 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 	hasHosts := role != nil && len(role.ReadOnlyHosts) > 0
 	hasScripts := role != nil && len(role.TrustedScripts) > 0
 	hasMCP := role != nil && len(role.AllowedMCPServers) > 0
+	hasPlugins := role != nil && len(role.AllowedPlugins) > 0
 
 	ui.Column().Key("disc-basic-info").Style(style.Gap(12)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -364,6 +365,9 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 			}
 			if hasMCP {
 				expandableTags("mcpServers", m.BotsAllowedMCPServersLabel(), role.AllowedMCPServers, true, false)
+			}
+			if hasPlugins {
+				expandableTags("plugins", m.BotsAllowedPluginsLabel(), role.AllowedPlugins, true, false)
 			}
 		})
 	})

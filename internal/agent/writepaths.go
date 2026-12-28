@@ -16,6 +16,7 @@ type BotPolicyEntry struct {
 	ReadOnlyHosts     []string `json:"readOnlyHosts,omitempty"`
 	TrustedScripts    []string `json:"trustedScripts,omitempty"`
 	AllowedMCPServers []string `json:"allowedMcpServers,omitempty"`
+	AllowedPlugins    []string `json:"allowedPlugins,omitempty"`
 }
 
 type botPolicyFile struct {

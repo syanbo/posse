@@ -1616,6 +1616,7 @@ func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 		ReadOnlyHosts     []string `json:"readOnlyHosts"`
 		TrustedScripts    []string `json:"trustedScripts"`
 		AllowedMCPServers []string `json:"allowedMcpServers"`
+		AllowedPlugins    []string `json:"allowedPlugins"`
 	}
 	err := rpc.Call(ctx, socket, "bot.get", map[string]string{"id": roleID}, &role)
 	for rpc.Retryable(err) && ctx.Err() == nil {
@@ -1632,6 +1633,7 @@ func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 		ReadOnlyHosts:     role.ReadOnlyHosts,
 		TrustedScripts:    role.TrustedScripts,
 		AllowedMCPServers: role.AllowedMCPServers,
+		AllowedPlugins:    role.AllowedPlugins,
 	}, true
 }
 

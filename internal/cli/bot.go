@@ -160,6 +160,9 @@ func cmdRoleShow(e *env, args []string) error {
 		if len(r.AllowedMCPServers) > 0 {
 			fmt.Fprintf(e.out, "mcp:         %s\n", strings.Join(r.AllowedMCPServers, ", "))
 		}
+		if len(r.AllowedPlugins) > 0 {
+			fmt.Fprintf(e.out, "plugins:     %s\n", strings.Join(r.AllowedPlugins, ", "))
+		}
 		if r.Description != "" {
 			fmt.Fprintf(e.out, "description: %s\n", r.Description)
 		}
@@ -213,17 +216,18 @@ func cmdRoleAdd(e *env, args []string) error {
 	ws := fs.String("workspace", "", "optional default workspace ID or name")
 	color := fs.Int("color", 0, "palette color index (0..5)")
 	avatar := fs.String("avatar", "", "optional custom avatar image path")
-	var readOnlyHosts, trustedScripts, writePaths, allowMCP multiFlag
+	var readOnlyHosts, trustedScripts, writePaths, allowMCP, allowPlugins multiFlag
 	fs.Var(&readOnlyHosts, "read-only-host", "allowed HTTPS read-only query host (repeatable)")
 	fs.Var(&trustedScripts, "trusted-script", "trusted script absolute path or directory ending with / (repeatable)")
 	fs.Var(&writePaths, "write-path", "allowed write path glob (repeatable)")
 	fs.Var(&allowMCP, "allow-mcp-server", "allowed MCP server name exempt from ask/readonly blocking (repeatable)")
+	fs.Var(&allowPlugins, "allow-plugin", "allowed Posse plugin ID for plugin.cliExec under external/readonly sessions (repeatable)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 || strings.TrimSpace(*name) == "" {
-		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--sandbox readonly|workspace|host] [--workspace W] [--color 0..5] [--avatar PATH] [--write-path P]... [--read-only-host HOST]... [--trusted-script PATH]... [--allow-mcp-server NAME]...")
+		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--sandbox readonly|workspace|host] [--workspace W] [--color 0..5] [--avatar PATH] [--write-path P]... [--read-only-host HOST]... [--trusted-script PATH]... [--allow-mcp-server NAME]... [--allow-plugin ID]...")
 	}
 	params := map[string]any{
 		"name":               *name,
@@ -240,6 +244,7 @@ func cmdRoleAdd(e *env, args []string) error {
 		"readOnlyHosts":      []string(readOnlyHosts),
 		"trustedScripts":     []string(trustedScripts),
 		"allowedMcpServers":  []string(allowMCP),
+		"allowedPlugins":     []string(allowPlugins),
 		"caller":             os.Getenv("POSSE_TERMINAL_ID"),
 	}
 	if strings.TrimSpace(*soul) != "" {
@@ -269,15 +274,17 @@ func cmdRoleEdit(e *env, args []string) error {
 	color := fs.Int("color", 0, "palette color index (0..5)")
 	avatar := fs.String("avatar", "", "custom avatar image path")
 	clearAvatar := fs.Bool("clear-avatar", false, "remove custom avatar")
-	var readOnlyHosts, trustedScripts, writePaths, allowMCP multiFlag
+	var readOnlyHosts, trustedScripts, writePaths, allowMCP, allowPlugins multiFlag
 	fs.Var(&readOnlyHosts, "read-only-host", "replace read-only host allowlist (repeatable)")
 	fs.Var(&trustedScripts, "trusted-script", "replace trusted scripts allowlist (repeatable)")
 	fs.Var(&writePaths, "write-path", "replace allowed write paths (repeatable)")
 	fs.Var(&allowMCP, "allow-mcp-server", "replace allowed MCP server names (repeatable)")
+	fs.Var(&allowPlugins, "allow-plugin", "replace allowed Posse plugin IDs (repeatable)")
 	clearHosts := fs.Bool("clear-read-only-hosts", false, "clear read-only host allowlist")
 	clearScripts := fs.Bool("clear-trusted-scripts", false, "clear trusted scripts allowlist")
 	clearWritePaths := fs.Bool("clear-write-paths", false, "clear allowed write paths")
 	clearAllowMCP := fs.Bool("clear-allow-mcp-servers", false, "clear allowed MCP server names")
+	clearAllowPlugins := fs.Bool("clear-allow-plugins", false, "clear allowed Posse plugin IDs")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -356,6 +363,11 @@ func cmdRoleEdit(e *env, args []string) error {
 	} else if set["allow-mcp-server"] {
 		cur.AllowedMCPServers = []string(allowMCP)
 	}
+	if *clearAllowPlugins {
+		cur.AllowedPlugins = []string{}
+	} else if set["allow-plugin"] {
+		cur.AllowedPlugins = []string(allowPlugins)
+	}
 	params := map[string]any{
 		"id":                 cur.ID,
 		"name":               cur.Name,
@@ -378,6 +390,9 @@ func cmdRoleEdit(e *env, args []string) error {
 	}
 	if *clearAllowMCP || set["allow-mcp-server"] {
 		params["allowedMcpServers"] = cur.AllowedMCPServers
+	}
+	if *clearAllowPlugins || set["allow-plugin"] {
+		params["allowedPlugins"] = cur.AllowedPlugins
 	}
 	if set["soul"] {
 		params["soul"] = *soul
