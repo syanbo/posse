@@ -353,8 +353,8 @@ func (a *app) projectIconDialog() {
 		ui.Column().Style(s.Width(420), s.MaxWidth(s.Percent(100)), s.Shrink(1), s.MinHeight(0), s.Gap(12)).Children(func() {
 			m := L()
 			titleText(m.ProjectIconTitle(), fsTitle)
-			ui.ScrollView().Key("proj-icon-scroll").Style(s.Shrink(1), s.MinHeight(0)).Children(func() {
-				ui.Column().Style(s.Gap(12)).Children(func() {
+			ui.ScrollView().Key("proj-icon-scroll").Style(s.Margin(0, -dialogPad), s.Shrink(1), s.MinHeight(0)).Children(func() {
+				ui.Column().Style(s.Gap(12), s.Padding(2, dialogPad)).Children(func() {
 					a.reactive(func() {
 						c := ui.Current()
 						t, m := c.Theme(), L()

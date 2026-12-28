@@ -853,7 +853,7 @@ func (a *app) scheduleSidebarList() {
 	canReorder := a.request().canWrite() && len(a.sched.list) > 1
 	list := ui.List(a.sched.list, func(sc scheduleInfo) string { return sc.ID }, func(sc scheduleInfo, lr ui.ListRow) {
 		a.scheduleRow(sc, lr, canReorder)
-	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0), style.Gap(4))
+	}).Style(style.Grow(1), style.Padding(0, 4, 8, 0), style.Gap(4))
 	if canReorder {
 		list.Reorder(func(rows []int, to int) {
 			a.reorderSchedules(rows, to)
@@ -1041,15 +1041,15 @@ func (a *app) scheduleOverviewCard() {
 // scheduleDetailSplit 为宽屏方案 D 左右双栏：左栏独立滚动承载操作、配置与记忆，右栏独立滚动专注运行收件箱与历史。
 func (a *app) scheduleDetailSplit(sc scheduleInfo) {
 	ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
-		ui.ScrollView().TrackScroll(a.scrollSlot("sched-left", sc.ID)).Style(style.Width(sz(368)), style.NoShrink(true)).Children(func() {
-			ui.Column().Style(style.Gap(pageGap), style.Padding(pageGap, 0, pageGap+16, pageGap)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollSlot("sched-left", sc.ID)).Style(style.Width(sz(380)), style.NoShrink(true)).Children(func() {
+			ui.Column().Style(style.Gap(pageGap), style.Padding(pageGap, pageGap, pageGap+16, pageGap)).Children(func() {
 				a.scheduleActionCard(sc)
 				a.scheduleConfigCard(sc)
 				a.scheduleMemoryCard(sc)
 			})
 		})
 		ui.ScrollView().TrackScroll(a.scrollSlot("sched-runs", sc.ID)).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-			ui.Column().Style(style.Gap(pageGap), style.Padding(pageGap, pageGap, pageGap+16, pageGap)).Children(func() {
+			ui.Column().Style(style.Gap(pageGap), style.Padding(pageGap, pageGap, pageGap+16, 0)).Children(func() {
 				a.scheduleRunsBlock(sc)
 			})
 		})
@@ -1510,7 +1510,7 @@ func (a *app) scheduleDialog() {
 			promptSig := ptrSignal(&s.fPrompt, bumpForm)
 			var nameIn ui.Element
 
-			ui.ScrollView().Key("schedule-fields").TrackScroll(a.scrollSlot("sched-dialog", s.editID)).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
+			ui.ScrollView().Key("schedule-fields").TrackScroll(a.scrollSlot("sched-dialog", s.editID)).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -dialogPad), style.Padding(2, dialogPad)).Children(func() {
 				chooseWorkspaceTitle(&s.fWorkspace, a.workspaceChoices(m, a.workspaces), bumpForm)
 				nameIn = fieldInputSig(nameSig, m.SchedFieldName()).Key("sched-name")
 				if s.focusName {

@@ -5210,8 +5210,8 @@ func (a *app) newWorkspaceDialog() {
 					}
 					go a.newRequest.createWorkspace(m, params)
 				}
-				ui.ScrollView().Style(style.Shrink(1), style.MinHeight(0)).Children(func() {
-					ui.Column().Style(style.Gap(12), style.Padding(2, 0)).Children(func() {
+				ui.ScrollView().Style(style.Margin(0, -dialogPad), style.Shrink(1), style.MinHeight(0)).Children(func() {
+					ui.Column().Style(style.Gap(12), style.Padding(2, dialogPad)).Children(func() {
 						ui.Column().Style(style.Gap(6)).Children(func() {
 							a.projectSelect(&a.newProject)
 							hint := m.NewWorkspaceFolderHint()

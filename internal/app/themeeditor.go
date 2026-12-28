@@ -781,8 +781,8 @@ func (a *app) themeEditorDialog() {
 				m := L()
 				zh := isChineseLocale()
 				// 中间主体放入可滚动容器，确保最小窗口高度或大字号下底栏主操作按钮始终可见可点。
-				ui.ScrollView().Key("te-scroll").TrackScroll(&te.scroll).Style(style.Shrink(1), style.MinHeight(0)).Children(func() {
-					ui.Column().Style(style.Gap(8)).Children(func() {
+				ui.ScrollView().Key("te-scroll").TrackScroll(&te.scroll).Style(style.Margin(0, -dialogPad), style.Shrink(1), style.MinHeight(0)).Children(func() {
+					ui.Column().Style(style.Gap(8), style.Padding(2, dialogPad)).Children(func() {
 						// 2. Colors 标题行：左侧标题 + 基于预设下拉，右侧实时预览开关
 						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 							bodyText(m.ThemeEditorColorsTitle(), style.FontWeight(style.Weight(fwBold)))

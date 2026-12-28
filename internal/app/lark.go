@@ -1044,15 +1044,17 @@ func (a *app) larkChatEditorBody() {
 		rolesAlertBox(style.Palette.Danger, l.err)
 	}
 
-	// 中间自适应可滚表单区（小窗和大字号下底部操作栏始终留在视口内）
+	// 中间自适应可滚表单区（小窗和大字号下底部操作栏始终留在视口内）；
+	// 滚动区向两边扩到弹窗内边距里，内容再缩回来：滚动条落在弹窗最右边缘，不贴压输入框与按钮。
 	ui.ScrollView().Key(fmt.Sprint("lark-chat-edit-scroll-", l.chatEditGen)).TrackScroll(l.chatScroll).Style(
+		style.Margin(0, -dialogPad),
 		style.Shrink(1),
 		style.MinHeight(0),
 		style.Dynamic(func() style.Attr {
 			return style.MaxHeight(max(sz(200), c.Size().Get().Height-sz(220)))
 		}),
 	).Children(func() {
-		ui.Column().Style(style.Gap(12), style.Padding(2, 2, 4, 2)).Children(func() {
+		ui.Column().Style(style.Gap(12), style.Padding(2, dialogPad, 4, dialogPad)).Children(func() {
 			// 从「角色」Tab 新建派驻且存在多个连接时，允许在弹窗内直接切换目标飞书连接
 			if l.chatEditOriginTab == 0 && l.chatEditIsNew && len(l.bots) > 1 {
 				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {

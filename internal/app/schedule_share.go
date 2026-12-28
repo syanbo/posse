@@ -465,7 +465,7 @@ func (a *app) scheduleExportDialog() {
 				titleText(m.SchedExportTitle(), fsTitle)
 			})
 
-			ui.ScrollView().Key("schedule-export-body").TrackScroll(a.scrollSlot("sched-export", "")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
+			ui.ScrollView().Key("schedule-export-body").TrackScroll(a.scrollSlot("sched-export", "")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -dialogPad), style.Padding(2, dialogPad)).Children(func() {
 				ui.Column().Style(style.Background(p.code), style.Radius(rControl), style.Padding(8, 12), style.Gap(4)).Children(func() {
 					bodyText(s.exportTarget.Name, style.FontWeight(style.Weight(fwMedium)))
 					if s.exportPreview != nil && s.exportPreview.HasRole {
@@ -812,7 +812,7 @@ func (a *app) scheduleImportDialog() {
 			})
 			nameSig := ptrSignal(&s.importName, bumpForm)
 
-			ui.ScrollView().Key("schedule-import-fields").TrackScroll(a.scrollSlot("sched-import", "")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
+			ui.ScrollView().Key("schedule-import-fields").TrackScroll(a.scrollSlot("sched-import", "")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -dialogPad), style.Padding(2, dialogPad)).Children(func() {
 				chooseWorkspaceTitle(&s.importWorkspace, a.workspaceChoices(m, a.workspaces), a.markDirty)
 				fieldAreaSig(rawSig, m.SchedImportPasteHint(), 110).Key("sched-import-raw")
 

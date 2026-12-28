@@ -269,8 +269,8 @@ func (a *app) drawPluginSurfaceRightRail(s *pluginSurfaceSession, res plugin.Sur
 				hline().Style(style.Margin(0, 8))
 			}
 
-			// 中部高频控制区 + 「更多」入口（可滚动适配小窗，统一分组留白与按钮节奏）
-			ui.ScrollView().Key("rail-mid-"+s.deviceID).TrackScroll(midScroll).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			// 中部高频控制区 + 「更多」入口（可滚动适配小窗，窄竖条隐藏滚动条避免压住图标按钮与抢占点击区）
+			ui.ScrollView().Key("rail-mid-"+s.deviceID).TrackScroll(midScroll).Scrollbars(false).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.Padding(6, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
 						for _, item := range midItems {

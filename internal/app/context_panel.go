@@ -235,7 +235,7 @@ func (a *app) instructionsSubPanel(w *workspace) {
 	}
 
 	ui.ScrollView().TrackScroll(a.scrollSlot("instructions-panel", w.ID)).Style(style.Grow(1)).Children(func() {
-		ui.Column().Style(style.Padding(4, 8, 16, 8), style.Gap(2)).Children(func() {
+		ui.Column().Style(style.Padding(4, 12, 16, 12), style.Gap(2)).Children(func() {
 			switch {
 			case p.poll.at.IsZero():
 				usageNote(m.CommonScanning())
@@ -365,7 +365,7 @@ func (a *app) memorySubPanel(w *workspace) {
 	showHeaders := len(groupOrder) > 1
 
 	ui.ScrollView().TrackScroll(a.scrollSlot("memory-panel", w.ID)).Style(style.Grow(1)).Children(func() {
-		ui.Column().Style(style.Padding(4, 8, 16, 8), style.Gap(2)).Children(func() {
+		ui.Column().Style(style.Padding(4, 12, 16, 12), style.Gap(2)).Children(func() {
 			switch {
 			case p.poll.at.IsZero():
 				usageNote(m.CommonScanning())
@@ -807,8 +807,10 @@ func (a *app) memoryPreviewDialog() {
 				if body == "" {
 					body = m.CommonScanning()
 				}
-				ui.ScrollView().TrackScroll(&v.scroll).Style(style.MaxHeight(380)).Children(func() {
-					bodyText(body, style.LineHeight(1.5)).Selectable()
+				ui.ScrollView().TrackScroll(&v.scroll).Style(style.MaxHeight(380), style.Margin(0, -dialogPad)).Children(func() {
+					ui.Box().Style(style.Padding(0, dialogPad)).Children(func() {
+						bodyText(body, style.LineHeight(1.5)).Selectable()
+					})
 				})
 			})
 			dialogFooter(m.CommonClose(), func() {

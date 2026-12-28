@@ -156,7 +156,8 @@ func (a *app) navigationItems(local, target *app) {
 	}
 	onWorkspaces := a.workspaceModule()
 	order := a.navigationOrder()
-	ui.ScrollView().TrackScroll(a.scrollSlot("nav", "nav")).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+	// 窄图标栏总宽仅 41px，隐藏覆盖式滚动条避免压住磁贴与右上角角标，仍支持滚轮与触控板滚动。
+	ui.ScrollView().TrackScroll(a.scrollSlot("nav", "nav")).Scrollbars(false).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Align(style.Center)).Children(func() {
 			secondary := false
 			for _, id := range order {

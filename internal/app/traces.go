@@ -270,8 +270,8 @@ func (a *app) tracesDialog() {
 			ui.Column().Style(style.Width(520), style.Gap(12)).Children(func() {
 				titleText(v.title, fsTitle)
 				ui.Text(v.body).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
-				ui.ScrollView().TrackScroll(listScroll).Style(style.MaxHeight(sz(320))).Children(func() {
-					ui.Column().Style(style.Gap(12)).Children(func() {
+				ui.ScrollView().TrackScroll(listScroll).Style(style.MaxHeight(sz(320)), style.Margin(0, -dialogPad)).Children(func() {
+					ui.Column().Style(style.Gap(12), style.Padding(2, dialogPad)).Children(func() {
 						for i := range v.rows {
 							a.traceRowView(&v.rows[i])
 						}

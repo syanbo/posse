@@ -1270,8 +1270,8 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 		if ts.filesHint != "" {
 			mutedText(errtext.Message(ts.filesHint))
 		}
-		ui.ScrollView().Key("tool-files-list").TrackScroll(listScroll).Style(style.Height(sz(300)), style.Width(style.Fill)).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+		ui.ScrollView().Key("tool-files-list").TrackScroll(listScroll).Style(style.Height(sz(300)), style.Margin(0, -dialogPad)).Children(func() {
+			ui.Column().Style(style.Gap(2), style.Padding(0, dialogPad)).Children(func() {
 				for _, e := range ts.entries {
 					entry := e
 					row := toolListRow("f-"+entry.Path, 8, pal)
@@ -1493,8 +1493,8 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 	owner.reactive(func() {
 		_, pal := curPalette()
 		q := strings.ToLower(strings.TrimSpace(ts.appQuery))
-		ui.ScrollView().Key("tool-apps-list").TrackScroll(listScroll).Style(style.Height(sz(300)), style.Width(style.Fill)).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+		ui.ScrollView().Key("tool-apps-list").TrackScroll(listScroll).Style(style.Height(sz(300)), style.Margin(0, -dialogPad)).Children(func() {
+			ui.Column().Style(style.Gap(2), style.Padding(0, dialogPad)).Children(func() {
 				for _, item := range ts.apps {
 					appItem := item
 					if !ts.appShowAll && appItem.System {
@@ -1757,7 +1757,7 @@ func (a *app) drawLogsToolBody(ts *pluginToolState) {
 		ui.ScrollView().Key("tool-logs-list").TrackScroll(listScroll).Style(
 			style.Height(sz(340)),
 			style.Width(style.Fill),
-			style.Padding(8),
+			style.Padding(8, 12, 8, 8),
 			style.Radius(rRow),
 			style.Background(pal.fill),
 		).Children(func() {
@@ -2091,8 +2091,8 @@ func (a *app) drawRunnerToolBody(ts *pluginToolState) {
 			if len(ts.runnerTeams) == 0 {
 				smallText(m.DeviceRunnerNoIdentities(), style.Palette.TextMuted)
 			} else {
-				ui.ScrollView().Key("runner-id-list").TrackScroll(idScroll).Style(style.MaxHeight(sz(132)), style.Width(style.Fill)).Children(func() {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+				ui.ScrollView().Key("runner-id-list").TrackScroll(idScroll).Style(style.MaxHeight(sz(132)), style.Margin(0, -dialogPad)).Children(func() {
+					ui.Column().Style(style.Gap(2), style.Padding(0, dialogPad)).Children(func() {
 						for _, item := range ts.runnerTeams {
 							tm := item
 							selected := ts.runnerTeamID != "" && strings.EqualFold(ts.runnerTeamID, tm.TeamID)

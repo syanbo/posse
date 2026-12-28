@@ -184,7 +184,7 @@ func (a *app) discHistoryChatsView(d *discDetail, botID string) {
 		}
 
 		ui.ScrollView().TrackScroll(a.scrollSlot("disc-hist-chats", botID+":"+h.chatScope+":"+h.chatStatus+":"+q)).Style(style.Grow(1)).Children(func() {
-			ui.Column().Style(style.Padding(4, 8, 16, 8), style.Gap(2)).Children(func() {
+			ui.Column().Style(style.Padding(4, 12, 16, 8), style.Gap(2)).Children(func() {
 				if len(list) == 0 {
 					msg := m.DiscHistoryArchivedEmpty()
 					if q != "" {

@@ -325,8 +325,8 @@ func winkfoldPickerPanel(key string, st *winkfoldPickerState, currentRef string,
 					if round {
 						imgRadius = full(imgSize)
 					}
-					ui.ScrollView().Key(key + "-scroll-" + string(pack)).Style(style.Height(sz(168))).Children(func() {
-						ui.Row().Style(style.Gap(6), style.Wrap(true), style.Padding(2, 2)).Children(func() {
+					ui.ScrollView().Key(key+"-scroll-"+string(pack)).Style(style.Height(sz(168)), style.Margin(0, -12)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Wrap(true), style.Padding(2, 12)).Children(func() {
 							for _, it := range items {
 								it := it
 								selected := hasSelected && selectedItem.ID == it.ID

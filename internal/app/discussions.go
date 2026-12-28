@@ -5108,7 +5108,7 @@ func (a *app) discSearchResults(d *discDetail, compact bool) {
 	_, p := curPalette()
 	b, m := &a.disc, L()
 	ui.ScrollView().TrackScroll(a.scrollSlot("disc-search", d.key+":"+b.searchQ)).Style(style.Grow(1)).Children(func() {
-		ui.Column().Style(style.Padding(8), style.Gap(2)).Children(func() {
+		ui.Column().Style(style.Padding(8, 12), style.Gap(2)).Children(func() {
 			if len(b.hits) == 0 {
 				mutedText(m.DiscNoMatches(), style.Padding(8, 8))
 			}

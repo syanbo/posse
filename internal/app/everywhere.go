@@ -649,11 +649,11 @@ func (a *app) quickDialog() {
 					ui.Text(m.FilesNoMatches()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 				default:
 					c := ui.Current()
-					ui.ScrollView().TrackScroll(a.scrollSlot("quick", fmt.Sprint(q.tab, ":", q.query))).Style(style.Shrink(1), style.MinHeight(0), style.MaxHeight(func() float32 {
+					ui.ScrollView().TrackScroll(a.scrollSlot("quick", fmt.Sprint(q.tab, ":", q.query))).Style(style.Margin(0, -dialogPad), style.Shrink(1), style.MinHeight(0), style.MaxHeight(func() float32 {
 						wh := c.Size().Get().Height
 						return max(sz(140), min(float32(420), wh-sz(220)))
 					})).Children(func() {
-						ui.Column().Style(style.Gap(2)).Children(func() {
+						ui.Column().Style(style.Gap(2), style.Padding(0, dialogPad)).Children(func() {
 							k := 0
 							for i, it := range items {
 								if it.header != "" {

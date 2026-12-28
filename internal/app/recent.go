@@ -499,7 +499,7 @@ func (a *app) recentListWithTarget(w *workspace, target recentTarget, scopeFilte
 		q := strings.TrimSpace(r.query)
 		agentFilter := historyAgents[r.agent]
 		ui.ScrollView().TrackScroll(a.scrollSlot("recent", target.key+":"+agentFilter+":"+q)).Style(style.Grow(1)).Children(func() {
-			ui.Column().Style(style.Padding(4, 8, 16, 8), style.Gap(2)).Children(func() {
+			ui.Column().Style(style.Padding(4, 12, 16, 8), style.Gap(2)).Children(func() {
 				if q != "" {
 					if r.searchErr != "" {
 						usageNote(m.HistoryQueryFailed(r.searchErr))

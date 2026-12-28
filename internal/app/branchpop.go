@@ -742,8 +742,14 @@ func (a *app) branchPopupView(w *workspace) {
 			}
 			query := strings.ToLower(strings.TrimSpace(bp.query))
 			bp.rows = bp.rows[:0]
-			ui.ScrollView().TrackScroll(a.scrollSlot("branch-pop", w.ID+":"+query)).Style(style.Grow(1), style.Shrink(1)).Children(func() {
-				ui.Column().Style(style.Gap(2)).Children(func() {
+			// 调宽把手在左（GitInTabBar）时滚动区扩到浮层右缘贴边；把手在右时保留右侧 6px 把手热区，
+			// 两种布局都在内容右侧留 12px 避开滚动条轨道，避免压住行底色与行尾文字。
+			scroll := ui.ScrollView().TrackScroll(a.scrollSlot("branch-pop", w.ID+":"+query)).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0))
+			if a.state.GitInTabBar {
+				scroll.Style(style.Margin(0, -6, 0, 0))
+			}
+			scroll.Children(func() {
+				ui.Column().Style(style.Gap(2), style.Padding(0, 12, 0, 0)).Children(func() {
 					if query == "" {
 						a.branchActions(w, v)
 						hline().Style(style.Margin(4, 6))

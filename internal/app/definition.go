@@ -332,8 +332,8 @@ func (a *app) defDialog() {
 			if p.scroll == nil {
 				p.scroll = ui.NewScrollState()
 			}
-			ui.ScrollView().TrackScroll(p.scroll).Style(style.MaxHeight(400)).Children(func() {
-				ui.Column().Style(style.Gap(2)).Children(func() {
+			ui.ScrollView().TrackScroll(p.scroll).Style(style.MaxHeight(400), style.Margin(0, -dialogPad)).Children(func() {
+				ui.Column().Style(style.Gap(2), style.Padding(0, dialogPad)).Children(func() {
 					for i, d := range p.defs {
 						idx := i
 						defRow(d, i == p.sel, p.moved).OnClick(func() {

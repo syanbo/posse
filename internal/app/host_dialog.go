@@ -329,7 +329,7 @@ func (a *app) hostDialog() {
 					}
 
 					// 滚动区向两边扩到弹窗内边距里，内容再缩回来：滚动条落在右边留白上，不压输入框和按钮；上下留 2px 防聚焦框被裁
-					scroll := ui.ScrollView().Key("host-dialog-scroll").Style(s.Margin(0, -cardPad), s.Shrink(1), s.MinHeight(0))
+					scroll := ui.ScrollView().Key("host-dialog-scroll").Style(s.Margin(0, -dialogPad), s.Shrink(1), s.MinHeight(0))
 					if isEdit {
 						scrollSize := scroll.Size()
 						ui.Watch(scrollSize.Get, func(cur, _ ui.Size) {
@@ -350,7 +350,7 @@ func (a *app) hostDialog() {
 						scroll.Style(s.MaxHeight(scrollMax))
 					}
 					scroll.Children(func() {
-						ui.Column().Style(s.Gap(12), s.Padding(2, cardPad)).Children(func() {
+						ui.Column().Style(s.Gap(12), s.Padding(2, dialogPad)).Children(func() {
 							if onOverview {
 								a.hostOverviewTab(owner, d)
 								return

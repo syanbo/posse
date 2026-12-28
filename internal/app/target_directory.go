@@ -516,7 +516,7 @@ func (a *app) targetDirectoryDialogBody() {
 							d.enter(entry.Name)
 							a.markDirty()
 						})
-					}).Style(s.Grow(1))
+					}).Style(s.Grow(1), s.Margin(0, -dialogPad), s.Padding(0, dialogPad))
 					list.Element.Key(d.seq).TrackScroll(&d.scroll)
 					fadeEdges(list.Element, &d.scroll, p.raised)
 				}

@@ -225,11 +225,11 @@ func (a *app) roleMultiPickerDialog() {
 					filtered = append(filtered, r)
 				}
 
-				ui.ScrollView().Key("rmp-list").TrackScroll(listScroll).Style(s.Shrink(1), s.MinHeight(0), s.MaxHeight(func() float32 {
+				ui.ScrollView().Key("rmp-list").TrackScroll(listScroll).Style(s.Margin(0, -dialogPad), s.Shrink(1), s.MinHeight(0), s.MaxHeight(func() float32 {
 					wh := c.Size().Get().Height
 					return max(sz(120), min(sz(280), wh-sz(240)))
 				})).Children(func() {
-					ui.Column().Style(s.Gap(4)).Children(func() {
+					ui.Column().Style(s.Gap(4), s.Padding(2, dialogPad)).Children(func() {
 						if len(filtered) == 0 {
 							ui.Text(m.BotsModalNoMatches()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
 							return

@@ -668,8 +668,8 @@ func (a *app) historyResumeDialog() {
 			if p.scroll == nil {
 				p.scroll = ui.NewScrollState()
 			}
-			ui.ScrollView().TrackScroll(p.scroll).Style(style.MaxHeight(sz(320))).Children(func() {
-				ui.Column().Style(style.Gap(4)).Children(func() {
+			ui.ScrollView().TrackScroll(p.scroll).Style(style.MaxHeight(sz(320)), style.Margin(0, -dialogPad)).Children(func() {
+				ui.Column().Style(style.Gap(4), style.Padding(0, dialogPad)).Children(func() {
 					any := false
 					for _, w := range a.workspaces {
 						if w.Missing || a.isChat(w.ID) {

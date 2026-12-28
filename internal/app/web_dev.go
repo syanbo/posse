@@ -1030,7 +1030,7 @@ func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *
 	if wd.dev.scroll == nil {
 		wd.dev.scroll = ui.NewScrollState()
 	}
-	ui.ScrollView().Key("wdev-console-scroll").TrackScroll(wd.dev.scroll).Style(style.Grow(1), style.Padding(4, 8), style.Gap(2)).Children(func() {
+	ui.ScrollView().Key("wdev-console-scroll").TrackScroll(wd.dev.scroll).Style(style.Grow(1), style.Padding(4, 12, 4, 8), style.Gap(2)).Children(func() {
 		for _, r := range rows {
 			r := r
 			fg := style.Palette.Text

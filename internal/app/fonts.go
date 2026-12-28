@@ -447,7 +447,7 @@ func (a *app) fontList(p *fontPick, current, fallback, defaultLabel string, pick
 		row.OnClick(func() {
 			choose(r.family)
 		})
-	}).RowHeight(fontRowHeight()+2).Style(style.Height(min(float32(len(rows))*(fontRowHeight()+2), 320)), style.NoShrink(true)) // 每行上方留 2
+	}).RowHeight(fontRowHeight()+2).Style(style.Height(min(float32(len(rows))*(fontRowHeight()+2), 320)), style.NoShrink(true), style.Margin(0, -6), style.Padding(0, 12, 0, 6)) // 每行上方留 2；扩到浮层边缘让滚动条贴边，右留 12 避开滚动条
 	list.TrackScroll(p.scroll)
 	if p.needScroll && p.hl >= 0 && p.hl < len(rows) {
 		list.ScrollTo(p.hl, p.scrollAlign)

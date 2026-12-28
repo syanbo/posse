@@ -1417,7 +1417,7 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 				i, l := it.idx, it.line
 				first := i == 0 || lines[i-1].Hash != l.Hash
 				uncommitted := strings.Trim(l.Hash, "0") == ""
-				row := ui.Row().Key(i).Style(style.Height(sz(22)), style.Gap(8), style.Align(style.Center))
+				row := ui.Row().Key(i).Style(style.Height(sz(22)), style.Padding(0, 16, 0, 0), style.Gap(8), style.Align(style.Center))
 				if !uncommitted && bd.sel != nil && bd.sel.info.Hash == l.Hash {
 					row.Style(style.Background(p.tint))
 				}

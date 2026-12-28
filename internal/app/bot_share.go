@@ -819,7 +819,7 @@ func (a *app) botExportDialog() {
 				titleText(m.BotsExportTitle(), fsTitle)
 			})
 
-			ui.ScrollView().Key("bot-export-body").TrackScroll(st.exportScroll.get("export")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
+			ui.ScrollView().Key("bot-export-body").TrackScroll(st.exportScroll.get("export")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -dialogPad), style.Padding(2, dialogPad)).Children(func() {
 				// 机器人摘要卡
 				ui.Row().Style(style.Background(p.code), style.Radius(rControl), style.Padding(8, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
 					owner.roleAvatar(st.exportTarget, compactBox())
@@ -1217,7 +1217,7 @@ func (a *app) botImportDialog() {
 			})
 			nameSig := ptrSignal(&st.importName, bumpForm)
 
-			ui.ScrollView().Key("bot-import-fields").TrackScroll(st.importScroll.get("import")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
+			ui.ScrollView().Key("bot-import-fields").TrackScroll(st.importScroll.get("import")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -dialogPad), style.Padding(2, dialogPad)).Children(func() {
 				fieldAreaSig(rawSig, m.BotsImportPasteHint(), 110).Key("bot-import-raw")
 
 				if k.importErr != "" {

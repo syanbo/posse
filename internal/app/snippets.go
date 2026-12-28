@@ -959,8 +959,8 @@ func (a *app) snippetsListView(st *snippetsState) {
 				return
 			}
 
-			ui.ScrollView().TrackScroll(&st.scroll).Style(s.Grow(1), s.Shrink(1), s.MaxHeight(460)).Children(func() {
-				ui.Column().Style(s.Gap(2)).Children(func() {
+			ui.ScrollView().TrackScroll(&st.scroll).Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.MaxHeight(460), s.Margin(0, -8)).Children(func() {
+				ui.Column().Style(s.Gap(2), s.Padding(0, 12, 0, 8)).Children(func() {
 					for i, item := range filtered {
 						it := item
 						idx := i

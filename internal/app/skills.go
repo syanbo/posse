@@ -1062,7 +1062,7 @@ func (a *app) skillsSubPanel(w *workspace) {
 		})
 	}
 	ui.ScrollView().TrackScroll(a.scrollSlot("skills-panel", w.ID)).Style(style.Grow(1)).Children(func() {
-		ui.Column().Style(style.Padding(8, 8, 16, 8), style.Gap(2)).Children(func() {
+		ui.Column().Style(style.Padding(8, 12, 16, 12), style.Gap(2)).Children(func() {
 			switch {
 			case p.poll.at.IsZero():
 				usageNote(m.CommonScanning())
@@ -1156,10 +1156,10 @@ func (a *app) skillChangeDialog() {
 					bodyText(what, style.TextColor(style.Palette.TextMuted))
 					ui.Text(shortPath(ch.File)).Style(style.FontSize(fsSmall), style.Font(monoFont)).Selectable()
 				})
-				ui.ScrollView().TrackScroll(diffScroll).Style(style.MaxHeight(sz(260))).Children(func() {
-					ui.Column().Style(style.Padding(8, 0), style.Radius(rCard), style.Background(p.code)).Children(func() {
+				ui.ScrollView().TrackScroll(diffScroll).Style(style.MaxHeight(sz(260)), style.Radius(rCard), style.Background(p.code)).Children(func() {
+					ui.Column().Style(style.Padding(8, 0)).Children(func() {
 						for _, l := range skills.Diff(ch.Before, ch.After, 3) {
-							row := ui.Row().Style(style.Padding(0, 12))
+							row := ui.Row().Style(style.Padding(0, 16, 0, 12))
 							fg := style.Palette.Text
 							text := string(l.Kind) + " " + l.Text
 							switch l.Kind {
@@ -1593,8 +1593,8 @@ func (a *app) skillInstallPicker() {
 		})
 		return
 	}
-	ui.ScrollView().TrackScroll(a.scrollSlot("skill-install-list", v.source)).Style(style.MaxHeight(280)).Children(func() {
-		ui.Column().Style(style.Gap(12)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollSlot("skill-install-list", v.source)).Style(style.MaxHeight(280), style.Margin(0, -dialogPad)).Children(func() {
+		ui.Column().Style(style.Gap(12), style.Padding(2, dialogPad)).Children(func() {
 			ui.CheckboxGroup(L().SkillsPickAll(len(v.listed)), func() {
 				group := ""
 				for i, l := range v.listed {

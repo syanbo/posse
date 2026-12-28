@@ -639,8 +639,8 @@ func (a *app) drawPluginAddDialog() {
 					bumpForm()
 				})
 
-				ui.ScrollView().Key("plugin-add-scroll").Style(s.Shrink(1), s.MinHeight(0)).Children(func() {
-					ui.Column().Style(s.MinHeight(sz(116)), s.Gap(12)).Children(func() {
+				ui.ScrollView().Key("plugin-add-scroll").Style(s.Margin(0, -dialogPad), s.Shrink(1), s.MinHeight(0)).Children(func() {
+					ui.Column().Style(s.MinHeight(sz(116)), s.Gap(12), s.Padding(2, dialogPad)).Children(func() {
 						ui.DynamicOn(tabSig.Get, func(tab int) {
 							switch tab {
 							case 0:
@@ -771,8 +771,8 @@ func (a *app) drawPluginNewScriptDialog() {
 
 			ui.Column().Style(s.Width(sz(460)), s.MaxWidth(s.Percent(100)), s.Shrink(1), s.MinHeight(0), s.Gap(12)).Children(func() {
 				titleText(m.PluginsNewScriptTitle(), fsTitle)
-				ui.ScrollView().Key("plugin-script-scroll").Style(s.Shrink(1), s.MinHeight(0)).Children(func() {
-					ui.Column().Style(s.Gap(12)).Children(func() {
+				ui.ScrollView().Key("plugin-script-scroll").Style(s.Margin(0, -dialogPad), s.Shrink(1), s.MinHeight(0)).Children(func() {
+					ui.Column().Style(s.Gap(12), s.Padding(2, dialogPad)).Children(func() {
 						nameIn := fieldBox(nameSig, &dlg.name, m.PluginsNewScriptName(), 0, 0, false, nil)
 						nameIn.Key("plugin-script-name").AutoFocus()
 						nameIn.OnChange(func() {

@@ -437,7 +437,7 @@ func (a *app) themePickerDialog(host int) {
 							owner.previewThemeOption(fam)
 							owner.commitThemePicker()
 						})
-					}).RowHeight(rowH).Style(style.Height(listH), style.Shrink(1), style.MinHeight(0))
+					}).RowHeight(rowH).Style(style.Height(listH), style.Shrink(1), style.MinHeight(0), style.Margin(0, -dialogPad), style.Padding(0, dialogPad))
 					list.Key("theme-picker-list")
 					list.TrackScroll(tp.scroll)
 					fadeEdges(list.Element, tp.scroll, style.Palette.Background)

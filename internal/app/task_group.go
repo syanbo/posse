@@ -321,7 +321,7 @@ func (a *app) taskGroupDialog() {
 								style.MinHeight(0),
 								style.Background(p.code),
 								style.Radius(rSmall),
-								style.Padding(8, 10),
+								style.Padding(8, 12),
 							).Children(func() {
 								ui.Text(bodyContent).Style(style.FontSize(fsSmall), style.LineHeight(1.5))
 							})

@@ -352,7 +352,7 @@ func (a *app) rollbackMain(g *gitState) {
 		box.Children(func() {
 			list := ui.List(rows, func(row treeRow) string { return row.path }, func(row treeRow, _ ui.ListRow) {
 				a.rollbackRowView(g, row)
-			}).Style(style.Grow(1), style.Padding(4, 0))
+			}).Style(style.Grow(1), style.Padding(4, 6, 4, 0))
 			list.TrackScroll(r.ensureList())
 		})
 		ui.Checkbox(ptrSignal(&r.delNew, a.markDirty), L().RollbackDeleteNew())
