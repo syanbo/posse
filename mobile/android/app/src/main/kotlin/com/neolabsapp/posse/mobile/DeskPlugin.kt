@@ -222,7 +222,7 @@ class DeskPlugin(
                 main.post { result.error("bad_address", "no address to connect to", null) }
                 return@execute
             }
-            val detectedView = decoderName.startsWith("OMX.hisi") || decoderName.startsWith("c2.hisi")
+            val detectedView = deskIsHisiDecoder(decoderName)
             main.post { open(gen, toPhone, toMac, peers, tailscale, relay, validRelayToken, nack, detectedView, reuseTexture, result) }
         }
     }

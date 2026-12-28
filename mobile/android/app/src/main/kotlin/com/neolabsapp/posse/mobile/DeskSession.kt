@@ -193,7 +193,7 @@ private class DeskDecoder(
         )
         // 先带低延迟的键试，个别解码器不认其中的键、配置失败时退回最朴素的设置。
         // 海思不认 KEY_LOW_LATENCY（configure 报 0x80001001），直接用朴素的
-        val hisi = name != null && (name.startsWith("OMX.hisi") || name.startsWith("c2.hisi"))
+        val hisi = deskIsHisiDecoder(name)
         for (tuned in if (hisi) listOf(false) else listOf(true, false)) {
             val created = try {
                 if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_HEVC)
@@ -373,6 +373,10 @@ private class DeskDecoder(
     private fun sameSets(a: List<ByteArray>, b: List<ByteArray>?): Boolean =
         b != null && a.size == b.size && a.indices.all { a[it].contentEquals(b[it]) }
 }
+
+/// 判断硬解名称是否为海思解码器。
+fun deskIsHisiDecoder(name: String?): Boolean =
+    name != null && (name.startsWith("OMX.hisi") || name.startsWith("c2.hisi"))
 
 /// 解 HEVC 用哪个解码器，没有时为空。
 fun deskHevcDecoder(): String? =

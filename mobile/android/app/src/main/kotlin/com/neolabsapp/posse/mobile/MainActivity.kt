@@ -20,6 +20,7 @@ import android.webkit.MimeTypeMap
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
@@ -40,6 +41,42 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyEdgeToEdgeWindow()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun getFlutterShellArgs(): FlutterShellArgs {
+        val args = super.getFlutterShellArgs()
+        val explicitImpeller = args.toArray().any {
+            it.startsWith("--${FlutterShellArgs.ARG_KEY_TOGGLE_IMPELLER}")
+        }
+        if (!explicitImpeller && shouldDisableImpeller()) {
+            args.add(FlutterShellArgs.ARG_DISABLE_IMPELLER)
+        }
+        return args
+    }
+
+    // Flutter Impeller 在 OpenGLES 后端下存在上游缺陷（flutter/flutter#195424）：
+    // 退出 SurfaceView 混合合成（如远程桌面退页、收折/关闭小窗或关闭视频）后，下一次退后台再回前台
+    // 会触发 EGL_BAD_ACCESS，导致整个界面永久黑屏。
+    // 低于 Android 10、缺少 Vulkan 1.1 或海思麒麟（Impeller 拒绝其 Vulkan 驱动并回退到 OpenGLES）
+    // 设备回退到 Skia，保留现代 Vulkan 机型的 Impeller 渲染。
+    private fun shouldDisableImpeller(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, VULKAN_VERSION_1_1)) {
+            return true
+        }
+        return isHisiDevice()
+    }
+
+    private fun isHisiDevice(): Boolean {
+        val hw = Build.HARDWARE.lowercase()
+        val board = Build.BOARD.lowercase()
+        if (hw.contains("kirin") || hw.contains("hisi") || hw.startsWith("hi36") || hw.startsWith("hi62") ||
+            board.contains("kirin") || board.contains("hisi")
+        ) {
+            return true
+        }
+        return deskIsHisiDecoder(deskHevcDecoder())
     }
 
     override fun onPostResume() {
@@ -353,6 +390,7 @@ class MainActivity : FlutterActivity() {
                 !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         }
 
+        private const val VULKAN_VERSION_1_1 = 0x401000
         private const val REQUEST_WRITE = 7301
         private const val REQUEST_CAMERA = 7302
         private const val REQUEST_RECORD_AUDIO = 7303
