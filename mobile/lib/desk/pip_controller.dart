@@ -16,6 +16,7 @@ import 'keys.dart';
 import 'pip_geometry.dart';
 import 'pip_handoff.dart';
 import 'plugin.dart';
+import 'session_owner.dart';
 import 'unlock.dart';
 import 'virtual_display.dart';
 import 'wire.dart';
@@ -47,6 +48,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _moveFlusher = DeskMoveFlusher(_link);
     _lastNaturalScroll = model.settings.deskNaturalScroll;
     model.addListener(_onModelChanged);
+    model.addBeforeRpcClose(_onBeforeRpcClose);
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -125,10 +127,18 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   var _reconnectInteractive = true;
   String? _openedComputerKey;
   DeskReceiver? _receiverOverride;
+  final DeskWarmState _warm = DeskWarmState();
+  var _watchTail = Future<void>.value();
+
+  @visibleForTesting
+  DeskWarmState get warmState => _warm;
 
   bool get visible => _visible;
   bool get connecting => _connecting;
   bool get up => _up;
+  bool get resuming => _warm.phase == DeskSessionPhase.resuming;
+  bool get resumingSlow => _warm.resumingSlow;
+  bool get showingFrozenFrame => _warm.showingFrozenFrame;
   int? get textureId => _textureId;
   String? get errorCode => _errorCode;
   DeskDisplays get displays => _displays;
@@ -160,6 +170,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
   bool get canExpandFullscreen =>
       _up &&
+      _warm.canHandoff &&
       _rpc != null &&
       _deskSub != null &&
       _deskFrames != null &&
@@ -176,19 +187,50 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     if (!_disposed) notifyListeners();
   }
 
+  Future<void> _enqueue(Future<void> Function() body) {
+    final run = _watchTail.then((_) async {
+      if (_disposed) return;
+      await body();
+    });
+    _watchTail = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> _onBeforeRpcClose(PhoneRpc closingRpc) async {
+    if (!identical(closingRpc, _rpc)) return;
+    if (_deskSub == null && _warm.phase == DeskSessionPhase.idle) return;
+    try {
+      await closingRpc.call(
+        'desk.unsubscribe',
+        const {},
+        timeout: const Duration(milliseconds: 500),
+      );
+    } on Object {
+      // 忽略关闭前退订失败
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
+      case AppLifecycleState.inactive:
+        // 退后台前先松开可能按住的键鼠，防止小窗切后台卡住 Mac 修饰键或左键。
+        _moveFlusher.cancel();
+        if (_up) _link.release();
+        break;
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
         if (_visible && !_pausedForBackground) {
           _pausedForBackground = true;
           _resumeVirtualAfterBackground = _displays.watchingVirtual;
           _resumeInteractiveAfterBackground = _interactive;
-          unawaited(_pauseForBackground());
+          _moveFlusher.cancel();
+          if (_up) _link.release();
+          unawaited(_enqueue(_pauseForBackgroundBody));
         }
         break;
       case AppLifecycleState.resumed:
+        _warm.cancelFallback();
         if (_pausedForBackground) {
           _pausedForBackground = false;
           final restoreVirtual = _resumeVirtualAfterBackground;
@@ -202,37 +244,58 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
                   _computerKey != _openedComputerKey)) {
             _openedComputerKey = null;
             _waitingForReconnect = false;
-            return;
-          }
-          if (model.rpc == null && model.link != null) {
-            // 主连接刚在同帧发起 wake() 重连：先切入重连等待态，待新 rpc 到达由 _onModelChanged 自动续订。
-            _waitingForReconnect = true;
-            _reconnectPreferVirtual = restoreVirtual;
-            _reconnectInteractive = restoreInteractive;
-            _visible = true;
-            _connecting = true;
-            _up = false;
-            _interactive = restoreInteractive;
-            _errorCode = null;
-            _notify();
+            unawaited(_enqueue(() => _teardownStream(keepVisibleFlag: false)));
             return;
           }
           unawaited(
-            open(
-              receiverOverride: _receiverOverride,
-              preferVirtual: restoreVirtual,
-              interactive: restoreInteractive,
+            _enqueue(
+              () => _resumeFromBackgroundBody(
+                restoreVirtual: restoreVirtual,
+                restoreInteractive: restoreInteractive,
+              ),
             ),
           );
         }
         break;
-      case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
         break;
     }
   }
 
-  Future<void> _pauseForBackground() async {
+  Future<void> _pauseForBackgroundBody() async {
+    if (_disposed || !_pausedForBackground) return;
+    if (_warm.canWarmPause && _up && _textureId != null && _rpc != null) {
+      _virtualDebouncer.reset();
+      _moveFlusher.cancel();
+      _link.release();
+      _warm.enterPaused(
+        onFallbackExpire: (epoch) {
+          unawaited(_enqueue(() => _expireWarmPauseBody(epoch)));
+        },
+      );
+      final rpc = _rpc;
+      if (rpc != null) {
+        try {
+          await rpc.call(
+            'desk.pause',
+            const {'paused': true},
+            timeout: const Duration(milliseconds: 1500),
+          );
+        } on Object {
+          // 断链时 Mac 侧进入 Detached 宽限
+        }
+      }
+      final receiver = _receiver;
+      if (receiver != null) {
+        try {
+          await receiver.pause();
+        } on Object {
+          // 忽略测试替身或旧平台异常
+        }
+      }
+      _notify();
+      return;
+    }
     final savedRect = _rect;
     final savedDock = _dockSide;
     final savedDockTop = _dockTop;
@@ -240,6 +303,403 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _rect = savedRect;
     _dockSide = savedDock;
     _dockTop = savedDockTop;
+  }
+
+  Future<void> _expireWarmPauseBody(int epoch) async {
+    if (_disposed ||
+        !_pausedForBackground ||
+        _warm.phase != DeskSessionPhase.paused ||
+        _warm.pauseEpoch != epoch) {
+      return;
+    }
+    final savedRect = _rect;
+    final savedDock = _dockSide;
+    final savedDockTop = _dockTop;
+    await _teardownStream(keepVisibleFlag: false);
+    _rect = savedRect;
+    _dockSide = savedDock;
+    _dockTop = savedDockTop;
+  }
+
+  Future<void> _resumeFromBackgroundBody({
+    required bool restoreVirtual,
+    required bool restoreInteractive,
+  }) async {
+    _warm.cancelFallback();
+    if (_disposed || _pausedForBackground) return;
+    if (_warm.phase != DeskSessionPhase.paused &&
+        _warm.phase != DeskSessionPhase.resuming) {
+      if (model.rpc == null && model.link != null) {
+        _waitingForReconnect = true;
+        _reconnectPreferVirtual = restoreVirtual;
+        _reconnectInteractive = restoreInteractive;
+        _visible = true;
+        _connecting = true;
+        _up = false;
+        _interactive = restoreInteractive;
+        _errorCode = null;
+        _notify();
+        return;
+      }
+      await open(
+        receiverOverride: _receiverOverride,
+        preferVirtual: restoreVirtual,
+        interactive: restoreInteractive,
+      );
+      return;
+    }
+
+    _warm.enterResuming(onSlow: _notify);
+    _notify();
+
+    final activeLink = model.link;
+    if (activeLink != null) {
+      try {
+        await activeLink.wake().timeout(const Duration(milliseconds: 2500));
+      } on Object {
+        // 探活超时时按当前 rpc 状态继续
+      }
+    }
+    if (_disposed || _pausedForBackground) return;
+
+    final currentRpc = model.rpc;
+    if (currentRpc == null) {
+      _waitingForReconnect = true;
+      _reconnectPreferVirtual = false;
+      _reconnectInteractive = restoreInteractive;
+      _notify();
+      return;
+    }
+
+    if (identical(currentRpc, _rpc) && _deskSub != null) {
+      try {
+        await currentRpc.call(
+          'desk.pause',
+          const {'paused': false},
+          timeout: const Duration(seconds: 2),
+        );
+        if (_disposed || _pausedForBackground) return;
+        try {
+          await _receiver?.resume();
+        } on Object {
+          // 忽略测试替身或旧平台异常
+        }
+        _warm.watchLinkAlive(
+          onStalled: () {
+            if (_disposed || _pausedForBackground) return;
+            unawaited(_enqueue(_retargetWarmBody));
+          },
+        );
+        return;
+      } on Object {
+        if (_disposed || _pausedForBackground) return;
+        final latestRpc = model.rpc;
+        if (latestRpc == null) {
+          _waitingForReconnect = true;
+          _reconnectPreferVirtual = false;
+          _reconnectInteractive = restoreInteractive;
+          _notify();
+          return;
+        }
+        if (!identical(latestRpc, _rpc) && _warm.resumeToken != null) {
+          await _resumeCrossConnBody(latestRpc);
+          return;
+        }
+        await _coldFallbackKeepFrame(
+          preferVirtual: restoreVirtual,
+          interactive: restoreInteractive,
+        );
+        return;
+      }
+    }
+
+    if (_warm.resumeToken != null) {
+      await _resumeCrossConnBody(currentRpc);
+      return;
+    }
+    await _coldFallbackKeepFrame(
+      preferVirtual: restoreVirtual,
+      interactive: restoreInteractive,
+    );
+  }
+
+  Future<int> _rekeyOrStartReceiver(
+    DeskReceiver receiver, {
+    required bool reuseTexture,
+    String? host,
+    int? port,
+    String? tsHost,
+    int? tsPort,
+    String? relay,
+    Uint8List? relayToken,
+    required Uint8List keyToPhone,
+    required Uint8List keyToMac,
+    bool nack = false,
+  }) async {
+    if (reuseTexture && _textureId != null) {
+      try {
+        return await receiver.rekey(
+          host: host,
+          port: port,
+          tsHost: tsHost,
+          tsPort: tsPort,
+          relay: relay,
+          relayToken: relayToken,
+          keyToPhone: keyToPhone,
+          keyToMac: keyToMac,
+          codec: DeskCodec.hevc,
+          nack: nack,
+        );
+      } on MissingPluginException {
+        // 降级到 start
+      }
+    }
+    return receiver.start(
+      host: host,
+      port: port,
+      tsHost: tsHost,
+      tsPort: tsPort,
+      relay: relay,
+      relayToken: relayToken,
+      keyToPhone: keyToPhone,
+      keyToMac: keyToMac,
+      codec: DeskCodec.hevc,
+      nack: nack,
+    );
+  }
+
+  Future<void> _resumeCrossConnBody(PhoneRpc nextRpc) async {
+    if (_disposed || _pausedForBackground) return;
+    final token = _warm.resumeToken;
+    if (token == null || token.isEmpty) {
+      await _coldFallbackKeepFrame(
+        preferVirtual: _displays.watchingVirtual,
+        interactive: _interactive,
+      );
+      return;
+    }
+    _warm.enterResuming(onSlow: _notify);
+    _waitingForReconnect = false;
+    _notify();
+
+    final savedInput = _link.exportState();
+    final gen = ++_gen;
+    _rpc = nextRpc;
+    final oldFrames = _deskFrames;
+    final oldSub = _deskSub;
+    _deskFrames = null;
+    _deskSub = null;
+    _deskEnded = null;
+    await oldFrames?.cancel();
+    await oldSub?.cancel();
+    if (_disposed || gen != _gen) return;
+
+    final hostUrls = _sameComputerUrls();
+    final hosts = [for (final u in hostUrls) ?deskHostOf(u)];
+    final direct = await deskDirectHostForUrl(model.connectedUrl, hosts);
+    if (_disposed || gen != _gen || !identical(nextRpc, model.rpc)) return;
+    _lanHost = direct;
+
+    final RpcStream stream;
+    try {
+      stream = await nextRpc.subscribe('desk.resume', {
+        'token': token,
+        'codecs': const ['hevc'],
+        'width': 1280,
+        'height': 1280,
+      });
+    } on Object {
+      if (_disposed || gen != _gen) return;
+      _warm.resumeToken = null;
+      await _coldFallbackKeepFrame(
+        preferVirtual: _displays.watchingVirtual,
+        interactive: _interactive,
+      );
+      return;
+    }
+    if (_disposed || gen != _gen) {
+      await stream.cancel();
+      return;
+    }
+    _deskSub = stream;
+    final ended = _deskEnded = Completer<void>();
+    void signalEnd() {
+      if (!ended.isCompleted) ended.complete();
+    }
+
+    _deskFrames = stream.frames.listen(
+      (frame) {
+        if (frame['type'] == 'end') signalEnd();
+        unawaited(
+          _onFrame(
+            frame,
+            gen,
+            nextRpc,
+            preferVirtual: false,
+            preservedInput: savedInput,
+          ),
+        );
+      },
+      onError: (Object error) {
+        signalEnd();
+        if (_disposed || gen != _gen) return;
+        if (error is RpcException && error.code == 'session_ended') {
+          _warm.resumeToken = null;
+          unawaited(
+            _enqueue(
+              () => _coldFallbackKeepFrame(
+                preferVirtual: _displays.watchingVirtual,
+                interactive: _interactive,
+              ),
+            ),
+          );
+          return;
+        }
+        _moveFlusher.cancel();
+        _connecting = false;
+        _up = false;
+        _warm.enterFailed();
+        _errorCode = 'disconnected';
+        _notify();
+      },
+      onDone: () {
+        signalEnd();
+        if (_disposed || gen != _gen) return;
+        _moveFlusher.cancel();
+        _connecting = false;
+        _up = false;
+        _notify();
+      },
+    );
+  }
+
+  /// 同 RPC 恢复后 UDP 未及时恢复（如切 Wi-Fi/5G）：复用现有密钥与纹理原地重选路。
+  Future<void> _retargetWarmBody() async {
+    final keys = _keys;
+    final port = _readyPort;
+    final receiver = _receiver;
+    if (_disposed || _pausedForBackground || !_up || keys == null || port == null || receiver == null) {
+      return;
+    }
+    final gen = _gen;
+    final hostUrls = _sameComputerUrls();
+    final hosts = [for (final u in hostUrls) ?deskHostOf(u)];
+    final direct = await deskDirectHostForUrl(model.connectedUrl, hosts);
+    if (_disposed || gen != _gen) return;
+    _lanHost = direct;
+    _punchAsked = false;
+    final host = _lanHost ?? deskHostOf(model.connectedUrl);
+    final tsLocalPort = _tsBridge?.localPort;
+    if ((host == null || host.isEmpty) && _relay == null && tsLocalPort == null) {
+      return;
+    }
+    try {
+      final id = await _rekeyOrStartReceiver(
+        receiver,
+        reuseTexture: _textureId != null && _warm.hasFrame,
+        host: host,
+        port: host == null ? null : port,
+        tsHost: tsLocalPort == null ? null : '127.0.0.1',
+        tsPort: tsLocalPort,
+        relay: _relay,
+        relayToken: _relayToken,
+        keyToPhone: keys.toPhone,
+        keyToMac: keys.toMac,
+        nack: _nack,
+      );
+      if (_disposed || gen != _gen) return;
+      _textureId = id;
+      _notify();
+    } on Object {
+      // 重选路失败时等待后续重连或报错
+    }
+  }
+
+  /// `desk.resume` 返回 `session_ended` 后静默回退冷订阅，期间保留冻结末帧直到新首帧出图或明确失败。
+  Future<void> _coldFallbackKeepFrame({
+    required bool preferVirtual,
+    required bool interactive,
+  }) async {
+    final rpc = model.rpc;
+    if (_disposed || _pausedForBackground || rpc == null) return;
+    if (!_warm.hasFrame || _textureId == null) {
+      await _rebindOnCurrentRpc(
+        preferVirtual: preferVirtual,
+        interactive: interactive,
+      );
+      return;
+    }
+    final gen = ++_gen;
+    _rpc = rpc;
+    _interactive = interactive;
+    _warm.enterResuming(onSlow: _notify);
+    final oldFrames = _deskFrames;
+    final oldSub = _deskSub;
+    _deskFrames = null;
+    _deskSub = null;
+    _deskEnded = null;
+    await oldFrames?.cancel();
+    await oldSub?.cancel();
+    if (_disposed || gen != _gen) return;
+
+    final hostUrls = _sameComputerUrls();
+    final hosts = [for (final u in hostUrls) ?deskHostOf(u)];
+    final direct = await deskDirectHostForUrl(model.connectedUrl, hosts);
+    if (_disposed || gen != _gen || !identical(rpc, model.rpc)) return;
+    _lanHost = direct;
+
+    final params = deskSubscribeParams(
+      model.settings,
+      _computerKey,
+      width: 1280,
+      height: 1280,
+    );
+    final RpcStream stream;
+    try {
+      stream = await rpc.subscribe('desk.subscribe', params);
+    } on Object {
+      if (_disposed || gen != _gen) return;
+      _warm.enterFailed();
+      _connecting = false;
+      _up = false;
+      _errorCode = 'rpc';
+      _notify();
+      return;
+    }
+    if (_disposed || gen != _gen) {
+      await stream.cancel();
+      return;
+    }
+    _deskSub = stream;
+    final ended = _deskEnded = Completer<void>();
+    void signalEnd() {
+      if (!ended.isCompleted) ended.complete();
+    }
+
+    _deskFrames = stream.frames.listen(
+      (frame) {
+        if (frame['type'] == 'end') signalEnd();
+        unawaited(_onFrame(frame, gen, rpc, preferVirtual: preferVirtual));
+      },
+      onError: (_) {
+        signalEnd();
+        if (_disposed || gen != _gen) return;
+        _moveFlusher.cancel();
+        _warm.enterFailed();
+        _connecting = false;
+        _up = false;
+        _errorCode = 'disconnected';
+        _notify();
+      },
+      onDone: () {
+        signalEnd();
+        if (_disposed || gen != _gen) return;
+        _moveFlusher.cancel();
+        _connecting = false;
+        _up = false;
+        _notify();
+      },
+    );
   }
 
   void _onModelChanged() {
@@ -258,8 +718,16 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     if (_pausedForBackground) return;
     final currentRpc = model.rpc;
     if (currentRpc == null) {
-      // 同台电脑断链重连中：退掉旧流但保住小窗位置与贴边状态，等新 rpc 到达后自动续订。
+      // 同台电脑断链重连中：若已有冻结末帧与 resumeToken 则保住纹理进入 resuming，否则退流等重订。
       if (_visible && _rpc != null && model.link != null) {
+        if (_warm.hasFrame && _textureId != null && _warm.resumeToken != null) {
+          _waitingForReconnect = true;
+          _reconnectPreferVirtual = false;
+          _reconnectInteractive = _interactive;
+          _warm.enterResuming(onSlow: _notify);
+          _notify();
+          return;
+        }
         _waitingForReconnect = true;
         _reconnectPreferVirtual = _displays.watchingVirtual;
         _reconnectInteractive = _interactive;
@@ -267,7 +735,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       }
       return;
     }
-    // 同台电脑重连成功或 WS -> QUIC / Tailscale 热升级替换了 rpc：保留布局并无感重订桌面流。
+    // 同台电脑重连成功或 WS -> QUIC / Tailscale 热升级替换了 rpc：有 resumeToken 时原地 desk.resume + rekey。
     if (_waitingForReconnect || (_visible && _rpc != null && !identical(currentRpc, _rpc))) {
       final preferVirtual = _waitingForReconnect
           ? _reconnectPreferVirtual
@@ -278,6 +746,10 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       _waitingForReconnect = false;
       _reconnectPreferVirtual = false;
       _reconnectInteractive = true;
+      if (_warm.hasFrame && _textureId != null && _warm.resumeToken != null) {
+        unawaited(_enqueue(() => _resumeCrossConnBody(currentRpc)));
+        return;
+      }
       unawaited(
         _rebindOnCurrentRpc(
           preferVirtual: preferVirtual,
@@ -609,6 +1081,15 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _macLocked = handoff.macLocked;
     _noAccess = handoff.noAccess;
     _resetUnlockState();
+    _warm
+      ..pauseSupported = handoff.pauseSupported
+      ..resumeToken = handoff.resumeToken
+      ..pauseGraceSec = handoff.pauseGraceSec
+      ..detachGraceSec = handoff.detachGraceSec
+      ..hasFrame = handoff.hasFrame || handoff.stats.hasFrame || handoff.stats.video
+      ..linkAlive = handoff.linkAlive || handoff.stats.linkAlive || handoff.stats.video
+      ..openedComputerKey = handoff.openedComputerKey ?? _computerKey
+      ..enterLive();
 
     _visible = true;
     _connecting = false;
@@ -733,7 +1214,15 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       readyPort: _readyPort,
       lanHost: _lanHost,
       lastReadyFrame: _lastReadyFrame,
+      pauseSupported: _warm.pauseSupported,
+      resumeToken: _warm.resumeToken,
+      pauseGraceSec: _warm.pauseGraceSec,
+      detachGraceSec: _warm.detachGraceSec,
+      hasFrame: _warm.hasFrame,
+      linkAlive: _warm.linkAlive,
+      openedComputerKey: _warm.openedComputerKey ?? _openedComputerKey ?? _computerKey,
     );
+    _warm.cancelTimers();
 
     _rpc = null;
     _deskSub = null;
@@ -777,6 +1266,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     String? errorCode,
   }) async {
     _gen++;
+    _warm.reset();
     _virtualDebouncer.reset();
     _retryTimer?.cancel();
     _retryTimer = null;
@@ -1135,11 +1625,18 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     int gen,
     PhoneRpc rpc, {
     bool preferVirtual = false,
+    DeskInputLinkState? preservedInput,
   }) async {
     if (_disposed || gen != _gen) return;
     switch (frame['type']) {
       case 'ready':
-        await _onReady(frame, gen, rpc, preferVirtual: preferVirtual);
+        await _onReady(
+          frame,
+          gen,
+          rpc,
+          preferVirtual: preferVirtual,
+          preservedInput: preservedInput,
+        );
       case 'state':
         switch (frame['state']) {
           case 'shielded':
@@ -1185,12 +1682,15 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         _virtualActive = _displays.virtualDisplay != null;
         _notify();
       case 'end':
-        _moveFlusher.cancel();
-        _connecting = false;
-        _up = false;
-        _errorCode = frame['reason'] is String
+        final reason = frame['reason'] is String
             ? frame['reason']! as String
             : 'ended';
+        if (reason == 'migrated') return;
+        _moveFlusher.cancel();
+        _warm.reset();
+        _connecting = false;
+        _up = false;
+        _errorCode = reason;
         _notify();
     }
   }
@@ -1200,6 +1700,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     int gen,
     PhoneRpc rpc, {
     bool preferVirtual = false,
+    DeskInputLinkState? preservedInput,
   }) async {
     final port = frame['port'] is num ? (frame['port']! as num).toInt() : null;
     final codec = frame['codec'];
@@ -1236,6 +1737,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _shielded = frame['shielded'] == true;
     _virtualDisplaySupported = frame['virtualDisplay'] == true;
     _moveActiveWindowSupported = frame['moveActiveWindow'] == true;
+    _warm.applyReadyFrame(frame, computerKey: _computerKey);
+    final isResumed = frame['resumed'] == true;
+    final reuseTexture = _textureId != null && (_warm.hasFrame || isResumed);
 
     final relay = frame['relay'];
     final relayTokenB64 = frame['relayTokenB64'];
@@ -1305,7 +1809,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
     try {
       final receiver = _receiver!;
-      final id = await receiver.start(
+      final id = await _rekeyOrStartReceiver(
+        receiver,
+        reuseTexture: reuseTexture,
         host: host,
         port: host == null ? null : port,
         tsHost: tsLocalPort == null ? null : '127.0.0.1',
@@ -1314,7 +1820,6 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         relayToken: _relayToken,
         keyToPhone: keys.toPhone,
         keyToMac: keys.toMac,
-        codec: DeskCodec.hevc,
         nack: _nack,
       );
       if (_disposed || gen != _gen) {
@@ -1325,7 +1830,22 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       _connecting = false;
       _up = true;
       _errorCode = null;
-      _link.reset();
+      if (isResumed && preservedInput != null) {
+        _link.restoreState(preservedInput);
+        if (_link.needsRetry) _link.retransmit();
+      } else {
+        _link.reset();
+      }
+      if (reuseTexture) {
+        _warm.watchLinkAlive(
+          onStalled: () {
+            if (_disposed || _pausedForBackground) return;
+            unawaited(_enqueue(_retargetWarmBody));
+          },
+        );
+      } else {
+        _warm.enterLive();
+      }
       unawaited(_statsSub?.cancel());
       _statsSub = receiver.stats().listen(_onStats);
       _notify();
@@ -1334,8 +1854,8 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       if (_dockSide != null) {
         _applyDockedFps();
       }
-      // 仅在从后台恢复虚拟屏会话时重新创建虚拟屏，默认新开小窗沿用当前屏幕不强切空白虚拟屏
-      if (preferVirtual && _virtualDisplaySupported) {
+      // 仅在冷恢复虚拟屏会话时重新创建虚拟屏；跨连接 desk.resume 已保留 Mac 虚拟屏，不重复重建。
+      if (!isResumed && preferVirtual && _virtualDisplaySupported) {
         final sz = computePipVirtualDisplaySize(
           _rect?.size ?? const Size(200, 240),
           hiDPI: true,
@@ -1360,7 +1880,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
   void _onStats(DeskStats next) {
     _link.noteAck(next.ack);
+    final warmChanged = _warm.noteStats(next);
     final videoChanged =
+        warmChanged ||
         next.video != _stats.video ||
         next.width != _stats.width ||
         next.height != _stats.height ||
@@ -1437,6 +1959,8 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     model.removeListener(_onModelChanged);
+    model.removeBeforeRpcClose(_onBeforeRpcClose);
+    _warm.dispose();
     unawaited(close());
     _unlockTick?.cancel();
     _unlockTick = null;

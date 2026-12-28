@@ -22,6 +22,8 @@ class DeskStats {
     this.width = 0,
     this.height = 0,
     this.video = false,
+    this.hasFrame = false,
+    this.linkAlive = false,
     this.ack = 0,
     this.public,
     this.path,
@@ -56,6 +58,12 @@ class DeskStats {
   final int height;
   final bool video;
 
+  /// 原生纹理是否已缓存过至少一帧有效画面（退后台暂停与 rekey 期间保留，仅 stop/销毁清空）。
+  final bool hasFrame;
+
+  /// 本轮启动或恢复后是否已收到首个通过 AEAD 认证的 Mac 包（视频、心跳或回显均可）。
+  final bool linkAlive;
+
   /// beat 里已经执行到的必达事件序号。
   final int ack;
 
@@ -86,6 +94,12 @@ class DeskStats {
       width: i(map['width']),
       height: i(map['height']),
       video: map['video'] == true,
+      hasFrame: map.containsKey('hasFrame')
+          ? map['hasFrame'] == true
+          : map['video'] == true,
+      linkAlive: map.containsKey('linkAlive')
+          ? map['linkAlive'] == true
+          : map['video'] == true,
       ack: i(map['ack']),
       public: map['public'] is String ? map['public'] as String : null,
       path: map['path'] is String ? map['path'] as String : null,
@@ -162,6 +176,41 @@ class DeskReceiver {
     if (id == null) throw StateError('desk start returned no texture');
     return id;
   }
+
+  /// 复用既有原生纹理原地重建收包会话（换钥、重选路或跨连接 desk.resume 时避免黑屏闪烁）。
+  Future<int> rekey({
+    String? host,
+    int? port,
+    String? tsHost,
+    int? tsPort,
+    String? relay,
+    Uint8List? relayToken,
+    required Uint8List keyToPhone,
+    required Uint8List keyToMac,
+    DeskCodec codec = DeskCodec.hevc,
+    bool nack = false,
+  }) async {
+    final id = await _channel.invokeMethod<int>('rekey', {
+      'host': ?host,
+      'port': ?port,
+      'tsHost': ?tsHost,
+      'tsPort': ?tsPort,
+      'relay': ?relay,
+      'relayToken': ?relayToken,
+      'keyToPhone': keyToPhone,
+      'keyToMac': keyToMac,
+      'codec': codec.name,
+      'nack': nack,
+    });
+    if (id == null) throw StateError('desk rekey returned no texture');
+    return id;
+  }
+
+  /// 退后台暂停收包与解码，保留纹理末帧不注销。
+  Future<void> pause() => _channel.invokeMethod<void>('pause');
+
+  /// 回前台同密钥恢复收包与解码。
+  Future<void> resume() => _channel.invokeMethod<void>('resume');
 
   /// 一条已经编好的 input 明文。插件加密后发给 Mac。
   Future<void> sendInput(Uint8List plain) =>

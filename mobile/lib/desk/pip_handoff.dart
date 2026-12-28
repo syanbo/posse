@@ -70,6 +70,13 @@ class DeskLiveHandoff {
     this.readyPort,
     this.lanHost,
     this.lastReadyFrame,
+    this.pauseSupported = false,
+    this.resumeToken,
+    this.pauseGraceSec = 60,
+    this.detachGraceSec = 20,
+    this.hasFrame = false,
+    this.linkAlive = false,
+    this.openedComputerKey,
   });
 
   final PhoneRpc rpc;
@@ -107,6 +114,13 @@ class DeskLiveHandoff {
   final int? readyPort;
   final String? lanHost;
   final Map<String, Object?>? lastReadyFrame;
+  final bool pauseSupported;
+  final String? resumeToken;
+  final int pauseGraceSec;
+  final int detachGraceSec;
+  final bool hasFrame;
+  final bool linkAlive;
+  final String? openedComputerKey;
 
   bool _consumed = false;
   bool get consumed => _consumed;

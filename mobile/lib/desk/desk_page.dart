@@ -32,6 +32,7 @@ import 'mods.dart';
 import 'pip_handoff.dart';
 import 'plugin.dart';
 import 'posture.dart';
+import 'session_owner.dart';
 import 'status.dart';
 import 'toolbar.dart';
 import 'settings_sheet.dart';
@@ -320,6 +321,7 @@ class _DeskPageState extends State<DeskPage>
   Completer<void>? _watchClosed;
   var _up = false;
   var _background = false;
+  final _warm = DeskWarmState();
   var _toolbarOpen = false;
   // 展开时选定按钮在工具条的哪一端，免得拖过屏幕中线时换边。
   var _toolbarToggleAlignment = Alignment.topLeft;
@@ -355,6 +357,7 @@ class _DeskPageState extends State<DeskPage>
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
     widget.model.addListener(_followComputer);
+    widget.model.addBeforeRpcClose(_onBeforeRpcClose);
     _gestures = DeskGestures(
       width: 1,
       height: 1,
@@ -467,6 +470,15 @@ class _DeskPageState extends State<DeskPage>
     if (handoff.inputState case final inputState?) {
       _link.restoreState(inputState);
     }
+    _warm
+      ..pauseSupported = handoff.pauseSupported
+      ..resumeToken = handoff.resumeToken
+      ..pauseGraceSec = handoff.pauseGraceSec
+      ..detachGraceSec = handoff.detachGraceSec
+      ..hasFrame = handoff.hasFrame || handoff.stats.hasFrame || handoff.stats.video
+      ..linkAlive = handoff.linkAlive || handoff.stats.linkAlive || handoff.stats.video
+      ..openedComputerKey = handoff.openedComputerKey ?? _computerKey
+      ..enterLive();
     _up = true;
 
     final ended = Completer<void>();
@@ -512,6 +524,8 @@ class _DeskPageState extends State<DeskPage>
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     widget.model.removeListener(_followComputer);
+    widget.model.removeBeforeRpcClose(_onBeforeRpcClose);
+    _warm.dispose();
     unawaited(_postureSub?.cancel());
     _noteTimer?.cancel();
     _spotlightTimer?.cancel();
@@ -584,11 +598,13 @@ class _DeskPageState extends State<DeskPage>
         break;
       case AppLifecycleState.resumed:
         _inactive = false;
+        _warm.cancelFallback();
         _setBackground(false);
         break;
       case AppLifecycleState.inactive:
         _inactive = true;
         _releaseHardwareKeys();
+        _link.release();
         break;
       case AppLifecycleState.detached:
         break;
@@ -1323,10 +1339,55 @@ class _DeskPageState extends State<DeskPage>
     _focusStageIfIdle();
   }
 
+  Future<void> _onBeforeRpcClose(PhoneRpc closingRpc) async {
+    if (_handedOff || !identical(closingRpc, _rpcNow)) return;
+    if (_deskSub == null && _warm.phase == DeskSessionPhase.idle) return;
+    try {
+      await closingRpc.call(
+        'desk.unsubscribe',
+        const {},
+        timeout: const Duration(milliseconds: 500),
+      );
+    } on Object {
+      // 忽略关闭前退订失败
+    }
+  }
+
   void _followComputer() {
     if (!mounted || _handedOff || _stopped || _background) return;
     final rpc = widget.model.rpc;
     final host = _autoHost;
+    final sameComputer =
+        _warm.openedComputerKey == null ||
+        _computerKey == _warm.openedComputerKey;
+    // 同台电脑断链重连期间且已有冻结末帧与 resumeToken：保持冻结画面进入 resuming，不清空纹理。
+    if (rpc == null &&
+        sameComputer &&
+        widget.model.link != null &&
+        !widget.model.disconnected &&
+        widget.model.settings.deskWatch &&
+        _texture != null &&
+        _warm.hasFrame &&
+        _warm.resumeToken != null) {
+      if (_warm.phase != DeskSessionPhase.resuming) {
+        _warm.enterResuming(onSlow: () {
+          if (mounted) setState(() {});
+        });
+        setState(() {});
+      }
+      return;
+    }
+    // 同台电脑换上新 RPC（重连或 WS→QUIC 热升级）且持有 resumeToken：原地 desk.resume + rekey。
+    if (rpc != null &&
+        !identical(rpc, _rpcNow) &&
+        sameComputer &&
+        _texture != null &&
+        _warm.resumeToken != null &&
+        (_warm.phase == DeskSessionPhase.live ||
+            _warm.phase == DeskSessionPhase.resuming)) {
+      unawaited(_enqueue(() => _resumeCrossConnBody(rpc)));
+      return;
+    }
     if (identical(rpc, _rpcNow) && host == _hostNow) return;
     if (rpc == null && _rpcNow == null) return;
     unawaited(_enqueue(() => _ensureBody(force: false)));
@@ -1356,20 +1417,114 @@ class _DeskPageState extends State<DeskPage>
       _lockRetry = null;
       _spotlightTimer?.cancel();
       _spotlightTimer = null;
+      _lanCheck?.cancel();
+      _lanCheck = null;
       unawaited(_enqueue(_pauseBody));
-    } else if (!_stopped) {
-      unawaited(_enqueue(() => _ensureBody(force: true)));
+    } else {
+      _warm.cancelFallback();
+      if (!_stopped) {
+        unawaited(_enqueue(_resumeFromBackgroundBody));
+      }
     }
     if (mounted) setState(() {});
   }
 
+  Future<void> _pauseReceiver() async {
+    if (!_receiverAvailable) return;
+    try {
+      await _receiver.pause();
+    } on Object {
+      // 旧平台或测试替身未实现 pause 时忽略
+    }
+  }
+
+  Future<void> _resumeReceiver() async {
+    if (!_receiverAvailable) return;
+    try {
+      await _receiver.resume();
+    } on Object {
+      // 旧平台或测试替身未实现 resume 时忽略
+    }
+  }
+
+  Future<int> _rekeyOrStartReceiver({
+    required bool reuseTexture,
+    String? host,
+    int? port,
+    String? tsHost,
+    int? tsPort,
+    String? relay,
+    Uint8List? relayToken,
+    required Uint8List keyToPhone,
+    required Uint8List keyToMac,
+    bool nack = false,
+  }) async {
+    if (reuseTexture && _texture != null) {
+      try {
+        return await _receiver.rekey(
+          host: host,
+          port: port,
+          tsHost: tsHost,
+          tsPort: tsPort,
+          relay: relay,
+          relayToken: relayToken,
+          keyToPhone: keyToPhone,
+          keyToMac: keyToMac,
+          codec: DeskCodec.hevc,
+          nack: nack,
+        );
+      } on MissingPluginException {
+        // 降级到 stop + start
+      }
+    }
+    await _stopReceiver(clearWarm: false);
+    return _receiver.start(
+      host: host,
+      port: port,
+      tsHost: tsHost,
+      tsPort: tsPort,
+      relay: relay,
+      relayToken: relayToken,
+      keyToPhone: keyToPhone,
+      keyToMac: keyToMac,
+      codec: DeskCodec.hevc,
+      nack: nack,
+    );
+  }
+
   Future<void> _pauseBody() async {
     if (_handedOff) return;
+    if (_warm.canWarmPause && _up && _texture != null && _rpcNow != null) {
+      _virtualDebouncer.reset();
+      await _releaseHeld();
+      if (!mounted || _handedOff || !_background) return;
+      _warm.enterPaused(
+        onFallbackExpire: (epoch) {
+          unawaited(_enqueue(() => _expireWarmPauseBody(epoch)));
+        },
+      );
+      final rpc = _rpcNow;
+      if (rpc != null) {
+        try {
+          await rpc.call(
+            'desk.pause',
+            const {'paused': true},
+            timeout: const Duration(milliseconds: 1500),
+          );
+        } on Object {
+          // 网络已断时 Mac 自动转入 Detached 宽限，无需报错
+        }
+      }
+      await _pauseReceiver();
+      if (mounted) setState(() {});
+      return;
+    }
     _restoreVirtualOnResume = _displays.watchingVirtual;
     _virtualDebouncer.reset();
     _lastVirtualViewport = null;
     _gen++;
     _tsPeerRouteEpoch++;
+    _warm.reset();
     await _releaseHeld();
     await _dropDesk(unsubscribe: true);
     await _stopReceiver();
@@ -1381,11 +1536,233 @@ class _DeskPageState extends State<DeskPage>
     });
   }
 
+  Future<void> _expireWarmPauseBody(int epoch) async {
+    if (!mounted ||
+        _handedOff ||
+        !_background ||
+        _warm.phase != DeskSessionPhase.paused ||
+        _warm.pauseEpoch != epoch) {
+      return;
+    }
+    _restoreVirtualOnResume = _displays.watchingVirtual;
+    _virtualDebouncer.reset();
+    _lastVirtualViewport = null;
+    _gen++;
+    _tsPeerRouteEpoch++;
+    _warm.reset();
+    await _dropDesk(unsubscribe: true);
+    await _stopReceiver();
+    _closeTsBridge();
+    _keys = null;
+    if (!mounted) return;
+    setState(() {
+      _up = false;
+      _texture = null;
+    });
+  }
+
+  Future<void> _resumeFromBackgroundBody() async {
+    _warm.cancelFallback();
+    if (!mounted || _handedOff || _stopped || _background) return;
+    if (_warm.phase != DeskSessionPhase.paused &&
+        _warm.phase != DeskSessionPhase.resuming) {
+      await _ensureBody(force: true);
+      return;
+    }
+    final switchedOrOff =
+        widget.model.disconnected ||
+        !widget.model.settings.deskWatch ||
+        (_warm.openedComputerKey != null &&
+            _computerKey != _warm.openedComputerKey);
+    if (switchedOrOff) {
+      _warm.reset();
+      await _ensureBody(force: true);
+      return;
+    }
+    _warm.enterResuming(onSlow: () {
+      if (mounted) setState(() {});
+    });
+    if (mounted) setState(() {});
+
+    // 等待主控链路完成前后台探活或重连收敛，判断走同 RPC 解除暂停还是跨连接 desk.resume。
+    final activeLink = widget.model.link;
+    if (activeLink != null) {
+      try {
+        await activeLink.wake().timeout(const Duration(milliseconds: 2500));
+      } on Object {
+        // 探活超时时直接以当前 rpc 状态继续处理
+      }
+    }
+    if (!mounted || _handedOff || _stopped || _background) return;
+
+    final currentRpc = widget.model.rpc;
+    if (currentRpc == null) {
+      // 主连接仍在重连中：保持冻结末帧，待 _followComputer 收到新 rpc 后执行 desk.resume。
+      return;
+    }
+    if (identical(currentRpc, _rpcNow) && _deskSub != null) {
+      try {
+        await currentRpc.call(
+          'desk.pause',
+          const {'paused': false},
+          timeout: const Duration(seconds: 2),
+        );
+        if (!mounted || _handedOff || _background) return;
+        await _resumeReceiver();
+        _warm.watchLinkAlive(
+          onStalled: () {
+            if (!mounted || _handedOff || _background) return;
+            unawaited(_enqueue(_retargetWarmBody));
+          },
+        );
+        return;
+      } on Object {
+        if (!mounted || _handedOff || _background) return;
+        final latestRpc = widget.model.rpc;
+        if (latestRpc == null) return;
+        if (!identical(latestRpc, _rpcNow) && _warm.resumeToken != null) {
+          await _resumeCrossConnBody(latestRpc);
+          return;
+        }
+        await _ensureBody(
+          force: true,
+          keepFrozenFrame: _warm.hasFrame && _texture != null,
+        );
+        return;
+      }
+    }
+    if (_warm.resumeToken != null) {
+      await _resumeCrossConnBody(currentRpc);
+      return;
+    }
+    await _ensureBody(
+      force: true,
+      keepFrozenFrame: _warm.hasFrame && _texture != null,
+    );
+  }
+
+  Future<void> _resumeCrossConnBody(PhoneRpc nextRpc) async {
+    if (!mounted || _handedOff || _stopped || _background) return;
+    if (_warm.openedComputerKey != null &&
+        _computerKey != _warm.openedComputerKey) {
+      _warm.reset();
+      await _ensureBody(force: true);
+      return;
+    }
+    final token = _warm.resumeToken;
+    if (token == null || token.isEmpty) {
+      await _ensureBody(
+        force: true,
+        keepFrozenFrame: _warm.hasFrame && _texture != null,
+      );
+      return;
+    }
+    _warm.enterResuming(onSlow: () {
+      if (mounted) setState(() {});
+    });
+    if (mounted) setState(() {});
+
+    final savedInput = _link.exportState();
+    final gen = ++_gen;
+    _rpcNow = nextRpc;
+    _hostNow = _autoHost;
+    // 跨连接续接不发 desk.unsubscribe，旧挂接由 Mac 侧推 migrated 自然收尾。
+    await _dropDesk(unsubscribe: false);
+    if (!mounted || gen != _gen) return;
+
+    final udp = await deskDirectHostForUrl(
+      widget.model.connectedUrl,
+      _sameComputerHosts(),
+    );
+    if (!mounted || gen != _gen) return;
+    _noDirect = udp == null;
+    _lanHost = udp == null || udp == _hostNow ? null : udp;
+    final pixels = _screenPixels();
+    final RpcStream stream;
+    try {
+      stream = await nextRpc.subscribe('desk.resume', {
+        'token': token,
+        'codecs': const ['hevc'],
+        'width': pixels.$1,
+        'height': pixels.$2,
+      });
+    } on Object {
+      if (!mounted || gen != _gen) return;
+      // token 过期或会话已结束（session_ended）：保留冻结末帧静默回退冷订阅。
+      _warm.resumeToken = null;
+      await _ensureBody(
+        force: true,
+        keepFrozenFrame: _warm.hasFrame && _texture != null,
+      );
+      return;
+    }
+    final ended = Completer<void>();
+    void signalEnd() {
+      if (!ended.isCompleted) ended.complete();
+    }
+
+    _deskEnded = ended.future;
+    _deskSub = stream;
+    _deskFrames = stream.frames.listen(
+      (frame) {
+        if (frame['type'] == 'end') signalEnd();
+        if (mounted && gen == _gen) {
+          unawaited(
+            _enqueue(
+              () => _onDeskFrame(
+                frame,
+                gen,
+                nextRpc,
+                preservedInput: savedInput,
+              ),
+            ),
+          );
+        }
+      },
+      onError: (Object error) {
+        signalEnd();
+        if (mounted && gen == _gen) {
+          if (error is RpcException && error.code == 'session_ended') {
+            _warm.resumeToken = null;
+            unawaited(
+              _enqueue(
+                () => _ensureBody(
+                  force: true,
+                  keepFrozenFrame: _warm.hasFrame && _texture != null,
+                ),
+              ),
+            );
+            return;
+          }
+          unawaited(_enqueue(() => _onDeskError(error, gen)));
+        }
+      },
+      onDone: signalEnd,
+    );
+  }
+
+  /// 同 RPC 恢复后短时未收到 UDP 包（如后台切了 Wi-Fi/5G）：复用现有密钥与纹理原地重选路。
+  Future<void> _retargetWarmBody() async {
+    if (!mounted || _handedOff || _background || !_up) return;
+    final gen = _gen;
+    final udp = await deskDirectHostForUrl(
+      widget.model.connectedUrl,
+      _sameComputerHosts(),
+    );
+    if (!mounted || gen != _gen) return;
+    _noDirect = udp == null;
+    _lanHost = udp == null || udp == _hostNow ? null : udp;
+    _punchAsked = false;
+    await _retargetBody();
+  }
+
   /// 帧率和码率只刷新胶囊。出画面、画面尺寸变了才重建整页（顶栏和比例）。
   void _onStats(DeskStats stats) {
     if (!mounted) return;
     if (_link.noteAck(stats.ack)) _syncInputLine();
+    final warmChanged = _warm.noteStats(stats);
     final relayout =
+        warmChanged ||
         stats.video != _stats.video ||
         stats.width != _stats.width ||
         stats.height != _stats.height ||
@@ -1477,7 +1854,10 @@ class _DeskPageState extends State<DeskPage>
     return _enqueue(() => _ensureBody(force: force));
   }
 
-  Future<void> _ensureBody({required bool force}) async {
+  Future<void> _ensureBody({
+    required bool force,
+    bool keepFrozenFrame = false,
+  }) async {
     if (_handedOff) return;
     if (_stopped && !force) return;
     if (force) {
@@ -1497,6 +1877,7 @@ class _DeskPageState extends State<DeskPage>
     final host = _autoHost;
     if (rpc == null || host == null || host.isEmpty) {
       _gen++;
+      _warm.reset();
       await _releaseHeld();
       await _dropDesk(unsubscribe: false);
       await _stopReceiver();
@@ -1531,31 +1912,45 @@ class _DeskPageState extends State<DeskPage>
     final gen = ++_gen;
     final switchedComputer = !identical(rpc, _rpcNow) || host != _hostNow;
     if (switchedComputer) _consecutiveFails = 0;
+    final preserveTexture = keepFrozenFrame && _texture != null && _warm.hasFrame;
+    if (!preserveTexture) {
+      _warm.enterConnecting(keepFrozenFrame: false);
+    } else {
+      _warm.enterResuming(onSlow: () {
+        if (mounted) setState(() {});
+      });
+    }
     _rpcNow = rpc;
     _hostNow = host;
-    _stats = const DeskStats();
-    _deskLatency = null;
-    _deskLatencyAt = null;
-    _statsTick.value = const DeskStats();
+    if (!preserveTexture) {
+      _stats = const DeskStats();
+      _deskLatency = null;
+      _deskLatencyAt = null;
+      _statsTick.value = const DeskStats();
+    }
     setState(() {
-      // 可能换了一台电脑，等这次订阅报来的屏
-      _displayState.value = DeskDisplays.none;
-      _lastDirectTap = null;
+      if (!preserveTexture) {
+        // 可能换了一台电脑，等这次订阅报来的屏
+        _displayState.value = DeskDisplays.none;
+        _lastDirectTap = null;
+        _noAccess = false;
+        _macLocked = false;
+        _shieldSupported = false;
+        _shieldState.value = false;
+        _up = false;
+        _texture = null;
+      }
       _fail = null;
       _endNote = null;
-      _noAccess = false;
-      _macLocked = false;
-      _shieldSupported = false;
-      _shieldState.value = false;
       _indirect = false;
-      _up = false;
-      _texture = null;
     });
     await _releaseHeld();
     if (!mounted || gen != _gen) return;
     await _dropDesk(unsubscribe: false);
-    await _stopReceiver();
-    if (switchedComputer) _closeTsBridge();
+    if (!preserveTexture) {
+      await _stopReceiver(clearWarm: false);
+    }
+    if (switchedComputer && !preserveTexture) _closeTsBridge();
     _lastReadyFrame = null;
     _keys = null;
     _readyPort = null;
@@ -1614,12 +2009,13 @@ class _DeskPageState extends State<DeskPage>
   Future<void> _onDeskFrame(
     Map<String, Object?> frame,
     int gen,
-    PhoneRpc rpc,
-  ) async {
+    PhoneRpc rpc, {
+    DeskInputLinkState? preservedInput,
+  }) async {
     if (!mounted || gen != _gen) return;
     switch (frame['type']) {
       case 'ready':
-        await _onReady(frame, gen, rpc);
+        await _onReady(frame, gen, rpc, preservedInput: preservedInput);
       case 'state':
         if (!mounted) return;
         switch (frame['state']) {
@@ -1882,6 +2278,7 @@ class _DeskPageState extends State<DeskPage>
   bool get _canShrinkToPip =>
       widget.onShrinkToPip != null &&
       _up &&
+      _warm.canHandoff &&
       _rpcNow != null &&
       _deskSub != null &&
       _deskFrames != null &&
@@ -1945,7 +2342,15 @@ class _DeskPageState extends State<DeskPage>
       readyPort: _readyPort,
       lanHost: _lanHost,
       lastReadyFrame: _lastReadyFrame,
+      pauseSupported: _warm.pauseSupported,
+      resumeToken: _warm.resumeToken,
+      pauseGraceSec: _warm.pauseGraceSec,
+      detachGraceSec: _warm.detachGraceSec,
+      hasFrame: _warm.hasFrame,
+      linkAlive: _warm.linkAlive,
+      openedComputerKey: _warm.openedComputerKey ?? _computerKey,
     );
+    _warm.cancelTimers();
     _handedOff = true;
     _gen++;
     _up = false;
@@ -2122,8 +2527,9 @@ class _DeskPageState extends State<DeskPage>
   Future<void> _onReady(
     Map<String, Object?> frame,
     int gen,
-    PhoneRpc rpc,
-  ) async {
+    PhoneRpc rpc, {
+    DeskInputLinkState? preservedInput,
+  }) async {
     final port = _jsonInt(frame['port']);
     final codec = frame['codec'];
     final nonceB64 = frame['nonceB64'];
@@ -2200,12 +2606,14 @@ class _DeskPageState extends State<DeskPage>
     }
     _shieldSupported = shieldSupported;
     _shieldState.value = shielded;
+    _warm.applyReadyFrame(frame, computerKey: _computerKey);
+    final isResumed = frame['resumed'] == true;
+    final reuseTexture = _texture != null && (_warm.hasFrame || isResumed);
     _keys = keys;
     _readyPort = port;
     try {
-      await _stopReceiver();
-      if (!mounted || gen != _gen) return;
-      final id = await _receiver.start(
+      final id = await _rekeyOrStartReceiver(
+        reuseTexture: reuseTexture,
         host: host,
         port: host == null ? null : udpPort,
         tsHost: tsLocalPort == null ? null : '127.0.0.1',
@@ -2214,7 +2622,6 @@ class _DeskPageState extends State<DeskPage>
         relayToken: _relayToken,
         keyToPhone: keys.toPhone,
         keyToMac: keys.toMac,
-        codec: DeskCodec.hevc,
         nack: _nack,
       );
       if (!mounted || gen != _gen) {
@@ -2222,15 +2629,30 @@ class _DeskPageState extends State<DeskPage>
         return;
       }
       _moveFlusher.cancel();
-      _link.reset();
+      if (isResumed && preservedInput != null) {
+        _link.restoreState(preservedInput);
+        if (_link.needsRetry) _link.retransmit();
+      } else {
+        _link.reset();
+      }
       _syncInputLine();
+      if (reuseTexture) {
+        _warm.watchLinkAlive(
+          onStalled: () {
+            if (!mounted || _handedOff || _background) return;
+            unawaited(_enqueue(_retargetWarmBody));
+          },
+        );
+      } else {
+        _warm.enterLive();
+      }
       setState(() {
         _texture = id;
         _up = true;
         _fail = null;
         _endNote = null;
       });
-      if (_restoreVirtualOnResume && _virtualDisplaySupported) {
+      if (!isResumed && _restoreVirtualOnResume && _virtualDisplaySupported) {
         _restoreVirtualOnResume = false;
         _virtualActive = true;
         _scheduleVirtualSync(
@@ -2266,7 +2688,26 @@ class _DeskPageState extends State<DeskPage>
     if (!mounted || gen != _gen) return;
     final code = error is RpcException ? error.code : 'rpc';
     if (code == 'closed') {
+      // 同台电脑持有 resumeToken 且已出帧时，不立即清空纹理报错，交给 _followComputer 走 desk.resume 原地续接。
+      final canAwaitResume =
+          widget.model.link != null &&
+          !widget.model.disconnected &&
+          widget.model.settings.deskWatch &&
+          _texture != null &&
+          _warm.hasFrame &&
+          _warm.resumeToken != null &&
+          (_warm.openedComputerKey == null ||
+              _computerKey == _warm.openedComputerKey);
+      if (canAwaitResume) {
+        await _dropDesk(unsubscribe: false);
+        _warm.enterResuming(onSlow: () {
+          if (mounted) setState(() {});
+        });
+        if (mounted) setState(() {});
+        return;
+      }
       _gen++;
+      _warm.enterFailed();
       await _releaseHeld();
       await _dropDesk(unsubscribe: false);
       await _stopReceiver();
@@ -2289,7 +2730,9 @@ class _DeskPageState extends State<DeskPage>
 
   Future<void> _finishWatch(int gen, String reason) async {
     if (!mounted || gen != _gen) return;
+    if (reason == 'migrated') return;
     _gen++;
+    _warm.reset();
     _virtualDebouncer.reset();
     _lastVirtualViewport = null;
     _lockRetry?.cancel();
@@ -2318,6 +2761,7 @@ class _DeskPageState extends State<DeskPage>
   Future<void> _applyFail(String code, int gen) async {
     if (!mounted || gen != _gen) return;
     _gen++;
+    _warm.enterFailed();
     _virtualDebouncer.reset();
     _lastVirtualViewport = null;
     _lockRetry?.cancel();
@@ -2419,8 +2863,12 @@ class _DeskPageState extends State<DeskPage>
     }
   }
 
-  Future<void> _stopReceiver() async {
+  Future<void> _stopReceiver({bool clearWarm = true}) async {
     _punchAsked = false;
+    if (clearWarm) {
+      _warm.hasFrame = false;
+      _warm.linkAlive = false;
+    }
     // 接收停了不会再来统计：留着最后一份 video 为真，页面会以为还在播，黑屏不出提示
     if (mounted) {
       _stats = const DeskStats();
@@ -2476,9 +2924,8 @@ class _DeskPageState extends State<DeskPage>
       return;
     }
     try {
-      await _stopReceiver();
-      if (!mounted || gen != _gen) return;
-      final id = await _receiver.start(
+      final id = await _rekeyOrStartReceiver(
+        reuseTexture: _texture != null && _warm.hasFrame,
         host: host,
         port: host == null ? null : port,
         tsHost: tsLocalPort == null ? null : '127.0.0.1',
@@ -2487,7 +2934,6 @@ class _DeskPageState extends State<DeskPage>
         relayToken: _relayToken,
         keyToPhone: keys.toPhone,
         keyToMac: keys.toMac,
-        codec: DeskCodec.hevc,
         nack: _nack,
       );
       if (!mounted || gen != _gen) {
@@ -4067,9 +4513,18 @@ class _DeskPageState extends State<DeskPage>
   _Banner? _banner() {
     if (_leaving) return null;
     final l = context.l10n;
-    if (_background) return _Banner(l.deskPaused);
+    if (_background) {
+      return _warm.showingFrozenFrame ? null : _Banner(l.deskPaused);
+    }
     if (_viewNote != null) return _Banner(_viewNote!);
-    if (_stats.video) return null;
+    if (_warm.phase == DeskSessionPhase.resuming &&
+        _warm.hasFrame &&
+        _texture != null) {
+      return _warm.resumingSlow ? _Banner(l.deskReconnecting) : null;
+    }
+    if (_stats.video || (_warm.phase == DeskSessionPhase.live && _warm.linkAlive)) {
+      return null;
+    }
     if (_noAccess && _up) {
       return _Banner(l.deskNoAccessibility);
     }
@@ -4160,8 +4615,8 @@ class _DeskPageState extends State<DeskPage>
         ),
       );
     }
-    // 有画面时的短暂提示（窗口消失、密码已记住等）包毛玻璃胶囊，浅色桌面上也清晰可读，不挡操作
-    if (_stats.video) {
+    // 有画面或冻结末帧时的短暂提示包毛玻璃胶囊，浅色桌面上也清晰可读，不挡操作
+    if (_stats.video || _warm.showingFrozenFrame) {
       return IgnorePointer(
         child: Material(
           color: colors.glass,

@@ -16,6 +16,7 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.security.KeyStore
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -36,6 +37,10 @@ class DeskPlugin(
     private var session: DeskSession? = null
     private var texture: TextureRegistry.SurfaceProducer? = null
     private var generation = 0
+    private var desiredPaused = false
+    private var pausedByBackground = false
+    private var lastView = false
+    private val hasFrame = AtomicBoolean(false)
     private var sink: EventChannel.EventSink? = null
     /// 平台视图一直挂着时不会再报 surfaceCreated，新开的会话从这里拿
     private var viewSurface: android.view.Surface? = null
@@ -72,6 +77,7 @@ class DeskPlugin(
                 override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
                     if (viewSurface === holder.surface) {
                         viewSurface = null
+                        hasFrame.set(false)
                         current()?.setViewSurface(null)
                     }
                 }
@@ -84,6 +90,7 @@ class DeskPlugin(
                     surfaceView.visibility = android.view.View.GONE
                     if (viewSurface === surfaceView.holder.surface) {
                         viewSurface = null
+                        hasFrame.set(false)
                         current()?.setViewSurface(null)
                     }
                 }
@@ -91,9 +98,46 @@ class DeskPlugin(
         }
     }
 
+    /// Activity 进入后台时原生同步暂停收包与解码，避免 Flutter 异步生命周期空档继续收发。
+    fun onAppBackgrounded() {
+        val current = synchronized(lock) {
+            pausedByBackground = true
+            session
+        }
+        current?.setPaused(true)
+    }
+
+    /// Activity 回到前台时仅解除原生后台暂停；若 Flutter 显式 pause 则等待 Flutter 调 resume/rekey。
+    fun onAppForegrounded() {
+        val current = synchronized(lock) {
+            val shouldResume = pausedByBackground && !desiredPaused
+            pausedByBackground = false
+            if (shouldResume) session else null
+        }
+        current?.setPaused(false)
+    }
+
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "start" -> start(call, result)
+            "start" -> startOrRekey(call, reuseTexture = false, result = result)
+            "rekey" -> startOrRekey(call, reuseTexture = true, result = result)
+            "pause" -> {
+                val current = synchronized(lock) {
+                    desiredPaused = true
+                    session
+                }
+                current?.setPaused(true)
+                result.success(null)
+            }
+            "resume" -> {
+                val current = synchronized(lock) {
+                    desiredPaused = false
+                    pausedByBackground = false
+                    session
+                }
+                current?.setPaused(false)
+                result.success(null)
+            }
             "stop" -> stop(result)
             "input" -> {
                 val plain = call.arguments as? ByteArray
@@ -126,7 +170,7 @@ class DeskPlugin(
         }
     }
 
-    private fun start(call: MethodCall, result: MethodChannel.Result) {
+    private fun startOrRekey(call: MethodCall, reuseTexture: Boolean, result: MethodChannel.Result) {
         val toPhone = call.argument<ByteArray>("keyToPhone")
         val toMac = call.argument<ByteArray>("keyToMac")
         val codec = call.argument<String>("codec")
@@ -178,8 +222,8 @@ class DeskPlugin(
                 main.post { result.error("bad_address", "no address to connect to", null) }
                 return@execute
             }
-            val view = decoderName.startsWith("OMX.hisi") || decoderName.startsWith("c2.hisi")
-            main.post { open(gen, toPhone, toMac, peers, tailscale, relay, validRelayToken, nack, view, result) }
+            val detectedView = decoderName.startsWith("OMX.hisi") || decoderName.startsWith("c2.hisi")
+            main.post { open(gen, toPhone, toMac, peers, tailscale, relay, validRelayToken, nack, detectedView, reuseTexture, result) }
         }
     }
 
@@ -192,27 +236,39 @@ class DeskPlugin(
         relay: InetSocketAddress?,
         relayToken: ByteArray?,
         nack: Boolean,
-        view: Boolean,
+        detectedView: Boolean,
+        reuseTexture: Boolean,
         result: MethodChannel.Result,
     ) {
         if (synchronized(lock) { generation != gen }) {
             result.error("cancelled", "connection cancelled", null)
             return
         }
+        val useView = detectedView || (reuseTexture && lastView)
         val created = try {
-            DeskSession(toPhone, toMac, peers, tailscale, relay, relayToken, nack, view)
+            DeskSession(toPhone, toMac, peers, tailscale, relay, relayToken, nack, useView)
         } catch (e: Exception) {
             result.error("desk", "cannot open the receiver", null)
             return
         }
-        val producer = textures.createSurfaceProducer()
+        val existing = if (reuseTexture) texture else null
+        val reusing = existing != null
+        val producer = existing ?: textures.createSurfaceProducer()
+        if (!reusing || (useView && viewSurface == null)) {
+            hasFrame.set(false)
+        }
+        created.onFrameDecoded = {
+            hasFrame.set(true)
+        }
         created.onStats = { stats ->
+            if (created.view) lastView = true
             val merged = HashMap(stats)
             merged["overwritten"] = 0
             merged["presentMaxGapMs"] = 0.0
+            merged["hasFrame"] = hasFrame.get()
             main.post { sink?.success(merged) }
         }
-        // App 退到后台时纹理的 Surface 会被收回，回来再给一个新的；解码器跟着重建
+        // App 退到后台时纹理的 Surface 会被收回，回来再给一个新的；rekey 必须将回调重绑到新 session
         producer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
             override fun onSurfaceAvailable() {
                 created.setTextureSurface(producer.surface)
@@ -224,18 +280,26 @@ class DeskPlugin(
         })
         created.setTextureSurface(producer.surface)
         viewSurface?.let { created.setViewSurface(it) }
+        val startPaused: Boolean
         synchronized(lock) {
             if (generation != gen) {
-                producer.release()
+                if (!reusing) producer.release()
                 created.discard()
                 result.error("cancelled", "connection cancelled", null)
                 return
             }
             session = created
+            desiredPaused = false
+            startPaused = pausedByBackground
         }
-        texture?.release()
-        texture = producer
+        if (!reusing) {
+            texture?.release()
+            texture = producer
+        }
         created.start()
+        if (startPaused) {
+            created.setPaused(true)
+        }
         result.success(producer.id())
     }
 
@@ -248,6 +312,8 @@ class DeskPlugin(
         control.execute {
             stopSession()
             main.post {
+                hasFrame.set(false)
+                lastView = false
                 texture?.release()
                 texture = null
                 result.success(null)
@@ -264,9 +330,11 @@ class DeskPlugin(
             token = generation
             old = session
             session = null
+            desiredPaused = false
         }
         if (old != null) {
             old.onStats = null
+            old.onFrameDecoded = null
             old.requestStop()
             old.waitUntilStopped()
         }

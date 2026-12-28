@@ -268,6 +268,7 @@ final class DeskSession {
   private let flag = NSLock()
   private let statsLock = NSLock()
   private let joined = DispatchSemaphore(value: 0)
+  private let pauseWake = DispatchSemaphore(value: 0)
 
   private var thread: Thread?
   private var stopped = false
@@ -282,6 +283,8 @@ final class DeskSession {
   /// 最近一次解开 Mac 的包（画面或每秒一次的 beat）的时刻，只在收包线程读写
   private var heardAt: Double = 0
   private var gotVideo = false
+  private var linkAlive = false
+  private var hasStartedOnce = false
   private var videoRate = DeskRate()
   /// 拼成整帧交给解码器的时刻和解码出来的时刻：两个帧率差得多说明解码跟不上
   private var receivedAt: [Double] = []
@@ -387,17 +390,26 @@ final class DeskSession {
     flag.lock()
     stopped = true
     flag.unlock()
+    pauseWake.signal()
   }
 
   func setPaused(_ value: Bool) {
     flag.lock()
+    let wake: Bool
     if value {
       paused = true
+      wake = false
     } else if paused {
       paused = false
       needReset = true
+      wake = true
+    } else {
+      wake = false
     }
     flag.unlock()
+    if wake {
+      pauseWake.signal()
+    }
   }
 
   func waitUntilStopped() {
@@ -421,8 +433,8 @@ final class DeskSession {
     return (stopped, paused, reset)
   }
 
-  /// 重新 hello。接收窗口清掉：Mac 可能已经把发送计数从头计。
-  private func prepareForPeer() {
+  /// 重新 hello。同密钥恢复时保留 replay 窗口（Mac 侧 sendN 单调递增不归零）；仅首次启动清空。
+  private func prepareForPeer(resetReplay: Bool) {
     ioLock.lock()
     active = nil
     punchPeer = nil
@@ -431,7 +443,10 @@ final class DeskSession {
     publicAddr = nil
     probes = 0
     gotVideo = false
-    replay.reset()
+    linkAlive = false
+    if resetReplay {
+      replay.reset()
+    }
     core.reset()
     silentDecoded = 0
     statsLock.lock()
@@ -471,7 +486,11 @@ final class DeskSession {
           closeSocket(fd)
           fd = -1
         }
-        Thread.sleep(forTimeInterval: 0.05)
+        // 退后台释放硬解器（DeskTexture.latest 冻结末帧保留），改用信号量阻塞替代 50ms 轮询。
+        decoder.shutdown()
+        linkAlive = false
+        gotVideo = false
+        pauseWake.wait()
         continue
       }
       if fd < 0 || state.reset {
@@ -482,7 +501,8 @@ final class DeskSession {
           continue
         }
         adoptSocket(fd)
-        prepareForPeer()
+        prepareForPeer(resetReplay: !hasStartedOnce)
+        hasStartedOnce = true
         let now = deskMonoSeconds()
         nextHello = now
         nextRegister = now
@@ -560,12 +580,17 @@ final class DeskSession {
       guard let opened else { continue }
       if !replay.accept(opened.1) { continue }
       let rxNow = deskMonoSeconds()
+      let becameAlive = !linkAlive
+      linkAlive = true
       heardAt = rxNow
       noteActive(from)
       if opened.0 == deskKindBeat {
         core.noteBeat(opened.2)
         emitStats(rxNow)
         continue
+      }
+      if becameAlive {
+        emitStats(rxNow)
       }
       if opened.0 == deskKindTail {
         core.noteTail(opened.2, at: rxNow)
@@ -802,6 +827,7 @@ final class DeskSession {
       "width": width,
       "height": height,
       "video": gotVideo,
+      "linkAlive": linkAlive,
       "ack": core.inputAck,
     ]
     if let publicAddr { stats["public"] = publicAddr }

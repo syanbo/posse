@@ -667,7 +667,9 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
                                           width: 6,
                                           height: 6,
                                           decoration: BoxDecoration(
-                                            color: ctrl.up ? c.sage : c.honey,
+                                            color: ctrl.up && !ctrl.resuming
+                                                ? c.sage
+                                                : c.honey,
                                             shape: BoxShape.circle,
                                           ),
                                         ),
@@ -1048,7 +1050,7 @@ class _PipSurface extends StatelessWidget {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final tex = controller.textureId;
-    if (controller.up && tex != null) {
+    if ((controller.up || controller.showingFrozenFrame) && tex != null) {
       final aspect = (controller.stats.width > 0 && controller.stats.height > 0)
           ? controller.stats.width / controller.stats.height
           : 16.0 / 9.0;
@@ -1068,6 +1070,32 @@ class _PipSurface extends StatelessWidget {
                       ? const DeskSurfaceView()
                       : Texture(textureId: tex),
                 ),
+                if (controller.resumingSlow)
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: DeskColors.picture.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(Rd.pill),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          child: Text(
+                            l.deskReconnecting,
+                            style: const TextStyle(
+                              fontSize: Fs.tiny,
+                              color: DeskColors.onPicture,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             );
           },

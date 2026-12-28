@@ -173,6 +173,7 @@ class MainActivity : FlutterActivity() {
     // Activity 关掉时 Flutter 引擎跟着销毁、进程还在：先让 Go 断开 QUIC 连接、不再回调，
     // 否则之后的连接事件调到失效的 Dart 回调上，进程崩溃（小米上进程被冻住，回到前台解冻时必现）
     override fun onStop() {
+        desk?.onAppBackgrounded()
         voice?.onAppBackgrounded()
         super.onStop()
     }
@@ -190,6 +191,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        desk?.onAppForegrounded()
         update?.resumed()
     }
 

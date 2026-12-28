@@ -1119,6 +1119,33 @@ class PosseAppModel extends ChangeNotifier {
 
   /// 终端内 2D 画中画桌面悬浮窗控制器（跨终端会话复用，连接断开或退出时自动清理）。
   DeskPipController get deskPip => _deskPip ??= DeskPipController(this);
+
+  /// 主动断开或切换电脑关闭旧 [PosseLink] 前的预清理钩子（用于先发 `desk.unsubscribe`，不留 Mac 60s 宽限）。
+  final List<Future<void> Function(PhoneRpc rpc)> _beforeRpcClose = [];
+
+  void addBeforeRpcClose(Future<void> Function(PhoneRpc rpc) hook) {
+    if (!_beforeRpcClose.contains(hook)) _beforeRpcClose.add(hook);
+  }
+
+  void removeBeforeRpcClose(Future<void> Function(PhoneRpc rpc) hook) {
+    _beforeRpcClose.remove(hook);
+  }
+
+  Future<void> _closeLinkWithHooks(PosseLink target, PhoneRpc? oldRpc) async {
+    if (oldRpc != null && _beforeRpcClose.isNotEmpty) {
+      final hooks = List<Future<void> Function(PhoneRpc rpc)>.of(
+        _beforeRpcClose,
+      );
+      try {
+        await Future.wait([
+          for (final hook in hooks) hook(oldRpc).catchError((Object _) {}),
+        ]).timeout(const Duration(milliseconds: 600));
+      } on Object {
+        // 预清理超时不阻塞断链或切电脑
+      }
+    }
+    await target.close().catchError((Object _) {});
+  }
   final Stream<String>? networkSignatures;
 
   /// 文件树与文本文件的轻量内存缓存（按电脑隔离，带容量上限与内存警告清理）。
@@ -1980,7 +2007,13 @@ class PosseAppModel extends ChangeNotifier {
         remoteHostsError = null;
         _remoteHostsSeq++;
       }
-      unawaited(previous?.close().catchError((Object _) {}));
+      if (previous != null) {
+        if (switched) {
+          unawaited(_closeLinkWithHooks(previous, previous.rpc));
+        } else {
+          unawaited(previous.close().catchError((Object _) {}));
+        }
+      }
       // 新扫的码或原位刷新的码顶掉了同一项里的旧码：落盘确认后再报一次，电脑那边安全作废旧码与旧中转出口
       unawaited(
         created.rpc
@@ -2474,8 +2507,11 @@ class PosseAppModel extends ChangeNotifier {
     _remoteHostsSeq++;
     error = null;
     connecting = false;
+    final prevRpc = current?.rpc;
     notifyListeners();
-    await current?.close();
+    if (current != null) {
+      await _closeLinkWithHooks(current, prevRpc);
+    }
   }
 
   /// 按手机上排好的顺序排项目名；新出现的项目保持电脑给的顺序，排在后面。

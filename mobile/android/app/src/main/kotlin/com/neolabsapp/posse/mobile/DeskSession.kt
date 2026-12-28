@@ -148,6 +148,13 @@ private class DeskDecoder(
         }
     }
 
+    /// 退后台释放硬解实例但保留 surface 引用（API>=29 SurfaceProducer 保留末帧）。
+    fun pause() {
+        handler.post {
+            release()
+        }
+    }
+
     fun push(unit: AccessUnit) {
         handler.post {
             val sets = parameterSets(unit.nals)
@@ -395,6 +402,7 @@ class DeskSession(
         private set
 
     @Volatile var onStats: ((Map<String, Any>) -> Unit)? = null
+    @Volatile var onFrameDecoded: (() -> Unit)? = null
 
     private val keyToMobile = SecretKeySpec(toMobile, "AES")
     private val keyToMac = SecretKeySpec(toMac, "AES")
@@ -441,6 +449,8 @@ class DeskSession(
     private var decodeErrors = 0
     private var heardAt = 0.0
     private var gotVideo = false
+    private var linkAlive = false
+    private var hasStartedOnce = false
     private val videoRate = DeskRate()
     private val receivedAt = ArrayList<Double>()
     private val decodedAt = ArrayList<Double>()
@@ -523,7 +533,10 @@ class DeskSession(
     }
 
     fun requestStop() {
-        synchronized(flagLock) { stopped = true }
+        synchronized(flagLock) {
+            stopped = true
+            flagLock.notifyAll()
+        }
     }
 
     /// 建好了却没开始（停止抢在前面，代数变了）：收包线程没起来，它收尾时关的解码线程和发送线程在这里关。
@@ -540,6 +553,19 @@ class DeskSession(
             } else if (paused) {
                 paused = false
                 needReset = true
+                flagLock.notifyAll()
+            }
+        }
+    }
+
+    private fun waitWhilePaused() {
+        synchronized(flagLock) {
+            while (paused && !stopped) {
+                try {
+                    flagLock.wait()
+                } catch (_: InterruptedException) {
+                    return
+                }
             }
         }
     }
@@ -555,8 +581,8 @@ class DeskSession(
         Triple(stopped, paused, reset)
     }
 
-    /// 重新 hello。接收窗口清掉：Mac 可能已经把发送计数从头计。
-    private fun prepareForPeer() {
+    /// 重新 hello。同密钥恢复时保留 replay 窗口（Mac 侧 sendN 单调递增不归零）；仅首次启动清空。
+    private fun prepareForPeer(resetReplay: Boolean) {
         synchronized(ioLock) {
             active = null
             punchPeer = null
@@ -565,7 +591,10 @@ class DeskSession(
         publicAddr = null
         probes = 0
         gotVideo = false
-        replay.reset()
+        linkAlive = false
+        if (resetReplay) {
+            replay.reset()
+        }
         core.reset()
         silentDecoded = 0
         synchronized(statsLock) {
@@ -600,7 +629,10 @@ class DeskSession(
                         closeSocket()
                         sock = null
                     }
-                    Thread.sleep(50)
+                    decoder.pause()
+                    linkAlive = false
+                    gotVideo = false
+                    waitWhilePaused()
                     continue
                 }
                 if (sock == null || reset) {
@@ -611,7 +643,8 @@ class DeskSession(
                         continue
                     }
                     synchronized(ioLock) { socket = sock }
-                    prepareForPeer()
+                    prepareForPeer(resetReplay = !hasStartedOnce)
+                    hasStartedOnce = true
                     val t = now()
                     nextHello = t
                     nextRegister = t
@@ -687,12 +720,18 @@ class DeskSession(
                 }
                 val opened = deskOpenPacket(openCipher, keyToMobile, DESK_DIR_TO_MOBILE, buf, n) ?: continue
                 if (!replay.accept(opened.second)) continue
-                heardAt = now()
+                val rxNow = now()
+                val becameAlive = !linkAlive
+                linkAlive = true
+                heardAt = rxNow
                 noteActive(from)
                 if (opened.first == DESK_KIND_BEAT) {
                     core.noteBeat(opened.third)
-                    emitStats(now())
+                    emitStats(rxNow)
                     continue
+                }
+                if (becameAlive) {
+                    emitStats(rxNow)
                 }
                 if (opened.first == DESK_KIND_TAIL) {
                     core.noteTail(opened.third, now())
@@ -851,6 +890,7 @@ class DeskSession(
             pictureWidth = width
             pictureHeight = height
         }
+        onFrameDecoded?.invoke()
     }
 
     private fun emitStats(t: Double) {
@@ -897,6 +937,7 @@ class DeskSession(
         stats["width"] = width
         stats["height"] = height
         stats["video"] = gotVideo
+        stats["linkAlive"] = linkAlive
         stats["ack"] = core.inputAck
         stats["view"] = view
         publicAddr?.let { stats["public"] = it }
