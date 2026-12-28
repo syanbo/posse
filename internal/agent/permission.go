@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,7 +16,151 @@ const (
 	PermissionSkip     = "skip"     // 跳过审批
 	PermissionAsk      = "ask"      // 照各家默认逐项确认
 	PermissionReadOnly = "readonly" // 严格只读：拒绝写文件、改代码和非只读命令
+
+	// Sandbox 档位与 Permission 正交：描述执行环境物理边界，绝不复用或扩充 Permission 枚举值。
+	SandboxReadOnly  = "readonly"  // 只读沙箱：全盘禁写（仅私有 scratch/受控笔记可写），HOME 默认拒读
+	SandboxWorkspace = "workspace" // 工作区沙箱：仅允许写入工作区与受控目录，禁写 .git/hooks、.git/config 与宿主机其他路径
+	SandboxHost      = "host"      // 宿主机无沙箱（传统模式）
 )
+
+// Policy 表示经单调上限与信任域收敛后的生效权限与沙箱策略（单一计算点输出）。
+type Policy struct {
+	Permission string
+	Sandbox    string
+}
+
+// NormalizeSandbox 规整沙箱档位字符串；空串合法（表示继承/按权限推导），未知非空值返回 ok=false。
+func NormalizeSandbox(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", SandboxReadOnly, SandboxWorkspace, SandboxHost:
+		return s, true
+	default:
+		return "", false
+	}
+}
+
+// SandboxRank 返回沙箱严格度排序：readonly(0) < workspace(1) < host(2)；未知非空值按最严 readonly(0) fail-closed。
+func SandboxRank(s string) int {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case SandboxHost:
+		return 2
+	case SandboxWorkspace:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// DefaultSandboxForPermission 为未显式配置 sandbox 的旧角色/旧记录推导默认沙箱档位。
+func DefaultSandboxForPermission(perm string) string {
+	if strings.ToLower(strings.TrimSpace(perm)) == PermissionReadOnly {
+		return SandboxReadOnly
+	}
+	return SandboxHost
+}
+
+// CapSandbox 按 readonly < workspace < host 返回 min(raw, minSandbox)；minSandbox 为空时不额外收紧。
+func CapSandbox(raw, minSandbox string) string {
+	normRaw, ok := NormalizeSandbox(raw)
+	if !ok {
+		return SandboxReadOnly
+	}
+	normMin, minOK := NormalizeSandbox(minSandbox)
+	if !minOK {
+		return SandboxReadOnly
+	}
+	if normMin == "" {
+		return normRaw
+	}
+	if normRaw == "" {
+		return normMin
+	}
+	if SandboxRank(normRaw) > SandboxRank(normMin) {
+		return normMin
+	}
+	return normRaw
+}
+
+// ValidatePermissionSandbox 校验权限与沙箱组合是否合法（收敛为 4 档清晰预设，拒绝矛盾组合）。
+func ValidatePermissionSandbox(perm, sandbox string) error {
+	p := strings.ToLower(strings.TrimSpace(perm))
+	s, ok := NormalizeSandbox(sandbox)
+	if !ok {
+		return fmt.Errorf("invalid sandbox %q (readonly|workspace|host)", sandbox)
+	}
+	if s == "" {
+		return nil
+	}
+	switch p {
+	case PermissionReadOnly:
+		if s != SandboxReadOnly {
+			return fmt.Errorf("readonly permission requires readonly sandbox (got %q)", s)
+		}
+	case PermissionSkip:
+		if s == SandboxReadOnly {
+			return fmt.Errorf("skip permission cannot pair with readonly sandbox; use readonly permission instead")
+		}
+	case PermissionAsk, "":
+		// ask 允许搭配 readonly / workspace / host
+	default:
+		return fmt.Errorf("invalid permission %q", perm)
+	}
+	return nil
+}
+
+// EffectivePolicy 是权限与沙箱边界的单一计算点：
+// 先按 maxPerm 收紧 permission，再按默认推导 + minSandbox 收紧 sandbox，
+// 任何未知非空值均 fail-closed 到最严 readonly。
+func EffectivePolicy(rawPerm, rawSandbox, maxPerm, minSandbox, trust string) Policy {
+	perm := strings.ToLower(strings.TrimSpace(rawPerm))
+	switch perm {
+	case "", PermissionReadOnly, PermissionAsk, PermissionSkip:
+	default:
+		perm = PermissionReadOnly
+	}
+	if maxPerm != "" {
+		mp := strings.ToLower(strings.TrimSpace(maxPerm))
+		switch mp {
+		case PermissionReadOnly, PermissionAsk, PermissionSkip:
+			if perm == "" || permRankLocal(perm) > permRankLocal(mp) {
+				perm = mp
+			}
+		default:
+			perm = PermissionReadOnly
+		}
+	}
+	sbx, ok := NormalizeSandbox(rawSandbox)
+	if !ok {
+		sbx = SandboxReadOnly
+	}
+	if sbx == "" && perm != "" {
+		sbx = DefaultSandboxForPermission(perm)
+	}
+	if perm == PermissionReadOnly {
+		sbx = SandboxReadOnly
+	}
+	if minSandbox != "" {
+		sbx = CapSandbox(sbx, minSandbox)
+	}
+	if strings.EqualFold(strings.TrimSpace(trust), "external") && perm == PermissionReadOnly {
+		sbx = SandboxReadOnly
+	}
+	return Policy{Permission: perm, Sandbox: sbx}
+}
+
+func permRankLocal(p string) int {
+	switch p {
+	case PermissionReadOnly:
+		return 1
+	case PermissionAsk:
+		return 2
+	case PermissionSkip:
+		return 3
+	default:
+		return 0
+	}
+}
 
 // SupportsHardReadOnly 报告该 agent 是否具备工具或沙盒层硬只读拦截能力：
 // 不具备硬拦截的引擎（grok）不可豁免群聊同目录并发写锁。
@@ -37,6 +182,63 @@ func SupportsExternalReadOnly(name string) bool {
 	default:
 		return false
 	}
+}
+
+// ReadOnlyScrubEnvVars 返回只读终端启动前需从登录 Shell 环境中清洗的高危凭据变量清单（P0-4）。
+// 若 $POSSE_HOME/sandbox-upstreams.json 已配置对应服务的宿主机反代凭据，则连同 SENTRY_AUTH_TOKEN / GITLAB_TOKEN 一并清洗，
+// 让沙箱内只通过 POSSE_SENTRY_PROXY_URL / POSSE_GITLAB_PROXY_URL 访问，终端自身进程环境（KERN_PROCARGS2）不携带真实令牌。
+func ReadOnlyScrubEnvVars(home string) []string {
+	vars := []string{
+		"XAGENT_TOKEN",
+		"TESTIN_ACCESS_KEY",
+		"SSH_AUTH_SOCK",
+		"AWS_ACCESS_KEY_ID",
+		"AWS_SECRET_ACCESS_KEY",
+		"AWS_SESSION_TOKEN",
+		"ALIYUN_ACCESS_KEY_ID",
+		"ALIYUN_ACCESS_KEY_SECRET",
+		"TENCENTCLOUD_SECRET_ID",
+		"TENCENTCLOUD_SECRET_KEY",
+		"GITHUB_TOKEN",
+		"GH_TOKEN",
+		"NPM_TOKEN",
+		"PYPI_API_TOKEN",
+	}
+	if strings.TrimSpace(home) == "" {
+		return vars
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "sandbox-upstreams.json"))
+	if err != nil || len(raw) == 0 {
+		return vars
+	}
+	var doc struct {
+		Sentry *struct {
+			BaseURL string `json:"baseUrl"`
+			Token   string `json:"token"`
+		} `json:"sentry"`
+		GitLab *struct {
+			BaseURL string `json:"baseUrl"`
+			Token   string `json:"token"`
+		} `json:"gitlab"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return vars
+	}
+	if doc.Sentry != nil && strings.TrimSpace(doc.Sentry.BaseURL) != "" && strings.TrimSpace(doc.Sentry.Token) != "" {
+		vars = append(vars, "SENTRY_AUTH_TOKEN")
+	}
+	if doc.GitLab != nil && strings.TrimSpace(doc.GitLab.BaseURL) != "" && strings.TrimSpace(doc.GitLab.Token) != "" {
+		vars = append(vars, "GITLAB_TOKEN", "GITLAB_PRIVATE_TOKEN")
+	}
+	return vars
+}
+
+func readOnlyEnvScrubPrefix(home string) string {
+	vars := ReadOnlyScrubEnvVars(home)
+	if len(vars) == 0 {
+		return ""
+	}
+	return "unset " + strings.Join(vars, " ") + " 2>/dev/null || true; "
 }
 
 // skipArgs 是各家跳过审批的参数，和 Orca 的 YOLO_TUI_AGENT_ARGS 一致。
@@ -284,6 +486,18 @@ func (l Launcher) permissionArgsForModel(name string, m Model) []string {
 		default:
 			return nil
 		}
+	}
+	// workspace 沙箱档：Codex 使用原生 -s workspace-write（不传 --dangerously-bypass-approvals-and-sandbox）。
+	if strings.EqualFold(strings.TrimSpace(m.Sandbox), SandboxWorkspace) && name == "codex" {
+		approval := "on-request"
+		if mode == PermissionSkip {
+			approval = "never"
+		}
+		args := []string{"-s", "workspace-write", "-a", approval}
+		if strings.TrimSpace(m.NotesDir) != "" {
+			args = append(args, "--add-dir", Quote(m.NotesDir))
+		}
+		return args
 	}
 	if mode == PermissionSkip {
 		return skipArgs[name]

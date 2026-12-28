@@ -48,6 +48,8 @@ type Model struct {
 	Worker bool `json:"-"`
 	// Permission 可选覆盖全局权限档位（PermissionAsk / PermissionSkip），为空时沿用全局设置。
 	Permission string `json:"-"`
+	// Sandbox 可选指定执行环境沙箱边界（SandboxReadOnly / SandboxWorkspace / SandboxHost），为空时按 Permission 推导。
+	Sandbox string `json:"-"`
 	// ExternalApproval 表示工具权限由外部审批端（如飞书卡片）通过 PreToolUse hook 把关：
 	// Antigravity 挂入独立的飞书 PreToolUse hook 目录并跳过内置二次确认弹窗，避免飞书点允许后终端再卡住。
 	ExternalApproval bool
@@ -365,7 +367,7 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 	}
 	parts = append(parts, margs...)
 	if name == "antigravity" {
-		args, err := l.antigravityLaunchArgs(m.Permission, m.ExternalApproval)
+		args, err := l.antigravityLaunchArgs(m.Permission, m.Sandbox, m.ExternalApproval)
 		if err != nil {
 			return Launch{}, err
 		}
@@ -383,6 +385,9 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 		parts = append(parts, Quote(prompt))
 	}
 	cmd := strings.Join(parts, " ")
+	if m.Permission == PermissionReadOnly {
+		cmd = readOnlyEnvScrubPrefix(l.Home) + cmd
+	}
 	return Launch{Argv: ShellArgv(cmd), Command: cmd, SessionID: sessionID}, nil
 }
 
@@ -457,7 +462,7 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 	// codex 的已经加在 resume 子命令前面
 	switch name {
 	case "antigravity":
-		args, err := l.antigravityLaunchArgs(m.Permission, m.ExternalApproval)
+		args, err := l.antigravityLaunchArgs(m.Permission, m.Sandbox, m.ExternalApproval)
 		if err != nil {
 			return Launch{}, err
 		}
@@ -467,6 +472,9 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 		parts = append(parts, l.permissionArgsForModel(name, m)...)
 	}
 	cmd := strings.Join(parts, " ")
+	if m.Permission == PermissionReadOnly {
+		cmd = readOnlyEnvScrubPrefix(l.Home) + cmd
+	}
 	if dir != "" {
 		cmd = "cd " + Quote(dir) + " && " + cmd
 	}

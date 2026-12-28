@@ -17,7 +17,7 @@ const antigravityStrictSettings = `{"toolPermission":"` + antigravityStrict + `"
 const antigravityApprovalTools = `^(run_command|write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file|call_mcp_tool)$`
 const antigravityFileWriteTools = `^(write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$`
 
-func (l Launcher) antigravityLaunchArgs(permOverride string, externalApproval bool) ([]string, error) {
+func (l Launcher) antigravityLaunchArgs(permOverride, sandboxOverride string, externalApproval bool) ([]string, error) {
 	settings := map[string]json.RawMessage{}
 	// 飞书外部审批或只读角色开启时：由专属 PreToolUse hook 独占把关，
 	// 进程侧加 --dangerously-skip-permissions 避免 agy 在 hook 返回 allow 后再次弹出内置终端确认。
@@ -27,6 +27,10 @@ func (l Launcher) antigravityLaunchArgs(permOverride string, externalApproval bo
 		effectivePerm = PermissionSkip
 	}
 	args := l.antigravityPermissions(settings, false, effectivePerm)
+	// workspace 沙箱档钉死嵌入式 language server，确保子进程树留在 PTY 下维持 PeerPID/SID 归因。
+	if strings.EqualFold(strings.TrimSpace(sandboxOverride), SandboxWorkspace) {
+		args = append(args, "--no-server")
+	}
 	dir, err := l.writeAntigravityHooks()
 	if err != nil {
 		return nil, err

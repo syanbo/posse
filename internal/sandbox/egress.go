@@ -23,6 +23,7 @@ type EgressProxy struct {
 	ln            net.Listener
 	srv           *http.Server
 	allowedHosts  []string
+	upstreams     map[ReverseProxyService]*compiledUpstream
 	upstreamProxy *url.URL
 	dialTimeout   time.Duration
 	allowLoopback bool // 仅单测开启，允许隧道目标解析到回环测试服务器
@@ -33,16 +34,21 @@ type EgressProxy struct {
 
 // EgressConfig 配置本地域名白名单出站代理。
 type EgressConfig struct {
-	AllowedHosts  []string      // 来自角色策略的只读域名白名单（禁止空表）
-	UpstreamProxy string        // 可选宿主机上游 HTTP 代理（如 http://127.0.0.1:6152）
-	DialTimeout   time.Duration // 上游建连超时（默认 15s）
-	AllowLoopback bool          // 仅测试用：允许连接 127.0.0.1 测试目标
+	AllowedHosts  []string       // 来自角色策略的只读域名白名单（禁止空表）
+	Upstreams     []UpstreamSpec // 可选（Phase 4）：挂在同一专属端口上的 Sentry/GitLab 只读反向代理上游
+	UpstreamProxy string         // 可选宿主机上游 HTTP 代理（如 http://127.0.0.1:6152）
+	DialTimeout   time.Duration  // 上游建连超时（默认 15s）
+	AllowLoopback bool           // 仅测试用：允许连接 127.0.0.1 测试目标
 }
 
 // StartEgressProxy 在 127.0.0.1:0 启动域名白名单出站代理。
 func StartEgressProxy(cfg EgressConfig) (*EgressProxy, error) {
 	hosts := normalizeAllowedHosts(cfg.AllowedHosts)
-	if len(hosts) == 0 {
+	upstreams, err := compileUpstreams(cfg.Upstreams, hosts, cfg.AllowLoopback)
+	if err != nil {
+		return nil, err
+	}
+	if len(hosts) == 0 && len(upstreams) == 0 {
 		return nil, errors.New("egress proxy requires at least one allowed read-only host")
 	}
 	var upstream *url.URL
@@ -68,6 +74,7 @@ func StartEgressProxy(cfg EgressConfig) (*EgressProxy, error) {
 	p := &EgressProxy{
 		ln:            ln,
 		allowedHosts:  hosts,
+		upstreams:     upstreams,
 		upstreamProxy: upstream,
 		dialTimeout:   dialTimeout,
 		allowLoopback: cfg.AllowLoopback,
@@ -137,6 +144,10 @@ func (p *EgressProxy) untrackConn(c net.Conn) {
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
+		return
+	}
+	if r.URL != nil && (r.URL.Scheme == "" || (strings.EqualFold(r.URL.Scheme, "http") && r.URL.Host == p.Addr())) {
+		p.handleReverseProxy(w, r)
 		return
 	}
 	p.handleHTTP(w, r)

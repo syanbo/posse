@@ -250,3 +250,144 @@ func TestPermissionReadOnlyIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestEffectivePolicyAndWorkspaceSandbox(t *testing.T) {
+	// 1. ValidatePermissionSandbox 校验合法与矛盾组合
+	for _, okCase := range [][2]string{
+		{PermissionReadOnly, ""},
+		{PermissionReadOnly, SandboxReadOnly},
+		{PermissionAsk, ""},
+		{PermissionAsk, SandboxReadOnly},
+		{PermissionAsk, SandboxWorkspace},
+		{PermissionAsk, SandboxHost},
+		{PermissionSkip, ""},
+		{PermissionSkip, SandboxWorkspace},
+		{PermissionSkip, SandboxHost},
+	} {
+		if err := ValidatePermissionSandbox(okCase[0], okCase[1]); err != nil {
+			t.Errorf("ValidatePermissionSandbox(%q, %q) unexpected err: %v", okCase[0], okCase[1], err)
+		}
+	}
+	for _, badCase := range [][2]string{
+		{PermissionReadOnly, SandboxWorkspace},
+		{PermissionReadOnly, SandboxHost},
+		{PermissionSkip, SandboxReadOnly},
+		{PermissionAsk, "container"},
+	} {
+		if err := ValidatePermissionSandbox(badCase[0], badCase[1]); err == nil {
+			t.Errorf("ValidatePermissionSandbox(%q, %q) = nil, want error", badCase[0], badCase[1])
+		}
+	}
+
+	// 2. EffectivePolicy 单一计算点：单调收紧与未知值 fail-closed
+	if got := EffectivePolicy(PermissionSkip, "", "", "", ""); got != (Policy{PermissionSkip, SandboxHost}) {
+		t.Fatalf("skip default = %+v", got)
+	}
+	if got := EffectivePolicy(PermissionSkip, SandboxWorkspace, "", "", ""); got != (Policy{PermissionSkip, SandboxWorkspace}) {
+		t.Fatalf("skip+workspace = %+v", got)
+	}
+	if got := EffectivePolicy(PermissionSkip, SandboxHost, PermissionAsk, SandboxWorkspace, ""); got != (Policy{PermissionAsk, SandboxWorkspace}) {
+		t.Fatalf("capped ask+workspace = %+v", got)
+	}
+	if got := EffectivePolicy(PermissionSkip, SandboxWorkspace, PermissionReadOnly, "", ""); got != (Policy{PermissionReadOnly, SandboxReadOnly}) {
+		t.Fatalf("capped readonly = %+v", got)
+	}
+	if got := EffectivePolicy("bogus", "bogus", "", "", ""); got != (Policy{PermissionReadOnly, SandboxReadOnly}) {
+		t.Fatalf("unknown values must fail-closed to readonly, got %+v", got)
+	}
+
+	// 3. Codex workspace 沙箱参数（绝不带 --dangerously-bypass-approvals-and-sandbox）与 Antigravity --no-server
+	home := t.TempDir()
+	l := Launcher{Exe: "/bin/posse", Home: home}
+	rCodexSkip, err := l.Launch("codex", Model{Permission: PermissionSkip, Sandbox: SandboxWorkspace}, "fix bug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexCmd := rCodexSkip.Argv[len(rCodexSkip.Argv)-1]
+	if strings.Contains(codexCmd, "dangerously") || !strings.Contains(codexCmd, "-s workspace-write -a never") {
+		t.Fatalf("codex skip+workspace cmd = %q", codexCmd)
+	}
+	rCodexAsk, err := l.Launch("codex", Model{Permission: PermissionAsk, Sandbox: SandboxWorkspace}, "fix bug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd := rCodexAsk.Argv[len(rCodexAsk.Argv)-1]; !strings.Contains(cmd, "-s workspace-write -a on-request") {
+		t.Fatalf("codex ask+workspace cmd = %q", cmd)
+	}
+	rAgy, err := l.Launch("antigravity", Model{Permission: PermissionSkip, Sandbox: SandboxWorkspace}, "fix bug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd := rAgy.Argv[len(rAgy.Argv)-1]; !strings.Contains(cmd, "--no-server") {
+		t.Fatalf("antigravity workspace cmd missing --no-server: %q", cmd)
+	}
+
+	// 4. MatchWorkspaceSandboxWrite：允许工作区内普通文件与受控笔记，拒绝工作区外、.git/hooks、.git/config 与软链逃逸
+	ws := t.TempDir()
+	outside := t.TempDir()
+	notes := filepath.Join(t.TempDir(), ".posse")
+	_ = os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755)
+	_ = os.MkdirAll(filepath.Join(ws, "sub", ".git", "hooks"), 0o755)
+	_ = os.MkdirAll(filepath.Join(notes, "discussions", "m1"), 0o700)
+	escapeLink := filepath.Join(ws, "escape.txt")
+	_ = os.Symlink(filepath.Join(outside, "target.txt"), escapeLink)
+	roots := ScratchRoots{NotesDir: notes}
+
+	if ok, _ := MatchWorkspaceSandboxWrite(ws, ws, filepath.Join(ws, "main.go"), roots); !ok {
+		t.Fatal("expected workspace file write allowed")
+	}
+	if ok, _ := MatchWorkspaceSandboxWrite(ws, ws, filepath.Join(notes, "discussions", "m1", "reply.md"), roots); !ok {
+		t.Fatal("expected controlled discussion notes write allowed")
+	}
+	for _, denied := range []string{
+		filepath.Join(outside, "evil.txt"),
+		filepath.Join(ws, ".git", "hooks", "pre-commit"),
+		filepath.Join(ws, ".git", "config"),
+		filepath.Join(ws, "sub", ".git", "hooks", "post-checkout"),
+		filepath.Join(ws, "sub", ".git", "config"),
+		escapeLink,
+	} {
+		if ok, _ := MatchWorkspaceSandboxWrite(ws, ws, denied, roots); ok {
+			t.Errorf("MatchWorkspaceSandboxWrite unexpectedly allowed %q", denied)
+		}
+	}
+}
+
+func TestReadOnlyEnvScrubPrefix(t *testing.T) {
+	home := t.TempDir()
+	l := Launcher{Exe: "/bin/posse", Home: home}
+
+	// 1. 默认只读终端清洗高危凭据变量，但未配置 sandbox-upstreams.json 时暂保留 SENTRY_AUTH_TOKEN 兼容旧配置
+	r, err := l.Launch("claude", Model{Permission: PermissionReadOnly}, "check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := r.Argv[len(r.Argv)-1]
+	if !strings.Contains(cmd, "unset ") || !strings.Contains(cmd, "XAGENT_TOKEN") || !strings.Contains(cmd, "SSH_AUTH_SOCK") {
+		t.Fatalf("readonly launch missing env scrub: %q", cmd)
+	}
+	if strings.Contains(cmd, "SENTRY_AUTH_TOKEN") {
+		t.Fatalf("SENTRY_AUTH_TOKEN should not be scrubbed before sandbox-upstreams.json is configured: %q", cmd)
+	}
+
+	// 2. 配置 sandbox-upstreams.json 后，只读终端连同 SENTRY_AUTH_TOKEN 与 GITLAB_TOKEN 一并清洗（Launch 与 Resume 均生效）
+	upstreams := `{"sentry":{"baseUrl":"https://sentry.corp.example.com","token":"sntrys_123456"},"gitlab":{"baseUrl":"https://gitlab.corp.example.com","token":"glpat_123456"}}`
+	if err := os.WriteFile(filepath.Join(home, "sandbox-upstreams.json"), []byte(upstreams), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := l.Launch("antigravity", Model{Permission: PermissionReadOnly}, "check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd2 := r2.Argv[len(r2.Argv)-1]
+	if !strings.Contains(cmd2, "SENTRY_AUTH_TOKEN") || !strings.Contains(cmd2, "GITLAB_TOKEN") || !strings.Contains(cmd2, "GITLAB_PRIVATE_TOKEN") {
+		t.Fatalf("readonly launch with sandbox-upstreams.json must scrub sentry/gitlab tokens: %q", cmd2)
+	}
+	r3, err := l.ResumeWithModel("claude", "sid-1", "", Model{Permission: PermissionReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd3 := r3.Argv[len(r3.Argv)-1]; !strings.Contains(cmd3, "SENTRY_AUTH_TOKEN") || !strings.Contains(cmd3, "XAGENT_TOKEN") {
+		t.Fatalf("readonly resume missing env scrub: %q", cmd3)
+	}
+}

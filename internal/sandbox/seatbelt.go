@@ -10,6 +10,17 @@ import (
 // ProfileSeatbelt 按 Spec 生成完全参数化的 macOS Seatbelt（SBPL）策略与对应的 -D 参数列表。
 // 所有路径均通过 (param "KEY") + -D KEY=VALUE 传递，禁止拼接进策略源码以杜绝 SBPL 注入。
 func ProfileSeatbelt(s Spec) (string, []string, error) {
+	mode := s.Mode
+	if mode == "" {
+		mode = ModeReadOnly
+	}
+	if mode != ModeReadOnly && mode != ModeWorkspace {
+		return "", nil, fmt.Errorf("unsupported sandbox mode %q", mode)
+	}
+	denyWrite, err := resolveUniquePaths(s.DenyWrite)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve deny write paths: %w", err)
+	}
 	net := s.Net
 	if net == "" {
 		net = NetNone
@@ -74,6 +85,17 @@ func ProfileSeatbelt(s Spec) (string, []string, error) {
 	}
 	b.WriteString("  (literal \"/dev/null\")\n")
 	b.WriteString("  (literal \"/dev/zero\"))\n")
+	if mode == ModeWorkspace || len(denyWrite) > 0 {
+		// SBPL 后写规则优先生效：工作区模式下仍严禁写 .git/hooks、.git/config 以及显式保护的引擎配置/hooks/skills 目录。
+		b.WriteString("(deny file-write*\n")
+		for i, dw := range denyWrite {
+			k := fmt.Sprintf("DENYW%d", i)
+			addParam(k, dw)
+			fmt.Fprintf(&b, "  (subpath (param %q))\n", k)
+		}
+		b.WriteString("  (regex #\"/\\.git/hooks(/|$)\")\n")
+		b.WriteString("  (regex #\"/\\.git/config$\"))\n")
+	}
 
 	// 2. 读保护：HOME 默认全拒，仅放行工作区/scratch/受控笔记及其祖先目录 metadata
 	b.WriteString("(deny file-read* (subpath (param \"HOME\")))\n")

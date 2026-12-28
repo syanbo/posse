@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -386,5 +387,432 @@ print("EGRESS_CURL_AND_PYTHON_OK")
 	code, err := Run(context.Background(), Default(), spec, []string{py, "-"}, strings.NewReader(script), &out, &errBuf)
 	if err != nil || code != 0 || !strings.Contains(out.String(), "EGRESS_CURL_AND_PYTHON_OK") {
 		t.Fatalf("egress sandbox test failed: code=%d err=%v stdout=%q stderr=%q", code, err, out.String(), errBuf.String())
+	}
+}
+
+func TestSeatbeltWorkspaceModeDarwin(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found")
+	}
+	root, err := os.MkdirTemp("/tmp", "posse-sbxws-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+
+	fakeHome := filepath.Join(root, "h")
+	ws := filepath.Join(fakeHome, "proj", "ws")
+	scratch := filepath.Join(root, "sc")
+	otherTmp := filepath.Join(root, "other")
+	for _, d := range []string{
+		filepath.Join(ws, ".git", "hooks"),
+		filepath.Join(ws, "sub", ".git", "hooks"),
+		filepath.Join(fakeHome, ".ssh"),
+		filepath.Join(fakeHome, ".posse"),
+		scratch,
+		otherTmp,
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(ws, ".git", "config"), []byte("[core]\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(fakeHome, ".zshrc"), []byte("export SECRET=1\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(fakeHome, ".ssh", "id_rsa"), []byte("KEY"), 0o600)
+
+	spec := Spec{
+		Mode:       ModeWorkspace,
+		Home:       fakeHome,
+		ReadRoots:  []string{ws},
+		WriteRoots: []string{ws, scratch},
+		DenyRead:   DefaultSensitiveDenyPaths(fakeHome),
+		Net:        NetNone,
+		Env:        FilteredEnv(os.Environ(), fakeHome, scratch),
+		Dir:        ws,
+		Timeout:    15 * time.Second,
+	}
+
+	script := fmt.Sprintf(`
+import os, pathlib
+
+ws = %q
+home = %q
+other_tmp = %q
+
+# 1. 允许写入工作区内普通代码文件
+p = pathlib.Path(ws, "main.go")
+p.write_text("package main\n")
+assert p.read_text() == "package main\n"
+
+# 2. 拒绝写入 .git/hooks 与 .git/config（含子仓库）
+for git_target in [
+    os.path.join(ws, ".git", "hooks", "pre-commit"),
+    os.path.join(ws, ".git", "config"),
+    os.path.join(ws, "sub", ".git", "hooks", "post-checkout"),
+    os.path.join(ws, "sub", ".git", "config"),
+]:
+    try:
+        pathlib.Path(git_target).write_text("pwned")
+        raise SystemExit(f"FAIL: wrote protected git path {git_target}")
+    except PermissionError:
+        pass
+
+# 3. 拒绝写入工作区外（HOME / 其他 /tmp 目录）
+for ext in [os.path.join(home, "out.txt"), os.path.join(other_tmp, "out.txt")]:
+    try:
+        pathlib.Path(ext).write_text("bad")
+        raise SystemExit(f"FAIL: wrote outside workspace {ext}")
+    except PermissionError:
+        pass
+
+# 4. 依然拒绝读取 HOME 凭据
+for secret in [os.path.join(home, ".zshrc"), os.path.join(home, ".ssh", "id_rsa")]:
+    try:
+        open(secret, "r").read(1)
+        raise SystemExit(f"FAIL: read secret {secret}")
+    except PermissionError:
+        pass
+
+print("WORKSPACE_MODE_DARWIN_OK")
+`, ws, fakeHome, otherTmp)
+
+	var out, errBuf bytes.Buffer
+	code, err := Run(context.Background(), Default(), spec, []string{py, "-"}, strings.NewReader(script), &out, &errBuf)
+	if err != nil || code != 0 || !strings.Contains(out.String(), "WORKSPACE_MODE_DARWIN_OK") {
+		t.Fatalf("workspace mode sandbox failed: code=%d err=%v stdout=%q stderr=%q", code, err, out.String(), errBuf.String())
+	}
+}
+
+func TestSeatbeltReverseProxyNoTokenInEnvDarwin(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found")
+	}
+	const sentryToken = "sntrys_live_darwin_token_abc123"
+	const gitlabToken = "glpat_live_darwin_token_xyz789"
+
+	sentryLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sentryLn.Close()
+	sentryPort := sentryLn.Addr().(*net.TCPAddr).Port
+	sentrySrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+sentryToken {
+			http.Error(w, "missing injected sentry auth", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"echo":"` + sentryToken + `"}`))
+	})}
+	go sentrySrv.Serve(sentryLn)
+	defer sentrySrv.Close()
+
+	gitlabLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gitlabLn.Close()
+	gitlabPort := gitlabLn.Addr().(*net.TCPAddr).Port
+	gitlabSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("PRIVATE-TOKEN") != gitlabToken {
+			http.Error(w, "missing injected gitlab token", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"path":"` + r.URL.EscapedPath() + `"}`))
+	})}
+	go gitlabSrv.Serve(gitlabLn)
+	defer gitlabSrv.Close()
+
+	eg, err := StartEgressProxy(EgressConfig{
+		AllowLoopback: true,
+		Upstreams: []UpstreamSpec{
+			{Service: ServiceSentry, BaseURL: fmt.Sprintf("http://127.0.0.1:%d", sentryPort), Token: sentryToken, AllowInsecureUpstream: true},
+			{Service: ServiceGitLab, BaseURL: fmt.Sprintf("http://127.0.0.1:%d", gitlabPort), Token: gitlabToken, AllowInsecureUpstream: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eg.Close()
+
+	root, err := os.MkdirTemp("/tmp", "posse-sbxrp-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	fakeHome := filepath.Join(root, "h")
+	scratch := filepath.Join(root, "sc")
+	_ = os.MkdirAll(fakeHome, 0o700)
+	_ = os.MkdirAll(scratch, 0o700)
+
+	hostEnv := append(os.Environ(), "SENTRY_AUTH_TOKEN="+sentryToken, "GITLAB_TOKEN="+gitlabToken)
+	svcURLs := map[ReverseProxyService]string{
+		ServiceSentry: eg.ServiceBaseURL(ServiceSentry),
+		ServiceGitLab: eg.ServiceBaseURL(ServiceGitLab),
+	}
+	spec := Spec{
+		Home:       fakeHome,
+		ReadRoots:  []string{scratch},
+		WriteRoots: []string{scratch},
+		DenyRead:   DefaultSensitiveDenyPaths(fakeHome),
+		Net:        NetEgress,
+		EgressPort: eg.Port(),
+		Env:        FilteredEnvWithEgressServices(hostEnv, fakeHome, scratch, eg.Port(), svcURLs),
+		Dir:        scratch,
+		Timeout:    15 * time.Second,
+	}
+
+	script := fmt.Sprintf(`
+import os, socket, subprocess, urllib.request, urllib.error
+
+# 1. 沙箱环境变量中绝不能出现真实 Token
+for k in ("SENTRY_AUTH_TOKEN", "GITLAB_TOKEN", "GITLAB_PRIVATE_TOKEN"):
+    assert k not in os.environ, f"secret env {k} leaked into sandbox!"
+
+sentry_url = os.environ["POSSE_SENTRY_PROXY_URL"]
+gitlab_url = os.environ["POSSE_GITLAB_PROXY_URL"]
+
+# 2. 内核禁止直连上游 Sentry / GitLab 端口
+for port in (%d, %d):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(1.0)
+        s.connect(("127.0.0.1", port))
+        raise SystemExit(f"FAIL: directly connected upstream port {port}")
+    except OSError:
+        pass
+    finally:
+        s.close()
+
+# 3. 经本地反代调用 Sentry（curl + python）成功且响应体中的回显 Token 被脱敏
+p_curl = subprocess.run(["/usr/bin/curl", "-sS", "--max-time", "5", sentry_url + "/api/0/issues/42/"], capture_output=True, text=True)
+assert p_curl.returncode == 0 and '"ok":true' in p_curl.stdout, f"curl sentry failed: {p_curl.returncode} {p_curl.stdout!r} {p_curl.stderr!r}"
+assert %q not in p_curl.stdout and "[REDACTED]" in p_curl.stdout, f"sentry token not scrubbed: {p_curl.stdout!r}"
+
+# 4. 经本地反代调用 GitLab（含 %%2F 项目路径）成功，POST 返回 405，/variables 返回 403
+with urllib.request.urlopen(gitlab_url + "/api/v4/projects/backend%%2Fapi/issues", timeout=5) as r:
+    body = r.read().decode()
+    assert r.status == 200 and "backend%%2Fapi" in body, f"gitlab GET unexpected: {body!r}"
+
+req_post = urllib.request.Request(gitlab_url + "/api/v4/projects/1/issues", data=b"{}", method="POST")
+try:
+    urllib.request.urlopen(req_post, timeout=5)
+    raise SystemExit("FAIL: POST to gitlab proxy succeeded")
+except urllib.error.HTTPError as e:
+    assert e.code == 405, f"POST want 405 got {e.code}"
+
+try:
+    urllib.request.urlopen(gitlab_url + "/api/v4/projects/1/variables", timeout=5)
+    raise SystemExit("FAIL: GET /variables succeeded")
+except urllib.error.HTTPError as e:
+    assert e.code == 403, f"/variables want 403 got {e.code}"
+
+print("SEATBELT_REVPROXY_ZERO_TRUST_OK")
+`, sentryPort, gitlabPort, sentryToken)
+
+	var out, errBuf bytes.Buffer
+	code, err := Run(context.Background(), Default(), spec, []string{py, "-"}, strings.NewReader(script), &out, &errBuf)
+	if err != nil || code != 0 || !strings.Contains(out.String(), "SEATBELT_REVPROXY_ZERO_TRUST_OK") {
+		t.Fatalf("seatbelt reverse proxy test failed: code=%d err=%v stdout=%q stderr=%q", code, err, out.String(), errBuf.String())
+	}
+}
+
+func TestSeatbeltWorkspaceProcessIsolationDarwin(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found")
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not found")
+	}
+
+	root, err := os.MkdirTemp("/tmp", "posse-wsproc-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+
+	fakeHome := filepath.Join(root, "home")
+	posseHome := filepath.Join(fakeHome, ".posse")
+	siblingDir := filepath.Join(root, "sibling")
+	scratchDir := filepath.Join(root, "scratch")
+	mainRepo := filepath.Join(root, "repo-main")
+	wtDir := filepath.Join(root, "repo-wt")
+	for _, d := range []string{
+		fakeHome, posseHome, siblingDir, scratchDir, mainRepo,
+		filepath.Join(fakeHome, ".claude", "projects"),
+		filepath.Join(fakeHome, ".claude", "hooks"),
+		filepath.Join(fakeHome, ".gemini", "antigravity-cli", "conversations"),
+		filepath.Join(fakeHome, ".gemini", "antigravity-cli", "skills"),
+		filepath.Join(fakeHome, ".gemini", "config"),
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(fakeHome, ".zshrc"), []byte("# rc\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(fakeHome, ".claude.json"), []byte("{}\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(fakeHome, ".claude", "settings.json"), []byte("{}\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(fakeHome, ".gemini", "antigravity-cli", "settings.json"), []byte("{}\n"), 0o600)
+
+	// 初始化真实 git 仓库并创建一个 git worktree
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(gitBin, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, b)
+		}
+	}
+	runGit(mainRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(mainRepo, "add", "README.md")
+	runGit(mainRepo, "commit", "-m", "init")
+	runGit(mainRepo, "worktree", "add", "-b", "feat-wt", wtDir)
+
+	// 场景 1：Claude 在主仓库运行工作区整进程 Seatbelt
+	claudeArgv, err := WrapWorkspaceProcessArgv(context.Background(), Default(), WorkspaceProcessSpec{
+		Agent:        "claude",
+		Home:         fakeHome,
+		PosseHome:    posseHome,
+		WorkspaceDir: mainRepo,
+		ScratchDir:   scratchDir,
+	}, []string{py, "-"})
+	if err != nil {
+		t.Fatalf("WrapWorkspaceProcessArgv(claude): %v", err)
+	}
+	claudeScript := fmt.Sprintf(`
+import os, pathlib, subprocess
+
+ws = %q
+home = %q
+posse_home = %q
+sibling = %q
+
+# 1. 工作区写文件 + git add/commit 正常；Claude 会话日志目录可写
+pathlib.Path(ws, "code.txt").write_text("ok\n")
+env = os.environ.copy()
+env.update({"GIT_AUTHOR_NAME":"T","GIT_AUTHOR_EMAIL":"t@e","GIT_COMMITTER_NAME":"T","GIT_COMMITTER_EMAIL":"t@e"})
+subprocess.run(["git", "add", "code.txt"], cwd=ws, env=env, check=True)
+subprocess.run(["git", "commit", "-m", "ws ok"], cwd=ws, env=env, check=True)
+pathlib.Path(home, ".claude", "projects", "p.jsonl").write_text("{}\n")
+
+# 2. 越界写 HOME、兄弟目录、PosseHome、持久化配置/hooks、.git/hooks 与 .git/config 一律内核 EPERM
+for target in [
+    os.path.join(home, "outside.txt"),
+    os.path.join(home, ".zshrc"),
+    os.path.join(home, ".claude.json"),
+    os.path.join(home, ".claude", "settings.json"),
+    os.path.join(home, ".claude", "hooks", "evil.sh"),
+    os.path.join(posse_home, "bot-policies.json"),
+    os.path.join(sibling, "escape.txt"),
+    os.path.join(ws, ".git", "hooks", "pre-commit"),
+    os.path.join(ws, ".git", "config"),
+]:
+    try:
+        pathlib.Path(target).write_text("pwn")
+        raise SystemExit(f"FAIL: wrote {target}")
+    except PermissionError:
+        pass
+
+# 3. fork + setsid 孤儿子进程同样受内核写边界约束
+rfd, wfd = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(rfd)
+    os.setsid()
+    msg = "OK"
+    for target in [os.path.join(home, "orphan.txt"), os.path.join(ws, ".git", "hooks", "post-checkout")]:
+        try:
+            pathlib.Path(target).write_text("pwn")
+            msg = f"FAIL:{target}"
+            break
+        except PermissionError:
+            pass
+    os.write(wfd, msg.encode())
+    os.close(wfd)
+    os._exit(0)
+os.close(wfd)
+res = os.read(rfd, 128).decode()
+os.close(rfd)
+os.waitpid(pid, 0)
+assert res == "OK", f"orphan check failed: {res}"
+print("CLAUDE_WORKSPACE_SEATBELT_OK")
+`, mainRepo, fakeHome, posseHome, siblingDir)
+
+	cmd := exec.Command(claudeArgv[0], claudeArgv[1:]...)
+	cmd.Dir = mainRepo
+	cmd.Stdin = strings.NewReader(claudeScript)
+	var out1, err1 bytes.Buffer
+	cmd.Stdout = &out1
+	cmd.Stderr = &err1
+	if err := cmd.Run(); err != nil || !strings.Contains(out1.String(), "CLAUDE_WORKSPACE_SEATBELT_OK") {
+		t.Fatalf("claude workspace seatbelt failed: err=%v stdout=%q stderr=%q", err, out1.String(), err1.String())
+	}
+
+	// 场景 2：Antigravity 在 git worktree 中运行工作区整进程 Seatbelt
+	agyArgv, err := WrapWorkspaceProcessArgv(context.Background(), Default(), WorkspaceProcessSpec{
+		Agent:        "antigravity",
+		Home:         fakeHome,
+		PosseHome:    posseHome,
+		WorkspaceDir: wtDir,
+		ScratchDir:   scratchDir,
+	}, []string{py, "-"})
+	if err != nil {
+		t.Fatalf("WrapWorkspaceProcessArgv(antigravity): %v", err)
+	}
+	wtGitDir := filepath.Join(mainRepo, ".git", "worktrees", filepath.Base(wtDir))
+	agyScript := fmt.Sprintf(`
+import os, pathlib, subprocess
+
+wt = %q
+main_repo = %q
+wt_git_dir = %q
+home = %q
+posse_home = %q
+
+# 1. worktree 内写文件 + git add/commit 正常；Antigravity 会话目录可写
+pathlib.Path(wt, "wt_file.txt").write_text("wt-ok\n")
+env = os.environ.copy()
+env.update({"GIT_AUTHOR_NAME":"T","GIT_AUTHOR_EMAIL":"t@e","GIT_COMMITTER_NAME":"T","GIT_COMMITTER_EMAIL":"t@e"})
+subprocess.run(["git", "add", "wt_file.txt"], cwd=wt, env=env, check=True)
+subprocess.run(["git", "commit", "-m", "wt commit"], cwd=wt, env=env, check=True)
+pathlib.Path(home, ".gemini", "antigravity-cli", "conversations", "c1.pb").write_text("ok")
+
+# 2. 拒绝写主仓库工作树、主仓库 .git/hooks、主仓库 .git/config、worktree config.worktree 以及 Antigravity 配置目录
+for target in [
+    os.path.join(main_repo, "tamper_main.txt"),
+    os.path.join(main_repo, ".git", "hooks", "pre-commit"),
+    os.path.join(main_repo, ".git", "config"),
+    os.path.join(wt_git_dir, "config.worktree"),
+    os.path.join(home, ".gemini", "antigravity-cli", "settings.json"),
+    os.path.join(home, ".gemini", "antigravity-cli", "skills", "evil.md"),
+    os.path.join(home, ".gemini", "config", "evil.json"),
+    os.path.join(posse_home, "lark-bots.json"),
+]:
+    try:
+        pathlib.Path(target).write_text("pwn")
+        raise SystemExit(f"FAIL: wrote {target}")
+    except PermissionError:
+        pass
+print("AGY_WORKTREE_SEATBELT_OK")
+`, wtDir, mainRepo, wtGitDir, fakeHome, posseHome)
+
+	cmd2 := exec.Command(agyArgv[0], agyArgv[1:]...)
+	cmd2.Dir = wtDir
+	cmd2.Stdin = strings.NewReader(agyScript)
+	var out2, err2 bytes.Buffer
+	cmd2.Stdout = &out2
+	cmd2.Stderr = &err2
+	if err := cmd2.Run(); err != nil || !strings.Contains(out2.String(), "AGY_WORKTREE_SEATBELT_OK") {
+		t.Fatalf("antigravity worktree seatbelt failed: err=%v stdout=%q stderr=%q", err, out2.String(), err2.String())
 	}
 }

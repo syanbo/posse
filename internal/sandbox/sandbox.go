@@ -17,7 +17,16 @@ import (
 	"posse/internal/agent"
 )
 
-// Net 控制沙箱网络策略；Phase 1 仅开放完全断网（NetNone）。
+// Mode 描述沙箱文件写边界：ModeReadOnly（仅私有 scratch）或 ModeWorkspace（工作区可写但禁写 .git/hooks、.git/config 与敏感配置）。
+// 注意：posse sandbox exec CLI 固定使用 ModeReadOnly，严禁向模型开放 --mode workspace 放宽参数。
+type Mode string
+
+const (
+	ModeReadOnly  Mode = "readonly"
+	ModeWorkspace Mode = "workspace"
+)
+
+// Net 控制沙箱网络策略。
 type Net string
 
 const (
@@ -33,8 +42,10 @@ var ErrUnavailable = errors.New("sandbox unavailable")
 
 // Spec 描述一次只读沙箱执行的完整边界；所有路径会在策略生成前规范化为真实绝对路径。
 type Spec struct {
+	Mode       Mode          // 沙箱模式：ModeReadOnly（默认）或 ModeWorkspace（仅宿主/daemon 内部调用）
 	ReadRoots  []string      // 允许读取的根目录（工作区、私有 scratch、受控笔记子目录）
-	WriteRoots []string      // 允许写入的根目录（仅私有 scratch 与受控任务报告目录）
+	WriteRoots []string      // 允许写入的根目录（ModeReadOnly 仅 scratch/受控报告；ModeWorkspace 含工作区）
+	DenyWrite  []string      // 写白名单内的二次覆盖拒绝路径（ModeWorkspace 下用于保护 hooks/skills/settings）
 	DenyRead   []string      // 读白名单内的二次覆盖拒绝路径（SSOT 敏感目录与文件）
 	Home       string        // 默认拒读的主目录根
 	Net        Net           // 网络模式：NetNone（完全断网）或 NetEgress（仅连 EgressPort 本地白名单代理）

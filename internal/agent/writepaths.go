@@ -11,6 +11,7 @@ import (
 // 供 CLI Hook 零 RPC 毫秒级读取，避免热交接断连误杀与存活终端策略滞后。
 type BotPolicyEntry struct {
 	Permission        string   `json:"permission,omitempty"`
+	Sandbox           string   `json:"sandbox,omitempty"`
 	WritePaths        []string `json:"writePaths,omitempty"`
 	ReadOnlyHosts     []string `json:"readOnlyHosts,omitempty"`
 	TrustedScripts    []string `json:"trustedScripts,omitempty"`
@@ -216,6 +217,69 @@ func MatchWritePaths(workspaceRoot, hookCwd, targetPath string, patterns []strin
 		}
 	}
 	return false, resolvedTarget
+}
+
+// MatchWorkspaceSandboxWrite 校验 workspace 沙箱下的写文件目标路径是否严格位于工作区（或受控笔记目录）内，
+// 且拒绝修改任意 .git/hooks 或 .git/config（含多仓库/子模块目录），防 Git 钩子持久化提权。
+func MatchWorkspaceSandboxWrite(workspaceRoot, hookCwd, targetPath string, roots ScratchRoots) (bool, string) {
+	targetPath = strings.TrimSpace(targetPath)
+	if targetPath == "" {
+		return false, targetPath
+	}
+	absTarget := targetPath
+	if !filepath.IsAbs(absTarget) {
+		base := strings.TrimSpace(hookCwd)
+		if base == "" {
+			if wd, err := os.Getwd(); err == nil {
+				base = wd
+			}
+		}
+		if base == "" {
+			base = strings.TrimSpace(workspaceRoot)
+		}
+		if base == "" {
+			return false, targetPath
+		}
+		absTarget = filepath.Join(base, absTarget)
+	}
+	absTarget = filepath.Clean(absTarget)
+	if IsSafeDiscussionWritePath(absTarget, roots) {
+		return true, absTarget
+	}
+	wsRoot := strings.TrimSpace(workspaceRoot)
+	if wsRoot == "" || !filepath.IsAbs(wsRoot) {
+		return false, absTarget
+	}
+	resolvedWS, ok := evalWithMissingSuffix(filepath.Clean(wsRoot))
+	if !ok {
+		return false, absTarget
+	}
+	resolvedTarget, ok := evalWithMissingSuffix(absTarget)
+	if !ok {
+		return false, absTarget
+	}
+	if !pathWithin(resolvedTarget, resolvedWS, false) {
+		return false, resolvedTarget
+	}
+	rel, err := filepath.Rel(resolvedWS, resolvedTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false, resolvedTarget
+	}
+	if isProtectedGitMetaPath(filepath.ToSlash(rel)) {
+		return false, resolvedTarget
+	}
+	return true, resolvedTarget
+}
+
+func isProtectedGitMetaPath(relSlash string) bool {
+	s := "/" + strings.TrimPrefix(relSlash, "/")
+	if strings.HasSuffix(s, "/.git/config") {
+		return true
+	}
+	if strings.HasSuffix(s, "/.git/hooks") || strings.Contains(s, "/.git/hooks/") {
+		return true
+	}
+	return false
 }
 
 func matchWritePathGlob(relPath, rawPattern string) bool {
