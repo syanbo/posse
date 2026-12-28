@@ -10941,6 +10941,52 @@
   "@larkFieldTrigger": {
     "description": "Form label for trigger whitelist policy in group chats."
   },
+  "larkFieldMinSandbox": "Sandbox Floor",
+  "@larkFieldMinSandbox": {
+    "description": "Form label for per-group minimum sandbox isolation floor on a Feishu group binding."
+  },
+  "larkMinSandboxInherit": "Inherit",
+  "@larkMinSandboxInherit": {
+    "description": "Segmented option meaning the Feishu group inherits the bot's sandbox setting."
+  },
+  "larkMinSandboxReadOnly": "Read-only",
+  "@larkMinSandboxReadOnly": {
+    "description": "Segmented option capping a Feishu group to the read-only sandbox."
+  },
+  "larkMinSandboxWorkspace": "Workspace",
+  "@larkMinSandboxWorkspace": {
+    "description": "Segmented option capping a Feishu group to the workspace sandbox."
+  },
+  "larkMinSandboxHost": "Host",
+  "@larkMinSandboxHost": {
+    "description": "Segmented option allowing host sandbox in a Feishu group."
+  },
+  "larkMinSandboxHint": "Caps the sandbox boundary for all bots in this group (most restrictive setting wins).",
+  "@larkMinSandboxHint": {
+    "description": "Helper hint under the per-group sandbox floor control."
+  },
+  "larkChatMinSandboxBadge": "Sandbox: {mode}",
+  "@larkChatMinSandboxBadge": {
+    "description": "Compact badge on a Feishu group row showing an explicit sandbox floor.",
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "sandboxAlertTitle": "Sandbox Self-Test Failed",
+  "@sandboxAlertTitle": {
+    "description": "Alert banner title shown when the daemon startup OS sandbox canary fails."
+  },
+  "sandboxAlertBody": "Local OS sandbox is unavailable. Read-only and workspace-sandboxed bots will fail closed ({detail}).",
+  "@sandboxAlertBody": {
+    "description": "Alert banner body explaining sandbox self-test failure and fail-closed impact.",
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
   "larkTriggerSelf": "Owner Only",
   "@larkTriggerSelf": {
     "description": "Trigger policy option: only the owner open_id can trigger the bot."
@@ -11632,6 +11678,10 @@
   "@botsPermAsk": {
     "description": "Permission badge and segmented option for a role that asks before writes."
   },
+  "botsPermWorkspace": "Workspace",
+  "@botsPermWorkspace": {
+    "description": "Permission badge and segmented option for a role that auto-executes inside its workspace sandbox."
+  },
   "botsPermSkip": "Auto",
   "@botsPermSkip": {
     "description": "Permission badge and segmented option for a role that skips tool confirmation."
@@ -11639,6 +11689,10 @@
   "botsPermLabel": "Permissions",
   "@botsPermLabel": {
     "description": "Field label for role permission level."
+  },
+  "botsPermWorkspaceHint": "Auto-executes inside the workspace; blocks writes outside the workspace and to .git/hooks or .git/config.",
+  "@botsPermWorkspaceHint": {
+    "description": "Helper hint explaining the workspace sandbox auto-execute permission."
   },
   "botsPermSkipHint": "Runs commands and edits files without asking for approval.",
   "@botsPermSkipHint": {

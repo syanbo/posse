@@ -786,7 +786,7 @@ func larkIdentityBadge(m locales.Messages, bot lark.BotConfig, p palette) {
 	rolesSoftBadge(m.LarkIdentityBotBadge(), p.sky)
 }
 
-// larkChatModeBadge 按连接身份模式展示群聊徽章：个人飞书分身展示出站模式，机器人展示免 @ 触发状态。
+// larkChatModeBadge 按连接身份模式展示群聊徽章：个人飞书分身展示出站模式，机器人展示免 @ 触发状态与群沙箱下限。
 func larkChatModeBadge(m locales.Messages, bot lark.BotConfig, ov lark.ChatOverride, eff lark.BotConfig, noMention bool, p palette) {
 	if bot.IsUserMode() {
 		if ov.EffectiveOutboundMode() == lark.OutboundAuto {
@@ -797,6 +797,16 @@ func larkChatModeBadge(m locales.Messages, bot lark.BotConfig, ov lark.ChatOverr
 		return
 	}
 	larkNoMentionBadge(m, eff, noMention, p)
+	if minSB := strings.ToLower(strings.TrimSpace(eff.EffectiveMinSandbox)); minSB != "" {
+		switch minSB {
+		case lark.SandboxReadOnly:
+			rolesSoftBadge(m.LarkChatMinSandboxBadge(m.LarkMinSandboxReadOnly()), p.sky)
+		case lark.SandboxWorkspace:
+			rolesSoftBadge(m.LarkChatMinSandboxBadge(m.LarkMinSandboxWorkspace()), p.sage)
+		case lark.SandboxHost:
+			rolesBadge(m.LarkChatMinSandboxBadge(m.LarkMinSandboxHost()), p.fill, style.Palette.TextMuted)
+		}
+	}
 }
 
 // isUserLoopPaused 依据网关实时回报的 LoopStatuses 判断该同事群当前是否被防死循环安全阀暂停。

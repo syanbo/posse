@@ -39,7 +39,9 @@ type roleFormState struct {
 	origModel         string
 	origEffort        string
 	modelDirty        bool
-	permIdx           int // 0=只读 | 1=需审批 | 2=自动
+	permIdx           int // 0=只读 | 1=需审批 | 2=工作区自动 | 3=完全自动
+	origPermIdx       int
+	origSandbox       string
 	color             int
 	avatar            string
 	avatarData        []byte
@@ -201,24 +203,38 @@ func (a *app) rolesSidebarItem() ui.Element {
 }
 
 func rolePermIndex(perm string) int {
+	return rolePolicyPresetIndex(perm, "")
+}
+
+func rolePolicyPresetIndex(perm, sandbox string) int {
 	switch perm {
 	case store.BotPermReadOnly:
 		return 0
 	case store.BotPermSkip:
-		return 2
+		if strings.EqualFold(strings.TrimSpace(sandbox), agent.SandboxWorkspace) {
+			return 2
+		}
+		return 3
 	default:
 		return 1
 	}
 }
 
 func rolePermFromIndex(idx int) string {
+	perm, _ := rolePolicyFromPresetIndex(idx)
+	return perm
+}
+
+func rolePolicyFromPresetIndex(idx int) (perm, sandbox string) {
 	switch idx {
 	case 0:
-		return store.BotPermReadOnly
+		return store.BotPermReadOnly, agent.SandboxReadOnly
 	case 2:
-		return store.BotPermSkip
+		return store.BotPermSkip, agent.SandboxWorkspace
+	case 3:
+		return store.BotPermSkip, agent.SandboxHost
 	default:
-		return store.BotPermAsk
+		return store.BotPermAsk, agent.SandboxHost
 	}
 }
 
@@ -264,9 +280,13 @@ func (a *app) saveRoleForm() {
 		f.memoryDirty = true
 	}
 
-	perm := rolePermFromIndex(f.permIdx)
+	perm, sandbox := rolePolicyFromPresetIndex(f.permIdx)
+	if f.permIdx == f.origPermIdx && f.origSandbox != "" && agent.ValidatePermissionSandbox(perm, f.origSandbox) == nil {
+		// 用户未切权限预设时保留经 CLI 配置的细粒度 sandbox（如 ask+workspace）
+		sandbox = f.origSandbox
+	}
 	if f.agent != "" && !agent.SupportsHardReadOnly(f.agent) && perm == store.BotPermReadOnly {
-		perm = store.BotPermAsk
+		perm, sandbox = store.BotPermAsk, agent.SandboxHost
 	}
 
 	params := map[string]any{
@@ -277,6 +297,7 @@ func (a *app) saveRoleForm() {
 		"model":              modelName,
 		"effort":             effortName,
 		"permission":         perm,
+		"sandbox":            sandbox,
 		"color":              store.NormalizeBotColor(f.color),
 		"defaultWorkspaceId": f.wsID,
 		"readOnlyHosts":      slices.Clone(f.readOnlyHosts),
@@ -575,6 +596,10 @@ func (a *app) memberRoleAvatar(roleID, fallbackAgent string, size float32) ui.El
 }
 
 func rolePermBadge(m locales.Messages, perm string) {
+	rolePolicyBadge(m, perm, "")
+}
+
+func rolePolicyBadge(m locales.Messages, perm, sandbox string) {
 	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
 	label, bg, fg := m.BotsPermAsk(), soft(t, p.honey), p.honey
@@ -582,7 +607,11 @@ func rolePermBadge(m locales.Messages, perm string) {
 	case store.BotPermReadOnly:
 		label, bg, fg = m.BotsPermReadOnly(), soft(t, p.sky), p.sky
 	case store.BotPermSkip:
-		label, bg, fg = m.BotsPermSkip(), p.fill, s.Palette.TextMuted
+		if strings.EqualFold(strings.TrimSpace(sandbox), agent.SandboxWorkspace) {
+			label, bg, fg = m.BotsPermWorkspace(), soft(t, p.sage), p.sage
+		} else {
+			label, bg, fg = m.BotsPermSkip(), p.fill, s.Palette.TextMuted
+		}
 	}
 	ui.Box().Style(s.Padding(2, 6), s.Radius(rSmall), s.Background(bg), s.NoShrink(true)).Children(func() {
 		ui.Text(label).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(fg), s.SingleLine(true))
@@ -602,6 +631,22 @@ func (a *app) rolesErrorBanner(m locales.Messages) {
 		iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
 			a.roles.err = ""
 			a.markRolesDirty()
+		})
+	})
+}
+
+func (a *app) rolesSandboxAlertBanner(m locales.Messages) {
+	_, detail, failing := a.sandboxAlertDetail()
+	if !failing {
+		return
+	}
+	c := ui.Current()
+	t := currentTheme(c)
+	ui.Row().Key("rw-sandbox-alert").Style(s.Padding(8, 12), s.Gap(8), s.Radius(rControl), s.Background(soft(t, s.Palette.Danger)), s.Align(s.Start)).Children(func() {
+		styledIcon(iconInfo, smallIcon(), s.Palette.Danger)
+		ui.Column().Style(s.Gap(2), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+			ui.Text(m.SandboxAlertTitle()).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Danger))
+			ui.Text(m.SandboxAlertBody(detail)).Style(s.FontSize(fsSmall), s.LineHeight(1.45), s.TextColor(s.Palette.Danger))
 		})
 	})
 }
@@ -640,6 +685,6 @@ func roleMenuTail(m locales.Messages, r store.Bot) {
 		if r.Agent != "" {
 			ui.Text(agentTitle(r.Agent)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		}
-		rolePermBadge(m, r.Permission)
+		rolePolicyBadge(m, r.Permission, r.Sandbox)
 	})
 }

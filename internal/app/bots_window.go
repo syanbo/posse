@@ -563,7 +563,7 @@ func replaceRoleFormSnapDocs(snap, soul, memory string) string {
 
 func roleBotDigest(b store.Bot) string {
 	return strings.Join([]string{
-		b.ID, b.Name, b.Description, b.Agent, b.Model, b.Effort, b.Permission,
+		b.ID, b.Name, b.Description, b.Agent, b.Model, b.Effort, b.Permission, b.Sandbox,
 		fmt.Sprintf("%d:%s:%s", store.NormalizeBotColor(b.Color), b.Avatar, b.DefaultWorkspaceID),
 		strings.Join(b.WritePaths, "\x1f"),
 		strings.Join(b.ReadOnlyHosts, "\x1f"),
@@ -934,6 +934,11 @@ func (a *app) rolesWindowView() {
 
 				// 右栏：直接编辑详情（零二级跳转）
 				ui.Column().Key("rw-detail").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.MinHeight(0), style.Background(canvasBg)).Children(func() {
+					if _, _, failing := owner.sandboxAlertDetail(); failing {
+						ui.Box().Style(style.Padding(12, 16, 0, 16)).Children(func() {
+							owner.rolesSandboxAlertBanner(m)
+						})
+					}
 					if owner.roles.err != "" {
 						ui.Box().Style(style.Padding(12, 16, 0, 16)).Children(func() {
 							owner.rolesErrorBanner(m)
@@ -1026,7 +1031,7 @@ func (a *app) rolesMasterRoleList(m locales.Messages) {
 				sub := strings.Join(slices.DeleteFunc([]string{agentTitle(r.Agent), r.Model}, func(s string) bool { return s == "" }), " · ")
 				mutedText(cmp.Or(sub, m.BotsAgentClear()), style.SingleLine(true))
 			})
-			rolePermBadge(m, r.Permission)
+			rolePolicyBadge(m, r.Permission, r.Sandbox)
 		})
 		row.OnClick(func() {
 			if active {
@@ -1069,7 +1074,7 @@ func (a *app) rolesMasterRepoList(m locales.Messages) {
 				bodyText(dr.Role.Name, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 				mutedText(dr.SourcePath, style.SingleLine(true))
 			})
-			rolePermBadge(m, dr.Role.Permission)
+			rolePolicyBadge(m, dr.Role.Permission, dr.Role.Sandbox)
 		})
 		row.OnClick(func() { rw.selectedRepoPath = dr.SourcePath; owner.markRolesDirty() })
 	}
@@ -1112,7 +1117,8 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					titleText(hk.title, fsTitle)
-					rolePermBadge(m, rolePermFromIndex(f.permIdx))
+					headPerm, headSB := rolePolicyFromPresetIndex(f.permIdx)
+					rolePolicyBadge(m, headPerm, headSB)
 					if isDraft {
 						rolesSoftBadge(m.BotsDraftBadge(), p.honey)
 					} else if hk.dirty {
@@ -1515,7 +1521,7 @@ func (a *app) rolesDetailRepoPane(m locales.Messages) {
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				titleText(r.Name, fsTitle)
-				rolePermBadge(m, r.Permission)
+				rolePolicyBadge(m, r.Permission, r.Sandbox)
 			})
 			mutedText(dr.SourcePath, style.SingleLine(true))
 		})
@@ -1695,7 +1701,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 		ui.Column().Style(style.Gap(6)).Children(func() {
 			rolesFieldLabel(m.BotsPermLabel())
 			segmented(&f.permIdx, m.BotsPermLabel(),
-				m.BotsPermReadOnly(), m.BotsPermAsk(), m.BotsPermSkip()).OnChange(func() {
+				m.BotsPermReadOnly(), m.BotsPermAsk(), m.BotsPermWorkspace(), m.BotsPermSkip()).OnChange(func() {
 				if f.agent != "" && !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
 					f.permIdx = 1
 				}
@@ -1704,7 +1710,10 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 			if f.agent != "" && !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
 				f.permIdx = 1
 			}
-			if f.permIdx == 2 {
+			switch f.permIdx {
+			case 2:
+				mutedText(m.BotsPermWorkspaceHint(), style.LineHeight(1.5))
+			case 3:
 				mutedText(m.BotsPermSkipHint(), style.LineHeight(1.5))
 			}
 		})
@@ -1737,6 +1746,7 @@ func (a *app) populateRoleForm(r *store.Bot) {
 			seq:          seq,
 			agent:        defaultAgent,
 			permIdx:      1,
+			origPermIdx:  1,
 			color:        store.NormalizeBotColor(len(owner.roles.list)),
 			soulLoaded:   true,
 			memoryLoaded: true,
@@ -1773,6 +1783,7 @@ func (a *app) populateRoleForm(r *store.Bot) {
 	if owner.loaded && wsID != "" && owner.workspace(wsID) == nil {
 		wsID = ""
 	}
+	presetIdx := rolePolicyPresetIndex(r.Permission, r.Sandbox)
 	owner.roles.form = roleFormState{
 		seq:               seq,
 		id:                r.ID,
@@ -1784,7 +1795,9 @@ func (a *app) populateRoleForm(r *store.Bot) {
 		origAgent:         ag,
 		origModel:         r.Model,
 		origEffort:        r.Effort,
-		permIdx:           rolePermIndex(r.Permission),
+		permIdx:           presetIdx,
+		origPermIdx:       presetIdx,
+		origSandbox:       r.Sandbox,
 		color:             store.NormalizeBotColor(r.Color),
 		avatar:            r.Avatar,
 		wsID:              wsID,

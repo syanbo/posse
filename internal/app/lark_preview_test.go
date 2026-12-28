@@ -285,14 +285,115 @@ func TestLarkChatEditorDialogSwitchConnectionAndCancelGuard(t *testing.T) {
 	}
 }
 
+func TestLarkChatEditorMinSandboxAndBadge(t *testing.T) {
+	a := previewApp(t)
+	a.openRolesWindowToLark("lbot_works")
+	a.roles.loaded = true
+	a.lark = larkUIState{
+		loaded:        true,
+		selectedBotID: "lbot_works",
+		bots: []lark.BotConfig{{
+			ID:      "lbot_works",
+			Name:    "Works 排查助手",
+			Profile: "cli_a945f8f32b38dcd4",
+			Enabled: true,
+			Chats: []lark.ChatOverride{
+				{ChatID: "oc_ro", Name: "报障排查群", MinSandbox: lark.SandboxReadOnly},
+				{ChatID: "oc_ws", Name: "开发协同群", MinSandbox: lark.SandboxWorkspace},
+				{ChatID: "oc_inherit", Name: "普通问答群"},
+			},
+		}},
+		chatEditing:       true,
+		chatEditOriginTab: 1,
+		chatBotID:         "lbot_works",
+		chatDraft: lark.ChatOverride{
+			ChatID: "oc_ws",
+			Name:   "开发协同群",
+		},
+	}
+
+	tt := newRolesPreviewTesterSize(a, true, rolesWindowWidth, 1080)
+	if !tt.HasText("沙箱下限") || !tt.HasText("跟随角色") {
+		t.Fatal("expected minSandbox selector in Feishu chat editor")
+	}
+	for _, tc := range []struct {
+		label string
+		want  string
+	}{
+		{"只读", lark.SandboxReadOnly},
+		{"工作区", lark.SandboxWorkspace},
+		{"宿主机", lark.SandboxHost},
+		{"跟随角色", ""},
+	} {
+		if err := tt.Click(tc.label); err != nil {
+			t.Fatalf("click minSandbox %q: %v", tc.label, err)
+		}
+		tt.Frame()
+		if a.lark.chatDraft.MinSandbox != tc.want {
+			t.Fatalf("after clicking %q, MinSandbox = %q, want %q", tc.label, a.lark.chatDraft.MinSandbox, tc.want)
+		}
+	}
+
+	// 关闭编辑器后在飞书群列表中检查群级沙箱下限徽章渲染
+	a.lark.chatEditing = false
+	a.markRolesDirty()
+	tt.Frame()
+	if !tt.HasText("沙箱:只读") {
+		t.Fatal("expected readonly minSandbox badge in Feishu group list")
+	}
+	if !tt.HasText("沙箱:工作区") {
+		t.Fatal("expected workspace minSandbox badge in Feishu group list")
+	}
+	if tt.HasText("沙箱:宿主机") {
+		t.Fatal("unexpected host minSandbox badge when no group sets host floor")
+	}
+}
+
+func TestSandboxAlertBannerMainAndRolesWindow(t *testing.T) {
+	a := previewApp(t)
+	a.loaded = true
+	a.daemon.Sandbox = &sandboxStatus{
+		Backend:   "seatbelt",
+		Available: false,
+		Error:     "sandbox-exec canary failed",
+	}
+
+	// 1. 主窗口侧栏展示沙箱自检失败告警，并在关闭后隐藏；恢复后自动清零关闭记录
+	ttMain := newPreviewTesterSize(a, true, 1000, 720)
+	if !ttMain.HasText("沙箱自检失败") || !ttMain.HasText("sandbox-exec canary failed") {
+		t.Fatal("expected sandbox alert banner in main window sidebar")
+	}
+	a.dismissedSandboxErr = "seatbelt:sandbox-exec canary failed"
+	a.markDirty()
+	ttMain.Frame()
+	if ttMain.HasText("沙箱自检失败") {
+		t.Fatal("dismissed sandbox alert should stay hidden until error changes or recovers")
+	}
+
+	// 2. 独立机器人与飞书设置窗同样展示醒目告警，自检通过时隐藏
+	a.openRolesWindowToRole("")
+	a.roles.loaded = true
+	ttRoles := newRolesPreviewTesterSize(a, true, rolesWindowWidth, 900)
+	if !ttRoles.HasText("沙箱自检失败") || !ttRoles.HasText("sandbox-exec canary failed") {
+		t.Fatal("expected sandbox alert banner in roles window")
+	}
+
+	a.daemon.Sandbox = &sandboxStatus{Backend: "seatbelt", Available: true}
+	a.markRolesDirty()
+	ttRoles.Frame()
+	if ttRoles.HasText("沙箱自检失败") {
+		t.Fatal("sandbox alert banner should hide when sandbox is available")
+	}
+}
+
 func TestLarkChatEditorNarrowWindowNoOverflow(t *testing.T) {
 	for _, tc := range []struct {
 		locale string
 		labels []string
 		items  []string
 	}{
-		{"zh-Hans", []string{"免 @ 直接触发", "触发权限", "群聊近期上下文"}, []string{"仅指定白名单", "全群可用", "近 30 条"}},
-		{"en", []string{"Direct Mode (No @ Required)", "Who Can Trigger", "Group Recent Context"}, []string{"Allowlist Only", "Anyone in Group", "30 msgs"}},
+		{"zh-Hans", []string{"免 @ 直接触发", "触发权限", "沙箱下限", "群聊近期上下文"}, []string{"仅指定白名单", "全群可用", "宿主机", "近 30 条"}},
+		{"en", []string{"Direct Mode (No @ Required)", "Who Can Trigger", "Sandbox Floor", "Group Recent Context"}, []string{"Allowlist Only", "Anyone in Group", "Host", "30 msgs"}},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			a := previewApp(t)

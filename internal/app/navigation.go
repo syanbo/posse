@@ -615,6 +615,7 @@ func (a *app) sidebarNotices() {
 	a.staleBar()
 	a.updateBar()
 	a.posseSkillsBar()
+	a.sandboxAlertBar()
 	a.errorBar()
 }
 

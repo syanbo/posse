@@ -33759,6 +33759,156 @@ func (msgs Messages) LarkFieldTrigger() string {
 	return Catalog.Format(msgs.locale, "larkFieldTrigger", nil)
 }
 
+// LarkFieldMinSandbox says "Sandbox Floor"
+// in the language the app shows.
+//
+// Form label for per-group minimum sandbox isolation floor on a Feishu
+// group binding.
+func LarkFieldMinSandbox() string {
+	return Catalog.Say("larkFieldMinSandbox", nil)
+}
+
+// LarkFieldMinSandbox says "Sandbox Floor"
+// in the language of msgs.
+//
+// Form label for per-group minimum sandbox isolation floor on a Feishu
+// group binding.
+func (msgs Messages) LarkFieldMinSandbox() string {
+	return Catalog.Format(msgs.locale, "larkFieldMinSandbox", nil)
+}
+
+// LarkMinSandboxInherit says "Inherit"
+// in the language the app shows.
+//
+// Segmented option meaning the Feishu group inherits the bot's sandbox
+// setting.
+func LarkMinSandboxInherit() string {
+	return Catalog.Say("larkMinSandboxInherit", nil)
+}
+
+// LarkMinSandboxInherit says "Inherit"
+// in the language of msgs.
+//
+// Segmented option meaning the Feishu group inherits the bot's sandbox
+// setting.
+func (msgs Messages) LarkMinSandboxInherit() string {
+	return Catalog.Format(msgs.locale, "larkMinSandboxInherit", nil)
+}
+
+// LarkMinSandboxReadOnly says "Read-only"
+// in the language the app shows.
+//
+// Segmented option capping a Feishu group to the read-only sandbox.
+func LarkMinSandboxReadOnly() string {
+	return Catalog.Say("larkMinSandboxReadOnly", nil)
+}
+
+// LarkMinSandboxReadOnly says "Read-only"
+// in the language of msgs.
+//
+// Segmented option capping a Feishu group to the read-only sandbox.
+func (msgs Messages) LarkMinSandboxReadOnly() string {
+	return Catalog.Format(msgs.locale, "larkMinSandboxReadOnly", nil)
+}
+
+// LarkMinSandboxWorkspace says "Workspace"
+// in the language the app shows.
+//
+// Segmented option capping a Feishu group to the workspace sandbox.
+func LarkMinSandboxWorkspace() string {
+	return Catalog.Say("larkMinSandboxWorkspace", nil)
+}
+
+// LarkMinSandboxWorkspace says "Workspace"
+// in the language of msgs.
+//
+// Segmented option capping a Feishu group to the workspace sandbox.
+func (msgs Messages) LarkMinSandboxWorkspace() string {
+	return Catalog.Format(msgs.locale, "larkMinSandboxWorkspace", nil)
+}
+
+// LarkMinSandboxHost says "Host"
+// in the language the app shows.
+//
+// Segmented option allowing host sandbox in a Feishu group.
+func LarkMinSandboxHost() string {
+	return Catalog.Say("larkMinSandboxHost", nil)
+}
+
+// LarkMinSandboxHost says "Host"
+// in the language of msgs.
+//
+// Segmented option allowing host sandbox in a Feishu group.
+func (msgs Messages) LarkMinSandboxHost() string {
+	return Catalog.Format(msgs.locale, "larkMinSandboxHost", nil)
+}
+
+// LarkMinSandboxHint says "Caps the sandbox boundary for all bots in this group (most restrictive setting wins)."
+// in the language the app shows.
+//
+// Helper hint under the per-group sandbox floor control.
+func LarkMinSandboxHint() string {
+	return Catalog.Say("larkMinSandboxHint", nil)
+}
+
+// LarkMinSandboxHint says "Caps the sandbox boundary for all bots in this group (most restrictive setting wins)."
+// in the language of msgs.
+//
+// Helper hint under the per-group sandbox floor control.
+func (msgs Messages) LarkMinSandboxHint() string {
+	return Catalog.Format(msgs.locale, "larkMinSandboxHint", nil)
+}
+
+// LarkChatMinSandboxBadge says "Sandbox: {mode}"
+// in the language the app shows.
+//
+// Compact badge on a Feishu group row showing an explicit sandbox floor.
+func LarkChatMinSandboxBadge(mode string) string {
+	return Catalog.Say("larkChatMinSandboxBadge", map[string]any{"mode": mode})
+}
+
+// LarkChatMinSandboxBadge says "Sandbox: {mode}"
+// in the language of msgs.
+//
+// Compact badge on a Feishu group row showing an explicit sandbox floor.
+func (msgs Messages) LarkChatMinSandboxBadge(mode string) string {
+	return Catalog.Format(msgs.locale, "larkChatMinSandboxBadge", map[string]any{"mode": mode})
+}
+
+// SandboxAlertTitle says "Sandbox Self-Test Failed"
+// in the language the app shows.
+//
+// Alert banner title shown when the daemon startup OS sandbox canary fails.
+func SandboxAlertTitle() string {
+	return Catalog.Say("sandboxAlertTitle", nil)
+}
+
+// SandboxAlertTitle says "Sandbox Self-Test Failed"
+// in the language of msgs.
+//
+// Alert banner title shown when the daemon startup OS sandbox canary fails.
+func (msgs Messages) SandboxAlertTitle() string {
+	return Catalog.Format(msgs.locale, "sandboxAlertTitle", nil)
+}
+
+// SandboxAlertBody says "Local OS sandbox is unavailable. Read-only and workspace-sandboxed bots will fail closed ({detail})."
+// in the language the app shows.
+//
+// Alert banner body explaining sandbox self-test failure and fail-closed
+// impact.
+func SandboxAlertBody(detail string) string {
+	return Catalog.Say("sandboxAlertBody", map[string]any{"detail": detail})
+}
+
+// SandboxAlertBody says "Local OS sandbox is unavailable. Read-only and workspace-sandboxed bots will fail closed ({detail})."
+// in the language of msgs.
+//
+// Alert banner body explaining sandbox self-test failure and fail-closed
+// impact.
+func (msgs Messages) SandboxAlertBody(detail string) string {
+	return Catalog.Format(msgs.locale, "sandboxAlertBody", map[string]any{"detail": detail})
+}
+
 // LarkTriggerSelf says "Owner Only"
 // in the language the app shows.
 //
@@ -36503,6 +36653,24 @@ func (msgs Messages) BotsPermAsk() string {
 	return Catalog.Format(msgs.locale, "botsPermAsk", nil)
 }
 
+// BotsPermWorkspace says "Workspace"
+// in the language the app shows.
+//
+// Permission badge and segmented option for a role that auto-executes
+// inside its workspace sandbox.
+func BotsPermWorkspace() string {
+	return Catalog.Say("botsPermWorkspace", nil)
+}
+
+// BotsPermWorkspace says "Workspace"
+// in the language of msgs.
+//
+// Permission badge and segmented option for a role that auto-executes
+// inside its workspace sandbox.
+func (msgs Messages) BotsPermWorkspace() string {
+	return Catalog.Format(msgs.locale, "botsPermWorkspace", nil)
+}
+
 // BotsPermSkip says "Auto"
 // in the language the app shows.
 //
@@ -36535,6 +36703,22 @@ func BotsPermLabel() string {
 // Field label for role permission level.
 func (msgs Messages) BotsPermLabel() string {
 	return Catalog.Format(msgs.locale, "botsPermLabel", nil)
+}
+
+// BotsPermWorkspaceHint says "Auto-executes inside the workspace; blocks writes outside the workspace and to .git/hooks or .git/config."
+// in the language the app shows.
+//
+// Helper hint explaining the workspace sandbox auto-execute permission.
+func BotsPermWorkspaceHint() string {
+	return Catalog.Say("botsPermWorkspaceHint", nil)
+}
+
+// BotsPermWorkspaceHint says "Auto-executes inside the workspace; blocks writes outside the workspace and to .git/hooks or .git/config."
+// in the language of msgs.
+//
+// Helper hint explaining the workspace sandbox auto-execute permission.
+func (msgs Messages) BotsPermWorkspaceHint() string {
+	return Catalog.Format(msgs.locale, "botsPermWorkspaceHint", nil)
 }
 
 // BotsPermSkipHint says "Runs commands and edits files without asking for approval."

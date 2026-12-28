@@ -80,6 +80,7 @@ type discMember struct {
 	Access                                                                                                      string // 还有谁能 @ 它：空是只有拥有者，all 是所有人，否则是逗号分隔的指纹
 	BotID                                                                                                       string // 关联的全局角色 ID（若有）
 	Permission                                                                                                  string // 成员权限档位（"" | ask | skip | readonly）
+	Sandbox                                                                                                     string // 成员沙箱边界（"" | readonly | workspace | host）
 	ApplyPending                                                                                                bool   // 忙时暂存的配置改动将在下一轮派发前自动轮换生效
 }
 

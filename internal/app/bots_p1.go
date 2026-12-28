@@ -128,7 +128,10 @@ func (a *app) generateRoleFromPrompt(m locales.Messages, locale string) {
 				owner.roles.form.modelDirty = true
 				owner.ensureAgentModels(r.Agent, false)
 			}
-			owner.roles.form.permIdx = rolePermIndex(r.Permission)
+			presetIdx := rolePolicyPresetIndex(r.Permission, r.Sandbox)
+			owner.roles.form.permIdx = presetIdx
+			owner.roles.form.origPermIdx = presetIdx
+			owner.roles.form.origSandbox = r.Sandbox
 			owner.roles.form.color = store.NormalizeBotColor(r.Color)
 			owner.roles.form.writePaths = slices.Clone(r.WritePaths)
 			owner.roles.form.aiNotice = m.BotsAIGenDone()

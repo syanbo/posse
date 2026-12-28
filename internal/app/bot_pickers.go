@@ -76,7 +76,7 @@ func (a *app) roleSelectButton(opts roleSelectOpts) bool {
 			txt.Style(s.Grow(1))
 		}
 		if opts.showPerm && curRole != nil {
-			rolePermBadge(m, curRole.Permission)
+			rolePolicyBadge(m, curRole.Permission, curRole.Sandbox)
 		}
 		ui.Icon(iconDown).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})

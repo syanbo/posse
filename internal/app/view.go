@@ -2934,6 +2934,37 @@ func (a *app) clearErr(prev string) {
 	}
 }
 
+func (a *app) sandboxAlertDetail() (key, detail string, failing bool) {
+	sb := a.daemon.Sandbox
+	if sb == nil || sb.Available {
+		return "", "", false
+	}
+	detail = strings.TrimSpace(sb.Error)
+	if detail == "" {
+		detail = sb.Backend
+	}
+	return sb.Backend + ":" + detail, detail, true
+}
+
+func (a *app) sandboxAlertBar() {
+	if !a.loaded {
+		return
+	}
+	key, detail, failing := a.sandboxAlertDetail()
+	if !failing {
+		a.dismissedSandboxErr = ""
+		return
+	}
+	if a.dismissedSandboxErr == key {
+		return
+	}
+	m := L()
+	sideNotice(true, m.SandboxAlertTitle(), m.SandboxAlertBody(detail), func() {
+		a.dismissedSandboxErr = key
+		a.markDirty()
+	}, nil)
+}
+
 func (a *app) errorBar() {
 	if a.err == "" || !a.loaded {
 		return

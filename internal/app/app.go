@@ -135,6 +135,14 @@ type daemonStatus struct {
 	DeskMissing  []string          `json:"deskMissing"`  // 看桌面缺的授权：screen、accessibility
 	Agents       []string          `json:"agents"`       // 目标主机装了的 agent，旧常驻进程没有、或还没检测完时为 nil
 	Chat         *rpc.ChatLocation `json:"chat,omitempty"`
+	Sandbox      *sandboxStatus    `json:"sandbox,omitempty"`
+}
+
+type sandboxStatus struct {
+	Backend   string    `json:"backend"`
+	Available bool      `json:"available"`
+	Error     string    `json:"error,omitempty"`
+	CheckedAt time.Time `json:"checkedAt"`
 }
 
 // termView 是当前接入的终端：界面侧的终端内核，它持有到常驻进程的连接。
@@ -206,17 +214,18 @@ type app struct {
 	// mainUpdate 把函数交给主线程跑，为 nil 时用 win.Update；测试里直接跑
 	mainUpdate func(func())
 
-	projects     []project
-	workspaces   []workspace
-	tasks        []taskInfo
-	daemon       daemonStatus
-	planBusy     bool      // 套餐用量正在刷新
-	planAutoAt   time.Time // 用量浮层上次自动补查的时间
-	selfKB       int64
-	termKB       int64 // 所有终端进程树的内存，底栏的总内存要加上它
-	loaded       bool
-	err          string
-	dismissedErr string // 用户关掉的那条侧栏错误：同一条后台重试不再弹
+	projects            []project
+	workspaces          []workspace
+	tasks               []taskInfo
+	daemon              daemonStatus
+	planBusy            bool      // 套餐用量正在刷新
+	planAutoAt          time.Time // 用量浮层上次自动补查的时间
+	selfKB              int64
+	termKB              int64 // 所有终端进程树的内存，底栏的总内存要加上它
+	loaded              bool
+	err                 string
+	dismissedErr        string // 用户关掉的那条侧栏错误：同一条后台重试不再弹
+	dismissedSandboxErr string // 用户关掉的沙箱自检告警指纹：恢复后自动清零
 
 	// 由 apply、applyTasks 算好的派生数据，免得每帧重算
 	byProject     map[string][]workspace   // 项目 ID → 它的工作区，主工作区在前
@@ -1025,7 +1034,7 @@ func (a *app) refreshRequest(q appRequest) {
 		}
 		r.running, r.daemonKB, r.selfKB, r.termKB, r.awake = st.Running, st.FootprintKB, self, a.lastTerm, st.Awake
 		r.usage = st.Usage
-		r.daemonInfo = daemonStatus{Version: st.Version, Build: st.Build, Edition: st.Edition, Pid: st.Pid, Home: st.Home, Terminals: st.Terminals, StartedAt: st.StartedAt, MobileOnline: st.MobileOnline, DeskViewer: st.DeskViewer, DeskSeq: st.DeskSeq, DeskMissing: st.DeskMissing, Agents: st.Agents, Chat: st.Chat}
+		r.daemonInfo = daemonStatus{Version: st.Version, Build: st.Build, Edition: st.Edition, Pid: st.Pid, Home: st.Home, Terminals: st.Terminals, StartedAt: st.StartedAt, MobileOnline: st.MobileOnline, DeskViewer: st.DeskViewer, DeskSeq: st.DeskSeq, DeskMissing: st.DeskMissing, Agents: st.Agents, Chat: st.Chat, Sandbox: st.Sandbox}
 		r.daemonMB, r.selfMB, r.termMB, r.totalMB = mb(st.FootprintKB), mb(self), mb(a.lastTerm), mb(st.FootprintKB+self+a.lastTerm)
 		if !q.client.Remote {
 			a.autoUpgrade(r.daemonInfo)

@@ -1360,6 +1360,28 @@ func (a *app) larkChatEditorBody() {
 						a.larkAllowlistEditor("lark-cf-trig-allow", &d.AllowedUsers, &l.chatAllowInput, m.LarkAllowlistInheritHint(), l.chatBotID, d.ChatID)
 					}
 				})
+
+				// 6b. 群级沙箱边界下限（跟随角色 / 只读 / 工作区 / 宿主机）
+				ui.Column().Style(style.Gap(2)).Children(func() {
+					sbxOpts := []string{"", lark.SandboxReadOnly, lark.SandboxWorkspace, lark.SandboxHost}
+					sbxIdx := 0
+					switch strings.ToLower(strings.TrimSpace(d.MinSandbox)) {
+					case lark.SandboxReadOnly:
+						sbxIdx = 1
+					case lark.SandboxWorkspace:
+						sbxIdx = 2
+					case lark.SandboxHost:
+						sbxIdx = 3
+					}
+					settingsRow(m.LarkFieldMinSandbox(), func() {
+						segmented(&sbxIdx, m.LarkFieldMinSandbox(),
+							m.LarkMinSandboxInherit(), m.LarkMinSandboxReadOnly(), m.LarkMinSandboxWorkspace(), m.LarkMinSandboxHost()).OnChange(func() {
+							d.MinSandbox = sbxOpts[sbxIdx]
+							a.markRolesDirty()
+						})
+					})
+					mutedText(m.LarkMinSandboxHint())
+				})
 			}
 			effTrig := d.TriggerPolicy
 			if effTrig == "" {

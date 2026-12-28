@@ -189,9 +189,9 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 	b := &a.disc
 	botID := d.effectiveBotID()
 
-	agentName, modelName, effortName, perm := "", "", "", ""
+	agentName, modelName, effortName, perm, sandbox := "", "", "", "", ""
 	if primary != nil {
-		agentName, modelName, effortName, perm = primary.Agent, primary.Model, primary.Effort, primary.Permission
+		agentName, modelName, effortName, perm, sandbox = primary.Agent, primary.Model, primary.Effort, primary.Permission, primary.Sandbox
 	}
 	if role != nil {
 		if agentName == "" {
@@ -205,6 +205,9 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 		}
 		if perm == "" {
 			perm = role.Permission
+		}
+		if sandbox == "" {
+			sandbox = role.Sandbox
 		}
 	}
 	wsLabel := ""
@@ -331,7 +334,7 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 				})
 			}
 			if perm != "" {
-				infoRow(m.BotsPermLabel(), func() { rolePermBadge(m, perm) })
+				infoRow(m.BotsPermLabel(), func() { rolePolicyBadge(m, perm, sandbox) })
 			}
 			if wsLabel != "" || botID != "" {
 				label := cmp.Or(wsLabel, m.BotsWorkspaceAutoOption())
@@ -633,10 +636,17 @@ func (a *app) discBotPendingBanner(d *discDetail, mem *discMember) {
 }
 
 func discPermShortLabel(m locales.Messages, perm string) string {
+	return discPolicyShortLabel(m, perm, "")
+}
+
+func discPolicyShortLabel(m locales.Messages, perm, sandbox string) string {
 	switch perm {
 	case store.BotPermReadOnly:
 		return m.BotsPermReadOnly()
 	case store.BotPermSkip:
+		if strings.EqualFold(strings.TrimSpace(sandbox), agent.SandboxWorkspace) {
+			return m.BotsPermWorkspace()
+		}
 		return m.BotsPermSkip()
 	case store.BotPermAsk:
 		return m.BotsPermAsk()
@@ -686,28 +696,36 @@ func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
 		})
 	}
 
-	// 2. 权限档位
+	// 2. 权限档位（4 档预设：只读 / 需审批 / 工作区自动 / 完全自动）
 	effPerm := mem.Permission
+	effSandbox := mem.Sandbox
 	if effPerm == "" && role != nil {
 		effPerm = role.Permission
 	}
-	permLabel := cmp.Or(discPermShortLabel(m, effPerm), m.BotsPermAsk())
+	if effSandbox == "" && role != nil {
+		effSandbox = role.Sandbox
+	}
+	permLabel := cmp.Or(discPolicyShortLabel(m, effPerm, effSandbox), m.BotsPermAsk())
 	permBtn := chipStyle("env-perm-"+d.key, m.DiscConfigSessionScope())
 	permBtn.Children(func() {
 		smallText(permLabel, style.Palette.Text, style.SingleLine(true))
 		styledIcon(iconDown, fsSmall, style.Palette.TextMuted)
 	})
+	curPreset := rolePolicyPresetIndex(effPerm, effSandbox)
 	menuButton(permBtn, func(pm *popMenu) {
 		for _, opt := range []struct {
-			val, label string
+			idx           int
+			perm, sandbox string
+			label         string
 		}{
-			{store.BotPermAsk, m.BotsPermAsk()},
-			{store.BotPermSkip, m.BotsPermSkip()},
-			{store.BotPermReadOnly, m.BotsPermReadOnly()},
+			{0, store.BotPermReadOnly, agent.SandboxReadOnly, m.BotsPermReadOnly()},
+			{1, store.BotPermAsk, agent.SandboxHost, m.BotsPermAsk()},
+			{2, store.BotPermSkip, agent.SandboxWorkspace, m.BotsPermWorkspace()},
+			{3, store.BotPermSkip, agent.SandboxHost, m.BotsPermSkip()},
 		} {
 			o := opt
-			if pm.Item(o.label).Checked(effPerm == o.val).Chosen() {
-				a.updateBotChatConfig(d.key, map[string]any{"permission": o.val})
+			if pm.Item(o.label).Checked(curPreset == o.idx).Chosen() {
+				a.updateBotChatConfig(d.key, map[string]any{"permission": o.perm, "sandbox": o.sandbox})
 			}
 		}
 	})
