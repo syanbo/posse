@@ -54272,3 +54272,525 @@ func BotsImportWarningsTitle() string {
 func (msgs Messages) BotsImportWarningsTitle() string {
 	return Catalog.Format(msgs.locale, "botsImportWarningsTitle", nil)
 }
+
+// SidebarSetupScript says "Worktree Setup Script..."
+// in the language the app shows.
+//
+// Project context menu item to inspect or trust .posse/worktree-setup.
+func SidebarSetupScript() string {
+	return Catalog.Say("sidebarSetupScript", nil)
+}
+
+// SidebarSetupScript says "Worktree Setup Script..."
+// in the language of msgs.
+//
+// Project context menu item to inspect or trust .posse/worktree-setup.
+func (msgs Messages) SidebarSetupScript() string {
+	return Catalog.Format(msgs.locale, "sidebarSetupScript", nil)
+}
+
+// SetupTrustTitle says "Repo Setup Script (.posse/worktree-setup)"
+// in the language the app shows.
+//
+// Dialog title for inspecting and trusting a repository's
+// .posse/worktree-setup script.
+func SetupTrustTitle() string {
+	return Catalog.Say("setupTrustTitle", nil)
+}
+
+// SetupTrustTitle says "Repo Setup Script (.posse/worktree-setup)"
+// in the language of msgs.
+//
+// Dialog title for inspecting and trusting a repository's
+// .posse/worktree-setup script.
+func (msgs Messages) SetupTrustTitle() string {
+	return Catalog.Format(msgs.locale, "setupTrustTitle", nil)
+}
+
+// SetupTrustStatusTrusted says "Trusted"
+// in the language the app shows.
+//
+// Badge when the repo setup script hash matches the trusted hash.
+func SetupTrustStatusTrusted() string {
+	return Catalog.Say("setupTrustStatusTrusted", nil)
+}
+
+// SetupTrustStatusTrusted says "Trusted"
+// in the language of msgs.
+//
+// Badge when the repo setup script hash matches the trusted hash.
+func (msgs Messages) SetupTrustStatusTrusted() string {
+	return Catalog.Format(msgs.locale, "setupTrustStatusTrusted", nil)
+}
+
+// SetupTrustStatusUntrusted says "Untrusted"
+// in the language the app shows.
+//
+// Badge when the repo setup script has not been trusted yet or changed.
+func SetupTrustStatusUntrusted() string {
+	return Catalog.Say("setupTrustStatusUntrusted", nil)
+}
+
+// SetupTrustStatusUntrusted says "Untrusted"
+// in the language of msgs.
+//
+// Badge when the repo setup script has not been trusted yet or changed.
+func (msgs Messages) SetupTrustStatusUntrusted() string {
+	return Catalog.Format(msgs.locale, "setupTrustStatusUntrusted", nil)
+}
+
+// SetupTrustStatusMissing says "Not found"
+// in the language the app shows.
+//
+// Badge when .posse/worktree-setup does not exist in the project.
+func SetupTrustStatusMissing() string {
+	return Catalog.Say("setupTrustStatusMissing", nil)
+}
+
+// SetupTrustStatusMissing says "Not found"
+// in the language of msgs.
+//
+// Badge when .posse/worktree-setup does not exist in the project.
+func (msgs Messages) SetupTrustStatusMissing() string {
+	return Catalog.Format(msgs.locale, "setupTrustStatusMissing", nil)
+}
+
+// SetupTrustMissingHint says "No .posse/worktree-setup file found in this project. Add a regular script file there and trust it to run automaticall…"
+// in the language the app shows.
+//
+// Helper text shown when a project has no .posse/worktree-setup file.
+func SetupTrustMissingHint() string {
+	return Catalog.Say("setupTrustMissingHint", nil)
+}
+
+// SetupTrustMissingHint says "No .posse/worktree-setup file found in this project. Add a regular script file there and trust it to run automaticall…"
+// in the language of msgs.
+//
+// Helper text shown when a project has no .posse/worktree-setup file.
+func (msgs Messages) SetupTrustMissingHint() string {
+	return Catalog.Format(msgs.locale, "setupTrustMissingHint", nil)
+}
+
+// SetupTrustOverrideNote says "This project already has a custom setup script configured, which takes precedence over .posse/worktree-setup."
+// in the language the app shows.
+//
+// Note shown when project.setupScript overrides .posse/worktree-setup.
+func SetupTrustOverrideNote() string {
+	return Catalog.Say("setupTrustOverrideNote", nil)
+}
+
+// SetupTrustOverrideNote says "This project already has a custom setup script configured, which takes precedence over .posse/worktree-setup."
+// in the language of msgs.
+//
+// Note shown when project.setupScript overrides .posse/worktree-setup.
+func (msgs Messages) SetupTrustOverrideNote() string {
+	return Catalog.Format(msgs.locale, "setupTrustOverrideNote", nil)
+}
+
+// SetupTrustReviewHint says "Review the script below before trusting. Posse binds trust to the exact SHA-256 content hash and asks again if the fi…"
+// in the language the app shows.
+//
+// Security explanation in the repo setup trust dialog.
+func SetupTrustReviewHint() string {
+	return Catalog.Say("setupTrustReviewHint", nil)
+}
+
+// SetupTrustReviewHint says "Review the script below before trusting. Posse binds trust to the exact SHA-256 content hash and asks again if the fi…"
+// in the language of msgs.
+//
+// Security explanation in the repo setup trust dialog.
+func (msgs Messages) SetupTrustReviewHint() string {
+	return Catalog.Format(msgs.locale, "setupTrustReviewHint", nil)
+}
+
+// SetupTrustConfirm says "Trust Script"
+// in the language the app shows.
+//
+// Primary button to trust the repo setup script.
+func SetupTrustConfirm() string {
+	return Catalog.Say("setupTrustConfirm", nil)
+}
+
+// SetupTrustConfirm says "Trust Script"
+// in the language of msgs.
+//
+// Primary button to trust the repo setup script.
+func (msgs Messages) SetupTrustConfirm() string {
+	return Catalog.Format(msgs.locale, "setupTrustConfirm", nil)
+}
+
+// SetupTrustConfirmContinue says "Trust and Continue"
+// in the language the app shows.
+//
+// Primary button to trust the repo setup script and continue creating the
+// worktree.
+func SetupTrustConfirmContinue() string {
+	return Catalog.Say("setupTrustConfirmContinue", nil)
+}
+
+// SetupTrustConfirmContinue says "Trust and Continue"
+// in the language of msgs.
+//
+// Primary button to trust the repo setup script and continue creating the
+// worktree.
+func (msgs Messages) SetupTrustConfirmContinue() string {
+	return Catalog.Format(msgs.locale, "setupTrustConfirmContinue", nil)
+}
+
+// SetupTrustSkipOnce says "Skip Once"
+// in the language the app shows.
+//
+// Button to create the worktree without running the untrusted setup script.
+func SetupTrustSkipOnce() string {
+	return Catalog.Say("setupTrustSkipOnce", nil)
+}
+
+// SetupTrustSkipOnce says "Skip Once"
+// in the language of msgs.
+//
+// Button to create the worktree without running the untrusted setup script.
+func (msgs Messages) SetupTrustSkipOnce() string {
+	return Catalog.Format(msgs.locale, "setupTrustSkipOnce", nil)
+}
+
+// SetupTrustClear says "Revoke Trust"
+// in the language the app shows.
+//
+// Button to clear the stored trusted setup script hash.
+func SetupTrustClear() string {
+	return Catalog.Say("setupTrustClear", nil)
+}
+
+// SetupTrustClear says "Revoke Trust"
+// in the language of msgs.
+//
+// Button to clear the stored trusted setup script hash.
+func (msgs Messages) SetupTrustClear() string {
+	return Catalog.Format(msgs.locale, "setupTrustClear", nil)
+}
+
+// SetupTrustLoading says "Loading repository setup script..."
+// in the language the app shows.
+//
+// Loading indicator in the repo setup trust dialog.
+func SetupTrustLoading() string {
+	return Catalog.Say("setupTrustLoading", nil)
+}
+
+// SetupTrustLoading says "Loading repository setup script..."
+// in the language of msgs.
+//
+// Loading indicator in the repo setup trust dialog.
+func (msgs Messages) SetupTrustLoading() string {
+	return Catalog.Format(msgs.locale, "setupTrustLoading", nil)
+}
+
+// TabCompareGroup says "Compare Group ({count})"
+// in the language the app shows.
+//
+// Context menu item to open side-by-side comparison for tasks dispatched in
+// the same group.
+func TabCompareGroup(count int) string {
+	return Catalog.Say("tabCompareGroup", map[string]any{"count": count})
+}
+
+// TabCompareGroup says "Compare Group ({count})"
+// in the language of msgs.
+//
+// Context menu item to open side-by-side comparison for tasks dispatched in
+// the same group.
+func (msgs Messages) TabCompareGroup(count int) string {
+	return Catalog.Format(msgs.locale, "tabCompareGroup", map[string]any{"count": count})
+}
+
+// TaskGroupTitle says "Multi-Model Task Comparison"
+// in the language the app shows.
+//
+// Dialog title for side-by-side comparison of a multi-model task group.
+func TaskGroupTitle() string {
+	return Catalog.Say("taskGroupTitle", nil)
+}
+
+// TaskGroupTitle says "Multi-Model Task Comparison"
+// in the language of msgs.
+//
+// Dialog title for side-by-side comparison of a multi-model task group.
+func (msgs Messages) TaskGroupTitle() string {
+	return Catalog.Format(msgs.locale, "taskGroupTitle", nil)
+}
+
+// TaskGroupLoading says "Loading group tasks and diff stats..."
+// in the language the app shows.
+//
+// Loading text in the multi-model task comparison dialog.
+func TaskGroupLoading() string {
+	return Catalog.Say("taskGroupLoading", nil)
+}
+
+// TaskGroupLoading says "Loading group tasks and diff stats..."
+// in the language of msgs.
+//
+// Loading text in the multi-model task comparison dialog.
+func (msgs Messages) TaskGroupLoading() string {
+	return Catalog.Format(msgs.locale, "taskGroupLoading", nil)
+}
+
+// TaskGroupEmpty says "No tasks found in this group."
+// in the language the app shows.
+//
+// Empty state text in the multi-model task comparison dialog.
+func TaskGroupEmpty() string {
+	return Catalog.Say("taskGroupEmpty", nil)
+}
+
+// TaskGroupEmpty says "No tasks found in this group."
+// in the language of msgs.
+//
+// Empty state text in the multi-model task comparison dialog.
+func (msgs Messages) TaskGroupEmpty() string {
+	return Catalog.Format(msgs.locale, "taskGroupEmpty", nil)
+}
+
+// TaskGroupDiffStats says "{files} files · +{add} / -{del}"
+// in the language the app shows.
+//
+// Diff summary badge for a worktree task.
+func TaskGroupDiffStats(files int, add int, del int) string {
+	return Catalog.Say("taskGroupDiffStats", map[string]any{"files": files, "add": add, "del": del})
+}
+
+// TaskGroupDiffStats says "{files} files · +{add} / -{del}"
+// in the language of msgs.
+//
+// Diff summary badge for a worktree task.
+func (msgs Messages) TaskGroupDiffStats(files int, add int, del int) string {
+	return Catalog.Format(msgs.locale, "taskGroupDiffStats", map[string]any{"files": files, "add": add, "del": del})
+}
+
+// TaskGroupDiffClean says "No workspace changes"
+// in the language the app shows.
+//
+// Diff summary badge when a worktree has no changes.
+func TaskGroupDiffClean() string {
+	return Catalog.Say("taskGroupDiffClean", nil)
+}
+
+// TaskGroupDiffClean says "No workspace changes"
+// in the language of msgs.
+//
+// Diff summary badge when a worktree has no changes.
+func (msgs Messages) TaskGroupDiffClean() string {
+	return Catalog.Format(msgs.locale, "taskGroupDiffClean", nil)
+}
+
+// TaskGroupOpenTerminal says "Terminal"
+// in the language the app shows.
+//
+// Button to switch to the worker terminal.
+func TaskGroupOpenTerminal() string {
+	return Catalog.Say("taskGroupOpenTerminal", nil)
+}
+
+// TaskGroupOpenTerminal says "Terminal"
+// in the language of msgs.
+//
+// Button to switch to the worker terminal.
+func (msgs Messages) TaskGroupOpenTerminal() string {
+	return Catalog.Format(msgs.locale, "taskGroupOpenTerminal", nil)
+}
+
+// TaskGroupOpenDiff says "Changes"
+// in the language the app shows.
+//
+// Button to open the worktree changes panel.
+func TaskGroupOpenDiff() string {
+	return Catalog.Say("taskGroupOpenDiff", nil)
+}
+
+// TaskGroupOpenDiff says "Changes"
+// in the language of msgs.
+//
+// Button to open the worktree changes panel.
+func (msgs Messages) TaskGroupOpenDiff() string {
+	return Catalog.Format(msgs.locale, "taskGroupOpenDiff", nil)
+}
+
+// TaskGroupAdopt says "Adopt & Clean Others"
+// in the language the app shows.
+//
+// Button to merge the winning worktree branch and clean up sibling
+// worktrees in the group.
+func TaskGroupAdopt() string {
+	return Catalog.Say("taskGroupAdopt", nil)
+}
+
+// TaskGroupAdopt says "Adopt & Clean Others"
+// in the language of msgs.
+//
+// Button to merge the winning worktree branch and clean up sibling
+// worktrees in the group.
+func (msgs Messages) TaskGroupAdopt() string {
+	return Catalog.Format(msgs.locale, "taskGroupAdopt", nil)
+}
+
+// TaskGroupAdoptConfirm says "Merge branch {branch} into the project main branch first, then close and remove the other {others} sibling task(s)?"
+// in the language the app shows.
+//
+// Confirmation prompt before merging a winning branch and cleaning up
+// sibling tasks.
+func TaskGroupAdoptConfirm(branch string, others int) string {
+	return Catalog.Say("taskGroupAdoptConfirm", map[string]any{"branch": branch, "others": others})
+}
+
+// TaskGroupAdoptConfirm says "Merge branch {branch} into the project main branch first, then close and remove the other {others} sibling task(s)?"
+// in the language of msgs.
+//
+// Confirmation prompt before merging a winning branch and cleaning up
+// sibling tasks.
+func (msgs Messages) TaskGroupAdoptConfirm(branch string, others int) string {
+	return Catalog.Format(msgs.locale, "taskGroupAdoptConfirm", map[string]any{"branch": branch, "others": others})
+}
+
+// TaskGroupAdoptConfirmBtn says "Confirm Adopt"
+// in the language the app shows.
+//
+// Button to confirm adopting the winning branch.
+func TaskGroupAdoptConfirmBtn() string {
+	return Catalog.Say("taskGroupAdoptConfirmBtn", nil)
+}
+
+// TaskGroupAdoptConfirmBtn says "Confirm Adopt"
+// in the language of msgs.
+//
+// Button to confirm adopting the winning branch.
+func (msgs Messages) TaskGroupAdoptConfirmBtn() string {
+	return Catalog.Format(msgs.locale, "taskGroupAdoptConfirmBtn", nil)
+}
+
+// TaskGroupAdopting says "Merging winner branch and cleaning up siblings..."
+// in the language the app shows.
+//
+// Busy text while adopting a winning task group branch.
+func TaskGroupAdopting() string {
+	return Catalog.Say("taskGroupAdopting", nil)
+}
+
+// TaskGroupAdopting says "Merging winner branch and cleaning up siblings..."
+// in the language of msgs.
+//
+// Busy text while adopting a winning task group branch.
+func (msgs Messages) TaskGroupAdopting() string {
+	return Catalog.Format(msgs.locale, "taskGroupAdopting", nil)
+}
+
+// TaskGroupAdoptedNotice says "Adopted branch {branch} and cleaned up {others} sibling task(s)."
+// in the language the app shows.
+//
+// Success notice after adopting a winning branch.
+func TaskGroupAdoptedNotice(branch string, others int) string {
+	return Catalog.Say("taskGroupAdoptedNotice", map[string]any{"branch": branch, "others": others})
+}
+
+// TaskGroupAdoptedNotice says "Adopted branch {branch} and cleaned up {others} sibling task(s)."
+// in the language of msgs.
+//
+// Success notice after adopting a winning branch.
+func (msgs Messages) TaskGroupAdoptedNotice(branch string, others int) string {
+	return Catalog.Format(msgs.locale, "taskGroupAdoptedNotice", map[string]any{"branch": branch, "others": others})
+}
+
+// TaskGroupStatusRunning says "Running"
+// in the language the app shows.
+//
+// Task status badge for running tasks in group comparison.
+func TaskGroupStatusRunning() string {
+	return Catalog.Say("taskGroupStatusRunning", nil)
+}
+
+// TaskGroupStatusRunning says "Running"
+// in the language of msgs.
+//
+// Task status badge for running tasks in group comparison.
+func (msgs Messages) TaskGroupStatusRunning() string {
+	return Catalog.Format(msgs.locale, "taskGroupStatusRunning", nil)
+}
+
+// TaskGroupStatusDone says "Done"
+// in the language the app shows.
+//
+// Task status badge for completed tasks in group comparison.
+func TaskGroupStatusDone() string {
+	return Catalog.Say("taskGroupStatusDone", nil)
+}
+
+// TaskGroupStatusDone says "Done"
+// in the language of msgs.
+//
+// Task status badge for completed tasks in group comparison.
+func (msgs Messages) TaskGroupStatusDone() string {
+	return Catalog.Format(msgs.locale, "taskGroupStatusDone", nil)
+}
+
+// TaskGroupStatusFailed says "Failed"
+// in the language the app shows.
+//
+// Task status badge for failed tasks in group comparison.
+func TaskGroupStatusFailed() string {
+	return Catalog.Say("taskGroupStatusFailed", nil)
+}
+
+// TaskGroupStatusFailed says "Failed"
+// in the language of msgs.
+//
+// Task status badge for failed tasks in group comparison.
+func (msgs Messages) TaskGroupStatusFailed() string {
+	return Catalog.Format(msgs.locale, "taskGroupStatusFailed", nil)
+}
+
+// TaskGroupStatusStopped says "Stopped"
+// in the language the app shows.
+//
+// Task status badge for stopped tasks in group comparison.
+func TaskGroupStatusStopped() string {
+	return Catalog.Say("taskGroupStatusStopped", nil)
+}
+
+// TaskGroupStatusStopped says "Stopped"
+// in the language of msgs.
+//
+// Task status badge for stopped tasks in group comparison.
+func (msgs Messages) TaskGroupStatusStopped() string {
+	return Catalog.Format(msgs.locale, "taskGroupStatusStopped", nil)
+}
+
+// TaskGroupStatusExited says "Exited"
+// in the language the app shows.
+//
+// Task status badge for exited tasks in group comparison.
+func TaskGroupStatusExited() string {
+	return Catalog.Say("taskGroupStatusExited", nil)
+}
+
+// TaskGroupStatusExited says "Exited"
+// in the language of msgs.
+//
+// Task status badge for exited tasks in group comparison.
+func (msgs Messages) TaskGroupStatusExited() string {
+	return Catalog.Format(msgs.locale, "taskGroupStatusExited", nil)
+}
+
+// TaskGroupNoSummary says "No summary yet"
+// in the language the app shows.
+//
+// Placeholder text when a task has no summary yet.
+func TaskGroupNoSummary() string {
+	return Catalog.Say("taskGroupNoSummary", nil)
+}
+
+// TaskGroupNoSummary says "No summary yet"
+// in the language of msgs.
+//
+// Placeholder text when a task has no summary yet.
+func (msgs Messages) TaskGroupNoSummary() string {
+	return Catalog.Format(msgs.locale, "taskGroupNoSummary", nil)
+}

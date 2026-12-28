@@ -16724,5 +16724,165 @@
   "botsImportWarningsTitle": "Import Notes",
   "@botsImportWarningsTitle": {
     "description": "Heading of the dismissible warnings banner shown after importing a bot with warnings."
+  },
+  "sidebarSetupScript": "Worktree Setup Script...",
+  "@sidebarSetupScript": {
+    "description": "Project context menu item to inspect or trust .posse/worktree-setup."
+  },
+  "setupTrustTitle": "Repo Setup Script (.posse/worktree-setup)",
+  "@setupTrustTitle": {
+    "description": "Dialog title for inspecting and trusting a repository's .posse/worktree-setup script."
+  },
+  "setupTrustStatusTrusted": "Trusted",
+  "@setupTrustStatusTrusted": {
+    "description": "Badge when the repo setup script hash matches the trusted hash."
+  },
+  "setupTrustStatusUntrusted": "Untrusted",
+  "@setupTrustStatusUntrusted": {
+    "description": "Badge when the repo setup script has not been trusted yet or changed."
+  },
+  "setupTrustStatusMissing": "Not found",
+  "@setupTrustStatusMissing": {
+    "description": "Badge when .posse/worktree-setup does not exist in the project."
+  },
+  "setupTrustMissingHint": "No .posse/worktree-setup file found in this project. Add a regular script file there and trust it to run automatically on new worktrees (POSSE_PROJECT_PATH, POSSE_BASE_REF, and POSSE_WORKSPACE_PATH are provided).",
+  "@setupTrustMissingHint": {
+    "description": "Helper text shown when a project has no .posse/worktree-setup file."
+  },
+  "setupTrustOverrideNote": "This project already has a custom setup script configured, which takes precedence over .posse/worktree-setup.",
+  "@setupTrustOverrideNote": {
+    "description": "Note shown when project.setupScript overrides .posse/worktree-setup."
+  },
+  "setupTrustReviewHint": "Review the script below before trusting. Posse binds trust to the exact SHA-256 content hash and asks again if the file changes.",
+  "@setupTrustReviewHint": {
+    "description": "Security explanation in the repo setup trust dialog."
+  },
+  "setupTrustConfirm": "Trust Script",
+  "@setupTrustConfirm": {
+    "description": "Primary button to trust the repo setup script."
+  },
+  "setupTrustConfirmContinue": "Trust and Continue",
+  "@setupTrustConfirmContinue": {
+    "description": "Primary button to trust the repo setup script and continue creating the worktree."
+  },
+  "setupTrustSkipOnce": "Skip Once",
+  "@setupTrustSkipOnce": {
+    "description": "Button to create the worktree without running the untrusted setup script."
+  },
+  "setupTrustClear": "Revoke Trust",
+  "@setupTrustClear": {
+    "description": "Button to clear the stored trusted setup script hash."
+  },
+  "setupTrustLoading": "Loading repository setup script...",
+  "@setupTrustLoading": {
+    "description": "Loading indicator in the repo setup trust dialog."
+  },
+  "tabCompareGroup": "Compare Group ({count})",
+  "@tabCompareGroup": {
+    "description": "Context menu item to open side-by-side comparison for tasks dispatched in the same group.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "taskGroupTitle": "Multi-Model Task Comparison",
+  "@taskGroupTitle": {
+    "description": "Dialog title for side-by-side comparison of a multi-model task group."
+  },
+  "taskGroupLoading": "Loading group tasks and diff stats...",
+  "@taskGroupLoading": {
+    "description": "Loading text in the multi-model task comparison dialog."
+  },
+  "taskGroupEmpty": "No tasks found in this group.",
+  "@taskGroupEmpty": {
+    "description": "Empty state text in the multi-model task comparison dialog."
+  },
+  "taskGroupDiffStats": "{files} files · +{add} / -{del}",
+  "@taskGroupDiffStats": {
+    "description": "Diff summary badge for a worktree task.",
+    "placeholders": {
+      "files": {
+        "type": "int"
+      },
+      "add": {
+        "type": "int"
+      },
+      "del": {
+        "type": "int"
+      }
+    }
+  },
+  "taskGroupDiffClean": "No workspace changes",
+  "@taskGroupDiffClean": {
+    "description": "Diff summary badge when a worktree has no changes."
+  },
+  "taskGroupOpenTerminal": "Terminal",
+  "@taskGroupOpenTerminal": {
+    "description": "Button to switch to the worker terminal."
+  },
+  "taskGroupOpenDiff": "Changes",
+  "@taskGroupOpenDiff": {
+    "description": "Button to open the worktree changes panel."
+  },
+  "taskGroupAdopt": "Adopt & Clean Others",
+  "@taskGroupAdopt": {
+    "description": "Button to merge the winning worktree branch and clean up sibling worktrees in the group."
+  },
+  "taskGroupAdoptConfirm": "Merge branch {branch} into the project main branch first, then close and remove the other {others} sibling task(s)?",
+  "@taskGroupAdoptConfirm": {
+    "description": "Confirmation prompt before merging a winning branch and cleaning up sibling tasks.",
+    "placeholders": {
+      "branch": {
+        "type": "String"
+      },
+      "others": {
+        "type": "int"
+      }
+    }
+  },
+  "taskGroupAdoptConfirmBtn": "Confirm Adopt",
+  "@taskGroupAdoptConfirmBtn": {
+    "description": "Button to confirm adopting the winning branch."
+  },
+  "taskGroupAdopting": "Merging winner branch and cleaning up siblings...",
+  "@taskGroupAdopting": {
+    "description": "Busy text while adopting a winning task group branch."
+  },
+  "taskGroupAdoptedNotice": "Adopted branch {branch} and cleaned up {others} sibling task(s).",
+  "@taskGroupAdoptedNotice": {
+    "description": "Success notice after adopting a winning branch.",
+    "placeholders": {
+      "branch": {
+        "type": "String"
+      },
+      "others": {
+        "type": "int"
+      }
+    }
+  },
+  "taskGroupStatusRunning": "Running",
+  "@taskGroupStatusRunning": {
+    "description": "Task status badge for running tasks in group comparison."
+  },
+  "taskGroupStatusDone": "Done",
+  "@taskGroupStatusDone": {
+    "description": "Task status badge for completed tasks in group comparison."
+  },
+  "taskGroupStatusFailed": "Failed",
+  "@taskGroupStatusFailed": {
+    "description": "Task status badge for failed tasks in group comparison."
+  },
+  "taskGroupStatusStopped": "Stopped",
+  "@taskGroupStatusStopped": {
+    "description": "Task status badge for stopped tasks in group comparison."
+  },
+  "taskGroupStatusExited": "Exited",
+  "@taskGroupStatusExited": {
+    "description": "Task status badge for exited tasks in group comparison."
+  },
+  "taskGroupNoSummary": "No summary yet",
+  "@taskGroupNoSummary": {
+    "description": "Placeholder text when a task has no summary yet."
   }
 }

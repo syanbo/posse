@@ -72,7 +72,7 @@ func TestDesktopSetupStopsWithOperation(t *testing.T) {
 	ctx = context.WithValue(ctx, desktopCallContext{}, desktopRequestContext{})
 	done := make(chan *setupResult, 1)
 	go func() {
-		done <- runSetup(ctx, store.Workspace{Path: dir}, "printf '%s' $$ > "+agent.Quote(pidPath)+"; exec sleep 30")
+		done <- runSetup(ctx, store.Project{Path: dir}, store.Workspace{Path: dir}, "printf '%s' $$ > "+agent.Quote(pidPath)+"; exec sleep 30")
 	}()
 	waitFor(t, "setup started", func() bool { b, _ := os.ReadFile(pidPath); return len(b) > 0 })
 	b, err := os.ReadFile(pidPath)

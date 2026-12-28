@@ -45,14 +45,15 @@ func (s *Store) Self() string {
 }
 
 type Project struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Path        string    `json:"path"`
-	Kind        string    `json:"kind"` // folder | git
-	SetupScript string    `json:"setupScript,omitempty"`
-	SingleRepo  bool      `json:"singleRepo,omitempty"` // 关掉"识别多个 Git 仓库"，只认项目目录所在的仓库；存成关掉，旧常驻进程不带这个字段时照默认的开着
-	SortOrder   int       `json:"sortOrder,omitempty"`  // 侧栏项目排序序号（从 1 起，0 表示未手动排过序，按名称排在末尾）
-	CreatedAt   time.Time `json:"createdAt"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Path           string    `json:"path"`
+	Kind           string    `json:"kind"` // folder | git
+	SetupScript    string    `json:"setupScript,omitempty"`
+	SetupTrustHash string    `json:"setupTrustHash,omitempty"` // 已由用户明确信任的仓库 .posse/worktree-setup SHA-256
+	SingleRepo     bool      `json:"singleRepo,omitempty"`     // 关掉"识别多个 Git 仓库"，只认项目目录所在的仓库；存成关掉，旧常驻进程不带这个字段时照默认的开着
+	SortOrder      int       `json:"sortOrder,omitempty"`      // 侧栏项目排序序号（从 1 起，0 表示未手动排过序，按名称排在末尾）
+	CreatedAt      time.Time `json:"createdAt"`
 }
 
 type Workspace struct {
@@ -168,7 +169,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	for _, c := range [][2]string{{"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"tasks", "bot_id"}, {"tasks", "permission"}, {"schedules", "bot_id"}, {"terminals", "bot_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}, {"bots", "write_paths"}, {"bots", "allowed_mcp_servers"}} {
+	for _, c := range [][2]string{{"projects", "setup_trust_hash"}, {"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"tasks", "bot_id"}, {"tasks", "permission"}, {"schedules", "bot_id"}, {"terminals", "bot_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}, {"bots", "write_paths"}, {"bots", "allowed_mcp_servers"}} {
 		if err := addColumn(db, c[0], c[1], "TEXT NOT NULL DEFAULT ''"); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -340,13 +341,20 @@ func fromMS(v int64) time.Time { return time.UnixMilli(v) }
 // --- projects
 
 func (s *Store) AddProject(p Project) error {
-	_, err := s.db.Exec(`INSERT INTO projects(id,name,path,kind,setup_script,single_repo,created_at) VALUES(?,?,?,?,?,?,?)`,
-		p.ID, p.Name, p.Path, p.Kind, p.SetupScript, p.SingleRepo, ms(p.CreatedAt))
+	_, err := s.db.Exec(`INSERT INTO projects(id,name,path,kind,setup_script,setup_trust_hash,single_repo,created_at) VALUES(?,?,?,?,?,?,?,?)`,
+		p.ID, p.Name, p.Path, p.Kind, p.SetupScript, p.SetupTrustHash, p.SingleRepo, ms(p.CreatedAt))
 	return err
 }
 
 func (s *Store) UpdateProject(p Project) error {
-	_, err := s.db.Exec(`UPDATE projects SET name=?, kind=?, setup_script=?, single_repo=? WHERE id=?`, p.Name, p.Kind, p.SetupScript, p.SingleRepo, p.ID)
+	_, err := s.db.Exec(`UPDATE projects SET name=?, kind=?, setup_script=?, setup_trust_hash=?, single_repo=? WHERE id=?`,
+		p.Name, p.Kind, p.SetupScript, p.SetupTrustHash, p.SingleRepo, p.ID)
+	return err
+}
+
+// SetProjectSetupTrustHash 更新项目已信任的仓库 .posse/worktree-setup 内容 SHA-256（空串表示清除信任）。
+func (s *Store) SetProjectSetupTrustHash(id, hash string) error {
+	_, err := s.db.Exec(`UPDATE projects SET setup_trust_hash=? WHERE id=?`, hash, id)
 	return err
 }
 
@@ -374,7 +382,7 @@ func (s *Store) DeleteProject(id string) error {
 func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	var p Project
 	var created int64
-	err := row.Scan(&p.ID, &p.Name, &p.Path, &p.Kind, &p.SetupScript, &p.SingleRepo, &p.SortOrder, &created)
+	err := row.Scan(&p.ID, &p.Name, &p.Path, &p.Kind, &p.SetupScript, &p.SetupTrustHash, &p.SingleRepo, &p.SortOrder, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -382,7 +390,7 @@ func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	return p, err
 }
 
-const projectCols = `id,name,path,kind,setup_script,single_repo,sort_order,created_at`
+const projectCols = `id,name,path,kind,setup_script,setup_trust_hash,single_repo,sort_order,created_at`
 
 func (s *Store) Projects() ([]Project, error) {
 	return s.ProjectsContext(context.Background())

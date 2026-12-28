@@ -110,9 +110,9 @@ type workspace struct {
 }
 
 type taskInfo struct {
-	ID, Title, Coordinator, Worker, Status string
-	DiscussionID                           string // 讨论成员的专用 worker
-	ScheduleID                             string // 定时任务专属 worker：由定时收件箱统一通知
+	ID, Title, Coordinator, Worker, Group, Status string
+	DiscussionID                                  string // 讨论成员的专用 worker
+	ScheduleID                                    string // 定时任务专属 worker：由定时收件箱统一通知
 }
 
 type daemonStatus struct {
@@ -227,6 +227,9 @@ type app struct {
 	workerTask  map[string]*taskInfo // worker 终端 ID → 进行中或最后一个任务，O(1) 查找
 	coordOf     map[string]string    // worker 终端 ID → 派发它的终端（用户派发的没有），侧栏把 worker 排在它下面
 	runningFor  map[string]int       // 派发方终端 ID → 它还在进行中的任务数
+	groupCount  map[string]int       // 任务组 ID → 同组任务数（>1 时允许并排对比）
+	setupTrust  setupTrustView       // 仓库 .posse/worktree-setup 审阅与信任弹窗
+	taskGroup   taskGroupView        // 多模型任务并排对比弹窗
 	navProjects []project            // 侧栏这一帧遍历的项目，复用底层数组
 	plugins     pluginHostState      // 本机插件目录、L0 主题、脚本与 plugin.subscribe 状态（只由 windowOwner 持有）
 	themePick   themePickerState     // 快捷颜色主题实时预览面板（⇧⌘T，只由 windowOwner 持有）
@@ -2918,7 +2921,7 @@ func (r appRequest) createWorkspace(m locales.Messages, params map[string]any) {
 			Output string
 		}
 	}
-	if r.call("workspace.create", params, &w, 2*time.Minute) == nil {
+	if err := r.call("workspace.create", params, &w, 2*time.Minute); err == nil {
 		r.update(func() {
 			if w.Setup != nil && !w.Setup.OK {
 				a.err = m.AppSetupError(truncate(w.Setup.Output, 200))
@@ -2928,6 +2931,13 @@ func (r appRequest) createWorkspace(m locales.Messages, params map[string]any) {
 				a.openTerminal(w.ID, w.Terminals[0].ID)
 			}
 		})
+	} else if strings.Contains(err.Error(), "untrusted repo setup script") {
+		if projSel, ok := params["project"].(string); ok && projSel != "" {
+			r.update(func() {
+				a.err = ""
+				a.openSetupTrust(projSel, params)
+			})
+		}
 	}
 	r.refresh()
 }

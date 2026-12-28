@@ -321,6 +321,11 @@ func (d *Daemon) hostCall(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	// 本机写门禁：识别调用方只读会话或受限/角色终端，在发往远端前即拦截写操作
 	if write {
+		if method == "project.trust_setup" {
+			if err := d.deskRejectTerminalPeer(ctx, method); err != nil {
+				return nil, err
+			}
+		}
 		info, rerr := d.resolveRoleCaller(ctx, p.Caller)
 		if rerr != nil {
 			return nil, rerr

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"posse/internal/agent"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -14,11 +15,33 @@ type roleCallerInfo struct {
 	TerminalID  string
 	BotID       string
 	Trust       string // 当前活跃执行的不可变信任级别（owner | system | external）
+	Permission  string // 调用方权限上限（readonly | ask | skip，空串表示不受限）
 	IsReadOnly  bool
 	IsWorker    bool
 	IsLark      bool
 	IsSchedule  bool
 	FromPeerPID bool
+}
+
+func permissionStrictness(perm string) int {
+	switch strings.ToLower(strings.TrimSpace(perm)) {
+	case agent.PermissionReadOnly:
+		return 3
+	case agent.PermissionAsk:
+		return 2
+	case agent.PermissionSkip:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func tightenPermission(cur, candidate string) string {
+	cand := strings.ToLower(strings.TrimSpace(candidate))
+	if permissionStrictness(cand) > permissionStrictness(cur) {
+		return cand
+	}
+	return cur
 }
 
 // resolveRoleCaller 优先通过 Unix Socket 内核 peerPID 匹配所属运行中终端，再与调用方传入的 caller 交叉校验，
@@ -94,6 +117,7 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 				if strings.EqualFold(sc.Permission, store.SchedulePermReadOnly) {
 					info.IsReadOnly = true
 				}
+				info.Permission = tightenPermission(info.Permission, sc.Permission)
 			}
 		}
 		if m, err := d.store.MemberByWorker(callerID); err == nil {
@@ -104,6 +128,7 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 			if m.Permission == store.BotPermReadOnly {
 				info.IsReadOnly = true
 			}
+			info.Permission = tightenPermission(info.Permission, m.Permission)
 		}
 		if tasks, err := d.store.Tasks(store.TaskFilter{Worker: callerID}); err == nil && len(tasks) > 0 {
 			info.IsWorker = true
@@ -115,6 +140,7 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 				if t.Permission == store.BotPermReadOnly {
 					info.IsReadOnly = true
 				}
+				info.Permission = tightenPermission(info.Permission, t.Permission)
 				if t.Status == store.TaskRunning {
 					if t.BotID != "" {
 						info.BotID = t.BotID
@@ -129,10 +155,16 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 			}
 		}
 		if info.BotID != "" {
-			if r, err := d.store.Bot(info.BotID); err == nil && r.Permission == store.BotPermReadOnly {
-				info.IsReadOnly = true
+			if r, err := d.store.Bot(info.BotID); err == nil {
+				if r.Permission == store.BotPermReadOnly {
+					info.IsReadOnly = true
+				}
+				info.Permission = tightenPermission(info.Permission, r.Permission)
 			}
 		}
+	}
+	if info.IsReadOnly {
+		info.Permission = agent.PermissionReadOnly
 	}
 	return info, nil
 }

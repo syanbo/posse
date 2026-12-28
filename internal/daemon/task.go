@@ -128,6 +128,9 @@ var maxDispatchedTasksPerDiscussion = 3
 // originWorkerReclaimGrace 是托管子任务结束后自动关闭子 worker 终端释放内存的宽限时间。
 var originWorkerReclaimGrace = 90 * time.Second
 
+// maxTaskGroupSize 是单次并发多模型派单（task.start_group）允许的最大目标数。
+const maxTaskGroupSize = 4
+
 type taskStartParams struct {
 	Caller    string   `json:"caller"` // 调用方终端（POSSE_TERMINAL_ID），即派发方
 	Cwd       string   `json:"cwd"`
@@ -135,6 +138,7 @@ type taskStartParams struct {
 	Worktree  string   `json:"worktree"` // 为 worker 新建这个名字的 git worktree
 	Base      string   `json:"base"`
 	Repos     []string `json:"repos"` // 多仓库目录上建 worktree 时放进去的仓库
+	NoSetup   bool     `json:"noSetup,omitempty"`
 	Bot       string   `json:"bot,omitempty"`
 	BotID     string   `json:"botId,omitempty"`
 	Role      string   `json:"role,omitempty"`
@@ -149,6 +153,208 @@ type taskStartParams struct {
 	ReplyTo  string   `json:"replyTo,omitempty"`  // 可选：托管派单对应的原始飞书消息 ID（om_xxx）
 	Cols     int      `json:"cols"`
 	Rows     int      `json:"rows"`
+}
+
+type taskStartGroupParams struct {
+	Caller    string             `json:"caller"`
+	Cwd       string             `json:"cwd"`
+	Workspace string             `json:"workspace"`
+	Worktree  string             `json:"worktree"`
+	Base      string             `json:"base"`
+	Repos     []string           `json:"repos"`
+	NoSetup   bool               `json:"noSetup,omitempty"`
+	Title     string             `json:"title"`
+	Spec      string             `json:"spec"`
+	Targets   []agent.TargetSpec `json:"targets"`
+	Cols      int                `json:"cols"`
+	Rows      int                `json:"rows"`
+}
+
+type taskGroupStartResult struct {
+	Group string     `json:"group"`
+	Tasks []taskInfo `json:"tasks"`
+}
+
+func (d *Daemon) taskStartGroup(ctx context.Context, raw json.RawMessage) (any, error) {
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p taskStartGroupParams) (any, error) {
+		return d.taskStartGroupRun(ctx, p)
+	})
+}
+
+func groupWorktreeShortAgent(name string) string {
+	switch agent.NormalizeName(name) {
+	case "antigravity":
+		return "agy"
+	default:
+		return agent.NormalizeName(name)
+	}
+}
+
+func (d *Daemon) taskStartGroupRun(ctx context.Context, p taskStartGroupParams) (any, error) {
+	p.Spec = strings.TrimSpace(p.Spec)
+	if p.Spec == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "spec required")
+	}
+	if len(p.Targets) < 2 {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "task.start_group requires at least 2 targets")
+	}
+	if len(p.Targets) > maxTaskGroupSize {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "too many targets (%d/%d)", len(p.Targets), maxTaskGroupSize)
+	}
+	preCaller, cerr := d.resolveRoleCaller(ctx, p.Caller)
+	if cerr != nil {
+		return nil, cerr
+	}
+	if preCaller.Trust == store.TrustExternal {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session can only start tasks via managed --dispatch")
+	}
+	if preCaller.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot start group tasks")
+	}
+	if preCaller.FromPeerPID && preCaller.TerminalID != "" {
+		p.Caller = preCaller.TerminalID
+	}
+	if depth := d.taskDepth(p.Caller); depth >= maxTaskDepth {
+		return nil, rpc.Errorf(rpc.CodeConflict, "workers are already nested %d deep; do this task yourself", depth)
+	}
+	// 全量预检所有 target，避免起了一半才因参数/未安装失败。
+	targets := make([]agent.TargetSpec, len(p.Targets))
+	for i, rawTarget := range p.Targets {
+		name := agent.NormalizeName(rawTarget.Agent)
+		if name == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "target #%d missing agent", i+1)
+		}
+		if err := d.checkEnabled(name); err != nil {
+			return nil, err
+		}
+		if slices.Contains(agent.Known, name) && !d.agentInstalled(name) {
+			have := "none of " + strings.Join(agent.Known, ", ")
+			if got := d.enabledAgents(); len(got) > 0 {
+				have = strings.Join(got, ", ")
+			}
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not installed on this Mac (installed: %s)", name, have)
+		}
+		if err := d.validateLaunchConfig(name, rawTarget.Model, ""); err != nil {
+			return nil, err
+		}
+		targets[i] = agent.TargetSpec{Agent: name, Model: rawTarget.Model}
+	}
+	// 预检基础工作区、派生 worktree 命名冲突与仓库 setup 信任门禁，保证失败零残留。
+	var baseWS store.Workspace
+	var err error
+	if p.Workspace != "" {
+		baseWS, err = d.workspace(p.Workspace)
+	} else {
+		baseWS, err = d.currentWorkspace(p.Caller, p.Cwd)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var wtNames []string
+	if strings.TrimSpace(p.Worktree) != "" {
+		prefix := strings.TrimSpace(p.Worktree)
+		if err := validName(prefix); err != nil {
+			return nil, err
+		}
+		proj, perr := d.store.FindProject(baseWS.ProjectID)
+		if perr != nil {
+			return nil, perr
+		}
+		if !p.NoSetup && strings.TrimSpace(proj.SetupScript) == "" {
+			rinfo, rerr := inspectRepoSetup(proj)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if rinfo.Exists && !rinfo.Trusted {
+				shortHash := rinfo.Hash
+				if len(shortHash) > 12 {
+					shortHash = shortHash[:12]
+				}
+				return nil, rpc.Errorf(rpc.CodePermissionDenied,
+					"untrusted repo setup script %s (sha256:%s) in project %s; run `posse project trust-setup %s` or pass --no-setup to skip",
+					repoWorktreeSetupRel, shortHash, proj.Name, proj.Name)
+			}
+		}
+		existingWS, _ := d.store.Workspaces(proj.ID)
+		used := make(map[string]bool, len(existingWS))
+		for _, w := range existingWS {
+			used[w.Name] = true
+		}
+		wtNames = make([]string, len(targets))
+		for i, tg := range targets {
+			name := fmt.Sprintf("%s-%d-%s", prefix, i+1, groupWorktreeShortAgent(tg.Agent))
+			if err := validName(name); err != nil {
+				return nil, err
+			}
+			if used[name] {
+				return nil, rpc.Errorf(rpc.CodeConflict, "workspace %s/%s already exists", proj.Name, name)
+			}
+			if _, serr := os.Stat(filepath.Join(d.worktreeRoot(), proj.Name, name)); serr == nil {
+				return nil, rpc.Errorf(rpc.CodeConflict, "worktree directory %s already exists", name)
+			}
+			used[name] = true
+			wtNames[i] = name
+		}
+	}
+	groupID := store.NewID("g_")
+	type startedItem struct {
+		info          taskInfo
+		createdWT     bool
+		branchCreated bool
+		workspaceID   string
+	}
+	started := make([]startedItem, 0, len(targets))
+	rollback := func() {
+		for i := len(started) - 1; i >= 0; i-- {
+			it := started[i]
+			_, _ = d.store.FinishTask(it.info.ID, store.TaskStopped, "group start rolled back", "", time.Now())
+			if it.info.Worker != "" {
+				d.destroyTerminal(it.info.Worker, 2*time.Second)
+			}
+			if it.createdWT && it.workspaceID != "" {
+				if w, werr := d.store.Workspace(it.workspaceID); werr == nil {
+					d.cleanupOwnedWorktree(ctx, w, it.branchCreated)
+				}
+			}
+		}
+		d.taskNotify()
+	}
+	for i, tg := range targets {
+		single := taskStartParams{
+			Caller:    p.Caller,
+			Cwd:       p.Cwd,
+			Workspace: baseWS.ID,
+			Base:      p.Base,
+			Repos:     p.Repos,
+			NoSetup:   p.NoSetup,
+			Agent:     tg.Agent,
+			Model:     tg.Model,
+			Title:     p.Title,
+			Spec:      p.Spec,
+			Group:     groupID,
+			Cols:      p.Cols,
+			Rows:      p.Rows,
+		}
+		if len(wtNames) > 0 {
+			single.Worktree = wtNames[i]
+		}
+		ti, createdWT, branchCreated, serr := d.taskStartRunWithMeta(ctx, single)
+		if serr != nil {
+			rollback()
+			return nil, serr
+		}
+		started = append(started, startedItem{
+			info:          ti,
+			createdWT:     createdWT,
+			branchCreated: branchCreated,
+			workspaceID:   ti.WorkspaceID,
+		})
+	}
+	out := make([]taskInfo, len(started))
+	for i, it := range started {
+		out[i] = it.info
+	}
+	return taskGroupStartResult{Group: groupID, Tasks: out}, nil
 }
 
 func mapRolePermissionToAgent(perm string) string {
@@ -169,21 +375,28 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 }
 
 func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, error) {
+	ti, _, _, err := d.taskStartRunWithMeta(ctx, p)
+	return ti, err
+}
+
+func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (taskInfo, bool, bool, error) {
 	p.Agent = agent.NormalizeName(p.Agent)
 	p.Spec = strings.TrimSpace(p.Spec)
 	if p.Spec == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "spec required")
+		return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "spec required")
 	}
 	preCallerTrust := ""
+	callerMaxPerm := ""
 	if preCaller, cerr := d.resolveRoleCaller(ctx, p.Caller); cerr != nil {
-		return nil, cerr
+		return taskInfo{}, false, false, cerr
 	} else {
 		preCallerTrust = preCaller.Trust
+		callerMaxPerm = preCaller.Permission
 		if preCaller.Trust == store.TrustExternal && !p.Dispatch {
-			return nil, rpc.Errorf(rpc.CodePermissionDenied, "external session can only start tasks via managed --dispatch")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodePermissionDenied, "external session can only start tasks via managed --dispatch")
 		}
 		if preCaller.IsReadOnly && !p.Dispatch {
-			return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session can only start tasks via managed --dispatch")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodePermissionDenied, "read-only session can only start tasks via managed --dispatch")
 		}
 		if preCaller.FromPeerPID && preCaller.TerminalID != "" {
 			p.Caller = preCaller.TerminalID
@@ -193,7 +406,7 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 	var dispatchOrigin *store.TaskOrigin
 	if p.Dispatch {
 		if isDesktopRequest(ctx) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch is only allowed from an active discussion worker")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch is only allowed from an active discussion worker")
 		}
 		// 串行化托管派单并发上限检查与原子建单，杜绝同轮并发请求绕过 3 并发上限
 		d.dispatchMu.Lock()
@@ -201,36 +414,36 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 
 		callerInfo, cerr := d.resolveRoleCaller(ctx, p.Caller)
 		if cerr != nil {
-			return nil, cerr
+			return taskInfo{}, false, false, cerr
 		}
 		if _, hasPeer := rpc.PeerPID(ctx); hasPeer && !callerInfo.FromPeerPID {
-			return nil, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a verified live discussion worker process")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a verified live discussion worker process")
 		}
 		if callerInfo.TerminalID == "" {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch requires a live discussion worker caller")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch requires a live discussion worker caller")
 		}
 		if callerInfo.IsSchedule {
-			return nil, rpc.Errorf(rpc.CodeConflict, "scheduled worker cannot nest managed dispatch")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "scheduled worker cannot nest managed dispatch")
 		}
 		if d.isDispatchedTaskWorker(callerInfo.TerminalID) {
-			return nil, rpc.Errorf(rpc.CodeConflict, "dispatched task worker cannot nest managed dispatch")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "dispatched task worker cannot nest managed dispatch")
 		}
 		m, merr := d.store.MemberByWorker(callerInfo.TerminalID)
 		if merr != nil || m.Discussion == "" {
-			return nil, rpc.Errorf(rpc.CodeConflict, "managed dispatch is only allowed from an active discussion member")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "managed dispatch is only allowed from an active discussion member")
 		}
 		if roleSel == "" {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch requires --role")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch requires --role")
 		}
 		if len(p.Command) > 0 || p.Worktree != "" || p.Base != "" || len(p.Repos) > 0 || p.Workspace != "" || p.Agent != "" || !p.Model.IsZero() {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch forbids worktree, workspace, agent, model, or command overrides")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch forbids worktree, workspace, agent, model, or command overrides")
 		}
 		running, rerr := d.store.RunningTaskOriginsForDiscussion(m.Discussion)
 		if rerr != nil {
-			return nil, rpc.Errorf(rpc.CodeInternal, "check active dispatched tasks: %v", rerr)
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeInternal, "check active dispatched tasks: %v", rerr)
 		}
 		if maxDispatchedTasksPerDiscussion > 0 && len(running) >= maxDispatchedTasksPerDiscussion {
-			return nil, rpc.Errorf(rpc.CodeConflict, "too many active dispatched tasks (%d/%d); wait for one to finish", len(running), maxDispatchedTasksPerDiscussion)
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "too many active dispatched tasks (%d/%d); wait for one to finish", len(running), maxDispatchedTasksPerDiscussion)
 		}
 		// 锁定调用方当前工作区，禁止借 cwd 越界到其他项目
 		p.Caller = callerInfo.TerminalID
@@ -244,7 +457,7 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 			}
 		}
 		if originExec == "" {
-			return nil, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires an active execution round")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires an active execution round")
 		}
 		if originExec != "" {
 			if oc, ocerr := d.store.LarkCard("exec", originExec); ocerr == nil {
@@ -258,10 +471,10 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 		}
 		if replyTo != "" {
 			if !isValidLarkMessageID(replyTo) {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid replyTo message id %q", replyTo)
+				return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "invalid replyTo message id %q", replyTo)
 			}
 			if replyTo != originReplyTo && !d.store.DiscussionHasLarkMessage(m.Discussion, replyTo) {
-				return nil, rpc.Errorf(rpc.CodeConflict, "replyTo %q does not belong to discussion %s", replyTo, m.Discussion)
+				return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "replyTo %q does not belong to discussion %s", replyTo, m.Discussion)
 			}
 		}
 		dispatchOrigin = &store.TaskOrigin{
@@ -277,19 +490,22 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 	var taskPerm string
 	if roleSel != "" {
 		if len(p.Command) > 0 {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "role and command are exclusive")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "role and command are exclusive")
 		}
 		r, rerr := d.findScheduleRole(roleSel)
 		if rerr != nil {
-			return nil, rerr
+			return taskInfo{}, false, false, rerr
 		}
 		rolePtr = &r
 		taskPerm = r.Permission
 		if taskPerm == "" {
 			taskPerm = store.BotPermAsk
 		}
+		if callerMaxPerm != "" {
+			taskPerm = tightenPermission(taskPerm, callerMaxPerm)
+		}
 		if p.Dispatch && taskPerm != store.BotPermReadOnly {
-			return nil, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target role (got %q)", taskPerm)
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target role (got %q)", taskPerm)
 		}
 		roleAgent := agent.NormalizeName(r.Agent)
 		if p.Agent == "" {
@@ -298,16 +514,16 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 			} else {
 				picked, perr := d.pickDefaultMemberAgentFor(taskPerm)
 				if perr != nil {
-					return nil, perr
+					return taskInfo{}, false, false, perr
 				}
 				p.Agent = picked
 			}
 		}
 		if taskPerm == store.BotPermReadOnly && !agent.SupportsHardReadOnly(p.Agent) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", p.Agent)
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", p.Agent)
 		}
 		if taskPerm == store.BotPermReadOnly && preCallerTrust == store.TrustExternal && !agent.SupportsExternalReadOnly(p.Agent) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support external read-only mode", p.Agent)
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "%s does not support external read-only mode", p.Agent)
 		}
 		if roleAgent == "" || p.Agent == roleAgent {
 			if p.Model.Name == "" {
@@ -317,35 +533,39 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 				p.Model.Effort = r.Effort
 			}
 		}
+	} else if callerMaxPerm != "" {
+		// 非角色子任务也必须受调用方终端的权限上限约束，防止 ask/readonly 终端借 task.start/start_group 提权为 skip。
+		basePerm := agent.PermissionMode(d.cfg.Home)
+		taskPerm = tightenPermission(basePerm, callerMaxPerm)
 	}
 	switch {
 	case p.Agent == "" && len(p.Command) == 0:
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent required (%s)", strings.Join(agent.Known, ", "))
+		return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "agent required (%s)", strings.Join(agent.Known, ", "))
 	case p.Agent != "" && len(p.Command) > 0:
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent and command are exclusive")
+		return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "agent and command are exclusive")
 	case !p.Model.IsZero() && p.Agent == "":
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
+		return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
 	case p.Agent != "" && d.checkEnabled(p.Agent) != nil:
-		return nil, d.checkEnabled(p.Agent)
+		return taskInfo{}, false, false, d.checkEnabled(p.Agent)
 	case p.Agent != "" && slices.Contains(agent.Known, p.Agent) && !d.agentInstalled(p.Agent):
 		have := "none of " + strings.Join(agent.Known, ", ")
 		if got := d.enabledAgents(); len(got) > 0 {
 			have = strings.Join(got, ", ")
 		}
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not installed on this Mac (installed: %s)", p.Agent, have)
+		return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "%s is not installed on this Mac (installed: %s)", p.Agent, have)
 	}
 	if p.Agent != "" {
 		// 建 worktree 前校验模型/档位/快速模式配置，避免参数无效却残留 worktree
 		if err := d.validateLaunchConfig(p.Agent, p.Model, ""); err != nil {
-			return nil, err
+			return taskInfo{}, false, false, err
 		}
 	}
 	if depth := d.taskDepth(p.Caller); depth >= maxTaskDepth {
-		return nil, rpc.Errorf(rpc.CodeConflict, "workers are already nested %d deep; do this task yourself", depth)
+		return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "workers are already nested %d deep; do this task yourself", depth)
 	}
-	w, err := d.taskWorkspace(ctx, p)
+	w, createdWT, branchCreated, err := d.taskWorkspaceWithMeta(ctx, p)
 	if err != nil {
-		return nil, err
+		return taskInfo{}, false, false, err
 	}
 	roleID := ""
 	roleSoul := ""
@@ -364,10 +584,10 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 	var notesDir string
 	if rolePtr != nil {
 		env = append(env, "POSSE_BOT_ID="+rolePtr.ID, "POSSE_ROLE_ID="+rolePtr.ID)
-		if taskPerm == store.BotPermReadOnly {
-			env = append(env, "POSSE_READONLY=1")
-			notesDir = d.taskNotesDir(w, t.ID)
-		}
+	}
+	if taskPerm == store.BotPermReadOnly {
+		env = append(env, "POSSE_READONLY=1")
+		notesDir = d.taskNotesDir(w, t.ID)
 	}
 	// 聊天里派出的 worker 和派发方在同一个聊天文件夹里，相对路径指的是同一批文件
 	var dir string
@@ -383,15 +603,20 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 	default:
 		m := p.Model
 		m.Worker = true
-		if rolePtr != nil {
+		if taskPerm != "" {
 			m.Permission = mapRolePermissionToAgent(taskPerm)
+		}
+		if notesDir != "" {
 			m.NotesDir = notesDir
 		}
 		s, err = d.startAgentLockedValidatedWithRole(w, dir, p.Agent, m, workerPromptWithRole(t, w, rolePtr, roleSoul, roleMem, dispatchOrigin != nil), p.Cols, p.Rows, roleID, env...)
 	}
 	if err != nil {
 		d.handoff.startMu.RUnlock()
-		return nil, err
+		if createdWT {
+			d.cleanupOwnedWorktree(ctx, w, branchCreated)
+		}
+		return taskInfo{}, false, false, err
 	}
 	t.Worker = s.ID
 	addErr := d.store.AddTaskWithOrigin(t, dispatchOrigin)
@@ -399,10 +624,13 @@ func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, erro
 	if addErr != nil {
 		// 先释放 startMu 读锁再关会话，保持 lockTerminal 始终在 startMu 外层。
 		d.closeSession(s, 2*time.Second)
-		return nil, addErr
+		if createdWT {
+			d.cleanupOwnedWorktree(ctx, w, branchCreated)
+		}
+		return taskInfo{}, false, false, addErr
 	}
 	d.taskNotify()
-	return d.taskInfo(t, nil, nil), nil
+	return d.taskInfo(t, nil, nil), createdWT, branchCreated, nil
 }
 
 // taskNotesDir 为只读任务 worker 准备受控报告目录 $PROJECT/.posse/tasks/<taskId>，供 Codex Seatbelt 沙盒挂载可写规则。
@@ -422,6 +650,11 @@ func (d *Daemon) taskNotesDir(w store.Workspace, taskID string) string {
 // taskWorkspace 决定 worker 在哪里工作：指定的工作区，否则派发方所在的工作区；
 // 要求 worktree 时在其所属项目里新建一个。
 func (d *Daemon) taskWorkspace(ctx context.Context, p taskStartParams) (store.Workspace, error) {
+	w, _, _, err := d.taskWorkspaceWithMeta(ctx, p)
+	return w, err
+}
+
+func (d *Daemon) taskWorkspaceWithMeta(ctx context.Context, p taskStartParams) (store.Workspace, bool, bool, error) {
 	var w store.Workspace
 	var err error
 	if p.Workspace != "" {
@@ -430,11 +663,11 @@ func (d *Daemon) taskWorkspace(ctx context.Context, p taskStartParams) (store.Wo
 		w, err = d.currentWorkspace(p.Caller, p.Cwd)
 	}
 	if err != nil || p.Worktree == "" {
-		return w, err
+		return w, false, false, err
 	}
 	proj, err := d.store.FindProject(w.ProjectID)
 	if err != nil {
-		return w, err
+		return w, false, false, err
 	}
 	base, repos := p.Base, p.Repos
 	if base == "" && w.Kind == "worktree" {
@@ -447,8 +680,19 @@ func (d *Daemon) taskWorkspace(ctx context.Context, p taskStartParams) (store.Wo
 			repos = append(repos, r.Path)
 		}
 	}
-	nw, _, err := d.createWorkspace(ctx, proj, workspaceCreateParams{Name: p.Worktree, Mode: "worktree", Base: base, Repos: repos})
-	return nw, err
+	nw, setup, branchCreated, err := d.createWorkspaceWithMeta(ctx, proj, workspaceCreateParams{Name: p.Worktree, Mode: "worktree", Base: base, Repos: repos, NoSetup: p.NoSetup})
+	if err != nil {
+		return nw, false, false, err
+	}
+	if setup != nil && !setup.OK {
+		d.cleanupOwnedWorktree(ctx, nw, branchCreated)
+		out := strings.TrimSpace(setup.Output)
+		if out == "" {
+			out = "setup script exited with non-zero status"
+		}
+		return store.Workspace{}, false, false, rpc.Errorf(rpc.CodeInternal, "worktree setup failed: %s", out)
+	}
+	return nw, true, branchCreated, nil
 }
 
 // taskDepth 是终端在派发链上的层数：不是 worker 为 0，用户派发的 worker 为 1。
@@ -537,6 +781,7 @@ func firstLine(s string, n int) string {
 type taskListParams struct {
 	Caller  string `json:"caller"`
 	All     bool   `json:"all"`
+	Group   string `json:"group,omitempty"`
 	Compact bool   `json:"compact"` // 桌面每秒轮询只取侧栏/标题/定时归属所需的精简字段，跳过 spec/summary 等大文本列与多余查询
 }
 
@@ -555,7 +800,7 @@ func (d *Daemon) taskList(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	f := store.TaskFilter{}
+	f := store.TaskFilter{Group: strings.TrimSpace(p.Group)}
 	if info.Trust == store.TrustExternal {
 		f.Coordinator = &caller
 	} else if caller != "" && !p.All {
@@ -1359,6 +1604,7 @@ func (d *Daemon) markRead(msgs []store.Message) {
 
 type taskWaitParams struct {
 	Caller    string `json:"caller"`
+	Group     string `json:"group,omitempty"`
 	Block     bool   `json:"block"`
 	TimeoutMs int    `json:"timeoutMs"`
 }
@@ -1370,6 +1616,7 @@ type inboxItem struct {
 	Status string `json:"status"`
 	Report string `json:"report,omitempty"`
 	Worker string `json:"worker"`
+	Group  string `json:"group,omitempty"`
 }
 
 // taskWait 取出派发方的未读消息（完成、提问、worker 退出）；block 时阻塞到有消息为止。
@@ -1385,6 +1632,7 @@ func (d *Daemon) taskWait(ctx context.Context, raw json.RawMessage) (any, error)
 	if info.Trust == store.TrustExternal || info.FromPeerPID {
 		p.Caller = caller
 	}
+	group := strings.TrimSpace(p.Group)
 	timeout := 10 * time.Minute
 	if p.TimeoutMs > 0 {
 		timeout = time.Duration(p.TimeoutMs) * time.Millisecond
@@ -1396,7 +1644,7 @@ func (d *Daemon) taskWait(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	for {
 		changed := d.taskChanged()
-		msgs, err := d.store.Inbox(store.Inbox{Coordinator: &p.Caller, Unread: true})
+		msgs, err := d.store.Inbox(store.Inbox{Coordinator: &p.Caller, Group: group, Unread: true})
 		if err != nil {
 			return nil, err
 		}
@@ -1406,7 +1654,7 @@ func (d *Daemon) taskWait(ctx context.Context, raw json.RawMessage) (any, error)
 			for _, m := range msgs {
 				item := inboxItem{Message: m}
 				if t, err := d.store.Task(m.TaskID); err == nil {
-					item.Title, item.Status, item.Report, item.Worker = t.Title, t.Status, t.Report, t.Worker
+					item.Title, item.Status, item.Report, item.Worker, item.Group = t.Title, t.Status, t.Report, t.Worker, t.Group
 				}
 				if m.Outcome != "" {
 					item.Status = m.Outcome
@@ -1415,7 +1663,7 @@ func (d *Daemon) taskWait(ctx context.Context, raw json.RawMessage) (any, error)
 			}
 			return out, nil
 		}
-		running, err := d.store.Tasks(store.TaskFilter{Coordinator: &p.Caller, Running: true})
+		running, err := d.store.Tasks(store.TaskFilter{Coordinator: &p.Caller, Group: group, Running: true})
 		if err != nil {
 			return nil, err
 		}
@@ -1596,6 +1844,9 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	d.destroyTerminal(t.Worker, 2*time.Second)
 	d.taskNotify()
 	t, _ = d.store.Task(t.ID)
+	if t.Group != "" && t.Coordinator != "" {
+		go d.deliver(t.Coordinator)
+	}
 	if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
 		d.larkOnOriginTaskUpdated(origin)
 	}
@@ -2183,10 +2434,74 @@ func (d *Daemon) nudgeBatchFor(terminalID string, viaHook, nativeOnly bool) nudg
 	)
 	if !nativeOnly {
 		msgs, _ := d.store.Inbox(store.Inbox{Coordinator: &terminalID, Unread: true, Unnudged: true})
+		type groupState struct {
+			total   int
+			running int
+			settled int
+			emitted bool
+		}
+		groups := map[string]*groupState{}
+		taskCache := map[string]store.Task{}
+		getTask := func(id string) (store.Task, bool) {
+			if t, ok := taskCache[id]; ok {
+				return t, true
+			}
+			t, err := d.store.Task(id)
+			if err != nil {
+				return store.Task{}, false
+			}
+			taskCache[id] = t
+			return t, true
+		}
+		var soleGroup string
+		multiSource := false
 		for _, m := range msgs {
 			// 托管 origin 任务通过讨论投递结果，绝不走 PTY/Stop hook 注入协调者终端（防跨单串台 B1）
 			if _, oerr := d.store.TaskOrigin(m.TaskID); oerr == nil {
 				continue
+			}
+			if m.Kind == "done" {
+				if t, ok := getTask(m.TaskID); ok && t.Group != "" {
+					gs := groups[t.Group]
+					if gs == nil {
+						gts, _ := d.store.Tasks(store.TaskFilter{Coordinator: &terminalID, Group: t.Group})
+						gs = &groupState{total: len(gts)}
+						for _, gt := range gts {
+							if gt.Status == store.TaskRunning {
+								gs.running++
+							} else {
+								gs.settled++
+							}
+						}
+						groups[t.Group] = gs
+					}
+					if gs.total > 1 {
+						// 同组仍有 worker 在跑时暂缓合并提醒，等全组终态再一次性通知；提问与异常退出不受限。
+						if gs.running > 0 {
+							continue
+						}
+						ids = append(ids, m.ID)
+						if !gs.emitted {
+							gs.emitted = true
+							notes = append(notes, fmt.Sprintf("group %s (%d/%d settled)", t.Group, gs.settled, gs.total))
+							if soleGroup == "" && !multiSource {
+								soleGroup = t.Group
+							} else if soleGroup != t.Group {
+								multiSource = true
+							}
+						}
+						continue
+					}
+				}
+			}
+			if t, ok := getTask(m.TaskID); ok && t.Group != "" {
+				if soleGroup == "" && !multiSource {
+					soleGroup = t.Group
+				} else if soleGroup != t.Group {
+					multiSource = true
+				}
+			} else {
+				multiSource = true
 			}
 			ids = append(ids, m.ID)
 			switch m.Kind {
@@ -2194,7 +2509,7 @@ func (d *Daemon) nudgeBatchFor(terminalID string, viaHook, nativeOnly bool) nudg
 				status := "finished"
 				if m.Outcome == store.TaskFailed {
 					status = "failed"
-				} else if t, err := d.store.Task(m.TaskID); m.Outcome == "" && err == nil && t.Status == store.TaskFailed {
+				} else if t, ok := getTask(m.TaskID); m.Outcome == "" && ok && t.Status == store.TaskFailed {
 					status = "failed"
 				}
 				notes = append(notes, m.TaskID+" "+status)
@@ -2204,13 +2519,17 @@ func (d *Daemon) nudgeBatchFor(terminalID string, viaHook, nativeOnly bool) nudg
 				notes = append(notes, m.TaskID+"'s worker exited")
 			}
 		}
-	}
-	if len(notes) > 0 {
-		if len(notes) > 3 {
-			notes = append(notes[:3], fmt.Sprintf("%d more", len(notes)-3))
+		if len(notes) > 0 {
+			if len(notes) > 3 {
+				notes = append(notes[:3], fmt.Sprintf("%d more", len(notes)-3))
+			}
+			cmdHint := "posse task inbox"
+			if soleGroup != "" && !multiSource {
+				cmdHint = "posse task inbox --group " + soleGroup
+			}
+			text = "Posse: " + strings.Join(notes, ", ") + ". Run `" + cmdHint + "` to read."
+			return nudgeBatch{text: text, ids: ids}
 		}
-		text = "Posse: " + strings.Join(notes, ", ") + ". Run `posse task inbox` to read."
-		return nudgeBatch{text: text, ids: ids}
 	}
 	ts, _ := d.store.Tasks(store.TaskFilter{Worker: terminalID, Running: true})
 	var (

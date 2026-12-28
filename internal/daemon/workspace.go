@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -37,8 +40,28 @@ type projectInfo struct {
 	Workspaces int `json:"workspaces"`
 }
 
+func (d *Daemon) rejectReadOnlyPeer(ctx context.Context, op string) error {
+	info, err := d.resolveRoleCaller(ctx, "")
+	if err != nil {
+		return err
+	}
+	if info.IsReadOnly {
+		return rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot execute %s", op)
+	}
+	return nil
+}
+
 func (d *Daemon) projectAdd(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyPeer(ctx, "project.add"); err != nil {
+		return nil, err
+	}
 	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p projectAddParams) (any, error) {
+		if strings.TrimSpace(p.SetupScript) != "" {
+			// 禁止受管终端通过 project.add 注入宿主机无沙箱 setupScript 绕过信任门禁。
+			if err := d.deskRejectTerminalPeer(ctx, "project.add"); err != nil {
+				return nil, err
+			}
+		}
 		if p.Path == "" {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "path required")
 		}
@@ -123,6 +146,9 @@ type projectSetParams struct {
 }
 
 func (d *Daemon) projectSet(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyPeer(ctx, "project.set"); err != nil {
+		return nil, err
+	}
 	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p projectSetParams) (any, error) {
 		proj, err := d.project(p.Project)
 		if err != nil {
@@ -140,6 +166,12 @@ func (d *Daemon) projectSet(ctx context.Context, raw json.RawMessage) (any, erro
 			proj.Name = *p.Name
 		}
 		if p.SetupScript != nil {
+			if strings.TrimSpace(*p.SetupScript) != "" && *p.SetupScript != proj.SetupScript {
+				// 禁止受管终端借 project.set 写入任意宿主机 setupScript 绕过 .posse/worktree-setup 信任门禁。
+				if err := d.deskRejectTerminalPeer(ctx, "project.set"); err != nil {
+					return nil, err
+				}
+			}
 			proj.SetupScript = *p.SetupScript
 		}
 		if p.SingleRepo != nil {
@@ -149,6 +181,161 @@ func (d *Daemon) projectSet(ctx context.Context, raw json.RawMessage) (any, erro
 			return nil, err
 		}
 		return proj, nil
+	})
+}
+
+// repoWorktreeSetupRel 是仓库内可选的 worktree 初始化脚本路径（相对项目根目录），
+// 仅在项目未配置 setupScript 且用户已按内容 SHA-256 明确信任时执行。
+const (
+	repoWorktreeSetupRel = ".posse/worktree-setup"
+	maxRepoSetupSize     = 64 << 10
+)
+
+type repoSetupInfo struct {
+	ProjectID   string `json:"projectId"`
+	ProjectName string `json:"projectName"`
+	Path        string `json:"path"`
+	Exists      bool   `json:"exists"`
+	Trusted     bool   `json:"trusted"`
+	Hash        string `json:"hash,omitempty"`
+	TrustedHash string `json:"trustedHash,omitempty"`
+	Content     string `json:"content,omitempty"`
+	SetupScript string `json:"setupScript,omitempty"`
+}
+
+// inspectRepoSetup 用 os.OpenRoot + O_NOFOLLOW 安全读取项目根目录内的 .posse/worktree-setup，
+// 拒绝符号链接、目录逃逸与超大脚本，并计算内容 SHA-256 与项目已信任哈希比对。
+func inspectRepoSetup(proj store.Project) (repoSetupInfo, error) {
+	info := repoSetupInfo{
+		ProjectID:   proj.ID,
+		ProjectName: proj.Name,
+		Path:        repoWorktreeSetupRel,
+		TrustedHash: proj.SetupTrustHash,
+		SetupScript: proj.SetupScript,
+	}
+	if strings.TrimSpace(proj.Path) == "" {
+		return info, nil
+	}
+	root, err := os.OpenRoot(proj.Path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return info, nil
+		}
+		return info, err
+	}
+	defer root.Close()
+	dirFi, err := root.Lstat(".posse")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return info, nil
+		}
+		return info, err
+	}
+	if dirFi.Mode()&os.ModeSymlink != 0 || !dirFi.IsDir() {
+		return info, rpc.Errorf(rpc.CodePermissionDenied, "%s must reside in a real .posse directory inside the project", repoWorktreeSetupRel)
+	}
+	fi, err := root.Lstat(repoWorktreeSetupRel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return info, nil
+		}
+		return info, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return info, rpc.Errorf(rpc.CodePermissionDenied, "%s must be a regular file inside the project", repoWorktreeSetupRel)
+	}
+	if fi.Size() > maxRepoSetupSize {
+		return info, rpc.Errorf(rpc.CodeBadRequest, "%s exceeds the %d KB size limit", repoWorktreeSetupRel, maxRepoSetupSize/1024)
+	}
+	f, err := root.OpenFile(repoWorktreeSetupRel, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return info, rpc.Errorf(rpc.CodePermissionDenied, "open %s: %v", repoWorktreeSetupRel, err)
+	}
+	defer f.Close()
+	if st, serr := f.Stat(); serr != nil || !st.Mode().IsRegular() {
+		return info, rpc.Errorf(rpc.CodePermissionDenied, "%s must be a regular file inside the project", repoWorktreeSetupRel)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxRepoSetupSize+1))
+	if err != nil {
+		return info, err
+	}
+	if len(raw) > maxRepoSetupSize {
+		return info, rpc.Errorf(rpc.CodeBadRequest, "%s exceeds the %d KB size limit", repoWorktreeSetupRel, maxRepoSetupSize/1024)
+	}
+	sum := sha256.Sum256(raw)
+	info.Exists = true
+	info.Hash = hex.EncodeToString(sum[:])
+	info.Content = string(raw)
+	info.Trusted = proj.SetupTrustHash != "" && proj.SetupTrustHash == info.Hash
+	return info, nil
+}
+
+type projectSetupInfoParams struct {
+	Project string `json:"project"`
+}
+
+func (d *Daemon) projectSetupInfo(ctx context.Context, raw json.RawMessage) (any, error) {
+	p, err := decodeRPC[projectSetupInfoParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	proj, err := d.project(p.Project)
+	if err != nil {
+		return nil, err
+	}
+	return inspectRepoSetup(proj)
+}
+
+type projectTrustSetupParams struct {
+	Project string `json:"project"`
+	Hash    string `json:"hash,omitempty"`
+	Clear   bool   `json:"clear,omitempty"`
+}
+
+// projectTrustSetup 由人类明确信任或撤销项目仓库的 .posse/worktree-setup（按内容 SHA-256 绑定）。
+// 禁止任何受管终端调用，防止 Agent 自批仓库脚本。
+func (d *Daemon) projectTrustSetup(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "project.trust_setup"); err != nil {
+		return nil, err
+	}
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p projectTrustSetupParams) (any, error) {
+		proj, err := d.project(p.Project)
+		if err != nil {
+			return nil, err
+		}
+		proj, release, err := d.lockProjectSettings(ctx, proj.ID)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if p.Clear {
+			if err := d.store.SetProjectSetupTrustHash(proj.ID, ""); err != nil {
+				return nil, err
+			}
+			proj.SetupTrustHash = ""
+			return inspectRepoSetup(proj)
+		}
+		info, err := inspectRepoSetup(proj)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Exists {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "%s not found in project %s", repoWorktreeSetupRel, proj.Name)
+		}
+		want := strings.TrimSpace(p.Hash)
+		if want == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "hash required to trust %s", repoWorktreeSetupRel)
+		}
+		if want != info.Hash {
+			return nil, rpc.Errorf(rpc.CodeConflict, "%s changed on disk (expected %s, got %s); review again before trusting", repoWorktreeSetupRel, want, info.Hash)
+		}
+		if err := d.store.SetProjectSetupTrustHash(proj.ID, info.Hash); err != nil {
+			return nil, err
+		}
+		proj.SetupTrustHash = info.Hash
+		info.TrustedHash = info.Hash
+		info.Trusted = true
+		return info, nil
 	})
 }
 
@@ -179,6 +366,9 @@ type projectRmParams struct {
 
 // projectRm 只移除登记，不删除项目目录；有 worktree 工作区或运行中的终端时需要 force。
 func (d *Daemon) projectRm(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyPeer(ctx, "project.rm"); err != nil {
+		return nil, err
+	}
 	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p projectRmParams) (any, error) {
 		proj, err := d.project(p.Project)
 		if err != nil {
@@ -258,6 +448,9 @@ type setupResult struct {
 }
 
 func (d *Daemon) workspaceCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyPeer(ctx, "workspace.create"); err != nil {
+		return nil, err
+	}
 	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceCreateParams) (any, error) {
 		p.Agent = agent.NormalizeName(p.Agent)
 		if p.Agent == "" && !p.Model.IsZero() {
@@ -291,16 +484,22 @@ func (d *Daemon) workspaceCreate(ctx context.Context, raw json.RawMessage) (any,
 
 // createWorkspace 建工作区记录，worktree 模式下同时建 git worktree 并运行 setup 脚本。
 func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p workspaceCreateParams) (store.Workspace, *setupResult, error) {
+	w, setup, _, err := d.createWorkspaceWithMeta(ctx, proj, p)
+	return w, setup, err
+}
+
+// createWorkspaceWithMeta 与 createWorkspace 相同，额外返回本次 worktree 是否新建了 Git 分支（供失败回滚决定是否删除分支）。
+func (d *Daemon) createWorkspaceWithMeta(ctx context.Context, proj store.Project, p workspaceCreateParams) (store.Workspace, *setupResult, bool, error) {
 	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
 	if opErr != nil {
-		return store.Workspace{}, nil, opErr
+		return store.Workspace{}, nil, false, opErr
 	}
 	defer finish()
 	if err := validName(p.Name); err != nil {
-		return store.Workspace{}, nil, err
+		return store.Workspace{}, nil, false, err
 	}
 	if p.Name == "main" {
-		return store.Workspace{}, nil, rpc.Errorf(rpc.CodeBadRequest, "name main is reserved for the project directory")
+		return store.Workspace{}, nil, false, rpc.Errorf(rpc.CodeBadRequest, "name main is reserved for the project directory")
 	}
 	mode := p.Mode
 	if mode == "" || mode == "auto" {
@@ -314,7 +513,7 @@ func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p work
 		paths = append(paths, filepath.Join(d.worktreeRoot(), proj.Name, p.Name))
 		for _, rel := range p.Repos {
 			if filepath.IsAbs(rel) || upward(filepath.Clean(rel)) {
-				return store.Workspace{}, nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a git repository in project %s", rel, proj.Name)
+				return store.Workspace{}, nil, false, rpc.Errorf(rpc.CodeBadRequest, "%s is not a git repository in project %s", rel, proj.Name)
 			}
 			paths = append(paths, filepath.Join(proj.Path, rel))
 		}
@@ -323,15 +522,40 @@ func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p work
 	}
 	state, release, lockErr := d.lockProjectWrite(ctx, proj.ID, paths, false)
 	if lockErr != nil {
-		return store.Workspace{}, nil, lockErr
+		return store.Workspace{}, nil, false, lockErr
 	}
 	defer release()
 	if state.project.Path != proj.Path || state.project.Name != proj.Name {
-		return store.Workspace{}, nil, workspaceWriteChanged()
+		return store.Workspace{}, nil, false, workspaceWriteChanged()
 	}
 	proj = state.project
+	// 在建 git worktree 前先解析并校验初始化脚本，未信任仓库脚本直接拒绝且不残留 worktree/分支。
+	var effectiveSetup string
+	if mode == "worktree" && !p.NoSetup {
+		if strings.TrimSpace(proj.SetupScript) != "" {
+			effectiveSetup = proj.SetupScript
+		} else {
+			rinfo, rerr := inspectRepoSetup(proj)
+			if rerr != nil {
+				return store.Workspace{}, nil, false, rerr
+			}
+			if rinfo.Exists {
+				if !rinfo.Trusted {
+					shortHash := rinfo.Hash
+					if len(shortHash) > 12 {
+						shortHash = shortHash[:12]
+					}
+					return store.Workspace{}, nil, false, rpc.Errorf(rpc.CodePermissionDenied,
+						"untrusted repo setup script %s (sha256:%s) in project %s; run `posse project trust-setup %s` or pass --no-setup to skip",
+						repoWorktreeSetupRel, shortHash, proj.Name, proj.Name)
+				}
+				effectiveSetup = rinfo.Content
+			}
+		}
+	}
 	w := store.Workspace{ID: store.NewID("w_"), ProjectID: proj.ID, Name: p.Name, Kind: mode, CreatedAt: time.Now()}
 	var undoRepos func() // 多仓库 worktree 建好了、记录没写进去时撤掉
+	var branchCreated bool
 	var err error
 	switch mode {
 	case "folder":
@@ -340,7 +564,7 @@ func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p work
 		// 别的工具或命令行建的 worktree：记成 folder，删工作区时只删记录，不删别人的目录和分支
 		path, err := d.attachPath(ctx, proj, p.Path)
 		if err != nil {
-			return w, nil, err
+			return w, nil, false, err
 		}
 		w.Kind, w.Path = "folder", path
 		w.Branch, _ = gitx.CurrentBranch(ctx, path)
@@ -352,16 +576,16 @@ func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p work
 		if len(p.Repos) > 0 {
 			// 同名的工作区先挡掉，免得在各仓库建了 worktree 和分支才发现写不进记录
 			if ws, err := d.store.Workspaces(proj.ID); err == nil && slices.ContainsFunc(ws, func(o store.Workspace) bool { return o.Name == p.Name }) {
-				return w, nil, rpc.Errorf(rpc.CodeConflict, "workspace %s/%s already exists", proj.Name, p.Name)
+				return w, nil, false, rpc.Errorf(rpc.CodeConflict, "workspace %s/%s already exists", proj.Name, p.Name)
 			}
 			w.Path = filepath.Join(d.worktreeRoot(), proj.Name, p.Name)
 			if undoRepos, err = d.addRepoWorktrees(ctx, proj, &w, p.Repos, p.Base); err != nil {
-				return w, nil, err
+				return w, nil, false, err
 			}
 			break
 		}
 		if proj.Kind != "git" {
-			return w, nil, rpc.Errorf(rpc.CodeBadRequest, "project %s is not a git repository; pass the repositories to put in the worktree", proj.Name)
+			return w, nil, false, rpc.Errorf(rpc.CodeBadRequest, "project %s is not a git repository; pass the repositories to put in the worktree", proj.Name)
 		}
 		w.BaseRef = p.Base
 		if w.BaseRef == "" {
@@ -369,16 +593,17 @@ func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p work
 		}
 		w.Path = filepath.Join(d.worktreeRoot(), proj.Name, p.Name)
 		if _, err := os.Stat(w.Path); err == nil {
-			return w, nil, rpc.Errorf(rpc.CodeConflict, "%s already exists", w.Path)
+			return w, nil, false, rpc.Errorf(rpc.CodeConflict, "%s already exists", w.Path)
 		}
 		if err := os.MkdirAll(filepath.Dir(w.Path), 0o755); err != nil {
-			return w, nil, err
+			return w, nil, false, err
 		}
+		branchCreated = !gitx.BranchExists(ctx, proj.Path, w.Branch)
 		if err := gitx.AddWorktree(ctx, proj.Path, w.Path, w.Branch, w.BaseRef); err != nil {
-			return w, nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
+			return w, nil, false, rpc.Errorf(rpc.CodeConflict, "%v", err)
 		}
 	default:
-		return w, nil, rpc.Errorf(rpc.CodeBadRequest, "unknown mode %q (auto, folder, worktree, attach)", mode)
+		return w, nil, false, rpc.Errorf(rpc.CodeBadRequest, "unknown mode %q (auto, folder, worktree, attach)", mode)
 	}
 	if err := d.store.AddWorkspace(w); err != nil {
 		switch {
@@ -386,20 +611,43 @@ func (d *Daemon) createWorkspace(ctx context.Context, proj store.Project, p work
 			undoRepos()
 		case mode == "worktree":
 			gitx.RemoveWorktree(context.WithoutCancel(ctx), proj.Path, w.Path, true)
+			if branchCreated {
+				_ = gitx.DeleteBranch(context.WithoutCancel(ctx), proj.Path, w.Branch, true)
+			}
 		}
 		if strings.Contains(err.Error(), "UNIQUE") {
-			return w, nil, rpc.Errorf(rpc.CodeConflict, "workspace %s/%s already exists", proj.Name, p.Name)
+			return w, nil, false, rpc.Errorf(rpc.CodeConflict, "workspace %s/%s already exists", proj.Name, p.Name)
 		}
-		return w, nil, err
+		return w, nil, false, err
 	}
 	// setup 可以反向调用 Posse；登记和回滚已经完成，不能拿着资源锁等待脚本。
 	// 生命周期仍保留，交接与退出会等到脚本结束。
 	release()
 	var setup *setupResult
-	if mode == "worktree" && proj.SetupScript != "" && !p.NoSetup {
-		setup = runSetup(ctx, w, proj.SetupScript)
+	if mode == "worktree" && effectiveSetup != "" && !p.NoSetup {
+		setup = runSetup(ctx, proj, w, effectiveSetup)
 	}
-	return w, setup, nil
+	return w, setup, branchCreated, nil
+}
+
+// cleanupOwnedWorktree 回收刚创建但 setup 或启动失败的临时 worktree 及其数据库记录；
+// 仅当 deleteBranch 为 true（即分支由本次新建）时删除 Git 分支，避免误删用户已有分支。
+func (d *Daemon) cleanupOwnedWorktree(ctx context.Context, w store.Workspace, deleteBranch bool) {
+	if w.ID == "" || w.Kind != "worktree" {
+		return
+	}
+	cleanupCtx := context.WithoutCancel(ctx)
+	raw, err := json.Marshal(workspaceRmParams{
+		Workspace:      w.ID,
+		Force:          true,
+		DeleteBranch:   deleteBranch,
+		CloseTerminals: true,
+		DiscardFiles:   true,
+	})
+	if err != nil {
+		return
+	}
+	_, _ = d.workspaceRm(cleanupCtx, raw)
 }
 
 // attachPath 检查 dir 是项目仓库的另一个 worktree，且还没有工作区，返回解析过符号链接的路径。
@@ -433,7 +681,7 @@ func (d *Daemon) attachPath(ctx context.Context, proj store.Project, dir string)
 }
 
 // runSetup 在新 worktree 里用登录 shell 执行项目的 setup 脚本。
-func runSetup(ctx context.Context, w store.Workspace, script string) *setupResult {
+func runSetup(ctx context.Context, proj store.Project, w store.Workspace, script string) *setupResult {
 	if lifecycle, _ := ctx.Value(workspaceOperationContext{}).(*Daemon); !isDesktopRequest(ctx) && lifecycle == nil {
 		ctx = context.WithoutCancel(ctx)
 	}
@@ -451,7 +699,17 @@ func runSetup(ctx context.Context, w store.Workspace, script string) *setupResul
 		}
 	}()
 	cmd.Dir = w.Path
-	cmd.Env = term.Environ([]string{"POSSE_WORKSPACE_ID=" + w.ID, "POSSE_WORKSPACE_PATH=" + w.Path})
+	extraEnv := []string{
+		"POSSE_WORKSPACE_ID=" + w.ID,
+		"POSSE_WORKSPACE_PATH=" + w.Path,
+	}
+	if proj.Path != "" {
+		extraEnv = append(extraEnv, "POSSE_PROJECT_PATH="+proj.Path)
+	}
+	if w.BaseRef != "" {
+		extraEnv = append(extraEnv, "POSSE_BASE_REF="+w.BaseRef)
+	}
+	cmd.Env = term.Environ(extraEnv)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr = cmd.Run()
@@ -599,6 +857,9 @@ type workspaceRmParams struct {
 }
 
 func (d *Daemon) workspaceRm(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyPeer(ctx, "workspace.rm"); err != nil {
+		return nil, err
+	}
 	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceRmParams) (any, error) {
 		w, err := d.workspace(p.Workspace)
 		if err != nil {
@@ -678,6 +939,9 @@ type workspaceRelocateParams struct {
 // workspaceRelocate 给目录在外面挪了地方的工作区重新指定目录。main 工作区就是项目目录，
 // 连项目和同一目录上的工作区一起改。git 项目要求新目录是仓库根目录，worktree 还要是这个仓库的。
 func (d *Daemon) workspaceRelocate(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.rejectReadOnlyPeer(ctx, "workspace.relocate"); err != nil {
+		return nil, err
+	}
 	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceRelocateParams) (any, error) {
 		w, err := d.workspace(p.Workspace)
 		if err != nil {

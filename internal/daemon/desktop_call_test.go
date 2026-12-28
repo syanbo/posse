@@ -291,7 +291,7 @@ func TestDesktopSetupWaitDelayReapsChildren(t *testing.T) {
 	dir := t.TempDir()
 	pidPath := filepath.Join(dir, "child")
 	ctx := context.WithValue(context.Background(), desktopCallContext{}, desktopRequestContext{})
-	result := runSetup(ctx, store.Workspace{Path: dir}, "sleep 30 & printf '%s' $! > "+agent.Quote(pidPath))
+	result := runSetup(ctx, store.Project{Path: dir}, store.Workspace{Path: dir}, "sleep 30 & printf '%s' $! > "+agent.Quote(pidPath))
 	b, err := os.ReadFile(pidPath)
 	if err != nil {
 		t.Fatal(err)

@@ -341,6 +341,7 @@ func (s *Store) HasActiveCoordinatorTasks(coordinator string) (bool, error) {
 type TaskFilter struct {
 	Coordinator *string
 	Worker      string
+	Group       string
 	Running     bool
 }
 
@@ -350,6 +351,7 @@ type TaskSummary struct {
 	Title        string `json:"title"`
 	Coordinator  string `json:"coordinator,omitempty"`
 	Worker       string `json:"worker"`
+	Group        string `json:"group,omitempty"`
 	Status       string `json:"status"`
 	DiscussionID string `json:"discussionId,omitempty"`
 }
@@ -364,6 +366,10 @@ func taskFilterWhere(f TaskFilter) (string, []any) {
 	if f.Worker != "" {
 		where = append(where, "worker=?")
 		args = append(args, f.Worker)
+	}
+	if f.Group != "" {
+		where = append(where, "grp=?")
+		args = append(args, f.Group)
 	}
 	if f.Running {
 		where = append(where, "status='running'")
@@ -399,7 +405,7 @@ func (s *Store) TasksContext(ctx context.Context, f TaskFilter) ([]Task, error) 
 // TaskSummariesContext 返回按创建时间排序的精简任务列表，供桌面轮询避免读取与序列化 spec/summary 等大列。
 func (s *Store) TaskSummariesContext(ctx context.Context, f TaskFilter) ([]TaskSummary, error) {
 	whereSQL, args := taskFilterWhere(f)
-	rows, err := s.reader().QueryContext(ctx, `SELECT id,title,coordinator,worker,status,discussion_id FROM tasks`+whereSQL+` ORDER BY created_at, rowid`, args...)
+	rows, err := s.reader().QueryContext(ctx, `SELECT id,title,coordinator,worker,grp,status,discussion_id FROM tasks`+whereSQL+` ORDER BY created_at, rowid`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +413,7 @@ func (s *Store) TaskSummariesContext(ctx context.Context, f TaskFilter) ([]TaskS
 	var out []TaskSummary
 	for rows.Next() {
 		var t TaskSummary
-		if err := rows.Scan(&t.ID, &t.Title, &t.Coordinator, &t.Worker, &t.Status, &t.DiscussionID); err != nil {
+		if err := rows.Scan(&t.ID, &t.Title, &t.Coordinator, &t.Worker, &t.Group, &t.Status, &t.DiscussionID); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -589,6 +595,7 @@ func (s *Store) Answer(questionID string) (Message, error) {
 type Inbox struct {
 	Coordinator *string
 	TaskID      string // worker 的收件箱
+	Group       string // 按派发组过滤（仅派发方收件箱）
 	Unread      bool
 	Unnudged    bool
 }
@@ -599,6 +606,10 @@ func (s *Store) Inbox(in Inbox) ([]Message, error) {
 	if in.Coordinator != nil {
 		q += `t.coordinator=? AND m.kind IN ('question','done','exit')`
 		args = append(args, *in.Coordinator)
+		if in.Group != "" {
+			q += ` AND t.grp=?`
+			args = append(args, in.Group)
+		}
 	} else {
 		q += `t.id=? AND m.kind IN ('answer','note','native_prompt')`
 		args = append(args, in.TaskID)

@@ -510,6 +510,66 @@ func cmdProjectSet(e *env, args []string) error {
 	return e.do("project.set", params, &p, func() { fmt.Fprintf(e.out, "updated project %s\n", p.Name) })
 }
 
+type repoSetupInfo struct {
+	ProjectID   string `json:"projectId"`
+	ProjectName string `json:"projectName"`
+	Path        string `json:"path"`
+	Exists      bool   `json:"exists"`
+	Trusted     bool   `json:"trusted"`
+	Hash        string `json:"hash,omitempty"`
+	TrustedHash string `json:"trustedHash,omitempty"`
+	Content     string `json:"content,omitempty"`
+	SetupScript string `json:"setupScript,omitempty"`
+}
+
+func cmdProjectTrustSetup(e *env, args []string) error {
+	fs := flag.NewFlagSet("project trust-setup", flag.ContinueOnError)
+	yes := fs.Bool("yes", false, "")
+	clear := fs.Bool("clear", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "project trust-setup"); err != nil {
+		return err
+	}
+	if *yes && *clear {
+		return fmt.Errorf("--yes and --clear are mutually exclusive")
+	}
+	proj := absPath(pos[0])
+	if *clear {
+		var out repoSetupInfo
+		return e.do("project.trust_setup", map[string]any{"project": proj, "clear": true}, &out, func() {
+			fmt.Fprintf(e.out, "cleared trusted setup hash for %s\n", out.ProjectName)
+		})
+	}
+	var info repoSetupInfo
+	if err := e.call("project.setup_info", map[string]any{"project": proj}, &info); err != nil {
+		return err
+	}
+	if !info.Exists {
+		return e.emit(info, func() {
+			fmt.Fprintf(e.out, "%s not found in project %s\n", info.Path, info.ProjectName)
+		})
+	}
+	if !*yes {
+		return e.emit(info, func() {
+			state := "untrusted"
+			if info.Trusted {
+				state = "trusted"
+			}
+			fmt.Fprintf(e.out, "project: %s\nscript:  %s (%s, sha256:%s)\n\n%s\n", info.ProjectName, info.Path, state, info.Hash, strings.TrimRight(info.Content, "\n"))
+			if !info.Trusted {
+				fmt.Fprintf(e.out, "\nreview the script above, then run: posse project trust-setup %s --yes\n", info.ProjectName)
+			}
+		})
+	}
+	var out repoSetupInfo
+	return e.do("project.trust_setup", map[string]any{"project": proj, "hash": info.Hash}, &out, func() {
+		fmt.Fprintf(e.out, "trusted %s for %s (sha256:%s)\n", out.Path, out.ProjectName, out.Hash)
+	})
+}
+
 func cmdProjectRm(e *env, args []string) error {
 	fs := flag.NewFlagSet("project rm", flag.ContinueOnError)
 	force := fs.Bool("force", false, "")

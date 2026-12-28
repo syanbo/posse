@@ -20,6 +20,7 @@ var hanAllowed = []struct{ file, sub, why string }{
 	{"internal/namer/title.go", "", "会话标题的中文类型词：界面是中文时标题照它写，英文界面也认这些写法"},
 	{"internal/agent/manual.go", "", "生成的 zsh 集成脚本里的注释，给读脚本的人看"},
 	{"internal/skills/posse.go", "name: posse-rename", "posse-rename 技能的说明，写给 agent，里面是会话标题的格式"},
+	{"internal/skills/posse.go", "posse task", "posse-tasks 技能的说明，写给 agent，含中文派单触发词"},
 	{"internal/cli/cli.go", "MMDD｜类型｜摘要", "posse session title 的用法里的标题格式"},
 	{"internal/cli/session.go", "MMDD｜类型｜摘要", "posse session title 的用法里的标题格式"},
 	{"internal/history/history.go", "", "SQL 里的注释"},

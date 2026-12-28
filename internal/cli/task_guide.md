@@ -36,7 +36,7 @@ A spec must stand on its own; the worker cannot see your conversation. Name:
 
 A wrong name usually makes the worker fail at startup; `posse task show <task>` then shows the agent's error.
 
-Start every independent task before you end your turn. Work with an order runs in waves: start the next wave when the reminder tells you the one it depends on has settled. Parallel workers that edit code each get `--worktree <name>` (git projects only), so their edits never collide. Workers nest at most 3 deep; at the limit, do the work yourself. `--workspace <name>` starts a worker in another workspace.
+Start every independent task before you end your turn. To dispatch the same spec to multiple models in parallel (cross-review or Best-of-N, up to 4 targets), pass `--agents` (comma-separated `agent[:model][/effort][+fast|-fast]`, e.g. `--agents agy:carbon/high,grok:opus-5.6/high`; with `--worktree <prefix>`, Posse derives isolated worktrees per target and notifies you once the whole group settles so you can read with `posse task inbox --group <group>`). Pass `--no-setup` to skip a worktree's setup script when needed. Work with an order runs in waves: start the next wave when the reminder tells you the one it depends on has settled. Parallel workers that edit code each get `--worktree <name>` (git projects only), so their edits never collide. Workers nest at most 3 deep; at the limit, do the work yourself. `--workspace <name>` starts a worker in another workspace.
 
 ## Wait and answer
 

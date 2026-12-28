@@ -558,6 +558,8 @@ func (a *app) build() {
 		a.unsavedDialog()
 		a.rollbackDialog()
 		a.discImageDialog()
+		a.setupTrustDialog()
+		a.taskGroupDialog()
 	})
 }
 
@@ -637,6 +639,8 @@ func (a *app) openLegacyDialogsMask() uint32 {
 	set(11, a.unsaved != nil)
 	set(12, a.rollback.open)
 	set(13, a.discView.open || a.discView.bm != nil || a.discView.path != "")
+	set(14, a.setupTrust.open)
+	set(15, a.taskGroup.open)
 	return mask
 }
 
@@ -2407,6 +2411,11 @@ func (a *app) workspaceMenu(m *popMenu, w workspace) {
 	}
 	if p := a.projectByID(w.ProjectID); w.Kind == "main" && p != nil && m.Item(lm.SidebarMultiRepo()).Checked(!p.SingleRepo).Disabled(!writable).Chosen() {
 		a.setSingleRepo(p.ID, !p.SingleRepo)
+	}
+	if w.Kind == "main" {
+		if p := a.projectByID(w.ProjectID); p != nil && m.Item(lm.SidebarSetupScript()).Icon(iconCode).Disabled(!writable).Chosen() {
+			a.openSetupTrust(p.ID, nil)
+		}
 	}
 	if m.Item(lm.SidebarNewWorkspaceHere()).Icon(iconPlus).Disabled(!writable).Chosen() {
 		a.openNewWorkspace()
@@ -4626,6 +4635,12 @@ func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, rev
 		m.Separator()
 	}
 	task := a.taskByWorker(term.ID)
+	if task != nil && task.Group != "" && a.groupCount[task.Group] > 1 {
+		if m.Item(l.TabCompareGroup(a.groupCount[task.Group])).Icon(iconCode).Chosen() {
+			a.openTaskGroup(task.Group)
+		}
+		m.Separator()
+	}
 	menuCopyItem(m, l.TabCopyRef(), tabRef(l, term, task))
 	menuCopyItem(m, l.TabCopyTerminalId(), term.ID)
 	if task != nil {

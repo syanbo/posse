@@ -47,8 +47,12 @@ func (a *app) indexTasks() {
 	a.workerTask = make(map[string]*taskInfo, len(a.tasks))
 	a.coordOf = map[string]string{}
 	a.runningFor = map[string]int{}
+	a.groupCount = map[string]int{}
 	for i := range a.tasks {
 		t := &a.tasks[i]
+		if t.Group != "" {
+			a.groupCount[t.Group]++
+		}
 		if t.Worker != "" {
 			if t.Title != "" {
 				a.workerTitle[t.Worker] = t.Title

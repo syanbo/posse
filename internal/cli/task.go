@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/skills"
 )
 
@@ -48,6 +49,8 @@ func cmdTaskStart(e *env, args []string) error {
 	fs := flag.NewFlagSet("task start", flag.ContinueOnError)
 	roleName := fs.String("role", "", "")
 	agentName := fs.String("agent", "", "")
+	var agentsList multiFlag
+	fs.Var(&agentsList, "agents", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
 	fast := fs.Bool("fast", false, "")
@@ -59,6 +62,7 @@ func cmdTaskStart(e *env, args []string) error {
 	worktree := fs.String("worktree", "", "")
 	base := fs.String("base", "", "")
 	repos := fs.String("repos", "", "")
+	noSetup := fs.Bool("no-setup", false, "")
 	dispatch := fs.Bool("dispatch", false, "")
 	replyTo := fs.String("reply-to", "", "")
 	pos, command, err := splitCommand(fs, args)
@@ -77,8 +81,57 @@ func cmdTaskStart(e *env, args []string) error {
 		text = strings.Join(pos, " ")
 	}
 	cwd, _ := os.Getwd()
+	if len(agentsList) > 0 {
+		if *agentName != "" || *roleName != "" || *model != "" || *effort != "" || fastOpt != nil || *dispatch || len(command) > 0 {
+			return fmt.Errorf("--agents cannot be combined with --agent, --role, --model, --effort, --fast/--no-fast, --dispatch, or -- command")
+		}
+		var targets []agent.TargetSpec
+		for _, raw := range agentsList {
+			parsed, perr := agent.ParseTargets(raw)
+			if perr != nil {
+				return perr
+			}
+			targets = append(targets, parsed...)
+		}
+		params := map[string]any{
+			"caller":    caller(),
+			"cwd":       cwd,
+			"title":     *title,
+			"spec":      text,
+			"workspace": *ws,
+			"worktree":  *worktree,
+			"base":      *base,
+			"repos":     splitList(*repos),
+			"targets":   targets,
+		}
+		if *noSetup {
+			params["noSetup"] = true
+		}
+		var res struct {
+			Group string     `json:"group"`
+			Tasks []taskInfo `json:"tasks"`
+		}
+		return e.do("task.start_group", params, &res, func() {
+			fmt.Fprintf(e.out, "started group %s (%d tasks):\n", res.Group, len(res.Tasks))
+			for _, t := range res.Tasks {
+				fmt.Fprintf(e.out, "  %s: %s in %s (terminal %s)", t.ID, agentLabel(t), t.Workspace, t.Worker)
+				if t.Branch != "" && t.WorkspaceKind == "worktree" {
+					fmt.Fprintf(e.out, " [branch %s from %s]", t.Branch, t.BaseRef)
+				}
+				fmt.Fprintln(e.out)
+			}
+			if caller() == "" {
+				fmt.Fprintf(e.out, "read results with: posse task inbox --group %s (or block with: posse task wait --group %s)\n", res.Group, res.Group)
+				return
+			}
+			fmt.Fprintf(e.out, "no need to wait: end your turn or keep working; Posse reminds you once the whole group settles, then run: posse task inbox --group %s\n", res.Group)
+		})
+	}
 	params := map[string]any{"caller": caller(), "cwd": cwd, "role": *roleName, "agent": *agentName, "model": *model, "effort": *effort, "command": command, "title": *title,
 		"spec": text, "workspace": *ws, "worktree": *worktree, "base": *base, "repos": splitList(*repos)}
+	if *noSetup {
+		params["noSetup"] = true
+	}
 	if *dispatch {
 		params["dispatch"] = true
 	}
@@ -215,6 +268,9 @@ func retryParams(old taskInfo, model, effort string, fast *bool, spec, specFile 
 	}
 	cwd, _ := os.Getwd()
 	params := map[string]any{"caller": caller(), "cwd": cwd, "agent": old.Agent, "model": model, "effort": effort, "title": title, "spec": text, "workspace": old.WorkspaceID}
+	if old.Group != "" {
+		params["group"] = old.Group
+	}
 	if old.BotID != "" {
 		params["botId"] = old.BotID
 	}
@@ -240,19 +296,38 @@ func splitCommand(fs *flag.FlagSet, args []string) ([]string, []string, error) {
 func cmdTaskList(e *env, args []string) error {
 	fs := flag.NewFlagSet("task list", flag.ContinueOnError)
 	all := fs.Bool("all", false, "")
+	group := fs.String("group", "", "")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
+	params := map[string]any{"caller": caller(), "all": *all}
+	if strings.TrimSpace(*group) != "" {
+		params["group"] = strings.TrimSpace(*group)
+	}
 	var ts []taskInfo
-	return e.do("task.list", map[string]any{"caller": caller(), "all": *all}, &ts, func() {
+	return e.do("task.list", params, &ts, func() {
 		if len(ts) == 0 {
 			fmt.Fprintln(e.out, "no tasks")
 			return
 		}
-		w := e.table()
-		fmt.Fprintln(w, "TASK\tSTATUS\tAGENT\tWORKSPACE\tAGE\tTITLE")
+		hasGroup := false
 		for _, t := range ts {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, taskState(t), agentLabel(t), t.Workspace, age(t.CreatedAt), t.Title)
+			if t.Group != "" {
+				hasGroup = true
+				break
+			}
+		}
+		w := e.table()
+		if hasGroup {
+			fmt.Fprintln(w, "TASK\tGROUP\tSTATUS\tAGENT\tWORKSPACE\tAGE\tTITLE")
+			for _, t := range ts {
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, dash(t.Group), taskState(t), agentLabel(t), t.Workspace, age(t.CreatedAt), t.Title)
+			}
+		} else {
+			fmt.Fprintln(w, "TASK\tSTATUS\tAGENT\tWORKSPACE\tAGE\tTITLE")
+			for _, t := range ts {
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, taskState(t), agentLabel(t), t.Workspace, age(t.CreatedAt), t.Title)
+			}
 		}
 		w.Flush()
 	})
@@ -353,11 +428,15 @@ func cmdTaskInbox(e *env, args []string) error { return taskInbox(e, args, false
 func taskInbox(e *env, args []string, block bool) error {
 	fs := flag.NewFlagSet("task wait", flag.ContinueOnError)
 	timeout := fs.Duration("timeout", 10*time.Minute, "")
+	group := fs.String("group", "", "")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
 	var items []inboxItem
 	params := map[string]any{"caller": caller(), "block": block, "timeoutMs": timeout.Milliseconds()}
+	if strings.TrimSpace(*group) != "" {
+		params["group"] = strings.TrimSpace(*group)
+	}
 	return e.doWait("task.wait", params, &items, func() {
 		if len(items) == 0 {
 			fmt.Fprintln(e.out, "no new task messages")

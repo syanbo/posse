@@ -5,6 +5,18 @@ package errtext
 // 按顺序匹配、第一条匹配上的生效，越具体的放越前面。
 var zh = [][2]string{
 	{"existing file at %s is not managed by Posse", "{1} 已存在且不由 Posse 管理"},
+	{"untrusted repo setup script %s (sha256:%s) in project %s; run `posse project trust-setup %s` or pass --no-setup to skip", "项目 {3} 的仓库初始化脚本 {1}（sha256:{2}）尚未信任；请先审阅并信任，或跳过初始化"},
+	{"%s must reside in a real .posse directory inside the project", "{1} 必须位于项目内真实的 .posse 目录中"},
+	{"%s must be a regular file inside the project", "{1} 必须是项目内的普通文件（不支持符号链接）"},
+	{"%s exceeds the %d KB size limit", "{1} 超过了 {2} KB 大小限制"},
+	{"%s not found in project %s", "项目 {2} 中未找到 {1}"},
+	{"hash required to trust %s", "信任 {1} 时必须提供内容哈希"},
+	{"read-only session cannot execute %s", "只读会话不能执行 {1}"},
+	{"read-only session cannot start group tasks", "只读会话不能发起多模型批量派单"},
+	{"%s changed on disk (expected %s, got %s); review again before trusting", "{1} 内容已在磁盘发生变化，请重新审阅后再信任"},
+	{"worktree setup failed: %s", "worktree 初始化脚本执行失败：{1}"},
+	{"task.start_group requires at least 2 targets", "批量派单至少需要指定 2 个目标模型"},
+	{"too many targets (%d/%d)", "单次批量派单目标过多（{1}/{2}）"},
 	{"Posse executable not found at %s", "在 {1} 找不到 Posse 可执行文件"},
 	{"Posse executable path is empty", "无法定位 Posse 可执行文件路径"},
 	{"cannot create %s: %w", "无法创建目录 {1}：{2}"},
