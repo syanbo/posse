@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.5
+
+- 升级权限模型、内置 OS 沙箱与插件白名单：新增独立 `sandbox` 隔离字段与 4 档策略预设（只读、需审批、工作区、自动），Claude 与 Antigravity 在工作区档位由 macOS Seatbelt 整进程隔离写操作；新增离线只读沙箱 `posse sandbox exec`、域名白名单出站代理（`--net=egress`）、Sentry/GitLab 零信任只读反向代理，以及只读终端凭据环境变量清洗和敏感路径/派单门禁；支持飞书群「沙箱下限」、常驻进程启动期沙箱自检与桌面端告警横幅，以及机器人细粒度 `allowedPlugins` 插件白名单与外部轮次 `plugin.cliExec` 鉴权。
+- 新增机器人分享、worktree 初始化信任门禁与多模型并发派单：支持将机器人配置与技能脚本打包为自包含分享文件并安全导入；支持 `.posse/worktree-setup` 信任哈希门禁，以及按多模型并发派单并排对比结果。
+- 优化飞书免 @ 群触发与桌面终端状态提示：免 @ 群新增纯表情过滤、分场景防抖与忙时攒批，修复群聊显式纯 @ 提及被丢弃的问题并自动补查回复引用；终端尺寸占用提示收敛为左上角紧凑状态胶囊。
+- 更新移动端权限徽标与锁屏一键登录：移动端首页机器人行、操作菜单与讨论成员行补齐 4 档权限与工作区沙箱徽标；桌面小窗新增锁屏一键登录电脑；修复终端切换会话弹框列表未延伸至底部安全区的问题。
+
+### English
+
+- Upgraded the permission model, built-in OS sandbox, and plugin allowlists: introduced an orthogonal `sandbox` boundary with four policy presets (Read-only, Ask, Workspace, Auto) and whole-process macOS Seatbelt workspace write isolation for Claude and Antigravity; added `posse sandbox exec` offline read-only execution, allowlisted egress proxying (`--net=egress`), zero-trust Sentry/GitLab read-only reverse proxies, read-only credential scrubbing, and sensitive-path/dispatch guards; added per-group Feishu minimum sandbox caps, daemon startup sandbox self-checks with desktop alert banners, and per-bot `allowedPlugins` allowlists for external-turn `plugin.cliExec` authorization.
+- Added bot sharing, worktree setup trust gates, and side-by-side multi-model dispatch: bots can now be exported as self-contained share bundles and safely imported; added hash-based trust approval for `.posse/worktree-setup` scripts and multi-model concurrent task dispatch with side-by-side comparison.
+- Improved Feishu no-mention group handling and desktop terminal size badges: added emoji-only filtering, per-scenario debouncing, and busy-time batching for no-mention groups, fixed explicit bare `@` mentions being dropped while fetching replied-to context, and compacted the terminal size takeover indicator into a top-left status capsule.
+- Updated mobile permission badges and lock-screen sign-in: added four-tier permission and workspace sandbox badges across the mobile Home bot rows, action sheets, and discussion members; added one-tap host lock-screen sign-in in the Remote Desk mini-window; and extended the terminal session switcher sheet list into the bottom safe area.
+
 ## 0.2.4
 
 - 支持顶层只读讨论主会话托管派单与管控：允许绑定 `readonly` 角色的顶层讨论成员发起 `posse task start --dispatch` 并对自派子任务执行 `task send` / `task close`，同时保持重启恢复的 `POSSE_DISCUSSION` 环境变量；托管子 Worker 与定时任务仍严格禁止嵌套派单或越权操作。
