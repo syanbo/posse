@@ -9,9 +9,25 @@ extension _DetailsViews on _DiscussionRoomState {
       discText(m, 'effort'),
     ].where((s) => s.isNotEmpty).join(' ');
     final paused = discText(m, 'pausedText');
+    final perm = discText(m, 'permission');
+    final sandbox = discText(m, 'sandbox');
     return RowTile(
       leading: AgentTile(agent: discText(m, 'agent'), size: Ic.large),
-      title: Text(discText(m, 'name')),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              discText(m, 'name'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (perm.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            BotPolicyBadge(permission: perm, sandbox: sandbox),
+          ],
+        ],
+      ),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

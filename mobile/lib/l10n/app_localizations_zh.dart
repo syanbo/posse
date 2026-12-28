@@ -4022,4 +4022,16 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get composerPathCopied => '已复制路径';
+
+  @override
+  String get botPermReadOnly => '只读';
+
+  @override
+  String get botPermAsk => '需审批';
+
+  @override
+  String get botPermWorkspace => '工作区';
+
+  @override
+  String get botPermSkip => '自动';
 }

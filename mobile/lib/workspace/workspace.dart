@@ -906,15 +906,28 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(6, 0, 6, 10),
-                  child: Text(
-                    botName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: Fs.title,
-                      fontWeight: Fw.bold,
-                      color: c.text,
-                    ),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          botName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: Fs.title,
+                            fontWeight: Fw.bold,
+                            color: c.text,
+                          ),
+                        ),
+                      ),
+                      if (discText(bot, 'permission').isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        BotPolicyBadge(
+                          permission: discText(bot, 'permission'),
+                          sandbox: discText(bot, 'sandbox'),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 Section(
@@ -1946,17 +1959,31 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    botName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: Fs.body,
-                      fontWeight: showFoldedSignals && st.unread > 0
-                          ? Fw.bold
-                          : Fw.medium,
-                      color: c.text,
-                    ),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          botName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: Fs.body,
+                            fontWeight: showFoldedSignals && st.unread > 0
+                                ? Fw.bold
+                                : Fw.medium,
+                            color: c.text,
+                          ),
+                        ),
+                      ),
+                      if (discText(bot, 'permission').isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        BotPolicyBadge(
+                          key: ValueKey('home-bot-policy-$botId'),
+                          permission: discText(bot, 'permission'),
+                          sandbox: discText(bot, 'sandbox'),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 if (showFoldedSignals) ...[

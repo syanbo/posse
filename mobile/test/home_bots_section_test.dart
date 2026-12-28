@@ -1002,4 +1002,139 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets(
+    'BotPolicyBadge distinguishes skip+workspace from skip+host and home bot rows show policy badges',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(
+            body: Column(
+              children: [
+                BotPolicyBadge(permission: 'readonly'),
+                BotPolicyBadge(permission: 'ask'),
+                BotPolicyBadge(permission: 'skip', sandbox: 'workspace'),
+                BotPolicyBadge(permission: 'skip', sandbox: 'host'),
+                BotPolicyBadge(permission: ''),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('只读'), findsOneWidget);
+      expect(find.text('需审批'), findsOneWidget);
+      expect(find.text('工作区'), findsOneWidget);
+      expect(find.text('自动'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(
+            body: Column(
+              children: [
+                BotPolicyBadge(permission: 'readonly'),
+                BotPolicyBadge(permission: 'ask'),
+                BotPolicyBadge(permission: 'skip', sandbox: 'workspace'),
+                BotPolicyBadge(permission: 'skip', sandbox: 'host'),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Read-only'), findsOneWidget);
+      expect(find.text('Confirm'), findsOneWidget);
+      expect(find.text('Workspace'), findsOneWidget);
+      expect(find.text('Auto'), findsOneWidget);
+
+      final rpc = _BotHomeRpc((method, params) async {
+        if (method == 'bot.chat.list') {
+          return {
+            'self': 'me',
+            'seq': 1,
+            'items': [
+              {
+                'bot': {
+                  'id': 'b_ws',
+                  'name': '工作区助手',
+                  'agent': 'claude',
+                  'permission': 'skip',
+                  'sandbox': 'workspace',
+                },
+              },
+              {
+                'bot': {
+                  'id': 'b_host',
+                  'name': '全自动助手',
+                  'agent': 'codex',
+                  'permission': 'skip',
+                  'sandbox': 'host',
+                },
+              },
+              {
+                'bot': {
+                  'id': 'b_ro',
+                  'name': '只读排查官',
+                  'agent': 'antigravity',
+                  'permission': 'readonly',
+                },
+              },
+              {
+                'bot': {
+                  'id': 'b_legacy',
+                  'name': '旧版机器人',
+                  'agent': 'claude',
+                },
+              },
+            ],
+            'unassignedLark': const <Object>[],
+          };
+        }
+        return const {};
+      });
+
+      final model = _BotHomeModel(rpc);
+      await tester.pumpWidget(_wrap(model));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-policy-b_ws')),
+          matching: find.text('工作区'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-policy-b_host')),
+          matching: find.text('自动'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-bot-policy-b_ro')),
+          matching: find.text('只读'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('home-bot-policy-b_legacy')),
+        findsNothing,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 }

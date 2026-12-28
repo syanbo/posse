@@ -7231,6 +7231,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Path copied'**
   String get composerPathCopied;
+
+  /// Badge for a bot running in strict read-only mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Read-only'**
+  String get botPermReadOnly;
+
+  /// Badge for a bot that asks for approval before writes.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm'**
+  String get botPermAsk;
+
+  /// Badge for a bot that auto-executes inside its workspace sandbox.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace'**
+  String get botPermWorkspace;
+
+  /// Badge for a bot that runs without asking for approval.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto'**
+  String get botPermSkip;
 }
 
 class _AppLocalizationsDelegate

@@ -5721,5 +5721,21 @@
   "composerPathCopied": "Path copied",
   "@composerPathCopied": {
     "description": "Notice shown after copying an attachment’s remote Mac path."
+  },
+  "botPermReadOnly": "Read-only",
+  "@botPermReadOnly": {
+    "description": "Badge for a bot running in strict read-only mode."
+  },
+  "botPermAsk": "Confirm",
+  "@botPermAsk": {
+    "description": "Badge for a bot that asks for approval before writes."
+  },
+  "botPermWorkspace": "Workspace",
+  "@botPermWorkspace": {
+    "description": "Badge for a bot that auto-executes inside its workspace sandbox."
+  },
+  "botPermSkip": "Auto",
+  "@botPermSkip": {
+    "description": "Badge for a bot that runs without asking for approval."
   }
 }

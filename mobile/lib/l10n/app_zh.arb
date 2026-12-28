@@ -1188,5 +1188,9 @@
   "composerInsertRef": "插入引用 #{index}",
   "composerInsertPath": "插入路径到正文",
   "composerCopyPath": "复制路径",
-  "composerPathCopied": "已复制路径"
+  "composerPathCopied": "已复制路径",
+  "botPermReadOnly": "只读",
+  "botPermAsk": "需审批",
+  "botPermWorkspace": "工作区",
+  "botPermSkip": "自动"
 }

@@ -1859,3 +1859,52 @@ class PosseSearchField extends StatelessWidget {
     );
   }
 }
+
+/// 机器人权限与沙箱边界紧凑徽标（与桌面端 4 档预设口径一致：只读 / 需审批 / 工作区 / 自动）。
+/// 权限为空时不渲染，确保未带权限字段的旧数据或精简卡片不受影响。
+class BotPolicyBadge extends StatelessWidget {
+  const BotPolicyBadge({
+    super.key,
+    required this.permission,
+    this.sandbox = '',
+  });
+
+  final String permission;
+  final String sandbox;
+
+  @override
+  Widget build(BuildContext context) {
+    final perm = permission.trim().toLowerCase();
+    if (perm.isEmpty) return const SizedBox.shrink();
+    final sbx = sandbox.trim().toLowerCase();
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final (String label, Color bg, Color fg) = switch (perm) {
+      'readonly' => (l.botPermReadOnly, c.soft(c.sky), c.sky),
+      'skip' when sbx == 'workspace' => (
+        l.botPermWorkspace,
+        c.soft(c.sage),
+        c.sage,
+      ),
+      'skip' => (l.botPermSkip, c.fill, c.muted),
+      _ => (l.botPermAsk, c.soft(c.honey), c.honey),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(Rd.small),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: Fs.tiny,
+          fontWeight: Fw.medium,
+          color: fg,
+        ),
+      ),
+    );
+  }
+}

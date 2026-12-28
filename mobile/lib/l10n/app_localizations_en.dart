@@ -4202,4 +4202,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerPathCopied => 'Path copied';
+
+  @override
+  String get botPermReadOnly => 'Read-only';
+
+  @override
+  String get botPermAsk => 'Confirm';
+
+  @override
+  String get botPermWorkspace => 'Workspace';
+
+  @override
+  String get botPermSkip => 'Auto';
 }
