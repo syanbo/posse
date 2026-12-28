@@ -1083,7 +1083,7 @@ class _PipSurface extends StatelessWidget {
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
-                            vertical: 3,
+                            vertical: 4,
                           ),
                           child: Text(
                             l.deskReconnecting,
