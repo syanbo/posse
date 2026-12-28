@@ -78,7 +78,7 @@ type deskState struct {
 	seq            uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
 	gen            uint64 // 活跃观看会话代次，用于 Force 抢占时隔离旧清理协程
 	stopped        bool   // 是桌面手机页点了停止
-	takenOver      bool   // 已被新观看端以 Force 抢占接管
+	runCtx         context.Context
 	cancel         context.CancelFunc
 	doneCh         chan struct{} // 当前代次清理协程退出时关闭
 	notify         func(mobile.DeskEvent)
@@ -178,20 +178,31 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 	replacing := false
 
 	d.desk.mu.Lock()
+	// 旧会话已被取消、正在收尾清理时，在 takeoverMu 内等它释放再继续，避免快速重订误报 busy。
+	if d.desk.viewer != "" && !req.Force && d.desk.runCtx != nil && d.desk.runCtx.Err() != nil && d.desk.doneCh != nil {
+		waitDone := d.desk.doneCh
+		d.desk.mu.Unlock()
+		select {
+		case <-waitDone:
+		case <-ctx.Done():
+			return deskStartReady{}, ctx.Err()
+		}
+		d.desk.mu.Lock()
+	}
 	if d.desk.viewer != "" {
 		if !req.Force {
 			curViewer := d.desk.viewer
 			d.desk.mu.Unlock()
 			return deskStartReady{}, mobile.DeskError("busy", fmt.Sprintf("%s is watching this computer’s desktop", curViewer))
 		}
-		// 原子代次抢占（MF-3）：推进代次并标记 takenOver，令旧清理协程抑制清空 viewer、
+		// 原子代次抢占（MF-3）：推进代次，令旧清理协程按 gen 守卫抑制清空 viewer、
 		// 抑制 deskAwake(false) 与抑制空 Viewer:"" 广播，防止隐私屏保误触自动重锁或闪现桌面。
 		replacing = d.desk.cancel != nil
 		prevCancel = d.desk.cancel
 		prevDone = d.desk.doneCh
 		prevWatch = d.desk.watch
-		d.desk.takenOver = true
 		d.desk.gen++
+		d.desk.runCtx = nil
 		d.desk.cancel = nil
 		d.desk.doneCh = nil
 		d.desk.notify = nil
@@ -204,7 +215,6 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 	d.desk.gen = myGen
 	d.desk.viewer = viewerName
 	d.desk.stopped = false
-	d.desk.takenOver = false
 	d.desk.sessionExclude = desk.NormalizeWindowIDs(req.ExcludeWindows)
 	d.desk.mu.Unlock()
 
@@ -226,6 +236,7 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 		if d.desk.gen == myGen {
 			d.desk.viewer = ""
 			d.desk.locked = false
+			d.desk.runCtx = nil
 			d.desk.cancel = nil
 			d.desk.doneCh = nil
 			d.desk.notify = nil
@@ -356,6 +367,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 	runCtx, cancel := context.WithCancel(ctx)
 	doneCh := make(chan struct{})
 	d.desk.mu.Lock()
+	d.desk.runCtx = runCtx
 	d.desk.cancel = cancel
 	d.desk.doneCh = doneCh
 	d.desk.notify = notify
@@ -505,7 +517,14 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		})
 	}()
 	go func() {
-		defer close(doneCh)
+		doneClosed := false
+		closeDone := func() {
+			if !doneClosed {
+				doneClosed = true
+				close(doneCh)
+			}
+		}
+		defer closeDone()
 		var serveErr error
 		served := false
 		select {
@@ -531,7 +550,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		var endedWatch *deskWatchActive
 		if isCurrent {
 			endedWatch = d.desk.watch
-			d.desk.viewer, d.desk.locked, d.desk.cancel, d.desk.doneCh, d.desk.notify, d.desk.control, d.desk.statsFn, d.desk.watch, d.desk.sessionExclude, d.desk.stopped = "", false, nil, nil, nil, nil, nil, nil, nil, false
+			d.desk.viewer, d.desk.locked, d.desk.runCtx, d.desk.cancel, d.desk.doneCh, d.desk.notify, d.desk.control, d.desk.statsFn, d.desk.watch, d.desk.sessionExclude, d.desk.stopped = "", false, nil, nil, nil, nil, nil, nil, nil, nil, false
 			d.desk.congestion = desk.CongestionSnapshot{}
 			for id, ch := range d.desk.dropWaiters {
 				close(ch)
@@ -552,6 +571,8 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 			d.deskAwake(false)
 			d.deskBroadcast(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: endSeq})
 		}
+		// 状态与子进程均已清完，先释放 doneCh，避免旧半开连接的阻塞写拖住 takeoverMu。
+		closeDone()
 		reason := deskEndReason(serveErr, byUser, ctx.Err() != nil)
 		if takenOver {
 			reason = "taken_over"

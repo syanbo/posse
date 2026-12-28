@@ -10,28 +10,41 @@ final class DeskTexture: NSObject, FlutterTexture {
   private var overwritten = 0
   private var lastCopyMonoNs: UInt64 = 0
   private var copyGaps: [(atNs: UInt64, gapMs: Double)] = []
-  private(set) var textureId: Int64 = -1
+  private var _textureId: Int64 = -1
+
+  var textureId: Int64 {
+    lock.lock()
+    defer { lock.unlock() }
+    return _textureId
+  }
 
   init(registry: FlutterTextureRegistry) {
     self.registry = registry
     super.init()
-    textureId = registry.register(self)
+    let registered = registry.register(self)
+    lock.lock()
+    _textureId = registered
+    lock.unlock()
   }
 
   func present(_ buffer: CVPixelBuffer) {
     var notify = false
+    var tid: Int64 = -1
     lock.lock()
-    if pending {
-      overwritten += 1
-    }
-    latest = buffer
-    if !pending {
-      pending = true
-      notify = true
+    if _textureId >= 0 {
+      if pending {
+        overwritten += 1
+      }
+      latest = buffer
+      if !pending {
+        pending = true
+        notify = true
+        tid = _textureId
+      }
     }
     lock.unlock()
-    if notify {
-      registry.textureFrameAvailable(textureId)
+    if notify, tid >= 0 {
+      registry.textureFrameAvailable(tid)
     }
   }
 
@@ -66,14 +79,18 @@ final class DeskTexture: NSObject, FlutterTexture {
   }
 
   func unregister() {
-    guard textureId >= 0 else { return }
-    registry.unregisterTexture(textureId)
-    textureId = -1
     lock.lock()
+    let tid = _textureId
+    guard tid >= 0 else {
+      lock.unlock()
+      return
+    }
+    _textureId = -1
     latest = nil
     pending = false
     copyGaps.removeAll()
     lock.unlock()
+    registry.unregisterTexture(tid)
   }
 }
 
@@ -89,6 +106,7 @@ final class DeskPlugin: NSObject, FlutterStreamHandler {
   private var session: DeskSession?
   private var sink: FlutterEventSink?
   private var generation = 0
+  private var pausedByBackground = false
 
   init(textures: FlutterTextureRegistry, messenger: FlutterBinaryMessenger) {
     self.textures = textures
@@ -98,15 +116,38 @@ final class DeskPlugin: NSObject, FlutterStreamHandler {
     super.init()
   }
 
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+  }
+
   func install() {
     method.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result)
     }
     events.setStreamHandler(self)
+    let center = NotificationCenter.default
+    center.addObserver(
+      self, selector: #selector(handleForeground),
+      name: UIApplication.willEnterForegroundNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(handleForeground),
+      name: UIApplication.didBecomeActiveNotification, object: nil)
     DeskEdges.install(messenger: messenger)
     DeskOrientation.install(messenger: messenger)
     DeskPosture.install(messenger: messenger)
     DeskPassword.install(messenger: messenger)
+  }
+
+  /// 解除后台期间启动 session 时设置的暂停，避免回到前台后永久卡在暂停态。
+  @objc private func handleForeground() {
+    sessionLock.lock()
+    let shouldResume = pausedByBackground
+    pausedByBackground = false
+    let current = session
+    sessionLock.unlock()
+    if shouldResume {
+      current?.setPaused(false)
+    }
   }
 
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
@@ -214,6 +255,7 @@ final class DeskPlugin: NSObject, FlutterStreamHandler {
               self?.sink?(merged)
             }
           }
+          let inBackground = UIApplication.shared.applicationState == .background
           self.sessionLock.lock()
           guard self.generation == generation else {
             self.sessionLock.unlock()
@@ -222,11 +264,13 @@ final class DeskPlugin: NSObject, FlutterStreamHandler {
             return
           }
           self.session = session
+          self.pausedByBackground = inBackground
           self.sessionLock.unlock()
           session.start()
-          if UIApplication.shared.applicationState == .background {
+          if inBackground {
             session.setPaused(true)
           }
+          self.texture?.unregister()
           self.texture = texture
           result(texture.textureId)
         } catch DeskError.unsupportedCodec {
@@ -287,6 +331,7 @@ final class DeskPlugin: NSObject, FlutterStreamHandler {
     let token = generation
     let current = session
     session = nil
+    pausedByBackground = false
     sessionLock.unlock()
     if let current {
       current.onFrame = nil

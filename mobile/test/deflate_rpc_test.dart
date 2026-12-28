@@ -534,6 +534,7 @@ class _DeflateCapRpc implements PhoneRpc {
   Future<void> declareCapabilities({
     Map<String, Object?>? phone,
     bool disableDeflate = false,
+    bool? foreground,
   }) async {
     disableDeflateCalls.add(disableDeflate);
   }

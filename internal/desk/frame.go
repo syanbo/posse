@@ -245,6 +245,8 @@ const (
 	CtrlCongestion       byte = 17 // 负载 1 字节 CongestionLevel：通知采集子进程当前链路拥塞档位以抑制静止补帧
 	CtrlDropFiles        byte = 18 // 负载 JSON DropRequest：在远端目标落点发起原生文件拖拽投递（Wave 3）
 	CtrlMoveActiveWindow byte = 19 // 将当前前台活跃窗口移入虚拟显示器居中适配
+	CtrlPause            byte = 20 // 负载 1 字节（0 恢复，1 暂停）：通知采集子进程暂停或恢复视频、音频与光标输出
+	CtrlReleaseInput     byte = 21 // 无负载：立刻松开采集子进程已按下的键鼠状态，防止暂停或断链时卡键
 )
 
 // Control 是父进程写给子进程的一条控制。码率只在 CtrlBitrate 时有意义，单位是比特每秒。
@@ -269,6 +271,7 @@ type Control struct {
 	RestoreMode    *RestoreModeRequest
 	Congestion     CongestionLevel
 	Drop           *DropRequest
+	Paused         bool
 }
 
 // WriteControl 写成 4 字节长度加内容。长度包含类型字节。
@@ -354,6 +357,14 @@ func WriteControl(w io.Writer, c Control) error {
 		} else {
 			body = []byte{c.Kind}
 		}
+	case CtrlPause:
+		v := byte(0)
+		if c.Paused {
+			v = 1
+		}
+		body = []byte{c.Kind, v}
+	case CtrlReleaseInput:
+		body = []byte{c.Kind}
 	default:
 		body = []byte{c.Kind}
 	}
@@ -480,6 +491,18 @@ func ReadControl(r io.Reader) (Control, error) {
 			c.Window = binary.LittleEndian.Uint32(buf[1:5])
 		default:
 			return Control{}, fmt.Errorf("desk: control %d has %d bytes, want 1 or 5", c.Kind, len(buf))
+		}
+	case CtrlPause:
+		if len(buf) != 2 {
+			return Control{}, fmt.Errorf("desk: control %d has %d bytes, want 2", c.Kind, len(buf))
+		}
+		if buf[1] > 1 {
+			return Control{}, fmt.Errorf("desk: control %d has invalid pause flag %d", c.Kind, buf[1])
+		}
+		c.Paused = buf[1] == 1
+	case CtrlReleaseInput:
+		if len(buf) != 1 {
+			return Control{}, fmt.Errorf("desk: control %d has %d bytes, want 1", c.Kind, len(buf))
 		}
 	}
 	return c, nil

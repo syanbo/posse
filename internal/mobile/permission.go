@@ -57,7 +57,7 @@ func (s *Server) permissionTargets(terminalID string) []permTarget {
 	s.mu.Unlock()
 	var out []permTarget
 	for _, c := range conns {
-		if !c.hasCapability("posse.permission.v1") {
+		if c.background.Load() || !c.hasCapability("posse.permission.v1") {
 			continue
 		}
 		c.smu.Lock()

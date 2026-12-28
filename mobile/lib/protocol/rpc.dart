@@ -167,6 +167,7 @@ class PhoneRpc {
   Future<void> declareCapabilities({
     Map<String, Object?>? phone,
     bool disableDeflate = false,
+    bool? foreground,
   }) async {
     final capabilities = disableDeflate
         ? [
@@ -180,6 +181,7 @@ class PhoneRpc {
         'version': posseClientVersion,
         'capabilities': capabilities,
         'locale': posseLocale(),
+        'foreground': ?foreground,
         'phone': ?phone,
       });
     } on RpcException catch (error) {

@@ -86,7 +86,9 @@ var holdSeq atomic.Uint64
 // terminalStream 先发快照再推实时输出。尺寸变了（另一台手机或界面）就重发一份快照，手机据此重排。
 func (c *conn) terminalStream(ctx context.Context, id string, t host.Terminal, key string) {
 	defer t.ReleaseSize(key)
-	defer c.srv.host.View(t.Info().ID)()
+	viewKey := "term:" + id
+	c.watchView(viewKey, t.Info().ID)
+	defer c.unwatchView(viewKey)
 	sid := c.srv.streamID()
 	var seq uint64
 	kind := "scrollback"

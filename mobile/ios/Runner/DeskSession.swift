@@ -38,7 +38,7 @@ private final class DeskDecoder {
     let sets = parameterSets(unit.nals)
     if let sets {
       let key = sets.reduce(into: Data()) { $0.append($1) }
-      if key != formatKey {
+      if session == nil || key != formatKey {
         shutdown()
         formatKey = key
         format = makeFormat(sets)
@@ -492,6 +492,9 @@ final class DeskSession {
       }
       let now = deskMonoSeconds()
       if takeDecoderBroken() {
+        // iOS 后台挂起等场景会导致 VideoToolbox 会话失效（如 -12903），
+        // 必须主动销毁旧会话并清空 formatKey，待下一帧带参数集的 IDR 重建硬解器。
+        decoder.shutdown()
         core.markDecoderBroken()
       }
       let newlyConfirmedLTR = syncConfirmedLTRFrame()

@@ -802,3 +802,90 @@ func TestDeskShieldStateAndToggle(t *testing.T) {
 		t.Fatalf("final pushed shield state = %q, want unshielded", lastState)
 	}
 }
+
+type slowExitDeskProc struct {
+	*fakeDeskProc
+	releaseExit chan struct{}
+}
+
+func (p *slowExitDeskProc) Wait() error {
+	<-p.releaseExit
+	return p.fakeDeskProc.Wait()
+}
+
+// 旧会话已被取消、子进程仍在收尾时，紧随其后的新订阅必须等待收尾并成功启动，不得误报 busy。
+func TestDeskStartWaitsForCancelingSessionInsteadOfBusy(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	withDeskSpawn(t, func(args []string) (deskProc, error) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		base := newFakeDeskProc(t, []desk.Frame{configFrame()}, false)
+		if n == 1 {
+			return &slowExitDeskProc{fakeDeskProc: base, releaseExit: release}, nil
+		}
+		return base, nil
+	})
+	d := &Daemon{}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	if _, err := d.deskStart(ctx1, deskRequest(), func(mobile.DeskEvent) {}); err != nil {
+		t.Fatal(err)
+	}
+	// 活跃期间无 Force 仍应报 busy
+	if _, err := d.deskStart(context.Background(), deskRequest(), func(mobile.DeskEvent) {}); err == nil || !strings.HasPrefix(err.Error(), "busy:") {
+		t.Fatalf("active session should return busy, got %v", err)
+	}
+
+	cancel1()
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		close(release)
+	}()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	if _, err := d.deskStart(ctx2, deskRequest(), func(mobile.DeskEvent) {}); err != nil {
+		t.Fatalf("restart during cleanup returned error: %v", err)
+	}
+}
+
+// 旧会话的 end 通知阻塞（模拟半开连接写卡住）时，doneCh 必须先释放，不拖死后续新启动。
+func TestDeskStartNotBlockedBySlowEndNotify(t *testing.T) {
+	withDeskSpawn(t, func(args []string) (deskProc, error) {
+		return newFakeDeskProc(t, []desk.Frame{configFrame()}, false), nil
+	})
+	d := &Daemon{}
+	blockEnd := make(chan struct{})
+	defer close(blockEnd)
+	endEntered := make(chan struct{})
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	if _, err := d.deskStart(ctx1, deskRequest(), func(ev mobile.DeskEvent) {
+		if ev.Type == "end" {
+			close(endEntered)
+			<-blockEnd
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cancel1()
+	select {
+	case <-endEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for end notify")
+	}
+
+	start := time.Now()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	if _, err := d.deskStart(ctx2, deskRequest(), func(mobile.DeskEvent) {}); err != nil {
+		t.Fatalf("deskStart while old end notify is blocked: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("deskStart waited too long (%v) on slow end notify", elapsed)
+	}
+}

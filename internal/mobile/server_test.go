@@ -52,6 +52,7 @@ type fakeHost struct {
 	agents map[string]string
 	// customTerms 允许单测注入自定义 host.Terminal（如捕获原始写入字节）。
 	customTerms map[string]host.Terminal
+	viewFn      func(id string) func()
 }
 
 func (h *fakeHost) Desk(ctx context.Context, req DeskRequest, notify func(DeskEvent)) (DeskReady, error) {
@@ -174,8 +175,13 @@ func (h *fakeHost) RecordGit(r GitRecord) {
 	h.gitRecs = append(h.gitRecs, r)
 }
 func (h *fakeHost) Restore(id string) host.Terminal { return nil }
-func (h *fakeHost) View(id string) func()           { return func() {} }
-func (h *fakeHost) Agents() []string                { return []string{"claude"} }
+func (h *fakeHost) View(id string) func() {
+	if h.viewFn != nil {
+		return h.viewFn(id)
+	}
+	return func() {}
+}
+func (h *fakeHost) Agents() []string { return []string{"claude"} }
 func (h *fakeHost) AgentModels(ctx context.Context, agentName string, refresh bool) agent.ModelList {
 	return agent.ModelList{Agent: agentName}
 }

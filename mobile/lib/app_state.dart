@@ -1690,6 +1690,7 @@ class PosseAppModel extends ChangeNotifier {
           ?.declareCapabilities(
             phone: _phoneInfo(o),
             disableDeflate: activeLink.deflateDisabled,
+            foreground: _foreground,
           )
           .catchError((Object _) {}),
     );
@@ -1836,6 +1837,12 @@ class PosseAppModel extends ChangeNotifier {
           if (seen == null) {
             hostBattery = null;
           }
+          // 兼容旧版 Mac 服务端：换上新连接（后台重连、打洞、WS→QUIC 升级）后立刻补发当前前后台状态，防止误判前台吞推送。
+          unawaited(
+            now
+                .call('posse.push.presence', {'foreground': _foreground})
+                .catchError((Object _) => <String, Object?>{}),
+          );
           unawaited(_fetchName(created, now, id, gen));
           unawaited(refreshWorktrees());
           unawaited(registerPush());
@@ -1980,6 +1987,7 @@ class PosseAppModel extends ChangeNotifier {
             ?.declareCapabilities(
               phone: _phoneInfo(parsed),
               disableDeflate: created.deflateDisabled,
+              foreground: _foreground,
             )
             .catchError((Object _) {}),
       );

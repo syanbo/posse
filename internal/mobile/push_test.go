@@ -267,3 +267,123 @@ func TestOldRelayBadgeProbe(t *testing.T) {
 		t.Fatal("old relay reported support")
 	}
 }
+
+// 握手能力声明携带 foreground=false 时连接初始即为后台态不吞推送；
+// 退后台释放终端 View 但不释放 HoldSize，且后台连接不再接收前台审批弹窗。
+func TestPresenceCapabilitiesAndForegroundView(t *testing.T) {
+	tm, err := term.Start(term.Options{ID: "t_1", Dir: t.TempDir(), Command: []string{"/bin/sh"}, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tm.Close(time.Second)
+
+	var views atomic.Int32
+	host := &fakeHost{
+		terms: map[string]*term.Terminal{"t_1": tm},
+		order: []string{"t_1"},
+		viewFn: func(id string) func() {
+			if id == "t_1" {
+				views.Add(1)
+				var once atomic.Bool
+				return func() {
+					if once.CompareAndSwap(false, true) {
+						views.Add(-1)
+					}
+				}
+			}
+			return func() {}
+		},
+	}
+	srv, err := New(t.TempDir(), host, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.port = 0
+	defer srv.Close()
+
+	rc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	relay := deskrelay.NewServer(rc)
+	pusher := &relayPusher{got: make(chan deskrelay.Push, 4)}
+	pusher.result.Store(uint32(deskrelay.PushOK))
+	relay.SetPusher(pusher)
+	go relay.Serve()
+	srv.SetQUIC(QUICOptions{Relay: func() deskrelay.Config { return deskrelay.Config{Relay: rc.LocalAddr().String()} }})
+
+	info, err := srv.Pair(false, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := dialPhone(t, srv, info)
+	defer p.ws.CloseNow()
+
+	// 1) 后台重连：能力声明直接报 foreground=false，连接初始即处于后台，不吞推送
+	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
+		"client": "posse-flutter", "version": 1,
+		"capabilities": []string{"posse.push.v1", "posse.permission.v1"},
+		"foreground":   false,
+		"phone":        map[string]any{"id": "install-bg", "name": "iPhone"},
+	})))
+	key := make([]byte, 32)
+	rand.Read(key)
+	tok := make([]byte, 32)
+	rand.Read(tok)
+	result(t, p.next(p.call("posse.push.register", map[string]any{
+		"token": hex.EncodeToString(tok), "key": base64.StdEncoding.EncodeToString(key),
+		"waiting": true, "done": true,
+	})))
+
+	srv.Notify("t_1", PushWaiting)
+	select {
+	case <-pusher.got:
+	case <-time.After(3 * time.Second):
+		t.Fatal("push swallowed despite capabilities foreground=false")
+	}
+
+	// 2) 后台订阅终端：不持有 View，但持有 HoldSize；回前台后获取 View；再退后台释放 View 但 HoldSize 仍在
+	subID := p.call("terminal.subscribe", map[string]any{
+		"terminal": "t_1",
+		"viewport": map[string]any{"cols": 60, "rows": 20},
+	})
+	if m := result(t, p.next(subID)); m["type"] != "subscribed" {
+		t.Fatalf("expected subscribed frame, got %v", m)
+	}
+	if got := views.Load(); got != 0 {
+		t.Fatalf("background terminal subscribe should not acquire View, got %d", got)
+	}
+	if cols, rows := tm.Size(); cols != 60 || rows != 20 {
+		t.Fatalf("HoldSize not applied: got %dx%d, want 60x20", cols, rows)
+	}
+
+	result(t, p.next(p.call("posse.push.presence", map[string]any{"foreground": true})))
+	if got := views.Load(); got != 1 {
+		t.Fatalf("foreground presence should acquire View, got %d", got)
+	}
+
+	result(t, p.next(p.call("posse.push.presence", map[string]any{"foreground": false})))
+	if got := views.Load(); got != 0 {
+		t.Fatalf("background presence should release View, got %d", got)
+	}
+	if cols, rows := tm.Size(); cols != 60 || rows != 20 {
+		t.Fatalf("HoldSize must stay held in background: got %dx%d, want 60x20", cols, rows)
+	}
+
+	// 3) 后台连接不作为 permissionTargets（避免审批投递到冻结连接）
+	srv.mu.Lock()
+	for c := range srv.conns {
+		c.smu.Lock()
+		c.chatWatch = map[string]chatWatch{"chat:s1": {gen: 1, reqID: "r1", terminal: "t_1"}}
+		c.smu.Unlock()
+	}
+	srv.mu.Unlock()
+	if targets := srv.permissionTargets("t_1"); len(targets) != 0 {
+		t.Fatalf("background conn should not be permission target, got %d", len(targets))
+	}
+	result(t, p.next(p.call("posse.push.presence", map[string]any{"foreground": true})))
+	if targets := srv.permissionTargets("t_1"); len(targets) != 1 {
+		t.Fatalf("foreground conn should be permission target, got %d", len(targets))
+	}
+}

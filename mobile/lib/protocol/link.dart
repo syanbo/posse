@@ -31,6 +31,7 @@ Future<PhoneRpc> handshake({
   required CancelToken cancel,
   Map<String, Object?>? phone,
   bool disableDeflate = false,
+  bool? foreground,
 }) async {
   final keys = generateKeyPair();
   final clientNonce = randomBytes(32);
@@ -99,7 +100,11 @@ Future<PhoneRpc> handshake({
       throw E2eeException('authentication rejected');
     }
     rpc.start();
-    await rpc.declareCapabilities(phone: phone, disableDeflate: disableDeflate);
+    await rpc.declareCapabilities(
+      phone: phone,
+      disableDeflate: disableDeflate,
+      foreground: foreground,
+    );
     return rpc;
   } catch (error) {
     await reader.cancel();
@@ -230,6 +235,10 @@ class PosseLink {
 
   Future<PhoneRpc> open() async {
     final epoch = ++_epoch;
+    // 先取消上一轮仍在进行的竞速拨号，避免多轮并发叠加产生多余短命连接。
+    final prevCancel = _cancelActiveOpen;
+    _cancelActiveOpen = null;
+    prevCancel?.call();
     // 过滤外部配对码可能夹带的 tsquic://，确保 tsquic:// 仅在内置 Tailscale Running 时由本端派生
     final quic = [
       for (final u in quicUrls)
@@ -344,6 +353,11 @@ class PosseLink {
     int epoch, {
     bool drain = false,
   }) async {
+    // link 已关闭或已被更新的拨号代次替代时立即释放胜出连接，杜绝孤儿连接残留。
+    if (_closed || epoch != _epoch) {
+      await won.value.close();
+      return;
+    }
     final previous = rpc;
     final previousUrl = url;
     rpc = won.value;
@@ -481,6 +495,7 @@ class PosseLink {
         cancel: CancelToken(),
         phone: phone?.call(),
         disableDeflate: _deflateDisabled,
+        foreground: _foreground,
       ).timeout(attemptTimeout);
     } catch (_) {
       unawaited(socket.close().catchError((Object _) {}));
@@ -584,6 +599,7 @@ class PosseLink {
         cancel: cancel,
         phone: phone?.call(),
         disableDeflate: _deflateDisabled,
+        foreground: _foreground,
       );
     } catch (error) {
       unawaited(socket.close().catchError((Object _) {}));

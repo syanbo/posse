@@ -716,6 +716,12 @@ type conn struct {
 	// 这条连接上还开着的对话订阅。键是流的 key，值是它看着的终端。
 	chatWatch map[string]chatWatch
 
+	// 前台活跃视图（流键 → 终端与 host.View 释放句柄）。
+	// 退后台时释放全部 View 以保证推送和未读角标照常触发，同时保留终端 HoldSize 不变；回前台重新获取。
+	viewMu  sync.Mutex
+	views   map[string]*connView
+	viewSeq uint64
+
 	// 正在看的桌面（打洞、切屏的入口），这次观看结束时清掉；gen 认出是哪次订阅设的
 	desk               *DeskReady
 	deskGen            uint64
@@ -762,6 +768,115 @@ func (c *conn) hasCapability(name string) bool {
 	defer c.smu.Unlock()
 	_, ok := c.caps[name]
 	return ok
+}
+
+type connView struct {
+	terminal string
+	seq      uint64
+	release  func()
+}
+
+// watchView 登记这条连接正在看的终端：仅在前台持有 host.View，退后台时由 setBackground 释放。
+func (c *conn) watchView(key, terminalID string) {
+	if terminalID == "" {
+		c.unwatchView(key)
+		return
+	}
+	c.viewMu.Lock()
+	if cur := c.views[key]; cur != nil && cur.terminal == terminalID {
+		c.viewMu.Unlock()
+		return
+	}
+	var oldRelease func()
+	if cur := c.views[key]; cur != nil {
+		oldRelease = cur.release
+	}
+	if c.views == nil {
+		c.views = map[string]*connView{}
+	}
+	c.viewSeq++
+	seq := c.viewSeq
+	c.views[key] = &connView{terminal: terminalID, seq: seq}
+	acquire := !c.background.Load()
+	c.viewMu.Unlock()
+
+	if oldRelease != nil {
+		oldRelease()
+	}
+	if !acquire {
+		return
+	}
+	rel := c.srv.host.View(terminalID)
+	c.viewMu.Lock()
+	if cur := c.views[key]; cur != nil && cur.seq == seq && !c.background.Load() {
+		cur.release = rel
+		c.viewMu.Unlock()
+		return
+	}
+	c.viewMu.Unlock()
+	if rel != nil {
+		rel()
+	}
+}
+
+func (c *conn) unwatchView(key string) {
+	c.viewMu.Lock()
+	cur := c.views[key]
+	if cur != nil {
+		delete(c.views, key)
+	}
+	c.viewMu.Unlock()
+	if cur != nil && cur.release != nil {
+		cur.release()
+	}
+}
+
+// setBackground 原子更新前后台标记并同步前台 View 租约（不释放终端 HoldSize）。
+func (c *conn) setBackground(bg bool) {
+	c.viewMu.Lock()
+	c.background.Store(bg)
+	if bg {
+		var toRelease []func()
+		for _, v := range c.views {
+			if v.release != nil {
+				toRelease = append(toRelease, v.release)
+				v.release = nil
+			}
+		}
+		c.viewMu.Unlock()
+		for _, rel := range toRelease {
+			rel()
+		}
+		return
+	}
+	type want struct {
+		key      string
+		terminal string
+		seq      uint64
+	}
+	var toAcquire []want
+	for key, v := range c.views {
+		if v.release != nil {
+			continue
+		}
+		c.viewSeq++
+		v.seq = c.viewSeq
+		toAcquire = append(toAcquire, want{key: key, terminal: v.terminal, seq: v.seq})
+	}
+	c.viewMu.Unlock()
+	for _, w := range toAcquire {
+		rel := c.srv.host.View(w.terminal)
+		c.viewMu.Lock()
+		if cur := c.views[w.key]; cur != nil && cur.seq == w.seq && !c.background.Load() {
+			cur.release = rel
+			c.viewMu.Unlock()
+			continue
+		}
+		c.viewMu.Unlock()
+		if rel != nil {
+			rel()
+		}
+	}
 }
 
 func (c *conn) handshake() error {

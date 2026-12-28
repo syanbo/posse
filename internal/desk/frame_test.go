@@ -90,6 +90,9 @@ func TestControlRoundTrip(t *testing.T) {
 		{Kind: CtrlLTRRefresh},
 		{Kind: CtrlExcludeWindows, Windows: []uint32{900, 100, 900, 0}},
 		{Kind: CtrlExcludeWindows},
+		{Kind: CtrlPause, Paused: true},
+		{Kind: CtrlPause, Paused: false},
+		{Kind: CtrlReleaseInput},
 	}
 	for _, c := range controls {
 		if err := WriteControl(&buf, c); err != nil {
@@ -106,7 +109,7 @@ func TestControlRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantWins := NormalizeWindowIDs(want.Windows)
-		if got.Kind != want.Kind || got.Bitrate != want.Bitrate || got.Display != want.Display || got.FPS != want.FPS || got.Window != want.Window || got.Frame != want.Frame || len(got.Events) != len(want.Events) || !slices.Equal(got.Windows, wantWins) {
+		if got.Kind != want.Kind || got.Bitrate != want.Bitrate || got.Display != want.Display || got.FPS != want.FPS || got.Window != want.Window || got.Frame != want.Frame || got.Paused != want.Paused || len(got.Events) != len(want.Events) || !slices.Equal(got.Windows, wantWins) {
 			t.Fatalf("control = %+v, want %+v", got, want)
 		}
 	}
@@ -153,6 +156,23 @@ func TestBadControlNamesItsKind(t *testing.T) {
 	buf.Write([]byte{3, 0, 0, 0, CtrlExcludeWindows, 1, 2})
 	if _, err := ReadControl(&buf); err == nil || !strings.Contains(err.Error(), "control 13") {
 		t.Fatalf("err = %v", err)
+	}
+	// CtrlPause 必须正好 2 字节且标志位只能是 0 或 1
+	buf.Reset()
+	buf.Write([]byte{1, 0, 0, 0, CtrlPause})
+	if _, err := ReadControl(&buf); err == nil || !strings.Contains(err.Error(), "control 20") {
+		t.Fatalf("short CtrlPause err = %v", err)
+	}
+	buf.Reset()
+	buf.Write([]byte{2, 0, 0, 0, CtrlPause, 2})
+	if _, err := ReadControl(&buf); err == nil || !strings.Contains(err.Error(), "control 20") {
+		t.Fatalf("invalid CtrlPause flag err = %v", err)
+	}
+	// CtrlReleaseInput 不允许携带多余负载
+	buf.Reset()
+	buf.Write([]byte{2, 0, 0, 0, CtrlReleaseInput, 1})
+	if _, err := ReadControl(&buf); err == nil || !strings.Contains(err.Error(), "control 21") {
+		t.Fatalf("bad CtrlReleaseInput err = %v", err)
 	}
 	tooMany := make([]uint32, MaxExcludeWindows+1)
 	for i := range tooMany {

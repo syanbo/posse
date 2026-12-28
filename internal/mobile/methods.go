@@ -624,6 +624,8 @@ func (c *conn) dispatch(req request) error {
 			Capabilities []string `json:"capabilities"`
 			// Posse 扩展：手机界面的语言（BCP 47，如 zh-Hans、en），报错和说明按它翻译
 			Locale string `json:"locale"`
+			// Posse 扩展：握手时手机当前是否处于前台，避免后台重连/热升级的新连接被误判为前台而吞掉推送
+			Foreground *bool `json:"foreground"`
 			// Posse 扩展：这台手机的安装 ID、型号和它存着的这台电脑的全部 token，见 pairing.identify
 			Phone *struct {
 				ID     string   `json:"id"`
@@ -636,6 +638,9 @@ func (c *conn) dispatch(req request) error {
 		}
 		// 每次声明整份替换。后面的扩展推送只发给带上对应能力的连接。
 		c.setClientCaps(body.Client, body.Version, body.Capabilities, body.Locale)
+		if body.Foreground != nil {
+			c.setBackground(!*body.Foreground)
+		}
 		if ph := body.Phone; ph != nil && ph.ID != "" {
 			name := strings.TrimSpace(ph.Name)
 			if len([]rune(name)) > 64 {
@@ -668,7 +673,7 @@ func (c *conn) dispatch(req request) error {
 			Foreground bool `json:"foreground"`
 		}
 		json.Unmarshal(p, &a)
-		c.background.Store(!a.Foreground)
+		c.setBackground(!a.Foreground)
 		return c.reply(req.ID, map[string]any{})
 	case "posse.punch":
 		var a struct {

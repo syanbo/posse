@@ -26,6 +26,7 @@ class _FakeHost {
   final Map<String, Object?>? quicInfo;
   bool answerPing = true;
   int pings = 0;
+  final List<Map<String, Object?>> capUpdates = [];
 
   ByteSocket accept() {
     final (client, host) = pipePair();
@@ -101,6 +102,12 @@ class _FakeHost {
         final msg = jsonDecode(utf8.decode(plain)) as Map;
         final id = msg['id'];
         final method = msg['method'];
+        if (method == 'runtime.clientCapabilities.update' &&
+            msg['params'] is Map) {
+          capUpdates.add(
+            Map<String, Object?>.from(msg['params'] as Map<dynamic, dynamic>),
+          );
+        }
         if (method == 'runtime.ping') {
           pings++;
           if (!answerPing) continue;
@@ -864,6 +871,54 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(link.peerRoute?.isDerp, isTrue);
   });
+
+  test(
+    'PosseLink.open cancels previous in-flight dial and reports foreground state in capabilities',
+    () async {
+      final hostKeys = generateKeyPair();
+      final host = _FakeHost(hostKeys);
+      final offer = PairingOffer(
+        endpoint: 'ws://192.168.1.50:6789/ws',
+        endpoints: const ['ws://192.168.1.50:6789/ws'],
+        publicKeyB64: b64(hostKeys.publicKey),
+        deviceToken: 'tok-open-guard',
+      );
+      var firstCancelled = false;
+      final firstGate = Completer<void>();
+      var dialCount = 0;
+      final link = PosseLink(
+        offer: offer,
+        connect: (url, cancel) async {
+          dialCount++;
+          if (dialCount == 1) {
+            cancel.onCancel(() {
+              firstCancelled = true;
+              if (!firstGate.isCompleted) firstGate.complete();
+            });
+            await firstGate.future;
+            throw const RaceCancelled();
+          }
+          return host.accept();
+        },
+      );
+      link.setForeground(false);
+      addTearDown(link.close);
+
+      final firstOpen = link.open();
+      final firstExpect = expectLater(firstOpen, throwsA(isA<RaceCancelled>()));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final secondRpc = await link.open();
+      await firstExpect;
+      expect(firstCancelled, isTrue);
+      expect(identical(link.rpc, secondRpc), isTrue);
+      expect(host.capUpdates, isNotEmpty);
+      expect(host.capUpdates.last['foreground'], isFalse);
+
+      // link.close() 之后不再挂载新连接
+      await link.close();
+      expect(link.rpc, isNull);
+    },
+  );
 }
 
 class _SlowCloseSocket implements ByteSocket {
