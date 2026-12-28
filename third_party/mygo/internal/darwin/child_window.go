@@ -64,15 +64,23 @@ func (w *window) showAboveParent(key bool) {
 		}
 	case key:
 		send(w.win, "makeKeyAndOrderFront:", 0)
-	case w.b.background && !sendBool(w.b.app, "isActive"):
-		// mygo dev -background: over the app's other windows but not
-		// over the active app's, as the editor the user types in.
-		send(w.win, "orderFront:", 0)
+	case w.b.suppressForeground():
+		// Posse：mygo dev -background 且应用非活跃时，避免 orderFront: 把窗口顶到其他活跃应用上方。
+		w.orderBackground()
 	default:
 		w.orderFrontRegardless()
 	}
 	w.attach()
 	w.orderChildrenLater()
+}
+
+// orderBackground 在后台防抢焦模式下显示窗口：新窗口经 orderBack: 留在所有正常层级窗口之后，
+// 已在屏上的窗口保持当前层级不动，避免盖住用户正在看的前台或并排窗口。
+func (w *window) orderBackground() {
+	if w.closed || w.onScreen() {
+		return
+	}
+	send(w.win, "orderBack:", 0)
 }
 
 // frontmost returns the frontmost window that shows of w and the child

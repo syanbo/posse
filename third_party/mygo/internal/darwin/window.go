@@ -1215,6 +1215,12 @@ func (w *window) IsAlwaysOnTop() bool {
 	return sendInt(w.win, "level") != nsNormalWindowLevel
 }
 
+// Posse：以 MYGO_DEV_BACKGROUND=1 启动且应用当前不处于系统前台活跃态时，
+// 保持后台不抢焦点，避免将窗口顶到用户活跃应用上方。
+func (b *Backend) suppressForeground() bool {
+	return b != nil && b.background && b.app != 0 && !sendBool(b.app, "isActive")
+}
+
 func (w *window) Show() {
 	if inputRegionShown != nil {
 		defer inputRegionShown(w)
@@ -1243,6 +1249,10 @@ func (w *window) Show() {
 	if w.parent != nil && w.opts.Modal && !w.sheet {
 		w.sheet = true
 		send(w.parent.win, "beginSheet:completionHandler:", uintptr(w.win), 0)
+		return
+	}
+	if w.b.suppressForeground() {
+		w.showAboveParent(false)
 		return
 	}
 	w.showAboveParent(true)
@@ -1283,9 +1293,11 @@ func (w *window) showOverFlyout(key bool) {
 	w.applyLevel() // a popover's window is made as it shows
 	p := w.parent
 	p.holdPopover()
-	if key {
+	if key && !w.b.suppressForeground() {
 		send(w.b.app, "activateIgnoringOtherApps:", 1)
 		send(w.win, "makeKeyAndOrderFront:", 0)
+	} else if w.b.suppressForeground() {
+		w.orderBackground()
 	} else {
 		w.orderFrontRegardless()
 	}
@@ -1350,7 +1362,9 @@ func (b *Backend) watchModalInput() {
 // gives it the keyboard when it takes it. Showing it does not activate
 // the app: it shows over a parent the user is using.
 func (w *window) showFlyout(key bool) {
-	if key {
+	if w.b.suppressForeground() {
+		w.orderBackground()
+	} else if key {
 		w.b.watchOutsideClicks()
 		send(w.win, "makeKeyAndOrderFront:", 0)
 	} else {
@@ -1661,6 +1675,10 @@ func (w *window) Focus() {
 		return
 	}
 	if !w.opts.Focusable {
+		return
+	}
+	if w.b.suppressForeground() {
+		w.showAboveParent(false)
 		return
 	}
 	w.hiddenWithParent, w.hidMiniaturized = false, false

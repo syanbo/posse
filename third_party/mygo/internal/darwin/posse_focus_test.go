@@ -42,3 +42,26 @@ func TestPosseShouldRestoreSurfaceResponder(t *testing.T) {
 		}
 	})
 }
+
+func TestPosseSuppressForeground(t *testing.T) {
+	load()
+	withPool(func() {
+		var nilBackend *Backend
+		if nilBackend.suppressForeground() {
+			t.Fatal("nil backend should not suppress foreground")
+		}
+
+		app := send(class("NSApplication"), "sharedApplication")
+		if (&Backend{app: app, background: false}).suppressForeground() {
+			t.Fatal("non-background backend should not suppress foreground")
+		}
+		if (&Backend{app: 0, background: true}).suppressForeground() {
+			t.Fatal("backend without NSApplication should not suppress foreground")
+		}
+		got := (&Backend{app: app, background: true}).suppressForeground()
+		want := !sendBool(app, "isActive")
+		if got != want {
+			t.Fatalf("suppressForeground() = %v, want %v (isActive=%v)", got, want, !want)
+		}
+	})
+}

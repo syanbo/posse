@@ -29,7 +29,9 @@ func runPanel(obj id, parent *window, sheetSel string, done func(resp int)) {
 		blk.Release()
 		return
 	}
-	send(theBackend.app, "activateIgnoringOtherApps:", 1)
+	if !theBackend.suppressForeground() {
+		send(theBackend.app, "activateIgnoringOtherApps:", 1)
+	}
 	done(sendInt(obj, "runModal"))
 	if b := theBackend; b.quitAfterModal {
 		b.quitAfterModal = false

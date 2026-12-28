@@ -2566,7 +2566,11 @@ func (h *windowHandler) Closed() {
 var closingParents int
 
 func (h *windowHandler) Focused() {
-	backgroundShow = false
+	// Posse：macOS 上后台自动化（如 cua-driver SLPS）可在应用非活跃时触发 windowDidBecomeKey，
+	// darwin 端仅在 DidBecomeActive 时解除 backgroundShow，避免后台操作中途破掉不抢焦保护。
+	if runtime.GOOS != "darwin" {
+		backgroundShow = false
+	}
 	windows.Lock()
 	windows.focused = h.w
 	windows.Unlock()

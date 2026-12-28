@@ -181,7 +181,7 @@ fi
 mv "$new" "$dev"
 rm -rf "$old"
 if [ "$open_after" -eq 1 ]; then
-	# -g：在后台打开，不把窗口叫到最前、不抢用户正在用的窗口
-	open -g "$dev"
+	# -g + MYGO_DEV_BACKGROUND=1：在后台打开并抑制 MyGo 主动抢焦点，不把窗口叫到最前、不抢用户正在用的窗口
+	open -g --env MYGO_DEV_BACKGROUND=1 "$dev"
 fi
 echo "$dev"
