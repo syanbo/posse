@@ -785,10 +785,18 @@ func TestDeskShieldStateAndToggle(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	// 先确保进入一次可观测的 shielded 态再落回 nil，避免 6 协程合并后 notifiedShielded 全程为 false 导致合法跳过重复 unshielded 推送。
+	d.deskUpdateExcludeWindows([]uint32{901})
 	d.deskUpdateExcludeWindows(nil)
 	lastState := ""
 	deadline := time.After(time.Second)
-	for lastState != "unshielded" {
+	for {
+		d.desk.mu.Lock()
+		settledFalse := !d.desk.notifiedShielded && len(d.desk.excludeWindows) == 0
+		d.desk.mu.Unlock()
+		if lastState == "unshielded" || (lastState == "" && settledFalse) {
+			break
+		}
 		select {
 		case ev := <-events:
 			if ev.Type == "state" && (ev.State == "shielded" || ev.State == "unshielded") {
@@ -808,7 +816,7 @@ func TestDeskShieldStateAndToggle(t *testing.T) {
 				lastState = ev.State
 			}
 		case <-quiet.C:
-			if lastState != "unshielded" {
+			if lastState == "shielded" {
 				t.Fatalf("final pushed shield state = %q, want unshielded", lastState)
 			}
 			return
