@@ -12010,6 +12010,15 @@
   "@botsUsageDiscBadge": {
     "description": "Short type prefix for a group chat reference chip."
   },
+  "botsUsageArchivedChats": "Archived chats ({count})",
+  "@botsUsageArchivedChats": {
+    "description": "Collapsible section label for archived chat references in the bot usage card.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "botsUsageSchedBadge": "Schedule · unbind first",
   "@botsUsageSchedBadge": {
     "description": "Prefix for a schedule reference that blocks deleting the role."

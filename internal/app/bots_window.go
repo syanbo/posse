@@ -81,11 +81,12 @@ type rolesWindowState struct {
 	formRev          *ui.Signal[uint64]
 	searchRev        *ui.Signal[uint64]
 
-	detailSeq        uint64
-	detailLoading    bool
-	usage            roleUsageSnapshot
-	botChatOpening   string
-	botChatResetting string
+	detailSeq              uint64
+	detailLoading          bool
+	usage                  roleUsageSnapshot
+	usageArchivedCollapsed bool
+	botChatOpening         string
+	botChatResetting       string
 
 	confirming           bool
 	confirmTitle         string
@@ -1340,6 +1341,15 @@ func (a *app) rolesUsageCard(m locales.Messages) {
 			smallText(m.BotsUsageEmpty(), p.faint)
 			return
 		}
+		var activeDiscs, archivedDiscs []store.BotDiscussionUsage
+		for _, d := range u.Discussions {
+			if d.Status == "archived" {
+				archivedDiscs = append(archivedDiscs, d)
+			} else {
+				activeDiscs = append(activeDiscs, d)
+			}
+		}
+		hasActive := len(activeDiscs)+len(u.Schedules)+len(u.LarkBots)+len(u.Terminals) > 0
 		usageChip := func(key, badge, label string, danger bool, onClick func()) {
 			chip := ui.Row().Key(key).Style(style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center))
 			if danger {
@@ -1360,28 +1370,90 @@ func (a *app) rolesUsageCard(m locales.Messages) {
 				}
 			})
 		}
-		ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-			for _, d := range u.Discussions {
-				key := d.Key
-				usageChip("ru-disc-"+key, m.BotsUsageDiscBadge(), d.Title, false, func() { owner.openDiscussion(key); owner.focusMainWindow() })
+		archivedChip := func(key, label string, onClick func()) {
+			chip := ui.Row().Key(key).Style(
+				style.Padding(4, 8),
+				style.Gap(6),
+				style.Radius(rSmall),
+				style.Align(style.Center),
+				style.Background(style.Transparent),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+				style.Hover(style.Background(p.wash), style.BorderColor(style.Palette.Accent)),
+			).Tooltip(m.DiscArchivedBadge())
+			if onClick != nil {
+				chip.Role(ui.RoleButton).Focusable().OnClick(onClick)
 			}
-			for _, sc := range u.Schedules {
-				scID := sc.ID
-				usageChip("ru-sc-"+scID, m.BotsUsageSchedBadge(), sc.Name, true, func() {
-					owner.openSchedule(scID)
-					owner.markDirty()
-					owner.focusMainWindow()
+			chip.Children(func() {
+				styledIcon(iconArchive, fsSmall, p.faint)
+				smallText(label, style.Palette.TextMuted, style.SingleLine(true))
+			})
+		}
+		if hasActive {
+			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				for _, d := range activeDiscs {
+					key := d.Key
+					usageChip("ru-disc-"+key, m.BotsUsageDiscBadge(), cmp.Or(d.Title, key), false, func() { owner.openDiscussion(key); owner.focusMainWindow() })
+				}
+				for _, sc := range u.Schedules {
+					scID := sc.ID
+					usageChip("ru-sc-"+scID, m.BotsUsageSchedBadge(), sc.Name, true, func() {
+						owner.openSchedule(scID)
+						owner.markDirty()
+						owner.focusMainWindow()
+					})
+				}
+				for i, b := range u.LarkBots {
+					botID := b.BotID
+					usageChip(fmt.Sprintf("ru-lark-%d", i), m.BotsUsageLarkBadge(), b.Label, true, func() { owner.openRolesWindowToLark(botID) })
+				}
+				for _, tm := range u.Terminals {
+					wsID, termID := tm.WorkspaceID, tm.ID
+					usageChip("ru-term-"+termID, m.BotsUsageTermBadge(), cmp.Or(tm.Title, termID), false, func() { owner.openTerminal(wsID, termID); owner.focusMainWindow() })
+				}
+			})
+		}
+		if len(archivedDiscs) > 0 {
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				if hasActive {
+					hline()
+				}
+				open := !rw.usageArchivedCollapsed
+				chev := iconChevron
+				if open {
+					chev = iconDown
+				}
+				label := m.BotsUsageArchivedChats(len(archivedDiscs))
+				toggle := ui.Row().Key("ru-archived-toggle").Style(
+					style.Height(sz(24)),
+					style.Padding(0, 4),
+					style.Margin(0, 0, 0, -4),
+					style.Gap(4),
+					style.Radius(rSmall),
+					style.Align(style.Center),
+					style.AlignSelf(style.Start),
+					style.Background(style.Transparent),
+					style.Hover(style.Background(p.wash)),
+					hoverColorTransition,
+				).Role(ui.RoleButton).Label(label).Focusable()
+				toggle.Children(func() {
+					styledIcon(chev, fsSmall, p.faint)
+					smallText(label, p.faint, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
 				})
-			}
-			for i, b := range u.LarkBots {
-				botID := b.BotID
-				usageChip(fmt.Sprintf("ru-lark-%d", i), m.BotsUsageLarkBadge(), b.Label, true, func() { owner.openRolesWindowToLark(botID) })
-			}
-			for _, tm := range u.Terminals {
-				wsID, termID := tm.WorkspaceID, tm.ID
-				usageChip("ru-term-"+termID, m.BotsUsageTermBadge(), cmp.Or(tm.Title, termID), false, func() { owner.openTerminal(wsID, termID); owner.focusMainWindow() })
-			}
-		})
+				toggle.OnClick(func() {
+					rw.usageArchivedCollapsed = !rw.usageArchivedCollapsed
+					owner.markRolesDirty()
+				})
+				if open {
+					ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						for _, d := range archivedDiscs {
+							key := d.Key
+							archivedChip("ru-disc-"+key, cmp.Or(d.Title, key), func() { owner.openDiscussion(key); owner.focusMainWindow() })
+						}
+					})
+				}
+			})
+		}
 	})
 }
 

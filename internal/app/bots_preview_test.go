@@ -840,6 +840,11 @@ func TestPreviewRoles(t *testing.T) {
 			BotID: "role_arch",
 			Discussions: []store.BotDiscussionUsage{
 				{Key: "d1", Title: "支付链路重构", Status: "active"},
+				{Key: "d2", Title: "线上 502 排查", Status: "archived"},
+				{Key: "d3", Title: "网关限流复盘", Status: "archived"},
+			},
+			LarkBots: []roleLarkUsageItem{
+				{BotID: "lb1", BotName: "Keke", Label: "Keke / 报障排查"},
 			},
 		}
 		a.openRolesWindow()
@@ -1032,4 +1037,77 @@ func TestRolesWindowNameStaysInSyncAcrossDiscardDetailAndReload(t *testing.T) {
 			t.Fatalf("dirty form was clobbered by bot.list reload: name=%q dirty=%v", a.roles.form.name, a.rolesFormHasUnsaved())
 		}
 	})
+}
+
+func TestRolesUsageArchivedSection(t *testing.T) {
+	a := previewApp(t)
+	a.roles.loaded = true
+	a.roles.list = []store.Bot{{ID: "role_arch", Name: "猎荒者·马克", Agent: "antigravity", Permission: store.BotPermReadOnly}}
+	a.rolesWin.usage = roleUsageSnapshot{
+		BotID: "role_arch",
+		Discussions: []store.BotDiscussionUsage{
+			{Key: "d1", Title: "活跃报障", Status: "active"},
+			{Key: "d2", Title: "历史排查 A", Status: "archived"},
+			{Key: "d3", Title: "历史排查 B", Status: "archived"},
+		},
+		LarkBots: []roleLarkUsageItem{
+			{BotID: "lb1", BotName: "Keke", Label: "Keke / 报障排查"},
+		},
+	}
+	a.openRolesWindow()
+
+	tt := newRolesPreviewTesterSize(a, true, rolesWindowWidth, rolesWindowHeight)
+	tt.Frame()
+
+	toggleLabel := locales.In("zh-Hans").BotsUsageArchivedChats(2)
+	if !tt.HasText("活跃报障") || !tt.HasText(toggleLabel) || !tt.HasText("历史排查 A") || !tt.HasText("历史排查 B") {
+		t.Fatalf("expected active and archived discussions visible initially, texts=%v", tt.Texts())
+	}
+
+	// 折叠已归档区：归档芯片隐藏，活跃芯片与折叠标题仍保留
+	if err := tt.Click(toggleLabel); err != nil {
+		t.Fatalf("collapse archived toggle: %v", err)
+	}
+	settle(tt)
+	if !a.rolesWin.usageArchivedCollapsed {
+		t.Fatal("expected usageArchivedCollapsed=true after first click")
+	}
+	if tt.HasText("历史排查 A") || tt.HasText("历史排查 B") {
+		t.Fatalf("archived chips should hide when collapsed, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("活跃报障") || !tt.HasText(toggleLabel) {
+		t.Fatalf("active chip and toggle should stay visible when collapsed, texts=%v", tt.Texts())
+	}
+
+	// 再次点击展开并点击已归档芯片，应只读打开对应讨论
+	if err := tt.Click(toggleLabel); err != nil {
+		t.Fatalf("expand archived toggle: %v", err)
+	}
+	settle(tt)
+	if !tt.HasText("历史排查 A") {
+		t.Fatalf("archived chips should reappear after expand, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("历史排查 A"); err != nil {
+		t.Fatalf("click archived discussion chip: %v", err)
+	}
+	settle(tt)
+	if got := a.activeDiscKey(); got != "d2" {
+		t.Fatalf("clicking archived usage chip opened %q, want %q", got, "d2")
+	}
+
+	// 仅有已归档对话、无活跃引用时：不显示「暂无引用」，仍展示可折叠已归档区
+	a.rolesWin.usage = roleUsageSnapshot{
+		BotID: "role_arch",
+		Discussions: []store.BotDiscussionUsage{
+			{Key: "d9", Title: "纯历史会话", Status: "archived"},
+		},
+	}
+	a.markRolesDirty()
+	settle(tt)
+	if tt.HasText(locales.In("zh-Hans").BotsUsageEmpty()) {
+		t.Fatalf("archived-only usage should not show empty placeholder, texts=%v", tt.Texts())
+	}
+	if !tt.HasText(locales.In("zh-Hans").BotsUsageArchivedChats(1)) || !tt.HasText("纯历史会话") {
+		t.Fatalf("expected archived-only toggle and chip visible, texts=%v", tt.Texts())
+	}
 }

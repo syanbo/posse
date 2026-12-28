@@ -37941,6 +37941,24 @@ func (msgs Messages) BotsUsageDiscBadge() string {
 	return Catalog.Format(msgs.locale, "botsUsageDiscBadge", nil)
 }
 
+// BotsUsageArchivedChats says "Archived chats ({count})"
+// in the language the app shows.
+//
+// Collapsible section label for archived chat references in the bot usage
+// card.
+func BotsUsageArchivedChats(count int) string {
+	return Catalog.Say("botsUsageArchivedChats", map[string]any{"count": count})
+}
+
+// BotsUsageArchivedChats says "Archived chats ({count})"
+// in the language of msgs.
+//
+// Collapsible section label for archived chat references in the bot usage
+// card.
+func (msgs Messages) BotsUsageArchivedChats(count int) string {
+	return Catalog.Format(msgs.locale, "botsUsageArchivedChats", map[string]any{"count": count})
+}
+
 // BotsUsageSchedBadge says "Schedule · unbind first"
 // in the language the app shows.
 //

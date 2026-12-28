@@ -2281,6 +2281,7 @@
   "botsUsageTitle": "正在使用",
   "botsUsageEmpty": "暂无引用",
   "botsUsageDiscBadge": "对话",
+  "botsUsageArchivedChats": "已归档对话 ({count})",
   "botsUsageSchedBadge": "定时 · 删前须解绑",
   "botsUsageLarkBadge": "飞书 · 删前须解绑",
   "botsUsageTermBadge": "终端",
