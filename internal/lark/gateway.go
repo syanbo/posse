@@ -1748,24 +1748,30 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		extraMsgIDs = append(extraMsgIDs, prev.msgIDs()...)
 	}
 
-	g.dispatchMessage(ctx, effBot, ident, ev, topic, inThread, body, silentTriage, botSender, extraMsgIDs, prefetched)
+	g.dispatchMessageWithBatch(ctx, effBot, ident, ev, topic, inThread, body, silentTriage, botSender, matched, extraMsgIDs, prefetched, nil)
 }
 
 func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotIdentity, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool, extraMsgIDs []string, prefetched *FetchedMessage) {
-	g.dispatchMessageWithBatch(ctx, bot, ident, ev, topic, inThread, body, silentTriage, botSender, extraMsgIDs, prefetched, nil)
+	g.dispatchMessageWithBatch(ctx, bot, ident, ev, topic, inThread, body, silentTriage, botSender, false, extraMsgIDs, prefetched, nil)
 }
 
-func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, ident BotIdentity, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool, extraMsgIDs []string, prefetched *FetchedMessage, batchMeta *dispatchBatchMeta) {
+func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, ident BotIdentity, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender, explicitMention bool, extraMsgIDs []string, prefetched *FetchedMessage, batchMeta *dispatchBatchMeta) {
 	msgID := ev.MsgID()
 	multiSenderBatch := batchMeta != nil && batchMeta.multiSender
 
-	// 卡片消息（im.message.receive_v1 下 content 为原始 JSON）或缺少 sender_id 的机器人消息：
+	// 群聊显式 @ 本机器人且剥离 @ 后无附加文字（如先发素材再单发 "@Keke"，或引用回复只发 "@Keke"）：
+	// 复用 handleMessage 按原始机器人身份判定的 explicitMention，避免群覆写名覆盖 effBot.Name 导致误判；
+	// 不静默丢弃，并在事件未携带 parent_id 时按 msgID 补查一次 reply_to/parent_id。
+	explicitBareMention := explicitMention && ev.ChatType == "group" && !silentTriage && !botSender && !bot.IsUserMode() && body == ""
+
+	// 卡片消息（im.message.receive_v1 下 content 为原始 JSON）、缺少 sender_id 的机器人消息、
+	// 或群聊裸 @ 提及（补查事件流可能遗漏的 reply_to/parent_id）：
 	// 优先用 GetMessage 拉取可读渲染文本与真实发送者信息，并做防自循环第 3 道校验。
 	senderName := ""
 	var extCard *store.ExternalCard
 	var fetchedMsg *FetchedMessage
 	didFetchMsg := false
-	if ev.MessageType == "interactive" || (botSender && ev.SenderID == "") || prefetched != nil {
+	if ev.MessageType == "interactive" || (botSender && ev.SenderID == "") || prefetched != nil || (explicitBareMention && ev.ParentID == "") {
 		var fetched FetchedMessage
 		var ferr error
 		hasFetched := false
@@ -1786,6 +1792,12 @@ func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, i
 			}
 			if botSender && (isSelfSenderID(ident, fetched.Sender.ID) || isSelfSenderID(ident, fetched.Sender.OpenBotID)) {
 				return
+			}
+			if ev.ParentID == "" {
+				ev.ParentID = cmp.Or(strings.TrimSpace(fetched.ParentID), strings.TrimSpace(fetched.ReplyTo))
+			}
+			if ev.RootID == "" && strings.TrimSpace(fetched.RootID) != "" {
+				ev.RootID = strings.TrimSpace(fetched.RootID)
 			}
 			fCopy := fetched
 			fetchedMsg = &fCopy
@@ -1859,7 +1871,7 @@ func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, i
 			parentCoveredByStaged = true
 		}
 	}
-	if body == "" && len(atts) == 0 && ev.ParentID == "" {
+	if body == "" && len(atts) == 0 && ev.ParentID == "" && !explicitBareMention {
 		return
 	}
 
@@ -1874,7 +1886,7 @@ func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, i
 		}
 		atts = append(atts, parentAtts...)
 	}
-	if body == "" && len(atts) == 0 && quotedBlock == "" {
+	if body == "" && len(atts) == 0 && quotedBlock == "" && !explicitBareMention {
 		return
 	}
 
@@ -6432,7 +6444,7 @@ func (g *Gateway) dispatchGroupTriageBatch(ctx context.Context, latest BotConfig
 		senderCount:   len(uniqueSenders),
 		senderSummary: summary,
 	}
-	g.dispatchMessageWithBatch(ctx, effBot, BotIdentity{}, ev, snap.topic, snap.inThread, strings.Join(lines, "\n"), true, false, msgIDs, nil, batchMeta)
+	g.dispatchMessageWithBatch(ctx, effBot, BotIdentity{}, ev, snap.topic, snap.inThread, strings.Join(lines, "\n"), true, false, false, msgIDs, nil, batchMeta)
 }
 
 func (g *Gateway) takeDebounced(key stagedKey) *debounceBatch {

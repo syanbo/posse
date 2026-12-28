@@ -4095,3 +4095,72 @@ func TestDownloadEventAttachmentsPostMediaAndSymmetricParentDebounce(t *testing.
 		t.Fatalf("expected symmetric parent coalesce, posted=%v meta=%q", posted, lastMeta)
 	}
 }
+
+func TestGatewayExplicitBareMentionDispatchesAndBackfillsReplyTo(t *testing.T) {
+	videoMsg := FetchedMessage{
+		MessageID:  "om_video_1",
+		MsgType:    "media",
+		CreateTime: "2026-12-28 13:50",
+		Content:    `<video key="file_v3_demo" name="火花.mp4" duration="2s"/>`,
+		Sender:     FetchedSender{ID: "ou_designer", Name: "许鹏"},
+	}
+	replyMissingParent := FetchedMessage{
+		MessageID: "om_bare_reply_no_event_parent",
+		MsgType:   "text",
+		Content:   "@Keke",
+		ReplyTo:   "om_video_1",
+		Sender:    FetchedSender{ID: "ou_designer", Name: "许鹏"},
+	}
+	fc := &fakeClient{
+		fetchedMsgs: map[string]FetchedMessage{
+			"om_video_1":                    videoMsg,
+			"om_bare_reply_no_event_parent": replyMissingParent,
+		},
+		recentMsgs: []FetchedMessage{videoMsg},
+	}
+	fh := newFakeHost()
+	ctxCount := 10
+	bot := NormalizeBot(BotConfig{
+		ID: "lbot_media", Name: "Keke", Profile: "cli_keke", Enabled: true,
+		WorkspaceID: "w_works", Agent: "antigravity",
+		TriggerPolicy: TriggerGroup, GroupContextCount: 0,
+		Chats: []ChatOverride{{
+			ChatID:            "oc_media",
+			Name:              "动效素材质检",
+			TriggerPolicy:     TriggerGroup,
+			GroupContextCount: &ctxCount,
+		}},
+	})
+	gw := NewGateway(t.TempDir(), fc, fh)
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	// 1. 先发视频再单发纯 "@Keke"（无正文、无 parent_id）：必须派发并带上近期群上下文
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bare_only", ChatID: "oc_media", ChatType: "group",
+		SenderID: "ou_designer", MessageType: "text", Content: "@Keke",
+		Mentions: []MessageMention{{Key: "@_user_1", Name: "Keke"}},
+	})
+	if len(fh.posted) != 1 || !strings.Contains(fh.lastMeta, "message_id=om_bare_only") || !strings.Contains(fh.lastMeta, "火花.mp4") {
+		t.Fatalf("explicit bare @mention should dispatch with group context, posted=%d meta=%q", len(fh.posted), fh.lastMeta)
+	}
+
+	// 2. 回复视频消息只发 "@Keke"，事件未带 parent_id/reply_to：自动反查补回 parent_id 并展开引用块
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bare_reply_no_event_parent", ChatID: "oc_media", ChatType: "group",
+		SenderID: "ou_designer", MessageType: "text", Content: "@Keke",
+		Mentions: []MessageMention{{Key: "@_user_1", Name: "Keke"}},
+	})
+	if len(fh.posted) != 2 || !strings.Contains(fh.lastMeta, "parent_id=om_video_1") || !strings.Contains(fh.lastMeta, "[Quoted message om_video_1") {
+		t.Fatalf("bare reply mention should backfill reply_to into parent_id, posted=%d meta=%q", len(fh.posted), fh.lastMeta)
+	}
+
+	// 3. 回复某条拉取失败的父消息只发 "@Keke"：不能因 quotedBlock 为空而静默丢弃
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bare_reply_missing_parent", ChatID: "oc_media", ChatType: "group",
+		ParentID: "om_gone_parent", SenderID: "ou_designer", MessageType: "text", Content: "@Keke",
+		Mentions: []MessageMention{{Key: "@_user_1", Name: "Keke"}},
+	})
+	if len(fh.posted) != 3 || !strings.Contains(fh.lastMeta, "parent_id=om_gone_parent") {
+		t.Fatalf("bare reply mention with unfetchable parent should still dispatch, posted=%d meta=%q", len(fh.posted), fh.lastMeta)
+	}
+}
