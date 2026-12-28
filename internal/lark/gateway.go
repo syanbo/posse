@@ -12,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"posse/internal/store"
 )
@@ -360,6 +362,10 @@ const (
 	maxStagedAttachments          = 20
 	defaultInboundDebounce        = 1500 * time.Millisecond
 	maxInboundDebounce            = 6 * time.Second
+	defaultTriageDebounce         = 5 * time.Second
+	maxTriageDebounce             = 20 * time.Second
+	defaultBusyDebounce           = 15 * time.Second
+	maxBusyDebounce               = 45 * time.Second
 	botIdentityRetryAfter         = 30 * time.Second
 	defaultIdentityRetryWait      = 3 * time.Second
 	maxIdentityRetryAttempts      = 2
@@ -380,19 +386,92 @@ type stagedKey struct {
 	senderID string
 }
 
+type debounceItem struct {
+	ev       MessageEvent
+	body     string
+	msgID    string
+	senderID string
+}
+
 type debounceBatch struct {
 	bot          BotConfig
 	ev           MessageEvent
 	topic        string
 	inThread     bool
-	bodies       []string
-	msgIDs       []string
+	items        []debounceItem
 	firstAt      time.Time
+	lastAt       time.Time
 	seq          uint64
 	timer        *time.Timer
 	silentTriage bool
 	botSender    bool
+	groupTriage  bool // 免 @ 群非主人静默分流跨人聚合桶
+	busyHeld     bool // 会话已有活跃执行时启用忙时攒批窗口，当前轮次结束会提前刷出
 	prefetched   *FetchedMessage
+}
+
+type debounceSnapshot struct {
+	bot          BotConfig
+	ev           MessageEvent
+	topic        string
+	inThread     bool
+	items        []debounceItem
+	silentTriage bool
+	botSender    bool
+	groupTriage  bool
+	prefetched   *FetchedMessage
+}
+
+type dispatchBatchMeta struct {
+	multiSender   bool
+	messageCount  int
+	senderCount   int
+	senderSummary string
+}
+
+func (b *debounceBatch) snapshot() debounceSnapshot {
+	return debounceSnapshot{
+		bot:          b.bot,
+		ev:           b.ev,
+		topic:        b.topic,
+		inThread:     b.inThread,
+		items:        append([]debounceItem(nil), b.items...),
+		silentTriage: b.silentTriage,
+		botSender:    b.botSender,
+		groupTriage:  b.groupTriage,
+		prefetched:   b.prefetched,
+	}
+}
+
+func (b *debounceBatch) bodies() []string {
+	out := make([]string, 0, len(b.items))
+	for _, it := range b.items {
+		out = append(out, it.body)
+	}
+	return out
+}
+
+func (b *debounceBatch) msgIDs() []string {
+	out := make([]string, 0, len(b.items))
+	for _, it := range b.items {
+		if it.msgID != "" {
+			out = append(out, it.msgID)
+		}
+	}
+	return out
+}
+
+func (b *debounceBatch) singleSenderID() (string, bool) {
+	if len(b.items) == 0 {
+		return "", false
+	}
+	first := b.items[0].senderID
+	for _, it := range b.items[1:] {
+		if it.senderID != first {
+			return "", false
+		}
+	}
+	return first, true
 }
 
 type stagedAttachment struct {
@@ -441,6 +520,10 @@ type Gateway struct {
 	styleCheckFn               func(ctx context.Context, text, prefix string) StyleCheckResult // 单测可注入门禁检查
 	debounceWindow             time.Duration                                                   // 连续短文本入站防抖静默窗；Start 默认开启 1.5s，单测默认 0 保持同步
 	debounceMax                time.Duration                                                   // 单次防抖最大等待上限
+	triageDebounceWindow       time.Duration                                                   // 免 @ 群静默分流防抖静默窗；Start 默认 5s
+	triageDebounceMax          time.Duration                                                   // 免 @ 群静默分流最大等待上限；Start 默认 20s
+	busyDebounceWindow         time.Duration                                                   // 会话正忙时的入站攒批静默窗；Start 默认 15s
+	busyDebounceMax            time.Duration                                                   // 会话正忙时的入站攒批上限；Start 默认 45s（轮次结束会提前刷出）
 	identityRetryDelay         time.Duration                                                   // 机器人身份暂时不可用时不确定 @ 消息的重判间隔；默认 3s
 	reconnectCatchupMinGap     time.Duration                                                   // 长连接断线/失联超过该时长后重连触发补偿拉取；默认 10s
 	reconnectCatchupMaxWindow  time.Duration                                                   // 断线重连补偿拉取的最大回溯窗口；默认 2h
@@ -927,6 +1010,18 @@ func (g *Gateway) Start(ctx context.Context, cfg Config) {
 	if g.debounceWindow == 0 {
 		g.debounceWindow = defaultInboundDebounce
 	}
+	if g.triageDebounceWindow == 0 {
+		g.triageDebounceWindow = defaultTriageDebounce
+	}
+	if g.triageDebounceMax == 0 {
+		g.triageDebounceMax = maxTriageDebounce
+	}
+	if g.busyDebounceWindow == 0 {
+		g.busyDebounceWindow = defaultBusyDebounce
+	}
+	if g.busyDebounceMax == 0 {
+		g.busyDebounceMax = maxBusyDebounce
+	}
 	g.mu.Unlock()
 	g.Reload(cfg)
 	loopCtx, cancel := context.WithCancel(ctx)
@@ -1008,13 +1103,20 @@ func (g *Gateway) Stop() {
 	debounced := g.debounced
 	g.debounced = map[stagedKey]*debounceBatch{}
 	g.mu.Unlock()
+	pending := make([]*debounceBatch, 0, len(debounced))
 	for _, b := range debounced {
 		if b.timer != nil {
 			b.timer.Stop()
 		}
+		pending = append(pending, b)
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		return pending[i].firstAt.Before(pending[j].firstAt)
+	})
+	for _, b := range pending {
 		// 优雅退出或重载时同步刷出已入防抖池但尚未触发的批次，避免已推进水位/已 MarkEvent 的消息永久丢失。
 		flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		g.dispatchDebouncedBatch(flushCtx, b.bot, b.ev, b.topic, b.inThread, strings.Join(b.bodies, "\n"), append([]string(nil), b.msgIDs...), b.silentTriage, b.botSender, b.prefetched)
+		g.dispatchDebouncedBatch(flushCtx, b.snapshot())
 		cancel()
 	}
 	for _, r := range runners {
@@ -1591,20 +1693,45 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		}
 	}
 
-	// 连续短文本入站防抖：将静默窗内同一人类发送者的多条纯文本合并为一次 Agent 回合（外部机器人消息直接派发，避免无 sender_id 时跨机器人合并）
+	// 免 @ 群中纯表情/纯 emoji 反应（未 @ 本机器人、未引用任何消息）不唤醒 Agent、不占用排队轮次；
+	// 开启旁听同步时仍落库为 chatter，保留群聊氛围上下文。
+	if silentTriage && !botSender && ev.ParentID == "" && isDebounceableTextEvent(ev, body) && isPureEmojiReaction(body) {
+		if syncChatter {
+			g.recordGroupChatter(ctx, effBot, ident, ev, false)
+		}
+		return
+	}
+
+	// 连续短文本入站防抖：将静默窗内同一人类发送者（以及免 @ 群非主人静默分流）的多条纯文本合并为一次 Agent 回合
+	// （外部机器人消息直接派发，避免无 sender_id 时跨机器人合并）
 	if !botSender && g.getDebounceWindow() > 0 && isDebounceableTextEvent(ev, body) {
 		g.enqueueTextDebounce(effBot, ev, topic, inThread, body, silentTriage, botSender)
 		return
 	}
 
-	// 若同发送者有尚未触发的防抖文本，前置合并以保持消息严格有序
+	// 若同发送者（或免 @ 群同话题静默分流桶）有尚未触发的防抖文本，按时间顺序前置合并或先行刷出
 	var extraMsgIDs []string
+	if !botSender && ev.ChatType == "group" {
+		if gprev := g.takeOrFlushGroupTriageBefore(ctx, effBot.ID, ev.ChatID, topic, ev.SenderID, ev.ParentID); gprev != nil {
+			if prevBody := strings.Join(gprev.bodies(), "\n"); prevBody != "" {
+				if body != "" {
+					body = prevBody + "\n" + body
+				} else {
+					body = prevBody
+				}
+			}
+			if ev.ParentID == "" && gprev.ev.ParentID != "" {
+				ev.ParentID = gprev.ev.ParentID
+			}
+			extraMsgIDs = append(extraMsgIDs, gprev.msgIDs()...)
+		}
+	}
 	if prev := g.takeDebounced(stagedKey{
 		botID:    effBot.ID,
 		chatID:   ev.ChatID,
 		senderID: ev.SenderID,
 	}); prev != nil {
-		prevBody := strings.Join(prev.bodies, "\n")
+		prevBody := strings.Join(prev.bodies(), "\n")
 		if prevBody != "" {
 			if body != "" {
 				body = prevBody + "\n" + body
@@ -1618,14 +1745,19 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		if !prev.silentTriage {
 			silentTriage = false
 		}
-		extraMsgIDs = prev.msgIDs
+		extraMsgIDs = append(extraMsgIDs, prev.msgIDs()...)
 	}
 
 	g.dispatchMessage(ctx, effBot, ident, ev, topic, inThread, body, silentTriage, botSender, extraMsgIDs, prefetched)
 }
 
 func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotIdentity, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool, extraMsgIDs []string, prefetched *FetchedMessage) {
+	g.dispatchMessageWithBatch(ctx, bot, ident, ev, topic, inThread, body, silentTriage, botSender, extraMsgIDs, prefetched, nil)
+}
+
+func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, ident BotIdentity, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool, extraMsgIDs []string, prefetched *FetchedMessage, batchMeta *dispatchBatchMeta) {
 	msgID := ev.MsgID()
+	multiSenderBatch := batchMeta != nil && batchMeta.multiSender
 
 	// 卡片消息（im.message.receive_v1 下 content 为原始 JSON）或缺少 sender_id 的机器人消息：
 	// 优先用 GetMessage 拉取可读渲染文本与真实发送者信息，并做防自循环第 3 道校验。
@@ -1709,7 +1841,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		cleanupDirs = append(cleanupDirs, attDir)
 	}
 	var stagedBatch *stagedBatch
-	if !botSender {
+	if !botSender && !multiSenderBatch {
 		stagedBatch = g.takeStaged(ctx, stagedKey{
 			botID:    bot.ID,
 			chatID:   ev.ChatID,
@@ -1748,7 +1880,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 
 	titleHint := g.resolveDiscussionTitleHint(ctx, bot, ev.ChatID, ev.ChatType, body)
 	owner := g.Config().OwnerOpenID
-	isOwner := !bot.IsUserMode() && !botSender && owner != "" && ev.SenderID == owner
+	isOwner := !multiSenderBatch && !bot.IsUserMode() && !botSender && owner != "" && ev.SenderID == owner
 	// 外部同事单聊并发与持久化每小时频次上限校验
 	if ev.ChatType == "p2p" && !isOwner && !botSender && !bot.IsUserMode() && bot.ExternalDM != nil {
 		if qc, ok := g.host.(externalQuotaChecker); ok {
@@ -1784,7 +1916,9 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 	}
 
 	callerOpenID, callerAppID := "", ""
-	if botSender {
+	if multiSenderBatch {
+		senderName = batchMeta.senderSummary
+	} else if botSender {
 		fetchedSID := ""
 		fetchedBotOpenID := ""
 		if fetchedMsg != nil {
@@ -1809,7 +1943,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 			callerOpenID = strings.TrimSpace(fetchedMsg.Sender.ID)
 		}
 	}
-	if senderName == "" {
+	if !multiSenderBatch && senderName == "" {
 		lookupID := callerOpenID
 		if lookupID == "" {
 			lookupID = callerAppID
@@ -1851,6 +1985,9 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		_, styleContent, _ := LoadStyleProfile(bot.EffectiveStylePath)
 		metaHeader += "\n" + BuildUserPersonaHeader(styleContent, ev.ChatType, silentTriage)
 	} else if silentTriage {
+		if multiSenderBatch {
+			metaHeader += fmt.Sprintf("\n[Batched group messages: %d consecutive messages from %d participants merged before dispatch]", batchMeta.messageCount, batchMeta.senderCount)
+		}
 		metaHeader += "\n[Auto-triage] This group message did not directly @mention you. Decide based on your role whether you should respond or act on it. If no reply is needed (for example, colleagues chatting with each other, messages directed at someone else, or notices outside your scope), respond ONLY with `NO_REPLY` (or if reporting via `posse task done`, pass `--body \"NO_REPLY\"`) so Posse stays silent in Feishu."
 	}
 	// 将群上下文与引用父消息并入 metaHeader，保持 body 为纯净用户正文，避免前置 "[" 遮挡开头的 @角色名 路由。
@@ -2735,7 +2872,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			chatID:   ev.ChatID,
 			senderID: ev.SenderID,
 		}
-		g.cancelDebounced(skey)
+		g.cancelDebouncedForChat(bot.ID, ev.ChatID)
 		if batch := g.takeStaged(ctx, skey); batch != nil {
 			g.closeStagedCard(ctx, batch, "cancelled")
 		}
@@ -4341,6 +4478,7 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions 
 
 // OnExecFinishedWithCard 在 OnExecFinished 基础上支持透传 Agent 声明的富组件 Card 2.0 骨架（cardSpec）。
 func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpec string, actions ...string) {
+	defer g.onDiscussionRoundFinished(discKey, execID)
 	binding, syncReplyTo, syncThreadID, ok := g.host.SyncTarget(discKey, execID, false)
 	if !ok {
 		return
@@ -5718,58 +5856,217 @@ func isDebounceableTextEvent(ev MessageEvent, body string) bool {
 	return ev.MessageType == "" || ev.MessageType == "text"
 }
 
+// isPureEmojiReaction 判断免 @ 群纯文本是否仅由飞书内置表情标记（如 [泣不成声]、[赞]）或纯 Unicode emoji 组成。
+func isPureEmojiReaction(body string) bool {
+	rs := []rune(strings.TrimSpace(body))
+	if len(rs) == 0 {
+		return false
+	}
+	tokens := 0
+	for i := 0; i < len(rs); {
+		r := rs[i]
+		if unicode.IsSpace(r) {
+			i++
+			continue
+		}
+		if r == '[' {
+			end := -1
+			for j := i + 1; j < len(rs); j++ {
+				if rs[j] == ']' {
+					end = j
+					break
+				}
+				if rs[j] == '[' || unicode.IsSpace(rs[j]) || (!unicode.IsLetter(rs[j]) && !unicode.IsDigit(rs[j])) {
+					return false
+				}
+			}
+			if end < 0 {
+				return false
+			}
+			innerLen := end - i - 1
+			if innerLen == 0 || innerLen > 12 {
+				return false
+			}
+			tokens++
+			i = end + 1
+			continue
+		}
+		if isReactionSymbolRune(r) {
+			tokens++
+			i++
+			continue
+		}
+		return false
+	}
+	return tokens > 0
+}
+
+func isReactionSymbolRune(r rune) bool {
+	if unicode.Is(unicode.So, r) {
+		return true
+	}
+	switch {
+	case r == 0xFE0E || r == 0xFE0F || r == 0x200D || r == 0x20E3:
+		return true
+	case r >= 0x1F3FB && r <= 0x1F3FF: // Emoji 肤色修饰符
+		return true
+	case r >= 0x1F1E6 && r <= 0x1F1FF: // 国旗区域指示符
+		return true
+	}
+	return false
+}
+
+const groupTriageSenderPrefix = "\x00triage:"
+
+func groupTriageDebounceKey(botID, chatID, topic string) stagedKey {
+	return stagedKey{
+		botID:    botID,
+		chatID:   chatID,
+		senderID: groupTriageSenderPrefix + topic,
+	}
+}
+
+func (g *Gateway) isChatBusy(botID, chatID string) bool {
+	if g.host == nil || botID == "" || chatID == "" {
+		return false
+	}
+	binding, err := g.host.ActiveBinding(botID, chatID)
+	if err != nil || !binding.Active || binding.DiscussionKey == "" {
+		return false
+	}
+	_, busy := g.host.ActiveExecutionFor(binding.DiscussionKey)
+	return busy
+}
+
+func (g *Gateway) debounceDelaysLocked(silentTriage, busy bool) (window, maxWait time.Duration) {
+	window = g.debounceWindow
+	maxWait = g.debounceMax
+	if maxWait <= 0 {
+		maxWait = maxInboundDebounce
+	}
+	if silentTriage && g.triageDebounceWindow > 0 {
+		if g.triageDebounceWindow > window {
+			window = g.triageDebounceWindow
+		}
+		tMax := g.triageDebounceMax
+		if tMax <= 0 {
+			tMax = maxTriageDebounce
+		}
+		if tMax > maxWait {
+			maxWait = tMax
+		}
+	}
+	if busy && g.busyDebounceWindow > 0 {
+		if g.busyDebounceWindow > window {
+			window = g.busyDebounceWindow
+		}
+		bMax := g.busyDebounceMax
+		if bMax <= 0 {
+			bMax = maxBusyDebounce
+		}
+		if bMax > maxWait {
+			maxWait = bMax
+		}
+	}
+	if maxWait < window {
+		maxWait = window
+	}
+	return window, maxWait
+}
+
 func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool) {
 	g.enqueueTextDebounceWithPrefetched(bot, ev, topic, inThread, body, silentTriage, botSender, nil)
 }
 
 func (g *Gateway) enqueueTextDebounceWithPrefetched(bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool, prefetched *FetchedMessage) {
-	key := stagedKey{
+	owner := g.Config().OwnerOpenID
+	isOwner := !botSender && !bot.IsUserMode() && owner != "" && ev.SenderID == owner
+	// 在加 g.mu 前探测会话是否正忙，避免持锁调用 Host 引发锁反转。
+	busy := g.isChatBusy(bot.ID, ev.ChatID)
+	now := g.now()
+
+	personalKey := stagedKey{
 		botID:    bot.ID,
 		chatID:   ev.ChatID,
 		senderID: ev.SenderID,
 	}
-	now := g.now()
+	groupKey := groupTriageDebounceKey(bot.ID, ev.ChatID, topic)
+	wantGroupTriage := silentTriage && ev.ChatType == "group" && !bot.IsUserMode() && !botSender && !isOwner
+
+	// 显式 @ 机器人的消息入桶前：若同群同话题的群体静默分流桶中仅有自己且无冲突引用，则合入个人桶；
+	// 否则先同步刷出群体桶以严格保持发言先后顺序。
+	// 主人发出的普通免 @ 群聊（silentTriage=true）走自己的个人防抖桶，不提前打断同事的群体静默分流攒批。
+	var carryItems []debounceItem
+	var carryParent string
+	var carryFirstAt time.Time
+	if !silentTriage && ev.ChatType == "group" && !bot.IsUserMode() && !botSender {
+		if gprev := g.takeOrFlushGroupTriageBefore(context.Background(), bot.ID, ev.ChatID, topic, ev.SenderID, ev.ParentID); gprev != nil {
+			carryItems = append(carryItems, gprev.items...)
+			carryParent = gprev.ev.ParentID
+			carryFirstAt = gprev.firstAt
+		}
+	}
 
 	g.mu.Lock()
-	window := g.debounceWindow
-	maxWait := g.debounceMax
-	if maxWait <= 0 {
-		maxWait = maxInboundDebounce
+	key := personalKey
+	isGroupBucket := false
+	if wantGroupTriage {
+		// 若该发送者刚刚发过显式 @（个人桶仍在防抖等待中）且无冲突引用，后续无 @ 补充直接并入个人桶。
+		if pb := g.debounced[personalKey]; pb != nil && (ev.ParentID == "" || pb.ev.ParentID == "" || pb.ev.ParentID == ev.ParentID) {
+			key = personalKey
+		} else {
+			key = groupKey
+			isGroupBucket = true
+		}
 	}
+
+	effectiveParent := cmp.Or(ev.ParentID, carryParent)
 	b := g.debounced[key]
-	// 同一人短时间内显式引用回复两条不同消息（如连续引用两条报障单）：先同步派发完前一批次，再单独缓冲新消息，确保严格有序且不合并；
+	// 短时间内显式引用回复两条不同消息（如连续引用两条报障单）：先同步派发完前一批次，再单独缓冲新消息，确保严格有序且不合并；
 	// 若前一条未带 ParentID 而后续补发带 ParentID，允许对称合并并保留该 ParentID。
-	for b != nil && ev.ParentID != "" && b.ev.ParentID != "" && b.ev.ParentID != ev.ParentID {
+	for b != nil && effectiveParent != "" && b.ev.ParentID != "" && b.ev.ParentID != effectiveParent {
 		if b.timer != nil {
 			b.timer.Stop()
 		}
 		delete(g.debounced, key)
 		prevCtx := g.parentCtx
-		prevBot := b.bot
-		prevEv := b.ev
-		prevTopic := b.topic
-		prevInThread := b.inThread
-		prevBody := strings.Join(b.bodies, "\n")
-		prevMsgIDs := append([]string(nil), b.msgIDs...)
-		prevSilent := b.silentTriage
-		prevBotSender := b.botSender
-		prevPrefetched := b.prefetched
+		prevSnap := b.snapshot()
 		g.mu.Unlock()
-		g.dispatchDebouncedBatch(prevCtx, prevBot, prevEv, prevTopic, prevInThread, prevBody, prevMsgIDs, prevSilent, prevBotSender, prevPrefetched)
+		g.dispatchDebouncedBatch(prevCtx, prevSnap)
 		g.mu.Lock()
 		b = g.debounced[key]
 	}
+
+	item := debounceItem{
+		ev:       ev,
+		body:     body,
+		msgID:    ev.MsgID(),
+		senderID: ev.SenderID,
+	}
 	if b == nil {
+		items := make([]debounceItem, 0, len(carryItems)+1)
+		items = append(items, carryItems...)
+		items = append(items, item)
+		firstAt := now
+		if !carryFirstAt.IsZero() && carryFirstAt.Before(firstAt) {
+			firstAt = carryFirstAt
+		}
+		evCopy := ev
+		if evCopy.ParentID == "" && carryParent != "" {
+			evCopy.ParentID = carryParent
+		}
 		b = &debounceBatch{
 			bot:          bot,
-			ev:           ev,
+			ev:           evCopy,
 			topic:        topic,
 			inThread:     inThread,
-			bodies:       []string{body},
-			msgIDs:       []string{ev.MsgID()},
-			firstAt:      now,
+			items:        items,
+			firstAt:      firstAt,
+			lastAt:       now,
 			silentTriage: silentTriage,
 			botSender:    botSender,
+			groupTriage:  isGroupBucket,
+			busyHeld:     busy && g.busyDebounceWindow > 0,
 			prefetched:   prefetched,
 		}
 		g.debounced[key] = b
@@ -5778,6 +6075,9 @@ func (g *Gateway) enqueueTextDebounceWithPrefetched(bot BotConfig, ev MessageEve
 			b.timer.Stop()
 		}
 		firstParent := b.ev.ParentID
+		if firstParent == "" {
+			firstParent = carryParent
+		}
 		b.bot = bot
 		b.ev = ev
 		if b.ev.ParentID == "" && firstParent != "" {
@@ -5785,14 +6085,22 @@ func (g *Gateway) enqueueTextDebounceWithPrefetched(bot BotConfig, ev MessageEve
 		}
 		b.topic = topic
 		b.inThread = inThread
-		b.bodies = append(b.bodies, body)
-		b.msgIDs = append(b.msgIDs, ev.MsgID())
+		if len(carryItems) > 0 {
+			b.items = append(b.items, carryItems...)
+		}
+		b.items = append(b.items, item)
+		b.lastAt = now
 		b.silentTriage = b.silentTriage && silentTriage
 		b.botSender = b.botSender || botSender
+		if busy && g.busyDebounceWindow > 0 {
+			b.busyHeld = true
+		}
 		if prefetched != nil {
 			b.prefetched = prefetched
 		}
 	}
+
+	window, maxWait := g.debounceDelaysLocked(b.silentTriage, busy)
 	b.seq++
 	seq := b.seq
 	wait := window
@@ -5803,10 +6111,42 @@ func (g *Gateway) enqueueTextDebounceWithPrefetched(bot BotConfig, ev MessageEve
 		}
 	}
 	target := b
+	k := key
 	b.timer = time.AfterFunc(wait, func() {
-		g.flushDebounced(key, target, seq)
+		g.flushDebounced(k, target, seq)
 	})
 	g.mu.Unlock()
+}
+
+// takeOrFlushGroupTriageBefore 在显式 @ 或非防抖消息到来前处理同群同话题的群体静默分流桶：
+// 若桶内全部是同一发送者且无冲突 ParentID，直接摘出合并前置；否则先同步刷出群体桶保证发言顺序。
+func (g *Gateway) takeOrFlushGroupTriageBefore(ctx context.Context, botID, chatID, topic, senderID, parentID string) *debounceBatch {
+	gkey := groupTriageDebounceKey(botID, chatID, topic)
+	g.mu.Lock()
+	gb := g.debounced[gkey]
+	if gb == nil {
+		g.mu.Unlock()
+		return nil
+	}
+	delete(g.debounced, gkey)
+	if gb.timer != nil {
+		gb.timer.Stop()
+	}
+	singleSender, ok := gb.singleSenderID()
+	canAbsorb := ok && singleSender != "" && singleSender == senderID &&
+		(parentID == "" || gb.ev.ParentID == "" || gb.ev.ParentID == parentID)
+	if canAbsorb {
+		g.mu.Unlock()
+		return gb
+	}
+	flushCtx := g.parentCtx
+	if flushCtx == nil {
+		flushCtx = ctx
+	}
+	snap := gb.snapshot()
+	g.mu.Unlock()
+	g.dispatchDebouncedBatch(flushCtx, snap)
+	return nil
 }
 
 func (g *Gateway) flushDebounced(key stagedKey, target *debounceBatch, seq uint64) {
@@ -5817,28 +6157,105 @@ func (g *Gateway) flushDebounced(key stagedKey, target *debounceBatch, seq uint6
 	}
 	delete(g.debounced, key)
 	ctx := g.parentCtx
-	bot := target.bot
-	ev := target.ev
-	topic := target.topic
-	inThread := target.inThread
-	body := strings.Join(target.bodies, "\n")
-	msgIDs := append([]string(nil), target.msgIDs...)
-	silentTriage := target.silentTriage
-	botSender := target.botSender
-	prefetched := target.prefetched
+	snap := target.snapshot()
 	g.mu.Unlock()
 
-	g.dispatchDebouncedBatch(ctx, bot, ev, topic, inThread, body, msgIDs, silentTriage, botSender, prefetched)
+	g.dispatchDebouncedBatch(ctx, snap)
 }
 
-func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, msgIDs []string, silentTriage, botSender bool, prefetched *FetchedMessage) {
+// onDiscussionRoundFinished 在某轮讨论执行结束后触发：
+// 若对应飞书会话仍有因“忙时攒批”而延后等待的防抖批次，则立即按闲时窗口收口（已静默够久则立刻刷出）。
+func (g *Gateway) onDiscussionRoundFinished(discKey, finishedExecID string) {
+	if g.host == nil || discKey == "" {
+		return
+	}
+	binding, err := g.host.BindingByDiscussion(discKey)
+	if err != nil || !binding.Active || binding.BotID == "" || binding.ChatID == "" {
+		return
+	}
+	if active, ok := g.host.ActiveExecutionFor(discKey); ok && active.ID != "" && active.ID != finishedExecID {
+		return
+	}
 
+	type readyEntry struct {
+		firstAt time.Time
+		snap    debounceSnapshot
+	}
+	now := g.now()
+	var ready []readyEntry
+
+	g.mu.Lock()
+	ctx := g.parentCtx
+	if ctx == nil {
+		ctx = g.stopCtx
+	}
+	for k, b := range g.debounced {
+		if k.botID != binding.BotID || k.chatID != binding.ChatID || !b.busyHeld {
+			continue
+		}
+		b.busyHeld = false
+		idleWin, idleMax := g.debounceDelaysLocked(b.silentTriage, false)
+		remIdle := idleWin - now.Sub(b.lastAt)
+		remMax := idleMax - now.Sub(b.firstAt)
+		rem := remIdle
+		if remMax < rem {
+			rem = remMax
+		}
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		if rem <= 0 {
+			delete(g.debounced, k)
+			ready = append(ready, readyEntry{firstAt: b.firstAt, snap: b.snapshot()})
+			continue
+		}
+		b.seq++
+		seq := b.seq
+		keyCopy := k
+		target := b
+		b.timer = time.AfterFunc(rem, func() {
+			g.flushDebounced(keyCopy, target, seq)
+		})
+	}
+	g.mu.Unlock()
+
+	if len(ready) == 0 {
+		return
+	}
+	sort.Slice(ready, func(i, j int) bool {
+		return ready[i].firstAt.Before(ready[j].firstAt)
+	})
+	go func() {
+		for _, r := range ready {
+			g.dispatchDebouncedBatch(ctx, r.snap)
+		}
+	}()
+}
+
+func anyItemMentionsBot(bot BotConfig, ident BotIdentity, items []debounceItem) bool {
+	for _, it := range items {
+		if isMentioningBot(bot, ident, it.ev) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, snap debounceSnapshot) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || len(snap.items) == 0 {
 		return
 	}
+	bot := snap.bot
+	ev := snap.ev
+	topic := snap.topic
+	inThread := snap.inThread
+	silentTriage := snap.silentTriage
+	botSender := snap.botSender
+	prefetched := snap.prefetched
+
 	// 派发前严格复查最新机器人与群策略：机器人被删除、禁用、换 profile、关闭免 @ 或收紧白名单时，丢弃旧批次
 	latest, ok := g.botByID(bot.ID)
 	if !ok || !latest.Enabled || latest.Profile != bot.Profile {
@@ -5849,10 +6266,17 @@ func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, bot BotConfig, ev 
 			return
 		}
 		effBot, _ := latest.EffectiveForChat(ev.ChatID)
+		body, msgIDs := joinSingleSenderItems(snap.items)
 		g.dispatchMessage(ctx, effBot, BotIdentity{}, ev, topic, inThread, body, silentTriage, false, msgIDs, prefetched)
 		return
 	}
+
 	owner := g.Config().OwnerOpenID
+	if snap.groupTriage {
+		g.dispatchGroupTriageBatch(ctx, latest, owner, snap)
+		return
+	}
+
 	var effBot BotConfig
 	var noMention bool
 	senderNoMention := false
@@ -5901,7 +6325,7 @@ func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, bot BotConfig, ev 
 				return
 			}
 			senderNoMention = noMention && effBot.AllowsNoMention(ev.SenderID, owner, false)
-			if !senderNoMention && !isMentioningBot(latest, ident, ev) {
+			if !senderNoMention && !anyItemMentionsBot(latest, ident, snap.items) {
 				return
 			}
 		}
@@ -5909,8 +6333,106 @@ func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, bot BotConfig, ev 
 	if effBot.TriggerPolicy == TriggerSelf || (botSender && effBot.EffectiveNoMentionPolicy() == NoMentionAllowlist) {
 		silentTriage = false
 	}
-	bot = effBot
-	g.dispatchMessage(ctx, bot, ident, ev, topic, inThread, body, silentTriage, botSender, msgIDs, nil)
+	body, msgIDs := joinSingleSenderItems(snap.items)
+	g.dispatchMessage(ctx, effBot, ident, ev, topic, inThread, body, silentTriage, botSender, msgIDs, nil)
+}
+
+func joinSingleSenderItems(items []debounceItem) (body string, msgIDs []string) {
+	bodies := make([]string, 0, len(items))
+	msgIDs = make([]string, 0, len(items))
+	for _, it := range items {
+		bodies = append(bodies, it.body)
+		if it.msgID != "" {
+			msgIDs = append(msgIDs, it.msgID)
+		}
+	}
+	return strings.Join(bodies, "\n"), msgIDs
+}
+
+func (g *Gateway) dispatchGroupTriageBatch(ctx context.Context, latest BotConfig, owner string, snap debounceSnapshot) {
+	effBot, noMention := latest.EffectiveForChat(snap.ev.ChatID)
+	if snap.ev.ChatType != "group" || !noMention || effBot.TriggerPolicy == TriggerSelf {
+		return
+	}
+	// 逐条复查发送者权限，并确保不跨主人/非主人信任边界混合。
+	kept := make([]debounceItem, 0, len(snap.items))
+	for _, it := range snap.items {
+		if it.senderID == "" || (owner != "" && it.senderID == owner) {
+			continue
+		}
+		if !effBot.AllowsTrigger(it.senderID, owner, snap.ev.ChatID) {
+			continue
+		}
+		if !effBot.AllowsNoMention(it.senderID, owner, false) {
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if len(kept) == 0 {
+		return
+	}
+	ev := kept[len(kept)-1].ev
+	if ev.ParentID == "" {
+		for _, it := range kept {
+			if it.ev.ParentID != "" {
+				ev.ParentID = it.ev.ParentID
+				break
+			}
+		}
+	}
+
+	// 若过滤后只剩同一位发送者，退化为普通单人静默分流格式，保持原样正文与发送者身份。
+	uniqueSenders := make([]string, 0, len(kept))
+	seenSender := make(map[string]bool, len(kept))
+	for _, it := range kept {
+		if !seenSender[it.senderID] {
+			seenSender[it.senderID] = true
+			uniqueSenders = append(uniqueSenders, it.senderID)
+		}
+	}
+	if len(uniqueSenders) == 1 {
+		body, msgIDs := joinSingleSenderItems(kept)
+		g.dispatchMessage(ctx, effBot, BotIdentity{}, ev, snap.topic, snap.inThread, body, true, false, msgIDs, nil)
+		return
+	}
+
+	// 多人免 @ 群聊合并批次：逐人解析显示名并格式化为带发言人前缀的多行对话，强制以非主人外部信任级派发。
+	senderNames := make(map[string]string, len(uniqueSenders))
+	orderedNames := make([]string, 0, len(uniqueSenders))
+	firstMsgBySender := make(map[string]string, len(uniqueSenders))
+	for _, it := range kept {
+		if firstMsgBySender[it.senderID] == "" {
+			firstMsgBySender[it.senderID] = it.msgID
+		}
+	}
+	for _, sid := range uniqueSenders {
+		name := g.resolveSenderName(ctx, effBot, ev.ChatID, ev.ChatType, firstMsgBySender[sid], sid, false, nil)
+		if name == "" {
+			name = "Feishu Member"
+		}
+		senderNames[sid] = name
+		orderedNames = append(orderedNames, name)
+	}
+	lines := make([]string, 0, len(kept))
+	msgIDs := make([]string, 0, len(kept))
+	for _, it := range kept {
+		lines = append(lines, fmt.Sprintf("[%s] %s", senderNames[it.senderID], it.body))
+		if it.msgID != "" {
+			msgIDs = append(msgIDs, it.msgID)
+		}
+	}
+	summary := strings.Join(orderedNames, "、")
+	if len(orderedNames) > 3 {
+		summary = strings.Join(orderedNames[:3], "、") + " 等"
+	}
+	ev.SenderID = ""
+	batchMeta := &dispatchBatchMeta{
+		multiSender:   true,
+		messageCount:  len(kept),
+		senderCount:   len(uniqueSenders),
+		senderSummary: summary,
+	}
+	g.dispatchMessageWithBatch(ctx, effBot, BotIdentity{}, ev, snap.topic, snap.inThread, strings.Join(lines, "\n"), true, false, msgIDs, nil, batchMeta)
 }
 
 func (g *Gateway) takeDebounced(key stagedKey) *debounceBatch {
@@ -5928,6 +6450,23 @@ func (g *Gateway) takeDebounced(key stagedKey) *debounceBatch {
 
 func (g *Gateway) cancelDebounced(key stagedKey) {
 	_ = g.takeDebounced(key)
+}
+
+func (g *Gateway) cancelDebouncedForChat(botID, chatID string) {
+	g.mu.Lock()
+	var stopped []*debounceBatch
+	for k, b := range g.debounced {
+		if k.botID == botID && k.chatID == chatID {
+			delete(g.debounced, k)
+			stopped = append(stopped, b)
+		}
+	}
+	g.mu.Unlock()
+	for _, b := range stopped {
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+	}
 }
 
 func sanitizeAttachmentName(name string) string {

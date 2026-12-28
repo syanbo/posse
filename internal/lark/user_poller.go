@@ -799,7 +799,7 @@ func (g *Gateway) dispatchUserPolledMessage(ctx context.Context, bot BotConfig, 
 	}
 	// 非 text 消息或已批内合并的消息：先取走同发送者仍在防抖池中的前序文本，防止文字晚于后续截图/富文本倒序入库。
 	if prev := g.takeDebounced(stagedKey{botID: effBot.ID, chatID: ev.ChatID, senderID: ev.SenderID}); prev != nil {
-		if prevText := strings.TrimSpace(strings.Join(prev.bodies, "\n")); prevText != "" {
+		if prevText := strings.TrimSpace(strings.Join(prev.bodies(), "\n")); prevText != "" {
 			body = prevText + "\n" + body
 		}
 		if ev.ParentID == "" && prev.ev.ParentID != "" {
@@ -809,7 +809,7 @@ func (g *Gateway) dispatchUserPolledMessage(ctx context.Context, bot BotConfig, 
 			}
 		}
 		silentTriage = silentTriage && prev.silentTriage
-		extraMsgIDs = append(append([]string(nil), prev.msgIDs...), extraMsgIDs...)
+		extraMsgIDs = append(append([]string(nil), prev.msgIDs()...), extraMsgIDs...)
 	}
 	g.dispatchMessage(ctx, effBot, BotIdentity{}, ev, topic, inThread, body, silentTriage, false, extraMsgIDs, &raw)
 }
