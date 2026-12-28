@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.2.5
+
+- 补齐 4 档权限与工作区沙箱徽标（配合桌面端 `0.2.5`）：首页机器人行、操作菜单与讨论成员行同步显示只读、需审批、工作区与自动权限档位徽标。
+- 桌面小窗新增锁屏一键登录电脑：远程桌面小窗检测到宿主机锁屏时，支持一键填充密码登录电脑。
+- 修复终端切换会话弹框底部安全区显示：让终端切换会话弹框列表延伸至底部安全区，消除底部留白截断。
+
+### English
+
+- Added four-tier permission and workspace sandbox badges (paired with desktop `0.2.5`): Home bot rows, action sheets, and discussion member rows now display Read-only, Ask, Workspace, and Auto policy badges.
+- Added one-tap lock-screen sign-in in the Remote Desk mini-window: when the host Mac is locked, the floating desktop PiP window lets you sign in with one tap.
+- Extended the terminal session switcher sheet into the bottom safe area: the session list now scrolls cleanly through the bottom inset without clipping.
+
 ## 0.2.3
 
 - 修复后台 worker 终端误判结束：仅在收到终端退出事件或服务端确认状态已退出时标记结束，避免查看运行中任务终端时误显已结束状态。
