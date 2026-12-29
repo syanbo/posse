@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
 	"io"
 	"os"
 	"path"
@@ -375,9 +376,19 @@ type diffImage struct {
 	err  string // 解不开图片时的报错（已经过 errtext）
 }
 
+// diffImageMaxBytes 限制图片 diff 单边原始字节上限，避免超大二进制文件在解码前撑爆 Go 堆。
+const diffImageMaxBytes = 256 << 20
+
+// diffLineCountMaxBytes 超过此大小的大文件不再流式扫行数，直接展示字节大小与 0 行。
+const diffLineCountMaxBytes = 256 << 20
+
 func loadDiffImage(b []byte, exists bool) diffImage {
 	if !exists {
 		return diffImage{size: -1}
+	}
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(b)); err == nil &&
+		(cfg.Width*cfg.Height > docImageMaxPixels || cfg.Width > docImageMaxSide || cfg.Height > docImageMaxSide) {
+		return diffImage{w: cfg.Width, h: cfg.Height, size: len(b), err: imageTooLarge{cfg.Width, cfg.Height}.Error()}
 	}
 	if anim, a, err := newAnimPlayer(b, imageMaxPx); anim != nil && err == nil {
 		return diffImage{img: anim.bm, anim: anim, w: a.Size.X, h: a.Size.Y, size: len(b)}
@@ -387,6 +398,36 @@ func loadDiffImage(b []byte, exists bool) diffImage {
 		return diffImage{size: len(b), err: errtext.Text(err)}
 	}
 	return diffImage{img: ui.NewBitmap(img), w: dim.X, h: dim.Y, size: len(b)}
+}
+
+func streamFileLineCount(path string) int {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	buf := make([]byte, 64<<10)
+	var newlines int
+	var hasData bool
+	var lastByte byte
+	for {
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			hasData = true
+			newlines += bytes.Count(buf[:n], []byte{'\n'})
+			lastByte = buf[n-1]
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	if !hasData {
+		return 0
+	}
+	if lastByte != '\n' {
+		newlines++
+	}
+	return newlines
 }
 
 // label 是标签页上的补充说明。
@@ -793,40 +834,133 @@ func (a *app) loadDiff(v *filesView, d *fileDoc) {
 		var old, nw []byte
 		var err error
 		oldExists, newExists := spec.oldRev != "", true
-		if spec.oldRev != "" {
-			old, err = gitx.Show(ctx, root, spec.oldRev, oldPath)
-			if errors.Is(err, gitx.ErrNotFound) {
-				old, err, oldExists = nil, nil, false
+		isImage := isImagePath(spec.rel)
+		var stamp files.Stamp
+		abs := filepath.Join(root, filepath.FromSlash(spec.rel))
+		if spec.worktree() && !spec.newMissing {
+			stamp = files.StatFile(abs)
+		}
+
+		// 默认先查大小再读盘，避免点击几十 MB 到数 GB 的大文件时先把全文读进 Go 堆再判超限。
+		var tooLarge bool
+		var sizes, lines [2]int
+		if !isImage && !force {
+			var oldSize, newSize int64
+			if spec.oldRev != "" {
+				oldSize, err = gitx.ShowSize(ctx, root, spec.oldRev, oldPath)
+				if errors.Is(err, gitx.ErrNotFound) {
+					oldSize, err, oldExists = 0, nil, false
+				}
+			}
+			if err == nil {
+				switch {
+				case spec.newMissing:
+					newExists = false
+				case spec.worktree():
+					if fi, serr := os.Stat(abs); serr == nil {
+						newSize = fi.Size()
+					} else if os.IsNotExist(serr) {
+						newExists = false
+					} else {
+						err = serr
+					}
+				default:
+					newSize, err = gitx.ShowSize(ctx, root, spec.newRev, spec.rel)
+					if errors.Is(err, gitx.ErrNotFound) {
+						newSize, err, newExists = 0, nil, false
+					}
+				}
+			}
+			if err == nil && max(oldSize, newSize) > diffMaxSize {
+				tooLarge = true
+				sizes = [2]int{int(oldSize), int(newSize)}
+				if oldExists && oldSize > 0 && oldSize <= diffLineCountMaxBytes {
+					if n, lerr := gitx.ShowLineCount(ctx, root, spec.oldRev, oldPath); lerr == nil {
+						lines[0] = n
+					}
+				}
+				if newExists && newSize > 0 && newSize <= diffLineCountMaxBytes {
+					if spec.worktree() {
+						lines[1] = streamFileLineCount(abs)
+					} else if n, lerr := gitx.ShowLineCount(ctx, root, spec.newRev, spec.rel); lerr == nil {
+						lines[1] = n
+					}
+				}
 			}
 		}
-		var stamp files.Stamp
-		if err == nil {
+
+		// 图片 diff 也先拦截超大原始文件，防止整份读入内存。
+		var images [2]diffImage
+		var imgTooBig [2]int64
+		if err == nil && isImage {
+			if spec.oldRev != "" {
+				if sz, serr := gitx.ShowSize(ctx, root, spec.oldRev, oldPath); serr == nil && sz > diffImageMaxBytes {
+					imgTooBig[0] = sz
+				} else if errors.Is(serr, gitx.ErrNotFound) {
+					oldExists = false
+				}
+			}
 			switch {
 			case spec.newMissing:
-				nw, newExists = nil, false
+				newExists = false
 			case spec.worktree():
-				abs := filepath.Join(root, filepath.FromSlash(spec.rel))
-				stamp = files.StatFile(abs)
-				nw, err = os.ReadFile(abs)
-				if os.IsNotExist(err) {
-					nw, err, newExists = nil, nil, false
+				if fi, serr := os.Stat(abs); serr == nil && fi.Size() > diffImageMaxBytes {
+					imgTooBig[1] = fi.Size()
+				} else if os.IsNotExist(serr) {
+					newExists = false
 				}
 			default:
-				nw, err = gitx.Show(ctx, root, spec.newRev, spec.rel)
+				if sz, serr := gitx.ShowSize(ctx, root, spec.newRev, spec.rel); serr == nil && sz > diffImageMaxBytes {
+					imgTooBig[1] = sz
+				} else if errors.Is(serr, gitx.ErrNotFound) {
+					newExists = false
+				}
+			}
+		}
+
+		if err == nil && !tooLarge {
+			if oldExists && spec.oldRev != "" && imgTooBig[0] == 0 {
+				old, err = gitx.Show(ctx, root, spec.oldRev, oldPath)
 				if errors.Is(err, gitx.ErrNotFound) {
-					nw, err, newExists = nil, nil, false
+					old, err, oldExists = nil, nil, false
+				}
+			}
+			if err == nil && newExists && imgTooBig[1] == 0 {
+				switch {
+				case spec.newMissing:
+					nw, newExists = nil, false
+				case spec.worktree():
+					nw, err = os.ReadFile(abs)
+					if os.IsNotExist(err) {
+						nw, err, newExists = nil, nil, false
+					}
+				default:
+					nw, err = gitx.Show(ctx, root, spec.newRev, spec.rel)
+					if errors.Is(err, gitx.ErrNotFound) {
+						nw, err, newExists = nil, nil, false
+					}
 				}
 			}
 		}
 		// 图片：两边都解码成位图，左右对照看
-		var images [2]diffImage
-		isImage := err == nil && isImagePath(spec.rel)
-		if isImage {
-			images = [2]diffImage{loadDiffImage(old, oldExists && len(old) > 0), loadDiffImage(nw, newExists)}
+		if err == nil && isImage {
+			left := diffImage{size: -1}
+			if imgTooBig[0] > 0 {
+				left = diffImage{size: int(imgTooBig[0]), err: "image file too large"}
+			} else if oldExists && len(old) > 0 {
+				left = loadDiffImage(old, true)
+			}
+			right := diffImage{size: -1}
+			if imgTooBig[1] > 0 {
+				right = diffImage{size: int(imgTooBig[1]), err: "image file too large"}
+			} else if newExists {
+				right = loadDiffImage(nw, true)
+			}
+			images = [2]diffImage{left, right}
 		}
-		tooLarge := err == nil && !isImage && !force && max(len(old), len(nw)) > diffMaxSize
-		var lines [2]int
-		if tooLarge {
+		if err == nil && !isImage && !tooLarge && !force && max(len(old), len(nw)) > diffMaxSize {
+			tooLarge = true
+			sizes = [2]int{len(old), len(nw)}
 			lines = [2]int{lineCount(old), lineCount(nw)}
 		}
 		// 比较在这里做完，界面线程只装结果
@@ -856,7 +990,7 @@ func (a *app) loadDiff(v *filesView, d *fileDoc) {
 			df.stamp = stamp
 			df.bytesChecked, df.sameBytes, df.sameText = false, false, false
 			if tooLarge {
-				df.sizes, df.lines = [2]int{len(old), len(nw)}, lines
+				df.sizes, df.lines = sizes, lines
 				d.kind = docTooLarge
 				return
 			}
