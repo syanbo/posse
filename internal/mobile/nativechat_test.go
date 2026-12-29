@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/history"
 	"posse/internal/term"
 )
 
@@ -449,4 +450,86 @@ func appendLine(t *testing.T, path, line string) {
 	if _, err := f.WriteString(line + "\n"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestCompleteOffsetLargeTrailingHalfLine(t *testing.T) {
+	t.Run("trailing half-line exceeding 64KiB returns previous newline offset", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "session.jsonl")
+		prefix := claudeLine("u1", "first") + "\n" + claudeLine("u2", "second") + "\n"
+		half := `{"type":"user","uuid":"u3","message":{"content":"` + strings.Repeat("x", 150<<10)
+		data := prefix + half
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := completeOffset(path, int64(len(data)))
+		want := int64(len(prefix))
+		if got != want {
+			t.Fatalf("completeOffset(size=%d) = %d, want %d (previous newline)", len(data), got, want)
+		}
+	})
+
+	t.Run("exact 64KiB boundary and single-line/empty edge cases", func(t *testing.T) {
+		dir := t.TempDir()
+
+		// 换行符恰好落在 size-64KiB-1 处（紧挨首个 64 KiB 窗之前）
+		pBoundary := filepath.Join(dir, "boundary.jsonl")
+		prefix := "line1\n"
+		half := strings.Repeat("a", 64<<10)
+		if err := os.WriteFile(pBoundary, []byte(prefix+half), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := completeOffset(pBoundary, int64(len(prefix)+len(half))); got != int64(len(prefix)) {
+			t.Fatalf("boundary completeOffset = %d, want %d", got, len(prefix))
+		}
+
+		// 整份文件仅有一条超 64 KiB 且无换行的半行 -> 返回 0
+		pNoNL := filepath.Join(dir, "nonl.jsonl")
+		noNL := strings.Repeat("b", 90<<10)
+		if err := os.WriteFile(pNoNL, []byte(noNL), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := completeOffset(pNoNL, int64(len(noNL))); got != 0 {
+			t.Fatalf("no-newline completeOffset = %d, want 0", got)
+		}
+
+		// 以换行结尾 -> 返回 size；空文件 -> 返回 0
+		pDone := filepath.Join(dir, "done.jsonl")
+		if err := os.WriteFile(pDone, []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := completeOffset(pDone, 3); got != 3 {
+			t.Fatalf("newline-terminated completeOffset = %d, want 3", got)
+		}
+		if got := completeOffset(pDone, 0); got != 0 {
+			t.Fatalf("empty completeOffset = %d, want 0", got)
+		}
+	})
+
+	t.Run("completing >64KiB trailing line does not duplicate earlier history via ReadNew", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "chat.jsonl")
+		prefix := claudeLine("u1", "history-1") + "\n" + claudeLine("u2", "history-2") + "\n"
+		half := `{"type":"user","uuid":"u3","message":{"content":"` + strings.Repeat("z", 80<<10)
+		if err := os.WriteFile(path, []byte(prefix+half), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pos := completeOffset(path, int64(len(prefix)+len(half)))
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString("\"}}\n"); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		f.Close()
+
+		var cur history.ChatCursor
+		msgs, _, err := cur.ReadNew("claude", path, pos)
+		if err != nil {
+			t.Fatalf("ReadNew: %v", err)
+		}
+		if len(msgs) != 1 {
+			t.Fatalf("ReadNew after >64KiB half-line completion returned %d messages (pos=%d), want 1 (no history duplication)", len(msgs), pos)
+		}
+	})
 }

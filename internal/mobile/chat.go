@@ -414,20 +414,22 @@ func completeOffset(path string, size int64) int64 {
 		return size
 	}
 	defer f.Close()
-	last := make([]byte, 1)
-	if _, err := f.ReadAt(last, size-1); err != nil || last[0] == '\n' {
+	var last [1]byte
+	if _, err := f.ReadAt(last[:], size-1); err != nil || last[0] == '\n' {
 		return size
 	}
-	n := int64(64 << 10)
-	if size < n {
-		n = size
-	}
-	buf := make([]byte, n)
-	if _, err := f.ReadAt(buf, size-n); err != nil {
-		return size
-	}
-	if i := bytes.LastIndexByte(buf, '\n'); i >= 0 {
-		return size - n + int64(i) + 1
+	const chunkSize int64 = 64 << 10
+	buf := make([]byte, min(size, chunkSize))
+	for end := size; end > 0; {
+		n := min(end, int64(len(buf)))
+		start := end - n
+		if _, err := f.ReadAt(buf[:n], start); err != nil {
+			return size
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return start + int64(i) + 1
+		}
+		end = start
 	}
 	return 0
 }
