@@ -866,6 +866,10 @@ func resolveLocalPath(cwd, p string) string {
 }
 
 func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, asJSON bool, stdin, cwd string, out, errOut *bytes.Buffer) int {
+	return s.runAndroidCLIWithHold(ctx, args, asJSON, stdin, cwd, false, nil, out, errOut)
+}
+
+func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []string, asJSON bool, stdin, cwd string, mutating bool, heldDevices []string, out, errOut *bytes.Buffer) int {
 	var clean []string
 	for _, a := range args {
 		if a == "--json" {
@@ -913,6 +917,19 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		return fail(err)
 	}
 
+	checkHold := func(serial string) error {
+		if !mutating || len(heldDevices) == 0 || serial == "" {
+			return nil
+		}
+		if slices.Contains(heldDevices, serial) {
+			ae := deviceui.NewActionError(deviceui.ErrCodeManualControl, deviceui.PhasePreflight, deviceui.EffectNone, "device is held for manual control; release control on the device canvas to resume")
+			ae.Retryable = false
+			ae.Reason = "manual_control"
+			return ae
+		}
+		return nil
+	}
+
 	resolveDevice := func(want string) (androiddevice.Device, error) {
 		list, err := cli.Devices(ctx)
 		if err != nil {
@@ -920,9 +937,15 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		}
 		for _, d := range list {
 			if want != "" && d.ID == want {
+				if herr := checkHold(d.ID); herr != nil {
+					return androiddevice.Device{}, herr
+				}
 				return androiddevice.Device{Bridge: cli, Serial: d.ID}, nil
 			}
 			if want == "" && d.Ready() {
+				if herr := checkHold(d.ID); herr != nil {
+					return androiddevice.Device{}, herr
+				}
 				return androiddevice.Device{Bridge: cli, Serial: d.ID}, nil
 			}
 		}

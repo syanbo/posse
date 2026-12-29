@@ -1263,61 +1263,123 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 				style.Gap(8),
 				style.Align(style.Center),
 			).Children(func() {
-				ui.DynamicOn(func() bool {
+				ui.DynamicOn(func() int {
 					s.trackState()
-					return s.aiActive
-				}, func(active bool) {
-					if !active {
-						return
+					if s.manualHold {
+						return 1
 					}
-					// 默认显示「AI 控制中」，悬停原地切换为居中「结束」并保持占位等宽，
-					// 既省掉独立按钮宽度，又避免鼠标停在右缘时因按钮缩窄触发反复进出抖动。
-					aiHovered := ui.NewSignal(false)
-					btn := ui.Box().Key("sb-end-ai").Style(
-						style.Padding(2, 6),
-						style.Radius(rSmall),
-						style.NoShrink(true),
-						style.Background(style.Transparent),
-						style.Hover(style.Background(pal.wash)),
-						hoverColorTransition,
-					).Role(ui.RoleButton).Label(m.DeviceStatusEndAI()).Tooltip(m.DeviceStatusEndAI())
-					pressable(btn)
-					btn.OnHover(func(in bool) { aiHovered.Set(in) })
-					btn.OnClick(func() {
-						aiHovered.Set(false)
-						s.clearAIPointer()
-						owner.sendSurfaceInput(s, plugin.SurfaceInput{Kind: "clear_cursor"})
-						owner.reclaimPluginDevice(s.pluginID, s.deviceID)
-						s.bumpState(owner)
-					})
-					btn.Children(func() {
-						ui.Row().Style(
-							style.Gap(4), style.Align(style.Center), style.NoShrink(true),
-							style.Opacity(func() float32 {
-								if aiHovered.Get() {
-									return 0
-								}
-								return 1
-							}),
-						).Children(func() {
-							styledIcon(iconSparkles, sz(12), style.Palette.Accent)
-							smallText(m.DeviceStatusAIActive(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+					if s.aiActive {
+						return 2
+					}
+					if !s.reclaimHintUntil.IsZero() && time.Now().Before(s.reclaimHintUntil) {
+						return 3
+					}
+					return 0
+				}, func(mode int) {
+					switch mode {
+					case 1:
+						holdHovered := ui.NewSignal(false)
+						btn := ui.Box().Key("sb-manual-hold").Style(
+							style.Padding(2, 6),
+							style.Radius(rSmall),
+							style.NoShrink(true),
+							style.Background(style.Transparent),
+							style.Hover(style.Background(pal.wash)),
+							hoverColorTransition,
+						).Role(ui.RoleButton).Label(m.DeviceStatusHandBackAI()).Tooltip(m.DeviceStatusHandBackAI())
+						pressable(btn)
+						btn.OnHover(func(in bool) { holdHovered.Set(in) })
+						btn.OnClick(func() {
+							holdHovered.Set(false)
+							owner.setPluginDeviceHold(s.pluginID, s.deviceID, false)
 						})
-						ui.Row().Style(
-							style.Position(style.Absolute),
-							style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
-							style.Gap(4), style.Align(style.Center), style.Justify(style.Center),
-							style.Opacity(func() float32 {
-								if aiHovered.Get() {
+						btn.Children(func() {
+							ui.Row().Style(
+								style.Gap(4), style.Align(style.Center), style.NoShrink(true),
+								style.Opacity(func() float32 {
+									if holdHovered.Get() {
+										return 0
+									}
 									return 1
-								}
-								return 0
-							}),
-						).Children(func() {
-							styledIcon(iconClose, sz(12), style.Palette.Danger)
-							smallText(m.DeviceStatusEndAI(), style.Palette.Danger, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+								}),
+							).Children(func() {
+								styledIcon(iconLock, sz(12), style.Palette.Warning)
+								smallText(m.DeviceStatusManualHold(), style.Palette.Warning, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+							})
+							ui.Row().Style(
+								style.Position(style.Absolute),
+								style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
+								style.Gap(4), style.Align(style.Center), style.Justify(style.Center),
+								style.Opacity(func() float32 {
+									if holdHovered.Get() {
+										return 1
+									}
+									return 0
+								}),
+							).Children(func() {
+								styledIcon(iconSparkles, sz(12), style.Palette.Accent)
+								smallText(m.DeviceStatusHandBackAI(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+							})
 						})
-					})
+					case 2:
+						// 默认显示「AI 控制中」，悬停原地切换为居中「结束」并保持占位等宽，
+						// 既省掉独立按钮宽度，又避免鼠标停在右缘时因按钮缩窄触发反复进出抖动。
+						aiHovered := ui.NewSignal(false)
+						btn := ui.Box().Key("sb-end-ai").Style(
+							style.Padding(2, 6),
+							style.Radius(rSmall),
+							style.NoShrink(true),
+							style.Background(style.Transparent),
+							style.Hover(style.Background(pal.wash)),
+							hoverColorTransition,
+						).Role(ui.RoleButton).Label(m.DeviceStatusEndAI()).Tooltip(m.DeviceStatusEndAI())
+						pressable(btn)
+						btn.OnHover(func(in bool) { aiHovered.Set(in) })
+						btn.OnClick(func() {
+							aiHovered.Set(false)
+							s.clearAIPointer()
+							owner.sendSurfaceInput(s, plugin.SurfaceInput{Kind: "clear_cursor"})
+							owner.reclaimPluginDevice(s.pluginID, s.deviceID)
+							s.showReclaimTakeOverHint(owner)
+							s.bumpState(owner)
+						})
+						btn.Children(func() {
+							ui.Row().Style(
+								style.Gap(4), style.Align(style.Center), style.NoShrink(true),
+								style.Opacity(func() float32 {
+									if aiHovered.Get() {
+										return 0
+									}
+									return 1
+								}),
+							).Children(func() {
+								styledIcon(iconSparkles, sz(12), style.Palette.Accent)
+								smallText(m.DeviceStatusAIActive(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+							})
+							ui.Row().Style(
+								style.Position(style.Absolute),
+								style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
+								style.Gap(4), style.Align(style.Center), style.Justify(style.Center),
+								style.Opacity(func() float32 {
+									if aiHovered.Get() {
+										return 1
+									}
+									return 0
+								}),
+							).Children(func() {
+								styledIcon(iconClose, sz(12), style.Palette.Danger)
+								smallText(m.DeviceStatusEndAI(), style.Palette.Danger, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+							})
+						})
+						surfaceStatusBarAction(m.DeviceStatusTakeOverAI(), "sb-take-over-ai", pal).OnClick(func() {
+							owner.setPluginDeviceHold(s.pluginID, s.deviceID, true)
+						})
+					case 3:
+						smallText(m.DeviceStatusAIReclaimed(), style.Palette.TextMuted, style.SingleLine(true), style.NoShrink(true))
+						surfaceStatusBarAction(m.DeviceStatusTakeOverAI(), "sb-take-over-hint", pal).OnClick(func() {
+							owner.setPluginDeviceHold(s.pluginID, s.deviceID, true)
+						})
+					}
 				})
 				switch {
 				case s.busyMessage != "":
@@ -1389,6 +1451,26 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 					}
 					smallText(fbLabel, style.Palette.Danger, style.NoShrink(true))
 				}
+				if !s.manualHold && !s.aiActive {
+					holdBtn := ui.Row().Key("sb-hold-toggle").Style(
+						style.Padding(2, 6),
+						style.Gap(4),
+						style.Radius(rRow),
+						style.Align(style.Center),
+						style.Shrink(0),
+						style.Hover(style.Background(pal.wash)),
+						hoverColorTransition,
+					).Role(ui.RoleButton).Label(m.DeviceStatusTakeOverAI()).Tooltip(m.DeviceStatusTakeOverAI())
+					pressable(holdBtn)
+					holdBtn.OnClick(func() {
+						owner.setPluginDeviceHold(s.pluginID, s.deviceID, true)
+					})
+					holdBtn.Children(func() {
+						styledIcon(iconLock, sz(12), style.Palette.TextMuted)
+						mutedText(m.DeviceStatusTakeOverAI(), style.SingleLine(true), style.NoShrink(true))
+					})
+				}
+
 				if s.settingsNeedReconnect {
 					surfaceStatusBarAction(m.DeviceStatusApplySettings(), "sb-apply-settings", pal).OnClick(func() {
 						s.settingsNeedReconnect = false

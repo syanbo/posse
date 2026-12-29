@@ -1130,6 +1130,11 @@ func (a *app) readPluginEvents(ctx context.Context, conn interface{ Close() erro
 			if json.Unmarshal(ev.Params, &req) == nil && req.DeviceID != "" {
 				a.onPluginSurfacePresent(ev.PluginID, req)
 			}
+		case "plugin.holdChanged":
+			var h pluginHoldEvent
+			if json.Unmarshal(ev.Params, &h) == nil && h.PluginID != "" && h.DeviceID != "" {
+				a.onPluginHoldChanged(h)
+			}
 		}
 	}
 }

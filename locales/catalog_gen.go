@@ -46443,6 +46443,78 @@ func (msgs Messages) DeviceStatusEndAI() string {
 	return Catalog.Format(msgs.locale, "deviceStatusEndAI", nil)
 }
 
+// DeviceStatusManualHold says "Manual control"
+// in the language the app shows.
+//
+// Badge when the user explicitly holds manual control of the device and
+// blocks agent writes.
+func DeviceStatusManualHold() string {
+	return Catalog.Say("deviceStatusManualHold", nil)
+}
+
+// DeviceStatusManualHold says "Manual control"
+// in the language of msgs.
+//
+// Badge when the user explicitly holds manual control of the device and
+// blocks agent writes.
+func (msgs Messages) DeviceStatusManualHold() string {
+	return Catalog.Format(msgs.locale, "deviceStatusManualHold", nil)
+}
+
+// DeviceStatusHandBackAI says "Hand back"
+// in the language the app shows.
+//
+// Hover action on the manual hold badge to hand write control back to
+// agents.
+func DeviceStatusHandBackAI() string {
+	return Catalog.Say("deviceStatusHandBackAI", nil)
+}
+
+// DeviceStatusHandBackAI says "Hand back"
+// in the language of msgs.
+//
+// Hover action on the manual hold badge to hand write control back to
+// agents.
+func (msgs Messages) DeviceStatusHandBackAI() string {
+	return Catalog.Format(msgs.locale, "deviceStatusHandBackAI", nil)
+}
+
+// DeviceStatusTakeOverAI says "Take over"
+// in the language the app shows.
+//
+// Button to pause agent write actions and hold manual control of the
+// device.
+func DeviceStatusTakeOverAI() string {
+	return Catalog.Say("deviceStatusTakeOverAI", nil)
+}
+
+// DeviceStatusTakeOverAI says "Take over"
+// in the language of msgs.
+//
+// Button to pause agent write actions and hold manual control of the
+// device.
+func (msgs Messages) DeviceStatusTakeOverAI() string {
+	return Catalog.Format(msgs.locale, "deviceStatusTakeOverAI", nil)
+}
+
+// DeviceStatusAIReclaimed says "AI paused"
+// in the language the app shows.
+//
+// Transient status shown after user clicks the canvas to interrupt an
+// in-flight agent action.
+func DeviceStatusAIReclaimed() string {
+	return Catalog.Say("deviceStatusAIReclaimed", nil)
+}
+
+// DeviceStatusAIReclaimed says "AI paused"
+// in the language of msgs.
+//
+// Transient status shown after user clicks the canvas to interrupt an
+// in-flight agent action.
+func (msgs Messages) DeviceStatusAIReclaimed() string {
+	return Catalog.Format(msgs.locale, "deviceStatusAIReclaimed", nil)
+}
+
 // DeviceStatusApplySettings says "Apply settings"
 // in the language the app shows.
 //

@@ -420,16 +420,18 @@ func (s *androidPluginServer) handleDeviceManage(_ context.Context, raw json.Raw
 
 func (s *androidPluginServer) handleCLIExec(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		Args  []string `json:"args"`
-		JSON  bool     `json:"json"`
-		Stdin string   `json:"stdin,omitempty"`
-		Cwd   string   `json:"cwd,omitempty"`
+		Args        []string `json:"args"`
+		JSON        bool     `json:"json"`
+		Stdin       string   `json:"stdin,omitempty"`
+		Cwd         string   `json:"cwd,omitempty"`
+		Mutating    bool     `json:"mutating,omitempty"`
+		HeldDevices []string `json:"heldDevices,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
 	var outBuf, errBuf bytes.Buffer
-	code := s.runAndroidCLI(ctx, p.Args, p.JSON, p.Stdin, p.Cwd, &outBuf, &errBuf)
+	code := s.runAndroidCLIWithHold(ctx, p.Args, p.JSON, p.Stdin, p.Cwd, p.Mutating, p.HeldDevices, &outBuf, &errBuf)
 	return map[string]any{
 		"stdout":   outBuf.String(),
 		"stderr":   errBuf.String(),

@@ -90,6 +90,7 @@ type pluginDeviceState struct {
 	rebootSess    *pluginSurfaceSession
 	rebootWin     *mygo.Window
 	lastFrameSize map[string][2]int // "pluginId:deviceId" → 最近一次画面宽高，重开同设备时直接按实测比例建窗不跳变
+	holds         map[string]int64  // pluginHoldMapKey(pluginID, deviceID) → expiresAt unix seconds
 }
 
 type pluginDetachedWindow struct {
@@ -324,6 +325,10 @@ type pluginSurfaceSession struct {
 	busyProgress          float64
 	canCancelBusy         bool
 	aiActive              bool
+	manualHold            bool
+	manualHoldUntil       int64
+	reclaimHintUntil      time.Time
+	reclaimHintTimer      *time.Timer
 	aiCursor              *plugin.SurfaceCursor
 	aiCursorUntil         time.Time
 	aiCursorSeq           uint64
@@ -1814,16 +1819,20 @@ func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 		stateKey = fmt.Sprintf("%s-mirror-%s", cmp.Or(dev.Platform, "device"), dev.ID)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	held, holdUntil := owner.currentPluginHold(dev.PluginID, dev.ID)
 	sess := &pluginSurfaceSession{
-		pluginID:   dev.PluginID,
-		platform:   dev.Platform,
-		deviceID:   dev.ID,
-		deviceName: cmp.Or(dev.Name, dev.ID),
-		deviceKind: dev.Kind,
-		stateKey:   stateKey,
-		cancel:     cancel,
-		loading:    true,
+		pluginID:        dev.PluginID,
+		platform:        dev.Platform,
+		deviceID:        dev.ID,
+		deviceName:      cmp.Or(dev.Name, dev.ID),
+		deviceKind:      dev.Kind,
+		stateKey:        stateKey,
+		cancel:          cancel,
+		loading:         true,
+		manualHold:      held,
+		manualHoldUntil: holdUntil,
 	}
+	owner.refreshPluginHolds()
 	if owner.win != nil {
 		owner.openPluginSurfaceWindow(sess, true)
 	} else {
@@ -3943,6 +3952,9 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			s.screenRef.Focus()
 			if s.aiActive {
 				s.clearAIPointer()
+				if !s.manualHold {
+					s.showReclaimTakeOverHint(owner)
+				}
 				s.bumpState(owner)
 			}
 			owner.reclaimPluginDevice(s.pluginID, s.deviceID)
@@ -4307,6 +4319,170 @@ func (a *app) reclaimPluginDevice(pluginID, deviceID string) {
 			"pluginId": pluginID,
 			"deviceId": deviceID,
 		}, nil)
+	}()
+}
+
+type pluginHoldEvent struct {
+	PluginID  string `json:"pluginId"`
+	DeviceID  string `json:"deviceId"`
+	Active    bool   `json:"active"`
+	Since     int64  `json:"since,omitempty"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+func pluginHoldMapKey(pluginID, deviceID string) string {
+	id := strings.TrimSpace(deviceID)
+	if pluginID == plugin.OfficialIOS {
+		id = strings.ToLower(strings.ReplaceAll(id, "-", ""))
+	}
+	return pluginID + "\x00" + id
+}
+
+func (a *app) currentPluginHold(pluginID, deviceID string) (bool, int64) {
+	owner := a.windowOwner()
+	key := pluginHoldMapKey(pluginID, deviceID)
+	owner.pluginDev.mu.RLock()
+	exp, ok := owner.pluginDev.holds[key]
+	owner.pluginDev.mu.RUnlock()
+	if !ok {
+		return false, 0
+	}
+	if exp > 0 && time.Now().Unix() >= exp {
+		return false, 0
+	}
+	return true, exp
+}
+
+func (s *pluginSurfaceSession) clearReclaimHint() {
+	if s.reclaimHintTimer != nil {
+		s.reclaimHintTimer.Stop()
+		s.reclaimHintTimer = nil
+	}
+	s.reclaimHintUntil = time.Time{}
+}
+
+func (s *pluginSurfaceSession) showReclaimTakeOverHint(owner *app) {
+	s.clearReclaimHint()
+	s.reclaimHintUntil = time.Now().Add(5 * time.Second)
+	s.reclaimHintTimer = time.AfterFunc(5*time.Second, func() {
+		owner.runOnMainQuiet(func() {
+			if !s.reclaimHintUntil.IsZero() && !time.Now().Before(s.reclaimHintUntil) {
+				s.reclaimHintUntil = time.Time{}
+				s.reclaimHintTimer = nil
+				s.bumpState(owner)
+			}
+		})
+	})
+}
+
+func (a *app) syncPluginHoldToSurfaces(pluginID, deviceID string, active bool, expiresAt int64) {
+	owner := a.windowOwner()
+	wantKey := pluginHoldMapKey(pluginID, deviceID)
+	owner.pluginDev.mu.RLock()
+	var targets []*pluginSurfaceSession
+	if owner.pluginDev.docked != nil && pluginHoldMapKey(owner.pluginDev.docked.pluginID, owner.pluginDev.docked.deviceID) == wantKey {
+		targets = append(targets, owner.pluginDev.docked)
+	}
+	for _, slot := range owner.pluginDev.detached {
+		if slot != nil && slot.sess != nil && pluginHoldMapKey(slot.sess.pluginID, slot.sess.deviceID) == wantKey {
+			targets = append(targets, slot.sess)
+		}
+	}
+	owner.pluginDev.mu.RUnlock()
+	for _, sess := range targets {
+		sess.manualHold = active
+		sess.manualHoldUntil = expiresAt
+		if active {
+			sess.clearAIPointer()
+			sess.clearReclaimHint()
+		}
+		sess.bumpState(owner)
+	}
+}
+
+func (a *app) onPluginHoldChanged(ev pluginHoldEvent) {
+	owner := a.windowOwner()
+	key := pluginHoldMapKey(ev.PluginID, ev.DeviceID)
+	owner.pluginDev.mu.Lock()
+	if owner.pluginDev.holds == nil {
+		owner.pluginDev.holds = map[string]int64{}
+	}
+	if ev.Active {
+		owner.pluginDev.holds[key] = ev.ExpiresAt
+	} else {
+		delete(owner.pluginDev.holds, key)
+	}
+	owner.pluginDev.mu.Unlock()
+	owner.runOnMainQuiet(func() {
+		owner.syncPluginHoldToSurfaces(ev.PluginID, ev.DeviceID, ev.Active, ev.ExpiresAt)
+	})
+}
+
+func (a *app) refreshPluginHolds() {
+	owner := a.windowOwner()
+	c := owner.baseClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var out struct {
+			Holds []pluginHoldEvent `json:"holds"`
+		}
+		if err := c.Call(ctx, "plugin.holds", nil, &out); err != nil {
+			return
+		}
+		next := make(map[string]int64, len(out.Holds))
+		for _, h := range out.Holds {
+			if h.Active && h.PluginID != "" && h.DeviceID != "" {
+				next[pluginHoldMapKey(h.PluginID, h.DeviceID)] = h.ExpiresAt
+			}
+		}
+		owner.pluginDev.mu.Lock()
+		owner.pluginDev.holds = next
+		var all []*pluginSurfaceSession
+		if owner.pluginDev.docked != nil {
+			all = append(all, owner.pluginDev.docked)
+		}
+		for _, slot := range owner.pluginDev.detached {
+			if slot != nil && slot.sess != nil {
+				all = append(all, slot.sess)
+			}
+		}
+		owner.pluginDev.mu.Unlock()
+		owner.runOnMainQuiet(func() {
+			for _, sess := range all {
+				exp, ok := next[pluginHoldMapKey(sess.pluginID, sess.deviceID)]
+				if sess.manualHold != ok || sess.manualHoldUntil != exp {
+					sess.manualHold = ok
+					sess.manualHoldUntil = exp
+					if ok {
+						sess.clearAIPointer()
+						sess.clearReclaimHint()
+					}
+					sess.bumpState(owner)
+				}
+			}
+		})
+	}()
+}
+
+func (a *app) setPluginDeviceHold(pluginID, deviceID string, hold bool) {
+	owner := a.windowOwner()
+	c := owner.baseClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		var out pluginHoldEvent
+		if err := c.Call(ctx, "plugin.setHold", map[string]any{
+			"pluginId": pluginID,
+			"deviceId": deviceID,
+			"hold":     hold,
+		}, &out); err != nil {
+			return
+		}
+		if out.PluginID != "" && out.DeviceID != "" {
+			owner.onPluginHoldChanged(out)
+		}
 	}()
 }
 

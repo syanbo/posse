@@ -750,6 +750,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(rest) == 0 {
 			return fail(errors.New("usage: posse ios boot <udid>"))
 		}
+		if herr := checkIOSHold(ctx, rest[0]); herr != nil {
+			return fail(herr)
+		}
 		if err := tc.Boot(ctx, rest[0]); err != nil {
 			return fail(err)
 		}
@@ -764,6 +767,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}
 		if len(rest) == 0 {
 			return fail(errors.New("usage: posse ios shutdown <udid>"))
+		}
+		if herr := checkIOSHold(ctx, rest[0]); herr != nil {
+			return fail(herr)
 		}
 		if err := tc.Shutdown(ctx, rest[0]); err != nil {
 			return fail(err)

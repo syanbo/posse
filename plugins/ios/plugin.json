@@ -38,7 +38,8 @@
       "platform": "ios",
       "title": "iOS",
       "icon": "phone",
-      "supportsHotplug": true
+      "supportsHotplug": true,
+      "supportsHold": true
     },
     "settings": [
       {

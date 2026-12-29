@@ -14447,6 +14447,22 @@
   "@deviceStatusEndAI": {
     "description": "Button to reclaim control from an agent."
   },
+  "deviceStatusManualHold": "Manual control",
+  "@deviceStatusManualHold": {
+    "description": "Badge when the user explicitly holds manual control of the device and blocks agent writes."
+  },
+  "deviceStatusHandBackAI": "Hand back",
+  "@deviceStatusHandBackAI": {
+    "description": "Hover action on the manual hold badge to hand write control back to agents."
+  },
+  "deviceStatusTakeOverAI": "Take over",
+  "@deviceStatusTakeOverAI": {
+    "description": "Button to pause agent write actions and hold manual control of the device."
+  },
+  "deviceStatusAIReclaimed": "AI paused",
+  "@deviceStatusAIReclaimed": {
+    "description": "Transient status shown after user clicks the canvas to interrupt an in-flight agent action."
+  },
   "deviceStatusApplySettings": "Apply settings",
   "@deviceStatusApplySettings": {
     "description": "Button in bottom bar to reconnect with updated video settings."

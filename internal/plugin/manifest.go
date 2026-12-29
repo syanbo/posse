@@ -150,6 +150,7 @@ type DeviceProviderSpec struct {
 	TitleZh         string `json:"titleZh,omitempty"`
 	Icon            string `json:"icon,omitempty"`
 	SupportsHotplug bool   `json:"supportsHotplug,omitempty"`
+	SupportsHold    bool   `json:"supportsHold,omitempty"`
 }
 
 // SettingSpec 定义静态 Schema 配置项，在“设置 → 插件”自动渲染，无需启动插件进程。

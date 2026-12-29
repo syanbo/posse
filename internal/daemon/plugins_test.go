@@ -114,6 +114,10 @@ func TestPluginCLIIsMutatingAndActiveCancel(t *testing.T) {
 		{"throttle", "status", "-s", "SER1"},
 		{"record", "start", "-s", "SER1"},
 		{"record", "--duration", "4s"},
+		{"wait", "-u", "SIM-1", "--present", "Login"},
+		{"runner", "doctor"},
+		{"runner", "status"},
+		{"runner", "teams"},
 		{"dumpsys", "window", "windows", "--grep", "mFrame"},
 		{"prop", "--prefix", "hw_sc."},
 	}
@@ -121,6 +125,15 @@ func TestPluginCLIIsMutatingAndActiveCancel(t *testing.T) {
 		if mut, _ := pluginCLIIsMutating(plugin.OfficialAndroid, args); mut {
 			t.Fatalf("expected read-only args %v not to be marked mutating", args)
 		}
+		if mut, _ := pluginCLIIsMutating(plugin.OfficialIOS, args); mut {
+			t.Fatalf("expected read-only iOS args %v not to be marked mutating", args)
+		}
+	}
+	if kind, canCancel, dev := classifyPluginCLI(plugin.OfficialIOS, []string{"wait", "-u", "SIM-1", "--present", "Login"}); kind != pluginCLIObserveLong || !canCancel || dev != "SIM-1" {
+		t.Fatalf("classifyPluginCLI(wait) = (%v, %v, %q), want (observeLong, true, SIM-1)", kind, canCancel, dev)
+	}
+	if kind, canCancel, dev := classifyPluginCLI(plugin.OfficialAndroid, []string{"record", "start", "-s", "SER1"}); kind != pluginCLIObserveLong || canCancel || dev != "SER1" {
+		t.Fatalf("classifyPluginCLI(record) = (%v, %v, %q), want (observeLong, false, SER1)", kind, canCancel, dev)
 	}
 
 	mutating := []struct {
@@ -137,7 +150,7 @@ func TestPluginCLIIsMutatingAndActiveCancel(t *testing.T) {
 		// Android 单设备省略 -s 时第二参数是 APK 路径/包名，deviceID 必须留空以匹配人工接管取消
 		{plugin.OfficialAndroid, []string{"install", "/tmp/demo.apk"}, ""},
 		{plugin.OfficialAndroid, []string{"launch", "com.example.app"}, ""},
-		{plugin.OfficialIOS, []string{"wait", "-u", "SIM-1", "--present", "Login"}, "SIM-1"},
+		{plugin.OfficialIOS, []string{"runner", "start", "-u", "UDID-1"}, "UDID-1"},
 		{plugin.OfficialIOS, []string{"install", "B5FE03A4-8473-4725-87ED-3A03895C5F9E", "/tmp/Demo.app"}, "B5FE03A4-8473-4725-87ED-3A03895C5F9E"},
 		{plugin.OfficialIOS, []string{"install", "/tmp/Demo.app"}, ""},
 		{plugin.OfficialIOS, []string{"unknown-write-cmd"}, ""},
@@ -169,5 +182,61 @@ func TestPluginCLIIsMutatingAndActiveCancel(t *testing.T) {
 	d.cancelActivePluginCLIByTerminal("term-a")
 	if ctx2.Err() == nil || ctx3.Err() != nil {
 		t.Fatalf("terminal exit cancel mismatch: ctx2=%v ctx3=%v", ctx2.Err(), ctx3.Err())
+	}
+}
+
+func TestPluginHoldDesktopMethodsRegistered(t *testing.T) {
+	if write, ok := rpc.DesktopMethod("plugin.holds"); !ok || write {
+		t.Fatalf("plugin.holds DesktopMethod = (%v, %v), want (false, true)", write, ok)
+	}
+	if write, ok := rpc.DesktopMethod("plugin.setHold"); !ok || !write {
+		t.Fatalf("plugin.setHold DesktopMethod = (%v, %v), want (true, true)", write, ok)
+	}
+}
+
+func TestPluginHoldOrderRaceAndUDIDNormalization(t *testing.T) {
+	d := &Daemon{}
+	const udidDashed = "00008130-0011223344556677"
+	const udidCompact = "000081300011223344556677"
+
+	// 验证并发 setHold 与 registerActivePluginCLIAndSnapshotHolds 不存在“既未取消也未看到 Hold”的空档。
+	for i := 0; i < 1000; i++ {
+		d.setPluginDeviceHold(plugin.OfficialIOS, udidDashed, false, 0)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan []string, 1)
+		release := make(chan struct{})
+		go func() {
+			id, held := d.registerActivePluginCLIAndSnapshotHolds(plugin.OfficialIOS, udidCompact, "t1", cancel)
+			done <- held
+			<-release
+			d.unregisterActivePluginCLI(id)
+		}()
+		d.setPluginDeviceHold(plugin.OfficialIOS, udidDashed, true, time.Minute)
+		held := <-done
+		sawHold := false
+		for _, h := range held {
+			if samePluginDeviceID(plugin.OfficialIOS, h, udidCompact) {
+				sawHold = true
+				break
+			}
+		}
+		if !sawHold && ctx.Err() == nil {
+			close(release)
+			t.Fatalf("iteration %d: write call neither saw hold nor got canceled", i)
+		}
+		close(release)
+		cancel()
+	}
+
+	// 验证 TTL 自动释放。
+	d.setPluginDeviceHold(plugin.OfficialAndroid, "SER-TTL", true, 30*time.Millisecond)
+	_, heldNow := d.registerActivePluginCLIAndSnapshotHolds(plugin.OfficialAndroid, "SER-TTL", "", nil)
+	if len(heldNow) != 1 || heldNow[0] != "SER-TTL" {
+		t.Fatalf("expected SER-TTL held immediately, got %v", heldNow)
+	}
+	time.Sleep(80 * time.Millisecond)
+	_, heldAfter := d.registerActivePluginCLIAndSnapshotHolds(plugin.OfficialAndroid, "SER-TTL", "", nil)
+	if len(heldAfter) != 0 {
+		t.Fatalf("expected SER-TTL hold expired after TTL, got %v", heldAfter)
 	}
 }

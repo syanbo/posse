@@ -7,9 +7,43 @@ import (
 	"path"
 	"strings"
 
+	"posse/internal/deviceui"
 	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iossim"
 )
+
+type iosHoldPolicyKey struct{}
+
+type iosHoldPolicy struct {
+	mutating    bool
+	heldDevices []string
+}
+
+func withIOSHoldPolicy(ctx context.Context, mutating bool, heldDevices []string) context.Context {
+	if !mutating || len(heldDevices) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, iosHoldPolicyKey{}, iosHoldPolicy{
+		mutating:    mutating,
+		heldDevices: heldDevices,
+	})
+}
+
+func checkIOSHold(ctx context.Context, udid string) error {
+	p, ok := ctx.Value(iosHoldPolicyKey{}).(iosHoldPolicy)
+	if !ok || !p.mutating || len(p.heldDevices) == 0 || strings.TrimSpace(udid) == "" {
+		return nil
+	}
+	for _, h := range p.heldDevices {
+		if iosdevice.SameUDID(h, udid) {
+			ae := deviceui.NewActionError(deviceui.ErrCodeManualControl, deviceui.PhasePreflight, deviceui.EffectNone, "device is held for manual control; release control on the device canvas to resume")
+			ae.Retryable = false
+			ae.Reason = "manual_control"
+			return ae
+		}
+	}
+	return nil
+}
 
 type resolvedIOSDevice struct {
 	UDID     string
@@ -49,11 +83,17 @@ func (s *iosPluginServer) resolveAnyIOSDevice(ctx context.Context, want string) 
 	if strings.TrimSpace(want) != "" {
 		for _, d := range physList {
 			if iosdevice.SameUDID(d.UDID, want) || strings.EqualFold(d.Name, want) || strings.EqualFold(d.DisplayName(), want) {
+				if herr := checkIOSHold(ctx, d.UDID); herr != nil {
+					return resolvedIOSDevice{}, herr
+				}
 				return resolvedIOSDevice{UDID: d.UDID, Name: d.DisplayName(), Physical: true, PhysDev: d}, nil
 			}
 		}
 		for _, d := range sims {
 			if iosdevice.SameUDID(d.UDID, want) || strings.EqualFold(d.Name, want) {
+				if herr := checkIOSHold(ctx, d.UDID); herr != nil {
+					return resolvedIOSDevice{}, herr
+				}
 				return resolvedIOSDevice{UDID: d.UDID, Name: d.DisplayName(), Physical: false, SimDev: d}, nil
 			}
 		}
@@ -62,11 +102,17 @@ func (s *iosPluginServer) resolveAnyIOSDevice(ctx context.Context, want string) 
 
 	for _, d := range sims {
 		if d.Booted() {
+			if herr := checkIOSHold(ctx, d.UDID); herr != nil {
+				return resolvedIOSDevice{}, herr
+			}
 			return resolvedIOSDevice{UDID: d.UDID, Name: d.DisplayName(), Physical: false, SimDev: d}, nil
 		}
 	}
 	if len(physList) > 0 {
 		d := physList[0]
+		if herr := checkIOSHold(ctx, d.UDID); herr != nil {
+			return resolvedIOSDevice{}, herr
+		}
 		return resolvedIOSDevice{UDID: d.UDID, Name: d.DisplayName(), Physical: true, PhysDev: d}, nil
 	}
 	return resolvedIOSDevice{}, errors.New("no booted iOS simulator or USB iPhone found")
@@ -82,6 +128,9 @@ func (s *iosPluginServer) resolvePhysicalIOSDevice(ctx context.Context, want str
 	if want != "" {
 		for _, d := range physList {
 			if iosdevice.SameUDID(d.UDID, want) || strings.EqualFold(d.Name, want) || strings.EqualFold(d.DisplayName(), want) {
+				if herr := checkIOSHold(ctx, d.UDID); herr != nil {
+					return iosdevice.Device{}, herr
+				}
 				return d, nil
 			}
 		}
@@ -89,6 +138,9 @@ func (s *iosPluginServer) resolvePhysicalIOSDevice(ctx context.Context, want str
 	}
 	if len(physList) == 0 {
 		return iosdevice.Device{}, errors.New("no USB physical iOS device found")
+	}
+	if herr := checkIOSHold(ctx, physList[0].UDID); herr != nil {
+		return iosdevice.Device{}, herr
 	}
 	return physList[0], nil
 }

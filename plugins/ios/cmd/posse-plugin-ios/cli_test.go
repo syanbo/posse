@@ -426,3 +426,22 @@ func TestFindTextMatchNodesDeranksOccludedAndDisabled(t *testing.T) {
 		t.Fatalf("off-screen preloaded UITableView cell must not match scroll-to before scrolling into view, got %+v", got)
 	}
 }
+
+func TestCheckIOSHoldNormalization(t *testing.T) {
+	ctx := withIOSHoldPolicy(context.Background(), true, []string{"00008130-0011223344556677"})
+	if err := checkIOSHold(ctx, "000081300011223344556677"); err == nil {
+		t.Fatal("expected compact UDID to match dashed held UDID")
+	} else {
+		var ae *deviceui.ActionError
+		if !errors.As(err, &ae) || ae.Code != deviceui.ErrCodeManualControl || ae.Effect != deviceui.EffectNone {
+			t.Fatalf("unexpected hold error: %#v", err)
+		}
+	}
+	if err := checkIOSHold(ctx, "OTHER-UDID"); err != nil {
+		t.Fatalf("unexpected hold error for unheld device: %v", err)
+	}
+	readCtx := withIOSHoldPolicy(context.Background(), false, []string{"00008130-0011223344556677"})
+	if err := checkIOSHold(readCtx, "00008130-0011223344556677"); err != nil {
+		t.Fatalf("read-only call must not be blocked by hold: %v", err)
+	}
+}

@@ -38,7 +38,8 @@
       "platform": "android",
       "title": "Android",
       "icon": "phone",
-      "supportsHotplug": true
+      "supportsHotplug": true,
+      "supportsHold": true
     },
     "settings": [
       {

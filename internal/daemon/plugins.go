@@ -129,6 +129,8 @@ func (d *Daemon) registerPlugins(srv *rpc.Server) {
 	srv.Handle("plugin.setSettings", d.pluginSetSettings)
 	srv.Handle("plugin.devices", d.pluginDevices)
 	srv.Handle("plugin.reclaim", d.pluginReclaim)
+	srv.Handle("plugin.setHold", d.pluginSetHold)
+	srv.Handle("plugin.holds", d.pluginHoldsList)
 	srv.Handle("plugin.cliExec", d.pluginCLIExec)
 	srv.Handle("plugin.surfaceInput", d.pluginSurfaceInput)
 	srv.Handle("plugin.surfaceAction", d.pluginSurfaceAction)
@@ -355,24 +357,116 @@ type pluginActiveCLICall struct {
 	cancel     context.CancelFunc
 }
 
-func (d *Daemon) registerActivePluginCLI(pluginID, deviceID, terminalID string, cancel context.CancelFunc) uint64 {
-	d.pluginCLIMu.Lock()
-	defer d.pluginCLIMu.Unlock()
-	if d.pluginCLIActive == nil {
-		d.pluginCLIActive = map[uint64]pluginActiveCLICall{}
-	}
-	d.pluginCLISeq++
-	id := d.pluginCLISeq
-	d.pluginCLIActive[id] = pluginActiveCLICall{
-		pluginID:   pluginID,
-		deviceID:   deviceID,
-		terminalID: terminalID,
-		cancel:     cancel,
+type pluginHoldKey struct {
+	pluginID string
+	deviceID string
+}
+
+type pluginDeviceHold struct {
+	pluginID  string
+	deviceID  string
+	since     int64
+	expiresAt time.Time
+	lastTouch time.Time
+	gen       uint64
+	timer     *time.Timer
+}
+
+// pluginHoldView 描述单台设备当前的人工接管状态，用于 plugin.holds 查询与 plugin.holdChanged 广播。
+type pluginHoldView struct {
+	PluginID  string `json:"pluginId"`
+	DeviceID  string `json:"deviceId"`
+	Active    bool   `json:"active"`
+	Since     int64  `json:"since,omitempty"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+const (
+	defaultPluginHoldTTL        = 30 * time.Minute
+	maxPluginHoldTTL            = 2 * time.Hour
+	pluginHoldTouchThrottle     = time.Second
+	pluginManualControlErrorMsg = "device is held for manual control; release control on the device canvas to resume"
+)
+
+func normalizePluginDeviceID(pluginID, id string) string {
+	id = strings.TrimSpace(id)
+	if pluginID == plugin.OfficialIOS {
+		return strings.ToLower(strings.ReplaceAll(id, "-", ""))
 	}
 	return id
 }
 
+func samePluginDeviceID(pluginID, a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return normalizePluginDeviceID(pluginID, a) == normalizePluginDeviceID(pluginID, b)
+}
+
+func makePluginHoldKey(pluginID, deviceID string) pluginHoldKey {
+	return pluginHoldKey{
+		pluginID: pluginID,
+		deviceID: normalizePluginDeviceID(pluginID, deviceID),
+	}
+}
+
+func pluginManualControlRPCError() *rpc.Error {
+	data, _ := json.Marshal(map[string]any{
+		"phase":     "preflight",
+		"effect":    "none",
+		"retryable": false,
+		"reason":    "manual_control",
+	})
+	return &rpc.Error{
+		Code:    "manual_control",
+		Message: pluginManualControlErrorMsg,
+		Data:    data,
+	}
+}
+
+func (d *Daemon) registerActivePluginCLI(pluginID, deviceID, terminalID string, cancel context.CancelFunc) uint64 {
+	id, _ := d.registerActivePluginCLIAndSnapshotHolds(pluginID, deviceID, terminalID, cancel)
+	return id
+}
+
+// registerActivePluginCLIAndSnapshotHolds 在同一临界区内登记活跃调用并拷贝该插件所有未过期 Hold 设备，
+// 与 setHold 持同一把锁，消除“刚开启接管但未取消也未拦截”的竞态窗口。
+func (d *Daemon) registerActivePluginCLIAndSnapshotHolds(pluginID, deviceID, terminalID string, cancel context.CancelFunc) (uint64, []string) {
+	d.pluginCLIMu.Lock()
+	defer d.pluginCLIMu.Unlock()
+	var id uint64
+	if cancel != nil {
+		if d.pluginCLIActive == nil {
+			d.pluginCLIActive = map[uint64]pluginActiveCLICall{}
+		}
+		d.pluginCLISeq++
+		id = d.pluginCLISeq
+		d.pluginCLIActive[id] = pluginActiveCLICall{
+			pluginID:   pluginID,
+			deviceID:   deviceID,
+			terminalID: terminalID,
+			cancel:     cancel,
+		}
+	}
+	now := time.Now()
+	var held []string
+	for k, h := range d.pluginHolds {
+		if k.pluginID != pluginID {
+			continue
+		}
+		if !h.expiresAt.IsZero() && !now.Before(h.expiresAt) {
+			continue
+		}
+		held = append(held, h.deviceID)
+	}
+	return id, held
+}
+
 func (d *Daemon) unregisterActivePluginCLI(id uint64) {
+	if id == 0 {
+		return
+	}
 	d.pluginCLIMu.Lock()
 	delete(d.pluginCLIActive, id)
 	d.pluginCLIMu.Unlock()
@@ -382,7 +476,7 @@ func (d *Daemon) cancelActivePluginCLI(pluginID, deviceID string) {
 	d.pluginCLIMu.Lock()
 	var cancels []context.CancelFunc
 	for id, call := range d.pluginCLIActive {
-		if call.pluginID == pluginID && (deviceID == "" || call.deviceID == "" || call.deviceID == deviceID) {
+		if call.pluginID == pluginID && (deviceID == "" || call.deviceID == "" || samePluginDeviceID(pluginID, call.deviceID, deviceID)) {
 			cancels = append(cancels, call.cancel)
 			delete(d.pluginCLIActive, id)
 		}
@@ -411,9 +505,193 @@ func (d *Daemon) cancelActivePluginCLIByTerminal(terminalID string) {
 	}
 }
 
-// pluginCLIIsMutating 判断设备插件 CLI 是否为写操作并提取目标设备 ID，
-// 仅用于在用户点击画布人工接管或终端退出时即时取消在途写命令（不阻塞审批）。
-func pluginCLIIsMutating(pluginID string, args []string) (mutating bool, deviceID string) {
+func (d *Daemon) broadcastPluginHold(view pluginHoldView) {
+	raw, err := json.Marshal(view)
+	if err != nil {
+		return
+	}
+	d.pluginSubs.broadcast(pluginEventEnvelope{
+		PluginID: view.PluginID,
+		Event:    "plugin.holdChanged",
+		Params:   raw,
+	})
+}
+
+func (d *Daemon) setPluginDeviceHold(pluginID, deviceID string, hold bool, ttl time.Duration) pluginHoldView {
+	if ttl <= 0 {
+		ttl = defaultPluginHoldTTL
+	}
+	if ttl > maxPluginHoldTTL {
+		ttl = maxPluginHoldTTL
+	}
+	key := makePluginHoldKey(pluginID, deviceID)
+	now := time.Now()
+
+	d.pluginCLIMu.Lock()
+	if d.pluginHolds == nil {
+		d.pluginHolds = map[pluginHoldKey]*pluginDeviceHold{}
+	}
+	prev := d.pluginHolds[key]
+	if prev != nil && prev.timer != nil {
+		prev.timer.Stop()
+	}
+	var view pluginHoldView
+	var cancels []context.CancelFunc
+	if hold {
+		d.pluginCLISeq++
+		gen := d.pluginCLISeq
+		since := now.Unix()
+		if prev != nil && prev.since > 0 {
+			since = prev.since
+		}
+		exp := now.Add(ttl)
+		entry := &pluginDeviceHold{
+			pluginID:  pluginID,
+			deviceID:  deviceID,
+			since:     since,
+			expiresAt: exp,
+			lastTouch: now,
+			gen:       gen,
+		}
+		entry.timer = time.AfterFunc(ttl, func() {
+			d.expirePluginHold(key, gen)
+		})
+		d.pluginHolds[key] = entry
+		view = pluginHoldView{
+			PluginID:  pluginID,
+			DeviceID:  deviceID,
+			Active:    true,
+			Since:     since,
+			ExpiresAt: exp.Unix(),
+			Reason:    "user",
+		}
+		for id, call := range d.pluginCLIActive {
+			if call.pluginID == pluginID && (deviceID == "" || call.deviceID == "" || samePluginDeviceID(pluginID, call.deviceID, deviceID)) {
+				cancels = append(cancels, call.cancel)
+				delete(d.pluginCLIActive, id)
+			}
+		}
+	} else {
+		rawDev := deviceID
+		if prev != nil && prev.deviceID != "" {
+			rawDev = prev.deviceID
+		}
+		delete(d.pluginHolds, key)
+		view = pluginHoldView{
+			PluginID: pluginID,
+			DeviceID: rawDev,
+			Active:   false,
+			Reason:   "user",
+		}
+	}
+	d.pluginCLIMu.Unlock()
+
+	for _, fn := range cancels {
+		fn()
+	}
+	d.broadcastPluginHold(view)
+	return view
+}
+
+func (d *Daemon) expirePluginHold(key pluginHoldKey, gen uint64) {
+	d.pluginCLIMu.Lock()
+	cur := d.pluginHolds[key]
+	if cur == nil || cur.gen != gen {
+		d.pluginCLIMu.Unlock()
+		return
+	}
+	view := pluginHoldView{
+		PluginID: cur.pluginID,
+		DeviceID: cur.deviceID,
+		Active:   false,
+		Reason:   "ttl",
+	}
+	delete(d.pluginHolds, key)
+	d.pluginCLIMu.Unlock()
+	d.broadcastPluginHold(view)
+}
+
+func (d *Daemon) touchPluginHoldBySession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	now := time.Now()
+	d.pluginCLIMu.Lock()
+	key, ok := d.pluginSurfaceDevices[sessionID]
+	if !ok {
+		d.pluginCLIMu.Unlock()
+		return
+	}
+	h := d.pluginHolds[key]
+	if h == nil || now.Sub(h.lastTouch) < pluginHoldTouchThrottle {
+		d.pluginCLIMu.Unlock()
+		return
+	}
+	if h.timer != nil {
+		h.timer.Stop()
+	}
+	d.pluginCLISeq++
+	gen := d.pluginCLISeq
+	h.gen = gen
+	h.lastTouch = now
+	h.expiresAt = now.Add(defaultPluginHoldTTL)
+	h.timer = time.AfterFunc(defaultPluginHoldTTL, func() {
+		d.expirePluginHold(key, gen)
+	})
+	d.pluginCLIMu.Unlock()
+}
+
+func (d *Daemon) pluginSetHold(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		PluginID string `json:"pluginId"`
+		DeviceID string `json:"deviceId"`
+		Hold     bool   `json:"hold"`
+		TTLSec   int    `json:"ttlSec,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.PluginID) == "" || strings.TrimSpace(p.DeviceID) == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "pluginId and deviceId are required")
+	}
+	var ttl time.Duration
+	if p.TTLSec > 0 {
+		ttl = time.Duration(p.TTLSec) * time.Second
+	}
+	return d.setPluginDeviceHold(p.PluginID, p.DeviceID, p.Hold, ttl), nil
+}
+
+func (d *Daemon) pluginHoldsList(_ context.Context, _ json.RawMessage) (any, error) {
+	now := time.Now()
+	d.pluginCLIMu.Lock()
+	list := make([]pluginHoldView, 0, len(d.pluginHolds))
+	for _, h := range d.pluginHolds {
+		if !h.expiresAt.IsZero() && !now.Before(h.expiresAt) {
+			continue
+		}
+		list = append(list, pluginHoldView{
+			PluginID:  h.pluginID,
+			DeviceID:  h.deviceID,
+			Active:    true,
+			Since:     h.since,
+			ExpiresAt: h.expiresAt.Unix(),
+		})
+	}
+	d.pluginCLIMu.Unlock()
+	return map[string]any{"holds": list}, nil
+}
+
+type pluginCLIKind int
+
+const (
+	pluginCLIRead pluginCLIKind = iota
+	pluginCLIObserveLong
+	pluginCLIWrite
+)
+
+// classifyPluginCLI 将设备插件 CLI 分为只读、长观察（wait/record）与写操作三类，并提取目标设备 ID。
+// 人工 Hold 只拦截写操作；用户点画布隐式接管取消写操作与 wait，但不取消 record。
+func classifyPluginCLI(pluginID string, args []string) (kind pluginCLIKind, cancelOnReclaim bool, deviceID string) {
 	var sub string
 	var secondPos string
 	var secondPosRaw string
@@ -467,19 +745,33 @@ func pluginCLIIsMutating(pluginID string, args []string) (mutating bool, deviceI
 	}
 	switch sub {
 	case "", "guide", "help", "devices", "observe", "top", "logs", "screenshot",
-		"record", "dumpsys", "prop",
+		"dumpsys", "prop",
 		"info", "network", "crashes", "find", "read", "ls", "list", "status", "apps", "pull":
-		return false, deviceID
+		return pluginCLIRead, false, deviceID
+	case "record":
+		return pluginCLIObserveLong, false, deviceID
+	case "wait":
+		return pluginCLIObserveLong, true, deviceID
+	case "runner":
+		if secondPos == "" || secondPos == "doctor" || secondPos == "status" || secondPos == "teams" {
+			return pluginCLIRead, false, deviceID
+		}
 	case "logcat":
 		if !hasClearFlag {
-			return false, deviceID
+			return pluginCLIRead, false, deviceID
 		}
 	case "throttle":
 		if !hasMutationFlag && (secondPos == "" || secondPos == "status" || secondPos == "list" || secondPos == "ls" || secondPos == "presets" || secondPos == "profiles") {
-			return false, deviceID
+			return pluginCLIRead, false, deviceID
 		}
 	}
-	return true, deviceID
+	return pluginCLIWrite, true, deviceID
+}
+
+// pluginCLIIsMutating 保持既有布尔查询语义，判断 CLI 命令是否属于写操作。
+func pluginCLIIsMutating(pluginID string, args []string) (mutating bool, deviceID string) {
+	kind, _, dev := classifyPluginCLI(pluginID, args)
+	return kind == pluginCLIWrite, dev
 }
 
 func looksLikeIOSUDID(s string) bool {
@@ -513,6 +805,8 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 		TerminalID  string   `json:"terminalId,omitempty"`
 		Cwd         string   `json:"cwd,omitempty"`
 		DeviceID    string   `json:"deviceId,omitempty"`
+		Mutating    bool     `json:"mutating,omitempty"`
+		HeldDevices []string `json:"heldDevices,omitempty"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
@@ -522,24 +816,46 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	deviceID := p.DeviceID
 	mutating := false
+	cancelable := false
+	supportsHold := false
 	if inst, ok := d.plugins.Registry().Get(p.PluginID); ok &&
 		inst.Manifest.Contributes.DeviceProvider != nil {
-		isWrite, parsedDev := pluginCLIIsMutating(p.PluginID, p.Args)
-		mutating = isWrite
+		kind, canCancel, parsedDev := classifyPluginCLI(p.PluginID, p.Args)
+		mutating = kind == pluginCLIWrite
+		cancelable = canCancel
+		supportsHold = inst.Manifest.Contributes.DeviceProvider.SupportsHold
 		if deviceID == "" {
 			deviceID = parsedDev
 		}
 	}
 	callCtx := ctx
-	if mutating {
+	var heldDevices []string
+	if cancelable {
 		var callCancel context.CancelFunc
 		callCtx, callCancel = context.WithCancel(ctx)
-		activeID := d.registerActivePluginCLI(p.PluginID, deviceID, p.TerminalID, callCancel)
+		var activeID uint64
+		activeID, heldDevices = d.registerActivePluginCLIAndSnapshotHolds(p.PluginID, deviceID, p.TerminalID, callCancel)
 		defer func() {
 			d.unregisterActivePluginCLI(activeID)
 			callCancel()
 		}()
+	} else if mutating {
+		_, heldDevices = d.registerActivePluginCLIAndSnapshotHolds(p.PluginID, deviceID, p.TerminalID, nil)
 	}
+	if mutating && len(heldDevices) > 0 {
+		if deviceID != "" {
+			for _, h := range heldDevices {
+				if samePluginDeviceID(p.PluginID, h, deviceID) {
+					return nil, pluginManualControlRPCError()
+				}
+			}
+		} else if !supportsHold {
+			// 未声明 supportsHold 的旧版本插件无法做设备解析后二次校验，在存在 Hold 时对省略设备 ID 的写操作采取保守拒绝。
+			return nil, pluginManualControlRPCError()
+		}
+	}
+	p.Mutating = mutating
+	p.HeldDevices = heldDevices
 	var out struct {
 		Stdout   string `json:"stdout,omitempty"`
 		Stderr   string `json:"stderr,omitempty"`
@@ -571,6 +887,9 @@ func (d *Daemon) pluginSurfaceInput(ctx context.Context, raw json.RawMessage) (a
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
+	}
+	if p.Input.Kind != "clear_cursor" {
+		d.touchPluginHoldBySession(p.Input.SessionID)
 	}
 	if err := d.plugins.Call(ctx, p.PluginID, "surface.input", p.Input, nil); err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "%v", err)
@@ -772,7 +1091,16 @@ func (d *Daemon) pluginSurfaceOpen(ctx context.Context, raw json.RawMessage, con
 	}
 
 	d.plugins.SetSurfaceViewers(p.PluginID, 1)
+	d.pluginCLIMu.Lock()
+	if d.pluginSurfaceDevices == nil {
+		d.pluginSurfaceDevices = map[string]pluginHoldKey{}
+	}
+	d.pluginSurfaceDevices[res.SessionID] = makePluginHoldKey(p.PluginID, p.DeviceID)
+	d.pluginCLIMu.Unlock()
 	defer func() {
+		d.pluginCLIMu.Lock()
+		delete(d.pluginSurfaceDevices, res.SessionID)
+		d.pluginCLIMu.Unlock()
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = d.plugins.Call(closeCtx, p.PluginID, "surface.close", map[string]string{"sessionId": res.SessionID}, nil)
 		closeCancel()

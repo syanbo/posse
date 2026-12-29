@@ -1515,14 +1515,17 @@ func (s *iosPluginServer) handleClipboardAction(ctx context.Context, tc iossim.T
 
 func (s *iosPluginServer) handleCLIExec(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		Args  []string `json:"args"`
-		JSON  bool     `json:"json"`
-		Stdin string   `json:"stdin,omitempty"`
-		Cwd   string   `json:"cwd,omitempty"`
+		Args        []string `json:"args"`
+		JSON        bool     `json:"json"`
+		Stdin       string   `json:"stdin,omitempty"`
+		Cwd         string   `json:"cwd,omitempty"`
+		Mutating    bool     `json:"mutating,omitempty"`
+		HeldDevices []string `json:"heldDevices,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
+	ctx = withIOSHoldPolicy(ctx, p.Mutating, p.HeldDevices)
 	var outBuf, errBuf bytes.Buffer
 	code := s.runIOSCLI(ctx, p.Args, p.JSON, p.Stdin, p.Cwd, &outBuf, &errBuf)
 	return map[string]any{
@@ -1539,7 +1542,10 @@ func resolveBootedSimulator(ctx context.Context, tc iossim.Toolchain, want strin
 	}
 	var booted []iossim.Device
 	for _, d := range sims {
-		if want != "" && (d.UDID == want || strings.EqualFold(d.Name, want)) {
+		if want != "" && (iosdevice.SameUDID(d.UDID, want) || strings.EqualFold(d.Name, want)) {
+			if herr := checkIOSHold(ctx, d.UDID); herr != nil {
+				return iossim.Device{}, herr
+			}
 			return d, nil
 		}
 		if d.Booted() {
@@ -1561,6 +1567,9 @@ func resolveBootedSimulator(ctx context.Context, tc iossim.Toolchain, want strin
 			return iossim.Device{}, errors.New("no booted iOS simulator found (this command is simulator-only)")
 		}
 		return iossim.Device{}, errors.New("no booted iOS simulator found")
+	}
+	if herr := checkIOSHold(ctx, booted[0].UDID); herr != nil {
+		return iossim.Device{}, herr
 	}
 	return booted[0], nil
 }
