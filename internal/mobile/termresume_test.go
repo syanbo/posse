@@ -2,11 +2,14 @@ package mobile
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"posse/internal/host"
 	"posse/internal/term"
 )
 
@@ -268,4 +271,192 @@ func TestNewAuthDropsStaleQuietSameDeviceConn(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("stale quiet same-device connection was not closed after new auth")
+}
+
+type stubPumpTerm struct {
+	host.Terminal
+	running atomic.Bool
+}
+
+func (s *stubPumpTerm) Running() bool        { return s.running.Load() }
+func (s *stubPumpTerm) Size() (int, int)     { return 80, 24 }
+func (s *stubPumpTerm) Colors() host.Colors  { return host.Colors{} }
+func (s *stubPumpTerm) ImageLimit() uint64   { return 0 }
+
+type stubPumpSub struct {
+	ch        chan []byte
+	onReceive func([]byte)
+}
+
+func (s *stubPumpSub) Output() <-chan []byte { return s.ch }
+func (s *stubPumpSub) Received(p []byte) {
+	if s.onReceive != nil {
+		s.onReceive(p)
+	}
+}
+func (s *stubPumpSub) Kicked() bool { return false }
+func (s *stubPumpSub) Close()       {}
+
+func TestPumpBackgroundToggleDoesNotSpinOrWriteWhileBackgrounded(t *testing.T) {
+	t.Run("exited terminal stays parked while backgrounded after rapid fg-bg toggle", func(t *testing.T) {
+		c := &conn{}
+		c.setBackground(true)
+
+		tm := &stubPumpTerm{}
+		tm.running.Store(true)
+		toggled := make(chan struct{})
+		sub := &stubPumpSub{
+			ch: make(chan []byte, 2),
+			onReceive: func([]byte) {
+				// 模拟亮屏/通知触发瞬时前后台切换：关闭旧 fgCh 后立刻回到后台。
+				c.setBackground(false)
+				c.setBackground(true)
+				close(toggled)
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var seq uint64
+		resCh := make(chan int, 1)
+		go func() {
+			resCh <- c.pump(ctx, "req1", 1, &seq, nil, tm, sub, 80, 24, nil, nil)
+		}()
+
+		sub.ch <- []byte("hello")
+		<-toggled
+		tm.running.Store(false)
+		close(sub.ch)
+
+		// 仍在后台期间，pump 绝不可击穿停写约束提前返回 pumpExited/pumpResync
+		select {
+		case got := <-resCh:
+			t.Fatalf("pump broke out of background pause while c.background=true (returned %d)", got)
+		case <-time.After(80 * time.Millisecond):
+		}
+
+		// 真正回到前台后应立即返回 pumpExited
+		c.setBackground(false)
+		select {
+		case got := <-resCh:
+			if got != pumpExited {
+				t.Fatalf("pump returned %d after returning foreground, want pumpExited (%d)", got, pumpExited)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("pump did not wake up after returning to foreground")
+		}
+	})
+
+	t.Run("running terminal re-arms fgCh instead of spinning on closed channel", func(t *testing.T) {
+		c := &conn{}
+		c.setBackground(true)
+
+		tm := &stubPumpTerm{}
+		tm.running.Store(true)
+		toggled := make(chan struct{})
+		sub := &stubPumpSub{
+			ch: make(chan []byte, 2),
+			onReceive: func([]byte) {
+				c.setBackground(false)
+				c.setBackground(true)
+				close(toggled)
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var seq uint64
+		resCh := make(chan int, 1)
+		go func() {
+			resCh <- c.pump(ctx, "req2", 2, &seq, nil, tm, sub, 80, 24, nil, nil)
+		}()
+
+		sub.ch <- []byte("chunk")
+		<-toggled
+
+		// 修复后 pump 下一轮迭代重新调 foregroundSignal() 分配新的 c.fgCh 并休眠；
+		// 修复前 pump 持有已关闭的旧 fg 通道 100% CPU 空转且永远不会创建新 c.fgCh。
+		deadline := time.Now().Add(200 * time.Millisecond)
+		armed := false
+		for time.Now().Before(deadline) {
+			c.viewMu.Lock()
+			armed = c.fgCh != nil
+			c.viewMu.Unlock()
+			if armed {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		<-resCh
+		if !armed {
+			t.Fatal("pump spun on stale closed fg channel without re-arming c.fgCh")
+		}
+	})
+
+	t.Run("foreground select closing output right after background stays parked", func(t *testing.T) {
+		c := &conn{}
+		// 初始在前台：pump 阻塞在前台主 select 中
+		tm := &stubPumpTerm{}
+		tm.running.Store(true)
+		sub := &stubPumpSub{ch: make(chan []byte, 1)}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var seq uint64
+		resCh := make(chan int, 1)
+		go func() {
+			resCh <- c.pump(ctx, "req3", 3, &seq, nil, tm, sub, 80, 24, nil, nil)
+		}()
+		// 切入后台后立即关闭输出通道（模拟 0..500ms 窗口内终端退出）
+		time.Sleep(15 * time.Millisecond)
+		c.setBackground(true)
+		tm.running.Store(false)
+		close(sub.ch)
+
+		select {
+		case got := <-resCh:
+			t.Fatalf("pump exited foreground select while backgrounded (returned %d)", got)
+		case <-time.After(80 * time.Millisecond):
+		}
+
+		c.setBackground(false)
+		select {
+		case got := <-resCh:
+			if got != pumpExited {
+				t.Fatalf("pump returned %d after returning foreground, want pumpExited (%d)", got, pumpExited)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("pump did not wake up after returning to foreground")
+		}
+	})
+
+	t.Run("waitForeground survives rapid fg-bg toggle without leaking write", func(t *testing.T) {
+		c := &conn{}
+		c.setBackground(true)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan bool, 1)
+		go func() {
+			done <- c.waitForeground(ctx)
+		}()
+		time.Sleep(15 * time.Millisecond)
+		// 瞬时切前台再切回后台：waitForeground 必须继续阻塞
+		c.setBackground(false)
+		c.setBackground(true)
+		select {
+		case got := <-done:
+			t.Fatalf("waitForeground returned %v while backgrounded", got)
+		case <-time.After(60 * time.Millisecond):
+		}
+		c.setBackground(false)
+		select {
+		case got := <-done:
+			if !got {
+				t.Fatal("waitForeground returned false on foreground wake")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("waitForeground did not wake on foreground")
+		}
+	})
 }

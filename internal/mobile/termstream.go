@@ -170,6 +170,10 @@ func (c *conn) terminalStream(ctx context.Context, id string, t host.Terminal, k
 				rem = rem[n:]
 			}
 		} else {
+			if kind == "resized" && !c.waitForeground(ctx) {
+				sub.Close()
+				return
+			}
 			metaMap := map[string]any{"kind": kind, "cols": cols, "rows": rows, "displayMode": "auto", "seq": seq}
 			if epoch != 0 {
 				metaMap["epoch"] = epoch
@@ -199,6 +203,10 @@ func (c *conn) terminalStream(ctx context.Context, id string, t host.Terminal, k
 			sub.Close()
 			return
 		case pumpExited:
+			if !c.waitForeground(ctx) {
+				sub.Close()
+				return
+			}
 			c.stream(id, map[string]any{"type": "end"})
 			c.endStream(id)
 			return
@@ -230,15 +238,17 @@ func (c *conn) pump(ctx context.Context, id string, sid uint32, seq *uint64, car
 			bgDirty := len(carry) > 0
 			carry = nil
 			exited := false
-			fg := c.foregroundSignal()
 			for c.background.Load() {
+				// 每轮重新获取 foregroundSignal：若期间发生瞬时前后台切换关闭旧通道后又回到后台，
+				// 必须拿到新的未关闭 c.fgCh 阻塞休眠，避免在已关闭通道上 100% CPU 空转或提前跳出后台停写。
+				fg := c.foregroundSignal()
 				if exited {
 					select {
 					case <-ctx.Done():
 						return pumpStop
 					case <-fg:
 					}
-					break
+					continue
 				}
 				select {
 				case <-ctx.Done():
@@ -296,6 +306,10 @@ func (c *conn) pump(ctx context.Context, id string, sid uint32, seq *uint64, car
 			continue
 		case chunk, ok := <-sub.Output():
 			if !ok {
+				if c.background.Load() {
+					// 刚切入后台 0..500ms 窗口内订阅关闭：交由顶部后台循环统一挂起等待回前台，绝不向冻结 socket 写帧。
+					continue
+				}
 				if !t.Running() {
 					return pumpExited
 				}

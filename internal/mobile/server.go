@@ -875,6 +875,24 @@ func (c *conn) foregroundSignal() <-chan struct{} {
 	return c.fgCh
 }
 
+// waitForeground 在连接处于后台时循环等待切回前台或流取消；返回 false 表示 ctx 已取消。
+func (c *conn) waitForeground(ctx contextDone) bool {
+	for c.background.Load() {
+		fg := c.foregroundSignal()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-fg:
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 // setBackground 原子更新前后台标记并同步前台 View 租约（不释放终端 HoldSize）。
 func (c *conn) setBackground(bg bool) {
 	c.viewMu.Lock()

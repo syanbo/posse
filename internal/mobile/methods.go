@@ -1120,10 +1120,19 @@ func (c *conn) tabsStream(ctx contextDone, id, wid string) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
+		if c.background.Load() {
+			if !c.waitForeground(ctx) {
+				return
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			if c.background.Load() {
+				continue
+			}
 		}
 		st := s.host.State()
 		w, ok := workspaceOf(st, wid)
@@ -1167,10 +1176,19 @@ func (c *conn) eventsStream(ctx contextDone, id string) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
+		if c.background.Load() {
+			if !c.waitForeground(ctx) {
+				return
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			if c.background.Load() {
+				continue
+			}
 		}
 		if k := key(); k != last {
 			last = k
