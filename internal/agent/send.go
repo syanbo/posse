@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
+
+// ErrMultilineNoBracketedPaste 表示终端未启用括号粘贴（DECSET 2004），无法安全发送含换行的对话消息。
+var ErrMultilineNoBracketedPaste = errors.New("terminal does not have bracketed paste enabled for multiline chat message")
 
 const (
 	// DefaultEnterDelay 是向终端或 Agent 写入普通文本后与发送回车（\r）之间的基础间隔，
@@ -235,6 +239,60 @@ func (p SendPolicy) EnterDelayFor(text string, intent SendIntent) time.Duration 
 		}
 		return p.EnterDelay
 	}
+}
+
+// EncodeChatMessage 用于对话视图 Composer 发送的用户消息：
+// 无论终端是否开启括号粘贴，一律清洗非法 UTF-8、8-bit CSI、ESC 与除 \n/\t 外的 C0/DEL 控制字符，
+// 并把 CR/CRLF 统一为 LF；终端未开启括号粘贴（DECSET 2004）时拒绝多行消息，避免换行被拆成多次误提交。
+func (p SendPolicy) EncodeChatMessage(text string, bracketed bool) ([]byte, error) {
+	if text == "" {
+		return nil, nil
+	}
+	safe := stripBracketedPasteEnd(text)
+	if safe == "" {
+		return nil, nil
+	}
+	safe = strings.ReplaceAll(safe, "\r\n", "\n")
+	safe = strings.ReplaceAll(safe, "\r", "\n")
+	safe = stripChatC0Controls(safe)
+	if safe == "" {
+		return nil, nil
+	}
+	multiline := strings.ContainsRune(safe, '\n')
+	if !bracketed {
+		if multiline {
+			return nil, ErrMultilineNoBracketedPaste
+		}
+		return []byte(safe), nil
+	}
+	if multiline || (p.BracketedSingleLine && utf8.RuneCountInString(safe) > 1) {
+		return []byte("\x1b[200~" + safe + "\x1b[201~"), nil
+	}
+	return []byte(safe), nil
+}
+
+func stripChatC0Controls(s string) string {
+	hasCtl := false
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b < 0x20 && b != '\n' && b != '\t') || b == 0x7f {
+			hasCtl = true
+			break
+		}
+	}
+	if !hasCtl {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 0x20 && c != '\n' && c != '\t') || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // EncodeSendText 是 SendPolicyFor(agentName).EncodeText(text, bracketed) 的快捷方式。

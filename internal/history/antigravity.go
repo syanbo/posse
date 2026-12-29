@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -514,9 +515,11 @@ func AntigravityBrainDir(path string) string {
 	return dir
 }
 
-// 完整日志只在遇到截断字段时打开。一次读取建立偏移表，避免为每行反复扫描全文。
+// 完整日志只在遇到截断字段时打开。跨轮复用并从上次扫描位增量续扫，避免 350ms 轮询反复扫描全文。
 type antigravityFull struct {
 	path    string
+	fi      os.FileInfo
+	scanned int64
 	offsets map[int][2]int64
 }
 
@@ -531,16 +534,30 @@ func (f *antigravityFull) line(raw []byte) []byte {
 		return raw
 	}
 	defer file.Close()
-	if f.offsets == nil {
+	fi, err := file.Stat()
+	if err != nil {
+		return raw
+	}
+	// 文件更换或变短时重置索引；增长时仅从上次已扫完整行位置增量续扫。
+	if f.offsets == nil || f.fi == nil || !os.SameFile(f.fi, fi) || fi.Size() < f.scanned {
 		f.offsets = map[int][2]int64{}
-		scanLines(file, func(line []byte, end int64) {
-			var h struct {
-				Step int `json:"step_index"`
-			}
-			if json.Unmarshal(line, &h) == nil {
-				f.offsets[h.Step] = [2]int64{end - int64(len(line)), int64(len(line))}
-			}
-		})
+		f.scanned = 0
+		f.fi = fi
+	}
+	if fi.Size() > f.scanned {
+		base := f.scanned
+		if _, err := file.Seek(base, io.SeekStart); err == nil {
+			n, _, _ := scanLines(file, func(line []byte, end int64) {
+				var h struct {
+					Step int `json:"step_index"`
+				}
+				if json.Unmarshal(line, &h) == nil {
+					f.offsets[h.Step] = [2]int64{base + end - int64(len(line)), int64(len(line))}
+				}
+			})
+			f.scanned = base + n
+			f.fi = fi
+		}
 	}
 	span, ok := f.offsets[rec.Step]
 	if !ok || span[1] > maxLine {
@@ -555,6 +572,34 @@ func (f *antigravityFull) line(raw []byte) []byte {
 		return raw
 	}
 	return b
+}
+
+// antigravityStepIndex 从 Antigravity transcript 行中提取合法的非负 step_index。
+func antigravityStepIndex(raw []byte) (int, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return 0, false
+	}
+	var h struct {
+		Step *int `json:"step_index"`
+	}
+	if json.Unmarshal(raw, &h) != nil || h.Step == nil || *h.Step < 0 {
+		return 0, false
+	}
+	return *h.Step, true
+}
+
+// antigravityStepFromID 从消息 ID（antigravity-<step>）还原 step_index。
+func antigravityStepFromID(id string) (int, bool) {
+	rest, ok := strings.CutPrefix(id, "antigravity-")
+	if !ok || rest == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(rest)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 func decodeAntigravityLine(raw []byte, off int64) *ChatMessage {

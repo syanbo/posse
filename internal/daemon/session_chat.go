@@ -1,0 +1,1035 @@
+package daemon
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"slices"
+	"strings"
+	"time"
+
+	"posse/internal/agent"
+	"posse/internal/chatfeed"
+	"posse/internal/history"
+	"posse/internal/nativechat"
+	"posse/internal/rpc"
+)
+
+const (
+	sessionChatDefaultLimit = 60
+	sessionChatMaxLimit     = 400
+	sessionChatPollInterval = 350 * time.Millisecond
+	sessionChatPollMax      = 5 * time.Second
+	sessionChatLiveThrottle = 250 * time.Millisecond
+	sessionChatTickInterval = 10 * time.Second
+	sessionChatWriteTimeout = 10 * time.Second
+	sessionChatStopMaxWait  = 8 * time.Second
+	sessionChatStopRetry    = 2500 * time.Millisecond
+	sessionChatStopPoll     = 200 * time.Millisecond
+)
+
+// terminalChatSessionID 返回终端当前可用于对话流与发送校验的权威会话 ID（与手机端同源）：
+// Antigravity 走前台进程唯一会话锁，其余 Agent 读当前 AgentState.SessionID。
+func (d *Daemon) terminalChatSessionID(s *session) string {
+	if s == nil || !s.Running() {
+		return ""
+	}
+	switch s.agentName() {
+	case "":
+		return ""
+	case "antigravity":
+		return d.antigravityPresenceSessionID(s.Foreground())
+	}
+	return s.Agent().SessionID
+}
+
+func (d *Daemon) terminalChatTarget(s *session) (agentName, sessionID, transcriptPath string) {
+	if s == nil {
+		return "", "", ""
+	}
+	ag := agent.NormalizeName(s.agentName())
+	if ag == "" {
+		return "", "", ""
+	}
+	st := s.Agent()
+	var sid string
+	if ag == "antigravity" {
+		// 读路径优先取前台唯一会话锁；执行前台工具命令期间临时无锁时回退 st.SessionID，避免误报 no_agent_session。
+		sid = d.antigravityPresenceSessionID(s.Foreground())
+		if sid == "" {
+			sid = st.SessionID
+		}
+		if sid != "" {
+			if st.TranscriptPath != "" && st.SessionID == sid {
+				return ag, sid, st.TranscriptPath
+			}
+			return ag, sid, history.AntigravityTranscriptPath(d.agentDataHome(), sid)
+		}
+		return ag, "", ""
+	}
+	sid = d.terminalChatSessionID(s)
+	if sid == "" {
+		sid = st.SessionID
+	}
+	tpath := st.TranscriptPath
+	if (tpath == "" || (st.SessionID != "" && sid != "" && st.SessionID != sid)) && sid != "" {
+		tpath = history.TranscriptPath(ag, sid, "")
+	}
+	return ag, sid, tpath
+}
+
+// sessionChatPage 提供纯分页会话消息读取：支持最新页、before 向上翻页以及 since 增量追平。
+// 仅返回分页内容与偏移，不混合实时草稿/状态行/权限列表（实时态走 session.chat.subscribe）。
+func (d *Daemon) sessionChatPage(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
+		return nil, err
+	}
+	var p rpc.SessionChatPageParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(p.Terminal)
+	if tid == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal is required")
+	}
+	s := d.liveSession(tid)
+	if s == nil {
+		return rpc.SessionChatPageResult{
+			Terminal: tid,
+			Unavailable: &rpc.SessionChatUnavailable{
+				Code:    rpc.ChatUnavailableTerminalNotFound,
+				Message: "terminal not found",
+			},
+		}, nil
+	}
+	ag, sid, tpath := d.terminalChatTarget(s)
+	if ag == "" || (sid == "" && tpath == "") {
+		return rpc.SessionChatPageResult{
+			Terminal: tid,
+			Agent:    ag,
+			Unavailable: &rpc.SessionChatUnavailable{
+				Code:    rpc.ChatUnavailableNoAgentSession,
+				Message: "no active agent session for this terminal",
+			},
+		}, nil
+	}
+	if !slices.Contains(history.Agents, ag) {
+		return rpc.SessionChatPageResult{
+			Terminal:  tid,
+			Agent:     ag,
+			SessionID: sid,
+			Unavailable: &rpc.SessionChatUnavailable{
+				Code:    rpc.ChatUnavailableUnsupportedAgent,
+				Message: "agent transcript is not supported",
+			},
+		}, nil
+	}
+
+	limit := p.Limit
+	if limit <= 0 {
+		limit = sessionChatDefaultLimit
+	}
+	if limit > sessionChatMaxLimit {
+		limit = sessionChatMaxLimit
+	}
+
+	// 若请求携带 since 且未要求翻旧页，优先尝试行首增量追平；不可追平时回退整页最新消息并标记 Replaced=true。
+	if p.Before <= 0 && p.Since > 0 {
+		page, ok, err := history.ReadChatSince(ag, sid, tpath, p.Since, 2000, 32<<20)
+		if err != nil {
+			if errors.Is(err, history.ErrChatNotFound) {
+				return rpc.SessionChatPageResult{
+					Terminal:       tid,
+					Agent:          ag,
+					SessionID:      sid,
+					TranscriptPath: tpath,
+					Unavailable: &rpc.SessionChatUnavailable{
+						Code:    rpc.ChatUnavailableTranscriptNotFound,
+						Message: "transcript not found",
+					},
+				}, nil
+			}
+			return rpc.SessionChatPageResult{
+				Terminal:       tid,
+				Agent:          ag,
+				SessionID:      sid,
+				TranscriptPath: tpath,
+				Unavailable: &rpc.SessionChatUnavailable{
+					Code:    rpc.ChatUnavailableReadFailed,
+					Message: err.Error(),
+				},
+			}, nil
+		}
+		if ok {
+			return rpc.SessionChatPageResult{
+				Terminal:       tid,
+				Agent:          ag,
+				SessionID:      sid,
+				TranscriptPath: tpath,
+				Messages:       page.Messages,
+				BeforeOffset:   page.BeforeOffset,
+				EndOffset:      page.EndOffset,
+				HasMore:        page.HasMore,
+				Replaced:       false,
+			}, nil
+		}
+		// 无法按偏移增量追平（例如偏移不对齐、OpenCode/Grok/zst 或 Antigravity 回退）：整页替换。
+		tail, err := history.ReadChatTail(ag, sid, tpath, limit, 0)
+		if err != nil {
+			return sessionChatPageError(tid, ag, sid, tpath, err), nil
+		}
+		return rpc.SessionChatPageResult{
+			Terminal:       tid,
+			Agent:          ag,
+			SessionID:      sid,
+			TranscriptPath: tpath,
+			Messages:       tail.Messages,
+			BeforeOffset:   tail.BeforeOffset,
+			EndOffset:      tail.EndOffset,
+			HasMore:        tail.HasMore,
+			Replaced:       true,
+		}, nil
+	}
+
+	page, err := history.ReadChatTail(ag, sid, tpath, limit, p.Before)
+	if err != nil {
+		return sessionChatPageError(tid, ag, sid, tpath, err), nil
+	}
+	return rpc.SessionChatPageResult{
+		Terminal:       tid,
+		Agent:          ag,
+		SessionID:      sid,
+		TranscriptPath: tpath,
+		Messages:       page.Messages,
+		BeforeOffset:   page.BeforeOffset,
+		EndOffset:      page.EndOffset,
+		HasMore:        page.HasMore,
+	}, nil
+}
+
+func sessionChatPageError(tid, ag, sid, tpath string, err error) rpc.SessionChatPageResult {
+	code := rpc.ChatUnavailableReadFailed
+	if errors.Is(err, history.ErrChatNotFound) {
+		code = rpc.ChatUnavailableTranscriptNotFound
+	}
+	return rpc.SessionChatPageResult{
+		Terminal:       tid,
+		Agent:          ag,
+		SessionID:      sid,
+		TranscriptPath: tpath,
+		Unavailable: &rpc.SessionChatUnavailable{
+			Code:    code,
+			Message: err.Error(),
+		},
+	}
+}
+
+// sessionChatSubscribe 建立单个终端的实时增量会话流（NDJSON 行帧）：
+// - 严格复用 attach.go 的 MF-2A-1 身份校验与 authorizeTerminalHistoryAccess 历史门禁；
+// - 仅 controlled 身份可向 permissionHub 注册为桌面审批端；
+// - 全部读盘、屏幕采样、锁读取与帧写出均严格在任何 daemon 锁之外执行，写帧带超时。
+func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, conn net.Conn, _ *bufio.Reader) error {
+	if err := d.deskRejectTerminalPeer(ctx, "session.chat.subscribe"); err != nil {
+		return err
+	}
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
+		return err
+	}
+	var p rpc.SessionChatSubscribeParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return err
+	}
+	tid := strings.TrimSpace(p.Terminal)
+	if tid == "" {
+		return rpc.Errorf(rpc.CodeBadRequest, "terminal is required")
+	}
+	// MF-2A-1：免 SSH 多流 QUIC 直连及缺乏有效 PeerPID 的非本机连接严禁走 Desktop==nil 裸连。
+	if p.Desktop == nil {
+		_, isDirect := directPeerFingerprint(ctx)
+		peerPID, hasPID := rpc.PeerPID(ctx)
+		if isDirect || !hasPID || peerPID <= 0 {
+			return rpc.Errorf(rpc.CodeReadOnly, "desktop identity is required for non-local session.chat.subscribe")
+		}
+	}
+
+	// 校验桌面租约与只读/受控身份，并接入租约吊销通道（绝不在持锁期间执行 I/O）
+	c := &d.desktop
+	c.mu.Lock()
+	c.expireLocked()
+	if p.Desktop == nil && (c.owner != "" || len(c.concurrent) > 0) {
+		c.mu.Unlock()
+		return rpc.Errorf(rpc.CodeReadOnly, "desktop control is held by another client")
+	}
+	if p.Desktop != nil && (p.Desktop.InstanceID != d.instanceID || p.Desktop.ClientID == "") {
+		c.mu.Unlock()
+		return rpc.Errorf(rpc.CodeConflict, "daemon instance changed; reconnect before subscribing")
+	}
+	legacy, sess := d.desktopSessionLocked(p.Desktop)
+	controlled := p.Desktop == nil || legacy || sess != nil
+	changed := c.changed
+	if sess != nil {
+		changed = sess.changed
+	}
+	var writer *desktopWriter
+	if controlled {
+		writer = &desktopWriter{close: func() { _ = conn.Close() }}
+		if sess != nil {
+			if sess.writers == nil {
+				sess.writers = map[*desktopWriter]struct{}{}
+			}
+			sess.writers[writer] = struct{}{}
+		} else {
+			if c.writers == nil {
+				c.writers = map[*desktopWriter]struct{}{}
+			}
+			c.writers[writer] = struct{}{}
+		}
+	}
+	c.mu.Unlock()
+	if writer != nil {
+		defer func() {
+			c.mu.Lock()
+			if sess != nil {
+				delete(sess.writers, writer)
+			} else {
+				delete(c.writers, writer)
+			}
+			c.mu.Unlock()
+		}()
+	}
+
+	s := d.liveSession(tid)
+	if s == nil {
+		return rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", tid)
+	}
+
+	ag, sid, tpath := d.terminalChatTarget(s)
+	rpc.WriteResult(conn, rpc.SessionChatSubscribeInit{
+		Subscribed: true,
+		Terminal:   tid,
+		Agent:      ag,
+		SessionID:  sid,
+		ReadOnly:   !controlled,
+	})
+	_ = conn.SetWriteDeadline(time.Time{})
+
+	// 监控对端断开，及时结束读盘循环避免泄漏 goroutine。
+	peerClosed := make(chan struct{})
+	go func() {
+		defer close(peerClosed)
+		buf := make([]byte, 16)
+		for {
+			if _, err := conn.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	// 仅 controlled 身份登记为桌面审批端（并在流关闭时自动注销，释放孤立审批等待）。
+	if controlled {
+		unregisterApprover := d.perms.RegisterChatApprover(tid)
+		defer unregisterApprover()
+	}
+	permCh, unsubPerm := d.perms.SubscribeTerminal(tid)
+	defer unsubPerm()
+
+	writeFrame := func(frame rpc.SessionChatFrame) error {
+		b, err := json.Marshal(frame)
+		if err != nil {
+			return err
+		}
+		b = append(b, '\n')
+		_ = conn.SetWriteDeadline(time.Now().Add(sessionChatWriteTimeout))
+		_, err = conn.Write(b)
+		return err
+	}
+
+	limit := p.Limit
+	if limit <= 0 {
+		limit = sessionChatDefaultLimit
+	}
+	if limit > sessionChatMaxLimit {
+		limit = sessionChatMaxLimit
+	}
+
+	// 客户端若提供了目标 sessionId 且与当前终端实际 sessionId 不一致，立刻通知 session_changed 重载。
+	if p.SessionID != "" && sid != "" && p.SessionID != sid {
+		_ = writeFrame(rpc.SessionChatFrame{
+			Type:           rpc.ChatFrameSessionChanged,
+			SessionID:      sid,
+			TranscriptPath: tpath,
+		})
+		return nil
+	}
+
+	follower := chatfeed.New(chatfeed.Config{
+		Agent:          ag,
+		SessionID:      sid,
+		TranscriptPath: tpath,
+		Limit:          limit,
+		InitialFrom:    p.From,
+		Poll:           sessionChatPollInterval,
+		PollMax:        sessionChatPollMax,
+	})
+
+	drafter := nativechat.NewDrafter(ag)
+	var (
+		lastStatusLine string
+		lastDraft      string
+		lastDraftSent  bool
+		lastLiveAt     time.Time
+		liveRecheck    <-chan time.Time
+		lastPermsJSON  string
+		lastMetaJSON   string
+		lastTodosJSON  string
+		lastTickAt     = time.Now()
+		followedSID    = sid
+		followedAgent  = ag
+	)
+
+	sendLive := func(cur *session) error {
+		if cur == nil || !cur.Running() {
+			if lastStatusLine != "" || (lastDraftSent && lastDraft != "") {
+				lastStatusLine = ""
+				lastDraft = ""
+				lastDraftSent = false
+				return writeFrame(rpc.SessionChatFrame{
+					Type:      rpc.ChatFrameLive,
+					DraftMode: "clear",
+				})
+			}
+			return nil
+		}
+		if wait := sessionChatLiveThrottle - time.Since(lastLiveAt); wait > 0 {
+			if liveRecheck == nil {
+				liveRecheck = time.After(wait)
+			}
+			return nil
+		}
+		liveRecheck = nil
+		lastLiveAt = time.Now()
+
+		curAg := agent.NormalizeName(cur.agentName())
+		var screen []string
+		working := false
+		if curAg == "antigravity" {
+			if cur.Agent().Status == agent.StatusWorking && d.terminalChatSessionID(cur) == followedSID && followedSID != "" {
+				screen = cur.Screen()
+				working = cur.Agent().Status == agent.StatusWorking && d.terminalChatSessionID(cur) == followedSID
+				if !working {
+					screen = nil
+				}
+			}
+		} else {
+			screen = cur.Screen()
+		}
+		nextStatus := agent.ParseStatusLine(screen)
+		nextDraft := lastDraft
+		draftMode := ""
+		draftPayload := ""
+		draftChanged := false
+		if drafter != nil {
+			cols, _ := cur.Size()
+			if curAg != "antigravity" {
+				working = cur.Agent().Status == agent.StatusWorking || nextStatus != ""
+			}
+			if text, changed := drafter.Next(screen, cols, working); changed {
+				draftChanged = true
+				if text == "" {
+					draftMode = "clear"
+					draftPayload = ""
+					lastDraftSent = false
+				} else if lastDraftSent && lastDraft != "" && strings.HasPrefix(text, lastDraft) {
+					draftMode = "append"
+					draftPayload = text[len(lastDraft):]
+					lastDraftSent = true
+				} else {
+					draftMode = "replace"
+					draftPayload = text
+					lastDraftSent = true
+				}
+				nextDraft = text
+			}
+		}
+		statusChanged := nextStatus != lastStatusLine
+		if !statusChanged && !draftChanged {
+			return nil
+		}
+		lastStatusLine = nextStatus
+		lastDraft = nextDraft
+		return writeFrame(rpc.SessionChatFrame{
+			Type:       rpc.ChatFrameLive,
+			StatusLine: nextStatus,
+			Draft:      draftPayload,
+			DraftMode:  draftMode,
+		})
+	}
+
+	sendPerms := func() error {
+		pending := d.perms.AllPending(tid)
+		out := make([]rpc.SessionChatPerm, 0, len(pending))
+		for _, pr := range pending {
+			out = append(out, rpc.SessionChatPerm{
+				ID:                 pr.ID,
+				TerminalID:         pr.TerminalID,
+				Agent:              pr.Agent,
+				Tool:               pr.Tool,
+				Summary:            pr.Summary,
+				FullCommand:        pr.FullCommand,
+				Workspace:          pr.Workspace,
+				BlockedSegments:    slices.Clone(pr.BlockedSegments),
+				RuleLabel:          pr.RuleLabel,
+				AllowRoundEligible: pr.AllowRoundEligible && !pr.RoundDangerous,
+				CreatedAtMs:        pr.CreatedAt.UnixMilli(),
+			})
+		}
+		sigBytes, _ := json.Marshal(out)
+		sig := string(sigBytes)
+		if sig == lastPermsJSON {
+			return nil
+		}
+		lastPermsJSON = sig
+		return writeFrame(rpc.SessionChatFrame{
+			Type:        rpc.ChatFramePermissions,
+			Permissions: out,
+		})
+	}
+
+	sendMeta := func(cur *session) error {
+		meta := d.buildSessionChatMeta(cur, followedAgent, followedSID, follower.Path())
+		sigBytes, _ := json.Marshal(meta)
+		sig := string(sigBytes)
+		if sig == lastMetaJSON {
+			return nil
+		}
+		lastMetaJSON = sig
+		return writeFrame(rpc.SessionChatFrame{
+			Type: rpc.ChatFrameMeta,
+			Meta: &meta,
+		})
+	}
+
+	sendTodosFrom := func(msgs []history.ChatMessage, clearIfAbsent bool) error {
+		todos, ok := history.ExtractTodosFromMessages(msgs)
+		if !ok {
+			if !clearIfAbsent || lastTodosJSON == "" || lastTodosJSON == "[]" {
+				return nil
+			}
+			todos = []history.TodoItem{}
+		}
+		sigBytes, _ := json.Marshal(todos)
+		sig := string(sigBytes)
+		if sig == lastTodosJSON {
+			return nil
+		}
+		lastTodosJSON = sig
+		return writeFrame(rpc.SessionChatFrame{
+			Type:  rpc.ChatFrameTodos,
+			Todos: todos,
+		})
+	}
+
+	// 握手后立刻发送首个 tick 帧，告知客户端服务端支持 tick 心跳与当前偏移。
+	if err := writeFrame(rpc.SessionChatFrame{
+		Type:      rpc.ChatFrameTick,
+		SessionID: followedSID,
+		EndOffset: follower.Offset(),
+	}); err != nil {
+		return nil
+	}
+
+	// 客户端带 From > 0 续接时，Follower 不会重发首帧快照；此处读一次尾部初始化 Drafter 基准与既有 Todos。
+	if p.From > 0 && followedAgent != "" && (followedSID != "" || follower.Path() != "") {
+		if page, err := history.ReadChatTail(followedAgent, followedSID, follower.Path(), limit, 0); err == nil && len(page.Messages) > 0 {
+			if drafter != nil {
+				drafter.Note(page.Messages)
+			}
+			if err := sendTodosFrom(page.Messages, false); err != nil {
+				return nil
+			}
+		}
+	}
+
+	runTick := func() (time.Duration, bool) {
+		cur := d.liveSession(tid)
+		if cur == nil {
+			_ = writeFrame(rpc.SessionChatFrame{
+				Type: rpc.ChatFrameUnavailable,
+				Unavailable: &rpc.SessionChatUnavailable{
+					Code:    rpc.ChatUnavailableTerminalNotFound,
+					Message: "terminal closed",
+				},
+			})
+			return 0, false
+		}
+		curAg, curSID, curPath := d.terminalChatTarget(cur)
+		// 同终端内切换会话、切换 Agent 或 Agent 退出回纯 shell（仅在 curAg 清空时触发，不误伤 Antigravity 前台工具子命令）
+		if (curSID != "" && followedSID != "" && curSID != followedSID) ||
+			(curAg != "" && followedAgent != "" && curAg != followedAgent) ||
+			(followedAgent != "" && curAg == "") {
+			_ = writeFrame(rpc.SessionChatFrame{
+				Type:           rpc.ChatFrameSessionChanged,
+				SessionID:      curSID,
+				TranscriptPath: curPath,
+			})
+			return 0, false
+		}
+		if followedSID == "" && curSID != "" {
+			followedSID = curSID
+			followedAgent = curAg
+			follower.ResetSession(curAg, curSID, curPath)
+			drafter = nativechat.NewDrafter(curAg)
+		} else if curPath != "" {
+			follower.UpdateHint(curPath)
+		}
+
+		wait := sessionChatPollInterval
+		if followedAgent != "" && (followedSID != "" || follower.Path() != "") {
+			res := follower.Tick()
+			wait = res.Wait
+			switch res.Kind {
+			case chatfeed.KindSnapshot:
+				if drafter != nil {
+					drafter.Note(res.Messages)
+				}
+				if err := writeFrame(rpc.SessionChatFrame{
+					Type:           rpc.ChatFrameSnapshot,
+					SessionID:      followedSID,
+					TranscriptPath: follower.Path(),
+					Messages:       res.Messages,
+					BeforeOffset:   res.BeforeOffset,
+					EndOffset:      res.EndOffset,
+					HasMore:        res.HasMore,
+				}); err != nil {
+					return 0, false
+				}
+				lastTickAt = time.Now()
+				if err := sendTodosFrom(res.Messages, false); err != nil {
+					return 0, false
+				}
+			case chatfeed.KindReplacement:
+				if drafter != nil {
+					drafter.Note(res.Messages)
+				}
+				if err := writeFrame(rpc.SessionChatFrame{
+					Type:           rpc.ChatFrameReplace,
+					SessionID:      followedSID,
+					TranscriptPath: follower.Path(),
+					Messages:       res.Messages,
+					BeforeOffset:   res.BeforeOffset,
+					EndOffset:      res.EndOffset,
+					HasMore:        res.HasMore,
+				}); err != nil {
+					return 0, false
+				}
+				lastTickAt = time.Now()
+				if err := sendTodosFrom(res.Messages, true); err != nil {
+					return 0, false
+				}
+			case chatfeed.KindAppended:
+				if drafter != nil {
+					drafter.Note(res.Messages)
+				}
+				if err := writeFrame(rpc.SessionChatFrame{
+					Type:      rpc.ChatFrameItems,
+					SessionID: followedSID,
+					Messages:  res.Messages,
+					EndOffset: res.EndOffset,
+				}); err != nil {
+					return 0, false
+				}
+				lastTickAt = time.Now()
+				if err := sendTodosFrom(res.Messages, false); err != nil {
+					return 0, false
+				}
+			case chatfeed.KindError:
+				if err := writeFrame(rpc.SessionChatFrame{
+					Type:  rpc.ChatFrameError,
+					Error: res.Err.Error(),
+				}); err != nil {
+					return 0, false
+				}
+			}
+		}
+
+		if err := sendLive(cur); err != nil {
+			return 0, false
+		}
+		if err := sendPerms(); err != nil {
+			return 0, false
+		}
+		if err := sendMeta(cur); err != nil {
+			return 0, false
+		}
+		if time.Since(lastTickAt) >= sessionChatTickInterval {
+			lastTickAt = time.Now()
+			if err := writeFrame(rpc.SessionChatFrame{
+				Type:      rpc.ChatFrameTick,
+				SessionID: followedSID,
+				EndOffset: follower.Offset(),
+			}); err != nil {
+				return 0, false
+			}
+		}
+		return wait, true
+	}
+
+	wait, ok := runTick()
+	if !ok {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	exiting := d.exitDone()
+
+	for {
+		var wake <-chan struct{}
+		if cur := d.liveSession(tid); cur != nil {
+			wake = cur.Changed()
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-exiting:
+			return nil
+		case <-changed:
+			return nil
+		case <-peerClosed:
+			return nil
+		case <-permCh:
+			if err := sendPerms(); err != nil {
+				return nil
+			}
+		case <-liveRecheck:
+			liveRecheck = nil
+			if err := sendLive(d.liveSession(tid)); err != nil {
+				return nil
+			}
+		case <-wake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			wait, ok = runTick()
+			if !ok {
+				return nil
+			}
+			timer.Reset(wait)
+		case <-timer.C:
+			wait, ok = runTick()
+			if !ok {
+				return nil
+			}
+			timer.Reset(wait)
+		}
+	}
+}
+
+func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.SessionChatMeta {
+	if s == nil {
+		return rpc.SessionChatMeta{Agent: ag, SessionID: sid}
+	}
+	st := s.Agent()
+	s.mu.Lock()
+	launchModel := strings.TrimSpace(s.model)
+	launchEffort := strings.TrimSpace(s.effort)
+	s.mu.Unlock()
+
+	model, effort, source := "", "", ""
+	if repModel, repEffort := d.liveReportedModel(ag, s.ID); repModel != "" {
+		model, effort, source = repModel, repEffort, "reported"
+	} else if launchModel != "" {
+		model, effort, source = launchModel, launchEffort, "launch"
+	}
+	if effort == "" && launchEffort != "" {
+		effort = launchEffort
+	}
+
+	var ctxInfo *rpc.SessionChatContext
+	resolvedPath := cmp.Or(tpath, history.TranscriptPath(ag, sid, st.TranscriptPath))
+	if sid != "" || resolvedPath != "" {
+		c, ok := history.ReadReportedContext(d.cfg.Home, ag, sid, resolvedPath)
+		if !ok && resolvedPath != "" {
+			c, ok = history.ReadContext(ag, resolvedPath, model)
+		}
+		if ok && (c.ReportedPercent != nil || c.Window > 0 || c.Used > 0) {
+			var pct *int
+			if c.ReportedPercent != nil || c.Window > 0 {
+				v := c.Percent()
+				pct = &v
+			}
+			ctxInfo = &rpc.SessionChatContext{
+				Known:   true,
+				Used:    c.Used,
+				Window:  c.Window,
+				Percent: pct,
+			}
+		}
+	}
+
+	return rpc.SessionChatMeta{
+		Agent:       ag,
+		SessionID:   sid,
+		Model:       model,
+		ModelSource: source,
+		Effort:      effort,
+		Status:      st.Status,
+		Context:     ctxInfo,
+		Bracketed:   s.BracketedPaste(),
+	}
+}
+
+// sessionChatPending 核验终端底部输入框是否仍残留本次注入但未提交的文本（供乐观发送超时前复核）。
+func (d *Daemon) sessionChatPending(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
+		return nil, err
+	}
+	var p rpc.SessionChatPendingParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(p.Terminal)
+	if tid == "" || strings.TrimSpace(p.Text) == "" {
+		return rpc.SessionChatPendingResult{Pending: false}, nil
+	}
+	s := d.liveSession(tid)
+	if s == nil || !s.Running() {
+		return rpc.SessionChatPendingResult{Pending: false}, nil
+	}
+	ag := agent.NormalizeName(s.agentName())
+	if !nativechat.SupportsPendingInput(ag) {
+		return rpc.SessionChatPendingResult{Pending: false}, nil
+	}
+	screen := s.Screen()
+	return rpc.SessionChatPendingResult{
+		Pending: nativechat.PendingSubmittedInput(ag, screen, p.Text),
+	}, nil
+}
+
+// sessionChatSend 处理桌面对话视图 Composer 的消息发送与控制键输入：
+// - 拒绝托管终端子进程与非人工调用；
+// - 始终使用 EncodeChatMessage 清洗控制字符并在非括号粘贴模式下拒绝多行文本；
+// - 校验 expectedSessionId 并将其并入去重键，防 /clear 换会话时错发进新会话；
+// - 支持 stopFirst（先发 Esc 轮询等待离开 working，上限 8s，再注入正文）。
+func (d *Daemon) sessionChatSend(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "session.chat.send"); err != nil {
+		return nil, err
+	}
+	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	var p rpc.SessionChatSendParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(p.Terminal)
+	if tid == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal is required")
+	}
+	reqID := strings.TrimSpace(p.RequestID)
+	if len(reqID) > agent.MaxSendRequestIDLen {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "requestId too long")
+	}
+	s := d.liveSession(tid)
+	if s == nil {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", tid)
+	}
+	if err := d.mustRunning(s); err != nil {
+		return nil, err
+	}
+	expectedSID := strings.TrimSpace(p.ExpectedSessionID)
+	curSID := d.terminalChatSessionID(s)
+	if expectedSID != "" && curSID != expectedSID {
+		return nil, rpc.Errorf(rpc.CodeConflict, "terminal session changed; refresh chat before sending")
+	}
+
+	var keys []string
+	appKeys := len(p.Keys) > 0 && s.CursorKeysApp()
+	for _, k := range p.Keys {
+		b, ok := keyBytes[strings.ToLower(k)]
+		if !ok {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "unknown key %q", k)
+		}
+		if appKeys {
+			b = cursorKeysApp(b)
+		}
+		keys = append(keys, b)
+	}
+
+	policy := agent.SendPolicyFor(d.liveTerminalAgent(s))
+	// 入队去重前先做纯控制字符与非 stopFirst 场景的多行预检，避免无效请求进入去重表或等待 8s stopFirst。
+	if p.Text != "" {
+		pre, err := policy.EncodeChatMessage(p.Text, p.StopFirst || s.BracketedPaste())
+		if err != nil {
+			if errors.Is(err, agent.ErrMultilineNoBracketedPaste) {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal does not support multiline paste in chat view; switch to terminal view or send a single line")
+			}
+			return nil, err
+		}
+		if len(pre) == 0 && len(keys) == 0 {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "message contains only stripped control characters")
+		}
+	}
+
+	var claim *agent.SendDedupClaim
+	if reqID != "" {
+		dedupKey := reqID
+		if expectedSID != "" {
+			dedupKey = expectedSID + "\x00" + reqID
+		}
+		digest := agent.SendPayloadDigest(struct {
+			Terminal          string
+			Text              string
+			Keys              []string
+			Enter             bool
+			StopFirst         bool
+			ExpectedSessionID string
+		}{s.ID, p.Text, p.Keys, p.Enter, p.StopFirst, expectedSID})
+		var hit bool
+		var err error
+		claim, _, hit, err = d.sendDedup.Begin(ctx, s.ID, dedupKey, digest)
+		if err != nil {
+			if errors.Is(err, agent.ErrSendRequestConflict) {
+				return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
+			}
+			return nil, err
+		}
+		if hit {
+			return rpc.SessionChatSendResult{
+				Terminal:     s.ID,
+				Sent:         true,
+				Deduplicated: true,
+				SessionID:    curSID,
+			}, nil
+		}
+		defer claim.Abort()
+	}
+
+	checkSession := func() error {
+		if expectedSID != "" && d.terminalChatSessionID(s) != expectedSID {
+			return rpc.Errorf(rpc.CodeConflict, "terminal session changed while sending")
+		}
+		return nil
+	}
+
+	// stopFirst：参照 Alma StopForSend，先发 Esc 并等待退出 working（每隔 2.5s 重发，最多 3 次 / 上限 8s），再注入正文。
+	if p.StopFirst && (s.Agent().Status == agent.StatusWorking || s.Agent().Status == agent.StatusWaiting) {
+		if err := d.stopForChatSend(ctx, s, checkSession); err != nil {
+			return nil, err
+		}
+	}
+
+	// stopFirst 结束后重新采样 BracketedPaste 与当前 Agent 策略再编码，避免等待期间终端模式翻转导致过期编码。
+	var payload []byte
+	if p.Text != "" {
+		livePolicy := agent.SendPolicyFor(d.liveTerminalAgent(s))
+		var err error
+		payload, err = livePolicy.EncodeChatMessage(p.Text, s.BracketedPaste())
+		if err != nil {
+			if errors.Is(err, agent.ErrMultilineNoBracketedPaste) {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal does not support multiline paste in chat view; switch to terminal view or send a single line")
+			}
+			return nil, err
+		}
+		if len(payload) == 0 && len(keys) == 0 {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "message contains only stripped control characters")
+		}
+		policy = livePolicy
+	}
+
+	if len(payload) > 0 {
+		if err := checkSession(); err != nil {
+			return nil, err
+		}
+		if err := s.SendContext(ctx, payload); err != nil {
+			return nil, err
+		}
+		d.noteTerminalUserInput(s, payload)
+	}
+	if p.Enter {
+		if len(payload) > 0 {
+			if delay := policy.EnterDelayFor(p.Text, agent.SendInput); delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				}
+			}
+		}
+		keys = append(keys, "\r")
+	}
+	for i, k := range keys {
+		if i > 0 && policy.KeyGap > 0 {
+			timer := time.NewTimer(policy.KeyGap)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			}
+		}
+		if err := checkSession(); err != nil {
+			return nil, err
+		}
+		if err := s.SendContext(ctx, []byte(k)); err != nil {
+			return nil, err
+		}
+		d.noteTerminalUserInput(s, []byte(k))
+	}
+	if claim != nil {
+		claim.Commit(true)
+	}
+	if len(payload) > 0 || len(keys) > 0 {
+		d.markScheduleRunReadByWorker(s.ID)
+	}
+	return rpc.SessionChatSendResult{
+		Terminal:  s.ID,
+		Sent:      true,
+		SessionID: d.terminalChatSessionID(s),
+	}, nil
+}
+
+func (d *Daemon) stopForChatSend(ctx context.Context, s *session, checkSession func() error) error {
+	deadline := time.Now().Add(sessionChatStopMaxWait)
+	lastEsc := time.Time{}
+	attempts := 0
+	for {
+		if err := checkSession(); err != nil {
+			return err
+		}
+		st := s.Agent().Status
+		if st != agent.StatusWorking && st != agent.StatusWaiting {
+			return nil
+		}
+		now := time.Now()
+		if !now.Before(deadline) {
+			return nil
+		}
+		if attempts < 3 && (lastEsc.IsZero() || now.Sub(lastEsc) >= sessionChatStopRetry) {
+			if err := s.SendContext(ctx, []byte("\x1b")); err != nil {
+				return err
+			}
+			d.noteTerminalUserInput(s, []byte("\x1b"))
+			lastEsc = now
+			attempts++
+		}
+		wait := sessionChatStopPoll
+		if rem := time.Until(deadline); rem < wait {
+			wait = rem
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}

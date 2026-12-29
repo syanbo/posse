@@ -99,7 +99,13 @@ type permWaiter struct {
 	ch           chan permOutcome
 	decided      bool
 	isDiscussion bool
+	chatOnly     bool
 	outcome      permOutcome
+}
+
+type permListener struct {
+	terminalID string
+	ch         chan struct{}
 }
 
 type permOutcome struct {
@@ -111,22 +117,101 @@ const maxResolvedPerms = 200
 
 // permissionHub 在常驻进程内统一协调手机、桌面群聊与飞书的权限审批：任意一端先决定即放行，并通知其余端刷新卡片。
 type permissionHub struct {
-	mu            sync.Mutex
-	epoch         int64 // 进程级随机 24 位非零代际号（首次审批变更时生成），防止重启后 rev 归零与旧客户端 since 碰撞
-	rev           int64 // 挂起审批集合变更版本号（增删 waiters 时单调递增），用于驱动 discussion.list 增量刷新
-	waits         map[string]*permWaiter
-	resolved      map[string]ResolvedPerm // reqID -> 最近已裁决记录（有界缓存）
-	resolvedOrder []string
-	sessionRules  map[sessionRuleScope]map[string]bool // (terminalID, trust) -> 已在本会话放行的同类规则键集合
-	roundRules    map[roundRuleKey]bool                // (execID, terminalID, runGen, callerOpenID) -> 主人本轮放行标记
-	watcher       PermWatcher
-	discWorker    func(terminalID string) bool
-	onChange      func()
-	onHoldState   func(terminalID string, waiting bool, summary string) bool // 挂起/退出挂起时同步终端等待态，返回本次是否实际切换了等待态
-	rootsFor      func(terminalID string) agent.ScratchRoots                 // 按终端读取对应飞书机器人的只读白名单配置
-	workspaceFor  func(terminalID string) string                             // 按终端读取工作目录，供审批卡展示作用域
-	execCtxFor    func(terminalID string) execPermContext                    // 按终端查询当前活跃执行的不可变信任上下文
-	timeout       time.Duration                                              // 审批挂起时长，默认 3 分钟（测试可覆写）
+	mu             sync.Mutex
+	epoch          int64 // 进程级随机 24 位非零代际号（首次审批变更时生成），防止重启后 rev 归零与旧客户端 since 碰撞
+	rev            int64 // 挂起审批集合变更版本号（增删 waiters 时单调递增），用于驱动 discussion.list 增量刷新
+	waits          map[string]*permWaiter
+	resolved       map[string]ResolvedPerm // reqID -> 最近已裁决记录（有界缓存）
+	resolvedOrder  []string
+	sessionRules   map[sessionRuleScope]map[string]bool // (terminalID, trust) -> 已在本会话放行的同类规则键集合
+	roundRules     map[roundRuleKey]bool                // (execID, terminalID, runGen, callerOpenID) -> 主人本轮放行标记
+	chatApprovers  map[string]int                       // terminalID -> 活跃 controlled 桌面对话审批订阅数
+	listeners      map[uint64]permListener              // 多订阅者变更广播（不占用飞书 SetWatcher 槽位）
+	nextListenerID uint64
+	watcher        PermWatcher
+	discWorker     func(terminalID string) bool
+	onChange       func()
+	onHoldState    func(terminalID string, waiting bool, summary string) bool // 挂起/退出挂起时同步终端等待态，返回本次是否实际切换了等待态
+	rootsFor       func(terminalID string) agent.ScratchRoots                 // 按终端读取对应飞书机器人的只读白名单配置
+	workspaceFor   func(terminalID string) string                             // 按终端读取工作目录，供审批卡展示作用域
+	execCtxFor     func(terminalID string) execPermContext                    // 按终端查询当前活跃执行的不可变信任上下文
+	timeout        time.Duration                                              // 审批挂起时长，默认 3 分钟（测试可覆写）
+}
+
+func (h *permissionHub) notifyLocked(terminalID string) {
+	for _, l := range h.listeners {
+		if l.terminalID == "" || terminalID == "" || l.terminalID == terminalID {
+			select {
+			case l.ch <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+// SubscribeTerminal 订阅指定终端（空串表示全部）的权限挂起/裁决变更通知；
+// 返回只读信号通道与幂等注销函数。通知非阻塞触发，不持有锁执行回调。
+func (h *permissionHub) SubscribeTerminal(terminalID string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	h.mu.Lock()
+	if h.listeners == nil {
+		h.listeners = map[uint64]permListener{}
+	}
+	h.nextListenerID++
+	id := h.nextListenerID
+	h.listeners[id] = permListener{terminalID: terminalID, ch: ch}
+	h.mu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			h.mu.Lock()
+			delete(h.listeners, id)
+			h.mu.Unlock()
+		})
+	}
+}
+
+// RegisterChatApprover 为 controlled 桌面对话流登记审批端身份；注销时若该终端不再有活跃桌面审批端，
+// 立刻释放仅由桌面挂起的审批等待项（交回 TUI 自己弹框），不卡死终端。
+func (h *permissionHub) RegisterChatApprover(terminalID string) func() {
+	if terminalID == "" {
+		return func() {}
+	}
+	h.mu.Lock()
+	if h.chatApprovers == nil {
+		h.chatApprovers = map[string]int{}
+	}
+	h.chatApprovers[terminalID]++
+	h.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.mu.Lock()
+			if n := h.chatApprovers[terminalID]; n > 1 {
+				h.chatApprovers[terminalID] = n - 1
+				h.mu.Unlock()
+				return
+			}
+			delete(h.chatApprovers, terminalID)
+			for _, w := range h.waits {
+				if w != nil && w.chatOnly && w.req.TerminalID == terminalID {
+					h.resolveLocked(w, "", "desktop_detached", false)
+				}
+			}
+			h.notifyLocked(terminalID)
+			h.mu.Unlock()
+		})
+	}
+}
+
+func (h *permissionHub) hasChatApprover(terminalID string) bool {
+	if terminalID == "" {
+		return false
+	}
+	h.mu.Lock()
+	n := h.chatApprovers[terminalID]
+	h.mu.Unlock()
+	return n > 0
 }
 
 func (h *permissionHub) clearTerminalRulesLocked(terminalID string) {
@@ -446,6 +531,7 @@ func (h *permissionHub) resolveLocked(w *permWaiter, behavior, source string, al
 		}
 	}
 	h.recordResolvedLocked(w.req, behavior, source, w.isDiscussion)
+	h.notifyLocked(w.req.TerminalID)
 	select {
 	case w.ch <- w.outcome:
 	default:
@@ -680,10 +766,11 @@ func (h *permissionHub) Hold(
 	watcher := h.watcher
 	isDisc := h.discWorker
 	onChange := h.onChange
+	hasChat := h.chatApprovers[terminalID] > 0
 	h.mu.Unlock()
 
 	isDiscussion := isDisc != nil && isDisc(terminalID)
-	if watcher == nil && !isDiscussion {
+	if watcher == nil && !isDiscussion && !hasChat {
 		if mobileHold != nil {
 			return mobileHold(ctx)
 		}
@@ -717,6 +804,7 @@ func (h *permissionHub) Hold(
 			delete(h.waits, req.ID)
 			h.bumpRevLocked()
 		}
+		h.notifyLocked(terminalID)
 		h.mu.Unlock()
 		if notifiedWaiting && onHoldState != nil && !h.HasPending(req.TerminalID) {
 			onHoldState(req.TerminalID, false, "")
@@ -727,24 +815,31 @@ func (h *permissionHub) Hold(
 	}()
 
 	watchedByLark := watcher != nil && watcher.WatchPermission(req)
+	h.mu.Lock()
+	hasChatNow := h.chatApprovers[terminalID] > 0
 	if !watchedByLark && !isDiscussion {
-		h.mu.Lock()
-		decided := w.decided
-		out := w.outcome
-		if h.waits[req.ID] == w {
-			delete(h.waits, req.ID)
-			h.bumpRevLocked()
+		if hasChatNow {
+			w.chatOnly = true
+		} else {
+			decided := w.decided
+			out := w.outcome
+			if h.waits[req.ID] == w {
+				delete(h.waits, req.ID)
+				h.bumpRevLocked()
+			}
+			h.mu.Unlock()
+			registered = false
+			if decided {
+				return out.behavior
+			}
+			if mobileHold != nil {
+				return mobileHold(ctx)
+			}
+			return ""
 		}
-		h.mu.Unlock()
-		registered = false
-		if decided {
-			return out.behavior
-		}
-		if mobileHold != nil {
-			return mobileHold(ctx)
-		}
-		return ""
 	}
+	h.notifyLocked(terminalID)
+	h.mu.Unlock()
 	if onHoldState != nil {
 		notifiedWaiting = onHoldState(req.TerminalID, true, req.Summary)
 	}
@@ -777,6 +872,9 @@ func (h *permissionHub) Hold(
 			behavior, source := "deny", "timeout"
 			if ctx.Err() != nil {
 				behavior, source = "", "cancelled"
+			} else if w.chatOnly {
+				// 仅由桌面对话流监听的普通终端超时未决时交回 TUI 自己弹框，不做静默 deny。
+				behavior, source = "", "timeout"
 			}
 			// 群聊 / 飞书外部审批 3 分钟超时未决时按 fail-closed 返回 deny，避免后台不可见 PTY 回退交互确认框挂死；
 			// 若并发已有其他端胜出，则以胜出结果为准，不覆盖已记录终态。

@@ -234,7 +234,8 @@ func isSessionAlive(s *remote.Session) bool {
 func hostCallAllowed(method string) (write, allowed bool) {
 	switch method {
 	case "mobile.pair", "workspace.current", "wol.relay", "server.autostart.set", "desk.openSettings",
-		"plugin.setHold", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers":
+		"plugin.setHold", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers",
+		"permission.decide", "session.chat.page", "session.chat.pending", "session.chat.send":
 		return false, false
 	}
 	if strings.HasPrefix(method, "desk.watch.") {
@@ -315,7 +316,7 @@ func (d *Daemon) hostCall(ctx context.Context, raw json.RawMessage) (any, error)
 	if !allowed {
 		return nil, rpc.Errorf(rpc.CodeMethodNotRemote, "method %q is not available through --host", method)
 	}
-	if strings.HasPrefix(method, "history.") {
+	if strings.HasPrefix(method, "history.") || strings.HasPrefix(method, "session.chat.") {
 		if err := d.authorizeTerminalHistoryCaller(ctx, p.Caller); err != nil {
 			return nil, err
 		}

@@ -590,3 +590,95 @@ func TestSIGUSR1DumpsGoroutineStacksAndKeepsServing(t *testing.T) {
 		t.Fatalf("info.Pid = %d, want %d", info.Pid, os.Getpid())
 	}
 }
+
+// TestSessionChatLockFreeIOGuard 静态校验 session_chat.go（含嵌套闭包与 RLock）持锁期间禁止执行磁盘读、屏幕采样或网络写出（PM-009）。
+func TestSessionChatLockFreeIOGuard(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "session_chat.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse session_chat.go: %v", err)
+	}
+	isMuOp := func(expr ast.Expr, methods ...string) bool {
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		matched := false
+		for _, m := range methods {
+			if sel.Sel.Name == m {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+		if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "mu" {
+			return true
+		}
+		return false
+	}
+	var checkBlock func(owner string, block *ast.BlockStmt)
+	checkBlock = func(owner string, block *ast.BlockStmt) {
+		if block == nil {
+			return
+		}
+		held := false
+		deferred := false
+		for _, stmt := range block.List {
+			if ds, ok := stmt.(*ast.DeferStmt); ok && isMuOp(ds.Call, "Unlock", "RUnlock") {
+				if held {
+					deferred = true
+				}
+				continue
+			}
+			if es, ok := stmt.(*ast.ExprStmt); ok && isMuOp(es.X, "Unlock", "RUnlock") && !deferred {
+				held = false
+				continue
+			}
+			if es, ok := stmt.(*ast.ExprStmt); ok && isMuOp(es.X, "Lock", "RLock") {
+				held = true
+				continue
+			}
+			// 无论外层是否持锁，对嵌套闭包（FuncLit）独立检查其内部锁作用域；
+			// 若外层正持锁，则对整条语句（不含新闭包体）禁止触发 I/O。
+			ast.Inspect(stmt, func(n ast.Node) bool {
+				if fl, ok := n.(*ast.FuncLit); ok {
+					checkBlock(owner+"$func", fl.Body)
+					return false
+				}
+				if !held {
+					return true
+				}
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && (id.Name == "history" || id.Name == "chatfeed") {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: %s calls %s.%s while holding mu", filepath.Base(pos.Filename), pos.Line, owner, id.Name, sel.Sel.Name)
+				}
+				if sel.Sel.Name == "Screen" || sel.Sel.Name == "Write" || sel.Sel.Name == "Tick" {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: %s calls .%s while holding mu", filepath.Base(pos.Filename), pos.Line, owner, sel.Sel.Name)
+				}
+				return true
+			})
+		}
+	}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		checkBlock(fn.Name.Name, fn.Body)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +25,9 @@ const (
 
 // ErrChatNotFound 表示会话文件还不存在或路径对不上。
 var ErrChatNotFound = errors.New("chat transcript not found")
+
+// ErrChatRewound 表示会话文件出现分支回退（如 Antigravity step_index 倒退），调用方须整页替换而非增量追加。
+var ErrChatRewound = errors.New("chat transcript rewound")
 
 // ChatMessage 是一条给手机的结构化消息。
 type ChatMessage struct {
@@ -50,10 +54,11 @@ type ChatBlock struct {
 	exitCode *int            // 仅供同包过程追踪确认真实退出码，不对外序列化
 }
 
-// ChatPage 是一页消息。BeforeOffset 是这一页第一条所在行的文件偏移，HasMore 表示它前面还有。
+// ChatPage 是一页消息。BeforeOffset 是这一页第一条所在行的文件偏移，EndOffset 是读取截止处的完整行结束偏移，HasMore 表示它前面还有。
 type ChatPage struct {
 	Messages     []ChatMessage
 	BeforeOffset int64
+	EndOffset    int64
 	HasMore      bool
 }
 
@@ -64,14 +69,22 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 		return readCursorIDEChat(db, id, limit, beforeOffset)
 	}
 	if db, id, ok := OpenCodeSource(path); ok {
-		return readOpenCodeChat(db, id, limit, beforeOffset)
+		page, err := readOpenCodeChat(db, id, limit, beforeOffset)
+		if err == nil && len(page.Messages) > 0 {
+			page.EndOffset = page.Messages[len(page.Messages)-1].Offset + 1
+		}
+		return page, err
 	}
 	path, err := chatPath(agent, sessionID, path)
 	if err != nil {
 		return ChatPage{}, err
 	}
 	if db, id, ok := OpenCodeSource(path); ok {
-		return readOpenCodeChat(db, id, limit, beforeOffset)
+		page, err := readOpenCodeChat(db, id, limit, beforeOffset)
+		if err == nil && len(page.Messages) > 0 {
+			page.EndOffset = page.Messages[len(page.Messages)-1].Offset + 1
+		}
+		return page, err
 	}
 	agent = transcriptFormat(agent, path)
 	if limit <= 0 {
@@ -92,11 +105,25 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 	paged := agent == "codex" && codexPaginated(src)
 	end := beforeOffset
 	if end <= 0 || end > size {
-		end = size
+		end = completeOffsetAt(src, size)
 	}
 	full := &antigravityFull{path: path}
+	agyFloor := math.MaxInt
+	if agent == "antigravity" && end > 0 && end < size {
+		if step, ok := antigravityStepAtOffset(src, end, size); ok {
+			// 向上翻旧页时用锚点行 step_index 初始化 floor，跳过更早被回退覆盖的废弃分支。
+			agyFloor = step
+		}
+	}
 	msgs, more, err := readBackward(src, end, limit, func(line []byte, off int64) *ChatMessage {
 		if agent == "antigravity" {
+			if step, ok := antigravityStepIndex(line); ok {
+				// Antigravity 回退时会在文件尾追加较小的 step_index；倒序扫描时跳过已废弃的旧分支。
+				if step >= agyFloor {
+					return nil
+				}
+				agyFloor = step
+			}
 			line = full.line(line)
 		}
 		return decodeChatLine(agent, line, off, paged)
@@ -104,11 +131,220 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 	if err != nil {
 		return ChatPage{}, err
 	}
-	page := ChatPage{Messages: msgs, HasMore: more}
+	page := ChatPage{Messages: msgs, EndOffset: end, HasMore: more}
 	if len(msgs) > 0 {
 		page.BeforeOffset = msgs[0].Offset
 	}
 	return page, nil
+}
+
+// ReadChatSince 尝试按字节偏移增量追平普通 JSONL 会话文件在 [since, end) 区间内的新增完整行。
+// 仅对 Claude / 非 .zst Codex / Cursor / Antigravity 普通 JSONL 生效；OpenCode、Cursor IDE、Grok、.zst，
+// 或偏移不在行首、文件变短、超出 maxItems/maxBytes、Antigravity 发生 step_index 回退时返回 ok=false，
+// 由调用方回退到 ReadChatTail 整页替换。
+func ReadChatSince(agent, sessionID, path string, since int64, maxItems int, maxBytes int64) (ChatPage, bool, error) {
+	if since < 0 {
+		return ChatPage{}, false, nil
+	}
+	if maxItems <= 0 {
+		maxItems = 2000
+	}
+	if maxBytes <= 0 {
+		maxBytes = 32 << 20
+	}
+	if _, _, ok := cursorIDESource(path); ok {
+		return ChatPage{}, false, nil
+	}
+	if _, _, ok := OpenCodeSource(path); ok {
+		return ChatPage{}, false, nil
+	}
+	resolved, err := chatPath(agent, sessionID, path)
+	if err != nil {
+		return ChatPage{}, false, err
+	}
+	if _, _, ok := OpenCodeSource(resolved); ok {
+		return ChatPage{}, false, nil
+	}
+	format := transcriptFormat(agent, resolved)
+	if format == "grok" || isZst(resolved) {
+		return ChatPage{}, false, nil
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return ChatPage{}, false, ErrChatNotFound
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return ChatPage{}, false, err
+	}
+	size := fi.Size()
+	if since > size {
+		return ChatPage{}, false, nil
+	}
+	if since > 0 {
+		var prev [1]byte
+		if _, err := f.ReadAt(prev[:], since-1); err != nil || prev[0] != '\n' {
+			return ChatPage{}, false, nil
+		}
+	}
+	end := completeOffsetAt(f, size)
+	if end < since || end-since > maxBytes {
+		return ChatPage{}, false, nil
+	}
+	prevAgyStep := -1
+	if format == "antigravity" && since > 0 {
+		if step, ok := lastAntigravityStepBefore(f, since); ok {
+			prevAgyStep = step
+		}
+	}
+	if end == since {
+		return ChatPage{Messages: []ChatMessage{}, BeforeOffset: since, EndOffset: end, HasMore: since > 0}, true, nil
+	}
+	buf := make([]byte, end-since)
+	if _, err := f.ReadAt(buf, since); err != nil {
+		return ChatPage{}, false, err
+	}
+	paged := format == "codex" && codexPaginated(f)
+	full := &antigravityFull{path: resolved}
+	var msgs []ChatMessage
+	off := since
+	rest := buf
+	for len(rest) > 0 {
+		i := bytes.IndexByte(rest, '\n')
+		line := rest
+		if i >= 0 {
+			line = rest[:i]
+			rest = rest[i+1:]
+		} else {
+			rest = nil
+		}
+		trimmed := bytes.TrimRight(line, "\r")
+		if format == "antigravity" {
+			if step, ok := antigravityStepIndex(trimmed); ok {
+				if prevAgyStep >= 0 && step <= prevAgyStep {
+					return ChatPage{}, false, nil
+				}
+				prevAgyStep = step
+			}
+			trimmed = full.line(trimmed)
+		}
+		if m := decodeChatLine(format, trimmed, off, paged); m != nil {
+			msgs = append(msgs, *m)
+			if len(msgs) > maxItems {
+				return ChatPage{}, false, nil
+			}
+		}
+		off += int64(len(line))
+		if i >= 0 {
+			off++
+		}
+	}
+	if msgs == nil {
+		msgs = []ChatMessage{}
+	}
+	return ChatPage{Messages: msgs, BeforeOffset: since, EndOffset: end, HasMore: since > 0}, true, nil
+}
+
+func lastAntigravityStepBefore(r io.ReaderAt, end int64) (int, bool) {
+	pos := end
+	var tail []byte
+	for pos > 0 {
+		n := int64(chatChunk)
+		if pos < n {
+			n = pos
+		}
+		buf := make([]byte, n)
+		if _, err := r.ReadAt(buf, pos-n); err != nil {
+			return 0, false
+		}
+		pos -= n
+		data := append(buf, tail...)
+		cut := 0
+		if pos > 0 {
+			nl := bytes.IndexByte(buf, '\n')
+			if nl < 0 {
+				tail = data
+				continue
+			}
+			tail = append([]byte(nil), buf[:nl]...)
+			cut = nl + 1
+		} else {
+			tail = nil
+		}
+		lines := bytes.Split(data[cut:], []byte{'\n'})
+		for i := len(lines) - 1; i >= 0; i-- {
+			if step, ok := antigravityStepIndex(lines[i]); ok {
+				return step, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// CompleteLineOffset 把字节偏移退到最后一个换行之后，确保不跨越文件尾尚未写完的半行。
+func CompleteLineOffset(path string, size int64) int64 {
+	if size <= 0 {
+		return 0
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return size
+	}
+	defer f.Close()
+	return completeOffsetAt(f, size)
+}
+
+func antigravityStepAtOffset(r io.ReaderAt, off, size int64) (int, bool) {
+	if off < 0 || off >= size {
+		return 0, false
+	}
+	var line []byte
+	pos := off
+	for pos < size && len(line) < maxLine {
+		n := int64(chatChunk)
+		if rem := size - pos; rem < n {
+			n = rem
+		}
+		buf := make([]byte, n)
+		if _, err := r.ReadAt(buf, pos); err != nil {
+			break
+		}
+		if nl := bytes.IndexByte(buf, '\n'); nl >= 0 {
+			line = append(line, buf[:nl]...)
+			break
+		}
+		line = append(line, buf...)
+		pos += n
+	}
+	return antigravityStepIndex(line)
+}
+
+func completeOffsetAt(r io.ReaderAt, size int64) int64 {
+	if size <= 0 {
+		return 0
+	}
+	var last [1]byte
+	if _, err := r.ReadAt(last[:], size-1); err != nil || last[0] == '\n' {
+		return size
+	}
+	// 逐块向前回扫，避免文件尾正在刷写超过 64KB 的大型工具/图片半行时误返回 0 清空整页。
+	pos := size
+	for pos > 0 {
+		n := int64(chatChunk)
+		if pos < n {
+			n = pos
+		}
+		buf := make([]byte, n)
+		if _, err := r.ReadAt(buf, pos-n); err != nil {
+			return size
+		}
+		if i := bytes.LastIndexByte(buf, '\n'); i >= 0 {
+			return pos - n + int64(i) + 1
+		}
+		pos -= n
+	}
+	return 0
 }
 
 // ReadChatNew 读 path 里从 from 起新增的完整行。next 是下一次该从哪里继续；
@@ -296,26 +532,64 @@ func readBackward(f io.ReaderAt, end int64, limit int, decode func([]byte, int64
 func readGrokTail(path string, limit int, beforeOffset int64) (ChatPage, error) {
 	body := grokChatFile(path)
 	var msgs []ChatMessage
+	var end int64
 	var err error
 	if filepath.Base(body) == "updates.jsonl" {
-		msgs, _, err = readGrokUpdateNew(body, 0)
+		msgs, end, err = readGrokUpdateNew(body, 0)
 	} else {
-		msgs, _, err = readGrokAll(body)
+		msgs, end, err = readGrokAll(body)
 	}
 	if err != nil {
 		return ChatPage{}, err
 	}
-	return window(msgs, limit, beforeOffset), nil
+	page := window(msgs, limit, beforeOffset)
+	page.EndOffset = end
+	return page, nil
 }
 
 // ChatCursor 记着一个对话流读到哪里。Grok 有非空 updates.jsonl 时正文就是这份流水，
 // 每次按完整行重放，把还在增长的那条（起始位置在 from 之前）再交出去，手机按 id 替换。
 // 没有流水时消息时间要从头对着 updates.jsonl 建，接着上一次的位置读时留着建好的时间表，
 // 只读两个文件新写的部分；结果和每次整份重读一样。
+// Antigravity 在此跨轮复用 transcript_full 偏移表并追踪最大 step_index，用于检测回退分支。
 type ChatCursor struct {
 	grok     *grokCursor
 	opencode *opencodeCursor
+	agy      *antigravityCursor
 }
+
+type antigravityCursor struct {
+	path     string
+	full     *antigravityFull
+	lastStep int
+	hasStep  bool
+}
+
+// SeedAntigravity 用最近一次快照消息初始化 Antigravity 游标的最大 step_index，便于后续增量读检测回退。
+func (c *ChatCursor) SeedAntigravity(path string, msgs []ChatMessage) {
+	if c == nil || path == "" {
+		return
+	}
+	ac := &antigravityCursor{path: path, full: &antigravityFull{path: path}}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if step, ok := antigravityStepFromID(msgs[i].ID); ok {
+			ac.lastStep = step
+			ac.hasStep = true
+			break
+		}
+	}
+	c.agy = ac
+}
+
+// FileMark 认一个文件读过的前一段还是不是原来那些字节：同一个文件、没变短、
+// 大小没变时修改时间也没变，读过那段的头尾各 markLen 字节也和当时一样。
+type FileMark = fileMark
+
+// MarkFile 对 path 的前 end 字节建立头尾指纹。
+func MarkFile(path string, end int64) (FileMark, bool) { return markFile(path, end) }
+
+// Still 核对 path 的前 m.end 字节是否未被截短、替换或改写。
+func (m fileMark) Still(path string) bool { return m.still(path) }
 
 type grokCursor struct {
 	path string
@@ -371,12 +645,17 @@ func grokUpdatesPath(transcript string) string {
 	return filepath.Join(filepath.Dir(transcript), "updates.jsonl")
 }
 
-// ReadNew 和 ReadChatNew 一样。
+// ReadNew 和 ReadChatNew 一样，但对 Grok、OpenCode 与 Antigravity 复用增量状态；
+// 当 Antigravity 检测到 step_index 回退时返回 ErrChatRewound，调用方应触发整页替换。
 func (c *ChatCursor) ReadNew(agent, path string, from int64) ([]ChatMessage, int64, error) {
 	if db, id, ok := OpenCodeSource(path); ok {
 		return c.readOpenCodeNew(db, id, path, from)
 	}
-	if agent != "grok" {
+	format := transcriptFormat(agent, path)
+	if format == "antigravity" {
+		return c.readAntigravityNew(path, from)
+	}
+	if format != "grok" {
 		return ReadChatNew(agent, path, from)
 	}
 	body := grokChatFile(path)

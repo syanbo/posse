@@ -1,13 +1,11 @@
 package mobile
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"os"
-	"syscall"
 	"time"
 
+	"posse/internal/chatfeed"
 	"posse/internal/errtext"
 	"posse/internal/history"
 	"posse/internal/host"
@@ -87,13 +85,15 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		c.endStreamGen(key, gen)
 	}()
 	c.noteChat(key, gen, reqID, a)
-	path := a.TranscriptPath
-	pos := int64(0)
-	var inode uint64
-	var cursor history.ChatCursor
-	announced, ready := false, false
-	delay := chatPoll
-	timer := time.NewTimer(delay)
+	follower := chatfeed.New(chatfeed.Config{
+		Agent:          a.Agent,
+		SessionID:      a.SessionID,
+		TranscriptPath: a.TranscriptPath,
+		Limit:          a.Limit,
+		Poll:           chatPoll,
+		PollMax:        chatPollMax,
+	})
+	timer := time.NewTimer(chatPoll)
 	defer timer.Stop()
 	var wake <-chan struct{}
 	var term host.Terminal
@@ -174,7 +174,7 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		timer.Reset(wait)
 	}
 	// 先发一帧，再进入轮询。文件还没出现时只有声明了 transcriptPending 才带 pending。
-	ok, wait := c.chatTick(reqID, &a, &path, &pos, &inode, &cursor, &announced, &ready, &delay, draft.Note)
+	ok, wait := c.chatTick(reqID, &a, follower, draft.Note)
 	if !ok {
 		return
 	}
@@ -189,7 +189,7 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 			if !c.waitForeground(ctx) {
 				return
 			}
-			ok, wait = c.chatTick(reqID, &a, &path, &pos, &inode, &cursor, &announced, &ready, &delay, draft.Note)
+			ok, wait = c.chatTick(reqID, &a, follower, draft.Note)
 			if !ok {
 				return
 			}
@@ -217,7 +217,7 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		if c.background.Load() {
 			continue
 		}
-		ok, wait = c.chatTick(reqID, &a, &path, &pos, &inode, &cursor, &announced, &ready, &delay, draft.Note)
+		ok, wait = c.chatTick(reqID, &a, follower, draft.Note)
 		if !ok {
 			return
 		}
@@ -235,210 +235,40 @@ func (c *conn) sessionTerminal(agentName, sessionID string) host.Terminal {
 	return c.srv.host.SessionTerminal(agentName, sessionID)
 }
 
-// chatTick 看一眼文件。ok 为 false 表示流该停（发送失败）。wait 是这一轮之后再等多久：
-// 文件还没有时从 500ms 翻倍到 5s，已经有文件就保持 500ms。读到的消息另交给 seen。
-func (c *conn) chatTick(reqID string, a *chatSub, path *string, pos *int64, inode *uint64, cursor *history.ChatCursor, announced, ready *bool, delay *time.Duration, seen func([]history.ChatMessage)) (bool, time.Duration) {
-	// Grok 的正文会在 chat_history 和 updates 之间换。每次按请求路径重判，换了就整页重读。
-	reported := a.TranscriptPath
-	if *path != "" {
-		reported = *path
-	}
-	watch := *path
-	if a.Agent == "grok" || *path == "" {
-		watch = history.ChatWatchPath(a.Agent, a.SessionID, reported)
-	}
-	if watch != *path {
-		if *ready {
-			// inode 对不上才会整页替换。先清掉旧文件的 inode，换过来的文件走 replacement。
-			*inode = 0
-			*pos = 0
+// chatTick 委托共享的 chatfeed.Follower 读盘并转换成手机端帧格式。
+func (c *conn) chatTick(reqID string, a *chatSub, follower *chatfeed.Follower, seen func([]history.ChatMessage)) (bool, time.Duration) {
+	res := follower.Tick()
+	switch res.Kind {
+	case chatfeed.KindNone:
+		return true, res.Wait
+	case chatfeed.KindPending:
+		frame := map[string]any{"type": "snapshot", "messages": []any{}, "hasMore": false, "beforeOffset": 0}
+		if a.Capabilities.TranscriptPending == 1 {
+			frame["pending"] = true
 		}
-		*path = watch
-		*cursor = history.ChatCursor{}
-	}
-	if dbPath, _, ok := history.OpenCodeSource(*path); ok {
-		fi, err := os.Stat(dbPath)
-		if err != nil || fi.IsDir() {
-			if !*announced {
-				frame := map[string]any{"type": "snapshot", "messages": []any{}, "hasMore": false, "beforeOffset": 0}
-				if a.Capabilities.TranscriptPending == 1 {
-					frame["pending"] = true
-				}
-				*announced = true
-				if c.stream(reqID, frame) != nil {
-					return false, 0
-				}
-			}
-			wait := *delay
-			*delay *= 2
-			if *delay > chatPollMax {
-				*delay = chatPollMax
-			}
-			if *delay < chatPoll {
-				*delay = chatPoll
-			}
-			return true, wait
-		}
-		*delay = chatPoll
-		ino := fileInode(fi)
-		if !*ready || ino != *inode {
-			page, err := history.ReadChatTail(a.Agent, a.SessionID, *path, a.Limit, 0)
-			if err != nil {
-				if errors.Is(err, history.ErrChatNotFound) {
-					if !*announced {
-						frame := map[string]any{"type": "snapshot", "messages": []any{}, "hasMore": false, "beforeOffset": 0}
-						if a.Capabilities.TranscriptPending == 1 {
-							frame["pending"] = true
-						}
-						*announced = true
-						if c.stream(reqID, frame) != nil {
-							return false, 0
-						}
-					}
-					return true, chatPoll
-				}
-				ok := c.stream(reqID, map[string]any{"type": "error", "message": errtext.TextIn(c.language(), err)}) == nil
-				return ok, chatPoll
-			}
-			if page.Messages == nil {
-				page.Messages = []history.ChatMessage{}
-			}
-			seen(page.Messages)
-			typ := "snapshot"
-			if *ready {
-				typ = "replacement"
-			}
-			if c.stream(reqID, map[string]any{
-				"type": typ, "messages": page.Messages, "hasMore": page.HasMore, "beforeOffset": page.BeforeOffset,
-			}) != nil {
-				return false, 0
-			}
-			*ready = true
-			*announced = true
-			*inode = ino
-			cursor.SeedOpenCode(*path, page.Messages)
-			if n := len(page.Messages); n > 0 {
-				*pos = page.Messages[n-1].Offset + 1
-			} else {
-				*pos = 0
-			}
-			return true, chatPoll
-		}
-		msgs, next, err := cursor.ReadNew(a.Agent, *path, *pos)
-		if err != nil {
-			ok := c.stream(reqID, map[string]any{"type": "error", "message": errtext.TextIn(c.language(), err)}) == nil
-			return ok, chatPoll
-		}
-		*pos = next
-		if len(msgs) == 0 {
-			return true, chatPoll
-		}
-		seen(msgs)
-		return c.stream(reqID, map[string]any{"type": "appended", "messages": msgs}) == nil, chatPoll
-	}
-	fi, err := os.Stat(*path)
-	if err != nil || fi.IsDir() {
-		if !*announced {
-			frame := map[string]any{"type": "snapshot", "messages": []any{}, "hasMore": false, "beforeOffset": 0}
-			if a.Capabilities.TranscriptPending == 1 {
-				frame["pending"] = true
-			}
-			*announced = true
-			if c.stream(reqID, frame) != nil {
-				return false, 0
-			}
-		}
-		wait := *delay
-		*delay *= 2
-		if *delay > chatPollMax {
-			*delay = chatPollMax
-		}
-		if *delay < chatPoll {
-			*delay = chatPoll
-		}
-		return true, wait
-	}
-	*delay = chatPoll
-	ino := fileInode(fi)
-	// announced 只表示发过“文件还没有”的空快照。第一次真正读到文件仍是 snapshot，
-	// 之后变短或换了 inode（截短、压缩重写）才是 replacement。
-	if !*ready || ino != *inode || fi.Size() < *pos {
-		page, err := history.ReadChatTail(a.Agent, a.SessionID, *path, a.Limit, 0)
-		if err != nil {
-			ok := c.stream(reqID, map[string]any{"type": "error", "message": errtext.TextIn(c.language(), err)}) == nil
-			return ok, chatPoll
-		}
-		if page.Messages == nil {
-			page.Messages = []history.ChatMessage{}
-		}
-		seen(page.Messages)
+		return c.stream(reqID, frame) == nil, res.Wait
+	case chatfeed.KindSnapshot, chatfeed.KindReplacement:
+		seen(res.Messages)
 		typ := "snapshot"
-		if *ready {
+		if res.Kind == chatfeed.KindReplacement {
 			typ = "replacement"
 		}
-		if c.stream(reqID, map[string]any{
-			"type": typ, "messages": page.Messages, "hasMore": page.HasMore, "beforeOffset": page.BeforeOffset,
-		}) != nil {
-			return false, 0
-		}
-		*ready = true
-		*announced = true
-		*inode = ino
-		// 停在最后一个完整行之后。读的过程中新写的字节留给下一轮 appended，不把 pos 推过它们。
-		*pos = completeOffset(*path, fi.Size())
-		return true, chatPoll
+		return c.stream(reqID, map[string]any{
+			"type": typ, "messages": res.Messages, "hasMore": res.HasMore, "beforeOffset": res.BeforeOffset,
+		}) == nil, res.Wait
+	case chatfeed.KindAppended:
+		seen(res.Messages)
+		return c.stream(reqID, map[string]any{"type": "appended", "messages": res.Messages}) == nil, res.Wait
+	case chatfeed.KindError:
+		return c.stream(reqID, map[string]any{"type": "error", "message": errtext.TextIn(c.language(), res.Err)}) == nil, res.Wait
+	default:
+		return true, res.Wait
 	}
-	if fi.Size() == *pos {
-		return true, chatPoll
-	}
-	msgs, next, err := cursor.ReadNew(a.Agent, *path, *pos)
-	if err != nil {
-		ok := c.stream(reqID, map[string]any{"type": "error", "message": errtext.TextIn(c.language(), err)}) == nil
-		return ok, chatPoll
-	}
-	*pos = next
-	if len(msgs) == 0 {
-		return true, chatPoll
-	}
-	seen(msgs)
-	return c.stream(reqID, map[string]any{"type": "appended", "messages": msgs}) == nil, chatPoll
 }
 
-// completeOffset 把位置退到最后一个换行之后。文件末尾的半行下一轮整行再读，客户端按 id 替换。
+// completeOffset 把位置退到最后一个换行之后，委托共享 history.CompleteLineOffset 处理超 64KiB 尾半行。
 func completeOffset(path string, size int64) int64 {
-	if size <= 0 {
-		return 0
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return size
-	}
-	defer f.Close()
-	var last [1]byte
-	if _, err := f.ReadAt(last[:], size-1); err != nil || last[0] == '\n' {
-		return size
-	}
-	const chunkSize int64 = 64 << 10
-	buf := make([]byte, min(size, chunkSize))
-	for end := size; end > 0; {
-		n := min(end, int64(len(buf)))
-		start := end - n
-		if _, err := f.ReadAt(buf[:n], start); err != nil {
-			return size
-		}
-		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
-			return start + int64(i) + 1
-		}
-		end = start
-	}
-	return 0
-}
-
-func fileInode(fi os.FileInfo) uint64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return uint64(st.Ino)
-	}
-	return 0
+	return history.CompleteLineOffset(path, size)
 }
 
 // sessionContext 是会话最后一次请求占用的上下文（Posse 扩展，声明了 posse.context.v1 才有）：

@@ -446,3 +446,48 @@ func TestStripBracketedPasteEndPreservesUTF8Continuation9B(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeChatMessageSafety(t *testing.T) {
+	p := SendPolicyFor("claude")
+
+	// 非括号粘贴模式也必须清洗 ESC、0x9B 与非法 UTF-8，且保留合法中文续字节 0x9B（回、因、；）
+	got, err := p.EncodeChatMessage("回填；原因\x1b[31m\u009b201~完成", false)
+	if err != nil {
+		t.Fatalf("single line non-bracketed failed: %v", err)
+	}
+	if want := "回填；原因[31m201~完成"; string(got) != want {
+		t.Fatalf("EncodeChatMessage(single, false) = %q, want %q", string(got), want)
+	}
+	if !utf8.Valid(got) {
+		t.Fatalf("EncodeChatMessage produced invalid UTF-8: %x", got)
+	}
+
+	// 非括号粘贴模式必须拒绝多行消息（包含 \n、\r\n 或孤立 \r）
+	for _, multi := range []string{"line1\nline2", "line1\r\nline2", "line1\rline2"} {
+		if _, err := p.EncodeChatMessage(multi, false); !errors.Is(err, ErrMultilineNoBracketedPaste) {
+			t.Fatalf("EncodeChatMessage(%q, false) err = %v, want ErrMultilineNoBracketedPaste", multi, err)
+		}
+	}
+
+	// 括号粘贴模式允许并规范化多行消息，且清洗嵌入的 ESC[201~ 与 ESC
+	gotMulti, err := p.EncodeChatMessage("第一行\r\n第二行\x1b[201~\x1b[Z结束", true)
+	if err != nil {
+		t.Fatalf("multiline bracketed failed: %v", err)
+	}
+	if want := "\x1b[200~第一行\n第二行[Z结束\x1b[201~"; string(gotMulti) != want {
+		t.Fatalf("EncodeChatMessage(multi, true) = %q, want %q", string(gotMulti), want)
+	}
+	if !utf8.Valid(gotMulti) {
+		t.Fatalf("EncodeChatMessage(multi, true) produced invalid UTF-8: %x", gotMulti)
+	}
+
+	// 纯控制字符（含 C0 Ctrl+C / Ctrl+D / DEL）清洗后为空串，并保留合法 \t 与 \n
+	for _, ctl := range []string{"\x1b", "\x03", "\x04", "\x7f", "\x1b\x03\x04"} {
+		if gotEmpty, err := p.EncodeChatMessage(ctl, false); err != nil || len(gotEmpty) != 0 {
+			t.Fatalf("EncodeChatMessage(%q, false) = (%q, %v), want empty nil", ctl, string(gotEmpty), err)
+		}
+	}
+	if gotTab, err := p.EncodeChatMessage("a\t\x03b", false); err != nil || string(gotTab) != "a\tb" {
+		t.Fatalf("EncodeChatMessage tab+C0 = (%q, %v), want a\\tb", string(gotTab), err)
+	}
+}

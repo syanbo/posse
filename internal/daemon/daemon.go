@@ -1460,6 +1460,9 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("history.resume", d.historyResume)
 	srv.Handle("history.trash", d.historyTrash)
 	srv.Handle("history.index", d.historyIndexNow)
+	srv.Handle("session.chat.page", d.sessionChatPage)
+	srv.Handle("session.chat.pending", d.sessionChatPending)
+	srv.Handle("session.chat.send", d.sessionChatSend)
 	srv.Handle("hook.event", d.hookEvent)
 	srv.Handle("trace.list", d.traceList)
 	srv.Handle("trace.forget", d.traceForget)
@@ -1564,6 +1567,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("profile.get", d.profileGet)
 	srv.Handle("profile.set", d.profileSet)
 	srv.HandleStream("terminal.attach", d.terminalAttach)
+	srv.HandleStream("session.chat.subscribe", d.sessionChatSubscribe)
 }
 
 type statusResult struct {
