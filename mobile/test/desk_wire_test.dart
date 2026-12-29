@@ -383,6 +383,76 @@ void main() {
     expect(deskTypedDiff('$pad😀', '$pad😀😀'), (0, '😀'));
     expect(deskTypedDiff('$pad😀', pad), (1, ''));
   });
+
+  test('lone UTF-16 surrogates never emit invalid UTF-8 or poison DeskInputLink', () {
+    // 1. 底层编码必须拒绝孤立高/低代理项，避免产出 Go utf8.Valid 与 decodeDeskInput 拒收的 CESU-8 字节
+    expect(
+      () => encodeDeskInput([DeskWireEvent.text('\uD800', 0)..seq = 1]),
+      throwsA(isA<DeskWireException>()),
+    );
+    expect(
+      () => encodeDeskInput([DeskWireEvent.text('\uDC00', 0)..seq = 1]),
+      throwsA(isA<DeskWireException>()),
+    );
+    expect(
+      () => encodeDeskInput([DeskWireEvent.text('\uDFFF', 0)..seq = 1]),
+      throwsA(isA<DeskWireException>()),
+    );
+    expect(
+      () => encodeDeskInput([DeskWireEvent.password('p\uD800w')..seq = 1]),
+      throwsA(isA<DeskWireException>()),
+    );
+
+    // 2. 合法代理对（表情）与边界合法码点（U+D7FF、U+E000、U+10FFFF）照常编码与解码
+    const boundaryText = '\uD7FF\uE000😀\u{10FFFF}';
+    final emojiPkt = encodeDeskInput([
+      DeskWireEvent.text(boundaryText, 0)..seq = 1,
+    ]);
+    expect(decodeDeskInput(emojiPkt)!.single.text, boundaryText);
+
+    // 3. DeskInputLink.text 遇到孤立代理项应清洗为 U+FFFD，不得污染 _unacked 导致后续整包作废
+    final packets = <Uint8List>[];
+    final link = DeskInputLink(onPacket: packets.add);
+    link.text('a\uD800😀\uDC00b', 0);
+    link.keyDown(0x28, 0);
+    expect(packets, hasLength(2));
+    for (final pkt in packets) {
+      expect(decodeDeskInput(pkt), isNotNull);
+    }
+    final decoded = decodeDeskInput(packets.last)!;
+    expect(decoded, hasLength(2));
+    expect(decoded[0].kind, deskEventText);
+    expect(decoded[0].text, 'a\uFFFD😀\uFFFDb');
+    expect(decoded[1].kind, deskEventKeyDown);
+    expect(decoded[1].hid, 0x28);
+
+    // 3b. 超 1000 字节全孤立代理项经清洗后仍安全切分为多条可解码事件，单包不超限
+    final longPackets = <Uint8List>[];
+    final longLink = DeskInputLink(onPacket: longPackets.add);
+    longLink.text('\uD800' * 400, 0);
+    expect(longPackets.length, greaterThanOrEqualTo(2));
+    final joined = StringBuffer();
+    for (final pkt in longPackets) {
+      expect(pkt.length, lessThanOrEqualTo(deskInputLimit));
+      final evs = decodeDeskInput(pkt);
+      expect(evs, isNotNull);
+      for (final ev in evs!) {
+        joined.write(ev.text);
+      }
+    }
+    expect(joined.toString(), '\uFFFD' * 400);
+
+    // 4. DeskInputLink.password 遇到孤立代理项应直接拒发（返回 false 且不入 _unacked），不静默篡改密码
+    final pwPackets = <Uint8List>[];
+    final pwLink = DeskInputLink(onPacket: pwPackets.add);
+    expect(pwLink.password('p\uD800w'), isFalse);
+    expect(pwLink.needsRetry, isFalse);
+    expect(pwLink.sent, 0);
+    expect(pwPackets, isEmpty);
+    pwLink.keyDown(0x04, 0);
+    expect(pwPackets, hasLength(1));
+    expect(decodeDeskInput(pwPackets.single)!.single.seq, 1);
+  });
 }
 
 String _hex(Uint8List bytes) =>

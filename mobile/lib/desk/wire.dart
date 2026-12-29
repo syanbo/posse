@@ -541,6 +541,10 @@ Uint8List? _utf8(String text) {
 Uint8List _encodeUtf8(String text) {
   final out = BytesBuilder(copy: false);
   for (final rune in text.runes) {
+    // 拒绝孤立 UTF-16 代理项：CESU-8 三字节编码会被 Mac Go utf8.Valid 与 _utf8Decode 整包拒收。
+    if (rune >= 0xd800 && rune <= 0xdfff) {
+      throw DeskWireException('bad text');
+    }
     if (rune < 0x80) {
       out.addByte(rune);
     } else if (rune < 0x800) {
@@ -560,6 +564,22 @@ Uint8List _encodeUtf8(String text) {
     }
   }
   return out.toBytes();
+}
+
+/// 将字符串里的孤立 UTF-16 代理项替换为 U+FFFD，保留所有合法码点（含合法代理对）。
+String _sanitizeUtf8Text(String text) {
+  var hasSurrogate = false;
+  for (final rune in text.runes) {
+    if (rune >= 0xd800 && rune <= 0xdfff) {
+      hasSurrogate = true;
+      break;
+    }
+  }
+  if (!hasSurrogate) return text;
+  return String.fromCharCodes([
+    for (final rune in text.runes)
+      if (rune >= 0xd800 && rune <= 0xdfff) 0xfffd else rune,
+  ]);
 }
 
 String? _utf8Decode(Uint8List bytes) {
@@ -741,7 +761,7 @@ class DeskInputLink {
 
   void text(String value, int mods) {
     if (value.isEmpty) return;
-    final parts = _textChunks(value, 1000);
+    final parts = _textChunks(_sanitizeUtf8Text(value), 1000);
     if (parts.length == 1) {
       _reliable(DeskWireEvent.text(parts.first, mods));
       return;
