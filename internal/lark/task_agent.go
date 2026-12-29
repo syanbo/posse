@@ -242,21 +242,56 @@ func (g *Gateway) handleTaskCreateOrReminder(ctx context.Context, tc TaskClient,
 	}()
 	attPaths, attNotes := g.downloadTaskAttachments(ctx, tc, bot.Profile, task.Attachments)
 
-	prompt := buildTaskDispatchPrompt(task, subtasks, comments, attNotes, kind)
-	effBot := bot.EffectiveForTask(isOwner)
+	effOwner := isOwner
+	var prevOwn map[string]bool
+	if ts, ok := g.taskRunStore(); ok {
+		if prevRun, rerr := ts.GetTaskRun(bot.ID, task.GUID); rerr == nil {
+			if prevRun.Trust == store.TrustExternal {
+				effOwner = false
+			}
+			if len(prevRun.OwnCommentIDs) > 0 {
+				prevOwn = make(map[string]bool, len(prevRun.OwnCommentIDs))
+				for _, cid := range prevRun.OwnCommentIDs {
+					prevOwn[cid] = true
+				}
+			}
+		}
+	}
+	// 过滤未授权评论并检测既有外部白名单评论：防止提醒任务触发前的历史评论造成提示词注入或主人提权。
+	promptComments := make([]TaskComment, 0, len(comments))
+	for _, c := range comments {
+		if strings.EqualFold(c.Creator.Type, "app") || prevOwn[c.ID] {
+			promptComments = append(promptComments, c)
+			continue
+		}
+		cAllowed, cIsOwner := bot.AllowsTaskUser(c.Creator.ID, ownerOpenID)
+		if !cAllowed {
+			continue
+		}
+		if !cIsOwner {
+			effOwner = false
+		}
+		promptComments = append(promptComments, c)
+	}
+
+	prompt := buildTaskDispatchPrompt(task, subtasks, promptComments, attNotes, kind)
+	effBot := bot.EffectiveForTask(effOwner)
 	titleHint := strings.TrimSpace(task.Summary)
 	if titleHint == "" {
 		titleHint = "Feishu Task " + shortTaskGUID(task.GUID)
 	}
-	binding, err := g.host.EnsureDiscussion(effBot, TaskChatID(task.GUID), "task", titleHint, isOwner)
+	binding, err := g.host.EnsureDiscussion(effBot, TaskChatID(task.GUID), "task", titleHint, effOwner)
 	if err != nil {
 		log.Printf("lark task agent %s ensure discussion for %s: %v", bot.Name, task.GUID, err)
 		g.postTaskNoticeComment(ctx, tc, bot, task.GUID, tr("Failed to create Posse discussion for task: ")+truncateRunes(err.Error(), 200))
 		return
 	}
+	if !binding.IsOwner {
+		effOwner = false
+	}
 
 	metaHeader := fmt.Sprintf("[Feishu Task %s | guid=%s | creator=%s]", firstNonEmpty(task.TaskID, shortTaskGUID(task.GUID)), task.GUID, task.Creator.ID)
-	execIDs, err := g.postTaskMessageToHost(binding, prompt, metaHeader, attPaths, isOwner, task.Creator.ID, "")
+	execIDs, err := g.postTaskMessageToHost(binding, prompt, metaHeader, attPaths, effOwner, task.Creator.ID, "")
 	if err != nil {
 		log.Printf("lark task agent %s post message for %s: %v", bot.Name, task.GUID, err)
 		g.postTaskNoticeComment(ctx, tc, bot, task.GUID, tr("Failed to dispatch Posse task execution: ")+truncateRunes(err.Error(), 200))
@@ -272,7 +307,7 @@ func (g *Gateway) handleTaskCreateOrReminder(ctx context.Context, tc TaskClient,
 		TaskGUID:      task.GUID,
 		DiscussionKey: binding.DiscussionKey,
 		CreatorOpenID: task.Creator.ID,
-		Trust:         trustString(isOwner),
+		Trust:         trustString(effOwner),
 		State:         store.LarkTaskRunRunning,
 		CurrentExecID: execID,
 		ResultApplied: false,
@@ -288,7 +323,7 @@ func (g *Gateway) handleTaskCreateOrReminder(ctx context.Context, tc TaskClient,
 	g.saveTaskRun(run)
 	g.patchTaskStatusBestEffort(ctx, tc, bot.Profile, task.GUID, TaskAgentStatusInProgress, tr("In progress"))
 	if execID != "" {
-		g.registerActiveTaskExec(bot, run, execID, !isOwner)
+		g.registerActiveTaskExec(bot, run, execID, !effOwner)
 	}
 }
 
@@ -389,6 +424,20 @@ func (g *Gateway) handleTaskCommentEvent(ctx context.Context, tc TaskClient, bot
 
 	// 场景 1：当前任务挂起等待 worker 提问（posse task ask）的回答 -> 精准调用 AnswerQuestion 续跑原 exec。
 	if hasRun && run.State == store.LarkTaskRunWaitingHuman && run.PendingQuestionID != "" {
+		// 主人高权限任务挂起等待人工答复时，按挂起提问所属执行的真实信任级 fail-closed 拦截所有外部评论，
+		// 防止先降级 run.Trust 再代答劫持，或用非关联 ReplyToCommentID 跌落场景 2 清空 PendingQuestionID。
+		if !isOwner {
+			qSnap, qok := g.host.QuestionSnapshot(run.PendingQuestionID)
+			eSnap, eok := g.host.ExecutionSnapshot(qSnap.Execution)
+			if run.Trust == store.TrustOwner || !qok || qSnap.Execution == "" || !eok || !eSnap.IsExternal {
+				if cid := g.postTaskNoticeComment(ctx, tc, bot, task.GUID, tr("Only the Posse owner can reply to this pending question.")); cid != "" {
+					run.OwnCommentIDs = appendUniqueString(run.OwnCommentIDs, cid)
+				}
+				run.LastCommentID = target.ID
+				g.saveTaskRun(run)
+				return
+			}
+		}
 		isReplyToQuestion := run.QuestionCommentID == "" || target.ReplyToCommentID == "" || target.ReplyToCommentID == run.QuestionCommentID
 		if isReplyToQuestion {
 			qID := run.PendingQuestionID
@@ -405,17 +454,22 @@ func (g *Gateway) handleTaskCommentEvent(ctx context.Context, tc TaskClient, bot
 	}
 
 	// 场景 2：native 模式待确认回复，或任务运行中/完成后的普通追问 -> 进入同一 Discussion 串行续跑。
-	effBot := bot.EffectiveForTask(isOwner)
+	// 任务讨论一旦有外部用户参与，单调降级为外部信任，不得在同讨论内回升为主人高权限/文件交付。
+	effOwner := isOwner && (!hasRun || run.Trust != store.TrustExternal)
+	effBot := bot.EffectiveForTask(effOwner)
 	titleHint := firstNonEmpty(task.Summary, "Feishu Task "+shortTaskGUID(task.GUID))
-	binding, err := g.host.EnsureDiscussion(effBot, TaskChatID(task.GUID), "task", titleHint, isOwner)
+	binding, err := g.host.EnsureDiscussion(effBot, TaskChatID(task.GUID), "task", titleHint, effOwner)
 	if err != nil {
 		log.Printf("lark task agent %s ensure discussion on comment %s: %v", bot.Name, task.GUID, err)
 		return
 	}
+	if !binding.IsOwner {
+		effOwner = false
+	}
 
 	body := fmt.Sprintf("New Feishu task comment (Task: %s):\n%s", titleHint, strings.TrimSpace(target.Content))
 	metaHeader := fmt.Sprintf("[Feishu Task Comment %s | guid=%s | comment=%s]", firstNonEmpty(task.TaskID, shortTaskGUID(task.GUID)), task.GUID, target.ID)
-	execIDs, err := g.postTaskMessageToHost(binding, body, metaHeader, nil, isOwner, target.Creator.ID, "")
+	execIDs, err := g.postTaskMessageToHost(binding, body, metaHeader, nil, effOwner, target.Creator.ID, "")
 	if err != nil {
 		log.Printf("lark task agent %s post comment followup %s: %v", bot.Name, task.GUID, err)
 		g.postTaskNoticeComment(ctx, tc, bot, task.GUID, tr("Failed to dispatch follow-up comment: ")+truncateRunes(err.Error(), 200))
@@ -432,8 +486,10 @@ func (g *Gateway) handleTaskCommentEvent(ctx context.Context, tc TaskClient, bot
 			TaskGUID:      task.GUID,
 			DiscussionKey: binding.DiscussionKey,
 			CreatorOpenID: firstNonEmpty(task.Creator.ID, target.Creator.ID),
-			Trust:         trustString(isOwner),
+			Trust:         trustString(effOwner),
 		}
+	} else {
+		run.Trust = trustString(effOwner)
 	}
 	run.DiscussionKey = binding.DiscussionKey
 	run.State = store.LarkTaskRunRunning
@@ -444,7 +500,7 @@ func (g *Gateway) handleTaskCommentEvent(ctx context.Context, tc TaskClient, bot
 	g.saveTaskRun(run)
 	g.patchTaskStatusBestEffort(ctx, tc, bot.Profile, task.GUID, TaskAgentStatusInProgress, tr("In progress"))
 	if execID != "" {
-		g.registerActiveTaskExec(bot, run, execID, !isOwner)
+		g.registerActiveTaskExec(bot, run, execID, !effOwner)
 	}
 }
 
@@ -536,11 +592,19 @@ func (g *Gateway) onTaskExecFinished(discKey, execID, outcome, body string, bind
 	if !ok {
 		return
 	}
-	// 先刷出本轮剩余执行步骤并移除进度跟踪。
+	// 先刷出本轮剩余执行步骤并移除进度跟踪；同时用持久化 ExecutionSnapshot 兜底执行级信任标记，
+	// 防止 tickTaskProgress 抢先移除内存项或常驻进程重启后丢失 isExternalExec。
+	isExternalExec := false
 	if ae := g.removeActiveTaskExec(execID); ae != nil {
+		isExternalExec = ae.isExternal
 		fctx, fcancel := context.WithTimeout(context.Background(), 10*time.Second)
 		g.flushActiveTaskSteps(fctx, tc, ae, true)
 		fcancel()
+	}
+	if !isExternalExec && execID != "" {
+		if snap, ok := g.host.ExecutionSnapshot(execID); ok && snap.IsExternal {
+			isExternalExec = true
+		}
 	}
 
 	unlock := g.lockTaskGUID(bot.ID, taskGUID)
@@ -598,7 +662,7 @@ func (g *Gateway) onTaskExecFinished(discKey, execID, outcome, body string, bind
 		}
 
 		// 2. 文件交付（仅主人任务且显式开启 AllowFileDelivery 时允许，强校验工作区边界与黑名单）
-		allowFileDelivery := run.Trust == store.TrustOwner && bot.TaskAgent != nil && bot.TaskAgent.AllowFileDelivery
+		allowFileDelivery := run.Trust == store.TrustOwner && binding.IsOwner && !isExternalExec && bot.TaskAgent != nil && bot.TaskAgent.AllowFileDelivery
 		if allowFileDelivery && len(spec.Files) > 0 {
 			roots := g.allowedTaskDeliveryRoots(discKey, binding.WorkspaceID)
 			for idx, rawPath := range spec.Files {

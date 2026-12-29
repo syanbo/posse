@@ -1260,7 +1260,8 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 		}
 		version := old.ConfigVersion
 		configChanged := old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Permission != m.Permission || old.Sandbox != m.Sandbox
-		if configChanged {
+		// 显式 applyPending（如飞书群/任务权限收紧）同样推进 config_version，确保 ExecStarting 窗口结束后 BindWorker 保留 apply_pending=1。
+		if configChanged || (applyPending && m.ApplyPending) {
 			version++
 		}
 		pending := old.ApplyPending

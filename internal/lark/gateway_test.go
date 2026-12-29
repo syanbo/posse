@@ -228,6 +228,10 @@ func (h *fakeHost) EnsureDiscussion(bot BotConfig, chatID, chatType, _ string, i
 	defer h.mu.Unlock()
 	k := h.bkey(bot.ID, chatID)
 	if b, ok := h.bindings[k]; ok && b.Active {
+		if chatType == "task" && b.IsOwner && !isOwner {
+			b.IsOwner = false
+			h.bindings[k] = b
+		}
 		return b, nil
 	}
 	h.nextBindingSeq++

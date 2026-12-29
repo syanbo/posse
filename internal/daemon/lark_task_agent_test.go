@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"posse/internal/lark"
 	"posse/internal/store"
@@ -148,5 +149,146 @@ func TestMigrateLarkConfigV5ToV6PreservesConfigAndCreatesBackup(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(d.cfg.Home, "lark-bots.v5.bak.json")); err != nil {
 		t.Fatalf("expected v5 backup file: %v", err)
+	}
+}
+
+func TestLarkTaskBindingDowngradesOwnerPermissionOnExternalComment(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+
+	botCfg := lark.NormalizeBot(lark.BotConfig{
+		ID:             "lbot_task_esc",
+		Name:           "Keke",
+		Profile:        "cli_test",
+		Enabled:        true,
+		WorkspaceID:    w.ID,
+		ApprovalChatID: "oc_ap",
+		TaskAgent: &lark.TaskAgentConfig{
+			Enabled:           true,
+			WorkspaceID:       w.ID,
+			TrustPolicy:       lark.TaskTrustAllowlist,
+			AllowedUsers:      []string{"ou_ext"},
+			MaxPermission:     lark.PermAsk,
+			AllowFileDelivery: true,
+		},
+	})
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		OwnerOpenID:   "ou_owner",
+		Bots:          []lark.BotConfig{botCfg},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := larkHost{d: d}
+	chatID := lark.TaskChatID("guid_esc_1")
+
+	// 1. 主人创建任务：绑定为 owner，权限上限 ask，无 readonly 沙箱下限
+	bOwner, err := h.EnsureDiscussion(botCfg.EffectiveForTask(true), chatID, "task", "主人任务", true)
+	if err != nil {
+		t.Fatalf("EnsureDiscussion owner: %v", err)
+	}
+	if !bOwner.IsOwner {
+		t.Fatal("expected initial owner task binding IsOwner=true")
+	}
+	if got := d.larkChatMaxPermission(bOwner.DiscussionKey); got != lark.PermAsk {
+		t.Fatalf("owner task maxPermission = %q, want ask", got)
+	}
+
+	// 2. 外部白名单同事在该任务上评论：必须立即将 task 绑定降级为非主人（readonly + readonly sandbox）
+	bExt, err := h.EnsureDiscussion(botCfg.EffectiveForTask(false), chatID, "task", "主人任务", false)
+	if err != nil {
+		t.Fatalf("EnsureDiscussion external: %v", err)
+	}
+	if bExt.IsOwner {
+		t.Fatal("task binding stayed IsOwner=true after external user comment")
+	}
+	if got := d.larkChatMaxPermission(bExt.DiscussionKey); got != lark.PermReadOnly {
+		t.Fatalf("larkChatMaxPermission after external comment = %q, want readonly", got)
+	}
+	if got := d.larkChatMinSandbox(bExt.DiscussionKey); got != lark.SandboxReadOnly {
+		t.Fatalf("larkChatMinSandbox after external comment = %q, want readonly", got)
+	}
+
+	// 3. 已被外部输入污染的任务讨论，即使主人后续评论也不得重新提权回 IsOwner=true
+	bOwnerAgain, err := h.EnsureDiscussion(botCfg.EffectiveForTask(true), chatID, "task", "主人任务", true)
+	if err != nil {
+		t.Fatalf("EnsureDiscussion owner again: %v", err)
+	}
+	if bOwnerAgain.IsOwner {
+		t.Fatal("tainted external task binding must not escalate back to IsOwner=true")
+	}
+
+	// 4. 空闲主人热 worker 在外部评论降级时必须立即 ReleaseWorker 解绑
+	chatIdle := lark.TaskChatID("guid_esc_idle")
+	bIdle, err := h.EnsureDiscussion(botCfg.EffectiveForTask(true), chatIdle, "task", "空闲热 worker 任务", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, xsIdle, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: bIdle.DiscussionKey, Body: "owner turn", Target: bIdle.MemberID, Targets: []string{bIdle.MemberID},
+		ClientID: "c-idle-1", At: time.Now(),
+	})
+	if err != nil || len(xsIdle) != 1 {
+		t.Fatalf("post idle round: %v", err)
+	}
+	idleTaskID := store.NewID("k_")
+	idleX, ok, err := d.claimExecution(store.ClaimInput{Exec: xsIdle[0].ID, TaskID: idleTaskID, At: time.Now()})
+	if err != nil || !ok {
+		t.Fatalf("claim idle round: ok=%v err=%v", ok, err)
+	}
+	if err := d.store.BindWorker(idleX.ID, store.Task{
+		ID: idleTaskID, Title: "idle", Agent: "claude", WorkspaceID: w.ID,
+		Worker: "t_warm_owner", Status: store.TaskRunning, DiscussionID: bIdle.DiscussionKey, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.store.AckContext(idleX.ID, 0, idleX.ContextLen); err != nil {
+		t.Fatal(err)
+	}
+	idleTk, err := d.store.Task(idleTaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.discDone(idleTk, taskDoneParams{
+		Task: idleTaskID, Caller: idleTk.Worker, Execution: idleX.ID, Body: "done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.EnsureDiscussion(botCfg.EffectiveForTask(false), chatIdle, "task", "空闲热 worker 任务", false); err != nil {
+		t.Fatal(err)
+	}
+	if mAfter, err := d.store.Member(bIdle.MemberID); err != nil || mAfter.Worker != "" || mAfter.TaskID != "" {
+		t.Fatalf("idle owner warm worker must be released on external downgrade, got %+v err=%v", mAfter, err)
+	}
+
+	// 5. 主人轮次处于 ExecStarting 窗口（m.Worker==""）时外部评论降级：必须置 ApplyPending=true 且经 BindWorker 后仍保留
+	chatStart := lark.TaskChatID("guid_esc_starting")
+	bStart, err := h.EnsureDiscussion(botCfg.EffectiveForTask(true), chatStart, "task", "启动中任务", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, xsStart, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: bStart.DiscussionKey, Body: "owner starting", Target: bStart.MemberID, Targets: []string{bStart.MemberID},
+		ClientID: "c-start-1", At: time.Now(),
+	})
+	if err != nil || len(xsStart) != 1 {
+		t.Fatalf("post starting round: %v", err)
+	}
+	startTaskID := store.NewID("k_")
+	startX, ok, err := d.claimExecution(store.ClaimInput{Exec: xsStart[0].ID, TaskID: startTaskID, At: time.Now()})
+	if err != nil || !ok || startX.State != store.ExecStarting {
+		t.Fatalf("claim starting round: x=%+v ok=%v err=%v", startX, ok, err)
+	}
+	if _, err := h.EnsureDiscussion(botCfg.EffectiveForTask(false), chatStart, "task", "启动中任务", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store.BindWorker(startX.ID, store.Task{
+		ID: startTaskID, Title: "starting", Agent: "claude", WorkspaceID: w.ID,
+		Worker: "t_starting_owner", Status: store.TaskRunning, DiscussionID: bStart.DiscussionKey, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if mAfterBind, err := d.store.Member(bStart.MemberID); err != nil || !mAfterBind.ApplyPending {
+		t.Fatalf("starting owner worker must retain ApplyPending=true after BindWorker, got %+v err=%v", mAfterBind, err)
 	}
 }

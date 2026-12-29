@@ -203,10 +203,15 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
 			// 若路由显式切换到了另一已有群聊，重新绑定
 			if fixedDiscKey == "" || fixedDiscKey == b.DiscussionKey {
-				// 升级旧库升级前留下的 p2p 绑定归属标记，确保主人的单聊仍可双向同步
+				// 升级旧库升级前留下的 p2p 绑定归属标记，确保主人的单聊仍可双向同步；
+				// 飞书任务绑定一旦有外部白名单用户介入，单调降级为非主人并轮换既有高权限热 worker。
 				if chatType == "p2p" && b.IsOwner != isOwner {
 					b.IsOwner = isOwner
 					_ = h.d.store.SaveLarkBinding(b)
+				} else if chatType == "task" && b.IsOwner && !isOwner {
+					b.IsOwner = false
+					_ = h.d.store.SaveLarkBinding(b)
+					h.tightenTaskDiscussionWorkers(b.DiscussionKey)
 				}
 				// 核对已绑定成员与当前目标机器人是否一致；不一致时在原群聊里切到新机器人成员并刷新绑定。
 				if boundBot != nil {
@@ -1186,6 +1191,42 @@ func (h larkHost) ExecutionForTerminal(termID string) (lark.ExecSnap, bool) {
 		}
 	}
 	return lark.ExecSnap{}, false
+}
+
+func (h larkHost) tightenTaskDiscussionWorkers(discKey string) {
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return
+	}
+	defer finish()
+	members, err := h.d.store.Members(discKey)
+	if err != nil {
+		return
+	}
+	execs, _ := h.d.store.Executions(discKey)
+	runningByMember := map[string]bool{}
+	for _, x := range execs {
+		if store.ExecActive(x.State) {
+			runningByMember[x.Member] = true
+		}
+	}
+	for _, m := range members {
+		if m.Worker == "" && m.TaskID == "" && !runningByMember[m.ID] {
+			continue
+		}
+		if m.Worker != "" {
+			h.d.perms.CancelTerminal(m.Worker)
+		}
+		if !runningByMember[m.ID] && m.Worker != "" {
+			if old, rerr := h.d.store.ReleaseWorker(m.ID, false); rerr == nil {
+				h.d.closeDiscWorker(old.TaskID, old.Worker)
+				continue
+			}
+		}
+		nextM := m
+		nextM.ApplyPending = true
+		_, _, _ = h.d.commitMemberConfig(m, nextM)
+	}
 }
 
 func (h larkHost) SaveCard(c store.LarkCard) error { return h.d.store.SaveLarkCard(c) }
