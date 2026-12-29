@@ -3,6 +3,22 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.6
+
+- 新增飞书引导向导、任务智能体接入与托管子任务卡同步：新增飞书个人与应用分步引导向导，支持环境体检、按需授权、首群绑定、回调测试卡、授权生命周期管理与个人口吻校准；原生接入飞书任务智能体事件流、状态同步、CLI 与桌面端配置及会话展示；修复托管子任务停止与重试状态同步，去掉结果卡群名标题并原地收口按钮。
+- 全端清理遗留角色概念并精简提示词片段：移除旧版 `role` 概念、兼容 RPC 与 `posse role` 命令，全端统一为机器人（CLI 参数统一为 `--bot`，`lark drafts` 使用 `--app`）；移除内置 `posse-learn` 技能、`posse bot learn-guide` 与记忆 L2 溯源检查；精简桌面端与手机端提示词片段交互并同步机器人。
+- 升级官方设备插件（`posse.android` `0.2.5`、`posse.ios` `0.2.8`）：统一移动端插件结构化错误契约、batch 逐步结果与密码脱敏；落地严格选择器、`ContentTag` 乐观锁、ref 目标复核、双端 `--expect` 断言与静态能力自省；支持设备显式人工接管（Manual Hold）并与桌面画布联动；安卓插件支持 `install --skip-matching` 按 SHA-256 跳过同包重装。
+- 治理桌面端内存占用并优化窗口交互：设置桌面窗口默认内存上限并新增 `posse app memory` 诊断命令；Diff 与图片预览在读盘和解码前按大小与像素上限拦截；macOS 高频 git 子进程改用 `posix_spawn`；修复 `mygo` 编辑器历史副本、样式表、文本节点与终端缓存内存滞留；机器人卡片支持折叠已归档对话，优化弹窗滚动条贴边与移动设备浮层滚动，并修复设备独立窗退后与跨屏抢焦问题。
+- 升级远程桌面采集暂停并配合手机端 `0.2.6` 升级：Mac 端支持远程桌面采集暂停、两维会话状态机与跨连接原地续接；配合手机端 `0.2.6` 支持远程桌面热暂停、无闪烁恢复与跨连接 rekey，主控与聊天先建后断续接，服务端后台停写与终端增量续接，终端快捷键栏新增内置空格键与无框像素小蜜蜂手柄，并修复安卓 OpenGLES/海思机型黑屏及 iOS 解码自愈。
+
+### English
+
+- Added Feishu onboarding wizards, native Task Agent integration, and managed subtask card sync: added guided Feishu personal and app setup wizards covering environment checks, exact user scopes, first chat binding, callback test cards, auth lifecycle management, and personal reply style calibration; integrated native Feishu Task Agent event streams, state sync, CLI commands, and desktop configuration/chat views; synced managed subtask stop/retry states, removed group titles from result cards, and settled card buttons in place.
+- Unified all platforms on Bots and streamlined prompt snippets: removed legacy `role` concepts, compatibility RPCs, and `posse role` commands across desktop, mobile, daemon, and CLI (standardizing flags on `--bot` and `lark drafts --app`); removed the built-in `posse-learn` skill, `posse bot learn-guide`, and memory L2 provenance checks; simplified prompt snippet interactions across desktop and mobile with bot sync.
+- Upgraded official device plugins (`posse.android` `0.2.5`, `posse.ios` `0.2.8`): unified structured error contracts, per-step `batch` results, and password redaction; added strict selectors, `ContentTag` optimistic locking, ref target verification, cross-platform `--expect` assertions, and static capability introspection; added explicit device Manual Hold synced with the desktop canvas; added Android `install --skip-matching` using SHA-256 package comparison.
+- Improved desktop memory governance and window polish: added a default desktop window memory limit and `posse app memory` diagnostics; added pre-read file size and pixel guards for Diff and image previews; switched high-frequency macOS git calls to `posix_spawn`; fixed `mygo` memory retention in editor history copies, stylesheets, text nodes, and terminal caches; added collapsible archived bot chats, edge-aligned dialog scrollbars, scrollable mobile device popovers, and fixed standalone device window focus/z-order issues.
+- Upgraded Remote Desk capture pause and paired with mobile `0.2.6`: added Mac-side capture pause, a two-dimensional session state machine, and in-place cross-connection resume; paired with mobile `0.2.6` for Remote Desk hot-pause, flicker-free resume, and cross-connection rekey, make-before-break host and chat reconnects, server background pause-write and incremental terminal resume, a built-in Space key and frameless pixel-bee handle in the terminal, Android OpenGLES/HiSilicon Skia fallback, and iOS decoder self-healing.
+
 ## 0.2.5
 
 - 升级权限模型、内置 OS 沙箱与插件白名单：新增独立 `sandbox` 隔离字段与 4 档策略预设（只读、需审批、工作区、自动），Claude 与 Antigravity 在工作区档位由 macOS Seatbelt 整进程隔离写操作；新增离线只读沙箱 `posse sandbox exec`、域名白名单出站代理（`--net=egress`）、Sentry/GitLab 零信任只读反向代理，以及只读终端凭据环境变量清洗和敏感路径/派单门禁；支持飞书群「沙箱下限」、常驻进程启动期沙箱自检与桌面端告警横幅，以及机器人细粒度 `allowedPlugins` 插件白名单与外部轮次 `plugin.cliExec` 鉴权。
