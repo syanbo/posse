@@ -44,7 +44,7 @@ posse android screenshot --annotate                        # visual fallback wit
 | `key <back\|home\|recent\|enter\|wake\|power\|dpadUp\|dpadDown\|dpadLeft\|dpadRight\|del\|tab\|escape> [--settle 300ms] [--no-observe]` | Send an Android system or navigation key. |
 | `wait --present <cond> \| --absent <cond> [--timeout 10s] [--poll 250ms]` | Poll the full UI tree until every condition matches (`present`) or disappears on a readable foreground page (`absent`). Condition format: `text=...,label=...,id=...,type=...,trait=...`. |
 | `batch [--settle 300ms] [--no-observe]` | Execute a JSON array of steps (`tap`, `tap-text`, `swipe`, `fill`, `key`, `wait`, `sleep`) from stdin or argument under one control lock, stopping on first error or user takeover. |
-| `install <path>...` | Install `.apk`, `.apks`, `.xapk`, `.apkm`, or split-APK directories. |
+| `install [--skip-matching] <path>...` | Install `.apk`, `.apks`, `.xapk`, `.apkm`, or split-APK directories. `--skip-matching` skips reinstalling an identical single base APK (without OBBs) when device `sha256sum` matches, reporting `skipped: true, appRestarted: false`. |
 | `launch [--no-wait] <pkg \| pkg/activity>` | Launch an app by package name or explicit component. `--no-wait` omits `am start -W` to test cold-start races (e.g. pressing Home mid-launch). |
 | `stop <pkg>` | Force-stop an app (`am force-stop`). |
 | `open-url <uri>` | Open a URL or app deep link (`ACTION_VIEW`). |

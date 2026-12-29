@@ -2613,9 +2613,26 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 		})
 
 	case "install":
-		serial, pos := splitSerialFlag(rest)
+		var serial string
+		var skipMatching bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch {
+			case (rest[i] == "-s" || rest[i] == "--serial") && i+1 < len(rest):
+				i++
+				serial = rest[i]
+			case strings.HasPrefix(rest[i], "-s="):
+				serial = strings.TrimPrefix(rest[i], "-s=")
+			case strings.HasPrefix(rest[i], "--serial="):
+				serial = strings.TrimPrefix(rest[i], "--serial=")
+			case rest[i] == "--skip-matching":
+				skipMatching = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse android install <path>... [-s SERIAL]"))
+			return fail(errors.New("usage: posse android install [--skip-matching] <path>... [-s SERIAL]"))
 		}
 		dev, err := resolveDevice(serial)
 		if err != nil {
@@ -2626,14 +2643,24 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 			paths[i] = resolveLocalPath(cwd, p)
 		}
 		var results []androiddevice.InstallResult
-		err = dev.InstallPackages(ctx, paths, func(r androiddevice.InstallResult) {
+		err = dev.InstallPackagesWithOptions(ctx, paths, androiddevice.InstallOptions{SkipMatching: skipMatching}, func(r androiddevice.InstallResult) {
 			results = append(results, r)
 		})
 		if err != nil {
 			return fail(err)
 		}
 		return emit(map[string]any{"installed": results}, func() {
-			fmt.Fprintf(out, "Installed %d package(s)\n", len(results))
+			skipped := 0
+			for _, r := range results {
+				if r.Skipped {
+					skipped++
+				}
+			}
+			if skipped > 0 {
+				fmt.Fprintf(out, "Installed %d package(s) (%d skipped as matching APK)\n", len(results)-skipped, skipped)
+			} else {
+				fmt.Fprintf(out, "Installed %d package(s)\n", len(results))
+			}
 		})
 
 	case "logcat":

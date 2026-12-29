@@ -2,19 +2,30 @@ package androiddevice
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 )
 
+type InstallOptions struct {
+	SkipMatching bool
+}
+
 type InstallResult struct {
-	Package string
-	Files   []string
-	Err     error
-	DataErr error
+	Package      string   `json:"Package"`
+	Files        []string `json:"Files"`
+	Skipped      bool     `json:"skipped,omitempty"`
+	SkipReason   string   `json:"skipReason,omitempty"`
+	AppRestarted *bool    `json:"appRestarted,omitempty"`
+	ErrorText    string   `json:"error,omitempty"`
+	Err          error    `json:"Err,omitempty"`
+	DataErr      error    `json:"DataErr,omitempty"`
 }
 
 type selectedAPK struct {
@@ -31,6 +42,10 @@ type installGroup struct {
 
 // 先核对全部清单。一个 split 无法解析时，不能把同次选择的 base 当作完整的独立应用。
 func (d Device) InstallPackages(ctx context.Context, files []string, report func(InstallResult)) error {
+	return d.InstallPackagesWithOptions(ctx, files, InstallOptions{}, report)
+}
+
+func (d Device) InstallPackagesWithOptions(ctx context.Context, files []string, opts InstallOptions, report func(InstallResult)) error {
 	paths, obbs, clean, err := d.expandAndroidPackages(ctx, files)
 	if clean != nil {
 		defer clean()
@@ -54,7 +69,7 @@ func (d Device) InstallPackages(ctx context.Context, files []string, report func
 		m, err := readAPKIdentity(file)
 		if err != nil {
 			if report != nil {
-				report(InstallResult{Files: []string{filepath.Base(file)}, Err: err})
+				report(InstallResult{Files: []string{filepath.Base(file)}, Err: err, ErrorText: err.Error()})
 			}
 			return errors.New("correct the selected APK files before installation")
 		}
@@ -92,10 +107,22 @@ func (d Device) InstallPackages(ctx context.Context, files []string, report func
 			result.Files = append(result.Files, filepath.Base(f.path))
 		}
 		if result.Err == nil {
-			result.Err = d.installAPKGroup(ctx, g.apk)
+			if opts.SkipMatching && len(g.apk) == 1 && g.apk[0].manifest.Split == "" && len(obbs[result.Package]) == 0 && d.matchesInstalledSingleAPK(ctx, result.Package, g.apk[0]) {
+				restarted := false
+				result.Skipped = true
+				result.SkipReason = "matching_apk"
+				result.AppRestarted = &restarted
+			} else {
+				result.Err = d.installAPKGroup(ctx, g.apk)
+			}
 		}
-		if result.Err == nil && len(obbs[result.Package]) != 0 {
+		if result.Err == nil && !result.Skipped && len(obbs[result.Package]) != 0 {
 			result.DataErr = d.installAndroidExpansions(ctx, result.Package, obbs[result.Package])
+		}
+		if result.Err != nil {
+			result.ErrorText = result.Err.Error()
+		} else if result.DataErr != nil {
+			result.ErrorText = result.DataErr.Error()
 		}
 		failed = failed || result.Err != nil || result.DataErr != nil
 		if report != nil {
@@ -109,6 +136,78 @@ func (d Device) InstallPackages(ctx context.Context, files []string, report func
 		return errors.New("some Android packages or expansion data were not installed")
 	}
 	return nil
+}
+
+func (d Device) matchesInstalledSingleAPK(ctx context.Context, pkg string, f selectedAPK) bool {
+	if strings.TrimSpace(pkg) == "" || strings.ContainsAny(pkg, " \t\r\n;\"'`$|&<>") {
+		return false
+	}
+	localSum, ok := hashRegularFileStable(f.path, f.before)
+	if !ok {
+		return false
+	}
+	out, err := d.run(ctx, "shell", "pm", "path", "--user", "0", pkg)
+	if err != nil || !strings.Contains(out, "package:") {
+		out, err = d.run(ctx, "shell", "pm", "path", pkg)
+		if err != nil {
+			return false
+		}
+	}
+	var remotePaths []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if rest, found := strings.CutPrefix(line, "package:"); found {
+			rest = strings.TrimSpace(rest)
+			if rest != "" {
+				remotePaths = append(remotePaths, rest)
+			}
+		}
+	}
+	// 仅当设备端已安装单个 base APK 时才允许跳过；split 安装返回多行，一律走正常安装。
+	if len(remotePaths) != 1 || !isSafeRemoteAPKPath(remotePaths[0]) {
+		return false
+	}
+	sumOut, err := d.run(ctx, "shell", "sha256sum", remotePaths[0])
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(sumOut)
+	if len(fields) == 0 || len(fields[0]) != 64 {
+		return false
+	}
+	return strings.EqualFold(fields[0], localSum)
+}
+
+func hashRegularFileStable(path string, before os.FileInfo) (string, bool) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer fh.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, fh); err != nil {
+		return "", false
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return "", false
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
+func isSafeRemoteAPKPath(p string) bool {
+	if !strings.HasPrefix(p, "/") || strings.Contains(p, "..") {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '/' || c == '.' || c == '_' || c == '-' || c == '=' || c == '+' || c == '@' || c == '~'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (d Device) installAPKGroup(ctx context.Context, selected []selectedAPK) error {

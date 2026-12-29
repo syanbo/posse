@@ -87,3 +87,86 @@ func TestAndroidInstallPackagesStopBeforeNextGroup(t *testing.T) {
 		t.Fatalf("canceled installation ran %d commands: %v", calls, err)
 	}
 }
+
+func TestAndroidInstallPackagesSkipMatching(t *testing.T) {
+	apk := apkFixture(t, "com.example.same", "", "5", "same.apk")
+	info, err := os.Stat(apk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHash, ok := hashRegularFileStable(apk, info)
+	if !ok {
+		t.Fatal("failed to hash fixture apk")
+	}
+
+	// 1) SHA-256 匹配：跳过 pm install，且显式标注 appRestarted=false。
+	installed := false
+	dMatch := fakeDevice(func(ctx context.Context, args ...string) (string, error) {
+		if len(args) >= 4 && args[0] == "shell" && args[1] == "pm" && args[2] == "path" {
+			return "package:/data/app/~~abc==/com.example.same-1/base.apk\n", nil
+		}
+		if len(args) == 3 && args[0] == "shell" && args[1] == "sha256sum" {
+			return wantHash + "  " + args[2] + "\n", nil
+		}
+		if args[0] == "install" {
+			installed = true
+		}
+		return "Success\n", nil
+	})
+	var res []InstallResult
+	if err := dMatch.InstallPackagesWithOptions(t.Context(), []string{apk}, InstallOptions{SkipMatching: true}, func(r InstallResult) {
+		res = append(res, r)
+	}); err != nil {
+		t.Fatalf("InstallPackagesWithOptions(match) failed: %v", err)
+	}
+	if installed || len(res) != 1 || !res[0].Skipped || res[0].SkipReason != "matching_apk" || res[0].AppRestarted == nil || *res[0].AppRestarted {
+		t.Fatalf("expected matching APK to skip install with appRestarted=false, installed=%v res=%+v", installed, res)
+	}
+
+	// 2) 设备缺 sha256sum 或返回不匹配：安全回退到正常 pm install。
+	installed = false
+	dNoSum := fakeDevice(func(ctx context.Context, args ...string) (string, error) {
+		if len(args) >= 3 && args[0] == "shell" && args[1] == "pm" {
+			return "package:/data/app/com.example.same/base.apk\n", nil
+		}
+		if len(args) >= 2 && args[0] == "shell" && args[1] == "sha256sum" {
+			return "", errors.New("sha256sum: not found")
+		}
+		if args[0] == "install" {
+			installed = true
+			return "Success\n", nil
+		}
+		return "", nil
+	})
+	res = nil
+	if err := dNoSum.InstallPackagesWithOptions(t.Context(), []string{apk}, InstallOptions{SkipMatching: true}, func(r InstallResult) {
+		res = append(res, r)
+	}); err != nil {
+		t.Fatalf("InstallPackagesWithOptions(fallback) failed: %v", err)
+	}
+	if !installed || len(res) != 1 || res[0].Skipped {
+		t.Fatalf("expected fallback install when sha256sum unavailable, installed=%v res=%+v", installed, res)
+	}
+
+	// 3) 设备端为 split 安装（pm path 返回多行）：不跳过，执行安装。
+	installed = false
+	dSplit := fakeDevice(func(ctx context.Context, args ...string) (string, error) {
+		if len(args) >= 3 && args[0] == "shell" && args[1] == "pm" {
+			return "package:/data/app/com.example.same/base.apk\npackage:/data/app/com.example.same/split_config.arm64.apk\n", nil
+		}
+		if args[0] == "install" {
+			installed = true
+			return "Success\n", nil
+		}
+		return "", nil
+	})
+	res = nil
+	if err := dSplit.InstallPackagesWithOptions(t.Context(), []string{apk}, InstallOptions{SkipMatching: true}, func(r InstallResult) {
+		res = append(res, r)
+	}); err != nil {
+		t.Fatalf("InstallPackagesWithOptions(split) failed: %v", err)
+	}
+	if !installed || len(res) != 1 || res[0].Skipped {
+		t.Fatalf("expected split remote install not to skip, installed=%v res=%+v", installed, res)
+	}
+}
