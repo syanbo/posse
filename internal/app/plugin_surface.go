@@ -77,6 +77,7 @@ type pluginDeviceState struct {
 	mu            sync.RWMutex
 	devices       []plugin.DeviceInfo
 	popOpen       bool
+	popScroll     ui.ScrollState
 	refreshing    bool
 	bootingID     string
 	err           string
@@ -2950,7 +2951,12 @@ func (a *app) pluginDeviceChip(w *workspace) {
 			}
 		})
 	})
-	popSig := ptrSignal(&st.popOpen, owner.markDeviceDirty)
+	popSig := ptrSignal(&st.popOpen, func() {
+		if st.popOpen {
+			st.popScroll = ui.ScrollState{}
+		}
+		owner.markDeviceDirty()
+	})
 	ui.Watch(owner.sigs.deviceSig().Get, func(_, _ uint64) {
 		if popSig.Peek() != st.popOpen {
 			popSig.Set(st.popOpen)
@@ -3008,99 +3014,106 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 			}
 			if len(platforms) == 0 && len(offlineHistory) == 0 {
 				mutedText(m.DeviceEmpty(), style.Padding(4, 2))
-			}
-			for _, plat := range platforms {
-				label := strings.ToUpper(plat)
-				if plat == "android" {
-					label = "Android"
-				} else if plat == "ios" {
-					label = "iOS"
-				}
-				mutedText(label, style.FontWeight(style.Weight(fwMedium)), style.Padding(4, 4, 2, 4))
-				ui.Column().Style(style.Gap(2)).Children(func() {
-					for _, dev := range grouped[plat] {
-						d := dev
-						sess := owner.findPluginSurfaceByDevice(d.PluginID, d.ID)
-						active := sess != nil && sess.err == "" && !sess.disconnected
-						row := ui.Row().Key("pdev-"+d.PluginID+"-"+d.ID).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).
-							Role(ui.RoleButton).Label(cmp.Or(d.Name, d.ID)).Tooltip(d.ID)
-						switch {
-						case active:
-							row.Style(style.Background(pal.tint), hoverColorTransition)
-						case d.Connected:
-							row.Style(style.Background(style.Transparent), style.Hover(style.Background(pal.wash)), hoverColorTransition)
-						}
-
-						row.Children(func() {
-							dotColor := pal.faint
-							switch d.State {
-							case "online", "booted":
-								dotColor = pal.sage
-							case "unauthorized":
-								dotColor = pal.honey
+			} else {
+				// 滚动区扩到 Popover 外框边缘让滚动条贴边，内容再缩回来对齐标题并与滚动条留出间距
+				edge := 8 + currentTheme(ui.Current()).Space(1)
+				ui.ScrollView().Key("device-pop-scroll").TrackScroll(&st.popScroll).Style(style.MaxHeight(deviceScrollMaxHeight()), style.Margin(0, -edge)).Children(func() {
+					ui.Column().Style(style.Gap(8), style.Padding(0, edge)).Children(func() {
+						for _, plat := range platforms {
+							label := strings.ToUpper(plat)
+							if plat == "android" {
+								label = "Android"
+							} else if plat == "ios" {
+								label = "iOS"
 							}
-							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(dotColor), style.NoShrink(true))
-							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-								bodyText(cmp.Or(d.Name, d.ID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"))
-								kindLabel := d.Kind
-								if d.Platform == "ios" {
-									switch d.Kind {
-									case "usb":
-										kindLabel = m.DeviceKindIOSUSB()
-									case "simulator":
-										kindLabel = m.DeviceKindIOSSim()
+							mutedText(label, style.FontWeight(style.Weight(fwMedium)), style.Padding(4, 4, 2, 4))
+							ui.Column().Style(style.Gap(2)).Children(func() {
+								for _, dev := range grouped[plat] {
+									d := dev
+									sess := owner.findPluginSurfaceByDevice(d.PluginID, d.ID)
+									active := sess != nil && sess.err == "" && !sess.disconnected
+									row := ui.Row().Key("pdev-"+d.PluginID+"-"+d.ID).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).
+										Role(ui.RoleButton).Label(cmp.Or(d.Name, d.ID)).Tooltip(d.ID)
+									switch {
+									case active:
+										row.Style(style.Background(pal.tint), hoverColorTransition)
+									case d.Connected:
+										row.Style(style.Background(style.Transparent), style.Hover(style.Background(pal.wash)), hoverColorTransition)
+									}
+
+									row.Children(func() {
+										dotColor := pal.faint
+										switch d.State {
+										case "online", "booted":
+											dotColor = pal.sage
+										case "unauthorized":
+											dotColor = pal.honey
+										}
+										ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(dotColor), style.NoShrink(true))
+										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+											bodyText(cmp.Or(d.Name, d.ID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"))
+											kindLabel := d.Kind
+											if d.Platform == "ios" {
+												switch d.Kind {
+												case "usb":
+													kindLabel = m.DeviceKindIOSUSB()
+												case "simulator":
+													kindLabel = m.DeviceKindIOSSim()
+												}
+											}
+											sub := cmp.Or(errtext.Message(d.StatusHint), strings.TrimSpace(d.OSVersion+" · "+kindLabel), d.State)
+											if d.StatusHint == "" && d.OSVersion == "" {
+												sub = cmp.Or(kindLabel, d.State)
+											}
+											mutedText(sub, style.SingleLine(true), style.Ellipsis("…"))
+										})
+										if d.State == "shutdown" && d.Kind == "simulator" {
+											textButton(m.DeviceBoot()).Key("pdev-boot-" + d.ID).Disabled(st.bootingID != "").OnClick(func() {
+												owner.bootPluginDevice(d)
+												owner.markDirty()
+											})
+										} else if d.Kind == "wifi" {
+											iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("pdev-disc-" + d.ID).OnClick(func() {
+												owner.disconnectWirelessDevice(d)
+												owner.markDirty()
+											})
+										}
+									})
+									if d.Connected {
+										row.OnClick(func() {
+											st.popOpen = false
+											owner.openPluginSurface(d)
+											owner.markDirty()
+										})
 									}
 								}
-								sub := cmp.Or(errtext.Message(d.StatusHint), strings.TrimSpace(d.OSVersion+" · "+kindLabel), d.State)
-								if d.StatusHint == "" && d.OSVersion == "" {
-									sub = cmp.Or(kindLabel, d.State)
-								}
-								mutedText(sub, style.SingleLine(true), style.Ellipsis("…"))
-							})
-							if d.State == "shutdown" && d.Kind == "simulator" {
-								textButton(m.DeviceBoot()).Key("pdev-boot-" + d.ID).Disabled(st.bootingID != "").OnClick(func() {
-									owner.bootPluginDevice(d)
-									owner.markDirty()
-								})
-							} else if d.Kind == "wifi" {
-								iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("pdev-disc-" + d.ID).OnClick(func() {
-									owner.disconnectWirelessDevice(d)
-									owner.markDirty()
-								})
-							}
-						})
-						if d.Connected {
-							row.OnClick(func() {
-								st.popOpen = false
-								owner.openPluginSurface(d)
-								owner.markDirty()
 							})
 						}
-					}
-				})
-			}
-			if len(offlineHistory) > 0 {
-				mutedText(m.DeviceOfflineHistory(), style.FontWeight(style.Weight(fwMedium)), style.Padding(6, 4, 2, 4))
-				ui.Column().Style(style.Gap(2)).Children(func() {
-					for _, dev := range offlineHistory {
-						d := dev
-						row := toolListRow("poff-"+d.ManagedID, 8, pal)
-						row.Children(func() {
-							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(pal.faint), style.NoShrink(true))
-							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-								mutedText(cmp.Or(d.Name, d.ID), style.SingleLine(true), style.Ellipsis("…"))
-								mutedText(cmp.Or(d.OSVersion, d.Kind), style.SingleLine(true), style.Ellipsis("…"))
+						if len(offlineHistory) > 0 {
+							mutedText(m.DeviceOfflineHistory(), style.FontWeight(style.Weight(fwMedium)), style.Padding(6, 4, 2, 4))
+							ui.Column().Style(style.Gap(2)).Children(func() {
+								for _, dev := range offlineHistory {
+									d := dev
+									row := toolListRow("poff-"+d.ManagedID, 8, pal)
+									row.Children(func() {
+										ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(pal.faint), style.NoShrink(true))
+										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+											mutedText(cmp.Or(d.Name, d.ID), style.SingleLine(true), style.Ellipsis("…"))
+											mutedText(cmp.Or(d.OSVersion, d.Kind), style.SingleLine(true), style.Ellipsis("…"))
+										})
+										if d.Kind == "wifi" && strings.Contains(d.ID, ":") {
+											textButton(m.DeviceWirelessConnect()).Key("poff-conn-" + d.ManagedID).OnClick(func() {
+												owner.connectWirelessAddress(d.ID)
+											})
+										}
+										iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("poff-del-" + d.ManagedID).OnClick(func() {
+											owner.deleteOfflineDeviceHistory(d.ManagedID)
+										})
+									})
+								}
 							})
-							if d.Kind == "wifi" && strings.Contains(d.ID, ":") {
-								textButton(m.DeviceWirelessConnect()).Key("poff-conn-" + d.ManagedID).OnClick(func() {
-									owner.connectWirelessAddress(d.ID)
-								})
-							}
-							iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("poff-del-" + d.ManagedID).OnClick(func() {
-								owner.deleteOfflineDeviceHistory(d.ManagedID)
-							})
-						})
-					}
+						}
+					})
 				})
 			}
 		}

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -887,5 +888,167 @@ func TestRunnerToolBuildButtonVisibilityWhenRunning(t *testing.T) {
 	settle(tt)
 	if !tt.HasText(m.DeviceRunnerBuildAndStart()) {
 		t.Fatalf("stopped runner should show %q, texts=%v", m.DeviceRunnerBuildAndStart(), tt.Texts())
+	}
+}
+
+func TestDevicePopoverScrollableWhenTall(t *testing.T) {
+	a := previewApp(t)
+	m := locales.In("zh-Hans")
+	a.plugins.plugins = []plugin.Installed{
+		{
+			State: plugin.EntryState{Enabled: true},
+			Manifest: plugin.Manifest{
+				ID:          plugin.OfficialAndroid,
+				Contributes: plugin.Contributes{DeviceProvider: &plugin.DeviceProviderSpec{}},
+			},
+		},
+		{
+			State: plugin.EntryState{Enabled: true},
+			Manifest: plugin.Manifest{
+				ID:          plugin.OfficialIOS,
+				Contributes: plugin.Contributes{DeviceProvider: &plugin.DeviceProviderSpec{}},
+			},
+		},
+	}
+	a.pluginDev.lastRefresh = time.Now()
+	devices := []plugin.DeviceInfo{
+		{PluginID: plugin.OfficialAndroid, Platform: "android", ID: "and-1", Name: "HUAWEI Mate 70", OSVersion: "Android 12", Kind: "usb", State: "online", Connected: true, Controllable: true},
+		{PluginID: plugin.OfficialIOS, Platform: "ios", ID: "ios-usb-1", Name: "iPhone 15", OSVersion: "iOS 18.5", Kind: "usb", State: "online", Connected: true, Controllable: true},
+	}
+	for i := range 14 {
+		state := "shutdown"
+		connected := false
+		if i < 2 {
+			state = "booted"
+			connected = true
+		}
+		devices = append(devices, plugin.DeviceInfo{
+			PluginID:     plugin.OfficialIOS,
+			Platform:     "ios",
+			ID:           fmt.Sprintf("sim-%d", i),
+			Name:         fmt.Sprintf("iOS Simulator %02d", i+1),
+			OSVersion:    "iOS 27.3",
+			Kind:         "simulator",
+			State:        state,
+			Connected:    connected,
+			Controllable: connected,
+		})
+	}
+	devices = append(devices, plugin.DeviceInfo{
+		PluginID:  plugin.OfficialAndroid,
+		Platform:  "android",
+		ID:        "192.168.1.99:5555",
+		ManagedID: "hist-1",
+		Name:      "Offline Pixel",
+		OSVersion: "Android 15",
+		Kind:      "wifi",
+		Offline:   true,
+	})
+	a.pluginDev.devices = devices
+
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Spacer()
+			a.statusBarView()
+		})
+	}, minWindowWidth, minWindowHeight)
+	tt.SetDark(true)
+	settle(tt)
+
+	// 1. 点击状态栏设备入口打开浮层
+	if err := tt.Click(m.DeviceChipCount(4)); err != nil {
+		t.Fatalf("click device chip: %v", err)
+	}
+	settle(tt)
+	if !a.pluginDev.popOpen {
+		t.Fatal("expected device popover to open")
+	}
+
+	// 2. 顶部标题与底部「无线连接」都在窗口可见范围内，且列表区启用了滚动
+	titleRect, ok := tt.Find(m.DevicePopoverTitle())
+	if !ok {
+		t.Fatalf("missing popover title %q", m.DevicePopoverTitle())
+	}
+	wlRect, ok := tt.Find(m.DeviceWirelessBtn())
+	if !ok {
+		t.Fatalf("missing wireless button %q", m.DeviceWirelessBtn())
+	}
+	if titleRect.Y < 0 || wlRect.Y+wlRect.H > minWindowHeight {
+		t.Fatalf("popover overflows min window height (%v): title=%+v wireless=%+v", minWindowHeight, titleRect, wlRect)
+	}
+	if span := wlRect.Y + wlRect.H - titleRect.Y; span > deviceScrollMaxHeight()+120 {
+		t.Fatalf("popover content span too tall: %v (limit ~%v)", span, deviceScrollMaxHeight()+120)
+	}
+	if maxY := a.pluginDev.popScroll.MaxY(); maxY <= 0 {
+		t.Fatalf("expected scrollable device list with MaxY > 0, got %v", maxY)
+	}
+	if maxX := a.pluginDev.popScroll.MaxX(); maxX != 0 {
+		t.Fatalf("unexpected horizontal overflow in device list: MaxX=%v", maxX)
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		tt.SetScale(2)
+		settle(tt)
+		savePNG(t, tt, "device-popover-top.png")
+	}
+
+	// 3. 在列表区域内滚轮下滑：ScrollState.Y 前进，且刷新列表时不跳回顶部
+	midPt := ui.Point{X: titleRect.X + 80, Y: (titleRect.Y + titleRect.H + wlRect.Y) / 2}
+	tt.MoveTo(midPt)
+	tt.Scroll(midPt, 0, 240)
+	settle(tt)
+	scrolledY := a.pluginDev.popScroll.Y()
+	if scrolledY <= 0 {
+		t.Fatalf("expected device list to scroll down, got Y=%v (MaxY=%v)", scrolledY, a.pluginDev.popScroll.MaxY())
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "device-popover-scrolled.png")
+	}
+	a.markDeviceDirty()
+	settle(tt)
+	if got := a.pluginDev.popScroll.Y(); got != scrolledY {
+		t.Fatalf("expected scroll position preserved across refresh: got %v, want %v", got, scrolledY)
+	}
+
+	// 4. 列表骤减到 1 台设备时：自动回夹到顶部且不产生空白或滚动条
+	a.pluginDev.devices = devices[:1]
+	a.markDeviceDirty()
+	settle(tt)
+	if maxY, curY := a.pluginDev.popScroll.MaxY(), a.pluginDev.popScroll.Y(); maxY != 0 || curY != 0 {
+		t.Fatalf("expected compact single-device list with Y=0 MaxY=0, got Y=%v MaxY=%v", curY, maxY)
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "device-popover-compact.png")
+	}
+
+	// 5. 恢复长列表并滚动后，关闭再重新打开浮层：滚动位置重置回顶部
+	a.pluginDev.devices = devices
+	a.markDeviceDirty()
+	settle(tt)
+	tt.Scroll(midPt, 0, 240)
+	settle(tt)
+	if a.pluginDev.popScroll.Y() <= 0 {
+		t.Fatalf("expected restored long list to scroll down, got Y=%v", a.pluginDev.popScroll.Y())
+	}
+	if err := tt.Click(m.DeviceChipCount(4)); err != nil {
+		t.Fatalf("close device popover: %v", err)
+	}
+	settle(tt)
+	if a.pluginDev.popOpen {
+		t.Fatal("expected device popover to close")
+	}
+	if err := tt.Click(m.DeviceChipCount(4)); err != nil {
+		t.Fatalf("reopen device popover: %v", err)
+	}
+	settle(tt)
+	if got := a.pluginDev.popScroll.Y(); got != 0 {
+		t.Fatalf("expected scroll position reset to 0 on reopen, got %v", got)
+	}
+
+	// 6. 空列表回退态不崩溃且无滚动溢出
+	a.pluginDev.devices = nil
+	a.markDeviceDirty()
+	settle(tt)
+	if !tt.HasText(m.DeviceEmpty()) {
+		t.Fatalf("expected empty state text %q, texts=%v", m.DeviceEmpty(), tt.Texts())
 	}
 }

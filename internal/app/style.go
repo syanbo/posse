@@ -521,6 +521,9 @@ const (
 // planScrollMaxHeight 是套餐用量浮层列表区的最大高度，避免在最小窗口下把标题栏挤出视口。
 func planScrollMaxHeight() float32 { return 360 }
 
+// deviceScrollMaxHeight 是移动设备浮层列表区的最大高度，避免设备较多时撑满窗口或挤掉底部入口。
+func deviceScrollMaxHeight() float32 { return 360 }
+
 // 圆角按角色分五档，嵌套时外圆角 = 内圆角 + 内边距（规则见 docs/design.md）。
 const (
 	rSmall    = 4  // 小标签、小芯片、勾选框、小按钮
