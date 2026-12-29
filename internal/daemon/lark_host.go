@@ -839,15 +839,23 @@ func (h larkHost) AnswerQuestion(questionID, body string) error {
 }
 
 func (h larkHost) StopExecution(execID string) error {
-	return h.stopExecutionWithMode(execID, stopExecUser)
+	return h.stopExecutionWithMode(execID, stopExecUser, "", "")
+}
+
+func (h larkHost) StopExecutionBy(execID, operatorID, operatorName string) error {
+	return h.stopExecutionWithMode(execID, stopExecUser, operatorID, operatorName)
 }
 
 // InterruptExecution 供飞书卡片「中断前一轮并放行」按钮调用，强制走硬停立即放行排队中的下一轮。
 func (h larkHost) InterruptExecution(execID string) error {
-	return h.stopExecutionWithMode(execID, stopExecForceHard)
+	return h.stopExecutionWithMode(execID, stopExecForceHard, "", "")
 }
 
-func (h larkHost) stopExecutionWithMode(execID string, mode stopExecMode) error {
+func (h larkHost) InterruptExecutionBy(execID, operatorID, operatorName string) error {
+	return h.stopExecutionWithMode(execID, stopExecForceHard, operatorID, operatorName)
+}
+
+func (h larkHost) stopExecutionWithMode(execID string, mode stopExecMode, actorID, actorName string) error {
 	x, err := h.d.ownExecSel(execID)
 	if err != nil {
 		return err
@@ -879,7 +887,9 @@ func (h larkHost) stopExecutionWithMode(execID string, mode stopExecMode) error 
 		x = cur
 	}
 	return h.d.stopActiveExecution(context.Background(), x, stopExecOptions{
-		mode: mode,
+		mode:      mode,
+		actorID:   actorID,
+		actorName: actorName,
 	})
 }
 
@@ -1121,16 +1131,50 @@ func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {
 }
 
 func (h larkHost) ActiveExecutionFor(discKey string) (lark.ExecSnap, bool) {
+	return h.ActiveExecutionForBinding(store.LarkBinding{DiscussionKey: discKey})
+}
+
+// ActiveExecutionForBinding 在共享多成员讨论中仅匹配当前绑定成员的活跃轮次，防止 `@A /stop` 误停 `@B`；
+// 在飞书独占讨论中若当前成员空闲则允许回退匹配同讨论内（例如 /role 切换前或 @其他角色产生的）活跃轮次。
+func (h larkHost) ActiveExecutionForBinding(b store.LarkBinding) (lark.ExecSnap, bool) {
 	xs, err := h.d.store.ActiveExecutions()
 	if err != nil {
 		return lark.ExecSnap{}, false
 	}
+	if b.MemberID != "" {
+		for _, x := range xs {
+			if x.Discussion == b.DiscussionKey && x.Member == b.MemberID {
+				return h.ExecutionSnapshot(x.ID)
+			}
+		}
+		if h.isSharedBindingDiscussion(b) {
+			return lark.ExecSnap{}, false
+		}
+	}
 	for _, x := range xs {
-		if x.Discussion == discKey {
+		if x.Discussion == b.DiscussionKey {
 			return h.ExecutionSnapshot(x.ID)
 		}
 	}
 	return lark.ExecSnap{}, false
+}
+
+func (h larkHost) isSharedBindingDiscussion(b store.LarkBinding) bool {
+	if b.DiscussionKey == "" || h.d.store == nil {
+		return false
+	}
+	disc, derr := h.d.store.Discussion(b.DiscussionKey)
+	if derr != nil {
+		return true
+	}
+	var effBot lark.BotConfig
+	if b.BotID != "" {
+		if rawBot, ok := h.d.larkBotByID(b.BotID); ok {
+			effBot, _ = rawBot.EffectiveForChat(b.ChatID)
+		}
+	}
+	allBindings, _ := h.d.store.ListLarkBindings("")
+	return h.d.isSharedLarkDiscussion(effBot, b, disc, allBindings)
 }
 
 // ExecutionForTerminal 是这个 worker 终端正在执行的那一轮（供审批卡落到发起它的话题里）。
@@ -1587,9 +1631,14 @@ func (h larkHost) RunningTasksForDiscussion(discKey string) []lark.RunningTaskRe
 	return out
 }
 
-func (h larkHost) StopRunningTasksForBinding(b store.LarkBinding) (int, error) {
-	// 按绑定成员过滤（若存在 MemberID），避免共享多成员讨论中 @A /stop 误停 @B 的后台子任务。
-	n := h.d.cancelOriginTasksForDiscussion(b.DiscussionKey, b.MemberID, "stopped by the user")
+func (h larkHost) StopRunningTasksForBinding(b store.LarkBinding, operatorID, operatorName string) (int, error) {
+	// 共享多成员讨论中按绑定成员过滤，避免 `@A /stop` 误停 `@B` 的后台子任务；
+	// 飞书独占讨论与 `/tasks`、`StopOriginTask` 口径一致，兼容 `/role` 切换后仍能停掉原成员在途子任务。
+	memberFilter := b.MemberID
+	if !h.isSharedBindingDiscussion(b) {
+		memberFilter = ""
+	}
+	n := h.d.cancelOriginTasksForDiscussionBy(b.DiscussionKey, memberFilter, "stopped by the user", operatorID, operatorName)
 	if n > 0 {
 		h.d.taskNotify()
 	}
@@ -1604,6 +1653,10 @@ func (h larkHost) originTaskRef(o store.TaskOrigin, tk store.Task, retried, arch
 		DiscussionKey: o.DiscussionKey,
 		MemberID:      o.MemberID,
 		OriginExec:    o.OriginExec,
+		RetryOf:       o.RetryOf,
+		StoppedBy:     o.StoppedBy,
+		StoppedByName: o.StoppedByName,
+		RetriedByName: o.RetriedByName,
 		Retried:       retried,
 		Archived:      archived,
 		CreatedAt:     tk.CreatedAt,
@@ -1658,10 +1711,10 @@ func (h larkHost) OriginTaskByID(taskID string) (lark.OriginTaskRef, bool) {
 	return h.originTaskRef(o, tk, h.d.store.HasRetriedOrigin(o.TaskID), archived), true
 }
 
-func (h larkHost) StopOriginTask(b store.LarkBinding, taskID string) (lark.OriginTaskRef, bool, error) {
+func (h larkHost) StopOriginTask(b store.LarkBinding, taskID, operatorID, operatorName string) (lark.OriginTaskRef, bool, error) {
 	// 单任务按钮已显式指定 taskID 并校验 DiscussionKey 归属，不按当前默认 MemberID 限制，兼容同群 @其他成员与 /role 切换；
 	// 飞书侧回调会同步刷新受理卡，此处传 notifyLark=false 避免双重 PatchCard。
-	stopped, origin, err := h.d.stopOriginTask(b.DiscussionKey, "", taskID, "stopped by the user", false)
+	stopped, origin, err := h.d.stopOriginTask(b.DiscussionKey, "", taskID, "stopped by the user", operatorID, operatorName, false)
 	if err != nil {
 		return lark.OriginTaskRef{}, false, err
 	}
@@ -1673,11 +1726,13 @@ func (h larkHost) StopOriginTask(b store.LarkBinding, taskID string) (lark.Origi
 		DiscussionKey: origin.DiscussionKey,
 		MemberID:      origin.MemberID,
 		OriginExec:    origin.OriginExec,
+		StoppedBy:     origin.StoppedBy,
+		StoppedByName: origin.StoppedByName,
 	}, stopped, nil
 }
 
-func (h larkHost) RetryOriginTask(b store.LarkBinding, taskID string, isOwner bool, operatorID string) (lark.OriginTaskRef, error) {
-	newTask, newOrigin, err := h.d.retryOriginTask(b.DiscussionKey, "", taskID, isOwner, operatorID)
+func (h larkHost) RetryOriginTask(b store.LarkBinding, taskID string, isOwner bool, operatorID, operatorName string) (lark.OriginTaskRef, error) {
+	newTask, newOrigin, err := h.d.retryOriginTask(b.DiscussionKey, "", taskID, isOwner, operatorID, operatorName)
 	if err != nil {
 		return lark.OriginTaskRef{}, err
 	}
@@ -1691,6 +1746,7 @@ func (h larkHost) RetryOriginTask(b store.LarkBinding, taskID string, isOwner bo
 		DiscussionKey: newOrigin.DiscussionKey,
 		MemberID:      newOrigin.MemberID,
 		OriginExec:    newOrigin.OriginExec,
+		RetriedByName: newOrigin.RetriedByName,
 		CreatedAt:     newTask.CreatedAt,
 	}, nil
 }

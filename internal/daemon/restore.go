@@ -428,6 +428,7 @@ func (d *Daemon) closeTerminalLockedOp(id string, grace time.Duration, forcePin 
 		if !d.exiting.Load() && !willPark {
 			d.perms.CancelTerminal(s.ID)
 			d.stopRunningScheduleTasksForWorker(s.ID)
+			d.stopRunningOriginTasksForWorker(s.ID)
 		}
 		parked, err = d.closeSessionLocked(s, grace, forcePin, false)
 		if err != nil {

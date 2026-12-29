@@ -719,6 +719,11 @@ func renderContext(src store.ContextSource) (string, []store.ContextEnd) {
 		ends = append(ends, store.ContextEnd{Seq: m.Seq, End: b.Len()})
 	}
 	seen := map[int64]bool{}
+	if notice := formatOriginTaskUpdates(src.OriginUpdates); notice != "" {
+		b.WriteString("\n")
+		b.WriteString(notice)
+		b.WriteString("\n")
+	}
 	b.WriteString("\n## Current request (to you)\n")
 	if src.Request.Kind == store.DiscDelegate {
 		fmt.Fprintf(&b, "This request comes from the member %s, not from the user. Reply as usual; if %s has to act on your result, hand it back with posse discussion mention.\n",
@@ -3233,6 +3238,7 @@ func (d *Daemon) discArchive(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, discError(err)
 	}
 	if p.Archived {
+		d.cancelOriginTasksForDiscussion(disc.Key, "", "discussion archived")
 		d.reclaimIdleWorkers(disc.Key, true)
 	}
 	d.taskNotify()

@@ -71,6 +71,19 @@ func cbButton(label, typ string, value map[string]any) map[string]any {
 	}
 }
 
+func disabledButton(label string) map[string]any {
+	return map[string]any{
+		"tag":      "button",
+		"type":     "default",
+		"size":     "small",
+		"disabled": true,
+		"text": map[string]any{
+			"tag":     "plain_text",
+			"content": label,
+		},
+	}
+}
+
 func buttonRow(buttons ...map[string]any) map[string]any {
 	cols := make([]any, 0, len(buttons))
 	for _, b := range buttons {
@@ -308,10 +321,19 @@ func BuildProgressClosedCard(botName, agentName, wsLabel, outcome, elapsed strin
 	})
 }
 
-// ResultCardOptions 携带结果卡页脚的附加运行态指标（如会话上下文占用百分比）及本轮派出的托管子任务快照。
+const (
+	ResultActionStateWorking = "working"
+	ResultActionStateDone    = "done"
+	ResultActionStateFailed  = "failed"
+	ResultActionStateStopped = "stopped"
+)
+
+// ResultCardOptions 携带结果卡页脚的附加运行态指标（如会话上下文占用百分比）、本轮派出的托管子任务快照与快捷按钮执行状态。
 type ResultCardOptions struct {
 	ContextPct      *int
 	DispatchedTasks []OriginTaskRef
+	ActionState     string // "" | working | done | failed | stopped
+	ActionActor     string
 }
 
 // BuildResultCard 生成执行结束后的最终结果卡片；若正文超长返回 truncated=true 供调用方补发完整 .md 文件。
@@ -375,7 +397,7 @@ func BuildResultCardWithOptions(botID, botName, agentName, wsLabel, execID, outc
 	if len(taskElems) > 0 {
 		elems = append(elems, taskElems...)
 	} else {
-		elems = append(elems, resultActionElements(botID, execID, outcome, actions, actedAction)...)
+		elems = append(elems, resultActionElementsWithOptions(botID, execID, outcome, actions, actedAction, opts)...)
 	}
 	return card20(cardTitle(botName, agentName, wsLabel, label), template, elems), truncated, false
 }
@@ -470,7 +492,7 @@ func buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed s
 	if len(taskElems) > 0 {
 		elems = append(elems, taskElems...)
 	} else {
-		elems = append(elems, resultActionElements(botID, execID, "done", actions, actedAction)...)
+		elems = append(elems, resultActionElementsWithOptions(botID, execID, "done", actions, actedAction, opts)...)
 	}
 	bodyMap["elements"] = elems
 	doc["body"] = bodyMap
@@ -527,6 +549,10 @@ func resultFooterElements(elapsed string, traceCount int, contextPct *int) []any
 }
 
 func resultActionElements(botID, execID, outcome string, actions []string, actedAction string) []any {
+	return resultActionElementsWithOptions(botID, execID, outcome, actions, actedAction, ResultCardOptions{})
+}
+
+func resultActionElementsWithOptions(botID, execID, outcome string, actions []string, actedAction string, opts ResultCardOptions) []any {
 	var elems []any
 	if outcome == "failed" || outcome == "interrupted" || outcome == "stopped" {
 		elems = append(elems, buttonRow(cbButton(tr("Retry"), "primary_filled", map[string]any{
@@ -543,9 +569,27 @@ func resultActionElements(botID, execID, outcome string, actions []string, acted
 	case actedAction == archivedActionSentinel:
 		elems = append(elems, mdElement("<font color='grey'>"+tr("This conversation was archived by /new; send a new message instead.")+"</font>"))
 	case actedAction != "":
-		safeAct := strings.ReplaceAll(oneLine(actedAction, store.MaxResultActionLen), "`", "'")
-		elems = append(elems, mdElement(fmt.Sprintf("**%s**: `%s`", tr("Triggered"), safeAct)))
+		label := oneLine(actedAction, store.MaxResultActionLen)
+		switch opts.ActionState {
+		case ResultActionStateWorking:
+			elems = append(elems, buttonRow(disabledButton(fmt.Sprintf("%s · %s", label, tr("Working…")))))
+		case ResultActionStateDone:
+			doneLabel := fmt.Sprintf("✓ %s · %s", label, tr("Done"))
+			if actor := sanitizeCardNoteName(opts.ActionActor); actor != "" {
+				doneLabel = fmt.Sprintf("✓ %s · %s (%s)", label, tr("Done"), actor)
+			}
+			elems = append(elems, buttonRow(disabledButton(doneLabel)))
+		default:
+			safeAct := strings.ReplaceAll(label, "`", "'")
+			elems = append(elems, mdElement(fmt.Sprintf("**%s**: `%s`", tr("Triggered"), safeAct)))
+		}
 	case len(actions) > 0:
+		switch opts.ActionState {
+		case ResultActionStateFailed:
+			elems = append(elems, mdElement("<font color='red'>"+tr("Action failed; tap to retry.")+"</font>"))
+		case ResultActionStateStopped:
+			elems = append(elems, mdElement("<font color='grey'>"+tr("Action stopped; tap to retry.")+"</font>"))
+		}
 		if shouldStackChoices(actions) {
 			for i, act := range actions {
 				typ := "default"
@@ -592,6 +636,22 @@ func taskButtonLabel(prefix string, tk OriginTaskRef, single bool) string {
 	return prefix + " " + label
 }
 
+func sanitizeCardNoteName(s string) string {
+	s = strings.NewReplacer("\r", " ", "\n", " ", "<", "", ">", "", "`", "", "[", "", "]", "").Replace(strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	if rs := []rune(s); len(rs) > 48 {
+		s = strings.TrimSpace(string(rs[:48])) + "…"
+	}
+	return s
+}
+
+func formatOriginTaskNoteItem(id, actorName string) string {
+	if actor := sanitizeCardNoteName(actorName); actor != "" {
+		return fmt.Sprintf("`%s` (%s: %s)", id, tr("Operator"), actor)
+	}
+	return "`" + id + "`"
+}
+
 // resolveDispatchedTaskControls 按某轮执行派出的托管子任务最新状态决定派单受理卡的头部配色与底部「停止 / 重试」按钮。
 func resolveDispatchedTaskControls(botID, execID string, tasks []OriginTaskRef) (template, label, statusNote string, actionElems []any, active bool) {
 	if len(tasks) == 0 {
@@ -635,11 +695,19 @@ func resolveDispatchedTaskControls(botID, execID string, tasks []OriginTaskRef) 
 		}
 		note := ""
 		if len(tasks) > len(current) {
-			ids := make([]string, 0, len(running))
+			var ids []string
 			for _, tk := range running {
-				ids = append(ids, "`"+tk.ID+"`")
+				if tk.RetryOf != "" {
+					ids = append(ids, formatOriginTaskNoteItem(tk.ID, tk.RetriedByName))
+				}
 			}
-			note = fmt.Sprintf("%s: %s", tr("Retried subtask"), strings.Join(ids, ", "))
+			// 兼容未填充 RetryOf 的旧桩/历史记录：当仅剩单条在途任务且发生过重试时仍给出提示
+			if len(ids) == 0 && len(running) == 1 && len(current) == 1 {
+				ids = append(ids, formatOriginTaskNoteItem(running[0].ID, running[0].RetriedByName))
+			}
+			if len(ids) > 0 {
+				note = fmt.Sprintf("%s: %s", tr("Retried subtask"), strings.Join(ids, ", "))
+			}
 		}
 		return "blue", tr("Running"), note, []any{buttonRow(btns...)}, true
 	}
@@ -654,6 +722,7 @@ func resolveDispatchedTaskControls(botID, execID string, tasks []OriginTaskRef) 
 			lbl = tr("Failed")
 		}
 		btns := make([]map[string]any, 0, len(retryable))
+		var stoppedItems, failedItems []string
 		for _, tk := range retryable {
 			btns = append(btns, cbButton(taskButtonLabel(tr("Retry"), tk, len(current) == 1), "primary_filled", map[string]any{
 				"action": "task_retry",
@@ -661,8 +730,20 @@ func resolveDispatchedTaskControls(botID, execID string, tasks []OriginTaskRef) 
 				"execId": execID,
 				"taskId": tk.ID,
 			}))
+			if tk.Status == store.TaskStopped {
+				stoppedItems = append(stoppedItems, formatOriginTaskNoteItem(tk.ID, tk.StoppedByName))
+			} else {
+				failedItems = append(failedItems, "`"+tk.ID+"`")
+			}
 		}
-		return tmpl, lbl, "", []any{buttonRow(btns...)}, true
+		var noteParts []string
+		if len(failedItems) > 0 {
+			noteParts = append(noteParts, fmt.Sprintf("%s: %s", tr("Failed subtask"), strings.Join(failedItems, ", ")))
+		}
+		if len(stoppedItems) > 0 {
+			noteParts = append(noteParts, fmt.Sprintf("%s: %s", tr("Stopped subtask"), strings.Join(stoppedItems, ", ")))
+		}
+		return tmpl, lbl, strings.Join(noteParts, " · "), []any{buttonRow(btns...)}, true
 	}
 	return "", "", "", nil, false
 }

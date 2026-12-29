@@ -60,9 +60,109 @@ func (d *Daemon) isNativeBotSession(disc store.Discussion, m store.Member) bool 
 	return active == 1
 }
 
+// formatOriginTaskUpdates 把自上一轮以来尚未同步给协调者的托管子任务状态变更（停止或重试）格式化为系统注记，
+// 避免协调者在不知情的情况下向用户宣称已停止的子任务仍在运行。
+func formatOriginTaskUpdates(updates []store.OriginTaskUpdate) string {
+	if len(updates) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("[System notice: Managed subtask status updates since your last turn]\n")
+	for _, u := range updates {
+		title := ""
+		if t := sanitizeOriginNoticeText(u.Title, 80); t != "" {
+			title = fmt.Sprintf(" (%q)", t)
+		}
+		switch {
+		case u.Status == store.TaskStopped:
+			actor := formatOriginActor(u.StoppedByName, u.StoppedBy)
+			when := ""
+			if u.EndedAt != nil && !u.EndedAt.IsZero() {
+				when = " at " + u.EndedAt.Local().Format("2006-01-02 15:04:05")
+			}
+			reason := ""
+			if s := sanitizeOriginNoticeText(u.Summary, 120); s != "" {
+				reason = fmt.Sprintf(" (reason: %q)", s)
+			}
+			retriedFrom := ""
+			if u.RetryOf != "" {
+				retriedFrom = fmt.Sprintf(" (retried from %s by %s)", u.RetryOf, formatOriginActor(u.RetriedByName, u.RetriedBy))
+			}
+			fmt.Fprintf(&b, "- Subtask %s%s%s was STOPPED by %s%s%s. It is no longer running and will NOT report back.\n",
+				u.TaskID, title, retriedFrom, actor, when, reason)
+		case u.RetryOf != "" && u.Status == store.TaskRunning:
+			actor := formatOriginActor(u.RetriedByName, u.RetriedBy)
+			when := ""
+			if !u.CreatedAt.IsZero() {
+				when = " at " + u.CreatedAt.Local().Format("2006-01-02 15:04:05")
+			}
+			fmt.Fprintf(&b, "- Subtask %s was RETRIED by %s%s as new subtask %s%s, which is now running.\n",
+				u.RetryOf, actor, when, u.TaskID, title)
+		case u.RetryOf != "":
+			actor := formatOriginActor(u.RetriedByName, u.RetriedBy)
+			when := ""
+			if !u.CreatedAt.IsZero() {
+				when = " at " + u.CreatedAt.Local().Format("2006-01-02 15:04:05")
+			}
+			fmt.Fprintf(&b, "- Subtask %s was RETRIED by %s%s as new subtask %s%s, which has already finished with status %q (its full result is queued).\n",
+				u.RetryOf, actor, when, u.TaskID, title, u.Status)
+		}
+	}
+	b.WriteString("Do not tell the user a stopped subtask is still running.")
+	return b.String()
+}
+
+// sanitizeOriginNoticeText 将外部可控字段（昵称、任务标题、摘要）收敛为单行有界纯文本，
+// 防止换行符或控制字符在跨信任级系统注记中破坏结构。
+func sanitizeOriginNoticeText(s string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range strings.TrimSpace(s) {
+		if r < 0x20 || r == 0x7f {
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		if r == ' ' || r == '\t' {
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		lastSpace = false
+	}
+	out := strings.TrimSpace(b.String())
+	if maxRunes > 0 {
+		rs := []rune(out)
+		if len(rs) > maxRunes {
+			out = strings.TrimSpace(string(rs[:maxRunes])) + "…"
+		}
+	}
+	return out
+}
+
+func formatOriginActor(name, id string) string {
+	if n := sanitizeOriginNoticeText(name, 48); n != "" {
+		return fmt.Sprintf("%q", n)
+	}
+	if s := sanitizeOriginNoticeText(id, 48); s != "" && s != "user" {
+		return fmt.Sprintf("%q", s)
+	}
+	return "the user"
+}
+
 // nativeUserMessageText 把本轮用户消息（含引用、合并的连续追问与附件路径）拼成干净的自然语言输入。
 func nativeUserMessageText(src store.ContextSource) string {
 	var b strings.Builder
+	if notice := formatOriginTaskUpdates(src.OriginUpdates); notice != "" {
+		b.WriteString(notice)
+		b.WriteString("\n\n")
+	}
 	quotes := src.MoreQuotes
 	if src.Quote != nil {
 		quotes = append([]store.DiscMessage{*src.Quote}, quotes...)

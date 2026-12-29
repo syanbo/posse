@@ -879,6 +879,7 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 			}
 		}
 		if !hasRunning && !sharedDiscussion {
+			d.cancelOriginTasksForDiscussion(b.DiscussionKey, "", "discussion archived")
 			_ = d.store.SetArchived(b.DiscussionKey, true, time.Now())
 		}
 		_ = d.store.DeactivateLarkBinding(b.BotID, b.ChatID)

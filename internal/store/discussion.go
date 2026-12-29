@@ -2719,8 +2719,9 @@ type ContextSource struct {
 	More          []DiscMessage
 	MoreQuotes    []DiscMessage
 	Key           []DiscMessage
-	RecentContext []DiscMessage // 冷启新 worker 时的只读暖机背景（不计入 ContextEnd，不改 RecvSeq）
-	Unreceived    []DiscMessage // 成员还没接收过的、在请求之前的消息
+	RecentContext []DiscMessage      // 冷启新 worker 时的只读暖机背景（不计入 ContextEnd，不改 RecvSeq）
+	Unreceived    []DiscMessage      // 成员还没接收过的、在请求之前的消息
+	OriginUpdates []OriginTaskUpdate // 上次以来尚未同步给协调者的托管子任务停止/重试变更
 	Exec          Execution
 	// Skipped 不为 0 时，成员没接收过的消息里序号到 SkippedTo 为止的 Skipped 条由讨论摘要代替，不在 Unreceived 里
 	Skipped   int
@@ -2866,6 +2867,14 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 		if err != nil {
 			return err
 		}
+		var consumeOriginIDs []string
+		if !presetRewrite {
+			skipTaskID := originResultTaskID(src.Request.ClientID)
+			src.OriginUpdates, consumeOriginIDs, err = pendingOriginTaskUpdates(tx, x.Discussion, m.ID, skipTaskID)
+			if err != nil {
+				return err
+			}
+		}
 		src.Member.Role = role
 		if src.Member.BotID != "" {
 			src.BotSoul = in.BotSoul
@@ -2898,6 +2907,11 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 		}
 		if !ok {
 			return errNoChange
+		}
+		if !presetRewrite {
+			if err := markOriginTaskUpdatesNotified(tx, consumeOriginIDs, x.ID, in.At); err != nil {
+				return err
+			}
 		}
 		claimed = true
 		out, err = scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, x.ID))
@@ -3244,11 +3258,17 @@ func (s *Store) StartFailed(execID, reason string, requeue bool) error {
 			return err
 		}
 		if requeue {
+			if err := rollbackOriginTaskUpdates(tx, x.ID); err != nil {
+				return err
+			}
 			_, err = setExec(tx, x.Discussion, x.ID, "('starting','running')", "state='queued', task_id='', worker='', context='', context_index='', acked=0, started_at=NULL")
 			return err
 		}
 		ok, err := setExec(tx, x.Discussion, x.ID, "('starting','running')", "state='failed', reason=?, ended_at=?", reason, ms(time.Now()))
 		if err != nil || !ok {
+			return err
+		}
+		if err := rollbackOriginTaskUpdates(tx, x.ID); err != nil {
 			return err
 		}
 		_, err = tx.Exec(`UPDATE disc_members SET paused=?, rev=(SELECT rev FROM discussions WHERE key=?) WHERE id=?`, "start failed", x.Discussion, x.Member)
@@ -3644,6 +3664,14 @@ func (s *Store) settleRunningExecutionKeepWorker(taskID, execID, execState, reas
 		if _, err := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), taskID); err != nil {
 			return err
 		}
+		// 若本轮在消息尚未投递到终端（nudged_at IS NULL）或明确未接单中止时就结算，回滚其消费的托管子任务通知。
+		var undelivered int
+		_ = tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE task_id=? AND read_at IS NULL AND nudged_at IS NULL`, taskID).Scan(&undelivered)
+		if undelivered > 0 || reason == "prompt was not accepted by agent terminal" {
+			if err := rollbackOriginTaskUpdates(tx, x.ID); err != nil {
+				return err
+			}
+		}
 		// 同步把该任务尚未投递/未读的 native_prompt 与 note 标为已读，防止下一轮复用终端时把已停止轮次的提示串入
 		if _, err := tx.Exec(`UPDATE messages SET read_at=?, nudged_at=COALESCE(nudged_at, ?) WHERE task_id=? AND read_at IS NULL`, ms(at), ms(at), taskID); err != nil {
 			return err
@@ -3691,6 +3719,19 @@ func endRounds(tx querier, taskID, execState, reason string, interrupt bool, at 
 	for _, x := range xs {
 		if _, err := setExec(tx, x.Discussion, x.ID, inList(activeStates), "state=?, reason=?, ended_at=?", execState, reason, ms(at)); err != nil {
 			return err
+		}
+		if x.State == ExecStarting {
+			if err := rollbackOriginTaskUpdates(tx, x.ID); err != nil {
+				return err
+			}
+		} else if x.Acked == 0 {
+			var undelivered int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE task_id=? AND read_at IS NULL AND nudged_at IS NULL`, taskID).Scan(&undelivered)
+			if undelivered > 0 || reason == "prompt was not accepted by agent terminal" {
+				if err := rollbackOriginTaskUpdates(tx, x.ID); err != nil {
+					return err
+				}
+			}
 		}
 		if interrupt {
 			_, err = tx.Exec(`UPDATE disc_members SET paused=?, rev=(SELECT rev FROM discussions WHERE key=?) WHERE id=?`, reason, x.Discussion, x.Member)
@@ -3758,6 +3799,9 @@ func (s *Store) ReconcileExecutions(liveWorkers map[string]bool, restarted bool,
 				}
 			case x.State == ExecStarting:
 				if _, err := setExec(tx, x.Discussion, x.ID, "('starting')", "state='failed', reason=?, ended_at=?", "worker start was interrupted", ms(at)); err != nil {
+					return err
+				}
+				if err := rollbackOriginTaskUpdates(tx, x.ID); err != nil {
 					return err
 				}
 				if _, err := tx.Exec(`UPDATE disc_members SET paused=?, rev=(SELECT rev FROM discussions WHERE key=?) WHERE id=?`, "worker start was interrupted", x.Discussion, x.Member); err != nil {

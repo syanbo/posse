@@ -989,19 +989,28 @@ func (d *Daemon) authorizeTaskCoordinator(ctx context.Context, t store.Task, cal
 // cancelOriginTasksForDiscussion 在飞书 /new 重置、讨论归档或空闲 /stop 时同步关闭该讨论下全部在途托管子任务与子终端，
 // 防止旧子任务继续消耗内存/额度或在共享讨论重置后把旧结果回传进新会话。
 func (d *Daemon) cancelOriginTasksForDiscussion(discKey, memberID, reason string) int {
-	return d.cancelOriginTasks(discKey, memberID, "", reason)
+	return d.cancelOriginTasks(discKey, memberID, "", reason, "", "")
+}
+
+// cancelOriginTasksForDiscussionBy 终止指定讨论下某成员的在途托管子任务并记录操作人信息。
+func (d *Daemon) cancelOriginTasksForDiscussionBy(discKey, memberID, reason, actorID, actorName string) int {
+	return d.cancelOriginTasks(discKey, memberID, "", reason, actorID, actorName)
 }
 
 // cancelOriginTasksForExec 精准取消指定执行轮次（origin_exec == execID）派出的全部在途托管子任务，
 // 不影响同讨论下由其他独立轮次派出的并行子任务。
 func (d *Daemon) cancelOriginTasksForExec(discKey, execID, reason string) int {
+	return d.cancelOriginTasksForExecBy(discKey, execID, reason, "", "")
+}
+
+func (d *Daemon) cancelOriginTasksForExecBy(discKey, execID, reason, actorID, actorName string) int {
 	if execID == "" {
 		return 0
 	}
-	return d.cancelOriginTasks(discKey, "", execID, reason)
+	return d.cancelOriginTasks(discKey, "", execID, reason, actorID, actorName)
 }
 
-func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason string) int {
+func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason, actorID, actorName string) int {
 	if discKey == "" || d.store == nil {
 		return 0
 	}
@@ -1027,7 +1036,7 @@ func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason string) int
 		if terr != nil || t.Status != store.TaskRunning {
 			continue
 		}
-		if ok, ferr := d.store.FinishTask(t.ID, store.TaskStopped, reason, "", now); ferr == nil && ok {
+		if ok, ferr := d.store.StopOriginTask(t.ID, reason, actorID, actorName, false, now); ferr == nil && ok {
 			stopped++
 			stoppedOrigins = append(stoppedOrigins, o)
 		}
@@ -1048,8 +1057,37 @@ func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason string) int
 	return stopped
 }
 
+// stopRunningOriginTasksForWorker 在用户直接关闭托管子任务 worker 终端时（terminal.close），
+// 先按用户主动停止原子结算，避免 s.Close 触发 workerGone 误报为异常崩溃退出并向群里发错误卡。
+func (d *Daemon) stopRunningOriginTasksForWorker(workerID string) {
+	if workerID == "" || d.store == nil {
+		return
+	}
+	ts, err := d.store.Tasks(store.TaskFilter{Worker: workerID, Running: true})
+	if err != nil || len(ts) == 0 {
+		return
+	}
+	now := time.Now()
+	var updated []store.TaskOrigin
+	for _, t := range ts {
+		origin, oerr := d.store.TaskOrigin(t.ID)
+		if oerr != nil {
+			continue
+		}
+		if ok, serr := d.store.StopOriginTask(t.ID, "stopped by the user", "user", "", false, now); serr == nil && ok {
+			updated = append(updated, origin)
+		}
+	}
+	if len(updated) > 0 {
+		d.taskNotify()
+		for _, o := range updated {
+			d.larkOnOriginTaskUpdated(o)
+		}
+	}
+}
+
 // stopOriginTask 精准停止单条托管子任务及其 worker 终端，不影响同讨论下其他并行子任务。
-func (d *Daemon) stopOriginTask(discKey, memberID, taskID, reason string, notifyLark bool) (bool, store.TaskOrigin, error) {
+func (d *Daemon) stopOriginTask(discKey, memberID, taskID, reason, actorID, actorName string, notifyLark bool) (bool, store.TaskOrigin, error) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" || d.store == nil {
 		return false, store.TaskOrigin{}, rpc.Errorf(rpc.CodeBadRequest, "task ID required")
@@ -1077,13 +1115,15 @@ func (d *Daemon) stopOriginTask(discKey, memberID, taskID, reason string, notify
 		d.dispatchMu.Unlock()
 		return false, origin, nil
 	}
-	ok, ferr := d.store.FinishTask(t.ID, store.TaskStopped, reason, "", time.Now())
+	ok, ferr := d.store.StopOriginTask(t.ID, reason, actorID, actorName, false, time.Now())
 	if ferr != nil {
 		d.dispatchMu.Unlock()
 		return false, origin, ferr
 	}
 	workerID := ""
 	if ok {
+		origin.StoppedBy = strings.TrimSpace(actorID)
+		origin.StoppedByName = strings.TrimSpace(actorName)
 		workerID = t.Worker
 	}
 	d.dispatchMu.Unlock()
@@ -1104,7 +1144,7 @@ func (d *Daemon) stopOriginTask(discKey, memberID, taskID, reason string, notify
 
 // retryOriginTask 克隆原托管子任务的规格与归属重新派发一条严格只读子任务，受同讨论并发上限与持久化防重保护。
 // 非主人点击重试时显式覆写 origin.Trust 为 TrustExternal 并记录点击者身份，防止继承原主人轮次的 TrustOwner。
-func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool, callerOpenID string) (store.Task, store.TaskOrigin, error) {
+func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool, callerOpenID, callerName string) (store.Task, store.TaskOrigin, error) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" || d.store == nil {
 		return store.Task{}, store.TaskOrigin{}, rpc.Errorf(rpc.CodeBadRequest, "task ID required")
@@ -1186,7 +1226,13 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 	if !agent.SupportsHardReadOnly(agentName) {
 		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
 	}
-	if !isOwner && !agent.SupportsExternalReadOnly(agentName) {
+	effectiveTrust := oldOrigin.Trust
+	if effectiveTrust == "" && oldOrigin.OriginExec != "" {
+		if ox, oxerr := d.store.Execution(oldOrigin.OriginExec); oxerr == nil {
+			effectiveTrust = ox.Trust
+		}
+	}
+	if (!isOwner || effectiveTrust == store.TrustExternal) && !agent.SupportsExternalReadOnly(agentName) {
 		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeBadRequest, "%s does not support external read-only mode", agentName)
 	}
 	if err := d.checkEnabled(agentName); err != nil {
@@ -1238,6 +1284,8 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 		RetryOf:       taskID,
 		Trust:         oldOrigin.Trust,
 		CallerOpenID:  oldOrigin.CallerOpenID,
+		RetriedBy:     strings.TrimSpace(callerOpenID),
+		RetriedByName: strings.TrimSpace(callerName),
 	}
 	if !isOwner {
 		newOrigin.Trust = store.TrustExternal
@@ -1279,6 +1327,9 @@ func (d *Daemon) deliverOriginTaskResult(t store.Task, origin store.TaskOrigin, 
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Managed subtask %s %s]\n", t.ID, status)
+	if origin.RetryOf != "" {
+		fmt.Fprintf(&b, "Retried from: %s\n", origin.RetryOf)
+	}
 	if t.Title != "" {
 		fmt.Fprintf(&b, "Title: %s\n", t.Title)
 	}
@@ -1836,6 +1887,11 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, err
 	}
 	defer finish()
+	callerInfo, _ := d.resolveRoleCaller(ctx, p.Caller)
+	origin, hasOrigin := func() (store.TaskOrigin, bool) {
+		o, oerr := d.store.TaskOrigin(t.ID)
+		return o, oerr == nil
+	}()
 	// 先改状态，worker 终端退出时就不会再当作意外退出通知派发方。讨论任务的轮次一起记成停止、解开成员绑定，
 	// 下一轮重新启动 worker
 	if t.DiscussionID != "" {
@@ -1847,7 +1903,17 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 		}
 		defer d.discKick()
 	} else if t.Status == store.TaskRunning {
-		if _, err := d.store.FinishTask(t.ID, store.TaskStopped, "", "", time.Now()); err != nil {
+		if hasOrigin {
+			// 外部用户从桌面/CLI 关闭子任务时通知协调者；协调者自己主动关单则在同一事务内标为已通知。
+			selfClose := callerInfo.TerminalID != ""
+			actorID := "user"
+			if selfClose {
+				actorID = callerInfo.TerminalID
+			}
+			if _, err := d.store.StopOriginTask(t.ID, "stopped by the user", actorID, "", selfClose, time.Now()); err != nil {
+				return nil, err
+			}
+		} else if _, err := d.store.FinishTask(t.ID, store.TaskStopped, "", "", time.Now()); err != nil {
 			return nil, err
 		}
 	}
@@ -1857,7 +1923,7 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	if t.Group != "" && t.Coordinator != "" {
 		go d.deliver(t.Coordinator)
 	}
-	if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
+	if hasOrigin {
 		d.larkOnOriginTaskUpdated(origin)
 	}
 	d.onScheduleTaskEnded(t.ID, store.TaskStopped, "stopped by user", "", false)

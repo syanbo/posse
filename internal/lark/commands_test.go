@@ -104,7 +104,7 @@ func (h *commandExtHost) RunningTasksForDiscussion(_ string) []RunningTaskRef {
 	return h.runningTasks
 }
 
-func (h *commandExtHost) StopRunningTasksForBinding(_ store.LarkBinding) (int, error) {
+func (h *commandExtHost) StopRunningTasksForBinding(_ store.LarkBinding, _, _ string) (int, error) {
 	n := len(h.runningTasks)
 	h.runningTasks = nil
 	return n, nil

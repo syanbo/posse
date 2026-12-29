@@ -105,6 +105,12 @@ CREATE TABLE IF NOT EXISTS task_origins (
 	retry_of TEXT NOT NULL DEFAULT '',
 	trust TEXT NOT NULL DEFAULT '',
 	caller_open_id TEXT NOT NULL DEFAULT '',
+	stopped_by TEXT NOT NULL DEFAULT '',
+	stopped_by_name TEXT NOT NULL DEFAULT '',
+	retried_by TEXT NOT NULL DEFAULT '',
+	retried_by_name TEXT NOT NULL DEFAULT '',
+	coord_notified_at INTEGER,
+	coord_notified_exec TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_origins_disc ON task_origins(discussion_key);
@@ -113,27 +119,73 @@ CREATE INDEX IF NOT EXISTS task_origins_disc ON task_origins(discussion_key);
 // TaskOrigin 记录由讨论主会话通过 --dispatch 派出的托管只读子任务归属。
 // 归属绑定在 discussion_key + member_id 上而非易逝终端 ID，防止主会话重启/停止后子任务变孤儿。
 type TaskOrigin struct {
-	TaskID        string    `json:"taskId"`
-	DiscussionKey string    `json:"discussionKey"`
-	MemberID      string    `json:"memberId"`
-	OriginExec    string    `json:"originExec,omitempty"`
-	ReplyTo       string    `json:"replyTo,omitempty"`
-	ThreadID      string    `json:"threadId,omitempty"`
-	QuoteMsgID    string    `json:"quoteMsgId,omitempty"`
-	RetryOf       string    `json:"retryOf,omitempty"`
-	Trust         string    `json:"trust,omitempty"`
-	CallerOpenID  string    `json:"callerOpenId,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
+	TaskID            string     `json:"taskId"`
+	DiscussionKey     string     `json:"discussionKey"`
+	MemberID          string     `json:"memberId"`
+	OriginExec        string     `json:"originExec,omitempty"`
+	ReplyTo           string     `json:"replyTo,omitempty"`
+	ThreadID          string     `json:"threadId,omitempty"`
+	QuoteMsgID        string     `json:"quoteMsgId,omitempty"`
+	RetryOf           string     `json:"retryOf,omitempty"`
+	Trust             string     `json:"trust,omitempty"`
+	CallerOpenID      string     `json:"callerOpenId,omitempty"`
+	StoppedBy         string     `json:"stoppedBy,omitempty"`
+	StoppedByName     string     `json:"stoppedByName,omitempty"`
+	RetriedBy         string     `json:"retriedBy,omitempty"`
+	RetriedByName     string     `json:"retriedByName,omitempty"`
+	CoordNotifiedAt   *time.Time `json:"coordNotifiedAt,omitempty"`
+	CoordNotifiedExec string     `json:"coordNotifiedExec,omitempty"`
+	CreatedAt         time.Time  `json:"createdAt"`
+}
+
+// OriginTaskUpdate 描述托管子任务尚未同步给协调者的状态变更（被用户停止，或被重试生成新任务）。
+type OriginTaskUpdate struct {
+	TaskID        string
+	Title         string
+	Status        string
+	Summary       string
+	RetryOf       string
+	StoppedBy     string
+	StoppedByName string
+	RetriedBy     string
+	RetriedByName string
+	CreatedAt     time.Time
+	EndedAt       *time.Time
+}
+
+const taskOriginCols = `o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.retry_of,o.trust,o.caller_open_id,o.stopped_by,o.stopped_by_name,o.retried_by,o.retried_by_name,o.coord_notified_at,o.coord_notified_exec,o.created_at`
+
+func scanTaskOrigin(row interface{ Scan(...any) error }) (TaskOrigin, error) {
+	var o TaskOrigin
+	var created int64
+	var notified sql.NullInt64
+	err := row.Scan(
+		&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID,
+		&o.RetryOf, &o.Trust, &o.CallerOpenID, &o.StoppedBy, &o.StoppedByName, &o.RetriedBy, &o.RetriedByName, &notified, &o.CoordNotifiedExec, &created,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return o, ErrNotFound
+	}
+	o.CreatedAt = fromMS(created)
+	if notified.Valid {
+		t := fromMS(notified.Int64)
+		o.CoordNotifiedAt = &t
+	}
+	return o, err
 }
 
 func saveTaskOrigin(db execer, o TaskOrigin) error {
 	if o.CreatedAt.IsZero() {
 		o.CreatedAt = time.Now()
 	}
+	var notified any
+	if o.CoordNotifiedAt != nil {
+		notified = ms(*o.CoordNotifiedAt)
+	}
 	_, err := db.Exec(
-		`INSERT INTO task_origins(task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,retry_of,trust,caller_open_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-		 ON CONFLICT(task_id) DO UPDATE SET discussion_key=excluded.discussion_key, member_id=excluded.member_id, origin_exec=excluded.origin_exec, reply_to=excluded.reply_to, thread_id=excluded.thread_id, quote_msg_id=excluded.quote_msg_id, retry_of=excluded.retry_of, trust=excluded.trust, caller_open_id=excluded.caller_open_id`,
-		o.TaskID, o.DiscussionKey, o.MemberID, o.OriginExec, o.ReplyTo, o.ThreadID, o.QuoteMsgID, o.RetryOf, o.Trust, o.CallerOpenID, ms(o.CreatedAt),
+		`INSERT INTO task_origins(task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,retry_of,trust,caller_open_id,stopped_by,stopped_by_name,retried_by,retried_by_name,coord_notified_at,coord_notified_exec,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT(task_id) DO UPDATE SET discussion_key=excluded.discussion_key, member_id=excluded.member_id, origin_exec=excluded.origin_exec, reply_to=excluded.reply_to, thread_id=excluded.thread_id, quote_msg_id=excluded.quote_msg_id, retry_of=excluded.retry_of, trust=excluded.trust, caller_open_id=excluded.caller_open_id, stopped_by=excluded.stopped_by, stopped_by_name=excluded.stopped_by_name, retried_by=excluded.retried_by, retried_by_name=excluded.retried_by_name, coord_notified_at=excluded.coord_notified_at, coord_notified_exec=excluded.coord_notified_exec`,
+		o.TaskID, o.DiscussionKey, o.MemberID, o.OriginExec, o.ReplyTo, o.ThreadID, o.QuoteMsgID, o.RetryOf, o.Trust, o.CallerOpenID, o.StoppedBy, o.StoppedByName, o.RetriedBy, o.RetriedByName, notified, o.CoordNotifiedExec, ms(o.CreatedAt),
 	)
 	if err != nil && o.RetryOf != "" && strings.Contains(err.Error(), "task_origins.retry_of") {
 		return ErrRetried
@@ -142,6 +194,64 @@ func saveTaskOrigin(db execer, o TaskOrigin) error {
 }
 
 func (s *Store) SaveTaskOrigin(o TaskOrigin) error { return saveTaskOrigin(s.db, o) }
+
+// StopOriginTask 在单个 SQLite 事务内原子结算运行中的托管子任务为 stopped，
+// 并同步写入停止操作人与协调者通知标记，消除 FinishTask 与 MarkTaskOriginStopped 分两步写库的竞态窗口。
+func (s *Store) StopOriginTask(taskID, summary, actorID, actorName string, markNotified bool, at time.Time) (bool, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return false, nil
+	}
+	changed := false
+	err := s.withTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(
+			`UPDATE tasks SET status=?, summary=?, report='', ended_at=? WHERE id=? AND status='running'`,
+			TaskStopped, summary, ms(at), taskID,
+		)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return nil
+		}
+		changed = true
+		var notified any
+		if markNotified {
+			notified = ms(at)
+		}
+		_, err = tx.Exec(
+			`UPDATE task_origins SET stopped_by=?, stopped_by_name=?, coord_notified_at=?, coord_notified_exec='' WHERE task_id=?`,
+			strings.TrimSpace(actorID), strings.TrimSpace(actorName), notified, taskID,
+		)
+		return err
+	})
+	return changed, err
+}
+
+// MarkTaskOriginStopped 记录托管子任务的停止操作人并清除协调者同步标记，确保协调者下一轮能感知停止状态。
+func (s *Store) MarkTaskOriginStopped(taskID, actorID, actorName string) error {
+	if strings.TrimSpace(taskID) == "" {
+		return nil
+	}
+	_, err := s.db.Exec(
+		`UPDATE task_origins SET stopped_by=?, stopped_by_name=?, coord_notified_at=NULL, coord_notified_exec='' WHERE task_id=?`,
+		strings.TrimSpace(actorID), strings.TrimSpace(actorName), strings.TrimSpace(taskID),
+	)
+	return err
+}
+
+// MarkTaskOriginCoordNotified 标记托管子任务的生命周期变更已同步给协调者，避免重复注入上下文。
+func (s *Store) MarkTaskOriginCoordNotified(taskID string, at time.Time) error {
+	if strings.TrimSpace(taskID) == "" {
+		return nil
+	}
+	_, err := s.db.Exec(
+		`UPDATE task_origins SET coord_notified_at=? WHERE task_id=? AND coord_notified_at IS NULL`,
+		ms(at), strings.TrimSpace(taskID),
+	)
+	return err
+}
 
 // AddTaskWithOrigin 在单个 SQLite 事务内原子写入任务与托管归属记录，
 // 消除子进程瞬时退出触发 workerGone 时尚未写入 task_origins 的跨事务窗口。
@@ -160,17 +270,10 @@ func (s *Store) AddTaskWithOrigin(t Task, origin *TaskOrigin) error {
 }
 
 func (s *Store) TaskOrigin(taskID string) (TaskOrigin, error) {
-	var o TaskOrigin
-	var created int64
-	err := s.reader().QueryRow(
-		`SELECT task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,retry_of,trust,caller_open_id,created_at FROM task_origins WHERE task_id=?`,
+	return scanTaskOrigin(s.reader().QueryRow(
+		`SELECT `+taskOriginCols+` FROM task_origins o WHERE o.task_id=?`,
 		taskID,
-	).Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &o.RetryOf, &o.Trust, &o.CallerOpenID, &created)
-	if errors.Is(err, sql.ErrNoRows) {
-		return o, ErrNotFound
-	}
-	o.CreatedAt = fromMS(created)
-	return o, err
+	))
 }
 
 // HasRetriedOrigin 判断指定托管子任务是否已有持久化重试派生任务，重启/热交接后依然生效。
@@ -184,7 +287,7 @@ func (s *Store) HasRetriedOrigin(taskID string) bool {
 
 func (s *Store) RunningTaskOriginsForDiscussion(discKey string) ([]TaskOrigin, error) {
 	rows, err := s.reader().Query(
-		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.retry_of,o.trust,o.caller_open_id,o.created_at
+		`SELECT `+taskOriginCols+`
 		 FROM task_origins o
 		 JOIN tasks t ON t.id = o.task_id
 		 WHERE o.discussion_key=? AND t.status=?
@@ -197,12 +300,10 @@ func (s *Store) RunningTaskOriginsForDiscussion(discKey string) ([]TaskOrigin, e
 	defer rows.Close()
 	var out []TaskOrigin
 	for rows.Next() {
-		var o TaskOrigin
-		var created int64
-		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &o.RetryOf, &o.Trust, &o.CallerOpenID, &created); err != nil {
+		o, err := scanTaskOrigin(rows)
+		if err != nil {
 			return nil, err
 		}
-		o.CreatedAt = fromMS(created)
 		out = append(out, o)
 	}
 	return out, rows.Err()
@@ -214,7 +315,7 @@ func (s *Store) TaskOriginsForExec(discKey, originExec string) ([]TaskOrigin, er
 		return nil, nil
 	}
 	rows, err := s.reader().Query(
-		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.retry_of,o.trust,o.caller_open_id,o.created_at
+		`SELECT `+taskOriginCols+`
 		 FROM task_origins o
 		 JOIN tasks t ON t.id = o.task_id
 		 WHERE o.discussion_key=? AND o.origin_exec=?
@@ -227,12 +328,10 @@ func (s *Store) TaskOriginsForExec(discKey, originExec string) ([]TaskOrigin, er
 	defer rows.Close()
 	var out []TaskOrigin
 	for rows.Next() {
-		var o TaskOrigin
-		var created int64
-		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &o.RetryOf, &o.Trust, &o.CallerOpenID, &created); err != nil {
+		o, err := scanTaskOrigin(rows)
+		if err != nil {
 			return nil, err
 		}
-		o.CreatedAt = fromMS(created)
 		out = append(out, o)
 	}
 	return out, rows.Err()
@@ -240,7 +339,7 @@ func (s *Store) TaskOriginsForExec(discKey, originExec string) ([]TaskOrigin, er
 
 func (s *Store) AllRunningTaskOrigins() ([]TaskOrigin, error) {
 	rows, err := s.reader().Query(
-		`SELECT o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.retry_of,o.trust,o.caller_open_id,o.created_at
+		`SELECT `+taskOriginCols+`
 		 FROM task_origins o
 		 JOIN tasks t ON t.id = o.task_id
 		 WHERE t.status=?
@@ -253,15 +352,98 @@ func (s *Store) AllRunningTaskOrigins() ([]TaskOrigin, error) {
 	defer rows.Close()
 	var out []TaskOrigin
 	for rows.Next() {
-		var o TaskOrigin
-		var created int64
-		if err := rows.Scan(&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID, &o.RetryOf, &o.Trust, &o.CallerOpenID, &created); err != nil {
+		o, err := scanTaskOrigin(rows)
+		if err != nil {
 			return nil, err
 		}
-		o.CreatedAt = fromMS(created)
 		out = append(out, o)
 	}
 	return out, rows.Err()
+}
+
+// originResultTaskID 从托管子任务回传消息的 client_id（"origin-result-<taskID>-<status>"）提取子任务 ID。
+func originResultTaskID(clientID string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(clientID), "origin-result-")
+	if !ok || rest == "" {
+		return ""
+	}
+	idx := strings.LastIndex(rest, "-")
+	if idx <= 0 {
+		return ""
+	}
+	return rest[:idx]
+}
+
+// pendingOriginTaskUpdates 在 ClaimExecution 事务内读取该成员尚未获知的托管子任务停止或重试事件。
+// skipTaskID 为当前正要交付的 origin-result 自身任务 ID（自身结果已在正文呈现，不重复注记，但一并标为已消费）。
+func pendingOriginTaskUpdates(tx querier, discKey, memberID, skipTaskID string) (visible []OriginTaskUpdate, consumeIDs []string, err error) {
+	if discKey == "" {
+		return nil, nil, nil
+	}
+	rows, err := tx.Query(
+		`SELECT o.task_id, t.title, t.status, t.summary, o.retry_of, o.stopped_by, o.stopped_by_name, o.retried_by, o.retried_by_name, o.created_at, t.ended_at
+		 FROM task_origins o
+		 JOIN tasks t ON t.id = o.task_id
+		 WHERE o.discussion_key=? AND (o.member_id=? OR o.member_id='') AND o.coord_notified_at IS NULL
+		   AND (t.status=? OR o.retry_of != '')
+		 ORDER BY COALESCE(t.ended_at, o.created_at) ASC, o.rowid ASC`,
+		discKey, memberID, TaskStopped,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u OriginTaskUpdate
+		var created int64
+		var ended sql.NullInt64
+		if err := rows.Scan(
+			&u.TaskID, &u.Title, &u.Status, &u.Summary, &u.RetryOf,
+			&u.StoppedBy, &u.StoppedByName, &u.RetriedBy, &u.RetriedByName, &created, &ended,
+		); err != nil {
+			return nil, nil, err
+		}
+		u.CreatedAt = fromMS(created)
+		if ended.Valid {
+			t := fromMS(ended.Int64)
+			u.EndedAt = &t
+		}
+		consumeIDs = append(consumeIDs, u.TaskID)
+		if skipTaskID != "" && u.TaskID == skipTaskID {
+			continue
+		}
+		visible = append(visible, u)
+	}
+	return visible, consumeIDs, rows.Err()
+}
+
+func markOriginTaskUpdatesNotified(tx execer, taskIDs []string, execID string, at time.Time) error {
+	if len(taskIDs) == 0 {
+		return nil
+	}
+	ts := ms(at)
+	for _, id := range taskIDs {
+		if _, err := tx.Exec(
+			`UPDATE task_origins SET coord_notified_at=?, coord_notified_exec=? WHERE task_id=? AND coord_notified_at IS NULL`,
+			ts, execID, id,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rollbackOriginTaskUpdates 在已领取的执行轮次未实际送达协调者就失败/回退入队/未接单中止时，
+// 回滚该轮次消费的托管子任务状态同步标记，确保后续轮次不丢失通知。
+func rollbackOriginTaskUpdates(tx execer, execID string) error {
+	if strings.TrimSpace(execID) == "" {
+		return nil
+	}
+	_, err := tx.Exec(
+		`UPDATE task_origins SET coord_notified_at=NULL, coord_notified_exec='' WHERE coord_notified_exec=?`,
+		execID,
+	)
+	return err
 }
 
 const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,bot_id,permission,sandbox,model,effort,fast,grp,status,summary,report,created_at,ended_at,discussion_id`

@@ -255,6 +255,11 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	var hasCoordNotifiedCol int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('task_origins') WHERE name='coord_notified_at'`).Scan(&hasCoordNotifiedCol); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate check task_origins.coord_notified_at: %w", err)
+	}
 	for _, c := range [][3]string{
 		{"disc_members", "apply_pending", "INTEGER NOT NULL DEFAULT 0"},
 		{"disc_executions", "queue_order", "INTEGER NOT NULL DEFAULT 0"},
@@ -265,10 +270,24 @@ func Open(path string) (*Store, error) {
 		{"task_origins", "thread_id", "TEXT NOT NULL DEFAULT ''"},
 		{"task_origins", "retry_of", "TEXT NOT NULL DEFAULT ''"},
 		{"task_origins", "trust", "TEXT NOT NULL DEFAULT ''"},
-		{"task_origins", "caller_open_id", "TEXT NOT NULL DEFAULT ''"}} {
+		{"task_origins", "caller_open_id", "TEXT NOT NULL DEFAULT ''"},
+		{"task_origins", "stopped_by", "TEXT NOT NULL DEFAULT ''"},
+		{"task_origins", "stopped_by_name", "TEXT NOT NULL DEFAULT ''"},
+		{"task_origins", "retried_by", "TEXT NOT NULL DEFAULT ''"},
+		{"task_origins", "retried_by_name", "TEXT NOT NULL DEFAULT ''"},
+		{"task_origins", "coord_notified_at", "INTEGER"},
+		{"task_origins", "coord_notified_exec", "TEXT NOT NULL DEFAULT ''"}} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
+		}
+	}
+	if hasCoordNotifiedCol == 0 {
+		// 老库首次升级新增 coord_notified_at 时，仅将存量已结束记录记为已通知，避免把历史已停任务一次性灌进协调者下一轮上下文，
+		// 同时保留升级瞬间仍在运行中的在途任务（如热交接前刚重试启动的任务）正常参与通知。
+		if _, err := db.Exec(`UPDATE task_origins SET coord_notified_at = created_at WHERE coord_notified_at IS NULL AND task_id IN (SELECT id FROM tasks WHERE status != 'running')`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate task_origins coord_notified_at: %w", err)
 		}
 	}
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS task_origins_retry_of ON task_origins(retry_of) WHERE retry_of != '';`); err != nil {

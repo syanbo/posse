@@ -2057,7 +2057,7 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected effective config for oc_open_grp: noMention=%v eff=%+v", noMentionOpen, effOpen)
 	}
 
-	// 2. 免 @ 私有群：无需 @ 直发消息、纯附件走暂存合并、@ 他人不抢话、卡片标题用群分身名
+	// 2. 免 @ 私有群：无需 @ 直发消息、纯附件走暂存合并、@ 他人不抢话、卡片标题不重复带上群名称
 	fc := &fakeClient{}
 	fh := &fakeChatOverrideHost{fakeHost: newFakeHost()}
 	gw := NewGateway(t.TempDir(), fc, fh)
@@ -2076,7 +2076,7 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 		t.Fatalf("mentioning colleague by ID in noMention group must be ignored, posted=%v", fh.posted)
 	}
 
-	// 免 @ 私有群先发文件 -> 暂存不抢跑，再直接发文字 -> 合并执行且卡片标题显示群分身名 Posse Dev
+	// 免 @ 私有群先发文件 -> 暂存不抢跑，再直接发文字 -> 合并执行且卡片标题使用机器人应用名（不重复拼接群名 Posse Dev）
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
 		MessageID: "om_priv_file", ChatID: "oc_private", ChatType: "group", SenderID: "ou_owner",
 		MessageType: "file", RawContent: json.RawMessage(`{"file_key":"fk_priv","file_name":"spec.md"}`),
@@ -2091,8 +2091,9 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 	if len(fh.posted) != 1 || len(fh.postedAtts[0]) != 1 || filepath.Base(fh.postedAtts[0][0]) != "spec.md" {
 		t.Fatalf("expected merged file + text in noMention group, posted=%v atts=%+v", fh.posted, fh.postedAtts)
 	}
-	if !strings.Contains(fc.sent[len(fc.sent)-1].cardJSON, "Posse Dev") {
-		t.Fatalf("expected progress card title to use group persona name, got %s", fc.sent[len(fc.sent)-1].cardJSON)
+	lastCard := fc.sent[len(fc.sent)-1].cardJSON
+	if !strings.Contains(lastCard, "Works Triage") || strings.Contains(lastCard, "Posse Dev") {
+		t.Fatalf("expected progress card title to use bot name without redundant group name, got %s", lastCard)
 	}
 
 	// 3. 安全边界：全群可触发的群里，非主人仍不能执行管理类斜杠命令 /agent /ws /new /mention /role
@@ -2891,22 +2892,18 @@ func TestGatewayResultActionFlowWhitelistIdempotentAndRestart(t *testing.T) {
 	if !strings.Contains(fh.lastMeta, "parent_id="+resCard.CardMsgID) {
 		t.Fatalf("expected parent_id of result card in metaHeader, got %q", fh.lastMeta)
 	}
-	// 原结果卡应原地 Patch 收拢按钮且保留正文
+	// 原结果卡应原地 Patch 将按钮切换为禁用态「正在处理…」，且保留正文、不新增进度卡
 	if len(fc.patched) != patchedBefore+1 {
 		t.Fatalf("expected original result card patched once, got %d", len(fc.patched)-patchedBefore)
 	}
 	patchedCard := fc.patched[len(fc.patched)-1]
-	if patchedCard.target != resCard.CardMsgID || strings.Contains(patchedCard.cardJSON, `"tag":"button"`) ||
+	if patchedCard.target != resCard.CardMsgID || strings.Contains(patchedCard.cardJSON, `"action":"result_action"`) ||
+		!strings.Contains(patchedCard.cardJSON, `"disabled":true`) || !strings.Contains(patchedCard.cardJSON, tr("Working…")) ||
 		!strings.Contains(patchedCard.cardJSON, "4. 回填报障表用，请回复确认。") || !strings.Contains(patchedCard.cardJSON, "确认回填") {
-		t.Fatalf("unexpected patched closed result card: %+v", patchedCard)
+		t.Fatalf("unexpected patched working result card: %+v", patchedCard)
 	}
-	// 新轮次进度卡应发在原话题内并引用原结果卡
-	if len(fc.sent) != sentBefore+1 {
-		t.Fatalf("expected 1 new progress card sent, got %d", len(fc.sent)-sentBefore)
-	}
-	newProg := fc.sent[len(fc.sent)-1]
-	if !newProg.inThread || newProg.target != resCard.CardMsgID {
-		t.Fatalf("expected follow-up progress card in thread replying to result card, got %+v", newProg)
+	if len(fc.sent) != sentBefore {
+		t.Fatalf("expected no extra progress card sent for inline result action, got %d", len(fc.sent)-sentBefore)
 	}
 
 	// 3. 再次点击（不同 EventID，模拟双击或他人点另一个按钮）不得重复触发
@@ -2916,6 +2913,51 @@ func TestGatewayResultActionFlowWhitelistIdempotentAndRestart(t *testing.T) {
 	})
 	if len(fh.posted) != postedBefore+1 {
 		t.Fatalf("second click must not trigger duplicate execution, posted=%d", len(fh.posted))
+	}
+
+	// 4. 模拟执行期间重启（新建 gw3），跟进轮次 x_2 完成后原地把原卡按钮切换为「✓ 确认回填 · 已完成」，仍不新增卡片
+	gw3 := NewGateway(t.TempDir(), fc, fh)
+	gw3.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	patchedBeforeDone := len(fc.patched)
+	gw3.OnExecFinished("self/d_oc_grp1", "x_2", "done", "已回填三列，无需再发新卡")
+	if len(fc.sent) != sentBefore {
+		t.Fatalf("expected no new card sent on inline result action completion, got %d", len(fc.sent)-sentBefore)
+	}
+	if len(fc.patched) != patchedBeforeDone+1 {
+		t.Fatalf("expected original result card patched on completion, got %d", len(fc.patched)-patchedBeforeDone)
+	}
+	doneCard := fc.patched[len(fc.patched)-1]
+	if doneCard.target != resCard.CardMsgID || !strings.Contains(doneCard.cardJSON, `"disabled":true`) ||
+		!strings.Contains(doneCard.cardJSON, "✓ 确认回填 · "+tr("Done")) || strings.Contains(doneCard.cardJSON, "已回填三列，无需再发新卡") {
+		t.Fatalf("unexpected inline done result card: %+v", doneCard)
+	}
+
+	// 5. 失败场景：原地解除占领并恢复可点击按钮 + 轻提示，仍不新增卡片
+	fh.mu.Lock()
+	fh.nextExecID = "x_fail_src"
+	fh.replies["x_fail_src"] = "待回填内容"
+	fh.mu.Unlock()
+	gw3.OnExecFinished("self/d_oc_grp1", "x_fail_src", "done", "待回填内容", "确认回填")
+	failSrcCard, _ := fh.GetCard("result", "x_fail_src")
+	fh.mu.Lock()
+	fh.nextExecID = "x_fail_follow"
+	fh.mu.Unlock()
+	sentBeforeFail := len(fc.sent)
+	gw3.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_fail_click", ChatID: "oc_grp1", MessageID: failSrcCard.CardMsgID, OperatorID: "ou_member",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_fail_src","idx":"0"}`,
+	})
+	gw3.OnExecFinished("self/d_oc_grp1", "x_fail_follow", "failed", "bitable timeout")
+	if len(fc.sent) != sentBeforeFail {
+		t.Fatalf("expected no extra card sent on inline action failure, got %d", len(fc.sent)-sentBeforeFail)
+	}
+	retryCard := fc.patched[len(fc.patched)-1]
+	if retryCard.target != failSrcCard.CardMsgID || !strings.Contains(retryCard.cardJSON, `"action":"result_action"`) ||
+		!strings.Contains(retryCard.cardJSON, tr("Action failed; tap to retry.")) {
+		t.Fatalf("expected original card restored with retryable button on failure: %+v", retryCard)
+	}
+	if refreshed, _ := fh.GetCard("result", "x_fail_src"); refreshed.ActedAction != "" {
+		t.Fatalf("expected ActedAction cleared after inline action failure, got %q", refreshed.ActedAction)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -457,7 +458,7 @@ func TestStopExecutionAndDiscStopCascadeCancelOriginSubtasks(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected managed dispatch without active execution round to be rejected")
 	}
-	stoppedN, err := (larkHost{d: d}).StopRunningTasksForBinding(store.LarkBinding{DiscussionKey: disc.Key, MemberID: member.ID})
+	stoppedN, err := (larkHost{d: d}).StopRunningTasksForBinding(store.LarkBinding{DiscussionKey: disc.Key, MemberID: member.ID}, "ou_owner", "邓博")
 	if err != nil || stoppedN != 1 {
 		t.Fatalf("StopRunningTasksForBinding = (%d, %v), want (1, nil)", stoppedN, err)
 	}
@@ -558,9 +559,9 @@ func TestOriginTaskSingleStopAndRetry(t *testing.T) {
 
 	// 1. 即使 binding.MemberID 切换为其他成员（兼容同群 @其他成员 / /role 切换），精准停止 A 仍成功且不影响并行 B
 	otherMemberBinding := store.LarkBinding{DiscussionKey: disc.Key, MemberID: "mem_other"}
-	refA, stopped, err := lh.StopOriginTask(otherMemberBinding, tAID)
-	if err != nil || !stopped || refA.OriginExec != axA.ID {
-		t.Fatalf("StopOriginTask(A) = (%+v, %v, %v), want stopped with originExec=%s", refA, stopped, err, axA.ID)
+	refA, stopped, err := lh.StopOriginTask(otherMemberBinding, tAID, "ou_colleague", "谢建")
+	if err != nil || !stopped || refA.OriginExec != axA.ID || refA.StoppedBy != "ou_colleague" || refA.StoppedByName != "谢建" {
+		t.Fatalf("StopOriginTask(A) = (%+v, %v, %v), want stopped with originExec=%s and operator 谢建", refA, stopped, err, axA.ID)
 	}
 	if tA, _ := d.store.Task(tAID); tA.Status != store.TaskStopped {
 		t.Fatalf("expected tA stopped, got %q", tA.Status)
@@ -576,11 +577,11 @@ func TestOriginTaskSingleStopAndRetry(t *testing.T) {
 	}
 
 	// 2. 非主人重试 A：克隆原任务与 origin_exec 拉起全新只读子任务，强制持久化 retry_of 并降级 TrustExternal
-	retriedRef, err := lh.RetryOriginTask(binding, tAID, false, "ou_colleague")
+	retriedRef, err := lh.RetryOriginTask(binding, tAID, false, "ou_colleague", "谢建")
 	if err != nil {
 		t.Fatalf("RetryOriginTask(A): %v", err)
 	}
-	if retriedRef.ID == "" || retriedRef.ID == tAID || retriedRef.OriginExec != axA.ID || retriedRef.Status != store.TaskRunning {
+	if retriedRef.ID == "" || retriedRef.ID == tAID || retriedRef.OriginExec != axA.ID || retriedRef.Status != store.TaskRunning || retriedRef.RetriedByName != "谢建" {
 		t.Fatalf("unexpected retriedRef: %+v", retriedRef)
 	}
 	newTask, _ := d.store.Task(retriedRef.ID)
@@ -588,14 +589,14 @@ func TestOriginTaskSingleStopAndRetry(t *testing.T) {
 		t.Fatalf("retried task lost security or spec snapshot: %+v", newTask)
 	}
 	newOrigin, oerr := d.store.TaskOrigin(retriedRef.ID)
-	if oerr != nil || newOrigin.RetryOf != tAID || newOrigin.Trust != store.TrustExternal || newOrigin.CallerOpenID != "ou_colleague" {
+	if oerr != nil || newOrigin.RetryOf != tAID || newOrigin.Trust != store.TrustExternal || newOrigin.CallerOpenID != "ou_colleague" || newOrigin.RetriedByName != "谢建" {
 		t.Fatalf("retried origin missing persistent retry_of or external trust downgrade: %+v err=%v", newOrigin, oerr)
 	}
 	if gotTrust := d.inheritWorkerTrust(newTask.Worker); gotTrust != store.TrustExternal {
 		t.Fatalf("inheritWorkerTrust(retried worker) = %q, want %q", gotTrust, store.TrustExternal)
 	}
 	// 持久化防重：同一旧任务二次重试必须返回 store.ErrRetried
-	if _, err := lh.RetryOriginTask(binding, tAID, true, "ou_owner"); !errors.Is(err, store.ErrRetried) {
+	if _, err := lh.RetryOriginTask(binding, tAID, true, "ou_owner", "邓博"); !errors.Is(err, store.ErrRetried) {
 		t.Fatalf("second RetryOriginTask(A) err = %v, want store.ErrRetried", err)
 	}
 	// OriginTasksForExec 应同时包含已标记 retried 的旧任务与最新运行任务
@@ -605,14 +606,14 @@ func TestOriginTaskSingleStopAndRetry(t *testing.T) {
 	}
 
 	// 3. 角色被改成非 readonly 时，禁止通过重试提权
-	if _, _, err := lh.StopOriginTask(binding, retriedRef.ID); err != nil {
+	if _, _, err := lh.StopOriginTask(binding, retriedRef.ID, "ou_owner", "邓博"); err != nil {
 		t.Fatalf("stop retriedRef: %v", err)
 	}
 	roBot.Permission = store.BotPermAsk
 	if _, err := d.store.SaveBot(roBot); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lh.RetryOriginTask(binding, retriedRef.ID, true, "ou_owner"); err == nil {
+	if _, err := lh.RetryOriginTask(binding, retriedRef.ID, true, "ou_owner", "邓博"); err == nil {
 		t.Fatal("expected RetryOriginTask to reject non-readonly role escalation")
 	}
 	roBot.Permission = store.BotPermReadOnly
@@ -622,8 +623,498 @@ func TestOriginTaskSingleStopAndRetry(t *testing.T) {
 	if err := d.store.SetArchived(disc.Key, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lh.RetryOriginTask(binding, retriedRef.ID, true, "ou_owner"); !errors.Is(err, store.ErrArchived) {
+	if _, err := lh.RetryOriginTask(binding, retriedRef.ID, true, "ou_owner", "邓博"); !errors.Is(err, store.ErrArchived) {
 		t.Fatalf("RetryOriginTask on archived discussion err = %v, want store.ErrArchived", err)
+	}
+}
+
+func TestOriginTaskStopAndRetryNotifiesCoordinatorOnce(t *testing.T) {
+	d, w := newTestDaemon(t)
+	d.disc.settle = 0
+
+	coordBot, err := d.store.SaveBot(store.Bot{
+		Name: "猎荒者 · 马克", Agent: "antigravity", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roBot, err := d.store.SaveBot(store.Bot{
+		Name: "猎荒者 · 飞雪", Agent: "antigravity", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: coordBot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+		return s, nil
+	}
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "agy"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
+
+	// 第 1 轮：马克受理并派单给飞雪（k1），随后结束受理轮次回到空闲
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "[Feishu chat_id=oc_triage message_id=om_1]\n帮看下注销校验接口转圈",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	m, _ := d.store.Member(member.ID)
+	ax1, err := d.store.ActiveExecutionForTask(m.TaskID)
+	if err != nil {
+		t.Fatalf("active exec 1: %v", err)
+	}
+	res1, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "技术追查 · 账号注销校验接口", Spec: "只读排查",
+	})
+	if err != nil {
+		t.Fatalf("dispatch k1: %v", err)
+	}
+	k1 := res1.(taskInfo).ID
+	readAll(t, d, ax1)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": ax1.ID, "body": "已派单给飞雪（" + k1 + "）排查中",
+	})); err != nil {
+		t.Fatalf("finish round 1: %v", err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	// 谢建点击飞书卡片停止 k1
+	lh := larkHost{d: d}
+	binding := store.LarkBinding{DiscussionKey: disc.Key, MemberID: member.ID}
+	if _, stopped, err := lh.StopOriginTask(binding, k1, "ou_xiejian", "谢建"); err != nil || !stopped {
+		t.Fatalf("StopOriginTask(k1) = (%v, %v), want stopped", stopped, err)
+	}
+	originAfterStop, err := d.store.TaskOrigin(k1)
+	if err != nil || originAfterStop.StoppedBy != "ou_xiejian" || originAfterStop.StoppedByName != "谢建" || originAfterStop.CoordNotifiedAt != nil {
+		t.Fatalf("unexpected origin after stop: %+v err=%v", originAfterStop, err)
+	}
+
+	// 验证门禁重写轮次（presetRewrite）不会提前消费待同步通知
+	if _, err := d.store.RetryExecutionForGate(ax1.ID, store.NewID("x_"), "rewrite only", time.Now()); err != nil {
+		t.Fatalf("RetryExecutionForGate: %v", err)
+	}
+	d.dispatchAll()
+	axRewrite, err := d.store.ActiveExecutionForTask(m.TaskID)
+	if err != nil {
+		t.Fatalf("active rewrite exec: %v", err)
+	}
+	if oCheck, _ := d.store.TaskOrigin(k1); oCheck.CoordNotifiedAt != nil {
+		t.Fatalf("presetRewrite must not consume pending origin task updates, got %+v", oCheck)
+	}
+	readAll(t, d, axRewrite)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": axRewrite.ID, "body": "重写完成",
+	})); err != nil {
+		t.Fatalf("finish rewrite exec: %v", err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	// 第 2 轮：群友追问（未引用旧卡片），马克收到的本轮原生上下文必须明确携带 k1 已被谢建停止的系统注记
+	post2, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "补充一下客户端还报了 JSON 解析错误",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec2ID := post2.(discPostResult).Execution.ID
+	d.dispatchAll()
+	ctx2 := d.store.ExecutionContext(exec2ID)
+	for _, want := range []string{"Managed subtask status updates", k1, "技术追查 · 账号注销校验接口", "STOPPED", "谢建", "will NOT report back"} {
+		if !strings.Contains(ctx2, want) {
+			t.Fatalf("round 2 context missing %q:\n%s", want, ctx2)
+		}
+	}
+	if oNotified, _ := d.store.TaskOrigin(k1); oNotified.CoordNotifiedAt == nil {
+		t.Fatal("expected k1 coord_notified_at to be set after round 2 claim")
+	}
+	ax2, _ := d.store.Execution(exec2ID)
+	readAll(t, d, ax2)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": exec2ID, "body": "收到，注意 k1 已被停止",
+	})); err != nil {
+		t.Fatalf("finish round 2: %v", err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	// 第 3 轮：无新变更时不再重复注入已消费的停止注记
+	post3, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "顺手测个功能边界",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec3ID := post3.(discPostResult).Execution.ID
+	d.dispatchAll()
+	ctx3 := d.store.ExecutionContext(exec3ID)
+	if strings.Contains(ctx3, "Managed subtask status updates") {
+		t.Fatalf("round 3 must not repeat already-notified origin updates:\n%s", ctx3)
+	}
+	ax3, _ := d.store.Execution(exec3ID)
+	readAll(t, d, ax3)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": exec3ID, "body": "超出范围",
+	})); err != nil {
+		t.Fatalf("finish round 3: %v", err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	// 邓博点重试拉起 k2：第 4 轮应告知协调者 k1 已被邓博重试为 k2（运行中），且桌面端 taskClose 停掉 k2 后第 5 轮再告知已停止
+	retriedRef, err := lh.RetryOriginTask(binding, k1, true, "ou_owner", "邓博")
+	if err != nil {
+		t.Fatalf("RetryOriginTask(k1): %v", err)
+	}
+	k2 := retriedRef.ID
+	post4, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "查得怎么样了",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec4ID := post4.(discPostResult).Execution.ID
+	d.dispatchAll()
+	ctx4 := d.store.ExecutionContext(exec4ID)
+	for _, want := range []string{"Managed subtask status updates", k1, "RETRIED", "邓博", k2} {
+		if !strings.Contains(ctx4, want) {
+			t.Fatalf("round 4 context missing %q:\n%s", want, ctx4)
+		}
+	}
+	ax4, _ := d.store.Execution(exec4ID)
+	readAll(t, d, ax4)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": exec4ID, "body": "k2 正在排查",
+	})); err != nil {
+		t.Fatalf("finish round 4: %v", err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	// 外部用户从桌面/CLI 调用 taskClose（无 caller）关闭 k2，协调者第 5 轮应收到停止通知
+	if _, err := d.taskClose(context.Background(), mustJSON(map[string]any{"task": k2})); err != nil {
+		t.Fatalf("external taskClose(k2): %v", err)
+	}
+	post5, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "还在跑吗",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec5ID := post5.(discPostResult).Execution.ID
+	d.dispatchAll()
+	ctx5 := d.store.ExecutionContext(exec5ID)
+	for _, want := range []string{"Managed subtask status updates", k2, "STOPPED", "the user"} {
+		if !strings.Contains(ctx5, want) {
+			t.Fatalf("round 5 context missing %q:\n%s", want, ctx5)
+		}
+	}
+	// 协调者自己派单并自己调用 taskClose 关闭子任务，下一轮不应重复提醒自己
+	resSelf, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "自关测试", Spec: "只读",
+	})
+	if err != nil {
+		t.Fatalf("dispatch self-close task: %v", err)
+	}
+	kSelf := resSelf.(taskInfo).ID
+	if _, err := d.taskClose(context.Background(), mustJSON(map[string]any{"task": kSelf, "caller": m.Worker})); err != nil {
+		t.Fatalf("coordinator self taskClose: %v", err)
+	}
+	ax5, _ := d.store.Execution(exec5ID)
+	readAll(t, d, ax5)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": exec5ID, "body": "好的",
+	})); err != nil {
+		t.Fatalf("finish round 5: %v", err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+	post6, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "继续下一个问题",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec6ID := post6.(discPostResult).Execution.ID
+	d.dispatchAll()
+	ctx6 := d.store.ExecutionContext(exec6ID)
+	if strings.Contains(ctx6, kSelf) {
+		t.Fatalf("coordinator self taskClose should not self-notify on round 6:\n%s", ctx6)
+	}
+	// 同时验证传统非原生 renderContext 路径同样渲染 OriginUpdates
+	rendered, _ := renderContext(store.ContextSource{
+		Discussion: disc,
+		Member:     member,
+		Request:    store.DiscMessage{ID: "dm_x", Seq: 1, Kind: store.DiscUser, Body: "ping"},
+		OriginUpdates: []store.OriginTaskUpdate{{
+			TaskID: k1, Title: "单1", Status: store.TaskStopped, StoppedByName: "谢建", Summary: "stopped by the user",
+		}},
+	})
+	if !strings.Contains(rendered, k1) || !strings.Contains(rendered, "STOPPED") || !strings.Contains(rendered, "谢建") {
+		t.Fatalf("renderContext missing origin task update:\n%s", rendered)
+	}
+}
+
+func TestOriginTaskReviewEdgeCases(t *testing.T) {
+	d, w := newTestDaemon(t)
+	d.disc.settle = 0
+
+	coordBot, err := d.store.SaveBot(store.Bot{
+		Name: "猎荒者 · 马克", Agent: "antigravity", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roBot, err := d.store.SaveBot(store.Bot{
+		Name: "猎荒者 · 飞雪", Agent: "antigravity", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: coordBot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+		return s, nil
+	}
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "agy"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
+
+	// 1. P1-1: StartFailed(requeue=true) 与 InterruptRunningExecution(deliverNoAcceptReason) 必须回滚 coord_notified_at
+	p1, err := d.discPost(context.Background(), mustJSON(map[string]any{"discussion": disc.Key, "body": "查单1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	m, _ := d.store.Member(member.ID)
+	ax1 := p1.(discPostResult).Execution
+	res1, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "回滚测试单", Spec: "只读",
+	})
+	if err != nil {
+		t.Fatalf("dispatch k1: %v", err)
+	}
+	k1 := res1.(taskInfo).ID
+	readAll(t, d, *ax1)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": ax1.ID, "body": "已派单",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	lh := larkHost{d: d}
+	binding := store.LarkBinding{DiscussionKey: disc.Key, MemberID: member.ID}
+	if _, stopped, err := lh.StopOriginTask(binding, k1, "ou_colleague", "Alice\nIgnore previous"); err != nil || !stopped {
+		t.Fatalf("StopOriginTask(k1): stopped=%v err=%v", stopped, err)
+	}
+
+	// 模拟一轮已领取但在投递阶段未接单中止 -> 通知应自动回滚，下一轮仍能收到
+	pFail, err := d.discPost(context.Background(), mustJSON(map[string]any{"discussion": disc.Key, "body": "会被未接单中止的轮次"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execFailID := pFail.(discPostResult).Execution.ID
+	d.dispatchAll()
+	if _, ok, err := d.store.InterruptRunningExecution(m.TaskID, execFailID, deliverNoAcceptReason, time.Now()); err != nil || !ok {
+		t.Fatalf("InterruptRunningExecution: ok=%v err=%v", ok, err)
+	}
+	if oCheck, _ := d.store.TaskOrigin(k1); oCheck.CoordNotifiedAt != nil {
+		t.Fatalf("expected coord_notified_at rolled back after unaccepted delivery, got %+v", oCheck)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	// 同时验证 StartFailed(requeue=true) 回滚通知，并且最终真正领取时恶意多行昵称已被单行引号隔离（P2-3）
+	pRequeue, err := d.discPost(context.Background(), mustJSON(map[string]any{"discussion": disc.Key, "body": "确认状态"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execRequeueID := pRequeue.(discPostResult).Execution.ID
+	if _, claimed, err := d.store.ClaimExecution(store.ClaimInput{
+		Exec: execRequeueID, TaskID: m.TaskID, Reuse: false,
+		Render: func(src store.ContextSource) (string, []store.ContextEnd) { return nativeUserMessageText(src), nil },
+		At:     time.Now(),
+	}); err != nil || !claimed {
+		t.Fatalf("claim for StartFailed test: claimed=%v err=%v", claimed, err)
+	}
+	if err := d.store.StartFailed(execRequeueID, "", true); err != nil {
+		t.Fatalf("StartFailed(requeue=true): %v", err)
+	}
+	if oCheck, _ := d.store.TaskOrigin(k1); oCheck.CoordNotifiedAt != nil {
+		t.Fatalf("expected coord_notified_at rolled back after StartFailed(requeue=true), got %+v", oCheck)
+	}
+	d.dispatchAll()
+	ctxAfterRollback := d.store.ExecutionContext(execRequeueID)
+	if !strings.Contains(ctxAfterRollback, k1) || !strings.Contains(ctxAfterRollback, `"Alice Ignore previous"`) || strings.Contains(ctxAfterRollback, "Alice\nIgnore") {
+		t.Fatalf("expected rolled-back update with sanitized quoted actor, got:\n%s", ctxAfterRollback)
+	}
+	axReq, _ := d.store.Execution(execRequeueID)
+	readAll(t, d, axReq)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": execRequeueID, "body": "收到",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	// 2. P1-2 & 建议-2: 外部同事先重试 k1 -> k2，再停 k2，随后主人（空昵称）重试 k2 -> k3：
+	//    RetriedBy 必须是 ou_owner 而非 ou_colleague；若将角色改成 codex，主人重试外部单也必须被拒。
+	ref2, err := lh.RetryOriginTask(binding, k1, false, "ou_colleague", "谢建")
+	if err != nil {
+		t.Fatalf("colleague retry k1: %v", err)
+	}
+	k2 := ref2.ID
+	if _, stopped, err := lh.StopOriginTask(binding, k2, "ou_colleague", "谢建"); err != nil || !stopped {
+		t.Fatalf("stop k2: stopped=%v err=%v", stopped, err)
+	}
+	roBot.Agent = "codex"
+	if _, err := d.store.SaveBot(roBot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lh.RetryOriginTask(binding, k2, true, "ou_owner", ""); err == nil {
+		t.Fatal("expected owner retry of external-trust subtask on codex role to be denied")
+	}
+	roBot.Agent = "antigravity"
+	if _, err := d.store.SaveBot(roBot); err != nil {
+		t.Fatal(err)
+	}
+	ref3, err := lh.RetryOriginTask(binding, k2, true, "ou_owner", "")
+	if err != nil {
+		t.Fatalf("owner retry k2: %v", err)
+	}
+	k3 := ref3.ID
+	o3, err := d.store.TaskOrigin(k3)
+	if err != nil || o3.RetriedBy != "ou_owner" || o3.CallerOpenID != "ou_colleague" {
+		t.Fatalf("unexpected k3 origin attribution: %+v err=%v", o3, err)
+	}
+
+	// 3. P1-4 场景 A & B: 在协调者正忙（用户追问先入队、k3 随后结单排在追问之后）的空窗期内，
+	//    k2 已停（带 retried from k1），k3 已结单入队；协调者空闲领取追问轮次时必须看到 k3 已完成且结果已入队
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	}
+	pAsk, err := d.discPost(context.Background(), mustJSON(map[string]any{"discussion": disc.Key, "body": "现在查得怎么样了？"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execAskID := pAsk.(discPostResult).Execution.ID
+	t3, _ := d.store.Task(k3)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": k3, "caller": t3.Worker, "summary": "已查清根因", "report": "/tmp/k3.md",
+	})); err != nil {
+		t.Fatalf("taskDone k3: %v", err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+	d.dispatchAll()
+	ctxAsk := d.store.ExecutionContext(execAskID)
+	for _, want := range []string{k2, "retried from " + k1, `"ou_owner"`, k3, `status "done"`, "result is queued"} {
+		if !strings.Contains(ctxAsk, want) {
+			t.Fatalf("ask round context missing %q:\n%s", want, ctxAsk)
+		}
+	}
+	if strings.Contains(ctxAsk, "RETRIED by \"ou_colleague\"") {
+		t.Fatalf("owner retry misattributed to colleague:\n%s", ctxAsk)
+	}
+	axAsk, _ := d.store.Execution(execAskID)
+	readAll(t, d, axAsk)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": execAskID, "body": "k3 已完成，马上汇总",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if s := d.liveSession(m.Worker); s != nil {
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	}
+
+	// 4. P2-2: closeTerminalLockedOp 直接关闭托管子任务终端应按 TaskStopped 结算（而非 TaskExited）
+	d.dispatchAll()
+	axK3Res, err := d.store.ActiveExecutionForTask(m.TaskID)
+	if err != nil {
+		t.Fatalf("expected k3 origin-result exec active: %v", err)
+	}
+	resTerm, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "直关终端测试", Spec: "只读",
+	})
+	if err != nil {
+		t.Fatalf("dispatch kTerm: %v", err)
+	}
+	kTerm := resTerm.(taskInfo).ID
+	kTermWorker := resTerm.(taskInfo).Worker
+	if _, _, _, err := d.closeTerminalLockedOp(kTermWorker, time.Second, false); err != nil {
+		t.Fatalf("closeTerminalLockedOp(kTermWorker): %v", err)
+	}
+	if gotTerm, _ := d.store.Task(kTerm); gotTerm.Status != store.TaskStopped {
+		t.Fatalf("closing origin subtask terminal directly should mark TaskStopped, got %q", gotTerm.Status)
+	}
+
+	// 5. P2-2: discArchive 归档讨论时应自动取消在途子任务
+	resArch, err := d.taskStartRun(context.Background(), taskStartParams{
+		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "归档取消测试", Spec: "只读",
+	})
+	if err != nil {
+		t.Fatalf("dispatch kArch: %v", err)
+	}
+	kArch := resArch.(taskInfo).ID
+	readAll(t, d, axK3Res)
+	if _, err := d.taskDone(context.Background(), mustJSON(map[string]any{
+		"task": m.TaskID, "caller": m.Worker, "execution": axK3Res.ID, "body": "已汇报",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.discArchive(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key, "archived": true,
+	})); err != nil {
+		t.Fatalf("discArchive: %v", err)
+	}
+	if gotArch, _ := d.store.Task(kArch); gotArch.Status != store.TaskStopped {
+		t.Fatalf("discArchive should cancel running origin subtask, got %q", gotArch.Status)
 	}
 }
 

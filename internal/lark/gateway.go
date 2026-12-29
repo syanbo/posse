@@ -46,12 +46,21 @@ type ExecSnap struct {
 	IsExternal      bool // 当前轮次由非主人外部发起（进度卡采用脱敏模板）
 }
 
-// execCardTitle 是执行相关卡片的标题：机器人（分身）名字后面跟实际答题的群聊成员名，多角色群里看得出是谁答的。
+// execCardTitle 是执行相关卡片的标题：优先显示实际答题的成员/角色名，未配置成员名时回退到机器人应用名，
+// 避免在群聊卡片上重复拼接当前群名称。
 func execCardTitle(botName string, snap ExecSnap) string {
-	if snap.MemberName != "" && !strings.EqualFold(snap.MemberName, botName) {
-		return botName + " · " + snap.MemberName
+	if name := strings.TrimSpace(snap.MemberName); name != "" {
+		return name
 	}
-	return botName
+	return strings.TrimSpace(botName)
+}
+
+// cardBotName 返回用于当前会话内卡片标题的机器人应用原名，避免 EffectiveForChat 覆写的群名称重复出现在该群卡片上。
+func (g *Gateway) cardBotName(bot BotConfig) string {
+	if raw, ok := g.botByID(bot.ID); ok && strings.TrimSpace(raw.Name) != "" {
+		return strings.TrimSpace(raw.Name)
+	}
+	return strings.TrimSpace(bot.Name)
 }
 
 // QuestionSnap 是重启/交接后从存储恢复提问卡片所需的快照信息。
@@ -189,6 +198,10 @@ type OriginTaskRef struct {
 	DiscussionKey string
 	MemberID      string
 	OriginExec    string
+	RetryOf       string
+	StoppedBy     string
+	StoppedByName string
+	RetriedByName string
 	Retried       bool
 	Archived      bool
 	CreatedAt     time.Time
@@ -224,20 +237,31 @@ type runningTasksProvider interface {
 
 // runningTaskStopper 由 Daemon 实现，供空闲态 `/stop` 终止当前绑定成员仍在后台运行的托管子任务。
 type runningTaskStopper interface {
-	StopRunningTasksForBinding(b store.LarkBinding) (int, error)
+	StopRunningTasksForBinding(b store.LarkBinding, operatorID, operatorName string) (int, error)
 }
 
 // originTaskController 由 Daemon 实现，供飞书派单受理卡与 `/tasks` 卡片查询、单任务停止与单任务重试。
 type originTaskController interface {
 	OriginTasksForExec(discKey, originExec string) []OriginTaskRef
 	OriginTaskByID(taskID string) (OriginTaskRef, bool)
-	StopOriginTask(b store.LarkBinding, taskID string) (OriginTaskRef, bool, error)
-	RetryOriginTask(b store.LarkBinding, taskID string, isOwner bool, operatorID string) (OriginTaskRef, error)
+	StopOriginTask(b store.LarkBinding, taskID, operatorID, operatorName string) (OriginTaskRef, bool, error)
+	RetryOriginTask(b store.LarkBinding, taskID string, isOwner bool, operatorID, operatorName string) (OriginTaskRef, error)
 }
 
 // executionInterrupter 由 Daemon 实现，供飞书卡片「中断前一轮并放行」按钮强制硬停前序轮次。
 type executionInterrupter interface {
 	InterruptExecution(execID string) error
+}
+
+// actorAwareExecutionStopper 供飞书 /stop 与卡片停止按钮透传操作人身份，使级联取消的子任务同步记录审计信息。
+type actorAwareExecutionStopper interface {
+	StopExecutionBy(execID, operatorID, operatorName string) error
+	InterruptExecutionBy(execID, operatorID, operatorName string) error
+}
+
+// bindingActiveExecFinder 按当前飞书绑定（含共享多成员边界）查找应被 /stop 停止的活跃轮次。
+type bindingActiveExecFinder interface {
+	ActiveExecutionForBinding(b store.LarkBinding) (ExecSnap, bool)
 }
 
 // queueController 由 Daemon 实现，供 `/queue` 查看与清空排队中的轮次。
@@ -552,6 +576,7 @@ type Gateway struct {
 	promptBriefs      map[string]string                     // execID -> 原提问简短摘要，供重试后继续带出引用简介
 	resultBodies      map[string]string                     // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
 	resultActionLocks map[string]*resultActionLock          // execID -> 串行化单张结果卡的按钮点击、回滚与 PatchCard
+	inlineActions     map[string]*inlineActionRef           // followUpExecID -> 原地单卡收口的快捷按钮上下文
 	activePerms       map[string]*activePerm                // permID -> 正在等待审批的权限卡
 	permNotifyFailed  map[string]bool                       // execID -> 最近一次飞书审批卡发送失败标记（用于原会话进度卡提示）
 	qCards            map[string]questionMem                // questionID -> 提问卡片上下文
@@ -611,6 +636,16 @@ type resultActionLock struct {
 	refs int
 }
 
+type inlineActionRef struct {
+	sourceExecID string
+	cardMsgID    string
+	actionLabel  string
+	actorName    string
+	botID        string
+	chatID       string
+	threadID     string
+}
+
 type questionMem struct {
 	discKey   string
 	botID     string
@@ -637,6 +672,7 @@ func NewGateway(home string, client Client, host Host) *Gateway {
 		activeCards:       map[string]*activeCard{},
 		resultBodies:      map[string]string{},
 		resultActionLocks: map[string]*resultActionLock{},
+		inlineActions:     map[string]*inlineActionRef{},
 		activePerms:       map[string]*activePerm{},
 		permNotifyFailed:  map[string]bool{},
 		qCards:            map[string]questionMem{},
@@ -2162,9 +2198,10 @@ type execCardTarget struct {
 // registerDeferredExecCard 为免 @ 群自主判断轮次登记未发卡记录：
 // 不预先在飞书发进度卡，保留 SyncTarget 关联；一旦 tickProgress 观测到实质工作进展再补发进度卡。
 func (g *Gateway) registerDeferredExecCard(bot BotConfig, binding store.LarkBinding, t execCardTarget) {
-	cardName := bot.Name
+	baseName := g.cardBotName(bot)
+	cardName := baseName
 	if snap, ok := g.host.ExecutionSnapshot(t.execID); ok {
-		cardName = execCardTitle(bot.Name, snap)
+		cardName = execCardTitle(baseName, snap)
 	}
 	g.recordExecCard(bot, binding, t, cardName, "", "", t.inThread, true)
 }
@@ -2172,12 +2209,13 @@ func (g *Gateway) registerDeferredExecCard(bot BotConfig, binding store.LarkBind
 // startExecCard 为飞书发起的一轮执行发进度卡并登记，后续进度刷新与结果回写都靠这条记录找回发起的会话。
 func (g *Gateway) startExecCard(ctx context.Context, bot BotConfig, binding store.LarkBinding, t execCardTarget) {
 	wsLabel := g.workspaceLabel(binding.WorkspaceID)
-	cardName := bot.Name
+	baseName := g.cardBotName(bot)
+	cardName := baseName
 	if snap, ok := g.host.ExecutionSnapshot(t.execID); ok {
 		if snap.Workspace != "" {
 			wsLabel = snap.Workspace
 		}
-		cardName = execCardTitle(bot.Name, snap)
+		cardName = execCardTitle(baseName, snap)
 	}
 	prevExecID := g.queuedBehindExecID(binding.DiscussionKey, t.execID)
 	agentLabel := g.execAgentLabel(t.execID, binding.Agent, bot.Model, bot.Effort)
@@ -2748,7 +2786,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No running background subtasks."))
 			return true
 		}
-		card := BuildRunningTasksCard(bot.ID, bot.Name, ev.ChatID, tasks)
+		card := BuildRunningTasksCard(bot.ID, g.cardBotName(bot), ev.ChatID, tasks)
 		_, _ = g.client.ReplyCard(ctx, bot.Profile, msgID, inThread, card)
 		return true
 
@@ -2990,27 +3028,43 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No active round to stop."))
 			return true
 		}
-		snap, ok := g.host.ActiveExecutionFor(binding.DiscussionKey)
+		operatorID := strings.TrimSpace(ev.SenderID)
+		operatorName := g.resolveSenderName(ctx, bot, ev.ChatID, ev.ChatType, msgID, operatorID, isOwner, nil)
+		var snap ExecSnap
+		var ok bool
+		if finder, has := g.host.(bindingActiveExecFinder); has {
+			snap, ok = finder.ActiveExecutionForBinding(binding)
+		} else {
+			snap, ok = g.host.ActiveExecutionFor(binding.DiscussionKey)
+		}
 		if !ok {
 			if st, canStop := g.host.(runningTaskStopper); canStop {
-				n, serr := st.StopRunningTasksForBinding(binding)
+				n, serr := st.StopRunningTasksForBinding(binding, operatorID, operatorName)
 				if serr != nil {
 					g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", serr.Error())
 					return true
 				}
 				if n > 0 {
-					g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", fmt.Sprintf("%s (%d).", tr("Stopped running background subtasks"), n))
+					log.Printf("lark bot %s: /stop cancelled %d background subtask(s) by operator=%s name=%q chat=%s", bot.Name, n, operatorID, operatorName, ev.ChatID)
+					g.replyNotice(ctx, bot, msgID, inThread, g.cardBotName(bot), "grey", fmt.Sprintf("%s (%d).", tr("Stopped running background subtasks"), n))
 					return true
 				}
 			}
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("No active round to stop."))
+			g.replyNotice(ctx, bot, msgID, inThread, g.cardBotName(bot), "grey", tr("No active round to stop."))
 			return true
 		}
-		if err := g.host.StopExecution(snap.ID); err != nil {
-			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
+		var stopErr error
+		if as, has := g.host.(actorAwareExecutionStopper); has {
+			stopErr = as.StopExecutionBy(snap.ID, operatorID, operatorName)
+		} else {
+			stopErr = g.host.StopExecution(snap.ID)
+		}
+		if stopErr != nil {
+			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", stopErr.Error())
 			return true
 		}
-		g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Stopped."))
+		log.Printf("lark bot %s: /stop stopped execution %s by operator=%s name=%q chat=%s", bot.Name, snap.ID, operatorID, operatorName, ev.ChatID)
+		g.replyNotice(ctx, bot, msgID, inThread, g.cardBotName(bot), "grey", tr("Stopped."))
 		return true
 
 	case "/mention":
@@ -3351,16 +3405,23 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 	case "exec_stop":
 		if !g.canControlExec(bot, val["execId"], ev.ChatID, ev.OperatorID, owner, isOwner) {
 			if ev.MessageID != "" {
-				g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("You do not have permission to stop this round."))
+				g.replyNotice(ctx, bot, ev.MessageID, false, g.cardBotName(bot), "grey", tr("You do not have permission to stop this round."))
 			}
 			return
 		}
-		_ = g.host.StopExecution(val["execId"])
+		opID := strings.TrimSpace(ev.OperatorID)
+		opName := g.resolveSenderName(ctx, bot, ev.ChatID, g.chatTypeFor(bot.ID, ev.ChatID, ""), "", opID, isOwner, nil)
+		if as, has := g.host.(actorAwareExecutionStopper); has {
+			_ = as.StopExecutionBy(val["execId"], opID, opName)
+		} else {
+			_ = g.host.StopExecution(val["execId"])
+		}
+		log.Printf("lark bot %s: exec %s stopped by operator=%s name=%q chat=%s", bot.Name, val["execId"], opID, opName, ev.ChatID)
 
 	case "exec_interrupt_prev":
 		if !g.canControlExec(bot, val["execId"], ev.ChatID, ev.OperatorID, owner, isOwner) {
 			if ev.MessageID != "" {
-				g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("You do not have permission to stop this round."))
+				g.replyNotice(ctx, bot, ev.MessageID, false, g.cardBotName(bot), "grey", tr("You do not have permission to stop this round."))
 			}
 			return
 		}
@@ -3373,11 +3434,16 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 			if wantPrev != "" && prev.ID != wantPrev {
 				return
 			}
-			if intr, ok := g.host.(executionInterrupter); ok {
+			opID := strings.TrimSpace(ev.OperatorID)
+			opName := g.resolveSenderName(ctx, bot, ev.ChatID, g.chatTypeFor(bot.ID, ev.ChatID, ""), "", opID, isOwner, nil)
+			if as, has := g.host.(actorAwareExecutionStopper); has {
+				_ = as.InterruptExecutionBy(prev.ID, opID, opName)
+			} else if intr, ok := g.host.(executionInterrupter); ok {
 				_ = intr.InterruptExecution(prev.ID)
 			} else {
 				_ = g.host.StopExecution(prev.ID)
 			}
+			log.Printf("lark bot %s: exec %s interrupted by operator=%s name=%q chat=%s", bot.Name, prev.ID, opID, opName, ev.ChatID)
 		}
 
 	case "exec_retry":
@@ -3655,7 +3721,7 @@ func (g *Gateway) attachRetryProgressCard(ctx context.Context, bot BotConfig, ch
 	}
 	prevExecID := g.queuedBehindExecID(snap.Discussion, newID)
 	agentLabel := FormatModelLabel(snap.Agent, snap.Model, snap.Effort)
-	retryName := execCardTitle(effBot.Name, snap)
+	retryName := execCardTitle(g.cardBotName(effBot), snap)
 	wsLabel := snap.Workspace
 	if snap.IsExternal {
 		wsLabel = ""
@@ -3925,7 +3991,7 @@ func originTasksSnapshotKey(tasks []OriginTaskRef) string {
 	}
 	var b strings.Builder
 	for _, tk := range tasks {
-		fmt.Fprintf(&b, "%s:%s:%t:%t;", tk.ID, tk.Status, tk.Retried, tk.Archived)
+		fmt.Fprintf(&b, "%s:%s:%s:%t:%t:%s:%s;", tk.ID, tk.Status, tk.RetryOf, tk.Retried, tk.Archived, tk.StoppedByName, tk.RetriedByName)
 	}
 	return b.String()
 }
@@ -3979,28 +4045,32 @@ func (g *Gateway) handleOriginTaskStop(ctx context.Context, bot BotConfig, ev Ca
 	if !found {
 		return
 	}
-	stoppedRef, _, err := tc.StopOriginTask(binding, taskID)
+	effBot, _ := bot.EffectiveForChat(binding.ChatID)
+	operatorID := strings.TrimSpace(ev.OperatorID)
+	operatorName := g.resolveSenderName(ctx, effBot, binding.ChatID, binding.ChatType, "", operatorID, isOwner, nil)
+	stoppedRef, stopped, err := tc.StopOriginTask(binding, taskID, operatorID, operatorName)
 	if err != nil {
 		if ev.MessageID != "" {
-			effBot, _ := bot.EffectiveForChat(binding.ChatID)
 			g.replyNotice(ctx, effBot, ev.MessageID, false, effBot.Name, "red", trErr(err))
 		}
 		return
 	}
 	originExec := cmp.Or(stoppedRef.OriginExec, ref.OriginExec, execID)
 	discKey := cmp.Or(stoppedRef.DiscussionKey, ref.DiscussionKey, binding.DiscussionKey)
+	if stopped {
+		log.Printf("lark bot %s: origin task %s stopped by operator=%s name=%q chat=%s exec=%s", effBot.Name, taskID, operatorID, operatorName, binding.ChatID, originExec)
+	}
 	if originExec != "" {
 		g.OnOriginTaskUpdated(discKey, originExec)
 	}
 	if fromTasks && ev.MessageID != "" {
 		unlockTasks := g.lockResultAction("tasks:" + ev.MessageID)
 		defer unlockTasks()
-		effBot, _ := bot.EffectiveForChat(binding.ChatID)
 		var remaining []RunningTaskRef
 		if tp, ok := g.host.(runningTasksProvider); ok {
 			remaining = tp.RunningTasksForDiscussion(binding.DiscussionKey)
 		}
-		updated := BuildRunningTasksCard(effBot.ID, effBot.Name, binding.ChatID, remaining)
+		updated := BuildRunningTasksCard(effBot.ID, g.cardBotName(effBot), binding.ChatID, remaining)
 		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		_ = g.client.PatchCard(pctx, effBot.Profile, ev.MessageID, updated)
 		cancel()
@@ -4038,7 +4108,9 @@ func (g *Gateway) handleOriginTaskRetry(ctx context.Context, bot BotConfig, ev C
 		}
 		return
 	}
-	newRef, err := tc.RetryOriginTask(binding, taskID, isOwner, strings.TrimSpace(ev.OperatorID))
+	operatorID := strings.TrimSpace(ev.OperatorID)
+	operatorName := g.resolveSenderName(ctx, effBot, binding.ChatID, binding.ChatType, "", operatorID, isOwner, nil)
+	newRef, err := tc.RetryOriginTask(binding, taskID, isOwner, operatorID, operatorName)
 	originExec := cmp.Or(newRef.OriginExec, ref.OriginExec, execID)
 	discKey := cmp.Or(newRef.DiscussionKey, ref.DiscussionKey, binding.DiscussionKey)
 	if err != nil {
@@ -4064,6 +4136,7 @@ func (g *Gateway) handleOriginTaskRetry(ctx context.Context, bot BotConfig, ev C
 		}
 		return
 	}
+	log.Printf("lark bot %s: origin task %s retried as %s by operator=%s name=%q chat=%s exec=%s", effBot.Name, taskID, newRef.ID, operatorID, operatorName, binding.ChatID, originExec)
 	if originExec != "" {
 		g.OnOriginTaskUpdated(discKey, originExec)
 	}
@@ -4155,7 +4228,7 @@ func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev Card
 		cardMsgID = ev.MessageID
 	}
 	if card.ActedAction != "" {
-		g.patchResultCardClosed(ctx, effBot, card, cardMsgID, card.ActedAction)
+		g.patchResultCardWithAction(ctx, effBot, card, cardMsgID, card.ActedAction, resultActionStateFromCardStatus(card.Status), "")
 		return
 	}
 	binding, berr := g.host.ActiveBinding(bot.ID, chatID)
@@ -4181,7 +4254,7 @@ func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev Card
 	}
 	if !claimed {
 		if latest.ActedAction != "" {
-			g.patchResultCardClosed(ctx, effBot, latest, cardMsgID, latest.ActedAction)
+			g.patchResultCardWithAction(ctx, effBot, latest, cardMsgID, latest.ActedAction, resultActionStateFromCardStatus(latest.Status), "")
 		}
 		return
 	}
@@ -4238,6 +4311,35 @@ func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev Card
 			return
 		}
 		_ = g.host.ResetResultAction(execID, actionLabel)
+		return
+	}
+	// 单成员快捷跟进（如「确认回填」）：不发新进度卡，原地将原卡片按钮切换为禁用态「正在处理…」，
+	// 执行结束后再原地收口为「已完成」（或失败时恢复可重试按钮），避免群内重复弹卡。
+	if len(execIDs) == 1 && cardMsgID != "" {
+		followID := execIDs[0]
+		card.ActedAction = actionLabel
+		card.Status = "acting"
+		_ = g.host.SaveCard(card)
+		_ = g.host.SaveCard(store.LarkCard{
+			Kind: "exec", RefID: followID, BotID: bot.ID, ChatID: chatID,
+			ReplyTo: cardMsgID, ThreadID: topic, CardMsgID: cardMsgID,
+			DiscussionKey: binding.DiscussionKey, Status: "inline_action", ActedAction: execID,
+		})
+		g.mu.Lock()
+		if g.inlineActions == nil {
+			g.inlineActions = map[string]*inlineActionRef{}
+		}
+		g.inlineActions[followID] = &inlineActionRef{
+			sourceExecID: execID,
+			cardMsgID:    cardMsgID,
+			actionLabel:  actionLabel,
+			actorName:    senderName,
+			botID:        bot.ID,
+			chatID:       chatID,
+			threadID:     topic,
+		}
+		g.mu.Unlock()
+		g.patchResultCardWithAction(ctx, effBot, card, cardMsgID, actionLabel, ResultActionStateWorking, senderName)
 		return
 	}
 	g.patchResultCardClosed(ctx, effBot, card, cardMsgID, actionLabel)
@@ -4316,10 +4418,26 @@ func (g *Gateway) issueResultActionGrant(botID, chatID, discKey, execID, cardMsg
 	return grantID, grantPath
 }
 
+func resultActionStateFromCardStatus(status string) string {
+	switch status {
+	case "acting":
+		return ResultActionStateWorking
+	case "acted_done":
+		return ResultActionStateDone
+	default:
+		return ""
+	}
+}
+
 // patchResultCardClosed 原地更新结果卡，移除快捷操作按钮并保留原正文、耗时与已触发/已归档状态。
 func (g *Gateway) patchResultCardClosed(ctx context.Context, effBot BotConfig, card store.LarkCard, cardMsgID, actedAction string) {
+	_ = g.patchResultCardWithAction(ctx, effBot, card, cardMsgID, actedAction, "", "")
+}
+
+// patchResultCardWithAction 原地更新结果卡，支持将按钮切换为「正在处理…」「已完成」或失败后恢复可重试按钮。
+func (g *Gateway) patchResultCardWithAction(ctx context.Context, effBot BotConfig, card store.LarkCard, cardMsgID, actedAction, actionState, actionActor string) error {
 	if cardMsgID == "" || card.RefID == "" {
-		return
+		return errors.New("missing card message id or exec id")
 	}
 	body, ok := g.host.ExecutionReply(card.RefID)
 	if !ok {
@@ -4328,7 +4446,7 @@ func (g *Gateway) patchResultCardClosed(ctx context.Context, effBot BotConfig, c
 		g.mu.Unlock()
 	}
 	if !ok && card.CardSpec == "" {
-		return
+		return errors.New("missing original result card body")
 	}
 	snap, _ := g.host.ExecutionSnapshot(card.RefID)
 	elapsed := ""
@@ -4356,9 +4474,17 @@ func (g *Gateway) patchResultCardClosed(ctx context.Context, effBot BotConfig, c
 		}
 	}
 	agentLabel := FormatModelLabel(agentName, model, effort)
-	cardName := execCardTitle(effBot.Name, snap)
-	opts := ResultCardOptions{ContextPct: snap.ContextPct}
-	keepCachedBody := false
+	cardName := execCardTitle(g.cardBotName(effBot), snap)
+	opts := ResultCardOptions{
+		ContextPct:  snap.ContextPct,
+		ActionState: actionState,
+		ActionActor: actionActor,
+	}
+	keepCachedBody := actionState == ResultActionStateWorking || actionState == ResultActionStateFailed || actionState == ResultActionStateStopped
+	var renderActions []string
+	if actedAction == "" && (actionState == ResultActionStateFailed || actionState == ResultActionStateStopped) {
+		renderActions = card.Actions
+	}
 	if actedAction == "" && len(card.Actions) == 0 {
 		if tc, ok := g.host.(originTaskController); ok && card.DiscussionKey != "" {
 			opts.DispatchedTasks = tc.OriginTasksForExec(card.DiscussionKey, card.RefID)
@@ -4368,13 +4494,13 @@ func (g *Gateway) patchResultCardClosed(ctx context.Context, effBot BotConfig, c
 			}
 		}
 	}
-	cardJSON, _, usedCustom := BuildResultCardWithOptions(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, card.CardSpec, nil, actedAction, opts)
+	cardJSON, _, usedCustom := BuildResultCardWithOptions(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, card.CardSpec, renderActions, actedAction, opts)
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	err := g.client.PatchCard(pctx, effBot.Profile, cardMsgID, cardJSON)
 	if err != nil && usedCustom {
 		// 若飞书拒绝自定义卡片收拢补丁，自动降级为标准 Markdown 卡片重试，确保按钮一定被收拢。
-		fallbackJSON, _, _ := BuildResultCardWithOptions(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, "", nil, actedAction, opts)
+		fallbackJSON, _, _ := BuildResultCardWithOptions(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, "", renderActions, actedAction, opts)
 		fctx, fcancel := context.WithTimeout(ctx, 10*time.Second)
 		err = g.client.PatchCard(fctx, effBot.Profile, cardMsgID, fallbackJSON)
 		fcancel()
@@ -4384,6 +4510,98 @@ func (g *Gateway) patchResultCardClosed(ctx context.Context, effBot BotConfig, c
 		delete(g.resultBodies, card.RefID)
 		g.mu.Unlock()
 	}
+	return err
+}
+
+// lookupInlineAction 查询跟进轮次是否由结果卡快捷按钮原地触发（先查内存再回退持久化的 lark_cards，兼容重启恢复）。
+func (g *Gateway) lookupInlineAction(execID string) *inlineActionRef {
+	g.mu.Lock()
+	ref := g.inlineActions[execID]
+	if ref != nil {
+		cp := *ref
+		delete(g.inlineActions, execID)
+		g.mu.Unlock()
+		return &cp
+	}
+	g.mu.Unlock()
+	if stored, err := g.host.GetCard("exec", execID); err == nil && stored.Status == "inline_action" && stored.ActedAction != "" {
+		return &inlineActionRef{
+			sourceExecID: stored.ActedAction,
+			cardMsgID:    stored.CardMsgID,
+			botID:        stored.BotID,
+			chatID:       stored.ChatID,
+			threadID:     stored.ThreadID,
+		}
+	}
+	return nil
+}
+
+// finishInlineResultAction 将快捷按钮触发的跟进轮次终态直接回写到原结果卡底部按钮区，不再新增第二张卡片；
+// 若模型明确要求新一轮按钮交互或原地 Patch 失败（例如超过飞书 14 天可编辑窗口），返回 false 交由常规发卡链路兜底。
+func (g *Gateway) finishInlineResultAction(discKey, followExecID, outcome string, normActions []string, effBot BotConfig, binding store.LarkBinding, ref *inlineActionRef) bool {
+	if ref == nil || ref.sourceExecID == "" {
+		return false
+	}
+	unlock := g.lockResultAction(ref.sourceExecID)
+	defer unlock()
+
+	srcCard, err := g.host.GetCard("result", ref.sourceExecID)
+	if err != nil {
+		return false
+	}
+	cardMsgID := cmp.Or(srcCard.CardMsgID, ref.cardMsgID)
+	if cardMsgID == "" {
+		return false
+	}
+	actionLabel := cmp.Or(ref.actionLabel, srcCard.ActedAction)
+
+	// 模型回复了新的交互按钮（如凭证过期需重新确认），先将原卡标为已触发再走常规发新卡展示新按钮。
+	if outcome == "done" && len(normActions) > 0 {
+		_ = g.patchResultCardWithAction(context.Background(), effBot, srcCard, cardMsgID, actionLabel, "", "")
+		srcCard.Status = "done"
+		_ = g.host.SaveCard(srcCard)
+		_ = g.host.SaveCard(store.LarkCard{
+			Kind: "exec", RefID: followExecID, BotID: effBot.ID, ChatID: binding.ChatID,
+			ReplyTo: cardMsgID, ThreadID: ref.threadID, CardMsgID: "",
+			DiscussionKey: discKey, Status: "inline_fallback", ActedAction: ref.sourceExecID,
+		})
+		return false
+	}
+
+	if outcome == "done" {
+		if perr := g.patchResultCardWithAction(context.Background(), effBot, srcCard, cardMsgID, actionLabel, ResultActionStateDone, ref.actorName); perr != nil {
+			log.Printf("lark bot %s: patch inline result action done (fallback to new card): %v", effBot.Name, perr)
+			return false
+		}
+		srcCard.Status = "acted_done"
+		_ = g.host.SaveCard(srcCard)
+		_ = g.host.SaveCard(store.LarkCard{
+			Kind: "exec", RefID: followExecID, BotID: effBot.ID, ChatID: binding.ChatID,
+			ReplyTo: cardMsgID, ThreadID: ref.threadID, CardMsgID: cardMsgID,
+			DiscussionKey: discKey, Status: "inline_done", ActedAction: ref.sourceExecID,
+		})
+		return true
+	}
+
+	// 失败、中断或停止：释放占领并在原卡恢复可点击按钮 + 轻提示，允许用户直接原地重试。
+	state := ResultActionStateFailed
+	if outcome == "stopped" || outcome == "cancelled" {
+		state = ResultActionStateStopped
+	}
+	_ = g.host.ResetResultAction(ref.sourceExecID, actionLabel)
+	srcCard.ActedAction = ""
+	srcCard.Status = "done"
+	_ = g.host.SaveCard(srcCard)
+	if perr := g.patchResultCardWithAction(context.Background(), effBot, srcCard, cardMsgID, "", state, ""); perr != nil {
+		log.Printf("lark bot %s: patch inline result action retryable (fallback to new card): %v", effBot.Name, perr)
+		return false
+	}
+	_ = g.host.SaveCard(store.LarkCard{
+		Kind: "exec", RefID: followExecID, BotID: effBot.ID, ChatID: binding.ChatID,
+		ReplyTo: cardMsgID, ThreadID: ref.threadID, CardMsgID: cardMsgID,
+		DiscussionKey: discKey, Status: "inline_" + state, ActedAction: ref.sourceExecID,
+	})
+	return true
 }
 
 // --- 出站通知（由 Daemon 在讨论/权限状态变化时触发）---
@@ -4624,6 +4842,11 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 		g.handleUserModeExecFinished(discKey, execID, outcome, body, binding, bot, effBot, syncReplyTo, topic, inThread)
 		return
 	}
+	if inlineRef := g.lookupInlineAction(execID); inlineRef != nil {
+		if g.finishInlineResultAction(discKey, execID, outcome, normActions, effBot, binding, inlineRef) {
+			return
+		}
+	}
 	snap, _ := g.host.ExecutionSnapshot(execID)
 	elapsed := ""
 	if snap.StartedAt != nil && snap.EndedAt != nil {
@@ -4650,7 +4873,7 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 		}
 	}
 	agentLabel := FormatModelLabel(agentName, model, effort)
-	cardName := execCardTitle(effBot.Name, snap)
+	cardName := execCardTitle(g.cardBotName(effBot), snap)
 
 	sanitizedSpec := ""
 	if outcome == "done" && strings.TrimSpace(cardSpec) != "" {
@@ -5043,7 +5266,7 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	effBot, _ := bot.EffectiveForChat(binding.ChatID)
 	agentLabel := g.execAgentLabel(execID, agentName, effBot.Model, effBot.Effort)
 	snap, _ := g.host.ExecutionSnapshot(execID)
-	qTitle := execCardTitle(effBot.Name, snap)
+	qTitle := execCardTitle(g.cardBotName(effBot), snap)
 	cardJSON := BuildQuestionCard(effBot.ID, qTitle, agentLabel, questionID, question, choices, multi, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

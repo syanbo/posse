@@ -20,7 +20,9 @@ type originTaskExtHost struct {
 	nextRetry   int
 	retryErr    error
 	stopCalls   []string
+	stopActors  []string
 	retryCalls  []string
+	retryActors []string
 }
 
 func newOriginTaskExtHost() *originTaskExtHost {
@@ -74,8 +76,9 @@ func (h *originTaskExtHost) OriginTaskByID(taskID string) (OriginTaskRef, bool) 
 	return *tk, true
 }
 
-func (h *originTaskExtHost) StopOriginTask(_ store.LarkBinding, taskID string) (OriginTaskRef, bool, error) {
+func (h *originTaskExtHost) StopOriginTask(_ store.LarkBinding, taskID, operatorID, operatorName string) (OriginTaskRef, bool, error) {
 	h.stopCalls = append(h.stopCalls, taskID)
+	h.stopActors = append(h.stopActors, operatorID+":"+operatorName)
 	tk, ok := h.originTasks[taskID]
 	if !ok || tk == nil {
 		return OriginTaskRef{}, false, errors.New("task not found")
@@ -84,12 +87,15 @@ func (h *originTaskExtHost) StopOriginTask(_ store.LarkBinding, taskID string) (
 		return *tk, false, nil
 	}
 	tk.Status = store.TaskStopped
+	tk.StoppedBy = operatorID
+	tk.StoppedByName = operatorName
 	h.syncRunningTasks()
 	return *tk, true, nil
 }
 
-func (h *originTaskExtHost) RetryOriginTask(_ store.LarkBinding, taskID string, _ bool, _ string) (OriginTaskRef, error) {
+func (h *originTaskExtHost) RetryOriginTask(_ store.LarkBinding, taskID string, _ bool, operatorID, operatorName string) (OriginTaskRef, error) {
 	h.retryCalls = append(h.retryCalls, taskID)
+	h.retryActors = append(h.retryActors, operatorID+":"+operatorName)
 	tk, ok := h.originTasks[taskID]
 	if !ok || tk == nil {
 		return OriginTaskRef{}, errors.New("task not found")
@@ -113,6 +119,8 @@ func (h *originTaskExtHost) RetryOriginTask(_ store.LarkBinding, taskID string, 
 		DiscussionKey: tk.DiscussionKey,
 		MemberID:      tk.MemberID,
 		OriginExec:    tk.OriginExec,
+		RetryOf:       taskID,
+		RetriedByName: operatorName,
 		CreatedAt:     time.Now(),
 	}
 	h.addOriginTask(next)
@@ -132,6 +140,7 @@ func TestOriginTaskCardLifecycleAndGroupPermissions(t *testing.T) {
 		},
 	}
 	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	gw.recordSenderName("p1", "ou_colleague", "谢建")
 	binding := store.LarkBinding{
 		BotID: "b1", ChatID: "oc_triage", ChatType: "group",
 		DiscussionKey: "self/d_triage", MemberID: "mem_mark",
@@ -176,12 +185,18 @@ func TestOriginTaskCardLifecycleAndGroupPermissions(t *testing.T) {
 	if len(fh.stopCalls) != 1 || fh.stopCalls[0] != "k_1" {
 		t.Fatalf("expected colleague stop to cancel k_1, stopCalls=%v", fh.stopCalls)
 	}
+	if len(fh.stopActors) != 1 || fh.stopActors[0] != "ou_colleague:谢建" {
+		t.Fatalf("expected stop operator metadata ou_colleague:谢建, got %v", fh.stopActors)
+	}
 	if len(fc.patched) == 0 {
 		t.Fatal("expected receipt card to be patched after task_stop")
 	}
 	stoppedCard := fc.patched[len(fc.patched)-1].cardJSON
 	if !strings.Contains(stoppedCard, `"template":"grey"`) || !strings.Contains(stoppedCard, `"action":"task_retry"`) || !strings.Contains(stoppedCard, `"taskId":"k_1"`) {
 		t.Fatalf("expected grey stopped card with task_retry for k_1, got: %s", stoppedCard)
+	}
+	if !strings.Contains(stoppedCard, tr("Stopped subtask")) || !strings.Contains(stoppedCard, "谢建") {
+		t.Fatalf("expected stopped subtask note with operator name in card, got: %s", stoppedCard)
 	}
 	if strings.Contains(stoppedCard, `"action":"task_stop"`) {
 		t.Fatalf("stopped card must not keep task_stop button: %s", stoppedCard)
@@ -224,8 +239,8 @@ func TestOriginTaskCardLifecycleAndGroupPermissions(t *testing.T) {
 	if !strings.Contains(retriedCard, `"template":"blue"`) || !strings.Contains(retriedCard, `"action":"task_stop"`) || !strings.Contains(retriedCard, `"taskId":"k_retry_1"`) {
 		t.Fatalf("expected blue card with task_stop for k_retry_1, got: %s", retriedCard)
 	}
-	if !strings.Contains(retriedCard, "k_retry_1") {
-		t.Fatalf("expected retried subtask hint in card, got: %s", retriedCard)
+	if !strings.Contains(retriedCard, "k_retry_1") || !strings.Contains(retriedCard, "谢建") {
+		t.Fatalf("expected retried subtask hint with operator name in card, got: %s", retriedCard)
 	}
 
 	// 5. 重复点击旧 k_1 重试应提示「该子任务已经重试过了。」
@@ -285,6 +300,7 @@ func TestOriginTaskControlPermissionsAndTasksCard(t *testing.T) {
 		},
 	}
 	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	gw.recordSenderName("p1", "ou_colleague", "谢建")
 
 	// 1. triggerPolicy=self 群：非主人点 task_stop / task_retry 均被拒绝并收到明确轻提示
 	selfBind := store.LarkBinding{
@@ -372,5 +388,85 @@ func TestOriginTaskControlPermissionsAndTasksCard(t *testing.T) {
 	refreshedTasksCard := fc.patched[len(fc.patched)-1].cardJSON
 	if strings.Contains(refreshedTasksCard, "k_g1") || !strings.Contains(refreshedTasksCard, "k_g2") {
 		t.Fatalf("expected refreshed /tasks card to show only k_g2, got: %s", refreshedTasksCard)
+	}
+
+	// 4. 操作人昵称含 HTML 标签、换行、反引号或 Markdown 链接方括号时须被安全清洗，不得破坏卡片 Markdown 与 JSON 结构
+	_, _, note, _, ok := resolveDispatchedTaskControls("b1", "x_san", []OriginTaskRef{{
+		ID: "k_san", Status: store.TaskStopped, StoppedByName: "<font>[恶意](https://evil)\n`昵称`</font>",
+	}})
+	if !ok || strings.ContainsAny(note, "<>\n[]") || !strings.Contains(note, "恶意") || !strings.Contains(note, "昵称") {
+		t.Fatalf("expected sanitized operator note without angle brackets/newlines/brackets, got ok=%v note=%q", ok, note)
+	}
+
+	// 5. 并行双子任务：kA 原始运行 + kB 已重试为 kB2，只标 kB2 为「已重试子任务」，绝不误标兄弟 kA
+	_, _, parNote, _, parOK := resolveDispatchedTaskControls("b1", "x_par", []OriginTaskRef{
+		{ID: "k_a", Status: store.TaskRunning},
+		{ID: "k_b", Status: store.TaskStopped, Retried: true},
+		{ID: "k_b2", Status: store.TaskRunning, RetryOf: "k_b", RetriedByName: "谢建"},
+	})
+	if !parOK || strings.Contains(parNote, "k_a") || !strings.Contains(parNote, "k_b2") || !strings.Contains(parNote, "谢建") {
+		t.Fatalf("expected only retried k_b2 in retried note, got ok=%v note=%q", parOK, parNote)
+	}
+
+	// 6. 自定义标题富卡下「k1 停止 + k2 失败」混合终态：同时显示失败与停止注记，不吞掉失败信息
+	customSpec := `{"schema":"2.0","header":{"title":{"tag":"plain_text","content":"已受理 · 并行排查中"},"template":"blue"},"body":{"elements":[{"tag":"markdown","content":"派单中"}]}}`
+	mixedCard, _, usedCustom := BuildResultCardWithOptions("b1", "马克", "Gemini", "", "x_mix", "done", "10s", 1, "派单中", customSpec, nil, "", ResultCardOptions{
+		DispatchedTasks: []OriginTaskRef{
+			{ID: "k_1", Status: store.TaskStopped, StoppedByName: "谢建"},
+			{ID: "k_2", Status: store.TaskFailed},
+		},
+	})
+	if !usedCustom || !strings.Contains(mixedCard, `"template":"red"`) ||
+		!strings.Contains(mixedCard, tr("Failed subtask")) || !strings.Contains(mixedCard, "k_2") ||
+		!strings.Contains(mixedCard, tr("Stopped subtask")) || !strings.Contains(mixedCard, "k_1") || !strings.Contains(mixedCard, "谢建") {
+		t.Fatalf("expected custom mixed terminal card to show both failed and stopped subtasks, got: %s", mixedCard)
+	}
+}
+
+func TestGroupExecCardTitleOmitsRedundantGroupName(t *testing.T) {
+	fc := &fakeClient{}
+	fh := newOriginTaskExtHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	bot := BotConfig{
+		ID: "b1", Name: "Keke", Profile: "p1", Enabled: true,
+		Agent: "antigravity", WorkspaceID: "w_1",
+		TriggerPolicy: TriggerSelf,
+		Chats: []ChatOverride{
+			{ChatID: "oc_triage", Name: "报障排查", TriggerPolicy: TriggerGroup},
+		},
+	}
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	binding := store.LarkBinding{
+		BotID: "b1", ChatID: "oc_triage", ChatType: "group",
+		DiscussionKey: "self/d_triage", MemberID: "mem_mark",
+		Agent: "antigravity", WorkspaceID: "w_1", Active: true,
+	}
+	fh.bindings[fh.bkey("b1", "oc_triage")] = binding
+
+	// 有角色名时直接显示角色名，不再拼群名「报障排查」
+	fh.execSnaps["x_named"] = ExecSnap{
+		ID: "x_named", Discussion: binding.DiscussionKey,
+		MemberName: "猎荒者 · 马克", Agent: "antigravity", Workspace: "Works/main", State: store.ExecDone,
+	}
+	fh.replies = map[string]string{"x_named": "排查完成"}
+	gw.OnExecFinished(binding.DiscussionKey, "x_named", "done", "排查完成")
+	namedCard := fc.sent[len(fc.sent)-1].cardJSON
+	if strings.Contains(namedCard, "报障排查") {
+		t.Fatalf("group card title should omit redundant group name, got: %s", namedCard)
+	}
+	if !strings.Contains(namedCard, "猎荒者 · 马克") {
+		t.Fatalf("group card title should show member name, got: %s", namedCard)
+	}
+
+	// 无角色名时回退机器人原名 Keke，而不是群名「报障排查」
+	fh.execSnaps["x_fallback"] = ExecSnap{
+		ID: "x_fallback", Discussion: binding.DiscussionKey,
+		Agent: "antigravity", Workspace: "Works/main", State: store.ExecDone,
+	}
+	fh.replies["x_fallback"] = "已完成"
+	gw.OnExecFinished(binding.DiscussionKey, "x_fallback", "done", "已完成")
+	fbCard := fc.sent[len(fc.sent)-1].cardJSON
+	if strings.Contains(fbCard, "报障排查") || !strings.Contains(fbCard, "Keke") {
+		t.Fatalf("fallback card title should use bot name Keke without group name, got: %s", fbCard)
 	}
 }

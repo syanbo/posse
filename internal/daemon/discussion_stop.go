@@ -26,6 +26,8 @@ const (
 type stopExecOptions struct {
 	mode           stopExecMode
 	rejectStarting bool
+	actorID        string
+	actorName      string
 }
 
 // softStopState 按 worker 维度维护单调递增的软停令牌，防止同一 worker 上旧软停的延迟兜底定时器干扰新软停。
@@ -85,7 +87,7 @@ func (d *Daemon) stopActiveExecution(ctx context.Context, x store.Execution, opt
 
 		if d.shouldSoftStopExecution(x, opts.mode) {
 			if _, ok, serr := d.store.StopRunningExecutionKeepWorker(x.TaskID, x.ID, stopReason, time.Now()); serr == nil && ok {
-				d.cancelOriginTasksForExec(x.Discussion, x.ID, stopReason)
+				d.cancelOriginTasksForExecBy(x.Discussion, x.ID, stopReason, opts.actorID, opts.actorName)
 				d.perms.CancelTerminal(x.Worker)
 				if s := d.liveSession(x.Worker); s != nil && s.Running() {
 					stopAt := time.Now()
@@ -117,7 +119,7 @@ func (d *Daemon) stopActiveExecution(ctx context.Context, x store.Execution, opt
 		}
 
 		d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, stopReason, false, time.Now())
-		d.cancelOriginTasksForExec(x.Discussion, x.ID, stopReason)
+		d.cancelOriginTasksForExecBy(x.Discussion, x.ID, stopReason, opts.actorID, opts.actorName)
 		d.perms.CancelTerminal(x.Worker)
 		d.destroyTerminal(x.Worker, 2*time.Second)
 		d.taskNotify()
