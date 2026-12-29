@@ -151,6 +151,7 @@ class PosseLink {
   Timer? _peerRouteTimer;
   static const _peerRoutePollInterval = Duration(seconds: 10);
   void Function()? _cancelActiveOpen;
+  void Function()? _cancelActiveWake;
 
   PhoneRpc? rpc;
 
@@ -743,11 +744,29 @@ class PosseLink {
     onTailscaleWake?.call();
     final current = rpc;
     if (current == null) {
-      if (!_reopening || _waiting) {
-        final w = _wakeOpen ??= _openOnWake();
-        await w;
+      final wakeResult = Completer<PhoneRpc?>();
+      void cancelNullWake() {
+        if (!wakeResult.isCompleted) wakeResult.complete(null);
       }
-      return rpc;
+      _cancelActiveWake = cancelNullWake;
+      try {
+        if (!_reopening || _waiting) {
+          final w = _wakeOpen ??= _openOnWake();
+          unawaited(
+            w.whenComplete(() {
+              if (!wakeResult.isCompleted) {
+                wakeResult.complete(_closed ? null : rpc);
+              }
+            }),
+          );
+          return await wakeResult.future;
+        }
+        return _closed ? null : rpc;
+      } finally {
+        if (identical(_cancelActiveWake, cancelNullWake)) {
+          _cancelActiveWake = null;
+        }
+      }
     }
     final currentUrl = url;
     final currentMeter = meter;
@@ -764,13 +783,34 @@ class PosseLink {
     var settled = false;
     final resultCompleter = Completer<PhoneRpc?>();
 
+    void clearWakeOpen() {
+      final pending = wakeOpenCompleter;
+      if (pending != null && !pending.isCompleted) {
+        pending.complete();
+      }
+      if (pending != null && identical(_wakeOpen, pending.future)) {
+        _wakeOpen = null;
+      }
+    }
+
     void finishWake(PhoneRpc? out) {
       if (settled) return;
       settled = true;
       preDialTimer?.cancel();
       preDialCancel.cancel();
+      clearWakeOpen();
       if (!resultCompleter.isCompleted) resultCompleter.complete(out);
     }
+
+    void cancelThisWake() {
+      settled = true;
+      preDialTimer?.cancel();
+      preDialCancel.cancel();
+      clearWakeOpen();
+      if (!resultCompleter.isCompleted) resultCompleter.complete(null);
+    }
+
+    _cancelActiveWake = cancelThisWake;
 
     void startPreDial() {
       if (preDialStarted || settled || _closed) return;
@@ -781,42 +821,64 @@ class PosseLink {
         _preDial(preDialCancel).then(
           (won) async {
             try {
-              if (settled || _closed || !identical(rpc, current)) {
-                await won.value.close();
+              if (settled || _closed) {
+                if (_closed) finishWake(null);
+                try {
+                  await won.value.close();
+                } catch (_) {}
+                return;
+              }
+              if (rpc != null && !identical(rpc, current)) {
+                // 另一路径（如 _reopen/_learnQuic/_punch）已切到更新连接，先结束 wake 再关闭多余预拨。
+                finishWake(rpc);
+                try {
+                  await won.value.close();
+                } catch (_) {}
                 return;
               }
               settled = true;
               preDialTimer?.cancel();
-              // 仅旧连接已明确探活成功时才 drain: true；死/半开连接立刻 drain: false 避免挂起调用空等 20s。
-              final oldAlive = probeDone && probeAlive;
-              final nextEpoch = ++_epoch;
-              await _adopt(won, nextEpoch, drain: oldAlive);
-              unawaited(
-                _learnQuic(
-                  won.value,
-                  nextEpoch,
-                  upgrade: !isAnyQuicUrl(won.url),
-                ),
-              );
-              if (!resultCompleter.isCompleted) resultCompleter.complete(rpc);
+              try {
+                // 仅旧连接仍在且已明确探活成功时才 drain: true；死/已断开连接立刻 drain: false 避免空等 20s。
+                final oldAlive =
+                    identical(rpc, current) && probeDone && probeAlive;
+                final nextEpoch = ++_epoch;
+                await _adopt(won, nextEpoch, drain: oldAlive);
+                if (!_closed) {
+                  unawaited(
+                    _learnQuic(
+                      won.value,
+                      nextEpoch,
+                      upgrade: !isAnyQuicUrl(won.url),
+                    ),
+                  );
+                }
+              } finally {
+                if (!resultCompleter.isCompleted) {
+                  resultCompleter.complete(_closed ? null : rpc);
+                }
+              }
+            } catch (_) {
+              if (!resultCompleter.isCompleted) {
+                resultCompleter.complete(_closed ? null : rpc);
+              }
             } finally {
-              if (wakeOpenCompleter != null && !wakeOpenCompleter!.isCompleted) {
-                wakeOpenCompleter!.complete();
-              }
-              if (identical(_wakeOpen, wakeOpenCompleter?.future)) {
-                _wakeOpen = null;
-              }
+              clearWakeOpen();
             }
           },
           onError: (_) {
-            if (wakeOpenCompleter != null && !wakeOpenCompleter!.isCompleted) {
-              wakeOpenCompleter!.complete();
+            clearWakeOpen();
+            if (settled) return;
+            if (_closed) {
+              finishWake(null);
+              return;
             }
-            if (identical(_wakeOpen, wakeOpenCompleter?.future)) {
-              _wakeOpen = null;
+            if (rpc != null && !identical(rpc, current)) {
+              finishWake(rpc);
+              return;
             }
-            if (!settled && probeDone && !probeAlive) {
-              if (!_closed && identical(rpc, current)) {
+            if (probeDone) {
+              if (identical(rpc, current)) {
                 current.drop();
               }
               finishWake(rpc);
@@ -824,6 +886,37 @@ class PosseLink {
           },
         ),
       );
+    }
+
+    void handleProbeResult(bool alive) {
+      probeDone = true;
+      probeAlive = alive;
+      if (settled) return;
+      if (_closed) {
+        finishWake(null);
+        return;
+      }
+      if (rpc != null && !identical(rpc, current)) {
+        finishWake(rpc);
+        return;
+      }
+      if (alive && identical(rpc, current)) {
+        if (currentUrl != null && isTsQuicUrl(currentUrl)) {
+          unawaited(_refreshPeerRoute(current, currentUrl));
+        }
+        finishWake(current);
+        return;
+      }
+      // 旧连接探活明确失败或已断开：若尚未启动 preDial 则立刻启动，否则等进行中的 preDial 收敛。
+      if (!preDialStarted) {
+        preDialTimer?.cancel();
+        startPreDial();
+      } else if (wakeOpenCompleter?.isCompleted ?? false) {
+        if (identical(rpc, current)) {
+          current.drop();
+        }
+        finishWake(rpc);
+      }
     }
 
     try {
@@ -834,32 +927,17 @@ class PosseLink {
       }
 
       unawaited(
-        (currentMeter?.probe(wakeProbe) ?? Future<bool>.value(true)).then((alive) {
-          probeDone = true;
-          probeAlive = alive;
-          if (settled || _closed) return;
-          if (alive && identical(rpc, current)) {
-            if (currentUrl != null && isTsQuicUrl(currentUrl)) {
-              unawaited(_refreshPeerRoute(current, currentUrl));
-            }
-            finishWake(current);
-            return;
-          }
-          // 旧连接探活明确失败：若尚未启动 preDial 则立刻启动，否则等进行中的 preDial 收敛。
-          if (!preDialStarted) {
-            preDialTimer?.cancel();
-            startPreDial();
-          } else if (wakeOpenCompleter?.isCompleted ?? false) {
-            if (!_closed && identical(rpc, current)) {
-              current.drop();
-            }
-            finishWake(rpc);
-          }
-        }),
+        (currentMeter?.probe(wakeProbe) ?? Future<bool>.value(true)).then(
+          handleProbeResult,
+          onError: (_) => handleProbeResult(false),
+        ),
       );
 
       return await resultCompleter.future;
     } finally {
+      if (identical(_cancelActiveWake, cancelThisWake)) {
+        _cancelActiveWake = null;
+      }
       preDialTimer?.cancel();
       preDialCancel.cancel();
       if (identical(meter, currentMeter)) {
@@ -965,6 +1043,8 @@ class PosseLink {
     _epoch++;
     _cancelActiveOpen?.call();
     _cancelActiveOpen = null;
+    _cancelActiveWake?.call();
+    _cancelActiveWake = null;
     _peerRouteSeq++;
     _peerRouteTimer?.cancel();
     _peerRouteTimer = null;
