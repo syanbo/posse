@@ -195,6 +195,17 @@ func TestSelectorMatchingAndShortMatchText(t *testing.T) {
 	}
 }
 
+func TestDeriveAndroidCapabilitiesStatic(t *testing.T) {
+	emu := deriveAndroidCapabilities(androidmirror.Device{ID: "emulator-5554", State: "device"})
+	if !emu.IsEmulator || !emu.SupportsTouch || !emu.SupportsUI || len(emu.UnavailableReasons) != 0 {
+		t.Fatalf("unexpected ready emulator caps: %+v", emu)
+	}
+	off := deriveAndroidCapabilities(androidmirror.Device{ID: "USB-1", State: "offline"})
+	if off.IsEmulator || off.SupportsTouch || off.UnavailableReasons["touch"] != "device_offline" {
+		t.Fatalf("unexpected offline device caps: %+v", off)
+	}
+}
+
 func TestTickDarkScreenProbesAtZeroFPSWithDisplayOff(t *testing.T) {
 	darkImg := image.NewRGBA(image.Rect(0, 0, 32, 32))
 	srv := &androidPluginServer{}

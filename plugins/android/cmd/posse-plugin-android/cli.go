@@ -367,6 +367,87 @@ func (s *androidPluginServer) verifyAndroidRefAndTag(ctx context.Context, cli an
 	return node.Bounds.Center(), nil
 }
 
+type androidDeviceCapabilities struct {
+	IsEmulator         bool              `json:"isEmulator"`
+	SupportsTouch      bool              `json:"supportsTouch"`
+	SupportsUI         bool              `json:"supportsUI"`
+	SupportsOCR        bool              `json:"supportsOCR"`
+	SupportsRecord     bool              `json:"supportsRecord"`
+	SupportsThrottle   bool              `json:"supportsThrottle"`
+	SupportsLogcat     bool              `json:"supportsLogcat"`
+	UnavailableReasons map[string]string `json:"unavailableReasons,omitempty"`
+}
+
+func deriveAndroidCapabilities(d androidmirror.Device) androidDeviceCapabilities {
+	ready := d.Ready()
+	isEmu := strings.HasPrefix(d.ID, "emulator-")
+	caps := androidDeviceCapabilities{
+		IsEmulator:       isEmu,
+		SupportsTouch:    ready,
+		SupportsUI:       ready,
+		SupportsOCR:      ready,
+		SupportsRecord:   ready,
+		SupportsThrottle: ready,
+		SupportsLogcat:   ready,
+	}
+	if !ready {
+		reason := "device_" + strings.ToLower(strings.TrimSpace(d.State))
+		if reason == "device_" {
+			reason = "device_not_ready"
+		}
+		caps.UnavailableReasons = map[string]string{
+			"touch":    reason,
+			"ui":       reason,
+			"record":   reason,
+			"throttle": reason,
+			"logcat":   reason,
+		}
+	}
+	return caps
+}
+
+func (s *androidPluginServer) waitAndroidExpect(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, presentSpec, absentSpec string, timeout time.Duration) (deviceui.FilteredObservation, error) {
+	spec := presentSpec
+	wantPresent := true
+	if spec == "" {
+		spec = absentSpec
+		wantPresent = false
+	}
+	cond, err := parseWaitCondition(spec)
+	if err != nil {
+		return deviceui.FilteredObservation{}, deviceui.WrapActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, err)
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := ctx.Err(); err != nil {
+			return deviceui.FilteredObservation{}, err
+		}
+		f, obs, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+		if err != nil && ctx.Err() != nil {
+			return deviceui.FilteredObservation{}, ctx.Err()
+		}
+		if err == nil && obs != nil {
+			if wantPresent && deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
+				return f, nil
+			}
+			if !wantPresent {
+				if abs, ok := deviceui.CheckAbsent(obs, []deviceui.Condition{cond}); abs && ok {
+					return f, nil
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return deviceui.FilteredObservation{}, deviceui.NewActionError(deviceui.ErrCodeExpectationTimeout, deviceui.PhaseObserve, deviceui.EffectApplied, fmt.Sprintf("tap applied, but timed out waiting for %q", spec))
+		}
+		if err := sleepCtx(ctx, 250*time.Millisecond); err != nil {
+			return deviceui.FilteredObservation{}, err
+		}
+	}
+}
+
 func attachSelectMeta(payload map[string]any, sel *deviceui.SelectResult) {
 	if sel == nil {
 		return
@@ -1073,7 +1154,18 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 		if err != nil {
 			return fail(err)
 		}
-		return emit(map[string]any{"devices": list}, func() {
+		type devRow struct {
+			androidmirror.Device
+			Capabilities androidDeviceCapabilities `json:"capabilities"`
+		}
+		rows := make([]devRow, 0, len(list))
+		for _, d := range list {
+			rows = append(rows, devRow{
+				Device:       d,
+				Capabilities: deriveAndroidCapabilities(d),
+			})
+		}
+		return emit(map[string]any{"devices": rows}, func() {
 			for _, d := range list {
 				fmt.Fprintf(out, "%s\t%s\t%s\n", d.ID, d.DisplayName(), d.State)
 			}
@@ -1413,11 +1505,11 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 		}
 
 	case "tap":
-		var serial, whereSpec, ifTag string
+		var serial, whereSpec, ifTag, expectPresent, expectAbsent string
 		var cond deviceui.Condition
 		var index int
 		var hasIndex bool
-		var timeout, settle time.Duration
+		var timeout, settle, expectTimeout time.Duration
 		var longPress, doubleTap, noObserve, strict, allowDisabled, noVerify bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -1474,6 +1566,23 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 				}
 			case "--no-verify":
 				noVerify = true
+			case "--expect-present":
+				if i+1 < len(rest) {
+					i++
+					expectPresent = rest[i]
+				}
+			case "--expect-absent":
+				if i+1 < len(rest) {
+					i++
+					expectAbsent = rest[i]
+				}
+			case "--expect-timeout":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						expectTimeout = d
+					}
+				}
 			case "--timeout":
 				if i+1 < len(rest) {
 					i++
@@ -1496,6 +1605,19 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 				noObserve = true
 			default:
 				pos = append(pos, rest[i])
+			}
+		}
+		if expectPresent != "" && expectAbsent != "" {
+			return fail(deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, "specify either --expect-present or --expect-absent, not both"))
+		}
+		if expectPresent != "" {
+			if _, err := parseWaitCondition(expectPresent); err != nil {
+				return fail(deviceui.WrapActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, err))
+			}
+		}
+		if expectAbsent != "" {
+			if _, err := parseWaitCondition(expectAbsent); err != nil {
+				return fail(deviceui.WrapActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, err))
 			}
 		}
 		if whereSpec != "" {
@@ -1569,6 +1691,22 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 		}
 		if err := s.performAndroidTap(ctx, cli, dev, pt, longPress, doubleTap); err != nil {
 			return fail(err)
+		}
+		if expectPresent != "" || expectAbsent != "" {
+			f, werr := s.waitAndroidExpect(ctx, cli, dev, expectPresent, expectAbsent, expectTimeout)
+			if werr != nil {
+				ae := deviceui.NormalizeError(werr)
+				ae.WithBatchProgress([]deviceui.BatchStepResult{
+					{Index: 0, Action: "tap", OK: true, Effect: deviceui.EffectApplied},
+					{Index: 1, Action: "wait", OK: false, Effect: deviceui.EffectNone, Error: werr.Error()},
+				}, 1, 1)
+				return fail(ae)
+			}
+			payload := map[string]any{"tapped": true, "matched": true, "x": pt.X, "y": pt.Y, "observation": f}
+			attachSelectMeta(payload, selRes)
+			return emit(payload, func() {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			})
 		}
 		obs := postObserve(dev, noObserve, settle)
 		payload := map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}

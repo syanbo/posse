@@ -445,3 +445,22 @@ func TestCheckIOSHoldNormalization(t *testing.T) {
 		t.Fatalf("read-only call must not be blocked by hold: %v", err)
 	}
 }
+
+func TestDeriveIOSCapabilitiesStatic(t *testing.T) {
+	srv := &iosPluginServer{}
+	usbL1 := srv.deriveIOSCapabilities("usb", "UDID-USB", true)
+	if usbL1.Level != "L1" || usbL1.SupportsTouch || !usbL1.SupportsThrottle || usbL1.SupportsSimControls {
+		t.Fatalf("unexpected USB L1 caps: %+v", usbL1)
+	}
+	if usbL1.UnavailableReasons["touch"] != "l2_runner_inactive" || usbL1.UnavailableReasons["sim"] != "simulator_only" {
+		t.Fatalf("unexpected USB L1 reasons: %+v", usbL1.UnavailableReasons)
+	}
+	simBooted := srv.deriveIOSCapabilities("simulator", "UDID-SIM", true)
+	if simBooted.Level != "simulator" || !simBooted.SupportsTouch || simBooted.SupportsPinch || simBooted.SupportsThrottle || !simBooted.SupportsSimControls {
+		t.Fatalf("unexpected booted simulator caps: %+v", simBooted)
+	}
+	simOff := srv.deriveIOSCapabilities("simulator", "UDID-SIM-OFF", false)
+	if simOff.SupportsTouch || simOff.UnavailableReasons["touch"] != "simulator_shutdown" {
+		t.Fatalf("unexpected shutdown simulator caps: %+v", simOff)
+	}
+}

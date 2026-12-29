@@ -143,14 +143,55 @@ func iosTapCursorSpec(longPress, doubleTap bool) (string, int) {
 	return "tap", 0
 }
 
-func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Device, pos []string, longPress, doubleTap, useOCR, noObserve bool, settle settleSpec, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Device, pos []string, selOpts iosActionSelectOpts, longPress, doubleTap, useOCR, noObserve bool, settle settleSpec, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
 	sess, err := s.ensurePhysicalRunner(ctx, dev)
 	if err != nil {
 		return fail(err)
 	}
-	pt, rw, rh, _, err := s.resolveIOSPoint(dev.UDID, pos)
-	if err != nil {
-		return fail(err)
+	physObsOnly := func() (*deviceui.Observation, error) {
+		_, obs, _, oerr := s.observePhysicalIOS(ctx, dev, useOCR, deviceui.FilterOptions{})
+		return obs, oerr
+	}
+	var pt image.Point
+	var rw, rh int
+	var selRes *deviceui.SelectResult
+	if hasIOSCondition(selOpts.Condition) {
+		sr, obs, err := s.resolveIOSSelectorOpts(ctx, physObsOnly, deviceui.SelectOptions{
+			Condition:     selOpts.Condition,
+			Strict:        selOpts.Strict,
+			Index:         selOpts.Index,
+			HasIndex:      selOpts.HasIndex,
+			AllowDisabled: selOpts.AllowDisabled,
+			IfTag:         selOpts.IfTag,
+		}, selOpts.Timeout)
+		if err != nil {
+			return fail(err)
+		}
+		selRes = &sr
+		pt = sr.Node.Bounds.Center()
+		if obs != nil {
+			rw, rh = obs.Width, obs.Height
+		}
+	} else if len(pos) > 0 && isIOSElementRef(pos[0]) {
+		_, vpt, vw, vh, err := s.verifyIOSRefAndTag(ctx, dev.UDID, pos[0], selOpts.IfTag, selOpts.NoVerify, physObsOnly)
+		if err != nil {
+			return fail(err)
+		}
+		pt, rw, rh = vpt, vw, vh
+	} else {
+		if selOpts.IfTag != "" {
+			curObs, oerr := physObsOnly()
+			if oerr != nil {
+				return fail(oerr)
+			}
+			if err := deviceui.ValidateIfTag(curObs, selOpts.IfTag); err != nil {
+				return fail(err)
+			}
+		}
+		pt, rw, rh, _, err = s.resolveIOSPoint(dev.UDID, pos)
+		if err != nil {
+			return fail(err)
+		}
 	}
 	if rw <= 0 || rh <= 0 {
 		rw, rh = s.physicalFrameDimensions(dev.UDID, sess)
@@ -167,8 +208,28 @@ func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Devi
 	if err != nil {
 		return fail(wrapPhysicalWriteErr(ctx, err))
 	}
+	if selOpts.ExpectPresent != "" || selOpts.ExpectAbsent != "" {
+		f, werr := waitIOSExpect(ctx, func() (deviceui.FilteredObservation, *deviceui.Observation, error) {
+			f, obs, _, oerr := s.observePhysicalIOS(ctx, dev, useOCR, deviceui.FilterOptions{})
+			return f, obs, oerr
+		}, selOpts.ExpectPresent, selOpts.ExpectAbsent, selOpts.ExpectTimeout)
+		if werr != nil {
+			ae := deviceui.NormalizeError(werr)
+			ae.WithBatchProgress([]deviceui.BatchStepResult{
+				{Index: 0, Action: "tap", OK: true, Effect: deviceui.EffectApplied},
+				{Index: 1, Action: "wait", OK: false, Effect: deviceui.EffectNone, Error: werr.Error()},
+			}, 1, 1)
+			return fail(ae)
+		}
+		payload := map[string]any{"tapped": true, "matched": true, "x": pt.X, "y": pt.Y, "observation": f}
+		attachIOSSelectMeta(payload, selRes)
+		return emit(payload, func() {
+			fmt.Fprint(out, deviceui.FormatText(f))
+		})
+	}
 	obs, settleSt := s.postObservePhysical(ctx, dev, baselineSig, useOCR, noObserve, false, settle)
 	payload := map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}
+	attachIOSSelectMeta(payload, selRes)
 	if settleSt != nil {
 		payload["settle"] = settleSt
 	}
@@ -304,29 +365,65 @@ func (s *iosPluginServer) runPhysicalSwipe(ctx context.Context, dev iosdevice.De
 	})
 }
 
-func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Device, pos []string, clearFirst, pressEnter, useOCR, noObserve bool, settle settleSpec, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Device, pos []string, selOpts iosActionSelectOpts, clearFirst, pressEnter, useOCR, noObserve bool, settle settleSpec, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
 	sess, err := s.ensurePhysicalRunner(ctx, dev)
 	if err != nil {
 		return fail(err)
+	}
+	physObsOnly := func() (*deviceui.Observation, error) {
+		_, obs, _, oerr := s.observePhysicalIOS(ctx, dev, useOCR, deviceui.FilterOptions{})
+		return obs, oerr
 	}
 	baselineSig := s.baselineObservationSignature(dev.UDID)
 	var target *image.Point
 	var rw, rh int
 	var text string
 	var targetIsPassword bool
+	var selRes *deviceui.SelectResult
 	switch {
-	case len(pos) >= 2 && isIOSElementRef(pos[0]):
-		if node, _, rerr := s.snapshotStore(dev.UDID).ResolveRef(pos[0], 0); rerr == nil && node.HasTrait("password") {
-			targetIsPassword = true
-		}
-		pt, w, h, _, err := s.resolveIOSPoint(dev.UDID, pos[:1])
+	case hasIOSCondition(selOpts.Condition):
+		sr, obs, err := s.resolveIOSSelectorOpts(ctx, physObsOnly, deviceui.SelectOptions{
+			Condition:     selOpts.Condition,
+			Strict:        selOpts.Strict,
+			Index:         selOpts.Index,
+			HasIndex:      selOpts.HasIndex,
+			AllowDisabled: selOpts.AllowDisabled,
+			IfTag:         selOpts.IfTag,
+		}, selOpts.Timeout)
 		if err != nil {
 			return fail(err)
+		}
+		selRes = &sr
+		if sr.Node.HasTrait("password") {
+			targetIsPassword = true
+		}
+		pt := sr.Node.Bounds.Center()
+		target = &pt
+		if obs != nil {
+			rw, rh = obs.Width, obs.Height
+		}
+		text = strings.Join(pos, " ")
+	case len(pos) >= 2 && isIOSElementRef(pos[0]):
+		node, pt, w, h, err := s.verifyIOSRefAndTag(ctx, dev.UDID, pos[0], selOpts.IfTag, selOpts.NoVerify, physObsOnly)
+		if err != nil {
+			return fail(err)
+		}
+		if node.HasTrait("password") {
+			targetIsPassword = true
 		}
 		target = &pt
 		rw, rh = w, h
 		text = strings.Join(pos[1:], " ")
 	case len(pos) >= 3:
+		if selOpts.IfTag != "" {
+			curObs, oerr := physObsOnly()
+			if oerr != nil {
+				return fail(oerr)
+			}
+			if err := deviceui.ValidateIfTag(curObs, selOpts.IfTag); err != nil {
+				return fail(err)
+			}
+		}
 		if x, err1 := strconv.Atoi(pos[0]); err1 == nil {
 			if y, err2 := strconv.Atoi(pos[1]); err2 == nil {
 				pt := image.Pt(x, y)
@@ -337,6 +434,15 @@ func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Dev
 		}
 		text = strings.Join(pos, " ")
 	default:
+		if selOpts.IfTag != "" {
+			curObs, oerr := physObsOnly()
+			if oerr != nil {
+				return fail(oerr)
+			}
+			if err := deviceui.ValidateIfTag(curObs, selOpts.IfTag); err != nil {
+				return fail(err)
+			}
+		}
 		text = strings.Join(pos, " ")
 	}
 	req := iosrunner.TypeRequest{
@@ -362,6 +468,7 @@ func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Dev
 	}
 	obs, settleSt := s.postObservePhysical(ctx, dev, baselineSig, useOCR, noObserve, targetIsPassword, settle)
 	payload := map[string]any{"filled": true, "observation": obs}
+	attachIOSSelectMeta(payload, selRes)
 	if settleSt != nil {
 		payload["settle"] = settleSt
 	}
@@ -492,6 +599,36 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 		ae.WithBatchProgress(stepResults, completed, idx)
 		return fail(ae)
 	}
+	buildStepCond := func(st iosBatchStep, includeText bool) (deviceui.Condition, error) {
+		var c deviceui.Condition
+		if st.Where != "" {
+			parsed, err := parseIOSWaitCondition(st.Where)
+			if err != nil {
+				return c, err
+			}
+			c = parsed
+		}
+		if includeText && st.Text != "" {
+			c.Text = st.Text
+		}
+		if st.Label != "" {
+			c.Label = st.Label
+		}
+		if st.ID != "" {
+			c.ID = st.ID
+		}
+		if st.Type != "" {
+			c.Type = st.Type
+		}
+		if st.Trait != "" {
+			c.Trait = st.Trait
+		}
+		return c, nil
+	}
+	physBatchObs := func() (*deviceui.Observation, error) {
+		_, obs, _, oerr := s.observePhysicalIOSWithPrivacy(ctx, dev, useOCR && !anyPasswordFilled, anyPasswordFilled, deviceui.FilterOptions{})
+		return obs, oerr
+	}
 	for idx, st := range steps {
 		act := strings.ToLower(st.Action)
 		if err := ctx.Err(); err != nil {
@@ -504,14 +641,44 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 		case "tap":
 			var pt image.Point
 			tw, th := w, h
-			if st.Ref != "" {
-				node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
+			cond, cerr := buildStepCond(st, true)
+			if cerr != nil {
+				return failBatch(idx, "tap", deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, cerr)
+			}
+			if hasIOSCondition(cond) {
+				sr, obs, err := s.resolveIOSSelectorOpts(ctx, physBatchObs, deviceui.SelectOptions{
+					Condition:     cond,
+					Strict:        st.Strict,
+					Index:         st.Index,
+					HasIndex:      st.HasIndex || st.Index > 0,
+					AllowDisabled: st.AllowDisabled,
+					IfTag:         st.IfTag,
+				}, time.Duration(st.TimeoutMs)*time.Millisecond)
 				if err != nil {
-					return failBatch(idx, "tap", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+					code := deviceui.ErrCodeElementNotFound
+					var ae *deviceui.ActionError
+					if errors.As(err, &ae) && ae.Code != "" {
+						code = ae.Code
+					}
+					return failBatch(idx, "tap", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
 				}
-				pt = node.Bounds.Center()
-				if sz.X > 0 && sz.Y > 0 {
-					tw, th = sz.X, sz.Y
+				pt = sr.Node.Bounds.Center()
+				if obs != nil && obs.Width > 0 && obs.Height > 0 {
+					tw, th = obs.Width, obs.Height
+				}
+			} else if st.Ref != "" {
+				_, vpt, vw, vh, err := s.verifyIOSRefAndTag(ctx, dev.UDID, st.Ref, st.IfTag, st.NoVerify, physBatchObs)
+				if err != nil {
+					code := deviceui.ErrCodeElementNotFound
+					var ae *deviceui.ActionError
+					if errors.As(err, &ae) && ae.Code != "" {
+						code = ae.Code
+					}
+					return failBatch(idx, "tap", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
+				}
+				pt = vpt
+				if vw > 0 && vh > 0 {
+					tw, th = vw, vh
 				}
 			} else {
 				pt = image.Pt(st.X, st.Y)
@@ -554,19 +721,55 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 			stepEffect = deviceui.EffectApplied
 		case "fill":
 			req := iosrunner.TypeRequest{Text: st.Text, Clear: st.Clear, Enter: st.Enter}
-			if st.Ref != "" {
-				node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
+			cond, cerr := buildStepCond(st, false)
+			if cerr != nil {
+				return failBatch(idx, "fill", deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, cerr)
+			}
+			if hasIOSCondition(cond) {
+				sr, obs, err := s.resolveIOSSelectorOpts(ctx, physBatchObs, deviceui.SelectOptions{
+					Condition:     cond,
+					Strict:        st.Strict,
+					Index:         st.Index,
+					HasIndex:      st.HasIndex || st.Index > 0,
+					AllowDisabled: st.AllowDisabled,
+					IfTag:         st.IfTag,
+				}, time.Duration(st.TimeoutMs)*time.Millisecond)
 				if err != nil {
-					return failBatch(idx, "fill", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+					code := deviceui.ErrCodeElementNotFound
+					var ae *deviceui.ActionError
+					if errors.As(err, &ae) && ae.Code != "" {
+						code = ae.Code
+					}
+					return failBatch(idx, "fill", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
+				}
+				if sr.Node.HasTrait("password") {
+					anyPasswordFilled = true
+				}
+				tw, th := w, h
+				if obs != nil && obs.Width > 0 && obs.Height > 0 {
+					tw, th = obs.Width, obs.Height
+				}
+				pt := sr.Node.Bounds.Center()
+				s.notifyIOSPointCursor(dev.UDID, "tap", pt.X, pt.Y, tw, th, 0)
+				lx, ly := physPixelToLogical(pt, tw, th, sess)
+				req.X, req.Y = &lx, &ly
+			} else if st.Ref != "" {
+				node, pt, vw, vh, err := s.verifyIOSRefAndTag(ctx, dev.UDID, st.Ref, st.IfTag, st.NoVerify, physBatchObs)
+				if err != nil {
+					code := deviceui.ErrCodeElementNotFound
+					var ae *deviceui.ActionError
+					if errors.As(err, &ae) && ae.Code != "" {
+						code = ae.Code
+					}
+					return failBatch(idx, "fill", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
 				}
 				if node.HasTrait("password") {
 					anyPasswordFilled = true
 				}
 				tw, th := w, h
-				if sz.X > 0 && sz.Y > 0 {
-					tw, th = sz.X, sz.Y
+				if vw > 0 && vh > 0 {
+					tw, th = vw, vh
 				}
-				pt := node.Bounds.Center()
 				s.notifyIOSPointCursor(dev.UDID, "tap", pt.X, pt.Y, tw, th, 0)
 				lx, ly := physPixelToLogical(pt, tw, th, sess)
 				req.X, req.Y = &lx, &ly

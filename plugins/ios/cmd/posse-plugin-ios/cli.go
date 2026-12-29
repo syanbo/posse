@@ -26,31 +26,259 @@ import (
 )
 
 type iosBatchStep struct {
-	Action     string `json:"action"`
-	Ref        string `json:"ref,omitempty"`
-	X          int    `json:"x,omitempty"`
-	Y          int    `json:"y,omitempty"`
-	X1         int    `json:"x1,omitempty"`
-	Y1         int    `json:"y1,omitempty"`
-	X2         int    `json:"x2,omitempty"`
-	Y2         int    `json:"y2,omitempty"`
-	Direction  string `json:"direction,omitempty"`
-	Duration   int    `json:"durationMs,omitempty"`
-	Long       bool   `json:"long,omitempty"`
-	Double     bool   `json:"double,omitempty"`
-	Text       string `json:"text,omitempty"`
-	Query      string `json:"query,omitempty"`
-	MaxScrolls int    `json:"maxScrolls,omitempty"`
-	Tap        bool   `json:"tap,omitempty"`
-	Clear      bool   `json:"clear,omitempty"`
-	Enter      bool   `json:"enter,omitempty"`
-	Key        string `json:"key,omitempty"`
-	Present    string `json:"present,omitempty"`
-	Absent     string `json:"absent,omitempty"`
-	TimeoutMs  int    `json:"timeoutMs,omitempty"`
-	Settle     string `json:"settle,omitempty"`
-	SettleMs   int    `json:"settleMs,omitempty"`
-	SleepMs    int    `json:"sleepMs,omitempty"`
+	Action        string `json:"action"`
+	Ref           string `json:"ref,omitempty"`
+	Where         string `json:"where,omitempty"`
+	Label         string `json:"label,omitempty"`
+	ID            string `json:"id,omitempty"`
+	Type          string `json:"type,omitempty"`
+	Trait         string `json:"trait,omitempty"`
+	Index         int    `json:"index,omitempty"`
+	HasIndex      bool   `json:"hasIndex,omitempty"`
+	Strict        bool   `json:"strict,omitempty"`
+	AllowDisabled bool   `json:"allowDisabled,omitempty"`
+	IfTag         string `json:"ifTag,omitempty"`
+	NoVerify      bool   `json:"noVerify,omitempty"`
+	X             int    `json:"x,omitempty"`
+	Y             int    `json:"y,omitempty"`
+	X1            int    `json:"x1,omitempty"`
+	Y1            int    `json:"y1,omitempty"`
+	X2            int    `json:"x2,omitempty"`
+	Y2            int    `json:"y2,omitempty"`
+	Direction     string `json:"direction,omitempty"`
+	Duration      int    `json:"durationMs,omitempty"`
+	Long          bool   `json:"long,omitempty"`
+	Double        bool   `json:"double,omitempty"`
+	Text          string `json:"text,omitempty"`
+	Query         string `json:"query,omitempty"`
+	MaxScrolls    int    `json:"maxScrolls,omitempty"`
+	Tap           bool   `json:"tap,omitempty"`
+	Clear         bool   `json:"clear,omitempty"`
+	Enter         bool   `json:"enter,omitempty"`
+	Key           string `json:"key,omitempty"`
+	Present       string `json:"present,omitempty"`
+	Absent        string `json:"absent,omitempty"`
+	TimeoutMs     int    `json:"timeoutMs,omitempty"`
+	Settle        string `json:"settle,omitempty"`
+	SettleMs      int    `json:"settleMs,omitempty"`
+	SleepMs       int    `json:"sleepMs,omitempty"`
+}
+
+type iosDeviceCapabilities struct {
+	Level               string            `json:"level,omitempty"` // "L1" / "L2" / "simulator"
+	SupportsTouch       bool              `json:"supportsTouch"`
+	SupportsUI          bool              `json:"supportsUI"`
+	SupportsOCR         bool              `json:"supportsOCR"`
+	SupportsPinch       bool              `json:"supportsPinch"`
+	SupportsThrottle    bool              `json:"supportsThrottle"`
+	SupportsSimControls bool              `json:"supportsSimControls"`
+	SupportsRecord      bool              `json:"supportsRecord"`
+	RunnerActive        bool              `json:"runnerActive,omitempty"`
+	RunnerStarting      bool              `json:"runnerStarting,omitempty"`
+	UnavailableReasons  map[string]string `json:"unavailableReasons,omitempty"`
+}
+
+type iosActionSelectOpts struct {
+	Condition     deviceui.Condition
+	Strict        bool
+	Index         int
+	HasIndex      bool
+	AllowDisabled bool
+	IfTag         string
+	NoVerify      bool
+	Timeout       time.Duration
+	ExpectPresent string
+	ExpectAbsent  string
+	ExpectTimeout time.Duration
+}
+
+const iosRefVerifyFreshWindow = 500 * time.Millisecond
+
+func hasIOSCondition(c deviceui.Condition) bool {
+	return c.Text != "" || c.Label != "" || c.ID != "" || c.Type != "" || c.Trait != ""
+}
+
+func attachIOSSelectMeta(payload map[string]any, sel *deviceui.SelectResult) {
+	if sel == nil {
+		return
+	}
+	if sel.Ambiguous {
+		payload["ambiguous"] = true
+		payload["candidates"] = sel.CandidateCount
+		if len(sel.CandidateRefs) > 0 {
+			payload["candidateRefs"] = sel.CandidateRefs
+		}
+	}
+	if len(sel.Warnings) > 0 {
+		payload["warnings"] = sel.Warnings
+	}
+}
+
+func (s *iosPluginServer) deriveIOSCapabilities(kind, udid string, booted bool) iosDeviceCapabilities {
+	if kind == "usb" {
+		active := s.runner != nil && s.runner.ActiveSession(udid) != nil
+		starting := s.runner != nil && s.runner.IsStarting(udid)
+		level := "L1"
+		if active {
+			level = "L2"
+		}
+		caps := iosDeviceCapabilities{
+			Level:               level,
+			SupportsTouch:       active,
+			SupportsUI:          active,
+			SupportsOCR:         true,
+			SupportsPinch:       active,
+			SupportsThrottle:    true,
+			SupportsSimControls: false,
+			SupportsRecord:      true,
+			RunnerActive:        active,
+			RunnerStarting:      starting,
+			UnavailableReasons: map[string]string{
+				"sim": "simulator_only",
+			},
+		}
+		if !active {
+			reason := "l2_runner_inactive"
+			if starting {
+				reason = "l2_runner_starting"
+			}
+			caps.UnavailableReasons["touch"] = reason
+			caps.UnavailableReasons["ui"] = reason
+			caps.UnavailableReasons["pinch"] = reason
+		}
+		return caps
+	}
+	caps := iosDeviceCapabilities{
+		Level:               "simulator",
+		SupportsTouch:       booted,
+		SupportsUI:          booted,
+		SupportsOCR:         booted,
+		SupportsPinch:       false,
+		SupportsThrottle:    false,
+		SupportsSimControls: booted,
+		SupportsRecord:      booted,
+		UnavailableReasons: map[string]string{
+			"pinch":    "physical_only",
+			"throttle": "physical_only",
+		},
+	}
+	if !booted {
+		caps.UnavailableReasons["touch"] = "simulator_shutdown"
+		caps.UnavailableReasons["ui"] = "simulator_shutdown"
+		caps.UnavailableReasons["sim"] = "simulator_shutdown"
+		caps.UnavailableReasons["record"] = "simulator_shutdown"
+	}
+	return caps
+}
+
+func (s *iosPluginServer) resolveIOSSelectorOpts(ctx context.Context, observeFn func() (*deviceui.Observation, error), opts deviceui.SelectOptions, timeout time.Duration) (deviceui.SelectResult, *deviceui.Observation, error) {
+	if err := opts.Condition.Validate(); err != nil {
+		return deviceui.SelectResult{}, nil, deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, err.Error())
+	}
+	if opts.Index < 0 {
+		opts.Index = 0
+	}
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for {
+		obs, err := observeFn()
+		if err == nil && obs != nil {
+			res, serr := deviceui.Select(obs, opts)
+			if serr == nil {
+				return res, obs, nil
+			}
+			lastErr = serr
+			var ae *deviceui.ActionError
+			if errors.As(serr, &ae) {
+				if ae.Code != deviceui.ErrCodeElementNotFound && ae.Code != deviceui.ErrCodeAmbiguousSelector {
+					return deviceui.SelectResult{}, obs, serr
+				}
+			}
+		} else if ctx.Err() != nil {
+			return deviceui.SelectResult{}, nil, ctx.Err()
+		} else if err != nil {
+			lastErr = err
+		}
+		if timeout <= 0 || time.Now().After(deadline) {
+			if lastErr != nil {
+				return deviceui.SelectResult{}, nil, lastErr
+			}
+			return deviceui.SelectResult{}, nil, deviceui.NewActionError(deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, fmt.Sprintf("no UI element matched selector (index=%d)", opts.Index))
+		}
+		if err := sleepCtx(ctx, 250*time.Millisecond); err != nil {
+			return deviceui.SelectResult{}, nil, err
+		}
+	}
+}
+
+func (s *iosPluginServer) verifyIOSRefAndTag(ctx context.Context, udid, ref, ifTag string, noVerify bool, observeFn func() (*deviceui.Observation, error)) (deviceui.Node, image.Point, int, int, error) {
+	store := s.snapshotStore(udid)
+	node, sz, err := store.ResolveRef(ref, 0)
+	if err != nil {
+		return deviceui.Node{}, image.Point{}, 0, 0, deviceui.WrapActionError(deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+	}
+	lastObs := store.Last(0)
+	needFresh := ifTag != "" || (!noVerify && (lastObs == nil || time.Since(lastObs.CapturedAt) > iosRefVerifyFreshWindow))
+	if !needFresh {
+		return node, node.Bounds.Center(), sz.X, sz.Y, nil
+	}
+	curObs, oerr := observeFn()
+	if oerr != nil {
+		return deviceui.Node{}, image.Point{}, 0, 0, oerr
+	}
+	if err := deviceui.ValidateIfTag(curObs, ifTag); err != nil {
+		return deviceui.Node{}, image.Point{}, 0, 0, err
+	}
+	if !noVerify {
+		verified, verr := deviceui.VerifyRefTarget(node, curObs, deviceui.DefaultStabilityTolerancePx)
+		if verr != nil {
+			return deviceui.Node{}, image.Point{}, 0, 0, verr
+		}
+		return verified, verified.Bounds.Center(), curObs.Width, curObs.Height, nil
+	}
+	return node, node.Bounds.Center(), sz.X, sz.Y, nil
+}
+
+func waitIOSExpect(ctx context.Context, observeFn func() (deviceui.FilteredObservation, *deviceui.Observation, error), presentSpec, absentSpec string, timeout time.Duration) (deviceui.FilteredObservation, error) {
+	spec := presentSpec
+	wantPresent := true
+	if spec == "" {
+		spec = absentSpec
+		wantPresent = false
+	}
+	cond, err := parseIOSWaitCondition(spec)
+	if err != nil {
+		return deviceui.FilteredObservation{}, deviceui.WrapActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, err)
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := ctx.Err(); err != nil {
+			return deviceui.FilteredObservation{}, err
+		}
+		f, obs, err := observeFn()
+		if err != nil && ctx.Err() != nil {
+			return deviceui.FilteredObservation{}, ctx.Err()
+		}
+		if err == nil && obs != nil {
+			if wantPresent && deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
+				return f, nil
+			}
+			if !wantPresent {
+				if abs, ok := deviceui.CheckAbsent(obs, []deviceui.Condition{cond}); abs && ok {
+					return f, nil
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return deviceui.FilteredObservation{}, deviceui.NewActionError(deviceui.ErrCodeExpectationTimeout, deviceui.PhaseObserve, deviceui.EffectApplied, fmt.Sprintf("tap applied, but timed out waiting for %q", spec))
+		}
+		if err := sleepCtx(ctx, 250*time.Millisecond); err != nil {
+			return deviceui.FilteredObservation{}, err
+		}
+	}
 }
 
 func (s *iosPluginServer) snapshotStore(udid string) *deviceui.SnapshotStore {
@@ -588,6 +816,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			HIDTransport      iossim.HIDTransportKind `json:"hidTransport,omitempty"`
 			HIDFallbackReason string                  `json:"hidFallbackReason,omitempty"`
 			LastHIDError      string                  `json:"lastHidError,omitempty"`
+			Capabilities      iosDeviceCapabilities   `json:"capabilities"`
 		}
 		rows := make([]devRow, 0, len(physList)+len(sims))
 		for _, d := range physList {
@@ -595,10 +824,24 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if rt != "" && !strings.HasPrefix(strings.ToLower(rt), "ios") {
 				rt = "iOS " + rt
 			}
-			rows = append(rows, devRow{UDID: d.UDID, Name: d.DisplayName(), Runtime: rt, State: "Online", Kind: "usb"})
+			rows = append(rows, devRow{
+				UDID:         d.UDID,
+				Name:         d.DisplayName(),
+				Runtime:      rt,
+				State:        "Online",
+				Kind:         "usb",
+				Capabilities: s.deriveIOSCapabilities("usb", d.UDID, true),
+			})
 		}
 		for _, d := range sims {
-			row := devRow{UDID: d.UDID, Name: d.Name, Runtime: d.Runtime, State: d.State, Kind: "simulator"}
+			row := devRow{
+				UDID:         d.UDID,
+				Name:         d.Name,
+				Runtime:      d.Runtime,
+				State:        d.State,
+				Kind:         "simulator",
+				Capabilities: s.deriveIOSCapabilities("simulator", d.UDID, d.Booted()),
+			}
 			if s.hidPool != nil {
 				st := s.hidPool.Status(d.UDID)
 				row.HIDTransport = st.Transport
@@ -1430,8 +1673,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}
 
 	case "tap":
-		var udid string
+		var udid, whereSpec string
 		var settle settleSpec
+		var selOpts iosActionSelectOpts
 		var longPress, doubleTap, useOCR, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -1440,6 +1684,77 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				if i+1 < len(rest) {
 					i++
 					udid = rest[i]
+				}
+			case "--where":
+				if i+1 < len(rest) {
+					i++
+					whereSpec = rest[i]
+				}
+			case "--text":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Condition.Text = rest[i]
+				}
+			case "--label":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Condition.Label = rest[i]
+				}
+			case "--id":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Condition.ID = rest[i]
+				}
+			case "--type":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Condition.Type = rest[i]
+				}
+			case "--trait":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Condition.Trait = rest[i]
+				}
+			case "--index":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Index, _ = strconv.Atoi(rest[i])
+					selOpts.HasIndex = true
+				}
+			case "--strict":
+				selOpts.Strict = true
+			case "--allow-disabled":
+				selOpts.AllowDisabled = true
+			case "--if-tag":
+				if i+1 < len(rest) {
+					i++
+					selOpts.IfTag = rest[i]
+				}
+			case "--no-verify":
+				selOpts.NoVerify = true
+			case "--timeout":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						selOpts.Timeout = d
+					}
+				}
+			case "--expect-present":
+				if i+1 < len(rest) {
+					i++
+					selOpts.ExpectPresent = rest[i]
+				}
+			case "--expect-absent":
+				if i+1 < len(rest) {
+					i++
+					selOpts.ExpectAbsent = rest[i]
+				}
+			case "--expect-timeout":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						selOpts.ExpectTimeout = d
+					}
 				}
 			case "--long":
 				longPress = true
@@ -1460,20 +1775,103 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				pos = append(pos, rest[i])
 			}
 		}
+		if selOpts.ExpectPresent != "" && selOpts.ExpectAbsent != "" {
+			return fail(deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, "specify either --expect-present or --expect-absent, not both"))
+		}
+		if selOpts.ExpectPresent != "" {
+			if _, err := parseIOSWaitCondition(selOpts.ExpectPresent); err != nil {
+				return fail(deviceui.WrapActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, err))
+			}
+		}
+		if selOpts.ExpectAbsent != "" {
+			if _, err := parseIOSWaitCondition(selOpts.ExpectAbsent); err != nil {
+				return fail(deviceui.WrapActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, err))
+			}
+		}
+		if whereSpec != "" {
+			parsed, err := parseIOSWaitCondition(whereSpec)
+			if err != nil {
+				return fail(err)
+			}
+			if selOpts.Condition.Text == "" {
+				selOpts.Condition.Text = parsed.Text
+			}
+			if selOpts.Condition.Label == "" {
+				selOpts.Condition.Label = parsed.Label
+			}
+			if selOpts.Condition.ID == "" {
+				selOpts.Condition.ID = parsed.ID
+			}
+			if selOpts.Condition.Type == "" {
+				selOpts.Condition.Type = parsed.Type
+			}
+			if selOpts.Condition.Trait == "" {
+				selOpts.Condition.Trait = parsed.Trait
+			}
+		}
+		if !hasIOSCondition(selOpts.Condition) && len(pos) == 1 && !isIOSElementRef(pos[0]) && strings.Contains(pos[0], "=") {
+			parsed, err := parseIOSWaitCondition(pos[0])
+			if err != nil {
+				return fail(err)
+			}
+			selOpts.Condition = parsed
+			pos = nil
+		}
 		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
 		if anyDev.Physical {
-			return s.runPhysicalTap(ctx, anyDev.PhysDev, pos, longPress, doubleTap, useOCR, noObserve, settle, emit, fail, out)
+			return s.runPhysicalTap(ctx, anyDev.PhysDev, pos, selOpts, longPress, doubleTap, useOCR, noObserve, settle, emit, fail, out)
 		}
 		if !requireSimToolchain() {
 			return fail(tcErr)
 		}
 		dev := anyDev.SimDev
-		pt, rw, rh, _, err := s.resolveIOSPoint(dev.UDID, pos)
-		if err != nil {
-			return fail(err)
+		simObsOnly := func() (*deviceui.Observation, error) {
+			_, obs, oerr := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
+			return obs, oerr
+		}
+		var pt image.Point
+		var rw, rh int
+		var selRes *deviceui.SelectResult
+		if hasIOSCondition(selOpts.Condition) {
+			sr, obs, err := s.resolveIOSSelectorOpts(ctx, simObsOnly, deviceui.SelectOptions{
+				Condition:     selOpts.Condition,
+				Strict:        selOpts.Strict,
+				Index:         selOpts.Index,
+				HasIndex:      selOpts.HasIndex,
+				AllowDisabled: selOpts.AllowDisabled,
+				IfTag:         selOpts.IfTag,
+			}, selOpts.Timeout)
+			if err != nil {
+				return fail(err)
+			}
+			selRes = &sr
+			pt = sr.Node.Bounds.Center()
+			if obs != nil {
+				rw, rh = obs.Width, obs.Height
+			}
+		} else if len(pos) > 0 && isIOSElementRef(pos[0]) {
+			_, vpt, vw, vh, err := s.verifyIOSRefAndTag(ctx, dev.UDID, pos[0], selOpts.IfTag, selOpts.NoVerify, simObsOnly)
+			if err != nil {
+				return fail(err)
+			}
+			pt, rw, rh = vpt, vw, vh
+		} else {
+			if selOpts.IfTag != "" {
+				curObs, oerr := simObsOnly()
+				if oerr != nil {
+					return fail(oerr)
+				}
+				if err := deviceui.ValidateIfTag(curObs, selOpts.IfTag); err != nil {
+					return fail(err)
+				}
+			}
+			pt, rw, rh, _, err = s.resolveIOSPoint(dev.UDID, pos)
+			if err != nil {
+				return fail(err)
+			}
 		}
 		baselineSig := s.baselineObservationSignature(dev.UDID)
 		startNs := time.Now().UnixNano()
@@ -1488,8 +1886,27 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			return fail(err)
 		}
 		s.recordActionMarker(dev.UDID, "tap", fmt.Sprintf("%d,%d", pt.X, pt.Y), "iossim", startNs, time.Now().UnixNano())
+		if selOpts.ExpectPresent != "" || selOpts.ExpectAbsent != "" {
+			f, werr := waitIOSExpect(ctx, func() (deviceui.FilteredObservation, *deviceui.Observation, error) {
+				return s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
+			}, selOpts.ExpectPresent, selOpts.ExpectAbsent, selOpts.ExpectTimeout)
+			if werr != nil {
+				ae := deviceui.NormalizeError(werr)
+				ae.WithBatchProgress([]deviceui.BatchStepResult{
+					{Index: 0, Action: "tap", OK: true, Effect: deviceui.EffectApplied},
+					{Index: 1, Action: "wait", OK: false, Effect: deviceui.EffectNone, Error: werr.Error()},
+				}, 1, 1)
+				return fail(ae)
+			}
+			payload := map[string]any{"tapped": true, "matched": true, "x": pt.X, "y": pt.Y, "observation": f}
+			attachIOSSelectMeta(payload, selRes)
+			return emit(payload, func() {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			})
+		}
 		obs, settleSt := postObserve(dev.UDID, baselineSig, useOCR, noObserve, settle)
 		payload := map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}
+		attachIOSSelectMeta(payload, selRes)
 		if settleSt != nil {
 			payload["settle"] = settleSt
 		}
@@ -1935,8 +2352,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		})
 
 	case "fill":
-		var udid string
+		var udid, whereSpec string
 		var settle settleSpec
+		var selOpts iosActionSelectOpts
 		var clearFirst, pressEnter, useOCR, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -1945,6 +2363,55 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				if i+1 < len(rest) {
 					i++
 					udid = rest[i]
+				}
+			case "--where":
+				if i+1 < len(rest) {
+					i++
+					whereSpec = rest[i]
+				}
+			case "--label":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Condition.Label = rest[i]
+				}
+			case "--id":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Condition.ID = rest[i]
+				}
+			case "--type":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Condition.Type = rest[i]
+				}
+			case "--trait":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Condition.Trait = rest[i]
+				}
+			case "--index":
+				if i+1 < len(rest) {
+					i++
+					selOpts.Index, _ = strconv.Atoi(rest[i])
+					selOpts.HasIndex = true
+				}
+			case "--strict":
+				selOpts.Strict = true
+			case "--allow-disabled":
+				selOpts.AllowDisabled = true
+			case "--if-tag":
+				if i+1 < len(rest) {
+					i++
+					selOpts.IfTag = rest[i]
+				}
+			case "--no-verify":
+				selOpts.NoVerify = true
+			case "--timeout":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						selOpts.Timeout = d
+					}
 				}
 			case "--clear":
 				clearFirst = true
@@ -1965,38 +2432,95 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				pos = append(pos, rest[i])
 			}
 		}
+		if whereSpec != "" {
+			parsed, err := parseIOSWaitCondition(whereSpec)
+			if err != nil {
+				return fail(err)
+			}
+			if selOpts.Condition.Text == "" {
+				selOpts.Condition.Text = parsed.Text
+			}
+			if selOpts.Condition.Label == "" {
+				selOpts.Condition.Label = parsed.Label
+			}
+			if selOpts.Condition.ID == "" {
+				selOpts.Condition.ID = parsed.ID
+			}
+			if selOpts.Condition.Type == "" {
+				selOpts.Condition.Type = parsed.Type
+			}
+			if selOpts.Condition.Trait == "" {
+				selOpts.Condition.Trait = parsed.Trait
+			}
+		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse ios fill [eN | x y] <text> [--clear] [--enter]"))
+			return fail(errors.New("usage: posse ios fill [eN | x y | --id/--label/--type/--where] <text> [--clear] [--enter]"))
 		}
 		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
 		if anyDev.Physical {
-			return s.runPhysicalFill(ctx, anyDev.PhysDev, pos, clearFirst, pressEnter, useOCR, noObserve, settle, emit, fail, out)
+			return s.runPhysicalFill(ctx, anyDev.PhysDev, pos, selOpts, clearFirst, pressEnter, useOCR, noObserve, settle, emit, fail, out)
 		}
 		if !requireSimToolchain() {
 			return fail(tcErr)
 		}
 		dev := anyDev.SimDev
+		simObsOnly := func() (*deviceui.Observation, error) {
+			_, obs, oerr := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
+			return obs, oerr
+		}
 		baselineSig := s.baselineObservationSignature(dev.UDID)
 		var target *image.Point
 		var rw, rh int
 		var text string
 		var targetIsPassword, targetByCoord bool
+		var selRes *deviceui.SelectResult
 		switch {
-		case len(pos) >= 2 && isIOSElementRef(pos[0]):
-			if node, _, rerr := s.snapshotStore(dev.UDID).ResolveRef(pos[0], 0); rerr == nil && node.HasTrait("password") {
-				targetIsPassword = true
-			}
-			pt, w, h, _, err := s.resolveIOSPoint(dev.UDID, pos[:1])
+		case hasIOSCondition(selOpts.Condition):
+			sr, obs, err := s.resolveIOSSelectorOpts(ctx, simObsOnly, deviceui.SelectOptions{
+				Condition:     selOpts.Condition,
+				Strict:        selOpts.Strict,
+				Index:         selOpts.Index,
+				HasIndex:      selOpts.HasIndex,
+				AllowDisabled: selOpts.AllowDisabled,
+				IfTag:         selOpts.IfTag,
+			}, selOpts.Timeout)
 			if err != nil {
 				return fail(err)
+			}
+			selRes = &sr
+			if sr.Node.HasTrait("password") {
+				targetIsPassword = true
+			}
+			pt := sr.Node.Bounds.Center()
+			target = &pt
+			if obs != nil {
+				rw, rh = obs.Width, obs.Height
+			}
+			text = strings.Join(pos, " ")
+		case len(pos) >= 2 && isIOSElementRef(pos[0]):
+			node, pt, w, h, err := s.verifyIOSRefAndTag(ctx, dev.UDID, pos[0], selOpts.IfTag, selOpts.NoVerify, simObsOnly)
+			if err != nil {
+				return fail(err)
+			}
+			if node.HasTrait("password") {
+				targetIsPassword = true
 			}
 			target = &pt
 			rw, rh = w, h
 			text = strings.Join(pos[1:], " ")
 		case len(pos) >= 3:
+			if selOpts.IfTag != "" {
+				curObs, oerr := simObsOnly()
+				if oerr != nil {
+					return fail(oerr)
+				}
+				if err := deviceui.ValidateIfTag(curObs, selOpts.IfTag); err != nil {
+					return fail(err)
+				}
+			}
 			if x, err1 := strconv.Atoi(pos[0]); err1 == nil {
 				if y, err2 := strconv.Atoi(pos[1]); err2 == nil {
 					pt := image.Pt(x, y)
@@ -2008,6 +2532,15 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			}
 			text = strings.Join(pos, " ")
 		default:
+			if selOpts.IfTag != "" {
+				curObs, oerr := simObsOnly()
+				if oerr != nil {
+					return fail(oerr)
+				}
+				if err := deviceui.ValidateIfTag(curObs, selOpts.IfTag); err != nil {
+					return fail(err)
+				}
+			}
 			text = strings.Join(pos, " ")
 		}
 		if !targetIsPassword && target == nil {
@@ -2044,6 +2577,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}
 		obs, settleSt := postObserveSafe(dev.UDID, baselineSig, useOCR, noObserve, targetIsPassword, settle)
 		payload := map[string]any{"filled": true, "observation": obs}
+		attachIOSSelectMeta(payload, selRes)
 		if settleSt != nil {
 			payload["settle"] = settleSt
 		}
@@ -2314,6 +2848,36 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			ae.WithBatchProgress(stepResults, completed, idx)
 			return ae
 		}
+		buildStepCond := func(st iosBatchStep, includeText bool) (deviceui.Condition, error) {
+			var c deviceui.Condition
+			if st.Where != "" {
+				parsed, err := parseIOSWaitCondition(st.Where)
+				if err != nil {
+					return c, err
+				}
+				c = parsed
+			}
+			if includeText && st.Text != "" {
+				c.Text = st.Text
+			}
+			if st.Label != "" {
+				c.Label = st.Label
+			}
+			if st.ID != "" {
+				c.ID = st.ID
+			}
+			if st.Type != "" {
+				c.Type = st.Type
+			}
+			if st.Trait != "" {
+				c.Trait = st.Trait
+			}
+			return c, nil
+		}
+		simBatchObs := func() (*deviceui.Observation, error) {
+			_, obs, oerr := s.observeIOSWithPrivacy(ctx, tc, dev.UDID, useOCR && !anyPasswordFilled, anyPasswordFilled, deviceui.FilterOptions{})
+			return obs, oerr
+		}
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
 			for idx, st := range steps {
 				act := strings.ToLower(st.Action)
@@ -2327,14 +2891,44 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				case "tap":
 					var pt image.Point
 					tw, th := w, h
-					if st.Ref != "" {
-						node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
+					cond, cerr := buildStepCond(st, true)
+					if cerr != nil {
+						return makeBatchErr(idx, "tap", deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, cerr)
+					}
+					if hasIOSCondition(cond) {
+						sr, obs, err := s.resolveIOSSelectorOpts(ctx, simBatchObs, deviceui.SelectOptions{
+							Condition:     cond,
+							Strict:        st.Strict,
+							Index:         st.Index,
+							HasIndex:      st.HasIndex || st.Index > 0,
+							AllowDisabled: st.AllowDisabled,
+							IfTag:         st.IfTag,
+						}, time.Duration(st.TimeoutMs)*time.Millisecond)
 						if err != nil {
-							return makeBatchErr(idx, "tap", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+							code := deviceui.ErrCodeElementNotFound
+							var ae *deviceui.ActionError
+							if errors.As(err, &ae) && ae.Code != "" {
+								code = ae.Code
+							}
+							return makeBatchErr(idx, "tap", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
 						}
-						pt = node.Bounds.Center()
-						if sz.X > 0 && sz.Y > 0 {
-							tw, th = sz.X, sz.Y
+						pt = sr.Node.Bounds.Center()
+						if obs != nil && obs.Width > 0 && obs.Height > 0 {
+							tw, th = obs.Width, obs.Height
+						}
+					} else if st.Ref != "" {
+						_, vpt, vw, vh, err := s.verifyIOSRefAndTag(ctx, dev.UDID, st.Ref, st.IfTag, st.NoVerify, simBatchObs)
+						if err != nil {
+							code := deviceui.ErrCodeElementNotFound
+							var ae *deviceui.ActionError
+							if errors.As(err, &ae) && ae.Code != "" {
+								code = ae.Code
+							}
+							return makeBatchErr(idx, "tap", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
+						}
+						pt = vpt
+						if vw > 0 && vh > 0 {
+							tw, th = vw, vh
 						}
 					} else {
 						pt = image.Pt(st.X, st.Y)
@@ -2371,19 +2965,53 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 					tw, th := w, h
 					stepPassword := false
 					stepByCoord := false
-					if st.Ref != "" {
-						node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
+					cond, cerr := buildStepCond(st, false)
+					if cerr != nil {
+						return makeBatchErr(idx, "fill", deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, cerr)
+					}
+					if hasIOSCondition(cond) {
+						sr, obs, err := s.resolveIOSSelectorOpts(ctx, simBatchObs, deviceui.SelectOptions{
+							Condition:     cond,
+							Strict:        st.Strict,
+							Index:         st.Index,
+							HasIndex:      st.HasIndex || st.Index > 0,
+							AllowDisabled: st.AllowDisabled,
+							IfTag:         st.IfTag,
+						}, time.Duration(st.TimeoutMs)*time.Millisecond)
 						if err != nil {
-							return makeBatchErr(idx, "fill", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+							code := deviceui.ErrCodeElementNotFound
+							var ae *deviceui.ActionError
+							if errors.As(err, &ae) && ae.Code != "" {
+								code = ae.Code
+							}
+							return makeBatchErr(idx, "fill", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
+						}
+						if sr.Node.HasTrait("password") {
+							anyPasswordFilled = true
+							stepPassword = true
+						}
+						pt := sr.Node.Bounds.Center()
+						target = &pt
+						if obs != nil && obs.Width > 0 && obs.Height > 0 {
+							tw, th = obs.Width, obs.Height
+						}
+					} else if st.Ref != "" {
+						node, vpt, vw, vh, err := s.verifyIOSRefAndTag(ctx, dev.UDID, st.Ref, st.IfTag, st.NoVerify, simBatchObs)
+						if err != nil {
+							code := deviceui.ErrCodeElementNotFound
+							var ae *deviceui.ActionError
+							if errors.As(err, &ae) && ae.Code != "" {
+								code = ae.Code
+							}
+							return makeBatchErr(idx, "fill", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
 						}
 						if node.HasTrait("password") {
 							anyPasswordFilled = true
 							stepPassword = true
 						}
-						pt := node.Bounds.Center()
-						target = &pt
-						if sz.X > 0 && sz.Y > 0 {
-							tw, th = sz.X, sz.Y
+						target = &vpt
+						if vw > 0 && vh > 0 {
+							tw, th = vw, vh
 						}
 					} else {
 						if st.X > 0 || st.Y > 0 {
