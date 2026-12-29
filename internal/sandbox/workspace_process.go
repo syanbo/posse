@@ -304,10 +304,29 @@ func ProfileSeatbeltWorkspaceProcess(s WorkspaceProcessSpec) (string, []string, 
 	if !isManagedPosseWorktree(wsDir, defaultPosseHome) {
 		denyWrite = append(denyWrite, defaultPosseHome)
 	}
+	var denyWriteLiterals []string
+	// 裸仓派生的 worktree 元数据路径（如 myproj.git/worktrees/<wt>）不含 /.git/，需按参数化路径显式锁死其敏感入口。
+	if len(wtSubs) > 0 {
+		gitDir := wtSubs[0]
+		denyWriteLiterals = append(denyWriteLiterals, gitDir)
+		for _, name := range []string{
+			"hooks",
+			"commondir", "commondir.lock",
+			"gitdir", "gitdir.lock",
+			"config", "config.lock",
+			"config.worktree", "config.worktree.lock",
+		} {
+			denyWrite = append(denyWrite, filepath.Join(gitDir, name))
+		}
+	}
 	denyWrite = append(denyWrite, s.DenyWrite...)
 	denyWrite, err = resolveUniquePaths(denyWrite)
 	if err != nil {
 		return "", nil, fmt.Errorf("resolve workspace deny write paths: %w", err)
+	}
+	denyWriteLiterals, err = resolveUniquePaths(denyWriteLiterals)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve workspace deny write literals: %w", err)
 	}
 	if len(writeSubpaths) == 0 {
 		return "", nil, errors.New("workspace write subpaths must not be empty")
@@ -345,10 +364,14 @@ func ProfileSeatbeltWorkspaceProcess(s WorkspaceProcessSpec) (string, []string, 
 		addParam(k, dw)
 		fmt.Fprintf(&b, "  (subpath (param %q))\n", k)
 	}
-	// 严禁改写任意 git hooks 与 git config（含 worktree 独立 config.worktree 与锁文件）
-	b.WriteString("  (regex #\"/\\.git/hooks(/|$)\")\n")
-	b.WriteString("  (regex #\"/\\.git/config(\\.[^/]*)?$\")\n")
-	b.WriteString("  (regex #\"/\\.git/worktrees/[^/]+/config(\\.[^/]*)?$\"))\n")
+	for i, dl := range denyWriteLiterals {
+		k := fmt.Sprintf("DWLIT%d", i)
+		addParam(k, dl)
+		fmt.Fprintf(&b, "  (literal (param %q))\n", k)
+	}
+	// 严禁改写或重命名任意 .git 元数据入口、git hooks 与 git config（含 worktree 与 submodule）
+	writeGitProtectionSBPL(&b)
+	b.WriteString(")\n")
 
 	return b.String(), slices.Clip(params), nil
 }

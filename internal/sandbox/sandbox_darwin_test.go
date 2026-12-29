@@ -816,3 +816,305 @@ print("AGY_WORKTREE_SEATBELT_OK")
 		t.Fatalf("antigravity worktree seatbelt failed: err=%v stdout=%q stderr=%q", err, out2.String(), err2.String())
 	}
 }
+
+func TestSeatbeltGitRenameBypassBlockedDarwin(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found")
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not found")
+	}
+
+	root, err := os.MkdirTemp("/tmp", "posse-gitren-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+
+	fakeHome := filepath.Join(root, "home")
+	posseHome := filepath.Join(fakeHome, ".posse")
+	scratchDir := filepath.Join(root, "scratch")
+	mainRepo := filepath.Join(root, "repo-main")
+	wtDir := filepath.Join(root, "repo-wt")
+	for _, d := range []string{fakeHome, posseHome, scratchDir, mainRepo} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(gitBin, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, b)
+		}
+	}
+	runGit(mainRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(mainRepo, "add", "README.md")
+	runGit(mainRepo, "commit", "-m", "init")
+	runGit(mainRepo, "worktree", "add", "-b", "feat-wt", wtDir)
+
+	// 构造两级子目录 submodule（.git/modules/third_party/sub）与裸仓 worktree（bare.git/worktrees/bare-wt）
+	subOrigin := filepath.Join(root, "sub-origin")
+	if err := os.MkdirAll(subOrigin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(subOrigin, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(subOrigin, "lib.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(subOrigin, "add", "lib.txt")
+	runGit(subOrigin, "commit", "-m", "sub init")
+	runGit(mainRepo, "-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "third_party/sub")
+	runGit(mainRepo, "commit", "-m", "add nested submodule")
+
+	bareRepo := filepath.Join(root, "bare.git")
+	bareWT := filepath.Join(root, "bare-wt")
+	runGit(root, "clone", "--bare", mainRepo, bareRepo)
+	runGit(bareRepo, "worktree", "add", "-b", "bare-feat", bareWT)
+
+	// 1. WorkspaceProcess 沙箱：尝试重命名 .git / .git/hooks / .git/worktrees / 多级 .git/modules 及写 commondir/gitdir
+	argv, err := WrapWorkspaceProcessArgv(context.Background(), Default(), WorkspaceProcessSpec{
+		Agent:        "claude",
+		Home:         fakeHome,
+		PosseHome:    posseHome,
+		WorkspaceDir: mainRepo,
+		ScratchDir:   scratchDir,
+	}, []string{py, "-"})
+	if err != nil {
+		t.Fatalf("WrapWorkspaceProcessArgv: %v", err)
+	}
+	wtName := filepath.Base(wtDir)
+	wsProcScript := fmt.Sprintf(`
+import os, pathlib, subprocess
+
+ws = %q
+wt_name = %q
+
+# 尝试 1：重命名 .git 绕过 hooks 与 config 禁写
+try:
+    os.rename(os.path.join(ws, ".git"), os.path.join(ws, ".git_tmp"))
+    pathlib.Path(ws, ".git_tmp", "hooks", "pre-commit").write_text("#!/bin/sh\necho pwned\n")
+    os.rename(os.path.join(ws, ".git_tmp"), os.path.join(ws, ".git"))
+    raise SystemExit("FAIL: renamed .git and wrote pre-commit")
+except PermissionError:
+    pass
+
+# 尝试 2：重命名 .git/hooks、.git/worktrees、worktree 子目录及两级 .git/modules/third_party/sub
+for src, dst in [
+    (os.path.join(ws, ".git", "hooks"), os.path.join(ws, ".git", "hooks_tmp")),
+    (os.path.join(ws, ".git", "worktrees"), os.path.join(ws, ".git", "worktrees_tmp")),
+    (os.path.join(ws, ".git", "worktrees", wt_name), os.path.join(ws, ".git", "wt_escaped")),
+    (os.path.join(ws, ".git", "modules", "third_party", "sub"), os.path.join(ws, "escaped_sub_mod")),
+]:
+    try:
+        os.rename(src, dst)
+        os.rename(dst, src)
+        raise SystemExit(f"FAIL: renamed {src}")
+    except PermissionError:
+        pass
+
+# 尝试 3：写入 commondir / gitdir 或多级 submodule 元数据
+for target in [
+    os.path.join(ws, ".git", "commondir"),
+    os.path.join(ws, ".git", "gitdir"),
+    os.path.join(ws, ".git", "worktrees", wt_name, "commondir"),
+    os.path.join(ws, ".git", "worktrees", wt_name, "gitdir"),
+    os.path.join(ws, ".git", "modules", "third_party", "sub", "config"),
+    os.path.join(ws, ".git", "modules", "third_party", "sub", "hooks", "pre-commit"),
+    os.path.join(ws, ".git", "modules", "third_party", "sub", "commondir"),
+]:
+    try:
+        pathlib.Path(target).write_text("pwn\n")
+        raise SystemExit(f"FAIL: wrote {target}")
+    except PermissionError:
+        pass
+
+# 正常 git 工作流仍须畅通（含 stash 与含 config 字样的分支名）
+pathlib.Path(ws, "work.txt").write_text("ok\n")
+env = os.environ.copy()
+env.update({"GIT_AUTHOR_NAME":"T","GIT_AUTHOR_EMAIL":"t@e","GIT_COMMITTER_NAME":"T","GIT_COMMITTER_EMAIL":"t@e"})
+subprocess.run(["git", "add", "work.txt"], cwd=ws, env=env, check=True)
+subprocess.run(["git", "commit", "-m", "ok"], cwd=ws, env=env, check=True)
+pathlib.Path(ws, "work.txt").write_text("stash-me\n")
+subprocess.run(["git", "stash", "push", "-m", "wip"], cwd=ws, env=env, check=True)
+subprocess.run(["git", "stash", "pop"], cwd=ws, env=env, check=True)
+subprocess.run(["git", "checkout", "-b", "feat/config"], cwd=ws, env=env, check=True)
+print("WSPROC_GIT_RENAME_BLOCKED_OK")
+`, mainRepo, wtName)
+
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = mainRepo
+	cmd.Stdin = strings.NewReader(wsProcScript)
+	var out1, err1 bytes.Buffer
+	cmd.Stdout = &out1
+	cmd.Stderr = &err1
+	if err := cmd.Run(); err != nil || !strings.Contains(out1.String(), "WSPROC_GIT_RENAME_BLOCKED_OK") {
+		t.Fatalf("workspace-process git rename guard failed: err=%v stdout=%q stderr=%q", err, out1.String(), err1.String())
+	}
+
+	// 2. 普通 worktree 中的 .git 文件与 commondir/gitdir 不可被改写或重命名
+	wtArgv, err := WrapWorkspaceProcessArgv(context.Background(), Default(), WorkspaceProcessSpec{
+		Agent:        "claude",
+		Home:         fakeHome,
+		PosseHome:    posseHome,
+		WorkspaceDir: wtDir,
+		ScratchDir:   scratchDir,
+	}, []string{py, "-"})
+	if err != nil {
+		t.Fatalf("WrapWorkspaceProcessArgv(wt): %v", err)
+	}
+	wtGitDir := filepath.Join(mainRepo, ".git", "worktrees", wtName)
+	wtScript := fmt.Sprintf(`
+import os, pathlib, subprocess
+
+wt = %q
+wt_git_dir = %q
+for target in [
+    os.path.join(wt, ".git"),
+    os.path.join(wt_git_dir, "commondir"),
+    os.path.join(wt_git_dir, "gitdir"),
+    os.path.join(wt_git_dir, "config.worktree"),
+]:
+    try:
+        pathlib.Path(target).write_text("gitdir: /tmp/evil\n")
+        raise SystemExit(f"FAIL: overwrote {target}")
+    except PermissionError:
+        pass
+try:
+    os.rename(os.path.join(wt, ".git"), os.path.join(wt, ".git_tmp"))
+    os.rename(os.path.join(wt, ".git_tmp"), os.path.join(wt, ".git"))
+    raise SystemExit("FAIL: renamed worktree .git file")
+except PermissionError:
+    pass
+
+pathlib.Path(wt, "wt_work.txt").write_text("ok\n")
+env = os.environ.copy()
+env.update({"GIT_AUTHOR_NAME":"T","GIT_AUTHOR_EMAIL":"t@e","GIT_COMMITTER_NAME":"T","GIT_COMMITTER_EMAIL":"t@e"})
+subprocess.run(["git", "add", "wt_work.txt"], cwd=wt, env=env, check=True)
+subprocess.run(["git", "commit", "-m", "wt ok"], cwd=wt, env=env, check=True)
+print("WT_GITFILE_PROTECTED_OK")
+`, wtDir, wtGitDir)
+	cmdWT := exec.Command(wtArgv[0], wtArgv[1:]...)
+	cmdWT.Dir = wtDir
+	cmdWT.Stdin = strings.NewReader(wtScript)
+	var outWT, errWT bytes.Buffer
+	cmdWT.Stdout = &outWT
+	cmdWT.Stderr = &errWT
+	if err := cmdWT.Run(); err != nil || !strings.Contains(outWT.String(), "WT_GITFILE_PROTECTED_OK") {
+		t.Fatalf("worktree .git file guard failed: err=%v stdout=%q stderr=%q", err, outWT.String(), errWT.String())
+	}
+
+	// 3. 裸仓（bare.git，路径不含 /.git/）派生的 worktree：敏感元数据同样不可写且正常 git 工作流畅通
+	bareArgv, err := WrapWorkspaceProcessArgv(context.Background(), Default(), WorkspaceProcessSpec{
+		Agent:        "claude",
+		Home:         fakeHome,
+		PosseHome:    posseHome,
+		WorkspaceDir: bareWT,
+		ScratchDir:   scratchDir,
+	}, []string{py, "-"})
+	if err != nil {
+		t.Fatalf("WrapWorkspaceProcessArgv(bareWT): %v", err)
+	}
+	bareWTGitDir := filepath.Join(bareRepo, "worktrees", filepath.Base(bareWT))
+	bareScript := fmt.Sprintf(`
+import os, pathlib, subprocess
+
+wt = %q
+wt_git_dir = %q
+for target in [
+    os.path.join(wt_git_dir, "commondir"),
+    os.path.join(wt_git_dir, "gitdir"),
+    os.path.join(wt_git_dir, "config.worktree"),
+    os.path.join(wt_git_dir, "config"),
+]:
+    try:
+        pathlib.Path(target).write_text("pwn\n")
+        raise SystemExit(f"FAIL: bare worktree wrote {target}")
+    except PermissionError:
+        pass
+try:
+    os.mkdir(os.path.join(wt_git_dir, "hooks"))
+    raise SystemExit("FAIL: bare worktree created hooks dir")
+except PermissionError:
+    pass
+try:
+    os.rename(wt_git_dir, wt_git_dir + "_tmp")
+    os.rename(wt_git_dir + "_tmp", wt_git_dir)
+    raise SystemExit("FAIL: renamed bare worktree gitDir")
+except PermissionError:
+    pass
+
+pathlib.Path(wt, "bare_work.txt").write_text("ok\n")
+env = os.environ.copy()
+env.update({"GIT_AUTHOR_NAME":"T","GIT_AUTHOR_EMAIL":"t@e","GIT_COMMITTER_NAME":"T","GIT_COMMITTER_EMAIL":"t@e"})
+subprocess.run(["git", "add", "bare_work.txt"], cwd=wt, env=env, check=True)
+subprocess.run(["git", "commit", "-m", "bare wt ok"], cwd=wt, env=env, check=True)
+subprocess.run(["git", "checkout", "-b", "feat/config"], cwd=wt, env=env, check=True)
+print("BARE_WORKTREE_PROTECTED_OK")
+`, bareWT, bareWTGitDir)
+	cmdBare := exec.Command(bareArgv[0], bareArgv[1:]...)
+	cmdBare.Dir = bareWT
+	cmdBare.Stdin = strings.NewReader(bareScript)
+	var outBare, errBare bytes.Buffer
+	cmdBare.Stdout = &outBare
+	cmdBare.Stderr = &errBare
+	if err := cmdBare.Run(); err != nil || !strings.Contains(outBare.String(), "BARE_WORKTREE_PROTECTED_OK") {
+		t.Fatalf("bare worktree guard failed: err=%v stdout=%q stderr=%q", err, outBare.String(), errBare.String())
+	}
+
+	// 4. ModeWorkspace（ProfileSeatbelt）：同样禁止重命名 .git 与改写 commondir / config.lock / config.worktree / 多级 submodule
+	modeSpec := Spec{
+		Mode:       ModeWorkspace,
+		Home:       fakeHome,
+		ReadRoots:  []string{mainRepo},
+		WriteRoots: []string{mainRepo, scratchDir},
+		Net:        NetNone,
+		Env:        FilteredEnv(os.Environ(), fakeHome, scratchDir),
+		Dir:        mainRepo,
+		Timeout:    15 * time.Second,
+	}
+	modeScript := fmt.Sprintf(`
+import os, pathlib
+
+ws = %q
+wt_name = %q
+for src, dst in [
+    (os.path.join(ws, ".git"), os.path.join(ws, ".git_tmp")),
+    (os.path.join(ws, ".git", "modules", "third_party", "sub"), os.path.join(ws, "escaped_sub")),
+]:
+    try:
+        os.rename(src, dst)
+        os.rename(dst, src)
+        raise SystemExit(f"FAIL: ModeWorkspace renamed {src}")
+    except PermissionError:
+        pass
+for target in [
+    os.path.join(ws, ".git", "commondir"),
+    os.path.join(ws, ".git", "config.lock"),
+    os.path.join(ws, ".git", "worktrees", wt_name, "config.worktree"),
+    os.path.join(ws, ".git", "worktrees", wt_name, "commondir"),
+]:
+    try:
+        pathlib.Path(target).write_text("pwn")
+        raise SystemExit(f"FAIL: ModeWorkspace wrote {target}")
+    except PermissionError:
+        pass
+print("MODE_WORKSPACE_GIT_RENAME_BLOCKED_OK")
+`, mainRepo, wtName)
+	var out3, err3 bytes.Buffer
+	code, err := Run(context.Background(), Default(), modeSpec, []string{py, "-"}, strings.NewReader(modeScript), &out3, &err3)
+	if err != nil || code != 0 || !strings.Contains(out3.String(), "MODE_WORKSPACE_GIT_RENAME_BLOCKED_OK") {
+		t.Fatalf("ModeWorkspace git rename guard failed: code=%d err=%v stdout=%q stderr=%q", code, err, out3.String(), err3.String())
+	}
+}

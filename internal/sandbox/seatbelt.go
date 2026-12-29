@@ -93,8 +93,8 @@ func ProfileSeatbelt(s Spec) (string, []string, error) {
 			addParam(k, dw)
 			fmt.Fprintf(&b, "  (subpath (param %q))\n", k)
 		}
-		b.WriteString("  (regex #\"/\\.git/hooks(/|$)\")\n")
-		b.WriteString("  (regex #\"/\\.git/config$\"))\n")
+		writeGitProtectionSBPL(&b)
+		b.WriteString(")\n")
 	}
 
 	// 2. 读保护：HOME 默认全拒，仅放行工作区/scratch/受控笔记及其祖先目录 metadata
@@ -147,6 +147,23 @@ func ProfileSeatbelt(s Spec) (string, []string, error) {
 	b.WriteString("(deny lsopen)\n")
 
 	return b.String(), params, nil
+}
+
+// writeGitProtectionSBPL 追加共享的 Git 写保护正则到已打开的 (deny file-write* ...) 块内。
+// 除 hooks 与 config* 外，还保护 .git 本身（目录或 worktree .git 文件）、commondir/gitdir 重定向文件，
+// 以及 .git/worktrees 与 .git/modules 入口，防止通过 rename(2) 移走目录再改写 hooks/config，
+// 或改写 .git / commondir / gitdir 指针将 Git 元数据重定向到沙箱内可控目录。
+func writeGitProtectionSBPL(b *strings.Builder) {
+	b.WriteString("  (regex #\"/\\.git$\")\n")
+	b.WriteString("  (regex #\"/\\.git/hooks(/|$)\")\n")
+	b.WriteString("  (regex #\"/\\.git/config(\\.[^/]*)?$\")\n")
+	b.WriteString("  (regex #\"/\\.git/(commondir|gitdir)(\\.[^/]*)?$\")\n")
+	b.WriteString("  (regex #\"/\\.git/worktrees$\")\n")
+	b.WriteString("  (regex #\"/\\.git/worktrees/[^/]+$\")\n")
+	b.WriteString("  (regex #\"/\\.git/worktrees/[^/]+/hooks(/|$)\")\n")
+	b.WriteString("  (regex #\"/\\.git/worktrees/[^/]+/config(\\.[^/]*)?$\")\n")
+	b.WriteString("  (regex #\"/\\.git/worktrees/[^/]+/(commondir|gitdir)(\\.[^/]*)?$\")\n")
+	b.WriteString("  (regex #\"/\\.git/modules(/|$)\")\n")
 }
 
 func resolveUniquePaths(raw []string) ([]string, error) {
