@@ -894,6 +894,12 @@ func sortItems(items []UsageItem) {
 
 // TranscriptPath 找一个会话的文件：hooks 报过路径就用它，否则按各家的目录结构和会话 ID 找。找不到返回空。
 func TranscriptPath(agent, sessionID, reported string) string {
+	return TranscriptPathIn("", agent, sessionID, reported)
+}
+
+// TranscriptPathIn 在指定数据根目录 home（为空时回退 os.UserHomeDir）下查找会话 transcript 路径，
+// 同时兼容 Codex 压缩后的 .jsonl.zst 文件。
+func TranscriptPathIn(home, agent, sessionID, reported string) string {
 	if agent == "grok" {
 		reported = grokSnapshot(reported)
 	}
@@ -910,9 +916,12 @@ func TranscriptPath(agent, sessionID, reported string) string {
 	if sessionID == "" || strings.ContainsAny(sessionID, `/\*?[`) {
 		return ""
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
 	}
 	if agent == "opencode" {
 		db := opencodeDBPathForHome(home)
@@ -935,7 +944,10 @@ func TranscriptPath(agent, sessionID, reported string) string {
 			filepath.Join(home, ".cursor", "projects", "*", "agent-transcripts", sessionID, sessionID+".jsonl"),
 		}
 	case "codex":
-		patterns = []string{filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+sessionID+".jsonl")}
+		patterns = []string{
+			filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+sessionID+".jsonl"),
+			filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+sessionID+".jsonl.zst"),
+		}
 	default:
 		return ""
 	}

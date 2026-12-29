@@ -1770,6 +1770,7 @@ func (a *app) columnBody(w *workspace, i int) {
 			}
 		})
 		ui.DynamicOn(func() bool {
+			a.sigs.track()
 			a.sigs.cardModeSig().Get()
 			return a.isCardMode(termID)
 		}, func(cardOn bool) {

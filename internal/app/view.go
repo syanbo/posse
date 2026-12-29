@@ -3702,6 +3702,7 @@ func (a *app) sessionButtons(cur *terminalInfo, rightmost bool) {
 		if canFlipCardMode(cur) {
 			termID := cur.ID
 			ui.DynamicOn(func() bool {
+				a.sigs.track()
 				a.sigs.cardModeSig().Get()
 				return a.isCardMode(termID)
 			}, func(inCard bool) {

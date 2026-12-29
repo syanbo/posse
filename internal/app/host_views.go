@@ -260,6 +260,7 @@ func (v *hostViews) focused() bool {
 }
 
 func (v *hostViews) copyPreferences(a *app) {
+	prevDefaultView := a.state.DefaultSessionView
 	if a != v.local {
 		copyWindowPreferences(&a.state, v.local.state)
 	}
@@ -275,6 +276,9 @@ func (v *hostViews) copyPreferences(a *app) {
 	a.applyTermFont()
 	a.applyCopyOnSelect()
 	a.applyInlineImages()
+	if a.state.DefaultSessionView != prevDefaultView {
+		a.markCardModeDirty()
+	}
 	if a.editorSize != prevEditorSize && len(a.cardViews) > 0 {
 		a.markCardViewDirty()
 	}
@@ -326,6 +330,7 @@ func copyWindowPreferences(dst *uiState, src uiState) {
 	dst.TermCopyOnSelect, dst.TermInlineImagesOff, dst.LinkClickOpens, dst.LinkSwapSystem = src.TermCopyOnSelect, src.TermInlineImagesOff, src.LinkClickOpens, src.LinkSwapSystem
 	dst.NotifyOff, dst.BadgeOff, dst.CloseNoConfirm = src.NotifyOff, src.BadgeOff, src.CloseNoConfirm
 	dst.DoubleShift, dst.SessionButtonsHidden = src.DoubleShift, src.SessionButtonsHidden
+	dst.DefaultSessionView = src.DefaultSessionView
 	dst.UsageRemaining, dst.UsageCompact, dst.ImageCheckerOff, dst.UsageSkillsOnly, dst.UsageWebOnly = src.UsageRemaining, src.UsageCompact, src.ImageCheckerOff, src.UsageSkillsOnly, src.UsageWebOnly
 	dst.UsageOrder = slices.Clone(src.UsageOrder)
 	dst.HistoryByFolder, dst.ChangesByDir, dst.GitInTabBar, dst.DiffExpandUnchanged = src.HistoryByFolder, src.ChangesByDir, src.GitInTabBar, src.DiffExpandUnchanged

@@ -51607,6 +51607,60 @@ func (msgs Messages) CardRefreshFailed(error string) string {
 	return Catalog.Format(msgs.locale, "cardRefreshFailed", map[string]any{"error": error})
 }
 
+// CardLoadEarlier says "Load earlier messages"
+// in the language the app shows.
+//
+// Top list button in card view to fetch an older page of conversation
+// messages.
+func CardLoadEarlier() string {
+	return Catalog.Say("cardLoadEarlier", nil)
+}
+
+// CardLoadEarlier says "Load earlier messages"
+// in the language of msgs.
+//
+// Top list button in card view to fetch an older page of conversation
+// messages.
+func (msgs Messages) CardLoadEarlier() string {
+	return Catalog.Format(msgs.locale, "cardLoadEarlier", nil)
+}
+
+// CardLoadingEarlier says "Loading earlier messages…"
+// in the language the app shows.
+//
+// Top list indicator shown in card view while an older page of conversation
+// messages is loading.
+func CardLoadingEarlier() string {
+	return Catalog.Say("cardLoadingEarlier", nil)
+}
+
+// CardLoadingEarlier says "Loading earlier messages…"
+// in the language of msgs.
+//
+// Top list indicator shown in card view while an older page of conversation
+// messages is loading.
+func (msgs Messages) CardLoadingEarlier() string {
+	return Catalog.Format(msgs.locale, "cardLoadingEarlier", nil)
+}
+
+// CardUnconfirmedSend says "Still in terminal input — not submitted yet"
+// in the language the app shows.
+//
+// Status note under an optimistic sent message when the text is still
+// sitting unsubmitted in the terminal input box.
+func CardUnconfirmedSend() string {
+	return Catalog.Say("cardUnconfirmedSend", nil)
+}
+
+// CardUnconfirmedSend says "Still in terminal input — not submitted yet"
+// in the language of msgs.
+//
+// Status note under an optimistic sent message when the text is still
+// sitting unsubmitted in the terminal input box.
+func (msgs Messages) CardUnconfirmedSend() string {
+	return Catalog.Format(msgs.locale, "cardUnconfirmedSend", nil)
+}
+
 // InstructionsTab says "Instructions"
 // in the language the app shows.
 //

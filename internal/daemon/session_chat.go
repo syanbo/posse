@@ -46,7 +46,7 @@ func (d *Daemon) terminalChatSessionID(s *session) string {
 	return s.Agent().SessionID
 }
 
-func (d *Daemon) terminalChatTarget(s *session) (agentName, sessionID, transcriptPath string) {
+func (d *Daemon) terminalChatTarget(ctx context.Context, s *session, skipLookup bool) (agentName, sessionID, transcriptPath string) {
 	if s == nil {
 		return "", "", ""
 	}
@@ -75,8 +75,21 @@ func (d *Daemon) terminalChatTarget(s *session) (agentName, sessionID, transcrip
 		sid = st.SessionID
 	}
 	tpath := st.TranscriptPath
-	if (tpath == "" || (st.SessionID != "" && sid != "" && st.SessionID != sid)) && sid != "" {
-		tpath = history.TranscriptPath(ag, sid, "")
+	if st.SessionID != "" && sid != "" && st.SessionID != sid {
+		tpath = ""
+	}
+	if tpath == "" && sid != "" && !skipLookup {
+		tpath = history.TranscriptPathIn(d.agentDataHome(), ag, sid, "")
+		if tpath == "" {
+			if idx, err := d.historyIndex(); err == nil && idx != nil {
+				qctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+				hs, findErr := idx.FindAgentSession(qctx, ag, sid)
+				cancel()
+				if findErr == nil && hs.Path != "" {
+					tpath = hs.Path
+				}
+			}
+		}
 	}
 	return ag, sid, tpath
 }
@@ -105,7 +118,7 @@ func (d *Daemon) sessionChatPage(ctx context.Context, raw json.RawMessage) (any,
 			},
 		}, nil
 	}
-	ag, sid, tpath := d.terminalChatTarget(s)
+	ag, sid, tpath := d.terminalChatTarget(ctx, s, false)
 	if ag == "" || (sid == "" && tpath == "") {
 		return rpc.SessionChatPageResult{
 			Terminal: tid,
@@ -306,7 +319,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		return rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", tid)
 	}
 
-	ag, sid, tpath := d.terminalChatTarget(s)
+	ag, sid, tpath := d.terminalChatTarget(ctx, s, false)
 	rpc.WriteResult(conn, rpc.SessionChatSubscribeInit{
 		Subscribed: true,
 		Terminal:   tid,
@@ -553,6 +566,8 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		}
 	}
 
+	var lastLookupFailAt time.Time
+	var lastLookupSID string
 	runTick := func() (time.Duration, bool) {
 		cur := d.liveSession(tid)
 		if cur == nil {
@@ -565,7 +580,20 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 			})
 			return 0, false
 		}
-		curAg, curSID, curPath := d.terminalChatTarget(cur)
+		// 先跳过磁盘 glob/SQLite 回退探测读轻量元信息；仅在尚未锁定路径且超过 1s 负缓存节流时才回退查找。
+		curAg, curSID, curPath := d.terminalChatTarget(ctx, cur, true)
+		if curPath == "" && curSID != "" && (curSID != followedSID || follower.Path() == "") {
+			if curSID != lastLookupSID || time.Since(lastLookupFailAt) >= time.Second {
+				curAg, curSID, curPath = d.terminalChatTarget(ctx, cur, false)
+				if curPath == "" {
+					lastLookupSID = curSID
+					lastLookupFailAt = time.Now()
+				} else {
+					lastLookupSID = ""
+					lastLookupFailAt = time.Time{}
+				}
+			}
+		}
 		// 同终端内切换会话、切换 Agent 或 Agent 退出回纯 shell（仅在 curAg 清空时触发，不误伤 Antigravity 前台工具子命令）
 		if (curSID != "" && followedSID != "" && curSID != followedSID) ||
 			(curAg != "" && followedAgent != "" && curAg != followedAgent) ||
@@ -751,7 +779,7 @@ func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.Ses
 	}
 
 	var ctxInfo *rpc.SessionChatContext
-	resolvedPath := cmp.Or(tpath, history.TranscriptPath(ag, sid, st.TranscriptPath))
+	resolvedPath := cmp.Or(tpath, history.TranscriptPathIn(d.agentDataHome(), ag, sid, st.TranscriptPath))
 	if sid != "" || resolvedPath != "" {
 		c, ok := history.ReadReportedContext(d.cfg.Home, ag, sid, resolvedPath)
 		if !ok && resolvedPath != "" {

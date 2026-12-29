@@ -4,75 +4,133 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"hash/fnv"
+	"net/url"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/client"
 	"posse/internal/errtext"
 	"posse/internal/history"
 	"posse/internal/rpc"
 )
 
 var (
-	// cardPollInterval 是 B 面可见且会话活跃时的后台节流刷新周期，测试可按需调短。
+	// cardPollInterval 是旧版回退路径（history.show）的后台节流刷新周期，测试可按需调短。
 	cardPollInterval = 1500 * time.Millisecond
 )
 
 const (
 	// cardStreamTopPad 为顶部居中浮动状态胶囊让出呼吸空间，避免首条消息被遮挡。
 	cardStreamTopPad = 56
-	// cardStreamBottomPad 为纯阅读流底部保留舒适留白，并在等待浮卡出现时避让不压文字。
-	cardStreamBottomPad = 56
+	// cardStreamBottomPad 为阅读流底部保留舒适留白，并在浮卡出现时避让不压文字。
+	cardStreamBottomPad = 88
+	// maxKeptCardViews 限制后台驻留的未挂载 B 面会话缓存上限，避免多终端切换造成内存无界增长。
+	maxKeptCardViews = 8
+	// maxChatMDCache 限制单个会话缓存的已解析 Markdown AST 条目上限。
+	maxChatMDCache = 256
+	// maxSessionViewModes 限制 ui.json 里持久化记忆的终端视图偏好上限。
+	maxSessionViewModes = 64
+
+	sessionViewTerminal = "terminal"
+	sessionViewChat     = "chat"
 )
 
-// sessionCardView 持有单个活跃 Agent 终端的 B 面纯阅读结构化卡片流运行时状态与缓存。
+type cachedChatMD struct {
+	hash   uint64
+	blocks []mdBlock
+}
+
+// sessionCardView 持有单个活跃 Agent 终端的 B 面结构化对话流运行时状态与缓存。
 type sessionCardView struct {
 	termID   string
-	req      uint64
-	cancel   context.CancelFunc
-	pollStop func()
+	lastUsed uint64
 	mounted  int // 当前屏幕上挂载的 B 面实例数，与数据释放（closeTargetPreviews）解耦
-	loading  bool
-	err      string
-	notFound bool
 
+	// 统一增量会话流路径（session.chat.v1）
+	store              *chatStore
+	opened             map[string]bool // foldID -> 显式展开/收起覆盖；未登记时工具组跟随 cv.tools、思考组默认折叠
+	mdCache            map[string]cachedChatMD
+	chatImgs           *mdImages
+	chatImgRoot        string
+	chatImgReq         appRequest
+	lastGen            int
+	lastPrependSeq     uint64
+	pendingAnchorMsgID string
+	chatSessionID      string
+	chatTranscriptPath string
+
+	// 旧版回退路径（history.show，供不支持 session.chat.v1 的旧常驻进程使用）
+	req             uint64
+	cancel          context.CancelFunc
+	pollStop        func()
+	loading         bool
+	err             string
+	notFound        bool
 	sessionID       string
 	transcriptPath  string
 	historyGen      uint64
 	lastStatus      string
 	lastFingerprint uint64
+	detail          *historyDetail
 
-	detail   *historyDetail
 	tools    bool
 	toolsSig *ui.Signal[bool]
+	atEndSig *ui.Signal[bool]
 	scroll   *ui.ScrollState
 	listEl   *ui.ListElement[cardTranscriptRow, cardTranscriptKey]
 }
 
+type cardRowKind uint8
+
+const (
+	cardRowLoadOlder cardRowKind = iota
+	cardRowFold
+	cardRowEntry
+	cardRowSending
+)
+
+// cardTranscriptKey 是虚拟列表的稳定行键：以字符串 ID 为主键，向上翻旧页前插历史时旧行键值不变。
+// 乐观发送项与转正后的真实消息共享 cardRowEntry 键类型及相同 id（ShownAs），实现零闪烁平滑过渡。
 type cardTranscriptKey struct {
-	seq     int
-	isTools bool
+	id   string
+	kind cardRowKind
 }
 
 // cardTranscriptRow 是 B 面虚拟列表的可比较行快照：全部字段均支持值相等比较，
 // 增量刷新时历史消息行无需重建，仅新增或变化的行按需更新。
 type cardTranscriptRow struct {
+	id            string
+	origID        string
+	msgID         string
+	kind          cardRowKind
+	legacy        bool
 	seq           int
 	isTools       bool
 	role          string
 	text          string
+	imagePaths    string // 多个 image-ref 路径以 \x00 连接，保持值可比较且不受空格/括号影响
 	atUnixNano    int64
 	child         string
 	childPath     string
+	toolName      string
+	isError       bool
 	toolCount     int
 	toolSubagents int
 	expanded      bool
 	opened        bool
+	sending       bool
+	unconfirmed   bool
+	loadingOlder  bool
 	agent         string
 	sessionKey    string
 	imageReq      uint64
@@ -90,27 +148,66 @@ const (
 	cardBodyList
 )
 
-// canFlipCardMode 报告终端是否支持 A 面（PTY）↔ B 面（结构化阅读视图）双面翻转。
+// canFlipCardMode 报告终端是否支持 A 面（PTY）↔ B 面（结构化对话视图）双面翻转。
 func canFlipCardMode(t *terminalInfo) bool {
 	return t != nil && t.Agent != "" && !t.Parked && !t.Lost
 }
 
-// isCardMode 报告指定终端当前是否处于 B 面结构化阅读视图。
+// isCardMode 报告指定终端当前是否处于 B 面结构化对话视图：
+// 优先读本次运行时的显式状态，其次读持久化终端偏好，最后回退全局默认视图配置。
 func (a *app) isCardMode(termID string) bool {
-	if a == nil || termID == "" || !a.cardMode[termID] {
+	if a == nil || termID == "" {
 		return false
 	}
 	_, t := a.findTerminal(termID)
-	return canFlipCardMode(t)
+	if !canFlipCardMode(t) {
+		return false
+	}
+	if on, ok := a.cardMode[termID]; ok {
+		return on
+	}
+	if mode, ok := a.state.SessionViewModes[termID]; ok {
+		return mode == sessionViewChat
+	}
+	return a.state.DefaultSessionView == sessionViewChat
 }
 
-// focusedCardMode 报告工作区 w 当前焦点分栏格是否正停留在 B 面结构化阅读视图（供 ⌘+/⌘-/⌘0 缩放路由使用）。
+// focusedCardMode 报告工作区 w 当前焦点分栏格是否正停留在 B 面结构化对话视图（供 ⌘+/⌘-/⌘0 缩放路由使用）。
 func (a *app) focusedCardMode(w *workspace) bool {
 	if w == nil || a.parkedPreviewFocused(w) {
 		return false
 	}
 	term := a.focusedPaneTerminal(w)
 	return term != nil && a.isCardMode(term.ID)
+}
+
+func (a *app) chatClient() *client.Client {
+	if a == nil {
+		return nil
+	}
+	if a.host != nil {
+		return a.host.snapshot().Client
+	}
+	return a.c
+}
+
+func (a *app) canUseChatStore() bool {
+	if a == nil || !a.supportsTargetFeature("session.chat.v1") || a.chatClient() == nil {
+		return false
+	}
+	return a.chatUnsupportedTarget == "" || a.chatUnsupportedTarget != a.projectOrderTargetKey()
+}
+
+func (cv *sessionCardView) usingChatStore() bool {
+	return cv != nil && cv.store != nil && !cv.store.State().LegacyFallback
+}
+
+func (cv *sessionCardView) closeChatImages() {
+	if cv != nil && cv.chatImgs != nil {
+		cv.chatImgs.close()
+		cv.chatImgs = nil
+		cv.chatImgRoot = ""
+	}
 }
 
 func (a *app) ensureCardView(termID string) *sessionCardView {
@@ -123,16 +220,113 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 			termID:   termID,
 			scroll:   ui.NewScrollState(),
 			toolsSig: ui.NewSignal(false),
+			atEndSig: ui.NewSignal(true),
 		}
 		a.cardViews[termID] = cv
 	}
+	a.cardViewClock++
+	cv.lastUsed = a.cardViewClock
 	if cv.scroll == nil {
 		cv.scroll = ui.NewScrollState()
 	}
 	if cv.toolsSig == nil {
 		cv.toolsSig = ui.NewSignal(cv.tools)
 	}
+	if cv.atEndSig == nil {
+		cv.atEndSig = ui.NewSignal(true)
+	}
 	return cv
+}
+
+func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
+	if cv == nil || !a.canUseChatStore() {
+		return nil
+	}
+	if cv.store != nil {
+		return cv.store
+	}
+	targetKey := a.projectOrderTargetKey()
+	store := newChatStore(termID, func() *client.Client { return a.chatClient() })
+	store.OnChange = func() {
+		a.updateScoped(nil, func() {
+			if cv.store != store {
+				return
+			}
+			st := store.State()
+			if st.LegacyFallback {
+				a.chatUnsupportedTarget = targetKey
+				cv.loading = false
+				if cv.mounted > 0 && a.isCardMode(termID) {
+					a.fetchSessionCard(termID, cv.detail != nil)
+					a.scheduleCardPoll(termID)
+				}
+				a.markCardViewDirty()
+				return
+			}
+			if st.Phase != chatPhaseLoading {
+				cv.loading = false
+			}
+			if st.Generation != cv.lastGen {
+				cv.lastGen = st.Generation
+				if st.SessionID != cv.chatSessionID || st.TranscriptPath != cv.chatTranscriptPath {
+					cv.opened = nil
+					cv.mdCache = nil
+					cv.pendingAnchorMsgID = ""
+					cv.closeChatImages()
+					cv.chatSessionID = st.SessionID
+					cv.chatTranscriptPath = st.TranscriptPath
+					if cv.listEl != nil && cv.listEl.Valid() {
+						cv.listEl.ScrollToEnd()
+					}
+				}
+			}
+			if st.PrependSeq != cv.lastPrependSeq {
+				cv.lastPrependSeq = st.PrependSeq
+				cv.pendingAnchorMsgID = st.PrependAnchorID
+				if cv.listEl != nil && cv.listEl.Valid() {
+					cv.listEl.HoldPlace()
+				}
+			}
+			a.markCardViewDirty()
+		})
+	}
+	store.OnLiveChange = func() {
+		a.updateScoped(nil, func() {
+			if cv.store != store {
+				return
+			}
+			a.markChatLiveDirty()
+		})
+	}
+	cv.store = store
+	return store
+}
+
+func (a *app) startCardView(termID string, cv *sessionCardView) {
+	if cv == nil || cv.mounted <= 0 || !a.isCardMode(termID) {
+		return
+	}
+	if store := a.ensureChatStore(termID, cv); store != nil && !store.State().LegacyFallback {
+		_, term := a.findTerminal(termID)
+		if term != nil {
+			status := ""
+			if term.AgentState != nil {
+				status = term.AgentState.Status
+			}
+			store.SetWorking(status == agent.StatusWorking || status == agent.StatusWaiting)
+			if sid := sessionID(*term); sid != "" {
+				store.SyncSession(sid)
+			}
+		}
+		st := store.State()
+		if st.Phase == chatPhaseLoading && len(st.Messages) == 0 && len(st.Sending) == 0 {
+			cv.loading = true
+		}
+		store.Start()
+		return
+	}
+	a.fetchSessionCard(termID, cv.detail != nil)
+	a.scheduleCardPoll(termID)
 }
 
 // focusedPaneTerminal 返回当前焦点分栏格正在显示的终端；分栏未同步时回退到工作区当前终端。
@@ -173,12 +367,61 @@ func (a *app) toggleActiveCardMode() {
 	a.toggleCardMode(term.ID)
 }
 
-// toggleCardMode 在指定 Agent 终端的 A 面（PTY）与 B 面（结构化阅读视图）之间切换。
+// toggleCardMode 在指定 Agent 终端的 A 面（PTY）与 B 面（结构化对话视图）之间切换。
 func (a *app) toggleCardMode(termID string) {
 	a.setCardMode(termID, !a.isCardMode(termID))
 }
 
-// setCardMode 显式设置终端的 B 面阅读视图开关；不销毁或重启底层 PTY 进程与 termView。
+func (a *app) recordSessionViewMode(termID string, on bool) {
+	wantDefault := a.state.DefaultSessionView == sessionViewChat
+	if on == wantDefault {
+		if len(a.state.SessionViewModes) > 0 {
+			if _, ok := a.state.SessionViewModes[termID]; ok {
+				delete(a.state.SessionViewModes, termID)
+				if len(a.state.SessionViewModes) == 0 {
+					a.state.SessionViewModes = nil
+				}
+				a.saveStateFile()
+			}
+		}
+		return
+	}
+	mode := sessionViewTerminal
+	if on {
+		mode = sessionViewChat
+	}
+	if a.state.SessionViewModes[termID] == mode {
+		return
+	}
+	if a.state.SessionViewModes == nil {
+		a.state.SessionViewModes = map[string]string{}
+	}
+	a.state.SessionViewModes[termID] = mode
+	if len(a.state.SessionViewModes) > maxSessionViewModes {
+		for id := range a.state.SessionViewModes {
+			if id == termID {
+				continue
+			}
+			if _, t := a.findTerminal(id); !canFlipCardMode(t) {
+				delete(a.state.SessionViewModes, id)
+				if len(a.state.SessionViewModes) <= maxSessionViewModes {
+					break
+				}
+			}
+		}
+		for id := range a.state.SessionViewModes {
+			if len(a.state.SessionViewModes) <= maxSessionViewModes {
+				break
+			}
+			if id != termID {
+				delete(a.state.SessionViewModes, id)
+			}
+		}
+	}
+	a.saveStateFile()
+}
+
+// setCardMode 显式设置终端的 B 面对话视图开关；不销毁或重启底层 PTY 进程与 termView。
 func (a *app) setCardMode(termID string, on bool) {
 	if termID == "" {
 		return
@@ -188,30 +431,42 @@ func (a *app) setCardMode(termID string, on bool) {
 		if !canFlipCardMode(term) {
 			return
 		}
+		if a.isCardMode(termID) {
+			if a.cardMode == nil {
+				a.cardMode = map[string]bool{}
+			}
+			a.cardMode[termID] = true
+			return
+		}
 		if a.cardMode == nil {
 			a.cardMode = map[string]bool{}
-		}
-		if a.cardMode[termID] {
-			return
 		}
 		a.cardMode[termID] = true
 		cv := a.ensureCardView(termID)
 		cv.err = ""
+		a.recordSessionViewMode(termID, true)
 		a.markCardModeDirty()
 		return
 	}
-	if !a.cardMode[termID] {
+	if !a.isCardMode(termID) {
 		return
 	}
-	delete(a.cardMode, termID)
-	a.releaseCardViewData(termID)
+	if a.state.DefaultSessionView == sessionViewChat {
+		if a.cardMode == nil {
+			a.cardMode = map[string]bool{}
+		}
+		a.cardMode[termID] = false
+	} else {
+		delete(a.cardMode, termID)
+	}
+	a.recordSessionViewMode(termID, false)
+	a.pauseCardView(termID)
 	a.focusTerm = true
 	a.markCardModeDirty()
 }
 
-// releaseCardViewData 停止指定终端的 B 面轮询、取消在途请求并释放详情与图片缓存。
-// 注意：不修改 cv.mounted，挂载计数仅由 sessionCardPane 生命周期配对维护，避免 closeTargetPreviews 使在屏 B 面永久假死。
-func (a *app) releaseCardViewData(termID string) {
+// releaseLegacyCardViewData 停止指定终端的旧版轮询、取消在途请求并释放详情与图片缓存。
+func (a *app) releaseLegacyCardViewData(termID string) {
 	cv := a.cardViews[termID]
 	if cv == nil {
 		return
@@ -226,25 +481,118 @@ func (a *app) releaseCardViewData(termID string) {
 	}
 	cv.req++
 	cv.loading = false
+	cv.notFound = false
+	cv.err = ""
 	cv.detail.closeImages()
 	cv.detail = nil
-	cv.listEl = nil
 	cv.lastFingerprint = 0
 	cv.historyGen = 0
 }
 
-// pauseCardView 在切走标签/分栏时暂停后台轮询并释放图片缓存，同时保留 cardMode 记忆状态。
-func (a *app) pauseCardView(termID string) {
-	a.releaseCardViewData(termID)
+// releaseCardViewData 彻底停止流订阅与旧版轮询并释放详情、图片与缓存。
+// 注意：不修改 cv.mounted，挂载计数仅由 sessionCardPane 生命周期配对维护，避免 closeTargetPreviews 使在屏 B 面永久假死。
+func (a *app) releaseCardViewData(termID string) {
+	cv := a.cardViews[termID]
+	if cv == nil {
+		return
+	}
+	if cv.store != nil {
+		cv.store.Close()
+		cv.store = nil
+	}
+	cv.opened = nil
+	cv.mdCache = nil
+	cv.pendingAnchorMsgID = ""
+	cv.chatSessionID = ""
+	cv.chatTranscriptPath = ""
+	cv.lastGen = 0
+	cv.lastPrependSeq = 0
+	cv.closeChatImages()
+	cv.listEl = nil
+	a.releaseLegacyCardViewData(termID)
 }
 
-// dropCardView 在终端关闭、休眠或退回纯 shell 时彻底清理 B 面状态、轮询与图片缓存。
+// pauseCardView 在切走标签/分栏或切回终端时停止实时订阅流并立刻释放图片纹理（PM-006），
+// 同时裁剪过期 Markdown AST 并保留 chatStore 内存消息与偏移（受 LRU 上限保护）以便切回秒开。
+func (a *app) pauseCardView(termID string) {
+	cv := a.cardViews[termID]
+	if cv == nil {
+		return
+	}
+	if cv.store != nil {
+		cv.store.Stop()
+		cv.pruneMDCache()
+	}
+	cv.closeChatImages()
+	cv.listEl = nil
+	a.releaseLegacyCardViewData(termID)
+	a.evictCardViewsLRU()
+}
+
+func (cv *sessionCardView) pruneMDCache() {
+	if len(cv.mdCache) == 0 {
+		return
+	}
+	if cv.store == nil {
+		cv.mdCache = nil
+		return
+	}
+	msgs := cv.store.State().Messages
+	keep := make(map[string]struct{}, len(msgs))
+	for _, m := range msgs {
+		keep[m.ID] = struct{}{}
+	}
+	for k := range cv.mdCache {
+		base := k
+		if cut, _, ok := strings.Cut(k, "#"); ok {
+			base = cut
+		}
+		if _, ok := keep[base]; !ok {
+			delete(cv.mdCache, k)
+		}
+	}
+}
+
+func (a *app) evictCardViewsLRU() {
+	for {
+		unmounted := 0
+		var oldestID string
+		var oldestUsed uint64
+		for id, cv := range a.cardViews {
+			if cv == nil || cv.mounted > 0 {
+				continue
+			}
+			unmounted++
+			if oldestID == "" || cv.lastUsed < oldestUsed {
+				oldestID = id
+				oldestUsed = cv.lastUsed
+			}
+		}
+		if unmounted <= maxKeptCardViews || oldestID == "" {
+			return
+		}
+		a.releaseCardViewData(oldestID)
+		delete(a.cardViews, oldestID)
+	}
+}
+
+// dropCardView 在终端关闭、休眠或退回纯 shell 时彻底清理 B 面状态、流订阅、轮询与图片缓存。
 func (a *app) dropCardView(termID string) {
+	cv := a.cardViews[termID]
+	wasMounted := cv != nil && cv.mounted > 0
 	hadMode := a.cardMode[termID]
+	_, hadPersisted := a.state.SessionViewModes[termID]
 	delete(a.cardMode, termID)
+	if hadPersisted {
+		delete(a.state.SessionViewModes, termID)
+		if len(a.state.SessionViewModes) == 0 {
+			a.state.SessionViewModes = nil
+		}
+		a.saveStateFile()
+	}
 	a.releaseCardViewData(termID)
 	delete(a.cardViews, termID)
-	if hadMode {
+	if hadMode || hadPersisted || wasMounted {
 		// 若终端本身仍打开（例如 Agent 退出回到纯 shell）且位于当前焦点格，把焦点归还给 A 面 PTY。
 		if _, t := a.findTerminal(termID); t != nil && a.isOpenTab(*t) && a.colOf(termID) == a.pane {
 			a.focusTerm = true
@@ -265,25 +613,41 @@ func (a *app) pruneCardViews() {
 			a.dropCardView(id)
 		}
 	}
+	if len(a.state.SessionViewModes) > 0 && (a.loaded || len(a.workspaces) > 0) {
+		changed := false
+		for id := range a.state.SessionViewModes {
+			if _, t := a.findTerminal(id); !canFlipCardMode(t) {
+				delete(a.state.SessionViewModes, id)
+				changed = true
+			}
+		}
+		if changed {
+			if len(a.state.SessionViewModes) == 0 {
+				a.state.SessionViewModes = nil
+			}
+			a.saveStateFile()
+		}
+	}
 }
 
-// closeAllCardViews 在切换目标主机或控制身份变更时取消全部 B 面轮询并释放图片缓存；
-// 对仍在屏幕上挂载的 B 面视图重排轮询，以便新身份就绪后自动自愈重载。
+// closeAllCardViews 在切换目标主机或控制身份变更时停止全部 B 面订阅/轮询并释放缓存；
+// 对仍在屏幕上挂载的 B 面视图立刻重启，以便新身份就绪后自动自愈重载。
 func (a *app) closeAllCardViews() {
 	for id, cv := range a.cardViews {
 		a.releaseCardViewData(id)
 		if cv.mounted > 0 && a.isCardMode(id) {
-			a.scheduleCardPoll(id)
+			a.startCardView(id, cv)
 		}
 	}
-	if len(a.cardMode) > 0 {
+	if len(a.cardMode) > 0 || a.state.DefaultSessionView == sessionViewChat || len(a.state.SessionViewModes) > 0 {
 		a.markCardModeDirty()
 		a.markCardViewDirty()
+		a.markChatLiveDirty()
 	}
 }
 
-// sessionCardPane 渲染单个活跃 Agent 终端的 B 面纯阅读结构化卡片流（无固定顶栏、无底部输入框）：
-// 满屏居中阅读流 + 顶部轻量浮动状态胶囊 + 右上角原生 sessionButtons 胶囊 + 仅等待确认态浮出的琥珀操作卡。
+// sessionCardPane 渲染单个活跃 Agent 终端的 B 面结构化对话流：
+// 满屏居中阅读流 + 顶部轻量浮动状态胶囊 + 底部统一防重叠浮层栈 + 右上角原生 sessionButtons 胶囊。
 func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 	c := ui.Current()
 	cv := a.ensureCardView(termID)
@@ -299,9 +663,7 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 		}
 	})
 
-	// 挂载后立刻拉取一次并启动节流轮询；daemon.HistoryGen、会话元数据或连接身份变化时及时跟进。
-	a.fetchSessionCard(termID, cv.detail != nil)
-	a.scheduleCardPoll(termID)
+	a.startCardView(termID, cv)
 
 	box := ui.Box().Key("session-card:"+termID).Style(
 		style.Grow(1),
@@ -318,7 +680,7 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 	box.Children(func() {
 		a.cardTranscriptBody(c, termID, cv)
 		a.cardFloatingCapsule(c, termID, cv)
-		a.cardWaitingBanner(termID)
+		a.cardBottomOverlays(c, termID, cv)
 		a.reactive(func() {
 			_, liveCur := a.findTerminal(termID)
 			if liveCur == nil {
@@ -356,6 +718,35 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 			if a.renaming == "" {
 				box.Focus()
 			}
+		}
+		// 远端 remoteInfo 异步就绪或本机热升级后若支持 session.chat.v1，自动从旧版轮询晋升至 ChatStore。
+		if !cv.usingChatStore() && a.canUseChatStore() {
+			if cv.store != nil && cv.store.State().LegacyFallback {
+				cv.store.Close()
+				cv.store = nil
+			}
+			a.releaseLegacyCardViewData(termID)
+			a.startCardView(termID, cv)
+			return
+		}
+		if cv.usingChatStore() {
+			_, term := a.findTerminal(termID)
+			if term != nil {
+				status := ""
+				if term.AgentState != nil {
+					status = term.AgentState.Status
+				}
+				cv.store.SetWorking(status == agent.StatusWorking || status == agent.StatusWaiting)
+				if sid := sessionID(*term); sid != "" {
+					cv.store.SyncSession(sid)
+				}
+				if status != cv.lastStatus || (a.daemon.HistoryGen != 0 && a.daemon.HistoryGen != cv.historyGen) {
+					cv.lastStatus = status
+					cv.historyGen = a.daemon.HistoryGen
+					cv.store.Nudge()
+				}
+			}
+			return
 		}
 		if a.cardPollNeeded(cv, false) {
 			a.fetchSessionCard(termID, cv.detail != nil)
@@ -403,7 +794,7 @@ func (a *app) cardPaneKey(wsID, termID string, ev ui.KeyEvent) bool {
 }
 
 // cardFloatingCapsule 在 B 面顶部居中浮出一枚轻量圆角胶囊：
-// 展示实时状态、Agent 名称及一键展开/收起工具开关，不占固定顶栏高度。
+// 展示实时状态、Agent 名称、可选实时状态行及一键展开/收起工具开关，不占固定顶栏高度。
 func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardView) {
 	type capsuleKey struct {
 		agent       string
@@ -416,8 +807,13 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 		a.sigs.track()
 		a.sigs.cardViewSig().Get()
 		_, t := a.findTerminal(termID)
+		hasMsgs := cv.detail != nil && len(cv.detail.Messages) > 0
+		if cv.usingChatStore() {
+			st := cv.store.State()
+			hasMsgs = len(st.Messages) > 0 || len(st.Sending) > 0
+		}
 		k := capsuleKey{
-			hasMessages: cv.detail != nil && len(cv.detail.Messages) > 0,
+			hasMessages: hasMsgs,
 			theme:       currentTheme(c),
 			locale:      c.Locale(),
 		}
@@ -441,6 +837,12 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 				return
 			}
 			cv.tools = on
+			// 全局切换「展开工具 / 收起工具」时清理单组工具覆写，使所有工具组一致响应全局开关；保留思考组折叠态。
+			for fid := range cv.opened {
+				if strings.Contains(fid, "#k") {
+					delete(cv.opened, fid)
+				}
+			}
 			if cv.listEl != nil && cv.listEl.Valid() {
 				cv.listEl.HoldPlace()
 			}
@@ -468,10 +870,123 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 			elevFloat(pill)
 			pill.Children(func() {
 				a.cardStatusChip(*liveTerm, k.status)
+				a.chatCapsuleLiveStatus(cv)
 				smallText("·", p.faint)
 				smallText(agentTitle(liveTerm.Agent), style.Palette.TextMuted, style.SingleLine(true), style.NoShrink(true))
 				smallText("·", p.faint)
 				a.cardToolsCapsuleToggle(cv)
+			})
+		})
+	})
+}
+
+// chatCapsuleLiveStatus 独立订阅 chatLiveSig 渲染实时状态短句，不触碰列表或全局信号。
+func (a *app) chatCapsuleLiveStatus(cv *sessionCardView) {
+	ui.DynamicOn(func() string {
+		a.sigs.chatLiveSig().Get()
+		if !cv.usingChatStore() {
+			return ""
+		}
+		return oneLine(cv.store.Live().StatusLine)
+	}, func(line string) {
+		if line == "" {
+			return
+		}
+		_, p := curPalette()
+		smallText("·", p.faint)
+		smallText(line, style.Palette.TextMuted, style.SingleLine(true), style.MaxWidth(220)).Tooltip(line)
+	})
+}
+
+// cardBottomOverlays 把底部三类浮层（回到底部、实时草稿卡、等待处理卡）归入同一纵向栈，
+// 各自独立响应所属局部信号，彻底避免彼此重叠。
+func (a *app) cardBottomOverlays(c *ui.Context, termID string, cv *sessionCardView) {
+	ui.Column().Key("card-bottom-overlays").Style(
+		style.Position(style.Absolute),
+		style.Bottom(16),
+		style.Left(0),
+		style.Right(0),
+		style.Align(style.Center),
+		style.Padding(0, 24),
+		style.Gap(8),
+	).PassThrough(true).Children(func() {
+		a.cardJumpLatestPill(cv)
+		a.chatLiveDraftCard(c, cv)
+		a.cardWaitingBannerCard(c, termID)
+	})
+}
+
+func (a *app) cardJumpLatestPill(cv *sessionCardView) {
+	ui.Show(func() bool { return !cv.atEndSig.Get() }, func() {
+		_, p := curPalette()
+		h := sz(28)
+		btn := ui.Row().Key("card-jump-latest").Style(
+			style.Height(h),
+			style.Padding(0, 12),
+			style.Gap(6),
+			style.Radius(full(h)),
+			style.Background(p.raised),
+			style.BorderWidth(hairline),
+			style.BorderColor(p.line),
+			style.Align(style.Center),
+			style.Hover(style.Background(p.fillHi)),
+			hoverColorTransition,
+		).Role(ui.RoleButton).Label(L().CardJumpLatest())
+		pressable(btn)
+		elevFloat(btn)
+		btn.Children(func() {
+			styledIcon(iconArrowDown, fsSmall, style.Palette.TextMuted)
+			smallText(L().CardJumpLatest(), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+		})
+		btn.OnClick(func() {
+			if cv.listEl != nil && cv.listEl.Valid() {
+				cv.listEl.ScrollToEnd()
+			}
+		})
+	})
+}
+
+// chatLiveDraftCard 独立订阅 chatLiveSig 渲染流式回复草稿，≤4Hz 局部刷新不重建消息列表。
+func (a *app) chatLiveDraftCard(c *ui.Context, cv *sessionCardView) {
+	type liveKey struct {
+		draft string
+		theme *ui.Theme
+	}
+	ui.DynamicOn(func() liveKey {
+		a.sigs.chatLiveSig().Get()
+		if !cv.usingChatStore() {
+			return liveKey{theme: currentTheme(c)}
+		}
+		return liveKey{
+			draft: strings.TrimSpace(cv.store.Live().Draft),
+			theme: currentTheme(c),
+		}
+	}, func(k liveKey) {
+		if k.draft == "" {
+			return
+		}
+		_, p := curPalette()
+		card := ui.Row().Key("card-live-draft").Style(
+			style.Width(style.Fill),
+			style.MaxWidth(a.transcriptWidth()),
+			style.Background(p.raised),
+			style.BorderWidth(hairline),
+			style.BorderColor(p.line),
+			style.Radius(rCard),
+			style.Padding(8, 12),
+			style.Gap(8),
+			style.Align(style.Stretch),
+		)
+		elevFloat(card)
+		card.Children(func() {
+			accentBar(3, style.Palette.Accent)
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+				ui.Text(k.draft).Style(
+					style.FontSize(fsSmall),
+					style.TextColor(style.Palette.TextMuted),
+					style.LineHeight(1.5),
+					style.MaxLines(4),
+				)
 			})
 		})
 	})
@@ -577,6 +1092,25 @@ func (a *app) cardTranscriptBody(c *ui.Context, termID string, cv *sessionCardVi
 			theme:  currentTheme(c),
 			locale: c.Locale(),
 		}
+		if cv.usingChatStore() {
+			st := cv.store.State()
+			hasItems := len(st.Messages) > 0 || len(st.Sending) > 0
+			switch {
+			case hasItems:
+				k.kind = cardBodyList
+			case st.Phase == chatPhaseLoading:
+				k.kind = cardBodyLoading
+			case st.Phase == chatPhaseFailed:
+				k.kind = cardBodyError
+				k.errMsg = st.ErrorMsg
+			case st.Phase == chatPhaseUnavailable && st.UnavailableCode == rpc.ChatUnavailableReadFailed:
+				k.kind = cardBodyError
+				k.errMsg = st.ErrorMsg
+			default:
+				k.kind = cardBodyWaiting
+			}
+			return k
+		}
 		switch {
 		case cv.detail == nil && cv.loading:
 			k.kind = cardBodyLoading
@@ -617,6 +1151,10 @@ func (a *app) cardTranscriptBody(c *ui.Context, termID string, cv *sessionCardVi
 				ui.Column().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 					bodyText(m.CardRefreshFailed(k.errMsg), style.FontWeight(style.Weight(fwMedium)))
 					pressable(textButton(m.CommonRetry())).OnClick(func() {
+						if cv.usingChatStore() {
+							cv.store.Nudge()
+							return
+						}
 						cv.err = ""
 						a.fetchSessionCard(termID, false)
 					})
@@ -624,23 +1162,42 @@ func (a *app) cardTranscriptBody(c *ui.Context, termID string, cv *sessionCardVi
 			})
 		case cardBodyList:
 			pane.Children(func() {
-				a.cardTranscriptList(c, cv)
+				a.cardTranscriptList(c, termID, cv)
 			})
 		}
 	})
 }
 
-func (a *app) cardTranscriptList(c *ui.Context, cv *sessionCardView) {
+func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardView) {
 	_, p := curPalette()
+	var lastRows []cardTranscriptRow
 	rowsFn := func() []cardTranscriptRow {
 		a.sigs.cardViewSig().Get()
 		th := currentTheme(c)
 		loc := c.Locale()
-		return a.buildCardTranscriptRows(cv, th, loc)
+		if cv.usingChatStore() {
+			lastRows = a.buildChatStoreRows(termID, cv, th, loc)
+		} else {
+			lastRows = a.buildCardTranscriptRows(cv, th, loc)
+		}
+		return lastRows
 	}
 	list := ui.List(rowsFn, func(it cardTranscriptRow) cardTranscriptKey {
-		return cardTranscriptKey{seq: it.seq, isTools: it.isTools}
+		kind := it.kind
+		// 乐观发送项与转正后的真实消息共享 cardRowEntry 键类型，保证 key 完全一致零闪烁。
+		if kind == cardRowSending {
+			kind = cardRowEntry
+		}
+		return cardTranscriptKey{id: it.id, kind: kind}
 	}, func(it cardTranscriptRow, _ ui.ListRow) {
+		if it.kind == cardRowLoadOlder {
+			a.chatLoadOlderRow(cv, it.loadingOlder)
+			return
+		}
+		if !it.legacy {
+			a.renderChatStoreRow(termID, cv, it)
+			return
+		}
 		d := cv.detail
 		if d == nil {
 			return
@@ -681,43 +1238,643 @@ func (a *app) cardTranscriptList(c *ui.Context, cv *sessionCardView) {
 	fadeEdges(list.Element, cv.scroll, p.card)
 	cv.listEl = list
 	ui.OnCleanup(func() {
+		cv.atEndSig.Set(true)
 		if cv.listEl == list {
 			cv.listEl = nil
 		}
 	})
 
-	// 用户手动上滚回看旧消息时底部居中浮出「回到底部」胶囊，一键恢复贴底跟随。
-	ui.Show(func() bool { return !list.AtEnd() }, func() {
-		ui.Row().Key("card-jump-wrap").Style(
-			style.Position(style.Absolute),
-			style.Bottom(16),
-			style.Left(0),
-			style.Right(0),
-			style.Justify(style.Center),
-		).PassThrough(true).Children(func() {
-			h := sz(28)
-			btn := ui.Row().Key("card-jump-latest").Style(
-				style.Height(h),
-				style.Padding(0, 12),
-				style.Gap(6),
-				style.Radius(full(h)),
-				style.Background(p.raised),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
-				style.Align(style.Center),
-				style.Hover(style.Background(p.fillHi)),
-				hoverColorTransition,
-			).Role(ui.RoleButton).Label(L().CardJumpLatest())
-			pressable(btn)
-			elevFloat(btn)
-			btn.Children(func() {
-				styledIcon(iconArrowDown, fsSmall, style.Palette.TextMuted)
-				smallText(L().CardJumpLatest(), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-			})
-			btn.OnClick(func() {
-				list.ScrollToEnd()
+	// 注册在 ui.List 之后：同一帧内 bindItems 先把 lastRows 写入列表，再对齐前插锚点行，
+	// 避免按钮行 "__load_older__" 锚定在第 0 行导致向上翻页后视口跳到新页最顶端。
+	ui.Watch(a.sigs.cardViewSig().Get, func(_, _ uint64) {
+		anchorID := cv.pendingAnchorMsgID
+		if anchorID == "" || !list.Valid() {
+			return
+		}
+		cv.pendingAnchorMsgID = ""
+		idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
+			return r.kind != cardRowLoadOlder && r.msgID == anchorID
+		})
+		if idx >= 0 {
+			list.HoldPlace()
+			if ui.Untrack(func() float32 { return cv.scroll.Y() }) < 80 {
+				list.ScrollTo(idx, style.Start)
+			}
+		}
+	})
+
+	// 同步贴底状态到局部信号，供底部浮层栈展示/隐藏「回到底部」胶囊。
+	ui.Watch(list.AtEnd, func(atEnd, _ bool) {
+		cv.atEndSig.Set(atEnd)
+	})
+
+	// 向上滚近顶部时自动触发向上翻旧页（仅在用户从 >=80px 滚入 <80px 时触发，防止短对话空转）。
+	ui.Watch(func() float32 {
+		return cv.scroll.Y()
+	}, func(y, prev float32) {
+		if !cv.usingChatStore() {
+			return
+		}
+		if y < 80 && prev >= 80 {
+			st := cv.store.State()
+			if st.HasMore && !st.LoadingOlder {
+				cv.store.LoadOlder()
+			}
+		}
+	})
+}
+
+func (a *app) chatLoadOlderRow(cv *sessionCardView, loading bool) {
+	m := L()
+	a.transcriptColumn(func() {
+		ui.Row().Key("card-load-older-wrap").Style(style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
+			if loading {
+				smallText(m.CardLoadingEarlier(), style.Palette.TextMuted)
+				return
+			}
+			pressable(textButton(m.CardLoadEarlier())).Key("card-load-older").OnClick(func() {
+				if cv.usingChatStore() {
+					cv.store.LoadOlder()
+				}
 			})
 		})
+	})
+}
+
+type chatFlatEntry struct {
+	id         string
+	origID     string
+	msgID      string
+	role       string // user | assistant | reasoning | tool | system
+	text       string
+	images     []string
+	toolName   string
+	isError    bool
+	atUnixNano int64
+}
+
+func flattenChatMessages(st *chatStoreState) []chatFlatEntry {
+	if st == nil || len(st.Messages) == 0 {
+		return nil
+	}
+	out := make([]chatFlatEntry, 0, len(st.Messages))
+	for _, m := range st.Messages {
+		var atNano int64
+		if m.Timestamp != nil && *m.Timestamp != 0 {
+			atNano = time.UnixMilli(*m.Timestamp).UnixNano()
+		}
+		if len(m.Blocks) == 0 {
+			continue
+		}
+		// Codex 等源会把推理或工具直接写成顶层 role；其余源把块混在 assistant 消息内。
+		var textBuf []string
+		var imgBuf []string
+		firstSegIdx := -1
+		flushText := func() {
+			if len(textBuf) == 0 && len(imgBuf) == 0 {
+				return
+			}
+			joined := strings.TrimSpace(strings.Join(textBuf, "\n\n"))
+			imgs := slices.Clone(imgBuf)
+			segIdx := firstSegIdx
+			textBuf = textBuf[:0]
+			imgBuf = imgBuf[:0]
+			firstSegIdx = -1
+			if joined == "" && len(imgs) == 0 {
+				return
+			}
+			role := m.Role
+			if role == "" {
+				role = "assistant"
+			}
+			id := m.ID
+			if segIdx > 0 {
+				id = m.ID + "#t" + strconv.Itoa(segIdx)
+			}
+			shownID := id
+			if role == "user" && segIdx == 0 {
+				shownID = st.ShownAs(m.ID)
+			}
+			out = append(out, chatFlatEntry{
+				id:         shownID,
+				origID:     id,
+				msgID:      m.ID,
+				role:       role,
+				text:       joined,
+				images:     imgs,
+				atUnixNano: atNano,
+			})
+		}
+
+		for bi, b := range m.Blocks {
+			switch {
+			case b.Type == "reasoning" || (m.Role == "reasoning" && b.Type == "text"):
+				flushText()
+				txt := strings.TrimSpace(b.Text)
+				if txt == "" {
+					continue
+				}
+				// 无条件带 #r<bi> 后缀，流式单块增长为多块时行键保持稳定不弹回折叠态。
+				id := m.ID + "#r" + strconv.Itoa(bi)
+				out = append(out, chatFlatEntry{
+					id:         id,
+					origID:     id,
+					msgID:      m.ID,
+					role:       "reasoning",
+					text:       txt,
+					atUnixNano: atNano,
+				})
+			case b.Type == "tool-call" || b.Type == "tool-result" || (m.Role == "tool" && b.Type == "text"):
+				flushText()
+				txt := formatChatToolBlock(b)
+				if txt == "" {
+					continue
+				}
+				id := m.ID + "#k" + strconv.Itoa(bi)
+				out = append(out, chatFlatEntry{
+					id:         id,
+					origID:     id,
+					msgID:      m.ID,
+					role:       "tool",
+					text:       txt,
+					toolName:   b.Name,
+					isError:    b.IsError,
+					atUnixNano: atNano,
+				})
+			case b.Type == "image-ref":
+				ref := cmp.Or(strings.TrimSpace(b.Path), strings.TrimSpace(b.URL))
+				if ref != "" {
+					if firstSegIdx < 0 {
+						firstSegIdx = bi
+					}
+					imgBuf = append(imgBuf, ref)
+				}
+			default:
+				if txt := strings.TrimSpace(b.Text); txt != "" {
+					if firstSegIdx < 0 {
+						firstSegIdx = bi
+					}
+					textBuf = append(textBuf, txt)
+				}
+			}
+		}
+		flushText()
+	}
+	return out
+}
+
+func formatChatToolBlock(b history.ChatBlock) string {
+	switch b.Type {
+	case "tool-call":
+		summary := summarizeToolInput(b.Input)
+		name := strings.TrimSpace(b.Name)
+		switch {
+		case name != "" && summary != "":
+			return name + ": " + summary
+		case name != "":
+			return name
+		default:
+			return summary
+		}
+	case "tool-result":
+		out := strings.TrimSpace(b.Output)
+		if out == "" && b.IsError {
+			return "error"
+		}
+		return out
+	default:
+		return strings.TrimSpace(b.Text)
+	}
+}
+
+func summarizeToolInput(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil && len(obj) > 0 {
+		for _, k := range []string{"command", "cmd", "file_path", "path", "pattern", "query", "url", "prompt"} {
+			v, ok := obj[k]
+			if !ok || v == nil {
+				continue
+			}
+			switch val := v.(type) {
+			case string:
+				if s := strings.TrimSpace(val); s != "" {
+					return s
+				}
+			case []any:
+				parts := make([]string, 0, len(val))
+				for _, elem := range val {
+					if s, ok := elem.(string); ok && s != "" {
+						parts = append(parts, s)
+					}
+				}
+				if len(parts) > 0 {
+					return strings.Join(parts, " ")
+				}
+			}
+		}
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	return trimmed
+}
+
+func (cv *sessionCardView) foldExpanded(foldID, role string) bool {
+	if ov, has := cv.opened[foldID]; has {
+		return ov
+	}
+	return role == "tool" && cv.tools
+}
+
+func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Theme, loc string) []cardTranscriptRow {
+	st := cv.store.State()
+	entries := flattenChatMessages(&st)
+	mdSz := a.mdSize()
+	ag := st.Agent
+	if ag == "" {
+		if _, t := a.findTerminal(termID); t != nil {
+			ag = t.Agent
+		}
+	}
+	sKey := ag + ":" + cmp.Or(st.SessionID, st.TranscriptPath, termID)
+	rows := make([]cardTranscriptRow, 0, len(entries)+len(st.Sending)+2)
+
+	if st.HasMore {
+		rows = append(rows, cardTranscriptRow{
+			id:           "__load_older__",
+			kind:         cardRowLoadOlder,
+			loadingOlder: st.LoadingOlder,
+			theme:        th,
+			locale:       loc,
+		})
+	}
+
+	for i := 0; i < len(entries); {
+		e := entries[i]
+		if e.role == "reasoning" || e.role == "tool" {
+			j := i + 1
+			for j < len(entries) && entries[j].role == e.role {
+				j++
+			}
+			foldID := e.origID
+			expanded := cv.foldExpanded(foldID, e.role)
+			rows = append(rows, cardTranscriptRow{
+				id:         foldID,
+				origID:     foldID,
+				msgID:      e.msgID,
+				kind:       cardRowFold,
+				isTools:    true,
+				role:       e.role,
+				toolCount:  j - i,
+				expanded:   expanded,
+				opened:     expanded,
+				agent:      ag,
+				sessionKey: sKey,
+				mdSize:     mdSz,
+				theme:      th,
+				locale:     loc,
+			})
+			if expanded {
+				for k := i; k < j; k++ {
+					item := entries[k]
+					rows = append(rows, cardTranscriptRow{
+						id:         item.id,
+						origID:     item.origID,
+						msgID:      item.msgID,
+						kind:       cardRowEntry,
+						role:       item.role,
+						text:       item.text,
+						toolName:   item.toolName,
+						isError:    item.isError,
+						atUnixNano: item.atUnixNano,
+						agent:      ag,
+						sessionKey: sKey,
+						mdSize:     mdSz,
+						theme:      th,
+						locale:     loc,
+					})
+				}
+			}
+			i = j
+			continue
+		}
+		rows = append(rows, cardTranscriptRow{
+			id:         e.id,
+			origID:     e.origID,
+			msgID:      e.msgID,
+			kind:       cardRowEntry,
+			role:       e.role,
+			text:       e.text,
+			imagePaths: strings.Join(e.images, "\x00"),
+			atUnixNano: e.atUnixNano,
+			agent:      ag,
+			sessionKey: sKey,
+			mdSize:     mdSz,
+			theme:      th,
+			locale:     loc,
+		})
+		i++
+	}
+
+	for _, s := range st.Sending {
+		var atNano int64
+		if !s.SentAt.IsZero() {
+			atNano = s.SentAt.UnixNano()
+		}
+		rows = append(rows, cardTranscriptRow{
+			id:          s.ID,
+			origID:      s.ID,
+			msgID:       s.ID,
+			kind:        cardRowSending,
+			role:        "user",
+			text:        s.Text,
+			atUnixNano:  atNano,
+			sending:     true,
+			unconfirmed: s.Unconfirmed,
+			agent:       ag,
+			sessionKey:  sKey,
+			mdSize:      mdSz,
+			theme:       th,
+			locale:      loc,
+		})
+	}
+	return rows
+}
+
+func (a *app) chatFoldButton(cv *sessionCardView, key, foldID, role string, rotated bool, lead *ui.SVG, label string) ui.Element {
+	_, p := curPalette()
+	row := ui.Row().Key(key).Style(
+		style.Height(sz(26)),
+		style.Padding(0, 8),
+		style.Gap(6),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(p.wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label)
+	row.Children(func() {
+		if lead != nil {
+			styledIcon(lead, fsSmall, p.faint)
+		}
+		mutedText(label, style.FontWeight(style.Weight(fwMedium)))
+		a.chevronIcon("chat-fold:"+foldID, rotated, fsSmall, p.faint)
+	})
+	row.OnClick(func() {
+		if cv.opened == nil {
+			cv.opened = map[string]bool{}
+		}
+		next := !cv.foldExpanded(foldID, role)
+		defaultOpen := role == "tool" && cv.tools
+		if next == defaultOpen {
+			delete(cv.opened, foldID)
+		} else {
+			cv.opened[foldID] = next
+		}
+		if cv.listEl != nil && cv.listEl.Valid() {
+			cv.listEl.HoldPlace()
+		}
+		a.markCardViewDirty()
+	})
+	return row
+}
+
+func (cv *sessionCardView) chatMarkdown(msgID, text string) []mdBlock {
+	if cv.mdCache == nil {
+		cv.mdCache = map[string]cachedChatMD{}
+	}
+	h := fnv64String(text)
+	if cached, ok := cv.mdCache[msgID]; ok && cached.hash == h {
+		return cached.blocks
+	}
+	if len(cv.mdCache) >= maxChatMDCache {
+		cv.pruneMDCache()
+		if len(cv.mdCache) >= maxChatMDCache {
+			cv.mdCache = make(map[string]cachedChatMD, 32)
+		}
+	}
+	blocks := parseHistoryMarkdown(strings.TrimSpace(text))
+	cv.mdCache[msgID] = cachedChatMD{hash: h, blocks: blocks}
+	return blocks
+}
+
+func fnv64String(s string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s))
+	return h.Sum64()
+}
+
+func (a *app) chatImagesFor(termID string, cv *sessionCardView) *mdImages {
+	if cv == nil {
+		return nil
+	}
+	root := ""
+	if w, _ := a.findTerminal(termID); w != nil && filepath.IsAbs(w.Path) {
+		root = w.Path
+	}
+	if root == "" && cv.store != nil {
+		if tp := cv.store.State().TranscriptPath; filepath.IsAbs(tp) {
+			root = filepath.Dir(tp)
+		}
+	}
+	if !filepath.IsAbs(root) {
+		return nil
+	}
+	if cv.chatImgs != nil && cv.chatImgRoot == root && cv.chatImgReq.current() {
+		return cv.chatImgs
+	}
+	cv.closeChatImages()
+	r := a.request()
+	if !r.current() {
+		return nil
+	}
+	l := newMDImages(root, root)
+	if r.targetFiles() {
+		l.request = r
+		l.readLocal = l.readTargetImage
+	} else {
+		local := &mdImages{dir: root, root: root}
+		l.readLocal = func(src string) ([]byte, string, error) {
+			if l.ctx.Err() != nil || !r.current() {
+				return nil, "", context.Canceled
+			}
+			// 用户附件或系统截图可能位于临时目录或会话根之外的绝对路径，先尝试本地路径读取。
+			if filepath.IsAbs(src) {
+				u := url.URL{Scheme: "file", Path: src}
+				data, name, err := local.read(u.String())
+				if l.ctx.Err() != nil || !r.current() {
+					return nil, "", context.Canceled
+				}
+				return data, name, err
+			}
+			path, err := targetImagePath(root, root, src)
+			if err != nil {
+				return nil, "", err
+			}
+			u := url.URL{Scheme: "file", Path: root + "/" + path}
+			data, name, err := local.read(u.String())
+			if l.ctx.Err() != nil || !r.current() {
+				return nil, "", context.Canceled
+			}
+			return data, name, err
+		}
+	}
+	cv.chatImgs = l
+	cv.chatImgRoot = root
+	cv.chatImgReq = r
+	return l
+}
+
+// renderChatImageRefs 直接经 mdView.image 渲染消息附带的 image-ref 列表，
+// 既支持用户气泡出图，也避免含空格与圆括号的 macOS 截图路径在 Markdown 语法中解析断裂。
+func (a *app) renderChatImageRefs(termID string, cv *sessionCardView, joined string) {
+	if joined == "" {
+		return
+	}
+	imgs := a.chatImagesFor(termID, cv)
+	mv := mdView{size: a.mdSize(), imgs: imgs}
+	paths := strings.Split(joined, "\x00")
+	ui.Column().Style(style.Gap(6)).Children(func() {
+		for _, p := range paths {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			mv.image(&mdImg{src: p, alt: filepath.Base(p)}, "", true)
+		}
+	})
+}
+
+func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTranscriptRow) {
+	if it.kind == cardRowFold {
+		a.transcriptColumn(func() {
+			if it.role == "reasoning" {
+				a.chatFoldButton(cv, "think", it.id, it.role, it.expanded, iconSparkles, L().HistoryRoleReasoning()).
+					Style(style.AlignSelf(style.Start))
+				return
+			}
+			a.chatFoldButton(cv, "tools", it.id, it.role, it.expanded, iconTerminal, L().HistoryToolCalls(it.toolCount)).
+				Style(style.AlignSelf(style.Start))
+		})
+		return
+	}
+
+	t, p := curPalette()
+	var at time.Time
+	if it.atUnixNano != 0 {
+		at = time.Unix(0, it.atUnixNano)
+	}
+	text := strings.TrimSpace(it.text)
+
+	a.transcriptColumn(func() {
+		switch it.role {
+		case "user":
+			bg := p.band
+			if t.Dark {
+				bg = p.raised
+			}
+			border := p.line
+			if it.unconfirmed {
+				border = p.honey
+			}
+			box := ui.Column().Style(
+				style.AlignSelf(style.End),
+				style.MaxWidth(a.transcriptWidth()*0.8),
+				style.Padding(12, 16),
+				style.Gap(6),
+				style.Radius(rCard),
+				style.Background(bg),
+				style.BorderWidth(hairline),
+				style.BorderColor(border),
+			)
+			if !at.IsZero() {
+				box.Tooltip(L().AppDateTime(at.Local()))
+			}
+			box.Children(func() {
+				if text != "" {
+					ui.Text(text).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
+				}
+				if it.imagePaths != "" {
+					a.renderChatImageRefs(termID, cv, it.imagePaths)
+				}
+				if it.unconfirmed {
+					smallText(L().CardUnconfirmedSend(), p.honey)
+				}
+			})
+
+		case "reasoning":
+			row := ui.Row().Style(style.Padding(6, 12), style.Gap(12), style.Radius(rControl), style.Align(style.Stretch))
+			row.Children(func() {
+				accentBar(2, p.line)
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.55)).Selectable()
+				})
+			})
+
+		case "tool":
+			card := ui.Column().Style(
+				style.Padding(8, 12),
+				style.Gap(6),
+				style.Radius(rControl),
+				style.Background(p.code),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+			)
+			card.Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					styledIcon(iconTerminal, fsSmall, p.faint)
+					label := cmp.Or(it.toolName, L().HistoryRoleTool())
+					smallText(label, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)))
+					ui.Spacer()
+					if !at.IsZero() {
+						smallText(L().AppDateTime(at.Local()), p.faint, style.FontFeatures("tnum"))
+					}
+				})
+				textCol := style.Palette.TextMuted
+				if it.isError {
+					textCol = p.honey
+				}
+				ui.Text(text).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(textCol), style.MaxLines(6), style.LineHeight(1.45)).Selectable()
+			})
+
+		case "assistant":
+			box := ui.Column().Style(style.Padding(8, 4), style.Gap(8), style.Radius(rCard))
+			box.Children(func() {
+				if text != "" {
+					ui.Column().Selectable().Children(func() {
+						mdView{size: a.mdSize(), imgs: a.chatImagesFor(termID, cv)}.page(cv.chatMarkdown(it.origID, text))
+					})
+				}
+				if it.imagePaths != "" {
+					a.renderChatImageRefs(termID, cv, it.imagePaths)
+				}
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					if it.agent != "" {
+						agentTile(it.agent, smallIcon())
+					}
+					smallText(roleName(L(), it.role, it.agent), p.faint, style.FontWeight(style.Weight(fwMedium)))
+					if !at.IsZero() {
+						smallText(L().AppDateTime(at.Local()), p.faint, style.FontFeatures("tnum"))
+					}
+				})
+			})
+
+		default:
+			box := ui.Column().Style(style.Padding(8, 12), style.Gap(6), style.Radius(rCard))
+			box.Children(func() {
+				if text != "" {
+					ui.Text(text).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
+				}
+				if it.imagePaths != "" {
+					a.renderChatImageRefs(termID, cv, it.imagePaths)
+				}
+			})
+		}
 	})
 }
 
@@ -734,6 +1891,7 @@ func (a *app) buildCardTranscriptRows(cv *sessionCardView, th *ui.Theme, loc str
 	mdSz := a.mdSize()
 	rows := make([]cardTranscriptRow, 0, len(items))
 	for i, it := range items {
+		rowID := "legacy-" + strconv.Itoa(it.msg.Seq)
 		if it.tools != nil {
 			expanded := i+1 < len(items) && items[i+1].tools == nil && items[i+1].msg.Seq == it.tools[0].Seq
 			subCount := 0
@@ -743,6 +1901,11 @@ func (a *app) buildCardTranscriptRows(cv *sessionCardView, th *ui.Theme, loc str
 				}
 			}
 			rows = append(rows, cardTranscriptRow{
+				id:            rowID,
+				origID:        rowID,
+				msgID:         rowID,
+				kind:          cardRowFold,
+				legacy:        true,
 				seq:           it.msg.Seq,
 				isTools:       true,
 				role:          it.msg.Role,
@@ -764,6 +1927,11 @@ func (a *app) buildCardTranscriptRows(cv *sessionCardView, th *ui.Theme, loc str
 			atNano = it.msg.At.UnixNano()
 		}
 		rows = append(rows, cardTranscriptRow{
+			id:         rowID,
+			origID:     rowID,
+			msgID:      rowID,
+			kind:       cardRowEntry,
+			legacy:     true,
 			seq:        it.msg.Seq,
 			isTools:    false,
 			role:       it.msg.Role,
@@ -799,9 +1967,8 @@ func findTranscriptRun(d *historyDetail, startSeq int, role string) []history.Me
 	return d.Messages[idx:end]
 }
 
-// cardWaitingBanner 仅在 Agent 等待确认或交互输入时于底部居中浮出琥珀操作卡，平时完全不占画面。
-func (a *app) cardWaitingBanner(termID string) {
-	c := ui.Current()
+// cardWaitingBannerCard 仅在 Agent 等待确认或交互输入时于底部浮层栈中展示琥珀操作卡，平时完全不占画面。
+func (a *app) cardWaitingBannerCard(c *ui.Context, termID string) {
 	type waitKey struct {
 		waiting bool
 		msg     string
@@ -829,42 +1996,33 @@ func (a *app) cardWaitingBanner(termID string) {
 		_, p := curPalette()
 		m := L()
 		msg := cmp.Or(k.msg, m.CardWaitingNotice())
-		ui.Box().Key("card-waiting-wrap").Style(
-			style.Position(style.Absolute),
-			style.Bottom(16),
-			style.Left(0),
-			style.Right(0),
+		card := ui.Row().Key("card-waiting-banner").Style(
+			style.Width(style.Fill),
+			style.MaxWidth(a.transcriptWidth()),
+			style.Background(p.raised),
+			style.BorderWidth(hairline),
+			style.BorderColor(p.line),
+			style.Radius(rCard),
+			style.Padding(8, 12),
+			style.Gap(8),
 			style.Align(style.Center),
-			style.Padding(0, 24),
-		).PassThrough(true).Children(func() {
-			card := ui.Row().Key("card-waiting-banner").Style(
-				style.Width(style.Fill),
-				style.MaxWidth(a.transcriptWidth()),
-				style.Background(p.raised),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
-				style.Radius(rCard),
-				style.Padding(8, 12),
-				style.Gap(8),
-				style.Align(style.Center),
-			)
-			elevFloat(card)
-			card.Children(func() {
-				styledIcon(iconHexAlert, smallIcon(), p.honey)
-				smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
-				tip := a.withKey(m.CardHandleInTerminal(), "toggleCardView")
-				pressable(accentButton(m.CardHandleInTerminal())).Key("card-handle-terminal").Tooltip(tip).OnClick(func() {
-					a.setCardMode(termID, false)
-				})
+		)
+		elevFloat(card)
+		card.Children(func() {
+			styledIcon(iconHexAlert, smallIcon(), p.honey)
+			smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
+			tip := a.withKey(m.CardHandleInTerminal(), "toggleCardView")
+			pressable(accentButton(m.CardHandleInTerminal())).Key("card-handle-terminal").Tooltip(tip).OnClick(func() {
+				a.setCardMode(termID, false)
 			})
 		})
 	})
 }
 
-// --- 后台增量拉取与节流轮询
+// --- 旧版回退路径（history.show）：供旧远端常驻进程与兼容测试使用
 
 func (a *app) cardPollNeeded(cv *sessionCardView, fromTimer bool) bool {
-	if cv == nil || cv.mounted <= 0 || !a.isCardMode(cv.termID) {
+	if cv == nil || cv.mounted <= 0 || !a.isCardMode(cv.termID) || cv.usingChatStore() {
 		return false
 	}
 	_, term := a.findTerminal(cv.termID)
@@ -909,7 +2067,7 @@ func (a *app) cardPollNeeded(cv *sessionCardView, fromTimer bool) bool {
 
 func (a *app) scheduleCardPoll(termID string) {
 	cv := a.cardViews[termID]
-	if cv == nil || cv.mounted <= 0 || !a.isCardMode(termID) {
+	if cv == nil || cv.mounted <= 0 || !a.isCardMode(termID) || cv.usingChatStore() {
 		return
 	}
 	if cv.pollStop != nil {
@@ -921,7 +2079,7 @@ func (a *app) scheduleCardPoll(termID string) {
 	}
 	cv.pollStop = c.After(cardPollInterval, func() {
 		cv.pollStop = nil
-		if cv.mounted <= 0 || !a.isCardMode(termID) {
+		if cv.mounted <= 0 || !a.isCardMode(termID) || cv.usingChatStore() {
 			return
 		}
 		if a.cardPollNeeded(cv, true) {
@@ -933,7 +2091,7 @@ func (a *app) scheduleCardPoll(termID string) {
 
 func (a *app) fetchSessionCard(termID string, keepView bool) {
 	cv := a.cardViews[termID]
-	if cv == nil || cv.mounted <= 0 || !a.isCardMode(termID) {
+	if cv == nil || cv.mounted <= 0 || !a.isCardMode(termID) || cv.usingChatStore() {
 		return
 	}
 	_, term := a.findTerminal(termID)

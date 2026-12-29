@@ -15926,6 +15926,18 @@
       }
     }
   },
+  "cardLoadEarlier": "Load earlier messages",
+  "@cardLoadEarlier": {
+    "description": "Top list button in card view to fetch an older page of conversation messages."
+  },
+  "cardLoadingEarlier": "Loading earlier messages…",
+  "@cardLoadingEarlier": {
+    "description": "Top list indicator shown in card view while an older page of conversation messages is loading."
+  },
+  "cardUnconfirmedSend": "Still in terminal input — not submitted yet",
+  "@cardUnconfirmedSend": {
+    "description": "Status note under an optimistic sent message when the text is still sitting unsubmitted in the terminal input box."
+  },
   "instructionsTab": "Instructions",
   "@instructionsTab": {
     "description": "Segmented sub-tab label for workspace and global agent instruction files."
