@@ -233,7 +233,8 @@ func isSessionAlive(s *remote.Session) bool {
 // 严格限定在 rpc.DesktopMethod 白名单内，且额外排除敏感/本机专属方法。
 func hostCallAllowed(method string) (write, allowed bool) {
 	switch method {
-	case "mobile.pair", "workspace.current", "wol.relay", "server.autostart.set", "desk.openSettings":
+	case "mobile.pair", "workspace.current", "wol.relay", "server.autostart.set", "desk.openSettings",
+		"plugin.setHold", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers":
 		return false, false
 	}
 	if strings.HasPrefix(method, "desk.watch.") {

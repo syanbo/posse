@@ -644,7 +644,10 @@ func (d *Daemon) touchPluginHoldBySession(sessionID string) {
 	d.pluginCLIMu.Unlock()
 }
 
-func (d *Daemon) pluginSetHold(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) pluginSetHold(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "plugin.setHold"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		PluginID string `json:"pluginId"`
 		DeviceID string `json:"deviceId"`
@@ -694,54 +697,124 @@ const (
 
 // classifyPluginCLI 将设备插件 CLI 分为只读、长观察（wait/record）与写操作三类，并提取目标设备 ID。
 // 人工 Hold 只拦截写操作；用户点画布隐式接管取消写操作与 wait，但不取消 record。
+// 非官方设备插件语法未知，一律保守按写操作且 deviceID="" 处理；遇到 --、跨平台混用、冲突多设备或可能被带值 flag 吞词的歧义参数时置空 deviceID。
 func classifyPluginCLI(pluginID string, args []string) (kind pluginCLIKind, cancelOnReclaim bool, deviceID string) {
+	isAndroid := pluginID == plugin.OfficialAndroid
+	isIOS := pluginID == plugin.OfficialIOS
+	if !isAndroid && !isIOS {
+		return pluginCLIWrite, true, ""
+	}
 	var sub string
 	var secondPos string
 	var secondPosRaw string
+	var hasThirdPos bool
 	var hasClearFlag bool
 	var hasMutationFlag bool
+	var ambiguousDevice bool
+	var prevCouldTakeValue bool
+	recordDevice := func(val string) {
+		val = strings.TrimSpace(val)
+		if val == "" {
+			ambiguousDevice = true
+			return
+		}
+		if deviceID != "" && !samePluginDeviceID(pluginID, deviceID, val) {
+			ambiguousDevice = true
+			return
+		}
+		deviceID = val
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		isDevFlag := false
+		if isAndroid {
+			switch {
+			case (arg == "-s" || arg == "--serial") && i+1 < len(args):
+				if prevCouldTakeValue {
+					ambiguousDevice = true
+				}
+				i++
+				recordDevice(args[i])
+				isDevFlag = true
+			case strings.HasPrefix(arg, "-s="):
+				if prevCouldTakeValue {
+					ambiguousDevice = true
+				}
+				recordDevice(strings.TrimPrefix(arg, "-s="))
+				isDevFlag = true
+			case strings.HasPrefix(arg, "--serial="):
+				if prevCouldTakeValue {
+					ambiguousDevice = true
+				}
+				recordDevice(strings.TrimPrefix(arg, "--serial="))
+				isDevFlag = true
+			}
+		} else if isIOS {
+			switch {
+			case (arg == "-u" || arg == "--udid") && i+1 < len(args):
+				if prevCouldTakeValue {
+					ambiguousDevice = true
+				}
+				i++
+				recordDevice(args[i])
+				isDevFlag = true
+			case strings.HasPrefix(arg, "-u="):
+				if prevCouldTakeValue {
+					ambiguousDevice = true
+				}
+				recordDevice(strings.TrimPrefix(arg, "-u="))
+				isDevFlag = true
+			case strings.HasPrefix(arg, "--udid="):
+				if prevCouldTakeValue {
+					ambiguousDevice = true
+				}
+				recordDevice(strings.TrimPrefix(arg, "--udid="))
+				isDevFlag = true
+			}
+		}
+		if isDevFlag {
+			prevCouldTakeValue = false
+			continue
+		}
 		switch {
-		case (arg == "-s" || arg == "--serial" || arg == "-u" || arg == "--udid") && i+1 < len(args):
-			i++
-			deviceID = args[i]
-			continue
-		case strings.HasPrefix(arg, "-s="):
-			deviceID = strings.TrimPrefix(arg, "-s=")
-			continue
-		case strings.HasPrefix(arg, "--serial="):
-			deviceID = strings.TrimPrefix(arg, "--serial=")
-			continue
-		case strings.HasPrefix(arg, "-u="):
-			deviceID = strings.TrimPrefix(arg, "-u=")
-			continue
-		case strings.HasPrefix(arg, "--udid="):
-			deviceID = strings.TrimPrefix(arg, "--udid=")
-			continue
 		case arg == "--clear":
 			hasClearFlag = true
+			prevCouldTakeValue = false
 		case strings.HasPrefix(arg, "-"):
 			if arg != "--json" && arg != "-h" && arg != "--help" {
 				hasMutationFlag = true
 			}
+			// 非布尔且不带 '=' 的 flag 可能消费下一个 token，若紧跟 -s/-u 则判为歧义。
+			prevCouldTakeValue = !strings.Contains(arg, "=") && arg != "--json" && arg != "-h" && arg != "--help" &&
+				arg != "--long" && arg != "--double" && arg != "--ocr" && arg != "--no-observe" && arg != "--strict" && arg != "--all"
 		default:
+			prevCouldTakeValue = false
 			if sub == "" {
 				sub = strings.ToLower(arg)
 			} else if secondPos == "" {
 				secondPos = strings.ToLower(arg)
 				secondPosRaw = arg
+			} else {
+				hasThirdPos = true
 			}
 		}
 	}
+	if ambiguousDevice {
+		deviceID = ""
+	}
 	// 仅 iOS 插件的历史位置语法支持把第二参数作为 <udid>；Android 单设备省略 -s 时第二参数是路径/包名，绝不能当作 deviceID。
-	if deviceID == "" && pluginID == plugin.OfficialIOS && secondPosRaw != "" {
+	if !ambiguousDevice && deviceID == "" && isIOS && secondPosRaw != "" {
 		switch sub {
 		case "boot", "shutdown":
-			deviceID = secondPosRaw
-		case "install", "uninstall", "launch", "stop", "open-url":
-			// 仅当看起来像 UDID（非路径、非 URL、且同时传了第 3 位置参数）时提取，兼容单参数默认命中当前模拟器。
 			if looksLikeIOSUDID(secondPosRaw) {
+				deviceID = secondPosRaw
+			}
+		case "install", "uninstall", "launch", "stop", "open-url":
+			// 仅当同时传了第 3 位置参数且第二参数形如 UDID 时提取，兼容单参数默认命中当前模拟器。
+			if hasThirdPos && looksLikeIOSUDID(secondPosRaw) {
 				deviceID = secondPosRaw
 			}
 		}
@@ -778,14 +851,28 @@ func pluginCLIIsMutating(pluginID string, args []string) (mutating bool, deviceI
 }
 
 func looksLikeIOSUDID(s string) bool {
-	if s == "" || strings.ContainsAny(s, "/:\\.") {
+	if s == "" || strings.ContainsAny(s, "/:\\. \t") {
 		return false
 	}
-	// 模拟器 UUID (36 chars with '-') 或真机 24/40 位 UDID（允许带 '-'）
-	return len(s) >= 24 && strings.Contains(s, "-")
+	// 模拟器 UUID (36 chars with '-')、带 '-' 的真机 UDID 或 24/40 位纯十六进制真机 UDID
+	if len(s) >= 24 && strings.Contains(s, "-") {
+		return true
+	}
+	if len(s) == 24 || len(s) == 40 {
+		for _, r := range s {
+			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
-func (d *Daemon) pluginReclaim(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) pluginReclaim(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "plugin.reclaim"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		PluginID string `json:"pluginId"`
 		DeviceID string `json:"deviceId"`
@@ -817,7 +904,9 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 	if err := d.authorizePluginCLIExec(ctx, p.PluginID); err != nil {
 		return nil, err
 	}
-	deviceID := p.DeviceID
+	// 设备插件的目标设备 ID 必须由服务端按实际 args 解析，绝不采信调用方自报的 deviceId，
+	// 防止伪造 deviceId 绕过人工接管预检或在途取消匹配。
+	var deviceID string
 	mutating := false
 	cancelable := false
 	supportsHold := false
@@ -827,9 +916,14 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 		mutating = kind == pluginCLIWrite
 		cancelable = canCancel
 		supportsHold = inst.Manifest.Contributes.DeviceProvider.SupportsHold
-		if deviceID == "" {
-			deviceID = parsedDev
-		}
+		deviceID = parsedDev
+	}
+	p.DeviceID = deviceID
+	// iOS 允许按模拟器名称（如 "iPhone 16 Pro"）或关键字（"booted"/"all"）选设备；
+	// 登记活跃取消表时若非规范 UDID 则置空，使点击画布接管或开启 Hold 始终能保守取消在途命令。
+	regDeviceID := deviceID
+	if p.PluginID == plugin.OfficialIOS && regDeviceID != "" && !looksLikeIOSUDID(regDeviceID) {
+		regDeviceID = ""
 	}
 	callCtx := ctx
 	var heldDevices []string
@@ -837,13 +931,13 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 		var callCancel context.CancelFunc
 		callCtx, callCancel = context.WithCancel(ctx)
 		var activeID uint64
-		activeID, heldDevices = d.registerActivePluginCLIAndSnapshotHolds(p.PluginID, deviceID, p.TerminalID, callCancel)
+		activeID, heldDevices = d.registerActivePluginCLIAndSnapshotHolds(p.PluginID, regDeviceID, p.TerminalID, callCancel)
 		defer func() {
 			d.unregisterActivePluginCLI(activeID)
 			callCancel()
 		}()
 	} else if mutating {
-		_, heldDevices = d.registerActivePluginCLIAndSnapshotHolds(p.PluginID, deviceID, p.TerminalID, nil)
+		_, heldDevices = d.registerActivePluginCLIAndSnapshotHolds(p.PluginID, regDeviceID, p.TerminalID, nil)
 	}
 	if mutating && len(heldDevices) > 0 {
 		if deviceID != "" {
@@ -884,6 +978,9 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 }
 
 func (d *Daemon) pluginSurfaceInput(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "plugin.surfaceInput"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		PluginID string              `json:"pluginId"`
 		Input    plugin.SurfaceInput `json:"input"`
@@ -901,6 +998,9 @@ func (d *Daemon) pluginSurfaceInput(ctx context.Context, raw json.RawMessage) (a
 }
 
 func (d *Daemon) pluginSurfaceAction(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "plugin.surfaceAction"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		PluginID  string          `json:"pluginId"`
 		SessionID string          `json:"sessionId"`
@@ -926,10 +1026,44 @@ func (d *Daemon) pluginDeviceAction(ctx context.Context, raw json.RawMessage) (a
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := d.authorizePluginCLIExec(ctx, p.PluginID); err != nil {
+		return nil, err
+	}
 	switch p.Method {
 	case "device.boot", "device.shutdown", "device.connect", "device.pair", "device.disconnect", "device.discover", "device.manage", "device.tool":
 	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported device action %q", p.Method)
+	}
+	// 托管终端在人工接管期间不得借 plugin.deviceAction 绕过 Hold 执行写类设备操作。
+	if p.Method != "device.discover" && d.deskRejectTerminalPeer(ctx, "plugin.deviceAction") != nil {
+		_, heldDevices := d.registerActivePluginCLIAndSnapshotHolds(p.PluginID, "", "", nil)
+		if len(heldDevices) > 0 {
+			var target struct {
+				DeviceID string `json:"deviceId"`
+				UDID     string `json:"udid"`
+				Serial   string `json:"serial"`
+				Addr     string `json:"addr"`
+			}
+			_ = json.Unmarshal(p.Payload, &target)
+			devID := strings.TrimSpace(target.DeviceID)
+			if devID == "" {
+				devID = strings.TrimSpace(target.UDID)
+			}
+			if devID == "" {
+				devID = strings.TrimSpace(target.Serial)
+			}
+			if devID == "" {
+				devID = strings.TrimSpace(target.Addr)
+			}
+			if devID == "" {
+				return nil, pluginManualControlRPCError()
+			}
+			for _, h := range heldDevices {
+				if samePluginDeviceID(p.PluginID, h, devID) {
+					return nil, pluginManualControlRPCError()
+				}
+			}
+		}
 	}
 	var res json.RawMessage
 	if err := d.plugins.Call(ctx, p.PluginID, p.Method, p.Payload, &res); err != nil {
@@ -938,7 +1072,10 @@ func (d *Daemon) pluginDeviceAction(ctx context.Context, raw json.RawMessage) (a
 	return res, nil
 }
 
-func (d *Daemon) pluginSurfaceViewers(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) pluginSurfaceViewers(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "plugin.surfaceViewers"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		PluginID string `json:"pluginId"`
 		Delta    int64  `json:"delta"`
@@ -1040,6 +1177,9 @@ func (d *Daemon) collectPluginMemory(ctx context.Context) ([]rpc.DaemonMemoryPlu
 // 创建临时 SHM（初始化头部后立即解除自身 mmap）→ 让插件 mmap 打开 → 立即 unlink 匿名化 →
 // 回复 SurfaceOpenResult 并通过 SCM_RIGHTS 把匿名 SHM FD 发给窗口 → 监听连接断开后自动停流回收。
 func (d *Daemon) pluginSurfaceOpen(ctx context.Context, raw json.RawMessage, conn net.Conn, _ *bufio.Reader) error {
+	if err := d.deskRejectTerminalPeer(ctx, "plugin.surfaceOpen"); err != nil {
+		return err
+	}
 	if Edition == "headless" {
 		return rpc.Errorf(rpc.CodeBadRequest, "device surface is not supported in headless mode")
 	}

@@ -1057,6 +1057,9 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 		if targetUDID == "" {
 			targetUDID = udid
 		}
+		if herr := checkIOSHold(ctx, targetUDID); herr != nil {
+			return fail(herr)
+		}
 		s.syncPhysicalRunnerBanner("")
 		buildRes, err := iosrunner.Build(ctx, iosrunner.BuildSpec{
 			DataDir:      dataDir,
@@ -1213,6 +1216,9 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 			devs, _ := iosdevice.NewClient("").ListUSBDevices(ctx)
 			if len(devs) == 1 {
 				targetUDID := devs[0].UDID
+				if herr := checkIOSHold(ctx, targetUDID); herr != nil {
+					return fail(herr)
+				}
 				wasActive := s.runner != nil && s.runner.ActiveSession(targetUDID) != nil
 				if s.runner != nil {
 					s.runner.StopSession(targetUDID)
@@ -1223,6 +1229,9 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 				return emit(map[string]any{"running": false, "udid": targetUDID}, func() {
 					fmt.Fprintf(out, "Stopped Posse Runner on %s\n", targetUDID)
 				})
+			}
+			if herr := checkAnyIOSHold(ctx); herr != nil {
+				return fail(herr)
 			}
 			if s.runner != nil {
 				s.runner.StopAll()
@@ -1240,6 +1249,9 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 				return fail(err)
 			}
 			targetUDID = wantUDID
+		}
+		if herr := checkIOSHold(ctx, targetUDID); herr != nil {
+			return fail(herr)
 		}
 		wasActive := s.runner != nil && s.runner.ActiveSession(targetUDID) != nil
 		if s.runner != nil {

@@ -993,15 +993,16 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(rest) == 0 {
 			return fail(errors.New("usage: posse ios boot <udid>"))
 		}
-		if herr := checkIOSHold(ctx, rest[0]); herr != nil {
-			return fail(herr)
-		}
-		if err := tc.Boot(ctx, rest[0]); err != nil {
+		target := strings.TrimSpace(rest[0])
+		if err := checkSimTargetHold(ctx, tc, target, false); err != nil {
 			return fail(err)
 		}
-		s.hidPool.Evict(rest[0])
-		return emit(map[string]string{"udid": rest[0], "state": "Booted"}, func() {
-			fmt.Fprintf(out, "Booted simulator %s\n", rest[0])
+		if err := tc.Boot(ctx, target); err != nil {
+			return fail(err)
+		}
+		s.hidPool.Evict(target)
+		return emit(map[string]string{"udid": target, "state": "Booted"}, func() {
+			fmt.Fprintf(out, "Booted simulator %s\n", target)
 		})
 
 	case "shutdown":
@@ -1011,15 +1012,16 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(rest) == 0 {
 			return fail(errors.New("usage: posse ios shutdown <udid>"))
 		}
-		if herr := checkIOSHold(ctx, rest[0]); herr != nil {
-			return fail(herr)
-		}
-		if err := tc.Shutdown(ctx, rest[0]); err != nil {
+		target := strings.TrimSpace(rest[0])
+		if err := checkSimTargetHold(ctx, tc, target, true); err != nil {
 			return fail(err)
 		}
-		s.hidPool.Evict(rest[0])
-		return emit(map[string]string{"udid": rest[0], "state": "Shutdown"}, func() {
-			fmt.Fprintf(out, "Shut down simulator %s\n", rest[0])
+		if err := tc.Shutdown(ctx, target); err != nil {
+			return fail(err)
+		}
+		s.hidPool.Evict(target)
+		return emit(map[string]string{"udid": target, "state": "Shutdown"}, func() {
+			fmt.Fprintf(out, "Shut down simulator %s\n", target)
 		})
 
 	case "install":

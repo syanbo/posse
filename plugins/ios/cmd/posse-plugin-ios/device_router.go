@@ -45,6 +45,52 @@ func checkIOSHold(ctx context.Context, udid string) error {
 	return nil
 }
 
+func checkAnyIOSHold(ctx context.Context) error {
+	p, ok := ctx.Value(iosHoldPolicyKey{}).(iosHoldPolicy)
+	if !ok || !p.mutating || len(p.heldDevices) == 0 {
+		return nil
+	}
+	ae := deviceui.NewActionError(deviceui.ErrCodeManualControl, deviceui.PhasePreflight, deviceui.EffectNone, "device is held for manual control; release control on the device canvas to resume")
+	ae.Retryable = false
+	ae.Reason = "manual_control"
+	return ae
+}
+
+// checkSimTargetHold 针对 boot / shutdown 支持 booted / all / 模拟器名称 / UDID，逐台核查是否命中人工接管。
+func checkSimTargetHold(ctx context.Context, tc iossim.Toolchain, target string, onlyBootedForKeyword bool) error {
+	p, ok := ctx.Value(iosHoldPolicyKey{}).(iosHoldPolicy)
+	if !ok || !p.mutating || len(p.heldDevices) == 0 {
+		return nil
+	}
+	if err := checkIOSHold(ctx, target); err != nil {
+		return err
+	}
+	devs, err := tc.ListDevices(ctx)
+	if err != nil {
+		if strings.EqualFold(target, "booted") || strings.EqualFold(target, "all") || !looksLikeUDID(target) {
+			return checkAnyIOSHold(ctx)
+		}
+		return nil
+	}
+	for _, d := range devs {
+		match := false
+		switch {
+		case strings.EqualFold(target, "all"):
+			match = true
+		case strings.EqualFold(target, "booted"):
+			match = !onlyBootedForKeyword || strings.EqualFold(d.State, "Booted")
+		default:
+			match = iosdevice.SameUDID(d.UDID, target) || strings.EqualFold(d.Name, target)
+		}
+		if match {
+			if herr := checkIOSHold(ctx, d.UDID); herr != nil {
+				return herr
+			}
+		}
+	}
+	return nil
+}
+
 type resolvedIOSDevice struct {
 	UDID     string
 	Name     string

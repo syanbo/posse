@@ -103,28 +103,37 @@ func TestDaemonPluginRPCAndSubscribe(t *testing.T) {
 }
 
 func TestPluginCLIIsMutatingAndActiveCancel(t *testing.T) {
-	readOnly := [][]string{
+	readOnlyShared := [][]string{
 		nil,
 		{"devices"},
-		{"observe", "-s", "SER1"},
-		{"logcat", "--serial=SER1", "--lines", "50"},
-		{"info", "-s", "SER1"},
-		{"logs", "-u", "UDID1"},
 		{"throttle"},
-		{"throttle", "status", "-s", "SER1"},
-		{"record", "start", "-s", "SER1"},
 		{"record", "--duration", "4s"},
-		{"wait", "-u", "SIM-1", "--present", "Login"},
 		{"runner", "doctor"},
 		{"runner", "status"},
 		{"runner", "teams"},
 		{"dumpsys", "window", "windows", "--grep", "mFrame"},
 		{"prop", "--prefix", "hw_sc."},
 	}
-	for _, args := range readOnly {
+	readOnlyAndroid := append(append([][]string(nil), readOnlyShared...),
+		[]string{"observe", "-s", "SER1"},
+		[]string{"logcat", "--serial=SER1", "--lines", "50"},
+		[]string{"info", "-s", "SER1"},
+		[]string{"throttle", "status", "-s", "SER1"},
+		[]string{"record", "start", "-s", "SER1"},
+	)
+	readOnlyIOS := append(append([][]string(nil), readOnlyShared...),
+		[]string{"observe", "-u", "UDID1"},
+		[]string{"logs", "-u", "UDID1"},
+		[]string{"info", "-u", "UDID1"},
+		[]string{"throttle", "status", "-u", "UDID1"},
+		[]string{"wait", "-u", "SIM-1", "--present", "Login"},
+	)
+	for _, args := range readOnlyAndroid {
 		if mut, _ := pluginCLIIsMutating(plugin.OfficialAndroid, args); mut {
-			t.Fatalf("expected read-only args %v not to be marked mutating", args)
+			t.Fatalf("expected read-only Android args %v not to be marked mutating", args)
 		}
+	}
+	for _, args := range readOnlyIOS {
 		if mut, _ := pluginCLIIsMutating(plugin.OfficialIOS, args); mut {
 			t.Fatalf("expected read-only iOS args %v not to be marked mutating", args)
 		}
@@ -239,4 +248,184 @@ func TestPluginHoldOrderRaceAndUDIDNormalization(t *testing.T) {
 	if len(heldAfter) != 0 {
 		t.Fatalf("expected SER-TTL hold expired after TTL, got %v", heldAfter)
 	}
+}
+
+func TestPluginHoldSpoofedDeviceIDAndTerminalPeerGuard(t *testing.T) {
+	d, ws, _ := newDiscDaemon(t)
+	home := d.cfg.Home
+
+	// 安装一个未声明 supportsHold 的设备提供插件（无需真正启动子进程：若预检放行会进入 d.plugins.Call 返回 CodeInternal 而非 manual_control）
+	const pid = "demo.device"
+	pdir := filepath.Join(plugin.PluginsDir(home), pid)
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"schemaVersion":1,"id":"demo.device","name":"Demo Device","version":"0.1.0","runtime":{"type":"rpc","command":"bin/missing"},"contributes":{"deviceProvider":{"platform":"android","title":"Demo"},"cli":[{"name":"demodev","summary":"demo"}]}}`
+	if err := os.WriteFile(filepath.Join(pdir, plugin.ManifestFilename), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := plugin.NewRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.plugins = plugin.NewManager(reg, plugin.ManagerOptions{})
+
+	d.setPluginDeviceHold(pid, "SER-REAL", true, time.Minute)
+
+	// 1. 伪造 deviceId="SER-FAKE" 而 args 实际操作被 Hold 的 "-s SER-REAL"：必须被预检以 manual_control 拦截
+	t.Run("spoofed deviceId with -s SER-REAL", func(t *testing.T) {
+		raw1, _ := json.Marshal(map[string]any{
+			"pluginId": pid,
+			"command":  "demodev",
+			"deviceId": "SER-FAKE",
+			"args":     []string{"tap", "-s", "SER-REAL", "10", "20"},
+		})
+		_, err1 := d.pluginCLIExec(context.Background(), raw1)
+		var re1 *rpc.Error
+		if err1 == nil || !errorAsRPC(err1, &re1) || re1.Code != "manual_control" {
+			t.Fatalf("spoofed deviceId with -s SER-REAL: got err=%v, want manual_control", err1)
+		}
+	})
+
+	// 2. 伪造 deviceId="SER-FAKE" 且 args 省略 -s（单设备默认目标）：supportsHold=false 必须保守拦截
+	t.Run("spoofed deviceId omitting -s", func(t *testing.T) {
+		raw2, _ := json.Marshal(map[string]any{
+			"pluginId": pid,
+			"command":  "demodev",
+			"deviceId": "SER-FAKE",
+			"args":     []string{"tap", "10", "20"},
+		})
+		_, err2 := d.pluginCLIExec(context.Background(), raw2)
+		var re2 *rpc.Error
+		if err2 == nil || !errorAsRPC(err2, &re2) || re2.Code != "manual_control" {
+			t.Fatalf("spoofed deviceId omitting -s: got err=%v, want manual_control", err2)
+		}
+	})
+
+	// 3. classifyPluginCLI 严格按插件隔离 flag，阻断跨平台混用、-- 透参、带值 flag 吞词、冲突多设备及非官方插件绕过
+	t.Run("classifyPluginCLI resists arg spoofing", func(t *testing.T) {
+		cases := []struct {
+			pluginID string
+			args     []string
+			wantKind pluginCLIKind
+			wantDev  string
+		}{
+			// 非官方设备插件一律保守按写操作 + 空 deviceID
+			{pid, []string{"devices", "-s", "SER-FAKE"}, pluginCLIWrite, ""},
+			{pid, []string{"tap", "-u", "SER-FAKE"}, pluginCLIWrite, ""},
+			// Android 忽略 -u
+			{plugin.OfficialAndroid, []string{"wait", "-s", "SER-REAL", "--present", "Login", "-u", "SER-FAKE"}, pluginCLIObserveLong, "SER-REAL"},
+			// iOS 忽略 -s
+			{plugin.OfficialIOS, []string{"wait", "-u", "B5FE03A4-8473-4725-87ED-3A03895C5F9E", "--present", "Login", "-s", "FAKE"}, pluginCLIObserveLong, "B5FE03A4-8473-4725-87ED-3A03895C5F9E"},
+			// 冲突设备 ID 必须退化为 "" 保守拦截/取消
+			{plugin.OfficialAndroid, []string{"tap", "-s", "SER-REAL", "-s", "SER-FAKE", "10", "20"}, pluginCLIWrite, ""},
+			// 带值 flag 吞词（--label -s SER-FAKE）不得误提取 SER-FAKE
+			{plugin.OfficialAndroid, []string{"fill", "-s", "SER-REAL", "--label", "-s", "SER-FAKE"}, pluginCLIWrite, ""},
+			// -- 之后参数不参与 flag 解析
+			{plugin.OfficialIOS, []string{"launch", "-u", "B5FE03A4-8473-4725-87ED-3A03895C5F9E", "com.example.app", "--", "-u", "UDID-FAKE"}, pluginCLIWrite, "B5FE03A4-8473-4725-87ED-3A03895C5F9E"},
+			// iOS shutdown booted / 设备名不提取为规范 UDID
+			{plugin.OfficialIOS, []string{"shutdown", "booted"}, pluginCLIWrite, ""},
+		}
+		for _, tc := range cases {
+			kind, _, dev := classifyPluginCLI(tc.pluginID, tc.args)
+			if kind != tc.wantKind || dev != tc.wantDev {
+				t.Fatalf("classifyPluginCLI(%q, %v) = (%v, %q), want (%v, %q)", tc.pluginID, tc.args, kind, dev, tc.wantKind, tc.wantDev)
+			}
+		}
+	})
+
+	// 4. 托管终端内子进程不得调用画布/接管 RPC，也不得经 deviceAction 绕过 Hold 或经 host.call 代理
+	t.Run("terminal peer blocked on hold canvas and deviceAction", func(t *testing.T) {
+		termPID := startSleepTermPID(t, d, ws.ID)
+		termCtx := rpc.WithPeerPID(context.Background(), termPID)
+
+		rawSetHold, _ := json.Marshal(map[string]any{"pluginId": pid, "deviceId": "SER-REAL", "hold": false})
+		if _, err := d.pluginSetHold(termCtx, rawSetHold); err == nil {
+			t.Fatal("terminal peer was allowed to clear Manual Hold via plugin.setHold")
+		}
+		_, heldNow := d.registerActivePluginCLIAndSnapshotHolds(pid, "SER-REAL", "", nil)
+		if len(heldNow) != 1 || heldNow[0] != "SER-REAL" {
+			t.Fatalf("Manual Hold on SER-REAL was cleared by terminal peer: held=%v", heldNow)
+		}
+
+		// 非终端上下文（桌面端）可以正常操作 plugin.setHold / plugin.reclaim
+		if _, err := d.pluginReclaim(context.Background(), []byte(`{"pluginId":"demo.device","deviceId":"SER-REAL"}`)); err != nil {
+			t.Fatalf("non-terminal plugin.reclaim failed: %v", err)
+		}
+
+		rawReclaim, _ := json.Marshal(map[string]any{"pluginId": pid, "deviceId": "SER-REAL"})
+		if _, err := d.pluginReclaim(termCtx, rawReclaim); err == nil {
+			t.Fatal("terminal peer was allowed to call plugin.reclaim")
+		}
+
+		rawInput, _ := json.Marshal(map[string]any{"pluginId": pid, "input": map[string]any{"sessionId": "s1", "kind": "tap"}})
+		if _, err := d.pluginSurfaceInput(termCtx, rawInput); err == nil {
+			t.Fatal("terminal peer was allowed to call plugin.surfaceInput")
+		}
+
+		rawAction, _ := json.Marshal(map[string]any{"pluginId": pid, "sessionId": "and_1", "actionId": "home"})
+		if _, err := d.pluginSurfaceAction(termCtx, rawAction); err == nil {
+			t.Fatal("terminal peer was allowed to call plugin.surfaceAction")
+		}
+
+		rawViewers, _ := json.Marshal(map[string]any{"pluginId": pid, "delta": -1})
+		if _, err := d.pluginSurfaceViewers(termCtx, rawViewers); err == nil {
+			t.Fatal("terminal peer was allowed to call plugin.surfaceViewers")
+		}
+
+		rawOpen, _ := json.Marshal(map[string]any{"pluginId": pid, "deviceId": "SER-REAL"})
+		if err := d.pluginSurfaceOpen(termCtx, rawOpen, nil, nil); err == nil {
+			t.Fatal("terminal peer was allowed to call plugin.surfaceOpen")
+		}
+
+		rawDevAct, _ := json.Marshal(map[string]any{
+			"pluginId": pid,
+			"method":   "device.tool",
+			"payload":  map[string]any{"deviceId": "SER-REAL", "action": "reboot"},
+		})
+		_, derr := d.pluginDeviceAction(termCtx, rawDevAct)
+		var dre *rpc.Error
+		if derr == nil || !errorAsRPC(derr, &dre) || dre.Code != "manual_control" {
+			t.Fatalf("terminal peer plugin.deviceAction on held device: got err=%v, want manual_control", derr)
+		}
+
+		for _, blocked := range []string{"plugin.setHold", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers"} {
+			if _, ok := hostCallAllowed(blocked); ok {
+				t.Fatalf("hostCallAllowed(%q) = true, want false", blocked)
+			}
+		}
+	})
+}
+
+func errorAsRPC(err error, dst **rpc.Error) bool {
+	re, ok := err.(*rpc.Error)
+	if ok {
+		*dst = re
+	}
+	return ok
+}
+
+func startSleepTermPID(t *testing.T, d *Daemon, workspaceID string) int {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{
+		"workspace": workspaceID,
+		"command":   []string{"/bin/sh", "-c", "sleep 30"},
+	})
+	res, err := d.terminalCreate(context.Background(), raw)
+	if err != nil {
+		t.Fatalf("terminalCreate: %v", err)
+	}
+	termID := res.(terminalInfo).ID
+	t.Cleanup(func() { d.destroyTerminal(termID, time.Second) })
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, s := range d.sessionsIn("") {
+			if s != nil && s.ID == termID && s.Running() && s.Pid() > 0 {
+				return s.Pid()
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("terminal %s did not start with valid pid", termID)
+	return 0
 }
