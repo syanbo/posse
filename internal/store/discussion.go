@@ -308,8 +308,10 @@ type Discussion struct {
 	WorkspacePinned bool `json:"workspacePinned,omitempty"`
 	// ParentKey 非空表示该会话派生自另一条会话（用于并行会话树分组）。
 	ParentKey string `json:"parentKey,omitempty"`
-	// Lark、LarkChatType、LarkChatName 与 LarkSyncChatter 仅在读取视图/摘要时由活跃 lark_bindings 与飞书配置填充，不独立落盘 discussions 表。
+	// Lark、LarkBotID、LarkChatID、LarkChatType、LarkChatName 与 LarkSyncChatter 仅在读取视图/摘要时由活跃 lark_bindings 与飞书配置填充，不独立落盘 discussions 表。
 	Lark            bool   `json:"lark,omitempty"`
+	LarkBotID       string `json:"larkBotId,omitempty"`
+	LarkChatID      string `json:"larkChatId,omitempty"`
 	LarkChatType    string `json:"larkChatType,omitempty"`
 	LarkChatName    string `json:"larkChatName,omitempty"`
 	LarkSyncChatter bool   `json:"larkSyncChatter,omitempty"`
@@ -1069,9 +1071,6 @@ type DiscussionSummary struct {
 	Requests int    `json:"requests,omitempty"`
 	// MentionSeq 是最近一条 @ 本机这个人的消息的序号：窗口据此在列表里标「有人 @ 你」、发通知，不只看最后一条
 	MentionSeq int64 `json:"mentionSeq,omitempty"`
-	// 活跃飞书渠道元数据（Lark / LarkChatType 嵌入自 Discussion，此处补充 botId / chatId）
-	LarkBotID  string `json:"larkBotId,omitempty"`
-	LarkChatID string `json:"larkChatId,omitempty"`
 }
 
 func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {

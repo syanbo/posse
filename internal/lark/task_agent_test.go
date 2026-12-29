@@ -1,0 +1,473 @@
+package lark
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"posse/internal/store"
+)
+
+func TestTaskAgentConfigValidationAndIsolation(t *testing.T) {
+	// P0-7：maxPermission=ask 且未配专属审批群必须报错
+	if err := ValidateEffectiveBot(BotConfig{
+		ID:      "b1",
+		Profile: "p1",
+		TaskAgent: &TaskAgentConfig{
+			Enabled:       true,
+			MaxPermission: PermAsk,
+		},
+	}); err == nil {
+		t.Fatal("expected error when taskAgent.maxPermission=ask without approval chatId")
+	}
+
+	// 个人飞书（user）模式不允许启用 TaskAgent
+	if err := ValidateEffectiveBot(BotConfig{
+		ID:           "b_user",
+		Profile:      "p1",
+		IdentityMode: IdentityUser,
+		TaskAgent:    &TaskAgentConfig{Enabled: true},
+	}); err == nil {
+		t.Fatal("expected error when enabling taskAgent in user identity mode")
+	}
+
+	// 配好审批群后 ask 合法
+	if err := ValidateEffectiveBot(BotConfig{
+		ID:             "b1",
+		Profile:        "p1",
+		ApprovalChatID: "oc_approval",
+		TaskAgent: &TaskAgentConfig{
+			Enabled:       true,
+			MaxPermission: PermAsk,
+			TrustPolicy:   TaskTrustAllowlist,
+			AllowedUsers:  []string{"ou_colleague"},
+		},
+	}); err != nil {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+
+	// P0-1 & P0-2：即使 GroupDefaults 为 skip + ownerBypass=true，任务入口也绝不继承群默认
+	bot := NormalizeBot(BotConfig{
+		ID:      "b2",
+		Profile: "p2",
+		GroupDefaults: &GroupDefaultsConfig{
+			TriggerPolicy: TriggerSelf,
+			MaxPermission: PermSkip,
+			OwnerBypass:   true,
+		},
+		TaskAgent: &TaskAgentConfig{
+			Enabled:      true,
+			TrustPolicy:  TaskTrustAllowlist,
+			AllowedUsers: []string{"ou_colleague"},
+		},
+	})
+	if got := bot.EffectiveTaskMaxPermission(true); got != PermReadOnly {
+		t.Fatalf("owner task maxPermission = %q, want readonly", got)
+	}
+	if got := bot.EffectiveTaskMaxPermission(false); got != PermReadOnly {
+		t.Fatalf("external task maxPermission = %q, want readonly", got)
+	}
+	if got := bot.EffectiveTaskMinSandbox(false); got != SandboxReadOnly {
+		t.Fatalf("external task minSandbox = %q, want readonly", got)
+	}
+	if bot.EffectiveTaskOwnerBypass() {
+		t.Fatal("task ownerBypass must default to false regardless of groupDefaults")
+	}
+	allowed, isOwner := bot.AllowsTaskUser("ou_owner", "ou_owner")
+	if !allowed || !isOwner {
+		t.Fatalf("owner AllowsTaskUser = (%v, %v), want (true, true)", allowed, isOwner)
+	}
+	allowed, isOwner = bot.AllowsTaskUser("ou_colleague", "ou_owner")
+	if !allowed || isOwner {
+		t.Fatalf("allowlist colleague AllowsTaskUser = (%v, %v), want (true, false)", allowed, isOwner)
+	}
+	allowed, _ = bot.AllowsTaskUser("ou_stranger", "ou_owner")
+	if allowed {
+		t.Fatal("stranger must be rejected by AllowsTaskUser")
+	}
+}
+
+func TestParseTaskEventEnvelopeAndFlat(t *testing.T) {
+	// 真实 Phase 0 抓包格式（V2 envelope）
+	v2 := `{"schema":"2.0","header":{"event_id":"715e2fa89a74577245cdc09bc381c5aa","create_time":"1798539188206","event_type":"task.task.update_user_access_v2","app_id":"cli_a945f8f32b38dcd4"},"event":{"event_types":["task_comment_create"],"task_guid":"e1fce18f-8f57-4481-af82-4b4302f3beed"}}`
+	ev, ok := ParseTaskEvent([]byte(v2))
+	if !ok {
+		t.Fatal("ParseTaskEvent failed on V2 envelope")
+	}
+	if ev.EventID != "715e2fa89a74577245cdc09bc381c5aa" || ev.TaskGUID != "e1fce18f-8f57-4481-af82-4b4302f3beed" {
+		t.Fatalf("unexpected parsed event: %+v", ev)
+	}
+	if !slices.Equal(ev.EventTypes, []string{"task_comment_create"}) {
+		t.Fatalf("unexpected event types: %+v", ev.EventTypes)
+	}
+
+	// 扁平格式兜底
+	flat := `{"event_id":"ev_2","task_guid":"g_2","event_types":["task_create"],"comment_id":"c_1"}`
+	ev2, ok := ParseTaskEvent([]byte(flat))
+	if !ok || ev2.CommentID != "c_1" || ev2.TaskGUID != "g_2" {
+		t.Fatalf("ParseTaskEvent flat failed: %+v, ok=%v", ev2, ok)
+	}
+}
+
+func TestParseTaskResultSpecAndDeliverySecurity(t *testing.T) {
+	raw := "分析完成，请查阅文档。\n\n```posse-task\n{\"status\":\"succeeded\",\"links\":[{\"title\":\"报告\",\"url\":\"https://bytedance.larkoffice.com/docx/abc\"},{\"url\":\"javascript:alert(1)\"},{\"url\":\"https://user:pass@example.com/x\"}],\"files\":[\"out/report.pdf\"]}\n```"
+	clean, spec, ok := ParseTaskResultSpec(raw)
+	if !ok {
+		t.Fatal("expected ParseTaskResultSpec ok=true")
+	}
+	if clean != "分析完成，请查阅文档。" {
+		t.Fatalf("clean body = %q", clean)
+	}
+	if spec.Status != "succeeded" || len(spec.Links) != 1 || spec.Links[0].URL != "https://bytedance.larkoffice.com/docx/abc" {
+		t.Fatalf("unexpected links/status: %+v", spec)
+	}
+	if !slices.Equal(spec.Files, []string{"out/report.pdf"}) {
+		t.Fatalf("unexpected files: %+v", spec.Files)
+	}
+
+	// 非法 JSON 必须安全降级，绝不丢正文
+	bad := "正文内容\n```posse-task\n{not-json\n```"
+	cleanBad, _, okBad := ParseTaskResultSpec(bad)
+	if okBad || cleanBad != bad {
+		t.Fatalf("invalid posse-task block should fall back verbatim, got ok=%v clean=%q", okBad, cleanBad)
+	}
+
+	// 附件临时链接白名单与 SSRF 防护
+	if err := ValidateFeishuAttachmentURL("https://internal-api-drive-stream.feishu.cn/space/api/box/stream/download/authcode/?code=abc"); err != nil {
+		t.Fatalf("expected Feishu attachment domain allowed, got %v", err)
+	}
+	for _, badURL := range []string{
+		"http://internal-api-drive-stream.feishu.cn/a",
+		"https://127.0.0.1/secret",
+		"https://evil.example.com/a",
+		"https://user:pass@internal-api-drive-stream.feishu.cn/a",
+	} {
+		if err := ValidateFeishuAttachmentURL(badURL); err == nil {
+			t.Fatalf("expected ValidateFeishuAttachmentURL to reject %q", badURL)
+		}
+	}
+
+	// 交付文件路径校验：放行工作区内普通文件，拒绝越界、敏感文件与符号链接
+	wsDir := t.TempDir()
+	outsideDir := t.TempDir()
+	okFile := filepath.Join(wsDir, "out", "report.md")
+	if err := os.MkdirAll(filepath.Dir(okFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(okFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateTaskDeliveryFilePath("out/report.md", []string{wsDir}); err != nil {
+		t.Fatalf("expected valid workspace file accepted, got %v", err)
+	}
+	envFile := filepath.Join(wsDir, ".env")
+	_ = os.WriteFile(envFile, []byte("SECRET=1"), 0o600)
+	if _, err := ValidateTaskDeliveryFilePath(envFile, []string{wsDir}); err == nil {
+		t.Fatal("expected .env file rejected")
+	}
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	_ = os.WriteFile(outsideFile, []byte("x"), 0o600)
+	if _, err := ValidateTaskDeliveryFilePath(outsideFile, []string{wsDir}); err == nil {
+		t.Fatal("expected file outside workspace rejected")
+	}
+	symPath := filepath.Join(wsDir, "link.md")
+	_ = os.Symlink(outsideFile, symPath)
+	if _, err := ValidateTaskDeliveryFilePath(symPath, []string{wsDir}); err == nil {
+		t.Fatal("expected symlink rejected")
+	}
+}
+
+type fakeTaskClient struct {
+	fakeClient
+	mu            sync.Mutex
+	tasks         map[string]TaskDetail
+	comments      map[string][]TaskComment
+	statusPatches []struct {
+		guid     string
+		status   int
+		progress string
+	}
+	stepAppends    []TaskStep
+	textDeliveries []string
+	uploads        []string
+	commentSeq     int
+}
+
+func (f *fakeTaskClient) RegisterTaskAgent(_ context.Context, _ string) (TaskAgentInfo, error) {
+	return TaskAgentInfo{AppID: "cli_test", AppName: "Keke"}, nil
+}
+func (f *fakeTaskClient) UnregisterTaskAgent(_ context.Context, _ string) error       { return nil }
+func (f *fakeTaskClient) UpdateTaskAgentProfile(_ context.Context, _, _ string) error { return nil }
+func (f *fakeTaskClient) GetTask(_ context.Context, _, guid string) (TaskDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tasks[guid], nil
+}
+func (f *fakeTaskClient) ListTaskSubtasks(_ context.Context, _, _ string) ([]TaskDetail, error) {
+	return nil, nil
+}
+func (f *fakeTaskClient) ListTaskComments(_ context.Context, _, guid string) ([]TaskComment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]TaskComment(nil), f.comments[guid]...), nil
+}
+func (f *fakeTaskClient) GetTaskComment(_ context.Context, _, id string) (TaskComment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, list := range f.comments {
+		for _, c := range list {
+			if c.ID == id {
+				return c, nil
+			}
+		}
+	}
+	return TaskComment{}, nil
+}
+func (f *fakeTaskClient) DownloadTaskAttachment(_ context.Context, _ string, _ TaskAttachment, _ string) (string, error) {
+	return "", nil
+}
+func (f *fakeTaskClient) PatchTaskAgentStatus(_ context.Context, _, guid string, status int, progress string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statusPatches = append(f.statusPatches, struct {
+		guid     string
+		status   int
+		progress string
+	}{guid, status, progress})
+	t := f.tasks[guid]
+	t.AgentTaskStatus = status
+	f.tasks[guid] = t
+	return nil
+}
+func (f *fakeTaskClient) AppendTaskSteps(_ context.Context, _, _, _ string, steps []TaskStep) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stepAppends = append(f.stepAppends, steps...)
+	return nil
+}
+func (f *fakeTaskClient) CreateTaskComment(_ context.Context, _, guid, content string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commentSeq++
+	id := "cmt_bot_" + string(rune('0'+f.commentSeq))
+	f.comments[guid] = append(f.comments[guid], TaskComment{
+		ID:        id,
+		Content:   content,
+		Creator:   TaskMember{ID: "cli_test", Type: "app"},
+		CreatedAt: time.Now().Format(time.RFC3339Nano),
+	})
+	return id, nil
+}
+func (f *fakeTaskClient) AppendTaskTextDeliveries(_ context.Context, _, _ string, urls []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.textDeliveries = append(f.textDeliveries, urls...)
+	return nil
+}
+func (f *fakeTaskClient) UploadTaskDelivery(_ context.Context, _, _, filePath string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uploads = append(f.uploads, filePath)
+	return nil
+}
+
+type fakeTaskHost struct {
+	*fakeHost
+	taskMu   sync.Mutex
+	taskRuns map[string]store.LarkTaskRun
+}
+
+func newFakeTaskHost() *fakeTaskHost {
+	return &fakeTaskHost{
+		fakeHost: newFakeHost(),
+		taskRuns: map[string]store.LarkTaskRun{},
+	}
+}
+
+func (h *fakeTaskHost) SyncTarget(discKey, execID string, followRoot bool) (store.LarkBinding, string, string, bool) {
+	if r, err := h.GetTaskRunByDiscussion(discKey); err == nil {
+		if b, berr := h.ActiveBinding(r.BotID, TaskChatID(r.TaskGUID)); berr == nil {
+			return b, "", "", true
+		}
+	}
+	return h.fakeHost.SyncTarget(discKey, execID, followRoot)
+}
+
+func (h *fakeTaskHost) SaveTaskRun(r store.LarkTaskRun) error {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	h.taskRuns[r.BotID+"\x00"+r.TaskGUID] = r
+	return nil
+}
+func (h *fakeTaskHost) GetTaskRun(botID, taskGUID string) (store.LarkTaskRun, error) {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	r, ok := h.taskRuns[botID+"\x00"+taskGUID]
+	if !ok {
+		return store.LarkTaskRun{}, store.ErrNotFound
+	}
+	return r, nil
+}
+func (h *fakeTaskHost) GetTaskRunByDiscussion(discKey string) (store.LarkTaskRun, error) {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	for _, r := range h.taskRuns {
+		if r.DiscussionKey == discKey {
+			return r, nil
+		}
+	}
+	return store.LarkTaskRun{}, store.ErrNotFound
+}
+func (h *fakeTaskHost) ListTaskRunsByStates(botID string, states ...string) ([]store.LarkTaskRun, error) {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	var out []store.LarkTaskRun
+	for _, r := range h.taskRuns {
+		if (botID == "" || r.BotID == botID) && slices.Contains(states, r.State) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func TestTaskAgentFullLifecycleAndAntiLoop(t *testing.T) {
+	client := &fakeTaskClient{
+		tasks: map[string]TaskDetail{
+			"guid_1": {
+				GUID:            "guid_1",
+				Summary:         "排查接口耗时",
+				Description:     "查看为什么 /api/ping 变慢",
+				Status:          "todo",
+				AgentTaskStatus: TaskAgentStatusPending,
+				Creator:         TaskMember{ID: "ou_owner", Type: "user"},
+			},
+			"guid_stranger": {
+				GUID:            "guid_stranger",
+				Summary:         "越权任务",
+				Status:          "todo",
+				AgentTaskStatus: TaskAgentStatusPending,
+				Creator:         TaskMember{ID: "ou_stranger", Type: "user"},
+			},
+		},
+		comments: map[string][]TaskComment{},
+	}
+	host := newFakeTaskHost()
+	gw := NewGateway(t.TempDir(), client, host)
+	bot := NormalizeBot(BotConfig{
+		ID:      "b1",
+		Name:    "Keke",
+		Profile: "cli_test",
+		Enabled: true,
+		TaskAgent: &TaskAgentConfig{
+			Enabled:     true,
+			TrustPolicy: TaskTrustOwnerOnly,
+		},
+	})
+	gw.Reload(Config{SchemaVersion: CurrentSchemaVersion, OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	// 1. 陌生人建任务：必须拒绝派发，只回一次无权限提示
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_stranger_1",
+		TaskGUID:   "guid_stranger",
+		EventTypes: []string{"task_create"},
+	})
+	if len(host.posted) != 0 {
+		t.Fatalf("stranger task must not be dispatched, got posted=%d", len(host.posted))
+	}
+	if len(client.comments["guid_stranger"]) != 1 || (!strings.Contains(client.comments["guid_stranger"][0].Content, "没有权限") && !strings.Contains(client.comments["guid_stranger"][0].Content, "permission")) {
+		t.Fatalf("expected single permission-denied comment, got %+v", client.comments["guid_stranger"])
+	}
+
+	// 2. 主人建任务：派发执行、PATCH status=2，绝不发 IM 卡片
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_owner_1",
+		TaskGUID:   "guid_1",
+		EventTypes: []string{"task_create"},
+	})
+	if len(host.posted) != 1 {
+		t.Fatalf("expected 1 dispatched task message, got %d", len(host.posted))
+	}
+	if len(client.sent) != 0 {
+		t.Fatalf("task agent must never send IM cards: sent=%d", len(client.sent))
+	}
+	if len(client.statusPatches) == 0 || client.statusPatches[0].status != TaskAgentStatusInProgress {
+		t.Fatalf("expected status=2 patch on start, got %+v", client.statusPatches)
+	}
+
+	run, err := host.GetTaskRun("b1", "guid_1")
+	if err != nil || run.State != store.LarkTaskRunRunning {
+		t.Fatalf("expected running task run, got %+v err=%v", run, err)
+	}
+
+	// 3. OnQuestion -> 写提问评论 + PATCH status=3
+	gw.OnQuestion(run.DiscussionKey, run.CurrentExecID, "q_1", "claude", "要顺便修复单测吗？", []string{"要", "不要"}, false)
+	run, _ = host.GetTaskRun("b1", "guid_1")
+	if run.State != store.LarkTaskRunWaitingHuman || run.PendingQuestionID != "q_1" {
+		t.Fatalf("expected waiting_human with q_1, got %+v", run)
+	}
+	if client.tasks["guid_1"].AgentTaskStatus != TaskAgentStatusWaitingHuman {
+		t.Fatalf("expected Feishu task status=3, got %d", client.tasks["guid_1"].AgentTaskStatus)
+	}
+
+	// 4. Bot 自己刚发的提问评论触发事件 -> 必须被防回环拦截，不能触发 AnswerQuestion 或新派发
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_bot_self_comment",
+		TaskGUID:   "guid_1",
+		EventTypes: []string{"task_comment_create"},
+	})
+	if len(host.answered) != 0 || len(host.posted) != 1 {
+		t.Fatalf("bot self-comment must not loop: answered=%d posted=%d", len(host.answered), len(host.posted))
+	}
+
+	// 5. 主人回复提问评论 -> 精准调用 AnswerQuestion 并切回 status=2
+	client.comments["guid_1"] = append(client.comments["guid_1"], TaskComment{
+		ID:               "cmt_owner_ans",
+		Content:          "要",
+		Creator:          TaskMember{ID: "ou_owner", Type: "user"},
+		ReplyToCommentID: run.QuestionCommentID,
+		CreatedAt:        time.Now().Add(time.Second).Format(time.RFC3339Nano),
+	})
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_owner_ans",
+		TaskGUID:   "guid_1",
+		EventTypes: []string{"task_comment_create"},
+	})
+	if got := host.answered["q_1"]; got != "要" {
+		t.Fatalf("expected AnswerQuestion(q_1, 要), got %q", got)
+	}
+	if client.tasks["guid_1"].AgentTaskStatus != TaskAgentStatusInProgress {
+		t.Fatalf("expected status back to 2 after answer, got %d", client.tasks["guid_1"].AgentTaskStatus)
+	}
+
+	// 6. OnExecFinished 带 posse-task 链接交付 -> 写 text_deliveries + 评论 + PATCH status=4（全程零 IM 卡片）
+	gw.OnExecFinished(run.DiscussionKey, run.CurrentExecID, "done", "根因已定位。\n```posse-task\n{\"status\":\"succeeded\",\"links\":[{\"url\":\"https://bytedance.larkoffice.com/docx/doc123\"}]}\n```")
+	if !slices.Equal(client.textDeliveries, []string{"https://bytedance.larkoffice.com/docx/doc123"}) {
+		t.Fatalf("unexpected textDeliveries: %+v", client.textDeliveries)
+	}
+	if client.tasks["guid_1"].AgentTaskStatus != TaskAgentStatusCompleted {
+		t.Fatalf("expected final status=4, got %d", client.tasks["guid_1"].AgentTaskStatus)
+	}
+	if len(client.sent) != 0 {
+		t.Fatalf("expected zero IM cards sent for task run, got sent=%d", len(client.sent))
+	}
+
+	// 7. WatchPermission 未配置审批群时，绝不可拿 task:<guid> 发 IM 审批卡
+	host.termBinding["term_task_1"] = store.LarkBinding{
+		BotID:          "b1",
+		ChatID:         TaskChatID("guid_1"),
+		ChatType:       "task",
+		DiscussionKey:  run.DiscussionKey,
+		PermissionMode: PermAsk,
+	}
+	if gw.WatchPermission(PermNotice{ID: "p_1", TerminalID: "term_task_1", Tool: "Bash"}) {
+		t.Fatal("WatchPermission must return false for task binding without dedicated approval chat")
+	}
+	if len(client.sent) != 0 {
+		t.Fatalf("WatchPermission must not call SendCard with task: chatID, got %d", len(client.sent))
+	}
+}

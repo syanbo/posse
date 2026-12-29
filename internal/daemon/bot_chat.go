@@ -201,7 +201,7 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 			}
 		}
 		chatName := cmpOr(s.Title, s.LarkChatID)
-		if s.LarkChatType != "p2p" {
+		if s.LarkChatType == "group" {
 			chatName = cmpOr(resolveLarkGroupChatName(cfg, d.larkGateway(), s.LarkBotID, s.LarkChatID), chatName)
 		}
 		cp := s
@@ -249,6 +249,9 @@ func roleChatLarkOwnerBotID(cfg lark.Config, liveBots map[string]bool, s store.D
 				if ov, ok := app.ChatOverrideOf(s.LarkChatID); ok {
 					cand = ov.TargetBotID
 				}
+			} else if s.LarkChatType == "task" {
+				eff := app.EffectiveForTask(true)
+				cand = eff.TargetBotID
 			} else {
 				eff, _ := app.EffectiveForChat(s.LarkChatID)
 				cand = eff.TargetBotID

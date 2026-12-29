@@ -392,8 +392,8 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 			t.Spec = gateRewrite
 		} else {
 			nativePrompt = nativeUserMessageText(capturedSrc)
-			_, hasLark := d.activeLarkBinding(disc.Key)
-			t.Spec = nativeBotStartPrompt(disc, m, capturedSrc, w, rolePtr, roleSoul, roleMemory, hasLark)
+			lb, hasLark := d.activeLarkBinding(disc.Key)
+			t.Spec = nativeBotStartPromptForBinding(disc, m, capturedSrc, w, rolePtr, roleSoul, roleMemory, hasLark, lb.ChatType)
 		}
 	} else {
 		t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr, roleSoul)
@@ -1522,6 +1522,8 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	if bindings, berr := d.store.LarkBindingsByDiscussion(disc.Key); berr == nil && len(bindings) > 0 {
 		disc.Lark = true
+		disc.LarkBotID = bindings[0].BotID
+		disc.LarkChatID = bindings[0].ChatID
 		disc.LarkChatType = bindings[0].ChatType
 		if bindings[0].ChatType == "group" {
 			cfg, gw := d.larkConfigAndGateway()

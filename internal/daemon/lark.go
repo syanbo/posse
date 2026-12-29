@@ -220,6 +220,9 @@ func (d *Daemon) larkChatMaxPermission(discKey string) string {
 	if !ok {
 		return ""
 	}
+	if strings.EqualFold(b.ChatType, "task") {
+		return bot.EffectiveTaskMaxPermission(b.IsOwner)
+	}
 	if strings.EqualFold(b.ChatType, "p2p") && !b.IsOwner && bot.ExternalDM != nil {
 		if bot.ExternalDM.MaxPermission != "" {
 			return bot.ExternalDM.MaxPermission
@@ -230,7 +233,7 @@ func (d *Daemon) larkChatMaxPermission(discKey string) string {
 }
 
 // larkChatMinSandbox 返回讨论关联飞书会话的沙箱隔离下限（"" 表示不额外收紧）。
-// 非主人 1:1 单聊（externalDm）优先采用 ExternalDM.MinSandbox。
+// 非主人 1:1 单聊（externalDm）优先采用 ExternalDM.MinSandbox；飞书任务会话走 TaskAgent 独立边界。
 func (d *Daemon) larkChatMinSandbox(discKey string) string {
 	b, ok := d.activeLarkBinding(discKey)
 	if !ok {
@@ -239,6 +242,9 @@ func (d *Daemon) larkChatMinSandbox(discKey string) string {
 	bot, ok := d.larkBotByID(b.BotID)
 	if !ok {
 		return ""
+	}
+	if strings.EqualFold(b.ChatType, "task") {
+		return bot.EffectiveTaskMinSandbox(b.IsOwner)
 	}
 	if strings.EqualFold(b.ChatType, "p2p") && !b.IsOwner && bot.ExternalDM != nil {
 		return bot.ExternalDM.MinSandbox
@@ -260,7 +266,7 @@ func (d *Daemon) effectiveMemberPolicy(discKey, rawPerm, rawSandbox string) agen
 	return agent.EffectivePolicy(rawPerm, rawSandbox, d.larkChatMaxPermission(discKey), d.larkChatMinSandbox(discKey), "")
 }
 
-// larkChatOwnerBypass 报告讨论关联飞书群是否允许主人触发 ask 角色时免审（开放群默认关闭）。
+// larkChatOwnerBypass 报告讨论关联飞书会话是否允许主人触发 ask 角色时免审（开放群与任务默认关闭）。
 func (d *Daemon) larkChatOwnerBypass(discKey string) bool {
 	b, ok := d.activeLarkBinding(discKey)
 	if !ok {
@@ -269,6 +275,9 @@ func (d *Daemon) larkChatOwnerBypass(discKey string) bool {
 	bot, ok := d.larkBotByID(b.BotID)
 	if !ok {
 		return false
+	}
+	if strings.EqualFold(b.ChatType, "task") {
+		return bot.EffectiveTaskOwnerBypass()
 	}
 	return bot.EffectiveOwnerBypassForChat(b.ChatID)
 }

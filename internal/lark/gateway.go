@@ -341,20 +341,32 @@ type activePerm struct {
 	decidedBy       string
 }
 
+type consumerKind int
+
+const (
+	consumerMsg consumerKind = iota
+	consumerCard
+	consumerTask
+)
+
 type botRunner struct {
-	cfg                 BotConfig
-	cancel              context.CancelFunc
-	mu                  sync.Mutex
-	running             bool
-	msgReady            bool
-	cardReady           bool
-	everMsgReady        bool
-	lastMsgDisconnectAt time.Time
-	lastErr             string
-	ident               BotIdentity
-	identTriedAt        time.Time
-	identDone           chan struct{}
-	pendingIdentRetries int
+	cfg                  BotConfig
+	cancel               context.CancelFunc
+	mu                   sync.Mutex
+	running              bool
+	msgReady             bool
+	cardReady            bool
+	taskReady            bool
+	everMsgReady         bool
+	lastMsgDisconnectAt  time.Time
+	lastTaskDisconnectAt time.Time
+	lastErr              string
+	taskLastErr          string
+	taskErrKind          string
+	ident                BotIdentity
+	identTriedAt         time.Time
+	identDone            chan struct{}
+	pendingIdentRetries  int
 }
 
 const (
@@ -557,6 +569,8 @@ type Gateway struct {
 	userPolledRecent  map[string]userRecentSlot             // botID:chatID -> 本轮轮询拉回的近期消息缓存（供 fetchGroupContext 复用）
 	sendingDrafts     map[string]bool                       // draftID -> 正在执行 ApproveUserDraft 发送，防并发双发
 	userInFlight      map[string]int                        // botID:chatID -> 正在途发送计数，辅助识别真人手打
+	taskLocks         map[string]*sync.Mutex                // botID\0taskGUID -> 串行化单任务的事件入站与回写
+	activeTaskExecs   map[string]*activeTaskExec            // execID -> 正在节流上报飞书任务步骤的执行
 	loopCancel        context.CancelFunc
 }
 
@@ -1064,8 +1078,9 @@ func (g *Gateway) Reload(cfg Config) {
 		r.mu.Lock()
 		oldProfile := r.cfg.Profile
 		oldUserMode := r.cfg.IsUserMode()
+		oldTaskEnabled := r.cfg.TaskAgentEnabled()
 		r.mu.Unlock()
-		if !ok || oldProfile != nb.Profile || oldUserMode != nb.IsUserMode() {
+		if !ok || oldProfile != nb.Profile || oldUserMode != nb.IsUserMode() || oldTaskEnabled != nb.TaskAgentEnabled() {
 			r.cancel()
 			delete(g.runners, id)
 		} else {
@@ -1174,8 +1189,33 @@ func (g *Gateway) Status() []BotStatus {
 			st.Running = r.running
 			st.MsgReady = r.msgReady
 			st.CardReady = r.cardReady
+			st.TaskReady = r.taskReady
 			st.LastError = r.lastErr
+			st.TaskLastError = r.taskLastErr
+			taskErrKind := r.taskErrKind
 			r.mu.Unlock()
+			switch {
+			case !b.TaskAgentEnabled():
+				st.TaskAgentState = TaskAgentStateDisabled
+			case st.TaskReady:
+				st.TaskAgentState = TaskAgentStateReady
+			case taskErrKind != "":
+				st.TaskAgentState = taskErrKind
+			case b.TaskAgent != nil && !b.TaskAgent.Registered:
+				st.TaskAgentState = TaskAgentStateNotRegistered
+			case st.Running:
+				st.TaskAgentState = TaskAgentStateConnecting
+			default:
+				st.TaskAgentState = TaskAgentStateDisabled
+			}
+		} else if b.TaskAgentEnabled() {
+			if b.TaskAgent != nil && !b.TaskAgent.Registered {
+				st.TaskAgentState = TaskAgentStateNotRegistered
+			} else {
+				st.TaskAgentState = TaskAgentStateDisabled
+			}
+		} else {
+			st.TaskAgentState = TaskAgentStateDisabled
 		}
 		out = append(out, st)
 	}
@@ -1185,6 +1225,7 @@ func (g *Gateway) Status() []BotStatus {
 func (g *Gateway) runBot(ctx context.Context, r *botRunner) {
 	r.mu.Lock()
 	isUser := r.cfg.IsUserMode()
+	taskEnabled := r.cfg.TaskAgentEnabled()
 	r.mu.Unlock()
 	if isUser {
 		g.runUserPoller(ctx, r)
@@ -1197,21 +1238,30 @@ func (g *Gateway) runBot(ctx context.Context, r *botRunner) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		g.consumeLoop(ctx, r, "im.message.receive_v1", true, func(cfg BotConfig, line []byte) {
+		g.consumeLoop(ctx, r, "im.message.receive_v1", consumerMsg, func(cfg BotConfig, line []byte) {
 			g.handleMessageRaw(ctx, cfg, line)
 		})
 	}()
 	go func() {
 		defer wg.Done()
-		g.consumeLoop(ctx, r, "card.action.trigger", false, g.handleCardActionRaw)
+		g.consumeLoop(ctx, r, "card.action.trigger", consumerCard, g.handleCardActionRaw)
 	}()
+	if taskEnabled {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			g.consumeLoop(ctx, r, "task.task.update_user_access_v2", consumerTask, func(cfg BotConfig, line []byte) {
+				g.handleTaskEventRaw(ctx, cfg, line)
+			})
+		}()
+	}
 	wg.Wait()
 	r.mu.Lock()
-	r.running, r.msgReady, r.cardReady = false, false, false
+	r.running, r.msgReady, r.cardReady, r.taskReady = false, false, false, false
 	r.mu.Unlock()
 }
 
-func (g *Gateway) consumeLoop(ctx context.Context, r *botRunner, key string, isMsg bool, handler func(BotConfig, []byte)) {
+func (g *Gateway) consumeLoop(ctx context.Context, r *botRunner, key string, kind consumerKind, handler func(BotConfig, []byte)) {
 	backoff := 2 * time.Second
 	for {
 		if ctx.Err() != nil {
@@ -1224,21 +1274,34 @@ func (g *Gateway) consumeLoop(ctx context.Context, r *botRunner, key string, isM
 			now := g.now()
 			var catchupCfg BotConfig
 			runCatchup := false
+			runTaskReconcile := false
 			r.mu.Lock()
-			if isMsg {
+			switch kind {
+			case consumerMsg:
 				r.msgReady = true
 				catchupCfg = r.cfg
 				runCatchup = true
 				r.lastMsgDisconnectAt = time.Time{}
 				r.everMsgReady = true
-			} else {
+				r.lastErr = ""
+			case consumerCard:
 				r.cardReady = true
+				r.lastErr = ""
+			case consumerTask:
+				r.taskReady = true
+				r.taskLastErr = ""
+				r.taskErrKind = ""
+				r.lastTaskDisconnectAt = time.Time{}
+				catchupCfg = r.cfg
+				runTaskReconcile = true
 			}
-			r.lastErr = ""
 			r.mu.Unlock()
 			backoff = 2 * time.Second
 			if runCatchup {
 				go g.catchupMissedGroupMessages(ctx, catchupCfg, now, true)
+			}
+			if runTaskReconcile {
+				go g.reconcileTaskRunsOnReady(ctx, catchupCfg)
 			}
 		}, func(line []byte) {
 			r.mu.Lock()
@@ -1247,17 +1310,32 @@ func (g *Gateway) consumeLoop(ctx context.Context, r *botRunner, key string, isM
 			go handler(cur, line)
 		})
 		r.mu.Lock()
-		if isMsg {
+		switch kind {
+		case consumerMsg:
 			r.msgReady = false
 			if r.everMsgReady && r.lastMsgDisconnectAt.IsZero() {
 				r.lastMsgDisconnectAt = g.now()
 			}
-		} else {
+			if err != nil && ctx.Err() == nil {
+				r.lastErr = err.Error()
+				log.Printf("lark bot %s (%s): %v", cfg.Name, key, err)
+			}
+		case consumerCard:
 			r.cardReady = false
-		}
-		if err != nil && ctx.Err() == nil {
-			r.lastErr = err.Error()
-			log.Printf("lark bot %s (%s): %v", cfg.Name, key, err)
+			if err != nil && ctx.Err() == nil {
+				r.lastErr = err.Error()
+				log.Printf("lark bot %s (%s): %v", cfg.Name, key, err)
+			}
+		case consumerTask:
+			r.taskReady = false
+			if r.lastTaskDisconnectAt.IsZero() {
+				r.lastTaskDisconnectAt = g.now()
+			}
+			if err != nil && ctx.Err() == nil {
+				r.taskLastErr = err.Error()
+				r.taskErrKind = classifyTaskConsumerError(err)
+				log.Printf("lark bot %s (%s): %v", cfg.Name, key, err)
+			}
 		}
 		r.mu.Unlock()
 		if ctx.Err() != nil {
@@ -3720,7 +3798,22 @@ func (g *Gateway) canControlExec(bot BotConfig, execID, evChatID, operatorID, ow
 	if chatID == "" {
 		return false
 	}
-	_, _, allowed := bot.EffectiveForSession(g.chatTypeFor(bot.ID, chatID, ""), chatID, operatorID, owner)
+	chatType := g.chatTypeFor(bot.ID, chatID, "")
+	if chatType == "task" {
+		allowed, _ := bot.AllowsTaskUser(operatorID, owner)
+		if !allowed {
+			return false
+		}
+		if guid, ok := ParseTaskChatID(chatID); ok {
+			if ts, has := g.taskRunStore(); has {
+				if run, rerr := ts.GetTaskRun(bot.ID, guid); rerr == nil && run.CreatorOpenID != "" {
+					return run.CreatorOpenID == strings.TrimSpace(operatorID)
+				}
+			}
+		}
+		return false
+	}
+	_, _, allowed := bot.EffectiveForSession(chatType, chatID, operatorID, owner)
 	return allowed
 }
 
@@ -3979,6 +4072,9 @@ func (g *Gateway) handleOriginTaskRetry(ctx context.Context, bot BotConfig, ev C
 func (g *Gateway) chatTypeFor(botID, chatID, hint string) string {
 	if hint != "" {
 		return hint
+	}
+	if _, isTask := ParseTaskChatID(chatID); isTask {
+		return "task"
 	}
 	if chatID != "" {
 		if b, err := g.host.ActiveBinding(botID, chatID); err == nil && b.ChatType != "" {
@@ -4306,6 +4402,7 @@ func (g *Gateway) progressLoop(ctx context.Context) {
 }
 
 func (g *Gateway) tickProgress(ctx context.Context) {
+	g.tickTaskProgress(ctx)
 	g.mu.Lock()
 	cards := make([]*activeCard, 0, len(g.activeCards))
 	for _, c := range g.activeCards {
@@ -4497,6 +4594,10 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 	}
 	bot, ok := g.botByID(binding.BotID)
 	if !ok || !bot.Enabled {
+		return
+	}
+	if strings.EqualFold(binding.ChatType, "task") {
+		g.onTaskExecFinished(discKey, execID, outcome, body, binding, bot)
 		return
 	}
 	// 兜底解析正文末尾携带的 ```posse-lark 块（调用方若已预先剥离则此步为幂等空操作）。
@@ -4925,7 +5026,7 @@ func (g *Gateway) OnDesktopUserMessageWithOptions(discKey, body string, syncGrou
 	}
 }
 
-// OnQuestion 当讨论里的 worker 发起 `posse task ask` 提问时，在飞书发送选项/表单卡片。
+// OnQuestion 当讨论里的 worker 发起 `posse task ask` 提问时，在飞书发送选项/表单卡片（任务智能体会话则写入任务评论并置待确认）。
 func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question string, choices []string, multi bool) {
 	binding, syncReplyTo, syncThreadID, ok := g.host.SyncTarget(discKey, execID, true)
 	if !ok {
@@ -4933,6 +5034,10 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	}
 	bot, ok := g.botByID(binding.BotID)
 	if !ok || !bot.Enabled || bot.IsUserMode() {
+		return
+	}
+	if strings.EqualFold(binding.ChatType, "task") {
+		g.onTaskQuestion(discKey, execID, questionID, agentName, question, choices, multi, binding, bot)
 		return
 	}
 	effBot, _ := bot.EffectiveForChat(binding.ChatID)
@@ -5124,8 +5229,11 @@ func parseFormBool(v any) (val bool, ok bool) {
 	return false, false
 }
 
-// OnQuestionAnswered 在问题被飞书、桌面或手机任意一端回答后，刷新飞书问答卡片为「已回答」。
+// OnQuestionAnswered 在问题被飞书、桌面或手机任意一端回答后，刷新飞书问答卡片为「已回答」或将飞书任务状态恢复为执行中。
 func (g *Gateway) OnQuestionAnswered(questionID, answer string) {
+	if g.onTaskQuestionAnswered(questionID) {
+		return
+	}
 	g.mu.Lock()
 	if g.patchingQ[questionID] {
 		g.mu.Unlock()
@@ -5265,12 +5373,19 @@ func (g *Gateway) WatchPermission(req PermNotice) bool {
 	agentLabel := FormatModelLabel(req.Agent, model, effort)
 	approvalChatID := bot.EffectiveApprovalChatID()
 	toInbox := approvalChatID != ""
+	if strings.EqualFold(binding.ChatType, "task") && !toInbox {
+		// 飞书任务会话没有 IM chat_id，未配置专属审批群时绝不可拿 task:<guid> 调 IM SendCard。
+		return false
+	}
 	deliveryChatID := binding.ChatID
 	if toInbox {
 		deliveryChatID = approvalChatID
 	}
 	originChatName := effBot.Name
-	if binding.ChatType == "group" {
+	if strings.EqualFold(binding.ChatType, "task") {
+		guid, _ := ParseTaskChatID(binding.ChatID)
+		originChatName = fmt.Sprintf("Feishu Task (%s)", shortTaskGUID(guid))
+	} else if binding.ChatType == "group" {
 		if cached := g.CachedChatName(bot.Profile, binding.ChatID); cached != "" {
 			originChatName = cached
 		}

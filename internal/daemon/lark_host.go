@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -145,6 +146,11 @@ func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.Lar
 					queue = append(queue, o.ID)
 				}
 			}
+		}
+	}
+	for _, b := range bindings {
+		if strings.EqualFold(b.ChatType, "task") {
+			return b, "", "", true
 		}
 	}
 	for _, b := range bindings {
@@ -1006,7 +1012,7 @@ func (h larkHost) CheckAndRecordExternalQuota(botID, callerOpenID string, maxCon
 		if err == nil {
 			extDiscs := map[string]bool{}
 			for _, b := range bindings {
-				if b.Active && strings.EqualFold(b.ChatType, "p2p") && !b.IsOwner {
+				if b.Active && !b.IsOwner && (strings.EqualFold(b.ChatType, "p2p") || strings.EqualFold(b.ChatType, "task")) {
 					extDiscs[b.DiscussionKey] = true
 				}
 			}
@@ -1827,4 +1833,52 @@ func (h larkHost) LatestExecutionForMember(discKey, memberID string) (string, st
 		return "", "", false
 	}
 	return best.ID, best.State, true
+}
+
+func (h larkHost) SaveTaskRun(r store.LarkTaskRun) error {
+	if h.d.store == nil {
+		return nil
+	}
+	return h.d.store.SaveLarkTaskRun(r)
+}
+
+func (h larkHost) GetTaskRun(botID, taskGUID string) (store.LarkTaskRun, error) {
+	if h.d.store == nil {
+		return store.LarkTaskRun{}, store.ErrNotFound
+	}
+	return h.d.store.LarkTaskRun(botID, taskGUID)
+}
+
+func (h larkHost) GetTaskRunByDiscussion(discKey string) (store.LarkTaskRun, error) {
+	if h.d.store == nil {
+		return store.LarkTaskRun{}, store.ErrNotFound
+	}
+	return h.d.store.LarkTaskRunByDiscussion(discKey)
+}
+
+func (h larkHost) ListTaskRunsByStates(botID string, states ...string) ([]store.LarkTaskRun, error) {
+	if h.d.store == nil {
+		return nil, nil
+	}
+	return h.d.store.ListLarkTaskRunsByStates(botID, states...)
+}
+
+func (h larkHost) TaskDeliveryAllowedRoots(discKey, workspaceID string) []string {
+	var roots []string
+	if workspaceID != "" {
+		if w, err := h.resolveWorkspace(workspaceID); err == nil && w.Path != "" {
+			roots = append(roots, w.Path)
+		}
+	}
+	if len(roots) == 0 && discKey != "" && h.d.store != nil {
+		if disc, err := h.d.store.Discussion(discKey); err == nil && disc.WorkspaceID != "" {
+			if w, err := h.resolveWorkspace(disc.WorkspaceID); err == nil && w.Path != "" {
+				roots = append(roots, w.Path)
+			}
+		}
+	}
+	if h.d.cfg.Home != "" {
+		roots = append(roots, filepath.Join(h.d.cfg.Home, "notes"))
+	}
+	return roots
 }

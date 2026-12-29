@@ -206,6 +206,10 @@ func writeExternalCardContext(b *strings.Builder, c *store.ExternalCard) {
 // nativeBotStartPrompt 构造原生机器人冷启动首轮提示：包含角色身份、SOUL/MEMORY、权限/worktree 说明与用户首条消息，
 // 不注入任何 posse task done / posse discussion read 工具指令。
 func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.ContextSource, w store.Workspace, role *store.Bot, roleSoul, roleMemory string, hasLark bool) string {
+	return nativeBotStartPromptForBinding(disc, m, src, w, role, roleSoul, roleMemory, hasLark, "")
+}
+
+func nativeBotStartPromptForBinding(disc store.Discussion, m store.Member, src store.ContextSource, w store.Workspace, role *store.Bot, roleSoul, roleMemory string, hasLark bool, larkChatType string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %q.", m.Name)
 	if m.Role != "" {
@@ -231,7 +235,11 @@ func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.Conte
 	}
 	b.WriteString("Reply directly to the user in your normal response.\n")
 	if hasLark {
-		b.WriteString("When replying to Feishu, do NOT send duplicate cards via lark-cli. To attach one-shot quick-action buttons (up to 3 short labels) and/or a rich Feishu Card 2.0 layout (`header` + `body.elements`), append a trailing fenced JSON block tagged `posse-lark`, e.g. ```posse-lark\\n{\"actions\":[\"Confirm\"],\"card\":{\"schema\":\"2.0\",\"header\":...,\"body\":{\"elements\":[...]}}}\\n```; Posse will strip the block from desktop chat and render it in-place on the Feishu result card.\n")
+		if strings.EqualFold(larkChatType, "task") {
+			b.WriteString("This discussion is bound to a Feishu Task Agent. Do NOT write task comments, status, or deliveries directly via lark-cli; Posse writes them for you. Reply concisely in Markdown. Optionally, if you need user confirmation/input (waiting for human) or want to attach deliverable links/workspace files, append a trailing fenced JSON block tagged `posse-task`, e.g. ```posse-task\\n{\"status\":\"succeeded\",\"links\":[{\"title\":\"Doc\",\"url\":\"https://...\"}],\"files\":[\"out/report.pdf\"]}\\n``` or ```posse-task\\n{\"status\":\"need_help\",\"question\":\"Which option do you prefer?\"}\\n```.\n")
+		} else {
+			b.WriteString("When replying to Feishu, do NOT send duplicate cards via lark-cli. To attach one-shot quick-action buttons (up to 3 short labels) and/or a rich Feishu Card 2.0 layout (`header` + `body.elements`), append a trailing fenced JSON block tagged `posse-lark`, e.g. ```posse-lark\\n{\"actions\":[\"Confirm\"],\"card\":{\"schema\":\"2.0\",\"header\":...,\"body\":{\"elements\":[...]}}}\\n```; Posse will strip the block from desktop chat and render it in-place on the Feishu result card.\n")
+		}
 	}
 
 	// 冷启动（例如切换项目后首次对话，或 --resume 不可用回退冷启动）时补带近期对话背景，避免丢上下文。
@@ -504,6 +512,14 @@ func (d *Daemon) completeNativeBotRoundFromTranscript(s *session, disc store.Dis
 func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t store.Task, x store.Execution, reply string) bool {
 	now := time.Now()
 	cleanReply, cardSpec, actions := lark.ParseResultDirective(reply)
+	larkBody := cleanReply
+	if b, hasLark := d.activeLarkBinding(disc.Key); hasLark && strings.EqualFold(b.ChatType, "task") {
+		if stripped, _, hasTaskSpec := lark.ParseTaskResultSpec(cleanReply); hasTaskSpec {
+			// 桌面端讨论只保存剥离 posse-task 尾块后的干净正文，飞书任务回写仍传原始正文以提取 links/files/need_help。
+			cleanReply = stripped
+			larkBody = reply
+		}
+	}
 	summary := trimOneLine(cleanReply, 120)
 	doneMsg := store.Message{
 		ID:        store.NewID("m_"),
@@ -535,7 +551,7 @@ func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t sto
 	d.finalizeTraceAsync(x.ID, s.ID)
 	d.taskNotify()
 	d.discKick()
-	d.larkOnExecFinishedWithCard(disc.Key, x.ID, store.ExecDone, cleanReply, cardSpec, actions...)
+	d.larkOnExecFinishedWithCard(disc.Key, x.ID, store.ExecDone, larkBody, cardSpec, actions...)
 	return true
 }
 

@@ -135,14 +135,38 @@ CREATE TABLE IF NOT EXISTS lark_rate_events (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS lark_rate_events_lookup ON lark_rate_events(bot_id, caller_open_id, created_at);
+
+CREATE TABLE IF NOT EXISTS lark_task_runs (
+	bot_id TEXT NOT NULL,
+	task_guid TEXT NOT NULL,
+	discussion_key TEXT NOT NULL,
+	creator_open_id TEXT NOT NULL DEFAULT '',
+	trust TEXT NOT NULL DEFAULT 'owner',
+	state TEXT NOT NULL DEFAULT 'received',
+	current_exec_id TEXT NOT NULL DEFAULT '',
+	pending_question_id TEXT NOT NULL DEFAULT '',
+	question_comment_id TEXT NOT NULL DEFAULT '',
+	last_comment_id TEXT NOT NULL DEFAULT '',
+	own_comment_ids TEXT NOT NULL DEFAULT '',
+	step_seq INTEGER NOT NULL DEFAULT 0,
+	step_count INTEGER NOT NULL DEFAULT 0,
+	result_applied INTEGER NOT NULL DEFAULT 0,
+	applied_output_keys TEXT NOT NULL DEFAULT '',
+	last_error TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (bot_id, task_guid)
+);
+CREATE INDEX IF NOT EXISTS lark_task_runs_disc ON lark_task_runs(discussion_key);
+CREATE INDEX IF NOT EXISTS lark_task_runs_state ON lark_task_runs(state);
 `
 
-// LarkBinding 把一个飞书单聊/群绑定到 Posse 里的一个讨论及当前活跃成员。
+// LarkBinding 把一个飞书单聊/群/任务绑定到 Posse 里的一个讨论及当前活跃成员。
 type LarkBinding struct {
 	ID             string    `json:"id"`
 	BotID          string    `json:"botId"`
 	ChatID         string    `json:"chatId"`
-	ChatType       string    `json:"chatType"` // p2p | group
+	ChatType       string    `json:"chatType"` // p2p | group | task
 	DiscussionKey  string    `json:"discussionKey"`
 	MemberID       string    `json:"memberId,omitempty"`
 	WorkspaceID    string    `json:"workspaceId,omitempty"`
@@ -789,4 +813,172 @@ func (s *Store) AdvanceLarkWatermark(botID, chatID string, at time.Time) error {
 		botID, chatID, ms(at),
 	)
 	return err
+}
+
+// 飞书任务智能体运行态枚举。
+const (
+	LarkTaskRunReceived     = "received"
+	LarkTaskRunRunning      = "running"
+	LarkTaskRunWaitingHuman = "waiting_human"
+	LarkTaskRunDone         = "done"
+	LarkTaskRunFailed       = "failed"
+	LarkTaskRunClosed       = "closed"
+)
+
+// LarkTaskRun 持久化一条飞书任务（task_guid）在 Posse 中的执行状态、防回环评论 ID 与幂等回写进度。
+type LarkTaskRun struct {
+	BotID             string    `json:"botId"`
+	TaskGUID          string    `json:"taskGuid"`
+	DiscussionKey     string    `json:"discussionKey"`
+	CreatorOpenID     string    `json:"creatorOpenId,omitempty"`
+	Trust             string    `json:"trust,omitempty"` // owner | external
+	State             string    `json:"state"`           // received | running | waiting_human | done | failed | closed
+	CurrentExecID     string    `json:"currentExecId,omitempty"`
+	PendingQuestionID string    `json:"pendingQuestionId,omitempty"`
+	QuestionCommentID string    `json:"questionCommentId,omitempty"`
+	LastCommentID     string    `json:"lastCommentId,omitempty"`
+	OwnCommentIDs     []string  `json:"ownCommentIds,omitempty"`
+	StepSeq           int       `json:"stepSeq,omitempty"`
+	StepCount         int       `json:"stepCount,omitempty"`
+	ResultApplied     bool      `json:"resultApplied,omitempty"`
+	AppliedOutputKeys []string  `json:"appliedOutputKeys,omitempty"`
+	LastError         string    `json:"lastError,omitempty"`
+	CreatedAt         time.Time `json:"createdAt"`
+	UpdatedAt         time.Time `json:"updatedAt"`
+}
+
+const larkTaskRunCols = `bot_id, task_guid, discussion_key, creator_open_id, trust, state, current_exec_id, pending_question_id, question_comment_id, last_comment_id, own_comment_ids, step_seq, step_count, result_applied, applied_output_keys, last_error, created_at, updated_at`
+
+func scanLarkTaskRun(row interface{ Scan(...any) error }) (LarkTaskRun, error) {
+	var r LarkTaskRun
+	var ownJSON, appliedJSON string
+	var resultApplied int
+	var created, updated int64
+	err := row.Scan(
+		&r.BotID, &r.TaskGUID, &r.DiscussionKey, &r.CreatorOpenID, &r.Trust,
+		&r.State, &r.CurrentExecID, &r.PendingQuestionID, &r.QuestionCommentID,
+		&r.LastCommentID, &ownJSON, &r.StepSeq, &r.StepCount, &resultApplied,
+		&appliedJSON, &r.LastError, &created, &updated,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	if err != nil {
+		return r, err
+	}
+	r.ResultApplied = resultApplied != 0
+	if ownJSON != "" {
+		_ = json.Unmarshal([]byte(ownJSON), &r.OwnCommentIDs)
+	}
+	if appliedJSON != "" {
+		_ = json.Unmarshal([]byte(appliedJSON), &r.AppliedOutputKeys)
+	}
+	r.CreatedAt = fromMS(created)
+	r.UpdatedAt = fromMS(updated)
+	return r, nil
+}
+
+// SaveLarkTaskRun 写入或更新一条飞书任务智能体运行态记录。
+func (s *Store) SaveLarkTaskRun(r LarkTaskRun) error {
+	now := time.Now()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	r.UpdatedAt = now
+	if r.State == "" {
+		r.State = LarkTaskRunReceived
+	}
+	if r.Trust == "" {
+		r.Trust = TrustOwner
+	}
+	var ownJSON, appliedJSON string
+	if len(r.OwnCommentIDs) > 0 {
+		// 仅保留最近 200 条自身评论 ID，避免长寿任务无限膨胀
+		ids := r.OwnCommentIDs
+		if len(ids) > 200 {
+			ids = ids[len(ids)-200:]
+		}
+		if b, err := json.Marshal(ids); err == nil {
+			ownJSON = string(b)
+		}
+	}
+	if len(r.AppliedOutputKeys) > 0 {
+		keys := r.AppliedOutputKeys
+		if len(keys) > 200 {
+			keys = keys[len(keys)-200:]
+		}
+		if b, err := json.Marshal(keys); err == nil {
+			appliedJSON = string(b)
+		}
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO lark_task_runs(`+larkTaskRunCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(bot_id, task_guid) DO UPDATE SET
+			discussion_key=excluded.discussion_key,
+			creator_open_id=excluded.creator_open_id,
+			trust=excluded.trust,
+			state=excluded.state,
+			current_exec_id=excluded.current_exec_id,
+			pending_question_id=excluded.pending_question_id,
+			question_comment_id=excluded.question_comment_id,
+			last_comment_id=excluded.last_comment_id,
+			own_comment_ids=excluded.own_comment_ids,
+			step_seq=excluded.step_seq,
+			step_count=excluded.step_count,
+			result_applied=excluded.result_applied,
+			applied_output_keys=excluded.applied_output_keys,
+			last_error=excluded.last_error,
+			updated_at=excluded.updated_at`,
+		r.BotID, r.TaskGUID, r.DiscussionKey, r.CreatorOpenID, r.Trust,
+		r.State, r.CurrentExecID, r.PendingQuestionID, r.QuestionCommentID,
+		r.LastCommentID, ownJSON, r.StepSeq, r.StepCount, boolInt(r.ResultApplied),
+		appliedJSON, r.LastError, ms(r.CreatedAt), ms(r.UpdatedAt),
+	)
+	return err
+}
+
+func (s *Store) LarkTaskRun(botID, taskGUID string) (LarkTaskRun, error) {
+	return scanLarkTaskRun(s.reader().QueryRow(
+		`SELECT `+larkTaskRunCols+` FROM lark_task_runs WHERE bot_id=? AND task_guid=?`,
+		botID, taskGUID,
+	))
+}
+
+func (s *Store) LarkTaskRunByDiscussion(discKey string) (LarkTaskRun, error) {
+	return scanLarkTaskRun(s.reader().QueryRow(
+		`SELECT `+larkTaskRunCols+` FROM lark_task_runs WHERE discussion_key=? ORDER BY updated_at DESC LIMIT 1`,
+		discKey,
+	))
+}
+
+func (s *Store) ListLarkTaskRunsByStates(botID string, states ...string) ([]LarkTaskRun, error) {
+	if len(states) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(states))
+	args := make([]any, 0, len(states)+1)
+	query := `SELECT ` + larkTaskRunCols + ` FROM lark_task_runs WHERE `
+	if botID != "" {
+		query += `bot_id=? AND `
+		args = append(args, botID)
+	}
+	for i, st := range states {
+		placeholders[i] = "?"
+		args = append(args, st)
+	}
+	query += `state IN (` + strings.Join(placeholders, ",") + `) ORDER BY updated_at DESC`
+	rows, err := s.reader().Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LarkTaskRun
+	for rows.Next() {
+		r, err := scanLarkTaskRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

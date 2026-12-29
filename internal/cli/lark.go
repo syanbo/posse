@@ -70,8 +70,9 @@ func cmdLarkList(e *env, args []string) error {
 			st := stByID[b.ID]
 			state := "off"
 			if b.Enabled {
+				allReady := st.MsgReady && st.CardReady && (!b.TaskAgentEnabled() || st.TaskReady)
 				switch {
-				case st.MsgReady && st.CardReady:
+				case allReady:
 					state = "ready"
 				case st.Running:
 					state = "connecting"
@@ -89,6 +90,13 @@ func cmdLarkList(e *env, args []string) error {
 				line += fmt.Sprintf("  agent=%-11s  perm=%-4s", b.Agent, b.PermissionMode)
 			}
 			line += fmt.Sprintf("  trigger=%-9s  [%s]", b.TriggerPolicy, state)
+			if b.TaskAgentEnabled() {
+				taState := st.TaskAgentState
+				if taState == "" {
+					taState = "connecting"
+				}
+				line += "  task=" + taState
+			}
 			if st.PendingDrafts > 0 {
 				line += fmt.Sprintf("  drafts=%d", st.PendingDrafts)
 			}
@@ -106,6 +114,9 @@ func cmdLarkList(e *env, args []string) error {
 			}
 			if st.LastError != "" {
 				line += "  err=" + st.LastError
+			}
+			if st.TaskLastError != "" {
+				line += "  taskErr=" + st.TaskLastError
 			}
 			fmt.Fprintln(e.out, line)
 		}
@@ -1161,18 +1172,25 @@ func cmdLarkStatus(e *env, args []string) error {
 		}
 		for _, st := range out.Statuses {
 			state := "stopped"
+			taskNeedReady := st.TaskAgentState != "" && st.TaskAgentState != lark.TaskAgentStateDisabled
 			switch {
-			case st.MsgReady && st.CardReady:
+			case st.MsgReady && st.CardReady && (!taskNeedReady || st.TaskReady):
 				state = "ready"
 			case st.Running:
 				state = "connecting"
 			}
 			line := fmt.Sprintf("%-14s  [%s]", st.ID, state)
+			if taskNeedReady {
+				line += "  task=" + st.TaskAgentState
+			}
 			if st.PendingDrafts > 0 {
 				line += fmt.Sprintf("  drafts=%d", st.PendingDrafts)
 			}
 			if st.LastError != "" {
 				line += "  err=" + st.LastError
+			}
+			if st.TaskLastError != "" {
+				line += "  taskErr=" + st.TaskLastError
 			}
 			fmt.Fprintln(e.out, line)
 		}
@@ -1214,5 +1232,194 @@ func cmdLarkChatSenders(e *env, args []string) error {
 			}
 			fmt.Fprintf(e.out, "%-8s  %-28s  %s\n", kind, s.ID, s.Name)
 		}
+	})
+}
+
+func parseCLIOptionalBool(flagName, raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "on", "yes":
+		return true, nil
+	case "false", "0", "off", "no":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid --%s %q (true|false)", flagName, raw)
+	}
+}
+
+func cmdLarkTaskAgentSet(e *env, args []string) error {
+	fs := flag.NewFlagSet("lark task-agent set", flag.ContinueOnError)
+	enableRaw := fs.String("enable", "", "enable or disable task agent (true|false)")
+	roleID := fs.String("role-id", "", "target global bot ID or name (empty to inherit app default)")
+	ws := fs.String("workspace", "", "default workspace ID or name (empty to inherit app default)")
+	trust := fs.String("trust", "", "trust policy (owner_only|allowlist)")
+	maxPerm := fs.String("max-permission", "", "max permission for owner tasks (readonly|ask)")
+	minSandbox := fs.String("min-sandbox", "", "min sandbox (readonly|workspace|default)")
+	ownerBypassRaw := fs.String("owner-bypass", "", "allow owner bypass on ask roles (true|false)")
+	ackRaw := fs.String("ack-comment", "", "post ack comment when task received (true|false)")
+	syncStepsRaw := fs.String("sync-steps", "", "sync progress steps to Feishu task (true|false)")
+	allowFileRaw := fs.String("allow-file-delivery", "", "allow owner tasks to upload workspace delivery files (true|false)")
+	var allowUsers multiFlag
+	fs.Var(&allowUsers, "allow-user", "allowed user open_id for allowlist mode (repeatable)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return fmt.Errorf("usage: posse lark task-agent set <app> [flags]")
+	}
+	listed, err := loadLarkBots(e)
+	if err != nil {
+		return err
+	}
+	bot, ok := findLarkBot(listed.Bots, pos[0])
+	if !ok {
+		return fmt.Errorf("lark task-agent set: bot %q not found", pos[0])
+	}
+	if bot.IsUserMode() {
+		return fmt.Errorf("lark task-agent set: personal Feishu (user) mode does not support Task Agent")
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+
+	ta := lark.TaskAgentConfig{}
+	if bot.TaskAgent != nil {
+		ta = *bot.TaskAgent
+	}
+	if visited["enable"] {
+		v, err := parseCLIOptionalBool("enable", *enableRaw)
+		if err != nil {
+			return err
+		}
+		ta.Enabled = v
+	}
+	if visited["role-id"] {
+		sel := strings.TrimSpace(*roleID)
+		if sel == "" {
+			ta.TargetBotID = ""
+		} else {
+			rid, err := resolveLarkRoleID(e, sel)
+			if err != nil {
+				return err
+			}
+			ta.TargetBotID = rid
+		}
+	}
+	if visited["workspace"] {
+		ta.WorkspaceID = strings.TrimSpace(*ws)
+	}
+	if visited["trust"] {
+		ta.TrustPolicy = strings.ToLower(strings.TrimSpace(*trust))
+	}
+	if visited["allow-user"] {
+		ta.AllowedUsers = []string(allowUsers)
+	}
+	if visited["max-permission"] {
+		ta.MaxPermission = strings.ToLower(strings.TrimSpace(*maxPerm))
+	}
+	if visited["min-sandbox"] {
+		v := strings.ToLower(strings.TrimSpace(*minSandbox))
+		if v == "default" {
+			v = ""
+		}
+		ta.MinSandbox = v
+	}
+	if visited["owner-bypass"] {
+		v, err := parseCLIOptionalBool("owner-bypass", *ownerBypassRaw)
+		if err != nil {
+			return err
+		}
+		ta.OwnerBypass = v
+	}
+	if visited["ack-comment"] {
+		v, err := parseCLIOptionalBool("ack-comment", *ackRaw)
+		if err != nil {
+			return err
+		}
+		ta.AckComment = v
+	}
+	if visited["sync-steps"] {
+		v, err := parseCLIOptionalBool("sync-steps", *syncStepsRaw)
+		if err != nil {
+			return err
+		}
+		ta.SyncSteps = &v
+	}
+	if visited["allow-file-delivery"] {
+		v, err := parseCLIOptionalBool("allow-file-delivery", *allowFileRaw)
+		if err != nil {
+			return err
+		}
+		ta.AllowFileDelivery = v
+	}
+	bot.TaskAgent = &ta
+	if err := lark.ValidateEffectiveBot(bot); err != nil {
+		return fmt.Errorf("lark task-agent set: %w", err)
+	}
+	var saved lark.BotConfig
+	if err := e.call("lark.bots.save", map[string]any{"bot": bot}, &saved); err != nil {
+		return err
+	}
+	return e.emit(saved, func() {
+		enabled := saved.TaskAgent != nil && saved.TaskAgent.Enabled
+		perm := saved.EffectiveTaskMaxPermission(true)
+		fmt.Fprintf(e.out, "updated task-agent for %s (%s): enabled=%v maxPermission=%s\n", saved.Name, saved.ID, enabled, perm)
+	})
+}
+
+func cmdLarkTaskAgentRegister(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("lark task-agent register", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return fmt.Errorf("usage: posse lark task-agent register <app>")
+	}
+	listed, err := loadLarkBots(e)
+	if err != nil {
+		return err
+	}
+	bot, ok := findLarkBot(listed.Bots, pos[0])
+	if !ok {
+		return fmt.Errorf("lark task-agent register: bot %q not found", pos[0])
+	}
+	var out struct {
+		BotID      string `json:"botId"`
+		AppID      string `json:"appId"`
+		AppName    string `json:"appName"`
+		Registered bool   `json:"registered"`
+	}
+	if err := e.call("lark.task_agent.register", map[string]any{"botId": bot.ID}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "registered Feishu Task Agent %s (appId=%s, appName=%s)\n", out.BotID, out.AppID, out.AppName)
+	})
+}
+
+func cmdLarkTaskAgentUnregister(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("lark task-agent unregister", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return fmt.Errorf("usage: posse lark task-agent unregister <app>")
+	}
+	listed, err := loadLarkBots(e)
+	if err != nil {
+		return err
+	}
+	bot, ok := findLarkBot(listed.Bots, pos[0])
+	if !ok {
+		return fmt.Errorf("lark task-agent unregister: bot %q not found", pos[0])
+	}
+	var out struct {
+		BotID      string `json:"botId"`
+		Registered bool   `json:"registered"`
+	}
+	if err := e.call("lark.task_agent.unregister", map[string]any{"botId": bot.ID}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "unregistered Feishu Task Agent %s\n", out.BotID)
 	})
 }

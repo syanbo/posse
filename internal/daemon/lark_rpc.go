@@ -694,6 +694,7 @@ func (d *Daemon) revokeRemovedLarkCallers(prevBot, nextBot lark.BotConfig) {
 		if !b.Active {
 			continue
 		}
+		isTask := strings.EqualFold(b.ChatType, "task")
 		isExternalP2P := strings.EqualFold(b.ChatType, "p2p") && !b.IsOwner
 		nextEff, _ := nextBot.EffectiveForChat(b.ChatID)
 		xs, err := d.store.Executions(b.DiscussionKey)
@@ -706,14 +707,20 @@ func (d *Daemon) revokeRemovedLarkCallers(prevBot, nextBot lark.BotConfig) {
 				continue
 			}
 			callerAllowed := true
-			if x.CallerOpenID != "" {
+			if isTask {
+				if !nextBot.TaskAgentEnabled() {
+					callerAllowed = false
+				} else if x.CallerOpenID != "" {
+					callerAllowed, _ = nextBot.AllowsTaskUser(x.CallerOpenID, ownerOpenID)
+				}
+			} else if x.CallerOpenID != "" {
 				if isExternalP2P {
 					_, callerAllowed, _ = nextBot.EffectiveForP2P(x.CallerOpenID, ownerOpenID)
 				} else {
 					callerAllowed = nextEff.AllowsTrigger(x.CallerOpenID, ownerOpenID, b.ChatID)
 				}
 			}
-			shouldRevoke := removed[x.CallerOpenID] || !callerAllowed || (extDisabled && isExternalP2P)
+			shouldRevoke := (!isTask && removed[x.CallerOpenID]) || !callerAllowed || (extDisabled && isExternalP2P)
 			if !shouldRevoke {
 				continue
 			}
@@ -780,6 +787,11 @@ func (d *Daemon) isSharedLarkDiscussion(eff lark.BotConfig, b store.LarkBinding,
 // 只换角色、Agent、模型、权限或工作区时留在原群聊里换接待成员，不归档也不另建群聊；
 // profile、目标群聊或会话粒度变了才退役旧绑定（飞书独占新建讨论顺带归档），下一条消息按新路由建绑定。
 func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot lark.BotConfig, chatID string) {
+	_, isTaskChat := lark.ParseTaskChatID(chatID)
+	if isTaskChat {
+		d.reconcileLarkTaskBindings(ctx, prevBot, nextBot, chatID)
+		return
+	}
 	prevEff, _ := prevBot.EffectiveForChat(chatID)
 	nextEff, _ := nextBot.EffectiveForChat(chatID)
 	prevResolved, _ := d.resolveBotRole(prevEff)
@@ -881,6 +893,11 @@ func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 		return err
 	}
 	norm := lark.NormalizeBot(bot)
+	if norm.TaskAgent != nil && norm.TaskAgent.Enabled && norm.TaskAgent.TargetBotID != "" && d.store != nil {
+		if _, err := d.store.FindBot(norm.TaskAgent.TargetBotID); err != nil {
+			return fmt.Errorf("taskAgent.targetBotId %q not found", norm.TaskAgent.TargetBotID)
+		}
+	}
 	if norm.ExternalDM != nil && norm.ExternalDM.Policy == lark.ExternalDMAllowlist && d.store != nil {
 		extRole, err := d.store.FindBot(norm.ExternalDM.TargetBotID)
 		if err != nil {
@@ -1065,4 +1082,179 @@ func (d *Daemon) larkChatSyncSet(_ context.Context, raw json.RawMessage) (any, e
 		"chatId":           chatID,
 		"syncGroupChatter": p.SyncGroupChatter,
 	}, nil
+}
+
+// reconcileLarkTaskBindings 专门对 chat_type="task" 绑定按 EffectiveForTask 做热更新，
+// 绝不走群覆写逻辑，避免保存配置误将任务讨论改绑成应用默认角色或停用正在进行的任务。
+func (d *Daemon) reconcileLarkTaskBindings(ctx context.Context, prevBot, nextBot lark.BotConfig, chatID string) {
+	bindings, err := d.store.ListLarkBindings(nextBot.ID)
+	if err != nil || len(bindings) == 0 {
+		return
+	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return
+	}
+	defer finish()
+	for _, b := range bindings {
+		if b.ChatID != chatID || !strings.EqualFold(b.ChatType, "task") {
+			continue
+		}
+		prevEff := prevBot.EffectiveForTask(b.IsOwner)
+		nextEff := nextBot.EffectiveForTask(b.IsOwner)
+		prevResolved, _ := d.resolveBotRole(prevEff)
+		nextResolved, nextRole := d.resolveBotRole(nextEff)
+		if !larkEffectiveRuntimeChanged(prevResolved, nextResolved) {
+			continue
+		}
+		policyChanged := prevEff.EffectiveMaxPerm != nextEff.EffectiveMaxPerm || prevEff.EffectiveMinSandbox != nextEff.EffectiveMinSandbox
+		execs, _ := d.store.Executions(b.DiscussionKey)
+		runningByMember := map[string]bool{}
+		for _, x := range execs {
+			if store.ExecPending(x.State) {
+				_, _ = d.store.CancelExecution(x.ID)
+				d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "task agent configuration changed")
+				continue
+			}
+			if store.ExecActive(x.State) {
+				runningByMember[x.Member] = true
+			}
+		}
+		if policyChanged {
+			if m, merr := d.store.Member(b.MemberID); merr == nil && m.Worker != "" {
+				d.perms.CancelTerminal(m.Worker)
+				if !runningByMember[m.ID] {
+					if old, rerr := d.store.ReleaseWorker(m.ID, false); rerr == nil {
+						d.closeDiscWorker(old.TaskID, old.Worker)
+					}
+				} else {
+					nextM := m
+					nextM.ApplyPending = true
+					_, _, _ = d.commitMemberConfig(m, nextM)
+				}
+			}
+		}
+		if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextRole); rerr != nil {
+			log.Printf("lark task bot %s chat %s: rebind in place failed: %v", nextBot.ID, chatID, rerr)
+		}
+	}
+	d.taskNotify()
+}
+
+func (d *Daemon) larkTaskAgentRegister(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID string `json:"botId"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	bot, ok := d.larkBotByID(strings.TrimSpace(p.BotID))
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %q not found", p.BotID)
+	}
+	if bot.IsUserMode() {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "task agent is only supported in bot identity mode")
+	}
+	tc, ok := d.larkClient().(lark.TaskClient)
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodeInternal, "lark client does not support task agent operations")
+	}
+	info, err := tc.RegisterTaskAgent(ctx, bot.Profile)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "register task agent: %v", err)
+	}
+	d.setLarkTaskAgentRegistered(bot.ID, true)
+	return map[string]any{
+		"botId":      bot.ID,
+		"appId":      info.AppID,
+		"appName":    info.AppName,
+		"registered": true,
+	}, nil
+}
+
+func (d *Daemon) larkTaskAgentUnregister(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID string `json:"botId"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	bot, ok := d.larkBotByID(strings.TrimSpace(p.BotID))
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %q not found", p.BotID)
+	}
+	if bot.IsUserMode() {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "task agent is only supported in bot identity mode")
+	}
+	tc, ok := d.larkClient().(lark.TaskClient)
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodeInternal, "lark client does not support task agent operations")
+	}
+	if err := tc.UnregisterTaskAgent(ctx, bot.Profile); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "unregister task agent: %v", err)
+	}
+	d.setLarkTaskAgentRegistered(bot.ID, false)
+	return map[string]any{
+		"botId":      bot.ID,
+		"registered": false,
+	}, nil
+}
+
+func (d *Daemon) larkTaskAgentUpdateProfile(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID   string `json:"botId"`
+		Content string `json:"content"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	bot, ok := d.larkBotByID(strings.TrimSpace(p.BotID))
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %q not found", p.BotID)
+	}
+	if bot.IsUserMode() {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "task agent is only supported in bot identity mode")
+	}
+	tc, ok := d.larkClient().(lark.TaskClient)
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodeInternal, "lark client does not support task agent operations")
+	}
+	if err := tc.UpdateTaskAgentProfile(ctx, bot.Profile, p.Content); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "update task agent profile: %v", err)
+	}
+	return map[string]any{"botId": bot.ID, "updated": true}, nil
+}
+
+func (d *Daemon) setLarkTaskAgentRegistered(botID string, registered bool) {
+	d.lark.cfgMu.Lock()
+	defer d.lark.cfgMu.Unlock()
+	cfg, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil || cfg.IsReadOnlyFutureVersion() {
+		return
+	}
+	changed := false
+	for i := range cfg.Bots {
+		if cfg.Bots[i].ID != botID {
+			continue
+		}
+		if cfg.Bots[i].TaskAgent == nil {
+			cfg.Bots[i].TaskAgent = &lark.TaskAgentConfig{}
+		}
+		if cfg.Bots[i].TaskAgent.Registered != registered {
+			cfg.Bots[i].TaskAgent.Registered = registered
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
+	cfg.Revision++
+	if err := lark.SaveConfig(d.cfg.Home, cfg); err == nil {
+		if gw := d.larkGateway(); gw != nil {
+			gw.Reload(cfg)
+		}
+	}
 }

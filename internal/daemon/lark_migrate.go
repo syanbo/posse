@@ -29,7 +29,10 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 	if s == nil {
 		return cfg, nil
 	}
-	// v3/v4 配置跳过 v1/v2 角色抽取，直接进入 v4 -> v5 结构迁移（带备份与双算校验）。
+	// v5 配置仅执行 v5 -> v6 版本号升级与备份；v3/v4 配置进入 v4 -> v5/v6 结构迁移（带备份与双算校验）。
+	if cfg.SchemaVersion >= 5 {
+		return migrateLarkConfigV5ToV6(home, cfg)
+	}
 	if cfg.SchemaVersion >= 3 {
 		return migrateLarkConfigV4ToV5(home, s, cfg)
 	}
@@ -525,6 +528,31 @@ func migrateLarkConfigV4ToV5(home string, s *store.Store, orig lark.Config) (lar
 		for _, b := range nonOwnerP2PToDeactivate {
 			_ = s.DeactivateLarkBinding(b.BotID, b.ChatID)
 		}
+	}
+	return next, nil
+}
+
+// migrateLarkConfigV5ToV6 将 v5 飞书配置无损升级至 v6（保留 lark-bots.v5.bak.json 备份），
+// 防止旧版 Posse 覆写磁盘文件丢失 taskAgent 配置。
+func migrateLarkConfigV5ToV6(home string, orig lark.Config) (lark.Config, error) {
+	if orig.SchemaVersion >= lark.CurrentSchemaVersion {
+		return orig, nil
+	}
+	if _, statErr := os.Stat(lark.ConfigPath(home)); statErr != nil {
+		return orig, nil
+	}
+	bakPath := filepath.Join(home, "lark-bots.v5.bak.json")
+	if _, statErr := os.Stat(bakPath); os.IsNotExist(statErr) {
+		if raw, rerr := os.ReadFile(lark.ConfigPath(home)); rerr == nil {
+			_ = os.WriteFile(bakPath, raw, 0o600)
+		}
+	}
+	next := orig
+	next.SchemaVersion = lark.CurrentSchemaVersion
+	next.Revision++
+	if err := lark.SaveConfig(home, next); err != nil {
+		log.Printf("lark migrate v5->v6 save config: %v", err)
+		return orig, err
 	}
 	return next, nil
 }

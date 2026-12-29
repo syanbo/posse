@@ -56,7 +56,17 @@ const (
 	DefaultReplyPrefix      = "🤖："
 	DefaultStopSlopMaxRetry = 2
 
-	CurrentSchemaVersion = 5 // v5：三入口模型（ownerDm/externalDm/chats）、审批收件箱与单群权限上限
+	TaskTrustOwnerOnly = "owner_only" // 仅本机主人可委派或评论触发飞书任务智能体
+	TaskTrustAllowlist = "allowlist"  // 本机主人 + taskAgent.allowedUsers 白名单可触发
+
+	TaskAgentStateDisabled      = "disabled"
+	TaskAgentStateNotRegistered = "not_registered"
+	TaskAgentStateConnecting    = "connecting"
+	TaskAgentStateReady         = "ready"
+	TaskAgentStateError         = "consumer_error"
+	TaskAgentStateScopeMissing  = "scope_missing"
+
+	CurrentSchemaVersion = 6 // v6：新增 taskAgent（飞书任务智能体原生直连入口）
 )
 
 // ErrNewerSchemaVersion 表示磁盘上的 lark-bots.json 来自更新版本的 Posse，当前版本拒绝覆写以免丢失新字段。
@@ -106,6 +116,33 @@ type GroupDefaultsConfig struct {
 	MinSandbox        string `json:"minSandbox,omitempty"`        // "" | readonly | workspace | host（未单独配置的群默认沙箱隔离下限）
 	OwnerBypass       bool   `json:"ownerBypass,omitempty"`       // 仅对 triggerPolicy=self 的自用群默认生效
 	GroupContextCount int    `json:"groupContextCount,omitempty"` // 0~50
+}
+
+// TaskAgentConfig 描述飞书任务侧边栏智能体（Task v2）原生直连入口配置。
+// 权限、沙箱与免审边界严格独立于群默认配置，防止 chat_type="task" 意外继承群策略越权。
+type TaskAgentConfig struct {
+	Enabled           bool     `json:"enabled"`
+	TargetBotID       string   `json:"targetBotId,omitempty"`       // 委派任务默认接待的全局机器人 ID（空则继承应用默认）
+	WorkspaceID       string   `json:"workspaceId,omitempty"`       // 默认工作区（空则继承应用默认）
+	TrustPolicy       string   `json:"trustPolicy,omitempty"`       // owner_only（默认）| allowlist
+	AllowedUsers      []string `json:"allowedUsers,omitempty"`      // allowlist 模式下允许委派/评论触发的飞书 open_id
+	MaxPermission     string   `json:"maxPermission,omitempty"`     // readonly（默认）| ask（ask 必须配置专属审批群）
+	MinSandbox        string   `json:"minSandbox,omitempty"`        // "" | readonly | workspace
+	OwnerBypass       bool     `json:"ownerBypass,omitempty"`       // 主人触发 ask 角色时是否允许免审（默认 false）
+	AckComment        bool     `json:"ackComment,omitempty"`        // 收到任务后是否先发受理确认评论（默认 false）
+	SyncSteps         *bool    `json:"syncSteps,omitempty"`         // 是否节流写入飞书任务执行步骤（nil 默认 true）
+	AllowFileDelivery bool     `json:"allowFileDelivery,omitempty"` // 主人任务是否允许上传工作区内文件作为 task_delivery（外部恒禁）
+	MaxConcurrent     int      `json:"maxConcurrent,omitempty"`     // 外部白名单单用户并发上限（<=0 默认 2）
+	RateLimitPerHour  int      `json:"rateLimitPerHour,omitempty"`  // 外部白名单单用户每小时触发上限（<=0 默认 20）
+	Registered        bool     `json:"registered,omitempty"`        // 最近一次 register_agent / unregister_agent 的已知注册态
+}
+
+// EffectiveSyncSteps 返回是否启用飞书任务执行步骤上报（nil 默认开启）。
+func (t *TaskAgentConfig) EffectiveSyncSteps() bool {
+	if t == nil || t.SyncSteps == nil {
+		return true
+	}
+	return *t.SyncSteps
 }
 
 // ChatOverride 描述飞书单聊/群聊的路由绑定（Layer 2）：
@@ -313,6 +350,7 @@ type BotConfig struct {
 	ExternalDM          *ExternalDMConfig    `json:"externalDm,omitempty"`     // v5：同事 1:1 单聊入口（仅 off | allowlist）
 	Approval            *ApprovalConfig      `json:"approval,omitempty"`       // v5：审批收件箱投递配置
 	GroupDefaults       *GroupDefaultsConfig `json:"groupDefaults,omitempty"`  // v5：未显式配置字段的新群默认值
+	TaskAgent           *TaskAgentConfig     `json:"taskAgent,omitempty"`      // v6：飞书任务智能体入口
 	Chats               []ChatOverride       `json:"chats,omitempty"`          // 按群覆写配置（单机器人分身）
 	NoMentionPolicy     string               `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 策略（off | all | allowlist）
 	NoMentionAllowlist  []string             `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 白名单
@@ -470,18 +508,21 @@ type ProfileInfo struct {
 
 // BotStatus 报告单个机器人在常驻进程里的运行状态。
 type BotStatus struct {
-	ID            string           `json:"id"`
-	Name          string           `json:"name"`
-	Profile       string           `json:"profile"`
-	IdentityMode  string           `json:"identityMode,omitempty"`
-	Enabled       bool             `json:"enabled"`
-	Running       bool             `json:"running"`
-	MsgReady      bool             `json:"msgReady"`
-	CardReady     bool             `json:"cardReady"`
-	LastError     string           `json:"lastError,omitempty"`
-	ActiveThreads int              `json:"activeThreads,omitempty"`
-	PendingDrafts int              `json:"pendingDrafts,omitempty"`
-	LoopStatuses  []UserLoopStatus `json:"loopStatuses,omitempty"`
+	ID             string           `json:"id"`
+	Name           string           `json:"name"`
+	Profile        string           `json:"profile"`
+	IdentityMode   string           `json:"identityMode,omitempty"`
+	Enabled        bool             `json:"enabled"`
+	Running        bool             `json:"running"`
+	MsgReady       bool             `json:"msgReady"`
+	CardReady      bool             `json:"cardReady"`
+	TaskReady      bool             `json:"taskReady,omitempty"`
+	TaskAgentState string           `json:"taskAgentState,omitempty"`
+	TaskLastError  string           `json:"taskLastError,omitempty"`
+	LastError      string           `json:"lastError,omitempty"`
+	ActiveThreads  int              `json:"activeThreads,omitempty"`
+	PendingDrafts  int              `json:"pendingDrafts,omitempty"`
+	LoopStatuses   []UserLoopStatus `json:"loopStatuses,omitempty"`
 }
 
 func ConfigPath(home string) string { return filepath.Join(home, "lark-bots.json") }
@@ -702,6 +743,41 @@ func NormalizeBot(b BotConfig) BotConfig {
 			gd.GroupContextCount = 50
 		}
 		b.GroupDefaults = &gd
+	}
+	if b.TaskAgent != nil {
+		ta := *b.TaskAgent
+		ta.TargetBotID = strings.TrimSpace(ta.TargetBotID)
+		ta.WorkspaceID = strings.TrimSpace(ta.WorkspaceID)
+		switch strings.ToLower(strings.TrimSpace(ta.TrustPolicy)) {
+		case TaskTrustAllowlist:
+			ta.TrustPolicy = TaskTrustAllowlist
+		default:
+			ta.TrustPolicy = TaskTrustOwnerOnly
+		}
+		ta.AllowedUsers = cleanIDs(ta.AllowedUsers)
+		switch strings.ToLower(strings.TrimSpace(ta.MaxPermission)) {
+		case PermAsk:
+			ta.MaxPermission = PermAsk
+		default:
+			ta.MaxPermission = PermReadOnly
+		}
+		switch strings.ToLower(strings.TrimSpace(ta.MinSandbox)) {
+		case SandboxReadOnly, SandboxWorkspace:
+			ta.MinSandbox = strings.ToLower(strings.TrimSpace(ta.MinSandbox))
+		default:
+			ta.MinSandbox = ""
+		}
+		if ta.SyncSteps != nil {
+			v := *ta.SyncSteps
+			ta.SyncSteps = &v
+		}
+		if ta.MaxConcurrent < 0 {
+			ta.MaxConcurrent = 0
+		}
+		if ta.RateLimitPerHour < 0 {
+			ta.RateLimitPerHour = 0
+		}
+		b.TaskAgent = &ta
 	}
 	b.Chats = normalizeChatOverrides(b.Chats)
 	return b
@@ -968,7 +1044,32 @@ func ValidateEffectiveBot(b BotConfig) error {
 			return fmt.Errorf("invalid chat %q minSandbox %q (readonly|workspace|host)", rawCh.ChatID, rawCh.MinSandbox)
 		}
 	}
+	if b.TaskAgent != nil {
+		if b.IsUserMode() && b.TaskAgent.Enabled {
+			return errors.New("taskAgent is only supported in bot identity mode")
+		}
+		switch strings.ToLower(strings.TrimSpace(b.TaskAgent.TrustPolicy)) {
+		case "", TaskTrustOwnerOnly, TaskTrustAllowlist:
+		default:
+			return fmt.Errorf("invalid taskAgent.trustPolicy %q (owner_only|allowlist)", b.TaskAgent.TrustPolicy)
+		}
+		switch strings.ToLower(strings.TrimSpace(b.TaskAgent.MaxPermission)) {
+		case "", PermReadOnly, PermAsk:
+		default:
+			return fmt.Errorf("invalid taskAgent.maxPermission %q (readonly|ask)", b.TaskAgent.MaxPermission)
+		}
+		switch strings.ToLower(strings.TrimSpace(b.TaskAgent.MinSandbox)) {
+		case "", SandboxReadOnly, SandboxWorkspace:
+		default:
+			return fmt.Errorf("invalid taskAgent.minSandbox %q (readonly|workspace)", b.TaskAgent.MinSandbox)
+		}
+	}
 	norm := NormalizeBot(b)
+	if norm.TaskAgent != nil && norm.TaskAgent.Enabled {
+		if norm.TaskAgent.MaxPermission == PermAsk && norm.EffectiveApprovalChatID() == "" {
+			return errors.New("approval chatId is required when taskAgent.maxPermission is \"ask\"")
+		}
+	}
 	if norm.ExternalDM != nil && norm.ExternalDM.Policy == ExternalDMAllowlist {
 		if norm.ExternalDM.TargetBotID == "" {
 			return errors.New("externalDm.targetBotId is required when externalDm is enabled")
@@ -1094,14 +1195,110 @@ func (b BotConfig) EffectiveForP2P(senderOpenID, ownerOpenID string) (eff BotCon
 	return eff, eff.AllowsTrigger(senderOpenID, ownerOpenID, ""), false
 }
 
-// EffectiveForSession 按会话类型（p2p / group）统一路由配置与准入判断，避免防抖冲刷、暂存提交与卡片回调误回退到群配置。
+// TaskAgentEnabled 报告该飞书应用是否启用了原生飞书任务智能体入口。
+func (b BotConfig) TaskAgentEnabled() bool {
+	return !b.IsUserMode() && b.TaskAgent != nil && b.TaskAgent.Enabled
+}
+
+// EffectiveTaskMaxPermission 返回飞书任务智能体会话的启动权限上限（永不继承群默认）。
+// 非主人一律压紧到 readonly；主人默认 readonly，仅配置专属审批群时允许 ask。
+func (b BotConfig) EffectiveTaskMaxPermission(isOwner bool) string {
+	if !isOwner {
+		return PermReadOnly
+	}
+	norm := NormalizeBot(b)
+	if norm.TaskAgent != nil && norm.TaskAgent.MaxPermission == PermAsk && norm.EffectiveApprovalChatID() != "" {
+		return PermAsk
+	}
+	return PermReadOnly
+}
+
+// EffectiveTaskMinSandbox 返回飞书任务智能体会话的沙箱隔离下限（永不继承群默认）。
+// 外部白名单用户默认至少 readonly 沙箱，杜绝无沙箱执行。
+func (b BotConfig) EffectiveTaskMinSandbox(isOwner bool) string {
+	norm := NormalizeBot(b)
+	sb := ""
+	if norm.TaskAgent != nil {
+		sb = norm.TaskAgent.MinSandbox
+	}
+	if !isOwner && sb == "" {
+		return SandboxReadOnly
+	}
+	return sb
+}
+
+// EffectiveTaskOwnerBypass 返回飞书任务智能体会话是否允许主人免审（独立于群默认，默认关闭）。
+func (b BotConfig) EffectiveTaskOwnerBypass() bool {
+	return b.TaskAgent != nil && b.TaskAgent.OwnerBypass
+}
+
+// AllowsTaskUser 判断飞书用户是否有权创建或评论触发该应用的任务智能体。
+func (b BotConfig) AllowsTaskUser(userOpenID, ownerOpenID string) (allowed bool, isOwner bool) {
+	if !b.TaskAgentEnabled() {
+		return false, false
+	}
+	uid := strings.TrimSpace(userOpenID)
+	oid := strings.TrimSpace(ownerOpenID)
+	if uid == "" {
+		return false, false
+	}
+	if oid != "" && uid == oid {
+		return true, true
+	}
+	norm := NormalizeBot(b)
+	if norm.TaskAgent == nil || norm.TaskAgent.TrustPolicy != TaskTrustAllowlist {
+		return false, false
+	}
+	for _, u := range norm.TaskAgent.AllowedUsers {
+		if u == uid {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+// EffectiveForTask 计算飞书任务智能体会话的合并生效配置（供 EnsureDiscussion、reconcile 与执行派发使用）。
+func (b BotConfig) EffectiveForTask(isOwner bool) BotConfig {
+	eff := NormalizeBot(b)
+	eff.NoMentionPolicy = NoMentionOff
+	eff.NoMentionAllowlist = nil
+	eff.EffectiveChatType = "task"
+	eff.DiscussionKey = ""
+	eff.AllowedChats = nil
+	if eff.TaskAgent != nil {
+		if eff.TaskAgent.TargetBotID != "" {
+			eff.TargetBotID = eff.TaskAgent.TargetBotID
+		}
+		if eff.TaskAgent.WorkspaceID != "" {
+			eff.WorkspaceID = eff.TaskAgent.WorkspaceID
+		}
+		if eff.TaskAgent.TrustPolicy == TaskTrustAllowlist {
+			eff.TriggerPolicy = TriggerAllowlist
+			eff.AllowedUsers = append([]string(nil), eff.TaskAgent.AllowedUsers...)
+		} else {
+			eff.TriggerPolicy = TriggerSelf
+			eff.AllowedUsers = nil
+		}
+	}
+	eff.EffectiveMaxPerm = eff.EffectiveTaskMaxPermission(isOwner)
+	eff.EffectiveMinSandbox = eff.EffectiveTaskMinSandbox(isOwner)
+	eff.EffectiveOwnerBy = eff.EffectiveTaskOwnerBypass()
+	return eff
+}
+
+// EffectiveForSession 按会话类型（p2p / group / task）统一路由配置与准入判断，避免防抖冲刷、暂存提交与卡片回调误回退到群配置。
 func (b BotConfig) EffectiveForSession(chatType, chatID, senderOpenID, ownerOpenID string) (eff BotConfig, noMention bool, allowed bool) {
-	if strings.EqualFold(strings.TrimSpace(chatType), "p2p") {
+	switch strings.ToLower(strings.TrimSpace(chatType)) {
+	case "p2p":
 		eff, allowed, _ = b.EffectiveForP2P(senderOpenID, ownerOpenID)
 		return eff, false, allowed
+	case "task":
+		allowed, isOwner := b.AllowsTaskUser(senderOpenID, ownerOpenID)
+		return b.EffectiveForTask(isOwner), false, allowed
+	default:
+		eff, noMention = b.EffectiveForChat(chatID)
+		return eff, noMention, eff.AllowsTrigger(senderOpenID, ownerOpenID, chatID)
 	}
-	eff, noMention = b.EffectiveForChat(chatID)
-	return eff, noMention, eff.AllowsTrigger(senderOpenID, ownerOpenID, chatID)
 }
 
 // EffectiveForChat 将该群的覆写字段合并到机器人配置，并返回是否启用了免 @（含全部免 @ 与仅白名单免 @）。

@@ -1528,6 +1528,9 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("lark.drafts.skip", d.larkDraftSkip)
 	srv.Handle("lark.user.resume", d.larkUserResume)
 	srv.Handle("lark.style.status", d.larkStyleStatus)
+	srv.Handle("lark.task_agent.register", d.larkTaskAgentRegister)
+	srv.Handle("lark.task_agent.unregister", d.larkTaskAgentUnregister)
+	srv.Handle("lark.task_agent.update_profile", d.larkTaskAgentUpdateProfile)
 	// 全局机器人规范接口（bot.*）及向后兼容旧别名（role.*）
 	srv.Handle("bot.list", d.roleList)
 	srv.Handle("bot.get", d.roleGet)
