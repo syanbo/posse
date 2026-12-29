@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -248,4 +252,209 @@ func TestLandscapeOCRDimensionsAndSurfaceMapping(t *testing.T) {
 	if !ok || sw != 1280 || sh != 576 || sx != 640 || sy != 288 {
 		t.Fatalf("mapPhysicalToSurface = (%d,%d)/(%d,%d) ok=%v, want (640,288)/(1280,576)", sx, sy, sw, sh, ok)
 	}
+}
+
+func TestResolveAndroidTapTextBlocksOCRWhenPasswordFieldFocused(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "screencap_called")
+	fakeADB := filepath.Join(dir, "adb")
+	xmlPayload := `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>` +
+		`<hierarchy rotation="0">` +
+		`<node index="0" text="" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">` +
+		`<node index="0" text="••••••••" class="android.widget.EditText" password="true" focused="true" focusable="true" clickable="true" bounds="[100,400][980,520]" />` +
+		`<node index="1" text="Sign In" class="android.widget.Button" clickable="true" bounds="[100,600][980,720]" />` +
+		`</node></hierarchy>`
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in\n" +
+		"  *\"uiautomator dump\"*)\n" +
+		"    printf '%s\\n' '" + xmlPayload + "'\n" +
+		"    exit 0\n" +
+		"    ;;\n" +
+		"  *\"wm size\"*)\n" +
+		"    echo 'Physical size: 1080x2400'\n" +
+		"    exit 0\n" +
+		"    ;;\n" +
+		"  *\"secure_input_status\"*)\n" +
+		"    echo '1'\n" +
+		"    exit 0\n" +
+		"    ;;\n" +
+		"  *\"screencap\"*)\n" +
+		"    echo called > '" + marker + "'\n" +
+		"    exit 1\n" +
+		"    ;;\n" +
+		"  *)\n" +
+		"    exit 1\n" +
+		"    ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(fakeADB, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cli := androidmirror.Client{ADBPath: fakeADB}
+	dev := androiddevice.Device{Bridge: cli, Serial: "SER-PWD"}
+	srv := &androidPluginServer{
+		snaps: map[string]*deviceui.SnapshotStore{},
+		hds:   map[string]*androiddevice.HierarchyDaemon{},
+	}
+
+	t.Run("fallback OCR blocked when password field focused", func(t *testing.T) {
+		_ = os.Remove(marker)
+		_, _, _, err := srv.resolveAndroidTapText(context.Background(), cli, dev, "MySecret123", 0, false)
+		if _, statErr := os.Stat(marker); statErr == nil {
+			t.Fatal("resolveAndroidTapText(forceOCR=false) invoked screencap/OCR despite focused password field")
+		}
+		var ae *deviceui.ActionError
+		if err == nil || !errors.As(err, &ae) || ae.Code != deviceui.ErrCodeUnsupportedOperation || ae.Reason != "password_field_focused" {
+			t.Fatalf("expected ActionError(unsupported_operation, password_field_focused), got %v", err)
+		}
+	})
+
+	t.Run("forceOCR blocked when password field focused", func(t *testing.T) {
+		_ = os.Remove(marker)
+		_, _, _, err := srv.resolveAndroidTapText(context.Background(), cli, dev, "MySecret123", 0, true)
+		if _, statErr := os.Stat(marker); statErr == nil {
+			t.Fatal("resolveAndroidTapText(forceOCR=true) invoked screencap/OCR despite focused password field")
+		}
+		var ae *deviceui.ActionError
+		if err == nil || !errors.As(err, &ae) || ae.Code != deviceui.ErrCodeUnsupportedOperation || ae.Reason != "password_field_focused" {
+			t.Fatalf("expected ActionError(unsupported_operation, password_field_focused), got %v", err)
+		}
+	})
+
+	t.Run("ordinary UI button still clickable via UI tree", func(t *testing.T) {
+		_ = os.Remove(marker)
+		pt, source, matched, err := srv.resolveAndroidTapText(context.Background(), cli, dev, "Sign In", 0, false)
+		if err != nil {
+			t.Fatalf("expected Sign In UI button match to succeed, got %v", err)
+		}
+		if source != "ui" || matched != "Sign In" || pt.X != 540 || pt.Y != 660 {
+			t.Fatalf("unexpected UI match: pt=%v source=%q matched=%q", pt, source, matched)
+		}
+		if _, statErr := os.Stat(marker); statErr == nil {
+			t.Fatal("ordinary UI match unexpectedly invoked screencap")
+		}
+	})
+
+	t.Run("unfocused password placeholder clickable via UI tree without OCR", func(t *testing.T) {
+		dirHint := t.TempDir()
+		markerHint := filepath.Join(dirHint, "screencap_called")
+		adbHint := filepath.Join(dirHint, "adb")
+		xmlHint := `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>` +
+			`<hierarchy rotation="0">` +
+			`<node index="0" text="" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">` +
+			`<node index="0" text="Enter password" showing-hint="true" class="android.widget.EditText" password="true" focused="false" focusable="true" clickable="true" bounds="[100,400][980,520]" />` +
+			`</node></hierarchy>`
+		sc := "#!/bin/sh\ncase \"$*\" in\n" +
+			"  *\"uiautomator dump\"*) printf '%s\\n' '" + xmlHint + "'; exit 0;;\n" +
+			"  *\"wm size\"*) echo 'Physical size: 1080x2400'; exit 0;;\n" +
+			"  *\"secure_input_status\"*) echo '1'; exit 0;;\n" +
+			"  *\"screencap\"*) echo called > '" + markerHint + "'; exit 1;;\n" +
+			"  *) exit 1;;\nesac\n"
+		if err := os.WriteFile(adbHint, []byte(sc), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cliH := androidmirror.Client{ADBPath: adbHint}
+		devH := androiddevice.Device{Bridge: cliH, Serial: "SER-HINT"}
+		srvH := &androidPluginServer{snaps: map[string]*deviceui.SnapshotStore{}, hds: map[string]*androiddevice.HierarchyDaemon{}}
+		pt, source, matched, err := srvH.resolveAndroidTapText(context.Background(), cliH, devH, "Enter password", 0, false)
+		if err != nil {
+			t.Fatalf("unfocused password placeholder should match UI tree, got err=%v", err)
+		}
+		if source != "ui" || matched != "Enter password" || pt.X != 540 || pt.Y != 460 {
+			t.Fatalf("unexpected placeholder match: pt=%v source=%q matched=%q", pt, source, matched)
+		}
+		if _, statErr := os.Stat(markerHint); statErr == nil {
+			t.Fatal("unfocused password placeholder UI match unexpectedly invoked screencap")
+		}
+	})
+
+	t.Run("uiautomator failure and partial snapshot fail closed without OCR", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			resp string
+			code int
+		}{
+			{"dump_error", "", 1},
+			{"partial_xml", `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0" partial="true"><node index="0" text="OK" class="android.widget.Button" bounds="[0,0][100,100]" /></hierarchy>`, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				d := t.TempDir()
+				mk := filepath.Join(d, "screencap_called")
+				adb := filepath.Join(d, "adb")
+				dumpBody := "exit 1"
+				if tc.code == 0 {
+					dumpBody = "printf '%s\\n' '" + tc.resp + "'; exit 0"
+				}
+				sc := "#!/bin/sh\ncase \"$*\" in\n" +
+					"  *\"uiautomator dump\"*) " + dumpBody + ";;\n" +
+					"  *\"wm size\"*) echo 'Physical size: 1080x2400'; exit 0;;\n" +
+					"  *\"secure_input_status\"*) echo '1'; exit 0;;\n" +
+					"  *\"screencap\"*) echo called > '" + mk + "'; exit 1;;\n" +
+					"  *) exit 1;;\nesac\n"
+				if err := os.WriteFile(adb, []byte(sc), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				c := androidmirror.Client{ADBPath: adb}
+				dv := androiddevice.Device{Bridge: c, Serial: "SER-" + tc.name}
+				sv := &androidPluginServer{snaps: map[string]*deviceui.SnapshotStore{}, hds: map[string]*androiddevice.HierarchyDaemon{}}
+				_, _, _, err := sv.resolveAndroidTapText(context.Background(), c, dv, "NotFound", 0, true)
+				if _, statErr := os.Stat(mk); statErr == nil {
+					t.Fatalf("%s: resolveAndroidTapText invoked screencap/OCR despite %s", tc.name, tc.name)
+				}
+				var ae *deviceui.ActionError
+				if err == nil || !errors.As(err, &ae) || ae.Code != deviceui.ErrCodeUnsupportedOperation || ae.Reason != "accessibility_unavailable" {
+					t.Fatalf("%s: got err=%v, want ActionError(unsupported_operation, accessibility_unavailable)", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("batch tap-text preserves unsupported_operation password_field_focused and retryable=false", func(t *testing.T) {
+		pdir := t.TempDir()
+		assetsDir := filepath.Join(pdir, "assets")
+		if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(assetsDir, "scrcpy-server"), []byte("dummy"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mk := filepath.Join(pdir, "screencap_called")
+		adb := filepath.Join(assetsDir, "adb")
+		sc := "#!/bin/sh\ncase \"$*\" in\n" +
+			"  *\"devices -l\"*) printf 'List of devices attached\\nSER-BATCH\\tdevice model:Test\\n'; exit 0;;\n" +
+			"  *\"uiautomator dump\"*) printf '%s\\n' '" + xmlPayload + "'; exit 0;;\n" +
+			"  *\"wm size\"*) echo 'Physical size: 1080x2400'; exit 0;;\n" +
+			"  *\"secure_input_status\"*) echo '1'; exit 0;;\n" +
+			"  *\"screencap\"*) echo called > '" + mk + "'; exit 1;;\n" +
+			"  *) exit 1;;\nesac\n"
+		if err := os.WriteFile(adb, []byte(sc), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("POSSE_PLUGIN_DIR", pdir)
+		sv := &androidPluginServer{snaps: map[string]*deviceui.SnapshotStore{}, hds: map[string]*androiddevice.HierarchyDaemon{}}
+		var out, errOut bytes.Buffer
+		exitCode := sv.runAndroidCLI(context.Background(), []string{
+			"batch", "-s", "SER-BATCH", `[{"action":"tap-text","query":"MySecret123","ocr":true}]`, "--no-observe",
+		}, true, "", "", &out, &errOut)
+		if exitCode == 0 {
+			t.Fatalf("expected batch tap-text to fail when password focused, out=%s", out.String())
+		}
+		if _, statErr := os.Stat(mk); statErr == nil {
+			t.Fatal("batch tap-text invoked screencap/OCR despite focused password field")
+		}
+		var payload struct {
+			OK    bool `json:"ok"`
+			Error struct {
+				Code      string `json:"code"`
+				Reason    string `json:"reason"`
+				Retryable bool   `json:"retryable"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+			t.Fatalf("unmarshal batch error JSON %q: %v", out.String(), err)
+		}
+		if payload.Error.Code != deviceui.ErrCodeUnsupportedOperation || payload.Error.Reason != "password_field_focused" || payload.Error.Retryable {
+			t.Fatalf("batch tap-text mangled ActionError: %+v (raw=%s)", payload.Error, out.String())
+		}
+	})
 }

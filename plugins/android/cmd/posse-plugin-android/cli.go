@@ -199,8 +199,15 @@ func imageToRGBA(img image.Image) *image.RGBA {
 }
 
 func (s *androidPluginServer) observeAndroidOCR(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, opts deviceui.FilterOptions) (deviceui.FilteredObservation, *deviceui.Observation, error) {
-	// 与 iOS 对齐：执行 Vision OCR 前先探查无障碍树，聚焦密码框时强制熔断 OCR 防明文泄露。
-	if axFiltered, axObs, axErr := s.observeAndroid(ctx, cli, dev, opts); axErr == nil && axObs != nil && deviceui.HasFocusedPasswordField(axObs) {
+	// 与 iOS 对齐：执行 Vision OCR 前先探查无障碍树；聚焦密码框强制熔断，无障碍树采集失败或截断时 fail-closed 拒绝 OCR。
+	axFiltered, axObs, axErr := s.observeAndroid(ctx, cli, dev, opts)
+	if axErr != nil || axObs == nil || axObs.Partial {
+		ae := deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, "OCR blocked: accessibility tree is unavailable or partial, cannot verify password field state")
+		ae.Retryable = true
+		ae.Reason = "accessibility_unavailable"
+		return deviceui.FilteredObservation{}, nil, ae
+	}
+	if deviceui.HasFocusedPasswordField(axObs) {
 		return axFiltered, axObs, nil
 	}
 	img, err := s.captureAndroidFrame(ctx, cli, dev, true)
@@ -478,41 +485,54 @@ func (s *androidPluginServer) resolveAndroidTapText(ctx context.Context, cli and
 	if index < 0 {
 		index = 0
 	}
-	if !forceOCR {
-		_, obs, oerr := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
-		if oerr == nil && obs != nil {
-			lowQ := strings.ToLower(query)
-			var candidates []deviceui.Node
-			scan := func(nodes []deviceui.Node) {
-				for _, n := range nodes {
-					if n.Bounds.Right <= n.Bounds.Left || n.Bounds.Bottom <= n.Bounds.Top {
-						continue
-					}
-					var hit string
-					if n.Text != "" && strings.Contains(strings.ToLower(n.Text), lowQ) {
-						hit = n.Text
-					} else if n.Label != "" && strings.Contains(strings.ToLower(n.Label), lowQ) {
-						hit = n.Label
-					}
-					// 若命中超长富文本段落（如含 ClickableSpan 链接的协议声明），跳过整框点击并转入 Vision OCR 精确定位子串。
-					if hit != "" && isShortMatchText(hit, query) {
-						candidates = append(candidates, n)
-					}
+	// 无论是否传 --ocr，先探测无障碍树，既支撑 UI 树优先命中，也用于检测聚焦密码框以熔断 Vision OCR 防明文泄露。
+	_, obs, oerr := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+	if !forceOCR && oerr == nil && obs != nil {
+		lowQ := strings.ToLower(query)
+		var candidates []deviceui.Node
+		scan := func(nodes []deviceui.Node) {
+			for _, n := range nodes {
+				if n.Bounds.Right <= n.Bounds.Left || n.Bounds.Bottom <= n.Bounds.Top {
+					continue
 				}
-			}
-			scan(obs.Nodes)
-			if len(candidates) == 0 {
-				scan(obs.AllNodes)
-			}
-			if index < len(candidates) {
-				n := candidates[index]
-				txt := n.Text
-				if txt == "" {
-					txt = n.Label
+				skipText := slices.Contains(n.Traits, "password") && slices.Contains(n.Traits, "focused")
+				var hit string
+				if !skipText && n.Text != "" && strings.Contains(strings.ToLower(n.Text), lowQ) {
+					hit = n.Text
+				} else if n.Label != "" && strings.Contains(strings.ToLower(n.Label), lowQ) {
+					hit = n.Label
 				}
-				return n.Bounds.Center(), "ui", txt, nil
+				// 若命中超长富文本段落（如含 ClickableSpan 链接的协议声明），跳过整框点击并转入 Vision OCR 精确定位子串。
+				if hit != "" && isShortMatchText(hit, query) {
+					candidates = append(candidates, n)
+				}
 			}
 		}
+		scan(obs.Nodes)
+		if len(candidates) == 0 {
+			scan(obs.AllNodes)
+		}
+		if index < len(candidates) {
+			n := candidates[index]
+			txt := n.Text
+			if txt == "" || (slices.Contains(n.Traits, "password") && slices.Contains(n.Traits, "focused")) {
+				txt = n.Label
+			}
+			return n.Bounds.Center(), "ui", txt, nil
+		}
+	}
+
+	if obs != nil && deviceui.HasFocusedPasswordField(obs) {
+		ae := deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, "OCR is disabled while a password field is focused")
+		ae.Retryable = false
+		ae.Reason = "password_field_focused"
+		return image.Point{}, "", "", ae
+	}
+	if oerr != nil || obs == nil || obs.Partial {
+		ae := deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, "OCR blocked: accessibility tree is unavailable or partial, cannot verify password field state")
+		ae.Retryable = true
+		ae.Reason = "accessibility_unavailable"
+		return image.Point{}, "", "", ae
 	}
 
 	findOCR := func() ([]deviceocr.Box, error) {
@@ -536,21 +556,30 @@ func (s *androidPluginServer) resolveAndroidTapText(ctx context.Context, cli and
 	}
 	pick := boxes[index]
 	center := image.Pt((pick.Bounds.Min.X+pick.Bounds.Max.X)/2, (pick.Bounds.Min.Y+pick.Bounds.Max.Y)/2)
-	// 二次稳帧复核，避免滚动或页面动画中途点偏。
+	// 二次稳帧复核前必须重查无障碍焦点，避免 120ms 窗口内焦点切入密码框触发二次 OCR 泄露明文。
 	if err := sleepCtx(ctx, 120*time.Millisecond); err == nil {
-		if boxes2, err2 := findOCR(); err2 == nil && index < len(boxes2) {
-			p2 := boxes2[index]
-			c2 := image.Pt((p2.Bounds.Min.X+p2.Bounds.Max.X)/2, (p2.Bounds.Min.Y+p2.Bounds.Max.Y)/2)
-			dx, dy := c2.X-center.X, c2.Y-center.Y
-			if dx < 0 {
-				dx = -dx
-			}
-			if dy < 0 {
-				dy = -dy
-			}
-			if dx > 24 || dy > 24 {
-				center = c2
-				pick = p2
+		_, obs2, oerr2 := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+		if obs2 != nil && deviceui.HasFocusedPasswordField(obs2) {
+			ae := deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, "OCR is disabled while a password field is focused")
+			ae.Retryable = false
+			ae.Reason = "password_field_focused"
+			return image.Point{}, "", "", ae
+		}
+		if oerr2 == nil && obs2 != nil && !obs2.Partial {
+			if boxes2, err2 := findOCR(); err2 == nil && index < len(boxes2) {
+				p2 := boxes2[index]
+				c2 := image.Pt((p2.Bounds.Min.X+p2.Bounds.Max.X)/2, (p2.Bounds.Min.Y+p2.Bounds.Max.Y)/2)
+				dx, dy := c2.X-center.X, c2.Y-center.Y
+				if dx < 0 {
+					dx = -dx
+				}
+				if dy < 0 {
+					dy = -dy
+				}
+				if dx > 24 || dy > 24 {
+					center = c2
+					pick = p2
+				}
 			}
 		}
 	}
@@ -2268,6 +2297,15 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 				overallEffect = deviceui.EffectUnknown
 			}
 			ae := deviceui.WrapActionError(code, phase, overallEffect, err)
+			var orig *deviceui.ActionError
+			if errors.As(err, &orig) {
+				if orig.Reason != "" {
+					ae.Reason = orig.Reason
+				}
+				if !wroteAny && code != deviceui.ErrCodeOutcomeUnknown {
+					ae.Retryable = orig.Retryable
+				}
+			}
 			ae.Message = msg
 			ae.WithBatchProgress(stepResults, completed, idx)
 			return fail(ae)
@@ -2329,7 +2367,12 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 				}
 				pt, _, _, err := s.resolveAndroidTapText(ctx, cli, dev, q, st.Index, st.OCR)
 				if err != nil {
-					return failBatch(idx, "tap-text", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+					code := deviceui.ErrCodeElementNotFound
+					var ae *deviceui.ActionError
+					if errors.As(err, &ae) && ae.Code != "" {
+						code = ae.Code
+					}
+					return failBatch(idx, "tap-text", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
 				}
 				if err := s.performAndroidTap(ctx, cli, dev, pt, st.Long, st.Double); err != nil {
 					return failBatch(idx, "tap-text", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, err)

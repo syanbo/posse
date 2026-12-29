@@ -352,7 +352,7 @@ func (s *iosPluginServer) observeIOS(ctx context.Context, tc iossim.Toolchain, u
 }
 
 // hasFocusedPasswordFieldNow 快速检查当前设备 AX 树中是否存在聚焦中的密码输入框（支持有/无 GUI 投屏会话）。
-func (s *iosPluginServer) hasFocusedPasswordFieldNow(ctx context.Context, tc iossim.Toolchain, udid string) (*deviceui.Observation, bool) {
+func (s *iosPluginServer) hasFocusedPasswordFieldNow(ctx context.Context, tc iossim.Toolchain, udid string) (*deviceui.Observation, bool, error) {
 	var axObs *deviceui.Observation
 	var err error
 	if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
@@ -360,10 +360,13 @@ func (s *iosPluginServer) hasFocusedPasswordFieldNow(ctx context.Context, tc ios
 	} else {
 		axObs, err = iossim.ObserveHeadlessWithPool(ctx, tc, udid, s.hidPool)
 	}
-	if err != nil || axObs == nil {
-		return nil, false
+	if err != nil {
+		return nil, false, err
 	}
-	return axObs, iossim.HasFocusedPasswordField(axObs)
+	if axObs == nil {
+		return nil, false, errors.New("accessibility tree unavailable")
+	}
+	return axObs, iossim.HasFocusedPasswordField(axObs), nil
 }
 
 // observeIOSWithPrivacy 执行无障碍树与 Vision OCR 采集：
@@ -396,11 +399,19 @@ func (s *iosPluginServer) observeIOSWithPrivacy(ctx context.Context, tc iossim.T
 	}
 
 	if useOCR {
-		// 即使显式传了 --ocr，如果检测到聚焦密码框（含无头 CLI）或刚向密码框填充过，仍强制熔断 OCR。
+		// 即使显式传了 --ocr，如果检测到聚焦密码框（含无头 CLI）或刚向密码框填充过，仍强制熔断 OCR；
+		// 无障碍树探测失败或返回 Partial 快照时 fail-closed 拒绝 OCR，避免未知焦点下泄露明文密码。
 		if skipOCR {
 			return deviceui.FilteredObservation{}, nil, errors.New("OCR suppressed for password input")
 		}
-		if axObs, focusedPW := s.hasFocusedPasswordFieldNow(ctx, tc, udid); focusedPW {
+		axObs, focusedPW, axErr := s.hasFocusedPasswordFieldNow(ctx, tc, udid)
+		if axErr != nil || axObs == nil || axObs.Partial {
+			ae := deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, "OCR blocked: accessibility tree is unavailable or partial, cannot verify password field state")
+			ae.Retryable = true
+			ae.Reason = "accessibility_unavailable"
+			return deviceui.FilteredObservation{}, nil, ae
+		}
+		if focusedPW {
 			obs = axObs
 		}
 		if obs == nil {
@@ -2546,7 +2557,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			text = strings.Join(pos, " ")
 		}
 		if !targetIsPassword && target == nil {
-			if _, focusedPW := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
+			if _, focusedPW, _ := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
 				targetIsPassword = true
 			}
 		}
@@ -3022,7 +3033,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 							stepByCoord = true
 						}
 						if target == nil && !stepPassword {
-							if _, focusedPW := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
+							if _, focusedPW, _ := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
 								anyPasswordFilled = true
 								stepPassword = true
 							}

@@ -97,8 +97,8 @@ func (s *iosPluginServer) observePhysicalIOSWithPrivacy(ctx context.Context, dev
 	}
 	obs := iosrunner.ToDeviceUIObservation(resp, physW, physH)
 
-	// 密码框 OCR 熔断：聚焦 SecureTextField 或刚填充过密码框时绝不截屏或跑 OCR。
-	if !skipOCR && !resp.HasFocusedSecureField && (useOCR || len(obs.Nodes) < 4) {
+	// 密码框 OCR 熔断：聚焦 SecureTextField、刚填充过密码框或快照截断（Partial）时绝不截屏或跑 OCR。
+	if !skipOCR && !resp.Partial && !resp.HasFocusedSecureField && (useOCR || len(obs.Nodes) < 4) {
 		if frame, ferr := s.capturePhysicalFrame(ctx, dev); ferr == nil && frame != nil {
 			if boxes, oerr := ocr.RecognizeImage(ctx, frame, ocr.Options{Accurate: s.isOCRAccurate()}); oerr == nil && len(boxes) > 0 {
 				fb := frame.Bounds()
