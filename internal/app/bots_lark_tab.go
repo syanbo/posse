@@ -382,10 +382,37 @@ func larkBotStateInfo(m locales.Messages, bot lark.BotConfig, st lark.BotStatus,
 	if !bot.Enabled {
 		return m.LarkStateOff(), p.faint, style.Palette.TextMuted
 	}
-	if st.MsgReady && st.CardReady {
+	if st.MsgReady && st.CardReady && (!bot.TaskAgentEnabled() || st.TaskReady) {
 		return m.LarkStateReady(), p.sage, p.sage
 	}
 	return m.LarkStateConnecting(), p.honey, p.honey
+}
+
+// larkTaskAgentStateInfo 返回飞书任务智能体入口的展示文案与状态色。
+func larkTaskAgentStateInfo(m locales.Messages, bot lark.BotConfig, st lark.BotStatus, p palette) (string, style.Color) {
+	if !bot.TaskAgentEnabled() {
+		return m.LarkTaskAgentStateOff(), style.Palette.TextMuted
+	}
+	switch st.TaskAgentState {
+	case lark.TaskAgentStateReady:
+		return m.LarkTaskAgentStateReady(), p.sage
+	case lark.TaskAgentStateNotRegistered:
+		return m.LarkTaskAgentStateNotRegistered(), p.honey
+	case lark.TaskAgentStateScopeMissing:
+		return m.LarkTaskAgentStateScopeMissing(), style.Palette.Danger
+	case lark.TaskAgentStateError:
+		return m.LarkTaskAgentStateError(), style.Palette.Danger
+	case lark.TaskAgentStateDisabled:
+		return m.LarkTaskAgentStateOff(), style.Palette.TextMuted
+	default:
+		if st.TaskReady {
+			return m.LarkTaskAgentStateReady(), p.sage
+		}
+		if bot.TaskAgent != nil && !bot.TaskAgent.Registered {
+			return m.LarkTaskAgentStateNotRegistered(), p.honey
+		}
+		return m.LarkTaskAgentStateConnecting(), p.honey
+	}
 }
 
 // roleLarkDeployCard 在机器人详情页直接展示与管理该机器人接管的飞书单聊与同事群分身（原地派驻/解绑，零跨窗跳转）。
@@ -403,9 +430,13 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 	}
 	var dms []lark.BotConfig
 	var grps []grpRef
+	var taskApps []lark.BotConfig
 	for _, b := range l.bots {
 		if !b.IsUserMode() && b.TargetBotID == roleID {
 			dms = append(dms, b)
+		}
+		if !b.IsUserMode() && b.TaskAgentEnabled() && b.EffectiveForTask(true).TargetBotID == roleID {
+			taskApps = append(taskApps, b)
 		}
 		for _, ch := range b.Chats {
 			if cmp.Or(ch.TargetBotID, b.TargetBotID) == roleID {
@@ -434,7 +465,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 			}
 		})
 
-		if len(dms) == 0 && len(grps) == 0 {
+		if len(dms) == 0 && len(grps) == 0 && len(taskApps) == 0 {
 			smallText(m.BotsLarkDeployEmpty(), p.faint)
 		}
 
@@ -448,6 +479,18 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 				})
 				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() { owner.openRolesWindowToLark(bot.ID) })
 				pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.unbindRoleFromLarkDM(bot); owner.markRolesDirty() })
+			})
+		}
+
+		for _, bot := range taskApps {
+			bot := bot
+			ui.Row().Key("rw-ltask-"+bot.ID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
+				rolesSoftBadge(m.BotsLarkTaskBadge(), p.sky)
+				ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					bodyText(cmp.Or(bot.Name, bot.Profile), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+					mutedText(bot.Profile, style.Font(monoFont), style.SingleLine(true))
+				})
+				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() { owner.openRolesWindowToLark(bot.ID) })
 			})
 		}
 
@@ -525,6 +568,7 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 			l.selectedBotID = bot.ID
 			owner.closeLarkBotEditor()
 			owner.closeLarkChatEditor()
+			owner.closeLarkTaskAgentEditor()
 			owner.markRolesDirty()
 		})
 	}
@@ -639,6 +683,11 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 					}
 				}
 			})
+
+			// 飞书任务智能体配置与注册卡（仅自建应用机器人支持）
+			if !bot.IsUserMode() {
+				owner.larkTaskAgentCard(m, bot, st, p)
+			}
 
 			// 个人飞书分身待审草稿卡（存在 pending 草稿时显示）
 			if bot.IsUserMode() {
@@ -773,6 +822,242 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 					})
 				}
 			})
+		})
+	})
+}
+
+// larkTaskAgentCard 在飞书应用详情页渲染「飞书任务智能体」专用卡片：
+// 提供开关、侧栏注册/注销按钮、权限与触发策略摘要，以及原地展开的内联编辑表单。
+func (a *app) larkTaskAgentCard(m locales.Messages, bot lark.BotConfig, st lark.BotStatus, p palette) {
+	l := &a.lark
+	editing := l.taskEditBotID == bot.ID
+	stateLabel, stateCol := larkTaskAgentStateInfo(m, bot, st, p)
+	registered := bot.TaskAgent != nil && bot.TaskAgent.Registered
+	acting := l.taskActing == bot.ID
+
+	rolesSectionCard(8, func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			rolesFieldLabel(m.LarkTaskAgentTitle())
+			rolesSoftBadge(stateLabel, stateCol)
+			ui.Spacer()
+			if !editing {
+				pressable(textButton(m.LarkEditBot())).Key("rw-lark-task-edit-" + bot.ID).OnClick(func() {
+					a.openLarkTaskAgentEditor(bot)
+					a.markRolesDirty()
+				})
+			}
+			enVal := bot.TaskAgentEnabled()
+			if editing {
+				enVal = l.taskDraft.Enabled
+			}
+			onSig := ui.NewSignal(enVal)
+			ui.Switch(onSig, "").Key("rw-lark-task-en-" + bot.ID).Label(m.LarkTaskAgentTitle()).Disabled(func() bool {
+				return l.saving
+			}).OnChange(func() {
+				if editing {
+					l.taskDraft.Enabled = onSig.Peek()
+				} else {
+					a.toggleLarkTaskAgent(bot, onSig.Peek())
+				}
+				a.markRolesDirty()
+			})
+		})
+
+		smallText(m.LarkTaskAgentHint(), p.faint)
+
+		if st.TaskLastError != "" {
+			rolesAlertBox(style.Palette.Danger, st.TaskLastError)
+		}
+
+		// 飞书任务侧栏注册状态与显式注册/注销操作
+		ui.Row().Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
+			mutedText(m.LarkTaskAgentSidebarLabel(), style.NoShrink(true))
+			if registered {
+				rolesSoftBadge(m.LarkTaskAgentRegisteredBadge(), p.sage)
+			} else {
+				rolesSoftBadge(m.LarkTaskAgentUnregisteredBadge(), p.honey)
+			}
+			ui.Spacer()
+			if registered {
+				btn := compactButton(m.LarkTaskAgentUnregister()).Key("rw-lark-task-unreg-" + bot.ID)
+				if !acting {
+					pressable(btn).OnClick(func() {
+						a.unregisterLarkTaskAgent(bot.ID)
+						a.markRolesDirty()
+					})
+				} else {
+					btn.Disabled(true)
+				}
+			} else {
+				btn := compactButton(m.LarkTaskAgentRegister()).Key("rw-lark-task-reg-" + bot.ID)
+				if !acting {
+					pressable(btn).OnClick(func() {
+						a.registerLarkTaskAgent(bot.ID)
+						a.markRolesDirty()
+					})
+				} else {
+					btn.Disabled(true)
+				}
+			}
+		})
+
+		if editing {
+			d := &l.taskDraft
+			a.larkRoleRow("rw-lark-task-role-"+bot.ID, true, true, &d.TargetBotID)
+			a.larkWorkspaceRow("rw-lark-task-ws-"+bot.ID, true, &d.WorkspaceID, l.taskWSPicking, l.taskWSErr, func() {
+				a.pickLarkWorkspaceFolder(m, larkPickTask)
+			})
+
+			permIdx := 0
+			if d.MaxPermission == lark.PermAsk {
+				permIdx = 1
+			}
+			askBlocked := d.MaxPermission == lark.PermAsk && bot.EffectiveApprovalChatID() == ""
+			ui.Column().Style(style.Gap(4)).Children(func() {
+				settingsRow(m.LarkTaskAgentMaxPermLabel(), func() {
+					segmented(&permIdx, m.LarkTaskAgentMaxPermLabel(), m.LarkTaskAgentPermReadOnly(), m.LarkTaskAgentPermAsk()).OnChange(func() {
+						if permIdx == 1 {
+							d.MaxPermission = lark.PermAsk
+						} else {
+							d.MaxPermission = lark.PermReadOnly
+						}
+						a.markRolesDirty()
+					})
+				})
+				if askBlocked {
+					smallText(m.LarkTaskAgentApprovalRequiredHint(), style.Palette.Danger)
+				}
+			})
+
+			trustIdx := 0
+			if d.TrustPolicy == lark.TaskTrustAllowlist {
+				trustIdx = 1
+			}
+			settingsRow(m.LarkTaskAgentTrustLabel(), func() {
+				segmented(&trustIdx, m.LarkTaskAgentTrustLabel(), m.LarkTaskAgentTrustOwner(), m.LarkTaskAgentTrustAllowlist()).OnChange(func() {
+					if trustIdx == 1 {
+						d.TrustPolicy = lark.TaskTrustAllowlist
+					} else {
+						d.TrustPolicy = lark.TaskTrustOwnerOnly
+					}
+					a.markRolesDirty()
+				})
+			})
+			if d.TrustPolicy == lark.TaskTrustAllowlist {
+				a.larkAllowlistEditor("rw-lark-task-allow-"+bot.ID, &d.AllowedUsers, &l.taskAllowInput, m.LarkAllowlistOwnerHint(), bot.ID, "")
+			}
+
+			syncSig := ui.NewSignal(d.EffectiveSyncSteps())
+			settingsRow(m.LarkTaskAgentSyncSteps(), func() {
+				ui.Switch(syncSig, "").Key("rw-lark-task-steps-" + bot.ID).Label(m.LarkTaskAgentSyncSteps()).OnChange(func() {
+					v := syncSig.Peek()
+					d.SyncSteps = &v
+					a.markRolesDirty()
+				})
+			})
+			ackSig := ui.NewSignal(d.AckComment)
+			settingsRow(m.LarkTaskAgentAckComment(), func() {
+				ui.Switch(ackSig, "").Key("rw-lark-task-ack-" + bot.ID).Label(m.LarkTaskAgentAckComment()).OnChange(func() {
+					d.AckComment = ackSig.Peek()
+					a.markRolesDirty()
+				})
+			})
+			fileSig := ui.NewSignal(d.AllowFileDelivery)
+			settingsRow(m.LarkTaskAgentAllowFileDelivery(), func() {
+				ui.Switch(fileSig, "").Key("rw-lark-task-file-" + bot.ID).Label(m.LarkTaskAgentAllowFileDelivery()).OnChange(func() {
+					d.AllowFileDelivery = fileSig.Peek()
+					a.markRolesDirty()
+				})
+			})
+
+			canSave := !l.saving && !l.taskWSPicking && !askBlocked
+			larkEditorFooter(m.LarkCancel(), func() {
+				a.closeLarkTaskAgentEditor()
+				a.markRolesDirty()
+			}, canSave, m.LarkSave(), func() {
+				addAllowlistIDs(&d.AllowedUsers, l.taskAllowInput)
+				l.taskAllowInput = ""
+				next := lark.CloneBot(bot)
+				ta := *d
+				ta.AllowedUsers = append([]string(nil), d.AllowedUsers...)
+				if d.SyncSteps != nil {
+					v := *d.SyncSteps
+					ta.SyncSteps = &v
+				}
+				// 保留最新注册态，避免编辑期间并发注册或注销被旧草稿覆盖
+				if bot.TaskAgent != nil {
+					ta.Registered = bot.TaskAgent.Registered
+				}
+				next.TaskAgent = &ta
+				a.saveLarkBot(next)
+				a.markRolesDirty()
+			})
+			return
+		}
+
+		// 只读摘要视图
+		kvRow := func(label string, val func()) {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				mutedText(label, style.NoShrink(true))
+				ui.Spacer()
+				val()
+			})
+		}
+		eff := bot.EffectiveForTask(true)
+		taskRole := a.findGlobalRole(eff.TargetBotID)
+		explicitRole := bot.TaskAgent != nil && bot.TaskAgent.TargetBotID != ""
+		kvRow(m.LarkBindRole(), func() {
+			if taskRole != nil {
+				btn := ui.Row().Key("rw-lark-jump-task-role-"+bot.ID).Style(style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center)).Role(ui.RoleButton).Focusable()
+				btn.Children(func() {
+					a.roleAvatar(*taskRole, smallIcon())
+					lbl := taskRole.Name
+					if !explicitRole {
+						lbl += " · " + m.LarkTaskAgentInheritDefault()
+					}
+					smallText(lbl, style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+				})
+				btn.OnClick(func() { a.openRolesWindowToRole(taskRole.ID) })
+			} else {
+				smallText(m.LarkRoleUnbound(), p.faint)
+			}
+		})
+		if wl := a.larkWorkspaceLabel(m, eff.WorkspaceID); wl != "" {
+			explicitWS := bot.TaskAgent != nil && bot.TaskAgent.WorkspaceID != ""
+			if !explicitWS {
+				wl += " · " + m.LarkTaskAgentInheritDefault()
+			}
+			kvRow(m.LarkFieldWorkspace(), func() { smallText(wl, style.Palette.Text, style.SingleLine(true)) })
+		}
+
+		permLabel := m.LarkTaskAgentPermReadOnly()
+		permCol := p.sky
+		if bot.TaskAgent != nil && bot.TaskAgent.MaxPermission == lark.PermAsk {
+			permLabel = m.LarkTaskAgentPermAsk()
+			permCol = p.honey
+		}
+		kvRow(m.LarkTaskAgentMaxPermLabel(), func() {
+			rolesSoftBadge(permLabel, permCol)
+		})
+
+		trustLabel := m.LarkTaskAgentTrustOwner()
+		if bot.TaskAgent != nil && bot.TaskAgent.TrustPolicy == lark.TaskTrustAllowlist {
+			trustLabel = fmt.Sprintf("%s (%d)", m.LarkTaskAgentTrustAllowlist(), len(bot.TaskAgent.AllowedUsers))
+		}
+		kvRow(m.LarkTaskAgentTrustLabel(), func() {
+			smallText(trustLabel, style.Palette.Text, style.SingleLine(true))
+		})
+
+		ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+			if bot.TaskAgent.EffectiveSyncSteps() {
+				rolesSoftBadge(m.LarkTaskAgentSyncSteps(), p.sage)
+			}
+			if bot.TaskAgent != nil && bot.TaskAgent.AckComment {
+				rolesSoftBadge(m.LarkTaskAgentAckComment(), p.sky)
+			}
+			if bot.TaskAgent != nil && bot.TaskAgent.AllowFileDelivery {
+				rolesSoftBadge(m.LarkTaskAgentAllowFileDelivery(), p.honey)
+			}
 		})
 	})
 }

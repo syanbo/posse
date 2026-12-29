@@ -16984,5 +16984,113 @@
   "taskGroupNoSummary": "No summary yet",
   "@taskGroupNoSummary": {
     "description": "Placeholder text when a task has no summary yet."
+  },
+  "larkTaskAgentTitle": "Feishu Task Agent",
+  "@larkTaskAgentTitle": {
+    "description": "Section title for native Feishu Task Agent settings."
+  },
+  "larkTaskAgentHint": "Receive tasks delegated from the Feishu Tasks sidebar and write back progress and results.",
+  "@larkTaskAgentHint": {
+    "description": "Short helper description under the Feishu Task Agent card title."
+  },
+  "larkTaskAgentStateOff": "Off",
+  "@larkTaskAgentStateOff": {
+    "description": "Feishu Task Agent status badge when disabled."
+  },
+  "larkTaskAgentStateNotRegistered": "Not registered",
+  "@larkTaskAgentStateNotRegistered": {
+    "description": "Feishu Task Agent status badge when enabled but not registered in Feishu Tasks sidebar."
+  },
+  "larkTaskAgentStateConnecting": "Connecting",
+  "@larkTaskAgentStateConnecting": {
+    "description": "Feishu Task Agent status badge while connecting the task event stream."
+  },
+  "larkTaskAgentStateReady": "Ready",
+  "@larkTaskAgentStateReady": {
+    "description": "Feishu Task Agent status badge when listening for task events."
+  },
+  "larkTaskAgentStateScopeMissing": "Missing scope or event",
+  "@larkTaskAgentStateScopeMissing": {
+    "description": "Feishu Task Agent status badge when Feishu scopes or event subscriptions are missing."
+  },
+  "larkTaskAgentStateError": "Error",
+  "@larkTaskAgentStateError": {
+    "description": "Feishu Task Agent status badge when the task consumer has an error."
+  },
+  "larkTaskAgentRegister": "Register in Feishu Tasks",
+  "@larkTaskAgentRegister": {
+    "description": "Button to register the Feishu app in the Feishu Tasks sidebar."
+  },
+  "larkTaskAgentUnregister": "Unregister from sidebar",
+  "@larkTaskAgentUnregister": {
+    "description": "Button to unregister the Feishu app from the Feishu Tasks sidebar."
+  },
+  "larkTaskAgentRegisteredBadge": "Registered",
+  "@larkTaskAgentRegisteredBadge": {
+    "description": "Badge showing the app is registered in Feishu Tasks sidebar."
+  },
+  "larkTaskAgentUnregisteredBadge": "Not registered",
+  "@larkTaskAgentUnregisteredBadge": {
+    "description": "Badge showing the app is not yet registered in Feishu Tasks sidebar."
+  },
+  "larkTaskAgentSidebarLabel": "Feishu Tasks sidebar",
+  "@larkTaskAgentSidebarLabel": {
+    "description": "Row label for Feishu Tasks sidebar registration state."
+  },
+  "larkTaskAgentTrustLabel": "Who can trigger",
+  "@larkTaskAgentTrustLabel": {
+    "description": "Field label for Feishu Task Agent trigger trust policy."
+  },
+  "larkTaskAgentTrustOwner": "Owner only",
+  "@larkTaskAgentTrustOwner": {
+    "description": "Option restricting Feishu Task Agent triggers to the owner."
+  },
+  "larkTaskAgentTrustAllowlist": "Allowlist",
+  "@larkTaskAgentTrustAllowlist": {
+    "description": "Option restricting Feishu Task Agent triggers to owner and allowlisted users."
+  },
+  "larkTaskAgentMaxPermLabel": "Permission cap",
+  "@larkTaskAgentMaxPermLabel": {
+    "description": "Field label for Feishu Task Agent maximum permission cap."
+  },
+  "larkTaskAgentPermReadOnly": "Read-only",
+  "@larkTaskAgentPermReadOnly": {
+    "description": "Read-only permission cap option for Feishu Task Agent."
+  },
+  "larkTaskAgentPermAsk": "Ask (Approval)",
+  "@larkTaskAgentPermAsk": {
+    "description": "Approval-gated permission cap option for Feishu Task Agent."
+  },
+  "larkTaskAgentApprovalRequiredHint": "Configure a dedicated approval group before switching to Ask mode.",
+  "@larkTaskAgentApprovalRequiredHint": {
+    "description": "Hint explaining why Ask mode requires a dedicated approval chat."
+  },
+  "larkTaskAgentInheritDefault": "Inherit app default",
+  "@larkTaskAgentInheritDefault": {
+    "description": "Placeholder text indicating a task agent field inherits the app default."
+  },
+  "larkTaskAgentSyncSteps": "Sync execution steps",
+  "@larkTaskAgentSyncSteps": {
+    "description": "Toggle label for appending execution steps to Feishu task records."
+  },
+  "larkTaskAgentAckComment": "Post ack comment",
+  "@larkTaskAgentAckComment": {
+    "description": "Toggle label for posting an acknowledgement comment when a task arrives."
+  },
+  "larkTaskAgentAllowFileDelivery": "Allow workspace file delivery (owner only)",
+  "@larkTaskAgentAllowFileDelivery": {
+    "description": "Toggle label for allowing owner-triggered tasks to upload workspace files as deliverables."
+  },
+  "larkTaskAgentEditTitle": "Configure Feishu Task Agent",
+  "@larkTaskAgentEditTitle": {
+    "description": "Header title for editing Feishu Task Agent settings."
+  },
+  "botsLarkTaskBadge": "Feishu Task",
+  "@botsLarkTaskBadge": {
+    "description": "Badge or tooltip label for discussions bound to a Feishu Task."
+  },
+  "discLarkTaskLocalHint": "Desktop messages only guide this local session; final replies sync back to the Feishu task.",
+  "@discLarkTaskLocalHint": {
+    "description": "Hint above the composer in a Feishu Task discussion explaining desktop vs Feishu sync behavior."
   }
 }

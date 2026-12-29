@@ -2595,8 +2595,9 @@ func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, a
 	avatar := a.selfAvatar()
 	authorID := a.selfID(d)
 	displayAuthor := ""
+	larkSrcLabel := discLarkSourceLabel(m, d.info.LarkChatType)
 	if other {
-		author = cmp.Or(resolvedName, m.DiscLarkSource())
+		author = cmp.Or(resolvedName, larkSrcLabel)
 		displayAuthor = resolvedName
 		if legacyPeer {
 			authorID = "lark:" + cmp.Or(resolvedName, "peer")
@@ -2621,7 +2622,7 @@ func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, a
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Justify(style.End), style.MinHeight(compactBox())).Children(func() {
 					a.discHoverActionBar(rowEl, d, msg, archived)
 					if larkPeer {
-						discTag(m.DiscLarkSource(), soft(t, p.sky), p.sky, style.NoShrink(true))
+						discTag(larkSrcLabel, soft(t, p.sky), p.sky, style.NoShrink(true))
 					}
 					a.discMessageTags(d, msg, p.fill)
 					if displayAuthor != "" {
@@ -4335,6 +4336,15 @@ func (a *app) discComposer(d *discDetail) {
 					syncBtn.OnClick(func() {
 						b.syncToLark = !b.syncToLark
 						a.markDiscDirty()
+					})
+				}
+				if question == nil && d.info.Lark && d.info.LarkChatType == "task" {
+					ui.Row().Key("lark-task-hint-"+d.key).Style(
+						style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 8), style.Radius(rRow),
+						style.Align(style.Center), style.Background(p.card), style.Shrink(1), style.MinWidth(0),
+					).Tooltip(m.DiscLarkTaskLocalHint()).Children(func() {
+						larkIcon(smallIcon()-2, m.BotsLarkTaskBadge())
+						smallText(m.DiscLarkTaskLocalHint(), style.Palette.TextMuted, style.SingleLine(true), style.Shrink(1))
 					})
 				}
 				verb := m.DiscSend()

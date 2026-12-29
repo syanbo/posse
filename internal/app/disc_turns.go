@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
+	"posse/locales"
 )
 
 // discBotMemCache 缓存某个全局机器人在右侧「记忆」Tab 中加载的 MEMORY.md 与 SOUL.md。
@@ -1361,6 +1362,13 @@ func (a *app) discTurnFilterBarState(d *discDetail, st discFilterBarKey) {
 	})
 }
 
+func discLarkSourceLabel(m locales.Messages, chatType string) string {
+	if chatType == "task" {
+		return m.BotsLarkTaskBadge()
+	}
+	return m.DiscLarkSource()
+}
+
 // discTurnDividerRowLive 渲染无框极简 1px 回合分隔线（含 #N、时间、飞书来源、关键星标与紧凑状态微标）。
 func (a *app) discTurnDividerRowLive(t discTurnSummary, turnIndexOf func(string) int) {
 	th, p := curPalette()
@@ -1393,7 +1401,11 @@ func (a *app) discTurnDividerRowLive(t discTurnSummary, turnIndexOf func(string)
 			smallText(m.DiscTurnIndex(t.Index), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.NoShrink(true))
 		}
 		if t.FromLark {
-			discTag(m.DiscLarkSource(), soft(th, p.sky), p.sky, style.NoShrink(true))
+			chatType := ""
+			if a.disc.d != nil {
+				chatType = a.disc.d.info.LarkChatType
+			}
+			discTag(discLarkSourceLabel(m, chatType), soft(th, p.sky), p.sky, style.NoShrink(true))
 		}
 		mutedText(m.AppTime(t.CreatedAt.Local()), style.FontFeatures("tnum"), style.NoShrink(true))
 		if t.Starred {
@@ -1995,7 +2007,7 @@ func (a *app) discInspectorTurnsTab(d *discDetail, archived, compact bool) {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						smallText(m.DiscTurnIndex(t.Index), p.faint, style.Font(monoFont), style.FontFeatures("tnum"))
 						if t.FromLark {
-							discTag(m.DiscLarkSource(), soft(th, p.sky), p.sky)
+							discTag(discLarkSourceLabel(m, d.info.LarkChatType), soft(th, p.sky), p.sky)
 						}
 						if t.Starred {
 							styledIcon(iconStarFilled, fsSmall-1, p.honey)

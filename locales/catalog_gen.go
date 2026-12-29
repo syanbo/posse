@@ -55124,3 +55124,445 @@ func TaskGroupNoSummary() string {
 func (msgs Messages) TaskGroupNoSummary() string {
 	return Catalog.Format(msgs.locale, "taskGroupNoSummary", nil)
 }
+
+// LarkTaskAgentTitle says "Feishu Task Agent"
+// in the language the app shows.
+//
+// Section title for native Feishu Task Agent settings.
+func LarkTaskAgentTitle() string {
+	return Catalog.Say("larkTaskAgentTitle", nil)
+}
+
+// LarkTaskAgentTitle says "Feishu Task Agent"
+// in the language of msgs.
+//
+// Section title for native Feishu Task Agent settings.
+func (msgs Messages) LarkTaskAgentTitle() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentTitle", nil)
+}
+
+// LarkTaskAgentHint says "Receive tasks delegated from the Feishu Tasks sidebar and write back progress and results."
+// in the language the app shows.
+//
+// Short helper description under the Feishu Task Agent card title.
+func LarkTaskAgentHint() string {
+	return Catalog.Say("larkTaskAgentHint", nil)
+}
+
+// LarkTaskAgentHint says "Receive tasks delegated from the Feishu Tasks sidebar and write back progress and results."
+// in the language of msgs.
+//
+// Short helper description under the Feishu Task Agent card title.
+func (msgs Messages) LarkTaskAgentHint() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentHint", nil)
+}
+
+// LarkTaskAgentStateOff says "Off"
+// in the language the app shows.
+//
+// Feishu Task Agent status badge when disabled.
+func LarkTaskAgentStateOff() string {
+	return Catalog.Say("larkTaskAgentStateOff", nil)
+}
+
+// LarkTaskAgentStateOff says "Off"
+// in the language of msgs.
+//
+// Feishu Task Agent status badge when disabled.
+func (msgs Messages) LarkTaskAgentStateOff() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentStateOff", nil)
+}
+
+// LarkTaskAgentStateNotRegistered says "Not registered"
+// in the language the app shows.
+//
+// Feishu Task Agent status badge when enabled but not registered in Feishu
+// Tasks sidebar.
+func LarkTaskAgentStateNotRegistered() string {
+	return Catalog.Say("larkTaskAgentStateNotRegistered", nil)
+}
+
+// LarkTaskAgentStateNotRegistered says "Not registered"
+// in the language of msgs.
+//
+// Feishu Task Agent status badge when enabled but not registered in Feishu
+// Tasks sidebar.
+func (msgs Messages) LarkTaskAgentStateNotRegistered() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentStateNotRegistered", nil)
+}
+
+// LarkTaskAgentStateConnecting says "Connecting"
+// in the language the app shows.
+//
+// Feishu Task Agent status badge while connecting the task event stream.
+func LarkTaskAgentStateConnecting() string {
+	return Catalog.Say("larkTaskAgentStateConnecting", nil)
+}
+
+// LarkTaskAgentStateConnecting says "Connecting"
+// in the language of msgs.
+//
+// Feishu Task Agent status badge while connecting the task event stream.
+func (msgs Messages) LarkTaskAgentStateConnecting() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentStateConnecting", nil)
+}
+
+// LarkTaskAgentStateReady says "Ready"
+// in the language the app shows.
+//
+// Feishu Task Agent status badge when listening for task events.
+func LarkTaskAgentStateReady() string {
+	return Catalog.Say("larkTaskAgentStateReady", nil)
+}
+
+// LarkTaskAgentStateReady says "Ready"
+// in the language of msgs.
+//
+// Feishu Task Agent status badge when listening for task events.
+func (msgs Messages) LarkTaskAgentStateReady() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentStateReady", nil)
+}
+
+// LarkTaskAgentStateScopeMissing says "Missing scope or event"
+// in the language the app shows.
+//
+// Feishu Task Agent status badge when Feishu scopes or event subscriptions
+// are missing.
+func LarkTaskAgentStateScopeMissing() string {
+	return Catalog.Say("larkTaskAgentStateScopeMissing", nil)
+}
+
+// LarkTaskAgentStateScopeMissing says "Missing scope or event"
+// in the language of msgs.
+//
+// Feishu Task Agent status badge when Feishu scopes or event subscriptions
+// are missing.
+func (msgs Messages) LarkTaskAgentStateScopeMissing() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentStateScopeMissing", nil)
+}
+
+// LarkTaskAgentStateError says "Error"
+// in the language the app shows.
+//
+// Feishu Task Agent status badge when the task consumer has an error.
+func LarkTaskAgentStateError() string {
+	return Catalog.Say("larkTaskAgentStateError", nil)
+}
+
+// LarkTaskAgentStateError says "Error"
+// in the language of msgs.
+//
+// Feishu Task Agent status badge when the task consumer has an error.
+func (msgs Messages) LarkTaskAgentStateError() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentStateError", nil)
+}
+
+// LarkTaskAgentRegister says "Register in Feishu Tasks"
+// in the language the app shows.
+//
+// Button to register the Feishu app in the Feishu Tasks sidebar.
+func LarkTaskAgentRegister() string {
+	return Catalog.Say("larkTaskAgentRegister", nil)
+}
+
+// LarkTaskAgentRegister says "Register in Feishu Tasks"
+// in the language of msgs.
+//
+// Button to register the Feishu app in the Feishu Tasks sidebar.
+func (msgs Messages) LarkTaskAgentRegister() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentRegister", nil)
+}
+
+// LarkTaskAgentUnregister says "Unregister from sidebar"
+// in the language the app shows.
+//
+// Button to unregister the Feishu app from the Feishu Tasks sidebar.
+func LarkTaskAgentUnregister() string {
+	return Catalog.Say("larkTaskAgentUnregister", nil)
+}
+
+// LarkTaskAgentUnregister says "Unregister from sidebar"
+// in the language of msgs.
+//
+// Button to unregister the Feishu app from the Feishu Tasks sidebar.
+func (msgs Messages) LarkTaskAgentUnregister() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentUnregister", nil)
+}
+
+// LarkTaskAgentRegisteredBadge says "Registered"
+// in the language the app shows.
+//
+// Badge showing the app is registered in Feishu Tasks sidebar.
+func LarkTaskAgentRegisteredBadge() string {
+	return Catalog.Say("larkTaskAgentRegisteredBadge", nil)
+}
+
+// LarkTaskAgentRegisteredBadge says "Registered"
+// in the language of msgs.
+//
+// Badge showing the app is registered in Feishu Tasks sidebar.
+func (msgs Messages) LarkTaskAgentRegisteredBadge() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentRegisteredBadge", nil)
+}
+
+// LarkTaskAgentUnregisteredBadge says "Not registered"
+// in the language the app shows.
+//
+// Badge showing the app is not yet registered in Feishu Tasks sidebar.
+func LarkTaskAgentUnregisteredBadge() string {
+	return Catalog.Say("larkTaskAgentUnregisteredBadge", nil)
+}
+
+// LarkTaskAgentUnregisteredBadge says "Not registered"
+// in the language of msgs.
+//
+// Badge showing the app is not yet registered in Feishu Tasks sidebar.
+func (msgs Messages) LarkTaskAgentUnregisteredBadge() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentUnregisteredBadge", nil)
+}
+
+// LarkTaskAgentSidebarLabel says "Feishu Tasks sidebar"
+// in the language the app shows.
+//
+// Row label for Feishu Tasks sidebar registration state.
+func LarkTaskAgentSidebarLabel() string {
+	return Catalog.Say("larkTaskAgentSidebarLabel", nil)
+}
+
+// LarkTaskAgentSidebarLabel says "Feishu Tasks sidebar"
+// in the language of msgs.
+//
+// Row label for Feishu Tasks sidebar registration state.
+func (msgs Messages) LarkTaskAgentSidebarLabel() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentSidebarLabel", nil)
+}
+
+// LarkTaskAgentTrustLabel says "Who can trigger"
+// in the language the app shows.
+//
+// Field label for Feishu Task Agent trigger trust policy.
+func LarkTaskAgentTrustLabel() string {
+	return Catalog.Say("larkTaskAgentTrustLabel", nil)
+}
+
+// LarkTaskAgentTrustLabel says "Who can trigger"
+// in the language of msgs.
+//
+// Field label for Feishu Task Agent trigger trust policy.
+func (msgs Messages) LarkTaskAgentTrustLabel() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentTrustLabel", nil)
+}
+
+// LarkTaskAgentTrustOwner says "Owner only"
+// in the language the app shows.
+//
+// Option restricting Feishu Task Agent triggers to the owner.
+func LarkTaskAgentTrustOwner() string {
+	return Catalog.Say("larkTaskAgentTrustOwner", nil)
+}
+
+// LarkTaskAgentTrustOwner says "Owner only"
+// in the language of msgs.
+//
+// Option restricting Feishu Task Agent triggers to the owner.
+func (msgs Messages) LarkTaskAgentTrustOwner() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentTrustOwner", nil)
+}
+
+// LarkTaskAgentTrustAllowlist says "Allowlist"
+// in the language the app shows.
+//
+// Option restricting Feishu Task Agent triggers to owner and allowlisted
+// users.
+func LarkTaskAgentTrustAllowlist() string {
+	return Catalog.Say("larkTaskAgentTrustAllowlist", nil)
+}
+
+// LarkTaskAgentTrustAllowlist says "Allowlist"
+// in the language of msgs.
+//
+// Option restricting Feishu Task Agent triggers to owner and allowlisted
+// users.
+func (msgs Messages) LarkTaskAgentTrustAllowlist() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentTrustAllowlist", nil)
+}
+
+// LarkTaskAgentMaxPermLabel says "Permission cap"
+// in the language the app shows.
+//
+// Field label for Feishu Task Agent maximum permission cap.
+func LarkTaskAgentMaxPermLabel() string {
+	return Catalog.Say("larkTaskAgentMaxPermLabel", nil)
+}
+
+// LarkTaskAgentMaxPermLabel says "Permission cap"
+// in the language of msgs.
+//
+// Field label for Feishu Task Agent maximum permission cap.
+func (msgs Messages) LarkTaskAgentMaxPermLabel() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentMaxPermLabel", nil)
+}
+
+// LarkTaskAgentPermReadOnly says "Read-only"
+// in the language the app shows.
+//
+// Read-only permission cap option for Feishu Task Agent.
+func LarkTaskAgentPermReadOnly() string {
+	return Catalog.Say("larkTaskAgentPermReadOnly", nil)
+}
+
+// LarkTaskAgentPermReadOnly says "Read-only"
+// in the language of msgs.
+//
+// Read-only permission cap option for Feishu Task Agent.
+func (msgs Messages) LarkTaskAgentPermReadOnly() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentPermReadOnly", nil)
+}
+
+// LarkTaskAgentPermAsk says "Ask (Approval)"
+// in the language the app shows.
+//
+// Approval-gated permission cap option for Feishu Task Agent.
+func LarkTaskAgentPermAsk() string {
+	return Catalog.Say("larkTaskAgentPermAsk", nil)
+}
+
+// LarkTaskAgentPermAsk says "Ask (Approval)"
+// in the language of msgs.
+//
+// Approval-gated permission cap option for Feishu Task Agent.
+func (msgs Messages) LarkTaskAgentPermAsk() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentPermAsk", nil)
+}
+
+// LarkTaskAgentApprovalRequiredHint says "Configure a dedicated approval group before switching to Ask mode."
+// in the language the app shows.
+//
+// Hint explaining why Ask mode requires a dedicated approval chat.
+func LarkTaskAgentApprovalRequiredHint() string {
+	return Catalog.Say("larkTaskAgentApprovalRequiredHint", nil)
+}
+
+// LarkTaskAgentApprovalRequiredHint says "Configure a dedicated approval group before switching to Ask mode."
+// in the language of msgs.
+//
+// Hint explaining why Ask mode requires a dedicated approval chat.
+func (msgs Messages) LarkTaskAgentApprovalRequiredHint() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentApprovalRequiredHint", nil)
+}
+
+// LarkTaskAgentInheritDefault says "Inherit app default"
+// in the language the app shows.
+//
+// Placeholder text indicating a task agent field inherits the app default.
+func LarkTaskAgentInheritDefault() string {
+	return Catalog.Say("larkTaskAgentInheritDefault", nil)
+}
+
+// LarkTaskAgentInheritDefault says "Inherit app default"
+// in the language of msgs.
+//
+// Placeholder text indicating a task agent field inherits the app default.
+func (msgs Messages) LarkTaskAgentInheritDefault() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentInheritDefault", nil)
+}
+
+// LarkTaskAgentSyncSteps says "Sync execution steps"
+// in the language the app shows.
+//
+// Toggle label for appending execution steps to Feishu task records.
+func LarkTaskAgentSyncSteps() string {
+	return Catalog.Say("larkTaskAgentSyncSteps", nil)
+}
+
+// LarkTaskAgentSyncSteps says "Sync execution steps"
+// in the language of msgs.
+//
+// Toggle label for appending execution steps to Feishu task records.
+func (msgs Messages) LarkTaskAgentSyncSteps() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentSyncSteps", nil)
+}
+
+// LarkTaskAgentAckComment says "Post ack comment"
+// in the language the app shows.
+//
+// Toggle label for posting an acknowledgement comment when a task arrives.
+func LarkTaskAgentAckComment() string {
+	return Catalog.Say("larkTaskAgentAckComment", nil)
+}
+
+// LarkTaskAgentAckComment says "Post ack comment"
+// in the language of msgs.
+//
+// Toggle label for posting an acknowledgement comment when a task arrives.
+func (msgs Messages) LarkTaskAgentAckComment() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentAckComment", nil)
+}
+
+// LarkTaskAgentAllowFileDelivery says "Allow workspace file delivery (owner only)"
+// in the language the app shows.
+//
+// Toggle label for allowing owner-triggered tasks to upload workspace files
+// as deliverables.
+func LarkTaskAgentAllowFileDelivery() string {
+	return Catalog.Say("larkTaskAgentAllowFileDelivery", nil)
+}
+
+// LarkTaskAgentAllowFileDelivery says "Allow workspace file delivery (owner only)"
+// in the language of msgs.
+//
+// Toggle label for allowing owner-triggered tasks to upload workspace files
+// as deliverables.
+func (msgs Messages) LarkTaskAgentAllowFileDelivery() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentAllowFileDelivery", nil)
+}
+
+// LarkTaskAgentEditTitle says "Configure Feishu Task Agent"
+// in the language the app shows.
+//
+// Header title for editing Feishu Task Agent settings.
+func LarkTaskAgentEditTitle() string {
+	return Catalog.Say("larkTaskAgentEditTitle", nil)
+}
+
+// LarkTaskAgentEditTitle says "Configure Feishu Task Agent"
+// in the language of msgs.
+//
+// Header title for editing Feishu Task Agent settings.
+func (msgs Messages) LarkTaskAgentEditTitle() string {
+	return Catalog.Format(msgs.locale, "larkTaskAgentEditTitle", nil)
+}
+
+// BotsLarkTaskBadge says "Feishu Task"
+// in the language the app shows.
+//
+// Badge or tooltip label for discussions bound to a Feishu Task.
+func BotsLarkTaskBadge() string {
+	return Catalog.Say("botsLarkTaskBadge", nil)
+}
+
+// BotsLarkTaskBadge says "Feishu Task"
+// in the language of msgs.
+//
+// Badge or tooltip label for discussions bound to a Feishu Task.
+func (msgs Messages) BotsLarkTaskBadge() string {
+	return Catalog.Format(msgs.locale, "botsLarkTaskBadge", nil)
+}
+
+// DiscLarkTaskLocalHint says "Desktop messages only guide this local session; final replies sync back to the Feishu task."
+// in the language the app shows.
+//
+// Hint above the composer in a Feishu Task discussion explaining desktop vs
+// Feishu sync behavior.
+func DiscLarkTaskLocalHint() string {
+	return Catalog.Say("discLarkTaskLocalHint", nil)
+}
+
+// DiscLarkTaskLocalHint says "Desktop messages only guide this local session; final replies sync back to the Feishu task."
+// in the language of msgs.
+//
+// Hint above the composer in a Feishu Task discussion explaining desktop vs
+// Feishu sync behavior.
+func (msgs Messages) DiscLarkTaskLocalHint() string {
+	return Catalog.Format(msgs.locale, "discLarkTaskLocalHint", nil)
+}

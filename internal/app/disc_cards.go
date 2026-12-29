@@ -16,6 +16,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/errtext"
+	"posse/internal/lark"
 	"posse/internal/store"
 	"posse/locales"
 )
@@ -219,13 +220,33 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 	}
 	larkLabel := ""
 	if d.info.Lark {
+		botRefID := d.info.LarkBotID
+		if botRefID == "" {
+			if s := a.discussion(d.key); s != nil {
+				botRefID = s.LarkBotID
+			}
+		}
 		for _, lb := range a.lark.bots {
-			if lb.ID == d.info.LarkBotID {
+			if lb.ID == botRefID {
 				larkLabel = cmp.Or(lb.Name, lb.Profile)
+				if d.info.LarkChatType == "task" {
+					// 任务会话在运行期受 taskAgent.maxPermission 硬收敛，检查器同步展示生效上限。
+					if capPerm := lb.EffectiveTaskMaxPermission(true); capPerm == lark.PermReadOnly {
+						perm = store.BotPermReadOnly
+					} else if capPerm == lark.PermAsk && perm != store.BotPermReadOnly {
+						perm = store.BotPermAsk
+					}
+				}
 				break
 			}
 		}
-		if larkLabel == "" {
+		if d.info.LarkChatType == "task" {
+			if larkLabel != "" {
+				larkLabel += " · " + m.BotsLarkTaskBadge()
+			} else {
+				larkLabel = m.BotsLarkTaskBadge()
+			}
+		} else if larkLabel == "" {
 			if d.info.LarkChatType == "group" {
 				larkLabel = m.BotsLarkGroupBadge()
 			} else {

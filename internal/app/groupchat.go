@@ -355,6 +355,9 @@ func (a *app) larkSessionOwnerBotID(s discSummary) string {
 				if ov, ok := b.ChatOverrideOf(s.LarkChatID); ok {
 					cand = ov.TargetBotID
 				}
+			} else if s.LarkChatType == "task" {
+				eff := b.EffectiveForTask(true)
+				cand = eff.TargetBotID
 			} else {
 				eff, _ := b.EffectiveForChat(s.LarkChatID)
 				cand = eff.TargetBotID
@@ -875,7 +878,7 @@ func (a *app) larkGroupChatName(botID, chatID, knownName string) string {
 
 // discDisplayTitle 返回讨论在侧栏、标签与通知中的展示名：飞书群聊优先使用飞书群名称，避免首条图片或闲聊消息占位。
 func (a *app) discDisplayTitle(s discSummary) string {
-	if s.Lark && s.LarkChatType != "p2p" {
+	if s.Lark && s.LarkChatType == "group" {
 		if name := a.larkGroupChatName(s.LarkBotID, s.LarkChatID, s.LarkChatName); name != "" {
 			return name
 		}
@@ -888,7 +891,7 @@ func (a *app) discDetailTitle(d *discDetail) string {
 	if d == nil {
 		return ""
 	}
-	if d.info.Lark && d.info.LarkChatType != "p2p" {
+	if d.info.Lark && d.info.LarkChatType == "group" {
 		if name := a.larkGroupChatName(d.info.LarkBotID, d.info.LarkChatID, d.info.LarkChatName); name != "" {
 			return name
 		}
@@ -971,21 +974,31 @@ func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 	unread := a.discUnread(s)
 	displayTitle := a.discDisplayTitle(s)
 	row := ui.Row().Key("bot-lark-sub-"+s.Key).Style(style.Height(sz(28)), style.Padding(0, navPad, 0, 6), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(displayTitle).Focusable().KeepFocus()
-	if tip := discSubRowTooltip(m, s); tip != "" {
+	var tipExtra []string
+	if s.LarkChatType == "task" {
+		tipExtra = append(tipExtra, m.BotsLarkTaskBadge())
+	}
+	if tip := discSubRowTooltip(m, s, tipExtra...); tip != "" {
 		row.Tooltip(tip)
 	}
 	selectedBg(row, selected)
 	row.Children(func() {
 		ui.Box().Style(style.Width(smallIcon()), style.Height(smallIcon()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 			badge := m.BotsLarkGroupBadge()
-			if s.LarkChatType == "p2p" {
+			switch s.LarkChatType {
+			case "p2p":
 				badge = m.BotsLarkDmBadge()
+			case "task":
+				badge = m.BotsLarkTaskBadge()
 			}
 			larkIcon(smallIcon()-2, badge)
 		})
 		title := ui.Text(displayTitle).Style(style.FontSize(fsSmall), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		if selected {
 			title.Style(style.FontWeight(style.Weight(fwMedium)))
+		}
+		if s.LarkChatType == "task" {
+			rolesSoftBadge(m.BotsLarkTaskBadge(), p.sky)
 		}
 		discRowStatusTail(m, s, unread, p.faint)
 	})

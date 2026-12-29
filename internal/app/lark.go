@@ -106,6 +106,16 @@ type larkUIState struct {
 	styleStatus   lark.StyleStatus
 	styleLoadedAt time.Time
 	styleLoading  bool
+
+	// 飞书任务智能体配置与侧栏注册状态
+	taskEditBotID  string
+	taskEditGen    uint64
+	taskWSPickSeq  uint64
+	taskWSPicking  bool
+	taskWSErr      string
+	taskDraft      lark.TaskAgentConfig
+	taskAllowInput string
+	taskActing     string
 }
 
 // ensureLarkLoaded 在尚未成功加载飞书应用配置时触发一次加载；首次失败后按退避间隔自动重试。
@@ -338,6 +348,7 @@ func (a *app) saveLarkBot(bot lark.BotConfig) {
 			}
 			a.lark.err = ""
 			a.closeLarkBotEditor()
+			a.closeLarkTaskAgentEditor()
 			if saved.ID != "" {
 				a.lark.selectedBotID = saved.ID
 			}
@@ -475,6 +486,7 @@ func (a *app) deleteLarkChat(botID, chatID string) {
 func (a *app) openLarkBotEditor(bot lark.BotConfig) {
 	l := &a.lark
 	a.closeLarkChatEditor()
+	a.closeLarkTaskAgentEditor()
 	l.botEditGen++
 	l.botWSPickSeq++
 	l.botWSPicking = false
@@ -549,6 +561,89 @@ func (a *app) closeLarkChatEditor() {
 	a.invalidateRolesWindow()
 }
 
+func (a *app) openLarkTaskAgentEditor(bot lark.BotConfig) {
+	l := &a.lark
+	a.closeLarkBotEditor()
+	a.closeLarkChatEditor()
+	l.err = ""
+	l.taskEditBotID = bot.ID
+	l.taskEditGen++
+	l.taskWSPickSeq++
+	l.taskWSPicking = false
+	l.taskWSErr = ""
+	l.taskAllowInput = ""
+	var ta lark.TaskAgentConfig
+	if bot.TaskAgent != nil {
+		ta = *bot.TaskAgent
+		ta.AllowedUsers = append([]string(nil), bot.TaskAgent.AllowedUsers...)
+	}
+	syncSteps := ta.EffectiveSyncSteps()
+	ta.SyncSteps = &syncSteps
+	if ta.MaxPermission == "" {
+		ta.MaxPermission = lark.PermReadOnly
+	}
+	if ta.TrustPolicy == "" {
+		ta.TrustPolicy = lark.TaskTrustOwnerOnly
+	}
+	l.taskDraft = ta
+	a.invalidateRolesWindow()
+}
+
+func (a *app) closeLarkTaskAgentEditor() {
+	l := &a.lark
+	if l.taskEditBotID == "" {
+		return
+	}
+	l.taskEditBotID = ""
+	l.taskEditGen++
+	l.taskWSPickSeq++
+	l.taskWSPicking = false
+	l.taskWSErr = ""
+	l.taskAllowInput = ""
+	a.invalidateRolesWindow()
+}
+
+func (a *app) toggleLarkTaskAgent(bot lark.BotConfig, on bool) {
+	next := lark.CloneBot(bot)
+	if next.TaskAgent == nil {
+		next.TaskAgent = &lark.TaskAgentConfig{}
+	}
+	next.TaskAgent.Enabled = on
+	a.saveLarkBot(next)
+}
+
+func (a *app) callLarkTaskAgentRegistration(botID, method string) {
+	if a.c == nil || botID == "" || a.lark.taskActing != "" {
+		return
+	}
+	a.lark.taskActing = botID
+	a.lark.err = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := a.c.Call(ctx, method, map[string]any{"botId": botID}, nil)
+		cancel()
+		a.update(func() {
+			a.lark.taskActing = ""
+			if err != nil {
+				a.lark.err = errtext.Text(err)
+				a.invalidateRolesWindow()
+				return
+			}
+			a.lark.err = ""
+			a.loadLark()
+			a.invalidateRolesWindow()
+		})
+	}()
+}
+
+func (a *app) registerLarkTaskAgent(botID string) {
+	a.callLarkTaskAgentRegistration(botID, "lark.task_agent.register")
+}
+
+func (a *app) unregisterLarkTaskAgent(botID string) {
+	a.callLarkTaskAgentRegistration(botID, "lark.task_agent.unregister")
+}
+
 func (a *app) resetLarkChatSenders() {
 	l := &a.lark
 	l.chatSendersReqID++
@@ -594,6 +689,7 @@ func (a *app) applyLarkChatParentDefaults(parentBot lark.BotConfig, forceResetPo
 func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool) {
 	l := &a.lark
 	a.closeLarkBotEditor()
+	a.closeLarkTaskAgentEditor()
 	l.err = ""
 	l.chatEditGen++
 	l.chatScroll = ui.NewScrollState()
@@ -1862,6 +1958,7 @@ type larkPickTarget uint8
 const (
 	larkPickBot larkPickTarget = iota
 	larkPickChat
+	larkPickTask
 )
 
 type larkPickToken struct {
@@ -1894,7 +1991,7 @@ func (a *app) larkWorkspaceRow(key string, allowInherit bool, wsID *string, pick
 						a.markRolesDirty()
 					})
 				}
-				if canPick {
+				if canPick && onPick != nil {
 					pressable(textButton(m.LarkChooseFolder())).Disabled(picking).OnClick(func() {
 						if !picking {
 							onPick()
@@ -1917,6 +2014,8 @@ func (a *app) larkPickActive(tok larkPickToken) bool {
 		return l.editing && l.botEditGen == tok.editGen && l.botWSPickSeq == tok.pickSeq
 	case larkPickChat:
 		return l.chatEditing && l.chatEditGen == tok.editGen && l.chatWSPickSeq == tok.pickSeq
+	case larkPickTask:
+		return l.taskEditBotID != "" && l.taskEditGen == tok.editGen && l.taskWSPickSeq == tok.pickSeq
 	default:
 		return false
 	}
@@ -1941,6 +2040,14 @@ func (a *app) beginLarkPick(target larkPickTarget) (larkPickToken, bool) {
 		l.chatWSPicking = true
 		l.chatWSErr = ""
 		return larkPickToken{target: target, editGen: l.chatEditGen, pickSeq: l.chatWSPickSeq}, true
+	case larkPickTask:
+		if l.taskEditBotID == "" || l.taskWSPicking {
+			return larkPickToken{}, false
+		}
+		l.taskWSPickSeq++
+		l.taskWSPicking = true
+		l.taskWSErr = ""
+		return larkPickToken{target: target, editGen: l.taskEditGen, pickSeq: l.taskWSPickSeq}, true
 	default:
 		return larkPickToken{}, false
 	}
@@ -1963,6 +2070,12 @@ func (a *app) finishLarkPick(tok larkPickToken, wsID string, errMsg string) {
 		l.chatWSErr = errMsg
 		if wsID != "" {
 			l.chatDraft.WorkspaceID = wsID
+		}
+	case larkPickTask:
+		l.taskWSPicking = false
+		l.taskWSErr = errMsg
+		if wsID != "" {
+			l.taskDraft.WorkspaceID = wsID
 		}
 	}
 }
