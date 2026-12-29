@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.2.6
+
+- 升级远程桌面热暂停与先建后断续接（配合桌面端 `0.2.6`）：支持远程桌面热暂停、无闪烁恢复与跨连接 rekey；主控连接与聊天改用先建后断重连并拆分移动端 QUIC 配置，新增服务端后台停写与终端增量续接；修复前后台切换推送丢失、桌面清理 busy 竞态与 iOS 解码自愈。
+- 优化终端操作、小窗手柄与安卓图形兼容：终端快捷键栏新增内置空格键用于多选勾选；终端悬浮手柄改为无框像素小蜜蜂与六边形关闭钮，对齐小窗恢复胶囊内边距；安卓 OpenGLES 及海思机型回退 Skia，避免混合合成退后台黑屏。
+- 精简提示词片段并清理旧版角色字段：优化提示词片段交互并同步机器人；移除讨论成员旧版 `role` 字段与对应表单输入。
+
+### English
+
+- Upgraded Remote Desk hot-pause and make-before-break reconnects (paired with desktop `0.2.6`): added Remote Desk hot-pause, flicker-free resume, and cross-connection rekey; switched host and chat connections to make-before-break reconnects with split mobile QUIC settings, server background pause-write, and incremental terminal resume; fixed foreground/background push drops, desk cleanup busy races, and iOS decoder self-healing.
+- Refined terminal controls, floating handle, and Android rendering compatibility: added a built-in Space key to the terminal shortcut bar for multi-select toggles; updated the floating handle to a frameless pixel bee with a hexagonal close button and aligned PiP restore pill padding; enabled Skia fallback on Android OpenGLES and HiSilicon devices to prevent backgrounding black screens.
+- Streamlined prompt snippets and removed legacy role fields: simplified prompt snippet interactions with bot sync, and removed legacy discussion member `role` fields and form inputs.
+
 ## 0.2.5
 
 - 补齐 4 档权限与工作区沙箱徽标（配合桌面端 `0.2.5`）：首页机器人行、操作菜单与讨论成员行同步显示只读、需审批、工作区与自动权限档位徽标。
