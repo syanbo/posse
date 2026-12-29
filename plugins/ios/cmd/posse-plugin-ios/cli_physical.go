@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -462,19 +461,45 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 	lastStepSettled := false
 	anyPasswordFilled := false
 	wrote := false
-	wrapBatchErr := func(err error) error {
-		if wrote {
-			return wrapPhysicalWriteErr(ctx, err)
+	stepResults := make([]deviceui.BatchStepResult, 0, len(steps))
+	failBatch := func(idx int, act, code, phase, stepEffect string, err error) int {
+		msg := fmt.Sprintf("step %d (%s): %v", idx, act, err)
+		if act == "" {
+			msg = fmt.Sprintf("step %d: %v", idx, err)
 		}
-		return err
+		completed := len(stepResults)
+		stepResults = append(stepResults, deviceui.BatchStepResult{
+			Index:  idx,
+			Action: act,
+			OK:     false,
+			Effect: stepEffect,
+			Error:  err.Error(),
+		})
+		overallEffect := stepEffect
+		if overallEffect == deviceui.EffectNone && wrote {
+			overallEffect = deviceui.EffectApplied
+		}
+		isInterrupted := ctx.Err() != nil || strings.Contains(strings.ToLower(err.Error()), "canceled")
+		if isInterrupted && (wrote || stepEffect == deviceui.EffectUnknown) {
+			code = deviceui.ErrCodeOutcomeUnknown
+			overallEffect = deviceui.EffectUnknown
+		}
+		ae := deviceui.WrapActionError(code, phase, overallEffect, err)
+		ae.Message = msg
+		if code == deviceui.ErrCodeOutcomeUnknown && !strings.Contains(ae.Message, "outcome_unknown=true") {
+			ae.Message += " (outcome_unknown=true, retry_safe=false)"
+		}
+		ae.WithBatchProgress(stepResults, completed, idx)
+		return fail(ae)
 	}
 	for idx, st := range steps {
+		act := strings.ToLower(st.Action)
 		if err := ctx.Err(); err != nil {
-			return fail(wrapBatchErr(err))
+			return failBatch(idx, act, deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseExecute, deviceui.EffectNone, err)
 		}
 		stepBaseSig := activeBaseSig
 		lastStepSettled = false
-		act := strings.ToLower(st.Action)
+		stepEffect := deviceui.EffectNone
 		switch act {
 		case "tap":
 			var pt image.Point
@@ -482,7 +507,7 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 			if st.Ref != "" {
 				node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
 				if err != nil {
-					return fail(fmt.Errorf("step %d (tap): %w", idx, err))
+					return failBatch(idx, "tap", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
 				}
 				pt = node.Bounds.Center()
 				if sz.X > 0 && sz.Y > 0 {
@@ -507,15 +532,16 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 				terr = sess.Client.Tap(ctx, lx, ly, st.Double)
 			}
 			if terr != nil {
-				return fail(wrapPhysicalWriteErr(ctx, fmt.Errorf("step %d (tap): %w", idx, terr)))
+				return failBatch(idx, "tap", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, terr)
 			}
+			stepEffect = deviceui.EffectApplied
 		case "swipe":
 			x1, y1, x2, y2 := st.X1, st.Y1, st.X2, st.Y2
 			if st.Direction != "" {
 				var ok bool
 				x1, y1, x2, y2, ok = iosSwipeCoords(st.Direction, w, h)
 				if !ok {
-					return fail(fmt.Errorf("step %d (swipe): unknown direction %q", idx, st.Direction))
+					return failBatch(idx, "swipe", deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, fmt.Errorf("unknown direction %q", st.Direction))
 				}
 			}
 			s.notifyIOSSwipeCursor(dev.UDID, x1, y1, x2, y2, w, h, st.Duration)
@@ -523,14 +549,15 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 			lx2, ly2 := physPixelToLogical(image.Pt(x2, y2), w, h, sess)
 			wrote = true
 			if err := sess.Client.Swipe(ctx, lx1, ly1, lx2, ly2, st.Duration); err != nil {
-				return fail(wrapPhysicalWriteErr(ctx, fmt.Errorf("step %d (swipe): %w", idx, err)))
+				return failBatch(idx, "swipe", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, err)
 			}
+			stepEffect = deviceui.EffectApplied
 		case "fill":
 			req := iosrunner.TypeRequest{Text: st.Text, Clear: st.Clear, Enter: st.Enter}
 			if st.Ref != "" {
 				node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
 				if err != nil {
-					return fail(fmt.Errorf("step %d (fill): %w", idx, err))
+					return failBatch(idx, "fill", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
 				}
 				if node.HasTrait("password") {
 					anyPasswordFilled = true
@@ -552,21 +579,23 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 			wrote = true
 			typeRes, err := sess.Client.Type(ctx, req)
 			if err != nil {
-				return fail(wrapPhysicalWriteErr(ctx, fmt.Errorf("step %d (fill): %w", idx, err)))
+				return failBatch(idx, "fill", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, err)
 			}
 			if typeRes.FocusedSecure {
 				anyPasswordFilled = true
 			}
+			stepEffect = deviceui.EffectApplied
 		case "key":
 			wrote = true
 			if err := sess.Client.Key(ctx, st.Key, ""); err != nil {
-				return fail(wrapPhysicalWriteErr(ctx, fmt.Errorf("step %d (key): %w", idx, err)))
+				return failBatch(idx, "key", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, err)
 			}
+			stepEffect = deviceui.EffectApplied
 		case "sleep":
 			d := time.Duration(st.SleepMs) * time.Millisecond
 			if d > 0 {
 				if err := sleepCtx(ctx, min(d, 10*time.Second)); err != nil {
-					return fail(wrapBatchErr(err))
+					return failBatch(idx, "sleep", deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseExecute, deviceui.EffectNone, err)
 				}
 			}
 		case "wait":
@@ -578,7 +607,7 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 			}
 			cond, err := parseIOSWaitCondition(spec)
 			if err != nil {
-				return fail(fmt.Errorf("step %d (wait): %w", idx, err))
+				return failBatch(idx, "wait", deviceui.ErrCodeExecutionFailed, deviceui.PhasePreflight, deviceui.EffectNone, err)
 			}
 			tout := time.Duration(st.TimeoutMs) * time.Millisecond
 			if tout <= 0 {
@@ -602,10 +631,10 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 					}
 				}
 				if time.Now().After(dl) {
-					return fail(fmt.Errorf("step %d (wait): timed out", idx))
+					return failBatch(idx, "wait", deviceui.ErrCodeExpectationTimeout, deviceui.PhaseObserve, deviceui.EffectNone, fmt.Errorf("timed out waiting for %q", spec))
 				}
 				if err := sleepCtx(ctx, 250*time.Millisecond); err != nil {
-					return fail(wrapBatchErr(err))
+					return failBatch(idx, "wait", deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseObserve, deviceui.EffectNone, err)
 				}
 			}
 		case "scroll_to", "scroll-to":
@@ -617,11 +646,11 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 				q = strings.TrimSpace(st.Present)
 			}
 			if q == "" {
-				return fail(fmt.Errorf("step %d (scroll_to): query/text/present is required", idx))
+				return failBatch(idx, "scroll_to", deviceui.ErrCodeExecutionFailed, deviceui.PhasePreflight, deviceui.EffectNone, errors.New("query/text/present is required"))
 			}
 			dir, derr := normalizeScrollToDirection(st.Direction)
 			if derr != nil {
-				return fail(fmt.Errorf("step %d (scroll_to): %w", idx, derr))
+				return failBatch(idx, "scroll_to", deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, derr)
 			}
 			maxS := st.MaxScrolls
 			if maxS <= 0 {
@@ -640,15 +669,16 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 			if looksLikeConditionSpec(q) {
 				cond, cerr := parseIOSWaitCondition(q)
 				if cerr != nil {
-					return fail(fmt.Errorf("step %d (scroll_to): %w", idx, cerr))
+					return failBatch(idx, "scroll_to", deviceui.ErrCodeExecutionFailed, deviceui.PhasePreflight, deviceui.EffectNone, cerr)
 				}
 				sopts.Condition = &cond
 			}
 			wrote = true
 			sres, serr := s.executeScrollToPhysical(ctx, dev, sopts)
 			if serr != nil {
-				return fail(wrapBatchErr(fmt.Errorf("step %d (scroll_to): %w", idx, serr)))
+				return failBatch(idx, "scroll_to", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, serr)
 			}
+			stepEffect = deviceui.EffectApplied
 			if sopts.Tap {
 				activeBaseSig = sres.PreTapSig
 				postBaseSig = sres.PreTapSig
@@ -657,8 +687,14 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 				postBaseSig = activeBaseSig
 			}
 		default:
-			return fail(fmt.Errorf("step %d: unknown action %q", idx, st.Action))
+			return failBatch(idx, act, deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, fmt.Errorf("unknown action %q", st.Action))
 		}
+		stepResults = append(stepResults, deviceui.BatchStepResult{
+			Index:  idx,
+			Action: act,
+			OK:     true,
+			Effect: stepEffect,
+		})
 		switch act {
 		case "wait":
 			activeBaseSig = s.baselineObservationSignature(dev.UDID)
@@ -675,7 +711,11 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 		} else if st.SettleMs > 0 {
 			settleDur := time.Duration(min(st.SettleMs, 5000)) * time.Millisecond
 			if err := sleepCtx(ctx, settleDur); err != nil {
-				return fail(wrapBatchErr(err))
+				ae := deviceui.WrapActionError(deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseObserve, deviceui.EffectUnknown, err)
+				c := len(stepResults)
+				ae.Steps = stepResults
+				ae.CompletedSteps = &c
+				return fail(ae)
 			}
 		}
 	}
@@ -684,7 +724,11 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 		finalSpec = settleSpec{Set: true, Duration: 0}
 	}
 	obs, settleSt := s.postObservePhysical(ctx, dev, postBaseSig, useOCR, noObserve, anyPasswordFilled, finalSpec)
-	payload := map[string]any{"steps": len(steps), "observation": obs}
+	payload := map[string]any{
+		"steps":          stepResults,
+		"completedSteps": len(stepResults),
+		"observation":    obs,
+	}
 	if settleSt != nil {
 		payload["settle"] = settleSt
 	}
@@ -1015,11 +1059,6 @@ func emitOutcomeUnknownJSON(err error) (string, bool) {
 	if !errors.As(err, &ou) {
 		return "", false
 	}
-	b, _ := json.Marshal(map[string]any{
-		"ok":              false,
-		"outcome_unknown": true,
-		"retry_safe":      false,
-		"error":           map[string]string{"message": err.Error()},
-	})
-	return string(b), true
+	ae := deviceui.NewActionError(deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseExecute, deviceui.EffectUnknown, err.Error())
+	return string(deviceui.MarshalErrorJSON(ae)), true
 }

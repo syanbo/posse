@@ -547,7 +547,17 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	if err := d.plugins.Call(callCtx, p.PluginID, "cli.exec", p, &out); err != nil {
 		if errors.Is(callCtx.Err(), context.Canceled) && ctx.Err() == nil {
-			return nil, rpc.Errorf(rpc.CodeConflict, "device control reclaimed by user")
+			data, _ := json.Marshal(map[string]any{
+				"phase":     "execute",
+				"effect":    "unknown",
+				"retryable": false,
+				"reason":    "manual_control",
+			})
+			return nil, &rpc.Error{
+				Code:    rpc.CodeOutcomeUnknown,
+				Message: "device control reclaimed by user",
+				Data:    data,
+			}
 		}
 		return nil, rpc.Errorf(rpc.CodeInternal, "%v", err)
 	}

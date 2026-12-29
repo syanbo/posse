@@ -150,20 +150,7 @@ func isSecureAXNode(role, subrole string) bool {
 
 // HasFocusedPasswordField 判断当前无障碍树中是否存在聚焦中的密码输入框，用于熔断 Vision OCR 防明文泄露。
 func HasFocusedPasswordField(obs *deviceui.Observation) bool {
-	if obs == nil {
-		return false
-	}
-	for _, n := range obs.AllNodes {
-		if n.HasTrait("password") && n.HasTrait("focused") {
-			return true
-		}
-	}
-	for _, n := range obs.Nodes {
-		if n.HasTrait("password") && n.HasTrait("focused") {
-			return true
-		}
-	}
-	return false
+	return deviceui.HasFocusedPasswordField(obs)
 }
 
 func mapAXRole(role, subrole string) (string, []string) {

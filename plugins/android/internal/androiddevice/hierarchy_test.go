@@ -153,3 +153,9 @@ func TestCaptureHierarchyFallback(t *testing.T) {
 		t.Fatalf("xml mismatch: %q", string(got.XML))
 	}
 }
+
+func TestEmbeddedHelperDEXABI(t *testing.T) {
+	if !bytes.Contains(deviceHelper, []byte("posse-ui-hierarchy-v2")) {
+		t.Fatal("embedded classes.dex is missing posse-ui-hierarchy-v2 ABI marker; rebuild with hotspothelper/build.sh")
+	}
+}

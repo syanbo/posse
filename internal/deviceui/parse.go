@@ -70,8 +70,28 @@ type Observation struct {
 	Height            int       `json:"height"`
 	ForegroundPackage string    `json:"foregroundPackage,omitempty"`
 	Protected         bool      `json:"protected"`
+	Partial           bool      `json:"partial,omitempty"`
+	PartialReason     string    `json:"partialReason,omitempty"`
 	Nodes             []Node    `json:"nodes"`
 	AllNodes          []Node    `json:"-"`
+}
+
+// HasFocusedPasswordField 判断当前无障碍树中是否存在聚焦中的密码输入框，用于熔断 Vision OCR 防明文泄露。
+func HasFocusedPasswordField(obs *Observation) bool {
+	if obs == nil {
+		return false
+	}
+	for _, n := range obs.AllNodes {
+		if n.HasTrait("password") && n.HasTrait("focused") {
+			return true
+		}
+	}
+	for _, n := range obs.Nodes {
+		if n.HasTrait("password") && n.HasTrait("focused") {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseXML 解析 UiAutomation 或 uiautomator dump 输出的 XML 为规范化观察模型，并给有意义节点分配短编号 e1..eN。
@@ -91,9 +111,11 @@ func ParseXML(raw []byte, width, height int, source string, protected bool) (*Ob
 
 	dec := xml.NewDecoder(bytes.NewReader(trimmed))
 	var (
-		foreground string
-		sawNode    bool
-		allNodes   []Node
+		foreground    string
+		partial       bool
+		partialReason string
+		sawNode       bool
+		allNodes      []Node
 	)
 	for {
 		tok, err := dec.Token()
@@ -110,8 +132,19 @@ func ParseXML(raw []byte, width, height int, source string, protected bool) (*Ob
 		switch se.Name.Local {
 		case "hierarchy":
 			for _, attr := range se.Attr {
-				if attr.Name.Local == "active-package" && strings.TrimSpace(attr.Value) != "" {
-					foreground = strings.TrimSpace(attr.Value)
+				switch attr.Name.Local {
+				case "active-package":
+					if strings.TrimSpace(attr.Value) != "" {
+						foreground = strings.TrimSpace(attr.Value)
+					}
+				case "partial":
+					if attr.Value == "true" {
+						partial = true
+					}
+				case "partial-reason":
+					if strings.TrimSpace(attr.Value) != "" {
+						partialReason = strings.TrimSpace(attr.Value)
+					}
 				}
 			}
 		case "node":
@@ -153,6 +186,8 @@ func ParseXML(raw []byte, width, height int, source string, protected bool) (*Ob
 		Height:            height,
 		ForegroundPackage: foreground,
 		Protected:         protected,
+		Partial:           partial,
+		PartialReason:     partialReason,
 		Nodes:             meaningful,
 		AllNodes:          allNodes,
 	}, nil
@@ -164,7 +199,7 @@ func parseNodeAttrs(attrs []xml.Attr, screenW, screenH int) (Node, bool) {
 		visible                                                  = true
 		enabled                                                  = true
 		clickable, longClickable, scrollable, checkable, checked bool
-		selected, focused, password                              bool
+		selected, focused, password, showingHint                 bool
 	)
 	for _, a := range attrs {
 		switch a.Name.Local {
@@ -204,6 +239,8 @@ func parseNodeAttrs(attrs []xml.Attr, screenW, screenH int) (Node, bool) {
 			focused = a.Value == "true"
 		case "password":
 			password = a.Value == "true"
+		case "showing-hint":
+			showingHint = a.Value == "true"
 		}
 	}
 	if !visible {
@@ -242,6 +279,10 @@ func parseNodeAttrs(attrs []xml.Attr, screenW, screenH int) (Node, bool) {
 		traits = append(traits, "focused")
 	}
 	if password {
+		// 仅保留设备侧显式标注的占位提示文案；其余来源的密码文本一律兜底清空，保留 Label 供无障碍定位。
+		if !showingHint {
+			text = ""
+		}
 		traits = append(traits, "password")
 	}
 	shortType := shortClassName(cls)

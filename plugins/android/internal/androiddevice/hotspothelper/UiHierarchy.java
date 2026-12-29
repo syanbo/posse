@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit;
 
 // 通过长连 app_process 按需连接 UiAutomation 即时读取 UI 树，空闲 5 秒自动断开，避免持续占用无障碍槽位。
 public final class UiHierarchy {
+    private static final String HELPER_ABI = "posse-ui-hierarchy-v2";
     private static final int CONNECT_FLAGS = UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES;
     private static final long IDLE_DISCONNECT_MS = 5_000L;
     private static final int MAX_XML_BYTES = 4 * 1024 * 1024;
@@ -389,33 +390,61 @@ public final class UiHierarchy {
     }
 
     private static byte[] serialize(List<AccessibilityNodeInfo> roots, String foregroundPackage, int rotation) throws Exception {
-        BoundedOutputStream out = new BoundedOutputStream(32 * 1024, MAX_XML_BYTES);
-        XmlSerializer xml = Xml.newSerializer();
+        BoundedOutputStream nodesOut = new BoundedOutputStream(32 * 1024, MAX_XML_BYTES);
+        boolean[] truncated = new boolean[]{false};
+        XmlSerializer nodeXml = Xml.newSerializer();
         try {
-            xml.setOutput(out, "UTF-8");
-            xml.startDocument("UTF-8", Boolean.TRUE);
-            xml.startTag(null, "hierarchy");
-            xml.attribute(null, "rotation", Integer.toString(rotation));
-            if (foregroundPackage != null && !foregroundPackage.isEmpty()) {
-                xml.attribute(null, "active-package", cleanXML(foregroundPackage));
-            }
+            nodeXml.setOutput(nodesOut, "UTF-8");
             for (int i = 0; i < roots.size(); i++) {
-                writeNode(xml, roots.get(i), i, 0, out);
+                writeNode(nodeXml, roots.get(i), i, 0, nodesOut, truncated);
             }
-            xml.endTag(null, "hierarchy");
-            xml.endDocument();
-            xml.flush();
+            nodeXml.flush();
         } catch (IllegalStateException err) {
             if ("xml_limit".equals(err.getMessage())) {
                 throw new Failure("too_large", "UI hierarchy exceeds 4 MiB");
             }
             throw err;
         }
-        return out.toByteArray();
+        StringBuilder hdr = new StringBuilder(160);
+        hdr.append("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>");
+        hdr.append("<hierarchy rotation=\"").append(rotation).append("\"");
+        if (foregroundPackage != null && !foregroundPackage.isEmpty()) {
+            hdr.append(" active-package=\"").append(escapeXMLAttr(cleanXML(foregroundPackage))).append("\"");
+        }
+        if (truncated[0]) {
+            hdr.append(" partial=\"true\" partial-reason=\"max_depth\"");
+        }
+        hdr.append(" helper-abi=\"").append(HELPER_ABI).append("\">");
+        byte[] prefix = hdr.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] suffix = "</hierarchy>".getBytes(StandardCharsets.UTF_8);
+        if (prefix.length + nodesOut.size() + suffix.length > MAX_XML_BYTES) {
+            throw new Failure("too_large", "UI hierarchy exceeds 4 MiB");
+        }
+        ByteArrayOutputStream full = new ByteArrayOutputStream(prefix.length + nodesOut.size() + suffix.length);
+        full.write(prefix);
+        nodesOut.writeTo(full);
+        full.write(suffix);
+        return full.toByteArray();
     }
 
-    private static void writeNode(XmlSerializer xml, AccessibilityNodeInfo node, int index, int depth, BoundedOutputStream out) throws Exception {
+    private static String escapeXMLAttr(String value) {
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '&': sb.append("&amp;"); break;
+                case '"': sb.append("&quot;"); break;
+                case '<': sb.append("&lt;"); break;
+                case '>': sb.append("&gt;"); break;
+                default: sb.append(c); break;
+            }
+        }
+        return sb.toString();
+    }
+
+    private static void writeNode(XmlSerializer xml, AccessibilityNodeInfo node, int index, int depth, BoundedOutputStream out, boolean[] truncated) throws Exception {
         if (depth > MAX_DEPTH) {
+            truncated[0] = true;
             return;
         }
         if (out.size() >= MAX_XML_BYTES) {
@@ -423,9 +452,15 @@ public final class UiHierarchy {
         }
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
+        boolean isPassword = node.isPassword();
+        boolean showingHint = isPassword && node.isShowingHintText();
+        CharSequence rawText = (isPassword && !showingHint) ? "" : node.getText();
         xml.startTag(null, "node");
         xml.attribute(null, "index", Integer.toString(index));
-        xml.attribute(null, "text", cleanXML(node.getText()));
+        xml.attribute(null, "text", cleanXML(rawText));
+        if (showingHint) {
+            xml.attribute(null, "showing-hint", "true");
+        }
         xml.attribute(null, "resource-id", cleanXML(node.getViewIdResourceName()));
         xml.attribute(null, "class", cleanXML(node.getClassName()));
         xml.attribute(null, "package", cleanXML(node.getPackageName()));
@@ -438,7 +473,7 @@ public final class UiHierarchy {
         xml.attribute(null, "focused", Boolean.toString(node.isFocused()));
         xml.attribute(null, "scrollable", Boolean.toString(node.isScrollable()));
         xml.attribute(null, "long-clickable", Boolean.toString(node.isLongClickable()));
-        xml.attribute(null, "password", Boolean.toString(node.isPassword()));
+        xml.attribute(null, "password", Boolean.toString(isPassword));
         xml.attribute(null, "selected", Boolean.toString(node.isSelected()));
         xml.attribute(null, "visible-to-user", Boolean.toString(node.isVisibleToUser()));
         xml.attribute(null, "bounds", "[" + bounds.left + "," + bounds.top + "][" + bounds.right + "," + bounds.bottom + "]");
@@ -447,7 +482,7 @@ public final class UiHierarchy {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child == null) continue;
             try {
-                writeNode(xml, child, i, depth + 1, out);
+                writeNode(xml, child, i, depth + 1, out, truncated);
             } finally {
                 child.recycle();
             }

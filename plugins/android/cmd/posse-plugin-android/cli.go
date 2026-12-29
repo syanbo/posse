@@ -194,6 +194,10 @@ func imageToRGBA(img image.Image) *image.RGBA {
 }
 
 func (s *androidPluginServer) observeAndroidOCR(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, opts deviceui.FilterOptions) (deviceui.FilteredObservation, *deviceui.Observation, error) {
+	// 与 iOS 对齐：执行 Vision OCR 前先探查无障碍树，聚焦密码框时强制熔断 OCR 防明文泄露。
+	if axFiltered, axObs, axErr := s.observeAndroid(ctx, cli, dev, opts); axErr == nil && axObs != nil && deviceui.HasFocusedPasswordField(axObs) {
+		return axFiltered, axObs, nil
+	}
 	img, err := s.captureAndroidFrame(ctx, cli, dev, true)
 	if err != nil {
 		return deviceui.FilteredObservation{}, nil, err
@@ -888,11 +892,10 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 	}
 	fail := func(err error) int {
 		if asJSON {
-			b, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]string{"message": err.Error()}})
-			fmt.Fprintln(out, string(b))
+			fmt.Fprintln(out, string(deviceui.MarshalErrorJSON(err)))
 			return 1
 		}
-		fmt.Fprintf(errOut, "posse android %s: %v\n", sub, err)
+		fmt.Fprintf(errOut, "posse android %s: %s\n", sub, deviceui.FormatActionErrorText(err))
 		return 1
 	}
 
@@ -1855,35 +1858,67 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 			}
 			return c, nil
 		}
-		for idx, st := range steps {
-			if err := ctx.Err(); err != nil {
-				return fail(err)
+		stepResults := make([]deviceui.BatchStepResult, 0, len(steps))
+		wroteAny := false
+		failBatch := func(idx int, act, code, phase, stepEffect string, err error) int {
+			msg := fmt.Sprintf("step %d (%s): %v", idx, act, err)
+			if act == "" {
+				msg = fmt.Sprintf("step %d: %v", idx, err)
 			}
-			switch strings.ToLower(st.Action) {
+			completed := len(stepResults)
+			stepResults = append(stepResults, deviceui.BatchStepResult{
+				Index:  idx,
+				Action: act,
+				OK:     false,
+				Effect: stepEffect,
+				Error:  err.Error(),
+			})
+			overallEffect := stepEffect
+			if overallEffect == deviceui.EffectNone && wroteAny {
+				overallEffect = deviceui.EffectApplied
+			}
+			if ctx.Err() != nil && (wroteAny || stepEffect == deviceui.EffectUnknown) {
+				code = deviceui.ErrCodeOutcomeUnknown
+				overallEffect = deviceui.EffectUnknown
+			}
+			ae := deviceui.WrapActionError(code, phase, overallEffect, err)
+			ae.Message = msg
+			ae.WithBatchProgress(stepResults, completed, idx)
+			return fail(ae)
+		}
+		for idx, st := range steps {
+			act := strings.ToLower(st.Action)
+			if err := ctx.Err(); err != nil {
+				return failBatch(idx, act, deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseExecute, deviceui.EffectNone, err)
+			}
+			stepEffect := deviceui.EffectNone
+			switch act {
 			case "tap":
 				var pt image.Point
 				cond, cerr := buildStepCond(st, true)
 				if cerr != nil {
-					return fail(fmt.Errorf("step %d (tap): %w", idx, cerr))
+					return failBatch(idx, "tap", deviceui.ErrCodeExecutionFailed, deviceui.PhasePreflight, deviceui.EffectNone, cerr)
 				}
 				if hasCondition(cond) {
 					node, err := s.resolveAndroidSelector(ctx, cli, dev, cond, st.Index, time.Duration(st.TimeoutMs)*time.Millisecond)
 					if err != nil {
-						return fail(fmt.Errorf("step %d (tap): %w", idx, err))
+						return failBatch(idx, "tap", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
 					}
 					pt = node.Bounds.Center()
 				} else if st.Ref != "" {
 					node, _, err := s.snapshotStore(dev.Serial).ResolveRef(st.Ref, 0)
 					if err != nil {
-						return fail(fmt.Errorf("step %d (%s): %w", idx, st.Action, err))
+						return failBatch(idx, "tap", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
 					}
 					pt = node.Bounds.Center()
 				} else {
 					pt = image.Pt(st.X, st.Y)
 				}
 				if err := s.performAndroidTap(ctx, cli, dev, pt, st.Long, st.Double); err != nil {
-					return fail(fmt.Errorf("step %d (tap): %w", idx, err))
+					return failBatch(idx, "tap", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, err)
 				}
+				wroteAny = true
+				stepEffect = deviceui.EffectApplied
 			case "tap-text", "tap_text":
 				q := strings.TrimSpace(st.Query)
 				if q == "" {
@@ -1891,11 +1926,13 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				}
 				pt, _, _, err := s.resolveAndroidTapText(ctx, cli, dev, q, st.Index, st.OCR)
 				if err != nil {
-					return fail(fmt.Errorf("step %d (tap-text): %w", idx, err))
+					return failBatch(idx, "tap-text", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
 				}
 				if err := s.performAndroidTap(ctx, cli, dev, pt, st.Long, st.Double); err != nil {
-					return fail(fmt.Errorf("step %d (tap-text): %w", idx, err))
+					return failBatch(idx, "tap-text", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, err)
 				}
+				wroteAny = true
+				stepEffect = deviceui.EffectApplied
 			case "swipe":
 				x1, y1, x2, y2 := st.X1, st.Y1, st.X2, st.Y2
 				if st.Direction != "" {
@@ -1903,29 +1940,31 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 					var ok bool
 					x1, y1, x2, y2, ok = directionSwipeCoords(st.Direction, w, h)
 					if !ok {
-						return fail(fmt.Errorf("step %d (swipe): unknown direction %q", idx, st.Direction))
+						return failBatch(idx, "swipe", deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, fmt.Errorf("unknown direction %q", st.Direction))
 					}
 				}
 				if err := s.performAndroidSwipe(ctx, cli, dev, x1, y1, x2, y2, st.Duration); err != nil {
-					return fail(fmt.Errorf("step %d (swipe): %w", idx, err))
+					return failBatch(idx, "swipe", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, err)
 				}
+				wroteAny = true
+				stepEffect = deviceui.EffectApplied
 			case "fill":
 				var target *image.Point
 				cond, cerr := buildStepCond(st, false)
 				if cerr != nil {
-					return fail(fmt.Errorf("step %d (fill): %w", idx, cerr))
+					return failBatch(idx, "fill", deviceui.ErrCodeExecutionFailed, deviceui.PhasePreflight, deviceui.EffectNone, cerr)
 				}
 				if hasCondition(cond) {
 					node, err := s.resolveAndroidSelector(ctx, cli, dev, cond, st.Index, time.Duration(st.TimeoutMs)*time.Millisecond)
 					if err != nil {
-						return fail(fmt.Errorf("step %d (fill): %w", idx, err))
+						return failBatch(idx, "fill", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
 					}
 					pt := node.Bounds.Center()
 					target = &pt
 				} else if st.Ref != "" {
 					node, _, err := s.snapshotStore(dev.Serial).ResolveRef(st.Ref, 0)
 					if err != nil {
-						return fail(fmt.Errorf("step %d (fill): %w", idx, err))
+						return failBatch(idx, "fill", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
 					}
 					pt := node.Bounds.Center()
 					target = &pt
@@ -1934,17 +1973,21 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 					target = &pt
 				}
 				if err := s.performAndroidFill(ctx, cli, dev, target, st.Text, st.Clear, st.Enter); err != nil {
-					return fail(fmt.Errorf("step %d (fill): %w", idx, err))
+					return failBatch(idx, "fill", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, err)
 				}
+				wroteAny = true
+				stepEffect = deviceui.EffectApplied
 			case "key":
 				if err := s.performAndroidKey(ctx, cli, dev, st.Key); err != nil {
-					return fail(fmt.Errorf("step %d (key): %w", idx, err))
+					return failBatch(idx, "key", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, err)
 				}
+				wroteAny = true
+				stepEffect = deviceui.EffectApplied
 			case "sleep":
 				d := time.Duration(st.SleepMs) * time.Millisecond
 				if d > 0 {
 					if err := sleepCtx(ctx, min(d, 10*time.Second)); err != nil {
-						return fail(err)
+						return failBatch(idx, "sleep", deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseExecute, deviceui.EffectNone, err)
 					}
 				}
 			case "wait":
@@ -1960,16 +2003,16 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				}
 				cond, err := parseWaitCondition(spec)
 				if err != nil {
-					return fail(fmt.Errorf("step %d (wait): %w", idx, err))
+					return failBatch(idx, "wait", deviceui.ErrCodeExecutionFailed, deviceui.PhasePreflight, deviceui.EffectNone, err)
 				}
 				deadline := time.Now().Add(timeout)
 				for {
 					if err := ctx.Err(); err != nil {
-						return fail(err)
+						return failBatch(idx, "wait", deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseObserve, deviceui.EffectNone, err)
 					}
 					_, obs, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
 					if err != nil && ctx.Err() != nil {
-						return fail(ctx.Err())
+						return failBatch(idx, "wait", deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseObserve, deviceui.EffectNone, ctx.Err())
 					}
 					if err == nil && obs != nil {
 						if wantPresent && deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
@@ -1982,26 +2025,44 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 						}
 					}
 					if time.Now().After(deadline) {
-						return fail(fmt.Errorf("step %d (wait): timed out waiting for %q", idx, spec))
+						return failBatch(idx, "wait", deviceui.ErrCodeExpectationTimeout, deviceui.PhaseObserve, deviceui.EffectNone, fmt.Errorf("timed out waiting for %q", spec))
 					}
 					if err := sleepCtx(ctx, 250*time.Millisecond); err != nil {
-						return fail(err)
+						return failBatch(idx, "wait", deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseObserve, deviceui.EffectNone, err)
 					}
 				}
 			default:
-				return fail(fmt.Errorf("step %d: unknown action %q", idx, st.Action))
+				return failBatch(idx, act, deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, fmt.Errorf("unknown action %q", st.Action))
 			}
+			stepResults = append(stepResults, deviceui.BatchStepResult{
+				Index:  idx,
+				Action: act,
+				OK:     true,
+				Effect: stepEffect,
+			})
 			if st.SettleMs > 0 {
 				if err := sleepCtx(ctx, min(time.Duration(st.SettleMs)*time.Millisecond, 5*time.Second)); err != nil {
-					return fail(err)
+					ae := deviceui.WrapActionError(deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseObserve, deviceui.EffectUnknown, err)
+					c := len(stepResults)
+					ae.Steps = stepResults
+					ae.CompletedSteps = &c
+					return fail(ae)
 				}
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			return fail(err)
+			ae := deviceui.WrapActionError(deviceui.ErrCodeOutcomeUnknown, deviceui.PhaseObserve, deviceui.EffectUnknown, err)
+			c := len(stepResults)
+			ae.Steps = stepResults
+			ae.CompletedSteps = &c
+			return fail(ae)
 		}
 		obs := postObserve(dev, noObserve, settle)
-		return emit(map[string]any{"steps": len(steps), "observation": obs}, func() {
+		return emit(map[string]any{
+			"steps":          stepResults,
+			"completedSteps": len(stepResults),
+			"observation":    obs,
+		}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
 			} else {

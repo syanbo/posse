@@ -491,11 +491,35 @@ func (e *env) fail(err error) int {
 		if !errors.As(err, &re) {
 			re = &rpc.Error{Code: "error", Message: err.Error()}
 		}
-		b, _ := json.Marshal(map[string]any{"ok": false, "error": re})
+		errObj := map[string]any{
+			"code":    re.Code,
+			"message": re.Message,
+		}
+		payload := map[string]any{"ok": false, "error": errObj}
+		if len(re.Data) > 0 {
+			errObj["data"] = json.RawMessage(re.Data)
+			var extra map[string]any
+			if json.Unmarshal(re.Data, &extra) == nil {
+				for _, k := range []string{"phase", "effect", "retryable", "reason", "candidates", "steps", "completedSteps", "failedStep"} {
+					if v, ok := extra[k]; ok {
+						errObj[k] = v
+					}
+				}
+				if eff, _ := extra["effect"].(string); eff == "unknown" && re.Code == rpc.CodeOutcomeUnknown {
+					payload["outcome_unknown"] = true
+					payload["retry_safe"] = false
+				}
+			}
+		}
+		b, _ := json.Marshal(payload)
 		fmt.Fprintln(e.out, string(b))
 		return 1
 	}
-	fmt.Fprintln(e.errOut, "posse:", err)
+	if errors.As(err, &re) && re.Code != "" {
+		fmt.Fprintf(e.errOut, "posse: [%s] %s\n", re.Code, re.Message)
+	} else {
+		fmt.Fprintln(e.errOut, "posse:", err)
+	}
 	if errors.As(err, &re) && re.Code == rpc.CodeTimeout {
 		return 3
 	}

@@ -402,12 +402,18 @@ func ToDeviceUIObservation(resp ObserveResponse, physicalW, physicalH int) *devi
 
 	deviceui.MarkOverlappingOccludedNodes(nodes, allNodes, allIdx, outW, outH)
 
+	partialReason := ""
+	if resp.Partial {
+		partialReason = "runner_partial"
+	}
 	return &deviceui.Observation{
 		CapturedAt:        time.Now(),
 		Source:            "posse-ios-runner",
 		Width:             outW,
 		Height:            outH,
 		ForegroundPackage: resp.Bundle,
+		Partial:           resp.Partial,
+		PartialReason:     partialReason,
 		Nodes:             nodes,
 		AllNodes:          allNodes,
 	}
