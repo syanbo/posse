@@ -79,7 +79,7 @@ func (a *app) selectHistory(v *filesView, d *fileDoc, ci gitx.CommitInfo) {
 	}
 	spec := diffSpec{root: d.log.root, rel: d.log.filter.Path, oldRev: parent, newRev: ci.Hash}
 	df := &diffDoc{diffSpec: spec, first: true}
-	df.state = editor.DiffState{Layout: h.layout, IgnoreWhitespace: h.ignoreWS}
+	df.state = editor.DiffState{Layout: h.layout, IgnoreWhitespace: h.ignoreWS, ExpandUnchanged: a.state.DiffExpandUnchanged}
 	hd := &fileDoc{fileDocument: &fileDocument{path: "history:" + ci.Hash + ":" + spec.rel, started: true}, diff: df}
 	if v.remote {
 		a.loadTargetHistory(v, d, ci, hd)
@@ -229,6 +229,8 @@ func (a *app) historyDiff(v *filesView, d *fileDoc) {
 			a.markDirty()
 		})
 		if hd.kind == docDiff {
+			vline().Style(s.Height(smallIcon()), s.Margin(0, 2))
+			a.diffCollapseToggle(hd)
 			split := df.state.Layout == editor.DiffSplit
 			toggleChip(L().GitSideBySide(), "", split).OnClick(func() {
 				if df.state.Layout == editor.DiffSplit {

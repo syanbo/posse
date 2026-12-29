@@ -991,7 +991,7 @@ func diffSeparator(sep ui.Element, s *editor.DiffSeparator) {
 	})
 }
 
-// diffBar 是 diff 上方的一行：路径、第几处改动、上一处 / 下一处、排版和忽略空白、在编辑器里打开。
+// diffBar 是 diff 上方的一行：上一处 / 下一处、折叠未更改片段、编辑源码、路径、改动统计、排版和忽略空白。
 func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 	df := d.diff
 	if v.remote && df.worktreeBase != nil {
@@ -1009,6 +1009,15 @@ func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 		})
 		pressable(iconButtonSized(iconArrowDown, a.withKey(L().GitNextChange(), "nextChange"), buttonBox(), iconSize)).OnClick(func() {
 			a.stepDiff(L(), w, v, d, 1)
+			a.markDirty()
+		})
+		vline().Style(style.Height(smallIcon()), style.Margin(0, 2))
+		if d.kind != docImageDiff {
+			a.diffCollapseToggle(d)
+		}
+		canOpen := df.worktreeBase == nil || df.worktreeBase.file.Kind == "file"
+		pressable(iconButtonSized(iconPencil, a.withKey(L().GitOpenInEditor(), "diffOpenFile"), compactBox(), smallIcon())).Key("diff-edit").Disabled(!canOpen).OnClick(func() {
+			a.diffToEditor(w, v, d)
 			a.markDirty()
 		})
 		// 点路径弹出同一组的文件，在这个标签里换着看
@@ -1087,11 +1096,6 @@ func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 				a.markDirty()
 			})
 		}
-		canOpen := df.worktreeBase == nil || df.worktreeBase.file.Kind == "file"
-		pressable(iconButtonSized(iconOpen, a.withKey(L().GitOpenInEditor(), "diffOpenFile"), compactBox(), smallIcon())).Disabled(!canOpen).OnClick(func() {
-			a.diffToEditor(w, v, d)
-			a.markDirty()
-		})
 	})
 }
 

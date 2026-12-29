@@ -51,6 +51,7 @@ type uiState struct {
 	CompareSplit            float32                    `json:"compareSplit,omitempty"`            // 分支比较上一栏占的比例，0 表示各一半
 	StashSplit              float32                    `json:"stashSplit,omitempty"`              // 储藏分页上方储藏列表占的比例，0 表示各一半
 	DiffSplit               float32                    `json:"diffSplit,omitempty"`               // diff 左右对照时旧版一侧占的比例，0 表示各一半
+	DiffExpandUnchanged     bool                       `json:"diffExpandUnchanged,omitempty"`     // diff 默认展开未更改的片段，默认关闭（折叠）
 	LogRefsWidth            float32                    `json:"logRefsWidth,omitempty"`            // 日志左边分支树的宽度，0 表示默认
 	LogDetailWidth          float32                    `json:"logDetailWidth,omitempty"`          // 日志、逐行追溯右边提交详情的宽度，0 表示默认
 	MobileAddress           string                     `json:"mobileAddress,omitempty"`           // 配对手机时写进配对码的地址，空是自动（Tailscale 或局域网）

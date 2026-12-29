@@ -3500,6 +3500,10 @@
       }
     }
   },
+  "gitCollapseUnchanged": "Collapse Unchanged Fragments",
+  "@gitCollapseUnchanged": {
+    "description": "Tooltip of the toggle button in diff toolbars that collapses or expands unchanged lines."
+  },
   "gitCommitButton": "Commit",
   "@gitCommitButton": {
     "description": "Label of the Commit tab in the Changes view; also the operation name of committing, shown in busy text, error messages and the Console."
@@ -3953,9 +3957,9 @@
   "@gitOpenFile": {
     "description": "Context menu item on a file in the Changes view: open it in the editor."
   },
-  "gitOpenInEditor": "Open in Editor",
+  "gitOpenInEditor": "Edit Source",
   "@gitOpenInEditor": {
-    "description": "Tooltip of the icon button in the diff tab toolbar that opens the file in the editor."
+    "description": "Tooltip of the edit icon button in the diff tab toolbar that jumps to the file in the editor."
   },
   "gitOperationAnyway": "{operation} Anyway",
   "@gitOperationAnyway": {

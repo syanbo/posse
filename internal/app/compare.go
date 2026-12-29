@@ -2230,7 +2230,7 @@ func (a *app) pushDialog() {
 func (a *app) pushShow(v *filesView, ps *pushState, i int, first bool) {
 	cv := ps.commit
 	df := &diffDoc{diffSpec: cv.diffSpecs()[i], first: first}
-	df.state = editor.DiffState{Layout: editor.DiffUnified, IgnoreWhitespace: true}
+	df.state = editor.DiffState{Layout: editor.DiffUnified, IgnoreWhitespace: true, ExpandUnchanged: a.state.DiffExpandUnchanged}
 	if old := ps.detail; old != nil {
 		df.state.Layout, df.state.IgnoreWhitespace = old.diff.state.Layout, old.diff.state.IgnoreWhitespace
 	}
@@ -2281,6 +2281,10 @@ func (a *app) pushDetail(v *filesView, ps *pushState) {
 				a.pushStep(L(), v, ps, 1)
 				a.markDirty()
 			})
+			if d.kind == docDiff {
+				vline().Style(style.Height(smallIcon()), style.Margin(0, 2))
+				a.diffCollapseToggle(d)
+			}
 			mutedText(gitDiffPath(df.orig, df.rel), style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.Padding(0, 4)).Tooltip(gitRenamePath(df.orig, df.rel))
 			if d.kind == docDiff {
 				diffStatsText(df, false)

@@ -212,7 +212,7 @@ func (r *rollbackDlg) entry(path string) (gitx.Entry, bool) {
 func (a *app) rollbackShow(e gitx.Entry, first bool) {
 	r := &a.rollback
 	df := &diffDoc{diffSpec: changeSpec(r.g.repo, e), first: first}
-	df.state = editor.DiffState{Layout: editor.DiffSplit, IgnoreWhitespace: true}
+	df.state = editor.DiffState{Layout: editor.DiffSplit, IgnoreWhitespace: true, ExpandUnchanged: a.state.DiffExpandUnchanged}
 	if old := r.detail; old != nil {
 		df.state.Layout, df.state.IgnoreWhitespace = old.diff.state.Layout, old.diff.state.IgnoreWhitespace
 	} else {
@@ -448,6 +448,8 @@ func (a *app) rollbackDiffDialog() {
 					a.markDirty()
 				})
 				if d.kind == docDiff {
+					vline().Style(style.Height(smallIcon()), style.Margin(0, 2))
+					a.diffCollapseToggle(d)
 					a.diffLayoutToggle(d)
 				}
 				if listed {

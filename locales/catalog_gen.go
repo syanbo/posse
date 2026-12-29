@@ -9895,6 +9895,24 @@ func (msgs Messages) GitCollapsePath(path string) string {
 	return Catalog.Format(msgs.locale, "gitCollapsePath", map[string]any{"path": path})
 }
 
+// GitCollapseUnchanged says "Collapse Unchanged Fragments"
+// in the language the app shows.
+//
+// Tooltip of the toggle button in diff toolbars that collapses or expands
+// unchanged lines.
+func GitCollapseUnchanged() string {
+	return Catalog.Say("gitCollapseUnchanged", nil)
+}
+
+// GitCollapseUnchanged says "Collapse Unchanged Fragments"
+// in the language of msgs.
+//
+// Tooltip of the toggle button in diff toolbars that collapses or expands
+// unchanged lines.
+func (msgs Messages) GitCollapseUnchanged() string {
+	return Catalog.Format(msgs.locale, "gitCollapseUnchanged", nil)
+}
+
 // GitCommitButton says "Commit"
 // in the language the app shows.
 //
@@ -11359,20 +11377,20 @@ func (msgs Messages) GitOpenFile() string {
 	return Catalog.Format(msgs.locale, "gitOpenFile", nil)
 }
 
-// GitOpenInEditor says "Open in Editor"
+// GitOpenInEditor says "Edit Source"
 // in the language the app shows.
 //
-// Tooltip of the icon button in the diff tab toolbar that opens the file in
-// the editor.
+// Tooltip of the edit icon button in the diff tab toolbar that jumps to the
+// file in the editor.
 func GitOpenInEditor() string {
 	return Catalog.Say("gitOpenInEditor", nil)
 }
 
-// GitOpenInEditor says "Open in Editor"
+// GitOpenInEditor says "Edit Source"
 // in the language of msgs.
 //
-// Tooltip of the icon button in the diff tab toolbar that opens the file in
-// the editor.
+// Tooltip of the edit icon button in the diff tab toolbar that jumps to the
+// file in the editor.
 func (msgs Messages) GitOpenInEditor() string {
 	return Catalog.Format(msgs.locale, "gitOpenInEditor", nil)
 }

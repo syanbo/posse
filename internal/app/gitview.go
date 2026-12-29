@@ -499,7 +499,7 @@ func (a *app) openDiffMode(w *workspace, s diffSpec, siblings []diffSpec, first,
 	}
 	key := diffKey(s.abs(), s)
 	df := &diffDoc{diffSpec: s, siblings: siblings, first: first}
-	df.state = editor.DiffState{Layout: editor.DiffSplit, IgnoreWhitespace: true}
+	df.state = editor.DiffState{Layout: editor.DiffSplit, IgnoreWhitespace: true, ExpandUnchanged: a.state.DiffExpandUnchanged}
 	for _, d := range v.docs {
 		if d.diff == nil {
 			continue
@@ -632,6 +632,34 @@ func (a *app) tooLargeDiffView(v *filesView, d *fileDoc) {
 			a.markDirty()
 		})
 	})
+}
+
+// diffCollapseToggle 在 diff 工具栏绘制「折叠未更改的片段」图标开关，默认折叠并持久化偏好。
+func (a *app) diffCollapseToggle(d *fileDoc) {
+	df := d.diff
+	// 加载中只读 ExpandUnchanged，避免提前调用 Expanded() 触发 ensure() 初始化无语言的空 Buffer。
+	expanded := df.state.ExpandUnchanged
+	if d.kind == docDiff {
+		expanded = df.state.Expanded()
+	}
+	pressable(gitToggleIconButton("diff-collapse", iconCollapse, L().GitCollapseUnchanged(), !expanded, func() {
+		if d.kind != docDiff {
+			df.state.ExpandUnchanged = !df.state.ExpandUnchanged
+			a.state.DiffExpandUnchanged = df.state.ExpandUnchanged
+			a.saveState()
+			a.markDirty()
+			return
+		}
+		if df.state.Expanded() {
+			df.state.CollapseAll()
+			a.state.DiffExpandUnchanged = false
+		} else {
+			df.state.ExpandAll()
+			a.state.DiffExpandUnchanged = true
+		}
+		a.saveState()
+		a.markDirty()
+	}))
 }
 
 // diffLayoutToggle 在 diff 工具栏绘制「左右对照」与「忽略空白」两个开关芯片。
