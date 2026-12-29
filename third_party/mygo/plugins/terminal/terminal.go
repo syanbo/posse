@@ -1715,7 +1715,11 @@ func (q *inputQueue) run(w io.Writer) {
 			return
 		}
 		item := q.queue[0]
+		q.queue[0] = queued{} // Posse: 出队清零，避免底层数组残留引用大粘贴切片与回调闭包
 		q.queue = q.queue[1:]
+		if len(q.queue) == 0 && cap(q.queue) > 64 {
+			q.queue = nil
+		}
 		q.mu.Unlock()
 		if len(item.p) == 0 {
 			// Only something to run, in its place among the writes.

@@ -37,6 +37,7 @@ type cachedImage struct {
 // placeholder cells may show, and the bitmaps of their images, which it
 // keeps while placements show them; t.mu is held.
 func (v *view) readImages(term *vt.Terminal) {
+	clear(v.images) // Posse: 清理尾部旧 *ui.Bitmap 引用，防止 Kitty 图像离屏后长期滞留
 	v.images = v.images[:0]
 	clear(v.virtual)
 	for _, c := range v.bitmaps {

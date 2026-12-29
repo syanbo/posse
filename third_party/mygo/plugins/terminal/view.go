@@ -860,6 +860,7 @@ func (v *view) update(now time.Time, all bool) {
 				repaint(y)
 			}
 		}
+		clear(v.shownImages) // Posse: 缩容前清空旧 *ui.Bitmap 指针尾部，避免离屏位图滞留
 		v.shownImages = append(v.shownImages[:0], v.images...)
 		v.shownVirtual = nv
 	}
@@ -1136,6 +1137,18 @@ func (v *view) release() {
 		v.gesture.Free(nil)
 		v.gesture = nil
 	}
+	// Posse: 终端关闭后同步清空视图缓存的位图、排版字形 LRU 与行快照，避免随视图引用滞留。
+	clear(v.bitmaps)
+	v.bitmaps = nil
+	clear(v.images)
+	v.images = nil
+	clear(v.shownImages)
+	v.shownImages = nil
+	clear(v.virtual)
+	v.virtual = nil
+	v.shaped.clear()
+	v.lines = nil
+	v.spare = nil
 }
 
 // caret returns where input methods compose: the cursor's cell.

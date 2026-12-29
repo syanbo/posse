@@ -341,6 +341,7 @@ type windowHost struct {
 	// lastPresent is when the last frame was presented, and idleTimer
 	// runs idle once frames stop, at idleAt when idleArmed.
 	lastPresent time.Time
+	lastRest    time.Time // Posse: 上次执行 restStyles 的时间，防止 1Hz 持续刷新长期饿死样式表紧缩
 	idleTimer   *time.Timer
 	idleAt      time.Time
 	idleArmed   bool
@@ -351,6 +352,9 @@ type windowHost struct {
 // frames took (TrimIdle), and the surface gives back what its frames took
 // (platform.IdleSurface). The next frame draws whole.
 const frameIdle = 2 * time.Second
+
+// Posse: 即使窗口持续以 1Hz 刷新无法进入 2s 空闲，也定期在帧间执行一次 restStyles 压缩样式表。
+const restStylesEvery = 60 * time.Second
 
 // idleTrimmer is a GPU renderer that gives back what its frames took, its
 // textures and buffers, once the window is idle (Direct3D 11's): Metal's
@@ -393,6 +397,7 @@ func (h *windowHost) idle() {
 	}
 	h.e.tidy()
 	h.e.restStyles()
+	h.lastRest = time.Now()
 	h.soft.Release()
 	if h.e.text != nil {
 		h.e.text.ReleaseShaping()
@@ -714,6 +719,16 @@ func (h *windowHost) present(s *scene.Scene) {
 	h.unshown = false
 	h.lastPresent = time.Now()
 	h.armIdle(frameIdle)
+	if h.lastRest.IsZero() {
+		h.lastRest = h.lastPresent
+	} else if h.conn.Post != nil && h.lastPresent.Sub(h.lastRest) >= restStylesEvery {
+		h.lastRest = h.lastPresent
+		h.conn.Post(func() {
+			if !h.detached {
+				h.e.restStyles()
+			}
+		})
+	}
 	due := !h.retryAt.IsZero() && !time.Now().Before(h.retryAt)
 	switch {
 	case h.waitGPU():

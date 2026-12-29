@@ -166,6 +166,7 @@ const (
 const (
 	logMax       = 256
 	undoMax      = 10000
+	undoMaxBytes = 32 << 20 // Posse: 限制撤销栈总文本字节，避免大块替换按条数上限滞留数 GB
 	groupTimeout = 300 * time.Millisecond
 )
 
@@ -347,6 +348,9 @@ func (b *Buffer) Reset(text string) {
 	b.text, b.ends = rope.New(t), ends
 	b.saved, b.savedEnds = b.text, b.ends
 	b.undo, b.redo, b.openTx = nil, nil, nil
+	// Posse: Reset 会构造全新不共享 chunk 的 rope，清空旧日志再记入本次变更，
+	// 既保留相邻版本的 reloadChange 增量通知，又避免后台文件反复重载在 b.log 中滞留上百份全量副本。
+	b.log = nil
 	b.sets++
 	var cs []change
 	if c, ok := reloadChange(old, t); ok {
@@ -590,11 +594,13 @@ func (b *Buffer) editEnds(edits []Edit, codes []string, kind editKind, owner, se
 	case tx != nil:
 		tx.edits = append(tx.edits, back)
 		tx.ends = append(tx.ends, backEnds)
+		b.trimUndo()
 	case b.open == 0 && kind != editOther && len(b.undo) > 0 && b.undo[len(b.undo)-1].kind == kind &&
 		b.undo[len(b.undo)-1].owner == owner && (now.Sub(b.lastEdit) < groupTimeout || kind == editCompose && !b.lastEdit.IsZero()):
 		tx := &b.undo[len(b.undo)-1]
 		tx.edits = append(tx.edits, back)
 		tx.ends = append(tx.ends, backEnds)
+		b.trimUndo()
 	default:
 		if n := len(b.undo); n > 0 {
 			b.undo[n-1].settle()
@@ -604,9 +610,7 @@ func (b *Buffer) editEnds(edits []Edit, codes []string, kind editKind, owner, se
 			tx.before, tx.beforeEnds, tx.composing = before, beforeEnds.codes, true
 		}
 		b.undo = append(b.undo, tx)
-		if len(b.undo) > undoMax {
-			b.undo = slices.Delete(b.undo, 0, len(b.undo)-undoMax)
-		}
+		b.trimUndo()
 		if b.open > 0 {
 			b.openTx = &b.undo[len(b.undo)-1]
 		}
@@ -616,6 +620,49 @@ func (b *Buffer) editEnds(edits []Edit, codes []string, kind editKind, owner, se
 }
 
 func compareEdits(a, b Edit) int { return cmp.Compare(a.Start, b.Start) }
+
+// Posse: trimUndo 按条数（undoMax）与总文本字节（undoMaxBytes）双重收口撤销栈，始终保留最新一条。
+func (b *Buffer) trimUndo() {
+	if len(b.undo) > undoMax {
+		b.undo = slices.Delete(b.undo, 0, len(b.undo)-undoMax)
+	}
+	if len(b.undo) <= 1 {
+		return
+	}
+	total := 0
+	for i := range b.undo {
+		total += b.undo[i].textBytes()
+	}
+	if total <= undoMaxBytes {
+		return
+	}
+	drop := 0
+	for drop < len(b.undo)-1 && total > undoMaxBytes {
+		total -= b.undo[drop].textBytes()
+		drop++
+	}
+	if drop > 0 {
+		b.undo = slices.Delete(b.undo, 0, drop)
+		if b.openTx != nil && len(b.undo) > 0 {
+			b.openTx = &b.undo[len(b.undo)-1]
+		}
+	}
+}
+
+func (tx *transaction) textBytes() int {
+	n := 0
+	for _, list := range tx.edits {
+		for _, e := range list {
+			n += len(e.Text)
+		}
+	}
+	for _, list := range tx.ends {
+		for _, s := range list {
+			n += len(s)
+		}
+	}
+	return n
+}
 
 // replace returns the text edits make of the buffer's, its line endings
 // and their changes, nil when they change nothing, recording nothing;

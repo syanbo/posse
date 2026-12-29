@@ -257,7 +257,7 @@ func (t *Terminal) clipboardRead(req vt.ClipboardRead) (vt.ClipboardReply, vt.Cl
 		// Kitty does.
 		r.ask = false
 	}
-	t.clipReads = append(t.clipReads, r)
+	t.clipReads = queue(t.clipReads, r) // Posse: 复用 maxQueued 上限，避免未挂载终端积压无限读请求
 	t.redraw()
 	return vt.ClipboardReply{Deferred: r.deferred}, vt.ClipboardDeferred
 }
@@ -270,7 +270,13 @@ const maxQueued = 16
 // queue appends v to q, which keeps maxQueued at most.
 func queue[T any](q []T, v T) []T {
 	if len(q) >= maxQueued {
-		q = append(q[:0], q[len(q)-maxQueued+1:]...)
+		var zero T
+		old := len(q)
+		copy(q, q[old-maxQueued+1:])
+		for i := maxQueued - 1; i < old; i++ {
+			q[i] = zero
+		}
+		q = q[:maxQueued-1]
 	}
 	return append(q, v)
 }

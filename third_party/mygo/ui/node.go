@@ -768,7 +768,7 @@ func (e *engine) recycle() {
 		// A new generation, and removed until made again: Elements of the
 		// node it was are no longer valid, though it is free.
 		old := &e.nodes[id]
-		isText := old.kind == kindText
+		isText := old.kind == kindText || old.kind == kindRun // Posse: RichText 的 kindRun 同样写入 e.texts[id]，回收时一并清空
 		gen := old.gen + 1
 		*old = node{gen: gen, flags: flagRemoved}
 		if isText {

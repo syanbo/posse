@@ -593,6 +593,7 @@ func (t *styleTable) canonState(o *cstyle) *cstyle {
 		t.states = map[uint64][]*cstyle{}
 	}
 	t.states[h] = append(t.states[h], k)
+	t.grown++ // Posse: 计入新增状态样式，避免 hashOwn 复用路径绕过 sweep
 	return k
 }
 
@@ -625,6 +626,7 @@ func (t *styleTable) join(a, o *cstyle) *cstyle {
 		t.joined = map[[2]*cstyle]*cstyle{}
 	}
 	t.joined[k] = m
+	t.grown++ // Posse: 计入新增组合样式，避免 hashOwn 复用路径绕过 sweep
 	return m
 }
 
