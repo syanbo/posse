@@ -11,19 +11,18 @@ import (
 	"time"
 
 	"posse/internal/agent"
-	"posse/internal/daemon"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
 
-func cmdRoleList(e *env, args []string) error {
-	fs := flag.NewFlagSet("role list", flag.ContinueOnError)
+func cmdBotList(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot list", flag.ContinueOnError)
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse role list")
+		return fmt.Errorf("usage: posse bot list")
 	}
 	var out struct {
 		Bots []store.Bot `json:"bots"`
@@ -33,7 +32,7 @@ func cmdRoleList(e *env, args []string) error {
 	}
 	return e.emit(out, func() {
 		if len(out.Bots) == 0 {
-			fmt.Fprintln(e.out, "(no roles configured; run `posse role init-presets` or `posse role add --name <name>`)")
+			fmt.Fprintln(e.out, "(no bots configured; run `posse bot init-presets` or `posse bot add --name <name>`)")
 			return
 		}
 		for _, r := range out.Bots {
@@ -59,19 +58,19 @@ func cmdRoleList(e *env, args []string) error {
 	})
 }
 
-func cmdRoleShow(e *env, args []string) error {
-	fs := flag.NewFlagSet("role show", flag.ContinueOnError)
+func cmdBotShow(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot show", flag.ContinueOnError)
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "role show"); err != nil {
+	if err := need(pos, 1, "bot show"); err != nil {
 		return err
 	}
 	if len(pos) > 1 {
-		return fmt.Errorf("usage: posse role show <role>")
+		return fmt.Errorf("usage: posse bot show <bot>")
 	}
-	type roleShowUsage struct {
+	type botShowUsage struct {
 		BotID       string                     `json:"botId"`
 		Discussions []store.BotDiscussionUsage `json:"discussions"`
 		Schedules   []struct {
@@ -91,33 +90,33 @@ func cmdRoleShow(e *env, args []string) error {
 		DeleteBlockedBy []string `json:"deleteBlockedBy,omitempty"`
 	}
 	var detail struct {
-		Role        store.Bot     `json:"role"`
-		Soul        string        `json:"soul"`
-		SoulBytes   int           `json:"soulBytes"`
-		Memory      string        `json:"memory"`
-		MemoryBytes int           `json:"memoryBytes"`
-		Usage       roleShowUsage `json:"usage"`
+		Bot         store.Bot    `json:"bot"`
+		Soul        string       `json:"soul"`
+		SoulBytes   int          `json:"soulBytes"`
+		Memory      string       `json:"memory"`
+		MemoryBytes int          `json:"memoryBytes"`
+		Usage       botShowUsage `json:"usage"`
 	}
-	if err := e.call("bot.detail", map[string]string{"role": pos[0]}, &detail); err != nil {
+	if err := e.call("bot.detail", map[string]string{"bot": pos[0]}, &detail); err != nil {
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
-			if gerr := e.call("bot.get", map[string]string{"role": pos[0]}, &detail.Role); gerr != nil {
+			if gerr := e.call("bot.get", map[string]string{"bot": pos[0]}, &detail.Bot); gerr != nil {
 				return gerr
 			}
 		} else {
 			return err
 		}
 	}
-	r := detail.Role
-	type roleShowOut struct {
+	r := detail.Bot
+	type botShowOut struct {
 		store.Bot
-		Soul        string        `json:"soul,omitempty"`
-		SoulBytes   int           `json:"soulBytes,omitempty"`
-		Memory      string        `json:"memory,omitempty"`
-		MemoryBytes int           `json:"memoryBytes,omitempty"`
-		Usage       roleShowUsage `json:"usage"`
+		Soul        string       `json:"soul,omitempty"`
+		SoulBytes   int          `json:"soulBytes,omitempty"`
+		Memory      string       `json:"memory,omitempty"`
+		MemoryBytes int          `json:"memoryBytes,omitempty"`
+		Usage       botShowUsage `json:"usage"`
 	}
-	out := roleShowOut{
+	out := botShowOut{
 		Bot:         r,
 		Soul:        detail.Soul,
 		SoulBytes:   detail.SoulBytes,
@@ -203,10 +202,10 @@ func cmdRoleShow(e *env, args []string) error {
 	})
 }
 
-func cmdRoleAdd(e *env, args []string) error {
-	fs := flag.NewFlagSet("role add", flag.ContinueOnError)
-	name := fs.String("name", "", "role display name")
-	desc := fs.String("desc", "", "role summary or responsibilities")
+func cmdBotAdd(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot add", flag.ContinueOnError)
+	name := fs.String("name", "", "bot display name")
+	desc := fs.String("desc", "", "bot summary or responsibilities")
 	soul := fs.String("soul", "", "optional SOUL.md persona and instructions")
 	agentName := fs.String("agent", "", "agent name (claude|codex|antigravity|grok|opencode)")
 	model := fs.String("model", "", "default model")
@@ -227,7 +226,7 @@ func cmdRoleAdd(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 0 || strings.TrimSpace(*name) == "" {
-		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--sandbox readonly|workspace|host] [--workspace W] [--color 0..5] [--avatar PATH] [--write-path P]... [--read-only-host HOST]... [--trusted-script PATH]... [--allow-mcp-server NAME]... [--allow-plugin ID]...")
+		return fmt.Errorf("usage: posse bot add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--sandbox readonly|workspace|host] [--workspace W] [--color 0..5] [--avatar PATH] [--write-path P]... [--read-only-host HOST]... [--trusted-script PATH]... [--allow-mcp-server NAME]... [--allow-plugin ID]...")
 	}
 	params := map[string]any{
 		"name":               *name,
@@ -255,14 +254,14 @@ func cmdRoleAdd(e *env, args []string) error {
 		return err
 	}
 	return e.emit(saved, func() {
-		fmt.Fprintf(e.out, "saved role %s (%s)\n", saved.ID, saved.Name)
+		fmt.Fprintf(e.out, "saved bot %s (%s)\n", saved.ID, saved.Name)
 	})
 }
 
-func cmdRoleEdit(e *env, args []string) error {
-	fs := flag.NewFlagSet("role edit", flag.ContinueOnError)
-	name := fs.String("name", "", "new role name")
-	desc := fs.String("desc", "", "new role summary or responsibilities")
+func cmdBotEdit(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot edit", flag.ContinueOnError)
+	name := fs.String("name", "", "new bot name")
+	desc := fs.String("desc", "", "new bot summary or responsibilities")
 	soul := fs.String("soul", "", "replace SOUL.md persona instructions")
 	agentName := fs.String("agent", "", "agent name")
 	model := fs.String("model", "", "default model")
@@ -289,17 +288,17 @@ func cmdRoleEdit(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "role edit"); err != nil {
+	if err := need(pos, 1, "bot edit"); err != nil {
 		return err
 	}
 	if len(pos) > 1 {
-		return fmt.Errorf("usage: posse role edit <role> [--name N] [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--sandbox readonly|workspace|host] [--clear-sandbox] [--workspace W] [--color 0..5] [--avatar PATH] [--clear-avatar]")
+		return fmt.Errorf("usage: posse bot edit <bot> [--name N] [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--sandbox readonly|workspace|host] [--clear-sandbox] [--workspace W] [--color 0..5] [--avatar PATH] [--clear-avatar]")
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
 	var cur store.Bot
-	if err := e.call("bot.get", map[string]string{"role": pos[0]}, &cur); err != nil {
+	if err := e.call("bot.get", map[string]string{"bot": pos[0]}, &cur); err != nil {
 		return err
 	}
 	if set["name"] {
@@ -407,44 +406,44 @@ func cmdRoleEdit(e *env, args []string) error {
 		return err
 	}
 	return e.emit(saved, func() {
-		fmt.Fprintf(e.out, "updated role %s (%s)\n", saved.ID, saved.Name)
+		fmt.Fprintf(e.out, "updated bot %s (%s)\n", saved.ID, saved.Name)
 	})
 }
 
-func cmdRoleRm(e *env, args []string) error {
-	fs := flag.NewFlagSet("role rm", flag.ContinueOnError)
+func cmdBotRm(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot rm", flag.ContinueOnError)
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "role rm"); err != nil {
+	if err := need(pos, 1, "bot rm"); err != nil {
 		return err
 	}
 	if len(pos) > 1 {
-		return fmt.Errorf("usage: posse role rm <role>")
+		return fmt.Errorf("usage: posse bot rm <bot>")
 	}
 	var out struct {
 		Deleted string `json:"deleted"`
 	}
 	if err := e.call("bot.delete", map[string]string{
-		"role":   pos[0],
+		"bot":    pos[0],
 		"caller": os.Getenv("POSSE_TERMINAL_ID"),
 	}, &out); err != nil {
 		return err
 	}
 	return e.emit(out, func() {
-		fmt.Fprintf(e.out, "removed role %s\n", out.Deleted)
+		fmt.Fprintf(e.out, "removed bot %s\n", out.Deleted)
 	})
 }
 
-func cmdRoleInitPresets(e *env, args []string) error {
-	fs := flag.NewFlagSet("role init-presets", flag.ContinueOnError)
+func cmdBotInitPresets(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot init-presets", flag.ContinueOnError)
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse role init-presets")
+		return fmt.Errorf("usage: posse bot init-presets")
 	}
 	var out struct {
 		Added []store.Bot `json:"added"`
@@ -454,23 +453,23 @@ func cmdRoleInitPresets(e *env, args []string) error {
 		return err
 	}
 	return e.emit(out, func() {
-		fmt.Fprintf(e.out, "added %d preset role(s), %d total\n", len(out.Added), len(out.Bots))
+		fmt.Fprintf(e.out, "added %d preset bot(s), %d total\n", len(out.Added), len(out.Bots))
 	})
 }
 
-func cmdRoleReorder(e *env, args []string) error {
-	fs := flag.NewFlagSet("role reorder", flag.ContinueOnError)
+func cmdBotReorder(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot reorder", flag.ContinueOnError)
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) == 0 {
-		return fmt.Errorf("usage: posse role reorder <role>...")
+		return fmt.Errorf("usage: posse bot reorder <bot>...")
 	}
 	ids := make([]string, 0, len(pos))
 	for _, sel := range pos {
 		var r store.Bot
-		if err := e.call("bot.get", map[string]string{"role": sel}, &r); err != nil {
+		if err := e.call("bot.get", map[string]string{"bot": sel}, &r); err != nil {
 			return err
 		}
 		ids = append(ids, r.ID)
@@ -491,25 +490,25 @@ func cmdRoleReorder(e *env, args []string) error {
 	})
 }
 
-func cmdRoleMemory(e *env, args []string) error {
-	fs := flag.NewFlagSet("role memory", flag.ContinueOnError)
-	selfFlag := fs.Bool("self", false, "target the current terminal's bound role")
-	setText := fs.String("set", "", "replace role long-term memory content")
-	appendText := fs.String("append", "", "append a note to role long-term memory")
-	clearMem := fs.Bool("clear", false, "clear role long-term memory")
+func cmdBotMemory(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot memory", flag.ContinueOnError)
+	selfFlag := fs.Bool("self", false, "target the current terminal's bound bot")
+	setText := fs.String("set", "", "replace bot long-term memory content")
+	appendText := fs.String("append", "", "append a note to bot long-term memory")
+	clearMem := fs.Bool("clear", false, "clear bot long-term memory")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if *selfFlag && len(pos) > 0 {
-		return fmt.Errorf("cannot combine --self with explicit role")
+		return fmt.Errorf("cannot combine --self with explicit bot")
 	}
 	if !*selfFlag {
-		if err := need(pos, 1, "role memory"); err != nil {
+		if err := need(pos, 1, "bot memory"); err != nil {
 			return err
 		}
 		if len(pos) > 1 {
-			return fmt.Errorf("usage: posse role memory (<role> | --self) [--set TEXT | --append TEXT | --clear]")
+			return fmt.Errorf("usage: posse bot memory (<bot> | --self) [--set TEXT | --append TEXT | --clear]")
 		}
 	}
 	visited := map[string]bool{}
@@ -525,21 +524,18 @@ func cmdRoleMemory(e *env, args []string) error {
 	}
 
 	type memResp struct {
-		ID                string `json:"id"`
-		Content           string `json:"content"`
-		Bytes             int    `json:"bytes"`
-		InjectLimitBytes  int    `json:"injectLimitBytes,omitempty"`
-		InjectTruncated   bool   `json:"injectTruncated,omitempty"`
-		Entries           int    `json:"entries,omitempty"`
-		AnchoredEntries   int    `json:"anchoredEntries,omitempty"`
-		UnanchoredEntries int    `json:"unanchoredEntries,omitempty"`
+		ID               string `json:"id"`
+		Content          string `json:"content"`
+		Bytes            int    `json:"bytes"`
+		InjectLimitBytes int    `json:"injectLimitBytes,omitempty"`
+		InjectTruncated  bool   `json:"injectTruncated,omitempty"`
 	}
 	baseParams := func() map[string]any {
 		m := map[string]any{"caller": os.Getenv("POSSE_TERMINAL_ID")}
 		if *selfFlag {
 			m["self"] = true
 		} else {
-			m["role"] = pos[0]
+			m["bot"] = pos[0]
 		}
 		return m
 	}
@@ -575,21 +571,10 @@ func cmdRoleMemory(e *env, args []string) error {
 		out.InjectLimitBytes = 4000
 		out.InjectTruncated = out.Bytes > out.InjectLimitBytes
 	}
-	if out.Entries == 0 && out.Content != "" {
-		entries, anchored := daemon.AnalyzeRoleMemory(out.Content)
-		out.Entries = entries
-		out.AnchoredEntries = anchored
-		out.UnanchoredEntries = entries - anchored
-	}
 	wrote := visited["set"] || visited["append"]
 	return e.emit(out, func() {
-		if wrote {
-			if out.InjectTruncated && out.InjectLimitBytes > 0 {
-				fmt.Fprintf(e.errOut, "(note: MEMORY.md is %d/%d bytes; older entries exceed prompt injection budget — compact with --set)\n", out.Bytes, out.InjectLimitBytes)
-			}
-			if out.UnanchoredEntries > 0 {
-				fmt.Fprintf(e.errOut, "(tip: %d/%d memory entries lack L2 provenance refs; prefer adding (ref: file.go | commit SHA | TestName | session ID#seq))\n", out.UnanchoredEntries, out.Entries)
-			}
+		if wrote && out.InjectTruncated && out.InjectLimitBytes > 0 {
+			fmt.Fprintf(e.errOut, "(note: MEMORY.md is %d/%d bytes; older entries exceed prompt injection budget — compact with --set)\n", out.Bytes, out.InjectLimitBytes)
 		}
 		if out.Content == "" {
 			fmt.Fprintln(e.out, "(empty)")
@@ -599,24 +584,24 @@ func cmdRoleMemory(e *env, args []string) error {
 	})
 }
 
-func cmdRoleSoul(e *env, args []string) error {
-	fs := flag.NewFlagSet("role soul", flag.ContinueOnError)
-	selfFlag := fs.Bool("self", false, "target the current terminal's bound role")
-	setText := fs.String("set", "", "replace role SOUL.md content")
-	clearSoul := fs.Bool("clear", false, "clear role SOUL.md")
+func cmdBotSoul(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot soul", flag.ContinueOnError)
+	selfFlag := fs.Bool("self", false, "target the current terminal's bound bot")
+	setText := fs.String("set", "", "replace bot SOUL.md content")
+	clearSoul := fs.Bool("clear", false, "clear bot SOUL.md")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if *selfFlag && len(pos) > 0 {
-		return fmt.Errorf("cannot combine --self with explicit role")
+		return fmt.Errorf("cannot combine --self with explicit bot")
 	}
 	if !*selfFlag {
-		if err := need(pos, 1, "role soul"); err != nil {
+		if err := need(pos, 1, "bot soul"); err != nil {
 			return err
 		}
 		if len(pos) > 1 {
-			return fmt.Errorf("usage: posse role soul (<role> | --self) [--set TEXT | --clear]")
+			return fmt.Errorf("usage: posse bot soul (<bot> | --self) [--set TEXT | --clear]")
 		}
 	}
 	visited := map[string]bool{}
@@ -635,7 +620,7 @@ func cmdRoleSoul(e *env, args []string) error {
 	if *selfFlag {
 		p["self"] = true
 	} else {
-		p["role"] = pos[0]
+		p["bot"] = pos[0]
 	}
 	var out soulResp
 	switch {
@@ -664,70 +649,6 @@ func cmdRoleSoul(e *env, args []string) error {
 		}
 		fmt.Fprintln(e.out, out.Content)
 	})
-}
-
-const roleLearnGuideText = `# Posse Learn: Capture Reusable Lessons
-
-Use this guide when the user explicitly invokes posse-learn to persist durable lessons from the current session.
-Present your proposed diff and questions to the user in the language used in the conversation.
-
-## 1. Discover the Lesson
-- If the user passed a focus argument, capture that lesson directly.
-- Otherwise, review recent turns for explicit user corrections, failed attempts vs. the eventual fix, and root causes.
-- If the session produced nothing durable or reusable, say so plainly and stop without proposing edits.
-
-## 2. Inspect Existing Context First
-- If POSSE_BOT_ID is set (a role-bound terminal):
-  - Read current files before proposing changes:
-    posse role memory --self
-    posse role soul --self
-- If POSSE_BOT_ID is empty (an unbound workspace terminal) or the lesson spans multiple roles:
-  - Run: posse role list
-  - Read each candidate role's memory/soul if needed:
-    posse role memory <role>
-    posse role soul <role>
-- If Posse daemon is unavailable, fall back to proposing edits for the repository's AGENTS.md only.
-
-## 3. Route Each Lesson to the Right Home & Attach L2 Provenance Anchors
-- Role MEMORY.md (default for role-specific lessons): recurring conventions, pitfalls, debugging recipes, and commands for that role.
-  - Format every bullet with a date and at least one verifiable L2 provenance anchor so future sessions can verify in one hop whether the rule still holds after refactors:
-    - [YYYY-MM-DD] <concise rule or fix> (ref: <path/file.go[:line] | commit SHA | TestName | session <id>#<seq>>)
-  - Keep entries concise; prefer merging or replacing superseded bullets whose (ref: ...) targets moved or changed rather than stacking conflicting rules.
-  - Prompt injection is capped at 4000 bytes (newest trailing entries win when oversized); when approaching 4000 bytes, propose a deduplicated/compacted --set replacement.
-- Role SOUL.md (low-frequency): changes to persona, tone, decision posture, or review principles. Never put hard permission/write-path limits only in SOUL.md; those belong in structured role settings.
-- Repository AGENTS.md: build, test, or workflow invariants that apply to every role working in this repository.
-
-## 4. Handle Multi-Role and Unbound Sessions
-- Multi-role lessons: split into one numbered proposal with separate target sections (for example: [1] Frontend -> MEMORY.md, [2] Backend -> MEMORY.md, [3] AGENTS.md) so the user can approve all or pick specific numbers.
-- Unbound sessions: put repo-wide rules in AGENTS.md; for role-specific lessons, name the candidate role in the proposal (or list candidate roles and ask the user to choose if ambiguous). Never guess silently.
-
-## 5. Mandatory Proposal Before Writing
-- NEVER modify role memory, SOUL.md, or AGENTS.md before the user explicitly approves your proposal.
-- Print a clear numbered proposal showing: target (role + file or AGENTS.md), exact lines to add/update/remove, and brief rationale.
-- Wait for explicit user confirmation.
-
-## 6. Apply After Approval (Respecting Read-Only Boundaries)
-- Editable sessions (ask / skip / unbound):
-  - Append a new note atomically: posse role memory (--self | <role>) --append "<concise bullet>"
-  - Replace/compact memory:        posse role memory (--self | <role>) --set "<full markdown>"
-  - Update SOUL.md:                posse role soul (--self | <role>) --set "<full markdown>"
-- Strict read-only sessions (POSSE_READONLY=1):
-  - ONLY self-append to MEMORY.md is permitted (<= 1024 bytes, interactive terminals only; Feishu and scheduled runs are rejected):
-    posse role memory --self --append "<concise bullet>"
-  - Read-only sessions CANNOT edit SOUL.md, replace/clear MEMORY.md, modify other roles, or edit repository AGENTS.md. For those targets, print the exact suggested diff or command for the user to apply.
-`
-
-func cmdRoleLearnGuide(e *env, args []string) error {
-	fs := flag.NewFlagSet("role learn-guide", flag.ContinueOnError)
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse bot learn-guide")
-	}
-	fmt.Fprint(e.out, roleLearnGuideText)
-	return nil
 }
 
 func cmdBotChat(e *env, args []string) error {
@@ -784,7 +705,7 @@ func cmdBotChat(e *env, args []string) error {
 		Created    bool             `json:"created"`
 	}
 	if err := e.call("bot.chat.open", map[string]string{
-		"role":        pos[0],
+		"bot":         pos[0],
 		"workspaceId": strings.TrimSpace(*ws),
 		"caller":      os.Getenv("POSSE_TERMINAL_ID"),
 	}, &out); err != nil {
@@ -813,7 +734,7 @@ func cmdBotChatReset(e *env, args []string) error {
 		Member     store.Member     `json:"member"`
 	}
 	if err := e.call("bot.chat.reset", map[string]string{
-		"role":   pos[0],
+		"bot":    pos[0],
 		"caller": os.Getenv("POSSE_TERMINAL_ID"),
 	}, &out); err != nil {
 		return err
@@ -874,7 +795,7 @@ func cmdBotGenerate(e *env, args []string) error {
 		return err
 	}
 	var out struct {
-		Role      store.Bot `json:"role"`
+		Bot       store.Bot `json:"bot"`
 		Soul      string    `json:"soul,omitempty"`
 		Generator string    `json:"generator"`
 	}
@@ -885,9 +806,9 @@ func cmdBotGenerate(e *env, args []string) error {
 		return err
 	}
 	return e.emit(out, func() {
-		fmt.Fprintf(e.out, "generated bot draft %q via %s (agent=%s perm=%s)\n", out.Role.Name, out.Generator, dash(out.Role.Agent), out.Role.Permission)
-		if out.Role.Description != "" {
-			fmt.Fprintf(e.out, "description: %s\n", out.Role.Description)
+		fmt.Fprintf(e.out, "generated bot draft %q via %s (agent=%s perm=%s)\n", out.Bot.Name, out.Generator, dash(out.Bot.Agent), out.Bot.Permission)
+		if out.Bot.Description != "" {
+			fmt.Fprintf(e.out, "description: %s\n", out.Bot.Description)
 		}
 	})
 }
@@ -921,7 +842,7 @@ func cmdBotUsage(e *env, args []string) error {
 		} `json:"terminals"`
 		DeleteBlockedBy []string `json:"deleteBlockedBy,omitempty"`
 	}
-	if err := e.call("bot.usage", map[string]string{"role": pos[0]}, &out); err != nil {
+	if err := e.call("bot.usage", map[string]string{"bot": pos[0]}, &out); err != nil {
 		return err
 	}
 	return e.emit(out, func() {
@@ -957,7 +878,7 @@ func cmdBotChatCreate(e *env, args []string) error {
 		Created    bool             `json:"created"`
 	}
 	if err := e.call("bot.chat.create", map[string]any{
-		"role":        pos[0],
+		"bot":         pos[0],
 		"workspaceId": strings.TrimSpace(*ws),
 		"title":       strings.TrimSpace(*title),
 		"parentKey":   strings.TrimSpace(*parent),
@@ -1066,7 +987,7 @@ func cmdBotChatSend(e *env, args []string) error {
 		Created    bool             `json:"created"`
 	}
 	if err := e.call("bot.chat.open", map[string]string{
-		"role":        botSel,
+		"bot":         botSel,
 		"workspaceId": strings.TrimSpace(*ws),
 		"caller":      os.Getenv("POSSE_TERMINAL_ID"),
 	}, &opened); err != nil {

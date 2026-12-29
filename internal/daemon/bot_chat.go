@@ -17,8 +17,8 @@ import (
 	"posse/internal/userprofile"
 )
 
-// roleChatGroupItem 描述挂在某个机器人名下的飞书同事群分身及其当前活跃会话摘要。
-type roleChatGroupItem struct {
+// botChatGroupItem 描述挂在某个机器人名下的飞书同事群分身及其当前活跃会话摘要。
+type botChatGroupItem struct {
 	BotID         string                   `json:"botId"`
 	BotName       string                   `json:"botName"`
 	ChatID        string                   `json:"chatId"`
@@ -29,8 +29,8 @@ type roleChatGroupItem struct {
 	Discussion    *store.DiscussionSummary `json:"discussion,omitempty"`
 }
 
-// roleChatTaskItem 描述聚合到某个机器人名下展示的运行中任务终端（供移动端与桌面端对齐展示与直达）。
-type roleChatTaskItem struct {
+// botChatTaskItem 描述聚合到某个机器人名下展示的运行中任务终端（供移动端与桌面端对齐展示与直达）。
+type botChatTaskItem struct {
 	TerminalID     string    `json:"terminalId"`
 	WorkspaceID    string    `json:"workspaceId"`
 	WorktreeID     string    `json:"worktreeId"`
@@ -50,22 +50,22 @@ type roleChatTaskItem struct {
 	CreatedAt      time.Time `json:"createdAt"`
 }
 
-// roleChatItem 汇总单个机器人的多条并行 1:1 直聊、飞书单聊绑定、名下飞书同事群分身与运行中任务终端。
-type roleChatItem struct {
+// botChatItem 汇总单个机器人的多条并行 1:1 直聊、飞书单聊绑定、名下飞书同事群分身与运行中任务终端。
+type botChatItem struct {
 	Bot           store.Bot                 `json:"bot"`
 	DirectChat    *store.DiscussionSummary  `json:"directChat,omitempty"`
 	Chats         []store.DiscussionSummary `json:"chats,omitempty"`
 	LarkDMAppID   string                    `json:"larkDmAppId,omitempty"`
 	LarkDMAppName string                    `json:"larkDmAppName,omitempty"`
-	LarkGroups    []roleChatGroupItem       `json:"larkGroups,omitempty"`
-	Tasks         []roleChatTaskItem        `json:"tasks,omitempty"`
+	LarkGroups    []botChatGroupItem        `json:"larkGroups,omitempty"`
+	Tasks         []botChatTaskItem         `json:"tasks,omitempty"`
 }
 
-// roleChatList 返回全量机器人的 1:1 直聊与飞书会话视图（供桌面侧栏与移动端共用）。
-func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, error) {
-	roles, err := d.store.BotsContext(ctx)
+// botChatList 返回全量机器人的 1:1 直聊与飞书会话视图（供桌面侧栏与移动端共用）。
+func (d *Daemon) botChatList(ctx context.Context, _ json.RawMessage) (any, error) {
+	bots, err := d.store.BotsContext(ctx)
 	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "list roles: %v", err)
+		return nil, rpc.Errorf(rpc.CodeInternal, "list bots: %v", err)
 	}
 	summaries, err := d.store.DiscussionSummariesContext(ctx)
 	if err != nil {
@@ -76,7 +76,7 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 
 	// 建立索引：按 discussion key、按 bot_id（多条并行会话，已按最近变更倒序）、按 (larkBotID, larkChatID)
 	byKey := make(map[string]store.DiscussionSummary, len(summaries))
-	chatsByRole := make(map[string][]store.DiscussionSummary)
+	chatsByBot := make(map[string][]store.DiscussionSummary)
 	byLarkChat := make(map[string]store.DiscussionSummary)
 	for _, s := range summaries {
 		if s.Status != store.DiscussionActive || s.Mirror {
@@ -84,7 +84,7 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 		}
 		byKey[s.Key] = s
 		if s.BotID != "" {
-			chatsByRole[s.BotID] = append(chatsByRole[s.BotID], s)
+			chatsByBot[s.BotID] = append(chatsByBot[s.BotID], s)
 		}
 		if s.Lark && s.LarkBotID != "" && s.LarkChatID != "" {
 			byLarkChat[s.LarkBotID+"\x00"+s.LarkChatID] = s
@@ -104,19 +104,19 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 		}
 	}
 
-	tasksByRole := d.roleChatTasksByBot(ctx, roles)
-	liveBots := make(map[string]bool, len(roles))
-	itemIdxByRole := make(map[string]int, len(roles))
-	for i, r := range roles {
+	tasksByBot := d.botChatTasksByBot(ctx, bots)
+	liveBots := make(map[string]bool, len(bots))
+	itemIdxByBot := make(map[string]int, len(bots))
+	for i, r := range bots {
 		liveBots[r.ID] = true
-		itemIdxByRole[r.ID] = i
+		itemIdxByBot[r.ID] = i
 	}
 
 	usedDisc := map[string]bool{}
-	items := make([]roleChatItem, 0, len(roles))
-	for _, r := range roles {
-		it := roleChatItem{Bot: r, Tasks: tasksByRole[r.ID]}
-		if list := chatsByRole[r.ID]; len(list) > 0 {
+	items := make([]botChatItem, 0, len(bots))
+	for _, r := range bots {
+		it := botChatItem{Bot: r, Tasks: tasksByBot[r.ID]}
+		if list := chatsByBot[r.ID]; len(list) > 0 {
 			it.Chats = append([]store.DiscussionSummary(nil), list...)
 			cp := list[0]
 			it.DirectChat = &cp
@@ -148,7 +148,7 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 					continue
 				}
 				eff, noMention := app.EffectiveForChat(ch.ChatID)
-				grp := roleChatGroupItem{
+				grp := botChatGroupItem{
 					BotID:         app.ID,
 					BotName:       cmpOr(app.Name, app.Profile),
 					ChatID:        ch.ChatID,
@@ -185,11 +185,11 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 		if s.Status != store.DiscussionActive || s.Mirror || !s.Lark || usedDisc[s.Key] {
 			continue
 		}
-		ownerID := roleChatLarkOwnerBotID(cfg, liveBots, s)
+		ownerID := botChatLarkOwnerBotID(cfg, liveBots, s)
 		if ownerID == "" {
 			continue
 		}
-		idx, ok := itemIdxByRole[ownerID]
+		idx, ok := itemIdxByBot[ownerID]
 		if !ok {
 			continue
 		}
@@ -205,7 +205,7 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 			chatName = cmpOr(resolveLarkGroupChatName(cfg, d.larkGateway(), s.LarkBotID, s.LarkChatID), chatName)
 		}
 		cp := s
-		items[idx].LarkGroups = append(items[idx].LarkGroups, roleChatGroupItem{
+		items[idx].LarkGroups = append(items[idx].LarkGroups, botChatGroupItem{
 			BotID:      s.LarkBotID,
 			BotName:    appName,
 			ChatID:     s.LarkChatID,
@@ -231,11 +231,11 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 	}, nil
 }
 
-// roleChatLarkOwnerBotID 与桌面端 larkSessionOwnerBotID 同口径：
+// botChatLarkOwnerBotID 与桌面端 larkSessionOwnerBotID 同口径：
 //  1. 优先按 s.LarkBotID 匹配飞书应用配置：个人分身（UserMode）仅采纳显式群覆写 TargetBotID，
 //     普通机器人应用通过 EffectiveForChat 合并按群覆写与应用默认 TargetBotID；
 //  2. 若配置侧未指定或指向的机器人已被删除，回退到会话成员列表中首个存活的全局机器人。
-func roleChatLarkOwnerBotID(cfg lark.Config, liveBots map[string]bool, s store.DiscussionSummary) string {
+func botChatLarkOwnerBotID(cfg lark.Config, liveBots map[string]bool, s store.DiscussionSummary) string {
 	if !s.Lark {
 		return ""
 	}
@@ -270,14 +270,14 @@ func roleChatLarkOwnerBotID(cfg lark.Config, liveBots map[string]bool, s store.D
 	return ""
 }
 
-// roleChatTasksByBot 汇总应聚合在机器人子树下展示的运行中任务终端，口径与桌面端 botTaskOwnerID 对齐：
+// botChatTasksByBot 汇总应聚合在机器人子树下展示的运行中任务终端，口径与桌面端 botTaskOwnerID 对齐：
 // 运行中、非讨论宿主、未手动置顶、归属存活全局机器人且关联了任务；按创建时间倒序排。
-func (d *Daemon) roleChatTasksByBot(ctx context.Context, roles []store.Bot) map[string][]roleChatTaskItem {
-	if len(roles) == 0 {
+func (d *Daemon) botChatTasksByBot(ctx context.Context, bots []store.Bot) map[string][]botChatTaskItem {
+	if len(bots) == 0 {
 		return nil
 	}
-	liveBots := make(map[string]bool, len(roles))
-	for _, r := range roles {
+	liveBots := make(map[string]bool, len(bots))
+	for _, r := range bots {
 		liveBots[r.ID] = true
 	}
 	byWS := d.sessionsByWorkspace()
@@ -331,7 +331,7 @@ func (d *Daemon) roleChatTasksByBot(ctx context.Context, roles []store.Bot) map[
 		}
 	}
 
-	out := map[string][]roleChatTaskItem{}
+	out := map[string][]botChatTaskItem{}
 	for _, s := range cands {
 		tid := workerTasks[s.ID]
 		if tid == "" || discMeta[s.ID].DiscussionID != "" || !s.Running() {
@@ -348,7 +348,7 @@ func (d *Daemon) roleChatTasksByBot(ctx context.Context, roles []store.Bot) map[
 		if w.ProjectID != "" && w.Kind == "main" && projName[w.ProjectID] != "" {
 			wsName = projName[w.ProjectID]
 		}
-		item := roleChatTaskItem{
+		item := botChatTaskItem{
 			TerminalID:    s.ID,
 			WorkspaceID:   s.WorkspaceID,
 			WorktreeID:    wtID,
@@ -391,7 +391,7 @@ func (d *Daemon) roleChatTasksByBot(ctx context.Context, roles []store.Bot) map[
 		out[s.BotID] = append(out[s.BotID], item)
 	}
 	for botID, list := range out {
-		slices.SortFunc(list, func(x, y roleChatTaskItem) int {
+		slices.SortFunc(list, func(x, y botChatTaskItem) int {
 			if !x.CreatedAt.Equal(y.CreatedAt) {
 				if x.CreatedAt.After(y.CreatedAt) {
 					return -1
@@ -450,7 +450,7 @@ func (d *Daemon) openOrCreateBotChatLocked(ctx context.Context, r store.Bot, exp
 	}
 	// 1. 已有本机 1:1 专属直聊则直接复用最近一条（保持 bot.chat.open 幂等语义）
 	if disc, err := d.store.ActiveBotChat(r.ID); err == nil {
-		m, merr := d.ensureRoleMember(ctx, disc, r)
+		m, merr := d.ensureBotMember(ctx, disc, r)
 		if merr != nil {
 			return store.Discussion{}, store.Member{}, false, merr
 		}
@@ -475,7 +475,7 @@ func (d *Daemon) openOrCreateBotChatLocked(ctx context.Context, r store.Bot, exp
 				}
 				_ = d.store.SetDiscussionBot(disc.Key, r.ID)
 				disc.BotID = r.ID
-				m, merr := d.ensureRoleMember(ctx, disc, r)
+				m, merr := d.ensureBotMember(ctx, disc, r)
 				if merr != nil {
 					return store.Discussion{}, store.Member{}, false, merr
 				}
@@ -558,7 +558,7 @@ func (d *Daemon) createBotChatAtLocked(ctx context.Context, r store.Bot, explici
 			return store.Discussion{}, store.Member{}, perr
 		}
 		if parent.Mirror || parent.BotID != r.ID {
-			return store.Discussion{}, store.Member{}, rpc.Errorf(rpc.CodeBadRequest, "parent discussion %q does not belong to role %q", parentKey, r.Name)
+			return store.Discussion{}, store.Member{}, rpc.Errorf(rpc.CodeBadRequest, "parent discussion %q does not belong to bot %q", parentKey, r.Name)
 		}
 		if parent.Status != store.DiscussionActive {
 			return store.Discussion{}, store.Member{}, discError(store.ErrArchived)
@@ -622,7 +622,6 @@ func (d *Daemon) createBotChatAtLocked(ctx context.Context, r store.Bot, explici
 		ID:             store.NewID("mb_"),
 		Discussion:     key,
 		Name:           r.Name,
-		Role:           r.Description,
 		Agent:          agentName,
 		Model:          r.Model,
 		Effort:         r.Effort,
@@ -650,20 +649,20 @@ func (d *Daemon) createBotChatAtLocked(ctx context.Context, r store.Bot, explici
 	return savedD, savedM, nil
 }
 
-func (d *Daemon) resolveRoleForChatMutation(ctx context.Context, caller, id, bot, role string) (store.Bot, error) {
-	if err := d.rejectReadOnlyRoleMutation(ctx, caller); err != nil {
+func (d *Daemon) resolveBotForChatMutation(ctx context.Context, caller, id, bot string) (store.Bot, error) {
+	if err := d.rejectReadOnlyBotMutation(ctx, caller); err != nil {
 		return store.Bot{}, err
 	}
-	sel := cmpOr(strings.TrimSpace(id), cmpOr(strings.TrimSpace(bot), strings.TrimSpace(role)))
+	sel := cmpOr(strings.TrimSpace(id), strings.TrimSpace(bot))
 	if sel == "" {
-		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role is required")
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "bot is required")
 	}
 	r, err := d.store.FindBotContext(ctx, sel)
 	if errors.Is(err, store.ErrNotFound) {
-		return store.Bot{}, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
+		return store.Bot{}, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", sel)
 	}
 	if err != nil {
-		return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "find role: %v", err)
+		return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "find bot: %v", err)
 	}
 	return r, nil
 }
@@ -683,12 +682,11 @@ func botChatResult(disc store.Discussion, m store.Member, created bool, op strin
 	}, nil
 }
 
-// roleChatCreate 为指定机器人新建一条并行 1:1 会话，可独立指定工作项目/工作区与父会话。
-func (d *Daemon) roleChatCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+// botChatCreate 为指定机器人新建一条并行 1:1 会话，可独立指定工作项目/工作区与父会话。
+func (d *Daemon) botChatCreate(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		ID          string `json:"id"`
 		Bot         string `json:"bot"`
-		Role        string `json:"role"`
 		WorkspaceID string `json:"workspaceId,omitempty"`
 		Title       string `json:"title,omitempty"`
 		ParentKey   string `json:"parentKey,omitempty"`
@@ -697,7 +695,7 @@ func (d *Daemon) roleChatCreate(ctx context.Context, raw json.RawMessage) (any, 
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	r, err := d.resolveRoleForChatMutation(ctx, p.Caller, p.ID, p.Bot, p.Role)
+	r, err := d.resolveBotForChatMutation(ctx, p.Caller, p.ID, p.Bot)
 	if err != nil {
 		return nil, err
 	}
@@ -771,8 +769,8 @@ func (d *Daemon) activeWorkerConfigForMember(prevMember, curMember store.Member)
 	return cfg
 }
 
-// roleChatWorkspace 为指定机器人并行会话切换工作项目/工作区（支持跨项目），同时更新会话与成员配置。
-func (d *Daemon) roleChatWorkspace(ctx context.Context, raw json.RawMessage) (any, error) {
+// botChatWorkspace 为指定机器人并行会话切换工作项目/工作区（支持跨项目），同时更新会话与成员配置。
+func (d *Daemon) botChatWorkspace(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		Discussion  string `json:"discussion"`
 		WorkspaceID string `json:"workspaceId"`
@@ -789,9 +787,9 @@ func (d *Daemon) roleChatWorkspace(ctx context.Context, raw json.RawMessage) (an
 	return d.applyBotChatConfig(ctx, p.Caller, p.Discussion, &wsSel, nil, nil, nil, nil)
 }
 
-// roleChatConfig 修改单条机器人直聊会话的运行环境配置（工作区、权限、沙箱边界、模型、思考深度），
+// botChatConfig 修改单条机器人直聊会话的运行环境配置（工作区、权限、沙箱边界、模型、思考深度），
 // 仅作用于当前会话及其成员，绝不修改全局机器人默认配置或其他并行会话。
-func (d *Daemon) roleChatConfig(ctx context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) botChatConfig(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		Discussion  string  `json:"discussion"`
 		WorkspaceID *string `json:"workspaceId,omitempty"`
@@ -817,7 +815,7 @@ func (d *Daemon) roleChatConfig(ctx context.Context, raw json.RawMessage) (any, 
 
 func (d *Daemon) applyBotChatConfig(ctx context.Context, caller, discKey string, wsSel, permPtr, sandboxPtr, modelPtr, effortPtr *string) (any, error) {
 	// 拒绝所有 worker/任务/定时/飞书终端及只读会话调用，防止 ask 等受限 worker 自行提权到 skip 或篡改运行目录。
-	info, err := d.resolveRoleCaller(ctx, caller)
+	info, err := d.resolveBotCaller(ctx, caller)
 	if err != nil {
 		return nil, err
 	}
@@ -982,19 +980,18 @@ func (d *Daemon) applyBotChatConfig(ctx context.Context, caller, discKey string,
 	return res, nil
 }
 
-// roleChatOpen 幂等打开（或新建）指定机器人的 1:1 专属直聊。
-func (d *Daemon) roleChatOpen(ctx context.Context, raw json.RawMessage) (any, error) {
+// botChatOpen 幂等打开（或新建）指定机器人的 1:1 专属直聊。
+func (d *Daemon) botChatOpen(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		ID          string `json:"id"`
 		Bot         string `json:"bot"`
-		Role        string `json:"role"`
 		WorkspaceID string `json:"workspaceId,omitempty"`
 		Caller      string `json:"caller,omitempty"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	r, err := d.resolveRoleForChatMutation(ctx, p.Caller, p.ID, p.Bot, p.Role)
+	r, err := d.resolveBotForChatMutation(ctx, p.Caller, p.ID, p.Bot)
 	if err != nil {
 		return nil, err
 	}
@@ -1035,33 +1032,32 @@ func (d *Daemon) archiveBotChatLocked(ctx context.Context, discKey, reason strin
 	return nil
 }
 
-// roleChatReset 实现桌面与移动端一键 /new：归档当前 1:1 机器人会话或飞书会话（连带清理在途轮次、飞书卡片与 worker），
+// botChatReset 实现桌面与移动端一键 /new：归档当前 1:1 机器人会话或飞书会话（连带清理在途轮次、飞书卡片与 worker），
 // 仅对 1:1 机器人直聊自动重建干净的新会话，保留机器人的 SOUL.md 与 MEMORY.md。
-func (d *Daemon) roleChatReset(ctx context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) botChatReset(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		ID         string `json:"id"`
 		Bot        string `json:"bot"`
-		Role       string `json:"role"`
 		Discussion string `json:"discussion"`
 		Caller     string `json:"caller,omitempty"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
+	if err := d.rejectReadOnlyBotMutation(ctx, p.Caller); err != nil {
 		return nil, err
 	}
 	discKey := strings.TrimSpace(p.Discussion)
-	sel := cmpOr(strings.TrimSpace(p.ID), cmpOr(strings.TrimSpace(p.Bot), strings.TrimSpace(p.Role)))
+	sel := cmpOr(strings.TrimSpace(p.ID), strings.TrimSpace(p.Bot))
 	if discKey == "" && sel == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "role or discussion is required")
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "bot or discussion is required")
 	}
 
 	d.botChatMu.Lock()
 	defer d.botChatMu.Unlock()
 
 	var (
-		role     store.Bot
+		bot      store.Bot
 		disc     store.Discussion
 		bindings []store.LarkBinding
 		err      error
@@ -1081,27 +1077,27 @@ func (d *Daemon) roleChatReset(ctx context.Context, raw json.RawMessage) (any, e
 		}
 	}
 	if sel != "" {
-		role, err = d.store.FindBotContext(ctx, sel)
+		bot, err = d.store.FindBotContext(ctx, sel)
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
+			return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", sel)
 		}
 		if err != nil {
-			return nil, rpc.Errorf(rpc.CodeInternal, "find role: %v", err)
+			return nil, rpc.Errorf(rpc.CodeInternal, "find bot: %v", err)
 		}
 	}
-	// 归属校验：禁止用 role.chat.reset 误归档任意普通讨论，也禁止传入与会话 BotBotID 不匹配的 role
+	// 归属校验：禁止用 bot.chat.reset 误归档任意普通讨论，也禁止传入与会话 BotID 不匹配的 bot
 	if discKey != "" {
-		if disc.BotID != "" && role.ID != "" && disc.BotID != role.ID {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion %q does not belong to role %q", disc.Key, role.Name)
+		if disc.BotID != "" && bot.ID != "" && disc.BotID != bot.ID {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion %q does not belong to bot %q", disc.Key, bot.Name)
 		}
 		if disc.BotID == "" && len(bindings) == 0 {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion %q is not a bot or Feishu chat", disc.Key)
 		}
 	}
 	reopenBotChat := false
-	if discKey == "" && role.ID != "" {
+	if discKey == "" && bot.ID != "" {
 		reopenBotChat = true
-		if existing, eerr := d.store.ActiveBotChat(role.ID); eerr == nil {
+		if existing, eerr := d.store.ActiveBotChat(bot.ID); eerr == nil {
 			disc = existing
 			discKey = existing.Key
 		}
@@ -1137,13 +1133,13 @@ func (d *Daemon) roleChatReset(ctx context.Context, raw json.RawMessage) (any, e
 
 	// 仅 1:1 机器人直聊在 /new 后自动新建一条干净的新会话（保留原会话手动固定的工作项目或跟随机器人默认工作区）；
 	// 飞书同事群重置后不跳入私聊。
-	if reopenBotChat && role.ID != "" {
+	if reopenBotChat && bot.ID != "" {
 		explicitWS := ""
 		wsPinned := false
 		if disc.WorkspacePinned && strings.TrimSpace(disc.WorkspaceID) != "" {
 			explicitWS = disc.WorkspaceID
 			wsPinned = true
-		} else if strings.TrimSpace(role.DefaultWorkspaceID) == "" {
+		} else if strings.TrimSpace(bot.DefaultWorkspaceID) == "" {
 			explicitWS = disc.WorkspaceID
 		}
 		// 重置主聊天时令新主聊天的创建时间严格早于原主聊天及其余并行会话，
@@ -1151,7 +1147,7 @@ func (d *Daemon) roleChatReset(ctx context.Context, raw json.RawMessage) (any, e
 		var nextCreatedAt time.Time
 		if wasPrimary && !disc.CreatedAt.IsZero() {
 			nextCreatedAt = disc.CreatedAt.Add(-time.Millisecond)
-			if others, oerr := d.store.ActiveBotChats(role.ID); oerr == nil {
+			if others, oerr := d.store.ActiveBotChats(bot.ID); oerr == nil {
 				for _, other := range others {
 					if !other.CreatedAt.IsZero() && !other.CreatedAt.After(nextCreatedAt) {
 						nextCreatedAt = other.CreatedAt.Add(-time.Millisecond)
@@ -1159,7 +1155,7 @@ func (d *Daemon) roleChatReset(ctx context.Context, raw json.RawMessage) (any, e
 				}
 			}
 		}
-		nextDisc, nextMember, oerr := d.createBotChatAtLocked(ctx, role, explicitWS, "", disc.ParentKey, wsPinned, nextCreatedAt)
+		nextDisc, nextMember, oerr := d.createBotChatAtLocked(ctx, bot, explicitWS, "", disc.ParentKey, wsPinned, nextCreatedAt)
 		if oerr != nil {
 			var re *rpc.Error
 			if errors.As(oerr, &re) {

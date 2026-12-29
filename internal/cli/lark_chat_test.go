@@ -51,14 +51,14 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 
 	srv := rpc.NewServer()
 	srv.Handle("bot.get", func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p struct{ Role string }
+		var p struct{ Bot string }
 		_ = json.Unmarshal(raw, &p)
 		for _, r := range roles {
-			if r.ID == p.Role || strings.EqualFold(r.Name, p.Role) {
+			if r.ID == p.Bot || strings.EqualFold(r.Name, p.Bot) {
 				return r, nil
 			}
 		}
-		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+		return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.Bot)
 	})
 	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{"bots": roles}, nil
@@ -132,28 +132,28 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 		return &env{home: sockDir, socket: sock, out: out, errOut: &bytes.Buffer{}, json: jsonOut}
 	}
 
-	// edit 按名字解析角色，带上 expectedRev 和 preserveChats，群绑定不丢
-	if err := cmdLarkEdit(newEnv(false), []string{"Ops", "--role-id", "ops helper", "--discussion", "mb_1"}); err != nil {
-		t.Fatalf("edit role-id: %v", err)
+	// edit 按名字解析机器人，带上 expectedRev 和 preserveChats，群绑定不丢
+	if err := cmdLarkEdit(newEnv(false), []string{"Ops", "--bot", "ops helper", "--discussion", "mb_1"}); err != nil {
+		t.Fatalf("edit bot: %v", err)
 	}
 	if storedBot.TargetBotID != "role_ops" || storedBot.DiscussionKey != "mb_1" || len(storedBot.Chats) != 1 {
-		t.Fatalf("edit role-id result: %+v", storedBot)
+		t.Fatalf("edit bot result: %+v", storedBot)
 	}
 	if string(lastSaveParams["preserveChats"]) != "true" || string(lastSaveParams["expectedRev"]) != "7" {
 		t.Fatalf("save params: %v", lastSaveParams)
 	}
 	// 未传的旗标不动，显式空串清除
-	if err := cmdLarkEdit(newEnv(false), []string{"lbot_1", "--role-id", "", "--name", "Ops2"}); err != nil {
-		t.Fatalf("edit clear role: %v", err)
+	if err := cmdLarkEdit(newEnv(false), []string{"lbot_1", "--bot", "", "--name", "Ops2"}); err != nil {
+		t.Fatalf("edit clear bot: %v", err)
 	}
 	if storedBot.TargetBotID != "" || storedBot.DiscussionKey != "mb_1" || storedBot.Name != "Ops2" {
 		t.Fatalf("edit clear result: %+v", storedBot)
 	}
-	// 未知角色报错且不保存
-	if err := cmdLarkEdit(newEnv(false), []string{"lbot_1", "--role-id", "nobody"}); err == nil || !strings.Contains(err.Error(), "not found") {
-		t.Fatalf("expected role not found, got %v", err)
+	// 未知机器人报错且不保存
+	if err := cmdLarkEdit(newEnv(false), []string{"lbot_1", "--bot", "nobody"}); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected bot not found, got %v", err)
 	}
-	// add --id 未传 --role-id/--discussion 时保留现值
+	// add --id 未传 --bot/--discussion 时保留现值
 	if err := cmdLarkAdd(newEnv(false), []string{"--id", "lbot_1", "--profile", "p_1", "--name", "Ops2"}); err != nil {
 		t.Fatalf("add --id: %v", err)
 	}
@@ -161,8 +161,8 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 		t.Fatalf("add --id dropped discussion: %+v", storedBot)
 	}
 
-	// chat set 只改显式字段；绑了角色后旧版覆写字段由常驻进程规整清掉
-	if err := cmdLarkChatSet(newEnv(false), []string{"p_1", "oc_keep", "--role-id", "Ops Helper", "--no-mention", "true"}); err != nil {
+	// chat set 只改显式字段；绑了机器人后旧版覆写字段由常驻进程规整清掉
+	if err := cmdLarkChatSet(newEnv(false), []string{"p_1", "oc_keep", "--bot", "Ops Helper", "--no-mention", "true"}); err != nil {
 		t.Fatalf("chat set: %v", err)
 	}
 	keep, _ := storedBot.ChatOverrideOf("oc_keep")
@@ -243,7 +243,7 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 			Chats []larkChatRow `json:"chats"`
 		}
 	}
-	if err := json.Unmarshal(out.Bytes(), &listed); err != nil || !listed.OK || len(listed.Result.Chats) != 2 || listed.Result.Chats[0].RoleName != "Ops Helper" {
+	if err := json.Unmarshal(out.Bytes(), &listed); err != nil || !listed.OK || len(listed.Result.Chats) != 2 || listed.Result.Chats[0].BotName != "Ops Helper" {
 		t.Fatalf("chat list json: %v %s", err, out.String())
 	}
 	if err := cmdLarkChatList(newEnv(false), []string{"lbot_1", "--joined"}); err != nil {

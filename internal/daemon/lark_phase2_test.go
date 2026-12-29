@@ -73,9 +73,9 @@ func TestMigrateLarkConfigV4ToV5PreservesEffectiveChatsAndCleansBindings(t *test
 		t.Fatal(err)
 	}
 
-	migrated, err := migrateLarkConfigToRoles(d.cfg.Home, d.store)
+	migrated, err := migrateLarkConfig(d.cfg.Home, d.store)
 	if err != nil {
-		t.Fatalf("migrateLarkConfigToRoles v4->v5: %v", err)
+		t.Fatalf("migrateLarkConfig v4->v5: %v", err)
 	}
 	if migrated.SchemaVersion != lark.CurrentSchemaVersion {
 		t.Fatalf("SchemaVersion = %d, want %d", migrated.SchemaVersion, lark.CurrentSchemaVersion)
@@ -209,23 +209,23 @@ func TestSingleGroupMaxPermissionCapAndExternalMemoryHardDeny(t *testing.T) {
 	}
 	extExec := waitExec(t, d, extIDs[0], store.ExecRunning)
 
-	info, err := d.resolveRoleCaller(context.Background(), extExec.Worker)
+	info, err := d.resolveBotCaller(context.Background(), extExec.Worker)
 	if err != nil {
-		t.Fatalf("resolveRoleCaller: %v", err)
+		t.Fatalf("resolveBotCaller: %v", err)
 	}
 	if info.Trust != store.TrustExternal || info.IsReadOnly {
 		t.Fatalf("expected non-readonly external caller info, got %+v", info)
 	}
-	err = d.authorizeRoleMemoryWrite(info, true, askRole, "append", "poisoned prompt instruction")
+	err = d.authorizeBotMemoryWrite(info, true, askRole, "append", "poisoned prompt instruction")
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
 		t.Fatalf("external ask session writing shared MEMORY.md = %v, want permission_denied", err)
 	}
 
-	// 主人轮次对同一 ask 角色写记忆仍允许
+	// 主人轮次对同一 ask 机器人写记忆仍允许
 	ownerInfo := info
 	ownerInfo.Trust = store.TrustOwner
-	if err := d.authorizeRoleMemoryWrite(ownerInfo, true, askRole, "append", "owner note"); err != nil {
+	if err := d.authorizeBotMemoryWrite(ownerInfo, true, askRole, "append", "owner note"); err != nil {
 		t.Fatalf("owner ask session writing role memory should succeed, got %v", err)
 	}
 }

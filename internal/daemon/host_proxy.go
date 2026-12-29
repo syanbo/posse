@@ -326,7 +326,7 @@ func (d *Daemon) hostCall(ctx context.Context, raw json.RawMessage) (any, error)
 				return nil, err
 			}
 		}
-		info, rerr := d.resolveRoleCaller(ctx, p.Caller)
+		info, rerr := d.resolveBotCaller(ctx, p.Caller)
 		if rerr != nil {
 			return nil, rerr
 		}

@@ -89,7 +89,7 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 	if p.Payload.Product != "antigravity" || time.Since(p.At) > antigravityReportFresh || time.Until(p.At) > time.Second {
 		return nil, nil
 	}
-	callerInfo, cerr := d.resolveRoleCaller(ctx, p.Terminal)
+	callerInfo, cerr := d.resolveBotCaller(ctx, p.Terminal)
 	if cerr != nil {
 		return nil, cerr
 	}
@@ -411,8 +411,8 @@ func (d *Daemon) antigravityHook(ctx context.Context, s *session, p hookEventPar
 			!slices.ContainsFunc(payload.Workspaces, func(path string) bool { return resolvePath(path) == dir }) {
 			return hookEventResult{}
 		}
-		if roleText := d.roleBrief(s.BotID); roleText != "" {
-			return hookEventResult{Brief: roleText}
+		if botText := d.botBrief(s.BotID); botText != "" {
+			return hookEventResult{Brief: botText}
 		}
 	}
 	return hookEventResult{}

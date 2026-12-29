@@ -25,7 +25,7 @@ import (
 
 type scheduleInfo struct {
 	store.Schedule
-	RoleName      string             `json:"roleName,omitempty"`
+	BotName       string             `json:"botName,omitempty"`
 	ProjectName   string             `json:"projectName,omitempty"`
 	WorkspaceName string             `json:"workspaceName,omitempty"`
 	UnreadCount   int                `json:"unreadCount"`
@@ -69,7 +69,7 @@ type schedulesView struct {
 	editID         string
 	origWorkspace  string
 	origBotID      string
-	origRoleName   string
+	origBotName    string
 	origLarkBot    string
 	origLarkChat   string
 	larkDirty      bool
@@ -110,7 +110,7 @@ type schedulesView struct {
 	importErr        string
 	importWorkspace  string
 	importName       string
-	importRoleMode   int  // 0 reuse, 1 create, 2 none
+	importBotMode    int  // 0 reuse, 1 create, 2 none
 	importSkillMode  int  // 0 bundle, 1 reuse, 2 none
 	importScripts    bool // 默认 true：安装随包脚本到任务专属目录
 	importInspectKey string
@@ -400,7 +400,7 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 		s.editID = edit.ID
 		s.origWorkspace = edit.WorkspaceName
 		s.origBotID = edit.BotID
-		s.origRoleName = edit.RoleName
+		s.origBotName = edit.BotName
 		s.origLarkBot = edit.NotifyLarkBot
 		s.origLarkChat = edit.NotifyLarkChat
 		s.fName = edit.Name
@@ -437,7 +437,7 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 		s.editID = ""
 		s.origWorkspace = ""
 		s.origBotID = ""
-		s.origRoleName = ""
+		s.origBotName = ""
 		s.origLarkBot = ""
 		s.origLarkChat = ""
 		s.fName = ""
@@ -1140,9 +1140,9 @@ func (a *app) scheduleConfigCard(sc scheduleInfo) {
 			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 				scheduleAgentTile(sc.Agent, smallIcon())
 				bodyText(scheduleAgentLabel(m, sc.Agent), style.FontWeight(style.Weight(fwMedium)))
-				if sc.RoleName != "" {
+				if sc.BotName != "" {
 					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.Shrink(1), style.MinWidth(0)).Children(func() {
-						mutedText(sc.RoleName, style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+						mutedText(sc.BotName, style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
 					})
 				}
 				ui.Text(sc.Expr).Style(style.FontSize(fsCode), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
@@ -1588,15 +1588,15 @@ func (a *app) scheduleDialog() {
 							}
 						})
 					} else if s.fBotID != "" {
-						// 角色列表尚在加载或原角色不在本机列表时保留只读展示并提供显式解绑，避免隐藏全部执行器配置。
-						roleLabel := s.origRoleName
-						if roleLabel == "" {
-							roleLabel = s.fBotID
+						// 机器人列表尚在加载或原机器人不在本机列表时保留只读展示并提供显式解绑，避免隐藏全部执行器配置。
+						botLabel := s.origBotName
+						if botLabel == "" {
+							botLabel = s.fBotID
 						}
 						ui.Column().Style(style.Gap(6)).Children(func() {
 							mutedText(m.SchedRoleLabel())
 							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-								bodyText(roleLabel, style.FontWeight(style.Weight(fwMedium)), style.Shrink(1), style.MinWidth(0), style.MaxLines(1))
+								bodyText(botLabel, style.FontWeight(style.Weight(fwMedium)), style.Shrink(1), style.MinWidth(0), style.MaxLines(1))
 								ui.Spacer()
 								pressable(textButton(m.SchedRoleNone())).OnClick(func() {
 									s.fBotID = ""
@@ -1608,14 +1608,14 @@ func (a *app) scheduleDialog() {
 					}
 				} else if s.fBotID != "" {
 					// 远端视图绝不静默清空 s.fBotID；以只读形式保留显示并允许显式解除绑定。
-					roleLabel := s.origRoleName
-					if roleLabel == "" {
-						roleLabel = s.fBotID
+					botLabel := s.origBotName
+					if botLabel == "" {
+						botLabel = s.fBotID
 					}
 					ui.Column().Style(style.Gap(6)).Children(func() {
 						mutedText(m.SchedRoleLabel())
 						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-							bodyText(roleLabel, style.FontWeight(style.Weight(fwMedium)), style.Shrink(1), style.MinWidth(0), style.MaxLines(1))
+							bodyText(botLabel, style.FontWeight(style.Weight(fwMedium)), style.Shrink(1), style.MinWidth(0), style.MaxLines(1))
 							ui.Spacer()
 							pressable(textButton(m.SchedRoleNone())).OnClick(func() {
 								s.fBotID = ""

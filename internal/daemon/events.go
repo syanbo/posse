@@ -171,7 +171,7 @@ func (d *Daemon) eventsSubscribe(ctx context.Context, raw json.RawMessage, conn 
 			return rpc.Errorf(rpc.CodeBadRequest, "invalid events.subscribe params")
 		}
 	}
-	callerInfo, _ := d.resolveRoleCaller(ctx, p.Caller)
+	callerInfo, _ := d.resolveBotCaller(ctx, p.Caller)
 	topicSet := map[string]bool{}
 	for _, t := range p.Topics {
 		t = strings.ToLower(strings.TrimSpace(t))

@@ -76,7 +76,7 @@ func (d *Daemon) larkStatus(_ context.Context, _ json.RawMessage) (any, error) {
 }
 
 func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
 	var p struct {
@@ -102,18 +102,18 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 	bot := lark.NormalizeBot(p.Bot)
 	if bot.TargetBotID != "" {
 		if len(bot.ReadOnlyHosts) > 0 || len(bot.TrustedScripts) > 0 {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "read-only hosts and trusted scripts are managed on the bound global role")
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "read-only hosts and trusted scripts are managed on the bound global bot")
 		}
 		if d.store != nil {
 			if _, rerr := d.store.FindBot(bot.TargetBotID); rerr != nil {
-				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", bot.TargetBotID)
+				return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", bot.TargetBotID)
 			}
 		}
 	}
 	for _, ch := range bot.Chats {
 		if ch.TargetBotID != "" && d.store != nil {
 			if _, rerr := d.store.FindBot(ch.TargetBotID); rerr != nil {
-				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", ch.TargetBotID)
+				return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", ch.TargetBotID)
 			}
 		}
 	}
@@ -224,7 +224,7 @@ func (d *Daemon) reloadLarkGateway(cfg lark.Config) {
 }
 
 func (d *Daemon) larkBotDelete(ctx context.Context, raw json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
 	var p struct {
@@ -267,7 +267,7 @@ func (d *Daemon) larkBotDelete(ctx context.Context, raw json.RawMessage) (any, e
 }
 
 func (d *Daemon) larkBotToggle(ctx context.Context, raw json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
 	var p struct {
@@ -496,7 +496,7 @@ func buildChatSendersFromMessages(msgs []lark.FetchedMessage, isSelf func(ids ..
 }
 
 func (d *Daemon) larkBotChatSave(ctx context.Context, raw json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
 	var p struct {
@@ -536,7 +536,7 @@ func (d *Daemon) larkBotChatSave(ctx context.Context, raw json.RawMessage) (any,
 }
 
 func (d *Daemon) larkBotChatDelete(ctx context.Context, raw json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
 	var p struct {
@@ -679,9 +679,9 @@ func larkRoutingChanged(a, b lark.BotConfig) bool {
 	return a.Profile != b.Profile || a.DiscussionKey != b.DiscussionKey || a.IsUserMode() != b.IsUserMode()
 }
 
-// rebindLarkMember 不换群聊，只让活跃绑定改由当前生效配置对应的成员接待：绑了角色就让该角色入群（已在群里则复用）；
-// 没绑角色的旧配置就地更新原接待成员。显式工作区和成员不一致时一并改到成员上。
-func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff lark.BotConfig, role *store.Bot) (store.LarkBinding, error) {
+// rebindLarkMember 不换群聊，只让活跃绑定改由当前生效配置对应的成员接待：绑了机器人就让该机器人入群（已在群里则复用）；
+// 未绑机器人的配置就地更新原接待成员。显式工作区和成员不一致时一并改到成员上。
+func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff lark.BotConfig, targetBot *store.Bot) (store.LarkBinding, error) {
 	disc, err := d.store.Discussion(b.DiscussionKey)
 	if err != nil {
 		return b, err
@@ -690,8 +690,8 @@ func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff 
 		return b, errors.New("bound group chat is not an active local group chat")
 	}
 	var m store.Member
-	if role != nil {
-		if m, err = d.ensureRoleMember(ctx, disc, *role); err != nil {
+	if targetBot != nil {
+		if m, err = d.ensureBotMember(ctx, disc, *targetBot); err != nil {
 			return b, err
 		}
 	} else {
@@ -704,7 +704,6 @@ func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff 
 		if !agent.CanJoinDiscussion(next.Agent) {
 			next.Agent, next.Model, next.Effort = "antigravity", "", ""
 		}
-		next.Role = eff.Role
 		if m, _, err = d.commitMemberConfig(cur, next); err != nil {
 			return b, err
 		}
@@ -740,8 +739,7 @@ func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
 		a.Effort != b.Effort ||
 		a.PermissionMode != b.PermissionMode ||
 		a.EffectiveMaxPerm != b.EffectiveMaxPerm ||
-		a.EffectiveMinSandbox != b.EffectiveMinSandbox ||
-		a.Role != b.Role
+		a.EffectiveMinSandbox != b.EffectiveMinSandbox
 }
 
 func (d *Daemon) reconcileLarkBotChanges(ctx context.Context, prevBot, nextBot lark.BotConfig) {
@@ -905,8 +903,8 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 	}
 	prevEff, _ := prevBot.EffectiveForChat(chatID)
 	nextEff, _ := nextBot.EffectiveForChat(chatID)
-	prevResolved, _ := d.resolveBotRole(prevEff)
-	nextResolved, nextRole := d.resolveBotRole(nextEff)
+	prevResolved, _ := d.resolveLarkTargetBot(prevEff)
+	nextResolved, nextTargetBot := d.resolveLarkTargetBot(nextEff)
 	if !larkEffectiveRuntimeChanged(prevResolved, nextResolved) {
 		return
 	}
@@ -975,7 +973,7 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 				nextM.ApplyPending = true
 				_, _, _ = d.commitMemberConfig(m, nextM)
 			}
-			if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextRole); rerr == nil {
+			if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextTargetBot); rerr == nil {
 				continue
 			} else {
 				log.Printf("lark bot %s chat %s: rebind in place failed, retiring binding: %v", nextBot.ID, chatID, rerr)
@@ -1024,26 +1022,26 @@ func (d *Daemon) validateEffectiveLarkBotWithRoleOverride(bot lark.BotConfig, ro
 		}
 	}
 	if norm.ExternalDM != nil && norm.ExternalDM.Policy == lark.ExternalDMAllowlist && (d.store != nil || roleOverride != nil) {
-		extRole, err := lookupRole(norm.ExternalDM.TargetBotID)
+		extBot, err := lookupRole(norm.ExternalDM.TargetBotID)
 		if err != nil {
 			return fmt.Errorf("externalDm.targetBotId %q not found", norm.ExternalDM.TargetBotID)
 		}
-		ag := agent.NormalizeName(extRole.Agent)
+		ag := agent.NormalizeName(extBot.Agent)
 		if ag != "antigravity" && ag != "claude" {
-			return fmt.Errorf("externalDm only supports antigravity or claude roles (got %q)", extRole.Agent)
+			return fmt.Errorf("externalDm only supports antigravity or claude bots (got %q)", extBot.Agent)
 		}
 		ownerWSID := norm.WorkspaceID
 		if norm.OwnerDM != nil && norm.OwnerDM.WorkspaceID != "" {
 			ownerWSID = norm.OwnerDM.WorkspaceID
 		}
 		if ownerWSID == "" {
-			ownerRoleID := norm.TargetBotID
+			ownerBotID := norm.TargetBotID
 			if norm.OwnerDM != nil && norm.OwnerDM.TargetBotID != "" {
-				ownerRoleID = norm.OwnerDM.TargetBotID
+				ownerBotID = norm.OwnerDM.TargetBotID
 			}
-			if ownerRoleID != "" {
-				if ownRole, rerr := lookupRole(ownerRoleID); rerr == nil && ownRole.DefaultWorkspaceID != "" {
-					ownerWSID = ownRole.DefaultWorkspaceID
+			if ownerBotID != "" {
+				if ownBot, rerr := lookupRole(ownerBotID); rerr == nil && ownBot.DefaultWorkspaceID != "" {
+					ownerWSID = ownBot.DefaultWorkspaceID
 				}
 			}
 		}
@@ -1401,7 +1399,7 @@ func (d *Daemon) larkDraftSkip(ctx context.Context, raw json.RawMessage) (any, e
 }
 
 func (d *Daemon) larkUserResume(ctx context.Context, raw json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
 	var p struct {
@@ -1422,7 +1420,7 @@ func (d *Daemon) larkUserResume(ctx context.Context, raw json.RawMessage) (any, 
 }
 
 func (d *Daemon) larkStyleStatus(ctx context.Context, raw json.RawMessage) (any, error) {
-	callerInfo, _ := d.resolveRoleCaller(ctx, "")
+	callerInfo, _ := d.resolveBotCaller(ctx, "")
 	if callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot inspect style status")
 	}
@@ -1442,7 +1440,7 @@ func (d *Daemon) larkStyleStatus(ctx context.Context, raw json.RawMessage) (any,
 
 // larkChatSyncSet 切换指定飞书群会话的「入站旁听同步普通群聊消息」开关，并热重载网关。
 func (d *Daemon) larkChatSyncSet(ctx context.Context, raw json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
 	var p struct {
@@ -1500,8 +1498,8 @@ func (d *Daemon) reconcileLarkTaskBindings(ctx context.Context, prevBot, nextBot
 		}
 		prevEff := prevBot.EffectiveForTask(b.IsOwner)
 		nextEff := nextBot.EffectiveForTask(b.IsOwner)
-		prevResolved, _ := d.resolveBotRole(prevEff)
-		nextResolved, nextRole := d.resolveBotRole(nextEff)
+		prevResolved, _ := d.resolveLarkTargetBot(prevEff)
+		nextResolved, nextTargetBot := d.resolveLarkTargetBot(nextEff)
 		if !larkEffectiveRuntimeChanged(prevResolved, nextResolved) {
 			continue
 		}
@@ -1532,7 +1530,7 @@ func (d *Daemon) reconcileLarkTaskBindings(ctx context.Context, prevBot, nextBot
 				}
 			}
 		}
-		if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextRole); rerr != nil {
+		if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextTargetBot); rerr != nil {
 			log.Printf("lark task bot %s chat %s: rebind in place failed: %v", nextBot.ID, chatID, rerr)
 		}
 	}

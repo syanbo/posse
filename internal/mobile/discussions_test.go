@@ -71,13 +71,8 @@ func TestPhoneDiscussionWhitelistRoutesAllMethods(t *testing.T) {
 		"bot.memory.set",
 		"bot.soul.get",
 		"bot.soul.set",
-		"role.memory.get",
-		"role.memory.set",
-		"role.soul.get",
-		"role.soul.set",
 		"lark.chat.sync.set",
 		"bot.chat.config",
-		"role.chat.config",
 	}
 	for _, method := range required {
 		if !IsDiscussionMethod(method) {

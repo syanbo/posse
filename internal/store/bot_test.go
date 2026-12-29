@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -156,73 +155,5 @@ func TestInsertBotWithPresetIDAndConflict(t *testing.T) {
 	// 空名拒绝
 	if _, err := s.InsertBot(Bot{ID: NewID("bot_"), Name: "   "}); !errors.Is(err, ErrBotNameEmpty) {
 		t.Fatalf("empty name InsertBot err = %v, want ErrBotNameEmpty", err)
-	}
-}
-
-func TestMigrateLegacyRolesToBots(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "legacy.db")
-	rawDB, err := sql.Open("sqlite", "file:"+dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UnixMilli()
-	// 构造旧版数据库：含 roles 表及 tasks/schedules/terminals/disc_members/discussions 旧列名
-	_, err = rawDB.Exec(`
-		CREATE TABLE roles (
-			id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-			agent TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '',
-			permission TEXT NOT NULL DEFAULT 'ask', color INTEGER NOT NULL DEFAULT 0,
-			avatar TEXT NOT NULL DEFAULT '', default_workspace_id TEXT NOT NULL DEFAULT '',
-			readonly_hosts TEXT NOT NULL DEFAULT '', trusted_scripts TEXT NOT NULL DEFAULT '',
-			skills TEXT NOT NULL DEFAULT '', write_paths TEXT NOT NULL DEFAULT '',
-			sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-		);
-		CREATE UNIQUE INDEX roles_name_nocase ON roles(LOWER(name));
-		INSERT INTO roles(id,name,description,agent,permission,color,sort_order,created_at,updated_at)
-			VALUES('role_legacy1','Legacy Bot','Old desc','claude','readonly',2,1,?,?);
-		CREATE TABLE discussions (
-			key TEXT PRIMARY KEY, host TEXT NOT NULL, local_id TEXT NOT NULL, title TEXT NOT NULL,
-			description TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL DEFAULT '', project_name TEXT NOT NULL DEFAULT '',
-			project_path TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
-			rev INTEGER NOT NULL DEFAULT 0, msg_seq INTEGER NOT NULL DEFAULT 0, changed INTEGER NOT NULL DEFAULT 0,
-			created_at INTEGER NOT NULL, archived_at INTEGER, bot_role_id TEXT NOT NULL DEFAULT ''
-		);
-		INSERT INTO discussions(key,host,local_id,title,status,created_at,bot_role_id)
-			VALUES('self/d_old','self','d_old','Legacy Bot','active',?,'role_legacy1');
-		CREATE TABLE disc_members (
-			id TEXT PRIMARY KEY, discussion TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
-			agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '',
-			workspace_id TEXT NOT NULL DEFAULT '', workspace_label TEXT NOT NULL DEFAULT '', config_version INTEGER NOT NULL DEFAULT 1,
-			task_id TEXT NOT NULL DEFAULT '', worker TEXT NOT NULL DEFAULT '', worker_config INTEGER NOT NULL DEFAULT 0,
-			paused TEXT NOT NULL DEFAULT '', recv_seq INTEGER NOT NULL DEFAULT 0, removed_at INTEGER,
-			rev INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, owner TEXT NOT NULL DEFAULT '',
-			generation INTEGER NOT NULL DEFAULT 0, role_id TEXT NOT NULL DEFAULT ''
-		);
-		INSERT INTO disc_members(id,discussion,name,agent,created_at,role_id)
-			VALUES('mb_old','self/d_old','Legacy Bot','claude',?,'role_legacy1');
-	`, now, now, now, now)
-	if err != nil {
-		rawDB.Close()
-		t.Fatal(err)
-	}
-	rawDB.Close()
-
-	s, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("Open legacy db: %v", err)
-	}
-	defer s.Close()
-
-	bot, err := s.Bot("role_legacy1")
-	if err != nil || bot.Name != "Legacy Bot" || bot.Permission != BotPermReadOnly {
-		t.Fatalf("migrated bot = %+v, err=%v", bot, err)
-	}
-	dm, err := s.ActiveBotChat("role_legacy1")
-	if err != nil || dm.Key != "self/d_old" || dm.BotID != "role_legacy1" {
-		t.Fatalf("migrated ActiveBotChat = %+v, err=%v", dm, err)
-	}
-	m, err := s.Member("mb_old")
-	if err != nil || m.BotID != "role_legacy1" {
-		t.Fatalf("migrated member = %+v, err=%v", m, err)
 	}
 }

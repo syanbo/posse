@@ -19,17 +19,17 @@ func TestPhase2RolePolicySnapshotAndGrokReadOnlyRejected(t *testing.T) {
 	d, _ := newTestDaemon(t)
 
 	// 1. 拒绝 grok + readonly 角色定义
-	badRaw, _ := json.Marshal(roleSaveParams{
+	badRaw, _ := json.Marshal(botSaveParams{
 		Name:       "Bad Grok RO",
 		Agent:      "grok",
 		Permission: store.BotPermReadOnly,
 	})
-	if _, err := d.roleSave(context.Background(), badRaw); err == nil {
+	if _, err := d.botSave(context.Background(), badRaw); err == nil {
 		t.Fatal("grok + readonly role should be rejected")
 	}
 
 	// 2. 正常保存角色自动写出 $POSSE_HOME/role-policies.json，更新与删除均实时同步
-	saveRaw, _ := json.Marshal(roleSaveParams{
+	saveRaw, _ := json.Marshal(botSaveParams{
 		Name:           "Docs Writer",
 		Agent:          "claude",
 		Permission:     store.BotPermAsk,
@@ -37,11 +37,11 @@ func TestPhase2RolePolicySnapshotAndGrokReadOnlyRejected(t *testing.T) {
 		ReadOnlyHosts:  []string{"api.example.com"},
 		TrustedScripts: []string{"/usr/local/bin/diag.sh"},
 	})
-	res, err := d.roleSave(context.Background(), saveRaw)
+	res, err := d.botSave(context.Background(), saveRaw)
 	if err != nil {
-		t.Fatalf("roleSave: %v", err)
+		t.Fatalf("botSave: %v", err)
 	}
-	saved := res.(roleSaveResult).Bot
+	saved := res.(botSaveResult).Bot
 
 	entry, ok, err := agent.LoadBotPolicy(d.cfg.Home, saved.ID)
 	if err != nil || !ok {
@@ -52,8 +52,8 @@ func TestPhase2RolePolicySnapshotAndGrokReadOnlyRejected(t *testing.T) {
 	}
 
 	delRaw, _ := json.Marshal(map[string]string{"id": saved.ID})
-	if _, err := d.roleDelete(context.Background(), delRaw); err != nil {
-		t.Fatalf("roleDelete: %v", err)
+	if _, err := d.botDelete(context.Background(), delRaw); err != nil {
+		t.Fatalf("botDelete: %v", err)
 	}
 	if _, ok, err := agent.LoadBotPolicy(d.cfg.Home, saved.ID); err != nil || ok {
 		t.Fatalf("deleted role should be removed from role-policies.json: ok=%v err=%v", ok, err)
@@ -86,22 +86,22 @@ func TestPhase2TaskStartWithRoleAndRestoreNoEscalation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.writeRoleMemory(roRole.ID, "- Always check SQL injection"); err != nil {
+	if _, _, err := d.writeBotMemory(roRole.ID, "- Always check SQL injection"); err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. 校验 workerPromptWithRole 完整注入角色职责与记忆
-	prompt := workerPromptWithRole(store.Task{ID: "k_test1", Agent: "claude", Spec: "Review auth.go"}, ws, &roRole, d.roleSoulText(roRole.ID), d.roleMemorySection(roRole.ID), false)
+	// 1. 校验 workerPromptWithBot 完整注入角色职责与记忆
+	prompt := workerPromptWithBot(store.Task{ID: "k_test1", Agent: "claude", Spec: "Review auth.go"}, ws, &roRole, d.botSoulText(roRole.ID), d.botMemorySection(roRole.ID), false)
 	for _, want := range []string{"Security Auditor", "Audit code strictly", "Always check SQL injection", "Review auth.go"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("worker prompt missing %q:\n%s", want, prompt)
 		}
 	}
 
-	// 2. taskStart 拒绝将 readonly 角色覆盖到 grok 引擎
+	// 2. taskStart 拒绝将 readonly 机器人覆盖到 grok 引擎
 	badStart, _ := json.Marshal(taskStartParams{
 		Workspace: ws.ID,
-		Role:      roRole.Name,
+		Bot:       roRole.Name,
 		Agent:     "grok",
 		Spec:      "Audit auth",
 	})
@@ -135,7 +135,7 @@ func TestPhase2TaskStartWithRoleAndRestoreNoEscalation(t *testing.T) {
 	if !m1.Worker || m1.Permission != agent.PermissionReadOnly || m1.NotesDir != filepath.Join(projDir, ".posse", "tasks", taskRO.ID) {
 		t.Fatalf("restore with live role unexpected: %+v", m1)
 	}
-	if !slices.Contains(env1, "POSSE_READONLY=1") || !slices.Contains(env1, "POSSE_ROLE_ID="+roRole.ID) || !slices.Contains(env1, "POSSE_TASK_ID="+taskRO.ID) {
+	if !slices.Contains(env1, "POSSE_READONLY=1") || !slices.Contains(env1, "POSSE_BOT_ID="+roRole.ID) || !slices.Contains(env1, "POSSE_TASK_ID="+taskRO.ID) {
 		t.Fatalf("restore env unexpected: %v", env1)
 	}
 
@@ -200,25 +200,25 @@ func TestPhase2ScheduleRoleBindingDynamicModelAndDeleteGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. role 与 shell 互斥
+	// 1. bot 与 shell 互斥
 	badCreate, _ := json.Marshal(scheduleCreateParams{
-		Name:      "Invalid Shell Role",
+		Name:      "Invalid Shell Bot",
 		Expr:      "0 9 * * *",
 		Workspace: ws.ID,
-		Role:      role.Name,
+		Bot:       role.Name,
 		Agent:     store.ScheduleAgentShell,
 		Prompt:    "echo hi",
 	})
 	if _, err := d.scheduleCreate(context.Background(), badCreate); err == nil {
-		t.Fatal("scheduleCreate with role + shell should be rejected")
+		t.Fatal("scheduleCreate with bot + shell should be rejected")
 	}
 
-	// 2. 仅传 --role（不传 agent/permission）创建定时任务
+	// 2. 仅传 --bot（不传 agent/permission）创建定时任务
 	createRaw, _ := json.Marshal(scheduleCreateParams{
 		Name:      "Nightly Audit",
 		Expr:      "0 9 * * *",
 		Workspace: ws.ID,
-		Role:      role.Name,
+		Bot:       role.Name,
 		Prompt:    "Check latest commits",
 	})
 	createdAny, err := d.scheduleCreate(context.Background(), createRaw)
@@ -232,10 +232,10 @@ func TestPhase2ScheduleRoleBindingDynamicModelAndDeleteGuard(t *testing.T) {
 
 	// 3. 删除仍被定时任务引用的角色必须被拦截并返回 CodeConflict
 	delRaw, _ := json.Marshal(map[string]string{"id": role.ID})
-	_, err = d.roleDelete(context.Background(), delRaw)
+	_, err = d.botDelete(context.Background(), delRaw)
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != rpc.CodeConflict {
-		t.Fatalf("roleDelete referenced by schedule should return CodeConflict, got %v", err)
+		t.Fatalf("botDelete referenced by schedule should return CodeConflict, got %v", err)
 	}
 
 	// 4. 修改角色模型后，下次定时任务执行自动使用新模型且带上 POSSE_ROLE_ID 与 POSSE_READONLY=1
@@ -277,8 +277,8 @@ func TestPhase2ScheduleRoleBindingDynamicModelAndDeleteGuard(t *testing.T) {
 		if got.sc.Model != "opus" {
 			t.Fatalf("expected updated role model opus, got %q", got.sc.Model)
 		}
-		if !slices.Contains(got.env, "POSSE_ROLE_ID="+role.ID) || !slices.Contains(got.env, "POSSE_READONLY=1") {
-			t.Fatalf("expected POSSE_ROLE_ID and POSSE_READONLY=1, got %v", got.env)
+		if !slices.Contains(got.env, "POSSE_BOT_ID="+role.ID) || !slices.Contains(got.env, "POSSE_READONLY=1") {
+			t.Fatalf("expected POSSE_BOT_ID and POSSE_READONLY=1, got %v", got.env)
 		}
 		if !strings.Contains(got.prompt, "Nightly Inspector") || !strings.Contains(got.prompt, "Inspect error logs") {
 			t.Fatalf("schedule prompt missing role details:\n%s", got.prompt)

@@ -25,15 +25,15 @@ import (
 )
 
 const (
-	maxRoleWritePaths   = 32
-	maxRoleWritePathLen = 200
-	maxRoleDiscoverFile = 64 << 10 // 单个仓库角色定义文件上限 64 KiB
-	maxRoleDiscoverCnt  = 64
-	maxRoleGenPrompt    = 1000
-	maxRoleGenStdout    = 256 << 10
-	maxRoleGenStderr    = 32 << 10
-	roleGenTimeout      = 90 * time.Second
-	roleGenPerAttempt   = 35 * time.Second
+	maxBotWritePaths   = 32
+	maxBotWritePathLen = 200
+	maxBotDiscoverFile = 64 << 10 // 单个仓库机器人定义文件上限 64 KiB
+	maxBotDiscoverCnt  = 64
+	maxBotGenPrompt    = 1000
+	maxBotGenStdout    = 256 << 10
+	maxBotGenStderr    = 32 << 10
+	botGenTimeout      = 90 * time.Second
+	botGenPerAttempt   = 35 * time.Second
 )
 
 func hasControlChar(s string) bool {
@@ -45,9 +45,9 @@ func hasControlChar(s string) bool {
 	return false
 }
 
-// validRoleWritePath 限制文件可写范围为工作区内的相对路径/glob，拒绝控制字符、绝对路径与上级目录穿越。
-func validRoleWritePath(s string) bool {
-	if s == "" || len(s) > maxRoleWritePathLen || hasControlChar(s) {
+// validBotWritePath 限制文件可写范围为工作区内的相对路径/glob，拒绝控制字符、绝对路径与上级目录穿越。
+func validBotWritePath(s string) bool {
+	if s == "" || len(s) > maxBotWritePathLen || hasControlChar(s) {
 		return false
 	}
 	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, `\`) || strings.HasPrefix(s, "~") {
@@ -65,27 +65,26 @@ func validRoleWritePath(s string) bool {
 	return true
 }
 
-// DiscoveredRole 表示从项目仓库里扫描到的项目级角色定义（.claude/agents、.cursor/agents、.posse/roles）。
-type DiscoveredRole struct {
-	SourceKind string    `json:"sourceKind"` // claude | cursor | posse
+// DiscoveredBot 表示从项目仓库里扫描到的项目级机器人定义（.posse/bots、.claude/agents、.cursor/agents、.opencode/agents）。
+type DiscoveredBot struct {
+	SourceKind string    `json:"sourceKind"` // posse | claude | cursor | opencode
 	SourcePath string    `json:"sourcePath"` // 相对工作区根目录的路径（斜杠分隔）
-	Role       store.Bot `json:"role"`
-	Soul       string    `json:"soul,omitempty"` // 仓库角色 Markdown 正文（导入时写入 SOUL.md）
+	Bot        store.Bot `json:"bot"`
+	Soul       string    `json:"soul,omitempty"` // 仓库机器人 Markdown 正文（导入时写入 SOUL.md）
 }
 
-type roleDiscoverParams struct {
+type botDiscoverParams struct {
 	Workspace string `json:"workspace,omitempty"`
 	Dir       string `json:"dir,omitempty"`
 }
 
-type roleDiscoverResult struct {
-	Dir   string           `json:"dir"`
-	Bots  []DiscoveredRole `json:"bots"`
-	Roles []DiscoveredRole `json:"roles"`
+type botDiscoverResult struct {
+	Dir  string          `json:"dir"`
+	Bots []DiscoveredBot `json:"bots"`
 }
 
-func (d *Daemon) roleDiscover(_ context.Context, raw json.RawMessage) (any, error) {
-	var p roleDiscoverParams
+func (d *Daemon) botDiscover(_ context.Context, raw json.RawMessage) (any, error) {
+	var p botDiscoverParams
 	if len(raw) > 0 {
 		if err := rpc.Decode(raw, &p); err != nil {
 			return nil, err
@@ -115,18 +114,18 @@ func (d *Daemon) roleDiscover(_ context.Context, raw json.RawMessage) (any, erro
 		}
 	}
 	if dir == "" {
-		return roleDiscoverResult{Bots: []DiscoveredRole{}, Roles: []DiscoveredRole{}}, nil
+		return botDiscoverResult{Bots: []DiscoveredBot{}}, nil
 	}
-	roles := discoverRepoRoles(dir)
-	if roles == nil {
-		roles = []DiscoveredRole{}
+	bots := discoverRepoBots(dir)
+	if bots == nil {
+		bots = []DiscoveredBot{}
 	}
-	return roleDiscoverResult{Dir: dir, Bots: roles, Roles: roles}, nil
+	return botDiscoverResult{Dir: dir, Bots: bots}, nil
 }
 
-// discoverRepoRoles 扫描目录内的 .posse/bots、.posse/roles、.claude/agents、.cursor/agents Markdown 机器人定义。
+// discoverRepoBots 扫描目录内的 .posse/bots、.claude/agents、.cursor/agents、.opencode/agents Markdown 机器人定义。
 // 严格拒绝符号链接目录与文件，防止恶意仓库借软链读取工作区外文件。
-func discoverRepoRoles(root string) []DiscoveredRole {
+func discoverRepoBots(root string) []DiscoveredBot {
 	rootReal, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil
@@ -137,12 +136,11 @@ func discoverRepoRoles(root string) []DiscoveredRole {
 		parts []string
 	}{
 		{"posse", []string{".posse", "bots"}},
-		{"posse", []string{".posse", "roles"}},
 		{"claude", []string{".claude", "agents"}},
 		{"cursor", []string{".cursor", "agents"}},
 		{"opencode", []string{".opencode", "agents"}},
 	}
-	var out []DiscoveredRole
+	var out []DiscoveredBot
 	for _, src := range sources {
 		dir, ok := safeJoinNoSymlinkDirs(rootReal, src.parts...)
 		if !ok {
@@ -153,7 +151,7 @@ func discoverRepoRoles(root string) []DiscoveredRole {
 			continue
 		}
 		for _, ent := range entries {
-			if len(out) >= maxRoleDiscoverCnt {
+			if len(out) >= maxBotDiscoverCnt {
 				return out
 			}
 			if !ent.Type().IsRegular() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".md") {
@@ -164,16 +162,16 @@ func discoverRepoRoles(root string) []DiscoveredRole {
 			if err != nil || !isSubpath(rootReal, realFile) {
 				continue
 			}
-			raw, ok := readBoundedRegularFile(full, maxRoleDiscoverFile)
+			raw, ok := readBoundedRegularFile(full, maxBotDiscoverFile)
 			if !ok {
 				continue
 			}
 			relPath := filepath.ToSlash(filepath.Join(append(append([]string(nil), src.parts...), ent.Name())...))
-			role, soul := parseRepoRoleFile(src.kind, ent.Name(), string(raw))
-			out = append(out, DiscoveredRole{
+			bot, soul := parseRepoBotFile(src.kind, ent.Name(), string(raw))
+			out = append(out, DiscoveredBot{
 				SourceKind: src.kind,
 				SourcePath: relPath,
-				Role:       role,
+				Bot:        bot,
 				Soul:       soul,
 			})
 		}
@@ -218,8 +216,8 @@ func readBoundedRegularFile(path string, maxBytes int64) ([]byte, bool) {
 	return raw, true
 }
 
-func firstRoleSummaryLine(body string) string {
-	for _, line := range strings.Split(normalizeRoleText(body), "\n") {
+func firstBotSummaryLine(body string) string {
+	for _, line := range strings.Split(normalizeBotText(body), "\n") {
 		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#"))
 		if line != "" {
 			return trimUTF8Bytes(line, 240)
@@ -228,25 +226,25 @@ func firstRoleSummaryLine(body string) string {
 	return ""
 }
 
-func parseRepoRoleFile(kind, fileName, content string) (store.Bot, string) {
-	fields, lists, body := parseRoleFrontmatter(content)
+func parseRepoBotFile(kind, fileName, content string) (store.Bot, string) {
+	fields, lists, body := parseBotFrontmatter(content)
 	stem := strings.TrimSuffix(fileName, filepath.Ext(fileName))
 	name := strings.TrimSpace(fields["name"])
 	if name == "" {
 		name = stem
 	}
-	name = trimRunes(name, maxRoleNameRunes)
+	name = trimRunes(name, maxBotNameRunes)
 
 	desc := strings.TrimSpace(fields["description"])
-	soul := normalizeRoleText(body)
-	if len(soul) > maxRoleSoulBytes {
-		soul = trimUTF8Bytes(soul, maxRoleSoulBytes)
+	soul := normalizeBotText(body)
+	if len(soul) > maxBotSoulBytes {
+		soul = trimUTF8Bytes(soul, maxBotSoulBytes)
 	}
 	if desc == "" && soul != "" {
-		desc = firstRoleSummaryLine(soul)
+		desc = firstBotSummaryLine(soul)
 	}
-	if len(desc) > maxRoleDescBytes {
-		desc = trimUTF8Bytes(desc, maxRoleDescBytes)
+	if len(desc) > maxBotDescBytes {
+		desc = trimUTF8Bytes(desc, maxBotDescBytes)
 	}
 
 	ag := agent.NormalizeName(strings.TrimSpace(fields["agent"]))
@@ -258,11 +256,11 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Bot, string) {
 	}
 
 	model := strings.TrimSpace(fields["model"])
-	if strings.EqualFold(model, "inherit") || len(model) > maxRoleModelBytes {
+	if strings.EqualFold(model, "inherit") || len(model) > maxBotModelBytes {
 		model = ""
 	}
 	effort := strings.ToLower(strings.TrimSpace(fields["effort"]))
-	if len(effort) > maxRoleEffortBytes {
+	if len(effort) > maxBotEffortBytes {
 		effort = ""
 	}
 	if ag == "" {
@@ -273,10 +271,10 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Bot, string) {
 	switch perm {
 	case store.BotPermReadOnly, store.BotPermAsk:
 	case store.BotPermSkip:
-		// 仓库中的未受信任角色定义不得自动授予 skip 权限，导入时降级为需审批
+		// 仓库中的未受信任机器人定义不得自动授予 skip 权限，导入时降级为需审批
 		perm = store.BotPermAsk
 	default:
-		perm = inferRepoRolePermission(fields, lists)
+		perm = inferRepoBotPermission(fields, lists)
 	}
 
 	if ag != "" && !agent.SupportsHardReadOnly(ag) && perm == store.BotPermReadOnly {
@@ -285,9 +283,9 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Bot, string) {
 	var writePaths []string
 	if perm != store.BotPermReadOnly {
 		for _, wp := range cleanStringSlice(collectFrontmatterList(fields, lists, "writePaths", "write_paths")) {
-			if validRoleWritePath(wp) {
+			if validBotWritePath(wp) {
 				writePaths = append(writePaths, wp)
-				if len(writePaths) >= maxRoleWritePaths {
+				if len(writePaths) >= maxBotWritePaths {
 					break
 				}
 			}
@@ -302,12 +300,12 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Bot, string) {
 		Model:       model,
 		Effort:      effort,
 		Permission:  perm,
-		Color:       hashRoleColor(name),
+		Color:       hashBotColor(name),
 		WritePaths:  writePaths,
 	}, soul
 }
 
-func inferRepoRolePermission(fields map[string]string, lists map[string][]string) string {
+func inferRepoBotPermission(fields map[string]string, lists map[string][]string) string {
 	disallowed := collectFrontmatterList(fields, lists, "disallowedTools", "disallowed_tools")
 	for _, t := range disallowed {
 		switch strings.ToLower(strings.TrimSpace(t)) {
@@ -351,8 +349,8 @@ func collectFrontmatterList(fields map[string]string, lists map[string][]string,
 	return out
 }
 
-// parseRoleFrontmatter 解析 Markdown 开头的 YAML frontmatter（支持标量、多行块与列表）并返回正文。
-func parseRoleFrontmatter(src string) (map[string]string, map[string][]string, string) {
+// parseBotFrontmatter 解析 Markdown 开头的 YAML frontmatter（支持标量、多行块与列表）并返回正文。
+func parseBotFrontmatter(src string) (map[string]string, map[string][]string, string) {
 	fields := map[string]string{}
 	lists := map[string][]string{}
 	src = strings.TrimPrefix(src, "\ufeff")
@@ -450,7 +448,7 @@ func unquoteYAML(v string) string {
 	return v
 }
 
-func hashRoleColor(name string) int {
+func hashBotColor(name string) int {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
 	return store.NormalizeBotColor(int(h.Sum32()))
@@ -475,20 +473,20 @@ func trimUTF8Bytes(s string, maxBytes int) string {
 	return string(b)
 }
 
-// --- role.generate：一句话 AI 生成角色草稿
+// --- bot.generate：一句话 AI 生成机器人草稿
 
-type roleGenerateParams struct {
+type botGenerateParams struct {
 	Prompt string `json:"prompt"`
 	Locale string `json:"locale,omitempty"`
 }
 
-type roleGenerateResult struct {
-	Role      store.Bot `json:"role"`
+type botGenerateResult struct {
+	Bot       store.Bot `json:"bot"`
 	Soul      string    `json:"soul,omitempty"`
 	Generator string    `json:"generator"`
 }
 
-type roleGenerateDraft struct {
+type botGenerateDraft struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Soul        string   `json:"soul"`
@@ -498,30 +496,30 @@ type roleGenerateDraft struct {
 	WritePaths  []string `json:"writePaths"`
 }
 
-func (d *Daemon) roleGenerate(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p roleGenerateParams
+func (d *Daemon) botGenerate(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p botGenerateParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
 	prompt := strings.TrimSpace(p.Prompt)
 	if prompt == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "role prompt is required")
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "bot prompt is required")
 	}
-	if len(prompt) > maxRoleGenPrompt {
-		prompt = trimUTF8Bytes(prompt, maxRoleGenPrompt)
+	if len(prompt) > maxBotGenPrompt {
+		prompt = trimUTF8Bytes(prompt, maxBotGenPrompt)
 	}
 	enabled := d.enabledAgents()
 	if enabled == nil {
 		enabled = agent.WithoutDisabled(d.cfg.Home, agent.Known)
 	}
-	cands := d.pickRoleGenerators(enabled)
+	cands := d.pickBotGenerators(enabled)
 	if len(cands) == 0 {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "no enabled agent available to generate role")
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "no enabled agent available to generate bot")
 	}
 
-	fullPrompt := buildRoleGeneratePrompt(prompt, enabled, strings.TrimSpace(p.Locale))
+	fullPrompt := buildBotGeneratePrompt(prompt, enabled, strings.TrimSpace(p.Locale))
 
-	runCtx, cancel := context.WithTimeout(ctx, roleGenTimeout)
+	runCtx, cancel := context.WithTimeout(ctx, botGenTimeout)
 	defer cancel()
 
 	var (
@@ -536,59 +534,59 @@ func (d *Daemon) roleGenerate(ctx context.Context, raw json.RawMessage) (any, er
 		attemptCtx := runCtx
 		var attemptCancel context.CancelFunc
 		if len(cands) > 1 && i < len(cands)-1 {
-			attemptCtx, attemptCancel = context.WithTimeout(runCtx, roleGenPerAttempt)
+			attemptCtx, attemptCancel = context.WithTimeout(runCtx, botGenPerAttempt)
 		}
 		var (
 			out string
 			err error
 		)
-		if d.roleGenRunner != nil {
-			out, err = d.roleGenRunner(attemptCtx, cand.agent, fullPrompt)
+		if d.botGenRunner != nil {
+			out, err = d.botGenRunner(attemptCtx, cand.agent, fullPrompt)
 		} else {
-			out, err = runRoleGenCLI(attemptCtx, cand.agent, cand.exe, cand.path, d.agentDataHome(), fullPrompt)
+			out, err = runBotGenCLI(attemptCtx, cand.agent, cand.exe, cand.path, d.agentDataHome(), fullPrompt)
 		}
 		if attemptCancel != nil {
 			attemptCancel()
 		}
 		if err != nil {
-			log.Printf("role.generate via %s failed: %v", cand.agent, err)
+			log.Printf("bot.generate via %s failed: %v", cand.agent, err)
 			lastErr = err
 			lastParsed = false
 			continue
 		}
-		draft, perr := parseRoleGenerateJSON(out)
+		draft, perr := parseBotGenerateJSON(out)
 		if perr != nil {
-			log.Printf("role.generate via %s returned invalid json: %v", cand.agent, perr)
+			log.Printf("bot.generate via %s returned invalid json: %v", cand.agent, perr)
 			lastErr = perr
 			lastParsed = true
 			continue
 		}
-		role, soul := sanitizeGeneratedRole(draft, enabled)
-		if role.Name == "" {
-			log.Printf("role.generate via %s returned empty name", cand.agent)
+		bot, soul := sanitizeGeneratedBot(draft, enabled)
+		if bot.Name == "" {
+			log.Printf("bot.generate via %s returned empty name", cand.agent)
 			lastErr = errors.New("empty name")
 			lastParsed = true
 			continue
 		}
-		return roleGenerateResult{Role: role, Soul: soul, Generator: cand.agent}, nil
+		return botGenerateResult{Bot: bot, Soul: soul, Generator: cand.agent}, nil
 	}
 	if lastParsed {
 		if lastErr != nil && lastErr.Error() == "empty name" {
-			return nil, rpc.Errorf(rpc.CodeInternal, "invalid generated role: empty name")
+			return nil, rpc.Errorf(rpc.CodeInternal, "invalid generated bot: empty name")
 		}
-		return nil, rpc.Errorf(rpc.CodeInternal, "invalid generated role: %v", lastErr)
+		return nil, rpc.Errorf(rpc.CodeInternal, "invalid generated bot: %v", lastErr)
 	}
-	return nil, rpc.Errorf(rpc.CodeInternal, "generate role: %v", lastErr)
+	return nil, rpc.Errorf(rpc.CodeInternal, "generate bot: %v", lastErr)
 }
 
-type roleGenCandidate struct {
+type botGenCandidate struct {
 	agent string
 	exe   string
 	path  string
 }
 
-func (d *Daemon) pickRoleGenerators(enabled []string) []roleGenCandidate {
-	// 按稳定性与响应速度排定候选顺序，前一个认证失效或报错时自动回退下一个可用 CLI；测试注入 roleGenRunner 时不查本机 PATH。
+func (d *Daemon) pickBotGenerators(enabled []string) []botGenCandidate {
+	// 按稳定性与响应速度排定候选顺序，前一个认证失效或报错时自动回退下一个可用 CLI；测试注入 botGenRunner 时不查本机 PATH。
 	d.agents.mu.Lock()
 	path := d.agents.path
 	d.agents.mu.Unlock()
@@ -597,13 +595,13 @@ func (d *Daemon) pickRoleGenerators(enabled []string) []roleGenCandidate {
 	}
 	shimDir := agent.ShimDir(d.cfg.Home)
 	order := agent.SortByOrder(d.cfg.Home, agent.Known)
-	var out []roleGenCandidate
+	var out []botGenCandidate
 	for _, ag := range order {
 		if !slices.Contains(enabled, ag) {
 			continue
 		}
-		if d.roleGenRunner != nil {
-			out = append(out, roleGenCandidate{agent: ag, path: path})
+		if d.botGenRunner != nil {
+			out = append(out, botGenCandidate{agent: ag, path: path})
 			continue
 		}
 		cmdName := agent.Command[ag]
@@ -611,13 +609,13 @@ func (d *Daemon) pickRoleGenerators(enabled []string) []roleGenCandidate {
 			continue
 		}
 		if found := agent.LookPathAfter(cmdName, path, shimDir); found != "" {
-			out = append(out, roleGenCandidate{agent: ag, exe: found, path: path})
+			out = append(out, botGenCandidate{agent: ag, exe: found, path: path})
 		}
 	}
 	return out
 }
 
-func buildRoleGeneratePrompt(userPrompt string, enabled []string, locale string) string {
+func buildBotGeneratePrompt(userPrompt string, enabled []string, locale string) string {
 	langHint := "Match the language of the user's request."
 	if strings.HasPrefix(strings.ToLower(locale), "zh") {
 		langHint = "Write name and description in Simplified Chinese unless the user explicitly wrote in English."
@@ -625,9 +623,9 @@ func buildRoleGeneratePrompt(userPrompt string, enabled []string, locale string)
 		langHint = "Write name and description in English unless the user explicitly wrote in another language."
 	}
 	var b strings.Builder
-	b.WriteString("You generate a structured Posse AI coding agent role configuration.\n")
+	b.WriteString("You generate a structured Posse AI coding agent bot configuration.\n")
 	b.WriteString("Return ONLY a single raw JSON object (no markdown fences, no commentary) with these exact keys:\n")
-	b.WriteString(`{"name":"short role name (<=20 chars)","description":"one-line summary for list/picker display","soul":"concise Markdown persona, communication style, principles, and workflow (SOUL.md)","agent":"one of enabled agents or empty string","permission":"readonly | ask | skip","color":0,"writePaths":[]}` + "\n")
+	b.WriteString(`{"name":"short bot name (<=20 chars)","description":"one-line summary for list/picker display","soul":"concise Markdown persona, communication style, principles, and workflow (SOUL.md)","agent":"one of enabled agents or empty string","permission":"readonly | ask | skip","color":0,"writePaths":[]}` + "\n")
 	fmt.Fprintf(&b, "Rules:\n- %s\n", langHint)
 	fmt.Fprintf(&b, "- Enabled agents: %s\n", strings.Join(enabled, ", "))
 	b.WriteString("- Use permission=\"readonly\" for reviewers, architects, auditors, triage/ops helpers that should not edit files (never pair grok with readonly; use ask for grok); use \"ask\" for implementers; rarely use \"skip\".\n")
@@ -637,7 +635,7 @@ func buildRoleGeneratePrompt(userPrompt string, enabled []string, locale string)
 	return b.String()
 }
 
-func runRoleGenCLI(ctx context.Context, agentName, exe, path, home, prompt string) (string, error) {
+func runBotGenCLI(ctx context.Context, agentName, exe, path, home, prompt string) (string, error) {
 	var (
 		args  []string
 		stdin string
@@ -680,8 +678,8 @@ func runRoleGenCLI(ctx context.Context, agentName, exe, path, home, prompt strin
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	stdout := &limitedBuffer{limit: maxRoleGenStdout}
-	stderr := &limitedBuffer{limit: maxRoleGenStderr}
+	stdout := &limitedBuffer{limit: maxBotGenStdout}
+	stderr := &limitedBuffer{limit: maxBotGenStderr}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	err := cmd.Run()
@@ -699,7 +697,7 @@ func runRoleGenCLI(ctx context.Context, agentName, exe, path, home, prompt strin
 	return stdout.buf.String(), nil
 }
 
-func parseRoleGenerateJSON(raw string) (roleGenerateDraft, error) {
+func parseBotGenerateJSON(raw string) (botGenerateDraft, error) {
 	s := strings.TrimSpace(raw)
 	var lastErr error
 	for offset := 0; offset < len(s); {
@@ -708,7 +706,7 @@ func parseRoleGenerateJSON(raw string) (roleGenerateDraft, error) {
 			break
 		}
 		start := offset + rel
-		var draft roleGenerateDraft
+		var draft botGenerateDraft
 		dec := json.NewDecoder(strings.NewReader(s[start:]))
 		if err := dec.Decode(&draft); err == nil {
 			return draft, nil
@@ -718,20 +716,20 @@ func parseRoleGenerateJSON(raw string) (roleGenerateDraft, error) {
 		offset = start + 1
 	}
 	if lastErr != nil {
-		return roleGenerateDraft{}, lastErr
+		return botGenerateDraft{}, lastErr
 	}
-	return roleGenerateDraft{}, errors.New("no JSON object found in output")
+	return botGenerateDraft{}, errors.New("no JSON object found in output")
 }
 
-func sanitizeGeneratedRole(d roleGenerateDraft, enabled []string) (store.Bot, string) {
-	name := trimRunes(strings.TrimSpace(d.Name), maxRoleNameRunes)
+func sanitizeGeneratedBot(d botGenerateDraft, enabled []string) (store.Bot, string) {
+	name := trimRunes(strings.TrimSpace(d.Name), maxBotNameRunes)
 	desc := strings.TrimSpace(d.Description)
-	if len(desc) > maxRoleDescBytes {
-		desc = trimUTF8Bytes(desc, maxRoleDescBytes)
+	if len(desc) > maxBotDescBytes {
+		desc = trimUTF8Bytes(desc, maxBotDescBytes)
 	}
-	soul := normalizeRoleText(d.Soul)
-	if len(soul) > maxRoleSoulBytes {
-		soul = trimUTF8Bytes(soul, maxRoleSoulBytes)
+	soul := normalizeBotText(d.Soul)
+	if len(soul) > maxBotSoulBytes {
+		soul = trimUTF8Bytes(soul, maxBotSoulBytes)
 	}
 	ag := agent.NormalizeName(strings.TrimSpace(d.Agent))
 	if ag != "" && (!agent.CanJoinDiscussion(ag) || !slices.Contains(enabled, ag)) {
@@ -749,12 +747,12 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled []string) (store.Bot, st
 	var writePaths []string
 	if perm != store.BotPermReadOnly {
 		for _, p := range cleanStringSlice(d.WritePaths) {
-			if validRoleWritePath(p) {
+			if validBotWritePath(p) {
 				writePaths = append(writePaths, p)
 			}
 		}
-		if len(writePaths) > maxRoleWritePaths {
-			writePaths = writePaths[:maxRoleWritePaths]
+		if len(writePaths) > maxBotWritePaths {
+			writePaths = writePaths[:maxBotWritePaths]
 		}
 	}
 	return store.Bot{

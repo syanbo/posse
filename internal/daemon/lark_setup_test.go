@@ -243,7 +243,7 @@ func TestValidateEffectiveLarkBotBlocksCodexExternalReadOnlyAndAuto(t *testing.T
 		"agent":      "codex",
 		"permission": store.BotPermReadOnly,
 	})
-	if _, err := d.roleSave(context.Background(), editRoleRaw); err == nil || !strings.Contains(err.Error(), "codex does not support external read-only mode") {
+	if _, err := d.botSave(context.Background(), editRoleRaw); err == nil || !strings.Contains(err.Error(), "codex does not support external read-only mode") {
 		t.Fatalf("expected bot.save bypass attempt to be rejected, got %v", err)
 	}
 

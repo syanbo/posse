@@ -687,7 +687,7 @@ func TestScheduleAuditDesktopUI(t *testing.T) {
 			WorkspaceMode: store.ScheduleWSExisting, Agent: "claude", BotID: "b_rem1",
 			Prompt: "Check remote", NotifyDesktop: true,
 		},
-		RoleName: "Remote Reviewer",
+		BotName: "Remote Reviewer",
 	}
 	remote.openScheduleDialog(&bound)
 	if !remote.sched.editing {
@@ -890,7 +890,7 @@ func TestScheduleSplitLayoutAndShareImportUI(t *testing.T) {
 			"permission": "readonly",
 			"prompt": "Run /Users/alice/scripts/check.py"
 		},
-		"role": {
+		"bot": {
 			"name": "Shared Bot",
 			"agent": "claude",
 			"permission": "readonly",
@@ -918,7 +918,7 @@ func TestScheduleSplitLayoutAndShareImportUI(t *testing.T) {
 			"permission": "readonly",
 			"prompt": "Open https://example.com/home/dashboard"
 		},
-		"role": {
+		"bot": {
 			"name": "Risky Bot",
 			"agent": "claude",
 			"permission": "skip"
@@ -969,8 +969,8 @@ func TestScheduleSplitLayoutAndShareImportUI(t *testing.T) {
 	a.sched.exportLoading = false
 	a.sched.exportPreview = &scheduleExportPreviewResult{
 		ScheduleName: sc.Name,
-		HasRole:      true,
-		RoleName:     "Web Reviewer",
+		HasBot:       true,
+		BotName:      "Web Reviewer",
 		HasMemory:    true,
 		MemoryBytes:  512,
 		Skills: []scheduleAssetCandidate{{

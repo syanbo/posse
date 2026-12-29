@@ -74,8 +74,8 @@ func (d *Daemon) larkGateway() *lark.Gateway {
 
 func (d *Daemon) larkStart(ctx context.Context) {
 	client := d.larkClient()
-	cfg, _ := migrateLarkConfigToRoles(d.cfg.Home, d.store)
-	d.syncRolePolicies()
+	cfg, _ := migrateLarkConfig(d.cfg.Home, d.store)
+	d.syncBotPolicies()
 	gw := lark.NewGateway(d.cfg.Home, client, larkHost{d: d})
 	d.lark.mu.Lock()
 	d.lark.gw = gw
@@ -85,19 +85,18 @@ func (d *Daemon) larkStart(ctx context.Context) {
 	gw.Start(ctx, cfg)
 }
 
-// resolveBotRole 按 bot.TargetBotID 从全局角色库加载最新配置：绑定了角色时 Agent、模型、思考深度、职责和权限只认角色，
-// 机器人上的旧字段不再参与；工作区属于路由，群分身/机器人显式指定的优先，没指定才用角色默认工作区。
-// 角色只读白名单不并进机器人，只随该角色成员自己的 worker 生效。
-func (d *Daemon) resolveBotRole(bot lark.BotConfig) (lark.BotConfig, *store.Bot) {
+// resolveLarkTargetBot 按 bot.TargetBotID 从全局机器人库加载最新配置：绑定了全局机器人时 Agent、模型、思考深度和权限只认全局机器人；
+// 工作区属于路由，群分身/应用显式指定的优先，没指定才用全局机器人默认工作区。
+func (d *Daemon) resolveLarkTargetBot(bot lark.BotConfig) (lark.BotConfig, *store.Bot) {
 	if d.store == nil || strings.TrimSpace(bot.TargetBotID) == "" {
 		return bot, nil
 	}
-	role, err := d.store.FindBot(bot.TargetBotID)
+	target, err := d.store.FindBot(bot.TargetBotID)
 	if err != nil {
-		log.Printf("lark bot %s: role %s not found, falling back to bot defaults", bot.ID, bot.TargetBotID)
+		log.Printf("lark bot %s: target bot %s not found, falling back to bot defaults", bot.ID, bot.TargetBotID)
 		return bot, nil
 	}
-	bot.Agent = agent.NormalizeName(role.Agent)
+	bot.Agent = agent.NormalizeName(target.Agent)
 	if bot.Agent == "" {
 		if name, perr := d.pickDefaultMemberAgent(); perr == nil {
 			bot.Agent = name
@@ -105,18 +104,17 @@ func (d *Daemon) resolveBotRole(bot lark.BotConfig) (lark.BotConfig, *store.Bot)
 			bot.Agent = "antigravity"
 		}
 	}
-	bot.Model = role.Model
-	bot.Effort = role.Effort
-	bot.Role = role.Description
+	bot.Model = target.Model
+	bot.Effort = target.Effort
 	if bot.WorkspaceID == "" {
-		bot.WorkspaceID = role.DefaultWorkspaceID
+		bot.WorkspaceID = target.DefaultWorkspaceID
 	}
-	if role.Permission == store.BotPermSkip {
+	if target.Permission == store.BotPermSkip {
 		bot.PermissionMode = lark.PermSkip
 	} else {
 		bot.PermissionMode = lark.PermAsk
 	}
-	return bot, &role
+	return bot, &target
 }
 
 func (d *Daemon) larkStop() {
@@ -153,25 +151,25 @@ func (d *Daemon) larkReadOnlyRoots(terminalID string) agent.ScratchRoots {
 	if d.store == nil || terminalID == "" {
 		return roots
 	}
-	// 优先读取群聊成员或独立终端关联的全局角色白名单（v3 单一事实源）
-	roleBound := false
+	// 优先读取群聊成员或独立终端关联的全局机器人白名单（单一事实源）
+	botBound := false
 	if meta, ok := d.store.DiscussionTerminal(terminalID); ok && meta.DiscussionID != "" {
 		if ms, err := d.store.Members(meta.DiscussionID); err == nil {
 			for _, m := range ms {
 				if m.Worker == terminalID && m.BotID != "" {
-					roleBound = true
-					if role, rerr := d.store.FindBot(m.BotID); rerr == nil {
-						roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, role.ReadOnlyHosts...)
-						roots.TrustedScripts = append(roots.TrustedScripts, role.TrustedScripts...)
-						roots.AllowedMCPServers = append(roots.AllowedMCPServers, role.AllowedMCPServers...)
+					botBound = true
+					if b, rerr := d.store.FindBot(m.BotID); rerr == nil {
+						roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, b.ReadOnlyHosts...)
+						roots.TrustedScripts = append(roots.TrustedScripts, b.TrustedScripts...)
+						roots.AllowedMCPServers = append(roots.AllowedMCPServers, b.AllowedMCPServers...)
 					}
 					break
 				}
 			}
 		}
 	}
-	// 仅对尚未绑定全局角色的旧版兼容终端回退机器人级白名单，防止跨机器人叠加污染
-	if !roleBound {
+	// 仅对尚未绑定全局机器人的终端回退应用级白名单
+	if !botBound {
 		if b, ok := (larkHost{d: d}).BindingByTerminal(terminalID); ok {
 			if bot, ok := d.larkBotByID(b.BotID); ok {
 				roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, bot.ReadOnlyHosts...)

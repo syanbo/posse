@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/lark"
@@ -20,72 +19,34 @@ import (
 
 func strPtr(s string) *string { return &s }
 
-// TestLarkV1MigrationAndRoleRouting 验证阶段三飞书三层解耦全链路：
-// 1. v1 lark-bots.json 自动备份并无损迁移为全局角色 + RoleID，清空 ChatOverride 冗余覆写，重复调用幂等；
-// 2. EnsureDiscussion 支持绑定已有群聊与新建无 [Feishu] 前缀的标准群聊，DiscussionSummary.Lark == true；
-// 3. PostFromLark 支持飞书 @角色名 精准路由（未入群全局角色自动入群）；
-// 4. ResetBinding (/new) 按独占/共享精确分流：独占讨论原子归档并退役绑定，下条消息开启全新讨论。
+// TestLarkRoutingAndReset 验证飞书三层解耦全链路：
+// 1. EnsureDiscussion 支持绑定已有群聊与新建无 [Feishu] 前缀的标准群聊，DiscussionSummary.Lark == true；
+// 2. PostFromLark 支持飞书 @机器人名 精准路由（未入群全局机器人自动入群）；
+// 3. ResetBinding (/new) 按独占/共享精确分流：独占讨论原子归档并退役绑定，下条消息开启全新讨论。
 func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 	d, w, existingDisc := newDiscDaemon(t)
 
-	// 1. 写入一份 v1 飞书配置（含机器人默认角色与按群 ChatOverride 三态覆写）
-	v1 := lark.Config{
-		OwnerOpenID: "ou_owner",
-		Bots: []lark.BotConfig{{
-			ID:             "bot_ops",
-			Name:           "Ops Bot",
-			Profile:        "ops",
-			Enabled:        true,
-			WorkspaceID:    w.ID,
-			Agent:          "claude",
-			Model:          "sonnet",
-			PermissionMode: lark.PermAsk,
-			Role:           "Handle operations",
-			Chats: []lark.ChatOverride{{
-				ChatID:         "oc_review",
-				Name:           "Review Group",
-				Agent:          "codex",
-				Model:          strPtr("o3"),
-				Role:           strPtr("Strict reviewer"),
-				PermissionMode: lark.PermAsk,
-				TriggerPolicy:  lark.TriggerGroup,
-				NoMention:      true,
-			}},
-		}},
-	}
-	if err := lark.SaveConfig(d.cfg.Home, v1); err != nil {
-		t.Fatal(err)
-	}
-
-	// 首次迁移
-	migrated, err := migrateLarkConfigToRoles(d.cfg.Home, d.store)
+	opsBot, err := d.store.SaveBot(store.Bot{
+		Name:               "Ops Bot",
+		Description:        "Handle operations",
+		Agent:              "claude",
+		Model:              "sonnet",
+		Permission:         store.BotPermAsk,
+		DefaultWorkspaceID: w.ID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if migrated.SchemaVersion != lark.CurrentSchemaVersion {
-		t.Fatalf("SchemaVersion = %d, want %d", migrated.SchemaVersion, lark.CurrentSchemaVersion)
-	}
-	if _, err := os.Stat(filepath.Join(d.cfg.Home, "lark-bots.v1.bak.json")); err != nil {
-		t.Fatalf("v1 backup missing: %v", err)
-	}
-	bot := migrated.Bots[0]
-	if bot.TargetBotID == "" || bot.Chats[0].TargetBotID == "" {
-		t.Fatalf("expected migrated RoleID on bot and chat override: %+v", bot)
-	}
-	if bot.Chats[0].Agent != "" || bot.Chats[0].Model != nil || bot.Chats[0].Role != nil {
-		t.Fatalf("legacy ChatOverride fields not cleared after migration: %+v", bot.Chats[0])
-	}
-	// 再次调用应幂等，不重复创建角色
-	rolesBefore, _ := d.store.Bots()
-	if _, err := migrateLarkConfigToRoles(d.cfg.Home, d.store); err != nil {
-		t.Fatal(err)
-	}
-	rolesAfter, _ := d.store.Bots()
-	if len(rolesAfter) != len(rolesBefore) {
-		t.Fatalf("migration not idempotent: roles %d -> %d", len(rolesBefore), len(rolesAfter))
+	bot := lark.BotConfig{
+		ID:          "bot_ops",
+		Name:        "Ops Bot",
+		Profile:     "ops",
+		Enabled:     true,
+		WorkspaceID: w.ID,
+		TargetBotID: opsBot.ID,
 	}
 
-	// 2. EnsureDiscussion 绑定到已有 Posse 群聊：不建新讨论，直接把角色接入已有群聊
+	// 2. EnsureDiscussion 绑定到已有 Posse 群聊：不建新讨论，直接把机器人接入已有群聊
 	h := larkHost{d: d}
 	boundExistingBot := bot
 	boundExistingBot.DiscussionKey = existingDisc.Key
@@ -180,38 +141,13 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 // - P0-4：/new 在存在在途与排队轮次时不把成员卡死在 paused 且清空旧队列；
 // - P1-1：中文无空格自然 @ 与含空格角色名识别、链深上限与私有成员过滤；
 // - P1-2：非主人全群触发拒绝自动召唤非只读全局角色，允许只读全局角色；
-// - P1-4：UpdateMember 支持显式清空 RoleID/Permission，并发 ensureRoleMember 不插双成员；
+// - P1-4：UpdateMember 支持显式清空 RoleID/Permission，并发 ensureBotMember 不插双成员；
 // - P2-1：超长 ChatID 自动迁移生成的角色名不超过 40 字符上限。
 func TestStage3ReviewRegressions(t *testing.T) {
 	d, w, sharedDisc := newDiscDaemon(t)
 	h := larkHost{d: d}
 
-	// 1. P2-1: 无群名且 ChatID 很长时，迁移生成的角色名不超过 maxRoleNameRunes (40)
-	longChatID := "oc_1234567890abcdef1234567890abcdef"
-	v1 := lark.Config{
-		OwnerOpenID: "ou_owner",
-		Bots: []lark.BotConfig{{
-			ID: "bot_long", Name: "VeryLongFeishuBotName", Profile: "p", Enabled: true, WorkspaceID: w.ID, Agent: "claude",
-			Chats: []lark.ChatOverride{{ChatID: longChatID, Agent: "codex", Role: strPtr(strings.Repeat("x", 3000))}},
-		}},
-	}
-	if err := lark.SaveConfig(d.cfg.Home, v1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := migrateLarkConfigToRoles(d.cfg.Home, d.store); err != nil {
-		t.Fatal(err)
-	}
-	allRoles, _ := d.store.Bots()
-	for _, r := range allRoles {
-		if utf8.RuneCountInString(r.Name) > maxRoleNameRunes {
-			t.Fatalf("migrated role name exceeds %d runes: %q (%d)", maxRoleNameRunes, r.Name, utf8.RuneCountInString(r.Name))
-		}
-		if len(r.Description) > maxRoleDescBytes {
-			t.Fatalf("migrated role desc exceeds %d bytes: %d", maxRoleDescBytes, len(r.Description))
-		}
-	}
-
-	// 2. 创建角色 A（只读）、角色 B（高权限 skip）、含空格角色
+	// 1. 创建机器人 A（只读）、机器人 B（高权限 skip）、含空格机器人
 	roleA, err := d.store.SaveBot(store.Bot{Name: "架构师", Description: "只读架构评审", Agent: "codex", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +245,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 	if lm.Permission != agent.PermissionReadOnly || !strings.HasSuffix(lm.NotesDir, filepath.Join(".posse", "discussions")) {
 		t.Fatalf("restoreLaunchOptions lost readonly constraint: model=%+v", lm)
 	}
-	if !slices.Contains(env, "POSSE_READONLY=1") || !slices.Contains(env, "POSSE_ROLE_ID="+roleA.ID) {
+	if !slices.Contains(env, "POSSE_READONLY=1") || !slices.Contains(env, "POSSE_BOT_ID="+roleA.ID) {
 		t.Fatalf("restoreLaunchOptions missing readonly env: %v", env)
 	}
 
@@ -372,9 +308,9 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		t.Fatalf("appendMentionedCollaborators must skip at MaxChainDepth, got %q", sb.String())
 	}
 
-	// 8. P1-4: UpdateMember 允许显式清空 RoleID / Permission；并发 ensureRoleMember 不插重名双成员
+	// 8. P1-4: UpdateMember 允许显式清空 BotID / Permission；并发 ensureBotMember 不插重名双成员
 	cleared, err := d.store.UpdateMember(store.Member{
-		ID: m2.ID, Name: m2.Name, Role: m2.Role, Agent: m2.Agent, WorkspaceID: m2.WorkspaceID,
+		ID: m2.ID, Name: m2.Name, Agent: m2.Agent, WorkspaceID: m2.WorkspaceID,
 		WorkspaceLabel: m2.WorkspaceLabel, BotID: "", Permission: "",
 	})
 	if err != nil {
@@ -395,17 +331,17 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			m, err := d.ensureRoleMember(context.Background(), sharedDisc, roleConc)
+			m, err := d.ensureBotMember(context.Background(), sharedDisc, roleConc)
 			errs[idx], ids[idx] = err, m.ID
 		}(i)
 	}
 	wg.Wait()
 	for i, e := range errs {
 		if e != nil {
-			t.Fatalf("concurrent ensureRoleMember[%d] err: %v", i, e)
+			t.Fatalf("concurrent ensureBotMember[%d] err: %v", i, e)
 		}
 		if ids[i] != ids[0] {
-			t.Fatalf("concurrent ensureRoleMember inserted duplicate members: %v", ids)
+			t.Fatalf("concurrent ensureBotMember inserted duplicate members: %v", ids)
 		}
 	}
 }
@@ -479,7 +415,7 @@ func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	migrated, err := migrateLarkConfigToRoles(d.cfg.Home, d.store)
+	migrated, err := migrateLarkConfig(d.cfg.Home, d.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,7 +466,7 @@ func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
 
 	// 二次调用严格幂等
 	rolesBefore, _ := d.store.Bots()
-	if _, err := migrateLarkConfigToRoles(d.cfg.Home, d.store); err != nil {
+	if _, err := migrateLarkConfig(d.cfg.Home, d.store); err != nil {
 		t.Fatal(err)
 	}
 	rolesAfter, _ := d.store.Bots()
@@ -566,7 +502,7 @@ func TestPhase1ResetBindingSharedVsExclusiveAndPendingPerms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peerMember, err := d.ensureRoleMember(context.Background(), sharedDisc, rPeer)
+	peerMember, err := d.ensureBotMember(context.Background(), sharedDisc, rPeer)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -622,7 +622,7 @@ func (d *Daemon) authorizeTerminalHistoryAccess(ctx context.Context) error {
 }
 
 func (d *Daemon) authorizeTerminalHistoryCaller(ctx context.Context, caller string) error {
-	info, err := d.resolveRoleCaller(ctx, caller)
+	info, err := d.resolveBotCaller(ctx, caller)
 	if err != nil {
 		return err
 	}
@@ -643,7 +643,7 @@ func (d *Daemon) authorizeTerminalHistoryWrite(ctx context.Context) error {
 	if err := d.authorizeTerminalHistoryAccess(ctx); err != nil {
 		return err
 	}
-	info, err := d.resolveRoleCaller(ctx, "")
+	info, err := d.resolveBotCaller(ctx, "")
 	if err != nil {
 		return err
 	}

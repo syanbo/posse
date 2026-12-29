@@ -281,7 +281,7 @@ func TestIsSafeReadOnlyCommandLine(t *testing.T) {
 		`posse history show s1 --host studio`,
 		`posse history read s1 --around 2 --host=studio`,
 		`posse --host studio history list`,
-		`posse role list --host studio`,
+		`posse bot list --host studio`,
 		`posse workspace rm ws1`,
 		`posse lark add --profile p1`,
 

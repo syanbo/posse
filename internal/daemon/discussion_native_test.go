@@ -49,9 +49,9 @@ func TestNativeBotSessionEndToEndAndLazyResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveBot: %v", err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
-		t.Fatalf("roleChatOpen: %v", err)
+		t.Fatalf("botChatOpen: %v", err)
 	}
 	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
 	member := openRaw.(map[string]any)["member"].(store.Member)
@@ -294,11 +294,11 @@ func TestNativeBotSessionEndToEndAndLazyResume(t *testing.T) {
 	}
 
 	// --- 第 4 步：跨项目切换工作区后清空 NativeSessionID，不把旧目录会话带入新目录 ---
-	if _, err := d.roleChatWorkspace(context.Background(), mustJSON(map[string]any{
+	if _, err := d.botChatWorkspace(context.Background(), mustJSON(map[string]any{
 		"discussion":  disc.Key,
 		"workspaceId": w2.ID,
 	})); err != nil {
-		t.Fatalf("roleChatWorkspace: %v", err)
+		t.Fatalf("botChatWorkspace: %v", err)
 	}
 	mSwitched, err := d.store.Member(member.ID)
 	if err != nil {
@@ -323,7 +323,7 @@ func TestNativeBotInterruptDoesNotAutoComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestNativeBotAntigravityColdStartOSCNotInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +497,7 @@ func TestNativeBotAntigravityColdStartBlockedOSCNotInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -594,7 +594,7 @@ func TestNativeBotBackgroundWaitCompletesWithReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -707,7 +707,7 @@ func TestNativeBotAntigravityDeliveredWorkingAndTranscriptFallback(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -839,7 +839,7 @@ func TestNativeBotGrokStopHookAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1203,7 +1203,7 @@ func TestNativeBotPendingBackgroundTaskDelaysCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1310,7 +1310,7 @@ func TestSweepStuckRunningExecutionTimeoutAndApprovalExemption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -72,8 +72,8 @@ type discSummary struct {
 }
 
 type discMember struct {
-	ID, Discussion, Name, Role, Agent, Model, Effort, WorkspaceID, WorkspaceLabel, TaskID, Worker, Paused, Path string
-	ConfigVersion, WorkerConfig, RecvSeq, Rev                                                                   int64
+	ID, Discussion, Name, Agent, Model, Effort, WorkspaceID, WorkspaceLabel, TaskID, Worker, Paused, Path string
+	ConfigVersion, WorkerConfig, RecvSeq, Rev                                                             int64
 	RemovedAt                                                                                                   *time.Time
 	Terminal                                                                                                    *terminalInfo
 	Owner                                                                                                       string // 拥有者的安装身份（局域网协作），空是房主自己的
@@ -113,7 +113,7 @@ func (m discMessage) targetList() []discTargetRef {
 }
 
 type discExec struct {
-	ID, Discussion, Member, Message, RetryOf, State, Reason, TaskID, Worker, Agent, Model, Effort, Role, WorkspaceID, WorkspaceLabel, Reply string
+	ID, Discussion, Member, Message, RetryOf, State, Reason, TaskID, Worker, Agent, Model, Effort, WorkspaceID, WorkspaceLabel, Reply string
 	ConfigVersion, Rev, QueueOrder                                                                                                          int64
 	Confirmed, Terminal                                                                                                                     bool
 	ContextLen, Acked, TraceCount                                                                                                           int
@@ -2837,7 +2837,6 @@ func (a *app) discStructHash(roomKey string) uint64 {
 		mem := &d.members[i]
 		mixStr(mem.ID)
 		mixStr(mem.Name)
-		mixStr(mem.Role)
 		mixStr(mem.Agent)
 		mixStr(mem.Model)
 		mixStr(mem.Effort)

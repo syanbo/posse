@@ -2743,9 +2743,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discAddMember => '添加 Agent';
 
   @override
-  String get discRole => '职责';
-
-  @override
   String get discAgent => 'Agent';
 
   @override
@@ -3726,10 +3723,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discMemorySavedNotice => '已记入长期记忆';
 
   @override
-  String get discSoulTitle => '角色原则';
+  String get discSoulTitle => '原则与规范';
 
   @override
-  String get discSoulEmpty => '尚未填写角色原则';
+  String get discSoulEmpty => '尚未填写机器人原则';
 
   @override
   String get discSummaryShortBadge => '仅本会话';

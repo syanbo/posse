@@ -333,7 +333,6 @@ type Member struct {
 	ID             string     `json:"id"`
 	Discussion     string     `json:"discussion"`
 	Name           string     `json:"name"`
-	Role           string     `json:"role,omitempty"`
 	Agent          string     `json:"agent"`
 	Model          string     `json:"model,omitempty"`
 	Effort         string     `json:"effort,omitempty"`
@@ -527,7 +526,6 @@ type Execution struct {
 	Agent          string     `json:"agent"`
 	Model          string     `json:"model,omitempty"`
 	Effort         string     `json:"effort,omitempty"`
-	Role           string     `json:"role,omitempty"`
 	WorkspaceID    string     `json:"workspaceId"`
 	WorkspaceLabel string     `json:"workspaceLabel,omitempty"`
 	ConfigVersion  int64      `json:"configVersion"`
@@ -582,14 +580,14 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	return d, err
 }
 
-const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission,sandbox,native_agent,native_session_id,native_transcript_path,native_cwd,apply_pending`
+const memberCols = `id,discussion,name,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission,sandbox,native_agent,native_session_id,native_transcript_path,native_cwd,apply_pending`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
 	var created int64
 	var removed sql.NullInt64
 	var applyPending int
-	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Role, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
+	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
 		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.BotID, &m.Permission, &m.Sandbox,
 		&m.NativeAgent, &m.NativeSessionID, &m.NativeTranscriptPath, &m.NativeCWD, &applyPending)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -634,7 +632,7 @@ func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	return m, err
 }
 
-const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,role,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order,caller_open_id,caller_app_id,trust`
+const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order,caller_open_id,caller_app_id,trust`
 
 const execQueueOrderSQL = `CASE WHEN queue_order > 0 THEN queue_order ELSE created_at END, created_at, rowid`
 
@@ -642,7 +640,7 @@ func scanExecution(row interface{ Scan(...any) error }) (Execution, error) {
 	var x Execution
 	var created int64
 	var started, ended sql.NullInt64
-	err := row.Scan(&x.ID, &x.Discussion, &x.Member, &x.Message, &x.RetryOf, &x.State, &x.Reason, &x.TaskID, &x.Worker, &x.Agent, &x.Model, &x.Effort, &x.Role,
+	err := row.Scan(&x.ID, &x.Discussion, &x.Member, &x.Message, &x.RetryOf, &x.State, &x.Reason, &x.TaskID, &x.Worker, &x.Agent, &x.Model, &x.Effort,
 		&x.WorkspaceID, &x.WorkspaceLabel, &x.ConfigVersion, &x.Confirmed, &x.ContextLen, &x.Acked, &x.Reply, &x.Rev, &created, &started, &ended, &x.Owner, &x.Generation, &x.Root, &x.Depth, &x.TriggerExec, &x.PipelineStep, &x.QueueOrder, &x.CallerOpenID, &x.CallerAppID, &x.Trust)
 	if errors.Is(err, sql.ErrNoRows) {
 		return x, ErrNotFound
@@ -1202,8 +1200,8 @@ func addMember(tx *sql.Tx, m Member, client string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,bot_id,permission,sandbox) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.Discussion, m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.BotID, m.Permission, m.Sandbox)
+	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,bot_id,permission,sandbox) VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Discussion, m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.BotID, m.Permission, m.Sandbox)
 	return err
 }
 
@@ -1261,7 +1259,7 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 			return err
 		}
 		version := old.ConfigVersion
-		configChanged := old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission || old.Sandbox != m.Sandbox
+		configChanged := old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Permission != m.Permission || old.Sandbox != m.Sandbox
 		if configChanged {
 			version++
 		}
@@ -1273,13 +1271,13 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, sandbox=?, apply_pending=?,
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, sandbox=?, apply_pending=?,
 			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
 			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
 			rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, m.Sandbox, boolInt(pending),
+			m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, m.Sandbox, boolInt(pending),
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err
@@ -1344,20 +1342,20 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 			return ErrBusyMember
 		}
 		version := old.ConfigVersion
-		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission || old.Sandbox != m.Sandbox {
+		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Permission != m.Permission || old.Sandbox != m.Sandbox {
 			version++
 		}
 		rev, err := bump(tx, old.Discussion)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, sandbox=?, apply_pending=0,
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, sandbox=?, apply_pending=0,
 			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
 			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
 			task_id='', worker='', worker_config=0, paused='', rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, m.Sandbox,
+			m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, m.Sandbox,
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err
@@ -2011,7 +2009,7 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 			}
 			for i, target := range targets {
 				x := Execution{Discussion: in.Discussion, Member: target.ID, Message: msg.ID, State: ExecQueued,
-					Agent: target.Agent, Model: target.Model, Effort: target.Effort, Role: target.Role, WorkspaceID: target.WorkspaceID,
+					Agent: target.Agent, Model: target.Model, Effort: target.Effort, WorkspaceID: target.WorkspaceID,
 					WorkspaceLabel: target.WorkspaceLabel, ConfigVersion: target.ConfigVersion, Rev: rev, CreatedAt: in.At,
 					Owner: target.Owner, Generation: target.Generation, QueueOrder: nextMemberQueueOrder(tx, target.ID, ms(in.At)),
 					CallerOpenID: callerOpenID, CallerAppID: callerAppID, Trust: execTrust}
@@ -2058,9 +2056,9 @@ func nextMemberQueueOrder(tx querier, memberID string, createdMS int64) int64 {
 }
 
 func insertExecution(tx querier, x Execution) error {
-	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,role,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order,caller_open_id,caller_app_id,trust)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.Role, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth, x.TriggerExec, x.PipelineStep, x.QueueOrder, x.CallerOpenID, x.CallerAppID, x.Trust)
+	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order,caller_open_id,caller_app_id,trust)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth, x.TriggerExec, x.PipelineStep, x.QueueOrder, x.CallerOpenID, x.CallerAppID, x.Trust)
 	if isUnique(err) {
 		return fmt.Errorf("%w: execution for this message exists", ErrConflict)
 	}
@@ -2629,7 +2627,7 @@ func (s *Store) RetryExecutionWithCaller(id, newID, callerOpenID, callerAppID, t
 			}
 		}
 		nx = Execution{ID: newID, Discussion: x.Discussion, Member: m.ID, Message: x.Message, RetryOf: x.ID, State: ExecQueued,
-			Agent: m.Agent, Model: m.Model, Effort: m.Effort, Role: m.Role, WorkspaceID: m.WorkspaceID, WorkspaceLabel: m.WorkspaceLabel,
+			Agent: m.Agent, Model: m.Model, Effort: m.Effort, WorkspaceID: m.WorkspaceID, WorkspaceLabel: m.WorkspaceLabel,
 			ConfigVersion: m.ConfigVersion, Rev: rev, CreatedAt: at, Owner: m.Owner, Generation: m.Generation, Root: x.Root, Depth: x.Depth,
 			QueueOrder: nextMemberQueueOrder(tx, m.ID, ms(at)), CallerOpenID: effOpenID, CallerAppID: effAppID, Trust: effTrust}
 		// 一轮只能重试一次（retry_of 唯一）：重复点、CLI 重跑都不会多排
@@ -2676,7 +2674,7 @@ func (s *Store) RetryExecutionForGate(id, newID, rewritePrompt string, at time.T
 			return err
 		}
 		nx = Execution{ID: newID, Discussion: x.Discussion, Member: m.ID, Message: x.Message, RetryOf: x.ID, State: ExecQueued,
-			Agent: m.Agent, Model: m.Model, Effort: m.Effort, Role: m.Role, WorkspaceID: m.WorkspaceID, WorkspaceLabel: m.WorkspaceLabel,
+			Agent: m.Agent, Model: m.Model, Effort: m.Effort, WorkspaceID: m.WorkspaceID, WorkspaceLabel: m.WorkspaceLabel,
 			ConfigVersion: m.ConfigVersion, ContextLen: len(rewritePrompt), Rev: rev, CreatedAt: at, Owner: m.Owner, Generation: m.Generation,
 			Root: x.Root, Depth: x.Depth, QueueOrder: nextMemberQueueOrder(tx, m.ID, ms(at)),
 			CallerOpenID: x.CallerOpenID, CallerAppID: x.CallerAppID, Trust: x.Trust}
@@ -2828,7 +2826,7 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE member=? AND state IN `+inList(activeStates), m.ID).Scan(&n); err != nil || n > 0 {
 			return err
 		}
-		cfg, worker, role := m, "", m.Role
+		cfg, worker := m, ""
 		state := ExecStarting
 		if in.Reuse {
 			if m.TaskID != in.TaskID {
@@ -2837,9 +2835,8 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 			state, worker = ExecRunning, m.Worker
 			// 沿用的 worker 用的是它启动时的配置：快照照实记上一轮那一份
 			if prev, err := scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE task_id=? ORDER BY started_at DESC LIMIT 1`, in.TaskID)); err == nil {
-				cfg.Agent, cfg.Model, cfg.Effort, cfg.Role, cfg.WorkspaceID, cfg.WorkspaceLabel, cfg.ConfigVersion =
-					prev.Agent, prev.Model, prev.Effort, prev.Role, prev.WorkspaceID, prev.WorkspaceLabel, prev.ConfigVersion
-				role = prev.Role
+				cfg.Agent, cfg.Model, cfg.Effort, cfg.WorkspaceID, cfg.WorkspaceLabel, cfg.ConfigVersion =
+					prev.Agent, prev.Model, prev.Effort, prev.WorkspaceID, prev.WorkspaceLabel, prev.ConfigVersion
 			}
 			// 上一轮完成、失败或终端内中断后（worker 仍存活绑定）才能接着用：任务回到运行中，提醒和轮次在同一事务里
 			res, err := tx.Exec(`UPDATE tasks SET status='running', ended_at=NULL WHERE id=? AND status IN ('done','failed','stopped')`, in.TaskID)
@@ -2875,7 +2872,6 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 				return err
 			}
 		}
-		src.Member.Role = role
 		if src.Member.BotID != "" {
 			src.BotSoul = in.BotSoul
 			src.BotMemory = in.BotMemory
@@ -2899,8 +2895,8 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 		}
 		idx, _ := json.Marshal(ends)
 		ok, err := setExec(tx, x.Discussion, x.ID, "('queued')",
-			"state=?, task_id=?, worker=?, agent=?, model=?, effort=?, role=?, workspace_id=?, workspace_label=?, config_version=?, context=?, context_index=?, context_from=?, context_upto=?, acked=0, started_at=?",
-			state, in.TaskID, worker, cfg.Agent, cfg.Model, cfg.Effort, cfg.Role, cfg.WorkspaceID, cfg.WorkspaceLabel, cfg.ConfigVersion,
+			"state=?, task_id=?, worker=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, context=?, context_index=?, context_from=?, context_upto=?, acked=0, started_at=?",
+			state, in.TaskID, worker, cfg.Agent, cfg.Model, cfg.Effort, cfg.WorkspaceID, cfg.WorkspaceLabel, cfg.ConfigVersion,
 			text, string(idx), m.RecvSeq, src.lastRequest(), ms(in.At))
 		if err != nil {
 			return err

@@ -55,8 +55,8 @@ type Model struct {
 	ExternalApproval bool
 	// NotesDir 是当前项目 .posse 目录路径，Codex 只读沙盒下通过 --add-dir 放行讨论报告写入。
 	NotesDir string `json:"-"`
-	// RoleBrief 是独立角色终端在无 SessionStart hook 引擎（Grok）下经 --rules 追加的角色灵魂、记忆与边界说明。
-	RoleBrief string `json:"-"`
+	// BotBrief 是独立机器人终端在无 SessionStart hook 引擎（Grok / OpenCode）下追加的灵魂、记忆与边界说明。
+	BotBrief string `json:"-"`
 }
 
 // IsZero 报告是否未指定任何模型、思考深度或快速模式覆盖。
@@ -346,7 +346,7 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 		} else if dir != "" {
 			parts = append(parts, "--plugin-dir", Quote(dir))
 		}
-		if brief := strings.TrimSpace(m.RoleBrief); brief != "" {
+		if brief := strings.TrimSpace(m.BotBrief); brief != "" {
 			parts = append(parts, "--rules", Quote(brief))
 		}
 		if prompt != "" {
@@ -442,7 +442,7 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 		} else if dir != "" {
 			parts = append(parts, "--plugin-dir", Quote(dir))
 		}
-		if brief := strings.TrimSpace(m.RoleBrief); brief != "" {
+		if brief := strings.TrimSpace(m.BotBrief); brief != "" {
 			parts = append(parts, "--rules", Quote(brief))
 		}
 		parts = append(parts, workerTrust(m)...)
@@ -538,7 +538,7 @@ func (l Launcher) claudeSettingsForOptions(fast *bool, readOnly, externalApprova
 		}
 		g := group{Hooks: []handler{{Type: "command", Command: l.hookCommand("claude", ev), Timeout: timeout}}}
 		switch ev {
-		// PreToolUse：只读角色用 "*" 全工具硬拦截；非只读角色覆盖 AskUserQuestion 与文件写工具（供 Role.WritePaths 校验，放行时静默不绕过审批）。
+		// PreToolUse：只读机器人用 "*" 全工具硬拦截；非只读机器人覆盖 AskUserQuestion 与文件写工具（供 Bot.WritePaths 校验，放行时静默不绕过审批）。
 		case "PreToolUse":
 			if readOnly {
 				g.Matcher = "*"

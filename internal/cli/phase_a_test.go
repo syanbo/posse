@@ -70,7 +70,7 @@ func TestPhaseABotAndDiscussionCommands(t *testing.T) {
 			return map[string]any{"dir": "/tmp/ws", "bots": []map[string]any{{"name": "Reviewer", "agent": "claude", "source": ".posse/bots/reviewer.md"}}}, nil
 		},
 		"bot.generate": func(raw json.RawMessage) (any, error) {
-			return map[string]any{"role": store.Bot{ID: "b_gen", Name: "QA", Agent: "codex", Permission: "readonly"}, "generator": "codex"}, nil
+			return map[string]any{"bot": store.Bot{ID: "b_gen", Name: "QA", Agent: "codex", Permission: "readonly"}, "generator": "codex"}, nil
 		},
 		"bot.usage": func(raw json.RawMessage) (any, error) {
 			return map[string]any{"botId": "b_1", "discussions": []any{}, "schedules": []any{}, "larkBots": []any{}, "terminals": []any{}}, nil

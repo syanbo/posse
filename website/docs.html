@@ -923,7 +923,7 @@ posse workspace merge fix-crash</pre>
         </div>
 
         <h3>定时巡检（<code>posse schedule</code>）与分享包</h3>
-        <p>定时任务支持按 cron 自动运行 Agent 或纯脚本，跨轮把经验沉淀到 <code>memory.md</code>；导出时可自动打包角色、<code>SOUL.md</code> 与引用的技能脚本并重写路径，导入方默认暂停且可审查源码。</p>
+        <p>定时任务支持按 cron 自动运行 Agent 或纯脚本，跨轮把经验沉淀到 <code>memory.md</code>；导出时可自动打包机器人、<code>SOUL.md</code> 与引用的技能脚本并重写路径，导入方默认暂停且可审查源码。</p>
         <div class="code-wrap">
           <div class="code-head"><span>创建、立即触发与导出定时任务</span><button class="copy-btn" type="button">复制</button></div>
           <pre># 创建每晚 2 点巡检任务（默认暂停，加 --enabled 立即启用）
@@ -988,16 +988,16 @@ posse mobile relay set &lt;invite-code&gt;</pre>
 
         <h3>4 种创建方式</h3>
         <ul>
-          <li><strong>导入推荐预设</strong>：在机器人窗口点击「导入推荐机器人」或运行 <code>posse bot init-presets</code>，一键添加 4 个常用角色：<strong>架构师</strong>（只读拆解方案与风险）、<strong>前端</strong>（布局与视觉实现）、<strong>后端</strong>（数据模型、接口与单测）、<strong>审查官</strong>（只读审查边界与安全隐患）。</li>
+          <li><strong>导入推荐预设</strong>：在机器人窗口点击「导入推荐机器人」或运行 <code>posse bot init-presets</code>，一键添加 4 个常用机器人：<strong>架构师</strong>（只读拆解方案与风险）、<strong>前端</strong>（布局与视觉实现）、<strong>后端</strong>（数据模型、接口与单测）、<strong>审查官</strong>（只读审查边界与安全隐患）。</li>
           <li><strong>一句话 AI 生成</strong>：在新建面板输入一句描述（如“专注 Go 并发审查的只读机器人”），或执行 <code>posse bot generate</code>，自动生成名称、权限与 <code>SOUL.md</code> 草稿，核对保存即可。</li>
-          <li><strong>仓库发现并转存</strong>：切换到「仓库发现」或运行 <code>posse bot discover</code>，自动扫描项目仓库里的角色定义并一键转存到本机机器人库。</li>
+          <li><strong>仓库发现并转存</strong>：切换到「仓库发现」或运行 <code>posse bot discover</code>，自动扫描项目仓库里的机器人定义并一键转存到本机机器人库。</li>
           <li><strong>手动新建</strong>：自定义圆形头像（20 MB 以内 PNG / JPEG / GIF / WebP / SVG）、色标、默认工作区与固定/不固定引擎。</li>
         </ul>
 
         <h3>SOUL.md 与 MEMORY.md（各 4096 B 注入预算）</h3>
         <ul>
-          <li><strong><code>SOUL.md</code>（我是谁）</strong>：定义角色定位、沟通语气、操作步骤与交付标准，界面提供「填入风格模板」一键起步，也可通过 <code>posse bot soul &lt;bot&gt;</code> 读写。</li>
-          <li><strong><code>MEMORY.md</code>（长期记忆）</strong>：沉淀项目约定、常见坑位与审查清单，随该机器人的 1:1 对话、直启终端、派发任务与定时巡检自动注入；推荐在对话中用 <code>/posse-learn</code> 提案沉淀，或用 <code>posse bot memory &lt;bot&gt; --append</code> 追加（服务端自动去重，超限或不可读时拒绝覆写）。</li>
+          <li><strong><code>SOUL.md</code>（我是谁）</strong>：定义机器人定位、沟通语气、操作步骤与交付标准，界面提供「填入风格模板」一键起步，也可通过 <code>posse bot soul &lt;bot&gt;</code> 读写。</li>
+          <li><strong><code>MEMORY.md</code>（长期记忆）</strong>：沉淀项目约定、常见坑位与审查清单，随该机器人的 1:1 对话、直启终端、派发任务与定时巡检自动注入；可在右侧抽屉直接编辑，或用 <code>posse bot memory &lt;bot&gt; --append</code> 追加（服务端自动去重，超限或不可读时拒绝覆写）。</li>
         </ul>
 
         <h3>能力与安全边界</h3>
@@ -1031,14 +1031,14 @@ posse mobile relay set &lt;invite-code&gt;</pre>
         </div>
 
         <h3>1:1 对话与常用 CLI</h3>
-        <p>在桌面侧栏展开「机器人」即可直接开启 1:1 对话：支持同一机器人建多个并行对话、消息队列排队、顶栏一键切换<strong>原始终端视图</strong>、底部动态切换工作区与权限档位（下轮生效），以及发 <code>/new</code>（或 <code>posse bot chat reset</code>）归档换新。正在运行的角色任务终端与定时巡检子行也会聚合显示在对应机器人下方。</p>
+        <p>在桌面侧栏展开「机器人」即可直接开启 1:1 对话：支持同一机器人建多个并行对话、消息队列排队、顶栏一键切换<strong>原始终端视图</strong>、底部动态切换工作区与权限档位（下轮生效），以及发 <code>/new</code>（或 <code>posse bot chat reset</code>）归档换新。正在运行的机器人任务终端与定时巡检子行也会聚合显示在对应机器人下方。</p>
         <figure class="doc-fig">
           <img loading="lazy" decoding="async" src="./assets/bot-chat.png" alt="机器人 1:1 对话界面：消息排队、下轮待生效配置、右侧环境/记忆/回合面板与文件可写范围" data-lightbox="./assets/bot-chat.png" />
           <figcaption><span>机器人 1:1 对话：左侧聚合机器人会话，底部支持排队与下轮配置切换，右侧三栏面板实时查看执行环境、记忆与回合</span><span>点击查看大图</span></figcaption>
         </figure>
         <div class="code-wrap">
           <div class="code-head"><span>机器人创建、1:1 对话、SOUL 与记忆常用命令</span><button class="copy-btn" type="button">复制</button></div>
-          <pre># 1. 导入 4 个推荐预设 / 一句话生成 / 扫描仓库角色
+          <pre># 1. 导入 4 个推荐预设 / 一句话生成 / 扫描仓库机器人
 posse bot init-presets
 posse bot generate "专注 Go 并发与内存泄漏检查的只读审查官"
 posse bot discover --workspace myapp
@@ -1062,7 +1062,7 @@ posse bot usage "审查官"</pre>
         </div>
 
         <div class="callout tip">
-          <strong>配合派单与定时任务：</strong>用 <code>posse task start --role "审查官" ...</code> 或 <code>posse schedule create --role "值班排查" ...</code> 可以直接复用机器人的模型、权限、<code>SOUL.md</code> 与 <code>MEMORY.md</code>，不用重复写提示词。
+          <strong>配合派单与定时任务：</strong>用 <code>posse task start --bot "审查官" ...</code> 或 <code>posse schedule create --bot "值班排查" ...</code> 可以直接复用机器人的模型、权限、<code>SOUL.md</code> 与 <code>MEMORY.md</code>，不用重复写提示词。
         </div>
       </section>
 
@@ -1079,7 +1079,7 @@ posse lark profiles
 posse lark add --profile mybot --name "研发助手" --workspace myapp --permission ask --trigger allowlist
 
 # 给特定群绑定独立机器人与触发策略
-posse lark chat set mybot oc_xxxxxx --role-id qa-reviewer --trigger allowlist</pre>
+posse lark chat set mybot oc_xxxxxx --bot qa-reviewer --trigger allowlist</pre>
         </div>
 
         <div class="callout warn">
@@ -1444,12 +1444,12 @@ posse theme import ~/my-theme.conf --apply   # 支持 Ghostty / iTerm2 / VS Code
         { cmd: 'posse terminal create / read / send / wait', cat: 'core', label: '工作区/终端', desc: '创建终端、读取屏幕输出、发送按键或等待空闲/退出' },
         { cmd: 'posse terminal snapshots / undo / redo', cat: 'core', label: '工作区/终端', desc: '列出 Agent 回合隐式快照并撤回或重做工作区修改' },
         { cmd: 'posse history search <query> / read <id> / resume <id>', cat: 'core', label: '工作区/终端', desc: '跨引擎全文检索本地会话（支持时间/分支过滤）、按需精读片段或按原配置续聊' },
-        { cmd: 'posse task start / inbox / reply / send / retry / close', cat: 'agent', label: '编排/角色', desc: '多 Agent 任务派单、异步收件箱、回复提问、续派与重试' },
-        { cmd: 'posse schedule create / list / run / export / import', cat: 'agent', label: '编排/角色', desc: '创建与触发 cron 定时巡检，打包分享角色/技能脚本并审查导入' },
+        { cmd: 'posse task start / inbox / reply / send / retry / close', cat: 'agent', label: '编排/机器人', desc: '多 Agent 任务派单、异步收件箱、回复提问、续派与重试' },
+        { cmd: 'posse schedule create / list / run / export / import', cat: 'agent', label: '编排/机器人', desc: '创建与触发 cron 定时巡检，打包分享机器人/技能脚本并审查导入' },
         { cmd: 'posse bot init-presets / list / add / discover / generate / usage', cat: 'agent', label: '编排/机器人', desc: '导入推荐预设、管理机器人库、仓库发现、AI 生成草稿与引用检查' },
         { cmd: 'posse bot chat / chat create / chat send / chat config / chat reset', cat: 'agent', label: '编排/机器人', desc: '打开或并行新建机器人 1:1 对话、发送指令、调整工作区与权限或重置会话' },
-        { cmd: 'posse bot soul / memory <bot> [--set|--append|--clear]', cat: 'agent', label: '编排/机器人', desc: '读写机器人的 SOUL.md 角色规则与 MEMORY.md 长期记忆（服务端去重）' },
-        { cmd: 'posse agent permission list / allow / deny', cat: 'agent', label: '编排/角色', desc: '查看并审批挂起的 Claude / Antigravity 工具权限请求（仅人工终端可用）' },
+        { cmd: 'posse bot soul / memory <bot> [--set|--append|--clear]', cat: 'agent', label: '编排/机器人', desc: '读写机器人的 SOUL.md 行为规则与 MEMORY.md 长期记忆（服务端去重）' },
+        { cmd: 'posse agent permission list / allow / deny', cat: 'agent', label: '编排/机器人', desc: '查看并审批挂起的 Claude / Antigravity 工具权限请求（仅人工终端可用）' },
         { cmd: 'posse mobile pair / devices / tailscale / relay', cat: 'remote', label: '远程/飞书', desc: '扫码配对手机端、管理已配对设备、启用内置 Tailscale 或中转' },
         { cmd: 'posse lark profiles / add / chat set / status', cat: 'remote', label: '远程/飞书', desc: '托管 lark-cli 飞书机器人与按群路由策略' },
         { cmd: 'posse remote add / install / check / wake', cat: 'remote', label: '远程/飞书', desc: '管理 SSH / Direct QUIC 远程主机、部署无头服务与局域网唤醒' },

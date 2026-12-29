@@ -127,7 +127,7 @@ func TestText(t *testing.T) {
 	}{
 		{rpc.Errorf(rpc.CodeNotFound, "project %q not found", "demo"), "找不到项目 demo", `Project "demo" not found`},
 		// 服务端透传已有业务错误文本时仍按译文表翻译
-		{rpc.Errorf(rpc.CodeConflict, "%s", "role name is too long"), "角色名称过长", "Role name is too long"},
+		{rpc.Errorf(rpc.CodeConflict, "%s", "bot name is too long"), "机器人名称过长", "Bot name is too long"},
 		{rpc.Errorf(rpc.CodeConflict, "something new"), "something new", "Something new"},
 		{rpc.Errorf(rpc.CodeUnknown, "unknown method x"), "常驻进程是旧版，不认识这个操作：到设置 › 关于 更新常驻进程，终端不会断开", capitalize(srcOldDaemon)},
 		{fmt.Errorf("call: %w", context.DeadlineExceeded), "常驻进程没有及时回应，稍后再试", capitalize(srcTimeout)},

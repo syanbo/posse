@@ -303,28 +303,24 @@ func writeExternalCardContext(b *strings.Builder, c *store.ExternalCard) {
 	b.WriteString(externalCardBlockEnd + "\n")
 }
 
-// nativeBotStartPrompt 构造原生机器人冷启动首轮提示：包含角色身份、SOUL/MEMORY、权限/worktree 说明与用户首条消息，
+// nativeBotStartPrompt 构造原生机器人冷启动首轮提示：包含机器人身份、SOUL/MEMORY、权限/worktree 说明与用户首条消息，
 // 不注入任何 posse task done / posse discussion read 工具指令。
-func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.ContextSource, w store.Workspace, role *store.Bot, roleSoul, roleMemory string, hasLark bool) string {
-	return nativeBotStartPromptForBinding(disc, m, src, w, role, roleSoul, roleMemory, hasLark, "")
+func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.ContextSource, w store.Workspace, bot *store.Bot, botSoul, botMemory string, hasLark bool) string {
+	return nativeBotStartPromptForBinding(disc, m, src, w, bot, botSoul, botMemory, hasLark, "")
 }
 
-func nativeBotStartPromptForBinding(disc store.Discussion, m store.Member, src store.ContextSource, w store.Workspace, role *store.Bot, roleSoul, roleMemory string, hasLark bool, larkChatType string) string {
+func nativeBotStartPromptForBinding(disc store.Discussion, m store.Member, src store.ContextSource, w store.Workspace, bot *store.Bot, botSoul, botMemory string, hasLark bool, larkChatType string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "You are %q.", m.Name)
-	if m.Role != "" {
-		fmt.Fprintf(&b, " Role: %s", m.Role)
-	}
-	b.WriteByte('\n')
-	if role != nil {
-		writeRoleIdentitySection(&b, role.Description, roleSoul, m.Role)
-		if capNote := roleCapabilityNote(*role); capNote != "" {
+	fmt.Fprintf(&b, "You are %q.\n", m.Name)
+	if bot != nil {
+		writeBotIdentitySection(&b, bot.Description, botSoul)
+		if capNote := botCapabilityNote(*bot); capNote != "" {
 			b.WriteString(capNote)
 			b.WriteByte('\n')
 		}
 	}
-	if roleMemory != "" {
-		b.WriteString(roleMemory)
+	if botMemory != "" {
+		b.WriteString(botMemory)
 		b.WriteByte('\n')
 	}
 	if m.Permission == store.BotPermReadOnly {

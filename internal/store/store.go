@@ -149,10 +149,6 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	if err := migrateRolesToBots(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate roles->bots: %w", err)
-	}
 	if err := addColumn(db, "workspaces", "repos", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)

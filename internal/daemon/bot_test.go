@@ -24,27 +24,27 @@ func TestRoleRPCs(t *testing.T) {
 	ctx := context.Background()
 
 	// 初始为空
-	rawList, err := d.roleList(ctx, nil)
+	rawList, err := d.botList(ctx, nil)
 	if err != nil {
-		t.Fatalf("roleList: %v", err)
+		t.Fatalf("botList: %v", err)
 	}
 	listMap := rawList.(map[string]any)
-	if got := listMap["roles"].([]store.Bot); len(got) != 0 {
-		t.Fatalf("initial roles = %d, want 0", len(got))
+	if got := listMap["bots"].([]store.Bot); len(got) != 0 {
+		t.Fatalf("initial bots = %d, want 0", len(got))
 	}
 
 	// 导入预设（幂等且二次返回非 nil 空切片）
-	res1, err := d.rolePresets(ctx, nil)
+	res1, err := d.botPresets(ctx, nil)
 	if err != nil {
-		t.Fatalf("rolePresets: %v", err)
+		t.Fatalf("botPresets: %v", err)
 	}
 	m1 := res1.(map[string]any)
 	if added := m1["added"].([]store.Bot); len(added) != 4 {
 		t.Fatalf("added presets = %d, want 4", len(added))
 	}
-	res2, err := d.rolePresets(ctx, nil)
+	res2, err := d.botPresets(ctx, nil)
 	if err != nil {
-		t.Fatalf("second rolePresets: %v", err)
+		t.Fatalf("second botPresets: %v", err)
 	}
 	added2 := res2.(map[string]any)["added"].([]store.Bot)
 	if added2 == nil || len(added2) != 0 {
@@ -52,16 +52,16 @@ func TestRoleRPCs(t *testing.T) {
 	}
 	// 跨语言预设去重：无论先按系统语言还是先按英文/中文导入，再按另一语言导入都不会重复插入 8 个
 	crossPresets, _ := json.Marshal(map[string]any{
-		"roles": []roleSaveParams{
+		"bots": []botSaveParams{
 			{Name: errtext.MessageIn(errtext.ZH, "Architect"), Permission: store.BotPermReadOnly, Color: 0},
 			{Name: "Architect", Permission: store.BotPermReadOnly, Color: 0},
 			{Name: errtext.MessageIn(errtext.ZH, "Reviewer"), Permission: store.BotPermReadOnly, Color: 3},
 			{Name: "Reviewer", Permission: store.BotPermReadOnly, Color: 3},
 		},
 	})
-	resCross, err := d.rolePresets(ctx, crossPresets)
+	resCross, err := d.botPresets(ctx, crossPresets)
 	if err != nil {
-		t.Fatalf("cross-locale rolePresets: %v", err)
+		t.Fatalf("cross-locale botPresets: %v", err)
 	}
 	if addedCross := resCross.(map[string]any)["added"].([]store.Bot); len(addedCross) != 0 {
 		t.Fatalf("cross-locale presets duplicated: added %+v", addedCross)
@@ -69,12 +69,12 @@ func TestRoleRPCs(t *testing.T) {
 
 	// 预设校验失败不应半截写入
 	badPreset, _ := json.Marshal(map[string]any{
-		"roles": []roleSaveParams{
+		"bots": []botSaveParams{
 			{Name: "GoodTmp", Permission: store.BotPermAsk, Color: 0},
 			{Name: "BadTmp", Permission: "invalid", Color: 0},
 		},
 	})
-	if _, err := d.rolePresets(ctx, badPreset); err == nil {
+	if _, err := d.botPresets(ctx, badPreset); err == nil {
 		t.Fatal("expected error for invalid preset batch")
 	}
 	if _, err := d.store.FindBot("GoodTmp"); err == nil {
@@ -82,7 +82,7 @@ func TestRoleRPCs(t *testing.T) {
 	}
 
 	// 自定义保存与名称冲突检查
-	saveBytes, _ := json.Marshal(roleSaveParams{
+	saveBytes, _ := json.Marshal(botSaveParams{
 		Name:        "Ops Helper",
 		Description: "Investigate incidents",
 		Agent:       "antigravity",
@@ -91,17 +91,17 @@ func TestRoleRPCs(t *testing.T) {
 		Permission:  store.BotPermReadOnly,
 		Color:       5,
 	})
-	savedAny, err := d.roleSave(ctx, saveBytes)
+	savedAny, err := d.botSave(ctx, saveBytes)
 	if err != nil {
-		t.Fatalf("roleSave: %v", err)
+		t.Fatalf("botSave: %v", err)
 	}
-	saved := savedAny.(roleSaveResult).Bot
+	saved := savedAny.(botSaveResult).Bot
 	if saved.ID == "" || saved.Permission != store.BotPermReadOnly {
 		t.Fatalf("unexpected saved role: %+v", saved)
 	}
 
 	// 校验边界：重名、非法权限、越界/负数色标、超 4000 字节描述、不存在 ID 更新
-	for name, p := range map[string]roleSaveParams{
+	for name, p := range map[string]botSaveParams{
 		"dup":        {Name: "ops helper", Permission: store.BotPermAsk},
 		"bad-perm":   {Name: "BadPerm", Permission: "root"},
 		"neg-color":  {Name: "NegColor", Permission: store.BotPermAsk, Color: -1},
@@ -110,24 +110,24 @@ func TestRoleRPCs(t *testing.T) {
 		"missing-id": {ID: "role_nope", Name: "MissingID", Permission: store.BotPermAsk},
 	} {
 		b, _ := json.Marshal(p)
-		if _, err := d.roleSave(ctx, b); err == nil {
+		if _, err := d.botSave(ctx, b); err == nil {
 			t.Fatalf("case %s: expected error, got nil", name)
 		}
 	}
 
 	// 按名字查询
-	getBytes, _ := json.Marshal(map[string]string{"role": "OPS HELPER"})
-	gotAny, err := d.roleGet(ctx, getBytes)
+	getBytes, _ := json.Marshal(map[string]string{"bot": "OPS HELPER"})
+	gotAny, err := d.botGet(ctx, getBytes)
 	if err != nil || gotAny.(store.Bot).ID != saved.ID {
-		t.Fatalf("roleGet = %+v, err=%v", gotAny, err)
+		t.Fatalf("botGet = %+v, err=%v", gotAny, err)
 	}
 
 	// 删除
 	delBytes, _ := json.Marshal(map[string]string{"id": saved.ID})
-	if _, err := d.roleDelete(ctx, delBytes); err != nil {
-		t.Fatalf("roleDelete: %v", err)
+	if _, err := d.botDelete(ctx, delBytes); err != nil {
+		t.Fatalf("botDelete: %v", err)
 	}
-	if _, err := d.roleGet(ctx, getBytes); err == nil {
+	if _, err := d.botGet(ctx, getBytes); err == nil {
 		t.Fatal("expected not found after delete")
 	}
 }
@@ -156,17 +156,17 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	if err := os.WriteFile(img1Path, makeTestRolePNG(t, color.NRGBA{R: 220, G: 80, B: 60, A: 255}), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := json.Marshal(roleSaveParams{
+	b, _ := json.Marshal(botSaveParams{
 		Name:       "Designer",
 		Permission: store.BotPermAsk,
 		Color:      1,
 		AvatarPath: img1Path,
 	})
-	res, err := d.roleSave(ctx, b)
+	res, err := d.botSave(ctx, b)
 	if err != nil {
 		t.Fatalf("save with avatarPath: %v", err)
 	}
-	r1 := res.(roleSaveResult).Bot
+	r1 := res.(botSaveResult).Bot
 	if !botavatar.ValidSHA(r1.Avatar) || !botavatar.Has(d.cfg.Home, r1.Avatar) {
 		t.Fatalf("saved avatar invalid or missing: %q", r1.Avatar)
 	}
@@ -202,49 +202,49 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	}
 
 	// 2. 仅修改名称且不传任何头像字段时，保留原头像不丢失
-	b, _ = json.Marshal(roleSaveParams{
+	b, _ = json.Marshal(botSaveParams{
 		ID:         r1.ID,
 		Name:       "Lead Designer",
 		Permission: store.BotPermAsk,
 		Color:      1,
 	})
-	res, err = d.roleSave(ctx, b)
+	res, err = d.botSave(ctx, b)
 	if err != nil {
 		t.Fatalf("save preserving avatar: %v", err)
 	}
-	if got := res.(roleSaveResult).Bot.Avatar; got != r1.Avatar {
+	if got := res.(botSaveResult).Bot.Avatar; got != r1.Avatar {
 		t.Fatalf("avatar lost on name-only edit: got %q want %q", got, r1.Avatar)
 	}
 
 	// 3. 复用同一份头像建第二个角色，然后更换第一个角色头像（通过 avatarData）
-	b, _ = json.Marshal(roleSaveParams{
+	b, _ = json.Marshal(botSaveParams{
 		Name:       "Designer Copy",
 		Permission: store.BotPermAsk,
 		Color:      2,
 		Avatar:     r1.Avatar,
 	})
-	resCopy, err := d.roleSave(ctx, b)
+	resCopy, err := d.botSave(ctx, b)
 	if err != nil {
 		t.Fatalf("save copy with shared avatar: %v", err)
 	}
-	rCopy := resCopy.(roleSaveResult).Bot
+	rCopy := resCopy.(botSaveResult).Bot
 	if rCopy.Avatar != r1.Avatar {
 		t.Fatalf("copy avatar = %q, want %q", rCopy.Avatar, r1.Avatar)
 	}
 
 	img2 := makeTestRolePNG(t, color.NRGBA{R: 40, G: 140, B: 230, A: 255})
-	b, _ = json.Marshal(roleSaveParams{
+	b, _ = json.Marshal(botSaveParams{
 		ID:         r1.ID,
 		Name:       "Lead Designer",
 		Permission: store.BotPermAsk,
 		Color:      1,
 		AvatarData: img2,
 	})
-	res, err = d.roleSave(ctx, b)
+	res, err = d.botSave(ctx, b)
 	if err != nil {
 		t.Fatalf("replace avatar via data: %v", err)
 	}
-	r2 := res.(roleSaveResult).Bot
+	r2 := res.(botSaveResult).Bot
 	if r2.Avatar == "" || r2.Avatar == r1.Avatar {
 		t.Fatalf("expected new avatar sha, got %q", r2.Avatar)
 	}
@@ -257,18 +257,18 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	}
 
 	// 4. 移除 r1 头像后，r2.Avatar 变成孤儿文件被自动清理
-	b, _ = json.Marshal(roleSaveParams{
+	b, _ = json.Marshal(botSaveParams{
 		ID:           r1.ID,
 		Name:         "Lead Designer",
 		Permission:   store.BotPermAsk,
 		Color:        1,
 		AvatarRemove: true,
 	})
-	res, err = d.roleSave(ctx, b)
+	res, err = d.botSave(ctx, b)
 	if err != nil {
 		t.Fatalf("remove avatar: %v", err)
 	}
-	if res.(roleSaveResult).Bot.Avatar != "" {
+	if res.(botSaveResult).Bot.Avatar != "" {
 		t.Fatalf("expected empty avatar after remove")
 	}
 	if botavatar.Has(d.cfg.Home, r2.Avatar) {
@@ -277,7 +277,7 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 
 	// 5. 删除 rCopy 后，r1.Avatar 不再被任何角色引用而被清理
 	delBytes, _ := json.Marshal(map[string]string{"id": rCopy.ID})
-	if _, err := d.roleDelete(ctx, delBytes); err != nil {
+	if _, err := d.botDelete(ctx, delBytes); err != nil {
 		t.Fatalf("delete copy: %v", err)
 	}
 	if botavatar.Has(d.cfg.Home, r1.Avatar) {
@@ -311,35 +311,35 @@ func TestTerminalCreateWithRoleAndBrief(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. roleId 与 command 互斥
-	rawBad, _ := json.Marshal(map[string]any{"workspace": w.ID, "roleId": role.ID, "command": []string{"/bin/sh"}})
-	if _, err := d.terminalCreate(ctx, rawBad); err == nil || !strings.Contains(err.Error(), "role and command are exclusive") {
+	// 1. botId 与 command 互斥
+	rawBad, _ := json.Marshal(map[string]any{"workspace": w.ID, "botId": role.ID, "command": []string{"/bin/sh"}})
+	if _, err := d.terminalCreate(ctx, rawBad); err == nil || !strings.Contains(err.Error(), "bot and command are exclusive") {
 		t.Fatalf("expected exclusive error, got %v", err)
 	}
 
-	// 2. 不存在的角色报 not found
-	rawMissing, _ := json.Marshal(map[string]any{"workspace": w.ID, "roleId": "role_missing"})
+	// 2. 不存在的机器人报 not found
+	rawMissing, _ := json.Marshal(map[string]any{"workspace": w.ID, "botId": "bot_missing"})
 	if _, err := d.terminalCreate(ctx, rawMissing); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("expected not found error, got %v", err)
 	}
 
-	// 3. 以全局角色启动独立终端：保留 BotID、写入只读隔离参数与数据库记录，并在 SessionStart 返回角色说明
-	rawOK, _ := json.Marshal(map[string]any{"workspace": w.ID, "roleId": role.ID})
+	// 3. 以全局机器人启动独立终端：保留 BotID、写入只读隔离参数与数据库记录，并在 SessionStart 返回机器人说明
+	rawOK, _ := json.Marshal(map[string]any{"workspace": w.ID, "botId": role.ID})
 	res, err := d.terminalCreate(ctx, rawOK)
 	if err != nil {
-		t.Fatalf("terminalCreate(roleId): %v", err)
+		t.Fatalf("terminalCreate(botId): %v", err)
 	}
 	info := res.(terminalInfo)
 	if info.BotID != role.ID || info.Agent != "claude" {
-		t.Fatalf("terminalInfo = %+v, want roleId=%s agent=claude", info, role.ID)
+		t.Fatalf("terminalInfo = %+v, want botId=%s agent=claude", info, role.ID)
 	}
 	cmdStr := strings.Join(info.Command, " ")
 	if !strings.Contains(cmdStr, "claude-opus-5-5") || !strings.Contains(cmdStr, "--effort 'high'") || !strings.Contains(cmdStr, "--disallowedTools") {
-		t.Fatalf("role launch command missing model/effort/readonly flags: %q", cmdStr)
+		t.Fatalf("bot launch command missing model/effort/readonly flags: %q", cmdStr)
 	}
 	stored, err := d.store.TerminalResume(info.ID)
 	if err != nil || stored.BotID != role.ID {
-		t.Fatalf("stored TerminalResume = %+v, %v; want roleId=%s", stored, err, role.ID)
+		t.Fatalf("stored TerminalResume = %+v, %v; want botId=%s", stored, err, role.ID)
 	}
 
 	s := d.liveSession(info.ID)
@@ -351,10 +351,10 @@ func TestTerminalCreateWithRoleAndBrief(t *testing.T) {
 		Event:   "SessionStart",
 		Payload: json.RawMessage(`{"source":"startup","session_id":"sid-role-1"}`),
 	})
-	if !strings.Contains(brief, "Active Posse Role: Security Auditor") ||
+	if !strings.Contains(brief, "Active Posse Bot: Security Auditor") ||
 		!strings.Contains(brief, "read-only") ||
 		!strings.Contains(brief, "Audit concurrency and boundary risks") {
-		t.Fatalf("unexpected role SessionStart brief: %q", brief)
+		t.Fatalf("unexpected bot SessionStart brief: %q", brief)
 	}
 }
 
@@ -363,55 +363,55 @@ func TestRoleBuiltInWinkfoldAvatarAndFetchRPC(t *testing.T) {
 	ctx := context.Background()
 
 	const ref = "wf:blocks/cheeky-bleb"
-	b, _ := json.Marshal(roleSaveParams{
+	b, _ := json.Marshal(botSaveParams{
 		Name:       "Block Bot",
 		Permission: store.BotPermAsk,
 		Color:      0,
 		Avatar:     ref,
 	})
-	res, err := d.roleSave(ctx, b)
+	res, err := d.botSave(ctx, b)
 	if err != nil {
 		t.Fatalf("save built-in avatar: %v", err)
 	}
-	bot := res.(roleSaveResult).Bot
+	bot := res.(botSaveResult).Bot
 	if bot.Avatar != ref {
 		t.Fatalf("bot.Avatar = %q, want %q", bot.Avatar, ref)
 	}
 
 	// 非法内置引用应被拒绝
-	bad, _ := json.Marshal(roleSaveParams{
+	bad, _ := json.Marshal(botSaveParams{
 		ID:         bot.ID,
 		Name:       "Block Bot",
 		Permission: store.BotPermAsk,
 		Color:      0,
 		Avatar:     "wf:blocks/does-not-exist",
 	})
-	if _, err := d.roleSave(ctx, bad); err == nil {
+	if _, err := d.botSave(ctx, bad); err == nil {
 		t.Fatal("invalid built-in avatar accepted")
 	}
 
 	// 切换到自定义 PNG 后，bot.avatar RPC 应能按 sha 返回图片字节
 	img := makeTestRolePNG(t, color.NRGBA{R: 12, G: 180, B: 90, A: 255})
-	b, _ = json.Marshal(roleSaveParams{
+	b, _ = json.Marshal(botSaveParams{
 		ID:         bot.ID,
 		Name:       "Block Bot",
 		Permission: store.BotPermAsk,
 		Color:      0,
 		AvatarData: img,
 	})
-	res, err = d.roleSave(ctx, b)
+	res, err = d.botSave(ctx, b)
 	if err != nil {
 		t.Fatalf("replace with png: %v", err)
 	}
-	sha := res.(roleSaveResult).Bot.Avatar
+	sha := res.(botSaveResult).Bot.Avatar
 	req, _ := json.Marshal(map[string]any{"sha": sha})
-	fetched, err := d.roleAvatar(ctx, req)
+	fetched, err := d.botAvatar(ctx, req)
 	if err != nil {
-		t.Fatalf("roleAvatar(%q): %v", sha, err)
+		t.Fatalf("botAvatar(%q): %v", sha, err)
 	}
 	gotMap := fetched.(map[string]any)
 	if len(gotMap["data"].([]byte)) == 0 {
-		t.Fatal("roleAvatar returned empty data")
+		t.Fatal("botAvatar returned empty data")
 	}
 }
 
@@ -420,16 +420,16 @@ func TestRoleSavePreservesAllowedMCPServers(t *testing.T) {
 	ctx := context.Background()
 
 	allow := []string{"analytics-lab"}
-	b, _ := json.Marshal(roleSaveParams{
+	b, _ := json.Marshal(botSaveParams{
 		Name:              "猎荒者测试",
 		Permission:        store.BotPermAsk,
 		AllowedMCPServers: &allow,
 	})
-	res, err := d.roleSave(ctx, b)
+	res, err := d.botSave(ctx, b)
 	if err != nil {
-		t.Fatalf("roleSave create: %v", err)
+		t.Fatalf("botSave create: %v", err)
 	}
-	bot := res.(roleSaveResult).Bot
+	bot := res.(botSaveResult).Bot
 	if len(bot.AllowedMCPServers) != 1 || bot.AllowedMCPServers[0] != "analytics-lab" {
 		t.Fatalf("AllowedMCPServers = %v, want [analytics-lab]", bot.AllowedMCPServers)
 	}
@@ -439,34 +439,34 @@ func TestRoleSavePreservesAllowedMCPServers(t *testing.T) {
 	}
 
 	// 未传 allowedMcpServers（模拟桌面表单仅修改描述）时必须保留原白名单
-	b2, _ := json.Marshal(roleSaveParams{
+	b2, _ := json.Marshal(botSaveParams{
 		ID:          bot.ID,
 		Name:        bot.Name,
 		Description: "updated desc",
 		Permission:  store.BotPermAsk,
 	})
-	res2, err := d.roleSave(ctx, b2)
+	res2, err := d.botSave(ctx, b2)
 	if err != nil {
-		t.Fatalf("roleSave update without mcp: %v", err)
+		t.Fatalf("botSave update without mcp: %v", err)
 	}
-	bot2 := res2.(roleSaveResult).Bot
+	bot2 := res2.(botSaveResult).Bot
 	if len(bot2.AllowedMCPServers) != 1 || bot2.AllowedMCPServers[0] != "analytics-lab" {
 		t.Fatalf("omitted AllowedMCPServers wiped existing allowlist: %v", bot2.AllowedMCPServers)
 	}
 
 	// 显式传空数组才清空
 	empty := []string{}
-	b3, _ := json.Marshal(roleSaveParams{
+	b3, _ := json.Marshal(botSaveParams{
 		ID:                bot.ID,
 		Name:              bot.Name,
 		Permission:        store.BotPermAsk,
 		AllowedMCPServers: &empty,
 	})
-	res3, err := d.roleSave(ctx, b3)
+	res3, err := d.botSave(ctx, b3)
 	if err != nil {
-		t.Fatalf("roleSave clear mcp: %v", err)
+		t.Fatalf("botSave clear mcp: %v", err)
 	}
-	if len(res3.(roleSaveResult).Bot.AllowedMCPServers) != 0 {
-		t.Fatalf("expected empty AllowedMCPServers after explicit clear, got %v", res3.(roleSaveResult).Bot.AllowedMCPServers)
+	if len(res3.(botSaveResult).Bot.AllowedMCPServers) != 0 {
+		t.Fatalf("expected empty AllowedMCPServers after explicit clear, got %v", res3.(botSaveResult).Bot.AllowedMCPServers)
 	}
 }

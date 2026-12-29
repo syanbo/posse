@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"posse/internal/agent"
-	"posse/internal/botavatar"
 	"posse/internal/buildinfo"
 	"posse/internal/history"
 	"posse/internal/host"
@@ -722,9 +721,9 @@ type Daemon struct {
 	avatarMu      sync.Mutex                                                          // 头像落盘、改引用和回收不交错（profile.go）
 	snippetsMu    sync.Mutex                                                          // 叶锁：保护 snippets.json 读写与 snippetsRev 推进
 	snippetsRev   atomic.Int64                                                        // 常用提示词片段单调版本号，供桌面与手机同步对齐
-	roleFileMu    sync.Mutex                                                          // 叶锁：仅保护 roles/<id>/{SOUL,MEMORY}.md 与旧 role-memory/<id>.md 文件读写
-	rolePolicyMu  sync.Mutex                                                          // 叶锁：串行化 role-policies.json 快照读与原子替换，防旧快照覆盖
-	roleGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI
+	botFileMu    sync.Mutex                                                          // 叶锁：仅保护 bots/<id>/{SOUL,MEMORY}.md 文件读写
+	botPolicyMu  sync.Mutex                                                          // 叶锁：串行化 bot-policies.json 快照读与原子替换，防旧快照覆盖
+	botGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI
 	chatMu        sync.Mutex                                                          // 同时到达的聊天创建只登记一次项目。
 	botChatMu     sync.Mutex                                                          // 串行化机器人 1:1 直聊的创建、飞书单聊复用与 /new 重置
 	dispatchMu    sync.Mutex                                                          // 串行化讨论 --dispatch 托管派单并发上限检查与原子建单（锁序严格外于 handoff.startMu）
@@ -994,9 +993,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := d.launcher.EnsureOpenCodeHooks(); err != nil {
 		log.Printf("ensure opencode hooks: %v", err)
 	}
-	botavatar.MigrateLegacy(cfg.Home)
-	d.migrateLegacyBotFiles()
-	d.syncRolePolicies()
+	d.syncBotPolicies()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.runCtx = ctx
@@ -1538,55 +1535,31 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("lark.task_agent.register", d.larkTaskAgentRegister)
 	srv.Handle("lark.task_agent.unregister", d.larkTaskAgentUnregister)
 	srv.Handle("lark.task_agent.update_profile", d.larkTaskAgentUpdateProfile)
-	// 全局机器人规范接口（bot.*）及向后兼容旧别名（role.*）
-	srv.Handle("bot.list", d.roleList)
-	srv.Handle("bot.get", d.roleGet)
-	srv.Handle("bot.save", d.roleSave)
-	srv.Handle("bot.avatar", d.roleAvatar)
-	srv.Handle("bot.delete", d.roleDelete)
-	srv.Handle("bot.reorder", d.roleReorder)
-	srv.Handle("bot.presets", d.rolePresets)
-	srv.Handle("bot.discover", d.roleDiscover)
-	srv.Handle("bot.generate", d.roleGenerate)
-	srv.Handle("bot.memory.get", d.roleMemoryGet)
-	srv.Handle("bot.memory.set", d.roleMemorySet)
-	srv.Handle("bot.soul.get", d.roleSoulGet)
-	srv.Handle("bot.soul.set", d.roleSoulSet)
-	srv.Handle("bot.usage", d.roleUsage)
-	srv.Handle("bot.detail", d.roleDetail)
+	// 全局机器人规范接口（bot.*）
+	srv.Handle("bot.list", d.botList)
+	srv.Handle("bot.get", d.botGet)
+	srv.Handle("bot.save", d.botSave)
+	srv.Handle("bot.avatar", d.botAvatar)
+	srv.Handle("bot.delete", d.botDelete)
+	srv.Handle("bot.reorder", d.botReorder)
+	srv.Handle("bot.presets", d.botPresets)
+	srv.Handle("bot.discover", d.botDiscover)
+	srv.Handle("bot.generate", d.botGenerate)
+	srv.Handle("bot.memory.get", d.botMemoryGet)
+	srv.Handle("bot.memory.set", d.botMemorySet)
+	srv.Handle("bot.soul.get", d.botSoulGet)
+	srv.Handle("bot.soul.set", d.botSoulSet)
+	srv.Handle("bot.usage", d.botUsage)
+	srv.Handle("bot.detail", d.botDetail)
 	srv.Handle("bot.exportPreview", d.botExportPreview)
 	srv.Handle("bot.export", d.botExport)
 	srv.Handle("bot.import", d.botImport)
-	srv.Handle("bot.chat.list", d.roleChatList)
-	srv.Handle("bot.chat.open", d.roleChatOpen)
-	srv.Handle("bot.chat.create", d.roleChatCreate)
-	srv.Handle("bot.chat.workspace", d.roleChatWorkspace)
-	srv.Handle("bot.chat.config", d.roleChatConfig)
-	srv.Handle("bot.chat.reset", d.roleChatReset)
-	srv.Handle("role.list", d.roleList)
-	srv.Handle("role.get", d.roleGet)
-	srv.Handle("role.save", d.roleSave)
-	srv.Handle("role.avatar", d.roleAvatar)
-	srv.Handle("role.delete", d.roleDelete)
-	srv.Handle("role.reorder", d.roleReorder)
-	srv.Handle("role.presets", d.rolePresets)
-	srv.Handle("role.discover", d.roleDiscover)
-	srv.Handle("role.generate", d.roleGenerate)
-	srv.Handle("role.memory.get", d.roleMemoryGet)
-	srv.Handle("role.memory.set", d.roleMemorySet)
-	srv.Handle("role.soul.get", d.roleSoulGet)
-	srv.Handle("role.soul.set", d.roleSoulSet)
-	srv.Handle("role.usage", d.roleUsage)
-	srv.Handle("role.detail", d.roleDetail)
-	srv.Handle("role.exportPreview", d.botExportPreview)
-	srv.Handle("role.export", d.botExport)
-	srv.Handle("role.import", d.botImport)
-	srv.Handle("role.chat.list", d.roleChatList)
-	srv.Handle("role.chat.open", d.roleChatOpen)
-	srv.Handle("role.chat.create", d.roleChatCreate)
-	srv.Handle("role.chat.workspace", d.roleChatWorkspace)
-	srv.Handle("role.chat.config", d.roleChatConfig)
-	srv.Handle("role.chat.reset", d.roleChatReset)
+	srv.Handle("bot.chat.list", d.botChatList)
+	srv.Handle("bot.chat.open", d.botChatOpen)
+	srv.Handle("bot.chat.create", d.botChatCreate)
+	srv.Handle("bot.chat.workspace", d.botChatWorkspace)
+	srv.Handle("bot.chat.config", d.botChatConfig)
+	srv.Handle("bot.chat.reset", d.botChatReset)
 	srv.Handle("profile.get", d.profileGet)
 	srv.Handle("profile.set", d.profileSet)
 	srv.HandleStream("terminal.attach", d.terminalAttach)

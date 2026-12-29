@@ -55,7 +55,7 @@ func (l Launcher) antigravityLaunchArgs(permOverride, sandboxOverride string, ex
 			args = append(args, "--add-dir", Quote(larkDir))
 		}
 	} else {
-		// 非只读且非外部审批时，额外挂载写文件专属 PreToolUse 钩子以强制校验 Role.WritePaths；
+		// 非只读且非外部审批时，额外挂载写文件专属 PreToolUse 钩子以强制校验 Bot.WritePaths；
 		// 保持原 effectivePerm（不加 --dangerously-skip-permissions），确保 ask 模式下放行后仍弹内置确认。
 		wgDir, err := l.writeAntigravityWriteGuardHooks()
 		if err != nil {
@@ -160,7 +160,7 @@ func AntigravityReadOnlyHookDir(home string) string {
 	return filepath.Join(home, antigravityReadOnlyHookDirName)
 }
 
-// AntigravityWriteGuardHookDir 是写文件路径范围校验专用的附加目录，仅拦截文件写工具以执行 Role.WritePaths。
+// AntigravityWriteGuardHookDir 是写文件路径范围校验专用的附加目录，仅拦截文件写工具以执行 Bot.WritePaths。
 func AntigravityWriteGuardHookDir(home string) string {
 	return filepath.Join(home, antigravityWriteGuardHookDirName)
 }

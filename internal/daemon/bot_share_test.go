@@ -89,8 +89,8 @@ func TestBotShareExportPreviewAndJSONRoundTrip(t *testing.T) {
 		"工作区 `" + w.Path + "`\n" +
 		"切勿打包凭据 `" + codexAuth + "` 和 `" + larkCred + "`\n" +
 		longTail
-	if len(soul) <= maxRoleSoulInjectBytes {
-		t.Fatalf("expected test soul > %d bytes, got %d", maxRoleSoulInjectBytes, len(soul))
+	if len(soul) <= maxBotSoulInjectBytes {
+		t.Fatalf("expected test soul > %d bytes, got %d", maxBotSoulInjectBytes, len(soul))
 	}
 	memScript := filepath.Join(w.Path, "scripts", "only-in-memory.sh")
 	if err := os.WriteFile(memScript, []byte("#!/bin/sh\necho mem\n"), 0o755); err != nil {
@@ -114,10 +114,10 @@ func TestBotShareExportPreviewAndJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.writeRoleSoul(savedBot.ID, soul); err != nil {
+	if _, _, err := d.writeBotSoul(savedBot.ID, soul); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.writeRoleMemory(savedBot.ID, memory); err != nil {
+	if _, _, err := d.writeBotMemory(savedBot.ID, memory); err != nil {
 		t.Fatal(err)
 	}
 
@@ -225,11 +225,11 @@ func TestBotShareExportPreviewAndJSONRoundTrip(t *testing.T) {
 		t.Fatalf("installed script = %q, err=%v, want workspace %q", string(scBytes), err, w.Path)
 	}
 	// 验证 SOUL 与 MEMORY 完整落盘
-	impSoul, _, err := d.readRoleSoulStrict(got.Bot.ID)
+	impSoul, _, err := d.readBotSoulStrict(got.Bot.ID)
 	if err != nil || !strings.Contains(impSoul, installedSkillMD) || !strings.Contains(impSoul, longTail) {
 		t.Fatalf("imported SOUL mismatch: err=%v len=%d", err, len(impSoul))
 	}
-	impMem, _, err := d.readRoleMemoryStrict(got.Bot.ID)
+	impMem, _, err := d.readBotMemoryStrict(got.Bot.ID)
 	if err != nil || !strings.Contains(impMem, w.Path) {
 		t.Fatalf("imported MEMORY mismatch: err=%v mem=%q", err, impMem)
 	}
@@ -270,7 +270,7 @@ func TestBotShareExportPreviewAndJSONRoundTrip(t *testing.T) {
 	if !slices.Equal(cleanGot.ReusedSkills, []string{"code-audit"}) {
 		t.Fatalf("expected reuse of local skill code-audit, got %+v", cleanGot.ReusedSkills)
 	}
-	if mem2, _, _ := d.readRoleMemoryStrict(cleanGot.Bot.ID); mem2 != "" {
+	if mem2, _, _ := d.readBotMemoryStrict(cleanGot.Bot.ID); mem2 != "" {
 		t.Fatalf("memory should be empty when importMemory=false, got %q", mem2)
 	}
 }
@@ -295,7 +295,7 @@ func TestBotShareMarkdownRoundTripAndDiscoverIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.writeRoleSoul(src.ID, "# Persona\nAlways verify tests."); err != nil {
+	if _, _, err := d.writeBotSoul(src.ID, "# Persona\nAlways verify tests."); err != nil {
 		t.Fatal(err)
 	}
 
@@ -324,12 +324,12 @@ func TestBotShareMarkdownRoundTripAndDiscoverIsolation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoBotsDir, mdOut.Filename), []byte(mdOut.Content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	discRoles := discoverRepoRoles(w.Path)
-	if len(discRoles) != 1 {
-		t.Fatalf("discoverRepoRoles len = %d, want 1", len(discRoles))
+	discBots := discoverRepoBots(w.Path)
+	if len(discBots) != 1 {
+		t.Fatalf("discoverRepoBots len = %d, want 1", len(discBots))
 	}
-	if len(discRoles[0].Role.ReadOnlyHosts) != 0 || len(discRoles[0].Role.AllowedMCPServers) != 0 {
-		t.Fatalf("bot.discover must not auto-populate allowlists from untrusted repo: %+v", discRoles[0].Role)
+	if len(discBots[0].Bot.ReadOnlyHosts) != 0 || len(discBots[0].Bot.AllowedMCPServers) != 0 {
+		t.Fatalf("bot.discover must not auto-populate allowlists from untrusted repo: %+v", discBots[0].Bot)
 	}
 
 	// 通过 CLI --json 外层信封导入 Markdown 导出对象（验证两步法解包）
@@ -371,8 +371,8 @@ func TestBotShareRenameLengthCapAndSecurityBoundaries(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
 	ctx := context.Background()
 
-	// 1. 40 字符超长机器人名冲突重命名不得超过 maxRoleNameRunes，且后续 bot.save 仍可正常保存
-	longName := strings.Repeat("机", maxRoleNameRunes)
+	// 1. 40 字符超长机器人名冲突重命名不得超过 maxBotNameRunes，且后续 bot.save 仍可正常保存
+	longName := strings.Repeat("机", maxBotNameRunes)
 	if _, err := d.store.SaveBot(store.Bot{Name: longName, Permission: store.BotPermAsk}); err != nil {
 		t.Fatal(err)
 	}
@@ -387,8 +387,8 @@ func TestBotShareRenameLengthCapAndSecurityBoundaries(t *testing.T) {
 		t.Fatalf("import long name conflict: %v", err)
 	}
 	got := res.(botImportResult)
-	if utf8.RuneCountInString(got.Bot.Name) > maxRoleNameRunes || !strings.HasSuffix(got.Bot.Name, " (2)") {
-		t.Fatalf("renamed name = %q (runes=%d), want <= %d with (2)", got.Bot.Name, utf8.RuneCountInString(got.Bot.Name), maxRoleNameRunes)
+	if utf8.RuneCountInString(got.Bot.Name) > maxBotNameRunes || !strings.HasSuffix(got.Bot.Name, " (2)") {
+		t.Fatalf("renamed name = %q (runes=%d), want <= %d with (2)", got.Bot.Name, utf8.RuneCountInString(got.Bot.Name), maxBotNameRunes)
 	}
 	// 验证后续 bot.save 可正常保存修改
 	editRaw, _ := json.Marshal(map[string]any{
@@ -398,8 +398,8 @@ func TestBotShareRenameLengthCapAndSecurityBoundaries(t *testing.T) {
 		"permission":  store.BotPermAsk,
 		"color":       0,
 	})
-	if _, err := d.roleSave(ctx, editRaw); err != nil {
-		t.Fatalf("subsequent roleSave on renamed bot failed: %v", err)
+	if _, err := d.botSave(ctx, editRaw); err != nil {
+		t.Fatalf("subsequent botSave on renamed bot failed: %v", err)
 	}
 
 	// 2. 启动托管终端子进程，验证外部/只读/托管终端安全门禁

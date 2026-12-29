@@ -1236,16 +1236,16 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 				extraEnv = append(extraEnv, "POSSE_SCHEDULE_MEMORY="+d.scheduleMemoryPath(sc.ID))
 			}
 			if sc.BotID != "" {
-				extraEnv = append(extraEnv, "POSSE_BOT_ID="+sc.BotID, "POSSE_ROLE_ID="+sc.BotID)
-				if role, rerr := d.store.Bot(sc.BotID); rerr == nil {
-					// 绑定角色时优先采用角色最新模型/思考深度，避免沿用建定时任务时的旧快照
-					if role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent) {
-						if roleModel := agent.NormalizeResumeModel(t.Agent, role.Model, role.Effort, sc.Fast); !roleModel.IsZero() {
-							chosen = roleModel
+				extraEnv = append(extraEnv, "POSSE_BOT_ID="+sc.BotID)
+				if bot, rerr := d.store.Bot(sc.BotID); rerr == nil {
+					// 绑定机器人时优先采用机器人最新模型/思考深度，避免沿用建定时任务时的旧快照
+					if bot.Agent == "" || t.Agent == agent.NormalizeName(bot.Agent) {
+						if botModel := agent.NormalizeResumeModel(t.Agent, bot.Model, bot.Effort, sc.Fast); !botModel.IsZero() {
+							chosen = botModel
 						}
 					}
-					perm = mapRolePermissionToAgent(role.Permission)
-					sandbox = role.Sandbox
+					perm = mapBotPermissionToAgent(bot.Permission)
+					sandbox = bot.Sandbox
 				} else {
 					perm = agent.PermissionReadOnly
 					sandbox = agent.SandboxReadOnly
@@ -1276,15 +1276,15 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 			chosen := sessionModel
 			chosen.Worker = true
 			extraEnv := []string{"POSSE_TASK_ID=" + task.ID}
-			roleID := cmp.Or(task.BotID, t.BotID)
-			if roleID != "" {
-				extraEnv = append(extraEnv, "POSSE_BOT_ID="+roleID, "POSSE_ROLE_ID="+roleID)
-				if role, rerr := d.store.Bot(roleID); rerr == nil {
-					if chosen.IsZero() && (role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent)) {
-						chosen.Name = role.Model
-						chosen.Effort = role.Effort
+			botID := cmp.Or(task.BotID, t.BotID)
+			if botID != "" {
+				extraEnv = append(extraEnv, "POSSE_BOT_ID="+botID)
+				if bot, rerr := d.store.Bot(botID); rerr == nil {
+					if chosen.IsZero() && (bot.Agent == "" || t.Agent == agent.NormalizeName(bot.Agent)) {
+						chosen.Name = bot.Model
+						chosen.Effort = bot.Effort
 					}
-					eff := agent.EffectivePolicy(role.Permission, role.Sandbox, "", "", "")
+					eff := agent.EffectivePolicy(bot.Permission, bot.Sandbox, "", "", "")
 					chosen.Permission = eff.Permission
 					chosen.Sandbox = eff.Sandbox
 				} else if task.Permission == store.BotPermReadOnly {
@@ -1311,16 +1311,16 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 			}
 			return chosen, extraEnv
 		}
-		// 3. 绑定全局角色的独立终端继承角色权限、沙箱边界、环境变量（POSSE_ROLE_ID / POSSE_READONLY / POSSE_SANDBOX）与模型，角色已删时降级为需审批防止提权
+		// 3. 绑定全局机器人的独立终端继承机器人权限、沙箱边界、环境变量（POSSE_BOT_ID / POSSE_READONLY / POSSE_SANDBOX）与模型，机器人已删时降级为需审批防止提权
 		if t.BotID != "" {
 			chosen := sessionModel
-			extraEnv := []string{"POSSE_BOT_ID=" + t.BotID, "POSSE_ROLE_ID=" + t.BotID}
-			if role, rerr := d.store.Bot(t.BotID); rerr == nil {
-				if chosen.IsZero() && (role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent)) {
-					chosen.Name = role.Model
-					chosen.Effort = role.Effort
+			extraEnv := []string{"POSSE_BOT_ID=" + t.BotID}
+			if bot, rerr := d.store.Bot(t.BotID); rerr == nil {
+				if chosen.IsZero() && (bot.Agent == "" || t.Agent == agent.NormalizeName(bot.Agent)) {
+					chosen.Name = bot.Model
+					chosen.Effort = bot.Effort
 				}
-				eff := agent.EffectivePolicy(role.Permission, role.Sandbox, "", "", "")
+				eff := agent.EffectivePolicy(bot.Permission, bot.Sandbox, "", "", "")
 				chosen.Permission = eff.Permission
 				chosen.Sandbox = eff.Sandbox
 				if eff.Permission == agent.PermissionReadOnly {
@@ -1328,10 +1328,10 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 				}
 				extraEnv = append(extraEnv, "POSSE_SANDBOX="+eff.Sandbox)
 				if t.Agent == "grok" || t.Agent == "opencode" {
-					chosen.RoleBrief = d.roleBrief(t.BotID)
+					chosen.BotBrief = d.botBrief(t.BotID)
 				}
 			} else {
-				// 角色已被删除或无法读取时按更保守的需审批降级，防止原只读/需审批终端提权到自动跳过
+				// 机器人已被删除或无法读取时按更保守的需审批降级，防止原只读/需审批终端提权到自动跳过
 				chosen.Permission = agent.PermissionAsk
 			}
 			return chosen, extraEnv

@@ -2881,9 +2881,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discAddMember => 'Add agent';
 
   @override
-  String get discRole => 'Role';
-
-  @override
   String get discAgent => 'Agent';
 
   @override
@@ -3900,7 +3897,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discMemorySavedNotice => 'Saved to bot memory';
 
   @override
-  String get discSoulTitle => 'Role Principles';
+  String get discSoulTitle => 'Bot Principles';
 
   @override
   String get discSoulEmpty => 'No SOUL.md principles yet';

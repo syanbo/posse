@@ -589,7 +589,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return _workspaceVisibleTabs(chatRow.id, hiddenBotTasks).length;
   }
 
-  int _botDisplayRowCount(Map<String, List<_HomeBotTask>> botTasksByRole) {
+  int _botDisplayRowCount(Map<String, List<_HomeBotTask>> botTasksByBot) {
     if (model.botChatsMode) {
       var count = 0;
       for (final item in model.botChatItems) {
@@ -602,7 +602,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             final d = discMap(g['discussion']);
             if (d.isNotEmpty && discText(d, 'key').isNotEmpty) count++;
           }
-          count += (botTasksByRole[botId] ?? const <_HomeBotTask>[]).length;
+          count += (botTasksByBot[botId] ?? const <_HomeBotTask>[]).length;
         }
       }
       return count + model.botOrphanLark.length;
@@ -614,10 +614,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
   int _expandedBotRows(
     bool showBots,
-    Map<String, List<_HomeBotTask>> botTasksByRole,
+    Map<String, List<_HomeBotTask>> botTasksByBot,
   ) {
     if (!showBots || model.isCollapsed(_botsCollapseKey)) return 0;
-    return _botDisplayRowCount(botTasksByRole);
+    return _botDisplayRowCount(botTasksByBot);
   }
 
   int _prepareProjectDrag(
@@ -628,7 +628,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     required WorktreeRow? chatRow,
     required List<String> names,
     required Map<String, List<WorktreeRow>> projects,
-    required Map<String, List<_HomeBotTask>> botTasksByRole,
+    required Map<String, List<_HomeBotTask>> botTasksByBot,
     required Map<String, Set<String>> hiddenBotTasks,
     required VoidCallback onReady,
   }) {
@@ -636,7 +636,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     unawaited(HapticFeedback.mediumImpact());
     var totalExpanded =
         _expandedDraftRows(chatRow, showDrafts, hiddenBotTasks) +
-        _expandedBotRows(showBots, botTasksByRole);
+        _expandedBotRows(showBots, botTasksByBot);
     var aboveExpanded = totalExpanded;
     for (var i = 0; i < names.length; i++) {
       final rows = projects[names[i]];
@@ -1027,8 +1027,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             model.error == null &&
             model.supportsChat);
     final showBots = model.hasHomeBots;
-    final botTasksByRole = _botTasksByRole();
-    final hiddenBotTasks = _hiddenBotTaskIdsByWorktree(botTasksByRole);
+    final botTasksByBot = _botTasksByBot();
+    final hiddenBotTasks = _hiddenBotTaskIdsByWorktree(botTasksByBot);
     final names = model.orderProjects(projects.keys.toList());
     final orderedWorktrees = <WorktreeRow>[
       ?chatRow,
@@ -1270,7 +1270,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                 foldInstant: _dragFoldProjects,
                                 children: _botsSection(
                                   context,
-                                  botTasksByRole: botTasksByRole,
+                                  botTasksByBot: botTasksByBot,
                                 ),
                               ),
                             ),
@@ -1312,7 +1312,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                 chatRow: chatRow,
                                 names: names,
                                 projects: projects,
-                                botTasksByRole: botTasksByRole,
+                                botTasksByBot: botTasksByBot,
                                 hiddenBotTasks: hiddenBotTasks,
                               ),
                             ),
@@ -1413,9 +1413,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     ];
   }
 
-  DiscJson _botMetaOf(DiscJson item) => discMap(item['bot']).isNotEmpty
-      ? discMap(item['bot'])
-      : discMap(item['role']);
+  DiscJson _botMetaOf(DiscJson item) => discMap(item['bot']);
 
   int _discUnreadCount(DiscJson disc) {
     final key = discText(disc, 'key');
@@ -1468,7 +1466,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
   /// 按机器人 ID 汇总应展示在「机器人」卡片子树中的运行中任务终端：
   /// 以 bot.chat.list 的 tasks 为基础，叠加 model.tabs 的实时状态与增量终端，按创建时间倒序排。
-  Map<String, List<_HomeBotTask>> _botTasksByRole() {
+  Map<String, List<_HomeBotTask>> _botTasksByBot() {
     if (!model.botChatsMode || model.botChatItems.isEmpty) return const {};
     final liveBotIds = <String>{};
     for (final item in model.botChatItems) {
@@ -1645,11 +1643,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 
   Map<String, Set<String>> _hiddenBotTaskIdsByWorktree(
-    Map<String, List<_HomeBotTask>> botTasksByRole,
+    Map<String, List<_HomeBotTask>> botTasksByBot,
   ) {
-    if (botTasksByRole.isEmpty) return const {};
+    if (botTasksByBot.isEmpty) return const {};
     final out = <String, Set<String>>{};
-    for (final list in botTasksByRole.values) {
+    for (final list in botTasksByBot.values) {
       for (final task in list) {
         final wt = task.tab.worktreeId;
         if (wt.isEmpty) continue;
@@ -1740,7 +1738,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
   }
 
-  AgentState _botsState(Map<String, List<_HomeBotTask>> botTasksByRole) {
+  AgentState _botsState(Map<String, List<_HomeBotTask>> botTasksByBot) {
     var hasWorking = false;
     var hasUnread = false;
     // botChatsMode 下讨论/飞书未读仅用灰色数字展示、不画铃铛，故不向头部冒泡 AgentState.unread，
@@ -1766,7 +1764,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             return AgentState.waiting;
           }
         }
-        for (final bt in botTasksByRole[botId] ?? const <_HomeBotTask>[]) {
+        for (final bt in botTasksByBot[botId] ?? const <_HomeBotTask>[]) {
           switch (_stateOf(bt.tab)) {
             case AgentState.waiting:
               return AgentState.waiting;
@@ -1796,7 +1794,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
   List<Widget> _botsSection(
     BuildContext context, {
-    required Map<String, List<_HomeBotTask>> botTasksByRole,
+    required Map<String, List<_HomeBotTask>> botTasksByBot,
   }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
@@ -1811,13 +1809,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           count: count,
           expandable: hasItems,
           collapsed: collapsed,
-          state: _botsState(botTasksByRole),
+          state: _botsState(botTasksByBot),
           onToggle: () {
             _closeSwipe();
             model.toggleProject(_botsCollapseKey);
           },
         ),
-        if (hasItems) _botsTreeBody(context, botTasksByRole: botTasksByRole),
+        if (hasItems) _botsTreeBody(context, botTasksByBot: botTasksByBot),
       ];
     }
     final active = model.legacyDiscussions
@@ -1830,7 +1828,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         count: active.length,
         expandable: active.isNotEmpty,
         collapsed: collapsed,
-        state: _botsState(botTasksByRole),
+        state: _botsState(botTasksByBot),
         onToggle: () {
           _closeSwipe();
           model.toggleProject(_botsCollapseKey);
@@ -1844,7 +1842,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   /// 展开后用左侧竖向 hairline 引导线列出并行 1:1 会话、归属飞书群与运行中任务终端。
   Widget _botsTreeBody(
     BuildContext context, {
-    required Map<String, List<_HomeBotTask>> botTasksByRole,
+    required Map<String, List<_HomeBotTask>> botTasksByBot,
   }) {
     final c = PosseColors.of(context);
     final now = DateTime.now();
@@ -1860,7 +1858,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               context,
               item,
               tasks:
-                  botTasksByRole[discText(_botMetaOf(item), 'id')] ??
+                  botTasksByBot[discText(_botMetaOf(item), 'id')] ??
                   const <_HomeBotTask>[],
               now: now,
             ),
@@ -2440,7 +2438,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     required WorktreeRow? chatRow,
     required List<String> names,
     required Map<String, List<WorktreeRow>> projects,
-    required Map<String, List<_HomeBotTask>> botTasksByRole,
+    required Map<String, List<_HomeBotTask>> botTasksByBot,
     required Map<String, Set<String>> hiddenBotTasks,
   }) {
     final c = PosseColors.of(context);
@@ -2459,7 +2457,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           chatRow: chatRow,
           names: names,
           projects: projects,
-          botTasksByRole: botTasksByRole,
+          botTasksByBot: botTasksByBot,
           hiddenBotTasks: hiddenBotTasks,
           onReady: onReady,
         ),

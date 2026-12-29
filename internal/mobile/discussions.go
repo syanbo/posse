@@ -45,15 +45,10 @@ var DiscussionMethods = []string{
 	"discussion.profile.set",
 	"discussion.profile.avatar",
 	"bot.avatar",
-	"role.avatar",
 	"bot.memory.get",
 	"bot.memory.set",
 	"bot.soul.get",
 	"bot.soul.set",
-	"role.memory.get",
-	"role.memory.set",
-	"role.soul.get",
-	"role.soul.set",
 	"lark.chat.sync.set",
 	"bot.chat.list",
 	"bot.chat.open",
@@ -61,12 +56,6 @@ var DiscussionMethods = []string{
 	"bot.chat.workspace",
 	"bot.chat.config",
 	"bot.chat.reset",
-	"role.chat.list",
-	"role.chat.open",
-	"role.chat.create",
-	"role.chat.workspace",
-	"role.chat.config",
-	"role.chat.reset",
 }
 
 var discussionMethodSet = func() map[string]struct{} {
@@ -77,7 +66,7 @@ var discussionMethodSet = func() map[string]struct{} {
 	return m
 }()
 
-// IsDiscussionMethod 判断方法是否属于手机端讨论/机器人/角色/飞书同步白名单。
+// IsDiscussionMethod 判断方法是否属于手机端讨论/机器人/飞书同步白名单。
 func IsDiscussionMethod(method string) bool {
 	_, ok := discussionMethodSet[method]
 	return ok

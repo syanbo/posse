@@ -43,7 +43,7 @@ type handoffHello struct {
 type handoffTerm struct {
 	Term                host.Record             `json:"term"`
 	Agent               string                  `json:"agent,omitempty"`
-	BotID               string                  `json:"roleId,omitempty"`     // 兼容可选字段：以全局角色启动的独立终端归属角色 ID，不升 handoffVersion
+	BotID               string                  `json:"botId,omitempty"`      // 以全局机器人启动的独立终端归属机器人 ID
 	TaskWorker          bool                    `json:"taskWorker,omitempty"` // 兼容可选字段：任务 Worker 终生标记，不升 handoffVersion
 	Model               string                  `json:"model,omitempty"`
 	Effort              string                  `json:"effort,omitempty"`
@@ -645,9 +645,9 @@ func (d *Daemon) adopt(in *incoming) error {
 			agyStoppedNormal = ht.AgyStoppedNormal
 			agyStoppedBG = ht.AgyStoppedBG
 		}
-		roleID := ht.BotID
-		if roleID == "" && rerr == nil {
-			roleID = r.BotID
+		botID := ht.BotID
+		if botID == "" && rerr == nil {
+			botID = r.BotID
 		}
 		lastBusyAt, lastIdleAt := ht.LastBusyAt, ht.LastIdleAt
 		if lastBusyAt.IsZero() && (t.Agent().Status == agent.StatusWorking || t.Agent().Status == agent.StatusWaiting) {
@@ -656,7 +656,7 @@ func (d *Daemon) adopt(in *incoming) error {
 		if lastIdleAt.IsZero() && t.Agent().Status == agent.StatusIdle {
 			lastIdleAt = t.Agent().At
 		}
-		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, BotID: roleID, taskWorker: ht.TaskWorker, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
+		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, BotID: botID, taskWorker: ht.TaskWorker, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
 			agent: ht.Agent, agentGen: agentGen, model: model, effort: effort, fast: fast, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
 			agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken, agyPreInvocationSeen: ht.AgyPreInvocationSeen,
 			agyStoppedAt: agyStoppedAt, agyStoppedGen: agyStoppedGen, agyStoppedNormal: agyStoppedNormal, agyStoppedBG: agyStoppedBG, agyBackgroundBusy: ht.AgyBackgroundBusy,

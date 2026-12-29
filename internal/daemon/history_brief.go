@@ -9,10 +9,10 @@ import (
 	"posse/internal/store"
 )
 
-// wantRoleBrief 决定是否在该 hook 事件注入角色档案（SOUL.md / MEMORY.md / 可写路径）。
-// Claude 在新开、/compact 与 /clear 后都重新注入，避免压缩或清空上下文后丢失角色人设与记忆；
+// wantBotBrief 决定是否在该 hook 事件注入机器人档案（SOUL.md / MEMORY.md / 可写路径）。
+// Claude 在新开、/compact 与 /clear 后都重新注入，避免压缩或清空上下文后丢失机器人人设与记忆；
 // Codex 仅在新会话 SessionStart 注入（恢复会话已包含原上下文）。
-func wantRoleBrief(agentName, event string, payload json.RawMessage, command []string) bool {
+func wantBotBrief(agentName, event string, payload json.RawMessage, command []string) bool {
 	if event != "SessionStart" || (agentName != "claude" && agentName != "codex") {
 		return false
 	}
@@ -35,8 +35,8 @@ func commandResumes(cmd []string) bool {
 	return strings.Contains(text, "--resume") || strings.Contains(text, " resume '")
 }
 
-// roleCapabilityNote 生成角色文件可写路径约束的统一提示，供独立角色终端与群聊成员共用。
-func roleCapabilityNote(r store.Bot) string {
+// botCapabilityNote 生成机器人文件可写路径约束的统一提示，供独立机器人终端与群聊成员共用。
+func botCapabilityNote(r store.Bot) string {
 	var b strings.Builder
 	if r.Permission != store.BotPermReadOnly && len(r.WritePaths) > 0 {
 		fmt.Fprintf(&b, "Allowed Write Paths: %s. Do not modify files outside these paths without explicit user confirmation.\n", strings.Join(r.WritePaths, ", "))
@@ -44,41 +44,40 @@ func roleCapabilityNote(r store.Bot) string {
 	return strings.TrimSpace(b.String())
 }
 
-// writeRoleIdentitySection 按「SOUL.md 优先、老角色平滑回退 Description、群聊抑制重复注入」规则写入角色身份段。
+// writeBotIdentitySection 按「SOUL.md 优先、平滑回退 Description」规则写入机器人身份段。
 // 纯函数，可供 renderContext 等事务内渲染安全调用。
-func writeRoleIdentitySection(b *strings.Builder, desc, soul, existingMemberRole string) {
+func writeBotIdentitySection(b *strings.Builder, desc, soul string) {
 	desc = strings.TrimSpace(desc)
 	soul = strings.TrimSpace(soul)
-	existingMemberRole = strings.TrimSpace(existingMemberRole)
 	if soul != "" {
-		if existingMemberRole == "" && desc != "" && !strings.Contains(soul, desc) {
-			b.WriteString("Role Summary: ")
+		if desc != "" && !strings.Contains(soul, desc) {
+			b.WriteString("Bot Summary: ")
 			b.WriteString(desc)
 			b.WriteByte('\n')
 		}
-		b.WriteString("Role Soul & Instructions:\n")
+		b.WriteString("Bot Soul & Instructions:\n")
 		b.WriteString(soul)
 		b.WriteByte('\n')
 		return
 	}
-	if desc != "" && desc != existingMemberRole {
-		b.WriteString("Role Instructions:\n")
+	if desc != "" {
+		b.WriteString("Bot Instructions:\n")
 		b.WriteString(desc)
 		b.WriteByte('\n')
 	}
 }
 
-// roleBrief 生成以全局角色启动独立终端时注入给 Agent 的角色职责与权限边界说明。
-func (d *Daemon) roleBrief(roleID string) string {
-	if roleID == "" || d.store == nil {
+// botBrief 生成以全局机器人启动独立终端时注入给 Agent 的职责与权限边界说明。
+func (d *Daemon) botBrief(botID string) string {
+	if botID == "" || d.store == nil {
 		return ""
 	}
-	r, err := d.store.Bot(roleID)
+	r, err := d.store.Bot(botID)
 	if err != nil {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Active Posse Role: %s", r.Name)
+	fmt.Fprintf(&b, "Active Posse Bot: %s", r.Name)
 	switch r.Permission {
 	case store.BotPermReadOnly:
 		b.WriteString(" (read-only: inspect and advise only; do not modify files or run mutating commands)")
@@ -88,25 +87,25 @@ func (d *Daemon) roleBrief(roleID string) string {
 		b.WriteString(" (auto-execute)")
 	}
 	b.WriteByte('\n')
-	writeRoleIdentitySection(&b, r.Description, d.roleSoulText(r.ID), "")
-	if capNote := roleCapabilityNote(r); capNote != "" {
+	writeBotIdentitySection(&b, r.Description, d.botSoulText(r.ID))
+	if capNote := botCapabilityNote(r); capNote != "" {
 		b.WriteString(capNote)
 		b.WriteByte('\n')
 	}
-	if mem := d.roleMemorySection(r.ID); mem != "" {
+	if mem := d.botMemorySection(r.ID); mem != "" {
 		b.WriteString(mem)
 		b.WriteByte('\n')
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// sessionBrief 在角色终端启动或压缩/清空后附上角色档案说明（SOUL.md / MEMORY.md）。不自动注入目录历史会话简报。
+// sessionBrief 在机器人终端启动或压缩/清空后附上机器人档案说明（SOUL.md / MEMORY.md）。不自动注入目录历史会话简报。
 func (d *Daemon) sessionBrief(_ context.Context, s *session, p hookEventParams) string {
 	if s == nil {
 		return ""
 	}
-	if s.BotID != "" && wantRoleBrief(p.Agent, p.Event, p.Payload, s.Command) {
-		return d.roleBrief(s.BotID)
+	if s.BotID != "" && wantBotBrief(p.Agent, p.Event, p.Payload, s.Command) {
+		return d.botBrief(s.BotID)
 	}
 	return ""
 }

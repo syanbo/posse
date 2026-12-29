@@ -51,7 +51,7 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 		s.SetAgent(host.AgentState{Status: agent.StatusWorking, At: time.Now()})
 		return s, nil
 	}
-	// 注入假 agy 可执行文件，让 taskStartRun 走真实 startAgentLockedValidatedWithRole 全链路
+	// 注入假 agy 可执行文件，让 taskStartRun 走真实 startAgentLockedValidatedWithBot 全链路
 	fakeBin := t.TempDir()
 	fakeAgy := filepath.Join(fakeBin, "agy")
 	if err := os.WriteFile(fakeAgy, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
@@ -114,31 +114,31 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 
 	// 1. 拒绝派给非 readonly 角色
 	if _, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: coordWorker, Dispatch: true, Role: askBot.Name, Spec: "bad role",
+		Caller: coordWorker, Dispatch: true, Bot: askBot.Name, Spec: "bad role",
 	}); err == nil {
 		t.Fatal("expected managed dispatch to reject non-readonly target role")
 	}
 
 	// 2. 拒绝带 --worktree 或 --workspace 越界参数，拒绝非法格式或跨群 replyTo（H2）
 	if _, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: coordWorker, Dispatch: true, Role: roBot.Name, Worktree: "evil", Spec: "bad worktree",
+		Caller: coordWorker, Dispatch: true, Bot: roBot.Name, Worktree: "evil", Spec: "bad worktree",
 	}); err == nil {
 		t.Fatal("expected managed dispatch to reject worktree override")
 	}
 	if _, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "--as=user", Spec: "cli injection",
+		Caller: coordWorker, Dispatch: true, Bot: roBot.Name, ReplyTo: "--as=user", Spec: "cli injection",
 	}); err == nil {
 		t.Fatal("expected managed dispatch to reject flag-like replyTo")
 	}
 	if _, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_foreign_chat_999", Spec: "cross chat",
+		Caller: coordWorker, Dispatch: true, Bot: roBot.Name, ReplyTo: "om_foreign_chat_999", Spec: "cross chat",
 	}); err == nil {
 		t.Fatal("expected managed dispatch to reject replyTo not belonging to discussion")
 	}
 
 	// 3. 派发 2 个只读子任务成功（第 1 个省略 ReplyTo 自动继承 om_alert_1 + omt_thread_1），第 3 个被并发上限拦截
 	res1, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: coordWorker, Dispatch: true, Role: roBot.Name, Title: "单1", Spec: "查单1",
+		Caller: coordWorker, Dispatch: true, Bot: roBot.Name, Title: "单1", Spec: "查单1",
 	})
 	if err != nil {
 		t.Fatalf("dispatch 1 failed: %v", err)
@@ -151,7 +151,7 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 	}
 
 	res2, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_alert_2", Title: "单2", Spec: "查单2",
+		Caller: coordWorker, Dispatch: true, Bot: roBot.Name, ReplyTo: "om_alert_2", Title: "单2", Spec: "查单2",
 	})
 	if err != nil {
 		t.Fatalf("dispatch 2 failed: %v", err)
@@ -160,7 +160,7 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 	t2Worker := res2.(taskInfo).Worker
 
 	if _, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_alert_1", Title: "单3", Spec: "查单3",
+		Caller: coordWorker, Dispatch: true, Bot: roBot.Name, ReplyTo: "om_alert_1", Title: "单3", Spec: "查单3",
 	}); err == nil {
 		t.Fatal("expected 3rd concurrent dispatch to be blocked by limit 2")
 	}
@@ -298,7 +298,7 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 
 	// 6. 新派发一个子任务用于测试超时熔断与 /new 重置清理（H7）
 	res3, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_alert_1", Title: "单3超时", Spec: "查单3",
+		Caller: coordWorker, Dispatch: true, Bot: roBot.Name, ReplyTo: "om_alert_1", Title: "单3超时", Spec: "查单3",
 	})
 	if err != nil {
 		t.Fatalf("dispatch 3 failed: %v", err)
@@ -313,7 +313,7 @@ func TestManagedDispatchLifecycleAndGuards(t *testing.T) {
 
 	// 7. 派发第 4 个子任务，测试 /new ResetBinding 同步终止在途子任务并关闭子终端（H7）
 	res4, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: coordWorker, Dispatch: true, Role: roBot.Name, ReplyTo: "om_alert_1", Title: "单4重置", Spec: "查单4",
+		Caller: coordWorker, Dispatch: true, Bot: roBot.Name, ReplyTo: "om_alert_1", Title: "单4重置", Spec: "查单4",
 	})
 	if err != nil {
 		t.Fatalf("dispatch 4 failed: %v", err)
@@ -348,7 +348,7 @@ func TestStopExecutionAndDiscStopCascadeCancelOriginSubtasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestStopExecutionAndDiscStopCascadeCancelOriginSubtasks(t *testing.T) {
 		t.Fatalf("active exec 1: %v", err)
 	}
 	resA, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 A", Spec: "只读排查 A",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "报障 A", Spec: "只读排查 A",
 	})
 	if err != nil {
 		t.Fatalf("dispatch A: %v", err)
@@ -414,7 +414,7 @@ func TestStopExecutionAndDiscStopCascadeCancelOriginSubtasks(t *testing.T) {
 		t.Fatalf("active exec 2: %v", err)
 	}
 	resB, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 B", Spec: "只读排查 B",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "报障 B", Spec: "只读排查 B",
 	})
 	if err != nil {
 		t.Fatalf("dispatch B: %v", err)
@@ -440,7 +440,7 @@ func TestStopExecutionAndDiscStopCascadeCancelOriginSubtasks(t *testing.T) {
 	m, _ = d.store.Member(member.ID)
 	ax3, _ := d.store.ActiveExecutionForTask(m.TaskID)
 	resC, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 C", Spec: "只读排查 C",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "报障 C", Spec: "只读排查 C",
 	})
 	if err != nil {
 		t.Fatalf("dispatch C: %v", err)
@@ -454,7 +454,7 @@ func TestStopExecutionAndDiscStopCascadeCancelOriginSubtasks(t *testing.T) {
 	}
 	// 空闲后不应允许继续托管 --dispatch，防止停止瞬间偷跑孤儿子任务
 	if _, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "空闲派单", Spec: "应被拒绝",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "空闲派单", Spec: "应被拒绝",
 	}); err == nil {
 		t.Fatal("expected managed dispatch without active execution round to be rejected")
 	}
@@ -486,7 +486,7 @@ func TestOriginTaskSingleStopAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestOriginTaskSingleStopAndRetry(t *testing.T) {
 	m, _ := d.store.Member(member.ID)
 	axA, _ := d.store.ActiveExecutionForTask(m.TaskID)
 	resA, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 A", Spec: "只读排查 A",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "报障 A", Spec: "只读排查 A",
 	})
 	if err != nil {
 		t.Fatalf("dispatch A: %v", err)
@@ -544,7 +544,7 @@ func TestOriginTaskSingleStopAndRetry(t *testing.T) {
 		t.Fatal("expected active exec B")
 	}
 	resB, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "报障 B", Spec: "只读排查 B",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "报障 B", Spec: "只读排查 B",
 	})
 	if err != nil {
 		t.Fatalf("dispatch B: %v", err)
@@ -644,7 +644,7 @@ func TestOriginTaskStopAndRetryNotifiesCoordinatorOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -679,7 +679,7 @@ func TestOriginTaskStopAndRetryNotifiesCoordinatorOnce(t *testing.T) {
 		t.Fatalf("active exec 1: %v", err)
 	}
 	res1, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "技术追查 · 账号注销校验接口", Spec: "只读排查",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "技术追查 · 账号注销校验接口", Spec: "只读排查",
 	})
 	if err != nil {
 		t.Fatalf("dispatch k1: %v", err)
@@ -836,7 +836,7 @@ func TestOriginTaskStopAndRetryNotifiesCoordinatorOnce(t *testing.T) {
 	}
 	// 协调者自己派单并自己调用 taskClose 关闭子任务，下一轮不应重复提醒自己
 	resSelf, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "自关测试", Spec: "只读",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "自关测试", Spec: "只读",
 	})
 	if err != nil {
 		t.Fatalf("dispatch self-close task: %v", err)
@@ -898,7 +898,7 @@ func TestOriginTaskReviewEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -928,7 +928,7 @@ func TestOriginTaskReviewEdgeCases(t *testing.T) {
 	m, _ := d.store.Member(member.ID)
 	ax1 := p1.(discPostResult).Execution
 	res1, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "回滚测试单", Spec: "只读",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "回滚测试单", Spec: "只读",
 	})
 	if err != nil {
 		t.Fatalf("dispatch k1: %v", err)
@@ -1080,7 +1080,7 @@ func TestOriginTaskReviewEdgeCases(t *testing.T) {
 		t.Fatalf("expected k3 origin-result exec active: %v", err)
 	}
 	resTerm, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "直关终端测试", Spec: "只读",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "直关终端测试", Spec: "只读",
 	})
 	if err != nil {
 		t.Fatalf("dispatch kTerm: %v", err)
@@ -1096,7 +1096,7 @@ func TestOriginTaskReviewEdgeCases(t *testing.T) {
 
 	// 5. P2-2: discArchive 归档讨论时应自动取消在途子任务
 	resArch, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roBot.Name, Title: "归档取消测试", Spec: "只读",
+		Caller: m.Worker, Dispatch: true, Bot: roBot.Name, Title: "归档取消测试", Spec: "只读",
 	})
 	if err != nil {
 		t.Fatalf("dispatch kArch: %v", err)
@@ -1133,7 +1133,7 @@ func TestReadOnlyCoordinatorManagedDispatchAndNoNesting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": roCoord.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": roCoord.ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1182,7 +1182,7 @@ func TestReadOnlyCoordinatorManagedDispatchAndNoNesting(t *testing.T) {
 
 	// 1. 顶层只读讨论主会话允许 --dispatch 派发只读子 worker
 	res, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Dispatch: true, Role: roWorker.Name, Title: "只读单", Spec: "排查",
+		Caller: m.Worker, Dispatch: true, Bot: roWorker.Name, Title: "只读单", Spec: "排查",
 	})
 	if err != nil {
 		t.Fatalf("readonly top-level coordinator dispatch failed: %v", err)
@@ -1192,7 +1192,7 @@ func TestReadOnlyCoordinatorManagedDispatchAndNoNesting(t *testing.T) {
 
 	// 2. 派出的只读子 worker 严禁嵌套派单
 	if _, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: subWorker, Dispatch: true, Role: roWorker.Name, Title: "嵌套", Spec: "应拒绝",
+		Caller: subWorker, Dispatch: true, Bot: roWorker.Name, Title: "嵌套", Spec: "应拒绝",
 	}); err == nil {
 		t.Fatal("expected dispatched child worker to be blocked from nesting managed dispatch")
 	}
@@ -1227,7 +1227,7 @@ func TestReadOnlyCoordinatorManagedDispatchAndNoNesting(t *testing.T) {
 		t.Fatal("expected read-only session non-dispatch command task to be denied")
 	}
 	if _, err := d.taskStartRun(context.Background(), taskStartParams{
-		Caller: m.Worker, Workspace: w.ID, Role: skipBot.Name, Spec: "escape skip role",
+		Caller: m.Worker, Workspace: w.ID, Bot: skipBot.Name, Spec: "escape skip role",
 	}); err == nil {
 		t.Fatal("expected read-only session non-dispatch skip role task to be denied")
 	}
@@ -1269,7 +1269,7 @@ func TestReadOnlyCoordinatorManagedDispatchAndNoNesting(t *testing.T) {
 	}
 	if m2, merr := d.store.Member(member.ID); merr == nil && m2.Worker != "" {
 		if _, err := d.taskStartRun(context.Background(), taskStartParams{
-			Caller: m2.Worker, Dispatch: true, Role: codexRO.Name, Title: "外部Codex", Spec: "应拒绝",
+			Caller: m2.Worker, Dispatch: true, Bot: codexRO.Name, Title: "外部Codex", Spec: "应拒绝",
 		}); err == nil {
 			t.Fatal("expected external read-only dispatch to codex role to be denied")
 		}

@@ -121,7 +121,7 @@ func TestEventsSubscribeReplayFilterHeartbeatAndReadOnly(t *testing.T) {
 	}
 
 	// 3. 只读会话禁止显式订阅 lark 主题
-	roRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+	roRes, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
 		Name:       "RO Event Guard",
 		Agent:      "claude",
 		Permission: store.BotPermReadOnly,
@@ -129,7 +129,7 @@ func TestEventsSubscribeReplayFilterHeartbeatAndReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	roRole := roRes.(roleSaveResult).Bot
+	roRole := roRes.(botSaveResult).Bot
 	d.handoff.startMu.RLock()
 	s, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{BotID: roRole.ID})
 	d.handoff.startMu.RUnlock()

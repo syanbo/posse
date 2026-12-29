@@ -11020,14 +11020,6 @@
   "@larkChatGroupContextNoMentionHint": {
     "description": "Helper hint shown under Group Recent Context in a group persona editor when No-@ is set to all and context count inherits default."
   },
-  "larkFieldRole": "Role & Instructions",
-  "@larkFieldRole": {
-    "description": "Form label for the bot's role prompt."
-  },
-  "larkFieldRolePlaceholder": "Describe this bot’s responsibilities, workflow, preferred skills, or output format…",
-  "@larkFieldRolePlaceholder": {
-    "description": "Placeholder text inside the multi-line role & instructions textarea for a Feishu bot."
-  },
   "larkClear": "Clear",
   "@larkClear": {
     "description": "Button to clear the role & instructions textarea."
@@ -11044,7 +11036,7 @@
   "@larkChatsTitle": {
     "description": "Section title for per-group overrides under a Feishu bot."
   },
-  "larkChatsHint": "Override workspace, agent, or role per group",
+  "larkChatsHint": "Override workspace, agent, or bot per group",
   "@larkChatsHint": {
     "description": "Short explanation of per-group overrides under a Feishu bot."
   },
@@ -11698,11 +11690,11 @@
   "@botsPermSkipHint": {
     "description": "Helper hint explaining the skip role permission."
   },
-  "botsNewTitle": "New Role",
+  "botsNewTitle": "New Bot",
   "@botsNewTitle": {
     "description": "Modal title when creating a new role."
   },
-  "botsNameLabel": "Role Name",
+  "botsNameLabel": "Bot Name",
   "@botsNameLabel": {
     "description": "Field label for role name."
   },
@@ -11758,7 +11750,7 @@
   "@botsPresetReviewerDesc": {
     "description": "Starter preset role description for Reviewer."
   },
-  "botsDeleteConfirm": "Delete role “{name}”?",
+  "botsDeleteConfirm": "Delete bot “{name}”?",
   "@botsDeleteConfirm": {
     "description": "Confirmation dialog title when deleting a global role.",
     "placeholders": {
@@ -11783,7 +11775,7 @@
   "@botsAvatarRemove": {
     "description": "Button label to remove the custom avatar of a role and fall back to the badge initial."
   },
-  "botsAvatarPickTitle": "Choose a Role Avatar",
+  "botsAvatarPickTitle": "Choose a Bot Avatar",
   "@botsAvatarPickTitle": {
     "description": "File chooser dialog title when picking a custom role avatar."
   },
@@ -11795,7 +11787,7 @@
   "@botsModalSearchPlaceholder": {
     "description": "Search input placeholder in the unified role modal."
   },
-  "botsModalPickRecipients": "Select Roles to Mention",
+  "botsModalPickRecipients": "Select Bots to Mention",
   "@botsModalPickRecipients": {
     "description": "Title of the unified role modal when choosing recipients in a group chat."
   },
@@ -11803,11 +11795,11 @@
   "@botsModalTemplateNone": {
     "description": "Option to clear role template selection when adding a group chat member."
   },
-  "botsModalBrowseOrNew": "Browse All / New Role…",
+  "botsModalBrowseOrNew": "Browse All / New Bot…",
   "@botsModalBrowseOrNew": {
     "description": "Menu and @-popup footer action that opens the unified role modal to browse or create roles."
   },
-  "botsModalSelectedCount": "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}",
+  "botsModalSelectedCount": "{count, plural, =0 {No bot selected (everyone)} one {1 bot selected} other {# bots selected}}",
   "@botsModalSelectedCount": {
     "description": "Footer selection summary in multi-select mode of the unified role modal.",
     "placeholders": {
@@ -11816,7 +11808,7 @@
       }
     }
   },
-  "botsModalNoMatches": "No matching roles",
+  "botsModalNoMatches": "No matching bots",
   "@botsModalNoMatches": {
     "description": "Empty search result text inside the unified role modal."
   },
@@ -11824,7 +11816,7 @@
   "@botsModalConfirm": {
     "description": "Primary confirm button label in multi-select mode of the unified role modal."
   },
-  "botsPresetsAdded": "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}",
+  "botsPresetsAdded": "{count, plural, one {Imported 1 starter bot} other {Imported # starter bots}}",
   "@botsPresetsAdded": {
     "description": "Feedback text shown after importing missing starter preset roles.",
     "placeholders": {
@@ -11833,7 +11825,7 @@
       }
     }
   },
-  "botsPresetsAllExist": "All starter roles are already in your library.",
+  "botsPresetsAllExist": "All starter bots are already in your library.",
   "@botsPresetsAllExist": {
     "description": "Feedback text shown when importing starter roles finds all presets already exist."
   },
@@ -11849,7 +11841,7 @@
   "@botsRepoImport": {
     "description": "Button on a repository-discovered role card to copy it into the local role library."
   },
-  "botsRepoImported": "Saved “{name}” to your role library",
+  "botsRepoImported": "Saved “{name}” to your bot library",
   "@botsRepoImported": {
     "description": "Notice shown after importing a repository-discovered role into the local library.",
     "placeholders": {
@@ -11866,7 +11858,7 @@
   "@botsEditTabCaps": {
     "description": "Second tab in the role editor for write paths, hosts, and scripts."
   },
-  "botsAIGenPlaceholder": "Describe the role you want (e.g. Go concurrency reviewer)…",
+  "botsAIGenPlaceholder": "Describe the bot you want (e.g. Go concurrency reviewer)…",
   "@botsAIGenPlaceholder": {
     "description": "Placeholder for the one-sentence AI role generator input."
   },
@@ -11890,7 +11882,7 @@
   "@botsWritePathsPlaceholder": {
     "description": "Placeholder for adding an allowed write path pattern."
   },
-  "botsWritePathsReadOnlyHint": "Read-only roles cannot modify any files.",
+  "botsWritePathsReadOnlyHint": "Read-only bots cannot modify any files.",
   "@botsWritePathsReadOnlyHint": {
     "description": "Hint shown in place of write path controls when role permission is read-only."
   },
@@ -11942,11 +11934,11 @@
   "@botsChipRemove": {
     "description": "Tooltip/label for removing a chip from a role capability list."
   },
-  "botsMemoryHint": "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly.",
+  "botsMemoryHint": "Injected into bot chats, terminals, tasks, and schedules.",
   "@botsMemoryHint": {
     "description": "Explanation of how role long-term memory is stored and injected."
   },
-  "botsMemoryPlaceholder": "Record project conventions, pitfalls, review checklists, or preferences for this role…",
+  "botsMemoryPlaceholder": "Record project conventions, pitfalls, review checklists, or preferences for this bot…",
   "@botsMemoryPlaceholder": {
     "description": "Placeholder text inside the role long-term memory text area."
   },
@@ -11978,7 +11970,7 @@
   "@botsRepoScanLabel": {
     "description": "Label next to the workspace selector inside the Repo Discovery tab."
   },
-  "botsRepoEmpty": "No role definitions found in this workspace.",
+  "botsRepoEmpty": "No bot definitions found in this workspace.",
   "@botsRepoEmpty": {
     "description": "Empty state text when no repository role files exist in the selected workspace."
   },
@@ -12031,7 +12023,7 @@
   "@botsUsageTermBadge": {
     "description": "Short type prefix for a running terminal reference chip."
   },
-  "botsDeleteBlockedTitle": "Can’t delete role “{name}”",
+  "botsDeleteBlockedTitle": "Can’t delete bot “{name}”",
   "@botsDeleteBlockedTitle": {
     "description": "Dialog title when a role is blocked from deletion by strong bindings.",
     "placeholders": {
@@ -12040,7 +12032,7 @@
       }
     }
   },
-  "botsDeleteBlockedBody": "Unbind or replace this role in {refs} before deleting.",
+  "botsDeleteBlockedBody": "Unbind or replace this bot in {refs} before deleting.",
   "@botsDeleteBlockedBody": {
     "description": "Dialog body listing the schedules or Feishu bots blocking role deletion.",
     "placeholders": {
@@ -12081,7 +12073,7 @@
   "@botsSoulInsertTemplate": {
     "description": "Button to prefill SOUL.md with a clean starter template."
   },
-  "botsSoulTemplateBody": "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, cite exact file paths.\n\n## Working Rules\n- Trace real call paths and impact scope before editing; prefer minimal targeted changes.\n- State unknowns plainly instead of guessing; verify with real tests before finishing.",
+  "botsSoulTemplateBody": "# {name}\n\n## Identity & Style\n- Positioning and core perspective:\n- Tone: lead with conclusions, stay concise, cite exact file paths.\n\n## Working Rules\n- Trace real call paths and impact scope before editing; prefer minimal targeted changes.\n- State unknowns plainly instead of guessing; verify with real tests before finishing.",
   "@botsSoulTemplateBody": {
     "description": "Starter Markdown template inserted into SOUL.md.",
     "placeholders": {
@@ -12115,7 +12107,7 @@
   "@botsCurrentWorkspaceTag": {
     "description": "Tag marking the main window’s active workspace inside action dropdown menus."
   },
-  "botsPickMultiPlaceholder": "Filter roles…",
+  "botsPickMultiPlaceholder": "Filter bots…",
   "@botsPickMultiPlaceholder": {
     "description": "Placeholder for the search input inside the compact multi-select role popover."
   },
@@ -12168,7 +12160,7 @@
   "@groupChatOpen": {
     "description": "Action button on a managed worker terminal banner to jump back to its group chat tab."
   },
-  "groupChatRoleBadge": "Role",
+  "groupChatRoleBadge": "Bot",
   "@groupChatRoleBadge": {
     "description": "Short tag shown next to a global role in the group chat @ picker or recipient menu."
   },
@@ -12607,11 +12599,11 @@
   "@schedRoleLabel": {
     "description": "Schedule dialog: label for optional global role selector."
   },
-  "schedRoleNone": "No role (manual)",
+  "schedRoleNone": "No bot (manual)",
   "@schedRoleNone": {
     "description": "Schedule dialog: option to configure agent and permission manually instead of binding a role."
   },
-  "schedRoleInheritedHint": "Engine, model, and permission follow this role automatically on every run.",
+  "schedRoleInheritedHint": "Engine, model, and permission follow this bot automatically on every run.",
   "@schedRoleInheritedHint": {
     "description": "Schedule dialog: hint shown when a global role is bound to the schedule."
   },
@@ -12738,7 +12730,7 @@
   "@schedImportSkipDowngrade": {
     "description": "Security notice shown in the schedule import preview when the shared schedule or embedded role specifies skip permission."
   },
-  "schedImportTrustedScriptsHint": "Trusted script allowlists from the source role are not imported for safety.",
+  "schedImportTrustedScriptsHint": "Trusted script allowlists from the source bot are not imported for safety.",
   "@schedImportTrustedScriptsHint": {
     "description": "Notice shown in the schedule import preview when the source role had trusted scripts omitted from export."
   },
@@ -14234,7 +14226,7 @@
   "@discMemoryEditFull": {
     "description": "Button to open the full bot configuration window for MEMORY.md/SOUL.md."
   },
-  "discSoulTitle": "Role Principles",
+  "discSoulTitle": "Bot Principles",
   "@discSoulTitle": {
     "description": "Section title for bot SOUL.md summary in the Memory inspector tab."
   },
@@ -15672,7 +15664,7 @@
   "@larkUserChatsTitle": {
     "description": "Section title for bound Feishu groups and colleague DMs under a personal Feishu connection."
   },
-  "larkUserChatsHint": "Configure role and outbound mode per group or colleague DM",
+  "larkUserChatsHint": "Configure bot and outbound mode per group or colleague DM",
   "@larkUserChatsHint": {
     "description": "Subtitle explaining per-chat configuration under a personal Feishu connection."
   },
@@ -16454,10 +16446,6 @@
   "@builtinSkillsRenameDesc": {
     "description": "Short description for the posse-rename built-in skill."
   },
-  "builtinSkillsLearnDesc": "Turn reusable session lessons into reviewable proposals for role MEMORY.md, SOUL.md, or AGENTS.md.",
-  "@builtinSkillsLearnDesc": {
-    "description": "Short description for the posse-learn built-in skill."
-  },
   "builtinSkillsCLIDesc": "Operate workspaces, bots, schedules, Feishu bridges, and remote hosts via posse CLI.",
   "@builtinSkillsCLIDesc": {
     "description": "Short description for the posse-cli built-in skill."
@@ -17125,7 +17113,7 @@
   "@larkSetupStep2": {
     "description": "Step 2 label in the personal Feishu setup wizard."
   },
-  "larkSetupStep3": "3. Chat & Role",
+  "larkSetupStep3": "3. Chat & Bot",
   "@larkSetupStep3": {
     "description": "Step 3 label in the personal Feishu setup wizard."
   },
@@ -17307,19 +17295,19 @@
   "@larkSetupChatEmpty": {
     "description": "Empty state text when no user Feishu chats are returned."
   },
-  "larkSetupRoleTitle": "Bind receiving role",
+  "larkSetupRoleTitle": "Bind receiving bot",
   "@larkSetupRoleTitle": {
     "description": "Section title for binding a role in Step 3."
   },
-  "larkSetupRoleNew": "New dedicated role",
+  "larkSetupRoleNew": "New dedicated bot",
   "@larkSetupRoleNew": {
     "description": "Segment option to create a dedicated role for personal Feishu chats."
   },
-  "larkSetupRoleExisting": "Existing global role",
+  "larkSetupRoleExisting": "Existing global bot",
   "@larkSetupRoleExisting": {
     "description": "Segment option to reuse an existing global role."
   },
-  "larkSetupRoleName": "Role Name",
+  "larkSetupRoleName": "Bot Name",
   "@larkSetupRoleName": {
     "description": "Input label for the new dedicated role name."
   },
@@ -17331,7 +17319,7 @@
   "@larkSetupRolePerm": {
     "description": "Row label for selecting the new role's permission mode."
   },
-  "larkSetupRoleExistingHint": "Reusing an existing global role shares its settings across all chats bound to it.",
+  "larkSetupRoleExistingHint": "Reusing an existing global bot shares its settings across all chats bound to it.",
   "@larkSetupRoleExistingHint": {
     "description": "Hint warning that global role changes affect every chat bound to that role."
   },
@@ -17486,7 +17474,7 @@
   "@larkSetupChatSearchPlaceholder": {
     "description": "Search input placeholder for filtering the Feishu chat list in Step 3."
   },
-  "larkSetupCodexUnsafeWarn": "Personal Feishu Codex roles require Ask permission with workspace sandbox and Draft outbound (Skip or host sandbox is blocked).",
+  "larkSetupCodexUnsafeWarn": "Personal Feishu Codex bots require Ask permission with workspace sandbox and Draft outbound (Skip or host sandbox is blocked).",
   "@larkSetupCodexUnsafeWarn": {
     "description": "Safety guard message blocking Codex roles with Skip permission or host sandbox in personal Feishu mode."
   },
@@ -17584,7 +17572,7 @@
       }
     }
   },
-  "larkStyleLearnTargetRole": "Target Agent Role",
+  "larkStyleLearnTargetRole": "Target Bot",
   "@larkStyleLearnTargetRole": {
     "description": "Label for selecting which local bot role opens the stop-slop-zh style learning session."
   },
@@ -17600,7 +17588,7 @@
   "@larkStyleLearnStart": {
     "description": "Primary button to confirm selected samples and open a prefilled local agent chat."
   },
-  "larkStyleLearnNoRoles": "No local bot role yet; copy the prompt and paste it into any agent session.",
+  "larkStyleLearnNoRoles": "No local bot yet; copy the prompt and paste it into any agent session.",
   "@larkStyleLearnNoRoles": {
     "description": "Hint shown when no local bot role exists to open a learning chat directly."
   },
@@ -17629,7 +17617,7 @@
   "@larkBotSetupTitle": {
     "description": "Title of the 3-step Feishu App (Bot) guided setup dialog."
   },
-  "larkBotSetupStep2": "2. Checklist & Role",
+  "larkBotSetupStep2": "2. Checklist & Bot",
   "@larkBotSetupStep2": {
     "description": "Step 2 label in the Feishu App (Bot) setup wizard."
   },
@@ -17669,7 +17657,7 @@
   "@larkBotSetupCheck3": {
     "description": "Checklist item 3 for Feishu Bot setup."
   },
-  "larkBotSetupConfigTitle": "Connection & Default Role",
+  "larkBotSetupConfigTitle": "Connection & Default Bot",
   "@larkBotSetupConfigTitle": {
     "description": "Card title for naming the Bot connection and choosing its default role/workspace in Step 2."
   },

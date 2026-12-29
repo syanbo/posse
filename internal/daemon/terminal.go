@@ -164,9 +164,9 @@ func (d *Daemon) startAgentValidated(w store.Workspace, name string, model agent
 	return d.startAgentWith(d.launchTerminal, w, "", name, model, prompt, cols, rows, false, env...)
 }
 
-// startAgentInWithRole 启动 agent 并记录独立终端归属的全局角色 ID；dir 不为空时在这个目录启动（聊天工作区的子文件夹），否则在工作区目录。
-func (d *Daemon) startAgentInWithRole(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, roleID string, env ...string) (*session, error) {
-	return d.startAgentWithRole(d.launchTerminal, w, dir, name, model, prompt, cols, rows, true, roleID, env...)
+// startAgentInWithBot 启动 agent 并记录独立终端归属的全局机器人 ID；dir 不为空时在这个目录启动（聊天工作区的子文件夹），否则在工作区目录。
+func (d *Daemon) startAgentInWithBot(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, botID string, env ...string) (*session, error) {
+	return d.startAgentWithBot(d.launchTerminal, w, dir, name, model, prompt, cols, rows, true, botID, env...)
 }
 
 // startAgentLocked 启动 agent，调用方已经持有 handoff.startMu 的读锁（读锁不可重入）。
@@ -174,14 +174,14 @@ func (d *Daemon) startAgentLocked(w store.Workspace, dir, name string, model age
 	return d.startAgentWith(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, true, env...)
 }
 
-// startAgentLockedWithRole 同 startAgentLocked，并记录终端归属的全局角色 ID。
-func (d *Daemon) startAgentLockedWithRole(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, roleID string, env ...string) (*session, error) {
-	return d.startAgentWithRole(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, true, roleID, env...)
+// startAgentLockedWithBot 同 startAgentLocked，并记录终端归属的全局机器人 ID。
+func (d *Daemon) startAgentLockedWithBot(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, botID string, env ...string) (*session, error) {
+	return d.startAgentWithBot(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, true, botID, env...)
 }
 
-// startAgentLockedValidatedWithRole 同 startAgentLocked，供 taskStart 在已做过前置预检后复用并记录全局角色 ID，避免并发刷新留下 worktree。
-func (d *Daemon) startAgentLockedValidatedWithRole(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, roleID string, env ...string) (*session, error) {
-	return d.startAgentWithRole(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, false, roleID, env...)
+// startAgentLockedValidatedWithBot 同 startAgentLocked，供 taskStart 在已做过前置预检后复用并记录全局机器人 ID，避免并发刷新留下 worktree。
+func (d *Daemon) startAgentLockedValidatedWithBot(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, botID string, env ...string) (*session, error) {
+	return d.startAgentWithBot(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, false, botID, env...)
 }
 
 type launchFunc func(w store.Workspace, argv []string, agentName string, cols, rows int, revive store.Terminal, extraEnv ...string) (*session, error)
@@ -209,10 +209,10 @@ func (d *Daemon) validateLaunchConfigWith(name string, model agent.Model, prompt
 }
 
 func (d *Daemon) startAgentWith(launch launchFunc, w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, checkCatalogFast bool, env ...string) (*session, error) {
-	return d.startAgentWithRole(launch, w, dir, name, model, prompt, cols, rows, checkCatalogFast, "", env...)
+	return d.startAgentWithBot(launch, w, dir, name, model, prompt, cols, rows, checkCatalogFast, "", env...)
 }
 
-func (d *Daemon) startAgentWithRole(launch launchFunc, w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, checkCatalogFast bool, roleID string, env ...string) (*session, error) {
+func (d *Daemon) startAgentWithBot(launch launchFunc, w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, checkCatalogFast bool, botID string, env ...string) (*session, error) {
 	name = agent.NormalizeName(name)
 	if err := d.validateLaunchConfigWith(name, model, prompt, checkCatalogFast); err != nil {
 		return nil, err
@@ -222,7 +222,7 @@ func (d *Daemon) startAgentWithRole(launch launchFunc, w store.Workspace, dir, n
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	norm := agent.NormalizeResumeModel(name, model.Name, model.Effort, model.Fast)
-	s, err := launch(w, l.Argv, name, cols, rows, store.Terminal{Cwd: dir, BotID: roleID, Model: norm.Name, Effort: norm.Effort, Fast: norm.Fast}, env...)
+	s, err := launch(w, l.Argv, name, cols, rows, store.Terminal{Cwd: dir, BotID: botID, Model: norm.Name, Effort: norm.Effort, Fast: norm.Fast}, env...)
 	if err != nil {
 		return nil, err
 	}
@@ -324,9 +324,6 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 	if revive.BotID != "" {
 		if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "POSSE_BOT_ID=") }) {
 			env = append(env, "POSSE_BOT_ID="+revive.BotID)
-		}
-		if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "POSSE_ROLE_ID=") }) {
-			env = append(env, "POSSE_ROLE_ID="+revive.BotID)
 		}
 	}
 	env = append(env, d.notesEnv(w)...)
@@ -781,7 +778,6 @@ type terminalCreateParams struct {
 	Command     []string `json:"command"`
 	Agent       string   `json:"agent"`
 	BotID       string   `json:"botId,omitempty"`
-	LegacyRID   string   `json:"roleId,omitempty"`
 	agent.Model
 	Prompt string `json:"prompt"`
 	Cols   int    `json:"cols"`
@@ -789,7 +785,7 @@ type terminalCreateParams struct {
 }
 
 func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	if info, err := d.resolveRoleCaller(ctx, ""); err != nil {
+	if info, err := d.resolveBotCaller(ctx, ""); err != nil {
 		return nil, err
 	} else if info.Trust == store.TrustExternal || info.IsReadOnly || info.IsWorker || info.IsLark || info.IsSchedule || info.BotID != "" {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "restricted or read-only terminal cannot create terminals")
@@ -799,7 +795,7 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, err
 	}
 	p.Agent = agent.NormalizeName(p.Agent)
-	p.BotID = cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.LegacyRID))
+	p.BotID = strings.TrimSpace(p.BotID)
 	w, err := d.workspace(p.Workspace)
 	if err != nil {
 		return nil, err
@@ -810,18 +806,18 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 	var s *session
 	switch {
 	case p.BotID != "" && len(p.Command) > 0:
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "role and command are exclusive")
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "bot and command are exclusive")
 	case p.BotID != "":
-		role, rerr := d.store.FindBot(p.BotID)
+		bot, rerr := d.store.FindBot(p.BotID)
 		if errors.Is(rerr, store.ErrNotFound) {
-			return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.BotID)
+			return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.BotID)
 		}
 		if rerr != nil {
-			return nil, rpc.Errorf(rpc.CodeInternal, "load role: %v", rerr)
+			return nil, rpc.Errorf(rpc.CodeInternal, "load bot: %v", rerr)
 		}
 		ag := p.Agent
 		if ag == "" {
-			ag = agent.NormalizeName(role.Agent)
+			ag = agent.NormalizeName(bot.Agent)
 		}
 		if ag == "" {
 			cands := d.enabledAgents()
@@ -836,15 +832,15 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 			}
 		}
 		if ag == "" {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "no enabled agent available for role")
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "no enabled agent available for bot")
 		}
 		model := p.Model
-		if model.IsZero() && (role.Agent == "" || ag == agent.NormalizeName(role.Agent)) {
-			model.Name = role.Model
-			model.Effort = role.Effort
+		if model.IsZero() && (bot.Agent == "" || ag == agent.NormalizeName(bot.Agent)) {
+			model.Name = bot.Model
+			model.Effort = bot.Effort
 		}
-		extraEnv := []string{"POSSE_BOT_ID=" + role.ID, "POSSE_ROLE_ID=" + role.ID}
-		eff := agent.EffectivePolicy(role.Permission, role.Sandbox, "", "", "")
+		extraEnv := []string{"POSSE_BOT_ID=" + bot.ID}
+		eff := agent.EffectivePolicy(bot.Permission, bot.Sandbox, "", "", "")
 		model.Permission = eff.Permission
 		model.Sandbox = eff.Sandbox
 		if eff.Permission == agent.PermissionReadOnly {
@@ -852,9 +848,9 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 		}
 		extraEnv = append(extraEnv, "POSSE_SANDBOX="+eff.Sandbox)
 		if ag == "grok" || ag == "opencode" {
-			model.RoleBrief = d.roleBrief(role.ID)
+			model.BotBrief = d.botBrief(bot.ID)
 		}
-		s, err = d.startUserAgentWithRole(w, ag, model, p.Prompt, p.Cols, p.Rows, role.ID, extraEnv...)
+		s, err = d.startUserAgentWithBot(w, ag, model, p.Prompt, p.Cols, p.Rows, bot.ID, extraEnv...)
 	case p.Agent != "" && len(p.Command) > 0:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent and command are exclusive")
 	case p.Agent == "" && !p.Model.IsZero():

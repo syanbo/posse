@@ -772,14 +772,14 @@ func TestDiscussionSummaryMemberList(t *testing.T) {
 		t.Fatal(err)
 	}
 	if seqAfter <= seqBefore {
-		t.Fatalf("role color change did not bump DiscussionSeq: before=%d after=%d", seqBefore, seqAfter)
+		t.Fatalf("bot color change did not bump DiscussionSeq: before=%d after=%d", seqBefore, seqAfter)
 	}
 	list, err = s.DiscussionSummaries()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if list[0].MemberList[1].Color != 5 {
-		t.Fatalf("updated role color = %d, want 5", list[0].MemberList[1].Color)
+		t.Fatalf("updated bot color = %d, want 5", list[0].MemberList[1].Color)
 	}
 }
 

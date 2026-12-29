@@ -147,7 +147,7 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 		{
 			SourceKind: "claude",
 			SourcePath: ".claude/agents/reviewer.md",
-			Role: store.Bot{
+			Bot: store.Bot{
 				Name:        "Repo Reviewer",
 				Description: "仓库内置审查助手",
 				Agent:       "claude",
@@ -219,7 +219,7 @@ func TestRolesWindowDirtyGuardAndLegacySoulMigration(t *testing.T) {
 		}
 		_ = json.Unmarshal(raw, &p)
 		return map[string]any{
-			"role":   store.Bot{ID: p.ID, Name: "旧版架构师", Description: "第一行简介\n\n## 工作准则\n1. 先看调用链"},
+			"bot":    store.Bot{ID: p.ID, Name: "旧版架构师", Description: "第一行简介\n\n## 工作准则\n1. 先看调用链"},
 			"soul":   "",
 			"memory": "- 项目使用 Go 1.27",
 			"usage": map[string]any{
@@ -317,10 +317,10 @@ func TestRolesEditorPreservesAllowlistsAndSavesSoulAndGrokModel(t *testing.T) {
 		return store.Bot{ID: "role_ops", Name: "Ops"}, nil
 	})
 	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"roles": []store.Bot{}}, nil
+		return map[string]any{"bots": []store.Bot{}}, nil
 	})
 	srv.Handle("bot.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"role": store.Bot{ID: "role_ops", Name: "Ops"}, "usage": roleUsageSnapshot{BotID: "role_ops"}}, nil
+		return map[string]any{"bot": store.Bot{ID: "role_ops", Name: "Ops"}, "usage": roleUsageSnapshot{BotID: "role_ops"}}, nil
 	})
 	sock := startAppTestRPC(t, srv)
 	waitSaved := func() map[string]any {
@@ -447,10 +447,10 @@ func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
 		return store.Bot{ID: "role_arch", Name: "架构师", Avatar: "abc"}, nil
 	})
 	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"roles": []store.Bot{}}, nil
+		return map[string]any{"bots": []store.Bot{}}, nil
 	})
 	srv.Handle("bot.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"role": store.Bot{ID: "role_arch", Name: "架构师"}, "usage": roleUsageSnapshot{BotID: "role_arch"}}, nil
+		return map[string]any{"bot": store.Bot{ID: "role_arch", Name: "架构师"}, "usage": roleUsageSnapshot{BotID: "role_arch"}}, nil
 	})
 	sock := startAppTestRPC(t, srv)
 
@@ -616,7 +616,7 @@ func TestRolesP1AIGenerateAndRepoImport(t *testing.T) {
 	srv := rpc.NewServer()
 	srv.Handle("bot.generate", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{
-			"role": store.Bot{
+			"bot": store.Bot{
 				Name:        "安全审查官",
 				Description: "负责代码与权限边界审查",
 				Agent:       "claude",
@@ -642,12 +642,12 @@ func TestRolesP1AIGenerateAndRepoImport(t *testing.T) {
 	})
 	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{
-			"roles": []store.Bot{{ID: "role_imported", Name: "Repo Reviewer", Permission: store.BotPermReadOnly}},
+			"bots": []store.Bot{{ID: "role_imported", Name: "Repo Reviewer", Permission: store.BotPermReadOnly}},
 		}, nil
 	})
 	srv.Handle("bot.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{
-			"role":  store.Bot{ID: "role_imported", Name: "Repo Reviewer"},
+			"bot":   store.Bot{ID: "role_imported", Name: "Repo Reviewer"},
 			"soul":  "# Repo Reviewer\nStrict.",
 			"usage": roleUsageSnapshot{BotID: "role_imported"},
 		}, nil
@@ -678,7 +678,7 @@ func TestRolesP1AIGenerateAndRepoImport(t *testing.T) {
 	a.importRepoRole(locales.In("zh-Hans"), roleDiscovered{
 		SourceKind: "claude",
 		SourcePath: ".claude/agents/reviewer.md",
-		Role: store.Bot{
+		Bot: store.Bot{
 			Name:        "Repo Reviewer",
 			Description: "仓库内置审查助手",
 			Agent:       "claude",
@@ -925,7 +925,7 @@ func TestRolesWindowNameStaysInSyncAcrossDiscardDetailAndReload(t *testing.T) {
 		srv.Handle("bot.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
 			<-release
 			return map[string]any{
-				"role":   store.Bot{ID: "role_feishu", Name: "飞书机器人", Agent: "antigravity", Permission: store.BotPermReadOnly},
+				"bot":    store.Bot{ID: "role_feishu", Name: "飞书机器人", Agent: "antigravity", Permission: store.BotPermReadOnly},
 				"soul":   "# 飞书机器人",
 				"memory": "- 记住项目",
 				"usage":  roleUsageSnapshot{BotID: "role_feishu"},
@@ -985,7 +985,7 @@ func TestRolesWindowNameStaysInSyncAcrossDiscardDetailAndReload(t *testing.T) {
 			name := currentName
 			mu.Unlock()
 			return map[string]any{
-				"role":  store.Bot{ID: "role_feishu", Name: name, Agent: "antigravity", Permission: store.BotPermReadOnly},
+				"bot":   store.Bot{ID: "role_feishu", Name: name, Agent: "antigravity", Permission: store.BotPermReadOnly},
 				"usage": roleUsageSnapshot{BotID: "role_feishu"},
 			}, nil
 		})

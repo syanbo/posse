@@ -87,7 +87,7 @@ func cmdLarkList(e *env, args []string) error {
 				line += fmt.Sprintf("  mode=user(%ds)", int(b.EffectivePollInterval().Seconds()))
 			}
 			if b.TargetBotID != "" {
-				line += fmt.Sprintf("  role=%-16s", b.TargetBotID)
+				line += fmt.Sprintf("  bot=%-16s", b.TargetBotID)
 			} else {
 				line += fmt.Sprintf("  agent=%-11s  perm=%-4s", b.Agent, b.PermissionMode)
 			}
@@ -133,14 +133,13 @@ func cmdLarkAdd(e *env, args []string) error {
 	identity := fs.String("identity", "", "identity mode (bot|user; user runs --as user polling)")
 	pollInterval := fs.Int("poll-interval", 0, "polling interval in seconds for user mode (5-120, default 20)")
 	ws := fs.String("workspace", "", "default Posse workspace ID or name")
-	agentName := fs.String("agent", "", "deprecated: default agent when not bound to a global role")
+	agentName := fs.String("agent", "", "deprecated: default agent when not bound to a global bot")
 	model := fs.String("model", "", "deprecated: optional model override")
 	effort := fs.String("effort", "", "deprecated: optional reasoning effort")
-	perm := fs.String("permission", "", "deprecated: permission mode when not bound to a global role")
+	perm := fs.String("permission", "", "deprecated: permission mode when not bound to a global bot")
 	trigger := fs.String("trigger", lark.TriggerSelf, "who can trigger in groups (self|allowlist|group)")
 	groupCtx := fs.Int("group-context", 0, "auto-include latest N group messages as context (0=off, max 50)")
-	role := fs.String("role", "", "default global role ID or name (or legacy role instructions when --role-id is unset)")
-	roleID := fs.String("role-id", "", "default global role ID or name")
+	botFlag := fs.String("bot", "", "default global bot ID or name")
 	discussion := fs.String("discussion", "", "bind to an existing Posse group chat key")
 	owner := fs.String("owner", "", "override owner Feishu open_id")
 	enable := fs.Bool("enable", true, "enable bot immediately")
@@ -166,19 +165,10 @@ func cmdLarkAdd(e *env, args []string) error {
 	}
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-	roleSel := strings.TrimSpace(*roleID)
-	legacyRole := *role
-	if roleSel == "" && strings.TrimSpace(*role) != "" {
-		// 支持直接通过 `--role <全局角色名|ID>` 绑定；未命中全局角色时才兼容视作旧版提示词文本
-		if rid, rerr := resolveLarkRoleID(e, *role); rerr == nil && rid != "" {
-			roleSel = rid
-			legacyRole = ""
-		}
-	}
-	var resolvedRole string
-	if roleSel != "" {
+	var resolvedBot string
+	if botSel := strings.TrimSpace(*botFlag); botSel != "" {
 		var err error
-		if resolvedRole, err = resolveLarkRoleID(e, roleSel); err != nil {
+		if resolvedBot, err = resolveLarkBotID(e, botSel); err != nil {
 			return err
 		}
 	}
@@ -194,8 +184,7 @@ func cmdLarkAdd(e *env, args []string) error {
 		Model:             *model,
 		Effort:            *effort,
 		PermissionMode:    *perm,
-		Role:              legacyRole,
-		TargetBotID:       resolvedRole,
+		TargetBotID:       resolvedBot,
 		DiscussionKey:     strings.TrimSpace(*discussion),
 		TriggerPolicy:     *trigger,
 		GroupContextCount: *groupCtx,
@@ -219,7 +208,7 @@ func cmdLarkAdd(e *env, args []string) error {
 				if !visited["poll-interval"] {
 					bot.PollIntervalSec = b.PollIntervalSec
 				}
-				if !visited["role-id"] {
+				if !visited["bot"] {
 					bot.TargetBotID = b.TargetBotID
 				}
 				if !visited["discussion"] {
@@ -258,12 +247,11 @@ func cmdLarkEdit(e *env, args []string) error {
 	perm := fs.String("permission", "", "permission mode (ask|skip)")
 	trigger := fs.String("trigger", "", "who can trigger in groups (self|allowlist|group)")
 	groupCtx := fs.Int("group-context", 0, "auto-include latest N group messages as context (0=off, max 50)")
-	role := fs.String("role", "", "default role / instructions for this bot")
-	roleID := fs.String("role-id", "", "default global role ID or name (empty clears)")
+	botFlag := fs.String("bot", "", "default global bot ID or name (empty clears)")
 	discussion := fs.String("discussion", "", "bind to an existing Posse group chat key (empty clears)")
 	approvalChat := fs.String("approval-chat", "", "dedicated Feishu approval chat_id (empty clears; never triggers agent)")
 	extDMPolicy := fs.String("ext-dm-policy", "", "external colleague DM policy (off|allowlist)")
-	extDMRole := fs.String("ext-dm-role", "", "dedicated role ID or name for external colleague DMs")
+	extDMBot := fs.String("ext-dm-bot", "", "dedicated bot ID or name for external colleague DMs")
 	extDMWS := fs.String("ext-dm-workspace", "", "dedicated workspace ID or name for external colleague DMs")
 	extDMMaxPerm := fs.String("ext-dm-max-perm", "", "max permission for external colleague DMs (readonly|ask)")
 	extDMMinSandbox := fs.String("ext-dm-min-sandbox", "", "min sandbox boundary for external colleague DMs (readonly|workspace|default)")
@@ -311,15 +299,15 @@ func cmdLarkEdit(e *env, args []string) error {
 	if err := lark.ValidateBotPolicy(checkHosts, checkScripts); err != nil {
 		return fmt.Errorf("lark edit: %w", err)
 	}
-	var resolvedRole string
-	if visited["role-id"] {
-		if resolvedRole, err = resolveLarkRoleID(e, *roleID); err != nil {
+	var resolvedBot string
+	if visited["bot"] {
+		if resolvedBot, err = resolveLarkBotID(e, *botFlag); err != nil {
 			return err
 		}
 	}
-	var resolvedExtDMRole string
-	if visited["ext-dm-role"] {
-		if resolvedExtDMRole, err = resolveLarkRoleID(e, *extDMRole); err != nil {
+	var resolvedExtDMBot string
+	if visited["ext-dm-bot"] {
+		if resolvedExtDMBot, err = resolveLarkBotID(e, *extDMBot); err != nil {
 			return err
 		}
 	}
@@ -331,10 +319,10 @@ func cmdLarkEdit(e *env, args []string) error {
 	if !found {
 		return fmt.Errorf("lark edit: bot %q not found", target)
 	}
-	if visited["role-id"] {
-		bot.TargetBotID = resolvedRole
+	if visited["bot"] {
+		bot.TargetBotID = resolvedBot
 		if bot.OwnerDM != nil {
-			bot.OwnerDM.TargetBotID = resolvedRole
+			bot.OwnerDM.TargetBotID = resolvedBot
 		}
 	}
 	if visited["discussion"] {
@@ -348,7 +336,7 @@ func cmdLarkEdit(e *env, args []string) error {
 			bot.Approval = &lark.ApprovalConfig{Target: lark.ApprovalTargetChat, ChatID: bot.ApprovalChatID}
 		}
 	}
-	if visited["ext-dm-policy"] || visited["ext-dm-role"] || visited["ext-dm-workspace"] || visited["ext-dm-max-perm"] || visited["ext-dm-min-sandbox"] ||
+	if visited["ext-dm-policy"] || visited["ext-dm-bot"] || visited["ext-dm-workspace"] || visited["ext-dm-max-perm"] || visited["ext-dm-min-sandbox"] ||
 		visited["ext-dm-max-concurrent"] || visited["ext-dm-rate-limit"] || visited["ext-dm-user"] || *clearExtDMUsers {
 		if bot.ExternalDM == nil {
 			bot.ExternalDM = &lark.ExternalDMConfig{Policy: lark.ExternalDMOff, MaxPermission: lark.PermReadOnly}
@@ -356,8 +344,8 @@ func cmdLarkEdit(e *env, args []string) error {
 		if visited["ext-dm-policy"] {
 			bot.ExternalDM.Policy = strings.ToLower(strings.TrimSpace(*extDMPolicy))
 		}
-		if visited["ext-dm-role"] {
-			bot.ExternalDM.TargetBotID = resolvedExtDMRole
+		if visited["ext-dm-bot"] {
+			bot.ExternalDM.TargetBotID = resolvedExtDMBot
 		}
 		if visited["ext-dm-workspace"] {
 			bot.ExternalDM.WorkspaceID = strings.TrimSpace(*extDMWS)
@@ -445,9 +433,6 @@ func cmdLarkEdit(e *env, args []string) error {
 			bot.GroupDefaults.GroupContextCount = *groupCtx
 		}
 	}
-	if visited["role"] {
-		bot.Role = *role
-	}
 	if visited["enable"] {
 		bot.Enabled = *enable
 	}
@@ -484,7 +469,7 @@ func saveLarkBot(e *env, owner string, bot lark.BotConfig, rev int64) error {
 		line := fmt.Sprintf("saved bot %s (%s, profile=%s, agent=%s, enabled=%v",
 			saved.ID, saved.Name, saved.Profile, saved.Agent, saved.Enabled)
 		if saved.TargetBotID != "" {
-			line += ", role=" + saved.TargetBotID
+			line += ", bot=" + saved.TargetBotID
 		}
 		if saved.DiscussionKey != "" {
 			line += ", discussion=" + saved.DiscussionKey
@@ -524,18 +509,18 @@ func findLarkBot(bots []lark.BotConfig, target string) (lark.BotConfig, bool) {
 	return lark.BotConfig{}, false
 }
 
-// resolveLarkRoleID 把角色名或 ID 换成全局角色 ID；空串表示清除绑定。
-func resolveLarkRoleID(e *env, sel string) (string, error) {
+// resolveLarkBotID 把机器人名或 ID 换成全局机器人 ID；空串表示清除绑定。
+func resolveLarkBotID(e *env, sel string) (string, error) {
 	sel = strings.TrimSpace(sel)
 	if sel == "" {
 		return "", nil
 	}
 	var r store.Bot
-	if err := e.call("bot.get", map[string]string{"role": sel}, &r); err != nil {
+	if err := e.call("bot.get", map[string]string{"bot": sel}, &r); err != nil {
 		return "", err
 	}
 	if r.ID == "" {
-		return "", fmt.Errorf("role %q not found", sel)
+		return "", fmt.Errorf("bot %q not found", sel)
 	}
 	return r.ID, nil
 }
@@ -580,10 +565,10 @@ func cmdLarkRemove(e *env, args []string) error {
 	})
 }
 
-// larkChatRow 是 `lark chat list` 的一行：路由绑定加上解析出的角色名。
+// larkChatRow 是 `lark chat list` 的一行：路由绑定加上解析出的机器人名。
 type larkChatRow struct {
 	lark.ChatOverride
-	RoleName string `json:"roleName,omitempty"`
+	BotName string `json:"botName,omitempty"`
 }
 
 func (r *larkChatRow) UnmarshalJSON(data []byte) error {
@@ -591,12 +576,12 @@ func (r *larkChatRow) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	var extra struct {
-		RoleName string `json:"roleName,omitempty"`
+		BotName string `json:"botName,omitempty"`
 	}
 	if err := json.Unmarshal(data, &extra); err != nil {
 		return err
 	}
-	r.RoleName = extra.RoleName
+	r.BotName = extra.BotName
 	return nil
 }
 
@@ -647,7 +632,7 @@ func cmdLarkChatList(e *env, args []string) error {
 	names := larkBotNames(e, bot.Chats)
 	rows := make([]larkChatRow, 0, len(bot.Chats))
 	for _, c := range bot.Chats {
-		rows = append(rows, larkChatRow{ChatOverride: c, RoleName: names[c.TargetBotID]})
+		rows = append(rows, larkChatRow{ChatOverride: c, BotName: names[c.TargetBotID]})
 	}
 	out := struct {
 		BotID    string        `json:"botId"`
@@ -672,12 +657,12 @@ func formatLarkChatRow(r larkChatRow) string {
 		}
 		return v
 	}
-	role := "-"
+	bot := "-"
 	switch {
-	case r.RoleName != "" && r.TargetBotID != "":
-		role = r.RoleName + "(" + r.TargetBotID + ")"
+	case r.BotName != "" && r.TargetBotID != "":
+		bot = r.BotName + "(" + r.TargetBotID + ")"
 	case r.TargetBotID != "":
-		role = r.TargetBotID
+		bot = r.TargetBotID
 	}
 	ctx := "-"
 	if r.GroupContextCount != nil {
@@ -687,8 +672,8 @@ func formatLarkChatRow(r larkChatRow) string {
 	if nm == lark.NoMentionAllowlist {
 		nm = fmt.Sprintf("allowlist(%d)", len(r.NoMentionAllowlist))
 	}
-	line := fmt.Sprintf("%-24s  %-16s  role=%s  discussion=%s  trigger=%s  noMention=%s  ctx=%s",
-		r.ChatID, inherit(r.Name), role, inherit(r.DiscussionKey), inherit(r.TriggerPolicy), nm, ctx)
+	line := fmt.Sprintf("%-24s  %-16s  bot=%s  discussion=%s  trigger=%s  noMention=%s  ctx=%s",
+		r.ChatID, inherit(r.Name), bot, inherit(r.DiscussionKey), inherit(r.TriggerPolicy), nm, ctx)
 	if len(r.AllowedUsers) > 0 {
 		line += fmt.Sprintf("  allowUsers=%d", len(r.AllowedUsers))
 	}
@@ -716,17 +701,17 @@ func formatLarkChatRow(r larkChatRow) string {
 	return line
 }
 
-// larkRoleNames 尽力把绑定里的角色 ID 换成显示名；查不到时只显示 ID。
+// larkBotNames 尽力把绑定里的机器人 ID 换成显示名；查不到时只显示 ID。
 func larkBotNames(e *env, chats []lark.ChatOverride) map[string]string {
 	names := map[string]string{}
-	hasRole := false
+	hasBot := false
 	for _, c := range chats {
 		if c.TargetBotID != "" {
-			hasRole = true
+			hasBot = true
 			break
 		}
 	}
-	if !hasRole {
+	if !hasBot {
 		return names
 	}
 	var out struct {
@@ -744,15 +729,14 @@ func larkBotNames(e *env, chats []lark.ChatOverride) map[string]string {
 func cmdLarkChatSet(e *env, args []string) error {
 	fs := flag.NewFlagSet("lark chat set", flag.ContinueOnError)
 	chatType := fs.String("chat-type", "", "chat type (group|p2p; p2p for user-mode 1:1 colleague DM)")
-	name := fs.String("name", "", "binding display name (empty inherits the bot name)")
-	roleFlag := fs.String("role", "", "global role ID or name (empty inherits the bot role)")
-	roleID := fs.String("role-id", "", "alias of --role: global role ID or name")
+	name := fs.String("name", "", "binding display name (empty inherits the app name)")
+	botFlag := fs.String("bot", "", "global bot ID or name (empty inherits the app default bot)")
 	discussion := fs.String("discussion", "", "bind to an existing Posse group chat key (empty auto-creates)")
 	ws := fs.String("workspace", "", "Posse workspace ID or name (empty inherits)")
 	trigger := fs.String("trigger", "", "who can trigger (self|allowlist|group, empty inherits)")
 	maxPerm := fs.String("max-permission", "", "per-group startup permission cap (readonly|ask|skip, empty inherits)")
 	minSandbox := fs.String("min-sandbox", "", "per-group sandbox boundary cap (readonly|workspace|host|default, empty inherits)")
-	ownerBypass := fs.String("owner-bypass", "", "owner bypass for ask roles in this group (on|off|default)")
+	ownerBypass := fs.String("owner-bypass", "", "owner bypass for ask bots in this group (on|off|default)")
 	groupCtx := fs.String("group-context", "", "auto-include latest N group messages (0-50, empty inherits)")
 	noMention := fs.String("no-mention", "", "trigger without @mention (off|all|allowlist|true|false)")
 	replyTrigger := fs.String("reply-trigger", "", "user-mode group wake scope (mention_only|mention_or_reply|all)")
@@ -807,14 +791,10 @@ func cmdLarkChatSet(e *env, args []string) error {
 			return fmt.Errorf("lark chat set: --no-mention must be off|all|allowlist|true|false, got %q", *noMention)
 		}
 	}
-	var resolvedRole string
-	roleUpdated := visited["role"] || visited["role-id"]
-	if roleUpdated {
-		sel := *roleID
-		if !visited["role-id"] {
-			sel = *roleFlag
-		}
-		if resolvedRole, err = resolveLarkRoleID(e, sel); err != nil {
+	var resolvedBot string
+	botUpdated := visited["bot"]
+	if botUpdated {
+		if resolvedBot, err = resolveLarkBotID(e, *botFlag); err != nil {
 			return err
 		}
 	}
@@ -838,8 +818,8 @@ func cmdLarkChatSet(e *env, args []string) error {
 	if visited["name"] {
 		ov.Name = strings.TrimSpace(*name)
 	}
-	if roleUpdated {
-		ov.TargetBotID = resolvedRole
+	if botUpdated {
+		ov.TargetBotID = resolvedBot
 	}
 	if visited["discussion"] {
 		ov.DiscussionKey = strings.TrimSpace(*discussion)
@@ -964,7 +944,7 @@ func cmdLarkChatSet(e *env, args []string) error {
 	}
 	row := larkChatRow{ChatOverride: cur}
 	if cur.TargetBotID != "" {
-		row.RoleName = larkBotNames(e, []lark.ChatOverride{cur})[cur.TargetBotID]
+		row.BotName = larkBotNames(e, []lark.ChatOverride{cur})[cur.TargetBotID]
 	}
 	return e.emit(row, func() {
 		fmt.Fprintf(e.out, "saved chat binding for %s:\n%s\n", saved.ID, formatLarkChatRow(row))
@@ -1008,7 +988,7 @@ func cmdLarkChatRemove(e *env, args []string) error {
 
 func cmdLarkDrafts(e *env, args []string) error {
 	fs := flag.NewFlagSet("lark drafts", flag.ContinueOnError)
-	botSel := fs.String("bot", "", "filter by Feishu connection ID or name")
+	appSel := fs.String("app", "", "filter by Feishu app ID or name")
 	chatID := fs.String("chat", "", "filter by chat_id")
 	all := fs.Bool("all", false, "include sent/skipped/superseded drafts (default pending only)")
 	if err := fs.Parse(args); err != nil {
@@ -1018,7 +998,7 @@ func cmdLarkDrafts(e *env, args []string) error {
 	if *all {
 		status = ""
 	}
-	botID := strings.TrimSpace(*botSel)
+	botID := strings.TrimSpace(*appSel)
 	if botID != "" {
 		if listed, err := loadLarkBots(e); err == nil {
 			if b, ok := findLarkBot(listed.Bots, botID); ok {
@@ -1260,12 +1240,12 @@ func parseCLIOptionalBool(flagName, raw string) (bool, error) {
 func cmdLarkTaskAgentSet(e *env, args []string) error {
 	fs := flag.NewFlagSet("lark task-agent set", flag.ContinueOnError)
 	enableRaw := fs.String("enable", "", "enable or disable task agent (true|false)")
-	roleID := fs.String("role-id", "", "target global bot ID or name (empty to inherit app default)")
+	botFlag := fs.String("bot", "", "target global bot ID or name (empty to inherit app default)")
 	ws := fs.String("workspace", "", "default workspace ID or name (empty to inherit app default)")
 	trust := fs.String("trust", "", "trust policy (owner_only|allowlist)")
 	maxPerm := fs.String("max-permission", "", "max permission for owner tasks (readonly|ask)")
 	minSandbox := fs.String("min-sandbox", "", "min sandbox (readonly|workspace|default)")
-	ownerBypassRaw := fs.String("owner-bypass", "", "allow owner bypass on ask roles (true|false)")
+	ownerBypassRaw := fs.String("owner-bypass", "", "allow owner bypass on ask bots (true|false)")
 	ackRaw := fs.String("ack-comment", "", "post ack comment when task received (true|false)")
 	syncStepsRaw := fs.String("sync-steps", "", "sync progress steps to Feishu task (true|false)")
 	allowFileRaw := fs.String("allow-file-delivery", "", "allow owner tasks to upload workspace delivery files (true|false)")
@@ -1303,12 +1283,12 @@ func cmdLarkTaskAgentSet(e *env, args []string) error {
 		}
 		ta.Enabled = v
 	}
-	if visited["role-id"] {
-		sel := strings.TrimSpace(*roleID)
+	if visited["bot"] {
+		sel := strings.TrimSpace(*botFlag)
 		if sel == "" {
 			ta.TargetBotID = ""
 		} else {
-			rid, err := resolveLarkRoleID(e, sel)
+			rid, err := resolveLarkBotID(e, sel)
 			if err != nil {
 				return err
 			}

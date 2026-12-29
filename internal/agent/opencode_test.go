@@ -31,7 +31,7 @@ func TestOpenCodeLaunchAndResume(t *testing.T) {
 		Name:       "google/gemini-2.5-pro",
 		Effort:     "high",
 		Permission: PermissionSkip,
-		RoleBrief:  "You are a reviewer.",
+		BotBrief:   "You are a reviewer.",
 	}, "check repo")
 	if err != nil {
 		t.Fatalf("Launch: %v", err)

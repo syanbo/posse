@@ -32,17 +32,12 @@ extension _ComposerViews on _DiscussionRoomState {
 
   /// 1:1 机器人直聊或单机器人飞书会话中默认直达的机器人成员；普通群聊返回 null。
   DiscJson? get singleDirectBot {
-    final botId = discText(state.discussion, 'botId').isNotEmpty
-        ? discText(state.discussion, 'botId')
-        : discText(state.discussion, 'botRoleId');
+    final botId = discText(state.discussion, 'botId');
     final isLark = state.discussion['lark'] == true;
     if (botId.isEmpty && !isLark) return null;
     if (botId.isNotEmpty) {
       for (final m in activeMembers) {
-        final mb = discText(m, 'botId').isNotEmpty
-            ? discText(m, 'botId')
-            : discText(m, 'roleId');
-        if (mb == botId) return m;
+        if (discText(m, 'botId') == botId) return m;
       }
     }
     return activeMembers.length == 1 ? activeMembers.first : null;

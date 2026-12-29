@@ -19,7 +19,7 @@ import (
 const (
 	opencodeHookDirName   = ".posse-opencode-hooks"
 	opencodeNotesFileName = ".posse-opencode-notes.md"
-	opencodeRolesDirName  = ".posse-opencode-roles"
+	opencodeBotsDirName   = ".posse-opencode-bots"
 )
 
 // OpenCodeConfigDir 返回 OpenCode 的全局配置目录（homeDir 为默认主目录时优先遵循 XDG_CONFIG_HOME）。
@@ -140,14 +140,14 @@ func (l Launcher) writeOpenCodeNotes() (string, error) {
 	return path, nil
 }
 
-func (l Launcher) writeOpenCodeRoleBrief(brief string) (string, error) {
+func (l Launcher) writeOpenCodeBotBrief(brief string) (string, error) {
 	brief = strings.TrimSpace(brief)
 	if l.Home == "" || brief == "" {
 		return "", nil
 	}
 	sum := sha256.Sum256([]byte(brief))
 	name := hex.EncodeToString(sum[:8]) + ".md"
-	path := filepath.Join(l.Home, opencodeRolesDirName, name)
+	path := filepath.Join(l.Home, opencodeBotsDirName, name)
 	if err := writeIfChanged(path, []byte(brief+"\n")); err != nil {
 		return "", err
 	}
@@ -166,10 +166,10 @@ func (l Launcher) opencodeCommandParts(sessionID string, m Model) ([]string, err
 	if notesPath, err := l.writeOpenCodeNotes(); err == nil && notesPath != "" {
 		instructions = append(instructions, notesPath)
 	}
-	if rolePath, err := l.writeOpenCodeRoleBrief(m.RoleBrief); err != nil {
+	if botPath, err := l.writeOpenCodeBotBrief(m.BotBrief); err != nil {
 		return nil, err
-	} else if rolePath != "" {
-		instructions = append(instructions, rolePath)
+	} else if botPath != "" {
+		instructions = append(instructions, botPath)
 	}
 	modelSpec := JoinOpenCodeModelVariant(m.Name, m.Effort)
 	cfgJSON, err := BuildOpenCodeConfigContent("", hookDir, modelSpec, instructions)

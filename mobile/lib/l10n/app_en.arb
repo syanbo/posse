@@ -3916,10 +3916,6 @@
   "@discAddMember": {
     "description": "Mobile discussions: Add agent"
   },
-  "discRole": "Role",
-  "@discRole": {
-    "description": "Mobile discussions: Role"
-  },
   "discAgent": "Agent",
   "@discAgent": {
     "description": "Mobile discussions: Agent"
@@ -5306,7 +5302,7 @@
   "@discMemorySavedNotice": {
     "description": "Short notice after saving a note to bot MEMORY.md."
   },
-  "discSoulTitle": "Role Principles",
+  "discSoulTitle": "Bot Principles",
   "@discSoulTitle": {
     "description": "Section title for bot SOUL.md."
   },

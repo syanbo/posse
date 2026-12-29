@@ -1613,7 +1613,7 @@ func TestScheduleExportAndImportBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save bot: %v", err)
 	}
-	if _, _, err := d.writeRoleSoul(bot.ID, "Follow /Users/alice/rules/review.md strictly."); err != nil {
+	if _, _, err := d.writeBotSoul(bot.ID, "Follow /Users/alice/rules/review.md strictly."); err != nil {
 		t.Fatalf("write soul: %v", err)
 	}
 	created := call(t, d.scheduleCreate, map[string]any{
@@ -1653,8 +1653,8 @@ func TestScheduleExportAndImportBundle(t *testing.T) {
 	if bNoMem.Memory != "" {
 		t.Fatalf("default export should omit memory.md, got %q", bNoMem.Memory)
 	}
-	if bNoMem.Role == nil || bNoMem.Role.Name != "Nightly Reviewer" || !strings.Contains(bNoMem.Role.Soul, "review.md") {
-		t.Fatalf("expected embedded role with SOUL.md, got %+v", bNoMem.Role)
+	if bNoMem.Bot == nil || bNoMem.Bot.Name != "Nightly Reviewer" || !strings.Contains(bNoMem.Bot.Soul, "review.md") {
+		t.Fatalf("expected embedded bot with SOUL.md, got %+v", bNoMem.Bot)
 	}
 	if bNoMem.Hints == nil || !bNoMem.Hints.HasLarkNotify || !bNoMem.Hints.HadTrustedScripts || len(bNoMem.Hints.DetectedLocalPaths) < 2 {
 		t.Fatalf("expected lark/trustedScript/path hints, got %+v", bNoMem.Hints)
@@ -1672,23 +1672,23 @@ func TestScheduleExportAndImportBundle(t *testing.T) {
 	rawWithMem, _ := json.Marshal(bWithMem)
 
 	d2, w2, _, _ := newSchedDaemon(t, &cur)
-	// 3a. roleMode=reuse 且目标机无同名机器人 -> 自动创建机器人并写入 SOUL.md，默认暂停状态，保留 memory.md 与告警
+	// 3a. botMode=reuse 且目标机无同名机器人 -> 自动创建机器人并写入 SOUL.md，默认暂停状态，保留 memory.md 与告警
 	res1 := call(t, d2.scheduleImport, map[string]any{
 		"bundle":    json.RawMessage(rawWithMem),
 		"workspace": w2.ID,
-		"roleMode":  "reuse",
+		"botMode":   "reuse",
 	}).(scheduleImportResult)
 	if res1.Schedule.Enabled {
 		t.Fatalf("imported schedule must default to paused")
 	}
-	if res1.RoleAction != "created" || res1.Schedule.BotID == "" || res1.Schedule.RoleName != "Nightly Reviewer" {
-		t.Fatalf("expected role auto-created on fresh daemon, got %+v", res1)
+	if res1.BotAction != "created" || res1.Schedule.BotID == "" || res1.Schedule.BotName != "Nightly Reviewer" {
+		t.Fatalf("expected bot auto-created on fresh daemon, got %+v", res1)
 	}
-	if gotSoul := strings.TrimSpace(d2.roleSoulText(res1.Schedule.BotID)); !strings.Contains(gotSoul, "review.md") {
-		t.Fatalf("imported role missing SOUL.md, got %q", gotSoul)
+	if gotSoul := strings.TrimSpace(d2.botSoulText(res1.Schedule.BotID)); !strings.Contains(gotSoul, "review.md") {
+		t.Fatalf("imported bot missing SOUL.md, got %q", gotSoul)
 	}
 	if importedBot, err := d2.store.Bot(res1.Schedule.BotID); err != nil || len(importedBot.TrustedScripts) != 0 {
-		t.Fatalf("imported role must not inherit trusted scripts: bot=%+v err=%v", importedBot, err)
+		t.Fatalf("imported bot must not inherit trusted scripts: bot=%+v err=%v", importedBot, err)
 	}
 	if gotMem := d2.readScheduleMemorySafe(res1.Schedule.ID); gotMem != "Remember last reviewed commit abc123" {
 		t.Fatalf("imported memory mismatch: %q", gotMem)
@@ -1697,35 +1697,35 @@ func TestScheduleExportAndImportBundle(t *testing.T) {
 		t.Fatalf("expected path + lark + trustedScripts warnings, got %v", res1.Warnings)
 	}
 
-	// 3b. 再次 roleMode=reuse -> 复用已有同名机器人
+	// 3b. 再次 botMode=reuse -> 复用已有同名机器人
 	res2 := call(t, d2.scheduleImport, map[string]any{
 		"bundle":    json.RawMessage(rawWithMem),
 		"workspace": w2.ID,
 		"name":      "Copied Review",
-		"roleMode":  "reuse",
+		"botMode":   "reuse",
 	}).(scheduleImportResult)
-	if res2.RoleAction != "reused" || res2.Schedule.BotID != res1.Schedule.BotID || res2.Schedule.Name != "Copied Review" {
+	if res2.BotAction != "reused" || res2.Schedule.BotID != res1.Schedule.BotID || res2.Schedule.Name != "Copied Review" {
 		t.Fatalf("expected reuse of existing bot %s, got %+v", res1.Schedule.BotID, res2)
 	}
 
-	// 3c. roleMode=create -> 自动编号创建新机器人副本
+	// 3c. botMode=create -> 自动编号创建新机器人副本
 	res3 := call(t, d2.scheduleImport, map[string]any{
 		"bundle":    json.RawMessage(rawWithMem),
 		"workspace": w2.ID,
-		"roleMode":  "create",
+		"botMode":   "create",
 	}).(scheduleImportResult)
-	if res3.RoleAction != "created" || res3.Schedule.BotID == res1.Schedule.BotID || res3.RoleName != "Nightly Reviewer (2)" {
+	if res3.BotAction != "created" || res3.Schedule.BotID == res1.Schedule.BotID || res3.BotName != "Nightly Reviewer (2)" {
 		t.Fatalf("expected new bot copy, got %+v", res3)
 	}
 
-	// 3d. roleMode=none -> 跳过机器人绑定
+	// 3d. botMode=none -> 跳过机器人绑定
 	res4 := call(t, d2.scheduleImport, map[string]any{
 		"bundle":    json.RawMessage(rawWithMem),
 		"workspace": w2.ID,
-		"roleMode":  "none",
+		"botMode":   "none",
 	}).(scheduleImportResult)
-	if res4.RoleAction != "skipped" || res4.Schedule.BotID != "" {
-		t.Fatalf("expected role skipped, got %+v", res4)
+	if res4.BotAction != "skipped" || res4.Schedule.BotID != "" {
+		t.Fatalf("expected bot skipped, got %+v", res4)
 	}
 
 	// 3e. 非法 schema 必须报错
@@ -1748,8 +1748,8 @@ func TestScheduleExportAndImportBundle(t *testing.T) {
 			"permission": "readonly",
 			"prompt": "Visit https://example.com/home/dashboard and /root/run.sh"
 		},
-		"role": {
-			"name": "Skip Role",
+		"bot": {
+			"name": "Skip Bot",
 			"agent": "claude",
 			"permission": "skip",
 			"soul": "Be careful."
@@ -1758,13 +1758,13 @@ func TestScheduleExportAndImportBundle(t *testing.T) {
 	resSkip := call(t, d2.scheduleImport, map[string]any{
 		"bundle":    json.RawMessage(skipBundle),
 		"workspace": w2.ID,
-		"roleMode":  "create",
+		"botMode":   "create",
 	}).(scheduleImportResult)
 	if resSkip.Schedule.Permission != store.SchedulePermAsk {
-		t.Fatalf("imported skip role must downgrade schedule permission to ask, got %q", resSkip.Schedule.Permission)
+		t.Fatalf("imported skip bot must downgrade schedule permission to ask, got %q", resSkip.Schedule.Permission)
 	}
 	if importedBot, err := d2.store.Bot(resSkip.Schedule.BotID); err != nil || importedBot.Permission != store.BotPermAsk {
-		t.Fatalf("imported skip role must be downgraded to ask, got bot=%+v err=%v", importedBot, err)
+		t.Fatalf("imported skip bot must be downgraded to ask, got bot=%+v err=%v", importedBot, err)
 	}
 	// detectLocalPaths 排除 URL 路径、保留 /root/run.sh
 	gotPaths := detectLocalPaths("Visit https://example.com/home/dashboard and /root/run.sh and C:/Users/bob/app")
@@ -1777,12 +1777,12 @@ func TestScheduleExportAndImportBundle(t *testing.T) {
 		"schema": "posse.schedule.v1",
 		"version": 1,
 		"schedule": {"name":"Bad Path","expr":"0 9 * * *","agent":"claude","prompt":"Check"},
-		"role": {"name":"Bad Path Bot","agent":"claude","permission":"ask","writePaths":["../escape"]}
+		"bot": {"name":"Bad Path Bot","agent":"claude","permission":"ask","writePaths":["../escape"]}
 	}`
 	if _, err := callErr(d2.scheduleImport, map[string]any{
 		"bundle":    json.RawMessage(badWritePathBundle),
 		"workspace": w2.ID,
-		"roleMode":  "create",
+		"botMode":   "create",
 	}); err == nil {
 		t.Fatalf("invalid writePaths must fail import")
 	}
@@ -1790,12 +1790,12 @@ func TestScheduleExportAndImportBundle(t *testing.T) {
 		"schema": "posse.schedule.v1",
 		"version": 1,
 		"schedule": {"name":"Bad Agent","expr":"0 9 * * *","agent":"nonexistent","prompt":"Check"},
-		"role": {"name":"Orphan Candidate","permission":"ask"}
+		"bot": {"name":"Orphan Candidate","permission":"ask"}
 	}`
 	if _, err := callErr(d2.scheduleImport, map[string]any{
 		"bundle":    json.RawMessage(badAgentBundle),
 		"workspace": w2.ID,
-		"roleMode":  "create",
+		"botMode":   "create",
 	}); err == nil {
 		t.Fatalf("invalid agent must fail import")
 	}
@@ -1811,7 +1811,7 @@ func TestScheduleExportAndImportBundle(t *testing.T) {
 		"bundle":    json.RawMessage(wrapped),
 		"workspace": w2.ID,
 		"name":      "Piped Import",
-		"roleMode":  "none",
+		"botMode":   "none",
 	}).(scheduleImportResult)
 	if resWrap.Schedule.Name != "Piped Import" {
 		t.Fatalf("CLI json envelope import failed: %+v", resWrap)

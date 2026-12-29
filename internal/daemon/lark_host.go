@@ -192,9 +192,9 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		// 个人飞书分身面向外部同事，纵深强制 isOwner=false，杜绝多 Profile 场景误提权或触发 p2p 双向桌面回写。
 		isOwner = false
 	}
-	effBot, boundRole := h.d.resolveBotRole(bot)
+	effBot, boundBot := h.d.resolveLarkTargetBot(bot)
 	fixedDiscKey := strings.TrimSpace(effBot.DiscussionKey)
-	ownerDM := !bot.IsUserMode() && chatType == "p2p" && isOwner && boundRole != nil
+	ownerDM := !bot.IsUserMode() && chatType == "p2p" && isOwner && boundBot != nil
 	if ownerDM {
 		h.d.botChatMu.Lock()
 		defer h.d.botChatMu.Unlock()
@@ -208,11 +208,11 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 					b.IsOwner = isOwner
 					_ = h.d.store.SaveLarkBinding(b)
 				}
-				// 核对已绑定成员与当前目标角色是否一致；不一致时在原群聊里切到新角色成员并刷新绑定。
-				if boundRole != nil {
+				// 核对已绑定成员与当前目标机器人是否一致；不一致时在原群聊里切到新机器人成员并刷新绑定。
+				if boundBot != nil {
 					curM, merr := h.d.store.Member(b.MemberID)
-					if merr != nil || curM.RemovedAt != nil || curM.BotID != boundRole.ID {
-						if nb, rerr := h.d.rebindLarkMember(context.Background(), b, effBot, boundRole); rerr == nil {
+					if merr != nil || curM.RemovedAt != nil || curM.BotID != boundBot.ID {
+						if nb, rerr := h.d.rebindLarkMember(context.Background(), b, effBot, boundBot); rerr == nil {
 							b = nb
 						} else {
 							return store.LarkBinding{}, rerr
@@ -229,7 +229,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 	//    仅当主人自己的飞书单聊（p2p 且 isOwner）且绑定了全局机器人时，复用该机器人本机已开的 1:1 专属直聊。
 	reusedBotChat := false
 	if fixedDiscKey == "" && ownerDM {
-		if existing, err := h.d.store.ActiveBotChat(boundRole.ID); err == nil {
+		if existing, err := h.d.store.ActiveBotChat(boundBot.ID); err == nil {
 			fixedDiscKey = existing.Key
 			reusedBotChat = true
 		}
@@ -238,8 +238,8 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		if disc, err := h.d.store.Discussion(fixedDiscKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
 			var member store.Member
 			var merr error
-			if boundRole != nil {
-				member, merr = h.d.ensureRoleMember(context.Background(), disc, *boundRole)
+			if boundBot != nil {
+				member, merr = h.d.ensureBotMember(context.Background(), disc, *boundBot)
 			} else {
 				ms, _ := h.d.store.Members(disc.Key)
 				for _, m := range ms {
@@ -269,7 +269,6 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 						Model:       effBot.Model,
 						Effort:      effBot.Effort,
 						WorkspaceID: w.ID,
-						Role:        effBot.Role,
 						Owner:       id.ID,
 						CreatedAt:   time.Now(),
 					}, "")
@@ -323,8 +322,8 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 	proj, _ := h.d.store.FindProject(w.ProjectID)
 	title := strings.TrimSpace(titleHint)
 	if title == "" {
-		if boundRole != nil && boundRole.Name != "" {
-			title = boundRole.Name
+		if boundBot != nil && boundBot.Name != "" {
+			title = boundBot.Name
 		} else {
 			title = effBot.Name
 		}
@@ -337,9 +336,9 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		return store.LarkBinding{}, err
 	}
 	local := userprofile.NewDiscussionID()
-	botRoleID := ""
+	discBotID := ""
 	if ownerDM {
-		botRoleID = boundRole.ID
+		discBotID = boundBot.ID
 	}
 	disc := store.Discussion{
 		Key:         userprofile.RoomKey(id.ID, local),
@@ -352,7 +351,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		WorkspaceID: w.ID,
 		Host:        id.ID,
 		CreatedAt:   time.Now(),
-		BotID:       botRoleID,
+		BotID:       discBotID,
 	}
 	key, err := h.d.store.CreateDiscussion(disc, "")
 	if err != nil {
@@ -367,16 +366,12 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		effortLevel = ""
 	}
 	memberName := effBot.Name
-	memberRole := effBot.Role
-	var roleID, memberPerm string
-	if boundRole != nil {
-		roleID = boundRole.ID
-		memberPerm = boundRole.Permission
-		if boundRole.Name != "" {
-			memberName = boundRole.Name
-		}
-		if boundRole.Description != "" {
-			memberRole = boundRole.Description
+	var memberBotID, memberPerm string
+	if boundBot != nil {
+		memberBotID = boundBot.ID
+		memberPerm = boundBot.Permission
+		if boundBot.Name != "" {
+			memberName = boundBot.Name
 		}
 	}
 	m := store.Member{
@@ -387,8 +382,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		Model:       modelName,
 		Effort:      effortLevel,
 		WorkspaceID: w.ID,
-		Role:        memberRole,
-		BotID:       roleID,
+		BotID:       memberBotID,
 		Permission:  memberPerm,
 		Owner:       id.ID,
 		CreatedAt:   time.Now(),
@@ -614,7 +608,7 @@ func (h larkHost) MatchesBotOrMember(bot lark.BotConfig, chatID, text string) bo
 		discKey = bot.DiscussionKey
 	}
 	known := h.larkKnownMentionNames(discKey)
-	mentionName, _ := extractLeadingRoleMention(text, known...)
+	mentionName, _ := extractLeadingBotMention(text, known...)
 	if mentionName == "" {
 		return false
 	}
@@ -717,11 +711,11 @@ func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader strin
 	postBody := body
 	known := h.larkKnownMentionNames(disc.Key)
 	for len(targets) < store.MaxTargets {
-		mentionName, stripped := extractLeadingRoleMention(postBody, known...)
+		mentionName, stripped := extractLeadingBotMention(postBody, known...)
 		if mentionName == "" {
 			break
 		}
-		// 只有 @ 没有正文时 extractLeadingRoleMention 原样返回全文，路由后不再往后找
+		// 只有 @ 没有正文时 extractLeadingBotMention 原样返回全文，路由后不再往后找
 		last := strings.TrimSpace(stripped) == strings.TrimSpace(postBody)
 		var target store.Member
 		if m, ferr := h.d.findMember(disc, mentionName, ""); ferr == nil && m.ID != "" {
@@ -730,12 +724,12 @@ func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader strin
 				return nil, errors.New("only the Posse owner can @ non-readonly members other than the default one")
 			}
 			target = m
-		} else if role, rerr := h.d.store.FindBot(mentionName); rerr == nil {
-			if !isOwner && role.Permission != store.BotPermReadOnly {
+		} else if targetBot, rerr := h.d.store.FindBot(mentionName); rerr == nil {
+			if !isOwner && targetBot.Permission != store.BotPermReadOnly {
 				cleanup()
-				return nil, errors.New("only the Posse owner can invite non-readonly global roles")
+				return nil, errors.New("only the Posse owner can invite non-readonly global bots")
 			}
-			resolved, aerr := h.d.ensureRoleMember(context.Background(), disc, role)
+			resolved, aerr := h.d.ensureBotMember(context.Background(), disc, targetBot)
 			if aerr != nil {
 				cleanup()
 				return nil, aerr
@@ -798,16 +792,16 @@ func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader strin
 	return ids, nil
 }
 
-// ResolveRole 按 ID 或名字查全局角色（供飞书 `/role` 切换本会话角色）。
+// ResolveBot 按 ID 或名字查全局机器人（供飞书 `/bot` 切换本会话机器人）。
 func (h larkHost) ResolveBot(sel string) (string, string, error) {
 	r, err := h.d.store.FindBot(strings.TrimPrefix(strings.TrimSpace(sel), "@"))
 	if err != nil {
-		return "", "", fmt.Errorf("role %q not found", sel)
+		return "", "", fmt.Errorf("bot %q not found", sel)
 	}
 	return r.ID, r.Name, nil
 }
 
-// RoleNames 是全局角色名列表（按角色页顺序）。
+// BotNames 是全局机器人名列表（按机器人页顺序）。
 func (h larkHost) BotNames() []string {
 	rs, err := h.d.store.Bots()
 	if err != nil {

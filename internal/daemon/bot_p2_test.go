@@ -18,82 +18,82 @@ func TestRoleLongTermMemoryAndPromptInjection(t *testing.T) {
 
 	// 1. 新建角色时可直接附带长期记忆，并落盘到 $POSSE_HOME/role-memory/<id>.md
 	initMem := "- 优先使用 style.go 里的间距常量\n- 严禁修改 ~/.posse"
-	raw, _ := json.Marshal(roleSaveParams{
+	raw, _ := json.Marshal(botSaveParams{
 		Name:       "UI Reviewer",
 		Agent:      "claude",
 		Permission: store.BotPermReadOnly,
 		Color:      3,
 		Memory:     &initMem,
 	})
-	res, err := d.roleSave(ctx, raw)
+	res, err := d.botSave(ctx, raw)
 	if err != nil {
-		t.Fatalf("roleSave with memory: %v", err)
+		t.Fatalf("botSave with memory: %v", err)
 	}
-	saved := res.(roleSaveResult).Bot
+	saved := res.(botSaveResult).Bot
 
 	memPath := filepath.Join(d.cfg.Home, "bots", saved.ID, "MEMORY.md")
 	if _, err := os.Stat(memPath); err != nil {
 		t.Fatalf("memory file missing at %s: %v", memPath, err)
 	}
 
-	// 2. role.memory.get 与 roleBrief / renderContext 注入
-	getRaw, _ := json.Marshal(roleMemoryParams{ID: saved.ID})
-	gotAny, err := d.roleMemoryGet(ctx, getRaw)
+	// 2. role.memory.get 与 botBrief / renderContext 注入
+	getRaw, _ := json.Marshal(botMemoryParams{ID: saved.ID})
+	gotAny, err := d.botMemoryGet(ctx, getRaw)
 	if err != nil {
-		t.Fatalf("roleMemoryGet: %v", err)
+		t.Fatalf("botMemoryGet: %v", err)
 	}
-	got := gotAny.(roleMemoryResult)
+	got := gotAny.(botMemoryResult)
 	if !strings.Contains(got.Content, "style.go") || got.Bytes == 0 {
 		t.Fatalf("unexpected memory get: %+v", got)
 	}
 
-	brief := d.roleBrief(saved.ID)
-	if !strings.Contains(brief, "Role Long-Term Memory") || !strings.Contains(brief, "style.go") {
-		t.Fatalf("roleBrief missing long-term memory: %q", brief)
+	brief := d.botBrief(saved.ID)
+	if !strings.Contains(brief, "Bot Long-Term Memory") || !strings.Contains(brief, "style.go") {
+		t.Fatalf("botBrief missing long-term memory: %q", brief)
 	}
 
 	discText, _ := renderContext(store.ContextSource{
 		Discussion: store.Discussion{Key: "d_mem", Title: "Review"},
-		Member:     store.Member{ID: "m_1", Name: saved.Name, Agent: "claude", Role: "Review", BotID: saved.ID},
+		Member:     store.Member{ID: "m_1", Name: saved.Name, Agent: "claude", BotID: saved.ID},
 		Exec:       store.Execution{ID: "x_1"},
-		Members:    []store.Member{{ID: "m_1", Name: saved.Name, Agent: "claude", Role: "Review", BotID: saved.ID}},
+		Members:    []store.Member{{ID: "m_1", Name: saved.Name, Agent: "claude", BotID: saved.ID}},
 		Bots:       []store.Bot{saved},
-		BotMemory:  d.roleMemorySection(saved.ID),
+		BotMemory:  d.botMemorySection(saved.ID),
 	})
-	if !strings.Contains(discText, "Role Long-Term Memory") || !strings.Contains(discText, "严禁修改 ~/.posse") {
+	if !strings.Contains(discText, "Bot Long-Term Memory") || !strings.Contains(discText, "严禁修改 ~/.posse") {
 		t.Fatalf("renderContext missing long-term memory: %q", discText)
 	}
 
 	// 3. role.memory.set 更新与清空（清空应删文件）
-	setRaw, _ := json.Marshal(roleMemoryParams{ID: saved.ID, Content: "- 新规则：检查并发锁序"})
-	setAny, err := d.roleMemorySet(ctx, setRaw)
+	setRaw, _ := json.Marshal(botMemoryParams{ID: saved.ID, Content: "- 新规则：检查并发锁序"})
+	setAny, err := d.botMemorySet(ctx, setRaw)
 	if err != nil {
-		t.Fatalf("roleMemorySet: %v", err)
+		t.Fatalf("botMemorySet: %v", err)
 	}
-	if setAny.(roleMemoryResult).Content != "- 新规则：检查并发锁序" {
+	if setAny.(botMemoryResult).Content != "- 新规则：检查并发锁序" {
 		t.Fatalf("unexpected updated memory: %+v", setAny)
 	}
 
-	clearRaw, _ := json.Marshal(roleMemoryParams{ID: saved.ID, Content: "   "})
-	if _, err := d.roleMemorySet(ctx, clearRaw); err != nil {
-		t.Fatalf("roleMemorySet clear: %v", err)
+	clearRaw, _ := json.Marshal(botMemoryParams{ID: saved.ID, Content: "   "})
+	if _, err := d.botMemorySet(ctx, clearRaw); err != nil {
+		t.Fatalf("botMemorySet clear: %v", err)
 	}
 	if _, err := os.Stat(memPath); !os.IsNotExist(err) {
 		t.Fatalf("clearing memory should remove file, stat err=%v", err)
 	}
 
 	// 4. 删除角色时同步清理记忆文件；超长记忆被拒绝
-	_, _, err = d.writeRoleMemory(saved.ID, "- to be deleted")
+	_, _, err = d.writeBotMemory(saved.ID, "- to be deleted")
 	if err != nil {
 		t.Fatalf("writeBotMemory: %v", err)
 	}
-	tooLongRaw, _ := json.Marshal(roleMemoryParams{ID: saved.ID, Content: strings.Repeat("a", maxRoleMemoryBytes+10)})
-	if _, err := d.roleMemorySet(ctx, tooLongRaw); err == nil || !strings.Contains(err.Error(), "role memory is too long") {
+	tooLongRaw, _ := json.Marshal(botMemoryParams{ID: saved.ID, Content: strings.Repeat("a", maxBotMemoryBytes+10)})
+	if _, err := d.botMemorySet(ctx, tooLongRaw); err == nil || !strings.Contains(err.Error(), "bot memory is too long") {
 		t.Fatalf("expected too long error, got %v", err)
 	}
 	delRaw, _ := json.Marshal(map[string]string{"id": saved.ID})
-	if _, err := d.roleDelete(ctx, delRaw); err != nil {
-		t.Fatalf("roleDelete: %v", err)
+	if _, err := d.botDelete(ctx, delRaw); err != nil {
+		t.Fatalf("botDelete: %v", err)
 	}
 	if _, err := os.Stat(memPath); !os.IsNotExist(err) {
 		t.Fatalf("deleting role should remove memory file, stat err=%v", err)
@@ -105,7 +105,7 @@ func TestAppendRoleMemoryRefusesOverwriteOnUnreadableOrOversizedFile(t *testing.
 
 	// 1. 文件超过 16 KiB 上限时，append 必须报错且逐字节保留原文件不覆盖
 	oversizedID := "bot_oversized"
-	oversizedPath, ok := d.roleMemoryPath(oversizedID)
+	oversizedPath, ok := d.botMemoryPath(oversizedID)
 	if !ok {
 		t.Fatal("invalid oversized role id")
 	}
@@ -113,14 +113,14 @@ func TestAppendRoleMemoryRefusesOverwriteOnUnreadableOrOversizedFile(t *testing.
 		t.Fatal(err)
 	}
 	origOversized := strings.Repeat("- 保留历史记忆条目\n", 1000) // > 16 KiB
-	if len(origOversized) <= maxRoleMemoryBytes {
-		t.Fatalf("test fixture must exceed %d bytes, got %d", maxRoleMemoryBytes, len(origOversized))
+	if len(origOversized) <= maxBotMemoryBytes {
+		t.Fatalf("test fixture must exceed %d bytes, got %d", maxBotMemoryBytes, len(origOversized))
 	}
 	if err := os.WriteFile(oversizedPath, []byte(origOversized), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.appendRoleMemory(oversizedID, "新增条目"); err == nil {
-		t.Fatal("expected appendRoleMemory to fail on oversized MEMORY.md")
+	if _, _, err := d.appendBotMemory(oversizedID, "新增条目"); err == nil {
+		t.Fatal("expected appendBotMemory to fail on oversized MEMORY.md")
 	}
 	gotOversized, err := os.ReadFile(oversizedPath)
 	if err != nil {
@@ -133,7 +133,7 @@ func TestAppendRoleMemoryRefusesOverwriteOnUnreadableOrOversizedFile(t *testing.
 	// 2. 文件存在但不可读（chmod 0000）时，append 必须报错且不覆盖原文件
 	if os.Geteuid() != 0 {
 		unreadableID := "bot_unreadable"
-		unreadablePath, ok := d.roleMemoryPath(unreadableID)
+		unreadablePath, ok := d.botMemoryPath(unreadableID)
 		if !ok {
 			t.Fatal("invalid unreadable role id")
 		}
@@ -149,8 +149,8 @@ func TestAppendRoleMemoryRefusesOverwriteOnUnreadableOrOversizedFile(t *testing.
 		}
 		t.Cleanup(func() { _ = os.Chmod(unreadablePath, 0o600) })
 
-		if _, _, err := d.appendRoleMemory(unreadableID, "新增条目"); err == nil {
-			t.Fatal("expected appendRoleMemory to fail on unreadable MEMORY.md")
+		if _, _, err := d.appendBotMemory(unreadableID, "新增条目"); err == nil {
+			t.Fatal("expected appendBotMemory to fail on unreadable MEMORY.md")
 		}
 		if err := os.Chmod(unreadablePath, 0o600); err != nil {
 			t.Fatal(err)
@@ -166,16 +166,16 @@ func TestAppendRoleMemoryRefusesOverwriteOnUnreadableOrOversizedFile(t *testing.
 
 	// 3. 文件不存在时正常新建，后续重复追加保持幂等去重
 	freshID := "bot_fresh"
-	got, _, err := d.appendRoleMemory(freshID, "首条记忆")
+	got, _, err := d.appendBotMemory(freshID, "首条记忆")
 	if err != nil {
-		t.Fatalf("appendRoleMemory(fresh): %v", err)
+		t.Fatalf("appendBotMemory(fresh): %v", err)
 	}
 	if got != "- 首条记忆" {
 		t.Fatalf("fresh append got %q, want %q", got, "- 首条记忆")
 	}
-	got2, _, err := d.appendRoleMemory(freshID, "首条记忆")
+	got2, _, err := d.appendBotMemory(freshID, "首条记忆")
 	if err != nil {
-		t.Fatalf("appendRoleMemory(dedup): %v", err)
+		t.Fatalf("appendBotMemory(dedup): %v", err)
 	}
 	if got2 != "- 首条记忆" {
 		t.Fatalf("dedup append got %q, want %q", got2, "- 首条记忆")
@@ -199,33 +199,11 @@ func TestRoleDocGetAndDetailStrictRejectsInvalidFilesWithoutLegacyFallback(t *te
 		return b
 	}
 
-	writeLegacy := func(botID, soul, mem string) {
-		t.Helper()
-		legacyDir, ok := d.legacyRoleDirPath(botID)
-		if !ok {
-			t.Fatal("invalid legacy role dir")
-		}
-		if err := os.MkdirAll(legacyDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if soul != "" {
-			if err := os.WriteFile(filepath.Join(legacyDir, "SOUL.md"), []byte(soul), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if mem != "" {
-			if err := os.WriteFile(filepath.Join(legacyDir, "MEMORY.md"), []byte(mem), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-
-	// 1. 新路径 MEMORY.md / SOUL.md 超 16KiB：roleMemoryGet / roleSoulGet / roleDetail 必须报错且不回退旧目录；
-	//    同时提示词注入 roleMemorySection / roleSoulText 保持安全降级不崩溃。
-	oversized := saveBot("OversizedRole")
-	writeLegacy(oversized.ID, "legacy soul fallback", "- legacy mem fallback")
-	memPath, _ := d.roleMemoryPath(oversized.ID)
-	soulPath, _ := d.roleSoulPath(oversized.ID)
+	// 1. 新路径 MEMORY.md / SOUL.md 超 16KiB：botMemoryGet / botSoulGet / botDetail 必须报错；
+	//    同时提示词注入 botMemorySection / botSoulText 保持安全降级不崩溃。
+	oversized := saveBot("OversizedBot")
+	memPath, _ := d.botMemoryPath(oversized.ID)
+	soulPath, _ := d.botSoulPath(oversized.ID)
 	if err := os.MkdirAll(filepath.Dir(memPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -237,30 +215,29 @@ func TestRoleDocGetAndDetailStrictRejectsInvalidFilesWithoutLegacyFallback(t *te
 		t.Fatal(err)
 	}
 
-	memReq, _ := json.Marshal(roleMemoryParams{ID: oversized.ID})
-	if res, err := d.roleMemoryGet(ctx, memReq); err == nil {
-		t.Fatalf("roleMemoryGet should fail on oversized file, got %+v", res)
+	memReq, _ := json.Marshal(botMemoryParams{ID: oversized.ID})
+	if res, err := d.botMemoryGet(ctx, memReq); err == nil {
+		t.Fatalf("botMemoryGet should fail on oversized file, got %+v", res)
 	}
-	if res, err := d.roleSoulGet(ctx, memReq); err == nil {
-		t.Fatalf("roleSoulGet should fail on oversized file, got %+v", res)
+	if res, err := d.botSoulGet(ctx, memReq); err == nil {
+		t.Fatalf("botSoulGet should fail on oversized file, got %+v", res)
 	}
 	detReq, _ := json.Marshal(map[string]string{"id": oversized.ID})
-	if res, err := d.roleDetail(ctx, detReq); err == nil {
-		t.Fatalf("roleDetail should fail on oversized role files, got %+v", res)
+	if res, err := d.botDetail(ctx, detReq); err == nil {
+		t.Fatalf("botDetail should fail on oversized role files, got %+v", res)
 	}
 	// 提示词注入保持降级安全，不 panic
-	_ = d.roleMemorySection(oversized.ID)
-	_ = d.roleSoulText(oversized.ID)
+	_ = d.botMemorySection(oversized.ID)
+	_ = d.botSoulText(oversized.ID)
 
-	// 2. 新路径为符号链接：严防通过 symlink 读取外部文件或穿透到旧目录。
-	symlinked := saveBot("SymlinkRole")
-	writeLegacy(symlinked.ID, "legacy soul should not leak", "- legacy mem should not leak")
+	// 2. 路径为符号链接：严防通过 symlink 读取外部文件。
+	symlinked := saveBot("SymlinkBot")
 	targetFile := filepath.Join(t.TempDir(), "secret.txt")
 	if err := os.WriteFile(targetFile, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	symMemPath, _ := d.roleMemoryPath(symlinked.ID)
-	symSoulPath, _ := d.roleSoulPath(symlinked.ID)
+	symMemPath, _ := d.botMemoryPath(symlinked.ID)
+	symSoulPath, _ := d.botSoulPath(symlinked.ID)
 	if err := os.MkdirAll(filepath.Dir(symMemPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -270,24 +247,23 @@ func TestRoleDocGetAndDetailStrictRejectsInvalidFilesWithoutLegacyFallback(t *te
 	if err := os.Symlink(targetFile, symSoulPath); err != nil {
 		t.Fatal(err)
 	}
-	symReq, _ := json.Marshal(roleMemoryParams{ID: symlinked.ID})
-	if res, err := d.roleMemoryGet(ctx, symReq); err == nil {
-		t.Fatalf("roleMemoryGet should fail on symlink, got %+v", res)
+	symReq, _ := json.Marshal(botMemoryParams{ID: symlinked.ID})
+	if res, err := d.botMemoryGet(ctx, symReq); err == nil {
+		t.Fatalf("botMemoryGet should fail on symlink, got %+v", res)
 	}
-	if res, err := d.roleSoulGet(ctx, symReq); err == nil {
-		t.Fatalf("roleSoulGet should fail on symlink, got %+v", res)
+	if res, err := d.botSoulGet(ctx, symReq); err == nil {
+		t.Fatalf("botSoulGet should fail on symlink, got %+v", res)
 	}
 	symDetReq, _ := json.Marshal(map[string]string{"id": symlinked.ID})
-	if res, err := d.roleDetail(ctx, symDetReq); err == nil {
-		t.Fatalf("roleDetail should fail on symlink, got %+v", res)
+	if res, err := d.botDetail(ctx, symDetReq); err == nil {
+		t.Fatalf("botDetail should fail on symlink, got %+v", res)
 	}
 
-	// 3. 新路径不可读（chmod 0000）：必须明确报错且不静默返回空串或穿透旧目录。
+	// 3. 路径不可读（chmod 0000）：必须明确报错且不静默返回空串。
 	if os.Geteuid() != 0 {
-		unreadable := saveBot("UnreadableRole")
-		writeLegacy(unreadable.ID, "legacy soul", "- legacy mem")
-		unMemPath, _ := d.roleMemoryPath(unreadable.ID)
-		unSoulPath, _ := d.roleSoulPath(unreadable.ID)
+		unreadable := saveBot("UnreadableBot")
+		unMemPath, _ := d.botMemoryPath(unreadable.ID)
+		unSoulPath, _ := d.botSoulPath(unreadable.ID)
 		if err := os.MkdirAll(filepath.Dir(unMemPath), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -308,16 +284,16 @@ func TestRoleDocGetAndDetailStrictRejectsInvalidFilesWithoutLegacyFallback(t *te
 			_ = os.Chmod(unSoulPath, 0o600)
 		})
 
-		unReq, _ := json.Marshal(roleMemoryParams{ID: unreadable.ID})
-		if res, err := d.roleMemoryGet(ctx, unReq); err == nil {
-			t.Fatalf("roleMemoryGet should fail on unreadable file, got %+v", res)
+		unReq, _ := json.Marshal(botMemoryParams{ID: unreadable.ID})
+		if res, err := d.botMemoryGet(ctx, unReq); err == nil {
+			t.Fatalf("botMemoryGet should fail on unreadable file, got %+v", res)
 		}
-		if res, err := d.roleSoulGet(ctx, unReq); err == nil {
-			t.Fatalf("roleSoulGet should fail on unreadable file, got %+v", res)
+		if res, err := d.botSoulGet(ctx, unReq); err == nil {
+			t.Fatalf("botSoulGet should fail on unreadable file, got %+v", res)
 		}
 		unDetReq, _ := json.Marshal(map[string]string{"id": unreadable.ID})
-		if res, err := d.roleDetail(ctx, unDetReq); err == nil {
-			t.Fatalf("roleDetail should fail on unreadable file, got %+v", res)
+		if res, err := d.botDetail(ctx, unDetReq); err == nil {
+			t.Fatalf("botDetail should fail on unreadable file, got %+v", res)
 		}
 	}
 }
@@ -326,7 +302,7 @@ func TestAppendRoleMemoryMultilineNormalizeAndDedup(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	roleID := "bot_multiline_dedup"
 
-	got1, _, err := d.appendRoleMemory(roleID, "规则一\n\n- 规则二\n* 规则三\n## 分组\n规则一")
+	got1, _, err := d.appendBotMemory(roleID, "规则一\n\n- 规则二\n* 规则三\n## 分组\n规则一")
 	if err != nil {
 		t.Fatalf("first multiline append: %v", err)
 	}
@@ -336,7 +312,7 @@ func TestAppendRoleMemoryMultilineNormalizeAndDedup(t *testing.T) {
 	}
 
 	// 再次追加相同的多行文本，必须完全幂等去重
-	got2, _, err := d.appendRoleMemory(roleID, "规则一\n规则二\n* 规则三\n## 分组")
+	got2, _, err := d.appendBotMemory(roleID, "规则一\n规则二\n* 规则三\n## 分组")
 	if err != nil {
 		t.Fatalf("second duplicate multiline append: %v", err)
 	}
@@ -345,7 +321,7 @@ func TestAppendRoleMemoryMultilineNormalizeAndDedup(t *testing.T) {
 	}
 
 	// 混合已存在行与新行，仅追加未出现的新行
-	got3, _, err := d.appendRoleMemory(roleID, "规则二\n规则四\n- 规则四")
+	got3, _, err := d.appendBotMemory(roleID, "规则二\n规则四\n- 规则四")
 	if err != nil {
 		t.Fatalf("mixed multiline append: %v", err)
 	}
@@ -359,7 +335,7 @@ func TestRoleMemoryProvenanceMetricsAndTailInjection(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	ctx := context.Background()
 
-	resAny, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+	resAny, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
 		Name:       "AnchorGuard",
 		Agent:      "claude",
 		Permission: store.BotPermAsk,
@@ -367,40 +343,30 @@ func TestRoleMemoryProvenanceMetricsAndTailInjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bot := resAny.(roleSaveResult).Bot
+	bot := resAny.(botSaveResult).Bot
 
-	// 1. 验证各类 L2 溯源锚点识别（文件、同时含数字与 a-f 的 commit SHA、单测名、会话/任务/复盘编号），
-	//    且纯 a-f 英文词、纯数字常量（20261226 / 129600000）以及 "session history" / "task worker" 等普通英文词组不误判为锚点
-	sample := strings.Join([]string{
-		"# Memory",
-		"- [2026-12-26] gofmt must use GOROOT binary (ref: AGENTS.md)",
-		"- [2026-12-26] propagate PeerPID into desktop.call opCtx (5a41bbb2)",
-		"- [2026-12-26] check orphan subshell SID (TestHistorySecurityGatesDesktopCallAndOrphanSubshell)",
-		"- [2026-12-26] reconnect root cause (session 11111111-1111-4111-8111-111111111111#14)",
-		"- [2026-12-26] effaced facade acceded beaded without real reference",
-		"- [2026-12-26] session history and task worker timeout 129600000 on 20261226 without real anchor",
-		"- vague unanchored rule that can go stale silently",
-	}, "\n")
-	setRaw, _ := json.Marshal(roleMemoryParams{ID: bot.ID, Mode: "set", Content: sample})
-	setResAny, err := d.roleMemorySet(ctx, setRaw)
+	// 1. 验证正常长度记忆返回注入上限与未截断标记，以及超长单行尾部裁剪不退化为空串
+	sample := "- [2026-12-26] gofmt must use GOROOT binary"
+	setRaw, _ := json.Marshal(botMemoryParams{ID: bot.ID, Mode: "set", Content: sample})
+	setResAny, err := d.botMemorySet(ctx, setRaw)
 	if err != nil {
-		t.Fatalf("roleMemorySet: %v", err)
+		t.Fatalf("botMemorySet: %v", err)
 	}
-	mr := setResAny.(roleMemoryResult)
-	if mr.Entries != 7 || mr.AnchoredEntries != 4 || mr.UnanchoredEntries != 3 || mr.InjectLimitBytes != maxRoleMemoryInjectBytes || mr.InjectTruncated {
-		t.Fatalf("unexpected provenance metrics: %+v", mr)
+	mr := setResAny.(botMemoryResult)
+	if mr.InjectLimitBytes != maxBotMemoryInjectBytes || mr.InjectTruncated {
+		t.Fatalf("unexpected memory metrics: %+v", mr)
 	}
-	// 直接传入带尾换行的超长单行，trimRoleMemoryTailForInject 也不得退化为空串
-	if tail := trimRoleMemoryTailForInject(strings.Repeat("汉", 2000)+"\n", maxRoleMemoryInjectBytes); tail == "" || len(tail) > maxRoleMemoryInjectBytes {
+	// 直接传入带尾换行的超长单行，trimBotMemoryTailForInject 也不得退化为空串
+	if tail := trimBotMemoryTailForInject(strings.Repeat("汉", 2000)+"\n", maxBotMemoryInjectBytes); tail == "" || len(tail) > maxBotMemoryInjectBytes {
 		t.Fatalf("unexpected single-line tail trim len=%d", len(tail))
 	}
 
-	// 2. 验证超过 4000B 注入上限时，roleMemorySection 采用尾部优先保留最新追加的条目（5/5 存活，对比旧头部截断 0/5）
+	// 2. 验证超过 4000B 注入上限时，botMemorySection 采用尾部优先保留最新追加的条目（5/5 存活，对比旧头部截断 0/5）
 	var lines []string
 	for i := 0; i < 45; i++ {
 		lines = append(lines, fmt.Sprintf("- [2026-11-01] historical rule #%02d %s (ref: old.go)", i, strings.Repeat("x", 60)))
 	}
-	if _, _, err := d.writeRoleMemory(bot.ID, strings.Join(lines, "\n")); err != nil {
+	if _, _, err := d.writeBotMemory(bot.ID, strings.Join(lines, "\n")); err != nil {
 		t.Fatal(err)
 	}
 	newNotes := []string{
@@ -411,19 +377,19 @@ func TestRoleMemoryProvenanceMetricsAndTailInjection(t *testing.T) {
 		"[2026-12-26] fresh lesson epsilon (ref: k_8e1eba73)",
 	}
 	for _, n := range newNotes {
-		if _, _, err := d.appendRoleMemory(bot.ID, n); err != nil {
+		if _, _, err := d.appendBotMemory(bot.ID, n); err != nil {
 			t.Fatal(err)
 		}
 	}
-	getRaw, _ := json.Marshal(roleMemoryParams{ID: bot.ID})
+	getRaw, _ := json.Marshal(botMemoryParams{ID: bot.ID})
 	getRes := mustRoleMemoryResult(t, d, ctx, getRaw)
-	if !getRes.InjectTruncated || getRes.Bytes <= maxRoleMemoryInjectBytes {
-		t.Fatalf("expected oversized memory > %d bytes, got %+v", maxRoleMemoryInjectBytes, getRes)
+	if !getRes.InjectTruncated || getRes.Bytes <= maxBotMemoryInjectBytes {
+		t.Fatalf("expected oversized memory > %d bytes, got %+v", maxBotMemoryInjectBytes, getRes)
 	}
-	section := d.roleMemorySection(bot.ID)
+	section := d.botMemorySection(bot.ID)
 	for _, n := range newNotes {
 		if !strings.Contains(section, n) {
-			t.Fatalf("newly appended note %q lost from roleMemorySection", n)
+			t.Fatalf("newly appended note %q lost from botMemorySection", n)
 		}
 	}
 	if strings.Contains(section, lines[0]) {
@@ -431,11 +397,11 @@ func TestRoleMemoryProvenanceMetricsAndTailInjection(t *testing.T) {
 	}
 }
 
-func mustRoleMemoryResult(t *testing.T, d *Daemon, ctx context.Context, raw json.RawMessage) roleMemoryResult {
+func mustRoleMemoryResult(t *testing.T, d *Daemon, ctx context.Context, raw json.RawMessage) botMemoryResult {
 	t.Helper()
-	anyRes, err := d.roleMemoryGet(ctx, raw)
+	anyRes, err := d.botMemoryGet(ctx, raw)
 	if err != nil {
-		t.Fatalf("roleMemoryGet: %v", err)
+		t.Fatalf("botMemoryGet: %v", err)
 	}
-	return anyRes.(roleMemoryResult)
+	return anyRes.(botMemoryResult)
 }

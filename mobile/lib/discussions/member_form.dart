@@ -73,7 +73,6 @@ class _MemberPageState extends State<MemberPage> {
   DiscJson get m => widget.member ?? {};
   bool get adding => widget.member == null;
   late final name = TextEditingController(text: discText(m, 'name'));
-  late final role = TextEditingController(text: discText(m, 'role'));
   late final model = TextEditingController(text: discText(m, 'model'));
   late final effort = TextEditingController(text: discText(m, 'effort'));
   final worktree = TextEditingController(text: _worktreeName());
@@ -178,7 +177,6 @@ class _MemberPageState extends State<MemberPage> {
         final r = discMap(saved['request']);
         request = r;
         name.text = discText(r, 'name');
-        role.text = discText(r, 'role');
         model.text = discText(r, 'model');
         effort.text = discText(r, 'effort');
         worktree.text = discText(r, 'worktree');
@@ -197,7 +195,7 @@ class _MemberPageState extends State<MemberPage> {
   @override
   void dispose() {
     widget.api.model.removeListener(_onModelChanged);
-    for (final c in [name, role, model, effort, worktree, base]) {
+    for (final c in [name, model, effort, worktree, base]) {
       c.dispose();
     }
     super.dispose();
@@ -220,7 +218,6 @@ class _MemberPageState extends State<MemberPage> {
       'discussion': widget.discussion,
       if (!adding) 'member': m['id'],
       'name': name.text.trim(),
-      'role': role.text.trim(),
       'agent': agent,
       'model': model.text.trim(),
       'effort': effort.text.trim(),
@@ -448,10 +445,6 @@ class _MemberPageState extends State<MemberPage> {
                       ),
               ),
               FormBlock(label: l.discName, child: field(name)),
-              FormBlock(
-                label: l.discRole,
-                child: field(role, lines: 5),
-              ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Row(

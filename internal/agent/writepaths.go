@@ -22,7 +22,6 @@ type BotPolicyEntry struct {
 type botPolicyFile struct {
 	Version int                       `json:"version"`
 	Bots    map[string]BotPolicyEntry `json:"bots,omitempty"`
-	Roles   map[string]BotPolicyEntry `json:"roles,omitempty"` // 兼容读取旧版 role-policies.json
 }
 
 // BotPoliciesPath 返回机器人策略快照文件路径（$POSSE_HOME/bot-policies.json）。
@@ -30,12 +29,7 @@ func BotPoliciesPath(home string) string {
 	return filepath.Join(home, "bot-policies.json")
 }
 
-// LegacyRolePoliciesPath 返回旧版策略快照文件路径（$POSSE_HOME/role-policies.json）。
-func LegacyRolePoliciesPath(home string) string {
-	return filepath.Join(home, "role-policies.json")
-}
-
-// SaveBotPolicies 原子写出全部全局机器人的安全策略快照（临时文件 + 0600 + 重命名），并清理旧版 role-policies.json。
+// SaveBotPolicies 原子写出全部全局机器人的安全策略快照（临时文件 + 0600 + 重命名）。
 func SaveBotPolicies(home string, bots map[string]BotPolicyEntry) error {
 	if strings.TrimSpace(home) == "" {
 		return nil
@@ -76,11 +70,10 @@ func SaveBotPolicies(home string, bots map[string]BotPolicyEntry) error {
 		return err
 	}
 	cleanup = false
-	_ = os.Remove(LegacyRolePoliciesPath(home))
 	return nil
 }
 
-// LoadBotPolicy 从本地策略快照读取指定机器人策略（优先 bot-policies.json，回退旧 role-policies.json）；
+// LoadBotPolicy 从本地策略快照读取指定机器人策略；
 // 文件不存在返回 (zero, false, nil)。
 func LoadBotPolicy(home, botID string) (BotPolicyEntry, bool, error) {
 	home = strings.TrimSpace(home)
@@ -90,10 +83,7 @@ func LoadBotPolicy(home, botID string) (BotPolicyEntry, bool, error) {
 	}
 	raw, err := os.ReadFile(BotPoliciesPath(home))
 	if os.IsNotExist(err) {
-		raw, err = os.ReadFile(LegacyRolePoliciesPath(home))
-		if os.IsNotExist(err) {
-			return BotPolicyEntry{}, false, nil
-		}
+		return BotPolicyEntry{}, false, nil
 	}
 	if err != nil {
 		return BotPolicyEntry{}, false, err
@@ -102,10 +92,7 @@ func LoadBotPolicy(home, botID string) (BotPolicyEntry, bool, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return BotPolicyEntry{}, false, err
 	}
-	if entry, ok := doc.Bots[botID]; ok {
-		return entry, true, nil
-	}
-	entry, ok := doc.Roles[botID]
+	entry, ok := doc.Bots[botID]
 	return entry, ok, nil
 }
 

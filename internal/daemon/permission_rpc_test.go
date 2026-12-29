@@ -125,7 +125,7 @@ func TestBotSkipEscalationRejectedFromTerminalPeer(t *testing.T) {
 	guiCtx := rpc.WithPeerPID(ctx, os.Getpid())
 
 	// 1. 终端子进程禁止新建 permission=skip 的机器人
-	_, err = d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+	_, err = d.botSave(termCtx, roleStage1JSON(t, botSaveParams{
 		Name:       "SkipBot",
 		Agent:      "claude",
 		Permission: store.BotPermSkip,
@@ -136,7 +136,7 @@ func TestBotSkipEscalationRejectedFromTerminalPeer(t *testing.T) {
 	}
 
 	// 2. 终端子进程可创建 ask 机器人，但禁止将其提权到 skip
-	askRes, err := d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+	askRes, err := d.botSave(termCtx, roleStage1JSON(t, botSaveParams{
 		Name:       "AskBot",
 		Agent:      "claude",
 		Permission: store.BotPermAsk,
@@ -144,9 +144,9 @@ func TestBotSkipEscalationRejectedFromTerminalPeer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("terminal creating ask bot: %v", err)
 	}
-	askBot := askRes.(roleSaveResult).Bot
+	askBot := askRes.(botSaveResult).Bot
 
-	_, err = d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+	_, err = d.botSave(termCtx, roleStage1JSON(t, botSaveParams{
 		ID:         askBot.ID,
 		Name:       askBot.Name,
 		Agent:      "claude",
@@ -157,7 +157,7 @@ func TestBotSkipEscalationRejectedFromTerminalPeer(t *testing.T) {
 	}
 
 	// 3. 人工/GUI 可创建 skip 机器人；此后终端子进程修改其描述（保持 skip）或降权到 ask 均允许
-	skipRes, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+	skipRes, err := d.botSave(guiCtx, roleStage1JSON(t, botSaveParams{
 		Name:       "HumanSkipBot",
 		Agent:      "claude",
 		Permission: store.BotPermSkip,
@@ -165,9 +165,9 @@ func TestBotSkipEscalationRejectedFromTerminalPeer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GUI creating skip bot: %v", err)
 	}
-	skipBot := skipRes.(roleSaveResult).Bot
+	skipBot := skipRes.(botSaveResult).Bot
 
-	if _, err := d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+	if _, err := d.botSave(termCtx, roleStage1JSON(t, botSaveParams{
 		ID:          skipBot.ID,
 		Name:        skipBot.Name,
 		Description: "updated by agent",
@@ -176,7 +176,7 @@ func TestBotSkipEscalationRejectedFromTerminalPeer(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("terminal editing non-permission field on existing skip bot failed: %v", err)
 	}
-	if _, err := d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+	if _, err := d.botSave(termCtx, roleStage1JSON(t, botSaveParams{
 		ID:         skipBot.ID,
 		Name:       skipBot.Name,
 		Agent:      "claude",
@@ -186,19 +186,19 @@ func TestBotSkipEscalationRejectedFromTerminalPeer(t *testing.T) {
 	}
 
 	// 4. bot.chat.config：终端子进程禁止将 ask 机器人直聊提权到 skip，GUI 允许
-	openRaw, _ := json.Marshal(map[string]any{"role": askBot.ID, "workspaceId": w.ID})
-	openRes, err := d.roleChatOpen(guiCtx, openRaw)
+	openRaw, _ := json.Marshal(map[string]any{"bot": askBot.ID, "workspaceId": w.ID})
+	openRes, err := d.botChatOpen(guiCtx, openRaw)
 	if err != nil {
-		t.Fatalf("roleChatOpen: %v", err)
+		t.Fatalf("botChatOpen: %v", err)
 	}
 	discKey := openRes.(map[string]any)["discussion"].(store.Discussion).Key
 
 	escRaw, _ := json.Marshal(map[string]any{"discussion": discKey, "permission": store.BotPermSkip})
-	_, err = d.roleChatConfig(termCtx, escRaw)
+	_, err = d.botChatConfig(termCtx, escRaw)
 	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
 		t.Fatalf("terminal escalating bot chat to skip = %v, want permission_denied", err)
 	}
-	if _, err := d.roleChatConfig(guiCtx, escRaw); err != nil {
+	if _, err := d.botChatConfig(guiCtx, escRaw); err != nil {
 		t.Fatalf("GUI escalating bot chat to skip failed: %v", err)
 	}
 }
@@ -528,10 +528,10 @@ func TestBotPresetsAndDiscussionMemberSkipEscalationRejectedFromTerminal(t *test
 			{"name": "PresetSkip", "agent": "claude", "permission": store.BotPermSkip},
 		},
 	})
-	_, err = d.rolePresets(termCtx, presetRaw)
+	_, err = d.botPresets(termCtx, presetRaw)
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
-		t.Fatalf("rolePresets(skip) from terminal peer = %v, want permission_denied", err)
+		t.Fatalf("botPresets(skip) from terminal peer = %v, want permission_denied", err)
 	}
 
 	// 2. discussion.member.add 禁止托管终端添加 permission=skip 成员
@@ -674,7 +674,7 @@ func TestSandboxGuards003And014And018(t *testing.T) {
 	guiCtx := rpc.WithPeerPID(ctx, os.Getpid())
 
 	// 1. GUI 创建 skip+workspace 机器人；托管终端修改描述不传 sandbox 字段时必须保留 workspace（不静默放宽回 host）
-	wsRes, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+	wsRes, err := d.botSave(guiCtx, roleStage1JSON(t, botSaveParams{
 		Name:       "WorkspaceBot",
 		Agent:      "claude",
 		Permission: store.BotPermSkip,
@@ -683,7 +683,7 @@ func TestSandboxGuards003And014And018(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GUI create skip+workspace bot: %v", err)
 	}
-	wsBot := wsRes.(roleSaveResult).Bot
+	wsBot := wsRes.(botSaveResult).Bot
 	if wsBot.Sandbox != agent.SandboxWorkspace {
 		t.Fatalf("saved sandbox = %q, want workspace", wsBot.Sandbox)
 	}
@@ -695,17 +695,17 @@ func TestSandboxGuards003And014And018(t *testing.T) {
 		"agent":       "claude",
 		"permission":  store.BotPermSkip,
 	})
-	keptAny, err := d.roleSave(termCtx, legacyPayload)
+	keptAny, err := d.botSave(termCtx, legacyPayload)
 	if err != nil {
 		t.Fatalf("legacy client edit without sandbox key failed: %v", err)
 	}
-	if kept := keptAny.(roleSaveResult).Bot; kept.Sandbox != agent.SandboxWorkspace {
+	if kept := keptAny.(botSaveResult).Bot; kept.Sandbox != agent.SandboxWorkspace {
 		t.Fatalf("omitting sandbox key widened sandbox to %q, want workspace", kept.Sandbox)
 	}
 
 	// 2. 事故 003：托管终端禁止将 workspace 放宽到 host（bot.save / bot.chat.config / discussion.member.update）
 	var re *rpc.Error
-	_, err = d.roleSave(termCtx, roleStage1JSON(t, roleSaveParams{
+	_, err = d.botSave(termCtx, roleStage1JSON(t, botSaveParams{
 		ID:         wsBot.ID,
 		Name:       wsBot.Name,
 		Agent:      "claude",
@@ -717,9 +717,9 @@ func TestSandboxGuards003And014And018(t *testing.T) {
 	}
 
 	openRaw, _ := json.Marshal(map[string]any{"role": wsBot.ID, "workspaceId": w.ID})
-	openRes, err := d.roleChatOpen(guiCtx, openRaw)
+	openRes, err := d.botChatOpen(guiCtx, openRaw)
 	if err != nil {
-		t.Fatalf("roleChatOpen: %v", err)
+		t.Fatalf("botChatOpen: %v", err)
 	}
 	disc := openRes.(map[string]any)["discussion"].(store.Discussion)
 	mem := openRes.(map[string]any)["member"].(store.Member)
@@ -728,7 +728,7 @@ func TestSandboxGuards003And014And018(t *testing.T) {
 	}
 
 	widenChatRaw, _ := json.Marshal(map[string]any{"discussion": disc.Key, "sandbox": agent.SandboxHost})
-	_, err = d.roleChatConfig(termCtx, widenChatRaw)
+	_, err = d.botChatConfig(termCtx, widenChatRaw)
 	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
 		t.Fatalf("terminal widening bot chat sandbox = %v, want permission_denied", err)
 	}
@@ -740,16 +740,16 @@ func TestSandboxGuards003And014And018(t *testing.T) {
 	}
 
 	// GUI 可以放宽到 host，托管终端可以收紧回 workspace
-	if _, err := d.roleChatConfig(guiCtx, widenChatRaw); err != nil {
+	if _, err := d.botChatConfig(guiCtx, widenChatRaw); err != nil {
 		t.Fatalf("GUI widening bot chat sandbox failed: %v", err)
 	}
 	tightenChatRaw, _ := json.Marshal(map[string]any{"discussion": disc.Key, "sandbox": agent.SandboxWorkspace})
-	if _, err := d.roleChatConfig(termCtx, tightenChatRaw); err != nil {
+	if _, err := d.botChatConfig(termCtx, tightenChatRaw); err != nil {
 		t.Fatalf("terminal tightening bot chat sandbox failed: %v", err)
 	}
 
 	// 3. 事故 018：飞书群 minSandbox=workspace 将 skip+host 成员压制为 workspace，并在 minSandbox 变更时解绑空闲旧 worker
-	hostRes, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+	hostRes, err := d.botSave(guiCtx, roleStage1JSON(t, botSaveParams{
 		Name:       "HostBot",
 		Agent:      "claude",
 		Permission: store.BotPermSkip,
@@ -758,7 +758,7 @@ func TestSandboxGuards003And014And018(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostBot := hostRes.(roleSaveResult).Bot
+	hostBot := hostRes.(botSaveResult).Bot
 	larkCfg := lark.Config{
 		SchemaVersion: lark.CurrentSchemaVersion,
 		OwnerOpenID:   "ou_owner",
@@ -781,7 +781,7 @@ func TestSandboxGuards003And014And018(t *testing.T) {
 	if _, err := d.store.CreateDiscussion(lDisc, ""); err != nil {
 		t.Fatal(err)
 	}
-	lMem, err := d.ensureRoleMember(ctx, lDisc, hostBot)
+	lMem, err := d.ensureBotMember(ctx, lDisc, hostBot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -982,7 +982,7 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 
 	// 1. 拒绝通配符插件白名单
 	badPlugins := []string{"posse.*"}
-	if _, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+	if _, err := d.botSave(guiCtx, roleStage1JSON(t, botSaveParams{
 		Name:           "BadPluginBot",
 		Agent:          "claude",
 		Permission:     store.BotPermReadOnly,
@@ -993,7 +993,7 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 
 	// 2. 创建带 posse.android 白名单的只读机器人（嘉莉场景）与无白名单只读机器人，验证策略快照与持久化
 	androidOnly := []string{"posse.android"}
-	resAllow, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+	resAllow, err := d.botSave(guiCtx, roleStage1JSON(t, botSaveParams{
 		Name:               "JialiPluginBot",
 		Agent:              "claude",
 		Permission:         store.BotPermReadOnly,
@@ -1003,7 +1003,7 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create JialiPluginBot: %v", err)
 	}
-	allowBot := resAllow.(roleSaveResult).Bot
+	allowBot := resAllow.(botSaveResult).Bot
 	if !slices.Equal(allowBot.AllowedPlugins, []string{"posse.android"}) {
 		t.Fatalf("saved AllowedPlugins = %v, want [posse.android]", allowBot.AllowedPlugins)
 	}
@@ -1012,7 +1012,7 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 		t.Fatalf("bot-policies.json snapshot = (%+v, %v, %v), want allowedPlugins=[posse.android]", snap, ok, err)
 	}
 
-	resDeny, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+	resDeny, err := d.botSave(guiCtx, roleStage1JSON(t, botSaveParams{
 		Name:               "NoPluginBot",
 		Agent:              "claude",
 		Permission:         store.BotPermReadOnly,
@@ -1021,7 +1021,7 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create NoPluginBot: %v", err)
 	}
-	denyBot := resDeny.(roleSaveResult).Bot
+	denyBot := resDeny.(botSaveResult).Bot
 
 	// 3. 托管终端不得放宽 allowedPlugins；省略 allowedPlugins 更新简介时必须保留原白名单
 	d.handoff.startMu.RLock()
@@ -1035,7 +1035,7 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 
 	widenPlugins := []string{"posse.android", "posse.ios"}
 	var re *rpc.Error
-	if _, err := d.roleSave(normalTermCtx, roleStage1JSON(t, roleSaveParams{
+	if _, err := d.botSave(normalTermCtx, roleStage1JSON(t, botSaveParams{
 		ID:             allowBot.ID,
 		Name:           allowBot.Name,
 		Agent:          allowBot.Agent,
@@ -1044,7 +1044,7 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 	})); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
 		t.Fatalf("terminal widening allowedPlugins = %v, want permission_denied", err)
 	}
-	keptRes, err := d.roleSave(normalTermCtx, roleStage1JSON(t, roleSaveParams{
+	keptRes, err := d.botSave(normalTermCtx, roleStage1JSON(t, botSaveParams{
 		ID:          allowBot.ID,
 		Name:        allowBot.Name,
 		Description: "desc updated",
@@ -1054,8 +1054,8 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update desc without allowedPlugins: %v", err)
 	}
-	if !slices.Equal(keptRes.(roleSaveResult).Bot.AllowedPlugins, []string{"posse.android"}) {
-		t.Fatalf("omitting allowedPlugins dropped list: %v", keptRes.(roleSaveResult).Bot.AllowedPlugins)
+	if !slices.Equal(keptRes.(botSaveResult).Bot.AllowedPlugins, []string{"posse.android"}) {
+		t.Fatalf("omitting allowedPlugins dropped list: %v", keptRes.(botSaveResult).Bot.AllowedPlugins)
 	}
 
 	// 4. 经真实飞书外部轮次（trust=external）验证：plugin.cliExec 仅放行 allowedPlugins 内的插件，跨插件与其余 plugin.* 一律拒绝
@@ -1135,7 +1135,7 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 
 	// 7. 桌面表单清空最后一枚插件标签时发送空数组 []，必须清除数据库与 bot-policies.json 快照中的 allowedPlugins
 	emptyPlugins := []string{}
-	clearedRes, err := d.roleSave(guiCtx, roleStage1JSON(t, roleSaveParams{
+	clearedRes, err := d.botSave(guiCtx, roleStage1JSON(t, botSaveParams{
 		ID:             allowBot.ID,
 		Name:           allowBot.Name,
 		Agent:          allowBot.Agent,
@@ -1145,8 +1145,8 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("clear allowedPlugins with []: %v", err)
 	}
-	if len(clearedRes.(roleSaveResult).Bot.AllowedPlugins) != 0 {
-		t.Fatalf("expected empty AllowedPlugins after clearing, got %v", clearedRes.(roleSaveResult).Bot.AllowedPlugins)
+	if len(clearedRes.(botSaveResult).Bot.AllowedPlugins) != 0 {
+		t.Fatalf("expected empty AllowedPlugins after clearing, got %v", clearedRes.(botSaveResult).Bot.AllowedPlugins)
 	}
 	snapAfter, ok, err := agent.LoadBotPolicy(d.cfg.Home, allowBot.ID)
 	if err != nil || !ok || len(snapAfter.AllowedPlugins) != 0 {

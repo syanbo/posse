@@ -518,21 +518,21 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		return
 	}
 
-	// 0. 若绑定了全局角色，实时回查最新角色配置（角色被删时 fail-closed，绝不降级裸跑）；
+	// 0. 若绑定了全局机器人，实时回查最新机器人配置（机器人被删时 fail-closed，绝不降级裸跑）；
 	// 并在创建任何工作区前校验 agent 配置与硬只读能力，避免无效配置残留 worktree。
 	effective := sc
-	var rolePtr *store.Bot
-	var roleSoul string
-	var roleMem string
+	var botPtr *store.Bot
+	var botSoul string
+	var botMem string
 	if sc.BotID != "" {
 		r, rerr := d.store.Bot(sc.BotID)
 		if rerr != nil {
-			d.failScheduleRun(sc, run, fmt.Sprintf("bound role %q not found", sc.BotID))
+			d.failScheduleRun(sc, run, fmt.Sprintf("bound bot %q not found", sc.BotID))
 			return
 		}
-		rolePtr = &r
-		roleSoul = d.roleSoulText(r.ID)
-		roleMem = d.roleMemorySection(r.ID)
+		botPtr = &r
+		botSoul = d.botSoulText(r.ID)
+		botMem = d.botMemorySection(r.ID)
 		effective.Permission = cmp.Or(r.Permission, store.BotPermAsk)
 		effective.Sandbox = r.Sandbox
 		if ag := agent.NormalizeName(r.Agent); ag != "" {
@@ -655,7 +655,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		Status:      store.TaskRunning,
 		CreatedAt:   startNow,
 	}
-	prompt := scheduleWorkerPromptWithRole(effective, run, t, w, memPath, rolePtr, roleSoul, roleMem)
+	prompt := scheduleWorkerPromptWithBot(effective, run, t, w, memPath, botPtr, botSoul, botMem)
 	env := scheduleLaunchEnv(effective, run, t, memPath)
 
 	d.handoff.startMu.RLock()
@@ -686,7 +686,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		}
 		run.TaskID = t.ID
 		reuseSess.markSchedTurnOwned(true)
-		reusePrompt := scheduleReusePromptWithRole(effective, run, t, memPath, nextReuseRuns, d.scheduleReuseCap(), rolePtr, roleMem)
+		reusePrompt := scheduleReusePromptWithBot(effective, run, t, memPath, nextReuseRuns, d.scheduleReuseCap(), botPtr, botMem)
 		if err := d.deliverScheduleReusePrompt(reuseSess, effective, run, t, reusePrompt, startNow); err != nil {
 			reuseSess.markSchedTurnOwned(false)
 			_, _ = d.store.FinishTask(t.ID, store.TaskFailed, err.Error(), "", d.schedNow())
@@ -709,7 +709,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		if m.Permission == agent.PermissionReadOnly {
 			m.NotesDir = d.scheduleNotesDir(w, effective.ID)
 		}
-		s, err = d.startAgentLockedWithRole(w, "", effective.Agent, m, prompt, 0, 0, effective.BotID, env...)
+		s, err = d.startAgentLockedWithBot(w, "", effective.Agent, m, prompt, 0, 0, effective.BotID, env...)
 	}
 	if err != nil {
 		d.handoff.startMu.RUnlock()
@@ -770,7 +770,7 @@ func scheduleLaunchEnv(sc store.Schedule, run store.ScheduleRun, t store.Task, m
 		"POSSE_SCHEDULE_RUN_ID=" + run.ID,
 	}
 	if sc.BotID != "" {
-		env = append(env, "POSSE_BOT_ID="+sc.BotID, "POSSE_ROLE_ID="+sc.BotID)
+		env = append(env, "POSSE_BOT_ID="+sc.BotID)
 	}
 	if memPath != "" {
 		env = append(env, "POSSE_SCHEDULE_MEMORY="+memPath)
@@ -1789,16 +1789,16 @@ func (d *Daemon) readScheduleMemorySafe(scheduleID string) string {
 	return string(data)
 }
 
-func scheduleWorkerPromptWithRole(sc store.Schedule, run store.ScheduleRun, t store.Task, w store.Workspace, memPath string, role *store.Bot, roleSoul, roleMemory string) string {
+func scheduleWorkerPromptWithBot(sc store.Schedule, run store.ScheduleRun, t store.Task, w store.Workspace, memPath string, bot *store.Bot, botSoul, botMemory string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are running a Posse scheduled task.\n")
 	fmt.Fprintf(&b, "Schedule: %s (%s)\nRun ID: %s (%s)\nTask ID: %s\n", sc.Name, sc.ID, run.ID, run.TriggerKind, t.ID)
 	if w.Kind == "worktree" && w.Branch != "" {
 		fmt.Fprintf(&b, "You are working in an isolated git worktree on branch %s.\n", w.Branch)
 	}
-	if role != nil {
-		fmt.Fprintf(&b, "\nActive Posse Role: %s", role.Name)
-		switch role.Permission {
+	if bot != nil {
+		fmt.Fprintf(&b, "\nActive Posse Bot: %s", bot.Name)
+		switch bot.Permission {
 		case store.BotPermReadOnly:
 			b.WriteString(" (read-only: inspect and report only; do not modify repository files or run mutating commands)")
 		case store.BotPermAsk:
@@ -1807,13 +1807,13 @@ func scheduleWorkerPromptWithRole(sc store.Schedule, run store.ScheduleRun, t st
 			b.WriteString(" (auto-execute)")
 		}
 		b.WriteByte('\n')
-		writeRoleIdentitySection(&b, role.Description, roleSoul, "")
-		if capNote := roleCapabilityNote(*role); capNote != "" {
+		writeBotIdentitySection(&b, bot.Description, botSoul)
+		if capNote := botCapabilityNote(*bot); capNote != "" {
 			b.WriteString(capNote)
 			b.WriteByte('\n')
 		}
-		if strings.TrimSpace(roleMemory) != "" {
-			b.WriteString(strings.TrimSpace(roleMemory))
+		if strings.TrimSpace(botMemory) != "" {
+			b.WriteString(strings.TrimSpace(botMemory))
 			b.WriteByte('\n')
 		}
 	}
@@ -1835,14 +1835,14 @@ func scheduleWorkerPromptWithRole(sc store.Schedule, run store.ScheduleRun, t st
 	return b.String()
 }
 
-func scheduleReusePromptWithRole(sc store.Schedule, run store.ScheduleRun, t store.Task, memPath string, round, maxRounds int, role *store.Bot, roleMemory string) string {
+func scheduleReusePromptWithBot(sc store.Schedule, run store.ScheduleRun, t store.Task, memPath string, round, maxRounds int, bot *store.Bot, botMemory string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "New scheduled run (reusing this session, round %d/%d).\n", round, maxRounds)
 	fmt.Fprintf(&b, "Schedule: %s (%s)\nRun ID: %s (%s)\nTask ID: %s\n", sc.Name, sc.ID, run.ID, run.TriggerKind, t.ID)
-	if role != nil {
-		fmt.Fprintf(&b, "Active Posse Role: %s\n", role.Name)
-		if strings.TrimSpace(roleMemory) != "" {
-			b.WriteString(strings.TrimSpace(roleMemory))
+	if bot != nil {
+		fmt.Fprintf(&b, "Active Posse Bot: %s\n", bot.Name)
+		if strings.TrimSpace(botMemory) != "" {
+			b.WriteString(strings.TrimSpace(botMemory))
 			b.WriteByte('\n')
 		}
 	}
@@ -2145,7 +2145,7 @@ func scheduleSlug(name string) string {
 
 type scheduleInfo struct {
 	store.Schedule
-	RoleName      string             `json:"roleName,omitempty"`
+	BotName       string             `json:"botName,omitempty"`
 	ProjectName   string             `json:"projectName,omitempty"`
 	WorkspaceName string             `json:"workspaceName,omitempty"`
 	UnreadCount   int                `json:"unreadCount"`
@@ -2175,8 +2175,6 @@ type scheduleCreateParams struct {
 	KeepWorktrees  *int   `json:"keepWorktrees,omitempty"`
 	Bot            string `json:"bot,omitempty"`
 	BotID          string `json:"botId,omitempty"`
-	Role           string `json:"role,omitempty"`
-	LegacyRID      string `json:"roleId,omitempty"`
 	Agent          string `json:"agent"`
 	Model          string `json:"model"`
 	Effort         string `json:"effort"`
@@ -2208,8 +2206,6 @@ type scheduleUpdateParams struct {
 	KeepWorktrees  *int    `json:"keepWorktrees,omitempty"`
 	Bot            *string `json:"bot,omitempty"`
 	BotID          *string `json:"botId,omitempty"`
-	Role           *string `json:"role,omitempty"`
-	LegacyRID      *string `json:"roleId,omitempty"`
 	Agent          *string `json:"agent,omitempty"`
 	Model          *string `json:"model,omitempty"`
 	Effort         *string `json:"effort,omitempty"`
@@ -2249,7 +2245,7 @@ type scheduleListParams struct {
 }
 
 func (d *Daemon) rejectReadOnlyScheduleCaller(ctx context.Context) error {
-	info, err := d.resolveRoleCaller(ctx, "")
+	info, err := d.resolveBotCaller(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -2279,7 +2275,7 @@ func (d *Daemon) buildScheduleInfo(sc store.Schedule, unread map[string]int, idx
 			r, ok = found, true
 		}
 		if ok {
-			info.RoleName = r.Name
+			info.BotName = r.Name
 			if ag := agent.NormalizeName(r.Agent); ag != "" {
 				info.Agent = ag
 			}
@@ -2345,13 +2341,13 @@ func (d *Daemon) scheduleList(ctx context.Context, raw json.RawMessage) (any, er
 	return out, nil
 }
 
-func (d *Daemon) findScheduleRole(sel string) (store.Bot, error) {
+func (d *Daemon) findScheduleBot(sel string) (store.Bot, error) {
 	r, err := d.store.FindBot(sel)
 	if errors.Is(err, store.ErrNotFound) {
-		return store.Bot{}, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
+		return store.Bot{}, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", sel)
 	}
 	if err != nil {
-		return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "find role: %v", err)
+		return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "find bot: %v", err)
 	}
 	return r, nil
 }
@@ -2432,28 +2428,28 @@ func (d *Daemon) scheduleCreate(ctx context.Context, raw json.RawMessage) (any, 
 	if err := validateLarkNotifyPair(p.NotifyLarkBot, p.NotifyLarkChat); err != nil {
 		return nil, err
 	}
-	roleSel := cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.Bot), strings.TrimSpace(p.LegacyRID), strings.TrimSpace(p.Role))
-	var roleID string
+	botSel := cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.Bot))
+	var botID string
 	var perm string
 	modelName := strings.TrimSpace(p.Model)
 	effort := strings.TrimSpace(p.Effort)
 	fast := p.Fast
-	if roleSel != "" {
+	if botSel != "" {
 		if p.Agent == store.ScheduleAgentShell {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "role and shell executor are exclusive")
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "bot and shell executor are exclusive")
 		}
-		r, rerr := d.findScheduleRole(roleSel)
+		r, rerr := d.findScheduleBot(botSel)
 		if rerr != nil {
 			return nil, rerr
 		}
-		roleID = r.ID
+		botID = r.ID
 		perm = cmp.Or(r.Permission, store.BotPermAsk)
-		roleAg := agent.NormalizeName(r.Agent)
-		if roleAg != "" {
-			if p.Agent != "" && p.Agent != roleAg {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "agent conflicts with bound role agent %q", roleAg)
+		botAg := agent.NormalizeName(r.Agent)
+		if botAg != "" {
+			if p.Agent != "" && p.Agent != botAg {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "agent conflicts with bound bot agent %q", botAg)
 			}
-			p.Agent = roleAg
+			p.Agent = botAg
 		} else if p.Agent == "" {
 			picked, perr := d.pickDefaultMemberAgentFor(perm)
 			if perr != nil {
@@ -2469,7 +2465,7 @@ func (d *Daemon) scheduleCreate(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	isShell := p.Agent == store.ScheduleAgentShell
 	if !isShell {
-		if roleID == "" {
+		if botID == "" {
 			perm = normalizePerm(p.Permission)
 		}
 		if perm == store.SchedulePermReadOnly && !agent.SupportsHardReadOnly(p.Agent) {
@@ -2592,7 +2588,7 @@ func (d *Daemon) scheduleCreate(ctx context.Context, raw json.RawMessage) (any, 
 		BaseBranch:     strings.TrimSpace(p.BaseBranch),
 		KeepWorktrees:  keepWT,
 		Agent:          p.Agent,
-		BotID:          roleID,
+		BotID:          botID,
 		Model:          modelName,
 		Effort:         effort,
 		Fast:           fast,
@@ -2719,25 +2715,20 @@ func (d *Daemon) scheduleUpdate(ctx context.Context, raw json.RawMessage) (any, 
 	if p.Permission != nil {
 		sc.Permission = normalizePerm(*p.Permission)
 	}
-	if p.BotID != nil || p.Bot != nil || p.LegacyRID != nil || p.Role != nil {
-		var roleSel string
-		switch {
-		case p.BotID != nil:
-			roleSel = strings.TrimSpace(*p.BotID)
-		case p.Bot != nil:
-			roleSel = strings.TrimSpace(*p.Bot)
-		case p.LegacyRID != nil:
-			roleSel = strings.TrimSpace(*p.LegacyRID)
-		default:
-			roleSel = strings.TrimSpace(*p.Role)
+	if p.BotID != nil || p.Bot != nil {
+		var botSel string
+		if p.BotID != nil {
+			botSel = strings.TrimSpace(*p.BotID)
+		} else {
+			botSel = strings.TrimSpace(*p.Bot)
 		}
-		if roleSel == "" {
+		if botSel == "" {
 			sc.BotID = ""
 		} else {
 			if p.Agent != nil && sc.Agent == store.ScheduleAgentShell {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "role and shell executor are exclusive")
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "bot and shell executor are exclusive")
 			}
-			r, rerr := d.findScheduleRole(roleSel)
+			r, rerr := d.findScheduleBot(botSel)
 			if rerr != nil {
 				return nil, rerr
 			}
@@ -2747,7 +2738,7 @@ func (d *Daemon) scheduleUpdate(ctx context.Context, raw json.RawMessage) (any, 
 			sc.Effort = r.Effort
 			if ag := agent.NormalizeName(r.Agent); ag != "" {
 				if p.Agent != nil && sc.Agent != ag {
-					return nil, rpc.Errorf(rpc.CodeBadRequest, "agent conflicts with bound role agent %q", ag)
+					return nil, rpc.Errorf(rpc.CodeBadRequest, "agent conflicts with bound bot agent %q", ag)
 				}
 				sc.Agent = ag
 			} else if sc.Agent == "" || sc.Agent == store.ScheduleAgentShell {
@@ -2760,16 +2751,16 @@ func (d *Daemon) scheduleUpdate(ctx context.Context, raw json.RawMessage) (any, 
 		}
 	} else if sc.BotID != "" && p.Agent != nil {
 		if sc.Agent == store.ScheduleAgentShell {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "role and shell executor are exclusive")
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "bot and shell executor are exclusive")
 		}
 		if r, rerr := d.store.Bot(sc.BotID); rerr == nil {
 			if ag := agent.NormalizeName(r.Agent); ag != "" && sc.Agent != ag {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "agent conflicts with bound role agent %q", ag)
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "agent conflicts with bound bot agent %q", ag)
 			}
 		}
 	}
 	if sc.BotID != "" && sc.Agent == store.ScheduleAgentShell {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "role and shell executor are exclusive")
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "bot and shell executor are exclusive")
 	}
 	if p.UseMemory != nil {
 		sc.UseMemory = *p.UseMemory
@@ -3121,7 +3112,7 @@ func (d *Daemon) scheduleMemoryWrite(ctx context.Context, raw json.RawMessage) (
 		return nil, err
 	}
 	// 经内核 peerPID 校验调用方终端身份，防止其他终端伪造 caller 篡改本定时任务的 memory.md。
-	callerInfo, err := d.resolveRoleCaller(ctx, p.Caller)
+	callerInfo, err := d.resolveBotCaller(ctx, p.Caller)
 	if err != nil {
 		return nil, err
 	}

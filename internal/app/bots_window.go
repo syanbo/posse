@@ -445,7 +445,7 @@ func (a *app) loadRoleDetail(roleID string, formSeq uint64) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
-			Role   store.Bot         `json:"role"`
+			Bot    store.Bot         `json:"bot"`
 			Soul   string            `json:"soul"`
 			Memory string            `json:"memory"`
 			Usage  roleUsageSnapshot `json:"usage"`
@@ -1078,17 +1078,17 @@ func (a *app) rolesMasterRepoList(m locales.Messages) {
 	matched := 0
 	for _, dr := range owner.roles.repoRoles {
 		dr := dr
-		if q != "" && !strings.Contains(strings.ToLower(dr.Role.Name), q) && !strings.Contains(strings.ToLower(dr.SourcePath), q) {
+		if q != "" && !strings.Contains(strings.ToLower(dr.Bot.Name), q) && !strings.Contains(strings.ToLower(dr.SourcePath), q) {
 			continue
 		}
 		matched++
 		row := rolesMasterRow("rw-repo-"+dr.SourcePath, rw.selectedRepoPath == dr.SourcePath, func() {
-			owner.roleAvatar(dr.Role, compactBox())
+			owner.roleAvatar(dr.Bot, compactBox())
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				bodyText(dr.Role.Name, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+				bodyText(dr.Bot.Name, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 				mutedText(dr.SourcePath, style.SingleLine(true))
 			})
-			rolePolicyBadge(m, dr.Role.Permission, dr.Role.Sandbox)
+			rolePolicyBadge(m, dr.Bot.Permission, dr.Bot.Sandbox)
 		})
 		row.OnClick(func() { rw.selectedRepoPath = dr.SourcePath; owner.markRolesDirty() })
 	}
@@ -1599,7 +1599,7 @@ func (a *app) rolesDetailRepoPane(m locales.Messages) {
 		return
 	}
 	dr := owner.roles.repoRoles[idx]
-	r := dr.Role
+	r := dr.Bot
 
 	rolesDetailHeader("rw-repo-head", func() {
 		owner.roleAvatar(r, tileMedium())

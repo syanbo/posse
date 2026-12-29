@@ -10,8 +10,8 @@ import (
 	"posse/internal/store"
 )
 
-// roleCallerInfo 是从内核对端 PID 与终端关联关系解析出的不可伪造调用方身份。
-type roleCallerInfo struct {
+// botCallerInfo 是从内核对端 PID 与终端关联关系解析出的不可伪造调用方身份。
+type botCallerInfo struct {
 	TerminalID  string
 	BotID       string
 	Trust       string // 当前活跃执行的不可变信任级别（owner | system | external）
@@ -24,7 +24,7 @@ type roleCallerInfo struct {
 	FromPeerPID bool
 }
 
-func tightenCallerPolicy(info *roleCallerInfo, perm, sandbox string) {
+func tightenCallerPolicy(info *botCallerInfo, perm, sandbox string) {
 	if p := strings.ToLower(strings.TrimSpace(perm)); p != "" {
 		if info.Permission == "" || callerPermRank(p) < callerPermRank(info.Permission) {
 			info.Permission = p
@@ -54,9 +54,9 @@ func sessionCommandWorkspaceSandbox(cmd []string) bool {
 	return strings.Contains(joined, "workspace-write") || strings.Contains(joined, "POSSE_SANDBOX=workspace")
 }
 
-// resolveRoleCaller 优先通过 Unix Socket 内核 peerPID 匹配所属运行中终端，再与调用方传入的 caller 交叉校验，
-// 防止子进程通过伪造 POSSE_ROLE_ID 或 env -u POSSE_TERMINAL_ID 绕过只读边界。
-func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (roleCallerInfo, error) {
+// resolveBotCaller 优先通过 Unix Socket 内核 peerPID 匹配所属运行中终端，再与调用方传入的 caller 交叉校验，
+// 防止子进程通过伪造 POSSE_BOT_ID 或 env -u POSSE_TERMINAL_ID 绕过只读边界。
+func (d *Daemon) resolveBotCaller(ctx context.Context, callerParam string) (botCallerInfo, error) {
 	var peerSess *session
 	if peerPID, ok := rpc.PeerPID(ctx); ok && peerPID > 0 {
 		for _, s := range d.sessionsIn("") {
@@ -73,15 +73,15 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 	callerID := strings.TrimSpace(callerParam)
 	if peerSess != nil {
 		if callerID != "" && callerID != peerSess.ID {
-			return roleCallerInfo{}, rpc.Errorf(rpc.CodeBadRequest, "caller terminal mismatch")
+			return botCallerInfo{}, rpc.Errorf(rpc.CodeBadRequest, "caller terminal mismatch")
 		}
 		callerID = peerSess.ID
 	}
 	if callerID == "" {
-		return roleCallerInfo{}, nil
+		return botCallerInfo{}, nil
 	}
 
-	info := roleCallerInfo{
+	info := botCallerInfo{
 		TerminalID:  callerID,
 		FromPeerPID: peerSess != nil,
 	}
@@ -234,10 +234,10 @@ func (d *Daemon) inheritWorkerTrust(workerID string) string {
 }
 
 // resolveAuthoritativeCaller 解析权威调用终端 ID（优先内核 peerPID），并在外部调用方缺少终端身份时拒绝。
-func (d *Daemon) resolveAuthoritativeCaller(ctx context.Context, callerParam string) (string, roleCallerInfo, error) {
-	info, err := d.resolveRoleCaller(ctx, callerParam)
+func (d *Daemon) resolveAuthoritativeCaller(ctx context.Context, callerParam string) (string, botCallerInfo, error) {
+	info, err := d.resolveBotCaller(ctx, callerParam)
 	if err != nil {
-		return "", roleCallerInfo{}, err
+		return "", botCallerInfo{}, err
 	}
 	caller := info.TerminalID
 	if caller == "" {
@@ -265,35 +265,35 @@ func sessionCommandReadOnly(cmd []string) bool {
 	return slices.Contains(cmd, "POSSE_READONLY=1")
 }
 
-// rejectReadOnlyRoleMutation 阻止只读会话（含绕过 PreToolUse 直连 possed.sock 的 Codex 只读沙箱）修改或删除全局角色/小队/SOUL。
-func (d *Daemon) rejectReadOnlyRoleMutation(ctx context.Context, callerParam string) error {
-	info, err := d.resolveRoleCaller(ctx, callerParam)
+// rejectReadOnlyBotMutation 阻止只读会话（含绕过 PreToolUse 直连 possed.sock 的 Codex 只读沙箱）修改或删除全局机器人/SOUL。
+func (d *Daemon) rejectReadOnlyBotMutation(ctx context.Context, callerParam string) error {
+	info, err := d.resolveBotCaller(ctx, callerParam)
 	if err != nil {
 		return err
 	}
 	if info.IsReadOnly {
-		return rpc.Errorf(rpc.CodeConflict, "read-only session cannot modify roles or squads")
+		return rpc.Errorf(rpc.CodeConflict, "read-only session cannot modify bots")
 	}
 	return nil
 }
 
-// resolveRoleForSelfOrParams 在 --self 模式下严格按调用终端反查权威 BotID（绝不信任客户端环境变量），否则按常规 id/role 查找。
-func (d *Daemon) resolveRoleForSelfOrParams(ctx context.Context, id, sel string, selfFlag bool, callerParam string) (store.Bot, roleCallerInfo, error) {
-	info, err := d.resolveRoleCaller(ctx, callerParam)
+// resolveBotForSelfOrParams 在 --self 模式下严格按调用终端反查权威 BotID（绝不信任客户端环境变量），否则按常规 id/bot 查找。
+func (d *Daemon) resolveBotForSelfOrParams(ctx context.Context, id, sel string, selfFlag bool, callerParam string) (store.Bot, botCallerInfo, error) {
+	info, err := d.resolveBotCaller(ctx, callerParam)
 	if err != nil {
-		return store.Bot{}, roleCallerInfo{}, err
+		return store.Bot{}, botCallerInfo{}, err
 	}
 	if selfFlag {
 		if strings.TrimSpace(id) != "" || strings.TrimSpace(sel) != "" {
-			return store.Bot{}, info, rpc.Errorf(rpc.CodeBadRequest, "cannot combine --self with explicit role")
+			return store.Bot{}, info, rpc.Errorf(rpc.CodeBadRequest, "cannot combine --self with explicit bot")
 		}
 		if info.BotID == "" {
-			return store.Bot{}, info, rpc.Errorf(rpc.CodeBadRequest, "current terminal is not bound to a role")
+			return store.Bot{}, info, rpc.Errorf(rpc.CodeBadRequest, "current terminal is not bound to a bot")
 		}
-		r, rerr := d.resolveRoleByParams(info.BotID, "")
+		r, rerr := d.resolveBotByParams(info.BotID, "")
 		return r, info, rerr
 	}
-	r, rerr := d.resolveRoleByParams(id, sel)
+	r, rerr := d.resolveBotByParams(id, sel)
 	return r, info, rerr
 }
 
@@ -317,11 +317,8 @@ var externalCallerAllowedRPCMethods = map[string]bool{
 	"task.inbox":             true,
 	"task.start":             true,
 	"bot.get":                true,
-	"role.get":               true,
 	"bot.soul.get":           true,
-	"role.soul.get":          true,
 	"bot.memory.get":         true,
-	"role.memory.get":        true,
 	"workspace.current":      true,
 	"daemon.status":          true,
 	"version":                true,
@@ -332,7 +329,7 @@ var externalCallerAllowedRPCMethods = map[string]bool{
 // authorizeExternalCallerRPC 在 RPC 分发前按内核 peerPID 校验外部轮次的最小方法白名单：
 // 只要对端进程属于正在执行 trust=external 轮次的托管终端，非白名单方法（如 history.*、project.*、lark.*、跨讨论列表、流式接管等）一律硬拒绝。
 func (d *Daemon) authorizeExternalCallerRPC(ctx context.Context, method string, stream bool) error {
-	info, err := d.resolveRoleCaller(ctx, "")
+	info, err := d.resolveBotCaller(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -349,7 +346,7 @@ func (d *Daemon) authorizeExternalCallerRPC(ctx context.Context, method string, 
 // 1. 宿主手动终端或非只读内部会话沿用原行为直接放行；
 // 2. trust=external 或只读终端必须绑定具体机器人，且目标 pluginID 显式命中该机器人的 AllowedPlugins 白名单，否则硬拒绝。
 func (d *Daemon) authorizePluginCLIExec(ctx context.Context, pluginID string) error {
-	info, err := d.resolveRoleCaller(ctx, "")
+	info, err := d.resolveBotCaller(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -370,27 +367,27 @@ func (d *Daemon) authorizePluginCLIExec(ctx context.Context, pluginID string) er
 	return nil
 }
 
-// authorizeRoleMemoryWrite 校验角色记忆写权限：
-// 1. 外部触发轮次（trust=external，无论 readonly/ask/skip）一律硬拒绝修改全局共享角色记忆，防跨用户投毒；
-// 2. 只读会话仅允许非飞书/非定时的交互会话对自身角色执行受限长度的 --append。
-func (d *Daemon) authorizeRoleMemoryWrite(info roleCallerInfo, selfFlag bool, target store.Bot, mode, content string) error {
+// authorizeBotMemoryWrite 校验机器人记忆写权限：
+// 1. 外部触发轮次（trust=external，无论 readonly/ask/skip）一律硬拒绝修改全局共享机器人记忆，防跨用户投毒；
+// 2. 只读会话仅允许非飞书/非定时的交互会话对自身机器人执行受限长度的 --append。
+func (d *Daemon) authorizeBotMemoryWrite(info botCallerInfo, selfFlag bool, target store.Bot, mode, content string) error {
 	if info.Trust == store.TrustExternal {
-		return rpc.Errorf(rpc.CodePermissionDenied, "external caller session cannot write shared role memory")
+		return rpc.Errorf(rpc.CodePermissionDenied, "external caller session cannot write shared bot memory")
 	}
 	if !info.IsReadOnly {
 		return nil
 	}
 	if info.IsLark || info.IsSchedule {
-		return rpc.Errorf(rpc.CodeConflict, "read-only background or channel session cannot write role memory")
+		return rpc.Errorf(rpc.CodeConflict, "read-only background or channel session cannot write bot memory")
 	}
 	if !selfFlag || info.BotID == "" || target.ID != info.BotID || mode != "append" {
-		return rpc.Errorf(rpc.CodeConflict, "read-only session can only append to its own role memory")
+		return rpc.Errorf(rpc.CodeConflict, "read-only session can only append to its own bot memory")
 	}
-	norm := normalizeRoleText(content)
+	norm := normalizeBotText(content)
 	if norm == "" {
 		return rpc.Errorf(rpc.CodeBadRequest, "append text is required")
 	}
-	if len(norm) > maxRoleReadOnlyAppendBytes {
+	if len(norm) > maxBotReadOnlyAppendBytes {
 		return rpc.Errorf(rpc.CodeBadRequest, "append text is too long")
 	}
 	return nil

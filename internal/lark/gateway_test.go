@@ -2027,33 +2027,30 @@ func (h *fakeChatOverrideHost) MutateChatOverride(botID, chatID string, mutate f
 }
 
 func TestGatewayChatOverridesAndSecurity(t *testing.T) {
-	customRole := "Focus on Posse development"
-	emptyRole := ""
 	bot := NormalizeBot(BotConfig{
 		ID: "lbot_1", Name: "Works Triage", Profile: "bot-a", Enabled: true,
 		WorkspaceID: "w_works", Agent: "antigravity", Model: "gemini-4", Effort: "high",
 		PermissionMode: PermAsk, TriggerPolicy: TriggerSelf,
-		Role: "Default Works triage role",
 		Chats: []ChatOverride{
 			{
 				ChatID: "oc_private", Name: "Posse Dev", WorkspaceID: "w_posse",
-				Agent: "codex", Role: &customRole, PermissionMode: PermSkip, NoMention: true,
+				Agent: "codex", PermissionMode: PermSkip, NoMention: true,
 			},
 			{
-				ChatID: "oc_open_grp", Name: "Team Helper", Role: &emptyRole,
+				ChatID: "oc_open_grp", Name: "Team Helper",
 				TriggerPolicy: TriggerGroup, NoMention: true,
 			},
 		},
 	})
 
-	// 1. EffectiveForChat 继承/覆写/无角色/切换 Agent 清空 Model&Effort
+	// 1. EffectiveForChat 继承/覆写/切换 Agent 清空 Model&Effort
 	eff, noMention := bot.EffectiveForChat("oc_private")
 	if !noMention || eff.Name != "Posse Dev" || eff.WorkspaceID != "w_posse" || eff.Agent != "codex" ||
-		eff.Model != "" || eff.Effort != "" || eff.Role != customRole || eff.PermissionMode != PermSkip {
+		eff.Model != "" || eff.Effort != "" || eff.PermissionMode != PermSkip {
 		t.Fatalf("unexpected effective config for oc_private: noMention=%v eff=%+v", noMention, eff)
 	}
 	effOpen, noMentionOpen := bot.EffectiveForChat("oc_open_grp")
-	if !noMentionOpen || effOpen.Role != "" || effOpen.Agent != "antigravity" || effOpen.Model != "gemini-4" {
+	if !noMentionOpen || effOpen.Agent != "antigravity" || effOpen.Model != "gemini-4" {
 		t.Fatalf("unexpected effective config for oc_open_grp: noMention=%v eff=%+v", noMentionOpen, effOpen)
 	}
 
@@ -2096,8 +2093,8 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 		t.Fatalf("expected progress card title to use bot name without redundant group name, got %s", lastCard)
 	}
 
-	// 3. 安全边界：全群可触发的群里，非主人仍不能执行管理类斜杠命令 /agent /ws /new /mention /role
-	for _, cmd := range []string{"/agent codex", "/ws w_posse", "/new", "/mention on", "/role hack"} {
+	// 3. 安全边界：全群可触发的群里，非主人仍不能执行管理类斜杠命令 /agent /ws /new /mention /bot
+	for _, cmd := range []string{"/agent codex", "/ws w_posse", "/new", "/mention on", "/bot hack"} {
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
 			MessageID: "om_nonowner_" + cmd, ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_colleague",
 			MessageType: "text", Content: cmd,
@@ -2116,28 +2113,28 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 		t.Fatalf("expected authorized group member /stop to reply instead of silent drop")
 	}
 
-	// 4. 主人在群内执行 /mention off 与 /role <角色名> 成功写入；未知角色不写
+	// 4. 主人在群内执行 /mention off 与 /bot <机器人名> 成功写入；未知机器人不写
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
 		MessageID: "om_owner_mention", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
 		MessageType: "text", Content: "/mention off",
 	})
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
-		MessageID: "om_owner_role", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
-		MessageType: "text", Content: "/role qa",
+		MessageID: "om_owner_bot", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
+		MessageType: "text", Content: "/bot qa",
 	})
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
-		MessageID: "om_owner_role_bad", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
-		MessageType: "text", Content: "/role nobody",
+		MessageID: "om_owner_bot_bad", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
+		MessageType: "text", Content: "/bot nobody",
 	})
 	if len(fh.mutated) != 2 || !fh.mutated[0].NoMention || fh.mutated[1].TargetBotID != "role_qa" {
-		t.Fatalf("expected owner /mention off and /role qa mutations, got %+v", fh.mutated)
+		t.Fatalf("expected owner /mention off and /bot qa mutations, got %+v", fh.mutated)
 	}
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
-		MessageID: "om_owner_role_inherit", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
-		MessageType: "text", Content: "/role inherit",
+		MessageID: "om_owner_bot_inherit", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
+		MessageType: "text", Content: "/bot inherit",
 	})
 	if len(fh.mutated) != 3 || fh.mutated[2].TargetBotID != "" {
-		t.Fatalf("expected /role inherit to clear chat role, got %+v", fh.mutated)
+		t.Fatalf("expected /bot inherit to clear chat bot, got %+v", fh.mutated)
 	}
 
 	// 5. parseBotChats 解析真实 +chat-list 输出

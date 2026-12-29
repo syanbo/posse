@@ -25,7 +25,7 @@ type taskMessage struct {
 }
 
 type taskInfo struct {
-	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, BotID, RoleName, Permission, Model, Effort, Group, Status, Summary, Report string
+	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, BotID, BotName, Permission, Model, Effort, Group, Status, Summary, Report string
 	Fast                                                                                                                                 *bool
 	DiscussionID                                                                                                                         string
 	Workspace, WorkspaceKind, Branch, BaseRef                                                                                            string
@@ -47,7 +47,7 @@ func caller() string { return os.Getenv("POSSE_TERMINAL_ID") }
 
 func cmdTaskStart(e *env, args []string) error {
 	fs := flag.NewFlagSet("task start", flag.ContinueOnError)
-	roleName := fs.String("role", "", "")
+	botName := fs.String("bot", "", "")
 	agentName := fs.String("agent", "", "")
 	var agentsList multiFlag
 	fs.Var(&agentsList, "agents", "")
@@ -82,8 +82,8 @@ func cmdTaskStart(e *env, args []string) error {
 	}
 	cwd, _ := os.Getwd()
 	if len(agentsList) > 0 {
-		if *agentName != "" || *roleName != "" || *model != "" || *effort != "" || fastOpt != nil || *dispatch || len(command) > 0 {
-			return fmt.Errorf("--agents cannot be combined with --agent, --role, --model, --effort, --fast/--no-fast, --dispatch, or -- command")
+		if *agentName != "" || *botName != "" || *model != "" || *effort != "" || fastOpt != nil || *dispatch || len(command) > 0 {
+			return fmt.Errorf("--agents cannot be combined with --agent, --bot, --model, --effort, --fast/--no-fast, --dispatch, or -- command")
 		}
 		var targets []agent.TargetSpec
 		for _, raw := range agentsList {
@@ -127,7 +127,7 @@ func cmdTaskStart(e *env, args []string) error {
 			fmt.Fprintf(e.out, "no need to wait: end your turn or keep working; Posse reminds you once the whole group settles, then run: posse task inbox --group %s\n", res.Group)
 		})
 	}
-	params := map[string]any{"caller": caller(), "cwd": cwd, "role": *roleName, "agent": *agentName, "model": *model, "effort": *effort, "command": command, "title": *title,
+	params := map[string]any{"caller": caller(), "cwd": cwd, "bot": *botName, "agent": *agentName, "model": *model, "effort": *effort, "command": command, "title": *title,
 		"spec": text, "workspace": *ws, "worktree": *worktree, "base": *base, "repos": splitList(*repos)}
 	if *noSetup {
 		params["noSetup"] = true
@@ -375,11 +375,11 @@ func cmdTaskShow(e *env, args []string) error {
 		}
 		fmt.Fprintf(e.out, "\ntitle: %s\n", t.Title)
 		if t.BotID != "" {
-			rLabel := t.BotID
-			if t.RoleName != "" {
-				rLabel = t.RoleName + " (" + t.BotID + ")"
+			bLabel := t.BotID
+			if t.BotName != "" {
+				bLabel = t.BotName + " (" + t.BotID + ")"
 			}
-			fmt.Fprintf(e.out, "role: %s\n", rLabel)
+			fmt.Fprintf(e.out, "bot: %s\n", bLabel)
 		}
 		prev := "" // 重新打开后还没再汇报：显示的是上一轮的
 		if t.Status == "running" {

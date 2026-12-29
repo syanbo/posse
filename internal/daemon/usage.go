@@ -681,7 +681,7 @@ func (d *Daemon) usageReport(ctx context.Context, raw json.RawMessage) (any, err
 	if p.Agent != "claude" {
 		return map[string]bool{"updated": false}, nil
 	}
-	callerInfo, cerr := d.resolveRoleCaller(ctx, p.Terminal)
+	callerInfo, cerr := d.resolveBotCaller(ctx, p.Terminal)
 	if cerr != nil {
 		return nil, cerr
 	}

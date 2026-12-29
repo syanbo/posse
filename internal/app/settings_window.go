@@ -480,7 +480,7 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 		{settingsRouteBuiltinSkills, "builtin-skills", m.BuiltinSkillsCoreTitle(), m.BuiltinSkillsCoreNote(),
 			kw(en.SettingsTabBuiltinSkills(), zh.SettingsTabBuiltinSkills(), en.BuiltinSkillsCoreTitle(), zh.BuiltinSkillsCoreTitle(),
 				en.BuiltinSkillsSyncTitle(), zh.BuiltinSkillsSyncTitle(), en.BuiltinSkillsPluginTitle(), zh.BuiltinSkillsPluginTitle(),
-				"skill skills posse-tasks posse-rename posse-learn posse-cli symlink claude antigravity")},
+				"skill skills posse-tasks posse-rename posse-cli symlink claude antigravity")},
 		{settingsRouteKeys, "keys", m.SettingsTabKeys(), m.KeysDoubleShift(),
 			kw(en.SettingsTabKeys(), zh.SettingsTabKeys(), en.KeysDoubleShift(), zh.KeysDoubleShift(), "shortcut keymap")},
 		{settingsRoutePlugins, "plugins", m.PluginsInstalledTitle(), m.PluginsInstalledNote(),

@@ -35,7 +35,7 @@ const (
 
 type taskInfo struct {
 	store.Task
-	RoleName      string                `json:"roleName,omitempty"`
+	BotName       string                `json:"botName,omitempty"`
 	Workspace     string                `json:"workspace"`
 	WorkspaceKind string                `json:"workspaceKind,omitempty"`
 	Branch        string                `json:"branch,omitempty"`
@@ -53,7 +53,7 @@ func (d *Daemon) taskInfo(t store.Task, questions map[string]int, idx *workspace
 	info := taskInfo{Task: t, Questions: questions[t.ID]}
 	if t.BotID != "" && d.store != nil {
 		if r, err := d.store.Bot(t.BotID); err == nil {
-			info.RoleName = r.Name
+			info.BotName = r.Name
 		}
 	}
 	var w store.Workspace
@@ -141,8 +141,6 @@ type taskStartParams struct {
 	NoSetup   bool     `json:"noSetup,omitempty"`
 	Bot       string   `json:"bot,omitempty"`
 	BotID     string   `json:"botId,omitempty"`
-	Role      string   `json:"role,omitempty"`
-	LegacyRID string   `json:"roleId,omitempty"`
 	Agent     string   `json:"agent"`
 	agent.Model
 	Command  []string `json:"command"` // 不用 agent 时直接运行的命令
@@ -201,7 +199,7 @@ func (d *Daemon) taskStartGroupRun(ctx context.Context, p taskStartGroupParams) 
 	if len(p.Targets) > maxTaskGroupSize {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "too many targets (%d/%d)", len(p.Targets), maxTaskGroupSize)
 	}
-	preCaller, cerr := d.resolveRoleCaller(ctx, p.Caller)
+	preCaller, cerr := d.resolveBotCaller(ctx, p.Caller)
 	if cerr != nil {
 		return nil, cerr
 	}
@@ -357,7 +355,7 @@ func (d *Daemon) taskStartGroupRun(ctx context.Context, p taskStartGroupParams) 
 	return taskGroupStartResult{Group: groupID, Tasks: out}, nil
 }
 
-func mapRolePermissionToAgent(perm string) string {
+func mapBotPermissionToAgent(perm string) string {
 	switch strings.ToLower(strings.TrimSpace(perm)) {
 	case store.BotPermReadOnly:
 		return agent.PermissionReadOnly
@@ -387,7 +385,7 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 	}
 	preCallerTrust := ""
 	var callerMaxPerm, callerMinSandbox string
-	if preCaller, cerr := d.resolveRoleCaller(ctx, p.Caller); cerr != nil {
+	if preCaller, cerr := d.resolveBotCaller(ctx, p.Caller); cerr != nil {
 		return taskInfo{}, false, false, cerr
 	} else {
 		preCallerTrust = preCaller.Trust
@@ -403,7 +401,7 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 			p.Caller = preCaller.TerminalID
 		}
 	}
-	roleSel := cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.Bot), strings.TrimSpace(p.LegacyRID), strings.TrimSpace(p.Role))
+	botSel := cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.Bot))
 	var dispatchOrigin *store.TaskOrigin
 	if p.Dispatch {
 		if isDesktopRequest(ctx) {
@@ -413,7 +411,7 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		d.dispatchMu.Lock()
 		defer d.dispatchMu.Unlock()
 
-		callerInfo, cerr := d.resolveRoleCaller(ctx, p.Caller)
+		callerInfo, cerr := d.resolveBotCaller(ctx, p.Caller)
 		if cerr != nil {
 			return taskInfo{}, false, false, cerr
 		}
@@ -433,8 +431,8 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		if merr != nil || m.Discussion == "" {
 			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "managed dispatch is only allowed from an active discussion member")
 		}
-		if roleSel == "" {
-			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch requires --role")
+		if botSel == "" {
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch requires --bot")
 		}
 		if len(p.Command) > 0 || p.Worktree != "" || p.Base != "" || len(p.Repos) > 0 || p.Workspace != "" || p.Agent != "" || !p.Model.IsZero() {
 			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "managed dispatch forbids worktree, workspace, agent, model, or command overrides")
@@ -487,17 +485,17 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 			QuoteMsgID:    quoteMsgID,
 		}
 	}
-	var rolePtr *store.Bot
+	var botPtr *store.Bot
 	var taskPerm, taskSandbox string
-	if roleSel != "" {
+	if botSel != "" {
 		if len(p.Command) > 0 {
-			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "role and command are exclusive")
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "bot and command are exclusive")
 		}
-		r, rerr := d.findScheduleRole(roleSel)
+		r, rerr := d.findScheduleBot(botSel)
 		if rerr != nil {
 			return taskInfo{}, false, false, rerr
 		}
-		rolePtr = &r
+		botPtr = &r
 		eff := agent.EffectivePolicy(r.Permission, r.Sandbox, callerMaxPerm, callerMinSandbox, preCallerTrust)
 		taskPerm = eff.Permission
 		if taskPerm == "" {
@@ -505,12 +503,12 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		}
 		taskSandbox = eff.Sandbox
 		if p.Dispatch && taskPerm != store.BotPermReadOnly {
-			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target role (got %q)", taskPerm)
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target bot (got %q)", taskPerm)
 		}
-		roleAgent := agent.NormalizeName(r.Agent)
+		botAgent := agent.NormalizeName(r.Agent)
 		if p.Agent == "" {
-			if roleAgent != "" {
-				p.Agent = roleAgent
+			if botAgent != "" {
+				p.Agent = botAgent
 			} else {
 				picked, perr := d.pickDefaultMemberAgentFor(taskPerm)
 				if perr != nil {
@@ -525,7 +523,7 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		if taskPerm == store.BotPermReadOnly && preCallerTrust == store.TrustExternal && !agent.SupportsExternalReadOnly(p.Agent) {
 			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "%s does not support external read-only mode", p.Agent)
 		}
-		if roleAgent == "" || p.Agent == roleAgent {
+		if botAgent == "" || p.Agent == botAgent {
 			if p.Model.Name == "" {
 				p.Model.Name = r.Model
 			}
@@ -569,23 +567,23 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 	if err != nil {
 		return taskInfo{}, false, false, err
 	}
-	roleID := ""
-	roleSoul := ""
-	roleMem := ""
-	if rolePtr != nil {
-		roleID = rolePtr.ID
-		roleSoul = d.roleSoulText(rolePtr.ID)
-		roleMem = d.roleMemorySection(rolePtr.ID)
+	botID := ""
+	botSoul := ""
+	botMem := ""
+	if botPtr != nil {
+		botID = botPtr.ID
+		botSoul = d.botSoulText(botPtr.ID)
+		botMem = d.botMemorySection(botPtr.ID)
 	}
 	t := store.Task{ID: store.NewID("k_"), Title: p.Title, Spec: p.Spec, Coordinator: p.Caller, WorkspaceID: w.ID,
-		Agent: p.Agent, BotID: roleID, Permission: taskPerm, Sandbox: taskSandbox, Model: p.Model.Name, Effort: p.Model.Effort, Fast: p.Model.Fast, Group: p.Group, Status: store.TaskRunning, CreatedAt: time.Now()}
+		Agent: p.Agent, BotID: botID, Permission: taskPerm, Sandbox: taskSandbox, Model: p.Model.Name, Effort: p.Model.Effort, Fast: p.Model.Fast, Group: p.Group, Status: store.TaskRunning, CreatedAt: time.Now()}
 	if t.Title == "" {
 		t.Title = firstLine(p.Spec, 60)
 	}
 	env := []string{"POSSE_TASK_ID=" + t.ID}
 	var notesDir string
-	if rolePtr != nil {
-		env = append(env, "POSSE_BOT_ID="+rolePtr.ID, "POSSE_ROLE_ID="+rolePtr.ID)
+	if botPtr != nil {
+		env = append(env, "POSSE_BOT_ID="+botPtr.ID)
 	}
 	if taskSandbox != "" {
 		env = append(env, "POSSE_SANDBOX="+taskSandbox)
@@ -609,7 +607,7 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		m := p.Model
 		m.Worker = true
 		if taskPerm != "" {
-			m.Permission = mapRolePermissionToAgent(taskPerm)
+			m.Permission = mapBotPermissionToAgent(taskPerm)
 		}
 		if taskSandbox != "" {
 			m.Sandbox = taskSandbox
@@ -617,7 +615,7 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		if notesDir != "" {
 			m.NotesDir = notesDir
 		}
-		s, err = d.startAgentLockedValidatedWithRole(w, dir, p.Agent, m, workerPromptWithRole(t, w, rolePtr, roleSoul, roleMem, dispatchOrigin != nil), p.Cols, p.Rows, roleID, env...)
+		s, err = d.startAgentLockedValidatedWithBot(w, dir, p.Agent, m, workerPromptWithBot(t, w, botPtr, botSoul, botMem, dispatchOrigin != nil), p.Cols, p.Rows, botID, env...)
 	}
 	if err != nil {
 		d.handoff.startMu.RUnlock()
@@ -718,10 +716,10 @@ func (d *Daemon) taskDepth(terminalID string) int {
 
 // workerPrompt 是交给 worker 的完整提示：怎么和派发方通信，然后是任务本身。
 func workerPrompt(t store.Task, w store.Workspace) string {
-	return workerPromptWithRole(t, w, nil, "", "", false)
+	return workerPromptWithBot(t, w, nil, "", "", false)
 }
 
-func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Bot, roleSoul, roleMemory string, isOrigin bool) string {
+func workerPromptWithBot(t store.Task, w store.Workspace, bot *store.Bot, botSoul, botMemory string, isOrigin bool) string {
 	who := "another agent"
 	if t.Coordinator == "" {
 		who = "the user, who follows this task in the Posse window"
@@ -752,10 +750,10 @@ func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Bot, role
 	} else if w.Kind == "worktree" {
 		fmt.Fprintf(&b, "\nYou work in your own git worktree on branch %s, created from %s. Commit your changes on this branch before reporting.\n", w.Branch, w.BaseRef)
 	}
-	if role != nil {
-		b.WriteString("\n=== ROLE ===\n")
-		fmt.Fprintf(&b, "Active Posse Role: %s", role.Name)
-		switch role.Permission {
+	if bot != nil {
+		b.WriteString("\n=== BOT ===\n")
+		fmt.Fprintf(&b, "Active Posse Bot: %s", bot.Name)
+		switch bot.Permission {
 		case store.BotPermReadOnly:
 			b.WriteString(" (read-only: inspect and report only; do not modify repository files or run mutating commands; reports may be written under $POSSE_NOTES/tasks/" + t.ID + "/)")
 		case store.BotPermAsk:
@@ -764,13 +762,13 @@ func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Bot, role
 			b.WriteString(" (auto-execute)")
 		}
 		b.WriteByte('\n')
-		writeRoleIdentitySection(&b, role.Description, roleSoul, "")
-		if capNote := roleCapabilityNote(*role); capNote != "" {
+		writeBotIdentitySection(&b, bot.Description, botSoul)
+		if capNote := botCapabilityNote(*bot); capNote != "" {
 			b.WriteString(capNote)
 			b.WriteByte('\n')
 		}
-		if strings.TrimSpace(roleMemory) != "" {
-			b.WriteString(strings.TrimSpace(roleMemory))
+		if strings.TrimSpace(botMemory) != "" {
+			b.WriteString(strings.TrimSpace(botMemory))
 			b.WriteByte('\n')
 		}
 	}
@@ -964,7 +962,7 @@ func (d *Daemon) isDispatchedTaskWorker(termID string) bool {
 // 先经 resolveRoleCaller 按内核 peerPID 解析真实调用方，防止只读子进程 env -u POSSE_TERMINAL_ID 绕过；
 // 托管 origin 任务仅允许同讨论内对应的主控成员（或宿主机外部/桌面用户）控制，子任务 worker 无法越权操作。
 func (d *Daemon) authorizeTaskCoordinator(ctx context.Context, t store.Task, caller string) error {
-	info, cerr := d.resolveRoleCaller(ctx, caller)
+	info, cerr := d.resolveBotCaller(ctx, caller)
 	if cerr != nil {
 		return cerr
 	}
@@ -1187,8 +1185,8 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 	if werr != nil {
 		return store.Task{}, oldOrigin, werr
 	}
-	var rolePtr *store.Bot
-	var roleSoul, roleMem string
+	var botPtr *store.Bot
+	var botSoul, botMem string
 	agentName := agent.NormalizeName(oldTask.Agent)
 	modelName := oldTask.Model
 	effort := oldTask.Effort
@@ -1202,14 +1200,14 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 			perm = store.BotPermAsk
 		}
 		if perm != store.BotPermReadOnly {
-			return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target role (got %q)", perm)
+			return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target bot (got %q)", perm)
 		}
-		rolePtr = &r
-		roleSoul = d.roleSoulText(r.ID)
-		roleMem = d.roleMemorySection(r.ID)
-		// 角色仍在时优先采用最新 agent/model/effort 配置，便于主人修正模型后直接点「重试」生效
-		if roleAgent := agent.NormalizeName(r.Agent); roleAgent != "" {
-			agentName = roleAgent
+		botPtr = &r
+		botSoul = d.botSoulText(r.ID)
+		botMem = d.botMemorySection(r.ID)
+		// 机器人仍在时优先采用最新 agent/model/effort 配置，便于主人修正模型后直接点「重试」生效
+		if botAgent := agent.NormalizeName(r.Agent); botAgent != "" {
+			agentName = botAgent
 		}
 		if strings.TrimSpace(r.Model) != "" {
 			modelName = r.Model
@@ -1218,7 +1216,7 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 			effort = r.Effort
 		}
 	} else if oldTask.Permission != store.BotPermReadOnly {
-		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target role (got %q)", oldTask.Permission)
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "managed dispatch requires a strict read-only target bot (got %q)", oldTask.Permission)
 	}
 	if agentName == "" {
 		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeBadRequest, "agent required (%s)", strings.Join(agent.Known, ", "))
@@ -1292,17 +1290,17 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 		newOrigin.CallerOpenID = strings.TrimSpace(callerOpenID)
 	}
 	env := []string{"POSSE_TASK_ID=" + t.ID, "POSSE_READONLY=1", "POSSE_SANDBOX=" + agent.SandboxReadOnly}
-	if rolePtr != nil {
-		env = append(env, "POSSE_BOT_ID="+rolePtr.ID, "POSSE_ROLE_ID="+rolePtr.ID)
+	if botPtr != nil {
+		env = append(env, "POSSE_BOT_ID="+botPtr.ID)
 	}
 	notesDir := d.taskNotesDir(w, t.ID)
 
 	d.handoff.startMu.RLock()
 	m.Worker = true
-	m.Permission = mapRolePermissionToAgent(store.BotPermReadOnly)
+	m.Permission = mapBotPermissionToAgent(store.BotPermReadOnly)
 	m.Sandbox = agent.SandboxReadOnly
 	m.NotesDir = notesDir
-	s, serr := d.startAgentLockedValidatedWithRole(w, "", agentName, m, workerPromptWithRole(t, w, rolePtr, roleSoul, roleMem, true), 0, 0, oldTask.BotID, env...)
+	s, serr := d.startAgentLockedValidatedWithBot(w, "", agentName, m, workerPromptWithBot(t, w, botPtr, botSoul, botMem, true), 0, 0, oldTask.BotID, env...)
 	if serr != nil {
 		d.handoff.startMu.RUnlock()
 		return store.Task{}, oldOrigin, serr
@@ -1887,7 +1885,7 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, err
 	}
 	defer finish()
-	callerInfo, _ := d.resolveRoleCaller(ctx, p.Caller)
+	callerInfo, _ := d.resolveBotCaller(ctx, p.Caller)
 	origin, hasOrigin := func() (store.TaskOrigin, bool) {
 		o, oerr := d.store.TaskOrigin(t.ID)
 		return o, oerr == nil

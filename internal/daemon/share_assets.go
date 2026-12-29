@@ -820,14 +820,14 @@ func writeAssetFileSafe(rootDir, relPath, content string, executable bool) (stri
 	return full, nil
 }
 
-// renameBotWithSuffix 生成同名冲突时的候选机器人名（"Name (2)" 等），先按上限截断基名防止超过 maxRoleNameRunes 锁死后续编辑。
+// renameBotWithSuffix 生成同名冲突时的候选机器人名（"Name (2)" 等），先按上限截断基名防止超过 maxBotNameRunes 锁死后续编辑。
 func renameBotWithSuffix(baseName string, attempt int) string {
-	baseName = trimRunes(strings.TrimSpace(baseName), maxRoleNameRunes)
+	baseName = trimRunes(strings.TrimSpace(baseName), maxBotNameRunes)
 	if attempt <= 0 {
 		return baseName
 	}
 	suffix := fmt.Sprintf(" (%d)", attempt+1)
-	keep := maxRoleNameRunes - utf8.RuneCountInString(suffix)
+	keep := maxBotNameRunes - utf8.RuneCountInString(suffix)
 	if keep < 1 {
 		keep = 1
 	}

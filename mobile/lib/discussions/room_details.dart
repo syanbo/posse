@@ -31,8 +31,6 @@ extension _DetailsViews on _DiscussionRoomState {
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (discText(m, 'role').isNotEmpty)
-            Text(discText(m, 'role'), maxLines: 2),
           if (meta.isNotEmpty)
             Text(meta, maxLines: 1, style: TextStyle(color: c.faint)),
           if (paused.isNotEmpty)
@@ -600,8 +598,7 @@ extension _DetailsViews on _DiscussionRoomState {
               ),
             ),
             if (editable &&
-                (discText(disc, 'botId').isNotEmpty ||
-                    discText(disc, 'botRoleId').isNotEmpty) &&
+                discText(disc, 'botId').isNotEmpty &&
                 widget.api.model.worktrees.any((w) => !w.isChat))
               RowTile(
                 leading: ReiconView(

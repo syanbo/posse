@@ -68,10 +68,9 @@ Bot 1:1 chats:
   posse bot generate <prompt> [--locale L]
   posse bot memory (<bot> | --self) [--set TEXT | --append TEXT | --clear]
   posse bot soul (<bot> | --self) [--set TEXT | --clear]
-  posse bot learn-guide
   posse agent models <agent> [--refresh]
 
-Attach L2 provenance anchors to MEMORY.md bullets (for example: ` + "`- [YYYY-MM-DD] rule (ref: path/file.go | commit SHA | TestName | session ID#seq)`" + `) and keep MEMORY.md within its 4000-byte prompt injection budget.
+Keep MEMORY.md concise and within its 4000-byte prompt injection budget.
 `,
 	"terminals": `# Posse Terminals Guide
 
@@ -118,11 +117,11 @@ Read-only OS sandbox (HOME denied by default, only private scratch writable; --n
 	"schedules": `# Posse Schedules Guide
 
   posse schedule list | show <schedule> [--limit N]
-  posse schedule create --name N --cron EXPR (--role R | --agent A|shell) (--workspace W | --project P) (--prompt P | --command CMD)
+  posse schedule create --name N --cron EXPR (--bot B | --agent A|shell) (--workspace W | --project P) (--prompt P | --command CMD)
   posse schedule update <schedule> [...]
   posse schedule reorder <schedule>...
   posse schedule export <schedule> [-o FILE] [--include-memory] [--no-assets]
-  posse schedule import (<FILE> | -) (--workspace W | --project P) [--name N] [--role-mode reuse|create|none] [--skill-mode bundle|reuse|none] [--no-scripts] [--enabled]
+  posse schedule import (<FILE> | -) (--workspace W | --project P) [--name N] [--bot-mode reuse|create|none] [--skill-mode bundle|reuse|none] [--no-scripts] [--enabled]
   posse schedule enable <schedule> | disable <schedule> | run <schedule> [--test]
   posse schedule cancel (<schedule> | --run RUN)
   posse schedule runs [<schedule>] [--limit N]
@@ -139,7 +138,7 @@ Read-only OS sandbox (HOME denied by default, only private scratch writable; --n
   posse lark add --profile P [...] | edit <app> [...]
   posse lark enable <app> | disable <app> | rm <app>
   posse lark chat list <app> [--joined] | set <app> <chatId> [...] | rm <app> <chatId> | senders <app> <chatId>
-  posse lark drafts [--bot ID] [--chat ID] [--all]
+  posse lark drafts [--app ID] [--chat ID] [--all]
   posse lark draft approve <draftId> | skip <draftId>
   posse lark resume <app> <chatId>
   posse lark style [--path FILE]

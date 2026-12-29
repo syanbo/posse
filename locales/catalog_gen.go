@@ -34027,40 +34027,6 @@ func (msgs Messages) LarkChatGroupContextNoMentionHint() string {
 	return Catalog.Format(msgs.locale, "larkChatGroupContextNoMentionHint", nil)
 }
 
-// LarkFieldRole says "Role & Instructions"
-// in the language the app shows.
-//
-// Form label for the bot's role prompt.
-func LarkFieldRole() string {
-	return Catalog.Say("larkFieldRole", nil)
-}
-
-// LarkFieldRole says "Role & Instructions"
-// in the language of msgs.
-//
-// Form label for the bot's role prompt.
-func (msgs Messages) LarkFieldRole() string {
-	return Catalog.Format(msgs.locale, "larkFieldRole", nil)
-}
-
-// LarkFieldRolePlaceholder says "Describe this bot’s responsibilities, workflow, preferred skills, or output format…"
-// in the language the app shows.
-//
-// Placeholder text inside the multi-line role & instructions textarea for a
-// Feishu bot.
-func LarkFieldRolePlaceholder() string {
-	return Catalog.Say("larkFieldRolePlaceholder", nil)
-}
-
-// LarkFieldRolePlaceholder says "Describe this bot’s responsibilities, workflow, preferred skills, or output format…"
-// in the language of msgs.
-//
-// Placeholder text inside the multi-line role & instructions textarea for a
-// Feishu bot.
-func (msgs Messages) LarkFieldRolePlaceholder() string {
-	return Catalog.Format(msgs.locale, "larkFieldRolePlaceholder", nil)
-}
-
 // LarkClear says "Clear"
 // in the language the app shows.
 //
@@ -34125,7 +34091,7 @@ func (msgs Messages) LarkChatsTitle() string {
 	return Catalog.Format(msgs.locale, "larkChatsTitle", nil)
 }
 
-// LarkChatsHint says "Override workspace, agent, or role per group"
+// LarkChatsHint says "Override workspace, agent, or bot per group"
 // in the language the app shows.
 //
 // Short explanation of per-group overrides under a Feishu bot.
@@ -34133,7 +34099,7 @@ func LarkChatsHint() string {
 	return Catalog.Say("larkChatsHint", nil)
 }
 
-// LarkChatsHint says "Override workspace, agent, or role per group"
+// LarkChatsHint says "Override workspace, agent, or bot per group"
 // in the language of msgs.
 //
 // Short explanation of per-group overrides under a Feishu bot.
@@ -36737,7 +36703,7 @@ func (msgs Messages) BotsPermSkipHint() string {
 	return Catalog.Format(msgs.locale, "botsPermSkipHint", nil)
 }
 
-// BotsNewTitle says "New Role"
+// BotsNewTitle says "New Bot"
 // in the language the app shows.
 //
 // Modal title when creating a new role.
@@ -36745,7 +36711,7 @@ func BotsNewTitle() string {
 	return Catalog.Say("botsNewTitle", nil)
 }
 
-// BotsNewTitle says "New Role"
+// BotsNewTitle says "New Bot"
 // in the language of msgs.
 //
 // Modal title when creating a new role.
@@ -36753,7 +36719,7 @@ func (msgs Messages) BotsNewTitle() string {
 	return Catalog.Format(msgs.locale, "botsNewTitle", nil)
 }
 
-// BotsNameLabel says "Role Name"
+// BotsNameLabel says "Bot Name"
 // in the language the app shows.
 //
 // Field label for role name.
@@ -36761,7 +36727,7 @@ func BotsNameLabel() string {
 	return Catalog.Say("botsNameLabel", nil)
 }
 
-// BotsNameLabel says "Role Name"
+// BotsNameLabel says "Bot Name"
 // in the language of msgs.
 //
 // Field label for role name.
@@ -36979,7 +36945,7 @@ func (msgs Messages) BotsPresetReviewerDesc() string {
 	return Catalog.Format(msgs.locale, "botsPresetReviewerDesc", nil)
 }
 
-// BotsDeleteConfirm says "Delete role “{name}”?"
+// BotsDeleteConfirm says "Delete bot “{name}”?"
 // in the language the app shows.
 //
 // Confirmation dialog title when deleting a global role.
@@ -36987,7 +36953,7 @@ func BotsDeleteConfirm(name string) string {
 	return Catalog.Say("botsDeleteConfirm", map[string]any{"name": name})
 }
 
-// BotsDeleteConfirm says "Delete role “{name}”?"
+// BotsDeleteConfirm says "Delete bot “{name}”?"
 // in the language of msgs.
 //
 // Confirmation dialog title when deleting a global role.
@@ -37063,7 +37029,7 @@ func (msgs Messages) BotsAvatarRemove() string {
 	return Catalog.Format(msgs.locale, "botsAvatarRemove", nil)
 }
 
-// BotsAvatarPickTitle says "Choose a Role Avatar"
+// BotsAvatarPickTitle says "Choose a Bot Avatar"
 // in the language the app shows.
 //
 // File chooser dialog title when picking a custom role avatar.
@@ -37071,7 +37037,7 @@ func BotsAvatarPickTitle() string {
 	return Catalog.Say("botsAvatarPickTitle", nil)
 }
 
-// BotsAvatarPickTitle says "Choose a Role Avatar"
+// BotsAvatarPickTitle says "Choose a Bot Avatar"
 // in the language of msgs.
 //
 // File chooser dialog title when picking a custom role avatar.
@@ -37113,7 +37079,7 @@ func (msgs Messages) BotsModalSearchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "botsModalSearchPlaceholder", nil)
 }
 
-// BotsModalPickRecipients says "Select Roles to Mention"
+// BotsModalPickRecipients says "Select Bots to Mention"
 // in the language the app shows.
 //
 // Title of the unified role modal when choosing recipients in a group chat.
@@ -37121,7 +37087,7 @@ func BotsModalPickRecipients() string {
 	return Catalog.Say("botsModalPickRecipients", nil)
 }
 
-// BotsModalPickRecipients says "Select Roles to Mention"
+// BotsModalPickRecipients says "Select Bots to Mention"
 // in the language of msgs.
 //
 // Title of the unified role modal when choosing recipients in a group chat.
@@ -37145,7 +37111,7 @@ func (msgs Messages) BotsModalTemplateNone() string {
 	return Catalog.Format(msgs.locale, "botsModalTemplateNone", nil)
 }
 
-// BotsModalBrowseOrNew says "Browse All / New Role…"
+// BotsModalBrowseOrNew says "Browse All / New Bot…"
 // in the language the app shows.
 //
 // Menu and @-popup footer action that opens the unified role modal to
@@ -37154,7 +37120,7 @@ func BotsModalBrowseOrNew() string {
 	return Catalog.Say("botsModalBrowseOrNew", nil)
 }
 
-// BotsModalBrowseOrNew says "Browse All / New Role…"
+// BotsModalBrowseOrNew says "Browse All / New Bot…"
 // in the language of msgs.
 //
 // Menu and @-popup footer action that opens the unified role modal to
@@ -37163,7 +37129,7 @@ func (msgs Messages) BotsModalBrowseOrNew() string {
 	return Catalog.Format(msgs.locale, "botsModalBrowseOrNew", nil)
 }
 
-// BotsModalSelectedCount says "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}"
+// BotsModalSelectedCount says "{count, plural, =0 {No bot selected (everyone)} one {1 bot selected} other {# bots selected}}"
 // in the language the app shows.
 //
 // Footer selection summary in multi-select mode of the unified role modal.
@@ -37171,7 +37137,7 @@ func BotsModalSelectedCount(count int) string {
 	return Catalog.Say("botsModalSelectedCount", map[string]any{"count": count})
 }
 
-// BotsModalSelectedCount says "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}"
+// BotsModalSelectedCount says "{count, plural, =0 {No bot selected (everyone)} one {1 bot selected} other {# bots selected}}"
 // in the language of msgs.
 //
 // Footer selection summary in multi-select mode of the unified role modal.
@@ -37179,7 +37145,7 @@ func (msgs Messages) BotsModalSelectedCount(count int) string {
 	return Catalog.Format(msgs.locale, "botsModalSelectedCount", map[string]any{"count": count})
 }
 
-// BotsModalNoMatches says "No matching roles"
+// BotsModalNoMatches says "No matching bots"
 // in the language the app shows.
 //
 // Empty search result text inside the unified role modal.
@@ -37187,7 +37153,7 @@ func BotsModalNoMatches() string {
 	return Catalog.Say("botsModalNoMatches", nil)
 }
 
-// BotsModalNoMatches says "No matching roles"
+// BotsModalNoMatches says "No matching bots"
 // in the language of msgs.
 //
 // Empty search result text inside the unified role modal.
@@ -37213,7 +37179,7 @@ func (msgs Messages) BotsModalConfirm() string {
 	return Catalog.Format(msgs.locale, "botsModalConfirm", nil)
 }
 
-// BotsPresetsAdded says "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}"
+// BotsPresetsAdded says "{count, plural, one {Imported 1 starter bot} other {Imported # starter bots}}"
 // in the language the app shows.
 //
 // Feedback text shown after importing missing starter preset roles.
@@ -37221,7 +37187,7 @@ func BotsPresetsAdded(count int) string {
 	return Catalog.Say("botsPresetsAdded", map[string]any{"count": count})
 }
 
-// BotsPresetsAdded says "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}"
+// BotsPresetsAdded says "{count, plural, one {Imported 1 starter bot} other {Imported # starter bots}}"
 // in the language of msgs.
 //
 // Feedback text shown after importing missing starter preset roles.
@@ -37229,7 +37195,7 @@ func (msgs Messages) BotsPresetsAdded(count int) string {
 	return Catalog.Format(msgs.locale, "botsPresetsAdded", map[string]any{"count": count})
 }
 
-// BotsPresetsAllExist says "All starter roles are already in your library."
+// BotsPresetsAllExist says "All starter bots are already in your library."
 // in the language the app shows.
 //
 // Feedback text shown when importing starter roles finds all presets
@@ -37238,7 +37204,7 @@ func BotsPresetsAllExist() string {
 	return Catalog.Say("botsPresetsAllExist", nil)
 }
 
-// BotsPresetsAllExist says "All starter roles are already in your library."
+// BotsPresetsAllExist says "All starter bots are already in your library."
 // in the language of msgs.
 //
 // Feedback text shown when importing starter roles finds all presets
@@ -37301,7 +37267,7 @@ func (msgs Messages) BotsRepoImport() string {
 	return Catalog.Format(msgs.locale, "botsRepoImport", nil)
 }
 
-// BotsRepoImported says "Saved “{name}” to your role library"
+// BotsRepoImported says "Saved “{name}” to your bot library"
 // in the language the app shows.
 //
 // Notice shown after importing a repository-discovered role into the local
@@ -37310,7 +37276,7 @@ func BotsRepoImported(name string) string {
 	return Catalog.Say("botsRepoImported", map[string]any{"name": name})
 }
 
-// BotsRepoImported says "Saved “{name}” to your role library"
+// BotsRepoImported says "Saved “{name}” to your bot library"
 // in the language of msgs.
 //
 // Notice shown after importing a repository-discovered role into the local
@@ -37353,7 +37319,7 @@ func (msgs Messages) BotsEditTabCaps() string {
 	return Catalog.Format(msgs.locale, "botsEditTabCaps", nil)
 }
 
-// BotsAIGenPlaceholder says "Describe the role you want (e.g. Go concurrency reviewer)…"
+// BotsAIGenPlaceholder says "Describe the bot you want (e.g. Go concurrency reviewer)…"
 // in the language the app shows.
 //
 // Placeholder for the one-sentence AI role generator input.
@@ -37361,7 +37327,7 @@ func BotsAIGenPlaceholder() string {
 	return Catalog.Say("botsAIGenPlaceholder", nil)
 }
 
-// BotsAIGenPlaceholder says "Describe the role you want (e.g. Go concurrency reviewer)…"
+// BotsAIGenPlaceholder says "Describe the bot you want (e.g. Go concurrency reviewer)…"
 // in the language of msgs.
 //
 // Placeholder for the one-sentence AI role generator input.
@@ -37451,7 +37417,7 @@ func (msgs Messages) BotsWritePathsPlaceholder() string {
 	return Catalog.Format(msgs.locale, "botsWritePathsPlaceholder", nil)
 }
 
-// BotsWritePathsReadOnlyHint says "Read-only roles cannot modify any files."
+// BotsWritePathsReadOnlyHint says "Read-only bots cannot modify any files."
 // in the language the app shows.
 //
 // Hint shown in place of write path controls when role permission is
@@ -37460,7 +37426,7 @@ func BotsWritePathsReadOnlyHint() string {
 	return Catalog.Say("botsWritePathsReadOnlyHint", nil)
 }
 
-// BotsWritePathsReadOnlyHint says "Read-only roles cannot modify any files."
+// BotsWritePathsReadOnlyHint says "Read-only bots cannot modify any files."
 // in the language of msgs.
 //
 // Hint shown in place of write path controls when role permission is
@@ -37667,7 +37633,7 @@ func (msgs Messages) BotsChipRemove() string {
 	return Catalog.Format(msgs.locale, "botsChipRemove", nil)
 }
 
-// BotsMemoryHint says "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
+// BotsMemoryHint says "Injected into bot chats, terminals, tasks, and schedules."
 // in the language the app shows.
 //
 // Explanation of how role long-term memory is stored and injected.
@@ -37675,7 +37641,7 @@ func BotsMemoryHint() string {
 	return Catalog.Say("botsMemoryHint", nil)
 }
 
-// BotsMemoryHint says "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
+// BotsMemoryHint says "Injected into bot chats, terminals, tasks, and schedules."
 // in the language of msgs.
 //
 // Explanation of how role long-term memory is stored and injected.
@@ -37683,7 +37649,7 @@ func (msgs Messages) BotsMemoryHint() string {
 	return Catalog.Format(msgs.locale, "botsMemoryHint", nil)
 }
 
-// BotsMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this role…"
+// BotsMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this bot…"
 // in the language the app shows.
 //
 // Placeholder text inside the role long-term memory text area.
@@ -37691,7 +37657,7 @@ func BotsMemoryPlaceholder() string {
 	return Catalog.Say("botsMemoryPlaceholder", nil)
 }
 
-// BotsMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this role…"
+// BotsMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this bot…"
 // in the language of msgs.
 //
 // Placeholder text inside the role long-term memory text area.
@@ -37811,7 +37777,7 @@ func (msgs Messages) BotsRepoScanLabel() string {
 	return Catalog.Format(msgs.locale, "botsRepoScanLabel", nil)
 }
 
-// BotsRepoEmpty says "No role definitions found in this workspace."
+// BotsRepoEmpty says "No bot definitions found in this workspace."
 // in the language the app shows.
 //
 // Empty state text when no repository role files exist in the selected
@@ -37820,7 +37786,7 @@ func BotsRepoEmpty() string {
 	return Catalog.Say("botsRepoEmpty", nil)
 }
 
-// BotsRepoEmpty says "No role definitions found in this workspace."
+// BotsRepoEmpty says "No bot definitions found in this workspace."
 // in the language of msgs.
 //
 // Empty state text when no repository role files exist in the selected
@@ -38007,7 +37973,7 @@ func (msgs Messages) BotsUsageTermBadge() string {
 	return Catalog.Format(msgs.locale, "botsUsageTermBadge", nil)
 }
 
-// BotsDeleteBlockedTitle says "Can’t delete role “{name}”"
+// BotsDeleteBlockedTitle says "Can’t delete bot “{name}”"
 // in the language the app shows.
 //
 // Dialog title when a role is blocked from deletion by strong bindings.
@@ -38015,7 +37981,7 @@ func BotsDeleteBlockedTitle(name string) string {
 	return Catalog.Say("botsDeleteBlockedTitle", map[string]any{"name": name})
 }
 
-// BotsDeleteBlockedTitle says "Can’t delete role “{name}”"
+// BotsDeleteBlockedTitle says "Can’t delete bot “{name}”"
 // in the language of msgs.
 //
 // Dialog title when a role is blocked from deletion by strong bindings.
@@ -38023,7 +37989,7 @@ func (msgs Messages) BotsDeleteBlockedTitle(name string) string {
 	return Catalog.Format(msgs.locale, "botsDeleteBlockedTitle", map[string]any{"name": name})
 }
 
-// BotsDeleteBlockedBody says "Unbind or replace this role in {refs} before deleting."
+// BotsDeleteBlockedBody says "Unbind or replace this bot in {refs} before deleting."
 // in the language the app shows.
 //
 // Dialog body listing the schedules or Feishu bots blocking role deletion.
@@ -38031,7 +37997,7 @@ func BotsDeleteBlockedBody(refs string) string {
 	return Catalog.Say("botsDeleteBlockedBody", map[string]any{"refs": refs})
 }
 
-// BotsDeleteBlockedBody says "Unbind or replace this role in {refs} before deleting."
+// BotsDeleteBlockedBody says "Unbind or replace this bot in {refs} before deleting."
 // in the language of msgs.
 //
 // Dialog body listing the schedules or Feishu bots blocking role deletion.
@@ -38137,7 +38103,7 @@ func (msgs Messages) BotsSoulInsertTemplate() string {
 	return Catalog.Format(msgs.locale, "botsSoulInsertTemplate", nil)
 }
 
-// BotsSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, c…"
+// BotsSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Positioning and core perspective:\n- Tone: lead with conclusions, stay concise, cite e…"
 // in the language the app shows.
 //
 // Starter Markdown template inserted into SOUL.md.
@@ -38145,7 +38111,7 @@ func BotsSoulTemplateBody(name string) string {
 	return Catalog.Say("botsSoulTemplateBody", map[string]any{"name": name})
 }
 
-// BotsSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, c…"
+// BotsSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Positioning and core perspective:\n- Tone: lead with conclusions, stay concise, cite e…"
 // in the language of msgs.
 //
 // Starter Markdown template inserted into SOUL.md.
@@ -38241,7 +38207,7 @@ func (msgs Messages) BotsCurrentWorkspaceTag() string {
 	return Catalog.Format(msgs.locale, "botsCurrentWorkspaceTag", nil)
 }
 
-// BotsPickMultiPlaceholder says "Filter roles…"
+// BotsPickMultiPlaceholder says "Filter bots…"
 // in the language the app shows.
 //
 // Placeholder for the search input inside the compact multi-select role
@@ -38250,7 +38216,7 @@ func BotsPickMultiPlaceholder() string {
 	return Catalog.Say("botsPickMultiPlaceholder", nil)
 }
 
-// BotsPickMultiPlaceholder says "Filter roles…"
+// BotsPickMultiPlaceholder says "Filter bots…"
 // in the language of msgs.
 //
 // Placeholder for the search input inside the compact multi-select role
@@ -38409,7 +38375,7 @@ func (msgs Messages) GroupChatOpen() string {
 	return Catalog.Format(msgs.locale, "groupChatOpen", nil)
 }
 
-// GroupChatRoleBadge says "Role"
+// GroupChatRoleBadge says "Bot"
 // in the language the app shows.
 //
 // Short tag shown next to a global role in the group chat @ picker or
@@ -38418,7 +38384,7 @@ func GroupChatRoleBadge() string {
 	return Catalog.Say("groupChatRoleBadge", nil)
 }
 
-// GroupChatRoleBadge says "Role"
+// GroupChatRoleBadge says "Bot"
 // in the language of msgs.
 //
 // Short tag shown next to a global role in the group chat @ picker or
@@ -40087,7 +40053,7 @@ func (msgs Messages) SchedRoleLabel() string {
 	return Catalog.Format(msgs.locale, "schedRoleLabel", nil)
 }
 
-// SchedRoleNone says "No role (manual)"
+// SchedRoleNone says "No bot (manual)"
 // in the language the app shows.
 //
 // Schedule dialog: option to configure agent and permission manually
@@ -40096,7 +40062,7 @@ func SchedRoleNone() string {
 	return Catalog.Say("schedRoleNone", nil)
 }
 
-// SchedRoleNone says "No role (manual)"
+// SchedRoleNone says "No bot (manual)"
 // in the language of msgs.
 //
 // Schedule dialog: option to configure agent and permission manually
@@ -40105,7 +40071,7 @@ func (msgs Messages) SchedRoleNone() string {
 	return Catalog.Format(msgs.locale, "schedRoleNone", nil)
 }
 
-// SchedRoleInheritedHint says "Engine, model, and permission follow this role automatically on every run."
+// SchedRoleInheritedHint says "Engine, model, and permission follow this bot automatically on every run."
 // in the language the app shows.
 //
 // Schedule dialog: hint shown when a global role is bound to the schedule.
@@ -40113,7 +40079,7 @@ func SchedRoleInheritedHint() string {
 	return Catalog.Say("schedRoleInheritedHint", nil)
 }
 
-// SchedRoleInheritedHint says "Engine, model, and permission follow this role automatically on every run."
+// SchedRoleInheritedHint says "Engine, model, and permission follow this bot automatically on every run."
 // in the language of msgs.
 //
 // Schedule dialog: hint shown when a global role is bound to the schedule.
@@ -40581,7 +40547,7 @@ func (msgs Messages) SchedImportSkipDowngrade() string {
 	return Catalog.Format(msgs.locale, "schedImportSkipDowngrade", nil)
 }
 
-// SchedImportTrustedScriptsHint says "Trusted script allowlists from the source role are not imported for safety."
+// SchedImportTrustedScriptsHint says "Trusted script allowlists from the source bot are not imported for safety."
 // in the language the app shows.
 //
 // Notice shown in the schedule import preview when the source role had
@@ -40590,7 +40556,7 @@ func SchedImportTrustedScriptsHint() string {
 	return Catalog.Say("schedImportTrustedScriptsHint", nil)
 }
 
-// SchedImportTrustedScriptsHint says "Trusted script allowlists from the source role are not imported for safety."
+// SchedImportTrustedScriptsHint says "Trusted script allowlists from the source bot are not imported for safety."
 // in the language of msgs.
 //
 // Notice shown in the schedule import preview when the source role had
@@ -45601,7 +45567,7 @@ func (msgs Messages) DiscMemoryEditFull() string {
 	return Catalog.Format(msgs.locale, "discMemoryEditFull", nil)
 }
 
-// DiscSoulTitle says "Role Principles"
+// DiscSoulTitle says "Bot Principles"
 // in the language the app shows.
 //
 // Section title for bot SOUL.md summary in the Memory inspector tab.
@@ -45609,7 +45575,7 @@ func DiscSoulTitle() string {
 	return Catalog.Say("discSoulTitle", nil)
 }
 
-// DiscSoulTitle says "Role Principles"
+// DiscSoulTitle says "Bot Principles"
 // in the language of msgs.
 //
 // Section title for bot SOUL.md summary in the Memory inspector tab.
@@ -50757,7 +50723,7 @@ func (msgs Messages) LarkUserChatsTitle() string {
 	return Catalog.Format(msgs.locale, "larkUserChatsTitle", nil)
 }
 
-// LarkUserChatsHint says "Configure role and outbound mode per group or colleague DM"
+// LarkUserChatsHint says "Configure bot and outbound mode per group or colleague DM"
 // in the language the app shows.
 //
 // Subtitle explaining per-chat configuration under a personal Feishu
@@ -50766,7 +50732,7 @@ func LarkUserChatsHint() string {
 	return Catalog.Say("larkUserChatsHint", nil)
 }
 
-// LarkUserChatsHint says "Configure role and outbound mode per group or colleague DM"
+// LarkUserChatsHint says "Configure bot and outbound mode per group or colleague DM"
 // in the language of msgs.
 //
 // Subtitle explaining per-chat configuration under a personal Feishu
@@ -53365,22 +53331,6 @@ func (msgs Messages) BuiltinSkillsRenameDesc() string {
 	return Catalog.Format(msgs.locale, "builtinSkillsRenameDesc", nil)
 }
 
-// BuiltinSkillsLearnDesc says "Turn reusable session lessons into reviewable proposals for role MEMORY.md, SOUL.md, or AGENTS.md."
-// in the language the app shows.
-//
-// Short description for the posse-learn built-in skill.
-func BuiltinSkillsLearnDesc() string {
-	return Catalog.Say("builtinSkillsLearnDesc", nil)
-}
-
-// BuiltinSkillsLearnDesc says "Turn reusable session lessons into reviewable proposals for role MEMORY.md, SOUL.md, or AGENTS.md."
-// in the language of msgs.
-//
-// Short description for the posse-learn built-in skill.
-func (msgs Messages) BuiltinSkillsLearnDesc() string {
-	return Catalog.Format(msgs.locale, "builtinSkillsLearnDesc", nil)
-}
-
 // BuiltinSkillsCLIDesc says "Operate workspaces, bots, schedules, Feishu bridges, and remote hosts via posse CLI."
 // in the language the app shows.
 //
@@ -55703,7 +55653,7 @@ func (msgs Messages) LarkSetupStep2() string {
 	return Catalog.Format(msgs.locale, "larkSetupStep2", nil)
 }
 
-// LarkSetupStep3 says "3. Chat & Role"
+// LarkSetupStep3 says "3. Chat & Bot"
 // in the language the app shows.
 //
 // Step 3 label in the personal Feishu setup wizard.
@@ -55711,7 +55661,7 @@ func LarkSetupStep3() string {
 	return Catalog.Say("larkSetupStep3", nil)
 }
 
-// LarkSetupStep3 says "3. Chat & Role"
+// LarkSetupStep3 says "3. Chat & Bot"
 // in the language of msgs.
 //
 // Step 3 label in the personal Feishu setup wizard.
@@ -56395,7 +56345,7 @@ func (msgs Messages) LarkSetupChatEmpty() string {
 	return Catalog.Format(msgs.locale, "larkSetupChatEmpty", nil)
 }
 
-// LarkSetupRoleTitle says "Bind receiving role"
+// LarkSetupRoleTitle says "Bind receiving bot"
 // in the language the app shows.
 //
 // Section title for binding a role in Step 3.
@@ -56403,7 +56353,7 @@ func LarkSetupRoleTitle() string {
 	return Catalog.Say("larkSetupRoleTitle", nil)
 }
 
-// LarkSetupRoleTitle says "Bind receiving role"
+// LarkSetupRoleTitle says "Bind receiving bot"
 // in the language of msgs.
 //
 // Section title for binding a role in Step 3.
@@ -56411,7 +56361,7 @@ func (msgs Messages) LarkSetupRoleTitle() string {
 	return Catalog.Format(msgs.locale, "larkSetupRoleTitle", nil)
 }
 
-// LarkSetupRoleNew says "New dedicated role"
+// LarkSetupRoleNew says "New dedicated bot"
 // in the language the app shows.
 //
 // Segment option to create a dedicated role for personal Feishu chats.
@@ -56419,7 +56369,7 @@ func LarkSetupRoleNew() string {
 	return Catalog.Say("larkSetupRoleNew", nil)
 }
 
-// LarkSetupRoleNew says "New dedicated role"
+// LarkSetupRoleNew says "New dedicated bot"
 // in the language of msgs.
 //
 // Segment option to create a dedicated role for personal Feishu chats.
@@ -56427,7 +56377,7 @@ func (msgs Messages) LarkSetupRoleNew() string {
 	return Catalog.Format(msgs.locale, "larkSetupRoleNew", nil)
 }
 
-// LarkSetupRoleExisting says "Existing global role"
+// LarkSetupRoleExisting says "Existing global bot"
 // in the language the app shows.
 //
 // Segment option to reuse an existing global role.
@@ -56435,7 +56385,7 @@ func LarkSetupRoleExisting() string {
 	return Catalog.Say("larkSetupRoleExisting", nil)
 }
 
-// LarkSetupRoleExisting says "Existing global role"
+// LarkSetupRoleExisting says "Existing global bot"
 // in the language of msgs.
 //
 // Segment option to reuse an existing global role.
@@ -56443,7 +56393,7 @@ func (msgs Messages) LarkSetupRoleExisting() string {
 	return Catalog.Format(msgs.locale, "larkSetupRoleExisting", nil)
 }
 
-// LarkSetupRoleName says "Role Name"
+// LarkSetupRoleName says "Bot Name"
 // in the language the app shows.
 //
 // Input label for the new dedicated role name.
@@ -56451,7 +56401,7 @@ func LarkSetupRoleName() string {
 	return Catalog.Say("larkSetupRoleName", nil)
 }
 
-// LarkSetupRoleName says "Role Name"
+// LarkSetupRoleName says "Bot Name"
 // in the language of msgs.
 //
 // Input label for the new dedicated role name.
@@ -56491,7 +56441,7 @@ func (msgs Messages) LarkSetupRolePerm() string {
 	return Catalog.Format(msgs.locale, "larkSetupRolePerm", nil)
 }
 
-// LarkSetupRoleExistingHint says "Reusing an existing global role shares its settings across all chats bound to it."
+// LarkSetupRoleExistingHint says "Reusing an existing global bot shares its settings across all chats bound to it."
 // in the language the app shows.
 //
 // Hint warning that global role changes affect every chat bound to that
@@ -56500,7 +56450,7 @@ func LarkSetupRoleExistingHint() string {
 	return Catalog.Say("larkSetupRoleExistingHint", nil)
 }
 
-// LarkSetupRoleExistingHint says "Reusing an existing global role shares its settings across all chats bound to it."
+// LarkSetupRoleExistingHint says "Reusing an existing global bot shares its settings across all chats bound to it."
 // in the language of msgs.
 //
 // Hint warning that global role changes affect every chat bound to that
@@ -57085,7 +57035,7 @@ func (msgs Messages) LarkSetupChatSearchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "larkSetupChatSearchPlaceholder", nil)
 }
 
-// LarkSetupCodexUnsafeWarn says "Personal Feishu Codex roles require Ask permission with workspace sandbox and Draft outbound (Skip or host sandbox is…"
+// LarkSetupCodexUnsafeWarn says "Personal Feishu Codex bots require Ask permission with workspace sandbox and Draft outbound (Skip or host sandbox is …"
 // in the language the app shows.
 //
 // Safety guard message blocking Codex roles with Skip permission or host
@@ -57094,7 +57044,7 @@ func LarkSetupCodexUnsafeWarn() string {
 	return Catalog.Say("larkSetupCodexUnsafeWarn", nil)
 }
 
-// LarkSetupCodexUnsafeWarn says "Personal Feishu Codex roles require Ask permission with workspace sandbox and Draft outbound (Skip or host sandbox is…"
+// LarkSetupCodexUnsafeWarn says "Personal Feishu Codex bots require Ask permission with workspace sandbox and Draft outbound (Skip or host sandbox is …"
 // in the language of msgs.
 //
 // Safety guard message blocking Codex roles with Skip permission or host
@@ -57385,7 +57335,7 @@ func (msgs Messages) LarkStyleLearnMePrefix(text string) string {
 	return Catalog.Format(msgs.locale, "larkStyleLearnMePrefix", map[string]any{"text": text})
 }
 
-// LarkStyleLearnTargetRole says "Target Agent Role"
+// LarkStyleLearnTargetRole says "Target Bot"
 // in the language the app shows.
 //
 // Label for selecting which local bot role opens the stop-slop-zh style
@@ -57394,7 +57344,7 @@ func LarkStyleLearnTargetRole() string {
 	return Catalog.Say("larkStyleLearnTargetRole", nil)
 }
 
-// LarkStyleLearnTargetRole says "Target Agent Role"
+// LarkStyleLearnTargetRole says "Target Bot"
 // in the language of msgs.
 //
 // Label for selecting which local bot role opens the stop-slop-zh style
@@ -57453,7 +57403,7 @@ func (msgs Messages) LarkStyleLearnStart() string {
 	return Catalog.Format(msgs.locale, "larkStyleLearnStart", nil)
 }
 
-// LarkStyleLearnNoRoles says "No local bot role yet; copy the prompt and paste it into any agent session."
+// LarkStyleLearnNoRoles says "No local bot yet; copy the prompt and paste it into any agent session."
 // in the language the app shows.
 //
 // Hint shown when no local bot role exists to open a learning chat
@@ -57462,7 +57412,7 @@ func LarkStyleLearnNoRoles() string {
 	return Catalog.Say("larkStyleLearnNoRoles", nil)
 }
 
-// LarkStyleLearnNoRoles says "No local bot role yet; copy the prompt and paste it into any agent session."
+// LarkStyleLearnNoRoles says "No local bot yet; copy the prompt and paste it into any agent session."
 // in the language of msgs.
 //
 // Hint shown when no local bot role exists to open a learning chat
@@ -57553,7 +57503,7 @@ func (msgs Messages) LarkBotSetupTitle() string {
 	return Catalog.Format(msgs.locale, "larkBotSetupTitle", nil)
 }
 
-// LarkBotSetupStep2 says "2. Checklist & Role"
+// LarkBotSetupStep2 says "2. Checklist & Bot"
 // in the language the app shows.
 //
 // Step 2 label in the Feishu App (Bot) setup wizard.
@@ -57561,7 +57511,7 @@ func LarkBotSetupStep2() string {
 	return Catalog.Say("larkBotSetupStep2", nil)
 }
 
-// LarkBotSetupStep2 says "2. Checklist & Role"
+// LarkBotSetupStep2 says "2. Checklist & Bot"
 // in the language of msgs.
 //
 // Step 2 label in the Feishu App (Bot) setup wizard.
@@ -57715,7 +57665,7 @@ func (msgs Messages) LarkBotSetupCheck3() string {
 	return Catalog.Format(msgs.locale, "larkBotSetupCheck3", nil)
 }
 
-// LarkBotSetupConfigTitle says "Connection & Default Role"
+// LarkBotSetupConfigTitle says "Connection & Default Bot"
 // in the language the app shows.
 //
 // Card title for naming the Bot connection and choosing its default
@@ -57724,7 +57674,7 @@ func LarkBotSetupConfigTitle() string {
 	return Catalog.Say("larkBotSetupConfigTitle", nil)
 }
 
-// LarkBotSetupConfigTitle says "Connection & Default Role"
+// LarkBotSetupConfigTitle says "Connection & Default Bot"
 // in the language of msgs.
 //
 // Card title for naming the Bot connection and choosing its default

@@ -191,23 +191,23 @@ func TestClaudeStatusLineKeepsUsers(t *testing.T) {
 	}
 }
 
-func TestGrokRoleBriefInjectsRulesOnlyWhenSet(t *testing.T) {
+func TestGrokBotBriefInjectsRulesOnlyWhenSet(t *testing.T) {
 	l := Launcher{Exe: "/bin/posse", Home: t.TempDir()}
 	SetPermissionMode(l.Home, PermissionAsk)
 
-	brief := "Active Posse Role: Security\nRole Soul & Instructions:\nNever leak secrets."
-	got, err := l.Launch("grok", Model{RoleBrief: brief}, "")
+	brief := "Active Posse Bot: Security\nBot Soul & Instructions:\nNever leak secrets."
+	got, err := l.Launch("grok", Model{BotBrief: brief}, "")
 	if err != nil {
-		t.Fatalf("grok Launch with RoleBrief: %v", err)
+		t.Fatalf("grok Launch with BotBrief: %v", err)
 	}
 	wantFlag := "--rules " + Quote(brief)
 	if !strings.Contains(got.Command, wantFlag) {
 		t.Fatalf("grok Launch missing --rules flag:\ngot:  %q\nwant: %q", got.Command, wantFlag)
 	}
 
-	resumed, err := l.ResumeWithModel("grok", "sid-1", "/tmp", Model{RoleBrief: brief})
+	resumed, err := l.ResumeWithModel("grok", "sid-1", "/tmp", Model{BotBrief: brief})
 	if err != nil {
-		t.Fatalf("grok ResumeWithModel with RoleBrief: %v", err)
+		t.Fatalf("grok ResumeWithModel with BotBrief: %v", err)
 	}
 	if !strings.Contains(resumed.Command, wantFlag) {
 		t.Fatalf("grok Resume missing --rules flag:\ngot:  %q\nwant: %q", resumed.Command, wantFlag)
@@ -215,7 +215,7 @@ func TestGrokRoleBriefInjectsRulesOnlyWhenSet(t *testing.T) {
 
 	// 非 Grok 引擎走 SessionStart hook，不经 --rules 注入
 	for _, ag := range []string{"claude", "codex", "antigravity"} {
-		other, err := l.Launch(ag, Model{RoleBrief: brief}, "")
+		other, err := l.Launch(ag, Model{BotBrief: brief}, "")
 		if err != nil {
 			t.Fatalf("%s Launch: %v", ag, err)
 		}

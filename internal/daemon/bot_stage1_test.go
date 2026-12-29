@@ -22,7 +22,7 @@ func TestRoleDualFilesMigrationAndAtomicAppend(t *testing.T) {
 	ctx := context.Background()
 
 	soulText := "# Soul: Reviewer\n- Direct, evidence-first review."
-	raw, _ := json.Marshal(roleSaveParams{
+	raw, _ := json.Marshal(botSaveParams{
 		Name:        "Soul Reviewer",
 		Description: "One-line summary",
 		Agent:       "claude",
@@ -30,52 +30,48 @@ func TestRoleDualFilesMigrationAndAtomicAppend(t *testing.T) {
 		Color:       2,
 		Soul:        &soulText,
 	})
-	res, err := d.roleSave(ctx, raw)
+	res, err := d.botSave(ctx, raw)
 	if err != nil {
-		t.Fatalf("roleSave with soul: %v", err)
+		t.Fatalf("botSave with soul: %v", err)
 	}
-	saved := res.(roleSaveResult).Bot
+	saved := res.(botSaveResult).Bot
 
-	// 写入遗留路径 role-memory/<id>.md，验证首次读取与 append 平滑迁移不丢历史记忆
-	legacyPath := filepath.Join(d.cfg.Home, "role-memory", saved.ID+".md")
-	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o700); err != nil {
+	// 写入初始记忆并验证读取与原子 append（自动补 `- ` 前缀）
+	newMemPath := filepath.Join(d.cfg.Home, "bots", saved.ID, "MEMORY.md")
+	if err := os.MkdirAll(filepath.Dir(newMemPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(legacyPath, []byte("- legacy lesson\n"), 0o600); err != nil {
+	if err := os.WriteFile(newMemPath, []byte("- initial lesson\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	gotAny, err := d.roleMemoryGet(ctx, roleStage1JSON(t, roleMemoryParams{ID: saved.ID}))
+	gotAny, err := d.botMemoryGet(ctx, roleStage1JSON(t, botMemoryParams{ID: saved.ID}))
 	if err != nil {
-		t.Fatalf("roleMemoryGet legacy fallback: %v", err)
+		t.Fatalf("botMemoryGet: %v", err)
 	}
-	if gotAny.(roleMemoryResult).Content != "- legacy lesson" {
-		t.Fatalf("legacy fallback content = %q", gotAny.(roleMemoryResult).Content)
+	if gotAny.(botMemoryResult).Content != "- initial lesson" {
+		t.Fatalf("memory content = %q", gotAny.(botMemoryResult).Content)
 	}
 
-	// 服务端原子 append：保留旧记录 + 自动补 `- ` 前缀 + 迁移到新路径 + 清理旧文件
-	appAny, err := d.roleMemorySet(ctx, roleStage1JSON(t, roleMemoryParams{
+	// 服务端原子 append：保留旧记录 + 自动补 `- ` 前缀
+	appAny, err := d.botMemorySet(ctx, roleStage1JSON(t, botMemoryParams{
 		ID:      saved.ID,
 		Mode:    "append",
 		Content: "new lesson",
 	}))
 	if err != nil {
-		t.Fatalf("roleMemorySet append: %v", err)
+		t.Fatalf("botMemorySet append: %v", err)
 	}
-	gotApp := appAny.(roleMemoryResult).Content
-	if gotApp != "- legacy lesson\n- new lesson" {
+	gotApp := appAny.(botMemoryResult).Content
+	if gotApp != "- initial lesson\n- new lesson" {
 		t.Fatalf("appended content = %q", gotApp)
 	}
-	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
-		t.Fatalf("legacy memory file should be cleaned after migration, stat err=%v", err)
-	}
-	newMemPath := filepath.Join(d.cfg.Home, "bots", saved.ID, "MEMORY.md")
 	if _, err := os.Stat(newMemPath); err != nil {
-		t.Fatalf("new memory file missing: %v", err)
+		t.Fatalf("memory file missing: %v", err)
 	}
 
 	// 幂等精确行去重
-	dupAny, err := d.roleMemorySet(ctx, roleStage1JSON(t, roleMemoryParams{
+	dupAny, err := d.botMemorySet(ctx, roleStage1JSON(t, botMemoryParams{
 		ID:      saved.ID,
 		Mode:    "append",
 		Content: "- new lesson",
@@ -83,8 +79,8 @@ func TestRoleDualFilesMigrationAndAtomicAppend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("duplicate append: %v", err)
 	}
-	if dupAny.(roleMemoryResult).Content != "- legacy lesson\n- new lesson" {
-		t.Fatalf("duplicate append not deduplicated: %q", dupAny.(roleMemoryResult).Content)
+	if dupAny.(botMemoryResult).Content != "- initial lesson\n- new lesson" {
+		t.Fatalf("duplicate append not deduplicated: %q", dupAny.(botMemoryResult).Content)
 	}
 
 	// 并发 append 无丢失无数据竞争
@@ -94,13 +90,13 @@ func TestRoleDualFilesMigrationAndAtomicAppend(t *testing.T) {
 		note := "concurrent note " + string(rune('A'+i))
 		go func(n string) {
 			defer wg.Done()
-			if _, _, err := d.appendRoleMemory(saved.ID, n); err != nil {
+			if _, _, err := d.appendBotMemory(saved.ID, n); err != nil {
 				t.Errorf("concurrent append %q: %v", n, err)
 			}
 		}(note)
 	}
 	wg.Wait()
-	finalMem, _, err := d.readRoleMemory(saved.ID)
+	finalMem, _, err := d.readBotMemory(saved.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,26 +107,9 @@ func TestRoleDualFilesMigrationAndAtomicAppend(t *testing.T) {
 		}
 	}
 
-	// 验证启动期 migrateLegacyBotFiles 可把旧版 roles/<id>/SOUL.md 平滑迁移到 bots/<id>/SOUL.md
-	legacyID := "role_legacy_soul"
-	legacyRoleDir := filepath.Join(d.cfg.Home, "roles", legacyID)
-	if err := os.MkdirAll(legacyRoleDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacyRoleDir, "SOUL.md"), []byte("Legacy soul line\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	d.migrateLegacyBotFiles()
-	if gotSoul, _, serr := d.readRoleSoul(legacyID); serr != nil || gotSoul != "Legacy soul line" {
-		t.Fatalf("migrated soul = %q err=%v", gotSoul, serr)
-	}
-	if _, err := os.Stat(filepath.Join(d.cfg.Home, "bots", legacyID, "SOUL.md")); err != nil {
-		t.Fatalf("expected SOUL.md in bots dir after migration: %v", err)
-	}
-
-	// 删除机器人一并清理 bots/<id>/ 与旧 roles/<id>/
-	if _, err := d.roleDelete(ctx, roleStage1JSON(t, map[string]string{"id": saved.ID})); err != nil {
-		t.Fatalf("roleDelete: %v", err)
+	// 删除机器人一并清理 bots/<id>/
+	if _, err := d.botDelete(ctx, roleStage1JSON(t, map[string]string{"id": saved.ID})); err != nil {
+		t.Fatalf("botDelete: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(d.cfg.Home, "bots", saved.ID)); !os.IsNotExist(err) {
 		t.Fatalf("bot dir should be deleted, stat err=%v", err)
@@ -141,9 +120,9 @@ func TestRoleSoulInjectionAndLegacyDeduplication(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	ctx := context.Background()
 
-	// 1. 新角色带 SOUL.md：roleBrief / discWorkerPrompt / renderContext / workerPromptWithRole 均注入 SOUL.md
+	// 1. 新机器人带 SOUL.md：botBrief / discWorkerPrompt / renderContext / workerPromptWithBot 均注入 SOUL.md
 	soul := "# Soul: Architect\n- Conclusions first."
-	res, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+	res, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
 		Name:        "Arch Soul",
 		Description: "Short summary",
 		Agent:       "claude",
@@ -153,32 +132,28 @@ func TestRoleSoulInjectionAndLegacyDeduplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rNew := res.(roleSaveResult).Bot
+	rNew := res.(botSaveResult).Bot
 
-	brief := d.roleBrief(rNew.ID)
-	if !strings.Contains(brief, "Role Summary: Short summary") || !strings.Contains(brief, "Role Soul & Instructions:\n# Soul: Architect") {
-		t.Fatalf("unexpected roleBrief: %q", brief)
+	brief := d.botBrief(rNew.ID)
+	if !strings.Contains(brief, "Bot Summary: Short summary") || !strings.Contains(brief, "Bot Soul & Instructions:\n# Soul: Architect") {
+		t.Fatalf("unexpected botBrief: %q", brief)
 	}
 	discText, _ := renderContext(store.ContextSource{
 		Discussion: store.Discussion{Key: "d1", Title: "Design"},
-		Member:     store.Member{ID: "m1", Name: rNew.Name, Agent: "claude", Role: rNew.Description, BotID: rNew.ID},
+		Member:     store.Member{ID: "m1", Name: rNew.Name, Agent: "claude", BotID: rNew.ID},
 		Exec:       store.Execution{ID: "x1"},
-		Members:    []store.Member{{ID: "m1", Name: rNew.Name, Agent: "claude", Role: rNew.Description, BotID: rNew.ID}},
+		Members:    []store.Member{{ID: "m1", Name: rNew.Name, Agent: "claude", BotID: rNew.ID}},
 		Bots:       []store.Bot{rNew},
-		BotSoul:    d.roleSoulText(rNew.ID),
+		BotSoul:    d.botSoulText(rNew.ID),
 	})
-	if !strings.Contains(discText, "Role Soul & Instructions:\n# Soul: Architect") {
+	if !strings.Contains(discText, "Bot Soul & Instructions:\n# Soul: Architect") {
 		t.Fatalf("renderContext missing SOUL.md: %q", discText)
 	}
-	if strings.Count(discText, "Short summary") > 2 {
-		// Your role + Members 列表各一次，不应再重复 Role Summary
-		t.Fatalf("renderContext duplicated summary: %q", discText)
-	}
 
-	// 2. 未迁移老角色（无 SOUL.md，完整指令在 Description 且已拷入 m.Role）：绝不双倍重复注入
+	// 2. 无 SOUL.md 的机器人：回退注入 Description 作为 Bot Instructions
 	legacyDesc := "Legacy multi-line instructions\nLine two."
-	resOld, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
-		Name:        "Legacy Role",
+	resOld, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
+		Name:        "Desc Only Bot",
 		Description: legacyDesc,
 		Agent:       "claude",
 		Permission:  store.BotPermAsk,
@@ -186,22 +161,22 @@ func TestRoleSoulInjectionAndLegacyDeduplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rOld := resOld.(roleSaveResult).Bot
+	rOld := resOld.(botSaveResult).Bot
 
 	oldDisc, _ := renderContext(store.ContextSource{
 		Discussion: store.Discussion{Key: "d2", Title: "Legacy"},
-		Member:     store.Member{ID: "m2", Name: rOld.Name, Agent: "claude", Role: legacyDesc, BotID: rOld.ID},
+		Member:     store.Member{ID: "m2", Name: rOld.Name, Agent: "claude", BotID: rOld.ID},
 		Exec:       store.Execution{ID: "x2"},
-		Members:    []store.Member{{ID: "m2", Name: rOld.Name, Agent: "claude", Role: legacyDesc, BotID: rOld.ID}},
+		Members:    []store.Member{{ID: "m2", Name: rOld.Name, Agent: "claude", BotID: rOld.ID}},
 		Bots:       []store.Bot{rOld},
-		BotSoul:    d.roleSoulText(rOld.ID),
+		BotSoul:    d.botSoulText(rOld.ID),
 	})
-	if strings.Contains(oldDisc, "Role Instructions:") {
-		t.Fatalf("legacy role should not double-inject Role Instructions when m.Role == Description: %q", oldDisc)
+	if !strings.Contains(oldDisc, "Bot Instructions:\n"+legacyDesc) {
+		t.Fatalf("renderContext should fall back to Description: %q", oldDisc)
 	}
-	oldBrief := d.roleBrief(rOld.ID)
-	if !strings.Contains(oldBrief, "Role Instructions:\n"+legacyDesc) {
-		t.Fatalf("legacy roleBrief should fall back to Description: %q", oldBrief)
+	oldBrief := d.botBrief(rOld.ID)
+	if !strings.Contains(oldBrief, "Bot Instructions:\n"+legacyDesc) {
+		t.Fatalf("botBrief should fall back to Description: %q", oldBrief)
 	}
 }
 
@@ -209,17 +184,17 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 	d, w := newTestDaemon(t)
 	ctx := context.Background()
 
-	// 1. role.generate 拆出 soul 且自动把 grok + readonly 降级为 ask
-	d.roleGenRunner = func(_ context.Context, _ string, _ string) (string, error) {
+	// 1. bot.generate 拆出 soul 且自动把 grok + readonly 降级为 ask
+	d.botGenRunner = func(_ context.Context, _ string, _ string) (string, error) {
 		return `{"name":"Grok Guard","description":"One-line audit summary","soul":"# Soul: Grok Guard\n- Concise.","agent":"grok","permission":"readonly","color":1,"writePaths":["docs/**"]}`, nil
 	}
-	genAny, err := d.roleGenerate(ctx, roleStage1JSON(t, roleGenerateParams{Prompt: "grok audit"}))
+	genAny, err := d.botGenerate(ctx, roleStage1JSON(t, botGenerateParams{Prompt: "grok audit"}))
 	if err != nil {
-		t.Fatalf("roleGenerate: %v", err)
+		t.Fatalf("botGenerate: %v", err)
 	}
-	gen := genAny.(roleGenerateResult)
-	if gen.Role.Agent != "grok" || gen.Role.Permission != store.BotPermAsk {
-		t.Fatalf("expected grok+readonly downgraded to ask, got %+v", gen.Role)
+	gen := genAny.(botGenerateResult)
+	if gen.Bot.Agent != "grok" || gen.Bot.Permission != store.BotPermAsk {
+		t.Fatalf("expected grok+readonly downgraded to ask, got %+v", gen.Bot)
 	}
 	if !strings.Contains(gen.Soul, "# Soul: Grok Guard") {
 		t.Fatalf("expected soul extracted, got %q", gen.Soul)
@@ -228,7 +203,7 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 	// 2. role.usage & role.detail 聚合群聊、小队、定时、飞书
 	soul := "# Soul: Tracked"
 	mem := "- tracked memory"
-	savedRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+	savedRes, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
 		Name:       "Tracked Role",
 		Agent:      "claude",
 		Permission: store.BotPermAsk,
@@ -238,7 +213,7 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := savedRes.(roleSaveResult).Bot
+	r := savedRes.(botSaveResult).Bot
 
 	disc := store.Discussion{
 		Key: "d_usage", LocalID: "d_usage", Title: "Usage Room",
@@ -267,11 +242,11 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	detAny, err := d.roleDetail(ctx, roleStage1JSON(t, map[string]string{"id": r.ID}))
+	detAny, err := d.botDetail(ctx, roleStage1JSON(t, map[string]string{"id": r.ID}))
 	if err != nil {
-		t.Fatalf("roleDetail: %v", err)
+		t.Fatalf("botDetail: %v", err)
 	}
-	det := detAny.(roleDetailResult)
+	det := detAny.(botDetailResult)
 	if det.Soul != soul || det.Memory != mem {
 		t.Fatalf("detail files mismatch: soul=%q mem=%q", det.Soul, det.Memory)
 	}
@@ -285,7 +260,7 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	d, w := newTestDaemon(t)
 	ctx := context.Background()
 
-	roRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+	roRes, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
 		Name:       "RO Auditor",
 		Agent:      "claude",
 		Permission: store.BotPermReadOnly,
@@ -293,9 +268,9 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	roRole := roRes.(roleSaveResult).Bot
+	roRole := roRes.(botSaveResult).Bot
 
-	otherRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+	otherRes, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
 		Name:       "Other Role",
 		Agent:      "claude",
 		Permission: store.BotPermAsk,
@@ -303,7 +278,7 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherRole := otherRes.(roleSaveResult).Bot
+	otherRole := otherRes.(botSaveResult).Bot
 
 	// 模拟一个只读角色运行中终端
 	d.handoff.startMu.RLock()
@@ -316,30 +291,30 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	peerCtx := rpc.WithPeerPID(ctx, s.Pid())
 
 	// 1. 即使不传 caller（模拟 env -u POSSE_TERMINAL_ID / Codex Seatbelt），peerPID 仍识别为只读会话并拦截所有写管理 RPC
-	if _, err := d.roleSave(peerCtx, roleStage1JSON(t, roleSaveParams{ID: roRole.ID, Name: roRole.Name, Agent: "claude", Permission: store.BotPermSkip})); err == nil {
+	if _, err := d.botSave(peerCtx, roleStage1JSON(t, botSaveParams{ID: roRole.ID, Name: roRole.Name, Agent: "claude", Permission: store.BotPermSkip})); err == nil {
 		t.Fatal("readonly peer must not escalate role permission via role.save")
 	}
-	if _, err := d.roleDelete(peerCtx, roleStage1JSON(t, map[string]string{"id": otherRole.ID})); err == nil {
+	if _, err := d.botDelete(peerCtx, roleStage1JSON(t, map[string]string{"id": otherRole.ID})); err == nil {
 		t.Fatal("readonly peer must not delete roles")
 	}
-	if _, err := d.roleSoulSet(peerCtx, roleStage1JSON(t, roleMemoryParams{Self: true, Content: "poisoned soul"})); err == nil {
+	if _, err := d.botSoulSet(peerCtx, roleStage1JSON(t, botMemoryParams{Self: true, Content: "poisoned soul"})); err == nil {
 		t.Fatal("readonly peer must not write SOUL.md")
 	}
-	if _, err := d.roleMemorySet(peerCtx, roleStage1JSON(t, roleMemoryParams{Self: true, Mode: "set", Content: "wipe"})); err == nil {
+	if _, err := d.botMemorySet(peerCtx, roleStage1JSON(t, botMemoryParams{Self: true, Mode: "set", Content: "wipe"})); err == nil {
 		t.Fatal("readonly peer must not overwrite MEMORY.md via set")
 	}
-	if _, err := d.roleMemorySet(peerCtx, roleStage1JSON(t, roleMemoryParams{ID: otherRole.ID, Mode: "append", Content: "cross role"})); err == nil {
+	if _, err := d.botMemorySet(peerCtx, roleStage1JSON(t, botMemoryParams{ID: otherRole.ID, Mode: "append", Content: "cross role"})); err == nil {
 		t.Fatal("readonly peer must not append to another role")
 	}
-	if _, err := d.roleMemorySet(peerCtx, roleStage1JSON(t, roleMemoryParams{Self: true, Mode: "append", Content: strings.Repeat("a", maxRoleReadOnlyAppendBytes+1)})); err == nil {
+	if _, err := d.botMemorySet(peerCtx, roleStage1JSON(t, botMemoryParams{Self: true, Mode: "append", Content: strings.Repeat("a", maxBotReadOnlyAppendBytes+1)})); err == nil {
 		t.Fatal("readonly peer append > 1024B must be rejected")
 	}
-	if _, err := d.roleMemorySet(peerCtx, roleStage1JSON(t, roleMemoryParams{Self: true, Caller: "t_spoofed", Mode: "append", Content: "ok"})); err == nil {
+	if _, err := d.botMemorySet(peerCtx, roleStage1JSON(t, botMemoryParams{Self: true, Caller: "t_spoofed", Mode: "append", Content: "ok"})); err == nil {
 		t.Fatal("mismatched caller terminal must be rejected")
 	}
 
 	// 2. 合法的交互只读会话 --self --append 放行并落盘
-	okAny, err := d.roleMemorySet(peerCtx, roleStage1JSON(t, roleMemoryParams{
+	okAny, err := d.botMemorySet(peerCtx, roleStage1JSON(t, botMemoryParams{
 		Self:    true,
 		Caller:  s.ID,
 		Mode:    "append",
@@ -348,7 +323,7 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected valid readonly self-append to succeed, got %v", err)
 	}
-	if !strings.Contains(okAny.(roleMemoryResult).Content, "- verified readonly self-append") {
+	if !strings.Contains(okAny.(botMemoryResult).Content, "- verified readonly self-append") {
 		t.Fatalf("unexpected memory content: %+v", okAny)
 	}
 
@@ -373,7 +348,7 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.roleMemorySet(peerCtx, roleStage1JSON(t, roleMemoryParams{
+	if _, err := d.botMemorySet(peerCtx, roleStage1JSON(t, botMemoryParams{
 		Self:    true,
 		Caller:  s.ID,
 		Mode:    "append",
@@ -386,7 +361,7 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 func TestGrokRoleTerminalInjectsSoulAndMemoryRulesAndClaudeCompactReinjects(t *testing.T) {
 	d, w := newTestDaemon(t)
 	d.launcher.Home = d.cfg.Home
-	savedAny, err := d.roleSave(context.Background(), roleStage1JSON(t, map[string]any{
+	savedAny, err := d.botSave(context.Background(), roleStage1JSON(t, map[string]any{
 		"name":        "Grok Reviewer",
 		"description": "Fast code reviewer",
 		"agent":       "grok",
@@ -395,17 +370,17 @@ func TestGrokRoleTerminalInjectsSoulAndMemoryRulesAndClaudeCompactReinjects(t *t
 		"memory":      "- Prefer stdlib slices package",
 	}))
 	if err != nil {
-		t.Fatalf("roleSave: %v", err)
+		t.Fatalf("botSave: %v", err)
 	}
-	r := savedAny.(roleSaveResult).Bot
+	r := savedAny.(botSaveResult).Bot
 
-	// 1. Grok 角色独立终端启动时应通过 --rules 注入 SOUL.md 与 MEMORY.md
+	// 1. Grok 机器人独立终端启动时应通过 --rules 注入 SOUL.md 与 MEMORY.md
 	infoAny, err := d.terminalCreate(context.Background(), roleStage1JSON(t, map[string]any{
 		"workspace": w.ID,
-		"roleId":    r.ID,
+		"botId":     r.ID,
 	}))
 	if err != nil {
-		t.Fatalf("terminalCreate(grok role): %v", err)
+		t.Fatalf("terminalCreate(grok bot): %v", err)
 	}
 	info := infoAny.(terminalInfo)
 	s, err := d.session(info.ID)
@@ -414,13 +389,13 @@ func TestGrokRoleTerminalInjectsSoulAndMemoryRulesAndClaudeCompactReinjects(t *t
 	}
 	cmd := strings.Join(s.Command, " ")
 	if !strings.Contains(cmd, "--rules") || !strings.Contains(cmd, "Always check nil pointers first.") || !strings.Contains(cmd, "Prefer stdlib slices package") {
-		t.Fatalf("grok role terminal command missing --rules SOUL/MEMORY injection: %q", cmd)
+		t.Fatalf("grok bot terminal command missing --rules SOUL/MEMORY injection: %q", cmd)
 	}
 
-	// 2. Claude 角色独立终端在 /compact 与 /clear 后经真实 d.hookEvent 链路重新注入 SOUL.md 与 MEMORY.md，且 compact 不覆盖运行态
+	// 2. Claude 机器人独立终端在 /compact 与 /clear 后经真实 d.hookEvent 链路重新注入 SOUL.md 与 MEMORY.md，且 compact 不覆盖运行态
 	claudeAny, err := d.terminalCreate(context.Background(), roleStage1JSON(t, map[string]any{
 		"workspace": w.ID,
-		"roleId":    r.ID,
+		"botId":     r.ID,
 		"agent":     "claude",
 	}))
 	if err != nil {

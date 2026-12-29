@@ -23,7 +23,7 @@
 - **Close the window anytime; terminals keep running.** A single Go daemon owns every PTY. Reopen the window and everything reattaches intact; upgrades hand terminals over to the new daemon without interrupting running agents.
 - **Native, light, and modular.** Drawn natively with [MyGo](https://github.com/egoist/mygo), the window only attaches to visible terminals. Official Android and iOS Simulator device plugins download on demand with zero idle memory when unused.
 - **Leaves your agent configs untouched.** Session status comes from OSC 7501 and launch-injected hooks—nothing is written into your `~/.claude` or `~/.codex` configs.
-- **One window, connected everywhere.** Terminals, multi-repo Git, live Markdown/code/video previews, role-based group chats, SSH remote hosts, mobile remote desktop, and Feishu/Lark bots all live under one roof.
+- **One window, connected everywhere.** Terminals, multi-repo Git, live Markdown/code/video previews, bot chats, SSH remote hosts, mobile remote desktop, and Feishu/Lark bridges all live under one roof.
 
 > **Built for you if:** you love JetBrains (IDEA / WebStorm) Git workflows, want an Orca/herdr multi-agent setup without Electron overhead, or frequently keep tasks moving from your phone or Feishu/Lark while away from your desk.
 
@@ -77,16 +77,16 @@
   </tr>
   <tr>
     <td width="38%" valign="middle">
-      <h3>Global Roles &amp; Team Group Chats</h3>
+      <h3>Global Bots &amp; Direct Bot Chats</h3>
       <p>
-        <strong>Global Roles</strong> feature custom circular avatars, read-only/ask/auto permissions, persistent role memory, writable file scopes, repo role discovery, one-line AI generation, direct terminal launch, and Feishu/Lark bot bindings.
+        <strong>Global Bots</strong> feature custom circular avatars, read-only/ask/auto permissions, persistent bot memory, writable file scopes, repo bot discovery, one-line AI generation, direct terminal launch, and Feishu/Lark app bindings.
       </p>
       <p>
         Spin up <strong>one-click Team group chats</strong> right inside the workspace sidebar with member-to-member @mentions, a live summary &amp; key-messages drawer, and LAN collaboration.
       </p>
     </td>
     <td width="62%">
-      <img src="docs/assets/readme/roles.png" alt="Global Roles modal with custom avatars, permissions, write paths, and Feishu bindings" width="100%" /><br/>
+      <img src="docs/assets/readme/roles.png" alt="Global Bots window with custom avatars, permissions, write paths, and Feishu bindings" width="100%" /><br/>
       <img src="docs/assets/readme/groupchat.png" alt="Workspace Group Chat view with multi-agent discussion and details drawer" width="100%" />
     </td>
   </tr>
@@ -146,7 +146,7 @@
       <h4>Concurrent SSH Remotes &amp; Feishu/Lark Gateway</h4>
       <ul>
         <li><strong>SSH remote workspaces</strong>: macOS/Linux headless servers with concurrent multi-desktop sessions, independent per-screen fonts, 3-minute background keep-alive when switching hosts, and automatic control recovery.</li>
-        <li><strong>Feishu/Lark multi-bot gateway</strong>: managed <code>lark-cli</code> streams, Card 2.0 progress/approval/choice cards, role-decoupled routing, and colleague-group permission boundaries.</li>
+        <li><strong>Feishu/Lark multi-app gateway</strong>: managed <code>lark-cli</code> streams, Card 2.0 progress/approval/choice cards, bot-decoupled routing, and colleague-group permission boundaries.</li>
       </ul>
     </td>
   </tr>

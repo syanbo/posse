@@ -75,8 +75,6 @@ type larkUIState struct {
 	chatOrigModel       *string
 	chatOrigEffort      *string
 	chatNameAuto        bool // 当前显示名是否由选群自动填入，切换选中群时自动同步
-	chatRoleMode        int  // 0=继承默认 | 1=自定义 | 2=无角色
-	chatRoleText        string
 	chatSearch          string
 	chatTypeFilter      int // 0=全部 | 1=私聊 | 2=群聊（个人分身选择器筛选）
 	chatShowManual      bool
@@ -765,16 +763,6 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 	l.chatNameAuto = isNew && strings.TrimSpace(ov.Name) == ""
 	l.chatSearch = ""
 	l.chatShowManual = !isNew
-	if l.chatDraft.Role == nil {
-		l.chatRoleMode = 0
-		l.chatRoleText = ""
-	} else if *l.chatDraft.Role == "" {
-		l.chatRoleMode = 2
-		l.chatRoleText = ""
-	} else {
-		l.chatRoleMode = 1
-		l.chatRoleText = *l.chatDraft.Role
-	}
 	if l.chatListBotID != botID || !l.chatListLoaded {
 		l.chatList = nil
 		l.chatListLoaded = false
@@ -989,19 +977,6 @@ func (a *app) larkBotEditor() {
 					a.markRolesDirty()
 				})
 			})
-
-			if d.TargetBotID == "" {
-				ui.Column().Style(style.Gap(6)).Children(func() {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						bodyText(m.LarkFieldRole(), style.NoShrink(true))
-						ui.Spacer()
-						if strings.TrimSpace(d.Role) != "" {
-							pressable(textButton(m.LarkClear())).OnClick(func() { d.Role = ""; a.markRolesDirty() })
-						}
-					})
-					fieldArea(&d.Role, m.LarkFieldRolePlaceholder(), sz(104)).OnChange(a.markRolesDirty)
-				})
-			}
 		}
 		larkEditorFooter(m.LarkCancel(), func() { a.closeLarkBotEditor(); a.markRolesDirty() },
 			strings.TrimSpace(d.Profile) != "" && !a.lark.saving && !a.lark.botWSPicking, m.LarkSave(), func() {
@@ -1635,7 +1610,7 @@ func (a *app) larkChatEditorBody() {
 			} else {
 				out.ChatType = ""
 			}
-			out.Agent, out.Model, out.Effort, out.Role, out.PermissionMode = "", nil, nil, nil, ""
+			out.Agent, out.Model, out.Effort, out.PermissionMode = "", nil, nil, ""
 			a.saveLarkChat(l.chatBotID, out, l.chatEditIsNew)
 			a.markRolesDirty()
 		})

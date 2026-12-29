@@ -313,7 +313,7 @@ func TestLarkChatEditorMinSandboxAndBadge(t *testing.T) {
 	}
 
 	tt := newRolesPreviewTesterSize(a, true, rolesWindowWidth, 1080)
-	if !tt.HasText("沙箱下限") || !tt.HasText("跟随角色") {
+	if !tt.HasText("沙箱下限") || !tt.HasText("跟随机器人") {
 		t.Fatal("expected minSandbox selector in Feishu chat editor")
 	}
 	for _, tc := range []struct {
@@ -323,7 +323,7 @@ func TestLarkChatEditorMinSandboxAndBadge(t *testing.T) {
 		{"只读", lark.SandboxReadOnly},
 		{"工作区", lark.SandboxWorkspace},
 		{"宿主机", lark.SandboxHost},
-		{"跟随角色", ""},
+		{"跟随机器人", ""},
 	} {
 		if err := tt.Click(tc.label); err != nil {
 			t.Fatalf("click minSandbox %q: %v", tc.label, err)

@@ -22,7 +22,7 @@ type larkSetupAuthEvent struct {
 
 // larkSetupDoctor 一次性探测 Node、lark-cli、已配置 profile、必需 User Scope 与 stop-slop / 口吻文件状态。
 func (d *Daemon) larkSetupDoctor(ctx context.Context, raw json.RawMessage) (any, error) {
-	callerInfo, _ := d.resolveRoleCaller(ctx, "")
+	callerInfo, _ := d.resolveBotCaller(ctx, "")
 	if callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot run lark.setup.doctor")
 	}
@@ -227,7 +227,7 @@ func (d *Daemon) larkBotTestCard(ctx context.Context, raw json.RawMessage) (any,
 
 // larkStyleInitSkeleton 按需创建 ~/.config/stop-slop-zh/chat-style.md 的空章节骨架（已存在则不覆盖），严禁托管终端或只读会话调用。
 func (d *Daemon) larkStyleInitSkeleton(ctx context.Context, raw json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot initialize style profile")
 	}
 	if err := d.deskRejectTerminalPeer(ctx, "lark.style.initSkeleton"); err != nil {
@@ -254,7 +254,7 @@ func (d *Daemon) larkStyleInitSkeleton(ctx context.Context, raw json.RawMessage)
 
 // larkStyleInstallStopSlop 从官方 GitHub Release 下载预编译 stop-slop 并强制校验 SHA-256 后安装到 ~/.local/bin/stop-slop。
 func (d *Daemon) larkStyleInstallStopSlop(ctx context.Context, _ json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot install stop-slop")
 	}
 	if err := d.deskRejectTerminalPeer(ctx, "lark.style.installStopSlop"); err != nil {
@@ -271,7 +271,7 @@ func (d *Daemon) larkStyleInstallStopSlop(ctx context.Context, _ json.RawMessage
 
 // larkStyleSample 从个人飞书分身采样经 ID + 前缀双保险排除代发并脱敏的本人回复，仅返回给用户预览与隐私确认。
 func (d *Daemon) larkStyleSample(ctx context.Context, raw json.RawMessage) (any, error) {
-	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot sample Feishu messages")
 	}
 	if err := d.deskRejectTerminalPeer(ctx, "lark.style.sample"); err != nil {

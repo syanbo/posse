@@ -606,7 +606,7 @@ func TestDiscussionApplyNow(t *testing.T) {
 	call(t, d.taskDone, map[string]any{"task": x1.TaskID, "caller": x1.Worker, "execution": x1.ID, "body": "ok"})
 	// 只改配置：旧 worker 照旧
 	m := call(t, d.discMemberUpdate, map[string]any{"member": a.ID, "model": "sonnet"}).(store.Member)
-	if m.ConfigVersion != 2 || m.Model != "sonnet" || m.Role != a.Role || m.TaskID != x1.TaskID {
+	if m.ConfigVersion != 2 || m.Model != "sonnet" || m.TaskID != x1.TaskID {
 		t.Fatalf("member after update %+v", m)
 	}
 	d.setAgent(d.liveSession(x1.Worker), term.AgentState{Status: agent.StatusIdle})

@@ -122,11 +122,11 @@ func TestAntigravityBriefUsesKnownDirectory(t *testing.T) {
 func TestWantRoleBriefReinjectsOnClaudeCompactAndClear(t *testing.T) {
 	for _, src := range []string{"startup", "compact", "clear"} {
 		payload := json.RawMessage(`{"source":"` + src + `","session_id":"s1"}`)
-		if !wantRoleBrief("claude", "SessionStart", payload, nil) {
+		if !wantBotBrief("claude", "SessionStart", payload, nil) {
 			t.Fatalf("claude %s should inject role brief", src)
 		}
 	}
-	if !wantRoleBrief("codex", "SessionStart", json.RawMessage(`{}`), []string{"zsh", "-lc", "codex"}) {
+	if !wantBotBrief("codex", "SessionStart", json.RawMessage(`{}`), []string{"zsh", "-lc", "codex"}) {
 		t.Fatal("codex startup should inject role brief")
 	}
 	for _, c := range []struct {
@@ -139,7 +139,7 @@ func TestWantRoleBriefReinjectsOnClaudeCompactAndClear(t *testing.T) {
 		{"codex", "SessionStart", `{}`, []string{"zsh", "-lc", "codex resume 'sid'"}},
 		{"grok", "SessionStart", `{"source":"startup"}`, nil},
 	} {
-		if wantRoleBrief(c.agent, c.event, json.RawMessage(c.payload), c.cmd) {
+		if wantBotBrief(c.agent, c.event, json.RawMessage(c.payload), c.cmd) {
 			t.Fatalf("should skip role brief for %s %s %s", c.agent, c.event, c.payload)
 		}
 	}

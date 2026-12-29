@@ -154,8 +154,7 @@ func (a *app) loadRoles() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
-			Bots  []store.Bot `json:"bots"`
-			Roles []store.Bot `json:"roles"`
+			Bots []store.Bot `json:"bots"`
 		}
 		err := client.Call(ctx, "bot.list", nil, &out)
 		cancel()
@@ -174,11 +173,7 @@ func (a *app) loadRoles() {
 				owner.roles.loaded = true
 				owner.roles.retryAfter = time.Time{}
 				owner.roles.err = ""
-				list := out.Bots
-				if list == nil {
-					list = out.Roles
-				}
-				owner.roles.list = list
+				owner.roles.list = out.Bots
 				owner.indexRemoteWorkers()
 				if owner.rolesWindowOpen() {
 					owner.syncRolesSelectionFromList()
@@ -508,9 +503,9 @@ func (a *app) importRolePresets(m locales.Messages) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
 			Added []store.Bot `json:"added"`
-			Roles []store.Bot `json:"roles"`
+			Bots  []store.Bot `json:"bots"`
 		}
-		err := client.Call(ctx, "bot.presets", map[string]any{"roles": presets}, &out)
+		err := client.Call(ctx, "bot.presets", map[string]any{"bots": presets}, &out)
 		cancel()
 		owner.update(func() {
 			owner.roles.busy = false
@@ -523,7 +518,7 @@ func (a *app) importRolePresets(m locales.Messages) {
 			owner.roles.loadSeq++
 			owner.roles.loading = false
 			owner.roles.reloadPending = false
-			owner.roles.list = out.Roles
+			owner.roles.list = out.Bots
 			owner.roles.loaded = true
 			if len(out.Added) > 0 {
 				owner.roles.notice = m.BotsPresetsAdded(len(out.Added))

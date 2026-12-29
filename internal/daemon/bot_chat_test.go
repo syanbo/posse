@@ -36,10 +36,10 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.writeRoleSoul(devRole.ID, "Keep replies crisp."); err != nil {
+	if _, _, err := d.writeBotSoul(devRole.ID, "Keep replies crisp."); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.writeRoleMemory(devRole.ID, "- always run go test"); err != nil {
+	if _, _, err := d.writeBotMemory(devRole.ID, "- always run go test"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -70,18 +70,18 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 
 	// 1. 桌面端先打开 devRole 的 1:1 专属直聊（幂等）
 	openRaw, _ := json.Marshal(map[string]string{"id": devRole.ID})
-	res1Any, err := d.roleChatOpen(ctx, openRaw)
+	res1Any, err := d.botChatOpen(ctx, openRaw)
 	if err != nil {
-		t.Fatalf("roleChatOpen: %v", err)
+		t.Fatalf("botChatOpen: %v", err)
 	}
 	res1 := res1Any.(map[string]any)
 	disc1 := res1["discussion"].(store.Discussion)
 	if disc1.BotID != devRole.ID || !res1["created"].(bool) {
 		t.Fatalf("unexpected first open: disc=%+v created=%v", disc1, res1["created"])
 	}
-	res2Any, err := d.roleChatOpen(ctx, openRaw)
+	res2Any, err := d.botChatOpen(ctx, openRaw)
 	if err != nil {
-		t.Fatalf("second roleChatOpen: %v", err)
+		t.Fatalf("second botChatOpen: %v", err)
 	}
 	res2 := res2Any.(map[string]any)
 	disc2 := res2["discussion"].(store.Discussion)
@@ -113,16 +113,16 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 	}
 
 	// 4. role.chat.list 汇总机器人 1:1 直聊与飞书同事群，且彻底不包含普通旧多人群聊 legacyGroupDisc
-	listAny, err := d.roleChatList(ctx, nil)
+	listAny, err := d.botChatList(ctx, nil)
 	if err != nil {
-		t.Fatalf("roleChatList: %v", err)
+		t.Fatalf("botChatList: %v", err)
 	}
 	listMap := listAny.(map[string]any)
-	items := listMap["items"].([]roleChatItem)
+	items := listMap["items"].([]botChatItem)
 	if len(items) != 2 {
 		t.Fatalf("expected 2 bot items, got %d", len(items))
 	}
-	var gotDev, gotOncall roleChatItem
+	var gotDev, gotOncall botChatItem
 	for _, it := range items {
 		if it.Bot.ID == devRole.ID {
 			gotDev = it
@@ -148,9 +148,9 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 
 	// 5. role.chat.reset (/new) 归档旧 1:1 会话、退役旧飞书绑定并立即重建新 1:1 会话，同时保留 SOUL/MEMORY
 	resetRaw, _ := json.Marshal(map[string]string{"id": devRole.ID, "discussion": disc1.Key})
-	resetAny, err := d.roleChatReset(ctx, resetRaw)
+	resetAny, err := d.botChatReset(ctx, resetRaw)
 	if err != nil {
-		t.Fatalf("roleChatReset: %v", err)
+		t.Fatalf("botChatReset: %v", err)
 	}
 	resetMap := resetAny.(map[string]any)
 	nextDisc := resetMap["discussion"].(store.Discussion)
@@ -161,10 +161,10 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 	if oldDisc.Status != store.DiscussionArchived {
 		t.Fatalf("expected old 1:1 chat archived, got %s", oldDisc.Status)
 	}
-	if soul, _, _ := d.readRoleSoul(devRole.ID); soul == "" {
+	if soul, _, _ := d.readBotSoul(devRole.ID); soul == "" {
 		t.Fatalf("SOUL.md should be preserved after reset")
 	}
-	if mem, _, _ := d.readRoleMemory(devRole.ID); mem == "" {
+	if mem, _, _ := d.readBotMemory(devRole.ID); mem == "" {
 		t.Fatalf("MEMORY.md should be preserved after reset")
 	}
 }
@@ -216,9 +216,9 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 
 	// 1. 打开主人的 1:1 直聊，并用两个不同的飞书单聊（主人 + 非主人同事）验证隔离与多绑定重置
 	openRaw, _ := json.Marshal(map[string]string{"id": devRole.ID})
-	openAny, err := d.roleChatOpen(ctx, openRaw)
+	openAny, err := d.botChatOpen(ctx, openRaw)
 	if err != nil {
-		t.Fatalf("roleChatOpen: %v", err)
+		t.Fatalf("botChatOpen: %v", err)
 	}
 	ownerDisc := openAny.(map[string]any)["discussion"].(store.Discussion)
 
@@ -269,9 +269,9 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	resetRaw, _ := json.Marshal(map[string]string{"id": devRole.ID, "discussion": ownerDisc.Key})
-	resetAny, err := d.roleChatReset(ctx, resetRaw)
+	resetAny, err := d.botChatReset(ctx, resetRaw)
 	if err != nil {
-		t.Fatalf("multi-binding roleChatReset: %v", err)
+		t.Fatalf("multi-binding botChatReset: %v", err)
 	}
 	nextDisc := resetAny.(map[string]any)["discussion"].(store.Discussion)
 	if nextDisc.WorkspaceID != w2.ID {
@@ -314,9 +314,9 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatalf("discList must populate LarkChatName=%q, got %q", "Colleague Group", foundGrpName)
 	}
 	grpResetRaw, _ := json.Marshal(map[string]string{"discussion": grpB.DiscussionKey})
-	grpResetAny, err := d.roleChatReset(ctx, grpResetRaw)
+	grpResetAny, err := d.botChatReset(ctx, grpResetRaw)
 	if err != nil {
-		t.Fatalf("group roleChatReset: %v", err)
+		t.Fatalf("group botChatReset: %v", err)
 	}
 	grpResetMap := grpResetAny.(map[string]any)
 	if _, hasNext := grpResetMap["discussion"]; hasNext {
@@ -325,11 +325,11 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 
 	// 4. 安全校验：非法 --workspace、任意普通讨论、以及只读沙箱 caller 均被拒绝
 	badWSRaw, _ := json.Marshal(map[string]string{"id": devRole.ID, "workspaceId": "ws_nonexistent"})
-	if _, err := d.roleChatOpen(ctx, badWSRaw); err == nil {
+	if _, err := d.botChatOpen(ctx, badWSRaw); err == nil {
 		t.Fatalf("expected invalid workspaceId to be rejected")
 	}
 	badResetRaw, _ := json.Marshal(map[string]string{"discussion": legacyGroupDisc.Key})
-	if _, err := d.roleChatReset(ctx, badResetRaw); err == nil {
+	if _, err := d.botChatReset(ctx, badResetRaw); err == nil {
 		t.Fatalf("expected role.chat.reset to reject arbitrary non-bot discussion")
 	}
 	// 构造一个只读角色 worker 终端，验证其 caller 被 role.chat.open 与 role.chat.reset 拒绝
@@ -345,31 +345,31 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	roOpenRaw, _ := json.Marshal(map[string]string{"id": devRole.ID, "caller": roTermID})
-	if _, err := d.roleChatOpen(ctx, roOpenRaw); err == nil {
+	if _, err := d.botChatOpen(ctx, roOpenRaw); err == nil {
 		t.Fatalf("expected readonly caller to be rejected by role.chat.open")
 	}
 	roResetRaw, _ := json.Marshal(map[string]string{"id": devRole.ID, "caller": roTermID})
-	if _, err := d.roleChatReset(ctx, roResetRaw); err == nil {
+	if _, err := d.botChatReset(ctx, roResetRaw); err == nil {
 		t.Fatalf("expected readonly caller to be rejected by role.chat.reset")
 	}
 
-	// 5. Mobile 网关端到端转发 role.chat.list / role.chat.open / role.chat.reset
+	// 5. Mobile 网关端到端转发 bot.chat.list / bot.chat.open / bot.chat.reset
 	mh := mobileHost{d: d}
-	mListAny, err := mh.Discussions(ctx, "dev_phone", "role.chat.list", json.RawMessage(`{}`))
+	mListAny, err := mh.Discussions(ctx, "dev_phone", "bot.chat.list", json.RawMessage(`{}`))
 	if err != nil {
-		t.Fatalf("mobile role.chat.list: %v", err)
+		t.Fatalf("mobile bot.chat.list: %v", err)
 	}
 	mList := mListAny.(map[string]any)
 	if _, ok := mList["items"].([]any); !ok {
-		t.Fatalf("expected items array from mobile role.chat.list, got %#v", mList)
+		t.Fatalf("expected items array from mobile bot.chat.list, got %#v", mList)
 	}
 	mOpenRaw, _ := json.Marshal(map[string]string{
 		"id":          roRole.ID,
 		"workspaceId": w.ProjectID + "::" + w.ID,
 	})
-	mOpenAny, err := mh.Discussions(ctx, "dev_phone", "role.chat.open", mOpenRaw)
+	mOpenAny, err := mh.Discussions(ctx, "dev_phone", "bot.chat.open", mOpenRaw)
 	if err != nil {
-		t.Fatalf("mobile role.chat.open: %v", err)
+		t.Fatalf("mobile bot.chat.open: %v", err)
 	}
 	mDisc := mOpenAny.(map[string]any)["discussion"].(map[string]any)
 	if mDisc["workspaceId"] != w.ProjectID+"::"+w.ID {
@@ -379,8 +379,8 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatalf("mobile output must strip projectPath")
 	}
 	mResetRaw, _ := json.Marshal(map[string]string{"id": roRole.ID})
-	if _, err := mh.Discussions(ctx, "dev_phone", "role.chat.reset", mResetRaw); err != nil {
-		t.Fatalf("mobile role.chat.reset: %v", err)
+	if _, err := mh.Discussions(ctx, "dev_phone", "bot.chat.reset", mResetRaw); err != nil {
+		t.Fatalf("mobile bot.chat.reset: %v", err)
 	}
 
 	// 6. 删除机器人时自动归档其活跃 1:1 直聊（先解除飞书配置引用）
@@ -393,8 +393,8 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatalf("expected active bot chat for roRole before delete: %v", err)
 	}
 	delRaw, _ := json.Marshal(map[string]string{"id": roRole.ID})
-	if _, err := d.roleDelete(ctx, delRaw); err != nil {
-		t.Fatalf("roleDelete: %v", err)
+	if _, err := d.botDelete(ctx, delRaw); err != nil {
+		t.Fatalf("botDelete: %v", err)
 	}
 	if afterDel, _ := d.store.Discussion(roActive.Key); afterDel.Status != store.DiscussionArchived {
 		t.Fatalf("expected active 1:1 bot chat archived when role is deleted, got %s", afterDel.Status)
@@ -418,9 +418,9 @@ func TestBotDirectChatPostAutoRoutesWithoutMention(t *testing.T) {
 
 	// 1. 1:1 机器人直聊不带 target 直接发消息 -> 自动路由到该机器人并生成 Execution
 	openRaw, _ := json.Marshal(map[string]string{"bot": bot.ID, "workspaceId": w.ID})
-	openRes, err := d.roleChatOpen(ctx, openRaw)
+	openRes, err := d.botChatOpen(ctx, openRaw)
 	if err != nil {
-		t.Fatalf("roleChatOpen: %v", err)
+		t.Fatalf("botChatOpen: %v", err)
 	}
 	resMap := openRes.(map[string]any)
 	disc := resMap["discussion"].(store.Discussion)
@@ -510,9 +510,9 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 
 	// 1. 同一机器人连续创建两条并行会话：第一条走默认工作区 w1，第二条显式指定另一个项目工作区 w2
 	create1Raw, _ := json.Marshal(map[string]string{"id": bot.ID})
-	c1Any, err := d.roleChatCreate(ctx, create1Raw)
+	c1Any, err := d.botChatCreate(ctx, create1Raw)
 	if err != nil {
-		t.Fatalf("roleChatCreate #1: %v", err)
+		t.Fatalf("botChatCreate #1: %v", err)
 	}
 	d1 := c1Any.(map[string]any)["discussion"].(store.Discussion)
 	if d1.WorkspaceID != w1.ID || d1.WorkspacePinned {
@@ -520,9 +520,9 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 	}
 
 	create2Raw, _ := json.Marshal(map[string]string{"id": bot.ID, "workspaceId": w2.ID})
-	c2Any, err := d.roleChatCreate(ctx, create2Raw)
+	c2Any, err := d.botChatCreate(ctx, create2Raw)
 	if err != nil {
-		t.Fatalf("roleChatCreate #2: %v", err)
+		t.Fatalf("botChatCreate #2: %v", err)
 	}
 	d2 := c2Any.(map[string]any)["discussion"].(store.Discussion)
 	if d2.Key == d1.Key {
@@ -533,11 +533,11 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 	}
 
 	// 2. bot.chat.list 应返回两条并行会话（chats 长度 = 2）
-	listAny, err := d.roleChatList(ctx, nil)
+	listAny, err := d.botChatList(ctx, nil)
 	if err != nil {
-		t.Fatalf("roleChatList: %v", err)
+		t.Fatalf("botChatList: %v", err)
 	}
-	items := listAny.(map[string]any)["items"].([]roleChatItem)
+	items := listAny.(map[string]any)["items"].([]botChatItem)
 	if len(items) != 1 || len(items[0].Chats) != 2 {
 		t.Fatalf("expected 1 bot with 2 parallel chats, got %+v", items)
 	}
@@ -575,9 +575,9 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 
 	// 4. 在会话 #1 内跨项目切换工作区到 w2（bot.chat.workspace）
 	swRaw, _ := json.Marshal(map[string]string{"discussion": d1.Key, "workspaceId": w2.ID})
-	swAny, err := d.roleChatWorkspace(ctx, swRaw)
+	swAny, err := d.botChatWorkspace(ctx, swRaw)
 	if err != nil {
-		t.Fatalf("roleChatWorkspace: %v", err)
+		t.Fatalf("botChatWorkspace: %v", err)
 	}
 	swMap := swAny.(map[string]any)
 	d1Switched := swMap["discussion"].(store.Discussion)
@@ -589,7 +589,7 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("expected member workspace updated to %s, got %s", w2.ID, m1Switched.WorkspaceID)
 	}
 
-	// 5. 变更机器人默认工作区与名称并触发 propagateRole：
+	// 5. 变更机器人默认工作区与名称并触发 propagateBot：
 	//    仍使用旧机器人名的默认主会话应同步改名，已固定工作项目的并行会话与自动生成的标题均不得被覆盖
 	prevBotName := bot.Name
 	bot.DefaultWorkspaceID = w1.ID
@@ -598,21 +598,21 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.propagateRole(ctx, savedBot, prevBotName)
+	d.propagateBot(ctx, savedBot, prevBotName)
 	d1AfterProp, _ := d.store.Discussion(d1.Key)
 	if d1AfterProp.Title != "全栈搭档V2" {
-		t.Fatalf("propagateRole should sync default-titled chat to new bot name, got %q", d1AfterProp.Title)
+		t.Fatalf("propagateBot should sync default-titled chat to new bot name, got %q", d1AfterProp.Title)
 	}
 	d2AfterProp, _ := d.store.Discussion(d2.Key)
 	if d2AfterProp.WorkspaceID != w2.ID || d2AfterProp.Title != "排查支付回调幂等超时问题" {
-		t.Fatalf("propagateRole must preserve pinned workspace and chat title, got ws=%s title=%q", d2AfterProp.WorkspaceID, d2AfterProp.Title)
+		t.Fatalf("propagateBot must preserve pinned workspace and chat title, got ws=%s title=%q", d2AfterProp.WorkspaceID, d2AfterProp.Title)
 	}
 
 	// 6. 重置带 WorkspacePinned 的并行会话：归档旧会话并在同一指定工作区重建干净会话，另一条并行会话不受影响
 	resetRaw, _ := json.Marshal(map[string]string{"id": bot.ID, "discussion": d2.Key})
-	resetAny, err := d.roleChatReset(ctx, resetRaw)
+	resetAny, err := d.botChatReset(ctx, resetRaw)
 	if err != nil {
-		t.Fatalf("roleChatReset pinned chat: %v", err)
+		t.Fatalf("botChatReset pinned chat: %v", err)
 	}
 	d2Next := resetAny.(map[string]any)["discussion"].(store.Discussion)
 	if d2Next.WorkspaceID != w2.ID || !d2Next.WorkspacePinned {
@@ -624,8 +624,8 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 
 	// 7. 删除机器人时应一次性归档其名下全部活跃并行会话
 	delRaw, _ := json.Marshal(map[string]string{"id": bot.ID})
-	if _, err := d.roleDelete(ctx, delRaw); err != nil {
-		t.Fatalf("roleDelete: %v", err)
+	if _, err := d.botDelete(ctx, delRaw); err != nil {
+		t.Fatalf("botDelete: %v", err)
 	}
 	if left, _ := d.store.ActiveBotChats(bot.ID); len(left) != 0 {
 		t.Fatalf("expected all parallel bot chats archived on delete, got %d left", len(left))
@@ -656,7 +656,7 @@ func TestBotPrimaryChatImmutableAndAlwaysFirst(t *testing.T) {
 		t.Fatalf("open primary chat: %v", err)
 	}
 	createRaw, _ := json.Marshal(map[string]string{"id": bot.ID, "title": "并行任务"})
-	createAny, err := d.roleChatCreate(ctx, createRaw)
+	createAny, err := d.botChatCreate(ctx, createRaw)
 	if err != nil {
 		t.Fatalf("create parallel chat: %v", err)
 	}
@@ -673,11 +673,11 @@ func TestBotPrimaryChatImmutableAndAlwaysFirst(t *testing.T) {
 	if _, err := d.discUpdate(ctx, updParallel); err != nil {
 		t.Fatalf("rename parallel chat failed: %v", err)
 	}
-	listAny, err := d.roleChatList(ctx, nil)
+	listAny, err := d.botChatList(ctx, nil)
 	if err != nil {
-		t.Fatalf("roleChatList: %v", err)
+		t.Fatalf("botChatList: %v", err)
 	}
-	items := listAny.(map[string]any)["items"].([]roleChatItem)
+	items := listAny.(map[string]any)["items"].([]botChatItem)
 	if len(items) != 1 || len(items[0].Chats) != 2 {
 		t.Fatalf("unexpected bot chat list: %+v", items)
 	}
@@ -687,7 +687,7 @@ func TestBotPrimaryChatImmutableAndAlwaysFirst(t *testing.T) {
 
 	// 3. 重置主聊天后，重建的新主聊天依然是 EarliestBotChatKey 且排在 Chats[0]
 	resetRaw, _ := json.Marshal(map[string]string{"id": bot.ID, "discussion": d1.Key})
-	resetAny, err := d.roleChatReset(ctx, resetRaw)
+	resetAny, err := d.botChatReset(ctx, resetRaw)
 	if err != nil {
 		t.Fatalf("reset primary chat: %v", err)
 	}
@@ -696,11 +696,11 @@ func TestBotPrimaryChatImmutableAndAlwaysFirst(t *testing.T) {
 	if err != nil || earliest != d1Next.Key {
 		t.Fatalf("after resetting primary chat, EarliestBotChatKey = %q (err=%v), want %q", earliest, err, d1Next.Key)
 	}
-	listAny2, err := d.roleChatList(ctx, nil)
+	listAny2, err := d.botChatList(ctx, nil)
 	if err != nil {
-		t.Fatalf("roleChatList after reset: %v", err)
+		t.Fatalf("botChatList after reset: %v", err)
 	}
-	items2 := listAny2.(map[string]any)["items"].([]roleChatItem)
+	items2 := listAny2.(map[string]any)["items"].([]botChatItem)
 	if len(items2) != 1 || len(items2[0].Chats) != 2 || items2[0].Chats[0].Key != d1Next.Key {
 		t.Fatalf("after resetting primary chat, expected %s at index 0, got %+v", d1Next.Key, items2[0].Chats)
 	}
@@ -718,11 +718,11 @@ func TestBotPrimaryChatImmutableAndAlwaysFirst(t *testing.T) {
 	if err != nil || earliestAfterRestore != d1Next.Key {
 		t.Fatalf("after restoring old primary chat, EarliestBotChatKey = %q (err=%v), want %q", earliestAfterRestore, err, d1Next.Key)
 	}
-	listAny3, err := d.roleChatList(ctx, nil)
+	listAny3, err := d.botChatList(ctx, nil)
 	if err != nil {
-		t.Fatalf("roleChatList after restore: %v", err)
+		t.Fatalf("botChatList after restore: %v", err)
 	}
-	items3 := listAny3.(map[string]any)["items"].([]roleChatItem)
+	items3 := listAny3.(map[string]any)["items"].([]botChatItem)
 	if len(items3) != 1 || len(items3[0].Chats) != 3 || items3[0].Chats[0].Key != d1Next.Key {
 		t.Fatalf("after restoring old primary chat, expected %s first, got %+v", d1Next.Key, items3[0].Chats)
 	}
@@ -918,12 +918,12 @@ func TestRoleChatListIncludesBotTasksAndUserModeOwnership(t *testing.T) {
 		t.Fatalf("save lark config: %v", err)
 	}
 
-	listAny, err := d.roleChatList(ctx, nil)
+	listAny, err := d.botChatList(ctx, nil)
 	if err != nil {
-		t.Fatalf("roleChatList: %v", err)
+		t.Fatalf("botChatList: %v", err)
 	}
 	resMap := listAny.(map[string]any)
-	items := resMap["items"].([]roleChatItem)
+	items := resMap["items"].([]botChatItem)
 	unassigned := resMap["unassignedLark"].([]store.DiscussionSummary)
 	if len(items) != 1 {
 		t.Fatalf("expected 1 bot item, got %d", len(items))

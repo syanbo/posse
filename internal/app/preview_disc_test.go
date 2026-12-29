@@ -72,8 +72,8 @@ func previewDiscussion(a *app) {
 	a.disc.sel = key
 	a.disc.d = &discDetail{key: key, info: a.disc.list[0], msgs: msgs, execs: execs, keyMsgs: []discMessage{msgs[0], msgs[2]}, md: map[string][]mdBlock{}, rev: 30,
 		members: []discMember{
-			{ID: "mb1", Name: "Claude 方案", Role: "出方案、写实现", Agent: "claude", Model: "opus", WorkspaceLabel: "Skill/main", TaskID: "k9", Worker: "t9", Paused: "worker agent exited before reporting", ConfigVersion: 2, WorkerConfig: 1},
-			{ID: "mb2", Name: "Codex 审查", Role: "复核方案和代码，重点看安全", Agent: "codex", Effort: "high", WorkspaceLabel: "Skill/feat-login", TaskID: "k2", Worker: "t5",
+			{ID: "mb1", Name: "Claude 方案", Agent: "claude", Model: "opus", WorkspaceLabel: "Skill/main", TaskID: "k9", Worker: "t9", Paused: "worker agent exited before reporting", ConfigVersion: 2, WorkerConfig: 1},
+			{ID: "mb2", Name: "Codex 审查", Agent: "codex", Effort: "high", WorkspaceLabel: "Skill/feat-login", TaskID: "k2", Worker: "t5",
 				Terminal: &terminalInfo{ID: "t5", WorkspaceID: "w6", Agent: "codex", Running: true, AgentState: state("working")}},
 		}}
 	a.disc.d.keyMsgs[1].KeyAt = &keyAt

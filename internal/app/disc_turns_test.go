@@ -153,7 +153,7 @@ func TestBotInspectorMemoryTabAndCard20RichRendering(t *testing.T) {
 		t.Fatalf("click memory tab: %v", err)
 	}
 	settle(tt)
-	if !tt.HasText("长期记忆") || !tt.HasText("角色原则") {
+	if !tt.HasText("长期记忆") || !tt.HasText("原则与规范") {
 		t.Fatalf("missing memory/soul sections; texts=%v", tt.Texts())
 	}
 

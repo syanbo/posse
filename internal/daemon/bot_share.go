@@ -68,7 +68,6 @@ type BotBundleHints struct {
 type botExportPreviewParams struct {
 	ID     string `json:"id,omitempty"`
 	Bot    string `json:"bot,omitempty"`
-	Role   string `json:"role,omitempty"`
 	Caller string `json:"caller,omitempty"`
 }
 
@@ -96,7 +95,6 @@ type botExportPreviewResult struct {
 type botExportParams struct {
 	ID             string   `json:"id,omitempty"`
 	Bot            string   `json:"bot,omitempty"`
-	Role           string   `json:"role,omitempty"`
 	Format         string   `json:"format,omitempty"` // json (default) | md
 	IncludeMemory  bool     `json:"includeMemory,omitempty"`
 	IncludeSkills  []string `json:"includeSkills,omitempty"`
@@ -226,7 +224,7 @@ func formatBotMarkdown(spec BotBundleSpec) string {
 	writeYAMLList("readOnlyHosts", spec.ReadOnlyHosts)
 	writeYAMLList("allowedMcpServers", spec.AllowedMCPServers)
 	b.WriteString("---\n")
-	if soul := normalizeRoleText(spec.Soul); soul != "" {
+	if soul := normalizeBotText(spec.Soul); soul != "" {
 		b.WriteString("\n")
 		b.WriteString(soul)
 		b.WriteString("\n")
@@ -240,30 +238,30 @@ func (d *Daemon) botExportPreview(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	info, err := d.resolveRoleCaller(ctx, p.Caller)
+	info, err := d.resolveBotCaller(ctx, p.Caller)
 	if err != nil {
 		return nil, err
 	}
 	if info.Trust == store.TrustExternal {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external caller session cannot export bots")
 	}
-	r, err := d.resolveRoleByParams(p.ID, cmp.Or(p.Bot, p.Role))
+	r, err := d.resolveBotByParams(p.ID, p.Bot)
 	if err != nil {
 		return nil, err
 	}
-	soul, _, err := d.readRoleSoulStrict(r.ID)
+	soul, _, err := d.readBotSoulStrict(r.ID)
 	if err != nil {
-		if errors.Is(err, errRoleFileTooLarge) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "role soul is too long")
+		if errors.Is(err, errBotFileTooLarge) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "bot soul is too long")
 		}
-		return nil, rpc.Errorf(rpc.CodeInternal, "read role soul: %v", err)
+		return nil, rpc.Errorf(rpc.CodeInternal, "read bot soul: %v", err)
 	}
-	mem, _, err := d.readRoleMemoryStrict(r.ID)
+	mem, _, err := d.readBotMemoryStrict(r.ID)
 	if err != nil {
-		if errors.Is(err, errRoleFileTooLarge) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
+		if errors.Is(err, errBotFileTooLarge) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "bot memory is too long")
 		}
-		return nil, rpc.Errorf(rpc.CodeInternal, "read role memory: %v", err)
+		return nil, rpc.Errorf(rpc.CodeInternal, "read bot memory: %v", err)
 	}
 
 	var avatarRef string
@@ -331,7 +329,7 @@ func (d *Daemon) botExport(ctx context.Context, raw json.RawMessage) (any, error
 	if err != nil {
 		return nil, err
 	}
-	info, err := d.resolveRoleCaller(ctx, p.Caller)
+	info, err := d.resolveBotCaller(ctx, p.Caller)
 	if err != nil {
 		return nil, err
 	}
@@ -356,25 +354,25 @@ func (d *Daemon) botExport(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "cannot use includeMemory with markdown export format")
 	}
 
-	r, err := d.resolveRoleByParams(p.ID, cmp.Or(p.Bot, p.Role))
+	r, err := d.resolveBotByParams(p.ID, p.Bot)
 	if err != nil {
 		return nil, err
 	}
-	soul, _, err := d.readRoleSoulStrict(r.ID)
+	soul, _, err := d.readBotSoulStrict(r.ID)
 	if err != nil {
-		if errors.Is(err, errRoleFileTooLarge) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "role soul is too long")
+		if errors.Is(err, errBotFileTooLarge) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "bot soul is too long")
 		}
-		return nil, rpc.Errorf(rpc.CodeInternal, "read role soul: %v", err)
+		return nil, rpc.Errorf(rpc.CodeInternal, "read bot soul: %v", err)
 	}
 	var mem string
 	if p.IncludeMemory {
-		mem, _, err = d.readRoleMemoryStrict(r.ID)
+		mem, _, err = d.readBotMemoryStrict(r.ID)
 		if err != nil {
-			if errors.Is(err, errRoleFileTooLarge) {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
+			if errors.Is(err, errBotFileTooLarge) {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "bot memory is too long")
 			}
-			return nil, rpc.Errorf(rpc.CodeInternal, "read role memory: %v", err)
+			return nil, rpc.Errorf(rpc.CodeInternal, "read bot memory: %v", err)
 		}
 	}
 
@@ -548,7 +546,7 @@ func parseBotMarkdownSpec(content, filename string) (BotBundleSpec, error) {
 	if !hasFM && !isMDFile {
 		return BotBundleSpec{}, rpc.Errorf(rpc.CodeBadRequest, "invalid bot bundle format")
 	}
-	fields, lists, body := parseRoleFrontmatter(content)
+	fields, lists, body := parseBotFrontmatter(content)
 	if !hasFM && strings.TrimSpace(body) == "" {
 		return BotBundleSpec{}, rpc.Errorf(rpc.CodeBadRequest, "invalid bot bundle format")
 	}
@@ -566,18 +564,18 @@ func parseBotMarkdownSpec(content, filename string) (BotBundleSpec, error) {
 		return BotBundleSpec{}, rpc.Errorf(rpc.CodeBadRequest, "imported bot name required")
 	}
 
-	soul := normalizeRoleText(body)
+	soul := normalizeBotText(body)
 	desc := strings.TrimSpace(fields["description"])
 	if desc == "" && soul != "" {
-		desc = firstRoleSummaryLine(soul)
+		desc = firstBotSummaryLine(soul)
 	}
 
 	perm := strings.ToLower(strings.TrimSpace(fields["permission"]))
 	if perm == "" {
-		perm = inferRepoRolePermission(fields, lists)
+		perm = inferRepoBotPermission(fields, lists)
 	}
 
-	color := hashRoleColor(name)
+	color := hashBotColor(name)
 	if rawColor := strings.TrimSpace(fields["color"]); rawColor != "" {
 		if parsed, err := strconv.Atoi(rawColor); err == nil {
 			color = store.NormalizeBotColor(parsed)
@@ -689,12 +687,12 @@ func (d *Daemon) prepareImportBot(spec BotBundleSpec, importAllowlists bool) (st
 	if name == "" {
 		return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "imported bot name required")
 	}
-	if utf8.RuneCountInString(name) > maxRoleNameRunes {
-		return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "role name is too long")
+	if utf8.RuneCountInString(name) > maxBotNameRunes {
+		return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "bot name is too long")
 	}
 	desc := strings.TrimSpace(spec.Description)
-	if len(desc) > maxRoleDescBytes {
-		return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "role description is too long")
+	if len(desc) > maxBotDescBytes {
+		return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "bot description is too long")
 	}
 
 	rawAg := strings.ToLower(strings.TrimSpace(spec.Agent))
@@ -713,11 +711,11 @@ func (d *Daemon) prepareImportBot(spec BotBundleSpec, importAllowlists bool) (st
 	if ag == "" {
 		model, effort = "", ""
 	} else {
-		if len(model) > maxRoleModelBytes || hasControlChar(model) || strings.HasPrefix(model, "-") {
+		if len(model) > maxBotModelBytes || hasControlChar(model) || strings.HasPrefix(model, "-") {
 			warnings = append(warnings, fmt.Sprintf("ignored invalid model %q", model))
 			model, effort = "", ""
 		}
-		if len(effort) > maxRoleEffortBytes || hasControlChar(effort) || strings.HasPrefix(effort, "-") {
+		if len(effort) > maxBotEffortBytes || hasControlChar(effort) || strings.HasPrefix(effort, "-") {
 			warnings = append(warnings, fmt.Sprintf("ignored invalid effort %q", effort))
 			effort = ""
 		}
@@ -784,23 +782,23 @@ func (d *Daemon) prepareImportBot(spec BotBundleSpec, importAllowlists bool) (st
 	var writePaths []string
 	if perm != store.BotPermReadOnly {
 		writePaths = cleanStringSlice(spec.WritePaths)
-		if len(writePaths) > maxRoleWritePaths {
-			return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "role has too many write paths")
+		if len(writePaths) > maxBotWritePaths {
+			return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "bot has too many write paths")
 		}
 		for _, wp := range writePaths {
-			if !validRoleWritePath(wp) {
-				return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "invalid role write path %q", wp)
+			if !validBotWritePath(wp) {
+				return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "invalid bot write path %q", wp)
 			}
 		}
 	}
 
 	color := store.NormalizeBotColor(spec.Color)
-	soul := normalizeRoleText(spec.Soul)
-	if len(soul) > maxRoleSoulBytes {
-		return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "role SOUL.md is too long")
+	soul := normalizeBotText(spec.Soul)
+	if len(soul) > maxBotSoulBytes {
+		return store.Bot{}, "", nil, rpc.Errorf(rpc.CodeBadRequest, "bot SOUL.md is too long")
 	}
-	if len(soul) > maxRoleSoulInjectBytes {
-		warnings = append(warnings, fmt.Sprintf("SOUL.md is %d/%d bytes; trailing content exceeds prompt injection budget", len(soul), maxRoleSoulInjectBytes))
+	if len(soul) > maxBotSoulInjectBytes {
+		warnings = append(warnings, fmt.Sprintf("SOUL.md is %d/%d bytes; trailing content exceeds prompt injection budget", len(soul), maxBotSoulInjectBytes))
 	}
 
 	return store.Bot{
@@ -825,7 +823,7 @@ func (d *Daemon) botImport(ctx context.Context, raw json.RawMessage) (any, error
 	if err != nil {
 		return nil, err
 	}
-	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
+	if err := d.rejectReadOnlyBotMutation(ctx, p.Caller); err != nil {
 		return nil, err
 	}
 
@@ -986,12 +984,12 @@ func (d *Daemon) botImport(ctx context.Context, raw json.RawMessage) (any, error
 
 	var mem string
 	if importMemory && strings.TrimSpace(bundle.Memory) != "" {
-		mem = normalizeRoleMemoryContent(applyPathReplacements(bundle.Memory, restoreReps))
-		if len(mem) > maxRoleMemoryBytes {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
+		mem = normalizeBotMemoryContent(applyPathReplacements(bundle.Memory, restoreReps))
+		if len(mem) > maxBotMemoryBytes {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "bot memory is too long")
 		}
-		if len(mem) > maxRoleMemoryInjectBytes {
-			warnings = append(warnings, fmt.Sprintf("MEMORY.md is %d/%d bytes; older entries exceed prompt injection budget", len(mem), maxRoleMemoryInjectBytes))
+		if len(mem) > maxBotMemoryInjectBytes {
+			warnings = append(warnings, fmt.Sprintf("MEMORY.md is %d/%d bytes; older entries exceed prompt injection budget", len(mem), maxBotMemoryInjectBytes))
 		}
 	}
 
@@ -1054,23 +1052,23 @@ func (d *Daemon) botImport(ctx context.Context, raw json.RawMessage) (any, error
 	if insertErr != nil {
 		cleanupBotDir()
 		if errors.Is(insertErr, store.ErrBotNameTaken) {
-			return nil, rpc.Errorf(rpc.CodeConflict, "role %q already exists", baseName)
+			return nil, rpc.Errorf(rpc.CodeConflict, "bot %q already exists", baseName)
 		}
 		return nil, rpc.Errorf(rpc.CodeInternal, "import bot: %v", insertErr)
 	}
 
 	rollbackAll := func() {
 		_ = d.store.DeleteBot(saved.ID)
-		d.deleteRoleFiles(saved.ID)
+		d.deleteBotFiles(saved.ID)
 	}
 	if soul != "" {
-		if _, _, serr := d.writeRoleSoul(saved.ID, soul); serr != nil {
+		if _, _, serr := d.writeBotSoul(saved.ID, soul); serr != nil {
 			rollbackAll()
 			return nil, serr
 		}
 	}
 	if mem != "" {
-		if _, _, merr := d.writeRoleMemory(saved.ID, mem); merr != nil {
+		if _, _, merr := d.writeBotMemory(saved.ID, mem); merr != nil {
 			rollbackAll()
 			return nil, merr
 		}
@@ -1105,7 +1103,7 @@ func (d *Daemon) botImport(ctx context.Context, raw json.RawMessage) (any, error
 		warnings = append(warnings, "custom uploaded avatar was not included in the shared bundle; using default avatar")
 	}
 
-	d.syncRolePolicies()
+	d.syncBotPolicies()
 	d.taskNotify()
 	return botImportResult{
 		Bot:              saved,

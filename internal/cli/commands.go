@@ -1340,7 +1340,7 @@ func cmdHook(e *env, args []string) error {
 			}
 			return nil
 		}
-		if ok, reason := checkRoleWritePaths(socket, "antigravity", payload); !ok {
+		if ok, reason := checkBotWritePaths(socket, "antigravity", payload); !ok {
 			hookReply = antigravityDenyDecision(reason)
 			return nil
 		}
@@ -1376,7 +1376,7 @@ func cmdHook(e *env, args []string) error {
 			}
 			return nil
 		}
-		if ok, reason := checkRoleWritePaths(socket, "claude", payload); !ok {
+		if ok, reason := checkBotWritePaths(socket, "claude", payload); !ok {
 			fmt.Fprintln(e.out, claudePreToolDecision("deny", reason))
 			return nil
 		}
@@ -1548,15 +1548,15 @@ func currentLarkScratchRoots() agent.ScratchRoots {
 
 func antigravityDenyDecision(reason string) string {
 	if strings.TrimSpace(reason) == "" {
-		reason = "Blocked by Posse role policy"
+		reason = "Blocked by Posse bot policy"
 	}
 	b, _ := json.Marshal(map[string]string{"decision": "deny", "reason": reason})
 	return string(b)
 }
 
-// readOnlyDenyReason 为只读角色被拦截的 shell 命令补充离线只读沙箱改写指引，减少无效试错。
+// readOnlyDenyReason 为只读机器人被拦截的 shell 命令补充离线只读沙箱改写指引，减少无效试错。
 func readOnlyDenyReason(agentName string, payload []byte) string {
-	const base = "Blocked by Posse read-only role"
+	const base = "Blocked by Posse read-only bot"
 	if len(payload) == 0 {
 		return base
 	}
@@ -1591,16 +1591,16 @@ func readOnlyDenyReason(agentName string, payload []byte) string {
 	return base + "; for offline read-only analysis use: posse sandbox exec -- <command>"
 }
 
-// loadRolePolicyForHook 读取指定角色的安全策略：
-// 优先读 $POSSE_HOME/role-policies.json（零 RPC、毫秒级、热交接期间不受断连影响且实时生效）；
-// 快照缺失、损坏或未命中时回退带退避重试的 role.get RPC；均失败时返回 ok=false（fail-closed）。
-func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
-	roleID = strings.TrimSpace(roleID)
-	if roleID == "" {
+// loadBotPolicyForHook 读取指定机器人的安全策略：
+// 优先读 $POSSE_HOME/bot-policies.json（零 RPC、毫秒级、热交接期间不受断连影响且实时生效）；
+// 快照缺失、损坏或未命中时回退带退避重试的 bot.get RPC；均失败时返回 ok=false（fail-closed）。
+func loadBotPolicyForHook(socket, botID string) (agent.BotPolicyEntry, bool) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
 		return agent.BotPolicyEntry{}, false
 	}
 	if home := strings.TrimSpace(os.Getenv("POSSE_HOME")); home != "" {
-		if entry, ok, err := agent.LoadBotPolicy(home, roleID); err == nil && ok {
+		if entry, ok, err := agent.LoadBotPolicy(home, botID); err == nil && ok {
 			return entry, true
 		}
 	}
@@ -1609,7 +1609,7 @@ func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	var role struct {
+	var bot struct {
 		Permission        string   `json:"permission"`
 		Sandbox           string   `json:"sandbox"`
 		WritePaths        []string `json:"writePaths"`
@@ -1618,34 +1618,31 @@ func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 		AllowedMCPServers []string `json:"allowedMcpServers"`
 		AllowedPlugins    []string `json:"allowedPlugins"`
 	}
-	err := rpc.Call(ctx, socket, "bot.get", map[string]string{"id": roleID}, &role)
+	err := rpc.Call(ctx, socket, "bot.get", map[string]string{"id": botID}, &bot)
 	for rpc.Retryable(err) && ctx.Err() == nil {
 		time.Sleep(150 * time.Millisecond)
-		err = rpc.Call(ctx, socket, "bot.get", map[string]string{"id": roleID}, &role)
+		err = rpc.Call(ctx, socket, "bot.get", map[string]string{"id": botID}, &bot)
 	}
 	if err != nil {
 		return agent.BotPolicyEntry{}, false
 	}
 	return agent.BotPolicyEntry{
-		Permission:        role.Permission,
-		Sandbox:           role.Sandbox,
-		WritePaths:        role.WritePaths,
-		ReadOnlyHosts:     role.ReadOnlyHosts,
-		TrustedScripts:    role.TrustedScripts,
-		AllowedMCPServers: role.AllowedMCPServers,
-		AllowedPlugins:    role.AllowedPlugins,
+		Permission:        bot.Permission,
+		Sandbox:           bot.Sandbox,
+		WritePaths:        bot.WritePaths,
+		ReadOnlyHosts:     bot.ReadOnlyHosts,
+		TrustedScripts:    bot.TrustedScripts,
+		AllowedMCPServers: bot.AllowedMCPServers,
+		AllowedPlugins:    bot.AllowedPlugins,
 	}, true
 }
 
-// checkRoleWritePaths 校验 Claude / Antigravity 非只读机器人的文件写工具是否落在沙箱边界与 WritePaths 白名单内。
-// 无 POSSE_BOT_ID / POSSE_ROLE_ID 且无收紧 POSSE_SANDBOX 时直接放行；策略不可读或目标越界时 fail-closed 拒绝。
-func checkRoleWritePaths(socket, agentName string, payload []byte) (bool, string) {
-	roleID := strings.TrimSpace(os.Getenv("POSSE_BOT_ID"))
-	if roleID == "" {
-		roleID = strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
-	}
+// checkBotWritePaths 校验 Claude / Antigravity 非只读机器人的文件写工具是否落在沙箱边界与 WritePaths 白名单内。
+// 无 POSSE_BOT_ID 且无收紧 POSSE_SANDBOX 时直接放行；策略不可读或目标越界时 fail-closed 拒绝。
+func checkBotWritePaths(socket, agentName string, payload []byte) (bool, string) {
+	botID := strings.TrimSpace(os.Getenv("POSSE_BOT_ID"))
 	envSandbox := strings.ToLower(strings.TrimSpace(os.Getenv("POSSE_SANDBOX")))
-	if roleID == "" && (envSandbox == "" || envSandbox == agent.SandboxHost) {
+	if botID == "" && (envSandbox == "" || envSandbox == agent.SandboxHost) {
 		return true, ""
 	}
 	isWrite, targetPath, hookCwd := agent.ExtractWriteTarget(agentName, payload)
@@ -1653,14 +1650,14 @@ func checkRoleWritePaths(socket, agentName string, payload []byte) (bool, string
 		return true, ""
 	}
 	var entry agent.BotPolicyEntry
-	if roleID != "" {
+	if botID != "" {
 		var ok bool
-		entry, ok = loadRolePolicyForHook(socket, roleID)
+		entry, ok = loadBotPolicyForHook(socket, botID)
 		if !ok {
-			return false, "Blocked by Posse role policy: unable to verify role writePaths"
+			return false, "Blocked by Posse bot policy: unable to verify bot writePaths"
 		}
 		if entry.Permission == "readonly" {
-			return false, "Blocked by Posse read-only role"
+			return false, "Blocked by Posse read-only bot"
 		}
 	}
 	effSandbox := envSandbox
@@ -1699,23 +1696,20 @@ func checkRoleWritePaths(socket, agentName string, payload []byte) (bool, string
 	if shown == "" {
 		shown = resolved
 	}
-	return false, fmt.Sprintf("Blocked by Posse role writePaths: %q is outside allowed paths (%s)", shown, strings.Join(entry.WritePaths, ", "))
+	return false, fmt.Sprintf("Blocked by Posse bot writePaths: %q is outside allowed paths (%s)", shown, strings.Join(entry.WritePaths, ", "))
 }
 
 // currentReadOnlyScratchRoots 解析当前生效的只读白名单：
-// 绑定了全局角色（POSSE_ROLE_ID）时优先读本地策略快照（role-policies.json），未命中再回退 role.get RPC（v3 单一事实源，绝不叠加机器人级白名单）；
-// 仅对未绑定角色的旧版飞书兼容终端回退读取 lark-bots.json。失败时 fail-closed 置空切片。
+// 绑定了全局机器人（POSSE_BOT_ID）时优先读本地策略快照（bot-policies.json），未命中再回退 bot.get RPC；
+// 未绑定机器人时回退读取 lark-bots.json。失败时 fail-closed 置空切片。
 func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
-	roleID := strings.TrimSpace(os.Getenv("POSSE_BOT_ID"))
-	if roleID == "" {
-		roleID = strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
-	}
-	if roleID != "" {
+	botID := strings.TrimSpace(os.Getenv("POSSE_BOT_ID"))
+	if botID != "" {
 		roots := agent.DefaultScratchRoots()
 		roots.ReadOnlyHosts = nil
 		roots.TrustedScripts = nil
 		roots.AllowedMCPServers = nil
-		if entry, ok := loadRolePolicyForHook(socket, roleID); ok {
+		if entry, ok := loadBotPolicyForHook(socket, botID); ok {
 			roots.ReadOnlyHosts = entry.ReadOnlyHosts
 			roots.TrustedScripts = entry.TrustedScripts
 			roots.AllowedMCPServers = entry.AllowedMCPServers

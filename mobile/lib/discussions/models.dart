@@ -67,9 +67,7 @@ List<DiscJson> botChatsOf(DiscJson item) {
     item['chats'],
   ).where((c) => discText(c, 'key').isNotEmpty).toList();
   if (list.isNotEmpty) {
-    final bot = discMap(item['bot']).isNotEmpty
-        ? discMap(item['bot'])
-        : discMap(item['role']);
+    final bot = discMap(item['bot']);
     final primaryKey = botPrimaryChatKey(list, discText(bot, 'name'));
     return orderBotChatsPrimaryFirst(list, primaryKey);
   }

@@ -4856,12 +4856,6 @@ abstract class AppLocalizations {
   /// **'Add agent'**
   String get discAddMember;
 
-  /// Mobile discussions: Role
-  ///
-  /// In en, this message translates to:
-  /// **'Role'**
-  String get discRole;
-
   /// Mobile discussions: Agent
   ///
   /// In en, this message translates to:
@@ -6677,7 +6671,7 @@ abstract class AppLocalizations {
   /// Section title for bot SOUL.md.
   ///
   /// In en, this message translates to:
-  /// **'Role Principles'**
+  /// **'Bot Principles'**
   String get discSoulTitle;
 
   /// Empty state when bot SOUL.md is blank.

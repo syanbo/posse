@@ -127,9 +127,9 @@ func setupNativeStopHarness(t *testing.T, agentName string) (*Daemon, store.Work
 	if err != nil {
 		t.Fatalf("SaveBot: %v", err)
 	}
-	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
 	if err != nil {
-		t.Fatalf("roleChatOpen: %v", err)
+		t.Fatalf("botChatOpen: %v", err)
 	}
 	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
 	member := openRaw.(map[string]any)["member"].(store.Member)
@@ -608,7 +608,7 @@ func TestUnifiedStopCascadeCancelOriginSubtasksFourClients(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+			openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -636,7 +636,7 @@ func TestUnifiedStopCascadeCancelOriginSubtasksFourClients(t *testing.T) {
 			r1 := postTo(t, d, disc, "查单 1", member.ID, "")
 			x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
 			resOther, err := d.taskStartRun(context.Background(), taskStartParams{
-				Caller: x1.Worker, Dispatch: true, Role: roBot.Name, Title: "前序子任务", Spec: "继续跑",
+				Caller: x1.Worker, Dispatch: true, Bot: roBot.Name, Title: "前序子任务", Spec: "继续跑",
 			})
 			if err != nil {
 				t.Fatalf("dispatch tOther: %v", err)
@@ -660,7 +660,7 @@ func TestUnifiedStopCascadeCancelOriginSubtasksFourClients(t *testing.T) {
 			coordRT.resetRecorded()
 
 			resSame, err := d.taskStartRun(context.Background(), taskStartParams{
-				Caller: x2.Worker, Dispatch: true, Role: roBot.Name, Title: "本轮子任务", Spec: "应随停单取消",
+				Caller: x2.Worker, Dispatch: true, Bot: roBot.Name, Title: "本轮子任务", Spec: "应随停单取消",
 			})
 			if err != nil {
 				t.Fatalf("dispatch tSame: %v", err)
@@ -804,7 +804,7 @@ func TestP03LarkGroupTightenApplyPendingAndHasOtherOriginsForceHardStop(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
+			openRaw, err := d.botChatOpen(context.Background(), mustJSON(map[string]any{"id": coordBot.ID}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -832,7 +832,7 @@ func TestP03LarkGroupTightenApplyPendingAndHasOtherOriginsForceHardStop(t *testi
 			r1 := postTo(t, d, disc, "查单 1", member.ID, "")
 			x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
 			resOther, err := d.taskStartRun(context.Background(), taskStartParams{
-				Caller: x1.Worker, Dispatch: true, Role: roBot.Name, Title: "前序子任务", Spec: "保持运行",
+				Caller: x1.Worker, Dispatch: true, Bot: roBot.Name, Title: "前序子任务", Spec: "保持运行",
 			})
 			if err != nil {
 				t.Fatalf("dispatch tOther: %v", err)

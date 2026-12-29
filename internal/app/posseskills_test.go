@@ -271,11 +271,11 @@ func TestInstallPosseSkillsNoUsableWorkspaceCopiesDirectly(t *testing.T) {
 
 func TestSkillRunDialogNoHorizontalOverflow(t *testing.T) {
 	a := previewApp(t)
-	longCmd := "DISABLE_TELEMETRY=1 npx -y skills@1.7.4 add '/Users/test/Library/Application Support/Posse/skills' -g -a codex -a claude-code -s posse-tasks -s posse-rename -s posse-learn -y"
+	longCmd := "DISABLE_TELEMETRY=1 npx -y skills@1.7.4 add '/Users/test/Library/Application Support/Posse/skills' -g -a codex -a claude-code -s posse-tasks -s posse-rename -s posse-cli -y"
 	a.skillRun = skillRunView{
 		open:  true,
 		title: "更新 Posse 技能",
-		about: "将 posse-tasks、posse-rename、posse-learn 安装到 ~/.agents/skills。",
+		about: "将 posse-tasks、posse-rename、posse-cli 安装到 ~/.agents/skills。",
 		line:  longCmd,
 		ws:    "w1",
 	}

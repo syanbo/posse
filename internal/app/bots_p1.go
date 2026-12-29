@@ -17,7 +17,7 @@ import (
 type roleDiscovered struct {
 	SourceKind string    `json:"sourceKind"`
 	SourcePath string    `json:"sourcePath"`
-	Role       store.Bot `json:"role"`
+	Bot        store.Bot `json:"bot"`
 	Soul       string    `json:"soul,omitempty"`
 }
 
@@ -56,7 +56,7 @@ func (a *app) loadRepoRoles(wsID string, force bool) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
-			Roles []roleDiscovered `json:"roles"`
+			Bots []roleDiscovered `json:"bots"`
 		}
 		err := client.Call(ctx, "bot.discover", map[string]any{"workspace": wsID}, &out)
 		cancel()
@@ -66,7 +66,7 @@ func (a *app) loadRepoRoles(wsID string, force bool) {
 			}
 			if err == nil {
 				owner.roles.repoLoaded = true
-				owner.roles.repoRoles = out.Roles
+				owner.roles.repoRoles = out.Bots
 			} else {
 				owner.roles.repoLoaded = false
 				owner.roles.repoRoles = nil
@@ -98,7 +98,7 @@ func (a *app) generateRoleFromPrompt(m locales.Messages, locale string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 		var out struct {
-			Role      store.Bot `json:"role"`
+			Bot       store.Bot `json:"bot"`
 			Soul      string    `json:"soul"`
 			Generator string    `json:"generator"`
 		}
@@ -117,7 +117,7 @@ func (a *app) generateRoleFromPrompt(m locales.Messages, locale string) {
 				owner.invalidateRolesWindow()
 				return
 			}
-			r := out.Role
+			r := out.Bot
 			if r.Name != "" {
 				owner.roles.form.name = r.Name
 			}
@@ -155,7 +155,7 @@ func (a *app) importRepoRole(m locales.Messages, dr roleDiscovered) {
 	}
 	owner.roles.busy = true
 	owner.roles.err = ""
-	r := dr.Role
+	r := dr.Bot
 	params := map[string]any{
 		"name":              strings.TrimSpace(r.Name),
 		"description":       strings.TrimSpace(r.Description),
@@ -184,7 +184,7 @@ func (a *app) importRepoRole(m locales.Messages, dr roleDiscovered) {
 			if err != nil {
 				// 同名冲突或模型校验不通过时，预填进新建草稿供用户改名后保存
 				if owner.rolesWindowOpen() {
-					copyRole := dr.Role
+					copyRole := dr.Bot
 					copyRole.ID = ""
 					owner.startNewRoleDraftWithPrefill(&copyRole, dr.Soul)
 					owner.roles.form.err = errtext.Text(err)

@@ -13,7 +13,7 @@ import (
 
 type scheduleInfo struct {
 	store.Schedule
-	RoleName      string             `json:"roleName,omitempty"`
+	BotName       string             `json:"botName,omitempty"`
 	ProjectName   string             `json:"projectName,omitempty"`
 	WorkspaceName string             `json:"workspaceName,omitempty"`
 	UnreadCount   int                `json:"unreadCount"`
@@ -78,13 +78,13 @@ func cmdScheduleShow(e *env, args []string) error {
 			fmt.Fprintf(e.out, "  executor: shell  workspace: %s (%s, keep %d)\n",
 				d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
 		} else {
-			rolePart := ""
+			botPart := ""
 			if d.BotID != "" {
-				roleLabel := d.BotID
-				if d.RoleName != "" {
-					roleLabel = d.RoleName + " (" + d.BotID + ")"
+				botLabel := d.BotID
+				if d.BotName != "" {
+					botLabel = d.BotName + " (" + d.BotID + ")"
 				}
-				rolePart = "  role: " + roleLabel
+				botPart = "  bot: " + botLabel
 			}
 			sessMode := d.SessionMode
 			if sessMode == "" {
@@ -95,7 +95,7 @@ func cmdScheduleShow(e *env, args []string) error {
 				sessPart = fmt.Sprintf("%s (runs=%d)", sessMode, d.SessionRuns)
 			}
 			fmt.Fprintf(e.out, "  agent: %s%s  permission: %s  session: %s  workspace: %s (%s, keep %d)\n",
-				d.Agent, rolePart, d.Permission, sessPart, d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
+				d.Agent, botPart, d.Permission, sessPart, d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
 		}
 		if d.PrecheckCmd != "" {
 			fmt.Fprintf(e.out, "  precheck: %s (timeout %ds)\n", d.PrecheckCmd, d.PrecheckSec)
@@ -128,7 +128,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 	sessMode := fs.String("session-mode", store.ScheduleSessionNew, "")
 	baseBranch := fs.String("base", "", "")
 	keepWT := fs.Int("keep-worktrees", 3, "")
-	role := fs.String("role", "", "")
+	bot := fs.String("bot", "", "")
 	ag := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
@@ -161,7 +161,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 	if *prompt == "" && len(pos) > 0 {
 		*prompt = strings.Join(pos, " ")
 	}
-	if strings.TrimSpace(*name) == "" || strings.TrimSpace(*cronExpr) == "" || strings.TrimSpace(*prompt) == "" || (strings.TrimSpace(*ag) == "" && strings.TrimSpace(*role) == "") {
+	if strings.TrimSpace(*name) == "" || strings.TrimSpace(*cronExpr) == "" || strings.TrimSpace(*prompt) == "" || (strings.TrimSpace(*ag) == "" && strings.TrimSpace(*bot) == "") {
 		return need(nil, 1, "schedule create")
 	}
 	visited := map[string]bool{}
@@ -183,7 +183,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 		"sessionMode":    *sessMode,
 		"baseBranch":     *baseBranch,
 		"keepWorktrees":  *keepWT,
-		"role":           *role,
+		"bot":            *bot,
 		"agent":          *ag,
 		"model":          *model,
 		"effort":         *effort,
@@ -224,8 +224,8 @@ func cmdScheduleUpdate(e *env, args []string) error {
 	sessMode := fs.String("session-mode", "", "")
 	baseBranch := fs.String("base", "", "")
 	keepWT := fs.Int("keep-worktrees", 0, "")
-	role := fs.String("role", "", "")
-	clearRole := fs.Bool("clear-role", false, "")
+	bot := fs.String("bot", "", "")
+	clearBot := fs.Bool("clear-bot", false, "")
 	ag := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
@@ -258,8 +258,8 @@ func cmdScheduleUpdate(e *env, args []string) error {
 	}
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-	if visited["role"] && *clearRole {
-		return fmt.Errorf("--role and --clear-role are exclusive")
+	if visited["bot"] && *clearBot {
+		return fmt.Errorf("--bot and --clear-bot are exclusive")
 	}
 	if *enabled && *disabled {
 		return fmt.Errorf("--enabled and --disabled are exclusive")
@@ -301,10 +301,10 @@ func cmdScheduleUpdate(e *env, args []string) error {
 	if visited["keep-worktrees"] {
 		params["keepWorktrees"] = *keepWT
 	}
-	if *clearRole {
+	if *clearBot {
 		params["botId"] = ""
-	} else if visited["role"] {
-		params["role"] = *role
+	} else if visited["bot"] {
+		params["bot"] = *bot
 	}
 	if visited["agent"] {
 		params["agent"] = *ag
@@ -442,7 +442,7 @@ func cmdScheduleImport(e *env, args []string) error {
 	project := fs.String("project", "", "")
 	workspace := fs.String("workspace", "", "")
 	name := fs.String("name", "", "")
-	roleMode := fs.String("role-mode", "reuse", "")
+	botMode := fs.String("bot-mode", "reuse", "")
 	skillMode := fs.String("skill-mode", "bundle", "")
 	noScripts := fs.Bool("no-scripts", false, "")
 	enabled := fs.Bool("enabled", false, "")
@@ -469,8 +469,8 @@ func cmdScheduleImport(e *env, args []string) error {
 	}
 	var out struct {
 		Schedule         scheduleInfo `json:"schedule"`
-		RoleAction       string       `json:"roleAction,omitempty"`
-		RoleName         string       `json:"roleName,omitempty"`
+		BotAction        string       `json:"botAction,omitempty"`
+		BotName          string       `json:"botName,omitempty"`
 		InstalledSkills  []string     `json:"installedSkills,omitempty"`
 		ReusedSkills     []string     `json:"reusedSkills,omitempty"`
 		InstalledScripts []string     `json:"installedScripts,omitempty"`
@@ -481,7 +481,7 @@ func cmdScheduleImport(e *env, args []string) error {
 		"project":       *project,
 		"workspace":     *workspace,
 		"name":          *name,
-		"roleMode":      *roleMode,
+		"botMode":       *botMode,
 		"skillMode":     *skillMode,
 		"importScripts": !*noScripts,
 		"enabled":       *enabled,
@@ -491,8 +491,8 @@ func cmdScheduleImport(e *env, args []string) error {
 			state = "enabled"
 		}
 		fmt.Fprintf(e.out, "imported schedule %s (%s) [%s]\n", out.Schedule.ID, out.Schedule.Name, state)
-		if out.RoleAction != "" && out.RoleName != "" {
-			fmt.Fprintf(e.out, "  role: %s (%s)\n", out.RoleName, out.RoleAction)
+		if out.BotAction != "" && out.BotName != "" {
+			fmt.Fprintf(e.out, "  bot: %s (%s)\n", out.BotName, out.BotAction)
 		}
 		if len(out.InstalledSkills) > 0 {
 			fmt.Fprintf(e.out, "  skills installed: %s\n", strings.Join(out.InstalledSkills, ", "))

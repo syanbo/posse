@@ -1379,8 +1379,8 @@ func isSafeReadOnlyPosse(args []string) bool {
 	if hasRemoteHost && !hasHelp {
 		return false
 	}
-	// 对 posse role / bot 子命令使用未截断 `--` 的原始参数做严格匹配，防止 `-- OtherRole` 绕过位置参数检查。
-	if sub := firstPosseSubcommand(args); sub == "role" || sub == "bot" {
+	// 对 posse bot 子命令使用未截断 `--` 的原始参数做严格匹配，防止 `-- OtherBot` 绕过位置参数检查。
+	if sub := firstPosseSubcommand(args); sub == "bot" {
 		return isSafeReadOnlyPosseBot(args)
 	}
 	// posse CLI 在 -- 之前任意位置的 -h/--help 都只打印帮助不执行写操作
@@ -1439,9 +1439,9 @@ func firstPosseSubcommand(args []string) string {
 	return ""
 }
 
-// isSafeReadOnlyPosseBot 严格校验只读会话中的 posse bot/role 命令：
-// 1. 绝不放行任何 role soul 写入，也不放行 role memory 的 --set/--clear 或跨角色写；
-// 2. 写白名单仅允许精确匹配且不含 `--` 的 `posse role memory --self --append <非空文本>`。
+// isSafeReadOnlyPosseBot 严格校验只读会话中的 posse bot 命令：
+// 1. 绝不放行任何 bot soul 写入，也不放行 bot memory 的 --set/--clear 或跨机器人写；
+// 2. 写白名单仅允许精确匹配且不含 `--` 的 `posse bot memory --self --append <非空文本>`。
 func isSafeReadOnlyPosseBot(args []string) bool {
 	tokens := make([]string, 0, len(args))
 	for _, a := range args {
@@ -1457,11 +1457,11 @@ func isSafeReadOnlyPosseBot(args []string) bool {
 		}
 		tokens = append(tokens, a)
 	}
-	if len(tokens) < 2 || (tokens[0] != "role" && tokens[0] != "bot") {
+	if len(tokens) < 2 || tokens[0] != "bot" {
 		return false
 	}
 	switch tokens[1] {
-	case "list", "learn-guide":
+	case "list":
 		return len(tokens) == 2
 	case "show":
 		return len(tokens) == 3 && tokens[2] != "" && !strings.HasPrefix(tokens[2], "-")
@@ -2923,7 +2923,7 @@ var allowedPosseWorktreeSubdirs = []string{
 
 // isAllowedPosseBundleAssetRel 判断 home 相对路径是否严格落在 Posse 随包技能/脚本只读资产目录内
 // （.posse/{bots,schedules}/<id>/{skills,scripts}[/...] 及 .posse-dev 同等目录）。
-// 同目录下的 SOUL.md、MEMORY.md、posse.db、lark-bots.json、role-policies.json 等仍保持敏感拦截。
+// 同目录下的 SOUL.md、MEMORY.md、posse.db、lark-bots.json、bot-policies.json 等仍保持敏感拦截。
 func isAllowedPosseBundleAssetRel(rel string) bool {
 	for _, prefix := range []string{
 		".posse/bots/",
@@ -4626,10 +4626,10 @@ func overlapsWritableRoots(p string, writableRoots []string) bool {
 }
 
 // IsSafeManagedDispatchCommandLine 校验 ask 外部审批模式下的托管派单命令形态（供 hook 快速放行，
-// 实际角色 readonly 属性、工作区锁定、并发上限与任务归属均由 daemon 强制二次裁决）：
+// 实际机器人 readonly 属性、工作区锁定、并发上限与任务归属均由 daemon 强制二次裁决）：
 //  1. 仅允许单条无管道/重定向的 posse 命令（支持 `\` 续行、安全多行引号字符串，以及末尾单个单引号 heredoc `<<'SPEC'` / `<< 'SPEC'`，
 //     并严禁 heredoc 正文中间提前出现定界符行）；
-//  2. 仅允许 `posse task start --dispatch`（白名单 flag：--dispatch/--role/--title/--spec/--spec-file/--reply-to/--json，
+//  2. 仅允许 `posse task start --dispatch`（白名单 flag：--dispatch/--bot/--title/--spec/--spec-file/--reply-to/--json，
 //     严禁裸位置参数及 --worktree/--workspace/--base/--repos/--agent/--model/--effort/--fast/--no-fast/--）、
 //     `posse task send k_xxx ...` 与 `posse task close k_xxx`。
 func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
@@ -4666,7 +4666,7 @@ func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
 	switch sub {
 	case "start":
 		hasDispatch := false
-		hasRole := false
+		hasBot := false
 		for j := 0; j < len(rest); j++ {
 			a := rest[j]
 			if a == "--" || !strings.HasPrefix(a, "-") {
@@ -4685,8 +4685,8 @@ func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
 				hasEq = true
 			}
 			switch name {
-			case "--role":
-				hasRole = true
+			case "--bot":
+				hasBot = true
 				if !hasEq {
 					j++
 					if j >= len(rest) {
@@ -4704,7 +4704,7 @@ func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
 				return false
 			}
 		}
-		return hasDispatch && hasRole
+		return hasDispatch && hasBot
 	case "send":
 		pos := make([]string, 0, len(rest))
 		for _, a := range rest {

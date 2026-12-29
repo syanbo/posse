@@ -65,7 +65,7 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 		"discussion": disc.Key,
 		"body":       "please design login flow and consult @GrokHelper if needed",
 		"targets":    []string{architect.ID},
-		"roleIds":    []string{reviewer.ID},
+		"botIds":     []string{reviewer.ID},
 		"clientId":   "c-ondemand-1",
 	}).(discPostResult)
 	if len(r.Executions) != 2 {
@@ -77,7 +77,7 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 
 	// 读取 Architect 上下文：应包含自然 @ 的 @GrokHelper 线索
 	page := call(t, d.discRead, map[string]any{"execution": xa.ID, "caller": xa.Worker}).(store.ContextPage)
-	if !strings.Contains(page.Text, "Collaborators mentioned in this request") || !strings.Contains(page.Text, "GrokHelper (global role)") {
+	if !strings.Contains(page.Text, "Collaborators mentioned in this request") || !strings.Contains(page.Text, "GrokHelper (global bot)") {
 		t.Fatalf("expected natural @ collaborator hint in context, got:\n%s", page.Text)
 	}
 
@@ -85,7 +85,7 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 	r2 := call(t, d.discPost, map[string]any{
 		"discussion": disc.Key,
 		"body":       "check docs",
-		"roleIds":    []string{grokAsk.ID},
+		"botIds":     []string{grokAsk.ID},
 		"clientId":   "c-ondemand-2",
 	}).(discPostResult)
 	xc := waitExec(t, d, r2.Executions[0].ID, store.ExecHeld)
@@ -95,7 +95,7 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 	badRaw, _ := json.Marshal(map[string]any{
 		"discussion": disc.Key,
 		"body":       "try legacy grok readonly",
-		"roleIds":    []string{grokRO.ID},
+		"botIds":     []string{grokRO.ID},
 		"clientId":   "c-ondemand-grok-ro",
 	})
 	if _, err := d.discPost(context.Background(), badRaw); err == nil || !strings.Contains(err.Error(), "strict read-only") {

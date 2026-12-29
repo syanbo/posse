@@ -320,22 +320,22 @@ func TestClaimExecutionPrefetchConcurrentCAS(t *testing.T) {
 	ctx := context.Background()
 
 	mem := "- 保持纯函数渲染"
-	raw, _ := json.Marshal(roleSaveParams{
+	raw, _ := json.Marshal(botSaveParams{
 		Name:       "Reviewer",
 		Agent:      "claude",
 		Permission: store.BotPermReadOnly,
 		Memory:     &mem,
 	})
-	res, err := d.roleSave(ctx, raw)
+	res, err := d.botSave(ctx, raw)
 	if err != nil {
-		t.Fatalf("roleSave: %v", err)
+		t.Fatalf("botSave: %v", err)
 	}
-	saved := res.(roleSaveResult).Bot
+	saved := res.(botSaveResult).Bot
 
 	now := time.Now()
 	member := store.Member{
 		ID: "mb_cas", Discussion: disc.Key, Name: saved.Name, Agent: "claude",
-		Role: "Review", BotID: saved.ID, WorkspaceID: w.ID, WorkspaceLabel: "main",
+		BotID: saved.ID, WorkspaceID: w.ID, WorkspaceLabel: "main",
 		Permission: store.BotPermReadOnly, CreatedAt: now,
 	}
 	if _, _, err := d.store.AddMemberOnce(member, ""); err != nil {
@@ -380,8 +380,8 @@ func TestClaimExecutionPrefetchConcurrentCAS(t *testing.T) {
 			case <-stopMem:
 				return
 			default:
-				setRaw, _ := json.Marshal(roleMemoryParams{ID: saved.ID, Content: "- 保持纯函数渲染"})
-				_, _ = d.roleMemorySet(ctx, setRaw)
+				setRaw, _ := json.Marshal(botMemoryParams{ID: saved.ID, Content: "- 保持纯函数渲染"})
+				_, _ = d.botMemorySet(ctx, setRaw)
 			}
 		}
 	}()

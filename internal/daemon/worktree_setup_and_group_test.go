@@ -364,9 +364,9 @@ func TestSetupSecurityAndCallerPolicyCeilings(t *testing.T) {
 	}
 
 	// P0-2: workspace 沙箱调用方派子任务时，调用方上限必须压制子任务权限与沙箱，防止提权至 skip/host。
-	callerInfo, err := d.resolveRoleCaller(normalCtx, "")
+	callerInfo, err := d.resolveBotCaller(normalCtx, "")
 	if err != nil {
-		t.Fatalf("resolveRoleCaller: %v", err)
+		t.Fatalf("resolveBotCaller: %v", err)
 	}
 	if callerInfo.Permission != agent.PermissionAsk || callerInfo.Sandbox != agent.SandboxWorkspace {
 		t.Fatalf("unexpected caller ceiling: %+v", callerInfo)

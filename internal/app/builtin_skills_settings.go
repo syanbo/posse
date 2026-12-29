@@ -173,9 +173,6 @@ func (a *app) renderBuiltinCoreSkillRow(m locales.Messages, pal palette, name st
 		triggerLbl = m.BuiltinSkillsTriggerManual()
 		desc = m.BuiltinSkillsRenameDesc()
 		bindUI = true
-	case skills.LearnSkill:
-		triggerLbl = m.BuiltinSkillsTriggerManual()
-		desc = m.BuiltinSkillsLearnDesc()
 	case skills.CLISkill:
 		triggerLbl = m.BuiltinSkillsTriggerAuto()
 		desc = m.BuiltinSkillsCLIDesc()

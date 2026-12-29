@@ -32,9 +32,6 @@ func TestPosseSkillFiles(t *testing.T) {
 	if m := parseMeta(PosseSkills()[1].Content); !m.ModelOff {
 		t.Error("posse-rename should be invoked by the user only")
 	}
-	if m := parseMeta(PosseSkills()[2].Content); !m.ModelOff {
-		t.Error("posse-learn should be invoked by the user only")
-	}
 }
 
 func TestReadPosse(t *testing.T) {
@@ -89,10 +86,9 @@ func TestPosseTaken(t *testing.T) {
 	t.Setenv("HOME", home)
 	skill(t, filepath.Join(home, ".agents", "skills", TasksSkill), TasksSkill, "")
 	skill(t, filepath.Join(home, ".claude", "skills", RenameSkill), RenameSkill, "")
-	skill(t, filepath.Join(home, ".agents", "skills", LearnSkill), LearnSkill, "")
 	skill(t, filepath.Join(home, ".agents", "skills", CLISkill), CLISkill, "")
 	st := ReadPosse(home)
-	if !slices.Equal(st.Taken, []string{TasksSkill, RenameSkill, LearnSkill, CLISkill}) || st.Installed() || len(st.Pending()) != 0 {
+	if !slices.Equal(st.Taken, []string{TasksSkill, RenameSkill, CLISkill}) || st.Installed() || len(st.Pending()) != 0 {
 		t.Fatalf("taken: %+v", st)
 	}
 	if err := CopyPosse(home, []string{TasksSkill}, false); err == nil {
@@ -123,7 +119,7 @@ func TestWritePosseSource(t *testing.T) {
 		t.Fatalf("source: %v", names)
 	}
 	args := PosseInstall(dir, PosseNames(), true).Args()
-	want := []string{dir, "-g", "-a", "codex", "-a", "claude-code", "-s", TasksSkill, "-s", RenameSkill, "-s", LearnSkill, "-s", CLISkill, "-y"}
+	want := []string{dir, "-g", "-a", "codex", "-a", "claude-code", "-s", TasksSkill, "-s", RenameSkill, "-s", CLISkill, "-y"}
 	if !slices.Equal(args[len(args)-len(want):], want) {
 		t.Fatalf("install args %q", args)
 	}
@@ -238,7 +234,7 @@ func posseDigest() string {
 // 改了技能内容要给 posseSkillsVersion 加一，再把这里换成新的摘要：
 // 不加版本，装着旧内容的旧 Posse 和新 Posse 会轮流把对方装的换掉。
 func TestPosseSkillsVersion(t *testing.T) {
-	const version, digest = 10, "aaf5c1552492"
+	const version, digest = 12, "4e36a8e68719"
 	if posseSkillsVersion != version || posseDigest() != digest {
 		t.Fatalf("skills content is %s at version %d: bump posseSkillsVersion and update this test", posseDigest(), posseSkillsVersion)
 	}
@@ -286,7 +282,7 @@ func TestSyncRemovePosseSkillAndTargets(t *testing.T) {
 	if !st.Claude || !st.Antigravity {
 		t.Fatalf("expected Claude and Antigravity linked: %+v", st)
 	}
-	if pend := st.PendingExcluding([]string{TasksSkill, LearnSkill, CLISkill}); len(pend) != 0 {
+	if pend := st.PendingExcluding([]string{TasksSkill, CLISkill}); len(pend) != 0 {
 		t.Fatalf("PendingExcluding should skip disabled skills, got %v", pend)
 	}
 

@@ -151,7 +151,7 @@ func buildBotCardsFixture(t *testing.T) (*app, *ui.Tester, *fakeDaemon) {
 	}
 
 	mem := discMember{
-		ID: "mb_dev", Discussion: chatKey, Name: "研发搭档", Role: bot.Description,
+		ID: "mb_dev", Discussion: chatKey, Name: "研发搭档",
 		Agent: "claude", Model: "claude-opus-4-6", Effort: "high", Permission: store.BotPermAsk,
 		WorkspaceID: "w5", WorkspaceLabel: "Skill/main", BotID: bot.ID,
 		TaskID: "k_dev", Worker: "t_dev", ConfigVersion: 3, WorkerConfig: 2, ApplyPending: true,

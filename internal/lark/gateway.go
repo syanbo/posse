@@ -160,7 +160,7 @@ type chatOverrideUpdater interface {
 	MutateChatOverride(botID, chatID string, mutate func(*ChatOverride)) (BotConfig, error)
 }
 
-// botDirectory 由 Daemon 实现，供 `/bot`（含 `/role` 别名）按名字或 ID 查全局机器人。
+// botDirectory 由 Daemon 实现，供 `/bot` 按名字或 ID 查全局机器人。
 type botDirectory interface {
 	ResolveBot(sel string) (id, name string, err error)
 	BotNames() []string
@@ -1816,7 +1816,7 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	}
 	topic := topicOf(ev)
 	matched := false
-	matchedTextRole := false
+	matchedTextBot := false
 	if ev.ChatType == "group" {
 		var uncertain bool
 		matched, uncertain = evaluateGroupMention(bot, ident, ev)
@@ -1830,7 +1830,7 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		}
 		if senderNoMention && !matched {
 			if len(ev.Mentions) == 0 && !botSender && g.host.MatchesBotOrMember(effBot, ev.ChatID, ev.Content) {
-				matchedTextRole = true
+				matchedTextBot = true
 			} else if effBot.TriggerPolicy == TriggerSelf && isMentioningOthersOnly(bot, ident, ev) {
 				// 单人免 @ 群仍忽略显式 @ 其他同事的发言，防止群内有第三人时误抢话；
 				// 多人免 @ 群（TriggerGroup / TriggerAllowlist）不再硬拦，交给 Agent 自主判断是否回复。
@@ -1847,11 +1847,11 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		return
 	}
 
-	// 多人免 @ 群中未显式 @ 本机器人（且非纯文本 @角色名 路由）的消息进入静默自主判断模式：
+	// 多人免 @ 群中未显式 @ 本机器人（且非纯文本 @机器人名 路由）的消息进入静默自主判断模式：
 	// 不预先发进度卡，由 Agent 自主决定直接回复 NO_REPLY 静默跳过还是开始干活/回复；
 	// 管理员在免 @ 白名单（NoMentionAllowlist）中显式放行的外部机器人（如多维表格助手）属于定向自动触发源，直接发进度卡。
 	allowlistedBot := botSender && effBot.EffectiveNoMentionPolicy() == NoMentionAllowlist
-	silentTriage := ev.ChatType == "group" && senderNoMention && effBot.TriggerPolicy != TriggerSelf && !matched && !matchedTextRole && !allowlistedBot
+	silentTriage := ev.ChatType == "group" && senderNoMention && effBot.TriggerPolicy != TriggerSelf && !matched && !matchedTextBot && !allowlistedBot
 
 	// 默认直接引用回复在主聊天流；仅用户自己在飞书话题内发言时才回复在原话题里
 	inThread := topic != ""
@@ -3198,7 +3198,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		}
 		return true
 
-	case "/bot", "/role":
+	case "/bot":
 		if !isOwner {
 			return true
 		}
@@ -3257,19 +3257,13 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			mentionPolicy = NoMentionAll
 		}
 		mentionMode := formatMentionMode(ev.ChatType, mentionPolicy)
-		roleState := tr("Inherited")
+		botState := tr("Inherited")
 		if bot.TargetBotID != "" {
-			roleState = bot.TargetBotID
+			botState = bot.TargetBotID
 			if bots, ok := g.host.(botDirectory); ok {
 				if _, bname, berr := bots.ResolveBot(bot.TargetBotID); berr == nil && bname != "" {
-					roleState = bname
+					botState = bname
 				}
-			}
-		} else if ov, ok := rawBot.ChatOverrideOf(ev.ChatID); ok && ov.Role != nil {
-			if *ov.Role == "" {
-				roleState = tr("None")
-			} else {
-				roleState = tr("Custom")
 			}
 		}
 		binding, err := g.host.ActiveBinding(bot.ID, ev.ChatID)
@@ -3287,7 +3281,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			if ev.ChatType == "group" {
 				lines = append(lines,
 					fmt.Sprintf("**%s**: `%s`", tr("Mention"), mentionMode),
-					fmt.Sprintf("**%s**: `%s`", tr("Role"), roleState),
+					fmt.Sprintf("**%s**: `%s`", tr("Bot"), botState),
 				)
 			}
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name+" — "+tr("Status"), "blue", strings.Join(lines, "\n"))
@@ -3319,7 +3313,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		if ev.ChatType == "group" {
 			lines = append(lines,
 				fmt.Sprintf("**%s**: `%s`", tr("Mention"), mentionMode),
-				fmt.Sprintf("**%s**: `%s`", tr("Role"), roleState),
+				fmt.Sprintf("**%s**: `%s`", tr("Bot"), botState),
 			)
 		}
 		if snap, ok := g.host.ActiveExecutionFor(binding.DiscussionKey); ok {

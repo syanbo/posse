@@ -134,7 +134,6 @@ func TestBuiltinSkillsSettingsPageAndHostedMerge(t *testing.T) {
 		m.BuiltinSkillsCoreTitle(),
 		skills.TasksSkill,
 		skills.RenameSkill,
-		skills.LearnSkill,
 		skills.CLISkill,
 		m.BuiltinSkillsSyncTitle(),
 		"~/.agents/skills",

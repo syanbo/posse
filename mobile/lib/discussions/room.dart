@@ -571,15 +571,11 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   }
 
   String get currentBotId {
-    final direct = discText(state.discussion, 'botId').isNotEmpty
-        ? discText(state.discussion, 'botId')
-        : discText(state.discussion, 'botRoleId');
+    final direct = discText(state.discussion, 'botId');
     if (direct.isNotEmpty) return direct;
     final single = singleDirectBot;
     if (single == null) return '';
-    return discText(single, 'botId').isNotEmpty
-        ? discText(single, 'botId')
-        : discText(single, 'roleId');
+    return discText(single, 'botId');
   }
 
   bool get isLarkGroup =>
@@ -1625,9 +1621,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       if (!ok || !mounted) return;
     }
     resetting = true;
-    final botId = discText(state.discussion, 'botId').isNotEmpty
-        ? discText(state.discussion, 'botId')
-        : discText(state.discussion, 'botRoleId');
+    final botId = discText(state.discussion, 'botId');
     try {
       final res = await widget.api.callRpc('bot.chat.reset', {
         if (botId.isNotEmpty) 'id': botId,
@@ -1740,14 +1734,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   bool get canResetBotChat =>
       writable &&
       (discText(state.discussion, 'botId').isNotEmpty ||
-          discText(state.discussion, 'botRoleId').isNotEmpty ||
           state.discussion['lark'] == true);
 
   /// 是否为机器人管理的会话（1:1 机器人直聊或单机器人飞书群分身）。
   bool get isBotManagedRoom {
     final disc = state.discussion;
-    if (discText(disc, 'botId').isNotEmpty ||
-        discText(disc, 'botRoleId').isNotEmpty) {
+    if (discText(disc, 'botId').isNotEmpty) {
       return true;
     }
     if (disc['lark'] == true) {

@@ -139,7 +139,7 @@ func TestMigrateLarkConfigV5ToV6PreservesConfigAndCreatesBackup(t *testing.T) {
 	if err := lark.SaveConfig(d.cfg.Home, v5); err != nil {
 		t.Fatal(err)
 	}
-	migrated, err := migrateLarkConfigToRoles(d.cfg.Home, d.store)
+	migrated, err := migrateLarkConfig(d.cfg.Home, d.store)
 	if err != nil {
 		t.Fatalf("migrate v5->v6: %v", err)
 	}

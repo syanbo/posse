@@ -12,13 +12,6 @@ func TestBotPoliciesSaveLoadAtomic(t *testing.T) {
 	if _, ok, err := LoadBotPolicy(home, "bot_1"); err != nil || ok {
 		t.Fatalf("missing file: ok=%v err=%v", ok, err)
 	}
-	// 兼容读取旧版 role-policies.json
-	if err := os.WriteFile(LegacyRolePoliciesPath(home), []byte(`{"version":1,"roles":{"role_old":{"permission":"readonly"}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if old, ok, err := LoadBotPolicy(home, "role_old"); err != nil || !ok || old.Permission != "readonly" {
-		t.Fatalf("legacy fallback: got=%+v ok=%v err=%v", old, ok, err)
-	}
 	want := map[string]BotPolicyEntry{
 		"bot_fe": {
 			Permission:     "ask",
@@ -29,9 +22,6 @@ func TestBotPoliciesSaveLoadAtomic(t *testing.T) {
 	}
 	if err := SaveBotPolicies(home, want); err != nil {
 		t.Fatalf("SaveBotPolicies: %v", err)
-	}
-	if _, err := os.Stat(LegacyRolePoliciesPath(home)); !os.IsNotExist(err) {
-		t.Fatalf("expected legacy role-policies.json to be removed after save")
 	}
 	got, ok, err := LoadBotPolicy(home, "bot_fe")
 	if err != nil || !ok {

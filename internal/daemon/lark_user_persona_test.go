@@ -103,7 +103,7 @@ func TestLarkV3ConfigNotRemigratedOnV4Upgrade(t *testing.T) {
 	}
 	beforeRoles, _ := d.store.Bots()
 
-	got, err := migrateLarkConfigToRoles(d.cfg.Home, d.store)
+	got, err := migrateLarkConfig(d.cfg.Home, d.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,13 +284,13 @@ func TestDaemonUserPersonaP2PDoesNotReuseOwnerBotChat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 验证 P1-2：即使个人连接在配置中残留 TargetBotID，roleChatList 也不得将其暴露为角色的飞书单聊绑定
-	listRes, err := d.roleChatList(context.Background(), nil)
+	// 验证 P1-2：即使个人连接在配置中残留 TargetBotID，botChatList 也不得将其暴露为角色的飞书单聊绑定
+	listRes, err := d.botChatList(context.Background(), nil)
 	if err != nil {
-		t.Fatalf("roleChatList failed: %v", err)
+		t.Fatalf("botChatList failed: %v", err)
 	}
 	foundRole := false
-	for _, it := range listRes.(map[string]any)["items"].([]roleChatItem) {
+	for _, it := range listRes.(map[string]any)["items"].([]botChatItem) {
 		if it.Bot.ID == role.ID {
 			foundRole = true
 			if it.LarkDMAppID != "" {
@@ -299,7 +299,7 @@ func TestDaemonUserPersonaP2PDoesNotReuseOwnerBotChat(t *testing.T) {
 		}
 	}
 	if !foundRole {
-		t.Fatalf("role %q missing from roleChatList items", role.ID)
+		t.Fatalf("role %q missing from botChatList items", role.ID)
 	}
 
 	ctx := context.Background()

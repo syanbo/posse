@@ -65,17 +65,17 @@ func (d *Daemon) pickDefaultMemberAgentFor(perm string) (string, error) {
 		}
 	}
 	if needRO {
-		return "", rpc.Errorf(rpc.CodeBadRequest, "no available agent with strict read-only support installed for this role")
+		return "", rpc.Errorf(rpc.CodeBadRequest, "no available agent with strict read-only support installed for this bot")
 	}
-	return "", rpc.Errorf(rpc.CodeBadRequest, "no available agent installed for this role")
+	return "", rpc.Errorf(rpc.CodeBadRequest, "no available agent installed for this bot")
 }
 
-// resolveRoleWorkspace 为按需入群的全局角色挑选合适的执行工作区：
-// 本机群聊优先角色默认工作区（需属于群聊项目），其次群聊默认工作区或项目主工作区；
-// Mirror 群聊优先角色默认工作区，其次本机首个可用工作区。
-func (d *Daemon) resolveRoleWorkspace(disc store.Discussion, role store.Bot) (store.Workspace, error) {
-	if role.DefaultWorkspaceID != "" {
-		if w, err := d.store.Workspace(role.DefaultWorkspaceID); err == nil {
+// resolveBotWorkspace 为按需入群的全局机器人挑选合适的执行工作区：
+// 本机群聊优先机器人默认工作区（需属于群聊项目），其次群聊默认工作区或项目主工作区；
+// Mirror 群聊优先机器人默认工作区，其次本机首个可用工作区。
+func (d *Daemon) resolveBotWorkspace(disc store.Discussion, bot store.Bot) (store.Workspace, error) {
+	if bot.DefaultWorkspaceID != "" {
+		if w, err := d.store.Workspace(bot.DefaultWorkspaceID); err == nil {
 			if disc.Mirror || disc.ProjectID == "" || w.ProjectID == disc.ProjectID {
 				return w, nil
 			}
@@ -96,13 +96,12 @@ func (d *Daemon) resolveRoleWorkspace(disc store.Discussion, role store.Bot) (st
 	if ws, err := d.store.Workspaces(""); err == nil && len(ws) > 0 {
 		return ws[0], nil
 	}
-	return store.Workspace{}, rpc.Errorf(rpc.CodeBadRequest, "no workspace available for role %q", role.Name)
+	return store.Workspace{}, rpc.Errorf(rpc.CodeBadRequest, "no workspace available for bot %q", bot.Name)
 }
 
-// ensureRoleMember 确保全局角色已作为活跃成员加入指定群聊：同 BotID 的活跃成员直接复用；
-// 同名但没绑角色的旧成员认领为该角色（按角色配置更新）；同名却绑了别的角色时报冲突，不冒名复用。
-// 本机群聊直接写入本地库；Mirror 群聊采用两阶段编排——先向房主注册成员，再保存本机 OwnConfig。
-func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role store.Bot) (store.Member, error) {
+// ensureBotMember 确保全局机器人已作为活跃成员加入指定群聊：同 BotID 的活跃成员直接复用；
+// 同名但没绑机器人的旧成员认领为该机器人（按机器人配置更新）；同名却绑了别的机器人时报冲突，不冒名复用。
+func (d *Daemon) ensureBotMember(_ context.Context, disc store.Discussion, bot store.Bot) (store.Member, error) {
 	if disc.Status != store.DiscussionActive {
 		return store.Member{}, discError(store.ErrArchived)
 	}
@@ -114,26 +113,26 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 	var sameName *store.Member
 	for i, m := range ms {
 		if m.RemovedAt != nil {
-			if (m.BotID != "" && m.BotID == role.ID) || strings.EqualFold(m.Name, role.Name) {
+			if (m.BotID != "" && m.BotID == bot.ID) || strings.EqualFold(m.Name, bot.Name) {
 				removedCount++
 			}
 			continue
 		}
-		if m.BotID != "" && m.BotID == role.ID {
+		if m.BotID != "" && m.BotID == bot.ID {
 			return m, nil
 		}
-		if strings.EqualFold(m.Name, role.Name) && sameName == nil {
+		if strings.EqualFold(m.Name, bot.Name) && sameName == nil {
 			sameName = &ms[i]
 		}
 	}
 	if sameName != nil {
 		if sameName.BotID != "" {
-			return store.Member{}, rpc.Errorf(rpc.CodeConflict, "member name %q is already used by another role in this group chat", sameName.Name)
+			return store.Member{}, rpc.Errorf(rpc.CodeConflict, "member name %q is already used by another bot in this group chat", sameName.Name)
 		}
 		if disc.Mirror {
 			return *sameName, nil
 		}
-		out, _, aerr := d.applyRoleToMember(*sameName, role)
+		out, _, aerr := d.applyBotToMember(*sameName, bot)
 		if aerr != nil {
 			return store.Member{}, discError(aerr)
 		}
@@ -141,9 +140,9 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 		return out, nil
 	}
 	// 使用确定性 clientID 由 AddMemberOnce 单事务防并发重复插入；附带已移除计数避免移除后再次拉入命中旧记录。
-	clientID := fmt.Sprintf("auto-role:%s:%d", role.ID, removedCount)
-	agentName := agent.NormalizeName(role.Agent)
-	perm := normalizeMemberPermission(role.Permission)
+	clientID := fmt.Sprintf("auto-bot:%s:%d", bot.ID, removedCount)
+	agentName := agent.NormalizeName(bot.Agent)
+	perm := normalizeMemberPermission(bot.Permission)
 	if agentName == "" {
 		agentName, err = d.pickDefaultMemberAgentFor(perm)
 		if err != nil {
@@ -157,7 +156,7 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 			return store.Member{}, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
 		}
 	}
-	w, err := d.resolveRoleWorkspace(disc, role)
+	w, err := d.resolveBotWorkspace(disc, bot)
 	if err != nil {
 		return store.Member{}, err
 	}
@@ -165,22 +164,20 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 	if err != nil {
 		return store.Member{}, err
 	}
-	desc := strings.TrimSpace(role.Description)
 	m := store.Member{
 		ID:             store.NewID("dmb_") + store.NewID(""),
 		Discussion:     disc.Key,
-		Name:           role.Name,
-		Role:           desc,
+		Name:           bot.Name,
 		Agent:          agentName,
-		Model:          role.Model,
-		Effort:         role.Effort,
+		Model:          bot.Model,
+		Effort:         bot.Effort,
 		WorkspaceID:    w.ID,
 		WorkspaceLabel: d.workspaceLabel(w),
 		CreatedAt:      time.Now(),
 		Owner:          self.ID,
-		BotID:          role.ID,
+		BotID:          bot.ID,
 		Permission:     perm,
-		Sandbox:        role.Sandbox,
+		Sandbox:        bot.Sandbox,
 	}
 	memberID, _, err := d.store.AddMemberOnce(m, clientID)
 	if err != nil {
@@ -190,34 +187,33 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 	return d.store.Member(memberID)
 }
 
-// applyRoleToMember 把角色最新配置写到本机成员上（名字在群内不冲突时跟随角色改名），生效时机见 commitMemberConfig。
+// applyBotToMember 把机器人最新配置写到本机成员上（名字在群内不冲突时跟随机器人改名），生效时机见 commitMemberConfig。
 // 调用方负责持有工作区操作锁。
-func (d *Daemon) applyRoleToMember(m store.Member, role store.Bot) (out store.Member, pending bool, err error) {
+func (d *Daemon) applyBotToMember(m store.Member, bot store.Bot) (out store.Member, pending bool, err error) {
 	next := m
-	next.BotID = role.ID
-	next.Role = strings.TrimSpace(role.Description)
-	next.Permission = normalizeMemberPermission(role.Permission)
-	next.Sandbox = role.Sandbox
-	if a := agent.NormalizeName(role.Agent); a != "" {
+	next.BotID = bot.ID
+	next.Permission = normalizeMemberPermission(bot.Permission)
+	next.Sandbox = bot.Sandbox
+	if a := agent.NormalizeName(bot.Agent); a != "" {
 		next.Agent = a
-		next.Model = role.Model
-		next.Effort = role.Effort
+		next.Model = bot.Model
+		next.Effort = bot.Effort
 	}
-	if !strings.EqualFold(next.Name, role.Name) {
+	if !strings.EqualFold(next.Name, bot.Name) {
 		taken := false
 		if ms, lerr := d.store.Members(m.Discussion); lerr == nil {
 			for _, o := range ms {
-				if o.ID != m.ID && o.RemovedAt == nil && strings.EqualFold(o.Name, role.Name) {
+				if o.ID != m.ID && o.RemovedAt == nil && strings.EqualFold(o.Name, bot.Name) {
 					taken = true
 					break
 				}
 			}
 		}
 		if !taken {
-			next.Name = role.Name
+			next.Name = bot.Name
 		}
 	}
-	if next.Name == m.Name && next.BotID == m.BotID && next.Role == m.Role && next.Permission == m.Permission && next.Sandbox == m.Sandbox &&
+	if next.Name == m.Name && next.BotID == m.BotID && next.Permission == m.Permission && next.Sandbox == m.Sandbox &&
 		next.Agent == m.Agent && next.Model == m.Model && next.Effort == m.Effort {
 		return m, false, nil
 	}
@@ -254,8 +250,8 @@ func (d *Daemon) commitMemberConfig(m, next store.Member) (out store.Member, pen
 	return out, out.ApplyPending, nil
 }
 
-// resolveMemberOrRole 先在群聊活跃成员中查找；找不到时按全局角色库查找并按需自动入群。
-func (d *Daemon) resolveMemberOrRole(ctx context.Context, disc store.Discussion, sel, skipMember string) (store.Member, error) {
+// resolveMemberOrBot 先在群聊活跃成员中查找；找不到时按全局机器人库查找并按需自动入群。
+func (d *Daemon) resolveMemberOrBot(ctx context.Context, disc store.Discussion, sel, skipMember string) (store.Member, error) {
 	t, err := d.findMember(disc, sel, skipMember)
 	if err == nil {
 		return t, nil
@@ -264,11 +260,11 @@ func (d *Daemon) resolveMemberOrRole(ctx context.Context, disc store.Discussion,
 	if clean == "" {
 		return store.Member{}, err
 	}
-	role, rerr := d.store.FindBot(clean)
+	bot, rerr := d.store.FindBot(clean)
 	if rerr != nil {
 		return store.Member{}, err
 	}
-	m, aerr := d.ensureRoleMember(ctx, disc, role)
+	m, aerr := d.ensureBotMember(ctx, disc, bot)
 	if aerr != nil {
 		return store.Member{}, aerr
 	}
@@ -330,7 +326,7 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 		extraEnv = append(extraEnv, "POSSE_SANDBOX="+sandboxOverride)
 	}
 	if m.BotID != "" {
-		extraEnv = append(extraEnv, "POSSE_BOT_ID="+m.BotID, "POSSE_ROLE_ID="+m.BotID)
+		extraEnv = append(extraEnv, "POSSE_BOT_ID="+m.BotID)
 	}
 	if disc.Key != "" {
 		extraEnv = append(extraEnv, "POSSE_DISCUSSION="+disc.Key)
@@ -469,8 +465,12 @@ func appendMentionedCollaborators(b *strings.Builder, src store.ContextSource) {
 			knownNames = append(knownNames, m.Name)
 		}
 	}
-	globalRoles := src.Bots
-	for _, r := range globalRoles {
+	globalBots := src.Bots
+	botByID := make(map[string]store.Bot, len(globalBots))
+	for _, r := range globalBots {
+		if r.ID != "" {
+			botByID[r.ID] = r
+		}
 		if r.Name != "" {
 			knownNames = append(knownNames, r.Name)
 		}
@@ -507,10 +507,14 @@ func appendMentionedCollaborators(b *strings.Builder, src store.ContextSource) {
 		}
 		if m, ok := memberByName[low]; ok {
 			seenName[low] = true
-			hints = append(hints, collabHint{name: m.Name, desc: m.Role, inGroup: true})
+			desc := ""
+			if b, ok := botByID[m.BotID]; ok {
+				desc = b.Description
+			}
+			hints = append(hints, collabHint{name: m.Name, desc: desc, inGroup: true})
 			continue
 		}
-		for _, r := range globalRoles {
+		for _, r := range globalBots {
 			if strings.EqualFold(r.Name, tok) || r.ID == tok {
 				k := strings.ToLower(r.Name)
 				if !seenName[k] {
@@ -525,11 +529,11 @@ func appendMentionedCollaborators(b *strings.Builder, src store.ContextSource) {
 		return
 	}
 	b.WriteString("\n## Collaborators mentioned in this request\n")
-	b.WriteString("The user mentioned the following collaborators by @name. Delegate subtasks to them with `posse discussion mention --execution " + src.Exec.ID + " --to \"<name>\" --body-file <file>` when appropriate (global roles not yet in the group are invited automatically):\n")
+	b.WriteString("The user mentioned the following collaborators by @name. Delegate subtasks to them with `posse discussion mention --execution " + src.Exec.ID + " --to \"<name>\" --body-file <file>` when appropriate (global bots not yet in the group are invited automatically):\n")
 	for _, h := range hints {
 		status := "in group"
 		if !h.inGroup {
-			status = "global role"
+			status = "global bot"
 		}
 		if h.desc != "" {
 			fmt.Fprintf(b, "- %s (%s): %s\n", h.name, status, agent.Truncate(strings.ReplaceAll(h.desc, "\n", " "), 160))

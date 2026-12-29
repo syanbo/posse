@@ -45,7 +45,7 @@ type ScheduleBundle struct {
 	Version    int                   `json:"version"`
 	ExportedAt time.Time             `json:"exportedAt"`
 	Schedule   ScheduleBundleSpec    `json:"schedule"`
-	Role       *ScheduleBundleRole   `json:"role,omitempty"`
+	Bot        *ScheduleBundleBot    `json:"bot,omitempty"`
 	Skills     []ScheduleBundleSkill `json:"skills,omitempty"`
 	Scripts    []ScheduleBundleFile  `json:"scripts,omitempty"`
 	Memory     string                `json:"memory,omitempty"`
@@ -77,8 +77,8 @@ type ScheduleBundleSpec struct {
 	NotifyMobile  bool   `json:"notifyMobile"`
 }
 
-// ScheduleBundleRole 保存定时任务所绑定全局机器人的可移植定义与 SOUL.md（不含本机 ID、头像、个人 MEMORY.md 与信任脚本白名单）。
-type ScheduleBundleRole struct {
+// ScheduleBundleBot 保存定时任务所绑定全局机器人的可移植定义与 SOUL.md（不含本机 ID、头像、个人 MEMORY.md 与信任脚本白名单）。
+type ScheduleBundleBot struct {
 	Name              string   `json:"name"`
 	Description       string   `json:"description,omitempty"`
 	Agent             string   `json:"agent,omitempty"`
@@ -113,8 +113,8 @@ type scheduleAssetCandidate = shareAssetCandidate
 
 type scheduleExportPreviewResult struct {
 	ScheduleName   string                   `json:"scheduleName"`
-	HasRole        bool                     `json:"hasRole,omitempty"`
-	RoleName       string                   `json:"roleName,omitempty"`
+	HasBot         bool                     `json:"hasBot,omitempty"`
+	BotName        string                   `json:"botName,omitempty"`
 	HasMemory      bool                     `json:"hasMemory,omitempty"`
 	MemoryBytes    int                      `json:"memoryBytes,omitempty"`
 	Skills         []scheduleAssetCandidate `json:"skills,omitempty"`
@@ -135,7 +135,7 @@ type scheduleImportParams struct {
 	Project       string          `json:"project,omitempty"`
 	Workspace     string          `json:"workspace,omitempty"`
 	Name          string          `json:"name,omitempty"`
-	RoleMode      string          `json:"roleMode,omitempty"`  // reuse | create | none
+	BotMode       string          `json:"botMode,omitempty"`   // reuse | create | none
 	SkillMode     string          `json:"skillMode,omitempty"` // bundle | reuse | none
 	ImportScripts *bool           `json:"importScripts,omitempty"`
 	Enabled       bool            `json:"enabled,omitempty"`
@@ -143,8 +143,8 @@ type scheduleImportParams struct {
 
 type scheduleImportResult struct {
 	Schedule         scheduleInfo `json:"schedule"`
-	RoleAction       string       `json:"roleAction,omitempty"` // reused | created | skipped
-	RoleName         string       `json:"roleName,omitempty"`
+	BotAction        string       `json:"botAction,omitempty"` // reused | created | skipped
+	BotName          string       `json:"botName,omitempty"`
 	InstalledSkills  []string     `json:"installedSkills,omitempty"`
 	ReusedSkills     []string     `json:"reusedSkills,omitempty"`
 	InstalledScripts []string     `json:"installedScripts,omitempty"`
@@ -220,9 +220,9 @@ func (d *Daemon) scheduleExportPreview(_ context.Context, raw json.RawMessage) (
 	var soulText string
 	if sc.BotID != "" {
 		if r, rerr := d.store.Bot(sc.BotID); rerr == nil {
-			res.HasRole = true
-			res.RoleName = r.Name
-			if fullSoul, _, serr := d.readRoleSoulStrict(r.ID); serr == nil {
+			res.HasBot = true
+			res.BotName = r.Name
+			if fullSoul, _, serr := d.readBotSoulStrict(r.ID); serr == nil {
 				soulText = fullSoul
 			}
 		}
@@ -305,11 +305,11 @@ func (d *Daemon) scheduleExport(_ context.Context, raw json.RawMessage) (any, er
 	var hadTrustedScripts bool
 	if sc.BotID != "" {
 		if r, rerr := d.store.Bot(sc.BotID); rerr == nil {
-			if fullSoul, _, serr := d.readRoleSoulStrict(r.ID); serr == nil {
+			if fullSoul, _, serr := d.readBotSoulStrict(r.ID); serr == nil {
 				soulText = fullSoul
 			}
 			hadTrustedScripts = len(r.TrustedScripts) > 0
-			bundle.Role = &ScheduleBundleRole{
+			bundle.Bot = &ScheduleBundleBot{
 				Name:              r.Name,
 				Description:       r.Description,
 				Agent:             agent.NormalizeName(r.Agent),
@@ -378,8 +378,8 @@ func (d *Daemon) scheduleExport(_ context.Context, raw json.RawMessage) (any, er
 	if len(reps) > 0 {
 		bundle.Schedule.PrecheckCmd = applyPathReplacements(bundle.Schedule.PrecheckCmd, reps)
 		bundle.Schedule.Prompt = applyPathReplacements(bundle.Schedule.Prompt, reps)
-		if bundle.Role != nil {
-			bundle.Role.Soul = applyPathReplacements(bundle.Role.Soul, reps)
+		if bundle.Bot != nil {
+			bundle.Bot.Soul = applyPathReplacements(bundle.Bot.Soul, reps)
 		}
 		if bundle.Memory != "" {
 			bundle.Memory = applyPathReplacements(bundle.Memory, reps)
@@ -396,8 +396,8 @@ func (d *Daemon) scheduleExport(_ context.Context, raw json.RawMessage) (any, er
 
 	// 在占位符重写完成后再扫描残留的本机绝对路径，避免对已打包资产误报
 	scanTexts := []string{bundle.Schedule.PrecheckCmd, bundle.Schedule.Prompt, bundle.Memory}
-	if bundle.Role != nil {
-		scanTexts = append(scanTexts, bundle.Role.Soul)
+	if bundle.Bot != nil {
+		scanTexts = append(scanTexts, bundle.Bot.Soul)
 	}
 	for _, sk := range bundle.Skills {
 		for _, f := range sk.filesForScan() {
@@ -421,25 +421,25 @@ func (d *Daemon) scheduleExport(_ context.Context, raw json.RawMessage) (any, er
 	return bundle, nil
 }
 
-type preparedImportRole struct {
+type preparedImportBot struct {
 	bot  store.Bot
 	soul string
 }
 
-// prepareImportRole 在写入数据库前完成角色全部安全与字段校验：
-// 外部导入包中的 permission=skip 强制降级为 ask（与仓库角色导入一致），并复用与 bot.save 同等的白名单/路径/长度约束。
-func prepareImportRole(br ScheduleBundleRole) (preparedImportRole, []string, error) {
+// prepareImportBot 在写入数据库前完成机器人全部安全与字段校验：
+// 外部导入包中的 permission=skip 强制降级为 ask（与仓库机器人导入一致），并复用与 bot.save 同等的白名单/路径/长度约束。
+func prepareImportBot(br ScheduleBundleBot) (preparedImportBot, []string, error) {
 	var warnings []string
 	name := strings.TrimSpace(br.Name)
 	if name == "" {
-		return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "imported role name required")
+		return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "imported bot name required")
 	}
-	if utf8.RuneCountInString(name) > maxRoleNameRunes {
-		return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "role name is too long")
+	if utf8.RuneCountInString(name) > maxBotNameRunes {
+		return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "bot name is too long")
 	}
 	desc := strings.TrimSpace(br.Description)
-	if len(desc) > maxRoleDescBytes {
-		return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "role description is too long")
+	if len(desc) > maxBotDescBytes {
+		return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "bot description is too long")
 	}
 	ag := strings.ToLower(strings.TrimSpace(br.Agent))
 	if ag != "" {
@@ -453,11 +453,11 @@ func prepareImportRole(br ScheduleBundleRole) (preparedImportRole, []string, err
 	if ag == "" {
 		model, effort = "", ""
 	}
-	if len(model) > maxRoleModelBytes {
-		return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "role model is too long")
+	if len(model) > maxBotModelBytes {
+		return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "bot model is too long")
 	}
-	if len(effort) > maxRoleEffortBytes {
-		return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "role effort is too long")
+	if len(effort) > maxBotEffortBytes {
+		return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "bot effort is too long")
 	}
 
 	perm := strings.ToLower(strings.TrimSpace(br.Permission))
@@ -466,36 +466,36 @@ func prepareImportRole(br ScheduleBundleRole) (preparedImportRole, []string, err
 	case store.BotPermSkip:
 		// 外部分享包不受信任：禁止静默授予免审批 skip 权限，导入时降级为需审批 ask
 		perm = store.BotPermAsk
-		warnings = append(warnings, fmt.Sprintf("imported role %q had skip permission; downgraded to ask for safety", name))
+		warnings = append(warnings, fmt.Sprintf("imported bot %q had skip permission; downgraded to ask for safety", name))
 	default:
 		perm = store.BotPermAsk
 	}
 	if perm == store.BotPermReadOnly && ag != "" && !agent.SupportsHardReadOnly(ag) {
 		perm = store.BotPermAsk
-		warnings = append(warnings, fmt.Sprintf("%s does not support strict read-only mode; adjusted role permission to ask", ag))
+		warnings = append(warnings, fmt.Sprintf("%s does not support strict read-only mode; adjusted bot permission to ask", ag))
 	}
 
 	hosts := cleanStringSlice(br.ReadOnlyHosts)
 	if err := lark.ValidateBotPolicy(hosts, nil); err != nil {
-		return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+		return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	var mcpServers []string
 	if len(br.AllowedMCPServers) > 0 {
 		cleaned, ok := agent.CleanMCPServerNames(br.AllowedMCPServers)
 		if !ok {
-			return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid allowedMcpServers entry (use exact MCP server name without wildcards)")
+			return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid allowedMcpServers entry (use exact MCP server name without wildcards)")
 		}
 		mcpServers = cleaned
 	}
 	var writePaths []string
 	if perm != store.BotPermReadOnly {
 		writePaths = cleanStringSlice(br.WritePaths)
-		if len(writePaths) > maxRoleWritePaths {
-			return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "role has too many write paths")
+		if len(writePaths) > maxBotWritePaths {
+			return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "bot has too many write paths")
 		}
 		for _, wp := range writePaths {
-			if !validRoleWritePath(wp) {
-				return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid role write path %q", wp)
+			if !validBotWritePath(wp) {
+				return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "invalid bot write path %q", wp)
 			}
 		}
 	}
@@ -504,12 +504,12 @@ func prepareImportRole(br ScheduleBundleRole) (preparedImportRole, []string, err
 	if color < 0 || color >= store.BotColorCount {
 		color = 0
 	}
-	soul := normalizeRoleText(br.Soul)
-	if len(soul) > maxRoleSoulBytes {
-		return preparedImportRole{}, nil, rpc.Errorf(rpc.CodeBadRequest, "role SOUL.md is too long")
+	soul := normalizeBotText(br.Soul)
+	if len(soul) > maxBotSoulBytes {
+		return preparedImportBot{}, nil, rpc.Errorf(rpc.CodeBadRequest, "bot SOUL.md is too long")
 	}
 
-	return preparedImportRole{
+	return preparedImportBot{
 		bot: store.Bot{
 			Name:              name,
 			Description:       desc,
@@ -544,12 +544,12 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported schedule bundle version")
 	}
 
-	roleMode := strings.ToLower(strings.TrimSpace(p.RoleMode))
-	if roleMode == "" {
-		roleMode = "reuse"
+	botMode := strings.ToLower(strings.TrimSpace(p.BotMode))
+	if botMode == "" {
+		botMode = "reuse"
 	}
-	if roleMode != "reuse" && roleMode != "create" && roleMode != "none" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported roleMode %q (reuse, create, none)", p.RoleMode)
+	if botMode != "reuse" && botMode != "create" && botMode != "none" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported botMode %q (reuse, create, none)", p.BotMode)
 	}
 
 	skillMode := strings.ToLower(strings.TrimSpace(p.SkillMode))
@@ -685,7 +685,7 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 		}
 	}
 
-	// 将占位符还原到 spec 与 role.soul 后再做长度与角色校验，避免展开后超长漏检
+	// 将占位符还原到 spec 与 bot.soul 后再做长度与机器人校验，避免展开后超长漏检
 	spec.PrecheckCmd = applyPathReplacements(spec.PrecheckCmd, restoreReps)
 	spec.Prompt = applyPathReplacements(spec.Prompt, restoreReps)
 	if len(spec.Prompt) > maxSchedulePromptBytes {
@@ -695,53 +695,53 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "precheck command is too long")
 	}
 
-	var existingRole *store.Bot
-	var prepRole *preparedImportRole
+	var existingBot *store.Bot
+	var prepBot *preparedImportBot
 	var resolvedAgent = spec.Agent
 	var perm = strings.ToLower(strings.TrimSpace(spec.Permission))
 	var modelName = strings.TrimSpace(spec.Model)
 	var effort = strings.TrimSpace(spec.Effort)
 	var fast = spec.Fast
 
-	if bundle.Role != nil && spec.Agent != store.ScheduleAgentShell {
-		roleCopy := *bundle.Role
-		roleCopy.Soul = applyPathReplacements(roleCopy.Soul, restoreReps)
-		switch roleMode {
+	if bundle.Bot != nil && spec.Agent != store.ScheduleAgentShell {
+		botCopy := *bundle.Bot
+		botCopy.Soul = applyPathReplacements(botCopy.Soul, restoreReps)
+		switch botMode {
 		case "reuse":
-			if baseName := strings.TrimSpace(roleCopy.Name); baseName != "" {
+			if baseName := strings.TrimSpace(botCopy.Name); baseName != "" {
 				if existing, rerr := d.store.FindBot(baseName); rerr == nil {
-					existingRole = &existing
+					existingBot = &existing
 				}
 			}
-			if existingRole == nil {
-				pr, rw, rerr := prepareImportRole(roleCopy)
+			if existingBot == nil {
+				pr, rw, rerr := prepareImportBot(botCopy)
 				if rerr != nil {
 					return nil, rerr
 				}
-				prepRole = &pr
+				prepBot = &pr
 				warnings = append(warnings, rw...)
 			}
 		case "create":
-			pr, rw, rerr := prepareImportRole(roleCopy)
+			pr, rw, rerr := prepareImportBot(botCopy)
 			if rerr != nil {
 				return nil, rerr
 			}
-			prepRole = &pr
+			prepBot = &pr
 			warnings = append(warnings, rw...)
 		}
 	}
 
 	// 预先推算最终 agent 与 permission，确保全部合法后再落库与写盘
-	if existingRole != nil {
-		if existingRole.Permission == store.BotPermSkip {
+	if existingBot != nil {
+		if existingBot.Permission == store.BotPermSkip {
 			if err := d.deskRejectTerminalPeer(ctx, "schedule.import (permission=skip)"); err != nil {
 				return nil, err
 			}
 		}
-		perm = cmp.Or(existingRole.Permission, store.BotPermAsk)
-		modelName = existingRole.Model
-		effort = existingRole.Effort
-		if ag := agent.NormalizeName(existingRole.Agent); ag != "" {
+		perm = cmp.Or(existingBot.Permission, store.BotPermAsk)
+		modelName = existingBot.Model
+		effort = existingBot.Effort
+		if ag := agent.NormalizeName(existingBot.Agent); ag != "" {
 			resolvedAgent = ag
 		} else if resolvedAgent == "" || resolvedAgent == store.ScheduleAgentShell {
 			picked, perr := d.pickDefaultMemberAgentFor(perm)
@@ -750,12 +750,12 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 			}
 			resolvedAgent = picked
 		}
-	} else if prepRole != nil {
-		perm = prepRole.bot.Permission
-		modelName = prepRole.bot.Model
-		effort = prepRole.bot.Effort
-		if prepRole.bot.Agent != "" {
-			resolvedAgent = prepRole.bot.Agent
+	} else if prepBot != nil {
+		perm = prepBot.bot.Permission
+		modelName = prepBot.bot.Model
+		effort = prepBot.bot.Effort
+		if prepBot.bot.Agent != "" {
+			resolvedAgent = prepBot.bot.Agent
 		} else if resolvedAgent == "" || resolvedAgent == store.ScheduleAgentShell {
 			picked, perr := d.pickDefaultMemberAgentFor(perm)
 			if perr != nil {
@@ -835,25 +835,25 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 		}
 	}
 
-	var roleID, roleAction, roleName string
-	if bundle.Role != nil && !isShell {
+	var botID, botAction, botName string
+	if bundle.Bot != nil && !isShell {
 		switch {
-		case roleMode == "none":
-			roleAction = "skipped"
-			roleName = bundle.Role.Name
-		case existingRole != nil:
-			roleID = existingRole.ID
-			roleAction = "reused"
-			roleName = existingRole.Name
-		case prepRole != nil:
-			saved, rerr := d.createPreparedImportRole(*prepRole)
+		case botMode == "none":
+			botAction = "skipped"
+			botName = bundle.Bot.Name
+		case existingBot != nil:
+			botID = existingBot.ID
+			botAction = "reused"
+			botName = existingBot.Name
+		case prepBot != nil:
+			saved, rerr := d.createPreparedImportBot(*prepBot)
 			if rerr != nil {
 				cleanupSchedDir()
 				return nil, rerr
 			}
-			roleID = saved.ID
-			roleAction = "created"
-			roleName = saved.Name
+			botID = saved.ID
+			botAction = "created"
+			botName = saved.Name
 		}
 	}
 
@@ -881,7 +881,7 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 		BaseBranch:    baseBranch,
 		KeepWorktrees: normalizeKeepWorktrees(spec.KeepWorktrees),
 		Agent:         resolvedAgent,
-		BotID:         roleID,
+		BotID:         botID,
 		Model:         modelName,
 		Effort:        effort,
 		Fast:          fast,
@@ -897,10 +897,10 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	if err := d.store.AddSchedule(sc); err != nil {
 		cleanupSchedDir()
-		if roleAction == "created" && roleID != "" {
-			_ = d.store.DeleteBot(roleID)
-			d.deleteRoleFiles(roleID)
-			d.syncRolePolicies()
+		if botAction == "created" && botID != "" {
+			_ = d.store.DeleteBot(botID)
+			d.deleteBotFiles(botID)
+			d.syncBotPolicies()
 		}
 		return nil, rpc.Errorf(rpc.CodeInternal, "save schedule: %v", err)
 	}
@@ -917,10 +917,10 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 
 	// 只扫描还原后仍残留在未打包路径中的源机绝对路径（排除本机刚生成的 schedDir 与 targetBaseDir）
 	var soulForScan string
-	if prepRole != nil {
-		soulForScan = prepRole.soul
-	} else if bundle.Role != nil {
-		soulForScan = applyPathReplacements(bundle.Role.Soul, restoreReps)
+	if prepBot != nil {
+		soulForScan = prepBot.soul
+	} else if bundle.Bot != nil {
+		soulForScan = applyPathReplacements(bundle.Bot.Soul, restoreReps)
 	}
 	var residualPaths []string
 	for _, p := range detectLocalPaths(sc.PrecheckCmd, sc.Prompt, soulForScan) {
@@ -946,7 +946,7 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 		warnings = append(warnings, "original schedule had Feishu notification configured; re-select a local target if needed")
 	}
 	if bundle.Hints != nil && bundle.Hints.HadTrustedScripts {
-		warnings = append(warnings, "trusted script allowlist from the source role was not imported for safety")
+		warnings = append(warnings, "trusted script allowlist from the source bot was not imported for safety")
 	}
 
 	d.taskNotify()
@@ -954,8 +954,8 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 	d.schedKick()
 	return scheduleImportResult{
 		Schedule:         d.buildScheduleInfo(sc, nil, nil, nil, nil),
-		RoleAction:       roleAction,
-		RoleName:         roleName,
+		BotAction:        botAction,
+		BotName:          botName,
 		InstalledSkills:  installedSkills,
 		ReusedSkills:     reusedSkills,
 		InstalledScripts: installedScripts,
@@ -963,7 +963,7 @@ func (d *Daemon) scheduleImport(ctx context.Context, raw json.RawMessage) (any, 
 	}, nil
 }
 
-func (d *Daemon) createPreparedImportRole(pr preparedImportRole) (store.Bot, error) {
+func (d *Daemon) createPreparedImportBot(pr preparedImportBot) (store.Bot, error) {
 	baseName := pr.bot.Name
 	for attempt := 0; attempt < 20; attempt++ {
 		b := pr.bot
@@ -973,19 +973,19 @@ func (d *Daemon) createPreparedImportRole(pr preparedImportRole) (store.Bot, err
 			continue
 		}
 		if err != nil {
-			return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "import role: %v", err)
+			return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "import bot: %v", err)
 		}
 		if pr.soul != "" {
-			if _, _, serr := d.writeRoleSoul(saved.ID, pr.soul); serr != nil {
+			if _, _, serr := d.writeBotSoul(saved.ID, pr.soul); serr != nil {
 				_ = d.store.DeleteBot(saved.ID)
-				d.deleteRoleFiles(saved.ID)
-				return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "save imported role SOUL.md: %v", serr)
+				d.deleteBotFiles(saved.ID)
+				return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "save imported bot SOUL.md: %v", serr)
 			}
 		}
-		d.syncRolePolicies()
+		d.syncBotPolicies()
 		return saved, nil
 	}
-	return store.Bot{}, rpc.Errorf(rpc.CodeConflict, "role %q already exists", baseName)
+	return store.Bot{}, rpc.Errorf(rpc.CodeConflict, "bot %q already exists", baseName)
 }
 
 func gitRefExists(repoDir, ref string) bool {

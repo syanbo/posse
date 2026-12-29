@@ -38,8 +38,8 @@ type discSummary struct {
 }
 
 type discMember struct {
-	ID, Name, Role, Agent, Model, Effort, WorkspaceLabel, TaskID, Worker, Paused, Owner, Access string
-	RemovedAt                                                                                   *time.Time
+	ID, Name, Agent, Model, Effort, WorkspaceLabel, TaskID, Worker, Paused, Owner, Access string
+	RemovedAt                                                                             *time.Time
 }
 
 type discTargetRef struct {
@@ -249,7 +249,6 @@ func discAuthor(m discMsg) string {
 func cmdDiscussionAddMember(e *env, args []string) error {
 	fs := flag.NewFlagSet("discussion add-member", flag.ContinueOnError)
 	name := fs.String("name", "", "")
-	role := fs.String("role", "", "")
 	agentName := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
@@ -266,7 +265,7 @@ func cmdDiscussionAddMember(e *env, args []string) error {
 		return err
 	}
 	var m discMember
-	err = e.do("discussion.member.add", map[string]any{"caller": caller(), "discussion": key, "name": *name, "role": *role, "agent": *agentName, "model": *model, "effort": *effort,
+	err = e.do("discussion.member.add", map[string]any{"caller": caller(), "discussion": key, "name": *name, "agent": *agentName, "model": *model, "effort": *effort,
 		"workspace": *ws, "worktree": *worktree, "clientId": *client, "access": *access}, &m, func() {
 		fmt.Fprintf(e.out, "added %s (%s) as %s in %s\n", m.Name, m.Agent, m.ID, m.WorkspaceLabel)
 	})
@@ -294,7 +293,7 @@ func cmdDiscussionAddMember(e *env, args []string) error {
 
 func cmdDiscussionUpdateMember(e *env, args []string) error {
 	fs := flag.NewFlagSet("discussion update-member", flag.ContinueOnError)
-	for _, f := range []string{"name", "role", "agent", "model", "effort", "workspace", "worktree", "access"} {
+	for _, f := range []string{"name", "agent", "model", "effort", "workspace", "worktree", "access"} {
 		fs.String(f, "", "")
 	}
 	applyNow := fs.Bool("apply-now", false, "")

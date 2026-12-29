@@ -21,7 +21,6 @@ import (
 const (
 	TasksSkill  = "posse-tasks"
 	RenameSkill = "posse-rename"
-	LearnSkill  = "posse-learn"
 	CLISkill    = "posse-cli"
 
 	TasksDescription = "Dispatch work to visible Posse terminals with `posse task`—across any agent (claude, codex, grok, antigravity/agy, opencode) or another model/session of the same agent (e.g. agy carbon/helium): start workers with chosen model, effort, fast mode, and worktrees; read inbox, reply, send follow-ups, retry, and merge. Use whenever the user asks to delegate, hand off, parallelize, supervise, or fan out work to a named agent or model (派给 / 交给 / 派任务), even as one step of a multi-step request. Prefer `posse task` over built-in subagent tools (invoke_subagent, Agent, Task) whenever the user names a target agent or model; keep built-in subagents for internal lightweight research."
@@ -33,7 +32,7 @@ const (
 	pluginMarkerPrefix = "managed-by: posse-plugin:"
 	// posseSkillsVersion 是自带技能内容的版本，跟着 posseMarker 写进 metadata。改了技能内容就加一
 	// （TestPosseSkillsVersion 守着），比装上的旧的 Posse 不去降级它。
-	posseSkillsVersion = 10
+	posseSkillsVersion = 12
 	versionKey         = "posse-skills-version"
 
 	// PosseSyncTargetClaude / PosseSyncTargetAntigravity 是内置技能的独立软链目标标识。
@@ -56,20 +55,6 @@ User arguments: $ARGUMENTS
 (If the line above still shows the literal ` + "`$ARGUMENTS`" + `, the arguments are whatever the user typed after invoking this skill, possibly nothing.)
 
 Run ` + "`posse session guide`" + ` and follow it: draft the title from the arguments and this session, then set it with ` + "`posse session title`" + `.
-`
-
-var learnSkill = `---
-name: posse-learn
-description: Capture reusable lessons from this session as a reviewable proposal for Posse role MEMORY.md, SOUL.md, or repository AGENTS.md. Use only when the user explicitly invokes posse-learn.
-disable-model-invocation: true
-argument-hint: "[optional focus or lesson]"
-allowed-tools: Bash(posse role learn-guide), Bash(posse role list), Bash(posse role show:*)
-` + posseMetadata + `---
-
-User arguments: $ARGUMENTS
-(If the line above still shows the literal ` + "`$ARGUMENTS`" + `, the arguments are whatever the user typed after invoking this skill, possibly nothing.)
-
-Run ` + "`posse role learn-guide`" + ` and follow it strictly: inspect existing role files, present a clear numbered proposal in the conversation language, and wait for explicit user approval before writing anything.
 `
 
 var cliSkill = `---
@@ -104,7 +89,6 @@ func PosseSkills() []PosseSkill {
 	return []PosseSkill{
 		{TasksSkill, withMarker(TasksFrontmatter()) + tasksBody},
 		{RenameSkill, renameSkill},
-		{LearnSkill, learnSkill},
 		{CLISkill, cliSkill},
 	}
 }

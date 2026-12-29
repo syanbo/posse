@@ -37,8 +37,8 @@ type scheduleAssetCandidate struct {
 
 type scheduleExportPreviewResult struct {
 	ScheduleName   string                   `json:"scheduleName"`
-	HasRole        bool                     `json:"hasRole,omitempty"`
-	RoleName       string                   `json:"roleName,omitempty"`
+	HasBot         bool                     `json:"hasBot,omitempty"`
+	BotName        string                   `json:"botName,omitempty"`
 	HasMemory      bool                     `json:"hasMemory,omitempty"`
 	MemoryBytes    int                      `json:"memoryBytes,omitempty"`
 	Skills         []scheduleAssetCandidate `json:"skills,omitempty"`
@@ -71,13 +71,13 @@ type scheduleBundlePreview struct {
 		PrecheckCmd   string `json:"precheckCmd"`
 		Prompt        string `json:"prompt"`
 	} `json:"schedule"`
-	Role *struct {
+	Bot *struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
 		Agent       string `json:"agent"`
 		Permission  string `json:"permission"`
 		Soul        string `json:"soul"`
-	} `json:"role,omitempty"`
+	} `json:"bot,omitempty"`
 	Skills  []scheduleBundleSkillPreview `json:"skills,omitempty"`
 	Scripts []scheduleBundleFilePreview  `json:"scripts,omitempty"`
 	Memory  string                       `json:"memory,omitempty"`
@@ -159,8 +159,8 @@ func parseScheduleBundlePreview(raw string) (*scheduleBundlePreview, []string, s
 	}
 	add(b.Schedule.PrecheckCmd)
 	add(b.Schedule.Prompt)
-	if b.Role != nil {
-		add(b.Role.Soul)
+	if b.Bot != nil {
+		add(b.Bot.Soul)
 	}
 	add(b.Memory)
 	for _, sk := range b.Skills {
@@ -186,13 +186,13 @@ func parseScheduleBundlePreview(raw string) (*scheduleBundlePreview, []string, s
 }
 
 // previewEffectivePermission 返回导入后实际生效的权限及是否触发了 skip->ask 安全降级，避免预览与后端行为不一致。
-func previewEffectivePermission(prev *scheduleBundlePreview, roleMode int) (perm string, downgraded bool) {
+func previewEffectivePermission(prev *scheduleBundlePreview, botMode int) (perm string, downgraded bool) {
 	if prev == nil || prev.Schedule.Agent == store.ScheduleAgentShell {
 		return "", false
 	}
 	rawPerm := strings.ToLower(strings.TrimSpace(prev.Schedule.Permission))
-	if prev.Role != nil && roleMode != 2 {
-		rawPerm = strings.ToLower(strings.TrimSpace(prev.Role.Permission))
+	if prev.Bot != nil && botMode != 2 {
+		rawPerm = strings.ToLower(strings.TrimSpace(prev.Bot.Permission))
 	}
 	if rawPerm == store.SchedulePermSkip {
 		return store.SchedulePermAsk, true
@@ -468,10 +468,10 @@ func (a *app) scheduleExportDialog() {
 			ui.ScrollView().Key("schedule-export-body").TrackScroll(a.scrollSlot("sched-export", "")).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -dialogPad), style.Padding(2, dialogPad)).Children(func() {
 				ui.Column().Style(style.Background(p.code), style.Radius(rControl), style.Padding(8, 12), style.Gap(4)).Children(func() {
 					bodyText(s.exportTarget.Name, style.FontWeight(style.Weight(fwMedium)))
-					if s.exportPreview != nil && s.exportPreview.HasRole {
-						mutedText(m.SchedExportRoleIncluded(s.exportPreview.RoleName))
-					} else if s.exportTarget.RoleName != "" {
-						mutedText(m.SchedExportRoleIncluded(s.exportTarget.RoleName))
+					if s.exportPreview != nil && s.exportPreview.HasBot {
+						mutedText(m.SchedExportRoleIncluded(s.exportPreview.BotName))
+					} else if s.exportTarget.BotName != "" {
+						mutedText(m.SchedExportRoleIncluded(s.exportTarget.BotName))
 					}
 				})
 
@@ -571,7 +571,7 @@ func (a *app) openScheduleImportDialog() {
 	s.importRaw = ""
 	s.importErr = ""
 	s.importName = ""
-	s.importRoleMode = 0
+	s.importBotMode = 0
 	s.importSkillMode = 0
 	s.importScripts = true
 	s.importInspectKey = ""
@@ -663,12 +663,12 @@ func (a *app) submitScheduleImport() {
 	if _, _, st := parseScheduleBundlePreview(s.importRaw); st != schedPreviewOK {
 		return
 	}
-	roleMode := "reuse"
-	switch s.importRoleMode {
+	botMode := "reuse"
+	switch s.importBotMode {
 	case 1:
-		roleMode = "create"
+		botMode = "create"
 	case 2:
-		roleMode = "none"
+		botMode = "none"
 	}
 	skillMode := "bundle"
 	switch s.importSkillMode {
@@ -682,7 +682,7 @@ func (a *app) submitScheduleImport() {
 		"bundle":        json.RawMessage(strings.TrimSpace(s.importRaw)),
 		"workspace":     w.ID,
 		"name":          strings.TrimSpace(s.importName),
-		"roleMode":      roleMode,
+		"botMode":       botMode,
 		"skillMode":     skillMode,
 		"importScripts": s.importScripts,
 		"enabled":       false,
@@ -693,8 +693,8 @@ func (a *app) submitScheduleImport() {
 	go func() {
 		var out struct {
 			Schedule         scheduleInfo `json:"schedule"`
-			RoleAction       string       `json:"roleAction,omitempty"`
-			RoleName         string       `json:"roleName,omitempty"`
+			BotAction        string       `json:"botAction,omitempty"`
+			BotName          string       `json:"botName,omitempty"`
 			InstalledSkills  []string     `json:"installedSkills,omitempty"`
 			ReusedSkills     []string     `json:"reusedSkills,omitempty"`
 			InstalledScripts []string     `json:"installedScripts,omitempty"`
@@ -722,7 +722,7 @@ func (a *app) submitScheduleImport() {
 		}
 		r.refresh()
 		r.update(func() {
-			if owner := a.rolesOwner(); owner != nil && out.RoleAction == "created" {
+			if owner := a.rolesOwner(); owner != nil && out.BotAction == "created" {
 				owner.loadRoles()
 			}
 			a.refreshSelectedRoleUsage()
@@ -750,7 +750,7 @@ func (a *app) scheduleImportDialog() {
 			canWrite      bool
 			workspace     string
 			wsSig         string
-			roleMode      int
+			botMode       int
 			skillMode     int
 			importScripts bool
 			inspectKey    string
@@ -778,7 +778,7 @@ func (a *app) scheduleImportDialog() {
 				canWrite:      a.request().canWrite(),
 				workspace:     s.importWorkspace,
 				wsSig:         wsB.String(),
-				roleMode:      s.importRoleMode,
+				botMode:       s.importBotMode,
 				skillMode:     s.importSkillMode,
 				importScripts: s.importScripts,
 				inspectKey:    s.importInspectKey,
@@ -835,7 +835,7 @@ func (a *app) scheduleImportDialog() {
 						smallText(m.SchedImportInvalidCron(), style.Palette.Danger)
 						return
 					}
-					effPerm, downgraded := previewEffectivePermission(prev, s.importRoleMode)
+					effPerm, downgraded := previewEffectivePermission(prev, s.importBotMode)
 					ui.Column().Style(style.Background(p.code), style.Radius(rControl), style.Padding(8, 12), style.Gap(8)).Children(func() {
 						ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 							scheduleAgentTile(prev.Schedule.Agent, smallIcon())
@@ -848,8 +848,8 @@ func (a *app) scheduleImportDialog() {
 								mutedText(schedulePermLabel(m, effPerm))
 							}
 						})
-						if prev.Role != nil && prev.Schedule.Agent != store.ScheduleAgentShell {
-							segmented(&s.importRoleMode, m.SchedImportRoleLabel(prev.Role.Name), m.SchedImportRoleReuse(), m.SchedImportRoleCreate(), m.SchedImportRoleNone()).OnChange(a.markDirty)
+						if prev.Bot != nil && prev.Schedule.Agent != store.ScheduleAgentShell {
+							segmented(&s.importBotMode, m.SchedImportRoleLabel(prev.Bot.Name), m.SchedImportRoleReuse(), m.SchedImportRoleCreate(), m.SchedImportRoleNone()).OnChange(a.markDirty)
 						}
 
 						// 随包技能选项与逐文件源码审查

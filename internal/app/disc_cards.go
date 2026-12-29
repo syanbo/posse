@@ -87,9 +87,6 @@ func (a *app) discBotInspector(d *discDetail, members []discMember, archived, co
 			if primary.Agent != "" {
 				agName = primary.Agent
 			}
-			if botDesc == "" {
-				botDesc = primary.Role
-			}
 		}
 		statusLabel, statusColor, statusGlyphKind := m.DiscBotStatusIdle(), style.Palette.TextMuted, ""
 		if primary != nil {

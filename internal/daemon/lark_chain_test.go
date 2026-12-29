@@ -57,7 +57,7 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 		{roRole, agent.PermissionReadOnly, false, "POSSE_READONLY=1"},
 	}
 	for _, c := range cases {
-		m, err := d.ensureRoleMember(context.Background(), disc, c.role)
+		m, err := d.ensureBotMember(context.Background(), disc, c.role)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +70,7 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 		}
 	}
 	// 默认 skip 绑定里，ask 成员自己的 worker 通过 BindingByTerminal 必须拿到 PermAsk 才能推送审批卡
-	askMember, err := d.ensureRoleMember(context.Background(), disc, askRole)
+	askMember, err := d.ensureBotMember(context.Background(), disc, askRole)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestLarkNonOwnerCannotMentionWriteMembers(t *testing.T) {
 	}
 	disc, _ := d.store.Discussion(b.DiscussionKey)
 	for _, r := range []store.Bot{backend, reader} {
-		if _, err := d.ensureRoleMember(context.Background(), disc, r); err != nil {
+		if _, err := d.ensureBotMember(context.Background(), disc, r); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -192,7 +192,7 @@ func TestRoleSavePropagatesAndDeleteGuard(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
 	role := saveTestRole(t, d, "Ops", store.BotPermSkip, w)
 	legacy := addMember(t, d, disc, "Ops", "codex")
-	m, err := d.ensureRoleMember(context.Background(), disc, role)
+	m, err := d.ensureBotMember(context.Background(), disc, role)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,21 +200,21 @@ func TestRoleSavePropagatesAndDeleteGuard(t *testing.T) {
 		t.Fatalf("legacy same-name member not adopted: %+v", m)
 	}
 	raw, _ := json.Marshal(map[string]any{"id": role.ID, "name": "Ops", "agent": "codex", "permission": store.BotPermReadOnly, "description": "watch only"})
-	if _, err := d.roleSave(context.Background(), raw); err != nil {
+	if _, err := d.botSave(context.Background(), raw); err != nil {
 		t.Fatal(err)
 	}
 	m2, _ := d.store.Member(m.ID)
-	if m2.Permission != store.BotPermReadOnly || m2.Role != "watch only" {
-		t.Fatalf("role edit not propagated: %+v", m2)
+	if m2.Permission != store.BotPermReadOnly || m2.Agent != "codex" {
+		t.Fatalf("bot edit not propagated: %+v", m2)
 	}
 
 	saveTestLarkConfig(t, d, lark.BotConfig{ID: "bot_r", Name: "R", Profile: "r", Enabled: true, TargetBotID: role.ID})
 	del, _ := json.Marshal(map[string]any{"id": role.ID})
-	if _, err := d.roleDelete(context.Background(), del); err == nil || !strings.Contains(err.Error(), "still used") {
+	if _, err := d.botDelete(context.Background(), del); err == nil || !strings.Contains(err.Error(), "still used") {
 		t.Fatalf("expected delete guard, got %v", err)
 	}
 	saveTestLarkConfig(t, d, lark.BotConfig{ID: "bot_r", Name: "R", Profile: "r", Enabled: true})
-	if _, err := d.roleDelete(context.Background(), del); err != nil {
+	if _, err := d.botDelete(context.Background(), del); err != nil {
 		t.Fatalf("delete after unbinding: %v", err)
 	}
 }

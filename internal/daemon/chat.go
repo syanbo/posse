@@ -100,16 +100,16 @@ func (d *Daemon) ensureChatWorkspace(ctx context.Context, expectedPath string, c
 // startUserAgent 启动用户开的 agent 会话（窗口、手机、CLI 的 terminal create）：在聊天工作区里先建一个子文件夹。
 // 任务的 worker 不经这里，见 taskStart。
 func (d *Daemon) startUserAgent(w store.Workspace, name string, model agent.Model, prompt string, cols, rows int) (*session, error) {
-	return d.startUserAgentWithRole(w, name, model, prompt, cols, rows, "")
+	return d.startUserAgentWithBot(w, name, model, prompt, cols, rows, "")
 }
 
-// startUserAgentWithRole 同 startUserAgent，额外绑定全局角色 ID 与角色环境变量。
-func (d *Daemon) startUserAgentWithRole(w store.Workspace, name string, model agent.Model, prompt string, cols, rows int, roleID string, extraEnv ...string) (*session, error) {
+// startUserAgentWithBot 同 startUserAgent，额外绑定全局机器人 ID 与机器人环境变量。
+func (d *Daemon) startUserAgentWithBot(w store.Workspace, name string, model agent.Model, prompt string, cols, rows int, botID string, extraEnv ...string) (*session, error) {
 	dir, err := d.chatFolder(w)
 	if err != nil {
 		return nil, err
 	}
-	s, err := d.startAgentInWithRole(w, dir, name, model, prompt, cols, rows, roleID, extraEnv...)
+	s, err := d.startAgentInWithBot(w, dir, name, model, prompt, cols, rows, botID, extraEnv...)
 	if err != nil && dir != "" {
 		// 没启动起来就不留空文件夹
 		os.Remove(dir)

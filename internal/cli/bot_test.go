@@ -44,14 +44,14 @@ func TestRoleCLICommands(t *testing.T) {
 		return map[string]any{"bots": list}, nil
 	})
 	srv.Handle("bot.get", func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p struct{ Role string }
+		var p struct{ Bot string }
 		_ = json.Unmarshal(raw, &p)
 		for _, r := range roles {
-			if r.ID == p.Role || strings.EqualFold(r.Name, p.Role) {
+			if r.ID == p.Bot || strings.EqualFold(r.Name, p.Bot) {
 				return r, nil
 			}
 		}
-		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+		return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.Bot)
 	})
 	srv.Handle("bot.save", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
@@ -76,15 +76,15 @@ func TestRoleCLICommands(t *testing.T) {
 		return r, nil
 	})
 	srv.Handle("bot.delete", func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p struct{ Role string }
+		var p struct{ Bot string }
 		_ = json.Unmarshal(raw, &p)
 		for id, r := range roles {
-			if id == p.Role || strings.EqualFold(r.Name, p.Role) {
+			if id == p.Bot || strings.EqualFold(r.Name, p.Bot) {
 				delete(roles, id)
 				return map[string]any{"deleted": id}, nil
 			}
 		}
-		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+		return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.Bot)
 	})
 	srv.Handle("bot.presets", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{"added": []store.Bot{}, "bots": []store.Bot{}}, nil
@@ -92,7 +92,7 @@ func TestRoleCLICommands(t *testing.T) {
 	srv.Handle("bot.memory.get", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			ID     string `json:"id"`
-			Role   string `json:"role"`
+			Bot    string `json:"bot"`
 			Self   bool   `json:"self"`
 			Caller string `json:"caller"`
 		}
@@ -104,17 +104,17 @@ func TestRoleCLICommands(t *testing.T) {
 			}
 		}
 		for id, r := range roles {
-			if id == p.ID || id == p.Role || strings.EqualFold(r.Name, p.Role) {
+			if id == p.ID || id == p.Bot || strings.EqualFold(r.Name, p.Bot) {
 				c := memories[id]
 				return map[string]any{"id": id, "content": c, "bytes": len(c)}, nil
 			}
 		}
-		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+		return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.Bot)
 	})
 	srv.Handle("bot.memory.set", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			ID      string `json:"id"`
-			Role    string `json:"role"`
+			Bot     string `json:"bot"`
 			Self    bool   `json:"self"`
 			Mode    string `json:"mode"`
 			Content string `json:"content"`
@@ -128,14 +128,14 @@ func TestRoleCLICommands(t *testing.T) {
 			}
 		} else {
 			for id, r := range roles {
-				if id == p.ID || id == p.Role || strings.EqualFold(r.Name, p.Role) {
+				if id == p.ID || id == p.Bot || strings.EqualFold(r.Name, p.Bot) {
 					targetID = id
 					break
 				}
 			}
 		}
 		if targetID == "" {
-			return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+			return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.Bot)
 		}
 		c := strings.TrimSpace(p.Content)
 		if p.Mode == "append" {
@@ -151,39 +151,39 @@ func TestRoleCLICommands(t *testing.T) {
 	})
 	srv.Handle("bot.soul.get", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
-			Role string `json:"role"`
+			Bot string `json:"bot"`
 		}
 		_ = json.Unmarshal(raw, &p)
 		for id, r := range roles {
-			if id == p.Role || strings.EqualFold(r.Name, p.Role) {
+			if id == p.Bot || strings.EqualFold(r.Name, p.Bot) {
 				c := souls[id]
 				return map[string]any{"id": id, "content": c, "bytes": len(c)}, nil
 			}
 		}
-		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+		return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.Bot)
 	})
 	srv.Handle("bot.soul.set", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
-			Role    string `json:"role"`
+			Bot     string `json:"bot"`
 			Content string `json:"content"`
 		}
 		_ = json.Unmarshal(raw, &p)
 		for id, r := range roles {
-			if id == p.Role || strings.EqualFold(r.Name, p.Role) {
+			if id == p.Bot || strings.EqualFold(r.Name, p.Bot) {
 				c := strings.TrimSpace(p.Content)
 				souls[id] = c
 				return map[string]any{"id": id, "content": c, "bytes": len(c)}, nil
 			}
 		}
-		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+		return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.Bot)
 	})
 	srv.Handle("bot.detail", func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p struct{ Role string }
+		var p struct{ Bot string }
 		_ = json.Unmarshal(raw, &p)
 		for id, r := range roles {
-			if id == p.Role || strings.EqualFold(r.Name, p.Role) {
+			if id == p.Bot || strings.EqualFold(r.Name, p.Bot) {
 				return map[string]any{
-					"role":        r,
+					"bot":         r,
 					"soul":        souls[id],
 					"soulBytes":   len(souls[id]),
 					"memory":      memories[id],
@@ -194,7 +194,7 @@ func TestRoleCLICommands(t *testing.T) {
 				}, nil
 			}
 		}
-		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+		return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.Bot)
 	})
 	go srv.Serve(ctx, ln)
 
@@ -212,8 +212,8 @@ func TestRoleCLICommands(t *testing.T) {
 		return out.String(), errOut.String(), 0
 	}
 
-	// 1. 新增角色（含可写路径、只读主机与受信脚本）
-	out, errOut, code := run(true, "role", "add",
+	// 1. 新增机器人（含可写路径、只读主机与受信脚本）
+	out, errOut, code := run(true, "bot", "add",
 		"--name", "Ops",
 		"--desc", "Read-only ops",
 		"--agent", "antigravity",
@@ -227,7 +227,7 @@ func TestRoleCLICommands(t *testing.T) {
 		"--trusted-script", "/usr/local/bin/diag.sh",
 	)
 	if code != 0 {
-		t.Fatalf("role add failed (%d): out=%s err=%s", code, out, errOut)
+		t.Fatalf("bot add failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	var addResp struct {
 		OK     bool      `json:"ok"`
@@ -237,15 +237,15 @@ func TestRoleCLICommands(t *testing.T) {
 		t.Fatalf("unexpected add response: %s (%v)", out, err)
 	}
 
-	// 2. 交错参数编辑：位置参数 <role> 在 flag 之前，切换 agent 自动清空旧 model/effort
-	out, errOut, code = run(true, "role", "edit", "Ops",
+	// 2. 交错参数编辑：位置参数 <bot> 在 flag 之前，切换 agent 自动清空旧 model/effort
+	out, errOut, code = run(true, "bot", "edit", "Ops",
 		"--desc", "Updated desc",
 		"--agent", "codex",
 		"--color", "2",
 		"--clear-read-only-hosts",
 	)
 	if code != 0 {
-		t.Fatalf("role edit failed (%d): out=%s err=%s", code, out, errOut)
+		t.Fatalf("bot edit failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	var editResp struct {
 		OK     bool      `json:"ok"`
@@ -256,62 +256,56 @@ func TestRoleCLICommands(t *testing.T) {
 	}
 	got := editResp.Result
 	if got.Description != "Updated desc" || got.Agent != "codex" || got.Model != "" || got.Effort != "" || got.Color != 2 || len(got.ReadOnlyHosts) != 0 || !slices.Equal(got.TrustedScripts, []string{"/usr/local/bin/diag.sh"}) || !slices.Equal(got.WritePaths, []string{"internal/app/**"}) {
-		t.Fatalf("unexpected edited role: %+v", got)
+		t.Fatalf("unexpected edited bot: %+v", got)
 	}
 
 	// 3. 未知 flag 在 --json 下走 JSON 错误而不是写 stderr
-	out, errOut, code = run(true, "role", "list", "--unknown-flag")
+	out, errOut, code = run(true, "bot", "list", "--unknown-flag")
 	if code == 0 || strings.TrimSpace(errOut) != "" || !strings.Contains(out, `"ok":false`) {
 		t.Fatalf("bad flag with --json: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// 4. 多余位置参数报错
-	_, _, code = run(false, "role", "list", "extra")
+	_, _, code = run(false, "bot", "list", "extra")
 	if code == 0 {
-		t.Fatal("expected error for extra positional arg on role list")
+		t.Fatal("expected error for extra positional arg on bot list")
 	}
 
 	// 5. init-presets 与 show / rm
-	if out, errOut, code := run(false, "role", "init-presets"); code != 0 {
+	if out, errOut, code := run(false, "bot", "init-presets"); code != 0 {
 		t.Fatalf("init-presets failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "show", "Ops"); code != 0 || !strings.Contains(out, "color:       2") || !strings.Contains(out, "avatar:      sha_ops.png") || !strings.Contains(out, "writePaths:  internal/app/**") {
-		t.Fatalf("role show failed (%d): out=%s err=%s", code, out, errOut)
+	if out, errOut, code := run(false, "bot", "show", "Ops"); code != 0 || !strings.Contains(out, "color:       2") || !strings.Contains(out, "avatar:      sha_ops.png") || !strings.Contains(out, "writePaths:  internal/app/**") {
+		t.Fatalf("bot show failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	// 清除头像
-	if out, errOut, code := run(true, "role", "edit", "Ops", "--clear-avatar"); code != 0 || strings.Contains(out, `"avatar":`) {
-		t.Fatalf("role clear-avatar failed (%d): out=%s err=%s", code, out, errOut)
+	if out, errOut, code := run(true, "bot", "edit", "Ops", "--clear-avatar"); code != 0 || strings.Contains(out, `"avatar":`) {
+		t.Fatalf("bot clear-avatar failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	// 6. 角色长期记忆、SOUL.md、--self 互斥校验与 learn-guide
-	if out, errOut, code := run(false, "role", "memory", "Ops", "--set", "- keep read-only"); code != 0 || !strings.Contains(out, "- keep read-only") || !strings.Contains(errOut, "lack L2 provenance refs") {
-		t.Fatalf("role memory --set failed (%d): out=%s err=%s", code, out, errOut)
+	// 6. 机器人长期记忆、SOUL.md 与 --self 互斥校验
+	if out, errOut, code := run(false, "bot", "memory", "Ops", "--set", "- keep read-only"); code != 0 || !strings.Contains(out, "- keep read-only") {
+		t.Fatalf("bot memory --set failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "memory", "Ops", "--set", "- [2026-12-26] keep read-only (ref: internal/daemon/bot_p2.go)"); code != 0 || !strings.Contains(out, "bot_p2.go") || strings.Contains(errOut, "lack L2 provenance refs") {
-		t.Fatalf("anchored role memory --set should emit no unanchored tip (%d): out=%s err=%s", code, out, errOut)
+	if out, errOut, code := run(false, "bot", "memory", "Ops", "--append", "check locks"); code != 0 || !strings.Contains(out, "- keep read-only\n- check locks") {
+		t.Fatalf("bot memory --append failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "memory", "Ops", "--append", "check locks"); code != 0 || !strings.Contains(out, "bot_p2.go)\n- check locks") || !strings.Contains(errOut, "1/2 memory entries lack L2 provenance refs") {
-		t.Fatalf("role memory --append failed (%d): out=%s err=%s", code, out, errOut)
+	if out, errOut, code := run(false, "bot", "memory", "--self", "--append", "self note"); code != 0 || !strings.Contains(out, "- self note") {
+		t.Fatalf("bot memory --self --append failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "memory", "--self", "--append", "self note"); code != 0 || !strings.Contains(out, "- self note") {
-		t.Fatalf("role memory --self --append failed (%d): out=%s err=%s", code, out, errOut)
+	if _, _, code := run(false, "bot", "memory", "--self", "Ops", "--append", "bad"); code == 0 {
+		t.Fatal("expected error when combining --self with explicit bot")
 	}
-	if _, _, code := run(false, "role", "memory", "--self", "Ops", "--append", "bad"); code == 0 {
-		t.Fatal("expected error when combining --self with explicit role")
+	if out, errOut, code := run(false, "bot", "memory", "Ops", "--clear"); code != 0 || !strings.Contains(out, "(empty)") {
+		t.Fatalf("bot memory --clear failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "memory", "Ops", "--clear"); code != 0 || !strings.Contains(out, "(empty)") {
-		t.Fatalf("role memory --clear failed (%d): out=%s err=%s", code, out, errOut)
+	if out, errOut, code := run(false, "bot", "soul", "Ops", "--set", "# Soul: Ops"); code != 0 || !strings.Contains(out, "# Soul: Ops") {
+		t.Fatalf("bot soul --set failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "soul", "Ops", "--set", "# Soul: Ops"); code != 0 || !strings.Contains(out, "# Soul: Ops") {
-		t.Fatalf("role soul --set failed (%d): out=%s err=%s", code, out, errOut)
+	if out, errOut, code := run(false, "bot", "soul", "Ops"); code != 0 || !strings.Contains(out, "# Soul: Ops") {
+		t.Fatalf("bot soul get failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "soul", "Ops"); code != 0 || !strings.Contains(out, "# Soul: Ops") {
-		t.Fatalf("role soul get failed (%d): out=%s err=%s", code, out, errOut)
-	}
-	if out, errOut, code := run(false, "role", "learn-guide"); code != 0 || !strings.Contains(out, "Posse Learn") || !strings.Contains(out, "(ref:") || !strings.Contains(out, "4000 bytes") {
-		t.Fatalf("role learn-guide failed (%d): out=%s err=%s", code, out, errOut)
-	}
-	if out, errOut, code := run(false, "role", "rm", "Ops"); code != 0 {
-		t.Fatalf("role rm failed (%d): out=%s err=%s", code, out, errOut)
+	if out, errOut, code := run(false, "bot", "rm", "Ops"); code != 0 {
+		t.Fatalf("bot rm failed (%d): out=%s err=%s", code, out, errOut)
 	}
 }
 
@@ -339,7 +333,7 @@ func TestBotCLICommandsAndChat(t *testing.T) {
 	srv.Handle("bot.chat.list", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{
 			"items": []map[string]any{{
-				"role":          store.Bot{ID: "role_1", Name: "Dev"},
+				"bot":           store.Bot{ID: "role_1", Name: "Dev"},
 				"directChat":    store.DiscussionSummary{Discussion: store.Discussion{Key: "self/d_1", Title: "Dev"}},
 				"larkDmAppName": "Main App",
 			}},
@@ -347,11 +341,11 @@ func TestBotCLICommandsAndChat(t *testing.T) {
 	})
 	srv.Handle("bot.chat.open", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
-			Role string `json:"role"`
+			Bot string `json:"bot"`
 		}
 		_ = rpc.Decode(raw, &p)
 		return map[string]any{
-			"discussion": store.Discussion{Key: "self/d_1", Title: p.Role},
+			"discussion": store.Discussion{Key: "self/d_1", Title: p.Bot},
 			"member":     store.Member{ID: "mb_1"},
 			"created":    false,
 		}, nil

@@ -17,7 +17,6 @@ func TestDiscussionRestartSessionClearsNativeContextWithoutArchiving(t *testing.
 		ID:          store.NewID("mb_"),
 		Discussion:  disc.Key,
 		Name:        "猎荒者 · 马克",
-		Role:        "triage",
 		Agent:       "antigravity",
 		Model:       "gemini-4-neon",
 		Effort:      "high",

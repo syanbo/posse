@@ -41,7 +41,7 @@ type projectInfo struct {
 }
 
 func (d *Daemon) rejectReadOnlyPeer(ctx context.Context, op string) error {
-	info, err := d.resolveRoleCaller(ctx, "")
+	info, err := d.resolveBotCaller(ctx, "")
 	if err != nil {
 		return err
 	}

@@ -137,7 +137,7 @@ func TestHostCallProxyAllowlistSecurityAndReuse(t *testing.T) {
 	}
 
 	// 3. 只读终端子进程发起远端写操作在本机即被拒绝
-	roRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+	roRes, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
 		Name:       "RO Remote Guard",
 		Agent:      "claude",
 		Permission: store.BotPermReadOnly,
@@ -145,7 +145,7 @@ func TestHostCallProxyAllowlistSecurityAndReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	roRole := roRes.(roleSaveResult).Bot
+	roRole := roRes.(botSaveResult).Bot
 	d.handoff.startMu.RLock()
 	s, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{BotID: roRole.ID})
 	d.handoff.startMu.RUnlock()
@@ -188,7 +188,7 @@ func TestHostCallProxyAllowlistSecurityAndReuse(t *testing.T) {
 	}
 
 	// 6. history.* 跨机调用必须遵守本机 authorizeTerminalHistoryAccess 门禁，且独立角色终端（非只读）不得跨机读写历史或执行远端写操作
-	askRoleRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
+	askRoleRes, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
 		Name:       "Ask Role Remote Guard",
 		Agent:      "claude",
 		Permission: store.BotPermAsk,
@@ -196,7 +196,7 @@ func TestHostCallProxyAllowlistSecurityAndReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	askRole := askRoleRes.(roleSaveResult).Bot
+	askRole := askRoleRes.(botSaveResult).Bot
 	d.handoff.startMu.RLock()
 	roleSess, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{BotID: askRole.ID})
 	personalSess, err2 := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{})

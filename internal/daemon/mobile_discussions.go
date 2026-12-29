@@ -127,9 +127,9 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 			}
 		}
 	}
-	if method == "bot.chat.list" || method == "role.chat.list" {
+	if method == "bot.chat.list" {
 		m := res.(map[string]any)
-		if items, ok := m["items"].([]roleChatItem); ok {
+		if items, ok := m["items"].([]botChatItem); ok {
 			for i := range items {
 				trimSummaryLast(items[i].DirectChat)
 				for j := range items[i].Chats {
@@ -188,14 +188,11 @@ func (d *Daemon) mobileDiscussionHandlers() map[string]func(context.Context, jso
 		"discussion.member.restart": d.discMemberRestart, "discussion.restart_session": d.discRestartSession,
 		"discussion.profile.get": d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
 		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
-		"bot.avatar": d.roleAvatar, "role.avatar": d.roleAvatar,
-		"bot.memory.get": d.roleMemoryGet, "bot.memory.set": d.roleMemorySet,
-		"bot.soul.get": d.roleSoulGet, "bot.soul.set": d.roleSoulSet,
-		"role.memory.get": d.roleMemoryGet, "role.memory.set": d.roleMemorySet,
-		"role.soul.get": d.roleSoulGet, "role.soul.set": d.roleSoulSet,
+		"bot.avatar": d.botAvatar,
+		"bot.memory.get": d.botMemoryGet, "bot.memory.set": d.botMemorySet,
+		"bot.soul.get": d.botSoulGet, "bot.soul.set": d.botSoulSet,
 		"lark.chat.sync.set": d.larkChatSyncSet,
-		"bot.chat.list":      d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.create": d.roleChatCreate, "bot.chat.workspace": d.roleChatWorkspace, "bot.chat.config": d.roleChatConfig, "bot.chat.reset": d.roleChatReset,
-		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.create": d.roleChatCreate, "role.chat.workspace": d.roleChatWorkspace, "role.chat.config": d.roleChatConfig, "role.chat.reset": d.roleChatReset,
+		"bot.chat.list":      d.botChatList, "bot.chat.open": d.botChatOpen, "bot.chat.create": d.botChatCreate, "bot.chat.workspace": d.botChatWorkspace, "bot.chat.config": d.botChatConfig, "bot.chat.reset": d.botChatReset,
 	}
 }
 

@@ -246,7 +246,7 @@ func TestExternalSubtaskTrustInheritanceRPCBoundariesAndWorkspaceByNameValidatio
 	ownerRole, _ := d.store.SaveBot(store.Bot{Name: "OwnerPrivate", Agent: "claude", Permission: store.BotPermSkip, DefaultWorkspaceID: w.ID})
 	coordRole, _ := d.store.SaveBot(store.Bot{Name: "CoordAsk", Agent: "claude", Permission: store.BotPermAsk, DefaultWorkspaceID: w.ID})
 	subRole, _ := d.store.SaveBot(store.Bot{Name: "SubRO", Agent: "claude", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID})
-	if _, _, err := d.writeRoleMemory(ownerRole.ID, "TOP SECRET OWNER MEMORY"); err != nil {
+	if _, _, err := d.writeBotMemory(ownerRole.ID, "TOP SECRET OWNER MEMORY"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -329,11 +329,11 @@ func TestExternalSubtaskTrustInheritanceRPCBoundariesAndWorkspaceByNameValidatio
 
 	// P1-4: 外部会话不能读取其他角色（主人角色）的 MEMORY.md 或 role.get
 	memRaw, _ := json.Marshal(map[string]any{"role": ownerRole.Name})
-	if _, err := d.roleMemoryGet(extCtx, memRaw); err == nil {
+	if _, err := d.botMemoryGet(extCtx, memRaw); err == nil {
 		t.Fatal("expected external caller role.memory.get on owner role to be denied")
 	}
 	getRaw, _ := json.Marshal(map[string]any{"role": ownerRole.Name})
-	if _, err := d.roleGet(extCtx, getRaw); err == nil {
+	if _, err := d.botGet(extCtx, getRaw); err == nil {
 		t.Fatal("expected external caller role.get on owner role to be denied")
 	}
 
@@ -354,7 +354,7 @@ func TestExternalSubtaskTrustInheritanceRPCBoundariesAndWorkspaceByNameValidatio
 	if err := d.store.SaveTaskOrigin(origin); err != nil {
 		t.Fatal(err)
 	}
-	subInfo, err := d.resolveRoleCaller(context.Background(), subTask.Worker)
+	subInfo, err := d.resolveBotCaller(context.Background(), subTask.Worker)
 	if err != nil || subInfo.Trust != store.TrustExternal {
 		t.Fatalf("subtask worker must inherit TrustExternal, got %+v err=%v", subInfo, err)
 	}

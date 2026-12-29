@@ -57,9 +57,9 @@ func TestBotChatConfigIsolationAndPendingApply(t *testing.T) {
 		"model":       "claude-opus-4-6",
 		"effort":      "high",
 	})
-	outAny, err := d.roleChatConfig(ctx, cfgRaw)
+	outAny, err := d.botChatConfig(ctx, cfgRaw)
 	if err != nil {
-		t.Fatalf("roleChatConfig: %v", err)
+		t.Fatalf("botChatConfig: %v", err)
 	}
 	out := outAny.(map[string]any)
 	if out["pending"].(bool) {
@@ -106,9 +106,9 @@ func TestBotChatConfigIsolationAndPendingApply(t *testing.T) {
 		"model":      "claude-haiku-4-5",
 		"effort":     "low",
 	})
-	busyOutAny, err := d.roleChatConfig(ctx, busyPatch)
+	busyOutAny, err := d.botChatConfig(ctx, busyPatch)
 	if err != nil {
-		t.Fatalf("roleChatConfig while busy: %v", err)
+		t.Fatalf("botChatConfig while busy: %v", err)
 	}
 	busyOut := busyOutAny.(map[string]any)
 	if !busyOut["pending"].(bool) {
@@ -148,9 +148,9 @@ func TestBotChatConfigIsolationAndPendingApply(t *testing.T) {
 
 func mustRoleChatCreate(t *testing.T, d *Daemon, ctx context.Context, raw json.RawMessage) map[string]any {
 	t.Helper()
-	res, err := d.roleChatCreate(ctx, raw)
+	res, err := d.botChatCreate(ctx, raw)
 	if err != nil {
-		t.Fatalf("roleChatCreate: %v", err)
+		t.Fatalf("botChatCreate: %v", err)
 	}
 	return res.(map[string]any)
 }
@@ -473,7 +473,7 @@ func TestBotChatConfigWorkerRejectionAndStartingPending(t *testing.T) {
 
 	// 1. 不支持硬只读的引擎（grok）切 readonly 必须返回 BadRequest。
 	roGrokRaw, _ := json.Marshal(map[string]any{"discussion": discG.Key, "permission": store.BotPermReadOnly})
-	if _, err := d.roleChatConfig(ctx, roGrokRaw); err == nil {
+	if _, err := d.botChatConfig(ctx, roGrokRaw); err == nil {
 		t.Fatal("expected error when setting readonly on grok member")
 	}
 
@@ -495,9 +495,9 @@ func TestBotChatConfigWorkerRejectionAndStartingPending(t *testing.T) {
 		"model":      "claude-opus-4-6",
 		"permission": store.BotPermSkip,
 	})
-	outAny, err := d.roleChatConfig(ctx, patchRaw)
+	outAny, err := d.botChatConfig(ctx, patchRaw)
 	if err != nil {
-		t.Fatalf("roleChatConfig during starting: %v", err)
+		t.Fatalf("botChatConfig during starting: %v", err)
 	}
 	out := outAny.(map[string]any)
 	if out["pending"] != true {
@@ -525,7 +525,7 @@ func TestBotChatConfigWorkerRejectionAndStartingPending(t *testing.T) {
 		"permission": store.BotPermSkip,
 		"caller":     "t_ask_worker",
 	})
-	if _, err := d.roleChatConfig(ctx, escalateRaw); err == nil {
+	if _, err := d.botChatConfig(ctx, escalateRaw); err == nil {
 		t.Fatal("expected ask-mode worker terminal to be rejected from modifying bot.chat.config")
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -117,99 +116,6 @@ func scanBot(row interface{ Scan(...any) error }) (Bot, error) {
 	b.CreatedAt = fromMS(created)
 	b.UpdatedAt = fromMS(updated)
 	return b, nil
-}
-
-// migrateRolesToBots 将旧版 roles 表与 role_id / bot_role_id 列在单事务内无损迁移到 bots / bot_id。
-func migrateRolesToBots(db *sql.DB) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	tableCols := func(table string) (map[string]bool, error) {
-		rows, err := tx.Query(`PRAGMA table_info(` + table + `)`)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		cols := map[string]bool{}
-		for rows.Next() {
-			var cid, notnull, pk int
-			var name, ctype string
-			var dflt sql.NullString
-			if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-				return nil, err
-			}
-			cols[name] = true
-		}
-		return cols, rows.Err()
-	}
-
-	// 1. 迁移旧 roles 表数据到 bots 并清理旧表与旧索引
-	var legacyExists int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='roles'`).Scan(&legacyExists); err != nil {
-		return err
-	}
-	if legacyExists > 0 {
-		oldCols, err := tableCols("roles")
-		if err != nil {
-			return err
-		}
-		newCols, err := tableCols("bots")
-		if err != nil {
-			return err
-		}
-		var shared []string
-		for _, col := range strings.Split(botCols, ",") {
-			if oldCols[col] && newCols[col] {
-				shared = append(shared, col)
-			}
-		}
-		if len(shared) > 0 {
-			list := strings.Join(shared, ",")
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO bots(` + list + `) SELECT ` + list + ` FROM roles`); err != nil {
-				return fmt.Errorf("copy roles to bots: %w", err)
-			}
-		}
-		if _, err := tx.Exec(`DROP INDEX IF EXISTS roles_name_nocase; DROP TABLE roles;`); err != nil {
-			return fmt.Errorf("drop legacy roles table: %w", err)
-		}
-	}
-
-	// 2. 先清理可能引用旧列名的旧索引，再原子重命名旧列
-	if _, err := tx.Exec(`DROP INDEX IF EXISTS disc_members_role; DROP INDEX IF EXISTS discussions_bot_role;`); err != nil {
-		return err
-	}
-	renames := [][3]string{
-		{"tasks", "role_id", "bot_id"},
-		{"schedules", "role_id", "bot_id"},
-		{"terminals", "role_id", "bot_id"},
-		{"disc_members", "role_id", "bot_id"},
-		{"discussions", "bot_role_id", "bot_id"},
-		{"role_squads", "role_ids", "bot_ids"},
-		{"role_squads", "lead_role_id", "lead_bot_id"},
-	}
-	for _, r := range renames {
-		table, oldCol, newCol := r[0], r[1], r[2]
-		cols, err := tableCols(table)
-		if err != nil {
-			return err
-		}
-		if !cols[oldCol] {
-			continue
-		}
-		if !cols[newCol] {
-			if _, err := tx.Exec(`ALTER TABLE ` + table + ` RENAME COLUMN ` + oldCol + ` TO ` + newCol); err != nil {
-				return fmt.Errorf("rename %s.%s -> %s: %w", table, oldCol, newCol, err)
-			}
-		} else {
-			if _, err := tx.Exec(`UPDATE ` + table + ` SET ` + newCol + `=` + oldCol + ` WHERE ` + newCol + `='' AND ` + oldCol + `!='';`); err != nil {
-				return fmt.Errorf("merge %s.%s -> %s: %w", table, oldCol, newCol, err)
-			}
-		}
-	}
-	return tx.Commit()
 }
 
 // Bots 按排序序号与创建时间列出全部全局机器人。
