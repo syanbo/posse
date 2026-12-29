@@ -65,6 +65,7 @@ func (a *app) ctlServer() *rpc.Server {
 	s.Handle("app.focus", a.ctlFocus)
 	s.Handle("app.open", a.ctlOpen)
 	s.Handle("app.select", a.ctlSelect)
+	s.Handle("app.memory", a.ctlMemory)
 	s.Handle("theme.reload", a.ctlThemeReload)
 	s.Handle("web.list", a.webList)
 	s.Handle("web.open", a.webOpen)

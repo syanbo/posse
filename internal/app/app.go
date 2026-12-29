@@ -639,6 +639,7 @@ func newWindowApp(c *client.Client) *app {
 
 // Run 打开窗口；必须在 main goroutine 调用。
 func Run(c *client.Client) error {
+	applyDefaultWindowMemoryLimit()
 	// 同一 home 只开一个窗口：一开始就占住 app.sock，已有窗口在应答就把它叫到前面，自己退出
 	ctl, err := listenCtl(CtlSocket(c.Home))
 	if errors.Is(err, errCtlBusy) {

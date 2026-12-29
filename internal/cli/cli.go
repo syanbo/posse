@@ -52,6 +52,7 @@ func init() {
 	commands = []command{
 		{"app", "Open the Posse window", "", cmdApp},
 		{"app select", "Select a local workspace, terminal, discussion or right panel in the Posse window", "[--workspace W] [--terminal T] [--discussion D] [--panel files|changes|diff|close] [--timeout 10s]", cmdAppSelect},
+		{"app memory", "Inspect desktop window OS footprint, Go heap stats and optional heap pprof", "[--gc] [--heap-profile FILE] [--timeout 10s]", cmdAppMemory},
 		{"open", "Open a folder as a project or preview a file in Posse", "<path|posse://url>... [--line N]", cmdOpen},
 		{"daemon start", "Start the daemon if it is not running", "", cmdDaemonStart},
 		{"daemon run", "Run the daemon in the foreground", "", cmdDaemonRun},

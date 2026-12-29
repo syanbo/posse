@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"os/signal"
@@ -612,5 +614,87 @@ func cmdAppSelect(e *env, args []string) error {
 			parts = append(parts, "panel="+r.Panel)
 		}
 		fmt.Fprintf(e.out, "selected %s\n", strings.Join(parts, " "))
+	})
+}
+
+func formatMiB(b uint64) string {
+	return fmt.Sprintf("%.1f MB", float64(b)/(1024*1024))
+}
+
+func cmdAppMemory(e *env, args []string) error {
+	fs := flag.NewFlagSet("app memory", flag.ContinueOnError)
+	runGC := fs.Bool("gc", false, "trigger runtime.GC and debug.FreeOSMemory before reading stats")
+	heapProfile := fs.String("heap-profile", "", "write gzip heap pprof profile to FILE")
+	timeout := fs.Duration("timeout", 10*time.Second, "RPC timeout")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse app memory [--gc] [--heap-profile FILE] [--timeout 10s]")
+	}
+	outPath := strings.TrimSpace(*heapProfile)
+	var r struct {
+		Pid               int    `json:"pid"`
+		FootprintKB       int64  `json:"footprintKB"`
+		MemoryLimitBytes  int64  `json:"memoryLimitBytes"`
+		HeapAllocBytes    uint64 `json:"heapAllocBytes"`
+		HeapInuseBytes    uint64 `json:"heapInuseBytes"`
+		HeapIdleBytes     uint64 `json:"heapIdleBytes"`
+		HeapReleasedBytes uint64 `json:"heapReleasedBytes"`
+		HeapSysBytes      uint64 `json:"heapSysBytes"`
+		HeapObjects       uint64 `json:"heapObjects"`
+		StackInuseBytes   uint64 `json:"stackInuseBytes"`
+		NumGC             uint32 `json:"numGC"`
+		Goroutines        int    `json:"goroutines"`
+		HeapProfileB64    string `json:"heapProfileB64,omitempty"`
+		HeapProfilePath   string `json:"heapProfilePath,omitempty"`
+	}
+	var raw json.RawMessage
+	if err := e.callApp(*timeout, "app.memory", map[string]any{
+		"gc":                 *runGC,
+		"includeHeapProfile": outPath != "",
+	}, &raw); err != nil {
+		return err
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+	}
+	if outPath != "" {
+		data, err := base64.StdEncoding.DecodeString(r.HeapProfileB64)
+		if err != nil {
+			return fmt.Errorf("decode heap profile: %w", err)
+		}
+		if dir := filepath.Dir(outPath); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(outPath, data, 0o600); err != nil {
+			return err
+		}
+		r.HeapProfileB64 = ""
+		r.HeapProfilePath = outPath
+	}
+	payload := any(raw)
+	if outPath != "" {
+		payload = r
+	}
+	return e.emit(payload, func() {
+		limitStr := "unlimited"
+		if r.MemoryLimitBytes > 0 && r.MemoryLimitBytes < math.MaxInt64 {
+			limitStr = formatMiB(uint64(r.MemoryLimitBytes))
+		}
+		fmt.Fprintf(e.out, "window pid=%d footprint=%s memlimit=%s\n", r.Pid, formatMiB(uint64(max(r.FootprintKB, 0))*1024), limitStr)
+		fmt.Fprintf(e.out, "go heap: alloc=%s inuse=%s idle=%s released=%s sys=%s objects=%d\n",
+			formatMiB(r.HeapAllocBytes), formatMiB(r.HeapInuseBytes), formatMiB(r.HeapIdleBytes),
+			formatMiB(r.HeapReleasedBytes), formatMiB(r.HeapSysBytes), r.HeapObjects)
+		fmt.Fprintf(e.out, "runtime: stack=%s gc=%d goroutines=%d\n",
+			formatMiB(r.StackInuseBytes), r.NumGC, r.Goroutines)
+		if r.HeapProfilePath != "" {
+			fmt.Fprintf(e.out, "heap profile: %s\n", r.HeapProfilePath)
+		}
 	})
 }
