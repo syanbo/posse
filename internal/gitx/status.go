@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"posse/internal/spawn"
 )
 
 // 界面的 Git 操作（窗口进程调用）：状态、改动、提交、储藏。dir 是仓库根目录（TopLevel），
@@ -67,7 +69,7 @@ func runRaw(ctx context.Context, dir string, stdin []byte, env []string, args ..
 	}
 	cmd.Stdout, cmd.Stderr = out, errb
 	rec := traceStart(ctx, dir, args)
-	runErr = cmd.Run()
+	runErr = spawn.Run(ctx, cmd)
 	if bounded {
 		stdout, stderr := out.(*fetchOutput), errb.(*fetchOutput)
 		stdout.finish()
@@ -392,13 +394,86 @@ func Show(ctx context.Context, dir, rev, path string) ([]byte, error) {
 	out, err := runRaw(ctx, dir, nil, nil, "show", rev+":"+filepath.ToSlash(path))
 	if err != nil {
 		var ge *Error
-		if errors.As(err, &ge) && (strings.Contains(ge.Msg, "does not exist") || strings.Contains(ge.Msg, "exists on disk, but not in") ||
-			strings.Contains(ge.Msg, "invalid object name") || strings.Contains(ge.Msg, "bad revision")) {
+		if errors.As(err, &ge) && isNotFoundGitErr(ge.Msg) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
 	return out, nil
+}
+
+func isNotFoundGitErr(msg string) bool {
+	return strings.Contains(msg, "does not exist") ||
+		strings.Contains(msg, "exists on disk, but not in") ||
+		strings.Contains(msg, "invalid object name") ||
+		strings.Contains(msg, "bad revision") ||
+		strings.Contains(msg, "Not a valid object name")
+}
+
+// ShowSize 返回文件在 rev 版本里的字节大小，不把对象正文读入内存。
+func ShowSize(ctx context.Context, dir, rev, path string) (int64, error) {
+	out, err := runRaw(ctx, dir, nil, nil, "cat-file", "-s", rev+":"+filepath.ToSlash(path))
+	if err != nil {
+		var ge *Error
+		if errors.As(err, &ge) && isNotFoundGitErr(ge.Msg) {
+			return 0, ErrNotFound
+		}
+		return 0, err
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// ShowLineCount 以流式常量缓冲统计 rev 版本文件的行数，避免把超大 blob 整份读入内存。
+func ShowLineCount(ctx context.Context, dir, rev, path string) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "show", rev+":"+filepath.ToSlash(path))
+	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_TRACE2_EVENT=0")
+	var counter streamLineCounter
+	var errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &counter, &errb
+	if err := spawn.Run(ctx, cmd); err != nil {
+		msg := withoutHints(errb.String())
+		if isNotFoundGitErr(msg) {
+			return 0, ErrNotFound
+		}
+		return 0, err
+	}
+	return counter.lines(), nil
+}
+
+type streamLineCounter struct {
+	newlines int
+	hasData  bool
+	lastByte byte
+}
+
+func (c *streamLineCounter) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		c.hasData = true
+		c.newlines += bytes.Count(p, []byte{'\n'})
+		c.lastByte = p[len(p)-1]
+	}
+	return len(p), nil
+}
+
+func (c *streamLineCounter) lines() int {
+	if !c.hasData {
+		return 0
+	}
+	n := c.newlines
+	if c.lastByte != '\n' {
+		n++
+	}
+	return n
 }
 
 func pathArgs(cmd []string, paths []string) []string {

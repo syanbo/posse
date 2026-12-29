@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"posse/internal/spawn"
 )
 
 func run(ctx context.Context, dir string, args ...string) (string, error) {
@@ -38,7 +40,7 @@ func run(ctx context.Context, dir string, args ...string) (string, error) {
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	rec := traceStart(ctx, dir, args)
-	runErr = cmd.Run()
+	runErr = spawn.Run(ctx, cmd)
 	if runErr != nil {
 		msg := strings.TrimSpace(errb.String())
 		if msg == "" {

@@ -3,6 +3,7 @@ package files
 import (
 	"bufio"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"posse/internal/spawn"
 )
 
 // 随处搜索的"符号"页：按名字找声明。不建索引（按 mtime 常驻全部声明要几十 MB），每次现查：
@@ -208,14 +211,15 @@ func gitGrepFold(ctx context.Context, root, text string, emit func(rel string, h
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "grep", "-n", "-i", "-F", "-I", "-z", "--untracked", "--no-color", "-e", text, "--", ".")
 	cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT=0")
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	r := bufio.NewReaderSize(out, 64<<10)
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	done := make(chan error, 1)
+	go func() {
+		err := spawn.Run(ctx, cmd)
+		_ = pw.Close()
+		done <- err
+	}()
+	r := bufio.NewReaderSize(pr, 64<<10)
 	stopped := false
 	for {
 		rel, err := r.ReadString(0)
@@ -234,10 +238,12 @@ func gitGrepFold(ctx context.Context, root, text string, emit func(rel string, h
 		if !emit(filepath.FromSlash(strings.TrimSuffix(rel, "\x00")), lineHit{line: line - 1, text: strings.TrimSuffix(body, "\n")}) {
 			stopped = true
 			cancel()
+			_ = pr.Close()
 			break
 		}
 	}
-	err = cmd.Wait()
+	_ = pr.Close()
+	err := <-done
 	if stopped {
 		return nil
 	}

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"posse/internal/spawn"
 )
 
 type readLimitKey struct{}
@@ -103,7 +105,7 @@ func runReadOutput(ctx context.Context, dir string, stdin []byte, env []string, 
 		out.budget = &readBudget{remaining: streamLimit}
 	}
 	cmd.Stdout, cmd.Stderr = out, errb
-	err := cmd.Run()
+	err := spawn.Run(ctx, cmd)
 	if (ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay)) && cmd.Process != nil {
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}

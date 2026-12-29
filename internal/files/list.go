@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"posse/internal/spawn"
 )
 
 // MaxFiles 是清单最多收多少个文件，超出的不进快速打开和检索。
@@ -41,7 +43,7 @@ func ListFiles(ctx context.Context, root string) (*List, error) {
 	l := &List{Root: root}
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "-co", "--exclude-standard", "-z")
 	cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT=0")
-	if out, err := cmd.Output(); err == nil {
+	if out, err := spawn.Output(ctx, cmd); err == nil {
 		l.Git = true
 		for name := range bytes.SplitSeq(out, []byte{0}) {
 			// 嵌套的仓库报成 "nested/"，不是文件
@@ -304,7 +306,7 @@ func (l *List) Ignored(abs string, dir bool) bool {
 func (l *List) lsFiles(ctx context.Context, dir, prefix string, isRepo map[string]bool) error {
 	cmd := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "-co", "--exclude-standard", "-z")
 	cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT=0")
-	out, err := cmd.Output()
+	out, err := spawn.Output(ctx, cmd)
 	if err != nil {
 		return err
 	}

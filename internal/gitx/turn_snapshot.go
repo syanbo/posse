@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"posse/internal/spawn"
 )
 
 const (
@@ -122,7 +124,7 @@ func runSnapGit(ctx context.Context, dir, indexFile string, stdin []byte, args .
 	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
+	err := spawn.Run(ctx, cmd)
 	if (ctx.Err() != nil || err != nil) && cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}

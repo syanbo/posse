@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"posse/internal/spawn"
 )
 
 // Divergence 是 worktree 当前分支相对基准分支的情况。
@@ -74,7 +76,7 @@ func quiet(ctx context.Context, dir string, args ...string) ([]byte, int, error)
 	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_TRACE2_EVENT=0")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
+	if err := spawn.Run(ctx, cmd); err != nil {
 		code := -1
 		if ee, ok := err.(*exec.ExitError); ok {
 			code = ee.ExitCode()

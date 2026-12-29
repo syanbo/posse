@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"posse/internal/spawn"
 )
 
 // 跳到定义（文件标签里 ⌘点击、F12）的纯逻辑。没有语法树和类型信息：按各语言声明的写法逐行正则匹配，
@@ -460,7 +462,7 @@ func gitGrep(ctx context.Context, root string, words []string, emit func(rel str
 	args = append(args, "--", ".")
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT=0")
-	out, err := cmd.Output()
+	out, err := spawn.Output(ctx, cmd)
 	if err != nil {
 		// 没有命中时退出码是 1，不算错
 		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 && len(out) == 0 {
