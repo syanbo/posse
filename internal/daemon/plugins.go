@@ -31,6 +31,9 @@ type pluginSubscriber struct {
 type pluginSubHub struct {
 	mu   sync.Mutex
 	subs map[*pluginSubscriber]struct{}
+	// holds 与 surfaceDevices 由 Daemon.pluginCLIMu 保护，收口在插件模块内避免污染 Daemon 顶层字段。
+	holds          map[pluginHoldKey]*pluginDeviceHold
+	surfaceDevices map[string]pluginHoldKey
 }
 
 func (h *pluginSubHub) add(sub *pluginSubscriber) {
@@ -451,7 +454,7 @@ func (d *Daemon) registerActivePluginCLIAndSnapshotHolds(pluginID, deviceID, ter
 	}
 	now := time.Now()
 	var held []string
-	for k, h := range d.pluginHolds {
+	for k, h := range d.pluginSubs.holds {
 		if k.pluginID != pluginID {
 			continue
 		}
@@ -528,10 +531,10 @@ func (d *Daemon) setPluginDeviceHold(pluginID, deviceID string, hold bool, ttl t
 	now := time.Now()
 
 	d.pluginCLIMu.Lock()
-	if d.pluginHolds == nil {
-		d.pluginHolds = map[pluginHoldKey]*pluginDeviceHold{}
+	if d.pluginSubs.holds == nil {
+		d.pluginSubs.holds = map[pluginHoldKey]*pluginDeviceHold{}
 	}
-	prev := d.pluginHolds[key]
+	prev := d.pluginSubs.holds[key]
 	if prev != nil && prev.timer != nil {
 		prev.timer.Stop()
 	}
@@ -556,7 +559,7 @@ func (d *Daemon) setPluginDeviceHold(pluginID, deviceID string, hold bool, ttl t
 		entry.timer = time.AfterFunc(ttl, func() {
 			d.expirePluginHold(key, gen)
 		})
-		d.pluginHolds[key] = entry
+		d.pluginSubs.holds[key] = entry
 		view = pluginHoldView{
 			PluginID:  pluginID,
 			DeviceID:  deviceID,
@@ -576,7 +579,7 @@ func (d *Daemon) setPluginDeviceHold(pluginID, deviceID string, hold bool, ttl t
 		if prev != nil && prev.deviceID != "" {
 			rawDev = prev.deviceID
 		}
-		delete(d.pluginHolds, key)
+		delete(d.pluginSubs.holds, key)
 		view = pluginHoldView{
 			PluginID: pluginID,
 			DeviceID: rawDev,
@@ -595,7 +598,7 @@ func (d *Daemon) setPluginDeviceHold(pluginID, deviceID string, hold bool, ttl t
 
 func (d *Daemon) expirePluginHold(key pluginHoldKey, gen uint64) {
 	d.pluginCLIMu.Lock()
-	cur := d.pluginHolds[key]
+	cur := d.pluginSubs.holds[key]
 	if cur == nil || cur.gen != gen {
 		d.pluginCLIMu.Unlock()
 		return
@@ -606,7 +609,7 @@ func (d *Daemon) expirePluginHold(key pluginHoldKey, gen uint64) {
 		Active:   false,
 		Reason:   "ttl",
 	}
-	delete(d.pluginHolds, key)
+	delete(d.pluginSubs.holds, key)
 	d.pluginCLIMu.Unlock()
 	d.broadcastPluginHold(view)
 }
@@ -617,12 +620,12 @@ func (d *Daemon) touchPluginHoldBySession(sessionID string) {
 	}
 	now := time.Now()
 	d.pluginCLIMu.Lock()
-	key, ok := d.pluginSurfaceDevices[sessionID]
+	key, ok := d.pluginSubs.surfaceDevices[sessionID]
 	if !ok {
 		d.pluginCLIMu.Unlock()
 		return
 	}
-	h := d.pluginHolds[key]
+	h := d.pluginSubs.holds[key]
 	if h == nil || now.Sub(h.lastTouch) < pluginHoldTouchThrottle {
 		d.pluginCLIMu.Unlock()
 		return
@@ -664,8 +667,8 @@ func (d *Daemon) pluginSetHold(_ context.Context, raw json.RawMessage) (any, err
 func (d *Daemon) pluginHoldsList(_ context.Context, _ json.RawMessage) (any, error) {
 	now := time.Now()
 	d.pluginCLIMu.Lock()
-	list := make([]pluginHoldView, 0, len(d.pluginHolds))
-	for _, h := range d.pluginHolds {
+	list := make([]pluginHoldView, 0, len(d.pluginSubs.holds))
+	for _, h := range d.pluginSubs.holds {
 		if !h.expiresAt.IsZero() && !now.Before(h.expiresAt) {
 			continue
 		}
@@ -1092,14 +1095,14 @@ func (d *Daemon) pluginSurfaceOpen(ctx context.Context, raw json.RawMessage, con
 
 	d.plugins.SetSurfaceViewers(p.PluginID, 1)
 	d.pluginCLIMu.Lock()
-	if d.pluginSurfaceDevices == nil {
-		d.pluginSurfaceDevices = map[string]pluginHoldKey{}
+	if d.pluginSubs.surfaceDevices == nil {
+		d.pluginSubs.surfaceDevices = map[string]pluginHoldKey{}
 	}
-	d.pluginSurfaceDevices[res.SessionID] = makePluginHoldKey(p.PluginID, p.DeviceID)
+	d.pluginSubs.surfaceDevices[res.SessionID] = makePluginHoldKey(p.PluginID, p.DeviceID)
 	d.pluginCLIMu.Unlock()
 	defer func() {
 		d.pluginCLIMu.Lock()
-		delete(d.pluginSurfaceDevices, res.SessionID)
+		delete(d.pluginSubs.surfaceDevices, res.SessionID)
 		d.pluginCLIMu.Unlock()
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = d.plugins.Call(closeCtx, p.PluginID, "surface.close", map[string]string{"sessionId": res.SessionID}, nil)

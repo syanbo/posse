@@ -749,29 +749,27 @@ type Daemon struct {
 	stopping               atomic.Bool
 	// exiting 在常驻进程开始退出（收到信号、daemon.stop）时置上：这之后终端和 agent 的退出都不记，
 	// 留着等下次启动恢复
-	exiting              atomic.Bool
-	runCtx               context.Context
-	exitChMu             sync.Mutex
-	exitChOnce           sync.Once
-	exitCh               chan struct{}
-	hostProxy            hostProxyPool
-	events               eventBus
-	restoreMu            sync.Mutex  // 恢复终端一个一个来，同一个终端不会拉起两次
-	noLost               atomic.Bool // 已经没有启动遗留的 lost 终端了（lostOnlyIn）
-	parkedMu             sync.Mutex
-	parkedGen            uint64 // parked 变更代次，防空查询覆写并发写入
-	plugins              *plugin.Manager
-	pluginLockReady      chan struct{}
-	pluginSubs           pluginSubHub
-	pluginCLIMu          sync.Mutex
-	pluginCLIActive      map[uint64]pluginActiveCLICall
-	pluginHolds          map[pluginHoldKey]*pluginDeviceHold
-	pluginSurfaceDevices map[string]pluginHoldKey
-	sandboxHealth        sandboxHealthState
-	pluginCLISeq         uint64
-	noParked             bool
-	termLocksMu          sync.Mutex
-	termLocks            map[string]*termLockEntry
+	exiting         atomic.Bool
+	runCtx          context.Context
+	exitChMu        sync.Mutex
+	exitChOnce      sync.Once
+	exitCh          chan struct{}
+	hostProxy       hostProxyPool
+	events          eventBus
+	restoreMu       sync.Mutex  // 恢复终端一个一个来，同一个终端不会拉起两次
+	noLost          atomic.Bool // 已经没有启动遗留的 lost 终端了（lostOnlyIn）
+	parkedMu        sync.Mutex
+	parkedGen       uint64 // parked 变更代次，防空查询覆写并发写入
+	plugins         *plugin.Manager
+	pluginLockReady chan struct{}
+	pluginSubs      pluginSubHub
+	pluginCLIMu     sync.Mutex
+	pluginCLIActive map[uint64]pluginActiveCLICall
+	sandboxHealth   sandboxHealthState
+	pluginCLISeq    uint64
+	noParked        bool
+	termLocksMu     sync.Mutex
+	termLocks       map[string]*termLockEntry
 
 	history          historyState
 	media            mediaState
