@@ -64,6 +64,7 @@ func (n Node) HasTrait(trait string) bool {
 type Observation struct {
 	SnapshotID        string    `json:"snapshotId,omitempty"`
 	Generation        uint64    `json:"generation,omitempty"`
+	Tag               string    `json:"tag,omitempty"`
 	CapturedAt        time.Time `json:"capturedAt"`
 	Source            string    `json:"source"`
 	Width             int       `json:"width"`

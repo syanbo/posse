@@ -46,6 +46,9 @@ func (s *SnapshotStore) Save(obs *Observation, generation uint64) string {
 	id := fmt.Sprintf("s%d", s.seq.Add(1))
 	obs.SnapshotID = id
 	obs.Generation = generation
+	if obs.Tag == "" {
+		obs.Tag = ContentTag(obs)
+	}
 	refs := make(map[string]Node, len(obs.Nodes))
 	for _, n := range obs.Nodes {
 		if n.Ref != "" {

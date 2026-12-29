@@ -1,6 +1,8 @@
 package deviceui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
@@ -90,6 +92,44 @@ func nodeStateBits(n Node) uint8 {
 		bits |= 1 << 4
 	}
 	return bits
+}
+
+// HasOCRSource 判断观察结果是否混入 Vision OCR（OCR 存在帧间抖动，不作为整页乐观锁基线）。
+func HasOCRSource(obs *Observation) bool {
+	if obs == nil {
+		return false
+	}
+	if strings.Contains(strings.ToLower(obs.Source), "ocr") {
+		return true
+	}
+	for _, n := range obs.Nodes {
+		if n.HasTrait("ocr") {
+			return true
+		}
+	}
+	return false
+}
+
+// ContentTag 对全量非易变、非 OCR 节点生成 16 位小写 hex 页面内容指纹（保留精确坐标，列表滚动后必变）。
+// 独立于 ObservationSignature，避免改动画布 Auto-Settle 与 scroll-to 触底判定语义。
+func ContentTag(obs *Observation) string {
+	if obs == nil || obs.Partial || HasOCRSource(obs) {
+		return ""
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "pkg=%s;sz=%dx%d;", obs.ForegroundPackage, obs.Width, obs.Height)
+	for _, n := range obs.Nodes {
+		if isVolatileNode(n) || n.HasTrait("ocr") {
+			continue
+		}
+		fmt.Fprintf(h, "%s#%x@%d,%d,%d,%d;",
+			nodeIdentityKey(n),
+			nodeStateBits(n),
+			n.Bounds.Left, n.Bounds.Top, n.Bounds.Right, n.Bounds.Bottom,
+		)
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
 }
 
 // ObservationSignature 生成忽略易变动态节点后的页面稳定指纹（坐标按 8px 量化并纳入关键状态 trait），

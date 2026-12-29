@@ -26,35 +26,40 @@ import (
 )
 
 type androidBatchStep struct {
-	Action    string `json:"action"`
-	Ref       string `json:"ref,omitempty"`
-	Where     string `json:"where,omitempty"`
-	Query     string `json:"query,omitempty"`
-	Label     string `json:"label,omitempty"`
-	ID        string `json:"id,omitempty"`
-	Type      string `json:"type,omitempty"`
-	Trait     string `json:"trait,omitempty"`
-	Index     int    `json:"index,omitempty"`
-	OCR       bool   `json:"ocr,omitempty"`
-	X         int    `json:"x,omitempty"`
-	Y         int    `json:"y,omitempty"`
-	X1        int    `json:"x1,omitempty"`
-	Y1        int    `json:"y1,omitempty"`
-	X2        int    `json:"x2,omitempty"`
-	Y2        int    `json:"y2,omitempty"`
-	Direction string `json:"direction,omitempty"`
-	Duration  int    `json:"durationMs,omitempty"`
-	Long      bool   `json:"long,omitempty"`
-	Double    bool   `json:"double,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Clear     bool   `json:"clear,omitempty"`
-	Enter     bool   `json:"enter,omitempty"`
-	Key       string `json:"key,omitempty"`
-	Present   string `json:"present,omitempty"`
-	Absent    string `json:"absent,omitempty"`
-	TimeoutMs int    `json:"timeoutMs,omitempty"`
-	SettleMs  int    `json:"settleMs,omitempty"`
-	SleepMs   int    `json:"sleepMs,omitempty"`
+	Action        string `json:"action"`
+	Ref           string `json:"ref,omitempty"`
+	Where         string `json:"where,omitempty"`
+	Query         string `json:"query,omitempty"`
+	Label         string `json:"label,omitempty"`
+	ID            string `json:"id,omitempty"`
+	Type          string `json:"type,omitempty"`
+	Trait         string `json:"trait,omitempty"`
+	Index         int    `json:"index,omitempty"`
+	HasIndex      bool   `json:"hasIndex,omitempty"`
+	Strict        bool   `json:"strict,omitempty"`
+	AllowDisabled bool   `json:"allowDisabled,omitempty"`
+	IfTag         string `json:"ifTag,omitempty"`
+	NoVerify      bool   `json:"noVerify,omitempty"`
+	OCR           bool   `json:"ocr,omitempty"`
+	X             int    `json:"x,omitempty"`
+	Y             int    `json:"y,omitempty"`
+	X1            int    `json:"x1,omitempty"`
+	Y1            int    `json:"y1,omitempty"`
+	X2            int    `json:"x2,omitempty"`
+	Y2            int    `json:"y2,omitempty"`
+	Direction     string `json:"direction,omitempty"`
+	Duration      int    `json:"durationMs,omitempty"`
+	Long          bool   `json:"long,omitempty"`
+	Double        bool   `json:"double,omitempty"`
+	Text          string `json:"text,omitempty"`
+	Clear         bool   `json:"clear,omitempty"`
+	Enter         bool   `json:"enter,omitempty"`
+	Key           string `json:"key,omitempty"`
+	Present       string `json:"present,omitempty"`
+	Absent        string `json:"absent,omitempty"`
+	TimeoutMs     int    `json:"timeoutMs,omitempty"`
+	SettleMs      int    `json:"settleMs,omitempty"`
+	SleepMs       int    `json:"sleepMs,omitempty"`
 }
 
 var androidNamedKeys = map[string]int{
@@ -279,29 +284,102 @@ func matchNodesByCondition(obs *deviceui.Observation, cond deviceui.Condition) [
 }
 
 func (s *androidPluginServer) resolveAndroidSelector(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, cond deviceui.Condition, index int, timeout time.Duration) (deviceui.Node, error) {
-	if err := cond.Validate(); err != nil {
+	res, err := s.resolveAndroidSelectorOpts(ctx, cli, dev, deviceui.SelectOptions{
+		Condition: cond,
+		Index:     index,
+		HasIndex:  index > 0,
+	}, timeout)
+	if err != nil {
 		return deviceui.Node{}, err
 	}
-	if index < 0 {
-		index = 0
+	return res.Node, nil
+}
+
+func (s *androidPluginServer) resolveAndroidSelectorOpts(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, opts deviceui.SelectOptions, timeout time.Duration) (deviceui.SelectResult, error) {
+	if err := opts.Condition.Validate(); err != nil {
+		return deviceui.SelectResult{}, deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, err.Error())
+	}
+	if opts.Index < 0 {
+		opts.Index = 0
 	}
 	deadline := time.Now().Add(timeout)
+	var lastErr error
 	for {
 		_, obs, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
 		if err == nil && obs != nil {
-			matches := matchNodesByCondition(obs, cond)
-			if index < len(matches) {
-				return matches[index], nil
+			res, serr := deviceui.Select(obs, opts)
+			if serr == nil {
+				return res, nil
+			}
+			lastErr = serr
+			var ae *deviceui.ActionError
+			if errors.As(serr, &ae) {
+				// 乐观锁失配、不完整快照、禁用节点或非法参数无需空等，立即返回。
+				if ae.Code != deviceui.ErrCodeElementNotFound && ae.Code != deviceui.ErrCodeAmbiguousSelector {
+					return deviceui.SelectResult{}, serr
+				}
 			}
 		} else if ctx.Err() != nil {
-			return deviceui.Node{}, ctx.Err()
+			return deviceui.SelectResult{}, ctx.Err()
+		} else if err != nil {
+			lastErr = err
 		}
 		if timeout <= 0 || time.Now().After(deadline) {
-			return deviceui.Node{}, fmt.Errorf("no UI element matched selector (index=%d)", index)
+			if lastErr != nil {
+				return deviceui.SelectResult{}, lastErr
+			}
+			return deviceui.SelectResult{}, deviceui.NewActionError(deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, fmt.Sprintf("no UI element matched selector (index=%d)", opts.Index))
 		}
 		if err := sleepCtx(ctx, 200*time.Millisecond); err != nil {
-			return deviceui.Node{}, err
+			return deviceui.SelectResult{}, err
 		}
+	}
+}
+
+const refVerifyFreshWindow = 500 * time.Millisecond
+
+// verifyAndroidRefAndTag 在基于旧 ref 或指定 --if-tag 发起写操作前执行目标节点与页面指纹复核。
+func (s *androidPluginServer) verifyAndroidRefAndTag(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, ref string, ifTag string, noVerify bool) (image.Point, error) {
+	store := s.snapshotStore(dev.Serial)
+	node, _, err := store.ResolveRef(ref, 0)
+	if err != nil {
+		return image.Point{}, deviceui.WrapActionError(deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+	}
+	lastObs := store.Last(0)
+	needFresh := ifTag != "" || (!noVerify && (lastObs == nil || time.Since(lastObs.CapturedAt) > refVerifyFreshWindow))
+	if !needFresh {
+		return node.Bounds.Center(), nil
+	}
+	_, curObs, oerr := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+	if oerr != nil {
+		return image.Point{}, oerr
+	}
+	if err := deviceui.ValidateIfTag(curObs, ifTag); err != nil {
+		return image.Point{}, err
+	}
+	if !noVerify {
+		verified, verr := deviceui.VerifyRefTarget(node, curObs, deviceui.DefaultStabilityTolerancePx)
+		if verr != nil {
+			return image.Point{}, verr
+		}
+		return verified.Bounds.Center(), nil
+	}
+	return node.Bounds.Center(), nil
+}
+
+func attachSelectMeta(payload map[string]any, sel *deviceui.SelectResult) {
+	if sel == nil {
+		return
+	}
+	if sel.Ambiguous {
+		payload["ambiguous"] = true
+		payload["candidates"] = sel.CandidateCount
+		if len(sel.CandidateRefs) > 0 {
+			payload["candidateRefs"] = sel.CandidateRefs
+		}
+	}
+	if len(sel.Warnings) > 0 {
+		payload["warnings"] = sel.Warnings
 	}
 }
 
@@ -1335,11 +1413,12 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 		}
 
 	case "tap":
-		var serial, whereSpec string
+		var serial, whereSpec, ifTag string
 		var cond deviceui.Condition
 		var index int
+		var hasIndex bool
 		var timeout, settle time.Duration
-		var longPress, doubleTap, noObserve bool
+		var longPress, doubleTap, noObserve, strict, allowDisabled, noVerify bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
@@ -1382,7 +1461,19 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 				if i+1 < len(rest) {
 					i++
 					index, _ = strconv.Atoi(rest[i])
+					hasIndex = true
 				}
+			case "--strict":
+				strict = true
+			case "--allow-disabled":
+				allowDisabled = true
+			case "--if-tag":
+				if i+1 < len(rest) {
+					i++
+					ifTag = rest[i]
+				}
+			case "--no-verify":
+				noVerify = true
 			case "--timeout":
 				if i+1 < len(rest) {
 					i++
@@ -1441,13 +1532,36 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 			return fail(err)
 		}
 		var pt image.Point
+		var selRes *deviceui.SelectResult
 		if hasCondition(cond) {
-			node, err := s.resolveAndroidSelector(ctx, cli, dev, cond, index, timeout)
+			sr, err := s.resolveAndroidSelectorOpts(ctx, cli, dev, deviceui.SelectOptions{
+				Condition:     cond,
+				Strict:        strict,
+				Index:         index,
+				HasIndex:      hasIndex,
+				AllowDisabled: allowDisabled,
+				IfTag:         ifTag,
+			}, timeout)
 			if err != nil {
 				return fail(err)
 			}
-			pt = node.Bounds.Center()
+			selRes = &sr
+			pt = sr.Node.Bounds.Center()
+		} else if len(pos) > 0 && isElementRef(pos[0]) {
+			pt, err = s.verifyAndroidRefAndTag(ctx, cli, dev, pos[0], ifTag, noVerify)
+			if err != nil {
+				return fail(err)
+			}
 		} else {
+			if ifTag != "" {
+				_, curObs, oerr := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+				if oerr != nil {
+					return fail(oerr)
+				}
+				if err := deviceui.ValidateIfTag(curObs, ifTag); err != nil {
+					return fail(err)
+				}
+			}
 			pt, _, err = s.resolveAndroidPoint(ctx, cli, dev, pos)
 			if err != nil {
 				return fail(err)
@@ -1457,7 +1571,9 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 			return fail(err)
 		}
 		obs := postObserve(dev, noObserve, settle)
-		return emit(map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
+		payload := map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}
+		attachSelectMeta(payload, selRes)
+		return emit(payload, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
 			} else {
@@ -1601,9 +1717,12 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 		})
 
 	case "fill":
-		var serial string
-		var settle time.Duration
-		var clearFirst, pressEnter, noObserve bool
+		var serial, whereSpec, ifTag string
+		var cond deviceui.Condition
+		var index int
+		var hasIndex bool
+		var timeout, settle time.Duration
+		var clearFirst, pressEnter, noObserve, strict, allowDisabled, noVerify bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
@@ -1611,6 +1730,55 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 				if i+1 < len(rest) {
 					i++
 					serial = rest[i]
+				}
+			case "--where":
+				if i+1 < len(rest) {
+					i++
+					whereSpec = rest[i]
+				}
+			case "--label":
+				if i+1 < len(rest) {
+					i++
+					cond.Label = rest[i]
+				}
+			case "--id":
+				if i+1 < len(rest) {
+					i++
+					cond.ID = rest[i]
+				}
+			case "--type":
+				if i+1 < len(rest) {
+					i++
+					cond.Type = rest[i]
+				}
+			case "--trait":
+				if i+1 < len(rest) {
+					i++
+					cond.Trait = rest[i]
+				}
+			case "--index":
+				if i+1 < len(rest) {
+					i++
+					index, _ = strconv.Atoi(rest[i])
+					hasIndex = true
+				}
+			case "--strict":
+				strict = true
+			case "--allow-disabled":
+				allowDisabled = true
+			case "--if-tag":
+				if i+1 < len(rest) {
+					i++
+					ifTag = rest[i]
+				}
+			case "--no-verify":
+				noVerify = true
+			case "--timeout":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						timeout = d
+					}
 				}
 			case "--settle":
 				if i+1 < len(rest) {
@@ -1629,8 +1797,29 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 				pos = append(pos, rest[i])
 			}
 		}
+		if whereSpec != "" {
+			parsed, err := parseWaitCondition(whereSpec)
+			if err != nil {
+				return fail(err)
+			}
+			if cond.Text == "" {
+				cond.Text = parsed.Text
+			}
+			if cond.Label == "" {
+				cond.Label = parsed.Label
+			}
+			if cond.ID == "" {
+				cond.ID = parsed.ID
+			}
+			if cond.Type == "" {
+				cond.Type = parsed.Type
+			}
+			if cond.Trait == "" {
+				cond.Trait = parsed.Trait
+			}
+		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse android fill [eN | x y] <text> [--clear] [--enter]"))
+			return fail(errors.New("usage: posse android fill [eN | x y | --id/--label/--type/--where] <text> [--clear] [--enter]"))
 		}
 		dev, err := resolveDevice(serial)
 		if err != nil {
@@ -1638,16 +1827,41 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 		}
 		var target *image.Point
 		var text string
+		var selRes *deviceui.SelectResult
 		switch {
-		case len(pos) >= 2 && isElementRef(pos[0]):
-			pt, rem, err := s.resolveAndroidPoint(ctx, cli, dev, pos[:1])
+		case hasCondition(cond):
+			sr, err := s.resolveAndroidSelectorOpts(ctx, cli, dev, deviceui.SelectOptions{
+				Condition:     cond,
+				Strict:        strict,
+				Index:         index,
+				HasIndex:      hasIndex,
+				AllowDisabled: allowDisabled,
+				IfTag:         ifTag,
+			}, timeout)
 			if err != nil {
 				return fail(err)
 			}
-			_ = rem
+			selRes = &sr
+			pt := sr.Node.Bounds.Center()
+			target = &pt
+			text = strings.Join(pos, " ")
+		case len(pos) >= 2 && isElementRef(pos[0]):
+			pt, err := s.verifyAndroidRefAndTag(ctx, cli, dev, pos[0], ifTag, noVerify)
+			if err != nil {
+				return fail(err)
+			}
 			target = &pt
 			text = strings.Join(pos[1:], " ")
 		case len(pos) >= 3:
+			if ifTag != "" {
+				_, curObs, oerr := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+				if oerr != nil {
+					return fail(oerr)
+				}
+				if err := deviceui.ValidateIfTag(curObs, ifTag); err != nil {
+					return fail(err)
+				}
+			}
 			if x, err1 := strconv.Atoi(pos[0]); err1 == nil {
 				if y, err2 := strconv.Atoi(pos[1]); err2 == nil {
 					pt := image.Pt(x, y)
@@ -1658,13 +1872,24 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 			}
 			text = strings.Join(pos, " ")
 		default:
+			if ifTag != "" {
+				_, curObs, oerr := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+				if oerr != nil {
+					return fail(oerr)
+				}
+				if err := deviceui.ValidateIfTag(curObs, ifTag); err != nil {
+					return fail(err)
+				}
+			}
 			text = strings.Join(pos, " ")
 		}
 		if err := s.performAndroidFill(ctx, cli, dev, target, text, clearFirst, pressEnter); err != nil {
 			return fail(err)
 		}
 		obs := postObserve(dev, noObserve, settle)
-		return emit(map[string]any{"filled": true, "observation": obs}, func() {
+		payload := map[string]any{"filled": true, "observation": obs}
+		attachSelectMeta(payload, selRes)
+		return emit(payload, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
 			} else {
@@ -1923,17 +2148,34 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 					return failBatch(idx, "tap", deviceui.ErrCodeExecutionFailed, deviceui.PhasePreflight, deviceui.EffectNone, cerr)
 				}
 				if hasCondition(cond) {
-					node, err := s.resolveAndroidSelector(ctx, cli, dev, cond, st.Index, time.Duration(st.TimeoutMs)*time.Millisecond)
+					sr, err := s.resolveAndroidSelectorOpts(ctx, cli, dev, deviceui.SelectOptions{
+						Condition:     cond,
+						Strict:        st.Strict,
+						Index:         st.Index,
+						HasIndex:      st.HasIndex || st.Index > 0,
+						AllowDisabled: st.AllowDisabled,
+						IfTag:         st.IfTag,
+					}, time.Duration(st.TimeoutMs)*time.Millisecond)
 					if err != nil {
-						return failBatch(idx, "tap", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+						code := deviceui.ErrCodeElementNotFound
+						var ae *deviceui.ActionError
+						if errors.As(err, &ae) && ae.Code != "" {
+							code = ae.Code
+						}
+						return failBatch(idx, "tap", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
 					}
-					pt = node.Bounds.Center()
+					pt = sr.Node.Bounds.Center()
 				} else if st.Ref != "" {
-					node, _, err := s.snapshotStore(dev.Serial).ResolveRef(st.Ref, 0)
+					vpt, err := s.verifyAndroidRefAndTag(ctx, cli, dev, st.Ref, st.IfTag, st.NoVerify)
 					if err != nil {
-						return failBatch(idx, "tap", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+						code := deviceui.ErrCodeElementNotFound
+						var ae *deviceui.ActionError
+						if errors.As(err, &ae) && ae.Code != "" {
+							code = ae.Code
+						}
+						return failBatch(idx, "tap", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
 					}
-					pt = node.Bounds.Center()
+					pt = vpt
 				} else {
 					pt = image.Pt(st.X, st.Y)
 				}
@@ -1978,18 +2220,35 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 					return failBatch(idx, "fill", deviceui.ErrCodeExecutionFailed, deviceui.PhasePreflight, deviceui.EffectNone, cerr)
 				}
 				if hasCondition(cond) {
-					node, err := s.resolveAndroidSelector(ctx, cli, dev, cond, st.Index, time.Duration(st.TimeoutMs)*time.Millisecond)
+					sr, err := s.resolveAndroidSelectorOpts(ctx, cli, dev, deviceui.SelectOptions{
+						Condition:     cond,
+						Strict:        st.Strict,
+						Index:         st.Index,
+						HasIndex:      st.HasIndex || st.Index > 0,
+						AllowDisabled: st.AllowDisabled,
+						IfTag:         st.IfTag,
+					}, time.Duration(st.TimeoutMs)*time.Millisecond)
 					if err != nil {
-						return failBatch(idx, "fill", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+						code := deviceui.ErrCodeElementNotFound
+						var ae *deviceui.ActionError
+						if errors.As(err, &ae) && ae.Code != "" {
+							code = ae.Code
+						}
+						return failBatch(idx, "fill", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
 					}
-					pt := node.Bounds.Center()
+					pt := sr.Node.Bounds.Center()
 					target = &pt
 				} else if st.Ref != "" {
-					node, _, err := s.snapshotStore(dev.Serial).ResolveRef(st.Ref, 0)
+					vpt, err := s.verifyAndroidRefAndTag(ctx, cli, dev, st.Ref, st.IfTag, st.NoVerify)
 					if err != nil {
-						return failBatch(idx, "fill", deviceui.ErrCodeElementNotFound, deviceui.PhasePreflight, deviceui.EffectNone, err)
+						code := deviceui.ErrCodeElementNotFound
+						var ae *deviceui.ActionError
+						if errors.As(err, &ae) && ae.Code != "" {
+							code = ae.Code
+						}
+						return failBatch(idx, "fill", code, deviceui.PhasePreflight, deviceui.EffectNone, err)
 					}
-					pt := node.Bounds.Center()
+					pt := vpt
 					target = &pt
 				} else if st.X > 0 || st.Y > 0 {
 					pt := image.Pt(st.X, st.Y)

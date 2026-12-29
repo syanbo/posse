@@ -42,7 +42,7 @@ func TestParseFilterAndFormatText(t *testing.T) {
 	}
 	text := FormatText(filtered)
 	for _, want := range []string{
-		`snapshot=s1 generation=77 screen=1200x2670 package="com.demo.app" source=uiautomation protected=false`,
+		`snapshot=s1 generation=77 screen=1200x2670 package="com.demo.app" source=uiautomation protected=false tag=`,
 		`[e1] EditText label="Search" id="search_input" bounds=60,120,1140,260 clickable editable focused`,
 		`[e2] TextView text="WLAN" id="title" bounds=120,400,400,500 clickable`,
 		`[e3] Switch label="Toggle WLAN" id="toggle" bounds=960,400,1120,500 clickable checkable checked`,

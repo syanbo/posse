@@ -100,8 +100,12 @@ func FormatText(f FilteredObservation) string {
 	if obs.ForegroundPackage != "" {
 		pkg = quoteJSON(obs.ForegroundPackage)
 	}
-	fmt.Fprintf(&out, "snapshot=%s generation=%d screen=%dx%d package=%s source=%s protected=%t\n",
+	fmt.Fprintf(&out, "snapshot=%s generation=%d screen=%dx%d package=%s source=%s protected=%t",
 		obs.SnapshotID, obs.Generation, obs.Width, obs.Height, pkg, obs.Source, obs.Protected)
+	if obs.Tag != "" {
+		fmt.Fprintf(&out, " tag=%s", obs.Tag)
+	}
+	out.WriteByte('\n')
 
 	shown := 0
 	nodeBytes := 0
