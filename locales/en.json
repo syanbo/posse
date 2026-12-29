@@ -15938,6 +15938,212 @@
   "@cardUnconfirmedSend": {
     "description": "Status note under an optimistic sent message when the text is still sitting unsubmitted in the terminal input box."
   },
+  "cardViewTabChat": "Chat",
+  "@cardViewTabChat": {
+    "description": "Segmented toggle option for the structured interactive Chat view."
+  },
+  "cardViewTabTerminal": "Terminal",
+  "@cardViewTabTerminal": {
+    "description": "Segmented toggle option for the native PTY Terminal view."
+  },
+  "settingsDefaultSessionViewLabel": "Default session view",
+  "@settingsDefaultSessionViewLabel": {
+    "description": "Settings label for choosing the default view mode of Agent sessions."
+  },
+  "settingsDefaultSessionViewNote": "Choose whether Agent sessions open in Terminal or Chat view by default.",
+  "@settingsDefaultSessionViewNote": {
+    "description": "Settings description explaining the default session view preference."
+  },
+  "chatComposerPlaceholder": "Message {agent}… (Enter to send, Shift+Enter for newline)",
+  "@chatComposerPlaceholder": {
+    "description": "Placeholder text inside the interactive Chat view composer.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
+  "chatComposerReadOnly": "Read-only connection — take control to send messages or approve tools",
+  "@chatComposerReadOnly": {
+    "description": "Notice shown in Chat view when connected in read-only mode to a remote host."
+  },
+  "chatComposerSend": "Send",
+  "@chatComposerSend": {
+    "description": "Primary send button label in the Chat view composer."
+  },
+  "chatComposerInterruptSend": "Interrupt & Send",
+  "@chatComposerInterruptSend": {
+    "description": "Action label to interrupt the running Agent and send the queued message."
+  },
+  "chatComposerStop": "Stop",
+  "@chatComposerStop": {
+    "description": "Button label to interrupt the currently working Agent."
+  },
+  "chatComposerAttach": "Attach file or image",
+  "@chatComposerAttach": {
+    "description": "Tooltip and accessibility label for the attachment picker button in Chat view."
+  },
+  "chatComposerMultilineNoBracket": "This terminal does not support multiline paste right now. Send a single line or switch to Terminal.",
+  "@chatComposerMultilineNoBracket": {
+    "description": "Validation warning when trying to send multiline text to a terminal without bracketed paste enabled."
+  },
+  "chatComposerUnknownOutcome": "Delivery status is uncertain; check the conversation before resending.",
+  "@chatComposerUnknownOutcome": {
+    "description": "Notice shown when a send RPC loses connection with unknown outcome."
+  },
+  "chatResendEnter": "Resend Enter",
+  "@chatResendEnter": {
+    "description": "Action button under an unconfirmed sent bubble to submit text still sitting in the terminal input."
+  },
+  "chatSlashTitle": "Slash Commands",
+  "@chatSlashTitle": {
+    "description": "Header title of the slash command completion popover in the Chat composer."
+  },
+  "chatModelChipUnknown": "Default model",
+  "@chatModelChipUnknown": {
+    "description": "Fallback label on the read-only model info chip when no explicit model name is reported."
+  },
+  "chatModelSourceReported": "Live reported",
+  "@chatModelSourceReported": {
+    "description": "Model source label when reported live by the running Agent."
+  },
+  "chatModelSourceLaunch": "Launch preset",
+  "@chatModelSourceLaunch": {
+    "description": "Model source label when inherited from Posse launch parameters."
+  },
+  "chatModelSourceTranscript": "From transcript",
+  "@chatModelSourceTranscript": {
+    "description": "Model source label when parsed from the session transcript."
+  },
+  "chatModelContextUsage": "Context: {used} / {window} ({percent}%)",
+  "@chatModelContextUsage": {
+    "description": "Context window usage line inside the read-only model info popover.",
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "window": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "chatModelReadOnlyHint": "Model and effort are read-only here to stay in sync with the active CLI session.",
+  "@chatModelReadOnlyHint": {
+    "description": "Explanation note inside the read-only model popover."
+  },
+  "chatSwitchModelInTerminal": "Switch in Terminal",
+  "@chatSwitchModelInTerminal": {
+    "description": "Button inside the model popover that switches back to Terminal view to change the model."
+  },
+  "chatTodoProgress": "{done}/{total} tasks",
+  "@chatTodoProgress": {
+    "description": "Progress summary shown on the collapsible Chat Todo bar.",
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTodoAllDone": "All tasks completed",
+  "@chatTodoAllDone": {
+    "description": "Summary shown on the Chat Todo bar when every task is completed."
+  },
+  "chatPermTitle": "Permission required: {tool}",
+  "@chatPermTitle": {
+    "description": "Header title of an inline tool permission approval card in Chat view.",
+    "placeholders": {
+      "tool": {
+        "type": "String"
+      }
+    }
+  },
+  "chatPermAllow": "Allow",
+  "@chatPermAllow": {
+    "description": "Button to allow a pending tool permission once."
+  },
+  "chatPermAllowRound": "Allow this round",
+  "@chatPermAllowRound": {
+    "description": "Button to allow similar tool permissions for the current session or round when eligible."
+  },
+  "chatPermDeny": "Deny",
+  "@chatPermDeny": {
+    "description": "Button to deny a pending tool permission."
+  },
+  "chatPermShowCommand": "Show full command",
+  "@chatPermShowCommand": {
+    "description": "Toggle button to expand the full command on a permission approval card."
+  },
+  "chatPermHideCommand": "Hide full command",
+  "@chatPermHideCommand": {
+    "description": "Toggle button to collapse the full command on a permission approval card."
+  },
+  "chatPermBlockedWarning": "Command segments requiring approval: {segments}",
+  "@chatPermBlockedWarning": {
+    "description": "Neutral detail line on a permission approval card listing command segments that require explicit approval.",
+    "placeholders": {
+      "segments": {
+        "type": "String"
+      }
+    }
+  },
+  "chatPermResolvedElsewhere": "{status} ({source})",
+  "@chatPermResolvedElsewhere": {
+    "description": "Feedback shown when a permission request was already resolved on another client with a known source.",
+    "placeholders": {
+      "status": {
+        "type": "String"
+      },
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "chatPermResolvedAllowed": "Allowed",
+  "@chatPermResolvedAllowed": {
+    "description": "Resolved permission status when allowed once."
+  },
+  "chatPermResolvedAllowedRound": "Allowed for this round",
+  "@chatPermResolvedAllowedRound": {
+    "description": "Resolved permission status when allowed for the current round."
+  },
+  "chatPermResolvedAllowedSession": "Allowed for this session",
+  "@chatPermResolvedAllowedSession": {
+    "description": "Resolved permission status when allowed for the session."
+  },
+  "chatPermResolvedDenied": "Denied",
+  "@chatPermResolvedDenied": {
+    "description": "Resolved permission status when denied."
+  },
+  "chatPermResolvedCancelled": "Cancelled",
+  "@chatPermResolvedCancelled": {
+    "description": "Resolved permission status when cancelled."
+  },
+  "chatPermResolvedHandledInTerminal": "Handled in terminal",
+  "@chatPermResolvedHandledInTerminal": {
+    "description": "Resolved permission status when released back to and handled in the desktop terminal."
+  },
+  "chatPermResolvedTimedOut": "Timed out (returned to terminal)",
+  "@chatPermResolvedTimedOut": {
+    "description": "Resolved permission status when approval timed out and returned to the terminal."
+  },
+  "chatTimelineTurnLabel": "Turn {index}: {preview}",
+  "@chatTimelineTurnLabel": {
+    "description": "Tooltip and accessibility label for a user turn dot on the right-edge timeline rail.",
+    "placeholders": {
+      "index": {
+        "type": "int"
+      },
+      "preview": {
+        "type": "String"
+      }
+    }
+  },
   "instructionsTab": "Instructions",
   "@instructionsTab": {
     "description": "Segmented sub-tab label for workspace and global agent instruction files."

@@ -2350,6 +2350,7 @@ func (a *app) saveStateFile() {
 	s.AgentLaunch = cloneAgentLaunch(s.AgentLaunch)
 	s.ChatLaunch.agentLaunchPref = s.ChatLaunch.agentLaunchPref.clone()
 	s.SessionViewModes = maps.Clone(s.SessionViewModes)
+	s.ChatDrafts = maps.Clone(s.ChatDrafts)
 	// 编号在这里取：协程开始的先后不等于发起的先后
 	seq := uiSaveSeq.Add(1)
 	home := a.home

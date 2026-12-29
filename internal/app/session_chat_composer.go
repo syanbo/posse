@@ -1,0 +1,1294 @@
+package app
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"posse/internal/agent"
+	"posse/internal/cheatsheet"
+	"posse/internal/errtext"
+	"posse/internal/files"
+	"posse/internal/rpc"
+	"posse/internal/skills"
+)
+
+const (
+	maxChatDrafts      = 64
+	maxChatDraftBytes  = 32 << 10
+	maxChatAttachments = 8
+	chatDraftDebounce  = 350 * time.Millisecond
+)
+
+type chatAttachment struct {
+	ID         string
+	Path       string
+	Name       string
+	IsImage    bool
+	OwnedLocal bool // 本机粘贴生成的临时图片，在发送前被移除、取消或视图销毁时执行 os.Remove
+	OnTarget   bool // 文件是否已落盘在目标主机（本机/远端粘贴图均为 true；远端文件框所选本机文件为 false）
+}
+
+type chatSlashItem struct {
+	Insert string
+	Name   string
+	Args   string
+	Desc   string
+	Warn   bool
+}
+
+type chatComposerState struct {
+	text          string
+	textSig       *ui.Signal[string]
+	inputEl       *ui.TextAreaElement
+	atts          []chatAttachment
+	sending       bool
+	stopping      bool
+	err           string
+	slashHot      int
+	slashSkipText string // 按 Esc 或刚补全后的精确文本，文本发生任何变化即恢复补全
+	draftSaveStop func()
+
+	skills        []cheatsheet.Skill
+	skillsLoaded  bool
+	skillsLoading bool
+	skillsAgent   string
+	skillsDir     string
+}
+
+func (cv *sessionCardView) bumpComp() {
+	if cv != nil && cv.compSig != nil {
+		cv.compSig.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func (cv *sessionCardView) initComposer(draft string) {
+	if cv.compSig == nil {
+		cv.compSig = ui.NewSignal(uint64(1))
+	}
+	if cv.comp.textSig == nil {
+		cv.comp.text = draft
+		cv.comp.textSig = ui.NewSignal(draft)
+	}
+}
+
+func (cv *sessionCardView) cancelComposerTimers() {
+	if cv.comp.draftSaveStop != nil {
+		cv.comp.draftSaveStop()
+		cv.comp.draftSaveStop = nil
+	}
+}
+
+func removeOwnedLocalAttachments(atts []chatAttachment) {
+	for _, att := range atts {
+		if att.OwnedLocal && att.Path != "" {
+			_ = os.Remove(att.Path)
+		}
+	}
+}
+
+func (cv *sessionCardView) cleanupOwnedAttachments() {
+	removeOwnedLocalAttachments(cv.comp.atts)
+	cv.comp.atts = nil
+}
+
+func (cv *sessionCardView) resetComposerRuntime() {
+	cv.comp.sending = false
+	cv.comp.stopping = false
+	cv.comp.err = ""
+	cv.comp.skillsLoaded = false
+	cv.comp.skillsLoading = false
+	cv.comp.inputEl = nil
+}
+
+func (a *app) flushChatDraft(termID string, cv *sessionCardView) {
+	if cv == nil || termID == "" {
+		return
+	}
+	cv.cancelComposerTimers()
+	txt := cv.comp.text
+	if cv.comp.textSig != nil {
+		txt = cv.comp.textSig.Peek()
+		cv.comp.text = txt
+	}
+	a.saveChatDraftNow(termID, txt)
+}
+
+func (a *app) scheduleChatDraftSave(termID string, cv *sessionCardView) {
+	if cv == nil || termID == "" {
+		return
+	}
+	cv.cancelComposerTimers()
+	c := a.uiContext()
+	if c == nil {
+		a.saveChatDraftNow(termID, cv.comp.text)
+		return
+	}
+	cv.comp.draftSaveStop = c.After(chatDraftDebounce, func() {
+		cv.comp.draftSaveStop = nil
+		a.saveChatDraftNow(termID, cv.comp.text)
+	})
+}
+
+func (a *app) saveChatDraftNow(termID, text string) {
+	if a == nil || termID == "" {
+		return
+	}
+	if strings.TrimSpace(text) == "" {
+		if len(a.state.ChatDrafts) > 0 {
+			if _, ok := a.state.ChatDrafts[termID]; ok {
+				delete(a.state.ChatDrafts, termID)
+				if len(a.state.ChatDrafts) == 0 {
+					a.state.ChatDrafts = nil
+				}
+				a.saveStateFile()
+			}
+		}
+		return
+	}
+	if len(text) > maxChatDraftBytes {
+		text = truncateUTF8Bytes(text, maxChatDraftBytes)
+	}
+	if a.state.ChatDrafts[termID] == text {
+		return
+	}
+	if a.state.ChatDrafts == nil {
+		a.state.ChatDrafts = map[string]string{}
+	}
+	a.state.ChatDrafts[termID] = text
+	if len(a.state.ChatDrafts) > maxChatDrafts {
+		for id := range a.state.ChatDrafts {
+			if id == termID {
+				continue
+			}
+			if _, t := a.findTerminal(id); !canFlipCardMode(t) {
+				delete(a.state.ChatDrafts, id)
+				if len(a.state.ChatDrafts) <= maxChatDrafts {
+					break
+				}
+			}
+		}
+		for id := range a.state.ChatDrafts {
+			if len(a.state.ChatDrafts) <= maxChatDrafts {
+				break
+			}
+			if id != termID {
+				delete(a.state.ChatDrafts, id)
+			}
+		}
+	}
+	a.saveStateFile()
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && (s[n]&0xC0) == 0x80 {
+		n--
+	}
+	return s[:n]
+}
+
+// chatComposerDock 渲染对话视图底部的多行输入卡：
+// 支持 Enter 发送 / Shift+Enter 换行 / ⌘Enter 中断发送 / Esc 停止、附件托盘与只读模型信息芯片。
+// `/` 斜杠命令补全作为独立浮层锚定在阅读区底边，不撑动停靠区高度。
+func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView) {
+	cv.initComposer(a.state.ChatDrafts[termID])
+	textSig := cv.comp.textSig
+
+	a.ensureChatSlashSkills(termID, cv)
+
+	a.transcriptColumn(func() {
+		card := ui.Column().Key("chat-composer-card:"+termID).Style(style.Padding(8, 12), style.Gap(8), style.MinWidth(0))
+		discComposerSurface(card, false)
+		card.Children(func() {
+			// 附件托盘（仅订阅 compSig，增删附件不重建输入框）
+			a.chatAttachmentTray(cv)
+
+			// 错误或只读提示条
+			a.chatComposerNotice(termID, cv)
+
+			// 主多行输入框：稳定挂载一次，避免打字或流式更新重建导致焦点/IME 丢失
+			placeholder := func() string {
+				a.sigs.track()
+				ag := ""
+				if _, t := a.findTerminal(termID); t != nil {
+					ag = agentTitle(t.Agent)
+				}
+				return L().ChatComposerPlaceholder(cmp.Or(ag, "Agent"))
+			}
+			in := ui.TextAreaBase(textSig).Placeholder(placeholder)
+			in.Key("chat-composer-input:"+termID).Label(placeholder).Style(
+				style.Height(sz(56)),
+				style.FontSize(fsBody),
+				style.Margin(0, -12, 0, 0),
+				style.Padding(0, 12, 0, 0),
+			)
+			cv.comp.inputEl = in
+			ui.OnCleanup(func() {
+				if cv.comp.inputEl == in {
+					cv.comp.inputEl = nil
+				}
+			})
+			in.OnChange(func() {
+				txt := textSig.Peek()
+				cv.comp.text = txt
+				if cv.comp.slashSkipText != "" && txt != cv.comp.slashSkipText {
+					cv.comp.slashSkipText = ""
+				}
+				if cv.comp.err != "" {
+					cv.comp.err = ""
+				}
+				cv.bumpComp()
+				a.scheduleChatDraftSave(termID, cv)
+			})
+			a.bindShortcutIn(in.Element, "sendMessage", func() {
+				if in.Composing() {
+					return
+				}
+				stopFirst := a.chatTerminalWorking(termID)
+				a.sendChatComposer(termID, cv, stopFirst)
+			})
+			in.OnTextKey(func(k ui.TextKey) bool {
+				txt := k.Text()
+				if items := a.chatSlashItems(c, termID, cv, txt); len(items) > 0 {
+					switch k.Key {
+					case ui.KeyUp:
+						if cv.comp.slashHot > 0 {
+							cv.comp.slashHot--
+						} else {
+							cv.comp.slashHot = len(items) - 1
+						}
+						cv.bumpComp()
+						return true
+					case ui.KeyDown:
+						cv.comp.slashHot = (cv.comp.slashHot + 1) % len(items)
+						cv.bumpComp()
+						return true
+					case ui.KeyTab, ui.KeyEnter:
+						if k.Mods == 0 {
+							idx := min(max(cv.comp.slashHot, 0), len(items)-1)
+							item := items[idx]
+							// 用 TextKey.Replace 直接替换全文，保证光标自动落在新命令末尾而非卡在词中。
+							k.Replace(0, utf8.RuneCountInString(txt), item.Insert)
+							cv.comp.text = item.Insert
+							cv.comp.slashHot = 0
+							cv.comp.slashSkipText = item.Insert
+							cv.bumpComp()
+							a.scheduleChatDraftSave(termID, cv)
+							return true
+						}
+					case ui.KeyEscape:
+						cv.comp.slashSkipText = txt
+						cv.bumpComp()
+						return true
+					}
+				}
+				if k.Key == ui.KeyEscape && k.Mods == 0 {
+					if strings.TrimSpace(txt) == "" && a.chatTerminalWorking(termID) {
+						a.stopChatGeneration(termID, cv)
+						return true
+					}
+					return false
+				}
+				if k.Key == ui.KeyEnter && k.Mods == 0 {
+					// OnTextKey 在 IME 组合选词时不触发，保证中文选词按回车不误发；Shift+Enter 放行换行。
+					if strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 {
+						cv.comp.text = txt
+						textSig.Set(txt)
+						a.sendChatComposer(termID, cv, false)
+					}
+					return true
+				}
+				return false
+			})
+			in.OnPaste(func(text string) bool {
+				if text != "" {
+					return false
+				}
+				png := mygo.Clipboard.ReadImage()
+				if len(png) == 0 {
+					return false
+				}
+				a.pasteChatComposerImage(termID, cv, png)
+				return true
+			})
+
+			// 底部工具栏：左侧附件按钮 + 只读模型/思考深度/上下文芯片，右侧停止/发送按钮
+			a.chatComposerFooterBar(c, termID, cv)
+		})
+	})
+}
+
+func (a *app) chatAttachmentTray(cv *sessionCardView) {
+	c := ui.Current()
+	type attKey struct {
+		rev    uint64
+		theme  *ui.Theme
+		locale string
+	}
+	ui.DynamicOn(func() attKey {
+		return attKey{
+			rev:    cv.compSig.Get(),
+			theme:  currentTheme(c),
+			locale: c.Locale(),
+		}
+	}, func(_ attKey) {
+		if len(cv.comp.atts) == 0 {
+			return
+		}
+		_, p := curPalette()
+		m := L()
+		ui.Row().Key("chat-att-tray").Style(style.Gap(6), style.Wrap(true)).Children(func() {
+			for i, att := range cv.comp.atts {
+				idx := i
+				ui.Row().Key("chat-att-"+att.ID).Style(
+					style.Gap(4),
+					style.Padding(2, 4, 2, 8),
+					style.Radius(rRow),
+					style.Background(p.card),
+					style.BorderWidth(hairline),
+					style.BorderColor(p.line),
+					style.Align(style.Center),
+				).Children(func() {
+					if att.IsImage {
+						styledIcon(iconImage, fsSmall, style.Palette.TextMuted)
+					} else {
+						fileGlyph(att.Path, fsSmall)
+					}
+					ui.Text(att.Name).Style(style.FontSize(fsSmall), style.MaxLines(1), style.MaxWidth(180)).Tooltip(att.Path)
+					pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).OnClick(func() {
+						if idx >= 0 && idx < len(cv.comp.atts) {
+							removed := cv.comp.atts[idx]
+							if removed.OwnedLocal && removed.Path != "" {
+								_ = os.Remove(removed.Path)
+							}
+							cv.comp.atts = slices.Delete(slices.Clone(cv.comp.atts), idx, idx+1)
+							cv.bumpComp()
+						}
+					})
+				})
+			}
+		})
+	})
+}
+
+func (a *app) chatComposerNotice(termID string, cv *sessionCardView) {
+	type noticeKey struct {
+		readOnly bool
+		errMsg   string
+		theme    *ui.Theme
+		locale   string
+	}
+	c := ui.Current()
+	ui.DynamicOn(func() noticeKey {
+		a.sigs.track()
+		cv.compSig.Get()
+		return noticeKey{
+			readOnly: !a.request().canWrite(),
+			errMsg:   cv.comp.err,
+			theme:    currentTheme(c),
+			locale:   c.Locale(),
+		}
+	}, func(k noticeKey) {
+		if !k.readOnly && k.errMsg == "" {
+			return
+		}
+		m := L()
+		_, p := curPalette()
+		if k.readOnly {
+			ui.Row().Key("chat-readonly-note").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				styledIcon(iconLock, fsSmall, p.honey)
+				smallText(m.ChatComposerReadOnly(), p.honey, style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			})
+			return
+		}
+		ui.Row().Key("chat-send-err").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			smallText(k.errMsg, style.Palette.Danger, style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			if strings.Contains(k.errMsg, m.ChatComposerMultilineNoBracket()) {
+				pressable(compactButton(m.CardFlipToTerminal())).OnClick(func() {
+					a.setCardMode(termID, false)
+				})
+			}
+			pressable(iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall)).OnClick(func() {
+				cv.comp.err = ""
+				cv.bumpComp()
+			})
+		})
+	})
+}
+
+func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCardView) {
+	ui.Row().Key("chat-composer-footer").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		// 左侧：附件按钮 + 只读模型/思考深度/上下文芯片
+		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			pressable(iconButtonSized(iconPaperclip, L().ChatComposerAttach(), compactBox(), smallIcon())).
+				Key("chat-attach-btn").
+				Disabled(func() bool {
+					a.sigs.track()
+					return !a.request().canWrite()
+				}).
+				OnClick(func() {
+					a.pickChatAttachments(termID, cv)
+				})
+			a.chatModelChip(c, termID, cv)
+		})
+
+		// 右侧：停止生成 + 发送 / 中断并发送按钮
+		type actionKey struct {
+			working  bool
+			sending  bool
+			stopping bool
+			canWrite bool
+			hasInput bool
+			theme    *ui.Theme
+			locale   string
+		}
+		ui.DynamicOn(func() actionKey {
+			a.sigs.track()
+			cv.compSig.Get()
+			txt := cv.comp.textSig.Get()
+			return actionKey{
+				working:  a.chatTerminalWorking(termID),
+				sending:  cv.comp.sending,
+				stopping: cv.comp.stopping,
+				canWrite: a.request().canWrite(),
+				hasInput: strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0,
+				theme:    currentTheme(c),
+				locale:   c.Locale(),
+			}
+		}, func(k actionKey) {
+			m := L()
+			ui.Row().Key("chat-composer-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				if k.working {
+					pressable(compactDangerButton(m.ChatComposerStop())).Key("chat-stop-btn").
+						Disabled(!k.canWrite || k.stopping).
+						OnClick(func() {
+							a.stopChatGeneration(termID, cv)
+						})
+					if k.hasInput {
+						tip := a.withKey(m.ChatComposerInterruptSend(), "sendMessage")
+						pressable(compactButton(m.ChatComposerInterruptSend())).Key("chat-interrupt-send-btn").
+							Tooltip(tip).
+							Disabled(!k.canWrite || k.sending).
+							OnClick(func() {
+								a.sendChatComposer(termID, cv, true)
+							})
+					}
+				}
+				sendBtn := discSendButton(m.ChatComposerSend(), m.ChatComposerSend(), !k.canWrite || k.sending || !k.hasInput)
+				sendBtn.Key("chat-send-btn").OnClick(func() {
+					a.sendChatComposer(termID, cv, false)
+				})
+			})
+		})
+	})
+}
+
+func (a *app) chatTerminalWorking(termID string) bool {
+	_, t := a.findTerminal(termID)
+	if t == nil || !t.Running || t.AgentState == nil {
+		return false
+	}
+	return t.AgentState.Status == agent.StatusWorking
+}
+
+// chatModelChip 以只读芯片展示当前会话生效的模型、思考深度与上下文占用；
+// 点击展开说明与「在终端中切换」快捷入口，绝不向终端发送 /model 污染持久化 session.model。
+func (a *app) chatModelChip(c *ui.Context, termID string, cv *sessionCardView) {
+	type modelKey struct {
+		model       string
+		modelSource string
+		effort      string
+		ctxKnown    bool
+		ctxUsed     int
+		ctxWindow   int
+		ctxPercent  int
+		hasPercent  bool
+		theme       *ui.Theme
+		locale      string
+	}
+	ui.DynamicOn(func() modelKey {
+		a.sigs.track()
+		a.sigs.cardViewSig().Get()
+		k := modelKey{
+			theme:  currentTheme(c),
+			locale: c.Locale(),
+		}
+		if cv.usingChatStore() {
+			if meta := cv.store.State().Meta; meta != nil {
+				k.model = meta.Model
+				k.modelSource = meta.ModelSource
+				k.effort = meta.Effort
+				if meta.Context != nil && meta.Context.Known {
+					k.ctxKnown = true
+					k.ctxUsed = meta.Context.Used
+					k.ctxWindow = meta.Context.Window
+					if meta.Context.Percent != nil {
+						k.ctxPercent = *meta.Context.Percent
+						k.hasPercent = true
+					}
+				}
+			}
+		}
+		if k.model == "" {
+			if _, t := a.findTerminal(termID); t != nil && t.Agent != "" {
+				if pref, ok := a.state.AgentLaunch[t.Agent]; ok && pref.Model != "" {
+					k.model = cmp.Or(pref.ModelLabel, pref.Model)
+					k.modelSource = "launch"
+					if k.effort == "" {
+						k.effort = pref.Effort
+					}
+				}
+			}
+		}
+		return k
+	}, func(k modelKey) {
+		_, p := curPalette()
+		m := L()
+		label := cmp.Or(k.model, m.ChatModelChipUnknown())
+		var parts []string
+		parts = append(parts, label)
+		if k.effort != "" {
+			parts = append(parts, k.effort)
+		}
+		if k.ctxKnown && k.hasPercent {
+			parts = append(parts, fmt.Sprintf("%d%%", k.ctxPercent))
+		}
+		chipText := strings.Join(parts, " · ")
+
+		btn := ui.Row().Key("chat-model-chip").Style(
+			style.Gap(4),
+			style.MinHeight(compactBox()),
+			style.Padding(2, 8),
+			style.Radius(rRow),
+			style.Align(style.Center),
+			style.Background(p.card),
+			style.Hover(style.Background(p.fillHi)),
+			hoverColorTransition,
+			style.Shrink(1),
+			style.MinWidth(0),
+		).Role(ui.RoleButton).Label(chipText)
+		pressable(btn)
+		btn.Children(func() {
+			smallText(chipText, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+			styledIcon(iconDown, fsSmall, p.faint)
+		})
+		menuButton(btn, func(pm *popMenu) {
+			srcLabel := ""
+			switch k.modelSource {
+			case "reported":
+				srcLabel = m.ChatModelSourceReported()
+			case "launch":
+				srcLabel = m.ChatModelSourceLaunch()
+			case "transcript":
+				srcLabel = m.ChatModelSourceTranscript()
+			}
+			head := label
+			if srcLabel != "" {
+				head += " (" + srcLabel + ")"
+			}
+			pm.Item(head).Disabled(true)
+			if k.ctxKnown {
+				pct := k.ctxPercent
+				if !k.hasPercent && k.ctxWindow > 0 {
+					pct = k.ctxUsed * 100 / k.ctxWindow
+				}
+				pm.Item(m.ChatModelContextUsage(formatTokenCompact(k.ctxUsed), formatTokenCompact(k.ctxWindow), pct)).Disabled(true)
+			}
+			pm.Item(m.ChatModelReadOnlyHint()).Disabled(true)
+			pm.Separator()
+			if pm.Item(m.ChatSwitchModelInTerminal()).Icon(iconTerminal).Chosen() {
+				a.setCardMode(termID, false)
+			}
+		})
+	})
+}
+
+func formatTokenCompact(n int) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+	default:
+		return fmt.Sprintf("%d", n)
+	}
+}
+
+// --- / 斜杠命令补全（独立浮层锚定在阅读区底边，不挤压停靠区与消息列表）
+
+func (a *app) ensureChatSlashSkills(termID string, cv *sessionCardView) {
+	w, term := a.findTerminal(termID)
+	if term == nil || term.Agent == "" {
+		return
+	}
+	dir := term.Dir
+	if w != nil && w.Path != "" {
+		dir = w.Path
+	}
+	if cv.comp.skillsLoading {
+		return
+	}
+	if cv.comp.skillsLoaded && cv.comp.skillsAgent == term.Agent && cv.comp.skillsDir == dir {
+		return
+	}
+	cv.comp.skillsLoading = true
+	cv.comp.skillsAgent = term.Agent
+	cv.comp.skillsDir = dir
+	ag := term.Agent
+	agyDir, agyDirs := term.AntigravityDir, slices.Clone(term.AntigravityDirs)
+	r := a.request()
+	remote := a.remoteHost()
+	go func() {
+		var info cheatsheet.TerminalInfo
+		var invokeErr error
+		if remote {
+			ctx, cancel := context.WithTimeout(a.windowContext(), 8*time.Second)
+			invokeErr = r.invoke(ctx, "terminal.cheatsheet", map[string]string{"terminal": termID, "agent": ag}, &info)
+			cancel()
+		} else {
+			info.Skills = cheatsheet.AvailableSkills(skills.Options{
+				Home:            homeDir,
+				Dir:             dir,
+				AntigravityDir:  agyDir,
+				AntigravityDirs: agyDirs,
+			}, ag)
+		}
+		a.updateScoped(nil, func() {
+			if !r.current() || cv.comp.skillsAgent != ag || cv.comp.skillsDir != dir {
+				return
+			}
+			cv.comp.skillsLoading = false
+			// 仅在拉取成功时标记 loaded，远端瞬时失败后允许后续自动重试。
+			if invokeErr == nil {
+				cv.comp.skillsLoaded = true
+				cv.comp.skills = info.Skills
+			}
+			cv.bumpComp()
+		})
+	}()
+}
+
+func (a *app) chatSlashItems(c *ui.Context, termID string, cv *sessionCardView, text string) []chatSlashItem {
+	if (cv.comp.slashSkipText != "" && text == cv.comp.slashSkipText) || !strings.HasPrefix(text, "/") || strings.ContainsAny(text, " \t\n\r") {
+		return nil
+	}
+	_, term := a.findTerminal(termID)
+	if term == nil || term.Agent == "" {
+		return nil
+	}
+	q := strings.ToLower(strings.TrimPrefix(text, "/"))
+	var out []chatSlashItem
+	seen := map[string]bool{}
+	add := func(it chatSlashItem) {
+		key := strings.ToLower(it.Name)
+		if seen[key] {
+			return
+		}
+		if q != "" && !strings.Contains(strings.ToLower(strings.TrimPrefix(it.Name, "/")), q) &&
+			!strings.Contains(strings.ToLower(it.Desc), q) {
+			return
+		}
+		seen[key] = true
+		out = append(out, it)
+	}
+	if sheet, ok := cheatsheet.For(term.Agent, c.Locale()); ok {
+		for _, sec := range sheet.Sections {
+			if sec.Kind != cheatsheet.KindCommand && sec.Kind != cheatsheet.KindSkill {
+				continue
+			}
+			for _, it := range sec.Items {
+				if !strings.HasPrefix(it.Name, "/") {
+					continue
+				}
+				ins := cheatsheet.Insert(sec.Kind, it)
+				if ins == "" {
+					continue
+				}
+				add(chatSlashItem{Insert: ins, Name: it.Name, Args: it.Args, Desc: it.Desc, Warn: it.Warn})
+			}
+		}
+	}
+	for _, sk := range cv.comp.skills {
+		name := "/" + strings.TrimPrefix(sk.Name, "/")
+		add(chatSlashItem{Insert: name + " ", Name: name, Desc: sk.Description})
+	}
+	if len(out) > 8 {
+		out = out[:8]
+	}
+	return out
+}
+
+func (a *app) applyChatSlashItem(termID string, cv *sessionCardView, item chatSlashItem) {
+	cv.comp.text = item.Insert
+	cv.comp.slashHot = 0
+	cv.comp.slashSkipText = item.Insert
+	if cv.comp.textSig != nil {
+		cv.comp.textSig.Set(item.Insert)
+	}
+	if in := cv.comp.inputEl; in != nil && in.Valid() {
+		end := utf8.RuneCountInString(item.Insert)
+		in.SetTextSelection(end, end)
+		in.Focus()
+	}
+	cv.bumpComp()
+	a.scheduleChatDraftSave(termID, cv)
+}
+
+// chatSlashFloatingOverlay 把斜杠补全浮层绝对定位在阅读区底边（紧贴下方 Composer 上缘），
+// 打开/收起时不挤压底部停靠区，且带 KeepFocus 防止鼠标点选导致输入框失焦。
+func (a *app) chatSlashFloatingOverlay(c *ui.Context, termID string, cv *sessionCardView) {
+	type slashKey struct {
+		active   bool
+		text     string
+		hot      int
+		skipText string
+		skills   int
+		theme    *ui.Theme
+		locale   string
+	}
+	ui.DynamicOn(func() slashKey {
+		a.sigs.cardViewSig().Get()
+		cv.compSig.Get()
+		txt := ""
+		if cv.comp.textSig != nil {
+			txt = cv.comp.textSig.Get()
+		}
+		return slashKey{
+			active:   cv.usingChatStore(),
+			text:     txt,
+			hot:      cv.comp.slashHot,
+			skipText: cv.comp.slashSkipText,
+			skills:   len(cv.comp.skills),
+			theme:    currentTheme(c),
+			locale:   c.Locale(),
+		}
+	}, func(k slashKey) {
+		if !k.active {
+			return
+		}
+		items := a.chatSlashItems(c, termID, cv, k.text)
+		if len(items) == 0 {
+			return
+		}
+		hot := min(max(k.hot, 0), len(items)-1)
+		_, p := curPalette()
+		ui.Box().Key("chat-slash-overlay").Style(
+			style.Position(style.Absolute),
+			style.Bottom(8),
+			style.Left(0),
+			style.Right(0),
+			style.Align(style.Center),
+			style.Padding(0, 24),
+		).PassThrough(true).Children(func() {
+			pop := ui.Column().Key("chat-slash-popover").KeepFocus().Style(
+				style.Width(style.Fill),
+				style.MaxWidth(a.transcriptWidth()),
+				style.Padding(6),
+				style.Gap(2),
+				style.Radius(rCard),
+				style.Background(p.raised),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+			)
+			elevFloat(pop)
+			pop.Children(func() {
+				ui.Row().Style(style.Padding(2, 8), style.Align(style.Center)).Children(func() {
+					smallText(L().ChatSlashTitle(), p.faint, style.FontWeight(style.Weight(fwMedium)))
+				})
+				ui.ScrollView().Style(style.MaxHeight(220)).Children(func() {
+					ui.Column().Style(style.Gap(2)).Children(func() {
+						for i, it := range items {
+							item := it
+							bg := style.Transparent
+							if i == hot {
+								bg = p.wash
+							}
+							row := ui.Row().Key("slash-item-"+item.Name).KeepFocus().Style(
+								style.Padding(6, 8),
+								style.Gap(8),
+								style.Radius(rRow),
+								style.Align(style.Center),
+								style.Background(bg),
+								style.Hover(style.Background(p.wash)),
+								hoverColorTransition,
+							).Role(ui.RoleButton).Label(item.Name)
+							row.Children(func() {
+								nameCol := style.Palette.Text
+								if item.Warn {
+									nameCol = p.honey
+								}
+								smallText(item.Name, nameCol, style.Font(monoFont), style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+								if item.Args != "" {
+									smallText(item.Args, p.faint, style.Font(monoFont), style.NoShrink(true))
+								}
+								if item.Desc != "" {
+									smallText(item.Desc, style.Palette.TextMuted, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+								}
+							})
+							row.OnClick(func() {
+								a.applyChatSlashItem(termID, cv, item)
+							})
+						}
+					})
+				})
+			})
+		})
+	})
+}
+
+// --- 附件上传与选择
+
+func (a *app) pasteChatComposerImage(termID string, cv *sessionCardView, png []byte) {
+	r := a.request()
+	if !r.mayWrite() {
+		return
+	}
+	if len(cv.comp.atts) >= maxChatAttachments {
+		cv.comp.err = appL().DiscTooManyAttachments(maxChatAttachments)
+		cv.bumpComp()
+		return
+	}
+	if len(png) > files.MaxSize {
+		cv.comp.err = appL().AppPasteImageError(errtext.Text(rpc.Errorf(rpc.CodeBadRequest, "file exceeds the maximum size of %d bytes", files.MaxSize)))
+		cv.bumpComp()
+		return
+	}
+	data := bytes.Clone(png)
+	// 本机模式（即使带 Desktop 租约身份）落盘在本机临时目录，移除/取消时由本机清理；
+	// 远端模式经 PasteImage 已直接落盘在目标主机，OnTarget 恒为 true，发送时绝不再二次 PasteFile。
+	ownedLocal := r.client == nil || !r.client.Remote
+	directLocal := r.client == nil || (!r.client.Remote && r.client.Desktop == nil)
+	ctx, cancel := context.WithTimeout(a.windowContext(), 2*time.Minute)
+	go func() {
+		defer cancel()
+		var path string
+		var err error
+		if directLocal {
+			path, err = files.PasteImage(ctx, data)
+		} else {
+			path, err = r.client.PasteImage(ctx, data)
+		}
+		a.updateScoped(nil, func() {
+			if !r.current() || a.cardViews[termID] != cv || cv.mounted <= 0 || !a.isCardMode(termID) {
+				if ownedLocal && path != "" {
+					_ = os.Remove(path)
+				}
+				return
+			}
+			if err != nil {
+				cv.comp.err = appL().AppPasteImageError(errtext.Text(err))
+				cv.bumpComp()
+				return
+			}
+			if len(cv.comp.atts) >= maxChatAttachments {
+				if ownedLocal && path != "" {
+					_ = os.Remove(path)
+				}
+				return
+			}
+			cv.comp.atts = append(slices.Clone(cv.comp.atts), chatAttachment{
+				ID:         fmt.Sprintf("att-%d", time.Now().UnixNano()),
+				Path:       path,
+				Name:       filepath.Base(path),
+				IsImage:    true,
+				OwnedLocal: ownedLocal,
+				OnTarget:   true,
+			})
+			cv.bumpComp()
+		})
+	}()
+}
+
+func (a *app) pickChatAttachments(termID string, cv *sessionCardView) {
+	m := appL()
+	r := a.request()
+	if !r.mayWrite() {
+		return
+	}
+	remote := r.client != nil && r.client.Remote
+	var errText string
+	a.inDialog(func() []string {
+		paths, err := openDialog(mygo.OpenDialogOptions{Parent: a.win, Title: m.DiscAttachTitle(), ButtonLabel: m.DiscAttach(), Multiple: true})
+		if err != nil || len(paths) == 0 {
+			return nil
+		}
+		var valid []string
+		for _, p := range paths {
+			fi, statErr := os.Stat(p)
+			if statErr != nil || fi.IsDir() {
+				continue
+			}
+			if remote && fi.Size() > files.MaxSize {
+				if errText == "" {
+					errText = m.AppPasteFileError(errtext.Text(rpc.Errorf(rpc.CodeBadRequest, "file exceeds the maximum size of %d bytes", files.MaxSize)))
+				}
+				continue
+			}
+			valid = append(valid, p)
+		}
+		return valid
+	}, func(paths []string) {
+		if !r.current() || a.cardViews[termID] != cv || cv.mounted <= 0 || !a.request().canWrite() {
+			return
+		}
+		if errText != "" {
+			cv.comp.err = errText
+		}
+		if len(paths) == 0 {
+			if errText != "" {
+				cv.bumpComp()
+			}
+			return
+		}
+		next := slices.Clone(cv.comp.atts)
+		for _, p := range paths {
+			if slices.ContainsFunc(next, func(it chatAttachment) bool { return it.Path == p }) {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(p))
+			isImg := ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp"
+			next = append(next, chatAttachment{
+				ID:         fmt.Sprintf("att-%d-%d", time.Now().UnixNano(), len(next)),
+				Path:       p,
+				Name:       filepath.Base(p),
+				IsImage:    isImg,
+				OwnedLocal: false,
+				OnTarget:   !remote,
+			})
+		}
+		if len(next) > maxChatAttachments {
+			next = next[:maxChatAttachments]
+			cv.comp.err = m.DiscTooManyAttachments(maxChatAttachments)
+		}
+		cv.comp.atts = next
+		cv.bumpComp()
+	})
+}
+
+// --- 消息发送、未知结果核验、补发回车与停止生成
+
+// buildChatPayload 按附件逐项显式以空格分隔格式化路径（避免多张 shellSafe 图片路径粘连），
+// 并在非括号粘贴的单行场景下以空格连接附件与正文，避免单行带图消息被误拦。
+func buildChatPayload(text string, atts []chatAttachment, paths []string, bracketed bool) string {
+	var attTokens []string
+	for i, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		isImg := i < len(atts) && atts[i].IsImage
+		if isImg {
+			attTokens = append(attTokens, shellEscape(p))
+		} else {
+			attTokens = append(attTokens, shellQuote(p))
+		}
+	}
+	attStr := strings.Join(attTokens, " ")
+	trimmed := strings.TrimSpace(text)
+	switch {
+	case attStr == "":
+		return trimmed
+	case trimmed == "":
+		return attStr
+	case !bracketed && !strings.Contains(trimmed, "\n"):
+		return attStr + " " + trimmed
+	default:
+		return attStr + "\n" + trimmed
+	}
+}
+
+func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst bool) {
+	if cv == nil || !cv.usingChatStore() || cv.comp.sending {
+		return
+	}
+	r := a.request()
+	if !r.mayWrite() || r.client == nil {
+		return
+	}
+	rawText := cv.comp.text
+	if cv.comp.textSig != nil {
+		rawText = cv.comp.textSig.Peek()
+	}
+	atts := slices.Clone(cv.comp.atts)
+	if strings.TrimSpace(rawText) == "" && len(atts) == 0 {
+		return
+	}
+
+	st := cv.store.State()
+	ag := st.Agent
+	expectedSID := st.SessionID
+	if _, term := a.findTerminal(termID); term != nil {
+		if ag == "" {
+			ag = term.Agent
+		}
+		if expectedSID == "" {
+			expectedSID = sessionID(*term)
+		}
+	}
+	bracketed := st.Meta == nil || st.Meta.Bracketed
+
+	localPaths := make([]string, 0, len(atts))
+	var previewImages []string
+	for _, att := range atts {
+		localPaths = append(localPaths, att.Path)
+		if att.IsImage && !r.client.Remote {
+			previewImages = append(previewImages, att.Path)
+		}
+	}
+	previewPayload := buildChatPayload(rawText, atts, localPaths, bracketed)
+
+	// 客户端前置校验：终端未开启括号粘贴时拒绝多行消息并提示切回终端或单行发送。
+	if !bracketed && strings.Contains(previewPayload, "\n") {
+		cv.comp.err = appL().ChatComposerMultilineNoBracket()
+		cv.bumpComp()
+		return
+	}
+
+	// 清空输入框并乐观入列（不落盘的纯斜杠命令跳过乐观气泡，避免悬停 20s 兜底）。
+	cv.comp.sending = true
+	cv.comp.err = ""
+	cv.comp.text = ""
+	cv.comp.atts = nil
+	cv.comp.slashSkipText = ""
+	if cv.comp.textSig != nil {
+		cv.comp.textSig.Set("")
+	}
+	cv.cancelComposerTimers()
+	a.saveChatDraftNow(termID, "")
+	cv.bumpComp()
+
+	reqID := fmt.Sprintf("chat-%d-%d", time.Now().UnixNano(), chatSendSeq.Add(1))
+	store := cv.store
+	sendID := ""
+	if !(agent.IsSlashCommand(ag, rawText) && len(atts) == 0) {
+		sendID = store.SendWithAttachments(previewPayload, rawText, reqID, previewImages)
+		if cv.listEl != nil && cv.listEl.Valid() {
+			cv.listEl.ScrollToEnd()
+		}
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
+		defer cancel()
+
+		finalPaths := localPaths
+		if r.client.Remote && len(atts) > 0 {
+			uploaded := make([]string, 0, len(atts))
+			for _, att := range atts {
+				if att.OnTarget {
+					uploaded = append(uploaded, att.Path)
+					continue
+				}
+				rp, err := r.client.PasteFile(ctx, att.Path)
+				if err != nil {
+					a.finishChatSendError(r, termID, cv, store, sendID, rawText, atts, err)
+					return
+				}
+				uploaded = append(uploaded, rp)
+			}
+			finalPaths = uploaded
+		}
+
+		payload := buildChatPayload(rawText, atts, finalPaths, bracketed)
+		if sendID != "" && payload != previewPayload {
+			store.UpdateSendPayload(sendID, payload)
+		}
+		_, err := r.client.SessionChatSend(ctx, rpc.SessionChatSendParams{
+			Terminal:          termID,
+			Text:              payload,
+			Enter:             true,
+			StopFirst:         stopFirst,
+			ExpectedSessionID: expectedSID,
+			RequestID:         reqID,
+		})
+		if err != nil {
+			var re *rpc.Error
+			if errors.As(err, &re) && re.Code == rpc.CodeOutcomeUnknown {
+				a.resolveUnknownChatSend(r, termID, cv, store, sendID, rawText, atts, re)
+				return
+			}
+			a.finishChatSendError(r, termID, cv, store, sendID, rawText, atts, err)
+			return
+		}
+		if sendID != "" {
+			store.Sent(sendID)
+		}
+		a.updateScoped(nil, func() {
+			if !r.current() || a.cardViews[termID] != cv {
+				return
+			}
+			cv.comp.sending = false
+			cv.bumpComp()
+		})
+	}()
+}
+
+// resolveUnknownChatSend 在写 RPC 断连且结果未知（outcome_unknown）时先查 desktop.operation 确认真实终态，
+// 绝不盲目重发造成重复注入。
+func (a *app) resolveUnknownChatSend(r appRequest, termID string, cv *sessionCardView, store *chatStore, sendID, rawText string, atts []chatAttachment, re *rpc.Error) {
+	var ref rpc.DesktopOperationRef
+	if len(re.Data) > 0 && json.Unmarshal(re.Data, &ref) == nil && rpc.ValidDesktopOperationRef(ref) && r.client != nil {
+		ctx, cancel := context.WithTimeout(a.windowContext(), 5*time.Second)
+		op, opErr := r.client.DesktopOperationStatus(ctx, ref)
+		cancel()
+		if opErr == nil && op.State == "done" {
+			if op.Error == nil {
+				if sendID != "" {
+					store.Sent(sendID)
+				}
+				a.updateScoped(nil, func() {
+					if !r.current() || a.cardViews[termID] != cv {
+						return
+					}
+					cv.comp.sending = false
+					cv.bumpComp()
+				})
+				return
+			}
+			a.finishChatSendError(r, termID, cv, store, sendID, rawText, atts, op.Error)
+			return
+		}
+	}
+	// 终态仍不明确：保留乐观气泡并启动 linger 核验，提示用户确认后再决定是否重发。
+	if sendID != "" {
+		store.Sent(sendID)
+	}
+	a.updateScoped(nil, func() {
+		if !r.current() || a.cardViews[termID] != cv {
+			return
+		}
+		cv.comp.sending = false
+		cv.comp.err = appL().ChatComposerUnknownOutcome()
+		cv.bumpComp()
+	})
+}
+
+func (a *app) finishChatSendError(r appRequest, termID string, cv *sessionCardView, store *chatStore, sendID, rawText string, atts []chatAttachment, err error) {
+	if sendID != "" {
+		store.Unsend(sendID)
+	}
+	a.updateScoped(nil, func() {
+		_, term := a.findTerminal(termID)
+		live := r.current() && a.cardViews[termID] == cv && canFlipCardMode(term)
+		cv.comp.sending = false
+		if !live {
+			removeOwnedLocalAttachments(atts)
+			return
+		}
+		cv.comp.err = errtext.Text(err)
+		// 无论发送在途期间用户是否继续输入，都合并恢复失败正文与附件，绝不丢草稿或泄漏临时图片。
+		curText := cv.comp.text
+		if cv.comp.textSig != nil {
+			curText = cv.comp.textSig.Peek()
+		}
+		restored := rawText
+		if strings.TrimSpace(curText) != "" {
+			if strings.TrimSpace(rawText) != "" {
+				restored = strings.TrimRight(rawText, "\n") + "\n" + curText
+			} else {
+				restored = curText
+			}
+		}
+		if restored != curText {
+			cv.comp.text = restored
+			if cv.comp.textSig != nil {
+				cv.comp.textSig.Set(restored)
+			}
+			a.scheduleChatDraftSave(termID, cv)
+		}
+		if len(atts) > 0 {
+			merged := slices.Clone(atts)
+			for _, cur := range cv.comp.atts {
+				if !slices.ContainsFunc(merged, func(it chatAttachment) bool { return it.Path == cur.Path }) {
+					merged = append(merged, cur)
+				}
+			}
+			if len(merged) > maxChatAttachments {
+				removeOwnedLocalAttachments(merged[maxChatAttachments:])
+				merged = merged[:maxChatAttachments]
+			}
+			cv.comp.atts = merged
+		}
+		cv.bumpComp()
+	})
+}
+
+// resendChatEnter 对超时核验发现滞留在终端输入框的 Unconfirmed 气泡补发一次回车提交。
+func (a *app) resendChatEnter(termID string, cv *sessionCardView) {
+	if cv == nil || !cv.usingChatStore() {
+		return
+	}
+	r := a.request()
+	if !r.mayWrite() || r.client == nil {
+		return
+	}
+	expectedSID := cv.store.State().SessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(a.windowContext(), 10*time.Second)
+		defer cancel()
+		_, err := r.client.SessionChatSend(ctx, rpc.SessionChatSendParams{
+			Terminal:          termID,
+			Keys:              []string{"Enter"},
+			ExpectedSessionID: expectedSID,
+		})
+		if err != nil {
+			a.updateScoped(nil, func() {
+				if !r.current() || a.cardViews[termID] != cv {
+					return
+				}
+				cv.comp.err = errtext.Text(err)
+				cv.bumpComp()
+			})
+		}
+	}()
+}
+
+// stopChatGeneration 向正在工作的 Agent 终端发送 Escape 中断当前生成。
+func (a *app) stopChatGeneration(termID string, cv *sessionCardView) {
+	if cv == nil || !cv.usingChatStore() || cv.comp.stopping {
+		return
+	}
+	r := a.request()
+	if !r.mayWrite() || r.client == nil {
+		return
+	}
+	cv.comp.stopping = true
+	cv.bumpComp()
+	expectedSID := cv.store.State().SessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(a.windowContext(), 10*time.Second)
+		defer cancel()
+		_, err := r.client.SessionChatSend(ctx, rpc.SessionChatSendParams{
+			Terminal:          termID,
+			Keys:              []string{"Escape"},
+			ExpectedSessionID: expectedSID,
+		})
+		a.updateScoped(nil, func() {
+			if !r.current() || a.cardViews[termID] != cv {
+				return
+			}
+			cv.comp.stopping = false
+			if err != nil {
+				cv.comp.err = errtext.Text(err)
+			}
+			cv.bumpComp()
+		})
+	}()
+}

@@ -51661,6 +51661,656 @@ func (msgs Messages) CardUnconfirmedSend() string {
 	return Catalog.Format(msgs.locale, "cardUnconfirmedSend", nil)
 }
 
+// CardViewTabChat says "Chat"
+// in the language the app shows.
+//
+// Segmented toggle option for the structured interactive Chat view.
+func CardViewTabChat() string {
+	return Catalog.Say("cardViewTabChat", nil)
+}
+
+// CardViewTabChat says "Chat"
+// in the language of msgs.
+//
+// Segmented toggle option for the structured interactive Chat view.
+func (msgs Messages) CardViewTabChat() string {
+	return Catalog.Format(msgs.locale, "cardViewTabChat", nil)
+}
+
+// CardViewTabTerminal says "Terminal"
+// in the language the app shows.
+//
+// Segmented toggle option for the native PTY Terminal view.
+func CardViewTabTerminal() string {
+	return Catalog.Say("cardViewTabTerminal", nil)
+}
+
+// CardViewTabTerminal says "Terminal"
+// in the language of msgs.
+//
+// Segmented toggle option for the native PTY Terminal view.
+func (msgs Messages) CardViewTabTerminal() string {
+	return Catalog.Format(msgs.locale, "cardViewTabTerminal", nil)
+}
+
+// SettingsDefaultSessionViewLabel says "Default session view"
+// in the language the app shows.
+//
+// Settings label for choosing the default view mode of Agent sessions.
+func SettingsDefaultSessionViewLabel() string {
+	return Catalog.Say("settingsDefaultSessionViewLabel", nil)
+}
+
+// SettingsDefaultSessionViewLabel says "Default session view"
+// in the language of msgs.
+//
+// Settings label for choosing the default view mode of Agent sessions.
+func (msgs Messages) SettingsDefaultSessionViewLabel() string {
+	return Catalog.Format(msgs.locale, "settingsDefaultSessionViewLabel", nil)
+}
+
+// SettingsDefaultSessionViewNote says "Choose whether Agent sessions open in Terminal or Chat view by default."
+// in the language the app shows.
+//
+// Settings description explaining the default session view preference.
+func SettingsDefaultSessionViewNote() string {
+	return Catalog.Say("settingsDefaultSessionViewNote", nil)
+}
+
+// SettingsDefaultSessionViewNote says "Choose whether Agent sessions open in Terminal or Chat view by default."
+// in the language of msgs.
+//
+// Settings description explaining the default session view preference.
+func (msgs Messages) SettingsDefaultSessionViewNote() string {
+	return Catalog.Format(msgs.locale, "settingsDefaultSessionViewNote", nil)
+}
+
+// ChatComposerPlaceholder says "Message {agent}… (Enter to send, Shift+Enter for newline)"
+// in the language the app shows.
+//
+// Placeholder text inside the interactive Chat view composer.
+func ChatComposerPlaceholder(agent string) string {
+	return Catalog.Say("chatComposerPlaceholder", map[string]any{"agent": agent})
+}
+
+// ChatComposerPlaceholder says "Message {agent}… (Enter to send, Shift+Enter for newline)"
+// in the language of msgs.
+//
+// Placeholder text inside the interactive Chat view composer.
+func (msgs Messages) ChatComposerPlaceholder(agent string) string {
+	return Catalog.Format(msgs.locale, "chatComposerPlaceholder", map[string]any{"agent": agent})
+}
+
+// ChatComposerReadOnly says "Read-only connection — take control to send messages or approve tools"
+// in the language the app shows.
+//
+// Notice shown in Chat view when connected in read-only mode to a remote
+// host.
+func ChatComposerReadOnly() string {
+	return Catalog.Say("chatComposerReadOnly", nil)
+}
+
+// ChatComposerReadOnly says "Read-only connection — take control to send messages or approve tools"
+// in the language of msgs.
+//
+// Notice shown in Chat view when connected in read-only mode to a remote
+// host.
+func (msgs Messages) ChatComposerReadOnly() string {
+	return Catalog.Format(msgs.locale, "chatComposerReadOnly", nil)
+}
+
+// ChatComposerSend says "Send"
+// in the language the app shows.
+//
+// Primary send button label in the Chat view composer.
+func ChatComposerSend() string {
+	return Catalog.Say("chatComposerSend", nil)
+}
+
+// ChatComposerSend says "Send"
+// in the language of msgs.
+//
+// Primary send button label in the Chat view composer.
+func (msgs Messages) ChatComposerSend() string {
+	return Catalog.Format(msgs.locale, "chatComposerSend", nil)
+}
+
+// ChatComposerInterruptSend says "Interrupt & Send"
+// in the language the app shows.
+//
+// Action label to interrupt the running Agent and send the queued message.
+func ChatComposerInterruptSend() string {
+	return Catalog.Say("chatComposerInterruptSend", nil)
+}
+
+// ChatComposerInterruptSend says "Interrupt & Send"
+// in the language of msgs.
+//
+// Action label to interrupt the running Agent and send the queued message.
+func (msgs Messages) ChatComposerInterruptSend() string {
+	return Catalog.Format(msgs.locale, "chatComposerInterruptSend", nil)
+}
+
+// ChatComposerStop says "Stop"
+// in the language the app shows.
+//
+// Button label to interrupt the currently working Agent.
+func ChatComposerStop() string {
+	return Catalog.Say("chatComposerStop", nil)
+}
+
+// ChatComposerStop says "Stop"
+// in the language of msgs.
+//
+// Button label to interrupt the currently working Agent.
+func (msgs Messages) ChatComposerStop() string {
+	return Catalog.Format(msgs.locale, "chatComposerStop", nil)
+}
+
+// ChatComposerAttach says "Attach file or image"
+// in the language the app shows.
+//
+// Tooltip and accessibility label for the attachment picker button in Chat
+// view.
+func ChatComposerAttach() string {
+	return Catalog.Say("chatComposerAttach", nil)
+}
+
+// ChatComposerAttach says "Attach file or image"
+// in the language of msgs.
+//
+// Tooltip and accessibility label for the attachment picker button in Chat
+// view.
+func (msgs Messages) ChatComposerAttach() string {
+	return Catalog.Format(msgs.locale, "chatComposerAttach", nil)
+}
+
+// ChatComposerMultilineNoBracket says "This terminal does not support multiline paste right now. Send a single line or switch to Terminal."
+// in the language the app shows.
+//
+// Validation warning when trying to send multiline text to a terminal
+// without bracketed paste enabled.
+func ChatComposerMultilineNoBracket() string {
+	return Catalog.Say("chatComposerMultilineNoBracket", nil)
+}
+
+// ChatComposerMultilineNoBracket says "This terminal does not support multiline paste right now. Send a single line or switch to Terminal."
+// in the language of msgs.
+//
+// Validation warning when trying to send multiline text to a terminal
+// without bracketed paste enabled.
+func (msgs Messages) ChatComposerMultilineNoBracket() string {
+	return Catalog.Format(msgs.locale, "chatComposerMultilineNoBracket", nil)
+}
+
+// ChatComposerUnknownOutcome says "Delivery status is uncertain; check the conversation before resending."
+// in the language the app shows.
+//
+// Notice shown when a send RPC loses connection with unknown outcome.
+func ChatComposerUnknownOutcome() string {
+	return Catalog.Say("chatComposerUnknownOutcome", nil)
+}
+
+// ChatComposerUnknownOutcome says "Delivery status is uncertain; check the conversation before resending."
+// in the language of msgs.
+//
+// Notice shown when a send RPC loses connection with unknown outcome.
+func (msgs Messages) ChatComposerUnknownOutcome() string {
+	return Catalog.Format(msgs.locale, "chatComposerUnknownOutcome", nil)
+}
+
+// ChatResendEnter says "Resend Enter"
+// in the language the app shows.
+//
+// Action button under an unconfirmed sent bubble to submit text still
+// sitting in the terminal input.
+func ChatResendEnter() string {
+	return Catalog.Say("chatResendEnter", nil)
+}
+
+// ChatResendEnter says "Resend Enter"
+// in the language of msgs.
+//
+// Action button under an unconfirmed sent bubble to submit text still
+// sitting in the terminal input.
+func (msgs Messages) ChatResendEnter() string {
+	return Catalog.Format(msgs.locale, "chatResendEnter", nil)
+}
+
+// ChatSlashTitle says "Slash Commands"
+// in the language the app shows.
+//
+// Header title of the slash command completion popover in the Chat
+// composer.
+func ChatSlashTitle() string {
+	return Catalog.Say("chatSlashTitle", nil)
+}
+
+// ChatSlashTitle says "Slash Commands"
+// in the language of msgs.
+//
+// Header title of the slash command completion popover in the Chat
+// composer.
+func (msgs Messages) ChatSlashTitle() string {
+	return Catalog.Format(msgs.locale, "chatSlashTitle", nil)
+}
+
+// ChatModelChipUnknown says "Default model"
+// in the language the app shows.
+//
+// Fallback label on the read-only model info chip when no explicit model
+// name is reported.
+func ChatModelChipUnknown() string {
+	return Catalog.Say("chatModelChipUnknown", nil)
+}
+
+// ChatModelChipUnknown says "Default model"
+// in the language of msgs.
+//
+// Fallback label on the read-only model info chip when no explicit model
+// name is reported.
+func (msgs Messages) ChatModelChipUnknown() string {
+	return Catalog.Format(msgs.locale, "chatModelChipUnknown", nil)
+}
+
+// ChatModelSourceReported says "Live reported"
+// in the language the app shows.
+//
+// Model source label when reported live by the running Agent.
+func ChatModelSourceReported() string {
+	return Catalog.Say("chatModelSourceReported", nil)
+}
+
+// ChatModelSourceReported says "Live reported"
+// in the language of msgs.
+//
+// Model source label when reported live by the running Agent.
+func (msgs Messages) ChatModelSourceReported() string {
+	return Catalog.Format(msgs.locale, "chatModelSourceReported", nil)
+}
+
+// ChatModelSourceLaunch says "Launch preset"
+// in the language the app shows.
+//
+// Model source label when inherited from Posse launch parameters.
+func ChatModelSourceLaunch() string {
+	return Catalog.Say("chatModelSourceLaunch", nil)
+}
+
+// ChatModelSourceLaunch says "Launch preset"
+// in the language of msgs.
+//
+// Model source label when inherited from Posse launch parameters.
+func (msgs Messages) ChatModelSourceLaunch() string {
+	return Catalog.Format(msgs.locale, "chatModelSourceLaunch", nil)
+}
+
+// ChatModelSourceTranscript says "From transcript"
+// in the language the app shows.
+//
+// Model source label when parsed from the session transcript.
+func ChatModelSourceTranscript() string {
+	return Catalog.Say("chatModelSourceTranscript", nil)
+}
+
+// ChatModelSourceTranscript says "From transcript"
+// in the language of msgs.
+//
+// Model source label when parsed from the session transcript.
+func (msgs Messages) ChatModelSourceTranscript() string {
+	return Catalog.Format(msgs.locale, "chatModelSourceTranscript", nil)
+}
+
+// ChatModelContextUsage says "Context: {used} / {window} ({percent}%)"
+// in the language the app shows.
+//
+// Context window usage line inside the read-only model info popover.
+func ChatModelContextUsage(used string, window string, percent int) string {
+	return Catalog.Say("chatModelContextUsage", map[string]any{"used": used, "window": window, "percent": percent})
+}
+
+// ChatModelContextUsage says "Context: {used} / {window} ({percent}%)"
+// in the language of msgs.
+//
+// Context window usage line inside the read-only model info popover.
+func (msgs Messages) ChatModelContextUsage(used string, window string, percent int) string {
+	return Catalog.Format(msgs.locale, "chatModelContextUsage", map[string]any{"used": used, "window": window, "percent": percent})
+}
+
+// ChatModelReadOnlyHint says "Model and effort are read-only here to stay in sync with the active CLI session."
+// in the language the app shows.
+//
+// Explanation note inside the read-only model popover.
+func ChatModelReadOnlyHint() string {
+	return Catalog.Say("chatModelReadOnlyHint", nil)
+}
+
+// ChatModelReadOnlyHint says "Model and effort are read-only here to stay in sync with the active CLI session."
+// in the language of msgs.
+//
+// Explanation note inside the read-only model popover.
+func (msgs Messages) ChatModelReadOnlyHint() string {
+	return Catalog.Format(msgs.locale, "chatModelReadOnlyHint", nil)
+}
+
+// ChatSwitchModelInTerminal says "Switch in Terminal"
+// in the language the app shows.
+//
+// Button inside the model popover that switches back to Terminal view to
+// change the model.
+func ChatSwitchModelInTerminal() string {
+	return Catalog.Say("chatSwitchModelInTerminal", nil)
+}
+
+// ChatSwitchModelInTerminal says "Switch in Terminal"
+// in the language of msgs.
+//
+// Button inside the model popover that switches back to Terminal view to
+// change the model.
+func (msgs Messages) ChatSwitchModelInTerminal() string {
+	return Catalog.Format(msgs.locale, "chatSwitchModelInTerminal", nil)
+}
+
+// ChatTodoProgress says "{done}/{total} tasks"
+// in the language the app shows.
+//
+// Progress summary shown on the collapsible Chat Todo bar.
+func ChatTodoProgress(done int, total int) string {
+	return Catalog.Say("chatTodoProgress", map[string]any{"done": done, "total": total})
+}
+
+// ChatTodoProgress says "{done}/{total} tasks"
+// in the language of msgs.
+//
+// Progress summary shown on the collapsible Chat Todo bar.
+func (msgs Messages) ChatTodoProgress(done int, total int) string {
+	return Catalog.Format(msgs.locale, "chatTodoProgress", map[string]any{"done": done, "total": total})
+}
+
+// ChatTodoAllDone says "All tasks completed"
+// in the language the app shows.
+//
+// Summary shown on the Chat Todo bar when every task is completed.
+func ChatTodoAllDone() string {
+	return Catalog.Say("chatTodoAllDone", nil)
+}
+
+// ChatTodoAllDone says "All tasks completed"
+// in the language of msgs.
+//
+// Summary shown on the Chat Todo bar when every task is completed.
+func (msgs Messages) ChatTodoAllDone() string {
+	return Catalog.Format(msgs.locale, "chatTodoAllDone", nil)
+}
+
+// ChatPermTitle says "Permission required: {tool}"
+// in the language the app shows.
+//
+// Header title of an inline tool permission approval card in Chat view.
+func ChatPermTitle(tool string) string {
+	return Catalog.Say("chatPermTitle", map[string]any{"tool": tool})
+}
+
+// ChatPermTitle says "Permission required: {tool}"
+// in the language of msgs.
+//
+// Header title of an inline tool permission approval card in Chat view.
+func (msgs Messages) ChatPermTitle(tool string) string {
+	return Catalog.Format(msgs.locale, "chatPermTitle", map[string]any{"tool": tool})
+}
+
+// ChatPermAllow says "Allow"
+// in the language the app shows.
+//
+// Button to allow a pending tool permission once.
+func ChatPermAllow() string {
+	return Catalog.Say("chatPermAllow", nil)
+}
+
+// ChatPermAllow says "Allow"
+// in the language of msgs.
+//
+// Button to allow a pending tool permission once.
+func (msgs Messages) ChatPermAllow() string {
+	return Catalog.Format(msgs.locale, "chatPermAllow", nil)
+}
+
+// ChatPermAllowRound says "Allow this round"
+// in the language the app shows.
+//
+// Button to allow similar tool permissions for the current session or round
+// when eligible.
+func ChatPermAllowRound() string {
+	return Catalog.Say("chatPermAllowRound", nil)
+}
+
+// ChatPermAllowRound says "Allow this round"
+// in the language of msgs.
+//
+// Button to allow similar tool permissions for the current session or round
+// when eligible.
+func (msgs Messages) ChatPermAllowRound() string {
+	return Catalog.Format(msgs.locale, "chatPermAllowRound", nil)
+}
+
+// ChatPermDeny says "Deny"
+// in the language the app shows.
+//
+// Button to deny a pending tool permission.
+func ChatPermDeny() string {
+	return Catalog.Say("chatPermDeny", nil)
+}
+
+// ChatPermDeny says "Deny"
+// in the language of msgs.
+//
+// Button to deny a pending tool permission.
+func (msgs Messages) ChatPermDeny() string {
+	return Catalog.Format(msgs.locale, "chatPermDeny", nil)
+}
+
+// ChatPermShowCommand says "Show full command"
+// in the language the app shows.
+//
+// Toggle button to expand the full command on a permission approval card.
+func ChatPermShowCommand() string {
+	return Catalog.Say("chatPermShowCommand", nil)
+}
+
+// ChatPermShowCommand says "Show full command"
+// in the language of msgs.
+//
+// Toggle button to expand the full command on a permission approval card.
+func (msgs Messages) ChatPermShowCommand() string {
+	return Catalog.Format(msgs.locale, "chatPermShowCommand", nil)
+}
+
+// ChatPermHideCommand says "Hide full command"
+// in the language the app shows.
+//
+// Toggle button to collapse the full command on a permission approval card.
+func ChatPermHideCommand() string {
+	return Catalog.Say("chatPermHideCommand", nil)
+}
+
+// ChatPermHideCommand says "Hide full command"
+// in the language of msgs.
+//
+// Toggle button to collapse the full command on a permission approval card.
+func (msgs Messages) ChatPermHideCommand() string {
+	return Catalog.Format(msgs.locale, "chatPermHideCommand", nil)
+}
+
+// ChatPermBlockedWarning says "Command segments requiring approval: {segments}"
+// in the language the app shows.
+//
+// Neutral detail line on a permission approval card listing command
+// segments that require explicit approval.
+func ChatPermBlockedWarning(segments string) string {
+	return Catalog.Say("chatPermBlockedWarning", map[string]any{"segments": segments})
+}
+
+// ChatPermBlockedWarning says "Command segments requiring approval: {segments}"
+// in the language of msgs.
+//
+// Neutral detail line on a permission approval card listing command
+// segments that require explicit approval.
+func (msgs Messages) ChatPermBlockedWarning(segments string) string {
+	return Catalog.Format(msgs.locale, "chatPermBlockedWarning", map[string]any{"segments": segments})
+}
+
+// ChatPermResolvedElsewhere says "{status} ({source})"
+// in the language the app shows.
+//
+// Feedback shown when a permission request was already resolved on another
+// client with a known source.
+func ChatPermResolvedElsewhere(status string, source string) string {
+	return Catalog.Say("chatPermResolvedElsewhere", map[string]any{"status": status, "source": source})
+}
+
+// ChatPermResolvedElsewhere says "{status} ({source})"
+// in the language of msgs.
+//
+// Feedback shown when a permission request was already resolved on another
+// client with a known source.
+func (msgs Messages) ChatPermResolvedElsewhere(status string, source string) string {
+	return Catalog.Format(msgs.locale, "chatPermResolvedElsewhere", map[string]any{"status": status, "source": source})
+}
+
+// ChatPermResolvedAllowed says "Allowed"
+// in the language the app shows.
+//
+// Resolved permission status when allowed once.
+func ChatPermResolvedAllowed() string {
+	return Catalog.Say("chatPermResolvedAllowed", nil)
+}
+
+// ChatPermResolvedAllowed says "Allowed"
+// in the language of msgs.
+//
+// Resolved permission status when allowed once.
+func (msgs Messages) ChatPermResolvedAllowed() string {
+	return Catalog.Format(msgs.locale, "chatPermResolvedAllowed", nil)
+}
+
+// ChatPermResolvedAllowedRound says "Allowed for this round"
+// in the language the app shows.
+//
+// Resolved permission status when allowed for the current round.
+func ChatPermResolvedAllowedRound() string {
+	return Catalog.Say("chatPermResolvedAllowedRound", nil)
+}
+
+// ChatPermResolvedAllowedRound says "Allowed for this round"
+// in the language of msgs.
+//
+// Resolved permission status when allowed for the current round.
+func (msgs Messages) ChatPermResolvedAllowedRound() string {
+	return Catalog.Format(msgs.locale, "chatPermResolvedAllowedRound", nil)
+}
+
+// ChatPermResolvedAllowedSession says "Allowed for this session"
+// in the language the app shows.
+//
+// Resolved permission status when allowed for the session.
+func ChatPermResolvedAllowedSession() string {
+	return Catalog.Say("chatPermResolvedAllowedSession", nil)
+}
+
+// ChatPermResolvedAllowedSession says "Allowed for this session"
+// in the language of msgs.
+//
+// Resolved permission status when allowed for the session.
+func (msgs Messages) ChatPermResolvedAllowedSession() string {
+	return Catalog.Format(msgs.locale, "chatPermResolvedAllowedSession", nil)
+}
+
+// ChatPermResolvedDenied says "Denied"
+// in the language the app shows.
+//
+// Resolved permission status when denied.
+func ChatPermResolvedDenied() string {
+	return Catalog.Say("chatPermResolvedDenied", nil)
+}
+
+// ChatPermResolvedDenied says "Denied"
+// in the language of msgs.
+//
+// Resolved permission status when denied.
+func (msgs Messages) ChatPermResolvedDenied() string {
+	return Catalog.Format(msgs.locale, "chatPermResolvedDenied", nil)
+}
+
+// ChatPermResolvedCancelled says "Cancelled"
+// in the language the app shows.
+//
+// Resolved permission status when cancelled.
+func ChatPermResolvedCancelled() string {
+	return Catalog.Say("chatPermResolvedCancelled", nil)
+}
+
+// ChatPermResolvedCancelled says "Cancelled"
+// in the language of msgs.
+//
+// Resolved permission status when cancelled.
+func (msgs Messages) ChatPermResolvedCancelled() string {
+	return Catalog.Format(msgs.locale, "chatPermResolvedCancelled", nil)
+}
+
+// ChatPermResolvedHandledInTerminal says "Handled in terminal"
+// in the language the app shows.
+//
+// Resolved permission status when released back to and handled in the
+// desktop terminal.
+func ChatPermResolvedHandledInTerminal() string {
+	return Catalog.Say("chatPermResolvedHandledInTerminal", nil)
+}
+
+// ChatPermResolvedHandledInTerminal says "Handled in terminal"
+// in the language of msgs.
+//
+// Resolved permission status when released back to and handled in the
+// desktop terminal.
+func (msgs Messages) ChatPermResolvedHandledInTerminal() string {
+	return Catalog.Format(msgs.locale, "chatPermResolvedHandledInTerminal", nil)
+}
+
+// ChatPermResolvedTimedOut says "Timed out (returned to terminal)"
+// in the language the app shows.
+//
+// Resolved permission status when approval timed out and returned to the
+// terminal.
+func ChatPermResolvedTimedOut() string {
+	return Catalog.Say("chatPermResolvedTimedOut", nil)
+}
+
+// ChatPermResolvedTimedOut says "Timed out (returned to terminal)"
+// in the language of msgs.
+//
+// Resolved permission status when approval timed out and returned to the
+// terminal.
+func (msgs Messages) ChatPermResolvedTimedOut() string {
+	return Catalog.Format(msgs.locale, "chatPermResolvedTimedOut", nil)
+}
+
+// ChatTimelineTurnLabel says "Turn {index}: {preview}"
+// in the language the app shows.
+//
+// Tooltip and accessibility label for a user turn dot on the right-edge
+// timeline rail.
+func ChatTimelineTurnLabel(index int, preview string) string {
+	return Catalog.Say("chatTimelineTurnLabel", map[string]any{"index": index, "preview": preview})
+}
+
+// ChatTimelineTurnLabel says "Turn {index}: {preview}"
+// in the language of msgs.
+//
+// Tooltip and accessibility label for a user turn dot on the right-edge
+// timeline rail.
+func (msgs Messages) ChatTimelineTurnLabel(index int, preview string) string {
+	return Catalog.Format(msgs.locale, "chatTimelineTurnLabel", map[string]any{"index": index, "preview": preview})
+}
+
 // InstructionsTab says "Instructions"
 // in the language the app shows.
 //

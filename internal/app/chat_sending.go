@@ -27,7 +27,9 @@ var (
 // chatSendingItem 表示桌面 Composer 已发出、尚未在 transcript 落盘的一条乐观用户消息。
 type chatSendingItem struct {
 	ID          string
-	Text        string
+	Text        string   // 注入目标终端的权威文本（远端上传后同步为远端路径，供 SessionChatPending 与文本对账使用）
+	Caption     string   // 用户原始正文（不含临时图片路径，供乐观气泡展示及含 image-ref 落盘消息对账）
+	ImagePaths  []string // 乐观展示的本地图片路径（不含非图普通文件）
 	RequestID   string
 	AfterID     string
 	SentAt      time.Time
@@ -53,25 +55,57 @@ func (st *chatStoreState) ShownAs(id string) string {
 	return id
 }
 
-// Send 立即插入一条乐观用户消息，返回其发送 ID 供 Sent / Unsend 后续收口。
+// Send 立即插入一条纯文本乐观用户消息，返回其发送 ID 供 Sent / Unsend 后续收口。
 func (s *chatStore) Send(text, requestID string) string {
+	return s.SendWithAttachments(text, text, requestID, nil)
+}
+
+// SendWithAttachments 立即插入一条可携带图片附件的乐观用户消息，分开保存注入正文与展示正文。
+func (s *chatStore) SendWithAttachments(payload, caption, requestID string, imagePaths []string) string {
 	id := "sending:" + strconv.FormatInt(chatSendSeq.Add(1), 10)
+	imgs := slices.Clone(imagePaths)
 	s.set(func(st *chatStoreState) {
 		afterID := ""
 		if n := len(st.Messages); n > 0 {
 			afterID = st.Messages[n-1].ID
 		}
 		item := chatSendingItem{
-			ID:        id,
-			Text:      text,
-			RequestID: requestID,
-			AfterID:   afterID,
-			SentAt:    time.Now(),
+			ID:         id,
+			Text:       payload,
+			Caption:    strings.TrimSpace(caption),
+			ImagePaths: imgs,
+			RequestID:  requestID,
+			AfterID:    afterID,
+			SentAt:     time.Now(),
 		}
 		st.Sending = append(slices.Clone(st.Sending), item)
 		st.AppendCount++
 	})
 	return id
+}
+
+// UpdateSendPayload 在远端附件上传完成后同步更新乐观发送项的目标注入文本，
+// 确保远端 transcript 对账与 SessionChatPending 滞留核验均使用真实远端路径。
+func (s *chatStore) UpdateSendPayload(id, payload string) {
+	if id == "" || payload == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.closed || !slices.ContainsFunc(s.state.Sending, func(it chatSendingItem) bool { return it.ID == id }) {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	s.set(func(st *chatStoreState) {
+		next := slices.Clone(st.Sending)
+		for i := range next {
+			if next[i].ID == id {
+				next[i].Text = payload
+				st.Sending = next
+				return
+			}
+		}
+	})
 }
 
 // Sent 标记消息已由常驻进程接收，启动 linger 兜底定时器：
@@ -192,8 +226,33 @@ func (s *chatStore) clearSendingLocked(st *chatStoreState) {
 }
 
 type chatUserArrival struct {
-	id   string
-	text string
+	id       string
+	text     string
+	imgCount int
+}
+
+func chatMessageImageCount(m history.ChatMessage) int {
+	n := 0
+	for _, b := range m.Blocks {
+		if b.Type == "image-ref" {
+			n++
+		}
+	}
+	return n
+}
+
+func chatSendingMatchesArrival(it chatSendingItem, arrText string, arrImgCount int) bool {
+	key := chatSendKey(arrText)
+	if key != "" && chatSendKey(it.Text) == key {
+		return true
+	}
+	// 带图片附件的消息落盘后常把图片拆成 image-ref 块而正文仅剩 caption（纯图消息正文可为空）。
+	if len(it.ImagePaths) > 0 && arrImgCount > 0 {
+		if chatSendKey(it.Caption) == key {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *chatStore) collectNewUserArrivalsLocked(fresh []history.ChatMessage) []chatUserArrival {
@@ -203,8 +262,9 @@ func (s *chatStore) collectNewUserArrivalsLocked(fresh []history.ChatMessage) []
 			continue
 		}
 		text := chatMessagePlainText(m)
-		if text != "" {
-			out = append(out, chatUserArrival{id: m.ID, text: text})
+		imgs := chatMessageImageCount(m)
+		if text != "" || imgs > 0 {
+			out = append(out, chatUserArrival{id: m.ID, text: text, imgCount: imgs})
 		}
 	}
 	return out
@@ -224,9 +284,10 @@ func (s *chatStore) reconcileArrivalsLocked(st *chatStoreState, arrivals []chatU
 		if len(sending) == 0 {
 			break
 		}
-		key := chatSendKey(arr.text)
-		// 仅做规范化正文精确匹配，绝不对无关来源消息（如手机/飞书/终端 A 面）盲目核销队首或 Unconfirmed 告警项。
-		idx := slices.IndexFunc(sending, func(it chatSendingItem) bool { return chatSendKey(it.Text) == key })
+		// 仅做精确正文或图文对账匹配，绝不对无关来源消息（如手机/飞书/终端 A 面）盲目核销队首或 Unconfirmed 告警项。
+		idx := slices.IndexFunc(sending, func(it chatSendingItem) bool {
+			return chatSendingMatchesArrival(it, arr.text, arr.imgCount)
+		})
 		if idx < 0 {
 			continue
 		}
@@ -275,7 +336,6 @@ func (s *chatStore) reconcilePageLocked(st *chatStoreState) {
 				needRecentTimestamp = true
 			}
 		}
-		key := chatSendKey(it.Text)
 		cutoff := it.SentAt.Add(-2 * time.Second)
 		for i := from; i < len(st.Messages); i++ {
 			m := st.Messages[i]
@@ -290,7 +350,7 @@ func (s *chatStore) reconcilePageLocked(st *chatStoreState) {
 					continue
 				}
 			}
-			if chatSendKey(chatMessagePlainText(m)) == key {
+			if chatSendingMatchesArrival(it, chatMessagePlainText(m), chatMessageImageCount(m)) {
 				sentAs[m.ID] = it.ID
 				if t := s.lingerTimers[it.ID]; t != nil {
 					t.Stop()

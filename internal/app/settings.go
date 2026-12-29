@@ -1016,6 +1016,25 @@ func (a *app) windowLayoutSettings() {
 			})
 		})
 		settingsDivider()
+		defaultViewSel := 0
+		if owner.state.DefaultSessionView == sessionViewChat {
+			defaultViewSel = 1
+		}
+		settingsFormRow(m.SettingsDefaultSessionViewLabel(), m.SettingsDefaultSessionViewNote(), func() {
+			segmented(&defaultViewSel, m.SettingsDefaultSessionViewLabel(), m.CardViewTabTerminal(), m.CardViewTabChat()).
+				Key("default-session-view").OnChange(func() {
+				next := sessionViewTerminal
+				if defaultViewSel == 1 {
+					next = sessionViewChat
+				}
+				if owner.state.DefaultSessionView != next {
+					owner.state.DefaultSessionView = next
+					owner.saveState()
+					owner.markCardModeDirty()
+				}
+			})
+		})
+		settingsDivider()
 		owner.settingsSwitchRow("inactive-pane-dim", m.SettingsInactivePaneDimLabel(), "", owner.state.InactivePaneDim, owner.setInactivePaneDim)
 		settingsDivider()
 		a.settingsSwitchRow("proj-meta", m.SettingsProjectMeta(), "", !a.state.ProjectMetaHidden, func(on bool) {

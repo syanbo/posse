@@ -32,8 +32,8 @@ var (
 const (
 	// cardStreamTopPad 为顶部居中浮动状态胶囊让出呼吸空间，避免首条消息被遮挡。
 	cardStreamTopPad = 56
-	// cardStreamBottomPad 为阅读流底部保留舒适留白，并在浮卡出现时避让不压文字。
-	cardStreamBottomPad = 88
+	// cardStreamBottomPad 为阅读流底部保留舒适留白（底部输入与浮层已迁入独立 flex 停靠区，不再盖住正文）。
+	cardStreamBottomPad = 24
 	// maxKeptCardViews 限制后台驻留的未挂载 B 面会话缓存上限，避免多终端切换造成内存无界增长。
 	maxKeptCardViews = 8
 	// maxChatMDCache 限制单个会话缓存的已解析 Markdown AST 条目上限。
@@ -66,8 +66,24 @@ type sessionCardView struct {
 	lastGen            int
 	lastPrependSeq     uint64
 	pendingAnchorMsgID string
+	pendingScrollMsgID string
+	flashMsgID         string
+	flashUntil         time.Time
+	flashStop          func()
 	chatSessionID      string
 	chatTranscriptPath string
+
+	// M3 双向交互输入与覆盖层状态
+	comp             chatComposerState
+	compSig          *ui.Signal[uint64]
+	todoCollapsed    bool
+	todoLastSig      uint64
+	permBusy         map[string]bool
+	permErr          map[string]string
+	permExpanded     map[string]bool
+	permFeedback     string
+	permFeedbackStop func()
+	permUIRev        uint64
 
 	// 旧版回退路径（history.show，供不支持 session.chat.v1 的旧常驻进程使用）
 	req             uint64
@@ -130,6 +146,7 @@ type cardTranscriptRow struct {
 	opened        bool
 	sending       bool
 	unconfirmed   bool
+	flash         bool
 	loadingOlder  bool
 	agent         string
 	sessionKey    string
@@ -235,6 +252,7 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 	if cv.atEndSig == nil {
 		cv.atEndSig = ui.NewSignal(true)
 	}
+	cv.initComposer(a.state.ChatDrafts[termID])
 	return cv
 }
 
@@ -272,6 +290,7 @@ func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
 					cv.opened = nil
 					cv.mdCache = nil
 					cv.pendingAnchorMsgID = ""
+					cv.resetTodoState()
 					cv.closeChatImages()
 					cv.chatSessionID = st.SessionID
 					cv.chatTranscriptPath = st.TranscriptPath
@@ -503,6 +522,9 @@ func (a *app) releaseCardViewData(termID string) {
 	cv.opened = nil
 	cv.mdCache = nil
 	cv.pendingAnchorMsgID = ""
+	cv.cancelAllChatTimers()
+	cv.cleanupOwnedAttachments()
+	cv.resetComposerRuntime()
 	cv.chatSessionID = ""
 	cv.chatTranscriptPath = ""
 	cv.lastGen = 0
@@ -523,6 +545,8 @@ func (a *app) pauseCardView(termID string) {
 		cv.store.Stop()
 		cv.pruneMDCache()
 	}
+	a.flushChatDraft(termID, cv)
+	cv.clearOverlayTimers()
 	cv.closeChatImages()
 	cv.listEl = nil
 	a.releaseLegacyCardViewData(termID)
@@ -591,6 +615,7 @@ func (a *app) dropCardView(termID string) {
 		a.saveStateFile()
 	}
 	a.releaseCardViewData(termID)
+	a.dropChatDraft(termID)
 	delete(a.cardViews, termID)
 	if hadMode || hadPersisted || wasMounted {
 		// 若终端本身仍打开（例如 Agent 退出回到纯 shell）且位于当前焦点格，把焦点归还给 A 面 PTY。
@@ -628,6 +653,7 @@ func (a *app) pruneCardViews() {
 			a.saveStateFile()
 		}
 	}
+	a.pruneChatDrafts()
 }
 
 // closeAllCardViews 在切换目标主机或控制身份变更时停止全部 B 面订阅/轮询并释放缓存；
@@ -665,7 +691,7 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 
 	a.startCardView(termID, cv)
 
-	box := ui.Box().Key("session-card:"+termID).Style(
+	box := ui.Column().Key("session-card:"+termID).Style(
 		style.Grow(1),
 		style.MinHeight(0),
 		style.Background(func() style.Color {
@@ -678,19 +704,58 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 		return a.cardPaneKey(wsID, termID, ev)
 	})
 	box.Children(func() {
-		a.cardTranscriptBody(c, termID, cv)
-		a.cardFloatingCapsule(c, termID, cv)
-		a.cardBottomOverlays(c, termID, cv)
-		a.reactive(func() {
-			_, liveCur := a.findTerminal(termID)
-			if liveCur == nil {
-				return
+		// 上半区：居中对话流 + 顶部胶囊 + 右侧迷你轮次导轨 + 回到底部/实时草稿/斜杠补全浮层 + 右上角会话按钮
+		ui.Box().Key("session-card-stage:"+termID).Style(
+			style.Grow(1),
+			style.MinHeight(0),
+			style.Width(style.Fill),
+			style.Overflow(style.Clip),
+		).Children(func() {
+			a.cardTranscriptBody(c, termID, cv)
+			a.cardFloatingCapsule(c, termID, cv)
+			a.cardStreamFloatingFooter(c, cv)
+			a.chatSlashFloatingOverlay(c, termID, cv)
+			a.reactive(func() {
+				_, liveCur := a.findTerminal(termID)
+				if liveCur == nil {
+					return
+				}
+				rightmost := paneIdx >= 0 && paneIdx < len(a.cols) && a.cols[paneIdx].right
+				if col := a.colOf(termID); col >= 0 && col < len(a.cols) {
+					rightmost = a.cols[col].right
+				}
+				a.chatTimelineRail(c, cv, rightmost)
+				a.sessionButtons(liveCur, rightmost)
+			})
+		})
+
+		// 下半区：结构化停靠栈（Todo 条 + 权限审批卡 + 非 hook 等待卡 + 多行 Composer），绝不遮挡正文末行
+		ui.Column().Key("session-card-dock:"+termID).Style(
+			style.Width(style.Fill),
+			style.Padding(0, 0, 12, 0),
+			style.Gap(8),
+			style.NoShrink(true),
+		).Children(func() {
+			a.chatTodoBar(c, cv)
+			a.chatPermissionCards(c, termID, cv)
+			a.cardWaitingBannerCard(c, termID, cv)
+			type composerMountKey struct {
+				interactive bool
+				theme       *ui.Theme
+				locale      string
 			}
-			rightmost := paneIdx >= 0 && paneIdx < len(a.cols) && a.cols[paneIdx].right
-			if col := a.colOf(termID); col >= 0 && col < len(a.cols) {
-				rightmost = a.cols[col].right
-			}
-			a.sessionButtons(liveCur, rightmost)
+			ui.DynamicOn(func() composerMountKey {
+				a.sigs.cardViewSig().Get()
+				return composerMountKey{
+					interactive: cv.usingChatStore(),
+					theme:       currentTheme(c),
+					locale:      c.Locale(),
+				}
+			}, func(k composerMountKey) {
+				if k.interactive {
+					a.chatComposerDock(c, termID, cv)
+				}
+			})
 		})
 	})
 
@@ -824,7 +889,7 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 		k.status = a.cardDisplayStatus(*t)
 		return k
 	}, func(k capsuleKey) {
-		if k.agent == "" || !k.hasMessages {
+		if k.agent == "" {
 			return
 		}
 		_, p := curPalette()
@@ -851,8 +916,8 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 		ui.Row().Key("card-capsule-wrap").Style(
 			style.Position(style.Absolute),
 			style.Top(12),
-			style.Left(0),
-			style.Right(0),
+			style.Left(48),
+			style.Right(64),
 			style.Justify(style.Center),
 		).PassThrough(true).Children(func() {
 			h := sz(28)
@@ -865,7 +930,9 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 				style.BorderWidth(hairline),
 				style.BorderColor(p.line),
 				style.Align(style.Center),
-				style.NoShrink(true),
+				style.MaxWidth(style.Percent(100)),
+				style.Shrink(1),
+				style.MinWidth(0),
 			)
 			elevFloat(pill)
 			pill.Children(func() {
@@ -873,8 +940,12 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 				a.chatCapsuleLiveStatus(cv)
 				smallText("·", p.faint)
 				smallText(agentTitle(liveTerm.Agent), style.Palette.TextMuted, style.SingleLine(true), style.NoShrink(true))
+				if k.hasMessages {
+					smallText("·", p.faint)
+					a.cardToolsCapsuleToggle(cv)
+				}
 				smallText("·", p.faint)
-				a.cardToolsCapsuleToggle(cv)
+				a.cardViewSegmentedToggle(termID)
 			})
 		})
 	})
@@ -898,12 +969,12 @@ func (a *app) chatCapsuleLiveStatus(cv *sessionCardView) {
 	})
 }
 
-// cardBottomOverlays 把底部三类浮层（回到底部、实时草稿卡、等待处理卡）归入同一纵向栈，
-// 各自独立响应所属局部信号，彻底避免彼此重叠。
-func (a *app) cardBottomOverlays(c *ui.Context, termID string, cv *sessionCardView) {
-	ui.Column().Key("card-bottom-overlays").Style(
+// cardStreamFloatingFooter 把阅读区底部的「回到底部」胶囊与流式实时草稿卡归入同一纵向栈，
+// 停靠在底部输入区之上，彼此独立响应局部信号且绝不重叠。
+func (a *app) cardStreamFloatingFooter(c *ui.Context, cv *sessionCardView) {
+	ui.Column().Key("card-stream-footer-overlays").Style(
 		style.Position(style.Absolute),
-		style.Bottom(16),
+		style.Bottom(12),
 		style.Left(0),
 		style.Right(0),
 		style.Align(style.Center),
@@ -912,7 +983,6 @@ func (a *app) cardBottomOverlays(c *ui.Context, termID string, cv *sessionCardVi
 	).PassThrough(true).Children(func() {
 		a.cardJumpLatestPill(cv)
 		a.chatLiveDraftCard(c, cv)
-		a.cardWaitingBannerCard(c, termID)
 	})
 }
 
@@ -1244,11 +1314,23 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 		}
 	})
 
-	// 注册在 ui.List 之后：同一帧内 bindItems 先把 lastRows 写入列表，再对齐前插锚点行，
-	// 避免按钮行 "__load_older__" 锚定在第 0 行导致向上翻页后视口跳到新页最顶端。
+	// 注册在 ui.List 之后：同一帧内 bindItems 先把 lastRows 写入列表，再对齐前插锚点行或轮次导轨跳转目标。
 	ui.Watch(a.sigs.cardViewSig().Get, func(_, _ uint64) {
+		if !list.Valid() {
+			return
+		}
+		if scrollID := cv.pendingScrollMsgID; scrollID != "" {
+			cv.pendingScrollMsgID = ""
+			idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
+				return r.kind != cardRowLoadOlder && r.msgID == scrollID
+			})
+			if idx >= 0 {
+				list.HoldPlace()
+				list.ScrollTo(idx, style.Start)
+			}
+		}
 		anchorID := cv.pendingAnchorMsgID
-		if anchorID == "" || !list.Valid() {
+		if anchorID == "" {
 			return
 		}
 		cv.pendingAnchorMsgID = ""
@@ -1563,6 +1645,7 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			i = j
 			continue
 		}
+		flash := cv.flashMsgID != "" && e.msgID == cv.flashMsgID && time.Now().Before(cv.flashUntil)
 		rows = append(rows, cardTranscriptRow{
 			id:         e.id,
 			origID:     e.origID,
@@ -1572,6 +1655,7 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			text:       e.text,
 			imagePaths: strings.Join(e.images, "\x00"),
 			atUnixNano: e.atUnixNano,
+			flash:      flash,
 			agent:      ag,
 			sessionKey: sKey,
 			mdSize:     mdSz,
@@ -1586,13 +1670,18 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 		if !s.SentAt.IsZero() {
 			atNano = s.SentAt.UnixNano()
 		}
+		displayText := s.Text
+		if len(s.ImagePaths) > 0 {
+			displayText = s.Caption
+		}
 		rows = append(rows, cardTranscriptRow{
 			id:          s.ID,
 			origID:      s.ID,
 			msgID:       s.ID,
 			kind:        cardRowSending,
 			role:        "user",
-			text:        s.Text,
+			text:        displayText,
+			imagePaths:  strings.Join(s.ImagePaths, "\x00"),
 			atUnixNano:  atNano,
 			sending:     true,
 			unconfirmed: s.Unconfirmed,
@@ -1778,6 +1867,9 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 			if t.Dark {
 				bg = p.raised
 			}
+			if it.flash {
+				bg = soft(t, p.honey)
+			}
 			border := p.line
 			if it.unconfirmed {
 				border = p.honey
@@ -1803,7 +1895,16 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 					a.renderChatImageRefs(termID, cv, it.imagePaths)
 				}
 				if it.unconfirmed {
-					smallText(L().CardUnconfirmedSend(), p.honey)
+					m := L()
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						smallText(m.CardUnconfirmedSend(), p.honey)
+						pressable(compactButton(m.ChatResendEnter())).Key("chat-resend-enter-" + it.id).OnClick(func() {
+							a.resendChatEnter(termID, cv)
+						})
+						pressable(compactButton(m.CardHandleInTerminal())).Key("chat-unconfirmed-term-" + it.id).OnClick(func() {
+							a.setCardMode(termID, false)
+						})
+					})
 				}
 			})
 
@@ -1967,8 +2068,9 @@ func findTranscriptRun(d *historyDetail, startSeq int, role string) []history.Me
 	return d.Messages[idx:end]
 }
 
-// cardWaitingBannerCard 仅在 Agent 等待确认或交互输入时于底部浮层栈中展示琥珀操作卡，平时完全不占画面。
-func (a *app) cardWaitingBannerCard(c *ui.Context, termID string) {
+// cardWaitingBannerCard 在非 hook 等待确认或交互输入时展示琥珀操作卡；
+// 若已由结构化权限审批卡承接（len(st.Permissions) > 0），自动让位避免重复提示。
+func (a *app) cardWaitingBannerCard(c *ui.Context, termID string, cv *sessionCardView) {
 	type waitKey struct {
 		waiting bool
 		msg     string
@@ -1978,11 +2080,15 @@ func (a *app) cardWaitingBannerCard(c *ui.Context, termID string) {
 	}
 	ui.DynamicOn(func() waitKey {
 		a.sigs.track()
+		a.sigs.cardViewSig().Get()
 		_, t := a.findTerminal(termID)
 		k := waitKey{
 			hk:     a.keyText("toggleCardView"),
 			theme:  currentTheme(c),
 			locale: c.Locale(),
+		}
+		if cv.chatHasPendingPermissions() {
+			return k
 		}
 		if t != nil && t.Running && t.AgentState != nil && t.AgentState.Status == agent.StatusWaiting {
 			k.waiting = true
@@ -1996,24 +2102,25 @@ func (a *app) cardWaitingBannerCard(c *ui.Context, termID string) {
 		_, p := curPalette()
 		m := L()
 		msg := cmp.Or(k.msg, m.CardWaitingNotice())
-		card := ui.Row().Key("card-waiting-banner").Style(
-			style.Width(style.Fill),
-			style.MaxWidth(a.transcriptWidth()),
-			style.Background(p.raised),
-			style.BorderWidth(hairline),
-			style.BorderColor(p.line),
-			style.Radius(rCard),
-			style.Padding(8, 12),
-			style.Gap(8),
-			style.Align(style.Center),
-		)
-		elevFloat(card)
-		card.Children(func() {
-			styledIcon(iconHexAlert, smallIcon(), p.honey)
-			smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
-			tip := a.withKey(m.CardHandleInTerminal(), "toggleCardView")
-			pressable(accentButton(m.CardHandleInTerminal())).Key("card-handle-terminal").Tooltip(tip).OnClick(func() {
-				a.setCardMode(termID, false)
+		a.transcriptColumn(func() {
+			card := ui.Row().Key("card-waiting-banner").Style(
+				style.Width(style.Fill),
+				style.Background(p.raised),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+				style.Radius(rCard),
+				style.Padding(8, 12),
+				style.Gap(8),
+				style.Align(style.Center),
+			)
+			elevFloat(card)
+			card.Children(func() {
+				styledIcon(iconHexAlert, smallIcon(), p.honey)
+				smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
+				tip := a.withKey(m.CardHandleInTerminal(), "toggleCardView")
+				pressable(accentButton(m.CardHandleInTerminal())).Key("card-handle-terminal").Tooltip(tip).OnClick(func() {
+					a.setCardMode(termID, false)
+				})
 			})
 		})
 	})

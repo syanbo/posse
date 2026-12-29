@@ -147,9 +147,10 @@ type uiState struct {
 	AgentLaunch map[string]agentLaunchPref `json:"agentLaunch,omitempty"`
 	ChatLaunch  chatLaunchPref             `json:"chatLaunch,omitzero"`
 	// 会话双视图偏好：DefaultSessionView 为空或 "terminal" 表示默认终端，"chat" 表示默认对话视图；
-	// SessionViewModes 按终端 ID 记忆用户显式切换的视图（有界保存，已关闭终端自动清理）。
+	// SessionViewModes 按终端 ID 记忆用户显式切换的视图，ChatDrafts 按终端 ID 持久化纯文本草稿（均受容量上限保护并在关闭终端时清理）。
 	DefaultSessionView string            `json:"defaultSessionView,omitempty"`
 	SessionViewModes   map[string]string `json:"sessionViewModes,omitempty"`
+	ChatDrafts         map[string]string `json:"chatDrafts,omitempty"`
 	// 全屏软件屏保配置（仅本机 macOS 生效，不随 copyWindowPreferences 同步到远端主机视图）。
 	ScreenSaverStyle              string `json:"screenSaverStyle,omitempty"`              // "" / "black"（纯黑）、"clock"（极简时钟）
 	ScreenSaverAuto               string `json:"screenSaverAuto,omitempty"`               // "" / "off"（关闭）、"display"（仅亮屏时）、"always"（始终）
