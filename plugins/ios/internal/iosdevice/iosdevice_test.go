@@ -212,6 +212,130 @@ func TestExtractIPASymlinkZipSlipRejected(t *testing.T) {
 	}
 }
 
+func TestExtractIPABlocksLexicalCollapseAndForwardSymlinkEscape(t *testing.T) {
+	makeIPA := func(t *testing.T, links [][2]string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "escape.ipa")
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		hInfo := &zip.FileHeader{Name: "Payload/Evil.app/Info.plist", Method: zip.Deflate}
+		wInfo, _ := zw.CreateHeader(hInfo)
+		_, _ = wInfo.Write([]byte("ok"))
+		for _, l := range links {
+			h := &zip.FileHeader{Name: l[0], Method: zip.Store}
+			h.SetMode(os.ModeSymlink | 0o777)
+			w, _ := zw.CreateHeader(h)
+			_, _ = w.Write([]byte(l[1]))
+		}
+		_ = zw.Close()
+		_ = f.Close()
+		return p
+	}
+
+	t.Run("in-order lexical collapse", func(t *testing.T) {
+		ipa := makeIPA(t, [][2]string{
+			{"Payload/Evil.app/up", "../.."},
+			{"Payload/Evil.app/escape", "up/.."},
+		})
+		if appDir, cleanup, err := extractIPA(ipa); err == nil {
+			realEsc, _ := filepath.EvalSymlinks(filepath.Join(appDir, "escape"))
+			if cleanup != nil {
+				cleanup()
+			}
+			t.Fatalf("extractIPA allowed lexical-collapse symlink escape (resolved=%q)", realEsc)
+		}
+	})
+
+	t.Run("reverse-order forward symlink", func(t *testing.T) {
+		ipa := makeIPA(t, [][2]string{
+			{"Payload/Evil.app/escape", "up/.."},
+			{"Payload/Evil.app/up", "../.."},
+		})
+		if appDir, cleanup, err := extractIPA(ipa); err == nil {
+			realEsc, _ := filepath.EvalSymlinks(filepath.Join(appDir, "escape"))
+			if cleanup != nil {
+				cleanup()
+			}
+			t.Fatalf("extractIPA allowed forward-reference symlink escape (resolved=%q)", realEsc)
+		}
+	})
+
+	t.Run("escape app bundle root into Payload", func(t *testing.T) {
+		ipa := makeIPA(t, [][2]string{
+			{"Payload/Evil.app/out", ".."},
+		})
+		if _, cleanup, err := extractIPA(ipa); err == nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			t.Fatal("extractIPA allowed symlink escaping Payload/*.app into Payload")
+		}
+	})
+
+	t.Run("lexical collapse escape app bundle root", func(t *testing.T) {
+		ipa := makeIPA(t, [][2]string{
+			{"Payload/Evil.app/sub/up", ".."},
+			{"Payload/Evil.app/sub/escape", "up/.."},
+		})
+		if _, cleanup, err := extractIPA(ipa); err == nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			t.Fatal("extractIPA allowed lexical-collapse symlink escaping Payload/*.app")
+		}
+	})
+
+	t.Run("app entry itself is symlink", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "symapp.ipa")
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		h := &zip.FileHeader{Name: "Payload/Evil.app", Method: zip.Store}
+		h.SetMode(os.ModeSymlink | 0o777)
+		w, _ := zw.CreateHeader(h)
+		_, _ = w.Write([]byte(".."))
+		_ = zw.Close()
+		_ = f.Close()
+		if _, cleanup, err := extractIPA(p); err == nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			t.Fatal("extractIPA accepted Payload/Evil.app symlink as app bundle")
+		}
+	})
+
+	t.Run("symlink cycle rejected", func(t *testing.T) {
+		ipa := makeIPA(t, [][2]string{
+			{"Payload/Evil.app/a", "b"},
+			{"Payload/Evil.app/b", "a"},
+		})
+		if _, cleanup, err := extractIPA(ipa); err == nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			t.Fatal("extractIPA allowed cyclic symlink chain")
+		}
+	})
+
+	t.Run("valid framework symlink chain allowed", func(t *testing.T) {
+		ipa := makeIPA(t, [][2]string{
+			{"Payload/Evil.app/Frameworks/A.framework/Versions/Current", "A"},
+			{"Payload/Evil.app/Frameworks/A.framework/A", "Versions/Current/A"},
+			{"Payload/Evil.app/sub/info", "../Info.plist"},
+		})
+		_, cleanup, err := extractIPA(ipa)
+		if err != nil {
+			t.Fatalf("extractIPA rejected valid in-bundle framework symlinks: %v", err)
+		}
+		cleanup()
+	})
+}
+
 func TestSelectIOSMuxedCandidateMultiDevice(t *testing.T) {
 	cands := []muxedCandidate{
 		{uniqueID: "00008120-000A084C01A1A01E", name: "iPhone 15", modelID: "iOS Device"},

@@ -424,7 +424,8 @@ func extractIPA(ipaPath string) (appPath string, cleanup func(), err error) {
 		}
 		if foundApp == "" {
 			parts := strings.Split(filepath.ToSlash(rel), "/")
-			if len(parts) >= 2 && parts[0] == "Payload" && strings.HasSuffix(strings.ToLower(parts[1]), ".app") {
+			if len(parts) >= 2 && parts[0] == "Payload" && strings.HasSuffix(strings.ToLower(parts[1]), ".app") &&
+				(len(parts) > 2 || (f.FileInfo().IsDir() && f.Mode()&os.ModeSymlink == 0)) {
 				foundApp = filepath.Join(cleanRoot, "Payload", parts[1])
 			}
 		}
@@ -459,21 +460,20 @@ func extractIPA(ipaPath string) (appPath string, cleanup func(), err error) {
 				cleanup()
 				return "", nil, err
 			}
-			linkBytes, rerr := io.ReadAll(io.LimitReader(rc, 4096))
+			linkBytes, rerr := io.ReadAll(io.LimitReader(rc, maxIPASymlinkBytes+1))
 			_ = rc.Close()
 			if rerr != nil {
 				cleanup()
 				return "", nil, rerr
 			}
-			target := string(linkBytes)
-			if target == "" || strings.ContainsRune(target, 0) || filepath.IsAbs(target) {
+			if len(linkBytes) > maxIPASymlinkBytes {
 				cleanup()
-				return "", nil, fmt.Errorf("unsafe ipa symlink target %q in %q", target, f.Name)
+				return "", nil, fmt.Errorf("ipa symlink %q target exceeds %d bytes", f.Name, maxIPASymlinkBytes)
 			}
-			resolvedTarget := filepath.Clean(filepath.Join(resolvedParent, target))
-			if !isWithinDir(resolvedTarget, realRoot) {
+			target := string(linkBytes)
+			if err := resolveIPASymlinkInsideRoot(realRoot, resolvedParent, target, f.Name); err != nil {
 				cleanup()
-				return "", nil, fmt.Errorf("unsafe ipa symlink escape %q -> %q", f.Name, target)
+				return "", nil, err
 			}
 			if err := os.Symlink(target, dst); err != nil {
 				cleanup()
@@ -516,7 +516,111 @@ func extractIPA(ipaPath string) (appPath string, cleanup func(), err error) {
 		cleanup()
 		return "", nil, errors.New("ipa archive does not contain Payload/*.app")
 	}
+	payloadDir := filepath.Join(cleanRoot, "Payload")
+	if info, lerr := os.Lstat(payloadDir); lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		cleanup()
+		return "", nil, errors.New("ipa Payload entry must be a real directory")
+	}
+	if info, lerr := os.Lstat(foundApp); lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		cleanup()
+		return "", nil, errors.New("ipa Payload/*.app entry must be a real directory")
+	}
+	realApp, err := filepath.EvalSymlinks(foundApp)
+	if err != nil || realApp != filepath.Join(realRoot, "Payload", filepath.Base(foundApp)) {
+		cleanup()
+		return "", nil, errors.New("ipa Payload/*.app resolved outside Payload")
+	}
+	if err := verifyExtractedIPASymlinks(realRoot); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	if err := verifyExtractedIPASymlinks(realApp); err != nil {
+		cleanup()
+		return "", nil, err
+	}
 	return foundApp, cleanup, nil
+}
+
+const maxIPASymlinkBytes = 4096
+
+func isUnsafeIPASymlinkTarget(s string) bool {
+	return s == "" || strings.ContainsRune(s, 0) || filepath.IsAbs(s) || filepath.VolumeName(s) != "" ||
+		strings.HasPrefix(s, "/") || strings.HasPrefix(s, "\\")
+}
+
+// resolveIPASymlinkInsideRoot 按 POSIX 逐段解析 IPA 内相对符号链接目标，防止 up/.. 词法折叠与多层链式逃逸。
+func resolveIPASymlinkInsideRoot(realRoot, startDir, target, rawName string) error {
+	if isUnsafeIPASymlinkTarget(target) {
+		return fmt.Errorf("unsafe ipa symlink target %q in %q", target, rawName)
+	}
+	if !isWithinDir(startDir, realRoot) {
+		return fmt.Errorf("unsafe ipa symlink escape %q -> %q", rawName, target)
+	}
+	const maxSymlinkHops = 40
+	cur := startDir
+	hops := 0
+	queue := strings.Split(filepath.ToSlash(target), "/")
+	for len(queue) > 0 {
+		seg := queue[0]
+		queue = queue[1:]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if cur == realRoot {
+				return fmt.Errorf("unsafe ipa symlink escape %q -> %q", rawName, target)
+			}
+			cur = filepath.Dir(cur)
+			if !isWithinDir(cur, realRoot) {
+				return fmt.Errorf("unsafe ipa symlink escape %q -> %q", rawName, target)
+			}
+			continue
+		}
+		next := filepath.Join(cur, seg)
+		fi, err := os.Lstat(next)
+		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return fmt.Errorf("unsafe ipa symlink chain in %q", rawName)
+			}
+			subTarget, rerr := os.Readlink(next)
+			if rerr != nil || isUnsafeIPASymlinkTarget(subTarget) {
+				return fmt.Errorf("unsafe ipa symlink reference in %q", rawName)
+			}
+			subSegs := strings.Split(filepath.ToSlash(subTarget), "/")
+			nextQueue := make([]string, 0, len(subSegs)+len(queue))
+			nextQueue = append(nextQueue, subSegs...)
+			nextQueue = append(nextQueue, queue...)
+			queue = nextQueue
+			continue
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("unsafe ipa symlink %q: %w", rawName, err)
+		}
+		cur = next
+	}
+	if !isWithinDir(cur, realRoot) {
+		return fmt.Errorf("unsafe ipa symlink escape %q -> %q", rawName, target)
+	}
+	return nil
+}
+
+// verifyExtractedIPASymlinks 在 IPA 解压完成后全树复核符号链接，拦截倒序前向引用逃逸。
+func verifyExtractedIPASymlinks(realRoot string) error {
+	return filepath.WalkDir(realRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		target, rerr := os.Readlink(path)
+		if rerr != nil {
+			return rerr
+		}
+		rel, _ := filepath.Rel(realRoot, path)
+		return resolveIPASymlinkInsideRoot(realRoot, filepath.Dir(path), target, rel)
+	})
 }
 
 func (c Client) UninstallApp(ctx context.Context, udid, bundleID string) error {

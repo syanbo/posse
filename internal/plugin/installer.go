@@ -254,6 +254,9 @@ func InstallFromArchive(reg *Registry, archivePath, expectedSHA256, source strin
 	}
 
 	root := findPluginRootInStage(stage)
+	if err := verifyExtractedSymlinks(root); err != nil {
+		return Installed{}, err
+	}
 	m, err := LoadManifest(root)
 	if err != nil {
 		return Installed{}, err
@@ -817,7 +820,7 @@ func extractTarGz(archivePath, dstDir string) error {
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return verifyExtractedSymlinks(dstDir)
 		}
 		if err != nil {
 			return fmt.Errorf("tar read: %w", err)
@@ -867,15 +870,24 @@ func extractTarGz(archivePath, dstDir string) error {
 			if err := os.Symlink(hdr.Linkname, target); err != nil {
 				return err
 			}
+		case tar.TypeLink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+			return fmt.Errorf("archive entry %q has unsupported type %q", hdr.Name, hdr.Typeflag)
 		}
 	}
 }
 
-// validateArchiveSymlink 在真实磁盘父目录解析完成后验证符号链接目标不会逃逸解压根目录，
-// 防御多层相对符号链接串联绕过纯词法路径拼接校验（Tar-Slip / Zip-Slip）。
+const maxArchiveSymlinkBytes = 4096
+
+func isUnsafeSymlinkTarget(s string) bool {
+	return s == "" || strings.ContainsRune(s, 0) || filepath.IsAbs(s) || filepath.VolumeName(s) != "" ||
+		strings.HasPrefix(s, "/") || strings.HasPrefix(s, "\\")
+}
+
+// validateArchiveSymlink 在真实磁盘父目录解析完成后，按 POSIX 逐段规则验证符号链接目标不会逃逸解压根目录，
+// 防御多层相对符号链接串联及 up/.. 词法折叠绕过（Tar-Slip / Zip-Slip）。
 func validateArchiveSymlink(dstDir, cleanEntry, linkName, rawName string) error {
-	if filepath.IsAbs(linkName) {
-		return fmt.Errorf("archive symlink %q points to absolute path", rawName)
+	if isUnsafeSymlinkTarget(linkName) {
+		return fmt.Errorf("archive symlink %q points to unsafe path", rawName)
 	}
 	absRoot, err := filepath.Abs(dstDir)
 	if err != nil {
@@ -908,21 +920,103 @@ func validateArchiveSymlink(dstDir, cleanEntry, linkName, rawName string) error 
 		tail = append(tail, filepath.Base(probe))
 		probe = p
 	}
-	relParent, err := filepath.Rel(realRoot, realParent)
-	if err != nil || relParent == ".." || strings.HasPrefix(relParent, ".."+string(filepath.Separator)) {
+	if !pathWithinRoot(realRoot, realParent) {
 		return fmt.Errorf("archive symlink %q parent escapes root", rawName)
 	}
-	resolvedDest := filepath.Clean(filepath.Join(realParent, linkName))
-	relDest, err := filepath.Rel(realRoot, resolvedDest)
-	if err != nil || relDest == ".." || strings.HasPrefix(relDest, ".."+string(filepath.Separator)) {
+	return resolveSymlinkTargetInsideRoot(realRoot, realParent, linkName, rawName)
+}
+
+func pathWithinRoot(realRoot, p string) bool {
+	rel, err := filepath.Rel(realRoot, p)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolveSymlinkTargetInsideRoot 按 POSIX 逐段语义解析相对软链目标：
+// 绝不在展开已有软链之前调用 filepath.Clean 折叠 <name>/..，并限制跳转深度防止环路。
+func resolveSymlinkTargetInsideRoot(realRoot, startDir, linkName, rawName string) error {
+	if isUnsafeSymlinkTarget(linkName) {
+		return fmt.Errorf("archive symlink %q points to unsafe path", rawName)
+	}
+	if !pathWithinRoot(realRoot, startDir) {
 		return fmt.Errorf("archive symlink %q escapes root", rawName)
 	}
-	if relDest != "." {
-		if _, err := ResolveInside(realRoot, relDest); err != nil {
-			return fmt.Errorf("archive symlink %q escapes root", rawName)
+	const maxSymlinkHops = 40
+	cur := startDir
+	hops := 0
+	queue := strings.Split(filepath.ToSlash(linkName), "/")
+	for len(queue) > 0 {
+		seg := queue[0]
+		queue = queue[1:]
+		if seg == "" || seg == "." {
+			continue
 		}
+		if seg == ".." {
+			if cur == realRoot {
+				return fmt.Errorf("archive symlink %q escapes root", rawName)
+			}
+			cur = filepath.Dir(cur)
+			if !pathWithinRoot(realRoot, cur) {
+				return fmt.Errorf("archive symlink %q escapes root", rawName)
+			}
+			continue
+		}
+		next := filepath.Join(cur, seg)
+		fi, err := os.Lstat(next)
+		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return fmt.Errorf("archive symlink %q exceeds max hop limit", rawName)
+			}
+			subTarget, rerr := os.Readlink(next)
+			if rerr != nil || isUnsafeSymlinkTarget(subTarget) {
+				return fmt.Errorf("archive symlink %q references unsafe symlink", rawName)
+			}
+			subSegs := strings.Split(filepath.ToSlash(subTarget), "/")
+			nextQueue := make([]string, 0, len(subSegs)+len(queue))
+			nextQueue = append(nextQueue, subSegs...)
+			nextQueue = append(nextQueue, queue...)
+			queue = nextQueue
+			continue
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("archive symlink %q target invalid: %w", rawName, err)
+		}
+		cur = next
+	}
+	if !pathWithinRoot(realRoot, cur) {
+		return fmt.Errorf("archive symlink %q escapes root", rawName)
 	}
 	return nil
+}
+
+// verifyExtractedSymlinks 在归档解压完成或切换插件根目录后全树复核所有符号链接，
+// 拦截倒序前向引用软链（先写 escape -> up/..，后写 up -> ..）以及单顶层目录提升后的相对越界。
+func verifyExtractedSymlinks(rootDir string) error {
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		realRoot = absRoot
+	}
+	return filepath.WalkDir(realRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		linkName, rerr := os.Readlink(path)
+		if rerr != nil {
+			return rerr
+		}
+		rel, _ := filepath.Rel(realRoot, path)
+		return resolveSymlinkTargetInsideRoot(realRoot, filepath.Dir(path), linkName, rel)
+	})
 }
 
 func extractZip(archivePath, dstDir string) error {
@@ -951,10 +1045,13 @@ func extractZip(archivePath, dstDir string) error {
 			if err != nil {
 				return err
 			}
-			linkBytes, err := io.ReadAll(io.LimitReader(rc, 4096))
+			linkBytes, err := io.ReadAll(io.LimitReader(rc, maxArchiveSymlinkBytes+1))
 			rc.Close()
 			if err != nil {
 				return err
+			}
+			if len(linkBytes) > maxArchiveSymlinkBytes {
+				return fmt.Errorf("archive symlink %q target exceeds %d bytes", zf.Name, maxArchiveSymlinkBytes)
 			}
 			linkName := string(linkBytes)
 			if err := validateArchiveSymlink(dstDir, clean, linkName, zf.Name); err != nil {
@@ -1000,7 +1097,7 @@ func extractZip(archivePath, dstDir string) error {
 			return closeErr
 		}
 	}
-	return nil
+	return verifyExtractedSymlinks(dstDir)
 }
 
 func copyDir(src, dst string) error {

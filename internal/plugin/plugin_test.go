@@ -1311,6 +1311,213 @@ func TestExtractArchiveBlocksSymlinkChainEscape(t *testing.T) {
 	})
 }
 
+func TestExtractArchiveBlocksLexicalCollapseAndForwardSymlinkEscape(t *testing.T) {
+	makeTarGz := func(t *testing.T, entries []struct {
+		name     string
+		typeflag byte
+		link     string
+		body     string
+	}) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "test.tar.gz")
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gz := gzip.NewWriter(f)
+		tw := tar.NewWriter(gz)
+		for _, e := range entries {
+			h := &tar.Header{Name: e.name, Typeflag: e.typeflag, Linkname: e.link, Mode: 0o644, Size: int64(len(e.body))}
+			if e.typeflag == tar.TypeSymlink {
+				h.Mode = 0o777
+				h.Size = 0
+			}
+			if err := tw.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+			if e.body != "" {
+				if _, err := tw.Write([]byte(e.body)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	makeZip := func(t *testing.T, links [][2]string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "test.zip")
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		for _, l := range links {
+			h := &zip.FileHeader{Name: l[0], Method: zip.Store}
+			h.SetMode(os.ModeSymlink | 0o777)
+			w, err := zw.CreateHeader(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(l[1])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("tar.gz in-order lexical collapse", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "extract")
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		archive := makeTarGz(t, []struct {
+			name     string
+			typeflag byte
+			link     string
+			body     string
+		}{
+			{name: "sub/up", typeflag: tar.TypeSymlink, link: ".."},
+			{name: "sub/escape", typeflag: tar.TypeSymlink, link: "up/.."},
+		})
+		if err := extractTarGz(archive, dst); err == nil {
+			realEsc, _ := filepath.EvalSymlinks(filepath.Join(dst, "sub", "escape"))
+			t.Fatalf("extractTarGz allowed lexical-collapse symlink escape (resolved=%q, dst=%q)", realEsc, dst)
+		}
+	})
+
+	t.Run("tar.gz reverse-order forward symlink", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "extract")
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		archive := makeTarGz(t, []struct {
+			name     string
+			typeflag byte
+			link     string
+			body     string
+		}{
+			{name: "sub/escape", typeflag: tar.TypeSymlink, link: "up/.."},
+			{name: "sub/up", typeflag: tar.TypeSymlink, link: ".."},
+		})
+		if err := extractTarGz(archive, dst); err == nil {
+			realEsc, _ := filepath.EvalSymlinks(filepath.Join(dst, "sub", "escape"))
+			t.Fatalf("extractTarGz allowed forward-reference symlink escape (resolved=%q, dst=%q)", realEsc, dst)
+		}
+	})
+
+	t.Run("zip in-order lexical collapse", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "extract")
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		archive := makeZip(t, [][2]string{{"sub/up", ".."}, {"sub/escape", "up/.."}})
+		if err := extractZip(archive, dst); err == nil {
+			realEsc, _ := filepath.EvalSymlinks(filepath.Join(dst, "sub", "escape"))
+			t.Fatalf("extractZip allowed lexical-collapse symlink escape (resolved=%q, dst=%q)", realEsc, dst)
+		}
+	})
+
+	t.Run("InstallFromArchive single-top-dir escape", func(t *testing.T) {
+		home := t.TempDir()
+		reg, err := NewRegistry(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive := makeTarGz(t, []struct {
+			name     string
+			typeflag byte
+			link     string
+			body     string
+		}{
+			{name: "pkg/plugin.json", typeflag: tar.TypeReg, body: `{"schemaVersion":1,"id":"demo.escape","name":"Demo","version":"0.1.0","runtime":{"type":"exec","command":"bin/run.sh"},"contributes":{"cli":[{"name":"demoescape","summary":"demo"}]}}`},
+			{name: "pkg/bin/run.sh", typeflag: tar.TypeReg, body: "#!/bin/sh\necho ok\n"},
+			{name: "pkg/out", typeflag: tar.TypeSymlink, link: ".."},
+		})
+		if _, err := InstallFromArchive(reg, archive, "", "test", nil); err == nil {
+			t.Fatal("InstallFromArchive allowed single-top-dir symlink escaping plugin root")
+		}
+	})
+
+	t.Run("zip reverse-order forward symlink", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "extract")
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		archive := makeZip(t, [][2]string{{"sub/escape", "up/.."}, {"sub/up", ".."}})
+		if err := extractZip(archive, dst); err == nil {
+			t.Fatal("extractZip allowed forward-reference symlink escape")
+		}
+	})
+
+	t.Run("symlink cycle rejected", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "extract")
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		archive := makeZip(t, [][2]string{{"a", "b"}, {"b", "a"}})
+		if err := extractZip(archive, dst); err == nil {
+			t.Fatal("extractZip allowed cyclic symlink chain")
+		}
+	})
+
+	t.Run("tar hardlink rejected", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "extract")
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		archive := makeTarGz(t, []struct {
+			name     string
+			typeflag byte
+			link     string
+			body     string
+		}{
+			{name: "a.txt", typeflag: tar.TypeReg, body: "hi"},
+			{name: "hl.txt", typeflag: tar.TypeLink, link: "a.txt"},
+		})
+		if err := extractTarGz(archive, dst); err == nil {
+			t.Fatal("extractTarGz unexpectedly accepted tar hardlink")
+		}
+	})
+
+	t.Run("valid relative dotdot and dangling symlinks allowed", func(t *testing.T) {
+		home := t.TempDir()
+		reg, err := NewRegistry(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive := makeTarGz(t, []struct {
+			name     string
+			typeflag byte
+			link     string
+			body     string
+		}{
+			{name: "pkg/plugin.json", typeflag: tar.TypeReg, body: `{"schemaVersion":1,"id":"demo.validlink","name":"Demo","version":"0.1.0","runtime":{"type":"exec","command":"bin/tool"},"contributes":{"cli":[{"name":"demovalidlink","summary":"demo"}]}}`},
+			{name: "pkg/libexec/tool", typeflag: tar.TypeReg, body: "#!/bin/sh\necho ok\n"},
+			{name: "pkg/bin/tool", typeflag: tar.TypeSymlink, link: "../libexec/tool"},
+			{name: "pkg/sub/dangling", typeflag: tar.TypeSymlink, link: "../missing"},
+		})
+		if _, err := InstallFromArchive(reg, archive, "", "test", nil); err != nil {
+			t.Fatalf("InstallFromArchive rejected valid in-root relative/dangling symlinks: %v", err)
+		}
+	})
+}
+
 func TestManagerDoesNotPoisonRunningOnStartupCrash(t *testing.T) {
 	home := t.TempDir()
 	plugDir := filepath.Join(home, "plugins", "crash.init")
