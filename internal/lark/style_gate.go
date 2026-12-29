@@ -20,7 +20,7 @@ const (
 	stopSlopCheckTimeout = 8 * time.Second
 )
 
-// StyleStatus 汇报本机个人口吻文件与 stop-slop 检测器的就绪状态，供桌面设置页与 CLI 展示。
+// StyleStatus 汇报本机个人口吻文件、stop-slop 检测器与 stop-slop-zh 技能的就绪状态，供桌面设置页、分身详情页与 CLI 展示。
 type StyleStatus struct {
 	StylePath       string `json:"stylePath"`
 	StyleExists     bool   `json:"styleExists"`
@@ -28,7 +28,12 @@ type StyleStatus struct {
 	StopSlopBin     string `json:"stopSlopBin,omitempty"`
 	StopSlopVersion string `json:"stopSlopVersion,omitempty"`
 	StopSlopReady   bool   `json:"stopSlopReady"`
+	SkillPath       string `json:"skillPath,omitempty"`
+	SkillReady      bool   `json:"skillReady"`
+	SkillInstallCmd string `json:"skillInstallCmd,omitempty"`
 }
+
+const StopSlopSkillInstallCmd = "npx skills add leeguooooo/stop-slop-zh -g"
 
 // StyleHit 表示一次出站去 AI 味或群聊格式门禁的命中项。
 type StyleHit struct {
@@ -144,12 +149,34 @@ func LoadStyleProfile(customPath string) (string, string, error) {
 	return path, strings.TrimSpace(content), nil
 }
 
-// InspectStyleStatus 检查口吻文件条数与本机 stop-slop 二进制版本。
+// FindStopSlopSkill 查找本机已安装的 stop-slop-zh 技能定义文件。
+func FindStopSlopSkill() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	candidates := []string{
+		filepath.Join(home, ".agents", "skills", "stop-slop-zh", "SKILL.md"),
+		filepath.Join(home, ".claude", "skills", "stop-slop-zh", "SKILL.md"),
+		filepath.Join(home, ".codex", "skills", "stop-slop-zh", "SKILL.md"),
+		filepath.Join(home, ".gemini", "antigravity", "skills", "stop-slop-zh", "SKILL.md"),
+		filepath.Join(home, ".gemini", "config", "skills", "stop-slop-zh", "SKILL.md"),
+	}
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+// InspectStyleStatus 检查口吻文件条数、本机 stop-slop 二进制版本与 stop-slop-zh 技能安装态。
 func InspectStyleStatus(customPath string) StyleStatus {
 	path, content, err := LoadStyleProfile(customPath)
 	st := StyleStatus{
-		StylePath:   path,
-		StyleExists: err == nil && content != "",
+		StylePath:       path,
+		StyleExists:     err == nil && content != "",
+		SkillInstallCmd: StopSlopSkillInstallCmd,
 	}
 	if content != "" {
 		for _, line := range strings.Split(content, "\n") {
@@ -168,6 +195,10 @@ func InspectStyleStatus(customPath string) StyleStatus {
 			st.StopSlopVersion = strings.TrimSpace(string(out))
 			st.StopSlopReady = true
 		}
+	}
+	if sp := FindStopSlopSkill(); sp != "" {
+		st.SkillPath = sp
+		st.SkillReady = true
 	}
 	return st
 }

@@ -381,6 +381,13 @@ type botRunner struct {
 	msgReady             bool
 	cardReady            bool
 	taskReady            bool
+	needsReauth          bool
+	nextRetryAt          time.Time
+	authFailStreak       int
+	reauthWake           chan struct{}
+	testCardSentAt       time.Time
+	testCardVerified     bool
+	testCardMsgID        string
 	everMsgReady         bool
 	lastMsgDisconnectAt  time.Time
 	lastTaskDisconnectAt time.Time
@@ -570,6 +577,7 @@ type Gateway struct {
 	stopCtx           context.Context
 	stopCancel        context.CancelFunc
 	cfg               Config
+	profileOwners     map[string]string // profile -> 按应用命名空间探测并缓存的主人 open_id
 	runners           map[string]*botRunner
 	chatWatermarks    map[string]time.Time                  // botID:chatID -> 内存水位兜底（无持久 Host 时使用）
 	activeCards       map[string]*activeCard                // execID -> 正在轮询更新的进度卡
@@ -1086,22 +1094,74 @@ func (g *Gateway) Start(ctx context.Context, cfg Config) {
 
 // Reload 热加载机器人配置：停掉已删除/禁用的机器人，启动新增或变更的机器人。
 func (g *Gateway) Reload(cfg Config) {
-	// 若尚未配置主人 open_id，尝试从本机 lark-cli 自动探测（仅更新内存，不绕过 daemon 配置锁写盘）
-	if cfg.OwnerOpenID == "" && g.client != nil {
-		profile := ""
-		if len(cfg.Bots) > 0 {
-			profile = cfg.Bots[0].Profile
+	probed := map[string]string{}
+	activeProfiles := map[string]bool{}
+	for _, b := range cfg.Bots {
+		if prof := strings.TrimSpace(b.Profile); prof != "" {
+			activeProfiles[prof] = true
 		}
-		pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if id, err := g.client.OwnerOpenID(pctx, profile); err == nil && id != "" {
-			cfg.OwnerOpenID = id
+	}
+	if g.client != nil {
+		// 仅对尚未持久化 OwnerOpenID 的连接按 profile 探测，避免多应用常规保存时重复拉起 CLI；
+		// 且绝不把 IdentityUser 共享应用的 open_id 写入全局 cfg.OwnerOpenID 污染独立 Bot。
+		probeProfiles := make([]string, 0, len(cfg.Bots))
+		profileIsBot := map[string]bool{}
+		seenProf := map[string]bool{}
+		for _, b := range cfg.Bots {
+			prof := strings.TrimSpace(b.Profile)
+			if prof == "" {
+				continue
+			}
+			if !b.IsUserMode() {
+				profileIsBot[prof] = true
+			}
+			if strings.TrimSpace(b.OwnerOpenID) != "" {
+				continue
+			}
+			if !seenProf[prof] {
+				seenProf[prof] = true
+				probeProfiles = append(probeProfiles, prof)
+			}
 		}
-		cancel()
+		if len(probeProfiles) > 0 || (len(cfg.Bots) == 0 && cfg.OwnerOpenID == "") {
+			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if len(cfg.Bots) == 0 && cfg.OwnerOpenID == "" {
+				if id, err := g.client.OwnerOpenID(pctx, ""); err == nil && strings.TrimSpace(id) != "" {
+					cfg.OwnerOpenID = strings.TrimSpace(id)
+				}
+			} else {
+				for _, prof := range probeProfiles {
+					if id, err := g.client.OwnerOpenID(pctx, prof); err == nil && strings.TrimSpace(id) != "" {
+						id = strings.TrimSpace(id)
+						probed[prof] = id
+						if cfg.OwnerOpenID == "" && profileIsBot[prof] {
+							cfg.OwnerOpenID = id
+						}
+					}
+				}
+			}
+			cancel()
+		}
 	}
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.cfg = cfg
+	if g.profileOwners != nil {
+		for prof := range g.profileOwners {
+			if !activeProfiles[prof] {
+				delete(g.profileOwners, prof)
+			}
+		}
+	}
+	if len(probed) > 0 {
+		if g.profileOwners == nil {
+			g.profileOwners = map[string]string{}
+		}
+		for k, v := range probed {
+			g.profileOwners[k] = v
+		}
+	}
 	want := map[string]BotConfig{}
 	for _, b := range cfg.Bots {
 		b = NormalizeBot(b)
@@ -1133,7 +1193,7 @@ func (g *Gateway) Reload(cfg Config) {
 			continue
 		}
 		bctx, cancel := context.WithCancel(g.parentCtx)
-		r := &botRunner{cfg: b, cancel: cancel, running: true}
+		r := &botRunner{cfg: b, cancel: cancel, running: true, reauthWake: make(chan struct{}, 1)}
 		g.runners[id] = r
 		go g.runBot(bctx, r)
 	}
@@ -1226,6 +1286,14 @@ func (g *Gateway) Status() []BotStatus {
 			st.MsgReady = r.msgReady
 			st.CardReady = r.cardReady
 			st.TaskReady = r.taskReady
+			st.NeedsReauth = r.needsReauth
+			if !r.nextRetryAt.IsZero() {
+				st.NextRetryAt = r.nextRetryAt.UnixMilli()
+			}
+			if !r.testCardSentAt.IsZero() {
+				st.TestCardSentAt = r.testCardSentAt.UnixMilli()
+			}
+			st.TestCardVerified = r.testCardVerified
 			st.LastError = r.lastErr
 			st.TaskLastError = r.taskLastErr
 			taskErrKind := r.taskErrKind
@@ -1634,7 +1702,7 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	if !botSender {
 		g.markChatInterleaved(ev.ChatID, ev.ThreadID, ev.RootID, "")
 	}
-	owner := g.Config().OwnerOpenID
+	owner := g.ownerOpenIDForBot(bot)
 	var effBot BotConfig
 	var noMention bool
 	chCfg, _ := bot.ChatOverrideOf(ev.ChatID)
@@ -1672,12 +1740,13 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	if ctx.Err() != nil {
 		return
 	}
-	owner = g.Config().OwnerOpenID
+	owner = g.ownerOpenIDForBot(bot)
 	if hadConfig {
 		latest, ok := g.botByID(bot.ID)
 		if !ok || !latest.Enabled || latest.Profile != bot.Profile {
 			return
 		}
+		owner = g.ownerOpenIDForBot(latest)
 		bot = latest
 		if botSender {
 			effBot, noMention = bot.EffectiveForChat(ev.ChatID)
@@ -2005,7 +2074,7 @@ func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, i
 	}
 
 	titleHint := g.resolveDiscussionTitleHint(ctx, bot, ev.ChatID, ev.ChatType, body)
-	owner := g.Config().OwnerOpenID
+	owner := g.ownerOpenIDForBot(bot)
 	isOwner := !multiSenderBatch && !bot.IsUserMode() && !botSender && owner != "" && ev.SenderID == owner
 	// 外部同事单聊并发与持久化每小时频次上限校验
 	if ev.ChatType == "p2p" && !isOwner && !botSender && !bot.IsUserMode() && bot.ExternalDM != nil {
@@ -2644,7 +2713,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 
 	switch cmd {
 	case "/help":
-		canTrigger := isOwner || bot.AllowsTrigger(ev.SenderID, g.Config().OwnerOpenID, ev.ChatID)
+		canTrigger := isOwner || bot.AllowsTrigger(ev.SenderID, g.ownerOpenIDForBot(bot), ev.ChatID)
 		var common []string
 		common = append(common, "`/status` — "+tr("Show current binding and active round"))
 		if canTrigger {
@@ -2766,7 +2835,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 
 	case "/tasks":
 		if !isOwner {
-			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.Config().OwnerOpenID); !allowed {
+			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.ownerOpenIDForBot(rawBot)); !allowed {
 				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to view this group's tasks."))
 				return true
 			}
@@ -2792,7 +2861,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 
 	case "/retry":
 		if !isOwner {
-			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.Config().OwnerOpenID); !allowed {
+			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.ownerOpenIDForBot(rawBot)); !allowed {
 				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to retry this round."))
 				return true
 			}
@@ -2881,7 +2950,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			return true
 		}
 		if !isOwner {
-			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.Config().OwnerOpenID); !allowed {
+			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.ownerOpenIDForBot(rawBot)); !allowed {
 				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to view this group's queue."))
 				return true
 			}
@@ -3018,7 +3087,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 
 	case "/stop":
 		if !isOwner {
-			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.Config().OwnerOpenID); !allowed {
+			if _, _, allowed := rawBot.EffectiveForSession(ev.ChatType, ev.ChatID, ev.SenderID, g.ownerOpenIDForBot(rawBot)); !allowed {
 				g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("You do not have permission to stop this round."))
 				return true
 			}
@@ -3356,7 +3425,7 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 			}
 		}
 	}
-	owner := g.Config().OwnerOpenID
+	owner := g.ownerOpenIDForBot(bot)
 	isOwner := owner != "" && ev.OperatorID == owner
 
 	switch action {
@@ -3683,6 +3752,16 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 			return
 		}
 		g.submitStagedBatch(ctx, effBot, batch, ev.MessageID)
+
+	case "setup_test_verify":
+		if !isOwner {
+			return
+		}
+		g.markTestCardVerified(bot.ID)
+		if ev.MessageID != "" {
+			_ = g.client.PatchCard(ctx, bot.Profile, ev.MessageID, BuildTestVerifyCard(bot.ID, bot.Name, true))
+		}
+		return
 
 	case "staged_cancel":
 		batch, denied := g.findAndRemoveStaged(bot.ID, val["batchId"], ev.OperatorID, isOwner)
@@ -5721,7 +5800,7 @@ func (g *Gateway) WatchPermission(req PermNotice) bool {
 			PermID:         req.ID,
 			DeliveryChatID: deliveryChatID,
 			CardMsgID:      cardMsgID,
-			ApproverOpenID: g.Config().OwnerOpenID,
+			ApproverOpenID: g.ownerOpenIDForBot(effBot),
 			PatchState:     "sent",
 		})
 	}
@@ -6329,7 +6408,7 @@ func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic stri
 }
 
 func (g *Gateway) enqueueTextDebounceWithPrefetched(bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool, prefetched *FetchedMessage) {
-	owner := g.Config().OwnerOpenID
+	owner := g.ownerOpenIDForBot(bot)
 	isOwner := !botSender && !bot.IsUserMode() && owner != "" && ev.SenderID == owner
 	// 在加 g.mu 前探测会话是否正忙，避免持锁调用 Host 引发锁反转。
 	busy := g.isChatBusy(bot.ID, ev.ChatID)
@@ -6621,7 +6700,7 @@ func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, snap debounceSnaps
 		return
 	}
 
-	owner := g.Config().OwnerOpenID
+	owner := g.ownerOpenIDForBot(latest)
 	if snap.groupTriage {
 		g.dispatchGroupTriageBatch(ctx, latest, owner, snap)
 		return
@@ -6665,7 +6744,7 @@ func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, snap debounceSnaps
 			return
 		}
 		effBot, noMention = latest.EffectiveForChat(ev.ChatID)
-		owner = g.Config().OwnerOpenID
+		owner = g.ownerOpenIDForBot(latest)
 		if botSender {
 			if !noMention || !effBot.AllowsBotTrigger(ev.SenderID, ev.ChatID) || !effBot.AllowsNoMention(ev.SenderID, owner, true) || (ident.BotOpenID == "" && ident.BotAppID == "") || isSelfSenderID(ident, ev.SenderID) {
 				return
@@ -7059,7 +7138,7 @@ func (g *Gateway) submitStagedBatch(ctx context.Context, bot BotConfig, b *stage
 	}
 	lastItem := items[len(items)-1]
 	titleHint := g.resolveDiscussionTitleHint(ctx, bot, b.chatID, b.chatType, lastItem.displayLabel())
-	owner := g.Config().OwnerOpenID
+	owner := g.ownerOpenIDForBot(bot)
 	isOwner := owner != "" && b.senderID == owner
 	if qerr := g.checkExternalDMQuota(bot, b.chatType, isOwner, b.senderID); qerr != nil {
 		if cardID != "" {

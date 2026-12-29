@@ -231,6 +231,9 @@ func (a *app) openRolesWindow() {
 		rw.focused = true
 		rw.blurAt = time.Time{}
 		owner.refreshSelectedRoleUsage()
+		if rw.tab == 1 && owner.c != nil && !owner.lark.loading {
+			owner.loadLark()
+		}
 		owner.invalidateWin(win)
 	})
 	win.OnBlur(func() {
@@ -318,6 +321,8 @@ func (a *app) resetRolesWindowClosedState() {
 	rw.confirmSecondaryDo = nil
 	rw.share.reset()
 	rw.sysMenu.close()
+	owner.closeLarkSetupWizard()
+	owner.closeLarkStyleLearn()
 	owner.roles.form = roleFormState{seq: owner.roles.form.seq + 1}
 }
 
@@ -636,6 +641,8 @@ func (a *app) guardRolesWindowLeave(proceed func()) {
 		}
 		owner.closeLarkBotEditor()
 		owner.closeLarkChatEditor()
+		owner.closeLarkSetupWizard()
+		owner.closeLarkStyleLearn()
 		if proceed != nil {
 			proceed()
 		}
@@ -878,9 +885,11 @@ func (a *app) rolesWindowView() {
 						owner.loadLark()
 						owner.markRolesDirty()
 					})
-					pressable(accentButton(m.LarkAddBot())).OnClick(func() {
-						owner.startNewLarkBot()
-						owner.markRolesDirty()
+					pressable(textButton(m.LarkAddBot())).OnClick(func() {
+						owner.openLarkBotSetupWizard()
+					})
+					pressable(accentButton(m.LarkSetupUserButton())).OnClick(func() {
+						owner.openLarkSetupWizard()
 					})
 				}
 			})
@@ -960,6 +969,8 @@ func (a *app) rolesWindowView() {
 		})
 	})
 	owner.larkChatEditorDialog()
+	owner.larkSetupDialog()
+	owner.larkStyleLearnDialog()
 	owner.botExportDialog()
 	owner.botImportDialog()
 	// 确认弹窗挂在顶层，由 dialogOpenCondSig 自响应显隐，避免 rolesSig 重建时把刚关闭的弹窗重新挂出。

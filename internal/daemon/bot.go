@@ -339,6 +339,33 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	if p.Memory != nil && len(normalizeRoleMemoryContent(*p.Memory)) > maxRoleMemoryBytes {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
 	}
+	// 修改既有全局角色时，同步校验所有引用该角色的飞书连接，防止通过 bot.save 绕过外部只读或 Codex 个人分身红线。
+	if role.ID != "" {
+		d.lark.cfgMu.Lock()
+		lcfg, lerr := lark.LoadConfig(d.cfg.Home)
+		d.lark.cfgMu.Unlock()
+		if lerr == nil {
+			for _, lb := range lcfg.Bots {
+				refs := lb.TargetBotID == role.ID ||
+					(lb.OwnerDM != nil && lb.OwnerDM.TargetBotID == role.ID) ||
+					(lb.ExternalDM != nil && lb.ExternalDM.TargetBotID == role.ID)
+				if !refs {
+					for _, ch := range lb.Chats {
+						if ch.TargetBotID == role.ID {
+							refs = true
+							break
+						}
+					}
+				}
+				if !refs {
+					continue
+				}
+				if verr := d.validateEffectiveLarkBotWithRoleOverride(lb, &role); verr != nil {
+					return nil, rpc.Errorf(rpc.CodeBadRequest, "feishu %s: %s", cmp.Or(lb.Name, lb.Profile), verr.Error())
+				}
+			}
+		}
+	}
 
 	// 新图片读取与裁剪在锁外执行，避免大图片阻塞其他头像操作
 	var newImg []byte

@@ -2,12 +2,14 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"posse/internal/lark"
+	"posse/internal/rpc"
 	"posse/internal/store"
 )
 
@@ -1133,7 +1135,11 @@ func cmdLarkStyle(e *env, args []string) error {
 	}
 	var st lark.StyleStatus
 	if err := e.call("lark.style.status", map[string]any{"path": strings.TrimSpace(*path)}, &st); err != nil {
-		// Daemon 未运行时直接本机探测
+		var re *rpc.Error
+		if errors.As(err, &re) || strings.TrimSpace(e.host) != "" {
+			return err
+		}
+		// 本机 Daemon 未运行时才直接本机探测
 		st = lark.InspectStyleStatus(strings.TrimSpace(*path))
 	}
 	return e.emit(st, func() {
@@ -1141,7 +1147,12 @@ func cmdLarkStyle(e *env, args []string) error {
 		if st.StopSlopReady {
 			fmt.Fprintf(e.out, "stop-slop:  %s (%s)\n", st.StopSlopVersion, st.StopSlopBin)
 		} else {
-			fmt.Fprintln(e.out, "stop-slop:  not installed (install from github.com/leeguooooo/stop-slop-zh)")
+			fmt.Fprintln(e.out, "stop-slop:  not installed (run: posse lark style install-checker)")
+		}
+		if st.SkillReady {
+			fmt.Fprintf(e.out, "skill:      ok (%s)\n", st.SkillPath)
+		} else {
+			fmt.Fprintf(e.out, "skill:      not installed (run: %s)\n", lark.StopSlopSkillInstallCmd)
 		}
 	})
 }

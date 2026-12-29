@@ -200,7 +200,13 @@ func cliEnv(bin string) []string {
 			curPath = strings.TrimPrefix(kv, "PATH=")
 			continue
 		}
-		if strings.HasPrefix(kv, "LARK_CLI_NO_PROXY_WARN=") {
+		if strings.HasPrefix(kv, "LARK_CLI_NO_PROXY_WARN=") ||
+			strings.HasPrefix(kv, "LARKSUITE_CLI_NO_UPDATE_NOTIFIER=") ||
+			strings.HasPrefix(kv, "LARKSUITE_CLI_NO_SKILLS_NOTIFIER=") {
+			continue
+		}
+		// lark-cli 在检测到 OpenClaw/Hermes 宿主变量时会拒绝写配置，按前缀统一剔除。
+		if strings.HasPrefix(kv, "OPENCLAW_") || strings.HasPrefix(kv, "HERMES_") {
 			continue
 		}
 		out = append(out, kv)
@@ -223,6 +229,8 @@ func cliEnv(bin string) []string {
 	}
 	out = append(out, "PATH="+strings.Join(parts, string(os.PathListSeparator)))
 	out = append(out, "LARK_CLI_NO_PROXY_WARN=1")
+	out = append(out, "LARKSUITE_CLI_NO_UPDATE_NOTIFIER=1")
+	out = append(out, "LARKSUITE_CLI_NO_SKILLS_NOTIFIER=1")
 	return out
 }
 
@@ -645,6 +653,16 @@ func parseLarkMessageID(out []byte) (string, error) {
 func (c *CLIClient) SendCard(ctx context.Context, profile, chatID, cardJSON string) (string, error) {
 	out, err := c.run(ctx, profile, "", []byte(cardJSON),
 		"im", "+messages-send", "--as", "bot", "--chat-id", chatID, "--msg-type", "interactive", "--content", "-")
+	if err != nil {
+		return "", err
+	}
+	return parseLarkMessageID(out)
+}
+
+// SendCardToUser 以机器人身份向指定 open_id（主人 1:1 单聊）发送交互卡片，供 Bot 详情页验收卡片回调闭环。
+func (c *CLIClient) SendCardToUser(ctx context.Context, profile, userOpenID, cardJSON string) (string, error) {
+	out, err := c.run(ctx, profile, "", []byte(cardJSON),
+		"im", "+messages-send", "--as", "bot", "--user-id", strings.TrimSpace(userOpenID), "--msg-type", "interactive", "--content", "-")
 	if err != nil {
 		return "", err
 	}

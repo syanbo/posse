@@ -85,6 +85,29 @@ func (c Config) IsReadOnlyFutureVersion() bool {
 	return c.SchemaVersion > CurrentSchemaVersion
 }
 
+// OwnerOpenIDForBot 返回指定连接所属飞书应用命名空间下的主人 open_id：
+// 优先取连接自身保存的 OwnerOpenID；未设置时仅当全局 OwnerOpenID 未被其他不同 profile 的连接占用
+// （且个人模式在多 profile 并存时绝不回落顶层全局 ID）才兼容回落。
+func (c Config) OwnerOpenIDForBot(bot BotConfig) string {
+	if id := strings.TrimSpace(bot.OwnerOpenID); id != "" {
+		return id
+	}
+	globalID := strings.TrimSpace(c.OwnerOpenID)
+	if globalID == "" {
+		return ""
+	}
+	botProf := strings.TrimSpace(bot.Profile)
+	for _, b := range c.Bots {
+		otherProf := strings.TrimSpace(b.Profile)
+		if otherProf != "" && botProf != "" && otherProf != botProf {
+			if bot.IsUserMode() || strings.TrimSpace(b.OwnerOpenID) == globalID {
+				return ""
+			}
+		}
+	}
+	return globalID
+}
+
 // OwnerDMConfig 描述主人 1:1 单聊入口（仅 ownerOpenId 命中，与外部单聊及群聊彻底隔离）。
 type OwnerDMConfig struct {
 	TargetBotID string `json:"targetBotId,omitempty"`
@@ -328,6 +351,7 @@ type BotConfig struct {
 	ID                  string               `json:"id"`
 	Name                string               `json:"name"`
 	Profile             string               `json:"profile"`
+	OwnerOpenID         string               `json:"ownerOpenId,omitempty"` // 按连接隔离的主人 open_id（飞书 open_id 按应用隔离，避免多应用串号）
 	Enabled             bool                 `json:"enabled"`
 	IdentityMode        string               `json:"identityMode,omitempty"`    // ""|"bot" | "user"（个人飞书分身）
 	PollIntervalSec     int                  `json:"pollIntervalSec,omitempty"` // user 模式轮询秒数（默认 20）
@@ -508,21 +532,25 @@ type ProfileInfo struct {
 
 // BotStatus 报告单个机器人在常驻进程里的运行状态。
 type BotStatus struct {
-	ID             string           `json:"id"`
-	Name           string           `json:"name"`
-	Profile        string           `json:"profile"`
-	IdentityMode   string           `json:"identityMode,omitempty"`
-	Enabled        bool             `json:"enabled"`
-	Running        bool             `json:"running"`
-	MsgReady       bool             `json:"msgReady"`
-	CardReady      bool             `json:"cardReady"`
-	TaskReady      bool             `json:"taskReady,omitempty"`
-	TaskAgentState string           `json:"taskAgentState,omitempty"`
-	TaskLastError  string           `json:"taskLastError,omitempty"`
-	LastError      string           `json:"lastError,omitempty"`
-	ActiveThreads  int              `json:"activeThreads,omitempty"`
-	PendingDrafts  int              `json:"pendingDrafts,omitempty"`
-	LoopStatuses   []UserLoopStatus `json:"loopStatuses,omitempty"`
+	ID               string           `json:"id"`
+	Name             string           `json:"name"`
+	Profile          string           `json:"profile"`
+	IdentityMode     string           `json:"identityMode,omitempty"`
+	Enabled          bool             `json:"enabled"`
+	Running          bool             `json:"running"`
+	MsgReady         bool             `json:"msgReady"`
+	CardReady        bool             `json:"cardReady"`
+	TaskReady        bool             `json:"taskReady,omitempty"`
+	TaskAgentState   string           `json:"taskAgentState,omitempty"`
+	TaskLastError    string           `json:"taskLastError,omitempty"`
+	NeedsReauth      bool             `json:"needsReauth,omitempty"`
+	NextRetryAt      int64            `json:"nextRetryAt,omitempty"`
+	TestCardSentAt   int64            `json:"testCardSentAt,omitempty"`
+	TestCardVerified bool             `json:"testCardVerified,omitempty"`
+	LastError        string           `json:"lastError,omitempty"`
+	ActiveThreads    int              `json:"activeThreads,omitempty"`
+	PendingDrafts    int              `json:"pendingDrafts,omitempty"`
+	LoopStatuses     []UserLoopStatus `json:"loopStatuses,omitempty"`
 }
 
 func ConfigPath(home string) string { return filepath.Join(home, "lark-bots.json") }
@@ -600,6 +628,7 @@ func NormalizeBot(b BotConfig) BotConfig {
 	b.ID = strings.TrimSpace(b.ID)
 	b.Name = strings.TrimSpace(b.Name)
 	b.Profile = strings.TrimSpace(b.Profile)
+	b.OwnerOpenID = strings.TrimSpace(b.OwnerOpenID)
 	if strings.EqualFold(strings.TrimSpace(b.IdentityMode), IdentityUser) {
 		b.IdentityMode = IdentityUser
 		if b.PollIntervalSec < 0 {

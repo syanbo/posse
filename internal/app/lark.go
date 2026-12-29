@@ -106,6 +106,10 @@ type larkUIState struct {
 	styleStatus   lark.StyleStatus
 	styleLoadedAt time.Time
 	styleLoading  bool
+	styleUI       larkStyleUIState
+
+	// 3 步飞书个人自动化引导弹窗状态（纯内存，不落盘）
+	setup larkSetupState
 
 	// 飞书任务智能体配置与侧栏注册状态
 	taskEditBotID  string
@@ -362,6 +366,12 @@ func (a *app) saveLarkBot(bot lark.BotConfig) {
 func (a *app) loadLarkBotChats(botID string) {
 	if a.c == nil || botID == "" {
 		return
+	}
+	if a.lark.chatListBotID != botID {
+		// 切换连接时立刻清空旧连接的会话列表，避免拉取失败时误渲染另一个应用的群。
+		a.lark.chatList = nil
+		a.lark.chatListLoaded = false
+		a.lark.chatListHasMore = false
 	}
 	a.lark.chatListReqID++
 	reqID := a.lark.chatListReqID
@@ -872,23 +882,13 @@ func (a *app) larkBotEditor() {
 		title = m.LarkEditBot()
 	}
 	settingsCard(title, "", func() {
-		idIdx := 0
-		if d.IsUserMode() {
-			idIdx = 1
-		}
+		// 身份模式按入口区分（添加飞书应用 -> Bot，添加飞书个人 -> 引导向导），编辑窗内仅只读展示避免与向导重复或误切身份。
 		settingsRow(m.LarkIdentityMode(), func() {
-			segmented(&idIdx, m.LarkIdentityMode(), m.LarkIdentityBot(), m.LarkIdentityUser()).OnChange(func() {
-				if idIdx == 1 {
-					d.IdentityMode = lark.IdentityUser
-					if d.PollIntervalSec <= 0 {
-						d.PollIntervalSec = lark.DefaultPollIntervalSec
-					}
-				} else {
-					d.IdentityMode = ""
-					d.PollIntervalSec = 0
-				}
-				a.markRolesDirty()
-			})
+			if d.IsUserMode() {
+				rolesBadge(m.LarkIdentityUser(), p.tint, style.Palette.Accent)
+			} else {
+				rolesSoftBadge(m.LarkIdentityBot(), p.sky)
+			}
 		})
 		if d.IsUserMode() {
 			pollSecs := []int{10, 20, 30, 60}

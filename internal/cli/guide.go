@@ -132,13 +132,18 @@ Read-only OS sandbox (HOME denied by default, only private scratch writable; --n
 `,
 	"lark": `# Posse Feishu / Lark Guide
 
+  posse lark doctor [--profile P] [--style-path FILE]
+  posse lark setup [--profile P] [--app-id ID] [--snippet FILE|-] [--rotate] [--strict-user] [--no-auth] [--no-qr]
+  posse lark test-card <app>
   posse lark profiles | list | status
   posse lark add --profile P [...] | edit <app> [...]
   posse lark enable <app> | disable <app> | rm <app>
   posse lark chat list <app> [--joined] | set <app> <chatId> [...] | rm <app> <chatId> | senders <app> <chatId>
   posse lark drafts [--bot ID] [--chat ID] [--all]
   posse lark draft approve <draftId> | skip <draftId>
-  posse lark resume <app> <chatId> | style [--path FILE]
+  posse lark resume <app> <chatId>
+  posse lark style [--path FILE]
+  posse lark style init | install-checker | sample <app> [--chat ID]... [--limit N] [--prompt]
 `,
 	"remote": `# Posse Remote Hosts & Cross-Host Routing Guide
 

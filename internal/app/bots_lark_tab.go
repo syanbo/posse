@@ -382,6 +382,9 @@ func larkBotStateInfo(m locales.Messages, bot lark.BotConfig, st lark.BotStatus,
 	if !bot.Enabled {
 		return m.LarkStateOff(), p.faint, style.Palette.TextMuted
 	}
+	if st.NeedsReauth {
+		return m.LarkStateNeedsReauth(), style.Palette.Danger, style.Palette.Danger
+	}
 	if st.MsgReady && st.CardReady && (!bot.TaskAgentEnabled() || st.TaskReady) {
 		return m.LarkStateReady(), p.sage, p.sage
 	}
@@ -569,6 +572,9 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 			owner.closeLarkBotEditor()
 			owner.closeLarkChatEditor()
 			owner.closeLarkTaskAgentEditor()
+			owner.closeLarkRotateSecret()
+			owner.closeLarkStyleLearn()
+			l.setup.testCardErr = ""
 			owner.markRolesDirty()
 		})
 	}
@@ -613,7 +619,10 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 
 	if cur == nil {
 		emptyStateKubai(kubai.MessagesSquare(), m.LarkTitle(), m.LarkEmpty(), func() {
-			pressable(accentButton(m.LarkAddBot())).OnClick(func() { owner.startNewLarkBot(); owner.markRolesDirty() })
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				pressable(accentButton(m.LarkSetupUserButton())).OnClick(func() { owner.openLarkSetupWizard() })
+				pressable(textButton(m.LarkAddBot())).OnClick(func() { owner.openLarkBotSetupWizard() })
+			})
 		})
 		return
 	}
@@ -648,8 +657,28 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 			if l.err != "" {
 				rolesAlertBox(style.Palette.Danger, l.err)
 			}
-			if st.LastError != "" {
+			if st.LastError != "" && !(bot.IsUserMode() && st.NeedsReauth) {
 				rolesAlertBox(style.Palette.Danger, st.LastError)
+			}
+
+			// Phase 2：个人分身授权失效提示 + 一键重新授权 / Secret 轮换入口
+			if bot.IsUserMode() && st.NeedsReauth {
+				rolesSectionCard(8, func() {
+					rolesAlertBox(style.Palette.Danger, m.LarkUserReauthNeeded())
+					if st.LastError != "" {
+						smallText(st.LastError, p.faint, style.Font(monoFont))
+					}
+					ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+						pressable(accentButton(m.LarkUserReauthNow())).Key("rw-lark-reauth-" + bot.ID).OnClick(func() {
+							owner.openLarkSetupReauth(bot)
+						})
+						if l.setup.rotateBotID != bot.ID {
+							pressable(compactButton(m.LarkUserRotateSecret())).Key("rw-lark-rotate-" + bot.ID).OnClick(func() {
+								owner.openLarkRotateSecret(bot)
+							})
+						}
+					})
+				})
 			}
 
 			// 应用连接与默认单聊摘要卡
@@ -661,8 +690,50 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 						val()
 					})
 				}
-				if l.owner != "" {
-					kvRow(m.LarkOwnerLabel(), func() { mutedText(l.owner, style.Font(monoFont), style.Shrink(1)) })
+				connOwner := lark.Config{OwnerOpenID: l.owner, Bots: l.bots}.OwnerOpenIDForBot(bot)
+				if connOwner != "" {
+					kvRow(m.LarkOwnerLabel(), func() { mutedText(connOwner, style.Font(monoFont), style.Shrink(1)) })
+				}
+				if bot.IsUserMode() {
+					showRotateTrigger := !st.NeedsReauth && l.setup.rotateBotID != bot.ID
+					if l.setup.rotateDoneBotID == bot.ID || showRotateTrigger {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							if l.setup.rotateDoneBotID == bot.ID {
+								smallText(m.LarkRotateSecretDone(), p.sage)
+							}
+							ui.Spacer()
+							if showRotateTrigger {
+								pressable(textButton(m.LarkUserRotateSecret())).OnClick(func() {
+									owner.openLarkRotateSecret(bot)
+								})
+							}
+						})
+					}
+					if l.setup.rotateBotID == bot.ID {
+						ui.Column().Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill)).Children(func() {
+							smallText(m.LarkRotateSecretTitle(bot.Profile), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)))
+							if l.setup.rotateAppID == "" {
+								larkLabeledInputRow(m.LarkSetupAppID(), &l.setup.rotateAppID, "cli_xxxxxxxxxxxx", owner.markRolesDirty)
+							}
+							in := fieldInput(&l.setup.rotateSecret, m.LarkSetupAppSecretPlaceholder()).Password(true)
+							in.Element.Key("rw-lark-rotate-secret-input")
+							in.OnChange(owner.markRolesDirty)
+							if l.setup.rotateErr != "" {
+								smallText(l.setup.rotateErr, style.Palette.Danger)
+							}
+							ui.Row().Style(style.Gap(8)).Children(func() {
+								ui.Spacer()
+								pressable(textButton(m.LarkCancel())).Disabled(l.setup.rotateBusy).OnClick(func() {
+									owner.closeLarkRotateSecret()
+									owner.markRolesDirty()
+								})
+								canRot := !l.setup.rotateBusy && strings.TrimSpace(l.setup.rotateAppID) != "" && strings.TrimSpace(l.setup.rotateSecret) != ""
+								pressable(accentButton(m.LarkRotateSecretSubmit())).Disabled(!canRot).OnClick(func() {
+									owner.submitLarkRotateSecret()
+								})
+							})
+						})
+					}
 				}
 				if !bot.IsUserMode() {
 					boundRole := owner.findGlobalRole(bot.TargetBotID)
@@ -687,6 +758,68 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 			// 飞书任务智能体配置与注册卡（仅自建应用机器人支持）
 			if !bot.IsUserMode() {
 				owner.larkTaskAgentCard(m, bot, st, p)
+			}
+
+			// Phase 2：Bot 模式详情页连接与卡片回调验收（复用运行中网关，不另起短时探针）
+			if !bot.IsUserMode() {
+				rolesSectionCard(8, func() {
+					rolesFieldLabel(m.LarkBotVerifyTitle())
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						bodyText(m.LarkBotVerifyMsgStream(), style.Grow(1), style.Shrink(1), style.SingleLine(true))
+						if !bot.Enabled {
+							rolesSoftBadge(m.LarkStateOff(), style.Palette.TextMuted)
+						} else if st.MsgReady {
+							rolesSoftBadge(m.LarkSetupReadyBadge(), p.sage)
+						} else {
+							rolesSoftBadge(m.LarkStateConnecting(), p.honey)
+						}
+					})
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						bodyText(m.LarkBotVerifyCardStream(), style.Grow(1), style.Shrink(1), style.SingleLine(true))
+						if !bot.Enabled {
+							rolesSoftBadge(m.LarkStateOff(), style.Palette.TextMuted)
+						} else if st.CardReady {
+							rolesSoftBadge(m.LarkSetupReadyBadge(), p.sage)
+						} else {
+							rolesSoftBadge(m.LarkStateConnecting(), p.honey)
+						}
+					})
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						bodyText(m.LarkBotVerifyCardTest(), style.Grow(1), style.Shrink(1), style.SingleLine(true))
+						if st.TestCardVerified {
+							rolesSoftBadge(m.LarkBotTestCardVerified(), p.sage)
+						} else {
+							sending := l.setup.testCardSending == bot.ID
+							lbl := m.LarkBotSendTestCard()
+							if sending {
+								lbl = m.LarkBotSendingTestCard()
+							}
+							canSend := bot.Enabled && st.MsgReady && st.CardReady && !sending
+							pressable(compactButton(lbl)).Key("rw-lark-test-card-" + bot.ID).Disabled(!canSend).OnClick(func() {
+								owner.sendLarkBotTestCard(bot.ID)
+							})
+						}
+					})
+					if st.TestCardSentAt > 0 && !st.TestCardVerified {
+						c := ui.Current()
+						ui.OnCleanup(c.After(3*time.Second, func() {
+							owner.loadLark()
+							owner.markRolesDirty()
+						}))
+						smallText(m.LarkBotTestCardSent(), p.sky)
+					}
+					if l.setup.testCardErr != "" {
+						smallText(l.setup.testCardErr, style.Palette.Danger)
+					}
+				})
+			}
+
+			// Phase 3：个人飞书分身详情页复用口吻与 stop-slop 状态卡（含空骨架创建、SHA-256 安装与采样学习入口）
+			if bot.IsUserMode() {
+				rolesSectionCard(8, func() {
+					rolesFieldLabel(m.SettingsStyleTitle())
+					owner.renderLarkStyleStatusBody(m, p, &bot)
+				})
 			}
 
 			// 个人飞书分身待审草稿卡（存在 pending 草稿时显示）

@@ -1086,6 +1086,24 @@ func BuildNoticeCard(title, template, body string) string {
 	return card20(title, template, []any{mdElement(body)})
 }
 
+// BuildTestVerifyCard 生成 Bot 详情页验收测试卡；主人点击按钮后网关验证 card.action.trigger 并回刷绿卡。
+func BuildTestVerifyCard(botID, botName string, verified bool) string {
+	title := cardTitle(botName, "", "", tr("Callback Verification"))
+	if verified {
+		return card20(title, "green", []any{
+			mdElement(tr("Card callback verified. Approval and stop buttons are ready.")),
+		})
+	}
+	elems := []any{
+		mdElement(tr("Click the button below to verify `card.action.trigger` callback delivery for this Feishu bot.")),
+		buttonRow(cbButton(tr("Verify Callback"), "primary_filled", map[string]any{
+			"action": "setup_test_verify",
+			"botId":  botID,
+		})),
+	}
+	return card20(title, "blue", elems)
+}
+
 // BuildAgentPickerCard 生成 `/agent` 切换按钮卡片。
 func BuildAgentPickerCard(botID, botName, chatID, current string, agents []string) string {
 	elems := []any{mdElement(fmt.Sprintf("**%s**: `%s`", tr("Current agent"), current))}

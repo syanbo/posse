@@ -268,7 +268,7 @@ func (g *Gateway) runUserPoller(ctx context.Context, r *botRunner) {
 		r.mu.Unlock()
 	}()
 
-	resolveSelf := func() string {
+	resolveSelf := func() (string, error) {
 		r.mu.Lock()
 		curCfg := r.cfg
 		r.mu.Unlock()
@@ -276,19 +276,71 @@ func (g *Gateway) runUserPoller(ctx context.Context, r *botRunner) {
 		id, err := g.client.OwnerOpenID(octx, curCfg.Profile)
 		cancel()
 		if err == nil && strings.TrimSpace(id) != "" {
-			return strings.TrimSpace(id)
+			return strings.TrimSpace(id), nil
 		}
-		return strings.TrimSpace(g.Config().OwnerOpenID)
+		if id := strings.TrimSpace(curCfg.OwnerOpenID); id != "" {
+			return id, nil
+		}
+		// 多应用并存时禁止回落到全局 OwnerOpenID，避免将其他应用的 open_id 误当本人导致手打消息误判为同事发言。
+		cfgSnap := g.Config()
+		hasOtherProfile := false
+		for _, b := range cfgSnap.Bots {
+			if strings.TrimSpace(b.Profile) != "" && strings.TrimSpace(b.Profile) != strings.TrimSpace(curCfg.Profile) {
+				hasOtherProfile = true
+				break
+			}
+		}
+		if !hasOtherProfile {
+			if globalID := strings.TrimSpace(cfgSnap.OwnerOpenID); globalID != "" {
+				return globalID, nil
+			}
+		}
+		if err != nil {
+			return "", err
+		}
+		return "", errors.New("unable to resolve Feishu user open_id; run `lark-cli auth login`")
 	}
 
-	selfUser := resolveSelf()
-	if selfUser == "" {
+	reauthBackoff := func(streak int) time.Duration {
+		switch {
+		case streak <= 1:
+			return 1 * time.Minute
+		case streak == 2:
+			return 2 * time.Minute
+		case streak == 3:
+			return 5 * time.Minute
+		default:
+			return 15 * time.Minute
+		}
+	}
+
+	markAuthFailure := func(err error) {
 		r.mu.Lock()
-		r.lastErr = "unable to resolve Feishu user open_id; run `lark-cli auth login`"
+		r.msgReady, r.cardReady = false, false
+		r.needsReauth = true
+		r.authFailStreak++
+		wait := reauthBackoff(r.authFailStreak)
+		r.nextRetryAt = g.now().Add(wait)
+		r.lastErr = err.Error()
 		r.mu.Unlock()
+	}
+
+	selfUser, initErr := resolveSelf()
+	if selfUser == "" {
+		if IsUserAuthError(initErr) {
+			markAuthFailure(initErr)
+		} else if initErr != nil {
+			r.mu.Lock()
+			r.msgReady, r.cardReady = false, false
+			r.lastErr = initErr.Error()
+			r.mu.Unlock()
+		}
 	} else {
 		r.mu.Lock()
 		r.msgReady, r.cardReady = true, true
+		r.needsReauth = false
+		r.authFailStreak = 0
+		r.nextRetryAt = time.Time{}
 		r.lastErr = ""
 		r.mu.Unlock()
 	}
@@ -298,12 +350,26 @@ func (g *Gateway) runUserPoller(ctx context.Context, r *botRunner) {
 		curCfg := r.cfg
 		r.mu.Unlock()
 		if selfUser == "" {
-			selfUser = resolveSelf()
+			var rerr error
+			selfUser, rerr = resolveSelf()
 			if selfUser == "" {
+				if IsUserAuthError(rerr) {
+					markAuthFailure(rerr)
+				} else if rerr != nil {
+					r.mu.Lock()
+					r.msgReady, r.cardReady = false, false
+					r.lastErr = rerr.Error()
+					r.mu.Unlock()
+				}
 				return
 			}
 		}
 		if err := g.pollUserBotOnce(ctx, uc, curCfg, selfUser); err != nil {
+			if IsUserAuthError(err) {
+				selfUser = ""
+				markAuthFailure(err)
+				return
+			}
 			r.mu.Lock()
 			r.lastErr = err.Error()
 			r.mu.Unlock()
@@ -311,22 +377,36 @@ func (g *Gateway) runUserPoller(ctx context.Context, r *botRunner) {
 		}
 		r.mu.Lock()
 		r.msgReady, r.cardReady = true, true
+		r.needsReauth = false
+		r.authFailStreak = 0
+		r.nextRetryAt = time.Time{}
 		r.lastErr = ""
 		r.mu.Unlock()
 	}
 
 	// 启动后立即执行首轮（初始化游标或消费新消息）
-	pollOnce()
+	if selfUser != "" {
+		pollOnce()
+	}
 
 	for {
 		r.mu.Lock()
 		interval := r.cfg.EffectivePollInterval()
+		if r.needsReauth && !r.nextRetryAt.IsZero() {
+			if rem := r.nextRetryAt.Sub(g.now()); rem > 0 {
+				interval = rem
+			}
+		}
+		wakeCh := r.reauthWake
 		r.mu.Unlock()
 		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-wakeCh:
+			timer.Stop()
+			pollOnce()
 		case <-timer.C:
 			pollOnce()
 		}
@@ -355,8 +435,13 @@ func (g *Gateway) pollUserBotOnce(ctx context.Context, uc UserClient, bot BotCon
 		if chatID == "" {
 			continue
 		}
-		if err := g.pollUserChatOnce(ctx, uc, bot, ch, selfUser); err != nil && firstErr == nil {
-			firstErr = err
+		if err := g.pollUserChatOnce(ctx, uc, bot, ch, selfUser); err != nil {
+			if IsUserAuthError(err) {
+				return err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	return firstErr
@@ -863,7 +948,27 @@ func (g *Gateway) takeUserExecMeta(execID string) (userRetryMeta, bool) {
 func (g *Gateway) userSelfFilterIDs(botID, chatID string) (string, map[string]struct{}) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	selfID := strings.TrimSpace(g.cfg.OwnerOpenID)
+	selfID := ""
+	matched := false
+	for _, b := range g.cfg.Bots {
+		if b.ID == botID {
+			matched = true
+			if id := strings.TrimSpace(b.OwnerOpenID); id != "" {
+				selfID = id
+			} else if prof := strings.TrimSpace(b.Profile); prof != "" && g.profileOwners != nil {
+				if pid := strings.TrimSpace(g.profileOwners[prof]); pid != "" {
+					selfID = pid
+				}
+			}
+			if selfID == "" {
+				selfID = g.cfg.OwnerOpenIDForBot(b)
+			}
+			break
+		}
+	}
+	if !matched {
+		selfID = strings.TrimSpace(g.cfg.OwnerOpenID)
+	}
 	var sent map[string]struct{}
 	if g.userState != nil {
 		if st := g.userState[userChatKey(botID, chatID)]; st != nil {

@@ -33415,7 +33415,7 @@ func (msgs Messages) LarkOwnerLabel() string {
 	return Catalog.Format(msgs.locale, "larkOwnerLabel", nil)
 }
 
-// LarkAddBot says "Add Connection"
+// LarkAddBot says "Add App"
 // in the language the app shows.
 //
 // Button to add a new Feishu app configuration.
@@ -33423,7 +33423,7 @@ func LarkAddBot() string {
 	return Catalog.Say("larkAddBot", nil)
 }
 
-// LarkAddBot says "Add Connection"
+// LarkAddBot says "Add App"
 // in the language of msgs.
 //
 // Button to add a new Feishu app configuration.
@@ -50413,7 +50413,7 @@ func (msgs Messages) LarkUserDraftsCount(count string) string {
 	return Catalog.Format(msgs.locale, "larkUserDraftsCount", map[string]any{"count": count})
 }
 
-// SettingsStyleTitle says "Personal chat style"
+// SettingsStyleTitle says "Chat Style & stop-slop"
 // in the language the app shows.
 //
 // Settings section title for personal Feishu chat style calibration and
@@ -50422,7 +50422,7 @@ func SettingsStyleTitle() string {
 	return Catalog.Say("settingsStyleTitle", nil)
 }
 
-// SettingsStyleTitle says "Personal chat style"
+// SettingsStyleTitle says "Chat Style & stop-slop"
 // in the language of msgs.
 //
 // Settings section title for personal Feishu chat style calibration and
@@ -55637,4 +55637,2184 @@ func DiscLarkTaskLocalHint() string {
 // Feishu sync behavior.
 func (msgs Messages) DiscLarkTaskLocalHint() string {
 	return Catalog.Format(msgs.locale, "discLarkTaskLocalHint", nil)
+}
+
+// LarkSetupUserButton says "Add Personal"
+// in the language the app shows.
+//
+// Primary button to open the guided personal Feishu onboarding dialog.
+func LarkSetupUserButton() string {
+	return Catalog.Say("larkSetupUserButton", nil)
+}
+
+// LarkSetupUserButton says "Add Personal"
+// in the language of msgs.
+//
+// Primary button to open the guided personal Feishu onboarding dialog.
+func (msgs Messages) LarkSetupUserButton() string {
+	return Catalog.Format(msgs.locale, "larkSetupUserButton", nil)
+}
+
+// LarkSetupTitle says "Personal Feishu Setup"
+// in the language the app shows.
+//
+// Title of the 3-step personal Feishu onboarding dialog.
+func LarkSetupTitle() string {
+	return Catalog.Say("larkSetupTitle", nil)
+}
+
+// LarkSetupTitle says "Personal Feishu Setup"
+// in the language of msgs.
+//
+// Title of the 3-step personal Feishu onboarding dialog.
+func (msgs Messages) LarkSetupTitle() string {
+	return Catalog.Format(msgs.locale, "larkSetupTitle", nil)
+}
+
+// LarkSetupStep1 says "1. Environment & Profile"
+// in the language the app shows.
+//
+// Step 1 label in the personal Feishu setup wizard.
+func LarkSetupStep1() string {
+	return Catalog.Say("larkSetupStep1", nil)
+}
+
+// LarkSetupStep1 says "1. Environment & Profile"
+// in the language of msgs.
+//
+// Step 1 label in the personal Feishu setup wizard.
+func (msgs Messages) LarkSetupStep1() string {
+	return Catalog.Format(msgs.locale, "larkSetupStep1", nil)
+}
+
+// LarkSetupStep2 says "2. Authorization"
+// in the language the app shows.
+//
+// Step 2 label in the personal Feishu setup wizard.
+func LarkSetupStep2() string {
+	return Catalog.Say("larkSetupStep2", nil)
+}
+
+// LarkSetupStep2 says "2. Authorization"
+// in the language of msgs.
+//
+// Step 2 label in the personal Feishu setup wizard.
+func (msgs Messages) LarkSetupStep2() string {
+	return Catalog.Format(msgs.locale, "larkSetupStep2", nil)
+}
+
+// LarkSetupStep3 says "3. Chat & Role"
+// in the language the app shows.
+//
+// Step 3 label in the personal Feishu setup wizard.
+func LarkSetupStep3() string {
+	return Catalog.Say("larkSetupStep3", nil)
+}
+
+// LarkSetupStep3 says "3. Chat & Role"
+// in the language of msgs.
+//
+// Step 3 label in the personal Feishu setup wizard.
+func (msgs Messages) LarkSetupStep3() string {
+	return Catalog.Format(msgs.locale, "larkSetupStep3", nil)
+}
+
+// LarkSetupEnvTitle says "Local environment check"
+// in the language the app shows.
+//
+// Section title for local dependency check in personal Feishu setup.
+func LarkSetupEnvTitle() string {
+	return Catalog.Say("larkSetupEnvTitle", nil)
+}
+
+// LarkSetupEnvTitle says "Local environment check"
+// in the language of msgs.
+//
+// Section title for local dependency check in personal Feishu setup.
+func (msgs Messages) LarkSetupEnvTitle() string {
+	return Catalog.Format(msgs.locale, "larkSetupEnvTitle", nil)
+}
+
+// LarkSetupRecheck says "Re-check"
+// in the language the app shows.
+//
+// Button to re-run environment detection or reload chat list.
+func LarkSetupRecheck() string {
+	return Catalog.Say("larkSetupRecheck", nil)
+}
+
+// LarkSetupRecheck says "Re-check"
+// in the language of msgs.
+//
+// Button to re-run environment detection or reload chat list.
+func (msgs Messages) LarkSetupRecheck() string {
+	return Catalog.Format(msgs.locale, "larkSetupRecheck", nil)
+}
+
+// LarkSetupChecking says "Checking local environment..."
+// in the language the app shows.
+//
+// Loading text while lark.setup.doctor is running.
+func LarkSetupChecking() string {
+	return Catalog.Say("larkSetupChecking", nil)
+}
+
+// LarkSetupChecking says "Checking local environment..."
+// in the language of msgs.
+//
+// Loading text while lark.setup.doctor is running.
+func (msgs Messages) LarkSetupChecking() string {
+	return Catalog.Format(msgs.locale, "larkSetupChecking", nil)
+}
+
+// LarkSetupNodeLabel says "Node.js"
+// in the language the app shows.
+//
+// Label for Node.js check row in personal Feishu setup.
+func LarkSetupNodeLabel() string {
+	return Catalog.Say("larkSetupNodeLabel", nil)
+}
+
+// LarkSetupNodeLabel says "Node.js"
+// in the language of msgs.
+//
+// Label for Node.js check row in personal Feishu setup.
+func (msgs Messages) LarkSetupNodeLabel() string {
+	return Catalog.Format(msgs.locale, "larkSetupNodeLabel", nil)
+}
+
+// LarkSetupNodeMissing says "Optional: install Node.js, or use a standalone lark-cli binary from GitHub Releases."
+// in the language the app shows.
+//
+// Hint shown when Node.js is not detected.
+func LarkSetupNodeMissing() string {
+	return Catalog.Say("larkSetupNodeMissing", nil)
+}
+
+// LarkSetupNodeMissing says "Optional: install Node.js, or use a standalone lark-cli binary from GitHub Releases."
+// in the language of msgs.
+//
+// Hint shown when Node.js is not detected.
+func (msgs Messages) LarkSetupNodeMissing() string {
+	return Catalog.Format(msgs.locale, "larkSetupNodeMissing", nil)
+}
+
+// LarkSetupCliLabel says "Feishu CLI (lark-cli)"
+// in the language the app shows.
+//
+// Label for lark-cli check row in personal Feishu setup.
+func LarkSetupCliLabel() string {
+	return Catalog.Say("larkSetupCliLabel", nil)
+}
+
+// LarkSetupCliLabel says "Feishu CLI (lark-cli)"
+// in the language of msgs.
+//
+// Label for lark-cli check row in personal Feishu setup.
+func (msgs Messages) LarkSetupCliLabel() string {
+	return Catalog.Format(msgs.locale, "larkSetupCliLabel", nil)
+}
+
+// LarkSetupCliMissing says "Not found. Copy the install command, run it in a terminal, then click Re-check."
+// in the language the app shows.
+//
+// Hint shown when lark-cli is not detected.
+func LarkSetupCliMissing() string {
+	return Catalog.Say("larkSetupCliMissing", nil)
+}
+
+// LarkSetupCliMissing says "Not found. Copy the install command, run it in a terminal, then click Re-check."
+// in the language of msgs.
+//
+// Hint shown when lark-cli is not detected.
+func (msgs Messages) LarkSetupCliMissing() string {
+	return Catalog.Format(msgs.locale, "larkSetupCliMissing", nil)
+}
+
+// LarkSetupCopyCmd says "Copy Command"
+// in the language the app shows.
+//
+// Button to copy the lark-cli install command.
+func LarkSetupCopyCmd() string {
+	return Catalog.Say("larkSetupCopyCmd", nil)
+}
+
+// LarkSetupCopyCmd says "Copy Command"
+// in the language of msgs.
+//
+// Button to copy the lark-cli install command.
+func (msgs Messages) LarkSetupCopyCmd() string {
+	return Catalog.Format(msgs.locale, "larkSetupCopyCmd", nil)
+}
+
+// LarkSetupReadyBadge says "Ready"
+// in the language the app shows.
+//
+// Status badge when a dependency is installed.
+func LarkSetupReadyBadge() string {
+	return Catalog.Say("larkSetupReadyBadge", nil)
+}
+
+// LarkSetupReadyBadge says "Ready"
+// in the language of msgs.
+//
+// Status badge when a dependency is installed.
+func (msgs Messages) LarkSetupReadyBadge() string {
+	return Catalog.Format(msgs.locale, "larkSetupReadyBadge", nil)
+}
+
+// LarkSetupMissingBadge says "Missing"
+// in the language the app shows.
+//
+// Status badge when a dependency is missing.
+func LarkSetupMissingBadge() string {
+	return Catalog.Say("larkSetupMissingBadge", nil)
+}
+
+// LarkSetupMissingBadge says "Missing"
+// in the language of msgs.
+//
+// Status badge when a dependency is missing.
+func (msgs Messages) LarkSetupMissingBadge() string {
+	return Catalog.Format(msgs.locale, "larkSetupMissingBadge", nil)
+}
+
+// LarkSetupImportTitle says "Import shared User app profile"
+// in the language the app shows.
+//
+// Section title for importing a shared team User app into lark-cli.
+func LarkSetupImportTitle() string {
+	return Catalog.Say("larkSetupImportTitle", nil)
+}
+
+// LarkSetupImportTitle says "Import shared User app profile"
+// in the language of msgs.
+//
+// Section title for importing a shared team User app into lark-cli.
+func (msgs Messages) LarkSetupImportTitle() string {
+	return Catalog.Format(msgs.locale, "larkSetupImportTitle", nil)
+}
+
+// LarkSetupImportHint says "Appends a named profile via stdin into Keychain without replacing existing bot profiles or changing the active profile."
+// in the language the app shows.
+//
+// Description of how lark-cli profile import isolates existing profiles.
+func LarkSetupImportHint() string {
+	return Catalog.Say("larkSetupImportHint", nil)
+}
+
+// LarkSetupImportHint says "Appends a named profile via stdin into Keychain without replacing existing bot profiles or changing the active profile."
+// in the language of msgs.
+//
+// Description of how lark-cli profile import isolates existing profiles.
+func (msgs Messages) LarkSetupImportHint() string {
+	return Catalog.Format(msgs.locale, "larkSetupImportHint", nil)
+}
+
+// LarkSetupPasteSnippet says "Paste Team Config Snippet"
+// in the language the app shows.
+//
+// Button to open the team config snippet paste box.
+func LarkSetupPasteSnippet() string {
+	return Catalog.Say("larkSetupPasteSnippet", nil)
+}
+
+// LarkSetupPasteSnippet says "Paste Team Config Snippet"
+// in the language of msgs.
+//
+// Button to open the team config snippet paste box.
+func (msgs Messages) LarkSetupPasteSnippet() string {
+	return Catalog.Format(msgs.locale, "larkSetupPasteSnippet", nil)
+}
+
+// LarkSetupHideSnippet says "Hide Snippet"
+// in the language the app shows.
+//
+// Button to collapse the team config snippet paste box.
+func LarkSetupHideSnippet() string {
+	return Catalog.Say("larkSetupHideSnippet", nil)
+}
+
+// LarkSetupHideSnippet says "Hide Snippet"
+// in the language of msgs.
+//
+// Button to collapse the team config snippet paste box.
+func (msgs Messages) LarkSetupHideSnippet() string {
+	return Catalog.Format(msgs.locale, "larkSetupHideSnippet", nil)
+}
+
+// LarkSetupSnippetPlaceholder says "Paste JSON config snippet shared by admin (no App Secret)..."
+// in the language the app shows.
+//
+// Placeholder for the team profile snippet textarea.
+func LarkSetupSnippetPlaceholder() string {
+	return Catalog.Say("larkSetupSnippetPlaceholder", nil)
+}
+
+// LarkSetupSnippetPlaceholder says "Paste JSON config snippet shared by admin (no App Secret)..."
+// in the language of msgs.
+//
+// Placeholder for the team profile snippet textarea.
+func (msgs Messages) LarkSetupSnippetPlaceholder() string {
+	return Catalog.Format(msgs.locale, "larkSetupSnippetPlaceholder", nil)
+}
+
+// LarkSetupApplySnippet says "Fill Form"
+// in the language the app shows.
+//
+// Button to parse the pasted snippet and populate profile name and App ID.
+func LarkSetupApplySnippet() string {
+	return Catalog.Say("larkSetupApplySnippet", nil)
+}
+
+// LarkSetupApplySnippet says "Fill Form"
+// in the language of msgs.
+//
+// Button to parse the pasted snippet and populate profile name and App ID.
+func (msgs Messages) LarkSetupApplySnippet() string {
+	return Catalog.Format(msgs.locale, "larkSetupApplySnippet", nil)
+}
+
+// LarkSetupProfileName says "Profile Name"
+// in the language the app shows.
+//
+// Input label for lark-cli named profile.
+func LarkSetupProfileName() string {
+	return Catalog.Say("larkSetupProfileName", nil)
+}
+
+// LarkSetupProfileName says "Profile Name"
+// in the language of msgs.
+//
+// Input label for lark-cli named profile.
+func (msgs Messages) LarkSetupProfileName() string {
+	return Catalog.Format(msgs.locale, "larkSetupProfileName", nil)
+}
+
+// LarkSetupAppID says "App ID"
+// in the language the app shows.
+//
+// Input label for Feishu App ID.
+func LarkSetupAppID() string {
+	return Catalog.Say("larkSetupAppID", nil)
+}
+
+// LarkSetupAppID says "App ID"
+// in the language of msgs.
+//
+// Input label for Feishu App ID.
+func (msgs Messages) LarkSetupAppID() string {
+	return Catalog.Format(msgs.locale, "larkSetupAppID", nil)
+}
+
+// LarkSetupAppSecret says "App Secret"
+// in the language the app shows.
+//
+// Input label for Feishu App Secret password field.
+func LarkSetupAppSecret() string {
+	return Catalog.Say("larkSetupAppSecret", nil)
+}
+
+// LarkSetupAppSecret says "App Secret"
+// in the language of msgs.
+//
+// Input label for Feishu App Secret password field.
+func (msgs Messages) LarkSetupAppSecret() string {
+	return Catalog.Format(msgs.locale, "larkSetupAppSecret", nil)
+}
+
+// LarkSetupAppSecretPlaceholder says "Paste App Secret (via stdin, never saved)"
+// in the language the app shows.
+//
+// Placeholder for the masked App Secret input.
+func LarkSetupAppSecretPlaceholder() string {
+	return Catalog.Say("larkSetupAppSecretPlaceholder", nil)
+}
+
+// LarkSetupAppSecretPlaceholder says "Paste App Secret (via stdin, never saved)"
+// in the language of msgs.
+//
+// Placeholder for the masked App Secret input.
+func (msgs Messages) LarkSetupAppSecretPlaceholder() string {
+	return Catalog.Format(msgs.locale, "larkSetupAppSecretPlaceholder", nil)
+}
+
+// LarkSetupStrictProfileCheck says "Enable single-profile user-only strict mode (does not affect other bot profiles)"
+// in the language the app shows.
+//
+// Explicit opt-in checkbox to apply lark-cli strict-mode user on this
+// profile only.
+func LarkSetupStrictProfileCheck() string {
+	return Catalog.Say("larkSetupStrictProfileCheck", nil)
+}
+
+// LarkSetupStrictProfileCheck says "Enable single-profile user-only strict mode (does not affect other bot profiles)"
+// in the language of msgs.
+//
+// Explicit opt-in checkbox to apply lark-cli strict-mode user on this
+// profile only.
+func (msgs Messages) LarkSetupStrictProfileCheck() string {
+	return Catalog.Format(msgs.locale, "larkSetupStrictProfileCheck", nil)
+}
+
+// LarkSetupImportBtn says "Save to Keychain"
+// in the language the app shows.
+//
+// Primary button to write profile credentials into lark-cli Keychain.
+func LarkSetupImportBtn() string {
+	return Catalog.Say("larkSetupImportBtn", nil)
+}
+
+// LarkSetupImportBtn says "Save to Keychain"
+// in the language of msgs.
+//
+// Primary button to write profile credentials into lark-cli Keychain.
+func (msgs Messages) LarkSetupImportBtn() string {
+	return Catalog.Format(msgs.locale, "larkSetupImportBtn", nil)
+}
+
+// LarkSetupImporting says "Saving..."
+// in the language the app shows.
+//
+// Button text while importing profile credentials.
+func LarkSetupImporting() string {
+	return Catalog.Say("larkSetupImporting", nil)
+}
+
+// LarkSetupImporting says "Saving..."
+// in the language of msgs.
+//
+// Button text while importing profile credentials.
+func (msgs Messages) LarkSetupImporting() string {
+	return Catalog.Format(msgs.locale, "larkSetupImporting", nil)
+}
+
+// LarkSetupImportSaved says "Profile saved to Keychain"
+// in the language the app shows.
+//
+// Success notice after adding a new lark-cli profile.
+func LarkSetupImportSaved() string {
+	return Catalog.Say("larkSetupImportSaved", nil)
+}
+
+// LarkSetupImportSaved says "Profile saved to Keychain"
+// in the language of msgs.
+//
+// Success notice after adding a new lark-cli profile.
+func (msgs Messages) LarkSetupImportSaved() string {
+	return Catalog.Format(msgs.locale, "larkSetupImportSaved", nil)
+}
+
+// LarkSetupImportReused says "Reused existing profile for this App ID"
+// in the language the app shows.
+//
+// Success notice when an existing lark-cli profile matching the App ID was
+// reused.
+func LarkSetupImportReused() string {
+	return Catalog.Say("larkSetupImportReused", nil)
+}
+
+// LarkSetupImportReused says "Reused existing profile for this App ID"
+// in the language of msgs.
+//
+// Success notice when an existing lark-cli profile matching the App ID was
+// reused.
+func (msgs Messages) LarkSetupImportReused() string {
+	return Catalog.Format(msgs.locale, "larkSetupImportReused", nil)
+}
+
+// LarkSetupAuthTitle says "Authorize Feishu account (exact scopes)"
+// in the language the app shows.
+//
+// Section title for Step 2 OAuth authorization.
+func LarkSetupAuthTitle() string {
+	return Catalog.Say("larkSetupAuthTitle", nil)
+}
+
+// LarkSetupAuthTitle says "Authorize Feishu account (exact scopes)"
+// in the language of msgs.
+//
+// Section title for Step 2 OAuth authorization.
+func (msgs Messages) LarkSetupAuthTitle() string {
+	return Catalog.Format(msgs.locale, "larkSetupAuthTitle", nil)
+}
+
+// LarkSetupAuthHint says "Requests only required user scopes instead of --domain all. Only authorize links generated by this Posse window."
+// in the language the app shows.
+//
+// Description and phishing warning for Step 2 authorization.
+func LarkSetupAuthHint() string {
+	return Catalog.Say("larkSetupAuthHint", nil)
+}
+
+// LarkSetupAuthHint says "Requests only required user scopes instead of --domain all. Only authorize links generated by this Posse window."
+// in the language of msgs.
+//
+// Description and phishing warning for Step 2 authorization.
+func (msgs Messages) LarkSetupAuthHint() string {
+	return Catalog.Format(msgs.locale, "larkSetupAuthHint", nil)
+}
+
+// LarkSetupOpenBrowser says "Open in Browser"
+// in the language the app shows.
+//
+// Primary button to open the Feishu OAuth link in the browser.
+func LarkSetupOpenBrowser() string {
+	return Catalog.Say("larkSetupOpenBrowser", nil)
+}
+
+// LarkSetupOpenBrowser says "Open in Browser"
+// in the language of msgs.
+//
+// Primary button to open the Feishu OAuth link in the browser.
+func (msgs Messages) LarkSetupOpenBrowser() string {
+	return Catalog.Format(msgs.locale, "larkSetupOpenBrowser", nil)
+}
+
+// LarkSetupStartAuth says "Open Browser to Authorize"
+// in the language the app shows.
+//
+// Button to start OAuth device flow and open the browser.
+func LarkSetupStartAuth() string {
+	return Catalog.Say("larkSetupStartAuth", nil)
+}
+
+// LarkSetupStartAuth says "Open Browser to Authorize"
+// in the language of msgs.
+//
+// Button to start OAuth device flow and open the browser.
+func (msgs Messages) LarkSetupStartAuth() string {
+	return Catalog.Format(msgs.locale, "larkSetupStartAuth", nil)
+}
+
+// LarkSetupShowQR says "Show QR Code"
+// in the language the app shows.
+//
+// Secondary button to show the OAuth QR code.
+func LarkSetupShowQR() string {
+	return Catalog.Say("larkSetupShowQR", nil)
+}
+
+// LarkSetupShowQR says "Show QR Code"
+// in the language of msgs.
+//
+// Secondary button to show the OAuth QR code.
+func (msgs Messages) LarkSetupShowQR() string {
+	return Catalog.Format(msgs.locale, "larkSetupShowQR", nil)
+}
+
+// LarkSetupHideQR says "Hide QR Code"
+// in the language the app shows.
+//
+// Button to hide the OAuth QR code.
+func LarkSetupHideQR() string {
+	return Catalog.Say("larkSetupHideQR", nil)
+}
+
+// LarkSetupHideQR says "Hide QR Code"
+// in the language of msgs.
+//
+// Button to hide the OAuth QR code.
+func (msgs Messages) LarkSetupHideQR() string {
+	return Catalog.Format(msgs.locale, "larkSetupHideQR", nil)
+}
+
+// LarkSetupAuthWaiting says "Waiting for confirmation in your browser or Feishu app..."
+// in the language the app shows.
+//
+// Status notice while polling the OAuth device code.
+func LarkSetupAuthWaiting() string {
+	return Catalog.Say("larkSetupAuthWaiting", nil)
+}
+
+// LarkSetupAuthWaiting says "Waiting for confirmation in your browser or Feishu app..."
+// in the language of msgs.
+//
+// Status notice while polling the OAuth device code.
+func (msgs Messages) LarkSetupAuthWaiting() string {
+	return Catalog.Format(msgs.locale, "larkSetupAuthWaiting", nil)
+}
+
+// LarkSetupAuthExpired says "Authorization link expired. Generate a new link to retry."
+// in the language the app shows.
+//
+// Warning notice when the OAuth device code expires.
+func LarkSetupAuthExpired() string {
+	return Catalog.Say("larkSetupAuthExpired", nil)
+}
+
+// LarkSetupAuthExpired says "Authorization link expired. Generate a new link to retry."
+// in the language of msgs.
+//
+// Warning notice when the OAuth device code expires.
+func (msgs Messages) LarkSetupAuthExpired() string {
+	return Catalog.Format(msgs.locale, "larkSetupAuthExpired", nil)
+}
+
+// LarkSetupAuthRetry says "Generate New Link"
+// in the language the app shows.
+//
+// Button to restart the OAuth device flow.
+func LarkSetupAuthRetry() string {
+	return Catalog.Say("larkSetupAuthRetry", nil)
+}
+
+// LarkSetupAuthRetry says "Generate New Link"
+// in the language of msgs.
+//
+// Button to restart the OAuth device flow.
+func (msgs Messages) LarkSetupAuthRetry() string {
+	return Catalog.Format(msgs.locale, "larkSetupAuthRetry", nil)
+}
+
+// LarkSetupAuthCancel says "Cancel Waiting"
+// in the language the app shows.
+//
+// Button to cancel an active OAuth wait.
+func LarkSetupAuthCancel() string {
+	return Catalog.Say("larkSetupAuthCancel", nil)
+}
+
+// LarkSetupAuthCancel says "Cancel Waiting"
+// in the language of msgs.
+//
+// Button to cancel an active OAuth wait.
+func (msgs Messages) LarkSetupAuthCancel() string {
+	return Catalog.Format(msgs.locale, "larkSetupAuthCancel", nil)
+}
+
+// LarkSetupAuthDone says "Account authorized"
+// in the language the app shows.
+//
+// Success notice when OAuth completes with all required scopes.
+func LarkSetupAuthDone() string {
+	return Catalog.Say("larkSetupAuthDone", nil)
+}
+
+// LarkSetupAuthDone says "Account authorized"
+// in the language of msgs.
+//
+// Success notice when OAuth completes with all required scopes.
+func (msgs Messages) LarkSetupAuthDone() string {
+	return Catalog.Format(msgs.locale, "larkSetupAuthDone", nil)
+}
+
+// LarkSetupAuthMissingScopes says "Missing required user scopes: {scopes}. Ask the app admin to enable and publish them, then re-authorize."
+// in the language the app shows.
+//
+// Error notice listing missing user scopes after OAuth.
+func LarkSetupAuthMissingScopes(scopes string) string {
+	return Catalog.Say("larkSetupAuthMissingScopes", map[string]any{"scopes": scopes})
+}
+
+// LarkSetupAuthMissingScopes says "Missing required user scopes: {scopes}. Ask the app admin to enable and publish them, then re-authorize."
+// in the language of msgs.
+//
+// Error notice listing missing user scopes after OAuth.
+func (msgs Messages) LarkSetupAuthMissingScopes(scopes string) string {
+	return Catalog.Format(msgs.locale, "larkSetupAuthMissingScopes", map[string]any{"scopes": scopes})
+}
+
+// LarkSetupAuthOwner says "Connection Owner Open ID"
+// in the language the app shows.
+//
+// Label showing the resolved per-connection owner open_id.
+func LarkSetupAuthOwner() string {
+	return Catalog.Say("larkSetupAuthOwner", nil)
+}
+
+// LarkSetupAuthOwner says "Connection Owner Open ID"
+// in the language of msgs.
+//
+// Label showing the resolved per-connection owner open_id.
+func (msgs Messages) LarkSetupAuthOwner() string {
+	return Catalog.Format(msgs.locale, "larkSetupAuthOwner", nil)
+}
+
+// LarkSetupUserCode says "User Code: {code}"
+// in the language the app shows.
+//
+// Displays the OAuth device user verification code.
+func LarkSetupUserCode(code string) string {
+	return Catalog.Say("larkSetupUserCode", map[string]any{"code": code})
+}
+
+// LarkSetupUserCode says "User Code: {code}"
+// in the language of msgs.
+//
+// Displays the OAuth device user verification code.
+func (msgs Messages) LarkSetupUserCode(code string) string {
+	return Catalog.Format(msgs.locale, "larkSetupUserCode", map[string]any{"code": code})
+}
+
+// LarkSetupChatTitle says "Select first Feishu chat"
+// in the language the app shows.
+//
+// Section title for picking a real Feishu chat in Step 3.
+func LarkSetupChatTitle() string {
+	return Catalog.Say("larkSetupChatTitle", nil)
+}
+
+// LarkSetupChatTitle says "Select first Feishu chat"
+// in the language of msgs.
+//
+// Section title for picking a real Feishu chat in Step 3.
+func (msgs Messages) LarkSetupChatTitle() string {
+	return Catalog.Format(msgs.locale, "larkSetupChatTitle", nil)
+}
+
+// LarkSetupChatLoading says "Loading your Feishu chats..."
+// in the language the app shows.
+//
+// Loading indicator while listing user Feishu chats.
+func LarkSetupChatLoading() string {
+	return Catalog.Say("larkSetupChatLoading", nil)
+}
+
+// LarkSetupChatLoading says "Loading your Feishu chats..."
+// in the language of msgs.
+//
+// Loading indicator while listing user Feishu chats.
+func (msgs Messages) LarkSetupChatLoading() string {
+	return Catalog.Format(msgs.locale, "larkSetupChatLoading", nil)
+}
+
+// LarkSetupChatEmpty says "No Feishu chats found yet. You can still finish and add chats later."
+// in the language the app shows.
+//
+// Empty state text when no user Feishu chats are returned.
+func LarkSetupChatEmpty() string {
+	return Catalog.Say("larkSetupChatEmpty", nil)
+}
+
+// LarkSetupChatEmpty says "No Feishu chats found yet. You can still finish and add chats later."
+// in the language of msgs.
+//
+// Empty state text when no user Feishu chats are returned.
+func (msgs Messages) LarkSetupChatEmpty() string {
+	return Catalog.Format(msgs.locale, "larkSetupChatEmpty", nil)
+}
+
+// LarkSetupRoleTitle says "Bind receiving role"
+// in the language the app shows.
+//
+// Section title for binding a role in Step 3.
+func LarkSetupRoleTitle() string {
+	return Catalog.Say("larkSetupRoleTitle", nil)
+}
+
+// LarkSetupRoleTitle says "Bind receiving role"
+// in the language of msgs.
+//
+// Section title for binding a role in Step 3.
+func (msgs Messages) LarkSetupRoleTitle() string {
+	return Catalog.Format(msgs.locale, "larkSetupRoleTitle", nil)
+}
+
+// LarkSetupRoleNew says "New dedicated role"
+// in the language the app shows.
+//
+// Segment option to create a dedicated role for personal Feishu chats.
+func LarkSetupRoleNew() string {
+	return Catalog.Say("larkSetupRoleNew", nil)
+}
+
+// LarkSetupRoleNew says "New dedicated role"
+// in the language of msgs.
+//
+// Segment option to create a dedicated role for personal Feishu chats.
+func (msgs Messages) LarkSetupRoleNew() string {
+	return Catalog.Format(msgs.locale, "larkSetupRoleNew", nil)
+}
+
+// LarkSetupRoleExisting says "Existing global role"
+// in the language the app shows.
+//
+// Segment option to reuse an existing global role.
+func LarkSetupRoleExisting() string {
+	return Catalog.Say("larkSetupRoleExisting", nil)
+}
+
+// LarkSetupRoleExisting says "Existing global role"
+// in the language of msgs.
+//
+// Segment option to reuse an existing global role.
+func (msgs Messages) LarkSetupRoleExisting() string {
+	return Catalog.Format(msgs.locale, "larkSetupRoleExisting", nil)
+}
+
+// LarkSetupRoleName says "Role Name"
+// in the language the app shows.
+//
+// Input label for the new dedicated role name.
+func LarkSetupRoleName() string {
+	return Catalog.Say("larkSetupRoleName", nil)
+}
+
+// LarkSetupRoleName says "Role Name"
+// in the language of msgs.
+//
+// Input label for the new dedicated role name.
+func (msgs Messages) LarkSetupRoleName() string {
+	return Catalog.Format(msgs.locale, "larkSetupRoleName", nil)
+}
+
+// LarkSetupRoleAgent says "Engine"
+// in the language the app shows.
+//
+// Row label for selecting the new role's agent engine.
+func LarkSetupRoleAgent() string {
+	return Catalog.Say("larkSetupRoleAgent", nil)
+}
+
+// LarkSetupRoleAgent says "Engine"
+// in the language of msgs.
+//
+// Row label for selecting the new role's agent engine.
+func (msgs Messages) LarkSetupRoleAgent() string {
+	return Catalog.Format(msgs.locale, "larkSetupRoleAgent", nil)
+}
+
+// LarkSetupRolePerm says "Permission"
+// in the language the app shows.
+//
+// Row label for selecting the new role's permission mode.
+func LarkSetupRolePerm() string {
+	return Catalog.Say("larkSetupRolePerm", nil)
+}
+
+// LarkSetupRolePerm says "Permission"
+// in the language of msgs.
+//
+// Row label for selecting the new role's permission mode.
+func (msgs Messages) LarkSetupRolePerm() string {
+	return Catalog.Format(msgs.locale, "larkSetupRolePerm", nil)
+}
+
+// LarkSetupRoleExistingHint says "Reusing an existing global role shares its settings across all chats bound to it."
+// in the language the app shows.
+//
+// Hint warning that global role changes affect every chat bound to that
+// role.
+func LarkSetupRoleExistingHint() string {
+	return Catalog.Say("larkSetupRoleExistingHint", nil)
+}
+
+// LarkSetupRoleExistingHint says "Reusing an existing global role shares its settings across all chats bound to it."
+// in the language of msgs.
+//
+// Hint warning that global role changes affect every chat bound to that
+// role.
+func (msgs Messages) LarkSetupRoleExistingHint() string {
+	return Catalog.Format(msgs.locale, "larkSetupRoleExistingHint", nil)
+}
+
+// LarkSetupCodexRoWarn says "Codex does not support external read-only mode in personal Feishu chats. Switch to Claude/Antigravity read-only, or u…"
+// in the language the app shows.
+//
+// Safety guard message blocking Codex read-only in personal Feishu mode.
+func LarkSetupCodexRoWarn() string {
+	return Catalog.Say("larkSetupCodexRoWarn", nil)
+}
+
+// LarkSetupCodexRoWarn says "Codex does not support external read-only mode in personal Feishu chats. Switch to Claude/Antigravity read-only, or u…"
+// in the language of msgs.
+//
+// Safety guard message blocking Codex read-only in personal Feishu mode.
+func (msgs Messages) LarkSetupCodexRoWarn() string {
+	return Catalog.Format(msgs.locale, "larkSetupCodexRoWarn", nil)
+}
+
+// LarkSetupFixClaudeRo says "Use {agent} Read-only"
+// in the language the app shows.
+//
+// Safe fix button to switch the dedicated role to an
+// external-readonly-capable agent.
+func LarkSetupFixClaudeRo(agent string) string {
+	return Catalog.Say("larkSetupFixClaudeRo", map[string]any{"agent": agent})
+}
+
+// LarkSetupFixClaudeRo says "Use {agent} Read-only"
+// in the language of msgs.
+//
+// Safe fix button to switch the dedicated role to an
+// external-readonly-capable agent.
+func (msgs Messages) LarkSetupFixClaudeRo(agent string) string {
+	return Catalog.Format(msgs.locale, "larkSetupFixClaudeRo", map[string]any{"agent": agent})
+}
+
+// LarkSetupFixCodexSafe says "Use Codex Ask + Draft"
+// in the language the app shows.
+//
+// Safe fix button to switch Codex to Ask permission with workspace sandbox
+// and Draft outbound.
+func LarkSetupFixCodexSafe() string {
+	return Catalog.Say("larkSetupFixCodexSafe", nil)
+}
+
+// LarkSetupFixCodexSafe says "Use Codex Ask + Draft"
+// in the language of msgs.
+//
+// Safe fix button to switch Codex to Ask permission with workspace sandbox
+// and Draft outbound.
+func (msgs Messages) LarkSetupFixCodexSafe() string {
+	return Catalog.Format(msgs.locale, "larkSetupFixCodexSafe", nil)
+}
+
+// LarkSetupCodexAutoWarn says "Codex personal Feishu chats require Draft outbound mode so you review replies before sending."
+// in the language the app shows.
+//
+// Safety guard message blocking Codex with Auto outbound mode.
+func LarkSetupCodexAutoWarn() string {
+	return Catalog.Say("larkSetupCodexAutoWarn", nil)
+}
+
+// LarkSetupCodexAutoWarn says "Codex personal Feishu chats require Draft outbound mode so you review replies before sending."
+// in the language of msgs.
+//
+// Safety guard message blocking Codex with Auto outbound mode.
+func (msgs Messages) LarkSetupCodexAutoWarn() string {
+	return Catalog.Format(msgs.locale, "larkSetupCodexAutoWarn", nil)
+}
+
+// LarkSetupFixDraft says "Switch to Draft"
+// in the language the app shows.
+//
+// Button to switch outbound mode back to Draft.
+func LarkSetupFixDraft() string {
+	return Catalog.Say("larkSetupFixDraft", nil)
+}
+
+// LarkSetupFixDraft says "Switch to Draft"
+// in the language of msgs.
+//
+// Button to switch outbound mode back to Draft.
+func (msgs Messages) LarkSetupFixDraft() string {
+	return Catalog.Format(msgs.locale, "larkSetupFixDraft", nil)
+}
+
+// LarkSetupAutoNoStopSlop says "Without stop-slop installed, Auto outbound fails closed and falls back to Drafts."
+// in the language the app shows.
+//
+// Warning explaining that missing stop-slop forces Auto outbound to fall
+// back to Drafts.
+func LarkSetupAutoNoStopSlop() string {
+	return Catalog.Say("larkSetupAutoNoStopSlop", nil)
+}
+
+// LarkSetupAutoNoStopSlop says "Without stop-slop installed, Auto outbound fails closed and falls back to Drafts."
+// in the language of msgs.
+//
+// Warning explaining that missing stop-slop forces Auto outbound to fall
+// back to Drafts.
+func (msgs Messages) LarkSetupAutoNoStopSlop() string {
+	return Catalog.Format(msgs.locale, "larkSetupAutoNoStopSlop", nil)
+}
+
+// LarkSetupStyleTitle says "Optional: stop-slop & chat style"
+// in the language the app shows.
+//
+// Section title for optional style skeleton creation in Step 3.
+func LarkSetupStyleTitle() string {
+	return Catalog.Say("larkSetupStyleTitle", nil)
+}
+
+// LarkSetupStyleTitle says "Optional: stop-slop & chat style"
+// in the language of msgs.
+//
+// Section title for optional style skeleton creation in Step 3.
+func (msgs Messages) LarkSetupStyleTitle() string {
+	return Catalog.Format(msgs.locale, "larkSetupStyleTitle", nil)
+}
+
+// LarkSetupStyleCreateSkeleton says "Create Empty Style File"
+// in the language the app shows.
+//
+// Button to create an empty headings-only chat-style.md skeleton.
+func LarkSetupStyleCreateSkeleton() string {
+	return Catalog.Say("larkSetupStyleCreateSkeleton", nil)
+}
+
+// LarkSetupStyleCreateSkeleton says "Create Empty Style File"
+// in the language of msgs.
+//
+// Button to create an empty headings-only chat-style.md skeleton.
+func (msgs Messages) LarkSetupStyleCreateSkeleton() string {
+	return Catalog.Format(msgs.locale, "larkSetupStyleCreateSkeleton", nil)
+}
+
+// LarkSetupStyleSkeletonReady says "Style file ready"
+// in the language the app shows.
+//
+// Badge when chat-style.md already exists or has been created.
+func LarkSetupStyleSkeletonReady() string {
+	return Catalog.Say("larkSetupStyleSkeletonReady", nil)
+}
+
+// LarkSetupStyleSkeletonReady says "Style file ready"
+// in the language of msgs.
+//
+// Badge when chat-style.md already exists or has been created.
+func (msgs Messages) LarkSetupStyleSkeletonReady() string {
+	return Catalog.Format(msgs.locale, "larkSetupStyleSkeletonReady", nil)
+}
+
+// LarkSetupStyleSkeletonContent says "# Chat Style\n\n## General\n\n## Work Groups\n\n## Direct Messages\n"
+// in the language the app shows.
+//
+// Empty headings-only skeleton content written when creating chat-style.md
+// for the first time.
+func LarkSetupStyleSkeletonContent() string {
+	return Catalog.Say("larkSetupStyleSkeletonContent", nil)
+}
+
+// LarkSetupStyleSkeletonContent says "# Chat Style\n\n## General\n\n## Work Groups\n\n## Direct Messages\n"
+// in the language of msgs.
+//
+// Empty headings-only skeleton content written when creating chat-style.md
+// for the first time.
+func (msgs Messages) LarkSetupStyleSkeletonContent() string {
+	return Catalog.Format(msgs.locale, "larkSetupStyleSkeletonContent", nil)
+}
+
+// LarkSetupPrev says "Back"
+// in the language the app shows.
+//
+// Back button in the personal Feishu setup wizard.
+func LarkSetupPrev() string {
+	return Catalog.Say("larkSetupPrev", nil)
+}
+
+// LarkSetupPrev says "Back"
+// in the language of msgs.
+//
+// Back button in the personal Feishu setup wizard.
+func (msgs Messages) LarkSetupPrev() string {
+	return Catalog.Format(msgs.locale, "larkSetupPrev", nil)
+}
+
+// LarkSetupNext says "Next"
+// in the language the app shows.
+//
+// Next step button in the personal Feishu setup wizard.
+func LarkSetupNext() string {
+	return Catalog.Say("larkSetupNext", nil)
+}
+
+// LarkSetupNext says "Next"
+// in the language of msgs.
+//
+// Next step button in the personal Feishu setup wizard.
+func (msgs Messages) LarkSetupNext() string {
+	return Catalog.Format(msgs.locale, "larkSetupNext", nil)
+}
+
+// LarkSetupFinish says "Finish & Enable"
+// in the language the app shows.
+//
+// Primary button to save chat binding and enable the personal Feishu
+// connection.
+func LarkSetupFinish() string {
+	return Catalog.Say("larkSetupFinish", nil)
+}
+
+// LarkSetupFinish says "Finish & Enable"
+// in the language of msgs.
+//
+// Primary button to save chat binding and enable the personal Feishu
+// connection.
+func (msgs Messages) LarkSetupFinish() string {
+	return Catalog.Format(msgs.locale, "larkSetupFinish", nil)
+}
+
+// LarkSetupSkipBind says "Finish Without Chat"
+// in the language the app shows.
+//
+// Secondary button to finish setup without binding a chat yet.
+func LarkSetupSkipBind() string {
+	return Catalog.Say("larkSetupSkipBind", nil)
+}
+
+// LarkSetupSkipBind says "Finish Without Chat"
+// in the language of msgs.
+//
+// Secondary button to finish setup without binding a chat yet.
+func (msgs Messages) LarkSetupSkipBind() string {
+	return Catalog.Format(msgs.locale, "larkSetupSkipBind", nil)
+}
+
+// LarkSetupSaving says "Saving..."
+// in the language the app shows.
+//
+// Button label while saving the personal Feishu setup binding.
+func LarkSetupSaving() string {
+	return Catalog.Say("larkSetupSaving", nil)
+}
+
+// LarkSetupSaving says "Saving..."
+// in the language of msgs.
+//
+// Button label while saving the personal Feishu setup binding.
+func (msgs Messages) LarkSetupSaving() string {
+	return Catalog.Format(msgs.locale, "larkSetupSaving", nil)
+}
+
+// LarkStateNeedsReauth says "Re-auth required"
+// in the language the app shows.
+//
+// Status badge when a personal Feishu connection needs re-authorization.
+func LarkStateNeedsReauth() string {
+	return Catalog.Say("larkStateNeedsReauth", nil)
+}
+
+// LarkStateNeedsReauth says "Re-auth required"
+// in the language of msgs.
+//
+// Status badge when a personal Feishu connection needs re-authorization.
+func (msgs Messages) LarkStateNeedsReauth() string {
+	return Catalog.Format(msgs.locale, "larkStateNeedsReauth", nil)
+}
+
+// LarkUserReauthNeeded says "Feishu authorization expired or App Secret was rotated. Polling has backed off."
+// in the language the app shows.
+//
+// Alert banner shown on a personal Feishu detail page when re-authorization
+// is required.
+func LarkUserReauthNeeded() string {
+	return Catalog.Say("larkUserReauthNeeded", nil)
+}
+
+// LarkUserReauthNeeded says "Feishu authorization expired or App Secret was rotated. Polling has backed off."
+// in the language of msgs.
+//
+// Alert banner shown on a personal Feishu detail page when re-authorization
+// is required.
+func (msgs Messages) LarkUserReauthNeeded() string {
+	return Catalog.Format(msgs.locale, "larkUserReauthNeeded", nil)
+}
+
+// LarkUserReauthNow says "Re-authorize Now"
+// in the language the app shows.
+//
+// Button to jump directly into OAuth re-authorization for a personal Feishu
+// connection.
+func LarkUserReauthNow() string {
+	return Catalog.Say("larkUserReauthNow", nil)
+}
+
+// LarkUserReauthNow says "Re-authorize Now"
+// in the language of msgs.
+//
+// Button to jump directly into OAuth re-authorization for a personal Feishu
+// connection.
+func (msgs Messages) LarkUserReauthNow() string {
+	return Catalog.Format(msgs.locale, "larkUserReauthNow", nil)
+}
+
+// LarkUserRotateSecret says "Rotate App Secret"
+// in the language the app shows.
+//
+// Button to open the App Secret rotation form for a personal Feishu
+// profile.
+func LarkUserRotateSecret() string {
+	return Catalog.Say("larkUserRotateSecret", nil)
+}
+
+// LarkUserRotateSecret says "Rotate App Secret"
+// in the language of msgs.
+//
+// Button to open the App Secret rotation form for a personal Feishu
+// profile.
+func (msgs Messages) LarkUserRotateSecret() string {
+	return Catalog.Format(msgs.locale, "larkUserRotateSecret", nil)
+}
+
+// LarkRotateSecretTitle says "Update App Secret for profile {profile}"
+// in the language the app shows.
+//
+// Title of the inline App Secret rotation box on a personal Feishu detail
+// page.
+func LarkRotateSecretTitle(profile string) string {
+	return Catalog.Say("larkRotateSecretTitle", map[string]any{"profile": profile})
+}
+
+// LarkRotateSecretTitle says "Update App Secret for profile {profile}"
+// in the language of msgs.
+//
+// Title of the inline App Secret rotation box on a personal Feishu detail
+// page.
+func (msgs Messages) LarkRotateSecretTitle(profile string) string {
+	return Catalog.Format(msgs.locale, "larkRotateSecretTitle", map[string]any{"profile": profile})
+}
+
+// LarkRotateSecretSubmit says "Update Secret"
+// in the language the app shows.
+//
+// Submit button to write a rotated App Secret into lark-cli Keychain.
+func LarkRotateSecretSubmit() string {
+	return Catalog.Say("larkRotateSecretSubmit", nil)
+}
+
+// LarkRotateSecretSubmit says "Update Secret"
+// in the language of msgs.
+//
+// Submit button to write a rotated App Secret into lark-cli Keychain.
+func (msgs Messages) LarkRotateSecretSubmit() string {
+	return Catalog.Format(msgs.locale, "larkRotateSecretSubmit", nil)
+}
+
+// LarkRotateSecretDone says "App Secret updated in Keychain"
+// in the language the app shows.
+//
+// Success message after rotating a profile App Secret.
+func LarkRotateSecretDone() string {
+	return Catalog.Say("larkRotateSecretDone", nil)
+}
+
+// LarkRotateSecretDone says "App Secret updated in Keychain"
+// in the language of msgs.
+//
+// Success message after rotating a profile App Secret.
+func (msgs Messages) LarkRotateSecretDone() string {
+	return Catalog.Format(msgs.locale, "larkRotateSecretDone", nil)
+}
+
+// LarkBotVerifyTitle says "Connection & Callback Verification"
+// in the language the app shows.
+//
+// Section title for Bot detail page long-connection and card callback
+// verification.
+func LarkBotVerifyTitle() string {
+	return Catalog.Say("larkBotVerifyTitle", nil)
+}
+
+// LarkBotVerifyTitle says "Connection & Callback Verification"
+// in the language of msgs.
+//
+// Section title for Bot detail page long-connection and card callback
+// verification.
+func (msgs Messages) LarkBotVerifyTitle() string {
+	return Catalog.Format(msgs.locale, "larkBotVerifyTitle", nil)
+}
+
+// LarkBotVerifyMsgStream says "Message stream (im.message.receive_v1)"
+// in the language the app shows.
+//
+// Row label showing live message stream readiness on a Bot detail page.
+func LarkBotVerifyMsgStream() string {
+	return Catalog.Say("larkBotVerifyMsgStream", nil)
+}
+
+// LarkBotVerifyMsgStream says "Message stream (im.message.receive_v1)"
+// in the language of msgs.
+//
+// Row label showing live message stream readiness on a Bot detail page.
+func (msgs Messages) LarkBotVerifyMsgStream() string {
+	return Catalog.Format(msgs.locale, "larkBotVerifyMsgStream", nil)
+}
+
+// LarkBotVerifyCardStream says "Card callback stream (card.action.trigger)"
+// in the language the app shows.
+//
+// Row label showing live card callback stream readiness on a Bot detail
+// page.
+func LarkBotVerifyCardStream() string {
+	return Catalog.Say("larkBotVerifyCardStream", nil)
+}
+
+// LarkBotVerifyCardStream says "Card callback stream (card.action.trigger)"
+// in the language of msgs.
+//
+// Row label showing live card callback stream readiness on a Bot detail
+// page.
+func (msgs Messages) LarkBotVerifyCardStream() string {
+	return Catalog.Format(msgs.locale, "larkBotVerifyCardStream", nil)
+}
+
+// LarkBotVerifyCardTest says "Interactive card callback test"
+// in the language the app shows.
+//
+// Row label for sending a test interactive card to verify callback
+// round-trip.
+func LarkBotVerifyCardTest() string {
+	return Catalog.Say("larkBotVerifyCardTest", nil)
+}
+
+// LarkBotVerifyCardTest says "Interactive card callback test"
+// in the language of msgs.
+//
+// Row label for sending a test interactive card to verify callback
+// round-trip.
+func (msgs Messages) LarkBotVerifyCardTest() string {
+	return Catalog.Format(msgs.locale, "larkBotVerifyCardTest", nil)
+}
+
+// LarkBotSendTestCard says "Send Test Card"
+// in the language the app shows.
+//
+// Button to send a verification card from the running Bot gateway.
+func LarkBotSendTestCard() string {
+	return Catalog.Say("larkBotSendTestCard", nil)
+}
+
+// LarkBotSendTestCard says "Send Test Card"
+// in the language of msgs.
+//
+// Button to send a verification card from the running Bot gateway.
+func (msgs Messages) LarkBotSendTestCard() string {
+	return Catalog.Format(msgs.locale, "larkBotSendTestCard", nil)
+}
+
+// LarkBotSendingTestCard says "Sending..."
+// in the language the app shows.
+//
+// Button label while sending the verification test card.
+func LarkBotSendingTestCard() string {
+	return Catalog.Say("larkBotSendingTestCard", nil)
+}
+
+// LarkBotSendingTestCard says "Sending..."
+// in the language of msgs.
+//
+// Button label while sending the verification test card.
+func (msgs Messages) LarkBotSendingTestCard() string {
+	return Catalog.Format(msgs.locale, "larkBotSendingTestCard", nil)
+}
+
+// LarkBotTestCardSent says "Test card sent to owner. Click the button in Feishu to confirm callback."
+// in the language the app shows.
+//
+// Hint shown after a Bot verification test card has been sent and awaits
+// click.
+func LarkBotTestCardSent() string {
+	return Catalog.Say("larkBotTestCardSent", nil)
+}
+
+// LarkBotTestCardSent says "Test card sent to owner. Click the button in Feishu to confirm callback."
+// in the language of msgs.
+//
+// Hint shown after a Bot verification test card has been sent and awaits
+// click.
+func (msgs Messages) LarkBotTestCardSent() string {
+	return Catalog.Format(msgs.locale, "larkBotTestCardSent", nil)
+}
+
+// LarkBotTestCardVerified says "Verified"
+// in the language the app shows.
+//
+// Green badge shown once the Bot callback test card button click is
+// received.
+func LarkBotTestCardVerified() string {
+	return Catalog.Say("larkBotTestCardVerified", nil)
+}
+
+// LarkBotTestCardVerified says "Verified"
+// in the language of msgs.
+//
+// Green badge shown once the Bot callback test card button click is
+// received.
+func (msgs Messages) LarkBotTestCardVerified() string {
+	return Catalog.Format(msgs.locale, "larkBotTestCardVerified", nil)
+}
+
+// LarkSetupScopeCheckFailed says "Failed to verify user scopes: {err}. Please retry authorization."
+// in the language the app shows.
+//
+// Fail-closed error shown when post-auth scope verification fails.
+func LarkSetupScopeCheckFailed(err string) string {
+	return Catalog.Say("larkSetupScopeCheckFailed", map[string]any{"err": err})
+}
+
+// LarkSetupScopeCheckFailed says "Failed to verify user scopes: {err}. Please retry authorization."
+// in the language of msgs.
+//
+// Fail-closed error shown when post-auth scope verification fails.
+func (msgs Messages) LarkSetupScopeCheckFailed(err string) string {
+	return Catalog.Format(msgs.locale, "larkSetupScopeCheckFailed", map[string]any{"err": err})
+}
+
+// LarkSetupNoRefreshTokenWarn says "refresh_token was not issued. Ask the app admin to enable user_access_token refresh in Feishu console, otherwise the …"
+// in the language the app shows.
+//
+// Warning shown when authorization succeeded without issuing a refresh
+// token.
+func LarkSetupNoRefreshTokenWarn() string {
+	return Catalog.Say("larkSetupNoRefreshTokenWarn", nil)
+}
+
+// LarkSetupNoRefreshTokenWarn says "refresh_token was not issued. Ask the app admin to enable user_access_token refresh in Feishu console, otherwise the …"
+// in the language of msgs.
+//
+// Warning shown when authorization succeeded without issuing a refresh
+// token.
+func (msgs Messages) LarkSetupNoRefreshTokenWarn() string {
+	return Catalog.Format(msgs.locale, "larkSetupNoRefreshTokenWarn", nil)
+}
+
+// LarkSetupRetryDraftBot says "Retry Create Connection"
+// in the language the app shows.
+//
+// Retry button shown if saving the draft personal Feishu connection failed
+// after authorization.
+func LarkSetupRetryDraftBot() string {
+	return Catalog.Say("larkSetupRetryDraftBot", nil)
+}
+
+// LarkSetupRetryDraftBot says "Retry Create Connection"
+// in the language of msgs.
+//
+// Retry button shown if saving the draft personal Feishu connection failed
+// after authorization.
+func (msgs Messages) LarkSetupRetryDraftBot() string {
+	return Catalog.Format(msgs.locale, "larkSetupRetryDraftBot", nil)
+}
+
+// LarkSetupChatSearchPlaceholder says "Search Feishu chats..."
+// in the language the app shows.
+//
+// Search input placeholder for filtering the Feishu chat list in Step 3.
+func LarkSetupChatSearchPlaceholder() string {
+	return Catalog.Say("larkSetupChatSearchPlaceholder", nil)
+}
+
+// LarkSetupChatSearchPlaceholder says "Search Feishu chats..."
+// in the language of msgs.
+//
+// Search input placeholder for filtering the Feishu chat list in Step 3.
+func (msgs Messages) LarkSetupChatSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "larkSetupChatSearchPlaceholder", nil)
+}
+
+// LarkSetupCodexUnsafeWarn says "Personal Feishu Codex roles require Ask permission with workspace sandbox and Draft outbound (Skip or host sandbox is…"
+// in the language the app shows.
+//
+// Safety guard message blocking Codex roles with Skip permission or host
+// sandbox in personal Feishu mode.
+func LarkSetupCodexUnsafeWarn() string {
+	return Catalog.Say("larkSetupCodexUnsafeWarn", nil)
+}
+
+// LarkSetupCodexUnsafeWarn says "Personal Feishu Codex roles require Ask permission with workspace sandbox and Draft outbound (Skip or host sandbox is…"
+// in the language of msgs.
+//
+// Safety guard message blocking Codex roles with Skip permission or host
+// sandbox in personal Feishu mode.
+func (msgs Messages) LarkSetupCodexUnsafeWarn() string {
+	return Catalog.Format(msgs.locale, "larkSetupCodexUnsafeWarn", nil)
+}
+
+// LarkSetupReauthDone says "Done"
+// in the language the app shows.
+//
+// Primary finish button shown in re-authorization only mode once Step 2
+// OAuth completes.
+func LarkSetupReauthDone() string {
+	return Catalog.Say("larkSetupReauthDone", nil)
+}
+
+// LarkSetupReauthDone says "Done"
+// in the language of msgs.
+//
+// Primary finish button shown in re-authorization only mode once Step 2
+// OAuth completes.
+func (msgs Messages) LarkSetupReauthDone() string {
+	return Catalog.Format(msgs.locale, "larkSetupReauthDone", nil)
+}
+
+// SettingsStyleSkillLabel says "stop-slop-zh Skill"
+// in the language the app shows.
+//
+// Row label for the stop-slop-zh writing skill installation status.
+func SettingsStyleSkillLabel() string {
+	return Catalog.Say("settingsStyleSkillLabel", nil)
+}
+
+// SettingsStyleSkillLabel says "stop-slop-zh Skill"
+// in the language of msgs.
+//
+// Row label for the stop-slop-zh writing skill installation status.
+func (msgs Messages) SettingsStyleSkillLabel() string {
+	return Catalog.Format(msgs.locale, "settingsStyleSkillLabel", nil)
+}
+
+// SettingsStyleSkillReady says "Installed"
+// in the language the app shows.
+//
+// Status text when the stop-slop-zh skill is found locally.
+func SettingsStyleSkillReady() string {
+	return Catalog.Say("settingsStyleSkillReady", nil)
+}
+
+// SettingsStyleSkillReady says "Installed"
+// in the language of msgs.
+//
+// Status text when the stop-slop-zh skill is found locally.
+func (msgs Messages) SettingsStyleSkillReady() string {
+	return Catalog.Format(msgs.locale, "settingsStyleSkillReady", nil)
+}
+
+// SettingsStyleSkillMissing says "Not installed"
+// in the language the app shows.
+//
+// Status text when the stop-slop-zh skill is missing locally.
+func SettingsStyleSkillMissing() string {
+	return Catalog.Say("settingsStyleSkillMissing", nil)
+}
+
+// SettingsStyleSkillMissing says "Not installed"
+// in the language of msgs.
+//
+// Status text when the stop-slop-zh skill is missing locally.
+func (msgs Messages) SettingsStyleSkillMissing() string {
+	return Catalog.Format(msgs.locale, "settingsStyleSkillMissing", nil)
+}
+
+// SettingsStyleInstallChecker says "Install stop-slop (SHA-256)"
+// in the language the app shows.
+//
+// Button to download, verify SHA-256 checksum, and install the stop-slop
+// CLI binary.
+func SettingsStyleInstallChecker() string {
+	return Catalog.Say("settingsStyleInstallChecker", nil)
+}
+
+// SettingsStyleInstallChecker says "Install stop-slop (SHA-256)"
+// in the language of msgs.
+//
+// Button to download, verify SHA-256 checksum, and install the stop-slop
+// CLI binary.
+func (msgs Messages) SettingsStyleInstallChecker() string {
+	return Catalog.Format(msgs.locale, "settingsStyleInstallChecker", nil)
+}
+
+// SettingsStyleInstallingChecker says "Installing…"
+// in the language the app shows.
+//
+// Button label while stop-slop is being downloaded and verified.
+func SettingsStyleInstallingChecker() string {
+	return Catalog.Say("settingsStyleInstallingChecker", nil)
+}
+
+// SettingsStyleInstallingChecker says "Installing…"
+// in the language of msgs.
+//
+// Button label while stop-slop is being downloaded and verified.
+func (msgs Messages) SettingsStyleInstallingChecker() string {
+	return Catalog.Format(msgs.locale, "settingsStyleInstallingChecker", nil)
+}
+
+// SettingsStyleInstallDone says "Installed {ver}"
+// in the language the app shows.
+//
+// Confirmation text after stop-slop is verified and installed.
+func SettingsStyleInstallDone(ver string) string {
+	return Catalog.Say("settingsStyleInstallDone", map[string]any{"ver": ver})
+}
+
+// SettingsStyleInstallDone says "Installed {ver}"
+// in the language of msgs.
+//
+// Confirmation text after stop-slop is verified and installed.
+func (msgs Messages) SettingsStyleInstallDone(ver string) string {
+	return Catalog.Format(msgs.locale, "settingsStyleInstallDone", map[string]any{"ver": ver})
+}
+
+// SettingsStyleCreateSkeleton says "Create Empty Skeleton"
+// in the language the app shows.
+//
+// Button to create an empty section-heading chat-style.md file.
+func SettingsStyleCreateSkeleton() string {
+	return Catalog.Say("settingsStyleCreateSkeleton", nil)
+}
+
+// SettingsStyleCreateSkeleton says "Create Empty Skeleton"
+// in the language of msgs.
+//
+// Button to create an empty section-heading chat-style.md file.
+func (msgs Messages) SettingsStyleCreateSkeleton() string {
+	return Catalog.Format(msgs.locale, "settingsStyleCreateSkeleton", nil)
+}
+
+// LarkStyleLearnButton says "Learn Style from My Replies"
+// in the language the app shows.
+//
+// Button on personal Feishu detail view to sample and learn user chat
+// style.
+func LarkStyleLearnButton() string {
+	return Catalog.Say("larkStyleLearnButton", nil)
+}
+
+// LarkStyleLearnButton says "Learn Style from My Replies"
+// in the language of msgs.
+//
+// Button on personal Feishu detail view to sample and learn user chat
+// style.
+func (msgs Messages) LarkStyleLearnButton() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnButton", nil)
+}
+
+// LarkStyleLearnTitle says "Learn Personal Chat Style"
+// in the language the app shows.
+//
+// Dialog title for sampling human replies and handing off to stop-slop-zh
+// skill.
+func LarkStyleLearnTitle() string {
+	return Catalog.Say("larkStyleLearnTitle", nil)
+}
+
+// LarkStyleLearnTitle says "Learn Personal Chat Style"
+// in the language of msgs.
+//
+// Dialog title for sampling human replies and handing off to stop-slop-zh
+// skill.
+func (msgs Messages) LarkStyleLearnTitle() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnTitle", nil)
+}
+
+// LarkStyleLearnPrivacyNotice says "Sampling automatically excludes AI proxy replies (by message ID + prefix) and redacts URLs, emails, phone numbers, Fe…"
+// in the language the app shows.
+//
+// Privacy notice shown before user approves redacted reply samples.
+func LarkStyleLearnPrivacyNotice() string {
+	return Catalog.Say("larkStyleLearnPrivacyNotice", nil)
+}
+
+// LarkStyleLearnPrivacyNotice says "Sampling automatically excludes AI proxy replies (by message ID + prefix) and redacts URLs, emails, phone numbers, Fe…"
+// in the language of msgs.
+//
+// Privacy notice shown before user approves redacted reply samples.
+func (msgs Messages) LarkStyleLearnPrivacyNotice() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnPrivacyNotice", nil)
+}
+
+// LarkStyleLearnSampling says "Sampling recent replies…"
+// in the language the app shows.
+//
+// Loading message while fetching redacted human replies from Feishu.
+func LarkStyleLearnSampling() string {
+	return Catalog.Say("larkStyleLearnSampling", nil)
+}
+
+// LarkStyleLearnSampling says "Sampling recent replies…"
+// in the language of msgs.
+//
+// Loading message while fetching redacted human replies from Feishu.
+func (msgs Messages) LarkStyleLearnSampling() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnSampling", nil)
+}
+
+// LarkStyleLearnResample says "Resample"
+// in the language the app shows.
+//
+// Button to re-sample recent human replies from bound Feishu chats.
+func LarkStyleLearnResample() string {
+	return Catalog.Say("larkStyleLearnResample", nil)
+}
+
+// LarkStyleLearnResample says "Resample"
+// in the language of msgs.
+//
+// Button to re-sample recent human replies from bound Feishu chats.
+func (msgs Messages) LarkStyleLearnResample() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnResample", nil)
+}
+
+// LarkStyleLearnEmpty says "No human Chinese replies found in your bound Feishu chats yet."
+// in the language the app shows.
+//
+// Empty state when style sampling returns zero human replies.
+func LarkStyleLearnEmpty() string {
+	return Catalog.Say("larkStyleLearnEmpty", nil)
+}
+
+// LarkStyleLearnEmpty says "No human Chinese replies found in your bound Feishu chats yet."
+// in the language of msgs.
+//
+// Empty state when style sampling returns zero human replies.
+func (msgs Messages) LarkStyleLearnEmpty() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnEmpty", nil)
+}
+
+// LarkStyleLearnStats says "Sampled {count} human replies from {chats} chat(s) (excluded {excluded} AI/proxy replies)"
+// in the language the app shows.
+//
+// Summary of sampled human replies and excluded proxy replies.
+func LarkStyleLearnStats(count string, chats string, excluded string) string {
+	return Catalog.Say("larkStyleLearnStats", map[string]any{"count": count, "chats": chats, "excluded": excluded})
+}
+
+// LarkStyleLearnStats says "Sampled {count} human replies from {chats} chat(s) (excluded {excluded} AI/proxy replies)"
+// in the language of msgs.
+//
+// Summary of sampled human replies and excluded proxy replies.
+func (msgs Messages) LarkStyleLearnStats(count string, chats string, excluded string) string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnStats", map[string]any{"count": count, "chats": chats, "excluded": excluded})
+}
+
+// LarkStyleLearnPeerPrefix says "Peer: {text}"
+// in the language the app shows.
+//
+// Prefix label for the colleague's preceding message in a style sample
+// pair.
+func LarkStyleLearnPeerPrefix(text string) string {
+	return Catalog.Say("larkStyleLearnPeerPrefix", map[string]any{"text": text})
+}
+
+// LarkStyleLearnPeerPrefix says "Peer: {text}"
+// in the language of msgs.
+//
+// Prefix label for the colleague's preceding message in a style sample
+// pair.
+func (msgs Messages) LarkStyleLearnPeerPrefix(text string) string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnPeerPrefix", map[string]any{"text": text})
+}
+
+// LarkStyleLearnMePrefix says "Me: {text}"
+// in the language the app shows.
+//
+// Prefix label for the owner's genuine reply in a style sample pair.
+func LarkStyleLearnMePrefix(text string) string {
+	return Catalog.Say("larkStyleLearnMePrefix", map[string]any{"text": text})
+}
+
+// LarkStyleLearnMePrefix says "Me: {text}"
+// in the language of msgs.
+//
+// Prefix label for the owner's genuine reply in a style sample pair.
+func (msgs Messages) LarkStyleLearnMePrefix(text string) string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnMePrefix", map[string]any{"text": text})
+}
+
+// LarkStyleLearnTargetRole says "Target Agent Role"
+// in the language the app shows.
+//
+// Label for selecting which local bot role opens the stop-slop-zh style
+// learning session.
+func LarkStyleLearnTargetRole() string {
+	return Catalog.Say("larkStyleLearnTargetRole", nil)
+}
+
+// LarkStyleLearnTargetRole says "Target Agent Role"
+// in the language of msgs.
+//
+// Label for selecting which local bot role opens the stop-slop-zh style
+// learning session.
+func (msgs Messages) LarkStyleLearnTargetRole() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnTargetRole", nil)
+}
+
+// LarkStyleLearnCopyPrompt says "Copy Prompt"
+// in the language the app shows.
+//
+// Button to copy the approved stop-slop-zh learning prompt to clipboard.
+func LarkStyleLearnCopyPrompt() string {
+	return Catalog.Say("larkStyleLearnCopyPrompt", nil)
+}
+
+// LarkStyleLearnCopyPrompt says "Copy Prompt"
+// in the language of msgs.
+//
+// Button to copy the approved stop-slop-zh learning prompt to clipboard.
+func (msgs Messages) LarkStyleLearnCopyPrompt() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnCopyPrompt", nil)
+}
+
+// LarkStyleLearnCopied says "Copied"
+// in the language the app shows.
+//
+// Short confirmation shown after copying the learning prompt.
+func LarkStyleLearnCopied() string {
+	return Catalog.Say("larkStyleLearnCopied", nil)
+}
+
+// LarkStyleLearnCopied says "Copied"
+// in the language of msgs.
+//
+// Short confirmation shown after copying the learning prompt.
+func (msgs Messages) LarkStyleLearnCopied() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnCopied", nil)
+}
+
+// LarkStyleLearnStart says "Confirm Samples & Open Chat"
+// in the language the app shows.
+//
+// Primary button to confirm selected samples and open a prefilled local
+// agent chat.
+func LarkStyleLearnStart() string {
+	return Catalog.Say("larkStyleLearnStart", nil)
+}
+
+// LarkStyleLearnStart says "Confirm Samples & Open Chat"
+// in the language of msgs.
+//
+// Primary button to confirm selected samples and open a prefilled local
+// agent chat.
+func (msgs Messages) LarkStyleLearnStart() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnStart", nil)
+}
+
+// LarkStyleLearnNoRoles says "No local bot role yet; copy the prompt and paste it into any agent session."
+// in the language the app shows.
+//
+// Hint shown when no local bot role exists to open a learning chat
+// directly.
+func LarkStyleLearnNoRoles() string {
+	return Catalog.Say("larkStyleLearnNoRoles", nil)
+}
+
+// LarkStyleLearnNoRoles says "No local bot role yet; copy the prompt and paste it into any agent session."
+// in the language of msgs.
+//
+// Hint shown when no local bot role exists to open a learning chat
+// directly.
+func (msgs Messages) LarkStyleLearnNoRoles() string {
+	return Catalog.Format(msgs.locale, "larkStyleLearnNoRoles", nil)
+}
+
+// LarkSetupReuseProfileLabel says "Reuse local profile:"
+// in the language the app shows.
+//
+// Label before clickable pills of existing local lark-cli profiles in Step
+// 1.
+func LarkSetupReuseProfileLabel() string {
+	return Catalog.Say("larkSetupReuseProfileLabel", nil)
+}
+
+// LarkSetupReuseProfileLabel says "Reuse local profile:"
+// in the language of msgs.
+//
+// Label before clickable pills of existing local lark-cli profiles in Step
+// 1.
+func (msgs Messages) LarkSetupReuseProfileLabel() string {
+	return Catalog.Format(msgs.locale, "larkSetupReuseProfileLabel", nil)
+}
+
+// LarkSetupScopesHeading says "Required User Scopes ({count})"
+// in the language the app shows.
+//
+// Section heading above the required user scope chips in Step 2.
+func LarkSetupScopesHeading(count string) string {
+	return Catalog.Say("larkSetupScopesHeading", map[string]any{"count": count})
+}
+
+// LarkSetupScopesHeading says "Required User Scopes ({count})"
+// in the language of msgs.
+//
+// Section heading above the required user scope chips in Step 2.
+func (msgs Messages) LarkSetupScopesHeading(count string) string {
+	return Catalog.Format(msgs.locale, "larkSetupScopesHeading", map[string]any{"count": count})
+}
+
+// LarkSetupScopesPending says "Pending"
+// in the language the app shows.
+//
+// Badge shown next to required user scopes before OAuth completes.
+func LarkSetupScopesPending() string {
+	return Catalog.Say("larkSetupScopesPending", nil)
+}
+
+// LarkSetupScopesPending says "Pending"
+// in the language of msgs.
+//
+// Badge shown next to required user scopes before OAuth completes.
+func (msgs Messages) LarkSetupScopesPending() string {
+	return Catalog.Format(msgs.locale, "larkSetupScopesPending", nil)
+}
+
+// SettingsStyleFileLabel says "Personal Style File"
+// in the language the app shows.
+//
+// Row label for chat-style.md in the style status card.
+func SettingsStyleFileLabel() string {
+	return Catalog.Say("settingsStyleFileLabel", nil)
+}
+
+// SettingsStyleFileLabel says "Personal Style File"
+// in the language of msgs.
+//
+// Row label for chat-style.md in the style status card.
+func (msgs Messages) SettingsStyleFileLabel() string {
+	return Catalog.Format(msgs.locale, "settingsStyleFileLabel", nil)
+}
+
+// LarkBotSetupTitle says "Feishu App Setup"
+// in the language the app shows.
+//
+// Title of the 3-step Feishu App (Bot) guided setup dialog.
+func LarkBotSetupTitle() string {
+	return Catalog.Say("larkBotSetupTitle", nil)
+}
+
+// LarkBotSetupTitle says "Feishu App Setup"
+// in the language of msgs.
+//
+// Title of the 3-step Feishu App (Bot) guided setup dialog.
+func (msgs Messages) LarkBotSetupTitle() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupTitle", nil)
+}
+
+// LarkBotSetupStep2 says "2. Checklist & Role"
+// in the language the app shows.
+//
+// Step 2 label in the Feishu App (Bot) setup wizard.
+func LarkBotSetupStep2() string {
+	return Catalog.Say("larkBotSetupStep2", nil)
+}
+
+// LarkBotSetupStep2 says "2. Checklist & Role"
+// in the language of msgs.
+//
+// Step 2 label in the Feishu App (Bot) setup wizard.
+func (msgs Messages) LarkBotSetupStep2() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupStep2", nil)
+}
+
+// LarkBotSetupStep3 says "3. Live Verification"
+// in the language the app shows.
+//
+// Step 3 label in the Feishu App (Bot) setup wizard.
+func LarkBotSetupStep3() string {
+	return Catalog.Say("larkBotSetupStep3", nil)
+}
+
+// LarkBotSetupStep3 says "3. Live Verification"
+// in the language of msgs.
+//
+// Step 3 label in the Feishu App (Bot) setup wizard.
+func (msgs Messages) LarkBotSetupStep3() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupStep3", nil)
+}
+
+// LarkBotSetupImportTitle says "Feishu Self-Built App Credentials"
+// in the language the app shows.
+//
+// Card title for selecting or importing a Feishu Bot app profile in Step 1.
+func LarkBotSetupImportTitle() string {
+	return Catalog.Say("larkBotSetupImportTitle", nil)
+}
+
+// LarkBotSetupImportTitle says "Feishu Self-Built App Credentials"
+// in the language of msgs.
+//
+// Card title for selecting or importing a Feishu Bot app profile in Step 1.
+func (msgs Messages) LarkBotSetupImportTitle() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupImportTitle", nil)
+}
+
+// LarkBotSetupImportHint says "Pick an existing lark-cli profile, or import your self-built Feishu app's App ID and App Secret into Keychain (never …"
+// in the language the app shows.
+//
+// Hint explaining how to import Bot credentials in Step 1.
+func LarkBotSetupImportHint() string {
+	return Catalog.Say("larkBotSetupImportHint", nil)
+}
+
+// LarkBotSetupImportHint says "Pick an existing lark-cli profile, or import your self-built Feishu app's App ID and App Secret into Keychain (never …"
+// in the language of msgs.
+//
+// Hint explaining how to import Bot credentials in Step 1.
+func (msgs Messages) LarkBotSetupImportHint() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupImportHint", nil)
+}
+
+// LarkBotSetupOpenConsole says "Open Feishu Console"
+// in the language the app shows.
+//
+// Button to open the Feishu Open Platform console in the browser.
+func LarkBotSetupOpenConsole() string {
+	return Catalog.Say("larkBotSetupOpenConsole", nil)
+}
+
+// LarkBotSetupOpenConsole says "Open Feishu Console"
+// in the language of msgs.
+//
+// Button to open the Feishu Open Platform console in the browser.
+func (msgs Messages) LarkBotSetupOpenConsole() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupOpenConsole", nil)
+}
+
+// LarkBotSetupAdvancedForm says "Advanced Form"
+// in the language the app shows.
+//
+// Escape hatch button in Bot setup wizard to jump straight to the raw Bot
+// editor.
+func LarkBotSetupAdvancedForm() string {
+	return Catalog.Say("larkBotSetupAdvancedForm", nil)
+}
+
+// LarkBotSetupAdvancedForm says "Advanced Form"
+// in the language of msgs.
+//
+// Escape hatch button in Bot setup wizard to jump straight to the raw Bot
+// editor.
+func (msgs Messages) LarkBotSetupAdvancedForm() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupAdvancedForm", nil)
+}
+
+// LarkBotSetupChecklistTitle says "Feishu Open Platform Checklist"
+// in the language the app shows.
+//
+// Title of the 3-item Feishu Open Platform checklist in Bot wizard Step 2.
+func LarkBotSetupChecklistTitle() string {
+	return Catalog.Say("larkBotSetupChecklistTitle", nil)
+}
+
+// LarkBotSetupChecklistTitle says "Feishu Open Platform Checklist"
+// in the language of msgs.
+//
+// Title of the 3-item Feishu Open Platform checklist in Bot wizard Step 2.
+func (msgs Messages) LarkBotSetupChecklistTitle() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupChecklistTitle", nil)
+}
+
+// LarkBotSetupCheck1 says "1. Enable Bot capability in Features -> Bot"
+// in the language the app shows.
+//
+// Checklist item 1 for Feishu Bot setup.
+func LarkBotSetupCheck1() string {
+	return Catalog.Say("larkBotSetupCheck1", nil)
+}
+
+// LarkBotSetupCheck1 says "1. Enable Bot capability in Features -> Bot"
+// in the language of msgs.
+//
+// Checklist item 1 for Feishu Bot setup.
+func (msgs Messages) LarkBotSetupCheck1() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupCheck1", nil)
+}
+
+// LarkBotSetupCheck2 says "2. Grant Bot message & card scopes and publish a version"
+// in the language the app shows.
+//
+// Checklist item 2 for Feishu Bot setup.
+func LarkBotSetupCheck2() string {
+	return Catalog.Say("larkBotSetupCheck2", nil)
+}
+
+// LarkBotSetupCheck2 says "2. Grant Bot message & card scopes and publish a version"
+// in the language of msgs.
+//
+// Checklist item 2 for Feishu Bot setup.
+func (msgs Messages) LarkBotSetupCheck2() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupCheck2", nil)
+}
+
+// LarkBotSetupCheck3 says "3. Set Events & Callbacks to Long Connection and subscribe to im.message.receive_v1 & card.action.trigger"
+// in the language the app shows.
+//
+// Checklist item 3 for Feishu Bot setup.
+func LarkBotSetupCheck3() string {
+	return Catalog.Say("larkBotSetupCheck3", nil)
+}
+
+// LarkBotSetupCheck3 says "3. Set Events & Callbacks to Long Connection and subscribe to im.message.receive_v1 & card.action.trigger"
+// in the language of msgs.
+//
+// Checklist item 3 for Feishu Bot setup.
+func (msgs Messages) LarkBotSetupCheck3() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupCheck3", nil)
+}
+
+// LarkBotSetupConfigTitle says "Connection & Default Role"
+// in the language the app shows.
+//
+// Card title for naming the Bot connection and choosing its default
+// role/workspace in Step 2.
+func LarkBotSetupConfigTitle() string {
+	return Catalog.Say("larkBotSetupConfigTitle", nil)
+}
+
+// LarkBotSetupConfigTitle says "Connection & Default Role"
+// in the language of msgs.
+//
+// Card title for naming the Bot connection and choosing its default
+// role/workspace in Step 2.
+func (msgs Messages) LarkBotSetupConfigTitle() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupConfigTitle", nil)
+}
+
+// LarkBotSetupSaveAndConnect says "Save & Start Connection"
+// in the language the app shows.
+//
+// Primary button in Bot wizard Step 2 to save and enable the Bot long
+// connection.
+func LarkBotSetupSaveAndConnect() string {
+	return Catalog.Say("larkBotSetupSaveAndConnect", nil)
+}
+
+// LarkBotSetupSaveAndConnect says "Save & Start Connection"
+// in the language of msgs.
+//
+// Primary button in Bot wizard Step 2 to save and enable the Bot long
+// connection.
+func (msgs Messages) LarkBotSetupSaveAndConnect() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupSaveAndConnect", nil)
+}
+
+// LarkBotSetupVerifyHint says "Reading live status from the running gateway (no competing probe). Once both streams turn green, send a test card to …"
+// in the language the app shows.
+//
+// Hint in Bot wizard Step 3 explaining live gateway verification.
+func LarkBotSetupVerifyHint() string {
+	return Catalog.Say("larkBotSetupVerifyHint", nil)
+}
+
+// LarkBotSetupVerifyHint says "Reading live status from the running gateway (no competing probe). Once both streams turn green, send a test card to …"
+// in the language of msgs.
+//
+// Hint in Bot wizard Step 3 explaining live gateway verification.
+func (msgs Messages) LarkBotSetupVerifyHint() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupVerifyHint", nil)
+}
+
+// LarkBotSetupOwnerMissing says "Owner open_id is not resolved yet for this profile. Authorize once so Posse recognizes you as owner and can send the …"
+// in the language the app shows.
+//
+// Notice shown in Bot wizard Step 3 when the Bot profile has no owner
+// open_id yet.
+func LarkBotSetupOwnerMissing() string {
+	return Catalog.Say("larkBotSetupOwnerMissing", nil)
+}
+
+// LarkBotSetupOwnerMissing says "Owner open_id is not resolved yet for this profile. Authorize once so Posse recognizes you as owner and can send the …"
+// in the language of msgs.
+//
+// Notice shown in Bot wizard Step 3 when the Bot profile has no owner
+// open_id yet.
+func (msgs Messages) LarkBotSetupOwnerMissing() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupOwnerMissing", nil)
+}
+
+// LarkBotSetupAuthOwnerBtn says "Authorize Owner Identity"
+// in the language the app shows.
+//
+// Button in Bot wizard Step 3 to trigger OAuth and resolve owner open_id.
+func LarkBotSetupAuthOwnerBtn() string {
+	return Catalog.Say("larkBotSetupAuthOwnerBtn", nil)
+}
+
+// LarkBotSetupAuthOwnerBtn says "Authorize Owner Identity"
+// in the language of msgs.
+//
+// Button in Bot wizard Step 3 to trigger OAuth and resolve owner open_id.
+func (msgs Messages) LarkBotSetupAuthOwnerBtn() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupAuthOwnerBtn", nil)
+}
+
+// LarkBotSetupFinishLater says "Finish & Verify Later"
+// in the language the app shows.
+//
+// Secondary button in Bot wizard Step 3 to finish setup and verify later in
+// detail view.
+func LarkBotSetupFinishLater() string {
+	return Catalog.Say("larkBotSetupFinishLater", nil)
+}
+
+// LarkBotSetupFinishLater says "Finish & Verify Later"
+// in the language of msgs.
+//
+// Secondary button in Bot wizard Step 3 to finish setup and verify later in
+// detail view.
+func (msgs Messages) LarkBotSetupFinishLater() string {
+	return Catalog.Format(msgs.locale, "larkBotSetupFinishLater", nil)
 }

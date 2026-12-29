@@ -10857,7 +10857,7 @@
   "@larkOwnerLabel": {
     "description": "Label for the Feishu owner open_id used to authorize approvals and stop buttons."
   },
-  "larkAddBot": "Add Connection",
+  "larkAddBot": "Add App",
   "@larkAddBot": {
     "description": "Button to add a new Feishu app configuration."
   },
@@ -15570,7 +15570,7 @@
       }
     }
   },
-  "settingsStyleTitle": "Personal chat style",
+  "settingsStyleTitle": "Chat Style & stop-slop",
   "@settingsStyleTitle": {
     "description": "Settings section title for personal Feishu chat style calibration and stop-slop status."
   },
@@ -17108,5 +17108,589 @@
   "discLarkTaskLocalHint": "Desktop messages only guide this local session; final replies sync back to the Feishu task.",
   "@discLarkTaskLocalHint": {
     "description": "Hint above the composer in a Feishu Task discussion explaining desktop vs Feishu sync behavior."
+  },
+  "larkSetupUserButton": "Add Personal",
+  "@larkSetupUserButton": {
+    "description": "Primary button to open the guided personal Feishu onboarding dialog."
+  },
+  "larkSetupTitle": "Personal Feishu Setup",
+  "@larkSetupTitle": {
+    "description": "Title of the 3-step personal Feishu onboarding dialog."
+  },
+  "larkSetupStep1": "1. Environment & Profile",
+  "@larkSetupStep1": {
+    "description": "Step 1 label in the personal Feishu setup wizard."
+  },
+  "larkSetupStep2": "2. Authorization",
+  "@larkSetupStep2": {
+    "description": "Step 2 label in the personal Feishu setup wizard."
+  },
+  "larkSetupStep3": "3. Chat & Role",
+  "@larkSetupStep3": {
+    "description": "Step 3 label in the personal Feishu setup wizard."
+  },
+  "larkSetupEnvTitle": "Local environment check",
+  "@larkSetupEnvTitle": {
+    "description": "Section title for local dependency check in personal Feishu setup."
+  },
+  "larkSetupRecheck": "Re-check",
+  "@larkSetupRecheck": {
+    "description": "Button to re-run environment detection or reload chat list."
+  },
+  "larkSetupChecking": "Checking local environment...",
+  "@larkSetupChecking": {
+    "description": "Loading text while lark.setup.doctor is running."
+  },
+  "larkSetupNodeLabel": "Node.js",
+  "@larkSetupNodeLabel": {
+    "description": "Label for Node.js check row in personal Feishu setup."
+  },
+  "larkSetupNodeMissing": "Optional: install Node.js, or use a standalone lark-cli binary from GitHub Releases.",
+  "@larkSetupNodeMissing": {
+    "description": "Hint shown when Node.js is not detected."
+  },
+  "larkSetupCliLabel": "Feishu CLI (lark-cli)",
+  "@larkSetupCliLabel": {
+    "description": "Label for lark-cli check row in personal Feishu setup."
+  },
+  "larkSetupCliMissing": "Not found. Copy the install command, run it in a terminal, then click Re-check.",
+  "@larkSetupCliMissing": {
+    "description": "Hint shown when lark-cli is not detected."
+  },
+  "larkSetupCopyCmd": "Copy Command",
+  "@larkSetupCopyCmd": {
+    "description": "Button to copy the lark-cli install command."
+  },
+  "larkSetupReadyBadge": "Ready",
+  "@larkSetupReadyBadge": {
+    "description": "Status badge when a dependency is installed."
+  },
+  "larkSetupMissingBadge": "Missing",
+  "@larkSetupMissingBadge": {
+    "description": "Status badge when a dependency is missing."
+  },
+  "larkSetupImportTitle": "Import shared User app profile",
+  "@larkSetupImportTitle": {
+    "description": "Section title for importing a shared team User app into lark-cli."
+  },
+  "larkSetupImportHint": "Appends a named profile via stdin into Keychain without replacing existing bot profiles or changing the active profile.",
+  "@larkSetupImportHint": {
+    "description": "Description of how lark-cli profile import isolates existing profiles."
+  },
+  "larkSetupPasteSnippet": "Paste Team Config Snippet",
+  "@larkSetupPasteSnippet": {
+    "description": "Button to open the team config snippet paste box."
+  },
+  "larkSetupHideSnippet": "Hide Snippet",
+  "@larkSetupHideSnippet": {
+    "description": "Button to collapse the team config snippet paste box."
+  },
+  "larkSetupSnippetPlaceholder": "Paste JSON config snippet shared by admin (no App Secret)...",
+  "@larkSetupSnippetPlaceholder": {
+    "description": "Placeholder for the team profile snippet textarea."
+  },
+  "larkSetupApplySnippet": "Fill Form",
+  "@larkSetupApplySnippet": {
+    "description": "Button to parse the pasted snippet and populate profile name and App ID."
+  },
+  "larkSetupProfileName": "Profile Name",
+  "@larkSetupProfileName": {
+    "description": "Input label for lark-cli named profile."
+  },
+  "larkSetupAppID": "App ID",
+  "@larkSetupAppID": {
+    "description": "Input label for Feishu App ID."
+  },
+  "larkSetupAppSecret": "App Secret",
+  "@larkSetupAppSecret": {
+    "description": "Input label for Feishu App Secret password field."
+  },
+  "larkSetupAppSecretPlaceholder": "Paste App Secret (via stdin, never saved)",
+  "@larkSetupAppSecretPlaceholder": {
+    "description": "Placeholder for the masked App Secret input."
+  },
+  "larkSetupStrictProfileCheck": "Enable single-profile user-only strict mode (does not affect other bot profiles)",
+  "@larkSetupStrictProfileCheck": {
+    "description": "Explicit opt-in checkbox to apply lark-cli strict-mode user on this profile only."
+  },
+  "larkSetupImportBtn": "Save to Keychain",
+  "@larkSetupImportBtn": {
+    "description": "Primary button to write profile credentials into lark-cli Keychain."
+  },
+  "larkSetupImporting": "Saving...",
+  "@larkSetupImporting": {
+    "description": "Button text while importing profile credentials."
+  },
+  "larkSetupImportSaved": "Profile saved to Keychain",
+  "@larkSetupImportSaved": {
+    "description": "Success notice after adding a new lark-cli profile."
+  },
+  "larkSetupImportReused": "Reused existing profile for this App ID",
+  "@larkSetupImportReused": {
+    "description": "Success notice when an existing lark-cli profile matching the App ID was reused."
+  },
+  "larkSetupAuthTitle": "Authorize Feishu account (exact scopes)",
+  "@larkSetupAuthTitle": {
+    "description": "Section title for Step 2 OAuth authorization."
+  },
+  "larkSetupAuthHint": "Requests only required user scopes instead of --domain all. Only authorize links generated by this Posse window.",
+  "@larkSetupAuthHint": {
+    "description": "Description and phishing warning for Step 2 authorization."
+  },
+  "larkSetupOpenBrowser": "Open in Browser",
+  "@larkSetupOpenBrowser": {
+    "description": "Primary button to open the Feishu OAuth link in the browser."
+  },
+  "larkSetupStartAuth": "Open Browser to Authorize",
+  "@larkSetupStartAuth": {
+    "description": "Button to start OAuth device flow and open the browser."
+  },
+  "larkSetupShowQR": "Show QR Code",
+  "@larkSetupShowQR": {
+    "description": "Secondary button to show the OAuth QR code."
+  },
+  "larkSetupHideQR": "Hide QR Code",
+  "@larkSetupHideQR": {
+    "description": "Button to hide the OAuth QR code."
+  },
+  "larkSetupAuthWaiting": "Waiting for confirmation in your browser or Feishu app...",
+  "@larkSetupAuthWaiting": {
+    "description": "Status notice while polling the OAuth device code."
+  },
+  "larkSetupAuthExpired": "Authorization link expired. Generate a new link to retry.",
+  "@larkSetupAuthExpired": {
+    "description": "Warning notice when the OAuth device code expires."
+  },
+  "larkSetupAuthRetry": "Generate New Link",
+  "@larkSetupAuthRetry": {
+    "description": "Button to restart the OAuth device flow."
+  },
+  "larkSetupAuthCancel": "Cancel Waiting",
+  "@larkSetupAuthCancel": {
+    "description": "Button to cancel an active OAuth wait."
+  },
+  "larkSetupAuthDone": "Account authorized",
+  "@larkSetupAuthDone": {
+    "description": "Success notice when OAuth completes with all required scopes."
+  },
+  "larkSetupAuthMissingScopes": "Missing required user scopes: {scopes}. Ask the app admin to enable and publish them, then re-authorize.",
+  "@larkSetupAuthMissingScopes": {
+    "description": "Error notice listing missing user scopes after OAuth.",
+    "placeholders": {
+      "scopes": {
+        "type": "String"
+      }
+    }
+  },
+  "larkSetupAuthOwner": "Connection Owner Open ID",
+  "@larkSetupAuthOwner": {
+    "description": "Label showing the resolved per-connection owner open_id."
+  },
+  "larkSetupUserCode": "User Code: {code}",
+  "@larkSetupUserCode": {
+    "description": "Displays the OAuth device user verification code.",
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "larkSetupChatTitle": "Select first Feishu chat",
+  "@larkSetupChatTitle": {
+    "description": "Section title for picking a real Feishu chat in Step 3."
+  },
+  "larkSetupChatLoading": "Loading your Feishu chats...",
+  "@larkSetupChatLoading": {
+    "description": "Loading indicator while listing user Feishu chats."
+  },
+  "larkSetupChatEmpty": "No Feishu chats found yet. You can still finish and add chats later.",
+  "@larkSetupChatEmpty": {
+    "description": "Empty state text when no user Feishu chats are returned."
+  },
+  "larkSetupRoleTitle": "Bind receiving role",
+  "@larkSetupRoleTitle": {
+    "description": "Section title for binding a role in Step 3."
+  },
+  "larkSetupRoleNew": "New dedicated role",
+  "@larkSetupRoleNew": {
+    "description": "Segment option to create a dedicated role for personal Feishu chats."
+  },
+  "larkSetupRoleExisting": "Existing global role",
+  "@larkSetupRoleExisting": {
+    "description": "Segment option to reuse an existing global role."
+  },
+  "larkSetupRoleName": "Role Name",
+  "@larkSetupRoleName": {
+    "description": "Input label for the new dedicated role name."
+  },
+  "larkSetupRoleAgent": "Engine",
+  "@larkSetupRoleAgent": {
+    "description": "Row label for selecting the new role's agent engine."
+  },
+  "larkSetupRolePerm": "Permission",
+  "@larkSetupRolePerm": {
+    "description": "Row label for selecting the new role's permission mode."
+  },
+  "larkSetupRoleExistingHint": "Reusing an existing global role shares its settings across all chats bound to it.",
+  "@larkSetupRoleExistingHint": {
+    "description": "Hint warning that global role changes affect every chat bound to that role."
+  },
+  "larkSetupCodexRoWarn": "Codex does not support external read-only mode in personal Feishu chats. Switch to Claude/Antigravity read-only, or use Codex with Ask + workspace sandbox + Draft outbound.",
+  "@larkSetupCodexRoWarn": {
+    "description": "Safety guard message blocking Codex read-only in personal Feishu mode."
+  },
+  "larkSetupFixClaudeRo": "Use {agent} Read-only",
+  "@larkSetupFixClaudeRo": {
+    "description": "Safe fix button to switch the dedicated role to an external-readonly-capable agent.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
+  "larkSetupFixCodexSafe": "Use Codex Ask + Draft",
+  "@larkSetupFixCodexSafe": {
+    "description": "Safe fix button to switch Codex to Ask permission with workspace sandbox and Draft outbound."
+  },
+  "larkSetupCodexAutoWarn": "Codex personal Feishu chats require Draft outbound mode so you review replies before sending.",
+  "@larkSetupCodexAutoWarn": {
+    "description": "Safety guard message blocking Codex with Auto outbound mode."
+  },
+  "larkSetupFixDraft": "Switch to Draft",
+  "@larkSetupFixDraft": {
+    "description": "Button to switch outbound mode back to Draft."
+  },
+  "larkSetupAutoNoStopSlop": "Without stop-slop installed, Auto outbound fails closed and falls back to Drafts.",
+  "@larkSetupAutoNoStopSlop": {
+    "description": "Warning explaining that missing stop-slop forces Auto outbound to fall back to Drafts."
+  },
+  "larkSetupStyleTitle": "Optional: stop-slop & chat style",
+  "@larkSetupStyleTitle": {
+    "description": "Section title for optional style skeleton creation in Step 3."
+  },
+  "larkSetupStyleCreateSkeleton": "Create Empty Style File",
+  "@larkSetupStyleCreateSkeleton": {
+    "description": "Button to create an empty headings-only chat-style.md skeleton."
+  },
+  "larkSetupStyleSkeletonReady": "Style file ready",
+  "@larkSetupStyleSkeletonReady": {
+    "description": "Badge when chat-style.md already exists or has been created."
+  },
+  "larkSetupStyleSkeletonContent": "# Chat Style\n\n## General\n\n## Work Groups\n\n## Direct Messages\n",
+  "@larkSetupStyleSkeletonContent": {
+    "description": "Empty headings-only skeleton content written when creating chat-style.md for the first time."
+  },
+  "larkSetupPrev": "Back",
+  "@larkSetupPrev": {
+    "description": "Back button in the personal Feishu setup wizard."
+  },
+  "larkSetupNext": "Next",
+  "@larkSetupNext": {
+    "description": "Next step button in the personal Feishu setup wizard."
+  },
+  "larkSetupFinish": "Finish & Enable",
+  "@larkSetupFinish": {
+    "description": "Primary button to save chat binding and enable the personal Feishu connection."
+  },
+  "larkSetupSkipBind": "Finish Without Chat",
+  "@larkSetupSkipBind": {
+    "description": "Secondary button to finish setup without binding a chat yet."
+  },
+  "larkSetupSaving": "Saving...",
+  "@larkSetupSaving": {
+    "description": "Button label while saving the personal Feishu setup binding."
+  },
+  "larkStateNeedsReauth": "Re-auth required",
+  "@larkStateNeedsReauth": {
+    "description": "Status badge when a personal Feishu connection needs re-authorization."
+  },
+  "larkUserReauthNeeded": "Feishu authorization expired or App Secret was rotated. Polling has backed off.",
+  "@larkUserReauthNeeded": {
+    "description": "Alert banner shown on a personal Feishu detail page when re-authorization is required."
+  },
+  "larkUserReauthNow": "Re-authorize Now",
+  "@larkUserReauthNow": {
+    "description": "Button to jump directly into OAuth re-authorization for a personal Feishu connection."
+  },
+  "larkUserRotateSecret": "Rotate App Secret",
+  "@larkUserRotateSecret": {
+    "description": "Button to open the App Secret rotation form for a personal Feishu profile."
+  },
+  "larkRotateSecretTitle": "Update App Secret for profile {profile}",
+  "@larkRotateSecretTitle": {
+    "description": "Title of the inline App Secret rotation box on a personal Feishu detail page.",
+    "placeholders": {
+      "profile": {
+        "type": "String"
+      }
+    }
+  },
+  "larkRotateSecretSubmit": "Update Secret",
+  "@larkRotateSecretSubmit": {
+    "description": "Submit button to write a rotated App Secret into lark-cli Keychain."
+  },
+  "larkRotateSecretDone": "App Secret updated in Keychain",
+  "@larkRotateSecretDone": {
+    "description": "Success message after rotating a profile App Secret."
+  },
+  "larkBotVerifyTitle": "Connection & Callback Verification",
+  "@larkBotVerifyTitle": {
+    "description": "Section title for Bot detail page long-connection and card callback verification."
+  },
+  "larkBotVerifyMsgStream": "Message stream (im.message.receive_v1)",
+  "@larkBotVerifyMsgStream": {
+    "description": "Row label showing live message stream readiness on a Bot detail page."
+  },
+  "larkBotVerifyCardStream": "Card callback stream (card.action.trigger)",
+  "@larkBotVerifyCardStream": {
+    "description": "Row label showing live card callback stream readiness on a Bot detail page."
+  },
+  "larkBotVerifyCardTest": "Interactive card callback test",
+  "@larkBotVerifyCardTest": {
+    "description": "Row label for sending a test interactive card to verify callback round-trip."
+  },
+  "larkBotSendTestCard": "Send Test Card",
+  "@larkBotSendTestCard": {
+    "description": "Button to send a verification card from the running Bot gateway."
+  },
+  "larkBotSendingTestCard": "Sending...",
+  "@larkBotSendingTestCard": {
+    "description": "Button label while sending the verification test card."
+  },
+  "larkBotTestCardSent": "Test card sent to owner. Click the button in Feishu to confirm callback.",
+  "@larkBotTestCardSent": {
+    "description": "Hint shown after a Bot verification test card has been sent and awaits click."
+  },
+  "larkBotTestCardVerified": "Verified",
+  "@larkBotTestCardVerified": {
+    "description": "Green badge shown once the Bot callback test card button click is received."
+  },
+  "larkSetupScopeCheckFailed": "Failed to verify user scopes: {err}. Please retry authorization.",
+  "@larkSetupScopeCheckFailed": {
+    "description": "Fail-closed error shown when post-auth scope verification fails.",
+    "placeholders": {
+      "err": {
+        "type": "String"
+      }
+    }
+  },
+  "larkSetupNoRefreshTokenWarn": "refresh_token was not issued. Ask the app admin to enable user_access_token refresh in Feishu console, otherwise the token expires in 2 hours.",
+  "@larkSetupNoRefreshTokenWarn": {
+    "description": "Warning shown when authorization succeeded without issuing a refresh token."
+  },
+  "larkSetupRetryDraftBot": "Retry Create Connection",
+  "@larkSetupRetryDraftBot": {
+    "description": "Retry button shown if saving the draft personal Feishu connection failed after authorization."
+  },
+  "larkSetupChatSearchPlaceholder": "Search Feishu chats...",
+  "@larkSetupChatSearchPlaceholder": {
+    "description": "Search input placeholder for filtering the Feishu chat list in Step 3."
+  },
+  "larkSetupCodexUnsafeWarn": "Personal Feishu Codex roles require Ask permission with workspace sandbox and Draft outbound (Skip or host sandbox is blocked).",
+  "@larkSetupCodexUnsafeWarn": {
+    "description": "Safety guard message blocking Codex roles with Skip permission or host sandbox in personal Feishu mode."
+  },
+  "larkSetupReauthDone": "Done",
+  "@larkSetupReauthDone": {
+    "description": "Primary finish button shown in re-authorization only mode once Step 2 OAuth completes."
+  },
+  "settingsStyleSkillLabel": "stop-slop-zh Skill",
+  "@settingsStyleSkillLabel": {
+    "description": "Row label for the stop-slop-zh writing skill installation status."
+  },
+  "settingsStyleSkillReady": "Installed",
+  "@settingsStyleSkillReady": {
+    "description": "Status text when the stop-slop-zh skill is found locally."
+  },
+  "settingsStyleSkillMissing": "Not installed",
+  "@settingsStyleSkillMissing": {
+    "description": "Status text when the stop-slop-zh skill is missing locally."
+  },
+  "settingsStyleInstallChecker": "Install stop-slop (SHA-256)",
+  "@settingsStyleInstallChecker": {
+    "description": "Button to download, verify SHA-256 checksum, and install the stop-slop CLI binary."
+  },
+  "settingsStyleInstallingChecker": "Installing…",
+  "@settingsStyleInstallingChecker": {
+    "description": "Button label while stop-slop is being downloaded and verified."
+  },
+  "settingsStyleInstallDone": "Installed {ver}",
+  "@settingsStyleInstallDone": {
+    "description": "Confirmation text after stop-slop is verified and installed.",
+    "placeholders": {
+      "ver": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsStyleCreateSkeleton": "Create Empty Skeleton",
+  "@settingsStyleCreateSkeleton": {
+    "description": "Button to create an empty section-heading chat-style.md file."
+  },
+  "larkStyleLearnButton": "Learn Style from My Replies",
+  "@larkStyleLearnButton": {
+    "description": "Button on personal Feishu detail view to sample and learn user chat style."
+  },
+  "larkStyleLearnTitle": "Learn Personal Chat Style",
+  "@larkStyleLearnTitle": {
+    "description": "Dialog title for sampling human replies and handing off to stop-slop-zh skill."
+  },
+  "larkStyleLearnPrivacyNotice": "Sampling automatically excludes AI proxy replies (by message ID + prefix) and redacts URLs, emails, phone numbers, Feishu IDs, and @mentions. Review every item before sending it to a local agent; nothing is written to chat-style.md without your confirmation.",
+  "@larkStyleLearnPrivacyNotice": {
+    "description": "Privacy notice shown before user approves redacted reply samples."
+  },
+  "larkStyleLearnSampling": "Sampling recent replies…",
+  "@larkStyleLearnSampling": {
+    "description": "Loading message while fetching redacted human replies from Feishu."
+  },
+  "larkStyleLearnResample": "Resample",
+  "@larkStyleLearnResample": {
+    "description": "Button to re-sample recent human replies from bound Feishu chats."
+  },
+  "larkStyleLearnEmpty": "No human Chinese replies found in your bound Feishu chats yet.",
+  "@larkStyleLearnEmpty": {
+    "description": "Empty state when style sampling returns zero human replies."
+  },
+  "larkStyleLearnStats": "Sampled {count} human replies from {chats} chat(s) (excluded {excluded} AI/proxy replies)",
+  "@larkStyleLearnStats": {
+    "description": "Summary of sampled human replies and excluded proxy replies.",
+    "placeholders": {
+      "count": {
+        "type": "String"
+      },
+      "chats": {
+        "type": "String"
+      },
+      "excluded": {
+        "type": "String"
+      }
+    }
+  },
+  "larkStyleLearnPeerPrefix": "Peer: {text}",
+  "@larkStyleLearnPeerPrefix": {
+    "description": "Prefix label for the colleague's preceding message in a style sample pair.",
+    "placeholders": {
+      "text": {
+        "type": "String"
+      }
+    }
+  },
+  "larkStyleLearnMePrefix": "Me: {text}",
+  "@larkStyleLearnMePrefix": {
+    "description": "Prefix label for the owner's genuine reply in a style sample pair.",
+    "placeholders": {
+      "text": {
+        "type": "String"
+      }
+    }
+  },
+  "larkStyleLearnTargetRole": "Target Agent Role",
+  "@larkStyleLearnTargetRole": {
+    "description": "Label for selecting which local bot role opens the stop-slop-zh style learning session."
+  },
+  "larkStyleLearnCopyPrompt": "Copy Prompt",
+  "@larkStyleLearnCopyPrompt": {
+    "description": "Button to copy the approved stop-slop-zh learning prompt to clipboard."
+  },
+  "larkStyleLearnCopied": "Copied",
+  "@larkStyleLearnCopied": {
+    "description": "Short confirmation shown after copying the learning prompt."
+  },
+  "larkStyleLearnStart": "Confirm Samples & Open Chat",
+  "@larkStyleLearnStart": {
+    "description": "Primary button to confirm selected samples and open a prefilled local agent chat."
+  },
+  "larkStyleLearnNoRoles": "No local bot role yet; copy the prompt and paste it into any agent session.",
+  "@larkStyleLearnNoRoles": {
+    "description": "Hint shown when no local bot role exists to open a learning chat directly."
+  },
+  "larkSetupReuseProfileLabel": "Reuse local profile:",
+  "@larkSetupReuseProfileLabel": {
+    "description": "Label before clickable pills of existing local lark-cli profiles in Step 1."
+  },
+  "larkSetupScopesHeading": "Required User Scopes ({count})",
+  "@larkSetupScopesHeading": {
+    "description": "Section heading above the required user scope chips in Step 2.",
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "larkSetupScopesPending": "Pending",
+  "@larkSetupScopesPending": {
+    "description": "Badge shown next to required user scopes before OAuth completes."
+  },
+  "settingsStyleFileLabel": "Personal Style File",
+  "@settingsStyleFileLabel": {
+    "description": "Row label for chat-style.md in the style status card."
+  },
+  "larkBotSetupTitle": "Feishu App Setup",
+  "@larkBotSetupTitle": {
+    "description": "Title of the 3-step Feishu App (Bot) guided setup dialog."
+  },
+  "larkBotSetupStep2": "2. Checklist & Role",
+  "@larkBotSetupStep2": {
+    "description": "Step 2 label in the Feishu App (Bot) setup wizard."
+  },
+  "larkBotSetupStep3": "3. Live Verification",
+  "@larkBotSetupStep3": {
+    "description": "Step 3 label in the Feishu App (Bot) setup wizard."
+  },
+  "larkBotSetupImportTitle": "Feishu Self-Built App Credentials",
+  "@larkBotSetupImportTitle": {
+    "description": "Card title for selecting or importing a Feishu Bot app profile in Step 1."
+  },
+  "larkBotSetupImportHint": "Pick an existing lark-cli profile, or import your self-built Feishu app's App ID and App Secret into Keychain (never written to Posse config or logs).",
+  "@larkBotSetupImportHint": {
+    "description": "Hint explaining how to import Bot credentials in Step 1."
+  },
+  "larkBotSetupOpenConsole": "Open Feishu Console",
+  "@larkBotSetupOpenConsole": {
+    "description": "Button to open the Feishu Open Platform console in the browser."
+  },
+  "larkBotSetupAdvancedForm": "Advanced Form",
+  "@larkBotSetupAdvancedForm": {
+    "description": "Escape hatch button in Bot setup wizard to jump straight to the raw Bot editor."
+  },
+  "larkBotSetupChecklistTitle": "Feishu Open Platform Checklist",
+  "@larkBotSetupChecklistTitle": {
+    "description": "Title of the 3-item Feishu Open Platform checklist in Bot wizard Step 2."
+  },
+  "larkBotSetupCheck1": "1. Enable Bot capability in Features -> Bot",
+  "@larkBotSetupCheck1": {
+    "description": "Checklist item 1 for Feishu Bot setup."
+  },
+  "larkBotSetupCheck2": "2. Grant Bot message & card scopes and publish a version",
+  "@larkBotSetupCheck2": {
+    "description": "Checklist item 2 for Feishu Bot setup."
+  },
+  "larkBotSetupCheck3": "3. Set Events & Callbacks to Long Connection and subscribe to im.message.receive_v1 & card.action.trigger",
+  "@larkBotSetupCheck3": {
+    "description": "Checklist item 3 for Feishu Bot setup."
+  },
+  "larkBotSetupConfigTitle": "Connection & Default Role",
+  "@larkBotSetupConfigTitle": {
+    "description": "Card title for naming the Bot connection and choosing its default role/workspace in Step 2."
+  },
+  "larkBotSetupSaveAndConnect": "Save & Start Connection",
+  "@larkBotSetupSaveAndConnect": {
+    "description": "Primary button in Bot wizard Step 2 to save and enable the Bot long connection."
+  },
+  "larkBotSetupVerifyHint": "Reading live status from the running gateway (no competing probe). Once both streams turn green, send a test card to confirm callback delivery.",
+  "@larkBotSetupVerifyHint": {
+    "description": "Hint in Bot wizard Step 3 explaining live gateway verification."
+  },
+  "larkBotSetupOwnerMissing": "Owner open_id is not resolved yet for this profile. Authorize once so Posse recognizes you as owner and can send the test card.",
+  "@larkBotSetupOwnerMissing": {
+    "description": "Notice shown in Bot wizard Step 3 when the Bot profile has no owner open_id yet."
+  },
+  "larkBotSetupAuthOwnerBtn": "Authorize Owner Identity",
+  "@larkBotSetupAuthOwnerBtn": {
+    "description": "Button in Bot wizard Step 3 to trigger OAuth and resolve owner open_id."
+  },
+  "larkBotSetupFinishLater": "Finish & Verify Later",
+  "@larkBotSetupFinishLater": {
+    "description": "Secondary button in Bot wizard Step 3 to finish setup and verify later in detail view."
   }
 }

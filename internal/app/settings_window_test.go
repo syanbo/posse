@@ -131,16 +131,23 @@ func TestSettingsHasNoLarkAndBotsWindowHostsLarkApps(t *testing.T) {
 		t.Fatal("settings search should not include Feishu entries")
 	}
 
-	// 在 Bots 窗口「飞书」Tab 添加连接并取消
+	// 在 Bots 窗口「飞书」Tab 点「添加应用」进入应用引导，并支持一键切回高级表单（不含重复的个人飞书分身切页）
 	a.openRolesWindowToLark("")
 	ttBots := newRolesPreviewTesterSize(a, false, rolesWindowWidth, rolesWindowHeight)
 	ttBots.Frame()
-	if err := ttBots.Click("添加连接"); err != nil {
-		t.Fatalf("click add connection: %v", err)
+	if err := ttBots.Click("添加应用"); err != nil {
+		t.Fatalf("click add feishu app: %v", err)
 	}
 	ttBots.Frame()
-	if !a.lark.editing || !ttBots.HasText("接待机器人") {
-		t.Fatalf("after add app: editing=%v", a.lark.editing)
+	if !a.lark.setup.open || !a.lark.setup.botMode {
+		t.Fatalf("expected bot setup wizard open: open=%v botMode=%v", a.lark.setup.open, a.lark.setup.botMode)
+	}
+	if err := ttBots.Click("高级表单"); err != nil {
+		t.Fatalf("click advanced form: %v", err)
+	}
+	ttBots.Frame()
+	if !a.lark.editing || !ttBots.HasText("接待机器人") || ttBots.HasText("个人飞书分身") {
+		t.Fatalf("after advanced form: editing=%v texts=%v", a.lark.editing, ttBots.Texts())
 	}
 	if err := ttBots.Click("取消"); err != nil {
 		t.Fatalf("click cancel: %v", err)

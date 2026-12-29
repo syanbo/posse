@@ -26,12 +26,24 @@ func (d *Daemon) larkProfiles(ctx context.Context, _ json.RawMessage) (any, erro
 	cfg, _ := lark.LoadConfig(d.cfg.Home)
 	owner := cfg.OwnerOpenID
 	if owner == "" {
-		profile := ""
-		if len(list) > 0 {
-			profile = list[0].Name
+		// 跳过已绑定为共享 User 模式的 profile，避免用团队 User 应用的 open_id 污染全局 OwnerOpenID。
+		userProfiles := map[string]bool{}
+		for _, b := range cfg.Bots {
+			if b.IsUserMode() && strings.TrimSpace(b.Profile) != "" {
+				userProfiles[strings.TrimSpace(b.Profile)] = true
+			}
 		}
-		if id, e := c.OwnerOpenID(ctx, profile); e == nil && id != "" {
-			owner = id
+		profile := ""
+		for _, p := range list {
+			if !userProfiles[strings.TrimSpace(p.Name)] {
+				profile = p.Name
+				break
+			}
+		}
+		if profile != "" {
+			if id, e := c.OwnerOpenID(ctx, profile); e == nil && id != "" {
+				owner = id
+			}
 		}
 	}
 	return map[string]any{"profiles": list, "ownerOpenId": owner}, nil
@@ -64,6 +76,9 @@ func (d *Daemon) larkStatus(_ context.Context, _ json.RawMessage) (any, error) {
 }
 
 func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, error) {
+	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
+	}
 	var p struct {
 		OwnerOpenID   string         `json:"ownerOpenId,omitempty"`
 		Bot           lark.BotConfig `json:"bot"`
@@ -108,6 +123,15 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 	if bot.ID == "" {
 		bot.ID = store.NewID("lbot_")
 	}
+	// 在加 cfgMu 前按该连接的 profile 探测本命名空间的 ownerOpenId（覆盖新建和换 Profile 场景），避免持锁执行外部 CLI。
+	probedOwner := ""
+	if d.larkClient() != nil {
+		octx, ocancel := context.WithTimeout(ctx, 5*time.Second)
+		if oid, oerr := d.larkClient().OwnerOpenID(octx, bot.Profile); oerr == nil && strings.TrimSpace(oid) != "" {
+			probedOwner = strings.TrimSpace(oid)
+		}
+		ocancel()
+	}
 
 	d.lark.cfgMu.Lock()
 	defer d.lark.cfgMu.Unlock()
@@ -118,9 +142,6 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 	if p.ExpectedRev > 0 && cfg.Revision != p.ExpectedRev {
 		return nil, rpc.Errorf(rpc.CodeConflict, "configuration was modified elsewhere; please refresh and try again")
 	}
-	if strings.TrimSpace(p.OwnerOpenID) != "" {
-		cfg.OwnerOpenID = strings.TrimSpace(p.OwnerOpenID)
-	}
 	var prevBot lark.BotConfig
 	prevIdx := -1
 	for i := range cfg.Bots {
@@ -130,8 +151,28 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 			if p.PreserveChats {
 				bot.Chats = lark.CloneBot(prevBot).Chats
 			}
+			if prevBot.Profile == bot.Profile {
+				if bot.OwnerOpenID == "" && prevBot.OwnerOpenID != "" {
+					bot.OwnerOpenID = prevBot.OwnerOpenID
+				}
+			} else if bot.OwnerOpenID == prevBot.OwnerOpenID {
+				// 切换 Profile 时清空沿自旧 Profile 的 ownerOpenId，改用新 Profile 探测值。
+				bot.OwnerOpenID = ""
+			}
 			break
 		}
+	}
+	if bot.OwnerOpenID == "" && probedOwner != "" {
+		bot.OwnerOpenID = probedOwner
+	}
+	if reqOwner := strings.TrimSpace(p.OwnerOpenID); reqOwner != "" {
+		// 个人共享应用（user 模式）绝不写入全局 OwnerOpenID，避免污染独立机器人连接的命名空间。
+		if !bot.IsUserMode() {
+			cfg.OwnerOpenID = reqOwner
+		}
+	}
+	if err := d.checkLarkBotPrivilegedChange(ctx, prevIdx >= 0, prevBot, bot); err != nil {
+		return nil, err
 	}
 	if prevIdx >= 0 && bot.IsUserMode() && bot.TargetBotID == "" && prevBot.TargetBotID != "" {
 		// 切入或保存个人分身清空连接级默认角色时，在服务端将原继承角色下沉至未显式指定角色的子会话，兼容 preserveChats=true/false。
@@ -182,7 +223,10 @@ func (d *Daemon) reloadLarkGateway(cfg lark.Config) {
 	}
 }
 
-func (d *Daemon) larkBotDelete(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) larkBotDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
+	}
 	var p struct {
 		ID string `json:"id"`
 	}
@@ -196,16 +240,23 @@ func (d *Daemon) larkBotDelete(_ context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	out := make([]lark.BotConfig, 0, len(cfg.Bots))
+	var removed lark.BotConfig
 	found := false
 	for _, b := range cfg.Bots {
 		if b.ID == p.ID {
 			found = true
+			removed = b
 			continue
 		}
 		out = append(out, b)
 	}
 	if !found {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.ID)
+	}
+	if larkBotHasRestrictions(removed) {
+		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.delete (restricted bot)"); err != nil {
+			return nil, err
+		}
 	}
 	cfg.Bots = out
 	if err := d.saveLarkConfigLocked(&cfg); err != nil {
@@ -215,7 +266,10 @@ func (d *Daemon) larkBotDelete(_ context.Context, raw json.RawMessage) (any, err
 	return map[string]bool{"deleted": true}, nil
 }
 
-func (d *Daemon) larkBotToggle(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) larkBotToggle(ctx context.Context, raw json.RawMessage) (any, error) {
+	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
+	}
 	var p struct {
 		ID      string `json:"id"`
 		Enabled bool   `json:"enabled"`
@@ -304,18 +358,29 @@ func (d *Daemon) larkBotChatSenders(ctx context.Context, raw json.RawMessage) (a
 	if !ok {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.BotID)
 	}
-	// 尽量排除本机器人自身 ID，避免误把本机器人加入白名单
+	// 尽量排除本机器人或本账号自身 ID，避免误把自身加入白名单
 	var selfOpenID, selfAppID string
-	type identProvider interface {
-		BotIdentity(ctx context.Context, profile string) (lark.BotIdentity, error)
-	}
-	if ip, ok := d.larkClient().(identProvider); ok {
-		ictx, icancel := context.WithTimeout(ctx, 5*time.Second)
-		if id, ierr := ip.BotIdentity(ictx, bot.Profile); ierr == nil {
-			selfOpenID = strings.TrimSpace(id.BotOpenID)
-			selfAppID = strings.TrimSpace(id.BotAppID)
+	if bot.IsUserMode() {
+		selfOpenID = strings.TrimSpace(bot.OwnerOpenID)
+		if selfOpenID == "" && d.larkClient() != nil {
+			ictx, icancel := context.WithTimeout(ctx, 5*time.Second)
+			if oid, oerr := d.larkClient().OwnerOpenID(ictx, bot.Profile); oerr == nil {
+				selfOpenID = strings.TrimSpace(oid)
+			}
+			icancel()
 		}
-		icancel()
+	} else {
+		type identProvider interface {
+			BotIdentity(ctx context.Context, profile string) (lark.BotIdentity, error)
+		}
+		if ip, ok := d.larkClient().(identProvider); ok {
+			ictx, icancel := context.WithTimeout(ctx, 5*time.Second)
+			if id, ierr := ip.BotIdentity(ictx, bot.Profile); ierr == nil {
+				selfOpenID = strings.TrimSpace(id.BotOpenID)
+				selfAppID = strings.TrimSpace(id.BotAppID)
+			}
+			icancel()
+		}
 	}
 	isSelf := func(ids ...string) bool {
 		for _, id := range ids {
@@ -333,21 +398,31 @@ func (d *Daemon) larkBotChatSenders(ctx context.Context, raw json.RawMessage) (a
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	// 1. 优先拉取群内全部成员与机器人（涵盖未在最近 50 条发过言的外部机器人与同事）
+	// 1. 个人分身模式严格走 --as user，不回落 --as bot 接口（纯 User 应用无机器人能力与 tenant 权限）
 	if bot.IsUserMode() {
-		if uc, ok := d.larkClient().(lark.UserClient); ok {
-			if members, err := uc.ListChatMembersAsUser(cctx, bot.Profile, chatID); err == nil {
-				filtered := make([]lark.ChatSender, 0, len(members))
-				for _, m := range members {
-					if isSelf(m.ID, m.AltID) {
-						continue
-					}
-					filtered = append(filtered, m)
-				}
-				return lark.ChatSendersResult{Senders: filtered}, nil
-			}
+		uc, ok := d.larkClient().(lark.UserClient)
+		if !ok {
+			return lark.ChatSendersResult{}, nil
 		}
+		members, err := uc.ListChatMembersAsUser(cctx, bot.Profile, chatID)
+		if err == nil {
+			filtered := make([]lark.ChatSender, 0, len(members))
+			for _, m := range members {
+				if isSelf(m.ID, m.AltID) {
+					continue
+				}
+				filtered = append(filtered, m)
+			}
+			return lark.ChatSendersResult{Senders: filtered}, nil
+		}
+		msgs, merr := uc.ListRecentMessagesAsUser(cctx, bot.Profile, chatID, 50)
+		if merr != nil {
+			return nil, rpc.Errorf(rpc.CodeInternal, "lark user chat senders: %v", err)
+		}
+		return buildChatSendersFromMessages(msgs, isSelf), nil
 	}
+
+	// 2. Bot 模式优先拉取群内全部成员与机器人（涵盖未在最近 50 条发过言的外部机器人与同事）
 	type memberLister interface {
 		ListChatMembers(ctx context.Context, profile, chatID string) ([]lark.ChatSender, error)
 	}
@@ -364,7 +439,7 @@ func (d *Daemon) larkBotChatSenders(ctx context.Context, raw json.RawMessage) (a
 		}
 	}
 
-	// 2. 无群成员接口权限时回退到近期消息发送者列表
+	// 3. 无群成员接口权限时回退到近期消息发送者列表
 	type recentLister interface {
 		ListRecentMessages(ctx context.Context, profile, chatID string, limit int) ([]lark.FetchedMessage, error)
 	}
@@ -376,6 +451,10 @@ func (d *Daemon) larkBotChatSenders(ctx context.Context, raw json.RawMessage) (a
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "lark chat senders: %v", err)
 	}
+	return buildChatSendersFromMessages(msgs, isSelf), nil
+}
+
+func buildChatSendersFromMessages(msgs []lark.FetchedMessage, isSelf func(ids ...string) bool) lark.ChatSendersResult {
 	var bots, users []lark.ChatSender
 	idxByID := map[string]int{}
 	isBotByID := map[string]bool{}
@@ -413,10 +492,13 @@ func (d *Daemon) larkBotChatSenders(ctx context.Context, raw json.RawMessage) (a
 	senders := make([]lark.ChatSender, 0, len(bots)+len(users))
 	senders = append(senders, bots...)
 	senders = append(senders, users...)
-	return lark.ChatSendersResult{Senders: senders}, nil
+	return lark.ChatSendersResult{Senders: senders}
 }
 
-func (d *Daemon) larkBotChatSave(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) larkBotChatSave(ctx context.Context, raw json.RawMessage) (any, error) {
+	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
+	}
 	var p struct {
 		BotID       string            `json:"botId"`
 		Chat        lark.ChatOverride `json:"chat"`
@@ -430,12 +512,33 @@ func (d *Daemon) larkBotChatSave(_ context.Context, raw json.RawMessage) (any, e
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
 	}
 	ov := lark.NormalizeChatOverride(p.Chat)
+	if bot, ok := d.larkBotByID(strings.TrimSpace(p.BotID)); ok {
+		prevOv, hadPrev := bot.ChatOverrideOf(ov.ChatID)
+		nextBot := lark.CloneBot(bot)
+		replaced := false
+		for i := range nextBot.Chats {
+			if nextBot.Chats[i].ChatID == ov.ChatID {
+				nextBot.Chats[i] = ov
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			nextBot.Chats = append(nextBot.Chats, ov)
+		}
+		if err := d.checkLarkChatPrivilegedChange(ctx, bot, lark.NormalizeBot(nextBot), hadPrev, prevOv, ov); err != nil {
+			return nil, err
+		}
+	}
 	return d.mutateLarkChatOverrideOpts(strings.TrimSpace(p.BotID), ov.ChatID, p.CreateOnly, p.ExpectedRev, func(cur *lark.ChatOverride) {
 		*cur = ov
 	})
 }
 
-func (d *Daemon) larkBotChatDelete(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) larkBotChatDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
+	}
 	var p struct {
 		BotID       string `json:"botId"`
 		ChatID      string `json:"chatId"`
@@ -448,7 +551,15 @@ func (d *Daemon) larkBotChatDelete(_ context.Context, raw json.RawMessage) (any,
 	if chatID == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "chat ID is required")
 	}
-	return d.deleteLarkChatOverride(strings.TrimSpace(p.BotID), chatID, p.ExpectedRev)
+	botID := strings.TrimSpace(p.BotID)
+	if bot, ok := d.larkBotByID(botID); ok {
+		if prevOv, hadPrev := bot.ChatOverrideOf(chatID); hadPrev && larkChatHasRestrictions(bot.IsUserMode(), prevOv) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.delete (restricted chat)"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return d.deleteLarkChatOverride(botID, chatID, p.ExpectedRev)
 }
 
 func (d *Daemon) mutateLarkChatOverride(botID, chatID string, mutate func(*lark.ChatOverride)) (lark.BotConfig, error) {
@@ -657,7 +768,7 @@ func (d *Daemon) revokeRemovedLarkCallers(prevBot, nextBot lark.BotConfig) {
 	}
 	ownerOpenID := ""
 	if cfg, err := lark.LoadConfig(d.cfg.Home); err == nil {
-		ownerOpenID = strings.TrimSpace(cfg.OwnerOpenID)
+		ownerOpenID = cfg.OwnerOpenIDForBot(nextBot)
 	}
 	removed := map[string]bool{}
 	extDisabled := prevBot.ExternalDM != nil && prevBot.ExternalDM.Policy == lark.ExternalDMAllowlist &&
@@ -890,17 +1001,30 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 // validateEffectiveLarkBot 校验机器人自身及每个群分身合并后的模型/思考深度，
 // 对已缓存的模型目录额外检查已知模型是否支持目标档位，并强制校验 externalDm 的 Agent 白名单与独立工作区目录隔离。
 func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
+	return d.validateEffectiveLarkBotWithRoleOverride(bot, nil)
+}
+
+func (d *Daemon) validateEffectiveLarkBotWithRoleOverride(bot lark.BotConfig, roleOverride *store.Bot) error {
 	if err := lark.ValidateEffectiveBot(bot); err != nil {
 		return err
 	}
+	lookupRole := func(id string) (store.Bot, error) {
+		if roleOverride != nil && id != "" && roleOverride.ID == id {
+			return *roleOverride, nil
+		}
+		if d.store == nil {
+			return store.Bot{}, errors.New("store unavailable")
+		}
+		return d.store.FindBot(id)
+	}
 	norm := lark.NormalizeBot(bot)
-	if norm.TaskAgent != nil && norm.TaskAgent.Enabled && norm.TaskAgent.TargetBotID != "" && d.store != nil {
-		if _, err := d.store.FindBot(norm.TaskAgent.TargetBotID); err != nil {
+	if norm.TaskAgent != nil && norm.TaskAgent.Enabled && norm.TaskAgent.TargetBotID != "" && (d.store != nil || roleOverride != nil) {
+		if _, err := lookupRole(norm.TaskAgent.TargetBotID); err != nil {
 			return fmt.Errorf("taskAgent.targetBotId %q not found", norm.TaskAgent.TargetBotID)
 		}
 	}
-	if norm.ExternalDM != nil && norm.ExternalDM.Policy == lark.ExternalDMAllowlist && d.store != nil {
-		extRole, err := d.store.FindBot(norm.ExternalDM.TargetBotID)
+	if norm.ExternalDM != nil && norm.ExternalDM.Policy == lark.ExternalDMAllowlist && (d.store != nil || roleOverride != nil) {
+		extRole, err := lookupRole(norm.ExternalDM.TargetBotID)
 		if err != nil {
 			return fmt.Errorf("externalDm.targetBotId %q not found", norm.ExternalDM.TargetBotID)
 		}
@@ -918,7 +1042,7 @@ func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 				ownerRoleID = norm.OwnerDM.TargetBotID
 			}
 			if ownerRoleID != "" {
-				if ownRole, rerr := d.store.FindBot(ownerRoleID); rerr == nil && ownRole.DefaultWorkspaceID != "" {
+				if ownRole, rerr := lookupRole(ownerRoleID); rerr == nil && ownRole.DefaultWorkspaceID != "" {
 					ownerWSID = ownRole.DefaultWorkspaceID
 				}
 			}
@@ -943,16 +1067,270 @@ func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 			}
 		}
 	}
+	// 校验 Bot 模式的两个外部默认入口：未配 ExternalDM 时的非主人 P2P 入口，以及 GroupDefaults 覆盖的默认群入口。
+	if !norm.IsUserMode() {
+		if norm.ExternalDM == nil && norm.TriggerPolicy != lark.TriggerSelf {
+			if ag, pol := d.effectiveLarkAgentAndPolicy(norm, roleOverride); (pol.Permission == lark.PermReadOnly || pol.Sandbox == lark.SandboxReadOnly) && ag != "" && !agent.SupportsExternalReadOnly(ag) {
+				return fmt.Errorf("%s does not support external read-only mode", ag)
+			}
+		}
+		defTrig := norm.TriggerPolicy
+		defMaxPerm := ""
+		defMinSandbox := ""
+		if norm.GroupDefaults != nil {
+			if norm.GroupDefaults.TriggerPolicy != "" {
+				defTrig = norm.GroupDefaults.TriggerPolicy
+			}
+			defMaxPerm = norm.GroupDefaults.MaxPermission
+			defMinSandbox = norm.GroupDefaults.MinSandbox
+		}
+		if defTrig != lark.TriggerSelf {
+			defEff := norm
+			defEff.EffectiveMaxPerm = defMaxPerm
+			defEff.EffectiveMinSandbox = defMinSandbox
+			if ag, pol := d.effectiveLarkAgentAndPolicy(defEff, roleOverride); (pol.Permission == lark.PermReadOnly || pol.Sandbox == lark.SandboxReadOnly) && ag != "" && !agent.SupportsExternalReadOnly(ag) {
+				return fmt.Errorf("%s does not support external read-only mode", ag)
+			}
+		}
+	}
 	for _, ch := range norm.Chats {
 		eff, _ := norm.EffectiveForChat(ch.ChatID)
+		label := ch.Name
+		if label == "" {
+			label = ch.ChatID
+		}
 		if eff.TargetBotID == "" && eff.Agent != "" {
 			if cat, ok := d.cachedAgentModels(eff.Agent); ok {
 				if err := agent.ValidateModelWithCatalog(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}, &cat); err != nil {
-					label := ch.Name
-					if label == "" {
-						label = ch.ChatID
-					}
 					return fmt.Errorf("group %s: %w", label, err)
+				}
+			}
+		}
+		ag, pol := d.effectiveLarkAgentAndPolicy(eff, roleOverride)
+		isExternalSurface := norm.IsUserMode() || eff.TriggerPolicy != lark.TriggerSelf
+		if isExternalSurface && (pol.Permission == lark.PermReadOnly || pol.Sandbox == lark.SandboxReadOnly) && ag != "" && !agent.SupportsExternalReadOnly(ag) {
+			return fmt.Errorf("group %s: %s does not support external read-only mode", label, ag)
+		}
+		if norm.IsUserMode() && ag == "codex" {
+			if eff.EffectiveOutboundMode == lark.OutboundAuto {
+				return fmt.Errorf("group %s: codex personal Feishu routes require draft outbound mode", label)
+			}
+			if pol.Permission != lark.PermAsk || pol.Sandbox != lark.SandboxWorkspace {
+				return fmt.Errorf("group %s: codex personal Feishu routes require ask permission with workspace sandbox", label)
+			}
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) effectiveLarkAgentAndPolicy(eff lark.BotConfig, roleOverride *store.Bot) (string, agent.Policy) {
+	baseAg := eff.Agent
+	basePerm := eff.PermissionMode
+	baseSandbox := ""
+	if eff.TargetBotID != "" {
+		if roleOverride != nil && roleOverride.ID == eff.TargetBotID {
+			baseAg = roleOverride.Agent
+			basePerm = roleOverride.Permission
+			baseSandbox = roleOverride.Sandbox
+		} else if d.store != nil {
+			if role, err := d.store.FindBot(eff.TargetBotID); err == nil {
+				baseAg = role.Agent
+				basePerm = role.Permission
+				baseSandbox = role.Sandbox
+			}
+		}
+	}
+	return agent.NormalizeName(baseAg), agent.EffectivePolicy(basePerm, baseSandbox, eff.EffectiveMaxPerm, eff.EffectiveMinSandbox, "")
+}
+
+func larkPermRank(p string) int {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case lark.PermReadOnly:
+		return 1
+	case lark.PermAsk:
+		return 2
+	case lark.PermSkip:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func larkTriggerRank(p string) int {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case lark.TriggerAllowlist:
+		return 2
+	case lark.TriggerGroup:
+		return 3
+	default:
+		return 1
+	}
+}
+
+func larkChatHasRestrictions(isUserMode bool, ch lark.ChatOverride) bool {
+	if strings.TrimSpace(ch.MaxPermission) != "" || strings.TrimSpace(ch.MinSandbox) != "" {
+		return true
+	}
+	return isUserMode && ch.EffectiveOutboundMode() == lark.OutboundDraft
+}
+
+func larkBotHasRestrictions(b lark.BotConfig) bool {
+	if b.ExternalDM != nil {
+		return true
+	}
+	if b.GroupDefaults != nil && (strings.TrimSpace(b.GroupDefaults.MaxPermission) != "" || strings.TrimSpace(b.GroupDefaults.MinSandbox) != "") {
+		return true
+	}
+	for _, ch := range b.Chats {
+		if larkChatHasRestrictions(b.IsUserMode(), ch) {
+			return true
+		}
+	}
+	return false
+}
+
+func larkMaxPermWidened(prevMax, nextMax string) bool {
+	pr, nr := larkPermRank(prevMax), larkPermRank(nextMax)
+	return pr > 0 && (nr == 0 || nr > pr)
+}
+
+func larkMinSandboxWidened(prevMin, nextMin string) bool {
+	pm := strings.TrimSpace(prevMin)
+	nm := strings.TrimSpace(nextMin)
+	return pm != "" && (nm == "" || agent.SandboxRank(nm) > agent.SandboxRank(pm))
+}
+
+func (d *Daemon) checkLarkChatPrivilegedChange(ctx context.Context, prevBot, nextBot lark.BotConfig, hadPrev bool, prev, next lark.ChatOverride) error {
+	nextEff, _ := nextBot.EffectiveForChat(next.ChatID)
+	_, nextPol := d.effectiveLarkAgentAndPolicy(nextEff, nil)
+	var prevEff lark.BotConfig
+	var prevPol agent.Policy
+	if hadPrev {
+		prevEff, _ = prevBot.EffectiveForChat(prev.ChatID)
+		_, prevPol = d.effectiveLarkAgentAndPolicy(prevEff, nil)
+	}
+	if (next.PermissionMode == lark.PermSkip || nextPol.Permission == lark.PermSkip) && (!hadPrev || (prev.PermissionMode != lark.PermSkip && prevPol.Permission != lark.PermSkip)) {
+		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (permission=skip)"); err != nil {
+			return err
+		}
+	}
+	if nextBot.IsUserMode() && next.EffectiveOutboundMode() == lark.OutboundAuto && (!hadPrev || prev.EffectiveOutboundMode() != lark.OutboundAuto) {
+		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (outbound=auto)"); err != nil {
+			return err
+		}
+	}
+	if hadPrev {
+		if larkMaxPermWidened(prev.MaxPermission, next.MaxPermission) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (widen maxPermission)"); err != nil {
+				return err
+			}
+		}
+		if larkMinSandboxWidened(prev.MinSandbox, next.MinSandbox) || agent.SandboxRank(nextPol.Sandbox) > agent.SandboxRank(prevPol.Sandbox) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (widen minSandbox)"); err != nil {
+				return err
+			}
+		}
+		if larkTriggerRank(nextEff.TriggerPolicy) > larkTriggerRank(prevEff.TriggerPolicy) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (widen triggerPolicy)"); err != nil {
+				return err
+			}
+		}
+	} else if !nextBot.IsUserMode() && larkTriggerRank(nextEff.TriggerPolicy) > larkTriggerRank(lark.TriggerSelf) {
+		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (open triggerPolicy)"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) ownerDMEffectivePerm(b lark.BotConfig) string {
+	if b.OwnerDM == nil || strings.TrimSpace(b.OwnerDM.TargetBotID) == "" {
+		return ""
+	}
+	probe := lark.BotConfig{TargetBotID: b.OwnerDM.TargetBotID}
+	_, pol := d.effectiveLarkAgentAndPolicy(probe, nil)
+	return pol.Permission
+}
+
+func (d *Daemon) checkLarkBotPrivilegedChange(ctx context.Context, hadPrev bool, prev, next lark.BotConfig) error {
+	_, nextPol := d.effectiveLarkAgentAndPolicy(next, nil)
+	var prevPol agent.Policy
+	if hadPrev {
+		_, prevPol = d.effectiveLarkAgentAndPolicy(prev, nil)
+	}
+	if (next.PermissionMode == lark.PermSkip || nextPol.Permission == lark.PermSkip) && (!hadPrev || (prev.PermissionMode != lark.PermSkip && prevPol.Permission != lark.PermSkip)) {
+		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (permission=skip)"); err != nil {
+			return err
+		}
+	}
+	nextOwnerDMPerm := d.ownerDMEffectivePerm(next)
+	prevOwnerDMPerm := ""
+	if hadPrev {
+		prevOwnerDMPerm = d.ownerDMEffectivePerm(prev)
+	}
+	if nextOwnerDMPerm == lark.PermSkip && (!hadPrev || prevOwnerDMPerm != lark.PermSkip) {
+		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (ownerDm permission=skip)"); err != nil {
+			return err
+		}
+	}
+	nextExtEnabled := next.ExternalDM != nil && next.ExternalDM.Policy == lark.ExternalDMAllowlist
+	prevExtEnabled := hadPrev && prev.ExternalDM != nil && prev.ExternalDM.Policy == lark.ExternalDMAllowlist
+	if nextExtEnabled && !prevExtEnabled {
+		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (enable externalDm)"); err != nil {
+			return err
+		}
+	}
+	if !hadPrev && !next.IsUserMode() {
+		if larkTriggerRank(next.TriggerPolicy) > larkTriggerRank(lark.TriggerSelf) ||
+			(next.GroupDefaults != nil && larkTriggerRank(next.GroupDefaults.TriggerPolicy) > larkTriggerRank(lark.TriggerSelf)) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (open triggerPolicy)"); err != nil {
+				return err
+			}
+		}
+	}
+	if hadPrev {
+		if agent.SandboxRank(nextPol.Sandbox) > agent.SandboxRank(prevPol.Sandbox) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen sandbox)"); err != nil {
+				return err
+			}
+		}
+		if larkTriggerRank(next.TriggerPolicy) > larkTriggerRank(prev.TriggerPolicy) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen triggerPolicy)"); err != nil {
+				return err
+			}
+		}
+		var prevGD, nextGD lark.GroupDefaultsConfig
+		if prev.GroupDefaults != nil {
+			prevGD = *prev.GroupDefaults
+		}
+		if next.GroupDefaults != nil {
+			nextGD = *next.GroupDefaults
+		}
+		if larkMaxPermWidened(prevGD.MaxPermission, nextGD.MaxPermission) ||
+			larkMinSandboxWidened(prevGD.MinSandbox, nextGD.MinSandbox) ||
+			larkTriggerRank(nextGD.TriggerPolicy) > larkTriggerRank(prevGD.TriggerPolicy) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen groupDefaults)"); err != nil {
+				return err
+			}
+		}
+	}
+	prevChats := map[string]lark.ChatOverride{}
+	for _, ch := range prev.Chats {
+		prevChats[ch.ChatID] = ch
+	}
+	nextChatSet := map[string]bool{}
+	for _, ch := range next.Chats {
+		nextChatSet[ch.ChatID] = true
+		old, ok := prevChats[ch.ChatID]
+		if err := d.checkLarkChatPrivilegedChange(ctx, prev, next, ok, old, ch); err != nil {
+			return err
+		}
+	}
+	if hadPrev {
+		for _, old := range prev.Chats {
+			if !nextChatSet[old.ChatID] && larkChatHasRestrictions(prev.IsUserMode(), old) {
+				if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (drop restricted chat)"); err != nil {
+					return err
 				}
 			}
 		}
@@ -979,6 +1357,9 @@ func (d *Daemon) larkDraftsList(_ context.Context, raw json.RawMessage) (any, er
 }
 
 func (d *Daemon) larkDraftApprove(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.drafts.approve"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		ID    string `json:"id"`
 		Text  string `json:"text,omitempty"`
@@ -998,7 +1379,10 @@ func (d *Daemon) larkDraftApprove(ctx context.Context, raw json.RawMessage) (any
 	return draft, nil
 }
 
-func (d *Daemon) larkDraftSkip(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) larkDraftSkip(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.drafts.skip"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		ID string `json:"id"`
 	}
@@ -1016,7 +1400,10 @@ func (d *Daemon) larkDraftSkip(_ context.Context, raw json.RawMessage) (any, err
 	return draft, nil
 }
 
-func (d *Daemon) larkUserResume(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) larkUserResume(ctx context.Context, raw json.RawMessage) (any, error) {
+	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
+	}
 	var p struct {
 		BotID  string `json:"botId"`
 		ChatID string `json:"chatId"`
@@ -1034,7 +1421,11 @@ func (d *Daemon) larkUserResume(_ context.Context, raw json.RawMessage) (any, er
 	return map[string]bool{"resumed": true}, nil
 }
 
-func (d *Daemon) larkStyleStatus(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) larkStyleStatus(ctx context.Context, raw json.RawMessage) (any, error) {
+	callerInfo, _ := d.resolveRoleCaller(ctx, "")
+	if callerInfo.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot inspect style status")
+	}
 	var p struct {
 		Path string `json:"path,omitempty"`
 	}
@@ -1043,11 +1434,17 @@ func (d *Daemon) larkStyleStatus(_ context.Context, raw json.RawMessage) (any, e
 			return nil, err
 		}
 	}
+	if callerInfo.FromPeerPID && strings.TrimSpace(p.Path) != "" {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "managed terminal cannot specify custom stylePath")
+	}
 	return lark.InspectStyleStatus(p.Path), nil
 }
 
 // larkChatSyncSet 切换指定飞书群会话的「入站旁听同步普通群聊消息」开关，并热重载网关。
-func (d *Daemon) larkChatSyncSet(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) larkChatSyncSet(ctx context.Context, raw json.RawMessage) (any, error) {
+	if callerInfo, _ := d.resolveRoleCaller(ctx, ""); callerInfo.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
+	}
 	var p struct {
 		Discussion       string `json:"discussion,omitempty"`
 		BotID            string `json:"botId,omitempty"`
