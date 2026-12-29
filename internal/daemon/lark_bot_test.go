@@ -776,3 +776,126 @@ func TestLarkHostPostResultActionRoutingQuoteAndPermissions(t *testing.T) {
 		t.Fatalf("expected archived error, got %v", err)
 	}
 }
+
+func TestLarkHostPostResultActionRetryCreatesFreshExecution(t *testing.T) {
+	d, w1, _ := newDiscDaemon(t)
+	h := larkHost{d: d}
+
+	bot := lark.BotConfig{
+		ID: "bot_retry", Name: "群助手", Profile: "bot-retry", Enabled: true,
+		Agent: "claude", WorkspaceID: w1.ID,
+	}
+	b, err := h.EnsureDiscussion(bot, "oc_retry", "group", "重试群", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, xs, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: b.DiscussionKey, Body: "分析问题", Target: b.MemberID, Targets: []string{b.MemberID},
+		ClientID: "c-src-" + store.NewID(""), At: time.Now(),
+	})
+	if err != nil || len(xs) != 1 {
+		t.Fatalf("post src round: %v", err)
+	}
+	srcExecID := xs[0].ID
+	srcTaskID := store.NewID("k_")
+	x, ok, err := d.claimExecution(store.ClaimInput{Exec: srcExecID, TaskID: srcTaskID, At: time.Now()})
+	if err != nil || !ok {
+		t.Fatalf("claim src: ok=%v err=%v", ok, err)
+	}
+	if err := d.store.BindWorker(x.ID, store.Task{
+		ID: srcTaskID, Title: "src", Agent: "claude", WorkspaceID: w1.ID,
+		Worker: "t_w_" + srcTaskID, Status: store.TaskRunning, DiscussionID: b.DiscussionKey, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.store.AckContext(x.ID, 0, x.ContextLen); err != nil {
+		t.Fatal(err)
+	}
+	tk, err := d.store.Task(srcTaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.discDone(tk, taskDoneParams{
+		Task: srcTaskID, Caller: tk.Worker, Execution: x.ID,
+		Body: "请确认操作", Actions: []string{"确认回填", "取消"},
+	}); err != nil {
+		t.Fatalf("discDone src: %v", err)
+	}
+	if err := h.SaveCard(store.LarkCard{
+		Kind: "result", RefID: srcExecID, BotID: bot.ID, ChatID: "oc_retry",
+		CardMsgID: "om_res_retry", DiscussionKey: b.DiscussionKey, Status: "done",
+		Actions: []string{"确认回填", "取消"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第一次点击「确认回填」
+	claimed, _, err := h.ClaimResultAction(srcExecID, "确认回填")
+	if err != nil || !claimed {
+		t.Fatalf("first claim: claimed=%v err=%v", claimed, err)
+	}
+	firstIDs, err := h.PostResultActionCaller(b, srcExecID, "确认回填", "[Feishu chat_id=oc_retry]", true, "ou_owner", "", "Owner")
+	if err != nil || len(firstIDs) != 1 {
+		t.Fatalf("first PostResultActionCaller: ids=%v err=%v", firstIDs, err)
+	}
+	firstExecID := firstIDs[0]
+
+	// 模拟首轮快捷动作被取消/终止并由 finishInlineResultAction 释放占领
+	if ok, err := d.store.CancelExecution(firstExecID); err != nil || !ok {
+		t.Fatalf("CancelExecution: ok=%v err=%v", ok, err)
+	}
+	if err := h.ResetResultAction(srcExecID, "确认回填"); err != nil {
+		t.Fatalf("ResetResultAction: %v", err)
+	}
+
+	// 第二次重试点击「确认回填」：必须创建全新排队执行，不能复用已终止的 firstExecID
+	claimed2, _, err := h.ClaimResultAction(srcExecID, "确认回填")
+	if err != nil || !claimed2 {
+		t.Fatalf("retry claim: claimed=%v err=%v", claimed2, err)
+	}
+	retryIDs, err := h.PostResultActionCaller(b, srcExecID, "确认回填", "[Feishu chat_id=oc_retry]", true, "ou_owner", "", "Owner")
+	if err != nil || len(retryIDs) != 1 {
+		t.Fatalf("retry PostResultActionCaller: ids=%v err=%v", retryIDs, err)
+	}
+	if retryIDs[0] == firstExecID {
+		t.Fatalf("retry reused stale terminal execution %q instead of scheduling a fresh execution", retryIDs[0])
+	}
+	retryExec, err := d.store.Execution(retryIDs[0])
+	if err != nil {
+		t.Fatalf("load retry exec: %v", err)
+	}
+	if retryExec.State != store.ExecQueued {
+		t.Fatalf("retry exec state = %q, want %q", retryExec.State, store.ExecQueued)
+	}
+
+	// 再次终止后改点另一个按钮「取消」：同样必须创建新执行并携带「取消」正文
+	if ok, err := d.store.CancelExecution(retryExec.ID); err != nil || !ok {
+		t.Fatalf("CancelExecution retry: ok=%v err=%v", ok, err)
+	}
+	if err := h.ResetResultAction(srcExecID, "确认回填"); err != nil {
+		t.Fatalf("ResetResultAction 2: %v", err)
+	}
+	claimed3, _, err := h.ClaimResultAction(srcExecID, "取消")
+	if err != nil || !claimed3 {
+		t.Fatalf("second button claim: claimed=%v err=%v", claimed3, err)
+	}
+	cancelIDs, err := h.PostResultActionCaller(b, srcExecID, "取消", "[Feishu chat_id=oc_retry]", true, "ou_owner", "", "Owner")
+	if err != nil || len(cancelIDs) != 1 {
+		t.Fatalf("cancel PostResultActionCaller: ids=%v err=%v", cancelIDs, err)
+	}
+	if cancelIDs[0] == firstExecID || cancelIDs[0] == retryExec.ID {
+		t.Fatalf("cancel reused stale execution %q", cancelIDs[0])
+	}
+	cancelExec, err := d.store.Execution(cancelIDs[0])
+	if err != nil {
+		t.Fatalf("load cancel exec: %v", err)
+	}
+	cancelMsg, err := d.store.DiscMessage(cancelExec.Message)
+	if err != nil {
+		t.Fatalf("load cancel msg: %v", err)
+	}
+	if !strings.Contains(cancelMsg.Body, "取消") {
+		t.Fatalf("cancel message body = %q, want to contain 取消", cancelMsg.Body)
+	}
+}

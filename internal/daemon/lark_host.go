@@ -1262,9 +1262,11 @@ func (h larkHost) PostResultActionCaller(b store.LarkBinding, sourceExecID, body
 			fullBody = metaHeader
 		}
 	}
+	// 结果卡并发/重复点击已由 ClaimResultAction 原子防重；失败或停止回滚后允许原地重试或改点其他按钮，
+	// 每次跟进必须使用独立 clientID，避免 PostMessageMulti 去重返回已终结的旧执行导致卡片永久卡死在 Working…。
 	clientID := "lark-" + store.NewID("")
 	if sourceExecID != "" {
-		clientID = "lark-action-" + sourceExecID
+		clientID = "lark-action-" + sourceExecID + "-" + store.NewID("")
 	}
 	extAuthorID, authorName := larkMessageAuthor(isOwner, callerOpenID, callerAppID, senderName)
 	_, xs, _, err := h.d.store.PostMessageMulti(store.PostInput{
