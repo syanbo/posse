@@ -463,7 +463,7 @@ type app struct {
 	hoverPreviewAnimated string // 已播过入场动画的悬停预览图路径，避免同图重建重播淡入
 	// focusTerm 让下一帧把焦点交给终端：从文件栏拖文件进来后接着就能打字
 	focusTerm      bool
-	previews       map[string]*ui.Bitmap
+	previews       map[string]ui.ImageSource
 	hoverInfo      map[string]imageInfo      // 悬停预览下面的原图像素和文件大小，键和 previews 一样
 	iconEdit       iconEditor                // 更换项目图标的对话框
 	projIcons      map[string]projectIcon    // 项目自定义的图标，键是项目 ID

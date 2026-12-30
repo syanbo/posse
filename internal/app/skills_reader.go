@@ -310,7 +310,7 @@ func skillFileBytes(ctx context.Context, root, rel string, limit int64) ([]byte,
 
 func (r *skillReaderView) modeAction(m locales.Messages) (*ui.SVG, string) {
 	d := r.doc
-	if d == nil || d.kind != docText || !isMarkdown(d.path) {
+	if d == nil || d.kind != docText || (!isMarkdown(d.path) && !isSVG(d.path)) {
 		return nil, ""
 	}
 	if d.preview {
@@ -354,7 +354,7 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 		a.sigs.track()
 		a.runPending()
 		d := a.skills.reader.doc
-		if d != nil && d.kind == docText && !d.mdPreview() {
+		if d != nil && d.kind == docText && !d.mdPreview() && !d.svgPreview() {
 			return skillDocKey{
 				mode:       "source",
 				doc:        d,
@@ -456,6 +456,11 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 			case docVideo:
 				a.videoDocView(d)
 				return
+			case docText:
+				if d.svgPreview() {
+					a.svgDocView(nil, d)
+					return
+				}
 			}
 			if note != "" {
 				ui.Text(note).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(cardPad)).Selectable()

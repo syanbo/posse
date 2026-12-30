@@ -3068,6 +3068,28 @@
   "@filesSearching": {
     "description": "Files Panel search status while the search runs and nothing is found yet."
   },
+  "filesSVGInvalid": "Cannot render this SVG: {error}",
+  "@filesSVGInvalid": {
+    "description": "SVG preview error message when the XML or SVG document cannot be parsed. error is the parser error.",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "filesSVGNoSize": "This SVG has no width, height, or viewBox",
+  "@filesSVGNoSize": {
+    "description": "SVG preview error message when the SVG document has zero intrinsic width or height."
+  },
+  "filesSVGUnsupported": "Preview does not yet support some SVG features: {features}",
+  "@filesSVGUnsupported": {
+    "description": "Non-blocking banner above an SVG preview listing unsupported features. features is a comma-separated list.",
+    "placeholders": {
+      "features": {
+        "type": "String"
+      }
+    }
+  },
   "filesSymlinkTip": "Symbolic link → {target}",
   "@filesSymlinkTip": {
     "description": "Files Panel file tree: tooltip of a symbolic link row. target is where the link points.",

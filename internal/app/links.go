@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"math"
 	"net/url"
 	"os"
@@ -492,7 +493,7 @@ type linkCard struct {
 	isDir   bool
 	x, y    float32 // 相对终端区域；placed 前还没取
 	placed  bool
-	preview *ui.Bitmap // 图片的预览
+	preview ui.ImageSource // 图片或 SVG 的预览
 	// 图片预览的高度上限（按卡片弹出那一边剩下的空间算）、这一帧画出的高度，
 	// 和卡片里预览以外部分的高（上一帧量出来的），以及上次量到的终端区域尺寸
 	previewMaxH, previewH, chromeH float32
@@ -502,8 +503,9 @@ type linkCard struct {
 }
 
 const (
-	linkPreviewWidth = 640  // 2 倍屏下 320pt
-	linkPreviewMaxPx = 1400 // 高的上限，显示时还会按终端高度再压
+	linkPreviewWidth   = 640     // 2 倍屏下 320pt
+	linkPreviewMaxPx   = 1400    // 高的上限，显示时还会按终端高度再压
+	svgPreviewMaxBytes = 4 << 20 // 悬停与链接卡片预览读取 SVG 的大小上限
 )
 
 func isImagePath(p string) bool {
@@ -512,6 +514,60 @@ func isImagePath(p string) bool {
 		return true
 	}
 	return false
+}
+
+func previewImageEl(src ui.ImageSource) *ui.ImageElement {
+	switch s := src.(type) {
+	case *ui.SVG:
+		return ui.Image(s)
+	case *ui.Bitmap:
+		return ui.Image(s)
+	default:
+		return ui.Image(func() ui.ImageSource { return src })
+	}
+}
+
+func isPreviewableImagePath(p string) bool {
+	return isImagePath(p) || isSVG(p)
+}
+
+// parseSVGPreviewFile 以非阻塞方式读取普通 SVG 文件并解析矢量图与尺寸信息，供悬停预览和链接卡片共用。
+func parseSVGPreviewFile(path string) (*ui.SVG, imageInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, imageInfo{}, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, imageInfo{}, err
+	}
+	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > svgPreviewMaxBytes {
+		return nil, imageInfo{}, errors.New("svg preview skipped")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, svgPreviewMaxBytes+1))
+	if err != nil {
+		return nil, imageInfo{}, err
+	}
+	if int64(len(raw)) > svgPreviewMaxBytes {
+		return nil, imageInfo{}, errors.New("svg too large")
+	}
+	s, err := ui.ParseSVG(raw)
+	if err != nil {
+		return nil, imageInfo{}, err
+	}
+	sw, sh := s.Size()
+	if sw <= 0 || sh <= 0 {
+		return nil, imageInfo{}, errors.New("svg has no size")
+	}
+	info := imageInfo{
+		w:      int(math.Round(float64(sw))),
+		h:      int(math.Round(float64(sh))),
+		format: "svg",
+		bytes:  st.Size(),
+		alpha:  true,
+	}
+	return s, info, nil
 }
 
 func (a *app) newLinkCard(path string, line int) *linkCard {
@@ -526,16 +582,27 @@ func (a *app) showLinkCard(card *linkCard) {
 	path := card.path
 	a.linkCard = card
 	a.markDirty()
-	if !a.remoteHost() && !card.isDir && isImagePath(path) {
+	if !a.remoteHost() && !card.isDir && isPreviewableImagePath(path) {
 		go func() {
-			img, err := media.FittedImage(path, linkPreviewWidth, linkPreviewMaxPx)
+			var (
+				src ui.ImageSource
+				err error
+			)
+			if isSVG(path) {
+				src, _, err = parseSVGPreviewFile(path)
+			} else {
+				var img *image.RGBA
+				img, err = media.FittedImage(path, linkPreviewWidth, linkPreviewMaxPx)
+				if err == nil {
+					src = ui.NewBitmap(img)
+				}
+			}
 			if err != nil {
 				return
 			}
-			a.win.Update(func() {
+			a.update(func() {
 				if a.linkCard == card {
-					card.preview = ui.NewBitmap(img)
-					a.markDirty()
+					card.preview = src
 				}
 			})
 		}()
@@ -701,15 +768,15 @@ func (a *app) pathCardItems(card *linkCard, width float32) {
 	a.linkCardHead(head, card.path, L().CommonCopyPath())
 	if card.preview != nil {
 		// 高图按 linkCardView 算的上限压低，竖图居中
-		iw, ih := card.preview.Size()
+		iw, ih := ui.ImageSize(card.preview)
 		maxH := card.previewMaxH
 		if maxH <= 0 {
 			maxH = 240
 		}
-		w, h := fitSize(float32(iw), float32(ih), width-12, maxH)
+		w, h := fitSize(iw, ih, width-12, maxH)
 		card.previewH = h + 2 + 4 + 2 // 上下外边距和列的间隔
 		ui.Row().Style(style.Justify(style.Center), style.Margin(2, 0, 4, 0)).Children(func() {
-			ui.Image(card.preview).Style(style.Width(w), style.Height(h), style.Radius(rRow))
+			previewImageEl(card.preview).Style(style.Width(w), style.Height(h), style.Radius(rRow), style.TextColor(style.Palette.Text))
 		})
 	}
 	hline().Style(style.Margin(4, 6))
@@ -811,7 +878,7 @@ func (a *app) onHoverLink(v *termView, link string) {
 		return
 	}
 	path, local := a.linkPath(v, link)
-	if !local || path == "" || !isImagePath(path) {
+	if !local || path == "" || !isPreviewableImagePath(path) {
 		if prevImage != "" {
 			a.markHoverPreviewDirty()
 		}
@@ -829,33 +896,45 @@ func (a *app) onHoverLink(v *termView, link string) {
 	}
 	a.previewLoading[path] = true
 	go func() {
-		img, err := media.FittedImage(path, hoverPreviewMaxPx, hoverPreviewMaxPx)
-		info := imageFileInfo(path)
-		a.win.Update(func() {
+		var (
+			src  ui.ImageSource
+			info imageInfo
+			err  error
+		)
+		if isSVG(path) {
+			src, info, err = parseSVGPreviewFile(path)
+		} else {
+			var img *image.RGBA
+			img, err = media.FittedImage(path, hoverPreviewMaxPx, hoverPreviewMaxPx)
+			info = imageFileInfo(path)
+			if err == nil {
+				src = ui.NewBitmap(img)
+			}
+		}
+		a.updateScoped(a.markHoverPreviewDirty, func() {
 			delete(a.previewLoading, path)
 			if err != nil {
 				return
 			}
 			if a.previews == nil || len(a.previews) >= hoverPreviewKeep {
-				a.previews = map[string]*ui.Bitmap{}
+				a.previews = map[string]ui.ImageSource{}
 				a.hoverInfo = map[string]imageInfo{}
 			}
-			a.previews[path] = ui.NewBitmap(img)
+			a.previews[path] = src
 			if info.w > 0 {
 				if a.hoverInfo == nil {
 					a.hoverInfo = map[string]imageInfo{}
 				}
 				a.hoverInfo[path] = info
 			}
-			a.markHoverPreviewDirty()
 		})
 	}()
 }
 
 // hoverPreviewView 画悬停预览，位置和大小见 placeHoverPreview。弹出链接卡片时让位给卡片。
 func (a *app) hoverPreviewView(area ui.Element, termID string) {
-	bm := a.previews[a.hoverImage]
-	if a.hoverImage == "" || bm == nil || a.linkCard != nil || a.hoverTerm != termID {
+	src := a.previews[a.hoverImage]
+	if a.hoverImage == "" || src == nil || a.linkCard != nil || a.hoverTerm != termID {
 		if a.hoverTerm == "" || a.hoverTerm == termID || a.hoverImage == "" || a.linkCard != nil {
 			a.hoverPreviewAnimated = ""
 		}
@@ -868,11 +947,15 @@ func (a *app) hoverPreviewView(area ui.Element, termID string) {
 		return
 	}
 	x, y := pt.X, pt.Y
-	iw, ih := bm.Size()
+	iw, ih := ui.ImageSize(src)
 	info := a.hoverInfo[a.hoverImage]
-	origW, origH := float32(iw), float32(ih)
+	origW, origH := iw, ih
 	if info.w > 0 && info.h > 0 {
 		origW, origH = float32(info.w), float32(info.h)
+		if info.format == "svg" {
+			// SVG 尺寸已是逻辑 DIP，按 @2x 换算传入 placeHoverPreview，使默认悬停按 1:1 逻辑尺寸显示。
+			origW, origH = origW*2, origH*2
+		}
 	}
 	extra := float32(0)
 	if info.w > 0 {
@@ -893,7 +976,7 @@ func (a *app) hoverPreviewView(area ui.Element, termID string) {
 	}
 	box.Children(func() {
 		ui.Column().Style(style.Gap(4), style.Width(cardW), style.Align(style.Center)).Children(func() {
-			ui.Image(bm).Style(style.Width(layout.imgW), style.Height(layout.imgH), style.Radius(rRow))
+			previewImageEl(src).Style(style.Width(layout.imgW), style.Height(layout.imgH), style.Radius(rRow), style.TextColor(style.Palette.Text))
 			if info.w > 0 {
 				ui.Text(imageMetaText(info)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			}

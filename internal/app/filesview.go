@@ -531,7 +531,7 @@ func (a *app) docEditorBindings() []editor.Binding {
 // docArea 画一格里打开的文件 d。文件树、检索和改动在右边的文件栏里。
 func isPlainCodeEditorDoc(d *fileDoc) bool {
 	return d != nil && d.hist == nil && d.web == nil && d.comp == nil && d.diff == nil &&
-		d.kind == docText && d.blame == nil && !d.mdPreview() && !d.htmlPreview()
+		d.kind == docText && d.blame == nil && !d.mdPreview() && !d.htmlPreview() && !d.svgPreview()
 }
 
 func (a *app) isLiveMarkdownDoc(d *fileDoc) bool {
@@ -1121,6 +1121,10 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 			a.htmlPreview(w, v, d)
 			return
 		}
+		if d.svgPreview() {
+			a.svgDocView(v, d)
+			return
+		}
 		d.ed.Font, d.ed.LineHeight, d.ed.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
 		d.ed.Theme = editorTheme(c.Theme().Dark)
 		d.ed.Bindings = a.docEditorBindings()
@@ -1431,6 +1435,9 @@ func (a *app) docBar(w *workspace, v *filesView, d *fileDoc) {
 		if d.kind == docImage {
 			a.imageBar(d)
 		}
+		if d.svgPreview() {
+			a.svgBar(d)
+		}
 		if d.kind == docVideo {
 			a.videoBar(v, d)
 		}
@@ -1629,8 +1636,17 @@ func (d *fileDoc) htmlPreview() bool {
 	return d.kind == docText && d.diff == nil && d.comp == nil && d.blame == nil && d.preview && isHTML(d.path)
 }
 
-// hasPreview 报告文件有预览（Markdown、网页），打开时默认显示预览。
-func hasPreview(path string) bool { return isMarkdown(path) || isHTML(path) }
+// svgPreview 报告这个文件显示成 SVG 图形预览。
+func (d *fileDoc) svgPreview() bool {
+	return d.kind == docText && d.diff == nil && d.comp == nil && d.blame == nil && d.preview && isSVG(d.path)
+}
+
+// hasPreview 报告文件有预览（Markdown、网页、SVG），打开时默认显示预览。
+func hasPreview(path string) bool { return isMarkdown(path) || isHTML(path) || isSVG(path) }
+
+func isSVG(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".svg")
+}
 
 func isHTML(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {

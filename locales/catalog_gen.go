@@ -8821,6 +8821,60 @@ func (msgs Messages) FilesSearching() string {
 	return Catalog.Format(msgs.locale, "filesSearching", nil)
 }
 
+// FilesSVGInvalid says "Cannot render this SVG: {error}"
+// in the language the app shows.
+//
+// SVG preview error message when the XML or SVG document cannot be parsed.
+// error is the parser error.
+func FilesSVGInvalid(error string) string {
+	return Catalog.Say("filesSVGInvalid", map[string]any{"error": error})
+}
+
+// FilesSVGInvalid says "Cannot render this SVG: {error}"
+// in the language of msgs.
+//
+// SVG preview error message when the XML or SVG document cannot be parsed.
+// error is the parser error.
+func (msgs Messages) FilesSVGInvalid(error string) string {
+	return Catalog.Format(msgs.locale, "filesSVGInvalid", map[string]any{"error": error})
+}
+
+// FilesSVGNoSize says "This SVG has no width, height, or viewBox"
+// in the language the app shows.
+//
+// SVG preview error message when the SVG document has zero intrinsic width
+// or height.
+func FilesSVGNoSize() string {
+	return Catalog.Say("filesSVGNoSize", nil)
+}
+
+// FilesSVGNoSize says "This SVG has no width, height, or viewBox"
+// in the language of msgs.
+//
+// SVG preview error message when the SVG document has zero intrinsic width
+// or height.
+func (msgs Messages) FilesSVGNoSize() string {
+	return Catalog.Format(msgs.locale, "filesSVGNoSize", nil)
+}
+
+// FilesSVGUnsupported says "Preview does not yet support some SVG features: {features}"
+// in the language the app shows.
+//
+// Non-blocking banner above an SVG preview listing unsupported features.
+// features is a comma-separated list.
+func FilesSVGUnsupported(features string) string {
+	return Catalog.Say("filesSVGUnsupported", map[string]any{"features": features})
+}
+
+// FilesSVGUnsupported says "Preview does not yet support some SVG features: {features}"
+// in the language of msgs.
+//
+// Non-blocking banner above an SVG preview listing unsupported features.
+// features is a comma-separated list.
+func (msgs Messages) FilesSVGUnsupported(features string) string {
+	return Catalog.Format(msgs.locale, "filesSVGUnsupported", map[string]any{"features": features})
+}
+
 // FilesSymlinkTip says "Symbolic link → {target}"
 // in the language the app shows.
 //

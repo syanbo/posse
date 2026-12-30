@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"posse/internal/errtext"
 )
 
 // imageInfo 是文件标签里图片的原始信息，顶栏显示。
@@ -43,32 +45,109 @@ type imageView struct {
 	checkerH     int
 	checkerDark  bool
 	checker      *ui.Bitmap
+	svgRaster    *ui.Bitmap // SVG 预览按当前目标物理尺寸和配色缓存的栅格位图
+	svgDoc       *ui.SVG
+	svgW, svgH   int
+	svgDark      bool
+	svgCurColor  color.NRGBA
 }
 
 const (
-	imageMaxPixels = 24 << 20 // 再大的图等比缩到这么多像素：一张图最多占 96 MB
-	imagePad       = 16       // 适应窗口时四周留的空
-	checkerTile    = 8
-	zoomMin        = 0.02
-	zoomMax        = 16
+	imageMaxPixels   = 24 << 20 // 再大的图等比缩到这么多像素：一张图最多占 96 MB
+	svgMaxRasterSide = 2048     // SVG 预览单边最大物理栅格像素，高倍放大时防内存暴涨和越过绘制上限
+	imagePad         = 16       // 适应窗口时四周留的空
+	checkerTile      = 8
+	zoomMin          = 0.02
+	zoomMax          = 16
 )
 
-// imageScale 是位图一个像素画成多少 DIP；k 是原图像素和位图像素之比（太大的图解码时缩过）。
-func (d *fileDoc) imageScale(z float32) float32 {
-	bw, _ := d.img.Size()
+// ensureSVG 按编辑器缓冲区版本号懒解析 SVG 源码，避免每帧重复解析 XML。
+func (d *fileDoc) ensureSVG() (pic *ui.SVG, errMsg string, unsup []string) {
+	if d == nil || d.ed.Buffer == nil {
+		return nil, "", nil
+	}
+	ver := d.ed.Buffer.Version()
+	if d.svgParsed && d.svgVer == ver {
+		return d.svgPic, d.svgErr, d.svgUnsup
+	}
+	raw := []byte(d.ed.Buffer.String())
+	d.svgVer, d.svgParsed, d.svgBytes = ver, true, int64(len(raw))
+	s, err := ui.ParseSVG(raw)
+	if err != nil {
+		d.svgPic, d.svgErr, d.svgUnsup = nil, errtext.Text(err), nil
+		return nil, d.svgErr, nil
+	}
+	w, h := s.Size()
+	if w <= 0 || h <= 0 {
+		d.svgPic, d.svgErr, d.svgUnsup = nil, "", nil
+		return nil, "", nil
+	}
+	d.svgPic, d.svgErr, d.svgUnsup = s, "", s.Unsupported()
+	return d.svgPic, "", d.svgUnsup
+}
+
+// svgBitmap 将矢量 SVG 按目标物理像素与明暗主题栅格化并缓存，拖拽平移时直接复用位图。
+func (v *imageView) svgBitmap(s *ui.SVG, dstW, dstH, dpr float32, dark bool, cur color.NRGBA) *ui.Bitmap {
+	if s == nil || dstW <= 0 || dstH <= 0 {
+		return nil
+	}
+	scale := max(dpr, 1)
+	pw := max(int(math.Round(float64(dstW*scale))), 1)
+	ph := max(int(math.Round(float64(dstH*scale))), 1)
+	if m := max(pw, ph); m > svgMaxRasterSide {
+		ratio := float64(svgMaxRasterSide) / float64(m)
+		pw = max(int(math.Round(float64(pw)*ratio)), 1)
+		ph = max(int(math.Round(float64(ph)*ratio)), 1)
+	}
+	if v.svgRaster != nil && v.svgDoc == s && v.svgW == pw && v.svgH == ph && v.svgDark == dark && v.svgCurColor == cur {
+		return v.svgRaster
+	}
+	img := s.WithDark(dark).Image(pw, ph, cur)
+	v.svgRaster = ui.NewBitmap(img)
+	v.svgDoc, v.svgW, v.svgH, v.svgDark, v.svgCurColor = s, pw, ph, dark, cur
+	return v.svgRaster
+}
+
+// mediaBasis 返回缩放计算使用的基准宽高与 100% 时的像素/DIP 系数。
+// 位图按实际像素与原图比例换算；SVG 直接以自身逻辑尺寸作为 100% 基准。
+func (d *fileDoc) mediaBasis() (w, h, scale1 float32) {
+	if d.svgPreview() {
+		if s, _, _ := d.ensureSVG(); s != nil {
+			sw, sh := s.Size()
+			if sw > 0 && sh > 0 {
+				return sw, sh, 1
+			}
+		}
+		return 0, 0, 1
+	}
+	if d.img == nil {
+		return 0, 0, 1
+	}
+	bw, bh := d.img.Size()
+	if bw <= 0 || bh <= 0 {
+		return 0, 0, 1
+	}
 	k := float32(d.imgInfo.w) / float32(bw)
-	return z * k / max(d.iv.dpr, 1)
+	if k <= 0 {
+		k = 1
+	}
+	return float32(bw), float32(bh), k / max(d.iv.dpr, 1)
+}
+
+// imageScale 是基准坐标 1 单位画成多少 DIP。
+func (d *fileDoc) imageScale(z float32) float32 {
+	_, _, s1 := d.mediaBasis()
+	return z * s1
 }
 
 // fitZoom 是适应窗口的缩放：整张图放得下，比窗口小的图不放大。
 func (d *fileDoc) fitZoom() float32 {
-	bw, bh := d.img.Size()
+	bw, bh, s1 := d.mediaBasis()
 	v := &d.iv
-	if v.vw <= 0 || v.vh <= 0 {
+	if bw <= 0 || bh <= 0 || v.vw <= 0 || v.vh <= 0 {
 		return 1
 	}
-	s1 := d.imageScale(1)
-	s := min((v.vw-2*imagePad)/float32(bw), (v.vh-2*imagePad)/float32(bh))
+	s := min((v.vw-2*imagePad)/bw, (v.vh-2*imagePad)/bh)
 	return max(min(s/s1, 1), zoomMin)
 }
 
@@ -87,10 +166,13 @@ func (d *fileDoc) setZoom(z, mx, my float32) {
 		v.zoom = 0
 		return
 	}
-	bw, bh := d.img.Size()
+	bw, bh, _ := d.mediaBasis()
+	if bw <= 0 || bh <= 0 {
+		return
+	}
 	old := d.imageScale(d.curZoom())
 	if v.zoom == 0 {
-		v.cx, v.cy = float32(bw)/2, float32(bh)/2
+		v.cx, v.cy = bw/2, bh/2
 	}
 	ix := v.cx + (mx-v.vw/2)/old
 	iy := v.cy + (my-v.vh/2)/old
@@ -103,7 +185,10 @@ func (d *fileDoc) setZoom(z, mx, my float32) {
 // clampImage 让图不被拖出视口：比视口小的方向居中，大的方向边缘不进到视口里面。
 func (d *fileDoc) clampImage() {
 	v := &d.iv
-	bw, bh := d.img.Size()
+	bw, bh, _ := d.mediaBasis()
+	if bw <= 0 || bh <= 0 {
+		return
+	}
 	s := d.imageScale(d.curZoom())
 	clamp := func(c, size, view float32) float32 {
 		if size*s <= view {
@@ -112,15 +197,18 @@ func (d *fileDoc) clampImage() {
 		half := view / 2 / s
 		return min(max(c, half), size-half)
 	}
-	v.cx = clamp(v.cx, float32(bw), v.vw)
-	v.cy = clamp(v.cy, float32(bh), v.vh)
+	v.cx = clamp(v.cx, bw, v.vw)
+	v.cy = clamp(v.cy, bh, v.vh)
 }
 
 // pannable 报告图比视口大、可以拖动。
 func (d *fileDoc) pannable() bool {
-	bw, bh := d.img.Size()
+	bw, bh, _ := d.mediaBasis()
+	if bw <= 0 || bh <= 0 {
+		return false
+	}
 	s := d.imageScale(d.curZoom())
-	return float32(bw)*s > d.iv.vw+0.5 || float32(bh)*s > d.iv.vh+0.5
+	return bw*s > d.iv.vw+0.5 || bh*s > d.iv.vh+0.5
 }
 
 // zoomStep 是 ⌘= ⌘- 和菜单的放大缩小，以视口中心为准。
@@ -133,9 +221,55 @@ func (d *fileDoc) zoomStep(in bool) {
 }
 
 func (a *app) imageDocView(d *fileDoc) {
+	a.mediaCanvasView(d, "img:"+d.path, d.imgInfo.alpha, func(p *ui.Painter, dst ui.Rect, _ bool) {
+		animate(p, d.anim)
+		p.ImageRegion(d.img, ui.Rect{}, dst, ui.ImageOptions{})
+	})
+}
+
+// svgDocView 以与图片查看一致的缩放、平移与棋盘格体验渲染 SVG；解析失败时提示并支持一键切回源码。
+func (a *app) svgDocView(v *filesView, d *fileDoc) {
+	s, errMsg, unsup := d.ensureSVG()
+	if s == nil {
+		msg := L().FilesSVGNoSize()
+		if errMsg != "" {
+			msg = L().FilesSVGInvalid(errMsg)
+		}
+		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(16), style.Gap(12)).Children(func() {
+			bodyText(msg, style.TextColor(style.Palette.TextMuted))
+			pressable(textButton(L().FilesViewSource())).Key("svg-view-source").OnClick(func() {
+				d.preview = false
+				a.markDirty()
+			})
+		})
+		return
+	}
+	cur := curTheme().Text
+	curNRGBA := color.NRGBA{R: cur.R, G: cur.G, B: cur.B, A: cur.A}
+	drawCanvas := func() {
+		a.mediaCanvasView(d, "svg:"+d.path, true, func(p *ui.Painter, dst ui.Rect, dark bool) {
+			if bm := d.iv.svgBitmap(s, dst.W, dst.H, p.Scale(), dark, curNRGBA); bm != nil {
+				p.ImageRegion(bm, ui.Rect{}, dst, ui.ImageOptions{})
+			}
+		})
+	}
+	if len(unsup) == 0 {
+		drawCanvas()
+		return
+	}
+	_, pal := curPalette()
+	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		ui.Row().Style(style.NoShrink(true), style.Padding(6, 16), style.Background(pal.wash), style.BorderColor(pal.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
+			smallText(L().FilesSVGUnsupported(strings.Join(unsup, ", ")), style.Palette.TextMuted)
+		})
+		drawCanvas()
+	})
+}
+
+func (a *app) mediaCanvasView(d *fileDoc, key string, alpha bool, draw func(p *ui.Painter, dst ui.Rect, dark bool)) {
 	c := ui.Current()
 	v := &d.iv
-	box := ui.Box().Key("img:"+d.path).Style(style.Grow(1), style.Overflow(style.ClipY))
+	box := ui.Box().Key(key).Style(style.Grow(1), style.Overflow(style.ClipY))
 	switch {
 	case v.drag:
 		box.Style(style.Cursor(style.CursorGrabbing))
@@ -208,10 +342,9 @@ func (a *app) imageDocView(d *fileDoc) {
 			a.markDirty()
 		}
 	})
-	checker := d.imgInfo.alpha && !a.state.ImageCheckerOff
+	checker := alpha && !a.state.ImageCheckerOff
 	dark := c.Theme().Dark
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		animate(p, d.anim)
 		wasZero := v.vw == 0
 		resized := r.W != v.vw || r.H != v.vh
 		v.vw, v.vh, v.dpr = r.W, r.H, p.Scale()
@@ -222,13 +355,16 @@ func (a *app) imageDocView(d *fileDoc) {
 		if resized && v.zoom != 0 {
 			d.clampImage()
 		}
-		bw, bh := d.img.Size()
+		bw, bh, _ := d.mediaBasis()
+		if bw <= 0 || bh <= 0 {
+			return
+		}
 		s := d.imageScale(d.curZoom())
-		cx, cy := float32(bw)/2, float32(bh)/2
+		cx, cy := bw/2, bh/2
 		if v.zoom != 0 {
 			cx, cy = v.cx, v.cy
 		}
-		dst := ui.Rect{X: r.X + r.W/2 - cx*s, Y: r.Y + r.H/2 - cy*s, W: float32(bw) * s, H: float32(bh) * s}
+		dst := ui.Rect{X: r.X + r.W/2 - cx*s, Y: r.Y + r.H/2 - cy*s, W: bw * s, H: bh * s}
 		// Draw 画的东西不受元素的 ClipX、ClipY 约束，放大后要自己裁在视口里
 		p.Clip(r, 0, func() {
 			if checker {
@@ -241,7 +377,7 @@ func (a *app) imageDocView(d *fileDoc) {
 					p.ImageRegion(v.checker, ui.Rect{}, ui.Rect{X: r.X, Y: r.Y, W: float32(cols * checkerTile), H: float32(rows * checkerTile)}, ui.ImageOptions{})
 				})
 			}
-			p.ImageRegion(d.img, ui.Rect{}, dst, ui.ImageOptions{})
+			draw(p, dst, dark)
 		})
 	})
 }
@@ -322,6 +458,30 @@ func (a *app) imageBar(d *fileDoc) {
 	a.zoomMenuButton(d)
 }
 
+// svgBar 是 SVG 预览在文档顶栏右边的部分，与图片查看对齐：尺寸、格式、大小、棋盘格开关和缩放比例。
+func (a *app) svgBar(d *fileDoc) {
+	s, _, _ := d.ensureSVG()
+	if s == nil {
+		return
+	}
+	sw, sh := s.Size()
+	info := imageInfo{
+		w:      int(math.Round(float64(sw))),
+		h:      int(math.Round(float64(sh))),
+		format: "svg",
+		bytes:  d.svgBytes,
+		alpha:  true,
+	}
+	ui.Text(imageMetaText(info)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
+	on := !a.state.ImageCheckerOff
+	toggleIconBox("img-checker", iconChecker, L().ImagesChecker(), on, compactBox(), fsBody, rRow).OnClick(func() {
+		a.state.ImageCheckerOff = on
+		a.saveState()
+		a.markDirty()
+	})
+	a.zoomMenuButton(d)
+}
+
 // zoomMenuButton 是图片与视频共用的缩放比例下拉按钮。
 func (a *app) zoomMenuButton(d *fileDoc) {
 	z := ui.Box().Key("img-zoom").Style(
@@ -372,7 +532,7 @@ func (a *app) frontImage(w *workspace) *fileDoc {
 	if v == nil {
 		return nil
 	}
-	if d := v.cur; d != nil && (d.kind == docImage || d.kind == docVideo) && d.diff == nil && d.comp == nil {
+	if d := v.cur; d != nil && (d.kind == docImage || d.kind == docVideo || d.svgPreview()) && d.diff == nil && d.comp == nil {
 		return d
 	}
 	return nil

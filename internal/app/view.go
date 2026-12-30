@@ -1164,7 +1164,7 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 		return
 	}
 	if a.skillFileActive() {
-		if d := a.skills.reader.doc; d != nil && (d.kind == docImage || d.kind == docVideo) {
+		if d := a.skills.reader.doc; d != nil && (d.kind == docImage || d.kind == docVideo || d.svgPreview()) {
 			zoomMedia(d)
 			return
 		}

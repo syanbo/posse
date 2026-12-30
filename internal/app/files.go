@@ -82,6 +82,12 @@ type fileDocument struct {
 	anim           *animPlayer  // 动图：img 是它的位图
 	video          *videoPlayer // 视频：img 是它的位图
 	imgInfo        imageInfo
+	svgPic         *ui.SVG // SVG 预览解析缓存，按 ed.Buffer 版本号失效
+	svgVer         uint64
+	svgParsed      bool
+	svgErr         string
+	svgUnsup       []string
+	svgBytes       int64
 	md             []mdBlock
 	mdVer          uint64
 	bufRev         *ui.Signal[uint64] // 共享缓冲区的编辑代号：任一分栏视图编辑时唤醒同文档只读预览同步
@@ -1143,10 +1149,12 @@ func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
 		d.kind = docError
 		d.err, d.errMsg = readError(err)
 		d.liveBuf, d.liveDoc = nil, nil
+		d.svgPic, d.svgParsed, d.svgErr, d.svgUnsup = nil, false, "", nil
 		return
 	case c.Kind == files.Binary:
 		d.kind = docBinary
 		d.liveBuf, d.liveDoc = nil, nil
+		d.svgPic, d.svgParsed, d.svgErr, d.svgUnsup = nil, false, "", nil
 		return
 	case c.Kind == files.TooLarge:
 		d.kind = docTooLarge

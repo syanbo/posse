@@ -796,7 +796,7 @@ func TestHoverPreviewViewRespectsFittedHeight(t *testing.T) {
 	const path = "/tmp/tall-phone.png"
 	a.hoverImage = path
 	a.hoverTerm = "t1"
-	a.previews = map[string]*ui.Bitmap{path: bm}
+	a.previews = map[string]ui.ImageSource{path: bm}
 	a.hoverInfo = map[string]imageInfo{path: {w: 1179, h: 2556, format: "png", bytes: 420 * 1024}}
 
 	tt := newTester(func() {
