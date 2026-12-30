@@ -8,6 +8,8 @@
 #   scripts/release.sh --arm64-only [ver]     只发 Apple Silicon 桌面版（跳过 Intel 与 Homebrew Cask，后续无参重跑可补全 Intel）
 #   scripts/release.sh --force-plugins [ver]  强制重新编译并公证全部官方插件（默认无改动时复用已公证清单）
 #   scripts/release.sh --force-server [ver]   强制重新编译并上传全部无头服务端（默认无改动时跳过）
+#   scripts/release.sh --ci [ver]             CI 只读模式：不改版本号也不提交/打标，校验版本一致后发布（全部已就绪时幂等返回 0）
+#   scripts/release.sh --skip-homebrew [ver]  跳过 Homebrew Cask 同步（供 CI 使用独立 token 单独执行）
 #
 # 打包输出到 build/release/<版本>，不碰日常在用的 build/darwin-arm64/Posse.app。
 set -eu
@@ -20,19 +22,29 @@ posse_apply_ts_tags
 
 bucket=posse-updates
 r2_concurrency="${POSSE_R2_CONCURRENCY:-6}"
-# 更新包的签名私钥只在发布时交给 mygo：mygo.json 里不写它，日常打包就不做更新包和增量包（要下载旧版逐个比较，慢）
-key="$HOME/Library/Application Support/mygo/update-keys/mygo-update.key"
-if [ ! -f "$key" ]; then
-	echo "找不到更新包的签名私钥：$key" >&2
-	exit 1
-fi
 
 bump=
+ci_mode=0
+if [ "${CI:-}" = "true" ] || [ "${POSSE_DESKTOP_CI:-0}" = "1" ]; then
+	ci_mode=1
+fi
+skip_homebrew=0
+if [ "${POSSE_SKIP_HOMEBREW:-0}" = "1" ]; then
+	skip_homebrew=1
+fi
 force_plugins=0
 force_server=0
 arm64_only=0
 while [ $# -gt 0 ]; do
 	case "$1" in
+	--ci)
+		ci_mode=1
+		shift
+		;;
+	--skip-homebrew)
+		skip_homebrew=1
+		shift
+		;;
 	--force-plugins)
 		force_plugins=1
 		shift
@@ -46,7 +58,7 @@ while [ $# -gt 0 ]; do
 		shift
 		;;
 	-h | --help)
-		sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	-*)
@@ -63,6 +75,19 @@ while [ $# -gt 0 ]; do
 		;;
 	esac
 done
+
+# 更新包的签名私钥只在发布时交给 mygo：mygo.json 里不写它，日常打包就不做更新包和增量包（要下载旧版逐个比较，慢）
+# CI 可直接通过 MYGO_UPDATER_PRIVATE_KEY 传入私钥内容，无需落盘文件
+if [ -n "${MYGO_UPDATER_PRIVATE_KEY:-}" ]; then
+	key_content="$MYGO_UPDATER_PRIVATE_KEY"
+else
+	key="${POSSE_UPDATE_KEY_FILE:-$HOME/Library/Application Support/mygo/update-keys/mygo-update.key}"
+	if [ ! -f "$key" ]; then
+		echo "找不到更新包的签名私钥：${key}（或设置 MYGO_UPDATER_PRIVATE_KEY）" >&2
+		exit 1
+	fi
+	key_content=$(cat "$key")
+fi
 
 # 可选加载本机 R2 S3 凭证文件（不入库）：配置后改走纯 Go 并发直传 + 服务端 CopyObject，省去重复上传 DMG 与 wrangler 启动耗时
 r2_env="${POSSE_R2_ENV:-$HOME/Library/Application Support/Posse/r2.env}"
@@ -113,7 +138,31 @@ current=$(plutil -extract version raw mygo.json)
 url=$(plutil -extract updates.url raw mygo.json)
 pubkey=$(plutil -extract updates.publicKey raw mygo.json)
 
-if [ -n "$bump" ]; then
+if [ "$ci_mode" -eq 1 ]; then
+	if [ -n "$bump" ]; then
+		if ! echo "$bump" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+			echo "版本号要写成 x.y.z：$bump" >&2
+			exit 1
+		fi
+		if [ "$bump" != "$current" ]; then
+			echo "CI 模式要求 mygo.json 版本（${current}）与目标版本（${bump}）一致，请先更新并提交再打 tag" >&2
+			exit 1
+		fi
+	fi
+	# CI 只读校验，不改版本号也不做本地 commit/tag
+	bump=
+	version=$current
+	if ! grep -q "^const Version = \"$version\"\$" internal/buildinfo/version.go; then
+		echo "internal/buildinfo/version.go 的 Version 和 mygo.json 的 $version 不一致" >&2
+		exit 1
+	fi
+	if git rev-parse -q --verify "refs/tags/v$version" >/dev/null 2>&1; then
+		if [ "$(git rev-parse "refs/tags/v$version^{commit}")" != "$(git rev-parse HEAD)" ]; then
+			echo "当前 HEAD 与标签 v$version 不一致，禁止用不同代码补发同一版本" >&2
+			exit 1
+		fi
+	fi
+elif [ -n "$bump" ]; then
 	if ! echo "$bump" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
 		echo "版本号要写成 x.y.z：$bump" >&2
 		exit 1
@@ -336,6 +385,10 @@ if [ -n "$archs" ] || [ "$force_plugins" -eq 1 ] || [ ! -f "$out/plugins/posse.a
 	need_plugins=1
 fi
 if [ -z "$archs" ] && [ -z "$server_targets" ] && [ "$need_plugins" -eq 0 ]; then
+	if [ "$ci_mode" -eq 1 ]; then
+		echo "$version 所有平台桌面版、无头服务端与官方插件均已就绪，跳过构建"
+		exit 0
+	fi
 	echo "$version 所有平台桌面版、无头服务端与官方插件均已就绪" >&2
 	exit 1
 fi
@@ -357,7 +410,6 @@ if [ -n "$bump" ]; then
 	echo "已提交并打标签 v$version"
 fi
 
-key_content=$(cat "$key")
 put() { # put <键> <文件> <类型> [缓存]
 	wrangler r2 object put "$bucket/$1" --file "$2" --content-type "$3" ${4:+--cache-control "$4"} --remote
 }
@@ -696,7 +748,7 @@ if [ "$lane_failed" -ne 0 ]; then
 	exit 1
 fi
 
-if [ -n "$archs" ] && [ "$desktop_ok" -eq 1 ]; then
+if [ -n "$archs" ] && [ "$desktop_ok" -eq 1 ] && [ "$skip_homebrew" -eq 0 ]; then
 	if [ "$arm64_only" -eq 1 ]; then
 		echo "本次为 --arm64-only 发布，跳过 Homebrew Cask 同步（补全 Intel 后再运行：scripts/release.sh && scripts/homebrew-cask.sh ${version}）"
 	elif ! scripts/homebrew-cask.sh "$version"; then

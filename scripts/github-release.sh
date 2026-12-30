@@ -46,18 +46,25 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# 附件改名成和下载站一样的 Posse-<版本>-<架构>.dmg
+# 附件改名成和下载站一样的 Posse-<版本>-<架构>.dmg；若本地缺 DMG（如 CI 幂等续跑时 R2 已存在），回退从 R2 下载补齐
+base_url=$(plutil -extract updates.url raw mygo.json)
+base_url=${base_url%/}
 release_archs="arm64 amd64"
 if [ "$arm64_only" -eq 1 ]; then
 	release_archs="arm64"
 fi
 for arch in $release_archs; do
 	dmg=$(ls "$out/darwin-$arch"/*.dmg 2>/dev/null || true)
-	if [ -z "$dmg" ]; then
-		echo "缺 $out/darwin-$arch 的 dmg：要在发布这一版的机器上运行" >&2
-		exit 1
+	if [ -n "$dmg" ]; then
+		cp "$dmg" "$work/Posse-$version-$arch.dmg"
+	else
+		dmg_url="$base_url/Posse-$version-$arch.dmg"
+		echo "本地缺少 $out/darwin-$arch/*.dmg，尝试从 R2 下载：$dmg_url" >&2
+		if ! curl -fsSL "$dmg_url" -o "$work/Posse-$version-$arch.dmg"; then
+			echo "缺 $out/darwin-$arch 的 dmg 且无法从 $dmg_url 下载" >&2
+			exit 1
+		fi
 	fi
-	cp "$dmg" "$work/Posse-$version-$arch.dmg"
 done
 
 # 若本次发布目录里已打出官方插件归档与签名清单（build/release/<版本>/plugins/），一并作为 Release 附件上传。

@@ -419,7 +419,7 @@ ul.notes { text-align: left; max-width: 360px; margin: 0 auto 8px; padding-left:
 <img src="icon-512.png" alt="">
 <h1>Posse</h1>
 <div class="platform ios"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 1.43c0 1.14-.42 2.2-1.25 3.01-.83.82-1.84 1.3-2.93 1.21-.14-1.1.41-2.25 1.2-3.03.84-.82 2.04-1.33 2.98-1.19zM20.5 17.2c-.55 1.27-.81 1.84-1.52 2.96-.99 1.56-2.38 3.5-4.1 3.51-1.53.02-1.93-1-4.01-.98-2.08.01-2.52 1-4.05.98-1.72-.02-3.04-1.77-4.03-3.33C.02 15.97-.27 10.9 1.49 8.2c1.25-1.92 3.22-3.04 5.07-3.04 1.89 0 3.08 1.04 4.64 1.04 1.52 0 2.44-1.04 4.62-1.04 1.65 0 3.4.9 4.64 2.45-4.08 2.24-3.42 8.06.04 9.59z"/></svg>iPhone 版</div>
-<div class="meta">${version}（${build}） · ${size} · $(date -r "$out/Posse.ipa" '+%Y-%m-%d %H:%M')</div>
+<div class="meta">${version}（${build}） · ${size} · $(TZ=Asia/Shanghai date -r "$out/Posse.ipa" '+%Y-%m-%d %H:%M')</div>
 <a class="install" href="itms-services://?action=download-manifest&amp;url=$base/manifest.plist">安装到 iPhone</a>
 <ul class="notes">
 $(printf '%s\n' "$notes" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's|.*|<li>&</li>|')

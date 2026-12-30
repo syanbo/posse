@@ -1,0 +1,283 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '目标桌面版本号（留空则按 mygo.json 当前版本发布或续跑）'
+        required: false
+        default: ''
+      arm64_only:
+        description: '仅发布 Apple Silicon（跳过 Intel 与 Homebrew Cask）'
+        type: boolean
+        required: false
+        default: false
+      force_plugins:
+        description: '强制重新编译并公证全部官方插件'
+        type: boolean
+        required: false
+        default: false
+      force_server:
+        description: '强制重新编译并上传全部无头服务端'
+        type: boolean
+        required: false
+        default: false
+      dry_run:
+        description: '演练模式：完整验证证书、公证凭据、R2 连通性并实测 arm64 打包签名与公证，不上传 R2/Release'
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # release.sh 会比对历史 v* tag 决定是否跳过未改动的无头服务端和官方插件
+          fetch-depth: 0
+
+      - name: Resolve target version
+        id: target
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version=""
+          if [ "$EVENT_NAME" = "push" ]; then
+            version="${REF_NAME#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::无法从 tag '${REF_NAME}' 解析合法版本号（应为 vX.Y.Z）"
+              exit 1
+            fi
+          elif [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::输入版本号 '${version}' 格式不合法（应为 X.Y.Z）"
+              exit 1
+            fi
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "目标版本：${version:-<按 mygo.json 自动读取>}"
+
+      - name: Validate required secrets
+        id: check_secrets
+        shell: bash
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for key in MYGO_UPDATER_PRIVATE_KEY MACOS_DEVELOPER_ID_P12_BASE64 MACOS_DEVELOPER_ID_P12_PASSWORD ASC_API_KEY_P8_BASE64 ASC_API_KEY_ID ASC_API_ISSUER_ID R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
+            if [ -z "${!key:-}" ]; then
+              missing+=("$key")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::缺少必需的 GitHub Secrets：${missing[*]}"
+            exit 1
+          fi
+          if [ -n "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "has_homebrew_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_homebrew_token=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::未配置 HOMEBREW_TAP_TOKEN，发布完成后将跳过 Homebrew Cask 同步"
+          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Cache mygo native libraries
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/mygo
+          key: mygo-natives-${{ runner.os }}-${{ hashFiles('go.sum', 'third_party/mygo/go.mod') }}
+
+      - name: Prepare macOS signing and notarization credentials
+        shell: bash
+        env:
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          cred_dir="${RUNNER_TEMP}/desktop-creds"
+          mkdir -p "$cred_dir"
+          chmod 700 "$cred_dir"
+
+          keychain_path="${RUNNER_TEMP}/posse-desktop.keychain-db"
+          keychain_pass=$(openssl rand -hex 24)
+          p12_path="${cred_dir}/developer-id.p12"
+          p8_path="${cred_dir}/AuthKey_${ASC_API_KEY_ID}.p8"
+          trap 'rm -f "$p12_path"' EXIT
+
+          printf '%s' "$MACOS_DEVELOPER_ID_P12_BASE64" | tr -d '\r\n ' | base64 --decode > "$p12_path"
+          chmod 600 "$p12_path"
+          printf '%s' "$ASC_API_KEY_P8_BASE64" | tr -d '\r\n ' | base64 --decode > "$p8_path"
+          chmod 600 "$p8_path"
+
+          security create-keychain -p "$keychain_pass" "$keychain_path"
+          security set-keychain-settings -t 7200 -l "$keychain_path"
+          security unlock-keychain -p "$keychain_pass" "$keychain_path"
+
+          existing_keychains=()
+          while IFS= read -r kc; do
+            [ -n "$kc" ] && existing_keychains+=("$kc")
+          done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')
+          security list-keychains -d user -s "$keychain_path" "${existing_keychains[@]}"
+          security default-keychain -s "$keychain_path"
+
+          security import "$p12_path" -k "$keychain_path" -P "$MACOS_DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain_path"
+          rm -f "$p12_path"
+
+          echo "POSSE_CI_KEYCHAIN=${keychain_path}" >> "$GITHUB_ENV"
+          want_sha1=$(plutil -extract macos.signingIdentity raw mygo.json)
+          security find-identity -v -p codesigning "$keychain_path"
+          if ! security find-identity -v -p codesigning "$keychain_path" | grep -qi "$want_sha1"; then
+            echo "::error::导入的 .p12 中未找到 mygo.json 指定的 Developer ID 证书（SHA-1: ${want_sha1}）"
+            exit 1
+          fi
+
+          notarize_profile=$(plutil -extract macos.notarize.keychainProfile raw mygo.json)
+          xcrun notarytool store-credentials "$notarize_profile" \
+            --key "$p8_path" \
+            --key-id "$ASC_API_KEY_ID" \
+            --issuer "$ASC_API_ISSUER_ID" \
+            --keychain "$keychain_path" \
+            --validate
+
+      - name: Print toolchain versions
+        run: |
+          xcodebuild -version
+          go version
+
+      - name: Dry-run verify signing, notarization, R2, and arm64 build
+        if: inputs.dry_run == true
+        shell: bash
+        env:
+          GOPROXY: https://proxy.golang.org,direct
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          . scripts/ts-tags.sh
+          posse_apply_ts_tags
+          go run ./tools/r2upload --bucket posse-updates --check
+          scripts/android-tools.sh verify
+          out="build/release-dry-run"
+          rm -rf "$out"
+          MYGO_UPDATER_PRIVATE_KEY="$MYGO_UPDATER_PRIVATE_KEY" go tool mygo build -platform darwin/arm64 -o "$out"
+          ls -la "$out/darwin-arm64"
+          codesign --verify --deep --strict "$out/darwin-arm64/Posse.app"
+          echo "DRY_RUN_DESKTOP_OK"
+
+      - name: Build, notarize, and upload desktop release to R2
+        if: inputs.dry_run != true
+        shell: bash
+        env:
+          GOPROXY: https://proxy.golang.org,direct
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          TARGET_VERSION: ${{ steps.target.outputs.version }}
+          ARM64_ONLY: ${{ inputs.arm64_only }}
+          FORCE_PLUGINS: ${{ inputs.force_plugins }}
+          FORCE_SERVER: ${{ inputs.force_server }}
+        run: |
+          set -euo pipefail
+          args=(--ci --skip-homebrew)
+          [ "$ARM64_ONLY" = "true" ] && args+=(--arm64-only)
+          [ "$FORCE_PLUGINS" = "true" ] && args+=(--force-plugins)
+          [ "$FORCE_SERVER" = "true" ] && args+=(--force-server)
+          [ -n "$TARGET_VERSION" ] && args+=("$TARGET_VERSION")
+          scripts/release.sh "${args[@]}"
+
+      - name: Publish GitHub Release
+        if: inputs.dry_run != true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_VERSION: ${{ steps.target.outputs.version }}
+          ARM64_ONLY: ${{ inputs.arm64_only }}
+        run: |
+          set -euo pipefail
+          args=()
+          [ "$ARM64_ONLY" = "true" ] && args+=(--arm64-only)
+          [ -n "$TARGET_VERSION" ] && args+=("$TARGET_VERSION")
+          scripts/github-release.sh "${args[@]}"
+
+      - name: Sync Homebrew Cask
+        if: inputs.dry_run != true && steps.check_secrets.outputs.has_homebrew_token == 'true' && inputs.arm64_only != true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TARGET_VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config --global user.name "Posse Release Bot"
+          git config --global user.email "release@posse.shaoyan.uk"
+          gh auth setup-git
+          if [ -n "$TARGET_VERSION" ]; then
+            scripts/homebrew-cask.sh "$TARGET_VERSION"
+          else
+            scripts/homebrew-cask.sh
+          fi
+
+      - name: Write release summary
+        if: inputs.dry_run != true
+        shell: bash
+        env:
+          TARGET_VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          ver="${TARGET_VERSION:-$(plutil -extract version raw mygo.json)}"
+          base=$(plutil -extract updates.url raw mygo.json)
+          {
+            echo "### Posse Desktop 发布完成"
+            echo ""
+            echo "- 版本：\`${ver}\`"
+            echo "- Apple Silicon DMG：${base}/Posse-${ver}-arm64.dmg"
+            echo "- Intel DMG：${base}/Posse-${ver}-amd64.dmg"
+            echo "- GitHub Release：https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${ver}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup signing credentials
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${POSSE_CI_KEYCHAIN:-}" ] && [ -f "$POSSE_CI_KEYCHAIN" ]; then
+            security delete-keychain "$POSSE_CI_KEYCHAIN" || true
+          fi
+          rm -rf "${RUNNER_TEMP}/desktop-creds"
