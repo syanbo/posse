@@ -38,6 +38,7 @@ type snippetsState struct {
 	items           []promptSnippet
 	open            bool
 	openSig         *ui.Signal[bool]
+	managing        bool
 	editing         bool
 	editingSig      *ui.Signal[bool]
 	uiRev           *ui.Signal[uint64]
@@ -65,6 +66,7 @@ func (st *snippetsState) ensureOpenSig() *ui.Signal[bool] {
 func (st *snippetsState) setOpen(open bool) {
 	st.open = open
 	if !open {
+		st.managing = false
 		st.setEditing(false)
 		st.editID = ""
 		st.confirmDeleteID = ""
@@ -955,6 +957,7 @@ func (a *app) snippetsButton() {
 		if st.open != on {
 			st.open = on
 			if !on {
+				st.managing = false
 				st.setEditing(false)
 				st.editID = ""
 				st.confirmDeleteID = ""
@@ -1096,6 +1099,11 @@ func (a *app) snippetsListView(st *snippetsState) {
 				st.bump()
 				return
 			}
+			if st.managing {
+				st.managing = false
+				st.bump()
+				return
+			}
 			a.closeSnippets()
 			a.markDirty()
 		}).
@@ -1143,6 +1151,34 @@ func (a *app) snippetsListView(st *snippetsState) {
 				}
 				l := L()
 				_, p := curPalette()
+				manageLabel := l.SnippetsManage()
+				if st.managing {
+					manageLabel = l.SnippetsExitManage()
+				}
+				manageBtn := quietIconButton(iconSettings, manageLabel, sz(30), smallIcon()).
+					Key("snippets-manage").
+					Tooltip(manageLabel).
+					Checked(st.managing).
+					Style(s.Radius(rControl))
+				if st.managing {
+					manageBtn.Style(
+						s.Background(p.tint),
+						s.TextColor(s.Palette.Accent),
+						s.Hover(s.Background(p.tint), s.TextColor(s.Palette.Accent)),
+					)
+				} else {
+					manageBtn.Style(
+						s.Background(p.fill),
+						s.TextColor(s.Palette.TextMuted),
+						s.Hover(s.Background(p.fillHi), s.TextColor(s.Palette.Text)),
+					)
+				}
+				manageBtn.OnClick(func() {
+					st.managing = !st.managing
+					st.confirmDeleteID = ""
+					st.bump()
+				})
+
 				tip := l.SnippetsNew() + " " + shortcutText(ui.Cmd, ui.KeyN)
 				addBtn := quietIconButton(iconPlus, l.SnippetsNew(), sz(30), smallIcon()).
 					Key("snippets-new").
@@ -1193,14 +1229,6 @@ func (a *app) snippetsListView(st *snippetsState) {
 				st.hl = len(filtered) - 1
 			}
 
-			if !canDeliver {
-				ui.Text(l.SnippetsNoTarget()).Style(
-					s.FontSize(fsSmall),
-					s.TextColor(s.Palette.TextMuted),
-					s.Padding(0, 4),
-				)
-			}
-
 			if len(filtered) == 0 {
 				msg := l.SnippetsEmpty()
 				msgColor := s.Palette.TextMuted
@@ -1227,8 +1255,6 @@ func (a *app) snippetsListView(st *snippetsState) {
 							canMoveUp := !searching && idx > 0 && filtered[idx-1].Pinned == it.Pinned
 							canMoveDown := !searching && idx+1 < len(filtered) && filtered[idx+1].Pinned == it.Pinned
 
-							// 每行保持局部 hoverSig 仅控制行尾工具显隐，避免悬停移动时重建整张列表；行高严格等高，防止双击位移误触。
-							hoverSig := ui.NewSignal(false)
 							row := ui.Row().Key(it.ID).Style(
 								s.Padding(6, 8),
 								s.Gap(8),
@@ -1245,18 +1271,15 @@ func (a *app) snippetsListView(st *snippetsState) {
 							} else {
 								row.Style(s.Background(s.Transparent), s.Hover(s.Background(p.wash)))
 							}
-							row.OnHover(func(in bool) {
-								hoverSig.Set(in)
-							})
 
 							row.Children(func() {
-								// 点击左侧文字区直接填入输入框/终端（与手机端一致），与右侧图标区隔离防误触。
+								// 常态点击左侧文字区直接填入输入框/终端；管理态仅选中，避免整理时误触发填入。
 								textArea := ui.Column().Key("snippet-body-"+it.ID).Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2))
 								textArea.OnPointer(func(ev ui.PointerEvent) {
 									if ev.Kind != ui.PointerPress || ev.Button != 0 {
 										return
 									}
-									if canDeliver {
+									if !st.managing && canDeliver {
 										a.applySnippet(l, it, false)
 										return
 									}
@@ -1294,62 +1317,63 @@ func (a *app) snippetsListView(st *snippetsState) {
 									}
 								})
 
-								// 行尾动作区：待确认删除时独占；平时悬停/选中展开管理图标，最右侧固定展示直发纸飞机图标（与手机端一致）
+								// 行尾动作区：开启右上角管理开关时展示置顶/排序/编辑/删除；常态仅展示「填入输入框」与「直接发送」。
 								ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-									if confirming {
-										compactDangerButton(l.SnippetsConfirmDelete()).Key("snippet-delete-confirm-" + it.ID).OnClick(func() {
-											a.deleteSnippet(it.ID)
-											if searchIn != nil {
-												searchIn.Focus()
-											}
+									if st.managing {
+										if confirming {
+											compactDangerButton(l.SnippetsConfirmDelete()).Key("snippet-delete-confirm-" + it.ID).OnClick(func() {
+												a.deleteSnippet(it.ID)
+												if searchIn != nil {
+													searchIn.Focus()
+												}
+											})
+											quietIconButton(iconClose, l.CommonCancel(), compactBox(), smallIcon()).Key("snippet-delete-cancel-" + it.ID).OnClick(func() {
+												st.confirmDeleteID = ""
+												st.bump()
+											})
+											return
+										}
+										pinTip := l.SnippetsPin()
+										pinIcon := iconPin
+										if it.Pinned {
+											pinTip = l.SnippetsUnpin()
+											pinIcon = iconPinBadge
+										}
+										pinBtn := quietIconButton(pinIcon, pinTip, compactBox(), smallIcon()).Key("snippet-pin-" + it.ID)
+										if it.Pinned {
+											pinBtn.Style(s.TextColor(s.Palette.Accent))
+										}
+										pinBtn.OnClick(func() {
+											a.togglePinSnippet(it.ID)
 										})
-										quietIconButton(iconClose, l.CommonCancel(), compactBox(), smallIcon()).Key("snippet-delete-cancel-" + it.ID).OnClick(func() {
-											st.confirmDeleteID = ""
+										if canMoveUp {
+											quietIconButton(iconUp, l.SnippetsMoveUp(), compactBox(), smallIcon()).Key("snippet-up-" + it.ID).OnClick(func() {
+												a.moveSnippet(it.ID, -1)
+											})
+										}
+										if canMoveDown {
+											quietIconButton(iconDown, l.SnippetsMoveDown(), compactBox(), smallIcon()).Key("snippet-down-" + it.ID).OnClick(func() {
+												a.moveSnippet(it.ID, 1)
+											})
+										}
+										quietIconButton(iconPencil, l.SnippetsEdit(), compactBox(), smallIcon()).Key("snippet-edit-" + it.ID).OnClick(func() {
+											a.startEditSnippet(&it)
+										})
+										quietIconButton(iconTrash, l.SnippetsDelete(), compactBox(), smallIcon()).Key("snippet-delete-" + it.ID).OnClick(func() {
+											st.hl = idx
+											st.confirmDeleteID = it.ID
 											st.bump()
 										})
 										return
 									}
-									ui.DynamicOn(func() bool {
-										return hoverSig.Get() || selected
-									}, func(showTools bool) {
-										if !showTools {
-											return
-										}
-										ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-											pinTip := l.SnippetsPin()
-											pinIcon := iconPin
-											if it.Pinned {
-												pinTip = l.SnippetsUnpin()
-												pinIcon = iconPinBadge
-											}
-											pinBtn := quietIconButton(pinIcon, pinTip, compactBox(), smallIcon()).Key("snippet-pin-" + it.ID)
-											if it.Pinned {
-												pinBtn.Style(s.TextColor(s.Palette.Accent))
-											}
-											pinBtn.OnClick(func() {
-												a.togglePinSnippet(it.ID)
-											})
-											if canMoveUp {
-												quietIconButton(iconUp, l.SnippetsMoveUp(), compactBox(), smallIcon()).Key("snippet-up-" + it.ID).OnClick(func() {
-													a.moveSnippet(it.ID, -1)
-												})
-											}
-											if canMoveDown {
-												quietIconButton(iconDown, l.SnippetsMoveDown(), compactBox(), smallIcon()).Key("snippet-down-" + it.ID).OnClick(func() {
-													a.moveSnippet(it.ID, 1)
-												})
-											}
-											quietIconButton(iconPencil, l.SnippetsEdit(), compactBox(), smallIcon()).Key("snippet-edit-" + it.ID).OnClick(func() {
-												a.startEditSnippet(&it)
-											})
-											quietIconButton(iconTrash, l.SnippetsDelete(), compactBox(), smallIcon()).Key("snippet-delete-" + it.ID).OnClick(func() {
-												st.hl = idx
-												st.confirmDeleteID = it.ID
-												st.bump()
-											})
-										})
-									})
 									if canDeliver {
+										insertTip := l.SnippetsInsert() + " " + shortcutText(0, ui.KeyEnter)
+										insertBtn := quietIconButton(iconInsertInput, l.SnippetsInsert(), compactBox(), smallIcon()).
+											Key("snippet-insert-" + it.ID).
+											Tooltip(insertTip)
+										insertBtn.OnClick(func() {
+											a.applySnippet(l, it, false)
+										})
 										sendTip := l.SnippetsSend() + " " + shortcutText(ui.Cmd, ui.KeyEnter)
 										sendBtn := quietIconButton(iconSend, l.SnippetsSend(), compactBox(), smallIcon()).
 											Key("snippet-send-" + it.ID).

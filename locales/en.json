@@ -16222,6 +16222,18 @@
   "@snippetsBodyPlaceholder": {
     "description": "Placeholder for the snippet body textarea."
   },
+  "snippetsInsert": "Insert into Input",
+  "@snippetsInsert": {
+    "description": "Action button on a snippet row that inserts the snippet into the active terminal or chat input without sending."
+  },
+  "snippetsManage": "Manage Snippets",
+  "@snippetsManage": {
+    "description": "Toolbar toggle button tooltip in the snippets popover to show pin, reorder, edit, and delete controls."
+  },
+  "snippetsExitManage": "Done Managing",
+  "@snippetsExitManage": {
+    "description": "Toolbar toggle button tooltip in the snippets popover to exit manage mode."
+  },
   "snippetsSend": "Send",
   "@snippetsSend": {
     "description": "Action button on a snippet row that pastes the snippet into the active terminal and presses Enter."

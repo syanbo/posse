@@ -694,14 +694,25 @@ func TestSnippetsCompactCardPinReorderInlineDeleteAndDiscTarget(t *testing.T) {
 	}, 900, 600)
 	tt.Frame()
 
-	// 1. 打开精简单栏浮层：无底栏、顶栏仅 + 图标、每行展示直发图标，选中行展示置顶/排序/编辑/删除图标
+	// 1. 打开精简单栏浮层：默认常态不展示管理图标，每行展示「填入输入框」与「直接发送」（填入在发送左侧）
 	tt.Click(mZH.SnippetsTitle())
 	tt.Frame()
 	if _, ok := tt.Find(mZH.SnippetsNew()); !ok {
 		t.Fatalf("top add icon button label %q not found", mZH.SnippetsNew())
 	}
-	if _, ok := tt.Find(mZH.SnippetsSend()); !ok {
-		t.Fatalf("inline send icon button label %q not found", mZH.SnippetsSend())
+	if _, ok := tt.Find(mZH.SnippetsManage()); !ok {
+		t.Fatalf("top manage toggle button label %q not found", mZH.SnippetsManage())
+	}
+	insertBtn, okInsert := tt.Find(mZH.SnippetsInsert())
+	sendBtn, okSend := tt.Find(mZH.SnippetsSend())
+	if !okInsert || !okSend {
+		t.Fatalf("expected insert (%v) and send (%v) buttons in normal mode", okInsert, okSend)
+	}
+	if !(insertBtn.X < sendBtn.X) {
+		t.Fatalf("insert button X=%v should be left of send button X=%v", insertBtn.X, sendBtn.X)
+	}
+	if _, ok := tt.Find(mZH.SnippetsDelete()); ok {
+		t.Fatal("delete icon should stay hidden until manage toggle is enabled")
 	}
 
 	// 2. 置顶第二条片段：应自动移动到首位（无分组 header 占位，行内图钉标示置顶）
@@ -725,7 +736,17 @@ func TestSnippetsCompactCardPinReorderInlineDeleteAndDiscTarget(t *testing.T) {
 		t.Fatalf("normal item must not cross pinned boundary: %+v", a.snippetsOwner().items)
 	}
 
-	// 4. 点击当前选中行的删除图标进入 inline 二次确认，按 Esc 取消确认不关浮层；再次点击确认删除才真正删掉
+	// 4. 开启右上角管理开关后展示管理图标、隐藏直发按钮；点击删除进入 inline 确认，Esc 先取消确认，再按 Esc 退出管理态不关浮层
+	if err := tt.Click(mZH.SnippetsManage()); err != nil {
+		t.Fatalf("enable manage mode: %v", err)
+	}
+	tt.Frame()
+	if !a.snippetsOwner().managing {
+		t.Fatal("expected managing=true after clicking manage toggle")
+	}
+	if _, ok := tt.Find(mZH.SnippetsSend()); ok {
+		t.Fatal("send icon should hide in manage mode")
+	}
 	beforeCount := len(a.snippetsOwner().items)
 	if err := tt.Click(mZH.SnippetsDelete()); err != nil {
 		t.Fatalf("click delete icon: %v", err)
@@ -736,8 +757,8 @@ func TestSnippetsCompactCardPinReorderInlineDeleteAndDiscTarget(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if !a.snippetsOwner().open || a.snippetsOwner().confirmDeleteID != "" {
-		t.Fatalf("first Esc should cancel delete confirm while keeping popover open: open=%v confirmID=%q", a.snippetsOwner().open, a.snippetsOwner().confirmDeleteID)
+	if !a.snippetsOwner().open || !a.snippetsOwner().managing || a.snippetsOwner().confirmDeleteID != "" {
+		t.Fatalf("first Esc should cancel delete confirm while keeping manage mode: open=%v managing=%v confirmID=%q", a.snippetsOwner().open, a.snippetsOwner().managing, a.snippetsOwner().confirmDeleteID)
 	}
 	if err := tt.Click(mZH.SnippetsDelete()); err != nil {
 		t.Fatalf("re-click delete icon: %v", err)
@@ -749,6 +770,11 @@ func TestSnippetsCompactCardPinReorderInlineDeleteAndDiscTarget(t *testing.T) {
 	tt.Frame()
 	if len(a.snippetsOwner().items) != beforeCount-1 {
 		t.Fatalf("items count = %d, want %d after confirmed delete", len(a.snippetsOwner().items), beforeCount-1)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !a.snippetsOwner().open || a.snippetsOwner().managing {
+		t.Fatalf("Esc in manage mode should exit manage mode while keeping popover open: open=%v managing=%v", a.snippetsOwner().open, a.snippetsOwner().managing)
 	}
 
 	// 5. Cmd+E 直接进入当前高亮项编辑页并支持切换置顶
@@ -768,10 +794,10 @@ func TestSnippetsCompactCardPinReorderInlineDeleteAndDiscTarget(t *testing.T) {
 		t.Fatalf("expected saved title visible: editing=%v texts=%v", a.snippetsOwner().editing, tt.Texts())
 	}
 
-	// 6. 单击片段行正文区直接填入终端（不回车）
+	// 6. 点击行尾「填入输入框」按钮直接填入终端（不回车）
 	wantText := a.snippetsOwner().items[0].Text
-	if err := tt.Click("代码深查"); err != nil {
-		t.Fatalf("click snippet row to insert: %v", err)
+	if err := tt.Click(mZH.SnippetsInsert()); err != nil {
+		t.Fatalf("click snippet insert button: %v", err)
 	}
 	tt.Frame()
 	deadline := time.Now().Add(time.Second)

@@ -52525,6 +52525,60 @@ func (msgs Messages) SnippetsBodyPlaceholder() string {
 	return Catalog.Format(msgs.locale, "snippetsBodyPlaceholder", nil)
 }
 
+// SnippetsInsert says "Insert into Input"
+// in the language the app shows.
+//
+// Action button on a snippet row that inserts the snippet into the active
+// terminal or chat input without sending.
+func SnippetsInsert() string {
+	return Catalog.Say("snippetsInsert", nil)
+}
+
+// SnippetsInsert says "Insert into Input"
+// in the language of msgs.
+//
+// Action button on a snippet row that inserts the snippet into the active
+// terminal or chat input without sending.
+func (msgs Messages) SnippetsInsert() string {
+	return Catalog.Format(msgs.locale, "snippetsInsert", nil)
+}
+
+// SnippetsManage says "Manage Snippets"
+// in the language the app shows.
+//
+// Toolbar toggle button tooltip in the snippets popover to show pin,
+// reorder, edit, and delete controls.
+func SnippetsManage() string {
+	return Catalog.Say("snippetsManage", nil)
+}
+
+// SnippetsManage says "Manage Snippets"
+// in the language of msgs.
+//
+// Toolbar toggle button tooltip in the snippets popover to show pin,
+// reorder, edit, and delete controls.
+func (msgs Messages) SnippetsManage() string {
+	return Catalog.Format(msgs.locale, "snippetsManage", nil)
+}
+
+// SnippetsExitManage says "Done Managing"
+// in the language the app shows.
+//
+// Toolbar toggle button tooltip in the snippets popover to exit manage
+// mode.
+func SnippetsExitManage() string {
+	return Catalog.Say("snippetsExitManage", nil)
+}
+
+// SnippetsExitManage says "Done Managing"
+// in the language of msgs.
+//
+// Toolbar toggle button tooltip in the snippets popover to exit manage
+// mode.
+func (msgs Messages) SnippetsExitManage() string {
+	return Catalog.Format(msgs.locale, "snippetsExitManage", nil)
+}
+
 // SnippetsSend says "Send"
 // in the language the app shows.
 //

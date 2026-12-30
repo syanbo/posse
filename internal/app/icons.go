@@ -106,6 +106,7 @@ var (
 	iconCoffee       = compactIcon(coffeeShape)
 	iconMemory       = icon(`<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 9.5h5v5h-5z"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/>`)
 	iconSnippets     = compactIcon(`<rect x="4" y="4.5" width="16" height="15" rx="2.5"/><path d="M8 9.25h8M8 12.75h8M8 16.25h5"/>`)
+	iconInsertInput  = compactIcon(`<path d="M3.5 12h7.5"/><path d="m8.25 9 2.75 3-2.75 3"/><path d="M13 6.5h5.5a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H13"/><path d="M16 9.5v5"/>`)
 	iconSkill        = compactIcon(`<path d="M12 4.5 13.8 9l4.7 1.8-4.7 1.8L12 17.2l-1.8-4.6-4.7-1.8L10.2 9z"/><path d="M18 15.5v4M16 17.5h4"/>`)
 	iconAppearance   = compactIcon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>`)
 	iconDice         = icon(`<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="8.5" cy="8.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.1" fill="currentColor" stroke="none"/>`)
