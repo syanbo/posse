@@ -3455,6 +3455,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get quickCommandsTabSkills => '技能';
 
   @override
+  String get quickCommandsTabSnippets => '片段';
+
+  @override
   String get quickCommandsEmptyCommands => '暂无可用命令';
 
   @override
@@ -4079,6 +4082,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get snippetsInsert => '填入';
+
+  @override
+  String get snippetsManage => '管理片段';
+
+  @override
+  String get snippetsExitManage => '退出管理';
+
+  @override
+  String get snippetsMoveUp => '上移';
+
+  @override
+  String get snippetsMoveDown => '下移';
 
   @override
   String get snippetsSend => '直接发送';

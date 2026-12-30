@@ -3628,6 +3628,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get quickCommandsTabSkills => 'Skills';
 
   @override
+  String get quickCommandsTabSnippets => 'Snippets';
+
+  @override
   String get quickCommandsEmptyCommands => 'No commands available';
 
   @override
@@ -4259,6 +4262,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get snippetsInsert => 'Insert';
+
+  @override
+  String get snippetsManage => 'Manage snippets';
+
+  @override
+  String get snippetsExitManage => 'Done managing';
+
+  @override
+  String get snippetsMoveUp => 'Move up';
+
+  @override
+  String get snippetsMoveDown => 'Move down';
 
   @override
   String get snippetsSend => 'Send directly';

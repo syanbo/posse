@@ -4899,6 +4899,10 @@
   "@quickCommandsTabSkills": {
     "description": "Segmented tab label for skills in the quick commands sheet."
   },
+  "quickCommandsTabSnippets": "Snippets",
+  "@quickCommandsTabSnippets": {
+    "description": "Segmented tab label for reusable prompt snippets in the quick commands sheet."
+  },
   "quickCommandsEmptyCommands": "No commands available",
   "@quickCommandsEmptyCommands": {
     "description": "Empty state shown when no commands are available in the quick commands sheet."
@@ -5797,6 +5801,22 @@
   "snippetsInsert": "Insert",
   "@snippetsInsert": {
     "description": "Action to insert a snippet into the composer without sending."
+  },
+  "snippetsManage": "Manage snippets",
+  "@snippetsManage": {
+    "description": "Tooltip for toggling snippet management controls (pin, reorder, edit, delete)."
+  },
+  "snippetsExitManage": "Done managing",
+  "@snippetsExitManage": {
+    "description": "Tooltip for exiting snippet management mode."
+  },
+  "snippetsMoveUp": "Move up",
+  "@snippetsMoveUp": {
+    "description": "Tooltip for moving a snippet up within its group."
+  },
+  "snippetsMoveDown": "Move down",
+  "@snippetsMoveDown": {
+    "description": "Tooltip for moving a snippet down within its group."
   },
   "snippetsSend": "Send directly",
   "@snippetsSend": {

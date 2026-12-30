@@ -6200,6 +6200,12 @@ abstract class AppLocalizations {
   /// **'Skills'**
   String get quickCommandsTabSkills;
 
+  /// Segmented tab label for reusable prompt snippets in the quick commands sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Snippets'**
+  String get quickCommandsTabSnippets;
+
   /// Empty state shown when no commands are available in the quick commands sheet.
   ///
   /// In en, this message translates to:
@@ -7345,6 +7351,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Insert'**
   String get snippetsInsert;
+
+  /// Tooltip for toggling snippet management controls (pin, reorder, edit, delete).
+  ///
+  /// In en, this message translates to:
+  /// **'Manage snippets'**
+  String get snippetsManage;
+
+  /// Tooltip for exiting snippet management mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Done managing'**
+  String get snippetsExitManage;
+
+  /// Tooltip for moving a snippet up within its group.
+  ///
+  /// In en, this message translates to:
+  /// **'Move up'**
+  String get snippetsMoveUp;
+
+  /// Tooltip for moving a snippet down within its group.
+  ///
+  /// In en, this message translates to:
+  /// **'Move down'**
+  String get snippetsMoveDown;
 
   /// Action to send a snippet directly.
   ///

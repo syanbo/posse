@@ -5,8 +5,23 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../protocol/rpc.dart';
+import '../snippets/snippets_model.dart';
+import '../snippets/snippets_sheet.dart';
 import '../ui/reicon.dart';
 import '../ui/theme.dart';
+
+/// `/` 快捷面板选中的结果：命令与技能恒为填入草稿栏（`send == false`）；片段支持填入或直接发送。
+class QuickPanelResult {
+  const QuickPanelResult({
+    required this.text,
+    this.send = false,
+    this.isSnippet = false,
+  });
+
+  final String text;
+  final bool send;
+  final bool isSnippet;
+}
 
 /// 快捷命令面板里的单条命令或技能。
 class QuickCommandItem {
@@ -258,13 +273,14 @@ Future<QuickCommandsData?> fetchQuickCommands(
   }
 }
 
-/// 终端快捷命令底部抽屉：无标题与搜索框，拖动手柄下方直接是「命令 / 技能」平铺列表，
-/// 短按返回待插入草稿栏的文字，长按支持自定义排序并按 agent 持久化。
-Future<String?> showQuickCommandsSheet(
+/// 终端快捷命令底部抽屉：拖动手柄下方为「命令 / 技能 / 片段」三栏切换，
+/// 命令与技能支持长按排序并按 agent 持久化；片段页签复用统一常用片段交互（支持填入与直发）。
+Future<QuickPanelResult?> showQuickCommandsSheet(
   BuildContext context, {
   required PosseAppModel model,
   required String terminalId,
   required String agent,
+  bool allowSend = true,
   QuickCommandsData? initialData,
   QuickCommandsLoader? load,
 }) {
@@ -277,16 +293,17 @@ Future<String?> showQuickCommandsSheet(
         if (rpc == null) return Future<QuickCommandsData?>.value(null);
         return fetchQuickCommands(rpc, terminalId: terminalId, agent: agent);
       };
-  return showModalBottomSheet<String>(
+  return showModalBottomSheet<QuickPanelResult>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (sheet) => SizedBox(
-      height: MediaQuery.sizeOf(sheet).height * 0.68,
+      height: MediaQuery.sizeOf(sheet).height * 0.72,
       child: _QuickCommandsSheet(
         model: model,
         agent: agent,
+        allowSend: allowSend,
         initialData: seed,
         load: loader,
       ),
@@ -294,16 +311,20 @@ Future<String?> showQuickCommandsSheet(
   );
 }
 
+enum _QuickPanelTab { commands, skills, snippets }
+
 class _QuickCommandsSheet extends StatefulWidget {
   const _QuickCommandsSheet({
     required this.model,
     required this.agent,
+    required this.allowSend,
     required this.initialData,
     required this.load,
   });
 
   final PosseAppModel model;
   final String agent;
+  final bool allowSend;
   final QuickCommandsData initialData;
   final QuickCommandsLoader load;
 
@@ -314,7 +335,7 @@ class _QuickCommandsSheet extends StatefulWidget {
 class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
   late QuickCommandsData _data = widget.initialData;
   QuickCommandsData? _pendingFresh;
-  var _skillsTab = false;
+  var _tab = _QuickPanelTab.commands;
   var _dragging = false;
   var _dragToken = 0;
 
@@ -349,8 +370,10 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
     });
   }
 
-  String get _orderKey =>
-      quickCommandOrderKey(widget.agent, skills: _skillsTab);
+  String get _orderKey => quickCommandOrderKey(
+    widget.agent,
+    skills: _tab == _QuickPanelTab.skills,
+  );
 
   void _saveOrder(List<QuickCommandItem> next) {
     final key = _orderKey;
@@ -390,7 +413,12 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
           skills: true,
           savedOrder: saved[quickCommandOrderKey(widget.agent, skills: true)],
         );
-        final shown = _skillsTab ? skillItems : cmdItems;
+        final isSkills = _tab == _QuickPanelTab.skills;
+        final shown = isSkills ? skillItems : cmdItems;
+        final snippetsCount =
+            (widget.model.snippetsLoaded || widget.model.snippets.isNotEmpty)
+            ? widget.model.snippets.length
+            : defaultPromptSnippets(l).length;
         final hasCustom = (saved[_orderKey]?.isNotEmpty ?? false);
         final bottomInset = MediaQuery.paddingOf(context).bottom;
 
@@ -399,20 +427,41 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
               child: _TabSwitcher(
-                skillsTab: _skillsTab,
+                tab: _tab,
                 commandsLabel: l.quickCommandsTabCommands,
                 skillsLabel: l.quickCommandsTabSkills,
+                snippetsLabel: l.quickCommandsTabSnippets,
                 commandsCount: cmdItems.length,
                 skillsCount: skillItems.length,
-                onChanged: (skills) {
-                  if (_dragging || skills == _skillsTab) return;
-                  setState(() => _skillsTab = skills);
+                snippetsCount: snippetsCount,
+                onChanged: (next) {
+                  if (_dragging || next == _tab) return;
+                  setState(() => _tab = next);
                 },
               ),
             ),
             Divider(height: 1, thickness: 1, color: c.line),
             Expanded(
-              child: shown.isEmpty
+              child: _tab == _QuickPanelTab.snippets
+                  ? SnippetsPanelBody(
+                      model: widget.model,
+                      allowSend: widget.allowSend,
+                      headerPadding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                      listPadding: EdgeInsets.fromLTRB(
+                        12,
+                        2,
+                        12,
+                        bottomInset + 12,
+                      ),
+                      onPick: (res) => Navigator.of(context).pop(
+                        QuickPanelResult(
+                          text: res.text,
+                          send: res.send,
+                          isSnippet: true,
+                        ),
+                      ),
+                    )
+                  : shown.isEmpty
                   ? Center(
                       child: Padding(
                         padding: EdgeInsets.fromLTRB(
@@ -422,7 +471,7 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                           bottomInset + 24,
                         ),
                         child: Text(
-                          _skillsTab
+                          isSkills
                               ? l.quickCommandsEmptySkills
                               : l.quickCommandsEmptyCommands,
                           style: TextStyle(
@@ -433,7 +482,7 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                       ),
                     )
                   : ReorderableListView.builder(
-                      key: ValueKey(_skillsTab),
+                      key: ValueKey(_tab),
                       // 不放底部固定栏，让列表内容直接滚动延伸到安全区，末尾留出 bottomInset 避让 Home Indicator
                       padding: EdgeInsets.fromLTRB(12, 8, 12, bottomInset + 12),
                       buildDefaultDragHandles: false,
@@ -501,15 +550,17 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                       itemBuilder: (context, i) {
                         final item = shown[i];
                         return ReorderableDelayedDragStartListener(
-                          key: ValueKey('${_skillsTab ? 's' : 'c'}:${item.name}'),
+                          key: ValueKey('${isSkills ? 's' : 'c'}:${item.name}'),
                           index: i,
                           child: _QuickCommandRow(
                             item: item,
                             index: i,
                             first: i == 0,
                             last: i == shown.length - 1,
-                            showSkillBadge: _skillsTab,
-                            onTap: () => Navigator.of(context).pop(item.insert),
+                            showSkillBadge: isSkills,
+                            onTap: () => Navigator.of(
+                              context,
+                            ).pop(QuickPanelResult(text: item.insert)),
                           ),
                         );
                       },
@@ -545,25 +596,29 @@ class _DragProxyLifeState extends State<_DragProxyLife> {
 
 class _TabSwitcher extends StatelessWidget {
   const _TabSwitcher({
-    required this.skillsTab,
+    required this.tab,
     required this.commandsLabel,
     required this.skillsLabel,
+    required this.snippetsLabel,
     required this.commandsCount,
     required this.skillsCount,
+    required this.snippetsCount,
     required this.onChanged,
   });
 
-  final bool skillsTab;
+  final _QuickPanelTab tab;
   final String commandsLabel;
   final String skillsLabel;
+  final String snippetsLabel;
   final int commandsCount;
   final int skillsCount;
-  final ValueChanged<bool> onChanged;
+  final int snippetsCount;
+  final ValueChanged<_QuickPanelTab> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
-    Widget tab({
+    Widget buildTab({
       required Key key,
       required String label,
       required int count,
@@ -579,7 +634,7 @@ class _TabSwitcher extends StatelessWidget {
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
             child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 10),
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
               decoration: BoxDecoration(
                 color: active ? c.card : Colors.transparent,
                 borderRadius: BorderRadius.circular(Rd.button),
@@ -587,12 +642,16 @@ class _TabSwitcher extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: Fs.body,
-                      fontWeight: Fw.medium,
-                      color: active ? c.accent : c.muted,
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: Fs.body,
+                        fontWeight: Fw.medium,
+                        color: active ? c.accent : c.muted,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -620,20 +679,28 @@ class _TabSwitcher extends StatelessWidget {
       ),
       child: Row(
         children: [
-          tab(
+          buildTab(
             key: const Key('quick-commands-tab-commands'),
             label: commandsLabel,
             count: commandsCount,
-            active: !skillsTab,
-            onTap: () => onChanged(false),
+            active: tab == _QuickPanelTab.commands,
+            onTap: () => onChanged(_QuickPanelTab.commands),
           ),
           const SizedBox(width: 2),
-          tab(
+          buildTab(
             key: const Key('quick-commands-tab-skills'),
             label: skillsLabel,
             count: skillsCount,
-            active: skillsTab,
-            onTap: () => onChanged(true),
+            active: tab == _QuickPanelTab.skills,
+            onTap: () => onChanged(_QuickPanelTab.skills),
+          ),
+          const SizedBox(width: 2),
+          buildTab(
+            key: const Key('quick-commands-tab-snippets'),
+            label: snippetsLabel,
+            count: snippetsCount,
+            active: tab == _QuickPanelTab.snippets,
+            onTap: () => onChanged(_QuickPanelTab.snippets),
           ),
         ],
       ),

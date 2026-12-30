@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/l10n/app_localizations.dart';
+import 'package:posse_mobile/snippets/snippets_model.dart';
 import 'package:posse_mobile/terminal/frames.dart';
 import 'package:posse_mobile/terminal/quick_commands_sheet.dart';
 import 'package:posse_mobile/terminal/terminal.dart';
@@ -144,7 +145,7 @@ void main() {
       ],
     );
 
-    String? picked;
+    QuickPanelResult? picked;
     await tester.pumpWidget(
       _app(
         Builder(
@@ -171,11 +172,12 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
 
-    // 无搜索框、无底部提示文案，仅「命令 / 技能」两栏平铺，默认 /exit 排在最前
+    // 顶部分段条含「命令 / 技能 / 片段」，命令页签无搜索框，默认 /exit 排在最前
     expect(find.byType(TextField), findsNothing);
     expect(find.text('长按拖动排序'), findsNothing);
     expect(find.byKey(const Key('quick-commands-tab-commands')), findsOneWidget);
     expect(find.byKey(const Key('quick-commands-tab-skills')), findsOneWidget);
+    expect(find.byKey(const Key('quick-commands-tab-snippets')), findsOneWidget);
     final listWidget = tester.widget<ReorderableListView>(
       find.byType(ReorderableListView),
     );
@@ -222,8 +224,44 @@ void main() {
 
     await tester.tap(find.text('/posse-review'));
     await tester.pumpAndSettle();
-    expect(picked, '/posse-review ');
+    expect(picked?.text, '/posse-review ');
+    expect(picked?.send, isFalse);
+    expect(picked?.isSnippet, isFalse);
     expect(find.byType(SnackBar), findsNothing);
+
+    // 切到片段页签：支持填入输入框与直接发送，结果带 isSnippet=true
+    model
+      ..snippetsLoaded = true
+      ..snippets = const [
+        PromptSnippet(
+          id: 's1',
+          title: '派活',
+          text: '派独立agy处理',
+          pinned: true,
+        ),
+      ];
+    picked = null;
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('quick-commands-tab-snippets')));
+    await tester.pumpAndSettle();
+    expect(find.text('派活'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('snippet-insert-s1')));
+    await tester.pumpAndSettle();
+    expect(picked?.text, '派独立agy处理');
+    expect(picked?.send, isFalse);
+    expect(picked?.isSnippet, isTrue);
+
+    picked = null;
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('quick-commands-tab-snippets')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('snippet-send-s1')));
+    await tester.pumpAndSettle();
+    expect(picked?.text, '派独立agy处理');
+    expect(picked?.send, isTrue);
+    expect(picked?.isSnippet, isTrue);
   });
 
   testWidgets('Defers async refresh while dragging and deduplicates fromJson entries', (

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../l10n/l10n.dart';
@@ -11,7 +10,7 @@ import '../ui/widgets.dart';
 import 'snippets_model.dart';
 
 /// 手机端常用提示词片段底部抽屉（终端、对话页、机器人对话页共用）。
-/// 轻点整行返回 `send: false`（填入输入框/草稿栏）；点行尾发送箭头返回 `send: true`（直接发送）。
+/// 常态仅展示「填入输入框」与「直接发送」；开启右上角管理开关后展示置顶、排序、编辑与删除。
 Future<SnippetPickResult?> showSnippetsSheet(
   BuildContext context, {
   required PosseAppModel model,
@@ -26,24 +25,41 @@ Future<SnippetPickResult?> showSnippetsSheet(
     useSafeArea: true,
     builder: (sheet) => SizedBox(
       height: MediaQuery.sizeOf(sheet).height * 0.72,
-      child: _SnippetsSheet(model: model, allowSend: allowSend),
+      child: SnippetsPanelBody(
+        model: model,
+        allowSend: allowSend,
+        onPick: (res) => Navigator.of(sheet).pop(res),
+      ),
     ),
   );
 }
 
-class _SnippetsSheet extends StatefulWidget {
-  const _SnippetsSheet({required this.model, required this.allowSend});
+/// 可复用的常用片段列表主体：同时用于独立抽屉（对话页/机器人页）与终端 `/` 快捷面板的「片段」页签。
+class SnippetsPanelBody extends StatefulWidget {
+  const SnippetsPanelBody({
+    super.key,
+    required this.model,
+    this.allowSend = true,
+    required this.onPick,
+    this.headerPadding,
+    this.listPadding,
+  });
 
   final PosseAppModel model;
   final bool allowSend;
+  final ValueChanged<SnippetPickResult> onPick;
+  final EdgeInsetsGeometry? headerPadding;
+  final EdgeInsets? listPadding;
 
   @override
-  State<_SnippetsSheet> createState() => _SnippetsSheetState();
+  State<SnippetsPanelBody> createState() => _SnippetsPanelBodyState();
 }
 
-class _SnippetsSheetState extends State<_SnippetsSheet> {
+class _SnippetsPanelBodyState extends State<SnippetsPanelBody> {
   final _search = TextEditingController();
   var _query = '';
+  var _managing = false;
+  String? _confirmDeleteId;
   var _dragging = false;
   var _dragToken = 0;
   List<PromptSnippet>? _dragFrozen;
@@ -96,7 +112,10 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
       builder: (_) => _SnippetEditorSheet(model: widget.model, item: item),
     );
     if (saved == true && mounted) {
-      setState(() => _statusErr = null);
+      setState(() {
+        _confirmDeleteId = null;
+        _statusErr = null;
+      });
     }
   }
 
@@ -108,100 +127,51 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
         text: item.text,
         pinned: !item.pinned,
       );
-      if (mounted) setState(() => _statusErr = null);
+      if (mounted) {
+        setState(() {
+          _confirmDeleteId = null;
+          _statusErr = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _statusErr = e.toString());
     }
   }
 
-  Future<void> _deleteItem(PromptSnippet item) async {
-    final l = context.l10n;
-    final ok = await showPosseConfirm(
-      context,
-      title: l.snippetsDeleteConfirmTitle,
-      body: l.snippetsDeleteConfirmBody(item.displayTitle),
-      confirm: l.commonDelete,
-      tone: ConfirmTone.danger,
-    );
-    if (!ok || !mounted) return;
+  Future<void> _deleteConfirmed(PromptSnippet item) async {
     try {
       await widget.model.deleteSnippet(item.id);
-      if (mounted) setState(() => _statusErr = null);
+      if (mounted) {
+        setState(() {
+          _confirmDeleteId = null;
+          _statusErr = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _statusErr = e.toString());
     }
   }
 
-  Future<void> _openItemMenu(PromptSnippet item) async {
-    final c = PosseColors.of(context);
-    final l = context.l10n;
-    final canEdit = widget.model.canEditSnippets;
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: c.card,
-      showDragHandle: true,
-      useSafeArea: true,
-      builder: (ctx) {
-        final bottom = MediaQuery.paddingOf(ctx).bottom;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(16, 0, 16, bottom + 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
-                child: Text(
-                  item.displayTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: Fs.small,
-                    fontWeight: Fw.medium,
-                    color: c.muted,
-                  ),
-                ),
-              ),
-              if (canEdit)
-                _SheetMenuItem(
-                  icon: Reicons.pin,
-                  label: item.pinned ? l.snippetsUnpin : l.snippetsPin,
-                  onTap: () => Navigator.of(ctx).pop('pin'),
-                ),
-              if (canEdit)
-                _SheetMenuItem(
-                  icon: Reicons.edit,
-                  label: l.snippetsEdit,
-                  onTap: () => Navigator.of(ctx).pop('edit'),
-                ),
-              _SheetMenuItem(
-                icon: Reicons.copy,
-                label: l.snippetsCopy,
-                onTap: () => Navigator.of(ctx).pop('copy'),
-              ),
-              if (canEdit)
-                _SheetMenuItem(
-                  icon: Reicons.trash,
-                  label: l.snippetsDelete,
-                  danger: true,
-                  onTap: () => Navigator.of(ctx).pop('delete'),
-                ),
-            ],
-          ),
-        );
-      },
-    );
-    if (!mounted || action == null) return;
-    switch (action) {
-      case 'pin':
-        await _togglePin(item);
-      case 'edit':
-        await _openEditor(item);
-      case 'copy':
-        await Clipboard.setData(ClipboardData(text: item.text));
-      case 'delete':
-        await _deleteItem(item);
+  void _moveItem(List<PromptSnippet> current, int index, int delta) {
+    final target = index + delta;
+    if (index < 0 ||
+        index >= current.length ||
+        target < 0 ||
+        target >= current.length) {
+      return;
     }
+    if (current[index].pinned != current[target].pinned) return;
+    final next = List<PromptSnippet>.of(current);
+    final tmp = next[index];
+    next[index] = next[target];
+    next[target] = tmp;
+    final normalized = normalizeSnippetOrder(next);
+    setState(() => _confirmDeleteId = null);
+    unawaited(
+      widget.model.reorderSnippets(normalized).catchError((Object e) {
+        if (mounted) setState(() => _statusErr = e.toString());
+      }),
+    );
   }
 
   void _onReorder(List<PromptSnippet> current, int from, int to) {
@@ -241,13 +211,18 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
         final c = PosseColors.of(context);
         final l = context.l10n;
         final canEdit = widget.model.canEditSnippets;
+        if (!canEdit && _managing) {
+          _managing = false;
+          _confirmDeleteId = null;
+        }
         final liveItems = _effectiveItems(l);
         if (_dragging) {
           _pendingFresh = liveItems;
         }
         final source = _dragging ? (_dragFrozen ?? liveItems) : liveItems;
         final q = _query.trim().toLowerCase();
-        final shown = q.isEmpty
+        final searching = q.isNotEmpty;
+        final shown = !searching
             ? source
             : [
                 for (final it in source)
@@ -256,7 +231,7 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
                     it,
               ];
         final bottomInset = MediaQuery.paddingOf(context).bottom;
-        final canReorder = canEdit && q.isEmpty && shown.length > 1;
+        final canReorder = _managing && canEdit && !searching && shown.length > 1;
         final offline = widget.model.rpc == null;
         final oldHost =
             !offline &&
@@ -265,26 +240,46 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
 
         Widget buildRow(int i) {
           final item = shown[i];
+          final canMoveUp =
+              !searching && i > 0 && shown[i - 1].pinned == item.pinned;
+          final canMoveDown =
+              !searching &&
+              i + 1 < shown.length &&
+              shown[i + 1].pinned == item.pinned;
           return _SnippetRow(
             item: item,
             first: i == 0,
             last: i == shown.length - 1,
             allowSend: widget.allowSend,
-            onInsert: () => Navigator.of(
-              context,
-            ).pop(SnippetPickResult(text: item.text, send: false)),
-            onSend: () => Navigator.of(
-              context,
-            ).pop(SnippetPickResult(text: item.text, send: true)),
-            onMenu: () => unawaited(_openItemMenu(item)),
+            managing: _managing,
+            confirmingDelete: _confirmDeleteId == item.id,
+            canMoveUp: canMoveUp,
+            canMoveDown: canMoveDown,
+            onInsert: () =>
+                widget.onPick(SnippetPickResult(text: item.text, send: false)),
+            onSend: () =>
+                widget.onPick(SnippetPickResult(text: item.text, send: true)),
+            onPin: () => unawaited(_togglePin(item)),
+            onMoveUp: () => _moveItem(shown, i, -1),
+            onMoveDown: () => _moveItem(shown, i, 1),
+            onEdit: () => unawaited(_openEditor(item)),
+            onRequestDelete: () => setState(() => _confirmDeleteId = item.id),
+            onConfirmDelete: () => unawaited(_deleteConfirmed(item)),
+            onCancelDelete: () => setState(() => _confirmDeleteId = null),
           );
         }
 
+        final headerPad =
+            widget.headerPadding ?? const EdgeInsets.fromLTRB(16, 0, 16, 10);
+        final bodyListPad =
+            widget.listPadding ??
+            EdgeInsets.fromLTRB(16, 2, 16, bottomInset + 16);
+
         return Column(
           children: [
-            // 搜索框置顶并列新建按钮，去掉标题栏为列表腾出更多空间
+            // 搜索框置顶并列管理开关与新建按钮
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              padding: headerPad,
               child: Row(
                 children: [
                   Expanded(
@@ -292,7 +287,10 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
                       key: const Key('snippets-sheet-search'),
                       controller: _search,
                       textAlignVertical: TextAlignVertical.center,
-                      onChanged: (v) => setState(() => _query = v),
+                      onChanged: (v) => setState(() {
+                        _query = v;
+                        _confirmDeleteId = null;
+                      }),
                       style: TextStyle(fontSize: Fs.body, color: c.text),
                       decoration: InputDecoration(
                         isDense: true,
@@ -328,7 +326,10 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
                                 behavior: HitTestBehavior.opaque,
                                 onTap: () {
                                   _search.clear();
-                                  setState(() => _query = '');
+                                  setState(() {
+                                    _query = '';
+                                    _confirmDeleteId = null;
+                                  });
                                 },
                                 child: Center(
                                   child: ReiconView(
@@ -346,7 +347,41 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
                     ),
                   ),
                   if (canEdit) ...[
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
+                    Semantics(
+                      button: true,
+                      selected: _managing,
+                      label: _managing ? l.snippetsExitManage : l.snippetsManage,
+                      child: Material(
+                        color: _managing ? c.soft(c.accent) : c.card,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(Rd.input),
+                          side: BorderSide(
+                            color: _managing ? Colors.transparent : c.line,
+                          ),
+                        ),
+                        child: InkWell(
+                          key: const Key('snippets-sheet-manage'),
+                          borderRadius: BorderRadius.circular(Rd.input),
+                          onTap: () => setState(() {
+                            _managing = !_managing;
+                            _confirmDeleteId = null;
+                          }),
+                          child: SizedBox(
+                            width: 38,
+                            height: 38,
+                            child: Center(
+                              child: ReiconView(
+                                Reicons.settings,
+                                size: Ic.medium,
+                                color: _managing ? c.accent : c.muted,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
                     Semantics(
                       button: true,
                       label: l.snippetsNew,
@@ -414,7 +449,7 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
                           bottomInset + 24,
                         ),
                         child: Text(
-                          q.isNotEmpty ? l.snippetsNoMatch : l.snippetsEmpty,
+                          searching ? l.snippetsNoMatch : l.snippetsEmpty,
                           style: TextStyle(fontSize: Fs.body, color: c.muted),
                           textAlign: TextAlign.center,
                         ),
@@ -422,7 +457,7 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
                     )
                   : canReorder
                   ? ReorderableListView.builder(
-                      padding: EdgeInsets.fromLTRB(16, 2, 16, bottomInset + 16),
+                      padding: bodyListPad,
                       buildDefaultDragHandles: false,
                       itemCount: shown.length,
                       onReorderStart: (_) {
@@ -454,7 +489,7 @@ class _SnippetsSheetState extends State<_SnippetsSheet> {
                           ),
                     )
                   : ListView.builder(
-                      padding: EdgeInsets.fromLTRB(16, 2, 16, bottomInset + 16),
+                      padding: bodyListPad,
                       itemCount: shown.length,
                       itemBuilder: (context, i) => buildRow(i),
                     ),
@@ -487,25 +522,71 @@ class _DragProxyLifeState extends State<_DragProxyLife> {
   Widget build(BuildContext context) => widget.child;
 }
 
-/// 一体式分组列表行：组首/组尾共用 Rd.card 圆角，组内仅以细线分隔，文字区为主、右侧动作克制不抢眼。
+/// 一体式分组列表行：组首/组尾共用 Rd.card 圆角，组内仅以细线分隔。
+/// 常态仅展示「填入输入框」与「直接发送」；开启管理态后展开置顶、上下移、编辑与删除。
 class _SnippetRow extends StatelessWidget {
   const _SnippetRow({
     required this.item,
     required this.first,
     required this.last,
     required this.allowSend,
+    required this.managing,
+    required this.confirmingDelete,
+    required this.canMoveUp,
+    required this.canMoveDown,
     required this.onInsert,
     required this.onSend,
-    required this.onMenu,
+    required this.onPin,
+    required this.onMoveUp,
+    required this.onMoveDown,
+    required this.onEdit,
+    required this.onRequestDelete,
+    required this.onConfirmDelete,
+    required this.onCancelDelete,
   });
 
   final PromptSnippet item;
   final bool first;
   final bool last;
   final bool allowSend;
+  final bool managing;
+  final bool confirmingDelete;
+  final bool canMoveUp;
+  final bool canMoveDown;
   final VoidCallback onInsert;
   final VoidCallback onSend;
-  final VoidCallback onMenu;
+  final VoidCallback onPin;
+  final VoidCallback onMoveUp;
+  final VoidCallback onMoveDown;
+  final VoidCallback onEdit;
+  final VoidCallback onRequestDelete;
+  final VoidCallback onConfirmDelete;
+  final VoidCallback onCancelDelete;
+
+  Widget _iconAction({
+    required Key key,
+    required ReiconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(Rd.pill),
+        onTap: onTap,
+        child: SizedBox(
+          width: 30,
+          height: 30,
+          child: Center(
+            child: ReiconView(icon, size: Ic.small, color: color),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -536,7 +617,7 @@ class _SnippetRow extends StatelessWidget {
             InkWell(
               key: Key('snippet-card-${item.id}'),
               borderRadius: radius,
-              onTap: onInsert,
+              onTap: managing ? null : onInsert,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
                 child: Row(
@@ -586,48 +667,92 @@ class _SnippetRow extends StatelessWidget {
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    if (allowSend)
-                      Semantics(
-                        button: true,
-                        label: l.snippetsSend,
-                        child: InkWell(
+                    const SizedBox(width: 6),
+                    if (managing && confirmingDelete) ...[
+                      GestureDetector(
+                        key: Key('snippet-delete-confirm-${item.id}'),
+                        onTap: onConfirmDelete,
+                        child: Container(
+                          height: 28,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: c.danger,
+                            borderRadius: BorderRadius.circular(Rd.button),
+                          ),
+                          child: Text(
+                            l.commonDelete,
+                            style: const TextStyle(
+                              fontSize: Fs.small,
+                              fontWeight: Fw.medium,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      _iconAction(
+                        key: Key('snippet-delete-cancel-${item.id}'),
+                        icon: Reicons.close,
+                        label: l.commonCancel,
+                        color: c.muted,
+                        onTap: onCancelDelete,
+                      ),
+                    ] else if (managing) ...[
+                      _iconAction(
+                        key: Key('snippet-pin-${item.id}'),
+                        icon: Reicons.pin,
+                        label: item.pinned ? l.snippetsUnpin : l.snippetsPin,
+                        color: item.pinned ? c.accent : c.muted,
+                        onTap: onPin,
+                      ),
+                      if (canMoveUp)
+                        _iconAction(
+                          key: Key('snippet-up-${item.id}'),
+                          icon: Reicons.chevronUp,
+                          label: l.snippetsMoveUp,
+                          color: c.muted,
+                          onTap: onMoveUp,
+                        ),
+                      if (canMoveDown)
+                        _iconAction(
+                          key: Key('snippet-down-${item.id}'),
+                          icon: Reicons.chevronDown,
+                          label: l.snippetsMoveDown,
+                          color: c.muted,
+                          onTap: onMoveDown,
+                        ),
+                      _iconAction(
+                        key: Key('snippet-edit-${item.id}'),
+                        icon: Reicons.edit,
+                        label: l.snippetsEdit,
+                        color: c.muted,
+                        onTap: onEdit,
+                      ),
+                      _iconAction(
+                        key: Key('snippet-delete-${item.id}'),
+                        icon: Reicons.trash,
+                        label: l.snippetsDelete,
+                        color: c.danger,
+                        onTap: onRequestDelete,
+                      ),
+                    ] else ...[
+                      _iconAction(
+                        key: Key('snippet-insert-${item.id}'),
+                        icon: Reicons.input,
+                        label: l.snippetsInsert,
+                        color: c.muted,
+                        onTap: onInsert,
+                      ),
+                      if (allowSend)
+                        _iconAction(
                           key: Key('snippet-send-${item.id}'),
-                          borderRadius: BorderRadius.circular(Rd.pill),
+                          icon: Reicons.send,
+                          label: l.snippetsSend,
+                          color: c.accent,
                           onTap: onSend,
-                          child: SizedBox(
-                            width: 32,
-                            height: 32,
-                            child: Center(
-                              child: ReiconView(
-                                Reicons.send,
-                                size: Ic.small,
-                                color: c.accent,
-                              ),
-                            ),
-                          ),
                         ),
-                      ),
-                    Semantics(
-                      button: true,
-                      label: l.commonMore,
-                      child: InkWell(
-                        key: Key('snippet-menu-${item.id}'),
-                        borderRadius: BorderRadius.circular(Rd.pill),
-                        onTap: onMenu,
-                        child: SizedBox(
-                          width: 32,
-                          height: 32,
-                          child: Center(
-                            child: ReiconView(
-                              Reicons.more,
-                              size: Ic.small,
-                              color: c.faint,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -637,45 +762,6 @@ class _SnippetRow extends StatelessWidget {
                 padding: const EdgeInsets.only(left: 14),
                 child: Divider(height: 1, thickness: 1, color: c.line),
               ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SheetMenuItem extends StatelessWidget {
-  const _SheetMenuItem({
-    required this.icon,
-    required this.label,
-    this.danger = false,
-    required this.onTap,
-  });
-
-  final ReiconData icon;
-  final String label;
-  final bool danger;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = PosseColors.of(context);
-    final fg = danger ? c.danger : c.text;
-    return InkWell(
-      borderRadius: BorderRadius.circular(Rd.button),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-        child: Row(
-          children: [
-            ReiconView(icon, size: Ic.medium, color: fg),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                label,
-                style: TextStyle(fontSize: Fs.body, color: fg),
-              ),
-            ),
           ],
         ),
       ),

@@ -1944,11 +1944,12 @@ class _TerminalScreenState extends State<TerminalScreen>
               _cachedQuickCommandsLocale == locale
           ? _cachedQuickCommands
           : null;
-      final inserted = await showQuickCommandsSheet(
+      final picked = await showQuickCommandsSheet(
         context,
         model: widget.model,
         terminalId: widget.tab.terminalId,
         agent: agent,
+        allowSend: !_ended && widget.model.rpc != null,
         initialData: cached,
         load: () async {
           final rpc = widget.model.rpc;
@@ -1965,11 +1966,53 @@ class _TerminalScreenState extends State<TerminalScreen>
           return fresh;
         },
       );
-      if (!mounted || _ended || inserted == null || inserted.isEmpty) return;
-      _insertSelectionToDraft(inserted);
+      if (!mounted || _ended || picked == null) return;
+      if (picked.isSnippet) {
+        await _applyPickedSnippet(
+          SnippetPickResult(text: picked.text, send: picked.send),
+        );
+        return;
+      }
+      if (picked.text.isEmpty) return;
+      _insertSelectionToDraft(picked.text);
     } finally {
       _openingQuickCommands = false;
     }
+  }
+
+  Future<void> _applyPickedSnippet(SnippetPickResult picked) async {
+    final clean = sanitizeSnippetForTerminal(picked.text);
+    if (clean.isEmpty) return;
+    if (!picked.send) {
+      _insertSelectionToDraft(clean);
+      return;
+    }
+    final tab = _liveTab;
+    final l = context.l10n;
+    if (agentStateOf(tab.state) == AgentState.waiting) {
+      _flash(l.snippetsAgentWaiting);
+      return;
+    }
+    if ((tab.agent ?? '').isEmpty) {
+      final ok = await showPosseConfirm(
+        context,
+        title: l.snippetsSendShellTitle,
+        body: l.snippetsSendShellBody,
+        confirm: l.snippetsSend,
+      );
+      if (!ok || !mounted || _ended) return;
+    }
+    final rpc = widget.model.rpc;
+    if (rpc == null) return;
+    final outcome = await sendTerminal(
+      rpc,
+      terminal: widget.tab.terminalId,
+      text: clean,
+      enter: true,
+    );
+    if (!mounted) return;
+    final note = sendOutcomeText(l, outcome);
+    if (note.isNotEmpty) _flash(note);
   }
 
   Future<void> _openSnippets() async {
@@ -1983,38 +2026,7 @@ class _TerminalScreenState extends State<TerminalScreen>
         allowSend: !_ended && widget.model.rpc != null,
       );
       if (!mounted || _ended || picked == null) return;
-      final clean = sanitizeSnippetForTerminal(picked.text);
-      if (clean.isEmpty) return;
-      if (!picked.send) {
-        _insertSelectionToDraft(clean);
-        return;
-      }
-      final tab = _liveTab;
-      final l = context.l10n;
-      if (agentStateOf(tab.state) == AgentState.waiting) {
-        _flash(l.snippetsAgentWaiting);
-        return;
-      }
-      if ((tab.agent ?? '').isEmpty) {
-        final ok = await showPosseConfirm(
-          context,
-          title: l.snippetsSendShellTitle,
-          body: l.snippetsSendShellBody,
-          confirm: l.snippetsSend,
-        );
-        if (!ok || !mounted || _ended) return;
-      }
-      final rpc = widget.model.rpc;
-      if (rpc == null) return;
-      final outcome = await sendTerminal(
-        rpc,
-        terminal: widget.tab.terminalId,
-        text: clean,
-        enter: true,
-      );
-      if (!mounted) return;
-      final note = sendOutcomeText(l, outcome);
-      if (note.isNotEmpty) _flash(note);
+      await _applyPickedSnippet(picked);
     } finally {
       _openingSnippets = false;
     }
