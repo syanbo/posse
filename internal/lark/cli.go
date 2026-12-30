@@ -234,10 +234,17 @@ func cliEnv(bin string) []string {
 	return out
 }
 
-func (c *CLIClient) run(ctx context.Context, profile, dir string, stdin []byte, args ...string) ([]byte, error) {
+type cliExecResult struct {
+	stdout   []byte
+	stderr   []byte
+	exitCode int
+	err      error
+}
+
+func (c *CLIClient) runDetailed(ctx context.Context, profile, dir string, stdin []byte, args ...string) cliExecResult {
 	bin, err := c.binary()
 	if err != nil {
-		return nil, err
+		return cliExecResult{exitCode: -1, err: err}
 	}
 	full := make([]string, 0, len(args)+2)
 	if profile != "" {
@@ -264,17 +271,35 @@ func (c *CLIClient) run(ctx context.Context, profile, dir string, stdin []byte, 
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err = cmd.Run()
+	exitCode := 0
 	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		exitCode = -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			exitCode = ee.ExitCode()
+		}
+	}
+	return cliExecResult{
+		stdout:   stdout.Bytes(),
+		stderr:   stderr.Bytes(),
+		exitCode: exitCode,
+		err:      err,
+	}
+}
+
+func (c *CLIClient) run(ctx context.Context, profile, dir string, stdin []byte, args ...string) ([]byte, error) {
+	res := c.runDetailed(ctx, profile, dir, stdin, args...)
+	if res.err != nil {
+		msg := strings.TrimSpace(string(res.stderr))
 		if msg == "" {
-			msg = strings.TrimSpace(stdout.String())
+			msg = strings.TrimSpace(string(res.stdout))
 		}
 		if msg != "" {
-			return stdout.Bytes(), fmt.Errorf("lark-cli %s: %s", strings.Join(args[:min(2, len(args))], " "), msg)
+			return res.stdout, fmt.Errorf("lark-cli %s: %s", strings.Join(args[:min(2, len(args))], " "), msg)
 		}
-		return stdout.Bytes(), err
+		return res.stdout, res.err
 	}
-	return stdout.Bytes(), nil
+	return res.stdout, nil
 }
 
 func (c *CLIClient) Profiles(ctx context.Context) ([]ProfileInfo, error) {

@@ -141,7 +141,7 @@ CREATE TABLE IF NOT EXISTS lark_task_runs (
 	task_guid TEXT NOT NULL,
 	discussion_key TEXT NOT NULL,
 	creator_open_id TEXT NOT NULL DEFAULT '',
-	trust TEXT NOT NULL DEFAULT 'owner',
+	trust TEXT NOT NULL DEFAULT 'external',
 	state TEXT NOT NULL DEFAULT 'received',
 	current_exec_id TEXT NOT NULL DEFAULT '',
 	pending_question_id TEXT NOT NULL DEFAULT '',
@@ -153,12 +153,57 @@ CREATE TABLE IF NOT EXISTS lark_task_runs (
 	result_applied INTEGER NOT NULL DEFAULT 0,
 	applied_output_keys TEXT NOT NULL DEFAULT '',
 	last_error TEXT NOT NULL DEFAULT '',
+	generation INTEGER NOT NULL DEFAULT 1,
+	app_id TEXT NOT NULL DEFAULT '',
+	execution_id TEXT NOT NULL DEFAULT '',
+	execution_created_at TEXT NOT NULL DEFAULT '',
+	start_accepted INTEGER NOT NULL DEFAULT 0,
+	stop_requested INTEGER NOT NULL DEFAULT 0,
+	reported_exec_state TEXT NOT NULL DEFAULT '',
+	pause_seq INTEGER NOT NULL DEFAULT 0,
+	turn_finished INTEGER NOT NULL DEFAULT 0,
+	pending_question_text TEXT NOT NULL DEFAULT '',
+	decided_terminal_state TEXT NOT NULL DEFAULT '',
+	confirmed_terminal_state TEXT NOT NULL DEFAULT '',
+	last_write_error TEXT NOT NULL DEFAULT '',
+	write_retry_count INTEGER NOT NULL DEFAULT 0,
+	next_retry_at INTEGER NOT NULL DEFAULT 0,
+	question_comments TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (bot_id, task_guid)
 );
 CREATE INDEX IF NOT EXISTS lark_task_runs_disc ON lark_task_runs(discussion_key);
 CREATE INDEX IF NOT EXISTS lark_task_runs_state ON lark_task_runs(state);
+
+CREATE TABLE IF NOT EXISTS lark_task_commands (
+	bot_id TEXT NOT NULL,
+	task_guid TEXT NOT NULL,
+	execution_id TEXT NOT NULL,
+	created_at_ms TEXT NOT NULL DEFAULT '',
+	start_decision TEXT NOT NULL DEFAULT '',
+	start_reason TEXT NOT NULL DEFAULT '',
+	start_reported INTEGER NOT NULL DEFAULT 0,
+	stop_seen INTEGER NOT NULL DEFAULT 0,
+	stop_decision TEXT NOT NULL DEFAULT '',
+	stop_reason TEXT NOT NULL DEFAULT '',
+	stop_reported INTEGER NOT NULL DEFAULT 0,
+	superseded_by TEXT NOT NULL DEFAULT '',
+	terminal_state TEXT NOT NULL DEFAULT '',
+	terminal_reason TEXT NOT NULL DEFAULT '',
+	terminal_reported INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (bot_id, task_guid, execution_id)
+);
+CREATE INDEX IF NOT EXISTS lark_task_commands_pending ON lark_task_commands(bot_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS lark_task_exec_results (
+	exec_id TEXT PRIMARY KEY,
+	discussion_key TEXT NOT NULL DEFAULT '',
+	raw_body TEXT NOT NULL DEFAULT '',
+	clean_body TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
 `
 
 // LarkBinding 把一个飞书单聊/群/任务绑定到 Posse 里的一个讨论及当前活跃成员。
@@ -433,6 +478,41 @@ func (s *Store) ResetLarkResultAction(execID, actedAction string) error {
 	}
 	_, err := s.db.Exec(`UPDATE lark_cards SET acted_action='', updated_at=? WHERE kind='result' AND ref_id=? AND acted_action=?`,
 		ms(time.Now()), execID, actedAction)
+	return err
+}
+
+// HasLarkEvent 只读检查去重键是否已存在，绝不产生写入副作用。
+func (s *Store) HasLarkEvent(botID, eventKey string) (bool, error) {
+	if botID == "" || eventKey == "" {
+		return false, nil
+	}
+	var one int
+	err := s.reader().QueryRow(`SELECT 1 FROM lark_events WHERE bot_id=? AND event_key=? LIMIT 1`, botID, eventKey).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// DowngradeLarkBindingToExternal 单调将活跃飞书任务绑定降级为非主人（只允许 1->0，绝不回升）。
+func (s *Store) DowngradeLarkBindingToExternal(botID, chatID string) error {
+	if botID == "" || chatID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE lark_bindings SET is_owner=0, updated_at=? WHERE bot_id=? AND chat_id=? AND thread_key='' AND active=1`,
+		ms(time.Now()), botID, chatID)
+	return err
+}
+
+// ClearMemberNativeSession 清除成员的原生会话恢复凭证并标记待轮换，防止跨信任降级后复用高权上下文。
+func (s *Store) ClearMemberNativeSession(memberID string) error {
+	if strings.TrimSpace(memberID) == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE disc_members SET native_session_id='', native_transcript_path='', native_cwd='', apply_pending=1 WHERE id=?`, memberID)
 	return err
 }
 
@@ -822,43 +902,94 @@ const (
 	LarkTaskRunWaitingHuman = "waiting_human"
 	LarkTaskRunDone         = "done"
 	LarkTaskRunFailed       = "failed"
+	LarkTaskRunStopped      = "stopped"
 	LarkTaskRunClosed       = "closed"
 )
 
-// LarkTaskRun 持久化一条飞书任务（task_guid）在 Posse 中的执行状态、防回环评论 ID 与幂等回写进度。
+// LarkTaskRun 持久化一条飞书任务（task_guid）在 Posse 中的当前权威执行态、受控代际与幂等回写进度。
 type LarkTaskRun struct {
-	BotID             string    `json:"botId"`
-	TaskGUID          string    `json:"taskGuid"`
-	DiscussionKey     string    `json:"discussionKey"`
-	CreatorOpenID     string    `json:"creatorOpenId,omitempty"`
-	Trust             string    `json:"trust,omitempty"` // owner | external
-	State             string    `json:"state"`           // received | running | waiting_human | done | failed | closed
-	CurrentExecID     string    `json:"currentExecId,omitempty"`
-	PendingQuestionID string    `json:"pendingQuestionId,omitempty"`
-	QuestionCommentID string    `json:"questionCommentId,omitempty"`
-	LastCommentID     string    `json:"lastCommentId,omitempty"`
-	OwnCommentIDs     []string  `json:"ownCommentIds,omitempty"`
-	StepSeq           int       `json:"stepSeq,omitempty"`
-	StepCount         int       `json:"stepCount,omitempty"`
-	ResultApplied     bool      `json:"resultApplied,omitempty"`
-	AppliedOutputKeys []string  `json:"appliedOutputKeys,omitempty"`
-	LastError         string    `json:"lastError,omitempty"`
-	CreatedAt         time.Time `json:"createdAt"`
-	UpdatedAt         time.Time `json:"updatedAt"`
+	BotID                  string            `json:"botId"`
+	TaskGUID               string            `json:"taskGuid"`
+	DiscussionKey          string            `json:"discussionKey"`
+	CreatorOpenID          string            `json:"creatorOpenId,omitempty"`
+	Trust                  string            `json:"trust,omitempty"` // owner | external
+	State                  string            `json:"state"`           // received | running | waiting_human | done | failed | stopped | closed
+	CurrentExecID          string            `json:"currentExecId,omitempty"`
+	PendingQuestionID      string            `json:"pendingQuestionId,omitempty"`
+	QuestionCommentID      string            `json:"questionCommentId,omitempty"`
+	LastCommentID          string            `json:"lastCommentId,omitempty"`
+	OwnCommentIDs          []string          `json:"ownCommentIds,omitempty"`
+	StepSeq                int               `json:"stepSeq,omitempty"`
+	StepCount              int               `json:"stepCount,omitempty"`
+	ResultApplied          bool              `json:"resultApplied,omitempty"`
+	AppliedOutputKeys      []string          `json:"appliedOutputKeys,omitempty"`
+	LastError              string            `json:"lastError,omitempty"`
+	Generation             int64             `json:"generation,omitempty"`
+	AppID                  string            `json:"appId,omitempty"`
+	ExecutionID            string            `json:"executionId,omitempty"`
+	ExecutionCreatedAt     string            `json:"executionCreatedAt,omitempty"`
+	StartAccepted          bool              `json:"startAccepted,omitempty"`
+	StopRequested          bool              `json:"stopRequested,omitempty"`
+	ReportedExecState      string            `json:"reportedExecState,omitempty"`
+	PauseSeq               int               `json:"pauseSeq,omitempty"`
+	TurnFinished           bool              `json:"turnFinished,omitempty"`
+	PendingQuestionText    string            `json:"pendingQuestionText,omitempty"`
+	DecidedTerminalState   string            `json:"decidedTerminalState,omitempty"`
+	ConfirmedTerminalState string            `json:"confirmedTerminalState,omitempty"`
+	LastWriteError         string            `json:"lastWriteError,omitempty"`
+	WriteRetryCount        int               `json:"writeRetryCount,omitempty"`
+	NextRetryAt            time.Time         `json:"nextRetryAt,omitempty"`
+	QuestionComments       map[string]string `json:"questionComments,omitempty"`
+	CreatedAt              time.Time         `json:"createdAt"`
+	UpdatedAt              time.Time         `json:"updatedAt"`
 }
 
-const larkTaskRunCols = `bot_id, task_guid, discussion_key, creator_open_id, trust, state, current_exec_id, pending_question_id, question_comment_id, last_comment_id, own_comment_ids, step_seq, step_count, result_applied, applied_output_keys, last_error, created_at, updated_at`
+// LarkTaskCommand 按 (bot_id, task_guid, execution_id) 独立持久化单轮受控执行命令的接收/拒绝/停止/终态决定。
+type LarkTaskCommand struct {
+	BotID            string    `json:"botId"`
+	TaskGUID         string    `json:"taskGuid"`
+	ExecutionID      string    `json:"executionId"`
+	CreatedAtMS      string    `json:"createdAtMs,omitempty"`
+	StartDecision    string    `json:"startDecision,omitempty"` // "" | accepted | rejected
+	StartReason      string    `json:"startReason,omitempty"`
+	StartReported    bool      `json:"startReported,omitempty"`
+	StopSeen         bool      `json:"stopSeen,omitempty"`
+	StopDecision     string    `json:"stopDecision,omitempty"` // "" | accepted | rejected
+	StopReason       string    `json:"stopReason,omitempty"`
+	StopReported     bool      `json:"stopReported,omitempty"`
+	SupersededBy     string    `json:"supersededBy,omitempty"`
+	TerminalState    string    `json:"terminalState,omitempty"` // "" | COMPLETED | FAILED | STOPPED
+	TerminalReason   string    `json:"terminalReason,omitempty"`
+	TerminalReported bool      `json:"terminalReported,omitempty"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+}
+
+// LarkTaskExecResult 在本机私有表中按 exec_id 持久化原生/讨论执行的完整原始回复（含 posse-task 尾块），
+// 防止崩溃或重启对账时丢失 need_help / failed / links / files 交付意图。
+type LarkTaskExecResult struct {
+	ExecID        string    `json:"execId"`
+	DiscussionKey string    `json:"discussionKey"`
+	RawBody       string    `json:"rawBody"`
+	CleanBody     string    `json:"cleanBody"`
+	CreatedAt     time.Time `json:"createdAt"`
+}
+
+const larkTaskRunCols = `bot_id, task_guid, discussion_key, creator_open_id, trust, state, current_exec_id, pending_question_id, question_comment_id, last_comment_id, own_comment_ids, step_seq, step_count, result_applied, applied_output_keys, last_error, generation, app_id, execution_id, execution_created_at, start_accepted, stop_requested, reported_exec_state, pause_seq, turn_finished, pending_question_text, decided_terminal_state, confirmed_terminal_state, last_write_error, write_retry_count, next_retry_at, question_comments, created_at, updated_at`
 
 func scanLarkTaskRun(row interface{ Scan(...any) error }) (LarkTaskRun, error) {
 	var r LarkTaskRun
-	var ownJSON, appliedJSON string
-	var resultApplied int
-	var created, updated int64
+	var ownJSON, appliedJSON, qCommentsJSON string
+	var resultApplied, startAccepted, stopRequested, turnFinished int
+	var nextRetryMS, created, updated int64
 	err := row.Scan(
 		&r.BotID, &r.TaskGUID, &r.DiscussionKey, &r.CreatorOpenID, &r.Trust,
 		&r.State, &r.CurrentExecID, &r.PendingQuestionID, &r.QuestionCommentID,
 		&r.LastCommentID, &ownJSON, &r.StepSeq, &r.StepCount, &resultApplied,
-		&appliedJSON, &r.LastError, &created, &updated,
+		&appliedJSON, &r.LastError, &r.Generation, &r.AppID, &r.ExecutionID,
+		&r.ExecutionCreatedAt, &startAccepted, &stopRequested, &r.ReportedExecState,
+		&r.PauseSeq, &turnFinished, &r.PendingQuestionText, &r.DecidedTerminalState,
+		&r.ConfirmedTerminalState, &r.LastWriteError, &r.WriteRetryCount,
+		&nextRetryMS, &qCommentsJSON, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
@@ -867,31 +998,30 @@ func scanLarkTaskRun(row interface{ Scan(...any) error }) (LarkTaskRun, error) {
 		return r, err
 	}
 	r.ResultApplied = resultApplied != 0
+	r.StartAccepted = startAccepted != 0
+	r.StopRequested = stopRequested != 0
+	r.TurnFinished = turnFinished != 0
+	if r.Generation <= 0 {
+		r.Generation = 1
+	}
+	if nextRetryMS > 0 {
+		r.NextRetryAt = fromMS(nextRetryMS)
+	}
 	if ownJSON != "" {
 		_ = json.Unmarshal([]byte(ownJSON), &r.OwnCommentIDs)
 	}
 	if appliedJSON != "" {
 		_ = json.Unmarshal([]byte(appliedJSON), &r.AppliedOutputKeys)
 	}
+	if qCommentsJSON != "" {
+		_ = json.Unmarshal([]byte(qCommentsJSON), &r.QuestionComments)
+	}
 	r.CreatedAt = fromMS(created)
 	r.UpdatedAt = fromMS(updated)
 	return r, nil
 }
 
-// SaveLarkTaskRun 写入或更新一条飞书任务智能体运行态记录。
-func (s *Store) SaveLarkTaskRun(r LarkTaskRun) error {
-	now := time.Now()
-	if r.CreatedAt.IsZero() {
-		r.CreatedAt = now
-	}
-	r.UpdatedAt = now
-	if r.State == "" {
-		r.State = LarkTaskRunReceived
-	}
-	if r.Trust == "" {
-		r.Trust = TrustOwner
-	}
-	var ownJSON, appliedJSON string
+func encodeLarkTaskRunAux(r LarkTaskRun) (ownJSON, appliedJSON, qCommentsJSON string, nextRetryMS int64) {
 	if len(r.OwnCommentIDs) > 0 {
 		// 仅保留最近 200 条自身评论 ID，避免长寿任务无限膨胀
 		ids := r.OwnCommentIDs
@@ -911,12 +1041,40 @@ func (s *Store) SaveLarkTaskRun(r LarkTaskRun) error {
 			appliedJSON = string(b)
 		}
 	}
+	if len(r.QuestionComments) > 0 {
+		if b, err := json.Marshal(r.QuestionComments); err == nil {
+			qCommentsJSON = string(b)
+		}
+	}
+	if !r.NextRetryAt.IsZero() {
+		nextRetryMS = ms(r.NextRetryAt)
+	}
+	return ownJSON, appliedJSON, qCommentsJSON, nextRetryMS
+}
+
+// SaveLarkTaskRun 写入或更新一条飞书任务智能体运行态记录。
+func (s *Store) SaveLarkTaskRun(r LarkTaskRun) error {
+	now := time.Now()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	r.UpdatedAt = now
+	if r.State == "" {
+		r.State = LarkTaskRunReceived
+	}
+	if r.Trust == "" {
+		r.Trust = TrustExternal
+	}
+	if r.Generation <= 0 {
+		r.Generation = 1
+	}
+	ownJSON, appliedJSON, qCommentsJSON, nextRetryMS := encodeLarkTaskRunAux(r)
 	_, err := s.db.Exec(`
-		INSERT INTO lark_task_runs(`+larkTaskRunCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO lark_task_runs(`+larkTaskRunCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(bot_id, task_guid) DO UPDATE SET
 			discussion_key=excluded.discussion_key,
 			creator_open_id=excluded.creator_open_id,
-			trust=excluded.trust,
+			trust=CASE WHEN lark_task_runs.trust='external' THEN 'external' ELSE excluded.trust END,
 			state=excluded.state,
 			current_exec_id=excluded.current_exec_id,
 			pending_question_id=excluded.pending_question_id,
@@ -928,13 +1086,130 @@ func (s *Store) SaveLarkTaskRun(r LarkTaskRun) error {
 			result_applied=excluded.result_applied,
 			applied_output_keys=excluded.applied_output_keys,
 			last_error=excluded.last_error,
+			generation=excluded.generation,
+			app_id=excluded.app_id,
+			execution_id=excluded.execution_id,
+			execution_created_at=excluded.execution_created_at,
+			start_accepted=excluded.start_accepted,
+			stop_requested=excluded.stop_requested,
+			reported_exec_state=excluded.reported_exec_state,
+			pause_seq=excluded.pause_seq,
+			turn_finished=excluded.turn_finished,
+			pending_question_text=excluded.pending_question_text,
+			decided_terminal_state=excluded.decided_terminal_state,
+			confirmed_terminal_state=excluded.confirmed_terminal_state,
+			last_write_error=excluded.last_write_error,
+			write_retry_count=excluded.write_retry_count,
+			next_retry_at=excluded.next_retry_at,
+			question_comments=excluded.question_comments,
 			updated_at=excluded.updated_at`,
 		r.BotID, r.TaskGUID, r.DiscussionKey, r.CreatorOpenID, r.Trust,
 		r.State, r.CurrentExecID, r.PendingQuestionID, r.QuestionCommentID,
 		r.LastCommentID, ownJSON, r.StepSeq, r.StepCount, boolInt(r.ResultApplied),
-		appliedJSON, r.LastError, ms(r.CreatedAt), ms(r.UpdatedAt),
+		appliedJSON, r.LastError, r.Generation, r.AppID, r.ExecutionID,
+		r.ExecutionCreatedAt, boolInt(r.StartAccepted), boolInt(r.StopRequested), r.ReportedExecState,
+		r.PauseSeq, boolInt(r.TurnFinished), r.PendingQuestionText, r.DecidedTerminalState,
+		r.ConfirmedTerminalState, r.LastWriteError, r.WriteRetryCount, nextRetryMS,
+		qCommentsJSON, ms(r.CreatedAt), ms(r.UpdatedAt),
 	)
 	return err
+}
+
+// SaveLarkTaskRunCAS 带 generation 条件校验保存任务运行态：
+// expectedGen == 0 仅允许插入新行（或覆盖无记录）；expectedGen > 0 仅当数据库当前 generation == expectedGen 时更新，
+// 否则返回 ErrConflict，防止旧执行迟到回调覆盖已抢占的新轮次。
+func (s *Store) SaveLarkTaskRunCAS(r LarkTaskRun, expectedGen int64) error {
+	now := time.Now()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	r.UpdatedAt = now
+	if r.State == "" {
+		r.State = LarkTaskRunReceived
+	}
+	if r.Trust == "" {
+		r.Trust = TrustExternal
+	}
+	if r.Generation <= 0 {
+		if expectedGen > 0 {
+			r.Generation = expectedGen
+		} else {
+			r.Generation = 1
+		}
+	}
+	ownJSON, appliedJSON, qCommentsJSON, nextRetryMS := encodeLarkTaskRunAux(r)
+	if expectedGen == 0 {
+		res, err := s.db.Exec(`
+			INSERT OR IGNORE INTO lark_task_runs(`+larkTaskRunCols+`)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.BotID, r.TaskGUID, r.DiscussionKey, r.CreatorOpenID, r.Trust,
+			r.State, r.CurrentExecID, r.PendingQuestionID, r.QuestionCommentID,
+			r.LastCommentID, ownJSON, r.StepSeq, r.StepCount, boolInt(r.ResultApplied),
+			appliedJSON, r.LastError, r.Generation, r.AppID, r.ExecutionID,
+			r.ExecutionCreatedAt, boolInt(r.StartAccepted), boolInt(r.StopRequested), r.ReportedExecState,
+			r.PauseSeq, boolInt(r.TurnFinished), r.PendingQuestionText, r.DecidedTerminalState,
+			r.ConfirmedTerminalState, r.LastWriteError, r.WriteRetryCount, nextRetryMS,
+			qCommentsJSON, ms(r.CreatedAt), ms(r.UpdatedAt),
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrConflict
+		}
+		return nil
+	}
+	res, err := s.db.Exec(`
+		UPDATE lark_task_runs SET
+			discussion_key=?,
+			creator_open_id=?,
+			trust=CASE WHEN trust='external' THEN 'external' ELSE ? END,
+			state=?,
+			current_exec_id=?,
+			pending_question_id=?,
+			question_comment_id=?,
+			last_comment_id=?,
+			own_comment_ids=?,
+			step_seq=?,
+			step_count=?,
+			result_applied=?,
+			applied_output_keys=?,
+			last_error=?,
+			generation=?,
+			app_id=?,
+			execution_id=?,
+			execution_created_at=?,
+			start_accepted=?,
+			stop_requested=?,
+			reported_exec_state=?,
+			pause_seq=?,
+			turn_finished=?,
+			pending_question_text=?,
+			decided_terminal_state=?,
+			confirmed_terminal_state=?,
+			last_write_error=?,
+			write_retry_count=?,
+			next_retry_at=?,
+			question_comments=?,
+			updated_at=?
+		WHERE bot_id=? AND task_guid=? AND generation=?`,
+		r.DiscussionKey, r.CreatorOpenID, r.Trust,
+		r.State, r.CurrentExecID, r.PendingQuestionID, r.QuestionCommentID,
+		r.LastCommentID, ownJSON, r.StepSeq, r.StepCount, boolInt(r.ResultApplied),
+		appliedJSON, r.LastError, r.Generation, r.AppID, r.ExecutionID,
+		r.ExecutionCreatedAt, boolInt(r.StartAccepted), boolInt(r.StopRequested), r.ReportedExecState,
+		r.PauseSeq, boolInt(r.TurnFinished), r.PendingQuestionText, r.DecidedTerminalState,
+		r.ConfirmedTerminalState, r.LastWriteError, r.WriteRetryCount, nextRetryMS,
+		qCommentsJSON, ms(r.UpdatedAt),
+		r.BotID, r.TaskGUID, expectedGen,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrConflict
+	}
+	return nil
 }
 
 func (s *Store) LarkTaskRun(botID, taskGUID string) (LarkTaskRun, error) {
@@ -981,4 +1256,282 @@ func (s *Store) ListLarkTaskRunsByStates(botID string, states ...string) ([]Lark
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ListLarkTaskRunsForReconcile 返回所有需要启动恢复或周期补偿的任务运行记录（活跃态、停止在途或未确认回写）。
+func (s *Store) ListLarkTaskRunsForReconcile(botID string) ([]LarkTaskRun, error) {
+	args := make([]any, 0, 1)
+	query := `SELECT ` + larkTaskRunCols + ` FROM lark_task_runs WHERE `
+	if botID != "" {
+		query += `bot_id=? AND `
+		args = append(args, botID)
+	}
+	query += `state != 'closed' AND (
+		state IN ('received','running','waiting_human')
+		OR (stop_requested = 1 AND confirmed_terminal_state = '')
+		OR (result_applied = 0 AND confirmed_terminal_state = '' AND current_exec_id != '')
+		OR (execution_id != '' AND start_accepted = 0 AND state IN ('received','running'))
+	) ORDER BY updated_at DESC`
+	rows, err := s.reader().Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LarkTaskRun
+	for rows.Next() {
+		r, err := scanLarkTaskRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+const larkTaskCmdCols = `bot_id, task_guid, execution_id, created_at_ms, start_decision, start_reason, start_reported, stop_seen, stop_decision, stop_reason, stop_reported, superseded_by, terminal_state, terminal_reason, terminal_reported, updated_at`
+
+func scanLarkTaskCommand(row interface{ Scan(...any) error }) (LarkTaskCommand, error) {
+	var c LarkTaskCommand
+	var startRep, stopSeen, stopRep, termRep int
+	var updated int64
+	err := row.Scan(
+		&c.BotID, &c.TaskGUID, &c.ExecutionID, &c.CreatedAtMS,
+		&c.StartDecision, &c.StartReason, &startRep,
+		&stopSeen, &c.StopDecision, &c.StopReason, &stopRep,
+		&c.SupersededBy, &c.TerminalState, &c.TerminalReason, &termRep, &updated,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	if err != nil {
+		return c, err
+	}
+	c.StartReported = startRep != 0
+	c.StopSeen = stopSeen != 0
+	c.StopReported = stopRep != 0
+	c.TerminalReported = termRep != 0
+	c.UpdatedAt = fromMS(updated)
+	return c, nil
+}
+
+// GetLarkTaskCommand 只读查询某轮受控执行命令记录，绝不创建记录。
+func (s *Store) GetLarkTaskCommand(botID, taskGUID, executionID string) (LarkTaskCommand, error) {
+	if botID == "" || taskGUID == "" || executionID == "" {
+		return LarkTaskCommand{}, ErrNotFound
+	}
+	return scanLarkTaskCommand(s.reader().QueryRow(
+		`SELECT `+larkTaskCmdCols+` FROM lark_task_commands WHERE bot_id=? AND task_guid=? AND execution_id=?`,
+		botID, taskGUID, executionID,
+	))
+}
+
+// SaveLarkTaskCommand 持久化某轮受控执行命令决定（单调保留 stop_seen 与已确认回执）。
+func (s *Store) SaveLarkTaskCommand(c LarkTaskCommand) error {
+	if c.BotID == "" || c.TaskGUID == "" || c.ExecutionID == "" {
+		return nil
+	}
+	c.UpdatedAt = time.Now()
+	_, err := s.db.Exec(`
+		INSERT INTO lark_task_commands(`+larkTaskCmdCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(bot_id, task_guid, execution_id) DO UPDATE SET
+			created_at_ms=CASE WHEN excluded.created_at_ms!='' THEN excluded.created_at_ms ELSE lark_task_commands.created_at_ms END,
+			start_decision=CASE WHEN excluded.start_decision!='' THEN excluded.start_decision ELSE lark_task_commands.start_decision END,
+			start_reason=CASE WHEN excluded.start_reason!='' THEN excluded.start_reason ELSE lark_task_commands.start_reason END,
+			start_reported=CASE WHEN lark_task_commands.start_reported=1 THEN 1 ELSE excluded.start_reported END,
+			stop_seen=CASE WHEN lark_task_commands.stop_seen=1 THEN 1 ELSE excluded.stop_seen END,
+			stop_decision=CASE WHEN excluded.stop_decision!='' THEN excluded.stop_decision ELSE lark_task_commands.stop_decision END,
+			stop_reason=CASE WHEN excluded.stop_reason!='' THEN excluded.stop_reason ELSE lark_task_commands.stop_reason END,
+			stop_reported=CASE WHEN lark_task_commands.stop_reported=1 THEN 1 ELSE excluded.stop_reported END,
+			superseded_by=CASE WHEN excluded.superseded_by!='' THEN excluded.superseded_by ELSE lark_task_commands.superseded_by END,
+			terminal_state=CASE WHEN excluded.terminal_state!='' THEN excluded.terminal_state ELSE lark_task_commands.terminal_state END,
+			terminal_reason=CASE WHEN excluded.terminal_reason!='' THEN excluded.terminal_reason ELSE lark_task_commands.terminal_reason END,
+			terminal_reported=CASE WHEN lark_task_commands.terminal_reported=1 THEN 1 ELSE excluded.terminal_reported END,
+			updated_at=excluded.updated_at`,
+		c.BotID, c.TaskGUID, c.ExecutionID, c.CreatedAtMS,
+		c.StartDecision, c.StartReason, boolInt(c.StartReported),
+		boolInt(c.StopSeen), c.StopDecision, c.StopReason, boolInt(c.StopReported),
+		c.SupersededBy, c.TerminalState, c.TerminalReason, boolInt(c.TerminalReported),
+		ms(c.UpdatedAt),
+	)
+	return err
+}
+
+// SaveLarkTaskExecResult 持久化某轮本地执行的结构化原始回复（供回调与重启恢复共享）。
+func (s *Store) SaveLarkTaskExecResult(r LarkTaskExecResult) error {
+	if strings.TrimSpace(r.ExecID) == "" {
+		return nil
+	}
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = time.Now()
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO lark_task_exec_results(exec_id, discussion_key, raw_body, clean_body, created_at)
+		VALUES(?,?,?,?,?)
+		ON CONFLICT(exec_id) DO UPDATE SET
+			discussion_key=CASE WHEN excluded.discussion_key!='' THEN excluded.discussion_key ELSE lark_task_exec_results.discussion_key END,
+			raw_body=excluded.raw_body,
+			clean_body=excluded.clean_body`,
+		r.ExecID, r.DiscussionKey, r.RawBody, r.CleanBody, ms(r.CreatedAt),
+	)
+	return err
+}
+
+// GetLarkTaskExecResult 读取按 exec_id 持久化的原始回复。
+func (s *Store) GetLarkTaskExecResult(execID string) (LarkTaskExecResult, error) {
+	if strings.TrimSpace(execID) == "" {
+		return LarkTaskExecResult{}, ErrNotFound
+	}
+	var r LarkTaskExecResult
+	var created int64
+	err := s.reader().QueryRow(
+		`SELECT exec_id, discussion_key, raw_body, clean_body, created_at FROM lark_task_exec_results WHERE exec_id=?`,
+		execID,
+	).Scan(&r.ExecID, &r.DiscussionKey, &r.RawBody, &r.CleanBody, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	if err != nil {
+		return r, err
+	}
+	r.CreatedAt = fromMS(created)
+	return r, nil
+}
+
+// TaskStopOutcome 描述定向条件停止指定 execID 的精确结果。
+type TaskStopOutcome string
+
+const (
+	TaskStopNotFound       TaskStopOutcome = "not_found"
+	TaskStopAlreadySettled TaskStopOutcome = "already_settled"
+	TaskStopCancelled      TaskStopOutcome = "cancelled"
+	TaskStopStoppedActive  TaskStopOutcome = "stopped_active"
+)
+
+// TaskStopResult 是 StopTaskExecutionIfCurrent 的原子返回结果。
+type TaskStopResult struct {
+	Outcome             TaskStopOutcome
+	Discussion          string
+	ExecState           string
+	TaskID              string
+	Worker              string
+	ShouldDestroyWorker bool
+}
+
+// StopTaskExecutionIfCurrent 严格按指定 execID 做条件停止：
+//   - pending 态（queued/held/blocked/claimed）直接取消该 execID；
+//   - active 态（starting/running/waiting）仅当该 execID 仍处于活跃态时置为 stopped，
+//     且仅当其绑定的 task/member 没有被其他活跃轮次复用时才结束任务并解绑 worker，杜绝误杀已复用的下一轮。
+func (s *Store) StopTaskExecutionIfCurrent(execID, reason string, at time.Time) (TaskStopResult, error) {
+	execID = strings.TrimSpace(execID)
+	if execID == "" {
+		return TaskStopResult{Outcome: TaskStopNotFound}, nil
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	x, err := s.Execution(execID)
+	if errors.Is(err, ErrNotFound) {
+		return TaskStopResult{Outcome: TaskStopNotFound}, nil
+	}
+	if err != nil {
+		return TaskStopResult{}, err
+	}
+	if isPendingExecState(x.State) {
+		ok, cerr := s.CancelExecution(x.ID)
+		if cerr != nil {
+			return TaskStopResult{}, cerr
+		}
+		if ok {
+			return TaskStopResult{
+				Outcome:    TaskStopCancelled,
+				Discussion: x.Discussion,
+				ExecState:  ExecCancelled,
+			}, nil
+		}
+		// 取消瞬间可能已切入运行或终态，重新读取进入下方精确判定
+		x, err = s.Execution(execID)
+		if errors.Is(err, ErrNotFound) {
+			return TaskStopResult{Outcome: TaskStopNotFound}, nil
+		}
+		if err != nil {
+			return TaskStopResult{}, err
+		}
+	}
+	if !ExecActive(x.State) {
+		return TaskStopResult{
+			Outcome:    TaskStopAlreadySettled,
+			Discussion: x.Discussion,
+			ExecState:  x.State,
+		}, nil
+	}
+
+	var out TaskStopResult
+	err = s.withTx(func(tx *sql.Tx) error {
+		cur, serr := scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, execID))
+		if errors.Is(serr, ErrNotFound) {
+			out = TaskStopResult{Outcome: TaskStopNotFound}
+			return nil
+		}
+		if serr != nil {
+			return serr
+		}
+		if !ExecActive(cur.State) {
+			out = TaskStopResult{
+				Outcome:    TaskStopAlreadySettled,
+				Discussion: cur.Discussion,
+				ExecState:  cur.State,
+			}
+			return nil
+		}
+		res, uerr := tx.Exec(`UPDATE disc_executions SET state=?, reason=?, ended_at=? WHERE id=? AND state IN ('starting','running','waiting')`,
+			ExecStopped, reason, ms(at), cur.ID)
+		if uerr != nil {
+			return uerr
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			out = TaskStopResult{
+				Outcome:    TaskStopAlreadySettled,
+				Discussion: cur.Discussion,
+				ExecState:  cur.State,
+			}
+			return nil
+		}
+		_, _ = tx.Exec(`UPDATE disc_members SET pending_prompt='' WHERE id=?`, cur.Member)
+		shouldDestroy := false
+		if cur.TaskID != "" {
+			// 仅当同一 task_id 下没有其他活跃轮次（防止热 worker 复用误杀下一轮）时才结束任务与解绑 worker。
+			var otherActive int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE task_id=? AND id!=? AND state IN ('starting','running','waiting')`,
+				cur.TaskID, cur.ID).Scan(&otherActive)
+			if otherActive == 0 {
+				_, _ = tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`,
+					TaskStopped, ms(at), cur.TaskID)
+				if cur.Worker != "" {
+					mres, _ := tx.Exec(`UPDATE disc_members SET worker='', task_id='', worker_config=0, apply_pending=0 WHERE id=? AND worker=? AND task_id=?`,
+						cur.Member, cur.Worker, cur.TaskID)
+					if mn, _ := mres.RowsAffected(); mn > 0 {
+						shouldDestroy = true
+					}
+				}
+			}
+		}
+		if rev, berr := bump(tx, cur.Discussion); berr == nil {
+			_, _ = tx.Exec(`UPDATE disc_executions SET rev=? WHERE id=?`, rev, cur.ID)
+		}
+		out = TaskStopResult{
+			Outcome:             TaskStopStoppedActive,
+			Discussion:          cur.Discussion,
+			ExecState:           ExecStopped,
+			TaskID:              cur.TaskID,
+			Worker:              cur.Worker,
+			ShouldDestroyWorker: shouldDestroy,
+		}
+		return nil
+	})
+	return out, err
+}
+
+func isPendingExecState(state string) bool {
+	return state == ExecQueued || state == ExecHeld || state == ExecBlocked || state == ExecClaimed
 }

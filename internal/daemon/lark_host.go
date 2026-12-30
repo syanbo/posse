@@ -209,9 +209,13 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 					b.IsOwner = isOwner
 					_ = h.d.store.SaveLarkBinding(b)
 				} else if chatType == "task" && b.IsOwner && !isOwner {
+					if derr := h.d.store.DowngradeLarkBindingToExternal(bot.ID, chatID); derr != nil {
+						return store.LarkBinding{}, fmt.Errorf("downgrade task binding trust: %w", derr)
+					}
 					b.IsOwner = false
-					_ = h.d.store.SaveLarkBinding(b)
-					h.tightenTaskDiscussionWorkers(b.DiscussionKey)
+					if terr := h.tightenTaskDiscussionWorkers(b.DiscussionKey); terr != nil {
+						return store.LarkBinding{}, fmt.Errorf("tighten task discussion workers: %w", terr)
+					}
 				}
 				// 核对已绑定成员与当前目标机器人是否一致；不一致时在原群聊里切到新机器人成员并刷新绑定。
 				if boundBot != nil {
@@ -801,6 +805,103 @@ func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader strin
 	return ids, nil
 }
 
+// EnqueueTaskOnce 按稳定 clientID 为飞书任务单目标幂等入队一轮执行，返回唯一 execID。
+// 不解析正文 @ 多目标路由，防止任务正文误拉入其他成员；重复 clientID 返回已有 execID，避免崩溃重放双派。
+func (h larkHost) EnqueueTaskOnce(b store.LarkBinding, clientID, body, metaHeader string, attachments []string, isOwner bool, callerOpenID, callerAppID, senderName string) (string, error) {
+	disc, err := h.d.store.Discussion(b.DiscussionKey)
+	if err != nil {
+		return "", err
+	}
+	var attIn []discAttachIn
+	for _, p := range attachments {
+		attIn = append(attIn, discAttachIn{Path: p})
+	}
+	atts, cleanup, err := h.d.copyAttachments(disc, attIn)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range attachments {
+		_ = os.Remove(p)
+	}
+	fullBody := body
+	if metaHeader != "" {
+		if fullBody != "" {
+			fullBody = metaHeader + "\n\n" + fullBody
+		} else {
+			fullBody = metaHeader
+		}
+	}
+	cid := strings.TrimSpace(clientID)
+	if cid == "" {
+		cid = "lark-task-" + store.NewID("")
+	} else if !strings.HasPrefix(cid, "lark-") {
+		cid = "lark-" + cid
+	}
+	extAuthorID, authorName := larkMessageAuthor(isOwner, callerOpenID, callerAppID, senderName)
+	_, xs, dup, err := h.d.store.PostMessageMulti(store.PostInput{
+		Discussion:       disc.Key,
+		Body:             fullBody,
+		Target:           b.MemberID,
+		Targets:          []string{b.MemberID},
+		ClientID:         cid,
+		Attachments:      atts,
+		At:               time.Now(),
+		AuthorName:       authorName,
+		ExternalAuthorID: extAuthorID,
+		CallerOpenID:     callerOpenID,
+		CallerAppID:      callerAppID,
+		Trust:            larkTrustForOwner(isOwner),
+	})
+	if err != nil {
+		cleanup()
+		return "", err
+	}
+	if !dup {
+		h.d.taskNotify()
+		h.d.discKick()
+	}
+	if len(xs) == 0 {
+		return "", errors.New("failed to schedule task execution")
+	}
+	return xs[0].ID, nil
+}
+
+// StopTaskExecIfCurrent 按指定 execID 条件停止飞书任务执行：
+// 覆盖 queued/held/blocked/claimed 及 active 态，受交接门禁保护，且绝不误杀已复用到下一轮的热 worker。
+func (h larkHost) StopTaskExecIfCurrent(execID, reason string) (store.TaskStopResult, error) {
+	if strings.TrimSpace(execID) == "" {
+		return store.TaskStopResult{Outcome: store.TaskStopNotFound}, nil
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "stopped by the user"
+	}
+	res, err := withWorkspaceOp(h.d, context.Background(), func(context.Context) (store.TaskStopResult, error) {
+		r, serr := h.d.store.StopTaskExecutionIfCurrent(execID, reason, time.Now())
+		if serr != nil {
+			return store.TaskStopResult{}, serr
+		}
+		switch r.Outcome {
+		case store.TaskStopCancelled:
+			h.d.taskNotify()
+			h.d.discKick()
+			h.d.larkOnExecFinished(r.Discussion, execID, store.ExecCancelled, reason)
+		case store.TaskStopStoppedActive:
+			h.d.cancelOriginTasksForExecBy(r.Discussion, execID, reason, "", "")
+			if r.Worker != "" {
+				h.d.perms.CancelTerminal(r.Worker)
+				if r.ShouldDestroyWorker {
+					h.d.destroyTerminal(r.Worker, 2*time.Second)
+				}
+			}
+			h.d.taskNotify()
+			h.d.discKick()
+			h.d.larkOnExecFinished(r.Discussion, execID, store.ExecStopped, reason)
+		}
+		return r, nil
+	})
+	return res, err
+}
+
 // ResolveBot 按 ID 或名字查全局机器人（供飞书 `/bot` 切换本会话机器人）。
 func (h larkHost) ResolveBot(sel string) (string, string, error) {
 	r, err := h.d.store.FindBot(strings.TrimPrefix(strings.TrimSpace(sel), "@"))
@@ -1066,6 +1167,22 @@ func (h larkHost) CheckAndRecordExternalQuota(botID, callerOpenID string, maxCon
 	return nil
 }
 
+func (h larkHost) ExecutionSnapshotDetailed(execID string) (lark.ExecSnap, bool, error) {
+	x, err := h.d.store.Execution(execID)
+	if errors.Is(err, store.ErrNotFound) {
+		return lark.ExecSnap{}, false, nil
+	}
+	if err != nil {
+		return lark.ExecSnap{}, false, err
+	}
+	snap, ok := h.ExecutionSnapshot(execID)
+	if !ok {
+		return lark.ExecSnap{}, false, nil
+	}
+	snap.Trust = x.Trust
+	return snap, true, nil
+}
+
 func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {
 	x, err := h.d.store.Execution(execID)
 	if err != nil {
@@ -1082,6 +1199,7 @@ func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {
 		EndedAt:         x.EndedAt,
 		PendingApproval: store.ExecActive(x.State) && h.d.perms.HasPending(x.Worker),
 		IsExternal:      x.Trust == store.TrustExternal,
+		Trust:           x.Trust,
 	}
 	cfgModel, cfgEffort := x.Model, x.Effort
 	if m, err := h.d.store.Member(x.Member); err == nil {
@@ -1197,17 +1315,20 @@ func (h larkHost) ExecutionForTerminal(termID string) (lark.ExecSnap, bool) {
 	return lark.ExecSnap{}, false
 }
 
-func (h larkHost) tightenTaskDiscussionWorkers(discKey string) {
+func (h larkHost) tightenTaskDiscussionWorkers(discKey string) error {
 	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
 	if err != nil {
-		return
+		return err
 	}
 	defer finish()
 	members, err := h.d.store.Members(discKey)
 	if err != nil {
-		return
+		return err
 	}
-	execs, _ := h.d.store.Executions(discKey)
+	execs, err := h.d.store.Executions(discKey)
+	if err != nil {
+		return err
+	}
 	runningByMember := map[string]bool{}
 	for _, x := range execs {
 		if store.ExecActive(x.State) {
@@ -1215,6 +1336,10 @@ func (h larkHost) tightenTaskDiscussionWorkers(discKey string) {
 		}
 	}
 	for _, m := range members {
+		// 无论成员是否空闲，先清除原生会话恢复 ID 并标记待轮换，防止跨信任降级后恢复高权上下文。
+		if cerr := h.d.store.ClearMemberNativeSession(m.ID); cerr != nil {
+			return cerr
+		}
 		if m.Worker == "" && m.TaskID == "" && !runningByMember[m.ID] {
 			continue
 		}
@@ -1229,8 +1354,11 @@ func (h larkHost) tightenTaskDiscussionWorkers(discKey string) {
 		}
 		nextM := m
 		nextM.ApplyPending = true
-		_, _, _ = h.d.commitMemberConfig(m, nextM)
+		if _, _, cerr := h.d.commitMemberConfig(m, nextM); cerr != nil {
+			return cerr
+		}
 	}
+	return nil
 }
 
 func (h larkHost) SaveCard(c store.LarkCard) error { return h.d.store.SaveLarkCard(c) }
@@ -1363,6 +1491,10 @@ func (h larkHost) QuestionSnapshot(questionID string) (lark.QuestionSnap, bool) 
 	}
 	return snap, true
 }
+func (h larkHost) HasEvent(botID, eventKey string) (bool, error) {
+	return h.d.store.HasLarkEvent(botID, eventKey)
+}
+
 func (h larkHost) MarkEvent(botID, eventKey string) (bool, error) {
 	return h.d.store.MarkLarkEvent(botID, eventKey, time.Now())
 }
@@ -1939,6 +2071,13 @@ func (h larkHost) SaveTaskRun(r store.LarkTaskRun) error {
 	return h.d.store.SaveLarkTaskRun(r)
 }
 
+func (h larkHost) SaveTaskRunCAS(r store.LarkTaskRun, expectedGen int64) error {
+	if h.d.store == nil {
+		return nil
+	}
+	return h.d.store.SaveLarkTaskRunCAS(r, expectedGen)
+}
+
 func (h larkHost) GetTaskRun(botID, taskGUID string) (store.LarkTaskRun, error) {
 	if h.d.store == nil {
 		return store.LarkTaskRun{}, store.ErrNotFound
@@ -1958,6 +2097,34 @@ func (h larkHost) ListTaskRunsByStates(botID string, states ...string) ([]store.
 		return nil, nil
 	}
 	return h.d.store.ListLarkTaskRunsByStates(botID, states...)
+}
+
+func (h larkHost) ListTaskRunsForReconcile(botID string) ([]store.LarkTaskRun, error) {
+	if h.d.store == nil {
+		return nil, nil
+	}
+	return h.d.store.ListLarkTaskRunsForReconcile(botID)
+}
+
+func (h larkHost) GetTaskCommand(botID, taskGUID, executionID string) (store.LarkTaskCommand, error) {
+	if h.d.store == nil {
+		return store.LarkTaskCommand{}, store.ErrNotFound
+	}
+	return h.d.store.GetLarkTaskCommand(botID, taskGUID, executionID)
+}
+
+func (h larkHost) SaveTaskCommand(c store.LarkTaskCommand) error {
+	if h.d.store == nil {
+		return nil
+	}
+	return h.d.store.SaveLarkTaskCommand(c)
+}
+
+func (h larkHost) GetTaskExecResult(execID string) (store.LarkTaskExecResult, error) {
+	if h.d.store == nil {
+		return store.LarkTaskExecResult{}, store.ErrNotFound
+	}
+	return h.d.store.GetLarkTaskExecResult(execID)
 }
 
 func (h larkHost) TaskDeliveryAllowedRoots(discKey, workspaceID string) []string {

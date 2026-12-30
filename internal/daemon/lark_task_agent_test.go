@@ -292,3 +292,67 @@ func TestLarkTaskBindingDowngradesOwnerPermissionOnExternalComment(t *testing.T)
 		t.Fatalf("starting owner worker must retain ApplyPending=true after BindWorker, got %+v err=%v", mAfterBind, err)
 	}
 }
+
+func TestLarkTaskEnqueueIdempotentStopAndNativeSessionClear(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	botCfg := lark.NormalizeBot(lark.BotConfig{
+		ID:          "lbot_ctrl_daemon",
+		Name:        "Keke",
+		Profile:     "cli_test",
+		Enabled:     true,
+		WorkspaceID: w.ID,
+		TaskAgent: &lark.TaskAgentConfig{
+			Enabled:      true,
+			WorkspaceID:  w.ID,
+			TrustPolicy:  lark.TaskTrustAllowlist,
+			AllowedUsers: []string{"ou_ext"},
+		},
+	})
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		OwnerOpenID:   "ou_owner",
+		Bots:          []lark.BotConfig{botCfg},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := larkHost{d: d}
+	b, err := h.EnsureDiscussion(botCfg.EffectiveForTask(true), lark.TaskChatID("guid_idem"), "task", "受控测试", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 稳定 clientID 重复入队返回同一个 execID，绝不双派
+	x1, err := h.EnqueueTaskOnce(b, "lark-task-idem-1", "测试正文", "[Feishu Task]", nil, true, "ou_owner", "cli_test", "")
+	if err != nil || x1 == "" {
+		t.Fatalf("EnqueueTaskOnce #1: x1=%q err=%v", x1, err)
+	}
+	x1Dup, err := h.EnqueueTaskOnce(b, "lark-task-idem-1", "测试正文", "[Feishu Task]", nil, true, "ou_owner", "cli_test", "")
+	if err != nil || x1Dup != x1 {
+		t.Fatalf("EnqueueTaskOnce dup = (%q, %v), want %q", x1Dup, err, x1)
+	}
+
+	// 2. 条件停止精确取消/停掉该 execID
+	stopRes, err := h.StopTaskExecIfCurrent(x1, "stopped by test")
+	if err != nil {
+		t.Fatalf("StopTaskExecIfCurrent: %v", err)
+	}
+	if stopRes.Outcome != store.TaskStopCancelled && stopRes.Outcome != store.TaskStopStoppedActive {
+		t.Fatalf("unexpected stop outcome: %+v", stopRes)
+	}
+
+	// 3. 写入 native_session_id 后由外部评论触发降级：必须清除 native_session_id 防跨信任复用上下文
+	if err := d.store.UpdateMemberNativeSession(b.MemberID, "antigravity", "sess_owner_priv", "/tmp/t.jsonl", w.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.EnsureDiscussion(botCfg.EffectiveForTask(false), lark.TaskChatID("guid_idem"), "task", "受控测试", false); err != nil {
+		t.Fatal(err)
+	}
+	mAfter, err := d.store.Member(b.MemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mAfter.NativeSessionID != "" {
+		t.Fatalf("external downgrade must clear NativeSessionID, got %q", mAfter.NativeSessionID)
+	}
+}

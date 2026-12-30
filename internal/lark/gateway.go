@@ -41,9 +41,10 @@ type ExecSnap struct {
 	Draft           string
 	Subagents       int
 	TraceCount      int
-	ContextPct      *int // 会话上下文占用百分比（0-100）；nil 表示未知或不支持
-	PendingApproval bool // 当前轮次正挂起等待管理员审批
-	IsExternal      bool // 当前轮次由非主人外部发起（进度卡采用脱敏模板）
+	ContextPct      *int   // 会话上下文占用百分比（0-100）；nil 表示未知或不支持
+	PendingApproval bool   // 当前轮次正挂起等待管理员审批
+	IsExternal      bool   // 当前轮次由非主人外部发起（进度卡采用脱敏模板）
+	Trust           string // 持久化执行信任级（owner | external | ""），用于肯定性主人证据校验
 }
 
 // execCardTitle 是执行相关卡片的标题：优先显示实际答题的成员/角色名，未配置成员名时回退到机器人应用名，
@@ -393,6 +394,7 @@ type botRunner struct {
 	lastTaskDisconnectAt time.Time
 	lastErr              string
 	taskLastErr          string
+	taskWriteErr         string
 	taskErrKind          string
 	ident                BotIdentity
 	identTriedAt         time.Time
@@ -575,39 +577,42 @@ type Gateway struct {
 	reconnectCatchupMaxWindow  time.Duration                                                   // 断线重连补偿拉取的最大回溯窗口；默认 2h
 	reconnectCatchupRetryDelay time.Duration                                                   // 唤醒瞬间拉取失败时的单次重试间隔；默认 15s
 
-	mu                sync.Mutex
-	parentCtx         context.Context
-	stopCtx           context.Context
-	stopCancel        context.CancelFunc
-	cfg               Config
-	profileOwners     map[string]string // profile -> 按应用命名空间探测并缓存的主人 open_id
-	runners           map[string]*botRunner
-	chatWatermarks    map[string]time.Time                  // botID:chatID -> 内存水位兜底（无持久 Host 时使用）
-	activeCards       map[string]*activeCard                // execID -> 正在轮询更新的进度卡
-	promptBriefs      map[string]string                     // execID -> 原提问简短摘要，供重试后继续带出引用简介
-	resultBodies      map[string]string                     // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
-	resultActionLocks map[string]*resultActionLock          // execID -> 串行化单张结果卡的按钮点击、回滚与 PatchCard
-	inlineActions     map[string]*inlineActionRef           // followUpExecID -> 原地单卡收口的快捷按钮上下文
-	activePerms       map[string]*activePerm                // permID -> 正在等待审批的权限卡
-	permNotifyFailed  map[string]bool                       // execID -> 最近一次飞书审批卡发送失败标记（用于原会话进度卡提示）
-	qCards            map[string]questionMem                // questionID -> 提问卡片上下文
-	patchingQ         map[string]bool                       // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
-	staged            map[stagedKey]*stagedBatch            // 单聊纯附件暂存，等待后续指令一并提交
-	debounced         map[stagedKey]*debounceBatch          // 连续短文本入站防抖缓存
-	ctxIngested       map[string]*ctxWatermark              // bindingKey -> 最近已入库 Posse 的飞书群消息 ID（用于群聊上下文增量截断）
-	chatNames         map[string]*chatNameCacheSlot         // profile -> 已加入飞书群名称缓存（用于动态群标题与侧栏展示）
-	chatMembers       map[string]*chatNameCacheSlot         // profile\0chatID -> 飞书群成员/机器人显示名缓存
-	senderNames       map[string]map[string]senderNameEntry // profile -> (senderID -> 带 TTL 的显示名缓存)
-	senderMisses      map[string]time.Time                  // profile\0senderID -> 按消息兜底查名失败冷却
-	userState         map[string]*userChatState             // botID:chatID -> 个人分身轮询游标与安全阀状态
-	userDrafts        map[string]*UserDraft                 // draftID -> 个人分身待审/历史草稿
-	userRetries       map[string]userRetryMeta              // execID -> 个人分身门禁重写上下文
-	userPolledRecent  map[string]userRecentSlot             // botID:chatID -> 本轮轮询拉回的近期消息缓存（供 fetchGroupContext 复用）
-	sendingDrafts     map[string]bool                       // draftID -> 正在执行 ApproveUserDraft 发送，防并发双发
-	userInFlight      map[string]int                        // botID:chatID -> 正在途发送计数，辅助识别真人手打
-	taskLocks         map[string]*sync.Mutex                // botID\0taskGUID -> 串行化单任务的事件入站与回写
-	activeTaskExecs   map[string]*activeTaskExec            // execID -> 正在节流上报飞书任务步骤的执行
-	loopCancel        context.CancelFunc
+	mu                  sync.Mutex
+	parentCtx           context.Context
+	stopCtx             context.Context
+	stopCancel          context.CancelFunc
+	cfg                 Config
+	profileOwners       map[string]string // profile -> 按应用命名空间探测并缓存的主人 open_id
+	runners             map[string]*botRunner
+	chatWatermarks      map[string]time.Time                  // botID:chatID -> 内存水位兜底（无持久 Host 时使用）
+	activeCards         map[string]*activeCard                // execID -> 正在轮询更新的进度卡
+	promptBriefs        map[string]string                     // execID -> 原提问简短摘要，供重试后继续带出引用简介
+	resultBodies        map[string]string                     // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
+	resultActionLocks   map[string]*resultActionLock          // execID -> 串行化单张结果卡的按钮点击、回滚与 PatchCard
+	inlineActions       map[string]*inlineActionRef           // followUpExecID -> 原地单卡收口的快捷按钮上下文
+	activePerms         map[string]*activePerm                // permID -> 正在等待审批的权限卡
+	permNotifyFailed    map[string]bool                       // execID -> 最近一次飞书审批卡发送失败标记（用于原会话进度卡提示）
+	qCards              map[string]questionMem                // questionID -> 提问卡片上下文
+	patchingQ           map[string]bool                       // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
+	staged              map[stagedKey]*stagedBatch            // 单聊纯附件暂存，等待后续指令一并提交
+	debounced           map[stagedKey]*debounceBatch          // 连续短文本入站防抖缓存
+	ctxIngested         map[string]*ctxWatermark              // bindingKey -> 最近已入库 Posse 的飞书群消息 ID（用于群聊上下文增量截断）
+	chatNames           map[string]*chatNameCacheSlot         // profile -> 已加入飞书群名称缓存（用于动态群标题与侧栏展示）
+	chatMembers         map[string]*chatNameCacheSlot         // profile\0chatID -> 飞书群成员/机器人显示名缓存
+	senderNames         map[string]map[string]senderNameEntry // profile -> (senderID -> 带 TTL 的显示名缓存)
+	senderMisses        map[string]time.Time                  // profile\0senderID -> 按消息兜底查名失败冷却
+	userState           map[string]*userChatState             // botID:chatID -> 个人分身轮询游标与安全阀状态
+	userDrafts          map[string]*UserDraft                 // draftID -> 个人分身待审/历史草稿
+	userRetries         map[string]userRetryMeta              // execID -> 个人分身门禁重写上下文
+	userPolledRecent    map[string]userRecentSlot             // botID:chatID -> 本轮轮询拉回的近期消息缓存（供 fetchGroupContext 复用）
+	sendingDrafts       map[string]bool                       // draftID -> 正在执行 ApproveUserDraft 发送，防并发双发
+	userInFlight        map[string]int                        // botID:chatID -> 正在途发送计数，辅助识别真人手打
+	taskLocks           map[string]*sync.Mutex                // botID\0taskGUID -> 串行化单任务的事件入站与回写
+	taskPrepCancels     map[string]taskPrepEntry              // botID\0taskGUID -> 正在进行的准备阶段可取消句柄
+	activeTaskExecs     map[string]*activeTaskExec            // execID -> 正在节流上报飞书任务步骤的执行
+	memTaskCmds         map[string]store.LarkTaskCommand      // 仅当 host 未实现 taskControlledStore 时的内存兜底
+	lastTaskReconcileAt time.Time                             // 上次周期性检查飞书任务待补偿记录的时间
+	loopCancel          context.CancelFunc
 }
 
 type userRecentSlot struct {
@@ -1298,7 +1303,7 @@ func (g *Gateway) Status() []BotStatus {
 			}
 			st.TestCardVerified = r.testCardVerified
 			st.LastError = r.lastErr
-			st.TaskLastError = r.taskLastErr
+			st.TaskLastError = firstNonEmpty(r.taskLastErr, r.taskWriteErr)
 			taskErrKind := r.taskErrKind
 			r.mu.Unlock()
 			switch {
@@ -4901,6 +4906,9 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 		return
 	}
 	if strings.EqualFold(binding.ChatType, "task") {
+		if !bot.TaskAgentEnabled() {
+			return
+		}
 		g.onTaskExecFinished(discKey, execID, outcome, body, binding, bot)
 		return
 	}
@@ -5346,6 +5354,9 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 		return
 	}
 	if strings.EqualFold(binding.ChatType, "task") {
+		if !bot.TaskAgentEnabled() {
+			return
+		}
 		g.onTaskQuestion(discKey, execID, questionID, agentName, question, choices, multi, binding, bot)
 		return
 	}

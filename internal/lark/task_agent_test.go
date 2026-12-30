@@ -192,11 +192,38 @@ type fakeTaskClient struct {
 		guid     string
 		status   int
 		progress string
+		wctx     TaskWriteContext
 	}
-	stepAppends    []TaskStep
+	progressPatches []struct {
+		guid     string
+		progress string
+		wctx     TaskWriteContext
+	}
+	commandResults []struct {
+		guid        string
+		executionID string
+		action      int
+		result      int
+		reason      string
+	}
+	execStates []struct {
+		guid        string
+		executionID string
+		state       int
+		reason      string
+	}
+	stepAppends []struct {
+		steps []TaskStep
+		wctx  TaskWriteContext
+	}
+	commentCtxs    []TaskWriteContext
 	textDeliveries []string
+	textDelivCtxs  []TaskWriteContext
 	uploads        []string
+	uploadCtxs     []TaskWriteContext
 	commentSeq     int
+	failCommentErr error
+	failStateErr   error
 }
 
 func (f *fakeTaskClient) RegisterTaskAgent(_ context.Context, _ string) (TaskAgentInfo, error) {
@@ -232,30 +259,48 @@ func (f *fakeTaskClient) GetTaskComment(_ context.Context, _, id string) (TaskCo
 func (f *fakeTaskClient) DownloadTaskAttachment(_ context.Context, _ string, _ TaskAttachment, _ string) (string, error) {
 	return "", nil
 }
-func (f *fakeTaskClient) PatchTaskAgentStatus(_ context.Context, _, guid string, status int, progress string) error {
+func (f *fakeTaskClient) PatchTaskAgentStatus(_ context.Context, _, guid string, status int, progress string, wctx TaskWriteContext) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.statusPatches = append(f.statusPatches, struct {
 		guid     string
 		status   int
 		progress string
-	}{guid, status, progress})
+		wctx     TaskWriteContext
+	}{guid, status, progress, wctx})
 	t := f.tasks[guid]
 	t.AgentTaskStatus = status
 	f.tasks[guid] = t
 	return nil
 }
-func (f *fakeTaskClient) AppendTaskSteps(_ context.Context, _, _, _ string, steps []TaskStep) error {
+func (f *fakeTaskClient) PatchTaskProgress(_ context.Context, _, guid, progress string, wctx TaskWriteContext) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.stepAppends = append(f.stepAppends, steps...)
+	f.progressPatches = append(f.progressPatches, struct {
+		guid     string
+		progress string
+		wctx     TaskWriteContext
+	}{guid, progress, wctx})
 	return nil
 }
-func (f *fakeTaskClient) CreateTaskComment(_ context.Context, _, guid, content string) (string, error) {
+func (f *fakeTaskClient) AppendTaskSteps(_ context.Context, _, _, _ string, steps []TaskStep, wctx TaskWriteContext) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.stepAppends = append(f.stepAppends, struct {
+		steps []TaskStep
+		wctx  TaskWriteContext
+	}{append([]TaskStep(nil), steps...), wctx})
+	return nil
+}
+func (f *fakeTaskClient) CreateTaskComment(_ context.Context, _, guid, content string, wctx TaskWriteContext) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failCommentErr != nil {
+		return "", f.failCommentErr
+	}
 	f.commentSeq++
 	id := "cmt_bot_" + string(rune('0'+f.commentSeq))
+	f.commentCtxs = append(f.commentCtxs, wctx)
 	f.comments[guid] = append(f.comments[guid], TaskComment{
 		ID:        id,
 		Content:   content,
@@ -264,31 +309,82 @@ func (f *fakeTaskClient) CreateTaskComment(_ context.Context, _, guid, content s
 	})
 	return id, nil
 }
-func (f *fakeTaskClient) AppendTaskTextDeliveries(_ context.Context, _, _ string, urls []string) error {
+func (f *fakeTaskClient) AppendTaskTextDeliveries(_ context.Context, _, _ string, urls []string, wctx TaskWriteContext) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.textDeliveries = append(f.textDeliveries, urls...)
+	f.textDelivCtxs = append(f.textDelivCtxs, wctx)
 	return nil
 }
-func (f *fakeTaskClient) UploadTaskDelivery(_ context.Context, _, _, filePath string) error {
+func (f *fakeTaskClient) UploadTaskDelivery(_ context.Context, _, _, filePath string, wctx TaskWriteContext) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.uploads = append(f.uploads, filePath)
+	f.uploadCtxs = append(f.uploadCtxs, wctx)
+	return nil
+}
+func (f *fakeTaskClient) ReportTaskCommandResult(_ context.Context, _, guid, executionID string, action, result int, reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commandResults = append(f.commandResults, struct {
+		guid        string
+		executionID string
+		action      int
+		result      int
+		reason      string
+	}{guid, executionID, action, result, reason})
+	return nil
+}
+func (f *fakeTaskClient) ReportTaskExecutionState(_ context.Context, _, guid, executionID string, state int, reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failStateErr != nil {
+		return f.failStateErr
+	}
+	f.execStates = append(f.execStates, struct {
+		guid        string
+		executionID string
+		state       int
+		reason      string
+	}{guid, executionID, state, reason})
+	t := f.tasks[guid]
+	switch state {
+	case TaskExecStateRunning:
+		t.AgentTaskStatus = TaskAgentStatusInProgress
+	case TaskExecStateBlocked:
+		t.AgentTaskStatus = TaskAgentStatusWaitingHuman
+	case TaskExecStateCompleted:
+		t.AgentTaskStatus = TaskAgentStatusCompleted
+		t.Status = "done"
+	case TaskExecStateStopped, TaskExecStateFailed:
+		t.AgentTaskStatus = TaskAgentStatusPending
+	}
+	f.tasks[guid] = t
 	return nil
 }
 
 type fakeTaskHost struct {
 	*fakeHost
-	taskMu   sync.Mutex
-	taskRuns map[string]store.LarkTaskRun
-	wsDirs   map[string]string
+	taskMu      sync.Mutex
+	taskRuns    map[string]store.LarkTaskRun
+	taskCmds    map[string]store.LarkTaskCommand
+	execResults map[string]store.LarkTaskExecResult
+	clientExecs map[string]string
+	execSeq     int
+	stoppedIDs  []string
+	stopOutcome store.TaskStopOutcome
+	wsDirs      map[string]string
 }
 
 func newFakeTaskHost() *fakeTaskHost {
 	return &fakeTaskHost{
-		fakeHost: newFakeHost(),
-		taskRuns: map[string]store.LarkTaskRun{},
-		wsDirs:   map[string]string{},
+		fakeHost:    newFakeHost(),
+		taskRuns:    map[string]store.LarkTaskRun{},
+		taskCmds:    map[string]store.LarkTaskCommand{},
+		execResults: map[string]store.LarkTaskExecResult{},
+		clientExecs: map[string]string{},
+		stopOutcome: store.TaskStopStoppedActive,
+		wsDirs:      map[string]string{},
 	}
 }
 
@@ -311,7 +407,30 @@ func (h *fakeTaskHost) SyncTarget(discKey, execID string, followRoot bool) (stor
 func (h *fakeTaskHost) SaveTaskRun(r store.LarkTaskRun) error {
 	h.taskMu.Lock()
 	defer h.taskMu.Unlock()
+	if r.Generation <= 0 {
+		r.Generation = 1
+	}
 	h.taskRuns[r.BotID+"\x00"+r.TaskGUID] = r
+	return nil
+}
+func (h *fakeTaskHost) SaveTaskRunCAS(r store.LarkTaskRun, expectedGen int64) error {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	key := r.BotID + "\x00" + r.TaskGUID
+	cur, ok := h.taskRuns[key]
+	if expectedGen == 0 {
+		if ok {
+			return store.ErrConflict
+		}
+	} else {
+		if !ok || cur.Generation != expectedGen {
+			return store.ErrConflict
+		}
+	}
+	if r.Generation <= 0 {
+		r.Generation = 1
+	}
+	h.taskRuns[key] = r
 	return nil
 }
 func (h *fakeTaskHost) GetTaskRun(botID, taskGUID string) (store.LarkTaskRun, error) {
@@ -343,6 +462,116 @@ func (h *fakeTaskHost) ListTaskRunsByStates(botID string, states ...string) ([]s
 		}
 	}
 	return out, nil
+}
+func (h *fakeTaskHost) ListTaskRunsForReconcile(botID string) ([]store.LarkTaskRun, error) {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	var out []store.LarkTaskRun
+	for _, r := range h.taskRuns {
+		if botID != "" && r.BotID != botID {
+			continue
+		}
+		if r.State == store.LarkTaskRunClosed {
+			continue
+		}
+		if slices.Contains([]string{store.LarkTaskRunReceived, store.LarkTaskRunRunning, store.LarkTaskRunWaitingHuman}, r.State) ||
+			(r.StopRequested && r.ConfirmedTerminalState == "") ||
+			(!r.ResultApplied && r.ConfirmedTerminalState == "" && r.CurrentExecID != "") {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+func (h *fakeTaskHost) GetTaskCommand(botID, taskGUID, executionID string) (store.LarkTaskCommand, error) {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	c, ok := h.taskCmds[botID+"\x00"+taskGUID+"\x00"+executionID]
+	if !ok {
+		return store.LarkTaskCommand{}, store.ErrNotFound
+	}
+	return c, nil
+}
+func (h *fakeTaskHost) SaveTaskCommand(c store.LarkTaskCommand) error {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	key := c.BotID + "\x00" + c.TaskGUID + "\x00" + c.ExecutionID
+	prev := h.taskCmds[key]
+	if prev.StopSeen {
+		c.StopSeen = true
+	}
+	if prev.StartReported {
+		c.StartReported = true
+	}
+	if prev.StopReported {
+		c.StopReported = true
+	}
+	if prev.TerminalReported {
+		c.TerminalReported = true
+	}
+	if c.StartDecision == "" {
+		c.StartDecision = prev.StartDecision
+	}
+	if c.StopDecision == "" {
+		c.StopDecision = prev.StopDecision
+	}
+	if c.SupersededBy == "" {
+		c.SupersededBy = prev.SupersededBy
+	}
+	if c.TerminalState == "" {
+		c.TerminalState = prev.TerminalState
+	}
+	h.taskCmds[key] = c
+	return nil
+}
+func (h *fakeTaskHost) GetTaskExecResult(execID string) (store.LarkTaskExecResult, error) {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	r, ok := h.execResults[execID]
+	if !ok {
+		return store.LarkTaskExecResult{}, store.ErrNotFound
+	}
+	return r, nil
+}
+func (h *fakeTaskHost) EnqueueTaskOnce(b store.LarkBinding, clientID, body, metaHeader string, attachments []string, isOwner bool, _, _, _ string) (string, error) {
+	h.taskMu.Lock()
+	if clientID != "" {
+		if existing, ok := h.clientExecs[clientID]; ok {
+			h.taskMu.Unlock()
+			return existing, nil
+		}
+	}
+	h.taskMu.Unlock()
+	_, err := h.PostFromLark(b, body, metaHeader, attachments, isOwner)
+	if err != nil {
+		return "", err
+	}
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	h.execSeq++
+	id := "x_task_" + string(rune('0'+h.execSeq))
+	if clientID != "" {
+		h.clientExecs[clientID] = id
+	}
+	return id, nil
+}
+func (h *fakeTaskHost) StopTaskExecIfCurrent(execID, _ string) (store.TaskStopResult, error) {
+	h.taskMu.Lock()
+	defer h.taskMu.Unlock()
+	h.stoppedIDs = append(h.stoppedIDs, execID)
+	out := h.stopOutcome
+	if out == "" {
+		out = store.TaskStopStoppedActive
+	}
+	return store.TaskStopResult{Outcome: out}, nil
+}
+func (h *fakeTaskHost) ExecutionSnapshotDetailed(execID string) (ExecSnap, bool, error) {
+	snap, ok := h.ExecutionSnapshot(execID)
+	return snap, ok, nil
+}
+func (h *fakeTaskHost) HasEvent(botID, eventKey string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.events[botID+"\x00"+eventKey], nil
 }
 
 func TestTaskAgentFullLifecycleAndAntiLoop(t *testing.T) {
@@ -837,24 +1066,34 @@ func TestTaskAgentAssignAndStatusTrigger(t *testing.T) {
 		t.Fatalf("task_summary_update must not dispatch, got posted=%d", len(host.posted))
 	}
 
-	// 5. 未知状态触发事件（如点击「开始执行」）：仅在 agent_task_status=1 时派发，草稿状态=0 不误触发。
+	// 5. 未知事件类型必须明确拒绝（避免将未知或 STOP 事件误当启动触发）；
+	//    受控点击「立即执行」通过 task_agent_start + execution_id + action=START 触发。
 	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
 		EventID:    "ev_status_draft",
 		TaskGUID:   "guid_status_draft",
 		AppID:      "cli_test",
 		EventTypes: []string{"agent_task_status_update"},
 	})
-	if len(host.posted) != 1 {
-		t.Fatalf("unknown status event on draft (agent_task_status=0) must not dispatch, got posted=%d", len(host.posted))
-	}
 	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
-		EventID:    "ev_status_start",
+		EventID:    "ev_status_unknown",
 		TaskGUID:   "guid_status_evt",
 		AppID:      "cli_test",
 		EventTypes: []string{"agent_task_status_update"},
 	})
+	if len(host.posted) != 1 {
+		t.Fatalf("unknown event types must not dispatch, got posted=%d", len(host.posted))
+	}
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:     "ev_ctrl_start",
+		TaskGUID:    "guid_status_evt",
+		AppID:       "cli_test",
+		ExecutionID: "exec_ctrl_1",
+		Action:      "START",
+		CreateTime:  "1798620000001",
+		EventTypes:  []string{"task_agent_start"},
+	})
 	if len(host.posted) != 2 {
-		t.Fatalf("unknown status event with agent_task_status=1 should dispatch, got posted=%d", len(host.posted))
+		t.Fatalf("task_agent_start with execution_id+START should dispatch, got posted=%d", len(host.posted))
 	}
 
 	// 6. 带提醒的任务在 task_assignees_update 时延后到 task_reminder_fire，且不被提前锁死。
@@ -875,5 +1114,428 @@ func TestTaskAgentAssignAndStatusTrigger(t *testing.T) {
 	})
 	if len(host.posted) != 3 {
 		t.Fatalf("reminder task must dispatch on task_reminder_fire, got posted=%d", len(host.posted))
+	}
+}
+
+func TestTaskAgentControlledProtocolLifecycleAndReRun(t *testing.T) {
+	// 1. ParseTaskEvent 解析受控字段（execution_id / action）并拒绝冲突载荷
+	rawStart := `{"schema":"2.0","header":{"event_id":"ev_s1","create_time":"1798620550000","app_id":"cli_test"},"event":{"task_guid":"guid_ctrl","event_types":["task_agent_start"],"execution_id":"run_1","action":"START"}}`
+	ev, ok := ParseTaskEvent([]byte(rawStart))
+	if !ok || ev.ExecutionID != "run_1" || ev.Action != "START" || ev.CreateTime != "1798620550000" {
+		t.Fatalf("ParseTaskEvent controlled START failed: %+v ok=%v", ev, ok)
+	}
+	conflict := `{"event":{"task_guid":"g1","execution_id":"e1"},"event_id":"ev_bad","task_guid":"g2"}`
+	if _, ok := ParseTaskEvent([]byte(conflict)); ok {
+		t.Fatal("expected ParseTaskEvent to reject conflicting task_guid")
+	}
+
+	wsDir := t.TempDir()
+	reportFile := filepath.Join(wsDir, "out.md")
+	if err := os.WriteFile(reportFile, []byte("# report"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &fakeTaskClient{
+		tasks: map[string]TaskDetail{
+			"guid_ctrl": {
+				GUID:            "guid_ctrl",
+				TaskID:          "t105197",
+				Summary:         "测试 Posse 你回复一下 ok",
+				Status:          "done", // 受控 START 必须允许对曾完成任务再次点击执行
+				AgentTaskStatus: TaskAgentStatusPending,
+				Creator:         TaskMember{ID: "ou_bot_owner", Type: "user"},
+				Members: []TaskMember{
+					{ID: "cli_test", Type: "app", Role: "assignee"},
+				},
+			},
+		},
+		comments: map[string][]TaskComment{},
+	}
+	host := newFakeTaskHost()
+	host.wsDirs["w_1"] = wsDir
+	gw := NewGateway(t.TempDir(), client, host)
+	bot := NormalizeBot(BotConfig{
+		ID:          "b_ctrl",
+		Name:        "Keke",
+		Profile:     "cli_test",
+		OwnerOpenID: "ou_bot_owner", // 多 profile 独立 ownerOpenID（与全局 OwnerOpenID 不同）
+		Enabled:     true,
+		WorkspaceID: "w_1",
+		TaskAgent: &TaskAgentConfig{
+			Enabled:           true,
+			WorkspaceID:       "w_1",
+			TrustPolicy:       TaskTrustOwnerOnly,
+			AckComment:        true, // 受控模式下即使配置为 true 也不应发刷屏接单评论
+			AllowFileDelivery: true,
+		},
+	})
+	gw.Reload(Config{SchemaVersion: CurrentSchemaVersion, OwnerOpenID: "ou_other_global", Bots: []BotConfig{bot}})
+
+	// 2. 触发首轮受控 START (run_1)
+	gw.HandleTaskEvent(context.Background(), bot, ev)
+	if len(host.posted) != 1 {
+		t.Fatalf("expected 1 dispatched message, got %d", len(host.posted))
+	}
+	if len(client.statusPatches) != 0 {
+		t.Fatalf("controlled mode must NEVER patch agent_task_status, got %+v", client.statusPatches)
+	}
+	if len(client.comments["guid_ctrl"]) != 0 {
+		t.Fatalf("controlled mode must NOT send ack comment, got %+v", client.comments["guid_ctrl"])
+	}
+	if len(client.commandResults) != 1 || client.commandResults[0].action != TaskCommandActionStart || client.commandResults[0].result != TaskCommandResultAccepted || client.commandResults[0].executionID != "run_1" {
+		t.Fatalf("expected START ACCEPTED for run_1, got %+v", client.commandResults)
+	}
+	if len(client.execStates) != 1 || client.execStates[0].state != TaskExecStateRunning || client.execStates[0].executionID != "run_1" {
+		t.Fatalf("expected RUNNING for run_1, got %+v", client.execStates)
+	}
+	if len(client.progressPatches) != 1 || client.progressPatches[0].wctx.ExecutionID != "run_1" {
+		t.Fatalf("expected progress patch with run_1, got %+v", client.progressPatches)
+	}
+
+	// 3. 受控轮次返回 need_help -> 写提问评论（带 run_1）+ 报 BLOCKED（无 status patch）
+	run1, err := host.GetTaskRun("b_ctrl", "guid_ctrl")
+	if err != nil || run1.ExecutionID != "run_1" || !run1.StartAccepted {
+		t.Fatalf("unexpected run1: %+v err=%v", run1, err)
+	}
+	gw.OnExecFinished(run1.DiscussionKey, run1.CurrentExecID, "done", "请确认是否继续？\n```posse-task\n{\"status\":\"need_help\",\"question\":\"确认继续吗？\"}\n```")
+	run1, _ = host.GetTaskRun("b_ctrl", "guid_ctrl")
+	if run1.State != store.LarkTaskRunWaitingHuman || !run1.TurnFinished {
+		t.Fatalf("expected waiting_human with turnFinished=true, got %+v", run1)
+	}
+	if len(client.commentCtxs) != 1 || client.commentCtxs[0].ExecutionID != "run_1" {
+		t.Fatalf("need_help comment must carry execution_id=run_1, got %+v", client.commentCtxs)
+	}
+	if client.execStates[len(client.execStates)-1].state != TaskExecStateBlocked {
+		t.Fatalf("expected BLOCKED state, got %+v", client.execStates)
+	}
+
+	// 4. 用户评论回复 -> 沿用同一 execution_id=run_1 续跑，报 RUNNING
+	client.comments["guid_ctrl"] = append(client.comments["guid_ctrl"], TaskComment{
+		ID:        "cmt_user_continue",
+		Content:   "继续",
+		Creator:   TaskMember{ID: "ou_bot_owner", Type: "user"},
+		CreatedAt: time.Now().Add(time.Second).Format(time.RFC3339Nano),
+	})
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_cmt_cont",
+		TaskGUID:   "guid_ctrl",
+		CommentID:  "cmt_user_continue",
+		EventTypes: []string{"task_comment_create"},
+	})
+	runCont, _ := host.GetTaskRun("b_ctrl", "guid_ctrl")
+	if runCont.ExecutionID != "run_1" || runCont.State != store.LarkTaskRunRunning || runCont.CurrentExecID == run1.CurrentExecID {
+		t.Fatalf("controlled continuation must reuse run_1 with new execID, got %+v", runCont)
+	}
+	if client.execStates[len(client.execStates)-1].state != TaskExecStateRunning {
+		t.Fatalf("expected RUNNING after controlled reply, got %+v", client.execStates)
+	}
+
+	// 5. 续跑完成（含链接与文件交付）-> 全写接口均携带 run_1，报 COMPLETED
+	gw.OnExecFinished(runCont.DiscussionKey, runCont.CurrentExecID, "done", "ok\n```posse-task\n{\"status\":\"succeeded\",\"links\":[{\"url\":\"https://open.feishu.cn/doc/1\"}],\"files\":[\"out.md\"]}\n```")
+	runDone, _ := host.GetTaskRun("b_ctrl", "guid_ctrl")
+	if runDone.ConfirmedTerminalState != "COMPLETED" || !runDone.ResultApplied {
+		t.Fatalf("expected confirmed COMPLETED, got %+v", runDone)
+	}
+	if len(client.textDelivCtxs) != 1 || client.textDelivCtxs[0].ExecutionID != "run_1" {
+		t.Fatalf("text_deliveries must carry run_1, got %+v", client.textDelivCtxs)
+	}
+	if len(client.uploadCtxs) != 1 || client.uploadCtxs[0].ExecutionID != "run_1" {
+		t.Fatalf("upload delivery must carry run_1, got %+v", client.uploadCtxs)
+	}
+	if len(client.statusPatches) != 0 {
+		t.Fatalf("controlled mode must never call PatchTaskAgentStatus, got %+v", client.statusPatches)
+	}
+
+	// 6. 乱序旧 START (create_time 更小) 必须忽略
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:     "ev_stale_start",
+		TaskGUID:    "guid_ctrl",
+		AppID:       "cli_test",
+		ExecutionID: "run_old",
+		Action:      "START",
+		CreateTime:  "1798620540000",
+		EventTypes:  []string{"task_agent_start"},
+	})
+	if cur, _ := host.GetTaskRun("b_ctrl", "guid_ctrl"); cur.ExecutionID != "run_1" {
+		t.Fatalf("stale START overwrote run_1 with %+v", cur)
+	}
+
+	// 7. 完成后再点一次「立即执行」(run_2, create_time 更大) -> 必须成功开启新轮！
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:     "ev_rerun_start",
+		TaskGUID:    "guid_ctrl",
+		AppID:       "cli_test",
+		ExecutionID: "run_2",
+		Action:      "START",
+		CreateTime:  "1798620600000",
+		EventTypes:  []string{"task_agent_start"},
+	})
+	run2, _ := host.GetTaskRun("b_ctrl", "guid_ctrl")
+	if run2.ExecutionID != "run_2" || run2.State != store.LarkTaskRunRunning || run2.Generation <= runDone.Generation {
+		t.Fatalf("re-run START must advance generation to run_2, got %+v", run2)
+	}
+}
+
+func TestTaskAgentControlledStopSupersedeAndWriteFailureReconcile(t *testing.T) {
+	client := &fakeTaskClient{
+		tasks: map[string]TaskDetail{
+			"guid_stop": {
+				GUID:            "guid_stop",
+				Summary:         "可停止任务",
+				Status:          "todo",
+				AgentTaskStatus: TaskAgentStatusPending,
+				Creator:         TaskMember{ID: "ou_owner", Type: "user"},
+				Members:         []TaskMember{{ID: "cli_test", Type: "app", Role: "assignee"}},
+			},
+			"guid_reconcile": {
+				GUID:            "guid_reconcile",
+				Summary:         "写失败恢复任务",
+				Status:          "todo",
+				AgentTaskStatus: TaskAgentStatusPending,
+				Creator:         TaskMember{ID: "ou_owner", Type: "user"},
+				Members:         []TaskMember{{ID: "cli_test", Type: "app", Role: "assignee"}},
+			},
+		},
+		comments: map[string][]TaskComment{},
+	}
+	host := newFakeTaskHost()
+	gw := NewGateway(t.TempDir(), client, host)
+	bot := NormalizeBot(BotConfig{
+		ID:      "b1",
+		Name:    "Keke",
+		Profile: "cli_test",
+		Enabled: true,
+		TaskAgent: &TaskAgentConfig{
+			Enabled:     true,
+			TrustPolicy: TaskTrustOwnerOnly,
+		},
+	})
+	gw.Reload(Config{SchemaVersion: CurrentSchemaVersion, OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	// 1. 先见 STOP 再来同 execution_id 的迟到 START：绝不启动，也不替其他实例发 REJECTED
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:     "ev_early_stop",
+		TaskGUID:    "guid_stop",
+		AppID:       "cli_test",
+		ExecutionID: "run_early",
+		Action:      "STOP",
+		CreateTime:  "1798620500000",
+		EventTypes:  []string{"task_agent_stop"},
+	})
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:     "ev_late_start",
+		TaskGUID:    "guid_stop",
+		AppID:       "cli_test",
+		ExecutionID: "run_early",
+		Action:      "START",
+		CreateTime:  "1798620499000",
+		EventTypes:  []string{"task_agent_start"},
+	})
+	if len(host.posted) != 0 || len(client.commandResults) != 0 {
+		t.Fatalf("STOP-before-START must neither dispatch nor reject: posted=%d cmds=%+v", len(host.posted), client.commandResults)
+	}
+
+	// 2. 正常 START (run_a) 后，候选 run_b 因失去指派被拒绝，绝不能覆写正在运行的 run_a！
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:     "ev_start_a",
+		TaskGUID:    "guid_stop",
+		AppID:       "cli_test",
+		ExecutionID: "run_a",
+		Action:      "START",
+		CreateTime:  "1798620510000",
+		EventTypes:  []string{"task_agent_start"},
+	})
+	runA, _ := host.GetTaskRun("b1", "guid_stop")
+	if runA.ExecutionID != "run_a" || runA.State != store.LarkTaskRunRunning {
+		t.Fatalf("expected run_a running, got %+v", runA)
+	}
+	// 临时撤掉 assignee 模拟 run_b 预检失败
+	savedTask := client.tasks["guid_stop"]
+	client.tasks["guid_stop"] = TaskDetail{GUID: "guid_stop", Creator: savedTask.Creator}
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:     "ev_start_b_fail",
+		TaskGUID:    "guid_stop",
+		AppID:       "cli_test",
+		ExecutionID: "run_b",
+		Action:      "START",
+		CreateTime:  "1798620520000",
+		EventTypes:  []string{"task_agent_start"},
+	})
+	client.tasks["guid_stop"] = savedTask
+	stillA, _ := host.GetTaskRun("b1", "guid_stop")
+	if stillA.ExecutionID != "run_a" || stillA.State != store.LarkTaskRunRunning {
+		t.Fatalf("failed candidate run_b must NOT overwrite running run_a, got %+v", stillA)
+	}
+	lastCmd := client.commandResults[len(client.commandResults)-1]
+	if lastCmd.executionID != "run_b" || lastCmd.result != TaskCommandResultRejected {
+		t.Fatalf("expected run_b START REJECTED, got %+v", lastCmd)
+	}
+
+	// 3. 对 run_a 发 STOP -> 停本地执行、报 STOP ACCEPTED + STOPPED；迟到的 onTaskExecFinished 不覆写为 FAILED
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:     "ev_stop_a",
+		TaskGUID:    "guid_stop",
+		AppID:       "cli_test",
+		ExecutionID: "run_a",
+		Action:      "STOP",
+		CreateTime:  "1798620530000",
+		EventTypes:  []string{"task_agent_stop"},
+	})
+	if len(host.stoppedIDs) != 1 || host.stoppedIDs[0] != runA.CurrentExecID {
+		t.Fatalf("expected StopTaskExecIfCurrent(%s), got %+v", runA.CurrentExecID, host.stoppedIDs)
+	}
+	stoppedRun, _ := host.GetTaskRun("b1", "guid_stop")
+	if stoppedRun.State != store.LarkTaskRunStopped || stoppedRun.ConfirmedTerminalState != "STOPPED" {
+		t.Fatalf("expected confirmed STOPPED, got %+v", stoppedRun)
+	}
+	commentsBefore := len(client.comments["guid_stop"])
+	gw.OnExecFinished(runA.DiscussionKey, runA.CurrentExecID, "failed", "late error")
+	if len(client.comments["guid_stop"]) != commentsBefore {
+		t.Fatalf("late callback after STOP must not post failure comment")
+	}
+
+	// 4. 写回失败绝不假完成 + 重启通过 GetTaskExecResult 恢复 need_help 而非误报 COMPLETED
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:     "ev_rec_start",
+		TaskGUID:    "guid_reconcile",
+		AppID:       "cli_test",
+		ExecutionID: "run_rec",
+		Action:      "START",
+		CreateTime:  "1798620540000",
+		EventTypes:  []string{"task_agent_start"},
+	})
+	recRun, _ := host.GetTaskRun("b1", "guid_reconcile")
+	host.execSnaps[recRun.CurrentExecID] = ExecSnap{ID: recRun.CurrentExecID, Discussion: recRun.DiscussionKey, State: store.ExecDone}
+	host.execResults[recRun.CurrentExecID] = store.LarkTaskExecResult{
+		ExecID:        recRun.CurrentExecID,
+		DiscussionKey: recRun.DiscussionKey,
+		RawBody:       "还差一个参数\n```posse-task\n{\"status\":\"need_help\",\"question\":\"请提供环境名\"}\n```",
+		CleanBody:     "还差一个参数",
+	}
+	// 首次回写模拟网络报错
+	client.failStateErr = &CLIEnvelopeError{Subtype: "unavailable", Message: "temporary outage"}
+	gw.OnExecFinished(recRun.DiscussionKey, recRun.CurrentExecID, "done", "还差一个参数")
+	afterFail, _ := host.GetTaskRun("b1", "guid_reconcile")
+	if afterFail.ResultApplied {
+		t.Fatal("failed Feishu write must NOT mark ResultApplied=true")
+	}
+	// 恢复网络并跳过退避窗口，reconcile 必须恢复为 BLOCKED 而不是误报 COMPLETED！
+	client.failStateErr = nil
+	afterFail.NextRetryAt = time.Time{}
+	_ = host.SaveTaskRun(afterFail)
+	gw.reconcileTaskRunsOnReady(context.Background(), bot)
+	afterRec, _ := host.GetTaskRun("b1", "guid_reconcile")
+	if !afterRec.ResultApplied || afterRec.State != store.LarkTaskRunWaitingHuman || afterRec.ReportedExecState != "BLOCKED" {
+		t.Fatalf("reconcile must preserve need_help as BLOCKED, got %+v", afterRec)
+	}
+}
+
+func TestTaskCLIClientControlledWireProtocolAndExitErrors(t *testing.T) {
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "calls.log")
+	fakeBin := filepath.Join(dir, "fake-lark-cli.sh")
+	script := `#!/bin/sh
+set -eu
+LOG="` + logFile + `"
+printf 'PWD=%s\nARGS=%s\n' "$PWD" "$*" >> "$LOG"
+STDIN=""
+for a in "$@"; do
+  if [ "$a" = "-" ]; then
+    STDIN=$(cat)
+    printf 'STDIN=%s\n' "$STDIN" >> "$LOG"
+    break
+  fi
+done
+printf -- '---\n' >> "$LOG"
+case "$*" in
+  *"FAIL_EXIT_WITH_OK_STDOUT"*)
+    printf '{"ok":true,"data":{}}\n'
+    printf '{"ok":false,"error":{"type":"api","subtype":"invalid_parameters","code":1470400,"message":"Invalid Param execution_id"}}\n' >&2
+    exit 1
+    ;;
+  *"/open-apis/task/v2/comments"*)
+    printf '{"ok":true,"data":{"comment":{"id":"cmt_wire_1"}}}\n'
+    ;;
+  *)
+    printf '{"ok":true,"data":{}}\n'
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &CLIClient{Bin: fakeBin}
+	ctx := context.Background()
+	wctx := TaskWriteContext{TaskGUID: "guid_wire", ExecutionID: "exec_wire_1"}
+
+	// 1. 受控模式严禁调用 PatchTaskAgentStatus，必须本地直接报错
+	if err := c.PatchTaskAgentStatus(ctx, "prof1", "guid_wire", TaskAgentStatusInProgress, "进行中", wctx); err == nil {
+		t.Fatal("PatchTaskAgentStatus must fail when TaskWriteContext has ExecutionID")
+	}
+	// 目标 GUID 不匹配必须本地报错
+	if err := c.PatchTaskProgress(ctx, "prof1", "guid_other", "进行中", wctx); err == nil {
+		t.Fatal("PatchTaskProgress must fail on mismatched target task GUID")
+	}
+
+	// 2. 受控命令回执 + 状态回执 + 进度文案 + 评论 + 步骤（毫秒自动归一为秒）+ 附件上传
+	if err := c.ReportTaskCommandResult(ctx, "prof1", "guid_wire", "exec_wire_1", TaskCommandActionStart, TaskCommandResultAccepted, ""); err != nil {
+		t.Fatalf("ReportTaskCommandResult: %v", err)
+	}
+	if err := c.ReportTaskExecutionState(ctx, "prof1", "guid_wire", "exec_wire_1", TaskExecStateRunning, ""); err != nil {
+		t.Fatalf("ReportTaskExecutionState: %v", err)
+	}
+	if err := c.PatchTaskProgress(ctx, "prof1", "guid_wire", "正在执行", wctx); err != nil {
+		t.Fatalf("PatchTaskProgress: %v", err)
+	}
+	cid, err := c.CreateTaskComment(ctx, "prof1", "guid_wire", "ok", wctx)
+	if err != nil || cid != "cmt_wire_1" {
+		t.Fatalf("CreateTaskComment = (%q, %v), want cmt_wire_1", cid, err)
+	}
+	if err := c.AppendTaskSteps(ctx, "prof1", "guid_wire", "idem_1", []TaskStep{{Content: "step 1", Timestamp: 1798620550123}}, wctx); err != nil {
+		t.Fatalf("AppendTaskSteps: %v", err)
+	}
+	upFile := filepath.Join(dir, "deliver.md")
+	if err := os.WriteFile(upFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UploadTaskDelivery(ctx, "prof1", "guid_wire", upFile, wctx); err != nil {
+		t.Fatalf("UploadTaskDelivery: %v", err)
+	}
+
+	// 3. 进程非零退出即使 stdout 有 ok:true 也绝不能误判成功，且能提取 stderr 结构化错误码
+	err = c.runEnvelopeJSON(ctx, "prof1", "", nil, nil, "api", "POST", "/FAIL_EXIT_WITH_OK_STDOUT")
+	if err == nil {
+		t.Fatal("non-zero exit with ok:true stdout must return error")
+	}
+	var envErr *CLIEnvelopeError
+	if !strings.Contains(err.Error(), "1470400") || envErr != nil {
+		// 仅检查错误包含 1470400 即可
+		t.Fatalf("expected stderr 1470400 error preserved, got %v", err)
+	}
+
+	loggedBytes, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := string(loggedBytes)
+	for _, want := range []string{
+		"/open-apis/task/v2/agent_task_execution/report_command_result",
+		`"action":1`,
+		`"result":1`,
+		"/open-apis/task/v2/agent_task_execution/report_execution_state",
+		`"state":1`,
+		"/open-apis/task/v2/tasks/guid_wire",
+		`"agent_task_progress":"正在执行"`,
+		`"execution_id":"exec_wire_1"`,
+		"/open-apis/task/v2/comments",
+		"/open-apis/task/v2/agent_task_step_info/append_task_steps",
+		`"timestamp":1798620550`, // 13 位毫秒必须归一为 10 位秒
+		"/open-apis/task/v2/attachments/upload",
+		`--file file=deliver.md`,
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected wire log to contain %q, got:\n%s", want, logged)
+		}
 	}
 }

@@ -609,11 +609,26 @@ func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t sto
 	now := time.Now()
 	cleanReply, cardSpec, actions := lark.ParseResultDirective(reply)
 	larkBody := cleanReply
+	isLarkTask := false
 	if b, hasLark := d.activeLarkBinding(disc.Key); hasLark && strings.EqualFold(b.ChatType, "task") {
+		isLarkTask = true
 		if stripped, _, hasTaskSpec := lark.ParseTaskResultSpec(cleanReply); hasTaskSpec {
 			// 桌面端讨论只保存剥离 posse-task 尾块后的干净正文，飞书任务回写仍传原始正文以提取 links/files/need_help。
 			cleanReply = stripped
 			larkBody = reply
+		}
+	}
+	if isLarkTask {
+		// 先落盘本机私有结构化结果意图再提交 FinishExecution，防止崩溃或重连对账丢失 posse-task 的 need_help/failed/links/files。
+		if rerr := d.store.SaveLarkTaskExecResult(store.LarkTaskExecResult{
+			ExecID:        x.ID,
+			DiscussionKey: disc.Key,
+			RawBody:       larkBody,
+			CleanBody:     cleanReply,
+			CreatedAt:     now,
+		}); rerr != nil {
+			log.Printf("discussion %s: save lark task result intent %s: %v", disc.Key, x.ID, rerr)
+			return false
 		}
 	}
 	summary := trimOneLine(cleanReply, 120)

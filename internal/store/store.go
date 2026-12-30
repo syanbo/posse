@@ -272,7 +272,23 @@ func Open(path string) (*Store, error) {
 		{"task_origins", "retried_by", "TEXT NOT NULL DEFAULT ''"},
 		{"task_origins", "retried_by_name", "TEXT NOT NULL DEFAULT ''"},
 		{"task_origins", "coord_notified_at", "INTEGER"},
-		{"task_origins", "coord_notified_exec", "TEXT NOT NULL DEFAULT ''"}} {
+		{"task_origins", "coord_notified_exec", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_task_runs", "generation", "INTEGER NOT NULL DEFAULT 1"},
+		{"lark_task_runs", "app_id", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_task_runs", "execution_id", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_task_runs", "execution_created_at", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_task_runs", "start_accepted", "INTEGER NOT NULL DEFAULT 0"},
+		{"lark_task_runs", "stop_requested", "INTEGER NOT NULL DEFAULT 0"},
+		{"lark_task_runs", "reported_exec_state", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_task_runs", "pause_seq", "INTEGER NOT NULL DEFAULT 0"},
+		{"lark_task_runs", "turn_finished", "INTEGER NOT NULL DEFAULT 0"},
+		{"lark_task_runs", "pending_question_text", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_task_runs", "decided_terminal_state", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_task_runs", "confirmed_terminal_state", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_task_runs", "last_write_error", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_task_runs", "write_retry_count", "INTEGER NOT NULL DEFAULT 0"},
+		{"lark_task_runs", "next_retry_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"lark_task_runs", "question_comments", "TEXT NOT NULL DEFAULT ''"}} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)

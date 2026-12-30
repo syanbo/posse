@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -182,7 +183,62 @@ func isSafeDeliveryURL(raw string) bool {
 	if u.User != nil || strings.TrimSpace(u.Hostname()) == "" {
 		return false
 	}
+	for k := range u.Query() {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "token" || lk == "access_token" || lk == "api_key" || lk == "apikey" ||
+			lk == "secret" || lk == "password" || lk == "sig" || lk == "signature" || lk == "auth" {
+			return false
+		}
+	}
 	return true
+}
+
+// StageTaskDeliveryFile 校验工作区交付文件边界后，在打开只读句柄下复核普通文件身份与大小，
+// 并复制到受控私有临时目录再交给子进程上传，防止校验与上传之间被替换为符号链接或敏感文件（TOCTOU）。
+func StageTaskDeliveryFile(rawPath string, allowedRoots []string) (stagedPath string, cleanup func(), err error) {
+	safePath, err := ValidateTaskDeliveryFilePath(rawPath, allowedRoots)
+	if err != nil {
+		return "", nil, err
+	}
+	f, err := os.Open(safePath)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("delivery file %q is not a regular file", rawPath)
+	}
+	if fi.Size() > MaxTaskAttachmentBytes {
+		return "", nil, fmt.Errorf("delivery file %q exceeds 50MB limit", rawPath)
+	}
+	tmpDir, err := os.MkdirTemp("", "posse-task-stage-*")
+	if err != nil {
+		return "", nil, err
+	}
+	base := sanitizeTaskAttachmentFilename("deliv", filepath.Base(safePath))
+	dstPath := filepath.Join(tmpDir, base)
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", nil, err
+	}
+	n, copyErr := io.Copy(dst, io.LimitReader(f, MaxTaskAttachmentBytes+1))
+	closeErr := dst.Close()
+	if copyErr != nil || closeErr != nil || n > MaxTaskAttachmentBytes {
+		_ = os.RemoveAll(tmpDir)
+		if copyErr != nil {
+			return "", nil, copyErr
+		}
+		if closeErr != nil {
+			return "", nil, closeErr
+		}
+		return "", nil, fmt.Errorf("delivery file %q exceeded 50MB limit", rawPath)
+	}
+	return dstPath, func() { _ = os.RemoveAll(tmpDir) }, nil
 }
 
 // ValidateTaskDeliveryFilePath 校验待上传的交付文件安全边界：
