@@ -79,6 +79,7 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
         setStatusClocksActive(false);
+        unawaited(widget.model.sessionDrafts.flush());
         if (!_away) widget.model.presence(foreground: false);
         _away = true;
       case AppLifecycleState.resumed:
@@ -100,6 +101,7 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
   @override
   void didHaveMemoryPressure() {
     widget.model.fileCache.clear();
+    widget.model.sessionDrafts.evictPreviewBytes();
   }
 
   @override

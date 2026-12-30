@@ -25,6 +25,7 @@ import 'settings/custom_keys.dart';
 import 'settings/phone_model.dart';
 import 'snippets/snippets_model.dart';
 import 'terminal/frames.dart';
+import 'terminal/terminal_draft_store.dart';
 import 'workspace/agent_models.dart';
 import 'workspace/models.dart';
 
@@ -1067,6 +1068,7 @@ class PosseAppModel extends ChangeNotifier {
     PairingStore? store,
     SettingsStore? settingsStore,
     SnippetsStore? snippetsStore,
+    SessionDraftStore? sessionDrafts,
     SocketConnector? connect,
     QuicPuncher? punch,
     PushPlatform? push,
@@ -1085,6 +1087,15 @@ class PosseAppModel extends ChangeNotifier {
            (store is MemoryPairingStore || settingsStore is MemorySettingsStore
                ? MemorySnippetsStore()
                : PrefsSnippetsStore()),
+       sessionDrafts =
+           sessionDrafts ??
+           SessionDraftStore(
+             persistence:
+                 (store is MemoryPairingStore ||
+                     settingsStore is MemorySettingsStore)
+                 ? MemoryDraftPersistence()
+                 : PrefsDraftPersistence(),
+           ),
        connect = connect ?? connectAny,
        // 换了连接器（测试）时默认不打洞：打洞要真的 UDP
        punch = punch ?? (connect == null ? punchQuic : null),
@@ -1102,6 +1113,9 @@ class PosseAppModel extends ChangeNotifier {
   final PairingStore store;
   final SettingsStore settingsStore;
   final SnippetsStore snippetsStore;
+
+  /// 终端底栏与对话页共享的未发送草稿仓库（按电脑和终端 ID 隔离，支持防抖落盘）。
+  final SessionDraftStore sessionDrafts;
   var settings = AppSettings();
 
   /// 常用提示词片段（按当前宿主机公钥分桶缓存，并与电脑端 Daemon 实时对齐）。
@@ -1717,6 +1731,9 @@ class PosseAppModel extends ChangeNotifier {
     return o == null ? null : computerId(o);
   }
 
+  /// 当前草稿分桶的主机 ID，与 [removeComputer] 清理键对齐。
+  String get draftHostKey => activeId ?? saved.active ?? '';
+
   /// 改一项设置：先改内存里的再存盘，界面马上跟着变。
   void updateSettings(void Function(AppSettings s) change) {
     change(settings);
@@ -1752,6 +1769,7 @@ class PosseAppModel extends ChangeNotifier {
     }
     _phoneName ??= await phoneModel();
     saved = SavedComputers.decode(await store.read());
+    await sessionDrafts.load();
     restored = true;
     notifyListeners();
     push?.onOpened = () => unawaited(_openFromPush());
@@ -2471,6 +2489,7 @@ class PosseAppModel extends ChangeNotifier {
   Future<void> removeComputer(String id) async {
     saved.computers.removeWhere((c) => c.id == id);
     fileCache.clearComputer(id);
+    await sessionDrafts.clearHost(id);
     final wasActive = activeId == id || saved.active == id;
     if (wasActive) saved.active = null;
     _storeSeq++;
@@ -3407,6 +3426,7 @@ class PosseAppModel extends ChangeNotifier {
     _disposed = true;
     _deskPip?.dispose();
     _deskPip = null;
+    sessionDrafts.dispose();
     fileCache.clear();
     _resetModelCatalogs(null);
     _connectGen++;

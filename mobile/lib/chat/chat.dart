@@ -112,6 +112,7 @@ class _ChatScreenState extends State<ChatScreen> {
   /// 托盘里的待发附件（未上传的相册图片或已上传的文件/视频）。
   final _attachments = <ComposerAttachment>[];
   var _attachmentSeq = 0;
+  late final String _draftHostKey;
 
   int _nextAttachmentRef({bool hasPending = false}) {
     if (_attachments.isEmpty && !hasPending) _attachmentSeq = 0;
@@ -222,8 +223,52 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     widget.model.addListener(_onModel);
     _scroll.addListener(_onScroll);
+    _draftHostKey = widget.model.draftHostKey;
+    _restoreDraft();
     _input.addListener(_onInputChanged);
     _scheduleOpen();
+  }
+
+  void _restoreDraft() {
+    final saved = widget.model.sessionDrafts.read(
+      _draftHostKey,
+      tab.terminalId,
+    );
+    if (saved == null || saved.isEmpty) return;
+    if (saved.text.isNotEmpty) {
+      _setInputProgrammatically(() {
+        _input.value = TextEditingValue(
+          text: saved.text,
+          selection: TextSelection.collapsed(offset: saved.text.length),
+        );
+      });
+    }
+    if (saved.attachments.isNotEmpty) {
+      _attachments.addAll(saved.attachments);
+    }
+    _attachmentSeq = saved.attachmentSeq;
+    for (final a in _attachments) {
+      final ref = a.refNumber ?? 0;
+      if (ref > _attachmentSeq) _attachmentSeq = ref;
+    }
+  }
+
+  void _persistDraft({bool flush = false}) {
+    final sending = _submissions[_session]?.attachments;
+    final unsent = [
+      for (final item in _attachments)
+        if (!(sending?.contains(item) ?? false)) item,
+    ];
+    widget.model.sessionDrafts.save(
+      hostKey: _draftHostKey,
+      terminalId: tab.terminalId,
+      text: _input.text,
+      attachments: unsent,
+      attachmentSeq: _attachmentSeq,
+    );
+    if (flush) {
+      unawaited(widget.model.sessionDrafts.flush());
+    }
   }
 
   void _setInputProgrammatically(void Function() fn) {
@@ -244,6 +289,7 @@ class _ChatScreenState extends State<ChatScreen> {
       // 用户主动编辑或清空输入框后立即失效旧的 unknown 重试 requestId，防止后续重输同文案被误去重。
       _retryRequestIds.remove(_session);
     }
+    _persistDraft();
   }
 
   String? _lastUserMessageKey() {
@@ -345,6 +391,7 @@ class _ChatScreenState extends State<ChatScreen> {
     unawaited(_chat?.cancel());
     unawaited(_tabs?.cancel());
     _input.removeListener(_onInputChanged);
+    _persistDraft(flush: true);
     _input.dispose();
     _statusText.dispose();
     _draftText.dispose();
@@ -601,6 +648,7 @@ class _ChatScreenState extends State<ChatScreen> {
       0,
       (m, a) => (a.refNumber ?? 0) > m ? a.refNumber! : m,
     );
+    _persistDraft();
     _uploaded.clear();
     _window = ChatWindow();
     _windowVersion++;
@@ -775,6 +823,7 @@ class _ChatScreenState extends State<ChatScreen> {
           );
         }
       });
+      _persistDraft();
     }
     if (images.length > room) {
       _flash(context.l10n.chatImageLimit(maxChatImages));
@@ -840,6 +889,7 @@ class _ChatScreenState extends State<ChatScreen> {
         if (uploaded.isNotEmpty) {
           _retryRequestIds.remove(_session);
           setState(() => _attachments.addAll(uploaded));
+          _persistDraft();
         }
       } else if (mounted && uploaded.isNotEmpty) {
         final prev = _inputDrafts[origin];
@@ -912,12 +962,14 @@ class _ChatScreenState extends State<ChatScreen> {
           if (removed.bytes != null) _uploaded.remove(removed.bytes);
         });
         _insertSpacedToken(shellPath(path));
+        _persistDraft();
       case ComposerAttachmentAction.remove:
         setState(() {
           _retryRequestIds.remove(_session);
           final removed = _attachments.removeAt(liveIndex);
           if (removed.bytes != null) _uploaded.remove(removed.bytes);
         });
+        _persistDraft();
       case ComposerAttachmentAction.copyPath:
         break;
     }
@@ -1032,6 +1084,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _setInputProgrammatically(_input.clear);
       if (pendingImages.isNotEmpty) _upload = (0, pendingImages.length, 0);
     });
+    _persistDraft();
     _jumpToLatest();
     var accepted = false;
     try {
@@ -1116,7 +1169,17 @@ class _ChatScreenState extends State<ChatScreen> {
     LocalEcho? echo,
   ) {
     final sent = _submissions.remove(session)!;
-    if (!mounted) return;
+    if (!mounted) {
+      if (!accepted) {
+        widget.model.sessionDrafts.mergeFailedSubmission(
+          hostKey: _draftHostKey,
+          terminalId: tab.terminalId,
+          text: sent.caption,
+          attachments: sent.attachments,
+        );
+      }
+      return;
+    }
     final active = session == _session;
     final before = active ? _tail() : null;
     if (!accepted) {
@@ -1139,6 +1202,7 @@ class _ChatScreenState extends State<ChatScreen> {
         _attachments
           ..clear()
           ..addAll(restored.attachments);
+        _persistDraft();
       } else {
         _inputDrafts[session] = restored;
       }
@@ -1149,6 +1213,7 @@ class _ChatScreenState extends State<ChatScreen> {
         for (final item in sent.attachments) {
           if (item.bytes != null) _uploaded.remove(item.bytes);
         }
+        _persistDraft();
       }
       _sending = false;
       _upload = null;
@@ -1453,11 +1518,14 @@ class _ChatScreenState extends State<ChatScreen> {
                 onSubmit: _submit,
                 onPickImage: _pickImage,
                 onPickSnippet: () => unawaited(_openSnippets()),
-                onRemoveAttachment: (index) => setState(() {
-                  _retryRequestIds.remove(_session);
-                  final removed = _attachments.removeAt(index);
-                  if (removed.bytes != null) _uploaded.remove(removed.bytes);
-                }),
+                onRemoveAttachment: (index) {
+                  setState(() {
+                    _retryRequestIds.remove(_session);
+                    final removed = _attachments.removeAt(index);
+                    if (removed.bytes != null) _uploaded.remove(removed.bytes);
+                  });
+                  _persistDraft();
+                },
                 onTapAttachment: (index) => unawaited(_onTapAttachment(index)),
                 onPaste: () => unawaited(_pasteClipboard()),
                 onContentInserted: _onContentInserted,

@@ -166,6 +166,8 @@ class _TerminalScreenState extends State<TerminalScreen>
   final _draftController = TextEditingController();
   final _draftAttachments = <ComposerAttachment>[];
   var _draftAttachmentSeq = 0;
+  late final String _draftHostKey;
+  var _lastSavedDraftText = '';
 
   int _nextDraftAttachmentRef({bool hasPending = false}) {
     if (_draftAttachments.isEmpty && !hasPending) _draftAttachmentSeq = 0;
@@ -321,6 +323,9 @@ class _TerminalScreenState extends State<TerminalScreen>
     _manualKeyBarOpen = _keyBarPinned;
     _draftOpen = _draftPinned;
     _preferDraftFocus = _draftPinned;
+    _draftHostKey = widget.model.draftHostKey;
+    _restoreDraft();
+    _draftController.addListener(_onDraftTextChanged);
     _agentState = agentStateOf(_liveTab.state);
     _syncCursorAnchorMode(_liveTab, _agentState!);
     _focus.addListener(_syncPreferredFocus);
@@ -363,6 +368,55 @@ class _TerminalScreenState extends State<TerminalScreen>
       }
     }
     return terms;
+  }
+
+  void _restoreDraft() {
+    final saved = widget.model.sessionDrafts.read(
+      _draftHostKey,
+      widget.tab.terminalId,
+    );
+    if (saved == null || !saved.hasTerminalContent) return;
+    final uploaded = saved.uploadedAttachments;
+    if (saved.text.isNotEmpty) {
+      _draftController.value = TextEditingValue(
+        text: saved.text,
+        selection: TextSelection.collapsed(offset: saved.text.length),
+      );
+      _lastSavedDraftText = saved.text;
+    }
+    if (uploaded.isNotEmpty) {
+      _draftAttachments.addAll(uploaded);
+    }
+    _draftAttachmentSeq = saved.attachmentSeq;
+    for (final a in _draftAttachments) {
+      final ref = a.refNumber ?? 0;
+      if (ref > _draftAttachmentSeq) _draftAttachmentSeq = ref;
+    }
+    // 折叠模式下若恢复出未发送草稿，自动展开草稿栏方便直接看到内容，不抢焦点弹键盘。
+    if (!_draftPinned) _draftOpen = true;
+  }
+
+  /// 只读同步草稿文字到共享草稿仓库，绝不回写 controller 以免干扰输入法组合态。
+  void _onDraftTextChanged() {
+    final text = _draftController.text;
+    if (text == _lastSavedDraftText) return;
+    _lastSavedDraftText = text;
+    _persistDraft();
+  }
+
+  void _persistDraft({bool flush = false}) {
+    _lastSavedDraftText = _draftController.text;
+    widget.model.sessionDrafts.save(
+      hostKey: _draftHostKey,
+      terminalId: widget.tab.terminalId,
+      text: _draftController.text,
+      attachments: _draftAttachments,
+      attachmentSeq: _draftAttachmentSeq,
+      preservePendingUploads: true,
+    );
+    if (flush) {
+      unawaited(widget.model.sessionDrafts.flush());
+    }
   }
 
   void _onVoiceResult(String text) {
@@ -506,6 +560,7 @@ class _TerminalScreenState extends State<TerminalScreen>
           _draftHeight = 0;
         }
       });
+      _persistDraft();
       if (textMatches && _draftAttachments.isEmpty) {
         _draftFocus.unfocus();
         _focus.requestFocus();
@@ -570,6 +625,7 @@ class _TerminalScreenState extends State<TerminalScreen>
           _draftHeight = 0;
         }
       });
+      _persistDraft();
     } finally {
       if (mounted) setState(() => _draftSending = false);
     }
@@ -602,8 +658,10 @@ class _TerminalScreenState extends State<TerminalScreen>
         if (path == null || path.isEmpty) return;
         setState(() => _draftAttachments.removeAt(liveIndex));
         _insertPathIntoDraft(shellPath(path));
+        _persistDraft();
       case ComposerAttachmentAction.remove:
         setState(() => _draftAttachments.removeAt(liveIndex));
+        _persistDraft();
       case ComposerAttachmentAction.copyPath:
         break;
     }
@@ -646,6 +704,8 @@ class _TerminalScreenState extends State<TerminalScreen>
     _ghostWake.dispose();
     _focus.removeListener(_syncPreferredFocus);
     _draftFocus.removeListener(_syncPreferredFocus);
+    _draftController.removeListener(_onDraftTextChanged);
+    _persistDraft(flush: true);
     _focus.dispose();
     _draftController.dispose();
     _draftFocus.dispose();
@@ -1729,6 +1789,7 @@ class _TerminalScreenState extends State<TerminalScreen>
         if (!_draftVisible) _draftOpen = true;
         _draftAttachments.addAll(items);
       });
+      _persistDraft();
     } else {
       final text = items
           .map((a) => a.remotePath)
@@ -1835,6 +1896,7 @@ class _TerminalScreenState extends State<TerminalScreen>
         if (_draftAttachments.isNotEmpty) {
           setState(_draftAttachments.clear);
         }
+        _persistDraft();
       case ClearKeyTarget.terminal:
         unawaited(_clearTerminalInput());
     }
@@ -2394,9 +2456,10 @@ class _TerminalScreenState extends State<TerminalScreen>
                         onSend: () => unawaited(_sendDraftToTerminal()),
                         onPasteOnly: () => unawaited(_pasteDraftToTerminal()),
                         attachments: _draftAttachments,
-                        onRemoveAttachment: (index) => setState(
-                          () => _draftAttachments.removeAt(index),
-                        ),
+                        onRemoveAttachment: (index) {
+                          setState(() => _draftAttachments.removeAt(index));
+                          _persistDraft();
+                        },
                         onTapAttachment: (index) =>
                             unawaited(_onTapDraftAttachment(index)),
                         onCollapse: _draftPinned ? null : _collapseDraft,
