@@ -1114,6 +1114,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get filesSource => '源码';
 
   @override
+  String get filesSvgError => '无法渲染这个 SVG';
+
+  @override
   String get filesTitle => '文件';
 
   @override

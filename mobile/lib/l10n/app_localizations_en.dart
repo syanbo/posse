@@ -1167,6 +1167,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get filesSource => 'Source';
 
   @override
+  String get filesSvgError => 'Cannot render this SVG';
+
+  @override
   String get filesTitle => 'Files';
 
   @override

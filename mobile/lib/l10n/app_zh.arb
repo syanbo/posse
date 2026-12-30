@@ -328,6 +328,7 @@
   "filesSavedToDownloads": "已存到「下载/Posse」：{name}",
   "filesShare": "分享",
   "filesSource": "源码",
+  "filesSvgError": "无法渲染这个 SVG",
   "filesTitle": "文件",
   "filesTooLarge": "文件超过 500 MB，不往手机上下载",
   "filesTruncated": "文件太大，只显示前 512 KB",

@@ -2060,11 +2060,17 @@ abstract class AppLocalizations {
   /// **'Share'**
   String get filesShare;
 
-  /// File viewer: button that switches a Markdown file from preview to source.
+  /// File viewer: button that switches a previewable file from preview to source.
   ///
   /// In en, this message translates to:
   /// **'Source'**
   String get filesSource;
+
+  /// File viewer: error shown when an SVG file cannot be rendered in preview mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot render this SVG'**
+  String get filesSvgError;
 
   /// Files: page title; the workspace path is shown below it.
   ///

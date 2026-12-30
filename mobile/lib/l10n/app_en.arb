@@ -1576,7 +1576,11 @@
   },
   "filesSource": "Source",
   "@filesSource": {
-    "description": "File viewer: button that switches a Markdown file from preview to source."
+    "description": "File viewer: button that switches a previewable file from preview to source."
+  },
+  "filesSvgError": "Cannot render this SVG",
+  "@filesSvgError": {
+    "description": "File viewer: error shown when an SVG file cannot be rendered in preview mode."
   },
   "filesTitle": "Files",
   "@filesTitle": {

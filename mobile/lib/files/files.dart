@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../app_state.dart';
 import '../l10n/l10n.dart';
@@ -24,6 +25,7 @@ import 'file_path.dart';
 import 'html_preview.dart';
 import 'markdown_doc.dart';
 import 'save.dart';
+import 'svg_text.dart';
 import 'video.dart';
 import '../ui/reicon.dart';
 
@@ -1011,7 +1013,9 @@ class _FileViewerState extends State<FileViewer> {
 
   bool get _markdown => {'md', 'markdown'}.contains(_ext(widget.path));
   bool get _html => {'html', 'htm'}.contains(_ext(widget.path));
-  bool get _previewable => _markdown || _html;
+  bool get _svg => _ext(widget.path) == 'svg';
+  bool get _needsFullPreviewText => _html || _svg;
+  bool get _previewable => _markdown || _html || _svg;
 
   String get _computerKey => widget.model.activeId ?? '';
 
@@ -1031,7 +1035,7 @@ class _FileViewerState extends State<FileViewer> {
         _truncated = cached.truncated;
         _binary = cached.binary;
         final rpc = widget.model.rpc;
-        if (_html && _truncated && !_binary && rpc != null) {
+        if (_needsFullPreviewText && _truncated && !_binary && rpc != null) {
           unawaited(_loadFullHtml(rpc));
         }
         unawaited(_load(quiet: true));
@@ -1096,11 +1100,11 @@ class _FileViewerState extends State<FileViewer> {
           _text = content;
           _truncated = truncated;
           _error = null;
-          if (_html && !truncated) _fullHtml = null;
+          if (_needsFullPreviewText && !truncated) _fullHtml = null;
         });
       }
-      // 超过 512 KB 的 HTML 报告按完整内容拉取再预览，避免截断导致脚本和页面残缺
-      if (_html &&
+      // 超过 512 KB 的 HTML 与 SVG 按完整内容拉取再预览，避免截断导致内容残缺
+      if (_needsFullPreviewText &&
           truncated &&
           !binary &&
           (changed || (_fullHtml == null && !_loadingFullHtml))) {
@@ -1278,6 +1282,20 @@ class _FileViewerState extends State<FileViewer> {
               key: ValueKey(widget.path),
               html: _fullHtml ?? text,
               backgroundColor: c.canvas,
+            ),
+          ),
+        ],
+      );
+    }
+    if (_svg && !_source) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_fullHtml == null) ?notice,
+          Expanded(
+            child: _SvgPreview(
+              key: ValueKey(widget.path),
+              source: _fullHtml ?? text,
             ),
           ),
         ],
@@ -1629,6 +1647,105 @@ class _ImageFileState extends State<_ImageFile> {
     if (image == null) return const Center(child: PosseLoader());
     return ZoomImage(child: Image.memory(image));
   }
+}
+
+/// SVG 文件预览：与图片一致支持双指缩放和平移，并垫柔和棋盘格区分透明区域。
+class _SvgPreview extends StatefulWidget {
+  const _SvgPreview({super.key, required this.source});
+
+  final String source;
+
+  @override
+  State<_SvgPreview> createState() => _SvgPreviewState();
+}
+
+class _SvgPreviewState extends State<_SvgPreview> {
+  late Uint8List? _bytes = _prepare(widget.source);
+
+  @override
+  void didUpdateWidget(_SvgPreview old) {
+    super.didUpdateWidget(old);
+    if (old.source != widget.source) {
+      _bytes = _prepare(widget.source);
+    }
+  }
+
+  static Uint8List? _prepare(String source) {
+    final trimmed = source.trimLeft();
+    if (!trimmed.contains('<svg')) return null;
+    return fixSvgText(Uint8List.fromList(utf8.encode(source)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _bytes;
+    if (bytes == null) {
+      return EmptyState(
+        icon: Reicons.error,
+        text: context.l10n.filesSvgError,
+        error: true,
+      );
+    }
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return ZoomImage(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: CustomPaint(
+            painter: _CheckerPainter(dark: dark),
+            child: SvgPicture.memory(
+              bytes,
+              fit: BoxFit.contain,
+              errorBuilder: (context, _, _) => ColoredBox(
+                color: PosseColors.of(context).canvas,
+                child: EmptyState(
+                  icon: Reicons.error,
+                  text: context.l10n.filesSvgError,
+                  error: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CheckerPainter extends CustomPainter {
+  const _CheckerPainter({required this.dark});
+
+  final bool dark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const tile = 8.0;
+    final lightPaint = Paint()
+      ..color = dark ? const Color(0xFF2E2E2B) : const Color(0xFFFFFFFF);
+    final darkPaint = Paint()
+      ..color = dark ? const Color(0xFF3A3A37) : const Color(0xFFE4E4E2);
+    canvas.drawRect(Offset.zero & size, lightPaint);
+    for (double y = 0; y < size.height; y += tile) {
+      final row = (y / tile).floor();
+      for (double x = 0; x < size.width; x += tile) {
+        final col = (x / tile).floor();
+        if ((row + col).isOdd) {
+          canvas.drawRect(
+            Rect.fromLTWH(
+              x,
+              y,
+              math.min(tile, size.width - x),
+              math.min(tile, size.height - y),
+            ),
+            darkPaint,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CheckerPainter oldDelegate) => oldDelegate.dark != dark;
 }
 
 /// 源码：左边行号，不折行，整块横向滚动，缩进对得齐。认得出语言时着色，太大的文件不着色。

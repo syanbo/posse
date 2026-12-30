@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/files/files.dart';
@@ -1104,6 +1105,51 @@ void _cacheTests() {
       await tester.pumpAndSettle();
       expect(find.text('missing file'), findsOneWidget);
       expect(model.fileCache.getText('', 'w', 'readme.txt'), isNull);
+    },
+  );
+
+  testWidgets(
+    'FileViewer previews SVG with ZoomImage and toggles source cleanly',
+    (tester) async {
+      const sampleSvg =
+          '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="24" fill="#e76f51"/></svg>';
+      final rpc = _TextCacheRpc()..textContent = sampleSvg;
+      final model = _Model(rpc);
+      addTearDown(model.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileViewer(model: model, worktree: 'w', path: 'icon.svg'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ZoomImage), findsOneWidget);
+      final svgInZoom = find.descendant(
+        of: find.byType(ZoomImage),
+        matching: find.byType(SvgPicture),
+      );
+      expect(svgInZoom, findsOneWidget);
+      expect(find.text('源码'), findsOneWidget);
+
+      await tester.tap(find.text('源码'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ZoomImage), findsNothing);
+      expect(find.text('预览'), findsOneWidget);
+      expect(find.textContaining('<svg'), findsOneWidget);
+
+      // 非法内容时降级显示错误态，切到源码仍可查看原文。
+      await tester.pumpWidget(const SizedBox());
+      rpc.textContent = 'not valid svg content';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileViewer(model: model, worktree: 'w', path: 'broken.svg'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('无法渲染这个 SVG'), findsOneWidget);
+      await tester.tap(find.text('源码'));
+      await tester.pumpAndSettle();
+      expect(find.text('not valid svg content'), findsOneWidget);
     },
   );
 }
