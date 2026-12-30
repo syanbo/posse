@@ -1067,6 +1067,8 @@ type DiscussionSummary struct {
 	// 局域网协作：加入的讨论的状态（pending、active、rejected、removed、left），房主待批准的申请数
 	Joined   string `json:"joined,omitempty"`
 	Requests int    `json:"requests,omitempty"`
+	// PendingPerms 是该讨论本机活跃 worker 上挂起等待裁决的工具权限审批数（由常驻进程实时汇总填充）。
+	PendingPerms int `json:"pendingPerms,omitempty"`
 	// MentionSeq 是最近一条 @ 本机这个人的消息的序号：窗口据此在列表里标「有人 @ 你」、发通知，不只看最后一条
 	MentionSeq int64 `json:"mentionSeq,omitempty"`
 }

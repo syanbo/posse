@@ -718,15 +718,15 @@ type Daemon struct {
 	desktop    desktopControl
 	writes     writecoord.Coordinator
 
-	avatarMu      sync.Mutex                                                          // 头像落盘、改引用和回收不交错（profile.go）
-	snippetsMu    sync.Mutex                                                          // 叶锁：保护 snippets.json 读写与 snippetsRev 推进
-	snippetsRev   atomic.Int64                                                        // 常用提示词片段单调版本号，供桌面与手机同步对齐
+	avatarMu     sync.Mutex                                                          // 头像落盘、改引用和回收不交错（profile.go）
+	snippetsMu   sync.Mutex                                                          // 叶锁：保护 snippets.json 读写与 snippetsRev 推进
+	snippetsRev  atomic.Int64                                                        // 常用提示词片段单调版本号，供桌面与手机同步对齐
 	botFileMu    sync.Mutex                                                          // 叶锁：仅保护 bots/<id>/{SOUL,MEMORY}.md 文件读写
 	botPolicyMu  sync.Mutex                                                          // 叶锁：串行化 bot-policies.json 快照读与原子替换，防旧快照覆盖
 	botGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI
-	chatMu        sync.Mutex                                                          // 同时到达的聊天创建只登记一次项目。
-	botChatMu     sync.Mutex                                                          // 串行化机器人 1:1 直聊的创建、飞书单聊复用与 /new 重置
-	dispatchMu    sync.Mutex                                                          // 串行化讨论 --dispatch 托管派单并发上限检查与原子建单（锁序严格外于 handoff.startMu）
+	chatMu       sync.Mutex                                                          // 同时到达的聊天创建只登记一次项目。
+	botChatMu    sync.Mutex                                                          // 串行化机器人 1:1 直聊的创建、飞书单聊复用与 /new 重置
+	dispatchMu   sync.Mutex                                                          // 串行化讨论 --dispatch 托管派单并发上限检查与原子建单（锁序严格外于 handoff.startMu）
 
 	mu      sync.Mutex
 	terms   map[string]*session
@@ -983,6 +983,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return execPermContext{RunGen: runGen, Trust: store.TrustOwner}
 	})
 	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, d.taskNotify)
+	d.perms.SetHoldStateWatcher(d.onPermHoldState)
 
 	if err := d.launcher.EnsureAntigravityHooks(); err != nil {
 		log.Printf("ensure antigravity hooks: %v", err)

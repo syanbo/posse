@@ -484,100 +484,97 @@ func (a *app) discPermCard(perm discPerm) {
 	needsExpand := strings.Count(fullText, "\n") >= 4 || len([]rune(fullText)) > 220
 	errMsg := b.permErr[perm.ID]
 
-	ui.Row().Key("perm-"+perm.ID).Style(s.Gap(8), s.Padding(8), s.Radius(rControl), s.Background(soft(t, p.honey)), s.Align(s.Stretch)).Children(func() {
-		ui.Box().Style(s.Width(3), s.AlignSelf(s.Stretch), s.Radius(full(3)), s.Background(p.honey), s.NoShrink(true))
-		ui.Column().Style(s.Gap(6), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				ui.Icon(iconHexAlert).Style(s.FontSize(fsSmall), s.TextColor(p.honey), s.NoShrink(true))
-				ui.Text(m.DiscPermRequired()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(p.honey), s.NoShrink(true))
-				if perm.Tool != "" {
-					ui.Text(perm.Tool).Style(s.FontSize(fsSmall), s.Font(monoFont), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Text), s.Padding(2, 6), s.Radius(rSmall), s.Background(p.card), s.SingleLine(true), s.NoShrink(true))
-				}
+	ui.Column().Key("perm-"+perm.ID).Style(s.Gap(6), s.Padding(8, 12), s.Radius(rControl), s.Background(p.card), s.BorderWidth(hairline), s.BorderColor(p.line), s.MinWidth(0)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Icon(iconHexAlert).Style(s.FontSize(fsSmall), s.TextColor(p.honey), s.NoShrink(true))
+			ui.Text(m.DiscPermRequired()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(p.honey), s.NoShrink(true))
+			if perm.Tool != "" {
+				ui.Text(perm.Tool).Style(s.FontSize(fsSmall), s.Font(monoFont), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Text), s.Padding(2, 6), s.Radius(rSmall), s.Background(p.wash), s.SingleLine(true), s.NoShrink(true))
+			}
+		})
+		if strings.TrimSpace(perm.Workspace) != "" {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(m.DiscPermWorkspaceLabel()+":").Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Text(perm.Workspace).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Shrink(1), s.MinWidth(0)).Tooltip(perm.Workspace).Selectable()
 			})
-			if strings.TrimSpace(perm.Workspace) != "" {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(m.DiscPermWorkspaceLabel()+":").Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-					ui.Text(perm.Workspace).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Shrink(1), s.MinWidth(0)).Tooltip(perm.Workspace).Selectable()
-				})
-			}
-			if fullText != "" {
-				ui.Column().Style(s.Gap(4), s.Padding(6, 8), s.Radius(rSmall), s.Background(p.code)).Children(func() {
-					txt := ui.Text(fullText).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.LineHeight(1.4)).Selectable()
-					if needsExpand && !expanded {
-						txt.Style(s.MaxLines(5))
-					}
-					if needsExpand {
-						lbl := m.DiscPermFullCommand()
-						if expanded {
-							lbl = m.DiscPermHideCommand()
-						}
-						btn := ui.Row().Key("perm-exp-"+perm.ID).Style(
-							s.Padding(2, 4), s.Radius(rSmall), s.Background(s.Transparent), s.Hover(s.Background(p.wash)), hoverColorTransition,
-						).Role(ui.RoleButton).Label(lbl)
-						pressable(btn)
-						btn.Children(func() { ui.Text(lbl).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent)) })
-						btn.OnClick(func() {
-							if b.permExpanded == nil {
-								b.permExpanded = map[string]bool{}
-							}
-							b.permExpanded[perm.ID] = !expanded
-							a.markDirty()
-						})
-					}
-				})
-			}
-			if perm.RuleLabel != "" {
-				ui.Text(m.DiscPermScopeSession(perm.RuleLabel)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
-			}
-			if errMsg != "" {
-				ui.Text(m.DiscPermErrorRetry(errMsg)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
-			}
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				decide := func(behavior string) {
-					if b.permBusy[perm.ID] {
-						return
-					}
-					if b.permBusy == nil {
-						b.permBusy = map[string]bool{}
-					}
-					b.permBusy[perm.ID] = true
-					delete(b.permErr, perm.ID)
-					a.markDirty()
-					q := a.discussionRequest()
-					go func() {
-						err := q.call("discussion.permission.decide", map[string]any{"permId": perm.ID, "behavior": behavior}, nil, 10*time.Second)
-						a.update(func() {
-							delete(a.disc.permBusy, perm.ID)
-							if err != nil {
-								if a.disc.permErr == nil {
-									a.disc.permErr = map[string]string{}
-								}
-								a.disc.permErr[perm.ID] = errtext.Text(err)
-							} else {
-								delete(a.disc.permErr, perm.ID)
-							}
-						})
-						q.refresh()
-					}()
+		}
+		if fullText != "" {
+			ui.Column().Style(s.Gap(4), s.Padding(6, 8), s.Radius(rSmall), s.Background(p.code)).Children(func() {
+				txt := ui.Text(fullText).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.LineHeight(1.4)).Selectable()
+				if needsExpand && !expanded {
+					txt.Style(s.MaxLines(5))
 				}
-				pressable(compactAccentButton(m.DiscPermAllow()).Disabled(busy)).OnClick(func() {
-					if !busy {
-						decide("allow")
+				if needsExpand {
+					lbl := m.DiscPermFullCommand()
+					if expanded {
+						lbl = m.DiscPermHideCommand()
 					}
-				})
-				if perm.RuleLabel != "" {
-					btn := compactButton(m.DiscPermAllowSession()).Disabled(busy).Tooltip(perm.RuleLabel)
-					pressable(btn).OnClick(func() {
-						if !busy {
-							decide("allow_session")
+					btn := ui.Row().Key("perm-exp-"+perm.ID).Style(
+						s.Padding(2, 4), s.Radius(rSmall), s.Background(s.Transparent), s.Hover(s.Background(p.wash)), hoverColorTransition,
+					).Role(ui.RoleButton).Label(lbl)
+					pressable(btn)
+					btn.Children(func() { ui.Text(lbl).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent)) })
+					btn.OnClick(func() {
+						if b.permExpanded == nil {
+							b.permExpanded = map[string]bool{}
 						}
+						b.permExpanded[perm.ID] = !expanded
+						a.markDirty()
 					})
 				}
-				pressable(compactDangerButton(m.DiscPermDeny()).Disabled(busy)).OnClick(func() {
+			})
+		}
+		if perm.RuleLabel != "" {
+			ui.Text(m.DiscPermScopeSession(perm.RuleLabel)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
+		}
+		if errMsg != "" {
+			ui.Text(m.DiscPermErrorRetry(errMsg)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
+		}
+		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			decide := func(behavior string) {
+				if b.permBusy[perm.ID] {
+					return
+				}
+				if b.permBusy == nil {
+					b.permBusy = map[string]bool{}
+				}
+				b.permBusy[perm.ID] = true
+				delete(b.permErr, perm.ID)
+				a.markDirty()
+				q := a.discussionRequest()
+				go func() {
+					err := q.call("discussion.permission.decide", map[string]any{"permId": perm.ID, "behavior": behavior}, nil, 10*time.Second)
+					a.update(func() {
+						delete(a.disc.permBusy, perm.ID)
+						if err != nil {
+							if a.disc.permErr == nil {
+								a.disc.permErr = map[string]string{}
+							}
+							a.disc.permErr[perm.ID] = errtext.Text(err)
+						} else {
+							delete(a.disc.permErr, perm.ID)
+						}
+					})
+					q.refresh()
+				}()
+			}
+			pressable(compactAccentButton(m.DiscPermAllow()).Disabled(busy)).OnClick(func() {
+				if !busy {
+					decide("allow")
+				}
+			})
+			if perm.RuleLabel != "" {
+				btn := compactButton(m.DiscPermAllowSession()).Disabled(busy).Tooltip(perm.RuleLabel)
+				pressable(btn).OnClick(func() {
 					if !busy {
-						decide("deny")
+						decide("allow_session")
 					}
 				})
+			}
+			pressable(compactDangerButton(m.DiscPermDeny()).Disabled(busy)).OnClick(func() {
+				if !busy {
+					decide("deny")
+				}
 			})
 		})
 	})

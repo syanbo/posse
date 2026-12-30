@@ -58,6 +58,7 @@ type discSummary struct {
 	Joined                                                                                           string // 加入的讨论：pending、active、rejected、removed、left
 	MentionSeq                                                                                       int64  // 最近一条 @ 你的消息的序号
 	Requests                                                                                         int    // 房主：待批准的加入申请
+	PendingPerms                                                                                     int    // 本机活跃 worker 挂起等待裁决的工具权限审批数
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
 	Lark                                                                                             bool   // 是否绑定了活跃的飞书渠道（结构化标识）
 	LarkBotID, LarkChatID, LarkChatType, LarkChatName                                                string
@@ -917,6 +918,7 @@ func (a *app) applyDiscussions(p *discPoll) {
 	// 仅在侧栏可见列表/选中态实际变化时触发全量 markDirty；
 	// 仅当前讨论室消息流或实时状态更新时走 markDiscDirty，保持侧栏与独立窗零重建隔离。
 	if listChanged {
+		a.updateBadge()
 		a.markDirty()
 		if owner := a.windowOwner(); owner != nil && owner.rolesWin.win != nil {
 			owner.rolesWin.win.Invalidate()
@@ -1143,7 +1145,12 @@ func (a *app) selectDiscussion(key string) {
 	}
 }
 
-// discCounts 是侧栏磁贴的标记：等你回答的问题数和未读的讨论数。
+// discWaitingCount 返回讨论当前等待人工处理的条目数（未答提问 + 待批加入申请 + 挂起工具权限审批）。
+func discWaitingCount(s discSummary) int {
+	return s.Questions + s.Requests + s.PendingPerms
+}
+
+// discCounts 是侧栏磁贴的标记：等你处理的问题/审批数和未读的讨论数。
 // 与 groupChatsSidebar 实际可见集合对齐：全局机器人列表加载完毕后，跳过已删除机器人的不可见非飞书直聊。
 func (a *app) discCounts() (questions, unread int) {
 	owner := a.rolesOwner()
@@ -1155,7 +1162,7 @@ func (a *app) discCounts() (questions, unread int) {
 		if rolesLoaded && !s.Lark && s.BotID != "" && a.findGlobalRole(s.BotID) == nil {
 			continue
 		}
-		questions += s.Questions + s.Requests
+		questions += discWaitingCount(s)
 		if a.discUnread(s) > 0 {
 			unread++
 		}
@@ -1881,7 +1888,16 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 		}
 		var dotColor style.Color
 		if !viewingTerm && liveWorker != nil {
-			if _, ti := a.findTerminal(liveWorker.termID); ti != nil {
+			hasPendingPerm := false
+			for _, perm := range d.perms {
+				if perm.Worker == liveWorker.termID {
+					hasPendingPerm = true
+					break
+				}
+			}
+			if hasPendingPerm {
+				dotColor = p.honey
+			} else if _, ti := a.findTerminal(liveWorker.termID); ti != nil {
 				switch a.sessionStatus(*ti) {
 				case agent.StatusWaiting:
 					dotColor = p.honey
@@ -2026,7 +2042,6 @@ func (a *app) discDetailBanners(d *discDetail, col ui.Element) (hideComposer boo
 		return true
 	}
 	a.discPausedBanner(d)
-	a.discQueueStrip(d)
 	return false
 }
 
@@ -2210,7 +2225,7 @@ func (a *app) discMessageRowItemLive(d *discDetail, it discListItem, flashSel *u
 	}
 	if it.turnHeader != nil {
 		ui.Column().Key("turnrow-"+it.msg.ID).Style(style.Gap(6), style.MinWidth(0)).Children(func() {
-			a.discTurnDividerRowLive(*it.turnHeader, turnIndexOf)
+			a.discTurnDividerRowLive(d, *it.turnHeader, turnIndexOf)
 			a.discMessageRowChunkLive(d, it.msg, it.syntheticQuote, it.supersededDrafts, flashSel, turnIndexOf, chunkBlocks)
 		})
 		return
@@ -2321,8 +2336,7 @@ func (a *app) discMessageRowChunkLive(d *discDetail, msg discMessage, syntheticQ
 					if ans, ok := d.answerBody(msg.Question); ok {
 						// 已回答的问题原地轻态回显，保留原回答首字符（如 -O2 / #123 / *ptr），不剥除 Markdown 前缀符号。
 						if ansText := firstNonEmptyLine(ans); ansText != "" {
-							ui.Row().Key("answered-"+msg.ID).Style(style.Gap(8), style.Padding(6, 12), style.Radius(rRow), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
-								accentBar(2, p.sage)
+							ui.Row().Key("answered-"+msg.ID).Style(style.Gap(8), style.Padding(6, 12), style.Radius(rRow), style.Background(p.wash), style.Align(style.Center)).Children(func() {
 								mutedText(m.DiscAnsweredInline(ansText), style.MaxLines(2), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 							})
 						}
@@ -2334,46 +2348,43 @@ func (a *app) discMessageRowChunkLive(d *discDetail, msg discMessage, syntheticQ
 							}
 							draft := b.multiDraft(msg.Question, len(msg.Choices))
 							noteSig := ui.NewSignal(draft.note)
-							ui.Row().Style(style.Gap(8), style.Padding(12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
-								accentBar(3, p.honey)
-								ui.Column().Style(style.Gap(8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-									ui.Column().Style(style.Gap(6)).Children(func() {
-										for i, choice := range msg.Choices {
-											idx := i
-											onSig := ui.NewSignal(draft.selected[idx])
-											ui.Checkbox(onSig, choice).Key(fmt.Sprint("mchoice-", msg.ID, "-", idx)).Disabled(b.sending).OnChange(func() {
-												cur := b.multiDraft(msg.Question, len(msg.Choices))
-												cur.selected[idx] = onSig.Peek()
-												b.setMultiDraft(msg.Question, cur)
-												b.uiRev++
-												a.markDiscDirty()
-											})
-										}
-									})
-									ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-										ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-											fieldInputSig(noteSig, m.DiscMultiNotePlaceholder()).OnChange(func() {
-												cur := b.multiDraft(msg.Question, len(msg.Choices))
-												cur.note = noteSig.Peek()
-												b.setMultiDraft(msg.Question, cur)
-											})
-										})
-										ready := func() bool {
+							ui.Column().Style(style.Gap(8), style.Padding(12), style.Radius(rCard), style.Background(p.wash), style.MinWidth(0)).Children(func() {
+								ui.Column().Style(style.Gap(6)).Children(func() {
+									for i, choice := range msg.Choices {
+										idx := i
+										onSig := ui.NewSignal(draft.selected[idx])
+										ui.Checkbox(onSig, choice).Key(fmt.Sprint("mchoice-", msg.ID, "-", idx)).Disabled(b.sending).OnChange(func() {
 											cur := b.multiDraft(msg.Question, len(msg.Choices))
-											return store.FormatMultiAnswer(msg.Choices, cur.selected, noteSig.Get()) != "" && !b.sending
-										}
-										pressable(accentButton(m.DiscSubmitAnswer()).Disabled(func() bool { return !ready() })).OnClick(func() {
-											if !ready() {
-												return
-											}
-											cur := b.multiDraft(msg.Question, len(msg.Choices))
-											cur.note = noteSig.Peek()
-											ans := store.FormatMultiAnswer(msg.Choices, cur.selected, cur.note)
+											cur.selected[idx] = onSig.Peek()
 											b.setMultiDraft(msg.Question, cur)
-											a.sendDiscAnswer(msg.Question, ans, false)
 											b.uiRev++
 											a.markDiscDirty()
 										})
+									}
+								})
+								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+										fieldInputSig(noteSig, m.DiscMultiNotePlaceholder()).OnChange(func() {
+											cur := b.multiDraft(msg.Question, len(msg.Choices))
+											cur.note = noteSig.Peek()
+											b.setMultiDraft(msg.Question, cur)
+										})
+									})
+									ready := func() bool {
+										cur := b.multiDraft(msg.Question, len(msg.Choices))
+										return store.FormatMultiAnswer(msg.Choices, cur.selected, noteSig.Get()) != "" && !b.sending
+									}
+									pressable(accentButton(m.DiscSubmitAnswer()).Disabled(func() bool { return !ready() })).OnClick(func() {
+										if !ready() {
+											return
+										}
+										cur := b.multiDraft(msg.Question, len(msg.Choices))
+										cur.note = noteSig.Peek()
+										ans := store.FormatMultiAnswer(msg.Choices, cur.selected, cur.note)
+										b.setMultiDraft(msg.Question, cur)
+										a.sendDiscAnswer(msg.Question, ans, false)
+										b.uiRev++
+										a.markDiscDirty()
 									})
 								})
 							})
@@ -2414,43 +2425,40 @@ func (a *app) discMessageRowChunkLive(d *discDetail, msg discMessage, syntheticQ
 									a.markDiscDirty()
 								})
 							}
-							ui.Row().Style(style.Gap(8), style.Padding(8, 12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
-								accentBar(3, p.honey)
-								ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-									if stacked {
-										ui.Column().Style(style.Gap(6), style.MinWidth(0)).Children(func() {
-											for i, choice := range msg.Choices {
-												ch := choice
-												btn := ui.ButtonBase().Key(fmt.Sprint("choice-", msg.ID, "-", i)).Style(
-													style.MinHeight(sz(28)), style.Padding(4, 12), style.Radius(rRow), style.Align(style.Center),
-													style.Background(p.fill), style.Hover(style.Background(p.fillHi)), hoverColorTransition,
-												).Label(ch).Disabled(b.sending)
-												pressable(btn)
-												btn.Children(func() {
-													ui.Text(ch).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-												})
-												btn.OnClick(func() { sendChoice(ch) })
-											}
-											ui.Row().Style(style.Align(style.Center)).Children(renderCustom)
-										})
-									} else {
-										ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.MinWidth(0)).Children(func() {
-											for i, choice := range msg.Choices {
-												ch := choice
-												pressable(compactButton(ch).Disabled(b.sending)).Key(fmt.Sprint("choice-", msg.ID, "-", i)).OnClick(func() { sendChoice(ch) })
-											}
-											renderCustom()
-										})
-									}
-									if len(msg.Choices) > 0 {
-										fieldInputSig(choiceNoteSig, m.DiscChoiceNotePlaceholder()).Key("cnote-" + msg.ID).OnChange(func() {
-											if b.choiceNotes == nil {
-												b.choiceNotes = map[string]string{}
-											}
-											b.choiceNotes[msg.Question] = choiceNoteSig.Peek()
-										})
-									}
-								})
+							ui.Column().Style(style.Gap(6), style.Padding(8, 12), style.Radius(rCard), style.Background(p.wash), style.MinWidth(0)).Children(func() {
+								if stacked {
+									ui.Column().Style(style.Gap(6), style.MinWidth(0)).Children(func() {
+										for i, choice := range msg.Choices {
+											ch := choice
+											btn := ui.ButtonBase().Key(fmt.Sprint("choice-", msg.ID, "-", i)).Style(
+												style.MinHeight(sz(28)), style.Padding(4, 12), style.Radius(rRow), style.Align(style.Center),
+												style.Background(p.fill), style.Hover(style.Background(p.fillHi)), hoverColorTransition,
+											).Label(ch).Disabled(b.sending)
+											pressable(btn)
+											btn.Children(func() {
+												ui.Text(ch).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+											})
+											btn.OnClick(func() { sendChoice(ch) })
+										}
+										ui.Row().Style(style.Align(style.Center)).Children(renderCustom)
+									})
+								} else {
+									ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+										for i, choice := range msg.Choices {
+											ch := choice
+											pressable(compactButton(ch).Disabled(b.sending)).Key(fmt.Sprint("choice-", msg.ID, "-", i)).OnClick(func() { sendChoice(ch) })
+										}
+										renderCustom()
+									})
+								}
+								if len(msg.Choices) > 0 {
+									fieldInputSig(choiceNoteSig, m.DiscChoiceNotePlaceholder()).Key("cnote-" + msg.ID).OnChange(func() {
+										if b.choiceNotes == nil {
+											b.choiceNotes = map[string]string{}
+										}
+										b.choiceNotes[msg.Question] = choiceNoteSig.Peek()
+									})
+								}
 							})
 						}
 					}
@@ -2804,7 +2812,16 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	mixStr(d.info.Joined)
 	mixBool(d.info.AutoHandoff)
 	mixBool(d.info.Lark)
-	mixU64(uint64(d.info.Requests))
+	mixStr(d.info.LarkChatType)
+	if s := a.discussion(roomKey); s != nil {
+		mixU64(uint64(s.Questions))
+		mixU64(uint64(s.Requests))
+		mixU64(uint64(s.PendingPerms))
+		mixU64(uint64(s.Active))
+	} else {
+		mixU64(uint64(d.info.Requests))
+		mixU64(uint64(d.info.PendingPerms))
+	}
 	mixBool(d.more)
 	mixBool(d.moreAfter)
 	mixBool(d.follow)
@@ -2939,6 +2956,7 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	for i := range d.perms {
 		mixStr(d.perms[i].ID)
 		mixStr(d.perms[i].ExecID)
+		mixStr(d.perms[i].Worker)
 		mixStr(d.perms[i].Tool)
 		mixStr(d.perms[i].Summary)
 	}
@@ -3756,6 +3774,10 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 	if mine && d.writable() && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
 		pendingPerms = d.permsForExec(x.ID)
 	}
+	if len(pendingPerms) > 0 {
+		// 挂起工具审批时，卡片头与上方回合分割线保持一致，统一呈现黄色「需要审批」。
+		text, glyph = m.DiscPermRequired(), agent.StatusWaiting
+	}
 	cardBg := p.wash
 	if x.State == "held" || x.State == "blocked" {
 		cardBg = soft(t, p.honey)
@@ -3784,12 +3806,14 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 				statusGlyph(glyph, fsSmall)
 			}
 			color := style.Palette.TextMuted
-			switch x.State {
-			case "starting", "running":
-				color = p.sky
-			case "waiting", "held", "blocked":
+			switch {
+			case len(pendingPerms) > 0:
 				color = p.honey
-			case "failed", "interrupted", "revoked":
+			case x.State == "starting" || x.State == "running":
+				color = p.sky
+			case x.State == "waiting" || x.State == "held" || x.State == "blocked":
+				color = p.honey
+			case x.State == "failed" || x.State == "interrupted" || x.State == "revoked":
 				color = style.Palette.Danger
 			}
 			smallText(text, color, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
@@ -4160,9 +4184,6 @@ func (a *app) discComposer(d *discDetail) {
 			if directBot != nil && d.info.BotID != "" {
 				directBotRole = roleByID(d.info.BotID)
 			}
-			if question == nil && directBot != nil && d.info.BotID != "" {
-				a.discBotPendingBanner(d, directBot)
-			}
 			botBusy := directBot != nil && d.activeExecForMember(directBot.ID, "") != nil
 			placeholder := m.DiscPlaceholder()
 			if question != nil {
@@ -4272,6 +4293,7 @@ func (a *app) discComposer(d *discDetail) {
 					})
 					if directBot != nil && d.info.BotID != "" {
 						a.discBotEnvBar(d, directBot, directBotRole)
+						a.discBotPendingHint(d, directBot)
 					}
 					a.discRenderTargetChips(d, b.targets, globalRoles, "target-chip-", func(id string) { b.removeTarget(id); a.markDiscDirty() })
 					// 1:1 机器人直聊与单机器人飞书会话默认直达该机器人，隐藏多余的「所有人」切换菜单

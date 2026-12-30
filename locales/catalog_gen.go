@@ -44272,8 +44272,7 @@ func (msgs Messages) DiscConfigSessionScope() string {
 // DiscConfigPendingBanner says "Pending next round: {changes} (current round runs {active})"
 // in the language the app shows.
 //
-// Banner in composer showing config changes waiting for the current round
-// to finish.
+// Tooltip showing config changes waiting for the current round to finish.
 func DiscConfigPendingBanner(changes string, active string) string {
 	return Catalog.Say("discConfigPendingBanner", map[string]any{"changes": changes, "active": active})
 }
@@ -44281,10 +44280,27 @@ func DiscConfigPendingBanner(changes string, active string) string {
 // DiscConfigPendingBanner says "Pending next round: {changes} (current round runs {active})"
 // in the language of msgs.
 //
-// Banner in composer showing config changes waiting for the current round
-// to finish.
+// Tooltip showing config changes waiting for the current round to finish.
 func (msgs Messages) DiscConfigPendingBanner(changes string, active string) string {
 	return Catalog.Format(msgs.locale, "discConfigPendingBanner", map[string]any{"changes": changes, "active": active})
+}
+
+// DiscConfigPendingShort says "Next round"
+// in the language the app shows.
+//
+// Compact inline label beside composer pickers when config changes apply on
+// the next round.
+func DiscConfigPendingShort() string {
+	return Catalog.Say("discConfigPendingShort", nil)
+}
+
+// DiscConfigPendingShort says "Next round"
+// in the language of msgs.
+//
+// Compact inline label beside composer pickers when config changes apply on
+// the next round.
+func (msgs Messages) DiscConfigPendingShort() string {
+	return Catalog.Format(msgs.locale, "discConfigPendingShort", nil)
 }
 
 // DiscConfigModelDefault says "Default ({model})"
@@ -44349,70 +44365,6 @@ func DiscTaskBarQueued(count int) string {
 // Task bar badge for queued executions.
 func (msgs Messages) DiscTaskBarQueued(count int) string {
 	return Catalog.Format(msgs.locale, "discTaskBarQueued", map[string]any{"count": count})
-}
-
-// DiscQueueHeader says "Queue ({count})"
-// in the language the app shows.
-//
-// Header of the pending queue strip above the composer.
-func DiscQueueHeader(count int) string {
-	return Catalog.Say("discQueueHeader", map[string]any{"count": count})
-}
-
-// DiscQueueHeader says "Queue ({count})"
-// in the language of msgs.
-//
-// Header of the pending queue strip above the composer.
-func (msgs Messages) DiscQueueHeader(count int) string {
-	return Catalog.Format(msgs.locale, "discQueueHeader", map[string]any{"count": count})
-}
-
-// DiscQueueMoveUp says "Move up"
-// in the language the app shows.
-//
-// Tooltip for moving a queued item earlier.
-func DiscQueueMoveUp() string {
-	return Catalog.Say("discQueueMoveUp", nil)
-}
-
-// DiscQueueMoveUp says "Move up"
-// in the language of msgs.
-//
-// Tooltip for moving a queued item earlier.
-func (msgs Messages) DiscQueueMoveUp() string {
-	return Catalog.Format(msgs.locale, "discQueueMoveUp", nil)
-}
-
-// DiscQueueMoveDown says "Move down"
-// in the language the app shows.
-//
-// Tooltip for moving a queued item later.
-func DiscQueueMoveDown() string {
-	return Catalog.Say("discQueueMoveDown", nil)
-}
-
-// DiscQueueMoveDown says "Move down"
-// in the language of msgs.
-//
-// Tooltip for moving a queued item later.
-func (msgs Messages) DiscQueueMoveDown() string {
-	return Catalog.Format(msgs.locale, "discQueueMoveDown", nil)
-}
-
-// DiscQueueRemove says "Remove from queue"
-// in the language the app shows.
-//
-// Tooltip for cancelling a queued item.
-func DiscQueueRemove() string {
-	return Catalog.Say("discQueueRemove", nil)
-}
-
-// DiscQueueRemove says "Remove from queue"
-// in the language of msgs.
-//
-// Tooltip for cancelling a queued item.
-func (msgs Messages) DiscQueueRemove() string {
-	return Catalog.Format(msgs.locale, "discQueueRemove", nil)
 }
 
 // DiscDraftTruncated says "Earlier streaming content folded; full reply renders upon completion…"
@@ -55695,6 +55647,24 @@ func BotsLarkTaskBadge() string {
 // Badge or tooltip label for discussions bound to a Feishu Task.
 func (msgs Messages) BotsLarkTaskBadge() string {
 	return Catalog.Format(msgs.locale, "botsLarkTaskBadge", nil)
+}
+
+// BotsLarkTaskShortBadge says "Task"
+// in the language the app shows.
+//
+// Compact sidebar row badge for discussions bound to a Feishu Task where
+// the Feishu icon is already shown.
+func BotsLarkTaskShortBadge() string {
+	return Catalog.Say("botsLarkTaskShortBadge", nil)
+}
+
+// BotsLarkTaskShortBadge says "Task"
+// in the language of msgs.
+//
+// Compact sidebar row badge for discussions bound to a Feishu Task where
+// the Feishu icon is already shown.
+func (msgs Messages) BotsLarkTaskShortBadge() string {
+	return Catalog.Format(msgs.locale, "botsLarkTaskShortBadge", nil)
 }
 
 // DiscLarkTaskLocalHint says "Desktop messages only guide this local session; final replies sync back to the Feishu task."

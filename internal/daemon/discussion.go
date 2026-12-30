@@ -1354,6 +1354,33 @@ func (d *Daemon) discCreate(ctx context.Context, raw json.RawMessage) (any, erro
 	return nil, discError(err)
 }
 
+// discPendingPermsByKey 按讨论 key 汇总本机活跃 worker 上挂起等待裁决的工具权限数。
+func (d *Daemon) discPendingPermsByKey() map[string]int {
+	byTerm := d.perms.PendingByTerminal()
+	if len(byTerm) == 0 {
+		return nil
+	}
+	active, err := d.store.ActiveExecutions()
+	if err != nil || len(active) == 0 {
+		return nil
+	}
+	var counts map[string]int
+	counted := map[string]bool{}
+	for _, ax := range active {
+		if !d.mine(ax.Owner) || ax.Worker == "" || counted[ax.Worker] {
+			continue
+		}
+		if n := byTerm[ax.Worker]; n > 0 {
+			counted[ax.Worker] = true
+			if counts == nil {
+				counts = map[string]int{}
+			}
+			counts[ax.Discussion] += n
+		}
+	}
+	return counts
+}
+
 func (d *Daemon) discList(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		Since int64 `json:"since"`
@@ -1365,6 +1392,7 @@ func (d *Daemon) discList(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	seq = d.perms.ListSeq(seq)
 	res := map[string]any{"seq": seq, "self": d.store.Self()}
 	if p.Since > 0 && p.Since == seq {
 		return res, nil
@@ -1375,6 +1403,13 @@ func (d *Daemon) discList(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	if items == nil {
 		items = []store.DiscussionSummary{}
+	}
+	if pendingByDisc := d.discPendingPermsByKey(); len(pendingByDisc) > 0 {
+		for i := range items {
+			if n := pendingByDisc[items[i].Key]; n > 0 {
+				items[i].PendingPerms = n
+			}
+		}
 	}
 	hasLarkGroup := false
 	for i := range items {

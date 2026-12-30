@@ -107,7 +107,7 @@ func (a *app) openDiscRoom(roomKey string, preferChatTab bool) {
 			}
 		}
 	}
-	hasAttention := s != nil && (owner.discUnread(*s) > 0 || s.Questions > 0 || s.Requests > 0)
+	hasAttention := s != nil && (owner.discUnread(*s) > 0 || discWaitingCount(*s) > 0)
 	st := owner.disc.tabStates[roomKey]
 	if alreadyHere && !sidebarChanged {
 		if st != nil && st.active != "" {
@@ -203,7 +203,7 @@ func (a *app) groupChatsSidebar() bool {
 	if a.remoteHost() {
 		return false
 	}
-	_, p := curPalette()
+	t, p := curPalette()
 	m := L()
 	// 即使「机器人」分组处于收起态，也提前拉取全局机器人列表，避免冷启动时任务终端先落到工作区或折叠计数漏算。
 	if a.loaded {
@@ -217,12 +217,21 @@ func (a *app) groupChatsSidebar() bool {
 	discToggled := false
 
 	trailing := func() {
-		if !*open {
-			if questions > 0 {
+		if questions > 0 {
+			if *open {
+				// 展开态同样在「机器人」分组头保留轻量黄色待处理计数，无需逐行扫视即可发现待审批/提问。
+				ui.Row().Key("groupchats-waiting").Style(
+					style.Gap(4), style.Padding(2, 6), style.Radius(rSmall),
+					style.Background(soft(t, p.honey)), style.Align(style.Center), style.NoShrink(true),
+				).Tooltip(m.TermStatusWaiting()).Children(func() {
+					statusGlyph(agent.StatusWaiting, fsSmall)
+					smallText(fmt.Sprint(questions), p.honey, style.FontWeight(style.Weight(fwBold)), style.FontFeatures("tnum"), style.SingleLine(true))
+				})
+			} else {
 				statusGlyph(agent.StatusWaiting, fsSmall)
-			} else if unread > 0 {
-				mutedText(fmt.Sprint(unread), style.FontFeatures("tnum"), style.SingleLine(true))
 			}
+		} else if !*open && unread > 0 {
+			mutedText(fmt.Sprint(unread), style.FontFeatures("tnum"), style.SingleLine(true))
 		}
 		// 与草稿行的「+ / 折叠箭头」同尺寸（miniBox + fsSmall）同间距（Gap 4），让两行加号像素对齐
 		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
@@ -488,7 +497,7 @@ func (a *app) computeBotSidebarStats(chats, groups []discSummary) botSidebarStat
 	st.hasChildren = len(chats) > 0 || len(groups) > 0
 	accum := func(s discSummary) {
 		st.unread += a.discUnread(s)
-		st.questions += s.Questions + s.Requests
+		st.questions += discWaitingCount(s)
 		st.active += s.Active
 	}
 	for _, s := range chats {
@@ -814,12 +823,22 @@ func discSummaryTime(s discSummary) time.Time {
 	return s.CreatedAt
 }
 
-// discRowStatusTail 渲染侧栏会话行尾信号：进行中/待确认优先显示状态灯；
-// 静止态有未读时仅展示未读数，避免「15 小时 17」类数字粘连；全已读时再展示相对耗时。
+// discRowStatusTail 渲染侧栏会话行尾信号：待审批/待回答优先显示带琥珀底色的黄色等待徽标（不增加多余文字以免挤压长标题），
+// 其次显示进行中星形；静止态有未读时仅展示未读数，避免「15 小时 17」类数字粘连；全已读时再展示相对耗时。
 func discRowStatusTail(m locales.Messages, s discSummary, unread int, timeCol style.Color) {
+	t, p := curPalette()
 	switch {
-	case s.Questions+s.Requests > 0:
-		statusGlyph(agent.StatusWaiting, fsSmall)
+	case discWaitingCount(s) > 0:
+		tip := m.TermStatusWaiting()
+		if s.PendingPerms > 0 {
+			tip = m.DiscPermRequired()
+		}
+		ui.Box().Style(
+			style.Padding(2, 4), style.Radius(rSmall), style.Background(soft(t, p.honey)),
+			style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+		).Tooltip(tip).Children(func() {
+			statusGlyph(agent.StatusWaiting, fsSmall)
+		})
 	case s.Active > 0:
 		statusGlyph(agent.StatusWorking, fsSmall)
 	case unread == 0:
@@ -998,7 +1017,7 @@ func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 			title.Style(style.FontWeight(style.Weight(fwMedium)))
 		}
 		if s.LarkChatType == "task" {
-			rolesSoftBadge(m.BotsLarkTaskBadge(), p.sky)
+			rolesSoftBadge(m.BotsLarkTaskShortBadge(), p.sky)
 		}
 		discRowStatusTail(m, s, unread, p.faint)
 	})
@@ -1148,6 +1167,8 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 		origin = a.projectTitle(m, project{ID: s.ProjectID, Name: s.ProjectName})
 	}
 	switch {
+	case s.PendingPerms > 0:
+		sub = m.DiscPermRequired()
 	case a.discMentioned(s):
 		sub = m.DiscMentionedYou()
 	case s.Questions > 0:
@@ -1215,11 +1236,13 @@ func (a *app) discDetailFor(roomKey string) *discDetail {
 }
 
 func (a *app) discTabTitle(m locales.Messages, roomKey string) (string, bool, bool) {
+	d := a.discDetailFor(roomKey)
+	hasLivePerm := d != nil && len(d.perms) > 0
 	if s := a.discussion(roomKey); s != nil {
-		return a.discDisplayTitle(*s), s.Questions+s.Requests > 0, s.Active > 0
+		return a.discDisplayTitle(*s), discWaitingCount(*s) > 0 || hasLivePerm, s.Active > 0
 	}
-	if d := a.discDetailFor(roomKey); d != nil {
-		return a.discDetailTitle(d), d.info.Questions+d.info.Requests > 0, d.info.Active > 0
+	if d != nil {
+		return a.discDetailTitle(d), discWaitingCount(d.info) > 0 || hasLivePerm, d.info.Active > 0
 	}
 	return m.GroupChatTitle(), false, false
 }

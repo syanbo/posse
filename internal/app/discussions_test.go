@@ -1235,3 +1235,37 @@ func TestDiscussionCardV2Fusion(t *testing.T) {
 		t.Fatalf("reply inline trace did not expand: %v", tt.Texts())
 	}
 }
+
+// TestDiscussionQuestionCardsPreview 覆盖已回答回显条、多选题回答卡与单选题回答卡渲染（支持 POSSE_PREVIEW_DIR 输出前后对比图）。
+func TestDiscussionQuestionCardsPreview(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	now := time.Now()
+	d := a.disc.d
+	d.perms = nil
+	d.progress = nil
+	d.msgs = []discMessage{
+		{ID: "m_q_ans", Seq: 1, Kind: "question", AuthorMember: "mb1", AuthorName: "Claude", Execution: "x1", Question: "q_ans", Body: "默认用哪个构建参数？", Choices: []string{"-O2 走方案 B", "方案 A"}, CreatedAt: now.Add(-3 * time.Minute)},
+		{ID: "m_a_ans", Seq: 2, Kind: "answer", AuthorName: "你", Question: "q_ans", Body: "-O2 走方案 B", CreatedAt: now.Add(-2 * time.Minute)},
+		{ID: "m_q_multi", Seq: 3, Kind: "question", AuthorMember: "mb1", AuthorName: "Claude", Execution: "x_multi", Question: "q_multi", Multi: true, Body: "本次改动需要同步检查哪些端？", Choices: []string{"桌面端（Go/mygo）", "移动端（Flutter）", "CLI 与常驻进程"}, CreatedAt: now.Add(-time.Minute)},
+		{ID: "m_q_single", Seq: 4, Kind: "question", AuthorMember: "mb2", AuthorName: "Codex", Execution: "x_single", Question: "q_single", Body: "审批拒绝后怎么处理本轮？", Choices: []string{"跳过该命令继续", "立即停止本轮"}, CreatedAt: now},
+	}
+	d.execs = map[string]discExec{
+		"x1":       {ID: "x1", Member: "mb1", State: "done", Agent: "claude", CreatedAt: now.Add(-3 * time.Minute)},
+		"x_multi":  {ID: "x_multi", Member: "mb1", State: "waiting", Agent: "claude", CreatedAt: now.Add(-time.Minute)},
+		"x_single": {ID: "x_single", Member: "mb2", State: "waiting", Agent: "codex", CreatedAt: now},
+	}
+	a.disc.panel = false
+	a.markDirty()
+	tt := newPreviewTesterSize(a, true, 1280, 920)
+	settle(tt)
+	for _, want := range []string{"已回答：-O2 走方案 B", "桌面端（Go/mygo）", "跳过该命令继续"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "disc-questions.png")
+	}
+}

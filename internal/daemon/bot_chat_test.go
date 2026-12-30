@@ -966,3 +966,82 @@ func TestRoleChatListIncludesBotTasksAndUserModeOwnership(t *testing.T) {
 		t.Fatalf("expected 0 unassigned lark sessions, got %+v", unassigned)
 	}
 }
+
+func TestBotChatListPendingPermsAndSeq(t *testing.T) {
+	d, _, disc := newDiscDaemon(t)
+	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, d.taskNotify)
+	d.perms.timeout = 10 * time.Second
+
+	bot, err := d.store.SaveBot(store.Bot{Name: "审批测试机器人", Agent: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, _ := json.Marshal(map[string]string{"id": bot.ID})
+	openRes, err := d.botChatOpen(context.Background(), openRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm := openRes.(map[string]any)["discussion"].(store.Discussion)
+	_ = disc
+	mems, err := d.store.Members(dm.Key)
+	if err != nil || len(mems) == 0 {
+		t.Fatalf("expected bot direct chat member, err=%v mems=%+v", err, mems)
+	}
+	r1 := postTo(t, d, dm, "run check", mems[0].ID, "")
+	x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+
+	before := call(t, d.botChatList, map[string]any{}).(map[string]any)
+	seqBefore := before["seq"].(int64)
+
+	holdRes := make(chan string, 1)
+	go func() {
+		holdRes <- d.perms.Hold(context.Background(), x1.Worker, "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"git status"}}`), nil, nil)
+	}()
+
+	var permID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if reqs := d.perms.PendingFor(map[string]bool{x1.Worker: true}); len(reqs) == 1 {
+			permID = reqs[0].ID
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if permID == "" {
+		t.Fatal("permission did not enter pending queue")
+	}
+
+	during := call(t, d.botChatList, map[string]any{}).(map[string]any)
+	seqDuring := during["seq"].(int64)
+	if seqDuring <= seqBefore {
+		t.Fatalf("bot.chat.list seq did not advance on pending perm: before=%d during=%d", seqBefore, seqDuring)
+	}
+	items := during["items"].([]botChatItem)
+	found := false
+	for _, it := range items {
+		if it.Bot.ID == bot.ID && len(it.Chats) > 0 && it.Chats[0].Key == dm.Key {
+			found = true
+			if it.Chats[0].PendingPerms != 1 {
+				t.Fatalf("bot.chat.list PendingPerms = %d, want 1", it.Chats[0].PendingPerms)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("bot direct chat %s not found in bot.chat.list: %+v", dm.Key, items)
+	}
+
+	if !d.perms.Decide(permID, "allow", "desktop") {
+		t.Fatal("failed to decide pending perm")
+	}
+	<-holdRes
+	after := call(t, d.botChatList, map[string]any{}).(map[string]any)
+	if after["seq"].(int64) <= seqDuring {
+		t.Fatalf("bot.chat.list seq did not advance after decide: during=%d after=%d", seqDuring, after["seq"])
+	}
+	for _, it := range after["items"].([]botChatItem) {
+		if it.Bot.ID == bot.ID && len(it.Chats) > 0 && it.Chats[0].Key == dm.Key && it.Chats[0].PendingPerms != 0 {
+			t.Fatalf("bot.chat.list PendingPerms after decide = %d, want 0", it.Chats[0].PendingPerms)
+		}
+	}
+}

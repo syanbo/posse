@@ -2031,3 +2031,160 @@ func TestLiveIncludesEmbeddedDiscussionTermViews(t *testing.T) {
 		t.Fatal("replaced embedded discussion terminal view should not be live")
 	}
 }
+
+// TestDiscussionPendingPermsExternalIndicatorsAndSingleMemberExecCard 回归验证：
+//  1. 讨论存在挂起工具权限审批（PendingPerms>0）时，discCounts、botSidebarStats、discTabTitle、
+//     workspacesBadge 与展开态「机器人」分组头均正确呈现等待标识，清零后自动恢复；
+//  2. 单成员执行卡将成员名置于卡片外上方且卡片内不再重复小头像/成员名，挂起审批时卡片头同步显示「需要审批」。
+func TestDiscussionPendingPermsExternalIndicatorsAndSingleMemberExecCard(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	a.workspaces = nil
+	a.projects = nil
+	a.indexWorkspaces()
+
+	now := time.Now()
+	const key = "fp/d_coffee"
+	a.disc.list = []discSummary{{
+		Key:          key,
+		Title:        "☕ 咖啡",
+		Status:       "active",
+		Lark:         true,
+		LarkChatType: "group",
+		Active:       1,
+		PendingPerms: 1,
+		Members:      1,
+		CreatedAt:    now.Add(-time.Minute),
+	}}
+	// 模拟真实运行期：discussion.show 返回的 d.info 不携带 Questions/Requests/PendingPerms/Active 摘要字段
+	detailInfo := a.disc.list[0]
+	detailInfo.Active, detailInfo.PendingPerms = 0, 0
+	a.disc.d = &discDetail{
+		key:  key,
+		info: detailInfo,
+		members: []discMember{{
+			ID:     "mb_coffee",
+			Name:   "咖啡助手",
+			Agent:  "antigravity",
+			Worker: "t_coffee",
+			TaskID: "k_coffee",
+		}},
+		msgs: []discMessage{{
+			ID:        "m_u1",
+			Seq:       1,
+			Kind:      "user",
+			Body:      "查一下状态",
+			Target:    "mb_coffee",
+			Execution: "x_coffee",
+			CreatedAt: now.Add(-30 * time.Second),
+		}},
+		execs: map[string]discExec{
+			"x_coffee": {
+				ID:        "x_coffee",
+				Member:    "mb_coffee",
+				Message:   "m_u1",
+				State:     "running",
+				Agent:     "antigravity",
+				Worker:    "t_coffee",
+				TaskID:    "k_coffee",
+				StartedAt: &now,
+				CreatedAt: now.Add(-30 * time.Second),
+			},
+		},
+		perms: []discPerm{{
+			ID:        "perm_1",
+			ExecID:    "x_coffee",
+			Worker:    "t_coffee",
+			Member:    "mb_coffee",
+			Agent:     "antigravity",
+			Tool:      "run_command",
+			Summary:   "git status",
+			CreatedAt: now,
+		}},
+		live: map[string]string{"t_coffee": agent.StatusWorking},
+	}
+	a.disc.sel = key
+	a.selected = discTabKey(key)
+	a.disc.panel = false
+	a.setGroupChatsOpen(true)
+
+	// 1. 外部计数、侧栏统计、Tab 标题、最左工作台角标与 Dock 角标全部把 PendingPerms 识别为等待态
+	if q, _ := a.discCounts(); q != 1 {
+		t.Fatalf("discCounts with PendingPerms=1: questions=%d, want 1", q)
+	}
+	if st := a.computeBotSidebarStats(a.disc.list, nil); st.questions != 1 {
+		t.Fatalf("computeBotSidebarStats with PendingPerms=1: questions=%d, want 1", st.questions)
+	}
+	if _, waiting, active := a.discTabTitle(appL(), key); !waiting || !active {
+		t.Fatalf("discTabTitle = (waiting=%v, active=%v), want (true, true)", waiting, active)
+	}
+	if a.workspacesBadge() == nil {
+		t.Fatal("workspacesBadge returned nil despite discussion PendingPerms=1")
+	}
+	if got := a.badgeCount(); got != 1 {
+		t.Fatalf("badgeCount with PendingPerms=1 = %d, want 1", got)
+	}
+
+	tt := newPreviewTesterSize(a, true, 1280, 760)
+	settle(tt)
+
+	// 展开态「机器人」分组头显示待处理计数徽标（位于左侧栏 X < 280）
+	if r, ok := tt.Find("1"); !ok || r.X >= 280 {
+		t.Fatalf("expected expanded bots header waiting count badge in sidebar (X<280), got ok=%v rect=%+v texts=%v", ok, r, tt.Texts())
+	}
+	if !tt.HasText("需要审批") {
+		t.Fatalf("expected exec card header to show 需要审批 when pending perm exists; texts=%v", tt.Texts())
+	}
+	if tt.HasText("进行中") {
+		t.Fatalf("exec card header should not show 进行中 while waiting for permission; texts=%v", tt.Texts())
+	}
+	// 单成员执行卡：成员名在卡片外上方只出现 1 次且位于审批卡之上（卡片内不再重复小头像与成员名）
+	if n := countText(tt, "咖啡助手"); n != 1 {
+		t.Fatalf("single-member exec card should render member name once above card, got %d copies; texts=%v", n, tt.Texts())
+	}
+	nameRect, okName := tt.Find("咖啡助手")
+	permRect, okPerm := tt.Find("run_command")
+	if !okName || !okPerm || nameRect.Y >= permRect.Y {
+		t.Fatalf("expected single-member name above perm card (name=%+v ok=%v, perm=%+v ok=%v)", nameRect, okName, permRect, okPerm)
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "01-pending-perm-visible.png")
+	}
+
+	// 1.5 多成员并行执行时，各自卡片内均展示对应成员名以区分
+	a.disc.d.members = append(a.disc.d.members, discMember{
+		ID: "mb_tester", Name: "测试员", Agent: "claude", Worker: "t_tester", TaskID: "k_tester",
+	})
+	a.disc.d.execs["x_tester"] = discExec{
+		ID: "x_tester", Member: "mb_tester", Message: "m_u1", State: "running",
+		Agent: "claude", Worker: "t_tester", TaskID: "k_tester", StartedAt: &now, CreatedAt: now.Add(-20 * time.Second),
+	}
+	a.markDirty()
+	settle(tt)
+	if !tt.HasText("测试员") {
+		t.Fatalf("multi-member exec cards should show each member name; texts=%v", tt.Texts())
+	}
+	delete(a.disc.d.execs, "x_tester")
+	a.disc.d.members = a.disc.d.members[:1]
+
+	// 2. 审批裁决清零后，外部等待计数、工作台角标与 Dock 角标恢复
+	a.disc.list[0].PendingPerms = 0
+	a.disc.d.perms = nil
+	a.markDirty()
+	settle(tt)
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "02-pending-perm-cleared.png")
+	}
+	if q, _ := a.discCounts(); q != 0 {
+		t.Fatalf("discCounts after perm cleared: questions=%d, want 0", q)
+	}
+	if _, waiting, _ := a.discTabTitle(appL(), key); waiting {
+		t.Fatal("discTabTitle should not report waiting after perm cleared")
+	}
+	if a.workspacesBadge() != nil {
+		t.Fatal("workspacesBadge should be nil when no terminals and no waiting discussions")
+	}
+	if got := a.badgeCount(); got != 0 {
+		t.Fatalf("badgeCount after perm cleared = %d, want 0", got)
+	}
+}

@@ -1921,6 +1921,39 @@ func (d *Daemon) hookPermission(ctx context.Context, raw json.RawMessage) (any, 
 	return map[string]any{"behavior": behavior}, nil
 }
 
+// onPermHoldState 在权限审批真正进入/退出挂起等待时同步终端 AgentState：
+// 使 Antigravity 等不自带等待态 hook 的 Agent 在阻塞审批期间也能触发桌面通知、手机远程推送与状态同步；
+// waiting=true 返回本次是否实际将状态切入 StatusWaiting，退出挂起时仅在切入方负责恢复，避免误清提问等既有等待态。
+func (d *Daemon) onPermHoldState(terminalID string, waiting bool, summary string) bool {
+	s := d.liveSession(terminalID)
+	if s == nil {
+		return false
+	}
+	cur := s.Agent()
+	if waiting {
+		if cur.Status == agent.StatusWaiting {
+			return false
+		}
+		next := cur
+		next.Status = agent.StatusWaiting
+		if summary != "" {
+			next.Message = summary
+		}
+		next.At = time.Now()
+		d.setAgent(s, next)
+		return true
+	}
+	if cur.Status == agent.StatusWaiting && !d.perms.HasPending(terminalID) {
+		next := cur
+		next.Status = agent.StatusWorking
+		next.Message = ""
+		next.At = time.Now()
+		d.setAgent(s, next)
+		return true
+	}
+	return false
+}
+
 // setAgent 记录 agent 状态，并处理与任务相关的后续：空闲时投递未读消息，agent 退出时结束它的任务。
 func (d *Daemon) setAgent(s *session, st host.AgentState) {
 	_, gen := s.agentIdentity()

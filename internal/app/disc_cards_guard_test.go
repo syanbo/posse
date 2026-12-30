@@ -23,9 +23,6 @@ import (
 func buildBotCardsFixture(t *testing.T) (*app, *ui.Tester, *fakeDaemon) {
 	t.Helper()
 	a, tt, f := discTester(t, map[string]rpc.Handler{
-		"discussion.queue.reorder": func(context.Context, json.RawMessage) (any, error) {
-			return map[string]any{}, nil
-		},
 		"discussion.permission.decide": func(context.Context, json.RawMessage) (any, error) {
 			return map[string]any{"decided": true}, nil
 		},
@@ -201,7 +198,7 @@ func buildBotCardsFixture(t *testing.T) (*app, *ui.Tester, *fakeDaemon) {
 
 // TestBotSessionCardsAndInteractionsGuard 覆盖目标 1-5 & 7 全部桌面交互守卫，并在指定目录输出真实渲染截图。
 func TestBotSessionCardsAndInteractionsGuard(t *testing.T) {
-	a, tt, f := buildBotCardsFixture(t)
+	a, tt, _ := buildBotCardsFixture(t)
 
 	// 1. 右侧栏（目标 1）：不重复「成员」，呈现执行环境/摘要/关键消息/会话信息，长可写路径列表可展开
 	if !tt.HasText("执行环境") || !tt.HasText("会话信息") || !tt.HasText("并行开新") || !tt.HasText("归档换新") {
@@ -218,15 +215,15 @@ func TestBotSessionCardsAndInteractionsGuard(t *testing.T) {
 		t.Fatalf("expected expanded writePaths list after click")
 	}
 
-	// 2. 目标 2：忙时排队按钮、待生效对比横幅、队列真实点击下移触发重排 RPC（已移除冗余底部任务条）
-	if !tt.HasText("排队") || !tt.HasText("下轮待生效") || !tt.HasText("排队中（2）") {
-		t.Fatalf("missing composer/queue indicators")
+	// 2. 目标 2：忙时排队按钮与底部克制「下轮生效」提示保留，底部冗余排队条与输入框顶部横幅均已移除
+	if !tt.HasText("排队") || !tt.HasText("下轮生效") {
+		t.Fatalf("missing composer/pending-config indicators; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("下移"); err != nil {
-		t.Fatalf("click queue move down: %v", err)
+	if tt.HasText("下轮待生效") {
+		t.Fatalf("verbose pending banner should be replaced by compact hint; texts=%v", tt.Texts())
 	}
-	if p := waitCall(t, tt, f, "discussion.queue.reorder"); p["discussion"] != a.disc.d.key {
-		t.Fatalf("unexpected reorder call: %+v", p)
+	if tt.HasText("排队中（2）") {
+		t.Fatalf("bottom queue strip should be removed; texts=%v", tt.Texts())
 	}
 
 	// 3. 目标 3 & 4：流式 Markdown、完整命令展开、已决飞书来源回显
@@ -234,12 +231,12 @@ func TestBotSessionCardsAndInteractionsGuard(t *testing.T) {
 		t.Fatalf("missing permission card full-command or resolved Feishu source echo")
 	}
 
-	// 4. 窄窗口下收起右侧抽屉后，主对话区与队列条正常排版无崩溃
+	// 4. 窄窗口下收起右侧抽屉后，主对话区正常排版无崩溃且不出现底部队列条
 	a.setDiscPanel(false)
 	tt.Resize(820, 640)
 	settle(tt)
-	if !tt.HasText("排队中（2）") {
-		t.Fatal("queue strip missing in narrow window")
+	if !tt.HasText("排队") || tt.HasText("排队中（2）") {
+		t.Fatalf("unexpected composer/queue state in narrow window; texts=%v", tt.Texts())
 	}
 
 	// 5. 输出深色宽屏、浅色宽屏、深色窄屏三张真实无头渲染 PNG 截图供视觉复核

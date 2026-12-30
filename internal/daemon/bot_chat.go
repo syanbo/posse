@@ -67,11 +67,22 @@ func (d *Daemon) botChatList(ctx context.Context, _ json.RawMessage) (any, error
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "list bots: %v", err)
 	}
+	seq, err := d.store.DiscussionSeqContext(ctx)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "read discussion seq: %v", err)
+	}
+	seq = d.perms.ListSeq(seq)
 	summaries, err := d.store.DiscussionSummariesContext(ctx)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "list discussions: %v", err)
 	}
-	seq, _ := d.store.DiscussionSeqContext(ctx)
+	if pendingByDisc := d.discPendingPermsByKey(); len(pendingByDisc) > 0 {
+		for i := range summaries {
+			if n := pendingByDisc[summaries[i].Key]; n > 0 {
+				summaries[i].PendingPerms = n
+			}
+		}
+	}
 	self := d.store.Self()
 
 	// 建立索引：按 discussion key、按 bot_id（多条并行会话，已按最近变更倒序）、按 (larkBotID, larkChatID)

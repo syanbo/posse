@@ -1504,6 +1504,19 @@ func (a *app) badgeCount() int {
 			n += sc.UnreadCount
 		}
 	}
+	if !a.remoteHost() {
+		owner := a.rolesOwner()
+		rolesLoaded := owner != nil && owner.roles.loaded
+		for _, s := range a.disc.list {
+			if s.Status == "archived" || !isBotSidebarSummary(s) || s.PendingPerms <= 0 {
+				continue
+			}
+			if rolesLoaded && !s.Lark && s.BotID != "" && a.findGlobalRole(s.BotID) == nil {
+				continue
+			}
+			n += s.PendingPerms
+		}
+	}
 	return n
 }
 

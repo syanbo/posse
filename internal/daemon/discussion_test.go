@@ -1551,6 +1551,7 @@ func TestDiscussionWorkerIdleWithoutReportAndGuards(t *testing.T) {
 func TestDiscussionInlinePermissionAndInterruptPrev(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
 	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, d.taskNotify)
+	d.perms.SetHoldStateWatcher(d.onPermHoldState)
 	d.perms.timeout = 10 * time.Second
 	m1 := addMember(t, d, disc, "Claude", "claude")
 
@@ -1570,9 +1571,15 @@ func TestDiscussionInlinePermissionAndInterruptPrev(t *testing.T) {
 	}
 	_ = agent.SetPermissionMode(d.cfg.Home, agent.PermissionSkip)
 
-	// 1. 第一轮跑起来后，挂起一条工具权限请求，discussion.show 应带出 Permissions
+	// 1. 第一轮跑起来后，挂起一条工具权限请求，discussion.show 与 discussion.list 均应实时暴露待审批数
 	r1 := postTo(t, d, disc, "check repo", m1.ID, "")
 	x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+
+	listBefore := call(t, d.discList, map[string]any{}).(map[string]any)
+	seqBefore := listBefore["seq"].(int64)
+	if items, _ := listBefore["items"].([]store.DiscussionSummary); len(items) == 0 || items[0].PendingPerms != 0 {
+		t.Fatalf("expected PendingPerms=0 before hold, got %+v", items)
+	}
 
 	holdRes := make(chan string, 1)
 	go func() {
@@ -1598,6 +1605,21 @@ func TestDiscussionInlinePermissionAndInterruptPrev(t *testing.T) {
 		t.Fatal("discussion.show did not expose pending permission")
 	}
 
+	// 挂起审批后：以旧 seq 作为 since 调用 discussion.list 必须因 permRev 递增而返回最新 items 与 PendingPerms=1
+	listDuring := call(t, d.discList, map[string]any{"since": seqBefore}).(map[string]any)
+	seqDuring := listDuring["seq"].(int64)
+	if seqDuring <= seqBefore {
+		t.Fatalf("discussion.list seq did not advance on pending perm: before=%d during=%d", seqBefore, seqDuring)
+	}
+	duringItems, _ := listDuring["items"].([]store.DiscussionSummary)
+	if len(duringItems) == 0 || duringItems[0].PendingPerms != 1 {
+		t.Fatalf("expected PendingPerms=1 in discussion.list during hold, got %+v", duringItems)
+	}
+	// Hold 挂起期间，终端状态应同步切为 StatusWaiting（驱动 Antigravity 等无等待 hook 的通知与推送）
+	if s := d.liveSession(x1.Worker); s == nil || s.Agent().Status != agent.StatusWaiting {
+		t.Fatalf("expected worker terminal status=waiting during hold, got %+v", s)
+	}
+
 	// 2. 通过 discussion.permission.decide 选择本会话允许同类 -> 放行并缓存规则，再次同类调用直接返回 allow
 	decRes := call(t, d.discPermissionDecide, map[string]any{"permId": permID, "behavior": "allow_session"}).(map[string]any)
 	if decRes["decided"] != true {
@@ -1611,8 +1633,28 @@ func TestDiscussionInlinePermissionAndInterruptPrev(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Hold did not unblock after allow_session")
 	}
+	if s := d.liveSession(x1.Worker); s != nil && s.Agent().Status == agent.StatusWaiting {
+		t.Fatalf("worker terminal stayed waiting after hold decided: %+v", s.Agent())
+	}
 	if v := call(t, d.discShow, map[string]any{"discussion": disc.Key}).(discView); len(v.Permissions) != 0 {
 		t.Fatalf("permissions still pending after decide: %+v", v.Permissions)
+	}
+	listAfter := call(t, d.discList, map[string]any{"since": seqDuring}).(map[string]any)
+	seqAfter := listAfter["seq"].(int64)
+	if seqAfter <= seqDuring {
+		t.Fatalf("discussion.list seq did not advance after decide: during=%d after=%d", seqDuring, seqAfter)
+	}
+	if afterItems, _ := listAfter["items"].([]store.DiscussionSummary); len(afterItems) == 0 || afterItems[0].PendingPerms != 0 {
+		t.Fatalf("expected PendingPerms=0 in discussion.list after decide, got %+v", afterItems)
+	}
+	// 模拟常驻进程重启后 permissionHub 重建（rev/epoch 归零）：旧客户端带 seqDuring 轮询不得碰撞漏刷
+	var freshHub permissionHub
+	dbSeqNow, err := d.store.DiscussionSeq()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freshSeq := freshHub.ListSeq(dbSeqNow + 1); freshSeq == seqDuring {
+		t.Fatalf("restarted permissionHub ListSeq collided with prior epoch seq: %d", freshSeq)
 	}
 	if got := d.perms.Hold(context.Background(), x1.Worker, "claude",
 		json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`), nil, nil); got != "allow" {

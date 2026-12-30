@@ -515,6 +515,9 @@ func TestSessionCardWaitingBanner(t *testing.T) {
 	waitCard(t, a, tt, "waiting banner visible", func() bool {
 		return tt.HasText("Allow Bash(go test ./...)?") && tt.HasText(m.CardHandleInTerminal())
 	})
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "session-card-waiting.png")
+	}
 
 	// 点击「切回终端处理」立即翻回 A 面 PTY 且不重建底层 termView
 	if err := tt.Click(m.CardHandleInTerminal()); err != nil {

@@ -1058,6 +1058,8 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		}
 		discHashBool(&h, t.Starred)
 		discHashBool(&h, t.FromLark)
+		discHashBool(&h, discTurnShowLarkTag(d, t.FromLark))
+		discHashStr(&h, d.info.LarkChatType)
 		discHashU64(&h, uint64(t.CreatedAt.UnixNano()))
 		if t.ActiveExec != nil {
 			discHashStr(&h, t.ActiveExec.ID)
@@ -1289,7 +1291,7 @@ func (a *app) mixDiscExecRowSig(h *uint64, d *discDetail, x discExec, includeMem
 	}
 }
 
-// discBannerHash 计算消息区下方状态横幅（归档底栏、暂停横幅、排队条）所需的最小指纹，
+// discBannerHash 计算消息区下方状态横幅（归档底栏、暂停横幅）所需的最小指纹，
 // 使普通消息流、分页与滚动更新不触发状态横幅重建。
 func (a *app) discBannerHash(roomKey string) uint64 {
 	h := discHashOffset64
@@ -1321,24 +1323,6 @@ func (a *app) discBannerHash(roomKey string) uint64 {
 			discHashStr(&h, mem.ID)
 			discHashStr(&h, mem.Name)
 			discHashU64(&h, uint64(queued))
-		}
-	}
-	if d.writable() && !d.info.Mirror {
-		_, _, queued := discSortedPendingExecs(d)
-		for _, x := range queued {
-			if !d.mine(x.Owner) {
-				continue
-			}
-			discHashStr(&h, x.ID)
-			discHashStr(&h, x.Member)
-			discHashStr(&h, x.Message)
-			discHashU64(&h, uint64(x.QueueOrder))
-			if mem := d.member(x.Member); mem != nil {
-				discHashStr(&h, mem.Name)
-			}
-			if msg := d.msg(x.Message); msg != nil {
-				discHashStr(&h, firstLineText(msg.Body))
-			}
 		}
 	}
 	return h

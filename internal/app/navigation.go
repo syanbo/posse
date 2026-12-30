@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/agent"
 	"posse/internal/remote"
 	"posse/locales"
 )
@@ -471,7 +472,7 @@ func (a *app) remoteHostBadge() func() {
 	return a.workspacesBadge()
 }
 
-// workspacesBadge 汇总所有工作区及聚合到机器人侧栏的运行中任务终端状态。
+// workspacesBadge 汇总所有工作区、机器人任务终端与本机讨论等待状态（含待审批/待回答）。
 func (a *app) workspacesBadge() func() {
 	status := ""
 	for _, w := range a.workspaces {
@@ -484,6 +485,11 @@ func (a *app) workspacesBadge() func() {
 			if s := a.sessionStatus(bt.term); statusRank(s) > statusRank(status) {
 				status = s
 			}
+		}
+	}
+	if !a.remoteHost() {
+		if questions, _ := a.discCounts(); questions > 0 && statusRank(agent.StatusWaiting) > statusRank(status) {
+			status = agent.StatusWaiting
 		}
 	}
 	if status == "" {

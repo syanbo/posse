@@ -91,7 +91,18 @@ func (a *app) discBotInspector(d *discDetail, members []discMember, archived, co
 		statusLabel, statusColor, statusGlyphKind := m.DiscBotStatusIdle(), style.Palette.TextMuted, ""
 		if primary != nil {
 			live, hasLive := d.live[primary.Worker]
+			hasPendingPerm := false
+			if primary.Worker != "" {
+				for _, perm := range d.perms {
+					if perm.Worker == primary.Worker {
+						hasPendingPerm = true
+						break
+					}
+				}
+			}
 			switch {
+			case hasPendingPerm:
+				statusLabel, statusGlyphKind = m.DiscPermRequired(), agent.StatusWaiting
 			case primary.Paused != "":
 				statusLabel, statusColor = m.DiscMemberPaused(), p.honey
 			case primary.TaskID == "":
@@ -520,97 +531,9 @@ func discSortedPendingExecs(d *discDetail) (active []discExec, held []discExec, 
 	return active, held, queued
 }
 
-// discQueueStrip 展示尚未开始的排队执行，支持查看内容预览、调整顺序（discussion.queue.reorder）和移出队列（discussion.cancel）。
-func (a *app) discQueueStrip(d *discDetail) {
-	if !d.writable() || d.info.Mirror {
-		return
-	}
-	_, _, queued := discSortedPendingExecs(d)
-	var ownQueued []discExec
-	for _, x := range queued {
-		if d.mine(x.Owner) {
-			ownQueued = append(ownQueued, x)
-		}
-	}
-	if len(ownQueued) == 0 {
-		return
-	}
-	_, p := curPalette()
-	m := L()
-	// 按成员分组以便多成员群里每组独立重排；单人直聊只有一组。
-	byMember := map[string][]discExec{}
-	var memberOrder []string
-	for _, x := range ownQueued {
-		if _, exists := byMember[x.Member]; !exists {
-			memberOrder = append(memberOrder, x.Member)
-		}
-		byMember[x.Member] = append(byMember[x.Member], x)
-	}
-	ui.Column().Key("disc-queue-strip-"+d.key).Style(
-		style.Padding(6, discContentInset), style.Gap(4),
-		style.Background(p.card), style.BorderWidth(hairline, 0, 0, 0), style.BorderColor(p.line),
-	).Children(func() {
-		mutedText(m.DiscQueueHeader(len(ownQueued)), style.FontWeight(style.Weight(fwMedium)))
-		for _, memID := range memberOrder {
-			group := byMember[memID]
-			for idx, x := range group {
-				i, xc, grp := idx, x, group
-				preview := ""
-				if msg := d.msg(xc.Message); msg != nil {
-					preview = firstLineText(msg.Body)
-				}
-				if preview == "" {
-					preview = xc.ID
-				}
-				ui.Row().Key("qitem-"+xc.ID).Style(
-					style.Gap(6), style.Padding(4, 8), style.Radius(rSmall), style.Background(p.wash), style.Align(style.Center),
-				).Children(func() {
-					smallText(fmt.Sprintf("#%d", i+1), p.faint, style.FontFeatures("tnum"), style.NoShrink(true))
-					if len(memberOrder) > 1 {
-						if mem := d.member(xc.Member); mem != nil {
-							discTag("@"+mem.Name, p.fill, style.Palette.Accent, style.NoShrink(true))
-						}
-					}
-					smallText(preview, style.Palette.Text, style.MaxLines(1), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					if len(grp) > 1 {
-						pressable(iconButtonSized(iconArrowUp, m.DiscQueueMoveUp(), miniBox(), fsSmall).Key("qup-" + xc.ID).Disabled(i == 0)).OnClick(func() {
-							if i > 0 {
-								a.reorderDiscQueue(d.key, xc.Member, grp, i, i-1)
-							}
-						})
-						pressable(iconButtonSized(iconArrowDown, m.DiscQueueMoveDown(), miniBox(), fsSmall).Key("qdn-" + xc.ID).Disabled(i == len(grp)-1)).OnClick(func() {
-							if i < len(grp)-1 {
-								a.reorderDiscQueue(d.key, xc.Member, grp, i, i+1)
-							}
-						})
-					}
-					pressable(iconButtonSized(iconClose, m.DiscQueueRemove(), miniBox(), fsSmall).Key("qrm-" + xc.ID)).OnClick(func() {
-						go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": xc.ID})
-					})
-				})
-			}
-		}
-	})
-}
-
-func (a *app) reorderDiscQueue(discKey, memberID string, group []discExec, from, to int) {
-	if from < 0 || to < 0 || from >= len(group) || to >= len(group) || from == to {
-		return
-	}
-	ids := make([]string, len(group))
-	for i, x := range group {
-		ids[i] = x.ID
-	}
-	ids[from], ids[to] = ids[to], ids[from]
-	go a.discussionRequest().discCall("discussion.queue.reorder", map[string]any{
-		"discussion": discKey,
-		"member":     memberID,
-		"executions": ids,
-	})
-}
-
-// discBotPendingBanner 当 1:1 机器人直聊在忙时修改了环境配置，在输入框内顶部诚实对比「本轮生效中」与「下轮待生效」。
-func (a *app) discBotPendingBanner(d *discDetail, mem *discMember) {
+// discBotPendingHint 当 1:1 机器人直聊在忙时修改了环境配置，在底部配置栏末尾展示极简「下轮生效」标记，
+// 悬停提示再展开「本轮生效中」与「下轮待生效」完整对比，避免在输入框顶部铺整条黄色横幅。
+func (a *app) discBotPendingHint(d *discDetail, mem *discMember) {
 	if mem == nil || !d.mine(mem.Owner) {
 		return
 	}
@@ -619,7 +542,7 @@ func (a *app) discBotPendingBanner(d *discDetail, mem *discMember) {
 		delete(a.disc.pendingWorker, d.key)
 		return
 	}
-	t, p := curPalette()
+	_, p := curPalette()
 	m := L()
 	nextParts := slices.DeleteFunc([]string{
 		a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel),
@@ -649,11 +572,12 @@ func (a *app) discBotPendingBanner(d *discDetail, mem *discMember) {
 	if len(activeParts) == 0 {
 		activeParts = []string{agentTitle(mem.Agent)}
 	}
+	tip := m.DiscConfigPendingBanner(strings.Join(nextParts, " · "), strings.Join(activeParts, " · "))
 	ui.Row().Key("bot-pending-cfg-"+d.key).Style(
-		style.Gap(6), style.Padding(6, 8), style.Radius(rSmall), style.Background(soft(t, p.honey)), style.Align(style.Center),
-	).Children(func() {
+		style.Gap(4), style.MinHeight(compactBox()), style.Padding(0, 4), style.Align(style.Center), style.NoShrink(true),
+	).Tooltip(tip).Children(func() {
 		styledIcon(iconHexAlert, fsSmall, p.honey)
-		smallText(m.DiscConfigPendingBanner(strings.Join(nextParts, " · "), strings.Join(activeParts, " · ")), p.honey, style.LineHeight(1.35), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+		smallText(m.DiscConfigPendingShort(), p.honey, style.SingleLine(true))
 	})
 }
 

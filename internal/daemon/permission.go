@@ -112,6 +112,8 @@ const maxResolvedPerms = 200
 // permissionHub 在常驻进程内统一协调手机、桌面群聊与飞书的权限审批：任意一端先决定即放行，并通知其余端刷新卡片。
 type permissionHub struct {
 	mu            sync.Mutex
+	epoch         int64 // 进程级随机 24 位非零代际号（首次审批变更时生成），防止重启后 rev 归零与旧客户端 since 碰撞
+	rev           int64 // 挂起审批集合变更版本号（增删 waiters 时单调递增），用于驱动 discussion.list 增量刷新
 	waits         map[string]*permWaiter
 	resolved      map[string]ResolvedPerm // reqID -> 最近已裁决记录（有界缓存）
 	resolvedOrder []string
@@ -120,10 +122,11 @@ type permissionHub struct {
 	watcher       PermWatcher
 	discWorker    func(terminalID string) bool
 	onChange      func()
-	rootsFor      func(terminalID string) agent.ScratchRoots // 按终端读取对应飞书机器人的只读白名单配置
-	workspaceFor  func(terminalID string) string             // 按终端读取工作目录，供审批卡展示作用域
-	execCtxFor    func(terminalID string) execPermContext    // 按终端查询当前活跃执行的不可变信任上下文
-	timeout       time.Duration                              // 审批挂起时长，默认 3 分钟（测试可覆写）
+	onHoldState   func(terminalID string, waiting bool, summary string) bool // 挂起/退出挂起时同步终端等待态，返回本次是否实际切换了等待态
+	rootsFor      func(terminalID string) agent.ScratchRoots                 // 按终端读取对应飞书机器人的只读白名单配置
+	workspaceFor  func(terminalID string) string                             // 按终端读取工作目录，供审批卡展示作用域
+	execCtxFor    func(terminalID string) execPermContext                    // 按终端查询当前活跃执行的不可变信任上下文
+	timeout       time.Duration                                              // 审批挂起时长，默认 3 分钟（测试可覆写）
 }
 
 func (h *permissionHub) clearTerminalRulesLocked(terminalID string) {
@@ -236,6 +239,60 @@ func (h *permissionHub) PendingFor(terminals map[string]bool) []PermRequest {
 	return out
 }
 
+func (h *permissionHub) bumpRevLocked() {
+	if h.epoch == 0 {
+		var b [3]byte
+		_, _ = rand.Read(b[:])
+		e := int64(b[0])<<16 | int64(b[1])<<8 | int64(b[2])
+		if e == 0 {
+			e = 1
+		}
+		h.epoch = e
+	}
+	h.rev++
+}
+
+// Rev 返回挂起审批集合的变更版本号，每次审批挂起或退出挂起队列时单调递增。
+func (h *permissionHub) Rev() int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.rev
+}
+
+// ListSeq 将持久化讨论序号与进程内审批版本号合成为列表游标：
+// 未发生过审批变化（rev==0）时原样返回 dbSeq；发生过审批变化后将进程随机 24 位 epoch 置入高位，
+// 既保证同进程内严格单调递增，又避免常驻进程重启/热交接后与旧客户端缓存的 since 碰撞漏刷。
+func (h *permissionHub) ListSeq(dbSeq int64) int64 {
+	h.mu.Lock()
+	rev, epoch := h.rev, h.epoch
+	h.mu.Unlock()
+	if rev == 0 {
+		return dbSeq
+	}
+	const lowMask = (int64(1) << 28) - 1
+	return (epoch << 28) | ((dbSeq + rev) & lowMask)
+}
+
+// PendingByTerminal 返回当前各终端挂起等待裁决的审批请求数；无挂起时返回 nil。
+func (h *permissionHub) PendingByTerminal() map[string]int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.waits) == 0 {
+		return nil
+	}
+	var out map[string]int
+	for _, w := range h.waits {
+		if w == nil || w.req.TerminalID == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string]int{}
+		}
+		out[w.req.TerminalID]++
+	}
+	return out
+}
+
 // AllPending 返回全部挂起审批请求（可选按 terminalID 过滤，按创建时间升序）。
 func (h *permissionHub) AllPending(terminalID string) []PermRequest {
 	h.mu.Lock()
@@ -277,6 +334,14 @@ func (h *permissionHub) SetDiscussionWatcher(isDisc func(terminalID string) bool
 	h.mu.Lock()
 	h.discWorker = isDisc
 	h.onChange = onChange
+	h.mu.Unlock()
+}
+
+// SetHoldStateWatcher 注册权限挂起/退出挂起时的终端状态同步回调（供 Antigravity 等不自带等待态 hook 的 Agent 驱动通知与推送）。
+// waiting=true 返回本次是否由该回调实际切入等待态，仅返回 true 时才在退出挂起时恢复 working，避免误清其他原因的等待态。
+func (h *permissionHub) SetHoldStateWatcher(fn func(terminalID string, waiting bool, summary string) bool) {
+	h.mu.Lock()
+	h.onHoldState = fn
 	h.mu.Unlock()
 }
 
@@ -366,6 +431,7 @@ func (h *permissionHub) resolveLocked(w *permWaiter, behavior, source string, al
 	w.outcome = permOutcome{behavior: behavior, source: source}
 	if h.waits[w.req.ID] == w {
 		delete(h.waits, w.req.ID)
+		h.bumpRevLocked()
 	}
 	if allowSession && w.req.TerminalID != "" && len(w.req.RuleKeys) > 0 {
 		sc := sessionRuleScope{terminalID: w.req.TerminalID, trust: normalizePermTrust(w.req.Trust)}
@@ -637,8 +703,11 @@ func (h *permissionHub) Hold(
 		h.waits = map[string]*permWaiter{}
 	}
 	h.waits[req.ID] = w
+	h.bumpRevLocked()
+	onHoldState := h.onHoldState
 	h.mu.Unlock()
 	registered := true
+	notifiedWaiting := false
 	defer func() {
 		if !registered {
 			return
@@ -646,8 +715,12 @@ func (h *permissionHub) Hold(
 		h.mu.Lock()
 		if h.waits[req.ID] == w {
 			delete(h.waits, req.ID)
+			h.bumpRevLocked()
 		}
 		h.mu.Unlock()
+		if notifiedWaiting && onHoldState != nil && !h.HasPending(req.TerminalID) {
+			onHoldState(req.TerminalID, false, "")
+		}
 		if onChange != nil {
 			onChange()
 		}
@@ -660,6 +733,7 @@ func (h *permissionHub) Hold(
 		out := w.outcome
 		if h.waits[req.ID] == w {
 			delete(h.waits, req.ID)
+			h.bumpRevLocked()
 		}
 		h.mu.Unlock()
 		registered = false
@@ -670,6 +744,9 @@ func (h *permissionHub) Hold(
 			return mobileHold(ctx)
 		}
 		return ""
+	}
+	if onHoldState != nil {
+		notifiedWaiting = onHoldState(req.TerminalID, true, req.Summary)
 	}
 	if onChange != nil {
 		onChange()

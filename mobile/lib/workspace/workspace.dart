@@ -1703,7 +1703,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     var working = false;
     var taskUnread = false;
     void accumDisc(DiscJson d) {
-      if (discInt(d, 'questions') + discInt(d, 'requests') > 0) waiting = true;
+      if (discInt(d, 'questions') +
+              discInt(d, 'requests') +
+              discInt(d, 'pendingPerms') >
+          0) {
+        waiting = true;
+      }
       if (discInt(d, 'active') > 0) working = true;
       unread += _discUnreadCount(d);
     }
@@ -1745,7 +1750,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     // 避免收起时亮铃铛、点开后找不到铃铛；仅任务终端（子行会画铃铛）与旧版讨论降级分支冒泡未读铃铛。
     bool checkDisc(DiscJson disc, {required bool trackUnread}) {
       if (disc.isEmpty || discText(disc, 'key').isEmpty) return false;
-      if (discInt(disc, 'questions') + discInt(disc, 'requests') > 0) {
+      if (discInt(disc, 'questions') +
+              discInt(disc, 'requests') +
+              discInt(disc, 'pendingPerms') >
+          0) {
         return true;
       }
       if (discInt(disc, 'active') > 0) hasWorking = true;
@@ -2091,7 +2099,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final unread = _discUnreadCount(disc);
-    final waiting = discInt(disc, 'questions') + discInt(disc, 'requests') > 0;
+    final waiting =
+        discInt(disc, 'questions') +
+            discInt(disc, 'requests') +
+            discInt(disc, 'pendingPerms') >
+        0;
     final working = discInt(disc, 'active') > 0;
     final statusGlyph = waiting
         ? const StatusHex(state: AgentState.waiting, size: Ic.inline)
@@ -2366,7 +2378,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final l = context.l10n;
     final last = discMap(disc['last']);
     final unread = _discUnread(disc);
-    final questions = discInt(disc, 'questions') > 0;
+    final questions =
+        discInt(disc, 'questions') +
+            discInt(disc, 'requests') +
+            discInt(disc, 'pendingPerms') >
+        0;
     final author = discText(last, 'authorName');
     final body = discText(last, 'body').replaceAll('\n', ' ');
     final preview = questions

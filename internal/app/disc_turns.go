@@ -1370,6 +1370,16 @@ func (a *app) discTurnFilterBarState(d *discDetail, st discFilterBarKey) {
 	})
 }
 
+func discTurnShowLarkTag(d *discDetail, fromLark bool) bool {
+	if !fromLark {
+		return false
+	}
+	if d != nil && d.info.Lark && (d.info.LarkChatType == "group" || d.info.LarkChatType == "task") {
+		return false
+	}
+	return true
+}
+
 func discLarkSourceLabel(m locales.Messages, chatType string) string {
 	if chatType == "task" {
 		return m.BotsLarkTaskBadge()
@@ -1378,7 +1388,7 @@ func discLarkSourceLabel(m locales.Messages, chatType string) string {
 }
 
 // discTurnDividerRowLive 渲染无框极简 1px 回合分隔线（含 #N、时间、飞书来源、关键星标与紧凑状态微标）。
-func (a *app) discTurnDividerRowLive(t discTurnSummary, turnIndexOf func(string) int) {
+func (a *app) discTurnDividerRowLive(d *discDetail, t discTurnSummary, turnIndexOf func(string) int) {
 	th, p := curPalette()
 	m := L()
 	lineColor := p.line
@@ -1408,10 +1418,10 @@ func (a *app) discTurnDividerRowLive(t discTurnSummary, turnIndexOf func(string)
 		} else {
 			smallText(m.DiscTurnIndex(t.Index), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.NoShrink(true))
 		}
-		if t.FromLark && !(a.disc.d != nil && a.disc.d.info.Lark && a.disc.d.info.LarkChatType == "group") {
+		if discTurnShowLarkTag(d, t.FromLark) {
 			chatType := ""
-			if a.disc.d != nil {
-				chatType = a.disc.d.info.LarkChatType
+			if d != nil {
+				chatType = d.info.LarkChatType
 			}
 			discTag(discLarkSourceLabel(m, chatType), soft(th, p.sky), p.sky, style.NoShrink(true))
 		}
@@ -1543,26 +1553,33 @@ func (a *app) discSilentGroupRow(grp discSilentGroup) {
 
 // discAgentExecRow 将用户指令触发的未定稿/异常执行归位到左侧 Agent 全宽泳道（92% 宽幅），
 // 彻底解决旧版执行卡被挤压在右侧用户气泡下方的布局割裂与套娃问题。
+// 单成员执行对齐普通 Agent 回复行：左侧只画一次大头像，成员名置于卡片上方，卡片内不再重复小头像与名字；
+// 多成员并行执行时在各自卡片内保留小头像与名字以区分成员。
 func (a *app) discAgentExecRow(d *discDetail, msg discMessage, xs []discExec) {
 	if len(xs) == 0 {
 		return
 	}
 	first := xs[0]
 	mem := d.member(first.Member)
-	roleID, agName := "", first.Agent
+	roleID, agName, memName := "", first.Agent, ""
 	if mem != nil {
 		roleID = mem.BotID
 		agName = cmp.Or(mem.Agent, agName)
+		memName = strings.TrimSpace(mem.Name)
 	}
+	multi := len(xs) > 1
 	ui.Row().Key("execleft-"+msg.ID).Style(
 		style.Gap(12), style.Align(style.Start), style.Padding(4, discMessagePadX),
 	).Children(func() {
 		a.ensureRolesLoaded()
 		a.memberRoleAvatar(roleID, agName, tileMedium())
 		ui.Box().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MaxWidth(style.Percent(82)), style.MinWidth(0)).Children(func() {
-			ui.Column().Style(style.MaxWidth(discLeftCardMaxW()), style.Gap(6), style.MinWidth(0)).Children(func() {
+			ui.Column().Style(style.MaxWidth(discLeftCardMaxW()), style.Gap(4), style.MinWidth(0)).Children(func() {
+				if !multi && memName != "" {
+					smallText(memName, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+				}
 				for _, x := range xs {
-					a.execCard(d, x, len(xs) > 1 || mem != nil)
+					a.execCard(d, x, multi)
 				}
 			})
 		})
@@ -2014,7 +2031,7 @@ func (a *app) discInspectorTurnsTab(d *discDetail, archived, compact bool) {
 				card.Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						smallText(m.DiscTurnIndex(t.Index), p.faint, style.Font(monoFont), style.FontFeatures("tnum"))
-						if t.FromLark && !(d.info.Lark && d.info.LarkChatType == "group") {
+						if discTurnShowLarkTag(d, t.FromLark) {
 							discTag(discLarkSourceLabel(m, d.info.LarkChatType), soft(th, p.sky), p.sky)
 						}
 						if t.Starred {

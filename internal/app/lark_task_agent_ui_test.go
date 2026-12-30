@@ -320,13 +320,30 @@ func TestLarkTaskSessionSidebarInspectorAndComposer(t *testing.T) {
 	}
 
 	m := L()
-	// 3. 侧栏子行显示飞书任务徽章。
+	// 3. 侧栏子行显示紧凑「任务」徽章（左侧已有飞书图标，不再重复「飞书」二字）。
 	rowTester := newTester(func() {
 		a.botLarkSubRow(m, taskSummary, false)
 	}, 320, 80)
 	rowTester.Frame()
-	if !rowTester.HasText("排查支付超时告警") || !rowTester.HasText(m.BotsLarkTaskBadge()) {
-		t.Fatalf("sidebar task row missing title or badge: %v", rowTester.Texts())
+	if !rowTester.HasText("排查支付超时告警") || !rowTester.HasText(m.BotsLarkTaskShortBadge()) {
+		t.Fatalf("sidebar task row missing title or short badge: %v", rowTester.Texts())
+	}
+	// 左侧飞书图标的辅助标签保留「飞书任务」，右侧徽章文字已缩短为「任务」
+	if shortRect, ok := rowTester.Find(m.BotsLarkTaskShortBadge()); !ok || shortRect.X <= 40 {
+		t.Fatalf("expected short task badge %q on right side of row, got rect=%+v ok=%v texts=%v", m.BotsLarkTaskShortBadge(), shortRect, ok, rowTester.Texts())
+	}
+
+	// 3.5 飞书任务会话的回合分隔线不重复渲染多余的「飞书任务」来源标签。
+	a.disc.sel = d.key
+	a.disc.d = d
+	divTester := newTester(func() {
+		a.discTurnDividerRowLive(d, discTurnSummary{
+			Key: "turn-1", Index: 1, FromLark: true, StatusKind: "done", StatusText: m.CommonDone(), CreatedAt: time.Now(),
+		}, nil)
+	}, 480, 48)
+	divTester.Frame()
+	if divTester.HasText(m.BotsLarkTaskBadge()) || divTester.HasText(m.DiscLarkSource()) {
+		t.Fatalf("task discussion turn divider should not render redundant lark source tag: %v", divTester.Texts())
 	}
 
 	// 4. 右侧检查器显示「Keke · 飞书任务」且将 skip 权限收敛展示为「只读」。

@@ -13794,7 +13794,7 @@
   },
   "discConfigPendingBanner": "Pending next round: {changes} (current round runs {active})",
   "@discConfigPendingBanner": {
-    "description": "Banner in composer showing config changes waiting for the current round to finish.",
+    "description": "Tooltip showing config changes waiting for the current round to finish.",
     "placeholders": {
       "changes": {
         "type": "String"
@@ -13803,6 +13803,10 @@
         "type": "String"
       }
     }
+  },
+  "discConfigPendingShort": "Next round",
+  "@discConfigPendingShort": {
+    "description": "Compact inline label beside composer pickers when config changes apply on the next round."
   },
   "discConfigModelDefault": "Default ({model})",
   "@discConfigModelDefault": {
@@ -13829,27 +13833,6 @@
         "type": "int"
       }
     }
-  },
-  "discQueueHeader": "Queue ({count})",
-  "@discQueueHeader": {
-    "description": "Header of the pending queue strip above the composer.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "discQueueMoveUp": "Move up",
-  "@discQueueMoveUp": {
-    "description": "Tooltip for moving a queued item earlier."
-  },
-  "discQueueMoveDown": "Move down",
-  "@discQueueMoveDown": {
-    "description": "Tooltip for moving a queued item later."
-  },
-  "discQueueRemove": "Remove from queue",
-  "@discQueueRemove": {
-    "description": "Tooltip for cancelling a queued item."
   },
   "discDraftTruncated": "Earlier streaming content folded; full reply renders upon completion…",
   "@discDraftTruncated": {
@@ -17130,6 +17113,10 @@
   "botsLarkTaskBadge": "Feishu Task",
   "@botsLarkTaskBadge": {
     "description": "Badge or tooltip label for discussions bound to a Feishu Task."
+  },
+  "botsLarkTaskShortBadge": "Task",
+  "@botsLarkTaskShortBadge": {
+    "description": "Compact sidebar row badge for discussions bound to a Feishu Task where the Feishu icon is already shown."
   },
   "discLarkTaskLocalHint": "Desktop messages only guide this local session; final replies sync back to the Feishu task.",
   "@discLarkTaskLocalHint": {

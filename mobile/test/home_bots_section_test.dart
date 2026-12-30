@@ -1137,4 +1137,59 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets(
+    'pendingPerms surfaces waiting status on collapsed bots header, bot row, and chat row and clears when resolved',
+    (tester) async {
+      var pendingPerms = 1;
+      final rpc = _BotHomeRpc((method, params) async {
+        if (method == 'bot.chat.list') {
+          return {
+            'self': 'me',
+            'seq': pendingPerms == 1 ? 2 : 3,
+            'items': [
+              {
+                'bot': {'id': 'b_coffee', 'name': '咖啡', 'agent': 'antigravity'},
+                'chats': [
+                  {
+                    'key': 'dm_coffee',
+                    'title': '咖啡',
+                    'active': 1,
+                    'pendingPerms': pendingPerms,
+                  },
+                ],
+              },
+            ],
+            'unassignedLark': const <Object>[],
+          };
+        }
+        return const {};
+      });
+
+      final waitingFinder = find.byWidgetPredicate(
+        (w) => w is StatusHex && w.state == AgentState.waiting,
+      );
+
+      final model = _BotHomeModel(rpc);
+      await tester.pumpWidget(_wrap(model));
+      await tester.pumpAndSettle();
+
+      // 折叠态机器人行应冒泡显示黄色等待图标
+      expect(waitingFinder, findsWidgets);
+
+      // 收起「机器人」卡片：头部也应亮黄色等待图标
+      await tester.tap(find.text('机器人'));
+      await tester.pumpAndSettle();
+      expect(waitingFinder, findsOneWidget);
+
+      // 审批清零后，刷新应消除等待图标
+      pendingPerms = 0;
+      await model.refreshBotChats();
+      await tester.pumpAndSettle();
+      expect(waitingFinder, findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 }

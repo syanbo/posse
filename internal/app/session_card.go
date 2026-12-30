@@ -850,7 +850,6 @@ func (a *app) cardWaitingBanner(termID string) {
 			)
 			elevFloat(card)
 			card.Children(func() {
-				accentBar(3, p.honey)
 				styledIcon(iconHexAlert, smallIcon(), p.honey)
 				smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
 				tip := a.withKey(m.CardHandleInTerminal(), "toggleCardView")
