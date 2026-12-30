@@ -250,7 +250,7 @@ func (a *app) taskGroupDialog() {
 		box.apply(panel)
 		defer box.grips()
 
-		col := ui.Column().Style(style.Gap(10))
+		col := ui.Column().Style(style.Gap(12))
 		if !box.sized() {
 			col.Style(style.Width(960), style.Height(560))
 		} else {
@@ -279,7 +279,7 @@ func (a *app) taskGroupDialog() {
 			} else if len(v.items) == 0 {
 				mutedText(m.TaskGroupEmpty())
 			} else {
-				ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Gap(10), style.Align(style.Stretch)).Children(func() {
+				ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Gap(12), style.Align(style.Stretch)).Children(func() {
 					for _, it := range v.items {
 						item := it
 						card().Style(style.Grow(1), style.MinWidth(0), style.Padding(12), style.Gap(8)).Children(func() {

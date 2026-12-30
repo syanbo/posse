@@ -557,13 +557,15 @@ func snapshotRoleForm(f *roleFormState) string {
 	}, "\x1e")
 }
 
+const roleFormSnapPrefixFields = 13
+
 func replaceRoleFormSnapDocs(snap, soul, memory string) string {
-	parts := strings.SplitN(snap, "\x1e", 13)
-	if len(parts) < 12 {
+	parts := strings.SplitN(snap, "\x1e", roleFormSnapPrefixFields+1)
+	if len(parts) < roleFormSnapPrefixFields {
 		return snap
 	}
-	out := make([]string, 0, 14)
-	out = append(out, parts[:12]...)
+	out := make([]string, 0, roleFormSnapPrefixFields+2)
+	out = append(out, parts[:roleFormSnapPrefixFields]...)
 	out = append(out, soul, memory)
 	return strings.Join(out, "\x1e")
 }

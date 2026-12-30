@@ -192,7 +192,7 @@ func TestLarkDebounceProductionDefaultsEndToEnd(t *testing.T) {
 			}
 		case store.TrustExternal:
 			groupFound = true
-			if msg.AuthorID != "lark:member" || msg.AuthorName != "谢建、王五" {
+			if msg.AuthorID != "lark:member" || msg.AuthorName != "谢建, 王五" {
 				t.Fatalf("unexpected multi-sender message author: id=%q name=%q", msg.AuthorID, msg.AuthorName)
 			}
 			for _, want := range []string{

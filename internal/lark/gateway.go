@@ -6877,9 +6877,9 @@ func (g *Gateway) dispatchGroupTriageBatch(ctx context.Context, latest BotConfig
 			msgIDs = append(msgIDs, it.msgID)
 		}
 	}
-	summary := strings.Join(orderedNames, "、")
+	summary := strings.Join(orderedNames, ", ")
 	if len(orderedNames) > 3 {
-		summary = strings.Join(orderedNames[:3], "、") + " 等"
+		summary = strings.Join(orderedNames[:3], ", ") + "..."
 	}
 	ev.SenderID = ""
 	batchMeta := &dispatchBatchMeta{

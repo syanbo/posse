@@ -176,7 +176,7 @@ func (a *app) setupTrustDialog() {
 		box.apply(panel)
 		defer box.grips()
 
-		col := ui.Column().Style(style.Gap(10))
+		col := ui.Column().Style(style.Gap(12))
 		if !box.sized() {
 			col.Style(style.Width(580))
 		} else {
@@ -225,7 +225,7 @@ func (a *app) setupTrustDialog() {
 					sv := ui.ScrollView().Key("setup-trust-code").TrackScroll(st.ensureScroll()).Style(
 						style.Background(p.code),
 						style.Radius(rSmall),
-						style.Padding(10, 12),
+						style.Padding(12),
 					)
 					if box.sized() {
 						sv.Style(style.Grow(1), style.MinHeight(0))

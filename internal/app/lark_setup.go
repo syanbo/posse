@@ -1186,7 +1186,7 @@ func (a *app) larkSetupBody() {
 					bg = p.tint
 					hoverBg = softHover(t, style.Palette.Accent)
 					fg = style.Palette.Accent
-					border = style.Palette.Accent.Alpha(0.35)
+					border = softBorder(t, style.Palette.Accent)
 					weight = fwBold
 				case completed:
 					bg = soft(t, p.sage)

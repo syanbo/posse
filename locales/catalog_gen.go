@@ -34403,22 +34403,6 @@ func (msgs Messages) LarkChatGroupContextNoMentionHint() string {
 	return Catalog.Format(msgs.locale, "larkChatGroupContextNoMentionHint", nil)
 }
 
-// LarkClear says "Clear"
-// in the language the app shows.
-//
-// Button to clear the role & instructions textarea.
-func LarkClear() string {
-	return Catalog.Say("larkClear", nil)
-}
-
-// LarkClear says "Clear"
-// in the language of msgs.
-//
-// Button to clear the role & instructions textarea.
-func (msgs Messages) LarkClear() string {
-	return Catalog.Format(msgs.locale, "larkClear", nil)
-}
-
 // LarkSave says "Save"
 // in the language the app shows.
 //
@@ -57103,22 +57087,6 @@ func (msgs Messages) LarkTaskAgentAllowFileDelivery() string {
 	return Catalog.Format(msgs.locale, "larkTaskAgentAllowFileDelivery", nil)
 }
 
-// LarkTaskAgentEditTitle says "Configure Feishu Task Agent"
-// in the language the app shows.
-//
-// Header title for editing Feishu Task Agent settings.
-func LarkTaskAgentEditTitle() string {
-	return Catalog.Say("larkTaskAgentEditTitle", nil)
-}
-
-// LarkTaskAgentEditTitle says "Configure Feishu Task Agent"
-// in the language of msgs.
-//
-// Header title for editing Feishu Task Agent settings.
-func (msgs Messages) LarkTaskAgentEditTitle() string {
-	return Catalog.Format(msgs.locale, "larkTaskAgentEditTitle", nil)
-}
-
 // BotsLarkTaskBadge says "Feishu Task"
 // in the language the app shows.
 //
@@ -59133,7 +59101,7 @@ func (msgs Messages) LarkBotSetupImportTitle() string {
 	return Catalog.Format(msgs.locale, "larkBotSetupImportTitle", nil)
 }
 
-// LarkBotSetupImportHint says "Pick an existing lark-cli profile, or import your self-built Feishu app's App ID and App Secret into Keychain (never …"
+// LarkBotSetupImportHint says "Pick an existing lark-cli profile, or import your self-built Feishu app’s App ID and App Secret into Keychain (neve…"
 // in the language the app shows.
 //
 // Hint explaining how to import Bot credentials in Step 1.
@@ -59141,7 +59109,7 @@ func LarkBotSetupImportHint() string {
 	return Catalog.Say("larkBotSetupImportHint", nil)
 }
 
-// LarkBotSetupImportHint says "Pick an existing lark-cli profile, or import your self-built Feishu app's App ID and App Secret into Keychain (never …"
+// LarkBotSetupImportHint says "Pick an existing lark-cli profile, or import your self-built Feishu app’s App ID and App Secret into Keychain (neve…"
 // in the language of msgs.
 //
 // Hint explaining how to import Bot credentials in Step 1.

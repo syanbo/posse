@@ -295,7 +295,7 @@ func TestNoMentionMultiSenderTriageBatchAndTrustIsolation(t *testing.T) {
 	if groupRec.body != wantGroupBody {
 		t.Fatalf("group batch body = %q, want %q", groupRec.body, wantGroupBody)
 	}
-	if groupRec.callerOpenID != "" || groupRec.senderName != "张三、李四" {
+	if groupRec.callerOpenID != "" || groupRec.senderName != "张三, 李四" {
 		t.Fatalf("unexpected multi-sender attribution: caller=%q senderName=%q", groupRec.callerOpenID, groupRec.senderName)
 	}
 	if !strings.Contains(groupRec.metaHeader, "[Batched group messages: 2 consecutive messages from 2 participants") {

@@ -21,10 +21,13 @@ import (
 
 // fakeDeskProc 照子进程的样子：先写 first 里的帧，再按 video 为真每 20ms 写一帧视频；控制管道读到 EOF 就退出。
 type fakeDeskProc struct {
-	fr   *os.File
-	cw   *os.File
-	done chan struct{}
+	fr    *os.File
+	cw    *os.File
+	extra chan desk.Frame
+	done  chan struct{}
 }
+
+func (p *fakeDeskProc) send(f desk.Frame) { p.extra <- f }
 
 func newFakeDeskProc(t *testing.T, first []desk.Frame, video bool) *fakeDeskProc {
 	t.Helper()
@@ -38,7 +41,7 @@ func newFakeDeskProc(t *testing.T, first []desk.Frame, video bool) *fakeDeskProc
 		_ = fw.Close()
 		t.Fatal(err)
 	}
-	p := &fakeDeskProc{fr: fr, cw: cw, done: make(chan struct{})}
+	p := &fakeDeskProc{fr: fr, cw: cw, extra: make(chan desk.Frame, 8), done: make(chan struct{})}
 	stop := make(chan struct{})
 	go func() {
 		defer cr.Close()
@@ -68,6 +71,11 @@ func newFakeDeskProc(t *testing.T, first []desk.Frame, video bool) *fakeDeskProc
 			select {
 			case <-stop:
 				return
+			case f := <-p.extra:
+				if desk.WriteFrame(fw, f) != nil {
+					return
+				}
+				continue
 			case <-time.After(20 * time.Millisecond):
 			}
 			f := desk.Frame{Kind: desk.KindVideo, Keyframe: n == 1, Number: n, CaptureUnixNano: time.Now().UnixNano(),
@@ -235,8 +243,11 @@ func TestDeskAccessibilityGranted(t *testing.T) {
 	status := func(code byte) desk.Frame {
 		return desk.Frame{Kind: desk.KindStatus, Payload: []byte{code}}
 	}
+	var proc *fakeDeskProc
 	withDeskSpawn(t, func([]string) (deskProc, error) {
-		return newFakeDeskProc(t, []desk.Frame{configFrame(), status(desk.StatusNoAccessibility), status(desk.StatusAccessibility)}, true), nil
+		// 分阶段推送，避免两条背靠背状态帧被 deskAttachSink 的最新状态合并语义覆盖。
+		proc = newFakeDeskProc(t, []desk.Frame{configFrame(), status(desk.StatusNoAccessibility)}, true)
+		return proc, nil
 	})
 	d := &Daemon{}
 	events := make(chan mobile.DeskEvent, 4)
@@ -245,18 +256,23 @@ func TestDeskAccessibilityGranted(t *testing.T) {
 	if _, err := d.deskStart(ctx, deskRequest(), func(e mobile.DeskEvent) { events <- e }); err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for len(got) < 2 {
+	waitState := func(want string) {
+		t.Helper()
 		select {
 		case e := <-events:
-			got = append(got, e.State)
+			if e.State != want {
+				t.Fatalf("got state %q, want %q", e.State, want)
+			}
 		case <-time.After(5 * time.Second):
-			t.Fatalf("states %v", got)
+			t.Fatalf("timed out waiting for state %q", want)
 		}
 	}
-	if got[0] != "no_accessibility" || got[1] != "accessibility" {
-		t.Fatalf("states %v", got)
+	waitState("no_accessibility")
+	if _, missing := d.deskStatus(); !slices.Equal(missing, []string{"accessibility"}) {
+		t.Fatalf("missing %v, want [accessibility]", missing)
 	}
+	proc.send(status(desk.StatusAccessibility))
+	waitState("accessibility")
 	if _, missing := d.deskStatus(); len(missing) != 0 {
 		t.Fatalf("missing %v", missing)
 	}

@@ -716,7 +716,7 @@ func TestSandboxGuards003And014And018(t *testing.T) {
 		t.Fatalf("terminal widening bot sandbox workspace->host = %v, want permission_denied", err)
 	}
 
-	openRaw, _ := json.Marshal(map[string]any{"role": wsBot.ID, "workspaceId": w.ID})
+	openRaw, _ := json.Marshal(map[string]any{"bot": wsBot.ID, "workspaceId": w.ID})
 	openRes, err := d.botChatOpen(guiCtx, openRaw)
 	if err != nil {
 		t.Fatalf("botChatOpen: %v", err)

@@ -11133,10 +11133,6 @@
   "@larkChatGroupContextNoMentionHint": {
     "description": "Helper hint shown under Group Recent Context in a group persona editor when No-@ is set to all and context count inherits default."
   },
-  "larkClear": "Clear",
-  "@larkClear": {
-    "description": "Button to clear the role & instructions textarea."
-  },
   "larkSave": "Save",
   "@larkSave": {
     "description": "Button to save a Feishu bot configuration."
@@ -17597,10 +17593,6 @@
   "@larkTaskAgentAllowFileDelivery": {
     "description": "Toggle label for allowing owner-triggered tasks to upload workspace files as deliverables."
   },
-  "larkTaskAgentEditTitle": "Configure Feishu Task Agent",
-  "@larkTaskAgentEditTitle": {
-    "description": "Header title for editing Feishu Task Agent settings."
-  },
   "botsLarkTaskBadge": "Feishu Task",
   "@botsLarkTaskBadge": {
     "description": "Badge or tooltip label for discussions bound to a Feishu Task."
@@ -18145,7 +18137,7 @@
   "@larkBotSetupImportTitle": {
     "description": "Card title for selecting or importing a Feishu Bot app profile in Step 1."
   },
-  "larkBotSetupImportHint": "Pick an existing lark-cli profile, or import your self-built Feishu app's App ID and App Secret into Keychain (never written to Posse config or logs).",
+  "larkBotSetupImportHint": "Pick an existing lark-cli profile, or import your self-built Feishu app’s App ID and App Secret into Keychain (never written to Posse config or logs).",
   "@larkBotSetupImportHint": {
     "description": "Hint explaining how to import Bot credentials in Step 1."
   },
