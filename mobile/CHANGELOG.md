@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.2.7
+
+- 终端草稿栏与对话页未发送草稿持久化保持：切换标签、退后台或重启 App 后自动保留尚未发送的输入草稿，不再丢失编辑中的内容。
+- 修复连接唤醒与远程桌面输入稳定性（配合桌面端 `0.2.7`）：修复 `PosseLink.wake` 在旧连接断开、替换或关闭时永久挂起与 `resuming` 锁死；修复远程桌面输入编码遇到孤立 UTF-16 代理项导致后续输入包永久作废；配合桌面端修复后台停写空转、终端与标签事件流停写门禁及超 64 KiB 尾行导致的历史重推问题。
+- 修正飞书个人分身消息归属展示：区分本人直接发出的指令与个人分身代答消息的气泡标识，避免本人指令被误标为分身消息。
+
+### English
+
+- Added persistent unsent drafts for terminal and chat inputs: switching tabs, backgrounding, or restarting the app now preserves unsent text in both the terminal draft bar and chat composer.
+- Fixed connection wake-up and Remote Desk input reliability (paired with desktop `0.2.7`): fixed `PosseLink.wake` hanging indefinitely or deadlocking `resuming` when an old connection drops, is replaced, or closes; fixed lone UTF-16 surrogates in Remote Desk input encoding corrupting subsequent packets; paired with desktop fixes for background pause-write spin loops, terminal/tab event pause-write gates, and >64 KiB trailing-line history replays.
+- Refined Feishu personal persona message attribution: distinguished direct instructions from the owner versus persona replies so owner messages are no longer mislabeled as persona messages.
+
 ## 0.2.6
 
 - 升级远程桌面热暂停与先建后断续接（配合桌面端 `0.2.6`）：支持远程桌面热暂停、无闪烁恢复与跨连接 rekey；主控连接与聊天改用先建后断重连并拆分移动端 QUIC 配置，新增服务端后台停写与终端增量续接；修复前后台切换推送丢失、桌面清理 busy 竞态与 iOS 解码自愈。
