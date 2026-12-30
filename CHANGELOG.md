@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.8
+
+- 新增 SVG 矢量预览、源码切换与终端链接预览：桌面端文件与图片查看器支持原生渲染 `.svg` 矢量图并一键切换查看源码，终端内点击 SVG 文件路径可直接打开预览；手机端文件查看器同步支持 SVG 预览与源码切换。
+- 优化 Diff 工具栏操作体验：新增「折叠未更改片段」开关与「编辑源码」快捷按钮，查看代码变更时可快速收起无关上下文并直接跳转编辑。
+
+### English
+
+- Added SVG vector preview, source toggle, and terminal link preview: desktop file and image viewers now render `.svg` files natively with a one-click source view toggle, and clicking SVG file paths in the terminal opens the preview directly; the mobile file viewer also supports SVG preview and source switching.
+- Improved the Diff toolbar workflow: added a "Collapse unchanged" toggle and an "Edit source" button so you can hide surrounding context while reviewing diffs and jump straight into editing.
+
 ## 0.2.7
 
 - 优化飞书群聊展示、个人分身唤醒、任务智能体与引导弹窗：优化飞书群聊标识与 `@` 高亮，个人分身支持显式 `@自己` 唤醒；优化飞书口吻学习与引导弹窗动效、布局稳定性及按钮层级；补齐飞书任务智能体指派与状态触发事件并修正步骤毫秒时间戳；修复结果卡快捷动作失败重试复用旧执行导致卡片卡死的问题。
