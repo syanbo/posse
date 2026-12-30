@@ -93,6 +93,9 @@ const recentRefresh = 15 * time.Second
 
 const recentLimit = 50
 
+// recentSearchLoadingDelay 控制搜索加载态的延迟出现时间，避免 400ms 内完成的搜索闪烁动画。
+const recentSearchLoadingDelay = 400 * time.Millisecond
+
 // projectDirs 返回项目主目录及各个 worktree 目录去重后的顶层列表。
 func (a *app) projectDirs(w *workspace) []string {
 	var dirs []string
@@ -498,6 +501,17 @@ func (a *app) recentListWithTarget(w *workspace, target recentTarget, scopeFilte
 		}
 		q := strings.TrimSpace(r.query)
 		agentFilter := historyAgents[r.agent]
+		matched := q != "" && r.resQuery == q && r.resAgent == r.agent
+		if q != "" && r.searchErr == "" && r.searching && !matched {
+			if wait := time.Until(r.askedAt.Add(recentSearchLoadingDelay)); wait > 0 {
+				ui.OnCleanup(c.After(wait, a.markFilesDirty))
+			} else {
+				ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c)).Label(m.HistorySearching())
+				})
+				return
+			}
+		}
 		ui.ScrollView().TrackScroll(a.scrollSlot("recent", target.key+":"+agentFilter+":"+q)).Style(style.Grow(1)).Children(func() {
 			ui.Column().Style(style.Padding(4, 12, 16, 8), style.Gap(2)).Children(func() {
 				if q != "" {
@@ -505,14 +519,7 @@ func (a *app) recentListWithTarget(w *workspace, target recentTarget, scopeFilte
 						usageNote(m.HistoryQueryFailed(r.searchErr))
 						return
 					}
-					matched := r.resQuery == q && r.resAgent == r.agent
 					if r.searching && !matched {
-						if wait := time.Until(r.askedAt.Add(300 * time.Millisecond)); wait > 0 {
-							ui.OnCleanup(c.After(wait, a.markDirty))
-						} else {
-							usageNote(m.HistorySearching())
-							return
-						}
 						// 防抖或快速搜索期间若已有上一轮搜索结果，先保留显示，避免列表闪回未搜索的全量会话。
 						if r.resQuery != "" {
 							for i, hit := range r.hits {

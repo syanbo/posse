@@ -990,3 +990,247 @@ func TestHistoryIndexingDoesNotShiftList(t *testing.T) {
 		}
 	}
 }
+
+// 项目侧边栏历史搜索：400ms 内完成不显示六边形加载中，超过 400ms 用居中六边形蜂巢加载动画替换文字提示，
+// 搜索返回或按 Esc 清空后立即撤掉加载态且迟到响应不覆盖。
+func TestRecentHistorySearchHexLoaderDelay(t *testing.T) {
+	now := time.Now()
+	releaseSlow := make(chan struct{})
+	releaseCancel := make(chan struct{})
+	slowEntered := make(chan struct{}, 1)
+	cancelEntered := make(chan struct{}, 1)
+	_, c := startFakeDaemon(t, map[string]rpc.Handler{
+		"history.search": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p struct {
+				Query string `json:"query"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			switch p.Query {
+			case "快查":
+				return map[string]any{
+					"hits": []history.Hit{{
+						Session: history.Session{Agent: "codex", ID: "fast", Path: "/tmp/fast.jsonl", Title: "快查命中", UpdatedAt: now, Messages: 5},
+						Role:    "assistant", Seq: 1, Snippet: "快查命中内容",
+					}},
+				}, nil
+			case "慢查":
+				select {
+				case slowEntered <- struct{}{}:
+				default:
+				}
+				<-releaseSlow
+				return map[string]any{
+					"hits": []history.Hit{{
+						Session: history.Session{Agent: "codex", ID: "slow", Path: "/tmp/slow.jsonl", Title: "慢查命中", UpdatedAt: now, Messages: 9},
+						Role:    "assistant", Seq: 2, Snippet: "慢查命中内容",
+					}},
+				}, nil
+			case "取消测试":
+				select {
+				case cancelEntered <- struct{}{}:
+				default:
+				}
+				<-releaseCancel
+				return map[string]any{
+					"hits": []history.Hit{{
+						Session: history.Session{Agent: "codex", ID: "stale", Path: "/tmp/stale.jsonl", Title: "过期命中不应显示", UpdatedAt: now, Messages: 3},
+						Role:    "assistant", Seq: 0, Snippet: "过期片段",
+					}},
+				}, nil
+			}
+			return map[string]any{"hits": []history.Hit{}}, nil
+		},
+	})
+	t.Cleanup(func() {
+		select {
+		case <-releaseSlow:
+		default:
+			close(releaseSlow)
+		}
+		select {
+		case <-releaseCancel:
+		default:
+			close(releaseCancel)
+		}
+	})
+
+	a := previewApp(t)
+	a.c = c
+	w := &a.workspaces[0]
+	a.recent = recentView{
+		key: w.ProjectID, loaded: true, poll: panelPoll{at: now},
+		sessions: []history.Session{{
+			Agent: "claude", ID: "init1", Path: "/tmp/init1.jsonl", Title: "初始会话", Cwd: w.Path,
+			UpdatedAt: now.Add(-2 * time.Minute), Messages: 6,
+		}},
+	}
+	const panelW, panelH = 280, 480
+	tt := newTester(func() {
+		a.runPending()
+		ui.Column().Style(style.Width(panelW), style.Height(panelH)).Children(func() { a.recentList(w) })
+	}, panelW, panelH)
+	tt.Frame()
+
+	hasLoader := func() (ui.AccessInfo, bool) {
+		return tt.AccessByRole(ui.RoleProgress, L().HistorySearching())
+	}
+	hasSearchingText := func() bool {
+		for _, info := range tt.AccessAll() {
+			if info.Role == ui.RoleText && strings.Contains(info.Name, L().HistorySearching()) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. 快搜索（< 400ms 完成）：全程不显示六边形加载中，直接渲染结果。
+	a.recent.query = "快查"
+	a.recent.ensureQuerySig().Set("快查")
+	a.searchRecent(w, 0)
+	a.markFilesDirty()
+	tt.Frame()
+	if _, ok := hasLoader(); ok {
+		t.Fatal("fast search showed hex loader immediately")
+	}
+	for range 40 {
+		a.runPending()
+		tt.Frame()
+		if a.recent.resQuery == "快查" {
+			break
+		}
+		if _, ok := hasLoader(); ok {
+			t.Fatal("fast search (<400ms) should not show hex loader")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !tt.HasText("快查命中") {
+		t.Fatalf("fast search hit missing: %v", tt.Texts())
+	}
+
+	// 2. 慢搜索：400ms 内保留上一轮搜索结果且不显示六边形加载中；超过 400ms 自动切到居中六边形加载中且无文字提示。
+	a.recent.query = "慢查"
+	a.recent.ensureQuerySig().Set("慢查")
+	a.searchRecent(w, 0)
+	a.markFilesDirty()
+	tt.Frame()
+	<-slowEntered
+	if _, ok := hasLoader(); ok {
+		t.Fatal("slow search showed hex loader before 400ms")
+	}
+	if !tt.HasText("快查命中") {
+		t.Fatalf("previous hits disappeared before 400ms threshold: %v", tt.Texts())
+	}
+	// 250ms 时仍未满 400ms，继续保留上一轮结果（留足调度裕度避免高负载抖动）。
+	a.recent.askedAt = time.Now().Add(-250 * time.Millisecond)
+	a.markFilesDirty()
+	tt.Frame()
+	if _, ok := hasLoader(); ok {
+		t.Fatal("slow search showed hex loader at 250ms (<400ms)")
+	}
+	if !tt.HasText("快查命中") {
+		t.Fatalf("previous hits disappeared at 250ms: %v", tt.Texts())
+	}
+	// 等待剩余 ~150ms，验证 c.After(wait, a.markFilesDirty) 自动驱动重绘切到六边形加载中。
+	var loader ui.AccessInfo
+	var shown bool
+	for range 40 {
+		time.Sleep(15 * time.Millisecond)
+		tt.Advance(15 * time.Millisecond)
+		tt.Frame()
+		if loader, shown = hasLoader(); shown {
+			break
+		}
+	}
+	if !shown {
+		t.Fatalf("hex loader did not appear after 400ms: access=%+v", tt.AccessAll())
+	}
+	if hasSearchingText() {
+		t.Fatalf("text searching notice still rendered alongside hex loader: access=%+v", tt.AccessAll())
+	}
+	if want := tileLarge(); loader.Bounds.W != want || loader.Bounds.H != want {
+		t.Fatalf("hex loader size = %.1fx%.1f, want %.1fx%.1f", loader.Bounds.W, loader.Bounds.H, want, want)
+	}
+	cx := loader.Bounds.X + loader.Bounds.W/2
+	if cx < panelW/2-8 || cx > panelW/2+8 {
+		t.Fatalf("hex loader not horizontally centered: bounds=%+v panelW=%d", loader.Bounds, panelW)
+	}
+	if loader.Bounds.Y < 140 || loader.Bounds.Y > 340 {
+		t.Fatalf("hex loader not vertically centered in list area: bounds=%+v panelH=%d", loader.Bounds, panelH)
+	}
+
+	// 放行慢搜索，六边形加载中消失并展示命中结果。
+	close(releaseSlow)
+	for range 40 {
+		a.runPending()
+		tt.Frame()
+		if a.recent.resQuery == "慢查" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := hasLoader(); ok {
+		t.Fatal("hex loader stayed visible after slow search finished")
+	}
+	if !tt.HasText("慢查命中") {
+		t.Fatalf("slow search hit missing after completion: %v", tt.Texts())
+	}
+
+	// 3. 显示六边形加载中时按 Esc 清空搜索词：立刻恢复初始列表，迟到响应不覆盖。
+	a.recent.query = "取消测试"
+	a.recent.ensureQuerySig().Set("取消测试")
+	a.searchRecent(w, 0)
+	a.recent.askedAt = time.Now().Add(-recentSearchLoadingDelay - 10*time.Millisecond)
+	a.markFilesDirty()
+	tt.Frame()
+	<-cancelEntered
+	if _, ok := hasLoader(); !ok {
+		t.Fatal("hex loader did not appear for slow cancel test")
+	}
+	if err := tt.Click("搜索会话"); err != nil {
+		t.Fatalf("focus recent search before Esc: %v", err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := hasLoader(); ok {
+		t.Fatal("hex loader stayed visible after Esc cleared search")
+	}
+	if !tt.HasText("初始会话") {
+		t.Fatalf("initial sessions not restored after Esc: %v", tt.Texts())
+	}
+	close(releaseCancel)
+	time.Sleep(40 * time.Millisecond)
+	a.runPending()
+	tt.Frame()
+	if tt.HasText("过期命中不应显示") || !tt.HasText("初始会话") {
+		t.Fatalf("stale canceled search overwrote session list: %v", tt.Texts())
+	}
+
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		for _, dark := range []bool{false, true} {
+			suffix := "light"
+			if dark {
+				suffix = "dark"
+			}
+			pa := previewApp(t)
+			pw := &pa.workspaces[0]
+			pa.recent = recentView{
+				key:       pw.ProjectID,
+				loaded:    true,
+				poll:      panelPoll{at: now},
+				query:     "搜索关键词",
+				searching: true,
+				askedAt:   now.Add(-time.Second),
+			}
+			pt := newTester(func() {
+				c := ui.Current()
+				c.SetTheme(posseTheme(dark))
+				_, pal := curPalette()
+				ui.Column().Style(style.Width(panelW), style.Height(panelH), style.Background(pal.side)).Children(func() {
+					pa.recentList(pw)
+				})
+			}, panelW, panelH)
+			pt.Frame()
+			savePNG(t, pt, "recent-search-loader-"+suffix+".png")
+		}
+	}
+}
