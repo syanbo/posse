@@ -491,3 +491,16 @@ func TestEncodeChatMessageSafety(t *testing.T) {
 		t.Fatalf("EncodeChatMessage tab+C0 = (%q, %v), want a\\tb", string(gotTab), err)
 	}
 }
+
+func TestSendPolicyStopKey(t *testing.T) {
+	grok := SendPolicyFor("grok")
+	if grok.StopKeyName() != "Ctrl-C" || string(grok.StopKeyBytes()) != "\x03" {
+		t.Fatalf("grok stop key = (%q, %x), want (Ctrl-C, 03)", grok.StopKeyName(), grok.StopKeyBytes())
+	}
+	for _, name := range []string{"", "claude", "codex", "antigravity", "opencode"} {
+		p := SendPolicyFor(name)
+		if p.StopKeyName() != "Escape" || string(p.StopKeyBytes()) != "\x1b" {
+			t.Fatalf("%q stop key = (%q, %x), want (Escape, 1b)", name, p.StopKeyName(), p.StopKeyBytes())
+		}
+	}
+}

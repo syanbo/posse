@@ -459,6 +459,32 @@ func TestSessionChatSendGuardsDedupAndStopFirst(t *testing.T) {
 	if !strings.Contains(screen, "hello[31mworld") || !strings.Contains(screen, "after-stop") {
 		t.Fatalf("screen missing sanitized echo: %q", screen)
 	}
+
+	// 6. Grok 终端的 stopFirst 必须发送 Ctrl-C (0x03) 而非 Escape (0x1b)
+	d.handoff.startMu.RLock()
+	gs, err := d.launchTerminalLocked(w, []string{"/bin/sh", "-c", "stty -echo raw; dd bs=1 count=1 2>/dev/null | od -An -tx1; cat"}, "grok", 100, 20, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch grok stub terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{gs}, time.Second) })
+	time.Sleep(80 * time.Millisecond)
+	gs.SetAgent(host.AgentState{Status: agent.StatusWorking, SessionID: "sid-grok", At: time.Now()})
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		gs.SetAgent(host.AgentState{Status: agent.StatusIdle, SessionID: "sid-grok", At: time.Now()})
+	}()
+	grokStopRaw, _ := json.Marshal(rpc.SessionChatSendParams{
+		Terminal: gs.ID, Text: "after-grok-stop", Enter: true, StopFirst: true, ExpectedSessionID: "sid-grok", RequestID: "r-grok-1",
+	})
+	if _, err := d.sessionChatSend(guiCtx, grokStopRaw); err != nil {
+		t.Fatalf("grok stopFirst send: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	grokScreen := strings.Join(gs.Screen(), "\n")
+	if !strings.Contains(grokScreen, "03") {
+		t.Fatalf("grok stopFirst did not send Ctrl-C (0x03), screen=%q", grokScreen)
+	}
 }
 
 func TestSessionChatAuthRejectsNonLocalBareSubscribeAndUnauthorizedPeer(t *testing.T) {

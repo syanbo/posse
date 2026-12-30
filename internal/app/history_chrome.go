@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -143,6 +144,17 @@ func historyContextSummary(m locales.Messages, d *historyDetail) string {
 		return m.HistoryContextTokens(d.Context.Used)
 	}
 	return m.HistoryContext(d.Context.Percent())
+}
+
+// historyInfoContextText 返回 ⓘ 详情浮卡上下文行的纯数值文本（剥掉「上下文 / Context」前缀，避免与左侧标签重复）。
+func historyInfoContextText(m locales.Messages, ctx *history.Context) string {
+	if ctx == nil || (ctx.Used <= 0 && ctx.Window <= 0) {
+		return ""
+	}
+	if ctx.Window <= 0 {
+		return strings.TrimSpace(strings.TrimPrefix(m.HistoryContextTokens(ctx.Used), m.HistoryInfoContext()))
+	}
+	return strconv.Itoa(ctx.Percent()) + "%"
 }
 
 // historyCompactDir 把深层路径压缩成简短目录名供顶栏/微信息行展示（完整路径保留在悬停提示与 ⓘ 详情浮卡里）。
@@ -434,8 +446,16 @@ func (a *app) historyInfoPopover(spec historyChromeSpec) {
 					smallText(m.HistoryMessageCount(s.Messages), style.Palette.Text, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 				})
 			}
-			if ctxFn := contextMeta(spec.detail); ctxFn != nil {
-				historyInfoRow(m.HistoryInfoContext(), ctxFn)
+			if spec.detail != nil && spec.detail.Context != nil {
+				if val := historyInfoContextText(m, spec.detail.Context); val != "" {
+					ctx := spec.detail.Context
+					historyInfoRow(m.HistoryInfoContext(), func() {
+						el := smallText(val, style.Palette.Text, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+						if ctx.Window > 0 {
+							el.Tooltip(m.HistoryContextTip(ctx.Used, ctx.Window))
+						}
+					})
+				}
 			}
 			if !s.UpdatedAt.IsZero() {
 				historyInfoRow(m.HistoryInfoUpdated(), func() {

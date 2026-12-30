@@ -945,7 +945,7 @@ func (d *Daemon) sessionChatSend(ctx context.Context, raw json.RawMessage) (any,
 		return nil
 	}
 
-	// stopFirst：参照 Alma StopForSend，先发 Esc 并等待退出 working（每隔 2.5s 重发，最多 3 次 / 上限 8s），再注入正文。
+	// stopFirst：参照 Alma StopForSend，先发当前 Agent 对应的中断键并等待退出 working（每隔 2.5s 重发，最多 3 次 / 上限 8s），再注入正文。
 	if p.StopFirst && (s.Agent().Status == agent.StatusWorking || s.Agent().Status == agent.StatusWaiting) {
 		if err := d.stopForChatSend(ctx, s, checkSession); err != nil {
 			return nil, err
@@ -1041,10 +1041,11 @@ func (d *Daemon) stopForChatSend(ctx context.Context, s *session, checkSession f
 			return nil
 		}
 		if attempts < 3 && (lastEsc.IsZero() || now.Sub(lastEsc) >= sessionChatStopRetry) {
-			if err := s.SendContext(ctx, []byte("\x1b")); err != nil {
+			stopBytes := agent.SendPolicyFor(d.liveTerminalAgent(s)).StopKeyBytes()
+			if err := s.SendContext(ctx, stopBytes); err != nil {
 				return err
 			}
-			d.noteTerminalUserInput(s, []byte("\x1b"))
+			d.noteTerminalUserInput(s, stopBytes)
 			lastEsc = now
 			attempts++
 		}

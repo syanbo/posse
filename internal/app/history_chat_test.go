@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -763,7 +764,8 @@ func TestHistoryChromeM8CarbonReviewRegressions(t *testing.T) {
 		}
 	})
 
-	// 4. P2-4: Cursor IDE 会话（非 agent.Known 且 IsCursorIDEChat）与无 supportsPin / 远端只读空 detail 休眠预览门控
+	// 4. P2-4 + QA 回归：Cursor IDE 会话（真实 Agent="grok" 且 IsCursorIDEChat）与未知 Agent / 远端只读空 detail 休眠预览门控，
+	//    同时校验 ⓘ 详情浮卡的上下文行不重复出现「上下文」标签（有/无 window 两种口径）。
 	t.Run("cursor IDE and parked pin feature gates", func(t *testing.T) {
 		a := previewApp(t)
 		cursorPath := filepath.Join(t.TempDir(), "Cursor", "User", "globalStorage", "composer", "composer-1")
@@ -772,9 +774,10 @@ func TestHistoryChromeM8CarbonReviewRegressions(t *testing.T) {
 		}
 		d := &historyDetail{
 			Session: history.Session{
-				Agent: "cursor", ID: "composer-1", Path: cursorPath,
+				Agent: "grok", ID: "composer-1", Path: cursorPath,
 				Title: "Cursor IDE 对话", Cwd: a.workspaces[0].Path, UpdatedAt: now, Messages: 3,
 			},
+			Context:  &history.Context{Used: 94998, Window: 0},
 			Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "Cursor 回复", At: now}},
 		}
 		infoOpen, placed := false, false
@@ -794,8 +797,51 @@ func TestHistoryChromeM8CarbonReviewRegressions(t *testing.T) {
 			t.Fatalf("open Cursor IDE overflow menu: %v", err)
 		}
 		settle(tt)
-		if tt.HasText(m.HistoryCopyResumeCommand()) || tt.HasText(m.CommonMoveToTrash()) || tt.HasText(m.CommonDelete()) || !tt.HasText(m.HistoryCopyHandoff()) {
+		// Cursor IDE 支持从 state.vscdb 直接删除（显示「删除」而非「移到废纸篓」），但隐藏恢复命令。
+		if tt.HasText(m.HistoryCopyResumeCommand()) || tt.HasText(m.CommonMoveToTrash()) || !tt.HasText(m.CommonDelete()) || !tt.HasText(m.HistoryCopyHandoff()) {
 			t.Fatalf("unexpected Cursor IDE overflow menu items: %v", tt.Texts())
+		}
+
+		// ⓘ 浮卡上下文行：无 window 时展示纯数值（如 "94,998 token"），不重复带「上下文」前缀
+		infoOpen = true
+		a.markDirty()
+		settle(tt)
+		wantTokens := historyInfoContextText(m, d.Context)
+		if wantTokens == "" || strings.Contains(wantTokens, m.HistoryInfoContext()) {
+			t.Fatalf("historyInfoContextText kept duplicate label: %q", wantTokens)
+		}
+		if !slices.Contains(tt.Texts(), wantTokens) || slices.Contains(tt.Texts(), m.HistoryContextTokens(94998)) {
+			t.Fatalf("info popover token-only context row duplicated label or missing value: want=%q texts=%v", wantTokens, tt.Texts())
+		}
+		// 有 window 时展示纯百分比（如 "19%"），不重复带「上下文」前缀
+		d.Context = &history.Context{Used: 38000, Window: 200000}
+		a.markDirty()
+		settle(tt)
+		if !slices.Contains(tt.Texts(), "19%") || slices.Contains(tt.Texts(), m.HistoryContext(19)) {
+			t.Fatalf("info popover percent context row duplicated label or missing value: texts=%v", tt.Texts())
+		}
+		infoOpen = false
+
+		// 未知 Agent 的只读历史：底栏与溢出菜单均不展示恢复与删除项
+		unknownD := &historyDetail{
+			Session: history.Session{
+				Agent: "unknown-agent", ID: "u-1", Path: filepath.Join(t.TempDir(), "u-1.jsonl"),
+				Title: "未知来源会话", Cwd: a.workspaces[0].Path, UpdatedAt: now, Messages: 2,
+			},
+			Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "回复", At: now}},
+		}
+		ttUnk := newTester(func() {
+			a.reactive(func() {
+				a.renderSessionDetail(unknownD, ui.NewScrollState(), new(bool), -1, "", 1, new(bool), nil, nil)
+			})
+		}, 900, 600)
+		settle(ttUnk)
+		if err := ttUnk.Click(m.HistoryMoreActions()); err != nil {
+			t.Fatalf("open unknown-agent overflow menu: %v", err)
+		}
+		settle(ttUnk)
+		if ttUnk.HasText(m.CommonDelete()) || ttUnk.HasText(m.CommonMoveToTrash()) || ttUnk.HasText(m.HistoryCopyResumeCommand()) {
+			t.Fatalf("unknown-agent session should hide destructive/resume items, texts=%v", ttUnk.Texts())
 		}
 
 		// 远端只读 viewer 且 detail==nil 的休眠预览：不渲染空 ··· 菜单，也不显示唤醒/取消固定

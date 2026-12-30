@@ -53,6 +53,8 @@ type SendPolicy struct {
 	NudgeEnterDelay time.Duration
 	// KeyGap 是逐键发送（rawKeys）时相邻按键之间的等待间隔。
 	KeyGap time.Duration
+	// StopKey 是中断当前生成轮次所需的按键名（留空默认 Escape；Grok TUI 运行中忽略 Escape，需 Ctrl-C）。
+	StopKey string
 }
 
 var shellSendPolicy = SendPolicy{
@@ -88,6 +90,7 @@ var agentSendPolicies = map[string]SendPolicy{
 		SlashEnterDelay:     DefaultSlashEnterDelay,
 		NudgeEnterDelay:     DefaultNudgeEnterDelay,
 		KeyGap:              DefaultKeyGap,
+		StopKey:             "Ctrl-C",
 	},
 	"antigravity": {
 		Agent:               "antigravity",
@@ -114,6 +117,22 @@ func SendPolicyFor(agentName string) SendPolicy {
 		return p
 	}
 	return shellSendPolicy
+}
+
+// StopKeyName 返回中断当前生成轮次的按键名（供 session.chat.send 的 Keys 使用）。
+func (p SendPolicy) StopKeyName() string {
+	if p.StopKey != "" {
+		return p.StopKey
+	}
+	return "Escape"
+}
+
+// StopKeyBytes 返回中断当前生成轮次的原始终端字节序列。
+func (p SendPolicy) StopKeyBytes() []byte {
+	if strings.EqualFold(p.StopKey, "ctrl-c") {
+		return []byte{0x03}
+	}
+	return []byte{0x1b}
 }
 
 // IsSlashCommand 报告 text 是否为发给目标 Agent 的单行斜杠或技能命令。

@@ -149,6 +149,7 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 	raws := make([]rawItem, 0, len(st.Messages)*2)
 	callPos := map[string]int{} // callID -> raws 索引
 	turnRawStart := 0           // 当前轮次在 raws 中的起点，限定无 CallID 并发工具的 FIFO 配对范围
+	hasAnyToolResult := false   // 标记该会话格式是否产出 tool-result（Grok agent-transcripts 不落盘 tool-result）
 
 	for _, m := range st.Messages {
 		if len(m.Blocks) == 0 {
@@ -242,6 +243,7 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 				}
 				raws = append(raws, rawItem{isStep: true, step: step})
 			case b.Type == "tool-result" || (m.Role == "tool" && b.Type == "text"):
+				hasAnyToolResult = true
 				flushText()
 				outText := strings.TrimSpace(b.Output)
 				if outText == "" {
@@ -415,8 +417,15 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 				if !stItem.Done && runningLabel == "" {
 					runningLabel = cmp.Or(stItem.Summary, prettyChatToolName(stItem.ToolName))
 				}
-				// 仅统计已真正收到非错 tool-result 的编辑工具，避免审批中或被拒/中断的编辑虚报改动文件。
-				if stItem.Paired && !stItem.IsError {
+				// 有 tool-result 流的格式严格要求已配对且非错，避免审批中或被拒编辑虚报改动；
+				// Grok agent-transcripts 等不落盘 tool-result 的格式，在步骤已收口且有后续推进（或 Grok 轮次已结束）时计入改动。
+				canCountChange := stItem.Paired
+				if !canCountChange && !hasAnyToolResult && groupSettled {
+					if k+1 < j || j < len(raws) || (strings.EqualFold(st.Agent, "grok") && !turnActive) {
+						canCountChange = true
+					}
+				}
+				if canCountChange && !stItem.IsError {
 					turnChanges.addTool(stItem)
 				}
 			}
@@ -586,15 +595,15 @@ func prettyChatToolName(name string) string {
 
 func chatToolCategory(name string) string {
 	switch strings.ToLower(normalizeChatToolName(name)) {
-	case "bash", "bashoutput", "shell", "exec_command", "local_shell", "run_command", "terminal":
+	case "bash", "bashoutput", "shell", "exec_command", "local_shell", "run_command", "run_terminal_command", "terminal":
 		return "command"
-	case "edit", "multiedit", "write", "notebookedit", "apply_patch", "edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content":
+	case "edit", "multiedit", "write", "notebookedit", "edit_notebook", "apply_patch", "edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "strreplace", "str_replace", "str_replace_editor", "delete", "delete_file":
 		return "edit"
 	case "read", "view", "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir":
 		return "read"
-	case "grep", "glob", "ls", "find", "search", "grep_search", "find_by_name", "search_files", "ripgrep":
+	case "grep", "glob", "ls", "find", "search", "grep_search", "find_by_name", "search_files", "search_tool", "semantic_search", "semanticsearch", "ripgrep":
 		return "search"
-	case "webfetch", "websearch", "web_search", "search_web", "read_url_content", "fetch_url":
+	case "webfetch", "web_fetch", "websearch", "web_search", "search_web", "read_url_content", "fetch_url":
 		return "web"
 	case "task", "agent", "invoke_subagent", "subagent":
 		return "agent"
@@ -636,7 +645,7 @@ func summarizeChatToolGistFromMap(name string, obj map[string]any, raw json.RawM
 		if s := firstStringInMap(obj, "command", "cmd", "CommandLine"); s != "" {
 			return oneLine(stripShellWrapper(s))
 		}
-		if s := firstStringInMap(obj, "file_path", "path", "Path", "TargetFile", "pattern", "query", "Query", "url", "prompt", "description", "Description"); s != "" {
+		if s := firstStringInMap(obj, "file_path", "path", "Path", "TargetFile", "target_file", "target_directory", "glob_pattern", "pattern", "query", "Query", "url", "prompt", "description", "Description"); s != "" {
 			return oneLine(s)
 		}
 		for _, k := range []string{"command", "cmd"} {
@@ -1091,11 +1100,11 @@ func (c *chatChangeCollector) addTool(step chatStepItem) {
 		return
 	}
 	name := strings.ToLower(normalizeChatToolName(step.ToolName))
-	path := firstStringInMap(obj, "file_path", "path", "Path", "TargetFile")
+	path := firstStringInMap(obj, "file_path", "path", "Path", "TargetFile", "target_file")
 	switch name {
-	case "edit", "edit_file", "replace_file_content":
-		o := firstStringInMap(obj, "old_string", "Target", "TargetContent")
-		n := firstStringInMap(obj, "new_string", "Replacement", "ReplacementContent")
+	case "edit", "edit_file", "replace_file_content", "strreplace", "str_replace", "str_replace_editor":
+		o := firstStringInMap(obj, "old_string", "old_str", "Target", "TargetContent")
+		n := firstStringInMap(obj, "new_string", "new_str", "Replacement", "ReplacementContent")
 		c.addDiff(path, o, n, firstPositiveIntInMap(obj, "StartLine", "start_line"))
 	case "multiedit", "multi_replace_file_content":
 		rawEdits := obj["edits"]
@@ -1108,14 +1117,14 @@ func (c *chatChangeCollector) addTool(step chatStepItem) {
 		if arr, ok := rawEdits.([]any); ok {
 			for _, elem := range arr {
 				m, _ := elem.(map[string]any)
-				ep := cmp.Or(firstStringInMap(m, "file_path", "path", "TargetFile"), path)
-				o := firstStringInMap(m, "old_string", "Target", "TargetContent")
-				n := firstStringInMap(m, "new_string", "Replacement", "ReplacementContent")
+				ep := cmp.Or(firstStringInMap(m, "file_path", "path", "TargetFile", "target_file"), path)
+				o := firstStringInMap(m, "old_string", "old_str", "Target", "TargetContent")
+				n := firstStringInMap(m, "new_string", "new_str", "Replacement", "ReplacementContent")
 				c.addDiff(ep, o, n, firstPositiveIntInMap(m, "StartLine", "start_line"))
 			}
 		}
 	case "write", "write_file", "write_to_file":
-		s := firstStringInMap(obj, "content", "Content", "CodeContent")
+		s := firstStringInMap(obj, "content", "contents", "Content", "CodeContent")
 		c.addWrite(path, s)
 	case "apply_patch":
 		for _, v := range obj {
@@ -1272,7 +1281,7 @@ func extractToolFilePath(raw string) string {
 	if len(obj) == 0 {
 		return ""
 	}
-	return firstStringInMap(obj, "file_path", "path", "Path", "TargetFile")
+	return firstStringInMap(obj, "file_path", "path", "Path", "TargetFile", "target_file")
 }
 
 // --- 步骤时间线、工具详情与整轮尾注 UI 渲染
@@ -1544,18 +1553,18 @@ func (a *app) renderChatToolDetail(item chatStepItem) {
 		obj = decodeToolInputMap(item.InputRaw)
 	}
 	name := strings.ToLower(normalizeChatToolName(item.ToolName))
-	filePath := firstStringInMap(obj, "file_path", "path", "Path", "TargetFile")
+	filePath := firstStringInMap(obj, "file_path", "path", "Path", "TargetFile", "target_file")
 	renderedInput := false
 
 	switch name {
-	case "bash", "shell", "exec_command", "local_shell", "run_command":
+	case "bash", "shell", "exec_command", "local_shell", "run_command", "run_terminal_command":
 		if cmd := firstStringInMap(obj, "command", "cmd", "CommandLine"); cmd != "" {
 			renderChatMonoBox(cmd, false)
 			renderedInput = true
 		}
-	case "edit", "edit_file", "replace_file_content":
-		o := firstStringInMap(obj, "old_string", "Target", "TargetContent")
-		n := firstStringInMap(obj, "new_string", "Replacement", "ReplacementContent")
+	case "edit", "edit_file", "replace_file_content", "strreplace", "str_replace", "str_replace_editor":
+		o := firstStringInMap(obj, "old_string", "old_str", "Target", "TargetContent")
+		n := firstStringInMap(obj, "new_string", "new_str", "Replacement", "ReplacementContent")
 		if o != "" || n != "" {
 			renderChatDiffBox(filePath, o, n)
 			renderedInput = true
@@ -1571,9 +1580,9 @@ func (a *app) renderChatToolDetail(item chatStepItem) {
 		if arr, ok := rawEdits.([]any); ok && len(arr) > 0 {
 			for i, elem := range arr {
 				em, _ := elem.(map[string]any)
-				ep := cmp.Or(firstStringInMap(em, "file_path", "path", "TargetFile"), filePath)
-				o := firstStringInMap(em, "old_string", "Target", "TargetContent")
-				n := firstStringInMap(em, "new_string", "Replacement", "ReplacementContent")
+				ep := cmp.Or(firstStringInMap(em, "file_path", "path", "TargetFile", "target_file"), filePath)
+				o := firstStringInMap(em, "old_string", "old_str", "Target", "TargetContent")
+				n := firstStringInMap(em, "new_string", "new_str", "Replacement", "ReplacementContent")
 				ui.Column().Key("me-"+strconv.Itoa(i)).Style(style.Width(style.Fill), style.MinWidth(0)).Children(func() {
 					renderChatDiffBox(ep, o, n)
 				})
@@ -1581,7 +1590,7 @@ func (a *app) renderChatToolDetail(item chatStepItem) {
 			renderedInput = true
 		}
 	case "write", "write_file", "write_to_file":
-		if content := firstStringInMap(obj, "content", "Content", "CodeContent"); content != "" {
+		if content := firstStringInMap(obj, "content", "contents", "Content", "CodeContent"); content != "" {
 			renderChatDiffBox(filePath, "", content)
 			renderedInput = true
 		}

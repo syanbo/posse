@@ -721,4 +721,129 @@ func TestSessionChatM3ReviewRegressions(t *testing.T) {
 	if cv.comp.text != "前序失败消息\n新写的一句" {
 		t.Fatalf("finishChatSendError lost draft on concurrent edit: got %q", cv.comp.text)
 	}
+
+	// QA P1-2: Grok 终端点击停止或按 Esc 必须下发 Ctrl-C（而非 Escape）
+	w.Terminals[0].Agent = "grok"
+	w.Terminals[0].AgentState.Status = agent.StatusWorking
+	store.mu.Lock()
+	store.state.Agent = "grok"
+	store.mu.Unlock()
+	a.stopChatGeneration("t1", cv)
+	waitCond(t, "grok stop Ctrl-C sent", func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return len(srv.sentReqs) == 2 && len(srv.sentReqs[1].Keys) == 1 && srv.sentReqs[1].Keys[0] == "Ctrl-C"
+	})
+}
+
+func TestChatGrokStrReplaceAndWriteDiffAndChangedFiles(t *testing.T) {
+	ts := time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC).UnixMilli()
+	msgs := []history.ChatMessage{
+		{ID: "u1", Role: "user", Timestamp: &ts, Blocks: []history.ChatBlock{{Type: "text", Text: "修改目标文件"}}},
+		{
+			ID: "a1", Role: "assistant", Timestamp: &ts,
+			Blocks: []history.ChatBlock{
+				{
+					Type:   "tool-call",
+					Name:   "StrReplace",
+					CallID: "call-sr-1",
+					Input:  json.RawMessage(`{"path":"/repo/edit-target.txt","old_string":"qa line two","new_string":"qa line two edited"}`),
+				},
+				{
+					Type:   "tool-call",
+					Name:   "Write",
+					CallID: "call-w-1",
+					Input:  json.RawMessage(`{"path":"/repo/new-file.txt","contents":"line a\nline b\n"}`),
+				},
+			},
+		},
+		{
+			ID: "t1", Role: "tool", Timestamp: &ts,
+			Blocks: []history.ChatBlock{
+				{Type: "tool-result", CallID: "call-sr-1", Output: "ok"},
+				{Type: "tool-result", CallID: "call-w-1", Output: "ok"},
+			},
+		},
+		{ID: "a2", Role: "assistant", Timestamp: &ts, Blocks: []history.ChatBlock{{Type: "text", Text: "done-edit"}}},
+	}
+
+	if got := chatToolCategory("StrReplace"); got != "edit" {
+		t.Fatalf("chatToolCategory(StrReplace) = %q, want edit", got)
+	}
+	if got := chatToolCategory("run_terminal_command"); got != "command" {
+		t.Fatalf("chatToolCategory(run_terminal_command) = %q, want command", got)
+	}
+
+	model := buildChatTranscriptModel(&chatStoreState{Messages: msgs}, false)
+	var end *chatTurnEnd
+	for _, te := range model.TurnEnds {
+		cp := te
+		end = &cp
+		break
+	}
+	if end == nil {
+		t.Fatalf("expected turn end with changed files, got TurnEnds=%d", len(model.TurnEnds))
+	}
+	if len(end.Files) != 2 {
+		t.Fatalf("expected 2 changed files (StrReplace + Write contents), got %+v", end.Files)
+	}
+	if end.Files[0].Path != "/repo/edit-target.txt" || end.Files[0].Add != 1 || end.Files[0].Del != 1 {
+		t.Fatalf("unexpected StrReplace diff stats: %+v", end.Files[0])
+	}
+	if end.Files[1].Path != "/repo/new-file.txt" || end.Files[1].Add != 2 || end.Files[1].Del != 0 {
+		t.Fatalf("unexpected Grok Write contents stats: %+v", end.Files[1])
+	}
+
+	// 渲染展开态 StrReplace 与 Write：必须显示 diff 增删行，而非退化为原始 old_string/new_string 键值表
+	a := previewApp(t)
+	cv := &sessionCardView{
+		termID:     "t-grok",
+		opened:     map[string]bool{},
+		toolOpened: map[string]bool{},
+	}
+	for _, node := range model.Nodes {
+		if node.IsSteps && node.Group != nil {
+			cv.opened[node.Group.ID] = true
+			for _, it := range node.Group.Items {
+				cv.toolOpened[it.ID] = true
+			}
+		}
+	}
+	tt := newTester(func() {
+		a.reactive(func() {
+			for _, node := range model.Nodes {
+				if node.IsSteps && node.Group != nil {
+					a.renderChatStepGroup("t-grok", cv, node.Group, false, false)
+				}
+			}
+		})
+	}, 900, 600)
+	settle(tt)
+	if tt.HasText("old_string") || tt.HasText("new_string") || tt.HasText("contents") {
+		t.Fatalf("StrReplace/Write fell back to raw KV box instead of diff box, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("qa line two") || !tt.HasText("qa line two edited") || !tt.HasText("line a") {
+		t.Fatalf("StrReplace/Write diff box missing expected lines, texts=%v", tt.Texts())
+	}
+
+	// Grok agent-transcripts 格式不落盘 tool-result：有后续步骤/回复时必须汇总改动文件卡，运行中尾部未收口编辑不得提前计入
+	grokNoResultMsgs := []history.ChatMessage{
+		{ID: "gu1", Role: "user", Timestamp: &ts, Blocks: []history.ChatBlock{{Type: "text", Text: "edit"}}},
+		{ID: "ga1", Role: "assistant", Timestamp: &ts, Blocks: []history.ChatBlock{{
+			Type:   "tool-call",
+			Name:   "StrReplace",
+			CallID: "call-nr-1",
+			Input:  json.RawMessage(`{"path":"/repo/edit-target.txt","old_string":"qa line two","new_string":"qa line two edited"}`),
+		}}},
+		{ID: "ga2", Role: "assistant", Timestamp: &ts, Blocks: []history.ChatBlock{{Type: "text", Text: "done-edit"}}},
+	}
+	noResModel := buildChatTranscriptModel(&chatStoreState{Agent: "grok", Messages: grokNoResultMsgs}, false)
+	noResEnd, ok := noResModel.TurnEnds["ga2"]
+	if !ok || len(noResEnd.Files) != 1 || noResEnd.Files[0].Path != "/repo/edit-target.txt" || noResEnd.Files[0].Add != 1 || noResEnd.Files[0].Del != 1 {
+		t.Fatalf("Grok no-tool-result transcript missing changed files: ok=%v end=%+v", ok, noResEnd)
+	}
+	inFlightModel := buildChatTranscriptModel(&chatStoreState{Agent: "grok", Messages: grokNoResultMsgs[:2]}, true)
+	if len(inFlightModel.TurnEnds) != 0 {
+		t.Fatalf("in-flight Grok StrReplace must not flush TurnEnds prematurely: %+v", inFlightModel.TurnEnds)
+	}
 }

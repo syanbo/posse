@@ -1354,22 +1354,6 @@ func (a *app) cwdLinkText(dir, display string) func() {
 	}
 }
 
-// contextMeta 是会话最后一次请求占用的上下文比例；读不到用量的会话（grok、cursor）不显示。
-func contextMeta(d *historyDetail) func() {
-	if d == nil || d.Context == nil || d.Context.Used <= 0 && d.Context.Window <= 0 {
-		return nil
-	}
-	return func() {
-		ctx := d.Context
-		if ctx.Window <= 0 {
-			mutedText(L().HistoryContextTokens(ctx.Used), style.FontFeatures("tnum"), style.MaxLines(1), style.NoShrink(true))
-			return
-		}
-		mutedText(L().HistoryContext(ctx.Percent()), style.FontFeatures("tnum"), style.MaxLines(1), style.NoShrink(true)).
-			Tooltip(L().HistoryContextTip(ctx.Used, ctx.Window))
-	}
-}
-
 // showWaiting 在请求超过 150ms 仍未返回时报告需要显示加载态，快的查询不闪。
 func (h *historyView) showWaiting(onDue func()) bool {
 	c := ui.Current()

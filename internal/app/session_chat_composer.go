@@ -1549,7 +1549,7 @@ func (a *app) resendChatEnter(termID string, cv *sessionCardView) {
 	}()
 }
 
-// stopChatGeneration 向正在工作的 Agent 终端发送 Escape 中断当前生成。
+// stopChatGeneration 向正在工作的 Agent 终端发送对应中断键（Grok 为 Ctrl-C，其余为 Escape）中止当前生成。
 func (a *app) stopChatGeneration(termID string, cv *sessionCardView) {
 	if cv == nil || !cv.usingChatStore() || cv.comp.stopping {
 		return
@@ -1560,13 +1560,21 @@ func (a *app) stopChatGeneration(termID string, cv *sessionCardView) {
 	}
 	cv.comp.stopping = true
 	cv.bumpComp()
-	expectedSID := cv.store.State().SessionID
+	st := cv.store.State()
+	expectedSID := st.SessionID
+	ag := st.Agent
+	if ag == "" {
+		if _, t := a.findTerminal(termID); t != nil {
+			ag = t.Agent
+		}
+	}
+	stopKey := agent.SendPolicyFor(ag).StopKeyName()
 	go func() {
 		ctx, cancel := context.WithTimeout(a.windowContext(), 10*time.Second)
 		defer cancel()
 		_, err := r.client.SessionChatSend(ctx, rpc.SessionChatSendParams{
 			Terminal:          termID,
-			Keys:              []string{"Escape"},
+			Keys:              []string{stopKey},
 			ExpectedSessionID: expectedSID,
 		})
 		a.updateScoped(nil, func() {
