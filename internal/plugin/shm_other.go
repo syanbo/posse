@@ -35,9 +35,10 @@ func OpenSHMRingFromFile(*os.File) (*SHMRing, error) {
 	return nil, errors.New("shm frame ring is only supported on unix")
 }
 
-func (*SHMRing) File() *os.File    { return nil }
-func (*SHMRing) SlotCapacity() int { return 0 }
-func (*SHMRing) Close() error      { return nil }
+func (*SHMRing) File() *os.File      { return nil }
+func (*SHMRing) SlotCapacity() int   { return 0 }
+func (*SHMRing) MappedBytes() uint64 { return 0 }
+func (*SHMRing) Close() error        { return nil }
 func (*SHMRing) WriteRGBA(int, int, int, int64, []byte) (uint64, error) {
 	return 0, errors.New("shm frame ring is only supported on unix")
 }

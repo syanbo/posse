@@ -149,6 +149,7 @@ func (s *androidPluginServer) registerHandlers() {
 	s.conn.Handle("device.connect", s.handleDeviceConnect)
 	s.conn.Handle("device.pair", s.handleDevicePair)
 	s.conn.Handle("device.disconnect", s.handleDeviceDisconnect)
+	s.conn.Handle("device.shutdown", s.handleDeviceShutdown)
 	s.conn.Handle("device.discover", s.handleDeviceDiscover)
 	s.conn.Handle("device.manage", s.handleDeviceManage)
 	s.conn.Handle("device.tool", s.handleDeviceTool)
@@ -303,6 +304,22 @@ func (s *androidPluginServer) handleDeviceList(ctx context.Context, _ json.RawMe
 	if err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
+	hasEmulator := false
+	for _, d := range list {
+		if d.Connected && d.Kind == "emulator" {
+			hasEmulator = true
+			break
+		}
+	}
+	var emuMem map[string]uint64
+	if hasEmulator {
+		emuMem = collectEmulatorMemoryKB(ctx)
+	}
+	for i := range list {
+		if list[i].Connected {
+			list[i].MemoryKB = s.deviceMemoryKB(ctx, list[i].ID, emuMem)
+		}
+	}
 	// 设备上线时异步检查并还原因拔线/异常退出残留的弱网代理
 	if s.throttle != nil {
 		if cli, berr := s.bridge(); berr == nil {
@@ -321,24 +338,49 @@ func (s *androidPluginServer) handleDeviceList(ctx context.Context, _ json.RawMe
 
 func (s *androidPluginServer) handleDeviceConnect(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		Addr string `json:"addr"`
+		Addr     string `json:"addr"`
+		DeviceID string `json:"deviceId"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Addr) == "" {
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: "addr or deviceId required"}
+	}
+	devID := strings.TrimSpace(p.DeviceID)
+	if devID != "" && s.rt != nil && s.rt.IsDisconnected(devID) {
+		s.rt.SetDisconnected(devID, false)
+		s.notifyDeviceChanged(devID)
+		return map[string]any{"ok": true, "deviceId": devID}, nil
+	}
+	addrRaw := strings.TrimSpace(p.Addr)
+	if addrRaw == "" && devID != "" && androidmirror.IsWirelessSerial(devID) {
+		addrRaw = devID
+	}
+	if addrRaw == "" {
+		if devID != "" {
+			if s.rt != nil {
+				s.rt.SetDisconnected(devID, false)
+			}
+			s.notifyDeviceChanged(devID)
+			return map[string]any{"ok": true, "deviceId": devID}, nil
+		}
 		return nil, &plugin.RPCError{Code: "bad_request", Message: "addr required"}
 	}
 	cli, err := s.bridge()
 	if err != nil {
 		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
 	}
-	addr := androidmirror.NormalizeWirelessAddress(p.Addr)
+	addr := androidmirror.NormalizeWirelessAddress(addrRaw)
 	if err := cli.Connect(ctx, addr); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+	}
+	if s.rt != nil {
+		s.rt.SetDisconnected(addr, false)
 	}
 	managedID := ""
 	if s.rt != nil {
 		managedID = s.rt.ManagedIDForSerial(addr)
 	}
 	_ = s.ensureStore().RecordWireless(addr, managedID, "")
+	s.notifyDeviceChanged(addr)
 	return map[string]any{"ok": true, "addr": addr}, nil
 }
 

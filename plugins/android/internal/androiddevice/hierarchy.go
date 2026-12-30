@@ -38,6 +38,7 @@ type HierarchyCapture struct {
 }
 
 type daemonProc struct {
+	pid    int
 	stdin  io.WriteCloser
 	stdout *bufio.Reader
 	wait   func() error
@@ -61,6 +62,19 @@ type HierarchyDaemon struct {
 
 func NewHierarchyDaemon(bridge ExecBridge, serial string) *HierarchyDaemon {
 	return &HierarchyDaemon{bridge: bridge, serial: serial}
+}
+
+// PID 返回常驻 app_process 桥接子进程 PID（未运行时返回 0）。
+func (h *HierarchyDaemon) PID() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.proc == nil {
+		return 0
+	}
+	return h.proc.pid
 }
 
 func (h *HierarchyDaemon) Capture(ctx context.Context) (HierarchyCapture, error) {
@@ -183,7 +197,12 @@ func (h *HierarchyDaemon) ensureLocked(ctx context.Context) error {
 		_ = stdin.Close()
 		return err
 	}
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
 	h.proc = &daemonProc{
+		pid:    pid,
 		stdin:  stdin,
 		stdout: bufio.NewReaderSize(stdout, 64*1024),
 		wait:   cmd.Wait,

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"posse/internal/plugin"
 	"posse/plugins/android/internal/androiddevice"
+	"posse/plugins/android/internal/androidmirror"
 	"posse/plugins/android/internal/androidruntime"
 )
 
@@ -23,18 +25,68 @@ type deviceToolRequest struct {
 
 func (s *androidPluginServer) handleDeviceDisconnect(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		Addr string `json:"addr"`
+		DeviceID string `json:"deviceId"`
+		Serial   string `json:"serial"`
+		Addr     string `json:"addr"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Addr) == "" {
-		return nil, &plugin.RPCError{Code: "bad_request", Message: "addr required"}
+	_ = json.Unmarshal(raw, &p)
+	target := cmp.Or(strings.TrimSpace(p.DeviceID), strings.TrimSpace(p.Serial), strings.TrimSpace(p.Addr))
+	if target == "" {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId or addr required"}
+	}
+	s.releaseDeviceResources(ctx, target)
+	switch {
+	case androidmirror.IsWirelessSerial(target):
+		cli, err := s.bridge()
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+		}
+		if err := cli.Disconnect(ctx, target); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+	case strings.HasPrefix(target, "emulator-"):
+		cli, err := s.bridge()
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+		}
+		if err := cli.ShutdownEmulator(ctx, target); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+	default:
+		if s.rt != nil {
+			s.rt.SetDisconnected(target, true)
+		}
+	}
+	s.notifyDeviceChanged(target)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *androidPluginServer) handleDeviceShutdown(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		DeviceID string `json:"deviceId"`
+		Serial   string `json:"serial"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	target := cmp.Or(strings.TrimSpace(p.DeviceID), strings.TrimSpace(p.Serial))
+	if target == "" {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
+	}
+	s.releaseDeviceResources(ctx, target)
+	if !strings.HasPrefix(target, "emulator-") {
+		if s.rt != nil {
+			s.rt.SetDisconnected(target, true)
+		}
+		s.notifyDeviceChanged(target)
+		return map[string]bool{"ok": true}, nil
 	}
 	cli, err := s.bridge()
 	if err != nil {
 		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
 	}
-	if err := cli.Disconnect(ctx, strings.TrimSpace(p.Addr)); err != nil {
+	if err := cli.ShutdownEmulator(ctx, target); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
+	s.notifyDeviceChanged(target)
 	return map[string]bool{"ok": true}, nil
 }
 

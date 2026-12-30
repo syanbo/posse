@@ -862,6 +862,35 @@ func (s *androidPluginServer) recordingStatus(recID, serial string) ([]recordRec
 	return out, nil
 }
 
+func (s *androidPluginServer) stopRecorderForDevice(serial, reason string) {
+	serial = strings.TrimSpace(serial)
+	if serial == "" {
+		return
+	}
+	s.recMu.Lock()
+	rec := s.recorders[serial]
+	if rec != nil {
+		delete(s.recorders, serial)
+	}
+	s.recMu.Unlock()
+	if rec == nil {
+		return
+	}
+	rec.triggerStop(reason)
+	select {
+	case <-rec.done:
+	case <-time.After(800 * time.Millisecond):
+	}
+	if s.conn != nil {
+		s.conn.EndTransaction("cli-rec:" + rec.id)
+	}
+	rc := rec.currentReceipt()
+	rc.State = "interrupted"
+	rc.Reason = reason
+	rc.StoppedAtNs = time.Now().UnixNano()
+	_ = writeReceiptFile(rec.dir, rc)
+}
+
 func (s *androidPluginServer) stopAllRecorders() {
 	s.recMu.Lock()
 	list := make([]*androidRecorder, 0, len(s.recorders))

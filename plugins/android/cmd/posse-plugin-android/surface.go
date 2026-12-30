@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -258,6 +259,9 @@ func (s *androidPluginServer) handleSurfaceOpen(ctx context.Context, raw json.Ra
 	var p plugin.SurfaceOpenParams
 	if err := json.Unmarshal(raw, &p); err != nil || p.DeviceID == "" {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
+	}
+	if s.rt != nil {
+		s.rt.SetDisconnected(p.DeviceID, false)
 	}
 	cli, err := s.bridge()
 	if err != nil {
@@ -1551,6 +1555,56 @@ func destroySurface(surf *androidSurface) {
 	if surf.ring != nil {
 		_ = surf.ring.Close()
 	}
+	surf.frameMu.Lock()
+	surf.lastFrame = nil
+	surf.frameMu.Unlock()
+}
+
+func (s *androidPluginServer) notifyDeviceChanged(deviceID string) {
+	if s.conn == nil {
+		return
+	}
+	payload := map[string]string{"pluginId": plugin.OfficialAndroid}
+	if deviceID != "" {
+		payload["deviceId"] = deviceID
+	}
+	_ = s.conn.Notify("device.changed", payload)
+}
+
+// releaseDeviceResources 释放单台 Android 设备的投屏会话、解码器、SHM、录屏、弱网、UI 层级守护与快照缓存以回收内存。
+func (s *androidPluginServer) releaseDeviceResources(ctx context.Context, serial string) {
+	serial = strings.TrimSpace(serial)
+	if serial == "" {
+		return
+	}
+	s.stopRecorderForDevice(serial, "device_disconnected")
+
+	s.mu.Lock()
+	var surfIDs []string
+	for id, surf := range s.surfaces {
+		if surf != nil && surf.serial == serial {
+			surfIDs = append(surfIDs, id)
+		}
+	}
+	hd := s.hds[serial]
+	delete(s.hds, serial)
+	delete(s.snaps, serial)
+	s.mu.Unlock()
+
+	for _, id := range surfIDs {
+		s.closeSurface(id)
+	}
+	if hd != nil {
+		_ = hd.Close()
+	}
+	if s.throttle != nil {
+		if cli, err := s.bridge(); err == nil {
+			tctx, tcancel := context.WithTimeout(ctx, 2*time.Second)
+			_ = s.throttle.Stop(tctx, cli, serial, false)
+			tcancel()
+		}
+	}
+	debug.FreeOSMemory()
 }
 
 func (s *androidPluginServer) closeSurface(id string) {

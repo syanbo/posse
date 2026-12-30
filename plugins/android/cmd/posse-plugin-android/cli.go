@@ -1130,7 +1130,7 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 				}
 				return androiddevice.Device{Bridge: cli, Serial: d.ID}, nil
 			}
-			if want == "" && d.Ready() {
+			if want == "" && d.Ready() && (s.rt == nil || !s.rt.IsDisconnected(d.ID)) {
 				if herr := checkHold(d.ID); herr != nil {
 					return androiddevice.Device{}, herr
 				}
@@ -1228,11 +1228,14 @@ func (s *androidPluginServer) runAndroidCLIWithHold(ctx context.Context, args []
 		if len(rest) == 0 {
 			return fail(errors.New("usage: posse android disconnect <host:port>"))
 		}
-		if err := cli.Disconnect(ctx, rest[0]); err != nil {
+		target := strings.TrimSpace(rest[0])
+		s.releaseDeviceResources(ctx, target)
+		if err := cli.Disconnect(ctx, target); err != nil {
 			return fail(err)
 		}
-		return emit(map[string]any{"disconnected": true, "address": rest[0]}, func() {
-			fmt.Fprintf(out, "Disconnected %s\n", rest[0])
+		s.notifyDeviceChanged(target)
+		return emit(map[string]any{"disconnected": true, "address": target}, func() {
+			fmt.Fprintf(out, "Disconnected %s\n", target)
 		})
 
 	case "observe":

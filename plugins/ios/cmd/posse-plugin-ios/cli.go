@@ -1011,7 +1011,10 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err := tc.Boot(ctx, target); err != nil {
 			return fail(err)
 		}
-		s.hidPool.Evict(target)
+		if s.hidPool != nil {
+			s.hidPool.Evict(target)
+		}
+		s.notifyDeviceChanged(target)
 		return emit(map[string]string{"udid": target, "state": "Booted"}, func() {
 			fmt.Fprintf(out, "Booted simulator %s\n", target)
 		})
@@ -1027,10 +1030,14 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err := checkSimTargetHold(ctx, tc, target, true); err != nil {
 			return fail(err)
 		}
+		s.releaseDeviceResources(target)
 		if err := tc.Shutdown(ctx, target); err != nil {
 			return fail(err)
 		}
-		s.hidPool.Evict(target)
+		if s.hidPool != nil {
+			s.hidPool.Evict(target)
+		}
+		s.notifyDeviceChanged(target)
 		return emit(map[string]string{"udid": target, "state": "Shutdown"}, func() {
 			fmt.Fprintf(out, "Shut down simulator %s\n", target)
 		})

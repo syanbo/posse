@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"math"
 	"os"
 	"path/filepath"
@@ -1050,5 +1051,155 @@ func TestDevicePopoverScrollableWhenTall(t *testing.T) {
 	settle(tt)
 	if !tt.HasText(m.DeviceEmpty()) {
 		t.Fatalf("expected empty state text %q, texts=%v", m.DeviceEmpty(), tt.Texts())
+	}
+}
+
+func TestPluginDevicePopoverShutdownAndDisconnectButtons(t *testing.T) {
+	a := previewApp(t)
+	m := locales.In("zh-Hans")
+	a.plugins.plugins = []plugin.Installed{
+		{
+			State: plugin.EntryState{Enabled: true},
+			Manifest: plugin.Manifest{
+				ID:          plugin.OfficialAndroid,
+				Contributes: plugin.Contributes{DeviceProvider: &plugin.DeviceProviderSpec{}},
+			},
+		},
+		{
+			State: plugin.EntryState{Enabled: true},
+			Manifest: plugin.Manifest{
+				ID:          plugin.OfficialIOS,
+				Contributes: plugin.Contributes{DeviceProvider: &plugin.DeviceProviderSpec{}},
+			},
+		},
+	}
+	a.pluginDev.lastRefresh = time.Now()
+	a.pluginDev.devices = []plugin.DeviceInfo{
+		{
+			PluginID:     plugin.OfficialAndroid,
+			Platform:     "android",
+			ID:           "usb-android-1",
+			Name:         "CLS AL30",
+			Kind:         "usb",
+			State:        "online",
+			Connected:    true,
+			Controllable: true,
+			MemoryKB:     116 * 1024,
+		},
+		{
+			PluginID:     plugin.OfficialAndroid,
+			Platform:     "android",
+			ID:           "emulator-5554",
+			Name:         "Pixel API 35",
+			Kind:         "emulator",
+			State:        "online",
+			Connected:    true,
+			Controllable: true,
+			MemoryKB:     2457 * 1024,
+		},
+		{
+			PluginID:     plugin.OfficialIOS,
+			Platform:     "ios",
+			ID:           "usb-ios-1",
+			Name:         "iPhone 15",
+			OSVersion:    "iOS 18.5",
+			Kind:         "usb",
+			State:        "online",
+			Connected:    true,
+			Controllable: true,
+			MemoryKB:     186 * 1024,
+		},
+		{
+			PluginID:     plugin.OfficialIOS,
+			Platform:     "ios",
+			ID:           "usb-ios-disc",
+			Name:         "iPhone 14",
+			OSVersion:    "iOS 18.5",
+			Kind:         "usb",
+			State:        "disconnected",
+			Connected:    false,
+			Controllable: false,
+		},
+		{
+			PluginID:     plugin.OfficialIOS,
+			Platform:     "ios",
+			ID:           "sim-booted",
+			Name:         "iPhone 18 Pro",
+			OSVersion:    "iOS 27.3",
+			Kind:         "simulator",
+			State:        "booted",
+			Connected:    true,
+			Controllable: true,
+			MemoryKB:     1843 * 1024,
+		},
+		{
+			PluginID:     plugin.OfficialIOS,
+			Platform:     "ios",
+			ID:           "sim-off",
+			Name:         "iPad (A16)",
+			OSVersion:    "iOS 27.3",
+			Kind:         "simulator",
+			State:        "shutdown",
+			Connected:    false,
+			Controllable: false,
+		},
+	}
+
+	// 为运行中模拟器挂一个已打开的停靠画布，验证点击关机时立即释放宿主画布与帧缓冲。
+	docked := &pluginSurfaceSession{
+		pluginID:  plugin.OfficialIOS,
+		platform:  "ios",
+		deviceID:  "sim-booted",
+		lastFrame: image.NewRGBA(image.Rect(0, 0, 16, 16)),
+	}
+	docked.buf.bufs[0] = image.NewRGBA(image.Rect(0, 0, 16, 16))
+	a.pluginDev.docked = docked
+
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Spacer()
+			a.statusBarView()
+		})
+	}, minWindowWidth, minWindowHeight)
+	tt.SetDark(true)
+	settle(tt)
+
+	if err := tt.Click(m.DeviceChipCount(4)); err != nil {
+		t.Fatalf("click device chip: %v", err)
+	}
+	settle(tt)
+
+	// 验证四类按钮与内存占用文本全部渲染，且无横向溢出
+	for _, want := range []string{m.DeviceShutdown(), m.DeviceBoot(), m.DeviceDisconnect(), m.DeviceWirelessConnect(), "4.5 GB", "1.8 GB", "186 MB", "116 MB"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing expected label %q in popover texts=%v", want, tt.Texts())
+		}
+	}
+	if maxX := a.pluginDev.popScroll.MaxX(); maxX != 0 {
+		t.Fatalf("unexpected horizontal overflow with action buttons: MaxX=%v", maxX)
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		tt.SetScale(2)
+		settle(tt)
+		savePNG(t, tt, "device-popover-actions.png")
+	}
+
+	// 通过真实按钮点击「关机」：立即关闭对应画布并释放缓冲，同时不冒泡关闭浮层或重新打开画布。
+	// （列表中有运行中 Android 模拟器和运行中 iOS 模拟器，依次点击两个「关机」按钮或定位到 sim-booted。）
+	a.pluginDev.devices = a.pluginDev.devices[2:]
+	a.markDeviceDirty()
+	settle(tt)
+	if err := tt.Click(m.DeviceShutdown()); err != nil {
+		t.Fatalf("click shutdown button: %v", err)
+	}
+	settle(tt)
+	if a.pluginDev.docked != nil {
+		t.Fatal("expected docked surface for sim-booted to be closed on shutdown click")
+	}
+	if docked.lastFrame != nil || docked.buf.bufs[0] != nil {
+		t.Fatal("expected closed surface frame buffers to be released")
+	}
+	if !a.pluginDev.popOpen {
+		t.Fatal("expected device popover to stay open after shutdown button click (must not bubble to row)")
 	}
 }

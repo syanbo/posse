@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,15 +90,16 @@ type iosPluginServer struct {
 	hidPool *iossim.HIDPool
 	dataDir string
 
-	mu         sync.Mutex
-	logOpMu    sync.Mutex
-	surfaces   map[string]*iosSurface
-	snaps      map[string]*deviceui.SnapshotStore
-	logStreams map[string]logStreamHandle
-	simEnv     map[string]simEnvState
-	nextSeq    uint64
-	fps        int
-	accurate   bool
+	mu              sync.Mutex
+	logOpMu         sync.Mutex
+	surfaces        map[string]*iosSurface
+	snaps           map[string]*deviceui.SnapshotStore
+	logStreams      map[string]logStreamHandle
+	simEnv          map[string]simEnvState
+	disconnectedUSB map[string]bool
+	nextSeq         uint64
+	fps             int
+	accurate        bool
 
 	recMu     sync.Mutex
 	recorders map[string]*iosRecorder
@@ -128,18 +131,19 @@ func main() {
 	plugin.StartParentWatchdog(conn)
 
 	srv := &iosPluginServer{
-		conn:       conn,
-		runner:     iosrunner.NewManager(iosrunner.DefaultDataDir()),
-		hidPool:    iossim.NewHIDPool(),
-		dataDir:    os.Getenv("POSSE_PLUGIN_DATA"),
-		surfaces:   map[string]*iosSurface{},
-		snaps:      map[string]*deviceui.SnapshotStore{},
-		logStreams: map[string]logStreamHandle{},
-		simEnv:     map[string]simEnvState{},
-		recorders:  map[string]*iosRecorder{},
-		recByID:    map[string]*iosRecorder{},
-		fps:        60,
-		accurate:   true,
+		conn:            conn,
+		runner:          iosrunner.NewManager(iosrunner.DefaultDataDir()),
+		hidPool:         iossim.NewHIDPool(),
+		dataDir:         os.Getenv("POSSE_PLUGIN_DATA"),
+		surfaces:        map[string]*iosSurface{},
+		snaps:           map[string]*deviceui.SnapshotStore{},
+		logStreams:      map[string]logStreamHandle{},
+		simEnv:          map[string]simEnvState{},
+		disconnectedUSB: map[string]bool{},
+		recorders:       map[string]*iosRecorder{},
+		recByID:         map[string]*iosRecorder{},
+		fps:             60,
+		accurate:        true,
 	}
 	srv.runner.SetOnSessionStarted(srv.onRunnerSessionStarted)
 	srv.runner.SetOnSessionStopped(srv.onRunnerSessionStopped)
@@ -183,6 +187,8 @@ func (s *iosPluginServer) registerHandlers() {
 	s.conn.Handle("device.list", s.handleDeviceList)
 	s.conn.Handle("device.boot", s.handleDeviceBoot)
 	s.conn.Handle("device.shutdown", s.handleDeviceShutdown)
+	s.conn.Handle("device.connect", s.handleDeviceConnect)
+	s.conn.Handle("device.disconnect", s.handleDeviceDisconnect)
 	s.conn.Handle("device.tool", s.handleDeviceTool)
 	s.conn.Handle("surface.open", s.handleSurfaceOpen)
 	s.conn.Handle("surface.close", s.handleSurfaceClose)
@@ -246,10 +252,20 @@ func (s *iosPluginServer) handleDeviceList(ctx context.Context, _ json.RawMessag
 	devices := make([]plugin.DeviceInfo, 0, 8)
 	// 1. USB 物理真机优先置顶展示（免签名即可 60fps 观看 + 研发工具箱）
 	if physList, err := iosdevice.NewClient("").ListUSBDevices(ctx); err == nil {
+		s.pruneDisconnectedUSB(physList)
 		for _, d := range physList {
 			osVer := d.OSVersion
 			if osVer != "" && !strings.HasPrefix(strings.ToLower(osVer), "ios") {
 				osVer = "iOS " + osVer
+			}
+			state := "online"
+			connected := true
+			var memKB uint64
+			if s.isUSBDisconnected(d.UDID) {
+				state = "disconnected"
+				connected = false
+			} else {
+				memKB = s.physicalDeviceMemoryKB(ctx, d.UDID)
 			}
 			devices = append(devices, plugin.DeviceInfo{
 				PluginID:     plugin.OfficialIOS,
@@ -258,10 +274,11 @@ func (s *iosPluginServer) handleDeviceList(ctx context.Context, _ json.RawMessag
 				Name:         d.DisplayName(),
 				Model:        d.MarketingName,
 				OSVersion:    osVer,
-				State:        "online",
+				State:        state,
 				Kind:         "usb",
-				Connected:    true,
-				Controllable: true,
+				Connected:    connected,
+				Controllable: connected,
+				MemoryKB:     memKB,
 				StateKey:     "ios-mirror-" + d.UDID,
 			})
 		}
@@ -269,10 +286,23 @@ func (s *iosPluginServer) handleDeviceList(ctx context.Context, _ json.RawMessag
 	// 2. 本机 iOS 模拟器
 	if tc, err := iossim.DiscoverToolchain(""); err == nil {
 		if sims, err := tc.ListDevices(ctx); err == nil {
+			hasBooted := false
+			for _, d := range sims {
+				if d.Booted() {
+					hasBooted = true
+					break
+				}
+			}
+			var simMem map[string]uint64
+			if hasBooted {
+				simMem = collectBootedSimMemoryKB(ctx)
+			}
 			for _, d := range sims {
 				state := "shutdown"
+				var memKB uint64
 				if d.Booted() {
 					state = "booted"
+					memKB = simMem[iosdevice.NormalizeUDID(d.UDID)] + s.deviceSurfaceMemoryBytes(d.UDID)/1024
 				}
 				devices = append(devices, plugin.DeviceInfo{
 					PluginID:     plugin.OfficialIOS,
@@ -284,12 +314,115 @@ func (s *iosPluginServer) handleDeviceList(ctx context.Context, _ json.RawMessag
 					Kind:         "simulator",
 					Connected:    d.Booted(),
 					Controllable: d.Booted(),
+					MemoryKB:     memKB,
 					StateKey:     "ios-mirror-" + d.UDID,
 				})
 			}
 		}
 	}
 	return map[string]any{"devices": devices}, nil
+}
+
+func (s *iosPluginServer) isUSBDisconnected(udid string) bool {
+	norm := iosdevice.NormalizeUDID(udid)
+	if norm == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.disconnectedUSB[norm]
+}
+
+func (s *iosPluginServer) setUSBDisconnected(udid string, disconnected bool) {
+	norm := iosdevice.NormalizeUDID(udid)
+	if norm == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.disconnectedUSB == nil {
+		s.disconnectedUSB = map[string]bool{}
+	}
+	if disconnected {
+		s.disconnectedUSB[norm] = true
+	} else {
+		delete(s.disconnectedUSB, norm)
+	}
+	s.mu.Unlock()
+}
+
+// pruneDisconnectedUSB 清除已拔出 USB 设备的断开标记，使重新插线后自动恢复在线。
+func (s *iosPluginServer) pruneDisconnectedUSB(live []iosdevice.Device) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.disconnectedUSB) == 0 {
+		return
+	}
+	present := make(map[string]struct{}, len(live))
+	for _, d := range live {
+		if norm := iosdevice.NormalizeUDID(d.UDID); norm != "" {
+			present[norm] = struct{}{}
+		}
+	}
+	for norm := range s.disconnectedUSB {
+		if _, ok := present[norm]; !ok {
+			delete(s.disconnectedUSB, norm)
+		}
+	}
+}
+
+func (s *iosPluginServer) notifyDeviceChanged(deviceID string) {
+	if s.conn == nil {
+		return
+	}
+	payload := map[string]string{"pluginId": plugin.OfficialIOS}
+	if deviceID != "" {
+		payload["deviceId"] = deviceID
+	}
+	_ = s.conn.Notify("device.changed", payload)
+}
+
+// releaseDeviceResources 释放单台 iOS 设备的投屏、录屏、Runner、弱网隧道、日志流、HID 与快照缓存以回收内存。
+func (s *iosPluginServer) releaseDeviceResources(udid string) {
+	if strings.TrimSpace(udid) == "" {
+		return
+	}
+	s.stopRecorderForDevice(udid, "device_disconnected")
+
+	s.mu.Lock()
+	var surfIDs []string
+	for id, surf := range s.surfaces {
+		if surf != nil && iosdevice.SameUDID(surf.udid, udid) {
+			surfIDs = append(surfIDs, id)
+		}
+	}
+	for k := range s.snaps {
+		if iosdevice.SameUDID(k, udid) {
+			delete(s.snaps, k)
+		}
+	}
+	for k := range s.simEnv {
+		if iosdevice.SameUDID(k, udid) {
+			delete(s.simEnv, k)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, id := range surfIDs {
+		s.closeSurface(id)
+	}
+	s.stopLogStream(udid)
+	if s.cond != nil {
+		dctx, dcancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		_, _ = s.cond.Disable(dctx, udid, false)
+		dcancel()
+	}
+	if s.runner != nil {
+		s.runner.StopSession(udid)
+	}
+	if s.hidPool != nil {
+		s.hidPool.Evict(udid)
+	}
+	debug.FreeOSMemory()
 }
 
 func (s *iosPluginServer) handleDeviceBoot(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -306,25 +439,88 @@ func (s *iosPluginServer) handleDeviceBoot(ctx context.Context, raw json.RawMess
 	if err := tc.Boot(ctx, p.DeviceID); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
-	s.hidPool.Evict(p.DeviceID)
+	if s.hidPool != nil {
+		s.hidPool.Evict(p.DeviceID)
+	}
+	s.notifyDeviceChanged(p.DeviceID)
 	return map[string]bool{"ok": true}, nil
 }
 
 func (s *iosPluginServer) handleDeviceShutdown(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		DeviceID string `json:"deviceId"`
+		UDID     string `json:"udid"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil || p.DeviceID == "" {
+	_ = json.Unmarshal(raw, &p)
+	target := cmp.Or(strings.TrimSpace(p.DeviceID), strings.TrimSpace(p.UDID))
+	if target == "" {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
 	}
+	s.releaseDeviceResources(target)
 	tc, err := iossim.DiscoverToolchain("")
 	if err != nil {
 		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
 	}
-	if err := tc.Shutdown(ctx, p.DeviceID); err != nil {
+	if err := tc.Shutdown(ctx, target); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
-	s.hidPool.Evict(p.DeviceID)
+	if s.hidPool != nil {
+		s.hidPool.Evict(target)
+	}
+	s.notifyDeviceChanged(target)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *iosPluginServer) handleDeviceDisconnect(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		DeviceID string `json:"deviceId"`
+		UDID     string `json:"udid"`
+		Addr     string `json:"addr"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	target := cmp.Or(strings.TrimSpace(p.DeviceID), strings.TrimSpace(p.UDID), strings.TrimSpace(p.Addr))
+	if target == "" {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
+	}
+	s.releaseDeviceResources(target)
+	if phys, ok := s.findPhysicalDevice(ctx, target); ok {
+		s.setUSBDisconnected(phys.UDID, true)
+	} else if tc, err := iossim.DiscoverToolchain(""); err == nil {
+		if sims, serr := tc.ListDevices(ctx); serr == nil {
+			for _, sim := range sims {
+				if iosdevice.SameUDID(sim.UDID, target) {
+					if err := tc.Shutdown(ctx, sim.UDID); err != nil {
+						return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+					}
+					if s.hidPool != nil {
+						s.hidPool.Evict(sim.UDID)
+					}
+					s.notifyDeviceChanged(sim.UDID)
+					return map[string]bool{"ok": true}, nil
+				}
+			}
+		}
+		s.setUSBDisconnected(target, true)
+	} else {
+		s.setUSBDisconnected(target, true)
+	}
+	s.notifyDeviceChanged(target)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *iosPluginServer) handleDeviceConnect(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		DeviceID string `json:"deviceId"`
+		UDID     string `json:"udid"`
+		Addr     string `json:"addr"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	target := cmp.Or(strings.TrimSpace(p.DeviceID), strings.TrimSpace(p.UDID), strings.TrimSpace(p.Addr))
+	if target == "" {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
+	}
+	s.setUSBDisconnected(target, false)
+	s.notifyDeviceChanged(target)
 	return map[string]bool{"ok": true}, nil
 }
 
@@ -354,6 +550,7 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 	s.mu.Unlock()
 
 	if phys, isPhys := s.findPhysicalDevice(ctx, p.DeviceID); isPhys {
+		s.setUSBDisconnected(phys.UDID, false)
 		return s.openPhysicalSurface(ctx, sid, phys, maxSide, ring)
 	}
 
@@ -1664,6 +1861,9 @@ func (s *iosPluginServer) closeSurface(id string) {
 	if surf.ring != nil {
 		_ = surf.ring.Close()
 	}
+	surf.frameMu.Lock()
+	surf.lastFrame = nil
+	surf.frameMu.Unlock()
 }
 
 func (s *iosPluginServer) closeAllSurfaces() {

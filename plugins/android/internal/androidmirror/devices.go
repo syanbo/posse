@@ -56,6 +56,11 @@ func parseDevices(out string) []Device {
 }
 
 func isWirelessSerial(id string) bool {
+	return IsWirelessSerial(id)
+}
+
+// IsWirelessSerial 判断 ADB serial 是否属于无线调试地址（HOST:PORT 或 mDNS TLS）。
+func IsWirelessSerial(id string) bool {
 	if strings.Contains(id, "._adb-tls-connect._tcp") {
 		return true
 	}
@@ -227,5 +232,15 @@ func (c Client) Disconnect(ctx context.Context, addr string) error {
 		return errors.New("enter a valid Android wireless address")
 	}
 	_, err := c.adb(ctx, "disconnect", target)
+	return err
+}
+
+// ShutdownEmulator 关闭指定运行中的 Android 模拟器进程以释放内存。
+func (c Client) ShutdownEmulator(ctx context.Context, serial string) error {
+	target, ok := validADBArg(serial)
+	if !ok || !strings.HasPrefix(target, "emulator-") {
+		return errors.New("enter a valid Android emulator serial")
+	}
+	_, err := c.DeviceCommand(ctx, target, "emu", "kill")
 	return err
 }

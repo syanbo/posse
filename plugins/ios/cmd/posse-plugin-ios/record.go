@@ -858,6 +858,30 @@ func (s *iosPluginServer) recordingStatus(recID, udid string) ([]iosRecordReceip
 	return out, nil
 }
 
+func (s *iosPluginServer) stopRecorderForDevice(udid, reason string) {
+	norm := iosdevice.NormalizeUDID(udid)
+	if norm == "" {
+		return
+	}
+	s.recMu.Lock()
+	rec := s.recorders[norm]
+	if rec != nil {
+		delete(s.recorders, norm)
+	}
+	s.recMu.Unlock()
+	if rec == nil {
+		return
+	}
+	rec.triggerStop(reason)
+	select {
+	case <-rec.done:
+	case <-time.After(1200 * time.Millisecond):
+	}
+	if s.conn != nil {
+		s.conn.EndTransaction("cli-rec:" + rec.id)
+	}
+}
+
 func (s *iosPluginServer) stopAllRecorders() {
 	s.recMu.Lock()
 	list := make([]*iosRecorder, 0, len(s.recorders))

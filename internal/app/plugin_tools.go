@@ -352,21 +352,7 @@ func (a *app) deleteOfflineDeviceHistory(managedID string) {
 }
 
 func (a *app) disconnectWirelessDevice(dev plugin.DeviceInfo) {
-	owner := a.windowOwner()
-	payload, _ := json.Marshal(map[string]string{"addr": dev.ID})
-	c := owner.baseClient()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = c.Call(ctx, "plugin.deviceAction", map[string]any{
-			"pluginId": dev.PluginID,
-			"method":   "device.disconnect",
-			"payload":  json.RawMessage(payload),
-		}, nil)
-		owner.runOnMain(func() {
-			owner.refreshPluginDevices()
-		})
-	}()
+	a.windowOwner().disconnectPluginDevice(dev)
 }
 
 func (a *app) closePluginToolDialog() {

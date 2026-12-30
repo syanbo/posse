@@ -184,6 +184,19 @@ func (r *SHMRing) File() *os.File { return r.file }
 // SlotCapacity 返回单帧槽位字节容量。
 func (r *SHMRing) SlotCapacity() int { return int(r.slotCapacity) }
 
+// MappedBytes 返回共享内存帧环当前映射的总字节数（含三缓冲槽）。
+func (r *SHMRing) MappedBytes() uint64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0
+	}
+	return uint64(len(r.data))
+}
+
 // Close 解除映射并关闭底层 FD。
 func (r *SHMRing) Close() error {
 	r.mu.Lock()

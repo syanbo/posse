@@ -50,22 +50,67 @@ type Runtime struct {
 	BridgeFn  func() (androidmirror.Client, error)
 	OnChanged func()
 
-	mu       sync.RWMutex
-	tracked  []androidmirror.Device
-	ident    map[string]cachedIdentity
-	probing  map[string]bool
-	trackCtx context.Context
-	cancel   context.CancelFunc
-	started  bool
+	mu           sync.RWMutex
+	tracked      []androidmirror.Device
+	ident        map[string]cachedIdentity
+	probing      map[string]bool
+	disconnected map[string]bool
+	trackCtx     context.Context
+	cancel       context.CancelFunc
+	started      bool
 }
 
 func NewRuntime(dataDir string, bridgeFn func() (androidmirror.Client, error), onChanged func()) *Runtime {
 	return &Runtime{
-		Store:     NewStore(dataDir),
-		BridgeFn:  bridgeFn,
-		OnChanged: onChanged,
-		ident:     map[string]cachedIdentity{},
-		probing:   map[string]bool{},
+		Store:        NewStore(dataDir),
+		BridgeFn:     bridgeFn,
+		OnChanged:    onChanged,
+		ident:        map[string]cachedIdentity{},
+		probing:      map[string]bool{},
+		disconnected: map[string]bool{},
+	}
+}
+
+// SetDisconnected 标记或解除单台 Android 设备的逻辑断开状态（用于 USB 真机在不拔线时释放资源并暂停连接）。
+func (r *Runtime) SetDisconnected(serial string, disconnected bool) {
+	if r == nil || strings.TrimSpace(serial) == "" {
+		return
+	}
+	r.mu.Lock()
+	if r.disconnected == nil {
+		r.disconnected = map[string]bool{}
+	}
+	if disconnected {
+		r.disconnected[serial] = true
+	} else {
+		delete(r.disconnected, serial)
+	}
+	r.mu.Unlock()
+}
+
+// IsDisconnected 报告指定 serial 当前是否已被用户主动断开。
+func (r *Runtime) IsDisconnected(serial string) bool {
+	if r == nil || strings.TrimSpace(serial) == "" {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.disconnected[serial]
+}
+
+// pruneDisconnectedLocked 移除已实际离线/拔线的设备断开标记，使重新插线后自动恢复在线。
+func (r *Runtime) pruneDisconnectedLocked(list []androidmirror.Device) {
+	if len(r.disconnected) == 0 {
+		return
+	}
+	present := make(map[string]struct{}, len(list))
+	for _, d := range list {
+		present[d.ID] = struct{}{}
+	}
+	for id := range r.disconnected {
+		if _, ok := present[id]; !ok {
+			delete(r.disconnected, id)
+		}
 	}
 }
 
@@ -110,6 +155,7 @@ func (r *Runtime) trackLoop(ctx context.Context) {
 			backoff = 500 * time.Millisecond
 			r.mu.Lock()
 			r.tracked = slices.Clone(list)
+			r.pruneDisconnectedLocked(list)
 			r.mu.Unlock()
 			sig := devicesSignature(list)
 			r.probeMissingIdentities(ctx, cli, list)
@@ -148,7 +194,7 @@ func devicesSignature(list []androidmirror.Device) string {
 
 func (r *Runtime) probeMissingIdentities(ctx context.Context, cli androidmirror.Client, list []androidmirror.Device) {
 	for _, d := range list {
-		if !d.Ready() {
+		if !d.Ready() || r.IsDisconnected(d.ID) {
 			continue
 		}
 		serial := d.ID
@@ -237,6 +283,7 @@ func (r *Runtime) ListDevices(ctx context.Context) ([]plugin.DeviceInfo, error) 
 	}
 	r.mu.Lock()
 	r.tracked = slices.Clone(list)
+	r.pruneDisconnectedLocked(list)
 	r.mu.Unlock()
 	r.probeMissingIdentities(context.Background(), cli, list)
 
@@ -255,9 +302,13 @@ func (r *Runtime) ListDevices(ctx context.Context) ([]plugin.DeviceInfo, error) 
 		} else if d.Transport == androidmirror.TransportEmulator {
 			kind = "emulator"
 		}
+		userDisconnected := r.IsDisconnected(d.ID)
+		connected := d.Ready() && !userDisconnected
 		state := d.State
 		hint := ""
-		if d.Ready() {
+		if userDisconnected {
+			state = "disconnected"
+		} else if d.Ready() {
 			state = "online"
 		} else if d.Unauthorized() {
 			hint = "Allow USB debugging on the device"
@@ -292,7 +343,7 @@ func (r *Runtime) ListDevices(ctx context.Context) ([]plugin.DeviceInfo, error) 
 				osVer = stored.OSVersion
 			}
 		}
-		if d.Ready() {
+		if connected {
 			rec := ManagedDevice{
 				ManagedID:      managedID,
 				HardwareSerial: ci.hwSerial,
@@ -324,13 +375,13 @@ func (r *Runtime) ListDevices(ctx context.Context) ([]plugin.DeviceInfo, error) 
 			OSVersion:    osLabel,
 			State:        state,
 			Kind:         kind,
-			Connected:    d.Ready(),
-			Controllable: d.Ready(),
+			Connected:    connected,
+			Controllable: connected,
 			StatusHint:   hint,
 			StateKey:     "android-mirror-" + managedID,
 		}
 		prio := 0
-		if d.Ready() {
+		if connected {
 			prio = 1
 			if kind == "usb" {
 				prio = 2

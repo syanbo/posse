@@ -28,3 +28,6 @@ func Cwd(pid int) string { return "" }
 
 // OpenFiles 在其他平台上不实现。
 func OpenFiles(pid int) []string { return nil }
+
+// FindByComm 在其他平台上不实现。
+func FindByComm(match func(comm string) bool) []int { return nil }

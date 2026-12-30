@@ -211,3 +211,29 @@ func ExeArgs(pid int) (string, []string) {
 	}
 	return exe, args
 }
+
+// FindByComm 遍历当前系统进程表（单次 sysctl kern.proc.all），返回短进程名满足 match 的全部 PID。
+func FindByComm(match func(comm string) bool) []int {
+	if match == nil {
+		return nil
+	}
+	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all", 0)
+	if err != nil {
+		return nil
+	}
+	var out []int
+	for i := range procs {
+		pid := int(procs[i].Proc.P_pid)
+		if pid <= 0 {
+			continue
+		}
+		raw := procs[i].Proc.P_comm[:]
+		if n := bytes.IndexByte(raw, 0); n >= 0 {
+			raw = raw[:n]
+		}
+		if len(raw) > 0 && match(string(raw)) {
+			out = append(out, pid)
+		}
+	}
+	return out
+}

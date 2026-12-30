@@ -55,11 +55,18 @@ func (s *iosPluginServer) stopLogStream(udid string) {
 	s.logOpMu.Lock()
 	defer s.logOpMu.Unlock()
 	s.mu.Lock()
-	ls := s.logStreams[udid]
-	delete(s.logStreams, udid)
+	var matched []logStreamHandle
+	for k, ls := range s.logStreams {
+		if iosdevice.SameUDID(k, udid) {
+			matched = append(matched, ls)
+			delete(s.logStreams, k)
+		}
+	}
 	s.mu.Unlock()
-	if ls != nil {
-		ls.Close()
+	for _, ls := range matched {
+		if ls != nil {
+			ls.Close()
+		}
 	}
 }
 

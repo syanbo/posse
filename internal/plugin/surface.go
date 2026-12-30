@@ -16,6 +16,7 @@ type DeviceInfo struct {
 	Controllable bool   `json:"controllable"`
 	Offline      bool   `json:"offline,omitempty"`
 	LastSeen     int64  `json:"lastSeen,omitempty"`
+	MemoryKB     uint64 `json:"memoryKB,omitempty"`
 	StatusHint   string `json:"statusHint,omitempty"`
 	StateKey     string `json:"stateKey,omitempty"` // 独立窗口位置记忆键，兼容既有 android-mirror-/ios-mirror-
 }

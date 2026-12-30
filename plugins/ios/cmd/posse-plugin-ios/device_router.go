@@ -154,8 +154,10 @@ func (s *iosPluginServer) resolveAnyIOSDevice(ctx context.Context, want string) 
 			return resolvedIOSDevice{UDID: d.UDID, Name: d.DisplayName(), Physical: false, SimDev: d}, nil
 		}
 	}
-	if len(physList) > 0 {
-		d := physList[0]
+	for _, d := range physList {
+		if s.isUSBDisconnected(d.UDID) {
+			continue
+		}
 		if herr := checkIOSHold(ctx, d.UDID); herr != nil {
 			return resolvedIOSDevice{}, herr
 		}
@@ -182,13 +184,16 @@ func (s *iosPluginServer) resolvePhysicalIOSDevice(ctx context.Context, want str
 		}
 		return iosdevice.Device{}, fmt.Errorf("USB physical iOS device %q not found", want)
 	}
-	if len(physList) == 0 {
-		return iosdevice.Device{}, errors.New("no USB physical iOS device found")
+	for _, d := range physList {
+		if s.isUSBDisconnected(d.UDID) {
+			continue
+		}
+		if herr := checkIOSHold(ctx, d.UDID); herr != nil {
+			return iosdevice.Device{}, herr
+		}
+		return d, nil
 	}
-	if herr := checkIOSHold(ctx, physList[0].UDID); herr != nil {
-		return iosdevice.Device{}, herr
-	}
-	return physList[0], nil
+	return iosdevice.Device{}, errors.New("no USB physical iOS device found")
 }
 
 // parsePhysicalVirtualPath 将真机只读文件浏览器的虚拟路径解析为 devicectl 域参数：

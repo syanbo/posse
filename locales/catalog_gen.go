@@ -35861,6 +35861,70 @@ func (msgs Messages) DeviceBoot() string {
 	return Catalog.Format(msgs.locale, "deviceBoot", nil)
 }
 
+// DeviceShutdown says "Shut down"
+// in the language the app shows.
+//
+// Button label to shut down a running simulator or emulator to free memory.
+func DeviceShutdown() string {
+	return Catalog.Say("deviceShutdown", nil)
+}
+
+// DeviceShutdown says "Shut down"
+// in the language of msgs.
+//
+// Button label to shut down a running simulator or emulator to free memory.
+func (msgs Messages) DeviceShutdown() string {
+	return Catalog.Format(msgs.locale, "deviceShutdown", nil)
+}
+
+// DeviceShutdownTip says "Shut down and free memory"
+// in the language the app shows.
+//
+// Tooltip for shutting down a running simulator or emulator to free memory.
+func DeviceShutdownTip() string {
+	return Catalog.Say("deviceShutdownTip", nil)
+}
+
+// DeviceShutdownTip says "Shut down and free memory"
+// in the language of msgs.
+//
+// Tooltip for shutting down a running simulator or emulator to free memory.
+func (msgs Messages) DeviceShutdownTip() string {
+	return Catalog.Format(msgs.locale, "deviceShutdownTip", nil)
+}
+
+// DeviceDisconnect says "Disconnect"
+// in the language the app shows.
+//
+// Button label to disconnect a running physical device and free memory.
+func DeviceDisconnect() string {
+	return Catalog.Say("deviceDisconnect", nil)
+}
+
+// DeviceDisconnect says "Disconnect"
+// in the language of msgs.
+//
+// Button label to disconnect a running physical device and free memory.
+func (msgs Messages) DeviceDisconnect() string {
+	return Catalog.Format(msgs.locale, "deviceDisconnect", nil)
+}
+
+// DeviceDisconnectTip says "Disconnect and free memory"
+// in the language the app shows.
+//
+// Tooltip for disconnecting a running physical device and free memory.
+func DeviceDisconnectTip() string {
+	return Catalog.Say("deviceDisconnectTip", nil)
+}
+
+// DeviceDisconnectTip says "Disconnect and free memory"
+// in the language of msgs.
+//
+// Tooltip for disconnecting a running physical device and free memory.
+func (msgs Messages) DeviceDisconnectTip() string {
+	return Catalog.Format(msgs.locale, "deviceDisconnectTip", nil)
+}
+
 // DeviceDetach says "Pop out window"
 // in the language the app shows.
 //

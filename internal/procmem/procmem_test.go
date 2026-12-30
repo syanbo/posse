@@ -210,4 +210,8 @@ func TestNameAndPathAndDescribe(t *testing.T) {
 	if name != "sleep" || !strings.HasSuffix(path, "/bin/sleep") {
 		t.Fatalf("Describe(sleep) = (%q, %q), want sleep and /bin/sleep", name, path)
 	}
+	pids := FindByComm(func(c string) bool { return c == "sleep" })
+	if !slices.Contains(pids, cmd.Process.Pid) {
+		t.Fatalf("FindByComm(sleep) = %v, missing pid %d", pids, cmd.Process.Pid)
+	}
 }

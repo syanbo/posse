@@ -155,3 +155,33 @@ func OpenFiles(pid int) []string {
 	}
 	return out
 }
+
+// FindByComm 遍历 /proc，返回短进程名满足 match 的全部 PID。
+func FindByComm(match func(comm string) bool) []int {
+	if match == nil {
+		return nil
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var out []int
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		data, err := os.ReadFile("/proc/" + e.Name() + "/comm")
+		if err != nil {
+			continue
+		}
+		comm := strings.TrimSpace(string(data))
+		if comm != "" && match(comm) {
+			out = append(out, pid)
+		}
+	}
+	return out
+}

@@ -59,6 +59,20 @@ func (s *Session) Touch() {
 	s.mu.Unlock()
 }
 
+// PID 返回受管 xcodebuild 进程 ID（未存活时返回 0），供宿主统计真机点控会话内存占用。
+func (s *Session) PID() int {
+	if s == nil || !s.alive() {
+		return 0
+	}
+	if s.cmd != nil && s.cmd.Process != nil && s.cmd.Process.Pid > 0 {
+		return s.cmd.Process.Pid
+	}
+	if s.pgid > 0 {
+		return s.pgid
+	}
+	return 0
+}
+
 // ScreenSize 线程安全地读取当前真机逻辑屏幕尺寸与缩放倍数。
 func (s *Session) ScreenSize() (w, h, scale float64) {
 	if s == nil {

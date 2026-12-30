@@ -11503,6 +11503,22 @@
   "@deviceBoot": {
     "description": "Button label to boot a shutdown iOS simulator."
   },
+  "deviceShutdown": "Shut down",
+  "@deviceShutdown": {
+    "description": "Button label to shut down a running simulator or emulator to free memory."
+  },
+  "deviceShutdownTip": "Shut down and free memory",
+  "@deviceShutdownTip": {
+    "description": "Tooltip for shutting down a running simulator or emulator to free memory."
+  },
+  "deviceDisconnect": "Disconnect",
+  "@deviceDisconnect": {
+    "description": "Button label to disconnect a running physical device and free memory."
+  },
+  "deviceDisconnectTip": "Disconnect and free memory",
+  "@deviceDisconnectTip": {
+    "description": "Tooltip for disconnecting a running physical device and free memory."
+  },
   "deviceDetach": "Pop out window",
   "@deviceDetach": {
     "description": "Tooltip for popping the docked device mirror out into a floating window."

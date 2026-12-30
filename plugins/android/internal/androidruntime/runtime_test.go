@@ -3,6 +3,8 @@ package androidruntime
 import (
 	"strings"
 	"testing"
+
+	"posse/plugins/android/internal/androidmirror"
 )
 
 func TestStorePersistenceAndOverrides(t *testing.T) {
@@ -79,5 +81,27 @@ func TestGeneratePairingQRFormat(t *testing.T) {
 	qr := GeneratePairingQR()
 	if !strings.HasPrefix(qr.Payload, "WIFI:T:ADB;S:") || !strings.HasSuffix(qr.Payload, ";;") || qr.ServiceName == "" || qr.Password == "" {
 		t.Fatalf("unexpected pairing QR: %+v", qr)
+	}
+}
+
+func TestRuntimeDisconnectedLifecycleAndPrune(t *testing.T) {
+	rt := NewRuntime(t.TempDir(), nil, nil)
+	rt.SetDisconnected("USB123", true)
+	if !rt.IsDisconnected("USB123") {
+		t.Fatal("expected USB123 to be disconnected")
+	}
+	// 设备仍在线时保留断开状态
+	rt.mu.Lock()
+	rt.pruneDisconnectedLocked([]androidmirror.Device{{ID: "USB123", State: "device", Transport: androidmirror.TransportUSB}})
+	rt.mu.Unlock()
+	if !rt.IsDisconnected("USB123") {
+		t.Fatal("expected USB123 to stay disconnected while cable attached")
+	}
+	// 拔出后自动清除断开标记，重新插线恢复在线
+	rt.mu.Lock()
+	rt.pruneDisconnectedLocked(nil)
+	rt.mu.Unlock()
+	if rt.IsDisconnected("USB123") {
+		t.Fatal("expected USB123 disconnected flag to clear after unplug")
 	}
 }

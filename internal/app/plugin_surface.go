@@ -73,13 +73,39 @@ func (b *pluginSurfaceBuffer) Reset() {
 	b.mu.Unlock()
 }
 
+func (b *pluginSurfaceBuffer) bytes() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var n uint64
+	for _, img := range b.bufs {
+		if img != nil {
+			n += uint64(len(img.Pix))
+		}
+	}
+	return n
+}
+
+func (b *pluginSurfaceBuffer) contains(target *image.RGBA) bool {
+	if target == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, img := range b.bufs {
+		if img == target {
+			return true
+		}
+	}
+	return false
+}
+
 type pluginDeviceState struct {
 	mu            sync.RWMutex
 	devices       []plugin.DeviceInfo
 	popOpen       bool
 	popScroll     ui.ScrollState
 	refreshing    bool
-	bootingID     string
+	busyDevices   map[string]bool
 	err           string
 	docked        *pluginSurfaceSession
 	detached      []*pluginDetachedWindow
@@ -1009,6 +1035,17 @@ func (s *pluginSurfaceSession) closeResources() {
 	if ring != nil {
 		_ = ring.Close()
 	}
+	s.buf.Reset()
+	s.mu.Lock()
+	s.lastFrame = nil
+	s.foldBufA = nil
+	s.foldBufB = nil
+	s.foldCoverBuf = nil
+	s.bitmap = nil
+	s.foldBmpA = nil
+	s.foldBmpB = nil
+	s.foldCoverBmp = nil
+	s.mu.Unlock()
 }
 
 func (s *pluginSurfaceSession) startInputQueue(owner *app) {
@@ -1705,15 +1742,64 @@ func readyPluginDevices(in []plugin.DeviceInfo) []plugin.DeviceInfo {
 	return out
 }
 
+func pluginDeviceBusyKey(dev plugin.DeviceInfo) string {
+	return dev.PluginID + ":" + strings.ToLower(strings.TrimSpace(dev.ID))
+}
+
+func (st *pluginDeviceState) isDeviceBusy(dev plugin.DeviceInfo) bool {
+	if st == nil || len(st.busyDevices) == 0 {
+		return false
+	}
+	return st.busyDevices[pluginDeviceBusyKey(dev)]
+}
+
+func (st *pluginDeviceState) beginDeviceBusy(dev plugin.DeviceInfo) bool {
+	if st == nil {
+		return false
+	}
+	key := pluginDeviceBusyKey(dev)
+	if st.busyDevices == nil {
+		st.busyDevices = map[string]bool{}
+	}
+	if st.busyDevices[key] {
+		return false
+	}
+	st.busyDevices[key] = true
+	return true
+}
+
+func (st *pluginDeviceState) endDeviceBusy(dev plugin.DeviceInfo) {
+	if st == nil || st.busyDevices == nil {
+		return
+	}
+	delete(st.busyDevices, pluginDeviceBusyKey(dev))
+}
+
+// closePluginResourcesForDevice 立即关闭指定设备的投屏窗口与工具面板，释放宿主侧 SHM 映射与帧缓冲内存。
+func (a *app) closePluginResourcesForDevice(pluginID, deviceID string) {
+	owner := a.windowOwner()
+	for _, sess := range owner.allPluginSurfaces() {
+		if sess != nil && sess.pluginID == pluginID && strings.EqualFold(sess.deviceID, deviceID) {
+			owner.closePluginSurface(sess)
+		}
+	}
+	if tool := owner.pluginDev.tool; tool != nil && tool.pluginID == pluginID && strings.EqualFold(tool.deviceID, deviceID) {
+		owner.closePluginToolDialog()
+	}
+}
+
 func (a *app) bootPluginDevice(dev plugin.DeviceInfo) {
 	owner := a.windowOwner()
 	st := &owner.pluginDev
-	if st.bootingID != "" {
+	if !st.beginDeviceBusy(dev) {
 		return
 	}
-	st.bootingID = dev.ID
 	st.err = ""
 	c := owner.baseClient()
+	if c == nil {
+		st.endDeviceBusy(dev)
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -1724,14 +1810,125 @@ func (a *app) bootPluginDevice(dev plugin.DeviceInfo) {
 			"payload":  json.RawMessage(payload),
 		}, nil)
 		owner.runOnMain(func() {
-			st.bootingID = ""
+			st.endDeviceBusy(dev)
 			if err != nil {
 				st.err = errtext.Text(err)
-				owner.markDirty()
+				owner.markDeviceDirty()
 				return
 			}
 			owner.refreshPluginDevices()
-			owner.markDirty()
+			owner.markDeviceDirty()
+		})
+	}()
+}
+
+// shutdownPluginDevice 关闭运行中的模拟器并释放宿主画布与系统模拟器进程内存。
+func (a *app) shutdownPluginDevice(dev plugin.DeviceInfo) {
+	owner := a.windowOwner()
+	st := &owner.pluginDev
+	if !st.beginDeviceBusy(dev) {
+		return
+	}
+	st.err = ""
+	owner.closePluginResourcesForDevice(dev.PluginID, dev.ID)
+	c := owner.baseClient()
+	if c == nil {
+		st.endDeviceBusy(dev)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		payload, _ := json.Marshal(map[string]string{"deviceId": dev.ID})
+		err := c.Call(ctx, "plugin.deviceAction", map[string]any{
+			"pluginId": dev.PluginID,
+			"method":   "device.shutdown",
+			"payload":  json.RawMessage(payload),
+		}, nil)
+		owner.runOnMain(func() {
+			st.endDeviceBusy(dev)
+			if err != nil {
+				st.err = errtext.Text(err)
+				owner.markDeviceDirty()
+				return
+			}
+			owner.refreshPluginDevices()
+			owner.markDeviceDirty()
+		})
+	}()
+}
+
+// disconnectPluginDevice 断开运行中的真机（USB 或无线）连接并释放投屏、Runner/scrcpy 与缓存内存。
+func (a *app) disconnectPluginDevice(dev plugin.DeviceInfo) {
+	owner := a.windowOwner()
+	st := &owner.pluginDev
+	if !st.beginDeviceBusy(dev) {
+		return
+	}
+	st.err = ""
+	owner.closePluginResourcesForDevice(dev.PluginID, dev.ID)
+	c := owner.baseClient()
+	if c == nil {
+		st.endDeviceBusy(dev)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		payload, _ := json.Marshal(map[string]string{"deviceId": dev.ID, "addr": dev.ID})
+		err := c.Call(ctx, "plugin.deviceAction", map[string]any{
+			"pluginId": dev.PluginID,
+			"method":   "device.disconnect",
+			"payload":  json.RawMessage(payload),
+		}, nil)
+		owner.runOnMain(func() {
+			st.endDeviceBusy(dev)
+			if err != nil {
+				st.err = errtext.Text(err)
+				owner.markDeviceDirty()
+				return
+			}
+			owner.refreshPluginDevices()
+			owner.markDeviceDirty()
+		})
+	}()
+}
+
+// connectPluginDevice 重新连接已断开的 USB 真机或无线设备。
+func (a *app) connectPluginDevice(dev plugin.DeviceInfo) {
+	owner := a.windowOwner()
+	st := &owner.pluginDev
+	if !st.beginDeviceBusy(dev) {
+		return
+	}
+	st.err = ""
+	c := owner.baseClient()
+	if c == nil {
+		st.endDeviceBusy(dev)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		body := map[string]string{"deviceId": dev.ID}
+		if dev.Kind == "wifi" {
+			body["addr"] = dev.ID
+		}
+		payload, _ := json.Marshal(body)
+		err := c.Call(ctx, "plugin.deviceAction", map[string]any{
+			"pluginId": dev.PluginID,
+			"method":   "device.connect",
+			"payload":  json.RawMessage(payload),
+		}, nil)
+		owner.runOnMain(func() {
+			st.endDeviceBusy(dev)
+			if err != nil {
+				st.err = errtext.Text(err)
+				owner.markDeviceDirty()
+				return
+			}
+			owner.refreshPluginDevices()
+			owner.markDeviceDirty()
 		})
 	}()
 }
@@ -2157,7 +2354,7 @@ func (a *app) closePluginSurface(sess *pluginSurfaceSession) {
 		detachedSlot.closing = true
 		detachedSlot.win.Close()
 	}
-	if wasDocked {
+	if wasDocked && !owner.pluginDev.popOpen {
 		owner.restoreMainTermFocus()
 	}
 	owner.invalidateWin(owner.win)
@@ -2985,15 +3182,68 @@ func (a *app) pluginDeviceChip(w *workspace) {
 	})
 }
 
+func (s *pluginSurfaceSession) hostBufferKB() uint64 {
+	if s == nil {
+		return 0
+	}
+	total := s.buf.bytes()
+	s.mu.Lock()
+	last := s.lastFrame
+	extra := []*image.RGBA{s.foldBufA, s.foldBufB, s.foldCoverBuf}
+	s.mu.Unlock()
+	// lastFrame 通常复用 buf.bufs 里的双缓冲切片，避免重复计入同一份像素内存。
+	if last != nil && !s.buf.contains(last) {
+		total += uint64(len(last.Pix))
+	}
+	for _, img := range extra {
+		if img != nil {
+			total += uint64(len(img.Pix))
+		}
+	}
+	return total / 1024
+}
+
+func formatDeviceMemory(kb uint64) string {
+	switch {
+	case kb == 0:
+		return ""
+	case kb >= 1<<20:
+		return fmt.Sprintf("%.1f GB", float64(kb)/(1<<20))
+	case kb >= 1024:
+		return fmt.Sprintf("%.0f MB", float64(kb)/1024)
+	default:
+		return fmt.Sprintf("%d KB", kb)
+	}
+}
+
+func deviceRowMemoryKB(d plugin.DeviceInfo, sess *pluginSurfaceSession) uint64 {
+	mem := d.MemoryKB
+	if sess != nil && !sess.disconnected {
+		mem += sess.hostBufferKB()
+	}
+	return mem
+}
+
 func (a *app) pluginDevicesPopover(_ *workspace) {
 	_, pal := curPalette()
 	m := L()
 	owner := a.windowOwner()
 	st := &owner.pluginDev
 
+	var totalMemKB uint64
+	for _, d := range st.devices {
+		if d.Offline {
+			continue
+		}
+		totalMemKB += deviceRowMemoryKB(d, owner.findPluginSurfaceByDevice(d.PluginID, d.ID))
+	}
+
 	ui.Column().Style(style.Width(devicePanelWidth()), style.Gap(8), style.Padding(8, 8, 6, 8)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			titleText(m.DevicePopoverTitle(), fsTitle).Style(style.Grow(1))
+			if totalMemKB > 0 {
+				mutedText(formatDeviceMemory(totalMemKB), style.FontFeatures("tnum"), style.SingleLine(true))
+			}
 			iconButtonSized(iconRefresh, m.DeviceRefresh(), compactBox(), smallIcon()).Key("device-pop-refresh").Disabled(st.refreshing).OnClick(func() {
 				if !st.refreshing {
 					owner.refreshPluginDevices()
@@ -3001,10 +3251,13 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 				}
 			})
 		})
-		if st.err != "" && len(st.devices) == 0 {
+		if st.err != "" {
 			smallText(st.err, style.Palette.Danger)
-		} else if len(st.devices) == 0 {
-			mutedText(m.DeviceEmpty(), style.Padding(4, 2))
+		}
+		if len(st.devices) == 0 {
+			if st.err == "" {
+				mutedText(m.DeviceEmpty(), style.Padding(4, 2))
+			}
 		} else {
 			// 按平台分组展示在线设备，历史离线设备单独折叠在底部
 			var platforms []string
@@ -3074,17 +3327,36 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 											if d.StatusHint == "" && d.OSVersion == "" {
 												sub = cmp.Or(kindLabel, d.State)
 											}
-											mutedText(sub, style.SingleLine(true), style.Ellipsis("…"))
+											if memLabel := formatDeviceMemory(deviceRowMemoryKB(d, sess)); memLabel != "" && d.StatusHint == "" {
+												if sub != "" {
+													sub += " · " + memLabel
+												} else {
+													sub = memLabel
+												}
+											}
+											mutedText(sub, style.FontFeatures("tnum"), style.SingleLine(true), style.Ellipsis("…"))
 										})
-										if d.State == "shutdown" && d.Kind == "simulator" {
-											textButton(m.DeviceBoot()).Key("pdev-boot-" + d.ID).Disabled(st.bootingID != "").OnClick(func() {
+										busy := st.isDeviceBusy(d)
+										switch {
+										case d.State == "shutdown" && d.Kind == "simulator":
+											textButton(m.DeviceBoot()).Key("pdev-boot-" + d.ID).Disabled(busy).OnClick(func() {
 												owner.bootPluginDevice(d)
-												owner.markDirty()
+												owner.markDeviceDirty()
 											})
-										} else if d.Kind == "wifi" {
-											iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("pdev-disc-" + d.ID).OnClick(func() {
-												owner.disconnectWirelessDevice(d)
-												owner.markDirty()
+										case (d.Kind == "simulator" || d.Kind == "emulator") && d.Connected:
+											textButton(m.DeviceShutdown()).Key("pdev-shut-" + d.ID).Tooltip(m.DeviceShutdownTip()).Disabled(busy).OnClick(func() {
+												owner.shutdownPluginDevice(d)
+												owner.markDeviceDirty()
+											})
+										case d.Kind == "usb" && d.State == "disconnected":
+											textButton(m.DeviceWirelessConnect()).Key("pdev-conn-" + d.ID).Disabled(busy).OnClick(func() {
+												owner.connectPluginDevice(d)
+												owner.markDeviceDirty()
+											})
+										case (d.Kind == "usb" && d.Connected) || d.Kind == "wifi":
+											textButton(m.DeviceDisconnect()).Key("pdev-disc-" + d.ID).Tooltip(m.DeviceDisconnectTip()).Disabled(busy).OnClick(func() {
+												owner.disconnectPluginDevice(d)
+												owner.markDeviceDirty()
 											})
 										}
 									})
