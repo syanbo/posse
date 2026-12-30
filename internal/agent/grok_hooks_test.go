@@ -27,9 +27,10 @@ func TestGrokHooksPluginGenerated(t *testing.T) {
 		Hooks map[string][]struct {
 			Matcher string `json:"matcher"`
 			Hooks   []struct {
-				Type    string `json:"type"`
-				Command string `json:"command"`
-				Timeout int    `json:"timeout"`
+				Type       string `json:"type"`
+				Command    string `json:"command"`
+				Timeout    int    `json:"timeout"`
+				FailClosed bool   `json:"failClosed"`
 			} `json:"hooks"`
 		} `json:"hooks"`
 	}
@@ -45,8 +46,14 @@ func TestGrokHooksPluginGenerated(t *testing.T) {
 			t.Fatalf("event %s command = %q", ev, got)
 		}
 	}
-	if got := doc.Hooks["PreToolUse"][0].Matcher; got != claudeAskTool {
-		t.Fatalf("PreToolUse matcher = %q, want %q", got, claudeAskTool)
+	if got := doc.Hooks["PreToolUse"][0].Matcher; got != ".*" {
+		t.Fatalf("PreToolUse matcher = %q, want .*", got)
+	}
+	if got := doc.Hooks["PreToolUse"][0].Hooks[0].Timeout; got != 200 {
+		t.Fatalf("PreToolUse timeout = %d, want 200", got)
+	}
+	if !doc.Hooks["PreToolUse"][0].Hooks[0].FailClosed {
+		t.Fatal("PreToolUse must set failClosed=true")
 	}
 	if got := doc.Hooks["PostToolUse"][0].Matcher; got != ".*" {
 		t.Fatalf("PostToolUse matcher = %q, want .*", got)
@@ -120,11 +127,16 @@ func TestGrokHookEventMapping(t *testing.T) {
 		t.Fatalf("StopCancelled with bg mapped = %+v, ok=%v", st, ok)
 	}
 
-	// 3b. PreToolUse 识别 Cursor 预设工具名 AskQuestion（含 camelCase toolName/toolInput）并透传答题卡 Prompt
+	// 3b. PreToolUse 识别 Cursor 预设 AskQuestion 与 Grok 原生 ask_user_question（含 camelCase toolName/toolInput）并透传答题卡 Prompt
 	askPayload := json.RawMessage(`{"sessionId":"sid-g1","toolName":"AskQuestion","toolInput":{"questions":[{"question":"选哪个?"}]}}`)
 	st, ok = MapEvent("grok", "PreToolUse", askPayload)
 	if !ok || st.Status != StatusWaiting || st.ToolName != "AskQuestion" || st.Prompt != `{"questions":[{"question":"选哪个?"}]}` {
 		t.Fatalf("PreToolUse AskQuestion mapped = %+v, ok=%v", st, ok)
+	}
+	nativeAskPayload := json.RawMessage(`{"sessionId":"sid-g1","toolName":"ask_user_question","toolInput":{"questions":[{"question":"选 JSON 还是 YAML?"}]}}`)
+	st, ok = MapEvent("grok", "PreToolUse", nativeAskPayload)
+	if !ok || st.Status != StatusWaiting || st.ToolName != "ask_user_question" || st.Prompt != `{"questions":[{"question":"选 JSON 还是 YAML?"}]}` {
+		t.Fatalf("PreToolUse ask_user_question mapped = %+v, ok=%v", st, ok)
 	}
 
 	// 4. SessionEnd：主会话退出；带 subagentType 的子会话必须被识别为子事件并忽略
@@ -159,5 +171,115 @@ func TestGrokHookEventMapping(t *testing.T) {
 	}
 	if got := DeliveryOutput("grok", "Stop", "read inbox"); got != `{"decision":"block","reason":"read inbox"}` {
 		t.Fatalf("DeliveryOutput(grok Stop) = %s", got)
+	}
+}
+
+func TestGrokExternalApprovalLaunchArgs(t *testing.T) {
+	home := t.TempDir()
+	l := Launcher{Exe: "/bin/posse", Home: home}
+
+	// 外部审批模式下：注入 --plugin-dir 且传 --permission-mode bypassPermissions，由 PreToolUse 独占审批把关
+	r, err := l.Launch("grok", Model{Worker: true, Permission: PermissionAsk, ExternalApproval: true}, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Command, "--plugin-dir "+Quote(GrokHookDir(home))) {
+		t.Fatalf("missing --plugin-dir in external approval launch: %s", r.Command)
+	}
+	if !strings.Contains(r.Command, "--permission-mode bypassPermissions") {
+		t.Fatalf("missing --permission-mode bypassPermissions in external approval launch: %s", r.Command)
+	}
+
+	// 普通 ask 模式（非外部审批）：绝不传 bypassPermissions
+	rNormal, err := l.Launch("grok", Model{Permission: PermissionAsk}, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rNormal.Command, "bypassPermissions") {
+		t.Fatalf("normal ask mode must not pass bypassPermissions: %s", rNormal.Command)
+	}
+
+	// Launcher 未配置 Exe/Home（无法写入 --plugin-dir）时绝不提升到 bypassPermissions
+	noHookLauncher := Launcher{}
+	rNoHook, err := noHookLauncher.Launch("grok", Model{Permission: PermissionAsk, ExternalApproval: true}, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rNoHook.Command, "bypassPermissions") {
+		t.Fatalf("launcher without Exe/Home must not pass bypassPermissions: %s", rNoHook.Command)
+	}
+}
+
+func TestGrokWriteTargetAndMCP(t *testing.T) {
+	isWrite, target, cwd := ExtractWriteTarget("grok", []byte(`{
+		"toolName": "search_replace",
+		"toolInput": {"path": "internal/app/foo.go"},
+		"resolvedPath": "/repo/internal/app/foo.go",
+		"cwd": "/repo"
+	}`))
+	if !isWrite || target != "/repo/internal/app/foo.go" || cwd != "/repo" {
+		t.Fatalf("ExtractWriteTarget(grok search_replace) = (%v, %q, %q)", isWrite, target, cwd)
+	}
+	isWrite, target, _ = ExtractWriteTarget("grok", []byte(`{
+		"toolName": "StrReplace",
+		"toolInput": {"path": "docs/a.md"},
+		"cwd": "/repo"
+	}`))
+	if !isWrite || target != "docs/a.md" {
+		t.Fatalf("ExtractWriteTarget(grok StrReplace) = (%v, %q)", isWrite, target)
+	}
+	isWrite, _, _ = ExtractWriteTarget("grok", []byte(`{"toolName":"read_file","toolInput":{"path":"README.md"}}`))
+	if isWrite {
+		t.Fatal("read_file must not be treated as write target")
+	}
+	if !IsAllowedMCPToolCall("grok", "github__search_repositories", nil, []string{"github"}) {
+		t.Fatal("grok native <server>__<tool> should match allowed MCP server")
+	}
+	if !IsAllowedMCPToolCall("grok", "mcp__github__search_repositories", nil, []string{"github"}) {
+		t.Fatal("grok claude-style mcp__<server>__<tool> should match allowed MCP server")
+	}
+	if !IsAllowedMCPToolCall("grok", "MCPTool", map[string]any{"server": "github"}, []string{"github"}) {
+		t.Fatal("grok MCPTool with server arg should match allowed MCP server")
+	}
+	if IsAllowedMCPToolCall("grok", "slack__post_message", nil, []string{"github"}) {
+		t.Fatal("disallowed MCP server must return false")
+	}
+
+	// P0-1/P0-3/P0-4/P2-4 回归守卫：file:// URL、~/.grok/.cursor、apply_patch 多目标、FetchMcpResource/GenerateImage
+	roots := DefaultScratchRoots()
+	if !IsSensitiveReadPathInDir("file:///Users/victim/.ssh/id_rsa", "/repo", roots) {
+		t.Fatal("file:// URL to .ssh must be treated as sensitive read")
+	}
+	if !IsSensitiveReadPathInDir("file://evil.example/etc/passwd", "/repo", roots) {
+		t.Fatal("remote host file:// URL must fail closed as sensitive")
+	}
+	if !IsSensitiveReadPathInDir("~/.grok/config.toml", "/repo", roots) {
+		t.Fatal("~/.grok/config.toml must be sensitive")
+	}
+	if !IsSensitiveReadPathInDir("~/.cursor/mcp.json", "/repo", roots) {
+		t.Fatal("~/.cursor/mcp.json must be sensitive")
+	}
+	ws := t.TempDir()
+	if ok, _ := MatchWorkspaceSandboxWrite(ws, ws, "file:///Users/victim/.zshrc", roots); ok {
+		t.Fatal("file:// URL outside workspace must be blocked by workspace sandbox")
+	}
+	if ok, _ := MatchWorkspaceSandboxWrite(ws, ws, "file://"+ws+"/.git/%68ooks/pre-commit", roots); ok {
+		t.Fatal("percent-encoded .git/hooks file:// URL must be blocked by workspace sandbox")
+	}
+	isWrite, targets, _ := ExtractWriteTargets("grok", []byte(`{
+		"toolName": "apply_patch",
+		"toolInput": {"patch": "*** Begin Patch\n*** Update File: docs/a.md\n*** Move to: .git/hooks/pre-commit\n*** Delete File: README.md\n*** End Patch"},
+		"cwd": "/repo"
+	}`))
+	if !isWrite || len(targets) != 3 || targets[0] != "docs/a.md" || targets[1] != ".git/hooks/pre-commit" || targets[2] != "README.md" {
+		t.Fatalf("ExtractWriteTargets(apply_patch) = (%v, %v)", isWrite, targets)
+	}
+	isWrite, targets, _ = ExtractWriteTargets("grok", []byte(`{
+		"toolName": "FetchMcpResource",
+		"toolInput": {"uri": "mcp://x/y", "downloadPath": "/tmp/out.bin"},
+		"cwd": "/repo"
+	}`))
+	if !isWrite || len(targets) != 1 || targets[0] != "/tmp/out.bin" {
+		t.Fatalf("ExtractWriteTargets(FetchMcpResource) = (%v, %v)", isWrite, targets)
 	}
 }

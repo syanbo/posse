@@ -96,10 +96,22 @@ func LoadBotPolicy(home, botID string) (BotPolicyEntry, bool, error) {
 	return entry, ok, nil
 }
 
-// ExtractWriteTarget 从 Claude 或 Antigravity 的 PreToolUse 载荷中提取文件写工具的目标路径与当前目录。
+// ExtractWriteTarget 从 Claude、Antigravity 或 Grok 的 PreToolUse 载荷中提取文件写工具的首个目标路径与当前目录。
 func ExtractWriteTarget(agentName string, payload []byte) (isWriteTool bool, targetPath, hookCwd string) {
-	if len(payload) == 0 {
+	isWrite, targets, cwd := ExtractWriteTargets(agentName, payload)
+	if !isWrite {
 		return false, "", ""
+	}
+	if len(targets) > 0 {
+		return true, targets[0], cwd
+	}
+	return true, "", cwd
+}
+
+// ExtractWriteTargets 提取文件写/删/补丁/落盘工具的全部目标路径（apply_patch 等单次可涉及多文件）与当前目录。
+func ExtractWriteTargets(agentName string, payload []byte) (isWriteTool bool, targets []string, hookCwd string) {
+	if len(payload) == 0 {
+		return false, nil, ""
 	}
 	switch NormalizeName(agentName) {
 	case "antigravity":
@@ -111,18 +123,18 @@ func ExtractWriteTarget(agentName string, payload []byte) (isWriteTool bool, tar
 			} `json:"toolCall"`
 		}
 		if json.Unmarshal(payload, &p) != nil {
-			return false, "", ""
+			return false, nil, ""
 		}
 		switch p.ToolCall.Name {
 		case "write_to_file", "replace_file_content", "multi_replace_file_content", "write_file", "edit_file":
 			for _, key := range []string{"TargetFile", "AbsolutePath", "FilePath", "Path", "path", "file_path"} {
 				if v, ok := p.ToolCall.Args[key].(string); ok && strings.TrimSpace(v) != "" {
-					return true, strings.TrimSpace(v), strings.TrimSpace(p.Cwd)
+					return true, []string{strings.TrimSpace(v)}, strings.TrimSpace(p.Cwd)
 				}
 			}
-			return true, "", strings.TrimSpace(p.Cwd)
+			return true, nil, strings.TrimSpace(p.Cwd)
 		default:
-			return false, "", ""
+			return false, nil, ""
 		}
 	case "claude":
 		var p struct {
@@ -131,28 +143,121 @@ func ExtractWriteTarget(agentName string, payload []byte) (isWriteTool bool, tar
 			Cwd       string         `json:"cwd"`
 		}
 		if json.Unmarshal(payload, &p) != nil {
-			return false, "", ""
+			return false, nil, ""
 		}
 		switch p.ToolName {
 		case "Write", "Edit", "MultiEdit", "NotebookEdit":
 			for _, key := range []string{"file_path", "notebook_path", "path", "target_file"} {
 				if v, ok := p.ToolInput[key].(string); ok && strings.TrimSpace(v) != "" {
-					return true, strings.TrimSpace(v), strings.TrimSpace(p.Cwd)
+					return true, []string{strings.TrimSpace(v)}, strings.TrimSpace(p.Cwd)
 				}
 			}
-			return true, "", strings.TrimSpace(p.Cwd)
+			return true, nil, strings.TrimSpace(p.Cwd)
 		default:
-			return false, "", ""
+			return false, nil, ""
+		}
+	case "grok":
+		var p struct {
+			ToolName          string         `json:"tool_name"`
+			ToolNameCamel     string         `json:"toolName"`
+			ToolInput         map[string]any `json:"tool_input"`
+			ToolInputCamel    map[string]any `json:"toolInput"`
+			ResolvedPath      string         `json:"resolvedPath"`
+			ResolvedPathSnake string         `json:"resolved_path"`
+			Cwd               string         `json:"cwd"`
+		}
+		if json.Unmarshal(payload, &p) != nil {
+			return false, nil, ""
+		}
+		tool := p.ToolName
+		if tool == "" {
+			tool = p.ToolNameCamel
+		}
+		input := p.ToolInput
+		if len(input) == 0 {
+			input = p.ToolInputCamel
+		}
+		cwd := strings.TrimSpace(p.Cwd)
+		switch tool {
+		case "apply_patch", "ApplyPatch":
+			for _, key := range []string{"patch", "input", "content", "diff"} {
+				if raw, ok := input[key].(string); ok && strings.TrimSpace(raw) != "" {
+					if pts := ExtractApplyPatchTargets(raw); len(pts) > 0 {
+						return true, pts, cwd
+					}
+				}
+			}
+			return true, nil, cwd
+		case "FetchMcpResource":
+			for _, key := range []string{"downloadPath", "download_path"} {
+				if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
+					return true, []string{strings.TrimSpace(v)}, cwd
+				}
+			}
+			return false, nil, ""
+		case "GenerateImage", "ImageEdit", "ImageToVideo":
+			for _, key := range []string{"output_path", "outputPath", "save_path", "savePath", "file_path", "path", "target_file", "destination"} {
+				if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
+					return true, []string{strings.TrimSpace(v)}, cwd
+				}
+			}
+			return true, nil, cwd
+		case "write", "Write", "search_replace", "hashline_edit",
+			"Edit", "MultiEdit", "StrReplace", "NotebookEdit", "EditNotebook", "Delete", "delete_file":
+			if rp := strings.TrimSpace(p.ResolvedPath); rp != "" {
+				return true, []string{rp}, cwd
+			}
+			if rp := strings.TrimSpace(p.ResolvedPathSnake); rp != "" {
+				return true, []string{rp}, cwd
+			}
+			for _, key := range []string{"file_path", "path", "target_file", "target_notebook", "notebook_path", "file"} {
+				if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
+					return true, []string{strings.TrimSpace(v)}, cwd
+				}
+			}
+			return true, nil, cwd
+		default:
+			return false, nil, ""
 		}
 	default:
-		return false, "", ""
+		return false, nil, ""
 	}
 }
 
+// ExtractApplyPatchTargets 解析 apply_patch 补丁正文中的全部文件目标（Add/Update/Delete/Move to）。
+func ExtractApplyPatchTargets(patch string) []string {
+	var out []string
+	seen := map[string]bool{}
+	prefixes := []string{
+		"*** Add File:",
+		"*** Update File:",
+		"*** Delete File:",
+		"*** Move to:",
+	}
+	for line := range strings.Lines(patch) {
+		trimmed := strings.TrimSpace(line)
+		for _, pre := range prefixes {
+			if rest, ok := strings.CutPrefix(trimmed, pre); ok {
+				p := strings.TrimSpace(rest)
+				if p != "" && !seen[p] {
+					seen[p] = true
+					out = append(out, p)
+				}
+				break
+			}
+		}
+	}
+	return out
+}
+
 // MatchWritePaths 校验写文件目标路径是否落在工作区内的允许 WritePaths 范围中（或 Posse 受控笔记/任务报告目录内）。
-// 先按 hookCwd 展开相对路径，再对工作区与目标（或其最近已存在父目录）执行 EvalSymlinks，防止 .. 与软链逃逸。
+// 先规整 file:// URL 并按 hookCwd 展开相对路径，再对工作区与目标（或其最近已存在父目录）执行 EvalSymlinks，防止 .. 与软链逃逸。
 func MatchWritePaths(workspaceRoot, hookCwd, targetPath string, patterns []string, roots ScratchRoots) (bool, string) {
-	targetPath = strings.TrimSpace(targetPath)
+	normTarget, ok := NormalizeLocalPath(targetPath)
+	if !ok {
+		return false, strings.TrimSpace(targetPath)
+	}
+	targetPath = strings.TrimSpace(normTarget)
 	if targetPath == "" || len(patterns) == 0 {
 		return false, targetPath
 	}
@@ -210,7 +315,11 @@ func MatchWritePaths(workspaceRoot, hookCwd, targetPath string, patterns []strin
 // MatchWorkspaceSandboxWrite 校验 workspace 沙箱下的写文件目标路径是否严格位于工作区（或受控笔记目录）内，
 // 且拒绝修改任意 .git/hooks 或 .git/config（含多仓库/子模块目录），防 Git 钩子持久化提权。
 func MatchWorkspaceSandboxWrite(workspaceRoot, hookCwd, targetPath string, roots ScratchRoots) (bool, string) {
-	targetPath = strings.TrimSpace(targetPath)
+	normTarget, ok := NormalizeLocalPath(targetPath)
+	if !ok {
+		return false, strings.TrimSpace(targetPath)
+	}
+	targetPath = strings.TrimSpace(normTarget)
 	if targetPath == "" {
 		return false, targetPath
 	}

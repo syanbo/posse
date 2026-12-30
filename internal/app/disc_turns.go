@@ -775,11 +775,17 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 		}
 	}
 
-	// 预先为每个带待审批权限的执行建立索引，确保待审批回合稳定标为 attention。
+	// 预先为每个带待审批权限或终端等待态的执行建立索引，确保待处理回合稳定标为 attention。
 	execHasPerm := map[string]bool{}
 	for _, perm := range d.perms {
 		if perm.ExecID != "" {
 			execHasPerm[perm.ExecID] = true
+		}
+	}
+	execLiveWaiting := map[string]bool{}
+	for _, x := range d.execs {
+		if !execHasPerm[x.ID] && d.isExecLiveWaiting(x) {
+			execLiveWaiting[x.ID] = true
 		}
 	}
 
@@ -977,6 +983,10 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 							t.Attention = true
 							t.StatusKind = "wait"
 							t.StatusText = m.DiscPermRequired()
+						} else if execLiveWaiting[x.ID] {
+							t.Attention = true
+							t.StatusKind = "wait"
+							t.StatusText = m.TermPending()
 						} else {
 							t.Attention = false
 							t.StatusKind = "active"
@@ -1067,6 +1077,10 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 					summary.Attention = true
 					summary.StatusKind = "wait"
 					summary.StatusText = m.DiscPermRequired()
+				} else if execLiveWaiting[x.ID] {
+					summary.Attention = true
+					summary.StatusKind = "wait"
+					summary.StatusText = m.TermPending()
 				} else if summary.StatusKind != "wait" {
 					summary.StatusKind = "active"
 					summary.StatusText = m.CommonInProgress()

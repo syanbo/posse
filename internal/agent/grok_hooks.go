@@ -14,23 +14,26 @@ func GrokHookDir(home string) string { return filepath.Join(home, grokHookDirNam
 // grokEvents 是 Grok 2.x（[unified]）通过 --plugin-dir 订阅的生命周期事件。
 // 挂上 Stop/工具 hooks 后，Grok 2.x 会按需把最新会话导出到 agent-transcripts/<sid>/<sid>.jsonl，
 // 并在 Stop 载荷中附带 transcript_path、last_assistant_message 与 background_tasks。
+// PreToolUse 使用 ".*" + 200s 超时且沿用同一插件目录（Grok 2.x 在 --resume 时会忽略新的 --plugin-dir），
+// 以同时承接提问态识别、写路径白名单校验与 180s 群聊/飞书外部审批挂起；普通终端在 CLI 侧直接零 RPC 放行。
 var grokEvents = []struct {
-	name    string
-	matcher string
-	timeout int
+	name       string
+	matcher    string
+	timeout    int
+	failClosed bool
 }{
-	{"SessionStart", "", 5},
-	{"UserPromptSubmit", "", 5},
-	{"PreToolUse", claudeAskTool, 5},
-	{"PostToolUse", ".*", 5},
-	{"PostToolUseFailure", ".*", 5},
-	{"Notification", "", 5},
-	{"Stop", "", 5},
-	{"StopFailure", "", 5},
-	{"StopCancelled", "", 5},
-	{"SubagentStop", "", 5},
-	{"PostCompact", "", 5},
-	{"SessionEnd", "", 3},
+	{"SessionStart", "", 5, false},
+	{"UserPromptSubmit", "", 5, false},
+	{"PreToolUse", ".*", 200, true},
+	{"PostToolUse", ".*", 5, false},
+	{"PostToolUseFailure", ".*", 5, false},
+	{"Notification", "", 5, false},
+	{"Stop", "", 5, false},
+	{"StopFailure", "", 5, false},
+	{"StopCancelled", "", 5, false},
+	{"SubagentStop", "", 5, false},
+	{"PostCompact", "", 5, false},
+	{"SessionEnd", "", 3, false},
 }
 
 // EnsureGrokHooks 写出或刷新 Posse 专用的 Grok --plugin-dir hooks 配置目录。
@@ -44,9 +47,10 @@ func (l Launcher) writeGrokHooks() (string, error) {
 		return "", nil
 	}
 	type handler struct {
-		Type    string `json:"type"`
-		Command string `json:"command"`
-		Timeout int    `json:"timeout"`
+		Type       string `json:"type"`
+		Command    string `json:"command"`
+		Timeout    int    `json:"timeout"`
+		FailClosed bool   `json:"failClosed,omitempty"`
 	}
 	type group struct {
 		Matcher string    `json:"matcher,omitempty"`
@@ -56,7 +60,7 @@ func (l Launcher) writeGrokHooks() (string, error) {
 	for _, ev := range grokEvents {
 		hooks[ev.name] = []group{{
 			Matcher: ev.matcher,
-			Hooks:   []handler{{Type: "command", Command: l.hookCommand("grok", ev.name), Timeout: ev.timeout}},
+			Hooks:   []handler{{Type: "command", Command: l.hookCommand("grok", ev.name), Timeout: ev.timeout, FailClosed: ev.failClosed}},
 		}}
 	}
 	data, err := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")

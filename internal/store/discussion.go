@@ -1069,6 +1069,8 @@ type DiscussionSummary struct {
 	Requests int    `json:"requests,omitempty"`
 	// PendingPerms 是该讨论本机活跃 worker 上挂起等待裁决的工具权限审批数（由常驻进程实时汇总填充）。
 	PendingPerms int `json:"pendingPerms,omitempty"`
+	// LiveWaiting 是该讨论本机活跃 worker 处于终端等待态（非挂起权限审批，如原生提问/确认）的数量（由常驻进程实时汇总填充）。
+	LiveWaiting int `json:"liveWaiting,omitempty"`
 	// MentionSeq 是最近一条 @ 本机这个人的消息的序号：窗口据此在列表里标「有人 @ 你」、发通知，不只看最后一条
 	MentionSeq int64 `json:"mentionSeq,omitempty"`
 }

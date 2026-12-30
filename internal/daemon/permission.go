@@ -344,6 +344,13 @@ func (h *permissionHub) Rev() int64 {
 	return h.rev
 }
 
+// BumpListRev 推进列表增量游标版本号（供讨论 worker 进入/退出终端等待态时触发 discussion.list 刷新）。
+func (h *permissionHub) BumpListRev() {
+	h.mu.Lock()
+	h.bumpRevLocked()
+	h.mu.Unlock()
+}
+
 // ListSeq 将持久化讨论序号与进程内审批版本号合成为列表游标：
 // 未发生过审批变化（rev==0）时原样返回 dbSeq；发生过审批变化后将进程随机 24 位 epoch 置入高位，
 // 既保证同进程内严格单调递增，又避免常驻进程重启/热交接后与旧客户端缓存的 since 碰撞漏刷。
@@ -917,12 +924,29 @@ func parsePermPayloadDetailed(agentName string, payload json.RawMessage, workspa
 	}
 	if tool == "" {
 		var p struct {
-			Cwd       string         `json:"cwd"`
-			ToolName  string         `json:"tool_name"`
-			ToolInput map[string]any `json:"tool_input"`
+			Cwd               string         `json:"cwd"`
+			ToolName          string         `json:"tool_name"`
+			ToolNameCamel     string         `json:"toolName"`
+			ToolInput         map[string]any `json:"tool_input"`
+			ToolInputCamel    map[string]any `json:"toolInput"`
+			ResolvedPath      string         `json:"resolvedPath"`
+			ResolvedPathSnake string         `json:"resolved_path"`
 		}
-		if json.Unmarshal(payload, &p) == nil && p.ToolName != "" {
-			tool, args, payloadCwd = p.ToolName, p.ToolInput, p.Cwd
+		if json.Unmarshal(payload, &p) == nil {
+			tool = p.ToolName
+			if tool == "" {
+				tool = p.ToolNameCamel
+			}
+			args = p.ToolInput
+			if len(args) == 0 {
+				args = p.ToolInputCamel
+			}
+			payloadCwd = p.Cwd
+			if rp := strings.TrimSpace(p.ResolvedPath); rp != "" {
+				args = cloneArgsWithResolvedPath(args, rp)
+			} else if rp := strings.TrimSpace(p.ResolvedPathSnake); rp != "" {
+				args = cloneArgsWithResolvedPath(args, rp)
+			}
 		}
 	}
 	if tool == "" {
@@ -931,7 +955,7 @@ func parsePermPayloadDetailed(agentName string, payload json.RawMessage, workspa
 	summary = permArgsSummary(args)
 	fullCmd = permArgsFull(args)
 	baseDir = permBaseDir(args, payloadCwd, workspace)
-	if tool == "run_command" || tool == "Bash" || tool == "bash" {
+	if isShellPermTool(tool) {
 		if segs, ok := agent.NonReadOnlySegmentsWithBaseDir(fullCmd, baseDir, roots); ok && len(segs) > 0 {
 			for _, seg := range segs {
 				if s := strings.TrimSpace(seg); s != "" {
@@ -944,17 +968,40 @@ func parsePermPayloadDetailed(agentName string, payload json.RawMessage, workspa
 	return tool, summary, fullCmd, blockedSegs, ruleKeys, ruleLabel, args, baseDir
 }
 
+func cloneArgsWithResolvedPath(args map[string]any, resolvedPath string) map[string]any {
+	out := make(map[string]any, len(args)+1)
+	for k, v := range args {
+		out[k] = v
+	}
+	out["resolvedPath"] = resolvedPath
+	return out
+}
+
+func isShellPermTool(tool string) bool {
+	switch tool {
+	case "run_command", "run_terminal_command", "Shell", "Bash", "bash", "Monitor", "monitor":
+		return true
+	}
+	return false
+}
+
 // permBaseDir 解析工具调用的实际工作目录，避免常驻进程自身 cwd（~/.posse）污染只读段与敏感路径判定。
 func permBaseDir(args map[string]any, payloadCwd, workspace string) string {
 	ws := strings.TrimSpace(payloadCwd)
 	if ws == "" {
 		ws = strings.TrimSpace(workspace)
 	}
-	for _, key := range []string{"cwd", "Cwd"} {
+	if norm, ok := agent.NormalizeLocalPath(ws); ok {
+		ws = norm
+	}
+	for _, key := range []string{"cwd", "Cwd", "working_directory", "workingDirectory", "workdir"} {
 		if v, ok := args[key].(string); ok {
 			v = strings.TrimSpace(v)
 			if v == "" {
 				continue
+			}
+			if norm, nok := agent.NormalizeLocalPath(v); nok {
+				v = norm
 			}
 			if filepath.IsAbs(v) || ws == "" {
 				return v
@@ -1034,15 +1081,23 @@ func firstSubcommandSkippingFlags(rest []string, skipGitValueFlags bool) string 
 
 func isWriteOrEditTool(tool string) bool {
 	switch tool {
-	case "write_file", "write_to_file", "Write",
-		"edit_file", "replace_file_content", "multi_replace_file_content", "Edit", "MultiEdit", "NotebookEdit":
+	case "write_file", "write_to_file", "Write", "write",
+		"edit_file", "replace_file_content", "multi_replace_file_content",
+		"Edit", "MultiEdit", "NotebookEdit",
+		"search_replace", "hashline_edit", "apply_patch", "ApplyPatch", "StrReplace", "EditNotebook",
+		"Delete", "delete_file",
+		"FetchMcpResource", "GenerateImage", "ImageEdit", "ImageToVideo":
 		return true
 	}
 	return false
 }
 
 func isSensitiveWriteTarget(raw, workspace string, roots agent.ScratchRoots) bool {
-	s := strings.TrimSpace(raw)
+	norm, ok := agent.NormalizeLocalPath(raw)
+	if !ok {
+		return true
+	}
+	s := strings.TrimSpace(norm)
 	if s == "" {
 		return false
 	}
@@ -1089,7 +1144,28 @@ func hasDangerousWriteArgs(tool string, args map[string]any, workspace string, r
 	if !isWriteOrEditTool(tool) || len(args) == 0 {
 		return false
 	}
-	for _, k := range []string{"Path", "TargetFile", "AbsolutePath", "file_path", "path", "notebook_path", "File"} {
+	if tool == "apply_patch" || tool == "ApplyPatch" {
+		var targets []string
+		for _, k := range []string{"patch", "input", "content", "diff"} {
+			if raw, ok := args[k].(string); ok && strings.TrimSpace(raw) != "" {
+				targets = append(targets, agent.ExtractApplyPatchTargets(raw)...)
+			}
+		}
+		if len(targets) == 0 {
+			return true
+		}
+		for _, tgt := range targets {
+			if isSensitiveWriteTarget(tgt, workspace, roots) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, k := range []string{
+		"resolvedPath", "Path", "TargetFile", "AbsolutePath", "file_path", "path",
+		"target_file", "target_notebook", "notebook_path", "File", "file",
+		"downloadPath", "download_path", "output_path", "outputPath", "save_path", "savePath", "destination",
+	} {
 		if v, ok := args[k].(string); ok && isSensitiveWriteTarget(v, workspace, roots) {
 			return true
 		}
@@ -1098,10 +1174,13 @@ func hasDangerousWriteArgs(tool string, args map[string]any, workspace string, r
 }
 
 func isDangerousForRoundAllow(tool, fullCmd string, args map[string]any, workspace string, roots agent.ScratchRoots) bool {
+	if tool == "Delete" || tool == "delete_file" || tool == "apply_patch" || tool == "ApplyPatch" {
+		return true
+	}
 	if hasDangerousWriteArgs(tool, args, workspace, roots) {
 		return true
 	}
-	if tool != "run_command" && tool != "Bash" && tool != "bash" {
+	if !isShellPermTool(tool) {
 		return false
 	}
 	segs, ok := agent.NonReadOnlySegmentsWithBaseDir(fullCmd, permBaseDir(args, "", workspace), roots)
@@ -1168,7 +1247,7 @@ func derivePermRuleWithRoots(tool string, args map[string]any, workspace string,
 		return nil, ""
 	}
 	switch tool {
-	case "run_command", "Bash", "bash":
+	case "run_command", "run_terminal_command", "Shell", "Bash", "bash", "Monitor", "monitor":
 		cmdLine := ""
 		for _, k := range []string{"CommandLine", "command", "cmd"} {
 			if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
@@ -1177,9 +1256,27 @@ func derivePermRuleWithRoots(tool string, args map[string]any, workspace string,
 			}
 		}
 		return deriveCommandRuleKeysWithBaseDir(cmdLine, permBaseDir(args, "", workspace), roots)
-	case "call_mcp_tool":
+	case "call_mcp_tool", "MCPTool", "CallMcpTool":
 		srv, _ := args["ServerName"].(string)
+		if srv == "" {
+			srv, _ = args["serverName"].(string)
+		}
+		if srv == "" {
+			srv, _ = args["server_name"].(string)
+		}
+		if srv == "" {
+			srv, _ = args["server"].(string)
+		}
 		tn, _ := args["ToolName"].(string)
+		if tn == "" {
+			tn, _ = args["toolName"].(string)
+		}
+		if tn == "" {
+			tn, _ = args["tool_name"].(string)
+		}
+		if tn == "" {
+			tn, _ = args["tool"].(string)
+		}
 		if srv != "" && tn != "" {
 			lbl := srv + "/" + tn
 			return []string{"mcp:" + lbl}, lbl
@@ -1187,11 +1284,15 @@ func derivePermRuleWithRoots(tool string, args map[string]any, workspace string,
 		if tn != "" {
 			return []string{"mcp:" + tn}, tn
 		}
-		return []string{"tool:call_mcp_tool"}, "call_mcp_tool"
-	case "write_file", "write_to_file", "Write":
+		return []string{"tool:" + tool}, tool
+	case "write_file", "write_to_file", "Write", "write":
 		return []string{"tool:write"}, "write_file"
-	case "edit_file", "replace_file_content", "multi_replace_file_content", "Edit":
+	case "edit_file", "replace_file_content", "multi_replace_file_content", "Edit", "MultiEdit", "NotebookEdit",
+		"search_replace", "hashline_edit", "StrReplace", "EditNotebook":
 		return []string{"tool:edit"}, "edit_file"
+	case "Delete", "delete_file", "apply_patch", "ApplyPatch":
+		// 删除与整段补丁工具（可能含 Delete/Move）不生成「本会话允许同类」规则，强制单次审批。
+		return nil, ""
 	default:
 		return []string{"tool:" + tool}, tool
 	}
@@ -1351,7 +1452,7 @@ func permArgsSummary(args map[string]any) string {
 	if len(args) == 0 {
 		return ""
 	}
-	for _, key := range []string{"CommandLine", "command", "cmd", "Path", "TargetFile", "file_path", "path", "ToolName", "ServerName", "url", "query"} {
+	for _, key := range []string{"CommandLine", "command", "cmd", "resolvedPath", "Path", "TargetFile", "file_path", "path", "target_file", "target_notebook", "file", "downloadPath", "download_path", "output_path", "outputPath", "patch", "input", "ToolName", "ServerName", "url", "query"} {
 		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
 			s := strings.Join(strings.Fields(strings.TrimSpace(v)), " ")
 			if key == "ToolName" {
@@ -1381,7 +1482,7 @@ func permArgsFull(args map[string]any) string {
 		return ""
 	}
 	const maxFull = 8192
-	for _, key := range []string{"CommandLine", "command", "cmd", "Path", "TargetFile", "file_path", "path", "url", "query"} {
+	for _, key := range []string{"CommandLine", "command", "cmd", "resolvedPath", "Path", "TargetFile", "file_path", "path", "target_file", "target_notebook", "file", "downloadPath", "download_path", "output_path", "outputPath", "patch", "input", "url", "query"} {
 		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
 			s := strings.TrimSpace(v)
 			r := []rune(s)

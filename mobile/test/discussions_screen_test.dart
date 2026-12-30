@@ -2229,6 +2229,98 @@ void main() {
       await settle(t);
     },
   );
+
+  testWidgets(
+    'execLiveWaitingCard renders waiting feedback and terminal action when worker waits without perm',
+    (t) async {
+      final rpc = _WorkerDiscRpc()
+        ..handler = (method, params) async {
+          if (method == 'discussion.show') {
+            return {
+              'discussion': {
+                'key': 'self/d_grok',
+                'title': 'Grok 助手',
+                'status': 'active',
+                'botId': 'bot_grok',
+                'rev': 1,
+                'msgSeq': 1,
+                'workspaceId': 'p1::w1',
+                'liveWaiting': 1,
+              },
+              'members': [
+                {
+                  'id': 'm_grok',
+                  'name': 'Grok 助手',
+                  'agent': 'grok',
+                  'owner': 'self',
+                  'workspaceId': 'p1::w1',
+                  'worker': 't_grok',
+                },
+              ],
+              'messages': [
+                {
+                  'id': 'msg_1',
+                  'seq': 1,
+                  'kind': 'user',
+                  'authorName': 'Me',
+                  'target': 'm_grok',
+                  'execution': 'x_grok',
+                  'body': '帮我核查一下发布配置',
+                  'createdAt': '2026-12-30T12:00:00Z',
+                },
+              ],
+              'executions': [
+                {
+                  'id': 'x_grok',
+                  'message': 'msg_1',
+                  'member': 'm_grok',
+                  'agent': 'grok',
+                  'owner': 'self',
+                  'workspaceId': 'p1::w1',
+                  'worker': 't_grok',
+                  'state': 'running',
+                  'terminal': true,
+                },
+              ],
+              'live': {'t_grok': 'waiting'},
+              'progress': {
+                'x_grok': {
+                  'waiting': true,
+                  'waitingMessage': '请确认是否应用该配置？',
+                },
+              },
+              'more': false,
+              'moreAfter': false,
+            };
+          }
+          return {};
+        };
+
+      final model = DiscModel(rpc);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'self/d_grok',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      final l = lookupAppLocalizations(const Locale('zh'));
+      expect(find.text('请确认是否应用该配置？'), findsOneWidget);
+      expect(find.text(l.sessionStateWaiting), findsWidgets);
+      expect(find.text(l.discOpenWorker), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+    },
+  );
 }
 
 class _WorkerDiscRpc extends DiscRpc {

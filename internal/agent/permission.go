@@ -499,6 +499,11 @@ func (l Launcher) permissionArgsForModel(name string, m Model) []string {
 		}
 		return args
 	}
+	// 外部审批模式下，Grok 的 PreToolUse 返回 allow 不会跳过内置权限弹窗；
+	// 仅在确认已注入 --plugin-dir hooks（Exe 与 Home 非空）时切到 bypassPermissions，由 PreToolUse 独占审批把关。
+	if name == "grok" && m.ExternalApproval && l.Exe != "" && l.Home != "" {
+		return skipArgs["grok"]
+	}
 	if mode == PermissionSkip {
 		return skipArgs[name]
 	}

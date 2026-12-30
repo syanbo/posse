@@ -536,6 +536,52 @@ void main() {
       expect(r3Item.syntheticQuote?.targetId, 'u3');
     },
   );
+
+  test(
+    'buildDiscFeedItems marks live-waiting running execution as attention without pending perm',
+    () {
+      final proj = buildDiscFeedItems(
+        messages: [
+          {
+            'id': 'u1',
+            'seq': 1,
+            'kind': 'user',
+            'body': '帮我检查一下 grok 配置',
+            'target': 'm1',
+            'execution': 'x1',
+          },
+        ],
+        executions: [
+          {
+            'id': 'x1',
+            'message': 'u1',
+            'member': 'm1',
+            'worker': 'w_grok',
+            'state': 'running',
+            'owner': 'self_host',
+          },
+        ],
+        permissions: const [],
+        live: const {'w_grok': 'waiting'},
+        progress: const {
+          'x1': {'waiting': true, 'waitingMessage': '请确认是否继续'},
+        },
+        self: 'self_host',
+        more: false,
+        moreAfter: false,
+        filter: 'attention',
+        expandedChatter: const {},
+      );
+
+      expect(proj.turns.length, 1);
+      expect(proj.turns.first.attention, isTrue);
+      expect(proj.turns.first.statusKind, 'wait');
+      expect(
+        proj.items.any((it) => it.kind == DiscFeedItemKind.execLeft),
+        isTrue,
+      );
+    },
+  );
 }
 
 class _FeishuSenderRpc extends _TurnsRpc {

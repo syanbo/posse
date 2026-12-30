@@ -70,6 +70,7 @@ type session struct {
 	runGen        int64         // 本次运行代次，用于避免旧实例退出/关闭覆盖已恢复的新实例
 	resumeToken   string        // 本次休眠恢复尝试的唯一令牌，非休眠恢复启动时为空
 	restarting    atomic.Bool   // 正在原地重启并关闭旧进程：抑制旧进程 onExitGen 的延迟退库与误报 workerGone
+	discWorker    atomic.Bool   // 曾绑定为讨论 worker：供 PTY 读协程零查库决定是否推进讨论列表游标
 	attachClients atomic.Int32  // 当前通过 terminal.attach 附着观看的桌面/插件连接数（防空闲回收踢掉正在观看的面板）
 	schedReadGen  atomic.Uint64 // 最近一次触发定时任务未读核对时的代次，避免按键热路径重复查 SQLite
 

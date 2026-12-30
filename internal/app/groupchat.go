@@ -1169,6 +1169,8 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 	switch {
 	case s.PendingPerms > 0:
 		sub = m.DiscPermRequired()
+	case s.LiveWaiting > 0:
+		sub = m.CardWaitingNotice()
 	case a.discMentioned(s):
 		sub = m.DiscMentionedYou()
 	case s.Questions > 0:
@@ -1237,12 +1239,12 @@ func (a *app) discDetailFor(roomKey string) *discDetail {
 
 func (a *app) discTabTitle(m locales.Messages, roomKey string) (string, bool, bool) {
 	d := a.discDetailFor(roomKey)
-	hasLivePerm := d != nil && len(d.perms) > 0
+	hasLiveWait := d != nil && (len(d.perms) > 0 || d.hasLiveWaiting())
 	if s := a.discussion(roomKey); s != nil {
-		return a.discDisplayTitle(*s), discWaitingCount(*s) > 0 || hasLivePerm, s.Active > 0
+		return a.discDisplayTitle(*s), discWaitingCount(*s) > 0 || hasLiveWait, s.Active > 0
 	}
 	if d != nil {
-		return a.discDetailTitle(d), discWaitingCount(d.info) > 0 || hasLivePerm, d.info.Active > 0
+		return a.discDetailTitle(d), discWaitingCount(d.info) > 0 || hasLiveWait, d.info.Active > 0
 	}
 	return m.GroupChatTitle(), false, false
 }

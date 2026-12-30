@@ -85,6 +85,43 @@ func TestBuildDiscFeedItemsTurnsAndChatter(t *testing.T) {
 	}
 }
 
+func TestBuildDiscFeedItemsLiveWaitingWithoutPerm(t *testing.T) {
+	now := time.Now()
+	d := &discDetail{
+		key:  "fp/grok1",
+		info: discSummary{Key: "fp/grok1", Status: "active", BotID: "bot_grok", LiveWaiting: 1},
+		members: []discMember{
+			{ID: "m1", Name: "Grok助手", BotID: "bot_grok", Agent: "grok", Worker: "w_grok"},
+		},
+		msgs: []discMessage{
+			{ID: "u1", Seq: 1, Kind: "user", Body: "检查一下配置", Target: "m1", Execution: "x1", CreatedAt: now},
+		},
+		execs: map[string]discExec{
+			"x1": {ID: "x1", Member: "m1", Message: "u1", Worker: "w_grok", Agent: "grok", State: "running", Terminal: true},
+		},
+		live: map[string]string{"w_grok": "waiting"},
+		progress: map[string]discProgress{
+			"x1": {Waiting: true, WaitingMessage: "是否允许执行该操作？"},
+		},
+	}
+
+	if got := discWaitingCount(d.info); got != 1 {
+		t.Fatalf("discWaitingCount = %d, want 1", got)
+	}
+	if !d.isExecLiveWaiting(d.execs["x1"]) || !d.hasLiveWaiting() {
+		t.Fatal("expected isExecLiveWaiting and hasLiveWaiting to be true")
+	}
+
+	_, turns := buildDiscFeedItems(d, "", nil)
+	if len(turns) != 1 || !turns[0].Attention || turns[0].StatusKind != "wait" {
+		t.Fatalf("expected live-waiting turn to be attention+wait, got %+v", turns)
+	}
+	attItems, _ := buildDiscFeedItems(d, "attention", nil)
+	if len(attItems) != 2 || attItems[1].kind != "exec_left" {
+		t.Fatalf("attention filter should include live-waiting turn, got %+v", attItems)
+	}
+}
+
 func TestBotInspectorMemoryTabAndCard20RichRendering(t *testing.T) {
 	a, tt, f := discTester(t, map[string]rpc.Handler{
 		"bot.memory.get": func(context.Context, json.RawMessage) (any, error) {
@@ -794,5 +831,69 @@ func TestAppendDiscBotMemoryUsesServerAppendAndPreservesHistory(t *testing.T) {
 	want3 := want2 + "\n- 新增规则：补齐回归单测"
 	if st.memory != want3 {
 		t.Fatalf("memory after final append =\n%s\nwant:\n%s", st.memory, want3)
+	}
+}
+
+func TestExecCardRendersLiveWaitingBanner(t *testing.T) {
+	a, tt, _ := discTester(t, nil)
+	now := time.Now()
+	bot := store.Bot{ID: "bot_grok", Name: "Grok助手", Agent: "grok", Permission: store.BotPermAsk}
+	a.roles.loaded = true
+	a.roles.list = []store.Bot{bot}
+	chatKey := "fp/grok_wait_ui"
+	d := &discDetail{
+		key:  chatKey,
+		info: discSummary{Key: chatKey, Title: "Grok助手", Status: "active", BotID: bot.ID, LiveWaiting: 1, Members: 1, CreatedAt: now},
+		members: []discMember{
+			{ID: "mb_grok", Name: "Grok助手", BotID: bot.ID, Agent: "grok", Worker: "w_grok"},
+		},
+		msgs: []discMessage{
+			{ID: "u1", Seq: 1, Kind: "user", Body: "检查发版状态", Target: "mb_grok", TargetName: "Grok助手", Execution: "x_wait", CreatedAt: now},
+		},
+		execs: map[string]discExec{
+			"x_wait": {
+				ID: "x_wait", Discussion: chatKey, Member: "mb_grok", Message: "u1",
+				Worker: "w_grok", Agent: "grok", State: "running", Terminal: true,
+				StartedAt: &now, CreatedAt: now,
+			},
+		},
+		live: map[string]string{"w_grok": "waiting"},
+		progress: map[string]discProgress{
+			"x_wait": {Waiting: true, WaitingMessage: "确认继续发布到预发环境？"},
+		},
+		md: map[string][]mdBlock{},
+	}
+	a.disc.list = []discSummary{d.info}
+	a.disc.sel = chatKey
+	a.disc.d = d
+	a.disc.details = map[string]*discDetail{chatKey: d}
+	a.openDiscTab(chatKey)
+	a.markDirty()
+	tt.Resize(1200, 820)
+	settle(tt)
+
+	// 验证执行卡内嵌渲染了等待提示卡、问题摘要与一键切回终端按钮
+	if !tt.HasText("确认继续发布到预发环境？") {
+		t.Fatalf("expected waiting prompt message rendered in execCard; texts=%v", tt.Texts())
+	}
+	if !tt.HasText(L().CardHandleInTerminal()) {
+		t.Fatalf("expected handle-in-terminal button rendered in execCard; texts=%v", tt.Texts())
+	}
+	if !tt.HasText(L().TermPending()) {
+		t.Fatalf("expected TermPending status rendered in execCard; texts=%v", tt.Texts())
+	}
+	if _, waiting, _ := a.discTabTitle(L(), chatKey); !waiting {
+		t.Fatal("expected discTabTitle to report waiting=true for live-waiting execution")
+	}
+	// P2-2 回归：liveWaiting 卡片已渲染「切回终端处理」，下方操作栏不应重复出现「打开终端」
+	if tt.HasText(L().DiscOpenTerminal()) {
+		t.Fatalf("expected duplicate DiscOpenTerminal button suppressed while liveWaiting; texts=%v", tt.Texts())
+	}
+	// P2-1 回归：macOS Dock 角标 badgeCount 应计入隐藏讨论 worker 的 LiveWaiting
+	a.disc.list[0].LiveWaiting = 0
+	baseBadge := a.badgeCount()
+	a.disc.list[0].LiveWaiting = 1
+	if got := a.badgeCount(); got != baseBadge+1 {
+		t.Fatalf("badgeCount() delta with LiveWaiting=1: got %d, want %d (base=%d)", got, baseBadge+1, baseBadge)
 	}
 }

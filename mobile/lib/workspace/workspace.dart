@@ -1705,7 +1705,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     void accumDisc(DiscJson d) {
       if (discInt(d, 'questions') +
               discInt(d, 'requests') +
-              discInt(d, 'pendingPerms') >
+              discInt(d, 'pendingPerms') +
+              discInt(d, 'liveWaiting') >
           0) {
         waiting = true;
       }
@@ -1752,7 +1753,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       if (disc.isEmpty || discText(disc, 'key').isEmpty) return false;
       if (discInt(disc, 'questions') +
               discInt(disc, 'requests') +
-              discInt(disc, 'pendingPerms') >
+              discInt(disc, 'pendingPerms') +
+              discInt(disc, 'liveWaiting') >
           0) {
         return true;
       }
@@ -2102,7 +2104,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final waiting =
         discInt(disc, 'questions') +
             discInt(disc, 'requests') +
-            discInt(disc, 'pendingPerms') >
+            discInt(disc, 'pendingPerms') +
+            discInt(disc, 'liveWaiting') >
         0;
     final working = discInt(disc, 'active') > 0;
     final statusGlyph = waiting
@@ -2381,7 +2384,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final questions =
         discInt(disc, 'questions') +
             discInt(disc, 'requests') +
-            discInt(disc, 'pendingPerms') >
+            discInt(disc, 'pendingPerms') +
+            discInt(disc, 'liveWaiting') >
         0;
     final author = discText(last, 'authorName');
     final body = discText(last, 'body').replaceAll('\n', ' ');

@@ -217,9 +217,12 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 		st.Status, st.At = status, at
 		st.Event = eventOSC
 		st.BackgroundWait = wantBG
-		// 等待时的说明是在等什么，离开等待就不再成立；空闲时沿用的是 Stop 带来的最后一条回复
+		// 等待时的说明和提问载荷在离开等待或被新 OSC 等待覆盖后均不再成立；空闲时沿用的是 Stop 带来的最后一条回复
 		if cur.Status == agent.StatusWaiting {
 			st.Message = ""
+			st.ToolName = ""
+			st.ToolInput = ""
+			st.Prompt = ""
 		}
 		switch status {
 		case agent.StatusIdle:

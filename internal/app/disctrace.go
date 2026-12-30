@@ -21,12 +21,14 @@ type discTargetRef struct {
 }
 
 type discProgress struct {
-	Phase     string `json:"phase,omitempty"`
-	Tool      string `json:"tool,omitempty"`
-	ToolInput string `json:"toolInput,omitempty"`
-	Subagents int    `json:"subagents,omitempty"`
-	Events    int    `json:"events,omitempty"`
-	Draft     string `json:"draft,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	Tool           string `json:"tool,omitempty"`
+	ToolInput      string `json:"toolInput,omitempty"`
+	Subagents      int    `json:"subagents,omitempty"`
+	Events         int    `json:"events,omitempty"`
+	Draft          string `json:"draft,omitempty"`
+	Waiting        bool   `json:"waiting,omitempty"`
+	WaitingMessage string `json:"waitingMessage,omitempty"`
 }
 
 type discExecTraceEvent struct {
@@ -465,6 +467,32 @@ func discExecModelLabel(x discExec) string {
 		return ""
 	}
 	return lark.FormatModelLabel(x.Agent, x.Model, x.Effort)
+}
+
+// discLiveWaitingCard 在执行卡内嵌展示底层终端的等待交互提示（如 Grok 原生提问、确认或非挂起审批），
+// 当会话未进入 permissionHub 时提供明确反馈与一键切回终端入口。
+func (a *app) discLiveWaitingCard(d *discDetail, x discExec, waitingMsg string) {
+	c := ui.Current()
+	t, m := currentTheme(c), L()
+	p := colors(t)
+	msg := strings.TrimSpace(waitingMsg)
+	if msg == "" {
+		msg = m.CardWaitingNotice()
+	}
+	ui.Row().Key("live-wait-"+x.ID).Style(
+		s.Gap(8), s.Padding(8, 12), s.Radius(rControl),
+		s.Background(p.card), s.BorderWidth(hairline), s.BorderColor(p.line),
+		s.Align(s.Center), s.MinWidth(0),
+	).Children(func() {
+		ui.Icon(iconHexAlert).Style(s.FontSize(fsSmall), s.TextColor(p.honey), s.NoShrink(true))
+		ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Text), s.LineHeight(1.4), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Selectable()
+		if d.writable() && d.alive(x) {
+			pressable(compactAccentButton(m.CardHandleInTerminal()).Key("live-wait-open-" + x.ID)).OnClick(func() {
+				a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
+				a.markDirty()
+			})
+		}
+	})
 }
 
 // discPermCard 在执行卡内嵌展示待裁决的工具权限审批：

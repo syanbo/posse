@@ -289,6 +289,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       if (prog.isNotEmpty) {
         size += discText(prog, 'draft').length + discText(prog, 'detail').length;
       }
+      final st = discText(x, 'state');
+      final wid = discText(x, 'worker');
+      if ((st == 'starting' || st == 'running') &&
+          (prog['waiting'] == true || discText(state.live, wid) == 'waiting')) {
+        size += 96 + discText(prog, 'waitingMessage').length;
+      }
       if (expandedTrace.contains(id)) {
         size += discInt(traceCache[id] ?? const {}, 'eventCount') * 16 + 64;
       }
@@ -586,6 +592,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     messages: state.messages,
     executions: state.executions,
     permissions: state.permissions,
+    live: state.live,
+    progress: state.progress,
+    self: widget.self,
     more: state.more,
     moreAfter: state.moreAfter,
     filter: turnFilter,

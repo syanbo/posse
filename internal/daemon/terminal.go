@@ -1899,7 +1899,7 @@ func (d *Daemon) hookPermission(ctx context.Context, raw json.RawMessage) (any, 
 		st.Status = s.preferOSC(st.Status)
 		d.setAgent(s, st)
 	}
-	if (p.Agent == "claude" && p.Event == "PermissionRequest") || (p.Agent == "antigravity" && p.Event == "PreToolUse") {
+	if (p.Agent == "claude" && p.Event == "PermissionRequest") || ((p.Agent == "antigravity" || p.Agent == "grok") && p.Event == "PreToolUse") {
 		var mobileHold func(context.Context) string
 		if d.mobile != nil && p.Agent == "claude" && p.Event == "PermissionRequest" {
 			mobileHold = func(mctx context.Context) string {
@@ -1907,8 +1907,8 @@ func (d *Daemon) hookPermission(ctx context.Context, raw json.RawMessage) (any, 
 			}
 		}
 		lastInput := s.LastInput
-		if p.Agent == "antigravity" && p.Event == "PreToolUse" {
-			// Antigravity 在 PreToolUse 阻塞时终端尚未弹出审批框，
+		if (p.Agent == "antigravity" || p.Agent == "grok") && p.Event == "PreToolUse" {
+			// Antigravity / Grok 在 PreToolUse 阻塞时终端尚未弹出审批框，
 			// 点击/聚焦/滚轮等窗口事件也会刷新 LastInput，不能据此误判「已在桌面终端处理」。
 			lastInput = nil
 		}
@@ -1916,6 +1916,22 @@ func (d *Daemon) hookPermission(ctx context.Context, raw json.RawMessage) (any, 
 		// 常驻进程退出打断的挂起：让 hook 到新进程上再挂一次
 		if behavior == "" && ctx.Err() != nil {
 			return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down; retry")
+		}
+		// 命中自动放行（OwnerBypass / 本轮允许 / 本会话允许）或已裁决 allow/deny 且无其他挂起审批时，
+		// 立刻把本次 PermissionRequest/PreToolUse 写入的 StatusWaiting 恢复为 StatusWorking 并清掉旧 Prompt，
+		// 避免 Claude 等在命令执行全程误报 LiveWaiting。
+		if (behavior == "allow" || behavior == "deny") && !d.perms.HasPending(s.ID) {
+			cur := s.Agent()
+			if cur.Status == agent.StatusWaiting && (cur.Event == "PermissionRequest" || cur.Event == "PreToolUse") {
+				next := cur
+				next.Status = agent.StatusWorking
+				next.Message = ""
+				next.ToolName = ""
+				next.ToolInput = ""
+				next.Prompt = ""
+				next.At = time.Now()
+				d.setAgent(s, next)
+			}
 		}
 	}
 	return map[string]any{"behavior": behavior}, nil
@@ -1947,6 +1963,9 @@ func (d *Daemon) onPermHoldState(terminalID string, waiting bool, summary string
 		next := cur
 		next.Status = agent.StatusWorking
 		next.Message = ""
+		next.ToolName = ""
+		next.ToolInput = ""
+		next.Prompt = ""
 		next.At = time.Now()
 		d.setAgent(s, next)
 		return true
@@ -1979,6 +1998,10 @@ func (d *Daemon) exitAgentFor(s *session, st host.AgentState, wantGen uint64, wa
 		return s.Agent()
 	}
 	s.noteStatus(prev.Status, st.Status)
+	if (prev.Status == agent.StatusWaiting) != (st.Status == agent.StatusWaiting) && (s.discWorker.Load() || s.taskWorker) {
+		d.perms.BumpListRev()
+		d.taskNotify()
+	}
 	d.schedulePush(s, prev.Status, st.Status)
 	d.refreshAwake()
 	go d.workerGone(s.ID, "worker agent exited before reporting")
@@ -2016,6 +2039,10 @@ func (d *Daemon) afterAgentWithBusy(s *session, prev host.AgentState, st host.Ag
 	// 避免误吞用户后续接手该终端继续人工对话产生的正常未读。
 	if st.Status == agent.StatusIdle && prev.Status == agent.StatusWorking && s.consumeSchedSuppressIdle() {
 		s.markRead()
+	}
+	if (prev.Status == agent.StatusWaiting) != (st.Status == agent.StatusWaiting) && (s.discWorker.Load() || s.taskWorker) {
+		d.perms.BumpListRev()
+		d.taskNotify()
 	}
 	d.schedulePush(s, prev.Status, st.Status)
 	d.refreshAwake()
@@ -2094,8 +2121,13 @@ func (d *Daemon) checkAgentGone(s *session) {
 		return
 	}
 	st := host.AgentState{Status: agent.StatusExited, Event: "process", At: time.Now()}
-	if _, _, ok := s.clearAgentWithState(pg, gen, "", st, false); !ok {
+	prev, _, ok := s.clearAgentWithState(pg, gen, "", st, false)
+	if !ok {
 		return
+	}
+	if prev.Status == agent.StatusWaiting && (s.discWorker.Load() || s.taskWorker) {
+		d.perms.BumpListRev()
+		d.taskNotify()
 	}
 	_, args := agent.OfProcess(pg)
 	log.Printf("terminal %s: %s gone, process group %d is now %q", s.ID, name, pg, args)

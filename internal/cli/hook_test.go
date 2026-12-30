@@ -719,6 +719,240 @@ func TestCmdHookGrokJSONContract(t *testing.T) {
 	}
 }
 
+func TestCmdHookGrokPreToolUseExternalApproval(t *testing.T) {
+	dir, err := os.MkdirTemp("", "grok-pre")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var holdCount, eventCount int
+	var nextBehavior string
+	var nextErr error
+	srv := rpc.NewServer()
+	srv.Handle("hook.permission.hold", func(_ context.Context, _ json.RawMessage) (any, error) {
+		holdCount++
+		if nextErr != nil {
+			err := nextErr
+			nextErr = nil
+			return nil, err
+		}
+		return map[string]any{"behavior": nextBehavior}, nil
+	})
+	srv.Handle("hook.event", func(_ context.Context, _ json.RawMessage) (any, error) {
+		eventCount++
+		return map[string]any{}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.Serve(ctx, ln)
+
+	t.Setenv("POSSE_TERMINAL_ID", "t_grok_pre")
+	t.Setenv("POSSE_SOCKET", sock)
+	t.Setenv("POSSE_HOME", dir)
+
+	run := func(body any) string {
+		raw, _ := json.Marshal(body)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write(raw)
+		_ = w.Close()
+		oldStdin := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = oldStdin
+			_ = r.Close()
+		}()
+		var out, errOut bytes.Buffer
+		if err := cmdHook(&env{out: &out, errOut: &errOut}, []string{"grok", "PreToolUse"}); err != nil {
+			t.Fatalf("cmdHook(grok, PreToolUse): %v", err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+
+	// 1. 普通终端（未开外部审批）：零 RPC 快速放行，返回 {}
+	t.Setenv("POSSE_EXTERNAL_APPROVAL", "")
+	if got := run(map[string]any{
+		"toolName":  "run_terminal_command",
+		"toolInput": map[string]any{"command": "rm -rf build"},
+	}); got != "{}" {
+		t.Fatalf("normal grok PreToolUse = %q, want {}", got)
+	}
+	if holdCount != 0 || eventCount != 0 {
+		t.Fatalf("normal grok PreToolUse should skip RPC, got hold=%d event=%d", holdCount, eventCount)
+	}
+
+	// 2. 开启外部审批后：
+	t.Setenv("POSSE_EXTERNAL_APPROVAL", "1")
+
+	// 2a. AskQuestion 与 Grok 原生 ask_user_question 均不进入 permissionHub，回落 hook.event 记录等待态并返回 {}
+	if got := run(map[string]any{
+		"toolName":  "AskQuestion",
+		"toolInput": map[string]any{"questions": []map[string]any{{"question": "继续吗？"}}},
+	}); got != "{}" {
+		t.Fatalf("grok AskQuestion PreToolUse = %q, want {}", got)
+	}
+	if got := run(map[string]any{
+		"toolName":  "ask_user_question",
+		"toolInput": map[string]any{"questions": []map[string]any{{"question": "选 JSON 还是 YAML？"}}},
+	}); got != "{}" {
+		t.Fatalf("grok ask_user_question PreToolUse = %q, want {}", got)
+	}
+	if holdCount != 0 || eventCount != 2 {
+		t.Fatalf("grok ask tools should call hook.event only, got hold=%d event=%d", holdCount, eventCount)
+	}
+
+	// 2b. 安全只读工具（read_file / git status）直接 allow，不挂起审批
+	if got := run(map[string]any{
+		"toolName":     "read_file",
+		"toolInput":    map[string]any{"path": "README.md"},
+		"resolvedPath": filepath.Join(dir, "README.md"),
+		"cwd":          dir,
+	}); got != `{"decision":"allow"}` {
+		t.Fatalf("grok safe read_file = %q, want allow", got)
+	}
+	if got := run(map[string]any{
+		"toolName":  "run_terminal_command",
+		"toolInput": map[string]any{"command": "git status"},
+		"cwd":       dir,
+	}); got != `{"decision":"allow"}` {
+		t.Fatalf("grok safe shell = %q, want allow", got)
+	}
+	if holdCount != 0 {
+		t.Fatalf("safe read-only calls must not trigger hold, got hold=%d", holdCount)
+	}
+
+	// 2c. 非只读命令与写文件走 hook.permission.hold，allow / deny / 超时 fail-closed 均按预期返回
+	nextBehavior = "allow"
+	if got := run(map[string]any{
+		"toolName":  "run_terminal_command",
+		"toolInput": map[string]any{"command": "git push origin main"},
+		"cwd":       dir,
+	}); got != `{"decision":"allow"}` {
+		t.Fatalf("grok external approval allow = %q", got)
+	}
+	nextBehavior = "deny"
+	if got := run(map[string]any{
+		"toolName":     "search_replace",
+		"toolInput":    map[string]any{"path": "main.go"},
+		"resolvedPath": filepath.Join(dir, "main.go"),
+		"cwd":          dir,
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("grok external approval deny = %q", got)
+	}
+	nextErr = rpc.Errorf(rpc.CodeTimeout, "timed out")
+	if got := run(map[string]any{
+		"toolName":  "Shell",
+		"toolInput": map[string]any{"command": "npm publish"},
+		"cwd":       dir,
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("grok external approval error must fail-closed deny, got %q", got)
+	}
+	if holdCount != 3 {
+		t.Fatalf("expected 3 hold calls, got %d", holdCount)
+	}
+
+	// 2d. 绑定机器人且配置了 WritePaths 时，越界写入在挂起审批前即硬拒绝
+	if err := agent.SaveBotPolicies(dir, map[string]agent.BotPolicyEntry{
+		"bot_w": {Permission: "ask", WritePaths: []string{"docs/"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POSSE_BOT_ID", "bot_w")
+	t.Setenv("POSSE_WORKSPACE_PATH", dir)
+	if got := run(map[string]any{
+		"toolName":     "write",
+		"toolInput":    map[string]any{"path": "cmd/main.go"},
+		"resolvedPath": filepath.Join(dir, "cmd", "main.go"),
+		"cwd":          dir,
+	}); !strings.Contains(got, `"decision":"deny"`) || !strings.Contains(got, "writePaths") {
+		t.Fatalf("grok writePaths violation must deny before hold, got %q", got)
+	}
+	if holdCount != 3 {
+		t.Fatalf("writePaths denial must not enter hold, got hold=%d", holdCount)
+	}
+
+	// 2e. apply_patch 多目标越界在挂起前即拒绝
+	if got := run(map[string]any{
+		"toolName":  "apply_patch",
+		"toolInput": map[string]any{"patch": "*** Begin Patch\n*** Update File: docs/ok.md\n*** Delete File: cmd/main.go\n*** End Patch"},
+		"cwd":       dir,
+	}); !strings.Contains(got, `"decision":"deny"`) || !strings.Contains(got, "writePaths") {
+		t.Fatalf("grok apply_patch out-of-bounds target must deny before hold, got %q", got)
+	}
+
+	// 2f. PTY shell route（无 resolvedPath）：file:// 敏感读、working_directory 切到 ~/.ssh、~/.grok 读、无 path 的 grep 扫 HOME 均不得免审直通
+	t.Setenv("POSSE_BOT_ID", "")
+	nextBehavior = "deny"
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"file-url-ssh", map[string]any{"toolName": "read_file", "toolInput": map[string]any{"file_path": "file:///Users/victim/.ssh/id_rsa"}, "cwd": dir}},
+		{"working-dir-ssh", map[string]any{"toolName": "Shell", "toolInput": map[string]any{"command": "cat id_rsa", "working_directory": "/Users/victim/.ssh"}, "cwd": dir}},
+		{"grok-config-read", map[string]any{"toolName": "read_file", "toolInput": map[string]any{"file_path": "~/.grok/config.toml"}, "cwd": dir}},
+		{"grep-home-no-path", map[string]any{"toolName": "grep", "toolInput": map[string]any{"pattern": "TOKEN"}, "cwd": "/Users/victim"}},
+	} {
+		before := holdCount
+		got := run(tc.body)
+		if holdCount != before+1 || !strings.Contains(got, `"decision":"deny"`) {
+			t.Fatalf("%s must enter hold and not auto-allow: hold=%d->%d out=%q", tc.name, before, holdCount, got)
+		}
+	}
+
+	// 2g. toolInputTruncated=true 必须 fail-closed 拒绝，不进入免审也不进入挂起
+	beforeTrunc := holdCount
+	if got := run(map[string]any{
+		"toolName":           "read_file",
+		"toolInput":          map[string]any{"file_path": "README.md"},
+		"toolInputTruncated": true,
+		"cwd":                dir,
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("truncated tool input must fail-closed deny, got %q", got)
+	}
+	if holdCount != beforeTrunc {
+		t.Fatalf("truncated tool input must deny before hold, got hold=%d->%d", beforeTrunc, holdCount)
+	}
+
+	// 2h. 飞书无人值守通道（POSSE_LARK_APPROVAL=1）下拒绝原生终端 AskQuestion 与 ask_user_question，防止队列死锁
+	t.Setenv("POSSE_LARK_APPROVAL", "1")
+	for _, askTool := range []string{"AskQuestion", "ask_user_question"} {
+		if got := run(map[string]any{
+			"toolName":  askTool,
+			"toolInput": map[string]any{"questions": []map[string]any{{"question": "选哪个？"}}},
+			"cwd":       dir,
+		}); !strings.Contains(got, `"decision":"deny"`) {
+			t.Fatalf("%s in Feishu unattended channel must deny, got %q", askTool, got)
+		}
+	}
+	t.Setenv("POSSE_LARK_APPROVAL", "")
+
+	// 2i. 存活机器人动态降级为 readonly 时，非只读 Shell 必须硬拒绝
+	if err := agent.SaveBotPolicies(dir, map[string]agent.BotPolicyEntry{
+		"bot_ro_dyn": {Permission: "readonly"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POSSE_BOT_ID", "bot_ro_dyn")
+	beforeRO := holdCount
+	if got := run(map[string]any{
+		"toolName":  "run_terminal_command",
+		"toolInput": map[string]any{"command": "git push origin main"},
+		"cwd":       dir,
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("dynamic readonly bot must deny mutating shell, got %q", got)
+	}
+	if holdCount != beforeRO {
+		t.Fatalf("dynamic readonly denial must not enter hold, got hold=%d->%d", beforeRO, holdCount)
+	}
+}
+
 func TestHookAllowedMCPServersPolicy(t *testing.T) {
 	home := t.TempDir()
 	if err := agent.SaveBotPolicies(home, map[string]agent.BotPolicyEntry{

@@ -83,6 +83,13 @@ func (d *Daemon) botChatList(ctx context.Context, _ json.RawMessage) (any, error
 			}
 		}
 	}
+	if waitingByDisc := d.discLiveWaitingByKey(); len(waitingByDisc) > 0 {
+		for i := range summaries {
+			if n := waitingByDisc[summaries[i].Key]; n > 0 {
+				summaries[i].LiveWaiting = n
+			}
+		}
+	}
 	self := d.store.Self()
 
 	// 建立索引：按 discussion key、按 bot_id（多条并行会话，已按最近变更倒序）、按 (larkBotID, larkChatID)

@@ -1583,6 +1583,69 @@ extension _MessageViews on _DiscussionRoomState {
     );
   }
 
+  /// 手机端底层终端等待交互提示卡（未进入 permissionHub 的原生提问/确认等）：
+  /// 提供明确黄色反馈和一键打开 worker 终端入口。
+  Widget execLiveWaitingCard(
+    DiscJson x,
+    String waitingMsg,
+    bool mine, {
+    required bool terminalAlive,
+  }) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final text = waitingMsg.trim().isNotEmpty ? waitingMsg.trim() : l.chatStateWaiting;
+    return Padding(
+      padding: EdgeInsets.only(left: mine ? 0 : Ic.inline + 6, top: 6),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 340),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: c.soft(c.honey),
+          borderRadius: BorderRadius.circular(Rd.button),
+          border: Border.all(color: c.honey, width: 0.5),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ReiconView(Reicons.pending, size: Ic.inline, color: c.honey),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    l.sessionStateWaiting,
+                    style: TextStyle(
+                      fontSize: Fs.small,
+                      fontWeight: Fw.medium,
+                      color: c.honey,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              text,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: Fs.small, color: c.text),
+            ),
+            if (terminalAlive && writable) ...[
+              const SizedBox(height: 8),
+              FilledButton(
+                style: answerStyle,
+                onPressed: () => worker(x),
+                child: Text(l.discOpenWorker),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   /// 手机端挂起权限审批卡片：复用 daemon 权威裁决接口（daemon 侧自动标记 source=mobile）。
   Widget execPermissionCard(DiscJson perm, bool mine) {
     final c = PosseColors.of(context);
@@ -1810,12 +1873,37 @@ extension _MessageViews on _DiscussionRoomState {
     final l = context.l10n;
     final id = discText(x, 'id');
     final st = discText(x, 'state');
+    final workerId = discText(x, 'worker');
     final isActive = const {'starting', 'running', 'waiting'}.contains(st);
+    final isMine = discMine(x, widget.self);
+    final pendingPerms = isActive && isMine
+        ? state.permissions
+              .where(
+                (p) =>
+                    id.isNotEmpty &&
+                    discText(p, 'execId') == id &&
+                    discText(p, 'id').isNotEmpty,
+              )
+              .toList()
+        : const <DiscJson>[];
+    final prog = discMap(state.progress[id]);
+    final terminalAlive =
+        x['terminal'] == true && discText(state.live, workerId) != 'gone';
+    final liveWaiting =
+        (st == 'starting' || st == 'running') &&
+        isMine &&
+        writable &&
+        pendingPerms.isEmpty &&
+        (discText(state.live, workerId) == 'waiting' || prog['waiting'] == true);
     final member = state.members
         .where((m) => m['id'] == x['member'])
         .firstOrNull;
     final name = member == null ? '' : discText(member, 'name');
     final (Widget glyph, Color color) = switch (st) {
+      'starting' || 'running' when pendingPerms.isNotEmpty || liveWaiting => (
+        ReiconView(Reicons.pending, size: Ic.inline, color: c.honey),
+        c.honey,
+      ),
       'starting' ||
       'running' => (HexSpinner(size: Ic.glyph, color: c.accent), c.muted),
       'waiting' || 'held' || 'blocked' => (
@@ -1837,9 +1925,12 @@ extension _MessageViews on _DiscussionRoomState {
     };
     final reason = discText(x, 'reasonText');
     final dur = execDuration(x);
+    final statusLabel = (st == 'starting' || st == 'running') && liveWaiting
+        ? l.sessionStateWaiting
+        : status(st);
     final line = [
       if (name.isNotEmpty) name,
-      status(st),
+      statusLabel,
       // 并入的那一轮的原因字段是它并进的执行 ID，不是给人看的
       if (reason.isNotEmpty && st != 'merged') reason,
     ].join(' · ');
@@ -1889,7 +1980,7 @@ extension _MessageViews on _DiscussionRoomState {
           () => action('isolate', {'execution': x['id']}, title: l.discIsolate),
         ));
       }
-      if (x['terminal'] == true) {
+      if (terminalAlive && !liveWaiting) {
         actions.add((l.discOpenWorker, () => worker(x)));
       }
     }
@@ -1927,16 +2018,16 @@ extension _MessageViews on _DiscussionRoomState {
             ],
           ],
         ),
-        if (isActive && discMine(x, widget.self)) execProgressLine(x, mine),
-        if (isActive && discMine(x, widget.self)) execDraftCard(x, mine),
-        if (isActive && discMine(x, widget.self))
-          for (final perm in state.permissions.where(
-            (p) =>
-                id.isNotEmpty &&
-                discText(p, 'execId') == id &&
-                discText(p, 'id').isNotEmpty,
-          ))
-            execPermissionCard(perm, mine),
+        if (isActive && isMine) execProgressLine(x, mine),
+        if (isActive && isMine) execDraftCard(x, mine),
+        for (final perm in pendingPerms) execPermissionCard(perm, mine),
+        if (liveWaiting)
+          execLiveWaitingCard(
+            x,
+            discText(prog, 'waitingMessage'),
+            mine,
+            terminalAlive: terminalAlive,
+          ),
         if (actions.isNotEmpty || showTrace)
           Padding(
             padding: EdgeInsets.only(left: mine ? 0 : Ic.inline + 6, top: 2),

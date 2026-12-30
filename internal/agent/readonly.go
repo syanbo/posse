@@ -141,6 +141,34 @@ func IsAllowedMCPToolCall(agentName, toolName string, args map[string]any, allow
 			}
 		}
 		return false
+	case "grok":
+		// Grok 原生将 MCP 工具命名为 <server>__<tool>，兼容 Claude 风格的 mcp__<server>__<tool> 以及封装调用 MCPTool/CallMcpTool。
+		if toolName == "MCPTool" || toolName == "CallMcpTool" || toolName == "call_mcp_tool" {
+			for _, key := range []string{"server", "server_name", "serverName", "ServerName"} {
+				if srv, ok := args[key].(string); ok {
+					srv = strings.ToLower(strings.TrimSpace(srv))
+					for _, a := range allowed {
+						if srv != "" && srv == a {
+							return true
+						}
+					}
+				}
+			}
+			return false
+		}
+		lowTool := strings.ToLower(toolName)
+		rest := strings.TrimPrefix(lowTool, "mcp__")
+		sep := strings.Index(rest, "__")
+		if sep <= 0 || sep+2 >= len(rest) {
+			return false
+		}
+		srv := rest[:sep]
+		for _, a := range allowed {
+			if srv == a {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}
@@ -602,8 +630,41 @@ func isSafeReadOnlySegmentInContext(seg string, roots ScratchRoots, cwdInScratch
 }
 
 // IsSafeDiscussionWritePath 判断 write_file 等工具写入路径是否严格位于讨论笔记目录内（含软链接、硬链接与普通文件校验）。
+// NormalizeLocalPath 规整工具入参里的本地路径，兼容 Grok 等按 Node fileURLToPath 解析的 file:// URL。
+// 合法本机 file:// URL（空 host 或 localhost、无编码斜杠/NUL）转为绝对路径返回 (path, true)；
+// 畸形或非本机 file: URL 返回 ("", false)，由调用方按 fail-closed 拦截。
+func NormalizeLocalPath(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", true
+	}
+	lower := strings.ToLower(s)
+	if !strings.HasPrefix(lower, "file:") {
+		return s, true
+	}
+	if strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%00") || strings.ContainsRune(s, '\x00') {
+		return "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+		return "", false
+	}
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return "", false
+	}
+	p := u.Path
+	if p == "" || !strings.HasPrefix(p, "/") || strings.ContainsRune(p, '\x00') {
+		return "", false
+	}
+	return p, true
+}
+
 func IsSafeDiscussionWritePath(target string, roots ScratchRoots) bool {
-	return isSafePathInRoots(target, false, false, false, targetFileOnly, roots)
+	norm, ok := NormalizeLocalPath(target)
+	if !ok {
+		return false
+	}
+	return isSafePathInRoots(norm, false, false, false, targetFileOnly, roots)
 }
 
 func parseShellSegment(s string, strictExpansions bool) ([]shellToken, []shellRedir, bool) {
@@ -2483,6 +2544,11 @@ var sensitiveHomeSubdirs = []string{
 	".claude",
 	".gemini",
 	".codex",
+	".grok",
+	".cursor",
+	".opencode",
+	".config/opencode",
+	".local/share/opencode",
 	"Library/Cookies",
 	"Library/Application Support/mygo",
 	"Library/Application Support/Google/Chrome",
@@ -2658,11 +2724,19 @@ func defaultSensitiveBaseDir() string {
 	return ""
 }
 
-// IsSensitiveReadPathInDir 在指定基准目录 baseDir 下判断 raw 是否指向敏感路径（处理相对 ../、软链、大小写与 macOS Firmlink）。
+// IsSensitiveReadPathInDir 在指定基准目录 baseDir 下判断 raw 是否指向敏感路径（处理 file:// URL、相对 ../、软链、大小写与 macOS Firmlink）。
 func IsSensitiveReadPathInDir(raw, baseDir string, roots ScratchRoots) bool {
-	s := strings.TrimSpace(raw)
+	s, ok := NormalizeLocalPath(raw)
+	if !ok {
+		return true
+	}
 	if s == "" {
 		return false
+	}
+	if normBase, bok := NormalizeLocalPath(baseDir); !bok {
+		return true
+	} else {
+		baseDir = normBase
 	}
 	// 放行显式位于当前讨论允许的笔记/临时目录内的路径
 	if isAllowedScratchReadPath(s, roots) {
@@ -2699,9 +2773,17 @@ func IsSensitiveAncestorPath(raw string, roots ScratchRoots) bool {
 }
 
 func IsSensitiveAncestorPathInDir(raw, baseDir string, roots ScratchRoots) bool {
-	s := strings.TrimSpace(raw)
+	s, ok := NormalizeLocalPath(raw)
+	if !ok {
+		return true
+	}
 	if s == "" {
 		return false
+	}
+	if normBase, bok := NormalizeLocalPath(baseDir); !bok {
+		return true
+	} else {
+		baseDir = normBase
 	}
 	if isAllowedScratchReadPath(s, roots) {
 		return false

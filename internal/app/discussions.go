@@ -59,6 +59,7 @@ type discSummary struct {
 	MentionSeq                                                                                       int64  // 最近一条 @ 你的消息的序号
 	Requests                                                                                         int    // 房主：待批准的加入申请
 	PendingPerms                                                                                     int    // 本机活跃 worker 挂起等待裁决的工具权限审批数
+	LiveWaiting                                                                                      int    // 本机活跃 worker 处于终端等待态（非挂起审批）的数量
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
 	Lark                                                                                             bool   // 是否绑定了活跃的飞书渠道（结构化标识）
 	LarkBotID, LarkChatID, LarkChatType, LarkChatName                                                string
@@ -1145,9 +1146,39 @@ func (a *app) selectDiscussion(key string) {
 	}
 }
 
-// discWaitingCount 返回讨论当前等待人工处理的条目数（未答提问 + 待批加入申请 + 挂起工具权限审批）。
+// isExecLiveWaiting 报告本机活跃执行是否正卡在终端等待交互（非挂起权限审批，且排除 posse discussion ask 的 waiting 态）。
+func (d *discDetail) isExecLiveWaiting(x discExec) bool {
+	if !d.mine(x.Owner) {
+		return false
+	}
+	if x.State != "starting" && x.State != "running" {
+		return false
+	}
+	if len(d.permsForExec(x.ID)) > 0 {
+		return false
+	}
+	if pr, ok := d.progress[x.ID]; ok && pr.Waiting {
+		return true
+	}
+	return x.Worker != "" && d.live[x.Worker] == agent.StatusWaiting
+}
+
+// hasLiveWaiting 报告当前讨论是否存在未进入 permissionHub 的终端等待态执行。
+func (d *discDetail) hasLiveWaiting() bool {
+	if d == nil {
+		return false
+	}
+	for _, x := range d.execs {
+		if d.isExecLiveWaiting(x) {
+			return true
+		}
+	}
+	return false
+}
+
+// discWaitingCount 返回讨论当前等待人工处理的条目数（未答提问 + 待批加入申请 + 挂起工具权限审批 + 终端等待态）。
 func discWaitingCount(s discSummary) int {
-	return s.Questions + s.Requests + s.PendingPerms
+	return s.Questions + s.Requests + s.PendingPerms + s.LiveWaiting
 }
 
 // discCounts 是侧栏磁贴的标记：等你处理的问题/审批数和未读的讨论数。
@@ -2817,10 +2848,12 @@ func (a *app) discStructHash(roomKey string) uint64 {
 		mixU64(uint64(s.Questions))
 		mixU64(uint64(s.Requests))
 		mixU64(uint64(s.PendingPerms))
+		mixU64(uint64(s.LiveWaiting))
 		mixU64(uint64(s.Active))
 	} else {
 		mixU64(uint64(d.info.Requests))
 		mixU64(uint64(d.info.PendingPerms))
+		mixU64(uint64(d.info.LiveWaiting))
 	}
 	mixBool(d.more)
 	mixBool(d.moreAfter)
@@ -2946,6 +2979,12 @@ func (a *app) discStructHash(roomKey string) uint64 {
 		}
 		for i := 0; i < len(pr.Draft); i++ {
 			ph = (ph ^ uint64(pr.Draft[i])) * prime64
+		}
+		if pr.Waiting {
+			ph = (ph ^ 1) * prime64
+		}
+		for i := 0; i < len(pr.WaitingMessage); i++ {
+			ph = (ph ^ uint64(pr.WaitingMessage[i])) * prime64
 		}
 		ph = (ph ^ uint64(pr.Subagents)) * prime64
 		ph = (ph ^ uint64(pr.Events)) * prime64
@@ -3774,12 +3813,15 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 	if mine && d.writable() && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
 		pendingPerms = d.permsForExec(x.ID)
 	}
+	liveWaiting := d.writable() && len(pendingPerms) == 0 && d.isExecLiveWaiting(x)
 	if len(pendingPerms) > 0 {
 		// 挂起工具审批时，卡片头与上方回合分割线保持一致，统一呈现黄色「需要审批」。
 		text, glyph = m.DiscPermRequired(), agent.StatusWaiting
+	} else if liveWaiting {
+		text, glyph = m.TermPending(), agent.StatusWaiting
 	}
 	cardBg := p.wash
-	if x.State == "held" || x.State == "blocked" {
+	if x.State == "held" || x.State == "blocked" || liveWaiting {
 		cardBg = soft(t, p.honey)
 	}
 	modelLabel := discExecModelLabel(x)
@@ -3807,7 +3849,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 			}
 			color := style.Palette.TextMuted
 			switch {
-			case len(pendingPerms) > 0:
+			case len(pendingPerms) > 0 || liveWaiting:
 				color = p.honey
 			case x.State == "starting" || x.State == "running":
 				color = p.sky
@@ -3845,6 +3887,9 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 		for _, perm := range pendingPerms {
 			a.discPermCard(perm)
 		}
+		if liveWaiting {
+			a.discLiveWaitingCard(d, x, d.progress[x.ID].WaitingMessage)
+		}
 		a.discResolvedPermStrip(d, x)
 		if traceOpen {
 			a.discTracePanel(d, x)
@@ -3856,7 +3901,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 			return
 		}
 		ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-			if d.alive(x) {
+			if d.alive(x) && !liveWaiting {
 				pressable(compactButton(m.DiscOpenTerminal())).OnClick(func() {
 					a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
 					a.markDirty()

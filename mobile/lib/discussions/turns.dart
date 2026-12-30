@@ -513,6 +513,9 @@ DiscFeedProjection buildDiscFeedItems({
   required List<DiscJson> messages,
   required List<DiscJson> executions,
   required List<DiscJson> permissions,
+  DiscJson live = const {},
+  DiscJson progress = const {},
+  String self = '',
   required bool more,
   required bool moreAfter,
   required String filter,
@@ -539,6 +542,16 @@ DiscFeedProjection buildDiscFeedItems({
   final execHasPerm = <String>{
     for (final p in permissions)
       if (discText(p, 'execId').isNotEmpty) discText(p, 'execId'),
+  };
+  final execLiveWaiting = <String>{
+    for (final x in executions)
+      if (discText(x, 'id').isNotEmpty &&
+          !execHasPerm.contains(discText(x, 'id')) &&
+          const {'starting', 'running'}.contains(discText(x, 'state')) &&
+          (self.isEmpty || discMine(x, self)) &&
+          (discText(live, discText(x, 'worker')) == 'waiting' ||
+              discMap(progress[discText(x, 'id')])['waiting'] == true))
+        discText(x, 'id'),
   };
 
   final allExecsByMsg = <String, List<DiscJson>>{};
@@ -874,7 +887,7 @@ DiscFeedProjection buildDiscFeedItems({
       switch (st) {
         case 'running' || 'starting':
           active = true;
-          if (execHasPerm.contains(xid)) {
+          if (execHasPerm.contains(xid) || execLiveWaiting.contains(xid)) {
             attention = true;
             statusKind = 'wait';
           } else if (statusKind != 'wait') {

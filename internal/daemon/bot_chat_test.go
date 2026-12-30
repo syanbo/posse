@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"posse/internal/agent"
+	"posse/internal/host"
 	"posse/internal/lark"
 	"posse/internal/store"
 )
@@ -1043,5 +1045,210 @@ func TestBotChatListPendingPermsAndSeq(t *testing.T) {
 		if it.Bot.ID == bot.ID && len(it.Chats) > 0 && it.Chats[0].Key == dm.Key && it.Chats[0].PendingPerms != 0 {
 			t.Fatalf("bot.chat.list PendingPerms after decide = %d, want 0", it.Chats[0].PendingPerms)
 		}
+	}
+}
+
+func TestBotChatGrokPreToolUsePermissionHoldAndLiveWaiting(t *testing.T) {
+	d, _, _ := newDiscDaemon(t)
+	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, d.taskNotify)
+	d.perms.SetHoldStateWatcher(d.onPermHoldState)
+	d.perms.timeout = 10 * time.Second
+
+	bot, err := d.store.SaveBot(store.Bot{Name: "Grok主聊测试", Agent: "grok", Permission: store.BotPermAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, _ := json.Marshal(map[string]string{"id": bot.ID})
+	openRes, err := d.botChatOpen(context.Background(), openRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm := openRes.(map[string]any)["discussion"].(store.Discussion)
+	mems, err := d.store.Members(dm.Key)
+	if err != nil || len(mems) == 0 {
+		t.Fatalf("expected grok bot member, err=%v mems=%+v", err, mems)
+	}
+	r1 := postTo(t, d, dm, "跑一下构建", mems[0].ID, "")
+	x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+
+	// 1. Grok PreToolUse 经 hookPermission 进入 permissionHub 审批队列
+	holdCh := make(chan string, 1)
+	go func() {
+		raw, _ := json.Marshal(map[string]any{
+			"terminalId": x1.Worker,
+			"agent":      "grok",
+			"event":      "PreToolUse",
+			"payload": map[string]any{
+				"sessionId": "sid-grok-1",
+				"toolName":  "run_terminal_command",
+				"toolInput": map[string]any{"command": "go test ./..."},
+			},
+		})
+		res, err := d.hookPermission(context.Background(), raw)
+		if err != nil {
+			holdCh <- "ERR:" + err.Error()
+			return
+		}
+		holdCh <- res.(map[string]any)["behavior"].(string)
+	}()
+
+	var permID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if reqs := d.perms.PendingFor(map[string]bool{x1.Worker: true}); len(reqs) == 1 {
+			permID = reqs[0].ID
+			if reqs[0].Tool != "run_terminal_command" || reqs[0].Summary != "go test ./..." {
+				t.Fatalf("unexpected grok perm request: %+v", reqs[0])
+			}
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if permID == "" {
+		t.Fatal("grok PreToolUse did not enter permissionHub")
+	}
+
+	viewDuringPerm := call(t, d.discShow, map[string]any{"discussion": dm.Key}).(discView)
+	if len(viewDuringPerm.Permissions) != 1 || viewDuringPerm.Permissions[0].Tool != "run_terminal_command" {
+		t.Fatalf("discussion.show missing grok permission: %+v", viewDuringPerm.Permissions)
+	}
+	if !d.perms.Decide(permID, "allow", "desktop") {
+		t.Fatal("failed to allow grok permission")
+	}
+	if got := <-holdCh; got != "allow" {
+		t.Fatalf("hookPermission(grok PreToolUse) = %q, want allow", got)
+	}
+
+	// 2. 非 permissionHub 的终端等待态（如 AskQuestion / Notification）：
+	// discussion.list & bot.chat.list 推进 seq 并返回 LiveWaiting=1，discussion.show 的 Progress 返回 Waiting + 问题文案，
+	// 且 sweepStuckRunningExecution 豁免等待态不误杀。
+	listBefore := call(t, d.discList, map[string]any{}).(map[string]any)
+	seqBefore := listBefore["seq"].(int64)
+
+	s := d.liveSession(x1.Worker)
+	if s == nil {
+		t.Fatalf("worker session %s missing", x1.Worker)
+	}
+	d.setAgent(s, host.AgentState{
+		Status:   agent.StatusWaiting,
+		Event:    "PreToolUse",
+		ToolName: "AskQuestion",
+		Message:  "AskQuestion",
+		Prompt:   `{"questions":[{"question":"是否发布到预发环境？"}]}`,
+		At:       time.Now(),
+	})
+
+	listWait := call(t, d.discList, map[string]any{"since": seqBefore}).(map[string]any)
+	seqWait := listWait["seq"].(int64)
+	if seqWait <= seqBefore {
+		t.Fatalf("discussion.list seq did not advance on LiveWaiting: before=%d wait=%d", seqBefore, seqWait)
+	}
+	discItems := listWait["items"].([]store.DiscussionSummary)
+	var sawDiscWait bool
+	for _, it := range discItems {
+		if it.Key == dm.Key {
+			sawDiscWait = true
+			if it.LiveWaiting != 1 || it.PendingPerms != 0 {
+				t.Fatalf("discussion.list LiveWaiting=%d PendingPerms=%d, want 1/0", it.LiveWaiting, it.PendingPerms)
+			}
+		}
+	}
+	if !sawDiscWait {
+		t.Fatalf("discussion %s missing in discussion.list", dm.Key)
+	}
+
+	botListWait := call(t, d.botChatList, map[string]any{}).(map[string]any)
+	var sawBotWait bool
+	for _, it := range botListWait["items"].([]botChatItem) {
+		if it.Bot.ID == bot.ID && len(it.Chats) > 0 && it.Chats[0].Key == dm.Key {
+			sawBotWait = true
+			if it.Chats[0].LiveWaiting != 1 {
+				t.Fatalf("bot.chat.list LiveWaiting = %d, want 1", it.Chats[0].LiveWaiting)
+			}
+		}
+	}
+	if !sawBotWait {
+		t.Fatalf("bot chat %s missing in bot.chat.list", dm.Key)
+	}
+
+	viewWait := call(t, d.discShow, map[string]any{"discussion": dm.Key}).(discView)
+	if viewWait.Live[x1.Worker] != agent.StatusWaiting {
+		t.Fatalf("discussion.show Live[%s] = %q, want waiting", x1.Worker, viewWait.Live[x1.Worker])
+	}
+	prog, ok := viewWait.Progress[x1.ID]
+	if !ok || !prog.Waiting || prog.WaitingMessage != "是否发布到预发环境？" {
+		t.Fatalf("discussion.show Progress[%s] = %+v (ok=%v), want Waiting=true + question text", x1.ID, prog, ok)
+	}
+
+	// 超时巡检必须豁免处于 StatusWaiting 的执行
+	oldTimeout := discStuckExecTimeout
+	discStuckExecTimeout = time.Nanosecond
+	defer func() { discStuckExecTimeout = oldTimeout }()
+	if d.sweepStuckRunningExecution(x1, s) {
+		t.Fatal("sweepStuckRunningExecution must not interrupt a worker in StatusWaiting")
+	}
+
+	// 退出等待态后 seq 再次递增且 LiveWaiting 归零，且旧 Prompt 被清理
+	d.setAgent(s, host.AgentState{Status: agent.StatusWorking, Event: "PostToolUse", At: time.Now()})
+	listAfter := call(t, d.discList, map[string]any{"since": seqWait}).(map[string]any)
+	if listAfter["seq"].(int64) <= seqWait {
+		t.Fatalf("discussion.list seq did not advance after leaving waiting: wait=%d after=%d", seqWait, listAfter["seq"].(int64))
+	}
+	for _, it := range listAfter["items"].([]store.DiscussionSummary) {
+		if it.Key == dm.Key && it.LiveWaiting != 0 {
+			t.Fatalf("discussion.list LiveWaiting after working = %d, want 0", it.LiveWaiting)
+		}
+	}
+
+	// 3. P1-1 回归守卫：Claude PermissionRequest 命中 sessionRule 自动放行后，
+	// hookPermission 必须把临时 StatusWaiting 恢复为 StatusWorking，不残留 LiveWaiting=1。
+	d.perms.mu.Lock()
+	if d.perms.sessionRules == nil {
+		d.perms.sessionRules = map[sessionRuleScope]map[string]bool{}
+	}
+	d.perms.sessionRules[sessionRuleScope{terminalID: x1.Worker, trust: store.TrustOwner}] = map[string]bool{"cmd:go test": true}
+	d.perms.mu.Unlock()
+	rawFast, _ := json.Marshal(map[string]any{
+		"terminalId": x1.Worker,
+		"agent":      "claude",
+		"event":      "PermissionRequest",
+		"payload":    map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "go test ./..."}},
+	})
+	fastRes, err := d.hookPermission(context.Background(), rawFast)
+	if err != nil || fastRes.(map[string]any)["behavior"] != "allow" {
+		t.Fatalf("expected session-allowed fast path allow, got res=%+v err=%v", fastRes, err)
+	}
+	if cur := s.Agent(); cur.Status == agent.StatusWaiting || cur.Prompt != "" {
+		t.Fatalf("fast-path allowed PermissionRequest must not leave StatusWaiting or stale Prompt: %+v", cur)
+	}
+	listFast := call(t, d.discList, map[string]any{}).(map[string]any)
+	for _, it := range listFast["items"].([]store.DiscussionSummary) {
+		if it.Key == dm.Key && it.LiveWaiting != 0 {
+			t.Fatalf("fast-path allowed PermissionRequest leaked LiveWaiting=%d", it.LiveWaiting)
+		}
+	}
+
+	// 4. P0-4 回归守卫：apply_patch 不得生成 tool:edit 会话规则且 RoundDangerous=true；Monitor 按高危 Shell 规则解析
+	roots := agent.DefaultScratchRoots()
+	if keys, _ := derivePermRuleWithRoots("apply_patch", map[string]any{"patch": "*** Begin Patch\n*** Delete File: a.go\n*** End Patch"}, "/repo", roots); len(keys) != 0 {
+		t.Fatalf("apply_patch must not derive session rule keys, got %v", keys)
+	}
+	if !isDangerousForRoundAllow("apply_patch", "", map[string]any{"patch": "*** Begin Patch\n*** Update File: a.go\n*** End Patch"}, "/repo", roots) {
+		t.Fatal("apply_patch must be RoundDangerous")
+	}
+	if !isDangerousForRoundAllow("Monitor", "rm -rf build", map[string]any{"command": "rm -rf build"}, "/repo", roots) {
+		t.Fatal("Monitor running rm must be RoundDangerous")
+	}
+
+	// 5. Grok 2.0.31 原生 ask_user_question 使用 questions[].prompt 字段，waitingPromptSummary 应提取实际问题正文而非 Notification 泛文案
+	grokPrompt := `{"questions":[{"id":"output_format","prompt":"Which output format do you prefer? (JSON / YAML)","options":[{"id":"json","label":"JSON"},{"id":"yaml","label":"YAML"}]}],"title":"Output format"}`
+	if got := waitingPromptSummary(host.AgentState{
+		Status:   agent.StatusWaiting,
+		Event:    "Notification",
+		ToolName: "ask_user_question",
+		Message:  "User question requested",
+		Prompt:   grokPrompt,
+	}); got != "Which output format do you prefer? (JSON / YAML)" {
+		t.Fatalf("waitingPromptSummary(grok ask_user_question) = %q", got)
 	}
 }

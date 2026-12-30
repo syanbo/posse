@@ -1364,6 +1364,77 @@ func cmdHook(e *env, args []string) error {
 		hookReply = antigravityPermissionDecision(out.Behavior)
 		return nil
 	}
+	// Grok PreToolUse（matcher=".*"，failClosed=true）：
+	// 1. 先起 190s 总预算覆盖策略加载与审批挂起，确保早于 200s hook 超时收口；
+	// 2. AskUserQuestion / AskQuestion：飞书无人值守通道下拒绝原生终端提问弹窗；本地主聊回落 hook.event 记录等待态；
+	// 3. 受控会话（外部审批 / 只读 / 绑定机器人 / 受限沙箱）下若载荷为空、畸形或被截断（toolInputTruncated），按 fail-closed 拒绝；
+	// 4. POSSE_READONLY=1 或机器人实时策略降级为 readonly 时硬拦截非只读工具；
+	// 5. 绑定机器人或受限沙箱的文件写工具执行 WritePaths/沙箱校验，越界立刻硬拒绝；
+	// 6. 普通终端（未开外部审批）直接返回空对象，零 RPC 放行；
+	// 7. 外部审批模式：安全只读工具与受控派单直通 allow，其余挂起 hook.permission.hold，超时 fail-closed 拒绝。
+	if args[0] == "grok" && args[1] == "PreToolUse" {
+		deadline := time.Now().Add(190 * time.Second)
+		gp := parseGrokToolPayload(payload)
+		envSandbox := strings.ToLower(strings.TrimSpace(os.Getenv("POSSE_SANDBOX")))
+		botID := strings.TrimSpace(os.Getenv("POSSE_BOT_ID"))
+		guarded := externalApprovalEnabled() || os.Getenv("POSSE_READONLY") == "1" || botID != "" || (envSandbox != "" && envSandbox != agent.SandboxHost)
+		if guarded && (len(payload) == 0 || !json.Valid(payload) || gp.tool == "" || gp.inputTruncated) {
+			hookReply = antigravityDenyDecision("Blocked by Posse: incomplete or truncated tool payload")
+			return nil
+		}
+		if gp.tool == "AskUserQuestion" || gp.tool == "AskQuestion" || gp.tool == "ask_user_question" {
+			if os.Getenv("POSSE_LARK_APPROVAL") == "1" {
+				hookReply = antigravityDenyDecision("Interactive terminal question is unavailable in Feishu chat; ask the user directly in your text reply.")
+				return nil
+			}
+		} else {
+			readonlyEnforced := os.Getenv("POSSE_READONLY") == "1"
+			if !readonlyEnforced && botID != "" {
+				if entry, ok := loadBotPolicyForHook(socket, botID); ok && entry.Permission == "readonly" {
+					readonlyEnforced = true
+				}
+			}
+			if readonlyEnforced {
+				if isSafeGrokReadOnlyToolCall(socket, gp) || isSafeGrokManagedDispatchToolCall(gp) {
+					hookReply = `{"decision":"allow"}`
+				} else {
+					hookReply = antigravityDenyDecision(readOnlyDenyReason("grok", payload))
+				}
+				return nil
+			}
+			if ok, reason := checkBotWritePaths(socket, "grok", payload); !ok {
+				hookReply = antigravityDenyDecision(reason)
+				return nil
+			}
+			if !externalApprovalEnabled() {
+				return nil
+			}
+			if isSafeGrokReadOnlyToolCall(socket, gp) || isSafeGrokManagedDispatchToolCall(gp) {
+				hookReply = `{"decision":"allow"}`
+				return nil
+			}
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				hookReply = antigravityPermissionDecision("")
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), rem)
+			var out struct {
+				Behavior string `json:"behavior"`
+			}
+			err := rpc.Call(ctx, socket, "hook.permission.hold", params, &out)
+			for rpc.Retryable(err) && ctx.Err() == nil {
+				time.Sleep(300 * time.Millisecond)
+				err = rpc.Call(ctx, socket, "hook.permission.hold", params, &out)
+			}
+			cancel()
+			if err != nil {
+				fmt.Fprintln(e.errOut, "posse hook:", err)
+			}
+			hookReply = antigravityPermissionDecision(out.Behavior)
+			return nil
+		}
+	}
 	// Claude PreToolUse：
 	// 1. 只读角色（POSSE_READONLY=1）：硬拦截全部工具（matcher="*"），防止用户全局 permissions.allow 绕过 PermissionRequest；
 	// 2. 非只读但绑定了全局角色：校验文件写工具的 WritePaths 白名单，越界时硬拒绝；放行时绝不输出 allow，以免绕过 ask 审批。
@@ -1580,6 +1651,11 @@ func readOnlyDenyReason(agentName string, payload []byte) string {
 		if json.Unmarshal(payload, &p) == nil && p.ToolName == "Bash" {
 			cmdLine, _ = p.ToolInput["command"].(string)
 		}
+	case "grok":
+		gp := parseGrokToolPayload(payload)
+		if isGrokShellTool(gp.tool) {
+			cmdLine = grokShellCommand(gp.input)
+		}
 	}
 	cmdLine = strings.TrimSpace(cmdLine)
 	if cmdLine == "" {
@@ -1637,15 +1713,15 @@ func loadBotPolicyForHook(socket, botID string) (agent.BotPolicyEntry, bool) {
 	}, true
 }
 
-// checkBotWritePaths 校验 Claude / Antigravity 非只读机器人的文件写工具是否落在沙箱边界与 WritePaths 白名单内。
-// 无 POSSE_BOT_ID 且无收紧 POSSE_SANDBOX 时直接放行；策略不可读或目标越界时 fail-closed 拒绝。
+// checkBotWritePaths 校验 Claude / Antigravity / Grok 非只读机器人的文件写工具是否落在沙箱边界与 WritePaths 白名单内。
+// 无 POSSE_BOT_ID 且无收紧 POSSE_SANDBOX 时直接放行；策略不可读或任一目标越界时 fail-closed 拒绝。
 func checkBotWritePaths(socket, agentName string, payload []byte) (bool, string) {
 	botID := strings.TrimSpace(os.Getenv("POSSE_BOT_ID"))
 	envSandbox := strings.ToLower(strings.TrimSpace(os.Getenv("POSSE_SANDBOX")))
 	if botID == "" && (envSandbox == "" || envSandbox == agent.SandboxHost) {
 		return true, ""
 	}
-	isWrite, targetPath, hookCwd := agent.ExtractWriteTarget(agentName, payload)
+	isWrite, targets, hookCwd := agent.ExtractWriteTargets(agentName, payload)
 	if !isWrite {
 		return true, ""
 	}
@@ -1670,33 +1746,38 @@ func checkBotWritePaths(socket, agentName string, payload []byte) (bool, string)
 	}
 	wsRoot := strings.TrimSpace(os.Getenv("POSSE_WORKSPACE_PATH"))
 	roots := agent.DefaultScratchRoots()
-	switch effSandbox {
-	case agent.SandboxReadOnly:
-		if targetPath == "" || !agent.IsSafeDiscussionWritePath(targetPath, roots) {
-			return false, "Blocked by Posse readonly sandbox: file writes outside controlled notes directory are denied"
-		}
-	case agent.SandboxWorkspace:
-		matched, resolved := agent.MatchWorkspaceSandboxWrite(wsRoot, hookCwd, targetPath, roots)
-		if !matched {
-			shown := targetPath
-			if shown == "" {
-				shown = resolved
+	if len(targets) == 0 {
+		// 写工具未能提取出具体目标路径时，若存在收紧沙箱或写路径白名单，按 fail-closed 拒绝。
+		targets = []string{""}
+	}
+	for _, targetPath := range targets {
+		switch effSandbox {
+		case agent.SandboxReadOnly:
+			if targetPath == "" || !agent.IsSafeDiscussionWritePath(targetPath, roots) {
+				return false, "Blocked by Posse readonly sandbox: file writes outside controlled notes directory are denied"
 			}
-			return false, fmt.Sprintf("Blocked by Posse workspace sandbox: %q is outside workspace or targets protected .git metadata", shown)
+		case agent.SandboxWorkspace:
+			matched, resolved := agent.MatchWorkspaceSandboxWrite(wsRoot, hookCwd, targetPath, roots)
+			if !matched {
+				shown := targetPath
+				if shown == "" {
+					shown = resolved
+				}
+				return false, fmt.Sprintf("Blocked by Posse workspace sandbox: %q is outside workspace or targets protected .git metadata", shown)
+			}
+		}
+		if len(entry.WritePaths) > 0 {
+			matched, resolved := agent.MatchWritePaths(wsRoot, hookCwd, targetPath, entry.WritePaths, roots)
+			if !matched {
+				shown := targetPath
+				if shown == "" {
+					shown = resolved
+				}
+				return false, fmt.Sprintf("Blocked by Posse bot writePaths: %q is outside allowed paths (%s)", shown, strings.Join(entry.WritePaths, ", "))
+			}
 		}
 	}
-	if len(entry.WritePaths) == 0 {
-		return true, ""
-	}
-	matched, resolved := agent.MatchWritePaths(wsRoot, hookCwd, targetPath, entry.WritePaths, roots)
-	if matched {
-		return true, ""
-	}
-	shown := targetPath
-	if shown == "" {
-		shown = resolved
-	}
-	return false, fmt.Sprintf("Blocked by Posse bot writePaths: %q is outside allowed paths (%s)", shown, strings.Join(entry.WritePaths, ", "))
+	return true, ""
 }
 
 // currentReadOnlyScratchRoots 解析当前生效的只读白名单：
@@ -1766,6 +1847,117 @@ func isSafeClaudeManagedDispatchRequest(payload []byte) bool {
 	}
 	cmdLine, _ := p.ToolInput["command"].(string)
 	return agent.IsSafeManagedDispatchCommandLine(cmdLine)
+}
+
+type grokToolPayload struct {
+	tool           string
+	input          map[string]any
+	cwd            string
+	resolvedPath   string
+	inputTruncated bool
+}
+
+func parseGrokToolPayload(payload []byte) grokToolPayload {
+	if len(payload) == 0 {
+		return grokToolPayload{}
+	}
+	var raw struct {
+		ToolName            string         `json:"tool_name"`
+		ToolNameCamel       string         `json:"toolName"`
+		ToolInput           map[string]any `json:"tool_input"`
+		ToolInputCamel      map[string]any `json:"toolInput"`
+		Cwd                 string         `json:"cwd"`
+		ResolvedPath        string         `json:"resolvedPath"`
+		ResolvedPathSnake   string         `json:"resolved_path"`
+		ToolInputTruncated  bool           `json:"toolInputTruncated"`
+		ToolInputTruncSnake bool           `json:"tool_input_truncated"`
+	}
+	if json.Unmarshal(payload, &raw) != nil {
+		return grokToolPayload{}
+	}
+	gp := grokToolPayload{
+		tool:           cmp.Or(raw.ToolName, raw.ToolNameCamel),
+		input:          raw.ToolInput,
+		cwd:            raw.Cwd,
+		resolvedPath:   cmp.Or(raw.ResolvedPath, raw.ResolvedPathSnake),
+		inputTruncated: raw.ToolInputTruncated || raw.ToolInputTruncSnake,
+	}
+	if len(gp.input) == 0 {
+		gp.input = raw.ToolInputCamel
+	}
+	return gp
+}
+
+func isGrokShellTool(tool string) bool {
+	switch tool {
+	case "run_terminal_command", "Shell", "Bash", "bash":
+		return true
+	}
+	return false
+}
+
+func grokShellCommand(input map[string]any) string {
+	for _, k := range []string{"command", "cmd", "CommandLine"} {
+		if v, ok := input[k].(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func isSafeGrokManagedDispatchToolCall(gp grokToolPayload) bool {
+	if !managedDispatchAllowedInHook() || !isGrokShellTool(gp.tool) {
+		return false
+	}
+	return agent.IsSafeManagedDispatchCommandLine(grokShellCommand(gp.input))
+}
+
+func hasSensitiveGrokPath(gp grokToolPayload, roots agent.ScratchRoots, checkAncestor bool) bool {
+	if rp := strings.TrimSpace(gp.resolvedPath); rp != "" {
+		baseDir := toolCallBaseDir(gp.input, gp.cwd)
+		if agent.IsSensitiveReadPathInDir(rp, baseDir, roots) {
+			return true
+		}
+		if checkAncestor && agent.IsSensitiveAncestorPathInDir(rp, baseDir, roots) {
+			return true
+		}
+	}
+	return hasSensitiveToolPath(gp.input, gp.cwd, roots, checkAncestor)
+}
+
+// isSafeGrokReadOnlyToolCall 在 Grok 外部审批模式下放行安全只读工具、$POSSE_NOTES/discussions/ 草稿写入与白名单 MCP，
+// 其余写文件、非只读 Shell、子 Agent 与未放行 MCP 均交由 hook.permission.hold 审批。
+func isSafeGrokReadOnlyToolCall(socket string, gp grokToolPayload) bool {
+	if gp.tool == "" {
+		return false
+	}
+	roots := currentReadOnlyScratchRoots(socket)
+	switch gp.tool {
+	case "read_file", "hashline_read", "Read":
+		return !hasSensitiveGrokPath(gp, roots, false)
+	case "grep", "Grep", "list_dir", "List", "Glob", "LS", "ReadLints":
+		return !hasSensitiveGrokPath(gp, roots, true)
+	case "web_search", "WebSearch", "web_fetch", "WebFetch", "Fetch",
+		"todo_write", "TodoWrite", "MemorySearch", "MemoryGet",
+		"get_command_or_subagent_output", "Await", "AwaitShell", "TaskOutput", "WaitTasks", "Skill":
+		return true
+	case "write", "Write":
+		target := strings.TrimSpace(gp.resolvedPath)
+		if target == "" {
+			for _, k := range []string{"file_path", "path", "target_file"} {
+				if v, ok := gp.input[k].(string); ok && strings.TrimSpace(v) != "" {
+					target = strings.TrimSpace(v)
+					break
+				}
+			}
+		}
+		return agent.IsSafeDiscussionWritePath(target, roots)
+	case "run_terminal_command", "Shell", "Bash", "bash":
+		cmdLine := grokShellCommand(gp.input)
+		return agent.IsSafeReadOnlyCommandLineWithBaseDir(cmdLine, toolCallBaseDir(gp.input, gp.cwd), roots)
+	default:
+		return agent.IsAllowedMCPToolCall("grok", gp.tool, gp.input, roots.AllowedMCPServers)
+	}
 }
 
 // isSafeLarkToolCall 保留给现有测试与无 socket 场景使用。
@@ -1844,11 +2036,17 @@ func toolCallBaseDir(args map[string]any, payloadCwd string) string {
 	if ws == "" {
 		ws = strings.TrimSpace(os.Getenv("POSSE_WORKSPACE_PATH"))
 	}
-	for _, key := range []string{"cwd", "Cwd"} {
+	if norm, ok := agent.NormalizeLocalPath(ws); ok {
+		ws = norm
+	}
+	for _, key := range []string{"cwd", "Cwd", "working_directory", "workingDirectory", "workdir"} {
 		if v, ok := args[key].(string); ok {
 			v = strings.TrimSpace(v)
 			if v == "" {
 				continue
+			}
+			if norm, nok := agent.NormalizeLocalPath(v); nok {
+				v = norm
 			}
 			if filepath.IsAbs(v) || ws == "" {
 				return v
@@ -1865,11 +2063,15 @@ func toolCallBaseDir(args map[string]any, payloadCwd string) string {
 
 func hasSensitiveToolPath(args map[string]any, payloadCwd string, roots agent.ScratchRoots, checkAncestor bool) bool {
 	baseDir := toolCallBaseDir(args, payloadCwd)
-	checkStr := func(s string, pathKey bool) bool {
+	sawTargetPath := false
+	checkStr := func(s string, pathKey, targetKey bool) bool {
 		if s == "" {
 			return false
 		}
-		if !pathKey && !strings.ContainsAny(s, "/\\~") && !strings.Contains(s, "$HOME") {
+		if targetKey {
+			sawTargetPath = true
+		}
+		if !pathKey && !strings.ContainsAny(s, "/\\~") && !strings.Contains(s, "$HOME") && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "file:") {
 			return false
 		}
 		if agent.IsSensitiveReadPathInDir(s, baseDir, roots) {
@@ -1880,40 +2082,59 @@ func hasSensitiveToolPath(args map[string]any, payloadCwd string, roots agent.Sc
 		}
 		return false
 	}
-	var walk func(v any, pathKey bool) bool
-	walk = func(v any, pathKey bool) bool {
+	var walk func(v any, pathKey, targetKey bool) bool
+	walk = func(v any, pathKey, targetKey bool) bool {
 		switch x := v.(type) {
 		case string:
-			return checkStr(x, pathKey)
+			return checkStr(x, pathKey, targetKey)
 		case []any:
 			for _, elem := range x {
-				if walk(elem, pathKey) {
+				if walk(elem, pathKey, targetKey) {
 					return true
 				}
 			}
 		case []string:
 			for _, elem := range x {
-				if checkStr(elem, pathKey) {
+				if checkStr(elem, pathKey, targetKey) {
 					return true
 				}
 			}
 		case map[string]any:
 			for k, elem := range x {
-				if walk(elem, isToolPathKey(k)) {
+				if walk(elem, isToolPathKey(k), isExplicitTargetPathKey(k)) {
 					return true
 				}
 			}
 		}
 		return false
 	}
-	return walk(args, false)
+	if walk(args, false, false) {
+		return true
+	}
+	// 缺省目标路径的递归搜索/列目录工具（如 grep/list_dir/Glob/LS 不传 path）会在 baseDir 上直接扫描，需核验 baseDir 本身。
+	if checkAncestor && !sawTargetPath && baseDir != "" {
+		if agent.IsSensitiveReadPathInDir(baseDir, baseDir, roots) || agent.IsSensitiveAncestorPathInDir(baseDir, baseDir, roots) {
+			return true
+		}
+	}
+	return false
+}
+
+func isExplicitTargetPathKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "path", "absolutepath", "targetfile", "file", "filepath", "file_path",
+		"searchpath", "searchdirectory", "directorypath", "directory", "dir",
+		"root", "paths", "files":
+		return true
+	}
+	return false
 }
 
 func isToolPathKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "path", "absolutepath", "targetfile", "file", "filepath", "file_path",
 		"searchpath", "searchdirectory", "directorypath", "directory", "dir",
-		"root", "pattern", "glob", "cwd", "paths", "files":
+		"root", "pattern", "glob", "cwd", "working_directory", "workingdirectory", "workdir", "paths", "files":
 		return true
 	}
 	return false

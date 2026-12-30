@@ -1507,16 +1507,32 @@ func (a *app) badgeCount() int {
 		}
 	}
 	if !a.remoteHost() {
+		// 记录已被用户 Pinned 并在上方终端循环中计入等待态的讨论 key，避免 LiveWaiting 与显式终端双计。
+		pinnedWaitingDisc := map[string]int{}
+		for _, w := range a.workspaces {
+			for _, t := range w.Terminals {
+				if t.Agent == "" || isHiddenDiscWorker(t) || t.DiscussionID == "" {
+					continue
+				}
+				if a.sessionStatus(t) == agent.StatusWaiting {
+					pinnedWaitingDisc[t.DiscussionID]++
+				}
+			}
+		}
 		owner := a.rolesOwner()
 		rolesLoaded := owner != nil && owner.roles.loaded
 		for _, s := range a.disc.list {
-			if s.Status == "archived" || !isBotSidebarSummary(s) || s.PendingPerms <= 0 {
+			if s.Status == "archived" || !isBotSidebarSummary(s) {
+				continue
+			}
+			wait := s.PendingPerms + max(0, s.LiveWaiting-pinnedWaitingDisc[s.Key])
+			if wait <= 0 {
 				continue
 			}
 			if rolesLoaded && !s.Lark && s.BotID != "" && a.findGlobalRole(s.BotID) == nil {
 				continue
 			}
-			n += s.PendingPerms
+			n += wait
 		}
 	}
 	return n

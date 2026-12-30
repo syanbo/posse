@@ -441,6 +441,8 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 		if bindErr = d.store.BindWorker(x.ID, t); bindErr != nil {
 			log.Printf("discussion %s: bind %s: %v", x.Discussion, x.ID, bindErr)
 			orphan = s
+		} else {
+			s.discWorker.Store(true)
 		}
 	}
 	d.handoff.startMu.RUnlock()
@@ -1003,10 +1005,14 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 	}
 }
 
-// discStuckExecTimeout 是运行中讨论轮次无任何输出/状态推进时的超时熔断阈值（排除等待审批或提问挂起）。
-var discStuckExecTimeout = 25 * time.Minute
+// discStuckExecTimeout 是运行中讨论轮次无任何输出/状态推进时的超时熔断阈值（排除挂起审批或结构化提问）。
+// discWaitingStuckTimeout 是终端处于原生等待交互态（StatusWaiting）时的兜底上限，防止飞书等无人值守队列永久死锁。
+var (
+	discStuckExecTimeout    = 25 * time.Minute
+	discWaitingStuckTimeout = 2 * time.Hour
+)
 
-// sweepStuckRunningExecution 回收长时间完全无进展（无终端输出、无状态推进且未等待审批/提问）的僵尸运行轮次，
+// sweepStuckRunningExecution 回收长时间完全无进展的僵尸运行轮次，
 // 防止单轮卡死无限阻塞整条群聊队列；熔断后推送失败重试卡并立即派发下一轮。
 func (d *Daemon) sweepStuckRunningExecution(x store.Execution, s *session) bool {
 	if discStuckExecTimeout <= 0 || x.StartedAt == nil || s == nil {
@@ -1029,10 +1035,20 @@ func (d *Daemon) sweepStuckRunningExecution(x store.Execution, s *session) bool 
 	if busyAt := s.lastBusy(); busyAt.After(lastActive) {
 		lastActive = busyAt
 	}
-	if time.Since(lastActive) < discStuckExecTimeout {
+	timeout := discStuckExecTimeout
+	reason := "execution timed out without progress"
+	if cur.Status == agent.StatusWaiting {
+		// 本地交互等待保留更宽裕上限；未附着终端的飞书无人值守会话仍按常规上限兜底防止队列长期卡死。
+		if _, isLark := d.activeLarkBinding(x.Discussion); !isLark || s.attachClients.Load() > 0 {
+			if discWaitingStuckTimeout > timeout {
+				timeout = discWaitingStuckTimeout
+			}
+		}
+		reason = "waiting for terminal input timed out"
+	}
+	if time.Since(lastActive) < timeout {
 		return false
 	}
-	const reason = "execution timed out without progress"
 	updated, ok, err := d.store.InterruptRunningExecution(x.TaskID, x.ID, reason, time.Now())
 	if err != nil || !ok {
 		return false
@@ -1381,6 +1397,43 @@ func (d *Daemon) discPendingPermsByKey() map[string]int {
 	return counts
 }
 
+// discLiveWaitingByKey 按讨论 key 汇总本机活跃 worker 处于终端等待态（非挂起权限审批、非 posse discussion ask 提问）的数量。
+func (d *Daemon) discLiveWaitingByKey() map[string]int {
+	active, err := d.store.ActiveExecutions()
+	if err != nil || len(active) == 0 {
+		return nil
+	}
+	openQ, _ := d.store.OpenQuestions()
+	var counts map[string]int
+	counted := map[string]bool{}
+	for _, ax := range active {
+		if !d.mine(ax.Owner) || ax.Worker == "" || counted[ax.Worker] {
+			continue
+		}
+		if ax.State != store.ExecStarting && ax.State != store.ExecRunning {
+			continue
+		}
+		if openQ[ax.TaskID] > 0 {
+			continue
+		}
+		counted[ax.Worker] = true
+		if d.perms.HasPending(ax.Worker) {
+			continue
+		}
+		s := d.liveSession(ax.Worker)
+		if s == nil || !s.Running() {
+			continue
+		}
+		if s.Agent().Status == agent.StatusWaiting {
+			if counts == nil {
+				counts = map[string]int{}
+			}
+			counts[ax.Discussion]++
+		}
+	}
+	return counts
+}
+
 func (d *Daemon) discList(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		Since int64 `json:"since"`
@@ -1408,6 +1461,13 @@ func (d *Daemon) discList(ctx context.Context, raw json.RawMessage) (any, error)
 		for i := range items {
 			if n := pendingByDisc[items[i].Key]; n > 0 {
 				items[i].PendingPerms = n
+			}
+		}
+	}
+	if waitingByDisc := d.discLiveWaitingByKey(); len(waitingByDisc) > 0 {
+		for i := range items {
+			if n := waitingByDisc[items[i].Key]; n > 0 {
+				items[i].LiveWaiting = n
 			}
 		}
 	}

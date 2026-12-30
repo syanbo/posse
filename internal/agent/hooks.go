@@ -259,7 +259,7 @@ func MapEvent(agentName, event string, payload json.RawMessage) (term.AgentState
 	if st.Status == StatusWaiting {
 		st.ToolName = toolName
 		switch {
-		case event == "PreToolUse" && (toolName == claudeAskTool || toolName == grokCursorAskTool || toolName == codexAskTool):
+		case event == "PreToolUse" && (toolName == claudeAskTool || toolName == grokCursorAskTool || toolName == grokNativeAskTool || toolName == codexAskTool):
 			// 答题卡要原样的 tool_input，手机按 questions 画选项
 			st.Prompt = string(toolInput)
 		case event == "PermissionRequest" && toolName != "":
@@ -345,10 +345,11 @@ func cutRunes(s string, n int) string {
 	return string(r[:n])
 }
 
-// 向用户提问的工具：PreToolUse 只订阅它们（hook 的 matcher），据此记等待用户、给手机答题卡。
+// 向用户提问的工具：PreToolUse 识别它们以记等待用户、透传答题卡。
 const (
 	claudeAskTool     = "AskUserQuestion"
-	grokCursorAskTool = "AskQuestion" // Grok 2.x Cursor 预设下 AskUserQuestion matcher 实际触发的工具名
+	grokCursorAskTool = "AskQuestion"       // Grok 2.x Cursor 预设下的提问工具名
+	grokNativeAskTool = "ask_user_question" // Grok 2.x 原生工具集下的提问工具名
 	codexAskTool      = "request_user_input"
 )
 
@@ -396,7 +397,7 @@ func grokStatus(event string, p hookPayload) string {
 	case "UserPromptSubmit", "PostToolUse", "PostToolUseFailure":
 		return StatusWorking
 	case "PreToolUse":
-		if p.toolName() == claudeAskTool || p.toolName() == grokCursorAskTool {
+		if p.toolName() == claudeAskTool || p.toolName() == grokCursorAskTool || p.toolName() == grokNativeAskTool {
 			return StatusWaiting
 		}
 		return StatusWorking

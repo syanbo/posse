@@ -1343,6 +1343,11 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 		return sessionModel, nil
 	}
 	permOverride, sandboxOverride, extApproval, notesDir, extraEnv := d.memberLaunchOptions(disc, m, w)
+	// Grok 2.x 在 --resume 时沿用创建会话时的 --plugin-dir；若该成员未确认已有钩子导出的 transcript，
+	// 禁止在恢复时启用 ExternalApproval（会传 --permission-mode bypassPermissions），回退 Grok 内置询问避免失守。
+	if t.Agent == "grok" && extApproval && !canResumeNativeSession(m, w) {
+		extApproval = false
+	}
 	chosen := agent.NormalizeResumeModel(t.Agent, m.Model, m.Effort, nil)
 	if chosen.IsZero() {
 		chosen = sessionModel

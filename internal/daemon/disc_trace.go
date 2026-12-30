@@ -6,12 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"posse/internal/agent"
 	"posse/internal/history"
+	"posse/internal/host"
 	"posse/internal/nativechat"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -19,12 +21,14 @@ import (
 
 // discProgress 是活跃执行（仅本机拥有）的实时进度，随 discussion.show 带出，不落盘、不推进讨论版本。
 type discProgress struct {
-	Phase     string `json:"phase,omitempty"`     // 屏幕状态行，如 "Puzzling… (1m 54s · ↓ 9.5k tokens)"
-	Tool      string `json:"tool,omitempty"`      // hooks 上报的当前工具名
-	ToolInput string `json:"toolInput,omitempty"` // 工具一行摘要
-	Subagents int    `json:"subagents,omitempty"` // 后台子 agent 数量
-	Events    int    `json:"events,omitempty"`    // 本轮已记录的过程事件数
-	Draft     string `json:"draft,omitempty"`     // 原生会话模式本轮实时流式草稿
+	Phase          string `json:"phase,omitempty"`          // 屏幕状态行，如 "Puzzling… (1m 54s · ↓ 9.5k tokens)"
+	Tool           string `json:"tool,omitempty"`           // hooks 上报的当前工具名
+	ToolInput      string `json:"toolInput,omitempty"`      // 工具一行摘要
+	Subagents      int    `json:"subagents,omitempty"`      // 后台子 agent 数量
+	Events         int    `json:"events,omitempty"`         // 本轮已记录的过程事件数
+	Draft          string `json:"draft,omitempty"`          // 原生会话模式本轮实时流式草稿
+	Waiting        bool   `json:"waiting,omitempty"`        // worker 终端正处于非挂起权限审批的等待交互态
+	WaitingMessage string `json:"waitingMessage,omitempty"` // 终端等待原因或提问摘要
 }
 
 type discStatusCache struct {
@@ -73,7 +77,11 @@ func (d *Daemon) discProgressFor(xs []store.Execution) map[string]discProgress {
 		p.Subagents = len(a.Subagents)
 		p.Phase = d.cachedStatusLine(s)
 		p.Draft = d.nativeDraftFor(x, s, a)
-		if p.Tool == "" && p.Phase == "" && p.Subagents == 0 && p.Draft == "" {
+		if (x.State == store.ExecStarting || x.State == store.ExecRunning) && a.Status == agent.StatusWaiting && !d.perms.HasPending(x.Worker) {
+			p.Waiting = true
+			p.WaitingMessage = trimOneLine(waitingPromptSummary(a), 160)
+		}
+		if p.Tool == "" && p.Phase == "" && p.Subagents == 0 && p.Draft == "" && !p.Waiting {
 			continue
 		}
 		if out == nil {
@@ -82,6 +90,59 @@ func (d *Daemon) discProgressFor(xs []store.Execution) map[string]discProgress {
 		out[x.ID] = p
 	}
 	return out
+}
+
+// waitingPromptSummary 从终端等待态提取面向用户的简短提示：
+// 优先展示 AskUserQuestion/AskQuestion/ask_user_question 的首条问题，其次展示 OSC 7501/Notification 附带的说明文案。
+func waitingPromptSummary(a host.AgentState) string {
+	if raw := strings.TrimSpace(a.Prompt); raw != "" {
+		var q struct {
+			Title     string `json:"title"`
+			Questions []struct {
+				Question string `json:"question"`
+				Prompt   string `json:"prompt"`
+				Header   string `json:"header"`
+			} `json:"questions"`
+			Approval struct {
+				Tool    string `json:"tool"`
+				Summary string `json:"summary"`
+			} `json:"approval"`
+		}
+		if json.Unmarshal([]byte(raw), &q) == nil {
+			for _, item := range q.Questions {
+				txt := strings.TrimSpace(item.Question)
+				if txt == "" {
+					txt = strings.TrimSpace(item.Prompt)
+				}
+				if txt == "" {
+					txt = strings.TrimSpace(item.Header)
+				}
+				if txt != "" {
+					if len(q.Questions) > 1 {
+						return txt + " (+" + strconv.Itoa(len(q.Questions)-1) + ")"
+					}
+					return txt
+				}
+			}
+			if title := strings.TrimSpace(q.Title); title != "" {
+				return title
+			}
+			if s := strings.TrimSpace(q.Approval.Summary); s != "" {
+				if q.Approval.Tool != "" {
+					return q.Approval.Tool + ": " + s
+				}
+				return s
+			}
+		}
+	}
+	msg := strings.TrimSpace(a.Message)
+	if msg != "" && msg != a.ToolName {
+		return msg
+	}
+	if a.ToolName != "" && strings.TrimSpace(a.ToolInput) != "" {
+		return a.ToolName + ": " + strings.TrimSpace(a.ToolInput)
+	}
+	return msg
 }
 
 func (d *Daemon) cachedStatusLine(s *session) string {
