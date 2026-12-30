@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"hash/fnv"
 	"net/url"
@@ -30,8 +29,8 @@ var (
 )
 
 const (
-	// cardStreamTopPad 为顶部居中浮动状态胶囊让出呼吸空间，避免首条消息被遮挡。
-	cardStreamTopPad = 56
+	// cardStreamTopPad 为对话流顶部保留呼吸留白（视图切换已迁入标签栏，正文上方零悬浮遮挡）。
+	cardStreamTopPad = 16
 	// cardStreamBottomPad 为阅读流底部保留舒适留白（底部输入与浮层已迁入独立 flex 停靠区，不再盖住正文）。
 	cardStreamBottomPad = 24
 	// maxKeptCardViews 限制后台驻留的未挂载 B 面会话缓存上限，避免多终端切换造成内存无界增长。
@@ -58,7 +57,15 @@ type sessionCardView struct {
 
 	// 统一增量会话流路径（session.chat.v1）
 	store              *chatStore
-	opened             map[string]bool // foldID -> 显式展开/收起覆盖；未登记时工具组跟随 cv.tools、思考组默认折叠
+	opened             map[string]bool // stepGroupID -> 显式展开/收起覆盖
+	toolOpened         map[string]bool // stepID / think:<id> -> 单步详情展开态
+	changedOpen        map[string]bool // turnID -> 本轮改动文件卡展开态
+	changedFileOpen    map[string]bool // turnID|path -> 单文件 Diff 展开态
+	chatModel          *chatTranscriptModel
+	chatModelKey       chatModelCacheKey
+	copiedKey          string
+	copiedSig          *ui.Signal[string]
+	copiedStop         func()
 	mdCache            map[string]cachedChatMD
 	chatImgs           *mdImages
 	chatImgRoot        string
@@ -73,11 +80,17 @@ type sessionCardView struct {
 	chatSessionID      string
 	chatTranscriptPath string
 
-	// M3 双向交互输入与覆盖层状态
+	// M3/M4 双向交互输入、WorkingBar 计时器与覆盖层状态
 	comp             chatComposerState
 	compSig          *ui.Signal[uint64]
+	todoSeen         bool
+	todoAllDone      bool
 	todoCollapsed    bool
 	todoLastSig      uint64
+	todoDismissedSig uint64
+	workStarted      time.Time
+	workTickSig      *ui.Signal[int64]
+	workTickStop     func()
 	permBusy         map[string]bool
 	permErr          map[string]string
 	permExpanded     map[string]bool
@@ -100,7 +113,6 @@ type sessionCardView struct {
 	detail          *historyDetail
 
 	tools    bool
-	toolsSig *ui.Signal[bool]
 	atEndSig *ui.Signal[bool]
 	scroll   *ui.ScrollState
 	listEl   *ui.ListElement[cardTranscriptRow, cardTranscriptKey]
@@ -111,6 +123,7 @@ type cardRowKind uint8
 const (
 	cardRowLoadOlder cardRowKind = iota
 	cardRowFold
+	cardRowStepGroup
 	cardRowEntry
 	cardRowSending
 )
@@ -138,8 +151,6 @@ type cardTranscriptRow struct {
 	atUnixNano    int64
 	child         string
 	childPath     string
-	toolName      string
-	isError       bool
 	toolCount     int
 	toolSubagents int
 	expanded      bool
@@ -148,6 +159,11 @@ type cardTranscriptRow struct {
 	unconfirmed   bool
 	flash         bool
 	loadingOlder  bool
+	working       bool
+	changedOpen   bool
+	stepSig       uint64
+	toolOpenSig   uint64
+	turnEndSig    uint64
 	agent         string
 	sessionKey    string
 	imageReq      uint64
@@ -234,10 +250,10 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 	cv := a.cardViews[termID]
 	if cv == nil {
 		cv = &sessionCardView{
-			termID:   termID,
-			scroll:   ui.NewScrollState(),
-			toolsSig: ui.NewSignal(false),
-			atEndSig: ui.NewSignal(true),
+			termID:    termID,
+			scroll:    ui.NewScrollState(),
+			copiedSig: ui.NewSignal(""),
+			atEndSig:  ui.NewSignal(true),
 		}
 		a.cardViews[termID] = cv
 	}
@@ -246,11 +262,14 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 	if cv.scroll == nil {
 		cv.scroll = ui.NewScrollState()
 	}
-	if cv.toolsSig == nil {
-		cv.toolsSig = ui.NewSignal(cv.tools)
+	if cv.copiedSig == nil {
+		cv.copiedSig = ui.NewSignal(cv.copiedKey)
 	}
 	if cv.atEndSig == nil {
 		cv.atEndSig = ui.NewSignal(true)
+	}
+	if cv.workTickSig == nil {
+		cv.workTickSig = ui.NewSignal(int64(0))
 	}
 	cv.initComposer(a.state.ChatDrafts[termID])
 	return cv
@@ -288,8 +307,15 @@ func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
 				cv.lastGen = st.Generation
 				if st.SessionID != cv.chatSessionID || st.TranscriptPath != cv.chatTranscriptPath {
 					cv.opened = nil
+					cv.toolOpened = nil
+					cv.changedOpen = nil
+					cv.changedFileOpen = nil
+					cv.chatModel = nil
+					cv.chatModelKey = chatModelCacheKey{}
 					cv.mdCache = nil
 					cv.pendingAnchorMsgID = ""
+					cv.comp.cites = nil
+					cv.bumpComp()
 					cv.resetTodoState()
 					cv.closeChatImages()
 					cv.chatSessionID = st.SessionID
@@ -464,6 +490,7 @@ func (a *app) setCardMode(termID string, on bool) {
 		cv := a.ensureCardView(termID)
 		cv.err = ""
 		a.recordSessionViewMode(termID, true)
+		a.focusTerm = true
 		a.markCardModeDirty()
 		return
 	}
@@ -520,6 +547,11 @@ func (a *app) releaseCardViewData(termID string) {
 		cv.store = nil
 	}
 	cv.opened = nil
+	cv.toolOpened = nil
+	cv.changedOpen = nil
+	cv.changedFileOpen = nil
+	cv.chatModel = nil
+	cv.chatModelKey = chatModelCacheKey{}
 	cv.mdCache = nil
 	cv.pendingAnchorMsgID = ""
 	cv.cancelAllChatTimers()
@@ -673,7 +705,7 @@ func (a *app) closeAllCardViews() {
 }
 
 // sessionCardPane 渲染单个活跃 Agent 终端的 B 面结构化对话流：
-// 满屏居中阅读流 + 顶部轻量浮动状态胶囊 + 底部统一防重叠浮层栈 + 右上角原生 sessionButtons 胶囊。
+// 满屏居中阅读流 + 右侧迷你轮次导轨与会话按钮 + 底部结构化停靠栈（状态横幅区 + 自增高 Composer）。
 func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 	c := ui.Current()
 	cv := a.ensureCardView(termID)
@@ -691,6 +723,13 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 
 	a.startCardView(termID, cv)
 
+	inFocusedPane := func() bool {
+		if col := a.colOf(termID); col >= 0 {
+			return col == a.pane
+		}
+		return paneIdx == a.pane
+	}
+
 	box := ui.Column().Key("session-card:"+termID).Style(
 		style.Grow(1),
 		style.MinHeight(0),
@@ -704,15 +743,14 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 		return a.cardPaneKey(wsID, termID, ev)
 	})
 	box.Children(func() {
-		// 上半区：居中对话流 + 顶部胶囊 + 右侧迷你轮次导轨 + 回到底部/实时草稿/斜杠补全浮层 + 右上角会话按钮
+		// 上半区：居中对话流 + 右侧迷你轮次导轨 + 回到底部/实时草稿/斜杠补全浮层 + 右上角会话按钮
 		ui.Box().Key("session-card-stage:"+termID).Style(
 			style.Grow(1),
-			style.MinHeight(0),
+			style.MinHeight(sz(120)),
 			style.Width(style.Fill),
 			style.Overflow(style.Clip),
 		).Children(func() {
 			a.cardTranscriptBody(c, termID, cv)
-			a.cardFloatingCapsule(c, termID, cv)
 			a.cardStreamFloatingFooter(c, cv)
 			a.chatSlashFloatingOverlay(c, termID, cv)
 			a.reactive(func() {
@@ -729,16 +767,27 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 			})
 		})
 
-		// 下半区：结构化停靠栈（Todo 条 + 权限审批卡 + 非 hook 等待卡 + 多行 Composer），绝不遮挡正文末行
+		// 下半区：结构化停靠栈（受限高保护的上层状态横幅区 + 多行 Composer），矮窗/上下分栏不压扁阅读区也不裁切输入栏
 		ui.Column().Key("session-card-dock:"+termID).Style(
 			style.Width(style.Fill),
 			style.Padding(0, 0, 12, 0),
 			style.Gap(8),
-			style.NoShrink(true),
+			style.Shrink(1),
+			style.MinHeight(0),
 		).Children(func() {
-			a.chatTodoBar(c, cv)
-			a.chatPermissionCards(c, termID, cv)
-			a.cardWaitingBannerCard(c, termID, cv)
+			ui.ScrollView().Key("session-card-dock-banners:"+termID).Style(
+				style.Width(style.Fill),
+				style.Shrink(1),
+				style.MinHeight(0),
+				style.MaxHeight(sz(240)),
+			).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					a.chatTodoBar(c, termID, cv)
+					a.chatPermissionCards(c, termID, cv)
+					a.cardWaitingBannerCard(c, termID, cv)
+					a.chatWorkingBar(c, termID, cv)
+				})
+			})
 			type composerMountKey struct {
 				interactive bool
 				theme       *ui.Theme
@@ -753,24 +802,25 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 				}
 			}, func(k composerMountKey) {
 				if k.interactive {
-					a.chatComposerDock(c, termID, cv)
+					a.chatComposerDock(c, termID, cv, inFocusedPane() && a.renaming == "")
 				}
 			})
 		})
 	})
 
-	inFocusedPane := func() bool {
-		if col := a.colOf(termID); col >= 0 {
-			return col == a.pane
+	focusChatPane := func() {
+		if in := cv.comp.inputEl; in != nil && in.Valid() {
+			in.Focus()
+			return
 		}
-		return paneIdx == a.pane
+		box.Focus()
 	}
 	if inFocusedPane() {
 		box.AutoFocus()
 		if a.focusTerm {
 			a.focusTerm = false
 			if a.renaming == "" {
-				box.Focus()
+				focusChatPane()
 			}
 		}
 	}
@@ -781,7 +831,7 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 		if a.focusTerm && inFocusedPane() {
 			a.focusTerm = false
 			if a.renaming == "" {
-				box.Focus()
+				focusChatPane()
 			}
 		}
 		// 远端 remoteInfo 异步就绪或本机热升级后若支持 session.chat.v1，自动从旧版轮询晋升至 ChatStore。
@@ -856,117 +906,6 @@ func (a *app) cardPaneKey(wsID, termID string, ev ui.KeyEvent) bool {
 	}
 	a.markDirty()
 	return true
-}
-
-// cardFloatingCapsule 在 B 面顶部居中浮出一枚轻量圆角胶囊：
-// 展示实时状态、Agent 名称、可选实时状态行及一键展开/收起工具开关，不占固定顶栏高度。
-func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardView) {
-	type capsuleKey struct {
-		agent       string
-		status      string
-		hasMessages bool
-		theme       *ui.Theme
-		locale      string
-	}
-	ui.DynamicOn(func() capsuleKey {
-		a.sigs.track()
-		a.sigs.cardViewSig().Get()
-		_, t := a.findTerminal(termID)
-		hasMsgs := cv.detail != nil && len(cv.detail.Messages) > 0
-		if cv.usingChatStore() {
-			st := cv.store.State()
-			hasMsgs = len(st.Messages) > 0 || len(st.Sending) > 0
-		}
-		k := capsuleKey{
-			hasMessages: hasMsgs,
-			theme:       currentTheme(c),
-			locale:      c.Locale(),
-		}
-		if t == nil {
-			return k
-		}
-		k.agent = t.Agent
-		k.status = a.cardDisplayStatus(*t)
-		return k
-	}, func(k capsuleKey) {
-		if k.agent == "" {
-			return
-		}
-		_, p := curPalette()
-		_, liveTerm := a.findTerminal(termID)
-		if liveTerm == nil {
-			return
-		}
-		ui.Watch(cv.toolsSig.Get, func(on, _ bool) {
-			if cv.tools == on {
-				return
-			}
-			cv.tools = on
-			// 全局切换「展开工具 / 收起工具」时清理单组工具覆写，使所有工具组一致响应全局开关；保留思考组折叠态。
-			for fid := range cv.opened {
-				if strings.Contains(fid, "#k") {
-					delete(cv.opened, fid)
-				}
-			}
-			if cv.listEl != nil && cv.listEl.Valid() {
-				cv.listEl.HoldPlace()
-			}
-			a.markCardViewDirty()
-		})
-		ui.Row().Key("card-capsule-wrap").Style(
-			style.Position(style.Absolute),
-			style.Top(12),
-			style.Left(48),
-			style.Right(64),
-			style.Justify(style.Center),
-		).PassThrough(true).Children(func() {
-			h := sz(28)
-			pill := ui.Row().Key("card-status-capsule").Style(
-				style.Height(h),
-				style.Padding(0, 12),
-				style.Gap(8),
-				style.Radius(full(h)),
-				style.Background(p.raised),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
-				style.Align(style.Center),
-				style.MaxWidth(style.Percent(100)),
-				style.Shrink(1),
-				style.MinWidth(0),
-			)
-			elevFloat(pill)
-			pill.Children(func() {
-				a.cardStatusChip(*liveTerm, k.status)
-				a.chatCapsuleLiveStatus(cv)
-				smallText("·", p.faint)
-				smallText(agentTitle(liveTerm.Agent), style.Palette.TextMuted, style.SingleLine(true), style.NoShrink(true))
-				if k.hasMessages {
-					smallText("·", p.faint)
-					a.cardToolsCapsuleToggle(cv)
-				}
-				smallText("·", p.faint)
-				a.cardViewSegmentedToggle(termID)
-			})
-		})
-	})
-}
-
-// chatCapsuleLiveStatus 独立订阅 chatLiveSig 渲染实时状态短句，不触碰列表或全局信号。
-func (a *app) chatCapsuleLiveStatus(cv *sessionCardView) {
-	ui.DynamicOn(func() string {
-		a.sigs.chatLiveSig().Get()
-		if !cv.usingChatStore() {
-			return ""
-		}
-		return oneLine(cv.store.Live().StatusLine)
-	}, func(line string) {
-		if line == "" {
-			return
-		}
-		_, p := curPalette()
-		smallText("·", p.faint)
-		smallText(line, style.Palette.TextMuted, style.SingleLine(true), style.MaxWidth(220)).Tooltip(line)
-	})
 }
 
 // cardStreamFloatingFooter 把阅读区底部的「回到底部」胶囊与流式实时草稿卡归入同一纵向栈，
@@ -1062,37 +1001,6 @@ func (a *app) chatLiveDraftCard(c *ui.Context, cv *sessionCardView) {
 	})
 }
 
-func (a *app) cardToolsCapsuleToggle(cv *sessionCardView) {
-	ui.DynamicOn(func() bool {
-		return cv.toolsSig.Get()
-	}, func(on bool) {
-		_, p := curPalette()
-		m := L()
-		label := m.CardExpandTools()
-		col := style.Palette.TextMuted
-		if on {
-			label = m.CardCollapseTools()
-			col = style.Palette.Accent
-		}
-		btn := ui.Row().Key("card-tools-toggle").Style(
-			style.Height(sz(20)),
-			style.Padding(0, 6),
-			style.Radius(rSmall),
-			style.Align(style.Center),
-			style.Background(style.Transparent),
-			style.Hover(style.Background(p.wash)),
-			hoverColorTransition,
-		).Role(ui.RoleButton).Label(label).Tooltip(m.HistoryShowToolCalls())
-		pressable(btn)
-		btn.Children(func() {
-			smallText(label, col, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-		})
-		btn.OnClick(func() {
-			cv.toolsSig.Set(!cv.toolsSig.Peek())
-		})
-	})
-}
-
 func (a *app) cardDisplayStatus(term terminalInfo) string {
 	if !term.Running {
 		return "exited"
@@ -1104,38 +1012,6 @@ func (a *app) cardDisplayStatus(term terminalInfo) string {
 		return term.AgentState.Status
 	}
 	return agent.StatusIdle
-}
-
-func (a *app) cardStatusChip(term terminalInfo, status string) {
-	_, p := curPalette()
-	m := L()
-	var label string
-	var col style.Color
-	switch status {
-	case agent.StatusWorking:
-		label, col = m.CardStatusWorking(), style.Palette.Accent
-	case agent.StatusWaiting:
-		label, col = m.TermPending(), p.honey
-	case statusTasks:
-		label, col = m.CardStatusWaitingTasks(), style.Palette.TextMuted
-	case statusBackground:
-		label, col = m.CardStatusBackground(), style.Palette.TextMuted
-	case "exited":
-		label, col = m.CardStatusExited(), style.Palette.TextMuted
-	default:
-		label, col = m.CardStatusDone(), p.sage
-	}
-	ui.Row().Key("card-status").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		switch status {
-		case agent.StatusWorking, agent.StatusWaiting, statusTasks, statusBackground:
-			a.statusIcon(term.ID, status, smallIcon())
-		case "exited":
-			styledIcon(iconHexLost, smallIcon(), style.Palette.TextMuted)
-		default:
-			styledIcon(iconHexOutline, smallIcon(), p.sage)
-		}
-		smallText(label, col, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-	})
 }
 
 // cardTranscriptBody 渲染满屏居中结构化阅读流：
@@ -1390,192 +1266,63 @@ type chatFlatEntry struct {
 	role       string // user | assistant | reasoning | tool | system
 	text       string
 	images     []string
-	toolName   string
-	isError    bool
 	atUnixNano int64
 }
 
-func flattenChatMessages(st *chatStoreState) []chatFlatEntry {
-	if st == nil || len(st.Messages) == 0 {
-		return nil
+func chatToolOpenFingerprint(cv *sessionCardView, g *chatStepGroup) uint64 {
+	if cv == nil || g == nil || len(cv.toolOpened) == 0 {
+		return 0
 	}
-	out := make([]chatFlatEntry, 0, len(st.Messages))
-	for _, m := range st.Messages {
-		var atNano int64
-		if m.Timestamp != nil && *m.Timestamp != 0 {
-			atNano = time.UnixMilli(*m.Timestamp).UnixNano()
+	h := fnv.New64a()
+	for _, it := range g.Items {
+		key := it.ID
+		if it.Kind == "reasoning" {
+			key = "think:" + it.ID
 		}
-		if len(m.Blocks) == 0 {
-			continue
-		}
-		// Codex 等源会把推理或工具直接写成顶层 role；其余源把块混在 assistant 消息内。
-		var textBuf []string
-		var imgBuf []string
-		firstSegIdx := -1
-		flushText := func() {
-			if len(textBuf) == 0 && len(imgBuf) == 0 {
-				return
-			}
-			joined := strings.TrimSpace(strings.Join(textBuf, "\n\n"))
-			imgs := slices.Clone(imgBuf)
-			segIdx := firstSegIdx
-			textBuf = textBuf[:0]
-			imgBuf = imgBuf[:0]
-			firstSegIdx = -1
-			if joined == "" && len(imgs) == 0 {
-				return
-			}
-			role := m.Role
-			if role == "" {
-				role = "assistant"
-			}
-			id := m.ID
-			if segIdx > 0 {
-				id = m.ID + "#t" + strconv.Itoa(segIdx)
-			}
-			shownID := id
-			if role == "user" && segIdx == 0 {
-				shownID = st.ShownAs(m.ID)
-			}
-			out = append(out, chatFlatEntry{
-				id:         shownID,
-				origID:     id,
-				msgID:      m.ID,
-				role:       role,
-				text:       joined,
-				images:     imgs,
-				atUnixNano: atNano,
-			})
-		}
-
-		for bi, b := range m.Blocks {
-			switch {
-			case b.Type == "reasoning" || (m.Role == "reasoning" && b.Type == "text"):
-				flushText()
-				txt := strings.TrimSpace(b.Text)
-				if txt == "" {
-					continue
-				}
-				// 无条件带 #r<bi> 后缀，流式单块增长为多块时行键保持稳定不弹回折叠态。
-				id := m.ID + "#r" + strconv.Itoa(bi)
-				out = append(out, chatFlatEntry{
-					id:         id,
-					origID:     id,
-					msgID:      m.ID,
-					role:       "reasoning",
-					text:       txt,
-					atUnixNano: atNano,
-				})
-			case b.Type == "tool-call" || b.Type == "tool-result" || (m.Role == "tool" && b.Type == "text"):
-				flushText()
-				txt := formatChatToolBlock(b)
-				if txt == "" {
-					continue
-				}
-				id := m.ID + "#k" + strconv.Itoa(bi)
-				out = append(out, chatFlatEntry{
-					id:         id,
-					origID:     id,
-					msgID:      m.ID,
-					role:       "tool",
-					text:       txt,
-					toolName:   b.Name,
-					isError:    b.IsError,
-					atUnixNano: atNano,
-				})
-			case b.Type == "image-ref":
-				ref := cmp.Or(strings.TrimSpace(b.Path), strings.TrimSpace(b.URL))
-				if ref != "" {
-					if firstSegIdx < 0 {
-						firstSegIdx = bi
-					}
-					imgBuf = append(imgBuf, ref)
-				}
-			default:
-				if txt := strings.TrimSpace(b.Text); txt != "" {
-					if firstSegIdx < 0 {
-						firstSegIdx = bi
-					}
-					textBuf = append(textBuf, txt)
-				}
+		if ov, ok := cv.toolOpened[key]; ok {
+			_, _ = h.Write([]byte(key))
+			if ov {
+				_, _ = h.Write([]byte{1})
+			} else {
+				_, _ = h.Write([]byte{2})
 			}
 		}
-		flushText()
 	}
-	return out
+	return h.Sum64()
 }
 
-func formatChatToolBlock(b history.ChatBlock) string {
-	switch b.Type {
-	case "tool-call":
-		summary := summarizeToolInput(b.Input)
-		name := strings.TrimSpace(b.Name)
-		switch {
-		case name != "" && summary != "":
-			return name + ": " + summary
-		case name != "":
-			return name
-		default:
-			return summary
-		}
-	case "tool-result":
-		out := strings.TrimSpace(b.Output)
-		if out == "" && b.IsError {
-			return "error"
-		}
-		return out
-	default:
-		return strings.TrimSpace(b.Text)
+func chatChangedFileOpenFingerprint(cv *sessionCardView, turnID string, files []chatChangedFile) uint64 {
+	if cv == nil || len(cv.changedFileOpen) == 0 || len(files) == 0 {
+		return 0
 	}
-}
-
-func summarizeToolInput(raw json.RawMessage) string {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
-		return ""
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err == nil && len(obj) > 0 {
-		for _, k := range []string{"command", "cmd", "file_path", "path", "pattern", "query", "url", "prompt"} {
-			v, ok := obj[k]
-			if !ok || v == nil {
-				continue
-			}
-			switch val := v.(type) {
-			case string:
-				if s := strings.TrimSpace(val); s != "" {
-					return s
-				}
-			case []any:
-				parts := make([]string, 0, len(val))
-				for _, elem := range val {
-					if s, ok := elem.(string); ok && s != "" {
-						parts = append(parts, s)
-					}
-				}
-				if len(parts) > 0 {
-					return strings.Join(parts, " ")
-				}
-			}
+	h := fnv.New64a()
+	for _, f := range files {
+		key := turnID + "|" + f.Path
+		if cv.changedFileOpen[key] {
+			_, _ = h.Write([]byte(key))
+			_, _ = h.Write([]byte{1})
 		}
 	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
-		return strings.TrimSpace(s)
-	}
-	return trimmed
-}
-
-func (cv *sessionCardView) foldExpanded(foldID, role string) bool {
-	if ov, has := cv.opened[foldID]; has {
-		return ov
-	}
-	return role == "tool" && cv.tools
+	return h.Sum64()
 }
 
 func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Theme, loc string) []cardTranscriptRow {
 	st := cv.store.State()
-	entries := flattenChatMessages(&st)
+	turnActive := a.chatTerminalTurnActive(termID)
+	cacheKey := chatModelCacheKey{
+		gen:         st.Generation,
+		prependSeq:  st.PrependSeq,
+		appendCount: st.AppendCount,
+		endOffset:   st.EndOffset,
+		msgCount:    len(st.Messages),
+		turnActive:  turnActive,
+	}
+	if cv.chatModel == nil || cv.chatModelKey != cacheKey {
+		cv.chatModel = buildChatTranscriptModel(&st, turnActive)
+		cv.chatModelKey = cacheKey
+	}
+	model := cv.chatModel
+
 	mdSz := a.mdSize()
 	ag := st.Agent
 	if ag == "" {
@@ -1584,7 +1331,7 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 		}
 	}
 	sKey := ag + ":" + cmp.Or(st.SessionID, st.TranscriptPath, termID)
-	rows := make([]cardTranscriptRow, 0, len(entries)+len(st.Sending)+2)
+	rows := make([]cardTranscriptRow, 0, len(model.Nodes)+len(st.Sending)+2)
 
 	if st.HasMore {
 		rows = append(rows, cardTranscriptRow{
@@ -1596,73 +1343,70 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 		})
 	}
 
-	for i := 0; i < len(entries); {
-		e := entries[i]
-		if e.role == "reasoning" || e.role == "tool" {
-			j := i + 1
-			for j < len(entries) && entries[j].role == e.role {
-				j++
+	for _, node := range model.Nodes {
+		if node.IsSteps && node.Group != nil {
+			g := node.Group
+			live := turnActive && g.ID == model.LastGroup && len(st.Sending) == 0
+			exp, chosen := cv.opened[g.ID]
+			toolOpenSig := chatToolOpenFingerprint(cv, g)
+			var turnEndSig uint64
+			var changedOpen bool
+			if end, ok := model.TurnEnds[g.ID]; ok {
+				turnEndSig = chatTurnEndFingerprint(end)
+				changedOpen = cv.changedOpen[end.TurnID]
+				toolOpenSig ^= chatChangedFileOpenFingerprint(cv, end.TurnID, end.Files)
 			}
-			foldID := e.origID
-			expanded := cv.foldExpanded(foldID, e.role)
 			rows = append(rows, cardTranscriptRow{
-				id:         foldID,
-				origID:     foldID,
-				msgID:      e.msgID,
-				kind:       cardRowFold,
-				isTools:    true,
-				role:       e.role,
-				toolCount:  j - i,
-				expanded:   expanded,
-				opened:     expanded,
-				agent:      ag,
-				sessionKey: sKey,
-				mdSize:     mdSz,
-				theme:      th,
-				locale:     loc,
+				id:          g.ID,
+				origID:      g.ID,
+				msgID:       g.MsgID,
+				kind:        cardRowStepGroup,
+				expanded:    exp,
+				opened:      chosen,
+				working:     live,
+				changedOpen: changedOpen,
+				stepSig:     chatStepGroupFingerprint(g),
+				toolOpenSig: toolOpenSig,
+				turnEndSig:  turnEndSig,
+				agent:       ag,
+				sessionKey:  sKey,
+				mdSize:      mdSz,
+				theme:       th,
+				locale:      loc,
 			})
-			if expanded {
-				for k := i; k < j; k++ {
-					item := entries[k]
-					rows = append(rows, cardTranscriptRow{
-						id:         item.id,
-						origID:     item.origID,
-						msgID:      item.msgID,
-						kind:       cardRowEntry,
-						role:       item.role,
-						text:       item.text,
-						toolName:   item.toolName,
-						isError:    item.isError,
-						atUnixNano: item.atUnixNano,
-						agent:      ag,
-						sessionKey: sKey,
-						mdSize:     mdSz,
-						theme:      th,
-						locale:     loc,
-					})
-				}
-			}
-			i = j
 			continue
 		}
+		e := node.Entry
 		flash := cv.flashMsgID != "" && e.msgID == cv.flashMsgID && time.Now().Before(cv.flashUntil)
+		var turnEndSig uint64
+		var changedOpen bool
+		var fileOpenSig uint64
+		if e.role != "user" {
+			if end, ok := model.TurnEnds[e.origID]; ok {
+				turnEndSig = chatTurnEndFingerprint(end)
+				changedOpen = cv.changedOpen[end.TurnID]
+				fileOpenSig = chatChangedFileOpenFingerprint(cv, end.TurnID, end.Files)
+			}
+		}
 		rows = append(rows, cardTranscriptRow{
-			id:         e.id,
-			origID:     e.origID,
-			msgID:      e.msgID,
-			kind:       cardRowEntry,
-			role:       e.role,
-			text:       e.text,
-			imagePaths: strings.Join(e.images, "\x00"),
-			atUnixNano: e.atUnixNano,
-			flash:      flash,
-			agent:      ag,
-			sessionKey: sKey,
-			mdSize:     mdSz,
-			theme:      th,
-			locale:     loc,
+			id:          e.id,
+			origID:      e.origID,
+			msgID:       e.msgID,
+			kind:        cardRowEntry,
+			role:        e.role,
+			text:        e.text,
+			imagePaths:  strings.Join(e.images, "\x00"),
+			atUnixNano:  e.atUnixNano,
+			flash:       flash,
+			changedOpen: changedOpen,
+			turnEndSig:  turnEndSig,
+			toolOpenSig: fileOpenSig,
+			agent:       ag,
+			sessionKey:  sKey,
+			mdSize:      mdSz,
+			theme:       th,
+			locale:      loc,
 		})
-		i++
 	}
 
 	for _, s := range st.Sending {
@@ -1693,44 +1437,6 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 		})
 	}
 	return rows
-}
-
-func (a *app) chatFoldButton(cv *sessionCardView, key, foldID, role string, rotated bool, lead *ui.SVG, label string) ui.Element {
-	_, p := curPalette()
-	row := ui.Row().Key(key).Style(
-		style.Height(sz(26)),
-		style.Padding(0, 8),
-		style.Gap(6),
-		style.Radius(rRow),
-		style.Align(style.Center),
-		style.Background(style.Transparent),
-		style.Hover(style.Background(p.wash)),
-		hoverColorTransition,
-	).Role(ui.RoleButton).Label(label)
-	row.Children(func() {
-		if lead != nil {
-			styledIcon(lead, fsSmall, p.faint)
-		}
-		mutedText(label, style.FontWeight(style.Weight(fwMedium)))
-		a.chevronIcon("chat-fold:"+foldID, rotated, fsSmall, p.faint)
-	})
-	row.OnClick(func() {
-		if cv.opened == nil {
-			cv.opened = map[string]bool{}
-		}
-		next := !cv.foldExpanded(foldID, role)
-		defaultOpen := role == "tool" && cv.tools
-		if next == defaultOpen {
-			delete(cv.opened, foldID)
-		} else {
-			cv.opened[foldID] = next
-		}
-		if cv.listEl != nil && cv.listEl.Valid() {
-			cv.listEl.HoldPlace()
-		}
-		a.markCardViewDirty()
-	})
-	return row
 }
 
 func (cv *sessionCardView) chatMarkdown(msgID, text string) []mdBlock {
@@ -1840,20 +1546,17 @@ func (a *app) renderChatImageRefs(termID string, cv *sessionCardView, joined str
 }
 
 func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTranscriptRow) {
-	if it.kind == cardRowFold {
-		a.transcriptColumn(func() {
-			if it.role == "reasoning" {
-				a.chatFoldButton(cv, "think", it.id, it.role, it.expanded, iconSparkles, L().HistoryRoleReasoning()).
-					Style(style.AlignSelf(style.Start))
-				return
+	if it.kind == cardRowStepGroup {
+		if cv.chatModel != nil {
+			if g := cv.chatModel.Groups[it.id]; g != nil {
+				a.renderChatStepGroup(termID, cv, g, it.working)
 			}
-			a.chatFoldButton(cv, "tools", it.id, it.role, it.expanded, iconTerminal, L().HistoryToolCalls(it.toolCount)).
-				Style(style.AlignSelf(style.Start))
-		})
+		}
 		return
 	}
 
 	t, p := curPalette()
+	m := L()
 	var at time.Time
 	if it.atUnixNano != 0 {
 		at = time.Unix(0, it.atUnixNano)
@@ -1870,99 +1573,103 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 			if it.flash {
 				bg = soft(t, p.honey)
 			}
-			border := p.line
-			if it.unconfirmed {
-				border = p.honey
-			}
-			box := ui.Column().Style(
-				style.AlignSelf(style.End),
-				style.MaxWidth(a.transcriptWidth()*0.8),
-				style.Padding(12, 16),
-				style.Gap(6),
-				style.Radius(rCard),
-				style.Background(bg),
-				style.BorderWidth(hairline),
-				style.BorderColor(border),
-			)
-			if !at.IsZero() {
-				box.Tooltip(L().AppDateTime(at.Local()))
-			}
-			box.Children(func() {
-				if text != "" {
-					ui.Text(text).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
-				}
-				if it.imagePaths != "" {
-					a.renderChatImageRefs(termID, cv, it.imagePaths)
-				}
+			copyKey := "user:" + it.id
+			hovSig := ui.NewSignal(false)
+			wrap := ui.Column().Style(style.Width(style.Fill), style.Align(style.End), style.Gap(4))
+			wrap.OnHover(func(in bool) { hovSig.Set(in) })
+			wrap.Children(func() {
+				box := ui.Column().Style(
+					style.AlignSelf(style.End),
+					style.MaxWidth(a.transcriptWidth()*0.82),
+					style.Padding(8, 12),
+					style.Gap(6),
+					style.Radius(rCard),
+					style.Background(bg),
+				)
 				if it.unconfirmed {
-					m := L()
-					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-						smallText(m.CardUnconfirmedSend(), p.honey)
-						pressable(compactButton(m.ChatResendEnter())).Key("chat-resend-enter-" + it.id).OnClick(func() {
-							a.resendChatEnter(termID, cv)
+					box.Style(style.BorderWidth(hairline), style.BorderColor(p.honey))
+				}
+				if !at.IsZero() {
+					box.Tooltip(m.AppDateTime(at.Local()))
+				}
+				box.Children(func() {
+					if text != "" {
+						ui.Text(text).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
+					}
+					if it.imagePaths != "" {
+						a.renderChatImageRefs(termID, cv, it.imagePaths)
+					}
+					if it.unconfirmed {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							smallText(m.CardUnconfirmedSend(), p.honey)
+							pressable(compactButton(m.ChatResendEnter())).Key("chat-resend-enter-" + it.id).OnClick(func() {
+								a.resendChatEnter(termID, cv)
+							})
+							pressable(compactButton(m.CardHandleInTerminal())).Key("chat-unconfirmed-term-" + it.id).OnClick(func() {
+								a.setCardMode(termID, false)
+							})
 						})
-						pressable(compactButton(m.CardHandleInTerminal())).Key("chat-unconfirmed-term-" + it.id).OnClick(func() {
-							a.setCardMode(termID, false)
+					}
+				})
+
+				if text != "" && !it.sending {
+					ui.Row().Key("user-acts-"+it.id).Style(
+						style.Height(compactBox()),
+						style.Gap(2),
+						style.Align(style.Center),
+						style.Opacity(func() float32 {
+							if hovSig.Get() || (cv.copiedSig != nil && cv.copiedSig.Get() == copyKey) {
+								return 1
+							}
+							return 0
+						}),
+						hoverColorTransition,
+					).Children(func() {
+						if !at.IsZero() {
+							smallText(m.AppTime(at.Local()), p.faint, style.FontFeatures("tnum"), style.Margin(0, 4, 0, 0)).
+								Tooltip(m.AppDateTime(at.Local()))
+						}
+						chatActionIconButton(iconReply, m.ChatActionQuote(), p.faint).Key("user-quote-" + it.id).OnClick(func() {
+							a.addChatQuote(termID, cv, text)
+						})
+						ui.DynamicOn(func() bool {
+							return cv.copiedSig != nil && cv.copiedSig.Get() == copyKey
+						}, func(copied bool) {
+							cpIcon, cpCol, cpTip := iconCopy, p.faint, m.ChatActionCopy()
+							if copied {
+								cpIcon, cpCol, cpTip = iconCheck, p.sage, m.ChatActionCopied()
+							}
+							chatActionIconButton(cpIcon, cpTip, cpCol).Key("user-copy-" + it.id).OnClick(func() {
+								a.copyChatText(cv, copyKey, text)
+							})
 						})
 					})
 				}
-			})
-
-		case "reasoning":
-			row := ui.Row().Style(style.Padding(6, 12), style.Gap(12), style.Radius(rControl), style.Align(style.Stretch))
-			row.Children(func() {
-				accentBar(2, p.line)
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-					ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.55)).Selectable()
-				})
-			})
-
-		case "tool":
-			card := ui.Column().Style(
-				style.Padding(8, 12),
-				style.Gap(6),
-				style.Radius(rControl),
-				style.Background(p.code),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
-			)
-			card.Children(func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					styledIcon(iconTerminal, fsSmall, p.faint)
-					label := cmp.Or(it.toolName, L().HistoryRoleTool())
-					smallText(label, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)))
-					ui.Spacer()
-					if !at.IsZero() {
-						smallText(L().AppDateTime(at.Local()), p.faint, style.FontFeatures("tnum"))
-					}
-				})
-				textCol := style.Palette.TextMuted
-				if it.isError {
-					textCol = p.honey
-				}
-				ui.Text(text).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(textCol), style.MaxLines(6), style.LineHeight(1.45)).Selectable()
 			})
 
 		case "assistant":
-			box := ui.Column().Style(style.Padding(8, 4), style.Gap(8), style.Radius(rCard))
+			var end chatTurnEnd
+			hasEnd := false
+			if cv.chatModel != nil {
+				end, hasEnd = cv.chatModel.TurnEnds[it.origID]
+			}
+			hovSig := ui.NewSignal(false)
+			box := ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(4, 2), style.Gap(8))
+			if hasEnd {
+				box.OnHover(func(in bool) { hovSig.Set(in) })
+			}
 			box.Children(func() {
 				if text != "" {
-					ui.Column().Selectable().Children(func() {
-						mdView{size: a.mdSize(), imgs: a.chatImagesFor(termID, cv)}.page(cv.chatMarkdown(it.origID, text))
+					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0)).Selectable().Children(func() {
+						mdView{size: a.mdSize(), thinRule: true, imgs: a.chatImagesFor(termID, cv)}.page(cv.chatMarkdown(it.origID, text))
 					})
 				}
 				if it.imagePaths != "" {
 					a.renderChatImageRefs(termID, cv, it.imagePaths)
 				}
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					if it.agent != "" {
-						agentTile(it.agent, smallIcon())
-					}
-					smallText(roleName(L(), it.role, it.agent), p.faint, style.FontWeight(style.Weight(fwMedium)))
-					if !at.IsZero() {
-						smallText(L().AppDateTime(at.Local()), p.faint, style.FontFeatures("tnum"))
-					}
-				})
+				if hasEnd {
+					a.renderChatTurnFooter(termID, cv, end, hovSig)
+				}
 			})
 
 		default:

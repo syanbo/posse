@@ -236,11 +236,12 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 	if err := tt.Click(flipToCardLabel); err != nil {
 		t.Fatalf("click right-side session capsule flip button: %v", err)
 	}
+	stepLabel := m.ChatStepsRanCommand(1)
 	waitCard(t, a, tt, "real daemon B-side loaded", func() bool {
 		return a.isCardMode(agentTerm.ID) &&
 			tt.HasText("请分析 session_card 渲染性能并给出结论") &&
 			tt.HasText("func flipCardMode(ok bool) bool { return ok }") &&
-			tt.HasText(m.HistoryToolCalls(2))
+			tt.HasText(stepLabel)
 	})
 	if a.panes[0] != origView {
 		t.Fatal("flipping to B-side recreated real termView")
@@ -302,9 +303,9 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 		t.Fatalf("real incremental refresh bumped global rev: %d -> %d", beforeRev, got)
 	}
 
-	// 在增量刷新之后点击旧工具调用折叠条，验证能展开且显示真实工具命令
-	if err := tt.Click(m.HistoryToolCalls(2)); err != nil {
-		t.Fatalf("click tool fold button after real refresh: %v", err)
+	// 在增量刷新之后点击旧步骤组折叠条，验证能展开且显示真实工具命令
+	if err := tt.Click(stepLabel); err != nil {
+		t.Fatalf("click step fold button after real refresh: %v", err)
 	}
 	waitCard(t, a, tt, "tool calls expanded after real refresh", func() bool {
 		return tt.HasText("go test ./internal/app -run TestSessionCard")

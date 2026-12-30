@@ -252,9 +252,12 @@ func TestSessionCardTranscriptFoldRefreshAndScroll(t *testing.T) {
 	cv := a.cardViews["t1"]
 	m := locales.In("zh-Hans")
 
-	// 顶部展示工作中状态与工具开关
+	// 底部 WorkingBar 展示工作中状态，顶部标签栏展示「对话 | 终端」切换开关
 	if !tt.HasText(m.CardStatusWorking()) {
-		t.Fatalf("expected working status in header, texts=%v", tt.Texts())
+		t.Fatalf("expected working status in working bar, texts=%v", tt.Texts())
+	}
+	if !tt.HasText(m.CardViewTabChat()) || !tt.HasText(m.CardViewTabTerminal()) {
+		t.Fatalf("expected top tab bar view toggle, texts=%v", tt.Texts())
 	}
 
 	// 滚到顶部，让用户提问、折叠工具调用组与代码块进入视野
@@ -285,31 +288,6 @@ func TestSessionCardTranscriptFoldRefreshAndScroll(t *testing.T) {
 	}
 	if got := a.sigs.cardViewSig().Peek(); got <= beforeCard {
 		t.Fatalf("clicking fold button did not bump cardViewSig: %d -> %d", beforeCard, got)
-	}
-
-	// 切换顶部浮动胶囊「展开工具 / 收起工具」同样仅推进局部 cardViewSig，不触发全局 rev 增长
-	beforeRev = a.sigs.ensure().Peek()
-	beforeCard = a.sigs.cardViewSig().Peek()
-	if err := tt.Click(m.CardExpandTools()); err != nil {
-		t.Fatalf("click expand tools toggle: %v", err)
-	}
-	settle(tt)
-	if !cv.tools {
-		t.Fatal("expand tools toggle did not enable tools")
-	}
-	if got := a.sigs.ensure().Peek(); got != beforeRev {
-		t.Fatalf("toggling expand tools bumped global rev: %d -> %d", beforeRev, got)
-	}
-	if got := a.sigs.cardViewSig().Peek(); got <= beforeCard {
-		t.Fatalf("toggling expand tools did not bump cardViewSig: %d -> %d", beforeCard, got)
-	}
-	// 恢复收起工具全显，验证单独展开的组仍保持展开态
-	if err := tt.Click(m.CardCollapseTools()); err != nil {
-		t.Fatalf("click collapse tools toggle: %v", err)
-	}
-	settle(tt)
-	if cv.tools || !cv.detail.opened[2] {
-		t.Fatalf("expected tools=false and opened[2]=true, got tools=%v opened=%v", cv.tools, cv.detail.opened[2])
 	}
 
 	// 等图片加载完成，记下滚动位置与解析缓存指针

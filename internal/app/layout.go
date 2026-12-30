@@ -1823,7 +1823,7 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 	seg.Children(func() {
 		scroll := a.tabScrollState(w.ID + ":" + col.id)
 		strip := fadeHorizontalEdges(
-			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Shrink(1), style.MinWidth(0), style.Height(titleHeight()), style.AlignSelf(style.Start), style.Align(style.Start)).Key("tabs").TrackScroll(scroll).Scrollbars(false),
+			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Shrink(1), style.MinWidth(sz(72)), style.Height(titleHeight()), style.AlignSelf(style.Start), style.Align(style.Start)).Key("tabs").TrackScroll(scroll).Scrollbars(false),
 			scroll, bandBg,
 		)
 		// 文件栏滑进来、窗口变窄之后，当前标签可能被挤到外面：监听真实布局宽度变化后直接滚回视野。
@@ -1904,6 +1904,14 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 				a.markDirty()
 			}
 		})
+		if !previewing && isTermKey(col.active) {
+			if term, ok := terms[col.active]; ok && canFlipCardMode(&term) {
+				compactToggle := i < maxColumns && a.cellSize[i].X > 0 && (a.cellSize[i].X < 460 || (corner && a.cellSize[i].X < 560))
+				ui.Row().Style(style.NoShrink(true), style.Align(style.Center), style.Margin(0, 4, 0, 0)).Children(func() {
+					a.paneCardModeToggle(term.ID, compactToggle)
+				})
+			}
+		}
 		if corner {
 			ui.Row().Style(style.NoShrink(true), style.Align(style.Center)).Children(func() { a.tabBarButtons(w) })
 		}

@@ -237,7 +237,8 @@ func TestSessionChatM3ComposerSendInterruptStopDraftAndMultilineGuard(t *testing
 
 	a.setCardMode("t1", true)
 	waitCard(t, a, tt, "M3 chat view loaded", func() bool {
-		return tt.HasText("第一轮回答") && tt.HasText(locales.In("zh-Hans").ChatComposerSend())
+		_, hasSend := tt.Find(locales.In("zh-Hans").ChatComposerSend())
+		return tt.HasText("第一轮回答") && hasSend
 	})
 	waitCond(t, "M3 subscriber connected", func() bool {
 		srv.mu.Lock()
@@ -308,14 +309,14 @@ func TestSessionChatM3ComposerSendInterruptStopDraftAndMultilineGuard(t *testing
 		t.Fatalf("multiline send without bracketed paste should be rejected locally, got %d requests", sentCount)
 	}
 
-	// 4. Agent 工作中：展示「停止」与「中断并发送」，点击各自下发 Escape / StopFirst=true
+	// 4. Agent 工作中：上方 WorkingBar 展示轻量「停止」，点击下发 Escape；⌘Enter / stopFirst 下发 StopFirst=true
 	w.Terminals[0].AgentState.Status = agent.StatusWorking
 	a.markDirty()
 	cv.comp.text = "打断改做另一件事"
 	cv.comp.textSig.Set("打断改做另一件事")
 	cv.bumpComp()
-	waitCard(t, a, tt, "working actions visible", func() bool {
-		return tt.HasText(m.ChatComposerStop()) && tt.HasText(m.ChatComposerInterruptSend())
+	waitCard(t, a, tt, "working bar stop visible", func() bool {
+		return tt.HasText(m.ChatComposerStop())
 	})
 	if err := tt.Click(m.ChatComposerStop()); err != nil {
 		t.Fatalf("click stop button: %v", err)
@@ -325,13 +326,11 @@ func TestSessionChatM3ComposerSendInterruptStopDraftAndMultilineGuard(t *testing
 		defer srv.mu.Unlock()
 		return len(srv.sentReqs) == 2 && len(srv.sentReqs[1].Keys) == 1 && srv.sentReqs[1].Keys[0] == "Escape"
 	})
-	if err := tt.Click(m.ChatComposerInterruptSend()); err != nil {
-		t.Fatalf("click interrupt & send: %v", err)
-	}
+	a.sendChatComposer("t1", cv, true)
 	waitCard(t, a, tt, "stopFirst send dispatched", func() bool {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
-		return len(srv.sentReqs) == 3 && srv.sentReqs[2].StopFirst && srv.sentReqs[2].Text == "打断改做另一件事"
+		return !cv.comp.sending && len(srv.sentReqs) == 3 && srv.sentReqs[2].StopFirst && srv.sentReqs[2].Text == "打断改做另一件事"
 	})
 
 	// 5. Unconfirmed 滞留气泡展示「补发回车」按钮，点击下发 Keys=["Enter"]
@@ -423,7 +422,7 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 	})
 	cv := a.cardViews["t1"]
 
-	// 1. Todo 条展示、折叠与变更自动重展开
+	// 1. Todo 条默认收起成单行进度胶囊，点击展开详情，全部完成后自动折起
 	srv.push(rpc.SessionChatFrame{
 		Type: rpc.ChatFrameTodos,
 		Todos: []history.TodoItem{
@@ -431,16 +430,16 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 			{Content: "跑验收", Status: "in_progress", ActiveForm: "正在跑验收"},
 		},
 	})
-	waitCard(t, a, tt, "todo bar visible", func() bool {
-		return tt.HasText(m.ChatTodoProgress(1, 2)) && tt.HasText("正在跑验收") && tt.HasText("写单测")
+	waitCard(t, a, tt, "todo bar visible collapsed by default", func() bool {
+		return cv.todoCollapsed && tt.HasText("1/2") && tt.HasText("正在跑验收") && !tt.HasText("写单测")
 	})
 	if err := tt.Click(m.ChatTodoProgress(1, 2)); err != nil {
-		t.Fatalf("collapse todo bar: %v", err)
+		t.Fatalf("expand todo bar: %v", err)
 	}
-	waitCard(t, a, tt, "todo bar collapsed", func() bool {
-		return cv.todoCollapsed && !tt.HasText("写单测")
+	waitCard(t, a, tt, "todo bar expanded", func() bool {
+		return !cv.todoCollapsed && tt.HasText("写单测")
 	})
-	// Todo 列表更新时必须自动重新展开
+	// 全部任务完成后自动收起
 	srv.push(rpc.SessionChatFrame{
 		Type: rpc.ChatFrameTodos,
 		Todos: []history.TodoItem{
@@ -448,8 +447,8 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 			{Content: "跑验收", Status: "completed"},
 		},
 	})
-	waitCard(t, a, tt, "todo bar auto reopened on update", func() bool {
-		return !cv.todoCollapsed && tt.HasText(m.ChatTodoAllDone()) && tt.HasText("写单测")
+	waitCard(t, a, tt, "todo bar auto collapsed when all done", func() bool {
+		return cv.todoCollapsed && tt.HasText(m.ChatTodoAllDone()) && tt.HasText("2/2")
 	})
 
 	// 2. 权限审批卡：验证 allow_round 与 allow_session 正交门控、Workspace 展示、压制非 hook 等待卡、多挂起时他端裁决回显与空 Behavior 本地化
@@ -524,8 +523,8 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 			Bracketed:   true,
 		},
 	})
-	waitCard(t, a, tt, "read-only model chip visible", func() bool {
-		return tt.HasText("claude-opus-5 · high · 42%")
+	waitCard(t, a, tt, "read-only model chip and context meter visible", func() bool {
+		return tt.HasText("claude-opus-5 · high") && tt.HasText("84k")
 	})
 
 	// 4. 斜杠命令补全弹层
@@ -709,7 +708,7 @@ func TestSessionChatM3ReviewRegressions(t *testing.T) {
 	// P1-1: 在途失败且用户已敲入新字时合并恢复正文不丢稿
 	cv.comp.text = "新写的一句"
 	cv.comp.textSig.Set("新写的一句")
-	a.finishChatSendError(a.request(), "t1", cv, store, "", "前序失败消息", nil, rpc.Errorf(rpc.CodeInternal, "boom"))
+	a.finishChatSendError(a.request(), "t1", cv, store, "", "前序失败消息", nil, nil, rpc.Errorf(rpc.CodeInternal, "boom"))
 	a.runPending()
 	if cv.comp.text != "前序失败消息\n新写的一句" {
 		t.Fatalf("finishChatSendError lost draft on concurrent edit: got %q", cv.comp.text)

@@ -1649,6 +1649,199 @@ func discComposerSurface(box ui.Element, focused bool) {
 	)
 }
 
+// chatComposerCardSurface 是对话视图底部静谧输入卡：浅色用纯白轻抬、深色用极淡前景色铺底，减少大块厚重边框感。
+func chatComposerCardSurface(box ui.Element) {
+	t, p := curPalette()
+	bg := p.raised
+	if t.Dark {
+		bg = t.Text.Alpha(0.04)
+	}
+	focusRingStyle := style.Of(
+		style.BorderColor(style.Palette.Focus),
+		style.Shadow(style.BoxShadow{Spread: focusRing - hairline, Color: style.Palette.Focus, Inset: true}),
+	)
+	box.Style(
+		style.Radius(rCard),
+		style.Background(bg),
+		style.BorderWidth(hairline),
+		style.BorderColor(p.line),
+		style.FocusWithin(focusRingStyle),
+	)
+	elevCard(box)
+}
+
+// chatDiffAddBg / chatDiffDelBg 是对话工具详情与本轮改动 Diff 行的淡绿/淡红背景色。
+func chatDiffAddBg(t *ui.Theme, p palette) style.Color {
+	if t != nil && t.Dark {
+		return p.sage.Alpha(0.14)
+	}
+	return p.sage.Alpha(0.11)
+}
+
+func chatDiffDelBg(t *ui.Theme, p palette) style.Color {
+	if t != nil && t.Dark {
+		return p.gitUntracked.Alpha(0.15)
+	}
+	return p.gitUntracked.Alpha(0.10)
+}
+
+// chatSendCircle 是对话输入卡右下角的圆形反色箭头发送钮：有输入时高对比反色，空输入时退为柔和淡底。
+func chatSendCircle(label, tip string, disabled bool) ui.Element {
+	t, p := curPalette()
+	size := compactBox()
+	bg := t.Text
+	hoverBg := t.Text.Alpha(0.85)
+	fg := t.Background
+	if disabled {
+		bg = p.fill
+		hoverBg = p.fill
+		fg = p.faint
+	}
+	btn := ui.Row().Style(
+		style.Width(size),
+		style.Height(size),
+		style.Radius(full(size)),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Background(bg),
+		style.Hover(style.Background(hoverBg)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label).Tooltip(tip).Disabled(disabled).KeepFocus()
+	btn.Children(func() {
+		styledIcon(iconArrowUp, smallIcon(), fg)
+	})
+	return pressable(btn)
+}
+
+// chatGhostStopButton 是运行状态胶囊右端的轻量幽灵停止钮，替代输入框内的红底大按钮。
+func chatGhostStopButton(label string, stopping bool) ui.Element {
+	_, p := curPalette()
+	h := sz(24)
+	btn := ui.Row().Style(
+		style.Height(h),
+		style.Padding(0, 8),
+		style.Gap(6),
+		style.Radius(full(h)),
+		style.Align(style.Center),
+		style.NoShrink(true),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(p.wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label).Disabled(stopping)
+	btn.Children(func() {
+		if stopping {
+			hexSpinner(fsSmall, style.Palette.TextMuted, label)
+			smallText(label, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+		} else {
+			sq := sz(7)
+			ui.Box().Style(
+				style.Width(sq),
+				style.Height(sq),
+				style.Radius(rSmall/2),
+				style.Background(style.Palette.Text),
+				style.NoShrink(true),
+			)
+			smallText(label, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+		}
+	})
+	return pressable(btn)
+}
+
+// chatViewTogglePill 是标签栏右侧的轻量中性「对话 | 终端」分段开关，对齐 Alma 顶栏中性滑块观感；
+// 窄分栏下自动降级为紧凑双图标分段，避免把标签滚动区挤到零宽。
+func chatViewTogglePill(key string, inChat, compact bool, chatLabel, termLabel, groupLabel, chatTip, termTip string, onSelect func(chat bool)) ui.Element {
+	t, p := curPalette()
+	trackH := sz(26)
+	segH := sz(22)
+	thumbBg := p.raised
+	if t.Dark {
+		thumbBg = p.fillHi
+	}
+	row := ui.Row().Key(key).Style(
+		style.Height(trackH),
+		style.Padding(2),
+		style.Gap(2),
+		style.Radius(rControl),
+		style.Background(p.wash),
+		style.Align(style.Center),
+		style.NoShrink(true),
+	).Role(ui.RoleRadioGroup).Label(groupLabel)
+	row.Children(func() {
+		makeSeg := func(segKey string, ic *ui.SVG, lbl, tip string, active, targetChat bool) {
+			bg := style.Transparent
+			fg := style.Palette.TextMuted
+			fw := fwBody
+			if active {
+				bg = thumbBg
+				fg = style.Palette.Text
+				fw = fwMedium
+			}
+			padX := float32(8)
+			if compact {
+				padX = 6
+			}
+			b := ui.Row().Key(segKey).Style(
+				style.Height(segH),
+				style.Padding(0, padX),
+				style.Radius(rRow),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Background(bg),
+				style.Hover(style.TextColor(style.Palette.Text)),
+				hoverColorTransition,
+			).Role(ui.RoleRadio).Checked(active).Label(lbl).Tooltip(tip)
+			if active && !t.Dark {
+				elevCard(b)
+			}
+			b.Children(func() {
+				if compact {
+					styledIcon(ic, fsSmall, fg)
+				} else {
+					smallText(lbl, fg, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.NoShrink(true))
+				}
+			})
+			pressable(b).OnClick(func() {
+				if onSelect != nil {
+					onSelect(targetChat)
+				}
+			})
+		}
+		makeSeg("seg-chat", iconChat, chatLabel, chatTip, inChat, true)
+		makeSeg("seg-term", iconTerminal, termLabel, termTip, !inChat, false)
+	})
+	return row
+}
+
+// chatActionIconButton 是轮次尾注与用户气泡悬停操作栏使用的极简圆形图标按钮。
+func chatActionIconButton(ic *ui.SVG, label string, col style.Color) ui.Element {
+	_, p := curPalette()
+	size := compactBox()
+	btn := ui.Row().Style(
+		style.Width(size),
+		style.Height(size),
+		style.Radius(full(size)),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(p.wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label).Tooltip(label)
+	btn.Children(func() {
+		styledIcon(ic, fsSmall, col)
+	})
+	return pressable(btn)
+}
+
+// chatStepRailPad / chatToolDetailIndent 是步骤时间线竖轨与展开详情对齐用的命名间距常量。
+const (
+	chatStepRailMarginLeft = 6
+	chatStepRailPadLeft    = 12
+	chatToolDetailPadLeft  = 24
+	chatDiffLineNumWidth   = 44
+)
+
 // imageOutline 给图片加一层极淡的纯黑/纯白内描边，避免带色偏的中性灰让白底/黑底图边缘显脏。
 func imageOutline(radius float32) ui.Element {
 	stroke := black.Alpha(0.1)

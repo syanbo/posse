@@ -15869,21 +15869,9 @@
   "@cardFlipToTerminal": {
     "description": "Session capsule and empty-state button label to flip back to the native PTY terminal."
   },
-  "cardExpandTools": "Expand Tools",
-  "@cardExpandTools": {
-    "description": "Compact toggle button in the floating card status capsule to expand all tool calls."
-  },
-  "cardCollapseTools": "Hide Tools",
-  "@cardCollapseTools": {
-    "description": "Compact toggle button in the floating card status capsule to collapse all tool calls."
-  },
   "cardStatusWorking": "Working",
   "@cardStatusWorking": {
     "description": "Card view status label when the active Agent is currently generating or running tools."
-  },
-  "cardStatusDone": "Done",
-  "@cardStatusDone": {
-    "description": "Card view status label when the active Agent has finished the current turn."
   },
   "cardStatusWaitingTasks": "Waiting for Tasks",
   "@cardStatusWaitingTasks": {
@@ -15892,10 +15880,6 @@
   "cardStatusBackground": "Background Task",
   "@cardStatusBackground": {
     "description": "Card view status label when the Agent is idle with background tasks still running."
-  },
-  "cardStatusExited": "Exited",
-  "@cardStatusExited": {
-    "description": "Card view status label when the underlying Agent terminal process has exited."
   },
   "cardWaitingSessionTitle": "Waiting for the first turn",
   "@cardWaitingSessionTitle": {
@@ -16143,6 +16127,144 @@
         "type": "String"
       }
     }
+  },
+  "chatViewToggleLabel": "Session view",
+  "@chatViewToggleLabel": {
+    "description": "Accessibility label for the Chat / Terminal segmented view toggle in the tab bar."
+  },
+  "chatStepsThoughtFor": "Thought for {duration}",
+  "@chatStepsThoughtFor": {
+    "description": "Collapsed thinking summary with elapsed duration.",
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "chatStepsThinking": "Thinking",
+  "@chatStepsThinking": {
+    "description": "Thinking summary while the agent is actively reasoning."
+  },
+  "chatStepsRanCommand": "{count, plural, one {ran # command} other {ran # commands}}",
+  "@chatStepsRanCommand": {
+    "description": "Step group summary clause for shell command tool calls.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatStepsEditedFile": "{count, plural, one {edited # file} other {edited # files}}",
+  "@chatStepsEditedFile": {
+    "description": "Step group summary clause for file edit or write tool calls.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatStepsReadFile": "{count, plural, one {read # file} other {read # files}}",
+  "@chatStepsReadFile": {
+    "description": "Step group summary clause for file read tool calls.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatStepsSearched": "{count, plural, one {searched once} other {searched # times}}",
+  "@chatStepsSearched": {
+    "description": "Step group summary clause for search or glob tool calls.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatStepsWeb": "{count, plural, one {looked up # page} other {looked up # pages}}",
+  "@chatStepsWeb": {
+    "description": "Step group summary clause for web search or fetch tool calls.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatStepsSubagent": "{count, plural, one {ran # subagent} other {ran # subagents}}",
+  "@chatStepsSubagent": {
+    "description": "Step group summary clause for subagent invocations.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatStepsUpdatedPlan": "updated plan",
+  "@chatStepsUpdatedPlan": {
+    "description": "Step group summary clause for todo or plan update tool calls."
+  },
+  "chatStepsOther": "{count, plural, one {# other step} other {# other steps}}",
+  "@chatStepsOther": {
+    "description": "Step group summary fallback clause for unclassified tool calls.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatStepsSep": ", ",
+  "@chatStepsSep": {
+    "description": "Separator joining multiple step summary clauses."
+  },
+  "chatWorkedFor": "Worked for {duration}",
+  "@chatWorkedFor": {
+    "description": "Centered divider label at the end of a completed assistant turn showing elapsed duration.",
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "chatChangedFiles": "Changed files",
+  "@chatChangedFiles": {
+    "description": "Accessibility label for the turn footer button showing line additions and deletions."
+  },
+  "chatDiffMoreLines": "… {count, plural, one {# more line} other {# more lines}}",
+  "@chatDiffMoreLines": {
+    "description": "Footer notice shown inside an inline chat diff box when additional lines are truncated.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatOpenFile": "Open in editor",
+  "@chatOpenFile": {
+    "description": "Tooltip for opening a changed file in the workspace editor."
+  },
+  "chatActionCopy": "Copy",
+  "@chatActionCopy": {
+    "description": "Hover action button to copy a message or turn reply."
+  },
+  "chatActionCopied": "Copied",
+  "@chatActionCopied": {
+    "description": "Feedback tooltip briefly shown after copying a message or turn reply."
+  },
+  "chatActionQuote": "Quote",
+  "@chatActionQuote": {
+    "description": "Hover action button to quote a message into the chat composer."
+  },
+  "chatStopping": "Stopping…",
+  "@chatStopping": {
+    "description": "Working bar stop button label while a stop interrupt is in flight."
+  },
+  "chatTodoDismiss": "Hide task list",
+  "@chatTodoDismiss": {
+    "description": "Tooltip for dismissing the collapsible todo bar above the chat composer."
+  },
+  "chatQuoteHeader": "Quoted",
+  "@chatQuoteHeader": {
+    "description": "Accessibility label for a pending quoted message strip above the chat composer input."
   },
   "instructionsTab": "Instructions",
   "@instructionsTab": {

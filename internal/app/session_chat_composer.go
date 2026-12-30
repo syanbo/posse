@@ -7,10 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -22,6 +27,7 @@ import (
 	"posse/internal/cheatsheet"
 	"posse/internal/errtext"
 	"posse/internal/files"
+	"posse/internal/media"
 	"posse/internal/rpc"
 	"posse/internal/skills"
 )
@@ -38,6 +44,7 @@ type chatAttachment struct {
 	Path       string
 	Name       string
 	IsImage    bool
+	Thumb      *ui.Bitmap
 	OwnedLocal bool // 本机粘贴生成的临时图片，在发送前被移除、取消或视图销毁时执行 os.Remove
 	OnTarget   bool // 文件是否已落盘在目标主机（本机/远端粘贴图均为 true；远端文件框所选本机文件为 false）
 }
@@ -55,6 +62,7 @@ type chatComposerState struct {
 	textSig       *ui.Signal[string]
 	inputEl       *ui.TextAreaElement
 	atts          []chatAttachment
+	cites         []string
 	sending       bool
 	stopping      bool
 	err           string
@@ -109,6 +117,7 @@ func (cv *sessionCardView) resetComposerRuntime() {
 	cv.comp.sending = false
 	cv.comp.stopping = false
 	cv.comp.err = ""
+	cv.comp.cites = nil
 	cv.comp.skillsLoaded = false
 	cv.comp.skillsLoading = false
 	cv.comp.inputEl = nil
@@ -207,23 +216,26 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 // chatComposerDock 渲染对话视图底部的多行输入卡：
 // 支持 Enter 发送 / Shift+Enter 换行 / ⌘Enter 中断发送 / Esc 停止、附件托盘与只读模型信息芯片。
 // `/` 斜杠命令补全作为独立浮层锚定在阅读区底边，不撑动停靠区高度。
-func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView) {
+func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView, autoFocus bool) {
 	cv.initComposer(a.state.ChatDrafts[termID])
 	textSig := cv.comp.textSig
 
 	a.ensureChatSlashSkills(termID, cv)
 
 	a.transcriptColumn(func() {
-		card := ui.Column().Key("chat-composer-card:"+termID).Style(style.Padding(8, 12), style.Gap(8), style.MinWidth(0))
-		discComposerSurface(card, false)
+		card := ui.Column().Key("chat-composer-card:"+termID).Style(style.Padding(8, 12, 6, 12), style.Gap(6), style.MinWidth(0))
+		chatComposerCardSurface(card)
 		card.Children(func() {
+			// 待发送引用条
+			a.chatCiteStrip(cv)
+
 			// 附件托盘（仅订阅 compSig，增删附件不重建输入框）
 			a.chatAttachmentTray(cv)
 
 			// 错误或只读提示条
 			a.chatComposerNotice(termID, cv)
 
-			// 主多行输入框：稳定挂载一次，避免打字或流式更新重建导致焦点/IME 丢失
+			// 主多行输入框：Lines(1, 9) 自增高，稳定挂载一次，避免打字或流式更新重建导致焦点/IME 丢失
 			placeholder := func() string {
 				a.sigs.track()
 				ag := ""
@@ -232,13 +244,16 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 				}
 				return L().ChatComposerPlaceholder(cmp.Or(ag, "Agent"))
 			}
-			in := ui.TextAreaBase(textSig).Placeholder(placeholder)
+			in := ui.TextAreaBase(textSig).Placeholder(placeholder).Lines(1, 9)
 			in.Key("chat-composer-input:"+termID).Label(placeholder).Style(
-				style.Height(sz(56)),
+				style.MinHeight(sz(44)),
 				style.FontSize(fsBody),
 				style.Margin(0, -12, 0, 0),
-				style.Padding(0, 12, 0, 0),
+				style.Padding(2, 12, 2, 0),
 			)
+			if autoFocus && a.request().canWrite() {
+				in.AutoFocus()
+			}
 			cv.comp.inputEl = in
 			ui.OnCleanup(func() {
 				if cv.comp.inputEl == in {
@@ -308,7 +323,7 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 				}
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
 					// OnTextKey 在 IME 组合选词时不触发，保证中文选词按回车不误发；Shift+Enter 放行换行。
-					if strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 {
+					if strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0 {
 						cv.comp.text = txt
 						textSig.Set(txt)
 						a.sendChatComposer(termID, cv, false)
@@ -329,8 +344,52 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 				return true
 			})
 
-			// 底部工具栏：左侧附件按钮 + 只读模型/思考深度/上下文芯片，右侧停止/发送按钮
+			// 底部工具栏：左侧幽灵附件按钮 + 无底色模型芯片，右侧等宽上下文用量 + 圆形发送箭头
 			a.chatComposerFooterBar(c, termID, cv)
+		})
+	})
+}
+
+func (a *app) chatCiteStrip(cv *sessionCardView) {
+	c := ui.Current()
+	type citeKey struct {
+		rev    uint64
+		theme  *ui.Theme
+		locale string
+	}
+	ui.DynamicOn(func() citeKey {
+		return citeKey{
+			rev:    cv.compSig.Get(),
+			theme:  currentTheme(c),
+			locale: c.Locale(),
+		}
+	}, func(_ citeKey) {
+		if len(cv.comp.cites) == 0 {
+			return
+		}
+		_, p := curPalette()
+		m := L()
+		ui.Column().Key("chat-cite-strip").Style(style.Width(style.Fill), style.Gap(4)).Label(m.ChatQuoteHeader()).Children(func() {
+			for i, cite := range cv.comp.cites {
+				idx := i
+				ui.Row().Key("chat-cite-"+strconv.Itoa(i)).Style(
+					style.Width(style.Fill),
+					style.Padding(4, 6),
+					style.Gap(8),
+					style.Radius(rRow),
+					style.Background(p.wash),
+					style.Align(style.Center),
+				).Children(func() {
+					accentBar(2, style.Palette.Accent)
+					smallText(cite, style.Palette.TextMuted, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(cite)
+					pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).OnClick(func() {
+						if idx >= 0 && idx < len(cv.comp.cites) {
+							cv.comp.cites = slices.Delete(slices.Clone(cv.comp.cites), idx, idx+1)
+							cv.bumpComp()
+						}
+					})
+				})
+			}
 		})
 	})
 }
@@ -354,34 +413,71 @@ func (a *app) chatAttachmentTray(cv *sessionCardView) {
 		}
 		_, p := curPalette()
 		m := L()
-		ui.Row().Key("chat-att-tray").Style(style.Gap(6), style.Wrap(true)).Children(func() {
+		thumbSize := sz(48)
+		ui.Row().Key("chat-att-tray").Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 			for i, att := range cv.comp.atts {
 				idx := i
+				removeAtt := func() {
+					if idx >= 0 && idx < len(cv.comp.atts) {
+						removed := cv.comp.atts[idx]
+						if removed.OwnedLocal && removed.Path != "" {
+							_ = os.Remove(removed.Path)
+						}
+						cv.comp.atts = slices.Delete(slices.Clone(cv.comp.atts), idx, idx+1)
+						cv.bumpComp()
+					}
+				}
+				if att.IsImage {
+					tile := ui.Box().Key("chat-att-"+att.ID).Style(
+						style.Width(thumbSize),
+						style.Height(thumbSize),
+						style.Radius(rControl),
+						style.Background(p.code),
+						style.BorderWidth(hairline),
+						style.BorderColor(p.line),
+						style.Overflow(style.Clip),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.NoShrink(true),
+					).Tooltip(att.Path)
+					tile.Children(func() {
+						if att.Thumb != nil {
+							ui.Image(att.Thumb).Fit(ui.Cover).Style(style.Width(thumbSize), style.Height(thumbSize))
+						} else {
+							styledIcon(iconImage, iconSize, p.faint)
+						}
+						rm := ui.Row().Key("chat-att-rm-"+att.ID).Style(
+							style.Position(style.Absolute),
+							style.Top(2),
+							style.Right(2),
+							style.Width(miniBox()),
+							style.Height(miniBox()),
+							style.Radius(full(miniBox())),
+							style.Background(p.raised),
+							style.BorderWidth(hairline),
+							style.BorderColor(p.line),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+						).Role(ui.RoleButton).Label(m.CommonRemove())
+						rm.Children(func() {
+							styledIcon(iconClose, fsSmall, style.Palette.Text)
+						})
+						pressable(rm).OnClick(removeAtt)
+					})
+					continue
+				}
 				ui.Row().Key("chat-att-"+att.ID).Style(
 					style.Gap(4),
 					style.Padding(2, 4, 2, 8),
 					style.Radius(rRow),
-					style.Background(p.card),
+					style.Background(p.wash),
 					style.BorderWidth(hairline),
 					style.BorderColor(p.line),
 					style.Align(style.Center),
 				).Children(func() {
-					if att.IsImage {
-						styledIcon(iconImage, fsSmall, style.Palette.TextMuted)
-					} else {
-						fileGlyph(att.Path, fsSmall)
-					}
+					fileGlyph(att.Path, fsSmall)
 					ui.Text(att.Name).Style(style.FontSize(fsSmall), style.MaxLines(1), style.MaxWidth(180)).Tooltip(att.Path)
-					pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).OnClick(func() {
-						if idx >= 0 && idx < len(cv.comp.atts) {
-							removed := cv.comp.atts[idx]
-							if removed.OwnedLocal && removed.Path != "" {
-								_ = os.Remove(removed.Path)
-							}
-							cv.comp.atts = slices.Delete(slices.Clone(cv.comp.atts), idx, idx+1)
-							cv.bumpComp()
-						}
-					})
+					pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).OnClick(removeAtt)
 				})
 			}
 		})
@@ -435,8 +531,8 @@ func (a *app) chatComposerNotice(termID string, cv *sessionCardView) {
 
 func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCardView) {
 	ui.Row().Key("chat-composer-footer").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		// 左侧：附件按钮 + 只读模型/思考深度/上下文芯片
-		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+		// 左侧：幽灵附件按钮 + 轻量无底色模型/思考深度芯片
+		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4), style.Align(style.Center)).Children(func() {
 			pressable(iconButtonSized(iconPaperclip, L().ChatComposerAttach(), compactBox(), smallIcon())).
 				Key("chat-attach-btn").
 				Disabled(func() bool {
@@ -449,49 +545,66 @@ func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCar
 			a.chatModelChip(c, termID, cv)
 		})
 
-		// 右侧：停止生成 + 发送 / 中断并发送按钮
+		// 右侧：等宽上下文用量 + 圆形反色发送箭头（停止按钮已统一收口到上方 WorkingBar 胶囊）
 		type actionKey struct {
 			working  bool
 			sending  bool
-			stopping bool
 			canWrite bool
 			hasInput bool
+			ctxKnown bool
+			ctxUsed  int
+			ctxWin   int
+			ctxPct   int
+			hasPct   bool
 			theme    *ui.Theme
 			locale   string
 		}
 		ui.DynamicOn(func() actionKey {
 			a.sigs.track()
+			a.sigs.cardViewSig().Get()
 			cv.compSig.Get()
 			txt := cv.comp.textSig.Get()
-			return actionKey{
+			k := actionKey{
 				working:  a.chatTerminalWorking(termID),
 				sending:  cv.comp.sending,
-				stopping: cv.comp.stopping,
 				canWrite: a.request().canWrite(),
-				hasInput: strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0,
+				hasInput: strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0,
 				theme:    currentTheme(c),
 				locale:   c.Locale(),
 			}
-		}, func(k actionKey) {
-			m := L()
-			ui.Row().Key("chat-composer-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				if k.working {
-					pressable(compactDangerButton(m.ChatComposerStop())).Key("chat-stop-btn").
-						Disabled(!k.canWrite || k.stopping).
-						OnClick(func() {
-							a.stopChatGeneration(termID, cv)
-						})
-					if k.hasInput {
-						tip := a.withKey(m.ChatComposerInterruptSend(), "sendMessage")
-						pressable(compactButton(m.ChatComposerInterruptSend())).Key("chat-interrupt-send-btn").
-							Tooltip(tip).
-							Disabled(!k.canWrite || k.sending).
-							OnClick(func() {
-								a.sendChatComposer(termID, cv, true)
-							})
+			if cv.usingChatStore() {
+				if meta := cv.store.State().Meta; meta != nil && meta.Context != nil && meta.Context.Known {
+					k.ctxKnown = true
+					k.ctxUsed = meta.Context.Used
+					k.ctxWin = meta.Context.Window
+					if meta.Context.Percent != nil {
+						k.ctxPct = *meta.Context.Percent
+						k.hasPct = true
 					}
 				}
-				sendBtn := discSendButton(m.ChatComposerSend(), m.ChatComposerSend(), !k.canWrite || k.sending || !k.hasInput)
+			}
+			return k
+		}, func(k actionKey) {
+			_, p := curPalette()
+			m := L()
+			ui.Row().Key("chat-composer-actions").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				if k.ctxKnown && k.ctxUsed > 0 {
+					pct := k.ctxPct
+					if !k.hasPct && k.ctxWin > 0 {
+						pct = k.ctxUsed * 100 / k.ctxWin
+					}
+					tip := m.ChatModelContextUsage(formatTokenCompact(k.ctxUsed), formatTokenCompact(k.ctxWin), pct)
+					ui.Row().Key("chat-ctx-meter").Style(
+						style.Height(compactBox()),
+						style.Padding(0, 6),
+						style.Gap(4),
+						style.Radius(rRow),
+						style.Align(style.Center),
+					).Tooltip(tip).Children(func() {
+						smallText(formatTokenCompact(k.ctxUsed), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true))
+					})
+				}
+				sendBtn := chatSendCircle(m.ChatComposerSend(), m.ChatComposerSend(), !k.canWrite || k.sending || !k.hasInput)
 				sendBtn.Key("chat-send-btn").OnClick(func() {
 					a.sendChatComposer(termID, cv, false)
 				})
@@ -508,8 +621,18 @@ func (a *app) chatTerminalWorking(termID string) bool {
 	return t.AgentState.Status == agent.StatusWorking
 }
 
-// chatModelChip 以只读芯片展示当前会话生效的模型、思考深度与上下文占用；
-// 点击展开说明与「在终端中切换」快捷入口，绝不向终端发送 /model 污染持久化 session.model。
+// chatTerminalTurnActive 报告终端当前轮次是否尚未结束（含运行中与等待审批/交互态），
+// 用于步骤时间线保活露尾、避免审批暂停时误把本轮提前封口。
+func (a *app) chatTerminalTurnActive(termID string) bool {
+	_, t := a.findTerminal(termID)
+	if t == nil || !t.Running || t.AgentState == nil {
+		return false
+	}
+	return t.AgentState.Status == agent.StatusWorking || t.AgentState.Status == agent.StatusWaiting
+}
+
+// chatModelChip 以轻量无底色芯片展示当前会话生效的模型与思考深度；
+// 悬停才显柔底，点击展开详情与「在终端中切换」快捷入口，绝不向终端发送 /model 污染持久化 session.model。
 func (a *app) chatModelChip(c *ui.Context, termID string, cv *sessionCardView) {
 	type modelKey struct {
 		model       string
@@ -567,26 +690,23 @@ func (a *app) chatModelChip(c *ui.Context, termID string, cv *sessionCardView) {
 		if k.effort != "" {
 			parts = append(parts, k.effort)
 		}
-		if k.ctxKnown && k.hasPercent {
-			parts = append(parts, fmt.Sprintf("%d%%", k.ctxPercent))
-		}
 		chipText := strings.Join(parts, " · ")
 
 		btn := ui.Row().Key("chat-model-chip").Style(
 			style.Gap(4),
-			style.MinHeight(compactBox()),
-			style.Padding(2, 8),
+			style.Height(compactBox()),
+			style.Padding(0, 6),
 			style.Radius(rRow),
 			style.Align(style.Center),
-			style.Background(p.card),
-			style.Hover(style.Background(p.fillHi)),
+			style.Background(style.Transparent),
+			style.Hover(style.Background(p.wash)),
 			hoverColorTransition,
 			style.Shrink(1),
 			style.MinWidth(0),
 		).Role(ui.RoleButton).Label(chipText)
 		pressable(btn)
 		btn.Children(func() {
-			smallText(chipText, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+			smallText(chipText, style.Palette.TextMuted, style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			styledIcon(iconDown, fsSmall, p.faint)
 		})
 		menuButton(btn, func(pm *popMenu) {
@@ -622,10 +742,14 @@ func (a *app) chatModelChip(c *ui.Context, termID string, cv *sessionCardView) {
 
 func formatTokenCompact(n int) string {
 	switch {
+	case n >= 10_000_000:
+		return fmt.Sprintf("%dM", (n+500_000)/1_000_000)
 	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1_000_000), ".0") + "M"
+	case n >= 10_000:
+		return fmt.Sprintf("%dk", (n+500)/1_000)
 	case n >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1_000), ".0") + "k"
 	default:
 		return fmt.Sprintf("%d", n)
 	}
@@ -639,7 +763,7 @@ func (a *app) ensureChatSlashSkills(termID string, cv *sessionCardView) {
 		return
 	}
 	dir := term.Dir
-	if w != nil && w.Path != "" {
+	if dir == "" && w != nil {
 		dir = w.Path
 	}
 	if cv.comp.skillsLoading {
@@ -855,6 +979,48 @@ func (a *app) chatSlashFloatingOverlay(c *ui.Context, termID string, cv *session
 
 // --- 附件上传与选择
 
+// chatThumbSem 限制对话输入卡附件缩略图后台解码的并发度，避免批量选图瞬间拉高内存峰值（PM-006）。
+var chatThumbSem = make(chan struct{}, 2)
+
+func decodeChatAttachmentThumbBytes(data []byte) *ui.Bitmap {
+	if len(data) == 0 || len(data) > files.MaxSize {
+		return nil
+	}
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		if cfg.Width <= 0 || cfg.Height <= 0 ||
+			cfg.Width > docImageMaxSide || cfg.Height > docImageMaxSide ||
+			int64(cfg.Width)*int64(cfg.Height) > discThumbMaxSource {
+			return nil
+		}
+	}
+	pi, err := media.DecodeLargePreviewBytes(data, 128*128, imageBigPixels)
+	if err != nil || pi.Img == nil {
+		return nil
+	}
+	if pi.Size.X*pi.Size.Y > imageBigPixels {
+		debug.FreeOSMemory()
+	}
+	return ui.NewBitmap(pi.Img)
+}
+
+func decodeChatAttachmentThumbFile(path string) *ui.Bitmap {
+	// 以 O_NONBLOCK 打开并核对普通文件与大小上限，拦截 FIFO 阻塞与超限整文件读取。
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > files.MaxSize {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, files.MaxSize+1))
+	if err != nil || len(data) > files.MaxSize {
+		return nil
+	}
+	return decodeChatAttachmentThumbBytes(data)
+}
+
 func (a *app) pasteChatComposerImage(termID string, cv *sessionCardView, png []byte) {
 	r := a.request()
 	if !r.mayWrite() {
@@ -885,6 +1051,12 @@ func (a *app) pasteChatComposerImage(termID string, cv *sessionCardView, png []b
 		} else {
 			path, err = r.client.PasteImage(ctx, data)
 		}
+		var thumb *ui.Bitmap
+		if err == nil {
+			chatThumbSem <- struct{}{}
+			thumb = decodeChatAttachmentThumbBytes(data)
+			<-chatThumbSem
+		}
 		a.updateScoped(nil, func() {
 			if !r.current() || a.cardViews[termID] != cv || cv.mounted <= 0 || !a.isCardMode(termID) {
 				if ownedLocal && path != "" {
@@ -908,6 +1080,7 @@ func (a *app) pasteChatComposerImage(termID string, cv *sessionCardView, png []b
 				Path:       path,
 				Name:       filepath.Base(path),
 				IsImage:    true,
+				Thumb:      thumb,
 				OwnedLocal: ownedLocal,
 				OnTarget:   true,
 			})
@@ -932,7 +1105,7 @@ func (a *app) pickChatAttachments(termID string, cv *sessionCardView) {
 		var valid []string
 		for _, p := range paths {
 			fi, statErr := os.Stat(p)
-			if statErr != nil || fi.IsDir() {
+			if statErr != nil || !fi.Mode().IsRegular() {
 				continue
 			}
 			if remote && fi.Size() > files.MaxSize {
@@ -958,27 +1131,61 @@ func (a *app) pickChatAttachments(termID string, cv *sessionCardView) {
 			return
 		}
 		next := slices.Clone(cv.comp.atts)
+		type thumbJob struct {
+			id   string
+			path string
+		}
+		var jobs []thumbJob
 		for _, p := range paths {
 			if slices.ContainsFunc(next, func(it chatAttachment) bool { return it.Path == p }) {
 				continue
 			}
+			if len(next) >= maxChatAttachments {
+				cv.comp.err = m.DiscTooManyAttachments(maxChatAttachments)
+				break
+			}
 			ext := strings.ToLower(filepath.Ext(p))
 			isImg := ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp"
+			attID := fmt.Sprintf("att-%d-%d", time.Now().UnixNano(), len(next))
 			next = append(next, chatAttachment{
-				ID:         fmt.Sprintf("att-%d-%d", time.Now().UnixNano(), len(next)),
+				ID:         attID,
 				Path:       p,
 				Name:       filepath.Base(p),
 				IsImage:    isImg,
 				OwnedLocal: false,
 				OnTarget:   !remote,
 			})
-		}
-		if len(next) > maxChatAttachments {
-			next = next[:maxChatAttachments]
-			cv.comp.err = m.DiscTooManyAttachments(maxChatAttachments)
+			if isImg {
+				jobs = append(jobs, thumbJob{id: attID, path: p})
+			}
 		}
 		cv.comp.atts = next
 		cv.bumpComp()
+
+		// 仅对截断后保留的新增图片启动受限并发的后台缩略图解码。
+		for _, job := range jobs {
+			j := job
+			go func() {
+				chatThumbSem <- struct{}{}
+				bm := decodeChatAttachmentThumbFile(j.path)
+				<-chatThumbSem
+				if bm == nil {
+					return
+				}
+				a.updateScoped(nil, func() {
+					if !r.current() || a.cardViews[termID] != cv {
+						return
+					}
+					for i := range cv.comp.atts {
+						if cv.comp.atts[i].ID == j.id {
+							cv.comp.atts[i].Thumb = bm
+							cv.bumpComp()
+							break
+						}
+					}
+				})
+			}()
+		}
 	})
 }
 
@@ -1027,9 +1234,11 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 		rawText = cv.comp.textSig.Peek()
 	}
 	atts := slices.Clone(cv.comp.atts)
-	if strings.TrimSpace(rawText) == "" && len(atts) == 0 {
+	cites := slices.Clone(cv.comp.cites)
+	if strings.TrimSpace(rawText) == "" && len(atts) == 0 && len(cites) == 0 {
 		return
 	}
+	sendText := formatChatQuotedText(cites, rawText)
 
 	st := cv.store.State()
 	ag := st.Agent
@@ -1052,7 +1261,7 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 			previewImages = append(previewImages, att.Path)
 		}
 	}
-	previewPayload := buildChatPayload(rawText, atts, localPaths, bracketed)
+	previewPayload := buildChatPayload(sendText, atts, localPaths, bracketed)
 
 	// 客户端前置校验：终端未开启括号粘贴时拒绝多行消息并提示切回终端或单行发送。
 	if !bracketed && strings.Contains(previewPayload, "\n") {
@@ -1066,6 +1275,7 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 	cv.comp.err = ""
 	cv.comp.text = ""
 	cv.comp.atts = nil
+	cv.comp.cites = nil
 	cv.comp.slashSkipText = ""
 	if cv.comp.textSig != nil {
 		cv.comp.textSig.Set("")
@@ -1073,12 +1283,15 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 	cv.cancelComposerTimers()
 	a.saveChatDraftNow(termID, "")
 	cv.bumpComp()
+	if in := cv.comp.inputEl; in != nil && in.Valid() {
+		in.Focus()
+	}
 
 	reqID := fmt.Sprintf("chat-%d-%d", time.Now().UnixNano(), chatSendSeq.Add(1))
 	store := cv.store
 	sendID := ""
-	if !(agent.IsSlashCommand(ag, rawText) && len(atts) == 0) {
-		sendID = store.SendWithAttachments(previewPayload, rawText, reqID, previewImages)
+	if !(agent.IsSlashCommand(ag, sendText) && len(atts) == 0) {
+		sendID = store.SendWithAttachments(previewPayload, sendText, reqID, previewImages)
 		if cv.listEl != nil && cv.listEl.Valid() {
 			cv.listEl.ScrollToEnd()
 		}
@@ -1098,7 +1311,7 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 				}
 				rp, err := r.client.PasteFile(ctx, att.Path)
 				if err != nil {
-					a.finishChatSendError(r, termID, cv, store, sendID, rawText, atts, err)
+					a.finishChatSendError(r, termID, cv, store, sendID, rawText, atts, cites, err)
 					return
 				}
 				uploaded = append(uploaded, rp)
@@ -1106,7 +1319,7 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 			finalPaths = uploaded
 		}
 
-		payload := buildChatPayload(rawText, atts, finalPaths, bracketed)
+		payload := buildChatPayload(sendText, atts, finalPaths, bracketed)
 		if sendID != "" && payload != previewPayload {
 			store.UpdateSendPayload(sendID, payload)
 		}
@@ -1121,10 +1334,10 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 		if err != nil {
 			var re *rpc.Error
 			if errors.As(err, &re) && re.Code == rpc.CodeOutcomeUnknown {
-				a.resolveUnknownChatSend(r, termID, cv, store, sendID, rawText, atts, re)
+				a.resolveUnknownChatSend(r, termID, cv, store, sendID, rawText, atts, cites, re)
 				return
 			}
-			a.finishChatSendError(r, termID, cv, store, sendID, rawText, atts, err)
+			a.finishChatSendError(r, termID, cv, store, sendID, rawText, atts, cites, err)
 			return
 		}
 		if sendID != "" {
@@ -1140,9 +1353,34 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 	}()
 }
 
+func formatChatQuotedText(cites []string, text string) string {
+	if len(cites) == 0 {
+		return text
+	}
+	var b strings.Builder
+	for i, c := range cites {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		for li, line := range strings.Split(strings.TrimSpace(c), "\n") {
+			if li > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString("> ")
+			b.WriteString(line)
+		}
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed != "" {
+		b.WriteString("\n\n")
+		b.WriteString(trimmed)
+	}
+	return b.String()
+}
+
 // resolveUnknownChatSend 在写 RPC 断连且结果未知（outcome_unknown）时先查 desktop.operation 确认真实终态，
 // 绝不盲目重发造成重复注入。
-func (a *app) resolveUnknownChatSend(r appRequest, termID string, cv *sessionCardView, store *chatStore, sendID, rawText string, atts []chatAttachment, re *rpc.Error) {
+func (a *app) resolveUnknownChatSend(r appRequest, termID string, cv *sessionCardView, store *chatStore, sendID, rawText string, atts []chatAttachment, cites []string, re *rpc.Error) {
 	var ref rpc.DesktopOperationRef
 	if len(re.Data) > 0 && json.Unmarshal(re.Data, &ref) == nil && rpc.ValidDesktopOperationRef(ref) && r.client != nil {
 		ctx, cancel := context.WithTimeout(a.windowContext(), 5*time.Second)
@@ -1162,7 +1400,7 @@ func (a *app) resolveUnknownChatSend(r appRequest, termID string, cv *sessionCar
 				})
 				return
 			}
-			a.finishChatSendError(r, termID, cv, store, sendID, rawText, atts, op.Error)
+			a.finishChatSendError(r, termID, cv, store, sendID, rawText, atts, cites, op.Error)
 			return
 		}
 	}
@@ -1180,7 +1418,7 @@ func (a *app) resolveUnknownChatSend(r appRequest, termID string, cv *sessionCar
 	})
 }
 
-func (a *app) finishChatSendError(r appRequest, termID string, cv *sessionCardView, store *chatStore, sendID, rawText string, atts []chatAttachment, err error) {
+func (a *app) finishChatSendError(r appRequest, termID string, cv *sessionCardView, store *chatStore, sendID, rawText string, atts []chatAttachment, cites []string, err error) {
 	if sendID != "" {
 		store.Unsend(sendID)
 	}
@@ -1212,6 +1450,13 @@ func (a *app) finishChatSendError(r appRequest, termID string, cv *sessionCardVi
 				cv.comp.textSig.Set(restored)
 			}
 			a.scheduleChatDraftSave(termID, cv)
+		}
+		if len(cites) > 0 {
+			mergedCites := append(slices.Clone(cites), cv.comp.cites...)
+			if len(mergedCites) > 3 {
+				mergedCites = mergedCites[:3]
+			}
+			cv.comp.cites = mergedCites
 		}
 		if len(atts) > 0 {
 			merged := slices.Clone(atts)

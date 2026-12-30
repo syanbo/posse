@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"hash/fnv"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/history"
 	"posse/internal/rpc"
@@ -24,51 +26,237 @@ const (
 	chatFlashHighlightDur = 1800 * time.Millisecond
 )
 
-// cardViewSegmentedToggle 在顶部胶囊内提供「对话 | 终端」一键分段切换，保留 ⇧⌘J 与右上角会话按钮。
-func (a *app) cardViewSegmentedToggle(termID string) {
-	_, p := curPalette()
-	m := L()
-	h := sz(20)
-	ui.Row().Key("card-view-seg").Style(
-		style.Height(h),
-		style.Padding(2),
-		style.Gap(2),
-		style.Radius(full(h)),
-		style.Background(p.card),
-		style.Align(style.Center),
-		style.NoShrink(true),
-	).Children(func() {
-		chatPill := ui.Row().Key("card-seg-chat").Style(
-			style.Height(h-4),
-			style.Padding(0, 8),
-			style.Radius(full(h-4)),
-			style.Align(style.Center),
-			style.Background(p.tint),
-		).Role(ui.RoleButton).Label(m.CardViewTabChat())
-		chatPill.Children(func() {
-			smallText(m.CardViewTabChat(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-		})
+// paneCardModeToggle 在分栏标签栏右侧渲染「对话 | 终端」中性滑块切换，取代覆盖正文顶部的悬浮状态胶囊。
+// 独立订阅 cardModeSig、主题与语言，切视图时不触发布局整树重建。
+func (a *app) paneCardModeToggle(termID string, compact bool) {
+	c := ui.Current()
+	type toggleKey struct {
+		inChat  bool
+		compact bool
+		theme   *ui.Theme
+		locale  string
+	}
+	ui.DynamicOn(func() toggleKey {
+		a.sigs.cardModeSig().Get()
+		return toggleKey{
+			inChat:  a.isCardMode(termID),
+			compact: compact,
+			theme:   currentTheme(c),
+			locale:  c.Locale(),
+		}
+	}, func(k toggleKey) {
+		m := L()
+		chatTip := a.withKey(m.CardFlipToCards(), "toggleCardView")
+		termTip := a.withKey(m.CardFlipToTerminal(), "toggleCardView")
+		chatViewTogglePill(
+			"pane-view-seg:"+termID,
+			k.inChat,
+			k.compact,
+			m.CardViewTabChat(),
+			m.CardViewTabTerminal(),
+			m.ChatViewToggleLabel(),
+			chatTip,
+			termTip,
+			func(wantChat bool) {
+				if wantChat == k.inChat {
+					return
+				}
+				if col := a.colOf(termID); col >= 0 && len(a.cols) >= 2 && col != a.pane {
+					if curW := a.workspace(a.selected); curW != nil {
+						a.focusColumn(curW, col, false)
+					}
+				}
+				a.setCardMode(termID, wantChat)
+			},
+		)
+	})
+}
 
-		termPill := ui.Row().Key("card-seg-terminal").Style(
-			style.Height(h-4),
-			style.Padding(0, 8),
-			style.Radius(full(h-4)),
-			style.Align(style.Center),
-			style.Background(style.Transparent),
-			style.Hover(style.Background(p.wash)),
-			hoverColorTransition,
-		).Role(ui.RoleButton).Label(m.CardViewTabTerminal())
-		pressable(termPill)
-		termPill.Children(func() {
-			smallText(m.CardViewTabTerminal(), style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-		})
-		termPill.OnClick(func() {
-			a.setCardMode(termID, false)
+// --- WorkingBar 运行态玻璃胶囊（紧贴 Composer 正上方，统一承载活动短句、实时跳表与轻量停止钮）
+
+func (a *app) chatWorkingBar(c *ui.Context, termID string, cv *sessionCardView) {
+	type workKey struct {
+		show       bool
+		active     bool
+		timerArmed bool
+		status     string
+		stopping   bool
+		canWrite   bool
+		theme      *ui.Theme
+		locale     string
+	}
+	ui.DynamicOn(func() workKey {
+		a.sigs.track()
+		a.sigs.cardViewSig().Get()
+		cv.compSig.Get()
+		_, t := a.findTerminal(termID)
+		k := workKey{
+			timerArmed: cv.workTickStop != nil && !cv.workStarted.IsZero(),
+			stopping:   cv.comp.stopping,
+			canWrite:   a.request().canWrite(),
+			theme:      currentTheme(c),
+			locale:     c.Locale(),
+		}
+		if t == nil || !t.Running {
+			return k
+		}
+		st := a.cardDisplayStatus(*t)
+		switch st {
+		case agent.StatusWorking, statusTasks, statusBackground:
+			k.active = true
+			k.status = st
+			k.show = !cv.chatHasPendingPermissions()
+		case agent.StatusWaiting:
+			// 审批或等待交互暂停期间保留已计秒表起点，避免批准后从 0:00 重跑。
+			k.active = true
+		}
+		return k
+	}, func(k workKey) {
+		if !k.show {
+			if k.active {
+				cv.pauseWorkTicker()
+			} else {
+				cv.stopWorkTimer()
+			}
+			return
+		}
+		var turnStart int64
+		if cv.chatModel != nil {
+			turnStart = cv.chatModel.ActiveTurnStart
+		}
+		cv.ensureWorkTimer(c, turnStart)
+		_, p := curPalette()
+		m := L()
+		h := sz(36)
+
+		a.transcriptColumn(func() {
+			bar := ui.Row().Key("chat-working-bar").Style(
+				style.Width(style.Fill),
+				style.MinHeight(h),
+				style.Padding(4, 6, 4, 12),
+				style.Gap(8),
+				style.Radius(full(h)),
+				style.Background(p.raised),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+				style.Align(style.Center),
+			)
+			elevCard(bar)
+			bar.Children(func() {
+				a.statusIcon(termID, k.status, smallIcon())
+
+				// 活动文本独立订阅 chatLiveSig 与 cardViewSig，≤4Hz 局部刷新不重建胶囊外框与按钮。
+				ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					ui.DynamicOn(func() string {
+						a.sigs.chatLiveSig().Get()
+						a.sigs.cardViewSig().Get()
+						if k.stopping {
+							return m.ChatStopping()
+						}
+						if cv.usingChatStore() {
+							if line := oneLine(cv.store.Live().StatusLine); line != "" {
+								return line
+							}
+							if cv.chatModel != nil && cv.chatModel.LastGroup != "" {
+								if g := cv.chatModel.Groups[cv.chatModel.LastGroup]; g != nil && g.RunningLabel != "" {
+									return g.RunningLabel
+								}
+							}
+						}
+						switch k.status {
+						case statusTasks:
+							return m.CardStatusWaitingTasks()
+						case statusBackground:
+							return m.CardStatusBackground()
+						default:
+							return m.CardStatusWorking()
+						}
+					}, func(activity string) {
+						smallText(activity, noticeTextColor(), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(activity)
+					})
+				})
+
+				// 实时滚动秒表（仅订阅 workTickSig，1Hz 更新单个文本节点）
+				ui.DynamicOn(func() int64 {
+					return cv.workTickSig.Get()
+				}, func(_ int64) {
+					if cv.workStarted.IsZero() {
+						return
+					}
+					smallText(formatChatStopwatch(time.Since(cv.workStarted)), p.faint, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
+				})
+
+				if k.status == agent.StatusWorking {
+					stopLabel := m.ChatComposerStop()
+					if k.stopping {
+						stopLabel = m.ChatStopping()
+					}
+					btn := chatGhostStopButton(stopLabel, !k.canWrite || k.stopping).Key("chat-stop-btn")
+					btn.OnClick(func() {
+						if k.canWrite && !k.stopping {
+							a.stopChatGeneration(termID, cv)
+						}
+					})
+				}
+			})
 		})
 	})
 }
 
-// --- 全局可折叠 Todo 条
+func (cv *sessionCardView) ensureWorkTimer(c *ui.Context, turnStartNano int64) {
+	if cv == nil {
+		return
+	}
+	if cv.workStarted.IsZero() {
+		if turnStartNano > 0 {
+			ts := time.Unix(0, turnStartNano)
+			if d := time.Since(ts); d >= 0 && d < 12*time.Hour {
+				cv.workStarted = ts
+			}
+		}
+		if cv.workStarted.IsZero() {
+			cv.workStarted = time.Now()
+		}
+	}
+	if cv.workTickStop != nil || c == nil {
+		return
+	}
+	var arm func()
+	arm = func() {
+		cv.workTickStop = c.After(time.Second, func() {
+			cv.workTickStop = nil
+			if cv.mounted <= 0 || cv.workStarted.IsZero() {
+				return
+			}
+			if cv.workTickSig != nil {
+				cv.workTickSig.Update(func(n int64) int64 { return n + 1 })
+			}
+			arm()
+		})
+	}
+	arm()
+}
+
+// pauseWorkTicker 仅停止 1Hz 定时器而保留本轮起始时间，用于切标签或审批卡临时遮挡后无跳变接续。
+func (cv *sessionCardView) pauseWorkTicker() {
+	if cv == nil {
+		return
+	}
+	if cv.workTickStop != nil {
+		cv.workTickStop()
+		cv.workTickStop = nil
+	}
+}
+
+func (cv *sessionCardView) stopWorkTimer() {
+	if cv == nil {
+		return
+	}
+	cv.pauseWorkTicker()
+	cv.workStarted = time.Time{}
+}
+
+// --- 全局可折叠 Todo 条（默认收起为单行进度胶囊，全部完成后自动折起，支持按签名隐藏）
 
 func chatTodosFingerprint(todos []history.TodoItem) uint64 {
 	if len(todos) == 0 {
@@ -88,18 +276,22 @@ func chatTodosFingerprint(todos []history.TodoItem) uint64 {
 	return h.Sum64()
 }
 
-func (a *app) chatTodoBar(c *ui.Context, cv *sessionCardView) {
+func (a *app) chatTodoBar(c *ui.Context, termID string, cv *sessionCardView) {
 	type todoKey struct {
 		count     int
 		sig       uint64
 		collapsed bool
+		dismissed bool
+		working   bool
 		theme     *ui.Theme
 		locale    string
 	}
 	ui.DynamicOn(func() todoKey {
+		a.sigs.track()
 		a.sigs.cardViewSig().Get()
 		k := todoKey{
 			collapsed: cv.todoCollapsed,
+			working:   a.chatTerminalWorking(termID),
 			theme:     currentTheme(c),
 			locale:    c.Locale(),
 		}
@@ -110,37 +302,59 @@ func (a *app) chatTodoBar(c *ui.Context, cv *sessionCardView) {
 		k.count = len(todos)
 		k.sig = chatTodosFingerprint(todos)
 		if k.sig == 0 {
-			cv.todoLastSig = 0
-			cv.todoCollapsed = false
-			k.collapsed = false
-		} else if k.sig != cv.todoLastSig {
-			cv.todoLastSig = k.sig
-			cv.todoCollapsed = false
-			k.collapsed = false
+			cv.resetTodoState()
+			k.collapsed = true
+			return k
 		}
+		done := 0
+		for _, it := range todos {
+			if it.Status == "completed" {
+				done++
+			}
+		}
+		allDone := len(todos) > 0 && done == len(todos)
+		if cv.todoDismissedSig != 0 && cv.todoDismissedSig != k.sig {
+			cv.todoDismissedSig = 0
+		}
+		if !cv.todoSeen {
+			cv.todoSeen = true
+			cv.todoAllDone = allDone
+			cv.todoCollapsed = true // 默认收起为单行，避免长任务列表抢占阅读高度
+		} else if !cv.todoAllDone && allDone {
+			cv.todoAllDone = true
+			cv.todoCollapsed = true // 全部完成后自动折起
+		} else {
+			cv.todoAllDone = allDone
+		}
+		cv.todoLastSig = k.sig
+		k.collapsed = cv.todoCollapsed
+		k.dismissed = cv.todoDismissedSig == k.sig
 		return k
 	}, func(k todoKey) {
-		if k.count == 0 || !cv.usingChatStore() {
+		if k.count == 0 || k.dismissed || !cv.usingChatStore() {
 			return
 		}
 		todos := cv.store.State().Todos
 		if len(todos) == 0 {
 			return
 		}
-		_, p := curPalette()
+		t, p := curPalette()
 		m := L()
 		done := 0
 		activeText := ""
+		activeInProgress := false
 		for _, it := range todos {
 			if it.Status == "completed" {
 				done++
 			} else if it.Status == "in_progress" && activeText == "" {
+				activeInProgress = true
 				activeText = cmp.Or(strings.TrimSpace(it.ActiveForm), strings.TrimSpace(it.Content))
 			}
 		}
+		allDone := done == len(todos)
 		summary := activeText
 		if summary == "" {
-			if done == len(todos) {
+			if allDone {
 				summary = m.ChatTodoAllDone()
 			} else {
 				summary = strings.TrimSpace(todos[0].Content)
@@ -153,36 +367,74 @@ func (a *app) chatTodoBar(c *ui.Context, cv *sessionCardView) {
 				style.BorderWidth(hairline),
 				style.BorderColor(p.line),
 				style.Radius(rCard),
-				style.Padding(6, 12),
-				style.Gap(6),
+				style.Overflow(style.Clip),
 			)
+			elevCard(box)
 			box.Children(func() {
-				head := ui.Row().Key("chat-todo-header").Style(
-					style.Gap(8),
-					style.Align(style.Center),
-					style.Padding(2, 0),
-				).Role(ui.RoleButton).Label(m.ChatTodoProgress(done, len(todos)))
-				head.Children(func() {
-					dotCol := style.Palette.Accent
-					if done == len(todos) {
-						dotCol = p.sage
-					}
-					styledIcon(iconTasks, fsSmall, dotCol)
-					smallText(summary, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					smallText(m.ChatTodoProgress(done, len(todos)), style.Palette.TextMuted, style.FontFeatures("tnum"), style.NoShrink(true))
-					a.chevronIcon("chat-todo-chev", !k.collapsed, fsSmall, p.faint)
-				})
-				head.OnClick(func() {
-					cv.todoCollapsed = !cv.todoCollapsed
-					a.markCardViewDirty()
+				ui.Row().Key("chat-todo-head-wrap").Style(style.Padding(4, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
+					head := ui.Row().Key("chat-todo-header").Style(
+						style.Grow(1),
+						style.Shrink(1),
+						style.MinWidth(0),
+						style.Gap(8),
+						style.Align(style.Center),
+						style.Padding(4, 6),
+						style.Radius(rRow),
+						style.Background(style.Transparent),
+						style.Hover(style.Background(p.wash)),
+						hoverColorTransition,
+					).Role(ui.RoleButton).Label(m.ChatTodoProgress(done, len(todos)))
+					head.Children(func() {
+						switch {
+						case allDone:
+							styledIcon(iconCheck, fsSmall, p.sage)
+						case k.collapsed && k.working && activeInProgress:
+							hexSpinner(fsSmall, style.Palette.Accent, summary)
+						default:
+							styledIcon(iconTasks, fsSmall, p.faint)
+						}
+						txtCol := style.Palette.Text
+						fw := fwMedium
+						if allDone {
+							txtCol = style.Palette.TextMuted
+							fw = fwBody
+						}
+						smallText(summary, txtCol, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						pillBg, pillFg := p.wash, style.Palette.TextMuted
+						if allDone {
+							pillBg, pillFg = soft(t, p.sage), p.sage
+						}
+						ui.Row().Style(
+							style.Padding(2, 6),
+							style.Radius(full(sz(18))),
+							style.Background(pillBg),
+							style.Align(style.Center),
+							style.NoShrink(true),
+						).Children(func() {
+							smallText(fmt.Sprintf("%d/%d", done, len(todos)), pillFg, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
+						})
+						a.chevronIcon("chat-todo-chev", !k.collapsed, fsSmall, p.faint)
+					})
+					head.OnClick(func() {
+						cv.todoCollapsed = !cv.todoCollapsed
+						a.markCardViewDirty()
+					})
+
+					pressable(iconButtonSized(iconClose, m.ChatTodoDismiss(), compactBox(), fsSmall)).Key("chat-todo-dismiss").OnClick(func() {
+						cv.todoDismissedSig = k.sig
+						cv.todoCollapsed = true
+						a.markCardViewDirty()
+					})
 				})
 
 				if !k.collapsed {
-					ui.ScrollView().Style(style.MaxHeight(140)).Children(func() {
-						ui.Column().Style(style.Gap(4), style.Padding(2, 0)).Children(func() {
+					hline()
+					ui.ScrollView().Style(style.MaxHeight(200)).Children(func() {
+						ui.Column().Style(style.Gap(2), style.Padding(6, 8)).Children(func() {
 							for i, it := range todos {
 								rowCol := style.Palette.TextMuted
 								weight := style.Weight(fwBody)
+								rowBg := style.Transparent
 								ic := iconHexOutline
 								icCol := p.faint
 								switch it.Status {
@@ -192,9 +444,20 @@ func (a *app) chatTodoBar(c *ui.Context, cv *sessionCardView) {
 									ic, icCol = iconSparkles, style.Palette.Accent
 									rowCol = style.Palette.Text
 									weight = style.Weight(fwMedium)
+									rowBg = p.wash
 								}
-								ui.Row().Key("chat-todo-item-"+strconv.Itoa(i)).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-									styledIcon(ic, fsSmall, icCol)
+								ui.Row().Key("chat-todo-item-"+strconv.Itoa(i)).Style(
+									style.Gap(8),
+									style.Padding(4, 6),
+									style.Radius(rRow),
+									style.Background(rowBg),
+									style.Align(style.Center),
+								).Children(func() {
+									if it.Status == "in_progress" && k.working {
+										hexSpinner(fsSmall, style.Palette.Accent, it.Content)
+									} else {
+										styledIcon(ic, fsSmall, icCol)
+									}
 									smallText(strings.TrimSpace(it.Content), rowCol, style.FontWeight(weight), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(it.Content)
 								})
 							}
@@ -693,7 +956,7 @@ func (cv *sessionCardView) chatHasPendingPermissions() bool {
 	return cv.usingChatStore() && len(cv.store.State().Permissions) > 0
 }
 
-// clearOverlayTimers 清理瞬时定时器与审批态，保留 todoCollapsed / todoLastSig 供切标签返回时维持折叠记忆。
+// clearOverlayTimers 清理瞬时定时器与审批态，保留 todoCollapsed / todoLastSig 及 workStarted 供切标签返回时平滑接续。
 func (cv *sessionCardView) clearOverlayTimers() {
 	if cv.permFeedbackStop != nil {
 		cv.permFeedbackStop()
@@ -702,6 +965,15 @@ func (cv *sessionCardView) clearOverlayTimers() {
 	if cv.flashStop != nil {
 		cv.flashStop()
 		cv.flashStop = nil
+	}
+	if cv.copiedStop != nil {
+		cv.copiedStop()
+		cv.copiedStop = nil
+	}
+	cv.pauseWorkTicker()
+	cv.copiedKey = ""
+	if cv.copiedSig != nil {
+		cv.copiedSig.Set("")
 	}
 	cv.flashMsgID = ""
 	cv.pendingScrollMsgID = ""
@@ -713,14 +985,18 @@ func (cv *sessionCardView) clearOverlayTimers() {
 
 // resetTodoState 在彻底释放视图或切换会话时重置 Todo 折叠态。
 func (cv *sessionCardView) resetTodoState() {
-	cv.todoCollapsed = false
+	cv.todoSeen = false
+	cv.todoAllDone = false
+	cv.todoCollapsed = true
 	cv.todoLastSig = 0
+	cv.todoDismissedSig = 0
 }
 
 // cancelAllChatTimers 在释放视图时收尾 Composer 与覆盖层全部定时器。
 func (cv *sessionCardView) cancelAllChatTimers() {
 	cv.cancelComposerTimers()
 	cv.clearOverlayTimers()
+	cv.stopWorkTimer()
 	cv.resetTodoState()
 }
 

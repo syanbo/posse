@@ -51373,42 +51373,6 @@ func (msgs Messages) CardFlipToTerminal() string {
 	return Catalog.Format(msgs.locale, "cardFlipToTerminal", nil)
 }
 
-// CardExpandTools says "Expand Tools"
-// in the language the app shows.
-//
-// Compact toggle button in the floating card status capsule to expand all
-// tool calls.
-func CardExpandTools() string {
-	return Catalog.Say("cardExpandTools", nil)
-}
-
-// CardExpandTools says "Expand Tools"
-// in the language of msgs.
-//
-// Compact toggle button in the floating card status capsule to expand all
-// tool calls.
-func (msgs Messages) CardExpandTools() string {
-	return Catalog.Format(msgs.locale, "cardExpandTools", nil)
-}
-
-// CardCollapseTools says "Hide Tools"
-// in the language the app shows.
-//
-// Compact toggle button in the floating card status capsule to collapse all
-// tool calls.
-func CardCollapseTools() string {
-	return Catalog.Say("cardCollapseTools", nil)
-}
-
-// CardCollapseTools says "Hide Tools"
-// in the language of msgs.
-//
-// Compact toggle button in the floating card status capsule to collapse all
-// tool calls.
-func (msgs Messages) CardCollapseTools() string {
-	return Catalog.Format(msgs.locale, "cardCollapseTools", nil)
-}
-
 // CardStatusWorking says "Working"
 // in the language the app shows.
 //
@@ -51425,24 +51389,6 @@ func CardStatusWorking() string {
 // running tools.
 func (msgs Messages) CardStatusWorking() string {
 	return Catalog.Format(msgs.locale, "cardStatusWorking", nil)
-}
-
-// CardStatusDone says "Done"
-// in the language the app shows.
-//
-// Card view status label when the active Agent has finished the current
-// turn.
-func CardStatusDone() string {
-	return Catalog.Say("cardStatusDone", nil)
-}
-
-// CardStatusDone says "Done"
-// in the language of msgs.
-//
-// Card view status label when the active Agent has finished the current
-// turn.
-func (msgs Messages) CardStatusDone() string {
-	return Catalog.Format(msgs.locale, "cardStatusDone", nil)
 }
 
 // CardStatusWaitingTasks says "Waiting for Tasks"
@@ -51479,24 +51425,6 @@ func CardStatusBackground() string {
 // running.
 func (msgs Messages) CardStatusBackground() string {
 	return Catalog.Format(msgs.locale, "cardStatusBackground", nil)
-}
-
-// CardStatusExited says "Exited"
-// in the language the app shows.
-//
-// Card view status label when the underlying Agent terminal process has
-// exited.
-func CardStatusExited() string {
-	return Catalog.Say("cardStatusExited", nil)
-}
-
-// CardStatusExited says "Exited"
-// in the language of msgs.
-//
-// Card view status label when the underlying Agent terminal process has
-// exited.
-func (msgs Messages) CardStatusExited() string {
-	return Catalog.Format(msgs.locale, "cardStatusExited", nil)
 }
 
 // CardWaitingSessionTitle says "Waiting for the first turn"
@@ -52309,6 +52237,368 @@ func ChatTimelineTurnLabel(index int, preview string) string {
 // timeline rail.
 func (msgs Messages) ChatTimelineTurnLabel(index int, preview string) string {
 	return Catalog.Format(msgs.locale, "chatTimelineTurnLabel", map[string]any{"index": index, "preview": preview})
+}
+
+// ChatViewToggleLabel says "Session view"
+// in the language the app shows.
+//
+// Accessibility label for the Chat / Terminal segmented view toggle in the
+// tab bar.
+func ChatViewToggleLabel() string {
+	return Catalog.Say("chatViewToggleLabel", nil)
+}
+
+// ChatViewToggleLabel says "Session view"
+// in the language of msgs.
+//
+// Accessibility label for the Chat / Terminal segmented view toggle in the
+// tab bar.
+func (msgs Messages) ChatViewToggleLabel() string {
+	return Catalog.Format(msgs.locale, "chatViewToggleLabel", nil)
+}
+
+// ChatStepsThoughtFor says "Thought for {duration}"
+// in the language the app shows.
+//
+// Collapsed thinking summary with elapsed duration.
+func ChatStepsThoughtFor(duration string) string {
+	return Catalog.Say("chatStepsThoughtFor", map[string]any{"duration": duration})
+}
+
+// ChatStepsThoughtFor says "Thought for {duration}"
+// in the language of msgs.
+//
+// Collapsed thinking summary with elapsed duration.
+func (msgs Messages) ChatStepsThoughtFor(duration string) string {
+	return Catalog.Format(msgs.locale, "chatStepsThoughtFor", map[string]any{"duration": duration})
+}
+
+// ChatStepsThinking says "Thinking"
+// in the language the app shows.
+//
+// Thinking summary while the agent is actively reasoning.
+func ChatStepsThinking() string {
+	return Catalog.Say("chatStepsThinking", nil)
+}
+
+// ChatStepsThinking says "Thinking"
+// in the language of msgs.
+//
+// Thinking summary while the agent is actively reasoning.
+func (msgs Messages) ChatStepsThinking() string {
+	return Catalog.Format(msgs.locale, "chatStepsThinking", nil)
+}
+
+// ChatStepsRanCommand says "{count, plural, one {ran # command} other {ran # commands}}"
+// in the language the app shows.
+//
+// Step group summary clause for shell command tool calls.
+func ChatStepsRanCommand(count int) string {
+	return Catalog.Say("chatStepsRanCommand", map[string]any{"count": count})
+}
+
+// ChatStepsRanCommand says "{count, plural, one {ran # command} other {ran # commands}}"
+// in the language of msgs.
+//
+// Step group summary clause for shell command tool calls.
+func (msgs Messages) ChatStepsRanCommand(count int) string {
+	return Catalog.Format(msgs.locale, "chatStepsRanCommand", map[string]any{"count": count})
+}
+
+// ChatStepsEditedFile says "{count, plural, one {edited # file} other {edited # files}}"
+// in the language the app shows.
+//
+// Step group summary clause for file edit or write tool calls.
+func ChatStepsEditedFile(count int) string {
+	return Catalog.Say("chatStepsEditedFile", map[string]any{"count": count})
+}
+
+// ChatStepsEditedFile says "{count, plural, one {edited # file} other {edited # files}}"
+// in the language of msgs.
+//
+// Step group summary clause for file edit or write tool calls.
+func (msgs Messages) ChatStepsEditedFile(count int) string {
+	return Catalog.Format(msgs.locale, "chatStepsEditedFile", map[string]any{"count": count})
+}
+
+// ChatStepsReadFile says "{count, plural, one {read # file} other {read # files}}"
+// in the language the app shows.
+//
+// Step group summary clause for file read tool calls.
+func ChatStepsReadFile(count int) string {
+	return Catalog.Say("chatStepsReadFile", map[string]any{"count": count})
+}
+
+// ChatStepsReadFile says "{count, plural, one {read # file} other {read # files}}"
+// in the language of msgs.
+//
+// Step group summary clause for file read tool calls.
+func (msgs Messages) ChatStepsReadFile(count int) string {
+	return Catalog.Format(msgs.locale, "chatStepsReadFile", map[string]any{"count": count})
+}
+
+// ChatStepsSearched says "{count, plural, one {searched once} other {searched # times}}"
+// in the language the app shows.
+//
+// Step group summary clause for search or glob tool calls.
+func ChatStepsSearched(count int) string {
+	return Catalog.Say("chatStepsSearched", map[string]any{"count": count})
+}
+
+// ChatStepsSearched says "{count, plural, one {searched once} other {searched # times}}"
+// in the language of msgs.
+//
+// Step group summary clause for search or glob tool calls.
+func (msgs Messages) ChatStepsSearched(count int) string {
+	return Catalog.Format(msgs.locale, "chatStepsSearched", map[string]any{"count": count})
+}
+
+// ChatStepsWeb says "{count, plural, one {looked up # page} other {looked up # pages}}"
+// in the language the app shows.
+//
+// Step group summary clause for web search or fetch tool calls.
+func ChatStepsWeb(count int) string {
+	return Catalog.Say("chatStepsWeb", map[string]any{"count": count})
+}
+
+// ChatStepsWeb says "{count, plural, one {looked up # page} other {looked up # pages}}"
+// in the language of msgs.
+//
+// Step group summary clause for web search or fetch tool calls.
+func (msgs Messages) ChatStepsWeb(count int) string {
+	return Catalog.Format(msgs.locale, "chatStepsWeb", map[string]any{"count": count})
+}
+
+// ChatStepsSubagent says "{count, plural, one {ran # subagent} other {ran # subagents}}"
+// in the language the app shows.
+//
+// Step group summary clause for subagent invocations.
+func ChatStepsSubagent(count int) string {
+	return Catalog.Say("chatStepsSubagent", map[string]any{"count": count})
+}
+
+// ChatStepsSubagent says "{count, plural, one {ran # subagent} other {ran # subagents}}"
+// in the language of msgs.
+//
+// Step group summary clause for subagent invocations.
+func (msgs Messages) ChatStepsSubagent(count int) string {
+	return Catalog.Format(msgs.locale, "chatStepsSubagent", map[string]any{"count": count})
+}
+
+// ChatStepsUpdatedPlan says "updated plan"
+// in the language the app shows.
+//
+// Step group summary clause for todo or plan update tool calls.
+func ChatStepsUpdatedPlan() string {
+	return Catalog.Say("chatStepsUpdatedPlan", nil)
+}
+
+// ChatStepsUpdatedPlan says "updated plan"
+// in the language of msgs.
+//
+// Step group summary clause for todo or plan update tool calls.
+func (msgs Messages) ChatStepsUpdatedPlan() string {
+	return Catalog.Format(msgs.locale, "chatStepsUpdatedPlan", nil)
+}
+
+// ChatStepsOther says "{count, plural, one {# other step} other {# other steps}}"
+// in the language the app shows.
+//
+// Step group summary fallback clause for unclassified tool calls.
+func ChatStepsOther(count int) string {
+	return Catalog.Say("chatStepsOther", map[string]any{"count": count})
+}
+
+// ChatStepsOther says "{count, plural, one {# other step} other {# other steps}}"
+// in the language of msgs.
+//
+// Step group summary fallback clause for unclassified tool calls.
+func (msgs Messages) ChatStepsOther(count int) string {
+	return Catalog.Format(msgs.locale, "chatStepsOther", map[string]any{"count": count})
+}
+
+// ChatStepsSep says ", "
+// in the language the app shows.
+//
+// Separator joining multiple step summary clauses.
+func ChatStepsSep() string {
+	return Catalog.Say("chatStepsSep", nil)
+}
+
+// ChatStepsSep says ", "
+// in the language of msgs.
+//
+// Separator joining multiple step summary clauses.
+func (msgs Messages) ChatStepsSep() string {
+	return Catalog.Format(msgs.locale, "chatStepsSep", nil)
+}
+
+// ChatWorkedFor says "Worked for {duration}"
+// in the language the app shows.
+//
+// Centered divider label at the end of a completed assistant turn showing
+// elapsed duration.
+func ChatWorkedFor(duration string) string {
+	return Catalog.Say("chatWorkedFor", map[string]any{"duration": duration})
+}
+
+// ChatWorkedFor says "Worked for {duration}"
+// in the language of msgs.
+//
+// Centered divider label at the end of a completed assistant turn showing
+// elapsed duration.
+func (msgs Messages) ChatWorkedFor(duration string) string {
+	return Catalog.Format(msgs.locale, "chatWorkedFor", map[string]any{"duration": duration})
+}
+
+// ChatChangedFiles says "Changed files"
+// in the language the app shows.
+//
+// Accessibility label for the turn footer button showing line additions and
+// deletions.
+func ChatChangedFiles() string {
+	return Catalog.Say("chatChangedFiles", nil)
+}
+
+// ChatChangedFiles says "Changed files"
+// in the language of msgs.
+//
+// Accessibility label for the turn footer button showing line additions and
+// deletions.
+func (msgs Messages) ChatChangedFiles() string {
+	return Catalog.Format(msgs.locale, "chatChangedFiles", nil)
+}
+
+// ChatDiffMoreLines says "… {count, plural, one {# more line} other {# more lines}}"
+// in the language the app shows.
+//
+// Footer notice shown inside an inline chat diff box when additional lines
+// are truncated.
+func ChatDiffMoreLines(count int) string {
+	return Catalog.Say("chatDiffMoreLines", map[string]any{"count": count})
+}
+
+// ChatDiffMoreLines says "… {count, plural, one {# more line} other {# more lines}}"
+// in the language of msgs.
+//
+// Footer notice shown inside an inline chat diff box when additional lines
+// are truncated.
+func (msgs Messages) ChatDiffMoreLines(count int) string {
+	return Catalog.Format(msgs.locale, "chatDiffMoreLines", map[string]any{"count": count})
+}
+
+// ChatOpenFile says "Open in editor"
+// in the language the app shows.
+//
+// Tooltip for opening a changed file in the workspace editor.
+func ChatOpenFile() string {
+	return Catalog.Say("chatOpenFile", nil)
+}
+
+// ChatOpenFile says "Open in editor"
+// in the language of msgs.
+//
+// Tooltip for opening a changed file in the workspace editor.
+func (msgs Messages) ChatOpenFile() string {
+	return Catalog.Format(msgs.locale, "chatOpenFile", nil)
+}
+
+// ChatActionCopy says "Copy"
+// in the language the app shows.
+//
+// Hover action button to copy a message or turn reply.
+func ChatActionCopy() string {
+	return Catalog.Say("chatActionCopy", nil)
+}
+
+// ChatActionCopy says "Copy"
+// in the language of msgs.
+//
+// Hover action button to copy a message or turn reply.
+func (msgs Messages) ChatActionCopy() string {
+	return Catalog.Format(msgs.locale, "chatActionCopy", nil)
+}
+
+// ChatActionCopied says "Copied"
+// in the language the app shows.
+//
+// Feedback tooltip briefly shown after copying a message or turn reply.
+func ChatActionCopied() string {
+	return Catalog.Say("chatActionCopied", nil)
+}
+
+// ChatActionCopied says "Copied"
+// in the language of msgs.
+//
+// Feedback tooltip briefly shown after copying a message or turn reply.
+func (msgs Messages) ChatActionCopied() string {
+	return Catalog.Format(msgs.locale, "chatActionCopied", nil)
+}
+
+// ChatActionQuote says "Quote"
+// in the language the app shows.
+//
+// Hover action button to quote a message into the chat composer.
+func ChatActionQuote() string {
+	return Catalog.Say("chatActionQuote", nil)
+}
+
+// ChatActionQuote says "Quote"
+// in the language of msgs.
+//
+// Hover action button to quote a message into the chat composer.
+func (msgs Messages) ChatActionQuote() string {
+	return Catalog.Format(msgs.locale, "chatActionQuote", nil)
+}
+
+// ChatStopping says "Stopping…"
+// in the language the app shows.
+//
+// Working bar stop button label while a stop interrupt is in flight.
+func ChatStopping() string {
+	return Catalog.Say("chatStopping", nil)
+}
+
+// ChatStopping says "Stopping…"
+// in the language of msgs.
+//
+// Working bar stop button label while a stop interrupt is in flight.
+func (msgs Messages) ChatStopping() string {
+	return Catalog.Format(msgs.locale, "chatStopping", nil)
+}
+
+// ChatTodoDismiss says "Hide task list"
+// in the language the app shows.
+//
+// Tooltip for dismissing the collapsible todo bar above the chat composer.
+func ChatTodoDismiss() string {
+	return Catalog.Say("chatTodoDismiss", nil)
+}
+
+// ChatTodoDismiss says "Hide task list"
+// in the language of msgs.
+//
+// Tooltip for dismissing the collapsible todo bar above the chat composer.
+func (msgs Messages) ChatTodoDismiss() string {
+	return Catalog.Format(msgs.locale, "chatTodoDismiss", nil)
+}
+
+// ChatQuoteHeader says "Quoted"
+// in the language the app shows.
+//
+// Accessibility label for a pending quoted message strip above the chat
+// composer input.
+func ChatQuoteHeader() string {
+	return Catalog.Say("chatQuoteHeader", nil)
+}
+
+// ChatQuoteHeader says "Quoted"
+// in the language of msgs.
+//
+// Accessibility label for a pending quoted message strip above the chat
+// composer input.
+func (msgs Messages) ChatQuoteHeader() string {
+	return Catalog.Format(msgs.locale, "chatQuoteHeader", nil)
 }
 
 // InstructionsTab says "Instructions"

@@ -514,8 +514,9 @@ func TestChatStoreUIStreamingFoldPrependLiveLRUAndViewPref(t *testing.T) {
 	settle(tt)
 
 	m := locales.In("zh-Hans")
+	stepLabel := m.HistoryRoleReasoning() + " · " + m.ChatStepsRanCommand(1)
 	waitCard(t, a, tt, "streaming chat loaded", func() bool {
-		return tt.HasText("流式视图首问") && tt.HasText(m.HistoryToolCalls(2)) && tt.HasText(m.CardLoadEarlier())
+		return tt.HasText("流式视图首问") && tt.HasText(stepLabel) && tt.HasText(m.CardLoadEarlier())
 	})
 	cv := a.cardViews["t1"]
 	if cv == nil || !cv.usingChatStore() {
@@ -527,12 +528,18 @@ func TestChatStoreUIStreamingFoldPrependLiveLRUAndViewPref(t *testing.T) {
 	waitHistoryImage(t, cv.chatImgs, "pic.png")
 	origImgs := cv.chatImgs
 
-	// 2. 展开工具组，再经 stream 收到新消息，再点击「加载更早消息」：折叠态与缓存稳定且全局 rev 不变
-	if err := tt.Click(m.HistoryToolCalls(2)); err != nil {
-		t.Fatalf("click tool fold: %v", err)
+	// 2. 展开步骤组与命令详情，再经 stream 收到新消息，再点击「加载更早消息」：折叠态与缓存稳定且全局 rev 不变
+	if err := tt.Click(stepLabel); err != nil {
+		t.Fatalf("click step group fold: %v", err)
 	}
-	waitCard(t, a, tt, "tool fold expanded", func() bool {
-		return tt.HasText("Bash: go test ./internal/app") && tt.HasText("PASS")
+	waitCard(t, a, tt, "step group expanded", func() bool {
+		return tt.HasText("Bash") && tt.HasText("go test ./internal/app")
+	})
+	if err := tt.Click("Bash"); err != nil {
+		t.Fatalf("click bash step detail: %v", err)
+	}
+	waitCard(t, a, tt, "bash output expanded", func() bool {
+		return tt.HasText("PASS")
 	})
 
 	waitCond(t, "stream subscriber connected", func() bool {
@@ -557,7 +564,7 @@ func TestChatStoreUIStreamingFoldPrependLiveLRUAndViewPref(t *testing.T) {
 		t.Fatalf("click load earlier: %v", err)
 	}
 	waitCard(t, a, tt, "older page prepended", func() bool {
-		return tt.HasText("更早一页的历史问题") && tt.HasText("Bash: go test ./internal/app")
+		return tt.HasText("更早一页的历史问题") && tt.HasText("go test ./internal/app")
 	})
 	if len(cv.mdCache) == 0 {
 		t.Fatal("expected markdown AST cache preserved after prepend")
