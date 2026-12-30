@@ -632,7 +632,11 @@ func summarizeChatToolGistFromMap(name string, obj map[string]any, raw json.RawM
 				return oneLine(u)
 			}
 		}
-		if s := firstStringInMap(obj, "command", "cmd", "CommandLine", "file_path", "path", "Path", "TargetFile", "pattern", "query", "Query", "url", "prompt", "description", "Description"); s != "" {
+		// 仅命令字段去除 bash/zsh/sh 外壳包装，避免误伤 Grep/Search/Task 的 pattern/query/prompt。
+		if s := firstStringInMap(obj, "command", "cmd", "CommandLine"); s != "" {
+			return oneLine(stripShellWrapper(s))
+		}
+		if s := firstStringInMap(obj, "file_path", "path", "Path", "TargetFile", "pattern", "query", "Query", "url", "prompt", "description", "Description"); s != "" {
 			return oneLine(s)
 		}
 		for _, k := range []string{"command", "cmd"} {
@@ -644,7 +648,7 @@ func summarizeChatToolGistFromMap(name string, obj map[string]any, raw json.RawM
 					}
 				}
 				if len(parts) > 0 {
-					return oneLine(strings.Join(parts, " "))
+					return oneLine(stripShellWrapperArgs(parts))
 				}
 			}
 		}
@@ -655,9 +659,116 @@ func summarizeChatToolGistFromMap(name string, obj map[string]any, raw json.RawM
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
+		if chatToolCategory(name) == "command" {
+			return oneLine(stripShellWrapper(s))
+		}
 		return oneLine(s)
 	}
 	return oneLine(trimmed)
+}
+
+func isShellBin(bin string) bool {
+	base := filepath.Base(bin)
+	return base == "bash" || base == "zsh" || base == "sh"
+}
+
+func isShellLoginOrInteractiveFlag(tok string) bool {
+	return tok == "-l" || tok == "-i" || tok == "-li" || tok == "-il"
+}
+
+func isShellCommandFlag(tok string) bool {
+	switch tok {
+	case "-c", "-lc", "-cl", "-ic", "-ci", "-lic", "-ilc", "-cli", "-cil", "-lci", "-icl":
+		return true
+	}
+	return false
+}
+
+// stripShellWrapperArgs 去掉 Codex/Shell 工具常见的 ["bash", "-lc", "<cmd>"] 或 ["/bin/zsh", "-l", "-c", "<cmd>"] 外壳包装，
+// 让步骤摘要直接展示真实命令。
+func stripShellWrapperArgs(parts []string) string {
+	if len(parts) >= 3 && isShellBin(parts[0]) {
+		i := 1
+		for i < len(parts)-1 && isShellLoginOrInteractiveFlag(parts[i]) {
+			i++
+		}
+		if i < len(parts)-1 && isShellCommandFlag(parts[i]) {
+			if cmd := strings.TrimSpace(strings.Join(parts[i+1:], " ")); cmd != "" {
+				return cmd
+			}
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, " "))
+}
+
+func stripShellWrapper(cmd string) string {
+	s := strings.TrimSpace(cmd)
+	if s == "" {
+		return ""
+	}
+	bin, rest := splitFirstShellToken(s)
+	if !isShellBin(bin) || rest == "" {
+		return s
+	}
+	cur := rest
+	for {
+		tok, next := splitFirstShellToken(cur)
+		if isShellLoginOrInteractiveFlag(tok) && next != "" {
+			cur = next
+			continue
+		}
+		if isShellCommandFlag(tok) && next != "" {
+			return unwrapSingleOuterShellQuote(next)
+		}
+		return s
+	}
+}
+
+func splitFirstShellToken(s string) (tok, rest string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	i := strings.IndexAny(s, " \t\n\r")
+	if i < 0 {
+		return s, ""
+	}
+	return s[:i], strings.TrimSpace(s[i+1:])
+}
+
+// unwrapSingleOuterShellQuote 仅当外层单引号或双引号完整包裹整个剩余串（中途未闭合）时才去壳，
+// 防止 `sh -c 'echo a' && sh -c 'echo b'` 或 `bash -c "cd '/a b'" && echo "done"` 被误剥成残缺引号。
+func unwrapSingleOuterShellQuote(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 {
+		return s
+	}
+	switch s[0] {
+	case '\'':
+		// POSIX 单引号内无转义，若整个串只有一个外层单引号块，闭合引号必落在末尾。
+		if strings.IndexByte(s[1:], '\'') == len(s)-2 {
+			return s[1 : len(s)-1]
+		}
+	case '"':
+		escaped := false
+		for i := 1; i < len(s); i++ {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if s[i] == '\\' {
+				escaped = true
+				continue
+			}
+			if s[i] == '"' {
+				if i == len(s)-1 {
+					return s[1 : len(s)-1]
+				}
+				return s
+			}
+		}
+	}
+	return s
 }
 
 func formatChatElapsed(d time.Duration) string {
@@ -1100,17 +1211,18 @@ func computeChatLineDiff(oldS, newS string) chatDiffCached {
 					out.Lines = append(out.Lines, chatDiffLine{Op: ' ', OldNum: pre + i + 1, NewNum: pre + j + 1, Text: midA[i]})
 					i++
 					j++
-				case j < n && (i == m || dp[i][j+1] >= dp[i+1][j]):
+				case i < m && (j == n || dp[i+1][j] >= dp[i][j+1]):
+					// 同等分时先出删除行再出新增行，对齐 Git / Alma 标准 Diff 阅读顺序。
+					out.Lines = append(out.Lines, chatDiffLine{Op: '-', OldNum: pre + i + 1, Text: midA[i]})
+					out.Del++
+					i++
+				default:
 					out.Lines = append(out.Lines, chatDiffLine{Op: '+', NewNum: pre + j + 1, Text: midB[j]})
 					out.Add++
 					if out.FirstLine == 0 {
 						out.FirstLine = pre + j + 1
 					}
 					j++
-				default:
-					out.Lines = append(out.Lines, chatDiffLine{Op: '-', OldNum: pre + i + 1, Text: midA[i]})
-					out.Del++
-					i++
 				}
 			}
 		}
@@ -1208,12 +1320,13 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 			head := ui.Row().Key("step-head-"+g.ID).Style(
 				style.AlignSelf(style.Start),
 				style.Height(sz(26)),
-				style.Padding(0, 6),
+				style.Padding(0, 4, 0, 0),
 				style.Gap(6),
 				style.Radius(rRow),
 				style.Align(style.Center),
 				style.Background(headBg),
-				style.Hover(style.Background(p.wash)),
+				style.TextColor(style.Palette.TextMuted),
+				style.Hover(style.TextColor(style.Palette.Text)),
 				hoverColorTransition,
 				style.MaxWidth(style.Percent(100)),
 				style.MinWidth(0),
@@ -1227,7 +1340,14 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 				default:
 					styledIcon(iconExtensions, fsSmall, p.faint)
 				}
-				smallText(label, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+				// 不在子文本硬写 TextColor，使父容器 head 的 Hover(TextColor(Text)) 正常生效。
+				ui.Text(label).Style(
+					style.FontSize(fsSmall),
+					style.FontWeight(style.Weight(fwMedium)),
+					style.SingleLine(true),
+					style.Shrink(1),
+					style.MinWidth(0),
+				)
 				if g.Span > 0 && !live {
 					smallText(formatChatElapsed(g.Span), p.faint, style.FontFeatures("tnum"), style.NoShrink(true))
 				}
@@ -1479,7 +1599,10 @@ func (a *app) renderChatToolDetail(item chatStepItem) {
 	if !renderedInput && len(obj) > 0 {
 		renderChatToolKVFields(obj, item.Summary)
 	}
-	if item.Output != "" {
+	// 编辑类工具已呈现红绿 Diff 且输出仅为无信息回执（如 "edited"/"ok"/标准成功回执）时隐藏冗余输出框；
+	// 若包含 LSP 诊断、Hook 告警或其他补充信息，即便 IsError 为假也照常展示。
+	showOutput := item.Output != "" && (item.IsError || !renderedInput || chatToolCategory(item.ToolName) != "edit" || !isTrivialEditAck(item.Output))
+	if showOutput {
 		outCol := style.Palette.TextMuted
 		if item.IsError {
 			outCol = style.Palette.Danger
@@ -1502,6 +1625,42 @@ func (a *app) renderChatToolDetail(item chatStepItem) {
 			})
 		})
 	}
+}
+
+func isTrivialEditAck(out string) bool {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return true
+	}
+	low := strings.ToLower(trimmed)
+	for _, kw := range []string{"error", "warning", "warn:", "diagnostic", "<file_diagnostics", "failed", "hook", "lint", "conflict", "rejected"} {
+		if strings.Contains(low, kw) {
+			return false
+		}
+	}
+	switch low {
+	case "ok", "edited", "updated", "saved", "written", "done", "success", "applied",
+		"file edited", "file updated", "file written", "patch applied":
+		return true
+	}
+	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
+	if len(lines) <= 2 && strings.HasPrefix(low, "the file ") &&
+		(strings.Contains(low, " has been updated") || strings.Contains(low, " has been created") || strings.Contains(low, " was written")) {
+		return true
+	}
+	if strings.HasPrefix(low, "success. updated the following files:") {
+		for _, ln := range lines[1:] {
+			s := strings.TrimSpace(ln)
+			if s == "" {
+				continue
+			}
+			if len(s) < 3 || s[1] != ' ' || (s[0] != 'M' && s[0] != 'A' && s[0] != 'D' && s[0] != 'R') {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func renderChatMonoBox(code string, isErr bool) {

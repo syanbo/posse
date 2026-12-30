@@ -1819,6 +1819,7 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 	if col.top {
 		seg.DragWindow()
 	}
+	segSize := seg.Size()
 	a.tabFileDrop(seg, w, i)
 	seg.Children(func() {
 		scroll := a.tabScrollState(w.ID + ":" + col.id)
@@ -1906,9 +1907,18 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 		})
 		if !previewing && isTermKey(col.active) {
 			if term, ok := terms[col.active]; ok && canFlipCardMode(&term) {
-				compactToggle := i < maxColumns && a.cellSize[i].X > 0 && (a.cellSize[i].X < 460 || (corner && a.cellSize[i].X < 560))
+				termID := term.ID
 				ui.Row().Style(style.NoShrink(true), style.Align(style.Center), style.Margin(0, 4, 0, 0)).Children(func() {
-					a.paneCardModeToggle(term.ID, compactToggle)
+					// 订阅顶栏实际布局宽度，拖窄窗口或分栏分隔线时立即切换紧凑图标态。
+					ui.DynamicOn(func() bool {
+						w := segSize.Get().Width
+						if w <= 0 && i < maxColumns {
+							w = a.cellSize[i].X
+						}
+						return w > 0 && (w < 460 || (corner && w < 560))
+					}, func(compactToggle bool) {
+						a.paneCardModeToggle(termID, compactToggle)
+					})
 				})
 			}
 		}

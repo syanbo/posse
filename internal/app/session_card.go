@@ -107,9 +107,12 @@ type sessionCardView struct {
 	permUIRev        uint64
 	permFocusID      string
 	permFocusIdx     int
+	permFocusScroll  bool
 	findOpen         bool
 	findOpenSig      *ui.Signal[bool]
 	findFocusSig     *ui.Signal[uint64]
+	findInputEl      *ui.TextInputElement
+	findFocused      bool
 	findQuery        string
 	findCur          int
 	findFocus        bool
@@ -954,13 +957,13 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 					rightmost = a.cols[col].right
 				}
 				a.chatTimelineRail(c, cv, rightmost)
-				a.chatFindBar(c, termID, cv, rightmost)
 				a.sessionButtons(liveCur, rightmost)
 			})
+			a.chatFindBar(c, termID, cv, paneIdx, inFocusedPane)
 			a.chatTermPeekOverlay(c, termID, cv)
 		})
 
-		// 下半区：结构化停靠栈（受限高保护的上层状态横幅区 + 多行 Composer），矮窗/上下分栏不压扁阅读区也不裁切输入栏
+		// 下半区：结构化停靠栈（受限高保护的上层状态横幅区 + 固定不压缩的多行 Composer），矮窗/上下分栏不压扁阅读区也不裁切输入栏
 		ui.Column().Key("session-card-dock:"+termID).Style(
 			style.Width(style.Fill),
 			style.Padding(0, 0, 12, 0),
@@ -972,7 +975,7 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 				style.Width(style.Fill),
 				style.Shrink(1),
 				style.MinHeight(0),
-				style.MaxHeight(sz(240)),
+				style.MaxHeight(sz(440)),
 			).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					a.chatTodoBar(c, termID, cv)
@@ -986,17 +989,24 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 				theme       *ui.Theme
 				locale      string
 			}
-			ui.DynamicOn(func() composerMountKey {
-				a.sigs.cardViewSig().Get()
-				return composerMountKey{
-					interactive: cv.usingChatStore(),
-					theme:       currentTheme(c),
-					locale:      c.Locale(),
-				}
-			}, func(k composerMountKey) {
-				if k.interactive {
-					a.chatComposerDock(c, termID, cv, inFocusedPane() && a.renaming == "")
-				}
+			// 输入卡显式 NoShrink，确保矮窗或上下分栏压缩高度时仅折叠上方 banners 滚动区，底栏绝不被裁切。
+			ui.Box().Key("session-card-dock-composer:"+termID).Style(
+				style.Width(style.Fill),
+				style.NoShrink(true),
+			).Children(func() {
+				ui.DynamicOn(func() composerMountKey {
+					a.sigs.cardViewSig().Get()
+					return composerMountKey{
+						interactive: cv.usingChatStore(),
+						theme:       currentTheme(c),
+						locale:      c.Locale(),
+					}
+				}, func(k composerMountKey) {
+					if k.interactive {
+						findHoldsFocus := cv.findOpen && (cv.findFocus || cv.findFocused || (cv.findInputEl != nil && cv.findInputEl.Valid() && cv.findInputEl.Focused()))
+						a.chatComposerDock(c, termID, cv, inFocusedPane() && a.renaming == "" && !findHoldsFocus)
+					}
+				})
 			})
 		})
 	})
@@ -2133,15 +2143,11 @@ func (a *app) cardWaitingBannerCard(c *ui.Context, termID string, cv *sessionCar
 		a.transcriptColumn(func() {
 			card := ui.Row().Key("card-waiting-banner").Style(
 				style.Width(style.Fill),
-				style.Background(p.raised),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
-				style.Radius(rCard),
 				style.Padding(8, 12),
 				style.Gap(8),
 				style.Align(style.Center),
 			)
-			elevCard(card)
+			chatPromptBannerSurface(card)
 			card.Children(func() {
 				styledIcon(iconHexAlert, smallIcon(), p.honey)
 				smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
@@ -2149,7 +2155,7 @@ func (a *app) cardWaitingBannerCard(c *ui.Context, termID string, cv *sessionCar
 					a.openChatTermPeek(termID, cv)
 				})
 				tip := a.withKey(m.CardHandleInTerminal(), "toggleCardView")
-				pressable(accentButton(m.CardHandleInTerminal())).Key("card-handle-terminal").Tooltip(tip).OnClick(func() {
+				pressable(compactTintButton(m.CardHandleInTerminal())).Key("card-handle-terminal").Tooltip(tip).OnClick(func() {
 					a.setCardMode(termID, false)
 				})
 			})

@@ -1649,25 +1649,91 @@ func discComposerSurface(box ui.Element, focused bool) {
 	)
 }
 
-// chatComposerCardSurface 是对话视图底部静谧输入卡：浅色用纯白轻抬、深色用极淡前景色铺底，减少大块厚重边框感。
+// chatComposerCardSurface 是对话视图底部静谧输入卡：浅色纯白轻抬、深色极淡前景铺底；
+// 聚焦仅轻微提亮中性描边，不拉高饱和强调色粗框，对齐 Alma / HTML 原型静谧观感。
 func chatComposerCardSurface(box ui.Element) {
 	t, p := curPalette()
 	bg := p.raised
+	focusBorder := t.Text.Alpha(0.22)
 	if t.Dark {
 		bg = t.Text.Alpha(0.04)
+		focusBorder = t.Text.Alpha(0.20)
 	}
-	focusRingStyle := style.Of(
-		style.BorderColor(style.Palette.Focus),
-		style.Shadow(style.BoxShadow{Spread: focusRing - hairline, Color: style.Palette.Focus, Inset: true}),
-	)
 	box.Style(
 		style.Radius(rCard),
 		style.Background(bg),
 		style.BorderWidth(hairline),
 		style.BorderColor(p.line),
-		style.FocusWithin(focusRingStyle),
+		style.FocusWithin(style.BorderColor(focusBorder)),
 	)
 	elevCard(box)
+}
+
+// chatPromptBannerSurface 是权限审批与等待交互卡片使用的中性表面：无粗黄竖条与刺眼黄框，与输入卡圆角语言一致。
+func chatPromptBannerSurface(box ui.Element) {
+	_, p := curPalette()
+	box.Style(
+		style.Radius(rCard),
+		style.Background(p.raised),
+		style.BorderWidth(hairline),
+		style.BorderColor(p.line),
+	)
+	elevCard(box)
+}
+
+// chatPermOptionRow 是对齐 Alma/HTML PromptBanner 的纵向全宽编号选项行（序号 + 标题 + 副标题说明 + 键盘选中柔底）。
+func chatPermOptionRow(num, label, detail, tip string, focused, danger, disabled bool) ui.Element {
+	_, p := curPalette()
+	bg := style.Transparent
+	hoverBg := p.wash
+	if focused && !disabled {
+		bg = p.fill
+		hoverBg = p.fillHi
+	}
+	if disabled {
+		hoverBg = bg
+	}
+	titleCol := style.Palette.Text
+	if danger {
+		titleCol = style.Palette.Danger
+	}
+	if disabled {
+		titleCol = p.faint
+	}
+	row := ui.Row().Style(
+		style.Width(style.Fill),
+		style.MinHeight(sz(28)),
+		style.Padding(4, 8),
+		style.Gap(8),
+		style.Radius(rControl),
+		style.Align(style.Center),
+		style.Background(bg),
+		style.Hover(style.Background(hoverBg)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label).Disabled(disabled)
+	if tip != "" {
+		row.Tooltip(tip)
+	}
+	row.Children(func() {
+		if num != "" {
+			ui.Text(num).Style(
+				style.Width(sz(16)),
+				style.FontSize(fsSmall),
+				style.Font(monoFont),
+				style.FontFeatures("tnum"),
+				style.TextColor(p.faint),
+				style.TextAlign(style.Center),
+				style.NoShrink(true),
+			)
+		}
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			smallText(label, titleCol, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+			if detail != "" {
+				smallText(detail, style.Palette.TextMuted, style.SingleLine(true))
+			}
+		})
+	})
+	return pressable(row)
 }
 
 // chatDiffAddBg / chatDiffDelBg 是对话工具详情与本轮改动 Diff 行的淡绿/淡红背景色。
@@ -1688,7 +1754,7 @@ func chatDiffDelBg(t *ui.Theme, p palette) style.Color {
 // chatSendCircle 是对话输入卡右下角的圆形反色箭头发送钮：有输入时高对比反色，空输入时退为柔和淡底。
 func chatSendCircle(label, tip string, disabled bool) ui.Element {
 	t, p := curPalette()
-	size := compactBox()
+	size := sz(24)
 	bg := t.Text
 	hoverBg := t.Text.Alpha(0.85)
 	fg := t.Background
@@ -1709,7 +1775,7 @@ func chatSendCircle(label, tip string, disabled bool) ui.Element {
 		hoverColorTransition,
 	).Role(ui.RoleButton).Label(label).Tooltip(tip).Disabled(disabled).KeepFocus()
 	btn.Children(func() {
-		styledIcon(iconArrowUp, smallIcon(), fg)
+		styledIcon(iconArrowUp, fsSmall, fg)
 	})
 	return pressable(btn)
 }
@@ -1788,17 +1854,20 @@ func chatViewTogglePill(key string, inChat, compact bool, chatLabel, termLabel, 
 				style.Align(style.Center),
 				style.Justify(style.Center),
 				style.Background(bg),
-				style.Hover(style.TextColor(style.Palette.Text)),
+				style.TextColor(fg),
 				hoverColorTransition,
 			).Role(ui.RoleRadio).Checked(active).Label(lbl).Tooltip(tip)
+			if !active {
+				b.Style(style.Hover(style.TextColor(style.Palette.Text)))
+			}
 			if active && !t.Dark {
 				elevCard(b)
 			}
 			b.Children(func() {
 				if compact {
-					styledIcon(ic, fsSmall, fg)
+					ui.Icon(ic).Style(style.FontSize(fsSmall), style.NoShrink(true))
 				} else {
-					smallText(lbl, fg, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.NoShrink(true))
+					ui.Text(lbl).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.NoShrink(true))
 				}
 			})
 			pressable(b).OnClick(func() {
@@ -1825,11 +1894,12 @@ func chatActionIconButton(ic *ui.SVG, label string, col style.Color) ui.Element 
 		style.Justify(style.Center),
 		style.NoShrink(true),
 		style.Background(style.Transparent),
-		style.Hover(style.Background(p.wash)),
+		style.TextColor(col),
+		style.Hover(style.Background(p.wash), style.TextColor(style.Palette.Text)),
 		hoverColorTransition,
 	).Role(ui.RoleButton).Label(label).Tooltip(label)
 	btn.Children(func() {
-		styledIcon(ic, fsSmall, col)
+		ui.Icon(ic).Style(style.FontSize(fsSmall), style.NoShrink(true))
 	})
 	return pressable(btn)
 }
@@ -1842,8 +1912,8 @@ const (
 	chatDiffLineNumWidth     = 44
 	chatPermCmdFoldLines     = 12
 	chatTimelineTickHeight   = 2
-	chatTimelineRailTop      = 248
-	chatTimelineRailBottom   = 64
+	chatTimelineRailTop      = 180
+	chatTimelineRailBottom   = 32
 	chatTimelinePreviewWidth = 248
 	chatTermPeekWidth        = 640
 	chatTermPeekMaxH         = 380
@@ -1895,73 +1965,6 @@ func chatScrollBottomButton(unread int, working bool, label, tip string) ui.Elem
 		styledIcon(iconArrowDown, fsSmall, style.Palette.TextMuted)
 	})
 	return btn
-}
-
-// chatPermOptionButton 是权限审批卡的带快捷键角标操作按钮；focused 为真时渲染聚焦环，配合 ↑/↓/Enter 与 1–4 键盘快选。
-func chatPermOptionButton(label, keycap, tip, kind string, focused, disabled bool) ui.Element {
-	t, p := curPalette()
-	bg := p.fill
-	hoverBg := p.fillHi
-	fg := style.Palette.Text
-	keyFg := p.faint
-	keyBg := p.wash
-	switch kind {
-	case "accent":
-		bg = style.Palette.Accent
-		hoverBg = style.Palette.AccentHover
-		fg = style.Palette.AccentText
-		keyFg = style.Palette.AccentText
-		keyBg = t.AccentText.Alpha(0.18)
-	case "danger":
-		bg = soft(t, style.Palette.Danger)
-		hoverBg = softHover(t, style.Palette.Danger)
-		fg = style.Palette.Danger
-		keyFg = style.Palette.Danger
-		keyBg = t.Danger.Alpha(0.14)
-	}
-	if disabled {
-		bg = p.fill
-		hoverBg = p.fill
-		fg = p.faint
-		keyFg = p.faint
-		keyBg = style.Transparent
-	}
-	btn := ui.Row().Style(
-		style.Height(sz(24)),
-		style.Padding(0, 8),
-		style.Gap(6),
-		style.Radius(rRow),
-		style.Align(style.Center),
-		style.Background(bg),
-		style.Hover(style.Background(hoverBg)),
-		hoverColorTransition,
-		style.NoShrink(true),
-	).Role(ui.RoleButton).Label(label).Disabled(disabled)
-	if tip != "" {
-		btn.Tooltip(tip)
-	}
-	if focused && !disabled {
-		btn.Style(style.Shadow(style.BoxShadow{Spread: focusRing - hairline, Color: style.Palette.Focus, Inset: true}))
-	}
-	btn.Children(func() {
-		smallText(label, fg, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-		if keycap != "" {
-			ui.Box().Style(
-				style.Padding(0, 4),
-				style.Radius(rSmall),
-				style.Background(keyBg),
-				style.NoShrink(true),
-			).Children(func() {
-				ui.Text(keycap).Style(
-					style.FontSize(fsSmall),
-					style.Font(monoFont),
-					style.FontFeatures("tnum"),
-					style.TextColor(keyFg),
-				)
-			})
-		}
-	})
-	return pressable(btn)
 }
 
 // imageOutline 给图片加一层极淡的纯黑/纯白内描边，避免带色偏的中性灰让白底/黑底图边缘显脏。

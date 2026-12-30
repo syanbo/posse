@@ -128,7 +128,7 @@ func (a *app) chatWorkingBar(c *ui.Context, termID string, cv *sessionCardView) 
 		cv.ensureWorkTimer(c, turnStart)
 		_, p := curPalette()
 		m := L()
-		h := sz(36)
+		h := sz(34)
 
 		a.transcriptColumn(func() {
 			bar := ui.Row().Key("chat-working-bar").Style(
@@ -136,7 +136,7 @@ func (a *app) chatWorkingBar(c *ui.Context, termID string, cv *sessionCardView) 
 				style.MinHeight(h),
 				style.Padding(4, 6, 4, 12),
 				style.Gap(8),
-				style.Radius(full(h)),
+				style.Radius(rCard),
 				style.Background(p.raised),
 				style.BorderWidth(hairline),
 				style.BorderColor(p.line),
@@ -553,12 +553,11 @@ func (a *app) chatPermissionCards(c *ui.Context, termID string, cv *sessionCardV
 				if k.count == 0 || !cv.usingChatStore() {
 					return
 				}
-				ui.ScrollView().Style(style.MaxHeight(220)).Children(func() {
-					ui.Column().Style(style.Gap(8)).Children(func() {
-						for idx, perm := range cv.store.State().Permissions {
-							a.renderChatPermissionCard(termID, cv, perm, k.canWrite, idx == 0)
-						}
-					})
+				// 统一由外层 session-card-dock-banners 负责纵向滚动，避免内外双层 ScrollView 嵌套。
+				ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					for idx, perm := range cv.store.State().Permissions {
+						a.renderChatPermissionCard(termID, cv, perm, k.canWrite, idx == 0)
+					}
 				})
 			})
 		})
@@ -566,7 +565,7 @@ func (a *app) chatPermissionCards(c *ui.Context, termID string, cv *sessionCardV
 }
 
 func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm rpc.SessionChatPerm, canWrite, isPrimary bool) {
-	_, p := curPalette()
+	t, p := curPalette()
 	m := L()
 	busy := cv.permBusy[perm.ID]
 	errMsg := cv.permErr[perm.ID]
@@ -578,10 +577,6 @@ func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm 
 		shownCmd = strings.TrimSpace(perm.Summary)
 	}
 	canFold := hasFull || foldedLines > 0
-	// 双按钮正交门控（与飞书审批卡 / disctrace 一致）：
-	// - 本轮允许：严格依据服务端 AllowRoundEligible，下发 allow_round（仅当前执行轮次生效）
-	// - 本会话允许同类：依据服务端派生的 RuleLabel，下发 allow_session
-	allowSession := perm.RuleLabel != ""
 	opts := chatPermOptions(m, perm)
 	focusIdx := -1
 	if isPrimary {
@@ -595,60 +590,56 @@ func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm 
 		focusIdx = cv.permFocusIdx
 	}
 
-	card := ui.Row().Key("chat-perm-"+perm.ID).Style(
+	card := ui.Column().Key("chat-perm-"+perm.ID).Style(
 		style.Width(style.Fill),
-		style.Background(p.raised),
-		style.BorderWidth(hairline),
-		style.BorderColor(p.honey),
-		style.Radius(rCard),
-		style.Padding(12),
-		style.Gap(8),
-		style.Align(style.Stretch),
+		style.Padding(8, 8, 6, 8),
+		style.Gap(6),
 	)
-	elevCard(card)
+	chatPromptBannerSurface(card)
 	card.Children(func() {
-		accentBar(3, p.honey)
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6)).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				styledIcon(iconHexAlert, smallIcon(), p.honey)
-				smallText(m.ChatPermTitle(cmp.Or(perm.Tool, "Tool")), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				if canFold {
-					lbl := m.ChatPermShowCommand()
-					if expanded {
-						lbl = m.ChatPermHideCommand()
-					}
-					pressable(compactButton(lbl)).Key("chat-perm-fold-" + perm.ID).OnClick(func() {
-						if cv.permExpanded == nil {
-							cv.permExpanded = map[string]bool{}
-						}
-						cv.permExpanded[perm.ID] = !expanded
-						cv.permUIRev++
-						a.markCardViewDirty()
+		// 顶栏：柔和琥珀色工具标题 + 工作目录 + 右上角终端速览与快捷拒绝轻图标（对齐 Alma PromptBanner）
+		ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Gap(8), style.Align(style.Start)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					styledIcon(iconHexAlert, fsSmall, p.honey)
+					smallText(m.ChatPermTitle(cmp.Or(perm.Tool, "Tool")), p.honey, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				})
+				if ws := strings.TrimSpace(perm.Workspace); ws != "" {
+					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+						styledIcon(iconFolder, fsSmall, p.faint)
+						smallText(ws, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(ws)
 					})
 				}
-				pressable(compactButton(m.ChatPeekTerminal())).Key("chat-perm-peek-" + perm.ID).OnClick(func() {
+			})
+			ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				chatActionIconButton(iconTerminal, m.ChatPeekTerminal(), p.faint).Key("chat-perm-peek-" + perm.ID).OnClick(func() {
 					a.openChatTermPeek(termID, cv)
 				})
+				if canWrite && !busy {
+					chatActionIconButton(iconClose, m.ChatPermDeny(), p.faint).Key("chat-perm-dismiss-" + perm.ID).Style(
+						style.Hover(style.TextColor(style.Palette.Danger), style.Background(soft(t, style.Palette.Danger))),
+					).OnClick(func() {
+						a.decideChatPermission(termID, cv, perm.ID, "deny")
+					})
+				}
 			})
+		})
 
-			if ws := strings.TrimSpace(perm.Workspace); ws != "" {
-				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-					styledIcon(iconFolder, fsSmall, p.faint)
-					smallText(ws, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(ws)
-				})
-			}
-
-			if shownCmd != "" {
-				copyKey := "perm:" + perm.ID
-				ui.Row().Style(
-					style.Width(style.Fill),
-					style.Padding(6, 8),
-					style.Gap(6),
-					style.Radius(rControl),
-					style.Background(p.code),
-					style.Align(style.Start),
-				).Children(func() {
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+		// 命令预览区：静谧等宽代码盒 + 折叠切换 + 右上角复制钮
+		if shownCmd != "" {
+			copyKey := "perm:" + perm.ID
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.Padding(8, 12),
+				style.Gap(8),
+				style.Radius(rControl),
+				style.Background(p.code),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+				style.Align(style.Start),
+			).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+					renderCmd := func() {
 						cmdText := ui.Text(shownCmd).Style(
 							style.FontSize(fsSmall),
 							style.Font(monoFont),
@@ -658,56 +649,89 @@ func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm 
 						if !expanded {
 							cmdText.Style(style.MaxLines(chatPermCmdFoldLines))
 						}
-						if foldedLines > 0 {
-							smallText(m.ChatDiffMoreLines(foldedLines), p.faint, style.Font(monoFont), style.FontFeatures("tnum"))
+					}
+					if expanded {
+						// 展开态长命令单独限高滚动，避免把下方的 1–4 审批选项与收起按钮顶出停靠区视口。
+						ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(sz(180))).Children(renderCmd)
+					} else {
+						renderCmd()
+					}
+					if foldedLines > 0 {
+						smallText(m.ChatDiffMoreLines(foldedLines), p.faint, style.Font(monoFont), style.FontFeatures("tnum"))
+					}
+					if canFold {
+						lbl := m.ChatPermShowCommand()
+						if expanded {
+							lbl = m.ChatPermHideCommand()
 						}
-					})
-					ui.DynamicOn(func() bool {
-						return cv.copiedSig != nil && cv.copiedSig.Get() == copyKey
-					}, func(copied bool) {
-						ic, col, tip := iconCopy, p.faint, m.ChatActionCopy()
-						if copied {
-							ic, col, tip = iconCheck, p.sage, m.ChatActionCopied()
-						}
-						chatActionIconButton(ic, tip, col).Key("chat-perm-copy-" + perm.ID).OnClick(func() {
-							a.copyChatText(cv, copyKey, rawCmd)
+						foldBtn := ui.Row().Key("chat-perm-fold-"+perm.ID).Style(
+							style.AlignSelf(style.Start),
+							style.Padding(2, 4),
+							style.Radius(rSmall),
+							style.Hover(style.Background(p.wash)),
+							hoverColorTransition,
+						).Role(ui.RoleButton).Label(lbl)
+						foldBtn.Children(func() {
+							smallText(lbl, style.Palette.TextMuted)
 						})
+						pressable(foldBtn).OnClick(func() {
+							if cv.permExpanded == nil {
+								cv.permExpanded = map[string]bool{}
+							}
+							cv.permExpanded[perm.ID] = !expanded
+							cv.permUIRev++
+							a.markCardViewDirty()
+						})
+					}
+				})
+				ui.DynamicOn(func() bool {
+					return cv.copiedSig != nil && cv.copiedSig.Get() == copyKey
+				}, func(copied bool) {
+					ic, col, tip := iconCopy, p.faint, m.ChatActionCopy()
+					if copied {
+						ic, col, tip = iconCheck, p.sage, m.ChatActionCopied()
+					}
+					chatActionIconButton(ic, tip, col).Key("chat-perm-copy-" + perm.ID).OnClick(func() {
+						a.copyChatText(cv, copyKey, rawCmd)
 					})
 				})
-			}
-
-			if len(perm.BlockedSegments) > 0 {
-				smallText(m.ChatPermBlockedWarning(strings.Join(perm.BlockedSegments, ", ")), style.Palette.TextMuted, style.LineHeight(1.35))
-			}
-			if allowSession {
-				smallText(m.DiscPermScopeSession(perm.RuleLabel), style.Palette.TextMuted, style.LineHeight(1.35))
-			}
-			if !canWrite {
-				smallText(m.ChatComposerReadOnly(), p.honey, style.LineHeight(1.35))
-			}
-			if errMsg != "" {
-				smallText(errMsg, style.Palette.Danger, style.LineHeight(1.35))
-			}
-
-			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-				for oi, opt := range opts {
-					behavior := opt.Behavior
-					keycap := ""
-					if isPrimary && oi < 4 {
-						keycap = strconv.Itoa(oi + 1)
-					}
-					btn := chatPermOptionButton(opt.Label, keycap, opt.Tip, opt.Kind, oi == focusIdx, !canWrite || busy)
-					btn.Key("chat-perm-" + behavior + "-" + perm.ID).OnClick(func() {
-						if canWrite && !busy {
-							a.decideChatPermission(termID, cv, perm.ID, behavior)
-						}
-					})
-				}
-				if isPrimary && canWrite && !busy {
-					smallText(m.ChatPermKeyHint(min(len(opts), 4)), p.faint, style.Margin(0, 0, 0, 4))
-				}
 			})
+		}
+
+		if len(perm.BlockedSegments) > 0 {
+			smallText(m.ChatPermBlockedWarning(strings.Join(perm.BlockedSegments, ", ")), style.Palette.TextMuted, style.Padding(0, 4), style.LineHeight(1.35))
+		}
+		if !canWrite {
+			smallText(m.ChatComposerReadOnly(), p.honey, style.Padding(0, 4), style.LineHeight(1.35))
+		}
+		if errMsg != "" {
+			smallText(errMsg, style.Palette.Danger, style.Padding(0, 4), style.LineHeight(1.35))
+		}
+
+		// 纵向全宽编号选项列表（1/2/3/4 + 标题 + 副标题说明 + 键盘选中淡底）
+		ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+			for oi, opt := range opts {
+				behavior := opt.Behavior
+				num := ""
+				if isPrimary && oi < 4 {
+					num = strconv.Itoa(oi + 1)
+				}
+				row := chatPermOptionRow(num, opt.Label, opt.Detail, opt.Tip, oi == focusIdx, opt.Kind == "danger", !canWrite || busy)
+				row.Key("chat-perm-" + behavior + "-" + perm.ID).OnClick(func() {
+					if canWrite && !busy {
+						a.decideChatPermission(termID, cv, perm.ID, behavior)
+					}
+				})
+				if isPrimary && oi == focusIdx && cv.permFocusScroll {
+					cv.permFocusScroll = false
+					row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+				}
+			}
 		})
+
+		if isPrimary && canWrite && !busy {
+			smallText(m.ChatPermKeyHint(min(len(opts), 4)), p.faint, style.Padding(0, 8))
+		}
 	})
 }
 
@@ -1010,9 +1034,9 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 				if a.state.SessionButtonsHidden {
 					return 16
 				}
-				return 208
+				return chatTimelineRailTop
 			}),
-			style.Bottom(32),
+			style.Bottom(chatTimelineRailBottom),
 			style.Align(style.Center),
 			style.Gap(8),
 		).PassThrough(true).Children(func() {

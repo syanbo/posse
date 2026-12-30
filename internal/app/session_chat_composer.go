@@ -252,7 +252,7 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 			}
 			in := ui.TextAreaBase(textSig).Placeholder(placeholder).Lines(1, 9)
 			in.Key("chat-composer-input:"+termID).Label(placeholder).Style(
-				style.MinHeight(sz(44)),
+				style.MinHeight(sz(28)),
 				style.FontSize(fsBody),
 				style.Margin(0, -12, 0, 0),
 				style.Padding(2, 12, 2, 0),
@@ -643,6 +643,7 @@ func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCar
 						style.Radius(rRow),
 						style.Align(style.Center),
 					).Tooltip(tip).Children(func() {
+						styledIcon(iconGauge, fsSmall, p.faint)
 						smallText(formatTokenCompact(k.ctxUsed), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true))
 					})
 				}

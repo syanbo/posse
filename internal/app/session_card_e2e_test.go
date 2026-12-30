@@ -209,9 +209,9 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 	settle(tt)
 
 	m := locales.In("zh-Hans")
-	// 3. 纯 shell 终端验证：无右侧会话胶囊翻转按钮，按 ⇧⌘J 停留在 A 面
-	if _, ok := tt.Find(a.withKey(m.CardFlipToCards(), "toggleCardView")); ok {
-		t.Fatal("pure shell terminal should not render session capsule flip button")
+	// 3. 纯 shell 终端验证：顶栏不渲染「对话 | 终端」切换，按 ⇧⌘J 停留在 A 面
+	if _, ok := tt.Find(m.ChatViewToggleLabel()); ok {
+		t.Fatal("pure shell terminal should not render top bar view toggle")
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyJ)
 	settle(tt)
@@ -232,9 +232,8 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 		saveCardPNG(t, tt, filepath.Join(shotDir, "01_a_side_pty.png"))
 	}
 
-	flipToCardLabel := a.withKey(m.CardFlipToCards(), "toggleCardView")
-	if err := tt.Click(flipToCardLabel); err != nil {
-		t.Fatalf("click right-side session capsule flip button: %v", err)
+	if err := tt.Click(m.CardViewTabChat()); err != nil {
+		t.Fatalf("click top bar Chat toggle: %v", err)
 	}
 	stepLabel := m.ChatStepsRanCommand(1)
 	waitCard(t, a, tt, "real daemon B-side loaded", func() bool {
@@ -246,8 +245,8 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 	if a.panes[0] != origView {
 		t.Fatal("flipping to B-side recreated real termView")
 	}
-	if _, ok := tt.Find(a.withKey(m.CardFlipToTerminal(), "toggleCardView")); !ok {
-		t.Fatal("B-side right-side session capsule should show back-to-terminal button")
+	if _, ok := tt.Find(m.CardViewTabTerminal()); !ok {
+		t.Fatal("B-side top bar should show Terminal toggle")
 	}
 	if shotDir != "" {
 		saveCardPNG(t, tt, filepath.Join(shotDir, "02_b_side_collapsed.png"))

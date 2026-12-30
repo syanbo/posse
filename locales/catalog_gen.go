@@ -52205,6 +52205,72 @@ func (msgs Messages) ChatPermResolvedTimedOut() string {
 	return Catalog.Format(msgs.locale, "chatPermResolvedTimedOut", nil)
 }
 
+// ChatPermAllowDetail says "Run only this tool call once"
+// in the language the app shows.
+//
+// Subtitle for the allow-once option row in the permission prompt banner.
+func ChatPermAllowDetail() string {
+	return Catalog.Say("chatPermAllowDetail", nil)
+}
+
+// ChatPermAllowDetail says "Run only this tool call once"
+// in the language of msgs.
+//
+// Subtitle for the allow-once option row in the permission prompt banner.
+func (msgs Messages) ChatPermAllowDetail() string {
+	return Catalog.Format(msgs.locale, "chatPermAllowDetail", nil)
+}
+
+// ChatPermAllowRoundDetail says "Allow similar calls for the rest of this turn"
+// in the language the app shows.
+//
+// Subtitle for the allow-round option row in the permission prompt banner.
+func ChatPermAllowRoundDetail() string {
+	return Catalog.Say("chatPermAllowRoundDetail", nil)
+}
+
+// ChatPermAllowRoundDetail says "Allow similar calls for the rest of this turn"
+// in the language of msgs.
+//
+// Subtitle for the allow-round option row in the permission prompt banner.
+func (msgs Messages) ChatPermAllowRoundDetail() string {
+	return Catalog.Format(msgs.locale, "chatPermAllowRoundDetail", nil)
+}
+
+// ChatPermAllowSessionDetail says "Auto-allow matching calls in this session ({rule})"
+// in the language the app shows.
+//
+// Subtitle for the allow-session option row in the permission prompt
+// banner.
+func ChatPermAllowSessionDetail(rule string) string {
+	return Catalog.Say("chatPermAllowSessionDetail", map[string]any{"rule": rule})
+}
+
+// ChatPermAllowSessionDetail says "Auto-allow matching calls in this session ({rule})"
+// in the language of msgs.
+//
+// Subtitle for the allow-session option row in the permission prompt
+// banner.
+func (msgs Messages) ChatPermAllowSessionDetail(rule string) string {
+	return Catalog.Format(msgs.locale, "chatPermAllowSessionDetail", map[string]any{"rule": rule})
+}
+
+// ChatPermDenyDetail says "Cancel this tool call and return control to the agent"
+// in the language the app shows.
+//
+// Subtitle for the deny option row in the permission prompt banner.
+func ChatPermDenyDetail() string {
+	return Catalog.Say("chatPermDenyDetail", nil)
+}
+
+// ChatPermDenyDetail says "Cancel this tool call and return control to the agent"
+// in the language of msgs.
+//
+// Subtitle for the deny option row in the permission prompt banner.
+func (msgs Messages) ChatPermDenyDetail() string {
+	return Catalog.Format(msgs.locale, "chatPermDenyDetail", nil)
+}
+
 // ChatTimelineTurnLabel says "Turn {index}: {preview}"
 // in the language the app shows.
 //

@@ -16112,6 +16112,27 @@
   "@chatPermResolvedTimedOut": {
     "description": "Resolved permission status when approval timed out and returned to the terminal."
   },
+  "chatPermAllowDetail": "Run only this tool call once",
+  "@chatPermAllowDetail": {
+    "description": "Subtitle for the allow-once option row in the permission prompt banner."
+  },
+  "chatPermAllowRoundDetail": "Allow similar calls for the rest of this turn",
+  "@chatPermAllowRoundDetail": {
+    "description": "Subtitle for the allow-round option row in the permission prompt banner."
+  },
+  "chatPermAllowSessionDetail": "Auto-allow matching calls in this session ({rule})",
+  "@chatPermAllowSessionDetail": {
+    "description": "Subtitle for the allow-session option row in the permission prompt banner.",
+    "placeholders": {
+      "rule": {
+        "type": "String"
+      }
+    }
+  },
+  "chatPermDenyDetail": "Cancel this tool call and return control to the agent",
+  "@chatPermDenyDetail": {
+    "description": "Subtitle for the deny option row in the permission prompt banner."
+  },
   "chatTimelineTurnLabel": "Turn {index}: {preview}",
   "@chatTimelineTurnLabel": {
     "description": "Tooltip and accessibility label for a user turn dot on the right-edge timeline rail.",

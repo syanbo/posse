@@ -136,6 +136,9 @@ func (a *app) closeChatFind(cv *sessionCardView) {
 		return
 	}
 	cv.findOpen = false
+	cv.findFocus = false
+	cv.findFocused = false
+	cv.findInputEl = nil
 	cv.findAnimated = false
 	cv.findMatches = nil
 	cv.findCur = 0
@@ -164,12 +167,32 @@ func (a *app) stepChatFind(cv *sessionCardView, delta int) {
 	a.markCardViewDirty()
 }
 
-// chatFindBar 对齐 termFindBar：外层仅随 findOpenSig 挂载一次，确保 Enter / ⌘G / 流式新消息 / 右侧面板滑移时
-// 输入框稳定不重建、不丢焦点，且主动让开右上角 sessionButtons 列宽。
-func (a *app) chatFindBar(c *ui.Context, termID string, cv *sessionCardView, rightmost bool) {
-	ui.Show(func() bool {
-		return cv.findOpenSig != nil && cv.findOpenSig.Get()
-	}, func() {
+// chatFindBar 对齐 termFindBar：独立于外层 reactive 稳定挂载，仅随 findOpenSig / 主题 / 语言重建，
+// 确保 Enter / ⌘G / 流式新消息 / Agent 状态刷新时输入框不重建、不丢焦点，且主动让开右上角 sessionButtons 列宽。
+func (a *app) chatFindBar(c *ui.Context, termID string, cv *sessionCardView, paneIdx int, inFocusedPane func() bool) {
+	type findMountKey struct {
+		open   bool
+		theme  *ui.Theme
+		locale string
+	}
+	ui.DynamicOn(func() findMountKey {
+		open := cv.findOpenSig != nil && cv.findOpenSig.Get()
+		if !open {
+			return findMountKey{}
+		}
+		return findMountKey{
+			open:   true,
+			theme:  currentTheme(c),
+			locale: c.Locale(),
+		}
+	}, func(k findMountKey) {
+		if !k.open {
+			cv.findInputEl = nil
+			cv.findFocused = false
+			return
+		}
+		wasFocused := cv.findFocused || (cv.findInputEl != nil && cv.findInputEl.Valid() && cv.findInputEl.Focused())
+		shouldFocus := (cv.findFocus && (inFocusedPane == nil || inFocusedPane())) || wasFocused
 		querySig := ui.NewSignal(cv.findQuery)
 		m := L()
 		panel := floatingOnce(ui.Column().Key("chat-find").Style(
@@ -177,6 +200,10 @@ func (a *app) chatFindBar(c *ui.Context, termID string, cv *sessionCardView, rig
 			style.Top(8),
 			style.Right(func() float32 {
 				a.sigs.track()
+				rightmost := paneIdx >= 0 && paneIdx < len(a.cols) && a.cols[paneIdx].right
+				if col := a.colOf(termID); col >= 0 && col < len(a.cols) {
+					rightmost = a.cols[col].right
+				}
 				right := float32(findBarRight)
 				if rightmost {
 					if shown := a.rightPanelShown(); shown > 0 {
@@ -196,9 +223,22 @@ func (a *app) chatFindBar(c *ui.Context, termID string, cv *sessionCardView, rig
 		panel.Children(func() {
 			ui.Row().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
 				in = fieldBox(querySig, &cv.findQuery, m.ChatFindPlaceholder(), 220, 220, false, nil)
-				in.AutoFocus()
-				if cv.findFocus {
-					in.Focus()
+				cv.findInputEl = in
+				in.OnFocus(func(on bool) {
+					cv.findFocused = on
+				})
+				curIn := in
+				ui.OnCleanup(func() {
+					if curIn != nil && curIn.Valid() && curIn.Focused() {
+						// 主题/语言切换触发重建时，保留拆卸前的焦点状态，供紧接着构建的新输入框恢复。
+						cv.findFocused = true
+					}
+					if cv.findInputEl == curIn {
+						cv.findInputEl = nil
+					}
+				})
+				if shouldFocus {
+					in.AutoFocus()
 					cv.findFocus = false
 				}
 				in.OnChange(func() {
@@ -277,6 +317,7 @@ func (a *app) chatFindBar(c *ui.Context, termID string, cv *sessionCardView, rig
 type chatPermOption struct {
 	Behavior string
 	Label    string
+	Detail   string
 	Tip      string
 	Kind     string // "accent" | "neutral" | "danger"
 }
@@ -285,12 +326,14 @@ func chatPermOptions(m locales.Messages, perm rpc.SessionChatPerm) []chatPermOpt
 	opts := []chatPermOption{{
 		Behavior: "allow",
 		Label:    m.ChatPermAllow(),
+		Detail:   m.ChatPermAllowDetail(),
 		Kind:     "accent",
 	}}
 	if perm.AllowRoundEligible {
 		opts = append(opts, chatPermOption{
 			Behavior: "allow_round",
 			Label:    m.ChatPermAllowRound(),
+			Detail:   m.ChatPermAllowRoundDetail(),
 			Kind:     "neutral",
 		})
 	}
@@ -298,6 +341,7 @@ func chatPermOptions(m locales.Messages, perm rpc.SessionChatPerm) []chatPermOpt
 		opts = append(opts, chatPermOption{
 			Behavior: "allow_session",
 			Label:    m.DiscPermAllowSession(),
+			Detail:   m.ChatPermAllowSessionDetail(perm.RuleLabel),
 			Tip:      perm.RuleLabel,
 			Kind:     "neutral",
 		})
@@ -305,6 +349,7 @@ func chatPermOptions(m locales.Messages, perm rpc.SessionChatPerm) []chatPermOpt
 	opts = append(opts, chatPermOption{
 		Behavior: "deny",
 		Label:    m.ChatPermDeny(),
+		Detail:   m.ChatPermDenyDetail(),
 		Kind:     "danger",
 	})
 	return opts
@@ -361,11 +406,13 @@ func (a *app) handleChatPermKey(termID string, cv *sessionCardView, key ui.Key, 
 	switch key {
 	case ui.KeyUp, ui.KeyLeft:
 		cv.permFocusIdx = (cv.permFocusIdx - 1 + len(opts)) % len(opts)
+		cv.permFocusScroll = true
 		cv.permUIRev++
 		a.markCardViewDirty()
 		return true
 	case ui.KeyDown, ui.KeyRight:
 		cv.permFocusIdx = (cv.permFocusIdx + 1) % len(opts)
+		cv.permFocusScroll = true
 		cv.permUIRev++
 		a.markCardViewDirty()
 		return true
