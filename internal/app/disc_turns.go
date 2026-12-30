@@ -998,7 +998,7 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 						t.Attention = true
 						t.StatusKind = "wait"
 						t.StatusText, _ = execStatus(m, x)
-					case "failed", "interrupted", "revoked":
+					case "failed", "interrupted":
 						t.Active = false
 						t.ActiveExec = nil
 						t.Attention = true
@@ -1008,7 +1008,7 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 						t.Active = false
 						t.ActiveExec = nil
 						mem := d.member(x.Member)
-						if d.mine(x.Owner) && d.writable() && mem != nil && mem.RemovedAt == nil && !retried(d, x) {
+						if d.writable() && mem != nil && mem.RemovedAt == nil && !retried(d, x) {
 							t.Attention = true
 							t.StatusKind = "fail"
 						} else {
@@ -1089,13 +1089,13 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 				summary.Attention = true
 				summary.StatusKind = "wait"
 				summary.StatusText, _ = execStatus(m, x)
-			case "failed", "interrupted", "revoked":
+			case "failed", "interrupted":
 				summary.Attention = true
 				summary.StatusKind = "fail"
 				summary.StatusText, _ = execStatus(m, x)
 			case "stopped", "cancelled":
 				mem := d.member(x.Member)
-				if d.mine(x.Owner) && d.writable() && mem != nil && mem.RemovedAt == nil && !retried(d, x) {
+				if d.writable() && mem != nil && mem.RemovedAt == nil && !retried(d, x) {
 					summary.Attention = true
 					summary.StatusKind = "fail"
 				}
@@ -1854,7 +1854,7 @@ func (a *app) discInspectorMemoryTab(d *discDetail, primary *discMember, archive
 					ui.Box().Style(style.Height(4), style.Width(style.Percent(ratio*100)), style.Radius(rSmall), style.Background(barColor))
 				})
 			})
-			if !archived && d.hostRole() {
+			if !archived {
 				draftSig := ui.NewSignal(st.quickDraft)
 				submitQuick := func() {
 					val := strings.TrimSpace(draftSig.Peek())
@@ -1894,24 +1894,20 @@ func (a *app) discInspectorMemoryTab(d *discDetail, primary *discMember, archive
 					mdView{size: fsSmall}.page(parseMarkdown(strings.TrimSpace(st.memory)))
 				})
 			}
-			if d.hostRole() {
-				ui.Row().Style(style.Justify(style.End)).Children(func() {
-					pressable(compactButton(m.DiscMemoryEditFull()).Key("mem-edit-full")).OnClick(func() {
-						a.openRolesWindowToRole(botID)
-					})
+			ui.Row().Style(style.Justify(style.End)).Children(func() {
+				pressable(compactButton(m.DiscMemoryEditFull()).Key("mem-edit-full")).OnClick(func() {
+					a.openRolesWindowToRole(botID)
 				})
-			}
+			})
 		})
 
 		hline()
 		ui.Column().Key("bot-ins-soul-" + botID).Style(style.Gap(6)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				cardTitle(m.DiscSoulTitle()).Style(style.Grow(1))
-				if d.hostRole() {
-					pressable(iconButtonSized(iconPencil, m.DiscMemoryEditFull(), compactBox(), smallIcon())).OnClick(func() {
-						a.openRolesWindowToRole(botID)
-					})
-				}
+				pressable(iconButtonSized(iconPencil, m.DiscMemoryEditFull(), compactBox(), smallIcon())).OnClick(func() {
+					a.openRolesWindowToRole(botID)
+				})
 			})
 			if strings.TrimSpace(st.soul) == "" {
 				mutedText(m.DiscSoulEmpty(), style.LineHeight(1.45))
@@ -1950,7 +1946,7 @@ func (a *app) discInspectorTurnsTab(d *discDetail, archived, compact bool) {
 					style.Background(p.wash), style.BorderWidth(hairline), style.BorderColor(p.line),
 				).Children(func() {
 					smallText(cmp.Or(preview, x.ID), style.Palette.Text, style.MaxLines(2), style.LineHeight(1.35))
-					if !archived && d.mine(x.Owner) {
+					if !archived {
 						ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
 							if d.isFirstPendingForMember(x.Member, x.ID) {
 								if prev := d.activeExecForMember(x.Member, x.ID); prev != nil && prev.State != "starting" {

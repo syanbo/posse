@@ -4016,14 +4016,6 @@
   "@discIsolate": {
     "description": "Mobile discussions: Use an independent worktree"
   },
-  "discAbandon": "Abandon and retry",
-  "@discAbandon": {
-    "description": "Mobile discussions: Abandon and retry"
-  },
-  "discAbandonWarning": "This request may already have changed files. Check its effects before starting it again.",
-  "@discAbandonWarning": {
-    "description": "Mobile discussions: This request may already have changed files. Check its effects before starting it again."
-  },
   "discConcurrentWarning": "Another agent may be changing files in this directory. Continue only after checking for conflicts.",
   "@discConcurrentWarning": {
     "description": "Mobile discussions: Another agent may be changing files in this directory. Continue only after checking for conflicts."
@@ -4116,14 +4108,6 @@
   "@discStateCancelled": {
     "description": "Mobile discussions: Cancelled"
   },
-  "discStateClaimed": "Claimed",
-  "@discStateClaimed": {
-    "description": "Mobile discussions: Claimed"
-  },
-  "discStateRevoked": "Revoked",
-  "@discStateRevoked": {
-    "description": "Mobile discussions: Revoked"
-  },
   "discDraftFilesExpired": "Select the attachment again to retry this message.",
   "@discDraftFilesExpired": {
     "description": "Mobile discussions: Select the attachment again to retry this message. Its request ID will be kept."
@@ -4185,30 +4169,6 @@
   "profileSave": "Save",
   "@profileSave": {
     "description": "Profile screen: save the name and avatar."
-  },
-  "profilePendingTitle": "Not Yet Updated",
-  "@profilePendingTitle": {
-    "description": "Profile screen: section listing joined discussions whose host hasn't received the new profile."
-  },
-  "profilePending": "Not yet in “{title}”: {reason}",
-  "@profilePending": {
-    "description": "Profile screen: a joined discussion whose host has not received the new name or avatar. title is the discussion, reason why.",
-    "placeholders": {
-      "title": {
-        "type": "String"
-      },
-      "reason": {
-        "type": "String"
-      }
-    }
-  },
-  "profileOffline": "sent when the host is back online",
-  "@profileOffline": {
-    "description": "Reason in profilePending: the host is offline."
-  },
-  "profileUnsupported": "the host’s Posse is too old",
-  "@profileUnsupported": {
-    "description": "Reason in profilePending: the host runs an old version."
   },
   "profileImageTooLarge": "This image is too large. Choose a smaller one.",
   "@profileImageTooLarge": {

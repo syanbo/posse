@@ -274,12 +274,12 @@ func TestHiddenDiscWorkerExcludedFromBadgeNoticeSidebarAndViewing(t *testing.T) 
 	}
 }
 
-// TestDiscCountsExcludesDeletedBotDirectChatAndCountsRequests 验证 discCounts 在机器人列表加载后
-// 跳过已删除机器人的不可见非飞书直聊，保留孤儿飞书会话，并同步统计 Requests。
-func TestDiscCountsExcludesDeletedBotDirectChatAndCountsRequests(t *testing.T) {
+// TestDiscCountsExcludesDeletedBotDirectChat 验证 discCounts 在机器人列表加载后
+// 跳过已删除机器人的不可见非飞书直聊，保留孤儿飞书会话，并统计待处理提问。
+func TestDiscCountsExcludesDeletedBotDirectChat(t *testing.T) {
 	a := &app{}
 	alive := discSummary{
-		Key: "fp/alive", BotID: "bot_alive", Status: "active", MsgSeq: 3, Requests: 1,
+		Key: "fp/alive", BotID: "bot_alive", Status: "active", MsgSeq: 3, Questions: 1,
 		Last: &discMessage{Kind: "reply", Seq: 3},
 	}
 	deleted := discSummary{
@@ -306,7 +306,7 @@ func TestDiscCountsExcludesDeletedBotDirectChatAndCountsRequests(t *testing.T) {
 		t.Fatalf("after roles loaded: discCounts = (%d, %d), want (1, 2)", q, u)
 	}
 
-	// 单机器人折叠态统计同步计入 Requests
+	// 单机器人折叠态统计同步计入待处理提问
 	st := a.computeBotSidebarStats([]discSummary{alive}, nil)
 	if st.questions != 1 || st.unread != 3 {
 		t.Fatalf("computeBotSidebarStats = %+v, want questions=1 unread=3", st)

@@ -11,11 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// canUse 局域网协作下线后，本机所有会话成员均由本机使用。
-func (d *discDetail) canUse(mem discMember) bool {
-	return true
-}
-
 // discHideSingleTargetTag 报告消息头里的单一 @目标成员 标签是否冗余：
 // 仅 1 名活跃成员的会话（含 1:1 机器人直聊与单机器人飞书群）中，所有指向该唯一成员的指令无需重复加 @ 标签；
 // 拉入第 2 名成员后立即恢复展示 @目标成员。

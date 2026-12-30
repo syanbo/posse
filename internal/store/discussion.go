@@ -37,8 +37,6 @@ CREATE TABLE IF NOT EXISTS discussions (
 	changed INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	archived_at INTEGER,
-	mirror INTEGER NOT NULL DEFAULT 0,
-	shared INTEGER NOT NULL DEFAULT 0,
 	summary TEXT NOT NULL DEFAULT '',
 	summary_seq INTEGER NOT NULL DEFAULT 0,
 	summary_by TEXT NOT NULL DEFAULT '',
@@ -90,8 +88,6 @@ CREATE TABLE IF NOT EXISTS disc_messages (
 	rev INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	author_id TEXT NOT NULL DEFAULT '',
-	mention TEXT NOT NULL DEFAULT '',
-	mention_name TEXT NOT NULL DEFAULT '',
 	key_by TEXT NOT NULL DEFAULT '',
 	choices TEXT NOT NULL DEFAULT '',
 	targets TEXT NOT NULL DEFAULT '',
@@ -169,13 +165,6 @@ const (
 	DiscDelegate = "delegate"
 )
 
-// 成员互相 @ 的上限：从用户的一条请求算起，最多转 MaxChainDepth 层、一共 MaxChainRounds 轮（含用户那一轮）。
-// 超了就拒绝，由成员向用户汇报；用户再 @ 是新的一条链。
-const (
-	MaxChainDepth  = 3
-	MaxChainRounds = 8
-)
-
 // 执行信任级别：用于区分本机主人、系统与外部调用方；传播与重试严格遵守只降不升（external < system < owner）。
 const (
 	TrustOwner    = "owner"
@@ -228,9 +217,6 @@ const (
 	ExecCancelled   = "cancelled"   // 用户在开始前取消
 	// ExecMerged：同一个人连着发给同一成员的请求，排在后面的并进前一条那一轮（reason 是那一轮的执行 ID），不单独执行
 	ExecMerged = "merged"
-	// 局域网协作（房主一侧）：成员电脑上的 Agent 的请求
-	ExecClaimed = "claimed" // 拥有者的电脑已领取，在它本机的队列里，还没开始
-	ExecRevoked = "revoked" // 拥有者的访问被撤销（移除、退出）：共享侧终态，不代表对方电脑上的进程已停止
 )
 
 // 讨论数据的错误：常驻进程按这些转成 RPC 错误码，英文原文交给界面经 errtext 翻译。
@@ -245,17 +231,12 @@ var (
 	ErrMemberGone      = errors.New("member removed")
 	ErrBusyMember      = errors.New("member has active or queued requests")
 	ErrBusyDiscuss     = errors.New("discussion has active or queued requests")
-	ErrNotOwner        = errors.New("not the owner")
-	ErrRevoked         = errors.New("access revoked")
-	// 加 Agent 的请求 ID 重发时对不上（AddMemberOnce）：那个 Agent 已经移除或属于上一代资格，或者这次的设置不同
-	ErrAddGone    = errors.New("the agent this request added was removed since; add it again from a new form")
-	ErrAddChanged = errors.New("this request already added an agent with other settings; edit that agent instead")
-	// ErrChainLimit 是成员互相 @ 到了上限
-	ErrChainLimit = errors.New("agent-to-agent request limit reached")
+	// 加 Agent 的请求 ID 重发时对不上（AddMemberOnce）：那个 Agent 已经移除或属于上一代资格
+	ErrAddGone = errors.New("the agent this request added was removed since; add it again from a new form")
 )
 
 // pendingStates 和 activeStates 合起来就是挡住归档、移除成员的状态。
-var pendingStates = []string{ExecQueued, ExecHeld, ExecBlocked, ExecClaimed}
+var pendingStates = []string{ExecQueued, ExecHeld, ExecBlocked}
 var activeStates = []string{ExecStarting, ExecRunning, ExecWaiting}
 
 // ExecActive 报告执行是不是正在进行的轮次。
@@ -265,7 +246,7 @@ func ExecActive(state string) bool {
 
 // ExecPending 报告执行是不是还没开始。
 func ExecPending(state string) bool {
-	return state == ExecQueued || state == ExecHeld || state == ExecBlocked || state == ExecClaimed
+	return state == ExecQueued || state == ExecHeld || state == ExecBlocked
 }
 
 func inList(states []string) string {
@@ -341,11 +322,7 @@ type Member struct {
 	CreatedAt      time.Time  `json:"createdAt"`
 	// Owner 是 Agent 拥有者的安装身份指纹，空是讨论房主（第一阶段的成员）；只有拥有者能调用、配置它
 	Owner      string `json:"owner,omitempty"`
-	Generation int64  `json:"generation,omitempty"` // 拥有者加入讨论的代际（房主自己为 0）
-	// Access 是除了拥有者还有谁能 @ 它、让它执行：空是只有拥有者，AccessAll 是讨论里所有人，
-	// 否则是逗号分隔、排好序的指纹。只有拥有者能改；拥有者的电脑按本机确认过的这份核对，不信房主那份
-	Access string `json:"access,omitempty"`
-	// BotID、Permission、Sandbox 是本机扩展字段：不进局域网协议同步，兼容旧版房主与加入者。
+	Generation int64  `json:"generation,omitempty"`
 	BotID      string `json:"botId,omitempty"`
 	Permission string `json:"permission,omitempty"` // "" 继承 | "ask" | "skip" | "readonly"
 	Sandbox    string `json:"sandbox,omitempty"`    // "" 继承/派生 | "readonly" | "workspace" | "host"
@@ -361,20 +338,6 @@ type Member struct {
 
 // MsgKindNativePrompt 表示原生机器人会话直接注入 PTY 的本轮用户提示（deliver 不包装 posse task check）。
 const MsgKindNativePrompt = "native_prompt"
-
-// AccessAll 是 Member.Access 的「讨论里所有人」。
-const AccessAll = "all"
-
-// Allows 报告 fp 能不能 @ 这个 Agent、让它执行。host 是讨论房主的指纹（房主自己的 Agent Owner 为空）。
-func (m Member) Allows(fp, host string) bool {
-	if fp == cmpOr(m.Owner, host) {
-		return true
-	}
-	if m.Access == AccessAll {
-		return fp != ""
-	}
-	return fp != "" && slices.Contains(strings.Split(m.Access, ","), fp)
-}
 
 // Attachment 是消息附件的快照：文件复制在项目的 .posse/discussions/<讨论>/attachments/ 下，Path 相对项目目录。
 type Attachment struct {
@@ -470,11 +433,9 @@ type DiscMessage struct {
 	KeyAt        *time.Time    `json:"keyAt,omitempty"`
 	Rev          int64         `json:"rev"`
 	CreatedAt    time.Time     `json:"createdAt"`
-	// AuthorID 是发言的人（安装身份指纹）；空是讨论房主本机的用户（第一阶段的消息）
-	AuthorID    string `json:"authorId,omitempty"`
-	Mention     string `json:"mention,omitempty"` // @ 的人（指纹）：只是提醒，不触发 Agent
-	MentionName string `json:"mentionName,omitempty"`
-	KeyBy       string `json:"keyBy,omitempty"` // 标关键的人
+	// AuthorID 是发言的人（安装身份指纹）；空是讨论房主本机的用户
+	AuthorID string `json:"authorId,omitempty"`
+	KeyBy    string `json:"keyBy,omitempty"` // 标关键的人
 	// Choices 是问题附带的可选答案：界面画成按钮，点了就用这段文字回答；也可以不选、自己写
 	Choices []string `json:"choices,omitempty"`
 	// Multi 标记问题是否支持多选（有 Choices 时生效）
@@ -565,7 +526,7 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	return d, err
 }
 
-const memberCols = `id,discussion,name,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission,sandbox,native_agent,native_session_id,native_transcript_path,native_cwd,apply_pending`
+const memberCols = `id,discussion,name,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,bot_id,permission,sandbox,native_agent,native_session_id,native_transcript_path,native_cwd,apply_pending`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
@@ -573,7 +534,7 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var removed sql.NullInt64
 	var applyPending int
 	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
-		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.BotID, &m.Permission, &m.Sandbox,
+		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.BotID, &m.Permission, &m.Sandbox,
 		&m.NativeAgent, &m.NativeSessionID, &m.NativeTranscriptPath, &m.NativeCWD, &applyPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
@@ -584,7 +545,7 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	return m, err
 }
 
-const dmsgCols = `id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,key_at,rev,created_at,author_id,mention,mention_name,key_by,choices,targets,multi,card_json`
+const dmsgCols = `id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,key_at,rev,created_at,author_id,key_by,choices,targets,multi,card_json`
 
 func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	var m DiscMessage
@@ -592,7 +553,7 @@ func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	var key sql.NullInt64
 	var atts, choices, targets, cardRaw string
 	err := row.Scan(&m.ID, &m.Discussion, &m.Seq, &m.Kind, &m.AuthorMember, &m.AuthorName, &m.AuthorAgent, &m.Body, &m.Quote, &m.Target, &m.TargetName,
-		&m.Execution, &m.Question, &m.Report, &m.Outcome, &atts, &m.ClientID, &key, &m.Rev, &created, &m.AuthorID, &m.Mention, &m.MentionName, &m.KeyBy, &choices, &targets, &m.Multi, &cardRaw)
+		&m.Execution, &m.Question, &m.Report, &m.Outcome, &atts, &m.ClientID, &key, &m.Rev, &created, &m.AuthorID, &m.KeyBy, &choices, &targets, &m.Multi, &cardRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -813,7 +774,7 @@ func (s *Store) ActiveBotChat(botID string) (Discussion, error) {
 	if botID == "" {
 		return Discussion{}, ErrNotFound
 	}
-	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE bot_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC LIMIT 1`, botID, DiscussionActive))
+	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE bot_id=? AND status=? ORDER BY changed DESC, created_at DESC LIMIT 1`, botID, DiscussionActive))
 }
 
 // ActiveBotChats 返回指定全局机器人名下全部活跃的本机并行 1:1 会话（按最近变更倒序）。
@@ -822,7 +783,7 @@ func (s *Store) ActiveBotChats(botID string) ([]Discussion, error) {
 	if botID == "" {
 		return nil, nil
 	}
-	rows, err := s.reader().Query(`SELECT `+discCols+` FROM discussions WHERE bot_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC`, botID, DiscussionActive)
+	rows, err := s.reader().Query(`SELECT `+discCols+` FROM discussions WHERE bot_id=? AND status=? ORDER BY changed DESC, created_at DESC`, botID, DiscussionActive)
 	if err != nil {
 		return nil, err
 	}
@@ -845,7 +806,7 @@ func (s *Store) EarliestBotChatKey(botID string) (string, error) {
 		return "", nil
 	}
 	var key string
-	err := s.reader().QueryRow(`SELECT key FROM discussions WHERE bot_id=? AND status=? AND mirror=0 ORDER BY created_at ASC, rowid ASC LIMIT 1`, botID, DiscussionActive).Scan(&key)
+	err := s.reader().QueryRow(`SELECT key FROM discussions WHERE bot_id=? AND status=? ORDER BY created_at ASC, rowid ASC LIMIT 1`, botID, DiscussionActive).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -999,12 +960,12 @@ func (s *Store) SetDiscussionBot(key, botID string) error {
 }
 
 func (s *Store) Discussion(key string) (Discussion, error) {
-	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=? AND mirror=0`, key))
+	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, key))
 }
 
 // FindDiscussion 按 roomKey 或讨论 ID 找。
 func (s *Store) FindDiscussion(sel string) (Discussion, error) {
-	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE (key=? OR local_id=?) AND mirror=0 LIMIT 1`, sel, sel))
+	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=? OR local_id=? LIMIT 1`, sel, sel))
 }
 
 func (s *Store) Discussions() ([]Discussion, error) {
@@ -1012,7 +973,7 @@ func (s *Store) Discussions() ([]Discussion, error) {
 }
 
 func (s *Store) DiscussionsContext(ctx context.Context) ([]Discussion, error) {
-	return collectContext(ctx, s.reader(), scanDiscussion, `SELECT `+discCols+` FROM discussions WHERE mirror=0 ORDER BY created_at`)
+	return collectContext(ctx, s.reader(), scanDiscussion, `SELECT `+discCols+` FROM discussions ORDER BY created_at`)
 }
 
 func activeDiscussion(tx querier, key string) error {
@@ -1049,15 +1010,10 @@ type DiscussionSummary struct {
 	Pending    int           `json:"pending"`
 	Members    int           `json:"members"`
 	MemberList []MemberBrief `json:"memberList,omitempty"`
-	// 局域网协作：加入的讨论的状态（pending、active、rejected、removed、left），房主待批准的申请数
-	Joined   string `json:"joined,omitempty"`
-	Requests int    `json:"requests,omitempty"`
 	// PendingPerms 是该讨论本机活跃 worker 上挂起等待裁决的工具权限审批数（由常驻进程实时汇总填充）。
 	PendingPerms int `json:"pendingPerms,omitempty"`
 	// LiveWaiting 是该讨论本机活跃 worker 处于终端等待态（非挂起权限审批，如原生提问/确认）的数量（由常驻进程实时汇总填充）。
 	LiveWaiting int `json:"liveWaiting,omitempty"`
-	// MentionSeq 是最近一条 @ 本机这个人的消息的序号：窗口据此在列表里标「有人 @ 你」、发通知，不只看最后一条
-	MentionSeq int64 `json:"mentionSeq,omitempty"`
 }
 
 func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {
@@ -1105,9 +1061,6 @@ func (s *Store) DiscussionSummariesContext(ctx context.Context) ([]DiscussionSum
 		}
 		rows.Close()
 		x.Members = len(x.MemberList)
-		if self := s.Self(); self != "" {
-			rdb.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM disc_messages WHERE discussion=? AND mention=?`, d.Key, self).Scan(&x.MentionSeq)
-		}
 		var lbBotID, lbChatID, lbChatType string
 		if rdb.QueryRowContext(ctx, `SELECT bot_id, chat_id, chat_type FROM lark_bindings WHERE discussion_key=? AND active=1 ORDER BY updated_at DESC LIMIT 1`, d.Key).Scan(&lbBotID, &lbChatID, &lbChatType) == nil {
 			x.Lark = true
@@ -1189,8 +1142,8 @@ func addMember(tx *sql.Tx, m Member, client string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,bot_id,permission,sandbox) VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.Discussion, m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.BotID, m.Permission, m.Sandbox)
+	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,bot_id,permission,sandbox) VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Discussion, m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.BotID, m.Permission, m.Sandbox)
 	return err
 }
 
@@ -1217,9 +1170,7 @@ func (s *Store) MemberByWorker(workerID string) (Member, error) {
 
 // ActiveMembers 是所有没移除的成员（调度器逐个看队列）。
 func (s *Store) ActiveMembers() ([]Member, error) {
-	// 别人电脑上的 Agent 由它的拥有者领取执行，这里不调度；加入的讨论里拥有者为空的是房主的，也不调度
-	return collect(s.reader(), scanMember, `SELECT `+memberCols+` FROM disc_members WHERE removed_at IS NULL
-		AND (owner = ? OR owner = '' AND discussion NOT IN (SELECT key FROM discussions WHERE mirror=1)) ORDER BY created_at`, s.Self())
+	return collect(s.reader(), scanMember, `SELECT `+memberCols+` FROM disc_members WHERE removed_at IS NULL AND owner IN ('', ?) ORDER BY created_at`, s.Self())
 }
 
 // UpdateMember 改成员配置。名字、职责只影响之后的显示和新 worker 的提示；agent、模型、思考深度、工作区、职责
@@ -1261,13 +1212,13 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, sandbox=?, apply_pending=?,
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, bot_id=?, permission=?, sandbox=?, apply_pending=?,
 			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
 			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
 			rev=? WHERE id=?`,
-			m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, m.Sandbox, boolInt(pending),
+			m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.BotID, m.Permission, m.Sandbox, boolInt(pending),
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err
@@ -1339,13 +1290,13 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, sandbox=?, apply_pending=0,
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, bot_id=?, permission=?, sandbox=?, apply_pending=0,
 			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
 			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
 			task_id='', worker='', worker_config=0, paused='', rev=? WHERE id=?`,
-			m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, m.Sandbox,
+			m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.BotID, m.Permission, m.Sandbox,
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err
@@ -1791,10 +1742,6 @@ type PostInput struct {
 	// 为空时回退使用 Author。成员访问门禁仍按 Author（本机代理投递时为 d.Host）执行，不放开局域网越权。
 	ExternalAuthorID string
 	Generation       int64
-	Mention          string
-	Uploads          []string // 成员上传好的附件 ID（房主一侧）
-	// From 不为空时这条是成员 @ 成员：From 是发起的那一轮执行，作者记成它的成员，只允许单个 Target
-	From string
 	// CallerOpenID / CallerAppID / Trust 记录本轮执行的不可变发起人与信任级别（为空时本地房主默认 TrustOwner）。
 	CallerOpenID string
 	CallerAppID  string
@@ -1868,10 +1815,6 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 		if err != nil {
 			return err
 		}
-		if len(targetIDs) > 0 && in.Mention != "" {
-			return fmt.Errorf("%w: choose either agents or a person to mention", ErrConflict)
-		}
-		mentionName := ""
 		if in.Quote != "" {
 			var n int
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_messages WHERE id=? AND discussion=?`, in.Quote, in.Discussion).Scan(&n); err != nil {
@@ -1879,34 +1822,6 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 			}
 			if n == 0 {
 				return fmt.Errorf("%w: quoted message", ErrNotFound)
-			}
-		}
-		// 成员 @ 成员：核对上游轮次与链深/总轮次熔断
-		var from Execution
-		var fromMember Member
-		if in.From != "" {
-			if from, err = scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=? AND discussion=?`, in.From, in.Discussion)); err != nil {
-				return err
-			}
-			if !ExecActive(from.State) {
-				return fmt.Errorf("%w: execution is %s", ErrStaleRound, from.State)
-			}
-			if fromMember, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, from.Member)); err != nil {
-				return err
-			}
-			if cmpOr(fromMember.Owner, d.Host) != author {
-				return ErrNotOwner
-			}
-			if len(targetIDs) != 1 || targetIDs[0] == from.Member {
-				return fmt.Errorf("%w: a member's request needs another member as its target", ErrConflict)
-			}
-			root := cmpOr(from.Root, from.ID)
-			var rounds int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE (root=? OR id=?) AND retry_of=''`, root, root).Scan(&rounds); err != nil {
-				return err
-			}
-			if from.Depth+1 > MaxChainDepth || rounds+1 > MaxChainRounds {
-				return ErrChainLimit
 			}
 		}
 		targets := make([]Member, 0, len(targetIDs))
@@ -1917,10 +1832,6 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 			}
 			if target.RemovedAt != nil {
 				return ErrMemberGone
-			}
-			// 只能 @ 自己的 Agent，和拥有者在访问设置里放开给你的
-			if !target.Allows(author, d.Host) {
-				return ErrNotOwner
 			}
 			targets = append(targets, target)
 		}
@@ -1934,25 +1845,12 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 		}
 		msg = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: in.Discussion, Kind: DiscUser, Body: in.Body, Quote: in.Quote,
 			Attachments: in.Attachments, Card: in.Card, ClientID: in.ClientID, Rev: rev, CreatedAt: in.At,
-			AuthorID: msgAuthorID, AuthorName: in.AuthorName, Mention: in.Mention, MentionName: mentionName}
-		if from.ID != "" {
-			msg.Kind, msg.AuthorMember, msg.AuthorName, msg.AuthorAgent = DiscDelegate, fromMember.ID, fromMember.Name, fromMember.Agent
-		}
+			AuthorID: msgAuthorID, AuthorName: in.AuthorName}
 		if len(targets) > 0 {
 			refs := make([]TargetRef, 0, len(targets))
 			execTrust := strings.ToLower(strings.TrimSpace(in.Trust))
 			callerOpenID := strings.TrimSpace(in.CallerOpenID)
 			callerAppID := strings.TrimSpace(in.CallerAppID)
-			if from.ID != "" {
-				// 成员互 @ 或流水线交棒继承上游发起人与信任级别，严格只降不升
-				execTrust = MinTrust(from.Trust, execTrust)
-				if callerOpenID == "" {
-					callerOpenID = from.CallerOpenID
-				}
-				if callerAppID == "" {
-					callerAppID = from.CallerAppID
-				}
-			}
 			if execTrust == "" {
 				if author == d.Host && msgAuthorID == d.Host {
 					execTrust = TrustOwner
@@ -1968,10 +1866,6 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 					CallerOpenID: callerOpenID, CallerAppID: callerAppID, Trust: execTrust}
 				if i == 0 && in.ExecID != "" {
 					x.ID = in.ExecID
-				}
-				if from.ID != "" {
-					x.Root = cmpOr(from.Root, from.ID)
-					x.Depth = from.Depth + 1
 				}
 				if x.ID == "" {
 					x.ID = NewID("x_") + NewID("")
@@ -2050,10 +1944,10 @@ func insertDiscMessageAt(tx querier, m *DiscMessage, source string) error {
 		cardRaw = string(b)
 	}
 	multi := m.Multi && len(m.Choices) > 0
-	_, err := tx.Exec(`INSERT INTO disc_messages(id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,source,rev,created_at,author_id,mention,mention_name,key_at,key_by,choices,targets,multi,card_json)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := tx.Exec(`INSERT INTO disc_messages(id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,source,rev,created_at,author_id,key_at,key_by,choices,targets,multi,card_json)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.Discussion, m.Seq, m.Kind, m.AuthorMember, m.AuthorName, m.AuthorAgent, m.Body, m.Quote, m.Target, m.TargetName, m.Execution, m.Question,
-		m.Report, m.Outcome, atts, m.ClientID, source, m.Rev, ms(m.CreatedAt), m.AuthorID, m.Mention, m.MentionName, key, m.KeyBy, choices, targets, multi, cardRaw)
+		m.Report, m.Outcome, atts, m.ClientID, source, m.Rev, ms(m.CreatedAt), m.AuthorID, key, m.KeyBy, choices, targets, multi, cardRaw)
 	if isUnique(err) {
 		return fmt.Errorf("%w: duplicate message", ErrConflict)
 	}

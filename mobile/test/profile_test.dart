@@ -25,14 +25,7 @@ class ProfileRpc implements PhoneRpc {
     calls.add((method: method, params: Map.of(params)));
     switch (method) {
       case 'discussion.profile.get':
-        return {
-          'id': 'self',
-          'name': 'Ada',
-          'rev': 1,
-          'pending': [
-            {'room': 'r1', 'title': 'Plan', 'host': 'Bob', 'reason': 'offline'},
-          ],
-        };
+        return {'id': 'self', 'name': 'Ada', 'rev': 1};
       case 'discussion.profile.set':
         return {'id': 'self', 'name': params['name'] ?? 'Ada', 'rev': 2};
     }
@@ -130,7 +123,7 @@ void main() {
     expect(find.byType(WinkfoldAvatar), findsNothing);
   });
 
-  testWidgets('profile screen shows pending rooms and saves a trimmed name', (
+  testWidgets('profile screen validates and saves a trimmed name', (
     t,
   ) async {
     final rpc = ProfileRpc();
@@ -149,8 +142,6 @@ void main() {
     );
     await t.tap(find.text('open'));
     await t.pumpAndSettle();
-    expect(find.textContaining('Plan'), findsOneWidget);
-    expect(find.textContaining('房主上线后自动发送'), findsOneWidget);
 
     await t.enterText(find.byType(TextField), '   ');
     await t.tap(find.text('保存'));

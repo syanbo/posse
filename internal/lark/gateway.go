@@ -2905,7 +2905,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		}
 		switch lastState {
 		case store.ExecFailed, store.ExecInterrupted, store.ExecStopped, store.ExecCancelled:
-		case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecClaimed, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
+		case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("An active round is running; wait for it to finish or run `/stop` first."))
 			return true
 		default:
@@ -4883,7 +4883,7 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 
 func isActiveExecState(st string) bool {
 	switch st {
-	case "queued", "held", "blocked", "claimed", "starting", "running", "waiting":
+	case "queued", "held", "blocked", "starting", "running", "waiting":
 		return true
 	}
 	return false

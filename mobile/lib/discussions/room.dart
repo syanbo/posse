@@ -1507,8 +1507,6 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       'stopped' => l.discStateStopped,
       'cancelled' => l.discStateCancelled,
       'merged' => l.discStateMerged,
-      'claimed' => l.discStateClaimed,
-      'revoked' => l.discStateRevoked,
       _ => value,
     };
   }

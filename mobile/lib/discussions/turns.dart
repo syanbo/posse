@@ -896,7 +896,7 @@ DiscFeedProjection buildDiscFeedItems({
         case 'waiting' || 'held' || 'blocked':
           attention = true;
           statusKind = 'wait';
-        case 'failed' || 'interrupted' || 'revoked' || 'stopped':
+        case 'failed' || 'interrupted' || 'stopped':
           attention = true;
           statusKind = 'fail';
         case 'queued':

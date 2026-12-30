@@ -2818,12 +2818,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discIsolate => '改用独立 worktree';
 
   @override
-  String get discAbandon => '放弃并重新发起';
-
-  @override
-  String get discAbandonWarning => '这一轮可能已修改文件。请核实已有影响，再重新发起。';
-
-  @override
   String get discConcurrentWarning => '其他 Agent 可能正在修改此目录的文件，请确认不会冲突后继续。';
 
   @override
@@ -2893,12 +2887,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discStateCancelled => '已取消';
 
   @override
-  String get discStateClaimed => '已领取';
-
-  @override
-  String get discStateRevoked => '资格已撤销';
-
-  @override
   String get discDraftFilesExpired => '请重新选择附件后重试。';
 
   @override
@@ -2940,20 +2928,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get profileSave => '保存';
-
-  @override
-  String get profilePendingTitle => '还没更新';
-
-  @override
-  String profilePending(String title, String reason) {
-    return '“$title”还没更新：$reason';
-  }
-
-  @override
-  String get profileOffline => '房主上线后自动发送';
-
-  @override
-  String get profileUnsupported => '房主的 Posse 版本太旧';
 
   @override
   String get profileImageTooLarge => '图片太大，请换一张小一点的。';

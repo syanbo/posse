@@ -331,17 +331,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  String reason(DiscJson p) {
-    final l = context.l10n;
-    final r = discText(p, 'reason');
-    return switch (r) {
-      'offline' => l.profileOffline,
-      'unsupported' => l.profileUnsupported,
-      // 其余是电脑给的英文原文，reasonText 是按手机语言译好的
-      _ => discText(p, 'reasonText').isEmpty ? r : discText(p, 'reasonText'),
-    };
-  }
-
   Widget _avatarIconButton({
     required PosseColors c,
     required ReiconData icon,
@@ -383,7 +372,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
         picked != null ||
         pickedPreset != null ||
         !remove && discText(profile, 'avatar').isNotEmpty;
-    final pending = discList(profile['pending']);
     return Scaffold(
       appBar: AppBar(
         title: Text(l.profileTitle),
@@ -536,27 +524,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                       ),
                     ),
-                    if (pending.isNotEmpty)
-                      Section(
-                        title: l.profilePendingTitle,
-                        children: [
-                          for (final p in pending)
-                            RowTile(
-                              chevron: false,
-                              title: Text(
-                                l.profilePending(
-                                  discText(p, 'title').isEmpty
-                                      ? discText(p, 'room')
-                                      : discText(p, 'title'),
-                                  reason(p),
-                                ),
-                              ),
-                              subtitle: discText(p, 'host').isEmpty
-                                  ? null
-                                  : Text(discText(p, 'host')),
-                            ),
-                        ],
-                      ),
                   ],
                 ],
               ),

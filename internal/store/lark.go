@@ -1533,5 +1533,5 @@ func (s *Store) StopTaskExecutionIfCurrent(execID, reason string, at time.Time) 
 }
 
 func isPendingExecState(state string) bool {
-	return state == ExecQueued || state == ExecHeld || state == ExecBlocked || state == ExecClaimed
+	return state == ExecQueued || state == ExecHeld || state == ExecBlocked
 }

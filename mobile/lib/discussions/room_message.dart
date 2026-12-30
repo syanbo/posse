@@ -476,7 +476,6 @@ extension _MessageViews on _DiscussionRoomState {
     final tags = [
       for (final t in discTargets(m))
         if (discText(t, 'name').isNotEmpty) discText(t, 'name'),
-      if (discText(m, 'mentionName').isNotEmpty) discText(m, 'mentionName'),
     ];
     final header = Row(
       mainAxisSize: MainAxisSize.min,
@@ -1914,7 +1913,7 @@ extension _MessageViews on _DiscussionRoomState {
         ReiconView(Reicons.checkCircle, size: Ic.inline, color: c.sage),
         c.muted,
       ),
-      'failed' || 'interrupted' || 'revoked' => (
+      'failed' || 'interrupted' => (
         ReiconView(Reicons.error, size: Ic.inline, color: c.danger),
         c.danger,
       ),
@@ -1936,7 +1935,7 @@ extension _MessageViews on _DiscussionRoomState {
     ].join(' · ');
     final actions = <(String, VoidCallback)>[];
     if (discMine(x, widget.self) && writable) {
-      if (['queued', 'held', 'blocked', 'claimed'].contains(st)) {
+      if (['queued', 'held', 'blocked'].contains(st)) {
         actions.add((
           l.discCancel,
           () => action('cancel', {'execution': x['id']}),
@@ -1952,17 +1951,6 @@ extension _MessageViews on _DiscussionRoomState {
         actions.add((
           l.discRetry,
           () => action('retry', {'execution': x['id']}),
-        ));
-      }
-      if (st == 'claimed') {
-        actions.add((
-          l.discAbandon,
-          () => action(
-            'retry',
-            {'execution': x['id'], 'abandon': true},
-            title: l.discAbandon,
-            body: l.discAbandonWarning,
-          ),
         ));
       }
       if (st == 'held') {

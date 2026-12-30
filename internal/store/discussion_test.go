@@ -670,12 +670,6 @@ func TestPostMessageMultiAndExecTrace(t *testing.T) {
 	if err != nil || !dup2 || m2.ID != m.ID || len(xs2) != 2 {
 		t.Fatalf("dedup: err=%v dup=%v len=%d", err, dup2, len(xs2))
 	}
-	// 同时 @ 成员和提醒别人被拒绝
-	if _, _, _, err := s.PostMessageMulti(PostInput{
-		Discussion: d.Key, Body: "both", Targets: []string{a.ID}, Mention: d.Host, At: time.Now(),
-	}); err == nil {
-		t.Fatal("expected conflict when mixing targets and mention")
-	}
 	// 本机过程锚点与固化
 	if err := s.SaveExecTraceAnchor(xs[0].ID, "claude", "s1", "/tmp/s1.jsonl", 128, time.Now()); err != nil {
 		t.Fatal(err)
@@ -959,21 +953,6 @@ func TestPostMessageExternalAuthorIDPreservesAccessGuard(t *testing.T) {
 	if exec == nil || exec.Trust != TrustExternal {
 		t.Fatalf("exec trust with ExternalAuthorID = %+v, want %q", exec, TrustExternal)
 	}
-
-	// 局域网未授权访客不能借 ExternalAuthorID 绕过 target.Allows 检查
-	_, _, _, err = s.PostMessage(PostInput{
-		Discussion:       d.Key,
-		Body:             "unauthorized",
-		Target:           a.ID,
-		ClientID:         "lan-bypass-attempt",
-		Author:           "fp_stranger",
-		AuthorName:       "陌生人",
-		ExternalAuthorID: "lark:ou_fake",
-		At:               time.Now(),
-	})
-	if !errors.Is(err, ErrNotOwner) {
-		t.Fatalf("non-owner with ExternalAuthorID = %v, want ErrNotOwner", err)
-	}
 }
 
 func TestFinishExecutionInterleavedQuoteAndGateRetry(t *testing.T) {
@@ -1136,7 +1115,7 @@ func TestUpdateMemberWithPendingExplicitFlag(t *testing.T) {
 	}
 }
 
-func TestOpenDropsRetiredTablesAndHidesMirrors(t *testing.T) {
+func TestOpenDropsRetiredTablesColumnsAndMirrors(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "posse.db")
 	s, err := Open(dbPath)
 	if err != nil {
@@ -1154,11 +1133,33 @@ func TestOpenDropsRetiredTablesAndHidesMirrors(t *testing.T) {
 			t.Fatalf("create %s: %v", tbl, err)
 		}
 	}
+	retiredCols := [][3]string{
+		{"discussions", "mirror", "INTEGER NOT NULL DEFAULT 0"},
+		{"discussions", "shared", "INTEGER NOT NULL DEFAULT 0"},
+		{"discussions", "squad_mode", "TEXT NOT NULL DEFAULT ''"},
+		{"discussions", "pipeline_order", "TEXT NOT NULL DEFAULT ''"},
+		{"discussions", "lead_member_id", "TEXT NOT NULL DEFAULT ''"},
+		{"discussions", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
+		{"disc_executions", "trigger_exec", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_executions", "pipeline_step", "INTEGER NOT NULL DEFAULT 0"},
+		{"disc_messages", "mention", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_messages", "mention_name", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "access", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "own_config", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, c := range retiredCols {
+		if err := addColumn(s.db, c[0], c[1], c[2]); err != nil {
+			t.Fatalf("add legacy col %s.%s: %v", c[0], c[1], err)
+		}
+	}
 	if _, err := s.db.Exec(`INSERT INTO discussions(
 		key, host, local_id, title, description, project_id, project_name, project_path, workspace_id,
 		status, summary, summary_seq, mirror, created_at
 	) VALUES('peer/d_mir', 'peer', 'd_mir', 'legacy mirror', '', 'p', '', '', '', 'active', '', 0, 1, ?)`, time.Now().UnixNano()); err != nil {
 		t.Fatalf("insert mirror discussion: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO disc_members(id, discussion, name, agent, workspace_id, created_at) VALUES('mb_mir', 'peer/d_mir', 'M', 'claude', 'w', ?)`, time.Now().UnixNano()); err != nil {
+		t.Fatalf("insert mirror member: %v", err)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -1177,11 +1178,18 @@ func TestOpenDropsRetiredTablesAndHidesMirrors(t *testing.T) {
 			t.Fatalf("retired table %s was not dropped on Open", tbl)
 		}
 	}
-	if _, err := s2.Discussion("peer/d_mir"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("mirror discussion visible in Discussion(): err=%v", err)
+	for _, c := range retiredCols {
+		ok, err := hasColumn(s2.db, c[0], c[1])
+		if err != nil || ok {
+			t.Fatalf("retired column %s.%s was not dropped on Open (ok=%v err=%v)", c[0], c[1], ok, err)
+		}
 	}
-	if _, err := s2.FindDiscussion("d_mir"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("mirror discussion visible in FindDiscussion(): err=%v", err)
+	if _, err := s2.Discussion("peer/d_mir"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mirror discussion not purged: err=%v", err)
+	}
+	var mirrorMembers int
+	if err := s2.db.QueryRow(`SELECT COUNT(*) FROM disc_members WHERE discussion='peer/d_mir'`).Scan(&mirrorMembers); err != nil || mirrorMembers != 0 {
+		t.Fatalf("mirror member not purged: count=%d err=%v", mirrorMembers, err)
 	}
 	list, err := s2.Discussions()
 	if err != nil {

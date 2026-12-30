@@ -32985,56 +32985,6 @@ func (msgs Messages) DiscMessageGone() string {
 	return Catalog.Format(msgs.locale, "discMessageGone", nil)
 }
 
-// DiscExecClaimed says "Received by the owner’s Mac"
-// in the language the app shows.
-//
-// Execution status: the owner's computer claimed it but has not started.
-func DiscExecClaimed() string {
-	return Catalog.Say("discExecClaimed", nil)
-}
-
-// DiscExecClaimed says "Received by the owner’s Mac"
-// in the language of msgs.
-//
-// Execution status: the owner's computer claimed it but has not started.
-func (msgs Messages) DiscExecClaimed() string {
-	return Catalog.Format(msgs.locale, "discExecClaimed", nil)
-}
-
-// DiscExecRevoked says "Access revoked"
-// in the language the app shows.
-//
-// Execution status: the owner's access was revoked (does not mean the
-// remote process stopped).
-func DiscExecRevoked() string {
-	return Catalog.Say("discExecRevoked", nil)
-}
-
-// DiscExecRevoked says "Access revoked"
-// in the language of msgs.
-//
-// Execution status: the owner's access was revoked (does not mean the
-// remote process stopped).
-func (msgs Messages) DiscExecRevoked() string {
-	return Catalog.Format(msgs.locale, "discExecRevoked", nil)
-}
-
-// DiscMentionedYou says "Someone mentioned you"
-// in the language the app shows.
-//
-// Discussion list: preview line when an unread message mentions you.
-func DiscMentionedYou() string {
-	return Catalog.Say("discMentionedYou", nil)
-}
-
-// DiscMentionedYou says "Someone mentioned you"
-// in the language of msgs.
-//
-// Discussion list: preview line when an unread message mentions you.
-func (msgs Messages) DiscMentionedYou() string {
-	return Catalog.Format(msgs.locale, "discMentionedYou", nil)
-}
-
 // SettingsTabProfile says "Profile"
 // in the language the app shows.
 //

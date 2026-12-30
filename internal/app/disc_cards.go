@@ -51,7 +51,7 @@ func (a *app) discBotInspector(d *discDetail, members []discMember, archived, co
 		primary = &members[0]
 	}
 	var role *store.Bot
-	if botID != "" && d.hostRole() {
+	if botID != "" {
 		a.ensureRolesLoaded()
 		role = a.findGlobalRole(botID)
 	}
@@ -145,7 +145,7 @@ func (a *app) discBotInspector(d *discDetail, members []discMember, archived, co
 				})
 			}
 		})
-		if primary != nil && d.mine(primary.Owner) && (primary.ApplyPending || (primary.TaskID != "" && primary.WorkerConfig != 0 && primary.WorkerConfig != primary.ConfigVersion)) {
+		if primary != nil && (primary.ApplyPending || (primary.TaskID != "" && primary.WorkerConfig != 0 && primary.WorkerConfig != primary.ConfigVersion)) {
 			smallText(m.DiscConfigPending(), p.honey, style.LineHeight(1.4))
 		}
 	})
@@ -167,7 +167,7 @@ func (a *app) discBotInspector(d *discDetail, members []discMember, archived, co
 				})
 			}
 		})
-		if !archived && d.hostRole() && (d.info.BotID != "" || d.info.Lark) {
+		if !archived && (d.info.BotID != "" || d.info.Lark) {
 			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
 				pressable(compactButton(m.DiscRestartSession()).Key("bot-ins-restart-session")).OnClick(func() {
 					a.askRestartDiscSession(m, d.key, false)
@@ -279,7 +279,7 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 	ui.Column().Key("disc-basic-info").Style(style.Gap(12)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			cardTitle(m.DiscInspectorEnv()).Style(style.Grow(1))
-			if botID != "" && d.hostRole() {
+			if botID != "" {
 				pressable(iconButtonSized(iconSettings, m.DiscBotGlobalSettings(), compactBox(), smallIcon())).OnClick(func() {
 					a.openRolesWindowToRole(botID)
 				})
@@ -413,7 +413,7 @@ func (a *app) discInspectorSummarySection(d *discDetail, primary *discMember, ar
 			if d.info.SummaryBy != "" && d.info.Summary != "" {
 				smallText(d.info.SummaryBy, p.faint, style.SingleLine(true), style.NoShrink(true))
 			}
-			if !archived && d.hostRole() {
+			if !archived {
 				if primary != nil && d.info.MsgSeq > 0 {
 					lbl := m.DiscSummaryGenerate()
 					if d.info.Summary != "" {
@@ -534,7 +534,7 @@ func discSortedPendingExecs(d *discDetail) (active []discExec, held []discExec, 
 // discBotPendingHint 当 1:1 机器人直聊在忙时修改了环境配置，在底部配置栏末尾展示极简「下轮生效」标记，
 // 悬停提示再展开「本轮生效中」与「下轮待生效」完整对比，避免在输入框顶部铺整条黄色横幅。
 func (a *app) discBotPendingHint(d *discDetail, mem *discMember) {
-	if mem == nil || !d.mine(mem.Owner) {
+	if mem == nil {
 		return
 	}
 	pending := mem.ApplyPending || (mem.TaskID != "" && mem.WorkerConfig != 0 && mem.WorkerConfig != mem.ConfigVersion)
@@ -604,7 +604,7 @@ func discPolicyShortLabel(m locales.Messages, perm, sandbox string) string {
 // discBotEnvBar 在 1:1 机器人直聊输入框底部提供本会话专属的项目/分支、权限、模型与思考深度选择器。
 // 所有修改仅走 bot.chat.config 作用于当前会话，不改全局默认或其他并行会话；模型与思考深度按真实 agent.models 能力动态渲染。
 func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
-	if mem == nil || d.info.BotID == "" || !d.hostRole() || !d.writable() {
+	if mem == nil || d.info.BotID == "" || !d.writable() {
 		return
 	}
 	_, p := curPalette()
@@ -813,7 +813,7 @@ func (a *app) populateDiscMessageMenu(pm *popMenu, target ui.Element, d *discDet
 				saveBotID = mem.BotID
 			}
 		}
-		if msg.Kind == "reply" && saveBotID != "" && d.hostRole() && strings.TrimSpace(msg.Body) != "" {
+		if msg.Kind == "reply" && saveBotID != "" && strings.TrimSpace(msg.Body) != "" {
 			if pm.Item(m.DiscMemorySaveToBot()).Chosen() {
 				a.appendDiscBotMemory(saveBotID, firstLineText(msg.Body))
 				a.setDiscInspectorTab(d.key, "memory")

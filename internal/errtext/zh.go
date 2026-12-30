@@ -556,15 +556,8 @@ var zh = [][2]string{
 	{srcPathOther, "{1}：{2}"},
 	{srcPTYExhausted, "系统伪终端（PTY）数量已达上限，请关闭闲置终端或调高 kern.tty.ptmx_max"},
 
-	// 局域网协作
-	{"the agent this request added was removed since; add it again from a new form", "这次添加的 Agent 后来已经移除了；要的话关掉表单重新添加"},
-	{"this request already added an agent with other settings; edit that agent instead", "这次添加已经用别的设置加上了一个 Agent；请改那个 Agent 的设置"},
-	{"your access to this discussion was revoked", "你在这个讨论里的成员资格已被撤销"},
-	{"you can only send requests to your own agents and those their owners let you use; @ the owner to ask them", "只能给自己的 Agent 和拥有者允许你用的 Agent 发请求；请 @ 它的拥有者安排"},
-	{"only the owner of %s can answer this question", "只有 {1} 的拥有者能回答这个问题"},
-	{"access revoked", "访问已撤销"},
-
 	// 讨论（执行卡上的原因和操作的报错）
+	{"the agent this request added was removed since; add it again from a new form", "这次添加的 Agent 后来已经移除了；要的话关掉表单重新添加"},
 	{"worker terminal exited (code %d) before reporting", "worker 终端在汇报前退出了（退出码 {1}）"},
 	{"worker agent exited before reporting", "worker 里的 agent 在汇报前退出了"},
 	{"interrupted in terminal", "已在终端中中断"},

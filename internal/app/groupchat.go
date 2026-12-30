@@ -1165,8 +1165,6 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 		sub = m.DiscPermRequired()
 	case s.LiveWaiting > 0:
 		sub = m.CardWaitingNotice()
-	case a.discMentioned(s):
-		sub = m.DiscMentionedYou()
 	case s.Questions > 0:
 		sub = m.DiscQuestionsWaiting(s.Questions)
 	case s.Last != nil:

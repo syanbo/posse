@@ -302,7 +302,7 @@ extension _DetailsViews on _DiscussionRoomState {
                   ),
                 ),
               ),
-            if (writable && activeMembers.any(canUse))
+            if (writable && activeMembers.isNotEmpty)
               RowTile(
                 title: Text(l.discSummarize),
                 chevron: false,
@@ -686,7 +686,7 @@ extension _DetailsViews on _DiscussionRoomState {
   /// 摘要由成员写：挑一个能用的 Agent（只有一个就直接用它），给它发一条请求，它存好摘要再回复。
   Future<void> summarize(BuildContext sheet) async {
     final l = context.l10n;
-    final usable = activeMembers.where(canUse).toList();
+    final usable = activeMembers;
     var target = usable.length == 1 ? discText(usable.first, 'id') : null;
     target ??= await showModalBottomSheet<String>(
       context: sheet,

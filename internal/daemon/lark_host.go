@@ -1586,7 +1586,7 @@ func (h larkHost) CompactSession(b store.LarkBinding, instructions string) error
 	if q, qerr := h.d.store.MemberQueue(m.ID); qerr == nil {
 		for _, x := range q {
 			switch x.State {
-			case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecClaimed, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
+			case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
 				return errors.New("Wait for the active round to finish or run `/stop` before compacting.")
 			}
 		}
@@ -1690,7 +1690,7 @@ func (h larkHost) CompactSession(b store.LarkBinding, instructions string) error
 			}
 			for _, x := range q {
 				switch x.State {
-				case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecClaimed, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
+				case store.ExecQueued, store.ExecHeld, store.ExecBlocked, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
 					return false
 				}
 			}

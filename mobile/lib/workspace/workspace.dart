@@ -1704,7 +1704,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     var taskUnread = false;
     void accumDisc(DiscJson d) {
       if (discInt(d, 'questions') +
-              discInt(d, 'requests') +
               discInt(d, 'pendingPerms') +
               discInt(d, 'liveWaiting') >
           0) {
@@ -1752,7 +1751,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     bool checkDisc(DiscJson disc, {required bool trackUnread}) {
       if (disc.isEmpty || discText(disc, 'key').isEmpty) return false;
       if (discInt(disc, 'questions') +
-              discInt(disc, 'requests') +
               discInt(disc, 'pendingPerms') +
               discInt(disc, 'liveWaiting') >
           0) {
@@ -2103,7 +2101,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final unread = _discUnreadCount(disc);
     final waiting =
         discInt(disc, 'questions') +
-            discInt(disc, 'requests') +
             discInt(disc, 'pendingPerms') +
             discInt(disc, 'liveWaiting') >
         0;
@@ -2383,7 +2380,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final unread = _discUnread(disc);
     final questions =
         discInt(disc, 'questions') +
-            discInt(disc, 'requests') +
             discInt(disc, 'pendingPerms') +
             discInt(disc, 'liveWaiting') >
         0;

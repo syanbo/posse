@@ -5006,18 +5006,6 @@ abstract class AppLocalizations {
   /// **'Use an independent worktree'**
   String get discIsolate;
 
-  /// Mobile discussions: Abandon and retry
-  ///
-  /// In en, this message translates to:
-  /// **'Abandon and retry'**
-  String get discAbandon;
-
-  /// Mobile discussions: This request may already have changed files. Check its effects before starting it again.
-  ///
-  /// In en, this message translates to:
-  /// **'This request may already have changed files. Check its effects before starting it again.'**
-  String get discAbandonWarning;
-
   /// Mobile discussions: Another agent may be changing files in this directory. Continue only after checking for conflicts.
   ///
   /// In en, this message translates to:
@@ -5156,18 +5144,6 @@ abstract class AppLocalizations {
   /// **'Cancelled'**
   String get discStateCancelled;
 
-  /// Mobile discussions: Claimed
-  ///
-  /// In en, this message translates to:
-  /// **'Claimed'**
-  String get discStateClaimed;
-
-  /// Mobile discussions: Revoked
-  ///
-  /// In en, this message translates to:
-  /// **'Revoked'**
-  String get discStateRevoked;
-
   /// Mobile discussions: Select the attachment again to retry this message. Its request ID will be kept.
   ///
   /// In en, this message translates to:
@@ -5245,30 +5221,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save'**
   String get profileSave;
-
-  /// Profile screen: section listing joined discussions whose host hasn't received the new profile.
-  ///
-  /// In en, this message translates to:
-  /// **'Not Yet Updated'**
-  String get profilePendingTitle;
-
-  /// Profile screen: a joined discussion whose host has not received the new name or avatar. title is the discussion, reason why.
-  ///
-  /// In en, this message translates to:
-  /// **'Not yet in “{title}”: {reason}'**
-  String profilePending(String title, String reason);
-
-  /// Reason in profilePending: the host is offline.
-  ///
-  /// In en, this message translates to:
-  /// **'sent when the host is back online'**
-  String get profileOffline;
-
-  /// Reason in profilePending: the host runs an old version.
-  ///
-  /// In en, this message translates to:
-  /// **'the host’s Posse is too old'**
-  String get profileUnsupported;
 
   /// Profile screen: the picked image is too large to send to the computer.
   ///

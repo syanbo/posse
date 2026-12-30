@@ -35,8 +35,8 @@ type discSummary struct {
 }
 
 type discMember struct {
-	ID, Name, Agent, Model, Effort, WorkspaceLabel, TaskID, Worker, Paused, Owner, Access string
-	RemovedAt                                                                             *time.Time
+	ID, Name, Agent, Model, Effort, WorkspaceLabel, TaskID, Worker, Paused, Owner string
+	RemovedAt                                                                     *time.Time
 }
 
 type discTargetRef struct {
@@ -44,14 +44,14 @@ type discTargetRef struct {
 }
 
 type discMsg struct {
-	ID, Kind, AuthorName, AuthorAgent, AuthorID, MentionName, Body, Quote, Target, TargetName, Execution, Question, Outcome string
-	Seq                                                                                                                     int64
-	Targets                                                                                                                 []discTargetRef
-	Attachments                                                                                                             []struct{ Name, Path string }
-	Choices                                                                                                                 []string
-	Multi                                                                                                                   bool
-	KeyAt                                                                                                                   *time.Time
-	CreatedAt                                                                                                               time.Time
+	ID, Kind, AuthorName, AuthorAgent, AuthorID, Body, Quote, Target, TargetName, Execution, Question, Outcome string
+	Seq                                                                                                        int64
+	Targets                                                                                                    []discTargetRef
+	Attachments                                                                                                []struct{ Name, Path string }
+	Choices                                                                                                    []string
+	Multi                                                                                                      bool
+	KeyAt                                                                                                      *time.Time
+	CreatedAt                                                                                                  time.Time
 }
 
 func (m discMsg) targetList() []discTargetRef {
@@ -131,13 +131,6 @@ func cmdDiscussionShow(e *env, args []string) error {
 				state = " (removed)"
 			} else if m.Paused != "" {
 				state = " (paused: " + m.Paused + ")"
-			}
-			switch m.Access {
-			case "":
-			case "all":
-				state += " (anyone can @ it)"
-			default:
-				state += " (also usable by " + m.Access + ")"
 			}
 			fmt.Fprintf(e.out, "  %s  %s  %s  %s%s\n", m.ID, m.Name, m.Agent, m.WorkspaceLabel, state)
 		}
@@ -221,7 +214,7 @@ func discAuthor(m discMsg) string {
 
 func cmdDiscussionUpdateMember(e *env, args []string) error {
 	fs := flag.NewFlagSet("discussion update-member", flag.ContinueOnError)
-	for _, f := range []string{"name", "agent", "model", "effort", "workspace", "worktree", "access"} {
+	for _, f := range []string{"name", "agent", "model", "effort", "workspace", "worktree"} {
 		fs.String(f, "", "")
 	}
 	applyNow := fs.Bool("apply-now", false, "")
@@ -300,7 +293,6 @@ func cmdDiscussionRestart(e *env, args []string) error {
 func cmdDiscussionPost(e *env, args []string) error {
 	fs := flag.NewFlagSet("discussion post", flag.ContinueOnError)
 	to := fs.String("to", "", "")
-	mention := fs.String("mention", "", "")
 	quote := fs.String("quote", "", "")
 	client := fs.String("client-id", "", "")
 	var attach multiFlag
@@ -327,7 +319,7 @@ func cmdDiscussionPost(e *env, args []string) error {
 		Executions []discExec
 		Duplicate  bool
 	}
-	params := map[string]any{"discussion": pos[0], "body": strings.Join(pos[1:], " "), "mention": *mention, "quote": *quote, "clientId": *client, "attachments": atts, "caller": caller()}
+	params := map[string]any{"discussion": pos[0], "body": strings.Join(pos[1:], " "), "quote": *quote, "clientId": *client, "attachments": atts, "caller": caller()}
 	if target := strings.TrimSpace(*to); target != "" {
 		params["target"] = target
 	}
@@ -581,27 +573,9 @@ func discExecCmd(method, verb string) func(e *env, args []string) error {
 	}
 }
 
-// --- 局域网协作
-
-func cmdDiscussionRetry(e *env, args []string) error {
-	fs := flag.NewFlagSet("discussion retry", flag.ContinueOnError)
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if err := need(pos, 1, "discussion retry"); err != nil {
-		return err
-	}
-	var x discExec
-	return e.do("discussion.retry", map[string]any{"caller": caller(), "execution": pos[0]}, &x, func() {
-		fmt.Fprintf(e.out, "%s: %s\n", x.ID, x.State)
-	})
-}
-
 type profileOut struct {
 	ID, Name, Avatar string
 	Rev              int64
-	Pending          []struct{ Room, Title, Host, Reason string }
 }
 
 func printProfile(e *env, r profileOut) {
@@ -610,9 +584,6 @@ func printProfile(e *env, r profileOut) {
 		avatar = r.Avatar[:12]
 	}
 	fmt.Fprintf(e.out, "name %s, avatar %s (fingerprint %s)\n", r.Name, avatar, r.ID)
-	for _, p := range r.Pending {
-		fmt.Fprintf(e.out, "not yet synced to %s (host %s): %s\n", cmp.Or(p.Title, p.Room), p.Host, p.Reason)
-	}
 }
 
 func cmdProfile(e *env, args []string) error {

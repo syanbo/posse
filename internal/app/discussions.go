@@ -54,9 +54,6 @@ type discSummary struct {
 	Last                                                                                             *discMessage
 	Questions, Active, Pending, Members                                                              int
 	MemberList                                                                                       []discMemberBrief
-	Joined                                                                                           string // 加入的讨论：pending、active、rejected、removed、left
-	MentionSeq                                                                                       int64  // 最近一条 @ 你的消息的序号
-	Requests                                                                                         int    // 房主：待批准的加入申请
 	PendingPerms                                                                                     int    // 本机活跃 worker 挂起等待裁决的工具权限审批数
 	LiveWaiting                                                                                      int    // 本机活跃 worker 处于终端等待态（非挂起审批）的数量
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
@@ -73,8 +70,7 @@ type discMember struct {
 	ConfigVersion, WorkerConfig, RecvSeq, Rev                                                             int64
 	RemovedAt                                                                                             *time.Time
 	Terminal                                                                                              *terminalInfo
-	Owner                                                                                                 string // 拥有者的安装身份（局域网协作），空是房主自己的
-	Access                                                                                                string // 还有谁能 @ 它：空是只有拥有者，all 是所有人，否则是逗号分隔的指纹
+	Owner                                                                                                 string // 拥有者的安装身份，空表示本机
 	BotID                                                                                                 string // 关联的全局角色 ID（若有）
 	Permission                                                                                            string // 成员权限档位（"" | ask | skip | readonly）
 	Sandbox                                                                                               string // 成员沙箱边界（"" | readonly | workspace | host）
@@ -94,7 +90,7 @@ type discMessage struct {
 	Card                                                                                                                               *store.ExternalCard
 	KeyAt                                                                                                                              *time.Time
 	CreatedAt                                                                                                                          time.Time
-	AuthorID, Mention, MentionName, KeyBy                                                                                              string
+	AuthorID, KeyBy                                                                                                                    string
 	Choices                                                                                                                            []string
 	Multi                                                                                                                              bool
 }
@@ -530,13 +526,8 @@ func (d *discDetail) isFirstPendingForMember(memberID, execID string) bool {
 	return true
 }
 
-// writable / hostRole / mine / person：局域网协作下线后，活跃会话均可写且归本机拥有。
-func (d *discDetail) writable() bool         { return d != nil && d.info.Status == "active" }
-func (d *discDetail) hostRole() bool         { return true }
-func (d *discDetail) mine(owner string) bool { return true }
-func (d *discDetail) person(fp string) *struct{ Name, Avatar string } {
-	return nil
-}
+// writable 报告会话是否处于可写（活跃）状态。
+func (d *discDetail) writable() bool { return d != nil && d.info.Status == "active" }
 
 func (d *discDetail) answerBody(questionID string) (string, bool) {
 	if questionID == "" {
@@ -1033,11 +1024,6 @@ func (a *app) discUnread(s discSummary) int {
 	return int(max(0, s.MsgSeq-read))
 }
 
-// discMentioned 是讨论里有你还没看过的 @ 你的消息。
-func (a *app) discMentioned(s discSummary) bool {
-	return s.MentionSeq > 0 && s.MentionSeq > a.state.DiscRead[s.Key]
-}
-
 func discLastMsgSeq(d *discDetail) int64 {
 	if d == nil || len(d.msgs) == 0 {
 		return 0
@@ -1142,9 +1128,6 @@ func (a *app) selectDiscussion(key string) {
 
 // isExecLiveWaiting 报告本机活跃执行是否正卡在终端等待交互（非挂起权限审批，且排除 posse discussion ask 的 waiting 态）。
 func (d *discDetail) isExecLiveWaiting(x discExec) bool {
-	if !d.mine(x.Owner) {
-		return false
-	}
 	if x.State != "starting" && x.State != "running" {
 		return false
 	}
@@ -1170,9 +1153,9 @@ func (d *discDetail) hasLiveWaiting() bool {
 	return false
 }
 
-// discWaitingCount 返回讨论当前等待人工处理的条目数（未答提问 + 待批加入申请 + 挂起工具权限审批 + 终端等待态）。
+// discWaitingCount 返回讨论当前等待人工处理的条目数（未答提问 + 挂起工具权限审批 + 终端等待态）。
 func discWaitingCount(s discSummary) int {
-	return s.Questions + s.Requests + s.PendingPerms + s.LiveWaiting
+	return s.Questions + s.PendingPerms + s.LiveWaiting
 }
 
 // discCounts 是侧栏磁贴的标记：等你处理的问题/审批数和未读的讨论数。
@@ -1891,7 +1874,7 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 	_, p := curPalette()
 	m := L()
 	b := &a.disc
-	host, archived := d.hostRole(), d.info.Status == "archived"
+	archived := d.info.Status == "archived"
 	resetBotID := d.info.BotID
 	manageBotID := d.info.BotID
 	if manageBotID == "" {
@@ -1964,7 +1947,7 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 		if manageBotID != "" && pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
 			a.openRolesWindowToRole(manageBotID)
 		}
-		if host && !archived && d.info.BotID != "" {
+		if !archived && d.info.BotID != "" {
 			defWS := ""
 			if r := a.findGlobalRole(d.info.BotID); r != nil {
 				defWS = r.DefaultWorkspaceID
@@ -1984,30 +1967,30 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 				a.createBotChat(d.info.BotID, "")
 			}
 		}
-		if host && !archived && len(activeMembers(d)) > 0 {
+		if !archived && len(activeMembers(d)) > 0 {
 			if pm.Item(m.DiscRestartSession()).Icon(iconRefresh).Disabled(a.disc.restarting[d.key]).Chosen() {
 				a.askRestartDiscSession(m, d.key, false)
 			}
 		}
-		if host && !archived && (d.info.BotID != "" || d.info.Lark) {
+		if !archived && (d.info.BotID != "" || d.info.Lark) {
 			if pm.Item(m.BotsResetThisChat()).Icon(iconRefresh).Chosen() {
 				a.resetBotDirectChat(resetBotID, d.key)
 			}
 		}
 		isPrimaryBotChat := a.isBotPrimaryChat(d.info.BotID, d.key)
-		if host && !archived && !d.info.Lark && !isPrimaryBotChat && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
+		if !archived && !d.info.Lark && !isPrimaryBotChat && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
 			b.edit = discEditForm{open: true, title: d.info.Title, desc: d.info.Description, ws: a.wsLabel(d.info.WorkspaceID)}
 			a.markDirty()
 		}
 		if d.writable() {
-			// 摘要由成员写：挑一个自己能用的 Agent 发一条请求，它存好摘要再回复
+			// 摘要由成员写：给活跃 Agent 发一条请求，它存好摘要再回复
 			for _, mem := range activeMembers(d) {
-				if d.canUse(mem) && pm.Item(m.DiscSummarizeBy(mem.Name)).Icon(iconFileText).Chosen() {
+				if pm.Item(m.DiscSummarizeBy(mem.Name)).Icon(iconFileText).Chosen() {
 					go a.discussionRequest().discCall("discussion.post", map[string]any{"discussion": d.key, "target": mem.ID,
 						"body": m.DiscSummarizeRequest(), "clientId": fmt.Sprintf("c_%x", time.Now().UnixNano())})
 				}
 			}
-			if host && d.info.Summary != "" && pm.Item(m.DiscSummaryClear()).Icon(iconClose).Chosen() {
+			if d.info.Summary != "" && pm.Item(m.DiscSummaryClear()).Icon(iconClose).Chosen() {
 				go a.discussionRequest().discCall("discussion.summary.clear", map[string]any{"discussion": d.key})
 			}
 		}
@@ -2319,9 +2302,6 @@ func (a *app) discMessageRowChunkLive(d *discDetail, msg discMessage, syntheticQ
 			}
 			a.memberRoleAvatar(roleID, msg.AuthorAgent, tileMedium())
 		default:
-			if per := d.person(msg.AuthorID); per != nil {
-				author, avatar = cmp.Or(per.Name, author), per.Avatar
-			}
 			a.personAvatar(avatar, msg.AuthorID, cmp.Or(author, m.DiscExtCardBadge()), tileMedium())
 		}
 		ui.Box().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MaxWidth(style.Percent(82)), style.MinWidth(0)).Children(func() {
@@ -2365,7 +2345,7 @@ func (a *app) discMessageRowChunkLive(d *discDetail, msg discMessage, syntheticQ
 								mutedText(m.DiscAnsweredInline(ansText), style.MaxLines(2), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 							})
 						}
-					} else if !archived && d.execs[msg.Execution].State == "waiting" && d.mine(d.execs[msg.Execution].Owner) {
+					} else if !archived && d.execs[msg.Execution].State == "waiting" {
 						if msg.Multi && len(msg.Choices) > 0 {
 							// 多选题自带可选附言框，清掉可能残留的底部回答态，避免双入口冲突
 							if b.answerQ == msg.Question {
@@ -2641,14 +2621,6 @@ func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, a
 			authorID = msg.AuthorID
 		}
 		avatar = ""
-		if !legacyPeer {
-			if per := d.person(msg.AuthorID); per != nil {
-				author, avatar = cmp.Or(per.Name, author), per.Avatar
-				if per.Name != "" {
-					displayAuthor = per.Name
-				}
-			}
-		}
 	} else if larkPeer && resolvedName != "" {
 		displayAuthor = resolvedName
 	}
@@ -2699,9 +2671,6 @@ func (a *app) discMessageTags(d *discDetail, msg discMessage, chip style.Color) 
 				discTag("@"+tgt.Name, chip, style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)))
 			}
 		}
-	}
-	if msg.MentionName != "" {
-		discTag("@"+msg.MentionName, p.fill, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)))
 	}
 	if msg.KeyAt != nil {
 		styledIcon(iconStar, fsSmall, p.honey).Tooltip(m.DiscKeyMessage())
@@ -2828,17 +2797,14 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	mixStr(d.info.SummaryBy)
 	mixStr(d.info.WorkspaceID)
 	mixStr(d.info.BotID)
-	mixStr(d.info.Joined)
 	mixBool(d.info.Lark)
 	mixStr(d.info.LarkChatType)
 	if s := a.discussion(roomKey); s != nil {
 		mixU64(uint64(s.Questions))
-		mixU64(uint64(s.Requests))
 		mixU64(uint64(s.PendingPerms))
 		mixU64(uint64(s.LiveWaiting))
 		mixU64(uint64(s.Active))
 	} else {
-		mixU64(uint64(d.info.Requests))
 		mixU64(uint64(d.info.PendingPerms))
 		mixU64(uint64(d.info.LiveWaiting))
 	}
@@ -2860,7 +2826,6 @@ func (a *app) discStructHash(roomKey string) uint64 {
 		mixStr(m.Question)
 		mixStr(m.Quote)
 		mixStr(m.Report)
-		mixStr(m.Mention)
 		mixStr(m.KeyBy)
 		mixBool(strings.TrimSpace(m.Body) != "")
 		mixBool(m.KeyAt != nil)
@@ -2883,7 +2848,6 @@ func (a *app) discStructHash(roomKey string) uint64 {
 		mixStr(mem.Worker)
 		mixStr(mem.Paused)
 		mixStr(mem.Permission)
-		mixStr(mem.Access)
 		mixBool(mem.ApplyPending)
 		mixU64(uint64(mem.ConfigVersion))
 		mixU64(uint64(mem.WorkerConfig))
@@ -3154,7 +3118,6 @@ func (a *app) discComposerHash(roomKey string) uint64 {
 		mixStr(mem.BotID)
 		mixStr(mem.Agent)
 		mixStr(mem.Owner)
-		mixStr(mem.Access)
 		mixStr(mem.WorkspaceID)
 		mixStr(mem.WorkspaceLabel)
 		mixStr(mem.Permission)
@@ -3720,10 +3683,6 @@ func execStatus(m locales.Messages, x discExec) (string, string) {
 		return m.DiscExecCancelled(), "ended"
 	case "merged":
 		return m.DiscExecMerged(), "ended"
-	case "claimed":
-		return m.DiscExecClaimed(), "ended"
-	case "revoked":
-		return m.DiscExecRevoked(), "failed"
 	}
 	return x.State, "ended"
 }
@@ -3746,13 +3705,12 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 	if member != nil {
 		name = member.Name
 	}
-	mine := d.mine(x.Owner)
 	// 不用你处理的（已完成、已合并，或不可重试的已停止/已取消）收成一行小字；
 	// 仍可重试的 stopped/cancelled 保留在 execCard 中提供符合状态的恢复入口，避免提前 return 隐藏重试按钮。
-	canRetryStopped := mine && d.writable() && member != nil && member.RemovedAt == nil && !retried(d, x)
+	canRetryStopped := d.writable() && member != nil && member.RemovedAt == nil && !retried(d, x)
 	settled := x.State == "done" || x.State == "merged" || ((x.State == "cancelled" || x.State == "stopped") && !canRetryStopped)
 	if settled {
-		a.execLine(d, x, name, text, glyph, mine, showMember)
+		a.execLine(d, x, name, text, glyph, showMember)
 		return
 	}
 	var cached *discExecTrace
@@ -3760,11 +3718,11 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 		cached = &tr
 	}
 	// 已完成且回复消息已在窗口可见时，过程入口统一由回复底部的 discReplyFooter 承接，避免同一轮次重复出现两个过程开关。
-	traceable := canShowTrace(x, mine, cached) && !(x.State == "done" && d.hasVisibleReply(x.ID))
+	traceable := canShowTrace(x, cached) && !(x.State == "done" && d.hasVisibleReply(x.ID))
 	traceOpen := traceable && b.traceOpen[x.ID]
 	dur := execDurationText(x)
 	var pendingPerms []discPerm
-	if mine && d.writable() && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
+	if d.writable() && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
 		pendingPerms = d.permsForExec(x.ID)
 	}
 	liveWaiting := d.writable() && len(pendingPerms) == 0 && d.isExecLiveWaiting(x)
@@ -3809,7 +3767,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 				color = p.sky
 			case x.State == "waiting" || x.State == "held" || x.State == "blocked":
 				color = p.honey
-			case x.State == "failed" || x.State == "interrupted" || x.State == "revoked":
+			case x.State == "failed" || x.State == "interrupted":
 				color = style.Palette.Danger
 			}
 			smallText(text, color, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
@@ -3819,7 +3777,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 			if modelLabel != "" {
 				discTag(modelLabel, p.fill, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true))
 			}
-			if mine && x.WorkspaceLabel != "" {
+			if x.WorkspaceLabel != "" {
 				styledIcon(iconBranch, fsSmall, style.Palette.TextMuted)
 				mutedText(a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel), style.Font(monoFont), style.MaxLines(1), style.Shrink(1))
 			}
@@ -3830,7 +3788,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 				a.discTraceToggle(x, traceOpen)
 			}
 		})
-		if mine && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
+		if x.State == "starting" || x.State == "running" || x.State == "waiting" {
 			if pr, ok := d.progress[x.ID]; ok {
 				a.discProgressLine(pr)
 				if strings.TrimSpace(pr.Draft) != "" {
@@ -3851,7 +3809,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 		if x.Reason != "" && x.State != "done" {
 			mutedText(execReason(m, x), style.LineHeight(1.45)).Selectable()
 		}
-		if !d.writable() || !mine {
+		if !d.writable() {
 			return
 		}
 		ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
@@ -3915,7 +3873,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 }
 
 // execLine 是收成一行的执行状态：状态、耗时，后面跟着能点的过程与打开终端（文字链接，不是按钮）。
-func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, mine, showMember bool) {
+func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, showMember bool) {
 	_, p := curPalette()
 	m := L()
 	b := &a.disc
@@ -3924,7 +3882,7 @@ func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, mine
 		cached = &tr
 	}
 	// 已完成且回复消息已在窗口可见时，过程入口统一由回复底部的 discReplyFooter 承接，避免同一轮次重复出现两个过程开关。
-	traceable := canShowTrace(x, mine, cached) && !(x.State == "done" && d.hasVisibleReply(x.ID))
+	traceable := canShowTrace(x, cached) && !(x.State == "done" && d.hasVisibleReply(x.ID))
 	traceOpen := traceable && b.traceOpen[x.ID]
 	dur := execDurationText(x)
 	ui.Column().Key("exec-"+x.ID).Style(style.Gap(4), style.MinWidth(0)).Children(func() {
@@ -3948,9 +3906,6 @@ func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, mine
 			}
 			if traceable {
 				a.discTraceToggle(x, traceOpen)
-			}
-			if !mine {
-				return
 			}
 			if d.alive(x) {
 				label := m.DiscOpenTerminal()
@@ -4042,7 +3997,7 @@ func (a *app) discComposer(d *discDetail) {
 			return
 		}
 		trimmed := strings.TrimSpace(b.text)
-		if trimmed == "/new" && len(b.atts) == 0 && d.hostRole() && d.info.Status != "archived" && (d.info.BotID != "" || d.info.Lark) {
+		if trimmed == "/new" && len(b.atts) == 0 && d.info.Status != "archived" && (d.info.BotID != "" || d.info.Lark) {
 			b.text = ""
 			b.quote = ""
 			b.clientID = ""
@@ -4395,7 +4350,7 @@ func (a *app) sendDiscSnippetDirect(d *discDetail, text string) {
 		return
 	}
 	// /new 为机器人直聊重置指令，避免片段直发误重置会话，降级为填入输入框供用户确认
-	if clean == "/new" && d.hostRole() && (d.info.BotID != "" || d.info.Lark) {
+	if clean == "/new" && (d.info.BotID != "" || d.info.Lark) {
 		a.insertDiscSnippet(d.key, clean)
 		return
 	}

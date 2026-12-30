@@ -20,9 +20,6 @@ extension _ComposerViews on _DiscussionRoomState {
     return null;
   }
 
-  /// 本机成员均可用。
-  bool canUse(DiscJson m) => discMine(m, widget.self);
-
   /// 引用消息。
   void quoteMessage(DiscJson m) {
     quote = discText(m, 'id');

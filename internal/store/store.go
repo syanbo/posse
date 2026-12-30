@@ -195,12 +195,10 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	for _, c := range [][3]string{
-		{"discussions", "mirror", "INTEGER NOT NULL DEFAULT 0"},
 		{"disc_members", "owner", "TEXT NOT NULL DEFAULT ''"}, {"disc_members", "generation", "INTEGER NOT NULL DEFAULT 0"},
-		{"disc_messages", "author_id", "TEXT NOT NULL DEFAULT ''"}, {"disc_messages", "mention", "TEXT NOT NULL DEFAULT ''"},
-		{"disc_messages", "mention_name", "TEXT NOT NULL DEFAULT ''"}, {"disc_messages", "key_by", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_messages", "author_id", "TEXT NOT NULL DEFAULT ''"}, {"disc_messages", "key_by", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_executions", "owner", "TEXT NOT NULL DEFAULT ''"}, {"disc_executions", "generation", "INTEGER NOT NULL DEFAULT 0"},
-		{"disc_members", "own_config", "TEXT NOT NULL DEFAULT ''"}, {"disc_members", "access", "TEXT NOT NULL DEFAULT ''"}, {"disc_members", "client_id", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "client_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_messages", "choices", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_executions", "root", "TEXT NOT NULL DEFAULT ''"}, {"disc_executions", "depth", "INTEGER NOT NULL DEFAULT 0"},
 		{"discussions", "summary", "TEXT NOT NULL DEFAULT ''"}, {"discussions", "summary_seq", "INTEGER NOT NULL DEFAULT 0"},
@@ -258,6 +256,41 @@ func Open(path string) (*Store, error) {
 		DROP TABLE IF EXISTS collab_uploads;`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate drop retired tables: %w", err)
+	}
+	if hasMirror, err := hasColumn(db, "discussions", "mirror"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate check discussions.mirror: %w", err)
+	} else if hasMirror {
+		if _, err := db.Exec(`
+			DELETE FROM disc_exec_trace WHERE exec_id IN (SELECT id FROM disc_executions WHERE discussion IN (SELECT key FROM discussions WHERE mirror=1));
+			DELETE FROM disc_executions WHERE discussion IN (SELECT key FROM discussions WHERE mirror=1);
+			DELETE FROM disc_messages WHERE discussion IN (SELECT key FROM discussions WHERE mirror=1);
+			DELETE FROM disc_members WHERE discussion IN (SELECT key FROM discussions WHERE mirror=1);
+			DELETE FROM lark_cards WHERE discussion_key IN (SELECT key FROM discussions WHERE mirror=1);
+			DELETE FROM lark_bindings WHERE discussion_key IN (SELECT key FROM discussions WHERE mirror=1);
+			DELETE FROM discussions WHERE mirror=1;`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate purge mirror discussions: %w", err)
+		}
+	}
+	for _, c := range [][2]string{
+		{"discussions", "mirror"},
+		{"discussions", "shared"},
+		{"discussions", "squad_mode"},
+		{"discussions", "pipeline_order"},
+		{"discussions", "lead_member_id"},
+		{"discussions", "auto_handoff"},
+		{"disc_executions", "trigger_exec"},
+		{"disc_executions", "pipeline_step"},
+		{"disc_messages", "mention"},
+		{"disc_messages", "mention_name"},
+		{"disc_members", "access"},
+		{"disc_members", "own_config"},
+	} {
+		if err := dropColumn(db, c[0], c[1]); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate drop %s.%s: %w", c[0], c[1], err)
+		}
 	}
 	var hasCoordNotifiedCol int
 	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('task_origins') WHERE name='coord_notified_at'`).Scan(&hasCoordNotifiedCol); err != nil {
@@ -359,13 +392,32 @@ func (s *Store) Close() error {
 	return rerr
 }
 
+// hasColumn 报告指定表当前是否包含某列。
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name=?`, table, column).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // addColumn 给旧库补上后来加的列；CREATE TABLE IF NOT EXISTS 不会改已有的表。
 func addColumn(db *sql.DB, table, column, decl string) error {
-	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name=?`, table, column).Scan(&n); err != nil || n > 0 {
+	ok, err := hasColumn(db, table, column)
+	if err != nil || ok {
 		return err
 	}
-	_, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
+	_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
+	return err
+}
+
+// dropColumn 物理删除已退役的旧列（幂等）。
+func dropColumn(db *sql.DB, table, column string) error {
+	ok, err := hasColumn(db, table, column)
+	if err != nil || !ok {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE ` + table + ` DROP COLUMN ` + column)
 	return err
 }
 

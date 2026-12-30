@@ -10702,18 +10702,6 @@
   "@discMessageGone": {
     "description": "Error after jumping to a message that no longer loads."
   },
-  "discExecClaimed": "Received by the owner’s Mac",
-  "@discExecClaimed": {
-    "description": "Execution status: the owner's computer claimed it but has not started."
-  },
-  "discExecRevoked": "Access revoked",
-  "@discExecRevoked": {
-    "description": "Execution status: the owner's access was revoked (does not mean the remote process stopped)."
-  },
-  "discMentionedYou": "Someone mentioned you",
-  "@discMentionedYou": {
-    "description": "Discussion list: preview line when an unread message mentions you."
-  },
   "settingsTabProfile": "Profile",
   "@settingsTabProfile": {
     "description": "Settings category in the left column: the user's name and avatar."

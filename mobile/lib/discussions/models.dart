@@ -297,7 +297,6 @@ class DiscussionState extends ChangeNotifier {
             'queued',
             'held',
             'blocked',
-            'claimed',
             'starting',
             'running',
             'waiting',

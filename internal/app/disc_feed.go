@@ -816,8 +816,6 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		discHashStr(&h, m.Question)
 		discHashStr(&h, m.Quote)
 		discHashStr(&h, m.Report)
-		discHashStr(&h, m.Mention)
-		discHashStr(&h, m.MentionName)
 		discHashStr(&h, m.KeyBy)
 		discHashBool(&h, strings.TrimSpace(m.Body) != "")
 		if (m.Kind == "reply" || m.Kind == "delegate") && m.Card == nil {
@@ -971,8 +969,6 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 	if !splitFirst {
 		discHashStr(&h, msg.Report)
 	}
-	discHashStr(&h, msg.Mention)
-	discHashStr(&h, msg.MentionName)
 	discHashStr(&h, msg.KeyBy)
 	discHashBool(&h, msg.KeyAt != nil)
 	discHashU64(&h, uint64(msg.CreatedAt.UnixNano()))

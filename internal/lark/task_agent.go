@@ -2594,7 +2594,7 @@ func isTerminalTaskRunState(state string) bool {
 }
 
 func isActiveOrQueuedExecState(state string) bool {
-	return isActiveExecState(state) || state == store.ExecQueued || state == store.ExecHeld || state == store.ExecBlocked || state == store.ExecClaimed
+	return isActiveExecState(state) || state == store.ExecQueued || state == store.ExecHeld || state == store.ExecBlocked
 }
 
 func buildTaskDispatchPrompt(task TaskDetail, subtasks []TaskDetail, comments []TaskComment, attNotes []string, eventKind string) string {

@@ -2956,13 +2956,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discIsolate => 'Use an independent worktree';
 
   @override
-  String get discAbandon => 'Abandon and retry';
-
-  @override
-  String get discAbandonWarning =>
-      'This request may already have changed files. Check its effects before starting it again.';
-
-  @override
   String get discConcurrentWarning =>
       'Another agent may be changing files in this directory. Continue only after checking for conflicts.';
 
@@ -3035,12 +3028,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discStateCancelled => 'Cancelled';
 
   @override
-  String get discStateClaimed => 'Claimed';
-
-  @override
-  String get discStateRevoked => 'Revoked';
-
-  @override
   String get discDraftFilesExpired =>
       'Select the attachment again to retry this message.';
 
@@ -3084,20 +3071,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get profileSave => 'Save';
-
-  @override
-  String get profilePendingTitle => 'Not Yet Updated';
-
-  @override
-  String profilePending(String title, String reason) {
-    return 'Not yet in “$title”: $reason';
-  }
-
-  @override
-  String get profileOffline => 'sent when the host is back online';
-
-  @override
-  String get profileUnsupported => 'the host’s Posse is too old';
 
   @override
   String get profileImageTooLarge =>

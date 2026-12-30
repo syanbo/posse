@@ -196,11 +196,8 @@ func (a *app) discLiveDraftBlock(execID, draft string) {
 	})
 }
 
-// canShowTrace 报告这条执行是否允许展示可折叠过程按钮：仅本机拥有的轮次，且进行中或已有固化记录。
-func canShowTrace(x discExec, mine bool, cached *discExecTrace) bool {
-	if !mine {
-		return false
-	}
+// canShowTrace 报告这条执行是否允许展示可折叠过程按钮：进行中或已有固化记录。
+func canShowTrace(x discExec, cached *discExecTrace) bool {
 	if x.State == "running" || x.State == "waiting" {
 		return true
 	}
@@ -605,21 +602,20 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 	t, m := currentTheme(c), L()
 	p := colors(t)
 	b := &a.disc
-	mine := d.mine(x.Owner)
 	var cached *discExecTrace
 	if tr, has := b.traceData[x.ID]; has {
 		cached = &tr
 	}
-	traceable := canShowTrace(x, mine, cached)
+	traceable := canShowTrace(x, cached)
 	openKey := "reply-" + x.ID
 	traceOpen := traceable && b.traceOpen[openKey]
 	modelLabel := discExecModelLabel(x)
 	wsLabel := ""
-	if mine && x.WorkspaceLabel != "" {
+	if x.WorkspaceLabel != "" {
 		wsLabel = a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)
 	}
 	dur := execDurationText(x)
-	canOpenTerm := mine && d.alive(x)
+	canOpenTerm := d.alive(x)
 	hasDeliv := x.Deliverable != nil && (len(x.Deliverable.Files) > 0 || len(x.Deliverable.Tests) > 0)
 	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable && !canOpenTerm && !hasDeliv {
 		return

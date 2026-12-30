@@ -682,9 +682,6 @@ func renderContext(src store.ContextSource) (string, []store.ContextEnd) {
 			}
 			fmt.Fprintf(&b, " · to %s", strings.Join(to, ", "))
 		}
-		if m.Mention != "" {
-			fmt.Fprintf(&b, " · mentions %s", m.MentionName)
-		}
 		if m.Quote != "" {
 			fmt.Fprintf(&b, " · quotes %s", m.Quote)
 		}
@@ -1253,14 +1250,7 @@ func discError(err error) error {
 		return rpc.Errorf(rpc.CodeConflict, "member was removed from the discussion")
 	case errors.Is(err, store.ErrRetried):
 		return rpc.Errorf(rpc.CodeConflict, "this request was already retried")
-	case errors.Is(err, store.ErrNotOwner):
-		return rpc.Errorf(rpc.CodeConflict, "you can only send requests to your own agents and those their owners let you use; @ the owner to ask them")
-	case errors.Is(err, store.ErrChainLimit):
-		return rpc.Errorf(rpc.CodeConflict, "agents have passed this request along %d times (or %d rounds in total), which is the limit; report to the user in your reply and let them decide who continues",
-			store.MaxChainDepth, store.MaxChainRounds)
-	case errors.Is(err, store.ErrRevoked):
-		return rpc.Errorf(rpc.CodeConflict, "your access to this discussion was revoked")
-	case errors.Is(err, store.ErrAddGone), errors.Is(err, store.ErrAddChanged), errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrStaleRound), errors.Is(err, store.ErrNotAcked):
+	case errors.Is(err, store.ErrAddGone), errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrStaleRound), errors.Is(err, store.ErrNotAcked):
 		return rpc.Errorf(rpc.CodeConflict, "%v", err)
 	}
 	return err
@@ -1895,22 +1885,10 @@ type discMemberParams struct {
 	ApplyNow   bool   `json:"applyNow"` // 改配置后马上关掉旧 worker，下一轮按新配置启动
 	Fresh      bool   `json:"fresh"`    // 重启成员时同时清空原生会话上下文（不归档讨论）
 	Force      bool   `json:"force"`    // 强制中止在途/排队轮次后再重启
-	// ClientID 是这次添加的请求 ID：加入的讨论里经房主加，应答丢了用同一个 ID 重试不会加出两个
-	ClientID string `json:"clientId"`
-	// Access 是除了自己还有谁能 @ 它：空或 owner 是只有自己，all 是讨论里所有人，否则是逗号分隔的人（名字或指纹）
-	Access     string `json:"access"`
+	ClientID   string `json:"clientId"`
 	BotID      string `json:"botId"`             // 可选：从全局机器人库导入时传入，自动补齐缺省配置
 	Permission string `json:"permission"`        // 可选："" 继承 | "ask" | "skip" | "readonly"
 	Sandbox    string `json:"sandbox,omitempty"` // 可选："" 继承/派生 | "readonly" | "workspace" | "host"
-}
-
-// memberAccess 保留接口兼容：仅区分个人/全体。
-func (d *Daemon) memberAccess(disc store.Discussion, sel, owner string) (string, error) {
-	sel = strings.TrimSpace(sel)
-	if sel == store.AccessAll {
-		return store.AccessAll, nil
-	}
-	return "", nil
 }
 
 // memberWorkspace 定下成员的执行工作区：要新建 worktree 时在讨论的项目里建。
@@ -2025,12 +2003,6 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 			return nil, err
 		}
 	}
-	access := old.Access
-	if _, ok := present["access"]; ok {
-		if access, err = d.memberAccess(disc, p.Access, cmpOr(old.Owner, disc.Host)); err != nil {
-			return nil, err
-		}
-	}
 	if p.Name = strings.TrimSpace(p.Name); p.Name == "" {
 		p.Name = old.Name
 	}
@@ -2051,7 +2023,7 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 		label = d.workspaceLabel(w)
 	}
 	nm := store.Member{ID: old.ID, Name: p.Name, Agent: p.Agent, Model: p.Model, Effort: p.Effort,
-		WorkspaceID: w.ID, WorkspaceLabel: label, Access: access, BotID: p.BotID, Permission: p.Permission, Sandbox: p.Sandbox}
+		WorkspaceID: w.ID, WorkspaceLabel: label, BotID: p.BotID, Permission: p.Permission, Sandbox: p.Sandbox}
 	if p.ApplyNow {
 		var finish func()
 		ctx, finish, err = d.beginWorkspaceOperation(ctx)
@@ -2259,9 +2231,7 @@ type discPostParams struct {
 	Discussion  string         `json:"discussion"`
 	Body        string         `json:"body"`
 	Quote       string         `json:"quote"`
-	Target      string         `json:"target"`  // 可选：目标成员 ID 或名字（留空默认路由给当前会话绑定机器人）
-	Targets     []string       `json:"targets"` // 兼容旧客户端：仅取首个已入群成员，不再多目标派发或拉入其他机器人
-	Mention     string         `json:"mention"`
+	Target      string         `json:"target"` // 可选：目标成员 ID 或名字（留空默认路由给当前会话绑定机器人）
 	ClientID    string         `json:"clientId"`
 	Attachments []discAttachIn `json:"attachments"`
 	SyncToLark  bool           `json:"syncToLark,omitempty"` // 群聊中显式同步发往飞书群（单聊默认双向同步）
@@ -2315,16 +2285,7 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 			return makePostResult(m, xs, true), nil
 		}
 	}
-	p.Mention = ""
 	rawTarget := strings.TrimSpace(p.Target)
-	if rawTarget == "" {
-		for _, t := range p.Targets {
-			if t = strings.TrimSpace(t); t != "" {
-				rawTarget = t
-				break
-			}
-		}
-	}
 	var targetIDs []string
 	if rawTarget != "" {
 		// 仅匹配当前会话内已有成员，不再通过 @ 自动拉入其他全局机器人。
@@ -2342,7 +2303,6 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 			targetIDs = []string{tid}
 		}
 	}
-	p.Targets = targetIDs
 	if len(targetIDs) > 0 {
 		p.Target = targetIDs[0]
 	} else {
@@ -2353,7 +2313,7 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, err
 	}
 	m, xs, dup, err := d.store.PostMessageMulti(store.PostInput{Discussion: disc.Key, ClientID: p.ClientID, Body: p.Body, Quote: p.Quote, Target: p.Target, Targets: targetIDs,
-		Mention: p.Mention, Attachments: atts, At: time.Now()})
+		Attachments: atts, At: time.Now()})
 	if err != nil || dup {
 		cleanup()
 	}
@@ -2594,8 +2554,6 @@ func copyFile(src, dst string) (int64, error) {
 type discExecParams struct {
 	Execution string `json:"execution"`
 	Worktree  string `json:"worktree"`
-	// Abandon：加入的讨论里放弃一轮已领取、可能开始过的执行（本机账本丢了，核实过副作用）再发起新的一轮
-	Abandon bool `json:"abandon"`
 }
 
 func (d *Daemon) execSel(id string) (store.Execution, error) {
@@ -2910,7 +2868,7 @@ func (d *Daemon) discIsolate(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	if _, err := d.store.UpdateMember(store.Member{ID: m.ID, Name: m.Name, Agent: m.Agent, Model: m.Model, Effort: m.Effort,
-		WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), Access: m.Access, BotID: m.BotID, Permission: m.Permission}); err != nil {
+		WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), BotID: m.BotID, Permission: m.Permission}); err != nil {
 		return nil, discError(err)
 	}
 	if m.TaskID != "" {
@@ -2967,10 +2925,6 @@ func (d *Daemon) answerDiscussion(question, body, clientID string) (store.DiscMe
 	}
 	q, err := d.store.Message(question)
 	if err != nil || q.Kind != "question" {
-		// 别人电脑上的 Agent 的问题：本机没有这个任务问题，只有它的拥有者能回答
-		if dq, err := d.store.QuestionByTaskMessage(question); err == nil {
-			return store.DiscMessage{}, rpc.Errorf(rpc.CodeConflict, "only the owner of %s can answer this question", cmpOr(dq.AuthorName, dq.AuthorMember))
-		}
 		return store.DiscMessage{}, rpc.Errorf(rpc.CodeNotFound, "question %s not found", question)
 	}
 	t, err := d.store.Task(q.TaskID)
