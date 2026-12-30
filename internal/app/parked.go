@@ -26,7 +26,7 @@ type parkedPreviewView struct {
 	loading  bool
 	err      string
 	detail   *historyDetail
-	tools    bool
+	infoOpen bool
 	messages *ui.ScrollState
 	placed   bool
 }
@@ -56,7 +56,7 @@ func (a *app) previewParked(wsID string, term terminalInfo) {
 	if sameWS && a.pane >= 0 && a.pane < len(a.cols) && a.cols[a.pane].id != "" {
 		p.paneID = a.cols[a.pane].id
 	}
-	p.detail, p.err, p.placed = nil, "", false
+	p.detail, p.err, p.placed, p.infoOpen = nil, "", false, false
 	p.messages = ui.NewScrollState()
 	p.req++
 	sid := sessionID(term)
@@ -117,7 +117,7 @@ func (a *app) clearParkedPreview() {
 	p.req++
 	p.detail.closeImages()
 	p.wsID, p.termID, p.paneID, p.focus = "", "", "", false
-	p.loading, p.err, p.detail, p.placed = false, "", nil, false
+	p.loading, p.err, p.detail, p.placed, p.infoOpen = false, "", nil, false, false
 	p.messages = ui.NewScrollState()
 	// 预览曾撑住一个空的分屏格时，退出预览后收起该空格并把焦点交给剩余格。
 	if wsID != "" && paneID != "" {
@@ -305,7 +305,7 @@ func (a *app) parkedTab(w *workspace, term terminalInfo, i int, active, focused 
 	contextMenu(row, func(pm *popMenu) { a.sessionMenu(m, pm, term, nil) })
 }
 
-// parkedSessionPreview 在工作区主区域渲染休眠固定会话的历史详情，主按钮原地恢复该固定终端。
+// parkedSessionPreview 在工作区主区域渲染休眠固定会话的历史详情：顶部 C1 居中微信息行，底部停靠续聊卡原地唤醒该固定终端。
 func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
 	c := ui.Current()
 	_, pal := curPalette()
@@ -316,74 +316,20 @@ func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
 	if d != nil && d.Session.Cwd != "" {
 		cwd = d.Session.Cwd
 	}
+	if p.messages == nil {
+		p.messages = ui.NewScrollState()
+	}
+	spec := a.buildParkedPreviewSpec(w, term, d, cwd, p.messages, &p.infoOpen)
 	box := ui.Column().Key("parked-preview").Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false)
 	box.Children(func() {
-		ui.Column().Style(style.Background(pal.card), style.Padding(12, cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
-			var modelEl, cwdEl, branchEl, updatedEl, msgEl, ctxEl func()
-			if cwd != "" {
-				cwdEl = a.cwdLink(cwd)
-			}
-			if d != nil {
-				s := d.Session
-				if label := sessionModelLabel(m, s); label != "" {
-					modelEl = metaMono(nil, label, sessionModelTip(m, s))
-				}
-				if s.Branch != "" {
-					branchEl = metaMono(iconBranch, s.Branch, s.Branch)
-				}
-				if !s.UpdatedAt.IsZero() {
-					updatedEl = meta(m.AppDateTime(s.UpdatedAt.Local()))
-				}
-				msgEl = meta(m.HistoryMessageCount(s.Messages))
-				ctxEl = contextMeta(d)
-			}
-			metaRow(meta(agentTitle(term.Agent)), modelEl, cwdEl, branchEl, updatedEl, msgEl, ctxEl)
-			canWrite := a.request().canWrite() && a.supportsPin()
-			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
-				if canWrite {
-					btn := pressable(accentButton(m.HistoryContinueInPosse()))
-					if d != nil {
-						if resumeTip := resumeCommand(d.Session); resumeTip != "" {
-							btn.Tooltip(resumeTip)
-						}
-					}
-					btn.OnClick(func() {
-						a.openParked(w.ID, term)
-						a.markDirty()
-					})
-				}
-				if d != nil {
-					s := d.Session
-					if !history.IsCursorIDEChat(s.Path) {
-						pressable(textButton(m.HistoryCopyResumeCommand())).Tooltip(resumeCommand(s)).OnClick(func() {
-							c.WriteClipboard(resumeCommand(s))
-						})
-					}
-					pressable(textButton(m.HistoryCopyHandoff())).Tooltip(handoffText(s)).OnClick(func() {
-						c.WriteClipboard(handoffText(s))
-					})
-				}
-				if canWrite {
-					pressable(textButton(m.TabUnpin())).OnClick(func() {
-						go a.request().pinTerminal(term.ID, false, false)
-					})
-				}
-				if d != nil {
-					ui.Row().Style(style.Grow(1), style.Justify(style.End)).Children(func() {
-						ui.Checkbox(ptrSignal(&p.tools, a.markDirty), m.HistoryShowToolCalls())
-					})
-				}
-			})
-		})
-		hline()
+		a.historyMicroHeader(spec)
 		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(pal.card))
-		if p.loading {
+		switch {
+		case p.loading:
 			pane.Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
 			})
-			return
-		}
-		if d == nil {
+		case d == nil:
 			pane.Children(func() {
 				if p.err != "" {
 					a.historyEmpty(p.err, "")
@@ -391,12 +337,10 @@ func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
 					a.historyEmpty(m.HistoryNoMessages(), m.HistoryNoMessagesBody())
 				}
 			})
-			return
+		default:
+			a.renderTranscript(pane, d, p.messages, &p.placed, -1, "", p.req)
 		}
-		if p.messages == nil {
-			p.messages = ui.NewScrollState()
-		}
-		a.renderTranscript(pane, d, p.tools, p.messages, &p.placed, -1, "", p.req)
+		a.historyResumeDock(spec)
 	})
 	if p.focus && a.parkedPreviewFocused(w) {
 		p.focus = false

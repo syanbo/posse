@@ -86,13 +86,11 @@ type historyDetail struct {
 	savedChatToolOpened      map[string]bool
 	savedChatChangedOpen     map[string]bool
 	savedChatChangedFileOpen map[string]bool
-	savedChatDefaultExpand   bool
-	savedChatDefaultInited   bool
 	savedChatFindOpen        bool
 	savedChatFindQuery       string
 	savedChatFindCur         int
 	savedChatFindFocused     bool
-	// items 是要列出的行，itemsKey 是算它时的条件（是否全显示工具、命中序号、展开了哪些工具组）
+	// items 是要列出的行，itemsKey 是算它时的条件（命中序号、展开了哪些工具组）
 	items    []transcriptItem
 	itemsKey string
 	opened   map[int]bool // 展开了的工具组，键是组里第一条的序号
@@ -106,17 +104,16 @@ type transcriptItem struct {
 	tools []history.Message
 }
 
-// visible 返回要列出的行：连续的思考折成一行，点开才展开。全显示工具时工具逐条列出；
-// 否则连续的工具调用折成一行"工具调用 N 次"，点开的组和命中的那条照常列出。结果缓存在会话上。
-func (d *historyDetail) visible(tools bool, hitSeq int) []transcriptItem {
-	key := fmt.Sprint(tools, hitSeq, d.openedV)
+// visible 返回要列出的行：连续的思考和连续的工具调用各折成一行，点开或命中搜索的那一组照常列出。结果缓存在会话上。
+func (d *historyDetail) visible(hitSeq int) []transcriptItem {
+	key := fmt.Sprint(hitSeq, d.openedV)
 	if d.items != nil && key == d.itemsKey {
 		return d.items
 	}
 	d.items, d.itemsKey = d.items[:0], key
 	for i := 0; i < len(d.Messages); i++ {
 		m := d.Messages[i]
-		if m.Role != "reasoning" && (m.Role != "tool" || tools) {
+		if m.Role != "reasoning" && m.Role != "tool" {
 			d.items = append(d.items, transcriptItem{msg: m})
 			continue
 		}
@@ -161,7 +158,9 @@ type historyView struct {
 	placed        bool   // 打开会话后是否已经定位过
 	detail        *historyDetail
 	detailReq     uint64 // 同一会话再次打开也只接收最后一次详情请求。
-	tools         bool   // 显示工具调用
+	infoOpen      bool   // 顶栏 ⓘ 会话详情浮卡是否展开
+	copiedSig     *ui.Signal[string]
+	copiedStop    func()
 	list          *ui.ScrollState
 	scrollToTop   bool
 	scrollRow     int
@@ -510,6 +509,8 @@ func (a *app) releaseHistory() {
 	h.detail.closeImages()
 	h.sessions, h.groups, h.hits, h.detail = nil, nil, nil, nil
 	h.sel, h.loaded, h.placed, h.askedAt = "", false, false, time.Time{}
+	h.infoOpen = false
+	a.cancelHistoryCopiedTimer()
 	h.list, h.messages = nil, nil
 	h.scrollToTop, h.wantScrollRow = false, false
 }
@@ -523,6 +524,7 @@ func (a *app) setHistoryVisible(v bool) {
 	if !v {
 		h.syncRequest = nil
 		h.syncManual = false
+		h.infoOpen = false
 		h.detail.closeImages()
 	}
 	if opened {
@@ -566,7 +568,7 @@ func (a *app) fetchSessionDetail(sess history.Session, key string, reload bool) 
 					var re *rpc.Error
 					if errors.As(err, &re) && re.Code == rpc.CodeNotFound {
 						h.detail.closeImages()
-						h.sel, h.detail = "", nil
+						h.sel, h.detail, h.infoOpen = "", nil, false
 					}
 					return
 				}
@@ -595,6 +597,9 @@ func (a *app) selectSession(sess history.Session, seq int) {
 	h := &a.history
 	key := sessionKey(sess)
 	h.detail.closeImages()
+	if h.sel != key {
+		h.infoOpen = false
+	}
 	h.sel, h.hitSeq, h.placed = key, seq, false
 	if h.detail != nil && sessionKey(h.detail.Session) != key {
 		h.detail = nil
@@ -992,13 +997,15 @@ func (a *app) historyBoard() {
 		}
 		h.focusSearch = true
 	})
+	if h.sel != "" && h.detail != nil && h.messages == nil {
+		h.messages = ui.NewScrollState()
+	}
 	a.band(func() {
-		label := L().HistoryTitle()
 		if h.sel != "" && h.detail != nil {
-			s := h.detail.Session
-			agentTile(s.Agent, iconSize)
-			label = cmp.Or(oneLine(s.Title), s.ID, label)
+			a.historyBandContent(h.detail, h.messages, &h.infoOpen)
+			return
 		}
+		label := L().HistoryTitle()
 		titleText(label, fsTitle).Style(style.MaxLines(1), style.Shrink(1), style.MinWidth(0)).Selectable().Tooltip(label)
 		ui.Spacer()
 		a.closeBoardButton()
@@ -1316,8 +1323,12 @@ func thousands(n int) string {
 
 // cwdLink 是会话目录，点一下在访达中打开。
 func (a *app) cwdLink(dir string) func() {
+	return a.cwdLinkText(dir, shortPath(dir))
+}
+
+func (a *app) cwdLinkText(dir, display string) func() {
 	return func() {
-		b := ui.Row().Key("cwd").Style(style.Gap(4), style.Shrink(1))
+		b := ui.Row().Key("cwd").Style(style.Gap(4), style.Shrink(1), style.MinWidth(0), style.Align(style.Center))
 		local := !a.remoteHost()
 		hov := ui.NewSignal(false)
 		if local {
@@ -1337,15 +1348,15 @@ func (a *app) cwdLink(dir string) func() {
 			return style.Palette.TextMuted
 		}
 		b.Children(func() {
-			ui.Icon(iconFolder).Style(style.FontSize(fsBody), style.TextColor(col))
-			ui.Text(shortPath(dir)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(col), style.MaxLines(1), style.Shrink(1))
+			ui.Icon(iconFolder).Style(style.FontSize(fsBody), style.TextColor(col), style.NoShrink(true))
+			ui.Text(display).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(col), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 		})
 	}
 }
 
 // contextMeta 是会话最后一次请求占用的上下文比例；读不到用量的会话（grok、cursor）不显示。
 func contextMeta(d *historyDetail) func() {
-	if d.Context == nil || d.Context.Used <= 0 && d.Context.Window <= 0 {
+	if d == nil || d.Context == nil || d.Context.Used <= 0 && d.Context.Window <= 0 {
 		return nil
 	}
 	return func() {
@@ -1726,85 +1737,40 @@ func (a *app) sessionDetail() {
 	if h.messages == nil {
 		h.messages = ui.NewScrollState()
 	}
-	a.renderSessionDetail(d, &h.tools, h.messages, &h.placed, h.hitSeq, h.resQuery, h.detailReq, nil, nil)
+	a.renderSessionDetailBody(d, h.messages, &h.placed, h.hitSeq, h.resQuery, h.detailReq, false, &h.infoOpen, nil, nil)
 }
 
-// renderSessionDetail 画会话详情的元信息、操作条与消息列表，供全局历史页和工作区历史标签共用。
-func (a *app) renderSessionDetail(d *historyDetail, tools *bool, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64, onSwitchTerminal, onResumed func()) {
-	c := ui.Current()
+// renderSessionDetail 画工作区历史标签（及独立预览场景）的微信息顶行、消息流与底部续聊停靠卡。
+func (a *app) renderSessionDetail(d *historyDetail, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64, infoOpen *bool, onSwitchTerminal, onResumed func()) {
+	a.renderSessionDetailBody(d, scroll, placed, hitSeq, query, imageReq, true, infoOpen, onSwitchTerminal, onResumed)
+}
+
+// renderSessionDetailBody 是全局历史页与工作区历史标签共用的会话详情主体：
+// 全局历史页由顶栏融合 C1 头部（showMicroHeader=false），工作区历史标签保留 760px 无通栏线微信息行，底部统一停靠 760px 续聊卡。
+func (a *app) renderSessionDetailBody(d *historyDetail, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64, showMicroHeader bool, infoOpen *bool, onSwitchTerminal, onResumed func()) {
 	_, p := curPalette()
-	s := d.Session
-	ui.Column().Style(style.Background(p.card), style.Padding(12, cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
-		var model, cwd, branch func()
-		if label := sessionModelLabel(L(), s); label != "" {
-			model = metaMono(nil, label, sessionModelTip(L(), s))
-		}
-		if s.Cwd != "" {
-			cwd = a.cwdLink(s.Cwd)
-		}
-		if s.Branch != "" {
-			branch = metaMono(iconBranch, s.Branch, s.Branch)
-		}
-		metaRow(meta(agentTitle(s.Agent)), model, cwd, branch, meta(L().AppDateTime(s.UpdatedAt.Local())), meta(L().HistoryMessageCount(s.Messages)), contextMeta(d))
-		// 放不下时折行（英文），"显示工具调用"靠右
-		ide := history.IsCursorIDEChat(s.Path)
-		supported := slices.Contains(agent.Known, s.Agent)
-		resumeCmd := resumeCommand(s)
-		canWrite := a.request().canWrite()
-		ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
-			if d.Terminal != "" {
-				pressable(accentButton(L().HistorySwitchToTerminal())).OnClick(func() {
-					if w, _ := a.findTerminal(d.Terminal); w != nil {
-						if onSwitchTerminal != nil {
-							onSwitchTerminal()
-						}
-						a.openTerminal(w.ID, d.Terminal)
-						a.markDirty()
-					}
-				})
-			} else if canWrite && supported && !ide {
-				pressable(accentButton(L().HistoryContinueInPosse())).Tooltip(resumeCmd).OnClick(func() {
-					a.resumeSessionWith(L(), s, onResumed)
-					a.markDirty()
-				})
-			}
-			if supported && !ide && resumeCmd != "" {
-				pressable(textButton(L().HistoryCopyResumeCommand())).Tooltip(resumeCmd).OnClick(func() {
-					c.WriteClipboard(resumeCmd)
-				})
-			}
-			pressable(textButton(L().HistoryCopyHandoff())).Tooltip(handoffText(s)).OnClick(func() {
-				c.WriteClipboard(handoffText(s))
-			})
-			label := L().CommonMoveToTrash()
-			if ide || history.IsOpenCodeChat(s.Path) {
-				label = L().CommonDelete()
-			}
-			if canWrite && supported {
-				pressable(textButton(label)).OnClick(func() {
-					a.askTrashSession(L(), d)
-					a.markDirty()
-				})
-			}
-			ui.Row().Style(style.Grow(1), style.Justify(style.End)).Children(func() {
-				ui.Checkbox(ptrSignal(tools, a.markDirty), L().HistoryShowToolCalls())
-			})
-		})
-	})
-	hline()
-	a.renderTranscript(ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(p.card)), d, *tools, scroll, placed, hitSeq, query, imageReq)
+	keyPrefix := "tab:"
+	if !showMicroHeader {
+		keyPrefix = "global:"
+	}
+	spec := a.buildHistoryDetailSpec(keyPrefix+sessionKey(d.Session), d, scroll, infoOpen, onSwitchTerminal, onResumed)
+	if showMicroHeader {
+		a.historyMicroHeader(spec)
+	}
+	a.renderTranscript(ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(p.card)), d, scroll, placed, hitSeq, query, imageReq)
+	a.historyResumeDock(spec)
 }
 
 // 历史详情和固定休眠会话预览都把对话铺满主栏，共用同一套消息列表；
 // 若服务端已返回结构化 ChatMessages，走新版步骤时间线/Diff/比例导轨 UI，否则平滑回退旧版平铺渲染。
-func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64) {
+func (a *app) renderTranscript(pane ui.Element, d *historyDetail, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64) {
 	if len(d.ChatMessages) > 0 {
-		a.renderHistoryChatTranscript(pane, d, tools, scroll, placed, hitSeq, query, imageReq)
+		a.renderHistoryChatTranscript(pane, d, scroll, placed, hitSeq, query, imageReq)
 		return
 	}
 	_, p := curPalette()
 	s := d.Session
-	msgs := d.visible(tools, hitSeq)
+	msgs := d.visible(hitSeq)
 	if len(msgs) == 0 {
 		pane.Children(func() {
 			a.historyEmpty(L().HistoryNoMessages(), L().HistoryNoMessagesBody())
@@ -1906,7 +1872,7 @@ func (a *app) historyFoldButton(d *historyDetail, key string, seq int, rotated b
 	return row
 }
 
-// thinkRun 是折起来的一段思考：点一下展开或收起。不跟着「显示工具调用」开关。
+// thinkRun 是折起来的一段思考：点一下展开或收起。
 func (a *app) thinkRun(d *historyDetail, run []history.Message, expanded bool) {
 	a.transcriptColumn(func() {
 		a.historyFoldButton(d, "think", run[0].Seq, d.opened[run[0].Seq] || expanded, iconSparkles, L().HistoryRoleReasoning()).

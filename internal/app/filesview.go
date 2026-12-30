@@ -856,6 +856,12 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 			return
 		}
 		if k.mode != "editor" {
+			_, _, mountedDoc := resolve()
+			if mountedDoc != nil && mountedDoc.hist != nil {
+				ui.OnCleanup(func() {
+					mountedDoc.hist.infoOpen = false
+				})
+			}
 			a.reactive(func() {
 				curW, v, d := resolve()
 				if v == nil || d == nil {

@@ -128,16 +128,14 @@ type sessionCardView struct {
 	termPeekSig      *ui.Signal[uint64]
 
 	// 只读历史会话模式（全局历史 / 工作区历史标签 / 休眠固定会话预览复用同一套步骤时间线、Diff 与导轨）
-	readOnly            bool
-	defaultExpandSteps  bool
-	defaultExpandInited bool
-	historyDetail       *historyDetail
-	historySubagents    map[string][]history.Message
-	historyQueryWords   []string
-	historyHitSeq       int
-	historyHitRowID     string
-	onLoadOlder         func()
-	revSig              *ui.Signal[uint64]
+	readOnly          bool
+	historyDetail     *historyDetail
+	historySubagents  map[string][]history.Message
+	historyQueryWords []string
+	historyHitSeq     int
+	historyHitRowID   string
+	onLoadOlder       func()
+	revSig            *ui.Signal[uint64]
 
 	// 旧版回退路径（history.show，供不支持 session.chat.v1 的旧常驻进程使用）
 	req             uint64
@@ -153,7 +151,6 @@ type sessionCardView struct {
 	lastFingerprint uint64
 	detail          *historyDetail
 
-	tools    bool
 	atEndSig *ui.Signal[bool]
 	scroll   *ui.ScrollState
 	listEl   *ui.ListElement[cardTranscriptRow, cardTranscriptKey]
@@ -196,7 +193,6 @@ type cardTranscriptRow struct {
 	toolSubagents int
 	expanded      bool
 	opened        bool
-	defaultExpand bool
 	hit           bool
 	sending       bool
 	unconfirmed   bool
@@ -2172,7 +2168,7 @@ func (a *app) buildCardTranscriptRows(cv *sessionCardView, th *ui.Theme, loc str
 	if d == nil {
 		return nil
 	}
-	items := d.visible(cv.tools, -1)
+	items := d.visible(-1)
 	if len(items) == 0 {
 		return nil
 	}

@@ -64,14 +64,18 @@ func TestOpenCodeDesktopUICoverage(t *testing.T) {
 			Path:  vpath,
 		},
 	}
-	var showTools, placed bool
+	var placed, infoOpen bool
 	scroll := ui.NewScrollState()
-	ttHist := newTester(func() { a2.renderSessionDetail(detail, &showTools, scroll, &placed, -1, "", 0, nil, nil) }, 900, 600)
+	ttHist := newTester(func() { a2.renderSessionDetail(detail, scroll, &placed, -1, "", 0, &infoOpen, nil, nil) }, 900, 600)
+	if err := ttHist.Click(m.HistoryMoreActions()); err != nil {
+		t.Fatalf("open history overflow menu for OpenCode session: %v", err)
+	}
+	ttHist.Frame()
 	if !ttHist.HasText(m.CommonDelete()) {
-		t.Fatalf("history detail header missing %q button for OpenCode session", m.CommonDelete())
+		t.Fatalf("history overflow menu missing %q for OpenCode session, texts=%v", m.CommonDelete(), ttHist.Texts())
 	}
 	if ttHist.HasText(m.CommonMoveToTrash()) {
-		t.Fatalf("history detail header showed %q for OpenCode session", m.CommonMoveToTrash())
+		t.Fatalf("history overflow menu showed %q for OpenCode session", m.CommonMoveToTrash())
 	}
 	a2.askTrashSession(m, detail)
 	if !a2.confirming {

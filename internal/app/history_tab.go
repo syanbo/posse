@@ -24,7 +24,7 @@ type historyDoc struct {
 	loading  bool
 	err      string
 	detail   *historyDetail
-	tools    bool
+	infoOpen bool
 	messages *ui.ScrollState
 	placed   bool
 	hitSeq   int
@@ -79,6 +79,7 @@ func closeHistoryDoc(d *fileDoc) {
 		d.hist.cancel = nil
 	}
 	d.hist.req++
+	d.hist.infoOpen = false
 	d.hist.detail.closeImages()
 	d.hist.detail = nil
 }
@@ -250,7 +251,11 @@ func (a *app) historyDocView(w *workspace, v *filesView, d *fileDoc) {
 		genChanged := a.daemon.HistoryGen != 0 && hd.gen != a.daemon.HistoryGen
 		staleReq := hd.detail != nil && hd.detail.request.app != nil && !hd.detail.request.current()
 		needInit := hd.detail == nil && hd.err == ""
-		if genChanged || staleReq || needInit {
+		terminalExited := hd.detail != nil && hd.detail.Terminal != "" && !a.historyTerminalLive(hd.detail.Terminal)
+		if terminalExited {
+			hd.detail.Terminal = ""
+		}
+		if genChanged || staleReq || needInit || terminalExited {
 			hd.gen = a.daemon.HistoryGen
 			a.loadHistoryDoc(d, hd.detail != nil)
 		}
@@ -279,7 +284,7 @@ func (a *app) historyDocView(w *workspace, v *filesView, d *fileDoc) {
 	if hd.messages == nil {
 		hd.messages = ui.NewScrollState()
 	}
-	a.renderSessionDetail(hd.detail, &hd.tools, hd.messages, &hd.placed, hd.hitSeq, hd.query, hd.req, closeTab, closeTab)
+	a.renderSessionDetail(hd.detail, hd.messages, &hd.placed, hd.hitSeq, hd.query, hd.req, &hd.infoOpen, closeTab, closeTab)
 }
 
 // activeHistoryKey 返回工作区或讨论页当前激活的历史标签对应的会话键，用来同步右侧历史卡片选中态。

@@ -168,8 +168,15 @@ func TestParkedPreviewLayoutSyncCancelAndViewerQuiet(t *testing.T) {
 	if a.err != "" {
 		t.Fatalf("viewer render set unexpected error: %q", a.err)
 	}
-	if tt2.HasText(m.HistoryContinueInPosse()) || tt2.HasText(m.TabUnpin()) {
-		t.Fatal("viewer parked preview must hide Continue and Unpin buttons")
+	if tt2.HasText(m.HistoryWakeAndContinue()) || tt2.HasText(m.HistoryContinueInPosse()) || tt2.HasText(m.TabUnpin()) {
+		t.Fatal("viewer parked preview must hide Continue/Wake and Unpin buttons")
+	}
+	if err := tt2.Click(m.HistoryMoreActions()); err != nil {
+		t.Fatalf("open viewer parked preview overflow menu: %v", err)
+	}
+	tt2.Frame()
+	if tt2.HasText(m.TabUnpin()) {
+		t.Fatal("viewer parked preview overflow menu must hide Unpin item")
 	}
 }
 

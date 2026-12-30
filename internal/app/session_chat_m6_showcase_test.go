@@ -239,6 +239,7 @@ func assertNoChatUntracked(t *testing.T, tt *ui.Tester) {
 			strings.Contains(loc, "session_chat_composer.go") ||
 			strings.Contains(loc, "session_chat_overlays.go") ||
 			strings.Contains(loc, "session_chat_m5.go") ||
+			strings.Contains(loc, "history_chrome.go") ||
 			strings.Contains(loc, "layout.go") {
 			t.Fatalf("unexpected untracked signal read: %s", loc)
 		}

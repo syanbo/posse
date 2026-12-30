@@ -52,7 +52,7 @@ func (a *app) askTrashSession(m locales.Messages, d *historyDetail) {
 				}
 				if a.history.sel == sessionKey(s) {
 					a.history.detailReq++
-					a.history.sel, a.history.detail = "", nil
+					a.history.sel, a.history.detail, a.history.infoOpen = "", nil, false
 				}
 				a.closeHistoryDocsByKey(sessionKey(s))
 			})

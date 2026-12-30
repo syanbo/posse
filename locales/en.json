@@ -4438,9 +4438,9 @@
   "@historyChooseWorkspace": {
     "description": "History: title of the workspace picker for a session with no recorded directory."
   },
-  "historyContinueInPosse": "Continue in Posse",
+  "historyContinueInPosse": "Continue Chat",
   "@historyContinueInPosse": {
-    "description": "History: button that resumes the session in a new terminal."
+    "description": "History: primary button that resumes the session in a new terminal."
   },
   "historyCopyHandoff": "Copy Handoff",
   "@historyCopyHandoff": {
@@ -4611,7 +4611,7 @@
   "@historyNoMessages": {
     "description": "History: empty transcript title."
   },
-  "historyNoMessagesBody": "Turn on “Show Tool Calls” to see tool inputs and outputs.",
+  "historyNoMessagesBody": "No messages have been recorded in this session yet.",
   "@historyNoMessagesBody": {
     "description": "History: empty transcript body."
   },
@@ -4692,9 +4692,96 @@
   "@historySessionList": {
     "description": "History: accessibility label of the session list."
   },
-  "historyShowToolCalls": "Show Tool Calls",
-  "@historyShowToolCalls": {
-    "description": "History: checkbox showing tool calls in the transcript."
+  "historySessionInfo": "Session Info",
+  "@historySessionInfo": {
+    "description": "History: title and tooltip of the session details popover."
+  },
+  "historyMoreActions": "More Actions",
+  "@historyMoreActions": {
+    "description": "History: tooltip and accessibility label of the overflow menu button."
+  },
+  "historyFindInSession": "Find in session ({shortcut})",
+  "@historyFindInSession": {
+    "description": "History: tooltip and accessibility label of the in-session find button.",
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "historyInfoAgent": "Agent",
+  "@historyInfoAgent": {
+    "description": "History info popover: label for the agent row."
+  },
+  "historyInfoModel": "Model",
+  "@historyInfoModel": {
+    "description": "History info popover: label for the model row."
+  },
+  "historyInfoDir": "Directory",
+  "@historyInfoDir": {
+    "description": "History info popover: label for the working directory row."
+  },
+  "historyInfoBranch": "Branch",
+  "@historyInfoBranch": {
+    "description": "History info popover: label for the git branch row."
+  },
+  "historyInfoMessages": "Messages",
+  "@historyInfoMessages": {
+    "description": "History info popover: label for the message count row."
+  },
+  "historyInfoContext": "Context",
+  "@historyInfoContext": {
+    "description": "History info popover: label for the context usage row."
+  },
+  "historyInfoUpdated": "Updated",
+  "@historyInfoUpdated": {
+    "description": "History info popover: label for the last updated timestamp row."
+  },
+  "historyResumeCmdShort": "Resume cmd",
+  "@historyResumeCmdShort": {
+    "description": "History bottom dock: compact button label that copies the shell resume command."
+  },
+  "historyWakeAndContinue": "Wake & Continue",
+  "@historyWakeAndContinue": {
+    "description": "Parked session preview bottom dock: primary button that wakes the parked terminal and continues."
+  },
+  "historyDockArchived": "Read-only history · {time}",
+  "@historyDockArchived": {
+    "description": "History bottom dock: status headline for an archived read-only session with timestamp.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "historyDockArchivedNoTime": "Read-only history snapshot",
+  "@historyDockArchivedNoTime": {
+    "description": "History bottom dock: status headline for an archived read-only session without timestamp."
+  },
+  "historyDockRunning": "Running in terminal · {time}",
+  "@historyDockRunning": {
+    "description": "History bottom dock: status headline when the session is already running in a Posse terminal.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "historyDockRunningNoTime": "Running in terminal",
+  "@historyDockRunningNoTime": {
+    "description": "History bottom dock: status headline when the session is already running without timestamp."
+  },
+  "historyDockParked": "Parked pinned session · wake to continue in place",
+  "@historyDockParked": {
+    "description": "Parked session preview bottom dock: status headline when writable."
+  },
+  "historyDockParkedReadOnly": "Parked pinned session (read-only)",
+  "@historyDockParkedReadOnly": {
+    "description": "Parked session preview bottom dock: status headline in read-only viewer mode."
+  },
+  "historyDockResumeHint": "Continue with full context",
+  "@historyDockResumeHint": {
+    "description": "History bottom dock: secondary hint when the session can be resumed in Posse."
   },
   "historySnippetRole": "{who}: ",
   "@historySnippetRole": {

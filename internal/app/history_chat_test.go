@@ -294,13 +294,51 @@ func TestHistoryChatUIThreeEntryPointsAndInteractions(t *testing.T) {
 		return loadOlderCalls.Load() == 1 && tt.HasText("更早一轮：确认构建环境与 Go 版本。") && !d.ChatHasMore
 	})
 
-	// 勾选「显示工具调用」一键展开所有步骤组
-	a.history.tools = true
-	a.markDirty()
-	settle(tt)
-	if !tt.HasText("go vet ./... && go tool mygo vet") {
-		t.Fatalf("expected HistoryShowToolCalls=true to expand all step groups, texts=%v", tt.Texts())
+	// 1. 不再渲染「显示工具调用」复选框，且 C1 融合顶栏包含 ⓘ / 🔍 / ···、底部停靠卡包含「恢复命令」与「继续对话」
+	if tt.HasText("显示工具调用") {
+		t.Fatalf("removed Show Tool Calls checkbox should not render, texts=%v", tt.Texts())
 	}
+	if !tt.HasText(m.HistoryResumeCmdShort()) || !tt.HasText(m.HistoryContinueInPosse()) {
+		t.Fatalf("expected C1 bottom dock buttons (%q, %q), texts=%v", m.HistoryResumeCmdShort(), m.HistoryContinueInPosse(), tt.Texts())
+	}
+	// 点击 ⓘ 展开会话信息浮卡，核对模型、分支、消息数与上下文展示，再点一次关闭
+	if err := tt.Click(m.HistorySessionInfo()); err != nil {
+		t.Fatalf("click session info button: %v (texts=%v)", err, tt.Texts())
+	}
+	settle(tt)
+	if !a.history.infoOpen || !tt.HasText("feat/session-refactor") || !tt.HasText(m.HistoryInfoUpdated()) {
+		t.Fatalf("expected session info popover content, open=%v texts=%v", a.history.infoOpen, tt.Texts())
+	}
+	if err := tt.Click(m.HistorySessionInfo()); err != nil {
+		t.Fatalf("close session info button: %v", err)
+	}
+	settle(tt)
+	// 点击顶栏 🔍 打开页内查找栏，再点一次收起
+	findTip := m.HistoryFindInSession(a.keyText("editor.find"))
+	if err := tt.Click(findTip); err != nil {
+		t.Fatalf("click top find button %q: %v", findTip, err)
+	}
+	settle(tt)
+	if !d.chatView.findOpen {
+		t.Fatal("clicking top find button did not open in-session find bar")
+	}
+	if err := tt.Click(findTip); err != nil {
+		t.Fatalf("toggle top find button closed: %v", err)
+	}
+	settle(tt)
+	if d.chatView.findOpen {
+		t.Fatal("second click on top find button did not close in-session find bar")
+	}
+	// 点击 ··· 溢出菜单，核对复制恢复命令、复制交接与移到废纸篓收纳在菜单内
+	if err := tt.Click(m.HistoryMoreActions()); err != nil {
+		t.Fatalf("click more actions menu: %v", err)
+	}
+	settle(tt)
+	if !tt.HasText(m.HistoryCopyResumeCommand()) || !tt.HasText(m.HistoryCopyHandoff()) || !tt.HasText(m.CommonMoveToTrash()) {
+		t.Fatalf("expected overflow menu items, texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
 
 	// === 2. 工作区历史标签（含子会话跳转） ===
 	a.setHistoryVisible(false)
@@ -351,7 +389,7 @@ func TestHistoryChatUIThreeEntryPointsAndInteractions(t *testing.T) {
 	settle(tt)
 	waitCard(t, a, tt, "parked session preview structured chat loaded", func() bool {
 		return a.parkedPreview.detail != nil && a.parkedPreview.detail.chatView != nil &&
-			tt.HasText(m.HistoryContinueInPosse()) && tt.HasText("已完成三处只读历史视图迁移")
+			tt.HasText(m.HistoryWakeAndContinue()) && tt.HasText("已完成三处只读历史视图迁移")
 	})
 	pcv := a.parkedPreview.detail.chatView
 	for id, g := range pcv.chatModel.Groups {
@@ -380,14 +418,15 @@ func TestHistoryChatUIThreeEntryPointsAndInteractions(t *testing.T) {
 		saveCardPNG(t, tt, filepath.Join(shotDir, "04_m7_parked_preview_dark.png"))
 	}
 
-	// 验证零 Untracked 信号读取
+	// 验证零 Untracked 信号读取（含 M8 新增的 history_chrome.go）
 	for _, loc := range tt.Untracked() {
 		if strings.Contains(loc, "history_chat.go") ||
+			strings.Contains(loc, "history_chrome.go") ||
 			strings.Contains(loc, "session_card.go") ||
 			strings.Contains(loc, "session_chat_steps.go") ||
 			strings.Contains(loc, "session_chat_overlays.go") ||
 			strings.Contains(loc, "session_chat_m5.go") {
-			t.Fatalf("unexpected untracked signal read in M7 history chat: %s", loc)
+			t.Fatalf("unexpected untracked signal read in M7/M8 history chat: %s", loc)
 		}
 	}
 }
@@ -403,9 +442,9 @@ func TestHistoryChatLegacyFallbackWhenNoChatMessages(t *testing.T) {
 		},
 	}
 	scroll := ui.NewScrollState()
-	tools, placed := false, false
+	placed, infoOpen := false, false
 	tt := newTester(func() {
-		a.renderSessionDetail(d, &tools, scroll, &placed, -1, "", 1, nil, nil)
+		a.renderSessionDetail(d, scroll, &placed, -1, "", 1, &infoOpen, nil, nil)
 	}, 960, 640)
 	settle(tt)
 	if !tt.HasText("旧服务端提问") || !tt.HasText("旧服务端回退正文") {
@@ -413,6 +452,20 @@ func TestHistoryChatLegacyFallbackWhenNoChatMessages(t *testing.T) {
 	}
 	if d.chatView != nil {
 		t.Fatal("legacy fallback should not instantiate chatView")
+	}
+	m := appL()
+	// 旧版回退无 chatView：应隐藏 🔍 页内查找按钮，保留 ⓘ、··· 与底部停靠卡
+	if _, ok := tt.Find(m.HistoryFindInSession(a.keyText("editor.find"))); ok {
+		t.Fatal("legacy fallback without ChatMessages should hide in-session find button")
+	}
+	if _, ok := tt.Find(m.HistorySessionInfo()); !ok {
+		t.Fatal("legacy fallback should keep session info button")
+	}
+	if _, ok := tt.Find(m.HistoryMoreActions()); !ok {
+		t.Fatal("legacy fallback should keep overflow menu button")
+	}
+	if !tt.HasText(m.HistoryContinueInPosse()) || !tt.HasText(m.HistoryResumeCmdShort()) {
+		t.Fatalf("legacy fallback should render bottom resume dock, texts=%v", tt.Texts())
 	}
 }
 
@@ -460,12 +513,10 @@ func TestHistoryChatM7CarbonReviewRegressions(t *testing.T) {
 		t.Fatalf("early hit outside loaded tail should not mis-highlight tail row %q", hitID)
 	}
 
-	// P0-1: 后台 15s 重载：内容未变原地保留旧页、查找栏和 tools=true 手动折叠态；内容增长时合并保留早期前缀与折叠态
+	// P0-1: 后台 15s 重载：内容未变原地保留旧页、查找栏和手动折叠态；内容增长时合并保留早期前缀与折叠态
 	a := previewApp(t)
 	cv := d.ensureChatView(a, ui.NewScrollState())
-	cv.defaultExpandSteps = true
-	cv.defaultExpandInited = true
-	cv.opened = map[string]bool{"g1": false}
+	cv.opened = map[string]bool{"g1": true}
 	cv.findOpen = true
 	cv.findQuery = "sharedtoken"
 
@@ -479,7 +530,7 @@ func TestHistoryChatM7CarbonReviewRegressions(t *testing.T) {
 	if !d.applyReload(sameReload) {
 		t.Fatal("expected unchanged reload to update in place")
 	}
-	if len(d.ChatMessages) != 2 || d.Terminal != "t_live" || !d.chatView.findOpen || d.chatView.opened["g1"] != false {
+	if len(d.ChatMessages) != 2 || d.Terminal != "t_live" || !d.chatView.findOpen || !d.chatView.opened["g1"] {
 		t.Fatalf("in-place reload corrupted state: msgs=%d term=%q findOpen=%v opened=%+v", len(d.ChatMessages), d.Terminal, d.chatView.findOpen, d.chatView.opened)
 	}
 
@@ -499,8 +550,8 @@ func TestHistoryChatM7CarbonReviewRegressions(t *testing.T) {
 		t.Fatalf("mergeReloadFrom lost prepended earlier messages: len=%d first=%q before=%d", len(grown.ChatMessages), grown.ChatMessages[0].ID, grown.ChatBefore)
 	}
 	gcv := grown.ensureChatView(a, ui.NewScrollState())
-	if !gcv.defaultExpandInited || !gcv.defaultExpandSteps || gcv.opened["g1"] != false || !gcv.findOpen || gcv.findQuery != "sharedtoken" {
-		t.Fatalf("mergeReloadFrom lost chatView state: defaultExpand=(%v,%v) opened=%+v find=(%v,%q)", gcv.defaultExpandInited, gcv.defaultExpandSteps, gcv.opened, gcv.findOpen, gcv.findQuery)
+	if !gcv.opened["g1"] || !gcv.findOpen || gcv.findQuery != "sharedtoken" {
+		t.Fatalf("mergeReloadFrom lost chatView state: opened=%+v find=(%v,%q)", gcv.opened, gcv.findOpen, gcv.findQuery)
 	}
 
 	// P1-4: 休眠预览与工作区历史标签直接按 ⌘F 即刻聚焦查找输入框，且 paneFindActive 返回 true
@@ -544,4 +595,229 @@ func TestHistoryChatM7CarbonReviewRegressions(t *testing.T) {
 	if sum := formatChatStepsSummary(m, sysGrp, false); strings.Contains(sum, "SYSTEM_MESSAGE") || !strings.Contains(sum, m.ChatStepsOther(1)) {
 		t.Fatalf("nameless tool-result leaked summary into step group header: %q", sum)
 	}
+}
+
+func TestHistoryChromeM8CarbonReviewRegressions(t *testing.T) {
+	m := locales.In("zh-Hans")
+	now := time.Now()
+
+	// 1. P1-2: 超长分支名在 ⓘ 详情浮卡内严格不越界、不压盖左侧「分支」标签；且展开 ⓘ 浮卡零 UntrackedRead
+	t.Run("long branch info popover bounds and zero untracked", func(t *testing.T) {
+		a := previewApp(t)
+		longBranch := "feat/m8-history-c1-header-and-bottom-resume-dock-very-long-unbroken-branch-name-2026"
+		tsNow := now.UnixMilli()
+		d := &historyDetail{
+			Session: history.Session{
+				Agent:     "antigravity",
+				ID:        "br-1",
+				Path:      "/tmp/br-1.jsonl",
+				Title:     "长分支名测试",
+				Model:     "gemini-4-neon-xhigh-experimental-preview-long-id",
+				Cwd:       "/Users/dengbo/Desktop/AI/Apps/posse",
+				Branch:    longBranch,
+				UpdatedAt: now,
+				Messages:  12,
+			},
+			ChatMessages: []history.ChatMessage{
+				{ID: "u1", Role: "user", Timestamp: &tsNow, Blocks: []history.ChatBlock{{Type: "text", Text: "检查长分支名"}}},
+			},
+		}
+		infoOpen := false
+		scroll := ui.NewScrollState()
+		placed := false
+		tt := newTester(func() {
+			a.runPending()
+			a.reactive(func() {
+				a.renderSessionDetail(d, scroll, &placed, -1, "", 1, &infoOpen, nil, nil)
+			})
+		}, 960, 640)
+		settle(tt)
+		if err := tt.Click(m.HistorySessionInfo()); err != nil {
+			t.Fatalf("open session info popover: %v", err)
+		}
+		settle(tt)
+		if !infoOpen {
+			t.Fatal("expected infoOpen true after clicking session info")
+		}
+		lblRect, okLbl := tt.Find(m.HistoryInfoBranch())
+		valRect, okVal := tt.Find(longBranch)
+		if !okLbl || !okVal {
+			t.Fatalf("missing branch row in popover: okLbl=%v okVal=%v texts=%v", okLbl, okVal, tt.Texts())
+		}
+		if valRect.X < lblRect.X+lblRect.W {
+			t.Fatalf("long branch value overlapped label: label=%+v value=%+v", lblRect, valRect)
+		}
+		if valRect.W > sz(284) {
+			t.Fatalf("long branch value exceeded 284pt popover width: value=%+v", valRect)
+		}
+		// 点击「恢复命令」验证 1.5s 复制反馈且零 UntrackedRead
+		if err := tt.Click(m.HistoryResumeCmdShort()); err != nil {
+			t.Fatalf("click resume cmd button: %v", err)
+		}
+		settle(tt)
+		if !tt.HasText(m.ChatActionCopied()) {
+			t.Fatalf("expected copied feedback label %q after clicking resume cmd, texts=%v", m.ChatActionCopied(), tt.Texts())
+		}
+		tt.Advance(1600 * time.Millisecond)
+		settle(tt)
+		if !tt.HasText(m.HistoryResumeCmdShort()) {
+			t.Fatalf("expected resume cmd label restored after 1.5s, texts=%v", tt.Texts())
+		}
+		for _, loc := range tt.Untracked() {
+			if strings.Contains(loc, "history_chrome.go") {
+				t.Fatalf("unexpected untracked signal read in history_chrome.go: %s", loc)
+			}
+		}
+	})
+
+	// 2. P1-3: 工作区历史标签切离后 infoOpen 自动复位，切回不幽灵重弹
+	t.Run("workspace history tab resets infoOpen on tab switch", func(t *testing.T) {
+		a := previewApp(t)
+		w := &a.workspaces[0]
+		a.selected = w.ID
+		sess := history.Session{
+			Agent: "codex", ID: "tab-pop", Path: "/tmp/tab-pop.jsonl",
+			Title: "切标签复位浮卡", Cwd: w.Path, UpdatedAt: now, Messages: 2,
+		}
+		doc := newHistoryDoc(historyDocPath(sess), sess, -1, "", a.daemon.HistoryGen, false)
+		doc.hist.loading = false
+		doc.hist.detail = &historyDetail{
+			Session:  sess,
+			Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "标签正文", At: now}},
+		}
+		v := a.showFiles(w)
+		v.insertDoc(doc)
+		v.cur = doc
+		a.selectKey(w, docKey(doc), true)
+
+		tt := newTester(func() {
+			a.runPending()
+			a.build()
+		}, 1100, 700)
+		settle(tt)
+		if err := tt.Click(m.HistorySessionInfo()); err != nil {
+			t.Fatalf("open info popover on workspace history tab: %v (texts=%v)", err, tt.Texts())
+		}
+		settle(tt)
+		if !doc.hist.infoOpen {
+			t.Fatal("expected doc.hist.infoOpen true")
+		}
+		// 切到该工作区的终端标签，再切回该历史标签
+		a.selectKey(w, w.Terminals[0].ID, true)
+		a.markDirty()
+		settle(tt)
+		if doc.hist.infoOpen {
+			t.Fatal("switching away from workspace history tab did not reset doc.hist.infoOpen")
+		}
+		a.selectKey(w, docKey(doc), true)
+		a.markDirty()
+		settle(tt)
+		if doc.hist.infoOpen {
+			t.Fatal("returning to workspace history tab ghost-reopened info popover")
+		}
+	})
+
+	// 3. P1-4: 运行中终端隐藏删除项；终端退出后停靠卡立即降级为「继续对话」而非卡死在无效的「切到正在运行的终端」
+	t.Run("running terminal hides trash and falls back on terminal exit", func(t *testing.T) {
+		a := previewApp(t)
+		w := &a.workspaces[0]
+		liveID := w.Terminals[0].ID
+		w.Terminals[0].Running = true
+		w.Terminals[0].Parked = false
+		a.indexWorkspaces()
+		d := &historyDetail{
+			Session:  history.Session{Agent: "codex", ID: "run-1", Path: "/tmp/run-1.jsonl", Title: "运行中会话", Cwd: w.Path, UpdatedAt: now, Messages: 4},
+			Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "正在运行", At: now}},
+			Terminal: liveID,
+		}
+		infoOpen, placed := false, false
+		scroll := ui.NewScrollState()
+		tt := newTester(func() {
+			a.reactive(func() {
+				a.renderSessionDetail(d, scroll, &placed, -1, "", 1, &infoOpen, nil, nil)
+			})
+		}, 900, 600)
+		settle(tt)
+		if !tt.HasText(m.HistorySwitchToTerminal()) {
+			t.Fatalf("expected Switch to Running Terminal while terminal is live, texts=%v", tt.Texts())
+		}
+		if err := tt.Click(m.HistoryMoreActions()); err != nil {
+			t.Fatalf("open overflow menu while running: %v", err)
+		}
+		settle(tt)
+		if tt.HasText(m.CommonMoveToTrash()) || tt.HasText(m.CommonDelete()) {
+			t.Fatalf("running session overflow menu must hide trash/delete, texts=%v", tt.Texts())
+		}
+		tt.Key(0, ui.KeyEscape)
+		settle(tt)
+
+		// 模拟该运行中终端退出（Running=false）
+		w.Terminals[0].Running = false
+		a.markDirty()
+		settle(tt)
+		if tt.HasText(m.HistorySwitchToTerminal()) {
+			t.Fatalf("exited terminal must not remain stuck on Switch to Running Terminal, texts=%v", tt.Texts())
+		}
+		if !tt.HasText(m.HistoryContinueInPosse()) {
+			t.Fatalf("exited terminal must fall back to Continue Chat, texts=%v", tt.Texts())
+		}
+	})
+
+	// 4. P2-4: Cursor IDE 会话（非 agent.Known 且 IsCursorIDEChat）与无 supportsPin / 远端只读空 detail 休眠预览门控
+	t.Run("cursor IDE and parked pin feature gates", func(t *testing.T) {
+		a := previewApp(t)
+		cursorPath := filepath.Join(t.TempDir(), "Cursor", "User", "globalStorage", "composer", "composer-1")
+		if !history.IsCursorIDEChat(cursorPath) {
+			t.Fatalf("test path %q should satisfy IsCursorIDEChat", cursorPath)
+		}
+		d := &historyDetail{
+			Session: history.Session{
+				Agent: "cursor", ID: "composer-1", Path: cursorPath,
+				Title: "Cursor IDE 对话", Cwd: a.workspaces[0].Path, UpdatedAt: now, Messages: 3,
+			},
+			Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "Cursor 回复", At: now}},
+		}
+		infoOpen, placed := false, false
+		scroll := ui.NewScrollState()
+		tt := newTester(func() {
+			a.reactive(func() {
+				a.renderSessionDetail(d, scroll, &placed, -1, "", 1, &infoOpen, nil, nil)
+			})
+		}, 900, 600)
+		settle(tt)
+		for _, forbidden := range []string{m.HistoryResumeCmdShort(), m.HistoryContinueInPosse(), m.HistoryDockResumeHint()} {
+			if tt.HasText(forbidden) {
+				t.Fatalf("Cursor IDE session should hide %q in dock, texts=%v", forbidden, tt.Texts())
+			}
+		}
+		if err := tt.Click(m.HistoryMoreActions()); err != nil {
+			t.Fatalf("open Cursor IDE overflow menu: %v", err)
+		}
+		settle(tt)
+		if tt.HasText(m.HistoryCopyResumeCommand()) || tt.HasText(m.CommonMoveToTrash()) || tt.HasText(m.CommonDelete()) || !tt.HasText(m.HistoryCopyHandoff()) {
+			t.Fatalf("unexpected Cursor IDE overflow menu items: %v", tt.Texts())
+		}
+
+		// 远端只读 viewer 且 detail==nil 的休眠预览：不渲染空 ··· 菜单，也不显示唤醒/取消固定
+		ra, _ := requestTestApp(t, "remote-1")
+		ra.remoteInfo = &rpc.RemoteInfo{} // 无 terminal.pin.v1
+		rw := &workspace{ID: "w-rem", Path: "/remote/repo", Terminals: []terminalInfo{
+			{ID: "tp-rem", WorkspaceID: "w-rem", Agent: "codex", Pinned: true, Parked: true, Dir: "/remote/repo"},
+		}}
+		ra.workspaces = []workspace{*rw}
+		ra.selected = rw.ID
+		ra.parkedPreview = parkedPreviewView{wsID: rw.ID, termID: "tp-rem"}
+		ttRem := newTester(func() {
+			ra.reactive(func() {
+				ra.parkedSessionPreview(&ra.workspaces[0], ra.workspaces[0].Terminals[0])
+			})
+		}, 900, 600)
+		settle(ttRem)
+		if ttRem.HasText(m.HistoryWakeAndContinue()) || ttRem.HasText(m.TabUnpin()) {
+			t.Fatalf("remote viewer parked preview exposed write buttons: %v", ttRem.Texts())
+		}
+		if _, ok := ttRem.Find(m.HistoryMoreActions()); ok {
+			t.Fatal("remote viewer parked preview with nil detail must not render empty overflow menu button")
+		}
+	})
 }

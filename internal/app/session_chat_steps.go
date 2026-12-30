@@ -1299,7 +1299,7 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 		}
 	} else if live {
 		mode = showTail
-	} else if cv.defaultExpandSteps || isHit {
+	} else if isHit {
 		mode = showAll
 	}
 

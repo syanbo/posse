@@ -12739,18 +12739,18 @@ func (msgs Messages) HistoryChooseWorkspace() string {
 	return Catalog.Format(msgs.locale, "historyChooseWorkspace", nil)
 }
 
-// HistoryContinueInPosse says "Continue in Posse"
+// HistoryContinueInPosse says "Continue Chat"
 // in the language the app shows.
 //
-// History: button that resumes the session in a new terminal.
+// History: primary button that resumes the session in a new terminal.
 func HistoryContinueInPosse() string {
 	return Catalog.Say("historyContinueInPosse", nil)
 }
 
-// HistoryContinueInPosse says "Continue in Posse"
+// HistoryContinueInPosse says "Continue Chat"
 // in the language of msgs.
 //
-// History: button that resumes the session in a new terminal.
+// History: primary button that resumes the session in a new terminal.
 func (msgs Messages) HistoryContinueInPosse() string {
 	return Catalog.Format(msgs.locale, "historyContinueInPosse", nil)
 }
@@ -13235,7 +13235,7 @@ func (msgs Messages) HistoryNoMessages() string {
 	return Catalog.Format(msgs.locale, "historyNoMessages", nil)
 }
 
-// HistoryNoMessagesBody says "Turn on “Show Tool Calls” to see tool inputs and outputs."
+// HistoryNoMessagesBody says "No messages have been recorded in this session yet."
 // in the language the app shows.
 //
 // History: empty transcript body.
@@ -13243,7 +13243,7 @@ func HistoryNoMessagesBody() string {
 	return Catalog.Say("historyNoMessagesBody", nil)
 }
 
-// HistoryNoMessagesBody says "Turn on “Show Tool Calls” to see tool inputs and outputs."
+// HistoryNoMessagesBody says "No messages have been recorded in this session yet."
 // in the language of msgs.
 //
 // History: empty transcript body.
@@ -13465,20 +13465,324 @@ func (msgs Messages) HistorySessionList() string {
 	return Catalog.Format(msgs.locale, "historySessionList", nil)
 }
 
-// HistoryShowToolCalls says "Show Tool Calls"
+// HistorySessionInfo says "Session Info"
 // in the language the app shows.
 //
-// History: checkbox showing tool calls in the transcript.
-func HistoryShowToolCalls() string {
-	return Catalog.Say("historyShowToolCalls", nil)
+// History: title and tooltip of the session details popover.
+func HistorySessionInfo() string {
+	return Catalog.Say("historySessionInfo", nil)
 }
 
-// HistoryShowToolCalls says "Show Tool Calls"
+// HistorySessionInfo says "Session Info"
 // in the language of msgs.
 //
-// History: checkbox showing tool calls in the transcript.
-func (msgs Messages) HistoryShowToolCalls() string {
-	return Catalog.Format(msgs.locale, "historyShowToolCalls", nil)
+// History: title and tooltip of the session details popover.
+func (msgs Messages) HistorySessionInfo() string {
+	return Catalog.Format(msgs.locale, "historySessionInfo", nil)
+}
+
+// HistoryMoreActions says "More Actions"
+// in the language the app shows.
+//
+// History: tooltip and accessibility label of the overflow menu button.
+func HistoryMoreActions() string {
+	return Catalog.Say("historyMoreActions", nil)
+}
+
+// HistoryMoreActions says "More Actions"
+// in the language of msgs.
+//
+// History: tooltip and accessibility label of the overflow menu button.
+func (msgs Messages) HistoryMoreActions() string {
+	return Catalog.Format(msgs.locale, "historyMoreActions", nil)
+}
+
+// HistoryFindInSession says "Find in session ({shortcut})"
+// in the language the app shows.
+//
+// History: tooltip and accessibility label of the in-session find button.
+func HistoryFindInSession(shortcut string) string {
+	return Catalog.Say("historyFindInSession", map[string]any{"shortcut": shortcut})
+}
+
+// HistoryFindInSession says "Find in session ({shortcut})"
+// in the language of msgs.
+//
+// History: tooltip and accessibility label of the in-session find button.
+func (msgs Messages) HistoryFindInSession(shortcut string) string {
+	return Catalog.Format(msgs.locale, "historyFindInSession", map[string]any{"shortcut": shortcut})
+}
+
+// HistoryInfoAgent says "Agent"
+// in the language the app shows.
+//
+// History info popover: label for the agent row.
+func HistoryInfoAgent() string {
+	return Catalog.Say("historyInfoAgent", nil)
+}
+
+// HistoryInfoAgent says "Agent"
+// in the language of msgs.
+//
+// History info popover: label for the agent row.
+func (msgs Messages) HistoryInfoAgent() string {
+	return Catalog.Format(msgs.locale, "historyInfoAgent", nil)
+}
+
+// HistoryInfoModel says "Model"
+// in the language the app shows.
+//
+// History info popover: label for the model row.
+func HistoryInfoModel() string {
+	return Catalog.Say("historyInfoModel", nil)
+}
+
+// HistoryInfoModel says "Model"
+// in the language of msgs.
+//
+// History info popover: label for the model row.
+func (msgs Messages) HistoryInfoModel() string {
+	return Catalog.Format(msgs.locale, "historyInfoModel", nil)
+}
+
+// HistoryInfoDir says "Directory"
+// in the language the app shows.
+//
+// History info popover: label for the working directory row.
+func HistoryInfoDir() string {
+	return Catalog.Say("historyInfoDir", nil)
+}
+
+// HistoryInfoDir says "Directory"
+// in the language of msgs.
+//
+// History info popover: label for the working directory row.
+func (msgs Messages) HistoryInfoDir() string {
+	return Catalog.Format(msgs.locale, "historyInfoDir", nil)
+}
+
+// HistoryInfoBranch says "Branch"
+// in the language the app shows.
+//
+// History info popover: label for the git branch row.
+func HistoryInfoBranch() string {
+	return Catalog.Say("historyInfoBranch", nil)
+}
+
+// HistoryInfoBranch says "Branch"
+// in the language of msgs.
+//
+// History info popover: label for the git branch row.
+func (msgs Messages) HistoryInfoBranch() string {
+	return Catalog.Format(msgs.locale, "historyInfoBranch", nil)
+}
+
+// HistoryInfoMessages says "Messages"
+// in the language the app shows.
+//
+// History info popover: label for the message count row.
+func HistoryInfoMessages() string {
+	return Catalog.Say("historyInfoMessages", nil)
+}
+
+// HistoryInfoMessages says "Messages"
+// in the language of msgs.
+//
+// History info popover: label for the message count row.
+func (msgs Messages) HistoryInfoMessages() string {
+	return Catalog.Format(msgs.locale, "historyInfoMessages", nil)
+}
+
+// HistoryInfoContext says "Context"
+// in the language the app shows.
+//
+// History info popover: label for the context usage row.
+func HistoryInfoContext() string {
+	return Catalog.Say("historyInfoContext", nil)
+}
+
+// HistoryInfoContext says "Context"
+// in the language of msgs.
+//
+// History info popover: label for the context usage row.
+func (msgs Messages) HistoryInfoContext() string {
+	return Catalog.Format(msgs.locale, "historyInfoContext", nil)
+}
+
+// HistoryInfoUpdated says "Updated"
+// in the language the app shows.
+//
+// History info popover: label for the last updated timestamp row.
+func HistoryInfoUpdated() string {
+	return Catalog.Say("historyInfoUpdated", nil)
+}
+
+// HistoryInfoUpdated says "Updated"
+// in the language of msgs.
+//
+// History info popover: label for the last updated timestamp row.
+func (msgs Messages) HistoryInfoUpdated() string {
+	return Catalog.Format(msgs.locale, "historyInfoUpdated", nil)
+}
+
+// HistoryResumeCmdShort says "Resume cmd"
+// in the language the app shows.
+//
+// History bottom dock: compact button label that copies the shell resume
+// command.
+func HistoryResumeCmdShort() string {
+	return Catalog.Say("historyResumeCmdShort", nil)
+}
+
+// HistoryResumeCmdShort says "Resume cmd"
+// in the language of msgs.
+//
+// History bottom dock: compact button label that copies the shell resume
+// command.
+func (msgs Messages) HistoryResumeCmdShort() string {
+	return Catalog.Format(msgs.locale, "historyResumeCmdShort", nil)
+}
+
+// HistoryWakeAndContinue says "Wake & Continue"
+// in the language the app shows.
+//
+// Parked session preview bottom dock: primary button that wakes the parked
+// terminal and continues.
+func HistoryWakeAndContinue() string {
+	return Catalog.Say("historyWakeAndContinue", nil)
+}
+
+// HistoryWakeAndContinue says "Wake & Continue"
+// in the language of msgs.
+//
+// Parked session preview bottom dock: primary button that wakes the parked
+// terminal and continues.
+func (msgs Messages) HistoryWakeAndContinue() string {
+	return Catalog.Format(msgs.locale, "historyWakeAndContinue", nil)
+}
+
+// HistoryDockArchived says "Read-only history · {time}"
+// in the language the app shows.
+//
+// History bottom dock: status headline for an archived read-only session
+// with timestamp.
+func HistoryDockArchived(time_ string) string {
+	return Catalog.Say("historyDockArchived", map[string]any{"time": time_})
+}
+
+// HistoryDockArchived says "Read-only history · {time}"
+// in the language of msgs.
+//
+// History bottom dock: status headline for an archived read-only session
+// with timestamp.
+func (msgs Messages) HistoryDockArchived(time_ string) string {
+	return Catalog.Format(msgs.locale, "historyDockArchived", map[string]any{"time": time_})
+}
+
+// HistoryDockArchivedNoTime says "Read-only history snapshot"
+// in the language the app shows.
+//
+// History bottom dock: status headline for an archived read-only session
+// without timestamp.
+func HistoryDockArchivedNoTime() string {
+	return Catalog.Say("historyDockArchivedNoTime", nil)
+}
+
+// HistoryDockArchivedNoTime says "Read-only history snapshot"
+// in the language of msgs.
+//
+// History bottom dock: status headline for an archived read-only session
+// without timestamp.
+func (msgs Messages) HistoryDockArchivedNoTime() string {
+	return Catalog.Format(msgs.locale, "historyDockArchivedNoTime", nil)
+}
+
+// HistoryDockRunning says "Running in terminal · {time}"
+// in the language the app shows.
+//
+// History bottom dock: status headline when the session is already running
+// in a Posse terminal.
+func HistoryDockRunning(time_ string) string {
+	return Catalog.Say("historyDockRunning", map[string]any{"time": time_})
+}
+
+// HistoryDockRunning says "Running in terminal · {time}"
+// in the language of msgs.
+//
+// History bottom dock: status headline when the session is already running
+// in a Posse terminal.
+func (msgs Messages) HistoryDockRunning(time_ string) string {
+	return Catalog.Format(msgs.locale, "historyDockRunning", map[string]any{"time": time_})
+}
+
+// HistoryDockRunningNoTime says "Running in terminal"
+// in the language the app shows.
+//
+// History bottom dock: status headline when the session is already running
+// without timestamp.
+func HistoryDockRunningNoTime() string {
+	return Catalog.Say("historyDockRunningNoTime", nil)
+}
+
+// HistoryDockRunningNoTime says "Running in terminal"
+// in the language of msgs.
+//
+// History bottom dock: status headline when the session is already running
+// without timestamp.
+func (msgs Messages) HistoryDockRunningNoTime() string {
+	return Catalog.Format(msgs.locale, "historyDockRunningNoTime", nil)
+}
+
+// HistoryDockParked says "Parked pinned session · wake to continue in place"
+// in the language the app shows.
+//
+// Parked session preview bottom dock: status headline when writable.
+func HistoryDockParked() string {
+	return Catalog.Say("historyDockParked", nil)
+}
+
+// HistoryDockParked says "Parked pinned session · wake to continue in place"
+// in the language of msgs.
+//
+// Parked session preview bottom dock: status headline when writable.
+func (msgs Messages) HistoryDockParked() string {
+	return Catalog.Format(msgs.locale, "historyDockParked", nil)
+}
+
+// HistoryDockParkedReadOnly says "Parked pinned session (read-only)"
+// in the language the app shows.
+//
+// Parked session preview bottom dock: status headline in read-only viewer
+// mode.
+func HistoryDockParkedReadOnly() string {
+	return Catalog.Say("historyDockParkedReadOnly", nil)
+}
+
+// HistoryDockParkedReadOnly says "Parked pinned session (read-only)"
+// in the language of msgs.
+//
+// Parked session preview bottom dock: status headline in read-only viewer
+// mode.
+func (msgs Messages) HistoryDockParkedReadOnly() string {
+	return Catalog.Format(msgs.locale, "historyDockParkedReadOnly", nil)
+}
+
+// HistoryDockResumeHint says "Continue with full context"
+// in the language the app shows.
+//
+// History bottom dock: secondary hint when the session can be resumed in
+// Posse.
+func HistoryDockResumeHint() string {
+	return Catalog.Say("historyDockResumeHint", nil)
+}
+
+// HistoryDockResumeHint says "Continue with full context"
+// in the language of msgs.
+//
+// History bottom dock: secondary hint when the session can be resumed in
+// Posse.
+func (msgs Messages) HistoryDockResumeHint() string {
+	return Catalog.Format(msgs.locale, "historyDockResumeHint", nil)
 }
 
 // HistorySnippetRole says "{who}: "

@@ -691,11 +691,11 @@ func TestWorkspaceHistoryTabPreviewPinResumeAndBoardMenu(t *testing.T) {
 		t.Fatalf("preview history tab should auto-close on switch to terminal, docs=%d", len(v.docs))
 	}
 
-	// 切回常驻标签乙点「在 Posse 里继续」：完成后同样默认关闭该历史标签
+	// 切回常驻标签乙点「继续对话」：完成后同样默认关闭该历史标签
 	a.selectKey(w, docKey(v.docs[0]), true)
 	a.markDirty()
 	tt.Frame()
-	if err := tt.Click("在 Posse 里继续"); err != nil {
+	if err := tt.Click(appL().HistoryContinueInPosse()); err != nil {
 		t.Fatalf("click continue in posse on pinned tab: %v", err)
 	}
 	wait(func() bool { return a.activeTerm[w.ID] == termID && len(v.docs) == 0 }, "pinned tab closed after resume")
@@ -852,29 +852,41 @@ func TestHistoryReviewEdgeCases(t *testing.T) {
 		a.selected = w.ID
 		detail := &historyDetail{Session: s, Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "正文", At: now}}}
 		scroll := ui.NewScrollState()
-		tools, placed := false, true
+		placed, infoOpen := true, false
 		tt := newTester(func() {
 			ui.Column().Style(style.Width(600), style.Height(500)).Children(func() {
 				ui.Box().Key("hist-row").Children(func() { a.sessionRow(s, nil, 0) })
 				ui.Box().Key("recent-row").Children(func() { a.recentSessionCard(w, s, nil) })
-				a.renderSessionDetail(detail, &tools, scroll, &placed, -1, "", 1, nil, nil)
+				a.renderSessionDetail(detail, scroll, &placed, -1, "", 1, &infoOpen, nil, nil)
 			})
 		}, 620, 520)
 		tt.Frame()
-		// 悬停到卡片中心，只读视图也不应出现「在 Posse 里继续」或「移到废纸篓」
+		m := appL()
+		// 悬停到卡片中心，只读视图也不应出现「继续对话」或「移到废纸篓」
 		r, ok := tt.Find("只读会话")
 		if !ok {
 			t.Fatalf("read-only session row not found in %v", tt.Texts())
 		}
 		tt.MoveTo(r.Center())
 		tt.Frame()
-		for _, forbidden := range []string{"在 Posse 里继续", "移到废纸篓"} {
+		for _, forbidden := range []string{m.HistoryContinueInPosse(), m.RecentContinue(), m.CommonMoveToTrash()} {
 			if _, ok := tt.Find(forbidden); ok {
 				t.Fatalf("read-only viewer exposed write action %q: %v", forbidden, tt.Texts())
 			}
 		}
-		if !tt.HasText("复制恢复命令") || !tt.HasText("复制交接") {
-			t.Fatalf("read-only viewer hid read-only actions: %v", tt.Texts())
+		if !tt.HasText(m.HistoryResumeCmdShort()) {
+			t.Fatalf("read-only viewer hid resume command button in dock: %v", tt.Texts())
+		}
+		// 展开 ··· 菜单，确认只读动作在菜单中保留且隐藏移到废纸篓
+		if err := tt.Click(m.HistoryMoreActions()); err != nil {
+			t.Fatalf("open read-only overflow menu: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText(m.HistoryCopyResumeCommand()) || !tt.HasText(m.HistoryCopyHandoff()) {
+			t.Fatalf("read-only viewer overflow menu hid read-only actions: %v", tt.Texts())
+		}
+		if tt.HasText(m.CommonMoveToTrash()) {
+			t.Fatalf("read-only viewer overflow menu exposed trash action: %v", tt.Texts())
 		}
 	})
 

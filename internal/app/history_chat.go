@@ -72,7 +72,7 @@ func (d *historyDetail) applyReload(next *historyDetail) bool {
 }
 
 // mergeReloadFrom 在后台刷新发现同一会话确有尾部新增消息时，合并保留用户此前已前插的早期历史消息、
-// 折叠状态、defaultExpandSteps 与页内 ⌘F 查找状态，避免 15 秒轮询打断阅读。
+// 折叠状态与页内 ⌘F 查找状态，避免 15 秒轮询打断阅读。
 func (d *historyDetail) mergeReloadFrom(prev *historyDetail) {
 	if d == nil || prev == nil {
 		return
@@ -114,8 +114,6 @@ func (d *historyDetail) inheritChatState(prev *historyDetail) {
 	d.savedChatToolOpened = cv.toolOpened
 	d.savedChatChangedOpen = cv.changedOpen
 	d.savedChatChangedFileOpen = cv.changedFileOpen
-	d.savedChatDefaultExpand = cv.defaultExpandSteps
-	d.savedChatDefaultInited = cv.defaultExpandInited
 	d.savedChatFindOpen = cv.findOpen
 	d.savedChatFindQuery = cv.findQuery
 	d.savedChatFindCur = cv.findCur
@@ -128,28 +126,26 @@ func (d *historyDetail) ensureChatView(a *app, scroll *ui.ScrollState) *sessionC
 			scroll = ui.NewScrollState()
 		}
 		cv := &sessionCardView{
-			readOnly:            true,
-			historyDetail:       d,
-			opened:              d.savedChatOpened,
-			toolOpened:          d.savedChatToolOpened,
-			changedOpen:         d.savedChatChangedOpen,
-			changedFileOpen:     d.savedChatChangedFileOpen,
-			defaultExpandSteps:  d.savedChatDefaultExpand,
-			defaultExpandInited: d.savedChatDefaultInited,
-			findOpen:            d.savedChatFindOpen,
-			findQuery:           d.savedChatFindQuery,
-			findCur:             d.savedChatFindCur,
-			findFocused:         d.savedChatFindFocused,
-			findAnimated:        d.savedChatFindOpen,
-			historyHitSeq:       -1,
-			scroll:              scroll,
-			revSig:              ui.NewSignal[uint64](0),
-			copiedSig:           ui.NewSignal(""),
-			atEndSig:            ui.NewSignal(false),
-			activeTurnSig:       ui.NewSignal(""),
-			findOpenSig:         ui.NewSignal(d.savedChatFindOpen),
-			findFocusSig:        ui.NewSignal[uint64](0),
-			findSig:             ui.NewSignal[uint64](0),
+			readOnly:        true,
+			historyDetail:   d,
+			opened:          d.savedChatOpened,
+			toolOpened:      d.savedChatToolOpened,
+			changedOpen:     d.savedChatChangedOpen,
+			changedFileOpen: d.savedChatChangedFileOpen,
+			findOpen:        d.savedChatFindOpen,
+			findQuery:       d.savedChatFindQuery,
+			findCur:         d.savedChatFindCur,
+			findFocused:     d.savedChatFindFocused,
+			findAnimated:    d.savedChatFindOpen,
+			historyHitSeq:   -1,
+			scroll:          scroll,
+			revSig:          ui.NewSignal[uint64](0),
+			copiedSig:       ui.NewSignal(""),
+			atEndSig:        ui.NewSignal(false),
+			activeTurnSig:   ui.NewSignal(""),
+			findOpenSig:     ui.NewSignal(d.savedChatFindOpen),
+			findFocusSig:    ui.NewSignal[uint64](0),
+			findSig:         ui.NewSignal[uint64](0),
 		}
 		cv.onLoadOlder = func() {
 			d.loadOlderChat(a)
@@ -158,7 +154,6 @@ func (d *historyDetail) ensureChatView(a *app, scroll *ui.ScrollState) *sessionC
 		d.savedChatToolOpened = nil
 		d.savedChatChangedOpen = nil
 		d.savedChatChangedFileOpen = nil
-		d.savedChatDefaultInited = false
 		d.savedChatFindOpen = false
 		d.savedChatFindQuery = ""
 		d.savedChatFindCur = 0
@@ -585,19 +580,10 @@ func (a *app) historyChatPaneIdx(d *historyDetail) (paneIdx int, rightmost bool)
 }
 
 // renderHistoryChatTranscript 用新版结构化对话视图渲染只读历史会话（全局历史、工作区历史标签、休眠预览共用）。
-func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, tools bool, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64) {
+func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64) {
 	c := ui.Current()
 	_, p := curPalette()
 	cv := d.ensureChatView(a, scroll)
-
-	// 首次初始化仅记录当前 tools 值（不清空继承来的手动折叠态）；之后用户主动切换复选框才全量重置。
-	if !cv.defaultExpandInited {
-		cv.defaultExpandSteps = tools
-		cv.defaultExpandInited = true
-	} else if cv.defaultExpandSteps != tools {
-		cv.defaultExpandSteps = tools
-		cv.opened = nil
-	}
 	words := queryWords(query)
 	cv.historyQueryWords = words
 	cv.historyHitSeq = hitSeq
@@ -883,27 +869,26 @@ func (a *app) buildHistoryChatRows(d *historyDetail, cv *sessionCardView, th *ui
 				toolOpenSig ^= chatChangedFileOpenFingerprint(cv, end.TurnID, end.Files)
 			}
 			rows = append(rows, cardTranscriptRow{
-				id:            g.ID,
-				origID:        g.ID,
-				msgID:         g.MsgID,
-				kind:          cardRowStepGroup,
-				expanded:      exp,
-				opened:        chosen,
-				defaultExpand: cv.defaultExpandSteps,
-				hit:           cv.historyHitRowID != "" && cv.historyHitRowID == g.ID,
-				changedOpen:   changedOpen,
-				stepSig:       chatStepGroupFingerprint(g),
-				toolOpenSig:   toolOpenSig,
-				turnEndSig:    turnEndSig,
-				subagentSig:   historySubagentSig(cv.historySubagents[g.ID]),
-				findQuery:     findQuery,
-				findCurrent:   findCurrentRowID != "" && findCurrentRowID == g.ID,
-				agent:         ag,
-				sessionKey:    sKey,
-				imageReq:      imageReq,
-				mdSize:        mdSz,
-				theme:         th,
-				locale:        loc,
+				id:          g.ID,
+				origID:      g.ID,
+				msgID:       g.MsgID,
+				kind:        cardRowStepGroup,
+				expanded:    exp,
+				opened:      chosen,
+				hit:         cv.historyHitRowID != "" && cv.historyHitRowID == g.ID,
+				changedOpen: changedOpen,
+				stepSig:     chatStepGroupFingerprint(g),
+				toolOpenSig: toolOpenSig,
+				turnEndSig:  turnEndSig,
+				subagentSig: historySubagentSig(cv.historySubagents[g.ID]),
+				findQuery:   findQuery,
+				findCurrent: findCurrentRowID != "" && findCurrentRowID == g.ID,
+				agent:       ag,
+				sessionKey:  sKey,
+				imageReq:    imageReq,
+				mdSize:      mdSz,
+				theme:       th,
+				locale:      loc,
 			})
 			continue
 		}

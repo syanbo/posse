@@ -86,10 +86,13 @@ func (a *app) closeTargetPreviews() {
 				}
 				d.hist.req++
 				d.hist.loading = false
+				d.hist.infoOpen = false
 				d.hist.detail.closeImages()
 			}
 		}
 	}
+	a.history.infoOpen = false
+	a.cancelHistoryCopiedTimer()
 	a.history.detail.closeImages()
 	a.clearParkedPreview()
 	a.closeAllCardViews()

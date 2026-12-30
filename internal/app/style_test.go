@@ -34,18 +34,15 @@ func TestTranscriptToolRuns(t *testing.T) {
 		}
 		return s
 	}
-	if got := kinds(d.visible(false, -1)); got != "u[2]a[1]" {
+	if got := kinds(d.visible(-1)); got != "u[2]a[1]" {
 		t.Fatalf("collapsed %s", got)
 	}
-	if got := kinds(d.visible(false, 4)); got != "u[2]a[1]t" {
+	if got := kinds(d.visible(4)); got != "u[2]a[1]t" {
 		t.Fatalf("hit opens its run: %s", got)
 	}
 	d.opened, d.openedV = map[int]bool{1: true}, 1
-	if got := kinds(d.visible(false, -1)); got != "u[2]tta[1]" {
+	if got := kinds(d.visible(-1)); got != "u[2]tta[1]" {
 		t.Fatalf("opened run %s", got)
-	}
-	if got := kinds(d.visible(true, -1)); got != "uttat" {
-		t.Fatalf("all tools %s", got)
 	}
 }
 
