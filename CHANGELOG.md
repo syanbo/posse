@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.7
+
+- 优化飞书群聊展示、个人分身唤醒、任务智能体与引导弹窗：优化飞书群聊标识与 `@` 高亮，个人分身支持显式 `@自己` 唤醒；优化飞书口吻学习与引导弹窗动效、布局稳定性及按钮层级；补齐飞书任务智能体指派与状态触发事件并修正步骤毫秒时间戳；修复结果卡快捷动作失败重试复用旧执行导致卡片卡死的问题。
+- 加固沙箱、任务智能体安全边界并完善只读汇报命令放行：封堵 Seatbelt 工作区 `.git` 重命名、`commondir` 重定向与裸仓 worktree 绕过；封堵飞书任务智能体外部评论提权、代答劫持与热 worker 复用逃逸；放行规范多行与单引号 heredoc 形态的 `posse` 汇报命令。
+- 升级官方设备插件（`posse.android` `0.2.6`、`posse.ios` `0.2.9`）：封堵插件与 IPA 解压软链词法折叠、前向引用及包边界逃逸；封堵人工接管设备 ID 伪造、参数混淆与终端画布/代理越权；封堵 Android/iOS 密码框与残缺无障碍树下的 Vision OCR 泄露，并修复 `batch` 错误覆写。
+- 修复移动端服务端事件停写与会话续推并配合手机端 `0.2.7` 升级：修复后台停写前后台切换空转并补齐终端与标签事件流停写门禁；修复会话尾行超 64 KiB 未换行时 `completeOffset` 归零导致全量历史重推；配合手机端 `0.2.7` 支持终端草稿栏与对话页未发送草稿持久化保持，修复 `PosseLink.wake` 锁死及远程桌面输入编码孤立 UTF-16 代理项问题。
+
+### English
+
+- Refined Feishu group chat mentions, personal persona wake-up, Task Agent events, and onboarding dialogs: improved Feishu group identifiers and `@` mention highlighting and added explicit `@self` wake-up for personal personas; polished motion, layout stability, and button hierarchy in Feishu style learning and setup dialogs; completed Feishu Task Agent assignment and status trigger events with millisecond step timestamps; fixed result card quick-action retries reusing stale executions and stalling cards.
+- Hardened sandbox and Task Agent boundaries and expanded read-only report command handling: blocked Seatbelt workspace `.git` renames, `commondir` redirection, and bare-repo worktree bypasses; closed Feishu Task Agent external-comment privilege escalation, impersonation hijacking, and warm-worker reuse escapes; allowed well-formed multiline and single-quoted heredoc `posse` reporting commands in read-only mode.
+- Upgraded official device plugins (`posse.android` `0.2.6`, `posse.ios` `0.2.9`): blocked symlink lexical folding, forward references, and archive boundary escapes during plugin and IPA extraction; closed Manual Hold device ID spoofing, argument confusion, and terminal canvas/proxy privilege escapes; prevented Vision OCR leaks on Android/iOS password fields and incomplete accessibility trees, and fixed `batch` error overwrites.
+- Fixed mobile server pause-write and session resume bugs and paired with mobile `0.2.7`: fixed foreground/background spin loops in background pause-write and added pause-write gates for terminal and tab event streams; fixed `completeOffset` resetting to zero when a trailing session line exceeds 64 KiB without a newline; paired with mobile `0.2.7` for persistent terminal and chat drafts, `PosseLink.wake` hang/deadlock fixes, and lone UTF-16 surrogate handling in Remote Desk input encoding.
+
 ## 0.2.6
 
 - 新增飞书引导向导、任务智能体接入与托管子任务卡同步：新增飞书个人与应用分步引导向导，支持环境体检、按需授权、首群绑定、回调测试卡、授权生命周期管理与个人口吻校准；原生接入飞书任务智能体事件流、状态同步、CLI 与桌面端配置及会话展示；修复托管子任务停止与重试状态同步，去掉结果卡群名标题并原地收口按钮。
