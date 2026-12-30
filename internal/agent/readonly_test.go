@@ -1357,3 +1357,67 @@ func TestReadOnlyPosseSandboxExec(t *testing.T) {
 		}
 	}
 }
+
+func TestPosseReportMultilineAndHeredocAllowed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := filepath.Join(home, "works")
+	posseHome := filepath.Join(home, ".posse")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(posseHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POSSE_WORKSPACE_PATH", ws)
+	t.Setenv("POSSE_SCHEDULE_ID", "")
+	roots := DefaultScratchRoots()
+
+	allowed := []string{
+		"posse task done k_49aee10b --execution x_1 --body-file - <<'EOF'\n选定 `Kada`（咔哒），短码 `@kada/game-sdk`。\n$(not_executed) $SECRET\nEOF",
+		"posse task done k_49aee10b --execution x_1 --failed --summary \"选定 Kada（咔哒）\n理由：好读\"",
+		"posse task done k_49aee10b --execution x_1 --summary '选定 `Kada`，短码 `@kada/game-sdk`'",
+		"posse task done k_49aee10b --execution x_1 --summary \"选定 \\`Kada\\`\"",
+		"posse task done k_49aee10b \\\n  --execution x_1 \\\n  --body-file - << 'REPORT'\n第一行\n第二行\nREPORT\n",
+		"posse task ask k_49aee10b --execution x_1 --body-file - <<'EOF'\n要继续按 `Kada` 执行吗？\nEOF",
+		"posse bot memory --self --append '记住 `Kada` 命名约定\n第二行'",
+	}
+	for _, cmd := range allowed {
+		if !IsSafeReadOnlyCommandLineWithBaseDir(cmd, ws, roots) {
+			t.Errorf("expected safe posse report command allowed:\n%s", cmd)
+		}
+	}
+
+	// POSSE_SCHEDULE_ID 未设置时 schedule memory-write 拒绝，设置后放行 heredoc
+	schedCmd := "posse schedule memory-write --body-file - <<'EOF'\n巡检记录 `ok`\nEOF"
+	if IsSafeReadOnlyCommandLineWithBaseDir(schedCmd, ws, roots) {
+		t.Fatalf("expected schedule memory-write heredoc blocked without POSSE_SCHEDULE_ID")
+	}
+	t.Setenv("POSSE_SCHEDULE_ID", "sc_1")
+	if !IsSafeReadOnlyCommandLineWithBaseDir(schedCmd, ws, roots) {
+		t.Fatalf("expected schedule memory-write heredoc allowed with POSSE_SCHEDULE_ID")
+	}
+
+	blocked := []string{
+		"posse task done k_1 --body-file - <<EOF\n$(id)\nEOF",
+		"posse task done k_1 --body-file - <<'EOF'\nhi\nEOF\nrm -rf /",
+		"posse task done k_1 --body-file - <<'EOF'\nhi\nEOF\nrm -rf /\nEOF",
+		"posse task done k_1 --summary \"hi $(id)\"",
+		"posse task done k_1 --summary \"hi `id`\"",
+		"posse task done k_1 --summary \"hi $SECRET_TOKEN\nline2\"",
+		"posse task done k_1 --summary 'hi\nline2' && rm -rf /",
+		"posse task done k_1 --summary 'hi\nline2' > /tmp/pwn",
+		"posse task done k_1 --host remote --summary \"hi\nline2\"",
+		"posse task done k_1 --body-file ~/.ssh/id_rsa <<'EOF'\nhi\nEOF",
+		"posse task done k_1 --body-file \"$HOME/.ssh/id_rsa\" --summary \"a\nb\"",
+		"posse task done k_1 --report ~/.posse/posse.db --summary 'a\nb'",
+		"posse terminal create ws <<'EOF'\nhi\nEOF",
+		"posse bot memory --self --set 'a\nb'",
+		"posse task done k_1 --summary $'a\\nb'$(id)",
+	}
+	for _, cmd := range blocked {
+		if IsSafeReadOnlyCommandLineWithBaseDir(cmd, ws, roots) {
+			t.Errorf("expected unsafe posse report command blocked:\n%s", cmd)
+		}
+	}
+}

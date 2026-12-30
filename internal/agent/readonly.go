@@ -257,7 +257,9 @@ func NonReadOnlySegmentsWithRoots(cmdLine string, roots ScratchRoots) ([]string,
 func NonReadOnlySegmentsWithBaseDir(cmdLine, baseDir string, roots ScratchRoots) ([]string, bool) {
 	normalized := NormalizeShellLine(cmdLine)
 	if HasUnsafeShellSyntax(normalized) {
-		if isSafeTrustedScriptHeredoc(cmdLine, roots) || isSafePosseSandboxHeredoc(cmdLine) {
+		if isSafeTrustedScriptHeredoc(cmdLine, roots) ||
+			isSafePosseSandboxHeredoc(cmdLine) ||
+			isSafePosseReportHeredoc(cmdLine, baseDir, roots) {
 			return nil, true
 		}
 		return nil, false
@@ -5023,6 +5025,78 @@ func isSafePosseSandboxHeredoc(cmdLine string) bool {
 		args[i] = t.val
 	}
 	return isSafeReadOnlyPosseSandbox(args)
+}
+
+// isSafePosseReportHeredoc 允许单条 worker 汇报/记事类 posse 控制命令（task done / task ask /
+// 受控 bot memory --self --append / 定时任务 schedule memory-write）携带引号内换行、安全单引号反引号、
+// 反斜杠续行或末尾单个单引号 heredoc（如 --body-file - <<'EOF'），同时继续严格校验路径参数与命令注入。
+func isSafePosseReportHeredoc(cmdLine, baseDir string, roots ScratchRoots) bool {
+	cmdLine = strings.TrimSpace(cmdLine)
+	if cmdLine == "" || strings.ContainsAny(cmdLine, "\r\x00") {
+		return false
+	}
+	header, ok := splitSafeManagedDispatchHeader(cmdLine)
+	if !ok {
+		return false
+	}
+	toks, redirs, parsed := parseShellSegment(header, true)
+	if !parsed || len(toks) == 0 || len(redirs) > 0 || anySentryToken(toks) {
+		return false
+	}
+	cmd, ok := resolveTrustedCommand(toks[0])
+	if !ok || cmd != "posse" {
+		return false
+	}
+	args := make([]string, len(toks)-1)
+	for i, t := range toks[1:] {
+		args[i] = t.val
+	}
+	if !isSafePosseReportSubcommand(args) {
+		return false
+	}
+	initBase := strings.TrimSpace(baseDir)
+	if initBase == "" {
+		initBase = defaultSensitiveBaseDir()
+	}
+	if anySensitivePossePathArg(args, []string{initBase}, false, roots) {
+		return false
+	}
+	return true
+}
+
+func isSafePosseReportSubcommand(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--host" || strings.HasPrefix(a, "--host=") {
+			return false
+		}
+	}
+	if firstPosseSubcommand(args) == "bot" {
+		return isSafeReadOnlyPosseBot(args)
+	}
+	var rest []string
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--json" {
+			continue
+		}
+		rest = append(rest, a)
+	}
+	if len(rest) < 2 {
+		return false
+	}
+	switch rest[0] + " " + rest[1] {
+	case "task done", "task ask":
+		return true
+	case "schedule memory-write":
+		return strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_ID")) != ""
+	default:
+		return false
+	}
 }
 
 // isSafeTrustedScriptHeredoc 允许单条直接调用显式信任脚本（TrustedScripts）的命令携带末尾单引号 heredoc（如 <<'PY'），
