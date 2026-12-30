@@ -71,7 +71,7 @@ func (cv *sessionCardView) chatFindWords() []string {
 	if cv == nil || !cv.findOpen {
 		return nil
 	}
-	q := strings.TrimSpace(cv.findQuery)
+	q := strings.TrimSpace(strings.ReplaceAll(cv.findQuery, "\x00", ""))
 	if q == "" {
 		return nil
 	}
@@ -128,7 +128,7 @@ func (a *app) openChatFind(cv *sessionCardView) {
 	}
 	a.recomputeChatFind(cv, false, true)
 	cv.bumpFind()
-	a.markCardViewDirty()
+	cv.notifyDirty(a)
 }
 
 func (a *app) closeChatFind(cv *sessionCardView) {
@@ -146,7 +146,7 @@ func (a *app) closeChatFind(cv *sessionCardView) {
 		cv.findOpenSig.Set(false)
 	}
 	cv.bumpFind()
-	a.markCardViewDirty()
+	cv.notifyDirty(a)
 	cv.focusChatBest()
 }
 
@@ -164,7 +164,7 @@ func (a *app) stepChatFind(cv *sessionCardView, delta int) {
 	cv.pendingScrollRowID = cv.findMatches[cv.findCur].RowID
 	cv.pendingScrollAlign = style.Center
 	cv.bumpFind()
-	a.markCardViewDirty()
+	cv.notifyDirty(a)
 }
 
 // chatFindBar 对齐 termFindBar：独立于外层 reactive 稳定挂载，仅随 findOpenSig / 主题 / 语言重建，
@@ -199,6 +199,16 @@ func (a *app) chatFindBar(c *ui.Context, termID string, cv *sessionCardView, pan
 			style.Position(style.Absolute),
 			style.Top(8),
 			style.Right(func() float32 {
+				if cv.readOnly {
+					a.sigs.track()
+					right := float32(findBarRight)
+					if paneIdx >= 0 && paneIdx < len(a.cols) && a.cols[paneIdx].right {
+						if shown := a.rightPanelShown(); shown > 0 {
+							right += shown * (panelWidth + sessionColGap)
+						}
+					}
+					return right
+				}
 				a.sigs.track()
 				rightmost := paneIdx >= 0 && paneIdx < len(a.cols) && a.cols[paneIdx].right
 				if col := a.colOf(termID); col >= 0 && col < len(a.cols) {
@@ -245,7 +255,7 @@ func (a *app) chatFindBar(c *ui.Context, termID string, cv *sessionCardView, pan
 					cv.findQuery = querySig.Peek()
 					a.recomputeChatFind(cv, true, true)
 					cv.bumpFind()
-					a.markCardViewDirty()
+					cv.notifyDirty(a)
 				})
 				in.OnShortcut(ui.Shift, ui.KeyEnter, func() {
 					a.stepChatFind(cv, -1)
@@ -768,17 +778,21 @@ func splitTrailingColonLine(s string) (string, int) {
 }
 
 func (a *app) chatMarkdownFileLink(termID string) func(string) func() {
+	return a.chatMarkdownFileLinkFor(termID, nil)
+}
+
+func (a *app) chatMarkdownFileLinkFor(termID string, cv *sessionCardView) func(string) func() {
 	return func(target string) func() {
 		relOrAbs, line, ok := parseChatFileLinkTarget(target)
 		if !ok {
 			return nil
 		}
-		abs := a.resolveChatFilePath(termID, relOrAbs)
+		abs := a.resolveChatFilePathFor(termID, cv, relOrAbs)
 		if abs == "" {
 			return nil
 		}
 		return func() {
-			a.openChangedChatFile(termID, abs, line)
+			a.openChangedChatFileFor(termID, cv, abs, line)
 		}
 	}
 }

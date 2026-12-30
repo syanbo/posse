@@ -1582,8 +1582,11 @@ func (a *app) docMessage(v *filesView, d *fileDoc, msg string) {
 	})
 }
 
-// finding 报告 docFind 的查找栏开着、正显示在 Markdown 预览或 Annotate 上。
+// finding 报告 docFind 的查找栏开着（Markdown 预览/Annotate）或历史会话标签的页内查找栏开着。
 func (d *fileDoc) finding() bool {
+	if d.hist != nil && d.hist.detail != nil && d.hist.detail.chatView != nil && d.hist.detail.chatView.findOpen {
+		return true
+	}
 	return d.find.open && (d.mdPreview() || d.diff == nil && d.comp == nil && d.kind == docText && d.blame != nil)
 }
 

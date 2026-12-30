@@ -132,7 +132,8 @@ func (a *app) openHistoryTab(w *workspace, s history.Session, hit *history.Hit, 
 			} else if hd.hitSeq >= 0 || hd.query != "" {
 				hd.hitSeq, hd.query = -1, ""
 			}
-			if hd.detail == nil && !hd.loading {
+			needExpandForHit := hit != nil && hd.detail != nil && hd.detail.ChatHasMore && len(hd.detail.ChatMessages) < historyChatSearchHitLimit
+			if (hd.detail == nil || needExpandForHit) && !hd.loading {
 				a.loadHistoryDoc(d, false)
 			}
 		}
@@ -187,11 +188,11 @@ func (a *app) loadHistoryDoc(d *fileDoc, keepView bool) {
 		hd.err = ""
 	}
 	s := hd.currentSession()
-	req, r := hd.req, a.request()
+	req, r, hitSeq := hd.req, a.request(), hd.hitSeq
 	ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
 	hd.cancel = cancel
 	go func() {
-		detail, err := r.showHistory(ctx, s)
+		detail, err := r.showHistoryFor(ctx, s, hitSeq)
 		cancel()
 		a.update(func() {
 			if hd.req != req {
@@ -221,13 +222,21 @@ func (a *app) loadHistoryDoc(d *fileDoc, keepView bool) {
 				return
 			}
 			if keepView && hd.detail != nil {
-				detail.opened, detail.openedV = hd.detail.opened, hd.detail.openedV
+				if hd.detail.applyReload(&detail) {
+					hd.session = hd.detail.Session
+					hd.err = ""
+					return
+				}
+				detail.mergeReloadFrom(hd.detail)
 			}
 			hd.detail.closeImages()
 			detail.request, detail.imageReq = r, req
 			hd.detail = &detail
 			hd.session = detail.Session
 			hd.err = ""
+			if !keepView {
+				hd.placed = false
+			}
 		})
 	}()
 }

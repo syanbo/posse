@@ -69,10 +69,17 @@ func (a *app) focusInOtherPane() bool {
 	return false
 }
 
-// paneFindActive 报告当前是否应把 ⇧⌘G 让给任意可见分栏格的编辑器、查找栏或 B 面会话查找栏，不触发开关改动页。
+// paneFindActive 报告当前是否应把 ⇧⌘G 让给任意可见分栏格的编辑器、查找栏或 B 面/历史查找栏，不触发开关改动页。
 func (a *app) paneFindActive(w *workspace) bool {
 	if a.termFinding() {
 		return true
+	}
+	if a.previewingParked(w) != nil && a.parkedPreview.detail != nil &&
+		a.parkedPreview.detail.chatView != nil && a.parkedPreview.detail.chatView.findOpen {
+		pi := a.parkedPreviewCol(w)
+		if pi < 0 || (pi == a.pane && !a.focusInOtherPane()) || (pi < maxColumns && a.paneRef[pi].FocusWithin()) {
+			return true
+		}
 	}
 	for i, col := range a.cols {
 		if i >= maxColumns {

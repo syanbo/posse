@@ -127,6 +127,18 @@ type sessionCardView struct {
 	termPeekSeq      uint64
 	termPeekSig      *ui.Signal[uint64]
 
+	// 只读历史会话模式（全局历史 / 工作区历史标签 / 休眠固定会话预览复用同一套步骤时间线、Diff 与导轨）
+	readOnly            bool
+	defaultExpandSteps  bool
+	defaultExpandInited bool
+	historyDetail       *historyDetail
+	historySubagents    map[string][]history.Message
+	historyQueryWords   []string
+	historyHitSeq       int
+	historyHitRowID     string
+	onLoadOlder         func()
+	revSig              *ui.Signal[uint64]
+
 	// 旧版回退路径（history.show，供不支持 session.chat.v1 的旧常驻进程使用）
 	req             uint64
 	cancel          context.CancelFunc
@@ -184,6 +196,8 @@ type cardTranscriptRow struct {
 	toolSubagents int
 	expanded      bool
 	opened        bool
+	defaultExpand bool
+	hit           bool
 	sending       bool
 	unconfirmed   bool
 	flash         bool
@@ -193,6 +207,7 @@ type cardTranscriptRow struct {
 	stepSig       uint64
 	toolOpenSig   uint64
 	turnEndSig    uint64
+	subagentSig   uint64
 	findQuery     string
 	findCurrent   bool
 	agent         string
@@ -1545,6 +1560,62 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 	})
 }
 
+func (cv *sessionCardView) trackView(a *app) uint64 {
+	if cv != nil && cv.revSig != nil {
+		return cv.revSig.Get()
+	}
+	return a.sigs.cardViewSig().Get()
+}
+
+func (cv *sessionCardView) notifyDirty(a *app) {
+	if cv != nil && cv.revSig != nil {
+		cv.revSig.Update(func(n uint64) uint64 { return n + 1 })
+		return
+	}
+	a.markCardViewDirty()
+}
+
+func (cv *sessionCardView) chatMessages() []history.ChatMessage {
+	if cv == nil {
+		return nil
+	}
+	if cv.usingChatStore() {
+		return cv.store.State().Messages
+	}
+	if cv.historyDetail != nil {
+		return cv.historyDetail.ChatMessages
+	}
+	return nil
+}
+
+func (cv *sessionCardView) effectiveFindWords() []string {
+	if cv == nil {
+		return nil
+	}
+	fw := cv.chatFindWords()
+	if len(cv.historyQueryWords) == 0 {
+		return fw
+	}
+	if len(fw) == 0 {
+		return cv.historyQueryWords
+	}
+	out := make([]string, 0, len(cv.historyQueryWords)+len(fw))
+	out = append(out, cv.historyQueryWords...)
+	for _, w := range fw {
+		if !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (cv *sessionCardView) historyBaseDir() string {
+	if cv != nil && cv.historyDetail != nil {
+		return cv.historyDetail.Session.Cwd
+	}
+	return ""
+}
+
 func (a *app) chatLoadOlderRow(cv *sessionCardView, loading bool) {
 	m := L()
 	a.transcriptColumn(func() {
@@ -1554,6 +1625,10 @@ func (a *app) chatLoadOlderRow(cv *sessionCardView, loading bool) {
 				return
 			}
 			pressable(textButton(m.CardLoadEarlier())).Key("card-load-older").OnClick(func() {
+				if cv.onLoadOlder != nil {
+					cv.onLoadOlder()
+					return
+				}
 				if cv.usingChatStore() {
 					cv.store.LoadOlder()
 				}
@@ -1629,7 +1704,7 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 	findQuery := ""
 	findCurrentRowID := ""
 	if cv.findOpen {
-		findQuery = strings.ToLower(strings.TrimSpace(cv.findQuery))
+		findQuery = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(cv.findQuery, "\x00", "")))
 		if len(cv.findMatches) > 0 && cv.findCur >= 0 && cv.findCur < len(cv.findMatches) {
 			findCurrentRowID = cv.findMatches[cv.findCur].RowID
 		}
@@ -1784,6 +1859,9 @@ func (a *app) chatImagesFor(termID string, cv *sessionCardView) *mdImages {
 	if cv == nil {
 		return nil
 	}
+	if cv.historyDetail != nil {
+		return a.historyImagesFor(cv.historyDetail, cv.historyDetail.Session, cv.historyDetail.imageReq)
+	}
 	root := ""
 	if w, _ := a.findTerminal(termID); w != nil && filepath.IsAbs(w.Path) {
 		root = w.Path
@@ -1841,13 +1919,74 @@ func (a *app) chatImagesFor(termID string, cv *sessionCardView) *mdImages {
 	return l
 }
 
+// chatImageRefLoader 返回结构化 image-ref 附件的图片加载器：
+// 本机历史模式下允许读取位于 s.Cwd 之外的用户截图/临时绝对路径；远端主机仍严格受 ReadResource 根隔离限制。
+func (a *app) chatImageRefLoader(termID string, cv *sessionCardView) *mdImages {
+	if cv == nil {
+		return nil
+	}
+	if cv.historyDetail == nil {
+		return a.chatImagesFor(termID, cv)
+	}
+	r := cv.historyDetail.request
+	if r.app == nil {
+		r = a.request()
+	}
+	if r.targetFiles() {
+		return a.historyImagesFor(cv.historyDetail, cv.historyDetail.Session, cv.historyDetail.imageReq)
+	}
+	root := cv.historyBaseDir()
+	if !filepath.IsAbs(root) {
+		root = filepath.Dir(cv.historyDetail.Session.Path)
+	}
+	if !filepath.IsAbs(root) {
+		return a.historyImagesFor(cv.historyDetail, cv.historyDetail.Session, cv.historyDetail.imageReq)
+	}
+	if cv.chatImgs != nil && cv.chatImgRoot == root && cv.chatImgReq.current() {
+		return cv.chatImgs
+	}
+	cv.closeChatImages()
+	if !r.current() {
+		return nil
+	}
+	l := newMDImages(root, root)
+	local := &mdImages{dir: root, root: root}
+	l.readLocal = func(src string) ([]byte, string, error) {
+		if l.ctx.Err() != nil || !r.current() {
+			return nil, "", context.Canceled
+		}
+		if filepath.IsAbs(src) {
+			u := url.URL{Scheme: "file", Path: src}
+			data, name, err := local.read(u.String())
+			if l.ctx.Err() != nil || !r.current() {
+				return nil, "", context.Canceled
+			}
+			return data, name, err
+		}
+		path, err := targetImagePath(root, root, src)
+		if err != nil {
+			return nil, "", err
+		}
+		u := url.URL{Scheme: "file", Path: root + "/" + path}
+		data, name, err := local.read(u.String())
+		if l.ctx.Err() != nil || !r.current() {
+			return nil, "", context.Canceled
+		}
+		return data, name, err
+	}
+	cv.chatImgs = l
+	cv.chatImgRoot = root
+	cv.chatImgReq = r
+	return l
+}
+
 // renderChatImageRefs 直接经 mdView.image 渲染消息附带的 image-ref 列表，
 // 既支持用户气泡出图，也避免含空格与圆括号的 macOS 截图路径在 Markdown 语法中解析断裂。
 func (a *app) renderChatImageRefs(termID string, cv *sessionCardView, joined string) {
 	if joined == "" {
 		return
 	}
-	imgs := a.chatImagesFor(termID, cv)
+	imgs := a.chatImageRefLoader(termID, cv)
 	mv := mdView{size: a.mdSize(), imgs: imgs}
 	paths := strings.Split(joined, "\x00")
 	ui.Column().Style(style.Gap(6)).Children(func() {
@@ -1880,7 +2019,11 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 	text := strings.TrimSpace(it.text)
 	var findWords []string
 	if it.findQuery != "" {
-		findWords = []string{it.findQuery}
+		for _, w := range strings.Split(it.findQuery, "\x00") {
+			if w != "" {
+				findWords = append(findWords, w)
+			}
+		}
 	}
 
 	a.transcriptColumn(func() {
@@ -1890,7 +2033,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 			if t.Dark {
 				bg = p.raised
 			}
-			if it.flash {
+			if it.flash || it.hit {
 				bg = soft(t, p.honey)
 			} else if it.findCurrent {
 				bg = chatFindMatchBg(t, p)
@@ -1916,7 +2059,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 				}
 				box.Children(func() {
 					if text != "" {
-						ui.Text(text).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
+						highlighted(text, findWords).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
 					}
 					if it.imagePaths != "" {
 						a.renderChatImageRefs(termID, cv, it.imagePaths)
@@ -1951,9 +2094,11 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 							smallText(m.AppTime(at.Local()), p.faint, style.FontFeatures("tnum"), style.Margin(0, 4, 0, 0)).
 								Tooltip(m.AppDateTime(at.Local()))
 						}
-						chatActionIconButton(iconReply, m.ChatActionQuote(), p.faint).Key("user-quote-" + it.id).OnClick(func() {
-							a.addChatQuote(termID, cv, text)
-						})
+						if !cv.readOnly {
+							chatActionIconButton(iconReply, m.ChatActionQuote(), p.faint).Key("user-quote-" + it.id).OnClick(func() {
+								a.addChatQuote(termID, cv, text)
+							})
+						}
 						ui.DynamicOn(func() bool {
 							return cv.copiedSig != nil && cv.copiedSig.Get() == copyKey
 						}, func(copied bool) {
@@ -1977,7 +2122,9 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 			}
 			hovSig := ui.NewSignal(false)
 			box := ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(4, 2), style.Gap(8))
-			if it.findCurrent {
+			if it.hit {
+				box.Style(style.Background(soft(t, p.honey)), style.Radius(rCard), style.Padding(12, 16))
+			} else if it.findCurrent {
 				box.Style(style.Background(chatFindMatchBg(t, p)), style.Radius(rRow), style.Padding(4, 8))
 			}
 			if hasEnd {
@@ -1990,7 +2137,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 							words:    findWords,
 							size:     a.mdSize(),
 							thinRule: true,
-							fileLink: a.chatMarkdownFileLink(termID),
+							fileLink: a.chatMarkdownFileLinkFor(termID, cv),
 							imgs:     a.chatImagesFor(termID, cv),
 						}.page(cv.chatMarkdown(it.origID, text))
 					})
@@ -2005,9 +2152,12 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 
 		default:
 			box := ui.Column().Style(style.Padding(8, 12), style.Gap(6), style.Radius(rCard))
+			if it.hit {
+				box.Style(style.Background(soft(t, p.honey)))
+			}
 			box.Children(func() {
 				if text != "" {
-					ui.Text(text).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
+					highlighted(text, findWords).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
 				}
 				if it.imagePaths != "" {
 					a.renderChatImageRefs(termID, cv, it.imagePaths)

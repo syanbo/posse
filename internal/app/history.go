@@ -62,15 +62,36 @@ type historyStatus struct {
 }
 
 type historyDetail struct {
-	Session  history.Session   `json:"session"`
-	Messages []history.Message `json:"messages"`
-	Terminal string            `json:"terminal"`
+	Session      history.Session       `json:"session"`
+	Messages     []history.Message     `json:"messages"`
+	ChatMessages []history.ChatMessage `json:"chatMessages,omitempty"`
+	ChatBefore   int64                 `json:"chatBeforeOffset,omitempty"`
+	ChatEnd      int64                 `json:"chatEndOffset,omitempty"`
+	ChatHasMore  bool                  `json:"chatHasMore,omitempty"`
+	Terminal     string                `json:"terminal"`
 
 	Context  *history.Context  `json:"context,omitempty"`
 	md       map[int][]mdBlock // 消息序号 → 解析好的 Markdown
 	imgs     *mdImages
 	request  appRequest
 	imageReq uint64
+	// 新版只读结构化对话流状态（全局历史、工作区历史标签、休眠预览共用）
+	chatLoadingOlder         bool
+	chatLoadReq              uint64
+	chatLoadCancel           context.CancelFunc
+	chatPrependSeq           uint64
+	chatView                 *sessionCardView
+	unmatchedSubagents       []history.Message
+	savedChatOpened          map[string]bool
+	savedChatToolOpened      map[string]bool
+	savedChatChangedOpen     map[string]bool
+	savedChatChangedFileOpen map[string]bool
+	savedChatDefaultExpand   bool
+	savedChatDefaultInited   bool
+	savedChatFindOpen        bool
+	savedChatFindQuery       string
+	savedChatFindCur         int
+	savedChatFindFocused     bool
 	// items 是要列出的行，itemsKey 是算它时的条件（是否全显示工具、命中序号、展开了哪些工具组）
 	items    []transcriptItem
 	itemsKey string
@@ -514,8 +535,12 @@ func (a *app) setHistoryVisible(v bool) {
 }
 
 func (r appRequest) showHistory(ctx context.Context, s history.Session) (historyDetail, error) {
+	return r.showHistoryFor(ctx, s, -1)
+}
+
+func (r appRequest) showHistoryFor(ctx context.Context, s history.Session, hitSeq int) (historyDetail, error) {
 	var d historyDetail
-	err := r.invoke(ctx, "history.show", map[string]any{"session": s.ID, "path": s.Path, "context": true}, &d)
+	err := r.invoke(ctx, "history.show", historyChatParams(s, hitSeq), &d)
 	if err == nil && d.Context == nil && r.client != nil && !r.client.Remote {
 		// 旧本机服务端没有上下文字段；远端即使缺字段也不能按其路径读本机文件。
 		value, _ := history.ReadContext(d.Session.Agent, d.Session.Path, d.Session.Model)
@@ -527,10 +552,10 @@ func (r appRequest) showHistory(ctx context.Context, s history.Session) (history
 func (a *app) fetchSessionDetail(sess history.Session, key string, reload bool) {
 	h := &a.history
 	h.detailReq++
-	req, r := h.detailReq, a.request()
+	req, r, hitSeq := h.detailReq, a.request(), h.hitSeq
 	go func() {
 		ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
-		d, err := r.showHistory(ctx, sess)
+		d, err := r.showHistoryFor(ctx, sess, hitSeq)
 		cancel()
 		r.update(func() {
 			if h.sel != key || h.detailReq != req || (reload && h.detail == nil) {
@@ -549,11 +574,18 @@ func (a *app) fetchSessionDetail(sess history.Session, key string, reload bool) 
 				return
 			}
 			if reload {
-				d.opened, d.openedV = h.detail.opened, h.detail.openedV
+				if h.detail.applyReload(&d) {
+					return
+				}
+				d.mergeReloadFrom(h.detail)
 			}
 			h.detail.closeImages()
 			d.request, d.imageReq = r, req
 			h.detail = &d
+			if !reload {
+				// 同一会话切到新搜索命中时，旧详情可能已在加载前提前消费 h.placed，新详情到位后重定位。
+				h.placed = false
+			}
 		})
 	}()
 }
@@ -972,12 +1004,28 @@ func (a *app) historyBoard() {
 		a.closeBoardButton()
 	})
 	a.sessionDetail()
-	// 上下方向键换选中的会话；焦点在搜索框里、列表上或哪儿都不在时都管用
+	// 上下方向键换选中的会话；右侧页内查找打开或焦点在消息正文内时让给右侧视图，不误切会话。
+	rightOwnsNav := func() bool {
+		if h.detail == nil || h.detail.chatView == nil {
+			return false
+		}
+		cv := h.detail.chatView
+		if cv.findOpen {
+			return true
+		}
+		return cv.paneEl.Valid() && cv.paneEl.FocusWithin()
+	}
 	ui.Shortcut(0, ui.KeyDown, func() {
+		if rightOwnsNav() {
+			return
+		}
 		a.stepSession(1)
 		a.markDirty()
 	})
 	ui.Shortcut(0, ui.KeyUp, func() {
+		if rightOwnsNav() {
+			return
+		}
 		a.stepSession(-1)
 		a.markDirty()
 	})
@@ -1747,8 +1795,13 @@ func (a *app) renderSessionDetail(d *historyDetail, tools *bool, scroll *ui.Scro
 	a.renderTranscript(ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(p.card)), d, *tools, scroll, placed, hitSeq, query, imageReq)
 }
 
-// 历史详情和固定休眠会话预览都把对话铺满主栏，共用同一套消息列表。
+// 历史详情和固定休眠会话预览都把对话铺满主栏，共用同一套消息列表；
+// 若服务端已返回结构化 ChatMessages，走新版步骤时间线/Diff/比例导轨 UI，否则平滑回退旧版平铺渲染。
 func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64) {
+	if len(d.ChatMessages) > 0 {
+		a.renderHistoryChatTranscript(pane, d, tools, scroll, placed, hitSeq, query, imageReq)
+		return
+	}
 	_, p := curPalette()
 	s := d.Session
 	msgs := d.visible(tools, hitSeq)
@@ -1885,6 +1938,21 @@ func (a *app) subagentButtons(parent history.Session, msgs []history.Message) {
 		pressable(textButton(L().HistoryOpenSubagent())).OnClick(func() {
 			if w := a.workspace(a.selected); w != nil {
 				a.openHistoryTab(w, child, nil, "", true)
+			} else if roomKey := a.activeDiscKey(); roomKey != "" {
+				var discWS *workspace
+				if st := a.disc.tabStates[roomKey]; st != nil {
+					if sub, ok := a.activeDiscSubTab(st); ok && sub.wsID != "" {
+						discWS = a.workspace(sub.wsID)
+					}
+				}
+				if discWS == nil {
+					discWS = a.discWorkspaceObj(a.discDetailFor(roomKey))
+				}
+				if discWS != nil {
+					a.openHistoryTab(discWS, child, nil, "", true)
+				} else {
+					a.openSessionInHistoryBoard(child, -1)
+				}
 			} else {
 				a.selectSession(child, -1)
 			}
@@ -2031,6 +2099,9 @@ func markRanges(text string, words []string) [][2]int {
 	}
 	var marks [][2]int
 	for _, w := range words {
+		if w == "" {
+			continue
+		}
 		for i := 0; ; {
 			j := strings.Index(lower[i:], w)
 			if j < 0 {
@@ -2052,8 +2123,9 @@ func markRanges(text string, words []string) [][2]int {
 	return out
 }
 
-// queryWords 是搜索框里的词，小写，去掉引号。
+// queryWords 是搜索框里的词，小写，去掉引号与 NUL 字节。
 func queryWords(q string) []string {
+	q = strings.ReplaceAll(q, "\x00", "")
 	return strings.Fields(strings.ToLower(strings.ReplaceAll(q, `"`, " ")))
 }
 

@@ -469,6 +469,24 @@ func (x *Index) parts(ctx context.Context, s Session) ([]part, error) {
 	return out, rows.Err()
 }
 
+// ChatPartPaths 返回拆分存储的多段会话文件路径（按时间正序）；单文件会话返回 nil。
+func (x *Index) ChatPartPaths(ctx context.Context, s Session) ([]string, error) {
+	ps, err := x.parts(ctx, s)
+	if err != nil || len(ps) < 2 {
+		return nil, err
+	}
+	paths := make([]string, 0, len(ps))
+	for _, p := range ps {
+		if p.path != "" {
+			paths = append(paths, p.path)
+		}
+	}
+	if len(paths) < 2 {
+		return nil, nil
+	}
+	return paths, nil
+}
+
 // Sessions 列出会话，子会话挂在父会话下。顶层按整棵树最近的更新时间排（Session.Latest），
 // Limit 截的是顶层：截掉的父会话连同子会话一起不出现。
 func (x *Index) Sessions(ctx context.Context, o ListOptions) ([]Session, error) {

@@ -910,31 +910,32 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 		locale string
 	}
 	ui.DynamicOn(func() railKey {
-		a.sigs.cardViewSig().Get()
+		cv.trackView(a)
 		k := railKey{
 			flash:  cv.flashMsgID,
 			theme:  currentTheme(c),
 			locale: c.Locale(),
 		}
-		if !cv.usingChatStore() {
+		msgs := cv.chatMessages()
+		if len(msgs) == 0 {
 			return k
 		}
-		turns := extractChatTurnMarkers(cv.store.State().Messages)
+		turns := extractChatTurnMarkers(msgs)
 		k.count = len(turns)
 		if k.count >= chatTimelineMinTurns {
 			k.sig = chatTimelineFingerprint(turns)
 		}
 		return k
 	}, func(k railKey) {
-		if k.count < chatTimelineMinTurns || !cv.usingChatStore() {
+		allMsgs := cv.chatMessages()
+		if k.count < chatTimelineMinTurns || len(allMsgs) == 0 {
 			return
 		}
-		turns := extractChatTurnMarkers(cv.store.State().Messages)
+		turns := extractChatTurnMarkers(allMsgs)
 		if len(turns) < chatTimelineMinTurns {
 			return
 		}
 		// 构造全量消息用户轮次顺序，支持采样模式下把当前视口轮次就近吸附到对应采样刻度。
-		allMsgs := cv.store.State().Messages
 		turnPos := make(map[string]int, len(allMsgs)/2)
 		turnOrder := 0
 		for _, msg := range allMsgs {
@@ -984,6 +985,9 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 				return right
 			}),
 			style.Top(func() float32 {
+				if cv.readOnly {
+					return 16
+				}
 				a.sigs.track()
 				if a.state.SessionButtonsHidden {
 					return 16
@@ -1108,11 +1112,11 @@ func (a *app) jumpToChatTurn(cv *sessionCardView, msgID string) {
 			cv.flashStop = nil
 			if cv.flashMsgID == msgID {
 				cv.flashMsgID = ""
-				a.markCardViewDirty()
+				cv.notifyDirty(a)
 			}
 		})
 	}
-	a.markCardViewDirty()
+	cv.notifyDirty(a)
 }
 
 // chatHasPendingPermissions 报告当前终端是否存在由结构化审批卡承接的挂起权限。

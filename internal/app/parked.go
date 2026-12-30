@@ -72,7 +72,12 @@ func (a *app) previewParked(wsID string, term terminalInfo) {
 	p.cancel = cancel
 	go func() {
 		var d historyDetail
-		err := r.invoke(ctx, "history.show", map[string]any{"session": sid, "context": true}, &d)
+		err := r.invoke(ctx, "history.show", map[string]any{
+			"session":   sid,
+			"context":   true,
+			"chat":      true,
+			"chatLimit": historyChatInitialLimit,
+		}, &d)
 		cancel()
 		if err == nil && d.Context == nil && r.client != nil && !r.client.Remote {
 			value, _ := history.ReadContext(d.Session.Agent, d.Session.Path, d.Session.Model)

@@ -548,11 +548,19 @@ type historyShowParams struct {
 	Tools *bool `json:"tools"`
 	// Context 只在详情需要时读目标会话文件，列表、删除前检查和手机查询不额外读文件。
 	Context bool `json:"context"`
+	// Chat 为真时同步从原会话文件解析结构化消息块（含思考、工具入参/结果、图片引用），供新版只读对话视图渲染。
+	Chat       bool  `json:"chat,omitempty"`
+	ChatLimit  int   `json:"chatLimit,omitempty"`
+	ChatBefore int64 `json:"chatBefore,omitempty"`
 }
 
 type historyShowResult struct {
-	Session  history.Session   `json:"session"`
-	Messages []history.Message `json:"messages"`
+	Session      history.Session       `json:"session"`
+	Messages     []history.Message     `json:"messages"`
+	ChatMessages []history.ChatMessage `json:"chatMessages,omitempty"`
+	ChatBefore   int64                 `json:"chatBeforeOffset,omitempty"`
+	ChatEnd      int64                 `json:"chatEndOffset,omitempty"`
+	ChatHasMore  bool                  `json:"chatHasMore,omitempty"`
 	// Terminal 是正在 posse 里运行这个会话的终端
 	Terminal string           `json:"terminal,omitempty"`
 	Context  *history.Context `json:"context,omitempty"`
@@ -735,6 +743,20 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	idx, _ := d.historyIndex()
+	// 向上翻旧页：仅按文件偏移读取更早一页结构化消息，避免重复扫 SQLite 索引和重算上下文用量。
+	if p.Chat && p.ChatBefore > 0 {
+		page, chatErr := readHistoryChatPage(ctx, idx, s, p.ChatLimit, p.ChatBefore)
+		if chatErr != nil && !errors.Is(chatErr, history.ErrChatNotFound) {
+			return nil, chatErr
+		}
+		return historyShowResult{
+			Session:      s,
+			ChatMessages: page.Messages,
+			ChatBefore:   page.BeforeOffset,
+			ChatEnd:      page.EndOffset,
+			ChatHasMore:  page.HasMore,
+		}, nil
+	}
 	msgs, err := idx.Transcript(ctx, s, history.TranscriptOptions{Tail: p.Tail, NoTools: p.Tools != nil && !*p.Tools})
 	if err != nil {
 		return nil, err
@@ -744,6 +766,14 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 	}
 	d.overlayLiveSessionTitle(&s)
 	res := historyShowResult{Session: s, Messages: msgs}
+	if p.Chat {
+		if page, chatErr := readHistoryChatPage(ctx, idx, s, p.ChatLimit, 0); chatErr == nil && len(page.Messages) > 0 {
+			res.ChatMessages = page.Messages
+			res.ChatBefore = page.BeforeOffset
+			res.ChatEnd = page.EndOffset
+			res.ChatHasMore = page.HasMore
+		}
+	}
 	if p.Context {
 		var value history.Context
 		var ok bool
@@ -760,6 +790,111 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 		res.Terminal = t.ID
 	}
 	return res, nil
+}
+
+const (
+	historyChatDefaultLimit = 200
+	historyChatMaxLimit     = 2000
+	// multiPartOffsetBits 将多段拆分 Codex 会话的 (partIdx+1) 编码在高位、段内字节偏移编码在低 44 位（最大 16TB），
+	// 支持跨越任意数量分段向前翻页而不截断早期分段。
+	multiPartOffsetBits = 44
+	multiPartOffsetMask = (int64(1) << multiPartOffsetBits) - 1
+)
+
+func encodeMultiPartCursor(partIdx int, off int64) int64 {
+	if off < 0 {
+		off = 0
+	}
+	return (int64(partIdx+1) << multiPartOffsetBits) | (off & multiPartOffsetMask)
+}
+
+func decodeMultiPartCursor(cur int64) (partIdx int, off int64, ok bool) {
+	hi := cur >> multiPartOffsetBits
+	if hi <= 0 {
+		return 0, 0, false
+	}
+	return int(hi - 1), cur & multiPartOffsetMask, true
+}
+
+func resolveHistoryPartPaths(ctx context.Context, idx *history.Index, s history.Session) []string {
+	if len(s.Parts) >= 2 {
+		out := make([]string, 0, len(s.Parts))
+		for _, p := range s.Parts {
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+		if len(out) >= 2 {
+			return out
+		}
+	}
+	if idx == nil {
+		return nil
+	}
+	paths, err := idx.ChatPartPaths(ctx, s)
+	if err != nil || len(paths) < 2 {
+		return nil
+	}
+	return paths
+}
+
+func readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Session, limit int, before int64) (history.ChatPage, error) {
+	if limit <= 0 {
+		limit = historyChatDefaultLimit
+	}
+	if limit > historyChatMaxLimit {
+		limit = historyChatMaxLimit
+	}
+	if partPaths := resolveHistoryPartPaths(ctx, idx, s); len(partPaths) >= 2 {
+		startPart := len(partPaths) - 1
+		startOff := int64(0)
+		if before > 0 {
+			pi, off, ok := decodeMultiPartCursor(before)
+			if !ok || pi < 0 || pi >= len(partPaths) {
+				return history.ChatPage{}, nil
+			}
+			startPart, startOff = pi, off
+		}
+		chunks := make([][]history.ChatMessage, startPart+1)
+		rem := limit
+		var nextBefore int64
+		hasMore := false
+		for pi := startPart; pi >= 0 && rem > 0; pi-- {
+			off := int64(0)
+			if pi == startPart {
+				off = startOff
+			}
+			page, perr := history.ReadChatTail(s.Agent, s.ID, partPaths[pi], rem, off)
+			if perr != nil || len(page.Messages) == 0 {
+				continue
+			}
+			prefix := fmt.Sprintf("p%d:", pi)
+			for mi := range page.Messages {
+				page.Messages[mi].ID = prefix + page.Messages[mi].ID
+			}
+			chunks[pi] = page.Messages
+			rem -= len(page.Messages)
+			if page.HasMore && page.BeforeOffset > 0 {
+				hasMore = true
+				nextBefore = encodeMultiPartCursor(pi, page.BeforeOffset)
+				break
+			}
+			if pi > 0 && rem == 0 {
+				hasMore = true
+				nextBefore = encodeMultiPartCursor(pi-1, 0)
+			}
+		}
+		var combined []history.ChatMessage
+		for _, ch := range chunks {
+			combined = append(combined, ch...)
+		}
+		return history.ChatPage{
+			Messages:     combined,
+			BeforeOffset: nextBefore,
+			HasMore:      hasMore,
+		}, nil
+	}
+	return history.ReadChatTail(s.Agent, s.ID, s.Path, limit, before)
 }
 
 // sessionRunning 找正在运行这个 agent 会话的终端，避免同一会话开两个。

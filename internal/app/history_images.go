@@ -11,7 +11,11 @@ import (
 )
 
 func (d *historyDetail) closeImages() {
-	if d != nil && d.imgs != nil {
+	if d == nil {
+		return
+	}
+	d.closeChatView()
+	if d.imgs != nil {
 		d.imgs.close()
 		d.imgs = nil
 	}

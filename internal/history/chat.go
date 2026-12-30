@@ -103,8 +103,12 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 	}
 	defer src.Close()
 	paged := agent == "codex" && codexPaginated(src)
+	if beforeOffset > size {
+		// 文件被重写变短或调用方传入越界偏移时直接返回空页，避免回绕重读文件尾导致新消息被倒插到顶部。
+		return ChatPage{EndOffset: size, HasMore: false}, nil
+	}
 	end := beforeOffset
-	if end <= 0 || end > size {
+	if end <= 0 {
 		end = completeOffsetAt(src, size)
 	}
 	full := &antigravityFull{path: path}

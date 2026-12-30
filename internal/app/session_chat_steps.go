@@ -1292,12 +1292,15 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 		showAll
 	)
 	mode := showFolded
+	isHit := cv.historyHitRowID != "" && cv.historyHitRowID == g.ID
 	if ov, chosen := cv.opened[g.ID]; chosen {
 		if ov {
 			mode = showAll
 		}
 	} else if live {
 		mode = showTail
+	} else if cv.defaultExpandSteps || isHit {
+		mode = showAll
 	}
 
 	label := formatChatStepsSummary(m, g, live)
@@ -1306,6 +1309,7 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 	if cv.chatModel != nil {
 		end, hasEnd = cv.chatModel.TurnEnds[g.ID]
 	}
+	subs := cv.historySubagents[g.ID]
 	hovSig := ui.NewSignal(false)
 	a.transcriptColumn(func() {
 		col := ui.Column().Key("step-grp-"+g.ID).Style(style.Width(style.Fill), style.MinWidth(0))
@@ -1314,58 +1318,70 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 		}
 		col.Children(func() {
 			headBg := style.Transparent
-			if findCurrent {
+			if isHit {
+				headBg = soft(t, p.honey)
+			} else if findCurrent {
 				headBg = chatFindMatchBg(t, p)
 			}
-			head := ui.Row().Key("step-head-"+g.ID).Style(
-				style.AlignSelf(style.Start),
-				style.Height(sz(26)),
-				style.Padding(0, 4, 0, 0),
-				style.Gap(6),
-				style.Radius(rRow),
-				style.Align(style.Center),
-				style.Background(headBg),
-				style.TextColor(style.Palette.TextMuted),
-				style.Hover(style.TextColor(style.Palette.Text)),
-				hoverColorTransition,
-				style.MaxWidth(style.Percent(100)),
-				style.MinWidth(0),
-			).Role(ui.RoleButton).Label(label)
-			head.Children(func() {
-				switch {
-				case live:
-					hexSpinner(fsSmall, style.Palette.Accent, label)
-				case g.PureReasoning:
-					styledIcon(iconSparkles, fsSmall, p.faint)
-				default:
-					styledIcon(iconExtensions, fsSmall, p.faint)
-				}
-				// 不在子文本硬写 TextColor，使父容器 head 的 Hover(TextColor(Text)) 正常生效。
-				ui.Text(label).Style(
-					style.FontSize(fsSmall),
-					style.FontWeight(style.Weight(fwMedium)),
-					style.SingleLine(true),
-					style.Shrink(1),
+			renderHead := func() {
+				head := ui.Row().Key("step-head-"+g.ID).Style(
+					style.AlignSelf(style.Start),
+					style.Height(sz(26)),
+					style.Padding(0, 4, 0, 0),
+					style.Gap(6),
+					style.Radius(rRow),
+					style.Align(style.Center),
+					style.Background(headBg),
+					style.TextColor(style.Palette.TextMuted),
+					style.Hover(style.TextColor(style.Palette.Text)),
+					hoverColorTransition,
+					style.MaxWidth(style.Percent(100)),
 					style.MinWidth(0),
-				)
-				if g.Span > 0 && !live {
-					smallText(formatChatElapsed(g.Span), p.faint, style.FontFeatures("tnum"), style.NoShrink(true))
-				}
-				if g.HasError && !live {
-					styledIcon(iconHexAlert, fsSmall, style.Palette.Danger)
-				}
-				a.chevronIcon("step-chev-"+g.ID, mode != showFolded, fsSmall, p.faint)
-			})
-			head.OnClick(func() {
-				if cv.opened == nil {
-					cv.opened = map[string]bool{}
-				}
-				cv.opened[g.ID] = mode == showFolded
-				if cv.listEl != nil && cv.listEl.Valid() {
-					cv.listEl.HoldPlace()
-				}
-				a.markCardViewDirty()
-			})
+				).Role(ui.RoleButton).Label(label)
+				head.Children(func() {
+					switch {
+					case live:
+						hexSpinner(fsSmall, style.Palette.Accent, label)
+					case g.PureReasoning:
+						styledIcon(iconSparkles, fsSmall, p.faint)
+					default:
+						styledIcon(iconExtensions, fsSmall, p.faint)
+					}
+					// 不在子文本硬写 TextColor，使父容器 head 的 Hover(TextColor(Text)) 正常生效。
+					ui.Text(label).Style(
+						style.FontSize(fsSmall),
+						style.FontWeight(style.Weight(fwMedium)),
+						style.SingleLine(true),
+						style.Shrink(1),
+						style.MinWidth(0),
+					)
+					if g.Span > 0 && !live {
+						smallText(formatChatElapsed(g.Span), p.faint, style.FontFeatures("tnum"), style.NoShrink(true))
+					}
+					if g.HasError && !live {
+						styledIcon(iconHexAlert, fsSmall, style.Palette.Danger)
+					}
+					a.chevronIcon("step-chev-"+g.ID, mode != showFolded, fsSmall, p.faint)
+				})
+				head.OnClick(func() {
+					if cv.opened == nil {
+						cv.opened = map[string]bool{}
+					}
+					cv.opened[g.ID] = mode == showFolded
+					if cv.listEl != nil && cv.listEl.Valid() {
+						cv.listEl.HoldPlace()
+					}
+					cv.notifyDirty(a)
+				})
+			}
+			if len(subs) > 0 && cv.historyDetail != nil {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					renderHead()
+					a.subagentButtons(cv.historyDetail.Session, subs)
+				})
+			} else {
+				renderHead()
+			}
 
 			if mode != showFolded {
 				visible := g.Items
@@ -1437,7 +1453,7 @@ func (a *app) renderChatStepReasoning(termID string, cv *sessionCardView, item c
 				if cv.listEl != nil && cv.listEl.Valid() {
 					cv.listEl.HoldPlace()
 				}
-				a.markCardViewDirty()
+				cv.notifyDirty(a)
 			})
 		}
 		if open {
@@ -1448,10 +1464,10 @@ func (a *app) renderChatStepReasoning(termID string, cv *sessionCardView, item c
 				style.TextColor(style.Palette.TextMuted),
 			).Selectable().Children(func() {
 				mdView{
-					words:    cv.chatFindWords(),
+					words:    cv.effectiveFindWords(),
 					size:     fsSmall,
 					thinRule: true,
-					fileLink: a.chatMarkdownFileLink(termID),
+					fileLink: a.chatMarkdownFileLinkFor(termID, cv),
 					imgs:     a.chatImagesFor(termID, cv),
 				}.page(cv.chatMarkdown(thinkKey, item.Text))
 			})
@@ -1506,7 +1522,7 @@ func (a *app) renderChatStepTool(cv *sessionCardView, item chatStepItem) {
 			if cv.listEl != nil && cv.listEl.Valid() {
 				cv.listEl.HoldPlace()
 			}
-			a.markCardViewDirty()
+			cv.notifyDirty(a)
 		})
 		if open {
 			ui.Column().Key("step-t-det-"+item.ID).Style(
@@ -1948,7 +1964,7 @@ func (a *app) renderChatTurnFooter(termID string, cv *sessionCardView, end chatT
 					if cv.listEl != nil && cv.listEl.Valid() {
 						cv.listEl.HoldPlace()
 					}
-					a.markCardViewDirty()
+					cv.notifyDirty(a)
 				})
 			}
 
@@ -1964,9 +1980,11 @@ func (a *app) renderChatTurnFooter(termID string, cv *sessionCardView, end chatT
 				hoverColorTransition,
 			).Children(func() {
 				if strings.TrimSpace(end.FullText) != "" {
-					chatActionIconButton(iconReply, m.ChatActionQuote(), p.faint).Key("turn-quote-" + end.TurnID).OnClick(func() {
-						a.addChatQuote(termID, cv, end.FullText)
-					})
+					if !cv.readOnly {
+						chatActionIconButton(iconReply, m.ChatActionQuote(), p.faint).Key("turn-quote-" + end.TurnID).OnClick(func() {
+							a.addChatQuote(termID, cv, end.FullText)
+						})
+					}
 					ui.DynamicOn(func() bool {
 						return cv.copiedSig != nil && cv.copiedSig.Get() == copyKey
 					}, func(copied bool) {
@@ -2008,6 +2026,8 @@ func (a *app) renderChatChangedFilesCard(termID string, cv *sessionCardView, tur
 		cwd = w.Path
 	} else if t != nil {
 		cwd = t.Dir
+	} else if cv != nil {
+		cwd = cv.historyBaseDir()
 	}
 
 	ui.Column().Key("chg-card-"+turnID).Style(
@@ -2067,12 +2087,12 @@ func (a *app) renderChatChangedFilesCard(termID string, cv *sessionCardView, tur
 						if cv.listEl != nil && cv.listEl.Valid() {
 							cv.listEl.HoldPlace()
 						}
-						a.markCardViewDirty()
+						cv.notifyDirty(a)
 					})
 
-					if abs := a.resolveChatFilePath(termID, file.Path); abs != "" {
+					if abs := a.resolveChatFilePathFor(termID, cv, file.Path); abs != "" {
 						chatActionIconButton(iconOpen, m.ChatOpenFile(), p.faint).Key("chg-open-" + strconv.Itoa(i)).OnClick(func() {
-							a.openChangedChatFile(termID, abs, file.FirstLine)
+							a.openChangedChatFileFor(termID, cv, abs, file.FirstLine)
 						})
 					}
 				})
@@ -2092,17 +2112,23 @@ func (a *app) renderChatChangedFilesCard(termID string, cv *sessionCardView, tur
 }
 
 func (a *app) resolveChatFilePath(termID, p string) string {
+	return a.resolveChatFilePathFor(termID, nil, p)
+}
+
+func (a *app) resolveChatFilePathFor(termID string, cv *sessionCardView, p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return ""
 	}
 	w, t := a.findTerminal(termID)
-	// 优先以终端实际工作目录解析相对路径，子包终端不再误落到仓库根；构建期不做同步 os.Stat。
+	// 优先以终端实际工作目录解析相对路径，子包终端不再误落到仓库根；只读历史视图回退会话记录的 Cwd。
 	baseDir := ""
 	if t != nil && t.Dir != "" {
 		baseDir = t.Dir
 	} else if w != nil && w.Path != "" {
 		baseDir = w.Path
+	} else if cv != nil {
+		baseDir = cv.historyBaseDir()
 	}
 	if !filepath.IsAbs(p) && baseDir != "" {
 		p = filepath.Join(baseDir, p)
@@ -2112,6 +2138,9 @@ func (a *app) resolveChatFilePath(termID, p string) string {
 		return ""
 	}
 	if a.remoteHost() {
+		if w == nil {
+			w = a.workspaceContainingPath(p)
+		}
 		if w == nil || w.Path == "" {
 			return ""
 		}
@@ -2122,7 +2151,28 @@ func (a *app) resolveChatFilePath(termID, p string) string {
 	return p
 }
 
+func (a *app) workspaceContainingPath(absPath string) *workspace {
+	absPath = filepath.Clean(absPath)
+	var best *workspace
+	bestLen := -1
+	for i := range a.workspaces {
+		w := &a.workspaces[i]
+		if w.Path == "" {
+			continue
+		}
+		if _, ok := relInside(w.Path, absPath); ok && len(w.Path) > bestLen {
+			best = w
+			bestLen = len(w.Path)
+		}
+	}
+	return best
+}
+
 func (a *app) openChangedChatFile(termID, absPath string, line int) {
+	a.openChangedChatFileFor(termID, nil, absPath, line)
+}
+
+func (a *app) openChangedChatFileFor(termID string, cv *sessionCardView, absPath string, line int) {
 	w, _ := a.findTerminal(termID)
 	if absPath == "" {
 		return
@@ -2131,6 +2181,31 @@ func (a *app) openChangedChatFile(termID, absPath string, line int) {
 	if w != nil && w.Path != "" {
 		if _, ok := relInside(w.Path, absPath); ok {
 			a.openFileFrom(w, absPath, line, [2]int{}, termID)
+			return
+		}
+	}
+	if w == nil {
+		if targetW := a.workspaceContainingPath(absPath); targetW != nil {
+			// 在讨论室/机器人页面查看关联工作区的历史子标签时，直接把文件挂入当前讨论室标签条，不强行跳出讨论室。
+			if roomKey := a.activeDiscKey(); roomKey != "" {
+				var discWS *workspace
+				if st := a.disc.tabStates[roomKey]; st != nil {
+					if sub, ok := a.activeDiscSubTab(st); ok && sub.wsID != "" {
+						discWS = a.workspace(sub.wsID)
+					}
+				}
+				if discWS == nil {
+					discWS = a.discWorkspaceObj(a.discDetailFor(roomKey))
+				}
+				if discWS != nil && discWS.ID == targetW.ID {
+					a.openFileFrom(targetW, absPath, line, [2]int{}, "")
+					a.markDirty()
+					return
+				}
+			}
+			a.focusWorkspaceSurface(targetW)
+			a.openFileFrom(targetW, absPath, line, [2]int{}, "")
+			a.markDirty()
 			return
 		}
 	}
