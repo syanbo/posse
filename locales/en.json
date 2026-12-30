@@ -16145,10 +16145,6 @@
       }
     }
   },
-  "chatViewToggleLabel": "Session view",
-  "@chatViewToggleLabel": {
-    "description": "Accessibility label for the Chat / Terminal segmented view toggle in the tab bar."
-  },
   "chatStepsThoughtFor": "Thought for {duration}",
   "@chatStepsThoughtFor": {
     "description": "Collapsed thinking summary with elapsed duration.",

@@ -120,27 +120,29 @@ func TestSessionCardToggleShortcutAndButtonKeepsTermView(t *testing.T) {
 		t.Fatalf("window ⇧⌘J flip back bumped global rev: %d -> %d", beforeRev, got)
 	}
 
-	// 3. 点顶栏右侧「对话 | 终端」滑块切到 B 面，再点「终端」回到 A 面
+	// 3. 点右侧竖排会话按钮栏第一颗翻转按钮切到 B 面，再点同一入口切回 A 面
 	m := locales.In("zh-Hans")
-	rCardBtn, ok := tt.Find(m.CardViewTabChat())
+	flipToCardLabel := a.withKey(m.CardFlipToCards(), "toggleCardView")
+	flipToTermLabel := a.withKey(m.CardFlipToTerminal(), "toggleCardView")
+	rCardBtn, ok := tt.Find(flipToCardLabel)
 	if !ok {
-		t.Fatalf("top bar Chat toggle missing on A-side (texts=%v)", tt.Texts())
+		t.Fatalf("right sessionButtons card-flip missing on A-side (texts=%v)", tt.Texts())
 	}
-	if rCardBtn.X < 900 || rCardBtn.Y > 60 {
-		t.Fatalf("Chat toggle should sit in top-right tab bar, got %+v", rCardBtn)
+	if rCardBtn.X < 1000 || rCardBtn.Y < 40 {
+		t.Fatalf("card-flip should sit in right-side sessionButtons rail, got %+v", rCardBtn)
 	}
-	if err := tt.Click(m.CardViewTabChat()); err != nil {
-		t.Fatalf("click top bar Chat toggle: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click(flipToCardLabel); err != nil {
+		t.Fatalf("click card-flip button: %v (texts=%v)", err, tt.Texts())
 	}
-	waitCard(t, a, tt, "B-side loaded via top bar Chat toggle", func() bool {
+	waitCard(t, a, tt, "B-side loaded via card-flip", func() bool {
 		return a.isCardMode("t1") && tt.HasText("帮我检查构建状态")
 	})
 	if a.panes[0] != origView || a.panes[0].term != origTerm {
-		t.Fatal("top bar Chat toggle replaced termView")
+		t.Fatal("card-flip button replaced termView")
 	}
-	rBackBtn, ok := tt.Find(m.CardViewTabTerminal())
-	if !ok || rBackBtn.X < 900 || rBackBtn.Y > 60 {
-		t.Fatalf("B-side Terminal toggle should sit in top-right tab bar, ok=%v rect=%+v", ok, rBackBtn)
+	rBackBtn, ok := tt.Find(flipToTermLabel)
+	if !ok || rBackBtn.X < 1000 || rBackBtn.Y < 40 {
+		t.Fatalf("B-side card-flip back-to-terminal missing in right rail, ok=%v rect=%+v", ok, rBackBtn)
 	}
 
 	// 切到 t2 后，t1 的 B 面记忆仍保留，t2 默认仍在 A 面
@@ -154,14 +156,14 @@ func TestSessionCardToggleShortcutAndButtonKeepsTermView(t *testing.T) {
 		t.Fatal("t1 cardMode memory should survive tab switch")
 	}
 
-	// 切回 t1 自动恢复 B 面，再点顶栏「终端」回到 A 面
+	// 切回 t1 自动恢复 B 面，再点右侧翻转按钮回到 A 面
 	a.selectKey(w, "t1", true)
 	a.markDirty()
 	waitCard(t, a, tt, "t1 restored to B-side", func() bool {
 		return tt.HasText("构建全部通过。")
 	})
-	if err := tt.Click(m.CardViewTabTerminal()); err != nil {
-		t.Fatalf("click top bar Terminal toggle: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click(flipToTermLabel); err != nil {
+		t.Fatalf("click card-flip back to terminal: %v (texts=%v)", err, tt.Texts())
 	}
 	settle(tt)
 	if a.isCardMode("t1") {
@@ -250,12 +252,12 @@ func TestSessionCardTranscriptFoldRefreshAndScroll(t *testing.T) {
 	cv := a.cardViews["t1"]
 	m := locales.In("zh-Hans")
 
-	// 底部 WorkingBar 展示工作中状态，顶部标签栏展示「对话 | 终端」切换开关
+	// 底部 WorkingBar 展示工作中状态，右侧会话胶囊第一颗展示返回终端翻转按钮
 	if !tt.HasText(m.CardStatusWorking()) {
 		t.Fatalf("expected working status in working bar, texts=%v", tt.Texts())
 	}
-	if !tt.HasText(m.CardViewTabChat()) || !tt.HasText(m.CardViewTabTerminal()) {
-		t.Fatalf("expected top tab bar view toggle, texts=%v", tt.Texts())
+	if _, ok := tt.Find(a.withKey(m.CardFlipToTerminal(), "toggleCardView")); !ok {
+		t.Fatalf("expected right sessionButtons back-to-terminal button")
 	}
 
 	// 滚到顶部，让用户提问、折叠工具调用组与代码块进入视野
@@ -551,10 +553,10 @@ func TestSessionCardEmptyAndShellDegradation(t *testing.T) {
 	}, 1200, 760)
 	settle(tt)
 
-	// 1. 纯 shell 终端：不渲染顶栏「对话 | 终端」切换，按 ⇧⌘J 保持 A 面
+	// 1. 纯 shell 终端：不渲染右侧卡片翻转按钮，按 ⇧⌘J 保持 A 面
 	m := locales.In("zh-Hans")
-	if _, ok := tt.Find(m.ChatViewToggleLabel()); ok {
-		t.Fatal("plain shell terminal should not render top bar view toggle")
+	if _, ok := tt.Find(a.withKey(m.CardFlipToCards(), "toggleCardView")); ok {
+		t.Fatal("plain shell terminal should not render card-flip button")
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyJ)
 	settle(tt)

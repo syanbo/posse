@@ -52289,24 +52289,6 @@ func (msgs Messages) ChatTimelineTurnLabel(index int, preview string) string {
 	return Catalog.Format(msgs.locale, "chatTimelineTurnLabel", map[string]any{"index": index, "preview": preview})
 }
 
-// ChatViewToggleLabel says "Session view"
-// in the language the app shows.
-//
-// Accessibility label for the Chat / Terminal segmented view toggle in the
-// tab bar.
-func ChatViewToggleLabel() string {
-	return Catalog.Say("chatViewToggleLabel", nil)
-}
-
-// ChatViewToggleLabel says "Session view"
-// in the language of msgs.
-//
-// Accessibility label for the Chat / Terminal segmented view toggle in the
-// tab bar.
-func (msgs Messages) ChatViewToggleLabel() string {
-	return Catalog.Format(msgs.locale, "chatViewToggleLabel", nil)
-}
-
 // ChatStepsThoughtFor says "Thought for {duration}"
 // in the language the app shows.
 //

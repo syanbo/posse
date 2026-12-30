@@ -90,7 +90,7 @@ func TestSessionChatM6ShowcaseShots(t *testing.T) {
 	a.roles.loaded = true
 	a.lark.loaded = true
 	a.state.DefaultSessionView = sessionViewChat
-	a.state.SessionButtonsHidden = true
+	a.state.SessionButtonsHidden = false
 	w := &a.workspaces[0]
 	w.Name = "posse"
 	w.Path = wsDir
@@ -309,7 +309,7 @@ func TestSessionChatM6ShortWindowComposerUnclippedAndFindThemeFocus(t *testing.T
 	a.roles.loaded = true
 	a.lark.loaded = true
 	a.state.DefaultSessionView = sessionViewChat
-	a.state.SessionButtonsHidden = true
+	a.state.SessionButtonsHidden = false
 	w := &a.workspaces[0]
 	w.Terminals = []terminalInfo{
 		{ID: "t1", WorkspaceID: w.ID, Agent: "codex", Title: "Codex", Running: true, Dir: w.Path, AgentState: &agentState{Status: agent.StatusIdle, SessionID: "sess-m6-short"}},

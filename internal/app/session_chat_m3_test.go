@@ -420,7 +420,8 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 	a.setCardMode("t1", true)
 	m := locales.In("zh-Hans")
 	waitCard(t, a, tt, "M3 overlays base loaded", func() bool {
-		return tt.HasText("第二轮答复") && tt.HasText(m.CardViewTabTerminal())
+		_, hasFlipBack := tt.Find(a.withKey(m.CardFlipToTerminal(), "toggleCardView"))
+		return tt.HasText("第二轮答复") && hasFlipBack
 	})
 	waitCond(t, "M3 overlay subscriber connected", func() bool {
 		srv.mu.Lock()
@@ -570,16 +571,16 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 		}
 	}
 
-	// 6. 点击顶部胶囊「终端」分段按钮一键切回 A 面且不销毁底层 termView
-	if err := tt.Click(m.CardViewTabTerminal()); err != nil {
-		t.Fatalf("click top segmented Terminal button: %v", err)
+	// 6. 点击右侧会话胶囊第一颗翻转按钮一键切回 A 面且不销毁底层 termView
+	if err := tt.Click(a.withKey(m.CardFlipToTerminal(), "toggleCardView")); err != nil {
+		t.Fatalf("click right rail back-to-terminal button: %v", err)
 	}
 	settle(tt)
 	if a.isCardMode("t1") {
-		t.Fatal("top segmented Terminal toggle did not switch back to terminal")
+		t.Fatal("card-flip back-to-terminal button did not switch back to terminal")
 	}
 	if a.panes[0] != v1 {
-		t.Fatal("top segmented Terminal toggle recreated termView")
+		t.Fatal("card-flip back-to-terminal button recreated termView")
 	}
 
 	// 7. 设置页「默认会话视图」分段控件切换 DefaultSessionView

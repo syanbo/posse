@@ -27,52 +27,6 @@ const (
 	chatFlashHighlightDur = 1800 * time.Millisecond
 )
 
-// paneCardModeToggle 在分栏标签栏右侧渲染「对话 | 终端」中性滑块切换，取代覆盖正文顶部的悬浮状态胶囊。
-// 独立订阅 cardModeSig、主题与语言，切视图时不触发布局整树重建。
-func (a *app) paneCardModeToggle(termID string, compact bool) {
-	c := ui.Current()
-	type toggleKey struct {
-		inChat  bool
-		compact bool
-		theme   *ui.Theme
-		locale  string
-	}
-	ui.DynamicOn(func() toggleKey {
-		a.sigs.cardModeSig().Get()
-		return toggleKey{
-			inChat:  a.isCardMode(termID),
-			compact: compact,
-			theme:   currentTheme(c),
-			locale:  c.Locale(),
-		}
-	}, func(k toggleKey) {
-		m := L()
-		chatTip := a.withKey(m.CardFlipToCards(), "toggleCardView")
-		termTip := a.withKey(m.CardFlipToTerminal(), "toggleCardView")
-		chatViewTogglePill(
-			"pane-view-seg:"+termID,
-			k.inChat,
-			k.compact,
-			m.CardViewTabChat(),
-			m.CardViewTabTerminal(),
-			m.ChatViewToggleLabel(),
-			chatTip,
-			termTip,
-			func(wantChat bool) {
-				if wantChat == k.inChat {
-					return
-				}
-				if col := a.colOf(termID); col >= 0 && len(a.cols) >= 2 && col != a.pane {
-					if curW := a.workspace(a.selected); curW != nil {
-						a.focusColumn(curW, col, false)
-					}
-				}
-				a.setCardMode(termID, wantChat)
-			},
-		)
-	})
-}
-
 // --- WorkingBar 运行态玻璃胶囊（紧贴 Composer 正上方，统一承载活动短句、实时跳表与轻量停止钮）
 
 func (a *app) chatWorkingBar(c *ui.Context, termID string, cv *sessionCardView) {

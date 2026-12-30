@@ -1814,74 +1814,6 @@ func chatGhostStopButton(label string, stopping bool) ui.Element {
 	return pressable(btn)
 }
 
-// chatViewTogglePill 是标签栏右侧的轻量中性「对话 | 终端」分段开关，对齐 Alma 顶栏中性滑块观感；
-// 窄分栏下自动降级为紧凑双图标分段，避免把标签滚动区挤到零宽。
-func chatViewTogglePill(key string, inChat, compact bool, chatLabel, termLabel, groupLabel, chatTip, termTip string, onSelect func(chat bool)) ui.Element {
-	t, p := curPalette()
-	trackH := sz(26)
-	segH := sz(22)
-	thumbBg := p.raised
-	if t.Dark {
-		thumbBg = p.fillHi
-	}
-	row := ui.Row().Key(key).Style(
-		style.Height(trackH),
-		style.Padding(2),
-		style.Gap(2),
-		style.Radius(rControl),
-		style.Background(p.wash),
-		style.Align(style.Center),
-		style.NoShrink(true),
-	).Role(ui.RoleRadioGroup).Label(groupLabel)
-	row.Children(func() {
-		makeSeg := func(segKey string, ic *ui.SVG, lbl, tip string, active, targetChat bool) {
-			bg := style.Transparent
-			fg := style.Palette.TextMuted
-			fw := fwBody
-			if active {
-				bg = thumbBg
-				fg = style.Palette.Text
-				fw = fwMedium
-			}
-			padX := float32(8)
-			if compact {
-				padX = 6
-			}
-			b := ui.Row().Key(segKey).Style(
-				style.Height(segH),
-				style.Padding(0, padX),
-				style.Radius(rRow),
-				style.Align(style.Center),
-				style.Justify(style.Center),
-				style.Background(bg),
-				style.TextColor(fg),
-				hoverColorTransition,
-			).Role(ui.RoleRadio).Checked(active).Label(lbl).Tooltip(tip)
-			if !active {
-				b.Style(style.Hover(style.TextColor(style.Palette.Text)))
-			}
-			if active && !t.Dark {
-				elevCard(b)
-			}
-			b.Children(func() {
-				if compact {
-					ui.Icon(ic).Style(style.FontSize(fsSmall), style.NoShrink(true))
-				} else {
-					ui.Text(lbl).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.NoShrink(true))
-				}
-			})
-			pressable(b).OnClick(func() {
-				if onSelect != nil {
-					onSelect(targetChat)
-				}
-			})
-		}
-		makeSeg("seg-chat", iconChat, chatLabel, chatTip, inChat, true)
-		makeSeg("seg-term", iconTerminal, termLabel, termTip, !inChat, false)
-	})
-	return row
-}
-
 // chatActionIconButton 是轮次尾注与用户气泡悬停操作栏使用的极简圆形图标按钮。
 func chatActionIconButton(ic *ui.SVG, label string, col style.Color) ui.Element {
 	_, p := curPalette()
@@ -1912,7 +1844,7 @@ const (
 	chatDiffLineNumWidth     = 44
 	chatPermCmdFoldLines     = 12
 	chatTimelineTickHeight   = 2
-	chatTimelineRailTop      = 180
+	chatTimelineRailTop      = 216
 	chatTimelineRailBottom   = 32
 	chatTimelinePreviewWidth = 248
 	chatTermPeekWidth        = 640

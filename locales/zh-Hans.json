@@ -3143,7 +3143,6 @@
   "chatPermAllowSessionDetail": "本会话后续匹配「{rule}」自动放行",
   "chatPermDenyDetail": "中止该工具调用并返回给模型处理",
   "chatTimelineTurnLabel": "第 {index} 轮：{preview}",
-  "chatViewToggleLabel": "会话视图",
   "chatStepsThoughtFor": "思考了 {duration}",
   "chatStepsThinking": "思考中",
   "chatStepsRanCommand": "运行 {count} 条命令",

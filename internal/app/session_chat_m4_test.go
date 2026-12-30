@@ -197,12 +197,13 @@ func TestSessionChatM4StepTimelineTurnFooterWorkingBarAndTabToggle(t *testing.T)
 	settle(tt)
 
 	m := locales.In("zh-Hans")
-	// 1. A 面终端顶栏即展示「对话 | 终端」中性切换，点击「对话」直接进入 B 面
-	if !tt.HasText(m.CardViewTabChat()) || !tt.HasText(m.CardViewTabTerminal()) {
-		t.Fatalf("expected top bar Chat/Terminal toggle in terminal view, texts=%v", tt.Texts())
+	// 1. A 面右侧会话胶囊第一颗展示翻转入口，点击直接进入 B 面
+	flipToCardLabel := a.withKey(m.CardFlipToCards(), "toggleCardView")
+	if _, ok := tt.Find(flipToCardLabel); !ok {
+		t.Fatalf("expected right sessionButtons card-flip button in terminal view")
 	}
-	if err := tt.Click(m.CardViewTabChat()); err != nil {
-		t.Fatalf("click tab bar Chat button: %v", err)
+	if err := tt.Click(flipToCardLabel); err != nil {
+		t.Fatalf("click card-flip button: %v", err)
 	}
 	waitCard(t, a, tt, "M4 chat view loaded", func() bool {
 		return tt.HasText("已更新 demo.go 返回值。") && tt.HasText("+3") && tt.HasText("−1") && tt.HasText(m.ChatWorkedFor("22s"))
