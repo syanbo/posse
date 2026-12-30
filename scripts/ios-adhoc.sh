@@ -2,24 +2,119 @@
 # 发布 iOS 的 Ad Hoc 安装包：打 ipa，连同安装清单、安装页和 latest.json 传到 R2，
 # 在 iPhone 的 Safari 里打开 https://posse.shaoyan.uk/ios/index.html 点安装；装过的 App 读 latest.json 在首页提示更新。
 #
-#   scripts/ios-adhoc.sh 0.1.1   先在 mobile/CHANGELOG.md 写好 "## 0.1.1" 一节（可以不提交），脚本把版本号写进
-#                                mobile/pubspec.yaml，连同 CHANGELOG 提交成 chore(release): 发布 iOS 0.1.1，再打包上传
-#   scripts/ios-adhoc.sh         CHANGELOG 最上面一节的版本和 pubspec.yaml 不同时发这一版（同上，提交后打包上传）；
-#                                相同时不改版本，按现在的版本重新打包上传（登记了新设备、上传失败后重跑）
+#   scripts/ios-adhoc.sh 0.1.1          先在 mobile/CHANGELOG.md 写好 "## 0.1.1" 一节（可以不提交），脚本把版本号写进
+#                                       mobile/pubspec.yaml，连同 CHANGELOG 提交成 chore(release): 发布 iOS 0.1.1，再打包上传
+#   scripts/ios-adhoc.sh                CHANGELOG 最上面一节的版本和 pubspec.yaml 不同时发这一版（同上，提交后打包上传）；
+#                                       相同时不改版本，按现在的版本重新打包上传（登记了新设备、上传失败后重跑）
+#   scripts/ios-adhoc.sh --ci [0.1.1]   CI 只读模式：不改文件也不提交，校验 pubspec.yaml 与 CHANGELOG.md 版本一致后打包上传
+#   scripts/ios-adhoc.sh --no-upload    仅打包与校验产物，不检查或上传 R2
 #
 # 只有在开发者账号里登记过 UDID 的设备装得上：Ad Hoc 描述文件打包时列进这些设备，
 # 新设备登记后要重新运行。构建号取提交数加 8，iOS 按构建号覆盖安装、不清数据，App 也按构建号判断有没有新版本。
+# 无 Apple ID 登录模式：配置 ASC_API_KEY_PATH / ASC_API_KEY_ID / ASC_API_ISSUER_ID（或 ~/Library/Application Support/Posse/asc.env）
+# 改走 xcodebuild archive + -exportArchive 的 App Store Connect API Key 自动拉取描述文件。
+# R2 上传模式：配置 R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY 与 R2_ACCOUNT_ID（或 R2_ENDPOINT，亦支持 ~/Library/Application Support/Posse/r2.env）
+# 自动改走纯 Go tools/r2upload 并发直传，否则回退 wrangler。
 set -eu
 cd "$(dirname "$0")/.."
 export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 
+ci_mode=0
+if [ "${CI:-}" = "true" ] || [ "${POSSE_IOS_CI:-0}" = "1" ]; then
+	ci_mode=1
+fi
+no_upload=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--ci)
+		ci_mode=1
+		shift
+		;;
+	--no-upload)
+		no_upload=1
+		shift
+		;;
+	--)
+		shift
+		break
+		;;
+	-*)
+		echo "未知选项：$1" >&2
+		exit 1
+		;;
+	*)
+		break
+		;;
+	esac
+done
+if [ $# -gt 1 ]; then
+	echo "用法：$0 [--ci] [--no-upload] [版本号]" >&2
+	exit 1
+fi
+
 bucket=posse-updates
 prefix=ios
 base=$(plutil -extract updates.url raw mygo.json)/$prefix
-wrangler() { npx --yes wrangler@4 "$@"; }
 changelog=mobile/CHANGELOG.md
 # 要求 iOS 27.1+ SDK：旧 SDK 打出的包在 iPhone Duo 展开内屏时会落入兼容窗口
 min_ios_sdk=27.1
+
+work_dir=$(mktemp -d)
+cleanup() {
+	rm -rf "$work_dir"
+}
+trap cleanup EXIT
+
+run_flutter() {
+	if [ -n "${FLUTTER_BIN:-}" ]; then
+		"$FLUTTER_BIN" "$@"
+	elif command -v fvm >/dev/null 2>&1; then
+		fvm flutter "$@"
+	else
+		flutter "$@"
+	fi
+}
+
+# 可选加载本机 R2 S3 凭证文件（不入库）：配置后改走纯 Go 并发直传，免除 CI 登录 wrangler
+r2_env="${POSSE_R2_ENV:-$HOME/Library/Application Support/Posse/r2.env}"
+if [ -z "${R2_ACCESS_KEY_ID:-}" ] && [ -f "$r2_env" ]; then
+	set -a
+	# shellcheck disable=SC1090
+	. "$r2_env"
+	set +a
+fi
+
+r2_mode=wrangler
+if [ -n "${R2_ACCESS_KEY_ID:-}" ] && [ -n "${R2_SECRET_ACCESS_KEY:-}" ] && { [ -n "${R2_ENDPOINT:-}" ] || [ -n "${R2_ACCOUNT_ID:-}" ]; }; then
+	r2_mode=s3
+fi
+
+wrangler() { npx --yes wrangler@4 "$@"; }
+
+# 可选加载本机 App Store Connect API Key 配置（不入库）：配置后无需本机 Xcode 登录 Apple ID
+asc_env="${POSSE_ASC_ENV:-$HOME/Library/Application Support/Posse/asc.env}"
+if [ -z "${ASC_API_KEY_ID:-}" ] && [ -f "$asc_env" ]; then
+	set -a
+	# shellcheck disable=SC1090
+	. "$asc_env"
+	set +a
+fi
+
+asc_mode=0
+if [ -n "${ASC_API_KEY_PATH:-}" ] || [ -n "${ASC_API_KEY_ID:-}" ] || [ -n "${ASC_API_ISSUER_ID:-}" ]; then
+	if [ -z "${ASC_API_KEY_PATH:-}" ] || [ -z "${ASC_API_KEY_ID:-}" ] || [ -z "${ASC_API_ISSUER_ID:-}" ]; then
+		echo "ASC_API_KEY_PATH、ASC_API_KEY_ID、ASC_API_ISSUER_ID 必须同时配置" >&2
+		exit 1
+	fi
+	if [ ! -f "$ASC_API_KEY_PATH" ]; then
+		echo "ASC_API_KEY_PATH 文件不存在：$ASC_API_KEY_PATH" >&2
+		exit 1
+	fi
+	# xcodebuild -authenticationKeyPath 要求绝对路径
+	asc_key_abs="$(cd "$(dirname "$ASC_API_KEY_PATH")" && pwd)/$(basename "$ASC_API_KEY_PATH")"
+	asc_mode=1
+fi
+
 sdk_ge() { # sdk_ge <当前版本> <最低版本>：先验严格数字格式，再按段逐位比较
 	awk -v a="$1" -v b="$2" 'BEGIN {
 		if (a !~ /^[0-9]+(\.[0-9]+)*$/ || b !~ /^[0-9]+(\.[0-9]+)*$/) exit 1
@@ -79,43 +174,75 @@ else
 	fi
 fi
 
-# 先查登录再提交版本号，免得提交了传不上去
-if ! wrangler whoami >/dev/null 2>&1; then
-	echo "wrangler 没有登录：先运行 npx wrangler login" >&2
-	exit 1
-fi
-
-# 写了新一节的 CHANGELOG 就是要发新版，不带版本号也照这一节升，免得只换了构建号、版本号没动
-if [ $# -eq 0 ]; then
-	latest=$(sed -n 's/^## \([0-9][0-9.]*\)$/\1/p' "$changelog" | head -n 1)
-	if [ -n "$latest" ] && ! grep -q "^version: $latest+" mobile/pubspec.yaml; then
-		set -- "$latest"
+# 先查上传凭证再打包/提交，免得编完或提交了传不上去
+r2upload_bin="$work_dir/r2upload"
+if [ "$no_upload" -eq 0 ]; then
+	if [ "$r2_mode" = "s3" ]; then
+		go build -o "$r2upload_bin" ./tools/r2upload
+		if ! "$r2upload_bin" --bucket "$bucket" --check; then
+			echo "R2 S3 凭证或存储桶 ${bucket} 校验失败" >&2
+			exit 1
+		fi
+	else
+		if ! wrangler whoami >/dev/null 2>&1; then
+			echo "wrangler 没有登录：先运行 npx wrangler login（或配置 R2 S3 凭证）" >&2
+			exit 1
+		fi
 	fi
 fi
-if [ $# -gt 0 ]; then
-	version=$1
-	# 只允许 CHANGELOG 没提交：它和版本号放在同一个提交里；包外的改动（电脑端）不管
-	if [ -n "$(git status --porcelain -- mobile internal/mquic internal/tslink | grep -v " $changelog\$" || true)" ]; then
-		echo "mobile、internal/mquic 或 internal/tslink 除了 CHANGELOG.md 还有未提交的改动，先提交再发布" >&2
+
+pubspec_version=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' mobile/pubspec.yaml)
+if [ "$ci_mode" -eq 1 ]; then
+	if [ $# -gt 0 ]; then
+		version=$1
+		if [ "$version" != "$pubspec_version" ]; then
+			echo "CI 模式要求 mobile/pubspec.yaml 版本（${pubspec_version:-未知}）与目标版本（${version}）一致，请先更新并提交再打 tag" >&2
+			exit 1
+		fi
+	else
+		version=$pubspec_version
+	fi
+	if [ -z "$version" ]; then
+		echo "无法从 mobile/pubspec.yaml 读取版本号" >&2
+		exit 1
+	fi
+	if ! grep -q "^## $version\$" "$changelog"; then
+		echo "$changelog 里没有 \"## $version\" 一节：它是 App 里提示更新时显示的更新内容" >&2
 		exit 1
 	fi
 else
-	version=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' mobile/pubspec.yaml)
-fi
-if ! grep -q "^## $version\$" "$changelog"; then
-	echo "$changelog 里没有 \"## $version\" 一节：它是 App 里提示更新时显示的更新内容" >&2
-	exit 1
-fi
-if [ $# -gt 0 ] && ! grep -q "^version: $version+" mobile/pubspec.yaml; then
-	sed -i '' "s/^version: .*/version: $version+1/" mobile/pubspec.yaml
-	git add mobile/pubspec.yaml "$changelog"
-	git commit -q -m "chore(release): 发布 iOS $version" -- mobile/pubspec.yaml "$changelog"
+	# 写了新一节的 CHANGELOG 就是要发新版，不带版本号也照这一节升，免得只换了构建号、版本号没动
+	if [ $# -eq 0 ]; then
+		latest=$(sed -n 's/^## \([0-9][0-9.]*\)$/\1/p' "$changelog" | head -n 1)
+		if [ -n "$latest" ] && ! grep -q "^version: $latest+" mobile/pubspec.yaml; then
+			set -- "$latest"
+		fi
+	fi
+	if [ $# -gt 0 ]; then
+		version=$1
+		# 只允许 CHANGELOG 没提交：它和版本号放在同一个提交里；包外的改动（电脑端）不管
+		if [ -n "$(git status --porcelain -- mobile internal/mquic internal/tslink | grep -v " $changelog\$" || true)" ]; then
+			echo "mobile、internal/mquic 或 internal/tslink 除了 CHANGELOG.md 还有未提交的改动，先提交再发布" >&2
+			exit 1
+		fi
+	else
+		version=$pubspec_version
+	fi
+	if ! grep -q "^## $version\$" "$changelog"; then
+		echo "$changelog 里没有 \"## $version\" 一节：它是 App 里提示更新时显示的更新内容" >&2
+		exit 1
+	fi
+	if [ $# -gt 0 ] && ! grep -q "^version: $version+" mobile/pubspec.yaml; then
+		sed -i '' "s/^version: .*/version: $version+1/" mobile/pubspec.yaml
+		git add mobile/pubspec.yaml "$changelog"
+		git commit -q -m "chore(release): 发布 iOS $version" -- mobile/pubspec.yaml "$changelog"
+	fi
 fi
 
 bundle=$(grep -m1 'PRODUCT_BUNDLE_IDENTIFIER = ' mobile/ios/Runner.xcodeproj/project.pbxproj | sed 's/.*= \(.*\);/\1/')
 # 构建号是提交数加 8：开源前把历史捋直去掉了 8 个合并提交，加回来让构建号接着 670 往上，已装的 App 才认得出新版
 build=$(($(git rev-list --count HEAD) + 8))
-if [ -n "$(git status --porcelain -- mobile internal/mquic internal/tslink)" ]; then
+if [ "$ci_mode" -eq 0 ] && [ -n "$(git status --porcelain -- mobile internal/mquic internal/tslink)" ]; then
 	echo "注意：mobile、internal/mquic 或 internal/tslink 有未提交的改动，会一起打进包里" >&2
 fi
 # 这一版的更新内容：CHANGELOG 里 "## 版本" 下面的列表，一条一项（续行接到上一条后面）
@@ -136,18 +263,52 @@ notes=$(notes_of "")
 notes_en=$(notes_of English)
 
 out=build/ios-adhoc
-rm -rf "$out" mobile/build/ios/ipa
+rm -rf "$out" mobile/build/ios/ipa mobile/build/ios/archive/Runner.xcarchive
 mkdir -p "$out"
-(cd mobile && fvm flutter build ipa --release --build-number="$build" --export-options-plist=ios/ExportOptions-adhoc.plist \
-	--dart-define=POSSE_VERSION="$version" --dart-define=POSSE_BUILD="$build")
+if [ "$asc_mode" -eq 1 ]; then
+	# flutter build ipa 不透传 xcodebuild API Key 参数；且 --no-codesign 归档再重签容易丢失推送与 App Group entitlements。
+	# 先生成 Generated.xcconfig 与 Dart defines，再直接用 xcodebuild 带 API Key 完成签名归档与 Ad Hoc 导出。
+	(cd mobile && run_flutter build ios --release --config-only --build-number="$build" \
+		--dart-define=POSSE_VERSION="$version" --dart-define=POSSE_BUILD="$build")
+	archive_path="$(pwd)/mobile/build/ios/archive/Runner.xcarchive"
+	ipa_dir="$(pwd)/mobile/build/ios/ipa"
+	mkdir -p "$(dirname "$archive_path")" "$ipa_dir"
+	xcodebuild archive \
+		-workspace "$(pwd)/mobile/ios/Runner.xcworkspace" \
+		-scheme Runner \
+		-configuration Release \
+		-destination "generic/platform=iOS" \
+		-archivePath "$archive_path" \
+		COMPILER_INDEX_STORE_ENABLE=NO \
+		-allowProvisioningUpdates \
+		-authenticationKeyPath "$asc_key_abs" \
+		-authenticationKeyID "$ASC_API_KEY_ID" \
+		-authenticationKeyIssuerID "$ASC_API_ISSUER_ID"
+	xcodebuild -exportArchive \
+		-archivePath "$archive_path" \
+		-exportPath "$ipa_dir" \
+		-exportOptionsPlist "$(pwd)/mobile/ios/ExportOptions-adhoc.plist" \
+		-allowProvisioningUpdates \
+		-authenticationKeyPath "$asc_key_abs" \
+		-authenticationKeyID "$ASC_API_KEY_ID" \
+		-authenticationKeyIssuerID "$ASC_API_ISSUER_ID"
+else
+	(cd mobile && run_flutter build ipa --release --build-number="$build" --export-options-plist=ios/ExportOptions-adhoc.plist \
+		--dart-define=POSSE_VERSION="$version" --dart-define=POSSE_BUILD="$build")
+fi
 ipa=$(ls mobile/build/ios/ipa/*.ipa)
 cp "$ipa" "$out/Posse.ipa"
-# 分步解包核对 Info.plist（DTSDKName + DTPlatformVersion）与 Runner Mach-O LC_BUILD_VERSION，
-# 防止平台版本与实际构建 SDK 分歧时把旧 SDK 包传上线。
+# 分步解包核对 Info.plist（DTSDKName + DTPlatformVersion）、Runner Mach-O LC_BUILD_VERSION，
+# 以及最终签名 entitlements 与内嵌 Ad Hoc 描述文件，防止旧 SDK 或丢权限的包传上线。
 verify_dir=$(mktemp -d)
-if ! unzip -q "$out/Posse.ipa" Payload/Runner.app/Info.plist Payload/Runner.app/Runner -d "$verify_dir"; then
+if ! unzip -q "$out/Posse.ipa" \
+	Payload/Runner.app/Info.plist \
+	Payload/Runner.app/Runner \
+	Payload/Runner.app/embedded.mobileprovision \
+	Payload/Runner.app/PlugIns/PushService.appex/PushService \
+	-d "$verify_dir"; then
 	rm -rf "$verify_dir"
-	echo "无法从 Posse.ipa 提取 Info.plist 或 Runner 二进制，中止上传" >&2
+	echo "无法从 Posse.ipa 提取 Info.plist、Runner、PushService 或 embedded.mobileprovision，中止上传" >&2
 	exit 1
 fi
 built_sdk_name=$(plutil -extract DTSDKName raw "$verify_dir/Payload/Runner.app/Info.plist" 2>/dev/null || true)
@@ -159,6 +320,10 @@ macho_ios_sdk=$(printf '%s\n' "$macho_build" | awk '
 	in_bv && $1 == "platform" { plat = $2; next }
 	in_bv && $1 == "sdk" && plat == "IOS" { print $2; exit }
 ')
+runner_ent=$(codesign -d --entitlements :- "$verify_dir/Payload/Runner.app/Runner" 2>/dev/null || true)
+push_ent=$(codesign -d --entitlements :- "$verify_dir/Payload/Runner.app/PlugIns/PushService.appex/PushService" 2>/dev/null || true)
+provisioned_devices=$(security cms -D -i "$verify_dir/Payload/Runner.app/embedded.mobileprovision" 2>/dev/null |
+	plutil -extract ProvisionedDevices xml1 -o - - 2>/dev/null | grep -c '<string>' || true)
 rm -rf "$verify_dir"
 if [ -z "$built_sdk_ver" ] || ! sdk_ge "$built_sdk_ver" "$min_ios_sdk"; then
 	echo "打出的 Posse.ipa DTSDKName 为 ${built_sdk_name:-未知}，低于 iphoneos${min_ios_sdk}，中止上传" >&2
@@ -172,6 +337,24 @@ if [ -z "$macho_ios_sdk" ] || ! sdk_ge "$macho_ios_sdk" "$min_ios_sdk"; then
 	echo "打出的 Runner Mach-O LC_BUILD_VERSION (IOS) sdk 为 ${macho_ios_sdk:-未知}，低于 ${min_ios_sdk}，中止上传" >&2
 	exit 1
 fi
+if ! printf '%s' "$runner_ent" | grep -q '<key>aps-environment</key><string>production</string>' &&
+	! printf '%s' "$runner_ent" | tr -d '\n\r\t ' | grep -q '<key>aps-environment</key><string>production</string>'; then
+	echo "打出的 Runner 缺少 production aps-environment entitlement，中止上传" >&2
+	exit 1
+fi
+if ! printf '%s' "$runner_ent" | grep -q "group.${bundle}"; then
+	echo "打出的 Runner 缺少 App Group（group.${bundle}）entitlement，中止上传" >&2
+	exit 1
+fi
+if ! printf '%s' "$push_ent" | grep -q "group.${bundle}"; then
+	echo "打出的 PushService 缺少 App Group（group.${bundle}）entitlement，中止上传" >&2
+	exit 1
+fi
+if [ "${provisioned_devices:-0}" -lt 1 ]; then
+	echo "打出的 embedded.mobileprovision 未包含 Ad Hoc 设备列表，中止上传" >&2
+	exit 1
+fi
+echo "已核验 Posse.ipa：iOS SDK ${built_sdk_ver}，Mach-O SDK ${macho_ios_sdk}，Ad Hoc 设备数 ${provisioned_devices}"
 sips -z 57 57 mobile/assets/icon.png --out "$out/icon-57.png" >/dev/null
 cp mobile/assets/icon.png "$out/icon-512.png"
 
@@ -270,15 +453,33 @@ printf '%s\n' "$notes" | jq -R . | jq -s \
 	--arg install "itms-services://?action=download-manifest&url=$base/manifest.plist" \
 	'{version: $version, build: $build, size: $size, notes: map(select(. != "")), notes_en: $notes_en, install: $install}' >"$out/latest.json"
 
-put() { # put <键> <文件> <类型> [缓存]
-	wrangler r2 object put "$bucket/$prefix/$1" --file "$2" --content-type "$3" ${4:+--cache-control "$4"} --remote
-}
-# 先传包和图标，最后传清单和安装页
-put "Posse-$version-$build.ipa" "$out/Posse.ipa" application/octet-stream
-put icon-57.png "$out/icon-57.png" image/png no-cache
-put icon-512.png "$out/icon-512.png" image/png no-cache
-put manifest.plist "$out/manifest.plist" application/xml no-cache
-put index.html "$out/index.html" "text/html; charset=utf-8" no-cache
-put latest.json "$out/latest.json" application/json no-cache
+if [ "$no_upload" -eq 1 ]; then
+	echo "已构建并核验 ${version}（${build}），已跳过上传（--no-upload）：$out/Posse.ipa"
+	exit 0
+fi
+
+if [ "$r2_mode" = "s3" ]; then
+	# 先传包和图标，barrier 确认落桶后再传清单、安装页和 latest.json
+	{
+		printf 'put\t%s/Posse-%s-%s.ipa\t%s/Posse.ipa\tapplication/octet-stream\n' "$prefix" "$version" "$build" "$out"
+		printf 'put\t%s/icon-57.png\t%s/icon-57.png\timage/png\tno-cache\n' "$prefix" "$out"
+		printf 'put\t%s/icon-512.png\t%s/icon-512.png\timage/png\tno-cache\n' "$prefix" "$out"
+		printf 'barrier\n'
+		printf 'put\t%s/manifest.plist\t%s/manifest.plist\tapplication/xml\tno-cache\n' "$prefix" "$out"
+		printf 'put\t%s/index.html\t%s/index.html\ttext/html; charset=utf-8\tno-cache\n' "$prefix" "$out"
+		printf 'put\t%s/latest.json\t%s/latest.json\tapplication/json\tno-cache\n' "$prefix" "$out"
+	} | "$r2upload_bin" --bucket "$bucket" --concurrency 4 --batch
+else
+	put() { # put <键> <文件> <类型> [缓存]
+		wrangler r2 object put "$bucket/$prefix/$1" --file "$2" --content-type "$3" ${4:+--cache-control "$4"} --remote
+	}
+	# 先传包和图标，最后传清单和安装页
+	put "Posse-$version-$build.ipa" "$out/Posse.ipa" application/octet-stream
+	put icon-57.png "$out/icon-57.png" image/png no-cache
+	put icon-512.png "$out/icon-512.png" image/png no-cache
+	put manifest.plist "$out/manifest.plist" application/xml no-cache
+	put index.html "$out/index.html" "text/html; charset=utf-8" no-cache
+	put latest.json "$out/latest.json" application/json no-cache
+fi
 
 echo "已发布 ${version}（${build}）：$base/index.html"

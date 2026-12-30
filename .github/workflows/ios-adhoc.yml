@@ -1,0 +1,210 @@
+name: iOS Ad Hoc Release
+
+on:
+  push:
+    tags:
+      - 'ios-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '目标 iOS 版本号（留空则按 mobile/pubspec.yaml 当前版本重新打包）'
+        required: false
+        default: ''
+
+concurrency:
+  group: ios-adhoc-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # 构建号为全量提交数 + 8，浅克隆会导致构建号倒退、无法覆盖更新
+          fetch-depth: 0
+
+      - name: Resolve target version
+        id: target
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version=""
+          if [ "$EVENT_NAME" = "push" ]; then
+            raw="${REF_NAME#ios-v}"
+            # 允许同版本加设备重打时使用 ios-v0.2.7-2 形式，提取主版本号 0.2.7
+            version="${raw%%-*}"
+            if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+              echo "::error::无法从 tag '${REF_NAME}' 解析合法版本号（应为 ios-vX.Y.Z 或 ios-vX.Y.Z-N）"
+              exit 1
+            fi
+          elif [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+            if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+              echo "::error::输入版本号 '${version}' 格式不合法（应为 X.Y.Z）"
+              exit 1
+            fi
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "目标版本：${version:-<按 mobile/pubspec.yaml 自动读取>}"
+
+      - name: Validate required secrets
+        shell: bash
+        env:
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          IOS_SIGNING_CERT_P12_BASE64: ${{ secrets.IOS_SIGNING_CERT_P12_BASE64 }}
+          IOS_SIGNING_CERT_PASSWORD: ${{ secrets.IOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for key in ASC_API_KEY_P8_BASE64 ASC_API_KEY_ID ASC_API_ISSUER_ID R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
+            if [ -z "${!key:-}" ]; then
+              missing+=("$key")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::缺少必需的 GitHub Secrets：${missing[*]}"
+            exit 1
+          fi
+          if [ -n "$IOS_SIGNING_CERT_P12_BASE64" ] && [ -z "$IOS_SIGNING_CERT_PASSWORD" ]; then
+            echo "::error::已配置 IOS_SIGNING_CERT_P12_BASE64，但缺少 IOS_SIGNING_CERT_PASSWORD"
+            exit 1
+          fi
+          if [ -z "$IOS_SIGNING_CERT_P12_BASE64" ] && [ -n "$IOS_SIGNING_CERT_PASSWORD" ]; then
+            echo "::error::已配置 IOS_SIGNING_CERT_PASSWORD，但缺少 IOS_SIGNING_CERT_P12_BASE64"
+            exit 1
+          fi
+          if [ -z "$IOS_SIGNING_CERT_P12_BASE64" ]; then
+            echo "::warning::未配置 IOS_SIGNING_CERT_P12_BASE64；无本地签名证书时 xcodebuild archive 可能会尝试新建 Development 证书或报错"
+          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Read Flutter version from .fvmrc
+        id: fvm
+        run: echo "flutter=$(jq -r .flutter mobile/.fvmrc)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.fvm.outputs.flutter }}
+          cache: true
+
+      - name: Prepare Flutter packages
+        run: |
+          (cd mobile && flutter pub get)
+          (cd mobile/packages/posse_quic && flutter pub get)
+
+      - name: Prepare Apple signing credentials
+        shell: bash
+        env:
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          IOS_SIGNING_CERT_P12_BASE64: ${{ secrets.IOS_SIGNING_CERT_P12_BASE64 }}
+          IOS_SIGNING_CERT_PASSWORD: ${{ secrets.IOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          asc_dir="${RUNNER_TEMP}/asc"
+          mkdir -p "$asc_dir"
+          chmod 700 "$asc_dir"
+          key_path="${asc_dir}/AuthKey_${ASC_API_KEY_ID}.p8"
+          printf '%s' "$ASC_API_KEY_P8_BASE64" | tr -d '\r\n ' | base64 --decode > "$key_path"
+          chmod 600 "$key_path"
+          echo "ASC_API_KEY_PATH=${key_path}" >> "$GITHUB_ENV"
+
+          if [ -n "$IOS_SIGNING_CERT_P12_BASE64" ]; then
+            keychain_path="${RUNNER_TEMP}/posse-signing.keychain-db"
+            keychain_pass=$(openssl rand -hex 24)
+            p12_path="${asc_dir}/signing.p12"
+            trap 'rm -f "$p12_path"' EXIT
+
+            printf '%s' "$IOS_SIGNING_CERT_P12_BASE64" | tr -d '\r\n ' | base64 --decode > "$p12_path"
+            chmod 600 "$p12_path"
+
+            security create-keychain -p "$keychain_pass" "$keychain_path"
+            security set-keychain-settings -t 3600 -l "$keychain_path"
+            security unlock-keychain -p "$keychain_pass" "$keychain_path"
+
+            existing_keychains=()
+            while IFS= read -r kc; do
+              [ -n "$kc" ] && existing_keychains+=("$kc")
+            done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')
+            security list-keychains -d user -s "$keychain_path" "${existing_keychains[@]}"
+            security default-keychain -s "$keychain_path"
+
+            security import "$p12_path" -k "$keychain_path" -P "$IOS_SIGNING_CERT_PASSWORD" -A -t cert -f pkcs12
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain_path"
+            rm -f "$p12_path"
+
+            echo "POSSE_CI_KEYCHAIN=${keychain_path}" >> "$GITHUB_ENV"
+            security find-identity -v -p codesigning "$keychain_path"
+          fi
+
+      - name: Print toolchain versions
+        run: |
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+          go version
+          flutter --version
+
+      - name: Build and publish iOS Ad Hoc IPA
+        shell: bash
+        env:
+          GOPROXY: https://proxy.golang.org,direct
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          TARGET_VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TARGET_VERSION" ]; then
+            scripts/ios-adhoc.sh --ci "$TARGET_VERSION"
+          else
+            scripts/ios-adhoc.sh --ci
+          fi
+
+      - name: Write release summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f build/ios-adhoc/latest.json ]; then
+            ver=$(jq -r .version build/ios-adhoc/latest.json)
+            bld=$(jq -r .build build/ios-adhoc/latest.json)
+            sz=$(jq -r .size build/ios-adhoc/latest.json)
+            base=$(plutil -extract updates.url raw mygo.json)
+            {
+              echo "### Posse iOS Ad Hoc 发布完成"
+              echo ""
+              echo "- 版本：\`${ver} (${bld})\`"
+              echo "- 包大小：\`${sz}\`"
+              echo "- 安装页：${base}/ios/index.html"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Cleanup signing credentials
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${POSSE_CI_KEYCHAIN:-}" ] && [ -f "$POSSE_CI_KEYCHAIN" ]; then
+            security delete-keychain "$POSSE_CI_KEYCHAIN" || true
+          fi
+          rm -rf "${RUNNER_TEMP}/asc"
