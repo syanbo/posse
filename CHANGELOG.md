@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.9
+
+- 重构桌面端交互式对话视图与历史会话预览：引入增量会话流，支持在对话视图内直接发消息、处理权限审批卡与键盘快选，并补齐步骤时间线、页内查找和终端速览；历史页、工作区历史标签与休眠预览同步切换为新版视图，改用融合顶栏与底部续聊停靠卡，并修复 Grok 编辑 Diff、停止键与历史浮卡重复文案。
+- 接入 Grok 聊天内审批并补齐机器人主聊天等待态反馈（配合手机端 `0.2.9`）：Grok 工具调用支持在聊天内直接审批放行；当终端停在提问确认等交互等待态时，机器人主聊天会显示实时待办状态与快捷跳转卡；同步补齐讨论卡片的外部审批标识，并将飞书任务智能体切到受控执行协议。
+- 升级官方设备插件（`posse.android` `0.2.7`、`posse.ios` `0.2.10`）并支持释放设备内存：设备面板新增运行中 iOS 模拟器关机与 Android/iOS 真机断开功能，断开后及时释放投屏与插件内存，同时展示设备与插件的实时内存占用。
+- 优化常用片段与侧边栏历史搜索并配合手机端 `0.2.9` 升级：桌面端常用片段浮层新增管理模式开关与填入输入框按钮，项目侧边栏历史搜索改用六边形加载动画；手机端 `0.2.9` 同步支持常用片段斜杠快捷面板、主聊天终端等待态提示，并修复远程桌面双指滚动与缩放手势误判。
+
+### English
+
+- Rebuilt the desktop interactive Chat View and history previews: added an incremental session stream with direct messaging, inline permission approval cards with keyboard quick-select, a step timeline, in-page find, and terminal quick-peek; unified the History page, workspace history tabs, and sleeping previews onto the new view with a merged top bar and bottom resume dock card, and fixed Grok edit diffs, stop button behavior, and duplicate labels in history cards.
+- Added Grok in-chat approval and live waiting feedback in Bot Main Chat (paired with mobile `0.2.9`): Grok tool calls can now be approved directly inside chat; when a terminal pauses for interactive prompts or confirmation, Bot Main Chat surfaces live waiting status and quick-jump cards; added external approval badges to discussion cards and moved Feishu Task Agent onto a managed execution protocol.
+- Upgraded official device plugins (`posse.android` `0.2.7`, `posse.ios` `0.2.10`) with device memory release and usage display: added one-click shutdown for running iOS simulators and disconnect controls for Android/iOS devices to free mirror and plugin memory, alongside live per-device and per-plugin memory usage.
+- Improved prompt snippets, sidebar history search, and mobile `0.2.9` parity: added a manage-mode toggle and insert-to-input button to the desktop snippets popover and switched sidebar history search loading to a hexagonal spinner; paired with mobile `0.2.9` for the snippets slash quick panel, Bot Main Chat live waiting feedback, and improved Remote Desk two-finger scroll versus pinch-zoom detection.
+
 ## 0.2.8
 
 - 新增 SVG 矢量预览、源码切换与终端链接预览：桌面端文件与图片查看器支持原生渲染 `.svg` 矢量图并一键切换查看源码，终端内点击 SVG 文件路径可直接打开预览；手机端文件查看器同步支持 SVG 预览与源码切换。

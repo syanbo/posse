@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.2.9
+
+- 补齐机器人主聊天等待态反馈并收敛讨论卡片（配合桌面端 `0.2.9`）：当 Grok 等代理终端停在提问确认或交互等待态时，机器人主聊天会显示待办状态、未处理筛选与等待卡片，点卡片可直接跳到对应终端处理；同步补齐讨论卡片的外部工具审批标识并收敛卡片视觉。
+- 常用片段新增管理模式并接入斜杠快捷面板：常用片段列表增加管理模式开关，避免日常点选误触发编辑，输入 `/` 即可在快捷面板中快速插入常用片段。
+- 文件查看器支持 SVG 预览与源码切换：在手机端打开 `.svg` 文件时可直接渲染矢量图预览，并一键切换到文本源码查看。
+- 优化远程桌面双指滚动与缩放手势判定：区分双指平行滚动与捏合缩放意图，减少远程桌面双指滚动时误触发缩放的问题。
+
+### English
+
+- Added live waiting feedback in Bot Main Chat and refined discussion cards (paired with desktop `0.2.9`): when Grok or other agent terminals pause for interactive confirmation, Bot Main Chat shows live waiting status, an attention filter, and a waiting card that jumps straight to the worker terminal; added external tool approval badges and cleaned up discussion card styling.
+- Added snippet manage mode and slash quick-panel integration: added a manage-mode toggle to prevent accidental edits while picking snippets, and wired snippets into the `/` quick panel for fast insertion.
+- Added SVG preview and source toggle in the file viewer: opening `.svg` files on mobile now renders a vector preview with a one-tap switch to source view.
+- Improved Remote Desk two-finger scroll and pinch-zoom gesture discrimination: better separates parallel two-finger scrolling from pinch zooming so scrolling no longer triggers accidental zoom.
+
 ## 0.2.7
 
 - 终端草稿栏与对话页未发送草稿持久化保持：切换标签、退后台或重启 App 后自动保留尚未发送的输入草稿，不再丢失编辑中的内容。
