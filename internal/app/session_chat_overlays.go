@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -554,8 +555,8 @@ func (a *app) chatPermissionCards(c *ui.Context, termID string, cv *sessionCardV
 				}
 				ui.ScrollView().Style(style.MaxHeight(220)).Children(func() {
 					ui.Column().Style(style.Gap(8)).Children(func() {
-						for _, perm := range cv.store.State().Permissions {
-							a.renderChatPermissionCard(termID, cv, perm, k.canWrite)
+						for idx, perm := range cv.store.State().Permissions {
+							a.renderChatPermissionCard(termID, cv, perm, k.canWrite, idx == 0)
 						}
 					})
 				})
@@ -564,18 +565,35 @@ func (a *app) chatPermissionCards(c *ui.Context, termID string, cv *sessionCardV
 	})
 }
 
-func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm rpc.SessionChatPerm, canWrite bool) {
+func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm rpc.SessionChatPerm, canWrite, isPrimary bool) {
 	_, p := curPalette()
 	m := L()
 	busy := cv.permBusy[perm.ID]
 	errMsg := cv.permErr[perm.ID]
 	expanded := cv.permExpanded[perm.ID]
+	rawCmd := cmp.Or(strings.TrimSpace(perm.FullCommand), strings.TrimSpace(perm.Summary))
 	hasFull := perm.FullCommand != "" && perm.FullCommand != perm.Summary
+	shownCmd, foldedLines := foldChatCommandLines(rawCmd, expanded)
+	if !expanded && hasFull && strings.TrimSpace(perm.Summary) != "" && foldedLines == 0 {
+		shownCmd = strings.TrimSpace(perm.Summary)
+	}
+	canFold := hasFull || foldedLines > 0
 	// 双按钮正交门控（与飞书审批卡 / disctrace 一致）：
 	// - 本轮允许：严格依据服务端 AllowRoundEligible，下发 allow_round（仅当前执行轮次生效）
 	// - 本会话允许同类：依据服务端派生的 RuleLabel，下发 allow_session
-	allowRound := perm.AllowRoundEligible
 	allowSession := perm.RuleLabel != ""
+	opts := chatPermOptions(m, perm)
+	focusIdx := -1
+	if isPrimary {
+		if cv.permFocusID != perm.ID {
+			cv.permFocusID = perm.ID
+			cv.permFocusIdx = 0
+		}
+		if cv.permFocusIdx < 0 || cv.permFocusIdx >= len(opts) {
+			cv.permFocusIdx = 0
+		}
+		focusIdx = cv.permFocusIdx
+	}
 
 	card := ui.Row().Key("chat-perm-"+perm.ID).Style(
 		style.Width(style.Fill),
@@ -587,19 +605,19 @@ func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm 
 		style.Gap(8),
 		style.Align(style.Stretch),
 	)
-	elevFloat(card)
+	elevCard(card)
 	card.Children(func() {
 		accentBar(3, p.honey)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				styledIcon(iconHexAlert, smallIcon(), p.honey)
 				smallText(m.ChatPermTitle(cmp.Or(perm.Tool, "Tool")), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				if hasFull {
+				if canFold {
 					lbl := m.ChatPermShowCommand()
 					if expanded {
 						lbl = m.ChatPermHideCommand()
 					}
-					pressable(compactButton(lbl)).OnClick(func() {
+					pressable(compactButton(lbl)).Key("chat-perm-fold-" + perm.ID).OnClick(func() {
 						if cv.permExpanded == nil {
 							cv.permExpanded = map[string]bool{}
 						}
@@ -608,6 +626,9 @@ func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm 
 						a.markCardViewDirty()
 					})
 				}
+				pressable(compactButton(m.ChatPeekTerminal())).Key("chat-perm-peek-" + perm.ID).OnClick(func() {
+					a.openChatTermPeek(termID, cv)
+				})
 			})
 
 			if ws := strings.TrimSpace(perm.Workspace); ws != "" {
@@ -617,19 +638,41 @@ func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm 
 				})
 			}
 
-			if summary := strings.TrimSpace(perm.Summary); summary != "" {
-				ui.Box().Style(style.Padding(6, 8), style.Radius(rControl), style.Background(p.code)).Children(func() {
-					body := summary
-					if expanded && hasFull {
-						body = perm.FullCommand
-					}
-					ui.Text(body).Style(
-						style.FontSize(fsSmall),
-						style.Font(monoFont),
-						style.TextColor(style.Palette.Text),
-						style.MaxLines(6),
-						style.LineHeight(1.45),
-					).Selectable()
+			if shownCmd != "" {
+				copyKey := "perm:" + perm.ID
+				ui.Row().Style(
+					style.Width(style.Fill),
+					style.Padding(6, 8),
+					style.Gap(6),
+					style.Radius(rControl),
+					style.Background(p.code),
+					style.Align(style.Start),
+				).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						cmdText := ui.Text(shownCmd).Style(
+							style.FontSize(fsSmall),
+							style.Font(monoFont),
+							style.TextColor(style.Palette.Text),
+							style.LineHeight(1.45),
+						).Selectable()
+						if !expanded {
+							cmdText.Style(style.MaxLines(chatPermCmdFoldLines))
+						}
+						if foldedLines > 0 {
+							smallText(m.ChatDiffMoreLines(foldedLines), p.faint, style.Font(monoFont), style.FontFeatures("tnum"))
+						}
+					})
+					ui.DynamicOn(func() bool {
+						return cv.copiedSig != nil && cv.copiedSig.Get() == copyKey
+					}, func(copied bool) {
+						ic, col, tip := iconCopy, p.faint, m.ChatActionCopy()
+						if copied {
+							ic, col, tip = iconCheck, p.sage, m.ChatActionCopied()
+						}
+						chatActionIconButton(ic, tip, col).Key("chat-perm-copy-" + perm.ID).OnClick(func() {
+							a.copyChatText(cv, copyKey, rawCmd)
+						})
+					})
 				})
 			}
 
@@ -646,42 +689,23 @@ func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm 
 				smallText(errMsg, style.Palette.Danger, style.LineHeight(1.35))
 			}
 
-			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-				decide := func(behavior string) {
-					a.decideChatPermission(termID, cv, perm.ID, behavior)
-				}
-				pressable(compactAccentButton(m.ChatPermAllow()).Disabled(!canWrite || busy)).
-					Key("chat-perm-allow-" + perm.ID).
-					OnClick(func() {
+			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				for oi, opt := range opts {
+					behavior := opt.Behavior
+					keycap := ""
+					if isPrimary && oi < 4 {
+						keycap = strconv.Itoa(oi + 1)
+					}
+					btn := chatPermOptionButton(opt.Label, keycap, opt.Tip, opt.Kind, oi == focusIdx, !canWrite || busy)
+					btn.Key("chat-perm-" + behavior + "-" + perm.ID).OnClick(func() {
 						if canWrite && !busy {
-							decide("allow")
+							a.decideChatPermission(termID, cv, perm.ID, behavior)
 						}
 					})
-				if allowRound {
-					pressable(compactButton(m.ChatPermAllowRound()).Disabled(!canWrite || busy)).
-						Key("chat-perm-round-" + perm.ID).
-						OnClick(func() {
-							if canWrite && !busy {
-								decide("allow_round")
-							}
-						})
 				}
-				if allowSession {
-					pressable(compactButton(m.DiscPermAllowSession()).Disabled(!canWrite || busy).Tooltip(perm.RuleLabel)).
-						Key("chat-perm-session-" + perm.ID).
-						OnClick(func() {
-							if canWrite && !busy {
-								decide("allow_session")
-							}
-						})
+				if isPrimary && canWrite && !busy {
+					smallText(m.ChatPermKeyHint(min(len(opts), 4)), p.faint, style.Margin(0, 0, 0, 4))
 				}
-				pressable(compactDangerButton(m.ChatPermDeny()).Disabled(!canWrite || busy)).
-					Key("chat-perm-deny-" + perm.ID).
-					OnClick(func() {
-						if canWrite && !busy {
-							decide("deny")
-						}
-					})
 			})
 		})
 	})
@@ -794,37 +818,72 @@ func (a *app) schedulePermFeedbackClear(cv *sessionCardView) {
 	})
 }
 
-// --- 右侧迷你轮次导轨（避让右上角 sessionButtons 与右侧面板，纵向自适应滚动不截断）
+// --- 右侧无边框比例细线时间线导轨与悬停预览浮卡（避让右上角 sessionButtons 与右侧面板）
 
 type chatTurnMarker struct {
-	Index   int
-	MsgID   string
-	Preview string
+	Index        int
+	MsgID        string
+	Preview      string
+	ReplyPreview string
+	Weight       float32
+	AtUnixNano   int64
 }
 
 func extractChatTurnMarkers(msgs []history.ChatMessage) []chatTurnMarker {
 	var turns []chatTurnMarker
+	var lengths []int
 	idx := 0
 	for _, m := range msgs {
-		if m.Role != "user" {
+		if m.Role == "user" {
+			txt := oneLine(chatMessagePlainText(m))
+			if txt == "" {
+				continue
+			}
+			idx++
+			preview := txt
+			if r := []rune(preview); len(r) > 48 {
+				preview = string(r[:48]) + "…"
+			}
+			var atNano int64
+			if m.Timestamp != nil && *m.Timestamp != 0 {
+				atNano = time.UnixMilli(*m.Timestamp).UnixNano()
+			}
+			turns = append(turns, chatTurnMarker{
+				Index:      idx,
+				MsgID:      m.ID,
+				Preview:    preview,
+				AtUnixNano: atNano,
+			})
+			lengths = append(lengths, len(txt))
 			continue
 		}
-		txt := oneLine(chatMessagePlainText(m))
-		if txt == "" {
+		if len(turns) == 0 {
 			continue
 		}
-		idx++
-		if r := []rune(txt); len(r) > 48 {
-			txt = string(r[:48]) + "…"
+		reply := oneLine(chatMessagePlainText(m))
+		if reply != "" {
+			lengths[len(lengths)-1] += len(reply)
+			if turns[len(turns)-1].ReplyPreview == "" {
+				if r := []rune(reply); len(r) > 84 {
+					reply = string(r[:84]) + "…"
+				}
+				turns[len(turns)-1].ReplyPreview = reply
+			}
 		}
-		turns = append(turns, chatTurnMarker{
-			Index:   idx,
-			MsgID:   m.ID,
-			Preview: txt,
-		})
 	}
 	if len(turns) < chatTimelineMinTurns {
 		return nil
+	}
+	var maxLog float64
+	for _, n := range lengths {
+		if l := math.Log1p(float64(max(n, 1))); l > maxLog {
+			maxLog = l
+		}
+	}
+	for i := range turns {
+		if maxLog > 0 {
+			turns[i].Weight = float32(math.Log1p(float64(max(lengths[i], 1))) / maxLog)
+		}
 	}
 	if len(turns) <= chatTimelineMaxDots {
 		return turns
@@ -842,28 +901,40 @@ func extractChatTurnMarkers(msgs []history.ChatMessage) []chatTurnMarker {
 	return out
 }
 
+func chatTimelineFingerprint(turns []chatTurnMarker) uint64 {
+	h := fnv.New64a()
+	var buf [8]byte
+	writeU64 := func(v uint64) {
+		binary.LittleEndian.PutUint64(buf[:], v)
+		_, _ = h.Write(buf[:])
+	}
+	writeU64(uint64(len(turns)))
+	for _, tm := range turns {
+		writeU64(uint64(tm.Index))
+		writeU64(uint64(len(tm.MsgID)))
+		_, _ = h.Write([]byte(tm.MsgID))
+		writeU64(uint64(len(tm.Preview)))
+		_, _ = h.Write([]byte(tm.Preview))
+		writeU64(uint64(len(tm.ReplyPreview)))
+		_, _ = h.Write([]byte(tm.ReplyPreview))
+		writeU64(uint64(tm.Weight * 1000))
+		writeU64(uint64(tm.AtUnixNano))
+	}
+	return h.Sum64()
+}
+
 func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost bool) {
 	type railKey struct {
 		count  int
-		first  string
-		last   string
+		sig    uint64
 		flash  string
-		right  float32
 		theme  *ui.Theme
 		locale string
 	}
 	ui.DynamicOn(func() railKey {
-		a.sigs.track()
 		a.sigs.cardViewSig().Get()
-		right := float32(findBarRight - sessionColGap)
-		if rightmost {
-			if shown := a.rightPanelShown(); shown > 0 {
-				right += shown * (panelWidth + sessionColGap)
-			}
-		}
 		k := railKey{
 			flash:  cv.flashMsgID,
-			right:  right,
 			theme:  currentTheme(c),
 			locale: c.Locale(),
 		}
@@ -872,9 +943,8 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 		}
 		turns := extractChatTurnMarkers(cv.store.State().Messages)
 		k.count = len(turns)
-		if k.count > 0 {
-			k.first = turns[0].MsgID
-			k.last = turns[k.count-1].MsgID
+		if k.count >= chatTimelineMinTurns {
+			k.sig = chatTimelineFingerprint(turns)
 		}
 		return k
 	}, func(k railKey) {
@@ -885,41 +955,157 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 		if len(turns) < chatTimelineMinTurns {
 			return
 		}
+		// 构造全量消息用户轮次顺序，支持采样模式下把当前视口轮次就近吸附到对应采样刻度。
+		allMsgs := cv.store.State().Messages
+		turnPos := make(map[string]int, len(allMsgs)/2)
+		turnOrder := 0
+		for _, msg := range allMsgs {
+			if msg.Role == "user" && oneLine(chatMessagePlainText(msg)) != "" {
+				turnOrder++
+				turnPos[msg.ID] = turnOrder
+			}
+		}
+		nearestSampleID := func(activeID string) string {
+			if activeID == "" {
+				return ""
+			}
+			for _, tm := range turns {
+				if tm.MsgID == activeID {
+					return activeID
+				}
+			}
+			targetIdx, ok := turnPos[activeID]
+			if !ok {
+				return ""
+			}
+			bestID := turns[0].MsgID
+			bestDist := absInt(turns[0].Index - targetIdx)
+			for _, tm := range turns[1:] {
+				if d := absInt(tm.Index - targetIdx); d < bestDist {
+					bestDist = d
+					bestID = tm.MsgID
+				}
+			}
+			return bestID
+		}
+
 		_, p := curPalette()
 		m := L()
-		ui.Box().Key("chat-timeline-rail-wrap").Style(
+		hovTurnSig := ui.NewSignal(-1)
+
+		ui.Row().Key("chat-timeline-rail-wrap").Style(
 			style.Position(style.Absolute),
-			style.Right(k.right),
-			style.Top(248),
-			style.Bottom(56),
-			style.Justify(style.Center),
+			style.Right(func() float32 {
+				a.sigs.track()
+				right := float32(findBarRight - sessionColGap)
+				if rightmost {
+					if shown := a.rightPanelShown(); shown > 0 {
+						right += shown * (panelWidth + sessionColGap)
+					}
+				}
+				return right
+			}),
+			style.Top(func() float32 {
+				a.sigs.track()
+				if a.state.SessionButtonsHidden {
+					return 16
+				}
+				return 208
+			}),
+			style.Bottom(32),
+			style.Align(style.Center),
+			style.Gap(8),
 		).PassThrough(true).Children(func() {
+			// 悬停预览浮卡：贴在导轨左侧展示轮次编号、时间、提问与回复摘要，PassThrough 避免遮挡滚轮。
+			ui.DynamicOn(func() int {
+				return hovTurnSig.Get()
+			}, func(hi int) {
+				if hi < 0 || hi >= len(turns) {
+					return
+				}
+				tm := turns[hi]
+				card := floatingStatic(ui.Column().Key("chat-timeline-preview").Style(
+					style.MaxWidth(chatTimelinePreviewWidth),
+					style.Width(chatTimelinePreviewWidth),
+					style.Padding(8, 12),
+					style.Gap(4),
+				)).PassThrough(true)
+				card.Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+						smallText(m.ChatTimelineTurnBadge(tm.Index), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+						ui.Spacer()
+						if tm.AtUnixNano != 0 {
+							at := time.Unix(0, tm.AtUnixNano)
+							smallText(m.AppTime(at.Local()), p.faint, style.FontFeatures("tnum"), style.SingleLine(true))
+						}
+					})
+					ui.Text(tm.Preview).Style(
+						style.FontSize(fsSmall),
+						style.FontWeight(style.Weight(fwMedium)),
+						style.TextColor(style.Palette.Text),
+						style.MaxLines(2),
+						style.LineHeight(1.4),
+					)
+					if tm.ReplyPreview != "" {
+						ui.Text(tm.ReplyPreview).Style(
+							style.FontSize(fsSmall),
+							style.TextColor(style.Palette.TextMuted),
+							style.MaxLines(2),
+							style.LineHeight(1.4),
+						)
+					}
+				})
+			})
+
+			// 右对齐无边框细线导轨：线长按轮次内容量比例缩放，当前视口所在轮次与悬停项自动高亮加长。
 			ui.ScrollView().Key("chat-timeline-rail").Style(
 				style.MaxHeight(style.Percent(100)),
-				style.Radius(rCard),
-				style.Background(p.raised),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
-			).Children(func() {
-				ui.Column().Style(style.Gap(6), style.Padding(6, 4), style.Align(style.Center)).Children(func() {
-					for _, turn := range turns {
+			).Scrollbars(false).Children(func() {
+				ui.Column().Style(style.Gap(2), style.Padding(4, 2), style.Align(style.End)).Children(func() {
+					for ti, turn := range turns {
+						idx := ti
 						tm := turn
-						dotCol := p.faint
-						if tm.MsgID == k.flash {
-							dotCol = style.Palette.Accent
-						}
 						label := m.ChatTimelineTurnLabel(tm.Index, tm.Preview)
-						dot := ui.Box().Key("turn-dot-"+tm.MsgID).Style(
-							style.Width(8),
-							style.Height(8),
-							style.Radius(full(8)),
-							style.Background(dotCol),
-							style.Hover(style.Background(style.Palette.Accent)),
-							hoverColorTransition,
-						).Role(ui.RoleButton).Label(label).Tooltip(label)
-						pressable(dot)
-						dot.OnClick(func() {
+						hit := ui.Row().Key("turn-dot-"+tm.MsgID).Style(
+							style.Height(sz(12)),
+							style.Padding(0, 2),
+							style.Align(style.Center),
+							style.Justify(style.End),
+						).Role(ui.RoleButton).Label(label)
+						hit.OnHover(func(in bool) {
+							if in {
+								hovTurnSig.Set(idx)
+							} else if hovTurnSig.Peek() == idx {
+								hovTurnSig.Set(-1)
+							}
+						})
+						hit.OnClick(func() {
 							a.jumpToChatTurn(cv, tm.MsgID)
+						})
+						pressable(hit)
+						hit.Children(func() {
+							ui.DynamicOn(func() [2]bool {
+								activeID := ""
+								if cv.activeTurnSig != nil {
+									activeID = nearestSampleID(cv.activeTurnSig.Get())
+								}
+								active := tm.MsgID == k.flash || (k.flash == "" && tm.MsgID == activeID)
+								return [2]bool{active, hovTurnSig.Get() == idx}
+							}, func(st [2]bool) {
+								active, hovered := st[0], st[1]
+								col := p.faint
+								if active || hovered {
+									col = style.Palette.Accent
+								}
+								w := clampChatTickWidth(tm.Weight, active || hovered)
+								ui.Box().Style(
+									style.Width(w),
+									style.Height(chatTimelineTickHeight),
+									style.Radius(full(chatTimelineTickHeight)),
+									style.Background(col),
+									hoverColorTransition,
+								)
+							})
 						})
 					}
 				})
@@ -977,10 +1163,22 @@ func (cv *sessionCardView) clearOverlayTimers() {
 	}
 	cv.flashMsgID = ""
 	cv.pendingScrollMsgID = ""
+	cv.pendingScrollRowID = ""
 	cv.permBusy = nil
 	cv.permErr = nil
 	cv.permExpanded = nil
 	cv.permFeedback = ""
+	cv.permFocusID = ""
+	cv.permFocusIdx = 0
+	cv.termPeekOpen = false
+	cv.termPeekLoading = false
+	cv.termPeekLines = nil
+	cv.termPeekErr = ""
+	cv.termPeekSeq++
+	if cv.termPeekOpenSig != nil {
+		cv.termPeekOpenSig.Set(false)
+	}
+	cv.bumpTermPeek()
 }
 
 // resetTodoState 在彻底释放视图或切换会话时重置 Todo 折叠态。

@@ -74,13 +74,21 @@ type sessionCardView struct {
 	lastPrependSeq     uint64
 	pendingAnchorMsgID string
 	pendingScrollMsgID string
+	pendingScrollRowID string
+	pendingScrollAlign style.Alignment
 	flashMsgID         string
 	flashUntil         time.Time
 	flashStop          func()
 	chatSessionID      string
 	chatTranscriptPath string
+	lastIncomingMsgs   int
+	unreadAway         int
+	unreadAwaySig      *ui.Signal[int]
+	activeTurnSig      *ui.Signal[string]
+	fadeInPending      bool
+	paneEl             ui.Element
 
-	// M3/M4 双向交互输入、WorkingBar 计时器与覆盖层状态
+	// M3/M4/M5 双向交互输入、WorkingBar 计时器、页内查找、终端速览与覆盖层状态
 	comp             chatComposerState
 	compSig          *ui.Signal[uint64]
 	todoSeen         bool
@@ -97,6 +105,24 @@ type sessionCardView struct {
 	permFeedback     string
 	permFeedbackStop func()
 	permUIRev        uint64
+	permFocusID      string
+	permFocusIdx     int
+	findOpen         bool
+	findOpenSig      *ui.Signal[bool]
+	findFocusSig     *ui.Signal[uint64]
+	findQuery        string
+	findCur          int
+	findFocus        bool
+	findAnimated     bool
+	findMatches      []chatFindMatch
+	findSig          *ui.Signal[uint64]
+	termPeekOpen     bool
+	termPeekOpenSig  *ui.Signal[bool]
+	termPeekLoading  bool
+	termPeekLines    []string
+	termPeekErr      string
+	termPeekSeq      uint64
+	termPeekSig      *ui.Signal[uint64]
 
 	// 旧版回退路径（history.show，供不支持 session.chat.v1 的旧常驻进程使用）
 	req             uint64
@@ -164,6 +190,8 @@ type cardTranscriptRow struct {
 	stepSig       uint64
 	toolOpenSig   uint64
 	turnEndSig    uint64
+	findQuery     string
+	findCurrent   bool
 	agent         string
 	sessionKey    string
 	imageReq      uint64
@@ -250,10 +278,17 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 	cv := a.cardViews[termID]
 	if cv == nil {
 		cv = &sessionCardView{
-			termID:    termID,
-			scroll:    ui.NewScrollState(),
-			copiedSig: ui.NewSignal(""),
-			atEndSig:  ui.NewSignal(true),
+			termID:          termID,
+			scroll:          ui.NewScrollState(),
+			copiedSig:       ui.NewSignal(""),
+			atEndSig:        ui.NewSignal(true),
+			unreadAwaySig:   ui.NewSignal(0),
+			activeTurnSig:   ui.NewSignal(""),
+			findOpenSig:     ui.NewSignal(false),
+			findFocusSig:    ui.NewSignal(uint64(1)),
+			findSig:         ui.NewSignal(uint64(1)),
+			termPeekOpenSig: ui.NewSignal(false),
+			termPeekSig:     ui.NewSignal(uint64(1)),
 		}
 		a.cardViews[termID] = cv
 	}
@@ -267,6 +302,27 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 	}
 	if cv.atEndSig == nil {
 		cv.atEndSig = ui.NewSignal(true)
+	}
+	if cv.unreadAwaySig == nil {
+		cv.unreadAwaySig = ui.NewSignal(cv.unreadAway)
+	}
+	if cv.activeTurnSig == nil {
+		cv.activeTurnSig = ui.NewSignal("")
+	}
+	if cv.findOpenSig == nil {
+		cv.findOpenSig = ui.NewSignal(cv.findOpen)
+	}
+	if cv.findFocusSig == nil {
+		cv.findFocusSig = ui.NewSignal(uint64(1))
+	}
+	if cv.findSig == nil {
+		cv.findSig = ui.NewSignal(uint64(1))
+	}
+	if cv.termPeekOpenSig == nil {
+		cv.termPeekOpenSig = ui.NewSignal(cv.termPeekOpen)
+	}
+	if cv.termPeekSig == nil {
+		cv.termPeekSig = ui.NewSignal(uint64(1))
 	}
 	if cv.workTickSig == nil {
 		cv.workTickSig = ui.NewSignal(int64(0))
@@ -314,7 +370,40 @@ func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
 					cv.chatModelKey = chatModelCacheKey{}
 					cv.mdCache = nil
 					cv.pendingAnchorMsgID = ""
+					cv.pendingScrollRowID = ""
+					cv.unreadAway = 0
+					if cv.atEndSig != nil {
+						cv.atEndSig.Set(true)
+					}
+					if cv.unreadAwaySig != nil {
+						cv.unreadAwaySig.Set(0)
+					}
+					if cv.activeTurnSig != nil {
+						cv.activeTurnSig.Set("")
+					}
+					cv.lastIncomingMsgs = st.IncomingMsgs
+					cv.findOpen = false
+					cv.findAnimated = false
+					cv.findMatches = nil
+					cv.findCur = 0
+					if cv.findOpenSig != nil {
+						cv.findOpenSig.Set(false)
+					}
+					cv.bumpFind()
+					cv.termPeekOpen = false
+					cv.termPeekLoading = false
+					cv.termPeekLines = nil
+					cv.termPeekErr = ""
+					cv.termPeekSeq++
+					if cv.termPeekOpenSig != nil {
+						cv.termPeekOpenSig.Set(false)
+					}
+					cv.bumpTermPeek()
+					cv.permFocusID = ""
+					cv.permFocusIdx = 0
 					cv.comp.cites = nil
+					cv.comp.histIdx = -1
+					cv.comp.histSavedDraft = ""
 					cv.bumpComp()
 					cv.resetTodoState()
 					cv.closeChatImages()
@@ -325,12 +414,42 @@ func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
 					}
 				}
 			}
+			if st.IncomingMsgs > cv.lastIncomingMsgs {
+				delta := st.IncomingMsgs - cv.lastIncomingMsgs
+				cv.lastIncomingMsgs = st.IncomingMsgs
+				if cv.atEndSig != nil && !cv.atEndSig.Peek() {
+					cv.unreadAway += delta
+					if cv.unreadAwaySig != nil {
+						cv.unreadAwaySig.Set(cv.unreadAway)
+					}
+				}
+			} else if st.IncomingMsgs < cv.lastIncomingMsgs {
+				cv.lastIncomingMsgs = st.IncomingMsgs
+			}
 			if st.PrependSeq != cv.lastPrependSeq {
 				cv.lastPrependSeq = st.PrependSeq
 				cv.pendingAnchorMsgID = st.PrependAnchorID
 				if cv.listEl != nil && cv.listEl.Valid() {
 					cv.listEl.HoldPlace()
 				}
+			}
+			// 查找栏打开期间在主线程回调中提前刷新模型与命中集，避免在 ui.List 受管作用域内写信号。
+			if cv.findOpen {
+				turnActive := a.chatTerminalTurnActive(termID)
+				cacheKey := chatModelCacheKey{
+					gen:         st.Generation,
+					prependSeq:  st.PrependSeq,
+					appendCount: st.AppendCount,
+					endOffset:   st.EndOffset,
+					msgCount:    len(st.Messages),
+					turnActive:  turnActive,
+				}
+				if cv.chatModel == nil || cv.chatModelKey != cacheKey {
+					cv.chatModel = buildChatTranscriptModel(&st, turnActive)
+					cv.chatModelKey = cacheKey
+				}
+				a.recomputeChatFind(cv, false, false)
+				cv.bumpFind()
 			}
 			a.markCardViewDirty()
 		})
@@ -489,6 +608,7 @@ func (a *app) setCardMode(termID string, on bool) {
 		a.cardMode[termID] = true
 		cv := a.ensureCardView(termID)
 		cv.err = ""
+		cv.fadeInPending = true
 		a.recordSessionViewMode(termID, true)
 		a.focusTerm = true
 		a.markCardModeDirty()
@@ -554,6 +674,28 @@ func (a *app) releaseCardViewData(termID string) {
 	cv.chatModelKey = chatModelCacheKey{}
 	cv.mdCache = nil
 	cv.pendingAnchorMsgID = ""
+	cv.pendingScrollRowID = ""
+	cv.unreadAway = 0
+	cv.lastIncomingMsgs = 0
+	if cv.atEndSig != nil {
+		cv.atEndSig.Set(true)
+	}
+	if cv.unreadAwaySig != nil {
+		cv.unreadAwaySig.Set(0)
+	}
+	if cv.activeTurnSig != nil {
+		cv.activeTurnSig.Set("")
+	}
+	cv.findOpen = false
+	cv.findAnimated = false
+	cv.findMatches = nil
+	cv.findCur = 0
+	if cv.findOpenSig != nil {
+		cv.findOpenSig.Set(false)
+	}
+	cv.bumpFind()
+	cv.termPeekLines = nil
+	cv.termPeekErr = ""
 	cv.cancelAllChatTimers()
 	cv.cleanupOwnedAttachments()
 	cv.resetComposerRuntime()
@@ -739,11 +881,60 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 		}),
 		style.Overflow(style.Clip),
 	).Focusable().FocusRing(false)
+	if cv.fadeInPending {
+		cv.fadeInPending = false
+		if !reduceMotion(c) {
+			chatPaneFadeIn(box)
+		}
+	}
+	cv.paneEl = box
+	ui.OnCleanup(func() {
+		if cv.paneEl == box {
+			cv.paneEl = ui.Element{}
+		}
+	})
 	box.OnKey(func(ev ui.KeyEvent) bool {
-		return a.cardPaneKey(wsID, termID, ev)
+		return a.cardPaneKey(wsID, termID, box, ev)
+	})
+	// 为焦点分栏注册窗口级查找快捷键（⌘F / ⌘G / ⇧⌘G），保证焦点落在侧栏或顶栏时与 paneFindActive 门控一致。
+	type chatFindShortcutKey struct {
+		open      bool
+		focusPane bool
+		keysVer   int
+	}
+	ui.DynamicOn(func() chatFindShortcutKey {
+		a.sigs.track()
+		open := cv.findOpenSig != nil && cv.findOpenSig.Get()
+		return chatFindShortcutKey{
+			open:      open,
+			focusPane: inFocusedPane(),
+			keysVer:   a.keysVer,
+		}
+	}, func(k chatFindShortcutKey) {
+		if !k.focusPane {
+			return
+		}
+		a.bindShortcut("editor.find", func() {
+			if !a.focusInOtherPane() {
+				a.openChatFind(cv)
+			}
+		})
+		if !k.open {
+			return
+		}
+		a.bindShortcut("editor.findNext", func() {
+			if !a.focusInOtherPane() {
+				a.stepChatFind(cv, 1)
+			}
+		})
+		a.bindShortcut("editor.findPrevious", func() {
+			if !a.focusInOtherPane() {
+				a.stepChatFind(cv, -1)
+			}
+		})
 	})
 	box.Children(func() {
-		// 上半区：居中对话流 + 右侧迷你轮次导轨 + 回到底部/实时草稿/斜杠补全浮层 + 右上角会话按钮
+		// 上半区：居中对话流 + 右侧迷你轮次导轨 + 回到底部/实时草稿/斜杠补全/页内查找/终端速览浮层 + 右上角会话按钮
 		ui.Box().Key("session-card-stage:"+termID).Style(
 			style.Grow(1),
 			style.MinHeight(sz(120)),
@@ -751,7 +942,7 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 			style.Overflow(style.Clip),
 		).Children(func() {
 			a.cardTranscriptBody(c, termID, cv)
-			a.cardStreamFloatingFooter(c, cv)
+			a.cardStreamFloatingFooter(c, termID, cv)
 			a.chatSlashFloatingOverlay(c, termID, cv)
 			a.reactive(func() {
 				_, liveCur := a.findTerminal(termID)
@@ -763,8 +954,10 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 					rightmost = a.cols[col].right
 				}
 				a.chatTimelineRail(c, cv, rightmost)
+				a.chatFindBar(c, termID, cv, rightmost)
 				a.sessionButtons(liveCur, rightmost)
 			})
+			a.chatTermPeekOverlay(c, termID, cv)
 		})
 
 		// 下半区：结构化停靠栈（受限高保护的上层状态横幅区 + 多行 Composer），矮窗/上下分栏不压扁阅读区也不裁切输入栏
@@ -870,8 +1063,9 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 	})
 }
 
-// cardPaneKey 在 B 面获焦时承接与 A 面终端对等的分栏管理快捷键（⌘D / ⇧⌘D / ⌘W / ⌘[ / ⌘]）。
-func (a *app) cardPaneKey(wsID, termID string, ev ui.KeyEvent) bool {
+// cardPaneKey 在 B 面获焦时承接与 A 面终端对等的分栏管理快捷键（⌘D / ⇧⌘D / ⌘W / ⌘[ / ⌘]）、
+// 对话内查找（⌘F / ⌘G / ⇧⌘G）、审批键盘快选（↑/↓/Enter / 1–4）及浮层 Esc 关闭。
+func (a *app) cardPaneKey(wsID, termID string, paneEl ui.Element, ev ui.KeyEvent) bool {
 	if a.keyRec != nil || a.screenSaverBlocking() {
 		return false
 	}
@@ -882,7 +1076,27 @@ func (a *app) cardPaneKey(wsID, termID string, ev ui.KeyEvent) bool {
 	if col := a.colOf(termID); col >= 0 && col != a.pane && a.splitShown() && !a.focusTerm {
 		a.focusColumn(w, col, false)
 	}
+	cv := a.cardViews[termID]
+	// 仅在键盘焦点位于面板自身或空 Composer 输入框时允许转发权限快选，避免 Tab 聚焦其他按钮按 Enter 误裁决。
+	permFocusAllowed := cv != nil && (paneEl.Focused() || (cv.comp.inputEl != nil && cv.comp.inputEl.Valid() && cv.comp.inputEl.Focused()))
 	switch {
+	case cv != nil && ev.Mods == 0 && ev.Key == ui.KeyEscape && cv.termPeekOpen:
+		a.closeChatTermPeek(cv)
+		return true
+	case cv != nil && ev.Mods == 0 && ev.Key == ui.KeyEscape && cv.findOpen:
+		a.closeChatFind(cv)
+		return true
+	case cv != nil && a.keyIs("editor.find", ev.Mods, ev.Key):
+		a.openChatFind(cv)
+		return true
+	case cv != nil && cv.findOpen && a.keyIs("editor.findNext", ev.Mods, ev.Key):
+		a.stepChatFind(cv, 1)
+		return true
+	case cv != nil && cv.findOpen && a.keyIs("editor.findPrevious", ev.Mods, ev.Key):
+		a.stepChatFind(cv, -1)
+		return true
+	case permFocusAllowed && a.handleChatPermKey(termID, cv, ev.Key, ev.Mods):
+		return true
 	case a.keyIs("splitRight", ev.Mods, ev.Key):
 		a.splitNew(appL(), w, sideRight)
 	case a.keyIs("splitDown", ev.Mods, ev.Key):
@@ -910,7 +1124,7 @@ func (a *app) cardPaneKey(wsID, termID string, ev ui.KeyEvent) bool {
 
 // cardStreamFloatingFooter 把阅读区底部的「回到底部」胶囊与流式实时草稿卡归入同一纵向栈，
 // 停靠在底部输入区之上，彼此独立响应局部信号且绝不重叠。
-func (a *app) cardStreamFloatingFooter(c *ui.Context, cv *sessionCardView) {
+func (a *app) cardStreamFloatingFooter(c *ui.Context, termID string, cv *sessionCardView) {
 	ui.Column().Key("card-stream-footer-overlays").Style(
 		style.Position(style.Absolute),
 		style.Bottom(12),
@@ -920,34 +1134,48 @@ func (a *app) cardStreamFloatingFooter(c *ui.Context, cv *sessionCardView) {
 		style.Padding(0, 24),
 		style.Gap(8),
 	).PassThrough(true).Children(func() {
-		a.cardJumpLatestPill(cv)
+		a.cardJumpLatestPill(c, termID, cv)
 		a.chatLiveDraftCard(c, cv)
 	})
 }
 
-func (a *app) cardJumpLatestPill(cv *sessionCardView) {
-	ui.Show(func() bool { return !cv.atEndSig.Get() }, func() {
-		_, p := curPalette()
-		h := sz(28)
-		btn := ui.Row().Key("card-jump-latest").Style(
-			style.Height(h),
-			style.Padding(0, 12),
-			style.Gap(6),
-			style.Radius(full(h)),
-			style.Background(p.raised),
-			style.BorderWidth(hairline),
-			style.BorderColor(p.line),
-			style.Align(style.Center),
-			style.Hover(style.Background(p.fillHi)),
-			hoverColorTransition,
-		).Role(ui.RoleButton).Label(L().CardJumpLatest())
-		pressable(btn)
-		elevFloat(btn)
-		btn.Children(func() {
-			styledIcon(iconArrowDown, fsSmall, style.Palette.TextMuted)
-			smallText(L().CardJumpLatest(), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-		})
+func (a *app) cardJumpLatestPill(c *ui.Context, termID string, cv *sessionCardView) {
+	type jumpKey struct {
+		show    bool
+		unread  int
+		working bool
+		theme   *ui.Theme
+		locale  string
+	}
+	ui.DynamicOn(func() jumpKey {
+		a.sigs.track()
+		show := !cv.atEndSig.Get()
+		unread := 0
+		if cv.unreadAwaySig != nil {
+			unread = cv.unreadAwaySig.Get()
+		}
+		return jumpKey{
+			show:    show,
+			unread:  unread,
+			working: a.chatTerminalWorking(termID),
+			theme:   currentTheme(c),
+			locale:  c.Locale(),
+		}
+	}, func(k jumpKey) {
+		if !k.show {
+			return
+		}
+		m := L()
+		tip := m.CardJumpLatest()
+		if k.unread > 0 {
+			tip = m.ChatUnreadJump(k.unread)
+		}
+		btn := chatScrollBottomButton(k.unread, k.working, m.CardJumpLatest(), tip)
 		btn.OnClick(func() {
+			cv.unreadAway = 0
+			if cv.unreadAwaySig != nil {
+				cv.unreadAwaySig.Set(0)
+			}
 			if cv.listEl != nil && cv.listEl.Valid() {
 				cv.listEl.ScrollToEnd()
 			}
@@ -1184,16 +1412,74 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 	fadeEdges(list.Element, cv.scroll, p.card)
 	cv.listEl = list
 	ui.OnCleanup(func() {
-		cv.atEndSig.Set(true)
 		if cv.listEl == list {
 			cv.listEl = nil
 		}
 	})
 
-	// 注册在 ui.List 之后：同一帧内 bindItems 先把 lastRows 写入列表，再对齐前插锚点行或轮次导轨跳转目标。
+	// 追踪当前视口所属轮次给右侧比例细线导轨高亮：贴底时直接高亮末轮，否则按视口顶行回溯。
+	updateActiveTurn := func() {
+		if cv.activeTurnSig == nil || len(lastRows) == 0 || !list.Valid() {
+			return
+		}
+		turnID := ""
+		if list.AtEnd() {
+			for i := len(lastRows) - 1; i >= 0; i-- {
+				if lastRows[i].kind == cardRowEntry && lastRows[i].role == "user" {
+					turnID = lastRows[i].msgID
+					break
+				}
+			}
+		} else {
+			first, _ := list.Visible()
+			if first < 0 {
+				first = 0
+			}
+			if first >= len(lastRows) {
+				first = len(lastRows) - 1
+			}
+			for i := first; i >= 0; i-- {
+				if lastRows[i].kind == cardRowEntry && lastRows[i].role == "user" {
+					turnID = lastRows[i].msgID
+					break
+				}
+			}
+			if turnID == "" {
+				for i := first + 1; i < len(lastRows); i++ {
+					if lastRows[i].kind == cardRowEntry && lastRows[i].role == "user" {
+						turnID = lastRows[i].msgID
+						break
+					}
+				}
+			}
+		}
+		if turnID != "" && cv.activeTurnSig.Peek() != turnID {
+			cv.activeTurnSig.Set(turnID)
+		}
+	}
+
+	// 注册在 ui.List 之后：同一帧内 bindItems 先把 lastRows 写入列表，再对齐前插锚点行、页内查找命中行或轮次导轨跳转目标。
+	scrollAnim := func() []ui.Animation {
+		if reduceMotion(c) {
+			return nil
+		}
+		return []ui.Animation{{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}}
+	}
 	ui.Watch(a.sigs.cardViewSig().Get, func(_, _ uint64) {
 		if !list.Valid() {
 			return
+		}
+		updateActiveTurn()
+		if rowID := cv.pendingScrollRowID; rowID != "" {
+			cv.pendingScrollRowID = ""
+			align := cv.pendingScrollAlign
+			idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
+				return r.kind != cardRowLoadOlder && r.id == rowID
+			})
+			if idx >= 0 {
+				list.HoldPlace()
+				list.ScrollTo(idx, align, scrollAnim()...)
+			}
 		}
 		if scrollID := cv.pendingScrollMsgID; scrollID != "" {
 			cv.pendingScrollMsgID = ""
@@ -1202,7 +1488,7 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 			})
 			if idx >= 0 {
 				list.HoldPlace()
-				list.ScrollTo(idx, style.Start)
+				list.ScrollTo(idx, style.Start, scrollAnim()...)
 			}
 		}
 		anchorID := cv.pendingAnchorMsgID
@@ -1221,15 +1507,22 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 		}
 	})
 
-	// 同步贴底状态到局部信号，供底部浮层栈展示/隐藏「回到底部」胶囊。
+	// 同步贴底状态到局部信号，回到最底时立刻清零未读离底计数并更新末轮高亮。
 	ui.Watch(list.AtEnd, func(atEnd, _ bool) {
 		cv.atEndSig.Set(atEnd)
+		if atEnd && cv.unreadAway > 0 {
+			cv.unreadAway = 0
+			if cv.unreadAwaySig != nil {
+				cv.unreadAwaySig.Set(0)
+			}
+		}
+		updateActiveTurn()
 	})
 
-	// 向上滚近顶部时自动触发向上翻旧页（仅在用户从 >=80px 滚入 <80px 时触发，防止短对话空转）。
 	ui.Watch(func() float32 {
 		return cv.scroll.Y()
 	}, func(y, prev float32) {
+		updateActiveTurn()
 		if !cv.usingChatStore() {
 			return
 		}
@@ -1323,6 +1616,15 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 	}
 	model := cv.chatModel
 
+	findQuery := ""
+	findCurrentRowID := ""
+	if cv.findOpen {
+		findQuery = strings.ToLower(strings.TrimSpace(cv.findQuery))
+		if len(cv.findMatches) > 0 && cv.findCur >= 0 && cv.findCur < len(cv.findMatches) {
+			findCurrentRowID = cv.findMatches[cv.findCur].RowID
+		}
+	}
+
 	mdSz := a.mdSize()
 	ag := st.Agent
 	if ag == "" {
@@ -1368,6 +1670,8 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 				stepSig:     chatStepGroupFingerprint(g),
 				toolOpenSig: toolOpenSig,
 				turnEndSig:  turnEndSig,
+				findQuery:   findQuery,
+				findCurrent: findCurrentRowID != "" && findCurrentRowID == g.ID,
 				agent:       ag,
 				sessionKey:  sKey,
 				mdSize:      mdSz,
@@ -1401,6 +1705,8 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			changedOpen: changedOpen,
 			turnEndSig:  turnEndSig,
 			toolOpenSig: fileOpenSig,
+			findQuery:   findQuery,
+			findCurrent: findCurrentRowID != "" && findCurrentRowID == e.id,
 			agent:       ag,
 			sessionKey:  sKey,
 			mdSize:      mdSz,
@@ -1549,7 +1855,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 	if it.kind == cardRowStepGroup {
 		if cv.chatModel != nil {
 			if g := cv.chatModel.Groups[it.id]; g != nil {
-				a.renderChatStepGroup(termID, cv, g, it.working)
+				a.renderChatStepGroup(termID, cv, g, it.working, it.findCurrent)
 			}
 		}
 		return
@@ -1562,6 +1868,10 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 		at = time.Unix(0, it.atUnixNano)
 	}
 	text := strings.TrimSpace(it.text)
+	var findWords []string
+	if it.findQuery != "" {
+		findWords = []string{it.findQuery}
+	}
 
 	a.transcriptColumn(func() {
 		switch it.role {
@@ -1572,6 +1882,8 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 			}
 			if it.flash {
 				bg = soft(t, p.honey)
+			} else if it.findCurrent {
+				bg = chatFindMatchBg(t, p)
 			}
 			copyKey := "user:" + it.id
 			hovSig := ui.NewSignal(false)
@@ -1655,13 +1967,22 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 			}
 			hovSig := ui.NewSignal(false)
 			box := ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(4, 2), style.Gap(8))
+			if it.findCurrent {
+				box.Style(style.Background(chatFindMatchBg(t, p)), style.Radius(rRow), style.Padding(4, 8))
+			}
 			if hasEnd {
 				box.OnHover(func(in bool) { hovSig.Set(in) })
 			}
 			box.Children(func() {
 				if text != "" {
 					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0)).Selectable().Children(func() {
-						mdView{size: a.mdSize(), thinRule: true, imgs: a.chatImagesFor(termID, cv)}.page(cv.chatMarkdown(it.origID, text))
+						mdView{
+							words:    findWords,
+							size:     a.mdSize(),
+							thinRule: true,
+							fileLink: a.chatMarkdownFileLink(termID),
+							imgs:     a.chatImagesFor(termID, cv),
+						}.page(cv.chatMarkdown(it.origID, text))
 					})
 				}
 				if it.imagePaths != "" {
@@ -1820,10 +2141,13 @@ func (a *app) cardWaitingBannerCard(c *ui.Context, termID string, cv *sessionCar
 				style.Gap(8),
 				style.Align(style.Center),
 			)
-			elevFloat(card)
+			elevCard(card)
 			card.Children(func() {
 				styledIcon(iconHexAlert, smallIcon(), p.honey)
 				smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
+				pressable(compactButton(m.ChatPeekTerminal())).Key("card-waiting-peek").OnClick(func() {
+					a.openChatTermPeek(termID, cv)
+				})
 				tip := a.withKey(m.CardHandleInTerminal(), "toggleCardView")
 				pressable(accentButton(m.CardHandleInTerminal())).Key("card-handle-terminal").Tooltip(tip).OnClick(func() {
 					a.setCardMode(termID, false)

@@ -58,17 +58,20 @@ type chatSlashItem struct {
 }
 
 type chatComposerState struct {
-	text          string
-	textSig       *ui.Signal[string]
-	inputEl       *ui.TextAreaElement
-	atts          []chatAttachment
-	cites         []string
-	sending       bool
-	stopping      bool
-	err           string
-	slashHot      int
-	slashSkipText string // 按 Esc 或刚补全后的精确文本，文本发生任何变化即恢复补全
-	draftSaveStop func()
+	text           string
+	textSig        *ui.Signal[string]
+	inputEl        *ui.TextAreaElement
+	atts           []chatAttachment
+	cites          []string
+	sending        bool
+	stopping       bool
+	err            string
+	slashHot       int
+	slashSkipText  string // 按 Esc 或刚补全后的精确文本，文本发生任何变化即恢复补全
+	draftSaveStop  func()
+	history        []string // 本会话已发送提示词历史（支持空输入 ↑/↓ 回溯）
+	histIdx        int
+	histSavedDraft string
 
 	skills        []cheatsheet.Skill
 	skillsLoaded  bool
@@ -90,6 +93,7 @@ func (cv *sessionCardView) initComposer(draft string) {
 	if cv.comp.textSig == nil {
 		cv.comp.text = draft
 		cv.comp.textSig = ui.NewSignal(draft)
+		cv.comp.histIdx = -1
 	}
 }
 
@@ -118,6 +122,8 @@ func (cv *sessionCardView) resetComposerRuntime() {
 	cv.comp.stopping = false
 	cv.comp.err = ""
 	cv.comp.cites = nil
+	cv.comp.histIdx = -1
+	cv.comp.histSavedDraft = ""
 	cv.comp.skillsLoaded = false
 	cv.comp.skillsLoading = false
 	cv.comp.inputEl = nil
@@ -263,6 +269,10 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 			in.OnChange(func() {
 				txt := textSig.Peek()
 				cv.comp.text = txt
+				if cv.comp.histIdx >= 0 && (cv.comp.histIdx >= len(cv.comp.history) || txt != cv.comp.history[cv.comp.histIdx]) {
+					cv.comp.histIdx = -1
+					cv.comp.histSavedDraft = ""
+				}
 				if cv.comp.slashSkipText != "" && txt != cv.comp.slashSkipText {
 					cv.comp.slashSkipText = ""
 				}
@@ -281,6 +291,16 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 			})
 			in.OnTextKey(func(k ui.TextKey) bool {
 				txt := k.Text()
+				if k.Key == ui.KeyEscape && k.Mods == 0 {
+					if cv.termPeekOpen {
+						a.closeChatTermPeek(cv)
+						return true
+					}
+					if cv.findOpen {
+						a.closeChatFind(cv)
+						return true
+					}
+				}
 				if items := a.chatSlashItems(c, termID, cv, txt); len(items) > 0 {
 					switch k.Key {
 					case ui.KeyUp:
@@ -312,6 +332,28 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 						cv.comp.slashSkipText = txt
 						cv.bumpComp()
 						return true
+					}
+				}
+				// 输入框为空且存在挂起权限审批卡时，优先承接 ↑/↓/←/→/Enter 与 1–4 快捷审批。
+				if strings.TrimSpace(txt) == "" && len(cv.comp.atts) == 0 && len(cv.comp.cites) == 0 && cv.chatHasPendingPermissions() {
+					if a.handleChatPermKey(termID, cv, k.Key, k.Mods) {
+						return true
+					}
+				}
+				if k.Mods == 0 {
+					switch k.Key {
+					case ui.KeyUp:
+						if cv.stepChatHistory(k, -1) {
+							cv.bumpComp()
+							a.scheduleChatDraftSave(termID, cv)
+							return true
+						}
+					case ui.KeyDown:
+						if cv.stepChatHistory(k, 1) {
+							cv.bumpComp()
+							a.scheduleChatDraftSave(termID, cv)
+							return true
+						}
 					}
 				}
 				if k.Key == ui.KeyEscape && k.Mods == 0 {
@@ -1271,6 +1313,7 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 	}
 
 	// 清空输入框并乐观入列（不落盘的纯斜杠命令跳过乐观气泡，避免悬停 20s 兜底）。
+	cv.recordChatHistory(rawText)
 	cv.comp.sending = true
 	cv.comp.err = ""
 	cv.comp.text = ""

@@ -51703,22 +51703,6 @@ func (msgs Messages) ChatComposerSend() string {
 	return Catalog.Format(msgs.locale, "chatComposerSend", nil)
 }
 
-// ChatComposerInterruptSend says "Interrupt & Send"
-// in the language the app shows.
-//
-// Action label to interrupt the running Agent and send the queued message.
-func ChatComposerInterruptSend() string {
-	return Catalog.Say("chatComposerInterruptSend", nil)
-}
-
-// ChatComposerInterruptSend says "Interrupt & Send"
-// in the language of msgs.
-//
-// Action label to interrupt the running Agent and send the queued message.
-func (msgs Messages) ChatComposerInterruptSend() string {
-	return Catalog.Format(msgs.locale, "chatComposerInterruptSend", nil)
-}
-
 // ChatComposerStop says "Stop"
 // in the language the app shows.
 //
@@ -52599,6 +52583,162 @@ func ChatQuoteHeader() string {
 // composer input.
 func (msgs Messages) ChatQuoteHeader() string {
 	return Catalog.Format(msgs.locale, "chatQuoteHeader", nil)
+}
+
+// ChatPeekTerminal says "Peek terminal"
+// in the language the app shows.
+//
+// Button label on permission and waiting banners to preview the live
+// terminal screen inside chat view.
+func ChatPeekTerminal() string {
+	return Catalog.Say("chatPeekTerminal", nil)
+}
+
+// ChatPeekTerminal says "Peek terminal"
+// in the language of msgs.
+//
+// Button label on permission and waiting banners to preview the live
+// terminal screen inside chat view.
+func (msgs Messages) ChatPeekTerminal() string {
+	return Catalog.Format(msgs.locale, "chatPeekTerminal", nil)
+}
+
+// ChatPeekTerminalTitle says "Live terminal screen"
+// in the language the app shows.
+//
+// Header title of the in-chat live terminal screen preview overlay.
+func ChatPeekTerminalTitle() string {
+	return Catalog.Say("chatPeekTerminalTitle", nil)
+}
+
+// ChatPeekTerminalTitle says "Live terminal screen"
+// in the language of msgs.
+//
+// Header title of the in-chat live terminal screen preview overlay.
+func (msgs Messages) ChatPeekTerminalTitle() string {
+	return Catalog.Format(msgs.locale, "chatPeekTerminalTitle", nil)
+}
+
+// ChatPeekTerminalLoading says "Loading terminal screen…"
+// in the language the app shows.
+//
+// Loading placeholder inside the in-chat terminal screen preview overlay.
+func ChatPeekTerminalLoading() string {
+	return Catalog.Say("chatPeekTerminalLoading", nil)
+}
+
+// ChatPeekTerminalLoading says "Loading terminal screen…"
+// in the language of msgs.
+//
+// Loading placeholder inside the in-chat terminal screen preview overlay.
+func (msgs Messages) ChatPeekTerminalLoading() string {
+	return Catalog.Format(msgs.locale, "chatPeekTerminalLoading", nil)
+}
+
+// ChatPeekTerminalEmpty says "Terminal screen is empty"
+// in the language the app shows.
+//
+// Empty state shown when the live terminal screen snapshot has no visible
+// text.
+func ChatPeekTerminalEmpty() string {
+	return Catalog.Say("chatPeekTerminalEmpty", nil)
+}
+
+// ChatPeekTerminalEmpty says "Terminal screen is empty"
+// in the language of msgs.
+//
+// Empty state shown when the live terminal screen snapshot has no visible
+// text.
+func (msgs Messages) ChatPeekTerminalEmpty() string {
+	return Catalog.Format(msgs.locale, "chatPeekTerminalEmpty", nil)
+}
+
+// ChatPeekTerminalRefresh says "Refresh"
+// in the language the app shows.
+//
+// Tooltip for refreshing the live terminal screen snapshot inside the
+// preview overlay.
+func ChatPeekTerminalRefresh() string {
+	return Catalog.Say("chatPeekTerminalRefresh", nil)
+}
+
+// ChatPeekTerminalRefresh says "Refresh"
+// in the language of msgs.
+//
+// Tooltip for refreshing the live terminal screen snapshot inside the
+// preview overlay.
+func (msgs Messages) ChatPeekTerminalRefresh() string {
+	return Catalog.Format(msgs.locale, "chatPeekTerminalRefresh", nil)
+}
+
+// ChatTimelineTurnBadge says "Turn {index}"
+// in the language the app shows.
+//
+// Turn number header in the hover preview card of the right-side chat
+// timeline rail.
+func ChatTimelineTurnBadge(index int) string {
+	return Catalog.Say("chatTimelineTurnBadge", map[string]any{"index": index})
+}
+
+// ChatTimelineTurnBadge says "Turn {index}"
+// in the language of msgs.
+//
+// Turn number header in the hover preview card of the right-side chat
+// timeline rail.
+func (msgs Messages) ChatTimelineTurnBadge(index int) string {
+	return Catalog.Format(msgs.locale, "chatTimelineTurnBadge", map[string]any{"index": index})
+}
+
+// ChatFindPlaceholder says "Find in chat"
+// in the language the app shows.
+//
+// Placeholder and accessibility label for the Cmd+F in-chat search bar.
+func ChatFindPlaceholder() string {
+	return Catalog.Say("chatFindPlaceholder", nil)
+}
+
+// ChatFindPlaceholder says "Find in chat"
+// in the language of msgs.
+//
+// Placeholder and accessibility label for the Cmd+F in-chat search bar.
+func (msgs Messages) ChatFindPlaceholder() string {
+	return Catalog.Format(msgs.locale, "chatFindPlaceholder", nil)
+}
+
+// ChatUnreadJump says "{count, plural, one {# new message} other {# new messages}}"
+// in the language the app shows.
+//
+// Tooltip for the compact scroll-to-bottom pill when new messages arrived
+// while scrolled up.
+func ChatUnreadJump(count int) string {
+	return Catalog.Say("chatUnreadJump", map[string]any{"count": count})
+}
+
+// ChatUnreadJump says "{count, plural, one {# new message} other {# new messages}}"
+// in the language of msgs.
+//
+// Tooltip for the compact scroll-to-bottom pill when new messages arrived
+// while scrolled up.
+func (msgs Messages) ChatUnreadJump(count int) string {
+	return Catalog.Format(msgs.locale, "chatUnreadJump", map[string]any{"count": count})
+}
+
+// ChatPermKeyHint says "↑↓ Select · Enter Confirm · 1–{count} Quick pick"
+// in the language the app shows.
+//
+// Subtle keyboard shortcut hint shown on the active permission prompt
+// banner.
+func ChatPermKeyHint(count int) string {
+	return Catalog.Say("chatPermKeyHint", map[string]any{"count": count})
+}
+
+// ChatPermKeyHint says "↑↓ Select · Enter Confirm · 1–{count} Quick pick"
+// in the language of msgs.
+//
+// Subtle keyboard shortcut hint shown on the active permission prompt
+// banner.
+func (msgs Messages) ChatPermKeyHint(count int) string {
+	return Catalog.Format(msgs.locale, "chatPermKeyHint", map[string]any{"count": count})
 }
 
 // InstructionsTab says "Instructions"

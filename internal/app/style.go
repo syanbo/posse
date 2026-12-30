@@ -1834,13 +1834,135 @@ func chatActionIconButton(ic *ui.SVG, label string, col style.Color) ui.Element 
 	return pressable(btn)
 }
 
-// chatStepRailPad / chatToolDetailIndent 是步骤时间线竖轨与展开详情对齐用的命名间距常量。
+// chatStepRailPad / chatToolDetailIndent 是步骤时间线竖轨、展开详情与 M5 交互浮层的命名间距与尺寸常量。
 const (
-	chatStepRailMarginLeft = 6
-	chatStepRailPadLeft    = 12
-	chatToolDetailPadLeft  = 24
-	chatDiffLineNumWidth   = 44
+	chatStepRailMarginLeft   = 6
+	chatStepRailPadLeft      = 12
+	chatToolDetailPadLeft    = 24
+	chatDiffLineNumWidth     = 44
+	chatPermCmdFoldLines     = 12
+	chatTimelineTickHeight   = 2
+	chatTimelineRailTop      = 248
+	chatTimelineRailBottom   = 64
+	chatTimelinePreviewWidth = 248
+	chatTermPeekWidth        = 640
+	chatTermPeekMaxH         = 380
 )
+
+var chatCrossfadeFrames = []ui.Keyframe{{At: 0, Value: 0}, {At: 140 * time.Millisecond, Value: 1, Ease: ui.EaseOut}}
+
+// chatPaneFadeIn 为 A/B 面切换挂上轻柔 140ms 淡入过渡，消除生硬硬切。
+func chatPaneFadeIn(e ui.Element) ui.Element {
+	return e.Style(ui.LiveOpacity(ui.Keyframes(chatCrossfadeFrames, ui.KeyframeOptions{NonMotion: true})))
+}
+
+// chatFindMatchBg 是对话内 ⌘F 查找当前命中行的柔和提示底色。
+func chatFindMatchBg(t *ui.Theme, p palette) style.Color {
+	if t != nil && t.Dark {
+		return p.honey.Alpha(0.16)
+	}
+	return p.honey.Alpha(0.14)
+}
+
+// chatScrollBottomButton 是对齐 Alma 的紧凑 28pt 圆形/未读数回到底部浮钮。
+func chatScrollBottomButton(unread int, working bool, label, tip string) ui.Element {
+	_, p := curPalette()
+	h := sz(28)
+	compact := unread == 0 && !working
+	btn := ui.Row().Key("card-jump-latest").Style(
+		style.Height(h),
+		style.Radius(full(h)),
+		style.Background(p.raised),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Hover(style.Background(p.fillHi)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label).Tooltip(tip)
+	if compact {
+		btn.Style(style.Width(h))
+	} else {
+		btn.Style(style.Padding(0, 8), style.Gap(4))
+	}
+	pressable(btn)
+	elevFloat(btn)
+	btn.Children(func() {
+		if unread > 0 {
+			smallText(fmt.Sprintf("%d", unread), style.Palette.Accent, style.Font(monoFont), style.FontFeatures("tnum"), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+		} else if working {
+			dot := sz(6)
+			ui.Box().Style(style.Width(dot), style.Height(dot), style.Radius(full(dot)), style.Background(style.Palette.Accent), style.NoShrink(true))
+		}
+		styledIcon(iconArrowDown, fsSmall, style.Palette.TextMuted)
+	})
+	return btn
+}
+
+// chatPermOptionButton 是权限审批卡的带快捷键角标操作按钮；focused 为真时渲染聚焦环，配合 ↑/↓/Enter 与 1–4 键盘快选。
+func chatPermOptionButton(label, keycap, tip, kind string, focused, disabled bool) ui.Element {
+	t, p := curPalette()
+	bg := p.fill
+	hoverBg := p.fillHi
+	fg := style.Palette.Text
+	keyFg := p.faint
+	keyBg := p.wash
+	switch kind {
+	case "accent":
+		bg = style.Palette.Accent
+		hoverBg = style.Palette.AccentHover
+		fg = style.Palette.AccentText
+		keyFg = style.Palette.AccentText
+		keyBg = t.AccentText.Alpha(0.18)
+	case "danger":
+		bg = soft(t, style.Palette.Danger)
+		hoverBg = softHover(t, style.Palette.Danger)
+		fg = style.Palette.Danger
+		keyFg = style.Palette.Danger
+		keyBg = t.Danger.Alpha(0.14)
+	}
+	if disabled {
+		bg = p.fill
+		hoverBg = p.fill
+		fg = p.faint
+		keyFg = p.faint
+		keyBg = style.Transparent
+	}
+	btn := ui.Row().Style(
+		style.Height(sz(24)),
+		style.Padding(0, 8),
+		style.Gap(6),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Background(bg),
+		style.Hover(style.Background(hoverBg)),
+		hoverColorTransition,
+		style.NoShrink(true),
+	).Role(ui.RoleButton).Label(label).Disabled(disabled)
+	if tip != "" {
+		btn.Tooltip(tip)
+	}
+	if focused && !disabled {
+		btn.Style(style.Shadow(style.BoxShadow{Spread: focusRing - hairline, Color: style.Palette.Focus, Inset: true}))
+	}
+	btn.Children(func() {
+		smallText(label, fg, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+		if keycap != "" {
+			ui.Box().Style(
+				style.Padding(0, 4),
+				style.Radius(rSmall),
+				style.Background(keyBg),
+				style.NoShrink(true),
+			).Children(func() {
+				ui.Text(keycap).Style(
+					style.FontSize(fsSmall),
+					style.Font(monoFont),
+					style.FontFeatures("tnum"),
+					style.TextColor(keyFg),
+				)
+			})
+		}
+	})
+	return pressable(btn)
+}
 
 // imageOutline 给图片加一层极淡的纯黑/纯白内描边，避免带色偏的中性灰让白底/黑底图边缘显脏。
 func imageOutline(radius float32) ui.Element {

@@ -27,6 +27,7 @@ type fakeM3ChatServer struct {
 	pendingFn    func(rpc.SessionChatPendingParams) (bool, error)
 	decideFn     func(permID, behavior string) (rpc.PermissionDecideResult, error)
 	opStatusFn   func(rpc.DesktopOperationRef) (rpc.DesktopOperation, error)
+	extra        map[string]func(json.RawMessage) (any, error)
 	subs         map[chan rpc.SessionChatFrame]struct{}
 	subConnected atomic.Int32
 	sentReqs     []rpc.SessionChatSendParams
@@ -176,6 +177,12 @@ func startFakeM3ChatDaemon(t *testing.T, srv *fakeM3ChatServer) *client.Client {
 			}
 		}
 	})
+	for method, fn := range srv.extra {
+		h := fn
+		s.Handle(method, func(_ context.Context, raw json.RawMessage) (any, error) {
+			return h(raw)
+		})
+	}
 
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

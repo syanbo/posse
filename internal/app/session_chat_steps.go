@@ -1165,11 +1165,11 @@ func extractToolFilePath(raw string) string {
 
 // --- 步骤时间线、工具详情与整轮尾注 UI 渲染
 
-func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatStepGroup, live bool) {
+func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatStepGroup, live, findCurrent bool) {
 	if g == nil || len(g.Items) == 0 {
 		return
 	}
-	_, p := curPalette()
+	t, p := curPalette()
 	m := L()
 
 	// 决定展开档位：用户显式切换优先；未显式切换时运行中尾组自动露尾最近 4 步，其余折成一行。
@@ -1201,6 +1201,10 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 			col.OnHover(func(in bool) { hovSig.Set(in) })
 		}
 		col.Children(func() {
+			headBg := style.Transparent
+			if findCurrent {
+				headBg = chatFindMatchBg(t, p)
+			}
 			head := ui.Row().Key("step-head-"+g.ID).Style(
 				style.AlignSelf(style.Start),
 				style.Height(sz(26)),
@@ -1208,7 +1212,7 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 				style.Gap(6),
 				style.Radius(rRow),
 				style.Align(style.Center),
-				style.Background(style.Transparent),
+				style.Background(headBg),
 				style.Hover(style.Background(p.wash)),
 				hoverColorTransition,
 				style.MaxWidth(style.Percent(100)),
@@ -1323,7 +1327,13 @@ func (a *app) renderChatStepReasoning(termID string, cv *sessionCardView, item c
 				style.Padding(2, 6, 4, 6),
 				style.TextColor(style.Palette.TextMuted),
 			).Selectable().Children(func() {
-				mdView{size: fsSmall, thinRule: true, imgs: a.chatImagesFor(termID, cv)}.page(cv.chatMarkdown(thinkKey, item.Text))
+				mdView{
+					words:    cv.chatFindWords(),
+					size:     fsSmall,
+					thinRule: true,
+					fileLink: a.chatMarkdownFileLink(termID),
+					imgs:     a.chatImagesFor(termID, cv),
+				}.page(cv.chatMarkdown(thinkKey, item.Text))
 			})
 		}
 	})

@@ -57,6 +57,7 @@ type chatStoreState struct {
 	PrependSeq      uint64
 	PrependAnchorID string
 	AppendCount     int
+	IncomingMsgs    int // 仅统计真正新追加的外部/助手消息条数（扣减本端乐观对账与原地流式更新）
 
 	Sending     []chatSendingItem
 	SentAs      map[string]string
@@ -605,10 +606,14 @@ func (s *chatStore) loadLatest(ctx context.Context) (loaded bool, fallback bool)
 		} else {
 			beforeLen := len(st.Messages)
 			arrivals := s.collectNewUserArrivalsLocked(page.Messages)
-			st.Messages = s.upsertLocked(st.Messages, page.Messages)
-			s.reconcileArrivalsLocked(st, arrivals)
+			var added int
+			st.Messages, added = s.upsertLocked(st.Messages, page.Messages)
+			matched := s.reconcileArrivalsLocked(st, arrivals)
 			if len(st.Messages) != beforeLen {
 				st.AppendCount++
+			}
+			if net := added - matched; net > 0 {
+				st.IncomingMsgs += net
 			}
 			if page.EndOffset > st.EndOffset {
 				st.EndOffset = page.EndOffset
@@ -732,9 +737,13 @@ func (s *chatStore) follow(ctx context.Context) chatFollowResult {
 				}
 				if len(frame.Messages) > 0 {
 					arrivals := s.collectNewUserArrivalsLocked(frame.Messages)
-					st.Messages = s.upsertLocked(st.Messages, frame.Messages)
-					s.reconcileArrivalsLocked(st, arrivals)
+					var added int
+					st.Messages, added = s.upsertLocked(st.Messages, frame.Messages)
+					matched := s.reconcileArrivalsLocked(st, arrivals)
 					st.AppendCount++
+					if net := added - matched; net > 0 {
+						st.IncomingMsgs += net
+					}
 				}
 			})
 		case rpc.ChatFrameLive:
@@ -864,22 +873,24 @@ func (s *chatStore) rebuildIndexLocked(msgs []history.ChatMessage) []history.Cha
 	return msgs
 }
 
-// upsertLocked 按消息 ID 原地替换或追加，绝不修改之前发布的旧快照底层数组元素。
-func (s *chatStore) upsertLocked(current, fresh []history.ChatMessage) []history.ChatMessage {
+// upsertLocked 按消息 ID 原地替换或追加，绝不修改之前发布的旧快照底层数组元素；同时返回新增 ID 数。
+func (s *chatStore) upsertLocked(current, fresh []history.ChatMessage) ([]history.ChatMessage, int) {
 	if len(fresh) == 0 {
-		return current
+		return current, 0
 	}
 	out := make([]history.ChatMessage, len(current), len(current)+len(fresh))
 	copy(out, current)
+	added := 0
 	for _, m := range fresh {
 		if idx, ok := s.index[m.ID]; ok && idx >= 0 && idx < len(out) {
 			out[idx] = m
 		} else {
 			s.index[m.ID] = len(out)
 			out = append(out, m)
+			added++
 		}
 	}
-	return out
+	return out, added
 }
 
 func (s *chatStore) nudgeCount() int {

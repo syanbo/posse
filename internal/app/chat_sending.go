@@ -270,16 +270,16 @@ func (s *chatStore) collectNewUserArrivalsLocked(fresh []history.ChatMessage) []
 	return out
 }
 
-func (s *chatStore) reconcileArrivalsLocked(st *chatStoreState, arrivals []chatUserArrival) {
+func (s *chatStore) reconcileArrivalsLocked(st *chatStoreState, arrivals []chatUserArrival) int {
 	if len(arrivals) == 0 || len(st.Sending) == 0 {
-		return
+		return 0
 	}
 	sending := slices.Clone(st.Sending)
 	sentAs := maps.Clone(st.SentAs)
 	if sentAs == nil {
 		sentAs = map[string]string{}
 	}
-	changed := false
+	matched := 0
 	for _, arr := range arrivals {
 		if len(sending) == 0 {
 			break
@@ -298,12 +298,13 @@ func (s *chatStore) reconcileArrivalsLocked(st *chatStoreState, arrivals []chatU
 			delete(s.lingerTimers, sentID)
 		}
 		sending = slices.Delete(sending, idx, idx+1)
-		changed = true
+		matched++
 	}
-	if changed {
+	if matched > 0 {
 		st.Sending = sending
 		st.SentAs = sentAs
 	}
+	return matched
 }
 
 func (s *chatStore) reconcilePageLocked(st *chatStoreState) {

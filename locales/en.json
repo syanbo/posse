@@ -15955,10 +15955,6 @@
   "@chatComposerSend": {
     "description": "Primary send button label in the Chat view composer."
   },
-  "chatComposerInterruptSend": "Interrupt & Send",
-  "@chatComposerInterruptSend": {
-    "description": "Action label to interrupt the running Agent and send the queued message."
-  },
   "chatComposerStop": "Stop",
   "@chatComposerStop": {
     "description": "Button label to interrupt the currently working Agent."
@@ -16265,6 +16261,57 @@
   "chatQuoteHeader": "Quoted",
   "@chatQuoteHeader": {
     "description": "Accessibility label for a pending quoted message strip above the chat composer input."
+  },
+  "chatPeekTerminal": "Peek terminal",
+  "@chatPeekTerminal": {
+    "description": "Button label on permission and waiting banners to preview the live terminal screen inside chat view."
+  },
+  "chatPeekTerminalTitle": "Live terminal screen",
+  "@chatPeekTerminalTitle": {
+    "description": "Header title of the in-chat live terminal screen preview overlay."
+  },
+  "chatPeekTerminalLoading": "Loading terminal screen…",
+  "@chatPeekTerminalLoading": {
+    "description": "Loading placeholder inside the in-chat terminal screen preview overlay."
+  },
+  "chatPeekTerminalEmpty": "Terminal screen is empty",
+  "@chatPeekTerminalEmpty": {
+    "description": "Empty state shown when the live terminal screen snapshot has no visible text."
+  },
+  "chatPeekTerminalRefresh": "Refresh",
+  "@chatPeekTerminalRefresh": {
+    "description": "Tooltip for refreshing the live terminal screen snapshot inside the preview overlay."
+  },
+  "chatTimelineTurnBadge": "Turn {index}",
+  "@chatTimelineTurnBadge": {
+    "description": "Turn number header in the hover preview card of the right-side chat timeline rail.",
+    "placeholders": {
+      "index": {
+        "type": "int"
+      }
+    }
+  },
+  "chatFindPlaceholder": "Find in chat",
+  "@chatFindPlaceholder": {
+    "description": "Placeholder and accessibility label for the Cmd+F in-chat search bar."
+  },
+  "chatUnreadJump": "{count, plural, one {# new message} other {# new messages}}",
+  "@chatUnreadJump": {
+    "description": "Tooltip for the compact scroll-to-bottom pill when new messages arrived while scrolled up.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatPermKeyHint": "↑↓ Select · Enter Confirm · 1–{count} Quick pick",
+  "@chatPermKeyHint": {
+    "description": "Subtle keyboard shortcut hint shown on the active permission prompt banner.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   },
   "instructionsTab": "Instructions",
   "@instructionsTab": {
