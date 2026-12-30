@@ -9,8 +9,33 @@ const deskLongPress = Duration(milliseconds: 300);
 const deskMultiTap = Duration(milliseconds: 400);
 const deskMultiTapPx = 24.0;
 
-/// 间距变化或中心平移超过这么多逻辑像素才定性。慢动作里更早的抖动不算。
-const deskClassifyPx = 10.0;
+/// 双指滚动的最小平移门槛；低于此值保持采样，避免破坏双指轻点右键。
+const deskScrollClassifyPx = 10.0;
+
+/// 保留旧常量别名，等价于 [deskScrollClassifyPx]。
+const deskClassifyPx = deskScrollClassifyPx;
+
+/// 强径向单指拉动时的滚动暂缓上限，留出驻留指皮肤微移余量，避免截胡单指锚定缩放。
+const deskScrollDeferPx = 20.0;
+
+/// 双指协同反向捏合的间距变化门槛，紧凑保留小握距内捏行程。
+const deskZoomBilateralPx = 17.0;
+
+/// 单指独动或半帧落差下的缩放间距门槛，防止快速双指滚动半帧误锁缩放。
+const deskZoomUnilateralPx = 32.0;
+
+/// 缩放判定要求间距变化严格主导中点平移的最小倍率。
+const deskZoomDominance = 1.25;
+
+/// 判定为强径向拉动（暂缓锁定滚动）的间距与平移最小倍率。
+const deskScrollDominanceRatio = 1.20;
+
+/// 双指同向滚动否决缩放的最小单指有效位移与最大夹角余弦（约 36.9°）。
+const deskCoDirMinFingerPx = 6.0;
+const deskCoDirMinCos = 0.80;
+
+/// 视口缩放上下限视觉容差，对齐主界面 1.01 隐藏缩放 HUD 的阈值。
+const deskZoomBoundEps = 0.01;
 
 /// 按住拖到离视图边缘这个距离以内时，视口跟着挪。
 const deskEdgePx = 36.0;
@@ -45,23 +70,81 @@ const deskFlickTau = 0.18;
 const deskFlickStop = 20.0;
 
 class DeskSample {
-  const DeskSample(this.span, this.centroid, this.time);
+  const DeskSample(this.a, this.b, this.time);
 
-  final double span;
-  final Offset centroid;
+  final Offset a;
+  final Offset b;
   final Duration time;
+
+  double get span => (a - b).distance;
+  Offset get centroid => (a + b) / 2;
 }
 
-/// 间距变化比两指整体平移大就是缩放，否则是滚动。两者都还没超过
-/// [deskClassifyPx] 时不定性，这一次定了就不再改。
-DeskTwoFinger? classifyTwoFinger(List<DeskSample> samples) {
+/// 用连续双指协同权重、同向滚动否决与径向主导延迟窗口区分双指滚动和捏合缩放。
+/// 仍处采样期时返回 null；一旦定性，本次双指手势不再切换。
+DeskTwoFinger? classifyTwoFinger(
+  List<DeskSample> samples, {
+  double currentZoom = deskMinZoom,
+  bool zoomEnabled = true,
+}) {
   if (samples.length < 2) return null;
   final first = samples.first;
   final last = samples.last;
-  final span = (last.span - first.span).abs();
   final pan = (last.centroid - first.centroid).distance;
-  if (span <= deskClassifyPx && pan <= deskClassifyPx) return null;
-  return span > pan ? DeskTwoFinger.zoom : DeskTwoFinger.scroll;
+  if (!zoomEnabled) {
+    return pan > deskScrollClassifyPx ? DeskTwoFinger.scroll : null;
+  }
+
+  final d1 = last.a - first.a;
+  final d2 = last.b - first.b;
+  final len1 = d1.distance;
+  final len2 = d2.distance;
+  final dMin = math.min(len1, len2);
+  final cosAlpha = (len1 > 0 && len2 > 0)
+      ? ((d1.dx * d2.dx + d1.dy * d2.dy) / (len1 * len2)).clamp(-1.0, 1.0)
+      : 0.0;
+
+  final deltaSpan = last.span - first.span;
+  final absSpan = deltaSpan.abs();
+
+  final coDirectional =
+      dMin >= deskCoDirMinFingerPx && cosAlpha >= deskCoDirMinCos;
+  final zoomBlocked =
+      (currentZoom <= deskMinZoom + deskZoomBoundEps && deltaSpan < 0) ||
+      (currentZoom >= deskMaxZoom - deskZoomBoundEps && deltaSpan > 0);
+
+  // 明确的双指对称反向对捏撞上缩放上下限时锁入 zoom 静默夹紧，绝不误滚页面。
+  if (zoomBlocked &&
+      dMin >= deskCoDirMinFingerPx &&
+      cosAlpha <= -0.25 &&
+      absSpan > deskZoomBilateralPx &&
+      absSpan > pan * deskZoomDominance) {
+    return DeskTwoFinger.zoom;
+  }
+
+  if (!coDirectional && !zoomBlocked) {
+    final angleWeight = ((0.75 - cosAlpha) / 0.75).clamp(0.0, 1.0);
+    final bPinch = dMin * angleWeight;
+    final tau = (bPinch / 8.0).clamp(0.0, 1.0);
+    final spanThreshold =
+        deskZoomUnilateralPx -
+        (deskZoomUnilateralPx - deskZoomBilateralPx) * tau;
+    if (absSpan > spanThreshold && absSpan > pan * deskZoomDominance) {
+      return DeskTwoFinger.zoom;
+    }
+  }
+
+  if (pan > deskScrollClassifyPx) {
+    // 撞上下限时，仅在半帧未齐或已呈反向对捏时保留暂缓，避免半帧误把反向内捏锁成滚动。
+    final canZoom =
+        !zoomBlocked || dMin < deskCoDirMinFingerPx || cosAlpha <= -0.25;
+    final radialAmbiguous =
+        !coDirectional && canZoom && absSpan > pan * deskScrollDominanceRatio;
+    if (!radialAmbiguous || pan > deskScrollDeferPx) {
+      return DeskTwoFinger.scroll;
+    }
+  }
+  return null;
 }
 
 enum DeskTwoFinger { scroll, zoom }
@@ -159,6 +242,7 @@ class DeskGestures {
     this.onArm,
     this.onThreeFingerTap,
     this.zoomAtCursor = false,
+    this.zoomEnabled = true,
   });
 
   double width;
@@ -174,6 +258,9 @@ class DeskGestures {
 
   /// 为真时（独立触控板），双指捏合始终围绕当前远端指针位置缩放，不把触控板局部坐标映射成画面坐标。
   bool zoomAtCursor;
+
+  /// 为假时禁用本地双指缩放（如 PiP 小窗强制锁死 1x 视口），双指移动只判滚动。
+  final bool zoomEnabled;
   final viewport = DeskViewport();
 
   final Map<int, _Finger> _fingers = {};
@@ -203,8 +290,12 @@ class DeskGestures {
   int? _oneId;
   bool _armed = false;
   _Two? _two;
+  int? _twoIdA;
+  int? _twoIdB;
+  Duration? _unilateralZoomAt;
   var _samples = <DeskSample>[];
   double _zoom0 = 1;
+  double _zoomBaseSpan = 1;
   DeskPoint? _focal;
   Offset? _zoomAnchor;
   Offset? _scrollFrom;
@@ -580,41 +671,92 @@ class DeskGestures {
   }
 
   void _beginTwo(Duration time) {
+    final ids = _fingers.keys.take(2).toList(growable: false);
+    if (ids.length < 2) return;
     _two = _Two.sampling;
+    _twoIdA = ids[0];
+    _twoIdB = ids[1];
+    _unilateralZoomAt = null;
     _samples = [];
     _zoom0 = viewport.zoom;
+    _zoomBaseSpan = 1.0;
     _scrollFrom = null;
     _focal = null;
     _zoomAnchor = null;
     _pushSample(time);
-    if (zoomAtCursor) {
-      _focal = cursor;
-      _zoomAnchor = cursorView;
-    } else {
-      final start = _samples.first;
-      _focal = _map(start.centroid.dx, start.centroid.dy);
-    }
   }
 
   void _pushSample(Duration time) {
-    final pts = _fingers.values.take(2).toList();
-    if (pts.length < 2 || _two == null) return;
-    final a = Offset(pts[0].x, pts[0].y);
-    final b = Offset(pts[1].x, pts[1].y);
-    _samples.add(DeskSample((a - b).distance, (a + b) / 2, time));
-    if (_two == _Two.sampling && classifyTwoFinger(_samples) != null) {
-      _lockTwo();
-      return;
+    if (_two == null) return;
+    final idA = _twoIdA;
+    final idB = _twoIdB;
+    if (idA == null || idB == null) return;
+    final fingerA = _fingers[idA];
+    final fingerB = _fingers[idB];
+    if (fingerA == null || fingerB == null) return;
+    final sample = DeskSample(
+      Offset(fingerA.x, fingerA.y),
+      Offset(fingerB.x, fingerB.y),
+      time,
+    );
+    // 同帧逐指事件共用同一采样时间戳，原地合并避免半帧残影和尾部 dt == 0。
+    if (_samples.length >= 2 && _samples.last.time == time) {
+      _samples[_samples.length - 1] = sample;
+    } else {
+      _samples.add(sample);
+    }
+    if (_two == _Two.sampling) {
+      final kind = classifyTwoFinger(
+        _samples,
+        currentZoom: viewport.zoom,
+        zoomEnabled: zoomEnabled,
+      );
+      if (kind == DeskTwoFinger.zoom && _samples.length >= 2) {
+        final first = _samples.first;
+        final last = _samples.last;
+        final unilateral =
+            math.min((last.a - first.a).distance, (last.b - first.b).distance) <
+            deskCoDirMinFingerPx;
+        // 60Hz 高速甩滑单帧单指位移可超过 32pt；单指缩放需跨时间戳确认另一指未在同帧跟进。
+        if (unilateral) {
+          final seenAt = _unilateralZoomAt;
+          if (seenAt == null || time <= seenAt) {
+            _unilateralZoomAt = seenAt ?? time;
+            return;
+          }
+        }
+      }
+      _unilateralZoomAt = null;
+      if (kind != null) {
+        _lockTwo(kind);
+        return;
+      }
     }
     if (_two == _Two.scroll) _emitScrollStep();
     if (_two == _Two.zoom) _applyZoom();
   }
 
-  void _lockTwo() {
-    final kind = classifyTwoFinger(_samples);
-    if (kind == null) return;
+  void _lockTwo(DeskTwoFinger kind) {
     _two = kind == DeskTwoFinger.zoom ? _Two.zoom : _Two.scroll;
     if (_two == _Two.zoom) {
+      _zoom0 = viewport.zoom;
+      _zoomBaseSpan = math.max(1.0, _samples.last.span);
+      if (zoomAtCursor) {
+        _focal = cursor;
+        _zoomAnchor = cursorView;
+      } else {
+        // 用锁定当刻中点做精确仿射逆变换，确保锁定帧缩放与平移均零跳变，且黑边中点不退化。
+        final c = _samples.last.centroid;
+        final frame = fit;
+        if (frame.width > 0 && frame.height > 0 && viewport.zoom > 0) {
+          _focal = DeskPoint(
+            viewport.panX +
+                (c.dx - frame.left) / (frame.width * viewport.zoom),
+            viewport.panY +
+                (c.dy - frame.top) / (frame.height * viewport.zoom),
+          );
+        }
+      }
       _applyZoom();
     } else {
       _emitScrollFromStart();
@@ -623,9 +765,16 @@ class DeskGestures {
 
   void _applyZoom() {
     if (_samples.isEmpty) return;
-    final base = _samples.first.span < 1 ? 1.0 : _samples.first.span;
+    final base = math.max(1.0, _zoomBaseSpan);
     final span = _samples.last.span;
-    viewport.zoom = (_zoom0 * (span / base)).clamp(deskMinZoom, deskMaxZoom);
+    final rawZoom = _zoom0 * (span / base);
+    final clampedZoom = rawZoom.clamp(deskMinZoom, deskMaxZoom);
+    viewport.zoom = clampedZoom;
+    // 触达上下限夹紧时动态重对齐基准间距，避免过捏后反向回拉出现空程死区。
+    if (rawZoom != clampedZoom && span >= 1.0) {
+      _zoom0 = clampedZoom;
+      _zoomBaseSpan = span;
+    }
     final focal = _focal;
     final c = zoomAtCursor
         ? (_zoomAnchor ?? cursorView)
@@ -645,8 +794,8 @@ class DeskGestures {
     final a = _samples.first.centroid;
     final b = _samples.last.centroid;
     _revealCursor();
-    final at = _trackpad ? cursor : _map(a.dx, a.dy);
-    if (at != null) onEvent(DeskPointEvent(at));
+    final at = _trackpad ? cursor : _pointAt(a.dx, a.dy);
+    onEvent(DeskPointEvent(at));
     _scrollFrom = b;
     final d = b - a;
     if (d.distance == 0) return;
@@ -663,11 +812,15 @@ class DeskGestures {
   }
 
   void _endTwo(Duration time, {required bool still, bool abandon = false}) {
-    // 还没到 10 像素就抬手：两指都在 slop 里才是右键，再大一点的晃动直接丢掉。
+    // 还没到滚动或缩放门槛就抬手：两指都在 slop 里才是右键，再大一点的晃动直接丢掉。
     if (!abandon && _two == _Two.sampling && still) _rightClick();
     if (!abandon && _two == _Two.scroll) _startFlick(time);
     _two = null;
+    _twoIdA = null;
+    _twoIdB = null;
+    _unilateralZoomAt = null;
     _samples = [];
+    _zoomBaseSpan = 1.0;
     _scrollFrom = null;
     _focal = null;
     _zoomAnchor = null;
@@ -691,9 +844,13 @@ class DeskGestures {
     if (_samples.length < 2) return;
     final last = _samples.last;
     DeskSample? early;
-    for (final sample in _samples) {
-      if (last.time - sample.time <= const Duration(milliseconds: 100)) {
-        early ??= sample;
+    // 排除末尾样本本身，防止前序间隔大于 100ms 时误命中 last 导致 dt == 0 吞掉惯性。
+    for (var i = 0; i < _samples.length - 1; i++) {
+      final sample = _samples[i];
+      if (sample.time < last.time &&
+          last.time - sample.time <= const Duration(milliseconds: 100)) {
+        early = sample;
+        break;
       }
     }
     early ??= _samples[_samples.length - 2];

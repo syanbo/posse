@@ -105,6 +105,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay>
       onEvent: _onTrackpadEvent,
       onArm: () => unawaited(HapticFeedback.lightImpact()),
       zoomAtCursor: true,
+      zoomEnabled: false,
     )..trackpad = true;
     _watch.start();
     _ticker = createTicker((_) {

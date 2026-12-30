@@ -120,8 +120,10 @@ void main() {
     // 双指捏合放大 -> 出现定位框与倍率文字
     final left = await tester.startGesture(const Offset(360, 200), pointer: 1);
     final right = await tester.startGesture(const Offset(440, 200), pointer: 2);
-    await left.moveBy(const Offset(-80, 0));
-    await right.moveBy(const Offset(80, 0));
+    await left.moveBy(const Offset(-10, 0));
+    await right.moveBy(const Offset(10, 0));
+    await left.moveBy(const Offset(-70, 0));
+    await right.moveBy(const Offset(70, 0));
     await left.up();
     await right.up();
     await tester.pump();
@@ -138,8 +140,10 @@ void main() {
     // 轻挪视口再次唤起 HUD，核验其位于软键盘与快捷键栏之上
     final p1 = await tester.startGesture(const Offset(360, 100), pointer: 3);
     final p2 = await tester.startGesture(const Offset(440, 100), pointer: 4);
-    await p1.moveBy(const Offset(-20, 0));
-    await p2.moveBy(const Offset(20, 0));
+    await p1.moveBy(const Offset(-10, 0));
+    await p2.moveBy(const Offset(10, 0));
+    await p1.moveBy(const Offset(-10, 0));
+    await p2.moveBy(const Offset(10, 0));
     await p1.up();
     await p2.up();
     await tester.pump();
@@ -463,8 +467,10 @@ void main() {
         const Offset(440, 200),
         pointer: 2,
       );
-      await left.moveBy(const Offset(-60, 0));
-      await right.moveBy(const Offset(60, 0));
+      await left.moveBy(const Offset(-10, 0));
+      await right.moveBy(const Offset(10, 0));
+      await left.moveBy(const Offset(-50, 0));
+      await right.moveBy(const Offset(50, 0));
       await left.up();
       await right.up();
       await tester.pump();

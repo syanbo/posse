@@ -4,37 +4,51 @@ import 'package:posse_mobile/desk/gestures.dart';
 import 'package:posse_mobile/desk/viewport.dart';
 
 void main() {
-  test('classify waits until the movement passes 10 px', () {
+  test('classify waits until thresholds and distinguishes scroll vs zoom', () {
     expect(
       classifyTwoFinger([
         for (var i = 0; i < 30; i++)
           DeskSample(
-            40 + i * 0.3,
-            Offset(i * 0.3, 0),
+            Offset(-20 + i * 0.15, 0),
+            Offset(20 + i * 0.45, 0),
             Duration(milliseconds: i),
           ),
       ]),
       isNull,
     );
+    // 双指对称反拉超过双指门槛（18 > 17）判缩放。
     expect(
       classifyTwoFinger([
-        const DeskSample(40, Offset.zero, Duration.zero),
-        const DeskSample(51, Offset(4, 0), Duration(milliseconds: 80)),
+        const DeskSample(Offset(-20, 0), Offset(20, 0), Duration.zero),
+        const DeskSample(
+          Offset(-29, 0),
+          Offset(29, 0),
+          Duration(milliseconds: 80),
+        ),
       ]),
       DeskTwoFinger.zoom,
     );
+    // 双指同向平移超过 10px 判滚动。
     expect(
       classifyTwoFinger([
-        const DeskSample(40, Offset.zero, Duration.zero),
-        const DeskSample(44, Offset(11, 0), Duration(milliseconds: 80)),
+        const DeskSample(Offset(-20, 0), Offset(20, 0), Duration.zero),
+        const DeskSample(
+          Offset(-9, 0),
+          Offset(31, 0),
+          Duration(milliseconds: 80),
+        ),
       ]),
       DeskTwoFinger.scroll,
     );
-    // 间距变化和平移一样大时算滚动。
+    // 间距变化未达到缩放主导倍率（20 <= 18 * 1.25）时算滚动。
     expect(
       classifyTwoFinger([
-        const DeskSample(40, Offset.zero, Duration.zero),
-        const DeskSample(52, Offset(12, 0), Duration(milliseconds: 80)),
+        const DeskSample(Offset(-20, 0), Offset(20, 0), Duration.zero),
+        const DeskSample(
+          Offset(-30, 18),
+          Offset(30, 18),
+          Duration(milliseconds: 80),
+        ),
       ]),
       DeskTwoFinger.scroll,
     );
@@ -173,28 +187,42 @@ void main() {
     expect(move.at.x, greaterThan(down.at.x));
   });
 
-  test('the first 10 samples lock a pinch, and later motion stays a pinch', () {
+  test('a bilateral pinch locks without jump and later motion stays a pinch', () {
     final g = _gestures();
     g.down(1, 180, 100, Duration.zero);
     g.down(2, 220, 100, Duration.zero);
-    for (var i = 0; i < 4; i++) {
-      final t = Duration(milliseconds: 10 * (i + 1));
-      g.move(1, 180 - 4.0 * (i + 1), 100, t);
-      g.move(2, 220 + 4.0 * (i + 1), 100, t);
+    for (var i = 1; i <= 2; i++) {
+      final t = Duration(milliseconds: 10 * i);
+      g.move(1, 180 - 4.0 * i, 100, t);
+      g.move(2, 220 + 4.0 * i, 100, t);
     }
-    g.move(1, 160, 100, const Duration(milliseconds: 50));
-    expect(g.viewport.zoom, closeTo(1.9, 1e-9));
+    expect(g.viewport.zoom, 1);
     expect(g.events, isEmpty);
-    final focal = mapDesktop(x: 198, y: 100, fit: g.fit, viewport: g.viewport)!;
+
+    // 越过双指反拉门槛锁定当帧：基准间距更新为 58，倍率与平移均零跳变。
+    g.move(1, 171, 100, const Duration(milliseconds: 30));
+    g.move(2, 229, 100, const Duration(milliseconds: 30));
+    expect(g.viewport.zoom, 1);
+    expect(g.viewport.panX, 0);
+    expect(g.viewport.panY, 0);
+    expect(g.events, isEmpty);
+
+    // 继续外张到间距 116（相对锁定基准 58 放大 2 倍）。
+    g.move(1, 142, 100, const Duration(milliseconds: 40));
+    g.move(2, 258, 100, const Duration(milliseconds: 40));
+    expect(g.viewport.zoom, closeTo(2.0, 1e-9));
+    expect(g.events, isEmpty);
+    final focal = mapDesktop(x: 200, y: 100, fit: g.fit, viewport: g.viewport)!;
     expect(focal.x, closeTo(0.5, 1e-9));
     expect(focal.y, closeTo(0.5, 1e-9));
 
-    g.move(1, 200, 100, const Duration(milliseconds: 60));
-    g.move(2, 276, 100, const Duration(milliseconds: 70));
+    // 锁入缩放后再平移双指仍保持缩放，焦点随中点移动。
+    g.move(1, 182, 100, const Duration(milliseconds: 50));
+    g.move(2, 298, 100, const Duration(milliseconds: 60));
     expect(g.events.whereType<DeskScrollEvent>(), isEmpty);
-    expect(g.viewport.zoom, closeTo(1.9, 1e-9));
+    expect(g.viewport.zoom, closeTo(2.0, 1e-9));
     final stayed = mapDesktop(
-      x: 238,
+      x: 240,
       y: 100,
       fit: g.fit,
       viewport: g.viewport,
@@ -207,22 +235,20 @@ void main() {
     final open = _gestures();
     open.down(1, 180, 100, Duration.zero);
     open.down(2, 220, 100, Duration.zero);
-    for (var i = 0; i < 8; i++) {
-      open.move(1, 180, 100, Duration(milliseconds: i + 1));
-    }
-    open.move(2, 400, 100, const Duration(milliseconds: 20));
-    open.move(1, 80, 100, const Duration(milliseconds: 30));
+    open.move(1, 170, 100, const Duration(milliseconds: 10));
+    open.move(2, 230, 100, const Duration(milliseconds: 10));
+    open.move(1, 50, 100, const Duration(milliseconds: 20));
+    open.move(2, 350, 100, const Duration(milliseconds: 20));
     expect(open.viewport.zoom, deskMaxZoom);
 
     final shut = _gestures();
     shut.viewport.zoom = 2;
     shut.down(1, 150, 100, Duration.zero);
     shut.down(2, 250, 100, Duration.zero);
-    for (var i = 0; i < 8; i++) {
-      shut.move(1, 150, 100, Duration(milliseconds: i + 1));
-    }
-    shut.move(2, 170, 100, const Duration(milliseconds: 20));
-    shut.move(1, 150, 100, const Duration(milliseconds: 30));
+    shut.move(1, 160, 100, const Duration(milliseconds: 10));
+    shut.move(2, 240, 100, const Duration(milliseconds: 10));
+    shut.move(1, 185, 100, const Duration(milliseconds: 20));
+    shut.move(2, 215, 100, const Duration(milliseconds: 20));
     expect(shut.viewport.zoom, deskMinZoom);
     expect(shut.viewport.panX, 0);
   });
@@ -280,19 +306,25 @@ void main() {
     },
   );
 
-  test('a slow pinch ignores noise under 10 px and then zooms', () {
+  test('a slow unilateral pinch ignores small drift and zooms past 32 px', () {
     final g = _gestures();
     g.down(1, 150, 100, Duration.zero);
     g.down(2, 250, 100, Duration.zero);
-    for (var i = 1; i <= 9; i++) {
-      g.move(1, 150, 100, Duration(milliseconds: 20 * i));
-      g.move(2, 250 + i.toDouble(), 100, Duration(milliseconds: 20 * i));
+    for (var i = 1; i <= 11; i++) {
+      final t = Duration(milliseconds: 20 * i);
+      g.move(1, 150, 100, t);
+      g.move(2, 250 + i.toDouble(), 100, t);
     }
     expect(g.viewport.zoom, 1);
     expect(g.events, isEmpty);
 
-    g.move(2, 261, 100, const Duration(milliseconds: 200));
-    expect(g.viewport.zoom, closeTo(1.11, 1e-9));
+    // 首帧越过单指缩放门槛（32px）时暂缓等待同帧次指确认；下一时间戳确认后锁定（span = 150），继续拉开平滑放大。
+    g.move(2, 284, 100, const Duration(milliseconds: 240));
+    expect(g.viewport.zoom, 1);
+    g.move(2, 300, 100, const Duration(milliseconds: 260));
+    expect(g.viewport.zoom, 1);
+    g.move(2, 375, 100, const Duration(milliseconds: 280));
+    expect(g.viewport.zoom, closeTo(225 / 150, 1e-9));
     expect(g.events.whereType<DeskScrollEvent>(), isEmpty);
   });
 
@@ -319,15 +351,21 @@ void main() {
     );
   });
 
-  test('a pinch past 10 px zooms before the fingers lift, and a third finger abandons', () {
-    final pinch = _gestures();
-    pinch.down(1, 180, 100, Duration.zero);
-    pinch.down(2, 220, 100, Duration.zero);
-    pinch.move(1, 100, 100, const Duration(milliseconds: 20));
-    pinch.up(1, 100, 100, const Duration(milliseconds: 30));
-    pinch.up(2, 220, 100, const Duration(milliseconds: 30));
-    expect(pinch.viewport.zoom, closeTo(3, 1e-9));
-    expect(pinch.events.whereType<DeskScrollEvent>(), isEmpty);
+  test(
+    'a pinch past threshold zooms before the fingers lift, and a third finger abandons',
+    () {
+      final pinch = _gestures();
+      pinch.down(1, 180, 100, Duration.zero);
+      pinch.down(2, 220, 100, Duration.zero);
+      pinch.move(1, 170, 100, const Duration(milliseconds: 10));
+      pinch.move(2, 230, 100, const Duration(milliseconds: 10));
+      pinch.move(1, 110, 100, const Duration(milliseconds: 20));
+      pinch.move(2, 290, 100, const Duration(milliseconds: 20));
+      expect(pinch.viewport.zoom, closeTo(3, 1e-9));
+      pinch.up(1, 110, 100, const Duration(milliseconds: 30));
+      pinch.up(2, 290, 100, const Duration(milliseconds: 30));
+      expect(pinch.viewport.zoom, closeTo(3, 1e-9));
+      expect(pinch.events.whereType<DeskScrollEvent>(), isEmpty);
 
     final abandoned = _gestures();
     abandoned.down(1, 100, 100, Duration.zero);
@@ -724,10 +762,13 @@ void main() {
       // 模拟下半屏独立触控板在局部顶部 (y=20) 双指捏合放大并伴随中点漂移。
       g.down(1, 40, 20, Duration.zero);
       g.down(2, 80, 20, Duration.zero);
-      g.move(1, 20, 30, const Duration(milliseconds: 20));
-      g.move(2, 120, 30, const Duration(milliseconds: 30));
-      g.up(1, 20, 30, const Duration(milliseconds: 50));
-      g.up(2, 120, 30, const Duration(milliseconds: 50));
+      g.move(1, 30, 25, const Duration(milliseconds: 20));
+      g.move(2, 90, 25, const Duration(milliseconds: 20));
+      expect(g.viewport.zoom, 1);
+      g.move(1, 10, 30, const Duration(milliseconds: 30));
+      g.move(2, 160, 30, const Duration(milliseconds: 30));
+      g.up(1, 10, 30, const Duration(milliseconds: 50));
+      g.up(2, 160, 30, const Duration(milliseconds: 50));
 
       expect(g.viewport.zoom, closeTo(2.5, 1e-9));
       expect(events, isEmpty);
@@ -904,6 +945,370 @@ void main() {
         fallback.sample(Duration.zero, const Duration(milliseconds: 120)),
         const Duration(milliseconds: 120),
       );
+    },
+  );
+
+  test(
+    'same-frame serial moves of angled two-finger fast scroll stay scroll with full delta',
+    () {
+      final g = _gestures();
+      // 45° 斜放双指，单指先上滑 24pt，同时间戳第二指补齐 24pt。
+      g.down(1, 100, 100, Duration.zero);
+      g.down(2, 130, 130, Duration.zero);
+      const t1 = Duration(milliseconds: 16);
+      g.move(1, 100, 76, t1);
+      expect(g.viewport.zoom, 1);
+      g.move(2, 130, 106, t1);
+
+      expect(g.viewport.zoom, 1);
+      final scrolls = g.events.whereType<DeskScrollEvent>().toList();
+      expect(scrolls, isNotEmpty);
+      expect(
+        scrolls.fold<double>(0, (sum, e) => sum + e.dy),
+        closeTo(-24, 1e-9),
+      );
+      expect(
+        scrolls.fold<double>(0, (sum, e) => sum + e.dx),
+        closeTo(0, 1e-9),
+      );
+    },
+  );
+
+  test(
+    'co-directional unequal-speed two-finger scroll vetoes zoom even when |Δspan| > pan',
+    () {
+      final g = _gestures();
+      g.down(1, 100, 100, Duration.zero);
+      g.down(2, 115, 130, Duration.zero);
+      // 食指快（-40pt）、中指慢（-8pt），同向滚动且 |Δspan| (~30.25) > pan (24)。
+      for (var i = 1; i <= 8; i++) {
+        final t = Duration(milliseconds: 10 * i);
+        g.move(1, 100, 100 - 5.0 * i, t);
+        g.move(2, 115, 130 - 1.0 * i, t);
+      }
+
+      expect(g.viewport.zoom, 1);
+      final scrolls = g.events.whereType<DeskScrollEvent>().toList();
+      expect(scrolls, isNotEmpty);
+      expect(
+        scrolls.fold<double>(0, (sum, e) => sum + e.dy),
+        closeTo(-24, 1e-9),
+      );
+    },
+  );
+
+  test(
+    '1.5 pt opposite landing jitter on second finger does not collapse unilateral threshold',
+    () {
+      final g = _gestures();
+      g.down(1, 100, 100, Duration.zero);
+      g.down(2, 100, 140, Duration.zero);
+      // 首帧第一指上滑 24pt，第二指出现 1.5pt 反向落指抖动：连续权重不塌缩，不误锁缩放。
+      const t1 = Duration(milliseconds: 16);
+      g.move(1, 100, 76, t1);
+      g.move(2, 100, 141.5, t1);
+      expect(g.viewport.zoom, 1);
+      expect(g.events, isEmpty);
+
+      // 下一帧第二指同向跟上，正常输出全量滚动。
+      const t2 = Duration(milliseconds: 32);
+      g.move(2, 100, 116, t2);
+      expect(g.viewport.zoom, 1);
+      final scrolls = g.events.whereType<DeskScrollEvent>().toList();
+      expect(scrolls, isNotEmpty);
+      expect(
+        scrolls.fold<double>(0, (sum, e) => sum + e.dy),
+        closeTo(-24, 1e-9),
+      );
+    },
+  );
+
+  test(
+    'single-finger anchored pinch reaches zoom smoothly with or without 2 pt skin pull',
+    () {
+      for (final anchorPull in [0.0, 2.0]) {
+        final g = _gestures();
+        g.down(1, 150, 100, Duration.zero);
+        g.down(2, 230, 100, Duration.zero);
+
+        // 连续匀速拉过 32pt 单指门槛并继续张开，中间 pan 在 10~20pt 区间不被滚动截胡。
+        for (var i = 1; i <= 25; i++) {
+          final t = Duration(milliseconds: 12 * i);
+          final pull = anchorPull * (i / 25.0);
+          g.move(1, 150 + pull, 100, t);
+          g.move(2, 230 + 2.0 * i, 100, t);
+        }
+
+        expect(g.viewport.zoom, greaterThan(1.0));
+        expect(g.events.whereType<DeskScrollEvent>(), isEmpty);
+      }
+    },
+  );
+
+  test(
+    'diagonal edge-target pinch spread with overall translation locks zoom',
+    () {
+      final g = _gestures(width: 400, height: 400);
+      g.down(1, 180, 300, Duration.zero);
+      g.down(2, 220, 300, Duration.zero);
+
+      // d1=(-16,-20), d2=(+16,-20) 线性推进再继续张开：absSpan > pan * 1.25 判缩放。
+      for (var i = 1; i <= 10; i++) {
+        final t = Duration(milliseconds: 12 * i);
+        final k = i / 8.0;
+        g.move(1, 180 - 16.0 * k, 300 - 20.0 * k, t);
+        g.move(2, 220 + 16.0 * k, 300 - 20.0 * k, t);
+      }
+
+      expect(g.viewport.zoom, greaterThan(1.0));
+      expect(g.events.whereType<DeskScrollEvent>(), isEmpty);
+    },
+  );
+
+  test(
+    'min-zoom boundary splits co-directional contraction to scroll and symmetric pinch-in to clamped zoom',
+    () {
+      for (final startZoom in [deskMinZoom, 1.006]) {
+        // 6a: 同向微拢 -> 顺畅判 scroll。
+        final scrollCase = _gestures();
+        scrollCase.viewport.zoom = startZoom;
+        scrollCase.down(1, 100, 100, Duration.zero);
+        scrollCase.down(2, 180, 100, Duration.zero);
+        const t1 = Duration(milliseconds: 20);
+        scrollCase.move(1, 109, 114, t1);
+        scrollCase.move(2, 171, 114, t1);
+        expect(scrollCase.events.whereType<DeskScrollEvent>(), isNotEmpty);
+        expect(scrollCase.viewport.zoom, closeTo(startZoom, 1e-9));
+
+        // 6b: 对称反向内捏 -> 锁 zoom 静默夹在 1.0、零滚动事件，不抬手反拉立即可放大。
+        final pinchCase = _gestures();
+        pinchCase.viewport.zoom = startZoom;
+        pinchCase.down(1, 100, 100, Duration.zero);
+        pinchCase.down(2, 200, 100, Duration.zero);
+        pinchCase.move(1, 128, 111, const Duration(milliseconds: 20));
+        pinchCase.move(2, 172, 111, const Duration(milliseconds: 20));
+        // 继续内捏触底夹紧在 1.0，重对齐基准消除回拉死区。
+        pinchCase.move(1, 134, 111, const Duration(milliseconds: 40));
+        pinchCase.move(2, 166, 111, const Duration(milliseconds: 40));
+        expect(pinchCase.viewport.zoom, deskMinZoom);
+        expect(pinchCase.events.whereType<DeskScrollEvent>(), isEmpty);
+
+        // 不抬手反向外张立即离开 1.0 放大。
+        pinchCase.move(1, 120, 111, const Duration(milliseconds: 60));
+        pinchCase.move(2, 180, 111, const Duration(milliseconds: 60));
+        expect(pinchCase.viewport.zoom, closeTo(60 / 32, 1e-9));
+        expect(pinchCase.events.whereType<DeskScrollEvent>(), isEmpty);
+      }
+    },
+  );
+
+  test(
+    'lock frame produces zero zoom and pan jump for both zoomAtCursor modes, and letterbox scroll emits point',
+    () {
+      for (final zoomAtCursor in [false, true]) {
+        final events = <DeskEvent>[];
+        final g = DeskGestures(
+          width: 400,
+          height: 200,
+          aspect: 2,
+          onEvent: events.add,
+          zoomAtCursor: zoomAtCursor,
+        )..trackpad = zoomAtCursor;
+        g.viewport
+          ..zoom = 2.0
+          ..panX = 0.2
+          ..panY = 0.2;
+        g.cursor = const DeskPoint(0.45, 0.45);
+
+        g.down(1, 180, 100, Duration.zero);
+        g.down(2, 220, 100, Duration.zero);
+        // 采样期中点偏移 (+4, +5) 同时双指对称张开 24pt 越过门槛锁定（span_lock = 64）。
+        const t1 = Duration(milliseconds: 20);
+        g.move(1, 172, 105, t1);
+        g.move(2, 236, 105, t1);
+
+        expect(g.viewport.zoom, closeTo(2.0, 1e-9));
+        expect(g.viewport.panX, closeTo(0.2, 1e-9));
+        expect(g.viewport.panY, closeTo(0.2, 1e-9));
+        expect(events, isEmpty);
+
+        // 下一帧继续外张到 span = 96，相对锁定基准 64 平滑放大 1.5 倍（总倍率 3.0）。
+        const t2 = Duration(milliseconds: 40);
+        g.move(1, 156, 105, t2);
+        g.move(2, 252, 105, t2);
+        expect(g.viewport.zoom, closeTo(3.0, 1e-9));
+      }
+
+      // 一指在画面内、一指在黑边导致中点落在黑边时，起滚仍补发合法 DeskPointEvent。
+      final letterbox = _gestures(width: 200, height: 400);
+      // 200x400 配 2:1 画面，fit 在 y=[150, 250]；两指中点 y=110 落在上方黑边。
+      letterbox.down(1, 100, 160, Duration.zero);
+      letterbox.down(2, 100, 60, Duration.zero);
+      const t = Duration(milliseconds: 20);
+      letterbox.move(1, 100, 180, t);
+      letterbox.move(2, 100, 80, t);
+      expect(letterbox.events.first, isA<DeskPointEvent>());
+      final point = letterbox.events.first as DeskPointEvent;
+      expect(point.at.y, closeTo(0.0, 1e-9));
+      expect(letterbox.events.whereType<DeskScrollEvent>(), isNotEmpty);
+    },
+  );
+
+  test(
+    'two-finger tap with 4 pt co-directional wobble still triggers right click',
+    () {
+      final g = _gestures();
+      g.down(1, 100, 100, Duration.zero);
+      g.down(2, 140, 100, Duration.zero);
+      const t1 = Duration(milliseconds: 20);
+      g.move(1, 100, 104, t1);
+      g.move(2, 140, 104, t1);
+      g.up(1, 100, 104, const Duration(milliseconds: 40));
+      g.up(2, 140, 104, const Duration(milliseconds: 45));
+
+      expect(g.events.single, isA<DeskRightClickEvent>());
+    },
+  );
+
+  test(
+    'zoomEnabled false (PiP) never zooms, preserves scroll, and ignores in-place pinch',
+    () {
+      final events = <DeskEvent>[];
+      final g = DeskGestures(
+        width: 240,
+        height: 135,
+        aspect: 16 / 9,
+        onEvent: events.add,
+        zoomAtCursor: true,
+        zoomEnabled: false,
+      )..trackpad = true;
+
+      // 任意张开伴随 >10pt 平移：恒为 scroll，不缩放。
+      g.down(1, 100, 60, Duration.zero);
+      g.down(2, 140, 60, Duration.zero);
+      const t1 = Duration(milliseconds: 20);
+      g.move(1, 70, 75, t1);
+      g.move(2, 170, 75, t1);
+      g.up(1, 70, 75, const Duration(milliseconds: 40));
+      g.up(2, 170, 75, const Duration(milliseconds: 40));
+      expect(g.viewport.zoom, deskMinZoom);
+      expect(events.whereType<DeskScrollEvent>(), isNotEmpty);
+
+      // 原地对称捏合（多帧每帧各张 10pt，总张开 80pt 但中点不动）：不缩放、不发滚轮。
+      events.clear();
+      g.down(3, 100, 60, const Duration(milliseconds: 100));
+      g.down(4, 140, 60, const Duration(milliseconds: 100));
+      for (var i = 1; i <= 4; i++) {
+        final t = Duration(milliseconds: 100 + 16 * i);
+        g.move(3, 100 - 10.0 * i, 60, t);
+        g.move(4, 140 + 10.0 * i, 60, t);
+      }
+      g.up(3, 60, 60, const Duration(milliseconds: 180));
+      g.up(4, 180, 60, const Duration(milliseconds: 180));
+      expect(g.viewport.zoom, deskMinZoom);
+      expect(events.whereType<DeskScrollEvent>(), isEmpty);
+    },
+  );
+
+  test(
+    'same-timestamp merge and _startFlick gap guard preserve scroll inertia',
+    () {
+      final g = _gestures();
+      g.down(1, 100, 100, Duration.zero);
+      g.down(2, 140, 100, Duration.zero);
+      // 先锁入滚动并停顿超过 100ms。
+      const t1 = Duration(milliseconds: 20);
+      g.move(1, 100, 115, t1);
+      g.move(2, 140, 115, t1);
+
+      // 超过 100ms 后同时间戳快拨双指并在同一时间戳抬手。
+      const t2 = Duration(milliseconds: 180);
+      g.move(1, 100, 215, t2);
+      g.move(2, 140, 215, t2);
+      g.up(1, 100, 215, t2);
+      g.up(2, 140, 215, t2);
+
+      expect(g.needsTick, isTrue);
+      g.advance(const Duration(milliseconds: 196));
+      final inertiaEvents = g.events
+          .whereType<DeskScrollEvent>()
+          .where((e) => e.inertia)
+          .toList();
+      expect(inertiaEvents, isNotEmpty);
+      expect(inertiaEvents.first.dy, greaterThan(0));
+    },
+  );
+
+  test(
+    '60Hz high-speed angled equal-speed same-frame scroll (45 pt/frame) stays scroll without zoom',
+    () {
+      final g = _gestures();
+      // 45° 斜放双指，单帧位移 45pt（> 32pt 单指门槛），同时间戳先后派发两指。
+      g.down(1, 100, 120, Duration.zero);
+      g.down(2, 130, 150, Duration.zero);
+      const t1 = Duration(milliseconds: 16);
+      g.move(1, 100, 75, t1);
+      expect(g.viewport.zoom, deskMinZoom);
+      expect(g.events, isEmpty);
+      g.move(2, 130, 105, t1);
+
+      expect(g.viewport.zoom, deskMinZoom);
+      final scrolls = g.events.whereType<DeskScrollEvent>().toList();
+      expect(scrolls, isNotEmpty);
+      expect(
+        scrolls.fold<double>(0, (sum, e) => sum + e.dy),
+        closeTo(-45, 1e-9),
+      );
+      expect(
+        scrolls.fold<double>(0, (sum, e) => sum + e.dx),
+        closeTo(0, 1e-9),
+      );
+    },
+  );
+
+  test(
+    '60Hz high-speed angled unequal-speed same-frame scroll (40 pt / 20 pt) stays scroll without zoom',
+    () {
+      final g = _gestures();
+      // 45° 斜放双指，同帧 finger1 移动 40pt、finger2 同时间戳移动 20pt，半帧不误锁缩放。
+      g.down(1, 100, 120, Duration.zero);
+      g.down(2, 130, 150, Duration.zero);
+      const t1 = Duration(milliseconds: 16);
+      g.move(1, 100, 80, t1);
+      expect(g.viewport.zoom, deskMinZoom);
+      g.move(2, 130, 130, t1);
+
+      expect(g.viewport.zoom, deskMinZoom);
+      final scrolls = g.events.whereType<DeskScrollEvent>().toList();
+      expect(scrolls, isNotEmpty);
+      expect(
+        scrolls.fold<double>(0, (sum, e) => sum + e.dy),
+        closeTo(-30, 1e-9),
+      );
+    },
+  );
+
+  test(
+    'single-finger anchored pinch confirms across two timestamps and zooms smoothly',
+    () {
+      final g = _gestures();
+      g.down(1, 150, 100, Duration.zero);
+      g.down(2, 230, 100, Duration.zero);
+
+      // 第 1 帧单指越过 32pt：暂缓锁定，等待同帧另一指事件。
+      g.move(2, 266, 100, const Duration(milliseconds: 16));
+      expect(g.viewport.zoom, deskMinZoom);
+      expect(g.events, isEmpty);
+
+      // 第 2 帧严格更新的时间戳仍为单指缩放：确认锁定（span_lock = 120，零跳变）。
+      g.move(2, 270, 100, const Duration(milliseconds: 32));
+      expect(g.viewport.zoom, deskMinZoom);
+      expect(g.events, isEmpty);
+
+      // 第 3 帧继续拉开：相对锁定基准 120 平滑放大。
+      g.move(2, 330, 100, const Duration(milliseconds: 48));
+      expect(g.viewport.zoom, closeTo(180 / 120, 1e-9));
+      expect(g.events.whereType<DeskScrollEvent>(), isEmpty);
     },
   );
 }

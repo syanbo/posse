@@ -1457,8 +1457,10 @@ void main() {
         const Offset(430, 200),
         pointer: 2,
       );
-      await left.moveBy(const Offset(-80, 0));
-      await right.moveBy(const Offset(80, 0));
+      await left.moveBy(const Offset(-10, 0));
+      await right.moveBy(const Offset(10, 0));
+      await left.moveBy(const Offset(-70, 0));
+      await right.moveBy(const Offset(70, 0));
       await left.up();
       await right.up();
       await tester.pumpAndSettle();

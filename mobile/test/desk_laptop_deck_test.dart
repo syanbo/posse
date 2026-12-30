@@ -447,7 +447,7 @@ void main() {
       final picture = find.byKey(const Key('desk-picture'));
       final baseWidth = tester.getSize(picture).width;
 
-      // 双指放大到约 2 倍
+      // 双指放大到约 2 倍（先跨过双指门槛完成锁定，再继续外张）
       final left = await tester.startGesture(
         const Offset(280, 475),
         pointer: 1,
@@ -456,6 +456,8 @@ void main() {
         const Offset(380, 475),
         pointer: 2,
       );
+      await left.moveBy(const Offset(-10, 0));
+      await right.moveBy(const Offset(10, 0));
       await left.moveBy(const Offset(-60, 0));
       await right.moveBy(const Offset(60, 0));
       await left.up();
