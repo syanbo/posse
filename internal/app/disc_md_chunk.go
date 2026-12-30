@@ -394,7 +394,7 @@ func appendDiscFeedItem(d *discDetail, out []discListItem, it discListItem) []di
 // discMessageMDChunkRowLive 渲染超长 Markdown 回复的续行分块（idx >= 1）：
 // 与首行完全同缩进、同卡片边界、同 flashSel 同步高亮与同右键菜单，末块承接报告/附件/回复尾注或委派执行卡。
 func (a *app) discMessageMDChunkRowLive(d *discDetail, it discListItem, flashSel *ui.Selector[string]) {
-	_, p := curPalette()
+	t, p := curPalette()
 	b := &a.disc
 	msg := it.msg
 	archived := !d.writable()
@@ -424,7 +424,7 @@ func (a *app) discMessageMDChunkRowLive(d *discDetail, it discListItem, flashSel
 		row.Style(style.Background(p.mark))
 	}
 
-	mv := mdView{size: a.mdSize(), thinRule: true}
+	mv := mdView{size: a.mdSize(), thinRule: true, mentions: a.discMentionHighlight(d, t, p, true)}
 	topGap := mv.chunkGap(it.mdTopGap)
 	cardPadBottom := float32(0)
 	cardRadius := style.Radius(0)

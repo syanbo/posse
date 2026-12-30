@@ -315,10 +315,110 @@ func TestDiscOwnMessageShowsFeishuSenderName(t *testing.T) {
 	tt.Resize(1200, 800)
 	settle(tt)
 
-	for _, want := range []string{"飞书群", "张三", "邓博", "李四"} {
+	for _, want := range []string{"张三", "邓博", "李四"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q rendered in Feishu group discussion; texts=%v", want, tt.Texts())
 		}
+	}
+	for _, redundant := range []string{"飞书群", "@猎荒者·马克"} {
+		if tt.HasText(redundant) {
+			t.Fatalf("expected redundant badge %q omitted in single-member Feishu group; texts=%v", redundant, tt.Texts())
+		}
+	}
+
+	// 新增第 2 名成员后，多成员讨论需恢复展示 @目标成员 标签
+	a.disc.d.members = append(a.disc.d.members, discMember{
+		ID: "mb_2", Discussion: chatKey, Name: "架构审校", Agent: "codex",
+	})
+	a.disc.d.rev++
+	a.disc.uiRev++
+	a.markDiscDirty()
+	settle(tt)
+	if !tt.HasText("@猎荒者·马克") {
+		t.Fatalf("expected @target badge shown once discussion has multiple active members; texts=%v", tt.Texts())
+	}
+}
+
+func TestDiscMentionHighlightMatching(t *testing.T) {
+	h := &discMentionHighlight{
+		knownNames: []string{"☕ 咖啡", "Alex Chen", "邓博", "谢建", "Alex"},
+		selfNames:  []string{"邓博"},
+	}
+
+	got := findDiscMentions("@邓博 像某种导航的\n请@谢建 和 @☕ 咖啡 看下，联系 test@acme.com 或 @google/genai，@所有人", h)
+	type wantSpan struct {
+		text string
+		self bool
+	}
+	src := "@邓博 像某种导航的\n请@谢建 和 @☕ 咖啡 看下，联系 test@acme.com 或 @google/genai，@所有人"
+	wants := []wantSpan{
+		{"@邓博", true},
+		{"@谢建", false},
+		{"@☕ 咖啡", false},
+		{"@所有人", true},
+	}
+	if len(got) != len(wants) {
+		t.Fatalf("mentions count = %d, want %d: %+v", len(got), len(wants), got)
+	}
+	for i, w := range wants {
+		tok := src[got[i].start:got[i].end]
+		if tok != w.text || got[i].self != w.self {
+			t.Fatalf("mention[%d] = (%q, self=%v), want (%q, self=%v)", i, tok, got[i].self, w.text, w.self)
+		}
+	}
+
+	// 长名优先且不截断英文与非汉字 Unicode 单词；无空格长中文从句不被未知回退吞并；全角 ＠ 同样生效
+	h.knownNames = append(h.knownNames, "André")
+	src2 := "@Alex Chen 和 @Alexander 和 @Andréa 以及 ＠邓博 和 @王五确认一下进度 和 @@跳过 @123 @example.com"
+	got2 := findDiscMentions(src2, h)
+	wants2 := []wantSpan{
+		{"@Alex Chen", false},
+		{"@Alexander", false},
+		{"@Andréa", false},
+		{"＠邓博", true},
+	}
+	if len(got2) != len(wants2) {
+		t.Fatalf("src2 mentions = %d, want %d: %+v", len(got2), len(wants2), got2)
+	}
+	for i, w := range wants2 {
+		tok := src2[got2[i].start:got2[i].end]
+		if tok != w.text || got2[i].self != w.self {
+			t.Fatalf("src2 mention[%d] = (%q, self=%v), want (%q, self=%v)", i, tok, got2[i].self, w.text, w.self)
+		}
+	}
+
+	// Markdown 回复 strict 模式：跳过未知英文注解与长中文词组，但高亮中文短姓名、已知参与人与 @all
+	strictH := *h
+	strictH.strict = true
+	src3 := "@Override 和 @MainActor 和 @匹配前缀时需要转义 不标，@邓博 @Alex @李四 @all 标出"
+	got3 := findDiscMentions(src3, &strictH)
+	wants3 := []wantSpan{
+		{"@邓博", true},
+		{"@Alex", false},
+		{"@李四", false},
+		{"@all", true},
+	}
+	if len(got3) != len(wants3) {
+		t.Fatalf("strict mentions = %d, want %d: %+v", len(got3), len(wants3), got3)
+	}
+	for i, w := range wants3 {
+		tok := src3[got3[i].start:got3[i].end]
+		if tok != w.text || got3[i].self != w.self {
+			t.Fatalf("strict mention[%d] = (%q, self=%v), want (%q, self=%v)", i, tok, got3[i].self, w.text, w.self)
+		}
+	}
+
+	// 带 BotID 的直聊在单成员时隐藏 @目标，拉入第 2 名成员后恢复展示
+	dMulti := &discDetail{
+		info: discSummary{BotID: "bot_1"},
+		members: []discMember{
+			{ID: "m1", Name: "咖啡"},
+			{ID: "m2", Name: "审查"},
+		},
+	}
+	uMsg := discMessage{Kind: "user", Target: "m1", TargetName: "咖啡"}
+	if discHideSingleTargetTag(dMulti, uMsg, uMsg.targetList()) {
+		t.Fatalf("multi-member BotID discussion must not hide @target tag")
 	}
 }
 
@@ -389,6 +489,17 @@ func TestParseFeishuUserPersonaVariants(t *testing.T) {
 	gotRetry := parseFeishuDisplayBody(rawRetry)
 	if !gotRetry.FromFeishu || !gotRetry.HasPersona || !gotRetry.IsGateRetry {
 		t.Fatalf("expected IsGateRetry=true, got: %+v", gotRetry)
+	}
+
+	// 5. 主人显式 @自己 唤醒分身：剥离 Persona 头并标记 IsOwnerPersona=true，保留主人气泡样式
+	rawOwnerSelf := "[Feishu chat_id=oc_1 chat_type=group message_id=om_self sender=邓博]\n" +
+		"[Feishu User Persona Mode]\n" +
+		"The incoming message is a direct instruction from the local owner explicitly @mentioning their own persona in Feishu. Follow the owner's instruction directly.\n" +
+		"Draft a concise plain-text Feishu reply speaking directly as the user themselves (no Markdown headings, no multi-bullet walls, no robotic openers or sign-offs). Do NOT include any bot prefix — Posse adds the configured prefix automatically on outbound delivery.\n\n" +
+		"@邓博 你想一个"
+	gotOwnerSelf := parseFeishuDisplayBody(rawOwnerSelf)
+	if !gotOwnerSelf.FromFeishu || !gotOwnerSelf.HasPersona || !gotOwnerSelf.IsOwnerPersona || gotOwnerSelf.Body != "@邓博 你想一个" {
+		t.Fatalf("unexpected owner self-mention persona parse: %+v", gotOwnerSelf)
 	}
 }
 

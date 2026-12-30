@@ -104,6 +104,7 @@ class FeishuDisplayMsg {
     required this.fromFeishu,
     required this.body,
     this.hasPersona = false,
+    this.isOwnerPersona = false,
     this.isGateRetry = false,
     this.sender = '',
     this.quote,
@@ -111,6 +112,7 @@ class FeishuDisplayMsg {
 
   final bool fromFeishu;
   final bool hasPersona;
+  final bool isOwnerPersona;
   final bool isGateRetry;
   final String sender;
   final FeishuDisplayQuote? quote;
@@ -219,10 +221,11 @@ String _cleanFeishuInlineTags(String raw) {
   }).trim();
 }
 
-(String, bool) _stripFeishuUserPersonaBlock(String s) {
+(String, bool, bool) _stripFeishuUserPersonaBlock(String s) {
   final nl = s.indexOf('\n');
-  if (nl < 0) return ('', true);
+  if (nl < 0) return ('', false, true);
   var rest = s.substring(nl + 1).replaceFirst(RegExp(r'^[\r\n]+'), '');
+  var isOwnerPersona = false;
   while (rest.isNotEmpty) {
     final idx = rest.indexOf('\n');
     final line = idx >= 0 ? rest.substring(0, idx) : rest;
@@ -230,7 +233,12 @@ String _cleanFeishuInlineTags(String raw) {
     if (tl.startsWith('The incoming message is ') ||
         tl.startsWith('Draft a concise plain-text Feishu reply ') ||
         tl.startsWith('If colleagues are chatting with each other')) {
-      if (idx < 0) return ('', true);
+      if (tl.startsWith(
+        'The incoming message is a direct instruction from the local owner',
+      )) {
+        isOwnerPersona = true;
+      }
+      if (idx < 0) return ('', isOwnerPersona, true);
       rest = rest.substring(idx + 1).replaceFirst(RegExp(r'^[\r\n]+'), '');
       continue;
     }
@@ -240,13 +248,13 @@ String _cleanFeishuInlineTags(String raw) {
   if (rest.startsWith('<user_chat_style')) {
     final endTag = rest.indexOf('</user_chat_style>');
     if (endTag < 0) {
-      return (rest, false);
+      return (rest, isOwnerPersona, false);
     }
     rest = rest
         .substring(endTag + '</user_chat_style>'.length)
         .replaceFirst(RegExp(r'^[\r\n]+'), '');
   }
-  return (rest, true);
+  return (rest, isOwnerPersona, true);
 }
 
 final _recentGroupItemRe = RegExp(r'\n- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\] ');
@@ -309,6 +317,7 @@ FeishuDisplayMsg parseFeishuDisplayBody(String raw) {
   }
   var fromFeishu = false;
   var hasPersona = false;
+  var isOwnerPersona = false;
   var isGateRetry = false;
   var sender = '';
   FeishuDisplayQuote? quote;
@@ -335,7 +344,10 @@ FeishuDisplayMsg parseFeishuDisplayBody(String raw) {
     if (s.startsWith('[Feishu User Persona Mode]')) {
       fromFeishu = true;
       hasPersona = true;
-      final (next, ok) = _stripFeishuUserPersonaBlock(s);
+      final (next, ownerPersona, ok) = _stripFeishuUserPersonaBlock(s);
+      if (ownerPersona) {
+        isOwnerPersona = true;
+      }
       if (ok) {
         s = next;
         continue;
@@ -453,6 +465,7 @@ FeishuDisplayMsg parseFeishuDisplayBody(String raw) {
   return FeishuDisplayMsg(
     fromFeishu: fromFeishu,
     hasPersona: hasPersona,
+    isOwnerPersona: isOwnerPersona,
     isGateRetry: isGateRetry,
     sender: sender,
     body: s,

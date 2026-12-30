@@ -342,8 +342,8 @@ type BotConfig struct {
 	Agent               string               `json:"agent,omitempty"`
 	Model               string               `json:"model,omitempty"`
 	Effort              string               `json:"effort,omitempty"`
-	PermissionMode      string               `json:"permissionMode,omitempty"` // ask | skip
-	TriggerPolicy       string               `json:"triggerPolicy,omitempty"`  // self | allowlist | group
+	PermissionMode      string               `json:"permissionMode,omitempty"`    // ask | skip
+	TriggerPolicy       string               `json:"triggerPolicy,omitempty"`     // self | allowlist | group
 	GroupContextCount   int                  `json:"groupContextCount,omitempty"` // 群聊 @ 触发时自动附带的最近 N 条群消息（0=关闭，最多 50）
 	AllowedUsers        []string             `json:"allowedUsers,omitempty"`
 	AllowedChats        []string             `json:"allowedChats,omitempty"`
@@ -452,6 +452,10 @@ func (b BotConfig) EffectiveOwnerBypassForChat(chatID string) bool {
 	ov, hasOv := b.ChatOverrideOf(chatID)
 	if hasOv && ov.OwnerBypass != nil {
 		return *ov.OwnerBypass
+	}
+	if b.IsUserMode() {
+		// 个人分身会话不走 TriggerPolicy，未显式配置群级 OwnerBypass 时默认关闭免审，避免同事上下文注入提权。
+		return false
 	}
 	effTrig := b.TriggerPolicy
 	if hasOv && ov.TriggerPolicy != "" {

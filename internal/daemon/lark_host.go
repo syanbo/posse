@@ -711,44 +711,48 @@ func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader strin
 		_ = os.Remove(p)
 	}
 	// 正文开头连续的 @角色名 / @成员名（最多 store.MaxTargets 个）各排一轮，未命中时交给默认接待成员。
-	// 安全边界：非主人只能用默认接待成员和只读成员，也只能自动拉入只读全局角色。
+	// 安全边界：
+	// - 个人分身会话始终锁定默认绑定成员，禁止经飞书消息首部 @全局角色 动态拉入未受分身配置校验的高权/不支持 Agent；
+	// - 普通机器人会话中非主人只能用默认接待成员和只读成员，也只能自动拉入只读全局角色。
 	var targets []string
 	postBody := body
-	known := h.larkKnownMentionNames(disc.Key)
-	for len(targets) < store.MaxTargets {
-		mentionName, stripped := extractLeadingBotMention(postBody, known...)
-		if mentionName == "" {
-			break
-		}
-		// 只有 @ 没有正文时 extractLeadingBotMention 原样返回全文，路由后不再往后找
-		last := strings.TrimSpace(stripped) == strings.TrimSpace(postBody)
-		var target store.Member
-		if m, ferr := h.d.findMember(disc, mentionName, ""); ferr == nil && m.ID != "" {
-			if !isOwner && m.ID != b.MemberID && m.Permission != store.BotPermReadOnly {
-				cleanup()
-				return nil, errors.New("only the Posse owner can @ non-readonly members other than the default one")
+	if !h.d.larkBindingIsUserMode(b) {
+		known := h.larkKnownMentionNames(disc.Key)
+		for len(targets) < store.MaxTargets {
+			mentionName, stripped := extractLeadingBotMention(postBody, known...)
+			if mentionName == "" {
+				break
 			}
-			target = m
-		} else if targetBot, rerr := h.d.store.FindBot(mentionName); rerr == nil {
-			if !isOwner && targetBot.Permission != store.BotPermReadOnly {
-				cleanup()
-				return nil, errors.New("only the Posse owner can invite non-readonly global bots")
+			// 只有 @ 没有正文时 extractLeadingBotMention 原样返回全文，路由后不再往后找
+			last := strings.TrimSpace(stripped) == strings.TrimSpace(postBody)
+			var target store.Member
+			if m, ferr := h.d.findMember(disc, mentionName, ""); ferr == nil && m.ID != "" {
+				if !isOwner && m.ID != b.MemberID && m.Permission != store.BotPermReadOnly {
+					cleanup()
+					return nil, errors.New("only the Posse owner can @ non-readonly members other than the default one")
+				}
+				target = m
+			} else if targetBot, rerr := h.d.store.FindBot(mentionName); rerr == nil {
+				if !isOwner && targetBot.Permission != store.BotPermReadOnly {
+					cleanup()
+					return nil, errors.New("only the Posse owner can invite non-readonly global bots")
+				}
+				resolved, aerr := h.d.ensureBotMember(context.Background(), disc, targetBot)
+				if aerr != nil {
+					cleanup()
+					return nil, aerr
+				}
+				target = resolved
+			} else {
+				break
 			}
-			resolved, aerr := h.d.ensureBotMember(context.Background(), disc, targetBot)
-			if aerr != nil {
-				cleanup()
-				return nil, aerr
+			if !slices.Contains(targets, target.ID) {
+				targets = append(targets, target.ID)
 			}
-			target = resolved
-		} else {
-			break
-		}
-		if !slices.Contains(targets, target.ID) {
-			targets = append(targets, target.ID)
-		}
-		postBody = stripped
-		if last {
-			break
+			postBody = stripped
+			if last {
+				break
+			}
 		}
 	}
 	if len(targets) == 0 {

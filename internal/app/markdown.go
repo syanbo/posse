@@ -412,18 +412,19 @@ func wikiLinks(ins []mdInline) []mdInline {
 // mdView 把解析好的 Markdown 搭成界面，words 是要标出来的搜索词。
 type mdView struct {
 	words      []string
-	depth      int                 // 列表嵌套层数
-	inset      float32             // 引用块/列表嵌套带来的水平缩进，首帧估算表格可用宽时扣减
-	availWidth func() float32      // 外层稳定版心宽度（Peek），首帧表格尚无自身尺寸时避免按 360px 限宽闪跳
-	theme      *ui.Theme           // 非空时优先使用调用方在隔离键内已跟踪的主题，避免非跟踪构建期读取信号
-	msg        *locales.Messages   // 非空时优先使用调用方在隔离键内已跟踪的译文集
-	find       *docFind            // 文件预览的查找栏：命中按搭界面的顺序编号，当前那个换深底色、滚进视野
-	size       float32             // 正文字号（编辑器字号），0 跟界面字号；标题、代码按它的倍数
-	text       float32             // 当前这段文字的字号（标题里是标题字号），行内代码这类按它的倍数；0 是正文
-	wiki       func(target string) // 点 [[名字]] 时打开它；为空时只上色、点不了
-	fileLink   func(string) func() // 文件阅读区可接管文档里的相对路径。
-	imgs       *mdImages           // 文件预览载入图片；为空时图片只显示说明文字
-	thinRule   bool                // 聊天气泡/卡片内用 1px hairline 细线替代 4px GitHub 粗横线
+	depth      int                   // 列表嵌套层数
+	inset      float32               // 引用块/列表嵌套带来的水平缩进，首帧估算表格可用宽时扣减
+	availWidth func() float32        // 外层稳定版心宽度（Peek），首帧表格尚无自身尺寸时避免按 360px 限宽闪跳
+	theme      *ui.Theme             // 非空时优先使用调用方在隔离键内已跟踪的主题，避免非跟踪构建期读取信号
+	msg        *locales.Messages     // 非空时优先使用调用方在隔离键内已跟踪的译文集
+	find       *docFind              // 文件预览的查找栏：命中按搭界面的顺序编号，当前那个换深底色、滚进视野
+	size       float32               // 正文字号（编辑器字号），0 跟界面字号；标题、代码按它的倍数
+	mentions   *discMentionHighlight // 讨论消息内联 @提及 高亮（非 nil 时仅作用于普通正文）
+	text       float32               // 当前这段文字的字号（标题里是标题字号），行内代码这类按它的倍数；0 是正文
+	wiki       func(target string)   // 点 [[名字]] 时打开它；为空时只上色、点不了
+	fileLink   func(string) func()   // 文件阅读区可接管文档里的相对路径。
+	imgs       *mdImages             // 文件预览载入图片；为空时图片只显示说明文字
+	thinRule   bool                  // 聊天气泡/卡片内用 1px hairline 细线替代 4px GitHub 粗横线
 }
 
 func (r mdView) themeOf(c *ui.Context) *ui.Theme {
@@ -1098,7 +1099,19 @@ func (r mdView) inlineSpan(in mdInline) ui.Span {
 }
 
 func (r mdView) spans(in mdInline) []ui.Span {
-	return r.marked(in.text, r.inlineSpan(in))
+	base := r.inlineSpan(in)
+	if r.mentions == nil || in.url != "" || in.style&(mdMono|mdKbd) != 0 || !strings.ContainsAny(in.text, "@＠") {
+		return r.marked(in.text, base)
+	}
+	parts := discMentionSpans(in.text, base, r.mentions)
+	if len(r.words) == 0 && r.find == nil {
+		return parts
+	}
+	var out []ui.Span
+	for _, sp := range parts {
+		out = append(out, r.marked(sp.Text, ui.Span{Style: sp.Style})...)
+	}
+	return out
 }
 
 // marked 把 text 里的命中铺上底色；有查找栏时顺带给命中编号，当前那个用深一点的底。

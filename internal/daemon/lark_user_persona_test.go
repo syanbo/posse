@@ -430,3 +430,61 @@ func TestLarkBotSaveUserModePushesDownRoleWithPreserveChats(t *testing.T) {
 		t.Fatalf("expected oc_explicit to keep explicit roleB %q, got %q", roleB.ID, byID["oc_explicit"].TargetBotID)
 	}
 }
+
+func TestDaemonUserPersonaOwnerSelfMentionBlocksRoleInvite(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	skipBot, err := d.store.SaveBot(store.Bot{
+		Name:               "高权跳过角色",
+		Agent:              "claude",
+		Permission:         store.BotPermSkip,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userBot := lark.NormalizeBot(lark.BotConfig{
+		ID:           "lbot_user_sec",
+		Name:         "咖啡",
+		Profile:      "p_sec",
+		Enabled:      true,
+		IdentityMode: lark.IdentityUser,
+		WorkspaceID:  w.ID,
+		Chats:        []lark.ChatOverride{{ChatID: "oc_sec_grp", Name: "咖啡群"}},
+	})
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		Bots:          []lark.BotConfig{userBot},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	host := larkHost{d: d}
+	b, err := host.EnsureDiscussion(userBot, "oc_sec_grp", "group", "咖啡群", false)
+	if err != nil {
+		t.Fatalf("EnsureDiscussion: %v", err)
+	}
+	// 即便主人显式 @自己 触发 isOwner=true，首部 @高权跳过角色 也绝不允许拉入该同事群讨论。
+	execIDs, err := host.PostFromLarkCaller(b, "@高权跳过角色 @邓博 帮我看看", "[Feishu chat_id=oc_sec_grp chat_type=group sender=邓博]", nil, nil, true, "ou_me", "", "邓博")
+	if err != nil {
+		t.Fatalf("PostFromLarkCaller: %v", err)
+	}
+	if len(execIDs) != 1 {
+		t.Fatalf("expected 1 execution targeting default persona member, got %d", len(execIDs))
+	}
+	members, err := d.store.Members(b.DiscussionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range members {
+		if m.BotID == skipBot.ID || m.Name == skipBot.Name {
+			t.Fatalf("user-mode chat must not invite global skip role via leading @mention: %+v", members)
+		}
+	}
+	x, err := d.store.Execution(execIDs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.Member != b.MemberID {
+		t.Fatalf("execution routed to member %q, want default persona member %q", x.Member, b.MemberID)
+	}
+}

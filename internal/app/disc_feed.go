@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -739,6 +740,8 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 	discHashStr(&h, d.key)
 	discHashStr(&h, d.info.Status)
 	discHashStr(&h, d.info.BotID)
+	discHashStr(&h, a.selfID(d))
+	discHashStr(&h, a.selfName(d))
 	discHashStr(&h, d.info.WorkspaceID)
 	a.mixDiscWorkspaceSig(&h, d.info.WorkspaceID)
 	if owner := a.rolesOwner(); owner != nil {
@@ -943,6 +946,9 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		discHashU64(&h, uint64(it.mdChunkCount))
 		discHashU64(&h, uint64(it.mdTopGap))
 		discHashU64(&h, it.mdChunkSig)
+		if strings.ContainsAny(msg.Body, "@＠") {
+			discHashU64(&h, d.mentionNamesHash(cmp.Or(a.selfID(d), d.info.Host), strings.TrimSpace(a.selfName(d))))
+		}
 		if isLast {
 			a.mixDiscMessageTailSig(&h, d, msg)
 		}
@@ -972,7 +978,12 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 	discHashU64(&h, uint64(msg.CreatedAt.UnixNano()))
 	discHashBool(&h, msg.Multi)
 	discHashBool(&h, d.writable())
-	discHashBool(&h, d.info.BotID != "")
+	targets := msg.targetList()
+	discHashBool(&h, discHideSingleTargetTag(d, msg, targets))
+	discHashStr(&h, a.selfName(d))
+	if strings.ContainsAny(msg.Body, "@＠") {
+		discHashU64(&h, d.mentionNamesHash(cmp.Or(a.selfID(d), d.info.Host), strings.TrimSpace(a.selfName(d))))
+	}
 	discHashBool(&h, strings.TrimSpace(msg.Body) != "")
 	discHashU64(&h, uint64(it.mdChunkCount))
 	if splitFirst {
@@ -980,7 +991,6 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		discHashF32(&h, a.mdSize())
 	}
 
-	targets := msg.targetList()
 	discHashU64(&h, uint64(len(targets)))
 	for _, t := range targets {
 		discHashStr(&h, t.ID)
@@ -1017,6 +1027,7 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		discHashBool(&h, pf.FromFeishu)
 		discHashStr(&h, pf.Sender)
 		discHashBool(&h, pf.HasPersona)
+		discHashBool(&h, pf.IsOwnerPersona)
 		if pf.Quote != nil {
 			discHashStr(&h, pf.Quote.TargetID)
 			discHashStr(&h, pf.Quote.MsgID)

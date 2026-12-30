@@ -74,14 +74,14 @@ type discSummary struct {
 type discMember struct {
 	ID, Discussion, Name, Agent, Model, Effort, WorkspaceID, WorkspaceLabel, TaskID, Worker, Paused, Path string
 	ConfigVersion, WorkerConfig, RecvSeq, Rev                                                             int64
-	RemovedAt                                                                                                   *time.Time
-	Terminal                                                                                                    *terminalInfo
-	Owner                                                                                                       string // 拥有者的安装身份（局域网协作），空是房主自己的
-	Access                                                                                                      string // 还有谁能 @ 它：空是只有拥有者，all 是所有人，否则是逗号分隔的指纹
-	BotID                                                                                                       string // 关联的全局角色 ID（若有）
-	Permission                                                                                                  string // 成员权限档位（"" | ask | skip | readonly）
-	Sandbox                                                                                                     string // 成员沙箱边界（"" | readonly | workspace | host）
-	ApplyPending                                                                                                bool   // 忙时暂存的配置改动将在下一轮派发前自动轮换生效
+	RemovedAt                                                                                             *time.Time
+	Terminal                                                                                              *terminalInfo
+	Owner                                                                                                 string // 拥有者的安装身份（局域网协作），空是房主自己的
+	Access                                                                                                string // 还有谁能 @ 它：空是只有拥有者，all 是所有人，否则是逗号分隔的指纹
+	BotID                                                                                                 string // 关联的全局角色 ID（若有）
+	Permission                                                                                            string // 成员权限档位（"" | ask | skip | readonly）
+	Sandbox                                                                                               string // 成员沙箱边界（"" | readonly | workspace | host）
+	ApplyPending                                                                                          bool   // 忙时暂存的配置改动将在下一轮派发前自动轮换生效
 }
 
 type discAttachment struct {
@@ -114,13 +114,13 @@ func (m discMessage) targetList() []discTargetRef {
 
 type discExec struct {
 	ID, Discussion, Member, Message, RetryOf, State, Reason, TaskID, Worker, Agent, Model, Effort, WorkspaceID, WorkspaceLabel, Reply string
-	ConfigVersion, Rev, QueueOrder                                                                                                          int64
-	Confirmed, Terminal                                                                                                                     bool
-	ContextLen, Acked, TraceCount                                                                                                           int
-	CreatedAt                                                                                                                               time.Time
-	StartedAt, EndedAt                                                                                                                      *time.Time
-	Owner                                                                                                                                   string
-	Deliverable                                                                                                                             *store.ExecTraceDeliverable
+	ConfigVersion, Rev, QueueOrder                                                                                                    int64
+	Confirmed, Terminal                                                                                                               bool
+	ContextLen, Acked, TraceCount                                                                                                     int
+	CreatedAt                                                                                                                         time.Time
+	StartedAt, EndedAt                                                                                                                *time.Time
+	Owner                                                                                                                             string
+	Deliverable                                                                                                                       *store.ExecTraceDeliverable
 }
 
 type discList struct {
@@ -266,15 +266,19 @@ type discDetail struct {
 	summarySrc string
 
 	// 派生查询索引缓存（仅界面线程读写），避免每帧在渲染消息时 O(N) 扫描 msgs/execs 与同步 os.Stat
-	indexGen     int64
-	msgSig       [4]any
-	msgIdx       map[string]int
-	answeredBody map[string]string
-	execSig      [3]int64
-	execByMsg    map[string][]string
-	execByReply  map[string]string
-	retriedExec  map[string]bool
-	statCache    map[string]discStatEntry
+	indexGen          int64
+	msgSig            [4]any
+	msgIdx            map[string]int
+	answeredBody      map[string]string
+	execSig           [3]int64
+	execByMsg         map[string][]string
+	execByReply       map[string]string
+	retriedExec       map[string]bool
+	statCache         map[string]discStatEntry
+	mentionSig        [5]any
+	mentionKnownNames []string
+	mentionSelfNames  []string
+	mentionHash       uint64
 }
 
 // alive 报告执行卡上的 worker 终端现在还在不在：按实时状态，没有时用执行记录带来的。
@@ -2581,8 +2585,8 @@ func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, a
 	otherID := isDiscLarkPeerMessage(msg) || (msg.AuthorID != "" && selfID != "" && msg.AuthorID != selfID)
 	selfName := strings.TrimSpace(a.selfName(d))
 	// 历史飞书消息入库时未写 ExternalAuthorID（AuthorID==self）：
-	// 带 Persona 头的个人分身入站 100% 来自外部同事；普通飞书群历史消息则在解析出非本人姓名时兜底按外部同事样式渲染。
-	legacyPeer := !otherID && parsedMeta.FromFeishu && !parsedMeta.IsGateRetry &&
+	// 带同事 Persona 头的个人分身入站 100% 来自外部同事；主人显式 @自己 唤醒分身时保持主人样式（即使本机昵称与飞书实名不同）。
+	legacyPeer := !otherID && parsedMeta.FromFeishu && !parsedMeta.IsGateRetry && !parsedMeta.IsOwnerPersona &&
 		(parsedMeta.HasPersona || (parsedMeta.Sender != "" && selfName != "" && !strings.EqualFold(parsedMeta.Sender, selfName)))
 	other := (otherID && (resolvedName != "" || isDiscLarkPeerMessage(msg))) || legacyPeer
 	bubbleBg := softBubble(t, style.Palette.Accent)
@@ -2598,7 +2602,7 @@ func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, a
 	larkSrcLabel := discLarkSourceLabel(m, d.info.LarkChatType)
 	if other {
 		author = cmp.Or(resolvedName, larkSrcLabel)
-		displayAuthor = resolvedName
+		displayAuthor = cmp.Or(resolvedName, author)
 		if legacyPeer {
 			authorID = "lark:" + cmp.Or(resolvedName, "peer")
 		} else {
@@ -2621,9 +2625,6 @@ func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, a
 			ui.Column().Key("own-col-"+msg.ID).Style(style.Gap(4), style.Align(style.End), style.MaxWidth(style.Percent(76)), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Justify(style.End), style.MinHeight(compactBox())).Children(func() {
 					a.discHoverActionBar(rowEl, d, msg, archived)
-					if larkPeer {
-						discTag(larkSrcLabel, soft(t, p.sky), p.sky, style.NoShrink(true))
-					}
 					a.discMessageTags(d, msg, p.fill)
 					if displayAuthor != "" {
 						smallText(displayAuthor, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
@@ -2660,7 +2661,7 @@ func (a *app) discMessageTags(d *discDetail, msg discMessage, chip style.Color) 
 		mutedText(m.DiscAnswerLabel())
 	}
 	targets := msg.targetList()
-	if !(d.info.BotID != "" && msg.Kind == "user" && len(targets) == 1) {
+	if !discHideSingleTargetTag(d, msg, targets) {
 		for _, tgt := range targets {
 			if tgt.Name != "" {
 				discTag("@"+tgt.Name, chip, style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)))
@@ -3295,7 +3296,7 @@ func (a *app) discMessageBodyLive(d *discDetail, msg discMessage, inBubble bool,
 }
 
 func (a *app) discMessageBodyChunkLive(d *discDetail, msg discMessage, inBubble bool, syntheticQuote *feishuDisplayQuote, supersededDrafts []discMessage, turnIndexOf func(string) int, splitFirstBlocks []mdBlock) {
-	_, p := curPalette()
+	t, p := curPalette()
 	m := L()
 	parsedFeishu := parseFeishuDisplayBody(msg.Body)
 	activeQuote := parsedFeishu.Quote
@@ -3366,9 +3367,10 @@ func (a *app) discMessageBodyChunkLive(d *discDetail, msg discMessage, inBubble 
 	} else if len(splitFirstBlocks) > 0 {
 		// 分块首行：直接渲染预切分的首块 Markdown，不挂 DynamicOn(liveBody) 避免其他消息流式更新时误唤醒。
 		archived := !d.writable()
+		mentions := a.discMentionHighlight(d, t, p, true)
 		bodyEl := ui.Column().Key("body-md-" + msg.ID).Selectable()
 		bodyEl.Children(func() {
-			mdView{size: a.mdSize(), thinRule: true}.page(splitFirstBlocks)
+			mdView{size: a.mdSize(), thinRule: true, mentions: mentions}.page(splitFirstBlocks)
 		})
 		a.discMessageContextMenu(bodyEl, d, msg, archived)
 	} else if msg.Kind == "reply" || msg.Kind == "delegate" {
@@ -3376,6 +3378,7 @@ func (a *app) discMessageBodyChunkLive(d *discDetail, msg discMessage, inBubble 
 			archived := !d.writable()
 			msgID := msg.ID
 			fallbackBody := msg.Body
+			mentions := a.discMentionHighlight(d, t, p, true)
 			liveBody := func() string {
 				a.sigs.discSig().Get()
 				if cur := d.msg(msgID); cur != nil {
@@ -3387,7 +3390,7 @@ func (a *app) discMessageBodyChunkLive(d *discDetail, msg discMessage, inBubble 
 			bodyEl.Children(func() {
 				ui.DynamicOn(liveBody, func(raw string) {
 					blocks := d.cachedMarkdown(msgID, raw)
-					mdView{size: a.mdSize(), thinRule: true}.page(blocks)
+					mdView{size: a.mdSize(), thinRule: true, mentions: mentions}.page(blocks)
 				})
 			})
 			a.discMessageContextMenu(bodyEl, d, msg, archived)
@@ -3396,6 +3399,10 @@ func (a *app) discMessageBodyChunkLive(d *discDetail, msg discMessage, inBubble 
 		archived := !d.writable()
 		msgID := msg.ID
 		fallbackBody := msg.Body
+		mentions := a.discMentionHighlight(d, t, p, false)
+		if parsedFeishu.Quote != nil && parsedFeishu.Quote.Author != "" {
+			mentions = mentions.withExtraName(parsedFeishu.Quote.Author)
+		}
 		liveBody := func() string {
 			a.sigs.discSig().Get()
 			if cur := d.msg(msgID); cur != nil {
@@ -3403,10 +3410,10 @@ func (a *app) discMessageBodyChunkLive(d *discDetail, msg discMessage, inBubble 
 			}
 			return fallbackBody
 		}
-		displayBody := func() string {
-			return formatPlainBody(liveBody())
+		displaySpans := func() []ui.Span {
+			return discMentionSpans(formatPlainBody(liveBody()), ui.Span{}, mentions)
 		}
-		bodyEl := ui.Text(displayBody).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Key("body-txt-" + msgID).Selectable()
+		bodyEl := ui.Spans(displaySpans).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Key("body-txt-" + msgID).Selectable()
 		a.discMessageContextMenu(bodyEl, d, msg, archived)
 	}
 	if len(splitFirstBlocks) == 0 {

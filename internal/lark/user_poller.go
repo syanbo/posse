@@ -612,6 +612,19 @@ func (g *Gateway) pollUserChatOnce(ctx context.Context, uc UserClient, bot BotCo
 		if senderID == "" {
 			continue
 		}
+		parentID := strings.TrimSpace(m.ParentID)
+		if parentID == "" {
+			parentID = strings.TrimSpace(m.ReplyTo)
+		}
+		mentionedMe := false
+		for _, mt := range m.Mentions {
+			if mt.ID == selfUser || mt.OpenID == selfUser {
+				mentionedMe = true
+				break
+			}
+		}
+
+		silentTriage := false
 		if senderID == selfUser {
 			// 本人消息：结合 SentIDs、在途引用计数、超时保护窗与代发前缀精确区分「Agent 代发」与「真人手打」。
 			humanTyped := false
@@ -638,75 +651,80 @@ func (g *Gateway) pollUserChatOnce(ctx context.Context, uc UserClient, bot BotCo
 					humanTyped = true
 				}
 			}
+			selfCommand := humanTyped && mentionedMe && !isPureStickerMessage(m, parentID)
 			if humanTyped {
 				st.ConsecutiveSends = 0
 				st.WindowSendMs = nil
-				st.LastHumanMs = now.UnixMilli()
+				if !selfCommand {
+					st.LastHumanMs = now.UnixMilli()
+				}
 			}
 			g.saveUserStateLocked()
 			g.mu.Unlock()
 
-			if humanTyped {
+			if humanTyped && !selfCommand {
 				g.supersedePendingDraftsForChat(bot.ID, chatID)
+				// 本人手动发普通消息接管群聊后，丢弃同批中尚未派发及防抖桶中挂起的非主人消息，避免重复补话。
+				if len(wakes) > 0 {
+					kept := wakes[:0]
+					for _, w := range wakes {
+						if w.ev.SenderID == selfUser {
+							kept = append(kept, w)
+						}
+					}
+					wakes = kept
+				}
+				g.dropUserDebouncedForChat(bot.ID, chatID, selfUser)
 			}
-			continue
-		}
-
-		// 只响应真人同事（跳过应用/机器人与跨租户成员）
-		if m.Sender.SenderType != "" && m.Sender.SenderType != "user" {
-			continue
-		}
-		g.mu.Lock()
-		st := g.userChatStateLocked(bot.ID, chatID)
-		selfTenant := st.SelfTenant
-		mineIDs := append([]string(nil), st.MineIDs...)
-		g.mu.Unlock()
-		if selfTenant != "" && m.Sender.TenantKey != "" && m.Sender.TenantKey != selfTenant {
-			continue
-		}
-
-		// 预过滤纯 Sticker 表情包（照常推进 Cursor，不唤醒 Agent、不入讨论流）
-		parentID := strings.TrimSpace(m.ParentID)
-		if parentID == "" {
-			parentID = strings.TrimSpace(m.ReplyTo)
-		}
-		if isPureStickerMessage(m, parentID) {
-			continue
-		}
-
-		mentionedMe := false
-		for _, mt := range m.Mentions {
-			if mt.ID == selfUser || mt.OpenID == selfUser {
-				mentionedMe = true
-				break
+			// 真人手打且显式 @自己 时直接作为主人指令唤醒分身；普通本人发言与分身代发回声一律跳过。
+			if !selfCommand {
+				continue
 			}
-		}
-		replyTarget := strings.TrimSpace(m.ReplyTo)
-		if replyTarget == "" {
-			replyTarget = strings.TrimSpace(m.ParentID)
-		}
-		repliedToMe := replyTarget != "" && slices.Contains(mineIDs, replyTarget)
-
-		isP2P := ch.IsP2P()
-		trigger := ch.EffectiveReplyTrigger()
-		shouldWake := false
-		silentTriage := false
-		if isP2P {
-			// 指定联系人 1:1 私聊中对方消息本来就是直接发给本人，无需 @ 即可触发且不走静默分流。
-			shouldWake = true
 		} else {
-			switch trigger {
-			case UserTriggerMentionOnly:
-				shouldWake = mentionedMe
-			case UserTriggerAll:
-				shouldWake = true
-				silentTriage = !mentionedMe && !repliedToMe
-			default: // UserTriggerMentionOrReply
-				shouldWake = mentionedMe || repliedToMe
+			// 只响应真人同事（跳过应用/机器人与跨租户成员）
+			if m.Sender.SenderType != "" && m.Sender.SenderType != "user" {
+				continue
 			}
-		}
-		if !shouldWake {
-			continue
+			g.mu.Lock()
+			st := g.userChatStateLocked(bot.ID, chatID)
+			selfTenant := st.SelfTenant
+			mineIDs := append([]string(nil), st.MineIDs...)
+			g.mu.Unlock()
+			if selfTenant != "" && m.Sender.TenantKey != "" && m.Sender.TenantKey != selfTenant {
+				continue
+			}
+
+			// 预过滤纯 Sticker 表情包（照常推进 Cursor，不唤醒 Agent、不入讨论流）
+			if isPureStickerMessage(m, parentID) {
+				continue
+			}
+
+			replyTarget := strings.TrimSpace(m.ReplyTo)
+			if replyTarget == "" {
+				replyTarget = strings.TrimSpace(m.ParentID)
+			}
+			repliedToMe := replyTarget != "" && slices.Contains(mineIDs, replyTarget)
+
+			isP2P := ch.IsP2P()
+			trigger := ch.EffectiveReplyTrigger()
+			shouldWake := false
+			if isP2P {
+				// 指定联系人 1:1 私聊中对方消息本来就是直接发给本人，无需 @ 即可触发且不走静默分流。
+				shouldWake = true
+			} else {
+				switch trigger {
+				case UserTriggerMentionOnly:
+					shouldWake = mentionedMe
+				case UserTriggerAll:
+					shouldWake = true
+					silentTriage = !mentionedMe && !repliedToMe
+				default: // UserTriggerMentionOrReply
+					shouldWake = mentionedMe || repliedToMe
+				}
+			}
+			if !shouldWake {
+				continue
+			}
 		}
 
 		ev := MessageEvent{
@@ -1150,6 +1168,37 @@ func (g *Gateway) runStyleGate(text, prefix string) StyleCheckResult {
 	return CheckStyleGate(g.backgroundCtx(), "", text, prefix)
 }
 
+func (g *Gateway) userUnknownSendGuardDurationLocked(botID string) time.Duration {
+	dur := userUnknownSendGuardTTL
+	for _, b := range g.cfg.Bots {
+		if b.ID == botID {
+			if want := b.EffectivePollInterval() + 30*time.Second; want > dur {
+				dur = want
+			}
+			break
+		}
+	}
+	return dur
+}
+
+// dropUserDebouncedForChat 在真人手打普通消息接管群聊后，清理同群防抖桶中尚未派发的非主人待发批次。
+func (g *Gateway) dropUserDebouncedForChat(botID, chatID, selfUser string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for k, b := range g.debounced {
+		if k.botID != botID || k.chatID != chatID {
+			continue
+		}
+		if selfUser != "" && k.senderID == selfUser {
+			continue
+		}
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		delete(g.debounced, k)
+	}
+}
+
 func (g *Gateway) humanSpokeSince(botID, chatID string, since time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1226,8 +1275,8 @@ func (g *Gateway) finishUserSend(ticket userSendTicket, messageID string, sendEr
 			st.MineIDs = appendCappedID(st.MineIDs, messageID)
 		}
 	} else if isUnknownSendErr(sendErr) {
-		// 发送超时/结果未知：不回滚安全阀，并立起 90 秒未知保护窗避免下一轮误判真人手打。
-		st.UnknownSendUntilMs = nowMs + userUnknownSendGuardTTL.Milliseconds()
+		// 发送超时/结果未知：不回滚安全阀，并立起覆盖完整轮询周期的未知保护窗避免下一轮误判真人手打。
+		st.UnknownSendUntilMs = nowMs + g.userUnknownSendGuardDurationLocked(ticket.botID).Milliseconds()
 	} else {
 		// 明确发送失败：回滚本次预扣计数，避免网络或鉴权抖动误锁死安全阀。
 		if ticket.isAllMode {
@@ -1378,7 +1427,7 @@ func (g *Gateway) ApproveUserDraft(ctx context.Context, draftID, editedText stri
 			snap = *cur
 		}
 	} else if isUnknownSendErr(err) {
-		st.UnknownSendUntilMs = now.UnixMilli() + userUnknownSendGuardTTL.Milliseconds()
+		st.UnknownSendUntilMs = now.UnixMilli() + g.userUnknownSendGuardDurationLocked(snap.BotID).Milliseconds()
 	}
 	g.saveUserStateLocked()
 	g.mu.Unlock()

@@ -74,12 +74,13 @@ type feishuDisplayQuote struct {
 
 // feishuDisplayMsg 表示剥离飞书机器元信息（[Feishu ...] / [Feishu User Persona Mode] / <user_chat_style> / [Recent group messages ...] / [Quoted message ...] / <card>）后的可读展示结构。
 type feishuDisplayMsg struct {
-	FromFeishu  bool
-	HasPersona  bool
-	IsGateRetry bool
-	Sender      string
-	Quote       *feishuDisplayQuote
-	Body        string
+	FromFeishu     bool
+	HasPersona     bool
+	IsOwnerPersona bool
+	IsGateRetry    bool
+	Sender         string
+	Quote          *feishuDisplayQuote
+	Body           string
 }
 
 // managedSubtaskNotice 表示由 deliverOriginTaskResult 投递回讨论的托管子任务回传消息，
@@ -238,7 +239,10 @@ func parseFeishuDisplayBody(raw string) feishuDisplayMsg {
 		if strings.HasPrefix(s, "[Feishu User Persona Mode]") {
 			res.FromFeishu = true
 			res.HasPersona = true
-			if next, ok := stripFeishuUserPersonaBlock(s); ok {
+			if next, isOwnerPersona, ok := stripFeishuUserPersonaBlock(s); ok {
+				if isOwnerPersona {
+					res.IsOwnerPersona = true
+				}
 				s = next
 				continue
 			}
@@ -387,20 +391,24 @@ func extractFeishuCardBodyText(s string) (string, bool) {
 
 // stripFeishuUserPersonaBlock 剥离个人飞书分身注入的 [Feishu User Persona Mode] 英文指令行与可选 <user_chat_style>...</user_chat_style> 块。
 // 严格按固定前缀逐行跳过，避免误吞紧随其后的同事消息；<user_chat_style> 必须按字面闭合标签截断（跳过内部转义的 &lt;/user_chat_style&gt; 与空行）。
-func stripFeishuUserPersonaBlock(s string) (string, bool) {
+func stripFeishuUserPersonaBlock(s string) (string, bool, bool) {
 	nl := strings.IndexByte(s, '\n')
 	if nl < 0 {
-		return "", true
+		return "", false, true
 	}
 	rest := strings.TrimLeft(s[nl+1:], "\r\n")
+	isOwnerPersona := false
 	for rest != "" {
 		line, after, hasNL := strings.Cut(rest, "\n")
 		tl := strings.TrimSpace(line)
 		if strings.HasPrefix(tl, "The incoming message is ") ||
 			strings.HasPrefix(tl, "Draft a concise plain-text Feishu reply ") ||
 			strings.HasPrefix(tl, "If colleagues are chatting with each other") {
+			if strings.HasPrefix(tl, "The incoming message is a direct instruction from the local owner") {
+				isOwnerPersona = true
+			}
 			if !hasNL {
-				return "", true
+				return "", isOwnerPersona, true
 			}
 			rest = strings.TrimLeft(after, "\r\n")
 			continue
@@ -412,11 +420,11 @@ func stripFeishuUserPersonaBlock(s string) (string, bool) {
 		endTag := strings.Index(rest, "</user_chat_style>")
 		if endTag < 0 {
 			// 未闭合时保守停在 <user_chat_style 处，避免误删被截断的用户正文
-			return rest, false
+			return rest, isOwnerPersona, false
 		}
 		rest = strings.TrimLeft(rest[endTag+len("</user_chat_style>"):], "\r\n")
 	}
-	return rest, true
+	return rest, isOwnerPersona, true
 }
 
 // stripFeishuRecentGroupBlock 精准跳过飞书网关注入的 [Recent group messages (N)] 整块上下文：
@@ -1400,7 +1408,7 @@ func (a *app) discTurnDividerRowLive(t discTurnSummary, turnIndexOf func(string)
 		} else {
 			smallText(m.DiscTurnIndex(t.Index), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.NoShrink(true))
 		}
-		if t.FromLark {
+		if t.FromLark && !(a.disc.d != nil && a.disc.d.info.Lark && a.disc.d.info.LarkChatType == "group") {
 			chatType := ""
 			if a.disc.d != nil {
 				chatType = a.disc.d.info.LarkChatType
@@ -2006,7 +2014,7 @@ func (a *app) discInspectorTurnsTab(d *discDetail, archived, compact bool) {
 				card.Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						smallText(m.DiscTurnIndex(t.Index), p.faint, style.Font(monoFont), style.FontFeatures("tnum"))
-						if t.FromLark {
+						if t.FromLark && !(d.info.Lark && d.info.LarkChatType == "group") {
 							discTag(discLarkSourceLabel(m, d.info.LarkChatType), soft(th, p.sky), p.sky)
 						}
 						if t.Starred {

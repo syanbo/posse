@@ -459,6 +459,7 @@ type debounceSnapshot struct {
 	topic        string
 	inThread     bool
 	items        []debounceItem
+	firstAt      time.Time
 	silentTriage bool
 	botSender    bool
 	groupTriage  bool
@@ -470,6 +471,7 @@ type dispatchBatchMeta struct {
 	messageCount  int
 	senderCount   int
 	senderSummary string
+	startedAt     time.Time
 }
 
 func (b *debounceBatch) snapshot() debounceSnapshot {
@@ -479,6 +481,7 @@ func (b *debounceBatch) snapshot() debounceSnapshot {
 		topic:        b.topic,
 		inThread:     b.inThread,
 		items:        append([]debounceItem(nil), b.items...),
+		firstAt:      b.firstAt,
 		silentTriage: b.silentTriage,
 		botSender:    b.botSender,
 		groupTriage:  b.groupTriage,
@@ -2075,7 +2078,13 @@ func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, i
 
 	titleHint := g.resolveDiscussionTitleHint(ctx, bot, ev.ChatID, ev.ChatType, body)
 	owner := g.ownerOpenIDForBot(bot)
-	isOwner := !multiSenderBatch && !bot.IsUserMode() && !botSender && owner != "" && ev.SenderID == owner
+	if bot.IsUserMode() {
+		// 个人分身优先按该会话已核验的 SelfUserID 判定主人身份，避免多应用间 open_id 隔离导致错配。
+		if selfID, _ := g.userSelfFilterIDs(bot.ID, ev.ChatID); selfID != "" {
+			owner = selfID
+		}
+	}
+	isOwner := !multiSenderBatch && !botSender && owner != "" && ev.SenderID == owner
 	// 外部同事单聊并发与持久化每小时频次上限校验
 	if ev.ChatType == "p2p" && !isOwner && !botSender && !bot.IsUserMode() && bot.ExternalDM != nil {
 		if qc, ok := g.host.(externalQuotaChecker); ok {
@@ -2088,7 +2097,8 @@ func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, i
 			}
 		}
 	}
-	binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, titleHint, isOwner)
+	// 个人分身会话绑定始终保持非主人级（EnsureDiscussion 内部亦纵深兜底），避免群绑定被误提权为 1:1 双向直聊。
+	binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, titleHint, isOwner && !bot.IsUserMode())
 	if err != nil {
 		if stagedBatch != nil {
 			g.closeStagedCard(ctx, stagedBatch, "cancelled")
@@ -2178,7 +2188,7 @@ func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, i
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
 	if bot.IsUserMode() {
 		_, styleContent, _ := LoadStyleProfile(bot.EffectiveStylePath)
-		metaHeader += "\n" + BuildUserPersonaHeader(styleContent, ev.ChatType, silentTriage)
+		metaHeader += "\n" + BuildUserPersonaHeader(styleContent, ev.ChatType, silentTriage, isOwner)
 	} else if silentTriage {
 		if multiSenderBatch {
 			metaHeader += fmt.Sprintf("\n[Batched group messages: %d consecutive messages from %d participants merged before dispatch]", batchMeta.messageCount, batchMeta.senderCount)
@@ -2219,6 +2229,9 @@ func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, i
 	brief := summarizePromptBrief(body, 28)
 	if bot.IsUserMode() {
 		startedAt := g.now()
+		if batchMeta != nil && !batchMeta.startedAt.IsZero() {
+			startedAt = batchMeta.startedAt
+		}
 		for _, execID := range execIDs {
 			g.recordUserExecMeta(execID, userRetryMeta{
 				BotID:      bot.ID,
@@ -6688,9 +6701,18 @@ func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, snap debounceSnaps
 		if _, bound := latest.ChatOverrideOf(ev.ChatID); !bound {
 			return
 		}
+		// 若同事消息在防抖或忙时攒批期间本人已手打接管群聊，直接跳过不再派发。
+		selfID, _ := g.userSelfFilterIDs(latest.ID, ev.ChatID)
+		if (selfID == "" || ev.SenderID != selfID) && !snap.firstAt.IsZero() && g.humanSpokeSince(latest.ID, ev.ChatID, snap.firstAt) {
+			return
+		}
 		effBot, _ := latest.EffectiveForChat(ev.ChatID)
 		body, msgIDs := joinSingleSenderItems(snap.items)
-		g.dispatchMessage(ctx, effBot, BotIdentity{}, ev, topic, inThread, body, silentTriage, false, msgIDs, prefetched)
+		var bm *dispatchBatchMeta
+		if !snap.firstAt.IsZero() {
+			bm = &dispatchBatchMeta{startedAt: snap.firstAt}
+		}
+		g.dispatchMessageWithBatch(ctx, effBot, BotIdentity{}, ev, topic, inThread, body, silentTriage, false, false, msgIDs, prefetched, bm)
 		return
 	}
 

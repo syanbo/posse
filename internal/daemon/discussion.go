@@ -403,7 +403,7 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 			fail(fmt.Sprintf("%s does not support strict read-only mode", m.Agent))
 			return
 		}
-		if cx.Trust == store.TrustExternal && !agent.SupportsExternalReadOnly(m.Agent) {
+		if (cx.Trust == store.TrustExternal || d.larkDiscIsUserMode(disc.Key)) && !agent.SupportsExternalReadOnly(m.Agent) {
 			fail(fmt.Sprintf("%s does not support external read-only mode", m.Agent))
 			return
 		}

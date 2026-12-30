@@ -18,6 +18,7 @@ extension _MessageViews on _DiscussionRoomState {
         !otherId &&
         pf.fromFeishu &&
         !pf.isGateRetry &&
+        !pf.isOwnerPersona &&
         (pf.hasPersona ||
             (pf.sender.isNotEmpty &&
                 selfName.isNotEmpty &&

@@ -310,3 +310,70 @@ func previewAvatar(a *app) string {
 	a.avatars[sha] = avatarEntry{img: bm, checked: time.Now()}
 	return sha
 }
+
+func TestPreviewDiscLarkMentions(t *testing.T) {
+	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
+		t.Skip("set POSSE_PREVIEW_DIR to render previews")
+	}
+	now := time.Now()
+	at := func(sec int) time.Time { return now.Add(-time.Duration(sec) * time.Second) }
+	for _, dark := range []bool{true, false} {
+		suffix := map[bool]string{true: "dark", false: "light"}[dark]
+		a := previewApp(t)
+		a.profile.loaded = true
+		a.profile.info.ID = "host_self"
+		a.profile.info.Name = "邓博"
+		a.disc.self = "host_self"
+		key := "fp/coffee_grp"
+		info := discSummary{
+			Key: key, Title: "☕ 咖啡", ProjectID: "p6", ProjectName: "Works", Status: "active",
+			Lark: true, LarkChatType: "group", LarkChatName: "☕ 咖啡", Members: 1, CreatedAt: at(300),
+		}
+		s1, e1 := at(180), at(169)
+		s2, e2 := at(120), at(111)
+		s3, e3 := at(60), at(43)
+		msgs := []discMessage{
+			{
+				ID: "m1", Seq: 1, Kind: "user", AuthorID: "lark:ou_lv", AuthorName: "吕笑海",
+				Target: "mb1", TargetName: "☕ 咖啡", Execution: "x1", CreatedAt: at(180),
+				Body: "[Feishu chat_id=oc_1 chat_type=group message_id=om_1 sender=吕笑海]\n\n领导 还不喜欢吗 @谢建",
+			},
+			{ID: "r1", Seq: 2, Kind: "reply", AuthorMember: "mb1", AuthorName: "☕ 咖啡", AuthorAgent: "antigravity", Execution: "x1", Outcome: "done", Body: "NO_REPLY", CreatedAt: at(169)},
+			{
+				ID: "m2", Seq: 3, Kind: "user", AuthorID: "lark:ou_xie", AuthorName: "谢建",
+				Target: "mb1", TargetName: "☕ 咖啡", Execution: "x2", CreatedAt: at(120),
+				Body: "[Feishu chat_id=oc_1 chat_type=group message_id=om_2 sender=谢建]\n\n[Quoted message om_0 · 邓博 · 2026-12-30 13:12]\nOneGo\n\n@邓博 像某种导航的\n定位的",
+			},
+			{ID: "r2", Seq: 4, Kind: "reply", AuthorMember: "mb1", AuthorName: "☕ 咖啡", AuthorAgent: "antigravity", Execution: "x2", Outcome: "done", Body: "@谢建 带 Go 看着像出行导航，@所有人 也可以看下其他备选", CreatedAt: at(103)},
+			{
+				ID: "m3", Seq: 5, Kind: "user", AuthorID: "host_self", AuthorName: "邓博",
+				Target: "mb1", TargetName: "☕ 咖啡", Execution: "x3", CreatedAt: at(60),
+				Body: "测试邮箱 test@acme.com 和包名 @google/genai 不高亮，但 @吕笑海 和 @谢建 要高亮",
+			},
+			{ID: "r3", Seq: 6, Kind: "reply", AuthorMember: "mb1", AuthorName: "☕ 咖啡", AuthorAgent: "antigravity", Execution: "x3", Outcome: "done", Body: "好的 @邓博，@Override 和 `@邓博` 都不误标。", CreatedAt: at(43)},
+		}
+		execs := map[string]discExec{
+			"x1": {ID: "x1", Member: "mb1", Message: "m1", State: "done", Agent: "antigravity", Reply: "r1", StartedAt: &s1, EndedAt: &e1},
+			"x2": {ID: "x2", Member: "mb1", Message: "m2", State: "done", Agent: "antigravity", Reply: "r2", StartedAt: &s2, EndedAt: &e2, TraceCount: 2},
+			"x3": {ID: "x3", Member: "mb1", Message: "m3", State: "done", Agent: "antigravity", Reply: "r3", StartedAt: &s3, EndedAt: &e3},
+		}
+		a.selected = discTabKey(key)
+		a.disc.list = []discSummary{info}
+		a.disc.sel = key
+		a.disc.panel = false
+		a.state.SidebarHidden = true
+		a.disc.chatterExpanded = map[string]bool{"silent-m1": true}
+		a.disc.d = &discDetail{
+			key: key, info: info,
+			members: []discMember{{ID: "mb1", Discussion: key, Name: "☕ 咖啡", Agent: "antigravity"}},
+			msgs:    msgs, execs: execs, md: map[string][]mdBlock{}, follow: true,
+		}
+		a.disc.details = map[string]*discDetail{key: a.disc.d}
+		tt := newPreviewTester(a, dark)
+		tt.Resize(1200, 820)
+		for range 3 {
+			tt.Frame()
+		}
+		savePNG(t, tt, "disc-lark-mentions-"+suffix+".png")
+	}
+}

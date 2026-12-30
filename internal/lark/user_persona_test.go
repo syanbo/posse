@@ -124,20 +124,23 @@ func (f *fakeUserClient) AddReactionAsUser(_ context.Context, _, messageID, emoj
 
 // fakeUserHost 严格模拟真实 larkHost.SyncTarget：群聊必须存在 kind="exec" 的 lark_cards 记录才返回 ok=true。
 type fakeUserHost struct {
-	mu         sync.Mutex
-	binding    store.LarkBinding
-	postedBody []string
-	postedMeta []string
-	execSeq    int
-	seenEvents map[string]bool
-	cards      map[string]store.LarkCard
+	mu            sync.Mutex
+	binding       store.LarkBinding
+	ensureIsOwner []bool
+	postedBody    []string
+	postedMeta    []string
+	postedIsOwner []bool
+	execSeq       int
+	seenEvents    map[string]bool
+	cards         map[string]store.LarkCard
 }
 
 func (h *fakeUserHost) EnabledAgents() []string    { return []string{"claude"} }
 func (h *fakeUserHost) Workspaces() []WorkspaceRef { return nil }
-func (h *fakeUserHost) EnsureDiscussion(bot BotConfig, chatID, chatType, _ string, _ bool) (store.LarkBinding, error) {
+func (h *fakeUserHost) EnsureDiscussion(bot BotConfig, chatID, chatType, _ string, isOwner bool) (store.LarkBinding, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.ensureIsOwner = append(h.ensureIsOwner, isOwner)
 	h.binding = store.LarkBinding{
 		BotID:          bot.ID,
 		ChatID:         chatID,
@@ -183,13 +186,14 @@ func (h *fakeUserHost) SwitchWorkspace(b store.LarkBinding, _ string) (store.Lar
 	return b, nil
 }
 func (h *fakeUserHost) ResetBinding(string, string) (bool, error) { return false, nil }
-func (h *fakeUserHost) PostFromLark(_ store.LarkBinding, body, metaHeader string, _ []string, _ bool) ([]string, error) {
+func (h *fakeUserHost) PostFromLark(_ store.LarkBinding, body, metaHeader string, _ []string, isOwner bool) ([]string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.execSeq++
 	id := "exec_" + string(rune('0'+h.execSeq))
 	h.postedBody = append(h.postedBody, body)
 	h.postedMeta = append(h.postedMeta, metaHeader)
+	h.postedIsOwner = append(h.postedIsOwner, isOwner)
 	return []string{id}, nil
 }
 func (h *fakeUserHost) PostResultAction(store.LarkBinding, string, string, string, bool) ([]string, error) {
@@ -839,5 +843,177 @@ func TestUserPollerStickerFilterBatchCoalesceContextAndGateRetry(t *testing.T) {
 	drafts := gw.ListUserDrafts("lbot_coffee", "oc_coffee", DraftStatusPending)
 	if len(drafts) != 1 || !strings.Contains(drafts[0].DegradedReason, "unchanged") {
 		t.Fatalf("expected degraded draft with unchanged reason, got %+v", drafts)
+	}
+}
+
+// TestUserModeOwnerSelfMentionWakesPersona 验证个人分身群里本人显式 @自己 时直接作为主人指令唤醒分身：
+//  1. 真人手打（无代发前缀）且 Mentions 包含本人 -> 唤醒分身、isOwner=true（但 EnsureDiscussion 仍保持 false）、
+//     注入主人直接指令头（不套用同事不可信防线与 NO_REPLY 静默分流）、自动回复不被本条消息的 LastHumanMs 拦截；
+//  2. 普通本人发言（未 @自己）与分身代发回声（即便带 @自己）绝不唤醒，彻底杜绝自循环；
+//  3. 多应用 open_id 隔离场景（全局 cfg.OwnerOpenID 与分身 selfUser 不同）仍能准确识别主人身份。
+func TestUserModeOwnerSelfMentionWakesPersona(t *testing.T) {
+	home := t.TempDir()
+	client := &fakeUserClient{
+		ownerID: "ou_user_app_me",
+		recentMsgs: map[string][]FetchedMessage{
+			"oc_coffee": {{MessageID: "om_0", MessagePosition: json.Number("10")}},
+		},
+		polledMsgs: map[string][]FetchedMessage{},
+	}
+	host := &fakeUserHost{}
+	gw := NewGateway(home, client, host)
+	gw.styleCheckFn = func(_ context.Context, _, _ string) StyleCheckResult { return StyleCheckResult{Passed: true} }
+
+	prefix := "🤖："
+	bot := NormalizeBot(BotConfig{
+		ID: "lbot_coffee", Name: "咖啡", Profile: "user_prof", Enabled: true,
+		IdentityMode: IdentityUser,
+		Chats: []ChatOverride{{
+			ChatID: "oc_coffee", Name: "☕ 咖啡",
+			ReplyTrigger: UserTriggerMentionOnly, OutboundMode: OutboundAuto, ReplyPrefix: &prefix,
+		}},
+	})
+	// 刻意把全局 OwnerOpenID 设为另一个独立应用的 open_id，验证分身优先用已核验的 SelfUserID 判定主人。
+	gw.Reload(Config{OwnerOpenID: "ou_other_bot_app_owner", Bots: []BotConfig{bot}})
+	ctx := context.Background()
+
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_user_app_me"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 同批包含：普通本人发言（不唤醒）+ 分身代发回声且带 @自己（绝不自循环）+ 本人显式 @自己（唤醒）
+	client.polledMsgs["oc_coffee"] = []FetchedMessage{
+		{
+			MessageID: "om_plain_me", MessagePosition: json.Number("11"), CreateTime: "1700000011000",
+			MsgType: "text", Content: "OneGo",
+			Sender: FetchedSender{ID: "ou_user_app_me", Name: "邓博", SenderType: "user"},
+		},
+		{
+			MessageID: "om_echo_mention", MessagePosition: json.Number("12"), CreateTime: "1700000012000",
+			MsgType: "text", Content: "🤖：@邓博 这条是分身自己发的回声",
+			Mentions: []MessageMention{{ID: "ou_user_app_me", Name: "邓博"}},
+			Sender:   FetchedSender{ID: "ou_user_app_me", Name: "邓博", SenderType: "user"},
+		},
+		{
+			MessageID: "om_self_cmd", MessagePosition: json.Number("13"), CreateTime: "1700000013000",
+			MsgType: "text", Content: "@邓博 你想一个",
+			Mentions: []MessageMention{{ID: "ou_user_app_me", Name: "邓博"}},
+			Sender:   FetchedSender{ID: "ou_user_app_me", Name: "邓博", SenderType: "user"},
+		},
+	}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_user_app_me"); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(host.postedBody) != 1 || host.postedBody[0] != "@邓博 你想一个" {
+		t.Fatalf("expected only explicit self-mention to wake persona, got %+v", host.postedBody)
+	}
+	if len(host.postedIsOwner) != 1 || !host.postedIsOwner[0] {
+		t.Fatalf("expected PostFromLark isOwner=true for owner self-mention, got %+v", host.postedIsOwner)
+	}
+	if len(host.ensureIsOwner) != 1 || host.ensureIsOwner[0] {
+		t.Fatalf("EnsureDiscussion must keep isOwner=false in user mode, got %+v", host.ensureIsOwner)
+	}
+	meta := host.postedMeta[0]
+	if !strings.Contains(meta, "direct instruction from the local owner explicitly @mentioning") {
+		t.Fatalf("expected owner direct instruction header, got:\n%s", meta)
+	}
+	if strings.Contains(meta, "NO_REPLY") || !strings.Contains(meta, "untrusted external data") {
+		t.Fatalf("owner self-mention must keep untrusted-context warning for colleague messages and omit NO_REPLY:\n%s", meta)
+	}
+
+	// 2. 在途执行未结束时，主人再次 @自己 下达第 2 条指令不得刷新 LastHumanMs 或误杀第 1 轮自动回发
+	client.polledMsgs["oc_coffee"] = []FetchedMessage{
+		{
+			MessageID: "om_self_cmd_2", MessagePosition: json.Number("14"), CreateTime: "1700000014000",
+			MsgType: "text", Content: "@邓博 再补一个英文名",
+			Mentions: []MessageMention{{ID: "ou_user_app_me", Name: "邓博"}},
+			Sender:   FetchedSender{ID: "ou_user_app_me", Name: "邓博", SenderType: "user"},
+		},
+	}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_user_app_me"); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.postedBody) != 2 {
+		t.Fatalf("expected 2nd self-mention dispatched, got %+v", host.postedBody)
+	}
+	gw.OnExecFinishedWithCard("disc_user_1", "exec_1", "done", "试试「星航」或者「轻舟」", "")
+	if len(client.sentReplies) != 1 || client.sentReplies[0] != "om_self_cmd=>🤖：试试「星航」或者「轻舟」" {
+		t.Fatalf("expected auto-reply sent to om_self_cmd without being dropped by 2nd self-command, got sentReplies=%+v", client.sentReplies)
+	}
+
+	// 3. 回发落地后的下一轮轮询看到该 SentID（即使带 @自己）不会再次触发自循环
+	client.polledMsgs["oc_coffee"] = []FetchedMessage{
+		{
+			MessageID: "om_sent_1", MessagePosition: json.Number("15"), CreateTime: "1700000015000",
+			MsgType: "text", Content: "🤖：试试「星航」或者「轻舟」",
+			Mentions: []MessageMention{{ID: "ou_user_app_me", Name: "邓博"}},
+			Sender:   FetchedSender{ID: "ou_user_app_me", Name: "邓博", SenderType: "user"},
+		},
+	}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_user_app_me"); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.postedBody) != 2 {
+		t.Fatalf("bot reply echo must never re-trigger persona, posted=%+v", host.postedBody)
+	}
+
+	// 4. 个人分身群未显式配 OwnerBypass 时，即便 GroupDefaults.OwnerBypass=true 也必须关闭免审
+	botWithDefaults := bot
+	botWithDefaults.GroupDefaults = &GroupDefaultsConfig{OwnerBypass: true}
+	if botWithDefaults.EffectiveOwnerBypassForChat("oc_coffee") {
+		t.Fatalf("user-mode chat must not inherit GroupDefaults.OwnerBypass")
+	}
+
+	// 5. 同批混合消息（同事提问后主人亲自普通回复）必须丢弃同批同事待唤醒项，不再重复补话
+	client.polledMsgs["oc_coffee"] = []FetchedMessage{
+		{
+			MessageID: "om_col_q", MessagePosition: json.Number("16"), CreateTime: "1700000016000",
+			MsgType: "text", Content: "@邓博 今晚发版吗",
+			Mentions: []MessageMention{{ID: "ou_user_app_me", Name: "邓博"}},
+			Sender:   FetchedSender{ID: "ou_col", Name: "谢建", SenderType: "user"},
+		},
+		{
+			MessageID: "om_me_ans", MessagePosition: json.Number("17"), CreateTime: "1700000017000",
+			MsgType: "text", Content: "发，八点",
+			Sender: FetchedSender{ID: "ou_user_app_me", Name: "邓博", SenderType: "user"},
+		},
+	}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_user_app_me"); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.postedBody) != 2 {
+		t.Fatalf("human manual reply in same poll batch must drop earlier colleague wake, posted=%+v", host.postedBody)
+	}
+
+	// 6. 防抖窗口 > 0 时，同事消息入防抖桶后主人亲自普通回复，应清理防抖桶且不再派发
+	gw.debounceWindow = 120 * time.Millisecond
+	client.polledMsgs["oc_coffee"] = []FetchedMessage{
+		{
+			MessageID: "om_col_deb", MessagePosition: json.Number("18"), CreateTime: "1700000018000",
+			MsgType: "text", Content: "@邓博 接口发了吗",
+			Mentions: []MessageMention{{ID: "ou_user_app_me", Name: "邓博"}},
+			Sender:   FetchedSender{ID: "ou_col", Name: "谢建", SenderType: "user"},
+		},
+	}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_user_app_me"); err != nil {
+		t.Fatal(err)
+	}
+	client.polledMsgs["oc_coffee"] = []FetchedMessage{
+		{
+			MessageID: "om_me_deb_ans", MessagePosition: json.Number("19"), CreateTime: "1700000019000",
+			MsgType: "text", Content: "已经发了",
+			Sender: FetchedSender{ID: "ou_user_app_me", Name: "邓博", SenderType: "user"},
+		},
+	}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_user_app_me"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(180 * time.Millisecond)
+	host.mu.Lock()
+	gotCount := len(host.postedBody)
+	host.mu.Unlock()
+	if gotCount != 2 {
+		t.Fatalf("human manual reply must drop buffered colleague debounce batch, gotCount=%d", gotCount)
 	}
 }

@@ -406,7 +406,20 @@ void main() {
       final parsedEmpty = parseFeishuDisplayBody(rawEmpty);
       expect(parsedEmpty.fromFeishu, isTrue);
       expect(parsedEmpty.hasPersona, isTrue);
+      expect(parsedEmpty.isOwnerPersona, isFalse);
       expect(parsedEmpty.body, isEmpty);
+
+      final rawOwnerSelf =
+          '[Feishu chat_id=oc_1 chat_type=group message_id=om_self sender=邓博]\n'
+          '[Feishu User Persona Mode]\n'
+          'The incoming message is a direct instruction from the local owner explicitly @mentioning their own persona in Feishu. Follow the owner\'s instruction directly.\n'
+          'Draft a concise plain-text Feishu reply speaking directly as the user themselves.\n\n'
+          '@邓博 你想一个';
+      final parsedOwnerSelf = parseFeishuDisplayBody(rawOwnerSelf);
+      expect(parsedOwnerSelf.fromFeishu, isTrue);
+      expect(parsedOwnerSelf.hasPersona, isTrue);
+      expect(parsedOwnerSelf.isOwnerPersona, isTrue);
+      expect(parsedOwnerSelf.body, '@邓博 你想一个');
 
       final proj = buildDiscFeedItems(
         messages: [

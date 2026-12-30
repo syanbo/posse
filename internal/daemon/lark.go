@@ -280,6 +280,19 @@ func (d *Daemon) larkChatOwnerBypass(discKey string) bool {
 	return bot.EffectiveOwnerBypassForChat(b.ChatID)
 }
 
+func (d *Daemon) larkBindingIsUserMode(b store.LarkBinding) bool {
+	if b.BotID == "" {
+		return false
+	}
+	bot, ok := d.larkBotByID(b.BotID)
+	return ok && bot.IsUserMode()
+}
+
+func (d *Daemon) larkDiscIsUserMode(discKey string) bool {
+	b, ok := d.activeLarkBinding(discKey)
+	return ok && d.larkBindingIsUserMode(b)
+}
+
 // larkLaunchOptions 是没带权限的旧成员沿用的绑定级权限与沙箱边界（带权限的成员见 memberLaunchOptions）。
 func (d *Daemon) larkLaunchOptions(discKey string) (permOverride, sandboxOverride string, externalApproval bool, extraEnv []string) {
 	b, ok := d.activeLarkBinding(discKey)
