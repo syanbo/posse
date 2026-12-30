@@ -404,7 +404,7 @@ func (a *app) historyInfoPopover(spec historyChromeSpec) {
 	m := L()
 	s := spec.session
 
-	ui.Column().Key("hist-info-card-"+spec.key).Style(style.Width(sz(284)), style.Padding(10, 12), style.Gap(8)).Children(func() {
+	ui.Column().Key("hist-info-card-"+spec.key).Style(style.Width(sz(284)), style.Padding(12), style.Gap(8)).Children(func() {
 		smallText(m.HistorySessionInfo(), p.faint, style.FontWeight(style.Weight(fwMedium)))
 		hline()
 		ui.Column().Style(style.Gap(6)).Children(func() {
@@ -561,13 +561,13 @@ func (a *app) historyResumeDock(spec historyChromeSpec) {
 		a.transcriptColumn(func() {
 			card := ui.Row().Key("hist-dock-"+spec.key).Style(
 				style.Width(style.Fill),
-				style.Padding(8, 10, 8, 14),
+				style.Padding(8, 12, 8, 16),
 				style.Gap(12),
 				style.Align(style.Center),
 			)
 			chatComposerCardSurface(card)
 			card.Children(func() {
-				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Box().Style(
 						style.Width(7),
 						style.Height(7),
@@ -649,7 +649,7 @@ func historyDockGhostPill(ic *ui.SVG, label string, fg style.Color, p palette) u
 		height:    h,
 		radius:    full(h),
 		fontSize:  fsSmall,
-		pad:       style.Padding(0, 10, 0, 8),
+		pad:       style.Padding(0, 12, 0, 8),
 		bg:        style.Transparent,
 		hoverBg:   p.wash,
 		icon:      ic,
@@ -670,7 +670,7 @@ func historyDockPrimaryPill(ic *ui.SVG, label string) ui.Element {
 		height:    h,
 		radius:    full(h),
 		fontSize:  fsSmall,
-		pad:       style.Padding(0, 14, 0, 11),
+		pad:       style.Padding(0, 16, 0, 12),
 		bg:        style.Palette.Accent,
 		hoverBg:   style.Palette.AccentHover,
 		icon:      ic,
