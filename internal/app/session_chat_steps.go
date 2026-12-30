@@ -884,8 +884,8 @@ func formatChatStepsSummary(m locales.Messages, g *chatStepGroup, live bool) str
 	}
 	if n := counts["other"]; n > 0 {
 		if n == 1 && len(others) == 1 {
-			lbl := cmp.Or(prettyChatToolName(others[0].ToolName), others[0].Summary)
-			if lbl != "" {
+			// 仅用真实工具名拼入折叠摘要；无工具名的孤立 tool-result/系统通知回退「其他 1 步」，不把长正文或 <SYSTEM_MESSAGE> 漏进标题行。
+			if lbl := prettyChatToolName(others[0].ToolName); lbl != "" {
 				if len(parts) > 0 && strings.Contains(lbl, " ") {
 					if r := []rune(lbl); len(r) > 1 && unicode.IsUpper(r[0]) && unicode.IsLower(r[1]) {
 						r[0] = unicode.ToLower(r[0])

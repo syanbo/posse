@@ -532,4 +532,16 @@ func TestHistoryChatM7CarbonReviewRegressions(t *testing.T) {
 	if !a.paneFindActive(w) {
 		t.Fatal("expected paneFindActive(w) true while parked preview find bar is open")
 	}
+
+	// 真机验出：无工具名的孤立 tool-result（如 <SYSTEM_MESSAGE>）不得把原始正文漏进步骤组折叠标题行。
+	m := locales.In("zh-Hans")
+	sysGrp := &chatStepGroup{
+		Items: []chatStepItem{
+			{Kind: "tool", ToolName: "Read", Summary: "a.go"},
+			{Kind: "tool", ToolName: "", Summary: "The following is a <SYSTEM_MESSAGE> not actually sent by the user."},
+		},
+	}
+	if sum := formatChatStepsSummary(m, sysGrp, false); strings.Contains(sum, "SYSTEM_MESSAGE") || !strings.Contains(sum, m.ChatStepsOther(1)) {
+		t.Fatalf("nameless tool-result leaked summary into step group header: %q", sum)
+	}
 }
