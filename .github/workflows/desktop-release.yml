@@ -40,12 +40,15 @@ permissions:
 
 jobs:
   release:
-    runs-on: xcode-27
+    # 桌面端无需 iOS 27.1 SDK，使用资源池更大的 macos-latest（macOS 26 / Xcode 26 已支持 Posse.icon 的 actool）
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          # 手动按版本号补发时精确签出对应 v<ver> tag，复用 main 上最新 workflow 同时保证 HEAD 与标签一致
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' && inputs.dry_run != true && format('refs/tags/v{0}', inputs.version) || '' }}
           # release.sh 会比对历史 v* tag 决定是否跳过未改动的无头服务端和官方插件
           fetch-depth: 0
 
