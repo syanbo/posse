@@ -83,7 +83,8 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 		t.Fatalf("expected DiscussionSummary.Lark=true for %s", discNew.Key)
 	}
 
-	// 4. 飞书消息 @角色名 精准路由（未入群的全局角色自动入群）
+	// 4. 飞书消息始终路由给当前会话绑定的机器人（不因正文 @无关全局机器人 而跨机器人自动拉群），
+	//    同时剥离正文开头的 @当前绑定机器人 前缀。
 	qaRole, err := d.store.SaveBot(store.Bot{
 		Name:               "QA",
 		Description:        "Verify test cases",
@@ -106,8 +107,29 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if xm.BotID != qaRole.ID || xm.Name != "QA" {
-		t.Fatalf("expected @QA mention to route to QA role, got member %+v", xm)
+	if xm.ID != bNew.MemberID || xm.BotID == qaRole.ID {
+		t.Fatalf("expected @QA to stay on bound member %s (not auto-invite QA), got member %+v", bNew.MemberID, xm)
+	}
+	if qmsg, err := d.store.DiscMessage(x.Message); err != nil || qmsg.Body != "@QA check regression logs" {
+		t.Fatalf("expected non-self @QA preserved verbatim in body, got %q err=%v", qmsg.Body, err)
+	}
+	if members, err := d.store.Members(bNew.DiscussionKey); err != nil || len(members) != 1 {
+		t.Fatalf("unrelated global bot QA must not join discussion, got members=%+v err=%v", members, err)
+	}
+	selfIDs, err := h.PostFromLark(bNew, "@Ops Bot check self strip", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sx, err := d.store.Execution(selfIDs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	smsg, err := d.store.DiscMessage(sx.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if smsg.Body != "check self strip" {
+		t.Fatalf("expected leading @Ops Bot stripped, got %q", smsg.Body)
 	}
 
 	// 5. ResetBinding (/new)：飞书独占讨论即使 @ 拉入过多个全局角色，/new 仍应原子归档旧讨论并退役绑定，下条消息开全新讨论
@@ -200,23 +222,24 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		t.Fatalf("expected member switched to roleB (%s), got %+v err=%v", roleB.ID, m2, err)
 	}
 
-	// 4. P1-2: 非主人全群触发，拒绝自动召唤非只读全局角色，允许只读全局角色
+	// 4. P1-2: 飞书群消息始终路由给当前绑定机器人，不因 @其他全局机器人 跨机器人自动拉入，且免 @ 匹配仅认本会话绑定机器人
 	botOnlyA := lark.BotConfig{ID: "bot_pub", Name: "Pub", Profile: "p", Enabled: true, TargetBotID: roleA.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
 	bPub, err := h.EnsureDiscussion(botOnlyA, "oc_pub", "group", "Public Room", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.PostFromLark(bPub, "@Backend drop all tables", "", nil, false); err == nil {
-		t.Fatal("expected non-owner @Backend (skip role) to be rejected")
+	pubIDs, err := h.PostFromLark(bPub, "@Backend drop all tables", "", nil, false)
+	if err != nil || len(pubIDs) != 1 {
+		t.Fatalf("expected message to route to bound readonly member instead of inviting Backend, ids=%v err=%v", pubIDs, err)
 	}
-	if _, err := h.PostFromLark(bPub, "@Claude 方案 帮我看看架构", "", nil, false); err != nil {
-		t.Fatalf("expected non-owner @Claude 方案 (readonly role) to succeed, got %v", err)
+	if px, err := d.store.Execution(pubIDs[0]); err != nil || px.Member != bPub.MemberID {
+		t.Fatalf("expected execution on bound member %s, got %+v err=%v", bPub.MemberID, px, err)
 	}
-	if !h.MatchesBotOrMember(botOnlyA, "oc_pub", "@Claude 方案 帮我看看") {
-		t.Fatal("MatchesBotOrMember failed for spaced role name")
+	if h.MatchesBotOrMember(botOnlyA, "oc_pub", "@"+roleSpaced.Name+" 帮我看看") {
+		t.Fatal("MatchesBotOrMember must not match unrelated global bot")
 	}
 	if !h.MatchesBotOrMember(botOnlyA, "oc_pub", "@架构师看下日志") {
-		t.Fatal("MatchesBotOrMember failed for CJK no-space role name")
+		t.Fatal("MatchesBotOrMember failed for CJK no-space bound bot name")
 	}
 
 	// 5. P0-4 & P0-1.4: 先构造一条真实 running 在途轮次与一条 queued 排队轮次，验证 restoreLaunchOptions 继承只读约束，
@@ -274,37 +297,6 @@ func TestStage3ReviewRegressions(t *testing.T) {
 	}
 	if dd, err := d.store.Discussion(bPub.DiscussionKey); err != nil || dd.Status != store.DiscussionArchived {
 		t.Fatalf("expected exclusive discussion archived after /new, got status=%q err=%v", dd.Status, err)
-	}
-
-	// 7. P1-1: 中文无空格 @ + 含空格角色名 + 链深上限与私有成员过滤
-	toks := extractAtTokens("请让@架构师先看方案，再给@Claude 方案复核，忽略foo@bar.com", "架构师", "Claude 方案")
-	if !slices.Contains(toks, "架构师") || !slices.Contains(toks, "Claude 方案") || slices.Contains(toks, "bar") {
-		t.Fatalf("extractAtTokens unexpected: %v", toks)
-	}
-	var sb strings.Builder
-	appendMentionedCollaborators(&sb, store.ContextSource{
-		Discussion: store.Discussion{Host: "host1"},
-		Member:     store.Member{Name: "Main", Owner: "peer2"},
-		Members: []store.Member{
-			{Name: "SecretAgent", Owner: "host1", Access: ""},
-		},
-		Bots:    []store.Bot{roleA, roleSpaced},
-		Request: store.DiscMessage{Body: "请让@SecretAgent和@架构师一起看"},
-		Exec:    store.Execution{ID: "x_1", Depth: 1},
-	})
-	if strings.Contains(sb.String(), "SecretAgent") || !strings.Contains(sb.String(), "架构师") {
-		t.Fatalf("appendMentionedCollaborators access filter failed: %q", sb.String())
-	}
-	sb.Reset()
-	appendMentionedCollaborators(&sb, store.ContextSource{
-		Discussion: store.Discussion{Host: "host1"},
-		Member:     store.Member{Name: "Main"},
-		Bots:       []store.Bot{roleA},
-		Request:    store.DiscMessage{Body: "请让@架构师看下"},
-		Exec:       store.Execution{ID: "x_max", Depth: store.MaxChainDepth},
-	})
-	if sb.Len() != 0 {
-		t.Fatalf("appendMentionedCollaborators must skip at MaxChainDepth, got %q", sb.String())
 	}
 
 	// 8. P1-4: UpdateMember 允许显式清空 BotID / Permission；并发 ensureBotMember 不插重名双成员

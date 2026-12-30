@@ -13,9 +13,6 @@ import (
 	"posse/internal/store"
 )
 
-// discMaxTargets 是一条消息最多同时 @ 的成员数，和 store.MaxTargets 一致。
-const discMaxTargets = 8
-
 type discTargetRef struct {
 	ID, Name, Execution string
 }
@@ -412,28 +409,15 @@ func (a *app) loadDiscTrace(execID string, force bool) {
 	}()
 }
 
-// quoteDiscMessage 引用某条消息：若被引用的是可用的成员消息且当前输入框还没选接收者，自动预选该成员。
+// quoteDiscMessage 引用某条消息。
 func (a *app) quoteDiscMessage(d *discDetail, msg discMessage) {
-	b := &a.disc
-	b.quote = msg.ID
-	if len(b.targets) == 0 && b.mention == "" && msg.AuthorMember != "" &&
-		(msg.Kind == "reply" || msg.Kind == "question" || msg.Kind == "delegate") {
-		if mem := d.member(msg.AuthorMember); mem != nil && mem.RemovedAt == nil && d.canUse(*mem) {
-			b.targets = []string{mem.ID}
-			b.autoTarget = mem.ID
-		}
-	}
+	a.disc.quote = msg.ID
 	a.markDirty()
 }
 
-// clearDiscQuote 取消引用：若当前接收者仍是引用时自动预选的成员且未手动改过，一并恢复。
+// clearDiscQuote 取消引用。
 func (a *app) clearDiscQuote() {
-	b := &a.disc
-	b.quote = ""
-	if b.autoTarget != "" && len(b.targets) == 1 && b.targets[0] == b.autoTarget {
-		b.targets = nil
-	}
-	b.autoTarget = ""
+	a.disc.quote = ""
 	a.markDirty()
 }
 

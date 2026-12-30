@@ -44,7 +44,7 @@ Quick reference:
 	"discussions": `# Posse Discussions Guide
 
 Discussions:
-  posse discussion list | create | show <d> | update <d> [--title T] [--description D]
+  posse discussion list | show <d> | update <d> [--title T] [--description D]
   posse discussion post <d> [--to MEMBER] <text>
   posse discussion wait <d> [--exec X]... [--root X] [--after-seq N] [--until reply|question|permission|settled] [--timeout 10m]
   posse discussion interrupt <execution> [--prev X]

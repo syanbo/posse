@@ -308,7 +308,6 @@ var externalCallerAllowedRPCMethods = map[string]bool{
 	"discussion.ack":         true,
 	"discussion.pending":     true,
 	"discussion.summarize":   true,
-	"discussion.mention":     true,
 	"task.done":              true,
 	"task.ask":               true,
 	"task.check":             true,

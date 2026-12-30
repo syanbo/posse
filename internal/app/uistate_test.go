@@ -428,13 +428,11 @@ func TestSidebarCollapsedPersistence(t *testing.T) {
 		t.Fatal("reopening from settings swallowed explicit reveal of collapsed project p6")
 	}
 
-	// 显式打开群聊（含已归档群聊）应自动展开收起的群聊分组与归档子组
+	// 显式打开群聊应自动展开收起的群聊分组
 	s.setGroupChatsOpen(false)
-	s.discArchivedOpen = false
 	s.openDiscTab("fp/d_3")
-	if !*s.groupChatsOpenPtr() || !s.discArchivedOpen {
-		t.Fatalf("openDiscTab did not expand collapsed group chats / archived: open=%v archived=%v",
-			*s.groupChatsOpenPtr(), s.discArchivedOpen)
+	if !*s.groupChatsOpenPtr() {
+		t.Fatalf("openDiscTab did not expand collapsed group chats: open=%v", *s.groupChatsOpenPtr())
 	}
 
 	// 项目被移除后清理残余的 collapsedSections 记录

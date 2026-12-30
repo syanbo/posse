@@ -22,7 +22,7 @@ func scrollTester(t *testing.T, extra ...map[string]rpc.Handler) (*app, *ui.Test
 	}
 	d.info.MsgSeq = 60
 	d.more, d.moreAfter = true, false
-	a.disc.panel, a.disc.quote, a.disc.targets = false, "", nil
+	a.disc.panel, a.disc.quote = false, ""
 	a.disc.stickBottom()
 	a.markDirty()
 	tt.Resize(1200, 800)

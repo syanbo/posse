@@ -524,7 +524,6 @@ func (a *app) build() {
 		a.scheduleExportDialog()
 		a.scheduleImportDialog()
 		a.editDiscussionDialog()
-		a.roleMultiPickerDialog()
 		a.tracesDialog()
 		a.skillChangeDialog()
 		a.skillInstallDialog()
@@ -655,7 +654,6 @@ func (a *app) openSelfReactiveDialogsMask() uint32 {
 	}
 	set(1, a.sched.editing || a.sched.importing || a.sched.exporting)
 	set(3, a.disc.edit.open && a.disc.d != nil)
-	set(5, a.rolesOwner().roles.multiPicker.open)
 	set(14, a.traces.open)
 	set(15, a.skillChange.open)
 	set(16, a.skillInstall.open)

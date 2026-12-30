@@ -251,7 +251,7 @@ func TestMobileDiscussionUploadResumeAcrossDaemonRestart(t *testing.T) {
 
 	// 1. 第一个常驻进程实例接收前半部分分片后停机
 	d1, st1, w := openAt(true)
-	disc := call(t, d1.discCreate, map[string]any{"title": "restart", "workspace": w.ID}).(store.Discussion)
+	disc := createTestDisc(t, d1, "restart", w)
 	staged := mustMobileDisc(t, d1, "phone-restart", "upload.begin", map[string]any{
 		"name": "restart.bin",
 		"size": len(raw),

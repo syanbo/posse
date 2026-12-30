@@ -17,7 +17,7 @@ import (
 
 func TestExternalCallerRPCPeerPIDHardBlockAndCrossDiscReadDeny(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
-	otherDisc := call(t, d.discCreate, map[string]any{"title": "PrivateOwnerDisc", "workspace": w.ID}).(store.Discussion)
+	otherDisc := createTestDisc(t, d, "PrivateOwnerDisc", w)
 	id, err := d.identity()
 	if err != nil {
 		t.Fatal(err)

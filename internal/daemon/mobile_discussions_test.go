@@ -33,19 +33,21 @@ func mustMobileDisc(t *testing.T, d *Daemon, device, method string, p any) map[s
 
 func TestMobileDiscussionBridge(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
-	for _, method := range []string{"read", "ack", "pending", "attachments", "unknown"} {
+	m := addMember(t, d, disc, "Alice", "claude")
+	for _, method := range []string{"read", "ack", "pending", "attachments", "create", "member.add", "member.remove", "mention", "unknown"} {
 		if _, err := mobileDiscCall(d, "phone", method, map[string]any{}); err == nil {
 			t.Fatalf("allowed %s", method)
 		}
 	}
-	if _, err := mobileDiscCall(d, "phone", "create", map[string]any{"title": "phone", "workspace": w.ID}); err == nil {
+	if _, err := mobileDiscCall(d, "phone", "member.update", map[string]any{"member": m.ID, "workspace": w.ID}); err == nil {
 		t.Fatal("accepted ambiguous workspace")
 	}
-	created := mustMobileDisc(t, d, "phone", "create", map[string]any{"title": "phone", "workspace": w.ProjectID + "::" + w.ID, "caller": "nonexistent"})
-	if created["workspaceId"] != w.ProjectID+"::"+w.ID {
-		t.Fatal(created)
+	updated := mustMobileDisc(t, d, "phone", "member.update", map[string]any{"member": m.ID, "workspace": w.ProjectID + "::" + w.ID, "caller": "nonexistent"})
+	if updated["workspaceId"] != w.ProjectID+"::"+w.ID {
+		t.Fatal(updated)
 	}
-	if _, ok := created["projectPath"]; ok {
+	shown := mustMobileDisc(t, d, "phone", "show", map[string]any{"discussion": disc.Key, "limit": 10})
+	if _, ok := shown["discussion"].(map[string]any)["projectPath"]; ok {
 		t.Fatal("leaked project path")
 	}
 	for i := 0; i < 105; i++ {
@@ -64,7 +66,7 @@ func TestMobileDiscussionBridge(t *testing.T) {
 }
 
 func TestMobileDiscussionUploads(t *testing.T) {
-	d, _, disc := newDiscDaemon(t)
+	d, w, disc := newDiscDaemon(t)
 	stage := mustMobileDisc(t, d, "phone-a", "upload.begin", map[string]any{"name": "note.txt", "size": 5})["staged"].(string)
 	if _, err := mobileDiscCall(d, "phone-b", "upload.commit", map[string]any{"staged": stage}); err == nil {
 		t.Fatal("cross-device stage")
@@ -97,7 +99,7 @@ func TestMobileDiscussionUploads(t *testing.T) {
 	if _, err := mobileDiscCall(d, "phone-a", "attachment.thumb", map[string]any{"discussion": disc.Key, "message": m["id"], "attachment": a["id"]}); err == nil {
 		t.Fatal("thumb of a text file")
 	}
-	other := call(t, d.discCreate, map[string]any{"title": "other", "project": disc.ProjectID}).(store.Discussion)
+	other := createTestDisc(t, d, "other", w)
 	if _, err := mobileDiscCall(d, "phone-a", "attachment.read", map[string]any{"discussion": other.Key, "message": m["id"], "attachment": a["id"]}); err == nil {
 		t.Fatal("cross-room attachment")
 	}
@@ -274,16 +276,6 @@ func TestMobileDiscussionAnswerRetryAndReport(t *testing.T) {
 	}
 }
 
-func TestMobileDiscussionLocalMemberRetry(t *testing.T) {
-	d, w, disc := newDiscDaemon(t)
-	p := map[string]any{"discussion": disc.Key, "workspace": w.ProjectID + "::" + w.ID, "name": "reviewer", "agent": "claude", "clientId": "member-once"}
-	first := mustMobileDisc(t, d, "phone", "member.add", p)
-	second := mustMobileDisc(t, d, "phone", "member.add", p)
-	if first["id"] != second["id"] {
-		t.Fatal("duplicate member", first, second)
-	}
-}
-
 func TestMobileBotMemoryAndSoulRPC(t *testing.T) {
 	d, _, _ := newDiscDaemon(t)
 	saved, err := d.store.SaveBot(store.Bot{Name: "Keke", Agent: "claude", Permission: store.BotPermAsk})
@@ -354,7 +346,10 @@ func TestMobileDiscussionWhitelistAligned(t *testing.T) {
 			t.Errorf("method %q is in internal/mobile whitelist but not handled in mobile_discussions.go", m)
 		}
 	}
-	for _, forbidden := range []string{"discussion.read", "discussion.ack", "discussion.pending", "discussion.attachments"} {
+	for _, forbidden := range []string{
+		"discussion.read", "discussion.ack", "discussion.pending", "discussion.attachments",
+		"discussion.create", "discussion.member.add", "discussion.member.remove", "discussion.mention",
+	} {
 		if daemonSet[forbidden] || mobileSet[forbidden] {
 			t.Errorf("worker-only method %q must not be exposed to mobile", forbidden)
 		}

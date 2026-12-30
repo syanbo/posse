@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,7 +14,7 @@ import (
 	"posse/internal/store"
 )
 
-func TestExecutionTrustPersistenceRetryAndMentionGuard(t *testing.T) {
+func TestExecutionTrustPersistenceAndRetry(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
 	id, err := d.identity()
 	if err != nil {
@@ -44,8 +43,6 @@ func TestExecutionTrustPersistenceRetryAndMentionGuard(t *testing.T) {
 	}
 
 	roMember := addPermMember("ReadOnlyBot", store.BotPermReadOnly)
-	skipMember := addPermMember("SkipBot", store.BotPermSkip)
-	roPeer := addPermMember("PeerRO", store.BotPermReadOnly)
 
 	host := larkHost{d: d}
 	binding := store.LarkBinding{
@@ -92,7 +89,7 @@ func TestExecutionTrustPersistenceRetryAndMentionGuard(t *testing.T) {
 		t.Fatalf("StopExecution retry exec: %v", err)
 	}
 
-	// 2. 外部轮次在 running 态调用 discMention：禁止 @ 非只读成员（skipMember），允许 @ 只读成员并继承 TrustExternal
+	// 2. 外部轮次落库 TrustExternal 及同事署名
 	extIDs, err := host.PostFromLarkCaller(binding, "colleague ask", "[Feishu]", nil, nil, false, "ou_colleague", "", "张三")
 	if err != nil || len(extIDs) != 1 {
 		t.Fatalf("PostFromLarkCaller external: ids=%v err=%v", extIDs, err)
@@ -109,31 +106,6 @@ func TestExecutionTrustPersistenceRetryAndMentionGuard(t *testing.T) {
 		t.Fatalf("colleague message author = (%q, %q), want (lark:ou_colleague, 张三)", extMsg.AuthorID, extMsg.AuthorName)
 	}
 	readAll(t, d, extExec)
-
-	_, err = callErr(d.discMention, map[string]any{
-		"execution": extExec.ID,
-		"to":        skipMember.Name,
-		"body":      "please run write command",
-		"caller":    extExec.Worker,
-	})
-	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
-		t.Fatalf("external execution mentioning skip member = %v, want permission_denied", err)
-	}
-
-	res, err := callErr(d.discMention, map[string]any{
-		"execution": extExec.ID,
-		"to":        roPeer.Name,
-		"body":      "please inspect logs",
-		"caller":    extExec.Worker,
-	})
-	if err != nil {
-		t.Fatalf("external execution mentioning readonly member failed: %v", err)
-	}
-	mentioned := res.(discPostResult).Execution
-	if mentioned == nil || mentioned.Trust != store.TrustExternal || mentioned.CallerOpenID != "ou_colleague" {
-		t.Fatalf("mentioned execution must inherit external trust: %+v", mentioned)
-	}
 
 	// 3. 结果卡快捷操作按钮同样按主人/同事正确落库 AuthorID 与 AuthorName
 	if err := host.StopExecution(extExec.ID); err != nil {

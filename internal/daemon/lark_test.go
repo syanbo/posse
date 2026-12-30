@@ -400,7 +400,7 @@ func TestDaemonLarkBotRPC(t *testing.T) {
 			"trustedScripts": []string{scriptPath2},
 		},
 	}).(lark.BotConfig)
-	disc2 := call(t, d.discCreate, map[string]any{"title": "bot2", "workspace": w2.ID}).(store.Discussion)
+	disc2 := createTestDisc(t, d, "bot2", w2)
 	if err := d.store.SaveLarkBinding(store.LarkBinding{
 		BotID:          saved2.ID,
 		ChatID:         "oc_2",

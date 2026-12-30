@@ -607,7 +607,6 @@ var zh = [][2]string{
 	{"project %s is not a git repository; pick an existing workspace", "项目 {1} 不是 Git 仓库，选一个已有的工作区"},
 	{"%s is not installed on this Mac", "这台 Mac 上没有装 {1}"},
 	{"title required", "没有填标题"},
-	{"clientId too long", "请求 ID 太长"},
 
 	// 项目、工作区
 	{"repository no longer in workspace", "这个仓库已经不在工作区里了"},
@@ -911,7 +910,6 @@ var zh = [][2]string{
 	{"directory exceeds the maximum depth of %d", "文件夹层级超过 {1} 层上限"},
 	{"directory exceeds the maximum of %d items", "文件夹条目数超过 {1} 项上限"},
 	{"directory exceeds the maximum size of %d bytes", "文件夹总大小超过上限（{1} 字节）"},
-	{"at most %d agents per message", "一条消息最多同时 @ {1} 位成员"},
 	{"execution trace is only available on the agent's computer", "执行过程只能在运行这个 Agent 的电脑上查看"},
 
 	// 飞书多机器人网关与卡片
@@ -1123,14 +1121,11 @@ var zh = [][2]string{
 	{"Staged attachments expired.", "暂存附件已过期。"},
 	{"Image", "图片"},
 	{"File", "文件"},
-	{"only the Posse owner can invite non-readonly global bots", "仅 Posse 主人可通过 @ 自动拉入非只读全局机器人"},
-	{"only the Posse owner can @ non-readonly members other than the default one", "仅 Posse 主人可以 @ 默认接待机器人以外的非只读成员"},
 	{"only the Posse owner can trigger non-readonly members other than the default one", "仅 Posse 主人可触发默认接待机器人以外的非只读成员"},
 	{"bot %q is still used by Feishu bots: %s", "机器人 {1} 仍被飞书应用使用：{2}"},
 	{"bot %q is still used by schedules: %s", "机器人 {1} 仍被定时任务使用：{2}"},
 	{"bot and shell executor are exclusive", "机器人和纯脚本执行器不能同时使用"},
 	{"no available agent with strict read-only support installed for this bot", "当前没有已安装且支持严格只读模式的 Agent 可供该机器人使用"},
-	{"member name %q is already used by another bot in this group chat", "群聊里已有绑定了其他机器人的同名成员 {1}"},
 	{"Architect", "架构师"},
 	{"Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files.", "理清需求、拆解方案与边界风险，输出清晰可执行的实施计划，不直接改动文件。"},
 	{"Frontend", "前端"},

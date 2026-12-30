@@ -32073,38 +32073,6 @@ func (msgs Messages) DiscEditTitle() string {
 	return Catalog.Format(msgs.locale, "discEditTitle", nil)
 }
 
-// DiscEveryone says "Everyone"
-// in the language the app shows.
-//
-// Discussion input: recipient when no member is @-mentioned.
-func DiscEveryone() string {
-	return Catalog.Say("discEveryone", nil)
-}
-
-// DiscEveryone says "Everyone"
-// in the language of msgs.
-//
-// Discussion input: recipient when no member is @-mentioned.
-func (msgs Messages) DiscEveryone() string {
-	return Catalog.Format(msgs.locale, "discEveryone", nil)
-}
-
-// DiscEveryoneHint says "Everyone (just a message)"
-// in the language the app shows.
-//
-// Discussion recipient menu: item for a plain message that wakes nobody.
-func DiscEveryoneHint() string {
-	return Catalog.Say("discEveryoneHint", nil)
-}
-
-// DiscEveryoneHint says "Everyone (just a message)"
-// in the language of msgs.
-//
-// Discussion recipient menu: item for a plain message that wakes nobody.
-func (msgs Messages) DiscEveryoneHint() string {
-	return Catalog.Format(msgs.locale, "discEveryoneHint", nil)
-}
-
 // DiscExecBlocked says "Worker gone"
 // in the language the app shows.
 //
@@ -33529,42 +33497,6 @@ func HistoryContextTokens(used int) string {
 // Context token usage when the model window is unknown.
 func (msgs Messages) HistoryContextTokens(used int) string {
 	return Catalog.Format(msgs.locale, "historyContextTokens", map[string]any{"used": used})
-}
-
-// DiscPlaceholderToMany says "Request for {first} and {count, plural, one {1 other} other {# others}} (↩ to send, ⇧↩ for newline)"
-// in the language the app shows.
-//
-// Discussion composer placeholder when multiple agent members are selected
-// as recipients.
-func DiscPlaceholderToMany(first string, count int) string {
-	return Catalog.Say("discPlaceholderToMany", map[string]any{"first": first, "count": count})
-}
-
-// DiscPlaceholderToMany says "Request for {first} and {count, plural, one {1 other} other {# others}} (↩ to send, ⇧↩ for newline)"
-// in the language of msgs.
-//
-// Discussion composer placeholder when multiple agent members are selected
-// as recipients.
-func (msgs Messages) DiscPlaceholderToMany(first string, count int) string {
-	return Catalog.Format(msgs.locale, "discPlaceholderToMany", map[string]any{"first": first, "count": count})
-}
-
-// DiscAddTarget says "Add recipient"
-// in the language the app shows.
-//
-// Discussion composer: tooltip for the button that adds another agent
-// recipient.
-func DiscAddTarget() string {
-	return Catalog.Say("discAddTarget", nil)
-}
-
-// DiscAddTarget says "Add recipient"
-// in the language of msgs.
-//
-// Discussion composer: tooltip for the button that adds another agent
-// recipient.
-func (msgs Messages) DiscAddTarget() string {
-	return Catalog.Format(msgs.locale, "discAddTarget", nil)
 }
 
 // DiscTrace says "Activity"
@@ -37503,22 +37435,6 @@ func (msgs Messages) BotsModalSearchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "botsModalSearchPlaceholder", nil)
 }
 
-// BotsModalPickRecipients says "Select Bots to Mention"
-// in the language the app shows.
-//
-// Title of the unified role modal when choosing recipients in a group chat.
-func BotsModalPickRecipients() string {
-	return Catalog.Say("botsModalPickRecipients", nil)
-}
-
-// BotsModalPickRecipients says "Select Bots to Mention"
-// in the language of msgs.
-//
-// Title of the unified role modal when choosing recipients in a group chat.
-func (msgs Messages) BotsModalPickRecipients() string {
-	return Catalog.Format(msgs.locale, "botsModalPickRecipients", nil)
-}
-
 // BotsModalTemplateNone says "No template (custom)"
 // in the language the app shows.
 //
@@ -37535,40 +37451,6 @@ func (msgs Messages) BotsModalTemplateNone() string {
 	return Catalog.Format(msgs.locale, "botsModalTemplateNone", nil)
 }
 
-// BotsModalBrowseOrNew says "Browse All / New Bot…"
-// in the language the app shows.
-//
-// Menu and @-popup footer action that opens the unified role modal to
-// browse or create roles.
-func BotsModalBrowseOrNew() string {
-	return Catalog.Say("botsModalBrowseOrNew", nil)
-}
-
-// BotsModalBrowseOrNew says "Browse All / New Bot…"
-// in the language of msgs.
-//
-// Menu and @-popup footer action that opens the unified role modal to
-// browse or create roles.
-func (msgs Messages) BotsModalBrowseOrNew() string {
-	return Catalog.Format(msgs.locale, "botsModalBrowseOrNew", nil)
-}
-
-// BotsModalSelectedCount says "{count, plural, =0 {No bot selected (everyone)} one {1 bot selected} other {# bots selected}}"
-// in the language the app shows.
-//
-// Footer selection summary in multi-select mode of the unified role modal.
-func BotsModalSelectedCount(count int) string {
-	return Catalog.Say("botsModalSelectedCount", map[string]any{"count": count})
-}
-
-// BotsModalSelectedCount says "{count, plural, =0 {No bot selected (everyone)} one {1 bot selected} other {# bots selected}}"
-// in the language of msgs.
-//
-// Footer selection summary in multi-select mode of the unified role modal.
-func (msgs Messages) BotsModalSelectedCount(count int) string {
-	return Catalog.Format(msgs.locale, "botsModalSelectedCount", map[string]any{"count": count})
-}
-
 // BotsModalNoMatches says "No matching bots"
 // in the language the app shows.
 //
@@ -37583,24 +37465,6 @@ func BotsModalNoMatches() string {
 // Empty search result text inside the unified role modal.
 func (msgs Messages) BotsModalNoMatches() string {
 	return Catalog.Format(msgs.locale, "botsModalNoMatches", nil)
-}
-
-// BotsModalConfirm says "Confirm"
-// in the language the app shows.
-//
-// Primary confirm button label in multi-select mode of the unified role
-// modal.
-func BotsModalConfirm() string {
-	return Catalog.Say("botsModalConfirm", nil)
-}
-
-// BotsModalConfirm says "Confirm"
-// in the language of msgs.
-//
-// Primary confirm button label in multi-select mode of the unified role
-// modal.
-func (msgs Messages) BotsModalConfirm() string {
-	return Catalog.Format(msgs.locale, "botsModalConfirm", nil)
 }
 
 // BotsPresetsAdded says "{count, plural, one {Imported 1 starter bot} other {Imported # starter bots}}"
@@ -38222,7 +38086,7 @@ func (msgs Messages) BotsRepoEmpty() string {
 // BotsDraftBadge says "Unsaved Draft"
 // in the language the app shows.
 //
-// Badge shown on an unsaved new role or squad draft.
+// Badge shown on an unsaved new bot draft.
 func BotsDraftBadge() string {
 	return Catalog.Say("botsDraftBadge", nil)
 }
@@ -38230,7 +38094,7 @@ func BotsDraftBadge() string {
 // BotsDraftBadge says "Unsaved Draft"
 // in the language of msgs.
 //
-// Badge shown on an unsaved new role or squad draft.
+// Badge shown on an unsaved new bot draft.
 func (msgs Messages) BotsDraftBadge() string {
 	return Catalog.Format(msgs.locale, "botsDraftBadge", nil)
 }
@@ -38238,7 +38102,7 @@ func (msgs Messages) BotsDraftBadge() string {
 // BotsUnsavedBadge says "Unsaved"
 // in the language the app shows.
 //
-// Badge shown when the current role or squad form has unsaved edits.
+// Badge shown when the current bot form has unsaved edits.
 func BotsUnsavedBadge() string {
 	return Catalog.Say("botsUnsavedBadge", nil)
 }
@@ -38246,7 +38110,7 @@ func BotsUnsavedBadge() string {
 // BotsUnsavedBadge says "Unsaved"
 // in the language of msgs.
 //
-// Badge shown when the current role or squad form has unsaved edits.
+// Badge shown when the current bot form has unsaved edits.
 func (msgs Messages) BotsUnsavedBadge() string {
 	return Catalog.Format(msgs.locale, "botsUnsavedBadge", nil)
 }
@@ -38254,7 +38118,7 @@ func (msgs Messages) BotsUnsavedBadge() string {
 // BotsDiscardTitle says "Discard unsaved changes?"
 // in the language the app shows.
 //
-// Confirm dialog title when leaving a dirty role or squad form.
+// Confirm dialog title when leaving a dirty bot form.
 func BotsDiscardTitle() string {
 	return Catalog.Say("botsDiscardTitle", nil)
 }
@@ -38262,7 +38126,7 @@ func BotsDiscardTitle() string {
 // BotsDiscardTitle says "Discard unsaved changes?"
 // in the language of msgs.
 //
-// Confirm dialog title when leaving a dirty role or squad form.
+// Confirm dialog title when leaving a dirty bot form.
 func (msgs Messages) BotsDiscardTitle() string {
 	return Catalog.Format(msgs.locale, "botsDiscardTitle", nil)
 }
@@ -38631,24 +38495,6 @@ func (msgs Messages) BotsCurrentWorkspaceTag() string {
 	return Catalog.Format(msgs.locale, "botsCurrentWorkspaceTag", nil)
 }
 
-// BotsPickMultiPlaceholder says "Filter bots…"
-// in the language the app shows.
-//
-// Placeholder for the search input inside the compact multi-select role
-// popover.
-func BotsPickMultiPlaceholder() string {
-	return Catalog.Say("botsPickMultiPlaceholder", nil)
-}
-
-// BotsPickMultiPlaceholder says "Filter bots…"
-// in the language of msgs.
-//
-// Placeholder for the search input inside the compact multi-select role
-// popover.
-func (msgs Messages) BotsPickMultiPlaceholder() string {
-	return Catalog.Format(msgs.locale, "botsPickMultiPlaceholder", nil)
-}
-
 // BotsGotIt says "Got It"
 // in the language the app shows.
 //
@@ -38668,7 +38514,7 @@ func (msgs Messages) BotsGotIt() string {
 // BotsNoWorkspaces says "No workspaces available"
 // in the language the app shows.
 //
-// Menu item shown when no workspaces exist to launch a role or squad.
+// Menu item shown when no workspaces exist to launch a bot.
 func BotsNoWorkspaces() string {
 	return Catalog.Say("botsNoWorkspaces", nil)
 }
@@ -38676,7 +38522,7 @@ func BotsNoWorkspaces() string {
 // BotsNoWorkspaces says "No workspaces available"
 // in the language of msgs.
 //
-// Menu item shown when no workspaces exist to launch a role or squad.
+// Menu item shown when no workspaces exist to launch a bot.
 func (msgs Messages) BotsNoWorkspaces() string {
 	return Catalog.Format(msgs.locale, "botsNoWorkspaces", nil)
 }
@@ -38797,24 +38643,6 @@ func GroupChatOpen() string {
 // group chat tab.
 func (msgs Messages) GroupChatOpen() string {
 	return Catalog.Format(msgs.locale, "groupChatOpen", nil)
-}
-
-// GroupChatRoleBadge says "Bot"
-// in the language the app shows.
-//
-// Short tag shown next to a global role in the group chat @ picker or
-// recipient menu.
-func GroupChatRoleBadge() string {
-	return Catalog.Say("groupChatRoleBadge", nil)
-}
-
-// GroupChatRoleBadge says "Bot"
-// in the language of msgs.
-//
-// Short tag shown next to a global role in the group chat @ picker or
-// recipient menu.
-func (msgs Messages) GroupChatRoleBadge() string {
-	return Catalog.Format(msgs.locale, "groupChatRoleBadge", nil)
 }
 
 // GroupChatLarkBadge says "Feishu"

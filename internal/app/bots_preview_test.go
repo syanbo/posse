@@ -9,7 +9,6 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -587,28 +586,6 @@ func TestLightweightRolePickersAcrossCallSites(t *testing.T) {
 	ttMain.Frame()
 	if a.sched.fBotID != "role_fe" || a.sched.fAgent != "claude" || !a.sched.editing {
 		t.Fatalf("after selecting schedule role: fBotID=%q fAgent=%q editing=%v", a.sched.fBotID, a.sched.fAgent, a.sched.editing)
-	}
-
-	// 4. 群聊接收人紧凑多选 popover（roleMultiPickerDialog）
-	a.sched.editing = false
-	var picked []string
-	a.openRoleMultiPicker("选择接收角色", []string{"role_arch"}, 2, func(ids []string) {
-		picked = slices.Clone(ids)
-	})
-	ttMain.Frame()
-	if !ttMain.HasText("选择接收角色") || !ttMain.HasText("审查官") {
-		t.Fatal("roleMultiPickerDialog did not render")
-	}
-	if err := ttMain.Click("审查官"); err != nil {
-		t.Fatalf("toggle role_rev in multi picker: %v", err)
-	}
-	ttMain.Frame()
-	if err := ttMain.Click(locales.In("zh-Hans").BotsModalConfirm()); err != nil {
-		t.Fatalf("confirm multi picker: %v", err)
-	}
-	ttMain.Frame()
-	if !slices.Equal(picked, []string{"role_arch", "role_rev"}) {
-		t.Fatalf("multi picker result = %v, want [role_arch role_rev]", picked)
 	}
 }
 

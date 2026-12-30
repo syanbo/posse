@@ -10415,14 +10415,6 @@
   "@discEditTitle": {
     "description": "Title of the Rename discussion dialog."
   },
-  "discEveryone": "Everyone",
-  "@discEveryone": {
-    "description": "Discussion input: recipient when no member is @-mentioned."
-  },
-  "discEveryoneHint": "Everyone (just a message)",
-  "@discEveryoneHint": {
-    "description": "Discussion recipient menu: item for a plain message that wakes nobody."
-  },
   "discExecBlocked": "Worker gone",
   "@discExecBlocked": {
     "description": "Discussion request card: the member's worker closed between requests."
@@ -10886,22 +10878,6 @@
         "type": "int"
       }
     }
-  },
-  "discPlaceholderToMany": "Request for {first} and {count, plural, one {1 other} other {# others}} (↩ to send, ⇧↩ for newline)",
-  "@discPlaceholderToMany": {
-    "description": "Discussion composer placeholder when multiple agent members are selected as recipients.",
-    "placeholders": {
-      "first": {
-        "type": "String"
-      },
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "discAddTarget": "Add recipient",
-  "@discAddTarget": {
-    "description": "Discussion composer: tooltip for the button that adds another agent recipient."
   },
   "discTrace": "Activity",
   "@discTrace": {
@@ -11912,34 +11888,13 @@
   "@botsModalSearchPlaceholder": {
     "description": "Search input placeholder in the unified role modal."
   },
-  "botsModalPickRecipients": "Select Bots to Mention",
-  "@botsModalPickRecipients": {
-    "description": "Title of the unified role modal when choosing recipients in a group chat."
-  },
   "botsModalTemplateNone": "No template (custom)",
   "@botsModalTemplateNone": {
     "description": "Option to clear role template selection when adding a group chat member."
   },
-  "botsModalBrowseOrNew": "Browse All / New Bot…",
-  "@botsModalBrowseOrNew": {
-    "description": "Menu and @-popup footer action that opens the unified role modal to browse or create roles."
-  },
-  "botsModalSelectedCount": "{count, plural, =0 {No bot selected (everyone)} one {1 bot selected} other {# bots selected}}",
-  "@botsModalSelectedCount": {
-    "description": "Footer selection summary in multi-select mode of the unified role modal.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "botsModalNoMatches": "No matching bots",
   "@botsModalNoMatches": {
     "description": "Empty search result text inside the unified role modal."
-  },
-  "botsModalConfirm": "Confirm",
-  "@botsModalConfirm": {
-    "description": "Primary confirm button label in multi-select mode of the unified role modal."
   },
   "botsPresetsAdded": "{count, plural, one {Imported 1 starter bot} other {Imported # starter bots}}",
   "@botsPresetsAdded": {
@@ -12101,15 +12056,15 @@
   },
   "botsDraftBadge": "Unsaved Draft",
   "@botsDraftBadge": {
-    "description": "Badge shown on an unsaved new role or squad draft."
+    "description": "Badge shown on an unsaved new bot draft."
   },
   "botsUnsavedBadge": "Unsaved",
   "@botsUnsavedBadge": {
-    "description": "Badge shown when the current role or squad form has unsaved edits."
+    "description": "Badge shown when the current bot form has unsaved edits."
   },
   "botsDiscardTitle": "Discard unsaved changes?",
   "@botsDiscardTitle": {
-    "description": "Confirm dialog title when leaving a dirty role or squad form."
+    "description": "Confirm dialog title when leaving a dirty bot form."
   },
   "botsDiscardVerb": "Discard",
   "@botsDiscardVerb": {
@@ -12232,17 +12187,13 @@
   "@botsCurrentWorkspaceTag": {
     "description": "Tag marking the main window’s active workspace inside action dropdown menus."
   },
-  "botsPickMultiPlaceholder": "Filter bots…",
-  "@botsPickMultiPlaceholder": {
-    "description": "Placeholder for the search input inside the compact multi-select role popover."
-  },
   "botsGotIt": "Got It",
   "@botsGotIt": {
     "description": "Single dismiss button on an informational blocked dialog."
   },
   "botsNoWorkspaces": "No workspaces available",
   "@botsNoWorkspaces": {
-    "description": "Menu item shown when no workspaces exist to launch a role or squad."
+    "description": "Menu item shown when no workspaces exist to launch a bot."
   },
   "groupChatTitle": "Bots",
   "@groupChatTitle": {
@@ -12284,10 +12235,6 @@
   "groupChatOpen": "Open Group Chat",
   "@groupChatOpen": {
     "description": "Action button on a managed worker terminal banner to jump back to its group chat tab."
-  },
-  "groupChatRoleBadge": "Bot",
-  "@groupChatRoleBadge": {
-    "description": "Short tag shown next to a global role in the group chat @ picker or recipient menu."
   },
   "groupChatLarkBadge": "Feishu",
   "@groupChatLarkBadge": {

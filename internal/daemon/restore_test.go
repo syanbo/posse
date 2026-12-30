@@ -833,7 +833,7 @@ func TestRestorePreservesModelForNormalDiscussionAndHistory(t *testing.T) {
 	}
 
 	// 3. 讨论成员终端：成员显式配置优先于终端旧模型；成员未配置模型时回退到会话历史模型
-	disc := call(t, d.discCreate, map[string]any{"title": "Review", "workspace": w.ID}).(store.Discussion)
+	disc := createTestDisc(t, d, "Review", w)
 	bindMember := func(memberID, name, model, effort, workerID, termModel, termEffort string) store.Terminal {
 		t.Helper()
 		if err := d.store.AddTerminal(store.Terminal{

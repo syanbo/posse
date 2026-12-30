@@ -200,7 +200,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		defer h.d.botChatMu.Unlock()
 	}
 	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID); err == nil {
-		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
+		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status == store.DiscussionActive {
 			// 若路由显式切换到了另一已有群聊，重新绑定
 			if fixedDiscKey == "" || fixedDiscKey == b.DiscussionKey {
 				// 升级旧库升级前留下的 p2p 绑定归属标记，确保主人的单聊仍可双向同步；
@@ -244,7 +244,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		}
 	}
 	if fixedDiscKey != "" {
-		if disc, err := h.d.store.Discussion(fixedDiscKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
+		if disc, err := h.d.store.Discussion(fixedDiscKey); err == nil && disc.Status == store.DiscussionActive {
 			var member store.Member
 			var merr error
 			if boundBot != nil {
@@ -584,54 +584,44 @@ func (h larkHost) MemberModel(memberID string) (model, effort string, ok bool) {
 	return "", "", false
 }
 
-func (h larkHost) larkKnownMentionNames(discKey string) []string {
+// larkBoundMentionNames 返回当前飞书会话绑定机器人自身的可匹配名字列表（仅限本会话绑定目标，不跨机器人拉入其他全局机器人）。
+func (h larkHost) larkBoundMentionNames(bot lark.BotConfig, chatID string) []string {
 	var names []string
-	if discKey != "" {
-		if ms, err := h.d.store.Members(discKey); err == nil {
-			for _, m := range ms {
-				if m.RemovedAt == nil && m.Name != "" {
-					names = append(names, m.Name)
-				}
-			}
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" && !slices.Contains(names, s) {
+			names = append(names, s)
 		}
 	}
-	if roles, err := h.d.store.Bots(); err == nil {
-		for _, r := range roles {
-			if r.Name != "" {
-				names = append(names, r.Name)
-			}
-			if r.ID != "" {
-				names = append(names, r.ID)
-			}
+	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID); err == nil && b.MemberID != "" {
+		if m, merr := h.d.store.Member(b.MemberID); merr == nil && m.RemovedAt == nil {
+			add(m.Name)
 		}
 	}
+	if eff, bound := h.d.resolveLarkTargetBot(bot); bound != nil {
+		add(bound.Name)
+	} else {
+		add(eff.Name)
+	}
+	add(bot.Name)
 	return names
 }
 
-// MatchesBotOrMember 检查飞书免 @ 群纯文本开头是否显式 @ 了已知群成员或本机全局角色。
+// MatchesBotOrMember 检查飞书免 @ 群纯文本开头是否显式 @ 了当前会话绑定的机器人自身。
 func (h larkHost) MatchesBotOrMember(bot lark.BotConfig, chatID, text string) bool {
-	discKey := ""
-	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID); err == nil {
-		discKey = b.DiscussionKey
-	} else if bot.DiscussionKey != "" {
-		discKey = bot.DiscussionKey
+	known := h.larkBoundMentionNames(bot, chatID)
+	if len(known) == 0 {
+		return false
 	}
-	known := h.larkKnownMentionNames(discKey)
 	mentionName, _ := extractLeadingBotMention(text, known...)
 	if mentionName == "" {
 		return false
 	}
-	if discKey != "" {
-		if ms, err := h.d.store.Members(discKey); err == nil {
-			for _, m := range ms {
-				if m.RemovedAt == nil && strings.EqualFold(m.Name, mentionName) {
-					return true
-				}
-			}
+	for _, k := range known {
+		if strings.EqualFold(k, mentionName) {
+			return true
 		}
 	}
-	_, err := h.d.store.FindBot(mentionName)
-	return err == nil
+	return false
 }
 
 func larkTrustForOwner(isOwner bool) string {
@@ -714,54 +704,17 @@ func (h larkHost) PostFromLarkCaller(b store.LarkBinding, body, metaHeader strin
 	for _, p := range attachments {
 		_ = os.Remove(p)
 	}
-	// 正文开头连续的 @角色名 / @成员名（最多 store.MaxTargets 个）各排一轮，未命中时交给默认接待成员。
-	// 安全边界：
-	// - 个人分身会话始终锁定默认绑定成员，禁止经飞书消息首部 @全局角色 动态拉入未受分身配置校验的高权/不支持 Agent；
-	// - 普通机器人会话中非主人只能用默认接待成员和只读成员，也只能自动拉入只读全局角色。
-	var targets []string
+	// 飞书消息始终路由给当前绑定的唯一机器人成员（b.MemberID），不再按正文 @ 跨机器人自动入群或多目标派发；
+	// 仅当正文开头显式写了 @本机器人名 时剥掉冗余前缀（保留提及同事或其他人的 @文本）。
 	postBody := body
-	if !h.d.larkBindingIsUserMode(b) {
-		known := h.larkKnownMentionNames(disc.Key)
-		for len(targets) < store.MaxTargets {
-			mentionName, stripped := extractLeadingBotMention(postBody, known...)
-			if mentionName == "" {
-				break
-			}
-			// 只有 @ 没有正文时 extractLeadingBotMention 原样返回全文，路由后不再往后找
-			last := strings.TrimSpace(stripped) == strings.TrimSpace(postBody)
-			var target store.Member
-			if m, ferr := h.d.findMember(disc, mentionName, ""); ferr == nil && m.ID != "" {
-				if !isOwner && m.ID != b.MemberID && m.Permission != store.BotPermReadOnly {
-					cleanup()
-					return nil, errors.New("only the Posse owner can @ non-readonly members other than the default one")
-				}
-				target = m
-			} else if targetBot, rerr := h.d.store.FindBot(mentionName); rerr == nil {
-				if !isOwner && targetBot.Permission != store.BotPermReadOnly {
-					cleanup()
-					return nil, errors.New("only the Posse owner can invite non-readonly global bots")
-				}
-				resolved, aerr := h.d.ensureBotMember(context.Background(), disc, targetBot)
-				if aerr != nil {
-					cleanup()
-					return nil, aerr
-				}
-				target = resolved
-			} else {
-				break
-			}
-			if !slices.Contains(targets, target.ID) {
-				targets = append(targets, target.ID)
-			}
-			postBody = stripped
-			if last {
-				break
+	if !h.d.larkBindingIsUserMode(b) && b.MemberID != "" {
+		if m, merr := h.d.store.Member(b.MemberID); merr == nil && m.RemovedAt == nil && strings.TrimSpace(m.Name) != "" {
+			if mentionName, stripped := extractLeadingBotMention(postBody, m.Name); strings.EqualFold(mentionName, m.Name) {
+				postBody = stripped
 			}
 		}
 	}
-	if len(targets) == 0 {
-		targets = []string{b.MemberID}
-	}
+	targets := []string{b.MemberID}
 	fullBody := postBody
 	if metaHeader != "" {
 		if fullBody != "" {

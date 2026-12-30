@@ -17,15 +17,15 @@ import 'api.dart';
 import 'forms.dart';
 import 'models.dart';
 
-/// 成员页上点了的操作：保存成功，或编辑时下面的打开终端、继续、重启、移除（交回讨论页去做）。
-enum MemberOutcome { saved, open, resume, restart, remove }
+/// 成员页上点了的操作：保存成功，或编辑时下面的打开终端、继续、重启（交回讨论页去做）。
+enum MemberOutcome { saved, open, resume, restart }
 
-/// 添加或编辑自己的 Agent：整页表单。
+/// 编辑自己的 Agent：整页表单。
 Future<MemberOutcome?> openMemberPage(
   BuildContext context, {
   required DiscussionApi api,
   required String discussion,
-  DiscJson? member,
+  required DiscJson member,
   required String workspace,
   String? project,
   List<DiscJson> members = const [],
@@ -52,7 +52,7 @@ class MemberPage extends StatefulWidget {
     super.key,
     required this.api,
     required this.discussion,
-    this.member,
+    required this.member,
     required this.workspace,
     this.project,
     this.members = const [],
@@ -61,7 +61,7 @@ class MemberPage extends StatefulWidget {
   });
   final DiscussionApi api;
   final String discussion, workspace;
-  final DiscJson? member;
+  final DiscJson member;
   final String? project;
   final List<DiscJson> members;
   final bool live, resumable;
@@ -70,8 +70,7 @@ class MemberPage extends StatefulWidget {
 }
 
 class _MemberPageState extends State<MemberPage> {
-  DiscJson get m => widget.member ?? {};
-  bool get adding => widget.member == null;
+  DiscJson get m => widget.member;
   late final name = TextEditingController(text: discText(m, 'name'));
   late final model = TextEditingController(text: discText(m, 'model'));
   late final effort = TextEditingController(text: discText(m, 'effort'));
@@ -83,10 +82,6 @@ class _MemberPageState extends State<MemberPage> {
   /// 0 用已有工作区，1 新建 worktree。
   int mode = 0;
   bool applyNow = false;
-
-  /// 添加时名字跟着 Agent 变（Claude、Claude 2），用户改过就不再动。
-  bool named = false;
-  bool _agentPicked = false;
   bool busy = false;
 
   /// 发出去还没有确定结果的请求：结果未知时原样重发，不换请求 ID。
@@ -94,14 +89,6 @@ class _MemberPageState extends State<MemberPage> {
   Object? error;
   DiscJson errorData = {};
   bool uncertain = false;
-
-  /// 添加的请求存在手机上：结果未知时关掉页面，再开还是这一份。
-  DiscussionStorage? get storage => adding
-      ? DiscussionStorage(
-          widget.api.computer ?? '',
-          '${widget.discussion}/member.add',
-        )
-      : null;
 
   List<WorktreeRow> get rows => widget.api.model.worktrees
       .where(
@@ -130,23 +117,9 @@ class _MemberPageState extends State<MemberPage> {
     return 'discuss-${List.generate(4, (_) => abc[r.nextInt(abc.length)]).join()}';
   }
 
-  String defaultName(String a) {
-    final n = widget.members.where((x) => x['agent'] == a).length + 1;
-    return n == 1 ? agentTitle(a) : '${agentTitle(a)} $n';
-  }
-
   void _onModelChanged() {
     if (!mounted) return;
-    setState(() {
-      if (adding && !_agentPicked && request == null && agents.isNotEmpty) {
-        if (agent != agents.first) {
-          agent = agents.first;
-          if (!named) {
-            name.text = defaultName(agent);
-          }
-        }
-      }
-    });
+    setState(() {});
   }
 
   @override
@@ -157,39 +130,6 @@ class _MemberPageState extends State<MemberPage> {
     // 编辑时手机上的工作区列表可能还没刷新到成员的那个：不能悄悄换成第一个，只在空的时候补
     if (workspace.isEmpty && rows.isNotEmpty) workspace = rows.first.id;
     if (agent.isEmpty && agents.isNotEmpty) agent = agents.first;
-    if (adding && name.text.isEmpty && agent.isNotEmpty) {
-      name.text = defaultName(agent);
-    }
-    name.addListener(() {
-      if (name.text != defaultName(agent)) named = true;
-    });
-    if (storage != null) {
-      busy = true;
-      unawaited(restore());
-    }
-  }
-
-  Future<void> restore() async {
-    final saved = await storage!.read();
-    if (!mounted) return;
-    setState(() {
-      if (saved['request'] is Map) {
-        final r = discMap(saved['request']);
-        request = r;
-        name.text = discText(r, 'name');
-        model.text = discText(r, 'model');
-        effort.text = discText(r, 'effort');
-        worktree.text = discText(r, 'worktree');
-        base.text = discText(r, 'base');
-        mode = worktree.text.isEmpty ? 0 : 1;
-        if (mode == 0) worktree.text = _worktreeName();
-        workspace = discText(r, 'workspace');
-        agent = discText(r, 'agent');
-        uncertain = true;
-        errorData = discMap(saved['data']);
-      }
-      busy = false;
-    });
   }
 
   @override
@@ -216,7 +156,7 @@ class _MemberPageState extends State<MemberPage> {
     final newTree = mode == 1 && git;
     request ??= {
       'discussion': widget.discussion,
-      if (!adding) 'member': m['id'],
+      'member': m['id'],
       'name': name.text.trim(),
       'agent': agent,
       'model': model.text.trim(),
@@ -224,13 +164,11 @@ class _MemberPageState extends State<MemberPage> {
       'workspace': workspace,
       if (newTree) 'worktree': worktree.text.trim(),
       if (newTree) 'base': base.text.trim(),
-      if (!adding) 'applyNow': applyNow,
+      'applyNow': applyNow,
       'clientId': discRequestId(),
     };
     try {
-      await storage?.write({'request': request, 'data': errorData});
-      await widget.api.call(adding ? 'member.add' : 'member.update', request!);
-      await storage?.write({});
+      await widget.api.call('member.update', request!);
       if (mounted) Navigator.pop(context, MemberOutcome.saved);
     } catch (e) {
       final data = e is RpcException ? discMap(e.data) : <String, Object?>{};
@@ -239,7 +177,6 @@ class _MemberPageState extends State<MemberPage> {
           ['closed', 'timeout', 'internal_error'].contains(e.code) ||
           data['unknown'] == true ||
           discText(data, 'worktree').isNotEmpty;
-      await storage?.write(unknown ? {'request': request, 'data': data} : {});
       if (mounted) {
         setState(() {
           error = e;
@@ -263,7 +200,6 @@ class _MemberPageState extends State<MemberPage> {
     )) {
       return;
     }
-    await storage?.write({});
     if (!mounted) return;
     setState(() {
       request = null;
@@ -326,17 +262,12 @@ class _MemberPageState extends State<MemberPage> {
             ? null
             : () => Navigator.pop(context, MemberOutcome.restart),
       ),
-      RowTile(
-        title: Text(l.discRemove, style: TextStyle(color: c.danger)),
-        chevron: false,
-        onTap: busy ? null : () => Navigator.pop(context, MemberOutcome.remove),
-      ),
     ];
     return PopScope(
       canPop: !busy,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(adding ? l.discAddMember : l.discEditMember),
+          title: Text(l.discEditMember),
           actions: [
             if (busy)
               const Padding(
@@ -353,13 +284,7 @@ class _MemberPageState extends State<MemberPage> {
                     foregroundColor: PosseColors.of(context).accent,
                   ),
                   onPressed: ready ? save : null,
-                  child: Text(
-                    error != null
-                        ? l.discRetry
-                        : adding
-                        ? l.discAdd
-                        : l.discSave,
-                  ),
+                  child: Text(error != null ? l.discRetry : l.discSave),
                 ),
               ),
           ],
@@ -408,11 +333,7 @@ class _MemberPageState extends State<MemberPage> {
                           ],
                           selected: max(0, list.indexOf(agent)),
                           onChanged: (i) => setState(() {
-                            _agentPicked = true;
                             agent = list[i];
-                            if (adding && !named) {
-                              name.text = defaultName(agent);
-                            }
                           }),
                         ),
                       )
@@ -436,11 +357,7 @@ class _MemberPageState extends State<MemberPage> {
                         onChanged: locked
                             ? null
                             : (v) => setState(() {
-                                _agentPicked = true;
                                 agent = v ?? agent;
-                                if (adding && !named) {
-                                  name.text = defaultName(agent);
-                                }
                               }),
                       ),
               ),
@@ -504,7 +421,7 @@ class _MemberPageState extends State<MemberPage> {
                   ],
                 ),
               ),
-              if (!adding && hasWorker)
+              if (hasWorker)
                 Section(
                   margin: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                   children: [
@@ -520,10 +437,8 @@ class _MemberPageState extends State<MemberPage> {
                     ),
                   ],
                 ),
-              if (!adding) ...[
-                const SizedBox(height: 12),
-                Section(children: ops),
-              ],
+              const SizedBox(height: 12),
+              Section(children: ops),
             ],
           ),
         ),

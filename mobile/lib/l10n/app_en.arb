@@ -3916,10 +3916,6 @@
   "@discMembers": {
     "description": "Mobile discussions: Agents"
   },
-  "discAddMember": "Add agent",
-  "@discAddMember": {
-    "description": "Mobile discussions: Add agent"
-  },
   "discAgent": "Agent",
   "@discAgent": {
     "description": "Mobile discussions: Agent"
@@ -3931,10 +3927,6 @@
   "discApplyNow": "Restart worker with these settings",
   "@discApplyNow": {
     "description": "Mobile discussions: Restart worker with these settings"
-  },
-  "discRemove": "Remove",
-  "@discRemove": {
-    "description": "Mobile discussions: Remove"
   },
   "discRestart": "Restart and continue",
   "@discRestart": {
@@ -4226,10 +4218,6 @@
   "@discEditMember": {
     "description": "Mobile discussions: title of the page that edits one of your agent members"
   },
-  "discAdd": "Add",
-  "@discAdd": {
-    "description": "Mobile discussions: confirm button on the add-agent page"
-  },
   "discNoAgents": "No agents on this computer",
   "@discNoAgents": {
     "description": "Mobile discussions: shown in the agent picker when the computer reports no agents"
@@ -4262,17 +4250,9 @@
   "@discNoHits": {
     "description": "Mobile discussions: search found nothing"
   },
-  "discNoMembers": "No agents yet",
-  "@discNoMembers": {
-    "description": "Mobile discussions: empty discussion without any agent members, above the add-agent button"
-  },
   "discAnswerHint": "Your answer…",
   "@discAnswerHint": {
     "description": "Mobile discussions: input placeholder while answering an agent's question"
-  },
-  "discAtButton": "Mention",
-  "@discAtButton": {
-    "description": "Mobile discussions: tooltip of the button that inserts @ into the message input"
   },
   "discAnswerTo": "Answer {name}",
   "@discAnswerTo": {
@@ -4313,18 +4293,6 @@
     "placeholders": {
       "name": {
         "type": "String"
-      }
-    }
-  },
-  "discMessageHintToMany": "Request for {first} and {count, plural, one {1 other} other {{count} others}}",
-  "@discMessageHintToMany": {
-    "description": "Mobile discussions: composer placeholder when addressing multiple agent members",
-    "placeholders": {
-      "first": {
-        "type": "String"
-      },
-      "count": {
-        "type": "int"
       }
     }
   },

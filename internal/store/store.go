@@ -195,7 +195,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	for _, c := range [][3]string{
-		{"discussions", "mirror", "INTEGER NOT NULL DEFAULT 0"}, {"discussions", "shared", "INTEGER NOT NULL DEFAULT 0"},
+		{"discussions", "mirror", "INTEGER NOT NULL DEFAULT 0"},
 		{"disc_members", "owner", "TEXT NOT NULL DEFAULT ''"}, {"disc_members", "generation", "INTEGER NOT NULL DEFAULT 0"},
 		{"disc_messages", "author_id", "TEXT NOT NULL DEFAULT ''"}, {"disc_messages", "mention", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_messages", "mention_name", "TEXT NOT NULL DEFAULT ''"}, {"disc_messages", "key_by", "TEXT NOT NULL DEFAULT ''"},
@@ -221,15 +221,9 @@ func Open(path string) (*Store, error) {
 		{"lark_cards", "acted_action", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "card_spec", "TEXT NOT NULL DEFAULT ''"},
 		{"bots", "avatar", "TEXT NOT NULL DEFAULT ''"},
-		{"discussions", "squad_mode", "TEXT NOT NULL DEFAULT ''"},
-		{"discussions", "pipeline_order", "TEXT NOT NULL DEFAULT ''"},
-		{"discussions", "lead_member_id", "TEXT NOT NULL DEFAULT ''"},
-		{"discussions", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
 		{"discussions", "bot_id", "TEXT NOT NULL DEFAULT ''"},
 		{"discussions", "workspace_pinned", "INTEGER NOT NULL DEFAULT 0"},
 		{"discussions", "parent_key", "TEXT NOT NULL DEFAULT ''"},
-		{"disc_executions", "trigger_exec", "TEXT NOT NULL DEFAULT ''"},
-		{"disc_executions", "pipeline_step", "INTEGER NOT NULL DEFAULT 0"},
 		{"disc_members", "native_agent", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "native_session_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "native_transcript_path", "TEXT NOT NULL DEFAULT ''"},
@@ -250,6 +244,20 @@ func Open(path string) (*Store, error) {
 		CREATE INDEX IF NOT EXISTS tasks_discussion ON tasks(discussion_id) WHERE discussion_id != '';`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if _, err := db.Exec(`DROP TABLE IF EXISTS role_squads;
+		DROP TABLE IF EXISTS collab_accepts;
+		DROP TABLE IF EXISTS collab_add_workspaces;
+		DROP TABLE IF EXISTS collab_events;
+		DROP TABLE IF EXISTS collab_intents;
+		DROP TABLE IF EXISTS collab_invites;
+		DROP TABLE IF EXISTS collab_joined;
+		DROP TABLE IF EXISTS collab_outbox;
+		DROP TABLE IF EXISTS collab_people;
+		DROP TABLE IF EXISTS collab_requests;
+		DROP TABLE IF EXISTS collab_uploads;`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate drop retired tables: %w", err)
 	}
 	var hasCoordNotifiedCol int
 	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('task_origins') WHERE name='coord_notified_at'`).Scan(&hasCoordNotifiedCol); err != nil {

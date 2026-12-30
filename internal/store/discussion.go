@@ -288,20 +288,12 @@ type Discussion struct {
 	Changed     int64      `json:"changed"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	ArchivedAt  *time.Time `json:"archivedAt,omitempty"`
-	// Mirror 是加入的别人的讨论：这里是房主权威记录的缓存，只有自己 Agent 的执行和私有配置在本机写
-	Mirror bool `json:"mirror,omitempty"`
-	Shared bool `json:"shared,omitempty"` // 房主开着局域网共享
 	// Summary 是成员写的讨论摘要，覆盖到序号 SummarySeq 为止的消息：之后的轮次先读它，
 	// 落后很多的成员不再逐条领取它之前的消息。SummaryBy 是写它的成员的名字。
 	Summary    string     `json:"summary,omitempty"`
 	SummarySeq int64      `json:"summarySeq,omitempty"`
 	SummaryBy  string     `json:"summaryBy,omitempty"`
 	SummaryAt  *time.Time `json:"summaryAt,omitempty"`
-	// SquadMode / PipelineOrder / LeadMemberID / AutoHandoff 是小队建群时落盘的静态快照（建群后与模板解耦）。
-	SquadMode     string   `json:"squadMode,omitempty"`
-	PipelineOrder []string `json:"pipelineOrder,omitempty"`
-	LeadMemberID  string   `json:"leadMemberId,omitempty"`
-	AutoHandoff   bool     `json:"autoHandoff,omitempty"`
 	// BotID 非空表示这是该全局机器人的 1:1 专属直聊（含已同步的飞书单聊）；同一机器人可拥有多条并行会话。
 	BotID string `json:"botId,omitempty"`
 	// WorkspacePinned 为 true 表示该会话的工作项目由用户显式指定，不随机器人默认工作区改动而覆盖。
@@ -542,8 +534,6 @@ type Execution struct {
 	// Root 是这条链最初那一轮用户请求的执行（成员互相 @ 出来的轮次才有），Depth 是转了几层（用户的请求是 0）
 	Root         string `json:"root,omitempty"`
 	Depth        int    `json:"depth,omitempty"`
-	TriggerExec  string `json:"triggerExec,omitempty"`  // 直接触发本轮的上游执行 ID（用于 AutoHandoff 防重）
-	PipelineStep int    `json:"pipelineStep,omitempty"` // 流水线自动交棒的独立计步（不撞死 MaxChainDepth）
 	QueueOrder   int64  `json:"queueOrder,omitempty"`   // 手动调整后的排队顺序键（0 表示按 created_at）
 	CallerOpenID string `json:"callerOpenId,omitempty"` // 触发本轮的飞书用户 open_id（本地桌面发起为空）
 	CallerAppID  string `json:"callerAppId,omitempty"`  // 触发本轮的外部机器人 app_id（仅外部 bot 触发时非空）
@@ -552,17 +542,16 @@ type Execution struct {
 
 // --- 扫描
 
-const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,mirror,shared,summary,summary_seq,summary_by,summary_at,squad_mode,pipeline_order,lead_member_id,auto_handoff,bot_id,workspace_pinned,parent_key`
+const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,summary,summary_seq,summary_by,summary_at,bot_id,workspace_pinned,parent_key`
 
 func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	var d Discussion
 	var created, summaryAt int64
 	var archived sql.NullInt64
-	var pipelineJSON string
-	var autoHandoff, workspacePinned int
+	var workspacePinned int
 	err := row.Scan(&d.Key, &d.Host, &d.LocalID, &d.Title, &d.Description, &d.ProjectID, &d.ProjectName, &d.ProjectPath, &d.WorkspaceID,
-		&d.Status, &d.Rev, &d.MsgSeq, &d.Changed, &created, &archived, &d.Mirror, &d.Shared, &d.Summary, &d.SummarySeq, &d.SummaryBy, &summaryAt,
-		&d.SquadMode, &pipelineJSON, &d.LeadMemberID, &autoHandoff, &d.BotID, &workspacePinned, &d.ParentKey)
+		&d.Status, &d.Rev, &d.MsgSeq, &d.Changed, &created, &archived, &d.Summary, &d.SummarySeq, &d.SummaryBy, &summaryAt,
+		&d.BotID, &workspacePinned, &d.ParentKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -570,10 +559,6 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 		at := fromMS(summaryAt)
 		d.SummaryAt = &at
 	}
-	if pipelineJSON != "" {
-		_ = json.Unmarshal([]byte(pipelineJSON), &d.PipelineOrder)
-	}
-	d.AutoHandoff = autoHandoff != 0
 	d.WorkspacePinned = workspacePinned != 0
 	d.CreatedAt = fromMS(created)
 	d.ArchivedAt = optTime(archived)
@@ -632,7 +617,7 @@ func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	return m, err
 }
 
-const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order,caller_open_id,caller_app_id,trust`
+const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth,queue_order,caller_open_id,caller_app_id,trust`
 
 const execQueueOrderSQL = `CASE WHEN queue_order > 0 THEN queue_order ELSE created_at END, created_at, rowid`
 
@@ -641,7 +626,7 @@ func scanExecution(row interface{ Scan(...any) error }) (Execution, error) {
 	var created int64
 	var started, ended sql.NullInt64
 	err := row.Scan(&x.ID, &x.Discussion, &x.Member, &x.Message, &x.RetryOf, &x.State, &x.Reason, &x.TaskID, &x.Worker, &x.Agent, &x.Model, &x.Effort,
-		&x.WorkspaceID, &x.WorkspaceLabel, &x.ConfigVersion, &x.Confirmed, &x.ContextLen, &x.Acked, &x.Reply, &x.Rev, &created, &started, &ended, &x.Owner, &x.Generation, &x.Root, &x.Depth, &x.TriggerExec, &x.PipelineStep, &x.QueueOrder, &x.CallerOpenID, &x.CallerAppID, &x.Trust)
+		&x.WorkspaceID, &x.WorkspaceLabel, &x.ConfigVersion, &x.Confirmed, &x.ContextLen, &x.Acked, &x.Reply, &x.Rev, &created, &started, &ended, &x.Owner, &x.Generation, &x.Root, &x.Depth, &x.QueueOrder, &x.CallerOpenID, &x.CallerAppID, &x.Trust)
 	if errors.Is(err, sql.ErrNoRows) {
 		return x, ErrNotFound
 	}
@@ -1014,12 +999,12 @@ func (s *Store) SetDiscussionBot(key, botID string) error {
 }
 
 func (s *Store) Discussion(key string) (Discussion, error) {
-	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, key))
+	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=? AND mirror=0`, key))
 }
 
 // FindDiscussion 按 roomKey 或讨论 ID 找。
 func (s *Store) FindDiscussion(sel string) (Discussion, error) {
-	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=? OR local_id=? LIMIT 1`, sel, sel))
+	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE (key=? OR local_id=?) AND mirror=0 LIMIT 1`, sel, sel))
 }
 
 func (s *Store) Discussions() ([]Discussion, error) {
@@ -1027,7 +1012,7 @@ func (s *Store) Discussions() ([]Discussion, error) {
 }
 
 func (s *Store) DiscussionsContext(ctx context.Context) ([]Discussion, error) {
-	return collectContext(ctx, s.reader(), scanDiscussion, `SELECT `+discCols+` FROM discussions ORDER BY created_at`)
+	return collectContext(ctx, s.reader(), scanDiscussion, `SELECT `+discCols+` FROM discussions WHERE mirror=0 ORDER BY created_at`)
 }
 
 func activeDiscussion(tx querier, key string) error {
@@ -1523,24 +1508,6 @@ func (s *Store) LastExecEndedAt(memberID string) (time.Time, error) {
 	return fromMS(ended.Int64), nil
 }
 
-// SetDiscussionSquadMeta 将小队模板的协作模式、流水线顺序、牵头成员与自动交棒开关快照写入讨论（建群后与模板解耦）。
-func (s *Store) SetDiscussionSquadMeta(key, mode string, pipelineOrder []string, leadMemberID string, autoHandoff bool) error {
-	return s.withTx(func(tx *sql.Tx) error {
-		rev, err := bump(tx, key)
-		if err != nil {
-			return err
-		}
-		var pipeJSON string
-		if len(pipelineOrder) > 0 {
-			b, _ := json.Marshal(pipelineOrder)
-			pipeJSON = string(b)
-		}
-		_, err = tx.Exec(`UPDATE discussions SET squad_mode=?, pipeline_order=?, lead_member_id=?, auto_handoff=?, rev=? WHERE key=?`,
-			mode, pipeJSON, leadMemberID, boolInt(autoHandoff), rev, key)
-		return err
-	})
-}
-
 // SetMemberPaused 暂停或恢复成员的队列（reason 为空是恢复）。
 func (s *Store) SetMemberPaused(id, reason string) error {
 	return s.withTx(func(tx *sql.Tx) error {
@@ -1828,9 +1795,6 @@ type PostInput struct {
 	Uploads          []string // 成员上传好的附件 ID（房主一侧）
 	// From 不为空时这条是成员 @ 成员：From 是发起的那一轮执行，作者记成它的成员，只允许单个 Target
 	From string
-	// PipelineHandoff 为 true 表示流水线模式第 k 棒正常完成后由系统自动交棒给第 k+1 棒：
-	// 要求 From 处于 ExecDone、尚未产生任何 trigger_exec=From 的下游轮次，并按 PipelineOrder 独立计步（仍受 MaxChainRounds 总上限保护）。
-	PipelineHandoff bool
 	// CallerOpenID / CallerAppID / Trust 记录本轮执行的不可变发起人与信任级别（为空时本地房主默认 TrustOwner）。
 	CallerOpenID string
 	CallerAppID  string
@@ -1917,25 +1881,14 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 				return fmt.Errorf("%w: quoted message", ErrNotFound)
 			}
 		}
-		// 成员 @ 成员 或 流水线自动交棒：核对上游轮次、防重与链深/总轮次熔断
+		// 成员 @ 成员：核对上游轮次与链深/总轮次熔断
 		var from Execution
 		var fromMember Member
 		if in.From != "" {
 			if from, err = scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=? AND discussion=?`, in.From, in.Discussion)); err != nil {
 				return err
 			}
-			if in.PipelineHandoff {
-				if from.State != ExecDone {
-					return fmt.Errorf("%w: execution is %s", ErrStaleRound, from.State)
-				}
-				var downstream int
-				if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE trigger_exec=? AND retry_of=''`, from.ID).Scan(&downstream); err != nil {
-					return err
-				}
-				if downstream > 0 {
-					return fmt.Errorf("%w: downstream round already dispatched", ErrConflict)
-				}
-			} else if !ExecActive(from.State) {
+			if !ExecActive(from.State) {
 				return fmt.Errorf("%w: execution is %s", ErrStaleRound, from.State)
 			}
 			if fromMember, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, from.Member)); err != nil {
@@ -1952,12 +1905,7 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE (root=? OR id=?) AND retry_of=''`, root, root).Scan(&rounds); err != nil {
 				return err
 			}
-			if in.PipelineHandoff {
-				maxSteps := max(len(d.PipelineOrder), MaxChainDepth)
-				if from.PipelineStep+1 > maxSteps || rounds+1 > MaxChainRounds {
-					return ErrChainLimit
-				}
-			} else if from.Depth+1 > MaxChainDepth || rounds+1 > MaxChainRounds {
+			if from.Depth+1 > MaxChainDepth || rounds+1 > MaxChainRounds {
 				return ErrChainLimit
 			}
 		}
@@ -2023,14 +1971,7 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 				}
 				if from.ID != "" {
 					x.Root = cmpOr(from.Root, from.ID)
-					x.TriggerExec = from.ID
-					if in.PipelineHandoff {
-						x.Depth = from.Depth
-						x.PipelineStep = from.PipelineStep + 1
-					} else {
-						x.Depth = from.Depth + 1
-						x.PipelineStep = from.PipelineStep
-					}
+					x.Depth = from.Depth + 1
 				}
 				if x.ID == "" {
 					x.ID = NewID("x_") + NewID("")
@@ -2061,9 +2002,9 @@ func nextMemberQueueOrder(tx querier, memberID string, createdMS int64) int64 {
 }
 
 func insertExecution(tx querier, x Execution) error {
-	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order,caller_open_id,caller_app_id,trust)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth, x.TriggerExec, x.PipelineStep, x.QueueOrder, x.CallerOpenID, x.CallerAppID, x.Trust)
+	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth,queue_order,caller_open_id,caller_app_id,trust)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth, x.QueueOrder, x.CallerOpenID, x.CallerAppID, x.Trust)
 	if isUnique(err) {
 		return fmt.Errorf("%w: execution for this message exists", ErrConflict)
 	}

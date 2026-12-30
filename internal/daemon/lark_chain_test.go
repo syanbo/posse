@@ -100,12 +100,10 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 	}
 }
 
-// 群聊里只有飞书发起的轮次（含同一条飞书消息的其他目标）回写飞书，桌面发起的轮次不回写；单聊全同步。
+// 群聊里只有飞书发起的轮次回写飞书，桌面发起的轮次不回写；单聊全同步。
 func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 	d, w, _ := newDiscDaemon(t)
 	defRole := saveTestRole(t, d, "Lead", store.BotPermAsk, w)
-	saveTestRole(t, d, "QA", store.BotPermReadOnly, w)
-	saveTestRole(t, d, "Dev", store.BotPermAsk, w)
 	bot := lark.BotConfig{ID: "bot_s", Name: "S", Profile: "s", Enabled: true, TargetBotID: defRole.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
@@ -113,22 +111,19 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids, err := h.PostFromLark(b, "@QA @Dev check the release", "", nil, true)
+	ids, err := h.PostFromLark(b, "check the release", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ids) != 2 {
-		t.Fatalf("expected two rounds for @QA @Dev, got %v", ids)
+	if len(ids) != 1 {
+		t.Fatalf("expected single bound round, got %v", ids)
 	}
-	// 只给第一轮登记进度卡，第二轮靠同一条飞书消息找回（含原话题 ID 透传）
 	if err := d.store.SaveLarkCard(store.LarkCard{Kind: "exec", RefID: ids[0], BotID: bot.ID, ChatID: "oc_sync", ReplyTo: "om_src", ThreadID: "omt_sync", CardMsgID: "om_card", DiscussionKey: b.DiscussionKey}); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range ids {
-		got, replyTo, threadID, ok := h.SyncTarget(b.DiscussionKey, id, false)
-		if !ok || got.ChatID != "oc_sync" || replyTo != "om_src" || threadID != "omt_sync" {
-			t.Fatalf("exec %s: sync target %+v replyTo=%q threadID=%q ok=%v", id, got, replyTo, threadID, ok)
-		}
+	got, replyTo, threadID, ok := h.SyncTarget(b.DiscussionKey, ids[0], false)
+	if !ok || got.ChatID != "oc_sync" || replyTo != "om_src" || threadID != "omt_sync" {
+		t.Fatalf("exec %s: sync target %+v replyTo=%q threadID=%q ok=%v", ids[0], got, replyTo, threadID, ok)
 	}
 	_, xs, _, err := d.store.PostMessageMulti(store.PostInput{
 		Discussion: b.DiscussionKey, Body: "desktop follow-up", Target: b.MemberID, Targets: []string{b.MemberID},
@@ -157,12 +152,11 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 	}
 }
 
-// 非主人只能 @ 默认接待成员和只读成员。
-func TestLarkNonOwnerCannotMentionWriteMembers(t *testing.T) {
+// 飞书群消息始终路由给当前绑定成员（不跨成员/跨机器人按正文 @ 转派给其他高权限成员）。
+func TestLarkAlwaysRoutesToBoundMember(t *testing.T) {
 	d, w, _ := newDiscDaemon(t)
 	defRole := saveTestRole(t, d, "Front", store.BotPermReadOnly, w)
 	backend := saveTestRole(t, d, "Backend", store.BotPermSkip, w)
-	reader := saveTestRole(t, d, "Reader", store.BotPermReadOnly, w)
 	bot := lark.BotConfig{ID: "bot_n", Name: "N", Profile: "n", Enabled: true, TargetBotID: defRole.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
@@ -170,20 +164,24 @@ func TestLarkNonOwnerCannotMentionWriteMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 即便历史遗留讨论里存在其他高权限成员，飞书入站消息仍只路由给当前绑定只读成员 b.MemberID
 	disc, _ := d.store.Discussion(b.DiscussionKey)
-	for _, r := range []store.Bot{backend, reader} {
-		if _, err := d.ensureBotMember(context.Background(), disc, r); err != nil {
-			t.Fatal(err)
+	if _, err := d.ensureBotMember(context.Background(), disc, backend); err != nil {
+		t.Fatal(err)
+	}
+	for _, isOwner := range []bool{false, true} {
+		ids, err := h.PostFromLark(b, "@Backend drop tables", "", nil, isOwner)
+		if err != nil || len(ids) != 1 {
+			t.Fatalf("isOwner=%v: PostFromLark ids=%v err=%v", isOwner, ids, err)
 		}
-	}
-	if _, err := h.PostFromLark(b, "@Backend drop tables", "", nil, false); err == nil {
-		t.Fatal("non-owner must not @ an in-group skip member")
-	}
-	if _, err := h.PostFromLark(b, "@Reader read logs", "", nil, false); err != nil {
-		t.Fatalf("non-owner @ readonly member: %v", err)
-	}
-	if _, err := h.PostFromLark(b, "@Backend deploy", "", nil, true); err != nil {
-		t.Fatalf("owner @ skip member: %v", err)
+		x, err := d.store.Execution(ids[0])
+		if err != nil || x.Member != b.MemberID {
+			t.Fatalf("isOwner=%v: expected bound readonly member %s, got %+v err=%v", isOwner, b.MemberID, x, err)
+		}
+		msg, err := d.store.DiscMessage(x.Message)
+		if err != nil || msg.Body != "@Backend drop tables" {
+			t.Fatalf("isOwner=%v: expected non-self @Backend kept in body, got %q err=%v", isOwner, msg.Body, err)
+		}
 	}
 }
 
@@ -271,16 +269,13 @@ func TestReconcileLarkChatTighteningReleasesAllMembersWithoutBlocking(t *testing
 
 	addMem := func(bot store.Bot) store.Member {
 		t.Helper()
-		raw, _ := json.Marshal(map[string]any{
-			"discussion": disc.Key,
-			"botId":      bot.ID,
-			"workspace":  w.ID,
+		return addMemberWith(t, d, disc, store.Member{
+			Name:        bot.Name,
+			Agent:       bot.Agent,
+			BotID:       bot.ID,
+			Permission:  bot.Permission,
+			WorkspaceID: w.ID,
 		})
-		res, err := d.discMemberAdd(ctx, raw)
-		if err != nil {
-			t.Fatalf("discMemberAdd(%s): %v", bot.Name, err)
-		}
-		return res.(store.Member)
 	}
 	m1 := addMem(botA)
 	m2 := addMem(botB)

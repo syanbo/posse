@@ -88,7 +88,6 @@ type rolesView struct {
 	notice        string
 	noticeUntil   time.Time
 	form          roleFormState
-	multiPicker   roleMultiPickerState
 	repoRoles     []roleDiscovered
 	repoWSID      string
 	repoLoaded    bool
@@ -454,7 +453,6 @@ func (a *app) deleteRole(id string) {
 			}
 			owner.roles.err = ""
 			owner.roles.list = slices.DeleteFunc(owner.roles.list, func(x store.Bot) bool { return x.ID == id })
-			owner.roles.multiPicker.selected = slices.DeleteFunc(owner.roles.multiPicker.selected, func(x string) bool { return x == id })
 			if owner.rolesWin.selectedBotID == id {
 				owner.rolesWin.selectedBotID = ""
 				owner.roles.form = roleFormState{seq: owner.roles.form.seq + 1}

@@ -12,7 +12,6 @@ import (
 	"posse/internal/files"
 	"posse/internal/gitx"
 	"posse/internal/skills"
-	"posse/internal/store"
 	"posse/locales"
 )
 
@@ -130,62 +129,6 @@ func TestRegressionNewWorkspacePromptKeepsFocusOnMarkDirty(t *testing.T) {
 	}
 	if a.newName != "" {
 		t.Fatalf("newName unexpectedly stole input: %q", a.newName)
-	}
-}
-
-// 守卫机器人多选弹窗在搜索输入与勾选后保住搜索框焦点及列表滚动位置。
-func TestRegressionRoleMultiPickerSearchFocusAndScroll(t *testing.T) {
-	a := previewApp(t)
-	a.roles.loaded = true
-	a.roles.list = nil
-	for i := range 16 {
-		a.roles.list = append(a.roles.list, store.Bot{
-			ID:          fmt.Sprintf("r_%02d", i),
-			Name:        fmt.Sprintf("BotRole %02d", i),
-			Description: "test role",
-			Agent:       "claude",
-		})
-	}
-	a.roles.multiPicker = roleMultiPickerState{
-		open:        true,
-		focusSearch: true,
-	}
-	tt := newPreviewTester(a, true)
-	tt.Frame()
-
-	// 1. 连续输入两个字符，首字符触发 OnChange(markDirty) 后不应丢焦点
-	tt.Type("b")
-	tt.Frame()
-	tt.Type("o")
-	tt.Frame()
-	if a.roles.multiPicker.search != "bo" {
-		t.Fatalf("roleMultiPicker lost search focus after 1st char: search=%q want %q", a.roles.multiPicker.search, "bo")
-	}
-
-	// 2. 清空搜索、向下滚动列表后点击一项，列表滚动位置不应跳回顶部
-	a.roles.multiPicker.search = ""
-	a.markDirty()
-	tt.Frame()
-	first, ok := tt.Find("BotRole 00")
-	if !ok {
-		t.Fatal("BotRole 00 not found")
-	}
-	tt.Scroll(ui.Point{X: first.X + 40, Y: first.Y + 40}, 0, 260)
-	tt.Frame()
-	before, ok := tt.Find("BotRole 10")
-	if !ok {
-		t.Fatal("BotRole 10 not visible after scroll")
-	}
-	if err := tt.Click("BotRole 10"); err != nil {
-		t.Fatalf("click BotRole 10: %v", err)
-	}
-	tt.Frame()
-	after, ok := tt.Find("BotRole 10")
-	if !ok {
-		t.Fatal("BotRole 10 missing after click")
-	}
-	if after.Y-before.Y > 40 || before.Y-after.Y > 40 {
-		t.Fatalf("rmp-list scroll jumped after selecting role: before=%+v after=%+v", before, after)
 	}
 }
 

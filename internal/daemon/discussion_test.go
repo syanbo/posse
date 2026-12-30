@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,8 +36,68 @@ func newDiscDaemon(t *testing.T) (*Daemon, store.Workspace, store.Discussion) {
 		}
 		return s, err
 	}
-	disc := call(t, d.discCreate, map[string]any{"title": "design", "workspace": w.ID}).(store.Discussion)
+	disc := createTestDisc(t, d, "design", w)
 	return d, w, disc
+}
+
+func createTestDisc(t *testing.T, d *Daemon, title string, w store.Workspace) store.Discussion {
+	t.Helper()
+	id, err := d.identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := store.NewID("d_")
+	proj, _ := d.store.FindProject(w.ProjectID)
+	disc := store.Discussion{
+		Key:         id.ID + "/" + local,
+		LocalID:     local,
+		Title:       title,
+		ProjectID:   proj.ID,
+		ProjectName: proj.Name,
+		ProjectPath: proj.Path,
+		WorkspaceID: w.ID,
+		Host:        id.ID,
+		CreatedAt:   time.Now(),
+	}
+	if _, err := d.store.CreateDiscussion(disc, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.store.Discussion(disc.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func addMemberWith(t *testing.T, d *Daemon, disc store.Discussion, m store.Member) store.Member {
+	t.Helper()
+	id, err := d.identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID == "" {
+		m.ID = store.NewID("mb_")
+	}
+	if m.Discussion == "" {
+		m.Discussion = disc.Key
+	}
+	if m.WorkspaceID == "" {
+		m.WorkspaceID = disc.WorkspaceID
+	}
+	if m.Owner == "" {
+		m.Owner = id.ID
+	}
+	if m.CreatedAt.IsZero() {
+		m.CreatedAt = time.Now()
+	}
+	if _, _, err := d.store.AddMemberOnce(m, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.store.Member(m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 func callErr(h func(context.Context, json.RawMessage) (any, error), params map[string]any) (any, error) {
@@ -46,7 +107,7 @@ func callErr(h func(context.Context, json.RawMessage) (any, error), params map[s
 
 func addMember(t *testing.T, d *Daemon, disc store.Discussion, name, ag string) store.Member {
 	t.Helper()
-	return call(t, d.discMemberAdd, map[string]any{"discussion": disc.Key, "name": name, "agent": ag}).(store.Member)
+	return addMemberWith(t, d, disc, store.Member{Name: name, Agent: ag})
 }
 
 func postTo(t *testing.T, d *Daemon, disc store.Discussion, body, target, client string) discPostResult {
@@ -539,8 +600,8 @@ func TestDiscussionArchive(t *testing.T) {
 	readAll(t, d, x)
 	call(t, d.taskDone, map[string]any{"task": x.TaskID, "caller": x.Worker, "execution": x.ID, "body": "ok"})
 	call(t, d.discArchive, map[string]any{"discussion": disc.Key, "archived": true})
-	for name, h := range map[string]func(context.Context, json.RawMessage) (any, error){"post": d.discPost, "member": d.discMemberAdd} {
-		if _, err := callErr(h, map[string]any{"discussion": disc.Key, "body": "x", "name": "C", "agent": "claude"}); err == nil {
+	for name, h := range map[string]func(context.Context, json.RawMessage) (any, error){"post": d.discPost} {
+		if _, err := callErr(h, map[string]any{"discussion": disc.Key, "body": "x"}); err == nil {
 			t.Fatalf("%s in an archived discussion", name)
 		}
 	}
@@ -599,7 +660,7 @@ func TestDiscussionApplyNow(t *testing.T) {
 		models = append(models, m.Name)
 		return launch(w, name, m, prompt, env...)
 	}
-	a := call(t, d.discMemberAdd, map[string]any{"discussion": disc.Key, "name": "Alice", "agent": "claude", "model": "haiku"}).(store.Member)
+	a := addMemberWith(t, d, disc, store.Member{Name: "Alice", Agent: "claude", Model: "haiku"})
 	r1 := postTo(t, d, disc, "one", a.ID, "")
 	x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
 	readAll(t, d, x1)
@@ -706,15 +767,13 @@ func TestDiscussionWorkerCannotActAsUser(t *testing.T) {
 		h      func(context.Context, json.RawMessage) (any, error)
 		params map[string]any
 	}{
-		"post":    {d.discPost, map[string]any{"discussion": disc.Key, "body": "Bob, do X", "target": b.ID}},
-		"answer":  {d.discAnswer, map[string]any{"question": "m_x", "body": "yes"}},
-		"key":     {d.discKey, map[string]any{"message": r.Message.ID, "on": true}},
-		"cancel":  {d.discCancel, map[string]any{"execution": x.ID}},
-		"stop":    {d.discStop, map[string]any{"execution": x.ID}},
-		"member":  {d.discMemberAdd, map[string]any{"discussion": disc.Key, "name": "C", "agent": "claude"}},
-		"remove":  {d.discMemberRemove, map[string]any{"member": b.ID}},
-		"archive": {d.discArchive, map[string]any{"discussion": disc.Key, "archived": true}},
-		"create":  {d.discCreate, map[string]any{"title": "x", "workspace": w.ID}},
+		"post":          {d.discPost, map[string]any{"discussion": disc.Key, "body": "Bob, do X", "target": b.ID}},
+		"answer":        {d.discAnswer, map[string]any{"question": "m_x", "body": "yes"}},
+		"key":           {d.discKey, map[string]any{"message": r.Message.ID, "on": true}},
+		"cancel":        {d.discCancel, map[string]any{"execution": x.ID}},
+		"stop":          {d.discStop, map[string]any{"execution": x.ID}},
+		"member.update": {d.discMemberUpdate, map[string]any{"member": b.ID, "name": "C"}},
+		"archive":       {d.discArchive, map[string]any{"discussion": disc.Key, "archived": true}},
 	} {
 		c.params["caller"] = x.Worker
 		if _, err := callErr(c.h, c.params); err == nil || !strings.Contains(err.Error(), "task worker") {
@@ -1073,98 +1132,73 @@ func TestDiscussionSummary(t *testing.T) {
 	}
 }
 
-// 成员 @ 成员：消息署成员的名字、为对方排一轮，对方的上下文写明来自成员；重跑同一条命令不多排；
-// 别的终端、@ 自己、没读完都被拒；转到第 MaxChainDepth 层之后再转被拒，用户再 @ 是新的一条链。
-func TestDiscussionMemberMention(t *testing.T) {
-	d, _, disc := newDiscDaemon(t)
-	a := addMember(t, d, disc, "Alice", "claude")
-	b := addMember(t, d, disc, "Bob", "codex")
-	r := postTo(t, d, disc, "plan and get it reviewed", a.ID, "")
-	x := waitExec(t, d, r.Execution.ID, store.ExecRunning)
-	if task, _ := d.store.Task(x.TaskID); !strings.Contains(task.Spec, "posse discussion mention --execution "+x.ID) {
-		t.Fatalf("prompt does not explain mentions:\n%s", task.Spec)
-	}
-	mention := func(x store.Execution, to, body string) (discPostResult, error) {
-		v, err := callErr(d.discMention, map[string]any{"execution": x.ID, "caller": x.Worker, "to": to, "body": body})
-		if err != nil {
-			return discPostResult{}, err
-		}
-		return v.(discPostResult), nil
-	}
-	if _, err := mention(x, "Bob", "review this"); err == nil || !strings.Contains(err.Error(), "not read") {
-		t.Fatalf("mention before reading: %v", err)
-	}
-	readAll(t, d, x)
-	if _, err := callErr(d.discMention, map[string]any{"execution": x.ID, "caller": "t_other", "to": "Bob", "body": "x"}); err == nil {
-		t.Fatal("another terminal mentioned as Alice")
-	}
-	if _, err := mention(x, "Alice", "me again"); err == nil {
-		t.Fatal("a member mentioned itself")
-	}
-	if _, err := mention(x, "Nobody", "x"); err == nil || !strings.Contains(err.Error(), "Bob") {
-		t.Fatalf("unknown member: %v", err)
-	}
-	// worker 仍然不能以用户身份发言
-	if _, err := callErr(d.discPost, map[string]any{"discussion": disc.Key, "body": "as user", "target": b.ID, "caller": x.Worker}); err == nil {
-		t.Fatal("worker posted as the user")
-	}
-	got, err := mention(x, "@bob", "please review the plan in PLAN.md")
+// 退役群聊/跨机器人协作 RPC 已下线：discPost 不再自动拉入无关全局机器人，且不向 worker 提示 discussion mention。
+func TestRetiredDiscussionRPCsAndSingleTargetPost(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	primaryBot, err := d.store.SaveBot(store.Bot{
+		Name:               "Alice",
+		Agent:              "claude",
+		DefaultWorkspaceID: w.ID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := got.Message
-	if m.Kind != store.DiscDelegate || m.AuthorMember != a.ID || m.AuthorName != "Alice" || m.AuthorAgent != "claude" || m.Target != b.ID || got.Execution == nil ||
-		got.Execution.Depth != 1 || got.Execution.Root != x.ID {
-		t.Fatalf("mention %+v %+v", m, got.Execution)
+	otherBot, err := d.store.SaveBot(store.Bot{
+		Name:               "OtherGlobalBot",
+		Agent:              "codex",
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	again, err := mention(x, "Bob", "please review the plan in PLAN.md")
-	if err != nil || !again.Duplicate || again.Execution.ID != got.Execution.ID {
-		t.Fatalf("rerun: %v %+v", err, again)
+	disc, a, _, err := d.openOrCreateBotChat(context.Background(), primaryBot, w.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// 两个成员在同一个目录：Alice 还在做，Bob 这一轮照同目录的规矩等确认（Alice 做完会自动放行），这里直接确认
-	waitExec(t, d, got.Execution.ID, store.ExecHeld)
-	call(t, d.discConfirm, map[string]any{"execution": got.Execution.ID})
-	xb := waitExec(t, d, got.Execution.ID, store.ExecRunning)
-	text := readAll(t, d, xb)
-	for _, want := range []string{"comes from the member Alice, not from the user", "Alice (claude), request from a member", "please review the plan in PLAN.md"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("Bob's context lacks %q:\n%s", want, text)
+
+	// 1:1 机器人直聊不传 target 时默认定向发给唯一绑定成员，且 prompt 不含已退役的 discussion mention 引导
+	r := postTo(t, d, disc, "plan this carefully", "", "c-single-default")
+	if r.Execution == nil || r.Execution.Member != a.ID {
+		t.Fatalf("expected default direct route to %s, got %+v", a.ID, r.Execution)
+	}
+	x := waitExec(t, d, r.Execution.ID, store.ExecRunning)
+	if task, _ := d.store.Task(x.TaskID); strings.Contains(task.Spec, "discussion mention") {
+		t.Fatalf("prompt should not reference retired discussion mention:\n%s", task.Spec)
+	}
+	readAll(t, d, x)
+	call(t, d.taskDone, map[string]any{"task": x.TaskID, "caller": x.Worker, "execution": x.ID, "body": "done"})
+
+	// 传入无关全局机器人 ID 不应自动拉入会话
+	if _, err := callErr(d.discPost, map[string]any{"discussion": disc.Key, "body": "hi", "target": otherBot.ID}); err == nil {
+		t.Fatal("expected unknown global bot target to be rejected")
+	}
+	ms, err := d.store.Members(disc.Key)
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("unrelated global bot should not join discussion, got members=%+v err=%v", ms, err)
+	}
+
+	// 已退役 RPC 必须从常驻进程路由表中彻底移除
+	sockDir, err := os.MkdirTemp("/tmp", "pr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "possed.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := rpc.NewServer()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d.register(srv, cancel)
+	go srv.Serve(ctx, ln)
+	for _, retired := range []string{"discussion.create", "discussion.member.add", "discussion.member.remove", "discussion.mention"} {
+		err := rpc.Call(ctx, sock, retired, map[string]any{}, nil)
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != rpc.CodeUnknown {
+			t.Fatalf("retired RPC %s returned %v, want unknown_method", retired, err)
 		}
-	}
-	// 结束了的一轮不能再 @
-	call(t, d.taskDone, map[string]any{"task": x.TaskID, "caller": x.Worker, "execution": x.ID, "body": "handed to Bob"})
-	d.setAgent(d.liveSession(x.Worker), term.AgentState{Status: agent.StatusIdle})
-	if _, err := mention(x, "Bob", "late"); err == nil {
-		t.Fatal("mention from a finished round")
-	}
-	// Bob → Alice（第 2 层）→ Bob（第 3 层）→ 再转被拒
-	cur, who := xb, "Alice"
-	for depth := 2; depth <= store.MaxChainDepth; depth++ {
-		next, err := mention(cur, who, fmt.Sprint("hop ", depth))
-		if err != nil || next.Execution.Depth != depth || next.Execution.Root != x.ID {
-			t.Fatalf("hop %d: %v %+v", depth, err, next.Execution)
-		}
-		call(t, d.taskDone, map[string]any{"task": cur.TaskID, "caller": cur.Worker, "execution": cur.ID, "body": "passed on"})
-		d.setAgent(d.liveSession(cur.Worker), term.AgentState{Status: agent.StatusIdle})
-		cur = waitExec(t, d, next.Execution.ID, store.ExecRunning)
-		readAll(t, d, cur)
-		if who == "Alice" {
-			who = "Bob"
-		} else {
-			who = "Alice"
-		}
-	}
-	if _, err := mention(cur, who, "one more"); err == nil || !strings.Contains(err.Error(), "limit") {
-		t.Fatalf("mention past the limit: %v", err)
-	}
-	call(t, d.taskDone, map[string]any{"task": cur.TaskID, "caller": cur.Worker, "execution": cur.ID, "body": "stopping here"})
-	d.setAgent(d.liveSession(cur.Worker), term.AgentState{Status: agent.StatusIdle})
-	// 用户再 @：新的一条链，又可以转
-	r2 := postTo(t, d, disc, "go on", a.ID, "")
-	x2 := waitExec(t, d, r2.Execution.ID, store.ExecRunning)
-	readAll(t, d, x2)
-	if n, err := mention(x2, "Bob", "fresh chain"); err != nil || n.Execution.Depth != 1 || n.Execution.Root != x2.ID {
-		t.Fatalf("fresh chain: %v %+v", err, n.Execution)
 	}
 }
 
@@ -1263,80 +1297,6 @@ func TestDiscussionAnswerByMessageAndPostByName(t *testing.T) {
 	}
 	if err := <-got; err != nil {
 		t.Fatal(err)
-	}
-}
-
-// 新建讨论的应答丢了，手机用同一个请求 ID 重试：只建一个，第二次返回第一次那条；不带 ID 的照常各建各的。
-func TestDiscCreateClientID(t *testing.T) {
-	d, w := newTestDaemon(t)
-	params := map[string]any{"title": "retry", "workspace": w.ID, "clientId": "phone-1"}
-	first := call(t, d.discCreate, params).(store.Discussion)
-	again := call(t, d.discCreate, params).(store.Discussion)
-	if again.Key != first.Key {
-		t.Fatalf("retry created %s, first was %s", again.Key, first.Key)
-	}
-	other := call(t, d.discCreate, map[string]any{"title": "retry", "workspace": w.ID, "clientId": "phone-2"}).(store.Discussion)
-	plain1 := call(t, d.discCreate, map[string]any{"title": "plain", "workspace": w.ID}).(store.Discussion)
-	plain2 := call(t, d.discCreate, map[string]any{"title": "plain", "workspace": w.ID}).(store.Discussion)
-	if other.Key == first.Key || plain1.Key == plain2.Key {
-		t.Fatal("different or missing request IDs must create separate discussions")
-	}
-	all, err := d.store.Discussions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(all) != 4 {
-		t.Fatalf("%d discussions, want 4", len(all))
-	}
-	// 请求 ID 不出现在给客户端的讨论数据里
-	raw, _ := json.Marshal(first)
-	if strings.Contains(string(raw), "phone-1") {
-		t.Fatalf("client id leaked: %s", raw)
-	}
-}
-
-// TestDiscCreateWorktree 验证 discussion.create 支持一步新建 worktree 作为讨论默认工作区：
-// 1. Git 项目传 worktree 时先建独立 worktree 并绑定到 WorkspaceID；
-// 2. 相同 clientId 重试直接返回已有讨论，不重复建 worktree；
-// 3. 非 Git 项目传 worktree 时拒绝创建。
-func TestDiscCreateWorktree(t *testing.T) {
-	d, w := newTestDaemon(t)
-	gitDir := t.TempDir()
-	readGitRepo(t, gitDir, true)
-	added := call(t, d.projectAdd, map[string]any{"path": gitDir, "name": "gitproj"}).(projectInfo)
-	mainWS, err := d.store.Workspaces(added.ID)
-	if err != nil || len(mainWS) == 0 {
-		t.Fatalf("main workspace missing: %v", err)
-	}
-	params := map[string]any{"title": "登录改造", "project": added.ID, "worktree": "feat-login", "clientId": "disc-wt-1"}
-	first := call(t, d.discCreate, params).(store.Discussion)
-	if first.WorkspaceID == "" || first.WorkspaceID == mainWS[0].ID {
-		t.Fatalf("expected dedicated worktree workspace, got %q (main=%q)", first.WorkspaceID, mainWS[0].ID)
-	}
-	wt, err := d.store.Workspace(first.WorkspaceID)
-	if err != nil {
-		t.Fatalf("created worktree workspace missing: %v", err)
-	}
-	if wt.Kind != "worktree" || wt.Branch != "feat-login" {
-		t.Fatalf("unexpected worktree workspace: %+v", wt)
-	}
-
-	// 同一个 clientId 重试不会报错也不重复建 worktree
-	again := call(t, d.discCreate, params).(store.Discussion)
-	if again.Key != first.Key || again.WorkspaceID != first.WorkspaceID {
-		t.Fatalf("idempotent retry mismatch: got %+v, want %+v", again, first)
-	}
-	wsList, err := d.store.Workspaces(added.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(wsList) != 2 {
-		t.Fatalf("workspaces count = %d, want 2 (main + feat-login)", len(wsList))
-	}
-
-	// 非 Git 项目拒绝创建 worktree
-	if _, err := callErr(d.discCreate, map[string]any{"title": "非 git", "project": w.ProjectID, "worktree": "bad-wt"}); err == nil || !strings.Contains(err.Error(), "not a git repository") {
-		t.Fatalf("non-git worktree create error = %v, want not a git repository", err)
 	}
 }
 

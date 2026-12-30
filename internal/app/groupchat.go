@@ -91,10 +91,6 @@ func (a *app) openDiscRoom(roomKey string, preferChatTab bool) {
 	}
 	s := owner.discussion(roomKey)
 	if s != nil {
-		if s.Status == "archived" && !owner.discArchivedOpen {
-			owner.discArchivedOpen = true
-			sidebarChanged = true
-		}
 		if s.BotID != "" {
 			if p := owner.botTreeOpenPtr(s.BotID); !*p {
 				*p = true
@@ -297,7 +293,7 @@ func (a *app) groupChatsSidebar() bool {
 				}
 			}
 			for _, s := range a.disc.list {
-				if s.Status == "archived" || s.Mirror || !s.Lark || usedDisc[s.Key] {
+				if s.Status == "archived" || !s.Lark || usedDisc[s.Key] {
 					continue
 				}
 				if matchedBotID := a.larkSessionOwnerBotID(s); matchedBotID != "" {
@@ -307,7 +303,7 @@ func (a *app) groupChatsSidebar() bool {
 			}
 			var orphanLark []discSummary
 			for _, s := range a.disc.list {
-				if s.Status == "archived" || s.Mirror || !s.Lark || usedDisc[s.Key] {
+				if s.Status == "archived" || !s.Lark || usedDisc[s.Key] {
 					continue
 				}
 				orphanLark = append(orphanLark, s)
@@ -772,7 +768,7 @@ func (a *app) isBotPrimaryChat(botID, discKey string) bool {
 		chats = a.matchRoleDirectSummaries(*r)
 	} else {
 		for _, s := range a.disc.list {
-			if s.Status != "archived" && !s.Mirror && s.BotID == botID {
+			if s.Status != "archived" && s.BotID == botID {
 				chats = append(chats, s)
 			}
 		}
@@ -971,7 +967,7 @@ func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, sele
 				})
 			}).Icon(iconFolder)
 		}
-		if !s.Mirror && s.Status != "archived" && pm.Item(m.DiscRestartSession()).Icon(iconRefresh).Disabled(a.disc.restarting[s.Key]).Chosen() {
+		if s.Status != "archived" && pm.Item(m.DiscRestartSession()).Icon(iconRefresh).Disabled(a.disc.restarting[s.Key]).Chosen() {
 			a.askRestartDiscSession(m, s.Key, s.Active > 0 || s.Pending > 0)
 		}
 		if pm.Item(m.BotsResetThisChat()).Icon(iconRefresh).Chosen() {
@@ -1027,16 +1023,14 @@ func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 			a.openDiscTab(s.Key)
 			a.markDirty()
 		}
-		if !s.Mirror && s.Status != "archived" {
+		if s.Status != "archived" {
 			if pm.Item(m.DiscRestartSession()).Icon(iconRefresh).Disabled(a.disc.restarting[s.Key]).Chosen() {
 				a.askRestartDiscSession(m, s.Key, s.Active > 0 || s.Pending > 0)
 			}
 		}
-		if !s.Mirror {
-			pm.Separator()
-			if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
-				a.askArchiveSummary(m, s)
-			}
+		pm.Separator()
+		if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
+			a.askArchiveSummary(m, s)
 		}
 	})
 	a.maybeRevealRow(row, selected)
@@ -1210,7 +1204,7 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 			a.openDiscTab(s.Key)
 			a.markDirty()
 		}
-		if !archived && !s.Mirror && s.Members > 0 {
+		if !archived && s.Members > 0 {
 			if pm.Item(m.DiscRestartSession()).Icon(iconRefresh).Disabled(a.disc.restarting[s.Key]).Chosen() {
 				a.askRestartDiscSession(m, s.Key, s.Active > 0 || s.Pending > 0)
 			}

@@ -2881,9 +2881,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discMembers => 'Agents';
 
   @override
-  String get discAddMember => 'Add agent';
-
-  @override
   String get discAgent => 'Agent';
 
   @override
@@ -2891,9 +2888,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discApplyNow => 'Restart worker with these settings';
-
-  @override
-  String get discRemove => 'Remove';
 
   @override
   String get discRestart => 'Restart and continue';
@@ -3113,9 +3107,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discEditMember => 'Edit Agent';
 
   @override
-  String get discAdd => 'Add';
-
-  @override
   String get discNoAgents => 'No agents on this computer';
 
   @override
@@ -3140,13 +3131,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discNoHits => 'No matching messages';
 
   @override
-  String get discNoMembers => 'No agents yet';
-
-  @override
   String get discAnswerHint => 'Your answer…';
-
-  @override
-  String get discAtButton => 'Mention';
 
   @override
   String discAnswerTo(String name) {
@@ -3175,17 +3160,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String discMessageHintTo(String name) {
     return 'Request for $name';
-  }
-
-  @override
-  String discMessageHintToMany(String first, int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count others',
-      one: '1 other',
-    );
-    return 'Request for $first and $_temp0';
   }
 
   @override

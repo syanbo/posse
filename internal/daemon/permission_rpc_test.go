@@ -534,32 +534,14 @@ func TestBotPresetsAndDiscussionMemberSkipEscalationRejectedFromTerminal(t *test
 		t.Fatalf("botPresets(skip) from terminal peer = %v, want permission_denied", err)
 	}
 
-	// 2. discussion.member.add 禁止托管终端添加 permission=skip 成员
-	addSkipRaw, _ := json.Marshal(map[string]any{
-		"discussion": disc.Key,
-		"name":       "EscSkip",
-		"agent":      "claude",
-		"workspace":  w.ID,
-		"permission": store.BotPermSkip,
+	// 2. 已有 ask 成员后，托管终端禁止通过 discussion.member.update 提权到 skip
+	mem := addMemberWith(t, d, disc, store.Member{
+		Name:        "AskMem",
+		Agent:       "claude",
+		WorkspaceID: w.ID,
+		Permission:  store.BotPermAsk,
 	})
-	_, err = d.discMemberAdd(termCtx, addSkipRaw)
-	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
-		t.Fatalf("discMemberAdd(skip) from terminal peer = %v, want permission_denied", err)
-	}
-
-	// 3. GUI 添加 ask 成员后，托管终端禁止通过 discussion.member.update 提权到 skip
-	addAskRaw, _ := json.Marshal(map[string]any{
-		"discussion": disc.Key,
-		"name":       "AskMem",
-		"agent":      "claude",
-		"workspace":  w.ID,
-		"permission": store.BotPermAsk,
-	})
-	added, err := d.discMemberAdd(guiCtx, addAskRaw)
-	if err != nil {
-		t.Fatalf("gui discMemberAdd(ask): %v", err)
-	}
-	mem := added.(store.Member)
+	_ = guiCtx
 
 	updSkipRaw, _ := json.Marshal(map[string]any{
 		"member":     mem.ID,

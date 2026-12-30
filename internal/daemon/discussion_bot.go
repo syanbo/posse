@@ -1,18 +1,14 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/rpc"
@@ -70,27 +66,24 @@ func (d *Daemon) pickDefaultMemberAgentFor(perm string) (string, error) {
 	return "", rpc.Errorf(rpc.CodeBadRequest, "no available agent installed for this bot")
 }
 
-// resolveBotWorkspace 为按需入群的全局机器人挑选合适的执行工作区：
-// 本机群聊优先机器人默认工作区（需属于群聊项目），其次群聊默认工作区或项目主工作区；
-// Mirror 群聊优先机器人默认工作区，其次本机首个可用工作区。
+// resolveBotWorkspace 为按需初始化的机器人成员挑选合适的执行工作区：
+// 优先机器人默认工作区（需属于会话项目），其次会话默认工作区或项目主工作区。
 func (d *Daemon) resolveBotWorkspace(disc store.Discussion, bot store.Bot) (store.Workspace, error) {
 	if bot.DefaultWorkspaceID != "" {
 		if w, err := d.store.Workspace(bot.DefaultWorkspaceID); err == nil {
-			if disc.Mirror || disc.ProjectID == "" || w.ProjectID == disc.ProjectID {
+			if disc.ProjectID == "" || w.ProjectID == disc.ProjectID {
 				return w, nil
 			}
 		}
 	}
-	if !disc.Mirror {
-		if disc.WorkspaceID != "" {
-			if w, err := d.store.Workspace(disc.WorkspaceID); err == nil {
-				return w, nil
-			}
+	if disc.WorkspaceID != "" {
+		if w, err := d.store.Workspace(disc.WorkspaceID); err == nil {
+			return w, nil
 		}
-		if disc.ProjectID != "" {
-			if ws, err := d.store.Workspaces(disc.ProjectID); err == nil && len(ws) > 0 {
-				return ws[0], nil
-			}
+	}
+	if disc.ProjectID != "" {
+		if ws, err := d.store.Workspaces(disc.ProjectID); err == nil && len(ws) > 0 {
+			return ws[0], nil
 		}
 	}
 	if ws, err := d.store.Workspaces(""); err == nil && len(ws) > 0 {
@@ -127,10 +120,7 @@ func (d *Daemon) ensureBotMember(_ context.Context, disc store.Discussion, bot s
 	}
 	if sameName != nil {
 		if sameName.BotID != "" {
-			return store.Member{}, rpc.Errorf(rpc.CodeConflict, "member name %q is already used by another bot in this group chat", sameName.Name)
-		}
-		if disc.Mirror {
-			return *sameName, nil
+			return store.Member{}, rpc.Errorf(rpc.CodeConflict, "member name %q is already used by another bot in this discussion", sameName.Name)
 		}
 		out, _, aerr := d.applyBotToMember(*sameName, bot)
 		if aerr != nil {
@@ -250,30 +240,6 @@ func (d *Daemon) commitMemberConfig(m, next store.Member) (out store.Member, pen
 	return out, out.ApplyPending, nil
 }
 
-// resolveMemberOrBot 先在群聊活跃成员中查找；找不到时按全局机器人库查找并按需自动入群。
-func (d *Daemon) resolveMemberOrBot(ctx context.Context, disc store.Discussion, sel, skipMember string) (store.Member, error) {
-	t, err := d.findMember(disc, sel, skipMember)
-	if err == nil {
-		return t, nil
-	}
-	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(sel), "@"))
-	if clean == "" {
-		return store.Member{}, err
-	}
-	bot, rerr := d.store.FindBot(clean)
-	if rerr != nil {
-		return store.Member{}, err
-	}
-	m, aerr := d.ensureBotMember(ctx, disc, bot)
-	if aerr != nil {
-		return store.Member{}, aerr
-	}
-	if skipMember != "" && m.ID == skipMember {
-		return store.Member{}, err
-	}
-	return m, nil
-}
-
 // memberLaunchOptions 以成员自己的权限与沙箱边界为准拉起 worker，同时输出 Codex 只读放行目录：
 // 飞书绑定只决定「需审批」时把审批卡发到飞书，不能把同群其他角色的「自动通过」带给本成员；
 // 只有没带权限的旧成员（飞书旧版直接建的成员）才沿用绑定上的权限模式。
@@ -331,11 +297,11 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	if disc.Key != "" {
 		extraEnv = append(extraEnv, "POSSE_DISCUSSION="+disc.Key)
 	}
-	// 优先取本机工作区所属项目路径（避免 Mirror 群聊误用房主机器路径），仅放行 .posse/discussions 子目录。
+	// 优先取本机工作区所属项目路径，仅放行 .posse/discussions 子目录。
 	var projPath string
 	if p, err := d.store.FindProject(w.ProjectID); err == nil && p.Path != "" {
 		projPath = p.Path
-	} else if !disc.Mirror && disc.ProjectPath != "" {
+	} else if disc.ProjectPath != "" {
 		projPath = disc.ProjectPath
 	}
 	if projPath != "" {
@@ -378,167 +344,9 @@ func matchMentionCandidate(rest, cand string) bool {
 	return true
 }
 
-// extractAtTokens 从自然语言正文中提取 @<名称> 候选标识（忽略 ASCII 邮箱地址 user@host），
-// 可传入已知候选名列表以准确识别中文无空格紧接正文（如"请让@架构师先看方案"）及含空格的角色名。
-func extractAtTokens(body string, knownNames ...string) []string {
-	var sorted []string
-	if len(knownNames) > 0 {
-		seen := make(map[string]bool, len(knownNames))
-		for _, n := range knownNames {
-			n = strings.TrimSpace(n)
-			if n == "" {
-				continue
-			}
-			k := strings.ToLower(n)
-			if !seen[k] {
-				seen[k] = true
-				sorted = append(sorted, n)
-			}
-		}
-		sort.Slice(sorted, func(i, j int) bool {
-			li, lj := utf8.RuneCountInString(sorted[i]), utf8.RuneCountInString(sorted[j])
-			if li != lj {
-				return li > lj
-			}
-			return sorted[i] < sorted[j]
-		})
-	}
-	var out []string
-	runes := []rune(body)
-	for i := 0; i < len(runes); i++ {
-		if runes[i] != '@' && runes[i] != '\uff20' {
-			continue
-		}
-		if i > 0 && isASCIIAlphaNum(runes[i-1]) {
-			// 类似 foo@bar.com 的邮箱，忽略；中文汉字后紧跟 @（如"让@架构师"）不忽略
-			continue
-		}
-		rest := string(runes[i+1:])
-		matched := ""
-		for _, cand := range sorted {
-			if matchMentionCandidate(rest, cand) {
-				matched = cand
-				break
-			}
-		}
-		if matched != "" {
-			if !slices.Contains(out, matched) {
-				out = append(out, matched)
-			}
-			i += utf8.RuneCountInString(matched)
-			continue
-		}
-		j := i + 1
-		for j < len(runes) && isMentionTokenChar(runes[j]) {
-			j++
-		}
-		if j > i+1 {
-			tok := string(runes[i+1 : j])
-			if !slices.Contains(out, tok) {
-				out = append(out, tok)
-			}
-		}
-		i = j - 1
-	}
-	return out
-}
-
 func isMentionTokenChar(r rune) bool {
 	if unicode.IsLetter(r) || unicode.IsDigit(r) {
 		return true
 	}
 	return r == '_' || r == '-'
-}
-
-// appendMentionedCollaborators 扫描当前请求正文中的句中自然 @，把提及到的其他群内成员或全局角色
-// 以结构化线索附到上下文末尾，提示接单角色按用户意图经 posse discussion mention 协同编排。
-func appendMentionedCollaborators(b *strings.Builder, src store.ContextSource) {
-	if src.Exec.Depth >= store.MaxChainDepth {
-		return
-	}
-	callerOwner := cmp.Or(src.Member.Owner, src.Discussion.Host)
-	memberByName := map[string]store.Member{}
-	var knownNames []string
-	for _, m := range src.Members {
-		if m.RemovedAt == nil && m.Allows(callerOwner, src.Discussion.Host) {
-			memberByName[strings.ToLower(m.Name)] = m
-			knownNames = append(knownNames, m.Name)
-		}
-	}
-	globalBots := src.Bots
-	botByID := make(map[string]store.Bot, len(globalBots))
-	for _, r := range globalBots {
-		if r.ID != "" {
-			botByID[r.ID] = r
-		}
-		if r.Name != "" {
-			knownNames = append(knownNames, r.Name)
-		}
-		if r.ID != "" {
-			knownNames = append(knownNames, r.ID)
-		}
-	}
-	var tokens []string
-	for _, tok := range extractAtTokens(src.Request.Body, knownNames...) {
-		if !slices.Contains(tokens, tok) {
-			tokens = append(tokens, tok)
-		}
-	}
-	for _, m := range src.More {
-		for _, tok := range extractAtTokens(m.Body, knownNames...) {
-			if !slices.Contains(tokens, tok) {
-				tokens = append(tokens, tok)
-			}
-		}
-	}
-	if len(tokens) == 0 {
-		return
-	}
-	type collabHint struct {
-		name, desc string
-		inGroup    bool
-	}
-	var hints []collabHint
-	seenName := map[string]bool{strings.ToLower(src.Member.Name): true}
-	for _, tok := range tokens {
-		low := strings.ToLower(tok)
-		if seenName[low] {
-			continue
-		}
-		if m, ok := memberByName[low]; ok {
-			seenName[low] = true
-			desc := ""
-			if b, ok := botByID[m.BotID]; ok {
-				desc = b.Description
-			}
-			hints = append(hints, collabHint{name: m.Name, desc: desc, inGroup: true})
-			continue
-		}
-		for _, r := range globalBots {
-			if strings.EqualFold(r.Name, tok) || r.ID == tok {
-				k := strings.ToLower(r.Name)
-				if !seenName[k] {
-					seenName[k] = true
-					hints = append(hints, collabHint{name: r.Name, desc: r.Description, inGroup: false})
-				}
-				break
-			}
-		}
-	}
-	if len(hints) == 0 {
-		return
-	}
-	b.WriteString("\n## Collaborators mentioned in this request\n")
-	b.WriteString("The user mentioned the following collaborators by @name. Delegate subtasks to them with `posse discussion mention --execution " + src.Exec.ID + " --to \"<name>\" --body-file <file>` when appropriate (global bots not yet in the group are invited automatically):\n")
-	for _, h := range hints {
-		status := "in group"
-		if !h.inGroup {
-			status = "global bot"
-		}
-		if h.desc != "" {
-			fmt.Fprintf(b, "- %s (%s): %s\n", h.name, status, agent.Truncate(strings.ReplaceAll(h.desc, "\n", " "), 160))
-		} else {
-			fmt.Fprintf(b, "- %s (%s)\n", h.name, status)
-		}
-	}
 }

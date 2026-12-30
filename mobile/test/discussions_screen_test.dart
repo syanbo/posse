@@ -148,9 +148,44 @@ void main() {
     },
   );
   testWidgets(
-    'send retry keeps its request ID and @ only offers usable agents',
+    'send retry keeps its request ID and routes to bound member without @ popup',
     (t) async {
       final rpc = DiscRpc()..failPost = true;
+      rpc.handler = (method, params) async {
+        if (method == 'discussion.show') {
+          return {
+            'discussion': {
+              'key': 'room',
+              'title': 'Design review',
+              'status': 'active',
+              'botId': 'bot_rev',
+              'rev': 1,
+              'msgSeq': 1,
+            },
+            'members': [
+              {
+                'id': 'mine',
+                'name': 'Reviewer',
+                'agent': 'claude',
+                'botId': 'bot_rev',
+                'owner': 'self',
+              },
+            ],
+            'messages': <DiscJson>[],
+            'executions': <DiscJson>[],
+            'more': false,
+            'moreAfter': false,
+          };
+        }
+        if (method == 'discussion.post') {
+          if (rpc.failPost) {
+            rpc.failPost = false;
+            throw TimeoutException('post');
+          }
+          return {};
+        }
+        return {};
+      };
       final model = DiscModel(rpc);
       await t.pumpWidget(
         MaterialApp(
@@ -162,14 +197,9 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      await t.enterText(find.byType(TextField), '@');
+      await t.enterText(find.byType(TextField), '@Please review');
       await t.pumpAndSettle();
       expect(find.text('Other agent'), findsNothing);
-      await t.tap(find.text('Reviewer').last);
-      await t.pumpAndSettle();
-      expect(find.text('@Reviewer'), findsOneWidget);
-      await t.enterText(find.byType(TextField), 'Please review');
-      await t.pump();
       await t.tap(find.byTooltip('发送'));
       await t.pumpAndSettle();
       await t.tap(find.byTooltip('重试'));
@@ -536,7 +566,7 @@ void main() {
   });
   for (final unknown in [false, true]) {
     testWidgets(
-      'member form project filter and retry persistence unknown=$unknown',
+      'member form project filter and retry on update unknown=$unknown',
       (t) async {
         final rpc = DiscRpc();
         var attempts = 0;
@@ -584,6 +614,11 @@ void main() {
                     context,
                     api: DiscussionApi(model),
                     discussion: 'room',
+                    member: const {
+                      'id': 'm1',
+                      'name': 'Claude',
+                      'agent': 'claude',
+                    },
                     workspace: '',
                     project: 'project',
                   ),
@@ -597,31 +632,23 @@ void main() {
         await t.pumpAndSettle();
         expect(find.text('Other / main'), findsNothing);
         expect(find.text('Project / main'), findsOneWidget);
-        // 添加时名字默认是 Agent 名
         final name = find.byType(TextField).first;
         expect(t.widget<TextField>(name).controller!.text, 'Claude');
         await t.enterText(name, 'Reviewer');
-        await t.tap(find.text('添加'));
+        await t.tap(find.text('保存'));
         await t.pumpAndSettle();
         expect(t.widget<TextField>(name).enabled, !unknown);
-        Iterable<({String method, DiscJson params})> addCalls() =>
+        Iterable<({String method, DiscJson params})> updateCalls() =>
             rpc.calls.where((c) => c.method != 'preflight.detectAgents');
-        final id = addCalls().single.params['clientId'];
-        if (unknown) {
-          await t.pageBack();
-          await t.pumpAndSettle();
-          await t.tap(find.text('Open'));
-          await t.pumpAndSettle();
-          expect(t.widget<TextField>(name).controller!.text, 'Reviewer');
-          expect(t.widget<TextField>(name).enabled, false);
-          await t.tap(find.text('添加'));
-        } else {
+        final id = updateCalls().single.params['clientId'];
+        expect(updateCalls().single.method, 'discussion.member.update');
+        if (!unknown) {
           await t.enterText(name, 'Edited');
-          await t.tap(find.text('重试'));
         }
+        await t.tap(find.text('重试'));
         await t.pumpAndSettle();
-        expect(addCalls().last.params['workspace'], 'project::w2');
-        expect(addCalls().last.params['clientId'] == id, unknown);
+        expect(updateCalls().last.params['workspace'], 'project::w2');
+        expect(updateCalls().last.params['clientId'] == id, unknown);
         await t.pumpWidget(const SizedBox());
         await t.pumpAndSettle();
         model.dispose();
@@ -658,7 +685,7 @@ void main() {
     });
   }
   testWidgets(
-    'multi-@ appends agents and quote auto-preselects then auto-clears',
+    'single-bot room quotes and sends directly to bound member without @ picker',
     (t) async {
       final rpc = DiscRpc();
       rpc.handler = (method, params) async {
@@ -669,12 +696,18 @@ void main() {
               'key': 'room',
               'title': 'Design review',
               'status': 'active',
+              'botId': 'bot_claude',
               'rev': 2,
               'msgSeq': 2,
             },
             'members': [
-              {'id': 'a1', 'name': 'Claude', 'agent': 'claude', 'owner': 'self'},
-              {'id': 'a2', 'name': 'Codex', 'agent': 'codex', 'owner': 'self'},
+              {
+                'id': 'a1',
+                'name': 'Claude',
+                'agent': 'claude',
+                'botId': 'bot_claude',
+                'owner': 'self',
+              },
             ],
             'messages': [
               {
@@ -708,13 +741,12 @@ void main() {
       );
       await t.pumpAndSettle();
 
-      // 长按 Agent 回复点「引用」：自动预选 Claude；点引用芯片的 × 后自动收回
+      // 长按 Agent 回复点「引用」后显示引用芯片；点 × 清空引用
       await t.longPress(find.text('Initial proposal ready.'));
       await t.pumpAndSettle();
       await t.tap(find.text('引用'));
       await t.pumpAndSettle();
-      expect(find.text('@Claude'), findsOneWidget);
-      // 取消引用芯片：自动收回预选的 @Claude
+      expect(find.textContaining('引用 · '), findsOneWidget);
       final quoteChip = find.ancestor(
         of: find.textContaining('引用 · '),
         matching: find.byType(Container),
@@ -726,28 +758,18 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      expect(find.text('@Claude'), findsNothing);
+      expect(find.textContaining('引用 · '), findsNothing);
 
-      // 连续通过 @ 选两位 Agent，发出去同时带 target 和 targets 数组
-      await t.enterText(find.byType(TextField), '@');
-      await t.pumpAndSettle();
-      await t.tap(find.text('Claude').last);
-      await t.pumpAndSettle();
-      await t.enterText(find.byType(TextField), '@');
-      await t.pumpAndSettle();
-      await t.tap(find.text('Codex').last);
-      await t.pumpAndSettle();
-      expect(find.text('@Claude'), findsOneWidget);
-      expect(find.text('@Codex'), findsOneWidget);
-
-      await t.enterText(find.byType(TextField), 'Review both');
+      // 输入含 @ 文本直接发往绑定机器人成员，不弹候选列表、不带多目标 targets
+      await t.enterText(find.byType(TextField), 'Review @other cleanly');
       await t.pump();
       await t.tap(find.byTooltip('发送'));
       await t.pumpAndSettle();
 
       final post = rpc.calls.lastWhere((c) => c.method == 'discussion.post');
       expect(post.params['target'], 'a1');
-      expect(post.params['targets'], ['a1', 'a2']);
+      expect(post.params.containsKey('targets'), isFalse);
+      expect(post.params['body'], 'Review @other cleanly');
 
       await t.pumpWidget(const SizedBox());
       await t.pumpAndSettle();

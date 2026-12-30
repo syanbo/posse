@@ -125,7 +125,7 @@ func (a *app) openBotDirectChat(roleID string) {
 		}
 	}
 	for _, s := range owner.disc.list {
-		if s.Status != "archived" && !s.Mirror && s.BotID == roleID {
+		if s.Status != "archived" && s.BotID == roleID {
 			owner.openDiscTab(s.Key)
 			owner.focusMainWindow()
 			return
@@ -1239,9 +1239,6 @@ func isUserLoopPaused(st lark.BotStatus, chatID string) bool {
 
 // isBotSidebarSummary 判断该讨论是否属于桌面侧栏可见的机器人 1:1 直聊或活跃飞书会话（彻底过滤旧多人群聊）。
 func isBotSidebarSummary(s discSummary) bool {
-	if s.Mirror {
-		return false
-	}
 	return s.BotID != "" || s.Lark
 }
 
@@ -1250,7 +1247,7 @@ func (a *app) matchRoleDirectSummaries(r store.Bot) []discSummary {
 	var out []discSummary
 	seen := map[string]bool{}
 	for _, s := range a.disc.list {
-		if s.Status == "archived" || s.Mirror {
+		if s.Status == "archived" {
 			continue
 		}
 		if s.BotID == r.ID {
@@ -1263,7 +1260,7 @@ func (a *app) matchRoleDirectSummaries(r store.Bot) []discSummary {
 			continue
 		}
 		for _, s := range a.disc.list {
-			if s.Status != "archived" && !s.Mirror && s.Lark && s.LarkBotID == b.ID && s.LarkChatType == "p2p" && !seen[s.Key] {
+			if s.Status != "archived" && s.Lark && s.LarkBotID == b.ID && s.LarkChatType == "p2p" && !seen[s.Key] {
 				out = append(out, s)
 				seen[s.Key] = true
 			}

@@ -1470,7 +1470,7 @@ func isSafeReadOnlyPosse(args []string) bool {
 		return false
 	}
 	switch rest[0] + " " + rest[1] {
-	case "discussion read", "discussion summarize", "discussion mention",
+	case "discussion read", "discussion summarize",
 		"discussion list", "discussion show", "discussion pending", "discussion search",
 		"task check", "task done", "task ask",
 		"task list", "task show", "task status", "task inbox", "task guide",

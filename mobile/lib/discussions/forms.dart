@@ -47,7 +47,7 @@ class FormBlock extends StatelessWidget {
   }
 }
 
-/// 只有几个文字框的小表单（新建、编辑讨论，用邀请加入）。成员的表单是整页，见 member_form.dart。
+/// 只有几个文字框的小表单（编辑讨论标题与说明）。成员的表单是整页，见 member_form.dart。
 Future<DiscJson?> discussionForm(
   BuildContext context,
   DiscussionApi api,

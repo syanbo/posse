@@ -1135,3 +1135,66 @@ func TestUpdateMemberWithPendingExplicitFlag(t *testing.T) {
 		t.Fatalf("reloaded member lost ApplyPending=true: %+v err=%v", reloaded, err)
 	}
 }
+
+func TestOpenDropsRetiredTablesAndHidesMirrors(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "posse.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	normal, _ := newDiscussion(t, s)
+	retiredTables := []string{
+		"role_squads",
+		"collab_accepts", "collab_add_workspaces", "collab_events",
+		"collab_intents", "collab_invites", "collab_joined",
+		"collab_outbox", "collab_people", "collab_requests", "collab_uploads",
+	}
+	for _, tbl := range retiredTables {
+		if _, err := s.db.Exec("CREATE TABLE IF NOT EXISTS " + tbl + " (id TEXT PRIMARY KEY)"); err != nil {
+			t.Fatalf("create %s: %v", tbl, err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO discussions(
+		key, host, local_id, title, description, project_id, project_name, project_path, workspace_id,
+		status, summary, summary_seq, mirror, created_at
+	) VALUES('peer/d_mir', 'peer', 'd_mir', 'legacy mirror', '', 'p', '', '', '', 'active', '', 0, 1, ?)`, time.Now().UnixNano()); err != nil {
+		t.Fatalf("insert mirror discussion: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s2.Close() })
+
+	for _, tbl := range retiredTables {
+		var name string
+		err := s2.db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&name)
+		if err == nil {
+			t.Fatalf("retired table %s was not dropped on Open", tbl)
+		}
+	}
+	if _, err := s2.Discussion("peer/d_mir"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mirror discussion visible in Discussion(): err=%v", err)
+	}
+	if _, err := s2.FindDiscussion("d_mir"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mirror discussion visible in FindDiscussion(): err=%v", err)
+	}
+	list, err := s2.Discussions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Key != normal.Key {
+		t.Fatalf("Discussions() = %+v, want only %s", list, normal.Key)
+	}
+	sums, err := s2.DiscussionSummaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sums) != 1 || sums[0].Key != normal.Key {
+		t.Fatalf("DiscussionSummaries() = %+v, want only %s", sums, normal.Key)
+	}
+}

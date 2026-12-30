@@ -393,9 +393,6 @@ func (a *app) botHistoryRowTitle(s discSummary) string {
 func (a *app) botHistorySummaries(botID, scope, status string) []discSummary {
 	var out []discSummary
 	for _, s := range a.disc.list {
-		if s.Mirror {
-			continue
-		}
 		archived := s.Status == "archived"
 		if status == discHistStatusArchived && !archived {
 			continue

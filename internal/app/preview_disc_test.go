@@ -80,7 +80,6 @@ func previewDiscussion(a *app) {
 	a.disc.d.msgs[2].KeyAt = &keyAt
 	a.disc.d.info.Summary = "- 登录页去掉验证码弹窗，记住密码写钥匙串。\n- 实现由 **Codex 审查** 在 `feat-login` 上做。\n- 还没定：旧的短信登录入口留不留。"
 	a.disc.d.info.SummaryBy = "Claude 方案"
-	a.disc.targets = []string{"mb1"}
 	a.disc.quote = "m7"
 	a.disc.panel = true
 }
@@ -161,7 +160,6 @@ func renderDiscussionPreviews(t *testing.T, dark bool, suffix string) {
 	a = previewApp(t)
 	previewDiscussion(a)
 	a.disc.quote = ""
-	a.disc.targets = []string{"mb1", "mb2"}
 	now := time.Now()
 	s1, e1 := now.Add(-42*time.Second), now.Add(-14*time.Second)
 	s2 := now.Add(-18 * time.Second)

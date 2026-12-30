@@ -97,7 +97,7 @@ func (d *Daemon) botChatList(ctx context.Context, _ json.RawMessage) (any, error
 	chatsByBot := make(map[string][]store.DiscussionSummary)
 	byLarkChat := make(map[string]store.DiscussionSummary)
 	for _, s := range summaries {
-		if s.Status != store.DiscussionActive || s.Mirror {
+		if s.Status != store.DiscussionActive {
 			continue
 		}
 		byKey[s.Key] = s
@@ -150,7 +150,7 @@ func (d *Daemon) botChatList(ctx context.Context, _ json.RawMessage) (any, error
 				}
 				// 兜底：若主人的飞书单聊 p2p 绑定早于 bot_id 产生，补关联为该机器人的并行会话之一
 				for _, s := range summaries {
-					if s.Status == store.DiscussionActive && !s.Mirror && s.Lark && s.LarkBotID == app.ID && s.LarkChatType == "p2p" && ownerP2PByDisc[s.Key] && !usedDisc[s.Key] {
+					if s.Status == store.DiscussionActive && s.Lark && s.LarkBotID == app.ID && s.LarkChatType == "p2p" && ownerP2PByDisc[s.Key] && !usedDisc[s.Key] {
 						cp := s
 						it.Chats = append(it.Chats, cp)
 						usedDisc[s.Key] = true
@@ -200,7 +200,7 @@ func (d *Daemon) botChatList(ctx context.Context, _ json.RawMessage) (any, error
 
 	// 统一按与桌面端 larkSessionOwnerBotID 同构的归属规则归拢所有剩余活跃飞书会话（含仅配应用默认 TargetBotID 的动态群及非主人 p2p 单聊）
 	for _, s := range summaries {
-		if s.Status != store.DiscussionActive || s.Mirror || !s.Lark || usedDisc[s.Key] {
+		if s.Status != store.DiscussionActive || !s.Lark || usedDisc[s.Key] {
 			continue
 		}
 		ownerID := botChatLarkOwnerBotID(cfg, liveBots, s)
@@ -236,7 +236,7 @@ func (d *Daemon) botChatList(ctx context.Context, _ json.RawMessage) (any, error
 	// 兜底保留尚未归属到任何机器人的活跃飞书会话（如未绑角色的旧飞书应用）
 	var unassignedLark []store.DiscussionSummary
 	for _, s := range summaries {
-		if s.Status == store.DiscussionActive && !s.Mirror && s.Lark && !usedDisc[s.Key] {
+		if s.Status == store.DiscussionActive && s.Lark && !usedDisc[s.Key] {
 			unassignedLark = append(unassignedLark, s)
 		}
 	}
@@ -488,7 +488,7 @@ func (d *Daemon) openOrCreateBotChatLocked(ctx context.Context, r store.Bot, exp
 					continue
 				}
 				disc, derr := d.store.Discussion(b.DiscussionKey)
-				if derr != nil || disc.Status != store.DiscussionActive || disc.Mirror {
+				if derr != nil || disc.Status != store.DiscussionActive {
 					continue
 				}
 				_ = d.store.SetDiscussionBot(disc.Key, r.ID)
@@ -575,7 +575,7 @@ func (d *Daemon) createBotChatAtLocked(ctx context.Context, r store.Bot, explici
 		if perr != nil {
 			return store.Discussion{}, store.Member{}, perr
 		}
-		if parent.Mirror || parent.BotID != r.ID {
+		if parent.BotID != r.ID {
 			return store.Discussion{}, store.Member{}, rpc.Errorf(rpc.CodeBadRequest, "parent discussion %q does not belong to bot %q", parentKey, r.Name)
 		}
 		if parent.Status != store.DiscussionActive {
@@ -854,7 +854,7 @@ func (d *Daemon) applyBotChatConfig(ctx context.Context, caller, discKey string,
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "find discussion: %v", err)
 	}
-	if disc.Mirror || disc.BotID == "" {
+	if disc.BotID == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion %q is not a bot chat", disc.Key)
 	}
 	if disc.Status != store.DiscussionActive {

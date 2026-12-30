@@ -64,8 +64,8 @@ func TestAgentFlagUsageMatchesKnown(t *testing.T) {
 			t.Errorf("command %q args %q do not contain %q", cmd.name, cmd.args, want)
 		}
 	}
-	if checked < 4 {
-		t.Fatalf("expected at least 4 commands with expanded --agent enum, checked %d", checked)
+	if checked < 3 {
+		t.Fatalf("expected at least 3 commands with expanded --agent enum, checked %d", checked)
 	}
 }
 

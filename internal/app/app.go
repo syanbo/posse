@@ -346,7 +346,6 @@ type app struct {
 	skills             skillsView                // 侧栏的「技能」页
 	roles              rolesView                 // 侧栏的「角色」页
 	groupChatsOpen     *bool                     // 工作区侧栏置顶「群聊」分组是否展开
-	discArchivedOpen   bool                      // 群聊分组内「已归档」子项是否展开
 	botTreeOpen        map[string]*bool          // 侧栏各机器人并行会话树的展开状态（默认收起，打开/新建会话时自动展开）
 	skillsTab          skillsPanelView           // 文件栏的「技能」页签
 	instTab            instructionsPanelView     // 文件栏的「指令」子页签

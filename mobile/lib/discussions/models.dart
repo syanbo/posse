@@ -29,8 +29,6 @@ bool discAgentAuthor(DiscJson m) =>
 /// 消息作者名。
 String discAuthorName(DiscJson m) => discText(m, 'authorName');
 
-const discMaxTargets = 8;
-
 /// 消息里被 @ 的 Agent 列表：优先读 targets 数组，旧消息回退到单个 target/targetName/execution。
 List<DiscJson> discTargets(DiscJson m) {
   final list = discList(m['targets']);

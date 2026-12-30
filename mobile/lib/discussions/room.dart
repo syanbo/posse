@@ -84,8 +84,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       restored = false;
   double progress = 0;
   int uploadIndex = 0, uploadCount = 0;
-  String quote = '', mention = '', clientId = '', autoTarget = '';
-  List<String> targets = [];
+  String quote = '', clientId = '';
 
   /// 已展开过程面板的执行 ID、缓存的摘要、加载态与报错（仅留内存，不落盘）。
   final expandedTrace = <String>{};
@@ -245,13 +244,6 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     setState(() {
       input.text = discText(saved, 'body');
       quote = discText(saved, 'quote');
-      final savedTargets = discStrings(saved['targets']);
-      final legacyTarget = discText(saved, 'target');
-      targets = savedTargets.isNotEmpty
-          ? savedTargets.take(discMaxTargets).toList()
-          : (legacyTarget.isNotEmpty ? [legacyTarget] : []);
-      autoTarget = '';
-      mention = discText(saved, 'mention');
       answering = discText(saved, 'answering');
       answerTo = discText(saved, 'answerTo');
       clientId = discText(saved, 'clientId');
@@ -469,9 +461,6 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   Future<void> save() => storage.write({
     'body': input.text,
     'quote': quote,
-    'target': targets.isEmpty ? '' : targets.first,
-    'targets': targets,
-    'mention': mention,
     'answering': answering,
     'answerTo': answerTo,
     'clientId': clientId,
@@ -808,6 +797,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     });
     final directClientId = discRequestId();
     final isAnswer = answering.isNotEmpty;
+    final directBot = singleDirectBot;
+    final targetId = directBot == null ? '' : discText(directBot, 'id');
     final payload = isAnswer
         ? <String, Object?>{
             'question': answering,
@@ -817,9 +808,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         : <String, Object?>{
             'discussion': widget.room,
             'body': clean,
-            'target': targets.isEmpty ? '' : targets.first,
-            if (targets.length > 1) 'targets': List<String>.from(targets),
-            'mention': mention,
+            'target': targetId,
             'clientId': directClientId,
             if (isLarkGroup && syncToLark) 'syncToLark': true,
           };
@@ -858,9 +847,6 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       setState(() {
         input.clear();
         quote = '';
-        targets = [];
-        autoTarget = '';
-        mention = '';
         clientId = '';
         error = null;
       });
@@ -873,15 +859,15 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       error = null;
     });
     clientId = clientId.isEmpty ? discRequestId() : clientId;
+    final directBot = singleDirectBot;
+    final targetId = directBot == null ? '' : discText(directBot, 'id');
     pending ??= answering.isNotEmpty
         ? {'question': answering, 'body': input.text, 'clientId': clientId}
         : {
             'discussion': widget.room,
             'body': input.text,
             'quote': quote,
-            'target': targets.isEmpty ? '' : targets.first,
-            if (targets.length > 1) 'targets': List<String>.from(targets),
-            'mention': mention,
+            'target': targetId,
             'clientId': clientId,
             if (isLarkGroup && syncToLark) 'syncToLark': true,
             'attachments': attachments
@@ -896,9 +882,6 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       setState(() {
         input.clear();
         quote = '';
-        targets = [];
-        autoTarget = '';
-        mention = '';
         answering = '';
         answerTo = '';
         // 回答不带附件：已选的附件留在草稿里，下一条发言再发
@@ -1394,9 +1377,6 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       answering = discText(m, 'question');
       answerTo = discAuthorName(m);
       quote = '';
-      targets = [];
-      autoTarget = '';
-      mention = '';
     });
     focus.requestFocus();
     scheduleSave();
@@ -1444,11 +1424,10 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     );
   }
 
-  /// 添加或编辑自己的 Agent。编辑页下面的打开终端、重启、移除在这里做。
-  Future<void> member([DiscJson? row]) async {
+  /// 编辑自己的 Agent。编辑页下面的打开终端、继续、重启在这里做。
+  Future<void> member(DiscJson row) async {
     final l = context.l10n;
     final live =
-        row != null &&
         discText(row, 'worker').isNotEmpty &&
         !['gone', 'shell', null].contains(state.live[discText(row, 'worker')]);
     final picked = await openMemberPage(
@@ -1456,8 +1435,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       api: widget.api,
       discussion: widget.room,
       member: row,
-      workspace: discText(row ?? {}, 'workspaceId').isNotEmpty
-          ? discText(row!, 'workspaceId')
+      workspace: discText(row, 'workspaceId').isNotEmpty
+          ? discText(row, 'workspaceId')
           : discText(state.discussion, 'workspaceId'),
       project: discText(state.discussion, 'projectId').isEmpty
           ? null
@@ -1467,22 +1446,18 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       resumable: [
         'connection to the host was lost; confirm to continue',
         'daemon restarted',
-      ].contains(row?['paused']),
+      ].contains(row['paused']),
     );
     if (!mounted) return;
     switch (picked) {
       case MemberOutcome.open:
-        worker(row!);
+        worker(row);
       case MemberOutcome.resume:
-        await action('member.restart', {'member': row!['id']});
+        await action('member.restart', {'member': row['id']});
       case MemberOutcome.restart:
         await action('member.restart', {
-          'member': row!['id'],
+          'member': row['id'],
         }, title: l.discRestart);
-      case MemberOutcome.remove:
-        await action('member.remove', {
-          'member': row!['id'],
-        }, title: l.discRemove);
       case MemberOutcome.saved || null:
         await state.poll();
     }
@@ -1730,7 +1705,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   }
 
   bool get canRestartSession {
-    if (!writable || state.discussion['mirror'] == true) return false;
+    if (!writable) return false;
     final host = discText(state.discussion, 'host');
     return activeMembers.any(
       (m) =>
@@ -2062,17 +2037,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                                   text: turnFilter.isNotEmpty &&
                                           state.messages.isNotEmpty
                                       ? l.discFilterEmpty
-                                      : activeMembers.isEmpty && writable
-                                      ? l.discNoMembers
                                       : l.discNoMessages,
-                                  action: activeMembers.isEmpty &&
-                                          writable &&
-                                          turnFilter.isEmpty
-                                      ? FilledButton(
-                                          onPressed: () => member(),
-                                          child: Text(l.discAddMember),
-                                        )
-                                      : null,
                                 ),
                         )
                       else

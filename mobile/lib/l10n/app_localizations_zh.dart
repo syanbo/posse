@@ -2743,9 +2743,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discMembers => 'Agent 成员';
 
   @override
-  String get discAddMember => '添加 Agent';
-
-  @override
   String get discAgent => 'Agent';
 
   @override
@@ -2753,9 +2750,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get discApplyNow => '用这些设置重启 worker';
-
-  @override
-  String get discRemove => '移除';
 
   @override
   String get discRestart => '重新启动并继续';
@@ -2968,9 +2962,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discEditMember => '编辑 Agent';
 
   @override
-  String get discAdd => '添加';
-
-  @override
   String get discNoAgents => '这台电脑上没有可用的 Agent';
 
   @override
@@ -2995,13 +2986,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discNoHits => '没有找到相关消息';
 
   @override
-  String get discNoMembers => '还没有 Agent';
-
-  @override
   String get discAnswerHint => '输入回答…';
-
-  @override
-  String get discAtButton => '@ 提及';
 
   @override
   String discAnswerTo(String name) {
@@ -3030,11 +3015,6 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String discMessageHintTo(String name) {
     return '给 $name 的请求';
-  }
-
-  @override
-  String discMessageHintToMany(String first, int count) {
-    return '给 $first 和另外 $count 位成员的请求';
   }
 
   @override

@@ -4856,12 +4856,6 @@ abstract class AppLocalizations {
   /// **'Agents'**
   String get discMembers;
 
-  /// Mobile discussions: Add agent
-  ///
-  /// In en, this message translates to:
-  /// **'Add agent'**
-  String get discAddMember;
-
   /// Mobile discussions: Agent
   ///
   /// In en, this message translates to:
@@ -4879,12 +4873,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Restart worker with these settings'**
   String get discApplyNow;
-
-  /// Mobile discussions: Remove
-  ///
-  /// In en, this message translates to:
-  /// **'Remove'**
-  String get discRemove;
 
   /// Mobile discussions: Restart and continue
   ///
@@ -5294,12 +5282,6 @@ abstract class AppLocalizations {
   /// **'Edit Agent'**
   String get discEditMember;
 
-  /// Mobile discussions: confirm button on the add-agent page
-  ///
-  /// In en, this message translates to:
-  /// **'Add'**
-  String get discAdd;
-
   /// Mobile discussions: shown in the agent picker when the computer reports no agents
   ///
   /// In en, this message translates to:
@@ -5348,23 +5330,11 @@ abstract class AppLocalizations {
   /// **'No matching messages'**
   String get discNoHits;
 
-  /// Mobile discussions: empty discussion without any agent members, above the add-agent button
-  ///
-  /// In en, this message translates to:
-  /// **'No agents yet'**
-  String get discNoMembers;
-
   /// Mobile discussions: input placeholder while answering an agent's question
   ///
   /// In en, this message translates to:
   /// **'Your answer…'**
   String get discAnswerHint;
-
-  /// Mobile discussions: tooltip of the button that inserts @ into the message input
-  ///
-  /// In en, this message translates to:
-  /// **'Mention'**
-  String get discAtButton;
 
   /// Mobile discussions: chip in the input while answering the question an agent asked
   ///
@@ -5413,12 +5383,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Request for {name}'**
   String discMessageHintTo(String name);
-
-  /// Mobile discussions: composer placeholder when addressing multiple agent members
-  ///
-  /// In en, this message translates to:
-  /// **'Request for {first} and {count, plural, one {1 other} other {{count} others}}'**
-  String discMessageHintToMany(String first, int count);
 
   /// Mobile discussions: toggle button to expand or collapse tool activity on a running execution
   ///

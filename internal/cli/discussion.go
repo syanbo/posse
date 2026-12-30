@@ -2,8 +2,6 @@ package cli
 
 import (
 	"cmp"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"posse/internal/rpc"
 	"posse/internal/store"
 )
 
@@ -98,30 +95,6 @@ func cmdDiscussionList(e *env, args []string) error {
 			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\n", d.Key, d.Status, d.ProjectName, d.Members, d.Active, d.Pending, d.Questions, d.Title)
 		}
 		w.Flush()
-	})
-}
-
-func cmdDiscussionCreate(e *env, args []string) error {
-	fs := flag.NewFlagSet("discussion create", flag.ContinueOnError)
-	title := fs.String("title", "", "")
-	desc := fs.String("description", "", "")
-	project := fs.String("project", "", "")
-	ws := fs.String("workspace", "", "")
-	worktree := fs.String("worktree", "", "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if *title == "" {
-		*title = strings.Join(pos, " ")
-	}
-	if *project == "" && *ws == "" {
-		*ws = os.Getenv("POSSE_WORKSPACE_ID")
-	}
-	var d discussionInfo
-	return e.do("discussion.create", map[string]any{"caller": caller(), "title": *title, "description": *desc, "project": *project, "workspace": *ws, "worktree": *worktree}, &d, func() {
-		fmt.Fprintf(e.out, "created discussion %s: %s\n", d.Key, d.Title)
-		fmt.Fprintf(e.out, "add members with: posse discussion add-member %s --name N --agent claude|codex|grok|cursor|antigravity|opencode\n", d.Key)
 	})
 }
 
@@ -246,51 +219,6 @@ func discAuthor(m discMsg) string {
 	return "you"
 }
 
-func cmdDiscussionAddMember(e *env, args []string) error {
-	fs := flag.NewFlagSet("discussion add-member", flag.ContinueOnError)
-	name := fs.String("name", "", "")
-	agentName := fs.String("agent", "", "")
-	model := fs.String("model", "", "")
-	effort := fs.String("effort", "", "")
-	ws := fs.String("workspace", "", "")
-	worktree := fs.String("worktree", "", "")
-	client := fs.String("client-id", "", "")
-	access := fs.String("access", "", "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	key, err := discKey(pos, "discussion add-member")
-	if err != nil {
-		return err
-	}
-	var m discMember
-	err = e.do("discussion.member.add", map[string]any{"caller": caller(), "discussion": key, "name": *name, "agent": *agentName, "model": *model, "effort": *effort,
-		"workspace": *ws, "worktree": *worktree, "clientId": *client, "access": *access}, &m, func() {
-		fmt.Fprintf(e.out, "added %s (%s) as %s in %s\n", m.Name, m.Agent, m.ID, m.WorkspaceLabel)
-	})
-	// 加入的讨论里：房主没回应（可能已经加上了），或者这次已经在本机建了 worktree。用同一个请求 ID 重试：
-	// 加上了就拿回那个，不会加出两个；建好的 worktree 接着用
-	var re *rpc.Error
-	if errors.As(err, &re) && len(re.Data) > 0 {
-		var data struct {
-			ClientID string `json:"clientId"`
-			Unknown  bool   `json:"unknown"`
-			Worktree string `json:"worktree"`
-		}
-		if json.Unmarshal(re.Data, &data) == nil && data.ClientID != "" {
-			if data.Unknown {
-				fmt.Fprintln(e.errOut, "the host may already have added it.")
-			}
-			if data.Worktree != "" {
-				fmt.Fprintf(e.errOut, "worktree %s was already created on this computer for this add.\n", data.Worktree)
-			}
-			fmt.Fprintf(e.errOut, "retry the same command with --client-id %s so it is not added twice\n", data.ClientID)
-		}
-	}
-	return err
-}
-
 func cmdDiscussionUpdateMember(e *env, args []string) error {
 	fs := flag.NewFlagSet("discussion update-member", flag.ContinueOnError)
 	for _, f := range []string{"name", "agent", "model", "effort", "workspace", "worktree", "access"} {
@@ -336,20 +264,6 @@ func cmdDiscussionIsolate(e *env, args []string) error {
 	})
 }
 
-func cmdDiscussionRemoveMember(e *env, args []string) error {
-	fs := flag.NewFlagSet("discussion remove-member", flag.ContinueOnError)
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if err := need(pos, 1, "discussion remove-member"); err != nil {
-		return err
-	}
-	return e.do("discussion.member.remove", map[string]any{"caller": caller(), "member": pos[0]}, nil, func() {
-		fmt.Fprintf(e.out, "removed %s; its messages keep its name\n", pos[0])
-	})
-}
-
 func cmdDiscussionRestart(e *env, args []string) error {
 	fs := flag.NewFlagSet("discussion restart", flag.ContinueOnError)
 	fresh := fs.Bool("fresh", false, "clear saved native agent context without archiving the discussion")
@@ -385,8 +299,7 @@ func cmdDiscussionRestart(e *env, args []string) error {
 
 func cmdDiscussionPost(e *env, args []string) error {
 	fs := flag.NewFlagSet("discussion post", flag.ContinueOnError)
-	var to multiFlag
-	fs.Var(&to, "to", "")
+	to := fs.String("to", "", "")
 	mention := fs.String("mention", "", "")
 	quote := fs.String("quote", "", "")
 	client := fs.String("client-id", "", "")
@@ -399,14 +312,6 @@ func cmdDiscussionPost(e *env, args []string) error {
 	// 只发附件时可以没有正文
 	if err := need(pos, 1, "discussion post"); err != nil || len(pos) < 2 && len(attach) == 0 {
 		return need(pos, 2, "discussion post")
-	}
-	var targets []string
-	for _, raw := range to {
-		for _, part := range strings.Split(raw, ",") {
-			if part = strings.TrimSpace(part); part != "" {
-				targets = append(targets, part)
-			}
-		}
 	}
 	var atts []map[string]string
 	for _, a := range attach {
@@ -423,10 +328,8 @@ func cmdDiscussionPost(e *env, args []string) error {
 		Duplicate  bool
 	}
 	params := map[string]any{"discussion": pos[0], "body": strings.Join(pos[1:], " "), "mention": *mention, "quote": *quote, "clientId": *client, "attachments": atts, "caller": caller()}
-	if len(targets) == 1 {
-		params["target"] = targets[0]
-	} else if len(targets) > 1 {
-		params["targets"] = targets
+	if target := strings.TrimSpace(*to); target != "" {
+		params["target"] = target
 	}
 	return e.do("discussion.post", params, &r, func() {
 		if r.Duplicate {
@@ -517,32 +420,6 @@ func cmdDiscussionRead(e *env, args []string) error {
 		return err
 	}
 	return nil
-}
-
-// cmdDiscussionMention 是 worker 在自己的一轮里 @ 另一个成员。
-func cmdDiscussionMention(e *env, args []string) error {
-	fs := flag.NewFlagSet("discussion mention", flag.ContinueOnError)
-	exec := fs.String("execution", "", "")
-	to := fs.String("to", "", "")
-	body := fs.String("body", "", "")
-	bodyFile := fs.String("body-file", "", "")
-	if _, err := parse(fs, args); err != nil {
-		return err
-	}
-	if *bodyFile != "" {
-		text, err := readSpec("", *bodyFile)
-		if err != nil {
-			return err
-		}
-		*body = text
-	}
-	var r struct {
-		Message   discMsg
-		Execution *discExec
-	}
-	return e.do("discussion.mention", map[string]any{"execution": *exec, "to": *to, "body": *body, "caller": caller()}, &r, func() {
-		fmt.Fprintf(e.out, "sent to %s as message #%d; it replies in the discussion and you are not woken. Carry on and report your own request with posse task done\n", r.Message.TargetName, r.Message.Seq)
-	})
 }
 
 // cmdDiscussionSummarize 是 worker 在自己的一轮里保存讨论摘要。

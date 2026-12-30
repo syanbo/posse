@@ -53,7 +53,7 @@ func TestRenderContextAndStartMuLockOrderGuards(t *testing.T) {
 		}
 	}
 
-	for _, mustPure := range []string{"renderContext", "appendMentionedCollaborators"} {
+	for _, mustPure := range []string{"renderContext"} {
 		if _, ok := pkgFuncs[mustPure]; !ok {
 			t.Fatalf("%s must be a receiver-less pure function (not a *Daemon method)", mustPure)
 		}

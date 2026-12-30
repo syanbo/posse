@@ -109,8 +109,8 @@ func TestGroupChatVirtualWorkspaceFallbackAndMigration(t *testing.T) {
 	a.workspaces = nil
 	a.indexWorkspaces()
 	a.disc.list = []discSummary{
-		{Key: "peer/d_mirror", Title: "跨主机联调", Mirror: true, ProjectName: "Alice Mac", Status: "active"},
-		{Key: "peer/d_mirror2", Title: "联调记录二", Mirror: true, ProjectName: "Bob Mac", Status: "active"},
+		{Key: "peer/d_mirror", Title: "跨主机联调", ProjectName: "Alice Mac", Status: "active"},
+		{Key: "peer/d_mirror2", Title: "联调记录二", ProjectName: "Bob Mac", Status: "active"},
 	}
 	a.disc.d = &discDetail{key: "peer/d_mirror", info: a.disc.list[0], md: map[string][]mdBlock{}}
 	a.disc.details = map[string]*discDetail{
@@ -336,38 +336,6 @@ func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
 		{ID: "r_dup", Name: "Claude 方案", Description: "与群内成员同名，应去重", Agent: "claude"},
 	}
 
-	// 验证候选检索：应含群内成员与未入群的「安全审计」，不重复列同名「Claude 方案」
-	cands := atCandidatesWithRoles(a.disc.d, activeMembers(a.disc.d), a.roles.list, "")
-	var secCand *atCandidate
-	dupCount := 0
-	for i := range cands {
-		if cands[i].role != nil && cands[i].role.ID == "r_sec" {
-			secCand = &cands[i]
-		}
-		if cands[i].name() == "Claude 方案" {
-			dupCount++
-		}
-	}
-	if secCand == nil {
-		t.Fatal("global role r_sec missing from @ candidates")
-	}
-	if dupCount != 1 {
-		t.Fatalf("duplicate member/role candidate count = %d, want 1", dupCount)
-	}
-
-	// 句首无目标时选中全局角色：加入接收者 targets（发送即按需入群）
-	a.disc.targets = nil
-	out := a.pickAt("@安全", 0, "安全", *secCand)
-	if out != "" || !slices.Equal(a.disc.targets, []string{"r_sec"}) {
-		t.Fatalf("leading @ global role: out=%q targets=%v", out, a.disc.targets)
-	}
-
-	// 已有接单目标且在正文中间输入 @：保留 @安全审计 供自然语言编排
-	out = a.pickAt("先看方案再让 @安全 复查", 7, "安全", *secCand)
-	if out != "先看方案再让 @安全审计  复查" || !slices.Equal(a.disc.targets, []string{"r_sec"}) {
-		t.Fatalf("mid-body @ global role: out=%q targets=%v", out, a.disc.targets)
-	}
-
 	// 侧栏结构化飞书图标渲染、群聊卡片缩进及「群聊后台终端」行与会话行对齐
 	a.workspaces[0].Terminals = append(a.workspaces[0].Terminals, terminalInfo{
 		ID: "t_gc_align", WorkspaceID: a.workspaces[0].ID, Agent: "codex", Title: "Codex 审查", Running: true, AgentState: state("idle"),
@@ -488,14 +456,12 @@ func TestGroupChatSplitDualDraftIsolation(t *testing.T) {
 	// 在 A 中设置草稿与滚动位置
 	a.openDiscTab("fp/d_1")
 	a.disc.text = "A 的草稿"
-	a.disc.targets = []string{dA.members[0].ID}
 	dA.scrollState().ScrollTo(0, 120)
 	dA.follow = false
 
-	// 切到 B 并设置 B 自己的接收者与草稿
+	// 切到 B 并设置 B 自己的草稿
 	a.openDiscTab("fp/d_2")
 	a.disc.text = "B 的草稿"
-	a.disc.targets = []string{"mb_b1"}
 
 	// 同屏渲染左格 A（非焦点）与右格 B（焦点）
 	tt := newTester(func() {
@@ -507,9 +473,9 @@ func TestGroupChatSplitDualDraftIsolation(t *testing.T) {
 	for range 3 {
 		tt.Frame()
 	}
-	// B 的接收者与草稿绝不能被非焦点格 A 洗掉
-	if a.disc.sel != "fp/d_2" || a.disc.text != "B 的草稿" || !slices.Equal(a.disc.targets, []string{"mb_b1"}) {
-		t.Fatalf("focused group chat B draft corrupted by inactive pane A: sel=%q text=%q targets=%v", a.disc.sel, a.disc.text, a.disc.targets)
+	// B 的草稿绝不能被非焦点格 A 洗掉
+	if a.disc.sel != "fp/d_2" || a.disc.text != "B 的草稿" {
+		t.Fatalf("focused group chat B draft corrupted by inactive pane A: sel=%q text=%q", a.disc.sel, a.disc.text)
 	}
 	// 切回 A 时保留 A 的草稿与滚动偏移（不跳顶）
 	a.selectDiscussion("fp/d_1")
@@ -532,7 +498,6 @@ func TestPreviewGroupChatInWorkspace(t *testing.T) {
 		previewDiscussion(a)
 		a.disc.list[0].Lark = true
 		a.disc.list[1].Lark = true
-		a.disc.list[1].Shared = true
 		a.chatDir = "/Users/x/Chat"
 		for i := range a.workspaces {
 			if a.workspaces[i].Path == a.chatDir {
@@ -602,7 +567,6 @@ func TestPreviewGroupChatInWorkspace(t *testing.T) {
 		mp.openDiscTab("fp/d_1")
 		mp.disc.quote = ""
 		mp.disc.panel = true
-		mp.disc.targets = []string{"mb1", "mb2"}
 		now := time.Now()
 		s1, e1 := now.Add(-42*time.Second), now.Add(-14*time.Second)
 		s2 := now.Add(-18 * time.Second)

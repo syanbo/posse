@@ -686,8 +686,8 @@ func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff 
 	if err != nil {
 		return b, err
 	}
-	if disc.Status != store.DiscussionActive || disc.Mirror {
-		return b, errors.New("bound group chat is not an active local group chat")
+	if disc.Status != store.DiscussionActive {
+		return b, errors.New("bound discussion is not active")
 	}
 	var m store.Member
 	if targetBot != nil {
@@ -869,10 +869,9 @@ func (d *Daemon) revokeRemovedLarkCallers(prevBot, nextBot lark.BotConfig) {
 }
 
 // isSharedLarkDiscussion 精确判断某条飞书绑定所指的 Posse 讨论是否属于共享讨论：
-// 非飞书自动新建的专属讨论、配置显式绑定已有群聊、已开启局域网共享/含外部协作者、或存在其他活跃飞书绑定均视为共享讨论；
-// 飞书独占讨论内通过 @角色 拉入多个全局角色不改变其独占属性，/new 仍整群归档换新。
+// 非飞书自动新建的专属讨论、配置显式绑定已有会话或存在其他活跃飞书绑定均视为共享讨论。
 func (d *Daemon) isSharedLarkDiscussion(eff lark.BotConfig, b store.LarkBinding, disc store.Discussion, allBindings []store.LarkBinding) bool {
-	if eff.DiscussionKey != "" || disc.Shared || disc.Mirror {
+	if eff.DiscussionKey != "" {
 		return true
 	}
 	// 存量库升级前已存在的活跃绑定按原始 Feishu 自动创建描述兼容识别为独占

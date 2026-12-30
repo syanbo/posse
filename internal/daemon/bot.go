@@ -527,7 +527,7 @@ func (d *Daemon) propagateBot(ctx context.Context, bot store.Bot, prevName strin
 			continue
 		}
 		disc, derr := d.store.Discussion(m.Discussion)
-		if derr != nil || disc.Mirror || disc.Status != store.DiscussionActive {
+		if derr != nil || disc.Status != store.DiscussionActive {
 			continue
 		}
 		out, wait, aerr := d.applyBotToMember(m, bot)

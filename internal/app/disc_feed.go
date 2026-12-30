@@ -1308,7 +1308,6 @@ func (a *app) discBannerHash(roomKey string) uint64 {
 		return h
 	}
 	discHashBool(&h, d.writable())
-	discHashBool(&h, d.info.Mirror)
 	for _, mem := range activeMembers(d) {
 		if mem.Paused == "" {
 			continue

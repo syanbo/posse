@@ -36,7 +36,7 @@ func TestPhoneDiscussionCapabilityAndErrorData(t *testing.T) {
 	}
 	id = p.call("runtime.clientCapabilities.update", map[string]any{"capabilities": []string{"posse.discussions.v1"}})
 	p.next(id)
-	id = p.call("discussion.member.add", map[string]any{})
+	id = p.call("discussion.member.update", map[string]any{})
 	res = p.next(id)
 	e := res["error"].(map[string]any)
 	data := e["data"].(map[string]any)
@@ -100,7 +100,10 @@ func TestPhoneDiscussionWhitelistRoutesAllMethods(t *testing.T) {
 		}
 	}
 
-	for _, forbidden := range []string{"discussion.read", "discussion.ack", "discussion.pending", "discussion.attachments"} {
+	for _, forbidden := range []string{
+		"discussion.read", "discussion.ack", "discussion.pending", "discussion.attachments",
+		"discussion.create", "discussion.member.add", "discussion.member.remove", "discussion.mention",
+	} {
 		if IsDiscussionMethod(forbidden) {
 			t.Fatalf("worker-only method must not be in mobile whitelist: %s", forbidden)
 		}

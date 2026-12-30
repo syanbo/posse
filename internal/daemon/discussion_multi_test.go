@@ -12,41 +12,36 @@ import (
 	"posse/internal/term"
 )
 
-// 单条消息同时 @ 两位成员：共用同一目录时后一位自动 held；不同目录时并行启动；上下文都写出全部 @ 对象。
-func TestDiscussionMultiTargetDispatch(t *testing.T) {
-	d, w, disc := newDiscDaemon(t)
-	a := addMember(t, d, disc, "Alice", "claude")
-	b := addMember(t, d, disc, "Bob", "codex")
+// 两个独立单聊共用同一工作区目录时，后一个自动 held 等确认；切到不同目录时并行启动。
+func TestDiscussionSameDirConcurrentHoldAndParallelSeparateDir(t *testing.T) {
+	d, w, discA := newDiscDaemon(t)
+	discB := createTestDisc(t, d, "bot-b", w)
+	a := addMember(t, d, discA, "Alice", "claude")
+	b := addMember(t, d, discB, "Bob", "codex")
 
-	// 共用同一工作区目录：同时 @ Alice 和 Bob，Alice 启动，Bob 进入 held
-	r := call(t, d.discPost, map[string]any{
-		"discussion": disc.Key,
-		"body":       "evaluate together",
-		"targets":    []string{a.ID, b.ID},
-		"clientId":   "c-same-dir",
-	}).(discPostResult)
-	if len(r.Executions) != 2 || len(r.Message.TargetList()) != 2 {
-		t.Fatalf("multi post result: %+v", r)
-	}
-	xa := waitExec(t, d, r.Executions[0].ID, store.ExecRunning)
-	xb := waitExec(t, d, r.Executions[1].ID, store.ExecHeld)
+	// 共用同一工作区目录：Alice 先启动，Bob 进入 held
+	ra := postTo(t, d, discA, "evaluate A", a.ID, "c-same-dir-a")
+	xa := waitExec(t, d, ra.Execution.ID, store.ExecRunning)
+	rb := postTo(t, d, discB, "evaluate B", b.ID, "c-same-dir-b")
+	xb := waitExec(t, d, rb.Execution.ID, store.ExecHeld)
 	if !strings.HasPrefix(xb.Reason, "concurrent:") {
 		t.Fatalf("expected concurrent hold, got %q", xb.Reason)
 	}
 
-	// 读取 Alice 的上下文：头里同时标注 @Alice, @Bob
+	// 读取 Alice 的上下文
 	page := call(t, d.discRead, map[string]any{"execution": xa.ID, "caller": xa.Worker}).(store.ContextPage)
-	if !strings.Contains(page.Text, "to @Alice, @Bob") {
-		t.Fatalf("expected both targets in context, got:\n%s", page.Text)
+	if !strings.Contains(page.Text, "to @Alice") {
+		t.Fatalf("expected target in context, got:\n%s", page.Text)
 	}
 
-	// 不同目录（新建独立目录工作区给 Bob）：两者并行进入 running
+	// 不同目录（新建独立目录工作区给 Carol）：两者并行进入 running
 	dir2 := t.TempDir()
 	w2 := store.Workspace{ID: store.NewID("w_"), ProjectID: w.ProjectID, Name: "other", Path: dir2, Kind: "folder", CreatedAt: time.Now()}
 	if err := d.store.AddWorkspace(w2); err != nil {
 		t.Fatal(err)
 	}
-	c := call(t, d.discMemberAdd, map[string]any{"discussion": disc.Key, "name": "Carol", "agent": "codex", "workspace": w2.ID}).(store.Member)
+	discC := createTestDisc(t, d, "bot-c", w2)
+	c := addMemberWith(t, d, discC, store.Member{Name: "Carol", Agent: "codex", WorkspaceID: w2.ID})
 	// 先把 Alice 汇报完成、Bob 取消，清空占用
 	call(t, d.discAck, map[string]any{"execution": xa.ID, "from": 0, "to": page.Total, "caller": xa.Worker})
 	call(t, d.taskDone, map[string]any{"task": xa.TaskID, "execution": xa.ID, "body": "alice done", "caller": xa.Worker})
@@ -56,17 +51,10 @@ func TestDiscussionMultiTargetDispatch(t *testing.T) {
 		d.setAgent(s, term.AgentState{Status: agent.StatusIdle})
 	}
 
-	r2 := call(t, d.discPost, map[string]any{
-		"discussion": disc.Key,
-		"body":       "parallel run",
-		"targets":    []string{a.ID, c.ID},
-		"clientId":   "c-parallel",
-	}).(discPostResult)
-	if len(r2.Executions) != 2 {
-		t.Fatalf("expected 2 executions, got %d", len(r2.Executions))
-	}
-	waitExec(t, d, r2.Executions[0].ID, store.ExecRunning)
-	waitExec(t, d, r2.Executions[1].ID, store.ExecRunning)
+	rA2 := postTo(t, d, discA, "parallel run A", a.ID, "c-parallel-a")
+	rC2 := postTo(t, d, discC, "parallel run C", c.ID, "c-parallel-c")
+	waitExec(t, d, rA2.Execution.ID, store.ExecRunning)
+	waitExec(t, d, rC2.Execution.ID, store.ExecRunning)
 }
 
 // 实时进度（discView.Progress）和按轮次切分的过程摘要（discussion.execution.trace）。

@@ -31,7 +31,7 @@ var nativeReplyRetryWaits = []time.Duration{
 // 而是直接把用户消息注入正常 PTY，由原生会话日志 + 屏幕实时草稿 + 空闲回收/--resume 懒恢复驱动）。
 // 多人群聊与镜像讨论继续保留 posse task 协议。
 func (d *Daemon) isNativeBotSession(disc store.Discussion, m store.Member) bool {
-	if disc.Mirror || m.RemovedAt != nil {
+	if m.RemovedAt != nil {
 		return false
 	}
 	if !slices.Contains(agent.Known, agent.NormalizeName(m.Agent)) {
@@ -40,8 +40,8 @@ func (d *Daemon) isNativeBotSession(disc store.Discussion, m store.Member) bool 
 	if disc.BotID != "" {
 		return true
 	}
-	// 单机器人飞书会话（非小队、仅 1 名活跃机器人成员）同样走原生会话驱动，支持静默 NO_REPLY 与流式草稿。
-	if m.BotID == "" || disc.SquadMode != "" || d.store == nil {
+	// 单机器人飞书会话（仅 1 名活跃机器人成员）同样走原生会话驱动，支持静默 NO_REPLY 与流式草稿。
+	if m.BotID == "" || d.store == nil {
 		return false
 	}
 	if bindings, err := d.store.LarkBindingsByDiscussion(disc.Key); err != nil || len(bindings) == 0 {

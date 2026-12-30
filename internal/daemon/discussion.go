@@ -29,7 +29,6 @@ import (
 	"posse/internal/nativechat"
 	"posse/internal/rpc"
 	"posse/internal/store"
-	"posse/internal/userprofile"
 )
 
 const (
@@ -573,8 +572,6 @@ func discWorkerPrompt(disc store.Discussion, m store.Member, t store.Task, x sto
 	b.WriteString("  Ask the user and wait; the command prints the answer. When the answer is one of a few options, pass each as --choice: the user answers with one click (they can still type something else). Add --multi when the user may pick multiple options (and optionally add a note) in one submit, instead of creating combination choices. It waits up to 9 minutes, so give your shell tool a 10-minute timeout; if it times out, run the command it prints to keep waiting.\n\n")
 	fmt.Fprintf(&b, "posse discussion summarize --execution %s --body-file <file>\n", x.ID)
 	fmt.Fprintf(&b, "  Only when the request asks you to summarize the discussion: save the summary (Markdown, at most %d bytes) so that later requests start from it instead of the whole history. Keep decisions, open questions and who is doing what; then report with posse task done as usual.\n\n", store.MaxSummary)
-	fmt.Fprintf(&b, "posse discussion mention --execution %s --to \"<member name>\" --body-file <file>\n", x.ID)
-	fmt.Fprintf(&b, "  Hand part of the work to another member: it gets your message as a request and replies in the discussion. You are not woken when it replies; if you need its result, ask it to mention you back. Only for work that member is better placed to do, never to acknowledge or chat: a request can be passed along at most %d times before the user has to step in.\n\n", store.MaxChainDepth)
 	fmt.Fprintf(&b, "posse task check %s --execution %s\n", t.ID, x.ID)
 	b.WriteString("  Read notes the user sent during this round.\n\n")
 	fmt.Fprintf(&b, "posse task done %s --execution %s --body-file <file> [--summary \"<one line>\"] [--report <file>] [--action \"<label>\"]... [--failed]\n", t.ID, x.ID)
@@ -723,10 +720,6 @@ func renderContext(src store.ContextSource) (string, []store.ContextEnd) {
 		b.WriteString("\n")
 	}
 	b.WriteString("\n## Current request (to you)\n")
-	if src.Request.Kind == store.DiscDelegate {
-		fmt.Fprintf(&b, "This request comes from the member %s, not from the user. Reply as usual; if %s has to act on your result, hand it back with posse discussion mention.\n",
-			src.Request.AuthorName, src.Request.AuthorName)
-	}
 	if len(src.More) > 0 {
 		fmt.Fprintf(&b, "The same person sent %d requests in a row; they are merged into this one round. Handle all of them, in order, and answer them together in your one reply.\n", len(src.More)+1)
 	}
@@ -798,7 +791,6 @@ func renderContext(src store.ContextSource) (string, []store.ContextEnd) {
 			write(m)
 		}
 	}
-	appendMentionedCollaborators(&b, src)
 	b.WriteString("\n## End of context\n")
 	fmt.Fprintf(&b, "Report this request with: posse task done <task> --execution %s --body-file <file>\n", src.Exec.ID)
 	return b.String(), ends
@@ -1283,93 +1275,6 @@ func (d *Daemon) discussion(sel string) (store.Discussion, error) {
 		return disc, rpc.Errorf(rpc.CodeNotFound, "discussion %s not found", sel)
 	}
 	return disc, err
-}
-
-type discCreateParams struct {
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Project     string `json:"project"`
-	Workspace   string `json:"workspace"`
-	Worktree    string `json:"worktree"`
-	Base        string `json:"base"`
-	// ClientID 是这次新建的请求 ID：应答丢了用同一个 ID 重试不会建出两个
-	ClientID string `json:"clientId"`
-}
-
-func (d *Daemon) discCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discCreateParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := d.userOnly(raw); err != nil {
-		return nil, err
-	}
-	if err := d.rejectReadOnlyBotMutation(ctx, ""); err != nil {
-		return nil, err
-	}
-	if p.Title = strings.TrimSpace(p.Title); p.Title == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "title required")
-	}
-	if len(p.ClientID) > 100 {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "clientId too long")
-	}
-	if p.ClientID != "" {
-		existing, err := d.store.DiscussionByClientID(p.ClientID)
-		if err == nil {
-			return existing, nil
-		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return nil, err
-		}
-	}
-	var proj store.Project
-	var ws store.Workspace
-	var err error
-	if p.Workspace != "" {
-		if ws, err = d.workspace(p.Workspace); err != nil {
-			return nil, err
-		}
-		if proj, err = d.store.FindProject(ws.ProjectID); err != nil {
-			return nil, err
-		}
-	} else {
-		if proj, err = d.project(p.Project); err != nil {
-			return nil, err
-		}
-	}
-	id, err := d.identity()
-	if err != nil {
-		return nil, err
-	}
-	if wt := strings.TrimSpace(p.Worktree); wt != "" {
-		if proj.Kind != "git" {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "project %s is not a git repository; pick an existing workspace", proj.Name)
-		}
-		base := strings.TrimSpace(p.Base)
-		if base == "" && ws.Kind == "worktree" {
-			base = ws.Branch
-		}
-		ws, _, err = d.createWorkspace(ctx, proj, workspaceCreateParams{Name: wt, Mode: "worktree", Base: base})
-		if err != nil {
-			return nil, err
-		}
-	}
-	for range 3 {
-		local := userprofile.NewDiscussionID()
-		disc := store.Discussion{Key: userprofile.RoomKey(id.ID, local), Host: id.ID, LocalID: local, Title: p.Title, Description: strings.TrimSpace(p.Description),
-			ProjectID: proj.ID, ProjectName: proj.Name, ProjectPath: proj.Path, WorkspaceID: ws.ID, CreatedAt: time.Now()}
-		var key string
-		key, err = d.store.CreateDiscussion(disc, p.ClientID)
-		if errors.Is(err, store.ErrConflict) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		d.taskNotify()
-		return d.store.Discussion(key)
-	}
-	return nil, discError(err)
 }
 
 // discPendingPermsByKey 按讨论 key 汇总本机活跃 worker 上挂起等待裁决的工具权限数。
@@ -1999,19 +1904,13 @@ type discMemberParams struct {
 	Sandbox    string `json:"sandbox,omitempty"` // 可选："" 继承/派生 | "readonly" | "workspace" | "host"
 }
 
-// memberAccess 保留接口兼容：局域网协作下线后仅区分个人/全体。
+// memberAccess 保留接口兼容：仅区分个人/全体。
 func (d *Daemon) memberAccess(disc store.Discussion, sel, owner string) (string, error) {
 	sel = strings.TrimSpace(sel)
 	if sel == store.AccessAll {
 		return store.AccessAll, nil
 	}
 	return "", nil
-}
-
-// addWorkspace 定位或创建成员执行工作区。
-func (d *Daemon) addWorkspace(ctx context.Context, disc store.Discussion, p discMemberParams) (w store.Workspace, tree string, err error) {
-	w, err = d.memberWorkspace(ctx, disc, p)
-	return w, strings.TrimSpace(p.Worktree), err
 }
 
 // memberWorkspace 定下成员的执行工作区：要新建 worktree 时在讨论的项目里建。
@@ -2058,102 +1957,6 @@ func (d *Daemon) checkMemberAgent(name string) error {
 		return rpc.Errorf(rpc.CodeBadRequest, "%s is not installed on this Mac", name)
 	}
 	return d.checkEnabled(name)
-}
-
-func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discMemberParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := d.userOnly(raw); err != nil {
-		return nil, err
-	}
-	if err := d.rejectReadOnlyBotMutation(ctx, ""); err != nil {
-		return nil, err
-	}
-	disc, err := d.discussion(p.Discussion)
-	if err != nil {
-		return nil, err
-	}
-	if disc.Status != store.DiscussionActive {
-		return nil, discError(store.ErrArchived)
-	}
-	// 若指定了全局机器人 ID，用机器人库补齐未显式传入的字段
-	if p.BotID = strings.TrimSpace(p.BotID); p.BotID != "" {
-		bot, rerr := d.store.FindBot(p.BotID)
-		if rerr != nil {
-			if errors.Is(rerr, store.ErrNotFound) {
-				return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", p.BotID)
-			}
-			return nil, rerr
-		}
-		p.BotID = bot.ID
-		if strings.TrimSpace(p.Name) == "" {
-			p.Name = bot.Name
-		}
-		if strings.TrimSpace(p.Agent) == "" {
-			p.Agent = bot.Agent
-		}
-		if strings.TrimSpace(p.Model) == "" && p.Agent == bot.Agent {
-			p.Model = bot.Model
-		}
-		if strings.TrimSpace(p.Effort) == "" && p.Agent == bot.Agent {
-			p.Effort = bot.Effort
-		}
-		if strings.TrimSpace(p.Permission) == "" {
-			p.Permission = bot.Permission
-		}
-		if strings.TrimSpace(p.Sandbox) == "" {
-			p.Sandbox = bot.Sandbox
-		}
-		if strings.TrimSpace(p.Workspace) == "" && strings.TrimSpace(p.Worktree) == "" && bot.DefaultWorkspaceID != "" {
-			if w, werr := d.store.Workspace(bot.DefaultWorkspaceID); werr == nil && (disc.Mirror || w.ProjectID == disc.ProjectID) {
-				p.Workspace = w.ID
-			}
-		}
-	}
-	if strings.TrimSpace(p.Agent) == "" {
-		if picked, perr := d.pickDefaultMemberAgent(); perr == nil {
-			p.Agent = picked
-		}
-	}
-	p.Permission = normalizeMemberPermission(p.Permission)
-	p.Sandbox = strings.ToLower(strings.TrimSpace(p.Sandbox))
-	if err := agent.ValidatePermissionSandbox(p.Permission, p.Sandbox); err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
-	}
-	if p.Permission == store.BotPermSkip {
-		if err := d.deskRejectTerminalPeer(ctx, "discussion.member.add (permission=skip)"); err != nil {
-			return nil, err
-		}
-	}
-	if p.Name = strings.TrimSpace(p.Name); p.Name == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "name required")
-	}
-	if err := d.checkMemberAgent(p.Agent); err != nil {
-		return nil, err
-	}
-	self, err := d.identity()
-	if err != nil {
-		return nil, err
-	}
-	access, err := d.memberAccess(disc, p.Access, self.ID)
-	if err != nil {
-		return nil, err
-	}
-	w, _, err := d.addWorkspace(ctx, disc, p)
-	if err != nil {
-		return nil, err
-	}
-	m := store.Member{ID: store.NewID("dmb_") + store.NewID(""), Discussion: disc.Key, Name: p.Name, Agent: p.Agent,
-		Model: p.Model, Effort: p.Effort, WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), CreatedAt: time.Now(), Owner: self.ID, Access: access,
-		BotID: p.BotID, Permission: p.Permission, Sandbox: p.Sandbox}
-	memberID, _, err := d.store.AddMemberOnce(m, p.ClientID)
-	if err != nil {
-		return nil, discError(err)
-	}
-	d.taskNotify()
-	return d.store.Member(memberID)
 }
 
 func (d *Daemon) memberSel(id string) (store.Member, error) {
@@ -2296,37 +2099,6 @@ func (d *Daemon) closeDiscWorker(taskID, worker string) {
 	d.taskNotify()
 }
 
-func (d *Daemon) discMemberRemove(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discMemberParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := d.userOnly(raw); err != nil {
-		return nil, err
-	}
-	if err := d.rejectReadOnlyBotMutation(ctx, ""); err != nil {
-		return nil, err
-	}
-	cur, err := d.memberSel(p.Member)
-	if err != nil {
-		return nil, err
-	}
-	if !d.mine(cur.Owner) {
-		return nil, notYours(cur.Name)
-	}
-	_, finish, err := d.beginWorkspaceOperation(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer finish()
-	old, err := d.store.RemoveMember(p.Member, time.Now())
-	if err != nil {
-		return nil, discError(err)
-	}
-	d.closeDiscWorker(old.TaskID, old.Worker)
-	return map[string]string{"removed": old.ID}, nil
-}
-
 // discMemberRestart 是「重新启动并继续」：关掉不在了的（或卡住的）worker，恢复队列，下一轮新开 worker。
 // 传入 fresh=true 时原地清空该成员的原生会话上下文（不归档讨论）。
 func (d *Daemon) discMemberRestart(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -2391,9 +2163,6 @@ func (d *Daemon) discRestartSession(ctx context.Context, raw json.RawMessage) (a
 		err       error
 	)
 	localOwner := func(dsk store.Discussion, owner string) bool {
-		if dsk.Mirror {
-			return false
-		}
 		return d.mine(owner) || (dsk.Host != "" && owner == dsk.Host)
 	}
 	if memSel != "" {
@@ -2422,9 +2191,6 @@ func (d *Daemon) discRestartSession(ctx context.Context, raw json.RawMessage) (a
 		disc, err = d.discussion(discSel)
 		if err != nil {
 			return nil, err
-		}
-		if disc.Mirror {
-			return nil, notYours(disc.Title)
 		}
 		members, merr := d.store.Members(disc.Key)
 		if merr != nil {
@@ -2493,10 +2259,9 @@ type discPostParams struct {
 	Discussion  string         `json:"discussion"`
 	Body        string         `json:"body"`
 	Quote       string         `json:"quote"`
-	Target      string         `json:"target"`  // @ 的成员 ID（单目标兼容）
-	Targets     []string       `json:"targets"` // @ 的成员 ID / 全局机器人 ID 列表（多目标并行派发）
-	BotIDs      []string       `json:"botIds"`  // 可选：显式按需拉入群并派发的全局机器人 ID 列表
-	Mention     string         `json:"mention"` // @ 的人（指纹）：只提醒，不触发他的 Agent
+	Target      string         `json:"target"`  // 可选：目标成员 ID 或名字（留空默认路由给当前会话绑定机器人）
+	Targets     []string       `json:"targets"` // 兼容旧客户端：仅取首个已入群成员，不再多目标派发或拉入其他机器人
+	Mention     string         `json:"mention"`
 	ClientID    string         `json:"clientId"`
 	Attachments []discAttachIn `json:"attachments"`
 	SyncToLark  bool           `json:"syncToLark,omitempty"` // 群聊中显式同步发往飞书群（单聊默认双向同步）
@@ -2551,53 +2316,31 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 		}
 	}
 	p.Mention = ""
-	rawTargets := append([]string(nil), p.Targets...)
-	if len(rawTargets) == 0 && p.Target != "" {
-		rawTargets = []string{p.Target}
+	rawTarget := strings.TrimSpace(p.Target)
+	if rawTarget == "" {
+		for _, t := range p.Targets {
+			if t = strings.TrimSpace(t); t != "" {
+				rawTarget = t
+				break
+			}
+		}
 	}
 	var targetIDs []string
-	for _, rawTarget := range rawTargets {
-		if strings.TrimSpace(rawTarget) == "" {
-			continue
-		}
-		// 成员可以写 ID 或名字（CLI 的 --to），未入群但命中全局机器人库时按需自动入群
-		t, err := d.resolveMemberOrBot(ctx, disc, rawTarget, "")
+	if rawTarget != "" {
+		// 仅匹配当前会话内已有成员，不再通过 @ 自动拉入其他全局机器人。
+		t, err := d.findMember(disc, rawTarget, "")
 		if err != nil {
 			return nil, err
 		}
-		if !slices.Contains(targetIDs, t.ID) {
-			targetIDs = append(targetIDs, t.ID)
-		}
+		targetIDs = []string{t.ID}
 	}
-	for _, bid := range p.BotIDs {
-		if bid = strings.TrimSpace(bid); bid == "" {
-			continue
-		}
-		bot, rerr := d.store.FindBot(bid)
-		if rerr != nil {
-			if errors.Is(rerr, store.ErrNotFound) {
-				return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", bid)
-			}
-			return nil, rerr
-		}
-		m, aerr := d.ensureBotMember(ctx, disc, bot)
-		if aerr != nil {
-			return nil, aerr
-		}
-		if !slices.Contains(targetIDs, m.ID) {
-			targetIDs = append(targetIDs, m.ID)
-		}
-	}
-	if len(targetIDs) == 0 && p.Mention == "" {
-		// 1:1 机器人直聊与单机器人飞书会话无需显式 @，直接路由给会话内唯一机器人
+	if len(targetIDs) == 0 {
+		// 1:1 机器人直聊与飞书会话无需显式 @，直接路由给会话绑定的主机器人。
 		if tid, err := d.defaultDirectBotTarget(ctx, disc); err != nil {
 			return nil, err
 		} else if tid != "" {
 			targetIDs = []string{tid}
 		}
-	}
-	if len(targetIDs) > store.MaxTargets {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "at most %d agents per message", store.MaxTargets)
 	}
 	p.Targets = targetIDs
 	if len(targetIDs) > 0 {
@@ -2673,14 +2416,14 @@ func autoBotChatTitle(body string) string {
 	return line
 }
 
-// defaultDirectBotTarget 为 1:1 机器人直聊或单机器人飞书会话解析默认接收成员 ID，
-// 让用户在直聊中直接发送消息即可触发回复，无需每次手动 @。普通多人群聊返回空串。
+// defaultDirectBotTarget 为 1:1 机器人直聊或飞书会话解析默认接收成员 ID，
+// 让用户在对话中直接发送消息即可触发主机器人回复，无需每次手动 @。
 func (d *Daemon) defaultDirectBotTarget(ctx context.Context, disc store.Discussion) (string, error) {
+	var larkBindings []store.LarkBinding
 	isLark := disc.Lark
-	if !isLark && disc.BotID == "" {
-		if bindings, berr := d.store.LarkBindingsByDiscussion(disc.Key); berr == nil && len(bindings) > 0 {
-			isLark = true
-		}
+	if bindings, berr := d.store.LarkBindingsByDiscussion(disc.Key); berr == nil && len(bindings) > 0 {
+		larkBindings = bindings
+		isLark = true
 	}
 	if disc.BotID == "" && !isLark {
 		return "", nil
@@ -2708,6 +2451,16 @@ func (d *Daemon) defaultDirectBotTarget(ctx context.Context, disc store.Discussi
 				return "", aerr
 			}
 			return m.ID, nil
+		}
+	}
+	for _, lb := range larkBindings {
+		if lb.MemberID == "" {
+			continue
+		}
+		for _, m := range active {
+			if m.ID == lb.MemberID {
+				return m.ID, nil
+			}
 		}
 	}
 	if len(active) == 1 {
@@ -3357,79 +3110,7 @@ func (d *Daemon) discAttachments(ctx context.Context, raw json.RawMessage) (any,
 
 // --- 成员 @ 成员
 
-type discMentionParams struct {
-	Execution string `json:"execution"`
-	To        string `json:"to"` // 成员的名字或 ID
-	Body      string `json:"body"`
-	Caller    string `json:"caller"`
-}
-
-// discMention 是成员在自己的一轮里 @ 另一个成员：消息署它的名字，为对方排一轮。
-// 能 @ 谁按它的拥有者算（自己的，和别人放开给拥有者的）；从用户那条请求算起转的层数有上限（store.MaxChainDepth）。
-func (d *Daemon) discMention(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discMentionParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if p.Execution == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "pass --execution <id>: a member mentions another member during its own request")
-	}
-	x, err := d.execSel(p.Execution)
-	if err != nil {
-		return nil, err
-	}
-	caller, _, err := d.resolveAuthoritativeCaller(ctx, p.Caller)
-	if err != nil {
-		return nil, err
-	}
-	if err := authorizeExecWorker(x, caller); err != nil {
-		return nil, err
-	}
-	switch {
-	case !store.ExecActive(x.State):
-		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is %s; find your current request with: posse discussion pending", x.ID, x.State)
-	case x.Acked < x.ContextLen:
-		return nil, rpc.Errorf(rpc.CodeConflict, "you have not read the whole request yet; run: posse discussion read --execution %s", x.ID)
-	}
-	body := strings.TrimSpace(p.Body)
-	switch {
-	case body == "":
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "message text required: pass --body-file <file> or --body <text>")
-	case len(body) > discMaxBody:
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "message is longer than %d KiB; put the detail in a file and name its path", discMaxBody>>10)
-	case !utf8.ValidString(body):
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "message is not valid UTF-8")
-	}
-	disc, err := d.store.Discussion(x.Discussion)
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(p.To) == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "pass --to <member name>")
-	}
-	target, err := d.resolveMemberOrBot(ctx, disc, p.To, x.Member)
-	if err != nil {
-		return nil, err
-	}
-	// 外部发起的轮次严禁通过成员互 @ 转手给非只读成员（如 skip / ask），防信任级别绕过提权。
-	if x.Trust == store.TrustExternal && target.Permission != store.BotPermReadOnly {
-		return nil, rpc.Errorf(rpc.CodePermissionDenied, "external execution cannot mention non-readonly member %q", target.Name)
-	}
-	// 请求 ID 按这一轮、对象和正文固定：响应丢了重跑同一条命令认回已经发出的那条
-	clientID := "dg-" + x.ID + "-" + target.ID
-	m, nx, dup, err := d.store.PostMessage(store.PostInput{Discussion: disc.Key, ClientID: clientID, Body: body, Target: target.ID, From: x.ID, At: time.Now()})
-	if err != nil {
-		if errors.Is(err, store.ErrNotOwner) {
-			return nil, notYours(target.Name)
-		}
-		return nil, discError(err)
-	}
-	d.taskNotify()
-	d.discKick()
-	return discPostResult{Message: m, Execution: nx, Duplicate: dup}, nil
-}
-
-// findMember 按 ID 或名字（不分大小写，可以带 @）找讨论里还在的成员；skip 是不算在内的成员（@ 别人时是自己）。
+// findMember 按 ID 或名字（不分大小写，可以带 @）找讨论里还在的成员。
 // 找不到时列出有哪些成员，重名时要求用 ID。
 func (d *Daemon) findMember(disc store.Discussion, sel, skip string) (store.Member, error) {
 	sel = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(sel), "@"))

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -113,7 +112,7 @@ func discTester(t *testing.T, extra ...map[string]rpc.Handler) (*app, *ui.Tester
 	a := previewApp(t)
 	previewDiscussion(a)
 	a.c = c
-	a.disc.targets, a.disc.quote, a.disc.panel = nil, "", false
+	a.disc.quote, a.disc.panel = "", false
 	// 成员现在的名字和历史消息里的 @ 快照不同，菜单项和消息上的标签分得开
 	a.disc.d.members[1].Name = "Codex 复核"
 	// 暂停的成员还有一条排队的请求：输入框上面给「重新启动并继续」
@@ -384,27 +383,20 @@ func TestDiscussionPanelResize(t *testing.T) {
 	drag(2, 50, current-50)
 }
 
-// 选接收者、打字、⌘↩ 发送：发出的请求带着成员 ID 和客户端请求 ID；发送失败重试沿用同一个 ID。
+// 单机器人直聊直接打字、⌘↩ 发送：发出的请求自动带着绑定成员 ID 和客户端请求 ID；发送后清空草稿。
 func TestDiscussionComposerSendsToMember(t *testing.T) {
 	a, tt, f := discTester(t)
-	if err := tt.Click("所有人"); err != nil {
-		t.Fatal(err)
-	}
+	a.disc.d.info.BotID = "bot_claude"
+	a.disc.d.members[0].BotID = "bot_claude"
+	a.markDiscDirty()
 	tt.Frame()
-	if err := tt.Click("@Codex 复核"); err != nil {
-		t.Fatalf("recipient menu: %v; texts %v", err, tt.Texts())
-	}
-	tt.Frame()
-	if !slices.Equal(a.disc.targets, []string{"mb2"}) {
-		t.Fatalf("targets %v", a.disc.targets)
-	}
-	if err := tt.Click("给 Codex 复核 的请求（↩ 发送，⇧↩ 换行）"); err != nil {
+	if err := tt.Click("给 Claude 方案 的请求（↩ 发送，⇧↩ 换行）"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("请复核方案")
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	p := waitCall(t, tt, f, "discussion.post")
-	if p["target"] != "mb2" || p["body"] != "请复核方案" || p["discussion"] != "fp/d_1" || p["clientId"] == "" {
+	if p["target"] != "mb1" || p["body"] != "请复核方案" || p["discussion"] != "fp/d_1" || p["clientId"] == "" {
 		t.Fatalf("post params %+v", p)
 	}
 	until(t, tt, "draft cleared after send", func() bool {
@@ -894,50 +886,25 @@ func TestRemovePasted(t *testing.T) {
 }
 
 // 在输入框里打 @ 弹出候选：上下选、回车选中自己的 Agent，@ 和打的字从正文里去掉、接收者换成它；Esc 关掉后不再弹。
-func TestDiscussionAtSuggestions(t *testing.T) {
+// 输入框输入 @ 不再弹出跨机器人/多成员候选菜单，保留原文发送。
+func TestDiscussionAtStaysPlainText(t *testing.T) {
 	a, tt, f := discTester(t)
-	if err := tt.Click("消息（↩ 发送，⇧↩ 换行）"); err != nil {
+	a.disc.d.info.BotID = "bot_claude"
+	a.disc.d.members[0].BotID = "bot_claude"
+	a.markDiscDirty()
+	tt.Frame()
+	if err := tt.Click("给 Claude 方案 的请求（↩ 发送，⇧↩ 换行）"); err != nil {
 		t.Fatal(err)
 	}
-	// 候选弹出来时名字比平时多出现一次
-	base := map[string]int{"Claude 方案": countText(tt, "Claude 方案"), "Codex 复核": countText(tt, "Codex 复核")}
-	tt.Type("请 @co")
+	base := countText(tt, "Codex 复核")
+	tt.Type("请 @co 看下")
 	tt.Frame()
-	if countText(tt, "Codex 复核") != base["Codex 复核"]+1 || countText(tt, "Claude 方案") != base["Claude 方案"] {
-		t.Fatalf("suggestions after @co: %v", tt.Texts())
+	if countText(tt, "Codex 复核") != base {
+		t.Fatalf("unexpected @ candidate popup rendered: %v", tt.Texts())
 	}
-	tt.Key(0, ui.KeyEnter)
-	for range 3 {
-		tt.Frame()
-	}
-	if !slices.Equal(a.disc.targets, []string{"mb2"}) || a.disc.text != "请 " {
-		t.Fatalf("after pick: targets %v text %q", a.disc.targets, a.disc.text)
-	}
-	tt.Type("看下")
 	tt.Key(ui.Cmd, ui.KeyEnter)
-	if p := waitCall(t, tt, f, "discussion.post"); p["target"] != "mb2" || p["body"] != "请 看下" {
+	if p := waitCall(t, tt, f, "discussion.post"); p["target"] != "mb1" || p["body"] != "请 @co 看下" {
 		t.Fatalf("post params %+v", p)
-	}
-	for range 3 {
-		a.runPending()
-		tt.Frame()
-	}
-	// Esc 关掉这一次 @，接着打字也不再弹；新打一个 @ 又弹
-	tt.Type("@")
-	tt.Frame()
-	if countText(tt, "Claude 方案") != base["Claude 方案"]+1 {
-		t.Fatalf("suggestions after @: %v", tt.Texts())
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Type("c")
-	tt.Frame()
-	if countText(tt, "Claude 方案") != base["Claude 方案"] {
-		t.Fatal("suggestions reopened after Esc")
-	}
-	tt.Type(" @")
-	tt.Frame()
-	if countText(tt, "Claude 方案") != base["Claude 方案"]+1 {
-		t.Fatalf("suggestions after new @: %v", tt.Texts())
 	}
 }
 
@@ -965,35 +932,9 @@ func TestDiscussionSwitchWithPanelOpen(t *testing.T) {
 	}
 }
 
-// 连续打 @ 追加多个成员，发送时带上 targets；引用成员消息自动预选、取消引用恢复。
-func TestDiscussionMultiTargetAndQuoteAutoSelect(t *testing.T) {
-	a, tt, f := discTester(t)
-	if err := tt.Click("消息（↩ 发送，⇧↩ 换行）"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("@Claude")
-	tt.Frame()
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	tt.Type("@Codex")
-	tt.Frame()
-	tt.Key(0, ui.KeyEnter)
-	for range 3 {
-		tt.Frame()
-	}
-	if !slices.Equal(a.disc.targets, []string{"mb1", "mb2"}) {
-		t.Fatalf("expected two targets, got %v", a.disc.targets)
-	}
-	tt.Type("一起评估")
-	tt.Key(ui.Cmd, ui.KeyEnter)
-	p := waitCall(t, tt, f, "discussion.post")
-	gotTargets, _ := p["targets"].([]any)
-	if len(gotTargets) != 2 || gotTargets[0] != "mb1" || gotTargets[1] != "mb2" {
-		t.Fatalf("post targets %+v", p)
-	}
-
-	// 清空接收者后引用成员回复：自动预选该成员；取消引用时自动撤回
-	a.disc.clearRecipients()
+// 引用消息设置 quote，取消引用清空 quote。
+func TestDiscussionQuoteSetAndClear(t *testing.T) {
+	a, _, _ := discTester(t)
 	var replyMsg discMessage
 	for _, msg := range a.disc.d.msgs {
 		if msg.Kind == "reply" && msg.AuthorMember == "mb1" {
@@ -1002,20 +943,12 @@ func TestDiscussionMultiTargetAndQuoteAutoSelect(t *testing.T) {
 		}
 	}
 	a.quoteDiscMessage(a.disc.d, replyMsg)
-	if !slices.Equal(a.disc.targets, []string{"mb1"}) || a.disc.autoTarget != "mb1" {
-		t.Fatalf("quote auto-select failed: targets=%v auto=%q", a.disc.targets, a.disc.autoTarget)
+	if a.disc.quote != replyMsg.ID {
+		t.Fatalf("quote = %q, want %q", a.disc.quote, replyMsg.ID)
 	}
 	a.clearDiscQuote()
-	if len(a.disc.targets) != 0 || a.disc.autoTarget != "" {
-		t.Fatalf("clear quote did not clear auto target: targets=%v auto=%q", a.disc.targets, a.disc.autoTarget)
-	}
-
-	// 如果用户手动追加了其他成员，取消引用时保留用户的选择
-	a.quoteDiscMessage(a.disc.d, replyMsg)
-	a.disc.addTarget("mb2", discMaxTargets)
-	a.clearDiscQuote()
-	if !slices.Equal(a.disc.targets, []string{"mb1", "mb2"}) {
-		t.Fatalf("manual target lost after clear quote: %v", a.disc.targets)
+	if a.disc.quote != "" {
+		t.Fatalf("quote not cleared: %q", a.disc.quote)
 	}
 }
 
