@@ -107,8 +107,12 @@ func classifyTaskEventTypes(types []string) string {
 	hasReminder := false
 	hasComment := false
 	hasClosed := false
+	hasAssign := false
+	hasUnknown := false
 	for _, t := range types {
 		switch strings.TrimSpace(t) {
+		case "":
+			continue
 		case "task_comment_create", "task_comment_reply", "task_comment_update":
 			hasComment = true
 		case "task_create":
@@ -117,6 +121,13 @@ func classifyTaskEventTypes(types []string) string {
 			hasReminder = true
 		case "task_deleted":
 			hasClosed = true
+		case "task_assignees_update":
+			hasAssign = true
+		case "task_summary_update", "task_desc_update", "task_followers_update",
+			"task_reminders_update", "task_start_due_update", "task_completed_update":
+			// 常规编辑/完成字段更新不触发首次接单。
+		default:
+			hasUnknown = true
 		}
 	}
 	if hasClosed {
@@ -131,12 +142,32 @@ func classifyTaskEventTypes(types []string) string {
 	if hasReminder {
 		return "task_reminder_fire"
 	}
+	if hasAssign {
+		return "task_assignees_update"
+	}
+	if hasUnknown {
+		return "task_status_candidate"
+	}
 	return ""
+}
+
+func taskHasAppAssignee(task TaskDetail, appID string) bool {
+	appID = strings.TrimSpace(appID)
+	for _, m := range task.Members {
+		if !strings.EqualFold(strings.TrimSpace(m.Type), "app") || !strings.EqualFold(strings.TrimSpace(m.Role), "assignee") {
+			continue
+		}
+		if appID == "" || strings.TrimSpace(m.ID) == appID {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Gateway) handleTaskEventRaw(ctx context.Context, bot BotConfig, raw []byte) {
 	ev, ok := ParseTaskEvent(raw)
 	if !ok {
+		log.Printf("lark task agent %s drop unparsed event: %s", bot.Name, truncateRunes(strings.TrimSpace(string(raw)), 240))
 		return
 	}
 	g.HandleTaskEvent(ctx, bot, ev)
@@ -162,6 +193,7 @@ func (g *Gateway) HandleTaskEvent(ctx context.Context, bot BotConfig, ev TaskEve
 	}
 	kind := classifyTaskEventTypes(ev.EventTypes)
 	if kind == "" {
+		log.Printf("lark task agent %s ignore event %s task=%s types=%v", bot.Name, ev.EventID, ev.TaskGUID, ev.EventTypes)
 		return
 	}
 
@@ -197,9 +229,13 @@ func (g *Gateway) handleTaskDeleted(bot BotConfig, taskGUID string) {
 }
 
 func (g *Gateway) handleTaskCreateOrReminder(ctx context.Context, tc TaskClient, bot BotConfig, ev TaskEvent, kind string) {
-	if kind == "task_create" {
-		if fresh, err := g.host.MarkEvent(bot.ID, "task_create:"+ev.TaskGUID); err == nil && !fresh {
-			return
+	isUpdateTrigger := kind == "task_assignees_update" || kind == "task_status_candidate"
+	// 已有运行记录的任务不再由指派/状态更新事件二次派发，避免重复接单或状态回写回环。
+	if isUpdateTrigger {
+		if ts, ok := g.taskRunStore(); ok {
+			if _, err := ts.GetTaskRun(bot.ID, ev.TaskGUID); err == nil {
+				return
+			}
 		}
 	}
 	tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -209,12 +245,26 @@ func (g *Gateway) handleTaskCreateOrReminder(ctx context.Context, tc TaskClient,
 		log.Printf("lark task agent %s get task %s: %v", bot.Name, ev.TaskGUID, err)
 		return
 	}
-	// 子任务不独立派发；已完成任务不再触发；带提醒/重复规则的新建任务延后到 task_reminder_fire。
+	// 子任务不独立派发；已完成任务不再触发；带提醒/重复规则的新建/指派任务延后到 task_reminder_fire。
 	if strings.TrimSpace(task.ParentTaskGUID) != "" || strings.EqualFold(task.Status, "done") {
 		return
 	}
-	if kind == "task_create" && (len(task.Reminders) > 0 || strings.TrimSpace(task.RepeatRule) != "") {
+	if kind != "task_reminder_fire" && (len(task.Reminders) > 0 || strings.TrimSpace(task.RepeatRule) != "") {
 		return
+	}
+	if isUpdateTrigger {
+		// 仅当本应用确实是负责人且尚未进入执行/待确认/完成态时才首次接单。
+		if !taskHasAppAssignee(task, ev.AppID) {
+			log.Printf("lark task agent %s skip %s task=%s types=%v: bot is not assignee", bot.Name, kind, task.GUID, ev.EventTypes)
+			return
+		}
+		if task.AgentTaskStatus >= TaskAgentStatusInProgress {
+			return
+		}
+		if kind == "task_status_candidate" && task.AgentTaskStatus != TaskAgentStatusPending {
+			log.Printf("lark task agent %s skip %s task=%s types=%v: agent_task_status=%d", bot.Name, kind, task.GUID, ev.EventTypes, task.AgentTaskStatus)
+			return
+		}
 	}
 
 	ownerOpenID := g.Config().OwnerOpenID
@@ -229,6 +279,12 @@ func (g *Gateway) handleTaskCreateOrReminder(ctx context.Context, tc TaskClient,
 			return
 		}
 	}
+	if kind != "task_reminder_fire" {
+		if fresh, err := g.host.MarkEvent(bot.ID, "task_create:"+ev.TaskGUID); err == nil && !fresh {
+			return
+		}
+	}
+	log.Printf("lark task agent %s dispatch task=%s kind=%s types=%v status=%d", bot.Name, task.GUID, kind, ev.EventTypes, task.AgentTaskStatus)
 
 	subtasks, _ := func() ([]TaskDetail, error) {
 		sctx, sc := context.WithTimeout(ctx, 10*time.Second)
@@ -776,7 +832,7 @@ func (g *Gateway) tickTaskProgress(ctx context.Context) {
 			ae.lastStepText = stepText
 			ae.pendingSteps = append(ae.pendingSteps, TaskStep{
 				Content:   stepText,
-				Timestamp: now.Unix(),
+				Timestamp: now.UnixMilli(),
 			})
 		}
 		shouldFlush := len(ae.pendingSteps) >= taskStepFlushBatchSize ||

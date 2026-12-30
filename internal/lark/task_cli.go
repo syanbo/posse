@@ -405,7 +405,7 @@ func (c *CLIClient) AppendTaskSteps(ctx context.Context, profile, taskGUID, idem
 	if len(steps) == 0 {
 		return nil
 	}
-	nowSec := time.Now().Unix()
+	nowMs := time.Now().UnixMilli()
 	cleaned := make([]TaskStep, 0, len(steps))
 	for _, st := range steps {
 		content := truncateRunes(strings.TrimSpace(st.Content), 500)
@@ -415,7 +415,7 @@ func (c *CLIClient) AppendTaskSteps(ctx context.Context, profile, taskGUID, idem
 		quote := truncateRunes(strings.TrimSpace(st.Quote), 4000)
 		ts := st.Timestamp
 		if ts <= 0 {
-			ts = nowSec
+			ts = nowMs
 		}
 		cleaned = append(cleaned, TaskStep{Content: content, Quote: quote, Timestamp: ts})
 	}

@@ -698,3 +698,182 @@ func TestTaskAgentExternalCommentDowngradesTrustAndBlocksFileExfilAndOwnerQuesti
 		}
 	})
 }
+
+func TestTaskAgentAssignAndStatusTrigger(t *testing.T) {
+	client := &fakeTaskClient{
+		tasks: map[string]TaskDetail{
+			"guid_sidebar_new": {
+				GUID:            "guid_sidebar_new",
+				Summary:         "测试Posse 你回复ok",
+				Status:          "todo",
+				AgentTaskStatus: TaskAgentStatusPending,
+				Creator:         TaskMember{ID: "ou_owner", Type: "user"},
+				Members: []TaskMember{
+					{ID: "cli_test", Type: "app", Role: "assignee"},
+					{ID: "ou_owner", Type: "user", Role: "follower"},
+				},
+			},
+			"guid_follower_only": {
+				GUID:            "guid_follower_only",
+				Summary:         "仅关注不负责",
+				Status:          "todo",
+				AgentTaskStatus: TaskAgentStatusPending,
+				Creator:         TaskMember{ID: "ou_owner", Type: "user"},
+				Members: []TaskMember{
+					{ID: "cli_test", Type: "app", Role: "follower"},
+				},
+			},
+			"guid_already_in_progress": {
+				GUID:            "guid_already_in_progress",
+				Summary:         "已在进行中",
+				Status:          "todo",
+				AgentTaskStatus: TaskAgentStatusInProgress,
+				Creator:         TaskMember{ID: "ou_owner", Type: "user"},
+				Members: []TaskMember{
+					{ID: "cli_test", Type: "app", Role: "assignee"},
+				},
+			},
+			"guid_status_evt": {
+				GUID:            "guid_status_evt",
+				Summary:         "点击开始执行",
+				Status:          "todo",
+				AgentTaskStatus: TaskAgentStatusPending,
+				Creator:         TaskMember{ID: "ou_owner", Type: "user"},
+				Members: []TaskMember{
+					{ID: "cli_test", Type: "app", Role: "assignee"},
+				},
+			},
+			"guid_status_draft": {
+				GUID:            "guid_status_draft",
+				Summary:         "未开始草稿",
+				Status:          "todo",
+				AgentTaskStatus: 0,
+				Creator:         TaskMember{ID: "ou_owner", Type: "user"},
+				Members: []TaskMember{
+					{ID: "cli_test", Type: "app", Role: "assignee"},
+				},
+			},
+			"guid_reminder_assign": {
+				GUID:            "guid_reminder_assign",
+				Summary:         "带提醒的指派任务",
+				Status:          "todo",
+				AgentTaskStatus: TaskAgentStatusPending,
+				Creator:         TaskMember{ID: "ou_owner", Type: "user"},
+				Reminders:       []json.RawMessage{json.RawMessage(`{"relative_fire_minute":30}`)},
+				Members: []TaskMember{
+					{ID: "cli_test", Type: "app", Role: "assignee"},
+				},
+			},
+		},
+		comments: map[string][]TaskComment{},
+	}
+	host := newFakeTaskHost()
+	gw := NewGateway(t.TempDir(), client, host)
+	bot := NormalizeBot(BotConfig{
+		ID:      "b1",
+		Name:    "Keke",
+		Profile: "cli_test",
+		Enabled: true,
+		TaskAgent: &TaskAgentConfig{
+			Enabled:     true,
+			TrustPolicy: TaskTrustOwnerOnly,
+		},
+	})
+	gw.Reload(Config{SchemaVersion: CurrentSchemaVersion, OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	// 1. 飞书客户端分两步建单（先建后指派 -> 仅推 task_assignees_update）必须触发首次派发。
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_assign_1",
+		TaskGUID:   "guid_sidebar_new",
+		AppID:      "cli_test",
+		EventTypes: []string{"task_assignees_update"},
+	})
+	if len(host.posted) != 1 {
+		t.Fatalf("expected task_assignees_update to dispatch task, got posted=%d", len(host.posted))
+	}
+
+	// 2. 同一任务随后再次收到 task_assignees_update 或 task_create 不得重复派发。
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_assign_dup",
+		TaskGUID:   "guid_sidebar_new",
+		AppID:      "cli_test",
+		EventTypes: []string{"task_assignees_update"},
+	})
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_create_dup",
+		TaskGUID:   "guid_sidebar_new",
+		AppID:      "cli_test",
+		EventTypes: []string{"task_create"},
+	})
+	if len(host.posted) != 1 {
+		t.Fatalf("duplicate assign/create must not re-dispatch, got posted=%d", len(host.posted))
+	}
+
+	// 3. 仅作为 follower（非 assignee）或任务已处于 InProgress 态时不触发。
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_follower",
+		TaskGUID:   "guid_follower_only",
+		AppID:      "cli_test",
+		EventTypes: []string{"task_assignees_update"},
+	})
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_in_prog",
+		TaskGUID:   "guid_already_in_progress",
+		AppID:      "cli_test",
+		EventTypes: []string{"task_assignees_update"},
+	})
+	if len(host.posted) != 1 {
+		t.Fatalf("follower-only or already-in-progress task must not dispatch, got posted=%d", len(host.posted))
+	}
+
+	// 4. 常规编辑事件（如修改标题）仍忽略。
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_summary",
+		TaskGUID:   "guid_status_evt",
+		AppID:      "cli_test",
+		EventTypes: []string{"task_summary_update"},
+	})
+	if len(host.posted) != 1 {
+		t.Fatalf("task_summary_update must not dispatch, got posted=%d", len(host.posted))
+	}
+
+	// 5. 未知状态触发事件（如点击「开始执行」）：仅在 agent_task_status=1 时派发，草稿状态=0 不误触发。
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_status_draft",
+		TaskGUID:   "guid_status_draft",
+		AppID:      "cli_test",
+		EventTypes: []string{"agent_task_status_update"},
+	})
+	if len(host.posted) != 1 {
+		t.Fatalf("unknown status event on draft (agent_task_status=0) must not dispatch, got posted=%d", len(host.posted))
+	}
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_status_start",
+		TaskGUID:   "guid_status_evt",
+		AppID:      "cli_test",
+		EventTypes: []string{"agent_task_status_update"},
+	})
+	if len(host.posted) != 2 {
+		t.Fatalf("unknown status event with agent_task_status=1 should dispatch, got posted=%d", len(host.posted))
+	}
+
+	// 6. 带提醒的任务在 task_assignees_update 时延后到 task_reminder_fire，且不被提前锁死。
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_rem_assign",
+		TaskGUID:   "guid_reminder_assign",
+		AppID:      "cli_test",
+		EventTypes: []string{"task_assignees_update"},
+	})
+	if len(host.posted) != 2 {
+		t.Fatalf("reminder task must defer on assign, got posted=%d", len(host.posted))
+	}
+	gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+		EventID:    "ev_rem_fire_2",
+		TaskGUID:   "guid_reminder_assign",
+		AppID:      "cli_test",
+		EventTypes: []string{"task_reminder_fire"},
+	})
+	if len(host.posted) != 3 {
+		t.Fatalf("reminder task must dispatch on task_reminder_fire, got posted=%d", len(host.posted))
+	}
+}
