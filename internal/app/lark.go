@@ -1098,18 +1098,25 @@ func (a *app) larkChatEditorBody() {
 		title = m.LarkEditChat()
 	}
 
-	// 顶部固定标题栏
+	// 顶部固定标题栏（标题 + 徽章 + 右上角关闭图标）
 	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		titleText(title, fsTitle)
 		if parentBot.IsUserMode() && d.IsP2P() {
 			rolesSoftBadge(m.LarkChatTypeP2P(), p.sky)
 		}
-		ui.Spacer()
 		if connName := strings.TrimSpace(parentBot.Name); connName != "" {
-			mutedText(connName, style.SingleLine(true))
+			rolesSoftBadge(connName, style.Palette.TextMuted)
 		} else if parentBot.Profile != "" {
-			mutedText(parentBot.Profile, style.Font(monoFont), style.SingleLine(true))
+			rolesSoftBadge(parentBot.Profile, style.Palette.TextMuted)
 		}
+		ui.Spacer()
+		iconButton(iconClose, m.LarkCancel()).Key("lark-chat-editor-close").Role(ui.RoleButton).Disabled(l.saving || l.chatWSPicking).OnClick(func() {
+			if l.saving || l.chatWSPicking {
+				return
+			}
+			a.closeLarkChatEditor()
+			a.markRolesDirty()
+		})
 	})
 	if l.err != "" {
 		rolesAlertBox(style.Palette.Danger, l.err)
@@ -1186,7 +1193,7 @@ func (a *app) larkChatEditorBody() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						bodyText(pickLabel, style.NoShrink(true))
 						ui.Spacer()
-						pressable(textButton(m.LarkChatManualToggle())).OnClick(func() { l.chatShowManual = !l.chatShowManual; a.markRolesDirty() })
+						pressable(compactButton(m.LarkChatManualToggle())).OnClick(func() { l.chatShowManual = !l.chatShowManual; a.markRolesDirty() })
 					})
 					refreshChats := func() { a.loadLarkBotChats(l.chatBotID); a.markRolesDirty() }
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {

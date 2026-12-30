@@ -41,6 +41,7 @@ type larkSetupState struct {
 	gen     uint64
 	step    int // 1..3
 	scroll  *ui.ScrollState
+	rev     *ui.Signal[uint64]
 
 	// Step 1：环境自检与团队共享应用导入
 	doctorLoading     bool
@@ -68,6 +69,7 @@ type larkSetupState struct {
 	authUserCode     string
 	authQR           *ui.Bitmap
 	showQR           bool
+	scopesExpanded   bool
 	authOwnerID      string
 	missingAppScopes []string
 	missingScopes    []string
@@ -116,6 +118,21 @@ type larkSetupState struct {
 	testCardErr     string
 }
 
+func (s *larkSetupState) setupSig() *ui.Signal[uint64] {
+	if s.rev == nil {
+		s.rev = ui.NewSignal(uint64(1))
+	}
+	return s.rev
+}
+
+func (a *app) markLarkSetupDirty() {
+	owner := a.rolesOwner()
+	if owner == nil {
+		return
+	}
+	owner.lark.setup.setupSig().Update(func(n uint64) uint64 { return n + 1 })
+}
+
 func (a *app) openLarkSetupWizard() {
 	owner := a.rolesOwner()
 	if owner == nil {
@@ -123,12 +140,14 @@ func (a *app) openLarkSetupWizard() {
 	}
 	owner.cancelLarkSetupAuth()
 	s := &owner.lark.setup
+	prevRev := s.rev
 	*s = larkSetupState{
 		open:         true,
 		gen:          s.gen + 1,
 		step:         1,
 		scroll:       ui.NewScrollState(),
 		chatScroll:   ui.NewScrollState(),
+		rev:          prevRev,
 		brand:        "feishu",
 		roleMode:     0,
 		newRoleAgent: owner.preferredExternalROAgent(),
@@ -139,7 +158,7 @@ func (a *app) openLarkSetupWizard() {
 		s.existingRoleID = owner.roles.list[0].ID
 	}
 	owner.runLarkSetupDoctor()
-	owner.markRolesDirty()
+	owner.markLarkSetupDirty()
 }
 
 // openLarkBotSetupWizard 打开 3 步飞书应用（Bot）引导弹窗：环境与凭证 -> 后台核对与角色 -> 运行中网关实时验收。
@@ -150,6 +169,7 @@ func (a *app) openLarkBotSetupWizard() {
 	}
 	owner.cancelLarkSetupAuth()
 	s := &owner.lark.setup
+	prevRev := s.rev
 	defWS := ""
 	if len(owner.workspaces) > 0 {
 		defWS = owner.workspaces[0].ID
@@ -161,12 +181,13 @@ func (a *app) openLarkBotSetupWizard() {
 		step:             1,
 		scroll:           ui.NewScrollState(),
 		chatScroll:       ui.NewScrollState(),
+		rev:              prevRev,
 		brand:            "feishu",
 		botWorkspaceID:   defWS,
 		botTriggerPolicy: lark.TriggerSelf,
 	}
 	owner.runLarkSetupDoctor()
-	owner.markRolesDirty()
+	owner.markLarkSetupDirty()
 }
 
 // openLarkSetupReauth 从个人分身详情页直达第 2 步完成一键重新授权（Phase 2）。
@@ -177,6 +198,7 @@ func (a *app) openLarkSetupReauth(bot lark.BotConfig) {
 	}
 	owner.cancelLarkSetupAuth()
 	s := &owner.lark.setup
+	prevRev := s.rev
 	*s = larkSetupState{
 		open:         true,
 		reauthOnly:   true,
@@ -184,6 +206,7 @@ func (a *app) openLarkSetupReauth(bot lark.BotConfig) {
 		step:         2,
 		scroll:       ui.NewScrollState(),
 		chatScroll:   ui.NewScrollState(),
+		rev:          prevRev,
 		brand:        "feishu",
 		profileName:  bot.Profile,
 		importDone:   true,
@@ -204,7 +227,7 @@ func (a *app) openLarkSetupReauth(bot lark.BotConfig) {
 		}
 	}
 	owner.runLarkSetupDoctor()
-	owner.markRolesDirty()
+	owner.markLarkSetupDirty()
 }
 
 func (a *app) openLarkRotateSecret(bot lark.BotConfig) {
@@ -344,7 +367,7 @@ func (a *app) closeLarkSetupWizard() {
 	if wasAuthed || s.botSavedID != "" {
 		owner.loadLark()
 	}
-	owner.markRolesDirty()
+	owner.markLarkSetupDirty()
 }
 
 // resetLarkSetupAuthAndDraft 在第 1 步更换 Profile 或 AppID 时统一重置第 2/3 步授权与草稿连接态，防止跨 Profile 串状态。
@@ -355,6 +378,7 @@ func (a *app) resetLarkSetupAuthAndDraft() {
 	s.authURL = ""
 	s.authUserCode = ""
 	s.authQR = nil
+	s.scopesExpanded = false
 	s.authOwnerID = ""
 	s.missingAppScopes = nil
 	s.missingScopes = nil
@@ -499,7 +523,7 @@ func (a *app) runLarkSetupDoctor() {
 			s.doctorLoaded = true
 			if err != nil {
 				s.doctorErr = errtext.Text(err)
-				owner.markRolesDirty()
+				owner.markLarkSetupDirty()
 				return
 			}
 			s.doctorErr = ""
@@ -507,7 +531,7 @@ func (a *app) runLarkSetupDoctor() {
 			if out.StyleStatus.StyleExists {
 				s.styleSkeletonDone = true
 			}
-			owner.markRolesDirty()
+			owner.markLarkSetupDirty()
 		})
 	}()
 }
@@ -549,7 +573,7 @@ func (a *app) submitLarkSetupImport() {
 	s.importErr = ""
 	// 立刻清空界面态中的明文密钥，防止停留内存或误入后续状态刷新。
 	s.appSecret = ""
-	owner.markRolesDirty()
+	owner.markLarkSetupDirty()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -572,7 +596,7 @@ func (a *app) submitLarkSetupImport() {
 			st.importing = false
 			if err != nil {
 				st.importErr = errtext.Text(err)
-				owner.markRolesDirty()
+				owner.markLarkSetupDirty()
 				return
 			}
 			st.importErr = ""
@@ -612,7 +636,7 @@ func (a *app) startLarkSetupAuth(openCtx *ui.Context, autoOpenBrowser bool) {
 	s.missingAppScopes = nil
 	ctx, cancel := context.WithCancel(context.Background())
 	s.authCancel = cancel
-	owner.markRolesDirty()
+	owner.markLarkSetupDirty()
 
 	go func() {
 		defer cancel()
@@ -626,7 +650,7 @@ func (a *app) startLarkSetupAuth(openCtx *ui.Context, autoOpenBrowser bool) {
 				}
 				st.authState = larkSetupAuthError
 				st.authErr = errtext.Text(err)
-				owner.markRolesDirty()
+				owner.markLarkSetupDirty()
 			})
 			return
 		}
@@ -658,7 +682,7 @@ func (a *app) startLarkSetupAuth(openCtx *ui.Context, autoOpenBrowser bool) {
 			st.authUserCode = startRes.UserCode
 			st.authQR = qrBM
 			st.missingAppScopes = startRes.MissingAppScopes
-			owner.markRolesDirty()
+			owner.markLarkSetupDirty()
 			if autoOpenBrowser && openCtx != nil && owner.rolesWindowOpen() && st.open && startRes.VerificationURL != "" {
 				openCtx.OpenURL(startRes.VerificationURL)
 			}
@@ -1020,12 +1044,11 @@ func (a *app) saveLarkBotSetupWizard() {
 // larkSetupDialog 渲染 3 步飞书引导模态弹窗（挂在机器人管理窗顶层，支持个人模式与应用模式）。
 func (a *app) larkSetupDialog() {
 	owner := a.rolesOwner()
-	s := &owner.lark.setup
-	openSig := ui.NewSignal(s.open)
-	ui.Watch(func() bool {
-		owner.sigs.rolesSig().Get()
-		return s.open
-	}, func(on, _ bool) {
+	openSig := ui.NewSignal(owner.lark.setup.open)
+	ui.Watch(func() [2]uint64 {
+		return [2]uint64{owner.sigs.rolesSig().Get(), owner.lark.setup.setupSig().Get()}
+	}, func(_, _ [2]uint64) {
+		on := owner.lark.setup.open
 		if openSig.Peek() != on {
 			openSig.Set(on)
 		}
@@ -1041,7 +1064,16 @@ func (a *app) larkSetupDialog() {
 		})
 		panel.Style(
 			style.Dynamic(func() style.Attr {
-				return style.Width(min(sz(640), max(c.Size().Get().Width-48, sz(440))))
+				// 弹窗宽高仅由窗口尺寸与模式决定，避免切步、展开片段/二维码或加载会话时弹窗上下跳动。
+				win := c.Size().Get()
+				w := min(sz(640), max(win.Width-48, sz(440)))
+				top := max(float32(20), min(win.Height*0.04, float32(64)))
+				availH := max(sz(320), win.Height-top-24)
+				targetH := sz(680)
+				if owner.lark.setup.reauthOnly {
+					targetH = sz(520)
+				}
+				return style.Of(style.Width(w), style.Height(min(targetH, availH)))
 			}),
 			style.MaxWidth(sz(660)),
 			dialogMotion,
@@ -1049,17 +1081,21 @@ func (a *app) larkSetupDialog() {
 			style.Exit(style.Of(style.Opacity(0), style.Scale(0.96), style.Translate(0, 6))),
 		)
 		ui.Watch(openSig.Get, func(on, prev bool) {
+			s := &owner.lark.setup
 			if prev && !on && s.open {
-				if s.importing || s.savingBind || s.savingDraft {
+				if s.importing || s.savingBind || s.savingDraft || s.botSaving {
 					openSig.Set(true)
 					return
 				}
 				owner.closeLarkSetupWizard()
 			}
 		})
+		// 关闭播放退场动画期间冻结内容修订号，保留画面快照避免闪空。
 		contentRev := ui.NewSignal(uint64(0))
-		ui.Watch(owner.sigs.rolesSig().Get, func(_, _ uint64) {
-			if s.open {
+		ui.Watch(func() [2]uint64 {
+			return [2]uint64{owner.sigs.rolesSig().Get(), owner.lark.setup.setupSig().Get()}
+		}, func(_, _ [2]uint64) {
+			if owner.lark.setup.open {
 				contentRev.Set(contentRev.Peek() + 1)
 			}
 		})
@@ -1081,39 +1117,40 @@ func (a *app) larkSetupDialog() {
 }
 
 func larkSetupInputRow(label string, val *string, placeholder, key string, onChange func()) {
-	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		bodyText(label, style.NoShrink(true))
-		ui.Spacer()
-		in := fieldInputSized(val, placeholder, sz(300), sz(160))
-		if key != "" {
-			in.Element.Key(key)
-		}
-		in.OnChange(onChange)
+	ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+		bodyText(label, style.Width(sz(104)), style.NoShrink(true))
+		ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			in := fieldInput(val, placeholder)
+			if key != "" {
+				in.Element.Key(key)
+			}
+			in.OnChange(onChange)
+		})
 	})
 }
 
 func larkSetupPasswordRow(label string, val *string, placeholder, key string, onChange func()) {
-	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		bodyText(label, style.NoShrink(true))
-		ui.Spacer()
-		in := fieldInputSized(val, placeholder, sz(300), sz(160)).Password(true)
-		if key != "" {
-			in.Element.Key(key)
-		}
-		in.OnChange(onChange)
+	ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+		bodyText(label, style.Width(sz(104)), style.NoShrink(true))
+		ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			in := fieldInput(val, placeholder).Password(true)
+			if key != "" {
+				in.Element.Key(key)
+			}
+			in.OnChange(onChange)
+		})
 	})
 }
 
 func (a *app) larkSetupBody() {
-	c := ui.Current()
-	_, p := curPalette()
+	t, p := curPalette()
 	m := L()
 	s := &a.lark.setup
 	if s.scroll == nil {
 		s.scroll = ui.NewScrollState()
 	}
 
-	// 顶部固定标题与 3 步状态条（严格按完成度解锁，不允许跳步）
+	// 顶部固定标题与关闭图标按钮
 	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		if s.botMode {
 			titleText(m.LarkBotSetupTitle(), fsTitle)
@@ -1121,14 +1158,7 @@ func (a *app) larkSetupBody() {
 			titleText(m.LarkSetupTitle(), fsTitle)
 		}
 		ui.Spacer()
-		if s.botMode && s.step == 1 {
-			pressable(textButton(m.LarkBotSetupAdvancedForm())).Disabled(s.importing || s.botSaving).OnClick(func() {
-				a.closeLarkSetupWizard()
-				a.startNewLarkBot()
-				a.markRolesDirty()
-			})
-		}
-		pressable(textButton(m.LarkCancel())).Disabled(s.importing || s.savingBind || s.botSaving).OnClick(func() {
+		iconButton(iconClose, m.CommonClose()).Key("lark-setup-close").Role(ui.RoleButton).Disabled(s.importing || s.savingBind || s.savingDraft || s.botSaving).OnClick(func() {
 			a.closeLarkSetupWizard()
 		})
 	})
@@ -1146,24 +1176,40 @@ func (a *app) larkSetupBody() {
 				completed := !active && ((n == 1 && a.setupStep1Done()) || (n == 2 && a.setupStep2Done()))
 				locked := n > maxStep
 				bg := p.fill
-				fg := style.Palette.TextMuted
+				hoverBg := p.fillHi
+				fg := style.Palette.Text
 				border := style.Transparent
 				text := lbl
-				if active {
+				weight := fwMedium
+				switch {
+				case active:
 					bg = p.tint
+					hoverBg = softHover(t, style.Palette.Accent)
 					fg = style.Palette.Accent
-					border = style.Palette.Accent
-				} else if completed {
+					border = style.Palette.Accent.Alpha(0.35)
+					weight = fwBold
+				case completed:
+					bg = soft(t, p.sage)
+					hoverBg = softHover(t, p.sage)
 					fg = p.sage
 					text = "✓ " + lbl
+				case locked:
+					fg = p.faint
 				}
-				chip := ui.Row().Key(fmt.Sprint("lark-setup-step-", n)).Style(
-					style.Grow(1), style.Padding(6, 12), style.Radius(rSmall), style.Background(bg),
+				attrs := []style.Attr{
+					style.Grow(1), style.Padding(6, 12), style.Radius(rControl), style.Background(bg),
 					style.BorderWidth(hairline), style.BorderColor(border),
 					style.Align(style.Center), style.Justify(style.Center),
-				)
+					hoverColorTransition,
+				}
+				if locked {
+					attrs = append(attrs, ui.LiveOpacity(0.48))
+				} else if !active {
+					attrs = append(attrs, style.Hover(style.Background(hoverBg)))
+				}
+				chip := ui.Row().Key(fmt.Sprint("lark-setup-step-", n)).Style(attrs...)
 				chip.Children(func() {
-					smallText(text, fg, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+					smallText(text, fg, style.FontWeight(style.Weight(weight)), style.SingleLine(true))
 				})
 				if !locked {
 					pressable(chip).OnClick(func() {
@@ -1174,20 +1220,19 @@ func (a *app) larkSetupBody() {
 						if !s.botMode && n == 3 && s.draftBotID != "" && !a.lark.chatListLoaded && !a.lark.chatListLoading {
 							a.loadLarkBotChats(s.draftBotID)
 						}
-						a.markRolesDirty()
+						a.markLarkSetupDirty()
 					})
 				}
 			}
 		})
 	}
 
+	// 中间主体占满固定弹窗剩余高度，滚动条贴弹窗右边缘
 	ui.ScrollView().Key(fmt.Sprint("lark-setup-scroll-", s.gen, "-", s.step)).TrackScroll(s.scroll).Style(
 		style.Margin(0, -dialogPad),
-		style.Shrink(1),
+		style.Grow(1),
+		style.Basis(0),
 		style.MinHeight(0),
-		style.Dynamic(func() style.Attr {
-			return style.MaxHeight(max(sz(240), c.Size().Get().Height-sz(196)))
-		}),
 	).Children(func() {
 		ui.Column().Style(style.Gap(12), style.Padding(2, dialogPad, 4, dialogPad)).Children(func() {
 			switch s.step {
@@ -1209,23 +1254,29 @@ func (a *app) larkSetupBody() {
 		})
 	})
 
-	// 底部固定导航栏
+	// 底部固定导航栏（全行统一 28px 按钮高度）
 	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		if s.step > 1 && !s.reauthOnly {
-			pressable(compactButton(m.LarkSetupPrev())).Disabled(s.savingBind || s.savingDraft || s.botSaving).OnClick(func() {
-				s.step--
+		if s.botMode && s.step == 1 {
+			pressable(textButton(m.LarkBotSetupAdvancedForm())).Key("lark-bot-setup-advanced").Disabled(s.importing || s.botSaving).OnClick(func() {
+				a.closeLarkSetupWizard()
+				a.startNewLarkBot()
 				a.markRolesDirty()
+			})
+		} else if s.step > 1 && !s.reauthOnly {
+			pressable(textButton(m.LarkSetupPrev())).Key("lark-setup-prev").Disabled(s.savingBind || s.savingDraft || s.botSaving).OnClick(func() {
+				s.step--
+				a.markLarkSetupDirty()
 			})
 		}
 		ui.Spacer()
 		switch s.step {
 		case 1:
-			pressable(accentButton(m.LarkSetupNext())).Disabled(!a.setupStep1Done()).OnClick(func() {
+			pressable(accentButton(m.LarkSetupNext())).Key("lark-setup-next").Disabled(!a.setupStep1Done()).OnClick(func() {
 				if s.botMode && strings.TrimSpace(s.botName) == "" {
 					s.botName = strings.TrimSpace(s.profileName)
 				}
 				s.step = 2
-				a.markRolesDirty()
+				a.markLarkSetupDirty()
 			})
 		case 2:
 			if s.botMode {
@@ -1238,17 +1289,17 @@ func (a *app) larkSetupBody() {
 					a.saveLarkBotSetupWizard()
 				})
 			} else if s.reauthOnly {
-				pressable(accentButton(m.LarkSetupReauthDone())).Disabled(!a.setupStep2Done()).OnClick(func() {
+				pressable(accentButton(m.LarkSetupReauthDone())).Key("lark-setup-reauth-done").Disabled(!a.setupStep2Done()).OnClick(func() {
 					a.closeLarkSetupWizard()
 					a.loadLark()
 				})
 			} else {
-				pressable(accentButton(m.LarkSetupNext())).Disabled(!a.setupStep2Done()).OnClick(func() {
+				pressable(accentButton(m.LarkSetupNext())).Key("lark-setup-next").Disabled(!a.setupStep2Done()).OnClick(func() {
 					s.step = 3
 					if s.draftBotID != "" && !a.lark.chatListLoading {
 						a.loadLarkBotChats(s.draftBotID)
 					}
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 			}
 		case 3:
@@ -1264,7 +1315,7 @@ func (a *app) larkSetupBody() {
 					})
 				}
 			} else {
-				pressable(textButton(m.LarkSetupSkipBind())).Disabled(s.savingBind).OnClick(func() {
+				pressable(textButton(m.LarkSetupSkipBind())).Key("lark-setup-skip-bind").Disabled(s.savingBind).OnClick(func() {
 					a.finishLarkSetup(false)
 				})
 				guard := a.setupRoleGuard()
@@ -1272,7 +1323,7 @@ func (a *app) larkSetupBody() {
 				if s.savingBind {
 					finishLabel = m.LarkSetupSaving()
 				}
-				pressable(accentButton(finishLabel)).Disabled(s.savingBind || guard.blocked || len(a.lark.chatList) == 0).OnClick(func() {
+				pressable(accentButton(finishLabel)).Key("lark-setup-finish").Disabled(s.savingBind || guard.blocked || len(a.lark.chatList) == 0).OnClick(func() {
 					a.finishLarkSetup(true)
 				})
 			}
@@ -1289,9 +1340,9 @@ func (a *app) larkSetupStep1View(m locales.Messages, p palette) {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			rolesFieldLabel(m.LarkSetupEnvTitle())
 			ui.Spacer()
-			pressable(textButton(m.LarkSetupRecheck())).Disabled(s.doctorLoading).OnClick(func() {
+			pressable(compactButton(m.LarkSetupRecheck())).Disabled(s.doctorLoading).OnClick(func() {
 				a.runLarkSetupDoctor()
-				a.markRolesDirty()
+				a.markLarkSetupDirty()
 			})
 		})
 		if s.doctorErr != "" {
@@ -1349,7 +1400,7 @@ func (a *app) larkSetupStep1View(m locales.Messages, p palette) {
 			if s.botMode {
 				rolesFieldLabel(m.LarkBotSetupImportTitle())
 				ui.Spacer()
-				pressable(textButton(m.LarkBotSetupOpenConsole())).OnClick(func() {
+				pressable(compactButton(m.LarkBotSetupOpenConsole())).OnClick(func() {
 					c.OpenURL(feishuConsoleURL)
 				})
 			} else {
@@ -1359,9 +1410,9 @@ func (a *app) larkSetupStep1View(m locales.Messages, p palette) {
 				if s.snippetOpen {
 					snipBtnLabel = m.LarkSetupHideSnippet()
 				}
-				pressable(textButton(snipBtnLabel)).OnClick(func() {
+				pressable(compactButton(snipBtnLabel)).OnClick(func() {
 					s.snippetOpen = !s.snippetOpen
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 			}
 		})
@@ -1372,7 +1423,7 @@ func (a *app) larkSetupStep1View(m locales.Messages, p palette) {
 		}
 
 		if !s.botMode && s.snippetOpen {
-			fieldArea(&s.snippetText, m.LarkSetupSnippetPlaceholder(), sz(76)).Key("lark-setup-snippet").OnChange(a.markRolesDirty)
+			fieldArea(&s.snippetText, m.LarkSetupSnippetPlaceholder(), sz(76)).Key("lark-setup-snippet").OnChange(a.markLarkSetupDirty)
 			if s.snippetErr != "" {
 				smallText(s.snippetErr, style.Palette.Danger)
 			}
@@ -1380,7 +1431,7 @@ func (a *app) larkSetupStep1View(m locales.Messages, p palette) {
 				ui.Spacer()
 				pressable(compactButton(m.LarkSetupApplySnippet())).OnClick(func() {
 					a.applyLarkSetupSnippet()
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 			})
 		}
@@ -1411,7 +1462,7 @@ func (a *app) larkSetupStep1View(m locales.Messages, p palette) {
 						s.importReused = true
 						s.importErr = ""
 						a.resetLarkSetupAuthAndDraft()
-						a.markRolesDirty()
+						a.markLarkSetupDirty()
 					})
 				}
 			})
@@ -1423,21 +1474,24 @@ func (a *app) larkSetupStep1View(m locales.Messages, p palette) {
 		}
 		larkSetupInputRow(m.LarkSetupProfileName(), &s.profileName, profPlaceholder, "lark-setup-profile", func() {
 			s.importDone = false
+			s.importReused = false
 			a.resetLarkSetupAuthAndDraft()
-			a.markRolesDirty()
+			a.markLarkSetupDirty()
 		})
 		larkSetupInputRow(m.LarkSetupAppID(), &s.appID, "cli_xxxxxxxxxxxx", "lark-setup-appid", func() {
 			s.importDone = false
+			s.importReused = false
 			a.resetLarkSetupAuthAndDraft()
-			a.markRolesDirty()
+			a.markLarkSetupDirty()
 		})
 		larkSetupPasswordRow(m.LarkSetupAppSecret(), &s.appSecret, m.LarkSetupAppSecretPlaceholder(), "lark-setup-secret", func() {
 			s.importDone = false
-			a.markRolesDirty()
+			s.importReused = false
+			a.markLarkSetupDirty()
 		})
 
 		if !s.botMode {
-			ui.Checkbox(ptrSignal(&s.strictProfileUser, a.markRolesDirty), m.LarkSetupStrictProfileCheck()).Key("lark-setup-strict-user")
+			ui.Checkbox(ptrSignal(&s.strictProfileUser, a.markLarkSetupDirty), m.LarkSetupStrictProfileCheck()).Key("lark-setup-strict-user")
 		}
 
 		if s.importErr != "" {
@@ -1451,17 +1505,27 @@ func (a *app) larkSetupStep1View(m locales.Messages, p palette) {
 			rolesAlertBox(p.sage, msg)
 		}
 
-		canImport := s.doctor.LarkCLIReady && !s.importing && strings.TrimSpace(s.profileName) != "" && strings.TrimSpace(s.appID) != "" && strings.TrimSpace(s.appSecret) != ""
-		importLabel := m.LarkSetupImportBtn()
-		if s.importing {
-			importLabel = m.LarkSetupImporting()
-		}
-		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Spacer()
-			pressable(accentButton(importLabel)).Key("lark-setup-import-btn").Disabled(!canImport).OnClick(func() {
-				a.submitLarkSetupImport()
+		// 复用已有 profile 时不再在底部「下一步」正上方叠放无用的禁用态写入按钮；
+		// 未完成导入前作为当前唯一主 CTA，完成后降为紧凑按钮以免与底栏「下一步」双主按钮冲突。
+		if !(s.importDone && s.importReused) {
+			canImport := s.doctor.LarkCLIReady && !s.importing && strings.TrimSpace(s.profileName) != "" && strings.TrimSpace(s.appID) != "" && strings.TrimSpace(s.appSecret) != ""
+			importLabel := m.LarkSetupImportBtn()
+			if s.importing {
+				importLabel = m.LarkSetupImporting()
+			}
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Spacer()
+				var btn ui.Element
+				if s.importDone {
+					btn = compactButton(importLabel)
+				} else {
+					btn = accentButton(importLabel)
+				}
+				pressable(btn).Key("lark-setup-import-btn").Disabled(!canImport).OnClick(func() {
+					a.submitLarkSetupImport()
+				})
 			})
-		})
+		}
 	})
 }
 
@@ -1482,14 +1546,14 @@ func (a *app) larkSetupStep2View(m locales.Messages, p palette) {
 			switch {
 			case s.scopeCheckErr != "":
 				rolesAlertBox(style.Palette.Danger, m.LarkSetupScopeCheckFailed(s.scopeCheckErr))
-				ui.Row().Style(style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					pressable(accentButton(m.LarkSetupAuthRetry())).OnClick(func() {
 						a.startLarkSetupAuth(c, true)
 					})
 				})
 			case len(s.missingScopes) > 0:
 				rolesAlertBox(style.Palette.Danger, m.LarkSetupAuthMissingScopes(strings.Join(s.missingScopes, ", ")))
-				ui.Row().Style(style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					pressable(accentButton(m.LarkSetupAuthRetry())).OnClick(func() {
 						a.startLarkSetupAuth(c, true)
 					})
@@ -1498,7 +1562,7 @@ func (a *app) larkSetupStep2View(m locales.Messages, p palette) {
 				if s.savingDraft {
 					mutedText(m.LarkSetupSaving())
 				} else {
-					ui.Row().Style(style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						pressable(accentButton(m.LarkSetupRetryDraftBot())).OnClick(func() {
 							a.ensureLarkSetupDraftBot(s.profileName)
 						})
@@ -1520,7 +1584,7 @@ func (a *app) larkSetupStep2View(m locales.Messages, p palette) {
 
 		case larkSetupAuthExpired:
 			rolesAlertBox(p.honey, m.LarkSetupAuthExpired())
-			ui.Row().Style(style.Gap(8)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				pressable(accentButton(m.LarkSetupAuthRetry())).OnClick(func() {
 					a.startLarkSetupAuth(c, true)
 				})
@@ -1539,13 +1603,13 @@ func (a *app) larkSetupStep2View(m locales.Messages, p palette) {
 				if s.showQR {
 					qrLbl = m.LarkSetupHideQR()
 				}
-				pressable(compactButton(qrLbl)).OnClick(func() {
+				pressable(textButton(qrLbl)).OnClick(func() {
 					s.showQR = !s.showQR
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 				pressable(textButton(m.LarkSetupAuthCancel())).OnClick(func() {
 					a.cancelLarkSetupAuth()
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 			})
 			if s.showQR && s.authQR != nil {
@@ -1568,22 +1632,22 @@ func (a *app) larkSetupStep2View(m locales.Messages, p palette) {
 
 		default:
 			busy := s.authState == larkSetupAuthStarting
-			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				pressable(accentButton(m.LarkSetupStartAuth())).Key("lark-setup-start-auth").Disabled(busy).OnClick(func() {
 					a.startLarkSetupAuth(c, true)
 				})
-				pressable(compactButton(m.LarkSetupShowQR())).Disabled(busy).OnClick(func() {
+				pressable(textButton(m.LarkSetupShowQR())).Disabled(busy).OnClick(func() {
 					s.showQR = true
 					a.startLarkSetupAuth(c, false)
 				})
 			})
 		}
 
-		// 必需 User Scope 分组标题 + 命中状态总览徽章
+		// 必需 User Scope 默认折叠为单行摘要，仅在缺权限报错或用户手动展开时展示完整权限清单。
 		hline()
+		showScopes := s.scopesExpanded || s.scopeCheckErr != "" || len(s.missingScopes) > 0
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			smallText(m.LarkSetupScopesHeading(strconv.Itoa(len(lark.RequiredUserScopes))), p.faint, style.FontWeight(style.Weight(fwMedium)))
-			ui.Spacer()
 			if s.authState == larkSetupAuthDone && s.scopeCheckErr == "" && len(s.missingScopes) == 0 {
 				rolesSoftBadge(m.LarkSetupReadyBadge(), p.sage)
 			} else if s.authState == larkSetupAuthDone && (s.scopeCheckErr != "" || len(s.missingScopes) > 0) {
@@ -1591,20 +1655,31 @@ func (a *app) larkSetupStep2View(m locales.Messages, p palette) {
 			} else {
 				rolesSoftBadge(m.LarkSetupScopesPending(), p.faint)
 			}
-		})
-		ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-			for _, sc := range lark.RequiredUserScopes {
-				col := p.faint
-				if s.authState == larkSetupAuthDone && s.scopeCheckErr == "" {
-					if slices.Contains(s.missingScopes, sc) {
-						col = style.Palette.Danger
-					} else {
-						col = p.sage
-					}
-				}
-				rolesSoftBadge(sc, col)
+			ui.Spacer()
+			toggleLbl := m.DiscChatterExpand()
+			if showScopes {
+				toggleLbl = m.DiscChatterCollapse()
 			}
+			pressable(compactButton(toggleLbl)).Key("lark-setup-scopes-toggle").OnClick(func() {
+				s.scopesExpanded = !showScopes
+				a.markLarkSetupDirty()
+			})
 		})
+		if showScopes {
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				for _, sc := range lark.RequiredUserScopes {
+					col := p.faint
+					if s.authState == larkSetupAuthDone && s.scopeCheckErr == "" {
+						if slices.Contains(s.missingScopes, sc) {
+							col = style.Palette.Danger
+						} else {
+							col = p.sage
+						}
+					}
+					rolesSoftBadge(sc, col)
+				}
+			})
+		}
 	})
 }
 
@@ -1624,9 +1699,9 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			rolesFieldLabel(m.LarkSetupChatTitle())
 			ui.Spacer()
-			pressable(textButton(m.LarkRefresh())).Disabled(a.lark.chatListLoading || s.draftBotID == "").OnClick(func() {
+			pressable(compactButton(m.LarkRefresh())).Disabled(a.lark.chatListLoading || s.draftBotID == "").OnClick(func() {
 				a.loadLarkBotChats(s.draftBotID)
-				a.markRolesDirty()
+				a.markLarkSetupDirty()
 			})
 		})
 		if a.lark.chatListErr != "" {
@@ -1638,7 +1713,7 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 			mutedText(m.LarkSetupChatEmpty())
 		} else {
 			if len(a.lark.chatList) > 6 {
-				fieldInput(&s.chatFilter, m.LarkSetupChatSearchPlaceholder()).Key("lark-setup-chat-filter").OnChange(a.markRolesDirty)
+				fieldInput(&s.chatFilter, m.LarkSetupChatSearchPlaceholder()).Key("lark-setup-chat-filter").OnChange(a.markLarkSetupDirty)
 			}
 			q := strings.ToLower(strings.TrimSpace(s.chatFilter))
 			filtered := make([]lark.ChatInfo, 0, len(a.lark.chatList))
@@ -1651,8 +1726,9 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 			if s.selectedChatID == "" && len(filtered) > 0 {
 				s.selectedChatID = filtered[0].ChatID
 			}
-			ui.ScrollView().Key("lark-setup-chat-list-scroll").TrackScroll(s.chatScroll).Style(style.MaxHeight(sz(180))).Children(func() {
-				ui.Column().Style(style.Gap(6)).Children(func() {
+			// 内层会话列表滚动区向卡片左右内边距（16px）扩齐，滚动条贴卡片右边不压会话行。
+			ui.ScrollView().Key("lark-setup-chat-list-scroll").TrackScroll(s.chatScroll).Style(style.MaxHeight(sz(180)), style.Margin(0, -16)).Children(func() {
+				ui.Column().Style(style.Gap(6), style.Padding(2, 16)).Children(func() {
 					for _, ch := range filtered {
 						item := ch
 						picked := s.selectedChatID == item.ChatID
@@ -1678,7 +1754,7 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 						})
 						pressable(row).OnClick(func() {
 							s.selectedChatID = item.ChatID
-							a.markRolesDirty()
+							a.markLarkSetupDirty()
 						})
 					}
 				})
@@ -1697,7 +1773,7 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 				} else {
 					s.outboundMode = lark.OutboundDraft
 				}
-				a.markRolesDirty()
+				a.markLarkSetupDirty()
 			})
 		})
 		if guard.autoNoStopSlop {
@@ -1712,7 +1788,7 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 			if s.roleMode == 1 && s.existingRoleID == "" && len(a.roles.list) > 0 {
 				s.existingRoleID = a.roles.list[0].ID
 			}
-			a.markRolesDirty()
+			a.markLarkSetupDirty()
 		})
 
 		if s.roleMode == 1 {
@@ -1731,13 +1807,13 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 						}
 						pressable(btn).Key("lark-setup-existing-role-" + r.ID).OnClick(func() {
 							s.existingRoleID = r.ID
-							a.markRolesDirty()
+							a.markLarkSetupDirty()
 						})
 					}
 				})
 			}
 		} else {
-			larkSetupInputRow(m.LarkSetupRoleName(), &s.newRoleName, s.profileName+"-assistant", "lark-setup-new-role-name", a.markRolesDirty)
+			larkSetupInputRow(m.LarkSetupRoleName(), &s.newRoleName, s.profileName+"-assistant", "lark-setup-new-role-name", a.markLarkSetupDirty)
 			agents := []string{"claude", "antigravity", "codex"}
 			agIdx := 0
 			for i, ag := range agents {
@@ -1749,7 +1825,7 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 			settingsRow(m.LarkSetupRoleAgent(), func() {
 				segmented(&agIdx, m.LarkSetupRoleAgent(), "Claude", "Antigravity", "Codex").OnChange(func() {
 					s.newRoleAgent = agents[agIdx]
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 			})
 			permIdx := 0
@@ -1763,7 +1839,7 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 					} else {
 						s.newRolePerm = store.BotPermReadOnly
 					}
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 			})
 		}
@@ -1780,27 +1856,29 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 			if recAgent == "antigravity" {
 				recLabel = "Antigravity"
 			}
-			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				pressable(accentButton(m.LarkSetupFixClaudeRo(recLabel))).Key("lark-setup-fix-ro").OnClick(func() {
 					s.roleMode = 0
 					s.newRoleAgent = recAgent
 					s.newRolePerm = store.BotPermReadOnly
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
-				pressable(compactButton(m.LarkSetupFixCodexSafe())).Key("lark-setup-fix-codex-safe").OnClick(func() {
+				pressable(textButton(m.LarkSetupFixCodexSafe())).Key("lark-setup-fix-codex-safe").OnClick(func() {
 					s.roleMode = 0
 					s.newRoleAgent = "codex"
 					s.newRolePerm = store.BotPermAsk
 					s.outboundMode = lark.OutboundDraft
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 			})
 		}
 		if guard.codexAutoBlocked {
 			rolesAlertBox(style.Palette.Danger, m.LarkSetupCodexAutoWarn())
-			pressable(accentButton(m.LarkSetupFixDraft())).Key("lark-setup-fix-draft").OnClick(func() {
-				s.outboundMode = lark.OutboundDraft
-				a.markRolesDirty()
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				pressable(accentButton(m.LarkSetupFixDraft())).Key("lark-setup-fix-draft").OnClick(func() {
+					s.outboundMode = lark.OutboundDraft
+					a.markLarkSetupDirty()
+				})
 			})
 		}
 	})
@@ -1821,7 +1899,7 @@ func (a *app) larkSetupStep3View(m locales.Messages, p palette) {
 			} else {
 				pressable(compactButton(m.LarkSetupStyleCreateSkeleton())).OnClick(func() {
 					a.createLarkSetupStyleSkeleton(m)
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 			}
 		})
@@ -1845,7 +1923,7 @@ func (a *app) larkBotSetupStep2View(m locales.Messages, p palette) {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			rolesFieldLabel(m.LarkBotSetupChecklistTitle())
 			ui.Spacer()
-			pressable(textButton(m.LarkBotSetupOpenConsole())).OnClick(func() {
+			pressable(compactButton(m.LarkBotSetupOpenConsole())).OnClick(func() {
 				c.OpenURL(feishuConsoleURL)
 			})
 		})
@@ -1857,7 +1935,7 @@ func (a *app) larkBotSetupStep2View(m locales.Messages, p palette) {
 	// 2. 连接名称、默认单聊接待机器人、工作区与触发策略
 	rolesSectionCard(12, func() {
 		rolesFieldLabel(m.LarkBotSetupConfigTitle())
-		larkSetupInputRow(m.LarkFieldName(), &s.botName, cmp.Or(s.profileName, "Keke"), "lark-bot-setup-name", a.markRolesDirty)
+		larkSetupInputRow(m.LarkFieldName(), &s.botName, cmp.Or(s.profileName, "Keke"), "lark-bot-setup-name", a.markLarkSetupDirty)
 
 		// 默认单聊接待机器人
 		ui.Column().Style(style.Gap(6)).Children(func() {
@@ -1871,7 +1949,7 @@ func (a *app) larkBotSetupStep2View(m locales.Messages, p palette) {
 				}
 				pressable(noneBtn).Key("lark-bot-setup-role-none").OnClick(func() {
 					s.botRoleID = ""
-					a.markRolesDirty()
+					a.markLarkSetupDirty()
 				})
 				for _, r := range a.roles.list {
 					role := r
@@ -1883,7 +1961,7 @@ func (a *app) larkBotSetupStep2View(m locales.Messages, p palette) {
 					}
 					pressable(btn).Key("lark-bot-setup-role-" + role.ID).OnClick(func() {
 						s.botRoleID = role.ID
-						a.markRolesDirty()
+						a.markLarkSetupDirty()
 					})
 				}
 			})
@@ -1909,7 +1987,7 @@ func (a *app) larkBotSetupStep2View(m locales.Messages, p palette) {
 						}
 						pressable(btn).Key("lark-bot-setup-ws-" + ws.ID).OnClick(func() {
 							s.botWorkspaceID = ws.ID
-							a.markRolesDirty()
+							a.markLarkSetupDirty()
 						})
 					}
 				})
@@ -1934,7 +2012,7 @@ func (a *app) larkBotSetupStep2View(m locales.Messages, p palette) {
 				default:
 					s.botTriggerPolicy = lark.TriggerSelf
 				}
-				a.markRolesDirty()
+				a.markLarkSetupDirty()
 			})
 		})
 	})
@@ -1961,11 +2039,10 @@ func (a *app) larkBotSetupStep3View(m locales.Messages, p palette) {
 		connOwner = strings.TrimSpace(s.authOwnerID)
 	}
 
-	// 验收期间每 2 秒温和刷新网关实时状态，双通道变绿或测试卡回调到达后立即呈现
+	// 验收期间每 2 秒温和刷新网关实时状态（由 loadLark 回包触发刷新，避免无意义同步重绘）。
 	if !st.TestCardVerified && a.c != nil {
 		ui.OnCleanup(c.After(2*time.Second, func() {
 			a.loadLark()
-			a.markRolesDirty()
 		}))
 	}
 
@@ -1973,9 +2050,9 @@ func (a *app) larkBotSetupStep3View(m locales.Messages, p palette) {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			rolesFieldLabel(m.LarkBotVerifyTitle())
 			ui.Spacer()
-			pressable(textButton(m.LarkRefresh())).OnClick(func() {
+			pressable(compactButton(m.LarkRefresh())).OnClick(func() {
 				a.loadLark()
-				a.markRolesDirty()
+				a.markLarkSetupDirty()
 			})
 		})
 		mutedText(m.LarkBotSetupVerifyHint())
@@ -2016,7 +2093,7 @@ func (a *app) larkBotSetupStep3View(m locales.Messages, p palette) {
 			if s.authErr != "" {
 				smallText(s.authErr, style.Palette.Danger)
 			}
-			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				if s.authState == larkSetupAuthWaiting && s.authURL != "" {
 					url := s.authURL
 					pressable(accentButton(m.LarkSetupOpenBrowser())).OnClick(func() {
@@ -2024,7 +2101,7 @@ func (a *app) larkBotSetupStep3View(m locales.Messages, p palette) {
 					})
 					pressable(textButton(m.LarkSetupAuthCancel())).OnClick(func() {
 						a.cancelLarkSetupAuth()
-						a.markRolesDirty()
+						a.markLarkSetupDirty()
 					})
 				} else {
 					busy := s.authState == larkSetupAuthStarting

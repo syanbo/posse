@@ -885,11 +885,14 @@ func (a *app) rolesWindowView() {
 						owner.loadLark()
 						owner.markRolesDirty()
 					})
-					pressable(textButton(m.LarkAddBot())).OnClick(func() {
-						owner.openLarkBotSetupWizard()
-					})
-					pressable(accentButton(m.LarkSetupUserButton())).OnClick(func() {
-						owner.openLarkSetupWizard()
+					addBtn := pressable(accentMenuButton(m.LarkAllowlistAdd())).Key("rw-lark-add-menu")
+					menuButton(addBtn, func(pm *popMenu) {
+						if pm.Item(m.LarkAddBot()).Icon(iconRole).Chosen() {
+							owner.openLarkBotSetupWizard()
+						}
+						if pm.Item(m.LarkSetupUserButton()).Icon(iconPeople).Chosen() {
+							owner.openLarkSetupWizard()
+						}
 					})
 				}
 			})

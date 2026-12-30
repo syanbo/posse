@@ -2157,6 +2157,33 @@ func accentButton(label string) ui.Element {
 	)
 }
 
+// accentMenuButton 是带右侧下拉箭头的实心主操作菜单按钮（与 accentButton 同高同色，用于收拢同类新建入口）。
+func accentMenuButton(label string) ui.Element {
+	_, p := curPalette()
+	attrs := append([]style.Attr{
+		style.Height(sz(28)),
+		style.Padding(0, 8, 0, 12),
+		style.Gap(4),
+		style.Radius(rControl),
+		style.Align(style.Center),
+		style.Background(style.Palette.Accent),
+		style.Hover(style.Background(style.Palette.AccentHover)),
+		hoverColorTransition,
+		style.NoShrink(true),
+	}, accentButtonAttrs(p)...)
+	b := ui.ButtonBase().Style(attrs...).Label(label)
+	b.Children(func() {
+		ui.Text(label).Style(
+			style.FontSize(fsBody),
+			style.FontWeight(style.Weight(fwMedium)),
+			style.Margin(0, 0, 2*cjkLift, 0),
+			style.SingleLine(true),
+		)
+		styledIcon(iconDown, fsSmall, style.Palette.AccentText)
+	})
+	return b
+}
+
 // compactButton 是放在 rCard 卡片或紧凑工具条里的次级按钮（高度 sz(24)、圆角 rRow 与外层 rCard 同心）。
 func compactButton(label string) ui.Element {
 	_, p := curPalette()

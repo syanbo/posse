@@ -620,8 +620,8 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 	if cur == nil {
 		emptyStateKubai(kubai.MessagesSquare(), m.LarkTitle(), m.LarkEmpty(), func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				pressable(accentButton(m.LarkSetupUserButton())).OnClick(func() { owner.openLarkSetupWizard() })
 				pressable(textButton(m.LarkAddBot())).OnClick(func() { owner.openLarkBotSetupWizard() })
+				pressable(textButton(m.LarkSetupUserButton())).OnClick(func() { owner.openLarkSetupWizard() })
 			})
 		})
 		return
@@ -668,12 +668,12 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 					if st.LastError != "" {
 						smallText(st.LastError, p.faint, style.Font(monoFont))
 					}
-					ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						pressable(accentButton(m.LarkUserReauthNow())).Key("rw-lark-reauth-" + bot.ID).OnClick(func() {
 							owner.openLarkSetupReauth(bot)
 						})
 						if l.setup.rotateBotID != bot.ID {
-							pressable(compactButton(m.LarkUserRotateSecret())).Key("rw-lark-rotate-" + bot.ID).OnClick(func() {
+							pressable(textButton(m.LarkUserRotateSecret())).Key("rw-lark-rotate-" + bot.ID).OnClick(func() {
 								owner.openLarkRotateSecret(bot)
 							})
 						}
@@ -703,7 +703,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 							}
 							ui.Spacer()
 							if showRotateTrigger {
-								pressable(textButton(m.LarkUserRotateSecret())).OnClick(func() {
+								pressable(compactButton(m.LarkUserRotateSecret())).OnClick(func() {
 									owner.openLarkRotateSecret(bot)
 								})
 							}
@@ -721,7 +721,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 							if l.setup.rotateErr != "" {
 								smallText(l.setup.rotateErr, style.Palette.Danger)
 							}
-							ui.Row().Style(style.Gap(8)).Children(func() {
+							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 								ui.Spacer()
 								pressable(textButton(m.LarkCancel())).Disabled(l.setup.rotateBusy).OnClick(func() {
 									owner.closeLarkRotateSecret()
