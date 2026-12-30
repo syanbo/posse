@@ -1939,7 +1939,11 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 				bg = p.raised
 			}
 			if hit {
-				bg = soft(t, p.honey)
+				bg = chatHitBg(t, p)
+			}
+			borderCol := p.line
+			if hit {
+				borderCol = chatHitBorder(t, p)
 			}
 			box := ui.Column().Style(
 				style.AlignSelf(style.End),
@@ -1948,7 +1952,7 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 				style.Radius(rCard),
 				style.Background(bg),
 				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
+				style.BorderColor(borderCol),
 			)
 			if !m.At.IsZero() {
 				box.Tooltip(L().AppDateTime(m.At.Local()))
@@ -1961,7 +1965,7 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 			// 思考过程展开时用左侧细引导线静音呈现，弱于正文、不喧宾夺主。
 			row := ui.Row().Style(style.Padding(6, 12), style.Gap(12), style.Radius(rControl), style.Align(style.Stretch))
 			if hit {
-				row.Style(style.Background(soft(t, p.honey)))
+				row.Style(style.Background(chatHitBg(t, p)))
 			}
 			row.Children(func() {
 				accentBar(2, p.line)
@@ -1974,7 +1978,7 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 			// 工具调用展开时收进紧凑的深色终端子卡，限制最大行数避免日志墙撑爆阅读流。
 			bg := p.code
 			if hit {
-				bg = soft(t, p.honey)
+				bg = chatHitBg(t, p)
 			}
 			card := ui.Column().Style(
 				style.Padding(8, 12),
@@ -2001,7 +2005,7 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 			// Agent 回复在居中版心里清爽铺开，文末附一行极淡的品牌身份注脚。
 			box := ui.Column().Style(style.Padding(8, 4), style.Gap(8), style.Radius(rCard))
 			if hit {
-				box.Style(style.Padding(12, 16), style.Background(soft(t, p.honey)))
+				box.Style(style.Padding(12, 16), style.Background(chatHitBg(t, p)), style.BorderWidth(hairline), style.BorderColor(chatHitBorder(t, p)))
 			}
 			box.Children(func() {
 				ui.Column().Selectable().Children(func() {
@@ -2021,7 +2025,7 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 		default:
 			box := ui.Column().Style(style.Padding(8, 12), style.Gap(6), style.Radius(rCard))
 			if hit {
-				box.Style(style.Background(soft(t, p.honey)))
+				box.Style(style.Background(chatHitBg(t, p)), style.BorderWidth(hairline), style.BorderColor(chatHitBorder(t, p)))
 			}
 			box.Children(func() {
 				highlighted(text, ns).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()

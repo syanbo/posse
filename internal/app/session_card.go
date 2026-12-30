@@ -2030,7 +2030,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 				bg = p.raised
 			}
 			if it.flash || it.hit {
-				bg = soft(t, p.honey)
+				bg = chatHitBg(t, p)
 			} else if it.findCurrent {
 				bg = chatFindMatchBg(t, p)
 			}
@@ -2049,6 +2049,8 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 				)
 				if it.unconfirmed {
 					box.Style(style.BorderWidth(hairline), style.BorderColor(p.honey))
+				} else if it.flash || it.hit {
+					box.Style(style.BorderWidth(hairline), style.BorderColor(chatHitBorder(t, p)))
 				}
 				if !at.IsZero() {
 					box.Tooltip(m.AppDateTime(at.Local()))
@@ -2119,7 +2121,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 			hovSig := ui.NewSignal(false)
 			box := ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(4, 2), style.Gap(8))
 			if it.hit {
-				box.Style(style.Background(soft(t, p.honey)), style.Radius(rCard), style.Padding(12, 16))
+				box.Style(style.Background(chatHitBg(t, p)), style.BorderWidth(hairline), style.BorderColor(chatHitBorder(t, p)), style.Radius(rCard), style.Padding(12, 16))
 			} else if it.findCurrent {
 				box.Style(style.Background(chatFindMatchBg(t, p)), style.Radius(rRow), style.Padding(4, 8))
 			}
@@ -2149,7 +2151,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 		default:
 			box := ui.Column().Style(style.Padding(8, 12), style.Gap(6), style.Radius(rCard))
 			if it.hit {
-				box.Style(style.Background(soft(t, p.honey)))
+				box.Style(style.Background(chatHitBg(t, p)), style.BorderWidth(hairline), style.BorderColor(chatHitBorder(t, p)))
 			}
 			box.Children(func() {
 				if text != "" {

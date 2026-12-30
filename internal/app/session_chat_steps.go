@@ -1319,7 +1319,7 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 		col.Children(func() {
 			headBg := style.Transparent
 			if isHit {
-				headBg = soft(t, p.honey)
+				headBg = chatHitBg(t, p)
 			} else if findCurrent {
 				headBg = chatFindMatchBg(t, p)
 			}

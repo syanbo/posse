@@ -1858,12 +1858,28 @@ func chatPaneFadeIn(e ui.Element) ui.Element {
 	return e.Style(ui.LiveOpacity(ui.Keyframes(chatCrossfadeFrames, ui.KeyframeOptions{NonMotion: true})))
 }
 
-// chatFindMatchBg 是对话内 ⌘F 查找当前命中行的柔和提示底色。
-func chatFindMatchBg(t *ui.Theme, p palette) style.Color {
+// chatHitBg / chatHitBorder 是历史搜索命中定位与导轨跳转闪 highlight 的轻柔大面积底色与细描边，
+// 避免直接复用小徽标 20% 浓度的 soft(t, p.honey) 导致整段回复发黄发闷。
+func chatHitBg(t *ui.Theme, p palette) style.Color {
+	if t != nil && t.Dark {
+		return p.honey.Alpha(0.07)
+	}
+	return p.honey.Alpha(0.06)
+}
+
+func chatHitBorder(t *ui.Theme, p palette) style.Color {
 	if t != nil && t.Dark {
 		return p.honey.Alpha(0.16)
 	}
-	return p.honey.Alpha(0.14)
+	return p.honey.Alpha(0.18)
+}
+
+// chatFindMatchBg 是对话内 ⌘F 查找当前命中行的柔和提示底色。
+func chatFindMatchBg(t *ui.Theme, p palette) style.Color {
+	if t != nil && t.Dark {
+		return p.honey.Alpha(0.08)
+	}
+	return p.honey.Alpha(0.07)
 }
 
 // chatScrollBottomButton 是对齐 Alma 的紧凑 28pt 圆形/未读数回到底部浮钮。
