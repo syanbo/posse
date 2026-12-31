@@ -324,6 +324,8 @@ func TestThemeAccentOverrideAndFileImportFlow(t *testing.T) {
 	}
 
 	// 3. 验证 reloadThemeFromDisk 仅同步主题 5 字段且不丢其他内存态
+	// 先刷完前面 setThemeAccent/importTheme 触发的异步写盘，避免竞态覆盖下面写入的测试配置。
+	flushUIStateSaves()
 	a.state.UIFontSize = 16
 	if err := os.WriteFile(uiStatePath(home), []byte(`{"theme":"dark","themeLight":"merino-light","themeDark":"merino-dark","themeAccent":"#238656"}`), 0o644); err != nil {
 		t.Fatal(err)

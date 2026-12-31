@@ -407,13 +407,10 @@ func TestDiscussionComposerSendsToMember(t *testing.T) {
 	if p["target"] != "mb2" || p["body"] != "请复核方案" || p["discussion"] != "fp/d_1" || p["clientId"] == "" {
 		t.Fatalf("post params %+v", p)
 	}
-	for range 5 {
+	until(t, tt, "draft cleared after send", func() bool {
 		a.runPending()
-		tt.Frame()
-	}
-	if a.disc.text != "" || a.disc.clientID != "" {
-		t.Fatalf("draft not cleared after send: %q %q", a.disc.text, a.disc.clientID)
-	}
+		return a.disc.text == "" && a.disc.clientID == ""
+	})
 }
 
 // 纯 Enter 直接发送、Shift+Enter 换行，空内容按 Enter 不插入空行也不误发。
