@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.2.10
+
+- 接入传输层高优分片调度与历史列表游标分页（配合桌面端 `0.2.10`）：优先调度高频交互分片，减少大消息阻塞界面，并优化长历史列表的翻页加载速度。
+- 优化会话、讨论与提交历史的预加载与锚定翻页：机器人会话短首屏支持自动补页与顶边过滑预加载，修复滑窗循环、动画俯冲与分屏串态问题。
+- 对齐桌面端 `0.2.10` 对话样式与暗色对比度：提亮默认深色主文字对比度，优化行内代码配色，统一本地文件链接为前置类型图标 + 等宽天蓝字，并将 SVG 预览棋盘格颜色收口至主题色板。
+- 清理已退役群聊、小队与跨机器人协作残留界面，精简导航与设置项。
+
+### English
+
+- Added prioritized transport chunk scheduling and cursor-paginated history lists (paired with desktop `0.2.10`): prioritizes interactive chunks so large payloads do not stall UI actions, and speeds up paging through long history lists.
+- Improved preloading and anchored paging for chats, discussions, and git history: added automatic short first-screen backfill and top overscroll preloading in bot chats, fixing sliding-window loops, animation dives, and split-pane state leaks.
+- Aligned chat typography and dark-mode contrast with desktop `0.2.10`: brightened default dark body text, refined inline code colors, unified local file links to leading file icon + monospace sky-blue text, and moved SVG preview checkerboard colors into `PosseColors`.
+- Removed retired group-chat, squad, and cross-bot collaboration UI remnants.
+
 ## 0.2.9
 
 - 补齐机器人主聊天等待态反馈并收敛讨论卡片（配合桌面端 `0.2.9`）：当 Grok 等代理终端停在提问确认或交互等待态时，机器人主聊天会显示待办状态、未处理筛选与等待卡片，点卡片可直接跳到对应终端处理；同步补齐讨论卡片的外部工具审批标识并收敛卡片视觉。

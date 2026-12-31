@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.10
+
+- 升级桌面端对话交互与媒体内容预览：新增常驻消息队列、运行中排队发送与行内处理态，补齐活跃会话底栏控件、五家 Agent 上下文构成与后台任务列表，并重构会话右侧波浪时间线导轨与锚定预览浮卡；支持内嵌会话图片按需加载，并统一推出 `92% × 90%` 近全屏预览浮层（支持图片 / 动图 / SVG 缩放平移与像素、格式、体积显示，原生视频浮层播放，Mermaid 图表矢量缩放与源码切换，以及表格和超宽代码块大窗查看），同时根治开关图片预览时的整窗闪烁并消除队列多图浮层切换抖动。
+- 优化对话排版、表格与搜索高亮细节：提亮深色默认主文字对比度，显式与反引号本地文件链接统一为前置文件图标 + 等宽天蓝字，消除行内代码胶囊内搜索高亮的溢出叠层，补齐步骤组命中胶囊对称内边距与展开命令词级高亮；Markdown 表格在宽度富足时铺满版心并配备圆角、表头底色区分及悬停渐隐「放大 / 复制 Markdown」操作。
+- 升级 `posse.ios` 插件至 `0.2.11` 并修复真机投屏与授权问题：`posse.ios` 新增原生 NV12 真机投屏、Runner 合成快路径与长连接优化，修复冷启动竞态、锁屏黑底及 Keep-Alive 写前探活竞争 `readLock` 导致的死锁；`desk helper` 优先从原安装路径启动以减少升级重弹屏幕录制授权，修复续轮并发投递偶发吞回车问题。
+- 优化全端历史加载、飞书链路并配合手机端 `0.2.10` 升级：改进会话、讨论与提交历史的预加载和锚定翻页并修复滑窗循环与分屏串态，接入传输层高优分片调度与历史游标分页；飞书补齐个人权限与沙箱配置、简单消息改用 Typing 表情占位并按需升级卡片，同时清理已退役群聊与小队残留字段。
+
+### English
+
+- Upgraded desktop Chat View interactions and near-fullscreen media/content previews: added a persistent message queue with in-flight enqueueing and inline processing state, completed active session footer controls, 5-agent context breakdowns, and a background task list, and rebuilt the wavy timeline rail with anchored preview cards; added on-demand embedded chat image loading and a unified `92% × 90%` near-fullscreen overlay for images/animations/SVGs (with pan, zoom, and pixel/format/size metadata), native video playback, zoomable Mermaid diagrams with source toggle, and expanded table and code block modals, while eliminating window flashing on lightbox open/close and thumbnail strip jitter across queue slides.
+- Polished chat typography, tables, and search highlights: brightened default dark body text contrast, unified explicit and backtick local file links to icon + monospace sky-blue text, fixed search highlight bleed/overlap inside inline code capsules, and added symmetric step-group hit padding with keyword highlighting inside expanded tool commands; Markdown tables now fill available width with rounded borders, distinct header tinting, and hover fade-in Expand and Copy as Markdown actions.
+- Upgraded the `posse.ios` plugin to `0.2.11` and improved Remote Desk reliability: added native NV12 physical-device mirroring, a Runner compositing fast path, and persistent connection tuning, fixing cold-start races, lock-screen black frames, and a Keep-Alive pre-write probe `readLock` deadlock; `desk helper` now prefers the original installed app path to avoid repeated Screen Recording prompts after upgrades, and fixed rare swallowed Enter keys on concurrent turn continuation.
+- Improved cross-platform history loading, Feishu integration, and mobile `0.2.10` parity: refined preloading and anchored paging across sessions, discussions, and git history with fixes for sliding-window loops and split-pane state leaks, added prioritized transport chunk scheduling and cursor-paginated history lists, completed Feishu personal permissions/sandbox rules with Typing reaction placeholders that upgrade to cards on demand, and removed retired group-chat/squad fields.
+
 ## 0.2.9
 
 - 重构桌面端交互式对话视图与历史会话预览：引入增量会话流，支持在对话视图内直接发消息、处理权限审批卡与键盘快选，并补齐步骤时间线、页内查找和终端速览；历史页、工作区历史标签与休眠预览同步切换为新版视图，改用融合顶栏与底部续聊停靠卡，并修复 Grok 编辑 Diff、停止键与历史浮卡重复文案。
