@@ -244,6 +244,25 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 					} else if capPerm == lark.PermAsk && perm != store.BotPermReadOnly {
 						perm = store.BotPermAsk
 					}
+				} else if d.info.LarkChatID != "" && (lb.IsUserMode() || d.info.LarkChatType == "group") {
+					eff, _ := lb.EffectiveForChat(d.info.LarkChatID)
+					pol := agent.EffectivePolicy(cmp.Or(perm, eff.PermissionMode), sandbox, eff.EffectiveMaxPerm, eff.EffectiveMinSandbox, "")
+					if pol.Permission != "" {
+						perm = pol.Permission
+					}
+					if pol.Sandbox != "" {
+						sandbox = pol.Sandbox
+					}
+				} else if !lb.IsUserMode() && d.info.LarkChatType == "p2p" && lb.ExternalDM != nil &&
+					lb.ExternalDM.Policy == lark.ExternalDMAllowlist && botID != "" && botID == lb.ExternalDM.TargetBotID {
+					extMax := cmp.Or(lb.ExternalDM.MaxPermission, lark.PermReadOnly)
+					pol := agent.EffectivePolicy(perm, sandbox, extMax, lb.ExternalDM.MinSandbox, "")
+					if pol.Permission != "" {
+						perm = pol.Permission
+					}
+					if pol.Sandbox != "" {
+						sandbox = pol.Sandbox
+					}
 				}
 				break
 			}

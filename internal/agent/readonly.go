@@ -21,6 +21,7 @@ type ScratchRoots struct {
 	ReadOnlyHosts     []string // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
 	TrustedScripts    []string // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
 	AllowedMCPServers []string // 允许在 ask/readonly 下免审批放行的 MCP server 名称白名单（默认空 = 全部拦）
+	BoundLarkChatID   string   // 当前终端绑定的飞书群/单聊 chat_id（由常驻进程权威解析，仅放行读取本群消息）
 }
 
 // DefaultScratchRoots 返回当前进程环境下的默认临时目录、讨论/任务笔记目录根及飞书 worker 注入的只读白名单策略。
@@ -513,7 +514,8 @@ func HasUnsafeRuleOutputFlag(args []string) bool {
 		for i := 1; i < len(args); i++ {
 			a := args[i]
 			if a == "--" {
-				break
+				// pflag 允许带值旗标吞噬 "--"，遇到 "--" 直接按不安全处理，避免后续越界输出旗标漏检。
+				return true
 			}
 			if a == "--download-resources" || a == "--download" {
 				hasDownloadResources = true
@@ -581,26 +583,50 @@ func HasUnsafeRuleOutputFlag(args []string) bool {
 	return false
 }
 
+func larkPrevMayConsumeValue(prev, domain, sub string) bool {
+	if !strings.HasPrefix(prev, "-") || strings.Contains(prev, "=") || prev == "--" {
+		return false
+	}
+	switch prev {
+	case "--dry-run", "--help", "-h", "--no-reactions", "--reactions",
+		"--download-resources", "--download", "--overwrite":
+		return false
+	case "--json":
+		return domain == "base" && sub == "+record-search"
+	}
+	return true
+}
+
 func isLarkBaseInlineJSONArgs(sub string, rest []string) bool {
 	format := ""
 	hasJSONFlag := false
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
 		if a == "--" {
-			break
+			return false
 		}
+		prevConsumes := i > 0 && larkPrevMayConsumeValue(rest[i-1], "base", sub)
 		switch {
 		case a == "--format":
-			if i+1 >= len(rest) {
+			if prevConsumes || i+1 >= len(rest) {
 				return false
 			}
 			format = strings.ToLower(strings.TrimSpace(rest[i+1]))
 			i++
 		case strings.HasPrefix(a, "--format="):
+			if prevConsumes {
+				return false
+			}
 			format = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(a, "--format=")))
 		case a == "--json" && sub == "+record-list":
+			if prevConsumes {
+				return false
+			}
 			hasJSONFlag = true
 		case strings.HasPrefix(a, "--json=") && sub == "+record-list":
+			if prevConsumes {
+				return false
+			}
 			if isTruthyBoolFlagValue(strings.TrimPrefix(a, "--json=")) {
 				hasJSONFlag = true
 			} else {
@@ -1317,6 +1343,25 @@ func isAllowedReadOnlyHostToken(raw string, hosts []string) bool {
 func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdInScratch bool, cwdCandidates []string, cwdUnknown bool) bool {
 	if len(tokens) == 0 {
 		return false
+	}
+	// lark-cli 无害代理告警抑制前置变量：仅允许 LARK_CLI_NO_PROXY_WARN=1 lark-cli ...
+	if len(tokens) >= 2 && tokens[0].val == "LARK_CLI_NO_PROXY_WARN=1" {
+		if anySentryToken(tokens) {
+			return false
+		}
+		cmd, ok := resolveTrustedCommand(tokens[1])
+		if !ok || cmd != "lark-cli" {
+			return false
+		}
+		argToks := tokens[2:]
+		args := make([]string, len(argToks))
+		for i, t := range argToks {
+			args[i] = t.val
+		}
+		if anySensitiveReadArgInDirs(cmd, args, cwdCandidates, cwdUnknown, roots) {
+			return false
+		}
+		return isSafeReadOnlyLarkCLI(argToks, roots, cwdInScratch)
 	}
 	// glab 专属前置环境变量：仅允许 GITLAB_HOST=<命中 ReadOnlyHosts 的主机> glab ...
 	if len(tokens) >= 2 && strings.HasPrefix(tokens[0].val, "GITLAB_HOST=") {
@@ -2280,12 +2325,13 @@ func isSafeReadOnlyLarkCLI(args []shellToken, roots ScratchRoots, cwdInScratch b
 	hasDownloadResources := false
 	hasOverwrite := false
 	asIdentity := ""
+	asCount := 0
 	hasInvalidAs := false
-
 	for i := 0; i < len(args); i++ {
 		a := args[i].val
 		if a == "--" {
-			break
+			// pflag 允许前序带值旗标把 "--" 吃成参数值并继续解析后续 flag，直接拒绝防止扫描器截断绕过。
+			return false
 		}
 		if a == "--overwrite" || strings.HasPrefix(a, "--overwrite=") {
 			hasOverwrite = true
@@ -2380,15 +2426,45 @@ func isSafeReadOnlyLarkCLI(args []shellToken, roots ScratchRoots, cwdInScratch b
 			})
 			continue
 		case a == "--as":
-			if i+1 >= len(args) {
+			dom, sub := "", ""
+			if len(pos) >= 1 {
+				dom = pos[0]
+			}
+			if len(pos) >= 2 {
+				sub = pos[1]
+			}
+			if (i > 0 && larkPrevMayConsumeValue(args[i-1].val, dom, sub)) || i+1 >= len(args) {
 				hasInvalidAs = true
 				continue
 			}
 			i++
-			asIdentity = strings.ToLower(strings.TrimSpace(args[i].val))
+			v := strings.ToLower(strings.TrimSpace(args[i].val))
+			if v == "" {
+				hasInvalidAs = true
+				continue
+			}
+			asCount++
+			asIdentity = v
 			continue
 		case strings.HasPrefix(a, "--as="):
-			asIdentity = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(a, "--as=")))
+			dom, sub := "", ""
+			if len(pos) >= 1 {
+				dom = pos[0]
+			}
+			if len(pos) >= 2 {
+				sub = pos[1]
+			}
+			if i > 0 && larkPrevMayConsumeValue(args[i-1].val, dom, sub) {
+				hasInvalidAs = true
+				continue
+			}
+			v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(a, "--as=")))
+			if v == "" {
+				hasInvalidAs = true
+				continue
+			}
+			asCount++
+			asIdentity = v
 			continue
 		case a == "--profile" || a == "--format" || a == "--jq" || a == "-q":
 			i++
@@ -2423,7 +2499,7 @@ func isSafeReadOnlyLarkCLI(args []shellToken, roots ScratchRoots, cwdInScratch b
 	if helpCount == 1 {
 		return true
 	}
-	if hasInvalidOutput || hasInvalidAs {
+	if hasInvalidOutput || hasInvalidAs || asCount > 1 {
 		return false
 	}
 	if asIdentity != "" && asIdentity != "bot" && asIdentity != "user" {
@@ -2515,13 +2591,99 @@ func isSafeReadOnlyLarkCLI(args []shellToken, roots ScratchRoots, cwdInScratch b
 		return false
 	}
 
-	// --as user 以宿主机主人的个人飞书身份调用 API：只读白名单仅放行多维表格只读（base），
-	// 禁止自动放行个人聊天搜索（im）、个人云文档/知识库/云盘/通讯录/会议等隐私域。
-	if asIdentity == "user" && domain != "base" {
-		return false
+	// 非显式 --as bot（包括 --as user 与省略 --as：宿主机登录后 lark-cli 缺省以个人 user 身份执行）：
+	// 1. 无需个人业务数据的基础自省命令（auth status / profile list）与多维表格只读（base）按白名单放行；
+	// 2. 当前个人分身绑定群的本群消息/成员只读（im +chat-messages-list / +chat-members-list）走子命令级严格 flag 白名单定向放行；
+	// 3. 其余跨群搜索与个人云文档/知识库/云盘/通讯录/会议等隐私域一律禁止自动放行（应用机器人只读须显式传 --as bot）。
+	if asIdentity != "bot" && domain != "base" && domain != "auth" && domain != "profile" {
+		return isSafeBoundUserLarkIMRead(args, domain, sub, roots.BoundLarkChatID)
 	}
 
 	return isExplicitSafeLarkCLI(domain, sub)
+}
+
+// isSafeBoundUserLarkIMRead 对个人身份（--as user 或缺省）查询当前绑定群消息/成员执行严格 flag 白名单校验：
+// 精确消费每个带值参数，拒绝 "--"、未知旗标、多余位置参数及重复/跨群 --chat-id，消除 pflag 吞噬绕过。
+func isSafeBoundUserLarkIMRead(args []shellToken, domain, sub, boundChatID string) bool {
+	boundChat := strings.TrimSpace(boundChatID)
+	if domain != "im" || (sub != "+chat-messages-list" && sub != "+chat-members-list") ||
+		boundChat == "" || strings.HasPrefix(boundChat, "task:") {
+		return false
+	}
+	var valueFlags map[string]bool
+	var boolFlags map[string]bool
+	if sub == "+chat-messages-list" {
+		valueFlags = map[string]bool{
+			"--chat-id":    true,
+			"--page-size":  true,
+			"--page-token": true,
+			"--start":      true,
+			"--end":        true,
+			"--sort":       true,
+			"--order":      true,
+			"--as":         true,
+			"--format":     true,
+		}
+		boolFlags = map[string]bool{
+			"--no-reactions": true,
+			"--reactions":    true,
+		}
+	} else {
+		valueFlags = map[string]bool{
+			"--chat-id":        true,
+			"--page-size":      true,
+			"--page-token":     true,
+			"--member-id-type": true,
+			"--as":             true,
+			"--format":         true,
+		}
+		boolFlags = map[string]bool{}
+	}
+	var pos []string
+	var chatIDs []string
+	asCount := 0
+	for i := 0; i < len(args); i++ {
+		a := args[i].val
+		if a == "--" {
+			return false
+		}
+		if strings.HasPrefix(a, "-") {
+			name, eqVal, hasEq := strings.Cut(a, "=")
+			if valueFlags[name] {
+				val := eqVal
+				if !hasEq {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i].val
+				}
+				switch name {
+				case "--chat-id":
+					chatIDs = append(chatIDs, val)
+				case "--as":
+					asCount++
+					if asCount > 1 || strings.ToLower(strings.TrimSpace(val)) != "user" {
+						return false
+					}
+				}
+				continue
+			}
+			if boolFlags[name] {
+				if hasEq {
+					low := strings.ToLower(strings.TrimSpace(eqVal))
+					if low != "true" && low != "false" && low != "1" && low != "0" {
+						return false
+					}
+				}
+				continue
+			}
+			return false
+		}
+		pos = append(pos, a)
+	}
+	return len(pos) == 2 && pos[0] == domain && pos[1] == sub &&
+		len(chatIDs) == 1 && chatIDs[0] == boundChat
 }
 
 var sensitiveHomeSubdirs = []string{

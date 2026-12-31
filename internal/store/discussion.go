@@ -1199,7 +1199,7 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 			return err
 		}
 		version := old.ConfigVersion
-		configChanged := old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Permission != m.Permission || old.Sandbox != m.Sandbox
+		configChanged := old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.BotID != m.BotID || old.Permission != m.Permission || old.Sandbox != m.Sandbox
 		// 显式 applyPending（如飞书群/任务权限收紧）同样推进 config_version，确保 ExecStarting 窗口结束后 BindWorker 保留 apply_pending=1。
 		if configChanged || (applyPending && m.ApplyPending) {
 			version++
@@ -1283,7 +1283,7 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 			return ErrBusyMember
 		}
 		version := old.ConfigVersion
-		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Permission != m.Permission || old.Sandbox != m.Sandbox {
+		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.BotID != m.BotID || old.Permission != m.Permission || old.Sandbox != m.Sandbox {
 			version++
 		}
 		rev, err := bump(tx, old.Discussion)

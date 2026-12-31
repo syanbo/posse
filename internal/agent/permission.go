@@ -143,6 +143,10 @@ func EffectivePolicy(rawPerm, rawSandbox, maxPerm, minSandbox, trust string) Pol
 	if minSandbox != "" {
 		sbx = CapSandbox(sbx, minSandbox)
 	}
+	if sbx == SandboxReadOnly && perm == PermissionSkip {
+		// 沙箱下限收敛到 readonly 时禁止以 skip 免审批运行，单调收紧为 readonly 确保注入硬只读拦截。
+		perm = PermissionReadOnly
+	}
 	if strings.EqualFold(strings.TrimSpace(trust), "external") && perm == PermissionReadOnly {
 		sbx = SandboxReadOnly
 	}

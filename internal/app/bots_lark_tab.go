@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
+	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/lark"
 	"posse/internal/store"
@@ -1204,18 +1205,34 @@ func larkIdentityBadge(m locales.Messages, bot lark.BotConfig, p palette) {
 	rolesSoftBadge(m.LarkIdentityBotBadge(), p.sky)
 }
 
-// larkChatModeBadge 按连接身份模式展示群聊徽章：个人飞书分身展示出站模式，机器人展示免 @ 触发状态与群沙箱下限。
+// larkChatModeBadge 按连接身份模式展示群聊徽章：个人飞书分身展示出站模式与未绑机器人时的生效权限，应用机器人展示免 @ 状态，两者均展示收敛后的群沙箱下限。
 func larkChatModeBadge(m locales.Messages, bot lark.BotConfig, ov lark.ChatOverride, eff lark.BotConfig, noMention bool, p palette) {
+	effPerm := ""
 	if bot.IsUserMode() {
 		if ov.EffectiveOutboundMode() == lark.OutboundAuto {
 			rolesSoftBadge(m.LarkUserOutboundAuto(), p.sage)
 		} else {
 			rolesBadge(m.LarkUserOutboundDraft(), p.tint, style.Palette.Accent)
 		}
-		return
+		if ov.TargetBotID == "" {
+			pol := agent.EffectivePolicy(eff.PermissionMode, "", eff.EffectiveMaxPerm, eff.EffectiveMinSandbox, "")
+			effPerm = pol.Permission
+			switch effPerm {
+			case lark.PermReadOnly:
+				rolesSoftBadge(m.BotsPermReadOnly(), p.sky)
+			case lark.PermSkip:
+				rolesBadge(m.BotsPermSkip(), p.fill, style.Palette.TextMuted)
+			default:
+				rolesSoftBadge(m.BotsPermAsk(), p.honey)
+			}
+		}
+	} else {
+		larkNoMentionBadge(m, eff, noMention, p)
 	}
-	larkNoMentionBadge(m, eff, noMention, p)
 	if minSB := strings.ToLower(strings.TrimSpace(eff.EffectiveMinSandbox)); minSB != "" {
+		if effPerm == lark.PermReadOnly {
+			minSB = lark.SandboxReadOnly
+		}
 		switch minSB {
 		case lark.SandboxReadOnly:
 			rolesSoftBadge(m.LarkChatMinSandboxBadge(m.LarkMinSandboxReadOnly()), p.sky)

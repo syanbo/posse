@@ -214,7 +214,7 @@ func (d *Daemon) applyBotToMember(m store.Member, bot store.Bot) (out store.Memb
 // 成员忙时（含 starting 尚未 BindWorker 的阶段）先写配置并标记 apply_pending=true，等当前轮次结束、下轮派发前自动轮换 worker 生效。
 func (d *Daemon) commitMemberConfig(m, next store.Member) (out store.Member, pending bool, err error) {
 	runtimeChanged := next.Agent != m.Agent || next.Model != m.Model || next.Effort != m.Effort ||
-		next.Permission != m.Permission || next.Sandbox != m.Sandbox || next.WorkspaceID != m.WorkspaceID
+		next.BotID != m.BotID || next.Permission != m.Permission || next.Sandbox != m.Sandbox || next.WorkspaceID != m.WorkspaceID
 	if runtimeChanged || m.ApplyPending || next.ApplyPending {
 		old, updated, aerr := d.store.UpdateMemberApplyNow(next)
 		if aerr == nil {
@@ -249,9 +249,13 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	if b, ok := d.activeLarkBinding(disc.Key); ok {
 		boundEnv = d.larkApprovalEnv(b)
 	}
-	// 单群信任域上限与隔离下限：启动策略经 EffectivePolicy 统一计算，防止开放群以 skip/host 进程启动后无法降权。
-	effPerm := d.effectiveMemberPermission(disc.Key, m.Permission)
+	// 单群信任域上限与隔离下限：启动策略经 EffectivePolicy 统一计算，防止开放群以 skip/host 进程启动后无法降权，
+	// 或 skip 叠加 minSandbox=readonly 时跳过 POSSE_READONLY=1 硬拦截。
 	effPolicy := d.effectiveMemberPolicy(disc.Key, m.Permission, m.Sandbox)
+	effPerm := ""
+	if strings.TrimSpace(m.Permission) != "" {
+		effPerm = effPolicy.Permission
+	}
 	switch effPerm {
 	case store.BotPermAsk:
 		permOverride = agent.PermissionAsk
@@ -297,6 +301,8 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	if disc.Key != "" {
 		extraEnv = append(extraEnv, "POSSE_DISCUSSION="+disc.Key)
 	}
+	// 抑制本机代理环境下 lark-cli 输出的代理提示，避免污染 JSON 输出或诱导模型给命令加前置环境变量。
+	extraEnv = append(extraEnv, "LARK_CLI_NO_PROXY_WARN=1")
 	// 优先取本机工作区所属项目路径，仅放行 .posse/discussions 子目录。
 	var projPath string
 	if p, err := d.store.FindProject(w.ProjectID); err == nil && p.Path != "" {

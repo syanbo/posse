@@ -292,6 +292,9 @@ func TestEffectivePolicyAndWorkspaceSandbox(t *testing.T) {
 	if got := EffectivePolicy(PermissionSkip, SandboxWorkspace, PermissionReadOnly, "", ""); got != (Policy{PermissionReadOnly, SandboxReadOnly}) {
 		t.Fatalf("capped readonly = %+v", got)
 	}
+	if got := EffectivePolicy(PermissionSkip, SandboxHost, "", SandboxReadOnly, ""); got != (Policy{PermissionReadOnly, SandboxReadOnly}) {
+		t.Fatalf("skip capped by minSandbox=readonly must tighten to readonly, got %+v", got)
+	}
 	if got := EffectivePolicy("bogus", "bogus", "", "", ""); got != (Policy{PermissionReadOnly, SandboxReadOnly}) {
 		t.Fatalf("unknown values must fail-closed to readonly, got %+v", got)
 	}

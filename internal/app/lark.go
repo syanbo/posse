@@ -685,10 +685,7 @@ func (a *app) applyLarkChatParentDefaults(parentBot lark.BotConfig, forceResetPo
 		}
 	}
 	if forceResetPolicy || l.chatDraft.GroupContextCount == nil {
-		ctxN := parentBot.GroupContextCount
-		if !parentBot.IsUserMode() && l.chatDraft.EffectiveNoMentionPolicy() == lark.NoMentionAll {
-			ctxN = 0
-		}
+		ctxN := defaultLarkChatGroupContext(parentBot, l.chatDraft)
 		l.chatDraft.GroupContextCount = &ctxN
 		l.chatCtxUserSet = false
 	}
@@ -841,6 +838,21 @@ func larkGroupContextIdx(n int) int {
 	default:
 		return 0
 	}
+}
+
+// defaultLarkChatGroupContext 与后端 EffectiveForChat 对齐：个人分身群聊默认注入近 10 条上下文（私聊为 0），
+// 应用机器人全群免 @ 默认为 0，其余继承连接级配置。
+func defaultLarkChatGroupContext(parentBot lark.BotConfig, ov lark.ChatOverride) int {
+	if parentBot.IsUserMode() {
+		if ov.IsP2P() {
+			return 0
+		}
+		return 10
+	}
+	if ov.EffectiveNoMentionPolicy() == lark.NoMentionAll {
+		return 0
+	}
+	return parentBot.GroupContextCount
 }
 
 func larkLabeledInputRow(label string, val *string, placeholder string, onChange func()) {
@@ -1260,6 +1272,10 @@ func (a *app) larkChatEditorBody() {
 								} else {
 									d.ChatType = ""
 								}
+								if !l.chatCtxUserSet {
+									ctxN := defaultLarkChatGroupContext(parentBot, *d)
+									d.GroupContextCount = &ctxN
+								}
 								if l.chatNameAuto || strings.TrimSpace(d.Name) == "" {
 									d.Name = item.Name
 									l.chatNameAuto = true
@@ -1330,6 +1346,10 @@ func (a *app) larkChatEditorBody() {
 									d.ChatType = "p2p"
 								} else {
 									d.ChatType = ""
+								}
+								if !l.chatCtxUserSet {
+									ctxN := defaultLarkChatGroupContext(parentBot, *d)
+									d.GroupContextCount = &ctxN
 								}
 								a.markRolesDirty()
 							})
@@ -1440,29 +1460,60 @@ func (a *app) larkChatEditorBody() {
 						a.larkAllowlistEditor("lark-cf-trig-allow", &d.AllowedUsers, &l.chatAllowInput, m.LarkAllowlistInheritHint(), l.chatBotID, d.ChatID)
 					}
 				})
+			}
 
-				// 6b. 群级沙箱边界下限（跟随角色 / 只读 / 工作区 / 宿主机）
+			if parentBot.IsUserMode() && d.TargetBotID == "" {
+				// 个人飞书分身未绑定接待机器人时，在会话层提供权限模式（只读 / 需审批 / 自动）
 				ui.Column().Style(style.Gap(2)).Children(func() {
-					sbxOpts := []string{"", lark.SandboxReadOnly, lark.SandboxWorkspace, lark.SandboxHost}
-					sbxIdx := 0
-					switch strings.ToLower(strings.TrimSpace(d.MinSandbox)) {
-					case lark.SandboxReadOnly:
-						sbxIdx = 1
-					case lark.SandboxWorkspace:
-						sbxIdx = 2
-					case lark.SandboxHost:
-						sbxIdx = 3
+					permOpts := []string{lark.PermReadOnly, lark.PermAsk, lark.PermSkip}
+					effPerm := d.PermissionMode
+					if effPerm == "" {
+						effPerm = parentBot.PermissionMode
 					}
-					settingsRow(m.LarkFieldMinSandbox(), func() {
-						segmented(&sbxIdx, m.LarkFieldMinSandbox(),
-							m.LarkMinSandboxInherit(), m.LarkMinSandboxReadOnly(), m.LarkMinSandboxWorkspace(), m.LarkMinSandboxHost()).OnChange(func() {
-							d.MinSandbox = sbxOpts[sbxIdx]
+					if effPerm == "" {
+						effPerm = lark.PermAsk
+					}
+					permIdx := 1
+					switch strings.ToLower(strings.TrimSpace(effPerm)) {
+					case lark.PermReadOnly:
+						permIdx = 0
+					case lark.PermSkip:
+						permIdx = 2
+					}
+					settingsRow(m.BotsPermLabel(), func() {
+						segmented(&permIdx, m.BotsPermLabel(),
+							m.BotsPermReadOnly(), m.BotsPermAsk(), m.BotsPermSkip()).OnChange(func() {
+							d.PermissionMode = permOpts[permIdx]
 							a.markRolesDirty()
 						})
 					})
-					mutedText(m.LarkMinSandboxHint())
+					if permIdx == 2 {
+						mutedText(m.BotsPermSkipHint())
+					}
 				})
 			}
+
+			// 6b. 群级沙箱边界下限（跟随角色 / 只读 / 工作区 / 宿主机，应用机器人与个人分身均支持）
+			ui.Column().Style(style.Gap(2)).Children(func() {
+				sbxOpts := []string{"", lark.SandboxReadOnly, lark.SandboxWorkspace, lark.SandboxHost}
+				sbxIdx := 0
+				switch strings.ToLower(strings.TrimSpace(d.MinSandbox)) {
+				case lark.SandboxReadOnly:
+					sbxIdx = 1
+				case lark.SandboxWorkspace:
+					sbxIdx = 2
+				case lark.SandboxHost:
+					sbxIdx = 3
+				}
+				settingsRow(m.LarkFieldMinSandbox(), func() {
+					segmented(&sbxIdx, m.LarkFieldMinSandbox(),
+						m.LarkMinSandboxInherit(), m.LarkMinSandboxReadOnly(), m.LarkMinSandboxWorkspace(), m.LarkMinSandboxHost()).OnChange(func() {
+						d.MinSandbox = sbxOpts[sbxIdx]
+						a.markRolesDirty()
+					})
+				})
+				mutedText(m.LarkMinSandboxHint())
+			})
 			effTrig := d.TriggerPolicy
 			if effTrig == "" {
 				effTrig = parentBot.TriggerPolicy
@@ -1483,11 +1534,9 @@ func (a *app) larkChatEditorBody() {
 			// 7. 群聊近期上下文（关闭 / 近 10 / 20 / 30 条）
 			ui.Column().Style(style.Gap(2)).Children(func() {
 				ctxCounts := []int{0, 10, 20, 30}
-				effCtx := parentBot.GroupContextCount
+				effCtx := defaultLarkChatGroupContext(parentBot, *d)
 				if d.GroupContextCount != nil {
 					effCtx = *d.GroupContextCount
-				} else if !parentBot.IsUserMode() && d.EffectiveNoMentionPolicy() == lark.NoMentionAll {
-					effCtx = 0
 				}
 				ctxIdx := larkGroupContextIdx(effCtx)
 				settingsRow(m.LarkFieldGroupContext(), func() {
@@ -1597,10 +1646,7 @@ func (a *app) larkChatEditorBody() {
 			out := *d
 			out.GroupContextCount = cloneOptInt(d.GroupContextCount)
 			if out.GroupContextCount == nil {
-				effCtx := parentBot.GroupContextCount
-				if !parentBot.IsUserMode() && out.EffectiveNoMentionPolicy() == lark.NoMentionAll {
-					effCtx = 0
-				}
+				effCtx := defaultLarkChatGroupContext(parentBot, out)
 				out.GroupContextCount = &effCtx
 			}
 			if !parentBot.IsUserMode() && out.TriggerPolicy == "" {
@@ -1617,7 +1663,10 @@ func (a *app) larkChatEditorBody() {
 			} else {
 				out.ChatType = ""
 			}
-			out.Agent, out.Model, out.Effort, out.PermissionMode = "", nil, nil, ""
+			out.Agent, out.Model, out.Effort = "", nil, nil
+			if !parentBot.IsUserMode() || out.TargetBotID != "" {
+				out.PermissionMode = ""
+			}
 			a.saveLarkChat(l.chatBotID, out, l.chatEditIsNew)
 			a.markRolesDirty()
 		})

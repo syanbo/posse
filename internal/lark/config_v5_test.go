@@ -137,3 +137,26 @@ func TestValidateEffectiveBotRejectsExternalDMAnyAndInvalidCaps(t *testing.T) {
 		t.Fatalf("oc_ro EffectiveMinSandbox = %q, want readonly", eff.EffectiveMinSandbox)
 	}
 }
+
+func TestNormalizeUserChatPermissionAndMinSandbox(t *testing.T) {
+	bot := NormalizeBot(BotConfig{
+		ID:           "lbot_user",
+		Profile:      "cli_user",
+		IdentityMode: IdentityUser,
+		Chats: []ChatOverride{
+			{ChatID: "oc_ro", PermissionMode: PermReadOnly, MinSandbox: SandboxWorkspace},
+			{ChatID: "oc_skip", PermissionMode: PermSkip, MinSandbox: SandboxWorkspace},
+			{ChatID: "oc_bound", TargetBotID: "bot_1", PermissionMode: PermSkip, MinSandbox: SandboxReadOnly},
+		},
+	})
+	if eff, _ := bot.EffectiveForChat("oc_ro"); eff.PermissionMode != PermReadOnly || eff.EffectiveMinSandbox != SandboxWorkspace {
+		t.Fatalf("oc_ro = (perm=%q sbx=%q), want (readonly, workspace)", eff.PermissionMode, eff.EffectiveMinSandbox)
+	}
+	if eff, _ := bot.EffectiveForChat("oc_skip"); eff.PermissionMode != PermSkip || eff.EffectiveMinSandbox != SandboxWorkspace {
+		t.Fatalf("oc_skip = (perm=%q sbx=%q), want (skip, workspace)", eff.PermissionMode, eff.EffectiveMinSandbox)
+	}
+	ovBound, ok := bot.ChatOverrideOf("oc_bound")
+	if !ok || ovBound.PermissionMode != "" || ovBound.MinSandbox != SandboxReadOnly {
+		t.Fatalf("oc_bound override = %+v, want cleared PermissionMode and preserved MinSandbox=readonly", ovBound)
+	}
+}

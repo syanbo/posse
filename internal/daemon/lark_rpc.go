@@ -674,9 +674,12 @@ func (d *Daemon) refreshLarkBindingsForMember(m store.Member) {
 		}
 		b.Agent = m.Agent
 		b.WorkspaceID = m.WorkspaceID
-		if m.Permission == store.BotPermSkip {
+		switch m.Permission {
+		case store.BotPermSkip:
 			b.PermissionMode = lark.PermSkip
-		} else if m.Permission != "" {
+		case store.BotPermReadOnly:
+			b.PermissionMode = lark.PermReadOnly
+		case store.BotPermAsk:
 			b.PermissionMode = lark.PermAsk
 		}
 		_ = d.store.SaveLarkBinding(b)
@@ -708,6 +711,10 @@ func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff 
 			return b, errors.New("bound member is gone")
 		}
 		next := cur
+		// 解绑全局机器人时同步清空旧 BotID/Permission/Sandbox，避免下次拉起继续命中旧机器人的高权限或 POSSE_BOT_ID。
+		next.BotID = ""
+		next.Permission = ""
+		next.Sandbox = ""
 		next.Agent, next.Model, next.Effort = eff.Agent, eff.Model, eff.Effort
 		if !agent.CanJoinDiscussion(next.Agent) {
 			next.Agent, next.Model, next.Effort = "antigravity", "", ""
@@ -931,9 +938,12 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 			continue
 		}
 		// 查该讨论的全部执行，确保连同尚未启动的 queued/blocked 排队轮次一并取消；
-		// 留在原群聊且群权限上限未变时只取消原接待成员的排队轮次；
-		// 若群权限上限或沙箱隔离下限变化，群内所有成员（含 @角色 拉入的其他成员）均受新策略约束，须统一取消排队并轮换 worker。
-		policyChanged := prevEff.EffectiveMaxPerm != nextEff.EffectiveMaxPerm || prevEff.EffectiveMinSandbox != nextEff.EffectiveMinSandbox
+		// 留在原群聊且群权限/沙箱策略未变时只取消原接待成员的排队轮次；
+		// 若群权限模式、权限上限、沙箱隔离下限或接待机器人发生变化，须统一取消排队并轮换受影响的旧 worker。
+		policyChanged := prevEff.EffectiveMaxPerm != nextEff.EffectiveMaxPerm ||
+			prevEff.EffectiveMinSandbox != nextEff.EffectiveMinSandbox ||
+			prevResolved.PermissionMode != nextResolved.PermissionMode ||
+			prevResolved.TargetBotID != nextResolved.TargetBotID
 		execs, _ := d.store.Executions(b.DiscussionKey)
 		runningByMember := map[string]bool{}
 		for _, x := range execs {
@@ -992,6 +1002,17 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 			d.perms.CancelTerminal(m.Worker)
 			if !hasRunning && !sharedDiscussion {
 				d.destroyTerminal(m.Worker, 2*time.Second)
+			} else if sharedDiscussion && prevBot.IsUserMode() {
+				// 共享讨论退役个人分身绑定时，清除存活终端遗留的 POSSE_LARK_CHAT_ID（空闲即轮换，忙时记 ApplyPending）。
+				if !hasRunning {
+					if old, rerr := d.store.ReleaseWorker(m.ID, false); rerr == nil {
+						d.closeDiscWorker(old.TaskID, old.Worker)
+					}
+				} else {
+					nextM := m
+					nextM.ApplyPending = true
+					_, _, _ = d.commitMemberConfig(m, nextM)
+				}
 			}
 		}
 		if !hasRunning && !sharedDiscussion {
@@ -1173,7 +1194,7 @@ func larkTriggerRank(p string) int {
 }
 
 func larkChatHasRestrictions(isUserMode bool, ch lark.ChatOverride) bool {
-	if strings.TrimSpace(ch.MaxPermission) != "" || strings.TrimSpace(ch.MinSandbox) != "" {
+	if strings.TrimSpace(ch.MaxPermission) != "" || strings.TrimSpace(ch.MinSandbox) != "" || ch.PermissionMode == lark.PermReadOnly {
 		return true
 	}
 	return isUserMode && ch.EffectiveOutboundMode() == lark.OutboundDraft
@@ -1225,6 +1246,11 @@ func (d *Daemon) checkLarkChatPrivilegedChange(ctx context.Context, prevBot, nex
 		}
 	}
 	if hadPrev {
+		if larkPermRank(nextPol.Permission) > larkPermRank(prevPol.Permission) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (widen permission)"); err != nil {
+				return err
+			}
+		}
 		if larkMaxPermWidened(prev.MaxPermission, next.MaxPermission) {
 			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (widen maxPermission)"); err != nil {
 				return err
@@ -1240,7 +1266,11 @@ func (d *Daemon) checkLarkChatPrivilegedChange(ctx context.Context, prevBot, nex
 				return err
 			}
 		}
-	} else if !nextBot.IsUserMode() && larkTriggerRank(nextEff.TriggerPolicy) > larkTriggerRank(lark.TriggerSelf) {
+	} else if nextBot.IsUserMode() {
+		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (add user chat)"); err != nil {
+			return err
+		}
+	} else if larkTriggerRank(nextEff.TriggerPolicy) > larkTriggerRank(lark.TriggerSelf) {
 		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (open triggerPolicy)"); err != nil {
 			return err
 		}
@@ -1294,6 +1324,16 @@ func (d *Daemon) checkLarkBotPrivilegedChange(ctx context.Context, hadPrev bool,
 		}
 	}
 	if hadPrev {
+		if larkPermRank(nextPol.Permission) > larkPermRank(prevPol.Permission) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen permission)"); err != nil {
+				return err
+			}
+		}
+		if larkPermRank(nextOwnerDMPerm) > larkPermRank(prevOwnerDMPerm) {
+			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen ownerDm permission)"); err != nil {
+				return err
+			}
+		}
 		if agent.SandboxRank(nextPol.Sandbox) > agent.SandboxRank(prevPol.Sandbox) {
 			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen sandbox)"); err != nil {
 				return err

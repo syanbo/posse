@@ -677,7 +677,10 @@ func NormalizeBot(b BotConfig) BotConfig {
 		if b.Agent == "" {
 			b.Agent = "antigravity"
 		}
-		if b.PermissionMode != PermSkip {
+		switch strings.ToLower(strings.TrimSpace(b.PermissionMode)) {
+		case PermReadOnly, PermSkip:
+			b.PermissionMode = strings.ToLower(strings.TrimSpace(b.PermissionMode))
+		default:
 			b.PermissionMode = PermAsk
 		}
 	}
@@ -854,8 +857,9 @@ func NormalizeChatOverride(c ChatOverride) ChatOverride {
 		v := strings.ToLower(strings.TrimSpace(*c.Effort))
 		c.Effort = &v
 	}
-	switch c.PermissionMode {
-	case PermAsk, PermSkip:
+	switch strings.ToLower(strings.TrimSpace(c.PermissionMode)) {
+	case PermReadOnly, PermAsk, PermSkip:
+		c.PermissionMode = strings.ToLower(strings.TrimSpace(c.PermissionMode))
 	default:
 		c.PermissionMode = ""
 	}

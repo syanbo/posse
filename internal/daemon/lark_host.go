@@ -217,7 +217,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 						return store.LarkBinding{}, fmt.Errorf("tighten task discussion workers: %w", terr)
 					}
 				}
-				// 核对已绑定成员与当前目标机器人是否一致；不一致时在原群聊里切到新机器人成员并刷新绑定。
+				// 核对已绑定成员与当前目标机器人是否一致；不一致（含从绑定切回未绑定）时在原群聊里同步成员并刷新绑定。
 				if boundBot != nil {
 					curM, merr := h.d.store.Member(b.MemberID)
 					if merr != nil || curM.RemovedAt != nil || curM.BotID != boundBot.ID {
@@ -226,6 +226,12 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 						} else {
 							return store.LarkBinding{}, rerr
 						}
+					}
+				} else if curM, merr := h.d.store.Member(b.MemberID); merr == nil && curM.RemovedAt == nil && curM.BotID != "" {
+					if nb, rerr := h.d.rebindLarkMember(context.Background(), b, effBot, nil); rerr == nil {
+						b = nb
+					} else {
+						return store.LarkBinding{}, rerr
 					}
 				}
 				return b, nil

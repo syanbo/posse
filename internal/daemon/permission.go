@@ -1192,6 +1192,13 @@ func isDangerousForRoundAllow(tool, fullCmd string, args map[string]any, workspa
 		if !pok || len(fields) == 0 {
 			return true
 		}
+		if len(fields) >= 2 && fields[0] == "LARK_CLI_NO_PROXY_WARN=1" && fields[1] == "lark-cli" {
+			fields = fields[1:]
+		}
+		// 任意其他前置环境变量赋值可能改变命令执行语义（如 HTTP_PROXY/LD_PRELOAD/FOO=1 rm），一律按高危拒绝免审。
+		if strings.Contains(fields[0], "=") {
+			return true
+		}
 		cmd := strings.ToLower(fields[0])
 		if idx := strings.LastIndex(cmd, "/"); idx >= 0 {
 			cmd = cmd[idx+1:]
@@ -1214,12 +1221,13 @@ func isDangerousForRoundAllow(tool, fullCmd string, args map[string]any, workspa
 				return true
 			}
 		case "lark-cli":
+			if slices.Contains(fields[1:], "--") {
+				// pflag 允许带值旗标吞噬 "--"，保守按高危拒绝本轮放行。
+				return true
+			}
 			var pos []string
 			for j := 1; j < len(fields) && len(pos) < 2; j++ {
 				a := fields[j]
-				if a == "--" {
-					break
-				}
 				if a == "--profile" || a == "--as" || a == "--format" || a == "--jq" || a == "-q" || a == "--output" || a == "--output-dir" || a == "-o" {
 					j++
 					continue
@@ -1335,6 +1343,10 @@ func deriveCommandRuleKeysWithBaseDir(cmdLine, baseDir string, roots agent.Scrat
 		if !ok || len(fields) == 0 || hasRedir {
 			return nil, ""
 		}
+		// 仅剥离 lark-cli 无害代理告警抑制前缀，避免本会话允许同类失效
+		if len(fields) >= 2 && fields[0] == "LARK_CLI_NO_PROXY_WARN=1" && fields[1] == "lark-cli" {
+			fields = fields[1:]
+		}
 		if strings.Contains(fields[0], "=") || strings.Contains(fields[0], "/") {
 			return nil, ""
 		}
@@ -1372,12 +1384,12 @@ func commandSegmentLabelArgs(fields []string) string {
 	rest := fields[1:]
 	switch cmd {
 	case "lark-cli":
+		if slices.Contains(rest, "--") {
+			return ""
+		}
 		var parts []string
 		for j := 0; j < len(rest) && len(parts) < 2; j++ {
 			a := rest[j]
-			if a == "--" {
-				break
-			}
 			if a == "--profile" || a == "--as" || a == "--format" || a == "--jq" || a == "-q" || a == "--output" || a == "--output-dir" || a == "-o" {
 				j++
 				continue

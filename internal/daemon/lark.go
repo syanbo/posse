@@ -109,9 +109,12 @@ func (d *Daemon) resolveLarkTargetBot(bot lark.BotConfig) (lark.BotConfig, *stor
 	if bot.WorkspaceID == "" {
 		bot.WorkspaceID = target.DefaultWorkspaceID
 	}
-	if target.Permission == store.BotPermSkip {
+	switch target.Permission {
+	case store.BotPermSkip:
 		bot.PermissionMode = lark.PermSkip
-	} else {
+	case store.BotPermReadOnly:
+		bot.PermissionMode = lark.PermReadOnly
+	default:
 		bot.PermissionMode = lark.PermAsk
 	}
 	return bot, &target
@@ -168,10 +171,18 @@ func (d *Daemon) larkReadOnlyRoots(terminalID string) agent.ScratchRoots {
 			}
 		}
 	}
-	// 仅对尚未绑定全局机器人的终端回退应用级白名单
-	if !botBound {
-		if b, ok := (larkHost{d: d}).BindingByTerminal(terminalID); ok {
-			if bot, ok := d.larkBotByID(b.BotID); ok {
+	// 仅对启用中的个人飞书分身活跃绑定会话注入 BoundLarkChatID（防止普通应用机器人借用宿主机个人凭据），
+	// 未绑全局机器人时一并回退应用级白名单。
+	if b, ok := (larkHost{d: d}).BindingByTerminal(terminalID); ok {
+		if bot, ok := d.larkBotByID(b.BotID); ok {
+			if bot.IsUserMode() && bot.Enabled {
+				if chatID := strings.TrimSpace(b.ChatID); chatID != "" && !strings.EqualFold(b.ChatType, "task") && !strings.HasPrefix(chatID, "task:") {
+					if _, hasChat := bot.ChatOverrideOf(chatID); hasChat {
+						roots.BoundLarkChatID = chatID
+					}
+				}
+			}
+			if !botBound {
 				roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, bot.ReadOnlyHosts...)
 				roots.TrustedScripts = append(roots.TrustedScripts, bot.TrustedScripts...)
 			}
@@ -195,16 +206,28 @@ func (d *Daemon) activeLarkBinding(discKey string) (store.LarkBinding, bool) {
 // larkApprovalEnv 是飞书审批模式 worker 的环境变量，只带机器人级白名单。
 func (d *Daemon) larkApprovalEnv(b store.LarkBinding) []string {
 	var scripts, hosts string
+	var boundUserChatID string
 	if bot, ok := d.larkBotByID(b.BotID); ok {
 		scripts = strings.Join(bot.TrustedScripts, ":")
 		hosts = strings.Join(bot.ReadOnlyHosts, ",")
+		if bot.IsUserMode() && bot.Enabled {
+			if chatID := strings.TrimSpace(b.ChatID); chatID != "" && !strings.EqualFold(b.ChatType, "task") && !strings.HasPrefix(chatID, "task:") {
+				if _, hasChat := bot.ChatOverrideOf(chatID); hasChat {
+					boundUserChatID = chatID
+				}
+			}
+		}
 	}
-	return []string{
+	env := []string{
 		"POSSE_LARK_APPROVAL=1",
 		"POSSE_LARK_BOT_ID=" + b.BotID,
 		"POSSE_LARK_TRUSTED_SCRIPTS=" + scripts,
 		"POSSE_LARK_READONLY_HOSTS=" + hosts,
 	}
+	if boundUserChatID != "" {
+		env = append(env, "POSSE_LARK_CHAT_ID="+boundUserChatID)
+	}
+	return env
 }
 
 // larkChatMaxPermission 返回讨论关联飞书会话的启动权限上限（"" 表示不额外收紧）。

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"posse/internal/agent"
+	"posse/internal/lark"
 	"posse/internal/rpc"
 )
 
@@ -1186,5 +1187,112 @@ func TestHookWorkspaceSandboxGuards(t *testing.T) {
 	}
 	if got := runPre("antigravity", map[string]any{"toolCall": map[string]any{"name": "edit_file", "args": map[string]any{"Path": filepath.Join(ws, ".git", "hooks", "pre-push")}}}); !strings.Contains(got, `"decision":"deny"`) {
 		t.Fatalf("antigravity workspace edit_file .git/hooks must deny, got %q", got)
+	}
+}
+
+func TestHookAntigravityBoundLarkChatReadOnly(t *testing.T) {
+	home := t.TempDir()
+	saveBots := func(bots ...lark.BotConfig) {
+		t.Helper()
+		if err := lark.SaveConfig(home, lark.Config{
+			SchemaVersion: lark.CurrentSchemaVersion,
+			Bots:          bots,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveBots(lark.BotConfig{
+		ID:           "lbot_user_hook",
+		Profile:      "cli_user",
+		Enabled:      true,
+		IdentityMode: lark.IdentityUser,
+		Chats:        []lark.ChatOverride{{ChatID: "oc_bound_cafe", Name: "咖啡"}},
+	})
+
+	t.Setenv("POSSE_HOME", home)
+	t.Setenv("POSSE_TERMINAL_ID", "t_hook_bound_chat")
+	t.Setenv("POSSE_READONLY", "1")
+	t.Setenv("POSSE_LARK_BOT_ID", "lbot_user_hook")
+	t.Setenv("POSSE_LARK_CHAT_ID", "oc_bound_cafe")
+	t.Setenv("POSSE_BOT_ID", "")
+
+	runCmd := func(cmdLine string) string {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"cwd": t.TempDir(),
+			"toolCall": map[string]any{
+				"name": "run_command",
+				"args": map[string]any{"CommandLine": cmdLine},
+			},
+		})
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write(raw)
+		_ = w.Close()
+		oldStdin := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = oldStdin
+			_ = r.Close()
+		}()
+		var out, errOut bytes.Buffer
+		e := &env{out: &out, errOut: &errOut, socket: filepath.Join(home, "missing.sock")}
+		if err := cmdHook(e, []string{"antigravity", "PreToolUse"}); err != nil {
+			t.Fatalf("cmdHook: %v", err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+
+	boundCmd := "LARK_CLI_NO_PROXY_WARN=1 lark-cli im +chat-messages-list --chat-id oc_bound_cafe --page-size 10 --format json --as user"
+	if got := runCmd(boundCmd); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("bound chat --as user read should allow, got %q", got)
+	}
+	if got := runCmd("LARK_CLI_NO_PROXY_WARN=1 lark-cli im +chat-messages-list --chat-id oc_other_chat --page-size 10 --format json --as user"); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("other chat --as user read must deny, got %q", got)
+	}
+	if got := runCmd("lark-cli im +messages-search --chat-id oc_bound_cafe --query secret --as user"); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("cross-chat search --as user must deny, got %q", got)
+	}
+
+	// 普通应用机器人（IdentityMode=bot）、停用连接、以及已移出 Chats 的群均必须 fail-closed 拒绝
+	saveBots(lark.BotConfig{
+		ID:           "lbot_user_hook",
+		Profile:      "cli_bot",
+		Enabled:      true,
+		IdentityMode: lark.IdentityBot,
+		Chats:        []lark.ChatOverride{{ChatID: "oc_bound_cafe"}},
+	})
+	if got := runCmd(boundCmd); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("bot-mode connection must not allow --as user bound chat, got %q", got)
+	}
+
+	saveBots(lark.BotConfig{
+		ID:           "lbot_user_hook",
+		Profile:      "cli_user",
+		Enabled:      false,
+		IdentityMode: lark.IdentityUser,
+		Chats:        []lark.ChatOverride{{ChatID: "oc_bound_cafe"}},
+	})
+	if got := runCmd(boundCmd); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("disabled user bot must fail-closed deny bound chat read, got %q", got)
+	}
+
+	saveBots(lark.BotConfig{
+		ID:           "lbot_user_hook",
+		Profile:      "cli_user",
+		Enabled:      true,
+		IdentityMode: lark.IdentityUser,
+		Chats:        nil,
+	})
+	if got := runCmd(boundCmd); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("removed chat override must fail-closed deny bound chat read, got %q", got)
+	}
+
+	// 未知机器人 ID（配置已撤销）必须 fail-closed 拒绝
+	t.Setenv("POSSE_LARK_BOT_ID", "lbot_revoked")
+	if got := runCmd("lark-cli im +chat-messages-list --chat-id oc_bound_cafe --as user"); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("revoked bot must fail-closed deny bound chat read, got %q", got)
 	}
 }

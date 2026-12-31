@@ -1143,3 +1143,50 @@ func TestAllowedPluginsExternalAndReadOnlyAuthorization(t *testing.T) {
 		t.Fatalf("expected cleared allowedPlugins in snapshot, got (%+v, %v, %v)", snapAfter, ok, err)
 	}
 }
+
+func TestDeriveCommandRuleKeysStripsLarkNoProxyWarn(t *testing.T) {
+	roots := agent.ScratchRoots{TmpDir: "/tmp"}
+	keys, lbl := deriveCommandRuleKeysWithBaseDir(
+		"LARK_CLI_NO_PROXY_WARN=1 lark-cli im +messages-search --query test --as user",
+		"/tmp", roots,
+	)
+	if len(keys) != 1 || keys[0] != "cmd:lark-cli im +messages-search" || lbl != "lark-cli im +messages-search" {
+		t.Fatalf("got keys=%v lbl=%q, want [cmd:lark-cli im +messages-search]", keys, lbl)
+	}
+
+	// 外发消息命令即使剥离 LARK_CLI_NO_PROXY_WARN=1 仍禁止生成会话级同类放行规则
+	if keys, lbl := deriveCommandRuleKeysWithBaseDir(
+		"LARK_CLI_NO_PROXY_WARN=1 lark-cli im +messages-send --chat-id oc_1 --text hi",
+		"/tmp", roots,
+	); len(keys) != 0 || lbl != "" {
+		t.Fatalf("send command must not derive session rule, got keys=%v lbl=%q", keys, lbl)
+	}
+
+	// 任意其他前置环境变量仍拒绝生成同类规则
+	if keys, lbl := deriveCommandRuleKeysWithBaseDir(
+		"HTTP_PROXY=http://evil lark-cli im +messages-search --query test --as user",
+		"/tmp", roots,
+	); len(keys) != 0 || lbl != "" {
+		t.Fatalf("arbitrary env prefix must not derive session rule, got keys=%v lbl=%q", keys, lbl)
+	}
+
+	// lark-cli 含 "--" 拒绝生成同类规则
+	if keys, lbl := deriveCommandRuleKeysWithBaseDir(
+		"lark-cli im +messages-search --query -- --query test --as user",
+		"/tmp", roots,
+	); len(keys) != 0 || lbl != "" {
+		t.Fatalf("lark-cli with '--' must not derive session rule, got keys=%v lbl=%q", keys, lbl)
+	}
+
+	// isDangerousForRoundAllow 必须识别 LARK_CLI_NO_PROXY_WARN=1 前缀下的高危命令及任意其他前置变量
+	for _, dangerousCmd := range []string{
+		"LARK_CLI_NO_PROXY_WARN=1 lark-cli im +messages-send --chat-id oc_1 --text hi --as user",
+		"LARK_CLI_NO_PROXY_WARN=1 lark-cli drive +delete --token f1 --as user",
+		"FOO=1 rm -rf /tmp/x",
+		"lark-cli im +messages-search --query -- --query test",
+	} {
+		if !isDangerousForRoundAllow("run_command", dangerousCmd, map[string]any{"CommandLine": dangerousCmd}, "/tmp", roots) {
+			t.Errorf("isDangerousForRoundAllow(%q) = false, want true", dangerousCmd)
+		}
+	}
+}

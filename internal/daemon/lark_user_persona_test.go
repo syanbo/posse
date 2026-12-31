@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/lark"
 	"posse/internal/store"
 )
@@ -486,5 +488,144 @@ func TestDaemonUserPersonaOwnerSelfMentionBlocksRoleInvite(t *testing.T) {
 	}
 	if x.Member != b.MemberID {
 		t.Fatalf("execution routed to member %q, want default persona member %q", x.Member, b.MemberID)
+	}
+}
+
+func TestDaemonUserChatPermissionAndSandboxReconcile(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	userBot := lark.NormalizeBot(lark.BotConfig{
+		ID:           "lbot_user_perm",
+		Name:         "咖啡",
+		Profile:      "p_perm",
+		Enabled:      true,
+		IdentityMode: lark.IdentityUser,
+		WorkspaceID:  w.ID,
+		Chats: []lark.ChatOverride{{
+			ChatID:         "oc_perm_grp",
+			Name:           "咖啡",
+			PermissionMode: lark.PermAsk,
+		}},
+	})
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		Bots:          []lark.BotConfig{userBot},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	host := larkHost{d: d}
+	b, err := host.EnsureDiscussion(userBot, "oc_perm_grp", "group", "咖啡", false)
+	if err != nil {
+		t.Fatalf("EnsureDiscussion: %v", err)
+	}
+	disc, err := d.store.Discussion(b.DiscussionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.store.Member(b.MemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 初始：未绑机器人且 permissionMode=ask -> 启用外部审批，带本群 ID 与代理警告抑制变量
+	perm, sbx, ext, _, env := d.memberLaunchOptions(disc, m, w)
+	if perm != agent.PermissionAsk || sbx != agent.SandboxHost || !ext ||
+		!slices.Contains(env, "POSSE_EXTERNAL_APPROVAL=1") ||
+		!slices.Contains(env, "POSSE_LARK_CHAT_ID=oc_perm_grp") ||
+		!slices.Contains(env, "LARK_CLI_NO_PROXY_WARN=1") {
+		t.Fatalf("initial ask launch opts = (perm=%q sbx=%q ext=%v env=%v)", perm, sbx, ext, env)
+	}
+
+	// 切为 skip + workspace 沙箱下限：保存后同步绑定权限并按工作区沙箱免审启动，仍带代理警告抑制变量
+	saveChat := func(pm, ms string) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"botId": userBot.ID,
+			"chat": lark.ChatOverride{
+				ChatID:         "oc_perm_grp",
+				Name:           "咖啡",
+				WorkspaceID:    w.ID,
+				PermissionMode: pm,
+				MinSandbox:     ms,
+			},
+		})
+		if _, err := d.larkBotChatSave(context.Background(), raw); err != nil {
+			t.Fatalf("larkBotChatSave(%q, %q): %v", pm, ms, err)
+		}
+	}
+
+	saveChat(lark.PermSkip, lark.SandboxWorkspace)
+	perm, sbx, ext, _, env = d.memberLaunchOptions(disc, m, w)
+	if perm != agent.PermissionSkip || sbx != agent.SandboxWorkspace || ext ||
+		!slices.Contains(env, "POSSE_SANDBOX=workspace") ||
+		!slices.Contains(env, "LARK_CLI_NO_PROXY_WARN=1") {
+		t.Fatalf("skip+workspace launch opts = (perm=%q sbx=%q ext=%v env=%v)", perm, sbx, ext, env)
+	}
+
+	// 切为 skip + readonly 沙箱下限：严禁退化为无 Seatbelt 且无 POSSE_READONLY=1 的裸 skip，必须单调收紧为 readonly
+	saveChat(lark.PermSkip, lark.SandboxReadOnly)
+	perm, sbx, ext, _, env = d.memberLaunchOptions(disc, m, w)
+	if perm != agent.PermissionReadOnly || sbx != agent.SandboxReadOnly || ext ||
+		!slices.Contains(env, "POSSE_READONLY=1") ||
+		!slices.Contains(env, "POSSE_LARK_CHAT_ID=oc_perm_grp") {
+		t.Fatalf("skip+readonly launch opts = (perm=%q sbx=%q ext=%v env=%v)", perm, sbx, ext, env)
+	}
+
+	// 切为 readonly：即使沙箱下限写 host，仍强制收紧到只读权限与只读沙箱
+	saveChat(lark.PermReadOnly, lark.SandboxHost)
+	perm, sbx, ext, _, env = d.memberLaunchOptions(disc, m, w)
+	if perm != agent.PermissionReadOnly || sbx != agent.SandboxReadOnly || ext ||
+		!slices.Contains(env, "POSSE_READONLY=1") ||
+		!slices.Contains(env, "POSSE_LARK_CHAT_ID=oc_perm_grp") {
+		t.Fatalf("readonly launch opts = (perm=%q sbx=%q ext=%v env=%v)", perm, sbx, ext, env)
+	}
+
+	// 绑定 skip 全局机器人 -> 解绑并切回会话 readonly：必须清空成员旧 BotID/Permission/Sandbox，否则会残留 skip
+	skipBot, err := d.store.SaveBot(store.Bot{
+		Name:               "自动机器人",
+		Agent:              "antigravity",
+		Permission:         store.BotPermSkip,
+		Sandbox:            agent.SandboxHost,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBind, _ := json.Marshal(map[string]any{
+		"botId": userBot.ID,
+		"chat": lark.ChatOverride{
+			ChatID:      "oc_perm_grp",
+			Name:        "咖啡",
+			TargetBotID: skipBot.ID,
+			WorkspaceID: w.ID,
+		},
+	})
+	if _, err := d.larkBotChatSave(context.Background(), rawBind); err != nil {
+		t.Fatalf("bind skip bot: %v", err)
+	}
+	bAfterBind, err := d.store.ActiveLarkBinding(userBot.ID, "oc_perm_grp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBound, err := d.store.Member(bAfterBind.MemberID)
+	if err != nil || mBound.BotID != skipBot.ID || mBound.Permission != store.BotPermSkip {
+		t.Fatalf("expected bound skip member, got %+v err=%v", mBound, err)
+	}
+
+	// 解绑全局机器人并切回 readonly
+	saveChat(lark.PermReadOnly, lark.SandboxReadOnly)
+	mUnbound, err := d.store.Member(bAfterBind.MemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mUnbound.BotID != "" || mUnbound.Permission != "" || mUnbound.Sandbox != "" {
+		t.Fatalf("unbinding global bot must clear BotID/Permission/Sandbox, got %+v", mUnbound)
+	}
+	perm, sbx, ext, _, env = d.memberLaunchOptions(disc, mUnbound, w)
+	if perm != agent.PermissionReadOnly || sbx != agent.SandboxReadOnly || ext || !slices.Contains(env, "POSSE_READONLY=1") {
+		t.Fatalf("after unbind readonly launch opts = (perm=%q sbx=%q ext=%v env=%v)", perm, sbx, ext, env)
+	}
+	if slices.Contains(env, "POSSE_BOT_ID="+skipBot.ID) {
+		t.Fatalf("unbound member must not carry stale POSSE_BOT_ID: %v", env)
 	}
 }

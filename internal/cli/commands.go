@@ -1611,10 +1611,47 @@ func currentLarkScratchRoots() agent.ScratchRoots {
 		if b.ID == botID {
 			roots.ReadOnlyHosts = b.ReadOnlyHosts
 			roots.TrustedScripts = b.TrustedScripts
+			if b.IsUserMode() && b.Enabled {
+				if chatID := validBoundLarkChatID(os.Getenv("POSSE_LARK_CHAT_ID")); chatID != "" {
+					if _, ok := b.ChatOverrideOf(chatID); ok {
+						roots.BoundLarkChatID = chatID
+					}
+				}
+			}
 			break
 		}
 	}
 	return roots
+}
+
+func validBoundLarkChatID(raw string) string {
+	id := strings.TrimSpace(raw)
+	if id == "" || strings.HasPrefix(id, "task:") || strings.ContainsAny(id, " \t\r\n/\\") {
+		return ""
+	}
+	return id
+}
+
+func currentBoundLarkChatID() string {
+	chatID := validBoundLarkChatID(os.Getenv("POSSE_LARK_CHAT_ID"))
+	botID := strings.TrimSpace(os.Getenv("POSSE_LARK_BOT_ID"))
+	posseHome := strings.TrimSpace(os.Getenv("POSSE_HOME"))
+	if chatID == "" || botID == "" || posseHome == "" {
+		return ""
+	}
+	cfg, err := lark.LoadConfig(posseHome)
+	if err != nil {
+		return ""
+	}
+	for _, b := range cfg.Bots {
+		if b.ID == botID && b.IsUserMode() && b.Enabled {
+			if _, ok := b.ChatOverrideOf(chatID); ok {
+				return chatID
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 func antigravityDenyDecision(reason string) string {
@@ -1795,6 +1832,7 @@ func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
 			roots.TrustedScripts = entry.TrustedScripts
 			roots.AllowedMCPServers = entry.AllowedMCPServers
 		}
+		roots.BoundLarkChatID = currentBoundLarkChatID()
 		return roots
 	}
 	return currentLarkScratchRoots()

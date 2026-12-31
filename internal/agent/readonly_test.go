@@ -76,9 +76,9 @@ func TestIsSafeReadOnlyCommandLine(t *testing.T) {
 		`lark-cli base +record-update --base-token EHz --table-id tbl --record-id r1 --dry-run --as user`,
 		`lark-cli base +record-download-attachment --base-token EHz --table-id tbl --record-id r1 --output /tmp/posse-triage/att --as user`,
 		`lark-cli base +record-download-attachment --base-token EHz --table-id tbl --record-id r1 --output=` + discFile + ` --as user`,
-		`lark-cli drive +download --file-token f1 --output ` + discFile,
-		`lark-cli drive +download --file-token f1 --output-dir "$POSSE_NOTES/discussions/mb_1"`,
-		`lark-cli drive +export --token doc1 --doc-type docx --file-extension pdf --output-dir /tmp/posse-triage`,
+		`lark-cli drive +download --file-token f1 --as bot --output ` + discFile,
+		`lark-cli drive +download --file-token f1 --as bot --output-dir "$POSSE_NOTES/discussions/mb_1"`,
+		`lark-cli drive +export --token doc1 --doc-type docx --file-extension pdf --as bot --output-dir /tmp/posse-triage`,
 		`lark-cli im +messages-mget --message-ids om_1 --download-resources=false --as bot`,
 
 		// posse 只读子命令与帮助
@@ -188,7 +188,7 @@ func TestIsSafeReadOnlyCommandLine(t *testing.T) {
 		`echo ${POSSE_NOTES}`,
 		`$HOME/.local/bin/rg foo /tmp`,
 		`xxd $HOME`,
-		`lark-cli drive +download --file-token f1 --output-dir $POSSE_NOTES/discussions/mb_1`,
+		`lark-cli drive +download --file-token f1 --as bot --output-dir $POSSE_NOTES/discussions/mb_1`,
 		`echo $PATH`,
 		`echo "$USER"`,
 		`echo ${HOME:-/etc}`,
@@ -1419,5 +1419,95 @@ func TestPosseReportMultilineAndHeredocAllowed(t *testing.T) {
 		if IsSafeReadOnlyCommandLineWithBaseDir(cmd, ws, roots) {
 			t.Errorf("expected unsafe posse report command blocked:\n%s", cmd)
 		}
+	}
+}
+
+func TestIsSafeReadOnlyLarkCLIBoundChatAndNoProxyWarn(t *testing.T) {
+	ws := t.TempDir()
+	bound := ScratchRoots{
+		TmpDir:          "/tmp",
+		BoundLarkChatID: "oc_bound_chat_1",
+	}
+	unbound := ScratchRoots{TmpDir: "/tmp"}
+	taskBound := ScratchRoots{TmpDir: "/tmp", BoundLarkChatID: "task:guid_1"}
+
+	allowed := []string{
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --page-size 10 --format json --as user",
+		"lark-cli im +chat-messages-list --chat-id=oc_bound_chat_1 --no-reactions --as=user",
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --page-size 10 --format json",
+		"lark-cli im +chat-members-list --chat-id oc_bound_chat_1 --format json --as user",
+		"LARK_CLI_NO_PROXY_WARN=1 lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --page-size 10 --no-reactions --format json --as user",
+		"LARK_CLI_NO_PROXY_WARN=1 lark-cli base +record-list --base-token b1 --table-id t1 --json --as user",
+		"lark-cli auth status",
+		"lark-cli profile list",
+	}
+	for _, cmd := range allowed {
+		if !IsSafeReadOnlyCommandLineWithBaseDir(cmd, ws, bound) {
+			t.Errorf("expected bound-chat lark-cli command allowed: %s", cmd)
+		}
+	}
+
+	blocked := []string{
+		// 省略 --as 或传空值（lark-cli 默认按宿主机登录的 user 身份执行），禁止放行跨群与私密域
+		"lark-cli im +chat-messages-list --chat-id oc_other_chat",
+		"lark-cli im +messages-search --query 秘密",
+		"lark-cli docs +fetch --doc d1",
+		"lark-cli drive +search --query 合同",
+		"lark-cli drive +download --file-token f1 --output /tmp/a.bin",
+		"lark-cli im +chat-messages-list --chat-id oc_other_chat --as=",
+		`lark-cli im +chat-messages-list --chat-id oc_other_chat --as ""`,
+		// 重复 --as 或借带值旗标吞噬伪造 --as=bot / 吞噬 "--" 截断扫描器（pflag 差异攻击）
+		"lark-cli docs +fetch --as user --as bot --doc d1",
+		"lark-cli docs +fetch --as user --doc --as=bot --doc d_secret_123",
+		"lark-cli im +messages-search --as user --query --as=bot --query secret",
+		`lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --as user --start -- --start "" --chat-id oc_other_chat`,
+		"lark-cli docs +fetch --doc -- --doc d_secret_123 --as user",
+		"lark-cli base +record-list --base-token --format=json --table-id t1 --as user",
+		// 其他群或未传 chat-id
+		"lark-cli im +chat-messages-list --chat-id oc_other_chat --as user",
+		"lark-cli im +chat-messages-list --as user",
+		"LARK_CLI_NO_PROXY_WARN=1 lark-cli im +chat-messages-list --chat-id oc_other_chat --as user",
+		// 重复 --chat-id、含空白 chat-id、跨 profile、内置 jq env、未知旗标、多余位置参数或混入其他目标参数
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --chat-id oc_other_chat --as user",
+		"lark-cli im +chat-messages-list --chat-id ' oc_bound_chat_1 ' --as user",
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --profile alt --as user",
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --jq 'env' --as user",
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 -q '.items' --as user",
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --user-id ou_other --as user",
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --open-id ou_other --as user",
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --thread-id omt_1 --as user",
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --unknown-flag x --as user",
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 extra_arg --as user",
+		// 下载附件落盘
+		"lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --download-resources --as user",
+		// 跨群搜索与私密域依然禁止
+		"lark-cli im +messages-search --chat-id oc_bound_chat_1 --query 秘密 --as user",
+		"lark-cli im +chat-search --query 秘密 --as user",
+		"lark-cli im +chat-list --as user",
+		"lark-cli docs +fetch --doc d1 --as user",
+		"lark-cli drive +search --query 合同 --as user",
+		// LARK_CLI_NO_PROXY_WARN=1 仅允许修饰 lark-cli，且不豁免其他值或敏感路径
+		"LARK_CLI_NO_PROXY_WARN=0 lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --as user",
+		"LARK_CLI_NO_PROXY_WARN=1 cat ~/.ssh/id_rsa",
+		"LARK_CLI_NO_PROXY_WARN=1 lark-cli im +messages-send --chat-id oc_bound_chat_1 --text hi",
+		"FOO=1 lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --as user",
+	}
+	for _, cmd := range blocked {
+		if IsSafeReadOnlyCommandLineWithBaseDir(cmd, ws, bound) {
+			t.Errorf("expected lark-cli command blocked: %s", cmd)
+		}
+	}
+
+	// HasUnsafeRuleOutputFlag 遇到 "--" 必须保守返回 true，防 pflag 吞噬 "--" 漏检后续写盘旗标
+	if !HasUnsafeRuleOutputFlag([]string{"lark-cli", "im", "+chat-messages-list", "--start", "--", "--download-resources"}) {
+		t.Error("HasUnsafeRuleOutputFlag must treat lark-cli with '--' as unsafe")
+	}
+
+	// 未绑定群或 task: 绑定一律拒绝 --as user im
+	if IsSafeReadOnlyCommandLineWithBaseDir("lark-cli im +chat-messages-list --chat-id oc_bound_chat_1 --as user", ws, unbound) {
+		t.Error("expected --as user im blocked without BoundLarkChatID")
+	}
+	if IsSafeReadOnlyCommandLineWithBaseDir("lark-cli im +chat-messages-list --chat-id task:guid_1 --as user", ws, taskBound) {
+		t.Error("expected --as user im blocked for task: binding")
 	}
 }

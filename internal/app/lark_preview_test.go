@@ -349,6 +349,98 @@ func TestLarkChatEditorMinSandboxAndBadge(t *testing.T) {
 	}
 }
 
+func TestLarkUserChatEditorPermissionAndSandbox(t *testing.T) {
+	a := previewApp(t)
+	a.openRolesWindowToLark("lbot_user_cafe")
+	a.roles.loaded = true
+	a.roles.list = []store.Bot{{
+		ID:         "bot_helper",
+		Name:       "助手",
+		Agent:      "antigravity",
+		Permission: store.BotPermReadOnly,
+	}}
+	a.lark = larkUIState{
+		loaded:        true,
+		selectedBotID: "lbot_user_cafe",
+		bots: []lark.BotConfig{{
+			ID:             "lbot_user_cafe",
+			Name:           "个人分身",
+			Profile:        "cli_user",
+			Enabled:        true,
+			IdentityMode:   lark.IdentityUser,
+			PermissionMode: lark.PermAsk,
+			Chats: []lark.ChatOverride{
+				{ChatID: "oc_cafe", Name: "☕️ 咖啡", PermissionMode: lark.PermSkip, MinSandbox: lark.SandboxWorkspace, OutboundMode: lark.OutboundAuto},
+				{ChatID: "oc_ro", Name: "只读群", PermissionMode: lark.PermReadOnly, MinSandbox: lark.SandboxReadOnly},
+			},
+		}},
+		chatEditing:       true,
+		chatEditOriginTab: 1,
+		chatBotID:         "lbot_user_cafe",
+		chatDraft: lark.ChatOverride{
+			ChatID: "oc_cafe",
+			Name:   "☕️ 咖啡",
+		},
+	}
+
+	tt := newRolesPreviewTesterSize(a, true, rolesWindowWidth, 1080)
+	if !tt.HasText("权限模式") || !tt.HasText("沙箱下限") {
+		t.Fatal("expected permission and minSandbox controls for unbound personal Feishu chat")
+	}
+	if err := tt.Click("自动"); err != nil {
+		t.Fatalf("click skip permission: %v", err)
+	}
+	tt.Frame()
+	if a.lark.chatDraft.PermissionMode != lark.PermSkip {
+		t.Fatalf("after clicking 自动, PermissionMode = %q, want skip", a.lark.chatDraft.PermissionMode)
+	}
+	if err := tt.Click("工作区"); err != nil {
+		t.Fatalf("click workspace minSandbox: %v", err)
+	}
+	tt.Frame()
+	if a.lark.chatDraft.MinSandbox != lark.SandboxWorkspace {
+		t.Fatalf("after clicking 工作区, MinSandbox = %q, want workspace", a.lark.chatDraft.MinSandbox)
+	}
+
+	// 绑定全局机器人后，权限由机器人统一管理，但群级沙箱下限仍保留
+	a.lark.chatDraft.TargetBotID = "bot_helper"
+	a.markRolesDirty()
+	tt.Frame()
+	if tt.HasText("权限模式") {
+		t.Fatal("permission selector should hide when personal Feishu chat binds a global bot")
+	}
+	if !tt.HasText("沙箱下限") {
+		t.Fatal("minSandbox selector should remain visible when personal Feishu chat binds a global bot")
+	}
+
+	// 关闭弹窗后，个人分身列表同时展示权限与收敛后的沙箱下限徽章
+	a.lark.chatEditing = false
+	a.markRolesDirty()
+	tt.Frame()
+	if !tt.HasText("自动") || !tt.HasText("沙箱:工作区") || !tt.HasText("沙箱:只读") {
+		t.Fatalf("expected permission and minSandbox badges in personal Feishu chat list, texts=%v", tt.Texts())
+	}
+
+	// readonly + MinSandbox=host 列表徽章必须收敛展示「沙箱:只读」而非矛盾的「沙箱:宿主机」
+	a.lark.bots[0].Chats = []lark.ChatOverride{{ChatID: "oc_ro_host", Name: "只读收敛", PermissionMode: lark.PermReadOnly, MinSandbox: lark.SandboxHost}}
+	a.markRolesDirty()
+	tt.Frame()
+	if !tt.HasText("沙箱:只读") || tt.HasText("沙箱:宿主机") {
+		t.Fatalf("readonly chat with host minSandbox should converge badge to 沙箱:只读, texts=%v", tt.Texts())
+	}
+
+	// 真实 openLarkChatEditor 入口：个人分身群聊 GroupContextCount==nil 必须默认填充 10，而非父连接的 0
+	a.openLarkChatEditor("lbot_user_cafe", lark.ChatOverride{ChatID: "oc_new_grp", Name: "新群"}, false)
+	if a.lark.chatDraft.GroupContextCount == nil || *a.lark.chatDraft.GroupContextCount != 10 {
+		t.Fatalf("openLarkChatEditor(user group nil ctx) = %v, want 10", a.lark.chatDraft.GroupContextCount)
+	}
+	// 新建弹窗切换为私聊（p2p）时自动联动回 0
+	a.openLarkChatEditor("lbot_user_cafe", lark.ChatOverride{ChatID: "oc_new_p2p", ChatType: "p2p"}, true)
+	if a.lark.chatDraft.GroupContextCount == nil || *a.lark.chatDraft.GroupContextCount != 0 {
+		t.Fatalf("openLarkChatEditor(user p2p nil ctx) = %v, want 0", a.lark.chatDraft.GroupContextCount)
+	}
+}
+
 func TestSandboxAlertBannerMainAndRolesWindow(t *testing.T) {
 	a := previewApp(t)
 	a.loaded = true
