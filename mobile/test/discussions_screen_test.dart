@@ -2456,6 +2456,90 @@ void main() {
       model.dispose();
     },
   );
+
+  testWidgets(
+    'short first screen in DiscussionRoom auto-backfills earlier pages up to cap without manual tap',
+    (t) async {
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+
+      final rpc = DiscRpc();
+      final befores = <Object?>[];
+      rpc.handler = (method, params) async {
+        if (method != 'discussion.show') return {};
+        final before = params['before'] as int?;
+        if (before == null) {
+          // 首屏仅 1 条短消息，maxScrollExtent == 0，无法滚动
+          return {
+            'discussion': {
+              'key': 'room',
+              'title': 'ShortBot',
+              'rev': 1,
+              'msgSeq': 100,
+            },
+            'messages': [
+              {
+                'id': 'm100',
+                'seq': 100,
+                'authorName': 'Bot',
+                'body': '最新一条短消息',
+              },
+            ],
+            'more': true,
+            'moreAfter': false,
+          };
+        }
+        befores.add(before);
+        // 每次只补 1 条短消息，持续未撑满视口，验证封顶 2 页停止自动连补
+        final nextSeq = before - 1;
+        return {
+          'discussion': {
+            'key': 'room',
+            'title': 'ShortBot',
+            'rev': 1,
+            'msgSeq': 100,
+          },
+          'messages': [
+            {
+              'id': 'm$nextSeq',
+              'seq': nextSeq,
+              'authorName': 'Bot',
+              'body': '更早短消息 $nextSeq',
+            },
+          ],
+          'more': nextSeq > 1,
+          'moreAfter': false,
+        };
+      };
+
+      final model = DiscModel(rpc);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      // 首屏未撑满视口自动补拉 2 页并触发封顶停止，无需手动点按钮
+      expect(befores, [100, 99]);
+      expect(find.text('最新一条短消息'), findsOneWidget);
+      expect(find.text('更早短消息 99'), findsOneWidget);
+      expect(find.text('更早短消息 98'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+      model.dispose();
+    },
+  );
 }
 
 class _WorkerDiscRpc extends DiscRpc {

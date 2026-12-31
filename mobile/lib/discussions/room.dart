@@ -157,6 +157,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   DateTime? _earlierRetryAt;
   bool _newerFailed = false;
   DateTime? _newerRetryAt;
+  var _autoBackfillPages = 0;
 
   bool get _userActive => _pointerDown || _userDragging;
   bool get _userScrolling => _userDragging || _sawUserScroll;
@@ -262,6 +263,29 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     await state.page();
     markReadIfLatest();
     await bottom();
+    _backfillEarlierIfUnderfilled();
+  }
+
+  /// 首屏折叠大量飞书静默/旁听消息导致内容未撑满视口（maxScrollExtent == 0 无法滑动）时，
+  /// 对齐会话页自动补拉更早页，单次封顶 2 页，既能立刻进入可滑动预加载态又避免全静默群无上限拉页。
+  void _backfillEarlierIfUnderfilled() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !scroll.hasClients ||
+          state.loading ||
+          !state.more ||
+          _autoBackfillPages >= 2) {
+        return;
+      }
+      if (_earlierRetryAt != null &&
+          DateTime.now().isBefore(_earlierRetryAt!)) {
+        return;
+      }
+      if (scroll.position.maxScrollExtent <= 0.5) {
+        _autoBackfillPages++;
+        unawaited(earlier());
+      }
+    });
   }
 
   Future<void> loadProfile() async {
@@ -508,6 +532,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     final prev = _lastScrollPixels;
     _lastScrollPixels = px;
     if (!_userScrolling || state.loading) return;
+    _autoBackfillPages = 0;
     // 倒序列表：pixels 增大为向上翻阅更早历史，pixels 减小为向下翻阅更新消息；
     // 排除 iOS 触底（px < 0）或触顶（px > maxScrollExtent）弹性越界回弹期间的反向位移动作。
     if (px > prev && px > 0 && prev >= 0 && state.more && nearEarliest(pos)) {
@@ -597,11 +622,13 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   }
 
   Future<void> latest() async {
+    _autoBackfillPages = 0;
     await state.page();
     if (!mounted) return;
     if (state.error == null) _resetPagingErrors();
     markReadIfLatest();
     await bottom();
+    _backfillEarlierIfUnderfilled();
   }
 
   String get currentBotId {
@@ -750,10 +777,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
     if (manual) {
       _earlierRetryAt = null;
+      _autoBackfillPages = 0;
     }
     if (_earlierFailed && mounted) {
       setState(() => _earlierFailed = false);
     }
+    final beforeCount = state.messages.length;
     final gen = ++_scrollGen;
     await state.page(before: state.first);
     if (!mounted) return;
@@ -765,6 +794,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     _earlierRetryAt = null;
     if (_earlierFailed) setState(() => _earlierFailed = false);
     if (gen == _scrollGen) scrolled();
+    if (state.messages.length > beforeCount) {
+      _backfillEarlierIfUnderfilled();
+    }
   }
 
   /// 历史窗口加载更新的一页后，将上一页最后一条消息对齐到视口顶部，避免倒序下直接跳到新 50 条最底跳过中间内容。
@@ -2148,6 +2180,14 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                                   n.direction != ScrollDirection.idle) {
                                 _sawUserScroll = true;
                                 _scrollGen++;
+                              } else if (n is OverscrollNotification &&
+                                  n.dragDetails != null &&
+                                  n.overscroll > 0 &&
+                                  state.more &&
+                                  !state.loading) {
+                                // Android 等非回弹滚动下，内容不足一屏或顶到头继续下拉时触发补拉更早页。
+                                _autoBackfillPages = 0;
+                                unawaited(earlier());
                               }
                               return false;
                             },
