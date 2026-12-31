@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           # 构建号为全量提交数 + 8，浅克隆会导致 versionCode 倒退、无法覆盖更新
           fetch-depth: 0
@@ -84,13 +84,13 @@ jobs:
           fi
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
@@ -103,6 +103,18 @@ jobs:
         with:
           flutter-version: ${{ steps.fvm.outputs.flutter }}
           cache: true
+
+      - name: Cache Gradle and Android NDK
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ${{ env.ANDROID_HOME }}/ndk/28.2.*
+          key: android-gradle-ndk-${{ runner.os }}-${{ steps.fvm.outputs.flutter }}-${{ hashFiles('mobile/android/gradle/wrapper/gradle-wrapper.properties', 'mobile/android/**/build.gradle*', 'mobile/pubspec.lock') }}
+          restore-keys: |
+            android-gradle-ndk-${{ runner.os }}-${{ steps.fvm.outputs.flutter }}-
+            android-gradle-ndk-${{ runner.os }}-
 
       - name: Prepare Flutter packages
         run: |
@@ -135,6 +147,7 @@ jobs:
         shell: bash
         env:
           GOPROXY: https://proxy.golang.org,direct
+          GRADLE_OPTS: -Dorg.gradle.parallel=true -Dorg.gradle.caching=true
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

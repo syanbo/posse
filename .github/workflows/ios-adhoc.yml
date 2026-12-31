@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           # 构建号为全量提交数 + 8，浅克隆会导致构建号倒退、无法覆盖更新
           fetch-depth: 0
@@ -93,7 +93,7 @@ jobs:
           fi
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
@@ -106,6 +106,16 @@ jobs:
         with:
           flutter-version: ${{ steps.fvm.outputs.flutter }}
           cache: true
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v5
+        with:
+          path: |
+            mobile/ios/Pods
+            ~/Library/Caches/CocoaPods
+          key: ios-pods-${{ runner.os }}-${{ hashFiles('mobile/ios/Podfile.lock') }}
+          restore-keys: |
+            ios-pods-${{ runner.os }}-
 
       - name: Prepare Flutter packages
         run: |

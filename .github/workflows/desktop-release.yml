@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           # 手动按版本号补发时精确签出对应 v<ver> tag，复用 main 上最新 workflow 同时保证 HEAD 与标签一致
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' && inputs.dry_run != true && format('refs/tags/v{0}', inputs.version) || '' }}
@@ -112,12 +112,12 @@ jobs:
           fi
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
       - name: Cache mygo native libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/Library/Caches/mygo
           key: mygo-natives-${{ runner.os }}-${{ hashFiles('go.sum', 'third_party/mygo/go.mod') }}
