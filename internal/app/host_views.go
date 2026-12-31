@@ -224,6 +224,7 @@ func (v *hostViews) show(id string) bool {
 	old.closeSnippets()
 	old.closeTargetDirectory()
 	old.closeImages()
+	old.closeDiscImage()
 	old.closeDockedPluginSurface()
 	old.setWantedSchedule("")
 	old.setWantedDisc("", 0)

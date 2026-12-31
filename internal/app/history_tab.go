@@ -80,6 +80,9 @@ func closeHistoryDoc(d *fileDoc) {
 	}
 	d.hist.req++
 	d.hist.infoOpen = false
+	if d.hist.detail != nil && d.hist.detail.request.app != nil {
+		d.hist.detail.request.app.closeDiscImage()
+	}
 	d.hist.detail.closeImages()
 	d.hist.detail = nil
 }

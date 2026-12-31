@@ -105,8 +105,23 @@ type grokChatSeg struct {
 func (s *grokChatSeg) message() *ChatMessage {
 	var blocks []ChatBlock
 	if s.role == "user" {
-		if t := grokUserBody(s.text.String()); t != "" {
-			blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+		raw := s.text.String()
+		for _, p := range extractImageFilePaths(raw) {
+			blocks = append(blocks, ChatBlock{Type: "image-ref", Path: p})
+		}
+		body := grokUserBody(raw)
+		if body == "" || strings.Contains(body, "<image_files>") {
+			cleaned := stripImageFilesBlock(raw)
+			if !strings.Contains(cleaned, "<user_info>") && !strings.Contains(cleaned, "<rules>") && !strings.Contains(cleaned, "<agents_md>") {
+				if body == "" && !strings.Contains(raw, "<user_query>") {
+					body = strings.TrimSpace(cursorTimestamp.ReplaceAllString(cleaned, ""))
+				} else if strings.Contains(body, "<image_files>") {
+					body = strings.TrimSpace(cursorTimestamp.ReplaceAllString(stripImageFilesBlock(body), ""))
+				}
+			}
+		}
+		if body != "" {
+			blocks = append(blocks, ChatBlock{Type: "text", Text: body})
 		}
 	} else if t := strings.TrimSpace(s.text.String()); t != "" {
 		blocks = append(blocks, ChatBlock{Type: "text", Text: t})

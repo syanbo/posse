@@ -56,9 +56,13 @@ func (d *historyDetail) closeChatView() {
 }
 
 // applyReload 在后台轮询/索引刷新时判断会话内容是否实质变化：
-// 未变化时仅原地刷新元信息（Terminal/Context/Title），完整保留已前插旧页、折叠态与 ⌘F 查找栏。
+// 未变化时仅原地刷新元信息（Terminal/Context/Title），完整保留已前插旧页、折叠态与 ⌘F 查找栏；
+// 若原详情绑定的是换代前的旧连接/常驻进程请求（如 daemon handoff），禁止短路以免滞留失效 request 与旧 HMAC 图片句柄。
 func (d *historyDetail) applyReload(next *historyDetail) bool {
 	if d == nil || next == nil || sessionKey(d.Session) != sessionKey(next.Session) {
+		return false
+	}
+	if d.request.app != nil && !d.request.current() {
 		return false
 	}
 	if len(d.ChatMessages) == 0 || len(next.ChatMessages) == 0 {

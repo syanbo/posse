@@ -828,10 +828,10 @@ func TestChatStoreReviewRegressions(t *testing.T) {
 		return tt.HasText("看下这张截图") && !tt.HasText("![image]")
 	})
 	cv := a.cardViews["t1"]
-	if cv == nil || cv.chatImgs == nil {
-		t.Fatal("expected chatImgs initialized for user image-ref")
+	if cv == nil || cv.chatRefImgs == nil {
+		t.Fatal("expected chatRefImgs initialized for user image-ref")
 	}
-	waitHistoryImage(t, cv.chatImgs, imgPath)
+	waitHistoryImage(t, cv.chatRefImgs, imgPath)
 
 	// 模拟 Agent 退出回纯 shell（a.cardMode["t1"] 未写入，由 DefaultSessionView="chat" 驱动）
 	beforeCardMode := a.sigs.cardModeSig().Peek()

@@ -1005,7 +1005,7 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 	// 向上翻旧页：仅按文件偏移读取更早一页结构化消息，避免重复扫 SQLite 索引和重算上下文用量。
 	budget := clampChatPageBudget(p.ChatUnits, p.ChatMaxRaw, p.ChatAlignTurn)
 	if p.Chat && p.ChatBefore > 0 {
-		page, chatErr := readHistoryChatPage(ctx, idx, s, p.ChatLimit, p.ChatBefore, budget)
+		page, chatErr := d.readHistoryChatPage(ctx, idx, s, p.ChatLimit, p.ChatBefore, budget)
 		if chatErr != nil && !errors.Is(chatErr, history.ErrChatNotFound) {
 			return nil, chatErr
 		}
@@ -1027,7 +1027,7 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 	d.overlayLiveSessionTitle(&s)
 	res := historyShowResult{Session: s, Messages: msgs}
 	if p.Chat {
-		if page, chatErr := readHistoryChatPage(ctx, idx, s, p.ChatLimit, 0, budget); chatErr == nil && len(page.Messages) > 0 {
+		if page, chatErr := d.readHistoryChatPage(ctx, idx, s, p.ChatLimit, 0, budget); chatErr == nil && len(page.Messages) > 0 {
 			res.ChatMessages = page.Messages
 			res.ChatBefore = page.BeforeOffset
 			res.ChatEnd = page.EndOffset
@@ -1105,7 +1105,7 @@ func resolveHistoryPartPaths(ctx context.Context, idx *history.Index, s history.
 	return paths
 }
 
-func readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Session, limit int, before int64, budget history.ChatPageBudget) (history.ChatPage, error) {
+func (d *Daemon) readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Session, limit int, before int64, budget history.ChatPageBudget) (history.ChatPage, error) {
 	if limit <= 0 {
 		limit = historyChatDefaultLimit
 	}
@@ -1143,6 +1143,7 @@ func readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Sess
 			if perr != nil || len(page.Messages) == 0 {
 				continue
 			}
+			d.signChatMessages(s.Agent, s.ID, partPaths[pi], page.Messages)
 			prefix := fmt.Sprintf("p%d:", pi)
 			for mi := range page.Messages {
 				page.Messages[mi].ID = prefix + page.Messages[mi].ID
@@ -1178,7 +1179,11 @@ func readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Sess
 			HasMore:      hasMore,
 		}, nil
 	}
-	return history.ReadChatTailBudget(s.Agent, s.ID, s.Path, limit, before, budget)
+	page, err := history.ReadChatTailBudget(s.Agent, s.ID, s.Path, limit, before, budget)
+	if err == nil {
+		d.signChatMessages(s.Agent, s.ID, s.Path, page.Messages)
+	}
+	return page, err
 }
 
 // sessionRunning 找正在运行这个 agent 会话的终端，避免同一会话开两个。

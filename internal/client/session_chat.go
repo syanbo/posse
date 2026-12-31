@@ -50,6 +50,16 @@ func (c *Client) SessionChatContext(ctx context.Context, p rpc.SessionChatContex
 	return out, err
 }
 
+// SessionChatImage 按 daemon 签发句柄按需读取并缩放会话图片（本机、远端与历史回看共用）。
+func (c *Client) SessionChatImage(ctx context.Context, ref string, maxPx int) (rpc.SessionChatImageResult, error) {
+	var out rpc.SessionChatImageResult
+	err := c.Call(ctx, "session.chat.image", rpc.SessionChatImageParams{
+		Ref:   ref,
+		MaxPx: maxPx,
+	}, &out)
+	return out, err
+}
+
 // SessionChatPermission 切换普通活跃终端的权限档位并原地重启续接当前会话。
 func (c *Client) SessionChatPermission(ctx context.Context, p rpc.SessionChatPermissionParams) (rpc.SessionChatPermissionResult, error) {
 	var out rpc.SessionChatPermissionResult

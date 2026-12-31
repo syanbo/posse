@@ -75,6 +75,10 @@ type sessionCardView struct {
 	chatImgs             *mdImages
 	chatImgRoot          string
 	chatImgReq           appRequest
+	chatRefImgs          *mdImages
+	chatRefImgRoot       string
+	chatRefImgReq        appRequest
+	chatRefImgSupports   bool
 	lastGen              int
 	lastPrependSeq       uint64
 	pendingAnchorMsgID   string
@@ -296,12 +300,31 @@ func (cv *sessionCardView) usingChatStore() bool {
 	return cv != nil && cv.store != nil && !cv.store.State().LegacyFallback
 }
 
-func (cv *sessionCardView) closeChatImages() {
+func (cv *sessionCardView) closeMDImages() {
 	if cv != nil && cv.chatImgs != nil {
 		cv.chatImgs.close()
 		cv.chatImgs = nil
 		cv.chatImgRoot = ""
+		cv.chatImgReq = appRequest{}
 	}
+}
+
+func (cv *sessionCardView) closeChatRefImages() {
+	if cv == nil {
+		return
+	}
+	if cv.chatRefImgs != nil {
+		cv.chatRefImgs.close()
+		cv.chatRefImgs = nil
+	}
+	cv.chatRefImgRoot = ""
+	cv.chatRefImgReq = appRequest{}
+	cv.chatRefImgSupports = false
+}
+
+func (cv *sessionCardView) closeChatImages() {
+	cv.closeMDImages()
+	cv.closeChatRefImages()
 }
 
 func (a *app) ensureCardView(termID string) *sessionCardView {
@@ -770,6 +793,7 @@ func (a *app) pauseCardView(termID string) {
 	cv.clearOverlayTimers()
 	cv.resetQueueUIState(false)
 	cv.closeChatImages()
+	a.closeDiscImage()
 	cv.listEl = nil
 	a.releaseLegacyCardViewData(termID)
 	a.evictCardViewsLRU()
@@ -1946,8 +1970,16 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			atNano = s.SentAt.UnixNano()
 		}
 		displayText := s.Text
-		if len(s.ImagePaths) > 0 {
+		imgPaths := strings.Join(s.ImagePaths, "\x00")
+		if len(s.ImagePaths) > 0 || s.ImageCount > 0 {
 			displayText = s.Caption
+			if len(s.ImagePaths) == 0 && s.ImageCount > 0 {
+				placeholders := make([]string, s.ImageCount)
+				for i := range placeholders {
+					placeholders[i] = chatImgPrefixSending
+				}
+				imgPaths = strings.Join(placeholders, "\x00")
+			}
 		}
 		rows = append(rows, cardTranscriptRow{
 			id:          s.ID,
@@ -1956,7 +1988,7 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			kind:        cardRowSending,
 			role:        "user",
 			text:        displayText,
-			imagePaths:  strings.Join(s.ImagePaths, "\x00"),
+			imagePaths:  imgPaths,
 			atUnixNano:  atNano,
 			sending:     true,
 			unconfirmed: s.Unconfirmed,
@@ -2030,7 +2062,7 @@ func (a *app) chatImagesFor(termID string, cv *sessionCardView) *mdImages {
 	if cv.chatImgs != nil && cv.chatImgRoot == root && cv.chatImgReq.current() {
 		return cv.chatImgs
 	}
-	cv.closeChatImages()
+	cv.closeMDImages()
 	r := a.request()
 	if !r.current() {
 		return nil
@@ -2072,87 +2104,6 @@ func (a *app) chatImagesFor(termID string, cv *sessionCardView) *mdImages {
 	return l
 }
 
-// chatImageRefLoader 返回结构化 image-ref 附件的图片加载器：
-// 本机历史模式下允许读取位于 s.Cwd 之外的用户截图/临时绝对路径；远端主机仍严格受 ReadResource 根隔离限制。
-func (a *app) chatImageRefLoader(termID string, cv *sessionCardView) *mdImages {
-	if cv == nil {
-		return nil
-	}
-	if cv.historyDetail == nil {
-		return a.chatImagesFor(termID, cv)
-	}
-	r := cv.historyDetail.request
-	if r.app == nil {
-		r = a.request()
-	}
-	if r.targetFiles() {
-		return a.historyImagesFor(cv.historyDetail, cv.historyDetail.Session, cv.historyDetail.imageReq)
-	}
-	root := cv.historyBaseDir()
-	if !filepath.IsAbs(root) {
-		root = filepath.Dir(cv.historyDetail.Session.Path)
-	}
-	if !filepath.IsAbs(root) {
-		return a.historyImagesFor(cv.historyDetail, cv.historyDetail.Session, cv.historyDetail.imageReq)
-	}
-	if cv.chatImgs != nil && cv.chatImgRoot == root && cv.chatImgReq.current() {
-		return cv.chatImgs
-	}
-	cv.closeChatImages()
-	if !r.current() {
-		return nil
-	}
-	l := newMDImages(root, root)
-	local := &mdImages{dir: root, root: root}
-	l.readLocal = func(src string) ([]byte, string, error) {
-		if l.ctx.Err() != nil || !r.current() {
-			return nil, "", context.Canceled
-		}
-		if filepath.IsAbs(src) {
-			u := url.URL{Scheme: "file", Path: src}
-			data, name, err := local.read(u.String())
-			if l.ctx.Err() != nil || !r.current() {
-				return nil, "", context.Canceled
-			}
-			return data, name, err
-		}
-		path, err := targetImagePath(root, root, src)
-		if err != nil {
-			return nil, "", err
-		}
-		u := url.URL{Scheme: "file", Path: root + "/" + path}
-		data, name, err := local.read(u.String())
-		if l.ctx.Err() != nil || !r.current() {
-			return nil, "", context.Canceled
-		}
-		return data, name, err
-	}
-	cv.chatImgs = l
-	cv.chatImgRoot = root
-	cv.chatImgReq = r
-	return l
-}
-
-// renderChatImageRefs 直接经 mdView.image 渲染消息附带的 image-ref 列表，
-// 既支持用户气泡出图，也避免含空格与圆括号的 macOS 截图路径在 Markdown 语法中解析断裂。
-func (a *app) renderChatImageRefs(termID string, cv *sessionCardView, joined string) {
-	if joined == "" {
-		return
-	}
-	imgs := a.chatImageRefLoader(termID, cv)
-	mv := mdView{size: a.mdSize(), imgs: imgs}
-	paths := strings.Split(joined, "\x00")
-	ui.Column().Style(style.Gap(6)).Children(func() {
-		for _, p := range paths {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			mv.image(&mdImg{src: p, alt: filepath.Base(p)}, "", true)
-		}
-	})
-}
-
 func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTranscriptRow) {
 	if it.kind == cardRowWorking {
 		a.chatInlineWorkingRow(ui.Current(), termID, cv)
@@ -2186,6 +2137,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 	a.transcriptColumn(func() {
 		switch it.role {
 		case "user":
+			displayText := chatUserDisplayText(text, it.imagePaths != "")
 			bg := p.band
 			if t.Dark {
 				bg = p.raised
@@ -2217,11 +2169,11 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 					box.Tooltip(m.AppDateTime(at.Local()))
 				}
 				box.Children(func() {
-					if text != "" {
-						highlighted(text, findWords).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
-					}
 					if it.imagePaths != "" {
-						a.renderChatImageRefs(termID, cv, it.imagePaths)
+						a.renderChatImageRefs(termID, cv, it.imagePaths, true)
+					}
+					if displayText != "" {
+						highlighted(displayText, findWords).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
 					}
 					if it.unconfirmed {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
@@ -2236,7 +2188,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 					}
 				})
 
-				if text != "" && !it.sending {
+				if displayText != "" && !it.sending {
 					ui.Row().Key("user-acts-"+it.id).Style(
 						style.Height(compactBox()),
 						style.Gap(2),
@@ -2255,7 +2207,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 						}
 						if !cv.readOnly {
 							chatActionIconButton(iconReply, m.ChatActionQuote(), p.faint).Key("user-quote-" + it.id).OnClick(func() {
-								a.addChatQuote(termID, cv, text)
+								a.addChatQuote(termID, cv, displayText)
 							})
 						}
 						ui.DynamicOn(func() bool {
@@ -2266,7 +2218,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 								cpIcon, cpCol, cpTip = iconCheck, p.sage, m.ChatActionCopied()
 							}
 							chatActionIconButton(cpIcon, cpTip, cpCol).Key("user-copy-" + it.id).OnClick(func() {
-								a.copyChatText(cv, copyKey, text)
+								a.copyChatText(cv, copyKey, displayText)
 							})
 						})
 					})
@@ -2302,7 +2254,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 					})
 				}
 				if it.imagePaths != "" {
-					a.renderChatImageRefs(termID, cv, it.imagePaths)
+					a.renderChatImageRefs(termID, cv, it.imagePaths, false)
 				}
 				if hasEnd {
 					a.renderChatTurnFooter(termID, cv, end, hovSig)
@@ -2319,7 +2271,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 					highlighted(text, findWords).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
 				}
 				if it.imagePaths != "" {
-					a.renderChatImageRefs(termID, cv, it.imagePaths)
+					a.renderChatImageRefs(termID, cv, it.imagePaths, false)
 				}
 			})
 		}

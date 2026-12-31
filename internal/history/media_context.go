@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"syscall"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 const MediaScanLimit = 4 << 20
@@ -206,33 +208,36 @@ func (s *VideoScanner) ScanContext(ctx context.Context) ([]ToolVideo, error) {
 	return s.videos, nil
 }
 
-func ReadToolImageContext(ctx context.Context, path string, img ToolImage, maxBytes int64) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+// skipBytesContext 从 r 丢弃精确 n 字节，每块检查 ctx 取消，避免超大 .zst 跳读在取消后空转解压。
+func skipBytesContext(ctx context.Context, r io.Reader, n int64) error {
+	if n <= 0 {
+		return ctx.Err()
 	}
-	if maxBytes < 0 || img.Offset < 0 || img.Index < 0 {
-		return nil, errors.New("invalid session image reference")
-	}
-	if img.OnDisk {
-		path = img.Path
-	}
-	if img.OnDisk {
-		f, err := openMediaFile(path)
-		if err != nil {
-			return nil, err
+	buf := make([]byte, 64<<10)
+	var rem = n
+	for rem > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		defer f.Close()
-		return ReadMediaBytes(ctx, f, maxBytes)
+		want := int64(len(buf))
+		if rem < want {
+			want = rem
+		}
+		k, err := r.Read(buf[:want])
+		rem -= int64(k)
+		if err != nil {
+			if err == io.EOF && rem == 0 {
+				return nil
+			}
+			return err
+		}
 	}
-	f, _, err := openScanFile(path, openMediaFile)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if _, err := f.Seek(img.Offset, io.SeekStart); err != nil {
-		return nil, err
-	}
-	br := bufio.NewReaderSize(f, 64<<10)
+	return ctx.Err()
+}
+
+// readSingleMediaLine 从 r 当前位置读取单行（含末尾 \n），单行受 mediaLineLimit 约束并响应 ctx 取消。
+func readSingleMediaLine(ctx context.Context, r io.Reader) ([]byte, error) {
+	br := bufio.NewReaderSize(r, 64<<10)
 	var line []byte
 	for {
 		if err := ctx.Err(); err != nil {
@@ -251,6 +256,75 @@ func ReadToolImageContext(ctx context.Context, path string, img ToolImage, maxBy
 		}
 		break
 	}
+	return line, ctx.Err()
+}
+
+// readTranscriptLineContext 按字节偏移读取单行：普通文件直接 Seek，.jsonl.zst 正向流式跳读，
+// 避免将整份压缩会话解压到堆中（峰值约 64 KiB）。
+func readTranscriptLineContext(ctx context.Context, path string, offset int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if offset < 0 {
+		return nil, errors.New("invalid session image reference")
+	}
+	f, err := openMediaFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readTranscriptLineFromFileContext(ctx, f, path, offset)
+}
+
+func readTranscriptLineFromFileContext(ctx context.Context, f *os.File, path string, offset int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if offset < 0 {
+		return nil, errors.New("invalid session image reference")
+	}
+	if !isZst(path) {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return nil, err
+		}
+		return readSingleMediaLine(ctx, f)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	dec, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return nil, err
+	}
+	defer dec.Close()
+	if err := skipBytesContext(ctx, dec, offset); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, errImageGone
+		}
+		return nil, err
+	}
+	return readSingleMediaLine(ctx, dec)
+}
+
+func ReadToolImageContext(ctx context.Context, path string, img ToolImage, maxBytes int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if maxBytes < 0 || img.Offset < 0 || img.Index < 0 {
+		return nil, errors.New("invalid session image reference")
+	}
+	if img.OnDisk {
+		f, err := openMediaFile(img.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return ReadMediaBytes(ctx, f, maxBytes)
+	}
+	line, err := readTranscriptLineContext(ctx, path, img.Offset)
+	if err != nil {
+		return nil, err
+	}
 	if img.LineHash != ([sha256.Size]byte{}) && sha256.Sum256(line) != img.LineHash {
 		return nil, errImageGone
 	}
@@ -263,6 +337,50 @@ func ReadToolImageContext(ctx context.Context, path string, img ToolImage, maxBy
 	}
 	if img.Digest != ([sha256.Size]byte{}) && sha256.Sum256(data) != img.Digest {
 		return nil, errImageGone
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// ReadChatImageContext 按 ChatImageEmbed 定位流式读取对话消息里的内嵌图片字节。
+func ReadChatImageContext(ctx context.Context, path string, embed ChatImageEmbed, maxBytes int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if maxBytes < 0 || embed.LineOffset < 0 || embed.ImageIndex < 0 || embed.ImageIndex > 65536 {
+		return nil, errors.New("invalid session image reference")
+	}
+	line, err := readTranscriptLineContext(ctx, path, embed.LineOffset)
+	if err != nil {
+		return nil, err
+	}
+	return extractChatImageFromLine(ctx, line, embed, maxBytes)
+}
+
+// ReadChatImageFileContext 在已打开并完成 O_NOFOLLOW 与 SameFile 核验的文件句柄上流式读取内嵌图片，彻底消除 TOCTOU。
+func ReadChatImageFileContext(ctx context.Context, f *os.File, path string, embed ChatImageEmbed, maxBytes int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if f == nil || maxBytes < 0 || embed.LineOffset < 0 || embed.ImageIndex < 0 || embed.ImageIndex > 65536 {
+		return nil, errors.New("invalid session image reference")
+	}
+	line, err := readTranscriptLineFromFileContext(ctx, f, path, embed.LineOffset)
+	if err != nil {
+		return nil, err
+	}
+	return extractChatImageFromLine(ctx, line, embed, maxBytes)
+}
+
+func extractChatImageFromLine(ctx context.Context, line []byte, embed ChatImageEmbed, maxBytes int64) ([]byte, error) {
+	data, err := readChatImageLine(line, embed)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds the maximum size of %d bytes", maxBytes)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -51,8 +51,27 @@ type ChatBlock struct {
 	IsError  bool            `json:"isError,omitempty"`
 	Path     string          `json:"path,omitempty"`
 	URL      string          `json:"url,omitempty"`
+	Embedded *ChatImageEmbed `json:"embedded,omitempty"`
+	ImageRef string          `json:"imageRef,omitempty"`
 	exitCode *int            // 仅供同包过程追踪确认真实退出码，不对外序列化
 }
+
+// ChatImageEmbed 定位一条内嵌在会话 JSONL 行中的图片，不随对话流传输 base64 正文。
+type ChatImageEmbed struct {
+	MediaType  string `json:"mediaType,omitempty"`
+	LineOffset int64  `json:"lineOffset"`
+	ImageIndex int    `json:"imageIndex,omitempty"`
+	LineHash   string `json:"lineHash"`
+	Scope      string `json:"scope,omitempty"`
+}
+
+// 内嵌图片提取域常量，防止同一行内 tool_result 与用户顶层图片下标互相串位。
+const (
+	ChatImageScopeToolResult = "tool_result"
+	ChatImageScopeTop        = "top"
+	ChatImageScopeGrokUser   = "grok_user"
+	ChatImageScopeCodexItem  = "codex_item"
+)
 
 // ChatPage 是一页消息。BeforeOffset 是这一页第一条所在行的文件偏移，EndOffset 是读取截止处的完整行结束偏移，HasMore 表示它前面还有。
 type ChatPage struct {
@@ -204,6 +223,7 @@ func ReadChatTailBudget(agent, sessionID, path string, limit int, beforeOffset i
 			agyFloor = step
 		}
 	}
+	var pagedResps []codexPagedRespImages
 	decodeFn := func(line []byte, off int64) *ChatMessage {
 		if agent == "antigravity" {
 			if step, ok := antigravityStepIndex(line); ok {
@@ -214,6 +234,11 @@ func ReadChatTailBudget(agent, sessionID, path string, limit int, beforeOffset i
 				agyFloor = step
 			}
 			line = full.line(line)
+		}
+		if paged {
+			if resp, ok := extractCodexResponseUserImages(line, off); ok {
+				pagedResps = append(pagedResps, resp)
+			}
 		}
 		return decodeChatLine(agent, line, off, paged)
 	}
@@ -226,6 +251,9 @@ func ReadChatTailBudget(agent, sessionID, path string, limit int, beforeOffset i
 	}
 	if err != nil {
 		return ChatPage{}, err
+	}
+	if paged && len(msgs) > 0 {
+		resolveCodexPagedPageImages(src, msgs, pagedResps)
 	}
 	page := ChatPage{Messages: msgs, EndOffset: end, HasMore: more}
 	if len(msgs) > 0 {
@@ -304,6 +332,7 @@ func ReadChatSince(agent, sessionID, path string, since int64, maxItems int, max
 	paged := format == "codex" && codexPaginated(f)
 	full := &antigravityFull{path: resolved}
 	var msgs []ChatMessage
+	var lastPagedResp []ChatBlock
 	off := since
 	rest := buf
 	for len(rest) > 0 {
@@ -325,7 +354,15 @@ func ReadChatSince(agent, sessionID, path string, since int64, maxItems int, max
 			}
 			trimmed = full.line(trimmed)
 		}
+		if paged {
+			if resp, ok := extractCodexResponseUserImages(trimmed, off); ok {
+				lastPagedResp = resp.blocks
+			}
+		}
 		if m := decodeChatLine(format, trimmed, off, paged); m != nil {
+			if paged {
+				attachCodexPagedForward(f, m, &lastPagedResp)
+			}
 			msgs = append(msgs, *m)
 			if len(msgs) > maxItems {
 				return ChatPage{}, false, nil
@@ -489,6 +526,7 @@ func ReadChatNew(agent, path string, from int64) (msgs []ChatMessage, next int64
 		}
 	}
 	off := from
+	var lastPagedResp []ChatBlock
 	for len(complete) > 0 {
 		i := bytes.IndexByte(complete, '\n')
 		line := complete
@@ -501,7 +539,16 @@ func ReadChatNew(agent, path string, from int64) (msgs []ChatMessage, next int64
 		if agent == "antigravity" {
 			line = full.line(line)
 		}
-		if m := decodeChatLine(agent, bytes.TrimRight(line, "\r"), off, paged); m != nil {
+		trimmed := bytes.TrimRight(line, "\r")
+		if paged {
+			if resp, ok := extractCodexResponseUserImages(trimmed, off); ok {
+				lastPagedResp = resp.blocks
+			}
+		}
+		if m := decodeChatLine(agent, trimmed, off, paged); m != nil {
+			if paged {
+				attachCodexPagedForward(f, m, &lastPagedResp)
+			}
 			msgs = append(msgs, *m)
 		}
 		off += int64(len(line))
@@ -536,11 +583,53 @@ func chatPath(agent, sessionID, path string) (string, error) {
 	return path, nil
 }
 
-// codexPaginated 看文件开头的 session_meta 是不是新格式。
+// codexPaginated 只检查文件首条非空 session_meta 行的 history_mode 是否为 paginated，
+// 避免前 32KB 正文里出现 "paginated" 字样导致 legacy 会话被误判，同时容忍前导空行。
 func codexPaginated(r io.ReaderAt) bool {
-	buf := make([]byte, 32<<10)
-	n, _ := r.ReadAt(buf, 0)
-	return bytes.Contains(buf[:n], []byte(`"paginated"`))
+	const maxHead = 1 << 20
+	var line []byte
+	var pos int64
+	buf := make([]byte, 64<<10)
+	for pos < maxHead {
+		n, err := r.ReadAt(buf, pos)
+		if n > 0 {
+			rest := buf[:n]
+			pos += int64(n)
+			for len(rest) > 0 {
+				nl := bytes.IndexByte(rest, '\n')
+				if nl < 0 {
+					line = append(line, rest...)
+					break
+				}
+				line = append(line, rest[:nl]...)
+				rest = rest[nl+1:]
+				if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+					return isCodexPaginatedMetaLine(trimmed)
+				}
+				line = line[:0]
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+		return isCodexPaginatedMetaLine(trimmed)
+	}
+	return false
+}
+
+func isCodexPaginatedMetaLine(first []byte) bool {
+	if len(first) == 0 || first[0] != '{' || !bytes.Contains(first, []byte(`"session_meta"`)) {
+		return false
+	}
+	var meta struct {
+		Type    string `json:"type"`
+		Payload struct {
+			HistoryMode string `json:"history_mode"`
+		} `json:"payload"`
+	}
+	return json.Unmarshal(first, &meta) == nil && meta.Type == "session_meta" && meta.Payload.HistoryMode == "paginated"
 }
 
 // readBackward 从 end（不含）往前解码，凑够 limit+1 条就停。返回按时间正序的最后 limit 条。
@@ -1064,20 +1153,21 @@ func windowBudget(msgs []ChatMessage, budget ChatPageBudget, beforeOffset int64)
 
 // decodeChatLine 解一行 claude、codex、cursor 的会话记录。grok 的分两个文件存，走 readGrokTail、readGrokNew。
 func decodeChatLine(agent string, raw []byte, off int64, paged bool) *ChatMessage {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] != '{' {
+	rawLine := bytes.TrimRight(raw, "\r\n")
+	trimmed := bytes.TrimSpace(rawLine)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil
 	}
 	var m *ChatMessage
 	switch agent {
 	case "claude":
-		m = decodeClaudeLine(raw, off)
+		m = decodeClaudeLine(trimmed, rawLine, off)
 	case "codex":
-		m = decodeCodexLine(raw, off, paged)
+		m = decodeCodexLine(trimmed, rawLine, off, paged)
 	case "cursor":
-		m = decodeCursorLine(raw, off)
+		m = decodeCursorLine(trimmed, off)
 	case "antigravity":
-		m = decodeAntigravityLine(raw, off)
+		m = decodeAntigravityLine(trimmed, off)
 	default:
 		return nil
 	}
@@ -1135,10 +1225,18 @@ type claudePiece struct {
 	Path      string          `json:"path"`
 	URL       string          `json:"url"`
 	Source    struct {
-		Path string `json:"path"`
-		URL  string `json:"url"`
-		File string `json:"file"`
+		Type      string          `json:"type"`
+		MediaType string          `json:"media_type"`
+		Data      json.RawMessage `json:"data"`
+		Path      string          `json:"path"`
+		URL       string          `json:"url"`
+		File      string          `json:"file"`
 	} `json:"source"`
+}
+
+func hasJSONStringData(raw json.RawMessage) bool {
+	b := bytes.TrimSpace(raw)
+	return len(b) > 2 && b[0] == '"' && b[len(b)-1] == '"'
 }
 
 // decodeCursorLine 解一行 cursor 记录：用户的话、助手的话和工具调用。cursor 不记工具结果，
@@ -1157,9 +1255,15 @@ func decodeCursorLine(raw []byte, off int64) *ChatMessage {
 	for _, p := range pieces {
 		switch {
 		case p.Type == "text" && r.Role == "user":
+			for _, imgPath := range extractImageFilePaths(p.Text) {
+				blocks = append(blocks, ChatBlock{Type: "image-ref", Path: imgPath})
+			}
 			text, t := cursorUserText(p.Text)
 			if t != 0 {
 				at = t
+			}
+			if !strings.Contains(p.Text, "<user_query>") {
+				text = stripImageFilesBlock(text)
 			}
 			if text = strings.TrimSpace(text); text != "" {
 				blocks = append(blocks, ChatBlock{Type: "text", Text: text})
@@ -1178,7 +1282,7 @@ func decodeCursorLine(raw []byte, off int64) *ChatMessage {
 	return &ChatMessage{ID: chatID("", "", off), Role: r.Role, Blocks: blocks, Timestamp: stamp(at), Source: "transcript", Offset: off}
 }
 
-func decodeClaudeLine(raw []byte, off int64) *ChatMessage {
+func decodeClaudeLine(raw, rawLine []byte, off int64) *ChatMessage {
 	var r claudeLine
 	if json.Unmarshal(raw, &r) != nil {
 		return nil
@@ -1199,6 +1303,14 @@ func decodeClaudeLine(raw []byte, off int64) *ChatMessage {
 	var blocks []ChatBlock
 	thinking := false
 	toolish := false
+	topImgIdx := 0
+	var lineHash string
+	ensureLineHash := func() string {
+		if lineHash == "" {
+			lineHash = chatLineHash(rawLine)
+		}
+		return lineHash
+	}
 	for _, p := range pieces {
 		switch p.Type {
 		case "text":
@@ -1240,7 +1352,28 @@ func decodeClaudeLine(raw []byte, off int64) *ChatMessage {
 		case "tool_result":
 			blocks = append(blocks, ChatBlock{Type: "tool-result", Output: textOf(p.Content), IsError: p.IsError, CallID: p.ToolUseID})
 		case "image":
-			b := ChatBlock{Type: "image-ref", Path: firstNonEmpty(p.Path, p.Source.Path, p.Source.File), URL: firstNonEmpty(p.URL, p.Source.URL)}
+			path := firstNonEmpty(p.Path, p.Source.Path, p.Source.File)
+			u := firstNonEmpty(p.URL, p.Source.URL)
+			if p.Source.Type == "base64" {
+				idx := topImgIdx
+				topImgIdx++
+				if r.Type == "user" && !r.IsCompactSummary && isSupportedImageMedia(p.Source.MediaType) && hasJSONStringData(p.Source.Data) {
+					blocks = append(blocks, ChatBlock{
+						Type: "image-ref",
+						Path: path,
+						URL:  u,
+						Embedded: &ChatImageEmbed{
+							MediaType:  p.Source.MediaType,
+							LineOffset: off,
+							ImageIndex: idx,
+							LineHash:   ensureLineHash(),
+							Scope:      ChatImageScopeTop,
+						},
+					})
+					continue
+				}
+			}
+			b := ChatBlock{Type: "image-ref", Path: path, URL: u}
 			if b.Path == "" && b.URL == "" {
 				continue
 			}
@@ -1342,6 +1475,13 @@ func firstNonEmpty(ss ...string) string {
 }
 
 // codexPayload 是 response_item / event_msg 里原生对话要用、而索引记录没有单独列出的字段。
+type codexContentPiece struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	ImageURL string `json:"image_url"`
+	Path     string `json:"path"`
+}
+
 type codexPayload struct {
 	Type      string          `json:"type"`
 	ID        string          `json:"id"`
@@ -1356,25 +1496,20 @@ type codexPayload struct {
 	Summary   []struct {
 		Text string `json:"text"`
 	} `json:"summary"`
-	Content []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"content"`
-	Item struct {
-		ID               string   `json:"id"`
-		Type             string   `json:"type"`
-		Text             string   `json:"text"`
-		Command          []string `json:"command"`
-		AggregatedOutput string   `json:"aggregated_output"`
-		ExitCode         *int     `json:"exit_code"`
-		Status           string   `json:"status"`
-		Content          []struct {
-			Text string `json:"text"`
-		} `json:"content"`
+	Content []codexContentPiece `json:"content"`
+	Item    struct {
+		ID               string              `json:"id"`
+		Type             string              `json:"type"`
+		Text             string              `json:"text"`
+		Command          []string            `json:"command"`
+		AggregatedOutput string              `json:"aggregated_output"`
+		ExitCode         *int                `json:"exit_code"`
+		Status           string              `json:"status"`
+		Content          []codexContentPiece `json:"content"`
 	} `json:"item"`
 }
 
-func decodeCodexLine(raw []byte, off int64, paged bool) *ChatMessage {
+func decodeCodexLine(raw, rawLine []byte, off int64, paged bool) *ChatMessage {
 	var r struct {
 		Timestamp string       `json:"timestamp"`
 		Type      string       `json:"type"`
@@ -1389,15 +1524,15 @@ func decodeCodexLine(raw []byte, off int64, paged bool) *ChatMessage {
 		if paged {
 			return nil
 		}
-		return codexFromPayload(&r.Payload, off, at, false)
+		return codexFromPayload(&r.Payload, rawLine, off, at, false)
 	case "event_msg":
-		return codexFromPayload(&r.Payload, off, at, paged)
+		return codexFromPayload(&r.Payload, rawLine, off, at, paged)
 	default:
 		return nil
 	}
 }
 
-func codexFromPayload(p *codexPayload, off, at int64, paged bool) *ChatMessage {
+func codexFromPayload(p *codexPayload, rawLine []byte, off, at int64, paged bool) *ChatMessage {
 	id := firstNonEmpty(p.ID, p.CallID, p.Item.ID)
 	switch p.Type {
 	case "user_message":
@@ -1410,13 +1545,16 @@ func codexFromPayload(p *codexPayload, off, at int64, paged bool) *ChatMessage {
 		if !paged {
 			return nil
 		}
-		return codexItemLine(p, off, at)
+		return codexItemLine(p, rawLine, off, at)
 	case "message":
 		role := p.Role
 		if role == "" {
 			role = "assistant"
 		}
-		return codexText(id, role, codexTexts(p, role == "user"), off, at)
+		if role == "user" {
+			return codexUserMessage(id, p, rawLine, off, at)
+		}
+		return codexText(id, role, codexTexts(p, false), off, at)
 	case "reasoning":
 		var texts []string
 		for _, s := range p.Summary {
@@ -1451,6 +1589,71 @@ func codexFromPayload(p *codexPayload, off, at int64, paged bool) *ChatMessage {
 	}
 }
 
+func codexUserMessage(id string, p *codexPayload, rawLine []byte, off, at int64) *ChatMessage {
+	var blocks []ChatBlock
+	if t := strings.TrimSpace(p.Message); t != "" && !codexInjectedText(t) {
+		blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+	}
+	blocks = append(blocks, codexUserContentBlocks(p.Content, rawLine, off)...)
+	if len(blocks) == 0 {
+		return nil
+	}
+	return &ChatMessage{ID: chatID(id, "", off), Role: "user", Blocks: blocks, Timestamp: stamp(at), Source: "transcript", Offset: off}
+}
+
+func codexUserContentBlocks(content []codexContentPiece, rawLine []byte, off int64) []ChatBlock {
+	var blocks []ChatBlock
+	var pendingPath, lineHash string
+	imgIdx := 0
+	hashFn := func() string {
+		if lineHash == "" {
+			lineHash = chatLineHash(rawLine)
+		}
+		return lineHash
+	}
+	for _, c := range content {
+		if c.Type == "input_image" {
+			if blk, ok := codexDataImageBlock(c.ImageURL, pendingPath, off, imgIdx, "", hashFn); ok {
+				blocks = append(blocks, blk)
+			}
+			pendingPath = ""
+			imgIdx++
+			continue
+		}
+		t := strings.TrimSpace(c.Text)
+		if t == "" {
+			continue
+		}
+		if m := codexImageTag.FindStringSubmatch(t); m != nil {
+			pendingPath = strings.TrimSpace(m[2])
+			continue
+		}
+		if !codexInjectedText(t) {
+			blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+		}
+	}
+	return blocks
+}
+
+func codexDataImageBlock(imageURL, path string, off int64, idx int, scope string, hashFn func() string) (ChatBlock, bool) {
+	u := strings.TrimSpace(imageURL)
+	if strings.HasPrefix(u, "data:") {
+		media := dataMedia(u)
+		if _, b64, ok := strings.Cut(u, ";base64,"); ok && strings.TrimSpace(b64) != "" && isSupportedImageMedia(media) {
+			return ChatBlock{
+				Type: "image-ref", Path: path,
+				Embedded: &ChatImageEmbed{MediaType: media, LineOffset: off, ImageIndex: idx, LineHash: hashFn(), Scope: scope},
+			}, true
+		}
+	} else if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+		return ChatBlock{Type: "image-ref", Path: path, URL: u}, true
+	}
+	if path != "" {
+		return ChatBlock{Type: "image-ref", Path: path}, true
+	}
+	return ChatBlock{}, false
+}
+
 func codexTexts(p *codexPayload, user bool) []string {
 	var out []string
 	if t := strings.TrimSpace(p.Message); t != "" && !(user && codexInjectedText(t)) {
@@ -1467,9 +1670,14 @@ func codexTexts(p *codexPayload, user bool) []string {
 }
 
 func codexInjectedText(t string) bool {
-	return hasAnyPrefix(strings.TrimSpace(t), []string{
+	s := strings.TrimSpace(t)
+	if hasAnyPrefix(s, []string{
 		"<skill>", "<environment_context>", "# AGENTS.md instructions", "<user_instructions>", "<permissions instructions>",
-	})
+		"<image name=", "</image>", "<turn_aborted>", "<subagent_notification>",
+	}) {
+		return true
+	}
+	return strings.HasPrefix(s, "<image ") && strings.HasSuffix(s, ">")
 }
 
 func codexText(id, role string, texts []string, off, at int64) *ChatMessage {
@@ -1573,9 +1781,45 @@ func codexOutputStatus(raw json.RawMessage, text string) (exitCode int, hasCode 
 	return 0, false, false
 }
 
-func codexItemLine(p *codexPayload, off, at int64) *ChatMessage {
+func codexItemLine(p *codexPayload, rawLine []byte, off, at int64) *ChatMessage {
 	it := p.Item
 	id := firstNonEmpty(it.ID, p.ID)
+	if it.Type == "UserMessage" {
+		var blocks []ChatBlock
+		imgIdx := 0
+		var lineHash string
+		ensureLineHash := func() string {
+			if lineHash == "" {
+				lineHash = chatLineHash(rawLine)
+			}
+			return lineHash
+		}
+		for _, c := range it.Content {
+			switch c.Type {
+			case "local_image":
+				if p := strings.TrimSpace(c.Path); p != "" {
+					blocks = append(blocks, ChatBlock{Type: "image-ref", Path: p})
+				}
+			case "image":
+				idx := imgIdx
+				imgIdx++
+				if blk, ok := codexDataImageBlock(c.ImageURL, strings.TrimSpace(c.Path), off, idx, ChatImageScopeCodexItem, ensureLineHash); ok {
+					blocks = append(blocks, blk)
+				}
+			default:
+				if t := strings.TrimSpace(c.Text); t != "" && !codexInjectedText(t) {
+					blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+				}
+			}
+		}
+		if t := strings.TrimSpace(it.Text); t != "" && !codexInjectedText(t) {
+			blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+		}
+		if len(blocks) == 0 {
+			return nil
+		}
+		return &ChatMessage{ID: chatID(id, "", off), Role: "user", Blocks: blocks, Timestamp: stamp(at), Source: "transcript", Offset: off}
+	}
 	var texts []string
 	for _, c := range it.Content {
 		if t := strings.TrimSpace(c.Text); t != "" {
@@ -1586,14 +1830,6 @@ func codexItemLine(p *codexPayload, off, at int64) *ChatMessage {
 		texts = append(texts, t)
 	}
 	switch it.Type {
-	case "UserMessage":
-		var keep []string
-		for _, t := range texts {
-			if !codexInjectedText(t) {
-				keep = append(keep, t)
-			}
-		}
-		return codexText(id, "user", keep, off, at)
 	case "AgentMessage", "Plan":
 		return codexText(id, "assistant", texts, off, at)
 	case "Reasoning":
@@ -1619,9 +1855,220 @@ func codexItemLine(p *codexPayload, off, at int64) *ChatMessage {
 	}
 }
 
+type codexPagedRespImages struct {
+	offset int64
+	blocks []ChatBlock
+}
+
+// extractCodexResponseUserImages 提取 Codex response_item(message, role=user) 中的内嵌图片定位，
+// 供 paginated 模式挂接到紧邻其后的 item_completed(UserMessage) 上，避免漏图或重复气泡。
+func extractCodexResponseUserImages(raw []byte, off int64) (codexPagedRespImages, bool) {
+	if !bytes.Contains(raw, []byte(`"input_image"`)) {
+		return codexPagedRespImages{}, false
+	}
+	rawLine := bytes.TrimRight(raw, "\r\n")
+	trimmed := bytes.TrimSpace(rawLine)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return codexPagedRespImages{}, false
+	}
+	var r struct {
+		Type    string       `json:"type"`
+		Payload codexPayload `json:"payload"`
+	}
+	if json.Unmarshal(trimmed, &r) != nil || r.Type != "response_item" || r.Payload.Type != "message" || r.Payload.Role != "user" {
+		return codexPagedRespImages{}, false
+	}
+	var imgs []ChatBlock
+	for _, b := range codexUserContentBlocks(r.Payload.Content, rawLine, off) {
+		if b.Type == "image-ref" && b.Embedded != nil {
+			imgs = append(imgs, b)
+		}
+	}
+	if len(imgs) == 0 {
+		return codexPagedRespImages{}, false
+	}
+	return codexPagedRespImages{offset: off, blocks: imgs}, true
+}
+
+func hasUnembeddedLocalImage(m *ChatMessage) bool {
+	if m == nil || m.Role != "user" {
+		return false
+	}
+	for _, b := range m.Blocks {
+		if b.Type == "image-ref" && b.Embedded == nil && b.Path != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func attachCodexPagedImages(m *ChatMessage, embeds []ChatBlock) {
+	if m == nil || m.Role != "user" || len(embeds) == 0 {
+		return
+	}
+	used := make([]bool, len(embeds))
+	for i := range m.Blocks {
+		b := &m.Blocks[i]
+		if b.Type != "image-ref" || b.Embedded != nil || b.Path == "" {
+			continue
+		}
+		for j, e := range embeds {
+			if !used[j] && e.Path != "" && e.Path == b.Path {
+				b.Embedded = e.Embedded
+				used[j] = true
+				break
+			}
+		}
+	}
+	for i := range m.Blocks {
+		b := &m.Blocks[i]
+		if b.Type != "image-ref" || b.Embedded != nil {
+			continue
+		}
+		for j, e := range embeds {
+			if !used[j] {
+				b.Embedded = e.Embedded
+				if b.Path == "" {
+					b.Path = e.Path
+				}
+				used[j] = true
+				break
+			}
+		}
+	}
+}
+
+func attachCodexPagedForward(r io.ReaderAt, m *ChatMessage, lastResp *[]ChatBlock) {
+	if m == nil {
+		return
+	}
+	if hasUnembeddedLocalImage(m) {
+		if len(*lastResp) > 0 {
+			attachCodexPagedImages(m, *lastResp)
+			*lastResp = nil
+			return
+		}
+		if probed := probeCodexPagedResponseImages(r, m.Offset, -1); len(probed) > 0 {
+			attachCodexPagedImages(m, probed)
+		}
+		return
+	}
+	if m.Role == "user" || m.Role == "assistant" {
+		*lastResp = nil
+	}
+}
+
+func resolveCodexPagedPageImages(r io.ReaderAt, msgs []ChatMessage, resps []codexPagedRespImages) {
+	for i := range msgs {
+		if !hasUnembeddedLocalImage(&msgs[i]) {
+			continue
+		}
+		var floorOff int64 = -1
+		for k := i - 1; k >= 0; k-- {
+			if msgs[k].Role == "user" || msgs[k].Role == "assistant" {
+				floorOff = msgs[k].Offset
+				break
+			}
+		}
+		var best *codexPagedRespImages
+		for j := range resps {
+			cand := &resps[j]
+			if cand.offset < msgs[i].Offset && cand.offset > floorOff {
+				if best == nil || cand.offset > best.offset {
+					best = cand
+				}
+			}
+		}
+		if best != nil {
+			attachCodexPagedImages(&msgs[i], best.blocks)
+			continue
+		}
+		// 仅页首无前序消息时向前回探被翻页切开的 response_item；页内区间已在整页扫描中覆盖，避免跨轮错挂。
+		if floorOff < 0 {
+			if probed := probeCodexPagedResponseImages(r, msgs[i].Offset, floorOff); len(probed) > 0 {
+				attachCodexPagedImages(&msgs[i], probed)
+			}
+		}
+	}
+}
+
+// isCodexPagedTurnBoundary 通过轻量化外层 JSON 识别前序轮次边界，避免裸子串误断或漏断。
+func isCodexPagedTurnBoundary(raw []byte) bool {
+	if !bytes.Contains(raw, []byte(`"event_msg"`)) {
+		return false
+	}
+	var ev struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Type string `json:"type"`
+			Item struct {
+				Type string `json:"type"`
+			} `json:"item"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(raw, &ev) != nil || ev.Type != "event_msg" {
+		return false
+	}
+	switch ev.Payload.Type {
+	case "user_message", "agent_message":
+		return true
+	case "item_completed":
+		switch ev.Payload.Item.Type {
+		case "UserMessage", "AgentMessage", "Plan", "CommandExecution":
+			return true
+		}
+	}
+	return false
+}
+
+type limitedReaderAt struct {
+	r   io.ReaderAt
+	rem int64
+}
+
+func (l *limitedReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if l.rem <= 0 {
+		return 0, io.EOF
+	}
+	l.rem -= int64(len(p))
+	return l.r.ReadAt(p, off)
+}
+
+// probeCodexPagedResponseImages 复用 readBackward 在 beforeOffset 之前向前回看最多 8 行（上限 16MB），
+// 补回被翻页页首或增量 since 切开的前序 response_item 内嵌图片定位；floorOff >= 0 时绝不越界。
+func probeCodexPagedResponseImages(r io.ReaderAt, beforeOffset, floorOff int64) []ChatBlock {
+	if r == nil || beforeOffset <= 0 {
+		return nil
+	}
+	const maxProbeLines = 8
+	const maxProbeBytes = 16 << 20
+	var found []ChatBlock
+	scanned := 0
+	stop := &ChatMessage{}
+	_, _, _ = readBackward(&limitedReaderAt{r: r, rem: maxProbeBytes}, beforeOffset, 0, func(raw []byte, off int64) *ChatMessage {
+		if floorOff >= 0 && off <= floorOff {
+			return stop
+		}
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return nil
+		}
+		scanned++
+		if resp, ok := extractCodexResponseUserImages(raw, off); ok {
+			found = resp.blocks
+			return stop
+		}
+		if scanned >= maxProbeLines || isCodexPagedTurnBoundary(raw) {
+			return stop
+		}
+		return nil
+	})
+	return found
+}
+
 func decodeGrokLine(raw []byte, off int64, gt *grokTimes, last *int64, keys *[]grokKey) *ChatMessage {
+	rawLine := bytes.TrimRight(raw, "\r\n")
 	var r grokRecord
-	if json.Unmarshal(raw, &r) != nil || r.Type == "" {
+	if json.Unmarshal(rawLine, &r) != nil || r.Type == "" {
 		return nil
 	}
 	at := int64(0)
@@ -1644,12 +2091,16 @@ func decodeGrokLine(raw []byte, off int64, gt *grokTimes, last *int64, keys *[]g
 		if r.Synthetic != "" {
 			return nil
 		}
-		text := grokUserText(textOf(r.Content))
-		if text == "" {
+		rawText, embedImgs := decodeGrokUserContent(r.Content, rawLine, off)
+		diskPaths := extractImageFilePaths(rawText)
+		blocks = mergeGrokUserImages(embedImgs, diskPaths)
+		if text := grokUserText(rawText); text != "" {
+			blocks = append(blocks, ChatBlock{Type: "text", Text: text})
+		}
+		if len(blocks) == 0 {
 			return nil
 		}
 		role = "user"
-		blocks = []ChatBlock{{Type: "text", Text: text}}
 	case "assistant":
 		role = "assistant"
 		if t := strings.TrimSpace(textOf(r.Content)); t != "" {
@@ -1695,6 +2146,70 @@ func decodeGrokLine(raw []byte, off int64, gt *grokTimes, last *int64, keys *[]g
 	return &ChatMessage{ID: "line-" + strconv.FormatInt(off, 10), Role: role, Blocks: blocks, Timestamp: stamp(at), Source: "transcript", Offset: off}
 }
 
+func decodeGrokUserContent(raw json.RawMessage, rawLine []byte, off int64) (string, []ChatBlock) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return "", nil
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s, nil
+		}
+		return "", nil
+	}
+	if raw[0] != '[' {
+		return textOf(raw), nil
+	}
+	var items []grokImage
+	if json.Unmarshal(raw, &items) != nil {
+		return textOf(raw), nil
+	}
+	var texts []string
+	var imgs []ChatBlock
+	imgIdx := 0
+	var lineHash string
+	ensureLineHash := func() string {
+		if lineHash == "" {
+			lineHash = chatLineHash(rawLine)
+		}
+		return lineHash
+	}
+	for _, it := range items {
+		switch it.Type {
+		case "text":
+			if it.Text != "" {
+				texts = append(texts, it.Text)
+			}
+		case "image":
+			idx := imgIdx
+			imgIdx++
+			if blk, ok := codexDataImageBlock(it.URL, "", off, idx, ChatImageScopeGrokUser, ensureLineHash); ok {
+				imgs = append(imgs, blk)
+			}
+		}
+	}
+	return strings.Join(texts, "\n"), imgs
+}
+
+// mergeGrokUserImages 合并同行的内嵌图片与 <image_files> 磁盘路径，避免单张粘贴图在气泡中双显。
+func mergeGrokUserImages(embeds []ChatBlock, diskPaths []string) []ChatBlock {
+	if len(embeds) == 0 && len(diskPaths) == 0 {
+		return nil
+	}
+	out := make([]ChatBlock, 0, max(len(embeds), len(diskPaths)))
+	for i, b := range embeds {
+		if i < len(diskPaths) && b.Path == "" {
+			b.Path = diskPaths[i]
+		}
+		out = append(out, b)
+	}
+	for i := len(embeds); i < len(diskPaths); i++ {
+		out = append(out, ChatBlock{Type: "image-ref", Path: diskPaths[i]})
+	}
+	return out
+}
+
 func grokUserText(s string) string {
 	var parts []string
 	for _, m := range grokQuery.FindAllStringSubmatch(s, -1) {
@@ -1705,7 +2220,7 @@ func grokUserText(s string) string {
 	if len(parts) > 0 {
 		return strings.Join(parts, "\n")
 	}
-	t := strings.TrimSpace(s)
+	t := stripImageFilesBlock(s)
 	if t == "" || strings.Contains(t, "<") {
 		return ""
 	}

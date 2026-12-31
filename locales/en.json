@@ -16285,6 +16285,14 @@
   "@chatActionQuote": {
     "description": "Hover action button to quote a message into the chat composer."
   },
+  "chatImageRemoteUpgrade": "Upgrade remote Posse to view image",
+  "@chatImageRemoteUpgrade": {
+    "description": "Chat transcript: placeholder shown when a remote daemon does not support session.chat.image."
+  },
+  "chatImageUnavailable": "Image unavailable",
+  "@chatImageUnavailable": {
+    "description": "Chat transcript: placeholder shown when a chat image cannot be loaded."
+  },
   "chatStopping": "Stopping…",
   "@chatStopping": {
     "description": "Working bar stop button label while a stop interrupt is in flight."

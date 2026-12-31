@@ -509,6 +509,7 @@ func (a *app) releaseHistory() {
 	h.indexingSince = time.Time{}
 	h.status = historyStatus{}
 	h.detail.closeImages()
+	a.closeDiscImage()
 	h.sessions, h.groups, h.hits, h.detail = nil, nil, nil, nil
 	h.sel, h.loaded, h.placed, h.askedAt = "", false, false, time.Time{}
 	h.infoOpen = false
@@ -521,6 +522,7 @@ func (a *app) setHistoryVisible(v bool) {
 	h := &a.history
 	h.mu.Lock()
 	opened := v && !h.visible
+	closed := !v && h.visible
 	h.visible = v
 	h.mu.Unlock()
 	if !v {
@@ -528,6 +530,9 @@ func (a *app) setHistoryVisible(v bool) {
 		h.syncManual = false
 		h.infoOpen = false
 		h.detail.closeImages()
+		if closed {
+			a.closeDiscImage()
+		}
 	}
 	if opened {
 		if h.detail != nil && h.detail.request.app != nil && !h.detail.request.current() {
@@ -599,6 +604,7 @@ func (a *app) selectSession(sess history.Session, seq int) {
 	h := &a.history
 	key := sessionKey(sess)
 	h.detail.closeImages()
+	a.closeDiscImage()
 	if h.sel != key {
 		h.infoOpen = false
 	}

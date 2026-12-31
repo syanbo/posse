@@ -294,12 +294,11 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 					})
 				}
 			case b.Type == "image-ref":
-				ref := cmp.Or(strings.TrimSpace(b.Path), strings.TrimSpace(b.URL))
-				if ref != "" {
+				if encoded := encodeChatImageBlock(b); encoded != "" {
 					if firstSegIdx < 0 {
 						firstSegIdx = bi
 					}
-					imgBuf = append(imgBuf, ref)
+					imgBuf = append(imgBuf, encoded)
 				}
 			default:
 				if txt := strings.TrimSpace(b.Text); txt != "" {

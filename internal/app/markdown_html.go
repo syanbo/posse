@@ -778,9 +778,13 @@ func (r mdView) image(im *mdImg, link string, alone bool) {
 		render(mdImgKey{})
 		return
 	}
-	// 每张图片在独立 DynamicOn 槽内订阅 mdImages.rev，异步解码完成时只原地替换该图片节点，不重建整篇文档。
+	// 每张图片在独立 DynamicOn 槽内订阅 mdImages.rev，并维护在屏挂载计数防可见图被 LRU 逐出重拉。
+	imgsRef := r.imgs
+	imgSrc := im.src
+	imgsRef.pin(imgSrc)
+	ui.OnCleanup(func() { imgsRef.unpin(imgSrc) })
 	ui.DynamicOn(func() mdImgKey {
-		e := r.imgs.get(im.src)
+		e := imgsRef.get(imgSrc)
 		return mdImgKey{src: e.src, w: e.w, h: e.h, hasErr: e.err != nil, done: e.done}
 	}, render)
 }

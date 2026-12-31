@@ -1303,10 +1303,14 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 
 	localPaths := make([]string, 0, len(atts))
 	var previewImages []string
+	imageCount := 0
 	for _, att := range atts {
 		localPaths = append(localPaths, att.Path)
-		if att.IsImage && !r.client.Remote {
-			previewImages = append(previewImages, att.Path)
+		if att.IsImage {
+			imageCount++
+			if !r.client.Remote {
+				previewImages = append(previewImages, att.Path)
+			}
 		}
 	}
 	previewPayload := buildChatPayload(sendText, atts, localPaths, bracketed)
@@ -1340,7 +1344,7 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 	store := cv.store
 	sendID := ""
 	if !(agent.IsSlashCommand(ag, sendText) && len(atts) == 0) {
-		sendID = store.SendWithAttachments(previewPayload, sendText, reqID, previewImages)
+		sendID = store.SendWithAttachmentsCount(previewPayload, sendText, reqID, previewImages, imageCount)
 		if cv.listEl != nil && cv.listEl.Valid() {
 			cv.listEl.ScrollToEnd()
 		}

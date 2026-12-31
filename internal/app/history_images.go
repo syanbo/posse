@@ -95,6 +95,7 @@ func (a *app) closeTargetPreviews() {
 	a.cancelHistoryCopiedTimer()
 	a.history.detail.closeImages()
 	a.clearParkedPreview()
+	a.closeDiscImage()
 	a.closeAllCardViews()
 	a.resumingParked = nil
 	a.pendingWebPaste = nil

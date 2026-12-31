@@ -109,6 +109,7 @@ func (a *app) clearParkedPreview() {
 	if p.termID == "" && p.detail == nil && p.cancel == nil && p.err == "" {
 		return
 	}
+	a.closeDiscImage()
 	wsID, paneID := p.wsID, p.paneID
 	if p.cancel != nil {
 		p.cancel()

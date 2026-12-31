@@ -52649,6 +52649,40 @@ func (msgs Messages) ChatActionQuote() string {
 	return Catalog.Format(msgs.locale, "chatActionQuote", nil)
 }
 
+// ChatImageRemoteUpgrade says "Upgrade remote Posse to view image"
+// in the language the app shows.
+//
+// Chat transcript: placeholder shown when a remote daemon does not support
+// session.chat.image.
+func ChatImageRemoteUpgrade() string {
+	return Catalog.Say("chatImageRemoteUpgrade", nil)
+}
+
+// ChatImageRemoteUpgrade says "Upgrade remote Posse to view image"
+// in the language of msgs.
+//
+// Chat transcript: placeholder shown when a remote daemon does not support
+// session.chat.image.
+func (msgs Messages) ChatImageRemoteUpgrade() string {
+	return Catalog.Format(msgs.locale, "chatImageRemoteUpgrade", nil)
+}
+
+// ChatImageUnavailable says "Image unavailable"
+// in the language the app shows.
+//
+// Chat transcript: placeholder shown when a chat image cannot be loaded.
+func ChatImageUnavailable() string {
+	return Catalog.Say("chatImageUnavailable", nil)
+}
+
+// ChatImageUnavailable says "Image unavailable"
+// in the language of msgs.
+//
+// Chat transcript: placeholder shown when a chat image cannot be loaded.
+func (msgs Messages) ChatImageUnavailable() string {
+	return Catalog.Format(msgs.locale, "chatImageUnavailable", nil)
+}
+
 // ChatStopping says "Stopping…"
 // in the language the app shows.
 //

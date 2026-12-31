@@ -793,6 +793,7 @@ type Daemon struct {
 
 	history          historyState
 	media            mediaState
+	chatImages       chatImageState
 	mobile           *mobile.Server
 	mobileReady      atomic.Bool
 	sendDedup        agent.SendDeduper
@@ -1294,6 +1295,7 @@ func lock(path string, wait time.Duration) (func(), error) {
 func (d *Daemon) closeAll() {
 	d.desktop.shutdown()
 	d.media.close()
+	d.chatImages.clear()
 	d.closeModels()
 	d.closeChatContext()
 	// Serve 出错返回时 ctx 还没取消，这里也要置上，关掉的终端留着恢复
@@ -1492,6 +1494,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("session.chat.queue.remove", d.sessionChatQueueRemove)
 	srv.Handle("session.chat.queue.sendNow", d.sessionChatQueueSendNow)
 	srv.Handle("session.chat.queue.resume", d.sessionChatQueueResume)
+	srv.Handle("session.chat.image", d.sessionChatImage)
 	srv.Handle("hook.event", d.hookEvent)
 	srv.Handle("trace.list", d.traceList)
 	srv.Handle("trace.forget", d.traceForget)

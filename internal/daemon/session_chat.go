@@ -227,6 +227,7 @@ func (d *Daemon) sessionChatPage(ctx context.Context, raw json.RawMessage) (any,
 			}, nil
 		}
 		if ok {
+			d.signChatMessages(ag, sid, tpath, page.Messages)
 			return rpc.SessionChatPageResult{
 				Terminal:       tid,
 				Agent:          ag,
@@ -244,6 +245,7 @@ func (d *Daemon) sessionChatPage(ctx context.Context, raw json.RawMessage) (any,
 		if err != nil {
 			return sessionChatPageError(tid, ag, sid, tpath, err), nil
 		}
+		d.signChatMessages(ag, sid, tpath, tail.Messages)
 		return rpc.SessionChatPageResult{
 			Terminal:       tid,
 			Agent:          ag,
@@ -261,6 +263,7 @@ func (d *Daemon) sessionChatPage(ctx context.Context, raw json.RawMessage) (any,
 	if err != nil {
 		return sessionChatPageError(tid, ag, sid, tpath, err), nil
 	}
+	d.signChatMessages(ag, sid, tpath, page.Messages)
 	return rpc.SessionChatPageResult{
 		Terminal:       tid,
 		Agent:          ag,
@@ -721,6 +724,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 			wait = res.Wait
 			switch res.Kind {
 			case chatfeed.KindSnapshot:
+				d.signChatMessages(followedAgent, followedSID, follower.Path(), res.Messages)
 				if drafter != nil {
 					drafter.Note(res.Messages)
 				}
@@ -740,6 +744,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 					return 0, false
 				}
 			case chatfeed.KindReplacement:
+				d.signChatMessages(followedAgent, followedSID, follower.Path(), res.Messages)
 				if drafter != nil {
 					drafter.Note(res.Messages)
 				}
@@ -759,6 +764,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 					return 0, false
 				}
 			case chatfeed.KindAppended:
+				d.signChatMessages(followedAgent, followedSID, follower.Path(), res.Messages)
 				if drafter != nil {
 					drafter.Note(res.Messages)
 				}

@@ -637,7 +637,7 @@ func (a *app) openLegacyDialogsMask() uint32 {
 	set(10, a.promptDlg != nil)
 	set(11, a.unsaved != nil)
 	set(12, a.rollback.open)
-	set(13, a.discView.open || a.discView.bm != nil || a.discView.path != "")
+	set(13, a.discView.open || a.discView.bm != nil || a.discView.svg != nil || a.discView.path != "" || a.discView.cancel != nil)
 	set(14, a.setupTrust.open)
 	set(15, a.taskGroup.open)
 	return mask

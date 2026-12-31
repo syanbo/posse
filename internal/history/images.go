@@ -2,9 +2,11 @@ package history
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -124,6 +126,7 @@ type claudeImageLine struct {
 	Message   struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+	Attachment claudeAttachment `json:"attachment"`
 }
 
 type claudeBlock struct {
@@ -454,9 +457,57 @@ func imageExtMedia(path string) string {
 // imageFilesRe 认 grok、cursor 在用户消息前面写的粘贴图片清单：
 // <image_files>\nThe following images were provided by the user and saved to ...:\n1. /path\n...</image_files>
 var (
-	imageFilesRe = regexp.MustCompile(`(?s)<image_files>(.*?)</image_files>`)
-	imageFileRe  = regexp.MustCompile(`(?m)^(\d+)\. (/.+)$`)
+	imageFilesRe      = regexp.MustCompile(`(?s)<image_files>(.*?)</image_files>`)
+	imageFileRe       = regexp.MustCompile(`(?m)^(\d+)\. (/.+)$`)
+	leadingImageTagRe = regexp.MustCompile(`\A(?:\s*\[Image\]\s*\n?)+`)
 )
+
+// extractImageFilePaths 纯文本提取 <image_files> 清单中的绝对路径，不做磁盘 os.Stat。
+// 存在 <user_query> 时仅在其前缀段提取，防止用户粘贴的日志或代码片段被误当成附件。
+func extractImageFilePaths(text string) []string {
+	scope := text
+	if idx := strings.Index(text, "<user_query>"); idx >= 0 {
+		scope = text[:idx]
+	}
+	m := imageFilesRe.FindStringSubmatch(scope)
+	if m == nil {
+		return nil
+	}
+	matches := imageFileRe.FindAllStringSubmatch(m[1], -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(matches))
+	for _, f := range matches {
+		if p := strings.TrimSpace(f[2]); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// stripImageFilesBlock 去除 <image_files>...</image_files> 块与开头前导的独立 [Image] 占位行，不误删正文中的 [Image]。
+func stripImageFilesBlock(text string) string {
+	s := leadingImageTagRe.ReplaceAllString(text, "")
+	s = imageFilesRe.ReplaceAllString(s, "")
+	s = leadingImageTagRe.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
+
+func isSupportedImageMedia(media string) bool {
+	switch strings.ToLower(strings.TrimSpace(media)) {
+	case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp":
+		return true
+	}
+	return false
+}
+
+// chatLineHash 对去除末尾 \r\n 后的原始 JSONL 行计算 SHA-256 十六进制摘要，
+// 保证解析期（chat.go）与读回期（ReadChatImageContext）口径完全一致。
+func chatLineHash(line []byte) string {
+	sum := sha256.Sum256(bytes.TrimRight(line, "\r\n"))
+	return hex.EncodeToString(sum[:])
+}
 
 // imageFiles 列出一段用户消息里粘贴的图片文件，按清单里的序号；没写时间，用文件的修改时间。
 func imageFiles(text string) []ToolImage {
@@ -501,11 +552,11 @@ func dataMedia(url string) string {
 }
 
 func decodeDataURL(url string) ([]byte, error) {
-	_, data, ok := strings.Cut(url, ";base64,")
+	_, data, ok := strings.Cut(strings.TrimSpace(url), ";base64,")
 	if !ok {
 		return nil, errors.New("not an embedded image")
 	}
-	return base64.StdEncoding.DecodeString(data)
+	return base64.StdEncoding.DecodeString(strings.TrimSpace(data))
 }
 
 var errImageGone = errors.New("the session file no longer has this image")
@@ -595,4 +646,96 @@ func readToolImageLine(b []byte, img ToolImage) ([]byte, error) {
 		}
 	}
 	return nil, errImageGone
+}
+
+// readChatImageLine 按 ChatImageEmbed 的 Scope 与 ImageIndex 从原始单行中解码内嵌图片字节。
+func readChatImageLine(line []byte, embed ChatImageEmbed) ([]byte, error) {
+	if embed.LineHash != "" && chatLineHash(line) != embed.LineHash {
+		return nil, errImageGone
+	}
+	switch embed.Scope {
+	case ChatImageScopeTop:
+		var l claudeImageLine
+		if json.Unmarshal(line, &l) != nil {
+			return nil, errImageGone
+		}
+		rawContent := l.Message.Content
+		if l.Type == "attachment" {
+			rawContent = l.Attachment.humanPrompt()
+		}
+		if len(rawContent) == 0 {
+			return nil, errImageGone
+		}
+		var blocks []claudeImageData
+		if json.Unmarshal(rawContent, &blocks) != nil {
+			return nil, errImageGone
+		}
+		index := 0
+		for _, bl := range blocks {
+			if bl.Type != "image" || bl.Source.Type != "base64" {
+				continue
+			}
+			if index == embed.ImageIndex {
+				if bl.Source.Data == "" {
+					return nil, errImageGone
+				}
+				return base64.StdEncoding.DecodeString(bl.Source.Data)
+			}
+			index++
+		}
+		return nil, errImageGone
+
+	case ChatImageScopeCodexItem:
+		var r struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type string `json:"type"`
+				Item struct {
+					Type    string `json:"type"`
+					Content []struct {
+						Type     string `json:"type"`
+						ImageURL string `json:"image_url"`
+					} `json:"content"`
+				} `json:"item"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &r) != nil || r.Type != "event_msg" || r.Payload.Type != "item_completed" || r.Payload.Item.Type != "UserMessage" {
+			return nil, errImageGone
+		}
+		index := 0
+		for _, c := range r.Payload.Item.Content {
+			if c.Type != "image" {
+				continue
+			}
+			if index == embed.ImageIndex {
+				return decodeDataURL(c.ImageURL)
+			}
+			index++
+		}
+		return nil, errImageGone
+
+	case ChatImageScopeGrokUser:
+		var g grokImageLine
+		if json.Unmarshal(line, &g) != nil || g.Type != "user" || g.Synthetic != "" {
+			return nil, errImageGone
+		}
+		var blocks []grokImage
+		if json.Unmarshal(g.Content, &blocks) != nil {
+			return nil, errImageGone
+		}
+		index := 0
+		for _, bl := range blocks {
+			if bl.Type != "image" {
+				continue
+			}
+			if index == embed.ImageIndex {
+				return decodeDataURL(bl.URL)
+			}
+			index++
+		}
+		return nil, errImageGone
+
+	default:
+		return readToolImageLine(line, ToolImage{Offset: embed.LineOffset, Index: embed.ImageIndex})
+	}
 }

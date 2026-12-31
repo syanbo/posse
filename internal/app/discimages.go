@@ -1,6 +1,8 @@
 package app
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -8,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
+	"time"
 
 	"posse/internal/errtext"
 	"posse/internal/media"
@@ -343,34 +347,99 @@ func copyFileTo(src, dst string) error {
 	return err
 }
 
-// discViewer 是讨论里点开的大图：盖在窗口上，Esc 或点外面关掉，关了就放掉位图。
+// discViewer 是窗口级居中大图预览浮层（讨论、活跃对话与历史视图共用）：Esc 或点击外部关闭并立刻释放位图。
 type discViewer struct {
-	open bool
-	path string
-	bm   *ui.Bitmap
-	size image.Point // 原图像素
+	open    bool
+	seq     uint64
+	path    string // 非空时为讨论区本机文件，底部展示复制/另存/Finder/预览操作
+	label   string
+	loading bool
+	err     string
+	bm      *ui.Bitmap
+	svg     *ui.SVG
+	size    image.Point // 原图像素
+	cancel  context.CancelFunc
 }
 
 // discViewerMaxPixels 是大图解码的像素上限：够铺满 2 倍屏上的大窗口，一张最多约 64 MB
 const discViewerMaxPixels = 16 << 20
 
-// openDiscImage 打开大图，在后台按原图解码（超过上限才缩小）；解不开的用系统默认程序打开。
+// closeDiscImage 取消在途大图加载并释放浮层位图引用，延迟归还堆内存。
+func (a *app) closeDiscImage() {
+	if a == nil {
+		return
+	}
+	v := &a.discView
+	if v.cancel != nil {
+		v.cancel()
+	}
+	hadMedia := v.bm != nil || v.svg != nil
+	a.discView = discViewer{seq: v.seq + 1}
+	if hadMedia {
+		time.AfterFunc(time.Second, debug.FreeOSMemory)
+	}
+}
+
+// openDiscImage 打开讨论区本地大图，在后台按原图解码（超过上限才缩小）；解不开的用系统默认程序打开。
 func (a *app) openDiscImage(abs string) {
-	a.discView = discViewer{open: true, path: abs}
+	a.closeDiscImage()
+	seq := a.discView.seq + 1
+	a.discView = discViewer{open: true, seq: seq, path: abs}
 	a.markDirty()
 	go func() {
 		pi, err := decodeDiscFull(abs)
 		a.update(func() {
 			v := &a.discView
-			if v.path != abs || !v.open {
+			if v.seq != seq || v.path != abs || !v.open {
 				return
 			}
 			if err != nil {
-				v.open = false
+				a.closeDiscImage()
 				mygo.Shell.OpenPath(abs)
 				return
 			}
 			v.bm, v.size = ui.NewBitmap(pi.Img), pi.Size
+		})
+	}()
+}
+
+// openAsyncImage 用统一的大图预览浮层异步展示对话/历史视图的按需解码图片。
+func (a *app) openAsyncImage(label string, r appRequest, load func(context.Context) (ui.ImageSource, image.Point, error)) {
+	if a == nil || !r.current() {
+		return
+	}
+	a.closeDiscImage()
+	ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
+	seq := a.discView.seq + 1
+	a.discView = discViewer{open: true, seq: seq, label: label, loading: true, cancel: cancel}
+	a.markDirty()
+	go func() {
+		defer cancel()
+		src, size, err := load(ctx)
+		r.update(func() {
+			v := &a.discView
+			if !v.open || v.seq != seq {
+				return
+			}
+			v.loading, v.cancel = false, nil
+			if err != nil {
+				if errors.Is(err, errChatImageUnsupported) {
+					v.err = L().ChatImageRemoteUpgrade()
+				} else {
+					v.err = errtext.Text(err)
+				}
+				return
+			}
+			switch img := src.(type) {
+			case *ui.Bitmap:
+				v.bm = img
+			case *ui.SVG:
+				v.svg = img
+			default:
+				v.err = L().ChatImageUnavailable()
+				return
+			}
+			v.size = size
 		})
 	}()
 }
@@ -383,49 +452,80 @@ func decodeDiscFull(path string) (media.PreviewImage, error) {
 	return media.DecodePreview(path, discViewerMaxPixels)
 }
 
-// discImageDialog 画大图：原图按 2 倍屏的点数显示，放不下等比缩到窗口里，不放大小图；下面一行是名字和操作。
+// discImageDialog 画居中大图浮层：原图按 2 倍屏点数显示，放不下等比缩到窗口内，关掉即释放位图。
 func (a *app) discImageDialog() {
 	c := ui.Current()
 	v := &a.discView
 	if !v.open {
-		if v.bm != nil || v.path != "" {
-			a.discView = discViewer{}
+		if v.bm != nil || v.svg != nil || v.path != "" || v.cancel != nil {
+			a.closeDiscImage()
 		}
 		return
 	}
 	_, p := curPalette()
 	m := L()
 	abs := v.path
-	openSig := ptrSignal(&v.open, a.markDirty)
+	label := cmp.Or(v.label, m.MarkdownImage())
+	if abs != "" {
+		label = filepath.Base(abs)
+	}
+	openSig := ptrSignal(&v.open, func() {
+		if !v.open {
+			a.closeDiscImage()
+		}
+		a.markDirty()
+	})
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Style(s.Padding(12), s.Gap(8))
 		ui.Dynamic(func() {
 			winSz := c.Size().Get()
 			maxW, maxH := max(winSz.Width-96, 160), max(winSz.Height-96-sz(28)-8-24, 120)
 			w, h := float32(discThumbBox), float32(discThumbBox)*0.75
-			if v.bm != nil {
+			if v.size.X > 0 && v.size.Y > 0 {
 				w, h = float32(v.size.X)/2, float32(v.size.Y)/2
+				if abs == "" && w < 120 && h < 120 {
+					w, h = float32(v.size.X), float32(v.size.Y)
+				}
 			}
 			if k := min(maxW/max(w, 1), maxH/max(h, 1)); k < 1 {
 				w, h = w*k, h*k
 			}
-			img := ui.Box().Key("disc-view").Style(s.Width(w), s.Height(h), s.Radius(rSmall), s.Background(p.fill), s.Align(s.Center), s.Justify(s.Center)).Label(filepath.Base(abs))
+			if abs == "" {
+				w, h = max(w, min(48, maxW)), max(h, min(48, maxH))
+			}
+			img := ui.Box().Key("disc-view").Style(s.Width(w), s.Height(h), s.Radius(rSmall), s.Background(p.fill), s.Align(s.Center), s.Justify(s.Center)).Label(label)
 			img.Children(func() {
-				if v.bm != nil {
+				switch {
+				case v.bm != nil:
 					ui.Image(v.bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rSmall))
+				case v.svg != nil:
+					ui.Image(v.svg).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rSmall))
+				case v.loading:
+					posseLoader(tileLarge(), s.Palette.Accent, reduceMotion(c))
+				case v.err != "":
+					mutedText(v.err, s.Padding(12, 16))
 				}
 			})
-			a.discImageMenu(img, abs)
-			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Width(max(w, 320))).Children(func() {
-				mutedText(filepath.Base(abs), s.SingleLine(true), s.Shrink(1))
-				if v.size.X > 0 {
+			if abs != "" {
+				a.discImageMenu(img, abs)
+			}
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(max(w, 280))).Children(func() {
+				mutedText(label, s.SingleLine(true), s.Shrink(1))
+				if v.size.X > 0 && v.size.Y > 0 {
 					smallText(fmt.Sprintf("%d × %d", v.size.X, v.size.Y), p.faint, s.FontFeatures("tnum"), s.NoShrink(true), s.Margin(0, 0, 0, 4))
 				}
 				ui.Spacer()
-				iconButton(iconCopy, m.ImagesCopyImage()).OnClick(func() { a.copyImage(m, imageItem{Item: media.Item{Path: abs}}) })
-				iconButton(iconSave, m.ImagesSaveAs()).OnClick(func() { a.saveImageAs(m, abs) })
-				iconButton(iconFolder, m.CommonRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(abs) })
-				iconButton(iconOpen, m.ImagesOpenInPreview()).OnClick(func() { go exec.Command("open", "-a", "Preview", abs).Run() })
+				if abs != "" {
+					iconButton(iconCopy, m.ImagesCopyImage()).OnClick(func() { a.copyImage(m, imageItem{Item: media.Item{Path: abs}}) })
+					iconButton(iconSave, m.ImagesSaveAs()).OnClick(func() { a.saveImageAs(m, abs) })
+					iconButton(iconFolder, m.CommonRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(abs) })
+					iconButton(iconOpen, m.ImagesOpenInPreview()).OnClick(func() { go exec.Command("open", "-a", "Preview", abs).Run() })
+				} else {
+					iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("chat-image-lightbox-close").OnClick(func() {
+						a.closeDiscImage()
+						a.markDirty()
+					})
+				}
 			})
 		})
 	})

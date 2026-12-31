@@ -32,6 +32,7 @@ type chatSendingItem struct {
 	Text        string   // 注入目标终端的权威文本（远端上传后同步为远端路径，供 SessionChatPending 与文本对账使用）
 	Caption     string   // 用户原始正文（不含临时图片路径，供乐观气泡展示及含 image-ref 落盘消息对账）
 	ImagePaths  []string // 乐观展示的本地图片路径（不含非图普通文件）
+	ImageCount  int      // 发出的图片附件总数（含远端无本地预览路径的情况，用于精确图文对账）
 	RequestID   string
 	AfterID     string
 	SentAt      time.Time
@@ -44,6 +45,15 @@ func chatSendKey(text string) string {
 	s := chatPastedTagRe.ReplaceAllString(text, "")
 	s = chatPastedTextRe.ReplaceAllString(s, " [Pasted] ")
 	s = chatImageTagRe.ReplaceAllString(s, " [Image] ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// chatImageCaptionKey 规范化带图消息的正文：在图文对账时剥离 [Image #N] 占位与 Posse 注入的临时粘贴路径。
+func chatImageCaptionKey(text string) string {
+	s := chatPastedTagRe.ReplaceAllString(text, "")
+	s = chatPastedTextRe.ReplaceAllString(s, " [Pasted] ")
+	s = chatImageTagRe.ReplaceAllString(s, " ")
+	s = stripChatPastePaths(s)
 	return strings.Join(strings.Fields(s), " ")
 }
 
@@ -64,8 +74,16 @@ func (s *chatStore) Send(text, requestID string) string {
 
 // SendWithAttachments 立即插入一条可携带图片附件的乐观用户消息，分开保存注入正文与展示正文。
 func (s *chatStore) SendWithAttachments(payload, caption, requestID string, imagePaths []string) string {
+	return s.SendWithAttachmentsCount(payload, caption, requestID, imagePaths, len(imagePaths))
+}
+
+// SendWithAttachmentsCount 在本机与远端发送图片时均记录准确图片数量，确保远端无本地预览路径也能完成图文对账。
+func (s *chatStore) SendWithAttachmentsCount(payload, caption, requestID string, imagePaths []string, imageCount int) string {
 	id := "sending:" + strconv.FormatInt(chatSendSeq.Add(1), 10)
 	imgs := slices.Clone(imagePaths)
+	if imageCount < len(imgs) {
+		imageCount = len(imgs)
+	}
 	s.set(func(st *chatStoreState) {
 		afterID := ""
 		if n := len(st.Messages); n > 0 {
@@ -76,6 +94,7 @@ func (s *chatStore) SendWithAttachments(payload, caption, requestID string, imag
 			Text:       payload,
 			Caption:    strings.TrimSpace(caption),
 			ImagePaths: imgs,
+			ImageCount: imageCount,
 			RequestID:  requestID,
 			AfterID:    afterID,
 			SentAt:     time.Now(),
@@ -272,9 +291,13 @@ func chatSendingMatchesArrival(it chatSendingItem, arrText string, arrImgCount i
 	if key != "" && chatSendKey(it.Text) == key {
 		return true
 	}
-	// 带图片附件的消息落盘后常把图片拆成 image-ref 块而正文仅剩 caption（纯图消息正文可为空）。
-	if len(it.ImagePaths) > 0 && arrImgCount > 0 {
-		if chatSendKey(it.Caption) == key {
+	// 带图片附件的消息落盘后常把图片拆成 image-ref 块而正文带 [Image #N] 或仅剩 caption；
+	// 纯图消息正文为空，必须同时校验图片张数一致，防止不同张数或无关来源的纯图互相核销。
+	wantImgs := max(len(it.ImagePaths), it.ImageCount)
+	if wantImgs > 0 && arrImgCount > 0 {
+		wantCap := chatImageCaptionKey(it.Caption)
+		arrCap := chatImageCaptionKey(arrText)
+		if wantCap == arrCap && (wantCap != "" || arrImgCount == wantImgs) {
 			return true
 		}
 	}
@@ -296,9 +319,10 @@ func chatSendingMatchesMergedArrival(it chatSendingItem, arrText string, arrImgC
 			return true
 		}
 	}
-	if len(it.ImagePaths) > 0 && arrImgCount > 0 {
-		if capKey := chatSendKey(it.Caption); capKey != "" && len(arrKey) > len(capKey) {
-			if strings.Contains(" "+arrKey+" ", " "+capKey+" ") {
+	if (len(it.ImagePaths) > 0 || it.ImageCount > 0) && arrImgCount > 0 {
+		arrCapKey := chatImageCaptionKey(arrText)
+		if capKey := chatImageCaptionKey(it.Caption); capKey != "" && len(arrCapKey) > len(capKey) {
+			if strings.Contains(" "+arrCapKey+" ", " "+capKey+" ") {
 				return true
 			}
 		}

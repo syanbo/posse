@@ -210,6 +210,20 @@ type SessionChatContextParams struct {
 	Refresh  bool   `json:"refresh,omitempty"`
 }
 
+// SessionChatImageParams 请求按 daemon 签发句柄按需读取并缩放会话图片。
+type SessionChatImageParams struct {
+	Ref   string `json:"ref"`
+	MaxPx int    `json:"maxPx,omitempty"`
+}
+
+// SessionChatImageResult 返回按需缩放后的会话预览图片字节及原始尺寸。
+type SessionChatImageResult struct {
+	Data   []byte `json:"data"`
+	Mime   string `json:"mime"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
 // SessionChatContextCategory 描述上下文窗口中的单个构成项（已用项、自动压缩预留、空闲空间或延迟加载项）。
 type SessionChatContextCategory struct {
 	ID      string   `json:"id"`                // messages | system_tools | system_prompt | mcp_tools | skills | mcp_instructions | memory_files | autocompact_buffer | free_space | mcp_tools_deferred | system_tools_deferred
