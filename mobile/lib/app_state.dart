@@ -3116,6 +3116,41 @@ class PosseAppModel extends ChangeNotifier {
   @visibleForTesting
   DateTime Function() worktreeClock = DateTime.now;
 
+  /// 将已知属于当前连接的单个工作区标签快照即时合入本地 [tabs] 缓存，
+  /// 避免新建会话后切离首页进入 15 秒低频轮询窗口导致顶栏元信息与会话切换列表滞后。
+  void syncWorktreeTabs(
+    String worktreeId,
+    List<SessionTab> nextTabs, {
+    PhoneRpc? expectedRpc,
+  }) {
+    if (_disposed || worktreeId.isEmpty) return;
+    if (expectedRpc != null && !identical(rpc, expectedRpc)) return;
+    if (worktrees.isNotEmpty) {
+      // 使早于本次写入发出且尚在途的旧轮询结果过期，避免其稍后返回时把刚合入的新会话盖掉。
+      _worktreeApplied = ++_worktreeSeq;
+    }
+    final next = Map<String, List<SessionTab>>.of(tabs);
+    next[worktreeId] = List<SessionTab>.unmodifiable(nextTabs);
+    tabs = next;
+    _updateBadge();
+    notifyListeners();
+  }
+
+  /// 在尚未拿到完整工作区标签快照时（如新建普通终端或拉列表失败），将单个新建终端补入本地 [tabs]。
+  void upsertWorktreeTab(SessionTab tab, {PhoneRpc? expectedRpc}) {
+    if (_disposed || tab.worktreeId.isEmpty || tab.terminalId.isEmpty) return;
+    if (expectedRpc != null && !identical(rpc, expectedRpc)) return;
+    final existing = tabs[tab.worktreeId] ?? const <SessionTab>[];
+    final idx = existing.indexWhere((t) => t.terminalId == tab.terminalId);
+    final updated = List<SessionTab>.of(existing);
+    if (idx >= 0) {
+      updated[idx] = tab;
+    } else {
+      updated.add(tab);
+    }
+    syncWorktreeTabs(tab.worktreeId, updated, expectedRpc: expectedRpc);
+  }
+
   /// 拉工作区列表和各工作区的标签。几轮同时在路上时只用最新发出的那轮：慢线路上先发的后回来，不盖掉新的。
   /// [poll] 是定时轮询：上一轮还没回来（发出不到 [worktreePollWait]）就不再发；
   /// 回到前台、操作之后的刷新照常马上发。

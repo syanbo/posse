@@ -435,9 +435,14 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
       terminalId: terminal,
       agent: _agent,
     );
-    if (_agent == null) return fallback;
+    if (_agent == null) {
+      widget.model.upsertWorktreeTab(fallback, expectedRpc: startRpc);
+      unawaited(widget.model.refreshWorktrees());
+      return fallback;
+    }
     final deadline = DateTime.now().add(const Duration(seconds: 4));
     var latest = fallback;
+    List<SessionTab>? latestList;
     while (DateTime.now().isBefore(deadline)) {
       if (!mounted || !identical(widget.model.rpc, startRpc)) return null;
       try {
@@ -445,15 +450,32 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
           'worktree': worktree,
         });
         if (!mounted || !identical(widget.model.rpc, startRpc)) return null;
-        for (final tab in parseTabs(worktree, res['tabs'])) {
-          if (tab.terminalId != terminal) continue;
-          latest = tab;
-          if (tab.eligible) return tab;
+        final parsed = parseTabs(worktree, res['tabs']);
+        final matched = parsed
+            .where((tab) => tab.terminalId == terminal)
+            .firstOrNull;
+        if (matched != null) {
+          latest = matched;
+          latestList = parsed;
+          if (matched.eligible) {
+            widget.model.syncWorktreeTabs(
+              worktree,
+              parsed,
+              expectedRpc: startRpc,
+            );
+            unawaited(widget.model.refreshWorktrees());
+            return matched;
+          }
         }
       } catch (_) {}
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
     if (!mounted || !identical(widget.model.rpc, startRpc)) return null;
+    if (latestList != null) {
+      widget.model.syncWorktreeTabs(worktree, latestList, expectedRpc: startRpc);
+    } else {
+      widget.model.upsertWorktreeTab(latest, expectedRpc: startRpc);
+    }
     unawaited(widget.model.refreshWorktrees());
     return latest;
   }

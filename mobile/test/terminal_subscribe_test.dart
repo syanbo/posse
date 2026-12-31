@@ -223,7 +223,7 @@ void main() {
   testWidgets('a terminal can open chat after Antigravity binds a session', (
     tester,
   ) async {
-    final model = _Model(_RefusingRpc());
+    final model = _Model(_LiveRpc());
     SessionTab? opened;
     const before = SessionTab(
       worktreeId: 'w',
@@ -1213,6 +1213,152 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'newly created regular terminal subscribes even before model.tabs includes it, ends on stream end, and reattaches on desktop restart',
+    (tester) async {
+      final rpc = _LiveRpc();
+      final model = _Model(rpc)
+        ..worktrees = const [
+          WorktreeRow(
+            id: 'p1::w1',
+            repo: 'posse',
+            name: 'posse',
+            path: '/posse',
+            branch: 'main',
+            live: 0,
+            isMain: true,
+          ),
+        ];
+      // 模拟刚启动 opencode：worktrees 非空，但 model.tabs 尚未刷新到 t_new。
+      const tab = SessionTab(
+        worktreeId: 'p1::w1',
+        title: 'opencode',
+        terminalId: 't_new',
+        agent: 'opencode',
+        sessionId: 'ses_new123',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: TerminalScreen(model: model, tab: tab),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // 不得因 model.tabs 缓存缺失误判「会话已经结束」，且必须立刻发起 terminal.subscribe
+      expect(find.text('会话已经结束'), findsNothing);
+      expect(find.byType(PosseLoader), findsOneWidget);
+      expect(rpc.subscriptions, isNotEmpty);
+      expect(rpc.subscriptions.last['terminal'], 't_new');
+
+      rpc.pushSnapshot(rpc.latestSid, cols: 45, rows: 30, text: 'opencode ready');
+      await tester.pump();
+      expect(find.byType(PosseLoader), findsNothing);
+      expect(find.text('会话已经结束'), findsNothing);
+
+      // 服务端流推 end 后立即转为已结束，不再等待 15 秒轮询
+      rpc._streams[rpc.latestSid]!.add({'type': 'end'});
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('会话已经结束'), findsOneWidget);
+      expect(find.byType(NoticeBar), findsOneWidget);
+
+      // 电脑端快速重启同一终端：end 之后新一轮全量刷新确认该终端仍在运行，自动重订一次并恢复
+      final subsBeforeRestart = rpc.subscriptions.length;
+      model.lastWorktreesRefreshedAt = DateTime.now().add(
+        const Duration(seconds: 1),
+      );
+      model.bind(
+        const SessionTab(
+          worktreeId: 'p1::w1',
+          title: 'opencode',
+          terminalId: 't_new',
+          agent: 'opencode',
+          sessionId: 'ses_new123',
+          state: 'idle',
+          posse: 'idle',
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(rpc.subscriptions.length, greaterThan(subsBeforeRestart));
+      expect(find.text('会话已经结束'), findsNothing);
+
+      // 本地观测到已休眠（parked）时立刻判已结束并退订
+      model.bind(
+        const SessionTab(
+          worktreeId: 'p1::w1',
+          title: 'opencode',
+          terminalId: 't_new',
+          agent: 'opencode',
+          sessionId: 'ses_new123',
+          pinned: true,
+          parked: true,
+          posse: 'parked',
+        ),
+      );
+      await tester.pump();
+      expect(find.text('会话已经结束'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'regular terminal transitions to ended when subscribe fails with not_found and re-probes on new RPC',
+    (tester) async {
+      final rpc1 = _RefusingRpc();
+      final rpc2 = _LiveRpc();
+      final model = _SwitchableModel(rpc1)
+        ..worktrees = const [
+          WorktreeRow(
+            id: 'p1::w1',
+            repo: 'posse',
+            name: 'posse',
+            path: '/posse',
+            branch: 'main',
+            live: 0,
+            isMain: true,
+          ),
+        ];
+      const tab = SessionTab(
+        worktreeId: 'p1::w1',
+        title: 'opencode',
+        terminalId: 't1',
+        agent: 'opencode',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: TerminalScreen(model: model, tab: tab),
+        ),
+      );
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+
+      expect(find.text('会话已经结束'), findsOneWidget);
+      expect(find.byType(NoticeBar), findsOneWidget);
+      expect(find.byType(PosseLoader), findsNothing);
+
+      model.switchRpc(rpc2);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(rpc2.subscriptions, isNotEmpty);
+      expect(rpc2.subscriptions.last['terminal'], 't1');
+      expect(find.text('会话已经结束'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }
 
 class _SwitchableModel extends PosseAppModel {

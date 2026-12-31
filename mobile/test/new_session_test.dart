@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1150,4 +1151,229 @@ void main() {
       expect(btn.onPressed, isNull);
     },
   );
+
+  testWidgets(
+    'starting pre-seeded opencode in terminal mode syncs model.tabs immediately and does not show session ended',
+    (tester) async {
+      final w1 = _sampleWorktree();
+      final subscribed = <Map<String, Object?>>[];
+      final rpc = _SubscribingFakeRpc(
+        onCall: (method, params) async {
+          switch (method) {
+            case 'preflight.detectAgents':
+              return {
+                'value': ['opencode'],
+              };
+            case 'agent.models':
+              return {'agent': 'opencode', 'models': <Object?>[]};
+            case 'session.tabs.createTerminal':
+              return {
+                'tab': {'terminal': 't-opencode', 'title': 'opencode'},
+              };
+            case 'session.tabs.list':
+              return {
+                'tabs': [
+                  {
+                    'type': 'terminal',
+                    'terminal': 't-opencode',
+                    'title': 'opencode',
+                    'launchAgent': 'opencode',
+                    'sessionId': 'ses_preseeded123',
+                    'posseStatus': 'starting',
+                    'agentStatus': {'state': 'working'},
+                  },
+                ],
+              };
+            case 'worktree.ps':
+              return {
+                'worktrees': [
+                  {
+                    'worktreeId': w1.id,
+                    'repo': w1.repo,
+                    'displayName': w1.name,
+                    'path': w1.path,
+                    'branch': w1.branch,
+                    'liveTerminalCount': 1,
+                    'posseTerminalCount': 1,
+                    'isMainWorktree': true,
+                  },
+                ],
+              };
+            default:
+              return const {};
+          }
+        },
+        onSubscribe: (method, params) {
+          if (method == 'terminal.subscribe') {
+            subscribed.add(Map<String, Object?>.from(params));
+          }
+        },
+      );
+      final m = _TestAppModel(fakeRpc: rpc)
+        ..agents = const ['opencode']
+        ..worktrees = [w1]
+        ..settings.openMode = 'terminal'
+        ..hostStatus = const HostStatusInfo(capabilities: {'models'});
+
+      final ctx = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          theme: posseTheme(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(key: ctx, body: const SizedBox.shrink()),
+        ),
+      );
+      showNewSession(ctx.currentContext!, m, worktree: w1).ignore();
+      await tester.pumpAndSettle();
+
+      final startBtn = find.byType(FilledButton);
+      await tester.ensureVisible(startBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(startBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // 提前命中 tab.eligible 返回时也必须已合入 model.tabs 并触发 refreshWorktrees
+      expect(
+        m.tabs[w1.id]?.any((t) => t.terminalId == 't-opencode'),
+        isTrue,
+      );
+      expect(rpc.calls.where((c) => c.$1 == 'worktree.ps'), isNotEmpty);
+      // 推入的 TerminalScreen 绝不能显示「会话已经结束」，且必须立刻订阅终端流
+      expect(find.text('会话已经结束'), findsNothing);
+      expect(subscribed, isNotEmpty);
+      expect(subscribed.last['terminal'], 't-opencode');
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'starting plain shell upserts model.tabs immediately and rejects stale inflight refreshWorktrees',
+    (tester) async {
+      final w1 = _sampleWorktree();
+      final stalePs = Completer<Map<String, Object?>>();
+      var psCount = 0;
+      final rpc = _SubscribingFakeRpc(
+        onCall: (method, params) async {
+          switch (method) {
+            case 'preflight.detectAgents':
+              return {
+                'value': ['opencode'],
+              };
+            case 'session.tabs.createTerminal':
+              return {
+                'tab': {'terminal': 't-shell', 'title': 'shell'},
+              };
+            case 'worktree.ps':
+              psCount++;
+              if (psCount == 1) return stalePs.future;
+              return {
+                'worktrees': [
+                  {
+                    'worktreeId': w1.id,
+                    'repo': w1.repo,
+                    'displayName': w1.name,
+                    'path': w1.path,
+                    'branch': w1.branch,
+                    'liveTerminalCount': 1,
+                    'posseTerminalCount': 1,
+                    'isMainWorktree': true,
+                  },
+                ],
+              };
+            case 'session.tabs.list':
+              return {
+                'tabs': [
+                  {'type': 'terminal', 'terminal': 't-shell', 'title': 'zsh'},
+                ],
+              };
+            default:
+              return const {};
+          }
+        },
+      );
+      final m = _TestAppModel(fakeRpc: rpc)
+        ..agents = const ['opencode']
+        ..worktrees = [w1];
+
+      // 模拟启动前已有一轮旧轮询在途
+      final staleRefresh = m.refreshWorktrees();
+
+      final ctx = GlobalKey();
+      await tester.pumpWidget(_wrapApp(ctx, null));
+      showNewSession(ctx.currentContext!, m, worktree: w1).ignore();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Terminal'));
+      await tester.pumpAndSettle();
+      final startBtn = find.text('Open Terminal');
+      await tester.ensureVisible(startBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(startBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(m.tabs[w1.id]?.any((t) => t.terminalId == 't-shell'), isTrue);
+
+      // 旧轮询迟到返回空列表，不得盖掉刚创建的新终端
+      stalePs.complete({
+        'worktrees': [
+          {
+            'worktreeId': w1.id,
+            'repo': w1.repo,
+            'displayName': w1.name,
+            'path': w1.path,
+            'branch': w1.branch,
+            'liveTerminalCount': 0,
+            'posseTerminalCount': 0,
+            'isMainWorktree': true,
+          },
+        ],
+      });
+      await staleRefresh;
+      await tester.pump();
+      expect(m.tabs[w1.id]?.any((t) => t.terminalId == 't-shell'), isTrue);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}
+
+class _SubscribingFakeRpc extends _FakeRpc {
+  _SubscribingFakeRpc({
+    required Future<Map<String, Object?>> Function(
+      String method,
+      Map<String, Object?> params,
+    )
+    onCall,
+    this.onSubscribe,
+  }) : super(onCall);
+
+  final void Function(String method, Map<String, Object?> params)? onSubscribe;
+  final _binary = StreamController<Uint8List>.broadcast();
+  var _sid = 1;
+
+  @override
+  Stream<Uint8List> get binary => _binary.stream;
+
+  @override
+  Future<RpcStream> subscribe(
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    onSubscribe?.call(method, params);
+    final sid = _sid++;
+    final ctl = StreamController<Map<String, Object?>>();
+    scheduleMicrotask(() {
+      if (!ctl.isClosed) {
+        ctl.add({'type': 'subscribed', 'streamId': sid, 'epoch': 1, 'seq': 0});
+      }
+    });
+    return RpcStream('rpc-$sid', ctl.stream, () async {
+      await ctl.close();
+    });
+  }
 }
