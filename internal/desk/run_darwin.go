@@ -2847,19 +2847,20 @@ func streamDidStop(_ objc.ID, _ objc.SEL, stream objc.ID, nserr objc.ID) {
 const scStreamErrorUserStopped = -3817
 
 func logResponsible(w io.Writer) {
+	exe, _ := os.Executable()
 	lib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW)
 	if err != nil {
 		return
 	}
 	sym, err := purego.Dlsym(lib, "responsibility_get_pid_responsible_for_pid")
 	if err != nil {
-		fmt.Fprintf(w, "desk: pid %d\n", os.Getpid())
+		fmt.Fprintf(w, "desk: pid %d exe %s\n", os.Getpid(), exe)
 		return
 	}
 	// 这个私有函数直接返回负责进程的 pid，不写输出参数。
 	var fn func(int32) int32
 	purego.RegisterFunc(&fn, sym)
-	fmt.Fprintf(w, "desk: pid %d responsible %d\n", os.Getpid(), fn(int32(os.Getpid())))
+	fmt.Fprintf(w, "desk: pid %d responsible %d exe %s\n", os.Getpid(), fn(int32(os.Getpid())), exe)
 }
 
 func recordingAppName() string {

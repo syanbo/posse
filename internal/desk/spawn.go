@@ -19,12 +19,15 @@ type Proc struct {
 	err  error
 }
 
-// Spawn 用同一个可执行文件拉起 desk helper。授权归属走 internal/spawn，子进程按自己的签名认。
+// Spawn 拉起 desk helper。授权归属走 internal/spawn，子进程按自己的签名认。
+// 当常驻进程运行在 runtime 副本中时，优先改用内容完全一致的原安装 .app 路径启动，
+// 避免 macOS replayd 按版本副本 URL 记录 ScreenCaptureKit 审批导致每次升级重弹。
 func Spawn(args []string) (*Proc, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
+	exe = spawn.OriginExecutable(exe)
 	controlR, controlW, err := os.Pipe()
 	if err != nil {
 		return nil, err
