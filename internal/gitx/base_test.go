@@ -8,6 +8,7 @@ import (
 )
 
 func TestBaseDivergence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	wt := filepath.Join(t.TempDir(), "wt")
@@ -51,6 +52,7 @@ func TestBaseDivergence(t *testing.T) {
 }
 
 func TestStashBranch(t *testing.T) {
+	t.Parallel()
 	for msg, want := range map[string]string{
 		"On feat/x: 说明":                 "feat/x",
 		"WIP on main: abc1234 提交信息: 冒号": "main",

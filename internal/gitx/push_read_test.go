@@ -53,6 +53,7 @@ func comparePushNative(t *testing.T, root, branch string) PushPreviewRead {
 	return got
 }
 func TestPushReadTargets(t *testing.T) {
+	t.Parallel()
 	root := pushReadRepo(t, true)
 	comparePushNative(t, root, "main")
 	gitIn(t, root, "remote", "add", "fork", "https://example.invalid/fork")
@@ -82,6 +83,7 @@ func TestPushReadTargets(t *testing.T) {
 	comparePushNative(t, root, "special'\"$;]雪")
 }
 func TestPushReadDefaultsAndMissing(t *testing.T) {
+	t.Parallel()
 	noRemote := t.TempDir()
 	initRepo(t, noRemote)
 	if _, err := ReadPushPreviewChecked(historyContext(t), noRemote, "main", 500); err == nil || err.Error() != "this repository has no remote" {
@@ -165,6 +167,7 @@ func TestPushReadFormatsLimitsAndHooks(t *testing.T) {
 }
 
 func TestPushReadConfigurationBoundaries(t *testing.T) {
+	t.Parallel()
 	for name, configure := range map[string]func(*testing.T, string){
 		"unknown-remote": func(t *testing.T, r string) { gitIn(t, r, "config", "remote.pushDefault", "unknown") },
 		"empty-remote":   func(t *testing.T, r string) { gitIn(t, r, "config", "remote.pushDefault", "") },

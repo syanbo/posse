@@ -11,6 +11,7 @@ import (
 )
 
 func TestCompareReadBranches(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
 			root := t.TempDir()
@@ -57,6 +58,7 @@ func TestCompareReadBranches(t *testing.T) {
 }
 
 func TestCompareReadLimitAndEncoding(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	base := gitIn(t, root, "rev-parse", "HEAD")

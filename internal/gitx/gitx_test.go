@@ -29,6 +29,7 @@ func write(t *testing.T, path, content string) {
 
 // 未跟踪文件数和是否有已跟踪改动要与 ls-files --others 和 status --untracked-files=no 的结果一致。
 func TestDiffSummaryMatchesSeparateCommands(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	gitIn(t, dir, "init", "-q", "-b", "main")
@@ -85,6 +86,7 @@ func TestDiffSummaryMatchesSeparateCommands(t *testing.T) {
 }
 
 func TestUnmergedCommits(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	gitIn(t, dir, "init", "-q", "-b", "main")

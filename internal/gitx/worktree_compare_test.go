@@ -45,6 +45,7 @@ func compareWorktreeNative(t *testing.T, root string) WorktreeComparison {
 	return got
 }
 func TestWorktreeCompareFiles(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
 			root := t.TempDir()
@@ -93,6 +94,7 @@ func TestWorktreeCompareFiles(t *testing.T) {
 }
 
 func TestWorktreeCompareConversionsAndLimits(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	write(t, filepath.Join(root, "a"), "one\ntwo\n")

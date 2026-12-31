@@ -40,6 +40,7 @@ func find(list []Branch, name string, remote bool) (Branch, bool) {
 }
 
 func TestBranchesAndUpdate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir, bare := withRemote(t)
 	other := clone(t, bare)
@@ -107,6 +108,7 @@ func TestBranchesAndUpdate(t *testing.T) {
 }
 
 func TestBranchOps(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	if err := CreateBranch(ctx, dir, "side", "", true); err != nil {
@@ -182,6 +184,7 @@ func TestBranchOps(t *testing.T) {
 }
 
 func TestTags(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	if tags, err := Tags(ctx, dir); err != nil || len(tags) != 0 {
@@ -196,6 +199,7 @@ func TestTags(t *testing.T) {
 }
 
 func TestAheadBehind(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir, bare := withRemote(t)
 	if a, b, ok := AheadBehind(ctx, dir); !ok || a != 0 || b != 0 {
@@ -221,6 +225,7 @@ func TestAheadBehind(t *testing.T) {
 
 // 更新当前分支时取回本地改动冲突：git 返回成功，Update 要报出这次留下的那条储藏；按提交删，不会删错。
 func TestUpdateAutostashConflict(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir, bare := withRemote(t)
 	other := clone(t, bare)

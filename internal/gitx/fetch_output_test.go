@@ -13,6 +13,7 @@ import (
 )
 
 func TestFetchOutputBoundsAndRedaction(t *testing.T) {
+	t.Parallel()
 	for _, chunk := range []int{1, 7, 4096, 32768} {
 		b := &fetchOutput{}
 		text := "From https://user:private-value@example.invalid/repo?key=hidden-value\nAuthorization: Bearer auth-value\nremote: arbitrary-server-value\n" + strings.Repeat("progress line\n", 10000) + "https://user:" + strings.Repeat("long-value", 1000) + "@example.invalid/repo\nfinished\n"
@@ -36,6 +37,7 @@ func TestFetchOutputBoundsAndRedaction(t *testing.T) {
 }
 
 func TestFetchOutputQuotedURLAndIdempotence(t *testing.T) {
+	t.Parallel()
 	for _, input := range []string{
 		"fatal: unable to access 'https://user:prefix'credential-tail@example.invalid/repo/': Failed to connect\n",
 		"From ssh://user:prefix'credential-tail@example.invalid/repo\n",

@@ -56,6 +56,7 @@ func divergenceNative(t *testing.T, root, base string) []string {
 }
 
 func TestDivergenceReadNative(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
 		for _, name := range []string{"file", "nested/a *?[x]\\\"\t\nü.txt"} {
 			t.Run(format+"/"+name, func(t *testing.T) {
@@ -81,6 +82,7 @@ func TestDivergenceReadNative(t *testing.T) {
 }
 
 func TestDivergenceReadRelationships(t *testing.T) {
+	t.Parallel()
 	root := divergenceRepo(t, "sha1", "file")
 	for _, ref := range []string{"HEAD", "HEAD~1"} {
 		got, err := divergenceReadTest(t, root, ref, "")
@@ -162,6 +164,7 @@ func TestDivergenceReadAttributesAndIsolation(t *testing.T) {
 }
 
 func TestDivergenceReadRenameDeleteAndConfig(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"rename", "delete", "clean", "union-default", "diff3", "renormalize"} {
 		t.Run(mode, func(t *testing.T) {
 			root := divergenceRepo(t, "sha1", "file")
@@ -303,6 +306,7 @@ func TestDivergenceReadCancelCleanup(t *testing.T) {
 }
 
 func TestDivergenceReadInputBudget(t *testing.T) {
+	t.Parallel()
 	root := divergenceRepo(t, "sha1", "file")
 	dir := filepath.Join(root, strings.Repeat("deep-directory-name/", 6))
 	if err := os.MkdirAll(dir, 0o755); err != nil {

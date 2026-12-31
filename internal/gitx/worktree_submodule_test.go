@@ -18,6 +18,7 @@ func worktreeSubmodule(t *testing.T) (string, string) {
 	return root, filepath.Join(root, "sub")
 }
 func TestWorktreeCompareSubmodules(t *testing.T) {
+	t.Parallel()
 	root, sub := worktreeSubmodule(t)
 	compareWorktreeNative(t, root)
 	write(t, filepath.Join(sub, "README"), "dirty\n")
@@ -62,6 +63,7 @@ func TestWorktreeCompareSubmodules(t *testing.T) {
 	}
 }
 func TestWorktreeCompareModulesFallbackAndStaged(t *testing.T) {
+	t.Parallel()
 	root, sub := worktreeSubmodule(t)
 	original, err := os.ReadFile(filepath.Join(sub, "README"))
 	if err != nil {
@@ -87,6 +89,7 @@ func TestWorktreeCompareModulesFallbackAndStaged(t *testing.T) {
 }
 
 func TestWorktreeCompareIgnoreMatrix(t *testing.T) {
+	t.Parallel()
 	root, sub := worktreeSubmodule(t)
 	for _, state := range []string{"tracked", "untracked", "head"} {
 		switch state {

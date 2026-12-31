@@ -37,6 +37,7 @@ func entry(st *Status, path string) (Entry, bool) {
 }
 
 func TestReadStatus(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "a.txt"), "one\nTWO\nthree\nfour\n")            // 未暂存的修改
@@ -82,6 +83,7 @@ func TestReadStatus(t *testing.T) {
 }
 
 func TestShowAndRollback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "a.txt"), "changed\n")
@@ -121,6 +123,7 @@ func TestShowAndRollback(t *testing.T) {
 }
 
 func TestStageCommitAmend(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "a.txt"), "x\n")
@@ -158,6 +161,7 @@ func TestStageCommitAmend(t *testing.T) {
 }
 
 func TestStashRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "a.txt"), "x\n")
@@ -184,6 +188,7 @@ func TestStashRoundTrip(t *testing.T) {
 }
 
 func TestStashFiles(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "del.txt"), "gone\n")
@@ -262,6 +267,7 @@ func TestStashFiles(t *testing.T) {
 }
 
 func TestStashFilesEdgeCases(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "x"), "old file\n")
@@ -307,6 +313,7 @@ func TestStashFilesEdgeCases(t *testing.T) {
 }
 
 func TestInProgressMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	gitIn(t, dir, "switch", "-q", "-c", "side")
@@ -328,6 +335,7 @@ func TestInProgressMerge(t *testing.T) {
 
 // 勾选提交：只提交选中的文件（含新文件和删除），暂存区里没选的留着；只改提交信息也行。
 func TestCommitPaths(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "a.txt"), "changed\n")
@@ -368,6 +376,7 @@ func TestCommitPaths(t *testing.T) {
 
 // 路径里的 [ ] * 按字面处理：回滚、提交 app/[id]/page.tsx 不能连带 app/i/page.tsx。
 func TestLiteralPathspecs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	for _, p := range []string{"app/[id]/page.tsx", "app/i/page.tsx", "app/d/page.tsx", "x*.txt", "xy.txt"} {
@@ -396,6 +405,7 @@ func TestLiteralPathspecs(t *testing.T) {
 
 // 轮询读状态不重写 index，不和终端里的 git 命令抢 index.lock。
 func TestReadStatusNoIndexWrite(t *testing.T) {
+	t.Parallel()
 	dir := newRepo(t)
 	index := filepath.Join(dir, ".git", "index")
 	// 让 index 里的 stat 信息过时，git status 默认会顺手刷新写回
@@ -414,6 +424,7 @@ func TestReadStatusNoIndexWrite(t *testing.T) {
 
 // 只提交一处改动：提交里只有这一处，工作区不动，剩下的改动仍是未暂存的；暂存区有这个文件的改动时拒绝。
 func TestCommitChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "a.txt"), "ONE\ntwo\nTHREE\n")
@@ -444,6 +455,7 @@ func TestCommitChange(t *testing.T) {
 }
 
 func TestWithoutHints(t *testing.T) {
+	t.Parallel()
 	msg := "error: failed to push some refs to 'x'\nhint: Updates were rejected because the tip of your current branch is behind\nhint: its remote counterpart.\n"
 	if got := withoutHints(msg); got != "error: failed to push some refs to 'x'" {
 		t.Fatalf("%q", got)
@@ -452,6 +464,7 @@ func TestWithoutHints(t *testing.T) {
 
 // 子模块（sub 字段 S 开头）和嵌套仓库（带斜杠的未跟踪路径）都认成目录。
 func TestParseStatusDirs(t *testing.T) {
+	t.Parallel()
 	out := "1 .M S.M. 160000 160000 160000 b7f7 b7f7 sm\x00? nested/\x001 .M N... 100644 100644 100644 aa aa a.txt\x00"
 	st := parseStatus([]byte(out))
 	if len(st.Entries) != 3 {
@@ -468,6 +481,7 @@ func TestParseStatusDirs(t *testing.T) {
 }
 
 func TestStatusIndexID(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	runTestGit := func(args ...string) string {
 		t.Helper()
@@ -505,6 +519,7 @@ func TestStatusIndexID(t *testing.T) {
 }
 
 func TestReadStatusLight(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "a.txt"), "one\nTWO\nthree\n")

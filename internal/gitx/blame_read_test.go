@@ -23,6 +23,7 @@ func blameReadTest(t *testing.T, root, name string) (BlameRead, error) {
 }
 
 func TestBlameReadText(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
 			root := t.TempDir()
@@ -81,6 +82,7 @@ func TestBlameReadText(t *testing.T) {
 }
 
 func TestBlameReadRejectsAndBudget(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	for _, tc := range []struct {
@@ -116,6 +118,7 @@ func TestBlameReadRejectsAndBudget(t *testing.T) {
 }
 
 func TestBlameReadUnavailableFiles(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	gitIn(t, root, "init", "-b", "main")
 	write(t, filepath.Join(root, "a"), "file\n")
@@ -157,6 +160,7 @@ func TestBlameReadUnavailableFiles(t *testing.T) {
 }
 
 func TestBlameParseStrict(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	write(t, filepath.Join(root, "a"), "one\ntwo\n")
@@ -182,6 +186,7 @@ func TestBlameParseStrict(t *testing.T) {
 }
 
 func TestBlameSHA256RepositoryDoesNotPanic(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run := func(args ...string) {
 		t.Helper()

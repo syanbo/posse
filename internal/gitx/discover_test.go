@@ -42,6 +42,7 @@ func roots(ws string, d Discovery) []string {
 }
 
 func TestDiscoverFolder(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	ws := filepath.Join(base, "ws")
 	outside := filepath.Join(base, "outside")
@@ -83,6 +84,7 @@ func TestDiscoverFolder(t *testing.T) {
 }
 
 func TestDiscoverInsideRepo(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	outer := filepath.Join(base, "outer")
 	initRepo(t, outer)
@@ -134,6 +136,7 @@ func TestDiscoverInsideRepo(t *testing.T) {
 
 // worktree 的 .git 是文件，照样认成仓库。
 func TestDiscoverWorktree(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	main := filepath.Join(base, "main")
 	initRepo(t, main)
@@ -172,6 +175,7 @@ func TestDiscoverLeavesNoTrace(t *testing.T) {
 }
 
 func TestDiscoverDirLimit(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	for _, n := range []string{"a", "b", "c", "d"} {
 		if err := os.MkdirAll(filepath.Join(ws, n, "x", "y"), 0o755); err != nil {
@@ -192,6 +196,7 @@ func TestDiscoverDirLimit(t *testing.T) {
 
 // 关掉多仓库时只认所在的那一个仓库。
 func TestDiscoverSingle(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	initRepo(t, filepath.Join(base, "ws", "a"))
 	if d := Discover(context.Background(), filepath.Join(base, "ws"), false); len(d.Repos) != 0 {
@@ -205,6 +210,7 @@ func TestDiscoverSingle(t *testing.T) {
 
 // 工作区是指向仓库子目录的软链：按真实路径找到外围仓库（关掉多仓库时也是）。
 func TestDiscoverSymlinkSubdir(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
 	initRepo(t, repo)
@@ -221,6 +227,7 @@ func TestDiscoverSymlinkSubdir(t *testing.T) {
 
 // 外层仓库经两条软链进来：里面的仓库也有另一条的写法。
 func TestDiscoverNestedAliases(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	outer := filepath.Join(base, "outer")
 	initRepo(t, outer)
@@ -239,6 +246,7 @@ func TestDiscoverNestedAliases(t *testing.T) {
 
 // 工作区路径经过符号链接时，仓库根目录换成工作区路径的写法。
 func TestShownRoot(t *testing.T) {
+	t.Parallel()
 	real := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(real, "repo", "sub"), 0o755); err != nil {
 		t.Fatal(err)

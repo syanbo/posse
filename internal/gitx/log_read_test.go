@@ -14,6 +14,7 @@ import (
 func historyContext(t *testing.T) context.Context { return WithReadLimit(t.Context(), 4<<20) }
 
 func TestHistoryControlCharactersAndMalformedObjects(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	tree := gitIn(t, root, "rev-parse", "HEAD^{tree}")
@@ -61,6 +62,7 @@ func TestHistoryControlCharactersAndMalformedObjects(t *testing.T) {
 }
 
 func TestHistorySpecialRevisionAndFileRegression(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	for _, name := range []string{"topic+fix", "quote'\"$;]雪", "+plus", "refs/heads/slash/name"} {
@@ -98,6 +100,7 @@ func TestHistorySpecialRevisionAndFileRegression(t *testing.T) {
 }
 
 func TestHistorySelectedStartsBaseline(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	gitIn(t, root, "commit", "--allow-empty", "-qm", "second")
@@ -127,6 +130,7 @@ func TestHistorySelectedStartsBaseline(t *testing.T) {
 }
 
 func TestHistoryShallowDetailsAndDeepen(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	initRepo(t, source)
 	write(t, filepath.Join(source, "second"), "next\n")
@@ -167,6 +171,7 @@ func TestHistoryShallowDetailsAndDeepen(t *testing.T) {
 }
 
 func TestHistoryDeclaredCommitEncoding(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	gitIn(t, root, "config", "i18n.commitEncoding", "ISO-8859-1")

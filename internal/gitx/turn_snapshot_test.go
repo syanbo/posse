@@ -69,6 +69,7 @@ func readRealIndex(t *testing.T, dir string) []byte {
 }
 
 func TestTurnSnapshotCaptureDiffRestoreAndSafety(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := initSnapTestRepo(t)
 
@@ -209,6 +210,7 @@ func TestTurnSnapshotCaptureDiffRestoreAndSafety(t *testing.T) {
 }
 
 func TestTurnSnapshotConflictAndForceRestore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := initSnapTestRepo(t)
 
@@ -258,6 +260,7 @@ func TestTurnSnapshotConflictAndForceRestore(t *testing.T) {
 }
 
 func TestTurnSnapshotNonGitAndGuards(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// 非 git 目录返回 ErrNotGitRepo
@@ -290,6 +293,7 @@ func TestTurnSnapshotNonGitAndGuards(t *testing.T) {
 }
 
 func TestTurnSnapshotIgnoredFileInsideNewDirPreserved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := initSnapTestRepo(t)
 
@@ -319,6 +323,7 @@ func TestTurnSnapshotIgnoredFileInsideNewDirPreserved(t *testing.T) {
 }
 
 func TestTurnSnapshotGitignoreChangePreservesIgnoredFiles(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := initSnapTestRepo(t)
 	writeTestFile(t, dir, ".env", "API_KEY=do-not-delete\n")
@@ -367,6 +372,7 @@ func TestTurnSnapshotGitignoreChangePreservesIgnoredFiles(t *testing.T) {
 }
 
 func TestTurnSnapshotDirFileConflicts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("file replaced by empty directory tree", func(t *testing.T) {
@@ -462,6 +468,7 @@ func TestTurnSnapshotDirFileConflicts(t *testing.T) {
 }
 
 func TestTurnSnapshotSymlinkExecModeAndSymlinkTraversalGuard(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := initSnapTestRepo(t)
 
@@ -538,6 +545,7 @@ func TestTurnSnapshotSymlinkExecModeAndSymlinkTraversalGuard(t *testing.T) {
 }
 
 func TestTurnSnapshotEmptyRepoForcedTrackedIgnoredAndSubmodule(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// 1. 无 HEAD commit 的全新空仓库
@@ -653,6 +661,7 @@ func TestTurnSnapshotEmptyRepoForcedTrackedIgnoredAndSubmodule(t *testing.T) {
 }
 
 func TestTurnSnapshotSameSizeRapidRewriteRacyGit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := initSnapTestRepo(t)
 	// 在同一秒内连续将 modify.txt 重写为相同字节长度（3 字节）的新内容，验证绝不被 racy-git stat cache 漏检。

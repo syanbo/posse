@@ -9,6 +9,7 @@ import (
 )
 
 func TestIntegratePreservesWorkspaceMerge(t *testing.T) {
+	t.Parallel()
 	for _, hasConflict := range []bool{false, true} {
 		t.Run(map[bool]string{false: "no-ff", true: "abort"}[hasConflict], func(t *testing.T) {
 			var dir string

@@ -8,6 +8,7 @@ import (
 )
 
 func TestReadOnly(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		args []string
 		want bool
@@ -70,6 +71,7 @@ func TestTrace(t *testing.T) {
 }
 
 func TestChangesRepo(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		args []string
 		want bool

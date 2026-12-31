@@ -8,6 +8,7 @@ import (
 )
 
 func TestPush(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir, bare := withRemote(t)
 	// 跟踪分支之后的一个新提交
@@ -67,6 +68,7 @@ func TestPush(t *testing.T) {
 // 推送目标和 git push 一致：remote.pushDefault 指向 fork 时推到 fork 的同名分支、不改上游；
 // 跟踪的远端分支被删了时标出来，推送时重新设上游。
 func TestPushTarget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir, _ := withRemote(t)
 	fork := filepath.Join(t.TempDir(), "fork.git")

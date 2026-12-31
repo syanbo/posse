@@ -10,6 +10,7 @@ import (
 )
 
 func TestStatusReusesIndexScanUnderSmallBudget(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	initRepo(t, dir)
 	gitIn(t, dir, "config", "filter.unused.clean", "cat")
@@ -41,6 +42,7 @@ func TestStatusReusesIndexScanUnderSmallBudget(t *testing.T) {
 }
 
 func TestStatusRejectsTrackedFilter(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	initRepo(t, dir)
 	write(t, filepath.Join(dir, ".gitattributes"), "*.txt filter=marker\n")

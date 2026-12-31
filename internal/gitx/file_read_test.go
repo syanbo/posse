@@ -14,6 +14,7 @@ import (
 )
 
 func TestGitFileUnmergedAndObjectFailures(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	oid := gitIn(t, root, "rev-parse", "HEAD:README")
@@ -55,6 +56,7 @@ func TestGitFileUnmergedAndObjectFailures(t *testing.T) {
 }
 
 func TestGitBlobStreamBudget(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	data := bytes.Repeat([]byte("abcd"), files.RangeLimit)

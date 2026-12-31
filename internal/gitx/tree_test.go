@@ -8,6 +8,7 @@ import (
 )
 
 func TestTreeMarks(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "repo")
 	entries := []Entry{
 		{Path: "src/am.go", X: 'A', Y: 'M'},
@@ -35,6 +36,7 @@ func TestTreeMarks(t *testing.T) {
 }
 
 func TestMergeTreeMarks(t *testing.T) {
+	t.Parallel()
 	ws := filepath.Join(t.TempDir(), "ws")
 	outer := filepath.Join(ws, "group", "outer")
 	inner := filepath.Join(outer, "inner")
@@ -64,6 +66,7 @@ func TestMergeTreeMarks(t *testing.T) {
 }
 
 func TestTreeMarksShownPath(t *testing.T) {
+	t.Parallel()
 	root := "/real/long/repository"
 	realSub := root + "/src"
 	shown := func(p string) string {

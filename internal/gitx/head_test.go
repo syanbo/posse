@@ -8,6 +8,7 @@ import (
 
 // Head 读文件得到的结果要和 git rev-parse 一致：子目录、切分支、worktree、游离 HEAD。
 func TestHeadMatchesGit(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	ctx := context.Background()
 	check := func(dir string) {

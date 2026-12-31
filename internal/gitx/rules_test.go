@@ -10,6 +10,7 @@ import (
 
 // TestForcePushRequiresLeaseAndIncludes 强制推送只允许 --force-with-lease 搭配 --force-if-includes，禁裸 --force/-f。
 func TestForcePushRequiresLeaseAndIncludes(t *testing.T) {
+	t.Parallel()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "push.go", nil, 0)
 	if err != nil {

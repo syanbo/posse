@@ -48,6 +48,7 @@ func TestDivergenceReadUnavailable(t *testing.T) {
 }
 
 func TestDivergenceReadLinkedAndAlternates(t *testing.T) {
+	t.Parallel()
 	root := divergenceRepo(t, "sha1", "file")
 	linked := filepath.Join(t.TempDir(), "linked")
 	gitIn(t, root, "worktree", "add", "-q", "-b", "linked", linked, "main")
@@ -64,6 +65,7 @@ func TestDivergenceReadLinkedAndAlternates(t *testing.T) {
 }
 
 func TestDivergenceReadEffectiveAttributes(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"global", "index-fallback", "committed", "committed-absent", "worktree"} {
 		t.Run(source, func(t *testing.T) {
 			root := divergenceRepo(t, "sha1", "file")
@@ -152,6 +154,7 @@ func TestDivergenceChildFileLimit(t *testing.T) {
 }
 
 func TestDivergenceReadTotalInputLimit(t *testing.T) {
+	t.Parallel()
 	root := divergenceRepo(t, "sha1", "file")
 	for i, name := range []string{"one", "two", "three", "four", "five"} {
 		write(t, filepath.Join(root, name), strings.Repeat(string(rune('a'+i)), 7<<20))

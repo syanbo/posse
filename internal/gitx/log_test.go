@@ -31,6 +31,7 @@ func subjects(t *testing.T, dir string) string {
 }
 
 func TestLogFilters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir, h := history(t)
 	all, err := Log(ctx, dir, LogFilter{}, 0, 100)
@@ -72,6 +73,7 @@ func TestLogFilters(t *testing.T) {
 }
 
 func TestRewriteHistory(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir, h := history(t)
 	write(t, filepath.Join(dir, "dirty.txt"), "x\n") // 未跟踪的文件不影响改写
@@ -119,6 +121,7 @@ func TestRewriteHistory(t *testing.T) {
 }
 
 func TestCherryPickRevertResetBlame(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir, h := history(t)
 	gitIn(t, dir, "switch", "-q", "-c", "other", h[0])
@@ -156,6 +159,7 @@ func TestCherryPickRevertResetBlame(t *testing.T) {
 
 // 改写不受用户配置影响：# 开头的行保留，缩写待办和 autoSquash 不让改写失效或误伤别的提交。
 func TestRewriteIgnoresUserConfig(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir, h := history(t)
 	gitIn(t, dir, "config", "rebase.abbreviateCommands", "true")
@@ -176,6 +180,7 @@ func TestRewriteIgnoresUserConfig(t *testing.T) {
 
 // 刚 git init、还没有提交的仓库：日志是空的，不报 bad revision 'HEAD'；只选了 HEAD 时也一样。
 func TestLogUnbornHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	gitIn(t, dir, "init", "-q", "-b", "main")
@@ -189,6 +194,7 @@ func TestLogUnbornHead(t *testing.T) {
 
 // 兜底只认还没有提交的仓库：不是仓库、已取消时照常报错，不当成空列表。
 func TestLogHeadErrorsKept(t *testing.T) {
+	t.Parallel()
 	head := LogFilter{Branches: []string{"HEAD"}}
 	if list, err := Log(context.Background(), t.TempDir(), head, 0, 100); err == nil {
 		t.Fatalf("non-repository: %d commits, no error", len(list))

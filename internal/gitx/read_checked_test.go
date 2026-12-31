@@ -10,6 +10,7 @@ import (
 )
 
 func TestReadBudgetShared(t *testing.T) {
+	t.Parallel()
 	ctx := WithReadLimit(t.Context(), 9)
 	for i := 0; i < 3; i++ {
 		out, err := runRaw(ctx, t.TempDir(), nil, nil, "-c", "alias.emit=!printf 12345", "emit")
@@ -28,6 +29,7 @@ func TestReadBudgetShared(t *testing.T) {
 }
 
 func TestReadBudgetCancellation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := runRaw(WithReadLimit(ctx, 1024), t.TempDir(), nil, nil, "status")
@@ -37,6 +39,7 @@ func TestReadBudgetCancellation(t *testing.T) {
 }
 
 func TestDiscoverCheckedCompatible(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	initRepo(t, filepath.Join(root, "nested"))
@@ -68,6 +71,7 @@ func TestDiscoverCheckedCompatible(t *testing.T) {
 
 // 读满预算前找到的仓库照常交回，标成没找全。
 func TestDiscoverCheckedPartialKeepsFound(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for _, name := range []string{"a", "b", "c"} {
 		initRepo(t, filepath.Join(root, name))

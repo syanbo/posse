@@ -50,6 +50,7 @@ func TestBlameReadIsolation(t *testing.T) {
 }
 
 func TestBlameReadMatchesDisk(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"staged", "renamed", "autocrlf"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
@@ -89,6 +90,7 @@ func TestBlameReadMatchesDisk(t *testing.T) {
 }
 
 func TestBlameReadWorktreeShallowAndAlternates(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initRepo(t, root)
 	write(t, filepath.Join(root, "old"), "first\nsecond\n")

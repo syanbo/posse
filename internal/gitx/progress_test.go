@@ -21,6 +21,7 @@ func conflict(t *testing.T) string {
 }
 
 func TestMergeConflictTakeTheirsContinue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := conflict(t)
 	if err := MergeInto(ctx, dir, "side"); err == nil {
@@ -45,6 +46,7 @@ func TestMergeConflictTakeTheirsContinue(t *testing.T) {
 }
 
 func TestRebaseConflictAbortAndSkip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := conflict(t)
 	gitIn(t, dir, "switch", "-q", "side")
