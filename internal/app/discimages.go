@@ -1,12 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -347,24 +350,88 @@ func copyFileTo(src, dst string) error {
 	return err
 }
 
-// discViewer 是窗口级居中大图预览浮层（讨论、活跃对话与历史视图共用）：Esc 或点击外部关闭并立刻释放位图。
+// discViewer 是窗口级近全屏媒体浮层（图片 / 动图 / SVG / 视频，讨论、活跃对话与历史视图共用）：
+// 挂在 Domain 1 顶层稳定保留区，仅通过独立 openSig/revSig 刷新，打开与关闭零闪烁，关掉即释放位图与视频会话。
 type discViewer struct {
-	open    bool
-	seq     uint64
-	path    string // 非空时为讨论区本机文件，底部展示复制/另存/Finder/预览操作
-	label   string
-	loading bool
-	err     string
-	bm      *ui.Bitmap
-	svg     *ui.SVG
-	size    image.Point // 原图像素
-	cancel  context.CancelFunc
+	open       bool
+	seq        uint64
+	path       string // 非空时为本机文件，底部展示复制/另存/Finder/预览或新标签打开
+	label      string
+	loading    bool
+	err        string
+	bm         *ui.Bitmap
+	svg        *ui.SVG
+	anim       *animPlayer
+	video      *videoPlayer
+	videoBytes int64
+	size       image.Point // 原图像素
+	info       imageInfo
+	mediaDoc   *fileDoc
+	videoDoc   *fileDoc
+	openTab    func()
+	cancel     context.CancelFunc
+
+	openSig *ui.Signal[bool]
+	revSig  *ui.Signal[uint64]
 }
 
 // discViewerMaxPixels 是大图解码的像素上限：够铺满 2 倍屏上的大窗口，一张最多约 64 MB
 const discViewerMaxPixels = 16 << 20
 
-// closeDiscImage 取消在途大图加载并释放浮层位图引用，延迟归还堆内存。
+func (v *discViewer) ensureSigs() (*ui.Signal[bool], *ui.Signal[uint64]) {
+	if v.openSig == nil {
+		v.openSig = ui.NewSignal(v.open)
+	}
+	if v.revSig == nil {
+		v.revSig = ui.NewSignal(uint64(0))
+	}
+	return v.openSig, v.revSig
+}
+
+func (v *discViewer) bump() {
+	if v.revSig != nil {
+		v.revSig.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func (v *discViewer) syncMediaDoc() *fileDoc {
+	if v.bm == nil && v.svg == nil {
+		v.mediaDoc = nil
+		return nil
+	}
+	info := v.info
+	if info.w <= 0 && v.size.X > 0 {
+		info.w = v.size.X
+	}
+	if info.h <= 0 && v.size.Y > 0 {
+		info.h = v.size.Y
+	}
+	if v.mediaDoc != nil && v.mediaDoc.img == v.bm && v.mediaDoc.svgPic == v.svg && v.mediaDoc.anim == v.anim {
+		v.mediaDoc.imgInfo = info
+		return v.mediaDoc
+	}
+	fd := &fileDocument{
+		path:    cmp.Or(v.path, v.label),
+		kind:    docImage,
+		img:     v.bm,
+		anim:    v.anim,
+		imgInfo: info,
+	}
+	isSVGDoc := false
+	if v.svg != nil {
+		fd.kind = docText
+		fd.svgPic = v.svg
+		fd.svgParsed = true
+		isSVGDoc = true
+		if !isSVG(fd.path) {
+			fd.path = fd.path + ".svg"
+		}
+	}
+	v.mediaDoc = &fileDoc{fileDocument: fd, preview: isSVGDoc}
+	return v.mediaDoc
+}
+
+// closeDiscImage 取消在途加载并释放浮层位图与视频会话，仅推进浮层自身信号不触发整窗重建。
 func (a *app) closeDiscImage() {
 	if a == nil {
 		return
@@ -373,8 +440,18 @@ func (a *app) closeDiscImage() {
 	if v.cancel != nil {
 		v.cancel()
 	}
-	hadMedia := v.bm != nil || v.svg != nil
-	a.discView = discViewer{seq: v.seq + 1}
+	if v.video != nil {
+		v.video.close()
+	}
+	hadMedia := v.bm != nil || v.svg != nil || v.video != nil
+	openSig, revSig := v.openSig, v.revSig
+	*v = discViewer{seq: v.seq + 1, openSig: openSig, revSig: revSig}
+	if openSig != nil && openSig.Peek() {
+		openSig.Set(false)
+	}
+	if revSig != nil {
+		revSig.Update(func(n uint64) uint64 { return n + 1 })
+	}
 	if hadMedia {
 		time.AfterFunc(time.Second, debug.FreeOSMemory)
 	}
@@ -382,42 +459,230 @@ func (a *app) closeDiscImage() {
 
 // openDiscImage 打开讨论区本地大图，在后台按原图解码（超过上限才缩小）；解不开的用系统默认程序打开。
 func (a *app) openDiscImage(abs string) {
+	a.openLocalMediaLightbox(abs, nil)
+}
+
+// openLocalMediaLightbox 用近全屏浮层打开本机图片、动图、SVG 或视频，不新开 Tab、不触发整窗闪烁。
+func (a *app) openLocalMediaLightbox(abs string, openTab func()) {
+	if a == nil || abs == "" {
+		return
+	}
 	a.closeDiscImage()
-	seq := a.discView.seq + 1
-	a.discView = discViewer{open: true, seq: seq, path: abs}
-	a.markDirty()
+	v := &a.discView
+	openSig, revSig := v.ensureSigs()
+	_, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
+	seq := v.seq + 1
+	*v = discViewer{
+		open:    true,
+		seq:     seq,
+		path:    abs,
+		label:   filepath.Base(abs),
+		loading: true,
+		openTab: openTab,
+		cancel:  cancel,
+		openSig: openSig,
+		revSig:  revSig,
+	}
+	openSig.Set(true)
+	v.bump()
+
+	if isVideoPath(abs) {
+		go func() {
+			defer cancel()
+			st, err := os.Stat(abs)
+			if err != nil {
+				a.updateScoped(v.bump, func() {
+					if v.seq != seq || !v.open {
+						return
+					}
+					v.loading, v.cancel, v.err = false, nil, errtext.Text(err)
+				})
+				return
+			}
+			info, first, err := media.ProbeVideo(abs, videoMaxPixels)
+			a.updateScoped(v.bump, func() {
+				if v.seq != seq || !v.open {
+					return
+				}
+				v.loading, v.cancel = false, nil
+				if err != nil {
+					if errors.Is(err, media.ErrUnsupportedVideo) {
+						v.err = L().FilesVideoUnsupported()
+					} else {
+						v.err = errtext.Text(err)
+					}
+					return
+				}
+				vp := newVideoPlayer(info, first, abs, "")
+				v.video = vp
+				v.videoBytes = st.Size()
+				v.size = info.Size
+				v.videoDoc = &fileDoc{fileDocument: &fileDocument{
+					path:  abs,
+					kind:  docVideo,
+					video: vp,
+					img:   vp.bm,
+				}, focus: true}
+			})
+		}()
+		return
+	}
+
+	if isSVG(abs) {
+		go func() {
+			defer cancel()
+			raw, err := os.ReadFile(abs)
+			if err != nil {
+				a.updateScoped(v.bump, func() {
+					if v.seq != seq || !v.open {
+						return
+					}
+					v.loading, v.cancel, v.err = false, nil, errtext.Text(err)
+				})
+				return
+			}
+			svgDoc, err := ui.ParseSVG(raw)
+			a.updateScoped(v.bump, func() {
+				if v.seq != seq || !v.open {
+					return
+				}
+				v.loading, v.cancel = false, nil
+				if err != nil {
+					v.err = errtext.Text(err)
+					return
+				}
+				sw, sh := svgDoc.Size()
+				v.svg = svgDoc
+				v.size = image.Pt(int(math.Round(float64(sw))), int(math.Round(float64(sh))))
+				v.info = imageInfo{w: v.size.X, h: v.size.Y, format: "svg", bytes: int64(len(raw)), alpha: true}
+			})
+		}()
+		return
+	}
+
 	go func() {
+		defer cancel()
+		info := imageFileInfo(abs)
+		if b, rerr := os.ReadFile(abs); rerr == nil {
+			if info.bytes == 0 {
+				info.bytes = int64(len(b))
+			}
+			if anim, _, aerr := newAnimPlayer(b, 1600); anim != nil && aerr == nil {
+				if info.w == 0 || info.h == 0 {
+					info.w, info.h = anim.cur.Bounds().Dx(), anim.cur.Bounds().Dy()
+				}
+				info.alpha = !anim.cur.Opaque()
+				a.updateScoped(v.bump, func() {
+					if v.seq != seq || v.path != abs || !v.open {
+						return
+					}
+					v.loading, v.cancel = false, nil
+					v.anim, v.bm, v.size, v.info = anim, anim.bm, image.Pt(info.w, info.h), info
+				})
+				return
+			}
+		}
 		pi, err := decodeDiscFull(abs)
-		a.update(func() {
-			v := &a.discView
+		a.updateScoped(v.bump, func() {
 			if v.seq != seq || v.path != abs || !v.open {
 				return
 			}
+			v.loading, v.cancel = false, nil
 			if err != nil {
-				a.closeDiscImage()
-				mygo.Shell.OpenPath(abs)
+				if openTab == nil {
+					a.closeDiscImage()
+					mygo.Shell.OpenPath(abs)
+					return
+				}
+				v.err = errtext.Text(err)
 				return
 			}
-			v.bm, v.size = ui.NewBitmap(pi.Img), pi.Size
+			if info.w == 0 {
+				info.w = pi.Size.X
+			}
+			if info.h == 0 {
+				info.h = pi.Size.Y
+			}
+			if info.format == "" {
+				info.format = pi.Format
+			}
+			info.alpha = !pi.Img.Opaque()
+			bm := ui.NewBitmap(pi.Img)
+			bm.Pixelated()
+			v.bm, v.size, v.info = bm, pi.Size, info
 		})
 	}()
 }
 
+// openInlineImageLightbox 直接用已解码的 Markdown 内嵌图源唤起近全屏缩放浮层。
+func (a *app) openInlineImageLightbox(src ui.ImageSource, label string, info imageInfo, absPath string, openTab func()) {
+	if a == nil || src == nil {
+		return
+	}
+	if absPath != "" && (isImagePath(absPath) || isSVG(absPath)) {
+		a.openLocalMediaLightbox(absPath, openTab)
+		return
+	}
+	a.closeDiscImage()
+	v := &a.discView
+	openSig, revSig := v.ensureSigs()
+	seq := v.seq + 1
+	next := discViewer{
+		open:    true,
+		seq:     seq,
+		label:   label,
+		size:    image.Pt(info.w, info.h),
+		info:    info,
+		openTab: openTab,
+		openSig: openSig,
+		revSig:  revSig,
+	}
+	switch img := src.(type) {
+	case *ui.Bitmap:
+		next.bm = img
+	case *ui.SVG:
+		next.svg = img
+		next.info.alpha = true
+	default:
+		return
+	}
+	*v = next
+	openSig.Set(true)
+	v.bump()
+}
+
 // openAsyncImage 用统一的大图预览浮层异步展示对话/历史视图的按需解码图片。
 func (a *app) openAsyncImage(label string, r appRequest, load func(context.Context) (ui.ImageSource, image.Point, error)) {
+	a.openAsyncImageMeta(label, r, func(ctx context.Context) (ui.ImageSource, imageInfo, error) {
+		src, sz, err := load(ctx)
+		return src, imageInfo{w: sz.X, h: sz.Y}, err
+	})
+}
+
+func (a *app) openAsyncImageMeta(label string, r appRequest, load func(context.Context) (ui.ImageSource, imageInfo, error)) {
 	if a == nil || !r.current() {
 		return
 	}
 	a.closeDiscImage()
+	v := &a.discView
+	openSig, revSig := v.ensureSigs()
 	ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
-	seq := a.discView.seq + 1
-	a.discView = discViewer{open: true, seq: seq, label: label, loading: true, cancel: cancel}
-	a.markDirty()
+	seq := v.seq + 1
+	*v = discViewer{
+		open:    true,
+		seq:     seq,
+		label:   label,
+		loading: true,
+		cancel:  cancel,
+		openSig: openSig,
+		revSig:  revSig,
+	}
+	openSig.Set(true)
+	v.bump()
 	go func() {
 		defer cancel()
-		src, size, err := load(ctx)
-		r.update(func() {
-			v := &a.discView
+		src, info, err := load(ctx)
+		r.updateScoped(v.bump, func() {
 			if !v.open || v.seq != seq {
 				return
 			}
@@ -432,14 +697,17 @@ func (a *app) openAsyncImage(label string, r appRequest, load func(context.Conte
 			}
 			switch img := src.(type) {
 			case *ui.Bitmap:
+				img.Pixelated()
 				v.bm = img
 			case *ui.SVG:
 				v.svg = img
+				info.alpha = true
 			default:
 				v.err = L().ChatImageUnavailable()
 				return
 			}
-			v.size = size
+			v.size = image.Pt(info.w, info.h)
+			v.info = info
 		})
 	}()
 }
@@ -452,80 +720,234 @@ func decodeDiscFull(path string) (media.PreviewImage, error) {
 	return media.DecodePreview(path, discViewerMaxPixels)
 }
 
-// discImageDialog 画居中大图浮层：原图按 2 倍屏点数显示，放不下等比缩到窗口内，关掉即释放位图。
+func imageBytesMeta(data []byte, name string, w, h int) imageInfo {
+	info := imageInfo{w: w, h: h, bytes: int64(len(data))}
+	if cfg, format, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		if info.w <= 0 {
+			info.w = cfg.Width
+		}
+		if info.h <= 0 {
+			info.h = cfg.Height
+		}
+		info.format = format
+	} else if isSVG(name) {
+		info.format = "svg"
+		info.alpha = true
+	}
+	return info
+}
+
+// discImageDialog 渲染窗口级近全屏媒体浮层（92% × 90%，非独立 Tab）：
+// 支持图片/动图/SVG 缩放平移与原图元信息，以及原生视频播放；由独立 openSig/revSig 驱动，杜绝整窗闪烁。
 func (a *app) discImageDialog() {
 	c := ui.Current()
 	v := &a.discView
-	if !v.open {
-		if v.bm != nil || v.svg != nil || v.path != "" || v.cancel != nil {
+	openSig, revSig := v.ensureSigs()
+	if openSig.Peek() != v.open {
+		openSig.Set(v.open)
+	}
+	ui.Watch(openSig.Get, func(open, prev bool) {
+		if prev && !open && v.open {
 			a.closeDiscImage()
 		}
-		return
-	}
-	_, p := curPalette()
-	m := L()
-	abs := v.path
-	label := cmp.Or(v.label, m.MarkdownImage())
-	if abs != "" {
-		label = filepath.Base(abs)
-	}
-	openSig := ptrSignal(&v.open, func() {
-		if !v.open {
-			a.closeDiscImage()
-		}
-		a.markDirty()
 	})
-	ui.Dialog(openSig, func(panel ui.Element) {
-		panel.Style(s.Padding(12), s.Gap(8))
-		ui.Dynamic(func() {
-			winSz := c.Size().Get()
-			maxW, maxH := max(winSz.Width-96, 160), max(winSz.Height-96-sz(28)-8-24, 120)
-			w, h := float32(discThumbBox), float32(discThumbBox)*0.75
-			if v.size.X > 0 && v.size.Y > 0 {
-				w, h = float32(v.size.X)/2, float32(v.size.Y)/2
-				if abs == "" && w < 120 && h < 120 {
-					w, h = float32(v.size.X), float32(v.size.Y)
+
+	ui.DialogBase(openSig, func(backdrop, panel ui.Element) {
+		backdrop.Key("disc-media-backdrop").Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Padding(24),
+		)
+		panel.Key("disc-media-panel").Style(
+			s.Radius(rCard),
+			s.Overflow(s.Clip),
+			s.BorderWidth(hairline),
+			s.BorderColor(func() s.Color { return colors(currentTheme(c)).line }),
+			s.Background(func() s.Color { return colors(currentTheme(c)).band }),
+		)
+		elevFloat(panel)
+
+		type mediaKey struct {
+			rev    uint64
+			theme  *ui.Theme
+			locale string
+			winW   int
+			winH   int
+		}
+		panel.Children(func() {
+			ui.DynamicOn(func() mediaKey {
+				winSz := c.Size().Get()
+				return mediaKey{
+					rev:    revSig.Get(),
+					theme:  currentTheme(c),
+					locale: c.Locale(),
+					winW:   int(math.Round(float64(winSz.Width))),
+					winH:   int(math.Round(float64(winSz.Height))),
 				}
-			}
-			if k := min(maxW/max(w, 1), maxH/max(h, 1)); k < 1 {
-				w, h = w*k, h*k
-			}
-			if abs == "" {
-				w, h = max(w, min(48, maxW)), max(h, min(48, maxH))
-			}
-			img := ui.Box().Key("disc-view").Style(s.Width(w), s.Height(h), s.Radius(rSmall), s.Background(p.fill), s.Align(s.Center), s.Justify(s.Center)).Label(label)
-			img.Children(func() {
-				switch {
-				case v.bm != nil:
-					ui.Image(v.bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rSmall))
-				case v.svg != nil:
-					ui.Image(v.svg).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rSmall))
-				case v.loading:
-					posseLoader(tileLarge(), s.Palette.Accent, reduceMotion(c))
-				case v.err != "":
-					mutedText(v.err, s.Padding(12, 16))
+			}, func(k mediaKey) {
+				if !v.open {
+					return
 				}
-			})
-			if abs != "" {
-				a.discImageMenu(img, abs)
-			}
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(max(w, 280))).Children(func() {
-				mutedText(label, s.SingleLine(true), s.Shrink(1))
-				if v.size.X > 0 && v.size.Y > 0 {
-					smallText(fmt.Sprintf("%d × %d", v.size.X, v.size.Y), p.faint, s.FontFeatures("tnum"), s.NoShrink(true), s.Margin(0, 0, 0, 4))
-				}
-				ui.Spacer()
+				t, p := k.theme, colors(k.theme)
+				m := locales.In(k.locale)
+				abs := v.path
+				label := cmp.Or(v.label, m.MarkdownImage())
 				if abs != "" {
-					iconButton(iconCopy, m.ImagesCopyImage()).OnClick(func() { a.copyImage(m, imageItem{Item: media.Item{Path: abs}}) })
-					iconButton(iconSave, m.ImagesSaveAs()).OnClick(func() { a.saveImageAs(m, abs) })
-					iconButton(iconFolder, m.CommonRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(abs) })
-					iconButton(iconOpen, m.ImagesOpenInPreview()).OnClick(func() { go exec.Command("open", "-a", "Preview", abs).Run() })
-				} else {
-					iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("chat-image-lightbox-close").OnClick(func() {
-						a.closeDiscImage()
-						a.markDirty()
-					})
+					label = filepath.Base(abs)
 				}
+				winW := max(float32(k.winW), 320)
+				winH := max(float32(k.winH), 240)
+				stageW := max(float32(math.Round(float64(winW*0.92))), 320)
+				stageH := max(float32(math.Round(float64(winH*0.90))), 260)
+
+				doc := v.syncMediaDoc()
+				isVideo := v.video != nil && v.videoDoc != nil
+				if doc != nil {
+					ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { doc.zoomStep(true); v.bump() })
+					ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { doc.zoomStep(false); v.bump() })
+					ui.Shortcut(ui.Cmd, ui.Key0, func() { doc.setZoom(0, 0, 0); v.bump() })
+				}
+
+				stage := ui.Box().Key("disc-view").Label(label).Style(
+					s.Width(stageW),
+					s.Height(stageH),
+					s.Background(p.band),
+					s.Overflow(s.Clip),
+				)
+				if abs != "" && !isVideo {
+					a.discImageMenu(stage, abs)
+				}
+
+				stage.Children(func() {
+					switch {
+					case isVideo:
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+							a.videoDocViewWith(v.videoDoc, v.bump)
+						})
+					case doc != nil && v.svg != nil:
+						cur := t.Text
+						curNRGBA := color.NRGBA{R: cur.R, G: cur.G, B: cur.B, A: cur.A}
+						svgDoc := v.svg
+						a.mediaCanvasViewWith(doc, "disc-svg-canvas", true, v.bump, func(pt *ui.Painter, dst ui.Rect, dark bool) {
+							if bm := doc.iv.svgBitmap(svgDoc, dst.W, dst.H, pt.Scale(), dark, curNRGBA); bm != nil {
+								pt.ImageRegion(bm, ui.Rect{}, dst, ui.ImageOptions{})
+							}
+						})
+					case doc != nil && v.bm != nil:
+						a.mediaCanvasViewWith(doc, "disc-img-canvas", doc.imgInfo.alpha, v.bump, func(pt *ui.Painter, dst ui.Rect, _ bool) {
+							animate(pt, doc.anim)
+							pt.ImageRegion(doc.img, ui.Rect{}, dst, ui.ImageOptions{})
+						})
+					case v.loading:
+						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							posseLoader(tileLarge(), s.Palette.Accent, reduceMotion(c))
+						})
+					case v.err != "":
+						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24)).Children(func() {
+							mutedText(v.err, s.Padding(12, 16))
+						})
+					}
+
+					// 右上角极简缩放与操作浮条
+					ui.Row().Style(
+						s.Position(s.Absolute),
+						s.Top(12),
+						s.Right(12),
+						s.Padding(4, 6),
+						s.Gap(2),
+						s.Radius(rControl),
+						s.Align(s.Center),
+						s.Background(p.card),
+						s.BorderWidth(hairline),
+						s.BorderColor(p.line),
+					).Children(func() {
+						if doc != nil {
+							pressable(iconButtonSized(iconZoomOut, m.ImagesZoomOut(), compactBox(), smallIcon())).Key("disc-zoom-out").OnClick(func() {
+								doc.zoomStep(false)
+								v.bump()
+							})
+							pct := 100
+							if z := doc.curZoom(); z > 0 {
+								pct = max(int(math.Round(float64(z*100))), 1)
+							}
+							ui.Text(fmt.Sprintf("%d%%", pct)).Style(
+								s.MinWidth(42),
+								s.TextAlign(s.Center),
+								s.FontSize(fsSmall),
+								s.FontFeatures("tnum"),
+								s.TextColor(s.Palette.TextMuted),
+							)
+							pressable(iconButtonSized(iconZoomIn, m.ImagesZoomIn(), compactBox(), smallIcon())).Key("disc-zoom-in").OnClick(func() {
+								doc.zoomStep(true)
+								v.bump()
+							})
+							pressable(iconButtonSized(iconRefresh, m.ImagesZoomReset(), compactBox(), smallIcon())).Key("disc-zoom-reset").OnClick(func() {
+								doc.setZoom(0, 0, 0)
+								v.bump()
+							})
+							ui.Box().Style(s.Width(hairline), s.Height(14), s.Margin(0, 3), s.Background(p.line))
+						}
+						if v.openTab != nil {
+							openTabFn := v.openTab
+							pressable(iconButtonSized(iconOpen, m.ChatLightboxOpenInTab(), compactBox(), smallIcon())).Key("disc-open-tab").OnClick(func() {
+								a.closeDiscImage()
+								openTabFn()
+							})
+							ui.Box().Style(s.Width(hairline), s.Height(14), s.Margin(0, 3), s.Background(p.line))
+						}
+						pressable(iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon())).Key("chat-image-lightbox-close").OnClick(func() {
+							a.closeDiscImage()
+						})
+					})
+
+					// 底部浮标（图片/SVG 居底，视频置于播放条上方左侧不遮挡进度条）
+					bottomOff := float32(12)
+					if isVideo {
+						bottomOff = sz(36) + 12
+					}
+					meta := ""
+					if isVideo {
+						meta = videoMetaText(v.video.info, abs, v.videoBytes)
+					} else if doc != nil && (doc.imgInfo.w > 0 && doc.imgInfo.h > 0) {
+						meta = imageMetaText(doc.imgInfo)
+					} else if v.size.X > 0 && v.size.Y > 0 {
+						meta = fmt.Sprintf("%d × %d", v.size.X, v.size.Y)
+					}
+					ui.Row().Style(
+						s.Position(s.Absolute),
+						s.Bottom(bottomOff),
+						s.Left(14),
+						s.MaxWidth(max(stageW-28, 160)),
+						s.Padding(4, 10),
+						s.Gap(8),
+						s.Radius(999),
+						s.Align(s.Center),
+						s.Background(p.card),
+						s.BorderWidth(hairline),
+						s.BorderColor(p.line),
+					).Children(func() {
+						mutedText(label, s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+						if meta != "" {
+							smallText(meta, p.faint, s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
+						}
+						if abs != "" && !isVideo {
+							ui.Box().Style(s.Width(hairline), s.Height(14), s.Background(p.line))
+							pressable(iconButtonSized(iconCopy, m.ImagesCopyImage(), compactBox(), smallIcon())).OnClick(func() {
+								a.copyImage(m, imageItem{Item: media.Item{Path: abs}})
+							})
+							pressable(iconButtonSized(iconSave, m.ImagesSaveAs(), compactBox(), smallIcon())).OnClick(func() {
+								a.saveImageAs(m, abs)
+							})
+							pressable(iconButtonSized(iconFolder, m.CommonRevealInFinder(), compactBox(), smallIcon())).OnClick(func() {
+								mygo.Shell.ShowItemInFolder(abs)
+							})
+							pressable(iconButtonSized(iconOpen, m.ImagesOpenInPreview(), compactBox(), smallIcon())).OnClick(func() {
+								go exec.Command("open", "-a", "Preview", abs).Run()
+							})
+						}
+					})
+				})
 			})
 		})
 	})

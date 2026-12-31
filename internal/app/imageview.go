@@ -267,7 +267,14 @@ func (a *app) svgDocView(v *filesView, d *fileDoc) {
 }
 
 func (a *app) mediaCanvasView(d *fileDoc, key string, alpha bool, draw func(p *ui.Painter, dst ui.Rect, dark bool)) {
+	a.mediaCanvasViewWith(d, key, alpha, a.markDirty, draw)
+}
+
+func (a *app) mediaCanvasViewWith(d *fileDoc, key string, alpha bool, refresh func(), draw func(p *ui.Painter, dst ui.Rect, dark bool)) {
 	c := ui.Current()
+	if refresh == nil {
+		refresh = a.markDirty
+	}
 	v := &d.iv
 	box := ui.Box().Key(key).Style(style.Grow(1), style.Overflow(style.ClipY))
 	switch {
@@ -282,7 +289,7 @@ func (a *app) mediaCanvasView(d *fileDoc, key string, alpha bool, draw func(p *u
 		if ev.Mods&ui.Cmd != 0 {
 			// 触控板一次滑动来很多小步，鼠标滚轮一格 40：按滑过的距离连续缩放
 			d.setZoom(d.curZoom()*float32(math.Exp(float64(-ev.DY)*0.005)), ev.X, ev.Y)
-			a.markDirty()
+			refresh()
 			return true
 		}
 		if !d.pannable() {
@@ -314,7 +321,7 @@ func (a *app) mediaCanvasView(d *fileDoc, key string, alpha bool, draw func(p *u
 				default:
 					d.setZoom(0, 0, 0)
 				}
-				a.markDirty()
+				refresh()
 				return
 			}
 			if d.pannable() {
@@ -322,7 +329,7 @@ func (a *app) mediaCanvasView(d *fileDoc, key string, alpha bool, draw func(p *u
 					d.setZoom(d.curZoom(), v.vw/2, v.vh/2)
 				}
 				v.drag, v.lastX, v.lastY = true, ev.X, ev.Y
-				a.markDirty()
+				refresh()
 			}
 		case ui.PointerMove:
 			if !v.drag {
@@ -339,7 +346,7 @@ func (a *app) mediaCanvasView(d *fileDoc, key string, alpha bool, draw func(p *u
 				return
 			}
 			v.drag = false
-			a.markDirty()
+			refresh()
 		}
 	})
 	checker := alpha && !a.state.ImageCheckerOff
@@ -350,7 +357,7 @@ func (a *app) mediaCanvasView(d *fileDoc, key string, alpha bool, draw func(p *u
 		v.vw, v.vh, v.dpr = r.W, r.H, p.Scale()
 		if wasZero && r.W > 0 {
 			// 第一帧拿到视口尺寸后刷新一次顶栏缩放比例
-			c.Post(a.markDirty)
+			c.Post(refresh)
 		}
 		if resized && v.zoom != 0 {
 			d.clampImage()

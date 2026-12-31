@@ -4962,6 +4962,10 @@
   "@imagesZoomOut": {
     "description": "Image zoom menu item."
   },
+  "imagesZoomReset": "Reset Zoom",
+  "@imagesZoomReset": {
+    "description": "Lightbox viewer: tooltip of the button that resets zoom to fit."
+  },
   "imagesZoomTip": "Zoom: ⌘-scroll, {zoomIn} {zoomOut}; double-click switches between Zoom to Fit and actual size",
   "@imagesZoomTip": {
     "description": "Image file tab bar: tooltip of the zoom button. zoomIn and zoomOut are keyboard shortcuts.",
@@ -6184,9 +6188,17 @@
   "@logUncommitted": {
     "description": "Label in the Annotate view for lines that are not committed yet."
   },
+  "markdownCodeTitle": "Code",
+  "@markdownCodeTitle": {
+    "description": "Markdown preview: fallback title of the expanded code modal when no language is specified."
+  },
   "markdownCopyCode": "Copy Code",
   "@markdownCopyCode": {
     "description": "Markdown preview: tooltip of the copy button on a code block."
+  },
+  "markdownCopyTable": "Copy as Markdown",
+  "@markdownCopyTable": {
+    "description": "Markdown preview: tooltip of the button that copies a table as Markdown."
   },
   "markdownDetails": "Details",
   "@markdownDetails": {
@@ -6201,6 +6213,10 @@
       }
     }
   },
+  "markdownExpandView": "Expand",
+  "@markdownExpandView": {
+    "description": "Markdown preview: tooltip of the button that expands a table, diagram, or code block in an overlay."
+  },
   "markdownImage": "Image",
   "@markdownImage": {
     "description": "Markdown preview: placeholder of an image that can’t load and has no alt text."
@@ -6208,6 +6224,10 @@
   "markdownMermaidLabel": "Mermaid Diagram",
   "@markdownMermaidLabel": {
     "description": "Accessibility label of a Mermaid diagram in a Markdown preview."
+  },
+  "markdownTableTitle": "Table",
+  "@markdownTableTitle": {
+    "description": "Markdown preview: title of the expanded table overlay."
   },
   "markdownViewDiagram": "View Diagram",
   "@markdownViewDiagram": {

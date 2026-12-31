@@ -1306,11 +1306,16 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 			} else if findCurrent {
 				headBg = chatFindMatchBg(t, p)
 			}
+			headHighlighted := isHit || findCurrent
+			headPadL, headPadR := float32(0), float32(4)
+			if headHighlighted {
+				headPadL, headPadR = 8, 8
+			}
 			renderHead := func() {
 				head := ui.Row().Key("step-head-"+g.ID).Style(
 					style.AlignSelf(style.Start),
 					style.Height(sz(26)),
-					style.Padding(0, 4, 0, 0),
+					style.Padding(0, headPadR, 0, headPadL),
 					style.Gap(6),
 					style.Radius(rRow),
 					style.Align(style.Center),
@@ -1321,6 +1326,9 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 					style.MaxWidth(style.Percent(100)),
 					style.MinWidth(0),
 				).Role(ui.RoleButton).Label(label)
+				if headHighlighted {
+					head.Style(style.BorderWidth(hairline), style.BorderColor(chatHitBorder(t, p)))
+				}
 				head.Children(func() {
 					switch {
 					case live:
@@ -1367,10 +1375,11 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 			}
 
 			if open {
+				railMarginL := float32(chatStepRailMarginLeft) + headPadL
 				ui.Column().Key("step-rail-"+g.ID).Style(
 					style.Width(style.Fill),
 					style.MinWidth(0),
-					style.Margin(4, 0, 2, chatStepRailMarginLeft),
+					style.Margin(4, 0, 2, railMarginL),
 					style.Padding(0, 0, 0, chatStepRailPadLeft),
 					style.BorderWidth(0, 0, 0, hairline),
 					style.BorderColor(p.line),
@@ -1442,14 +1451,14 @@ func (a *app) renderChatStepReasoning(termID string, cv *sessionCardView, item c
 				style.Padding(2, 6, 4, 6),
 				style.TextColor(style.Palette.TextMuted),
 			).Selectable().Children(func() {
-				mdView{
+				a.withMDPreviewHooks(mdView{
 					words:        cv.effectiveFindWords(),
 					size:         fsSmall,
 					thinRule:     true,
 					fileLink:     a.chatMarkdownFileLinkFor(termID, cv),
 					codeFileLink: a.chatMarkdownCodeFileLinkFor(termID, cv),
 					imgs:         a.chatImagesFor(termID, cv),
-				}.page(cv.chatMarkdown(thinkKey, item.Text))
+				}, termID, cv).page(cv.chatMarkdown(thinkKey, item.Text))
 			})
 		}
 	})
@@ -1481,7 +1490,15 @@ func (a *app) renderChatStepTool(cv *sessionCardView, item chatStepItem) {
 			styledIcon(chatToolCategoryIcon(item.ToolName), fsSmall, p.faint)
 			smallText(toolLabel, nameCol, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
 			if item.Summary != "" {
-				smallText(item.Summary, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				highlighted(item.Summary, cv.effectiveFindWords()).Style(
+					style.FontSize(fsSmall),
+					style.TextColor(style.Palette.TextMuted),
+					style.Font(monoFont),
+					style.SingleLine(true),
+					style.Grow(1),
+					style.Shrink(1),
+					style.MinWidth(0),
+				)
 			} else {
 				ui.Spacer()
 			}
@@ -2153,6 +2170,22 @@ func (a *app) openChangedChatFile(termID, absPath string, line int) {
 }
 
 func (a *app) openChangedChatFileFor(termID string, cv *sessionCardView, absPath string, line int) {
+	if absPath == "" {
+		return
+	}
+	absPath = filepath.Clean(absPath)
+	// 对话中点击本地图片 / SVG / 视频路径默认走近全屏浮层预览，不新开标签页、不打断当前对话；
+	// 浮层右上角仍提供「在新标签打开」入口。代码 / Markdown / HTML 或带行号定位仍走文件标签页。
+	if line == 0 && !a.remoteHost() && (isImagePath(absPath) || isSVG(absPath) || isVideoPath(absPath)) && a.localChatFileExists(absPath) {
+		a.openLocalMediaLightbox(absPath, func() {
+			a.openChatFileTab(termID, cv, absPath, 0)
+		})
+		return
+	}
+	a.openChatFileTab(termID, cv, absPath, line)
+}
+
+func (a *app) openChatFileTab(termID string, cv *sessionCardView, absPath string, line int) {
 	w, _ := a.findTerminal(termID)
 	if absPath == "" {
 		return

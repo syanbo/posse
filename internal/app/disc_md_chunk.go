@@ -424,7 +424,7 @@ func (a *app) discMessageMDChunkRowLive(d *discDetail, it discListItem, flashSel
 		row.Style(style.Background(p.mark))
 	}
 
-	mv := mdView{size: a.mdSize(), thinRule: true, mentions: a.discMentionHighlight(d, t, p, true)}
+	mv := a.withMDPreviewHooks(mdView{size: a.mdSize(), thinRule: true, mentions: a.discMentionHighlight(d, t, p, true)}, "", nil)
 	topGap := mv.chunkGap(it.mdTopGap)
 	cardPadBottom := float32(0)
 	cardRadius := style.Radius(0)

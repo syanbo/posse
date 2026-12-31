@@ -288,7 +288,12 @@ List<InlineSpan> _inline(
             backgroundColor: c.inlineCodeBg,
           ),
     'a' => filePath != null
-        ? base.copyWith(color: c.sky)
+        ? base.copyWith(
+            fontFamily: monoFamily,
+            fontFamilyFallback: monoFallback,
+            fontSize: Fs.small,
+            color: c.sky,
+          )
         : base.copyWith(
             color: c.accent,
             decoration: TextDecoration.underline,

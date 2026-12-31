@@ -547,6 +547,7 @@ type palette struct {
 	band         style.Color   // 窗口主区域的顶栏、状态栏及内容区工具条
 	raised       style.Color   // 浮层：比卡片再高一层
 	code         style.Color   // 代码块的底
+	tableHead    style.Color   // Markdown 表格表头行底色（与表体区分）
 	inlineCodeFg style.Color   // 行内代码前景色（随当前主题 p.sky 与正文色派生）
 	inlineCodeBg style.Color   // 行内代码轻抬升胶囊底色（与下沉代码块区分）
 	inlineFileBg style.Color   // 反引号真实文件路径芯片的柔和底色
@@ -588,10 +589,12 @@ func (p palette) derive(t *ui.Theme) palette {
 	p.mark = p.honey.Alpha(0.28)
 	p.markOn = p.honey.Alpha(0.65)
 	if t != nil && t.Dark {
+		p.tableHead = p.card.Mix(t.Text, 0.035)
 		p.inlineCodeFg = p.sky.Mix(t.Text, 0.30)
 		p.inlineCodeBg = t.Text.Alpha(0.08)
 		p.inlineFileBg = p.sky.Alpha(0.14)
 	} else {
+		p.tableHead = p.card.Mix(t.Text, 0.045)
 		p.inlineCodeFg = p.sky.Mix(t.Text, 0.15)
 		p.inlineCodeBg = t.Text.Alpha(0.06)
 		p.inlineFileBg = p.sky.Alpha(0.10)

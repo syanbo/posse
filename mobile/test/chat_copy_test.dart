@@ -131,6 +131,8 @@ void main() {
 
     final fileSpan = spans.firstWhere((s) => s.text == 'parked.go');
     expect(fileSpan.style?.color, c.sky);
+    expect(fileSpan.style?.fontFamily, monoFamily);
+    expect(fileSpan.style?.backgroundColor, isNull);
 
     final webSpan = spans.firstWhere((s) => s.text == '文档');
     expect(webSpan.style?.color, c.accent);

@@ -2,7 +2,8 @@ package app
 
 import (
 	"cmp"
-	"slices"
+	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -701,10 +702,13 @@ func (r mdView) image(im *mdImg, link string, alone bool) {
 	c := ui.Current()
 	t := r.themeOf(c)
 	type mdImgKey struct {
-		src    ui.ImageSource
-		w, h   float32
-		hasErr bool
-		done   bool
+		src       ui.ImageSource
+		w, h      float32
+		fileBytes int64
+		format    string
+		absPath   string
+		hasErr    bool
+		done      bool
 	}
 	render := func(k mdImgKey) {
 		var el ui.Element
@@ -772,6 +776,13 @@ func (r mdView) image(im *mdImg, link string, alone bool) {
 			el.Style(mygostyle.Cursor(mygostyle.CursorPointer)).OnClick(func() {
 				c.OpenURL(link)
 			})
+		} else if k.src != nil && alone && link == "" && r.openImage != nil {
+			label := cmp.Or(im.alt, filepath.Base(im.src), r.msgOf().MarkdownImage())
+			info := imageInfo{w: int(math.Round(float64(k.w))), h: int(math.Round(float64(k.h))), format: k.format, bytes: k.fileBytes}
+			srcVal, absVal := k.src, k.absPath
+			el.Style(mygostyle.Cursor(mygostyle.CursorPointer)).OnClick(func() {
+				r.openImage(srcVal, label, info, absVal)
+			})
 		}
 	}
 	if r.imgs == nil {
@@ -785,7 +796,7 @@ func (r mdView) image(im *mdImg, link string, alone bool) {
 	ui.OnCleanup(func() { imgsRef.unpin(imgSrc) })
 	ui.DynamicOn(func() mdImgKey {
 		e := imgsRef.get(imgSrc)
-		return mdImgKey{src: e.src, w: e.w, h: e.h, hasErr: e.err != nil, done: e.done}
+		return mdImgKey{src: e.src, w: e.w, h: e.h, fileBytes: e.fileBytes, format: e.format, absPath: e.absPath, hasErr: e.err != nil, done: e.done}
 	}, render)
 }
 
@@ -830,20 +841,24 @@ func (r mdView) grid(g *mdGrid) {
 			tracks[i] = mygostyle.Fr(1)
 		}
 	}
-	head := len(g.rows) > 0 && slices.ContainsFunc(g.rows[0], func(cell mdCell) bool { return cell.header })
-	ui.Box().Style(mygostyle.Columns(mygostyle.Tracks(tracks...)), mygostyle.BorderWidth(hairline), mygostyle.BorderColor(colors(t).line)).Children(func() {
+	p := colors(t)
+	ui.Box().Style(
+		mygostyle.Width(mygostyle.Fill),
+		mygostyle.Columns(mygostyle.Tracks(tracks...)),
+		mygostyle.Radius(rControl),
+		mygostyle.Overflow(mygostyle.Clip),
+		mygostyle.BorderWidth(hairline),
+		mygostyle.BorderColor(p.line),
+	).Children(func() {
 		for ri, row := range g.rows {
 			for ci := range g.cols {
 				var cell mdCell
 				if ci < len(row) {
 					cell = row[ci]
 				}
-				box := ui.Column().Style(mygostyle.Padding(r.cellPadY(), r.cellPadX()), mygostyle.BorderColor(colors(t).line), mygostyle.AlignSelf(mygostyle.Stretch), mygostyle.Justify(cmp.Or(cell.valign, mygostyle.Center)), mygostyle.BorderWidth(0, cellEdge(ci < g.cols-1), cellEdge(ri < len(g.rows)-1), 0))
+				box := ui.Column().Style(mygostyle.Padding(r.cellPadY(), r.cellPadX()), mygostyle.BorderColor(p.line), mygostyle.AlignSelf(mygostyle.Stretch), mygostyle.Justify(cmp.Or(cell.valign, mygostyle.Center)), mygostyle.BorderWidth(0, cellEdge(ci < g.cols-1), cellEdge(ri < len(g.rows)-1), 0))
 				if cell.header {
-					box.Style(mygostyle.FontWeight(mygostyle.Weight(fwBold)))
-				}
-				if stripe(ri, head) {
-					box.Style(mygostyle.Background(codeBackground(t)))
+					box.Style(mygostyle.FontWeight(mygostyle.Weight(fwBold)), mygostyle.Background(p.tableHead))
 				}
 				inner := r
 				inner.availWidth = nil

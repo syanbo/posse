@@ -3370,7 +3370,7 @@ func (a *app) discMessageBodyChunkLive(d *discDetail, msg discMessage, inBubble 
 		mentions := a.discMentionHighlight(d, t, p, true)
 		bodyEl := ui.Column().Key("body-md-" + msg.ID).Selectable()
 		bodyEl.Children(func() {
-			mdView{size: a.mdSize(), thinRule: true, mentions: mentions}.page(splitFirstBlocks)
+			a.withMDPreviewHooks(mdView{size: a.mdSize(), thinRule: true, mentions: mentions}, "", nil).page(splitFirstBlocks)
 		})
 		a.discMessageContextMenu(bodyEl, d, msg, archived)
 	} else if msg.Kind == "reply" || msg.Kind == "delegate" {
@@ -3390,7 +3390,7 @@ func (a *app) discMessageBodyChunkLive(d *discDetail, msg discMessage, inBubble 
 			bodyEl.Children(func() {
 				ui.DynamicOn(liveBody, func(raw string) {
 					blocks := d.cachedMarkdown(msgID, raw)
-					mdView{size: a.mdSize(), thinRule: true, mentions: mentions}.page(blocks)
+					a.withMDPreviewHooks(mdView{size: a.mdSize(), thinRule: true, mentions: mentions}, "", nil).page(blocks)
 				})
 			})
 			a.discMessageContextMenu(bodyEl, d, msg, archived)

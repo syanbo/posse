@@ -198,8 +198,9 @@ type app struct {
 
 	// 讨论页（discussions.go）：轮询在后台协程里读 discWant、discSeq
 	disc        discBoard
-	discView    discViewer // 讨论里点开的大图
-	discThumbs  discThumbs // 讨论里图片附件的缩略图：整个窗口一份，换讨论不清空，后台解码的并发按它算
+	discView    discViewer     // 窗口级近全屏媒体浮层（图片 / SVG / 视频，讨论、对话与历史共用）
+	mdPreview   mdPreviewState // 窗口级 Markdown 内容放大浮层（表格 / Mermaid / 代码块）
+	discThumbs  discThumbs     // 讨论里图片附件的缩略图：整个窗口一份，换讨论不清空，后台解码的并发按它算
 	discMu      sync.Mutex
 	discWant    string // 要取详情的讨论
 	discWantRev int64  // 它已有的版本，0 要全量

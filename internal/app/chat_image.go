@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"image"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -509,14 +508,14 @@ func (a *app) openChatImageLightbox(termID string, cv *sessionCardView, spec cha
 	r := a.request()
 	root := a.chatImageRoot(termID, cv)
 	supports := a.supportsTargetFeature("session.chat.image.v1")
-	a.openAsyncImage(label, r, func(ctx context.Context) (ui.ImageSource, image.Point, error) {
+	a.openAsyncImageMeta(label, r, func(ctx context.Context) (ui.ImageSource, imageInfo, error) {
 		data, name, origW, origH, err := fetchChatImageBytes(ctx, r, root, supports, spec, chatImageLightboxMaxPx)
 		if err != nil {
-			return nil, image.Point{}, err
+			return nil, imageInfo{}, err
 		}
 		imgSrc, decW, decH, err := decodeMDImageLimit(data, name, chatImageLightboxMaxPixels)
 		if err != nil {
-			return nil, image.Point{}, err
+			return nil, imageInfo{}, err
 		}
 		if origW <= 0 {
 			origW = int(decW)
@@ -524,6 +523,7 @@ func (a *app) openChatImageLightbox(termID string, cv *sessionCardView, spec cha
 		if origH <= 0 {
 			origH = int(decH)
 		}
-		return imgSrc, image.Point{X: origW, Y: origH}, nil
+		info := imageBytesMeta(data, name, origW, origH)
+		return imgSrc, info, nil
 	})
 }

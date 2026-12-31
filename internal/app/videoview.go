@@ -383,9 +383,38 @@ func (a *app) videoBar(v *filesView, d *fileDoc) {
 	})
 }
 
+// videoMetaText 格式化视频分辨率、格式、时长与文件大小，供近全屏视频浮层底部展示。
+func videoMetaText(info media.VideoInfo, path string, fileBytes int64) string {
+	var parts []string
+	if info.Size.X > 0 && info.Size.Y > 0 {
+		parts = append(parts, fmt.Sprintf("%d × %d", info.Size.X, info.Size.Y))
+	}
+	format := strings.ToUpper(strings.TrimSpace(info.Format))
+	if format == "" {
+		format = strings.TrimPrefix(strings.ToUpper(filepath.Ext(path)), ".")
+	}
+	if format != "" {
+		parts = append(parts, format)
+	}
+	if info.Duration > 0 {
+		parts = append(parts, formatVideoTime(info.Duration))
+	}
+	if fileBytes > 0 {
+		parts = append(parts, byteSize(int(fileBytes)))
+	}
+	return strings.Join(parts, "  ")
+}
+
 // videoDocView 渲染视频视口与底栏控制条。
 func (a *app) videoDocView(d *fileDoc) {
+	a.videoDocViewWith(d, a.markDirty)
+}
+
+func (a *app) videoDocViewWith(d *fileDoc, refresh func()) {
 	c := ui.Current()
+	if refresh == nil {
+		refresh = a.markDirty
+	}
 	vp := d.video
 	if vp == nil || d.img == nil {
 		return
@@ -414,36 +443,36 @@ func (a *app) videoDocView(d *fileDoc) {
 	hasWin := a.win != nil
 	if vp.wantPlay {
 		// 局部重绘只跑 Draw，不跑 build；在下一整秒/结尾边界兜底触发一次 build 刷新时间与按钮状态。
-		// 拖动进度条期间跳过重建，避免中途销毁 seekBar 丢掉指针捕获；松手时会统一 markDirty。
+		// 拖动进度条期间跳过重建，避免中途销毁 seekBar 丢掉指针捕获；松手时会统一 refresh。
 		cancel := c.After(vp.nextBuildDelay(), func() {
 			if vp.scrubCount == 0 {
-				a.markDirty()
+				refresh()
 			}
 		})
 		ui.OnCleanup(cancel)
 	}
 
 	root := ui.Column().Key("vid:"+docKey(d)).Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false)
-	if d.focus && (a.docFocusPane || a.skillFileActive()) {
+	if d.focus && (a.docFocusPane || a.skillFileActive() || a.discView.open) {
 		root.Focus()
 		d.focus = false
 	}
 	root.OnShortcut(0, ui.KeySpace, func() {
 		vp.togglePlay(hasWin)
-		a.markDirty()
+		refresh()
 	})
 	root.OnShortcut(0, ui.KeyLeft, func() {
 		vp.seek(vp.pos-videoScrubStep, hasWin)
-		a.markDirty()
+		refresh()
 	})
 	root.OnShortcut(0, ui.KeyRight, func() {
 		vp.seek(vp.pos+videoScrubStep, hasWin)
-		a.markDirty()
+		refresh()
 	})
 	if vp.info.HasAudio {
 		root.OnShortcut(0, ui.KeyM, func() {
 			vp.toggleMute(hasWin)
-			a.markDirty()
+			refresh()
 		})
 	}
 
@@ -463,7 +492,7 @@ func (a *app) videoDocView(d *fileDoc) {
 		stage.OnScroll(func(ev ui.ScrollEvent) bool {
 			if ev.Mods&ui.Cmd != 0 {
 				d.setZoom(d.curZoom()*float32(math.Exp(float64(-ev.DY)*0.005)), ev.X, ev.Y)
-				a.markDirty()
+				refresh()
 				return true
 			}
 			if !d.pannable() {
@@ -497,7 +526,7 @@ func (a *app) videoDocView(d *fileDoc) {
 					default:
 						d.setZoom(0, 0, 0)
 					}
-					a.markDirty()
+					refresh()
 					return
 				}
 				vv.clickPending, vv.downX, vv.downY, vv.moved = true, ev.X, ev.Y, false
@@ -506,7 +535,7 @@ func (a *app) videoDocView(d *fileDoc) {
 						d.setZoom(d.curZoom(), v.vw/2, v.vh/2)
 					}
 					v.drag, v.lastX, v.lastY = true, ev.X, ev.Y
-					// 拖拽中不触发 markDirty（会重建并退休 stage 导致丢捕获），仅更新光标信号并局部重绘。
+					// 拖拽中不触发 refresh（会重建并退休 stage 导致丢捕获），仅更新光标信号并局部重绘。
 					dragSig.Set(true)
 					stage.Repaint()
 				}
@@ -530,12 +559,12 @@ func (a *app) videoDocView(d *fileDoc) {
 				dragSig.Set(false)
 				if wasClick {
 					vp.togglePlay(hasWin)
-					a.markDirty()
+					refresh()
 					return
 				}
 				if wasDrag {
 					stage.Repaint()
-					a.markDirty()
+					refresh()
 				}
 			}
 		})
@@ -545,7 +574,7 @@ func (a *app) videoDocView(d *fileDoc) {
 			resized := r.W != v.vw || r.H != v.vh
 			v.vw, v.vh, v.dpr = r.W, r.H, p.Scale()
 			if wasZero && r.W > 0 {
-				c.Post(a.markDirty)
+				c.Post(refresh)
 			}
 			if resized && v.zoom != 0 {
 				d.clampImage()
@@ -575,7 +604,7 @@ func (a *app) videoDocView(d *fileDoc) {
 			}
 			pressable(iconButtonSized(playIcon, playLabel, compactBox(), smallIcon())).Key("vid-play").OnClick(func() {
 				vp.togglePlay(hasWin)
-				a.markDirty()
+				refresh()
 			})
 
 			vp.shownSec = int(vp.pos / time.Second)
@@ -606,7 +635,7 @@ func (a *app) videoDocView(d *fileDoc) {
 						vp.scrubCount++
 					}
 					vp.seekRatio(ev.X, w, hasWin)
-					// 拖动中绝不调 markDirty（会销毁 seekBar 丢掉释放事件并泄漏 scrubCount），改由局部重绘与时间信号刷新。
+					// 拖动中绝不调 refresh（会销毁 seekBar 丢掉释放事件并泄漏 scrubCount），改由局部重绘与时间信号刷新。
 					scrubRev.Update(func(n uint64) uint64 { return n + 1 })
 					seekBar.Repaint()
 					stage.Repaint()
@@ -630,7 +659,7 @@ func (a *app) videoDocView(d *fileDoc) {
 					scrubRev.Update(func(n uint64) uint64 { return n + 1 })
 					seekBar.Repaint()
 					stage.Repaint()
-					a.markDirty()
+					refresh()
 				}
 			})
 			trackColor, accentColor := colors(t).fill, style.Palette.Accent
@@ -675,14 +704,14 @@ func (a *app) videoDocView(d *fileDoc) {
 				for _, rate := range videoSpeeds {
 					if m.Item(formatVideoSpeed(rate)).Checked(vp.speed == rate).Chosen() {
 						vp.setSpeed(rate, hasWin)
-						a.markDirty()
+						refresh()
 					}
 				}
 			})
 
 			toggleIconBox("vid-loop", iconLoop, L().VideoLoop(), vp.loop, compactBox(), fsBody, rRow).OnClick(func() {
 				vp.toggleLoop()
-				a.markDirty()
+				refresh()
 			})
 			if vp.info.HasAudio {
 				muteIcon, muteLabel := iconVolume, L().VideoMute()
@@ -691,7 +720,7 @@ func (a *app) videoDocView(d *fileDoc) {
 				}
 				toggleIconBox("vid-mute", muteIcon, muteLabel, vp.muted, compactBox(), fsBody, rRow).OnClick(func() {
 					vp.toggleMute(hasWin)
-					a.markDirty()
+					refresh()
 				})
 			}
 		})

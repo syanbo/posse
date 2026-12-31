@@ -77,15 +77,18 @@ func (l *mdImages) close() {
 }
 
 type mdImgEntry struct {
-	src      ui.ImageSource
-	w, h     float32 // 原图尺寸（LRU 逐出位图后保留，避免重入视口时骨架高度跳动）
-	err      error
-	done     bool
-	loading  bool
-	evicted  bool
-	mounted  int // 当前在屏挂载引用计数，> 0 时绝不逐出以杜绝共享 rev 死循环
-	used     uint64
-	pixBytes int64
+	src       ui.ImageSource
+	w, h      float32 // 原图尺寸（LRU 逐出位图后保留，避免重入视口时骨架高度跳动）
+	fileBytes int64
+	format    string
+	absPath   string
+	err       error
+	done      bool
+	loading   bool
+	evicted   bool
+	mounted   int // 当前在屏挂载引用计数，> 0 时绝不逐出以杜绝共享 rev 死循环
+	used      uint64
+	pixBytes  int64
 }
 
 // 解出的位图最多这么多像素，超过的等比缩小：README 的截图常有 2400 宽，预览版心只有 820。
@@ -236,7 +239,7 @@ func (l *mdImages) get(src string) mdImgEntry {
 	if needLoad && l.ctx.Err() == nil {
 		entry := e
 		go func() {
-			img, w, h, err := l.load(src)
+			img, w, h, fBytes, fFmt, fAbs, err := l.loadMeta(src)
 			l.mu.Lock()
 			if l.ctx.Err() != nil {
 				l.mu.Unlock()
@@ -256,6 +259,15 @@ func (l *mdImages) get(src string) mdImgEntry {
 			entry.src = img
 			if w > 0 && h > 0 {
 				entry.w, entry.h = w, h
+			}
+			if fBytes > 0 {
+				entry.fileBytes = fBytes
+			}
+			if fFmt != "" {
+				entry.format = fFmt
+			}
+			if fAbs != "" {
+				entry.absPath = fAbs
 			}
 			entry.err = err
 			entry.done = true
@@ -288,15 +300,74 @@ func (l *mdImages) get(src string) mdImgEntry {
 }
 
 func (l *mdImages) load(src string) (ui.ImageSource, float32, float32, error) {
+	img, w, h, _, _, _, err := l.loadMeta(src)
+	return img, w, h, err
+}
+
+func (l *mdImages) loadMeta(src string) (ui.ImageSource, float32, float32, int64, string, string, error) {
 	data, name, err := l.read(src)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, 0, "", "", err
 	}
 	maxPx := l.maxPixels
 	if maxPx <= 0 {
 		maxPx = mdMaxPixels
 	}
-	return decodeMDImageLimit(data, name, maxPx)
+	img, w, h, err := decodeMDImageLimit(data, name, maxPx)
+	if err != nil {
+		return nil, 0, 0, 0, "", "", err
+	}
+	fmtName := ""
+	if _, isSVG := img.(*ui.SVG); isSVG {
+		fmtName = "svg"
+	} else if _, f, cerr := image.DecodeConfig(bytes.NewReader(data)); cerr == nil {
+		fmtName = f
+	}
+	absPath := ""
+	if l.readLocal == nil && !webURL(src) && !strings.HasPrefix(src, "data:") {
+		if p := l.resolveLocalPath(src); p != "" {
+			absPath = p
+		}
+	}
+	return img, w, h, int64(len(data)), fmtName, absPath, nil
+}
+
+func (l *mdImages) resolveLocalPath(src string) string {
+	p, err := url.PathUnescape(src)
+	if err != nil {
+		p = src
+	}
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	if p == "" {
+		return ""
+	}
+	if filepath.IsAbs(p) {
+		if _, err := os.Stat(p); err == nil {
+			return filepath.Clean(p)
+		}
+		if l.root != "" {
+			cand := filepath.Join(l.root, strings.TrimLeft(p, "/"))
+			if _, err := os.Stat(cand); err == nil {
+				return filepath.Clean(cand)
+			}
+		}
+		return ""
+	}
+	if l.dir != "" {
+		cand := filepath.Join(l.dir, p)
+		if _, err := os.Stat(cand); err == nil {
+			return filepath.Clean(cand)
+		}
+	}
+	if l.root != "" {
+		cand := filepath.Join(l.root, p)
+		if _, err := os.Stat(cand); err == nil {
+			return filepath.Clean(cand)
+		}
+	}
+	return ""
 }
 
 // read 取图片的内容，name 是判断格式用的文件名或 Content-Type。

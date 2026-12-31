@@ -1702,6 +1702,7 @@ func (a *app) markdownPreviewWith(w *workspace, d *fileDoc, scope ui.Element, t 
 func (a *app) markdownFileViewWith(d *fileDoc, scope ui.Element, view mdView, isFocusedPane func() bool, refreshImgs func() *mdImages) {
 	c := ui.Current()
 	f := &d.find
+	view = a.withMDPreviewHooks(view, "", nil)
 	view.find, view.size = f, a.mdSize()
 	if refreshImgs != nil {
 		view.imgs = refreshImgs()

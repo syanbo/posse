@@ -505,6 +505,8 @@ func (a *app) build() {
 	a.quickDialog()
 	a.themePickerDialog(themePickerHostMain)
 	a.sshAuthDialog()
+	a.discImageDialog()
+	a.mdPreviewDialog()
 	a.sysMenuView()
 
 	// 自响应对话框仅按打开位掩码与主题/语言门控（不含 rev、不置 inBuild），
@@ -556,7 +558,6 @@ func (a *app) build() {
 		a.promptDialog()
 		a.unsavedDialog()
 		a.rollbackDialog()
-		a.discImageDialog()
 		a.setupTrustDialog()
 		a.taskGroupDialog()
 	})
@@ -637,7 +638,6 @@ func (a *app) openLegacyDialogsMask() uint32 {
 	set(10, a.promptDlg != nil)
 	set(11, a.unsaved != nil)
 	set(12, a.rollback.open)
-	set(13, a.discView.open || a.discView.bm != nil || a.discView.svg != nil || a.discView.path != "" || a.discView.cancel != nil)
 	set(14, a.setupTrust.open)
 	set(15, a.taskGroup.open)
 	return mask

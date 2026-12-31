@@ -14345,6 +14345,22 @@ func (msgs Messages) ImagesZoomOut() string {
 	return Catalog.Format(msgs.locale, "imagesZoomOut", nil)
 }
 
+// ImagesZoomReset says "Reset Zoom"
+// in the language the app shows.
+//
+// Lightbox viewer: tooltip of the button that resets zoom to fit.
+func ImagesZoomReset() string {
+	return Catalog.Say("imagesZoomReset", nil)
+}
+
+// ImagesZoomReset says "Reset Zoom"
+// in the language of msgs.
+//
+// Lightbox viewer: tooltip of the button that resets zoom to fit.
+func (msgs Messages) ImagesZoomReset() string {
+	return Catalog.Format(msgs.locale, "imagesZoomReset", nil)
+}
+
 // ImagesZoomTip says "Zoom: ⌘-scroll, {zoomIn} {zoomOut}; double-click switches between Zoom to Fit and actual size"
 // in the language the app shows.
 //
@@ -18875,6 +18891,24 @@ func (msgs Messages) LogUncommitted() string {
 	return Catalog.Format(msgs.locale, "logUncommitted", nil)
 }
 
+// MarkdownCodeTitle says "Code"
+// in the language the app shows.
+//
+// Markdown preview: fallback title of the expanded code modal when no
+// language is specified.
+func MarkdownCodeTitle() string {
+	return Catalog.Say("markdownCodeTitle", nil)
+}
+
+// MarkdownCodeTitle says "Code"
+// in the language of msgs.
+//
+// Markdown preview: fallback title of the expanded code modal when no
+// language is specified.
+func (msgs Messages) MarkdownCodeTitle() string {
+	return Catalog.Format(msgs.locale, "markdownCodeTitle", nil)
+}
+
 // MarkdownCopyCode says "Copy Code"
 // in the language the app shows.
 //
@@ -18889,6 +18923,22 @@ func MarkdownCopyCode() string {
 // Markdown preview: tooltip of the copy button on a code block.
 func (msgs Messages) MarkdownCopyCode() string {
 	return Catalog.Format(msgs.locale, "markdownCopyCode", nil)
+}
+
+// MarkdownCopyTable says "Copy as Markdown"
+// in the language the app shows.
+//
+// Markdown preview: tooltip of the button that copies a table as Markdown.
+func MarkdownCopyTable() string {
+	return Catalog.Say("markdownCopyTable", nil)
+}
+
+// MarkdownCopyTable says "Copy as Markdown"
+// in the language of msgs.
+//
+// Markdown preview: tooltip of the button that copies a table as Markdown.
+func (msgs Messages) MarkdownCopyTable() string {
+	return Catalog.Format(msgs.locale, "markdownCopyTable", nil)
 }
 
 // MarkdownDetails says "Details"
@@ -18925,6 +18975,24 @@ func (msgs Messages) MarkdownDiagramFailed(error string) string {
 	return Catalog.Format(msgs.locale, "markdownDiagramFailed", map[string]any{"error": error})
 }
 
+// MarkdownExpandView says "Expand"
+// in the language the app shows.
+//
+// Markdown preview: tooltip of the button that expands a table, diagram, or
+// code block in an overlay.
+func MarkdownExpandView() string {
+	return Catalog.Say("markdownExpandView", nil)
+}
+
+// MarkdownExpandView says "Expand"
+// in the language of msgs.
+//
+// Markdown preview: tooltip of the button that expands a table, diagram, or
+// code block in an overlay.
+func (msgs Messages) MarkdownExpandView() string {
+	return Catalog.Format(msgs.locale, "markdownExpandView", nil)
+}
+
 // MarkdownImage says "Image"
 // in the language the app shows.
 //
@@ -18957,6 +19025,22 @@ func MarkdownMermaidLabel() string {
 // Accessibility label of a Mermaid diagram in a Markdown preview.
 func (msgs Messages) MarkdownMermaidLabel() string {
 	return Catalog.Format(msgs.locale, "markdownMermaidLabel", nil)
+}
+
+// MarkdownTableTitle says "Table"
+// in the language the app shows.
+//
+// Markdown preview: title of the expanded table overlay.
+func MarkdownTableTitle() string {
+	return Catalog.Say("markdownTableTitle", nil)
+}
+
+// MarkdownTableTitle says "Table"
+// in the language of msgs.
+//
+// Markdown preview: title of the expanded table overlay.
+func (msgs Messages) MarkdownTableTitle() string {
+	return Catalog.Format(msgs.locale, "markdownTableTitle", nil)
 }
 
 // MarkdownViewDiagram says "View Diagram"

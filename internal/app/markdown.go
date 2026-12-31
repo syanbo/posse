@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	mygostyle "github.com/egoist/mygo/style"
@@ -424,8 +426,12 @@ type mdView struct {
 	wiki         func(target string)           // 点 [[名字]] 时打开它；为空时退回普通文字
 	fileLink     func(string) func()           // 接管 Markdown 显式本地文件链接 [name](path)
 	codeFileLink func(string) (string, func()) // 可选：识别反引号中的本机真实文件路径并升格为可点击文件芯片
-	imgs         *mdImages                     // 文件预览载入图片；为空时图片只显示说明文字
-	thinRule     bool                          // 聊天气泡/卡片内用 1px hairline 细线替代 4px GitHub 粗横线
+	openTable    func(mdBlock)                 // 可选：点击表格右上角「放大查看」时唤起宽表格浮层
+	openMermaid  func(code string, d *diagram.Diagram)
+	openCode     func(code, lang string)
+	openImage    func(src ui.ImageSource, label string, info imageInfo, absPath string)
+	imgs         *mdImages // 文件预览载入图片；为空时图片只显示说明文字
+	thinRule     bool      // 聊天气泡/卡片内用 1px hairline 细线替代 4px GitHub 粗横线
 }
 
 func (r mdView) themeOf(c *ui.Context) *ui.Theme {
@@ -604,6 +610,7 @@ func (r mdView) codeBlock(b mdBlock) {
 	isMermaid := strings.EqualFold(b.lang, "mermaid")
 	pad := r.gapEm(16)
 	hovered := ui.NewSignal(false)
+	copied := ui.NewSignal(false)
 	showSrc := ui.NewSignal(mermaidSource[b.code])
 	box := ui.Column().Style(mygostyle.Radius(rRow), mygostyle.Background(codeBackground(t)), mygostyle.Overflow(mygostyle.Clip))
 	box.OnHover(func(in bool) { hovered.Set(in) })
@@ -617,7 +624,13 @@ func (r mdView) codeBlock(b mdBlock) {
 			srcMode := showSrc.Get()
 			switch {
 			case drawn && !srcMode:
-				diagramView(d)
+				wrap := ui.Box().Style(mygostyle.Width(mygostyle.Fill))
+				if r.openMermaid != nil {
+					wrap.Style(mygostyle.Cursor(mygostyle.CursorPointer)).OnClick(func() {
+						r.openMermaid(b.code, d)
+					})
+				}
+				wrap.Children(func() { diagramView(d) })
 			default:
 				if d != nil && d.Err != "" {
 					ui.Text(L().MarkdownDiagramFailed(errtext.Message(d.Err))).Style(mygostyle.FontSize(r.small()), mygostyle.TextColor(mygostyle.Palette.Danger), mygostyle.Padding(pad, pad, 0, pad))
@@ -630,6 +643,15 @@ func (r mdView) codeBlock(b mdBlock) {
 			}
 			ui.Show(hovered.Get, func() {
 				ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(r.gapEm(8)), mygostyle.Right(r.gapEm(8)), mygostyle.Gap(2), mygostyle.Padding(2), mygostyle.Radius(rRow), mygostyle.Background(colors(t).card), mygostyle.BorderWidth(hairline), mygostyle.BorderColor(colors(t).line)).Children(func() {
+					if drawn && !srcMode && r.openMermaid != nil {
+						pressable(iconButtonSized(iconExpand, L().MarkdownExpandView(), compactBox(), smallIcon())).Key("md-mermaid-expand").OnClick(func() {
+							r.openMermaid(b.code, d)
+						})
+					} else if (!drawn || srcMode) && r.openCode != nil {
+						pressable(iconButtonSized(iconExpand, L().MarkdownExpandView(), compactBox(), smallIcon())).Key("md-code-expand").OnClick(func() {
+							r.openCode(b.code, b.lang)
+						})
+					}
 					if drawn {
 						icon, label := iconCode, L().FilesViewSource()
 						if srcMode {
@@ -641,8 +663,20 @@ func (r mdView) codeBlock(b mdBlock) {
 							showSrc.Set(next)
 						})
 					}
-					pressable(iconButtonSized(iconCopy, L().MarkdownCopyCode(), compactBox(), smallIcon())).Key("md-copy-code").OnClick(func() {
-						c.WriteClipboard(b.code)
+					ui.DynamicOn(copied.Get, func(isCopied bool) {
+						ic, tip := iconCopy, L().MarkdownCopyCode()
+						if isCopied {
+							ic, tip = iconCheck, L().ChatActionCopied()
+						}
+						btn := iconButtonSized(ic, tip, compactBox(), smallIcon())
+						if isCopied {
+							btn.Style(mygostyle.TextColor(colors(t).sage))
+						}
+						pressable(btn).Key("md-copy-code").OnClick(func() {
+							c.WriteClipboard(b.code)
+							copied.Set(true)
+							c.After(1200*time.Millisecond, func() { copied.Set(false) })
+						})
 					})
 				})
 			})
@@ -778,78 +812,246 @@ type mdTableSize struct {
 	avail    float32
 }
 
-// table 搭表格。横向滚动容器给内容的宽度没有上限，表格会按最宽排、长句不再折行，
-// 所以列宽自己定：量出每列不折行的宽度和最长的拆不开的词，拿上一帧量到的容器宽度当基准，
-// 放得下就按内容宽排；长句折行能放下的，按各列能收缩的余地分掉差额，刚好铺满；
-// 连拆不开的词都放不下的，长句的列最宽 360、短的按内容，整张左右滚。
+// table 搭表格：宽度富足时按各列自然宽度权重铺满容器，使同页短表齐宽；
+// 长句折行能放下时按收缩余地分配铺满；连拆不开的词都放不下时左右滚。
+// 外框统一圆角与细线，表头单独铺淡底色、表体纯净无斑马纹；悬停右上角以渐隐托底浮现「放大」与「复制 Markdown」。
 func (r mdView) table(b mdBlock) {
+	r.tableWith(b, true, true)
+}
+
+func (r mdView) tableWith(b mdBlock, framed, showActions bool) {
 	c := ui.Current()
 	t := r.themeOf(c)
+	p := colors(t)
 	cols := 0
 	for _, row := range b.rows {
 		cols = max(cols, len(row))
+	}
+	if cols == 0 {
+		return
 	}
 	size := b.size
 	if key := [2]float32{r.body(), float32(fwBold)}; size.min == nil || size.key != key {
 		r.measure(b, cols)
 		size.key = key
 	}
-	var sumMin, sumMax float32 = 2, 2 // 外框
+	var sumMin, sumMax float32
 	for i := range cols {
 		sumMin += size.min[i]
 		sumMax += size.max[i]
 	}
-	scroll := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX))
-	scrollSize := scroll.Size()
-	availOf := func() float32 {
-		if avail := scrollSize.Get().Width; avail > 0 {
-			size.avail = avail
-			return avail
+	hovered := ui.NewSignal(false)
+	copied := ui.NewSignal(false)
+	wrap := ui.Box().Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinWidth(0))
+	if framed {
+		wrap.Style(
+			mygostyle.Radius(rControl),
+			mygostyle.Overflow(mygostyle.Clip),
+			mygostyle.BorderWidth(hairline),
+			mygostyle.BorderColor(p.line),
+		)
+	}
+	if showActions {
+		wrap.OnHover(func(in bool) { hovered.Set(in) })
+	}
+	wrap.Children(func() {
+		scroll := ui.ScrollView().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX))
+		scrollSize := scroll.Size()
+		availOf := func() float32 {
+			if avail := scrollSize.Get().Width; avail > 0 {
+				size.avail = avail
+				return avail
+			}
+			if size.avail > 0 {
+				return size.avail
+			}
+			if r.availWidth != nil {
+				if w := r.availWidth() - r.inset; w > 0 {
+					return w
+				}
+			}
+			return 0
 		}
-		if size.avail > 0 {
-			return size.avail
+		scroll.Style(mygostyle.PaddingBottom(func() float32 {
+			avail := availOf()
+			if avail > 0 && sumMin > avail {
+				return 12 // 滚动条画在表格下面，不压着最后一行
+			}
+			return 0
+		}))
+		scroll.Children(func() {
+			ui.Box().Style(
+				mygostyle.Columns(func() mygostyle.TrackList {
+					avail := availOf()
+					tracks := make([]mygostyle.Track, cols)
+					switch {
+					case avail > 0 && sumMax <= avail && sumMax > 0:
+						// 宽度富足时按自然宽等比铺满，末列吃掉取整余差避免触发横向滚动条。
+						var used float32
+						for i := range tracks {
+							var w float32
+							if i == cols-1 {
+								w = max(size.max[i], avail-used)
+							} else {
+								w = float32(math.Floor(float64(avail * size.max[i] / sumMax)))
+								w = max(w, size.max[i])
+								used += w
+							}
+							tracks[i] = mygostyle.Fixed(w)
+						}
+					case avail > 0 && sumMin <= avail:
+						var used float32
+						span := max(sumMax-sumMin, 1)
+						for i := range tracks {
+							var w float32
+							if i == cols-1 {
+								w = max(size.min[i], avail-used)
+							} else {
+								w = float32(math.Floor(float64(size.min[i] + (avail-sumMin)*(size.max[i]-size.min[i])/span)))
+								w = max(w, size.min[i])
+								used += w
+							}
+							tracks[i] = mygostyle.Fixed(w)
+						}
+					default:
+						// 第一帧还不知道容器宽，也先按这样排：放得下的表格和按内容排一样，宽的不会先按最宽闪一下
+						for i := range tracks {
+							tracks[i] = mygostyle.Fixed(max(size.min[i], min(size.max[i], 360)))
+						}
+					}
+					return mygostyle.Tracks(tracks...)
+				}),
+			).Children(func() { r.cells(b, cols) })
+		})
+
+		if showActions {
+			headH := float32(math.Round(float64(r.body()*r.lead() + 2*r.cellPadY())))
+			ui.Show(hovered.Get, func() {
+				// 悬停右上角用横向渐隐托底盖住重叠的右对齐表头文字，避免按钮与文字直接打架。
+				ui.Row().Style(
+					mygostyle.Position(mygostyle.Absolute),
+					mygostyle.Top(0),
+					mygostyle.Right(0),
+					mygostyle.Height(headH),
+					mygostyle.Align(mygostyle.Center),
+				).Children(func() {
+					ui.Box().Style(mygostyle.Width(28), mygostyle.Height(headH), mygostyle.NoShrink(true)).Draw(func(pt *ui.Painter, rect ui.Rect) {
+						fadeIn(pt, rect, p.card, p.tableHead)
+					})
+					ui.Row().Style(
+						mygostyle.Height(headH),
+						mygostyle.Padding(0, 6, 0, 2),
+						mygostyle.Gap(4),
+						mygostyle.Align(mygostyle.Center),
+						mygostyle.Background(p.tableHead),
+					).Children(func() {
+						if r.openTable != nil {
+							pressable(iconButtonSized(iconExpand, L().MarkdownExpandView(), compactBox(), smallIcon())).Key("md-table-expand").OnClick(func() {
+								r.openTable(b)
+							})
+						}
+						ui.DynamicOn(copied.Get, func(isCopied bool) {
+							ic, tip := iconCopy, L().MarkdownCopyTable()
+							if isCopied {
+								ic, tip = iconCheck, L().ChatActionCopied()
+							}
+							btn := iconButtonSized(ic, tip, compactBox(), smallIcon())
+							if isCopied {
+								btn.Style(mygostyle.TextColor(p.sage))
+							}
+							pressable(btn).Key("md-table-copy").OnClick(func() {
+								c.WriteClipboard(tableToMarkdown(b))
+								copied.Set(true)
+								c.After(1200*time.Millisecond, func() { copied.Set(false) })
+							})
+						})
+					})
+				})
+			})
 		}
-		if r.availWidth != nil {
-			if w := r.availWidth() - r.inset; w > 0 {
-				return w
+	})
+}
+
+// tableToMarkdown 将解析后的 mdTable 块序列化为标准 GFM Markdown 表格源码。
+func tableToMarkdown(b mdBlock) string {
+	if len(b.rows) == 0 {
+		return ""
+	}
+	cols := 0
+	for _, row := range b.rows {
+		cols = max(cols, len(row))
+	}
+	if cols == 0 {
+		return ""
+	}
+	var out strings.Builder
+	writeRow := func(row [][]mdInline) {
+		out.WriteString("| ")
+		for ci := range cols {
+			if ci > 0 {
+				out.WriteString(" | ")
+			}
+			if ci < len(row) {
+				out.WriteString(mdInlinesToTableCell(row[ci]))
 			}
 		}
-		return 0
+		out.WriteString(" |")
 	}
-	scroll.Style(mygostyle.PaddingBottom(func() float32 {
-		avail := availOf()
-		if avail > 0 && sumMin > avail {
-			return 12 // 滚动条画在表格下面，不压着最后一行
+	writeRow(b.rows[0])
+	out.WriteByte('\n')
+	out.WriteString("| ")
+	for ci := range cols {
+		if ci > 0 {
+			out.WriteString(" | ")
 		}
-		return 0
-	}))
-	scroll.Children(func() {
-		ui.Box().Style(
-			mygostyle.Columns(func() mygostyle.TrackList {
-				avail := availOf()
-				tracks := make([]mygostyle.Track, cols)
-				switch {
-				case avail > 0 && sumMax <= avail:
-					for i := range tracks {
-						tracks[i] = mygostyle.FitContent()
-					}
-				case avail > 0 && sumMin <= avail:
-					for i := range tracks {
-						w := size.min[i] + (avail-sumMin)*(size.max[i]-size.min[i])/(sumMax-sumMin)
-						tracks[i] = mygostyle.Fixed(w)
-					}
-				default:
-					// 第一帧还不知道容器宽，也先按这样排：放得下的表格和按内容排一样，宽的不会先按最宽闪一下
-					for i := range tracks {
-						tracks[i] = mygostyle.Fixed(max(size.min[i], min(size.max[i], 360)))
-					}
-				}
-				return mygostyle.Tracks(tracks...)
-			}),
-			mygostyle.BorderWidth(hairline),
-			mygostyle.BorderColor(colors(t).line),
-		).Children(func() { r.cells(b, cols) })
-	})
+		var align mygostyle.Alignment
+		if ci < len(b.align) {
+			align = b.align[ci]
+		}
+		switch align {
+		case mygostyle.Center:
+			out.WriteString(":---:")
+		case mygostyle.End:
+			out.WriteString("---:")
+		default:
+			out.WriteString("---")
+		}
+	}
+	out.WriteString(" |")
+	for _, row := range b.rows[1:] {
+		out.WriteByte('\n')
+		writeRow(row)
+	}
+	return out.String()
+}
+
+func mdInlinesToTableCell(ins []mdInline) string {
+	var b strings.Builder
+	for _, in := range ins {
+		s := strings.ReplaceAll(in.text, "\r\n", " ")
+		s = strings.ReplaceAll(s, "\n", " ")
+		s = strings.ReplaceAll(s, "|", `\|`)
+		switch {
+		case in.img != nil:
+			alt := strings.ReplaceAll(in.img.alt, "|", `\|`)
+			s = fmt.Sprintf("![%s](%s)", alt, in.img.src)
+		case in.style&mdMono != 0:
+			s = "`" + s + "`"
+		case in.style&mdBold != 0 && in.style&mdItalic != 0:
+			s = "***" + s + "***"
+		case in.style&mdBold != 0:
+			s = "**" + s + "**"
+		case in.style&mdItalic != 0:
+			s = "*" + s + "*"
+		case in.style&mdStrike != 0:
+			s = "~~" + s + "~~"
+		}
+		if in.url != "" && in.img == nil {
+			s = fmt.Sprintf("[%s](%s)", s, in.url)
+		}
+		b.WriteString(s)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // measure 量表格每列的最小宽和最大宽。最小宽按空格和每个汉字拆开量，和文字排版的断行处一致；
@@ -963,22 +1165,23 @@ func wideRune(ch rune) bool {
 		unicode.Is(unicode.Hangul, ch) || ch >= 0x3000 && ch <= 0x303F || ch >= 0xFF00 && ch <= 0xFF60
 }
 
-// cells 搭表格的格子：照 GitHub 每格四边都有线，表头加粗，表体的偶数行垫底色。
+// cells 搭表格的格子：统一 hairline 细线，表头行加粗并铺独立柔和底色，表体保持纯净无斑马纹。
 func (r mdView) cells(b mdBlock, cols int) {
 	c := ui.Current()
 	t := r.themeOf(c)
+	p := colors(t)
 	for ri, row := range b.rows {
 		for ci := range cols {
 			var cell []mdInline
 			if ci < len(row) {
 				cell = row[ci]
 			}
-			box := ui.Box().Style(mygostyle.Padding(r.cellPadY(), r.cellPadX()), mygostyle.BorderColor(colors(t).line), mygostyle.BorderWidth(0, cellEdge(ci < cols-1), cellEdge(ri < len(b.rows)-1), 0))
-			if stripe(ri, true) {
-				box.Style(mygostyle.Background(codeBackground(t)))
+			box := ui.Box().Style(mygostyle.Padding(r.cellPadY(), r.cellPadX()), mygostyle.BorderColor(p.line), mygostyle.BorderWidth(0, cellEdge(ci < cols-1), cellEdge(ri < len(b.rows)-1), 0))
+			if ri == 0 {
+				box.Style(mygostyle.Background(p.tableHead))
 			}
 			box.Children(func() {
-				e := r.inline(cell).Style(mygostyle.FontSize(r.body()), mygostyle.LineHeight(r.lead()))
+				e := r.inline(cell).Style(mygostyle.FontSize(r.body()), mygostyle.LineHeight(r.lead()), mygostyle.FontFeatures("tnum"))
 				if ri == 0 {
 					e.Style(mygostyle.FontWeight(mygostyle.Weight(fwBold)))
 				}
@@ -1018,13 +1221,128 @@ func (r mdView) item(bs []mdBlock) {
 	})
 }
 
-// inline 把一段行内内容搭成一个段落。
+// inline 把一段行内内容搭成一个段落，并通过 TextHighlight 叠画搜索命中，
+// 避免拆段破坏行内代码与 @提及 胶囊的圆角与内边距。
 func (r mdView) inline(ins []mdInline) ui.Element {
+	links := make([]mdResolvedLink, len(ins))
+	hasLink := false
+	for i, in := range ins {
+		links[i] = r.resolveInlineLink(in)
+		if links[i].kind != mdLinkNone {
+			hasLink = true
+		}
+	}
+	el := r.inlineElWith(ins, links, hasLink)
+	c := ui.Current()
+	p := colors(r.themeOf(c))
 	if r.find != nil {
 		from := r.find.total
-		return r.find.reveal(r.inlineEl(ins), from)
+		words := r.find.words()
+		if len(words) > 0 {
+			plain := mdInlinePlainText(ins, links, hasLink)
+			localN := countHighlightMatches(plain, words)
+			if localN > 0 {
+				localCur := -1
+				if r.find.cur >= from && r.find.cur < from+localN {
+					localCur = r.find.cur - from
+				}
+				terms := slices.Clone(words)
+				curIdx := localCur
+				el.HighlightText(&ui.TextHighlight{
+					Terms:        func() []string { return terms },
+					Current:      func() int { return curIdx },
+					Color:        p.mark,
+					CurrentColor: p.markOn,
+				})
+				r.find.total += localN
+			}
+		}
+		return r.find.reveal(el, from)
 	}
-	return r.inlineEl(ins)
+	if len(r.words) > 0 {
+		var terms []string
+		for _, w := range r.words {
+			if w != "" {
+				terms = append(terms, w)
+			}
+		}
+		if len(terms) > 0 {
+			el.HighlightText(&ui.TextHighlight{
+				Terms:   func() []string { return terms },
+				Current: func() int { return -1 },
+				Color:   p.mark,
+			})
+		}
+	}
+	return el
+}
+
+// mdInlinePlainText 构造与 RichText / Spans 完全一致的检索文本（含内嵌图标占位的 U+FFFC），
+// 保证 docFind 的命中计数与 TextHighlight 的选区索引严格一一对应。
+func mdInlinePlainText(ins []mdInline, links []mdResolvedLink, hasLink bool) string {
+	var b strings.Builder
+	for i, in := range ins {
+		if hasLink {
+			lk := links[i]
+			if lk.kind == mdLinkFile || lk.kind == mdLinkCodeFile {
+				b.WriteRune('\uFFFC')
+			}
+			b.WriteString(in.text)
+			if lk.kind == mdLinkWeb {
+				b.WriteRune('\uFFFC')
+			}
+			continue
+		}
+		b.WriteString(in.text)
+	}
+	return b.String()
+}
+
+// countHighlightMatches 按与 ui.TextHighlight 一致的逐 rune 不重叠规则统计命中数。
+func countHighlightMatches(text string, words []string) int {
+	if text == "" || len(words) == 0 {
+		return 0
+	}
+	low := make([]rune, 0, len(text))
+	for _, ch := range text {
+		low = append(low, unicode.ToLower(ch))
+	}
+	type rng struct{ a, b int }
+	var found []rng
+	for _, w := range words {
+		if w == "" {
+			continue
+		}
+		term := make([]rune, 0, len(w))
+		for _, ch := range w {
+			term = append(term, unicode.ToLower(ch))
+		}
+		for i := 0; i+len(term) <= len(low); i++ {
+			if low[i] == term[0] && slices.Equal(low[i:i+len(term)], term) {
+				found = append(found, rng{i, i + len(term)})
+				i += len(term) - 1
+			}
+		}
+	}
+	if len(words) > 1 && len(found) > 1 {
+		slices.SortFunc(found, func(x, y rng) int {
+			if x.a != y.a {
+				return x.a - y.a
+			}
+			return y.b - x.b
+		})
+		end := -1
+		n := 0
+		for _, m := range found {
+			if m.a < end {
+				continue
+			}
+			end = m.b
+			n++
+		}
+		return n
+	}
+	return len(found)
 }
 
 type mdLinkKind uint8
@@ -1090,15 +1408,7 @@ func (r mdView) resolveInlineLink(in mdInline) mdResolvedLink {
 	return mdResolvedLink{}
 }
 
-func (r mdView) inlineEl(ins []mdInline) ui.Element {
-	links := make([]mdResolvedLink, len(ins))
-	hasLink := false
-	for i, in := range ins {
-		links[i] = r.resolveInlineLink(in)
-		if links[i].kind != mdLinkNone {
-			hasLink = true
-		}
-	}
+func (r mdView) inlineElWith(ins []mdInline, links []mdResolvedLink, hasLink bool) ui.Element {
 	if hasLink {
 		c := ui.Current()
 		t := r.themeOf(c)
@@ -1112,14 +1422,10 @@ func (r mdView) inlineEl(ins []mdInline) ui.Element {
 				}
 				if lk.kind == mdLinkFile || lk.kind == mdLinkCodeFile {
 					ic, icCol := fileIcon(t, lk.iconPath)
-					marginRight := float32(4)
-					if lk.kind == mdLinkCodeFile {
-						marginRight = 2
-					}
 					iconEl := ui.Icon(ic).Style(
 						mygostyle.FontSize(r.textSize()),
 						mygostyle.TextColor(icCol),
-						mygostyle.Margin(0, marginRight, 0, 2),
+						mygostyle.Margin(0, 4, 0, 2),
 						mygostyle.BaselineShift(-2),
 						mygostyle.Cursor(mygostyle.CursorPointer),
 					).AccessHidden(true)
@@ -1170,18 +1476,13 @@ func (r mdView) inlineSpanFor(in mdInline, lk mdResolvedLink) ui.Span {
 		attrs = append(attrs, mygostyle.Strikethrough(true))
 	}
 	switch lk.kind {
-	case mdLinkFile:
-		// 显式文件链接套反引号（[`a.go`](file://...)）统一收口为无底文件链接，避免暗底与链接色叠层。
-		attrs = append(attrs, mygostyle.TextColor(p.sky))
-	case mdLinkCodeFile:
+	case mdLinkFile, mdLinkCodeFile:
+		// 显式本地文件链接与反引号真实路径统一为无底色等宽蓝字（方案 B），
+		// 避免长路径蓝底胶囊折行断层和图标悬空，同时与中文正文保持字形区分。
 		attrs = append(attrs,
 			mygostyle.Font(monoFont),
 			mygostyle.FontSize(r.textSize()*0.85),
 			mygostyle.TextColor(p.sky),
-			mygostyle.Background(p.inlineFileBg),
-			mygostyle.Padding(2, 4),
-			mygostyle.Margin(0, 2, 0, 0),
-			mygostyle.Radius(rSmall),
 		)
 	case mdLinkWeb, mdLinkWiki:
 		if in.style&(mdMono|mdKbd) != 0 {
@@ -1224,36 +1525,10 @@ func (r mdView) spans(in mdInline) []ui.Span {
 func (r mdView) spansFor(in mdInline, lk mdResolvedLink) []ui.Span {
 	base := r.inlineSpanFor(in, lk)
 	if r.mentions == nil || lk.kind != mdLinkNone || in.url != "" || in.style&(mdMono|mdKbd) != 0 || !strings.ContainsAny(in.text, "@＠") {
-		return r.marked(in.text, base)
+		base.Text = in.text
+		return []ui.Span{base}
 	}
-	parts := discMentionSpans(in.text, base, r.mentions)
-	if len(r.words) == 0 && r.find == nil {
-		return parts
-	}
-	var out []ui.Span
-	for _, sp := range parts {
-		out = append(out, r.marked(sp.Text, ui.Span{Style: sp.Style})...)
-	}
-	return out
-}
-
-// marked 把 text 里的命中铺上底色；有查找栏时顺带给命中编号，当前那个用深一点的底。
-func (r mdView) marked(text string, base ui.Span) []ui.Span {
-	c := ui.Current()
-	p := colors(r.themeOf(c))
-	if r.find == nil {
-		return markSpans(text, markRanges(text, r.words), base, p.mark)
-	}
-	marks := markRanges(text, r.find.words())
-	out := markSpans(text, marks, base, p.mark)
-	for i := range marks {
-		// markSpans 的结果里命中的段在奇数位置
-		if r.find.total == r.find.cur {
-			out[2*i+1].Style = mygostyle.Of(out[2*i+1].Style, mygostyle.Background(p.markOn))
-		}
-		r.find.total++
-	}
-	return out
+	return discMentionSpans(in.text, base, r.mentions)
 }
 
 func webURL(u string) bool {
