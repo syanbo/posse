@@ -288,6 +288,9 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 	} else {
 		claimIn.Note = store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "note", Body: roundNote(t.ID, x.ID), CreatedAt: claimAt}
 	}
+	// 先推进 lastRoundAt 再写入本轮待投递消息：若并发的 deliver 在 claimExecution 后立即取走消息，
+	// 其快照到的 prevRoundAt 必须是本轮 claimAt，否则 150ms 复核会误判跨轮并静默吞掉提交回车。
+	s.noteRoundStart(claimAt)
 	_, ok, err := d.claimExecution(claimIn)
 	if err != nil {
 		log.Printf("discussion %s: claim %s: %v", x.Discussion, x.ID, err)
@@ -298,7 +301,6 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 	}
 	claimed = true
 	finish(true)
-	s.noteRoundStart(claimAt)
 	d.recordTraceStartWithFallback(x.ID, t.Worker, true, m.Agent, m.NativeSessionID, m.NativeTranscriptPath)
 	d.taskNotify()
 	go d.deliver(t.Worker)
