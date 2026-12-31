@@ -15,8 +15,8 @@ env:
   MAC_ONLY_PKG_REGEX: '^posse/(cmd/posse|internal/(app|daemon|battery|cli|desk|deskclient|devicemedia|media|sandbox|spawn)|plugins/ios(/.*)?|plugins/android/internal/androidvideo|mobile/packages/posse_quic/go)$'
 
 jobs:
-  # 2 台 Ubuntu（秒启、4 核）+ 2 台 macOS（单机 3 进程分片吃满 3 核）：
-  # 既把 macOS 并发压到 2 台减少排队，又保留 100% macOS 编译与平台测试覆盖。
+  # 3 台 Ubuntu（秒启、4 核：go-linux + mobile 2 分片）+ 2 台错池 macOS（macos-latest + macos-15，各单机 3 进程分片）：
+  # 避免 2 个 Mac job 争抢同一紧缺 Runner 池排队，同时保留 100% macOS 与移动端覆盖。
   go-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -56,7 +56,8 @@ jobs:
       - run: bash scripts/go-test-sharded.sh ./internal/app 3 15m
 
   go-mac:
-    runs-on: macos-latest
+    # 使用 macos-15 与 go-app（macos-latest）错开 Runner 池，避免 2 台 Mac 互抢槽位排队
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -80,9 +81,13 @@ jobs:
       - run: go tool mygo i18n check
 
   mobile:
-    # 使用 4 核 Linux Runner 运行分析与单测，既提速又不占用 macOS 并发名额
+    # 拆为 2 台 4 核 Ubuntu 并行跑单测（shard 1 兼跑 flutter analyze），既秒启又能压到 ~2.5 分钟
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     defaults:
       run:
         working-directory: mobile
@@ -102,5 +107,10 @@ jobs:
       - run: flutter pub get
       - run: flutter pub get
         working-directory: mobile/packages/posse_quic
-      - run: flutter analyze
-      - run: flutter test
+      - if: matrix.shard == 1
+        run: flutter analyze
+      - name: Run flutter test shard ${{ matrix.shard }}/2
+        run: |
+          mapfile -t files < <(find test -name '*_test.dart' | LC_ALL=C sort | awk -v s="${{ matrix.shard }}" '(NR - 1) % 2 == (s - 1)')
+          echo "Running ${#files[@]} test files in shard ${{ matrix.shard }}/2"
+          flutter test "${files[@]}"
