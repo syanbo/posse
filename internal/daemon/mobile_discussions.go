@@ -341,16 +341,17 @@ func (d *Daemon) mobileDiscAttachmentFile(discussion, message, queueID, recalled
 			return nil, store.Attachment{}, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
 		}
 		atts = msg.Attachments
-	case strings.TrimSpace(queueID) != "":
-		q, qerr := d.store.DiscQueuedMessage(strings.TrimSpace(queueID))
-		if qerr != nil || q.Discussion != disc.Key || q.State != store.DiscQueueStateQueued {
-			return nil, store.Attachment{}, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
-		}
-		atts = q.Attachments
 	case strings.TrimSpace(recalledToken) != "":
+		// 优先匹配 recalledToken：召回响应同时含原 id 与 recalledToken，客户端双传时不误落入 queued 分支。
 		q, qerr := d.store.DiscQueuedMessageByRecallToken(disc.Key, strings.TrimSpace(recalledToken))
 		if qerr != nil || q.Discussion != disc.Key || q.State != store.DiscQueueStateRecalled ||
 			q.RecalledAt == nil || discQueueNow().Sub(*q.RecalledAt) > store.DiscQueueRecallTTL {
+			return nil, store.Attachment{}, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
+		}
+		atts = q.Attachments
+	case strings.TrimSpace(queueID) != "":
+		q, qerr := d.store.DiscQueuedMessage(strings.TrimSpace(queueID))
+		if qerr != nil || q.Discussion != disc.Key || q.State != store.DiscQueueStateQueued {
 			return nil, store.Attachment{}, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
 		}
 		atts = q.Attachments

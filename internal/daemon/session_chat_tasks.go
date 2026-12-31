@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -63,10 +64,12 @@ func (d *Daemon) scanSessionChatTasksCached(ctx context.Context, s *session, hin
 		tpath = history.TranscriptPathIn(d.agentDataHome(), ag, sid, "")
 	}
 	lastOut := s.LastOutput()
+	stamp := chatContextStamp(tpath)
 	now := time.Now()
 
 	if ag == s.taskScanAgent && sid == s.taskScanSID && tpath == s.taskScanPath &&
-		!s.taskScanAt.IsZero() && lastOut.Equal(s.taskScanLastOut) && now.Sub(s.taskScanAt) < sessionTaskScanTTL {
+		stamp == s.taskScanStamp && !s.taskScanAt.IsZero() &&
+		lastOut.Equal(s.taskScanLastOut) && now.Sub(s.taskScanAt) < sessionTaskScanTTL {
 		return ag, sid, slices.Clone(s.taskScanSnapshot)
 	}
 
@@ -82,6 +85,7 @@ func (d *Daemon) scanSessionChatTasksCached(ctx context.Context, s *session, hin
 	s.taskScanAgent = ag
 	s.taskScanSID = sid
 	s.taskScanPath = tpath
+	s.taskScanStamp = stamp
 	s.taskScanLastOut = lastOut
 	s.taskScanAt = now
 	s.taskScanSnapshot = snap
@@ -104,8 +108,10 @@ func (d *Daemon) sessionChatTodos(ctx context.Context, s *session) []history.Tod
 		return nil
 	}
 	lastOut := s.LastOutput()
+	stamp := chatContextStamp(tpath)
 	now := time.Now()
-	if tpath == s.todoScanPath && !s.todoScanAt.IsZero() && lastOut.Equal(s.todoScanLastOut) && now.Sub(s.todoScanAt) < sessionTaskScanTTL {
+	if tpath == s.todoScanPath && stamp == s.todoScanStamp && !s.todoScanAt.IsZero() &&
+		lastOut.Equal(s.todoScanLastOut) && now.Sub(s.todoScanAt) < sessionTaskScanTTL {
 		return slices.Clone(s.todoScanCache)
 	}
 	var todos []history.TodoItem
@@ -115,6 +121,7 @@ func (d *Daemon) sessionChatTodos(ctx context.Context, s *session) []history.Tod
 		}
 	}
 	s.todoScanPath = tpath
+	s.todoScanStamp = stamp
 	s.todoScanLastOut = lastOut
 	s.todoScanAt = now
 	s.todoScanCache = todos
@@ -149,8 +156,20 @@ func (d *Daemon) memberContextBrief(ctx context.Context, m store.Member, s *sess
 		}
 		resolvedPath := cmp.Or(tpath, history.TranscriptPathIn(d.agentDataHome(), ag, sid, s.Agent().TranscriptPath))
 		lastOut := s.LastOutput()
+		stamp := chatContextStamp(resolvedPath)
+		if ag == "grok" {
+			if gStamp := history.GrokSessionDBStamp(d.agentDataHome(), sid, resolvedPath); gStamp != "" {
+				stamp = stamp + "|grok:" + gStamp
+			}
+		}
+		if ag == "antigravity" {
+			if memBD, memOK := s.antigravityReportedContext(sid); memOK {
+				stamp = fmt.Sprintf("%s|agy:%d:%d:%d", stamp, memBD.Used, memBD.Window, memBD.Percent())
+			}
+		}
 		now := time.Now()
-		if resolvedPath == s.ctxBriefPath && !s.ctxBriefAt.IsZero() && lastOut.Equal(s.ctxBriefLastOut) && now.Sub(s.ctxBriefAt) < sessionTaskScanTTL {
+		if resolvedPath == s.ctxBriefPath && stamp == s.ctxBriefStamp && !s.ctxBriefAt.IsZero() &&
+			lastOut.Equal(s.ctxBriefLastOut) && now.Sub(s.ctxBriefAt) < sessionTaskScanTTL {
 			return cloneContextBrief(s.ctxBriefCache)
 		}
 		if model == "" && resolvedPath != "" {
@@ -160,6 +179,7 @@ func (d *Daemon) memberContextBrief(ctx context.Context, m store.Member, s *sess
 		}
 		brief := d.readLightweightContextBrief(ag, sid, resolvedPath, model, s)
 		s.ctxBriefPath = resolvedPath
+		s.ctxBriefStamp = stamp
 		s.ctxBriefLastOut = lastOut
 		s.ctxBriefAt = now
 		s.ctxBriefCache = brief

@@ -273,7 +273,7 @@ func (s *Store) LarkBindingsByDiscussion(discKey string) ([]LarkBinding, error) 
 func (s *Store) queryLarkBindings(where string, args ...any) ([]LarkBinding, error) {
 	rows, err := s.reader().Query(`
 		SELECT `+larkBindingCols+`
-		FROM lark_bindings `+where+` ORDER BY updated_at DESC`, args...)
+		FROM lark_bindings `+where+` ORDER BY updated_at DESC, rowid DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

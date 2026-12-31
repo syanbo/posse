@@ -1113,7 +1113,7 @@ func (s *Store) SetArchived(key string, archived bool, at time.Time) error {
 				return err
 			}
 			if n == 0 {
-				if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state='queued'`, key).Scan(&n); err != nil {
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state IN ('queued','promoting')`, key).Scan(&n); err != nil {
 					return err
 				}
 			}
@@ -1263,15 +1263,15 @@ func memberBusy(tx querier, memberID string) (bool, error) {
 	return n > 0, err
 }
 
-// RemoveMember 移除成员：有进行中或排队的请求时拒绝。保留历史署名，解开 worker 绑定，同步清理归属该成员的预发送队列项，
-// 返回原来绑定的任务和终端，由调用方关掉。
+// RemoveMember 移除成员：有进行中、排队请求或未发预发送草稿时拒绝。保留历史署名，解开 worker 绑定，返回原来绑定的任务和终端，由调用方关掉。
 func (s *Store) RemoveMember(id string, at time.Time) (Member, error) {
-	old, _, err := s.RemoveMemberWithCleanup(id, at)
+	old, _, err := s.RemoveMemberWithCleanup(id, false, at)
 	return old, err
 }
 
-// RemoveMemberWithCleanup 同 RemoveMember，并额外返回可从磁盘安全删除的未引用附件 ID 集合。
-func (s *Store) RemoveMemberWithCleanup(id string, at time.Time) (old Member, cleanupAttIDs []string, err error) {
+// RemoveMemberWithCleanup 移除成员并返回可从磁盘安全删除的未引用附件 ID 集合：
+// force=false 时若成员存在未发预发送草稿返回 ErrBusyMember；force=true 时同步清理该成员的预发送队列项并在队列变空时复位 queue_paused=0。
+func (s *Store) RemoveMemberWithCleanup(id string, force bool, at time.Time) (old Member, cleanupAttIDs []string, err error) {
 	err = s.withTx(func(tx *sql.Tx) error {
 		var err error
 		if old, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, id)); err != nil {
@@ -1287,6 +1287,15 @@ func (s *Store) RemoveMemberWithCleanup(id string, at time.Time) (old Member, cl
 			return err
 		} else if busy {
 			return ErrBusyMember
+		}
+		if !force {
+			hasQueued, qerr := hasQueuedMessagesForMembersTx(tx, old.Discussion, []Member{old})
+			if qerr != nil {
+				return qerr
+			}
+			if hasQueued {
+				return ErrBusyMember
+			}
 		}
 		if cleanupAttIDs, err = deleteMemberQueuedMessagesTx(tx, old.Discussion, old); err != nil {
 			return err
@@ -1782,16 +1791,17 @@ func (s *Store) RestartDiscussionSessions(discKey string, memberIDs []string, fo
 
 // PostInput 是用户发一条消息。Target 或 Targets 不为空时同一事务里为每个目标各排一轮执行。
 type PostInput struct {
-	Discussion  string
-	ClientID    string // 客户端请求 ID：重复发送返回第一次的结果
-	Body        string
-	Quote       string
-	Target      string
-	Targets     []string
-	Attachments []Attachment
-	Card        *ExternalCard // 外部平台只读结构化卡片快照
-	At          time.Time
-	ExecID      string
+	Discussion          string
+	ClientID            string // 客户端请求 ID：重复发送返回第一次的结果
+	Body                string
+	Quote               string
+	Target              string
+	Targets             []string
+	Attachments         []Attachment
+	RecalledAttachments []RecalledAttachmentRef // 可选：事务内原子复核召回租约仍存活且未过期，杜绝跨事务 TOCTOU
+	Card                *ExternalCard           // 外部平台只读结构化卡片快照
+	At                  time.Time
+	ExecID              string
 	// 局域网协作：发言的人（指纹，空是房主本机的用户）、他的名字和成员代际，@ 的人（只提醒）
 	Author     string
 	AuthorName string
@@ -1868,6 +1878,15 @@ func postMessageMultiTx(tx *sql.Tx, in PostInput) (msg DiscMessage, execs []Exec
 	}
 	if err := activeDiscussion(tx, in.Discussion); err != nil {
 		return msg, execs, dup, err
+	}
+	if len(in.RecalledAttachments) > 0 {
+		at := in.At
+		if at.IsZero() {
+			at = time.Now()
+		}
+		if err := verifyRecalledAttachmentsTx(tx, in.Discussion, in.RecalledAttachments, at); err != nil {
+			return msg, execs, dup, err
+		}
 	}
 	d, err := scanDiscussion(tx.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, in.Discussion))
 	if err != nil {

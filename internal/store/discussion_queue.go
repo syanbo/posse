@@ -2,6 +2,7 @@ package store
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -14,19 +15,21 @@ import (
 )
 
 const (
-	DiscQueueStateQueued   = "queued"
-	DiscQueueStateRecalled = "recalled"
+	DiscQueueStateQueued    = "queued"
+	DiscQueueStatePromoting = "promoting"
+	DiscQueueStateRecalled  = "recalled"
+	DiscQueueStatePromoted  = "promoted"
 
 	// DiscQueuePauseUserStop 表示房主主动停止当前轮次时自动暂停本讨论预发送队列。
 	DiscQueuePauseUserStop = "user_stop"
 	// DiscQueuePauseSendFailed 表示调度器自动提升预发送项失败时暂停队列并保留原条目。
 	DiscQueuePauseSendFailed = "send_failed"
 
-	// DiscQueueRecallTTL 是召回附件原地复用租约的有效期（24 小时）。
+	// DiscQueueRecallTTL 是召回附件原地复用租约与已提升幂等键墓碑的有效期（24 小时）。
 	DiscQueueRecallTTL = 24 * time.Hour
 )
 
-// DiscQueuedMessage 是讨论尚未落入 disc_messages 的持久化预发送队列项（含 24h 召回租约状态）。
+// DiscQueuedMessage 是讨论尚未落入 disc_messages 的持久化预发送队列项（含 24h 召回租约与幂等墓碑状态）。
 type DiscQueuedMessage struct {
 	ID            string       `json:"id"`
 	Discussion    string       `json:"discussion"`
@@ -51,14 +54,15 @@ type RecalledAttachmentRef struct {
 
 // EnqueueDiscMessageInput 描述写入 disc_queued_messages 的纯数据入参（附件文件须在事务外先落盘）。
 type EnqueueDiscMessageInput struct {
-	Discussion  string
-	ClientID    string
-	Target      string
-	Body        string
-	Quote       string
-	Attachments []Attachment
-	SyncToLark  bool
-	At          time.Time
+	Discussion          string
+	ClientID            string
+	Target              string
+	Body                string
+	Quote               string
+	Attachments         []Attachment
+	RecalledAttachments []RecalledAttachmentRef // 可选：事务内原子复核召回租约仍存活且未过期
+	SyncToLark          bool
+	At                  time.Time
 }
 
 // PromoteDiscQueuedInput 描述原子弹出预发送项并提升为正式消息的入参。
@@ -66,8 +70,9 @@ type PromoteDiscQueuedInput struct {
 	Discussion      string
 	QueueID         string
 	ResolvedTarget  string // 队列项 target 为空时回退使用的默认目标成员 ID
-	FrontOfQueue    bool   // true 时将生成执行的 QueueOrder 置于成员当前 queued 最小值之前
+	FrontOfQueue    bool   // true 时将生成执行的 QueueOrder 置于成员当前 pending 最小值之前
 	RequireUnpaused bool   // true 时在事务内要求 discussions.queue_paused == 0，防止与软停竞态抢跑
+	FromPromoting   bool   // true 时要求目标条目处于 sendNow 预占态 state='promoting'
 	At              time.Time
 }
 
@@ -120,7 +125,8 @@ func discQueuePromotedClientID(queueID string) string {
 	return "discq-" + queueID
 }
 
-// EnqueueDiscMessage 纯 SQL 写入预发送队列项，支持同讨论内非空 client_id 幂等去重，并推进讨论版本号。
+// EnqueueDiscMessage 纯 SQL 写入预发送队列项，支持同讨论内非空 client_id 幂等去重（含 queued/promoting/promoted），
+// 事务内原子复核 recalledAttachments 租约有效性，并推进讨论版本号。
 func (s *Store) EnqueueDiscMessage(in EnqueueDiscMessageInput) (item DiscQueuedMessage, dup bool, err error) {
 	err = s.withTx(func(tx *sql.Tx) error {
 		clientID := strings.TrimSpace(in.ClientID)
@@ -130,7 +136,7 @@ func (s *Store) EnqueueDiscMessage(in EnqueueDiscMessageInput) (item DiscQueuedM
 				in.Discussion, clientID,
 			))
 			if qerr == nil {
-				if old.State == DiscQueueStateQueued {
+				if old.State == DiscQueueStateQueued || old.State == DiscQueueStatePromoting || old.State == DiscQueueStatePromoted {
 					item, dup = old, true
 					return nil
 				}
@@ -142,6 +148,15 @@ func (s *Store) EnqueueDiscMessage(in EnqueueDiscMessageInput) (item DiscQueuedM
 		}
 		if err := activeDiscussion(tx, in.Discussion); err != nil {
 			return err
+		}
+		at := in.At
+		if at.IsZero() {
+			at = time.Now()
+		}
+		if len(in.RecalledAttachments) > 0 {
+			if err := verifyRecalledAttachmentsTx(tx, in.Discussion, in.RecalledAttachments, at); err != nil {
+				return err
+			}
 		}
 		if in.Quote != "" {
 			var n int
@@ -163,12 +178,8 @@ func (s *Store) EnqueueDiscMessage(in EnqueueDiscMessageInput) (item DiscQueuedM
 			}
 		}
 		var nextSort int64
-		if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM disc_queued_messages WHERE discussion=? AND state='queued'`, in.Discussion).Scan(&nextSort); err != nil {
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM disc_queued_messages WHERE discussion=? AND state IN ('queued','promoting')`, in.Discussion).Scan(&nextSort); err != nil {
 			return err
-		}
-		at := in.At
-		if at.IsZero() {
-			at = time.Now()
 		}
 		attsJSON := "[]"
 		if len(in.Attachments) > 0 {
@@ -206,6 +217,32 @@ func (s *Store) ListQueuedDiscMessages(discussion string) ([]DiscQueuedMessage, 
 	)
 }
 
+// DiscQueueSnapshot 在同一只读快照事务中同步读取讨论的排队列表与最新暂停状态，消除并发提升带来的瞬态撕裂。
+func (s *Store) DiscQueueSnapshot(ctx context.Context, discussion string) (drafts []DiscQueuedMessage, paused bool, reason, pauseErr string, err error) {
+	rtx, err := s.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, "", "", err
+	}
+	defer rtx.Rollback()
+
+	var pausedInt int
+	if err := rtx.QueryRowContext(ctx, `SELECT queue_paused, queue_pause_reason, queue_pause_error FROM discussions WHERE key=?`, discussion).
+		Scan(&pausedInt, &reason, &pauseErr); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, "", "", ErrNotFound
+		}
+		return nil, false, "", "", err
+	}
+	drafts, err = collectContext(ctx, rtx, scanDiscQueuedMessage,
+		`SELECT `+discQueueCols+` FROM disc_queued_messages WHERE discussion=? AND state='queued' ORDER BY sort_order ASC, created_at ASC, rowid ASC`,
+		discussion,
+	)
+	if err != nil {
+		return nil, false, "", "", err
+	}
+	return drafts, pausedInt != 0, reason, pauseErr, nil
+}
+
 // DiscQueuedMessage 按 ID 读取一条预发送记录（不限 state）。
 func (s *Store) DiscQueuedMessage(id string) (DiscQueuedMessage, error) {
 	return scanDiscQueuedMessage(s.reader().QueryRow(`SELECT `+discQueueCols+` FROM disc_queued_messages WHERE id=?`, id))
@@ -234,8 +271,13 @@ func (s *Store) DiscQueuedMessageByRecallToken(discussion, token string) (DiscQu
 	))
 }
 
+// DefaultQueueTargetMemberID 返回讨论下空 target 预发送项唯一归属的默认成员 ID，与 defaultDirectBotTarget 口径严格一致。
+func (s *Store) DefaultQueueTargetMemberID(discussion string) (string, error) {
+	return defaultEmptyTargetMemberIDTx(s.reader(), discussion)
+}
+
 // EarliestQueuedDiscMessageForMember 返回指定成员在某讨论下最早的一条 queued 预发送项。
-// includeEmptyTarget 为 true 时同时匹配 target=” 的默认路由条目（单机器人直聊或单活跃成员会话）。
+// includeEmptyTarget 为 true 时同时匹配 target=” 的默认路由条目（仅限默认成员）。
 func (s *Store) EarliestQueuedDiscMessageForMember(discussion, memberID string, includeEmptyTarget bool) (DiscQueuedMessage, error) {
 	if includeEmptyTarget {
 		return scanDiscQueuedMessage(s.reader().QueryRow(
@@ -249,8 +291,95 @@ func (s *Store) EarliestQueuedDiscMessageForMember(discussion, memberID string, 
 	))
 }
 
+// BeginPromoteDiscQueuedMessage 在 sendNow 停止前序轮次前，将 queued 项原子 CAS 预占为 state='promoting'，
+// 防止停前序耗时窗口内被并发 recall/remove 或重复 sendNow 抢走同一草稿。
+func (s *Store) BeginPromoteDiscQueuedMessage(discussion, id string) (DiscQueuedMessage, error) {
+	var out DiscQueuedMessage
+	err := s.withTx(func(tx *sql.Tx) error {
+		if err := activeDiscussion(tx, discussion); err != nil {
+			return err
+		}
+		q, qerr := scanDiscQueuedMessage(tx.QueryRow(
+			`SELECT `+discQueueCols+` FROM disc_queued_messages WHERE id=? AND discussion=?`,
+			id, discussion,
+		))
+		if errors.Is(qerr, ErrNotFound) {
+			var promoted int
+			if tx.QueryRow(`SELECT 1 FROM disc_messages WHERE discussion=? AND client_id=? LIMIT 1`, discussion, discQueuePromotedClientID(id)).Scan(&promoted) == nil && promoted == 1 {
+				return fmt.Errorf("%w: queued message already promoted", ErrConflict)
+			}
+			return ErrNotFound
+		}
+		if qerr != nil {
+			return qerr
+		}
+		if q.State != DiscQueueStateQueued {
+			return fmt.Errorf("%w: queued message is %s", ErrConflict, q.State)
+		}
+		res, uerr := tx.Exec(`UPDATE disc_queued_messages SET state=? WHERE id=? AND discussion=? AND state='queued'`, DiscQueueStatePromoting, id, discussion)
+		if uerr != nil {
+			return uerr
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("%w: queued message state changed", ErrConflict)
+		}
+		q.State = DiscQueueStatePromoting
+		out = q
+		return nil
+	})
+	return out, err
+}
+
+// AbortPromoteDiscQueuedMessage 在 sendNow 停前序失败或中止时将预占的 promoting 项回滚回 queued。
+func (s *Store) AbortPromoteDiscQueuedMessage(discussion, id string) error {
+	return s.withTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE disc_queued_messages SET state=? WHERE id=? AND discussion=? AND state=?`,
+			DiscQueueStateQueued, id, discussion, DiscQueueStatePromoting)
+		return err
+	})
+}
+
+// RecoverPromotingDiscQueuedMessages 在常驻进程启动对账时自愈因异常退出残留的 state='promoting' 草稿，
+// 将其回滚回 queued，防止草稿永久卡死在不可见状态。
+func (s *Store) RecoverPromotingDiscQueuedMessages() (int64, error) {
+	var recovered int64
+	err := s.withTx(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT DISTINCT discussion FROM disc_queued_messages WHERE state=?`, DiscQueueStatePromoting)
+		if err != nil {
+			return err
+		}
+		var discs []string
+		for rows.Next() {
+			var k string
+			if serr := rows.Scan(&k); serr != nil {
+				rows.Close()
+				return serr
+			}
+			discs = append(discs, k)
+		}
+		if rerr := rows.Err(); rerr != nil {
+			rows.Close()
+			return rerr
+		}
+		rows.Close()
+		if len(discs) == 0 {
+			return nil
+		}
+		res, err := tx.Exec(`UPDATE disc_queued_messages SET state=? WHERE state=?`, DiscQueueStateQueued, DiscQueueStatePromoting)
+		if err != nil {
+			return err
+		}
+		recovered, _ = res.RowsAffected()
+		for _, k := range discs {
+			_, _ = bump(tx, k)
+		}
+		return nil
+	})
+	return recovered, err
+}
+
 // RecallDiscQueuedMessage 原子将 queued 项转为 state='recalled' 并签发 24h 召回令牌；
-// 若已被调度器或 sendNow 提升为正式消息（或已非 queued），返回 ErrConflict。
+// 若已被调度器或 sendNow 预占/提升为正式消息（或已非 queued），返回 ErrConflict。
 func (s *Store) RecallDiscQueuedMessage(discussion, id string, at time.Time) (DiscQueuedMessage, error) {
 	var out DiscQueuedMessage
 	err := s.withTx(func(tx *sql.Tx) error {
@@ -415,6 +544,7 @@ func (s *Store) ResumeDiscQueue(discussion string) error {
 
 // PromoteDiscQueuedMessage 在单个纯 SQL 写事务内校验并弹出指定预发送项，
 // 调用 postMessageMultiTx 写入正式消息与初始执行（带不可合并 "discq-" 前缀与可选置顶 QueueOrder）。
+// 带非空 client_id 的项转为 state='promoted' 墓碑（清空 attachments_json，沿用 24h TTL 回收）以保障提升后弱网重试幂等；
 // 若弹出后队列仍有余项则保留原本的 queue_paused 状态，仅当队列变空时清零 queue_paused。
 func (s *Store) PromoteDiscQueuedMessage(in PromoteDiscQueuedInput) (PromoteDiscQueuedResult, error) {
 	var res PromoteDiscQueuedResult
@@ -443,20 +573,34 @@ func (s *Store) PromoteDiscQueuedMessage(in PromoteDiscQueuedInput) (PromoteDisc
 		if qerr != nil {
 			return qerr
 		}
-		if q.State != DiscQueueStateQueued {
+		wantState := DiscQueueStateQueued
+		if in.FromPromoting {
+			wantState = DiscQueueStatePromoting
+		}
+		if q.State != wantState {
 			return fmt.Errorf("%w: queued message is %s", ErrConflict, q.State)
-		}
-		// 先删除当前队列行再调用 postMessageMultiTx，确保 frontMemberQueueOrderTx 计算剩余草稿最小时间时不包含本条。
-		delRes, derr := tx.Exec(`DELETE FROM disc_queued_messages WHERE id=? AND discussion=? AND state='queued'`, q.ID, in.Discussion)
-		if derr != nil {
-			return derr
-		}
-		if n, _ := delRes.RowsAffected(); n == 0 {
-			return fmt.Errorf("%w: queued message already promoted", ErrConflict)
 		}
 		at := in.At
 		if at.IsZero() {
 			at = time.Now()
+		}
+		// 先将当前行置为 promoted（带 client_id 留作 24h 幂等墓碑）或删除（无 client_id），
+		// 确保后续 frontMemberQueueOrderTx 计算剩余 queued 草稿最小时间时不包含本条。
+		var chgRes sql.Result
+		var chgErr error
+		if q.ClientID != "" {
+			chgRes, chgErr = tx.Exec(
+				`UPDATE disc_queued_messages SET state=?, attachments_json='[]', recalled_token='', recalled_at=? WHERE id=? AND discussion=? AND state=?`,
+				DiscQueueStatePromoted, ms(at), q.ID, in.Discussion, wantState,
+			)
+		} else {
+			chgRes, chgErr = tx.Exec(`DELETE FROM disc_queued_messages WHERE id=? AND discussion=? AND state=?`, q.ID, in.Discussion, wantState)
+		}
+		if chgErr != nil {
+			return chgErr
+		}
+		if n, _ := chgRes.RowsAffected(); n == 0 {
+			return fmt.Errorf("%w: queued message already promoted", ErrConflict)
 		}
 		target := cmp.Or(strings.TrimSpace(q.Target), strings.TrimSpace(in.ResolvedTarget))
 		msg, execs, _, perr := postMessageMultiTx(tx, PostInput{
@@ -473,7 +617,7 @@ func (s *Store) PromoteDiscQueuedMessage(in PromoteDiscQueuedInput) (PromoteDisc
 			return perr
 		}
 		var remaining int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state='queued'`, in.Discussion).Scan(&remaining); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state IN ('queued','promoting')`, in.Discussion).Scan(&remaining); err != nil {
 			return err
 		}
 		paused := d.QueuePaused
@@ -496,8 +640,17 @@ func (s *Store) PromoteDiscQueuedMessage(in PromoteDiscQueuedInput) (PromoteDisc
 	return res, err
 }
 
-// LookupRecalledAttachments 校验并返回仍处于 24h 租约期内的召回附件元数据快照（纯只读查询，在事务外调用）。
+// LookupRecalledAttachments 校验并返回仍处于 24h 租约期内的召回附件元数据快照（纯只读查询，在事务外做磁盘复核使用）。
 func (s *Store) LookupRecalledAttachments(discussion string, refs []RecalledAttachmentRef, now time.Time) ([]Attachment, error) {
+	return lookupRecalledAttachmentsQuerier(s.reader(), discussion, refs, now)
+}
+
+func verifyRecalledAttachmentsTx(tx querier, discussion string, refs []RecalledAttachmentRef, now time.Time) error {
+	_, err := lookupRecalledAttachmentsQuerier(tx, discussion, refs, now)
+	return err
+}
+
+func lookupRecalledAttachmentsQuerier(q querier, discussion string, refs []RecalledAttachmentRef, now time.Time) ([]Attachment, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
@@ -513,19 +666,22 @@ func (s *Store) LookupRecalledAttachments(discussion string, refs []RecalledAtta
 		if tok == "" || attID == "" {
 			return nil, fmt.Errorf("%w: invalid recalled attachment reference", ErrNotFound)
 		}
-		q, ok := byToken[tok]
+		rec, ok := byToken[tok]
 		if !ok {
 			var err error
-			q, err = s.DiscQueuedMessageByRecallToken(discussion, tok)
+			rec, err = scanDiscQueuedMessage(q.QueryRow(
+				`SELECT `+discQueueCols+` FROM disc_queued_messages WHERE discussion=? AND state='recalled' AND recalled_token=?`,
+				discussion, tok,
+			))
 			if err != nil {
 				return nil, err
 			}
-			if q.RecalledAt == nil || now.Sub(*q.RecalledAt) > DiscQueueRecallTTL {
+			if rec.RecalledAt == nil || now.Sub(*rec.RecalledAt) > DiscQueueRecallTTL {
 				return nil, fmt.Errorf("%w: recalled attachment lease expired", ErrNotFound)
 			}
-			byToken[tok] = q
+			byToken[tok] = rec
 		}
-		idx := slices.IndexFunc(q.Attachments, func(a Attachment) bool { return a.ID == attID })
+		idx := slices.IndexFunc(rec.Attachments, func(a Attachment) bool { return a.ID == attID })
 		if idx < 0 {
 			return nil, fmt.Errorf("%w: recalled attachment %s not found", ErrNotFound, attID)
 		}
@@ -533,18 +689,18 @@ func (s *Store) LookupRecalledAttachments(discussion string, refs []RecalledAtta
 			continue
 		}
 		seenAtt[attID] = true
-		out = append(out, q.Attachments[idx])
+		out = append(out, rec.Attachments[idx])
 	}
 	return out, nil
 }
 
-// PurgeExpiredRecalledDiscMessages 清理早于 cutoff 的过期召回草稿行，
+// PurgeExpiredRecalledDiscMessages 清理早于 cutoff 的过期召回租约行与已提升幂等墓碑行，
 // 按讨论返回可从磁盘安全删除的未引用附件 ID 列表。
 func (s *Store) PurgeExpiredRecalledDiscMessages(cutoff time.Time) (map[string][]string, error) {
 	var cleanup map[string][]string
 	err := s.withTx(func(tx *sql.Tx) error {
 		expired, qerr := collect(tx, scanDiscQueuedMessage,
-			`SELECT `+discQueueCols+` FROM disc_queued_messages WHERE state='recalled' AND recalled_at > 0 AND recalled_at < ?`,
+			`SELECT `+discQueueCols+` FROM disc_queued_messages WHERE state IN ('recalled','promoted') AND recalled_at > 0 AND recalled_at < ?`,
 			ms(cutoff),
 		)
 		if qerr != nil || len(expired) == 0 {
@@ -552,7 +708,7 @@ func (s *Store) PurgeExpiredRecalledDiscMessages(cutoff time.Time) (map[string][
 		}
 		byDisc := map[string][]string{}
 		for _, q := range expired {
-			if _, derr := tx.Exec(`DELETE FROM disc_queued_messages WHERE id=? AND state='recalled'`, q.ID); derr != nil {
+			if _, derr := tx.Exec(`DELETE FROM disc_queued_messages WHERE id=? AND state IN ('recalled','promoted')`, q.ID); derr != nil {
 				return derr
 			}
 			for _, a := range q.Attachments {
@@ -578,7 +734,7 @@ func (s *Store) PurgeExpiredRecalledDiscMessages(cutoff time.Time) (map[string][
 	return cleanup, err
 }
 
-// ReferencedAttachmentIDs 返回指定讨论中仍被正式消息或预发送/召回草稿引用的全部附件 ID 集合，供启动孤儿清扫使用。
+// ReferencedAttachmentIDs 返回指定讨论中仍被正式消息或预发送/召回草稿引用的全部附件 ID 集合，供启动孤儿清扫与删盘前复核使用。
 func (s *Store) ReferencedAttachmentIDs(discussion string) (map[string]bool, error) {
 	return referencedAttachmentIDsQuerier(s.reader(), discussion)
 }
@@ -588,14 +744,14 @@ func (s *Store) ReferencedAttachmentIDs(discussion string) (map[string]bool, err
 func frontMemberQueueOrderTx(tx querier, discKey, memberID string, nowMS int64) (int64, error) {
 	var minExec sql.NullInt64
 	if err := tx.QueryRow(
-		`SELECT MIN(CASE WHEN queue_order > 0 THEN queue_order ELSE created_at END) FROM disc_executions WHERE member=? AND state='queued'`,
+		`SELECT MIN(CASE WHEN queue_order > 0 THEN queue_order ELSE created_at END) FROM disc_executions WHERE member=? AND state IN ('queued','held','blocked')`,
 		memberID,
 	).Scan(&minExec); err != nil {
 		return 0, err
 	}
 	var minDraft sql.NullInt64
 	if err := tx.QueryRow(
-		`SELECT MIN(created_at) FROM disc_queued_messages WHERE discussion=? AND state='queued'`,
+		`SELECT MIN(created_at) FROM disc_queued_messages WHERE discussion=? AND state IN ('queued','promoting')`,
 		discKey,
 	).Scan(&minDraft); err != nil {
 		return 0, err
@@ -608,9 +764,9 @@ func frontMemberQueueOrderTx(tx querier, discKey, memberID string, nowMS int64) 
 		minVal = minDraft.Int64
 	}
 	if minVal <= 1 {
-		// 极罕见：若已有 queued 执行的 queue_order 已触底为 1，顺延已有项后再把置顶项放到 1，保证始终 > 0 且最先执行。
+		// 极罕见：若已有 pending 执行的 queue_order 已触底为 1，顺延已有项后再把置顶项放到 1，保证始终 > 0 且最先执行。
 		if _, err := tx.Exec(
-			`UPDATE disc_executions SET queue_order = CASE WHEN queue_order > 0 THEN queue_order + 1 ELSE created_at + 1 END WHERE member=? AND state='queued'`,
+			`UPDATE disc_executions SET queue_order = CASE WHEN queue_order > 0 THEN queue_order + 1 ELSE created_at + 1 END WHERE member=? AND state IN ('queued','held','blocked')`,
 			memberID,
 		); err != nil {
 			return 0, err
@@ -625,7 +781,7 @@ func pauseDiscQueueIfNonEmptyTx(tx querier, discKey, reason string) (bool, error
 		return false, nil
 	}
 	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state='queued'`, discKey).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state IN ('queued','promoting')`, discKey).Scan(&n); err != nil {
 		return false, err
 	}
 	if n == 0 {
@@ -639,7 +795,7 @@ func pauseDiscQueueIfNonEmptyTx(tx querier, discKey, reason string) (bool, error
 
 func clearDiscQueuePausedIfEmptyTx(tx querier, discKey string) error {
 	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state='queued'`, discKey).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state IN ('queued','promoting')`, discKey).Scan(&n); err != nil {
 		return err
 	}
 	if n == 0 {
@@ -649,17 +805,77 @@ func clearDiscQueuePausedIfEmptyTx(tx querier, discKey string) error {
 	return nil
 }
 
-func includesEmptyTargetTx(tx querier, discKey string, targets []Member) (bool, error) {
+// defaultEmptyTargetMemberIDTx 解析讨论下空 target 预发送项唯一归属的默认成员 ID：
+// 1. 1:1 机器人直聊（discussions.bot_id != ”）归属匹配 bot_id 的活跃成员；
+// 2. 绑定飞书会话（含双绑定共享群）归属 lark_bindings(active=1) 按 updated_at DESC 的首个活跃绑定成员；
+// 3. 仅有 1 名活跃成员时归属该成员；其余情况返回空串。
+func defaultEmptyTargetMemberIDTx(q querier, discKey string) (string, error) {
 	var discBot string
-	if err := tx.QueryRow(`SELECT bot_id FROM discussions WHERE key=?`, discKey).Scan(&discBot); err != nil {
-		return false, err
+	if err := q.QueryRow(`SELECT bot_id FROM discussions WHERE key=?`, discKey).Scan(&discBot); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
 	}
+	rows, err := q.Query(`SELECT id, bot_id FROM disc_members WHERE discussion=? AND removed_at IS NULL ORDER BY created_at ASC, rowid ASC`, discKey)
+	if err != nil {
+		return "", err
+	}
+	type activeMember struct {
+		id    string
+		botID string
+	}
+	var active []activeMember
+	activeSet := map[string]bool{}
+	for rows.Next() {
+		var am activeMember
+		if serr := rows.Scan(&am.id, &am.botID); serr != nil {
+			rows.Close()
+			return "", serr
+		}
+		active = append(active, am)
+		activeSet[am.id] = true
+	}
+	if rerr := rows.Err(); rerr != nil {
+		rows.Close()
+		return "", rerr
+	}
+	rows.Close()
+
+	if discBot != "" {
+		for _, am := range active {
+			if am.botID == discBot {
+				return am.id, nil
+			}
+		}
+	}
+	bRows, berr := q.Query(`SELECT member_id FROM lark_bindings WHERE discussion_key=? AND active=1 ORDER BY updated_at DESC, rowid DESC`, discKey)
+	if berr == nil {
+		defer bRows.Close()
+		for bRows.Next() {
+			var mid string
+			if bRows.Scan(&mid) == nil && mid != "" && activeSet[mid] {
+				return mid, nil
+			}
+		}
+	}
+	if len(active) == 1 {
+		return active[0].id, nil
+	}
+	return "", nil
+}
+
+func includesEmptyTargetTx(tx querier, discKey string, targets []Member) (bool, error) {
 	targetSet := make(map[string]bool, len(targets))
 	for _, m := range targets {
 		targetSet[m.ID] = true
-		if discBot != "" && m.BotID == discBot {
-			return true, nil
-		}
+	}
+	defID, err := defaultEmptyTargetMemberIDTx(tx, discKey)
+	if err != nil {
+		return false, err
+	}
+	if defID != "" && targetSet[defID] {
+		return true, nil
 	}
 	rows, err := tx.Query(`SELECT id FROM disc_members WHERE discussion=? AND removed_at IS NULL`, discKey)
 	if err != nil {
@@ -705,7 +921,7 @@ func hasQueuedMessagesForMembersTx(tx querier, discKey string, targets []Member)
 	}
 	var n int
 	if err := tx.QueryRow(
-		`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state='queued' AND target IN (`+strings.Join(holders, ",")+`)`,
+		`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state IN ('queued','promoting') AND target IN (`+strings.Join(holders, ",")+`)`,
 		args...,
 	).Scan(&n); err != nil {
 		return false, err

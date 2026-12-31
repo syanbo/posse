@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"posse/internal/rpc"
+	"posse/internal/store"
 )
 
 var mobileStageLocks sync.Map
@@ -337,13 +338,16 @@ func (d *Daemon) mobileDiscQueueEnqueue(ctx context.Context, device string, raw 
 		}
 		p.ClientID = strings.TrimSpace(p.ClientID)
 		if p.ClientID != "" {
-			if old, e := d.store.DiscQueuedMessageByClientID(disc.Key, p.ClientID); e == nil && old.State == "queued" {
-				d.releaseMobileStages(device, ids, true, false)
-				res, berr := d.buildDiscQueueResult(disc.Key, &old, true)
-				if berr != nil {
-					return nil, berr
+			if old, e := d.store.DiscQueuedMessageByClientID(disc.Key, p.ClientID); e == nil {
+				switch old.State {
+				case store.DiscQueueStateQueued, store.DiscQueueStatePromoting, store.DiscQueueStatePromoted:
+					d.releaseMobileStages(device, ids, true, false)
+					res, berr := d.buildDiscQueueResult(opCtx, disc.Key, &old, true)
+					if berr != nil {
+						return nil, berr
+					}
+					return finish(res)
 				}
-				return finish(res)
 			}
 		}
 		res, err := d.withMobileStages(device, ids, func(atts []discAttachIn) (any, error) {

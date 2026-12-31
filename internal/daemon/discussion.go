@@ -69,8 +69,15 @@ type discState struct {
 	softStop       softStopState
 	promoteHoldMu  sync.Mutex
 	promoteHold    map[string]int
+	attLockMu      sync.Mutex
+	attLocks       map[string]*termLockEntry
 	memberCtxMu    sync.Mutex
 	memberCtxCache map[string]discMemberCtxCache
+}
+
+type pendingAutoTitle struct {
+	disc store.Discussion
+	body string
 }
 
 type discMemberCtxCache struct {
@@ -111,13 +118,15 @@ func (d *Daemon) discKick() {
 
 // dispatchAll 看每个有排队请求的成员能不能开始下一轮。
 func (d *Daemon) dispatchAll() {
+	var autoTitles []pendingAutoTitle
 	d.disc.mu.Lock()
-	defer d.disc.mu.Unlock()
 	if !d.canDispatch() {
+		d.disc.mu.Unlock()
 		return
 	}
 	ms, err := d.store.ActiveMembers()
 	if err != nil {
+		d.disc.mu.Unlock()
 		log.Printf("discussion dispatch: %v", err)
 		return
 	}
@@ -125,12 +134,19 @@ func (d *Daemon) dispatchAll() {
 	for _, m := range ms {
 		// 每个成员前再看一次：这一遍跑的过程中交接可能开始了
 		if !d.canDispatch() {
-			return
+			break
 		}
 		if m.Paused != "" {
 			continue
 		}
-		d.dispatchMember(m)
+		if at := d.dispatchMember(m); at != nil {
+			autoTitles = append(autoTitles, *at)
+		}
+	}
+	d.disc.mu.Unlock()
+	// 自动命名需做额外读库与写事务，延后到释放全局派发锁 d.disc.mu 后执行。
+	for _, at := range autoTitles {
+		d.maybeAutoTitleBotChat(at.disc, at.body)
 	}
 }
 
@@ -139,17 +155,17 @@ func (d *Daemon) canDispatch() bool {
 	return !d.stopping.Load() && !d.exiting.Load() && !d.handoff.active() && !d.disc.waitLock.Load()
 }
 
-func (d *Daemon) dispatchMember(m store.Member) {
+func (d *Daemon) dispatchMember(m store.Member) *pendingAutoTitle {
 	if d.isDiscDispatchHeld(m.Discussion) {
-		return
+		return nil
 	}
 	q, err := d.store.MemberQueue(m.ID)
 	if err != nil {
-		return
+		return nil
 	}
 	for _, x := range q {
 		if store.ExecActive(x.State) {
-			return
+			return nil
 		}
 	}
 	// 严格按入队顺序：排在最前的在等确认或受阻时，后面的（含预发送队列）也等着
@@ -159,11 +175,11 @@ func (d *Daemon) dispatchMember(m store.Member) {
 		if x.State == store.ExecHeld {
 			d.releaseHold(m, x)
 			if x, _ = d.store.Execution(x.ID); x.State != store.ExecQueued {
-				return
+				return nil
 			}
 		}
 		if x.State != store.ExecQueued {
-			return
+			return nil
 		}
 		headExec = &x
 	}
@@ -179,7 +195,7 @@ func (d *Daemon) dispatchMember(m store.Member) {
 	}
 
 	if headExec == nil && headDraft == nil {
-		return
+		return nil
 	}
 	if m.WorkspaceID == "" {
 		// 自己的 Agent 在这台电脑上还没有执行工作区：暂停等拥有者配置，不猜路径
@@ -187,7 +203,7 @@ func (d *Daemon) dispatchMember(m store.Member) {
 			d.store.SetMemberPaused(m.ID, store.NeedsWorkspace)
 			d.taskNotify()
 		}
-		return
+		return nil
 	}
 
 	promoteDraft := false
@@ -205,10 +221,11 @@ func (d *Daemon) dispatchMember(m store.Member) {
 		}
 	}
 
+	var autoTitle *pendingAutoTitle
 	var x store.Execution
 	if promoteDraft {
 		if !d.memberReadyForDraftPromotion(m) {
-			return
+			return nil
 		}
 		promoted, perr := d.store.PromoteDiscQueuedMessage(store.PromoteDiscQueuedInput{
 			Discussion:      headDisc.Key,
@@ -220,22 +237,22 @@ func (d *Daemon) dispatchMember(m store.Member) {
 		})
 		if perr != nil {
 			if errors.Is(perr, store.ErrConflict) || errors.Is(perr, store.ErrArchived) {
-				return
+				return nil
 			}
 			// 仅当队列项仍在库中处于 queued 态时记为 send_failed 并暂停队列，保留草稿不丢数据。
 			if cur, gerr := d.store.DiscQueuedMessage(headDraft.ID); gerr == nil && cur.State == store.DiscQueueStateQueued {
 				_ = d.store.SetDiscQueuePaused(headDisc.Key, true, store.DiscQueuePauseSendFailed, perr.Error())
 				d.taskNotify()
 			}
-			return
+			return nil
 		}
 		if promoted.WasEmptyBefore && headDisc.BotID != "" && promoted.Message.Body != "" {
-			d.maybeAutoTitleBotChat(headDisc, promoted.Message.Body)
+			autoTitle = &pendingAutoTitle{disc: headDisc, body: promoted.Message.Body}
 		}
 		d.taskNotify()
 		d.larkOnDesktopUserMessage(headDisc.Key, promoted.Message.Body, promoted.Draft.SyncToLark)
 		if len(promoted.Executions) == 0 {
-			return
+			return autoTitle
 		}
 		x = promoted.Executions[0]
 	} else {
@@ -246,7 +263,7 @@ func (d *Daemon) dispatchMember(m store.Member) {
 	// 飞书入站消息、托管子任务回传结果与预发送队列提升项本身不参与合并，跳过防抖窗口直接派发。
 	if wait := d.disc.settle - time.Since(x.CreatedAt); wait > 0 && x.RetryOf == "" && x.Root == "" && !store.IsUnmergeableClientID(d.store.DiscMessageClientID(x.Message)) {
 		time.AfterFunc(wait, d.discKick)
-		return
+		return autoTitle
 	}
 	if m.TaskID != "" {
 		if m.ApplyPending {
@@ -255,7 +272,7 @@ func (d *Daemon) dispatchMember(m store.Member) {
 				old, rerr := d.store.ReleaseWorker(m.ID, true)
 				if rerr != nil {
 					log.Printf("discussion %s: release worker for pending config %s: %v", m.Discussion, m.ID, rerr)
-					return
+					return autoTitle
 				}
 				if old.Worker != "" {
 					d.perms.ClearTerminal(old.Worker)
@@ -267,62 +284,46 @@ func (d *Daemon) dispatchMember(m store.Member) {
 					m.TaskID, m.Worker, m.ApplyPending = "", "", false
 				}
 				d.startRound(m, x)
-				return
+				return autoTitle
 			}
-			return
+			return autoTitle
 		}
 		d.continueRound(m, x)
-		return
+		return autoTitle
 	}
 	d.startRound(m, x)
+	return autoTitle
 }
 
 func (d *Daemon) memberAcceptsEmptyQueueTarget(disc store.Discussion, m store.Member) bool {
-	if disc.BotID != "" && m.BotID == disc.BotID {
-		return true
-	}
-	if bindings, err := d.store.LarkBindingsByDiscussion(disc.Key); err == nil {
-		for _, lb := range bindings {
-			if lb.MemberID == m.ID {
-				return true
-			}
-		}
-	}
-	if ms, err := d.store.Members(disc.Key); err == nil {
-		active := 0
-		onlyMatch := false
-		for _, item := range ms {
-			if item.RemovedAt == nil {
-				active++
-				onlyMatch = item.ID == m.ID
-			}
-		}
-		if active == 1 && onlyMatch {
-			return true
-		}
-	}
-	return false
+	defID, err := d.store.DefaultQueueTargetMemberID(disc.Key)
+	return err == nil && defID != "" && defID == m.ID
 }
 
 // memberReadyForDraftPromotion 判断成员此刻是否已准备好立即领走下一轮，
-// 防止软停或上一轮收尾期间把预发送草稿提前弹出到 disc_messages 与飞书。
+// 防止软停收尾或同工作区并发互斥期间把预发送草稿提前弹出到 disc_messages 与飞书。
 func (d *Daemon) memberReadyForDraftPromotion(m store.Member) bool {
-	if m.TaskID == "" {
-		return true
+	wsID := m.WorkspaceID
+	if m.TaskID != "" {
+		if t, err := d.store.Task(m.TaskID); err == nil {
+			if t.Status == store.TaskRunning {
+				return false
+			}
+			if !m.ApplyPending {
+				if t.WorkspaceID != "" {
+					wsID = t.WorkspaceID
+				}
+				if d.workerAlive(t) {
+					s := d.liveSession(t.Worker)
+					if s == nil || !s.discussionReady() {
+						return false
+					}
+				}
+			}
+		}
 	}
-	t, err := d.store.Task(m.TaskID)
-	if err != nil {
-		return true
-	}
-	if t.Status == store.TaskRunning {
-		return false
-	}
-	if m.ApplyPending {
-		return true
-	}
-	if d.workerAlive(t) {
-		s := d.liveSession(t.Worker)
-		if s == nil || !s.discussionReady() {
+	if wsID != "" && !memberHardReadOnly(m) {
+		if w, err := d.store.Workspace(wsID); err == nil && d.concurrentWith(m, w) != "" {
 			return false
 		}
 	}
@@ -935,6 +936,11 @@ func renderContext(src store.ContextSource) (string, []store.ContextEnd) {
 
 // reconcileDiscussions 在拿到锁之后对账（普通启动在 Run 里马上，交接过来的在拿到锁之后）。
 func (d *Daemon) reconcileDiscussions(restarted bool) {
+	if recovered, err := d.store.RecoverPromotingDiscQueuedMessages(); err != nil {
+		log.Printf("discussion queue promoting recover: %v", err)
+	} else if recovered > 0 {
+		log.Printf("discussion queue promoting recover: %d restored to queued", recovered)
+	}
 	d.mu.Lock()
 	live := make(map[string]bool, len(d.terms))
 	for id, s := range d.terms {
@@ -1869,50 +1875,63 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 			})
 		}
 	}
-	// 无论全量还是 since > 0 增量轮询，均在 discView 顶层填充预发送队列与各活跃成员实时任务树/Todo/上下文摘要。
-	if drafts, qerr := d.store.ListQueuedDiscMessages(disc.Key); qerr == nil && len(drafts) > 0 {
-		v.QueuedDrafts = drafts
-	}
-	v.QueuePaused = disc.QueuePaused
-	v.QueuePauseReason = disc.QueuePauseReason
-	v.QueuePauseError = disc.QueuePauseError
-
-	allMembers := members
-	if v.Delta || p.Before > 0 || p.After > 0 || p.Around > 0 {
-		if ms, merr := d.store.Members(disc.Key); merr == nil {
-			allMembers = ms
+	// 历史翻页（before/after/around）仅拉历史消息，跳过顶层实时队列与全员扫盘；
+	// 全量首屏与 since > 0 增量轮询在同一只读快照事务中读取队列列表与暂停状态，消除并发提升带来的瞬态撕裂。
+	historyPage := p.Before > 0 || p.After > 0 || p.Around > 0
+	if !historyPage {
+		if drafts, paused, reason, pauseErr, qerr := d.store.DiscQueueSnapshot(ctx, disc.Key); qerr == nil {
+			if len(drafts) > 0 {
+				v.QueuedDrafts = drafts
+			}
+			v.QueuePaused = paused
+			v.QueuePauseReason = reason
+			v.QueuePauseError = pauseErr
+			v.Discussion.QueuePaused = paused
+			v.Discussion.QueuePauseReason = reason
+			v.Discussion.QueuePauseError = pauseErr
+		} else {
+			v.QueuePaused = disc.QueuePaused
+			v.QueuePauseReason = disc.QueuePauseReason
+			v.QueuePauseError = disc.QueuePauseError
 		}
-	}
-	if len(allMembers) > 0 {
-		originByMember, _ := d.store.OriginTaskIDsForDiscussionRecentContext(ctx, disc.Key, time.Now().Add(-chatTaskRecentWindow))
-		for _, m := range allMembers {
-			if m.RemovedAt != nil || !d.mine(m.Owner) {
-				continue
+
+		allMembers := members
+		if v.Delta {
+			if ms, merr := d.store.Members(disc.Key); merr == nil {
+				allMembers = ms
 			}
-			var s *session
-			if m.Worker != "" {
-				s = d.liveSession(m.Worker)
-			}
-			originIDs := originByMember[m.ID]
-			if tasks := d.sessionChatTasksWithHint(ctx, s, "", "", "", originIDs); tasks.RunningCount > 0 || len(tasks.Items) > 0 {
-				if v.MemberTasks == nil {
-					v.MemberTasks = map[string]rpc.SessionChatTasksState{}
+		}
+		if len(allMembers) > 0 {
+			originByMember, _ := d.store.OriginTaskIDsForDiscussionRecentContext(ctx, disc.Key, time.Now().Add(-chatTaskRecentWindow))
+			for _, m := range allMembers {
+				if m.RemovedAt != nil || !d.mine(m.Owner) {
+					continue
 				}
-				v.MemberTasks[m.ID] = tasks
-			}
-			if s != nil && s.Running() {
-				if todos := d.sessionChatTodos(ctx, s); len(todos) > 0 {
-					if v.MemberTodos == nil {
-						v.MemberTodos = map[string][]history.TodoItem{}
+				var s *session
+				if m.Worker != "" {
+					s = d.liveSession(m.Worker)
+				}
+				originIDs := originByMember[m.ID]
+				if tasks := d.sessionChatTasksWithHint(ctx, s, "", "", "", originIDs); tasks.RunningCount > 0 || len(tasks.Items) > 0 {
+					if v.MemberTasks == nil {
+						v.MemberTasks = map[string]rpc.SessionChatTasksState{}
 					}
-					v.MemberTodos[m.ID] = todos
+					v.MemberTasks[m.ID] = tasks
 				}
-			}
-			if brief := d.memberContextBrief(ctx, m, s); brief != nil && brief.Known {
-				if v.MemberContext == nil {
-					v.MemberContext = map[string]rpc.SessionChatContextBrief{}
+				if s != nil && s.Running() {
+					if todos := d.sessionChatTodos(ctx, s); len(todos) > 0 {
+						if v.MemberTodos == nil {
+							v.MemberTodos = map[string][]history.TodoItem{}
+						}
+						v.MemberTodos[m.ID] = todos
+					}
 				}
-				v.MemberContext[m.ID] = *brief
+				if brief := d.memberContextBrief(ctx, m, s); brief != nil && brief.Known {
+					if v.MemberContext == nil {
+						v.MemberContext = map[string]rpc.SessionChatContextBrief{}
+					}
+					v.MemberContext[m.ID] = *brief
+				}
 			}
 		}
 	}
@@ -2511,19 +2530,42 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 	} else {
 		p.Target = ""
 	}
-	recalledAtts, err := d.resolveRecalledAttachments(disc, p.RecalledAttachments)
-	if err != nil {
-		return nil, err
-	}
 	copiedAtts, cleanup, err := d.copyAttachments(disc, p.Attachments)
 	if err != nil {
 		return nil, err
 	}
+	var unlockAtt func()
+	var recalledAtts []store.Attachment
+	if len(p.RecalledAttachments) > 0 {
+		unlockAtt = d.lockDiscAttachments(disc.Key)
+		recalledAtts, err = d.resolveRecalledAttachments(disc, p.RecalledAttachments)
+		if err != nil {
+			unlockAtt()
+			cleanup()
+			return nil, err
+		}
+	}
 	atts := make([]store.Attachment, 0, len(recalledAtts)+len(copiedAtts))
 	atts = append(atts, recalledAtts...)
 	atts = append(atts, copiedAtts...)
-	m, xs, dup, err := d.store.PostMessageMulti(store.PostInput{Discussion: disc.Key, ClientID: p.ClientID, Body: p.Body, Quote: p.Quote, Target: p.Target, Targets: targetIDs,
-		Attachments: atts, At: time.Now()})
+	postAt := time.Now()
+	if len(p.RecalledAttachments) > 0 {
+		postAt = discQueueNow()
+	}
+	m, xs, dup, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion:          disc.Key,
+		ClientID:            p.ClientID,
+		Body:                p.Body,
+		Quote:               p.Quote,
+		Target:              p.Target,
+		Targets:             targetIDs,
+		Attachments:         atts,
+		RecalledAttachments: p.RecalledAttachments,
+		At:                  postAt,
+	})
+	if unlockAtt != nil {
+		unlockAtt()
+	}
 	if err != nil || dup {
 		cleanup()
 	}

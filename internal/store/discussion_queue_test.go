@@ -377,8 +377,11 @@ func TestDiscQueueLifecycleGuards(t *testing.T) {
 	}
 	_ = qM1
 
-	// 4. RemoveMember 清理 m2 的队列项；队列变空后复位 queue_paused=0
-	_, delM2, err := s.RemoveMemberWithCleanup(m2.ID, now)
+	// 4. 非强制 RemoveMember 在成员仍有 queued 草稿时应返回 ErrBusyMember，强制移除才清理草稿并复位 queue_paused=0
+	if _, err := s.RemoveMember(m2.ID, now); !errors.Is(err, ErrBusyMember) {
+		t.Fatalf("non-force RemoveMember(m2) with queued draft: err=%v, want ErrBusyMember", err)
+	}
+	_, delM2, err := s.RemoveMemberWithCleanup(m2.ID, true, now)
 	if err != nil {
 		t.Fatalf("RemoveMemberWithCleanup(m2): %v", err)
 	}
@@ -503,5 +506,122 @@ func TestTasksByCoordinatorsAndOriginsRecent(t *testing.T) {
 	}
 	if len(origins[m1.ID]) != 2 {
 		t.Fatalf("expected 2 recent/running origin IDs for %s, got %+v", m1.ID, origins)
+	}
+}
+
+func TestDiscQueuePromotingRecoveryPromotedIdempotencyAndSnapshot(t *testing.T) {
+	s, d, m1, _ := openDiscQueueTestStore(t)
+	now := time.Now()
+
+	// 1. BeginPromote / AbortPromote / RecoverPromotingDiscQueuedMessages（P1-3）
+	q1, _, err := s.EnqueueDiscMessage(EnqueueDiscMessageInput{
+		Discussion: d.Key,
+		ClientID:   "cid-promote-1",
+		Target:     m1.ID,
+		Body:       "promote me once",
+		At:         now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BeginPromoteDiscQueuedMessage(d.Key, q1.ID); err != nil {
+		t.Fatalf("BeginPromoteDiscQueuedMessage: %v", err)
+	}
+	// 处于 promoting 态时，重复 BeginPromote、Recall 与 Remove 均应返回 ErrConflict
+	if _, err := s.BeginPromoteDiscQueuedMessage(d.Key, q1.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second BeginPromote: err=%v, want ErrConflict", err)
+	}
+	if _, err := s.RecallDiscQueuedMessage(d.Key, q1.ID, now); !errors.Is(err, ErrConflict) {
+		t.Fatalf("Recall during promoting: err=%v, want ErrConflict", err)
+	}
+	if _, _, err := s.RemoveDiscQueuedMessage(d.Key, q1.ID, ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("Remove during promoting: err=%v, want ErrConflict", err)
+	}
+	// 模拟崩溃重启自愈：promoting 恢复为 queued
+	recovered, err := s.RecoverPromotingDiscQueuedMessages()
+	if err != nil || recovered != 1 {
+		t.Fatalf("RecoverPromotingDiscQueuedMessages = (%d, %v), want (1, nil)", recovered, err)
+	}
+	gotQ1, _ := s.DiscQueuedMessage(q1.ID)
+	if gotQ1.State != DiscQueueStateQueued {
+		t.Fatalf("expected recovered state=queued, got %s", gotQ1.State)
+	}
+
+	// 2. 再次预占并提升后保留 state='promoted' 墓碑保障 client_id 幂等（P1-2）
+	if _, err := s.BeginPromoteDiscQueuedMessage(d.Key, q1.ID); err != nil {
+		t.Fatal(err)
+	}
+	prom, err := s.PromoteDiscQueuedMessage(PromoteDiscQueuedInput{
+		Discussion:    d.Key,
+		QueueID:       q1.ID,
+		FromPromoting: true,
+		At:            now,
+	})
+	if err != nil || len(prom.Executions) != 1 {
+		t.Fatalf("PromoteDiscQueuedMessage: (%+v, %v)", prom, err)
+	}
+	dupItem, dup, err := s.EnqueueDiscMessage(EnqueueDiscMessageInput{
+		Discussion: d.Key,
+		ClientID:   "cid-promote-1",
+		Target:     m1.ID,
+		Body:       "promote me once",
+		At:         now.Add(time.Second),
+	})
+	if err != nil || !dup || dupItem.State != DiscQueueStatePromoted {
+		t.Fatalf("expected promoted client_id idempotent hit, got item=%+v dup=%v err=%v", dupItem, dup, err)
+	}
+	// 24h 后 PurgeExpiredRecalledDiscMessages 回收 promoted 墓碑
+	if _, err := s.PurgeExpiredRecalledDiscMessages(now.Add(DiscQueueRecallTTL + time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DiscQueuedMessage(q1.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected expired promoted tombstone to be purged, got err=%v", err)
+	}
+
+	// 3. frontMemberQueueOrderTx 同时考量 held/blocked 并在触底 queue_order=1 时顺延（P1-4）
+	if _, err := s.HoldExecution(prom.Executions[0].ID, "concurrent:other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE disc_executions SET queue_order=1 WHERE id=?`, prom.Executions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	qFront, _, err := s.EnqueueDiscMessage(EnqueueDiscMessageInput{
+		Discussion: d.Key,
+		Target:     m1.ID,
+		Body:       "front of held",
+		At:         now.Add(2 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontRes, err := s.PromoteDiscQueuedMessage(PromoteDiscQueuedInput{
+		Discussion:   d.Key,
+		QueueID:      qFront.ID,
+		FrontOfQueue: true,
+		At:           now.Add(2 * time.Second),
+	})
+	if err != nil || len(frontRes.Executions) != 1 {
+		t.Fatalf("Promote FrontOfQueue over held: (%+v, %v)", frontRes, err)
+	}
+	heldAfter, _ := s.Execution(prom.Executions[0].ID)
+	if frontRes.Executions[0].QueueOrder != 1 || heldAfter.QueueOrder != 2 {
+		t.Fatalf("expected front=1 and shifted held=2, got front=%d held=%d", frontRes.Executions[0].QueueOrder, heldAfter.QueueOrder)
+	}
+
+	// 4. DiscQueueSnapshot 在单只读快照事务中返回一致的队列与暂停状态（P2-5）
+	if _, _, err := s.EnqueueDiscMessage(EnqueueDiscMessageInput{
+		Discussion: d.Key,
+		Target:     m1.ID,
+		Body:       "snap item",
+		At:         now.Add(3 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDiscQueuePaused(d.Key, true, DiscQueuePauseUserStop, ""); err != nil {
+		t.Fatal(err)
+	}
+	drafts, paused, reason, pauseErr, err := s.DiscQueueSnapshot(context.Background(), d.Key)
+	if err != nil || len(drafts) != 1 || !paused || reason != DiscQueuePauseUserStop || pauseErr != "" {
+		t.Fatalf("DiscQueueSnapshot = (len=%d paused=%v reason=%q errText=%q err=%v)", len(drafts), paused, reason, pauseErr, err)
 	}
 }

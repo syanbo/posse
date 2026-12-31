@@ -82,14 +82,17 @@ type session struct {
 	taskScanAgent           string
 	taskScanSID             string
 	taskScanPath            string
+	taskScanStamp           string
 	taskScanLastOut         time.Time
 	taskScanAt              time.Time
 	taskScanSnapshot        []history.ChatTask
 	todoScanPath            string
+	todoScanStamp           string
 	todoScanLastOut         time.Time
 	todoScanAt              time.Time
 	todoScanCache           []history.TodoItem
 	ctxBriefPath            string
+	ctxBriefStamp           string
 	ctxBriefLastOut         time.Time
 	ctxBriefAt              time.Time
 	ctxBriefCache           *rpc.SessionChatContextBrief

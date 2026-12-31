@@ -373,7 +373,7 @@ func (s *Store) OriginTaskIDsForDiscussionRecentContext(ctx context.Context, dis
 		 JOIN tasks t ON t.id = o.task_id
 		 WHERE o.discussion_key = ?
 		   AND (t.status = 'running' OR (t.status IN ('done','failed','stopped') AND t.ended_at >= ?))
-		 ORDER BY o.created_at ASC, o.rowid ASC`,
+		 ORDER BY CASE WHEN t.status = 'running' THEN 0 ELSE 1 END, t.created_at DESC, t.rowid DESC`,
 		discKey, ms(endedSince),
 	)
 	if err != nil {
@@ -412,7 +412,7 @@ func (s *Store) TasksByCoordinatorsRecentContext(ctx context.Context, coordinato
 			`SELECT `+taskCols+` FROM tasks
 			 WHERE coordinator IN (?`+strings.Repeat(",?", len(batch)-1)+`)
 			   AND (status = 'running' OR (status IN ('done','failed','stopped') AND ended_at >= ?))
-			 ORDER BY created_at ASC, rowid ASC`,
+			 ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, created_at DESC, rowid DESC`,
 			args...,
 		)
 		if err != nil {
@@ -453,7 +453,7 @@ func (s *Store) TasksByIDsRecentContext(ctx context.Context, ids []string, ended
 			`SELECT `+taskCols+` FROM tasks
 			 WHERE id IN (?`+strings.Repeat(",?", len(batch)-1)+`)
 			   AND (status = 'running' OR (status IN ('done','failed','stopped') AND ended_at >= ?))
-			 ORDER BY created_at ASC, rowid ASC`,
+			 ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, created_at DESC, rowid DESC`,
 			args...,
 		)
 		if err != nil {
@@ -476,76 +476,65 @@ func (s *Store) TasksByIDsRecentContext(ctx context.Context, ids []string, ended
 	return out, nil
 }
 
-// TaskSessionFallback 从已落盘的 terminals、disc_members、disc_exec_trace 与 traces 表中回退提取任务 worker 对应的原生会话信息。
-func (s *Store) TaskSessionFallback(taskID, workerID string) (agentName, sessionID, transcriptPath string) {
+// TaskSessionExactByTaskID 仅按精确 task_id 绑定读取该任务自身的原生会话锚点（disc_exec_trace -> disc_members(task_id)），
+// 避免热终端切会话或复用后新旧任务发生会话串号。
+func (s *Store) TaskSessionExactByTaskID(taskID string) (agentName, sessionID, transcriptPath string) {
+	if taskID == "" {
+		return "", "", ""
+	}
 	rdb := s.reader()
-	if workerID != "" {
-		var ag, sid string
-		if rdb.QueryRow(`SELECT agent, session_id FROM terminals WHERE id=?`, workerID).Scan(&ag, &sid) == nil {
-			if agentName == "" {
-				agentName = strings.TrimSpace(ag)
-			}
-			if sessionID == "" {
-				sessionID = strings.TrimSpace(sid)
-			}
-		}
+	var ag, sid, tpath string
+	if rdb.QueryRow(
+		`SELECT t.agent, t.session_id, t.transcript_path
+		 FROM disc_exec_trace t
+		 JOIN disc_executions x ON x.id = t.exec_id
+		 WHERE x.task_id=? AND (t.session_id!='' OR t.transcript_path!='')
+		 ORDER BY t.updated_at DESC LIMIT 1`,
+		taskID,
+	).Scan(&ag, &sid, &tpath) == nil {
+		agentName = strings.TrimSpace(ag)
+		sessionID = strings.TrimSpace(sid)
+		transcriptPath = strings.TrimSpace(tpath)
 	}
-	if taskID != "" || workerID != "" {
-		var ag, sid, tpath string
-		if taskID != "" && rdb.QueryRow(`SELECT native_agent, native_session_id, native_transcript_path FROM disc_members WHERE task_id=? AND task_id!='' LIMIT 1`, taskID).Scan(&ag, &sid, &tpath) == nil {
+	if sessionID == "" || transcriptPath == "" {
+		var mag, msid, mpath string
+		if rdb.QueryRow(`SELECT native_agent, native_session_id, native_transcript_path FROM disc_members WHERE task_id=? AND task_id!='' LIMIT 1`, taskID).Scan(&mag, &msid, &mpath) == nil {
+			msid = strings.TrimSpace(msid)
 			if agentName == "" {
-				agentName = strings.TrimSpace(ag)
+				agentName = strings.TrimSpace(mag)
 			}
 			if sessionID == "" {
-				sessionID = strings.TrimSpace(sid)
+				sessionID = msid
 			}
-			if transcriptPath == "" {
-				transcriptPath = strings.TrimSpace(tpath)
+			if transcriptPath == "" && (sessionID == "" || msid == "" || msid == sessionID) {
+				transcriptPath = strings.TrimSpace(mpath)
 			}
-		}
-		if (sessionID == "" || transcriptPath == "") && workerID != "" && rdb.QueryRow(`SELECT native_agent, native_session_id, native_transcript_path FROM disc_members WHERE worker=? AND worker!='' LIMIT 1`, workerID).Scan(&ag, &sid, &tpath) == nil {
-			if agentName == "" {
-				agentName = strings.TrimSpace(ag)
-			}
-			if sessionID == "" {
-				sessionID = strings.TrimSpace(sid)
-			}
-			if transcriptPath == "" {
-				transcriptPath = strings.TrimSpace(tpath)
-			}
-		}
-	}
-	if (sessionID == "" || transcriptPath == "") && taskID != "" {
-		var ag, sid, tpath string
-		if rdb.QueryRow(
-			`SELECT t.agent, t.session_id, t.transcript_path
-			 FROM disc_exec_trace t
-			 JOIN disc_executions x ON x.id = t.exec_id
-			 WHERE x.task_id=? AND (t.session_id!='' OR t.transcript_path!='')
-			 ORDER BY t.updated_at DESC LIMIT 1`,
-			taskID,
-		).Scan(&ag, &sid, &tpath) == nil {
-			if agentName == "" {
-				agentName = strings.TrimSpace(ag)
-			}
-			if sessionID == "" {
-				sessionID = strings.TrimSpace(sid)
-			}
-			if transcriptPath == "" {
-				transcriptPath = strings.TrimSpace(tpath)
-			}
-		}
-	}
-	if sessionID == "" && workerID != "" {
-		var ag, sid string
-		if rdb.QueryRow(`SELECT agent, session_id FROM traces WHERE terminal_id=? AND session_id!='' ORDER BY at DESC LIMIT 1`, workerID).Scan(&ag, &sid) == nil {
-			if agentName == "" {
-				agentName = strings.TrimSpace(ag)
-			}
-			sessionID = strings.TrimSpace(sid)
 		}
 	}
 	return agentName, sessionID, transcriptPath
+}
+
+// TaskSessionFallbackByWorker 按 worker 终端 ID 从 terminals 与 traces 回退读取原生会话锚点，不做跨轮 disc_members 猜测。
+func (s *Store) TaskSessionFallbackByWorker(workerID string) (agentName, sessionID string) {
+	if workerID == "" {
+		return "", ""
+	}
+	rdb := s.reader()
+	var ag, sid string
+	if rdb.QueryRow(`SELECT agent, session_id FROM terminals WHERE id=?`, workerID).Scan(&ag, &sid) == nil {
+		agentName = strings.TrimSpace(ag)
+		sessionID = strings.TrimSpace(sid)
+	}
+	if sessionID == "" {
+		var tag, tsid string
+		if rdb.QueryRow(`SELECT agent, session_id FROM traces WHERE terminal_id=? AND session_id!='' ORDER BY at DESC LIMIT 1`, workerID).Scan(&tag, &tsid) == nil {
+			if agentName == "" {
+				agentName = strings.TrimSpace(tag)
+			}
+			sessionID = strings.TrimSpace(tsid)
+		}
+	}
+	return agentName, sessionID
 }
 
 // originResultTaskID 从托管子任务回传消息的 client_id（"origin-result-<taskID>-<status>"）提取子任务 ID。

@@ -215,7 +215,8 @@ func (d *Daemon) sessionChatContext(ctx context.Context, raw json.RawMessage) (a
 	if agyMemOK {
 		stamp = fmt.Sprintf("%s|agy:%d:%d:%d", stamp, agyMemBD.Used, agyMemBD.Window, agyMemBD.Percent())
 	}
-	cacheKey := fmt.Sprintf("%s|%s|%s|%s", cacheSlot, ag, sid, stamp)
+	live := s != nil && s.Running()
+	cacheKey := fmt.Sprintf("%s|%t|%s|%s|%s", cacheSlot, live, ag, sid, stamp)
 
 	if !p.Refresh {
 		d.chatCtx.mu.Lock()
@@ -260,7 +261,7 @@ func (d *Daemon) sessionChatContext(ctx context.Context, raw json.RawMessage) (a
 
 	go func() {
 		defer cancel()
-		res := d.computeSessionChatContext(fetchCtx, tid, ag, sid, cwd, resolvedPath, model, agyDir, agyDirs, agyMemBD, agyMemOK)
+		res := d.computeSessionChatContext(fetchCtx, tid, live, ag, sid, cwd, resolvedPath, model, agyDir, agyDirs, agyMemBD, agyMemOK)
 		call.result = res
 		close(call.done)
 
@@ -303,9 +304,10 @@ func chatContextStamp(path string) string {
 	return fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
 }
 
-func (d *Daemon) computeSessionChatContext(ctx context.Context, tid, ag, sid, cwd, transcriptPath, model, agyDir string, agyDirs []string, agyMemBD history.ContextBreakdown, agyMemOK bool) rpc.SessionChatContextResult {
+func (d *Daemon) computeSessionChatContext(ctx context.Context, tid string, live bool, ag, sid, cwd, transcriptPath, model, agyDir string, agyDirs []string, agyMemBD history.ContextBreakdown, agyMemOK bool) rpc.SessionChatContextResult {
 	home := d.agentDataHome()
-	if ag == "claude" {
+	// 仅在终端存活时允许调用 claude -p --resume 控制协议探针；离线成员回退直接走纯磁盘只读解析，避免拉起子进程与全量 MCP。
+	if ag == "claude" && live {
 		if res, ok := d.queryClaudeContextUsage(ctx, tid, sid, cwd, transcriptPath, home); ok {
 			return res
 		}

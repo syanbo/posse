@@ -892,30 +892,71 @@ func (d *Daemon) taskShow(ctx context.Context, raw json.RawMessage) (any, error)
 	if s := d.liveSession(t.Worker); s != nil {
 		info.Screen = trimEmpty(s.Screen())
 	}
-	info.NativeSessionID, info.TranscriptPath = d.resolveTaskNativeSession(ctx, t)
+	// 仅对有权访问会话历史的非受限调用方（桌面、手机、个人管理端）返回宿主机原生会话锚点，
+	// 阻断托管 worker 与 trust=external 会话借 task.show 泄露宿主机路径或枚举他人会话日志。
+	if !callerInfo.IsWorker && !callerInfo.IsLark && !callerInfo.IsSchedule && callerInfo.BotID == "" &&
+		callerInfo.Trust != store.TrustExternal && d.authorizeTerminalHistoryCaller(ctx, caller) == nil {
+		info.NativeSessionID, info.TranscriptPath = d.resolveTaskNativeSession(ctx, t)
+	}
 	return info, nil
 }
 
-// resolveTaskNativeSession 按存活终端 -> 已落盘终端/成员/痕迹记录 -> 历史会话索引逐级提取任务 worker 的原生会话锚点。
+// resolveTaskNativeSession 提取任务 worker 的原生会话锚点：
+// 已结束任务优先按精确 task_id 查 disc_exec_trace / disc_members，防止热终端复用切会话后串号；
+// 运行中任务优先读取存活终端当前会话，再按精确绑定与 worker 历史记录回退。
 func (d *Daemon) resolveTaskNativeSession(ctx context.Context, t store.Task) (sessionID, transcriptPath string) {
 	ag := agent.NormalizeName(t.Agent)
-	if s := d.liveSession(t.Worker); s != nil && t.Worker != "" {
-		liveAg, liveSID, livePath := d.terminalChatTarget(ctx, s, false)
-		ag = cmp.Or(liveAg, ag)
-		sessionID = cmp.Or(liveSID, s.Agent().SessionID)
-		transcriptPath = cmp.Or(livePath, s.Agent().TranscriptPath)
-		if sessionID == "" {
-			s.mu.Lock()
-			sessionID = strings.TrimSpace(s.saved.sid)
-			s.mu.Unlock()
+	fillFromLive := func() {
+		if s := d.liveSession(t.Worker); s != nil && t.Worker != "" {
+			liveAg, liveSID, livePath := d.terminalChatTarget(ctx, s, false)
+			ag = cmp.Or(ag, liveAg)
+			if sessionID == "" {
+				sessionID = cmp.Or(liveSID, s.Agent().SessionID)
+				if sessionID == "" {
+					s.mu.Lock()
+					sessionID = strings.TrimSpace(s.saved.sid)
+					s.mu.Unlock()
+				}
+			}
+			if transcriptPath == "" && (sessionID == "" || liveSID == "" || liveSID == sessionID) {
+				transcriptPath = cmp.Or(livePath, s.Agent().TranscriptPath)
+			}
 		}
 	}
-	if (sessionID == "" || transcriptPath == "") && d.store != nil {
-		fbAg, fbSID, fbPath := d.store.TaskSessionFallback(t.ID, t.Worker)
+	fillFromExact := func() {
+		if d.store == nil {
+			return
+		}
+		exAg, exSID, exPath := d.store.TaskSessionExactByTaskID(t.ID)
+		ag = cmp.Or(ag, agent.NormalizeName(exAg))
+		sessionID = cmp.Or(sessionID, exSID)
+		transcriptPath = cmp.Or(transcriptPath, exPath)
+	}
+	fillFromWorkerFallback := func() {
+		if d.store == nil || sessionID != "" {
+			return
+		}
+		fbAg, fbSID := d.store.TaskSessionFallbackByWorker(t.Worker)
 		ag = cmp.Or(ag, agent.NormalizeName(fbAg))
 		sessionID = cmp.Or(sessionID, fbSID)
-		transcriptPath = cmp.Or(transcriptPath, fbPath)
 	}
+
+	if t.Status != store.TaskRunning {
+		fillFromExact()
+		if sessionID == "" && transcriptPath == "" {
+			fillFromLive()
+			fillFromWorkerFallback()
+		}
+	} else {
+		fillFromLive()
+		if sessionID == "" || transcriptPath == "" {
+			fillFromExact()
+		}
+		if sessionID == "" {
+			fillFromWorkerFallback()
+		}
+	}
+
 	if transcriptPath == "" && sessionID != "" && ag != "" {
 		transcriptPath = history.TranscriptPathIn(d.agentDataHome(), ag, sessionID, "")
 		if transcriptPath == "" {
