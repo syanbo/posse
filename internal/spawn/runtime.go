@@ -25,6 +25,7 @@ import (
 //
 //	<包ID>/.lock                 创建、登记、回收副本时持有的文件锁
 //	<包ID>/<版本>-<构建>/Posse.app 副本
+//	<包ID>/<版本>-<构建>/source    克隆来源的原始可执行文件路径（不放进 .app 以免破坏签名）
 //	<包ID>/<版本>-<构建>/refs/<home 的哈希>  这个 POSSE_HOME 还在用它（内容是 home 路径），不能放进 .app 里：会破坏签名
 //
 // 一个 home 不再用某份副本（不是自己的常驻进程、也没有它拉起的终端还活着）时去掉自己的登记，
@@ -38,6 +39,11 @@ const RefGrace = refGrace
 
 // ServerManagedMarker 标记该目录由 Posse 无头安装器受管创建，防止回收误删陌生目录。
 const ServerManagedMarker = ".posse-server-managed"
+
+const (
+	sourceFileName = "source"
+	prodBundleID   = "com.dengbo.posse"
+)
 
 // RuntimeRoot 是副本的根目录。
 func RuntimeRoot() string {
@@ -240,6 +246,7 @@ func prepare(root, exe, home string) (string, error) {
 			os.RemoveAll(tmp)
 			return "", fmt.Errorf("copy %s: %w", app, err)
 		}
+		_ = writeSource(tmp, exe)
 		os.RemoveAll(dir)
 		if err := os.Rename(tmp, dir); err != nil {
 			os.RemoveAll(tmp)
@@ -247,8 +254,152 @@ func prepare(root, exe, home string) (string, error) {
 		}
 	} else if err != nil {
 		return "", err
+	} else {
+		_ = writeSource(dir, exe)
 	}
 	return copied, addRef(dir, home)
+}
+
+func writeSource(dir, exe string) error {
+	if !filepath.IsAbs(exe) {
+		return nil
+	}
+	want := filepath.Clean(exe)
+	if readSource(dir) == want {
+		return nil
+	}
+	tmp := filepath.Join(dir, fmt.Sprintf(".source-%d", os.Getpid()))
+	if err := os.WriteFile(tmp, []byte(want+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, sourceFileName)); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// OriginExecutable 返回 exe 对应的原始安装 .app 可执行文件路径；不在 runtime 副本中、
+// 找不到原包或原包与当前副本并非完全同一份二进制时原样返回 exe。
+// 供 desk helper 等短生命周期子进程复用固定安装路径，避免 macOS replayd 按版本副本路径重复弹屏录审批。
+func OriginExecutable(exe string) string {
+	var fallbacks []string
+	if BundleID(exe) == prodBundleID {
+		fallbacks = append(fallbacks, "/Applications/Posse.app/Contents/MacOS/Posse")
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			fallbacks = append(fallbacks, filepath.Join(home, "Applications", "Posse.app", "Contents", "MacOS", "Posse"))
+		}
+	}
+	return originExecutable(RuntimeRoot(), exe, fallbacks)
+}
+
+func originExecutable(root, exe string, fallbacks []string) string {
+	resolved := exe
+	if r, err := filepath.EvalSymlinks(exe); err == nil {
+		resolved = r
+	}
+	if root == "" {
+		return exe
+	}
+	dir := runtimeDir(root, resolved)
+	if dir == "" {
+		return exe
+	}
+
+	var candidates []string
+	if src := readSource(dir); src != "" {
+		candidates = append(candidates, src)
+	}
+	candidates = append(candidates, fallbacks...)
+
+	seen := map[string]bool{}
+	for _, cand := range candidates {
+		cand = filepath.Clean(cand)
+		if !filepath.IsAbs(cand) || seen[cand] {
+			continue
+		}
+		seen[cand] = true
+		if matched, ok := matchBundleExecutable(root, resolved, cand); ok {
+			return matched
+		}
+	}
+	return exe
+}
+
+func readSource(dir string) string {
+	p := filepath.Join(dir, sourceFileName)
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 4096 {
+		return ""
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// matchBundleExecutable 校验候选原包路径指向的是非 runtime 副本的 .app，且与当前副本同包 ID、同版本、主可执行文件逐字节一致。
+func matchBundleExecutable(root, curExe, candExe string) (string, bool) {
+	resolvedCand, err := filepath.EvalSymlinks(candExe)
+	if err != nil {
+		return "", false
+	}
+	if resolvedCand == curExe || runtimeDir(root, resolvedCand) != "" {
+		return "", false
+	}
+	curApp, candApp := BundleOf(curExe), BundleOf(resolvedCand)
+	if curApp == "" || candApp == "" {
+		return "", false
+	}
+	curID, curVer, err := bundleInfo(curApp)
+	if err != nil {
+		return "", false
+	}
+	candID, candVer, err := bundleInfo(candApp)
+	if err != nil || candID != curID || candVer != curVer {
+		return "", false
+	}
+	if !sameFileContent(curExe, resolvedCand) {
+		return "", false
+	}
+	return resolvedCand, true
+}
+
+func sameFileContent(a, b string) bool {
+	fiA, err := os.Stat(a)
+	if err != nil || !fiA.Mode().IsRegular() {
+		return false
+	}
+	fiB, err := os.Stat(b)
+	if err != nil || !fiB.Mode().IsRegular() || fiA.Size() != fiB.Size() {
+		return false
+	}
+	hashA, err := fileSHA256(a)
+	if err != nil {
+		return false
+	}
+	hashB, err := fileSHA256(b)
+	if err != nil {
+		return false
+	}
+	return hashA == hashB
+}
+
+func fileSHA256(path string) ([32]byte, error) {
+	var zero [32]byte
+	f, err := os.Open(path)
+	if err != nil {
+		return zero, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return zero, err
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum, nil
 }
 
 // buildTag 区分同一版本的不同构建：每次打包、安装都换掉整个 .app，可执行文件的 inode 和修改时间一定会变。

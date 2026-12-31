@@ -303,3 +303,118 @@ func TestRunningInBeyondFirstBuffer(t *testing.T) {
 		t.Fatalf("busy %v", busy)
 	}
 }
+
+func TestOriginExecutable(t *testing.T) {
+	src, root := tempDir(t), tempDir(t)
+	exe := fakeApp(t, src, "binary-v1")
+
+	copied, err := prepare(root, exe, "/home/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := runtimeDir(root, copied)
+	if dir == "" {
+		t.Fatalf("expected runtime copy, got %s", copied)
+	}
+	// source 记录在副本外层，不得污染 .app 内部签名目录
+	if got := readSource(dir); got != exe {
+		t.Fatalf("source = %q, want %q", got, exe)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Posse.app", sourceFileName)); !os.IsNotExist(err) {
+		t.Fatalf("source leaked into .app bundle: %v", err)
+	}
+
+	// 1. 原包完好且内容逐字节一致：返回原安装路径
+	if got := originExecutable(root, copied, nil); got != exe {
+		t.Fatalf("originExecutable = %q, want %q", got, exe)
+	}
+
+	// 2. 非 runtime 副本直接原样返回
+	if got := originExecutable(root, exe, nil); got != exe {
+		t.Fatalf("non-runtime exe changed to %q", got)
+	}
+
+	// 3. 原包同长度内容被替换为新构建：SHA-256 不一致，回退当前副本
+	if err := os.WriteFile(exe, []byte("binary-v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := originExecutable(root, copied, nil); got != copied {
+		t.Fatalf("mismatched content returned %q, want fallback %q", got, copied)
+	}
+
+	// 4. 恢复原包内容但改掉版本号：版本不一致，回退当前副本
+	if err := os.WriteFile(exe, []byte("binary-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plistPath := filepath.Join(BundleOf(exe), "Contents", "Info.plist")
+	if err := os.WriteFile(plistPath, []byte(strings.ReplaceAll(testPlist, "1.2.3", "1.2.4")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := originExecutable(root, copied, nil); got != copied {
+		t.Fatalf("mismatched version returned %q, want fallback %q", got, copied)
+	}
+	if err := os.WriteFile(plistPath, []byte(testPlist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. 旧副本没有 source 文件时，经 fallback 命中一致原包
+	if err := os.Remove(filepath.Join(dir, sourceFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if got := originExecutable(root, copied, nil); got != copied {
+		t.Fatalf("missing source without fallback returned %q", got)
+	}
+	if got := originExecutable(root, copied, []string{exe}); got != exe {
+		t.Fatalf("fallback originExecutable = %q, want %q", got, exe)
+	}
+
+	// 6. source 被替换成符号链接，或指向另一个 runtime 副本、或非 .app 二进制时一律拒绝
+	linkTarget := filepath.Join(tempDir(t), "evil-source")
+	if err := os.WriteFile(linkTarget, []byte(exe+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linkTarget, filepath.Join(dir, sourceFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if got := originExecutable(root, copied, nil); got != copied {
+		t.Fatalf("symlink source accepted: %q", got)
+	}
+	os.Remove(filepath.Join(dir, sourceFileName))
+
+	// 指向另一个 runtime 副本目录
+	otherSrc := tempDir(t)
+	otherExe := fakeApp(t, otherSrc, "binary-v1")
+	otherCopy, err := prepare(root, otherExe, "/home/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSource(dir, otherCopy); err != nil {
+		t.Fatal(err)
+	}
+	if got := originExecutable(root, copied, nil); got != copied {
+		t.Fatalf("runtime copy target accepted: %q", got)
+	}
+
+	// 指向裸二进制（非 .app）
+	rawBin := filepath.Join(tempDir(t), "posse")
+	if err := os.WriteFile(rawBin, []byte("binary-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSource(dir, rawBin); err != nil {
+		t.Fatal(err)
+	}
+	if got := originExecutable(root, copied, nil); got != copied {
+		t.Fatalf("non-bundle target accepted: %q", got)
+	}
+
+	// 7. 原包删除后回退当前副本
+	if err := writeSource(dir, exe); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(BundleOf(exe)); err != nil {
+		t.Fatal(err)
+	}
+	if got := originExecutable(root, copied, []string{exe}); got != copied {
+		t.Fatalf("deleted origin returned %q, want %q", got, copied)
+	}
+}
