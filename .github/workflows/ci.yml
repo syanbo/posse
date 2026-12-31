@@ -10,35 +10,33 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # 含 //go:build darwin 专属代码/测试或仅支持 macOS 构建的包；其余纯跨平台包走 4 核 Ubuntu 并行验证
+  MAC_ONLY_PKG_REGEX: '^posse/(cmd/posse|internal/(app|daemon|battery|cli|desk|deskclient|devicemedia|media|sandbox|spawn)|plugins/ios(/.*)?|plugins/android/internal/androidvideo|mobile/packages/posse_quic/go)$'
+
 jobs:
-  # 将 Go 测试按耗时拆为 3 台独立 macOS Runner 并行执行（公开库免费，macOS 并发上限 5）：
-  # internal/app 与 internal/daemon 占全仓 ~80% 耗时，拆开既缩短墙钟时间也避免低核 Runner 互相争抢 CPU。
-  go-core:
-    runs-on: macos-latest
-    timeout-minutes: 30
+  # 2 台 Ubuntu（秒启、4 核）+ 2 台 macOS（单机 3 进程分片吃满 3 核）：
+  # 既把 macOS 并发压到 2 台减少排队，又保留 100% macOS 编译与平台测试覆盖。
+  go-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/mygo
-          key: mygo-natives-${{ runner.os }}-${{ hashFiles('go.sum', 'third_party/mygo/go.mod') }}
       - run: |
           git config --global init.defaultBranch main
           git config --global user.name "Posse CI"
           git config --global user.email "ci@example.com"
-      - run: go vet ./...
+      - run: bash scripts/go-test-sharded.sh ./internal/gitx 4 10m
       - run: |
-          pkgs=$(go list ./... | grep -Ev '^posse/internal/(app|daemon)$')
-          go test -timeout 20m $pkgs
-      - run: go tool mygo vet
-      - run: go tool mygo i18n check
+          pkgs=$(go list ./... | grep -Ev "$MAC_ONLY_PKG_REGEX" | grep -vx 'posse/internal/gitx')
+          go test -timeout 15m $pkgs
 
   go-app:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -55,11 +53,11 @@ jobs:
           git config --global user.email "ci@example.com"
       # 界面测试按终端字体 JetBrains Mono 的字宽、行高点位置，runner 上没装
       - run: brew install --cask font-jetbrains-mono font-jetbrains-mono-nerd-font
-      - run: go test -timeout 25m ./internal/app
+      - run: bash scripts/go-test-sharded.sh ./internal/app 3 15m
 
-  go-daemon:
+  go-mac:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -73,12 +71,18 @@ jobs:
           git config --global init.defaultBranch main
           git config --global user.name "Posse CI"
           git config --global user.email "ci@example.com"
-      - run: go test -timeout 25m ./internal/daemon
+      - run: go vet ./...
+      - run: |
+          pkgs=$(go list ./... | grep -E "$MAC_ONLY_PKG_REGEX" | grep -Ev '^posse/(cmd/posse|internal/(app|daemon))$')
+          go test -timeout 15m $pkgs
+      - run: bash scripts/go-test-sharded.sh ./internal/daemon 3 15m
+      - run: go tool mygo vet
+      - run: go tool mygo i18n check
 
   mobile:
     # 使用 4 核 Linux Runner 运行分析与单测，既提速又不占用 macOS 并发名额
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: mobile
