@@ -950,4 +950,17 @@ func TestWindowBudgetMultiPageContinuityAndMaxRawCap(t *testing.T) {
 			t.Fatalf("mismatch at %d: got %q want %q", i, stitched[i].ID, all[i].ID)
 		}
 	}
+
+	// Claude 携带 tool-result 与 image-ref 的中继 user 记录不得被误判为轮次起点。
+	relay := ChatMessage{
+		ID:   "tr-img",
+		Role: "user",
+		Blocks: []ChatBlock{
+			{Type: "tool-result", CallID: "c1", Output: "ok"},
+			{Type: "image-ref", Text: "/tmp/screenshot.png"},
+		},
+	}
+	if isUserTurnChatMessage(relay) {
+		t.Fatal("user message containing tool-result + image-ref must not be treated as a user turn boundary")
+	}
 }

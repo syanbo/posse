@@ -231,8 +231,10 @@ type virtual[T any, K comparable] struct {
 	// as GridView drops then the cells no row took.
 	swept func()
 	// end calls EndReached as the user's scrolling brings the rows in
-	// view near the end.
-	end *endReach
+	// view near the end; start calls StartReached when scrolling up near
+	// the start. (Posse)
+	end   *endReach
+	start *startReach
 	// cursor, when set, returns the row the keys move from, which has
 	// assistive technology's focus while the view has the keyboard's.
 	cursor func() (int, bool)
@@ -507,8 +509,11 @@ func (v *virtual[T, K]) scroll(dx, dy float32) bool {
 		}
 	}
 	if v.scrollBy(float64(dy)) {
-		v.noteUser()
+		v.noteUserDir(float64(dy))
 		return true
+	}
+	if dy < 0 && v.anchor == 0 && v.off <= 0 && v.start != nil {
+		v.start.bumpAtStart(v.e, v.first, v.n)
 	}
 	return false
 }
@@ -538,6 +543,8 @@ func (v *virtual[T, K]) notch(dx, dy float32) (float32, float32) {
 		return 0, 0
 	case dy > 0 && (!v.atEnd || v.following && v.lagFrom > 0), dy < 0 && (v.anchor > 0 || v.off > 0):
 		return 0, dy
+	case dy < 0 && v.anchor == 0 && v.off <= 0 && v.start != nil:
+		v.start.bumpAtStart(v.e, v.first, v.n)
 	}
 	return 0, 0
 }
@@ -566,8 +573,8 @@ func (v *virtual[T, K]) wheelBy(dx, dy float32) bool {
 	}
 	if dy != 0 && v.scrollBy(float64(dy)) {
 		moved = true
-	}
-	if moved {
+		v.noteUserDir(float64(dy))
+	} else if moved {
 		v.noteUser()
 	}
 	return moved
@@ -608,6 +615,10 @@ func (v *virtual[T, K]) glideToInner(i int, align style.Alignment, a []Animation
 	if len(a) == 0 || e.reduceMotion || e.instant || !v.laid || i < 0 || i >= v.n {
 		v.show(i, align)
 		return
+	}
+	if v.stale {
+		// Posse: 前插或增删行后同帧发起动画 ScrollTo 前先同步 anchor 与行高表，避免按旧下标算错起点和方向。
+		v.sync()
 	}
 	off, total, view := v.bar()
 	top, h := v.top(i), v.height(i)
@@ -1355,6 +1366,9 @@ func (v *virtual[T, K]) layout(full bool) {
 	}
 	if v.end != nil {
 		v.end.check(e, v.first, v.last-1, v.n)
+	}
+	if v.start != nil {
+		v.start.check(e, v.first, v.last-1, v.n, v.top(v.anchor)+v.off)
 	}
 	if v.atEndSig != nil && !v.atEndDue && v.atEndSig.Peek() != v.atEnd {
 		// The view hears of it once the frame laid out, and lays out
@@ -2331,12 +2345,16 @@ func (v *virtual[T, K]) pageKeys(k KeyEvent) bool {
 	switch k.Key {
 	case KeyPageDown:
 		v.scrollBy(v.pageHeight())
+		v.noteUserDir(1)
 	case KeyPageUp:
-		v.scrollBy(-v.pageHeight())
+		if v.scrollBy(-v.pageHeight()) {
+			v.noteUserDir(-1)
+		} else if v.anchor == 0 && v.off <= 0 && v.start != nil {
+			v.start.bumpAtStart(v.e, v.first, v.n)
+		}
 	default:
 		return false
 	}
-	v.noteUser()
 	return true
 }
 

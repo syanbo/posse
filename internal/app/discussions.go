@@ -236,24 +236,32 @@ type discDetail struct {
 	keyMsgs []discMessage
 	more    bool // 前面还有没读进来的消息
 	// moreAfter 是读进来的不是最新的一段（定位到远处、往前翻丢掉了后面）：新消息不接上来，给「跳到最新」
-	moreAfter        bool
-	rev              int64
-	md               map[string][]mdBlock                 // 消息 ID → 解析好的 Markdown，配合 mdBody 按正文变化增量重解析
-	mdBody           map[string]string                    // 消息 ID → 已解析的原文，用于流式正文更新时精准失效缓存
-	mdChunks         map[string][]discMDChunk             // 消息 ID → 块级虚拟化切分结果缓存（nil 表示未超阈值无需拆分）
-	disableMDChunk   bool                                 // 仅单测/基准开关：关闭块级虚拟化用于同场景对比基线
-	live             map[string]string                    // worker 终端的实时状态，每次轮询都换
-	progress         map[string]discProgress              // 本机活跃执行的实时进度，每次轮询都换
-	perms            []discPerm                           // 本机活跃 worker 上挂起等待裁决的权限请求，每次轮询都换
-	resolvedPerms    []discResolvedPerm                   // 近期已裁决的权限审批回显（含决策来源）
-	scroll           *ui.ScrollState                      // 每个群聊独立的滚动状态，防止分屏双群聊共用 Handle 或切焦点跳顶
-	listEl           *ui.ListElement[discListRow, string] // 当前挂载的消息区虚拟列表（按群聊独立保持）
-	listEpoch        uint64                               // 仅在 around 远距整页替换时递增，驱动重建干净滚动上下文
-	listReady        bool                                 // 是否已完成首帧 FollowEnd 初始化
-	pendingScrollEnd bool                                 // 待下一帧列表挂载后立即滚到底部
-	pendingHoldPlace bool                                 // 待下一帧列表挂载后保持当前位置
-	follow           bool                                 // 停在底部：新消息来了跟着滚（按群聊独立保持）
-	seen             int64                                // 该群聊看过的最新序号（按群聊独立计算未读气泡）
+	moreAfter                bool
+	rev                      int64
+	md                       map[string][]mdBlock                 // 消息 ID → 解析好的 Markdown，配合 mdBody 按正文变化增量重解析
+	mdBody                   map[string]string                    // 消息 ID → 已解析的原文，用于流式正文更新时精准失效缓存
+	mdChunks                 map[string][]discMDChunk             // 消息 ID → 块级虚拟化切分结果缓存（nil 表示未超阈值无需拆分）
+	disableMDChunk           bool                                 // 仅单测/基准开关：关闭块级虚拟化用于同场景对比基线
+	live                     map[string]string                    // worker 终端的实时状态，每次轮询都换
+	progress                 map[string]discProgress              // 本机活跃执行的实时进度，每次轮询都换
+	perms                    []discPerm                           // 本机活跃 worker 上挂起等待裁决的权限请求，每次轮询都换
+	resolvedPerms            []discResolvedPerm                   // 近期已裁决的权限审批回显（含决策来源）
+	scroll                   *ui.ScrollState                      // 每个群聊独立的滚动状态，防止分屏双群聊共用 Handle 或切焦点跳顶
+	listEl                   *ui.ListElement[discListRow, string] // 当前挂载的消息区虚拟列表（按群聊独立保持）
+	listEpoch                uint64                               // 仅在 around 远距整页替换时递增，驱动重建干净滚动上下文
+	listReady                bool                                 // 是否已完成首帧 FollowEnd 初始化
+	pendingScrollEnd         bool                                 // 待下一帧列表挂载后立即滚到底部
+	pendingHoldPlace         bool                                 // 待下一帧列表挂载后保持当前位置
+	follow                   bool                                 // 停在底部：新消息来了跟着滚（按群聊独立保持）
+	seen                     int64                                // 该群聊看过的最新序号（按群聊独立计算未读气泡）
+	loadingOlder             bool                                 // 该群聊正在拉取更早一页
+	olderErr                 string                               // 该群聊上次拉取更早一页失败文案
+	olderRetryAt             time.Time                            // 该群聊更早页自动预加载失败退避截止时间
+	loadingNewer             bool                                 // 该群聊正在拉取更新一页
+	newerErr                 string                               // 该群聊上次拉取更新一页失败文案
+	newerRetryAt             time.Time                            // 该群聊更新页自动预加载失败退避截止时间
+	loadingAround            bool                                 // 该群聊正在执行远距定位整页拉取
+	pendingManualOlderReveal string                               // 手动点顶部加载旧页后的一次性温和揭示锚点 ID
 	// summaryMD 是解析好的摘要，summarySrc 是它对应的原文（摘要换了才重新解析）
 	summaryMD  []mdBlock
 	summarySrc string
@@ -272,6 +280,10 @@ type discDetail struct {
 	mentionKnownNames []string
 	mentionSelfNames  []string
 	mentionHash       uint64
+}
+
+func (d *discDetail) pagingBusy() bool {
+	return d != nil && (d.loadingOlder || d.loadingNewer || d.loadingAround)
 }
 
 // alive 报告执行卡上的 worker 终端现在还在不在：按实时状态，没有时用执行记录带来的。
@@ -643,15 +655,12 @@ type discBoard struct {
 	details map[string]*discDetail // 已打开群聊 Tab 的详情缓存，支撑分屏多群聊同屏查看
 	// reveal 是下一帧要滚进视野的消息（滚过就清掉，revealed 记下最后滚到的那条）；
 	// flash 是跳过去后高亮两秒的消息（搜索结果、关键消息、引用）
-	reveal       string
-	revealed     string
-	revealSeq    uint64
-	flash        string
-	flashAt      time.Time
-	older        bool      // 正在取更早/更新的一页
-	olderErr     string    // 上次翻页失败文案（供顶部悬浮重试胶囊展示）
-	olderErrKey  string    // 归属讨论键，避免跨房间泄漏错误提示
-	olderRetryAt time.Time // 自动预加载失败后的退避截止时间
+	reveal    string
+	revealed  string
+	revealSeq uint64
+	flash     string
+	flashAt   time.Time
+	older     bool // 当前焦点讨论是否正在分页（按房间状态归属于 discDetail，此字段同步给单测与焦点视图查询）
 
 	// 输入区：当前草稿内嵌，切换后留在 drafts 中。
 	discDraft
@@ -1219,18 +1228,32 @@ func discQuoteAuthor(m locales.Messages, d *discDetail, q *discMessage) string {
 	}
 }
 
-func discLoadPageRowLive(key, label string, loading func() bool, onClick func()) {
+func discLoadPageRowLive(key, label string, loading func() bool, errFn func() string, onClick func()) {
+	type state struct {
+		busy   bool
+		errMsg string
+	}
 	ui.Row().Key(key).Style(style.Justify(style.Center)).Children(func() {
-		ui.DynamicOn(loading, func(busy bool) {
-			txt := label
-			if busy {
-				txt = L().CommonLoading()
+		ui.DynamicOn(func() state {
+			errMsg := ""
+			if errFn != nil {
+				errMsg = errFn()
 			}
-			pressable(textButton(txt)).OnClick(func() {
-				if !busy {
-					onClick()
-				}
-			})
+			return state{busy: loading(), errMsg: errMsg}
+		}, func(st state) {
+			switch {
+			case st.busy:
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(4, 8)).Children(func() {
+					hexSpinner(fsSmall, style.Palette.Accent, L().CommonLoading())
+					smallText(L().CommonLoading(), style.Palette.TextMuted, style.SingleLine(true))
+				})
+			case st.errMsg != "":
+				btn := textButton(L().CommonRetry())
+				btn.Tooltip(st.errMsg)
+				pressable(btn).OnClick(onClick)
+			default:
+				pressable(textButton(label)).OnClick(onClick)
+			}
 		})
 	})
 }
@@ -2719,7 +2742,7 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	mixBool(b.hits != nil)
 	mixU64(uint64(len(b.hits)))
 	mixBool(b.sending)
-	mixBool(b.older)
+	mixBool(d != nil && d.pagingBusy())
 	// 消费 b.reveal 后值转入 b.revealed；哈希取两者非空值配合 revealSeq，
 	// 避免消费后下一帧 structHash 抖动重建 ui.List 冲掉刚下发的 ScrollTo。
 	revealKey := b.reveal
@@ -4492,24 +4515,43 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 	a.loadPageWithMode(key, mode, params, jump, true)
 }
 
+func (a *app) syncDiscOlderFlag() {
+	b := &a.disc
+	b.older = b.d != nil && b.d.pagingBusy()
+}
+
 func (a *app) loadPageWithMode(key, mode string, params map[string]any, jump string, manual bool) {
 	a = a.windowOwner()
 	q := a.discussionRequest()
 	b := &a.disc
-	if b.d == nil || b.d.key != key || b.older {
+	d0 := a.discDetailFor(key)
+	if d0 == nil || d0.pagingBusy() {
 		return
 	}
-	if !manual && !b.olderRetryAt.IsZero() && time.Now().Before(b.olderRetryAt) {
-		return
+	switch mode {
+	case "older":
+		if !manual && !d0.olderRetryAt.IsZero() && time.Now().Before(d0.olderRetryAt) {
+			return
+		}
+		if manual {
+			d0.olderRetryAt = time.Time{}
+		}
+		d0.loadingOlder = true
+		d0.olderErr = ""
+	case "newer":
+		if !manual && !d0.newerRetryAt.IsZero() && time.Now().Before(d0.newerRetryAt) {
+			return
+		}
+		if manual {
+			d0.newerRetryAt = time.Time{}
+		}
+		d0.loadingNewer = true
+		d0.newerErr = ""
+	default:
+		d0.loadingAround = true
 	}
-	if manual {
-		b.olderRetryAt = time.Time{}
-	}
-	b.older = true
-	b.olderErr = ""
-	b.olderErrKey = ""
+	a.syncDiscOlderFlag()
 	params["discussion"], params["limit"] = key, discPage
-	d0 := b.d
 	go func() {
 		var v discView
 		err := q.call("discussion.show", params, &v, 10*time.Second)
@@ -4545,21 +4587,44 @@ func (a *app) loadPageWithMode(key, mode string, params map[string]any, jump str
 			}
 		}
 		a.update(func() {
-			b.older = false
-			d := b.d
+			switch mode {
+			case "older":
+				d0.loadingOlder = false
+			case "newer":
+				d0.loadingNewer = false
+			default:
+				d0.loadingAround = false
+			}
+			a.syncDiscOlderFlag()
+			d := a.discDetailFor(key)
 			// 这期间整页换过了（跳到最新、换了讨论、重新打开）：这一页是按旧窗口取的，丢掉
 			if !q.current() || q.gen != a.discGen() || d == nil || d != d0 {
 				return
 			}
 			if err != nil {
-				b.olderErr = errtext.Text(err)
-				b.olderErrKey = key
-				b.olderRetryAt = time.Now().Add(chatOlderFailBackoff)
+				switch mode {
+				case "older":
+					d.olderErr = errtext.Text(err)
+					d.olderRetryAt = time.Now().Add(chatOlderFailBackoff)
+				case "newer":
+					d.newerErr = errtext.Text(err)
+					d.newerRetryAt = time.Now().Add(chatOlderFailBackoff)
+				default:
+					a.err = errtext.Text(err)
+				}
 				return
 			}
-			b.olderErr = ""
-			b.olderErrKey = ""
-			b.olderRetryAt = time.Time{}
+			switch mode {
+			case "older":
+				d.olderErr = ""
+				d.olderRetryAt = time.Time{}
+			case "newer":
+				d.newerErr = ""
+				d.newerRetryAt = time.Time{}
+			default:
+				d.olderErr, d.newerErr = "", ""
+				d.olderRetryAt, d.newerRetryAt = time.Time{}, time.Time{}
+			}
 			for _, x := range v.Executions {
 				d.execs[x.ID] = x
 			}
@@ -4610,11 +4675,14 @@ func (a *app) loadPageWithMode(key, mode string, params map[string]any, jump str
 				}
 				d.msgs, d.more = append(add, d.msgs...), v.More
 				d.trim(false)
-				// 手动点击「加载更早的消息」时沿用原顶行 reveal 锚定；
-				// 自动滚动预加载完全交由 ui.List 原生 v.sync() 按真实首行 anchorKey 零跳动平移，避免 ScrollTo 掐断滚轮惯性。
-				if manual && jump == "" && len(add) > 0 {
-					b.reveal = top
-					b.revealSeq++
+				// 自动滚动预加载完全依赖 ui.List 原生 v.sync() 按真实首行 anchorKey 零跳动平移；
+				// 手动点击顶部「加载更早的消息」时通过房间私有的 pendingManualOlderReveal 温和揭示上一行，
+				// 不写全局 b.reveal，防止筛选态滞留脏跳转或误展开折叠旁听/静默组。
+				if manual && jump == "" && len(add) > 0 && top != "" {
+					if b.d == d {
+						b.revealed = top
+					}
+					d.pendingManualOlderReveal = top
 				}
 			case "newer":
 				if v.Discussion.Key != "" {
@@ -4648,30 +4716,30 @@ func (a *app) loadPageWithMode(key, mode string, params map[string]any, jump str
 	}()
 }
 
-// loadOlder 手动点击往前取一页。
+// loadOlder 手动点击往前取一页（支持分屏非焦点讨论室独立翻页）。
 func (a *app) loadOlder(key string) {
-	if d := a.disc.d; d != nil && d.key == key && len(d.msgs) > 0 {
+	if d := a.discDetailFor(key); d != nil && len(d.msgs) > 0 {
 		a.loadPageWithMode(key, "older", map[string]any{"before": d.msgs[0].Seq}, "", true)
 	}
 }
 
 // loadOlderAuto 向上滚动逼近顶部时自动预加载前一页（受失败退避保护、不调 ScrollTo 掐断惯性）。
 func (a *app) loadOlderAuto(key string) {
-	if d := a.disc.d; d != nil && d.key == key && len(d.msgs) > 0 {
+	if d := a.discDetailFor(key); d != nil && len(d.msgs) > 0 {
 		a.loadPageWithMode(key, "older", map[string]any{"before": d.msgs[0].Seq}, "", false)
 	}
 }
 
 // loadNewer 手动点击往后取一页（看着更早的一段时）。
 func (a *app) loadNewer(key string) {
-	if d := a.disc.d; d != nil && d.key == key && len(d.msgs) > 0 {
+	if d := a.discDetailFor(key); d != nil && len(d.msgs) > 0 {
 		a.loadPageWithMode(key, "newer", map[string]any{"after": d.msgs[len(d.msgs)-1].Seq}, "", true)
 	}
 }
 
 // loadNewerAuto 向下滚动逼近历史窗口末尾时自动接续更新的一页。
 func (a *app) loadNewerAuto(key string) {
-	if d := a.disc.d; d != nil && d.key == key && len(d.msgs) > 0 {
+	if d := a.discDetailFor(key); d != nil && len(d.msgs) > 0 {
 		a.loadPageWithMode(key, "newer", map[string]any{"after": d.msgs[len(d.msgs)-1].Seq}, "", false)
 	}
 }

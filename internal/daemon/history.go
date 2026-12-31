@@ -806,10 +806,13 @@ const (
 )
 
 func encodeMultiPartCursor(partIdx int, off int64) int64 {
-	if off < 0 {
-		off = 0
+	// off <= 0 表示「从该分段末尾起读」，编为低 44 位最大值使跨段游标严格单调递减，
+	// 防止 (pi<<44)|0 小于下一跳返回的 (pi<<44)|realOffset 被客户端误判为无更多历史。
+	low := multiPartOffsetMask
+	if off > 0 && off < multiPartOffsetMask {
+		low = off
 	}
-	return (int64(partIdx+1) << multiPartOffsetBits) | (off & multiPartOffsetMask)
+	return (int64(partIdx+1) << multiPartOffsetBits) | low
 }
 
 func decodeMultiPartCursor(cur int64) (partIdx int, off int64, ok bool) {
@@ -817,7 +820,11 @@ func decodeMultiPartCursor(cur int64) (partIdx int, off int64, ok bool) {
 	if hi <= 0 {
 		return 0, 0, false
 	}
-	return int(hi - 1), cur & multiPartOffsetMask, true
+	low := cur & multiPartOffsetMask
+	if low == multiPartOffsetMask {
+		low = 0
+	}
+	return int(hi - 1), low, true
 }
 
 func resolveHistoryPartPaths(ctx context.Context, idx *history.Index, s history.Session) []string {

@@ -110,7 +110,15 @@ func isStepOnlyChatMessage(m ChatMessage) bool {
 }
 
 func isUserTurnChatMessage(m ChatMessage) bool {
-	return m.Role == "user" && !isStepOnlyChatMessage(m)
+	if m.Role != "user" || isStepOnlyChatMessage(m) {
+		return false
+	}
+	for _, b := range m.Blocks {
+		if b.Type == "tool-result" {
+			return false
+		}
+	}
+	return true
 }
 
 // ChatVisibleUnits 计算一段正序消息消耗的可见单元数（与 ReadChatTailBudget 口径一致）。

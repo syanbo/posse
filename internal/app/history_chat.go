@@ -722,15 +722,13 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 			list := ui.List(rowsFn, func(it cardTranscriptRow) cardTranscriptKey {
 				return cardTranscriptKey{id: it.id, kind: it.kind}
 			}, func(it cardTranscriptRow, _ ui.ListRow) {
-				if it.kind == cardRowLoadOlder {
-					a.chatLoadOlderRow(cv, it.loadingOlder)
-					return
-				}
 				a.renderChatStoreRow("", cv, it)
-			}).EstimatedRowHeight(cardChatEstimatedRowH).Style(
+			}).EstimatedRowHeight(cardChatEstimatedRowH).NearStart(cardAutoLoadOlderRows).NearStartPx(cardAutoLoadOlderPx).StartReached(func(int) {
+				d.loadOlderChat(a, false)
+			}).Style(
 				style.Width(style.Fill),
 				style.Height(style.Fill),
-				style.Padding(cardStreamTopPad, 0, cardStreamBottomPad, 0),
+				style.Padding(cardStreamTopPadding(), 0, cardStreamBottomPad, 0),
 				style.Gap(12),
 			)
 			list.TrackScroll(cv.scroll)
@@ -787,7 +785,7 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 				targetAlign := style.Start
 				if hitRowID != "" {
 					if idx := slices.IndexFunc(rows, func(r cardTranscriptRow) bool {
-						return r.kind != cardRowLoadOlder && r.id == hitRowID
+						return r.id == hitRowID
 					}); idx >= 0 {
 						targetIdx = idx
 						targetAlign = style.Center
@@ -795,23 +793,6 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 				}
 				list.ScrollTo(targetIdx, targetAlign)
 			}
-
-			userScrolledUp := false
-			stage.OnScroll(func(ev ui.ScrollEvent) bool {
-				if ev.DY < 0 {
-					userScrolledUp = true
-					if list.Valid() && d.ChatHasMore && !d.chatLoadingOlder {
-						maxY := ui.Untrack(func() float32 { return cv.scroll.MaxY() })
-						y := ui.Untrack(func() float32 { return cv.scroll.Y() })
-						if maxY <= 2 || y <= 24 {
-							d.loadOlderChat(a, false)
-						}
-					}
-				} else if ev.DY > 0 {
-					userScrolledUp = false
-				}
-				return false
-			})
 
 			ui.Watch(func() uint64 { return cv.trackView(a) }, func(_, _ uint64) {
 				if !list.Valid() {
@@ -822,10 +803,9 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 					cv.pendingScrollRowID = ""
 					align := cv.pendingScrollAlign
 					idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
-						return r.kind != cardRowLoadOlder && r.id == rowID
+						return r.id == rowID
 					})
 					if idx >= 0 {
-						userScrolledUp = false
 						list.HoldPlace()
 						list.ScrollTo(idx, align, scrollAnim()...)
 					}
@@ -833,10 +813,9 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 				if scrollID := cv.pendingScrollMsgID; scrollID != "" {
 					cv.pendingScrollMsgID = ""
 					idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
-						return r.kind != cardRowLoadOlder && r.msgID == scrollID
+						return r.msgID == scrollID
 					})
 					if idx >= 0 {
-						userScrolledUp = false
 						list.HoldPlace()
 						list.ScrollTo(idx, style.Start, scrollAnim()...)
 					}
@@ -846,37 +825,20 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 					cv.pendingAnchorMsgID = ""
 					cv.pendingPrependManual = false
 					if manual {
-						userScrolledUp = false
 						idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
-							return r.kind != cardRowLoadOlder && r.msgID == anchorID
+							return r.msgID == anchorID
 						})
 						if idx > 0 && ui.Untrack(func() float32 { return cv.scroll.Y() }) <= 24 && ui.Untrack(func() float32 { return cv.scroll.MaxY() }) > 2 {
 							reveal := chatManualPrependRevealIdx(lastRows, idx)
 							list.HoldPlace()
 							list.ScrollTo(reveal, style.Start, scrollAnim()...)
 						}
-					} else if userScrolledUp && d.ChatHasMore && !d.chatLoadingOlder {
-						y := ui.Untrack(func() float32 { return cv.scroll.Y() })
-						maxY := ui.Untrack(func() float32 { return cv.scroll.MaxY() })
-						if maxY > 2 && y < 200 {
-							d.loadOlderChat(a, false)
-						}
 					}
 				}
 			})
 
-			ui.Watch(func() float32 { return cv.scroll.Y() }, func(y, prevY float32) {
+			ui.Watch(func() float32 { return cv.scroll.Y() }, func(_, _ float32) {
 				updateActiveTurn()
-				if !userScrolledUp || y >= prevY || !list.Valid() || !d.ChatHasMore || d.chatLoadingOlder {
-					return
-				}
-				if ui.Untrack(func() float32 { return cv.scroll.MaxY() }) <= 2 {
-					return
-				}
-				first, _ := list.Visible()
-				if first <= cardAutoLoadOlderRows || y < cardAutoLoadOlderPx {
-					d.loadOlderChat(a, false)
-				}
 			})
 
 			a.chatLoadOlderOverlay(c, cv)

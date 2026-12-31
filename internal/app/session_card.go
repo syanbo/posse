@@ -165,8 +165,7 @@ type sessionCardView struct {
 type cardRowKind uint8
 
 const (
-	cardRowLoadOlder cardRowKind = iota
-	cardRowFold
+	cardRowFold cardRowKind = iota
 	cardRowStepGroup
 	cardRowEntry
 	cardRowSending
@@ -203,7 +202,6 @@ type cardTranscriptRow struct {
 	sending       bool
 	unconfirmed   bool
 	flash         bool
-	loadingOlder  bool
 	working       bool
 	changedOpen   bool
 	stepSig       uint64
@@ -1365,13 +1363,17 @@ func (a *app) cardTranscriptBody(c *ui.Context, termID string, cv *sessionCardVi
 			})
 		case cardBodyList:
 			pane.Children(func() {
-				a.cardTranscriptList(c, termID, cv, pane)
+				a.cardTranscriptList(c, termID, cv)
 			})
 		}
 	})
 }
 
-func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardView, host ui.Element) {
+func cardStreamTopPadding() float32 {
+	return max(float32(cardStreamTopPad), 6+sz(24)+4)
+}
+
+func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardView) {
 	_, p := curPalette()
 	var lastRows []cardTranscriptRow
 	rowsFn := func() []cardTranscriptRow {
@@ -1385,7 +1387,21 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 		}
 		return lastRows
 	}
-	list := ui.List(rowsFn, func(it cardTranscriptRow) cardTranscriptKey {
+	var list *ui.ListElement[cardTranscriptRow, cardTranscriptKey]
+	triggerAutoLoadOlder := func() {
+		if !cv.usingChatStore() || list == nil || !list.Valid() {
+			return
+		}
+		st := cv.store.State()
+		if !st.HasMore || st.LoadingOlder {
+			return
+		}
+		if ui.Untrack(func() float32 { return cv.scroll.MaxY() }) <= 2 {
+			list.HoldPlace()
+		}
+		cv.store.LoadOlder()
+	}
+	list = ui.List(rowsFn, func(it cardTranscriptRow) cardTranscriptKey {
 		kind := it.kind
 		// 乐观发送项与转正后的真实消息共享 cardRowEntry 键类型，保证 key 完全一致零闪烁。
 		if kind == cardRowSending {
@@ -1393,10 +1409,6 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 		}
 		return cardTranscriptKey{id: it.id, kind: kind}
 	}, func(it cardTranscriptRow, _ ui.ListRow) {
-		if it.kind == cardRowLoadOlder {
-			a.chatLoadOlderRow(cv, it.loadingOlder)
-			return
-		}
 		if !it.legacy {
 			a.renderChatStoreRow(termID, cv, it)
 			return
@@ -1430,10 +1442,12 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 			ChildPath: it.childPath,
 		}
 		a.messageViewOf(d, d.Session, msg, nil, false, it.imageReq)
-	}).EstimatedRowHeight(cardChatEstimatedRowH).Style(
+	}).EstimatedRowHeight(cardChatEstimatedRowH).NearStart(cardAutoLoadOlderRows).NearStartPx(cardAutoLoadOlderPx).StartReached(func(int) {
+		triggerAutoLoadOlder()
+	}).Style(
 		style.Width(style.Fill),
 		style.Height(style.Fill),
-		style.Padding(cardStreamTopPad, 0, cardStreamBottomPad, 0),
+		style.Padding(cardStreamTopPadding(), 0, cardStreamBottomPad, 0),
 		style.Gap(12),
 	)
 	list.FollowEnd()
@@ -1487,41 +1501,6 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 		}
 	}
 
-	// 仅在用户主动向上滚动时自动预加载更早页：把 OnScroll 挂在父容器（virt==nil）上，
-	// 既先于 ui.List 获知真实滚轮方向，又不在 list 上置 appScroll（完整保留原生滚轮缓动与触控板惯性），
-	// 同时避免 ⌘F / 导轨跳转 / 程序化 ScrollTo 误触发翻页。
-	userScrolledUp := false
-	triggerAutoLoadOlder := func() {
-		if !cv.usingChatStore() || !list.Valid() {
-			return
-		}
-		st := cv.store.State()
-		if !st.HasMore || st.LoadingOlder {
-			return
-		}
-		if ui.Untrack(func() float32 { return cv.scroll.MaxY() }) <= 2 {
-			list.HoldPlace()
-		}
-		cv.store.LoadOlder()
-	}
-	if host.Valid() {
-		host.OnScroll(func(ev ui.ScrollEvent) bool {
-			if ev.DY < 0 {
-				userScrolledUp = true
-				if list.Valid() {
-					maxY := ui.Untrack(func() float32 { return cv.scroll.MaxY() })
-					y := ui.Untrack(func() float32 { return cv.scroll.Y() })
-					if maxY <= 2 || y <= 24 {
-						triggerAutoLoadOlder()
-					}
-				}
-			} else if ev.DY > 0 {
-				userScrolledUp = false
-			}
-			return false
-		})
-	}
-
 	// 注册在 ui.List 之后：同一帧内 bindItems 先把 lastRows 写入列表，再对齐前插锚点行、页内查找命中行或轮次导轨跳转目标。
 	scrollAnim := func() []ui.Animation {
 		if reduceMotion(c) {
@@ -1538,10 +1517,9 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 			cv.pendingScrollRowID = ""
 			align := cv.pendingScrollAlign
 			idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
-				return r.kind != cardRowLoadOlder && r.id == rowID
+				return r.id == rowID
 			})
 			if idx >= 0 {
-				userScrolledUp = false
 				list.HoldPlace()
 				list.ScrollTo(idx, align, scrollAnim()...)
 			}
@@ -1549,10 +1527,9 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 		if scrollID := cv.pendingScrollMsgID; scrollID != "" {
 			cv.pendingScrollMsgID = ""
 			idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
-				return r.kind != cardRowLoadOlder && r.msgID == scrollID
+				return r.msgID == scrollID
 			})
 			if idx >= 0 {
-				userScrolledUp = false
 				list.HoldPlace()
 				list.ScrollTo(idx, style.Start, scrollAnim()...)
 			}
@@ -1565,21 +1542,13 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 			// 自动预加载完全依赖 ui.List 原生 v.sync() 按真实首行 anchorKey 零跳动平移，绝不调 ScrollTo 掐断滚轮惯性；
 			// 仅在用户停在顶边显式点击「加载更早消息」且列表可滚时，温和揭示紧邻上方的新前插轮次。
 			if manual {
-				userScrolledUp = false
 				idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
-					return r.kind != cardRowLoadOlder && r.msgID == anchorID
+					return r.msgID == anchorID
 				})
 				if idx > 0 && ui.Untrack(func() float32 { return cv.scroll.Y() }) <= 24 && ui.Untrack(func() float32 { return cv.scroll.MaxY() }) > 2 {
 					reveal := chatManualPrependRevealIdx(lastRows, idx)
 					list.HoldPlace()
 					list.ScrollTo(reveal, style.Start, scrollAnim()...)
-				}
-			} else if userScrolledUp && !list.AtEnd() {
-				// 若前插页内容极短（不足 200px），自动补拉一页填满顶部缓冲，避免刚滚两下又撞顶。
-				y := ui.Untrack(func() float32 { return cv.scroll.Y() })
-				maxY := ui.Untrack(func() float32 { return cv.scroll.MaxY() })
-				if maxY > 2 && y < 200 {
-					triggerAutoLoadOlder()
 				}
 			}
 		}
@@ -1599,18 +1568,8 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 
 	ui.Watch(func() float32 {
 		return cv.scroll.Y()
-	}, func(y, prevY float32) {
+	}, func(_, _ float32) {
 		updateActiveTurn()
-		if !userScrolledUp || y >= prevY || !cv.usingChatStore() || !list.Valid() || list.AtEnd() {
-			return
-		}
-		if ui.Untrack(func() float32 { return cv.scroll.MaxY() }) <= 2 {
-			return
-		}
-		first, _ := list.Visible()
-		if first <= cardAutoLoadOlderRows || y < cardAutoLoadOlderPx {
-			triggerAutoLoadOlder()
-		}
 	})
 }
 
@@ -1809,27 +1768,6 @@ func (a *app) chatLoadOlderOverlay(c *ui.Context, cv *sessionCardView) {
 				})
 				pressable(btn).OnClick(trigger)
 			}
-		})
-	})
-}
-
-func (a *app) chatLoadOlderRow(cv *sessionCardView, loading bool) {
-	m := L()
-	a.transcriptColumn(func() {
-		ui.Row().Key("card-load-older-wrap").Style(style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
-			if loading {
-				smallText(m.CardLoadingEarlier(), style.Palette.TextMuted)
-				return
-			}
-			pressable(textButton(m.CardLoadEarlier())).Key("card-load-older").OnClick(func() {
-				if cv.onLoadOlder != nil {
-					cv.onLoadOlder(true)
-					return
-				}
-				if cv.usingChatStore() {
-					cv.store.LoadOlderManual()
-				}
-			})
 		})
 	})
 }

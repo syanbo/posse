@@ -51,8 +51,10 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 	s := d.scrollState()
 	const inset = discContentInset - discMessagePadX
 
-	olderSig := ui.NewSignal(b.older)
-	olderErrSig := ui.NewSignal("")
+	olderSig := ui.NewSignal(d.loadingOlder)
+	olderErrSig := ui.NewSignal(d.olderErr)
+	newerSig := ui.NewSignal(d.loadingNewer)
+	newerErrSig := ui.NewSignal(d.newerErr)
 	moreSig := ui.NewSignal(d.more)
 	flashSig := ui.NewSignal("")
 	flashSel := ui.NewSelector(flashSig)
@@ -163,17 +165,12 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			cancelFlashTimer = nil
 		}
 
-		// 2. 分页加载态与更早页可用态（仅刷新悬浮胶囊与底部 newer 按钮行，不重建列表与消息行）
-		curOlderErr := ""
-		if b.olderErrKey == d.key {
-			curOlderErr = b.olderErr
-		}
-		if initial {
-			olderErrSig = ui.NewSignal(curOlderErr)
-			moreSig = ui.NewSignal(d.more)
-		} else {
-			olderSig.Set(b.older)
-			olderErrSig.Set(curOlderErr)
+		// 2. 分页加载态与更早页可用态（严格按当前房间 d 隔离，不与其他分屏房间串态，也不重建列表与消息行）
+		if !initial {
+			olderSig.Set(d.loadingOlder)
+			olderErrSig.Set(d.olderErr)
+			newerSig.Set(d.loadingNewer)
+			newerErrSig.Set(d.newerErr)
 			moreSig.Set(d.more)
 		}
 
@@ -280,14 +277,14 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			if !initial && len(curRows) > 0 && len(rows) > 0 {
 				hadContent, hasContent, overlap := false, false, false
 				for _, r := range curRows {
-					if r.key != "older" && r.key != "newer" {
+					if r.key != "newer" {
 						hadContent = true
 						break
 					}
 				}
 				if hadContent {
 					for _, r := range rows {
-						if r.key == "older" || r.key == "newer" {
+						if r.key == "newer" {
 							continue
 						}
 						hasContent = true
@@ -356,8 +353,22 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				if b.flash == b.reveal {
 					revealAlign = style.Center
 				}
-				b.reveal, b.revealed = "", b.reveal
+				b.revealed = b.reveal
 				wantScrollEnd = false
+			}
+			// 无论当前筛选是否命中，均清掉一次性 b.reveal，避免切回「全部」时滞留脏跳转。
+			b.reveal = ""
+		}
+		if top := d.pendingManualOlderReveal; top != "" {
+			d.pendingManualOlderReveal = ""
+			// 手动点击顶部「加载更早的消息」且停在顶边时，温和露出紧邻原首行上方的一条新消息，
+			// 保持原首行仍留在视口内，且不展开折叠旁听/静默组。
+			if revealRow < 0 && b.filter[d.key] == "" {
+				if idx, ok := itemIdxByKey[top]; ok && idx > 0 && ui.Untrack(s.Y) <= 24 && ui.Untrack(s.MaxY) > 2 {
+					revealRow = idx - 1
+					revealAlign = style.Start
+					wantScrollEnd = false
+				}
 			}
 		}
 		if initial {
@@ -420,9 +431,8 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				b.view = box.Bounds()
 			}
 		})
-		userScrolledUp := false
 		triggerAutoOlder := func() {
-			if !d.more || b.older || d.listEl == nil || !d.listEl.Valid() {
+			if !d.more || d.pagingBusy() || d.listEl == nil || !d.listEl.Valid() {
 				return
 			}
 			if ui.Untrack(s.MaxY) <= 2 {
@@ -432,21 +442,6 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			a.loadOlderAuto(d.key)
 			a.markDiscDirty()
 		}
-		box.OnScroll(func(ev ui.ScrollEvent) bool {
-			if ev.DY < 0 {
-				userScrolledUp = true
-				if d.more && !b.older && d.listEl != nil && d.listEl.Valid() {
-					maxY := ui.Untrack(s.MaxY)
-					y := ui.Untrack(s.Y)
-					if maxY <= 2 || y <= 24 {
-						triggerAutoOlder()
-					}
-				}
-			} else if ev.DY > 0 {
-				userScrolledUp = false
-			}
-			return false
-		})
 		box.Children(func() {
 			ui.DynamicOn(listSlotSig.Get, func(slot discListSlotKey) {
 				if !slot.hasRows {
@@ -494,7 +489,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 						ui.Box().Style(style.Padding(discFeedRowGap, 0, 0, 0)).Children(func() {
 							switch it.kind {
 							case "newer":
-								discLoadPageRowLive("newer", m.DiscLoadNewer(), olderSig.Get, func() { a.loadNewer(d.key); a.markDiscDirty() })
+								discLoadPageRowLive("newer", m.DiscLoadNewer(), newerSig.Get, newerErrSig.Get, func() { a.loadNewer(d.key); a.markDiscDirty() })
 							case "chatter_group":
 								a.discChatterGroupRow(it.chatter)
 							case "silent_group":
@@ -506,13 +501,18 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 							}
 						})
 					})
-				}).EstimatedRowHeight(discChatEstimatedRowH).NearEnd(4).EndReached(func(int) {
-					if d.moreAfter && !b.older {
+				}).EstimatedRowHeight(discChatEstimatedRowH).
+					NearStart(discAutoLoadOlderRows).NearStartPx(discAutoLoadOlderPx).StartReached(func(int) {
+					triggerAutoOlder()
+				}).
+					NearEnd(4).EndReached(func(int) {
+					if d.moreAfter && !d.pagingBusy() {
 						a.loadNewerAuto(d.key)
 						a.markDiscDirty()
 					}
 				})
-				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(discStreamTopPad-discFeedRowGap, inset, 24, inset))
+				topPad := max(float32(discStreamTopPad), 6+sz(24)+4) - discFeedRowGap
+				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(topPad, inset, 24, inset))
 
 				// 仅消费尚未执行的新命令；listSlotSig 重建列表时不重放历史 revealRow / holdPlace。
 				initCmd := discScrollCmd{revealRow: -1}
@@ -579,17 +579,15 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 						listEl.HoldPlace()
 					}
 					if cmd.revealRow >= 0 {
-						userScrolledUp = false
 						scrollingToEnd = false
 						listEl.ScrollTo(cmd.revealRow, cmd.revealAlign)
 					} else if cmd.scrollEnd && !d.moreAfter {
-						userScrolledUp = false
 						scrollingToEnd = true
 						listEl.ScrollToEnd()
 					}
 				})
 
-				// 独立的滚动状态监听：用 ui.Watch 在非 owned 作用域同步 d.follow、未读气泡、已读序号与顶部自动预加载，
+				// 独立的滚动状态监听：用 ui.Watch 在非 owned 作用域同步 d.follow、未读气泡与已读序号，
 				// 既不触发列表重建，也避免在 Effect 内调用 markDirty 产生 WriteInOwnedScope 违规。
 				type scrollSnap struct {
 					y, my     float32
@@ -599,7 +597,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				ui.Watch(func() scrollSnap {
 					vis := isVisible == nil || isVisible()
 					return scrollSnap{y: s.Y(), my: s.MaxY(), listAtEnd: listEl.AtEnd(), visible: vis}
-				}, func(cur, prev scrollSnap) {
+				}, func(cur, _ scrollSnap) {
 					atBottom := cur.my <= 0 || cur.y >= cur.my-4
 					atEnd := cur.my <= 0 || cur.y >= cur.my-0.5
 					if scrollingToEnd && ((atEnd && cur.listAtEnd) || !atBottom) {
@@ -620,12 +618,6 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 						}
 						if b.d != nil && b.d.key == d.key && a.discWindowFocused() {
 							a.markDiscRead(d.key, curTarget)
-						}
-					}
-					if userScrolledUp && cur.y < prev.y && cur.my > 2 && !cur.listAtEnd && d.more && !b.older && listEl.Valid() {
-						first, _ := listEl.Visible()
-						if first <= discAutoLoadOlderRows || cur.y < discAutoLoadOlderPx {
-							triggerAutoOlder()
 						}
 					}
 				})
@@ -1080,8 +1072,8 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 	h := discHashOffset64
 	discHashStr(&h, it.kind)
 	switch it.kind {
-	case "older", "newer":
-		// loading 状态由 olderSig 响应式驱动，按钮行本身无需随 b.older 翻转重建
+	case "newer":
+		// loading/error 状态由 newerSig/newerErrSig 响应式驱动，按钮行本身无需重建
 		return h
 	case "chatter_group":
 		discHashStr(&h, it.chatter.ID)

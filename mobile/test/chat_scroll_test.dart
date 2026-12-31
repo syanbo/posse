@@ -849,6 +849,54 @@ void main() {
     expect(pageParams, hasLength(2));
     expect(find.textContaining('手动重试后拉回的早期消息', findRichText: true), findsWidgets);
   });
+
+  testWidgets('贴底收到 appended 不把工具密集会话截回 40 条触发裁窗重拉循环', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2340);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+
+    var readCalls = 0;
+    final rpc = _BudgetChatRpc(
+      onSubscribe: (_) {},
+      onReadSession: (_) {
+        readCalls++;
+        return {'messages': <Object?>[], 'hasMore': false, 'beforeOffset': 0};
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.light),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: ChatScreen(model: FakeModel(rpc), tab: tab),
+      ),
+    );
+    await tester.pump();
+
+    // 首屏 snapshot 返回 120 条（含大量折叠工具步），hasMore=false
+    rpc.chat.add({
+      'type': 'snapshot',
+      'messages': [
+        text('u-0', 'user', '请检查全部模块', 0),
+        for (var i = 1; i <= 118; i++) tool('t-$i', 'c-$i', i * 10),
+        text('a-0', 'assistant', '正在汇总结果', 1190),
+      ],
+      'hasMore': false,
+      'beforeOffset': 0,
+    });
+    await tester.pumpAndSettle();
+    expect(readCalls, 0);
+
+    // 贴底陆续收到 appended：窗口上限 800 不应裁掉首屏 120 条，更不得触发 readSession 死循环
+    rpc.chat.add({
+      'type': 'appended',
+      'messages': [tool('t-119', 'c-119', 1200)],
+    });
+    await tester.pumpAndSettle();
+    expect(readCalls, 0);
+    expect(find.textContaining('请检查全部模块', findRichText: true), findsWidgets);
+  });
 }
 
 class _BudgetChatRpc extends FakeRpc {

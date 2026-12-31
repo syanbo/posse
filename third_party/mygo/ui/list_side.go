@@ -169,6 +169,54 @@ func (v *virtual[T, K]) noteUser() {
 	}
 }
 
+// noteUserDir records a directional user scroll so StartReached only fires on
+// upward user scrolling (dy < 0) and EndReached tracks all user scrolling. (Posse)
+func (v *virtual[T, K]) noteUserDir(dy float64) {
+	v.noteUser()
+	if dy < 0 && v.start != nil {
+		v.start.user = true
+	}
+}
+
+// startReach calls a list's StartReached as the user's upward scrolling brings
+// the rows in view near the start (Posse).
+type startReach struct {
+	fn        func(first int)
+	near      int
+	nearPx    float64
+	user      bool
+	called    bool
+	rows      int
+	scheduled bool
+}
+
+func (r *startReach) check(e *engine, first, last, n int, off float64) {
+	user := r.user
+	r.user = false
+	near := first <= r.near || (r.nearPx > 0 && off < r.nearPx)
+	switch {
+	case n == 0 || last < first || !near:
+		r.called = false
+	case r.called && r.rows == n || !user:
+	default:
+		r.called, r.rows = true, n
+		fn := r.fn
+		e.schedule(0, func() { fn(first) })
+	}
+}
+
+func (r *startReach) bumpAtStart(e *engine, first, n int) {
+	if n == 0 || r.fn == nil || r.scheduled {
+		return
+	}
+	r.scheduled = true
+	fn := r.fn
+	e.schedule(0, func() {
+		r.scheduled = false
+		fn(first)
+	})
+}
+
 // check calls fn, once the frame is done, when the user's scrolling
 // brought the rows in view near the end: as they come there, and again
 // once they left it or the rows changed in number.
@@ -266,6 +314,39 @@ func (l *ListElement[T, K]) NearEnd(n int) *ListElement[T, K] {
 		l.v.end = &endReach{fn: func(int) {}}
 	}
 	l.v.end.near = max(n, 0)
+	return l
+}
+
+// StartReached runs fn when the user's upward scrolling (wheel, touchpad,
+// keyboard, scrollbar drag) brings the viewport within NearStart rows or
+// NearStartPx DIPs of row 0, or when the user scrolls upward while already at
+// row 0. Programmatic ScrollTo, ScrollToEnd, resize and row updates never fire
+// it. (Posse)
+func (l *ListElement[T, K]) StartReached(fn func(first int)) *ListElement[T, K] {
+	if l.v.start == nil {
+		l.v.start = &startReach{}
+	}
+	l.v.start.fn = fn
+	return l
+}
+
+// NearStart is how many rows from row 0 count as near the start for
+// StartReached. (Posse)
+func (l *ListElement[T, K]) NearStart(n int) *ListElement[T, K] {
+	if l.v.start == nil {
+		l.v.start = &startReach{fn: func(int) {}}
+	}
+	l.v.start.near = max(n, 0)
+	return l
+}
+
+// NearStartPx is the top scroll offset threshold (in DIPs) that also counts as
+// near the start for StartReached. (Posse)
+func (l *ListElement[T, K]) NearStartPx(px float32) *ListElement[T, K] {
+	if l.v.start == nil {
+		l.v.start = &startReach{fn: func(int) {}}
+	}
+	l.v.start.nearPx = float64(max(px, 0))
 	return l
 }
 

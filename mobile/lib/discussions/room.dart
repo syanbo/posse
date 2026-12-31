@@ -508,10 +508,15 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     final prev = _lastScrollPixels;
     _lastScrollPixels = px;
     if (!_userScrolling || state.loading) return;
-    // 倒序列表：pixels 增大为向上翻阅更早历史，pixels 减小为向下翻阅更新消息。
-    if (px > prev && state.more && nearEarliest(pos)) {
+    // 倒序列表：pixels 增大为向上翻阅更早历史，pixels 减小为向下翻阅更新消息；
+    // 排除 iOS 触底（px < 0）或触顶（px > maxScrollExtent）弹性越界回弹期间的反向位移动作。
+    if (px > prev && px > 0 && prev >= 0 && state.more && nearEarliest(pos)) {
       unawaited(earlier());
-    } else if (px < prev && state.moreAfter && px <= earlierThreshold) {
+    } else if (px < prev &&
+        px < pos.maxScrollExtent &&
+        prev <= pos.maxScrollExtent &&
+        state.moreAfter &&
+        px <= earlierThreshold) {
       unawaited(newer());
     }
   }
@@ -577,8 +582,24 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     scrolled();
   }
 
+  void _resetPagingErrors() {
+    _earlierRetryAt = null;
+    _newerRetryAt = null;
+    if ((_earlierFailed || _newerFailed) && mounted) {
+      setState(() {
+        _earlierFailed = false;
+        _newerFailed = false;
+      });
+    } else {
+      _earlierFailed = false;
+      _newerFailed = false;
+    }
+  }
+
   Future<void> latest() async {
     await state.page();
+    if (!mounted) return;
+    if (state.error == null) _resetPagingErrors();
     markReadIfLatest();
     await bottom();
   }
@@ -678,7 +699,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       setState(() => turnFilter = '');
     }
     await state.page(message: id);
-    if (!mounted || gen != _scrollGen) return;
+    if (!mounted) return;
+    if (state.error == null) _resetPagingErrors();
+    if (gen != _scrollGen) return;
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || gen != _scrollGen) return;
     var items = currentFeed().items;
@@ -759,6 +782,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       setState(() => _newerFailed = false);
     }
     final gen = ++_scrollGen;
+    final wasBottom = atBottom;
     final anchorId = state.messages.isEmpty
         ? ''
         : discText(state.messages.last, 'id');
@@ -772,23 +796,27 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     _newerRetryAt = null;
     if (_newerFailed) setState(() => _newerFailed = false);
     if (gen != _scrollGen) return;
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted || gen != _scrollGen || !scroll.hasClients) return;
-    if (anchorId.isNotEmpty) {
-      final items = currentFeed().items;
-      final feedIdx = items.indexWhere(
-        (it) =>
-            (it.kind == DiscFeedItemKind.message &&
-                it.msg?['id'] == anchorId) ||
-            it.msgIds.contains(anchorId),
-      );
-      if (feedIdx >= 0) {
-        final listIndex = items.length - 1 - feedIdx;
-        await observer.jumpTo(
-          index: listIndex,
-          alignment: 1.0,
-          offset: (_) => scroll.position.viewportDimension,
+    // 下滑自动预加载（非手动且未贴底）由 changed() 里的 chatObserver.standby 原地锚定，
+    // 绝不跳到旧末条以免跳过整屏未读消息；仅手动点击或贴底触发时才将旧末条对齐到视口顶部。
+    if (manual || wasBottom) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || gen != _scrollGen || !scroll.hasClients) return;
+      if (anchorId.isNotEmpty) {
+        final items = currentFeed().items;
+        final feedIdx = items.indexWhere(
+          (it) =>
+              (it.kind == DiscFeedItemKind.message &&
+                  it.msg?['id'] == anchorId) ||
+              it.msgIds.contains(anchorId),
         );
+        if (feedIdx >= 0) {
+          final listIndex = items.length - 1 - feedIdx;
+          await observer.jumpTo(
+            index: listIndex,
+            alignment: 1.0,
+            offset: (_) => scroll.position.viewportDimension,
+          );
+        }
       }
     }
     if (mounted && gen == _scrollGen) scrolled();

@@ -131,10 +131,21 @@ func TestHistoryShowChatStructuredAndPagination(t *testing.T) {
 		t.Fatalf("oversized chatBefore should return empty page without wrapping, got len=%d hasMore=%v", len(resOver.ChatMessages), resOver.ChatHasMore)
 	}
 
-	// 2c. 多段 Codex 复合游标编解码往返一致。
+	// 2c. 多段 Codex 复合游标编解码往返一致，且跨段边界 off==0（从该段末尾起读）严格单调递减。
 	cur := encodeMultiPartCursor(3, 123456)
 	if pi, off, ok := decodeMultiPartCursor(cur); !ok || pi != 3 || off != 123456 {
 		t.Fatalf("decodeMultiPartCursor = (%d, %d, %v), want (3, 123456, true)", pi, off, ok)
+	}
+	tailCur := encodeMultiPartCursor(1, 0)
+	if pi, off, ok := decodeMultiPartCursor(tailCur); !ok || pi != 1 || off != 0 {
+		t.Fatalf("decodeMultiPartCursor(tail) = (%d, %d, %v), want (1, 0, true)", pi, off, ok)
+	}
+	midCur := encodeMultiPartCursor(1, 8192)
+	prevTail := encodeMultiPartCursor(0, 0)
+	prevMid := encodeMultiPartCursor(0, 1024)
+	if !(cur > tailCur && tailCur > midCur && midCur > prevTail && prevTail > prevMid) {
+		t.Fatalf("multi-part cursors not strictly monotonic: cur=%d tail1=%d mid1=%d tail0=%d mid0=%d",
+			cur, tailCur, midCur, prevTail, prevMid)
 	}
 
 	// 3. 原始会话文件已被删除时，chat:true 不报错，静默省略 ChatMessages 并返回 SQLite Messages 供旧视图回退。

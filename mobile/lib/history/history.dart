@@ -456,6 +456,7 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
   var _loading = false;
   var _earlierFailed = false;
   DateTime? _earlierRetryAt;
+  var _autoBackfillPages = 0;
   var _resuming = false;
   String? _error;
 
@@ -510,15 +511,20 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
   }
 
   void _onScroll() {
+    _autoBackfillPages = 0;
     if (_scroll.hasClients && nearEarliest(_scroll.position)) {
       unawaited(_page());
     }
   }
 
-  /// 内容不满一屏时没有滚动事件，读完一页如果还贴着顶部就继续往前读。
+  /// 内容不满一屏时没有滚动事件，读完一页如果还贴着顶部就继续往前读；封顶 2 页防万步工具单轮拉爆内存。
   void _pageIfAtTop() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _scroll.hasClients && nearEarliest(_scroll.position)) {
+      if (mounted &&
+          _scroll.hasClients &&
+          _autoBackfillPages < 2 &&
+          nearEarliest(_scroll.position)) {
+        _autoBackfillPages++;
         unawaited(_page());
       }
     });
@@ -537,6 +543,7 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
     }
     if (manual) {
       _earlierRetryAt = null;
+      _autoBackfillPages = 0;
     }
     final s = widget.session;
     if (s.id.isEmpty) return;

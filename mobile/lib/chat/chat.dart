@@ -100,6 +100,7 @@ class _ChatScreenState extends State<ChatScreen> {
   var _loadingEarlier = false;
   var _earlierFailed = false;
   DateTime? _earlierRetryAt;
+  var _autoBackfillPages = 0;
 
   /// 正在上传的图片：第几张、共几张、这一张传了多少。没在传时为空。
   (int, int, double)? _upload;
@@ -354,6 +355,7 @@ class _ChatScreenState extends State<ChatScreen> {
   /// 倒序列表的偏移 0 是底部。靠近顶部就读更早的消息；回到底部就收起「新消息」。
   void _onScroll() {
     if (!_scroll.hasClients) return;
+    _autoBackfillPages = 0;
     final position = _scroll.position;
     if (_newBelow && position.pixels <= 80) {
       setState(() => _newBelow = false);
@@ -572,11 +574,12 @@ class _ChatScreenState extends State<ChatScreen> {
           _draft = null;
           _draftText.value = null;
         }
-        // 人往上翻着看时不裁窗口：裁掉的正是在看的那段，展开的工具组也会跟着收起。回到底部的下一帧再裁
+        // 人往上翻着看时不裁窗口：裁掉的正是在看的那段，展开的工具组也会跟着收起。回到底部的下一帧再裁；
+        // 贴底滑窗上限对齐首屏 maxRaw=800，避免工具密集会话收到单条 appended 被硬截回 40 条后与 480px 预加载阈值形成裁窗重拉循环。
         final atBottom = !_scroll.hasClients || _scroll.position.pixels <= 80;
         final prevEchoCount = _echoes.items.length;
         final prevLastUser = _lastUserMessageKey();
-        _window.applyFrame(frame, limit: atBottom ? 40 : 0);
+        _window.applyFrame(frame, limit: atBottom ? 800 : 0);
         _windowVersion++;
         _echoes.reconcile(_window.messages);
         if (_echoes.items.length < prevEchoCount ||
@@ -665,6 +668,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _draftBase = '';
     _newBelow = _stick = _loadingEarlier = _earlierFailed = false;
     _earlierRetryAt = null;
+    _autoBackfillPages = 0;
     _sending = _submissions.containsKey(_session);
     _upload = _attach = null;
     _attachRuns = 0;
@@ -685,11 +689,20 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  /// 内容不满一屏时没有滚动事件，看完一页如果还贴着顶部就继续往前读。
+  /// 内容不满一屏时没有滚动事件，看完一页如果还贴着顶部就继续往前读；
+  /// 单次无滚动自动补页封顶 2 页，避免极端万步单轮工具折叠后一次性拉爆内存。
   void _loadEarlierIfAtTop() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients || _loadingEarlier) return;
-      if (nearEarliest(_scroll.position)) unawaited(_loadEarlier());
+      if (!mounted ||
+          !_scroll.hasClients ||
+          _loadingEarlier ||
+          _autoBackfillPages >= 2) {
+        return;
+      }
+      if (nearEarliest(_scroll.position)) {
+        _autoBackfillPages++;
+        unawaited(_loadEarlier());
+      }
     });
   }
 
@@ -708,6 +721,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     if (manual) {
       _earlierRetryAt = null;
+      _autoBackfillPages = 0;
     }
     final epoch = _sessionEpoch;
     setState(() {
