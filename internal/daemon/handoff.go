@@ -104,6 +104,7 @@ type handoffTerm struct {
 	TurnPending            *pendingTurnSnap   `json:"turnPending,omitempty"`
 	TurnUndo               []rpc.TurnSnapshot `json:"turnUndo,omitempty"`
 	TurnRedo               []rpc.TurnSnapshot `json:"turnRedo,omitempty"`
+	ChatQueue              *chatQueueTransfer `json:"chatQueue,omitempty"`
 }
 
 // handoffBatch 之后依次跟着监听描述符和每个没结束的终端的 PTY 描述符。
@@ -470,6 +471,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 		TurnUndo: cloneTurnSnapshots(s.turnSnap.undo), TurnRedo: cloneTurnSnapshots(s.turnSnap.redo),
 	}
 	s.mu.Unlock()
+	ht.ChatQueue = s.chatQueue.exportHandoff()
 	return ht, f, nil
 }
 
@@ -680,6 +682,7 @@ func (d *Daemon) adopt(in *incoming) error {
 			},
 			osc: osc, oscStatus: oscStatus, oscMsg: oscMsg, oscAt: oscAt, oscTurn: oscTurn,
 			grokName: grokName, agentTitle: agentTitle, exitedAgent: exitedAgent, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
+		s.chatQueue.importHandoff(ht.ChatQueue)
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库
 		if rerr == nil {
 			fb := lostFallback(r)

@@ -155,6 +155,7 @@ type session struct {
 	oscWorkingIgnored bool      // 最近一次 OSC working 因未开启一轮被门控忽略
 
 	discussionTurn discussionTurn
+	chatQueue      sessionChatQueue
 
 	hookSeq                uint64    // 收到的 hook 事件计数：本轮结束时交了提醒，靠它看 agent 之后有没有接着做
 	turnAt                 time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
@@ -211,6 +212,7 @@ func (s *session) Close(grace time.Duration) {
 		}
 	}
 	s.mu.Unlock()
+	s.chatQueue.closeAndCleanup()
 	s.closeTurnSnapshots()
 	if s.Terminal != nil {
 		s.Terminal.Close(grace)
@@ -414,8 +416,9 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 		isAgent = found == name
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	switched := false
 	if name != s.agent || (isAgent && s.agentPg != 0 && s.agentPg != pg) {
+		switched = true
 		s.agentGen++
 		s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn, s.oscWorkingIgnored = 0, "", "", "", false, false
 		s.model, s.effort, s.fast = "", "", nil
@@ -453,7 +456,12 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 	if pg > 0 {
 		s.fg = pg
 	}
-	return s.agentGen
+	gen := s.agentGen
+	s.mu.Unlock()
+	if switched {
+		s.chatQueue.clearAndCleanup()
+	}
+	return gen
 }
 
 // clearAgentWithState 在同一 session.mu 临界区内校验代际/进程组/会话 ID、保留退出前标题、摘掉 agent 并写入退出态，
@@ -1471,6 +1479,10 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("session.chat.send", d.sessionChatSend)
 	srv.Handle("session.chat.context", d.sessionChatContext)
 	srv.Handle("session.chat.permission", d.sessionChatPermission)
+	srv.Handle("session.chat.queue.enqueue", d.sessionChatQueueEnqueue)
+	srv.Handle("session.chat.queue.remove", d.sessionChatQueueRemove)
+	srv.Handle("session.chat.queue.sendNow", d.sessionChatQueueSendNow)
+	srv.Handle("session.chat.queue.resume", d.sessionChatQueueResume)
 	srv.Handle("hook.event", d.hookEvent)
 	srv.Handle("trace.list", d.traceList)
 	srv.Handle("trace.forget", d.traceForget)

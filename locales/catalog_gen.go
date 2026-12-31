@@ -60058,3 +60058,405 @@ func ChatContextSummaryNote(agent string) string {
 func (msgs Messages) ChatContextSummaryNote(agent string) string {
 	return Catalog.Format(msgs.locale, "chatContextSummaryNote", map[string]any{"agent": agent})
 }
+
+// ChatStatusProcessing says "Working"
+// in the language the app shows.
+//
+// Borderless inline processing indicator shown at the bottom of the chat
+// transcript while the agent is running.
+func ChatStatusProcessing() string {
+	return Catalog.Say("chatStatusProcessing", nil)
+}
+
+// ChatStatusProcessing says "Working"
+// in the language of msgs.
+//
+// Borderless inline processing indicator shown at the bottom of the chat
+// transcript while the agent is running.
+func (msgs Messages) ChatStatusProcessing() string {
+	return Catalog.Format(msgs.locale, "chatStatusProcessing", nil)
+}
+
+// ChatComposerEnqueue says "Queue message"
+// in the language the app shows.
+//
+// Tooltip and accessibility label for the composer submit button while the
+// agent is busy and new messages will be queued.
+func ChatComposerEnqueue() string {
+	return Catalog.Say("chatComposerEnqueue", nil)
+}
+
+// ChatComposerEnqueue says "Queue message"
+// in the language of msgs.
+//
+// Tooltip and accessibility label for the composer submit button while the
+// agent is busy and new messages will be queued.
+func (msgs Messages) ChatComposerEnqueue() string {
+	return Catalog.Format(msgs.locale, "chatComposerEnqueue", nil)
+}
+
+// ChatQueueTitle says "Queued"
+// in the language the app shows.
+//
+// Header title of the collapsible queued messages tray above the chat
+// composer.
+func ChatQueueTitle() string {
+	return Catalog.Say("chatQueueTitle", nil)
+}
+
+// ChatQueueTitle says "Queued"
+// in the language of msgs.
+//
+// Header title of the collapsible queued messages tray above the chat
+// composer.
+func (msgs Messages) ChatQueueTitle() string {
+	return Catalog.Format(msgs.locale, "chatQueueTitle", nil)
+}
+
+// ChatQueueSubtitleWorking says "Sends automatically when the agent finishes"
+// in the language the app shows.
+//
+// Subtitle in the queued messages tray while the agent is actively working.
+func ChatQueueSubtitleWorking() string {
+	return Catalog.Say("chatQueueSubtitleWorking", nil)
+}
+
+// ChatQueueSubtitleWorking says "Sends automatically when the agent finishes"
+// in the language of msgs.
+//
+// Subtitle in the queued messages tray while the agent is actively working.
+func (msgs Messages) ChatQueueSubtitleWorking() string {
+	return Catalog.Format(msgs.locale, "chatQueueSubtitleWorking", nil)
+}
+
+// ChatQueueSubtitlePaused says "Paused — resume or send an item now"
+// in the language the app shows.
+//
+// Subtitle in the queued messages tray when auto-dequeue is paused after
+// manual stop.
+func ChatQueueSubtitlePaused() string {
+	return Catalog.Say("chatQueueSubtitlePaused", nil)
+}
+
+// ChatQueueSubtitlePaused says "Paused — resume or send an item now"
+// in the language of msgs.
+//
+// Subtitle in the queued messages tray when auto-dequeue is paused after
+// manual stop.
+func (msgs Messages) ChatQueueSubtitlePaused() string {
+	return Catalog.Format(msgs.locale, "chatQueueSubtitlePaused", nil)
+}
+
+// ChatQueueSubtitleWaiting says "Waiting for approval — sends after this turn"
+// in the language the app shows.
+//
+// Subtitle in the queued messages tray while a permission approval is
+// pending.
+func ChatQueueSubtitleWaiting() string {
+	return Catalog.Say("chatQueueSubtitleWaiting", nil)
+}
+
+// ChatQueueSubtitleWaiting says "Waiting for approval — sends after this turn"
+// in the language of msgs.
+//
+// Subtitle in the queued messages tray while a permission approval is
+// pending.
+func (msgs Messages) ChatQueueSubtitleWaiting() string {
+	return Catalog.Format(msgs.locale, "chatQueueSubtitleWaiting", nil)
+}
+
+// ChatQueueSubtitleFailed says "Paused after send failed"
+// in the language the app shows.
+//
+// Subtitle in the queued messages tray when sending a queued message
+// failed.
+func ChatQueueSubtitleFailed() string {
+	return Catalog.Say("chatQueueSubtitleFailed", nil)
+}
+
+// ChatQueueSubtitleFailed says "Paused after send failed"
+// in the language of msgs.
+//
+// Subtitle in the queued messages tray when sending a queued message
+// failed.
+func (msgs Messages) ChatQueueSubtitleFailed() string {
+	return Catalog.Format(msgs.locale, "chatQueueSubtitleFailed", nil)
+}
+
+// ChatQueueResume says "Resume"
+// in the language the app shows.
+//
+// Button in the queued messages tray header to resume auto-sending paused
+// messages.
+func ChatQueueResume() string {
+	return Catalog.Say("chatQueueResume", nil)
+}
+
+// ChatQueueResume says "Resume"
+// in the language of msgs.
+//
+// Button in the queued messages tray header to resume auto-sending paused
+// messages.
+func (msgs Messages) ChatQueueResume() string {
+	return Catalog.Format(msgs.locale, "chatQueueResume", nil)
+}
+
+// ChatQueueSendNow says "Send now"
+// in the language the app shows.
+//
+// Row action button to interrupt the current turn and send this queued
+// message immediately.
+func ChatQueueSendNow() string {
+	return Catalog.Say("chatQueueSendNow", nil)
+}
+
+// ChatQueueSendNow says "Send now"
+// in the language of msgs.
+//
+// Row action button to interrupt the current turn and send this queued
+// message immediately.
+func (msgs Messages) ChatQueueSendNow() string {
+	return Catalog.Format(msgs.locale, "chatQueueSendNow", nil)
+}
+
+// ChatQueueEditRecall says "Edit in input"
+// in the language the app shows.
+//
+// Row action button to move a queued message back into the composer input
+// for editing.
+func ChatQueueEditRecall() string {
+	return Catalog.Say("chatQueueEditRecall", nil)
+}
+
+// ChatQueueEditRecall says "Edit in input"
+// in the language of msgs.
+//
+// Row action button to move a queued message back into the composer input
+// for editing.
+func (msgs Messages) ChatQueueEditRecall() string {
+	return Catalog.Format(msgs.locale, "chatQueueEditRecall", nil)
+}
+
+// ChatQueueRemove says "Remove queued message"
+// in the language the app shows.
+//
+// Row action button to delete a queued message.
+func ChatQueueRemove() string {
+	return Catalog.Say("chatQueueRemove", nil)
+}
+
+// ChatQueueRemove says "Remove queued message"
+// in the language of msgs.
+//
+// Row action button to delete a queued message.
+func (msgs Messages) ChatQueueRemove() string {
+	return Catalog.Format(msgs.locale, "chatQueueRemove", nil)
+}
+
+// ChatQueueToggleCollapse says "Toggle queued messages"
+// in the language the app shows.
+//
+// Accessibility label for collapsing or expanding the queued messages tray.
+func ChatQueueToggleCollapse() string {
+	return Catalog.Say("chatQueueToggleCollapse", nil)
+}
+
+// ChatQueueToggleCollapse says "Toggle queued messages"
+// in the language of msgs.
+//
+// Accessibility label for collapsing or expanding the queued messages tray.
+func (msgs Messages) ChatQueueToggleCollapse() string {
+	return Catalog.Format(msgs.locale, "chatQueueToggleCollapse", nil)
+}
+
+// ChatQueueImageOnlyLabel says "{count, plural, one {# image} other {# images}}"
+// in the language the app shows.
+//
+// Fallback summary text for a queued message that contains only image
+// attachments.
+func ChatQueueImageOnlyLabel(count int) string {
+	return Catalog.Say("chatQueueImageOnlyLabel", map[string]any{"count": count})
+}
+
+// ChatQueueImageOnlyLabel says "{count, plural, one {# image} other {# images}}"
+// in the language of msgs.
+//
+// Fallback summary text for a queued message that contains only image
+// attachments.
+func (msgs Messages) ChatQueueImageOnlyLabel(count int) string {
+	return Catalog.Format(msgs.locale, "chatQueueImageOnlyLabel", map[string]any{"count": count})
+}
+
+// ChatQueueAttachmentsCount says "{count, plural, one {# attachment} other {# attachments}}"
+// in the language the app shows.
+//
+// Fallback summary text for a queued message that contains only file
+// attachments.
+func ChatQueueAttachmentsCount(count int) string {
+	return Catalog.Say("chatQueueAttachmentsCount", map[string]any{"count": count})
+}
+
+// ChatQueueAttachmentsCount says "{count, plural, one {# attachment} other {# attachments}}"
+// in the language of msgs.
+//
+// Fallback summary text for a queued message that contains only file
+// attachments.
+func (msgs Messages) ChatQueueAttachmentsCount(count int) string {
+	return Catalog.Format(msgs.locale, "chatQueueAttachmentsCount", map[string]any{"count": count})
+}
+
+// ChatLightboxTitle says "Image preview"
+// in the language the app shows.
+//
+// Accessibility title for the click-to-preview image lightbox dialog.
+func ChatLightboxTitle() string {
+	return Catalog.Say("chatLightboxTitle", nil)
+}
+
+// ChatLightboxTitle says "Image preview"
+// in the language of msgs.
+//
+// Accessibility title for the click-to-preview image lightbox dialog.
+func (msgs Messages) ChatLightboxTitle() string {
+	return Catalog.Format(msgs.locale, "chatLightboxTitle", nil)
+}
+
+// ChatLightboxQueueSource says "Queued #{index}"
+// in the language the app shows.
+//
+// Source badge inside the image lightbox when previewing an image from a
+// queued message.
+func ChatLightboxQueueSource(index int) string {
+	return Catalog.Say("chatLightboxQueueSource", map[string]any{"index": index})
+}
+
+// ChatLightboxQueueSource says "Queued #{index}"
+// in the language of msgs.
+//
+// Source badge inside the image lightbox when previewing an image from a
+// queued message.
+func (msgs Messages) ChatLightboxQueueSource(index int) string {
+	return Catalog.Format(msgs.locale, "chatLightboxQueueSource", map[string]any{"index": index})
+}
+
+// ChatLightboxDraftSource says "Composer draft"
+// in the language the app shows.
+//
+// Source badge inside the image lightbox when previewing an image in the
+// composer attachment tray.
+func ChatLightboxDraftSource() string {
+	return Catalog.Say("chatLightboxDraftSource", nil)
+}
+
+// ChatLightboxDraftSource says "Composer draft"
+// in the language of msgs.
+//
+// Source badge inside the image lightbox when previewing an image in the
+// composer attachment tray.
+func (msgs Messages) ChatLightboxDraftSource() string {
+	return Catalog.Format(msgs.locale, "chatLightboxDraftSource", nil)
+}
+
+// ChatLightboxPrev says "Previous image"
+// in the language the app shows.
+//
+// Button label inside the image lightbox to navigate to the previous image.
+func ChatLightboxPrev() string {
+	return Catalog.Say("chatLightboxPrev", nil)
+}
+
+// ChatLightboxPrev says "Previous image"
+// in the language of msgs.
+//
+// Button label inside the image lightbox to navigate to the previous image.
+func (msgs Messages) ChatLightboxPrev() string {
+	return Catalog.Format(msgs.locale, "chatLightboxPrev", nil)
+}
+
+// ChatLightboxNext says "Next image"
+// in the language the app shows.
+//
+// Button label inside the image lightbox to navigate to the next image.
+func ChatLightboxNext() string {
+	return Catalog.Say("chatLightboxNext", nil)
+}
+
+// ChatLightboxNext says "Next image"
+// in the language of msgs.
+//
+// Button label inside the image lightbox to navigate to the next image.
+func (msgs Messages) ChatLightboxNext() string {
+	return Catalog.Format(msgs.locale, "chatLightboxNext", nil)
+}
+
+// ChatLightboxOpenInTab says "Open in file tab"
+// in the language the app shows.
+//
+// Footer button inside the image lightbox to open the image in a Posse file
+// preview tab.
+func ChatLightboxOpenInTab() string {
+	return Catalog.Say("chatLightboxOpenInTab", nil)
+}
+
+// ChatLightboxOpenInTab says "Open in file tab"
+// in the language of msgs.
+//
+// Footer button inside the image lightbox to open the image in a Posse file
+// preview tab.
+func (msgs Messages) ChatLightboxOpenInTab() string {
+	return Catalog.Format(msgs.locale, "chatLightboxOpenInTab", nil)
+}
+
+// ChatLightboxRemoveImage says "Remove from message"
+// in the language the app shows.
+//
+// Footer danger button inside the image lightbox to remove the current
+// image from its queued or draft message.
+func ChatLightboxRemoveImage() string {
+	return Catalog.Say("chatLightboxRemoveImage", nil)
+}
+
+// ChatLightboxRemoveImage says "Remove from message"
+// in the language of msgs.
+//
+// Footer danger button inside the image lightbox to remove the current
+// image from its queued or draft message.
+func (msgs Messages) ChatLightboxRemoveImage() string {
+	return Catalog.Format(msgs.locale, "chatLightboxRemoveImage", nil)
+}
+
+// ChatLightboxLoading says "Loading preview…"
+// in the language the app shows.
+//
+// Loading label shown inside the image lightbox while decoding the full
+// image.
+func ChatLightboxLoading() string {
+	return Catalog.Say("chatLightboxLoading", nil)
+}
+
+// ChatLightboxLoading says "Loading preview…"
+// in the language of msgs.
+//
+// Loading label shown inside the image lightbox while decoding the full
+// image.
+func (msgs Messages) ChatLightboxLoading() string {
+	return Catalog.Format(msgs.locale, "chatLightboxLoading", nil)
+}
+
+// ChatLightboxLoadError says "Unable to load image preview."
+// in the language the app shows.
+//
+// Error text shown inside the image lightbox when the image file cannot be
+// read or decoded.
+func ChatLightboxLoadError() string {
+	return Catalog.Say("chatLightboxLoadError", nil)
+}
+
+// ChatLightboxLoadError says "Unable to load image preview."
+// in the language of msgs.
+//
+// Error text shown inside the image lightbox when the image file cannot be
+// read or decoded.
+func (msgs Messages) ChatLightboxLoadError() string {
+	return Catalog.Format(msgs.locale, "chatLightboxLoadError", nil)
+}

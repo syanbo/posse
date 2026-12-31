@@ -54,7 +54,7 @@ func DesktopMethod(method string) (write, allowed bool) {
 		return false, true
 	case "git.history", "git.integrate", "git.stash", "git.commit", "git.paths", "git.branch", "git.update", "git.push", "git.fetch", "chat.ensure", "project.add", "project.set", "project.trust_setup", "project.reorder", "project.rm", "workspace.create", "workspace.rm", "workspace.relocate", "workspace.merge",
 		"terminal.create", "terminal.clear", "terminal.copyKey", "terminal.rename", "terminal.pin", "terminal.park", "terminal.resume", "terminal.restart", "terminal.seen", "terminal.reclaimSize", "terminal.turnUndo", "terminal.turnRedo", "terminal.close",
-		"session.chat.send", "session.chat.permission", "permission.decide",
+		"session.chat.send", "session.chat.permission", "session.chat.queue.enqueue", "session.chat.queue.remove", "session.chat.queue.sendNow", "session.chat.queue.resume", "permission.decide",
 		"task.start", "task.start_group", "task.reply", "task.send", "task.close", "task.clear", "schedule.create", "schedule.update", "schedule.reorder", "schedule.import", "schedule.delete", "schedule.run", "schedule.cancel", "schedule.markRead", "history.index", "history.resume", "history.trash", "files.save", "files.mkdir", "files.trash", "files.pasteImage", "files.pasteFile",
 		"awake.set", "usage.refresh", "server.autostart.set", "mobile.pair", "mobile.rm",
 		"plugin.reload", "plugin.enable", "plugin.disable", "plugin.stop", "plugin.setSettings", "plugin.reclaim", "plugin.setHold", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers", "plugin.deviceAction",

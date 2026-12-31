@@ -262,12 +262,13 @@ func TestSessionChatM4StepTimelineTurnFooterWorkingBarAndTabToggle(t *testing.T)
 		t.Fatalf("cites not cleared after send: %v", cv.comp.cites)
 	}
 
-	// 5. WorkingBar 展示实时状态行与幽灵停止按钮
+	// 5. 对话流末尾行内处理态展示实时状态行，右下角展示红方块停止按钮
 	w.Terminals[0].AgentState.Status = agent.StatusWorking
 	a.markDirty()
 	srv.push(rpc.SessionChatFrame{Type: rpc.ChatFrameLive, StatusLine: "正在运行 go test"})
-	waitCard(t, a, tt, "working bar live status visible", func() bool {
-		return tt.HasText("正在运行 go test") && tt.HasText(m.ChatComposerStop())
+	waitCard(t, a, tt, "inline working live status and stop visible", func() bool {
+		_, stopOK := tt.Find(m.ChatComposerStop())
+		return stopOK && tt.HasText(m.ChatStatusProcessing()+" · 正在运行 go test")
 	})
 
 	// 6. 零 Untracked 信号读取

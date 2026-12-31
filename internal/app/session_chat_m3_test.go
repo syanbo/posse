@@ -316,14 +316,15 @@ func TestSessionChatM3ComposerSendInterruptStopDraftAndMultilineGuard(t *testing
 		t.Fatalf("multiline send without bracketed paste should be rejected locally, got %d requests", sentCount)
 	}
 
-	// 4. Agent 工作中：上方 WorkingBar 展示轻量「停止」，点击下发 Escape；⌘Enter / stopFirst 下发 StopFirst=true
+	// 4. Agent 工作中：流尾展示行内「正在处理」，底栏右下角展示红方块停止钮，点击下发 Escape；⌘Enter / stopFirst 下发 StopFirst=true
 	w.Terminals[0].AgentState.Status = agent.StatusWorking
 	a.markDirty()
 	cv.comp.text = "打断改做另一件事"
 	cv.comp.textSig.Set("打断改做另一件事")
 	cv.bumpComp()
-	waitCard(t, a, tt, "working bar stop visible", func() bool {
-		return tt.HasText(m.ChatComposerStop())
+	waitCard(t, a, tt, "inline processing and bottom-right stop visible", func() bool {
+		_, stopOK := tt.Find(m.ChatComposerStop())
+		return stopOK && tt.HasText(m.ChatStatusProcessing())
 	})
 	if err := tt.Click(m.ChatComposerStop()); err != nil {
 		t.Fatalf("click stop button: %v", err)

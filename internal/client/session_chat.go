@@ -57,6 +57,34 @@ func (c *Client) SessionChatPermission(ctx context.Context, p rpc.SessionChatPer
 	return out, err
 }
 
+// SessionChatQueueEnqueue 将待发消息加入终端的常驻发送队列。
+func (c *Client) SessionChatQueueEnqueue(ctx context.Context, p rpc.SessionChatQueueEnqueueParams) (rpc.SessionChatQueueResult, error) {
+	var out rpc.SessionChatQueueResult
+	err := c.Call(ctx, "session.chat.queue.enqueue", p, &out)
+	return out, err
+}
+
+// SessionChatQueueRemove 移除整条排队消息，或仅移出该条中的某张附件。
+func (c *Client) SessionChatQueueRemove(ctx context.Context, p rpc.SessionChatQueueRemoveParams) (rpc.SessionChatQueueResult, error) {
+	var out rpc.SessionChatQueueResult
+	err := c.Call(ctx, "session.chat.queue.remove", p, &out)
+	return out, err
+}
+
+// SessionChatQueueSendNow 立即发送指定排队消息（运行中时先中断再发送）。
+func (c *Client) SessionChatQueueSendNow(ctx context.Context, p rpc.SessionChatQueueSendNowParams) (rpc.SessionChatQueueResult, error) {
+	var out rpc.SessionChatQueueResult
+	err := c.Call(ctx, "session.chat.queue.sendNow", p, &out)
+	return out, err
+}
+
+// SessionChatQueueResume 恢复暂停的发送队列，并在终端空闲时继续顺序出队。
+func (c *Client) SessionChatQueueResume(ctx context.Context, p rpc.SessionChatQueueResumeParams) (rpc.SessionChatQueueResult, error) {
+	var out rpc.SessionChatQueueResult
+	err := c.Call(ctx, "session.chat.queue.resume", p, &out)
+	return out, err
+}
+
 // PermissionDecide 对挂起中的权限审批请求作出人工裁决，并返回是否由本次裁决生效及可选的既有终态回显。
 func (c *Client) PermissionDecide(ctx context.Context, permID, behavior string) (rpc.PermissionDecideResult, error) {
 	var out rpc.PermissionDecideResult

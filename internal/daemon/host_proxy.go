@@ -235,10 +235,10 @@ func hostCallAllowed(method string) (write, allowed bool) {
 	switch method {
 	case "mobile.pair", "workspace.current", "wol.relay", "server.autostart.set", "desk.openSettings",
 		"plugin.setHold", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers",
-		"permission.decide", "session.chat.page", "session.chat.pending", "session.chat.send", "session.chat.context", "session.chat.permission":
+		"permission.decide":
 		return false, false
 	}
-	if strings.HasPrefix(method, "desk.watch.") {
+	if strings.HasPrefix(method, "desk.watch.") || strings.HasPrefix(method, "session.chat.") {
 		return false, false
 	}
 	return rpc.DesktopMethod(method)

@@ -359,7 +359,6 @@ func TestChatWorkingBarAndTodoNoRedundantTooltip(t *testing.T) {
 		Permission: agent.PermissionAsk,
 	}, nil)
 	const todoText = "定义模型切换与会话协议"
-	cv.workTickSig = ui.NewSignal(int64(0))
 	cv.store.mu.Lock()
 	cv.store.state.Todos = []history.TodoItem{
 		{Content: todoText, Status: "completed"},
@@ -373,14 +372,14 @@ func TestChatWorkingBarAndTodoNoRedundantTooltip(t *testing.T) {
 			c := ui.Current()
 			ui.Column().Style(style.Width(style.Fill), style.Padding(24), style.Gap(8)).Children(func() {
 				a.chatTodoBar(c, "t1", cv)
-				a.chatWorkingBar(c, "t1", cv)
+				a.chatInlineWorkingRow(c, "t1", cv)
 			})
 		})
 	}, 960, 480)
 	settle(tt)
 
-	if !tt.HasText(m.ChatTodoAllDone()) || !tt.HasText(m.CardStatusWorking()) {
-		t.Fatalf("expected todo bar and working bar visible, texts=%v", tt.Texts())
+	if !tt.HasText(m.ChatTodoAllDone()) || !tt.HasText(m.ChatStatusProcessing()) {
+		t.Fatalf("expected todo bar and inline working row visible, texts=%v", tt.Texts())
 	}
 	if err := tt.Click(m.ChatTodoAllDone()); err != nil {
 		t.Fatalf("expand todo bar: %v", err)
@@ -414,8 +413,8 @@ func TestChatWorkingBarAndTodoNoRedundantTooltip(t *testing.T) {
 		t.Fatalf("hovering todo item spawned redundant tooltip: count=%d want=%d texts=%v", got, baseTodo, tt.Texts())
 	}
 
-	// 2. 悬停在「工作中」状态文案和左侧状态星号上，都不应弹出重复的「工作中」Tooltip。
-	workText := m.CardStatusWorking()
+	// 2. 悬停在「正在处理」状态文案和左侧状态星号上，都不应弹出重复 Tooltip。
+	workText := m.ChatStatusProcessing()
 	baseWork := countText(workText)
 	rWork, ok := tt.Find(workText)
 	if !ok {

@@ -799,19 +799,6 @@ func formatChatElapsed(d time.Duration) string {
 	return fmt.Sprintf("%dh %02dm", hrs, mins)
 }
 
-func formatChatStopwatch(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	secs := int64(d / time.Second)
-	mins := secs / 60
-	rem := secs % 60
-	if mins >= 60 {
-		return fmt.Sprintf("%d:%02d:%02d", mins/60, mins%60, rem)
-	}
-	return fmt.Sprintf("%d:%02d", mins, rem)
-}
-
 func formatChatStepsSummary(m locales.Messages, g *chatStepGroup, live bool) string {
 	if g == nil {
 		return ""

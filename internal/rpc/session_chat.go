@@ -11,6 +11,7 @@ const (
 	ChatFrameLive           = "live"
 	ChatFrameTodos          = "todos"
 	ChatFramePermissions    = "permissions"
+	ChatFrameQueue          = "queue"
 	ChatFrameMeta           = "meta"
 	ChatFrameSessionChanged = "session_changed"
 	ChatFrameUnavailable    = "unavailable"
@@ -147,6 +148,7 @@ type SessionChatFrame struct {
 	DraftMode      string                  `json:"draftMode,omitempty"` // clear | replace | append
 	Todos          []history.TodoItem      `json:"todos,omitempty"`
 	Permissions    []SessionChatPerm       `json:"permissions,omitempty"`
+	Queue          *SessionChatQueueState  `json:"queue,omitempty"`
 	Meta           *SessionChatMeta        `json:"meta,omitempty"`
 	Unavailable    *SessionChatUnavailable `json:"unavailable,omitempty"`
 	Error          string                  `json:"error,omitempty"`
@@ -246,4 +248,75 @@ type SessionChatPermissionResult struct {
 	Terminal   string `json:"terminal"`
 	Permission string `json:"permission"`
 	Restarted  bool   `json:"restarted"`
+}
+
+// SessionChatQueueAttachment 描述排队消息附带的图片或文件。
+type SessionChatQueueAttachment struct {
+	Path       string `json:"path"`
+	Name       string `json:"name,omitempty"`
+	IsImage    bool   `json:"isImage,omitempty"`
+	OwnedLocal bool   `json:"ownedLocal,omitempty"`
+	OnTarget   bool   `json:"onTarget,omitempty"`
+}
+
+// SessionChatQueueItem 描述单条挂起等待自动发送的排队消息。
+type SessionChatQueueItem struct {
+	ID          string                       `json:"id"`
+	Text        string                       `json:"text"`
+	Caption     string                       `json:"caption,omitempty"`
+	RawText     string                       `json:"rawText,omitempty"`
+	Cites       []string                     `json:"cites,omitempty"`
+	Attachments []SessionChatQueueAttachment `json:"attachments,omitempty"`
+	CreatedAtMs int64                        `json:"createdAtMs,omitempty"`
+}
+
+// SessionChatQueueState 描述终端当前排队消息列表与暂停状态。
+type SessionChatQueueState struct {
+	Paused      bool                   `json:"paused,omitempty"`
+	PauseReason string                 `json:"pauseReason,omitempty"` // stopped | send_failed
+	PauseError  string                 `json:"pauseError,omitempty"`
+	Items       []SessionChatQueueItem `json:"items,omitempty"`
+}
+
+// SessionChatQueueEnqueueParams 将一条待发消息加入终端的常驻发送队列。
+type SessionChatQueueEnqueueParams struct {
+	Terminal          string                       `json:"terminal"`
+	Text              string                       `json:"text,omitempty"`
+	Caption           string                       `json:"caption,omitempty"`
+	RawText           string                       `json:"rawText,omitempty"`
+	Cites             []string                     `json:"cites,omitempty"`
+	Attachments       []SessionChatQueueAttachment `json:"attachments,omitempty"`
+	ExpectedSessionID string                       `json:"expectedSessionId,omitempty"`
+	RequestID         string                       `json:"requestId,omitempty"`
+}
+
+// SessionChatQueueRemoveParams 移除整条排队消息，或仅移出该条里的某一张附件。
+type SessionChatQueueRemoveParams struct {
+	Terminal          string `json:"terminal"`
+	ItemID            string `json:"itemId"`
+	AttachmentIndex   *int   `json:"attachmentIndex,omitempty"`
+	SkipCleanup       bool   `json:"skipCleanup,omitempty"` // 召回编辑时置 true，保留 OwnedLocal 临时图片给输入框复用
+	ExpectedSessionID string `json:"expectedSessionId,omitempty"`
+}
+
+// SessionChatQueueSendNowParams 立即发送指定排队消息（运行中时先中断再发送）。
+type SessionChatQueueSendNowParams struct {
+	Terminal          string `json:"terminal"`
+	ItemID            string `json:"itemId"`
+	ExpectedSessionID string `json:"expectedSessionId,omitempty"`
+}
+
+// SessionChatQueueResumeParams 解除暂停状态并在终端空闲时继续顺序出队。
+type SessionChatQueueResumeParams struct {
+	Terminal          string `json:"terminal"`
+	ExpectedSessionID string `json:"expectedSessionId,omitempty"`
+}
+
+// SessionChatQueueResult 返回队列变更后的最新快照与可选明细。
+type SessionChatQueueResult struct {
+	Terminal     string                `json:"terminal"`
+	ItemID       string                `json:"itemId,omitempty"`
+	Removed      *SessionChatQueueItem `json:"removed,omitempty"`
+	Deduplicated bool                  `json:"deduplicated,omitempty"`
+	Queue        SessionChatQueueState `json:"queue"`
 }

@@ -388,6 +388,110 @@ func TestSnippetsSplitColumnFocusCardModeAndDiscSubTab(t *testing.T) {
 	}
 }
 
+func TestSnippetsChatViewInsertAndDirectSendKeepCardMode(t *testing.T) {
+	sock, fs := startFakeChatQueueServer(t)
+	a := previewApp(t)
+	a.c = &client.Client{Socket: sock}
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = t.TempDir()
+	w.Terminals = []terminalInfo{{
+		ID:          "t1",
+		WorkspaceID: w.ID,
+		Agent:       "claude",
+		Title:       "Claude",
+		Running:     true,
+		AgentState:  &agentState{Status: agent.StatusIdle, SessionID: "sid-q-ui"},
+	}}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = "t1"
+	recTerminal(t, a)
+	m := locales.In("zh-Hans")
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1200, 820)
+	settle(tt)
+
+	a.setCardMode("t1", true)
+	waitCard(t, a, tt, "chat view ready", func() bool {
+		cv := a.cardViews["t1"]
+		return cv != nil && cv.usingChatStore() && tt.HasText("正在执行构建任务")
+	})
+	cv := a.cardViews["t1"]
+
+	// 1. 对话视图内点填入片段：写入对话输入框且绝不切回终端视图
+	target := a.resolveSnippetTarget()
+	if target.kind != snippetTargetChat || !target.canDeliver(a.request()) {
+		t.Fatalf("resolveSnippetTarget = %+v, want snippetTargetChat deliverable", target)
+	}
+	a.applySnippet(m, promptSnippet{ID: "sn1", Title: "复述", Text: "请先复述目标"}, false)
+	settle(tt)
+	if !a.isCardMode("t1") {
+		t.Fatal("inserting snippet in chat view must NOT switch back to terminal")
+	}
+	if cv.comp.text != "请先复述目标" {
+		t.Fatalf("comp.text = %q, want %q", cv.comp.text, "请先复述目标")
+	}
+
+	// 再次填入应追加在新行，不覆盖原草稿
+	a.applySnippet(m, promptSnippet{ID: "sn2", Title: "补句", Text: "再列修改清单"}, false)
+	settle(tt)
+	if cv.comp.text != "请先复述目标\n再列修改清单" {
+		t.Fatalf("appended comp.text = %q", cv.comp.text)
+	}
+
+	// 空闲态直发片段：直接走 session.chat.send，保持留在对话视图且保留输入框草稿
+	a.applySnippet(m, promptSnippet{ID: "sn-idle", Title: "直发", Text: "总结本次改动"}, true)
+	waitCard(t, a, tt, "idle snippet sent directly", func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return len(fs.sentMsg) == 1 && fs.sentMsg[0] == "总结本次改动"
+	})
+	if !a.isCardMode("t1") || cv.comp.text != "请先复述目标\n再列修改清单" {
+		t.Fatalf("idle direct send altered card mode or draft: card=%v text=%q", a.isCardMode("t1"), cv.comp.text)
+	}
+
+	// 2. 运行态直发片段：走常驻排队入队，保持留在对话视图，且不清空输入框原草稿
+	w.Terminals[0].AgentState.Status = agent.StatusWorking
+	a.markDirty()
+	settle(tt)
+	a.applySnippet(m, promptSnippet{ID: "sn3", Title: "审查", Text: "派给 Carbon 审查"}, true)
+	waitCard(t, a, tt, "working snippet enqueued", func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return len(fs.queue.Items) == 1 && fs.queue.Items[0].RawText == "派给 Carbon 审查"
+	})
+	if !a.isCardMode("t1") {
+		t.Fatal("direct-sending snippet while working must NOT switch back to terminal")
+	}
+	if cv.comp.text != "请先复述目标\n再列修改清单" {
+		t.Fatalf("direct-sending snippet must preserve composer draft, got %q", cv.comp.text)
+	}
+
+	// 3. 分栏焦点停在文件标签、另一栏为活跃对话视图（即使 PTY panes[0] 为 nil）：仍命中 snippetTargetChat 且不切回终端
+	a.split = true
+	a.pane = 1
+	a.cols = []colView{
+		{id: "c0", tabs: []string{"t1"}, active: "t1"},
+		{id: "c1", tabs: []string{"file:README.md"}, active: "file:README.md"},
+	}
+	a.panes[0] = nil
+	a.panes[1] = nil
+	splitTarget := a.resolveSnippetTarget()
+	if splitTarget.kind != snippetTargetChat || splitTarget.col != 0 || !splitTarget.canDeliver(a.request()) {
+		t.Fatalf("split fallback target = %+v, want snippetTargetChat col=0", splitTarget)
+	}
+	a.applySnippet(m, promptSnippet{ID: "sn4", Title: "分栏", Text: "分栏追加"}, false)
+	if a.pane != 0 || !a.isCardMode("t1") || !strings.HasSuffix(cv.comp.text, "分栏追加") {
+		t.Fatalf("split chat snippet failed: pane=%d cardMode=%v text=%q", a.pane, a.isCardMode("t1"), cv.comp.text)
+	}
+}
+
 func TestSnippetsStatusBarViewHostSwitchLocaleAndKeyboard(t *testing.T) {
 	a := previewApp(t)
 	a.home = newTestHome(t)

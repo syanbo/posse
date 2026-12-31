@@ -126,10 +126,46 @@ func (cv *sessionCardView) cancelComposerTimers() {
 	cv.cancelPendingModelTimer()
 }
 
+// isSafeLocalPasteTemp 仅允许清理本机临时目录下的普通 posse-paste-*.png 文件，
+// 防止服务端或异常状态携带非临时路径时误删用户文件或符号链接。
+func isSafeLocalPasteTemp(path string) bool {
+	if path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	base := filepath.Base(path)
+	if !strings.HasPrefix(base, "posse-paste-") || strings.ToLower(filepath.Ext(base)) != ".png" {
+		return false
+	}
+	dir := filepath.Clean(filepath.Dir(path))
+	tmp := filepath.Clean(os.TempDir())
+	dirOK := dir == tmp
+	if !dirOK {
+		if rDir, err1 := filepath.EvalSymlinks(dir); err1 == nil {
+			if rTmp, err2 := filepath.EvalSymlinks(tmp); err2 == nil && rDir == rTmp {
+				dirOK = true
+			}
+		}
+	}
+	if !dirOK {
+		return false
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	return fi.Mode().IsRegular()
+}
+
+func removeSafeLocalPasteTemp(path string) {
+	if isSafeLocalPasteTemp(path) {
+		_ = os.Remove(path)
+	}
+}
+
 func removeOwnedLocalAttachments(atts []chatAttachment) {
 	for _, att := range atts {
 		if att.OwnedLocal && att.Path != "" {
-			_ = os.Remove(att.Path)
+			removeSafeLocalPasteTemp(att.Path)
 		}
 	}
 }
@@ -277,7 +313,7 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 			a.chatCiteStrip(cv)
 
 			// 附件托盘（仅订阅 compSig，增删附件不重建输入框）
-			a.chatAttachmentTray(cv)
+			a.chatAttachmentTray(termID, cv)
 
 			// 错误或只读提示条
 			a.chatComposerNotice(termID, cv)
@@ -327,7 +363,7 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 				if in.Composing() {
 					return
 				}
-				stopFirst := a.chatTerminalWorking(termID)
+				stopFirst := a.chatTerminalTurnActive(termID)
 				a.sendChatComposer(termID, cv, stopFirst)
 			})
 			in.OnTextKey(func(k ui.TextKey) bool {
@@ -406,10 +442,11 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 				}
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
 					// OnTextKey 在 IME 组合选词时不触发，保证中文选词按回车不误发；Shift+Enter 放行换行。
+					// 运行中或等待审批时按回车自动入队，空闲时直接发送。
 					if strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0 {
 						cv.comp.text = txt
 						textSig.Set(txt)
-						a.sendChatComposer(termID, cv, false)
+						a.submitChatComposer(termID, cv)
 					}
 					return true
 				}
@@ -477,7 +514,7 @@ func (a *app) chatCiteStrip(cv *sessionCardView) {
 	})
 }
 
-func (a *app) chatAttachmentTray(cv *sessionCardView) {
+func (a *app) chatAttachmentTray(termID string, cv *sessionCardView) {
 	c := ui.Current()
 	type attKey struct {
 		rev    uint64
@@ -497,20 +534,23 @@ func (a *app) chatAttachmentTray(cv *sessionCardView) {
 		_, p := curPalette()
 		m := L()
 		thumbSize := sz(48)
+		imgIdx := 0
 		ui.Row().Key("chat-att-tray").Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 			for i, att := range cv.comp.atts {
 				idx := i
 				removeAtt := func() {
 					if idx >= 0 && idx < len(cv.comp.atts) {
 						removed := cv.comp.atts[idx]
-						if removed.OwnedLocal && removed.Path != "" {
-							_ = os.Remove(removed.Path)
+						if !a.remoteHost() && removed.OwnedLocal && removed.Path != "" {
+							removeSafeLocalPasteTemp(removed.Path)
 						}
 						cv.comp.atts = slices.Delete(slices.Clone(cv.comp.atts), idx, idx+1)
 						cv.bumpComp()
 					}
 				}
 				if att.IsImage {
+					curImgIdx := imgIdx
+					imgIdx++
 					tile := ui.Box().Key("chat-att-"+att.ID).Style(
 						style.Width(thumbSize),
 						style.Height(thumbSize),
@@ -519,16 +559,30 @@ func (a *app) chatAttachmentTray(cv *sessionCardView) {
 						style.BorderWidth(hairline),
 						style.BorderColor(p.line),
 						style.Overflow(style.Clip),
-						style.Align(style.Center),
-						style.Justify(style.Center),
 						style.NoShrink(true),
-					).Tooltip(att.Path)
+					)
 					tile.Children(func() {
-						if att.Thumb != nil {
-							ui.Image(att.Thumb).Fit(ui.Cover).Style(style.Width(thumbSize), style.Height(thumbSize))
-						} else {
-							styledIcon(iconImage, iconSize, p.faint)
-						}
+						// 图片预览点击区与右上角删除按钮同级分离，点击删除绝不误开大图预览弹窗。
+						openHit := ui.Box().Key("chat-att-open-"+att.ID).Style(
+							style.Position(style.Absolute),
+							style.Top(0),
+							style.Right(0),
+							style.Bottom(0),
+							style.Left(0),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+						).Role(ui.RoleButton).Label(m.ChatLightboxTitle())
+						openHit.Children(func() {
+							if att.Thumb != nil {
+								ui.Image(att.Thumb).Fit(ui.Cover).Style(style.Width(thumbSize), style.Height(thumbSize))
+							} else {
+								styledIcon(iconImage, iconSize, p.faint)
+							}
+						})
+						pressable(openHit).OnClick(func() {
+							a.openChatDraftLightbox(termID, cv, curImgIdx)
+						})
+
 						rm := ui.Row().Key("chat-att-rm-"+att.ID).Style(
 							style.Position(style.Absolute),
 							style.Top(2),
@@ -630,32 +684,62 @@ func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCar
 			a.chatPermissionChip(c, termID, cv)
 		})
 
-		// 右侧：交互式上下文用量浮层入口 + 圆形反色发送箭头（停止按钮已统一收口到上方 WorkingBar 胶囊）
-		ui.Row().Key("chat-composer-actions").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		// 右侧：交互式上下文用量浮层入口 + 圆形停止/发送按钮（对齐 agy：运行态空输入只显示红方块停止，有输入时停止与入队箭头并排）
+		ui.Row().Key("chat-composer-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			a.chatContextControl(c, termID, cv)
 			type sendKey struct {
-				sending  bool
-				canWrite bool
-				hasInput bool
-				theme    *ui.Theme
-				locale   string
+				sending     bool
+				stopping    bool
+				working     bool
+				shouldQueue bool
+				canWrite    bool
+				hasInput    bool
+				theme       *ui.Theme
+				locale      string
 			}
 			ui.DynamicOn(func() sendKey {
 				a.sigs.track()
+				a.sigs.cardViewSig().Get()
 				cv.compSig.Get()
 				txt := cv.comp.textSig.Get()
 				return sendKey{
-					sending:  cv.comp.sending,
-					canWrite: a.request().canWrite(),
-					hasInput: strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0,
-					theme:    currentTheme(c),
-					locale:   c.Locale(),
+					sending:     cv.comp.sending,
+					stopping:    cv.comp.stopping,
+					working:     a.chatTerminalWorking(termID),
+					shouldQueue: a.chatShouldQueueSubmit(termID, cv),
+					canWrite:    a.request().canWrite(),
+					hasInput:    strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0,
+					theme:       currentTheme(c),
+					locale:      c.Locale(),
 				}
 			}, func(k sendKey) {
 				m := L()
-				sendBtn := chatSendCircle(m.ChatComposerSend(), m.ChatComposerSend(), !k.canWrite || k.sending || !k.hasInput)
+				submitLabel := m.ChatComposerSend()
+				if k.shouldQueue {
+					submitLabel = m.ChatComposerEnqueue()
+				}
+				if k.working {
+					stopTip := m.ChatComposerStop()
+					if k.stopping {
+						stopTip = m.ChatStopping()
+					}
+					stopBtn := chatStopCircle(m.ChatComposerStop(), stopTip, k.stopping, !k.canWrite || k.stopping)
+					stopBtn.Key("chat-stop-btn").OnClick(func() {
+						if k.canWrite && !k.stopping {
+							a.stopChatGeneration(termID, cv)
+						}
+					})
+					if k.hasInput {
+						enqBtn := chatSendCircle(submitLabel, submitLabel, !k.canWrite || k.sending)
+						enqBtn.Key("chat-send-btn").OnClick(func() {
+							a.submitChatComposer(termID, cv)
+						})
+					}
+					return
+				}
+				sendBtn := chatSendCircle(submitLabel, submitLabel, !k.canWrite || k.sending || !k.hasInput)
 				sendBtn.Key("chat-send-btn").OnClick(func() {
-					a.sendChatComposer(termID, cv, false)
+					a.submitChatComposer(termID, cv)
 				})
 			})
 		})
@@ -668,6 +752,45 @@ func (a *app) chatTerminalWorking(termID string) bool {
 		return false
 	}
 	return t.AgentState.Status == agent.StatusWorking
+}
+
+func (a *app) chatTerminalWaiting(termID string) bool {
+	_, t := a.findTerminal(termID)
+	if t == nil || !t.Running || t.AgentState == nil {
+		return false
+	}
+	return t.AgentState.Status == agent.StatusWaiting
+}
+
+// chatShouldQueueSubmit 决定普通 Enter / 点击提交是入队还是直发：
+// 仅当目标常驻进程宣告支持 session.chat.queue.v1，且处于运行/等待审批或仍有未暂停待发排队项时才入队；
+// 等待后台子任务（statusTasks）或后台等待（BackgroundWait）时主会话输入框本身空闲，保持直接发送。
+func (a *app) chatShouldQueueSubmit(termID string, cv *sessionCardView) bool {
+	if !a.canUseChatQueue() {
+		return false
+	}
+	if a.chatTerminalTurnActive(termID) {
+		return true
+	}
+	if cv != nil && cv.chatHasPendingPermissions() {
+		return true
+	}
+	if cv != nil && cv.usingChatStore() {
+		q := cv.store.State().Queue
+		if !q.Paused && len(q.Items) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// submitChatComposer 按当前运行态与远端能力自动路由：支持队列且繁忙/有未暂停队列时入队，否则直接发送。
+func (a *app) submitChatComposer(termID string, cv *sessionCardView) {
+	if a.chatShouldQueueSubmit(termID, cv) {
+		a.enqueueChatComposer(termID, cv)
+		return
+	}
+	a.sendChatComposer(termID, cv, false)
 }
 
 // chatTerminalTurnActive 报告终端当前轮次是否尚未结束（含运行中与等待审批/交互态），
@@ -985,7 +1108,7 @@ func (a *app) pasteChatComposerImage(termID string, cv *sessionCardView, png []b
 		a.updateScoped(nil, func() {
 			if !r.current() || a.cardViews[termID] != cv || cv.mounted <= 0 || !a.isCardMode(termID) {
 				if ownedLocal && path != "" {
-					_ = os.Remove(path)
+					removeSafeLocalPasteTemp(path)
 				}
 				return
 			}
@@ -996,7 +1119,7 @@ func (a *app) pasteChatComposerImage(termID string, cv *sessionCardView, png []b
 			}
 			if len(cv.comp.atts) >= maxChatAttachments {
 				if ownedLocal && path != "" {
-					_ = os.Remove(path)
+					removeSafeLocalPasteTemp(path)
 				}
 				return
 			}

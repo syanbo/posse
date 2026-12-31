@@ -18389,5 +18389,112 @@
         "type": "String"
       }
     }
+  },
+  "chatStatusProcessing": "Working",
+  "@chatStatusProcessing": {
+    "description": "Borderless inline processing indicator shown at the bottom of the chat transcript while the agent is running."
+  },
+  "chatComposerEnqueue": "Queue message",
+  "@chatComposerEnqueue": {
+    "description": "Tooltip and accessibility label for the composer submit button while the agent is busy and new messages will be queued."
+  },
+  "chatQueueTitle": "Queued",
+  "@chatQueueTitle": {
+    "description": "Header title of the collapsible queued messages tray above the chat composer."
+  },
+  "chatQueueSubtitleWorking": "Sends automatically when the agent finishes",
+  "@chatQueueSubtitleWorking": {
+    "description": "Subtitle in the queued messages tray while the agent is actively working."
+  },
+  "chatQueueSubtitlePaused": "Paused — resume or send an item now",
+  "@chatQueueSubtitlePaused": {
+    "description": "Subtitle in the queued messages tray when auto-dequeue is paused after manual stop."
+  },
+  "chatQueueSubtitleWaiting": "Waiting for approval — sends after this turn",
+  "@chatQueueSubtitleWaiting": {
+    "description": "Subtitle in the queued messages tray while a permission approval is pending."
+  },
+  "chatQueueSubtitleFailed": "Paused after send failed",
+  "@chatQueueSubtitleFailed": {
+    "description": "Subtitle in the queued messages tray when sending a queued message failed."
+  },
+  "chatQueueResume": "Resume",
+  "@chatQueueResume": {
+    "description": "Button in the queued messages tray header to resume auto-sending paused messages."
+  },
+  "chatQueueSendNow": "Send now",
+  "@chatQueueSendNow": {
+    "description": "Row action button to interrupt the current turn and send this queued message immediately."
+  },
+  "chatQueueEditRecall": "Edit in input",
+  "@chatQueueEditRecall": {
+    "description": "Row action button to move a queued message back into the composer input for editing."
+  },
+  "chatQueueRemove": "Remove queued message",
+  "@chatQueueRemove": {
+    "description": "Row action button to delete a queued message."
+  },
+  "chatQueueToggleCollapse": "Toggle queued messages",
+  "@chatQueueToggleCollapse": {
+    "description": "Accessibility label for collapsing or expanding the queued messages tray."
+  },
+  "chatQueueImageOnlyLabel": "{count, plural, one {# image} other {# images}}",
+  "@chatQueueImageOnlyLabel": {
+    "description": "Fallback summary text for a queued message that contains only image attachments.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatQueueAttachmentsCount": "{count, plural, one {# attachment} other {# attachments}}",
+  "@chatQueueAttachmentsCount": {
+    "description": "Fallback summary text for a queued message that contains only file attachments.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatLightboxTitle": "Image preview",
+  "@chatLightboxTitle": {
+    "description": "Accessibility title for the click-to-preview image lightbox dialog."
+  },
+  "chatLightboxQueueSource": "Queued #{index}",
+  "@chatLightboxQueueSource": {
+    "description": "Source badge inside the image lightbox when previewing an image from a queued message.",
+    "placeholders": {
+      "index": {
+        "type": "int"
+      }
+    }
+  },
+  "chatLightboxDraftSource": "Composer draft",
+  "@chatLightboxDraftSource": {
+    "description": "Source badge inside the image lightbox when previewing an image in the composer attachment tray."
+  },
+  "chatLightboxPrev": "Previous image",
+  "@chatLightboxPrev": {
+    "description": "Button label inside the image lightbox to navigate to the previous image."
+  },
+  "chatLightboxNext": "Next image",
+  "@chatLightboxNext": {
+    "description": "Button label inside the image lightbox to navigate to the next image."
+  },
+  "chatLightboxOpenInTab": "Open in file tab",
+  "@chatLightboxOpenInTab": {
+    "description": "Footer button inside the image lightbox to open the image in a Posse file preview tab."
+  },
+  "chatLightboxRemoveImage": "Remove from message",
+  "@chatLightboxRemoveImage": {
+    "description": "Footer danger button inside the image lightbox to remove the current image from its queued or draft message."
+  },
+  "chatLightboxLoading": "Loading preview…",
+  "@chatLightboxLoading": {
+    "description": "Loading label shown inside the image lightbox while decoding the full image."
+  },
+  "chatLightboxLoadError": "Unable to load image preview.",
+  "@chatLightboxLoadError": {
+    "description": "Error text shown inside the image lightbox when the image file cannot be read or decoded."
   }
 }

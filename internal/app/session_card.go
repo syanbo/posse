@@ -94,44 +94,48 @@ type sessionCardView struct {
 	fadeInPending        bool
 	paneEl               ui.Element
 
-	// M3/M4/M5 双向交互输入、WorkingBar 计时器、页内查找、终端速览与覆盖层状态
-	comp             chatComposerState
-	compSig          *ui.Signal[uint64]
-	todoSeen         bool
-	todoAllDone      bool
-	todoCollapsed    bool
-	todoLastSig      uint64
-	todoDismissedSig uint64
-	workStarted      time.Time
-	workTickSig      *ui.Signal[int64]
-	workTickStop     func()
-	permBusy         map[string]bool
-	permErr          map[string]string
-	permExpanded     map[string]bool
-	permFeedback     string
-	permFeedbackStop func()
-	permUIRev        uint64
-	permFocusID      string
-	permFocusIdx     int
-	permFocusScroll  bool
-	findOpen         bool
-	findOpenSig      *ui.Signal[bool]
-	findFocusSig     *ui.Signal[uint64]
-	findInputEl      *ui.TextInputElement
-	findFocused      bool
-	findQuery        string
-	findCur          int
-	findFocus        bool
-	findAnimated     bool
-	findMatches      []chatFindMatch
-	findSig          *ui.Signal[uint64]
-	termPeekOpen     bool
-	termPeekOpenSig  *ui.Signal[bool]
-	termPeekLoading  bool
-	termPeekLines    []string
-	termPeekErr      string
-	termPeekSeq      uint64
-	termPeekSig      *ui.Signal[uint64]
+	// M3/M4/M5 双向交互输入、排队托盘、图片大图预览、页内查找与终端速览状态
+	comp              chatComposerState
+	compSig           *ui.Signal[uint64]
+	todoSeen          bool
+	todoAllDone       bool
+	todoCollapsed     bool
+	todoLastSig       uint64
+	todoDismissedSig  uint64
+	queueCollapsed    bool
+	queueBusy         map[string]bool
+	queueRevSig       *ui.Signal[uint64]
+	queueThumbs       map[string]*ui.Bitmap
+	queueThumbPending map[string]bool
+	lightbox          chatLightboxState
+	lastWorkDisp      string
+	permBusy          map[string]bool
+	permErr           map[string]string
+	permExpanded      map[string]bool
+	permFeedback      string
+	permFeedbackStop  func()
+	permUIRev         uint64
+	permFocusID       string
+	permFocusIdx      int
+	permFocusScroll   bool
+	findOpen          bool
+	findOpenSig       *ui.Signal[bool]
+	findFocusSig      *ui.Signal[uint64]
+	findInputEl       *ui.TextInputElement
+	findFocused       bool
+	findQuery         string
+	findCur           int
+	findFocus         bool
+	findAnimated      bool
+	findMatches       []chatFindMatch
+	findSig           *ui.Signal[uint64]
+	termPeekOpen      bool
+	termPeekOpenSig   *ui.Signal[bool]
+	termPeekLoading   bool
+	termPeekLines     []string
+	termPeekErr       string
+	termPeekSeq       uint64
+	termPeekSig       *ui.Signal[uint64]
 
 	// 只读历史会话模式（全局历史 / 工作区历史标签 / 休眠固定会话预览复用同一套步骤时间线、Diff 与导轨）
 	readOnly          bool
@@ -169,6 +173,7 @@ const (
 	cardRowStepGroup
 	cardRowEntry
 	cardRowSending
+	cardRowWorking
 )
 
 // cardTranscriptKey 是虚拟列表的稳定行键：以字符串 ID 为主键，向上翻旧页前插历史时旧行键值不变。
@@ -277,6 +282,10 @@ func (a *app) canUseChatStore() bool {
 	return a.chatUnsupportedTarget == "" || a.chatUnsupportedTarget != a.projectOrderTargetKey()
 }
 
+func (a *app) canUseChatQueue() bool {
+	return a.canUseChatStore() && a.supportsTargetFeature("session.chat.queue.v1")
+}
+
 func (cv *sessionCardView) usingChatStore() bool {
 	return cv != nil && cv.store != nil && !cv.store.State().LegacyFallback
 }
@@ -342,9 +351,10 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 	if cv.termPeekSig == nil {
 		cv.termPeekSig = ui.NewSignal(uint64(1))
 	}
-	if cv.workTickSig == nil {
-		cv.workTickSig = ui.NewSignal(int64(0))
+	if cv.queueRevSig == nil {
+		cv.queueRevSig = ui.NewSignal(uint64(1))
 	}
+	cv.initLightbox()
 	cv.initComposer(a.state.ChatDrafts[termID])
 	return cv
 }
@@ -424,6 +434,7 @@ func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
 					cv.comp.histSavedDraft = ""
 					cv.bumpComp()
 					cv.resetTodoState()
+					cv.resetQueueUIState(true)
 					cv.closeChatImages()
 					cv.chatSessionID = st.SessionID
 					cv.chatTranscriptPath = st.TranscriptPath
@@ -740,6 +751,7 @@ func (a *app) pauseCardView(termID string) {
 	}
 	a.flushChatDraft(termID, cv)
 	cv.clearOverlayTimers()
+	cv.resetQueueUIState(false)
 	cv.closeChatImages()
 	cv.listEl = nil
 	a.releaseLegacyCardViewData(termID)
@@ -978,6 +990,7 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 			})
 			a.chatFindBar(c, termID, cv, paneIdx, inFocusedPane)
 			a.chatTermPeekOverlay(c, termID, cv)
+			a.chatImageLightbox(c, termID, cv)
 		})
 
 		// 下半区：结构化停靠栈（受限高保护的上层状态横幅区 + 固定不压缩的多行 Composer），矮窗/上下分栏不压扁阅读区也不裁切输入栏
@@ -998,9 +1011,9 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 					a.chatTodoBar(c, termID, cv)
 					a.chatPermissionCards(c, termID, cv)
 					a.cardWaitingBannerCard(c, termID, cv)
-					a.chatWorkingBar(c, termID, cv)
 				})
 			})
+			a.chatQueueTray(c, termID, cv)
 			type composerMountKey struct {
 				interactive bool
 				theme       *ui.Theme
@@ -1064,6 +1077,11 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 			a.startCardView(termID, cv)
 			return
 		}
+		workDisp := a.chatWorkingDisplayStatus(termID, cv)
+		workDispChanged := workDisp != cv.lastWorkDisp
+		if workDispChanged {
+			cv.lastWorkDisp = workDisp
+		}
 		if cv.usingChatStore() {
 			_, term := a.findTerminal(termID)
 			if term != nil {
@@ -1076,12 +1094,23 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 					cv.store.SyncSession(sid)
 				}
 				if status != cv.lastStatus || (a.daemon.HistoryGen != 0 && a.daemon.HistoryGen != cv.historyGen) {
+					statusChanged := status != cv.lastStatus
 					cv.lastStatus = status
 					cv.historyGen = a.daemon.HistoryGen
 					cv.store.Nudge()
+					if statusChanged || workDispChanged {
+						a.markCardViewDirty()
+						return
+					}
 				}
 			}
+			if workDispChanged {
+				a.markCardViewDirty()
+			}
 			return
+		}
+		if workDispChanged {
+			a.markCardViewDirty()
 		}
 		if a.cardPollNeeded(cv, false) {
 			a.fetchSessionCard(termID, cv.detail != nil)
@@ -1383,7 +1412,7 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 		if cv.usingChatStore() {
 			lastRows = a.buildChatStoreRows(termID, cv, th, loc)
 		} else {
-			lastRows = a.buildCardTranscriptRows(cv, th, loc)
+			lastRows = a.buildCardTranscriptRows(termID, cv, th, loc)
 		}
 		return lastRows
 	}
@@ -1952,6 +1981,19 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			locale:      loc,
 		})
 	}
+	if workStatus := a.chatWorkingDisplayStatus(termID, cv); workStatus != "" {
+		rows = append(rows, cardTranscriptRow{
+			id:         "chat-working-inline",
+			origID:     "chat-working-inline",
+			kind:       cardRowWorking,
+			role:       workStatus,
+			agent:      ag,
+			sessionKey: sKey,
+			mdSize:     mdSz,
+			theme:      th,
+			locale:     loc,
+		})
+	}
 	return rows
 }
 
@@ -2126,6 +2168,10 @@ func (a *app) renderChatImageRefs(termID string, cv *sessionCardView, joined str
 }
 
 func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTranscriptRow) {
+	if it.kind == cardRowWorking {
+		a.chatInlineWorkingRow(ui.Current(), termID, cv)
+		return
+	}
 	if it.kind == cardRowStepGroup {
 		if cv.chatModel != nil {
 			if g := cv.chatModel.Groups[it.id]; g != nil {
@@ -2294,7 +2340,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 	})
 }
 
-func (a *app) buildCardTranscriptRows(cv *sessionCardView, th *ui.Theme, loc string) []cardTranscriptRow {
+func (a *app) buildCardTranscriptRows(termID string, cv *sessionCardView, th *ui.Theme, loc string) []cardTranscriptRow {
 	d := cv.detail
 	if d == nil {
 		return nil
@@ -2358,6 +2404,19 @@ func (a *app) buildCardTranscriptRows(cv *sessionCardView, th *ui.Theme, loc str
 			agent:      d.Session.Agent,
 			sessionKey: sKey,
 			imageReq:   d.imageReq,
+			mdSize:     mdSz,
+			theme:      th,
+			locale:     loc,
+		})
+	}
+	if workStatus := a.chatWorkingDisplayStatus(termID, cv); workStatus != "" {
+		rows = append(rows, cardTranscriptRow{
+			id:         "chat-working-inline",
+			origID:     "chat-working-inline",
+			kind:       cardRowWorking,
+			role:       workStatus,
+			agent:      d.Session.Agent,
+			sessionKey: sKey,
 			mdSize:     mdSz,
 			theme:      th,
 			locale:     loc,

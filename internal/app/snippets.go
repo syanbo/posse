@@ -648,12 +648,14 @@ type snippetTargetKind uint8
 const (
 	snippetTargetNone snippetTargetKind = iota
 	snippetTargetTerminal
+	snippetTargetChat
 	snippetTargetDiscussion
 )
 
 type snippetTarget struct {
 	kind       snippetTargetKind
 	view       *termView
+	card       *sessionCardView
 	info       *terminalInfo
 	ws         *workspace
 	col        int
@@ -686,6 +688,11 @@ func (t snippetTarget) canDeliver(req appRequest) bool {
 			t.view != nil &&
 			snippetTermViewUsable(t.view) &&
 			!t.view.term.ReadOnly() &&
+			snippetTermInfoLive(t.info)
+	case snippetTargetChat:
+		return req.canWrite() &&
+			t.card != nil &&
+			t.card.usingChatStore() &&
 			snippetTermInfoLive(t.info)
 	case snippetTargetDiscussion:
 		return req.canWrite() && t.discDetail != nil && t.discDetail.writable()
@@ -736,6 +743,16 @@ func (a *app) resolveSnippetTarget() snippetTarget {
 	}
 	cur := a.currentTerminal(w)
 	if snippetTermInfoLive(cur) {
+		// 处于带交互输入卡的 B 面对话视图时直接投递给对话输入框/队列，不再强制切回终端 PTY。
+		if a.isCardMode(cur.ID) {
+			if cv := a.cardViews[cur.ID]; cv != nil && cv.usingChatStore() {
+				col := a.colOf(cur.ID)
+				if col < 0 && a.pane >= 0 && a.pane < len(a.cols) {
+					col = a.pane
+				}
+				return snippetTarget{kind: snippetTargetChat, card: cv, info: cur, ws: w, col: col}
+			}
+		}
 		if a.pane >= 0 && a.pane < len(a.panes) {
 			if tv := a.panes[a.pane]; tv != nil && tv.id == cur.ID && a.live(tv) && snippetTermViewUsable(tv) {
 				return snippetTarget{kind: snippetTargetTerminal, view: tv, info: cur, ws: w, col: a.pane}
@@ -747,7 +764,20 @@ func (a *app) resolveSnippetTarget() snippetTarget {
 			}
 		}
 	}
-	// 分栏焦点停在文档或网页标签、原 activeTerm 未挂载时，回退到其他分栏当前可见的存活终端。
+	// 分栏焦点停在文档或网页标签、原 activeTerm 未挂载时，先找其他分栏可见的对话视图，再回退到存活终端 PTY。
+	for i, col := range a.cols {
+		if col.active == "" || strings.HasPrefix(col.active, "file:") || strings.HasPrefix(col.active, "web:") {
+			continue
+		}
+		for j := range w.Terminals {
+			ti := &w.Terminals[j]
+			if ti.ID == col.active && a.isOpenTab(*ti) && snippetTermInfoLive(ti) && a.isCardMode(ti.ID) {
+				if cv := a.cardViews[ti.ID]; cv != nil && cv.usingChatStore() {
+					return snippetTarget{kind: snippetTargetChat, card: cv, info: ti, ws: w, col: i}
+				}
+			}
+		}
+	}
 	for i, tv := range a.panes {
 		if tv == nil || !a.live(tv) || !snippetTermViewUsable(tv) {
 			continue
@@ -842,6 +872,17 @@ func (a *app) applySnippet(m locales.Messages, item promptSnippet, send bool) {
 	rawClean := sanitizeForTerminal(item.Text)
 	if rawClean == "" {
 		a.closeSnippets()
+		a.markDirty()
+		return
+	}
+
+	if target.kind == snippetTargetChat {
+		a.closeSnippets()
+		if !send {
+			a.insertChatSnippet(target.ws, target.info.ID, target.card, target.col, rawClean)
+		} else {
+			a.sendChatSnippetDirect(target.ws, target.info.ID, target.card, target.col, rawClean)
+		}
 		a.markDirty()
 		return
 	}
@@ -1198,6 +1239,7 @@ func (a *app) snippetsListView(st *snippetsState) {
 		ui.Dynamic(func() {
 			rev.Get()
 			a.sigs.statusSig().Get()
+			a.sigs.cardModeSig().Get()
 			if ui.InWindow() {
 				c := ui.Current()
 				_ = currentTheme(c)

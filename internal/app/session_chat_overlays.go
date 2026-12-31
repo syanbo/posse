@@ -27,188 +27,87 @@ const (
 	chatFlashHighlightDur = 1800 * time.Millisecond
 )
 
-// --- WorkingBar 运行态玻璃胶囊（紧贴 Composer 正上方，统一承载活动短句、实时跳表与轻量停止钮）
+// --- 轻量化无边框行内处理状态（挂在对话流末尾，替代旧版 WorkingBar 胶囊与秒表）
 
-func (a *app) chatWorkingBar(c *ui.Context, termID string, cv *sessionCardView) {
-	type workKey struct {
-		show       bool
-		active     bool
-		timerArmed bool
-		status     string
-		stopping   bool
-		canWrite   bool
-		theme      *ui.Theme
-		locale     string
+func (a *app) chatWorkingDisplayStatus(termID string, cv *sessionCardView) string {
+	_, t := a.findTerminal(termID)
+	if t == nil || !t.Running {
+		return ""
 	}
-	ui.DynamicOn(func() workKey {
+	if cv != nil && cv.chatHasPendingPermissions() {
+		return ""
+	}
+	st := a.cardDisplayStatus(*t)
+	switch st {
+	case agent.StatusWorking, statusTasks, statusBackground:
+		return st
+	default:
+		return ""
+	}
+}
+
+// chatInlineWorkingRow 在对话流末尾渲染无边框轻量「正在处理」行，不附带秒表、背景卡与多余 Tooltip。
+func (a *app) chatInlineWorkingRow(c *ui.Context, termID string, cv *sessionCardView) {
+	type inlineWorkKey struct {
+		status   string
+		stopping bool
+		theme    *ui.Theme
+		locale   string
+	}
+	ui.DynamicOn(func() inlineWorkKey {
 		a.sigs.track()
 		a.sigs.cardViewSig().Get()
-		cv.compSig.Get()
-		_, t := a.findTerminal(termID)
-		k := workKey{
-			timerArmed: cv.workTickStop != nil && !cv.workStarted.IsZero(),
-			stopping:   cv.comp.stopping,
-			canWrite:   a.request().canWrite(),
-			theme:      currentTheme(c),
-			locale:     c.Locale(),
+		if cv != nil && cv.compSig != nil {
+			cv.compSig.Get()
 		}
-		if t == nil || !t.Running {
-			return k
+		return inlineWorkKey{
+			status:   a.chatWorkingDisplayStatus(termID, cv),
+			stopping: cv != nil && cv.comp.stopping,
+			theme:    currentTheme(c),
+			locale:   c.Locale(),
 		}
-		st := a.cardDisplayStatus(*t)
-		switch st {
-		case agent.StatusWorking, statusTasks, statusBackground:
-			k.active = true
-			k.status = st
-			k.show = !cv.chatHasPendingPermissions()
-		case agent.StatusWaiting:
-			// 审批或等待交互暂停期间保留已计秒表起点，避免批准后从 0:00 重跑。
-			k.active = true
-		}
-		return k
-	}, func(k workKey) {
-		if !k.show {
-			if k.active {
-				cv.pauseWorkTicker()
-			} else {
-				cv.stopWorkTimer()
-			}
+	}, func(k inlineWorkKey) {
+		if k.status == "" {
 			return
 		}
-		var turnStart int64
-		if cv.chatModel != nil {
-			turnStart = cv.chatModel.ActiveTurnStart
-		}
-		cv.ensureWorkTimer(c, turnStart)
 		_, p := curPalette()
 		m := L()
-		h := sz(34)
-
 		a.transcriptColumn(func() {
-			bar := ui.Row().Key("chat-working-bar").Style(
+			ui.Row().Key("chat-inline-working").Style(
 				style.Width(style.Fill),
-				style.MinHeight(h),
-				style.Padding(4, 6, 4, 12),
+				style.Padding(2, 0),
 				style.Gap(8),
-				style.Radius(rCard),
-				style.Background(p.raised),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
 				style.Align(style.Center),
-			)
-			elevCard(bar)
-			bar.Children(func() {
+			).Children(func() {
 				statusGlyphElement(k.status, smallIcon())
-
-				// 活动文本独立订阅 chatLiveSig 与 cardViewSig，≤4Hz 局部刷新不重建胶囊外框与按钮。
-				ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.DynamicOn(func() string {
 						a.sigs.chatLiveSig().Get()
-						a.sigs.cardViewSig().Get()
 						if k.stopping {
 							return m.ChatStopping()
 						}
-						if cv.usingChatStore() {
-							if line := oneLine(cv.store.Live().StatusLine); line != "" {
-								return line
-							}
-							if cv.chatModel != nil && cv.chatModel.LastGroup != "" {
-								if g := cv.chatModel.Groups[cv.chatModel.LastGroup]; g != nil && g.RunningLabel != "" {
-									return g.RunningLabel
-								}
-							}
-						}
+						var primary string
 						switch k.status {
 						case statusTasks:
-							return m.CardStatusWaitingTasks()
+							primary = m.CardStatusWaitingTasks()
 						case statusBackground:
-							return m.CardStatusBackground()
+							primary = m.CardStatusBackground()
 						default:
-							return m.CardStatusWorking()
+							primary = m.ChatStatusProcessing()
 						}
-					}, func(activity string) {
-						smallText(activity, noticeTextColor(), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						if cv != nil && cv.usingChatStore() {
+							if line := oneLine(cv.store.Live().StatusLine); line != "" {
+								return primary + " · " + line
+							}
+						}
+						return primary
+					}, func(label string) {
+						smallText(label, p.faint, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					})
 				})
-
-				// 实时滚动秒表（仅订阅 workTickSig，1Hz 更新单个文本节点）
-				ui.DynamicOn(func() int64 {
-					return cv.workTickSig.Get()
-				}, func(_ int64) {
-					if cv.workStarted.IsZero() {
-						return
-					}
-					smallText(formatChatStopwatch(time.Since(cv.workStarted)), p.faint, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
-				})
-
-				if k.status == agent.StatusWorking {
-					stopLabel := m.ChatComposerStop()
-					if k.stopping {
-						stopLabel = m.ChatStopping()
-					}
-					btn := chatGhostStopButton(stopLabel, !k.canWrite || k.stopping).Key("chat-stop-btn")
-					btn.OnClick(func() {
-						if k.canWrite && !k.stopping {
-							a.stopChatGeneration(termID, cv)
-						}
-					})
-				}
 			})
 		})
 	})
-}
-
-func (cv *sessionCardView) ensureWorkTimer(c *ui.Context, turnStartNano int64) {
-	if cv == nil {
-		return
-	}
-	if cv.workStarted.IsZero() {
-		if turnStartNano > 0 {
-			ts := time.Unix(0, turnStartNano)
-			if d := time.Since(ts); d >= 0 && d < 12*time.Hour {
-				cv.workStarted = ts
-			}
-		}
-		if cv.workStarted.IsZero() {
-			cv.workStarted = time.Now()
-		}
-	}
-	if cv.workTickStop != nil || c == nil {
-		return
-	}
-	var arm func()
-	arm = func() {
-		cv.workTickStop = c.After(time.Second, func() {
-			cv.workTickStop = nil
-			if cv.mounted <= 0 || cv.workStarted.IsZero() {
-				return
-			}
-			if cv.workTickSig != nil {
-				cv.workTickSig.Update(func(n int64) int64 { return n + 1 })
-			}
-			arm()
-		})
-	}
-	arm()
-}
-
-// pauseWorkTicker 仅停止 1Hz 定时器而保留本轮起始时间，用于切标签或审批卡临时遮挡后无跳变接续。
-func (cv *sessionCardView) pauseWorkTicker() {
-	if cv == nil {
-		return
-	}
-	if cv.workTickStop != nil {
-		cv.workTickStop()
-		cv.workTickStop = nil
-	}
-}
-
-func (cv *sessionCardView) stopWorkTimer() {
-	if cv == nil {
-		return
-	}
-	cv.pauseWorkTicker()
-	cv.workStarted = time.Time{}
 }
 
 // --- 全局可折叠 Todo 条（默认收起为单行进度胶囊，全部完成后自动折起，支持按签名隐藏）
@@ -1124,7 +1023,7 @@ func (cv *sessionCardView) chatHasPendingPermissions() bool {
 	return cv.usingChatStore() && len(cv.store.State().Permissions) > 0
 }
 
-// clearOverlayTimers 清理瞬时定时器与审批态，保留 todoCollapsed / todoLastSig 及 workStarted 供切标签返回时平滑接续。
+// clearOverlayTimers 清理瞬时定时器、预览弹窗与审批态，保留 todoCollapsed / todoLastSig 供切标签返回时平滑接续。
 func (cv *sessionCardView) clearOverlayTimers() {
 	if cv.permFeedbackStop != nil {
 		cv.permFeedbackStop()
@@ -1138,7 +1037,7 @@ func (cv *sessionCardView) clearOverlayTimers() {
 		cv.copiedStop()
 		cv.copiedStop = nil
 	}
-	cv.pauseWorkTicker()
+	cv.closeLightbox()
 	cv.copiedKey = ""
 	if cv.copiedSig != nil {
 		cv.copiedSig.Set("")
@@ -1176,7 +1075,9 @@ func (cv *sessionCardView) resetTodoState() {
 func (cv *sessionCardView) cancelAllChatTimers() {
 	cv.cancelComposerTimers()
 	cv.clearOverlayTimers()
-	cv.stopWorkTimer()
+	cv.queueThumbs = nil
+	cv.queueThumbPending = nil
+	cv.queueBusy = nil
 	cv.resetTodoState()
 }
 

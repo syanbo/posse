@@ -356,6 +356,10 @@ func (d *Daemon) noteTerminalUserInput(s *session, payload []byte) {
 	now := time.Now()
 	if intr {
 		s.noteInterrupt(now)
+		// 跨端（终端 A 面、手机端、CLI）主动键入中断时同步暂停非空队列，排除 stopForChatSend 内部持 inFlight 发出的中断字节。
+		if st := s.Agent().Status; (st == agent.StatusWorking || st == agent.StatusWaiting) && !s.chatQueue.isInFlight() {
+			s.chatQueue.pauseIfNonEmpty("stopped", "")
+		}
 		if d != nil && s.Agent().Status == agent.StatusIdle {
 			_, gen := s.agentIdentity()
 			time.AfterFunc(discIdleInterruptGrace, func() {

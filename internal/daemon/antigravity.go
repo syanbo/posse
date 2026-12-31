@@ -885,11 +885,12 @@ func (d *Daemon) rememberAntigravityDir(s *session, sid, dir string) {
 
 func applyAntigravityIdentity(s *session, sid, title, path string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.agent != "antigravity" {
+		s.mu.Unlock()
 		return
 	}
-	if s.Agent().SessionID != sid {
+	prevSID := s.Agent().SessionID
+	if prevSID != sid {
 		s.SetTitle("", sid, false)
 	}
 	s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
@@ -909,6 +910,10 @@ func applyAntigravityIdentity(s *session, sid, title, path string) {
 		}
 		return cur, changed
 	})
+	s.mu.Unlock()
+	if prevSID != "" && sid != "" && prevSID != sid {
+		s.chatQueue.clearIfSessionChanged(sid)
+	}
 }
 
 func (d *Daemon) antigravityPresenceSessionID(pg int) string {

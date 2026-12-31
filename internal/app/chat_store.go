@@ -73,7 +73,37 @@ type chatStoreState struct {
 	SentAs      map[string]string
 	Todos       []history.TodoItem
 	Permissions []rpc.SessionChatPerm
+	Queue       rpc.SessionChatQueueState
 	Meta        *rpc.SessionChatMeta
+}
+
+func cloneChatQueueState(q rpc.SessionChatQueueState) rpc.SessionChatQueueState {
+	out := q
+	if len(q.Items) > 0 {
+		out.Items = make([]rpc.SessionChatQueueItem, len(q.Items))
+		for i, it := range q.Items {
+			cp := it
+			if len(it.Cites) > 0 {
+				cp.Cites = slices.Clone(it.Cites)
+			}
+			if len(it.Attachments) > 0 {
+				cp.Attachments = slices.Clone(it.Attachments)
+			}
+			out.Items[i] = cp
+		}
+	}
+	return out
+}
+
+// ApplyQueue 立即把写 RPC 返回的最新队列快照写入本地状态，消除等待流帧的视觉延迟。
+func (s *chatStore) ApplyQueue(q rpc.SessionChatQueueState) {
+	if s == nil {
+		return
+	}
+	cp := cloneChatQueueState(q)
+	s.set(func(st *chatStoreState) {
+		st.Queue = cp
+	})
 }
 
 // chatLiveState 存放高频变化的实时状态行与流式回复草稿，经独立 chatLiveSig 驱动局部重绘。
@@ -613,6 +643,7 @@ func (s *chatStore) loadLatest(ctx context.Context) (loaded bool, fallback bool)
 			st.OlderErr = ""
 			st.Todos = nil
 			st.Permissions = nil
+			st.Queue = rpc.SessionChatQueueState{}
 			s.clearSendingLocked(st)
 		})
 		if clearedLive {
@@ -639,6 +670,7 @@ func (s *chatStore) loadLatest(ctx context.Context) (loaded bool, fallback bool)
 			if sessionChanged {
 				st.Todos = nil
 				st.Permissions = nil
+				st.Queue = rpc.SessionChatQueueState{}
 				s.clearSendingLocked(st)
 				clearedLive = s.clearLiveLocked()
 			}
@@ -763,6 +795,7 @@ func (s *chatStore) follow(ctx context.Context) chatFollowResult {
 				if sessionChanged {
 					st.Todos = nil
 					st.Permissions = nil
+					st.Queue = rpc.SessionChatQueueState{}
 					s.clearSendingLocked(st)
 					clearedLive = s.clearLiveLocked()
 				}
@@ -808,6 +841,15 @@ func (s *chatStore) follow(ctx context.Context) chatFollowResult {
 			s.set(func(st *chatStoreState) {
 				s.missSince = time.Time{}
 				st.Permissions = slices.Clone(frame.Permissions)
+			})
+		case rpc.ChatFrameQueue:
+			var q rpc.SessionChatQueueState
+			if frame.Queue != nil {
+				q = cloneChatQueueState(*frame.Queue)
+			}
+			s.set(func(st *chatStoreState) {
+				s.missSince = time.Time{}
+				st.Queue = q
 			})
 		case rpc.ChatFrameMeta:
 			if frame.Meta != nil {

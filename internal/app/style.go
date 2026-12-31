@@ -1780,35 +1780,47 @@ func chatSendCircle(label, tip string, disabled bool) ui.Element {
 	return pressable(btn)
 }
 
-// chatGhostStopButton 是运行状态胶囊右端的轻量幽灵停止钮，替代输入框内的红底大按钮。
-func chatGhostStopButton(label string, stopping bool) ui.Element {
-	_, p := curPalette()
-	h := sz(24)
+// chatStopCircle 是对话输入卡右下角的红方块停止钮（对齐 agy 交互）：运行态常驻，点击中断生成并暂停排队。
+func chatStopCircle(label, tip string, stopping, disabled bool) ui.Element {
+	t, _ := curPalette()
+	size := sz(24)
+	danger := style.Palette.Danger
+	bgAlpha := float32(0.11)
+	hoverAlpha := float32(0.20)
+	if t != nil && t.Dark {
+		bgAlpha = 0.16
+		hoverAlpha = 0.26
+	}
+	bg := danger.Alpha(bgAlpha)
+	hoverBg := danger.Alpha(hoverAlpha)
+	if disabled {
+		hoverBg = bg
+	}
 	btn := ui.Row().Style(
-		style.Height(h),
-		style.Padding(0, 8),
-		style.Gap(6),
-		style.Radius(full(h)),
+		style.Width(size),
+		style.Height(size),
+		style.Radius(full(size)),
 		style.Align(style.Center),
+		style.Justify(style.Center),
 		style.NoShrink(true),
-		style.Background(style.Transparent),
-		style.Hover(style.Background(p.wash)),
+		style.Background(bg),
+		style.BorderWidth(hairline),
+		style.BorderColor(danger.Alpha(0.35)),
+		style.Hover(style.Background(hoverBg)),
 		hoverColorTransition,
-	).Role(ui.RoleButton).Label(label).Disabled(stopping)
+	).Role(ui.RoleButton).Label(label).Tooltip(tip).Disabled(disabled).KeepFocus()
 	btn.Children(func() {
 		if stopping {
-			hexSpinner(fsSmall, style.Palette.TextMuted, label)
-			smallText(label, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+			hexSpinner(fsSmall, danger, label)
 		} else {
-			sq := sz(7)
+			sq := sz(8)
 			ui.Box().Style(
 				style.Width(sq),
 				style.Height(sq),
-				style.Radius(rSmall/2),
-				style.Background(style.Palette.Text),
+				style.Radius(2),
+				style.Background(danger),
 				style.NoShrink(true),
 			)
-			smallText(label, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
 		}
 	})
 	return pressable(btn)

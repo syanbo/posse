@@ -1057,11 +1057,13 @@ func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, c
 			_ = s.waitTurnSnapshots(wctx)
 			wcancel()
 			snapSeq, snapUndo, snapRedo := s.exportTurnSnapHistory()
+			queueTransfer := s.chatQueue.takeForTransfer()
 			// 先停掉旧进程树，让原 agent 落盘会话并释放会话锁和内存，再以递增 runGen 启动新进程。
 			s.restarting.Store(true)
 			s.Close(grace)
 			ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, revive, extraEnv...)
 			if err != nil {
+				cleanupChatQueueTransfer(queueTransfer)
 				s.restarting.Store(false)
 				return nil, err
 			}
@@ -1069,6 +1071,7 @@ func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, c
 				_ = d.store.SetTerminalPermission(ns.ID, permOverride)
 			}
 			ns.importTurnSnapHistory(snapSeq, snapUndo, snapRedo)
+			ns.chatQueue.importHandoff(queueTransfer)
 			applyRestoredAgentState(ns, launchAgent, st)
 			log.Printf("terminal %s: restarted (agent %q, session %q)", id, launchAgent, revive.SessionID)
 			return ns, nil

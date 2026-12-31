@@ -252,9 +252,9 @@ func TestSessionCardTranscriptFoldRefreshAndScroll(t *testing.T) {
 	cv := a.cardViews["t1"]
 	m := locales.In("zh-Hans")
 
-	// 底部 WorkingBar 展示工作中状态，右侧会话胶囊第一颗展示返回终端翻转按钮
-	if !tt.HasText(m.CardStatusWorking()) {
-		t.Fatalf("expected working status in working bar, texts=%v", tt.Texts())
+	// 对话流末尾展示行内处理态，右侧会话胶囊第一颗展示返回终端翻转按钮
+	if !tt.HasText(m.ChatStatusProcessing()) {
+		t.Fatalf("expected inline processing status, texts=%v", tt.Texts())
 	}
 	if _, ok := tt.Find(a.withKey(m.CardFlipToTerminal(), "toggleCardView")); !ok {
 		t.Fatalf("expected right sessionButtons back-to-terminal button")

@@ -69,6 +69,32 @@ func (d *Daemon) terminalChatSessionID(s *session) string {
 	return s.Agent().SessionID
 }
 
+// terminalQueueSessionID 返回终端用于排队元数据校验（enqueue/remove/resume）的归属会话 ID：
+// Antigravity 运行前台工具子命令时前台不是自身，按 agentPg 会话锁并回退 AgentState.SessionID，避免误报 409。
+func (d *Daemon) terminalQueueSessionID(s *session) string {
+	if s == nil || !s.Running() {
+		return ""
+	}
+	switch s.agentName() {
+	case "":
+		return ""
+	case "antigravity":
+		if sid := d.antigravityPresenceSessionID(s.Foreground()); sid != "" {
+			return sid
+		}
+		s.mu.Lock()
+		pg := s.agentPg
+		s.mu.Unlock()
+		if pg > 0 {
+			if sid := d.antigravityPresenceSessionID(pg); sid != "" {
+				return sid
+			}
+		}
+		return s.Agent().SessionID
+	}
+	return s.Agent().SessionID
+}
+
 func (d *Daemon) terminalChatTarget(ctx context.Context, s *session, skipLookup bool) (agentName, sessionID, transcriptPath string) {
 	if s == nil {
 		return "", "", ""
@@ -422,8 +448,10 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		lastLiveAt     time.Time
 		liveRecheck    <-chan time.Time
 		lastPermsJSON  string
+		lastQueueJSON  string
 		lastMetaJSON   string
 		lastTodosJSON  string
+		queueCh        <-chan struct{}
 		lastTickAt     = time.Now()
 		followedSID    = sid
 		followedAgent  = ag
@@ -534,6 +562,25 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		return writeFrame(rpc.SessionChatFrame{
 			Type:        rpc.ChatFramePermissions,
 			Permissions: out,
+		})
+	}
+
+	sendQueue := func(cur *session) error {
+		var q rpc.SessionChatQueueState
+		if cur != nil {
+			q, queueCh = cur.chatQueue.snapshotAndWatch()
+		} else {
+			queueCh = nil
+		}
+		sigBytes, _ := json.Marshal(q)
+		sig := string(sigBytes)
+		if sig == lastQueueJSON {
+			return nil
+		}
+		lastQueueJSON = sig
+		return writeFrame(rpc.SessionChatFrame{
+			Type:  rpc.ChatFrameQueue,
+			Queue: &q,
 		})
 	}
 
@@ -715,6 +762,9 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		if err := sendPerms(); err != nil {
 			return 0, false
 		}
+		if err := sendQueue(cur); err != nil {
+			return 0, false
+		}
 		if err := sendMeta(cur); err != nil {
 			return 0, false
 		}
@@ -755,6 +805,10 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 			return nil
 		case <-permCh:
 			if err := sendPerms(); err != nil {
+				return nil
+			}
+		case <-queueCh:
+			if err := sendQueue(d.liveSession(tid)); err != nil {
 				return nil
 			}
 		case <-liveRecheck:
@@ -999,6 +1053,31 @@ func (d *Daemon) sessionChatSend(ctx context.Context, raw json.RawMessage) (any,
 		return nil
 	}
 
+	// 手动下发中断键（Escape / Esc / Ctrl-C）时先暂停待发队列，避免中断刚落回 idle 就把排队消息误发出。
+	bareStop := false
+	if p.Text == "" && !p.Enter && len(p.Keys) > 0 {
+		stopKey := strings.ToLower(policy.StopKeyName())
+		for _, k := range p.Keys {
+			lk := strings.ToLower(k)
+			if lk == stopKey || lk == "escape" || lk == "esc" || lk == "ctrl-c" {
+				bareStop = true
+				s.chatQueue.pauseIfNonEmpty("stopped", "")
+				break
+			}
+		}
+	}
+
+	// 普通消息发送与 stopFirst 须与队列自动出队/sendNow 互斥，防止并发交叉写 PTY；纯手动中断键不阻塞以便随时停下。
+	var submittedAt time.Time
+	if !bareStop {
+		if !s.chatQueue.tryBeginInFlight() {
+			return nil, rpc.Errorf(rpc.CodeBusy, "another message is currently sending")
+		}
+		defer func() {
+			s.chatQueue.finishInFlight(submittedAt)
+		}()
+	}
+
 	// stopFirst：参照 Alma StopForSend，先发当前 Agent 对应的中断键并等待退出 working（每隔 2.5s 重发，最多 3 次 / 上限 8s），再注入正文。
 	if p.StopFirst && (s.Agent().Status == agent.StatusWorking || s.Agent().Status == agent.StatusWaiting) {
 		if err := d.stopForChatSend(ctx, s, checkSession); err != nil {
@@ -1006,76 +1085,86 @@ func (d *Daemon) sessionChatSend(ctx context.Context, raw json.RawMessage) (any,
 		}
 	}
 
-	// stopFirst 结束后重新采样 BracketedPaste 与当前 Agent 策略再编码，避免等待期间终端模式翻转导致过期编码。
-	var payload []byte
-	if p.Text != "" {
-		livePolicy := agent.SendPolicyFor(d.liveTerminalAgent(s))
-		var err error
-		payload, err = livePolicy.EncodeChatMessage(p.Text, s.BracketedPaste())
-		if err != nil {
-			if errors.Is(err, agent.ErrMultilineNoBracketedPaste) {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal does not support multiline paste in chat view; switch to terminal view or send a single line")
-			}
-			return nil, err
-		}
-		if len(payload) == 0 && len(keys) == 0 {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "message contains only stripped control characters")
-		}
-		policy = livePolicy
+	if err := d.deliverChatPayload(ctx, s, p.Text, keys, p.Enter, checkSession); err != nil {
+		return nil, err
 	}
-
-	if len(payload) > 0 {
-		if err := checkSession(); err != nil {
-			return nil, err
-		}
-		if err := s.SendContext(ctx, payload); err != nil {
-			return nil, err
-		}
-		d.noteTerminalUserInput(s, payload)
-	}
-	if p.Enter {
-		if len(payload) > 0 {
-			if delay := policy.EnterDelayFor(p.Text, agent.SendInput); delay > 0 {
-				timer := time.NewTimer(delay)
-				select {
-				case <-timer.C:
-				case <-ctx.Done():
-					timer.Stop()
-					return nil, ctx.Err()
-				}
-			}
-		}
-		keys = append(keys, "\r")
-	}
-	for i, k := range keys {
-		if i > 0 && policy.KeyGap > 0 {
-			timer := time.NewTimer(policy.KeyGap)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, ctx.Err()
-			}
-		}
-		if err := checkSession(); err != nil {
-			return nil, err
-		}
-		if err := s.SendContext(ctx, []byte(k)); err != nil {
-			return nil, err
-		}
-		d.noteTerminalUserInput(s, []byte(k))
+	if p.Text != "" && p.Enter {
+		submittedAt = time.Now()
 	}
 	if claim != nil {
 		claim.Commit(true)
-	}
-	if len(payload) > 0 || len(keys) > 0 {
-		d.markScheduleRunReadByWorker(s.ID)
 	}
 	return rpc.SessionChatSendResult{
 		Terminal:  s.ID,
 		Sent:      true,
 		SessionID: d.terminalChatSessionID(s),
 	}, nil
+}
+
+// deliverChatPayload 重新采样 BracketedPaste 并按当前 Agent 策略清洗编码后顺序写入 PTY 与控制键。
+func (d *Daemon) deliverChatPayload(ctx context.Context, s *session, text string, keys []string, enter bool, checkSession func() error) error {
+	policy := agent.SendPolicyFor(d.liveTerminalAgent(s))
+	var payload []byte
+	if text != "" {
+		var err error
+		payload, err = policy.EncodeChatMessage(text, s.BracketedPaste())
+		if err != nil {
+			if errors.Is(err, agent.ErrMultilineNoBracketedPaste) {
+				return rpc.Errorf(rpc.CodeBadRequest, "terminal does not support multiline paste in chat view; switch to terminal view or send a single line")
+			}
+			return err
+		}
+		if len(payload) == 0 && len(keys) == 0 {
+			return rpc.Errorf(rpc.CodeBadRequest, "message contains only stripped control characters")
+		}
+	}
+
+	if len(payload) > 0 {
+		if err := checkSession(); err != nil {
+			return err
+		}
+		if err := s.SendContext(ctx, payload); err != nil {
+			return err
+		}
+		d.noteTerminalUserInput(s, payload)
+	}
+	sendKeys := slices.Clone(keys)
+	if enter {
+		if len(payload) > 0 {
+			if delay := policy.EnterDelayFor(text, agent.SendInput); delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				}
+			}
+		}
+		sendKeys = append(sendKeys, "\r")
+	}
+	for i, k := range sendKeys {
+		if i > 0 && policy.KeyGap > 0 {
+			timer := time.NewTimer(policy.KeyGap)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
+		}
+		if err := checkSession(); err != nil {
+			return err
+		}
+		if err := s.SendContext(ctx, []byte(k)); err != nil {
+			return err
+		}
+		d.noteTerminalUserInput(s, []byte(k))
+	}
+	if len(payload) > 0 || len(sendKeys) > 0 {
+		d.markScheduleRunReadByWorker(s.ID)
+	}
+	return nil
 }
 
 func (d *Daemon) stopForChatSend(ctx context.Context, s *session, checkSession func() error) error {

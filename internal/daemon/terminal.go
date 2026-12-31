@@ -2005,6 +2005,7 @@ func (d *Daemon) exitAgentFor(s *session, st host.AgentState, wantGen uint64, wa
 	if !ok {
 		return s.Agent()
 	}
+	s.chatQueue.clearAndCleanup()
 	s.noteStatus(prev.Status, st.Status)
 	if (prev.Status == agent.StatusWaiting) != (st.Status == agent.StatusWaiting) && (s.discWorker.Load() || s.taskWorker) {
 		d.perms.BumpListRev()
@@ -2036,6 +2037,9 @@ func (d *Daemon) afterAgent(s *session, prev host.AgentState, st host.AgentState
 }
 
 func (d *Daemon) afterAgentWithBusy(s *session, prev host.AgentState, st host.AgentState, recordBusy bool) {
+	if st.SessionID != "" && prev.SessionID != "" && st.SessionID != prev.SessionID {
+		s.chatQueue.clearIfSessionChanged(st.SessionID)
+	}
 	if st.SessionID != "" && (st.SessionID != prev.SessionID || st.TranscriptPath != prev.TranscriptPath) {
 		go d.syncMemberNativeSession(s)
 	}
@@ -2065,6 +2069,7 @@ func (d *Daemon) afterAgentWithBusy(s *session, prev host.AgentState, st host.Ag
 		go d.deliver(s.ID)
 		// 讨论 worker 汇报后停到输入框，下一轮这时才能派
 		d.discKick()
+		d.maybeScheduleChatQueueDequeue(s)
 		// OSC done 若比 Stop/StopFailure/StopCancelled hook 早到，会先推入 idle 并排入旧 idleAt 定时器；
 		// 随后回合结束 hook 刷新 lastIdleAt 后需补排一次复核，避免旧定时器因时间戳变化放弃而多等一轮 3s 巡检。
 		stopEnded := st.Event == "Stop" || st.Event == "StopFailure" || st.Event == "StopCancelled"
@@ -2139,6 +2144,7 @@ func (d *Daemon) checkAgentGone(s *session) {
 	}
 	_, args := agent.OfProcess(pg)
 	log.Printf("terminal %s: %s gone, process group %d is now %q", s.ID, name, pg, args)
+	s.chatQueue.clearAndCleanup()
 	s.markRead()
 	d.refreshAwake()
 	go d.workerGone(s.ID, "worker agent exited before reporting")
