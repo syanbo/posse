@@ -16,6 +16,7 @@ import (
 	"posse/internal/history"
 	"posse/internal/nativechat"
 	"posse/internal/rpc"
+	"posse/internal/store"
 )
 
 const (
@@ -623,6 +624,9 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		})
 	}
 
+	var lastWorkersAt time.Time
+	var lastWorkersCoord string
+	var cachedWorkers []store.Task
 	sendTasks := func(cur *session) error {
 		if followedAgent == "" {
 			return nil
@@ -630,7 +634,22 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		if path := follower.Path(); path != "" {
 			_ = taskScanner.Sync(path)
 		}
-		tasks := buildSessionChatTasks(cur, followedAgent, followedSID, taskScanner.Snapshot())
+		if cur != nil && d.store != nil && cur.ID != "" {
+			now := time.Now()
+			if cur.ID != lastWorkersCoord || lastWorkersAt.IsZero() || now.Sub(lastWorkersAt) >= sessionChatPollInterval {
+				coord := cur.ID
+				if ts, err := d.store.TasksContext(ctx, store.TaskFilter{Coordinator: &coord, Running: true}); err == nil {
+					cachedWorkers = ts
+					lastWorkersCoord = cur.ID
+					lastWorkersAt = now
+				}
+			}
+		} else {
+			cachedWorkers = nil
+			lastWorkersCoord = ""
+			lastWorkersAt = time.Time{}
+		}
+		tasks := buildSessionChatTasks(cur, followedAgent, followedSID, taskScanner.Snapshot(), cachedWorkers)
 		sigBytes, _ := json.Marshal(tasks)
 		sig := string(sigBytes)
 		// 仅对全新订阅（From <= 0）抑制首个空帧；断线/切标签续接（From > 0）必须下发空帧以清掉客户端缓存的旧任务。

@@ -3186,6 +3186,7 @@
   "chatTaskKindCron": "定时",
   "chatTaskKindSubagent": "子代理",
   "chatTaskKindMonitor": "监听",
+  "chatTaskKindWorker": "派发",
   "chatTaskKindUnknown": "任务",
   "chatTaskStatusRunning": "运行中",
   "chatTaskStatusCompleted": "已完成",

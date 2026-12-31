@@ -2006,6 +2006,7 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 						size:         a.mdSize(),
 						fileLink:     a.historyMarkdownFileLink(d),
 						codeFileLink: a.historyMarkdownCodeFileLink(d),
+						pathIsDir:    a.chatMarkdownPathIsDirFor("", d.chatView),
 						imgs:         a.historyImagesFor(d, s, imageReq),
 					}, "", d.chatView).page(markdownOf(d, m))
 				})

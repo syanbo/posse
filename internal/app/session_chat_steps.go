@@ -15,9 +15,12 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/agent"
+	"posse/internal/errtext"
 	"posse/internal/history"
 	"posse/locales"
 )
@@ -128,6 +131,43 @@ type chatTranscriptModel struct {
 	ActiveTurnStart int64
 }
 
+// normalizeChatTurnImageKey 规整同轮用户附件与工具读取回传的图片路径（兼容 macOS /private/var 与 /var 别名），用于同图去重。
+func normalizeChatTurnImageKey(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	p = filepath.ToSlash(filepath.Clean(p))
+	if rest, ok := strings.CutPrefix(p, "/private/"); ok {
+		if strings.HasPrefix(rest, "var/") || strings.HasPrefix(rest, "tmp/") {
+			p = "/" + rest
+		}
+	}
+	return p
+}
+
+// isChatReadToolForTurnImage 报告工具调用是否为读取当前轮用户已粘贴图片的文件读取工具；
+// Antigravity 的 read_file 会将原图复制到 .tempmediaStorage/media_<hash>.png 再以 r.Media 回传，
+// 路径与原图不同，因此需要按配对的 tool-call 入参路径判定同图回显。
+func isChatReadToolForTurnImage(step chatStepItem, turnUserImages map[string]bool) bool {
+	if len(turnUserImages) == 0 || step.Kind != "tool" || len(step.inputObj) == 0 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(step.ToolName)) {
+	case "read_file", "read", "view_file", "readfile":
+	default:
+		return false
+	}
+	for _, key := range []string{"Path", "path", "file_path", "filePath", "AbsolutePath", "absolute_path"} {
+		if raw, ok := step.inputObj[key].(string); ok {
+			if norm := normalizeChatTurnImageKey(raw); norm != "" && turnUserImages[norm] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // buildChatTranscriptModel 将原始消息流配对 tool-call/tool-result、合并相邻思考与工具为步骤组，
 // 并按轮次收口汇总整轮全文、耗时与改动文件统计。
 func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscriptModel {
@@ -148,10 +188,14 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 	callPos := map[string]int{} // callID -> raws 索引
 	turnRawStart := 0           // 当前轮次在 raws 中的起点，限定无 CallID 并发工具的 FIFO 配对范围
 	hasAnyToolResult := false   // 标记该会话格式是否产出 tool-result（Grok agent-transcripts 不落盘 tool-result）
+	turnUserImages := map[string]bool{}
 
 	for _, m := range st.Messages {
 		if len(m.Blocks) == 0 {
 			continue
+		}
+		if m.Role == "user" {
+			clear(turnUserImages)
 		}
 		var atNano int64
 		if m.Timestamp != nil && *m.Timestamp != 0 {
@@ -198,6 +242,7 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 			})
 		}
 
+		lastToolResultReadUserImg := false
 		for bi, b := range m.Blocks {
 			switch {
 			case b.Type == "reasoning" || (m.Role == "reasoning" && b.Type == "text"):
@@ -242,12 +287,14 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 				raws = append(raws, rawItem{isStep: true, step: step})
 			case b.Type == "tool-result" || (m.Role == "tool" && b.Type == "text"):
 				hasAnyToolResult = true
+				lastToolResultReadUserImg = false
 				flushText()
 				outText := strings.TrimSpace(b.Output)
 				if outText == "" {
 					outText = strings.TrimSpace(b.Text)
 				}
 				paired := false
+				pairedIdx := -1
 				cid := strings.TrimSpace(b.CallID)
 				if cid != "" {
 					if idx, ok := callPos[cid]; ok && idx >= 0 && idx < len(raws) && raws[idx].isStep {
@@ -258,6 +305,7 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 						raws[idx].step.Paired = true
 						raws[idx].step.Done = true
 						paired = true
+						pairedIdx = idx
 					}
 				} else {
 					// 仅当 tool-result 无 CallID 时，在当前轮次内按 FIFO 配对最早未配对的无 CallID 工具调用。
@@ -270,9 +318,13 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 							raws[k].step.Paired = true
 							raws[k].step.Done = true
 							paired = true
+							pairedIdx = k
 							break
 						}
 					}
+				}
+				if pairedIdx >= 0 && isChatReadToolForTurnImage(raws[pairedIdx].step, turnUserImages) {
+					lastToolResultReadUserImg = true
 				}
 				if !paired && (outText != "" || b.IsError) {
 					id := m.ID + "#k" + strconv.Itoa(bi)
@@ -294,6 +346,15 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 					})
 				}
 			case b.Type == "image-ref":
+				imgKey := normalizeChatTurnImageKey(b.Path)
+				if m.Role == "user" && imgKey != "" {
+					turnUserImages[imgKey] = true
+				}
+				// 同轮工具读取用户刚粘贴的图片时（含 Antigravity read_file 回传的 .tempmediaStorage/media_<hash>.png），
+				// 用户气泡已展示该图，不再在步骤组下方重复挂一张同图卡片。
+				if m.Role == "tool" && (lastToolResultReadUserImg || (imgKey != "" && turnUserImages[imgKey])) {
+					continue
+				}
 				if encoded := encodeChatImageBlock(b); encoded != "" {
 					if firstSegIdx < 0 {
 						firstSegIdx = bi
@@ -1311,7 +1372,7 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 			if headHighlighted {
 				headPadL, headPadR = 8, 8
 			}
-			renderHead := func() {
+			renderHead := func(extra ...style.Attr) {
 				head := ui.Row().Key("step-head-"+g.ID).Style(
 					style.AlignSelf(style.Start),
 					style.Height(sz(26)),
@@ -1326,6 +1387,9 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 					style.MaxWidth(style.Percent(100)),
 					style.MinWidth(0),
 				).Role(ui.RoleButton).Label(label)
+				if len(extra) > 0 {
+					head.Style(extra...)
+				}
 				if headHighlighted {
 					head.Style(style.BorderWidth(hairline), style.BorderColor(chatHitBorder(t, p)))
 				}
@@ -1346,6 +1410,17 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 						style.Shrink(1),
 						style.MinWidth(0),
 					)
+					if live && cv != nil && cv.usingChatStore() {
+						ui.DynamicOn(func() string {
+							a.sigs.chatLiveSig().Get()
+							return oneLine(cv.store.Live().StatusLine)
+						}, func(line string) {
+							if line == "" {
+								return
+							}
+							smallText("· "+line, p.faint, style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+						})
+					}
 					if g.Span > 0 && !live {
 						smallText(formatChatElapsed(g.Span), p.faint, style.FontFeatures("tnum"), style.NoShrink(true))
 					}
@@ -1365,13 +1440,67 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 					cv.notifyDirty(a)
 				})
 			}
+			renderHeadSlot := func() {
+				if live && cv != nil && cv.workingHandoff.groupID == g.ID {
+					elapsed := time.Since(cv.workingHandoff.startAt)
+					if elapsed < chatWorkingHandoffDur {
+						c := ui.Current()
+						remIn := max(time.Millisecond, chatWorkingHandoffDur-elapsed)
+						pIn := easeOut(min(max(float32(elapsed)/float32(chatWorkingHandoffDur), 0), 1))
+						inOp := ui.Keyframes([]ui.Keyframe{
+							{At: 0, Value: pIn},
+							{At: remIn, Value: 1, Ease: ui.EaseOut},
+						}, ui.KeyframeOptions{NonMotion: true})
+						inAttrs := []style.Attr{ui.LiveOpacity(inOp)}
+						still := reduceMotion(c)
+						if !still {
+							inY := ui.Keyframes([]ui.Keyframe{
+								{At: 0, Value: chatWorkingHandoffInShift * (1 - pIn)},
+								{At: remIn, Value: 0, Ease: ui.EaseOut},
+							})
+							inAttrs = append(inAttrs, ui.LivePose(ui.AnimatedPose{Y: inY}))
+						}
+						ui.Box().Key("step-head-handoff-"+g.ID).Style(style.Width(style.Fill), style.MinWidth(0)).Children(func() {
+							renderHead(inAttrs...)
+							if !still && elapsed < chatWorkingHandoffOutDur {
+								remOut := max(time.Millisecond, chatWorkingHandoffOutDur-elapsed)
+								pOut := easeOut(min(max(float32(elapsed)/float32(chatWorkingHandoffOutDur), 0), 1))
+								outOp := ui.Keyframes([]ui.Keyframe{
+									{At: 0, Value: 1 - pOut},
+									{At: remOut, Value: 0, Ease: ui.EaseOut},
+								}, ui.KeyframeOptions{NonMotion: true})
+								outY := ui.Keyframes([]ui.Keyframe{
+									{At: 0, Value: -chatWorkingHandoffOutShift * pOut},
+									{At: remOut, Value: -chatWorkingHandoffOutShift, Ease: ui.EaseOut},
+								})
+								ui.Row().Key("step-head-handoff-ghost-"+g.ID).Style(
+									style.Position(style.Absolute),
+									style.Top(0),
+									style.Left(0),
+									style.Right(0),
+									style.Height(sz(26)),
+									style.Gap(6),
+									style.Align(style.Center),
+									ui.LiveOpacity(outOp),
+									ui.LivePose(ui.AnimatedPose{Y: outY}),
+								).PassThrough(true).Children(func() {
+									statusGlyphElement(agent.StatusWorking, fsSmall)
+									smallText(m.ChatStatusProcessing(), p.faint, style.SingleLine(true))
+								})
+							}
+						})
+						return
+					}
+				}
+				renderHead()
+			}
 			if len(subs) > 0 && cv.historyDetail != nil {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					renderHead()
+					renderHeadSlot()
 					a.subagentButtons(cv.historyDetail.Session, subs)
 				})
 			} else {
-				renderHead()
+				renderHeadSlot()
 			}
 
 			if open {
@@ -1457,6 +1586,8 @@ func (a *app) renderChatStepReasoning(termID string, cv *sessionCardView, item c
 					thinRule:     true,
 					fileLink:     a.chatMarkdownFileLinkFor(termID, cv),
 					codeFileLink: a.chatMarkdownCodeFileLinkFor(termID, cv),
+					pathIsDir:    a.chatMarkdownPathIsDirFor(termID, cv),
+					webLink:      a.chatMarkdownWebLinkFor(termID, cv),
 					imgs:         a.chatImagesFor(termID, cv),
 				}, termID, cv).page(cv.chatMarkdown(thinkKey, item.Text))
 			})
@@ -2174,6 +2305,25 @@ func (a *app) openChangedChatFileFor(termID string, cv *sessionCardView, absPath
 		return
 	}
 	absPath = filepath.Clean(absPath)
+	// 只读历史视图或无 linkCard 回退链路点击目录芯片时，在文件栏定位或交由访达打开，不误建报错文件标签。
+	if !a.remoteHost() {
+		if exists, isDir := a.localChatPathInfo(absPath); exists && isDir {
+			w, _ := a.findTerminal(termID)
+			if w == nil || !inDir(absPath, w.Path) {
+				w = a.workspaceContainingPath(absPath)
+			}
+			if w != nil && inDir(absPath, w.Path) {
+				a.focusWorkspaceSurface(w)
+				a.revealInFiles(w, absPath)
+				a.markDirty()
+				return
+			}
+			if err := mygo.Shell.OpenPath(absPath); err != nil {
+				a.err = errtext.Text(err)
+			}
+			return
+		}
+	}
 	// 对话中点击本地图片 / SVG / 视频路径默认走近全屏浮层预览，不新开标签页、不打断当前对话；
 	// 浮层右上角仍提供「在新标签打开」入口。代码 / Markdown / HTML 或带行号定位仍走文件标签页。
 	if line == 0 && !a.remoteHost() && (isImagePath(absPath) || isSVG(absPath) || isVideoPath(absPath)) && a.localChatFileExists(absPath) {

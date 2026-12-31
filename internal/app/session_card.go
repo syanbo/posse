@@ -119,6 +119,7 @@ type sessionCardView struct {
 	queueThumbPending   map[string]bool
 	lightbox            chatLightboxState
 	lastWorkDisp        string
+	workingHandoff      chatWorkingHandoffState
 	permBusy            map[string]bool
 	permErr             map[string]string
 	permExpanded        map[string]bool
@@ -196,41 +197,42 @@ type cardTranscriptKey struct {
 // cardTranscriptRow 是 B 面虚拟列表的可比较行快照：全部字段均支持值相等比较，
 // 增量刷新时历史消息行无需重建，仅新增或变化的行按需更新。
 type cardTranscriptRow struct {
-	id            string
-	origID        string
-	msgID         string
-	kind          cardRowKind
-	legacy        bool
-	seq           int
-	isTools       bool
-	role          string
-	text          string
-	imagePaths    string // 多个 image-ref 路径以 \x00 连接，保持值可比较且不受空格/括号影响
-	atUnixNano    int64
-	child         string
-	childPath     string
-	toolCount     int
-	toolSubagents int
-	expanded      bool
-	opened        bool
-	hit           bool
-	sending       bool
-	unconfirmed   bool
-	flash         bool
-	working       bool
-	changedOpen   bool
-	stepSig       uint64
-	toolOpenSig   uint64
-	turnEndSig    uint64
-	subagentSig   uint64
-	findQuery     string
-	findCurrent   bool
-	agent         string
-	sessionKey    string
-	imageReq      uint64
-	mdSize        float32
-	theme         *ui.Theme
-	locale        string
+	id             string
+	origID         string
+	msgID          string
+	kind           cardRowKind
+	legacy         bool
+	seq            int
+	isTools        bool
+	role           string
+	text           string
+	imagePaths     string // 多个 image-ref 路径以 \x00 连接，保持值可比较且不受空格/括号影响
+	atUnixNano     int64
+	child          string
+	childPath      string
+	toolCount      int
+	toolSubagents  int
+	expanded       bool
+	opened         bool
+	hit            bool
+	sending        bool
+	unconfirmed    bool
+	flash          bool
+	working        bool
+	workingHandoff bool
+	changedOpen    bool
+	stepSig        uint64
+	toolOpenSig    uint64
+	turnEndSig     uint64
+	subagentSig    uint64
+	findQuery      string
+	findCurrent    bool
+	agent          string
+	sessionKey     string
+	imageReq       uint64
+	mdSize         float32
+	theme          *ui.Theme
+	locale         string
 }
 
 type cardBodyKind uint8
@@ -472,6 +474,7 @@ func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
 					cv.resetTodoState()
 					cv.resetBGTasksState()
 					cv.resetQueueUIState(true)
+					cv.resetWorkingHandoff()
 					cv.closeChatImages()
 					cv.chatSessionID = st.SessionID
 					cv.chatTranscriptPath = st.TranscriptPath
@@ -676,6 +679,9 @@ func (a *app) setCardMode(termID string, on bool) {
 		cv := a.ensureCardView(termID)
 		cv.err = ""
 		cv.fadeInPending = true
+		if a.linkCard != nil && (a.linkCard.term == "" || a.linkCard.term == termID) {
+			a.linkCard = nil
+		}
 		a.recordSessionViewMode(termID, true)
 		a.focusTerm = true
 		a.markCardModeDirty()
@@ -794,6 +800,9 @@ func (a *app) pauseCardView(termID string) {
 	cv.resetQueueUIState(false)
 	cv.closeChatImages()
 	a.closeDiscImage()
+	if a.linkCard != nil && (a.linkCard.term == "" || a.linkCard.term == termID) {
+		a.linkCard = nil
+	}
 	cv.listEl = nil
 	a.releaseLegacyCardViewData(termID)
 	a.evictCardViewsLRU()
@@ -1005,6 +1014,12 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 			}
 		})
 	})
+	box.OnFileDrop(func(dropped []string) {
+		if len(dropped) == 0 || !cv.usingChatStore() {
+			return
+		}
+		a.attachChatComposerPaths(termID, cv, dropped)
+	})
 	box.Children(func() {
 		// 上半区：居中对话流 + 右侧迷你轮次导轨 + 回到底部/实时草稿/斜杠补全/页内查找/终端速览浮层 + 右上角会话按钮
 		ui.Box().Key("session-card-stage:"+termID).Style(
@@ -1016,7 +1031,6 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 			a.cardTranscriptBody(c, termID, cv)
 			a.chatLoadOlderOverlay(c, cv)
 			a.cardStreamFloatingFooter(c, termID, cv)
-			a.chatSlashFloatingOverlay(c, termID, cv)
 			a.reactive(func() {
 				_, liveCur := a.findTerminal(termID)
 				if liveCur == nil {
@@ -1080,6 +1094,10 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 					}
 				})
 			})
+		})
+		// 链接操作浮卡（复用终端 A 面 linkCard，挂在会话面板顶层避免被滚动区裁切）
+		a.reactive(func() {
+			a.linkCardView(box, termID)
 		})
 	})
 
@@ -1178,6 +1196,10 @@ func (a *app) cardPaneKey(wsID, termID string, paneEl ui.Element, ev ui.KeyEvent
 	// 仅在键盘焦点位于面板自身或空 Composer 输入框时允许转发权限快选，避免 Tab 聚焦其他按钮按 Enter 误裁决。
 	permFocusAllowed := cv != nil && (paneEl.Focused() || (cv.comp.inputEl != nil && cv.comp.inputEl.Valid() && cv.comp.inputEl.Focused()))
 	switch {
+	case ev.Mods == 0 && ev.Key == ui.KeyEscape && a.linkCard != nil && (a.linkCard.term == "" || a.linkCard.term == termID):
+		a.linkCard = nil
+		a.markDirty()
+		return true
 	case cv != nil && ev.Mods == 0 && ev.Key == ui.KeyEscape && cv.termPeekOpen:
 		a.closeChatTermPeek(cv)
 		return true
@@ -1996,7 +2018,25 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			locale:      loc,
 		})
 	}
-	if workStatus := a.chatWorkingDisplayStatus(termID, cv); workStatus != "" {
+	workStatus := a.chatWorkingDisplayStatus(termID, cv)
+	if a.chatInlineWorkingCoveredByStepGroup(cv, rows, workStatus) {
+		lastIdx := len(rows) - 1
+		lastID := rows[lastIdx].id
+		if cv.workingHandoff.inlineVisible && !cv.workingHandoff.done[lastID] {
+			a.startChatWorkingHandoff(cv, lastID)
+		}
+		if cv.workingHandoff.groupID == lastID && time.Since(cv.workingHandoff.startAt) < chatWorkingHandoffDur {
+			rows[lastIdx].workingHandoff = true
+		}
+	} else if a.chatInlineWorkingCoveredByTasksBar(cv, rows, workStatus) {
+		cv.workingHandoff.inlineVisible = false
+		cv.stopWorkingHandoffActive()
+	} else if workStatus != "" {
+		if workStatus == agent.StatusWorking {
+			cv.workingHandoff.inlineVisible = true
+		} else {
+			cv.workingHandoff.inlineVisible = false
+		}
 		rows = append(rows, cardTranscriptRow{
 			id:         "chat-working-inline",
 			origID:     "chat-working-inline",
@@ -2008,6 +2048,9 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			theme:      th,
 			locale:     loc,
 		})
+	} else {
+		cv.workingHandoff.inlineVisible = false
+		cv.stopWorkingHandoffActive()
 	}
 	return rows
 }
@@ -2247,6 +2290,8 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 							thinRule:     true,
 							fileLink:     a.chatMarkdownFileLinkFor(termID, cv),
 							codeFileLink: a.chatMarkdownCodeFileLinkFor(termID, cv),
+							pathIsDir:    a.chatMarkdownPathIsDirFor(termID, cv),
+							webLink:      a.chatMarkdownWebLinkFor(termID, cv),
 							imgs:         a.chatImagesFor(termID, cv),
 						}, termID, cv).page(cv.chatMarkdown(it.origID, text))
 					})

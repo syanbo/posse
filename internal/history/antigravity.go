@@ -616,7 +616,7 @@ func decodeAntigravityLine(raw []byte, off int64) *ChatMessage {
 		}
 		role = "user"
 		if text := antigravityUserText(r.Content); text != "" {
-			blocks = append(blocks, ChatBlock{Type: "text", Text: text})
+			blocks = appendUserTextBlocks(blocks, text)
 		}
 	case "PLANNER_RESPONSE":
 		if text := strings.TrimSpace(r.Thinking); text != "" {
@@ -647,7 +647,7 @@ func decodeAntigravityLine(raw []byte, off int64) *ChatMessage {
 	}
 	for _, m := range r.Media {
 		if strings.HasPrefix(m.MIME, "image/") {
-			if path := antigravityFileURI(m.URI); path != "" {
+			if path := antigravityFileURI(m.URI); path != "" && !hasImageRefPath(blocks, path) {
 				blocks = append(blocks, ChatBlock{Type: "image-ref", Path: path})
 			}
 		}
@@ -697,9 +697,22 @@ func (s *ImageScanner) antigravityLine(raw []byte, offset int64) {
 		return
 	}
 	at, _ := time.Parse(time.RFC3339Nano, r.Created)
+	seen := map[string]bool{}
 	for i, m := range r.Media {
 		if path := antigravityFileURI(m.URI); path != "" && strings.HasPrefix(m.MIME, "image/") {
+			seen[path] = true
 			s.add([]ToolImage{{Path: path, Media: m.MIME, At: at, Index: i, OnDisk: true, Pasted: r.Type == "USER_INPUT"}}, offset)
+		}
+	}
+	if r.Type == "USER_INPUT" && (r.Source == "" || r.Source == "USER_EXPLICIT") {
+		if paths, _ := extractUserAttachedImagePaths(antigravityUserText(r.Content)); len(paths) > 0 {
+			for i, path := range paths {
+				if seen[path] {
+					continue
+				}
+				seen[path] = true
+				s.add([]ToolImage{{Path: path, Media: imageMediaByExt(path), At: at, Index: len(r.Media) + i, OnDisk: true, Pasted: true}}, offset)
+			}
 		}
 	}
 }

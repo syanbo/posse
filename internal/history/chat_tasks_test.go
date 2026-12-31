@@ -164,6 +164,70 @@ func TestChatTaskScannerClaudeLifecycle(t *testing.T) {
 	}
 }
 
+func TestChatTaskScannerAntigravityOneShotTimerSubagentAndWorkflow(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "transcript.jsonl")
+	writeTaskLines(t, path, []string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-12-31T14:38:48Z","tool_calls":[{"name":"schedule","args":{"DurationSeconds":"12","Prompt":"\"Check once\""}},{"name":"schedule","args":{"CronExpression":"\"*/5 * * * *\"","Prompt":"\"Check recurring\""}},{"name":"invoke_subagent","args":{"Role":"\"Designer\"","TypeName":"\"research\""}},{"name":"run_workflow","args":{"Description":"\"Batch audit\""}}]}`,
+		`{"step_index":2,"type":"GENERIC","source":"MODEL","status":"RUNNING","created_at":"2026-12-31T14:38:48Z","content":"Tool is running as a background task with task id: conv/task-2\nTask Description: Timer: 12s, Prompt: Check once"}`,
+		`{"step_index":3,"type":"GENERIC","source":"MODEL","status":"RUNNING","created_at":"2026-12-31T14:38:49Z","content":"Tool is running as a background task with task id: conv/task-3\nTask Description: Cron: */5 * * * *, Prompt: Check recurring"}`,
+		`{"step_index":4,"type":"GENERIC","source":"MODEL","status":"DONE","created_at":"2026-12-31T14:38:50Z","content":"Created the following subagent:\n{\n  \"conversationId\": \"sub-2672\"\n}"}`,
+		`{"step_index":5,"type":"GENERIC","source":"MODEL","status":"RUNNING","created_at":"2026-12-31T14:38:51Z","content":"Tool is running as a background task with task id: conv/task-5\nTask Description: Workflow: Batch audit"}`,
+		// 一次性定时器到期、周期 cron 首次触发、子代理回传结果：一次性和子代理应收口为 completed，周期 cron 保持 running。
+		`{"step_index":6,"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2026-12-31T14:39:00Z","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-31T14:39:00Z sender=conv/task-2 priority=MESSAGE_PRIORITY_HIGH content=Check once\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":7,"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2026-12-31T14:40:00Z","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-31T14:40:00Z sender=conv/task-3 priority=MESSAGE_PRIORITY_HIGH content=Check recurring\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":8,"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2026-12-31T14:41:00Z","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-31T14:41:00Z sender=sub-2672 priority=MESSAGE_PRIORITY_HIGH content=done\n</SYSTEM_MESSAGE>"}`,
+	})
+	sc := NewChatTaskScanner("antigravity", path)
+	if err := sc.Sync(path); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	byID := map[string]ChatTask{}
+	for _, it := range sc.Snapshot() {
+		byID[it.ID] = it
+	}
+	if byID["conv/task-2"].Status != "completed" {
+		t.Fatalf("one-shot timer should complete on sender message: %+v", byID["conv/task-2"])
+	}
+	if byID["conv/task-3"].Status != "running" {
+		t.Fatalf("recurring cron should remain running on trigger message: %+v", byID["conv/task-3"])
+	}
+	if byID["sub-2672"].Status != "completed" {
+		t.Fatalf("subagent should complete on sender reply: %+v", byID["sub-2672"])
+	}
+	if byID["conv/task-5"].Status != "running" || byID["conv/task-5"].Kind != "shell" || byID["conv/task-5"].Command != "Batch audit" {
+		t.Fatalf("workflow should be tracked as running shell task: %+v", byID["conv/task-5"])
+	}
+
+	// 复用已有子代理发送 send_message 时状态应回到 running，再次收到 sender 回复后收敛为 completed 且 EndedAtMs 推进。
+	appendTaskLines(t, path, []string{
+		`{"step_index":9,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-12-31T14:42:00Z","tool_calls":[{"name":"send_message","args":{"Recipient":"\"sub-2672\"","Message":"\"follow up\""}}]}`,
+	})
+	if err := sc.Sync(path); err != nil {
+		t.Fatalf("Sync send_message: %v", err)
+	}
+	byID = map[string]ChatTask{}
+	for _, it := range sc.Snapshot() {
+		byID[it.ID] = it
+	}
+	if byID["sub-2672"].Status != "running" || byID["sub-2672"].EndedAtMs != 0 {
+		t.Fatalf("reused subagent should resume running: %+v", byID["sub-2672"])
+	}
+	appendTaskLines(t, path, []string{
+		`{"step_index":10,"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2026-12-31T14:43:00Z","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-31T14:43:00Z sender=sub-2672 priority=MESSAGE_PRIORITY_HIGH content=done2\n</SYSTEM_MESSAGE>"}`,
+	})
+	if err := sc.Sync(path); err != nil {
+		t.Fatalf("Sync subagent reply 2: %v", err)
+	}
+	byID = map[string]ChatTask{}
+	for _, it := range sc.Snapshot() {
+		byID[it.ID] = it
+	}
+	if byID["sub-2672"].Status != "completed" || byID["sub-2672"].EndedAtMs == 0 {
+		t.Fatalf("reused subagent should complete with updated EndedAtMs: %+v", byID["sub-2672"])
+	}
+}
+
 func writeTaskLines(t *testing.T, path string, lines []string) {
 	t.Helper()
 	var data []byte

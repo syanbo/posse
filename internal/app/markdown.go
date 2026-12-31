@@ -425,7 +425,9 @@ type mdView struct {
 	text         float32                       // 当前这段文字的字号（标题里是标题字号），行内代码这类按它的倍数；0 是正文
 	wiki         func(target string)           // 点 [[名字]] 时打开它；为空时退回普通文字
 	fileLink     func(string) func()           // 接管 Markdown 显式本地文件链接 [name](path)
-	codeFileLink func(string) (string, func()) // 可选：识别反引号中的本机真实文件路径并升格为可点击文件芯片
+	codeFileLink func(string) (string, func()) // 可选：识别反引号中的本机真实文件/目录路径并升格为可点击芯片
+	pathIsDir    func(string) bool             // 可选：判断显式文件链接目标是否为目录以切换文件夹图标
+	webLink      func(string)                  // 可选：接管 Markdown 网页链接点击（如对话模式复用终端 linkCard 设定）
 	openTable    func(mdBlock)                 // 可选：点击表格右上角「放大查看」时唤起宽表格浮层
 	openMermaid  func(code string, d *diagram.Diagram)
 	openCode     func(code, lang string)
@@ -1080,8 +1082,9 @@ func (r mdView) measure(b mdBlock, cols int) {
 				size.max[ci] = max(size.max[ci], pad)
 				continue
 			}
-			spans := r.cellSpans(cell)
-			w := ui.ShapeRichText(spans, attr, 0).Width
+			resolvedCell, resolvedLinks, _ := r.resolveInlineNodes(cell)
+			spans := r.cellSpansFor(resolvedCell, resolvedLinks)
+			w := ui.ShapeRichText(spans, attr, 0).Width + r.cellLinksExtraWidth(resolvedLinks)
 			cellW := w + pad
 			size.max[ci] = max(size.max[ci], cellW)
 			// 整格宽度已不超过当前列最小宽时，格内任意拆词都不可能刷新最小宽，直接跳过逐词排版。
@@ -1089,11 +1092,11 @@ func (r mdView) measure(b mdBlock, cols int) {
 				continue
 			}
 			// 单段无空白且不含全角断行字时，整格本身即唯一词，直接复用刚量好的整格宽。
-			if len(cell) == 1 && isSingleNarrowWord(cell[0].text) {
+			if len(resolvedCell) == 1 && isSingleNarrowWord(resolvedCell[0].text) {
 				size.min[ci] = max(size.min[ci], cellW)
 				continue
 			}
-			for _, in := range cell {
+			for _, in := range resolvedCell {
 				sp := r.inlineSpan(in)
 				key := uint16(in.style)
 				if header {
@@ -1151,12 +1154,32 @@ func isSingleNarrowWord(s string) bool {
 
 // cellSpans 是格子里的文字按搭界面时的样式摆出来的 spans，量宽度用；搜索词的底色不影响宽度，不带。
 func (r mdView) cellSpans(cell []mdInline) []ui.Span {
+	ins, links, _ := r.resolveInlineNodes(cell)
+	return r.cellSpansFor(ins, links)
+}
+
+func (r mdView) cellSpansFor(ins []mdInline, links []mdResolvedLink) []ui.Span {
 	r.words, r.find = nil, nil
 	var spans []ui.Span
-	for _, in := range cell {
-		spans = append(spans, r.spans(in)...)
+	for i, in := range ins {
+		spans = append(spans, r.spansFor(in, links[i])...)
 	}
 	return spans
+}
+
+// cellLinksExtraWidth 补偿行内文件/目录芯片（Margin + Padding + 图标 + Gap，减去 Span 自身 8px Padding）与网页链接外链图标的水平附加宽，
+// 防止表格列宽偏窄把文件名截断成省略号。
+func (r mdView) cellLinksExtraWidth(links []mdResolvedLink) float32 {
+	var extra float32
+	for _, lk := range links {
+		switch lk.kind {
+		case mdLinkFile, mdLinkCodeFile:
+			extra += 12 + r.textSize()*0.95
+		case mdLinkWeb:
+			extra += 12 + r.small()
+		}
+	}
+	return extra
 }
 
 // wideRune 是排版时前后都能断行的全角字：汉字、假名、谚文和全角标点。
@@ -1224,40 +1247,63 @@ func (r mdView) item(bs []mdBlock) {
 // inline 把一段行内内容搭成一个段落，并通过 TextHighlight 叠画搜索命中，
 // 避免拆段破坏行内代码与 @提及 胶囊的圆角与内边距。
 func (r mdView) inline(ins []mdInline) ui.Element {
-	links := make([]mdResolvedLink, len(ins))
-	hasLink := false
-	for i, in := range ins {
-		links[i] = r.resolveInlineLink(in)
-		if links[i].kind != mdLinkNone {
-			hasLink = true
-		}
-	}
-	el := r.inlineElWith(ins, links, hasLink)
+	ins, links, hasLink := r.resolveInlineNodes(ins)
 	c := ui.Current()
 	p := colors(r.themeOf(c))
+
+	var findFrom int
+	var findWords []string
+	var localN int
+	var localCur int
+	var chipFindCur map[int]int
 	if r.find != nil {
-		from := r.find.total
-		words := r.find.words()
-		if len(words) > 0 {
+		findFrom = r.find.total
+		findWords = r.find.words()
+		if len(findWords) > 0 {
 			plain := mdInlinePlainText(ins, links, hasLink)
-			localN := countHighlightMatches(plain, words)
+			localN = countHighlightMatches(plain, findWords)
+			localCur = -1
 			if localN > 0 {
-				localCur := -1
-				if r.find.cur >= from && r.find.cur < from+localN {
-					localCur = r.find.cur - from
+				if r.find.cur >= findFrom && r.find.cur < findFrom+localN {
+					localCur = r.find.cur - findFrom
 				}
-				terms := slices.Clone(words)
-				curIdx := localCur
-				el.HighlightText(&ui.TextHighlight{
-					Terms:        func() []string { return terms },
-					Current:      func() int { return curIdx },
-					Color:        p.mark,
-					CurrentColor: p.markOn,
-				})
 				r.find.total += localN
 			}
+			// 同步统计脱离 RichText 文本流的文件/目录芯片内命中，保持 docFind 计数与 ⌘G 跳转一致。
+			for i, in := range ins {
+				if links[i].kind != mdLinkFile && links[i].kind != mdLinkCodeFile {
+					continue
+				}
+				cn := countHighlightMatches(in.text, findWords)
+				if cn <= 0 {
+					continue
+				}
+				if chipFindCur == nil {
+					chipFindCur = map[int]int{}
+				}
+				cur := -1
+				if r.find.cur >= r.find.total && r.find.cur < r.find.total+cn {
+					cur = r.find.cur - r.find.total
+				}
+				chipFindCur[i] = cur
+				r.find.total += cn
+			}
 		}
-		return r.find.reveal(el, from)
+	}
+
+	el := r.inlineElWith(ins, links, hasLink, chipFindCur, findWords)
+	if r.find != nil {
+		if localN > 0 {
+			terms := slices.Clone(findWords)
+			curIdx := localCur
+			el.HighlightText(&ui.TextHighlight{
+				Terms:        func() []string { return terms },
+				Current:      func() int { return curIdx },
+				Color:        p.mark,
+				CurrentColor: p.markOn,
+			})
+		}
+		return r.find.reveal(el, findFrom)
 	}
 	if len(r.words) > 0 {
 		var terms []string
@@ -1277,7 +1323,7 @@ func (r mdView) inline(ins []mdInline) ui.Element {
 	return el
 }
 
-// mdInlinePlainText 构造与 RichText / Spans 完全一致的检索文本（含内嵌图标占位的 U+FFFC），
+// mdInlinePlainText 构造与 RichText / Spans 完全一致的检索文本（含内嵌对象占位的 U+FFFC），
 // 保证 docFind 的命中计数与 TextHighlight 的选区索引严格一一对应。
 func mdInlinePlainText(ins []mdInline, links []mdResolvedLink, hasLink bool) string {
 	var b strings.Builder
@@ -1285,7 +1331,9 @@ func mdInlinePlainText(ins []mdInline, links []mdResolvedLink, hasLink bool) str
 		if hasLink {
 			lk := links[i]
 			if lk.kind == mdLinkFile || lk.kind == mdLinkCodeFile {
+				// 文件链接芯片以单个行内 Row 包装图标与文件名，在 RichText 文本流中占 1 个 U+FFFC。
 				b.WriteRune('\uFFFC')
+				continue
 			}
 			b.WriteString(in.text)
 			if lk.kind == mdLinkWeb {
@@ -1358,8 +1406,123 @@ const (
 type mdResolvedLink struct {
 	kind     mdLinkKind
 	url      string // 仅网页外链保留 URL；本地链接置空并走 OnClick
-	iconPath string // 文件图标按此路径识别类型
+	iconPath string // 文件/目录图标按此路径识别类型
+	isDir    bool
 	open     func()
+}
+
+const maxInlineCodePathCandidates = 16
+
+func trimChatPathWildcard(tok string) (base, suffix string) {
+	if strings.HasSuffix(tok, "/...") && len(tok) > 4 {
+		return tok[:len(tok)-3], "..."
+	}
+	if strings.HasSuffix(tok, "/*") && len(tok) > 2 {
+		return tok[:len(tok)-1], "*"
+	}
+	return tok, ""
+}
+
+func isInlineCodePathDelim(ch byte) bool {
+	switch ch {
+	case ' ', '\t', '\n', '\r', '\'', '"', '(', ')', '[', ']', '{', '}', ',', ';', '=', '|', '`':
+		return true
+	}
+	return false
+}
+
+// resolveInlineNodes 解析行内链接，并在配置了 codeFileLink 时对含空格或通配尾缀的反引号行内代码
+// （如 `go vet ./internal/app/...`）拆分出其中真实存在的本地文件/目录路径芯片。
+func (r mdView) resolveInlineNodes(ins []mdInline) ([]mdInline, []mdResolvedLink, bool) {
+	if r.codeFileLink == nil {
+		links := make([]mdResolvedLink, len(ins))
+		hasLink := false
+		for i, in := range ins {
+			links[i] = r.resolveInlineLink(in)
+			if links[i].kind != mdLinkNone {
+				hasLink = true
+			}
+		}
+		return ins, links, hasLink
+	}
+	outIns := make([]mdInline, 0, len(ins))
+	outLinks := make([]mdResolvedLink, 0, len(ins))
+	hasLink := false
+	for _, in := range ins {
+		lk := r.resolveInlineLink(in)
+		if lk.kind != mdLinkNone || in.url != "" || in.style&mdMono == 0 || in.style&mdKbd != 0 {
+			outIns = append(outIns, in)
+			outLinks = append(outLinks, lk)
+			if lk.kind != mdLinkNone {
+				hasLink = true
+			}
+			continue
+		}
+		subIns, subLinks, matched := r.splitInlineCodePaths(in)
+		if !matched {
+			outIns = append(outIns, in)
+			outLinks = append(outLinks, lk)
+			continue
+		}
+		outIns = append(outIns, subIns...)
+		outLinks = append(outLinks, subLinks...)
+		hasLink = true
+	}
+	return outIns, outLinks, hasLink
+}
+
+func (r mdView) splitInlineCodePaths(in mdInline) ([]mdInline, []mdResolvedLink, bool) {
+	s := in.text
+	if s == "" || (!strings.ContainsAny(s, " \t\n\r") && !strings.HasSuffix(s, "/...") && !strings.HasSuffix(s, "/*")) {
+		return nil, nil, false
+	}
+	var outIns []mdInline
+	var outLinks []mdResolvedLink
+	last := 0
+	candidates := 0
+	for i := 0; i < len(s) && candidates < maxInlineCodePathCandidates; {
+		for i < len(s) && isInlineCodePathDelim(s[i]) {
+			i++
+		}
+		start := i
+		for i < len(s) && !isInlineCodePathDelim(s[i]) {
+			i++
+		}
+		if start == i {
+			break
+		}
+		tok := s[start:i]
+		base, _ := trimChatPathWildcard(tok)
+		if !looksLikeChatCodeFilePath(base) {
+			continue
+		}
+		candidates++
+		path, open := r.codeFileLink(base)
+		if open == nil {
+			continue
+		}
+		if start > last {
+			outIns = append(outIns, mdInline{text: s[last:start], style: in.style})
+			outLinks = append(outLinks, mdResolvedLink{})
+		}
+		isDir := strings.HasSuffix(path, "/")
+		outIns = append(outIns, mdInline{text: base, style: in.style})
+		outLinks = append(outLinks, mdResolvedLink{
+			kind:     mdLinkCodeFile,
+			iconPath: strings.TrimSuffix(path, "/"),
+			isDir:    isDir,
+			open:     open,
+		})
+		last = start + len(base)
+	}
+	if len(outIns) == 0 {
+		return nil, nil, false
+	}
+	if last < len(s) {
+		outIns = append(outIns, mdInline{text: s[last:], style: in.style})
+		outLinks = append(outLinks, mdResolvedLink{})
+	}
+	return outIns, outLinks, true
 }
 
 func (r mdView) localLink(url string) func() {
@@ -1385,7 +1548,12 @@ func fileLinkIconPath(target, label string) string {
 func (r mdView) resolveInlineLink(in mdInline) mdResolvedLink {
 	if in.url != "" {
 		if webURL(in.url) {
-			return mdResolvedLink{kind: mdLinkWeb, url: in.url}
+			var open func()
+			if r.webLink != nil {
+				u := in.url
+				open = func() { r.webLink(u) }
+			}
+			return mdResolvedLink{kind: mdLinkWeb, url: in.url, open: open}
 		}
 		if target, ok := strings.CutPrefix(in.url, "wiki:"); ok {
 			if r.wiki != nil {
@@ -1395,23 +1563,27 @@ func (r mdView) resolveInlineLink(in mdInline) mdResolvedLink {
 		}
 		if r.fileLink != nil {
 			if open := r.fileLink(in.url); open != nil {
-				return mdResolvedLink{kind: mdLinkFile, iconPath: fileLinkIconPath(in.url, in.text), open: open}
+				icPath := fileLinkIconPath(in.url, in.text)
+				isDir := strings.HasSuffix(icPath, "/") || (r.pathIsDir != nil && r.pathIsDir(in.url))
+				return mdResolvedLink{kind: mdLinkFile, iconPath: strings.TrimSuffix(icPath, "/"), isDir: isDir, open: open}
 			}
 		}
 		return mdResolvedLink{}
 	}
 	if in.style&mdMono != 0 && r.codeFileLink != nil {
 		if path, open := r.codeFileLink(in.text); open != nil {
-			return mdResolvedLink{kind: mdLinkCodeFile, iconPath: path, open: open}
+			isDir := strings.HasSuffix(path, "/")
+			return mdResolvedLink{kind: mdLinkCodeFile, iconPath: strings.TrimSuffix(path, "/"), isDir: isDir, open: open}
 		}
 	}
 	return mdResolvedLink{}
 }
 
-func (r mdView) inlineElWith(ins []mdInline, links []mdResolvedLink, hasLink bool) ui.Element {
+func (r mdView) inlineElWith(ins []mdInline, links []mdResolvedLink, hasLink bool, chipFindCur map[int]int, findWords []string) ui.Element {
 	if hasLink {
 		c := ui.Current()
 		t := r.themeOf(c)
+		p := colors(t)
 		return ui.RichText(func() {
 			for i, in := range ins {
 				lk := links[i]
@@ -1421,20 +1593,76 @@ func (r mdView) inlineElWith(ins []mdInline, links []mdResolvedLink, hasLink boo
 					continue
 				}
 				if lk.kind == mdLinkFile || lk.kind == mdLinkCodeFile {
+					// 可点击本地文件/目录以统一芯片包裹图标与路径：常态轻底色，悬停以柔和蓝底反馈，不画下划线。
 					ic, icCol := fileIcon(t, lk.iconPath)
-					iconEl := ui.Icon(ic).Style(
-						mygostyle.FontSize(r.textSize()),
-						mygostyle.TextColor(icCol),
-						mygostyle.Margin(0, 4, 0, 2),
-						mygostyle.BaselineShift(-2),
-						mygostyle.Cursor(mygostyle.CursorPointer),
-					).AccessHidden(true)
-					if lk.open != nil {
-						iconEl.OnClick(lk.open)
+					if lk.isDir {
+						ic, icCol = dirIcon(t, lk.iconPath)
 					}
+					chip := ui.Row().Style(
+						mygostyle.Padding(2, 6),
+						mygostyle.Margin(0, 2),
+						mygostyle.Gap(4),
+						mygostyle.Radius(rSmall),
+						mygostyle.Align(mygostyle.Center),
+						mygostyle.BaselineShift(-2),
+						mygostyle.MaxWidth(mygostyle.Percent(100)),
+						mygostyle.Background(p.inlineCodeBg),
+						mygostyle.Hover(mygostyle.Background(p.inlineFileBg)),
+						hoverColorTransition,
+						mygostyle.Cursor(mygostyle.CursorPointer),
+					).Role(ui.RoleLink).Label(in.text)
+					if lk.open != nil {
+						chip.OnClick(lk.open)
+					}
+					chip.Children(func() {
+						ui.Icon(ic).Style(
+							mygostyle.FontSize(r.textSize()*0.95),
+							mygostyle.TextColor(icCol),
+							mygostyle.NoShrink(true),
+						).AccessHidden(true)
+						txtEl := ui.Text(in.text).Style(
+							mygostyle.Font(monoFont),
+							mygostyle.FontSize(r.textSize()*0.85),
+							mygostyle.TextColor(p.sky),
+							mygostyle.SingleLine(true),
+							mygostyle.Shrink(1),
+							mygostyle.MinWidth(0),
+						)
+						if curIdx, ok := chipFindCur[i]; ok && len(findWords) > 0 {
+							terms := slices.Clone(findWords)
+							cIdx := curIdx
+							txtEl.HighlightText(&ui.TextHighlight{
+								Terms:        func() []string { return terms },
+								Current:      func() int { return cIdx },
+								Color:        p.mark,
+								CurrentColor: p.markOn,
+							})
+						} else if len(r.words) > 0 {
+							var terms []string
+							for _, w := range r.words {
+								if w != "" {
+									terms = append(terms, w)
+								}
+							}
+							if len(terms) > 0 {
+								txtEl.HighlightText(&ui.TextHighlight{
+									Terms:   func() []string { return terms },
+									Current: func() int { return -1 },
+									Color:   p.mark,
+								})
+							}
+						}
+					})
+					continue
 				}
+				// 网页/Wiki 链接同样以悬停柔和底色替代下划线反馈。
 				for _, sp := range spans {
-					el := ui.Link(sp.Text, lk.url).Label(in.text).Style(sp.Style, mygostyle.Hover(mygostyle.Underline(true)))
+					el := ui.Link(sp.Text, lk.url).Label(in.text).Style(
+						sp.Style,
+						mygostyle.Padding(2, 4),
+						mygostyle.Radius(rSmall),
+						mygostyle.Hover(mygostyle.Underline(false), mygostyle.Background(p.tint)),
+					)
 					if lk.open != nil {
 						el.OnClick(lk.open)
 					}
@@ -1477,29 +1705,35 @@ func (r mdView) inlineSpanFor(in mdInline, lk mdResolvedLink) ui.Span {
 	}
 	switch lk.kind {
 	case mdLinkFile, mdLinkCodeFile:
-		// 显式本地文件链接与反引号真实路径统一为无底色等宽蓝字（方案 B），
-		// 避免长路径蓝底胶囊折行断层和图标悬空，同时与中文正文保持字形区分。
+		// 可点击文件链接统一带轻底色芯片与等宽蓝字，与无底色的普通行内代码清晰区分。
 		attrs = append(attrs,
 			mygostyle.Font(monoFont),
 			mygostyle.FontSize(r.textSize()*0.85),
 			mygostyle.TextColor(p.sky),
+			mygostyle.Background(p.inlineCodeBg),
+			mygostyle.Padding(2, 4),
+			mygostyle.Margin(0, 2),
+			mygostyle.Radius(rSmall),
 		)
 	case mdLinkWeb, mdLinkWiki:
 		if in.style&(mdMono|mdKbd) != 0 {
 			attrs = append(attrs,
 				mygostyle.Font(monoFont),
 				mygostyle.FontSize(r.textSize()*0.85),
-				mygostyle.Background(p.inlineCodeBg),
-				mygostyle.Padding(2, 4),
-				mygostyle.Margin(0, 2),
-				mygostyle.Radius(rSmall),
 			)
 		}
 		attrs = append(attrs, mygostyle.TextColor(t.Accent))
 	default:
 		switch {
-		case in.style&mdMono != 0, in.style&mdKbd != 0:
-			// <kbd> 在 GitHub 是 11px 带边框的键帽，span 画不了边框，同行内代码用主题派生的轻胶囊呈现。
+		case in.style&mdMono != 0:
+			// 普通行内代码不可点击，去底色仅保留等宽与柔和前景色，避免与可点击文件芯片抢视觉。
+			attrs = append(attrs,
+				mygostyle.Font(monoFont),
+				mygostyle.FontSize(r.textSize()*0.85),
+				mygostyle.TextColor(p.inlineCodeFg),
+			)
+		case in.style&mdKbd != 0:
+			// <kbd> 键帽仍保留轻胶囊底色。
 			attrs = append(attrs,
 				mygostyle.Font(monoFont),
 				mygostyle.FontSize(r.textSize()*0.85),

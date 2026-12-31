@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -370,5 +371,188 @@ func TestSessionChatM5PermKeyboardPeekFindHistoryTimelineAndFileLink(t *testing.
 			strings.Contains(loc, "session_chat_m5.go") {
 			t.Fatalf("unexpected untracked signal read: %s", loc)
 		}
+	}
+}
+
+func TestSessionChatMarkdownLinkFollowsTerminalLinkCardSetting(t *testing.T) {
+	a, cv, _ := setupFooterControlsApp(t, "antigravity", agent.StatusIdle, &rpc.SessionChatMeta{
+		Agent: "antigravity",
+	}, nil)
+	w := a.workspace(a.selected)
+	w.Path = t.TempDir()
+	targetFile := filepath.Join(w.Path, "demo.go")
+	if err := os.WriteFile(targetFile, []byte("package demo\nfunc A() {}\nfunc B() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.setCardMode("t1", true)
+	m := locales.In("zh-Hans")
+
+	tt := newTester(func() {
+		a.runPending()
+		box := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16))
+		cv.paneEl = box
+		box.Children(func() {
+			mdView{
+				size:         14,
+				fileLink:     a.chatMarkdownFileLinkFor("t1", cv),
+				codeFileLink: a.chatMarkdownCodeFileLinkFor("t1", cv),
+				webLink:      a.chatMarkdownWebLinkFor("t1", cv),
+			}.page(parseMarkdown("查看 [demo.go](demo.go:3) 与 [官网](https://example.com)。"))
+			a.reactive(func() {
+				a.linkCardView(box, "t1")
+			})
+		})
+	}, 960, 480)
+	settle(tt)
+
+	// 1. 默认（LinkClickOpens=false）单击文件链接弹出 linkCard 操作浮卡，而不是直接跳走。
+	if err := tt.Click("demo.go"); err != nil {
+		t.Fatalf("click demo.go: %v", err)
+	}
+	settle(tt)
+	if a.linkCard == nil || a.linkCard.path != targetFile || a.linkCard.line != 3 {
+		t.Fatalf("expected linkCard for demo.go:3, got %+v", a.linkCard)
+	}
+	if !tt.HasText(m.LinksOpenInFileTab()) {
+		t.Fatalf("expected linkCard action %q visible, texts=%v", m.LinksOpenInFileTab(), tt.Texts())
+	}
+
+	// 关闭浮卡后，Cmd+点击直接按设定在文件标签中打开到第 3 行。
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if a.linkCard != nil {
+		t.Fatalf("expected Escape to dismiss linkCard, got %+v", a.linkCard)
+	}
+	tt.HoldModifiers(ui.Cmd)
+	if err := tt.Click("demo.go"); err != nil {
+		t.Fatalf("cmd+click demo.go: %v", err)
+	}
+	tt.HoldModifiers(0)
+	settle(tt)
+	fv := a.files[w.ID]
+	if fv == nil || fv.cur == nil || fv.cur.path != targetFile || fv.cur.gotoLine != 3 {
+		t.Fatalf("cmd+click did not open demo.go:3 directly: fv=%+v", fv)
+	}
+
+	// 2. 默认单击网页链接同样弹出 linkCard（url 模式）。
+	if err := tt.Click("官网"); err != nil {
+		t.Fatalf("click web link: %v", err)
+	}
+	settle(tt)
+	if a.linkCard == nil || a.linkCard.url != "https://example.com" {
+		t.Fatalf("expected url linkCard for https://example.com, got %+v", a.linkCard)
+	}
+}
+
+func TestSessionChatInlineCodeEmbeddedDirAndFilePaths(t *testing.T) {
+	a, cv, _ := setupFooterControlsApp(t, "antigravity", agent.StatusIdle, &rpc.SessionChatMeta{
+		Agent: "antigravity",
+	}, nil)
+	w := a.workspace(a.selected)
+	w.Path = t.TempDir()
+	appDir := filepath.Join(w.Path, "internal", "app")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goFile := filepath.Join(appDir, "markdown.go")
+	if err := os.WriteFile(goFile, []byte("package app\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.setCardMode("t1", true)
+	m := locales.In("zh-Hans")
+
+	tt := newTester(func() {
+		a.runPending()
+		box := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16))
+		cv.paneEl = box
+		box.Children(func() {
+			mdView{
+				size:         14,
+				fileLink:     a.chatMarkdownFileLinkFor("t1", cv),
+				codeFileLink: a.chatMarkdownCodeFileLinkFor("t1", cv),
+				pathIsDir:    a.chatMarkdownPathIsDirFor("t1", cv),
+				webLink:      a.chatMarkdownWebLinkFor("t1", cv),
+			}.page(parseMarkdown("已通过：`go vet ./internal/app/...`、`go test ./internal/app/markdown.go` 与 `TestNoLiteralType` / `/` 。"))
+			a.reactive(func() {
+				a.linkCardView(box, "t1")
+			})
+		})
+	}, 960, 480)
+	settle(tt)
+
+	// 1. 命令内嵌目录 `./internal/app/...` 拆出可点击目录芯片 `./internal/app/`，单击弹出目录操作卡（在文件栏中显示）。
+	if err := tt.Click("./internal/app/"); err != nil {
+		t.Fatalf("click embedded dir chip ./internal/app/: %v (texts=%v)", err, tt.Texts())
+	}
+	settle(tt)
+	if a.linkCard == nil || a.linkCard.path != appDir || !a.linkCard.isDir {
+		t.Fatalf("expected directory linkCard for %q, got %+v", appDir, a.linkCard)
+	}
+	if !tt.HasText(m.CommonRevealInFilesPanel()) {
+		t.Fatalf("expected directory linkCard action %q, texts=%v", m.CommonRevealInFilesPanel(), tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+
+	// 2. 命令内嵌文件 `./internal/app/markdown.go` 同样可点击弹出文件操作卡。
+	if err := tt.Click("./internal/app/markdown.go"); err != nil {
+		t.Fatalf("click embedded file chip ./internal/app/markdown.go: %v", err)
+	}
+	settle(tt)
+	if a.linkCard == nil || a.linkCard.path != goFile || a.linkCard.isDir {
+		t.Fatalf("expected file linkCard for %q, got %+v", goFile, a.linkCard)
+	}
+
+	// 3. 裸根目录 `/` 与普通标识符不得被误识别为路径芯片。
+	codeResolver := a.chatMarkdownCodeFileLinkFor("t1", cv)
+	if p, fn := codeResolver("/"); p != "" || fn != nil {
+		t.Fatalf("bare root / must not resolve to path chip: p=%q fn=%v", p, fn != nil)
+	}
+	if p, fn := codeResolver("TestNoLiteralType"); p != "" || fn != nil {
+		t.Fatalf("plain identifier must not resolve to path chip: p=%q fn=%v", p, fn != nil)
+	}
+
+	// 4. 参数很多的长命令（超过 16 个非路径 token）不能提前耗尽候选预算，末尾的 `./internal/app/...` 仍应拆出目录芯片。
+	longCmd := "env -u A -u B -u C -u D -u E -u F -u G -u H -u I -u J go test -count=1 ./internal/app/..."
+	mvLong := mdView{
+		codeFileLink: codeResolver,
+		pathIsDir:    a.chatMarkdownPathIsDirFor("t1", cv),
+	}
+	parts, links, okLong := mvLong.splitInlineCodePaths(mdInline{text: longCmd, style: mdMono})
+	foundDir := false
+	for i, pt := range parts {
+		if links[i].iconPath == appDir && links[i].isDir && pt.text == "./internal/app/" {
+			foundDir = true
+			break
+		}
+	}
+	if !okLong || !foundDir {
+		t.Fatalf("long command failed to resolve trailing dir chip: ok=%v parts=%+v links=%+v", okLong, parts, links)
+	}
+
+	// 5. 只读历史等回退路径点击目录芯片时，必须在文件栏定位目录而不是错建指向目录的 fileDoc 标签页。
+	a.openChangedChatFileFor("", nil, appDir, 0)
+	fvDir := a.files[w.ID]
+	if fvDir == nil || fvDir.reveal != appDir {
+		t.Fatalf("directory fallback click should reveal %q in files sidebar, got fv=%+v", appDir, fvDir)
+	}
+	if fvDir.cur != nil && fvDir.cur.path == appDir {
+		t.Fatalf("directory click must not open directory as fileDoc tab: fv.cur=%+v", fvDir.cur)
+	}
+
+	// 6. Agent 运行中打开 linkCard 后，按 Esc 必须优先关闭 linkCard 而不是打断/停止正在运行的 Agent。
+	a.setCardMode("t1", true)
+	cv.store.set(func(st *chatStoreState) {
+		st.Meta.Status = agent.StatusWorking
+	})
+	a.linkCard = &linkCard{term: "t1", path: goFile, isDir: false}
+	if !a.cardPaneKey(w.ID, "t1", cv.paneEl, ui.KeyEvent{Key: ui.KeyEscape}) {
+		t.Fatal("cardPaneKey(Esc) should consume Escape to dismiss linkCard")
+	}
+	if a.linkCard != nil {
+		t.Fatalf("linkCard should be nil after Escape, got %+v", a.linkCard)
+	}
+	if cv.comp.stopping {
+		t.Fatal("Escape while linkCard is open must not trigger stopChatGeneration")
 	}
 }

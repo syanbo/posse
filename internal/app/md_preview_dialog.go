@@ -70,11 +70,10 @@ func (a *app) closeMDPreview() {
 	st := &a.mdPreview
 	openSig, revSig := st.openSig, st.revSig
 	*st = mdPreviewState{openSig: openSig, revSig: revSig}
+	// 仅切 openSig=false 让 DialogBase 直接 popLayer 卸载浮层，不再 bump revSig，
+	// 避免关闭瞬间在 refusable 持层期间多跑一轮空面板布局重建导致掉帧卡顿。
 	if openSig != nil && openSig.Peek() {
 		openSig.Set(false)
-	}
-	if revSig != nil {
-		revSig.Update(func(n uint64) uint64 { return n + 1 })
 	}
 }
 
@@ -108,7 +107,7 @@ func (a *app) openMDMermaidPreview(code string, d *diagram.Diagram) {
 		open:    true,
 		kind:    mdPreviewMermaid,
 		code:    code,
-		diagram: d,
+		diagram: d.CloneView(),
 		zoom:    1,
 		openSig: openSig,
 		revSig:  revSig,
@@ -343,6 +342,7 @@ func (a *app) mdPreviewDialog() {
 					h := max(float32(math.Round(float64(winH*0.90))), 260)
 					copied := ui.NewSignal(false)
 					zoomSig := ui.NewSignal(st.zoom)
+					var repaintCanvas func()
 					setZoom := func(next float32) {
 						next = min(max(next, 0.25), 5.0)
 						st.zoom = next
@@ -350,10 +350,20 @@ func (a *app) mdPreviewDialog() {
 							st.panX, st.panY = 0, 0
 						}
 						zoomSig.Set(next)
+						if repaintCanvas != nil {
+							repaintCanvas()
+						}
+					}
+					resetZoom := func() {
+						st.resetTransform()
+						zoomSig.Set(1)
+						if repaintCanvas != nil {
+							repaintCanvas()
+						}
 					}
 					ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { setZoom(st.zoom * 1.25) })
 					ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { setZoom(st.zoom / 1.25) })
-					ui.Shortcut(ui.Cmd, ui.Key0, func() { st.resetTransform(); zoomSig.Set(1) })
+					ui.Shortcut(ui.Cmd, ui.Key0, resetZoom)
 
 					stage := ui.Box().Key("md-prev-mmd").Style(
 						style.Width(w),
@@ -394,10 +404,15 @@ func (a *app) mdPreviewDialog() {
 									return style.Cursor(style.CursorGrab)
 								}),
 							)
+							repaintCanvas = canvas.Repaint
+							canvas.OnPinch(func(ev ui.Pinch) {
+								if ev.Scale > 0 && ev.Scale != 1 {
+									setZoom(st.zoom * ev.Scale)
+								}
+							})
 							canvas.OnScroll(func(ev ui.ScrollEvent) bool {
 								if ev.Mods&ui.Cmd != 0 {
 									setZoom(st.zoom * float32(math.Exp(float64(-ev.DY)*0.005)))
-									canvas.Repaint()
 									return true
 								}
 								st.panX -= ev.DX
@@ -415,10 +430,8 @@ func (a *app) mdPreviewDialog() {
 										if st.zoom == 1 {
 											setZoom(1.75)
 										} else {
-											st.resetTransform()
-											zoomSig.Set(1)
+											resetZoom()
 										}
-										canvas.Repaint()
 										return
 									}
 									st.drag, st.lastX, st.lastY = true, ev.X, ev.Y
@@ -491,8 +504,7 @@ func (a *app) mdPreviewDialog() {
 									setZoom(st.zoom * 1.25)
 								})
 								pressable(iconButtonSized(iconRefresh, m.ImagesZoomReset(), compactBox(), smallIcon())).Key("mmd-zoom-reset").OnClick(func() {
-									st.resetTransform()
-									zoomSig.Set(1)
+									resetZoom()
 								})
 								ui.Box().Style(style.Width(hairline), style.Height(14), style.Margin(0, 3), style.Background(p.line))
 							}

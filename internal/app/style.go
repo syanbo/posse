@@ -3202,6 +3202,48 @@ func ctxUsageInk(p palette, pct int, hasPct bool) style.Color {
 	return p.faint
 }
 
+// ctxGaugeColors 返回上下文实时仪表盘图标的底轨、扫过弧、极淡扇面扫影与指针配色，
+// 与 ctxUsageInk 阈值保持同源（<75% 柔绿 sage，≥75% honey，≥90% danger）。
+func ctxGaugeColors(th *ui.Theme, p palette, pct int, hasPct, active bool) (track, sweep, wedge, needle style.Color) {
+	if th == nil {
+		th = posseTheme(false)
+	}
+	textCol := th.Resolve(style.Palette.Text)
+	mutedCol := th.Resolve(style.Palette.TextMuted)
+	trackAlpha := float32(0.16)
+	if th != nil && th.Dark {
+		trackAlpha = 0.18
+	}
+	track = textCol.Alpha(trackAlpha)
+	if !hasPct {
+		ink := th.Resolve(p.faint)
+		if active {
+			ink = textCol
+		}
+		return ink, ink, style.Transparent, ink
+	}
+	clamped := min(max(pct, 0), 100)
+	base := th.Resolve(p.sage)
+	sweepAlpha := float32(0.72)
+	wedgeAlpha := float32(0.12)
+	needle = mutedCol
+	switch {
+	case clamped >= 90:
+		base = th.Resolve(style.Palette.Danger)
+		sweepAlpha = 0.92
+		wedgeAlpha = 0.18
+		needle = base
+	case clamped >= 75:
+		base = th.Resolve(p.honey)
+		sweepAlpha = 0.88
+		wedgeAlpha = 0.16
+		needle = base
+	case active:
+		needle = textCol
+	}
+	return track, base.Alpha(sweepAlpha), base.Alpha(wedgeAlpha), needle
+}
+
 // permChipInk 返回权限模式芯片在当前模式下的语义前景色。
 func permChipInk(p palette, mode string, active bool) style.Color {
 	switch mode {

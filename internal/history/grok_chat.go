@@ -121,7 +121,7 @@ func (s *grokChatSeg) message() *ChatMessage {
 			}
 		}
 		if body != "" {
-			blocks = append(blocks, ChatBlock{Type: "text", Text: body})
+			blocks = appendUserTextBlocks(blocks, body)
 		}
 	} else if t := strings.TrimSpace(s.text.String()); t != "" {
 		blocks = append(blocks, ChatBlock{Type: "text", Text: t})

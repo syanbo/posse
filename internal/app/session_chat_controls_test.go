@@ -509,3 +509,246 @@ func TestFormatTokenUpperMillionPrecision(t *testing.T) {
 		}
 	}
 }
+
+func TestChatInlineWorkingHidesUnderLiveStepGroupWithHandoff(t *testing.T) {
+	a, cv, _ := setupFooterControlsApp(t, "antigravity", agent.StatusWorking, &rpc.SessionChatMeta{
+		Agent:  "antigravity",
+		Status: agent.StatusWorking,
+	}, nil)
+	cv.store.mu.Lock()
+	cv.store.state.Messages = []history.ChatMessage{
+		{ID: "u1", Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: "核查一下"}}},
+	}
+	cv.store.mu.Unlock()
+	m := locales.In("zh-Hans")
+
+	tt := newTester(func() {
+		a.runPending()
+		a.reactive(func() {
+			c := ui.Current()
+			a.sigs.cardViewSig().Get()
+			rows := a.buildChatStoreRows("t1", cv, currentTheme(c), c.Locale())
+			ui.Column().Style(style.Width(style.Fill), style.Padding(16), style.Gap(12)).Children(func() {
+				for _, r := range rows {
+					a.renderChatStoreRow("t1", cv, r)
+				}
+			})
+		})
+	}, 960, 480)
+	settle(tt)
+
+	// 1. 首条步骤尚未落盘时，展示行内「正在处理」。
+	if !tt.HasText(m.ChatStatusProcessing()) {
+		t.Fatalf("expected inline processing row before steps arrive, texts=%v", tt.Texts())
+	}
+	if !cv.workingHandoff.inlineVisible {
+		t.Fatal("expected workingHandoff.inlineVisible = true while processing row is shown")
+	}
+
+	// 2. 首条思考步骤落盘：隐藏下方重复的「正在处理」行，并触发一次向「思考中」的过渡动画。
+	cv.store.mu.Lock()
+	cv.store.state.Messages = append(cv.store.state.Messages, history.ChatMessage{
+		ID:   "a1",
+		Role: "assistant",
+		Blocks: []history.ChatBlock{
+			{Type: "reasoning", Text: "正在分析调用链"},
+		},
+	})
+	cv.store.state.AppendCount++
+	cv.store.mu.Unlock()
+	a.markCardViewDirty()
+	tt.Frame()
+
+	rows := a.buildChatStoreRows("t1", cv, &ui.Theme{}, "zh-Hans")
+	for _, r := range rows {
+		if r.kind == cardRowWorking {
+			t.Fatalf("expected duplicate cardRowWorking hidden under live step group, rows=%+v", rows)
+		}
+	}
+	if len(rows) == 0 || rows[len(rows)-1].kind != cardRowStepGroup || !rows[len(rows)-1].working {
+		t.Fatalf("expected trailing live step group, rows=%+v", rows)
+	}
+	stepID := rows[len(rows)-1].id
+	if cv.workingHandoff.groupID != stepID {
+		t.Fatalf("workingHandoff.groupID = %q, want %q", cv.workingHandoff.groupID, stepID)
+	}
+	if !tt.HasText(m.ChatStepsThinking()) {
+		t.Fatalf("expected thinking label visible during handoff, texts=%v", tt.Texts())
+	}
+
+	// 3. 过渡动画结束后，幽灵「正在处理」退场，同一步骤组再追加工具调用也不重播过渡。
+	pass(tt, chatWorkingHandoffDur+60*time.Millisecond)
+	settle(tt)
+	if cv.workingHandoff.groupID != "" {
+		t.Fatalf("expected workingHandoff cleared after settle, got %q", cv.workingHandoff.groupID)
+	}
+	if tt.HasText(m.ChatStatusProcessing()) {
+		t.Fatalf("expected duplicate processing text gone after handoff, texts=%v", tt.Texts())
+	}
+
+	cv.store.mu.Lock()
+	cv.store.state.Messages[1].Blocks = append(cv.store.state.Messages[1].Blocks,
+		history.ChatBlock{Type: "tool-call", CallID: "c1", Name: "read_file", Input: json.RawMessage(`{"Path":"a.go"}`)},
+		history.ChatBlock{Type: "tool-result", CallID: "c1", Output: "ok"},
+	)
+	cv.store.state.AppendCount++
+	cv.store.mu.Unlock()
+	a.markCardViewDirty()
+	settle(tt)
+	if cv.workingHandoff.groupID != "" {
+		t.Fatalf("handoff should not replay for same step group %q", stepID)
+	}
+
+	// 4. 带有额外实时 StatusLine 时，由运行中步骤组表头经 chatLiveSig 原地展示而不重复加 cardRowWorking；
+	//    但正在停止（stopping=true）时保留行内停止状态行不隐藏。
+	cv.store.mu.Lock()
+	cv.store.live.StatusLine = "正在运行 go test"
+	cv.store.mu.Unlock()
+	a.sigs.chatLiveSig().Set(a.sigs.chatLiveSig().Peek() + 1)
+	settle(tt)
+	rowsWithLive := a.buildChatStoreRows("t1", cv, &ui.Theme{}, "zh-Hans")
+	if rowsWithLive[len(rowsWithLive)-1].kind != cardRowStepGroup {
+		t.Fatalf("expected live StatusLine rendered inside step group without duplicate cardRowWorking, rows=%+v", rowsWithLive)
+	}
+	if !tt.HasText("· 正在运行 go test") {
+		t.Fatalf("expected live StatusLine shown inside live step-head, texts=%v", tt.Texts())
+	}
+	cv.store.mu.Lock()
+	cv.store.live.StatusLine = ""
+	cv.store.mu.Unlock()
+	a.sigs.chatLiveSig().Set(a.sigs.chatLiveSig().Peek() + 1)
+	settle(tt)
+
+	cv.comp.stopping = true
+	rowsStopping := a.buildChatStoreRows("t1", cv, &ui.Theme{}, "zh-Hans")
+	if rowsStopping[len(rowsStopping)-1].kind != cardRowWorking {
+		t.Fatalf("expected cardRowWorking visible while stopping")
+	}
+	cv.comp.stopping = false
+
+	// 5. 助手正文已输出且底部后台任务条正在展示运行中任务时，不再在回复下方叠一行重复「正在处理」；
+	//    但隐藏后台任务条或用户发出新提问时恢复展示。
+	cv.store.set(func(st *chatStoreState) {
+		st.Messages = append(st.Messages, history.ChatMessage{
+			ID:   "a2",
+			Role: "assistant",
+			Blocks: []history.ChatBlock{
+				{Type: "text", Text: "ok internal/app/style.go"},
+			},
+		})
+		st.Tasks = rpc.SessionChatTasksState{
+			RunningCount: 1,
+			Items: []rpc.SessionChatTask{
+				{ID: "bg-sleep", Kind: "shell", Status: "running", Command: "sleep 25"},
+			},
+		}
+	})
+	rowsBG := a.buildChatStoreRows("t1", cv, &ui.Theme{}, "zh-Hans")
+	if rowsBG[len(rowsBG)-1].kind == cardRowWorking {
+		t.Fatalf("expected cardRowWorking hidden when assistant reply is at tail and tasks bar is visible, rows=%+v", rowsBG)
+	}
+	cv.bgTasksDismissedSig = chatTasksFingerprint(cv.store.State().Tasks)
+	rowsDismissed := a.buildChatStoreRows("t1", cv, &ui.Theme{}, "zh-Hans")
+	if rowsDismissed[len(rowsDismissed)-1].kind != cardRowWorking {
+		t.Fatalf("expected cardRowWorking restored after dismissing tasks bar, rows=%+v", rowsDismissed)
+	}
+	cv.bgTasksDismissedSig = 0
+	cv.store.set(func(st *chatStoreState) {
+		st.Messages = append(st.Messages, history.ChatMessage{
+			ID:   "u2",
+			Role: "user",
+			Blocks: []history.ChatBlock{
+				{Type: "text", Text: "下一轮新问题"},
+			},
+		})
+	})
+	rowsNewTurn := a.buildChatStoreRows("t1", cv, &ui.Theme{}, "zh-Hans")
+	if rowsNewTurn[len(rowsNewTurn)-1].kind != cardRowWorking {
+		t.Fatalf("expected cardRowWorking visible for new user prompt even when background task is running, rows=%+v", rowsNewTurn)
+	}
+}
+
+func TestChatTranscriptDedupsToolEchoOfUserPastedImage(t *testing.T) {
+	st := &chatStoreState{
+		Messages: []history.ChatMessage{
+			{
+				ID:   "u1",
+				Role: "user",
+				Blocks: []history.ChatBlock{
+					{Type: "image-ref", Path: "/var/folders/l0/abc/T/posse-paste-3815200156.png"},
+					{Type: "text", Text: "这里的上下文 icon 期望补细节"},
+				},
+			},
+			{
+				ID:   "a1",
+				Role: "assistant",
+				Blocks: []history.ChatBlock{
+					{Type: "tool-call", CallID: "c1", Name: "read_file", Input: json.RawMessage(`{"Path":"/var/folders/l0/abc/T/posse-paste-3815200156.png"}`)},
+					// 模拟 Antigravity 无 CallID 的 FIFO 配对 read_file，其结果媒体为 .tempmediaStorage 拷贝路径。
+					{Type: "tool-call", Name: "read_file", Input: json.RawMessage(`{"Path":"/var/folders/l0/abc/T/posse-paste-3815200156.png"}`)},
+					{Type: "tool-call", Name: "run_command", Input: json.RawMessage(`{"CommandLine":"capture-shot"}`)},
+				},
+			},
+			{
+				ID:   "t1",
+				Role: "tool",
+				Blocks: []history.ChatBlock{
+					{Type: "tool-result", CallID: "c1", Output: "Showing binary file of type image/png"},
+					// 同轮 read_file 回传 /private/var/... 规范化后与用户刚发的图一致，不应在步骤组下重复渲染。
+					{Type: "image-ref", Path: "/private/var/folders/l0/abc/T/posse-paste-3815200156.png"},
+				},
+			},
+			{
+				ID:   "t2",
+				Role: "tool",
+				Blocks: []history.ChatBlock{
+					{Type: "tool-result", Output: "Showing binary file of type image/png"},
+					// Antigravity read_file 回传 .tempmediaStorage/media_<hash>.png 副本，路径不同但配对的 read_file 入参就是用户贴图，必须去重。
+					{Type: "image-ref", Path: "/Users/demo/.gemini/antigravity-cli/brain/sess/.tempmediaStorage/media_66078eb25ac0e25c.png"},
+				},
+			},
+			{
+				ID:   "t3",
+				Role: "tool",
+				Blocks: []history.ChatBlock{
+					{Type: "tool-result", Output: "captured"},
+					// 非读取用户原图的工具生成/截取的新图必须照常保留。
+					{Type: "image-ref", Path: "/tmp/generated-shot.png"},
+				},
+			},
+		},
+	}
+	model := buildChatTranscriptModel(st, false)
+	var toolImgEntries []chatFlatEntry
+	for _, n := range model.Nodes {
+		if !n.IsSteps && n.Entry.role != "user" && len(n.Entry.images) > 0 {
+			toolImgEntries = append(toolImgEntries, n.Entry)
+		}
+	}
+	if len(toolImgEntries) != 1 || len(toolImgEntries[0].images) != 1 || toolImgEntries[0].images[0] != "/tmp/generated-shot.png" {
+		t.Fatalf("expected only non-duplicate tool image, got %+v", toolImgEntries)
+	}
+}
+
+func TestChatContextGaugeIconRendersAcrossThresholds(t *testing.T) {
+	a, _, _ := setupFooterControlsApp(t, "antigravity", agent.StatusIdle, nil, nil)
+	tt := newTester(func() {
+		a.runPending()
+		a.reactive(func() {
+			_, pal := curPalette()
+			ui.Row().Style(style.Padding(12), style.Gap(8), style.Align(style.Center)).Children(func() {
+				chatContextGaugeIcon(iconSize, 0, false, false, pal)
+				chatContextGaugeIcon(iconSize, 0, true, false, pal)
+				chatContextGaugeIcon(iconSize, 9, true, false, pal)
+				chatContextGaugeIcon(iconSize, 50, true, true, pal)
+				chatContextGaugeIcon(iconSize, 78, true, false, pal)
+				chatContextGaugeIcon(iconSize, 95, true, false, pal)
+				chatContextGaugeIcon(iconSize, 100, true, false, pal)
+			})
+		})
+	}, 480, 120)
+	settle(tt)
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Fatalf("chatContextGaugeIcon triggered untracked reactive reads: %v", u)
+	}
+}

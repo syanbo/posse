@@ -4,6 +4,7 @@ package diagram
 import (
 	"bytes"
 	"fmt"
+	imgcolor "image/color"
 	"math"
 	"regexp"
 	"strconv"
@@ -88,7 +89,16 @@ type Diagram struct {
 	shaped []func(*ui.Painter, float32, float32, s.Color)
 	scale  float32
 	gen    uint64
+	// tileRasters 仅在高倍放大导致单块 SVG 物理尺寸超过 mygo 4096 上限时按需缓存栅格位图。
+	tileRasters []tileRaster
 }
+
+type tileRaster struct {
+	bm   *ui.Bitmap
+	w, h int
+}
+
+const maxHighZoomTileSide = 2048
 
 // label 是一段同样式的文字：基线起点在图的 x, y，绕它转 angle 度；base 是排字后顶边到基线的距离。
 type label struct {
@@ -139,16 +149,66 @@ func Render(source string, st Style) *Diagram {
 // Size 是图的原始尺寸（DIP）。
 func (d *Diagram) Size() (float32, float32) { return d.w, d.h }
 
+// CloneView 返回共享只读图形与标签的独立视图副本，隔离排字与高倍瓦片缓存，
+// 防止放大弹窗与正文小图共享同一实例时来回覆写 d.scale 触发每帧重复排字。
+func (d *Diagram) CloneView() *Diagram {
+	if d == nil {
+		return nil
+	}
+	return &Diagram{
+		svg:    d.svg,
+		tiles:  d.tiles,
+		w:      d.w,
+		h:      d.h,
+		labels: d.labels,
+		Err:    d.Err,
+	}
+}
+
+func (d *Diagram) tileBitmap(idx int, svg *ui.SVG, tw, th float32) *ui.Bitmap {
+	if svg == nil || tw <= 0 || th <= 0 {
+		return nil
+	}
+	// 按瓦片固有浮点宽高计算固定高倍栅格尺寸，避免连续双指缩放时物理像素 ±1 取整抖动触发重复重绘。
+	maxSide := max(float64(tw), float64(th))
+	ratio := float64(maxHighZoomTileSide) / maxSide
+	rw := max(int(math.Round(float64(tw)*ratio)), 1)
+	rh := max(int(math.Round(float64(th)*ratio)), 1)
+	if len(d.tileRasters) < len(d.tiles) {
+		d.tileRasters = make([]tileRaster, len(d.tiles))
+	}
+	cur := &d.tileRasters[idx]
+	if cur.bm != nil && cur.w == rw && cur.h == rh {
+		return cur.bm
+	}
+	img := svg.Image(rw, rh, imgcolor.NRGBA{A: 255})
+	if img == nil {
+		return nil
+	}
+	cur.bm, cur.w, cur.h = ui.NewBitmap(img), rw, rh
+	return cur.bm
+}
+
 // Draw 把图画进 r，按 r 的宽度等比缩放；标签按显示的大小重新排字，放大了也清楚。
 func (d *Diagram) Draw(pt *ui.Painter, r ui.Rect) {
 	if d.svg == nil || d.w <= 0 || r.W <= 0 {
 		return
 	}
 	scale := r.W / d.w
-	for _, t := range d.tiles {
+	dpr := max(pt.Scale(), 1)
+	for i, t := range d.tiles {
 		// 每块画到下一块的起点，接缝处不留缝
 		x0, y0 := r.X+t.x*scale, r.Y+t.y*scale
-		pt.Image(t.svg, ui.Rect{X: x0, Y: y0, W: r.X + (t.x+t.w)*scale - x0, H: r.Y + (t.y+t.h)*scale - y0}, ui.FillBox)
+		dst := ui.Rect{X: x0, Y: y0, W: r.X + (t.x+t.w)*scale - x0, H: r.Y + (t.y+t.h)*scale - y0}
+		pw := int(math.Round(float64(dst.W * dpr)))
+		ph := int(math.Round(float64(dst.H * dpr)))
+		if pw >= 4096 || ph >= 4096 {
+			if bm := d.tileBitmap(i, t.svg, t.w, t.h); bm != nil {
+				pt.Image(bm, dst, ui.FillBox)
+			}
+			continue
+		}
+		pt.Image(t.svg, dst, ui.FillBox)
 	}
 	if size, gen := float32(math.Round(float64(scale)*100)/100), ui.TextGeneration(); size != d.scale || gen != d.gen || len(d.shaped) != len(d.labels) {
 		d.scale, d.gen, d.shaped = size, gen, make([]func(*ui.Painter, float32, float32, s.Color), len(d.labels))

@@ -33,16 +33,16 @@ func TestBuildSessionChatTasksAntigravityCalibration(t *testing.T) {
 		{ID: "t2", Kind: "shell", Status: "completed", Command: "go test ./...", StartedAtMs: oldStart},
 	}
 
-	got := buildSessionChatTasks(s, "antigravity", "sid-1", scanned)
-	// statusLine 报告 4 个后台任务 + 1 个子代理：运行总数至少为 5，同时补齐 statusLine 中未落盘的子代理。
+	got := buildSessionChatTasks(s, "antigravity", "sid-1", scanned, nil)
+	// statusLine 报告 4 个后台任务 + 1 个子代理：运行总数至少为 5，同时补齐 statusLine 中未落盘的子代理；已结束的历史命令不收录。
 	if got.RunningCount != 5 {
 		t.Fatalf("RunningCount = %d, want 5 (items=%+v)", got.RunningCount, got.Items)
 	}
-	if len(got.Items) != 3 {
-		t.Fatalf("Items = %d, want 3: %+v", len(got.Items), got.Items)
+	if len(got.Items) != 2 {
+		t.Fatalf("Items = %d, want 2 running only: %+v", len(got.Items), got.Items)
 	}
 
-	// statusLine 清零后且超出防抖窗口，残留 running 项应收口为 stopped/completed，避免僵尸任务挂屏。
+	// statusLine 清零后且超出防抖窗口，残留 running 项应收口并清空列表，避免已结束任务挂屏。
 	s.mu.Lock()
 	s.agyTaskCount = 0
 	s.agyRunningSubagents = 0
@@ -50,14 +50,25 @@ func TestBuildSessionChatTasksAntigravityCalibration(t *testing.T) {
 	s.agyStatuslineAt = now.Add(time.Second)
 	s.mu.Unlock()
 
-	cleared := buildSessionChatTasks(s, "antigravity", "sid-1", scanned)
-	if cleared.RunningCount != 0 {
-		t.Fatalf("after clear RunningCount = %d, want 0 (items=%+v)", cleared.RunningCount, cleared.Items)
+	cleared := buildSessionChatTasks(s, "antigravity", "sid-1", scanned, nil)
+	if cleared.RunningCount != 0 || len(cleared.Items) != 0 {
+		t.Fatalf("after clear want empty state, got RunningCount=%d items=%+v", cleared.RunningCount, cleared.Items)
 	}
-	for _, it := range cleared.Items {
-		if it.Status == "running" {
-			t.Fatalf("expected no running item after zero calibration, got %+v", it)
-		}
+
+	// /tasks 手动杀掉部分任务后 agyTaskCount 从 2 降到 1：收口最旧多余任务，不让陈旧日志顶高 RunningCount。
+	s.mu.Lock()
+	s.agyTaskCount = 1
+	s.agyRunningSubagents = 0
+	s.agySubagents = nil
+	s.agyStatuslineAt = now.Add(2 * time.Second)
+	s.mu.Unlock()
+	partialScanned := []history.ChatTask{
+		{ID: "old-killed", Kind: "daemon", Status: "running", Command: "npm run preview", StartedAtMs: now.Add(-10 * time.Minute).UnixMilli()},
+		{ID: "still-live", Kind: "daemon", Status: "running", Command: "npm run dev", StartedAtMs: now.Add(-2 * time.Minute).UnixMilli()},
+	}
+	partial := buildSessionChatTasks(s, "antigravity", "sid-1", partialScanned, nil)
+	if partial.RunningCount != 1 || len(partial.Items) != 1 || partial.Items[0].ID != "still-live" {
+		t.Fatalf("partial /tasks kill should keep only 1 live task, got %+v", partial)
 	}
 }
 
@@ -89,16 +100,16 @@ func TestBuildSessionChatTasksClaudeHookSnapshot(t *testing.T) {
 		{ID: "bg-1", Kind: "shell", Status: "running", Command: "npm run dev", StartedAtMs: now.Add(-2 * time.Minute).UnixMilli()},
 		{ID: "bg-stale", Kind: "shell", Status: "running", Command: "old server", StartedAtMs: now.Add(-10 * time.Minute).UnixMilli()},
 	}
-	got := buildSessionChatTasks(s, "claude", "cs-1", scanned)
-	if got.RunningCount != 3 {
-		t.Fatalf("RunningCount = %d, want 3 (items=%+v)", got.RunningCount, got.Items)
+	got := buildSessionChatTasks(s, "claude", "cs-1", scanned, nil)
+	if got.RunningCount != 3 || len(got.Items) != 3 {
+		t.Fatalf("RunningCount=%d len=%d, want 3 running only (items=%+v)", got.RunningCount, len(got.Items), got.Items)
 	}
 	byID := map[string]string{}
 	for _, it := range got.Items {
 		byID[it.ID] = it.Status
 	}
-	if byID["bg-stale"] != "stopped" {
-		t.Fatalf("stale task not reconciled to stopped: %+v", got.Items)
+	if _, exists := byID["bg-stale"]; exists {
+		t.Fatalf("stale stopped task must be excluded from live /tasks items: %+v", got.Items)
 	}
 	if byID["cron:c1"] != "running" || byID["sub-1"] != "running" || byID["bg-1"] != "running" {
 		t.Fatalf("unexpected task statuses: %+v", byID)
@@ -186,8 +197,8 @@ func TestSessionChatSubscribeStreamsBackgroundTasks(t *testing.T) {
 	_ = f.Close()
 
 	got2 := readTaskFrame(0)
-	if len(got2.Items) != 1 || got2.Items[0].Status != "completed" {
-		t.Fatalf("unexpected completed tasks frame: %+v", got2)
+	if len(got2.Items) != 0 {
+		t.Fatalf("expected empty items once all tasks complete, got: %+v", got2)
 	}
 }
 
@@ -209,21 +220,13 @@ func TestBuildSessionChatTasksReviewRegressions(t *testing.T) {
 		{ID: "c1", Kind: "cron", Status: "running", Command: "*/5 * * * * · ping", StartedAtMs: now.Add(-2 * time.Minute).UnixMilli()},
 		{ID: "bg-done", Kind: "shell", Status: "completed", Command: "go test ./...", StartedAtMs: now.Add(-2 * time.Minute).UnixMilli(), EndedAtMs: now.UnixMilli()},
 	}
-	gotClaude := buildSessionChatTasks(sClaude, "claude", "cs-reg", scannedClaude)
-	if gotClaude.RunningCount != 1 || len(gotClaude.Items) != 2 {
-		t.Fatalf("expected merged 1 running + 1 completed, got %+v", gotClaude)
-	}
-	for _, it := range gotClaude.Items {
-		if it.ID == "c1" && it.Status != "running" {
-			t.Fatalf("cron c1 should stay running: %+v", it)
-		}
-		if it.ID == "bg-done" && it.Status != "completed" {
-			t.Fatalf("completed task must not be resurrected by stale Stop snapshot: %+v", it)
-		}
+	gotClaude := buildSessionChatTasks(sClaude, "claude", "cs-reg", scannedClaude, nil)
+	if gotClaude.RunningCount != 1 || len(gotClaude.Items) != 1 || gotClaude.Items[0].ID != "c1" || gotClaude.Items[0].Status != "running" {
+		t.Fatalf("expected only live cron c1 (completed bg-done must not be resurrected or listed), got %+v", gotClaude)
 	}
 
 	// 2. P1-5: sid 为空时不吞入非空旧会话快照。
-	emptySID := buildSessionChatTasks(sClaude, "claude", "", nil)
+	emptySID := buildSessionChatTasks(sClaude, "claude", "", nil, nil)
 	if emptySID.RunningCount != 0 || len(emptySID.Items) != 0 {
 		t.Fatalf("empty sid swallowed non-empty session snapshot: %+v", emptySID)
 	}
@@ -240,9 +243,30 @@ func TestBuildSessionChatTasksReviewRegressions(t *testing.T) {
 	freshTask := []history.ChatTask{
 		{ID: "conv/task-fresh", Kind: "shell", Status: "running", Command: "go build ./...", StartedAtMs: now.UnixMilli()},
 	}
-	gotAgy := buildSessionChatTasks(sAgy, "antigravity", "sid-new", freshTask)
-	if gotAgy.RunningCount != 1 || gotAgy.Items[0].Status != "running" {
+	gotAgy := buildSessionChatTasks(sAgy, "antigravity", "sid-new", freshTask, nil)
+	if gotAgy.RunningCount != 1 || len(gotAgy.Items) != 1 || gotAgy.Items[0].Status != "running" {
 		t.Fatalf("stale zero statusLine killed newly started task: %+v", gotAgy)
+	}
+
+	// 3.5 合并本终端派发且仍在运行的 posse task worker（已结束的不收录），并附带目标终端 ID。
+	gotWithWorkers := buildSessionChatTasks(sAgy, "antigravity", "sid-new", freshTask, []store.Task{
+		{ID: "k_run1", Title: "审查 iOS 方案", Agent: "antigravity", Model: "carbon", Worker: "t_worker_1", Status: store.TaskRunning, CreatedAt: now},
+		{ID: "k_done", Title: "已完成任务", Agent: "claude", Worker: "t_worker_2", Status: store.TaskDone, CreatedAt: now.Add(-time.Minute)},
+	})
+	if gotWithWorkers.RunningCount != 2 || len(gotWithWorkers.Items) != 2 {
+		t.Fatalf("expected 1 fresh task + 1 running worker, got %+v", gotWithWorkers)
+	}
+	foundWorker := false
+	for _, it := range gotWithWorkers.Items {
+		if it.Kind == "worker" {
+			foundWorker = true
+			if it.ID != "worker:k_run1" || it.TerminalID != "t_worker_1" || it.Command != "antigravity · carbon · 审查 iOS 方案" {
+				t.Fatalf("unexpected worker task item: %+v", it)
+			}
+		}
+	}
+	if !foundWorker {
+		t.Fatalf("missing merged posse task worker in %+v", gotWithWorkers.Items)
 	}
 
 	// 4. P1-6: From > 0 续订空任务会话必须下发首个空 tasks 帧清掉客户端旧缓存。

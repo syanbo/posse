@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -30,6 +31,7 @@ import (
 	"posse/internal/media"
 	"posse/internal/rpc"
 	"posse/internal/skills"
+	"posse/locales"
 )
 
 const (
@@ -37,6 +39,12 @@ const (
 	maxChatDraftBytes  = 32 << 10
 	maxChatAttachments = 8
 	chatDraftDebounce  = 350 * time.Millisecond
+)
+
+// 测试可替换的剪贴板文件/图片读取钩子，生产环境直接调用 mygo.Clipboard。
+var (
+	chatClipboardReadFiles = func() ([]string, error) { return mygo.Clipboard.ReadFiles() }
+	chatClipboardReadImage = func() []byte { return mygo.Clipboard.ReadImage() }
 )
 
 type chatAttachment struct {
@@ -67,7 +75,10 @@ type chatComposerState struct {
 	stopping       bool
 	err            string
 	slashHot       int
+	slashHotSig    *ui.Signal[int]
 	slashSkipText  string // 按 Esc 或刚补全后的精确文本，文本发生任何变化即恢复补全
+	slashAnimated  bool
+	inputFocused   bool
 	draftSaveStop  func()
 	history        []string // 本会话已发送提示词历史（支持空输入 ↑/↓ 回溯）
 	histIdx        int
@@ -334,13 +345,25 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 				style.Margin(0, -12, 0, 0),
 				style.Padding(2, 12, 2, 0),
 			)
+			in.TextRanges(func() []ui.TextRange {
+				a.sigs.track()
+				cv.compSig.Get()
+				return a.chatSlashInputRanges(c, termID, cv, textSig.Get())
+			})
 			if autoFocus && a.request().canWrite() {
 				in.AutoFocus()
 			}
+			in.OnFocus(func(focused bool) {
+				if cv.comp.inputFocused != focused {
+					cv.comp.inputFocused = focused
+					cv.bumpComp()
+				}
+			})
 			cv.comp.inputEl = in
 			ui.OnCleanup(func() {
 				if cv.comp.inputEl == in {
 					cv.comp.inputEl = nil
+					cv.comp.inputFocused = false
 				}
 			})
 			in.OnChange(func() {
@@ -369,6 +392,11 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 			in.OnTextKey(func(k ui.TextKey) bool {
 				txt := k.Text()
 				if k.Key == ui.KeyEscape && k.Mods == 0 {
+					if a.linkCard != nil && (a.linkCard.term == "" || a.linkCard.term == termID) {
+						a.linkCard = nil
+						a.markDirty()
+						return true
+					}
 					if cv.termPeekOpen {
 						a.closeChatTermPeek(cv)
 						return true
@@ -386,11 +414,11 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 						} else {
 							cv.comp.slashHot = len(items) - 1
 						}
-						cv.bumpComp()
+						cv.setSlashHot(cv.comp.slashHot)
 						return true
 					case ui.KeyDown:
 						cv.comp.slashHot = (cv.comp.slashHot + 1) % len(items)
-						cv.bumpComp()
+						cv.setSlashHot(cv.comp.slashHot)
 						return true
 					case ui.KeyTab, ui.KeyEnter:
 						if k.Mods == 0 {
@@ -399,7 +427,7 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 							// 用 TextKey.Replace 直接替换全文，保证光标自动落在新命令末尾而非卡在词中。
 							k.Replace(0, utf8.RuneCountInString(txt), item.Insert)
 							cv.comp.text = item.Insert
-							cv.comp.slashHot = 0
+							cv.setSlashHot(0)
 							cv.comp.slashSkipText = item.Insert
 							cv.bumpComp()
 							a.scheduleChatDraftSave(termID, cv)
@@ -453,10 +481,15 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 				return false
 			})
 			in.OnPaste(func(text string) bool {
+				if paths := matchCopiedClipboardFiles(text); len(paths) > 0 {
+					if a.attachChatComposerPaths(termID, cv, paths) {
+						return true
+					}
+				}
 				if text != "" {
 					return false
 				}
-				png := mygo.Clipboard.ReadImage()
+				png := chatClipboardReadImage()
 				if len(png) == 0 {
 					return false
 				}
@@ -467,6 +500,7 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 			// 底部工具栏：左侧幽灵附件按钮 + 无底色模型芯片，右侧等宽上下文用量 + 圆形发送箭头
 			a.chatComposerFooterBar(c, termID, cv)
 		})
+		a.chatSlashFloatingOverlay(c, card, termID, cv)
 	})
 }
 
@@ -923,84 +957,183 @@ func (a *app) applyChatSlashItem(termID string, cv *sessionCardView, item chatSl
 	a.scheduleChatDraftSave(termID, cv)
 }
 
-// chatSlashFloatingOverlay 把斜杠补全浮层绝对定位在阅读区底边（紧贴下方 Composer 上缘），
-// 打开/收起时不挤压底部停靠区，且带 KeepFocus 防止鼠标点选导致输入框失焦。
-func (a *app) chatSlashFloatingOverlay(c *ui.Context, termID string, cv *sessionCardView) {
+func (a *app) chatSlashLookup(c *ui.Context, termID string, cv *sessionCardView, cmd string) (found bool, warn bool) {
+	if !strings.HasPrefix(cmd, "/") || len(cmd) <= 1 {
+		return false, false
+	}
+	_, term := a.findTerminal(termID)
+	if term == nil || term.Agent == "" {
+		return false, false
+	}
+	if sheet, ok := cheatsheet.For(term.Agent, c.Locale()); ok {
+		for _, sec := range sheet.Sections {
+			if sec.Kind != cheatsheet.KindCommand && sec.Kind != cheatsheet.KindSkill {
+				continue
+			}
+			for _, it := range sec.Items {
+				if strings.EqualFold(it.Name, cmd) {
+					return true, it.Warn
+				}
+			}
+		}
+	}
+	for _, sk := range cv.comp.skills {
+		name := "/" + strings.TrimPrefix(sk.Name, "/")
+		if strings.EqualFold(name, cmd) {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+func (cv *sessionCardView) ensureSlashHotSig() *ui.Signal[int] {
+	if cv.comp.slashHotSig == nil {
+		cv.comp.slashHotSig = ui.NewSignal(cv.comp.slashHot)
+	}
+	return cv.comp.slashHotSig
+}
+
+func (cv *sessionCardView) setSlashHot(idx int) {
+	cv.comp.slashHot = idx
+	if cv.comp.slashHotSig != nil {
+		cv.comp.slashHotSig.Set(idx)
+	}
+}
+
+// chatSlashInputRanges 在斜杠命令回填或输入完整 /cmd 后，为开头的 /命令 前缀叠上柔和胶囊高亮，与后续参数清晰区分。
+// 排除绝对路径（/Users/...）、双斜杠（//）以及按 Esc 取消补全的残缺前缀（/hel）。
+func (a *app) chatSlashInputRanges(c *ui.Context, termID string, cv *sessionCardView, text string) []ui.TextRange {
+	if !strings.HasPrefix(text, "/") {
+		return nil
+	}
+	endByte := strings.IndexAny(text, " \t\n\r")
+	hasSep := endByte >= 0
+	cmd := text
+	if hasSep {
+		cmd = text[:endByte]
+	}
+	if len(cmd) <= 1 || strings.Contains(cmd[1:], "/") {
+		return nil
+	}
+	known, warn := a.chatSlashLookup(c, termID, cv, cmd)
+	if !known && !hasSep {
+		return nil
+	}
+	t, p := curPalette()
+	fg, bg := t.Accent, p.tint
+	if warn {
+		fg, bg = p.honey, soft(t, p.honey)
+	}
+	return []ui.TextRange{{
+		Start:      0,
+		End:        utf8.RuneCountInString(cmd),
+		Color:      fg,
+		Weight:     style.Weight(fwMedium),
+		Background: bg,
+		Radius:     rSmall,
+		PaddingX:   4,
+		Font:       monoFont,
+	}}
+}
+
+// chatSlashFloatingOverlay 用 ui.AttachTo 将斜杠补全浮层直接锚定在输入框卡片正上方，
+// 仅在输入框获焦且无其他浮层/灯箱打开时挂载；KeepFocus 防止点选失焦，hot 独立信号避免上下切换重建 ScrollView。
+func (a *app) chatSlashFloatingOverlay(c *ui.Context, anchor ui.Element, termID string, cv *sessionCardView) {
+	hotSig := cv.ensureSlashHotSig()
 	type slashKey struct {
 		active   bool
+		focused  bool
 		text     string
-		hot      int
 		skipText string
 		skills   int
 		theme    *ui.Theme
 		locale   string
 	}
 	ui.DynamicOn(func() slashKey {
+		a.sigs.track()
 		a.sigs.cardViewSig().Get()
 		cv.compSig.Get()
+		if cv.findOpenSig != nil {
+			cv.findOpenSig.Get()
+		}
+		if cv.termPeekOpenSig != nil {
+			cv.termPeekOpenSig.Get()
+		}
+		if cv.comp.popSig != nil {
+			cv.comp.popSig.Get()
+		}
 		txt := ""
 		if cv.comp.textSig != nil {
 			txt = cv.comp.textSig.Get()
 		}
+		focused := cv.comp.inputFocused || (cv.comp.inputEl != nil && cv.comp.inputEl.Valid() && cv.comp.inputEl.Focused())
+		blocked := cv.termPeekOpen || cv.findOpen || cv.lightbox.open || cv.comp.openPop != chatPopNone || a.linkCard != nil
 		return slashKey{
-			active:   cv.usingChatStore(),
+			active:   cv.usingChatStore() && !blocked,
+			focused:  focused,
 			text:     txt,
-			hot:      cv.comp.slashHot,
 			skipText: cv.comp.slashSkipText,
 			skills:   len(cv.comp.skills),
 			theme:    currentTheme(c),
 			locale:   c.Locale(),
 		}
 	}, func(k slashKey) {
-		if !k.active {
+		if !k.active || !k.focused {
+			cv.comp.slashAnimated = false
 			return
 		}
 		items := a.chatSlashItems(c, termID, cv, k.text)
 		if len(items) == 0 {
+			cv.comp.slashAnimated = false
 			return
 		}
-		hot := min(max(k.hot, 0), len(items)-1)
+		if cv.comp.slashHot >= len(items) {
+			cv.setSlashHot(0)
+		}
 		_, p := curPalette()
-		ui.Box().Key("chat-slash-overlay").Style(
-			style.Position(style.Absolute),
-			style.Bottom(8),
-			style.Left(0),
-			style.Right(0),
-			style.Align(style.Center),
-			style.Padding(0, 24),
-		).PassThrough(true).Children(func() {
-			pop := ui.Column().Key("chat-slash-popover").KeepFocus().Style(
-				style.Width(style.Fill),
-				style.MaxWidth(a.transcriptWidth()),
+		dismiss := func() {
+			cv.comp.slashSkipText = k.text
+			cv.comp.slashAnimated = false
+			cv.bumpComp()
+		}
+		ui.AttachTo(anchor, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: 6, MatchWidth: true}, func(panel ui.Element) {
+			panel.Key("chat-slash-popover").KeepFocus().Role(ui.RolePopup).Style(
 				style.Padding(6),
 				style.Gap(2),
-				style.Radius(rCard),
-				style.Background(p.raised),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
+				style.Cursor(style.CursorDefault),
 			)
-			elevFloat(pop)
-			pop.Children(func() {
+			floatingOnce(panel, &cv.comp.slashAnimated)
+			panel.OnPressOutside(dismiss)
+			panel.OverlayShortcut(0, ui.KeyEscape, dismiss)
+			panel.OnShortcut(0, ui.KeyEscape, dismiss)
+			panel.Children(func() {
 				ui.Row().Style(style.Padding(2, 8), style.Align(style.Center)).Children(func() {
 					smallText(L().ChatSlashTitle(), p.faint, style.FontWeight(style.Weight(fwMedium)))
 				})
 				ui.ScrollView().Style(style.MaxHeight(220)).Children(func() {
 					ui.Column().Style(style.Gap(2)).Children(func() {
 						for i, it := range items {
+							idx := i
 							item := it
-							bg := style.Transparent
-							if i == hot {
-								bg = p.wash
-							}
 							row := ui.Row().Key("slash-item-"+item.Name).KeepFocus().Style(
 								style.Padding(6, 8),
 								style.Gap(8),
 								style.Radius(rRow),
 								style.Align(style.Center),
-								style.Background(bg),
+								style.Background(func() style.Color {
+									if hotSig.Get() == idx {
+										return p.wash
+									}
+									return style.Transparent
+								}),
 								style.Hover(style.Background(p.wash)),
 								hoverColorTransition,
 							).Role(ui.RoleButton).Label(item.Name)
+							ui.Watch(hotSig.Get, func(_, cur int) {
+								if cur == idx && row.Valid() {
+									row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+								}
+							})
 							row.Children(func() {
 								nameCol := style.Palette.Text
 								if item.Warn {
@@ -1137,6 +1270,142 @@ func (a *app) pasteChatComposerImage(termID string, cv *sessionCardView, png []b
 	}()
 }
 
+// matchCopiedClipboardFiles 判断剪贴板是否包含从访达、飞书截图/录屏等复制的本地文件；
+// 仅当文本为空，或文本逐行仅为这些文件的文件名/完整路径/file URI 时才返回文件列表，
+// 避免在编辑器或文档里连带复制了一段正文时误把正文当文件吞掉。
+func matchCopiedClipboardFiles(text string) []string {
+	paths, err := chatClipboardReadFiles()
+	if err != nil || len(paths) == 0 {
+		return nil
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return paths
+	}
+	lines := strings.FieldsFunc(trimmed, func(r rune) bool { return r == '\n' || r == '\r' })
+	if len(lines) != len(paths) {
+		return nil
+	}
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		p := paths[i]
+		if line == filepath.Base(p) || line == p || line == shellQuote(p) || line == shellEscape(p) {
+			continue
+		}
+		if strings.HasPrefix(line, "file://") {
+			if u, uerr := url.Parse(line); uerr == nil && u.Path == p {
+				continue
+			}
+		}
+		return nil
+	}
+	return paths
+}
+
+// filterValidChatAttachmentPaths 校验本地文件路径（仅收普通文件；远端模式限制单文件大小），返回有效路径与首个错误提示。
+func filterValidChatAttachmentPaths(paths []string, remote bool, m locales.Messages) (valid []string, errText string) {
+	for _, p := range paths {
+		fi, statErr := os.Stat(p)
+		if statErr != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if remote && fi.Size() > files.MaxSize {
+			if errText == "" {
+				errText = m.AppPasteFileError(errtext.Text(rpc.Errorf(rpc.CodeBadRequest, "file exceeds the maximum size of %d bytes", files.MaxSize)))
+			}
+			continue
+		}
+		valid = append(valid, p)
+	}
+	return valid, errText
+}
+
+// attachChatComposerPaths 将本地文件列表（粘贴、拖拽或文件选择）加入会话输入框附件栏。
+// 返回 true 表示已接管处理（新增了附件、命中去重或给出了容量/上限错误）。
+func (a *app) attachChatComposerPaths(termID string, cv *sessionCardView, paths []string) bool {
+	if a == nil || cv == nil || len(paths) == 0 {
+		return false
+	}
+	r := a.request()
+	if !r.mayWrite() || !r.current() || a.cardViews[termID] != cv || cv.mounted <= 0 || !a.isCardMode(termID) {
+		return false
+	}
+	m := appL()
+	remote := r.client != nil && r.client.Remote
+	valid, errText := filterValidChatAttachmentPaths(paths, remote, m)
+	return a.applyChatAttachmentPaths(r, termID, cv, valid, errText, remote, m)
+}
+
+func (a *app) applyChatAttachmentPaths(r appRequest, termID string, cv *sessionCardView, paths []string, errText string, remote bool, m locales.Messages) bool {
+	if errText != "" {
+		cv.comp.err = errText
+	}
+	if len(paths) == 0 {
+		if errText != "" {
+			cv.bumpComp()
+			return true
+		}
+		return false
+	}
+	next := slices.Clone(cv.comp.atts)
+	type thumbJob struct {
+		id   string
+		path string
+	}
+	var jobs []thumbJob
+	for _, p := range paths {
+		if slices.ContainsFunc(next, func(it chatAttachment) bool { return it.Path == p }) {
+			continue
+		}
+		if len(next) >= maxChatAttachments {
+			cv.comp.err = m.DiscTooManyAttachments(maxChatAttachments)
+			break
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		isImg := ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp"
+		attID := fmt.Sprintf("att-%d-%d", time.Now().UnixNano(), len(next))
+		next = append(next, chatAttachment{
+			ID:         attID,
+			Path:       p,
+			Name:       filepath.Base(p),
+			IsImage:    isImg,
+			OwnedLocal: false,
+			OnTarget:   !remote,
+		})
+		if isImg {
+			jobs = append(jobs, thumbJob{id: attID, path: p})
+		}
+	}
+	cv.comp.atts = next
+	cv.bumpComp()
+
+	// 仅对截断后保留的新增图片启动受限并发的后台缩略图解码。
+	for _, job := range jobs {
+		j := job
+		go func() {
+			chatThumbSem <- struct{}{}
+			bm := decodeChatAttachmentThumbFile(j.path)
+			<-chatThumbSem
+			if bm == nil {
+				return
+			}
+			a.updateScoped(nil, func() {
+				if !r.current() || a.cardViews[termID] != cv {
+					return
+				}
+				for i := range cv.comp.atts {
+					if cv.comp.atts[i].ID == j.id {
+						cv.comp.atts[i].Thumb = bm
+						cv.bumpComp()
+						break
+					}
+				}
+			})
+		}()
+	}
+	return true
+}
+
 func (a *app) pickChatAttachments(termID string, cv *sessionCardView) {
 	m := appL()
 	r := a.request()
@@ -1151,89 +1420,13 @@ func (a *app) pickChatAttachments(termID string, cv *sessionCardView) {
 			return nil
 		}
 		var valid []string
-		for _, p := range paths {
-			fi, statErr := os.Stat(p)
-			if statErr != nil || !fi.Mode().IsRegular() {
-				continue
-			}
-			if remote && fi.Size() > files.MaxSize {
-				if errText == "" {
-					errText = m.AppPasteFileError(errtext.Text(rpc.Errorf(rpc.CodeBadRequest, "file exceeds the maximum size of %d bytes", files.MaxSize)))
-				}
-				continue
-			}
-			valid = append(valid, p)
-		}
+		valid, errText = filterValidChatAttachmentPaths(paths, remote, m)
 		return valid
 	}, func(paths []string) {
 		if !r.current() || a.cardViews[termID] != cv || cv.mounted <= 0 || !a.request().canWrite() {
 			return
 		}
-		if errText != "" {
-			cv.comp.err = errText
-		}
-		if len(paths) == 0 {
-			if errText != "" {
-				cv.bumpComp()
-			}
-			return
-		}
-		next := slices.Clone(cv.comp.atts)
-		type thumbJob struct {
-			id   string
-			path string
-		}
-		var jobs []thumbJob
-		for _, p := range paths {
-			if slices.ContainsFunc(next, func(it chatAttachment) bool { return it.Path == p }) {
-				continue
-			}
-			if len(next) >= maxChatAttachments {
-				cv.comp.err = m.DiscTooManyAttachments(maxChatAttachments)
-				break
-			}
-			ext := strings.ToLower(filepath.Ext(p))
-			isImg := ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp"
-			attID := fmt.Sprintf("att-%d-%d", time.Now().UnixNano(), len(next))
-			next = append(next, chatAttachment{
-				ID:         attID,
-				Path:       p,
-				Name:       filepath.Base(p),
-				IsImage:    isImg,
-				OwnedLocal: false,
-				OnTarget:   !remote,
-			})
-			if isImg {
-				jobs = append(jobs, thumbJob{id: attID, path: p})
-			}
-		}
-		cv.comp.atts = next
-		cv.bumpComp()
-
-		// 仅对截断后保留的新增图片启动受限并发的后台缩略图解码。
-		for _, job := range jobs {
-			j := job
-			go func() {
-				chatThumbSem <- struct{}{}
-				bm := decodeChatAttachmentThumbFile(j.path)
-				<-chatThumbSem
-				if bm == nil {
-					return
-				}
-				a.updateScoped(nil, func() {
-					if !r.current() || a.cardViews[termID] != cv {
-						return
-					}
-					for i := range cv.comp.atts {
-						if cv.comp.atts[i].ID == j.id {
-							cv.comp.atts[i].Thumb = bm
-							cv.bumpComp()
-							break
-						}
-					}
-				})
-			}()
-		}
+		a.applyChatAttachmentPaths(r, termID, cv, paths, errText, remote, m)
 	})
 }
 
@@ -1569,6 +1762,7 @@ func (a *app) stopChatGeneration(termID string, cv *sessionCardView) {
 	}
 	cv.comp.stopping = true
 	cv.bumpComp()
+	a.markCardViewDirty()
 	st := cv.store.State()
 	expectedSID := st.SessionID
 	ag := st.Agent
@@ -1595,6 +1789,7 @@ func (a *app) stopChatGeneration(termID string, cv *sessionCardView) {
 				cv.comp.err = errtext.Text(err)
 			}
 			cv.bumpComp()
+			a.markCardViewDirty()
 		})
 	}()
 }

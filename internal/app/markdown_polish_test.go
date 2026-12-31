@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/history"
+	"posse/internal/mermaid/diagram"
 	"posse/locales"
 )
 
@@ -74,11 +75,16 @@ func TestMarkdownFileLinkUnifiedOptionBAndIntactInlineCodeSearch(t *testing.T) {
 
 	th := posseTheme(true)
 	v := mdView{
-		words:        []string{"design"},
-		size:         14,
-		theme:        th,
-		fileLink:     func(string) func() { return func() {} },
-		codeFileLink: func(string) (string, func()) { return goPath, func() {} },
+		words:    []string{"design"},
+		size:     14,
+		theme:    th,
+		fileLink: func(string) func() { return func() {} },
+		codeFileLink: func(raw string) (string, func()) {
+			if raw == "internal/app/sample.go" {
+				return goPath, func() {}
+			}
+			return "", nil
+		},
 	}
 	var explicitSpan, codeFileSpan ui.Span
 	var inlineCodeSpans []ui.Span
@@ -95,22 +101,53 @@ func TestMarkdownFileLinkUnifiedOptionBAndIntactInlineCodeSearch(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// 方案 B：显式文件链接与反引号真实路径统一为无底色等宽蓝字。
+	// 可点击文件链接统一带轻底色芯片与等宽蓝字；不可点击普通行内代码去底色。
 	p := colors(th)
 	r1 := mygostyle.Resolve(explicitSpan.Style)
 	r2 := mygostyle.Resolve(codeFileSpan.Style)
+	rInline := mygostyle.Resolve(inlineCodeSpans[0].Style)
 	if r1.Font() != monoFont || r2.Font() != monoFont {
 		t.Fatalf("both file links should use monoFont, got explicit=%q codeFile=%q", r1.Font(), r2.Font())
 	}
 	if r1.TextColor() != p.sky || r2.TextColor() != p.sky {
 		t.Fatalf("both file links should use p.sky, got explicit=%+v codeFile=%+v want=%+v", r1.TextColor(), r2.TextColor(), p.sky)
 	}
-	if r1.Background().IsSet() || r2.Background().IsSet() {
-		t.Fatalf("option B file links must not paint background capsule: explicit=%+v codeFile=%+v", r1.Background(), r2.Background())
+	if r1.Background() != p.inlineCodeBg || r2.Background() != p.inlineCodeBg {
+		t.Fatalf("clickable file links must paint subtle background chip: explicit=%+v codeFile=%+v want=%+v", r1.Background(), r2.Background(), p.inlineCodeBg)
 	}
-	// 行内代码搜索高亮走 TextHighlight 叠画，不再把单个胶囊拆成 3 个带 Padding/Radius 的分片。
+	if rInline.Background().IsSet() {
+		t.Fatalf("plain inline code must not paint background capsule: got %+v", rInline.Background())
+	}
+	// 行内代码搜索高亮走 TextHighlight 叠画，保持单段不拆片。
 	if len(inlineCodeSpans) != 1 || inlineCodeSpans[0].Text != "macos-design-guidelines" {
 		t.Fatalf("inline code span should stay intact without splitting: got %+v", inlineCodeSpans)
+	}
+
+	// docFind（⌘F）必须统计并高亮可点击文件芯片内的命中，不能跳过 mdLinkFile / mdLinkCodeFile。
+	df := &docFind{open: true, query: "sample"}
+	vFind := mdView{
+		find:     df,
+		words:    df.words(),
+		size:     14,
+		theme:    th,
+		fileLink: func(string) func() { return func() {} },
+		codeFileLink: func(raw string) (string, func()) {
+			if raw == "internal/app/sample.go" {
+				return goPath, func() {}
+			}
+			return "", nil
+		},
+	}
+	ttFind := newTester(func() {
+		df.total = 0
+		bs := parseMarkdown("核对 [sample.go](" + goPath + ") 与 `internal/app/sample.go`。")
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(16)).Children(func() {
+			vFind.page(bs)
+		})
+	}, 760, 160)
+	ttFind.Frame()
+	if df.total != 2 {
+		t.Fatalf("docFind inside file chips counted %d matches, want 2", df.total)
 	}
 }
 
@@ -398,4 +435,94 @@ func TestChatPolishOffscreenVisualVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = history.Session{}
+}
+
+func TestMDMermaidPreviewZoomRepaintsHighZoomAndCleanClose(t *testing.T) {
+	a := previewApp(t)
+	code := "flowchart LR\n  A[Start Node] -->|fast| B[End Node]"
+	var orig *diagram.Diagram
+
+	tt := newTester(func() {
+		a.bindWindowCtx(ui.Current())
+		a.runPending()
+		if orig == nil {
+			orig = diagram.Render(code, mermaidStyle(currentTheme(ui.Current())))
+		}
+		a.build()
+	}, 1200, 760)
+	settle(tt)
+
+	if orig == nil || orig.Err != "" {
+		t.Fatalf("failed to render test mermaid diagram: orig=%+v", orig)
+	}
+	revBefore := a.sigs.rev.Peek()
+	a.openMDMermaidPreview(code, orig)
+	settle(tt)
+
+	if !a.mdPreview.open || a.mdPreview.diagram == nil {
+		t.Fatalf("mermaid preview modal did not open: %+v", a.mdPreview)
+	}
+	if a.mdPreview.diagram == orig {
+		t.Fatal("openMDMermaidPreview must clone diagram view to avoid thrashing inline chat diagram cache")
+	}
+	if !tt.HasText("100%") {
+		t.Fatalf("expected 100%% zoom badge, texts=%v", tt.Texts())
+	}
+
+	snap100 := append([]byte(nil), tt.Image().Pix...)
+	m := locales.In("zh-Hans")
+
+	// 点击放大（+）后不仅百分比变成 125%，画布像素必须真实重绘变化。
+	if err := tt.Click(m.ImagesZoomIn()); err != nil {
+		t.Fatalf("click zoom in: %v", err)
+	}
+	settle(tt)
+	if !tt.HasText("125%") {
+		t.Fatalf("expected 125%% after zoom in, texts=%v", tt.Texts())
+	}
+	if bytes.Equal(snap100, tt.Image().Pix) {
+		t.Fatal("mermaid canvas pixels did not change after clicking zoom in")
+	}
+
+	// 连续放大到 > 300% 验证超过 4096 物理像素上限时仍正常绘制不消失。
+	for range 5 {
+		if err := tt.Click(m.ImagesZoomIn()); err != nil {
+			t.Fatalf("click zoom in repeat: %v", err)
+		}
+		settle(tt)
+	}
+	highImg := tt.Image()
+	bg := highImg.RGBAAt(120, 120)
+	nonBg := 0
+	for y := 200; y < 560; y += 4 {
+		for x := 200; x < 1000; x += 4 {
+			if highImg.RGBAAt(x, y) != bg {
+				nonBg++
+			}
+		}
+	}
+	if nonBg < 50 {
+		t.Fatalf("mermaid diagram disappeared at high zoom (%.0f%%): nonBg=%d", a.mdPreview.zoom*100, nonBg)
+	}
+
+	// 点击重置恢复 100% 且像素恢复一致。
+	if err := tt.Click(m.ImagesZoomReset()); err != nil {
+		t.Fatalf("click zoom reset: %v", err)
+	}
+	settle(tt)
+	if !tt.HasText("100%") {
+		t.Fatalf("expected 100%% after zoom reset, texts=%v", tt.Texts())
+	}
+
+	// 点击关闭干净卸载浮层，不推进全局 rev。
+	if err := tt.Click(m.CommonClose()); err != nil {
+		t.Fatalf("click close: %v", err)
+	}
+	settle(tt)
+	if a.mdPreview.open || a.mdPreview.diagram != nil {
+		t.Fatalf("mermaid preview modal did not close cleanly: open=%v diagram=%v", a.mdPreview.open, a.mdPreview.diagram != nil)
+	}
+	if revAfter := a.sigs.rev.Peek(); revAfter != revBefore {
+		t.Fatalf("mermaid preview zoom/close bumped global rev (%d -> %d)", revBefore, revAfter)
+	}
 }

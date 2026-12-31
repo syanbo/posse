@@ -483,8 +483,9 @@ func (a claudeAttachment) humanPrompt() json.RawMessage {
 }
 
 var (
-	claudeCommandName = regexp.MustCompile(`(?s)<command-name>(.*?)</command-name>`)
-	claudeCommandArgs = regexp.MustCompile(`(?s)<command-args>(.*?)</command-args>`)
+	claudeCommandName   = regexp.MustCompile(`(?s)<command-name>(.*?)</command-name>`)
+	claudeCommandArgs   = regexp.MustCompile(`(?s)<command-args>(.*?)</command-args>`)
+	claudePastedContent = regexp.MustCompile(`(?s)<pasted_content(?:\s+[^>]*)?>\r?\n?(.*?)\r?\n?</pasted_content(?:\s+[^>]*)?>`)
 )
 
 // claudeTypes 是 claudeParser.line 会处理的记录类型。
@@ -621,6 +622,9 @@ func claudeUserText(st *fileState, s string) string {
 		return ""
 	case strings.HasPrefix(t, "<bash-input>"):
 		t = "! " + strings.TrimSuffix(strings.TrimPrefix(t, "<bash-input>"), "</bash-input>")
+	}
+	if strings.Contains(t, "<pasted_content") {
+		t = claudePastedContent.ReplaceAllString(t, "$1")
 	}
 	return userText(st, t)
 }

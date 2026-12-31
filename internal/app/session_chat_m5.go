@@ -778,23 +778,29 @@ func splitTrailingColonLine(s string) (string, int) {
 	return head, n1
 }
 
-func (a *app) localChatFileExists(absPath string) bool {
+func (a *app) localChatPathInfo(absPath string) (exists, isDir bool) {
 	if absPath == "" || a.remoteHost() {
-		return false
+		return false, false
 	}
 	if c, ok := a.chatFileChecks[absPath]; ok && time.Since(c.at) < linkCheckTTL {
-		return c.ok
+		return c.ok, c.isDir
 	}
 	fi, err := os.Stat(absPath)
-	ok := err == nil && !fi.IsDir()
+	ok := err == nil
+	dir := err == nil && fi.IsDir()
 	if a.chatFileChecks == nil || len(a.chatFileChecks) > 512 {
 		a.chatFileChecks = map[string]linkCheck{}
 	}
-	a.chatFileChecks[absPath] = linkCheck{ok: ok, at: time.Now()}
-	return ok
+	a.chatFileChecks[absPath] = linkCheck{ok: ok, isDir: dir, at: time.Now()}
+	return ok, dir
 }
 
-// looksLikeChatCodeFilePath 判断反引号里的片段是否像本地文件路径，先在内存里过滤掉命令、ID 和普通标识符，避免无谓 stat。
+func (a *app) localChatFileExists(absPath string) bool {
+	ok, isDir := a.localChatPathInfo(absPath)
+	return ok && !isDir
+}
+
+// looksLikeChatCodeFilePath 判断反引号里的片段是否像本地文件或目录路径，先在内存里过滤掉命令、ID 和普通标识符，避免无谓 stat。
 func looksLikeChatCodeFilePath(raw string) bool {
 	s := strings.TrimSpace(raw)
 	if s == "" || len(s) > 260 || strings.HasPrefix(s, "-") || strings.Contains(s, "://") {
@@ -804,7 +810,7 @@ func looksLikeChatCodeFilePath(raw string) bool {
 		return false
 	}
 	relOrAbs, _, ok := parseChatFileLinkTarget(s)
-	if !ok || relOrAbs == "" || relOrAbs == "." || relOrAbs == ".." {
+	if !ok || relOrAbs == "" || relOrAbs == "." || relOrAbs == ".." || relOrAbs == "/" {
 		return false
 	}
 	if strings.ContainsAny(relOrAbs, "/\\") {
@@ -816,6 +822,83 @@ func looksLikeChatCodeFilePath(raw string) bool {
 	}
 	ext := filepath.Ext(base)
 	return ext != "" && ext != base
+}
+
+func chatCardClickPos(cv *sessionCardView) linkClickPos {
+	if cv == nil || !cv.paneEl.Valid() {
+		return linkClickPos{}
+	}
+	pt, ok := cv.paneEl.Pointer()
+	if !ok {
+		return linkClickPos{}
+	}
+	b := cv.paneEl.Bounds()
+	x, y := pt.X, pt.Y
+	if b.W > 0 {
+		x = max(0, min(x, b.W))
+	}
+	if b.H > 0 {
+		y = max(0, min(y, b.H))
+	}
+	return linkClickPos{x: x, y: y, ok: true}
+}
+
+func (a *app) chatLinkActionModes() (direct, system bool) {
+	var mods ui.Modifiers
+	if ui.InWindow() {
+		mods = ui.Current().Modifiers()
+	}
+	system = mods&ui.Cmd != 0 && mods&ui.Shift != 0
+	direct = !system && (mods&ui.Cmd != 0) != a.state.LinkClickOpens
+	if a.state.LinkSwapSystem {
+		direct, system = system, direct
+	}
+	return direct, system
+}
+
+// openChatFileLink 在会话模式点击 Markdown 文件链接/路径芯片时沿用终端 A 面的 linkCard 设定：
+// 单击弹操作卡片，⌘+点击直接打开，⇧⌘+点击交给系统，并遵循 LinkClickOpens / LinkSwapSystem 设置。
+func (a *app) openChatFileLink(termID string, cv *sessionCardView, absPath string, line int) {
+	if termID == "" || cv == nil || !cv.paneEl.Valid() {
+		a.openChangedChatFileFor(termID, cv, absPath, line)
+		return
+	}
+	ws, _ := a.findTerminal(termID)
+	direct, system := a.chatLinkActionModes()
+	a.openResolvedLink(ws, termID, absPath, line, direct, system, chatCardClickPos(cv))
+}
+
+// chatMarkdownWebLinkFor 在会话模式点击 Markdown 网页链接时沿用终端 A 面的 linkCard 设定。
+func (a *app) chatMarkdownWebLinkFor(termID string, cv *sessionCardView) func(string) {
+	if termID == "" || cv == nil {
+		return nil
+	}
+	return func(rawURL string) {
+		if !cv.paneEl.Valid() {
+			if c := a.uiContext(); c != nil {
+				c.OpenURL(rawURL)
+			}
+			return
+		}
+		ws, _ := a.findTerminal(termID)
+		direct, system := a.chatLinkActionModes()
+		clickPos := chatCardClickPos(cv)
+		switch {
+		case system:
+			if c := a.uiContext(); c != nil {
+				c.OpenURL(rawURL)
+			}
+		case !direct:
+			a.linkCard = &linkCard{url: rawURL, ws: ws, term: termID, x: clickPos.x, y: clickPos.y, placed: clickPos.ok}
+			a.markDirty()
+		case isWebURL(rawURL) && ws != nil:
+			a.openWebFrom(ws, rawURL, termID)
+		default:
+			if c := a.uiContext(); c != nil {
+				c.OpenURL(rawURL)
+			}
+		}
+	}
 }
 
 func (a *app) chatMarkdownFileLink(termID string) func(string) func() {
@@ -832,17 +915,19 @@ func (a *app) chatMarkdownFileLinkFor(termID string, cv *sessionCardView) func(s
 		if abs == "" {
 			return nil
 		}
-		if !a.remoteHost() && !a.localChatFileExists(abs) {
-			return nil
+		if !a.remoteHost() {
+			if exists, _ := a.localChatPathInfo(abs); !exists {
+				return nil
+			}
 		}
 		return func() {
-			a.openChangedChatFileFor(termID, cv, abs, line)
+			a.openChatFileLink(termID, cv, abs, line)
 		}
 	}
 }
 
-// chatMarkdownCodeFileLinkFor 识别反引号中的本机真实文件路径（覆盖 Claude Code / Codex / Grok 的纯路径引用），
-// 远端主机不发起额外 stat RPC，仅保留显式 Markdown 链接。
+// chatMarkdownCodeFileLinkFor 识别反引号中的本机真实文件与目录路径（覆盖纯路径与命令内嵌路径如 go vet ./internal/app/...），
+// 命中目录时在返回路径末尾补 "/" 以便渲染文件夹图标；远端主机不发起额外 stat RPC。
 func (a *app) chatMarkdownCodeFileLinkFor(termID string, cv *sessionCardView) func(string) (string, func()) {
 	if a.remoteHost() {
 		return nil
@@ -856,12 +941,38 @@ func (a *app) chatMarkdownCodeFileLinkFor(termID string, cv *sessionCardView) fu
 			return "", nil
 		}
 		abs := a.resolveChatFilePathFor(termID, cv, relOrAbs)
-		if abs == "" || !a.localChatFileExists(abs) {
+		if abs == "" {
 			return "", nil
 		}
-		return abs, func() {
-			a.openChangedChatFileFor(termID, cv, abs, line)
+		exists, isDir := a.localChatPathInfo(abs)
+		if !exists {
+			return "", nil
 		}
+		iconPath := abs
+		if isDir && !strings.HasSuffix(iconPath, "/") {
+			iconPath += "/"
+		}
+		return iconPath, func() {
+			a.openChatFileLink(termID, cv, abs, line)
+		}
+	}
+}
+
+func (a *app) chatMarkdownPathIsDirFor(termID string, cv *sessionCardView) func(string) bool {
+	if a.remoteHost() {
+		return nil
+	}
+	return func(target string) bool {
+		relOrAbs, _, ok := parseChatFileLinkTarget(target)
+		if !ok {
+			return false
+		}
+		abs := a.resolveChatFilePathFor(termID, cv, relOrAbs)
+		if abs == "" {
+			return false
+		}
+		_, isDir := a.localChatPathInfo(abs)
+		return isDir
 	}
 }
 

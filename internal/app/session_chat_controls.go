@@ -1285,7 +1285,7 @@ func (a *app) chatContextControl(c *ui.Context, termID string, cv *sessionCardVi
 		).Role(ui.RoleButton).Label(tip).Tooltip(tip)
 		pressable(btn)
 		btn.Children(func() {
-			styledIcon(iconGauge, fsSmall, ink)
+			chatContextGaugeIcon(iconSize, k.ctxPct, k.hasPct, k.open, p)
 			if k.ctxKnown && k.ctxUsed > 0 {
 				smallText(formatTokenUpper(k.ctxUsed), ink, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true))
 			}
@@ -1303,6 +1303,123 @@ func (a *app) chatContextControl(c *ui.Context, termID string, cv *sessionCardVi
 			a.mountChatContextPopover(c, btn, termID, cv)
 		})
 	})
+}
+
+// chatContextGaugeIcon 基于 iconGauge（228.5° 开环表盘）按真实百分比自绘实时指针与极淡扫影，
+// 常态低饱和不抢眼，≥75% 转 honey、≥90% 转 danger，与 ctxUsageInk 阈值保持同源。
+func chatContextGaugeIcon(size float32, pct int, hasPct, active bool, pal palette) ui.Element {
+	const (
+		gaugeStartDeg = 155.75
+		gaugeSweepDeg = 228.5
+		gaugeCenterY  = 13.0
+		gaugePivotY   = 13.5
+		gaugeOffsetY  = 1.4
+		gaugeRadius   = 8.5
+		gaugeNeedleR  = 5.7
+		gaugePivotR   = 1.55
+	)
+	return ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		k := min(r.W, r.H) / 24
+		if k <= 0 {
+			return
+		}
+		cx := r.X + r.W/2
+		cy := r.Y + (gaugeCenterY+gaugeOffsetY)*k
+		pivotY := r.Y + (gaugePivotY+gaugeOffsetY)*k
+		rad := gaugeRadius * k
+		strokeW := 1.75 * k
+
+		th := p.Theme()
+		trackCol, sweepCol, wedgeCol, needleCol := ctxGaugeColors(th, pal, pct, hasPct, active)
+
+		if !hasPct {
+			// 无窗口百分比时退回静止中性表盘（指针停在右上 45°），不画扫影进度弧。
+			var track ui.Path
+			appendCircularArc(&track, cx, cy, rad, gaugeStartDeg, gaugeStartDeg+gaugeSweepDeg, false)
+			track.Cap(ui.RoundCap)
+			p.StrokePath(&track, strokeW, trackCol)
+
+			ang := -45.0 * math.Pi / 180.0
+			var needle ui.Path
+			needle.MoveTo(cx, pivotY)
+			needle.LineTo(cx+float32(math.Cos(ang))*gaugeNeedleR*k, pivotY+float32(math.Sin(ang))*gaugeNeedleR*k)
+			needle.Cap(ui.RoundCap)
+			p.StrokePath(&needle, strokeW, needleCol)
+
+			var dot ui.Path
+			dot.Circle(cx, pivotY, gaugePivotR*k)
+			p.FillPath(&dot, needleCol)
+			return
+		}
+
+		clamped := min(max(pct, 0), 100)
+		endDeg := gaugeStartDeg + gaugeSweepDeg*float64(clamped)/100.0
+
+		// 1. 极淡内侧扇面扫影（方案 B）
+		if clamped > 1 {
+			var wedge ui.Path
+			wedge.MoveTo(cx, pivotY)
+			appendCircularArc(&wedge, cx, cy, (gaugeRadius-0.8)*k, gaugeStartDeg, endDeg, true)
+			wedge.Close()
+			p.FillPath(&wedge, wedgeCol)
+		}
+
+		// 2. 底轨全弧
+		var track ui.Path
+		appendCircularArc(&track, cx, cy, rad, gaugeStartDeg, gaugeStartDeg+gaugeSweepDeg, false)
+		track.Cap(ui.RoundCap)
+		p.StrokePath(&track, strokeW, trackCol)
+
+		// 3. 指针经过的微色进度弧
+		if clamped > 0 {
+			var swept ui.Path
+			appendCircularArc(&swept, cx, cy, rad, gaugeStartDeg, endDeg, false)
+			swept.Cap(ui.RoundCap)
+			p.StrokePath(&swept, (1.75+0.15)*k, sweepCol)
+		}
+
+		// 4. 实时百分比指针与中心轴点
+		endRad := endDeg * math.Pi / 180.0
+		var needle ui.Path
+		needle.MoveTo(cx, pivotY)
+		needle.LineTo(cx+float32(math.Cos(endRad))*gaugeNeedleR*k, pivotY+float32(math.Sin(endRad))*gaugeNeedleR*k)
+		needle.Cap(ui.RoundCap)
+		p.StrokePath(&needle, strokeW, needleCol)
+
+		var dot ui.Path
+		dot.Circle(cx, pivotY, gaugePivotR*k)
+		p.FillPath(&dot, needleCol)
+	})
+}
+
+// appendCircularArc 用分段三次贝塞尔曲线把 [startDeg, endDeg]（屏幕坐标顺时针）圆弧写入 path。
+func appendCircularArc(path *ui.Path, cx, cy, r float32, startDeg, endDeg float64, lineToStart bool) {
+	sweep := endDeg - startDeg
+	if math.Abs(sweep) <= 0.01 || r <= 0 {
+		return
+	}
+	segs := max(1, int(math.Ceil(math.Abs(sweep)/60.0)))
+	step := (sweep * math.Pi / 180.0) / float64(segs)
+	a0 := startDeg * math.Pi / 180.0
+	sx := cx + r*float32(math.Cos(a0))
+	sy := cy + r*float32(math.Sin(a0))
+	if lineToStart {
+		path.LineTo(sx, sy)
+	} else {
+		path.MoveTo(sx, sy)
+	}
+	for i := range segs {
+		t0 := a0 + float64(i)*step
+		t1 := t0 + step
+		kappa := (4.0 / 3.0) * math.Tan(step/4.0)
+		sin0, cos0 := math.Sin(t0), math.Cos(t0)
+		sin1, cos1 := math.Sin(t1), math.Cos(t1)
+		x0, y0 := float64(cx)+float64(r)*cos0, float64(cy)+float64(r)*sin0
+		x1, y1 := float64(cx)+float64(r)*cos1, float64(cy)+float64(r)*sin1
+		c1x, c1y := x0-kappa*float64(r)*sin0, y0+kappa*float64(r)*cos0
+		c2x, c2y := x1+kappa*float64(r)*sin1, y1-kappa*float64(r)*cos1
+		path.CubeTo(float32(c1x), float32(c1y), float32(c2x), float32(c2y), float32(x1), float32(y1))
+	}
 }
 
 func (a *app) mountChatContextPopover(c *ui.Context, anchor ui.Element, termID string, cv *sessionCardView) {

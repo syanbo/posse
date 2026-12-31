@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
 	"posse/internal/agent"
 	"posse/internal/client"
 	"posse/internal/history"
@@ -537,7 +540,10 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 		return tt.HasText("claude-opus-5") && tt.HasText(m.LaunchEffortHigh()) && tt.HasText(m.ChatPermAsk()) && tt.HasText("84K")
 	})
 
-	// 4. 斜杠命令补全弹层
+	// 4. 斜杠命令补全弹层（输入框需获得焦点才显示浮层）
+	if cv.comp.inputEl != nil && cv.comp.inputEl.Valid() {
+		cv.comp.inputEl.Focus()
+	}
 	cv.comp.text = "/comp"
 	cv.comp.textSig.Set("/comp")
 	cv.bumpComp()
@@ -848,5 +854,235 @@ func TestChatGrokStrReplaceAndWriteDiffAndChangedFiles(t *testing.T) {
 	inFlightModel := buildChatTranscriptModel(&chatStoreState{Agent: "grok", Messages: grokNoResultMsgs[:2]}, true)
 	if len(inFlightModel.TurnEnds) != 0 {
 		t.Fatalf("in-flight Grok StrReplace must not flush TurnEnds prematurely: %+v", inFlightModel.TurnEnds)
+	}
+}
+
+func TestSessionChatComposerPasteAndDropVideoFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Application Support", "LarkShell")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	videoPath := filepath.Join(dir, "20261231230754_rec_.mp4")
+	if err := os.WriteFile(videoPath, []byte("fake-mp4-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. matchCopiedClipboardFiles 识别空文本、裸文件名、完整路径、引号路径与 file URI，但不误吞普通正文。
+	origReadFiles := chatClipboardReadFiles
+	t.Cleanup(func() { chatClipboardReadFiles = origReadFiles })
+	chatClipboardReadFiles = func() ([]string, error) { return []string{videoPath}, nil }
+
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"empty-text", "", true},
+		{"basename-like-finder", filepath.Base(videoPath), true},
+		{"raw-full-path", videoPath, true},
+		{"single-quoted-path", shellQuote(videoPath), true},
+		{"file-uri", "file://" + videoPath, true},
+		{"normal-prose-with-stale-files", "请帮我看下这段代码逻辑", false},
+	} {
+		got := matchCopiedClipboardFiles(tc.text)
+		if (len(got) == 1 && got[0] == videoPath) != tc.want {
+			t.Fatalf("matchCopiedClipboardFiles(%s, %q) = %v, want match=%v", tc.name, tc.text, got, tc.want)
+		}
+	}
+
+	// 2. 在真实会话模式 Composer 中验证 Cmd+V 粘贴（含 Finder 附带裸文件名）与文件拖拽（DropFiles）均生成视频附件芯片。
+	ts := time.Now().UnixMilli()
+	srv := &fakeM3ChatServer{}
+	srv.pageHandler = func(p rpc.SessionChatPageParams) (rpc.SessionChatPageResult, error) {
+		return rpc.SessionChatPageResult{
+			Terminal:     p.Terminal,
+			Agent:        "claude",
+			SessionID:    "sess-video-paste",
+			Messages:     []history.ChatMessage{{ID: "m0", Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "就绪"}}, Timestamp: &ts, Offset: 10}},
+			BeforeOffset: 10,
+			EndOffset:    40,
+		}, nil
+	}
+	c := startFakeM3ChatDaemon(t, srv)
+	a := previewApp(t)
+	a.c = c
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = t.TempDir()
+	w.Terminals = []terminalInfo{{
+		ID: "t1", WorkspaceID: w.ID, Agent: "claude", Title: "Claude", Running: true,
+		AgentState: &agentState{Status: agent.StatusIdle, SessionID: "sess-video-paste"},
+	}}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = "t1"
+	recTerminal(t, a)
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1200, 820)
+	settle(tt)
+
+	a.setCardMode("t1", true)
+	waitCard(t, a, tt, "video paste chat view loaded", func() bool {
+		_, hasSend := tt.Find(locales.In("zh-Hans").ChatComposerSend())
+		return tt.HasText("就绪") && hasSend
+	})
+	cv := a.cardViews["t1"]
+
+	// 模拟系统剪贴板文本为裸文件名 + ReadFiles 返回 .mp4 路径，触发 Cmd+V 粘贴到输入框。
+	tt.SetClipboard(filepath.Base(videoPath))
+	if cv.comp.inputEl == nil || !cv.comp.inputEl.Valid() {
+		t.Fatal("expected mounted chat composer input")
+	}
+	cv.comp.inputEl.Focus()
+	tt.Key(ui.Cmd, ui.KeyV)
+	settle(tt)
+
+	if len(cv.comp.atts) != 1 || cv.comp.atts[0].Path != videoPath || cv.comp.atts[0].IsImage {
+		t.Fatalf("Cmd+V video paste atts = %+v, want single non-image video %q", cv.comp.atts, videoPath)
+	}
+	if cv.comp.text != "" {
+		t.Fatalf("Cmd+V video paste leaked bare filename into input text: %q", cv.comp.text)
+	}
+	if !tt.HasText(filepath.Base(videoPath)) {
+		t.Fatalf("composer tray missing video attachment chip %q, texts=%v", filepath.Base(videoPath), tt.Texts())
+	}
+
+	// 验证发送载荷对含空格的视频路径做完整单引号转义。
+	payload := buildChatPayload("排查 2 个问题", cv.comp.atts, []string{cv.comp.atts[0].Path}, true)
+	wantPayload := shellQuote(videoPath) + "\n排查 2 个问题"
+	if payload != wantPayload {
+		t.Fatalf("video payload = %q, want %q", payload, wantPayload)
+	}
+
+	// 验证拖入另一个 .mp4 文件到会话卡片区域也会自动加入附件栏。
+	videoPath2 := filepath.Join(dir, "second rec.mp4")
+	if err := os.WriteFile(videoPath2, []byte("fake-mp4-2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tt.DropFiles(ui.Point{X: 600, Y: 400}, videoPath2)
+	settle(tt)
+	if len(cv.comp.atts) != 2 || cv.comp.atts[1].Path != videoPath2 {
+		t.Fatalf("OnFileDrop video atts = %+v, want 2 videos", cv.comp.atts)
+	}
+}
+
+func TestSessionChatSlashPopoverAnchorsAboveComposerAndHighlightsFilledCommand(t *testing.T) {
+	a, cv, _ := setupFooterControlsApp(t, "antigravity", agent.StatusWorking, &rpc.SessionChatMeta{
+		Agent:  "antigravity",
+		Status: agent.StatusWorking,
+	}, nil)
+	startedAt := time.Now().UnixMilli()
+	cv.store.set(func(st *chatStoreState) {
+		st.Tasks = rpc.SessionChatTasksState{
+			RunningCount: 2,
+			Items: []rpc.SessionChatTask{
+				{ID: "t-1", Kind: "daemon", Status: "running", Command: "npm run dev", StartedAtMs: startedAt},
+				{ID: "t-2", Kind: "daemon", Status: "running", Command: "npm run preview", StartedAtMs: startedAt},
+			},
+		}
+		st.Queue = rpc.SessionChatQueueState{
+			Items: []rpc.SessionChatQueueItem{
+				{ID: "q-1", Text: "下一条排队消息", CreatedAtMs: startedAt},
+			},
+		}
+	})
+	m := locales.In("zh-Hans")
+
+	var inputRect, popRect ui.Rect
+	var rangesPartial, rangesFilled, rangesArgs, rangesAbsPath, rangesDoubleSlash, rangesEscCancelled []ui.TextRange
+	tt := newTester(func() {
+		a.runPending()
+		a.reactive(func() {
+			c := ui.Current()
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(8)).Children(func() {
+				ui.Box().Style(style.Grow(1))
+				a.chatTasksBar(c, "t1", cv)
+				a.chatQueueTray(c, "t1", cv)
+				a.chatComposerDock(c, "t1", cv, true)
+			})
+			rangesPartial = a.chatSlashInputRanges(c, "t1", cv, "/hel")
+			rangesFilled = a.chatSlashInputRanges(c, "t1", cv, "/help")
+			rangesArgs = a.chatSlashInputRanges(c, "t1", cv, "/posse-tasks 审查代码")
+			rangesAbsPath = a.chatSlashInputRanges(c, "t1", cv, "/Users/demo/main.go 报错")
+			rangesDoubleSlash = a.chatSlashInputRanges(c, "t1", cv, "// 备注")
+			if cv.comp.slashSkipText == "/hel" {
+				rangesEscCancelled = a.chatSlashInputRanges(c, "t1", cv, "/hel")
+			}
+		})
+	}, 960, 620)
+	settle(tt)
+
+	// 1. 输入 /hel 且输入框获得焦点时打开斜杠补全，浮层必须直接贴合在输入框卡片正上方（悬浮覆盖后台任务与排队条，不被推高）。
+	if cv.comp.inputEl != nil && cv.comp.inputEl.Valid() {
+		cv.comp.inputEl.Focus()
+	}
+	cv.comp.text = "/hel"
+	cv.comp.textSig.Set("/hel")
+	cv.bumpComp()
+	settle(tt)
+
+	if !tt.HasText(m.ChatSlashTitle()) {
+		t.Fatalf("expected slash popover visible for /hel, texts=%v", tt.Texts())
+	}
+	popTitle, ok1 := tt.Find(m.ChatSlashTitle())
+	sendBtn, ok2 := tt.Find(m.ChatComposerStop())
+	tasksBadge, ok3 := tt.Find(m.ChatTasksRunningBadge(2))
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("missing expected rects: pop=%v send=%v tasks=%v", ok1, ok2, ok3)
+	}
+	inputRect = sendBtn
+	popRect = popTitle
+	// 斜杠浮层在输入框正上方贴合，应向下延伸覆盖到后台任务条附近，而不是整体被挤到后台任务条上方。
+	if popRect.Y+popRect.H < tasksBadge.Y-140 || popRect.Y >= inputRect.Y {
+		t.Fatalf("slash popover not anchored directly above composer: popTitle=%+v tasksBadge=%+v input=%+v", popRect, tasksBadge, inputRect)
+	}
+
+	// 2. 未补全的 /hel、绝对路径、双斜杠注释与 Esc 取消态均不误高亮；回填完整 /help 或带参数 /posse-tasks 时仅高亮命令前缀。
+	if len(rangesPartial) != 0 {
+		t.Fatalf("partial /hel should not highlight yet: %+v", rangesPartial)
+	}
+	if len(rangesFilled) != 1 || rangesFilled[0].Start != 0 || rangesFilled[0].End != len("/help") || !rangesFilled[0].Background.IsSet() {
+		t.Fatalf("filled /help should highlight with chip background: %+v", rangesFilled)
+	}
+	if len(rangesArgs) != 1 || rangesArgs[0].Start != 0 || rangesArgs[0].End != len("/posse-tasks") {
+		t.Fatalf("slash command with args should highlight only prefix: %+v", rangesArgs)
+	}
+	if len(rangesAbsPath) != 0 {
+		t.Fatalf("absolute path /Users/... must not highlight as slash command: %+v", rangesAbsPath)
+	}
+	if len(rangesDoubleSlash) != 0 {
+		t.Fatalf("double slash // must not highlight as slash command: %+v", rangesDoubleSlash)
+	}
+
+	// 3. 按 Esc 取消补全后，/hel 不应因为 slashSkipText 被误高亮；打开查找条或输入框失焦时浮层必须让位隐藏。
+	cv.comp.slashSkipText = "/hel"
+	cv.bumpComp()
+	settle(tt)
+	if len(rangesEscCancelled) != 0 {
+		t.Fatalf("Esc-cancelled /hel must not highlight: %+v", rangesEscCancelled)
+	}
+	cv.comp.slashSkipText = ""
+	cv.findOpen = true
+	cv.bumpComp()
+	settle(tt)
+	if tt.HasText(m.ChatSlashTitle()) {
+		t.Fatalf("slash popover should hide while findOpen is true")
+	}
+	cv.findOpen = false
+	cv.bumpComp()
+	settle(tt)
+	if !tt.HasText(m.ChatSlashTitle()) {
+		t.Fatalf("slash popover should reappear after closing findOpen while focused")
+	}
+	// 点击浮层与输入框之外的空白区：触发外部点击收起与失焦，浮层必须关闭。
+	tt.ClickAt(ui.Point{X: 20, Y: 20})
+	settle(tt)
+	if tt.HasText(m.ChatSlashTitle()) {
+		t.Fatalf("slash popover should hide after clicking outside / losing focus")
 	}
 }

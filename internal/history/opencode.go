@@ -584,15 +584,23 @@ func opencodeRowsToChatMessages(rows []opencodeMsgRow) []ChatMessage {
 				continue
 			}
 			var blocks []ChatBlock
-			if txt := strings.TrimSpace(u.Text); txt != "" {
-				blocks = append(blocks, sanitizeBlock(ChatBlock{Type: "text", Text: txt}))
-			}
+			hasFileImg := false
 			for _, f := range u.Files {
 				if strings.HasPrefix(f.Mime, "image/") {
 					p, ustr := f.localPathAndURL()
 					if p != "" || ustr != "" {
+						hasFileImg = true
 						blocks = append(blocks, sanitizeBlock(ChatBlock{Type: "image-ref", Path: p, URL: ustr}))
 					}
+				}
+			}
+			if txt := strings.TrimSpace(u.Text); txt != "" {
+				if !hasFileImg {
+					for _, b := range appendUserTextBlocks(nil, txt) {
+						blocks = append(blocks, sanitizeBlock(b))
+					}
+				} else {
+					blocks = append(blocks, sanitizeBlock(ChatBlock{Type: "text", Text: txt}))
 				}
 			}
 			if len(blocks) > 0 {

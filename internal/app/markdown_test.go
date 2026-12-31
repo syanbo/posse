@@ -388,9 +388,10 @@ func TestMarkdownTableMeasureExactParity(t *testing.T) {
 					wantMax[ci] = max(wantMax[ci], pad)
 					continue
 				}
-				w := ui.ShapeRichText(v.cellSpans(cell), attr, 0).Width
+				resolvedCell, resolvedLinks, _ := v.resolveInlineNodes(cell)
+				w := ui.ShapeRichText(v.cellSpansFor(resolvedCell, resolvedLinks), attr, 0).Width + v.cellLinksExtraWidth(resolvedLinks)
 				wantMax[ci] = max(wantMax[ci], w+pad)
-				for _, in := range cell {
+				for _, in := range resolvedCell {
 					sp := v.inlineSpan(in)
 					for _, word := range strings.Fields(in.text) {
 						var run []rune

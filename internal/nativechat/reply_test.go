@@ -156,6 +156,27 @@ func TestInputReadyIdleEmptyAndTerminalRoundReply(t *testing.T) {
 	}
 }
 
+func TestDrafterCodexTruncatesTriangleToolLinesAndDedupesKnownReply(t *testing.T) {
+	d := NewDrafter("codex")
+	screen := []string{
+		"• 我会执行一次 sleep 3，不改文件。",
+		"  ▸ Ran sleep 3",
+		"› Ask Codex to do anything",
+		"  gpt-6.3-astra · 93% left",
+	}
+	// 正文落盘前：只提取正文行，不把新版 codex-cli 的 "▸ Ran sleep 3" 拼进草稿。
+	if got, changed := d.Next(screen, 80, true); !changed || got != "我会执行一次 sleep 3，不改文件。" {
+		t.Fatalf("before Note: got=%q changed=%v", got, changed)
+	}
+	// 正文写入日志后：命中 d.known 自动清空草稿，不在底部重复渲染草稿卡。
+	d.Note([]history.ChatMessage{
+		{Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "我会执行一次 sleep 3，不改文件。"}}},
+	})
+	if got, changed := d.Next(screen, 80, true); !changed || got != "" {
+		t.Fatalf("after Note: got=%q changed=%v, want empty draft", got, changed)
+	}
+}
+
 func TestExtractAssistantTextFiltersPreToolProgressAndDetectsBackgroundTask(t *testing.T) {
 	// 复现 12-13 2418 与 12-21 2446：工具调用前输出的过程播报/英文思考不得粘在最终报告开头
 	msgs := []history.ChatMessage{

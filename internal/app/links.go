@@ -365,8 +365,9 @@ func (a *app) linkUsable(v *termView, link string) bool {
 }
 
 type linkCheck struct {
-	ok bool
-	at time.Time
+	ok    bool
+	isDir bool
+	at    time.Time
 }
 
 const linkCheckTTL = 2 * time.Second

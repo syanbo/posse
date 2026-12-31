@@ -22,10 +22,113 @@ import (
 )
 
 const (
-	chatTimelineMaxDots   = 24
-	chatTimelineMinTurns  = 2
-	chatFlashHighlightDur = 1800 * time.Millisecond
+	chatTimelineMaxDots        = 24
+	chatTimelineMinTurns       = 2
+	chatFlashHighlightDur      = 1800 * time.Millisecond
+	chatWorkingHandoffDur      = 220 * time.Millisecond
+	chatWorkingHandoffOutDur   = 150 * time.Millisecond
+	chatWorkingHandoffInShift  = float32(5)
+	chatWorkingHandoffOutShift = float32(4)
 )
+
+// chatWorkingHandoffState 追踪从末尾「正在处理」平滑衔接到首个运行中步骤组（「思考中 / 步骤摘要」）的一次性过渡动画。
+type chatWorkingHandoffState struct {
+	inlineVisible bool
+	groupID       string
+	startAt       time.Time
+	done          map[string]bool
+	stop          func()
+}
+
+func (cv *sessionCardView) stopWorkingHandoffActive() {
+	if cv == nil {
+		return
+	}
+	if cv.workingHandoff.stop != nil {
+		cv.workingHandoff.stop()
+		cv.workingHandoff.stop = nil
+	}
+	cv.workingHandoff.groupID = ""
+	cv.workingHandoff.startAt = time.Time{}
+}
+
+func (cv *sessionCardView) resetWorkingHandoff() {
+	if cv == nil {
+		return
+	}
+	cv.stopWorkingHandoffActive()
+	cv.workingHandoff.inlineVisible = false
+	cv.workingHandoff.done = nil
+}
+
+// chatInlineWorkingCoveredByStepGroup 报告末尾运行中的步骤组是否已承接纯「正在处理」态，
+// 避免在「思考了 Xs … >」正下方再叠一行重复的「正在处理」；正在停止、等待任务或后台等待时仍保留展示，
+// 实时 StatusLine 由运行中步骤组自身订阅 chatLiveSig 展示，避免触发 cardViewSig 重建列表。
+func (a *app) chatInlineWorkingCoveredByStepGroup(cv *sessionCardView, rows []cardTranscriptRow, workStatus string) bool {
+	if workStatus != agent.StatusWorking || len(rows) == 0 {
+		return false
+	}
+	last := rows[len(rows)-1]
+	if last.kind != cardRowStepGroup || !last.working {
+		return false
+	}
+	if cv != nil && cv.comp.stopping {
+		return false
+	}
+	return true
+}
+
+// chatInlineWorkingCoveredByTasksBar 报告底部可见的后台任务条是否已承接当前等待状态：
+// 当主会话处于等待任务/后台运行，或助手正文已落盘且仅有后台任务在跑时，
+// 底部任务条已展示运行中任务，不在回复正下方再叠一行重复的「正在处理」。
+func (a *app) chatInlineWorkingCoveredByTasksBar(cv *sessionCardView, rows []cardTranscriptRow, workStatus string) bool {
+	if cv == nil || !cv.usingChatStore() || cv.comp.stopping {
+		return false
+	}
+	tasks := cv.store.State().Tasks
+	if tasks.RunningCount <= 0 {
+		return false
+	}
+	if sig := chatTasksFingerprint(tasks); sig != 0 && cv.bgTasksDismissedSig == sig {
+		return false
+	}
+	switch workStatus {
+	case statusTasks, statusBackground:
+		return true
+	case agent.StatusWorking:
+		if len(rows) == 0 {
+			return false
+		}
+		last := rows[len(rows)-1]
+		return last.kind == cardRowEntry && last.role == "assistant"
+	default:
+		return false
+	}
+}
+
+func (a *app) startChatWorkingHandoff(cv *sessionCardView, groupID string) {
+	if cv == nil || groupID == "" {
+		return
+	}
+	cv.stopWorkingHandoffActive()
+	cv.workingHandoff.inlineVisible = false
+	cv.workingHandoff.groupID = groupID
+	cv.workingHandoff.startAt = time.Now()
+	if cv.workingHandoff.done == nil {
+		cv.workingHandoff.done = map[string]bool{}
+	}
+	cv.workingHandoff.done[groupID] = true
+	if c := a.uiContext(); c != nil {
+		cv.workingHandoff.stop = c.After(chatWorkingHandoffDur+30*time.Millisecond, func() {
+			cv.workingHandoff.stop = nil
+			if cv.workingHandoff.groupID == groupID {
+				cv.workingHandoff.groupID = ""
+				cv.workingHandoff.startAt = time.Time{}
+				cv.notifyDirty(a)
+			}
+		})
+	}
+}
 
 // --- 轻量化无边框行内处理状态（挂在对话流末尾，替代旧版 WorkingBar 胶囊与秒表）
 
@@ -75,11 +178,11 @@ func (a *app) chatInlineWorkingRow(c *ui.Context, termID string, cv *sessionCard
 		a.transcriptColumn(func() {
 			ui.Row().Key("chat-inline-working").Style(
 				style.Width(style.Fill),
-				style.Padding(2, 0),
-				style.Gap(8),
+				style.Height(sz(26)),
+				style.Gap(6),
 				style.Align(style.Center),
 			).Children(func() {
-				statusGlyphElement(k.status, smallIcon())
+				statusGlyphElement(k.status, fsSmall)
 				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.DynamicOn(func() string {
 						a.sigs.chatLiveSig().Get()
@@ -326,7 +429,7 @@ func (a *app) chatTodoBar(c *ui.Context, termID string, cv *sessionCardView) {
 // --- 会话后台任务条（/tasks：后台命令、守护进程、定时器与子代理，默认收起为单行胶囊，全部结束后自动折起）
 
 func chatTasksFingerprint(st rpc.SessionChatTasksState) uint64 {
-	if st.RunningCount == 0 && len(st.Items) == 0 {
+	if st.RunningCount == 0 {
 		return 0
 	}
 	h := fnv.New64a()
@@ -334,6 +437,9 @@ func chatTasksFingerprint(st rpc.SessionChatTasksState) uint64 {
 	binary.LittleEndian.PutUint64(buf[:], uint64(st.RunningCount))
 	_, _ = h.Write(buf[:])
 	for _, it := range st.Items {
+		if it.Status != "running" {
+			continue
+		}
 		_, _ = h.Write([]byte(it.ID))
 		_, _ = h.Write([]byte{0})
 		_, _ = h.Write([]byte(it.Kind))
@@ -343,15 +449,10 @@ func chatTasksFingerprint(st rpc.SessionChatTasksState) uint64 {
 		_, _ = h.Write([]byte(it.Command))
 		_, _ = h.Write([]byte{0})
 		_, _ = h.Write([]byte(it.Description))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(it.TerminalID))
 		binary.LittleEndian.PutUint64(buf[:], uint64(it.StartedAtMs))
 		_, _ = h.Write(buf[:])
-		if it.ExitCode != nil {
-			binary.LittleEndian.PutUint64(buf[:], uint64(*it.ExitCode))
-			_, _ = h.Write([]byte{1})
-			_, _ = h.Write(buf[:])
-		} else {
-			_, _ = h.Write([]byte{0})
-		}
 	}
 	return h.Sum64()
 }
@@ -368,6 +469,8 @@ func chatTaskKindLabel(m locales.Messages, kind string) string {
 		return m.ChatTaskKindSubagent()
 	case "monitor":
 		return m.ChatTaskKindMonitor()
+	case "worker":
+		return m.ChatTaskKindWorker()
 	default:
 		return m.ChatTaskKindUnknown()
 	}
@@ -419,35 +522,27 @@ func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
 			k.collapsed = true
 			return k
 		}
-		allDone := tasks.RunningCount == 0
 		if cv.bgTasksDismissedSig != 0 && cv.bgTasksDismissedSig != k.sig {
 			cv.bgTasksDismissedSig = 0
 		}
 		if !cv.bgTasksSeen {
 			cv.bgTasksSeen = true
-			cv.bgTasksAllDone = allDone
 			cv.bgTasksCollapsed = true // 默认收起为单行，避免多后台进程挤占阅读高度
-		} else if !cv.bgTasksAllDone && allDone {
-			cv.bgTasksAllDone = true
-			cv.bgTasksCollapsed = true // 全部结束后自动折起
-		} else {
-			cv.bgTasksAllDone = allDone
 		}
 		cv.bgTasksLastSig = k.sig
 		k.collapsed = cv.bgTasksCollapsed
 		k.dismissed = cv.bgTasksDismissedSig == k.sig
 		return k
 	}, func(k bgTasksKey) {
-		if (k.running == 0 && k.count == 0) || k.dismissed || !cv.usingChatStore() {
+		if k.running == 0 || k.dismissed || !cv.usingChatStore() {
 			return
 		}
 		tasks := cv.store.State().Tasks
-		if tasks.RunningCount == 0 && len(tasks.Items) == 0 {
+		if tasks.RunningCount == 0 {
 			return
 		}
 		t, p := k.theme, colors(k.theme)
 		m := locales.In(k.locale)
-		allDone := tasks.RunningCount == 0
 
 		firstCmd := ""
 		visibleRunning := 0
@@ -459,21 +554,12 @@ func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
 				}
 			}
 		}
-		var summary string
-		if !allDone {
-			summary = m.ChatTasksRunningSummary(tasks.RunningCount)
-			if firstCmd != "" {
-				summary += " · " + firstCmd
-			}
-		} else {
-			summary = m.ChatTasksAllEnded(len(tasks.Items))
+		summary := m.ChatTasksRunningSummary(tasks.RunningCount)
+		if firstCmd != "" {
+			summary += " · " + firstCmd
 		}
-		pillText := m.ChatTasksEndedBadge(len(tasks.Items))
-		pillBg, pillFg := p.wash, style.Palette.TextMuted
-		if !allDone {
-			pillText = m.ChatTasksRunningBadge(tasks.RunningCount)
-			pillBg, pillFg = soft(t, p.sage), p.sage
-		}
+		pillText := m.ChatTasksRunningBadge(tasks.RunningCount)
+		pillBg, pillFg := soft(t, p.sage), p.sage
 
 		a.transcriptColumn(func() {
 			box := ui.Column().Key("chat-tasks-bar").Style(
@@ -499,24 +585,14 @@ func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
 						hoverColorTransition,
 					).Role(ui.RoleButton).Label(summary)
 					head.Children(func() {
-						if allDone {
-							styledIcon(iconCheck, fsSmall, p.faint)
-						} else {
-							ui.Box().Style(
-								style.Width(sz(7)),
-								style.Height(sz(7)),
-								style.Radius(full(sz(7))),
-								style.Background(p.sage),
-								style.NoShrink(true),
-							)
-						}
-						txtCol := style.Palette.Text
-						fw := fwMedium
-						if allDone {
-							txtCol = style.Palette.TextMuted
-							fw = fwBody
-						}
-						smallText(summary, txtCol, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						ui.Box().Style(
+							style.Width(sz(7)),
+							style.Height(sz(7)),
+							style.Radius(full(sz(7))),
+							style.Background(p.sage),
+							style.NoShrink(true),
+						)
+						smallText(summary, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						ui.Row().Style(
 							style.Padding(2, 6),
 							style.Radius(full(sz(18))),
@@ -548,27 +624,21 @@ func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
 					ui.ScrollView().Style(style.MaxHeight(sz(220))).Children(func() {
 						ui.Column().Style(style.Gap(2), style.Padding(6, 8)).Children(func() {
 							for i, it := range tasks.Items {
+								if it.Status != "running" {
+									continue
+								}
 								cmd := oneLine(cmp.Or(it.Command, it.Description, it.ID))
 								copyText := strings.TrimSpace(cmp.Or(it.Command, it.Description, it.ID))
-								dotCol := p.faint
-								statusCol := p.faint
-								rowTxtCol := style.Palette.TextMuted
-								switch it.Status {
-								case "running":
-									dotCol = p.sage
-									statusCol = p.sage
-									rowTxtCol = style.Palette.Text
-								case "failed":
-									dotCol = style.Palette.Danger
-									statusCol = style.Palette.Danger
-								}
+								dotCol := p.sage
+								statusCol := p.sage
+								rowTxtCol := style.Palette.Text
 								tagBg, tagFg := p.wash, style.Palette.TextMuted
 								switch it.Kind {
 								case "daemon":
 									tagBg, tagFg = soft(t, p.sky), p.sky
 								case "cron":
 									tagBg, tagFg = soft(t, p.honey), p.honey
-								case "subagent":
+								case "subagent", "worker":
 									tagBg, tagFg = soft(t, style.Palette.Accent), style.Palette.Accent
 								}
 								row := ui.Row().Key("chat-task-item-"+strconv.Itoa(i)).Style(
@@ -593,7 +663,7 @@ func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
 										smallText(ts, p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
 									}
 									ui.Row().Style(
-										style.Padding(1, 5),
+										style.Padding(2, 6),
 										style.Radius(rRow),
 										style.Background(tagBg),
 										style.Align(style.Center),
@@ -604,7 +674,16 @@ func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
 									smallText(cmd, rowTxtCol, style.Font(monoFont), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 									smallText(chatTaskStatusLabel(m, it), statusCol, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
 								})
-								if copyText != "" {
+								if targetTerm := it.TerminalID; targetTerm != "" {
+									row.OnClick(func() {
+										if w, _ := a.findTerminal(targetTerm); w != nil {
+											a.openTerminal(w.ID, targetTerm)
+											a.markDirty()
+										} else if copyText != "" {
+											c.WriteClipboard(copyText)
+										}
+									})
+								} else if copyText != "" {
 									row.OnClick(func() {
 										c.WriteClipboard(copyText)
 									})
@@ -1864,6 +1943,7 @@ func (cv *sessionCardView) clearOverlayTimers() {
 		cv.copiedStop()
 		cv.copiedStop = nil
 	}
+	cv.stopWorkingHandoffActive()
 	cv.closeLightbox()
 	cv.copiedKey = ""
 	if cv.copiedSig != nil {

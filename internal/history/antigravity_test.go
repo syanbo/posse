@@ -214,6 +214,126 @@ func TestAntigravityMedia(t *testing.T) {
 	}
 }
 
+func TestAntigravityUserPastedImagePaths(t *testing.T) {
+	path := antigravityFixture(t, t.TempDir())
+	appendFile(t, path,
+		`{"step_index":20,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\n/var/folders/l0/abc/T/posse-paste-3815200156.png\n这里的 上下文 icon 期望补细节\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n</ADDITIONAL_METADATA>"}`,
+		`{"step_index":21,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\n'/Users/demo/Library/Application Support/shot 1.png'\n帮我看看\n</USER_REQUEST>"}`,
+		`{"step_index":22,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\n/tmp/posse-paste-1.png /tmp/posse-paste-2.jpg 对比这两张\n</USER_REQUEST>"}`,
+		`{"step_index":23,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\n帮我修复 /Users/demo/logo.png 加载失败，以及 /tmp/posse-paste-9.mp4 粘贴问题\n</USER_REQUEST>"}`,
+	)
+
+	page, err := ReadChatTail("antigravity", antigravitySID, path, 4, 0)
+	if err != nil || len(page.Messages) != 4 {
+		t.Fatalf("chat tail = %+v, err = %v", page, err)
+	}
+	// 1. 换行粘贴 posse-paste-*.png：拆成 image-ref + 干净正文
+	b0 := page.Messages[0].Blocks
+	if len(b0) != 2 || b0[0].Type != "image-ref" || b0[0].Path != "/var/folders/l0/abc/T/posse-paste-3815200156.png" || b0[1].Type != "text" || b0[1].Text != "这里的 上下文 icon 期望补细节" {
+		t.Fatalf("msg0 blocks = %+v", b0)
+	}
+	// 2. 带空格引号的独立行本地图片路径：正确去引号提取 image-ref
+	b1 := page.Messages[1].Blocks
+	if len(b1) != 2 || b1[0].Type != "image-ref" || b1[0].Path != "/Users/demo/Library/Application Support/shot 1.png" || b1[1].Text != "帮我看看" {
+		t.Fatalf("msg1 blocks = %+v", b1)
+	}
+	// 3. 单行多张 posse-paste-* 与说明同排：提取两张图并保留正文
+	b2 := page.Messages[2].Blocks
+	if len(b2) != 3 || b2[0].Path != "/tmp/posse-paste-1.png" || b2[1].Path != "/tmp/posse-paste-2.jpg" || b2[2].Text != "对比这两张" {
+		t.Fatalf("msg2 blocks = %+v", b2)
+	}
+	// 4. 正文中途提及图片路径与视频路径不得误提取
+	b3 := page.Messages[3].Blocks
+	if len(b3) != 1 || b3[0].Type != "text" {
+		t.Fatalf("msg3 should remain pure text, got %+v", b3)
+	}
+
+	// 5. ImageScanner 必须在没有 "media" 键时也能扫描 USER_INPUT 粘贴的本地图片路径。
+	imgs, err := NewImageScanner("antigravity", path).Scan()
+	if err != nil {
+		t.Fatalf("ImageScanner.Scan: %v", err)
+	}
+	wantImgPaths := []string{
+		"/var/folders/l0/abc/T/posse-paste-3815200156.png",
+		"/Users/demo/Library/Application Support/shot 1.png",
+		"/tmp/posse-paste-1.png",
+		"/tmp/posse-paste-2.jpg",
+	}
+	if len(imgs) != len(wantImgPaths) {
+		t.Fatalf("ImageScanner images = %+v, want %d paths", imgs, len(wantImgPaths))
+	}
+	for i, want := range wantImgPaths {
+		if imgs[i].Path != want || !imgs[i].Pasted {
+			t.Fatalf("imgs[%d] = %+v, want pasted %q", i, imgs[i], want)
+		}
+	}
+}
+
+func TestCrossAgentUserPastedImagePaths(t *testing.T) {
+	pastePath := "/var/folders/l0/abc/T/posse-paste-3565755183.png"
+
+	// 1. Claude：纯文本粘贴路径提取 image-ref + 干净正文；若已含结构化 image 块则不重复提取。
+	clRaw := []byte(`{"type":"user","uuid":"u1","timestamp":"2026-12-31T10:00:00Z","message":{"role":"user","content":"` + pastePath + `\n帮我看下这张图"}}`)
+	clMsg := decodeClaudeLine(clRaw, clRaw, 0)
+	if clMsg == nil || len(clMsg.Blocks) != 2 || clMsg.Blocks[0].Type != "image-ref" || clMsg.Blocks[0].Path != pastePath || clMsg.Blocks[1].Text != "帮我看下这张图" {
+		t.Fatalf("claude plain pasted image = %+v", clMsg)
+	}
+	clStructRaw := []byte(`{"type":"user","uuid":"u2","timestamp":"2026-12-31T10:00:01Z","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},{"type":"text","text":"` + pastePath + `\n帮我看下"}]}}`)
+	clStruct := decodeClaudeLine(clStructRaw, clStructRaw, 10)
+	imgCount := 0
+	for _, b := range clStruct.Blocks {
+		if b.Type == "image-ref" {
+			imgCount++
+		}
+	}
+	if imgCount != 1 {
+		t.Fatalf("claude with structured image must not duplicate image-ref: %+v", clStruct.Blocks)
+	}
+
+	// 2. Codex：user_message 纯文本粘贴路径提取 image-ref + 干净正文。
+	cdxMsg := codexUserMessage("c1", &codexPayload{Message: pastePath + "\n排查样式"}, nil, 0, 0)
+	if cdxMsg == nil || len(cdxMsg.Blocks) != 2 || cdxMsg.Blocks[0].Type != "image-ref" || cdxMsg.Blocks[0].Path != pastePath || cdxMsg.Blocks[1].Text != "排查样式" {
+		t.Fatalf("codex pasted image = %+v", cdxMsg)
+	}
+
+	// 3. Grok：纯文本 posse-paste-* 提取 image-ref + 干净正文（对齐真实会话 f1a75d85）。
+	var gSeg grokChatSeg
+	gSeg.role = "user"
+	gSeg.text.WriteString(pastePath + "\n看看哪里错了")
+	gMsg := gSeg.message()
+	if gMsg == nil || len(gMsg.Blocks) != 2 || gMsg.Blocks[0].Type != "image-ref" || gMsg.Blocks[0].Path != pastePath || gMsg.Blocks[1].Text != "看看哪里错了" {
+		t.Fatalf("grok pasted image = %+v", gMsg)
+	}
+
+	// 4. OpenCode：纯文本 posse-paste-* 提取 image-ref + 干净正文；已有文件附件时不重复提取。
+	ocMsgs := opencodeRowsToChatMessages([]opencodeMsgRow{
+		{id: "m1", seq: 1, typ: "user", data: `{"text":"` + pastePath + `\n请核对"}`},
+		{id: "m2", seq: 2, typ: "user", data: `{"text":"` + pastePath + `\n已有附件","files":[{"mime":"image/png","url":"file://` + pastePath + `"}]}`},
+	})
+	if len(ocMsgs) != 2 {
+		t.Fatalf("opencode msgs = %+v", ocMsgs)
+	}
+	if len(ocMsgs[0].Blocks) != 2 || ocMsgs[0].Blocks[0].Type != "image-ref" || ocMsgs[0].Blocks[0].Path != pastePath || ocMsgs[0].Blocks[1].Text != "请核对" {
+		t.Fatalf("opencode plain pasted image = %+v", ocMsgs[0].Blocks)
+	}
+	ocImgs := 0
+	for _, b := range ocMsgs[1].Blocks {
+		if b.Type == "image-ref" {
+			ocImgs++
+		}
+	}
+	if ocImgs != 1 {
+		t.Fatalf("opencode with file attachment must not duplicate image-ref: %+v", ocMsgs[1].Blocks)
+	}
+
+	// 5. Claude 2.1.358 多行粘贴包裹 <pasted_content id="...">...</pasted_content id="..."> 时应剥掉外壳标签。
+	clPasteRaw := []byte(`{"type":"user","uuid":"u3","timestamp":"2026-12-31T10:00:02Z","message":{"role":"user","content":"<pasted_content id=\"2649\">\n第一行\n第二行\n</pasted_content id=\"2649\">"}}`)
+	clPaste := decodeClaudeLine(clPasteRaw, clPasteRaw, 20)
+	if clPaste == nil || len(clPaste.Blocks) != 1 || clPaste.Blocks[0].Text != "第一行\n第二行" {
+		t.Fatalf("claude pasted_content unwrap = %+v", clPaste)
+	}
+}
+
 func TestAntigravitySubagents(t *testing.T) {
 	home := t.TempDir()
 	antigravityFixture(t, home)

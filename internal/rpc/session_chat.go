@@ -135,13 +135,14 @@ type SessionChatPerm struct {
 	CreatedAtMs        int64    `json:"createdAtMs,omitempty"`
 }
 
-// SessionChatTask 描述当前会话内的单个后台任务（后台命令、守护进程、定时器或后台子代理）。
+// SessionChatTask 描述当前会话内运行中的单个后台任务（/tasks 后台命令、守护进程、定时器、子代理，或本会话派发的 posse task worker）。
 type SessionChatTask struct {
 	ID          string `json:"id"`
-	Kind        string `json:"kind"`   // shell | daemon | cron | subagent | monitor | unknown
+	Kind        string `json:"kind"`   // shell | daemon | cron | subagent | monitor | worker | unknown
 	Status      string `json:"status"` // running | completed | failed | stopped
 	Command     string `json:"command,omitempty"`
 	Description string `json:"description,omitempty"`
+	TerminalID  string `json:"terminalId,omitempty"`
 	StartedAtMs int64  `json:"startedAtMs,omitempty"`
 	EndedAtMs   int64  `json:"endedAtMs,omitempty"`
 	ExitCode    *int   `json:"exitCode,omitempty"`

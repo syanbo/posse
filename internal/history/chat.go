@@ -1311,6 +1311,13 @@ func decodeClaudeLine(raw, rawLine []byte, off int64) *ChatMessage {
 		}
 		return lineHash
 	}
+	hasStructuredImg := false
+	for _, p := range pieces {
+		if p.Type == "image" {
+			hasStructuredImg = true
+			break
+		}
+	}
 	for _, p := range pieces {
 		switch p.Type {
 		case "text":
@@ -1329,7 +1336,11 @@ func decodeClaudeLine(raw, rawLine []byte, off int64) *ChatMessage {
 			if strings.TrimSpace(text) == "" {
 				continue
 			}
-			blocks = append(blocks, ChatBlock{Type: "text", Text: text})
+			if r.Type == "user" && !hasStructuredImg {
+				blocks = appendUserTextBlocks(blocks, text)
+			} else {
+				blocks = append(blocks, ChatBlock{Type: "text", Text: text})
+			}
 		case "thinking":
 			thinking = true
 			if filtered {
@@ -1590,11 +1601,23 @@ func codexFromPayload(p *codexPayload, rawLine []byte, off, at int64, paged bool
 }
 
 func codexUserMessage(id string, p *codexPayload, rawLine []byte, off, at int64) *ChatMessage {
+	contentBlocks := codexUserContentBlocks(p.Content, rawLine, off)
+	hasStructuredImg := false
+	for _, b := range contentBlocks {
+		if b.Type == "image-ref" {
+			hasStructuredImg = true
+			break
+		}
+	}
 	var blocks []ChatBlock
 	if t := strings.TrimSpace(p.Message); t != "" && !codexInjectedText(t) {
-		blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+		if !hasStructuredImg {
+			blocks = appendUserTextBlocks(blocks, t)
+		} else {
+			blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+		}
 	}
-	blocks = append(blocks, codexUserContentBlocks(p.Content, rawLine, off)...)
+	blocks = append(blocks, contentBlocks...)
 	if len(blocks) == 0 {
 		return nil
 	}
@@ -1604,6 +1627,13 @@ func codexUserMessage(id string, p *codexPayload, rawLine []byte, off, at int64)
 func codexUserContentBlocks(content []codexContentPiece, rawLine []byte, off int64) []ChatBlock {
 	var blocks []ChatBlock
 	var pendingPath, lineHash string
+	hasStructuredImg := false
+	for _, c := range content {
+		if c.Type == "input_image" {
+			hasStructuredImg = true
+			break
+		}
+	}
 	imgIdx := 0
 	hashFn := func() string {
 		if lineHash == "" {
@@ -1629,7 +1659,11 @@ func codexUserContentBlocks(content []codexContentPiece, rawLine []byte, off int
 			continue
 		}
 		if !codexInjectedText(t) {
-			blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+			if !hasStructuredImg {
+				blocks = appendUserTextBlocks(blocks, t)
+			} else {
+				blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+			}
 		}
 	}
 	return blocks
@@ -1794,6 +1828,13 @@ func codexItemLine(p *codexPayload, rawLine []byte, off, at int64) *ChatMessage 
 			}
 			return lineHash
 		}
+		hasStructuredImg := false
+		for _, c := range it.Content {
+			if c.Type == "local_image" || c.Type == "image" {
+				hasStructuredImg = true
+				break
+			}
+		}
 		for _, c := range it.Content {
 			switch c.Type {
 			case "local_image":
@@ -1808,12 +1849,20 @@ func codexItemLine(p *codexPayload, rawLine []byte, off, at int64) *ChatMessage 
 				}
 			default:
 				if t := strings.TrimSpace(c.Text); t != "" && !codexInjectedText(t) {
-					blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+					if !hasStructuredImg {
+						blocks = appendUserTextBlocks(blocks, t)
+					} else {
+						blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+					}
 				}
 			}
 		}
 		if t := strings.TrimSpace(it.Text); t != "" && !codexInjectedText(t) {
-			blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+			if !hasStructuredImg {
+				blocks = appendUserTextBlocks(blocks, t)
+			} else {
+				blocks = append(blocks, ChatBlock{Type: "text", Text: t})
+			}
 		}
 		if len(blocks) == 0 {
 			return nil

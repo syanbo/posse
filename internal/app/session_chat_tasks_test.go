@@ -21,6 +21,11 @@ func TestChatTasksBarExpandDismissAutoCollapseAndTerminalFlip(t *testing.T) {
 		Model:      "gemini-neon-high",
 		Permission: agent.PermissionAsk,
 	}, nil)
+	w := a.workspace(a.selected)
+	w.Terminals = append(w.Terminals, terminalInfo{
+		ID: "t2", WorkspaceID: w.ID, Agent: "antigravity", Title: "Worker", Running: true,
+	})
+	a.indexWorkspaces()
 	a.setCardMode("t1", true)
 	m := locales.In("zh-Hans")
 	shotDir := os.Getenv("POSSE_TASKS_PREVIEW_DIR")
@@ -44,8 +49,7 @@ func TestChatTasksBarExpandDismissAutoCollapseAndTerminalFlip(t *testing.T) {
 		t.Fatalf("expected empty bar when no tasks, got texts=%v", tt.Texts())
 	}
 
-	// 2. 写入运行中任务（含 1 个未落盘兜底计数）：默认单行折叠，显示运行总数与首条命令。
-	exitCode := 1
+	// 2. 写入运行中任务（含守护进程、定时任务、派发 worker 与 1 个未落盘兜底计数）：默认单行折叠，显示运行总数与首条命令。
 	startedAt := time.Date(2026, 12, 31, 21, 33, 1, 0, time.Local).UnixMilli()
 	cv.store.set(func(st *chatStoreState) {
 		st.Todos = []history.TodoItem{
@@ -53,11 +57,11 @@ func TestChatTasksBarExpandDismissAutoCollapseAndTerminalFlip(t *testing.T) {
 			{Content: "输出最终方案", Status: "completed"},
 		}
 		st.Tasks = rpc.SessionChatTasksState{
-			RunningCount: 3,
+			RunningCount: 4,
 			Items: []rpc.SessionChatTask{
 				{ID: "t-1", Kind: "daemon", Status: "running", Command: "cd /Users/tianshui/www/kada-platform/examples/web-merchant-pilot/web && npm run dev -- --force", StartedAtMs: startedAt},
 				{ID: "t-2", Kind: "cron", Status: "running", Command: "*/5 * * * * · health check", StartedAtMs: startedAt},
-				{ID: "t-3", Kind: "shell", Status: "failed", Command: "go test ./...", StartedAtMs: startedAt, ExitCode: &exitCode},
+				{ID: "worker:k_1", Kind: "worker", Status: "running", Command: "antigravity · carbon · 审查代码", TerminalID: "t2", StartedAtMs: startedAt},
 			},
 		}
 	})
@@ -67,7 +71,7 @@ func TestChatTasksBarExpandDismissAutoCollapseAndTerminalFlip(t *testing.T) {
 		saveCardPNG(t, tt, filepath.Join(shotDir, "01_collapsed.png"))
 	}
 
-	wantBadge := m.ChatTasksRunningBadge(3)
+	wantBadge := m.ChatTasksRunningBadge(4)
 	if !tt.HasText(wantBadge) {
 		t.Fatalf("expected running badge %q, got texts=%v", wantBadge, tt.Texts())
 	}
@@ -75,7 +79,7 @@ func TestChatTasksBarExpandDismissAutoCollapseAndTerminalFlip(t *testing.T) {
 		t.Fatalf("expected tasks bar collapsed by default, got texts=%v", tt.Texts())
 	}
 
-	// 3. 点击头部展开，展示各任务类型、命令、失败退出码与未落盘兜底行。
+	// 3. 点击头部展开，展示各任务类型（含派发 worker）、命令与未落盘兜底行。
 	if err := tt.Click(wantBadge); err != nil {
 		t.Fatalf("expand tasks bar: %v", err)
 	}
@@ -86,8 +90,9 @@ func TestChatTasksBarExpandDismissAutoCollapseAndTerminalFlip(t *testing.T) {
 	for _, want := range []string{
 		m.ChatTaskKindDaemon(),
 		m.ChatTaskKindCron(),
+		m.ChatTaskKindWorker(),
 		"cd /Users/tianshui/www/kada-platform/examples/web-merchant-pilot/web && npm run dev -- --force",
-		m.ChatTaskStatusExitCode(1),
+		"antigravity · carbon · 审查代码",
 		m.ChatTasksMoreUntracked(1),
 	} {
 		if !tt.HasText(want) {
@@ -95,7 +100,21 @@ func TestChatTasksBarExpandDismissAutoCollapseAndTerminalFlip(t *testing.T) {
 		}
 	}
 
-	// 4. 全部结束后自动折起。
+	// 3b. 点击派发 worker 行必须立即切换到目标终端并触发 markDirty() 重绘，不能停留在原画面。
+	revBeforeClick := a.sigs.rev.Peek()
+	if err := tt.Click("antigravity · carbon · 审查代码"); err != nil {
+		t.Fatalf("click worker row: %v", err)
+	}
+	settle(tt)
+	if a.activeTerm[w.ID] != "t2" {
+		t.Fatalf("clicking worker row did not switch activeTerm to t2, got %q", a.activeTerm[w.ID])
+	}
+	if a.sigs.rev.Peek() <= revBeforeClick {
+		t.Fatalf("clicking worker row did not call markDirty() to redraw UI: rev=%d -> %d", revBeforeClick, a.sigs.rev.Peek())
+	}
+	a.activeTerm[w.ID] = "t1"
+
+	// 4. 全部结束后（RunningCount=0）与终端 /tasks 一致直接隐藏，不残留「已结束（N）」历史计数。
 	cv.store.set(func(st *chatStoreState) {
 		st.Tasks = rpc.SessionChatTasksState{
 			RunningCount: 0,
@@ -106,23 +125,36 @@ func TestChatTasksBarExpandDismissAutoCollapseAndTerminalFlip(t *testing.T) {
 	})
 	a.markCardViewDirty()
 	settle(tt)
-	if !cv.bgTasksCollapsed || !tt.HasText(m.ChatTasksAllEnded(1)) {
-		t.Fatalf("expected auto-collapse on all ended: collapsed=%v texts=%v", cv.bgTasksCollapsed, tt.Texts())
+	if tt.HasText(m.ChatTasksAllEnded(1)) || tt.HasText(m.ChatTasksRunningBadge(1)) {
+		t.Fatalf("expected tasks bar hidden when no running tasks, texts=%v", tt.Texts())
 	}
 
-	// 5. 点击隐藏后按签名消失；新任务到达后签名变化，自动恢复显示。
+	// 5. 新运行中任务到达后自动重新显示；点隐藏按签名消失，再来新任务后恢复显示。
+	cv.store.set(func(st *chatStoreState) {
+		st.Tasks = rpc.SessionChatTasksState{
+			RunningCount: 1,
+			Items: []rpc.SessionChatTask{
+				{ID: "t-4", Kind: "shell", Status: "running", Command: "vite --port 5173", StartedAtMs: startedAt},
+			},
+		}
+	})
+	a.markCardViewDirty()
+	settle(tt)
+	if !tt.HasText(m.ChatTasksRunningBadge(1)) {
+		t.Fatalf("expected tasks bar to appear for running task, texts=%v", tt.Texts())
+	}
 	if err := tt.Click(m.ChatTasksDismiss()); err != nil {
 		t.Fatalf("dismiss tasks bar: %v", err)
 	}
 	settle(tt)
-	if tt.HasText(m.ChatTasksAllEnded(1)) {
+	if tt.HasText(m.ChatTasksRunningBadge(1)) {
 		t.Fatalf("expected tasks bar dismissed, texts=%v", tt.Texts())
 	}
 	cv.store.set(func(st *chatStoreState) {
 		st.Tasks = rpc.SessionChatTasksState{
 			RunningCount: 1,
 			Items: []rpc.SessionChatTask{
-				{ID: "t-4", Kind: "shell", Status: "running", Command: "vite --port 5173", StartedAtMs: startedAt},
+				{ID: "t-5", Kind: "daemon", Status: "running", Command: "npm run preview -- --port 19201", StartedAtMs: startedAt},
 			},
 		}
 	})

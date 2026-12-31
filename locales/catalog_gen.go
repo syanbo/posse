@@ -52999,6 +52999,22 @@ func (msgs Messages) ChatTaskKindMonitor() string {
 	return Catalog.Format(msgs.locale, "chatTaskKindMonitor", nil)
 }
 
+// ChatTaskKindWorker says "Worker"
+// in the language the app shows.
+//
+// Short tag for a dispatched posse task worker in chat view.
+func ChatTaskKindWorker() string {
+	return Catalog.Say("chatTaskKindWorker", nil)
+}
+
+// ChatTaskKindWorker says "Worker"
+// in the language of msgs.
+//
+// Short tag for a dispatched posse task worker in chat view.
+func (msgs Messages) ChatTaskKindWorker() string {
+	return Catalog.Format(msgs.locale, "chatTaskKindWorker", nil)
+}
+
 // ChatTaskKindUnknown says "Task"
 // in the language the app shows.
 //

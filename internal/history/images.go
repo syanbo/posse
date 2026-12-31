@@ -63,7 +63,7 @@ func NewImageScanner(agent, path string) *ImageScanner {
 func (s *ImageScanner) Path() string { return s.path }
 
 var imageMarkers = map[string][][]byte{
-	"antigravity": {[]byte(`"media"`)},
+	"antigravity": {[]byte(`"media"`), []byte(`"USER_INPUT"`)},
 	"claude":      {[]byte(`"type":"image"`), []byte(`"type": "image"`), []byte(`"tool_use"`)},
 	"codex":       {[]byte(`"input_image"`), []byte(`"custom_tool_call"`), []byte(`"function_call"`), []byte(`"custom_tool_call_output"`), []byte(`"function_call_output"`)},
 	"grok":        {[]byte(`"tool_calls"`), []byte(`"tool_result"`), []byte(`"type":"image"`), []byte(`<image_files>`)},
@@ -500,6 +500,193 @@ func isSupportedImageMedia(media string) bool {
 		return true
 	}
 	return false
+}
+
+func imageMediaByExt(path string) string {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	default:
+		return ""
+	}
+}
+
+func isLocalImageFilePath(raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" || strings.ContainsRune(p, 0) {
+		return "", false
+	}
+	if strings.HasPrefix(p, "file://") {
+		p = antigravityFileURI(p)
+	}
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
+		return "", false
+	}
+	if imageMediaByExt(p) == "" {
+		return "", false
+	}
+	return p, true
+}
+
+type shellPathToken struct {
+	raw string
+	val string
+}
+
+func splitShellPathTokens(line string) []shellPathToken {
+	var out []shellPathToken
+	for i := 0; i < len(line); {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r') {
+			i++
+		}
+		if i >= len(line) {
+			break
+		}
+		start := i
+		var quote byte
+		var b strings.Builder
+		for i < len(line) {
+			ch := line[i]
+			if quote != 0 {
+				if ch == '\\' && quote == '"' && i+1 < len(line) {
+					i++
+					b.WriteByte(line[i])
+				} else if ch == quote {
+					quote = 0
+				} else {
+					b.WriteByte(ch)
+				}
+				i++
+				continue
+			}
+			if ch == ' ' || ch == '\t' || ch == '\r' {
+				break
+			}
+			if ch == '\'' || ch == '"' {
+				quote = ch
+				i++
+				continue
+			}
+			if ch == '\\' && i+1 < len(line) {
+				i++
+				b.WriteByte(line[i])
+				i++
+				continue
+			}
+			b.WriteByte(ch)
+			i++
+		}
+		out = append(out, shellPathToken{raw: line[start:i], val: b.String()})
+	}
+	return out
+}
+
+// extractUserAttachedImagePaths 从用户消息提取 Posse 粘贴临时图（posse-paste-*）
+// 以及消息开头独立成行的本地绝对图片路径（兼容引号与反斜杠空格转义），避免把正文中途提及的文件路径误判为图片附件。
+func extractUserAttachedImagePaths(text string) ([]string, string) {
+	if text == "" {
+		return nil, text
+	}
+	lines := strings.Split(text, "\n")
+	outLines := make([]string, 0, len(lines))
+	var paths []string
+	seen := map[string]bool{}
+	addPath := func(p string) {
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+
+	atLeading := true
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			if !atLeading {
+				outLines = append(outLines, line)
+			}
+			continue
+		}
+		toks := splitShellPathTokens(line)
+		if atLeading && len(toks) > 0 {
+			allImages := true
+			cand := make([]string, 0, len(toks))
+			for _, tok := range toks {
+				p, ok := isLocalImageFilePath(tok.val)
+				if !ok {
+					allImages = false
+					break
+				}
+				cand = append(cand, p)
+			}
+			if allImages {
+				for _, p := range cand {
+					addPath(p)
+				}
+				continue
+			}
+		}
+		if strings.Contains(line, "posse-paste-") {
+			var kept []string
+			extracted := false
+			for _, tok := range toks {
+				if p, ok := isLocalImageFilePath(tok.val); ok && strings.HasPrefix(filepath.Base(p), "posse-paste-") {
+					addPath(p)
+					extracted = true
+					continue
+				}
+				kept = append(kept, tok.raw)
+			}
+			if extracted {
+				if len(kept) > 0 {
+					outLines = append(outLines, strings.Join(kept, " "))
+					atLeading = false
+				}
+				continue
+			}
+		}
+		atLeading = false
+		outLines = append(outLines, line)
+	}
+	if len(paths) == 0 {
+		return nil, text
+	}
+	return paths, strings.TrimSpace(strings.Join(outLines, "\n"))
+}
+
+func hasImageRefPath(blocks []ChatBlock, path string) bool {
+	for _, b := range blocks {
+		if b.Type == "image-ref" && b.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+// appendUserTextBlocks 将用户纯文本块追加到 blocks；若文本携带 Posse 粘贴/拖入的前导本地图片路径，
+// 提取为去重后的 image-ref 块并仅保留剩余正文，使 5 家 agent 的会话气泡一致展示贴图。
+func appendUserTextBlocks(blocks []ChatBlock, text string) []ChatBlock {
+	if paths, cleaned := extractUserAttachedImagePaths(text); len(paths) > 0 {
+		for _, p := range paths {
+			if !hasImageRefPath(blocks, p) {
+				blocks = append(blocks, ChatBlock{Type: "image-ref", Path: p})
+			}
+		}
+		if cleaned != "" {
+			blocks = append(blocks, ChatBlock{Type: "text", Text: cleaned})
+		}
+		return blocks
+	}
+	if strings.TrimSpace(text) != "" {
+		blocks = append(blocks, ChatBlock{Type: "text", Text: text})
+	}
+	return blocks
 }
 
 // chatLineHash 对去除末尾 \r\n 后的原始 JSONL 行计算 SHA-256 十六进制摘要，

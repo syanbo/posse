@@ -19,8 +19,8 @@ import (
 // 所以草稿只当纯文本，正式消息到了由界面换掉。
 
 var (
-	// Codex 的工具条目："• Ran ls"、"• Explored"，下面跟 "  └ …"
-	codexToolRe = regexp.MustCompile(`^• (Working|Waiting|Running|Ran|Explored|Exploring|Edited|Editing|Called|Calling|Searched|Searching|Updated Plan|Applied|Added|Deleted)\b`)
+	// Codex 的工具条目："• Ran ls"、"• Explored"（新版 codex-cli 0.180+ 也用 "▸ Ran sleep 3" / "▾ Explored"），下面跟 "  └ …"
+	codexToolRe = regexp.MustCompile(`^[•▸▾] (Working|Waiting|Running|Ran|Explored|Exploring|Edited|Editing|Called|Calling|Searched|Searching|Updated Plan|Applied|Added|Deleted)\b`)
 	// Claude 的工具调用开头："⏺ Bash(ls)"
 	claudeToolRe = regexp.MustCompile(`^⏺ [A-Z][\w-]*\(`)
 	// Codex 一轮结束后接在回复下面的 "  Worked for 1m 33s • 02:02"，有的版本是 "─ Worked for … ─"
@@ -214,7 +214,7 @@ func replyBlock(agentName string, screen []string) (body []string, start, ok boo
 		if agentName == "claude" && strings.HasPrefix(t, "⎿") {
 			return nil, false, false
 		}
-		if agentName == "codex" && (strings.HasPrefix(t, "└") || codexWorkedRe.MatchString(rows[i])) {
+		if agentName == "codex" && (strings.HasPrefix(t, "└") || strings.HasPrefix(t, "▸ ") || strings.HasPrefix(t, "▾ ") || codexWorkedRe.MatchString(rows[i])) {
 			rows = rows[:i]
 			break
 		}
@@ -538,6 +538,8 @@ func isCodexIdleFooter(trimmed string) bool {
 func isCodexOutputLine(raw, trimmed string) bool {
 	return strings.HasPrefix(trimmed, "• ") ||
 		strings.HasPrefix(trimmed, "◦ ") ||
+		strings.HasPrefix(trimmed, "▸ ") ||
+		strings.HasPrefix(trimmed, "▾ ") ||
 		strings.HasPrefix(trimmed, "└") ||
 		codexWorkedRe.MatchString(raw) ||
 		boxRow(raw)

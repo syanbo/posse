@@ -34,6 +34,7 @@ var (
 	agyBgStartRe      = regexp.MustCompile(`(?m)^Tool is running as a background task(?: with task id:\s*([^\s\r\n"']+))?$`)
 	agyTaskDescRe     = regexp.MustCompile(`(?m)^Task Description:\s*(.+)$`)
 	agyTaskDoneRe     = regexp.MustCompile(`Task id "([^"]+)" finished with result:`)
+	agySenderMsgRe    = regexp.MustCompile(`\[Message\]\s+timestamp=\S+\s+sender=([^\s\r\n]+)`)
 	agyTaskCancelRe   = regexp.MustCompile(`Task "([^"]+)" (?:cancelled|canceled|killed|stopped)\.`)
 	agySubagentIDRe   = regexp.MustCompile(`"conversationId"\s*:\s*"([^"]+)"`)
 	agyExitCodeRe     = regexp.MustCompile(`Command exited with code (-?\d+)\.`)
@@ -55,10 +56,11 @@ type ChatTaskScanner struct {
 	hasStp  bool
 	agyFull *antigravityFull
 
-	order    []string
-	tasks    map[string]*ChatTask
-	agyCalls map[int]agyPendingCall
-	clUses   map[string]claudePendingUse
+	order      []string
+	tasks      map[string]*ChatTask
+	agyCalls   map[int]agyPendingCall
+	agyOneShot map[string]bool
+	clUses     map[string]claudePendingUse
 }
 
 type agyPendingCall struct {
@@ -66,6 +68,7 @@ type agyPendingCall struct {
 	kind        string
 	command     string
 	description string
+	oneShot     bool
 }
 
 type claudePendingUse struct {
@@ -79,11 +82,12 @@ type claudePendingUse struct {
 // NewChatTaskScanner 创建指定 Agent 与会话日志路径的增量后台任务扫描器。
 func NewChatTaskScanner(agentName, path string) *ChatTaskScanner {
 	return &ChatTaskScanner{
-		agent:    agentName,
-		path:     path,
-		tasks:    map[string]*ChatTask{},
-		agyCalls: map[int]agyPendingCall{},
-		clUses:   map[string]claudePendingUse{},
+		agent:      agentName,
+		path:       path,
+		tasks:      map[string]*ChatTask{},
+		agyCalls:   map[int]agyPendingCall{},
+		agyOneShot: map[string]bool{},
+		clUses:     map[string]claudePendingUse{},
 	}
 }
 
@@ -99,6 +103,7 @@ func (s *ChatTaskScanner) Reset(agentName, path string) {
 	s.order = nil
 	s.tasks = map[string]*ChatTask{}
 	s.agyCalls = map[int]agyPendingCall{}
+	s.agyOneShot = map[string]bool{}
 	s.clUses = map[string]claudePendingUse{}
 }
 
@@ -419,6 +424,7 @@ func (s *ChatTaskScanner) scanAntigravityLine(raw []byte) {
 			bytes.Contains(raw, []byte("run_command")) ||
 			bytes.Contains(raw, []byte("schedule")) ||
 			bytes.Contains(raw, []byte("invoke_subagent")) ||
+			bytes.Contains(raw, []byte("run_workflow")) ||
 			bytes.Contains(raw, []byte("manage_task")) ||
 			bytes.Contains(raw, []byte("manage_subagents")) ||
 			bytes.Contains(raw, []byte("background task")) {
@@ -451,7 +457,21 @@ func (s *ChatTaskScanner) scanAntigravityLine(raw []byte) {
 				s.agyCalls[resultStep] = agyPendingCall{name: call.Name, kind: kind, command: cmd, description: desc}
 			case "schedule":
 				cmd := formatAgySchedule(args)
-				s.agyCalls[resultStep] = agyPendingCall{name: call.Name, kind: "cron", command: cmd, description: jsonStr(args["Prompt"])}
+				oneShot := jsonStr(args["CronExpression"]) == ""
+				s.agyCalls[resultStep] = agyPendingCall{name: call.Name, kind: "cron", command: cmd, description: jsonStr(args["Prompt"]), oneShot: oneShot}
+			case "run_workflow":
+				desc := jsonStr(args["Description"])
+				cmd := cmp.Or(desc, jsonStr(args["ScriptPath"]), "workflow")
+				// Antigravity 将 run_workflow 计入 statusLine 的 task_count 而非 subagents，归入 shell 桶保持对账一致。
+				s.agyCalls[resultStep] = agyPendingCall{name: call.Name, kind: "shell", command: cmd, description: desc}
+			case "send_message":
+				if rec := jsonStr(args["Recipient"]); rec != "" {
+					if cur, ok := s.tasks[rec]; ok && cur.Kind == "subagent" {
+						cur.Status = "running"
+						cur.EndedAtMs = 0
+					}
+				}
+				s.agyCalls[resultStep] = agyPendingCall{name: call.Name}
 			case "invoke_subagent":
 				role := jsonStr(args["Role"])
 				typ := jsonStr(args["TypeName"])
@@ -495,8 +515,8 @@ func (s *ChatTaskScanner) scanAntigravityLine(raw []byte) {
 		if r.Content == "" {
 			return
 		}
-		// 仅对 run_command / schedule 的后台运行结果建任务，防止 read_file 或同步命令输出中的字面文本伪造幽灵任务。
-		if (pending.name == "run_command" || pending.name == "schedule") &&
+		// 仅对 run_command / schedule / run_workflow 的后台运行结果建任务，防止 read_file 或同步命令输出中的字面文本伪造幽灵任务。
+		if (pending.name == "run_command" || pending.name == "schedule" || pending.name == "run_workflow") &&
 			(r.Status == "RUNNING" || (r.Status == "" && !strings.Contains(r.Content, "Command exited with code "))) {
 			if m := agyBgStartRe.FindStringSubmatch(r.Content); len(m) > 0 {
 				id := ""
@@ -517,6 +537,9 @@ func (s *ChatTaskScanner) scanAntigravityLine(raw []byte) {
 					} else {
 						kind = "shell"
 					}
+				}
+				if kind == "cron" && (pending.oneShot || strings.HasPrefix(descLine, "Timer:")) {
+					s.agyOneShot[id] = true
 				}
 				cmd := cmp.Or(pending.command, descLine)
 				desc := pending.description
@@ -592,6 +615,26 @@ func (s *ChatTaskScanner) scanAntigravityLine(raw []byte) {
 				}
 			}
 			s.markStatus(id, status, atMs, exitPtr)
+		}
+		// Antigravity 一次性 schedule 定时器到期与 invoke_subagent 汇报完成均以 [Message] sender=<id> 投递，
+		// 不会带 Task id "..." finished with result:；在此及时收口，周期 cron 保持运行直到显式取消。
+		for _, sm := range agySenderMsgRe.FindAllStringSubmatch(r.Content, -1) {
+			if len(sm) < 2 {
+				continue
+			}
+			senderID := strings.TrimSpace(sm[1])
+			cur, ok := s.tasks[senderID]
+			if !ok {
+				continue
+			}
+			if cur.Kind == "subagent" {
+				// 复用子代理二次回报时即便扫描器先前已标 completed，也需推进 EndedAtMs 防止旧 statusLine 误复活。
+				s.markStatus(senderID, "completed", atMs, nil)
+				continue
+			}
+			if cur.Status == "running" && cur.Kind == "cron" && s.agyOneShot[senderID] {
+				s.markStatus(senderID, "completed", atMs, nil)
+			}
 		}
 	}
 }
