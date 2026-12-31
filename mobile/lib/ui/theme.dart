@@ -153,6 +153,12 @@ class PosseColors extends ThemeExtension<PosseColors> {
   Color get gitUntracked =>
       dark ? const Color(0xFFE88F89) : const Color(0xFFB23247);
 
+  /// 透明 SVG/图片预览棋盘格底色（浅/深双格）。
+  Color get checkerLight =>
+      dark ? const Color(0xFF2E2E2B) : const Color(0xFFFFFFFF);
+  Color get checkerDark =>
+      dark ? const Color(0xFF3A3A37) : const Color(0xFFE4E4E2);
+
   /// 盖在桌面画面上的工具条、提示：半透明卡片底。
   Color get glass => card.withValues(alpha: 0.94);
 

@@ -1686,18 +1686,21 @@ class _SvgPreviewState extends State<_SvgPreview> {
         error: true,
       );
     }
-    final dark = Theme.of(context).brightness == Brightness.dark;
+    final c = PosseColors.of(context);
     return ZoomImage(
       child: Center(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: CustomPaint(
-            painter: _CheckerPainter(dark: dark),
+            painter: _CheckerPainter(
+              lightColor: c.checkerLight,
+              darkColor: c.checkerDark,
+            ),
             child: SvgPicture.memory(
               bytes,
               fit: BoxFit.contain,
               errorBuilder: (context, _, _) => ColoredBox(
-                color: PosseColors.of(context).canvas,
+                color: c.canvas,
                 child: EmptyState(
                   icon: Reicons.error,
                   text: context.l10n.filesSvgError,
@@ -1713,17 +1716,16 @@ class _SvgPreviewState extends State<_SvgPreview> {
 }
 
 class _CheckerPainter extends CustomPainter {
-  const _CheckerPainter({required this.dark});
+  const _CheckerPainter({required this.lightColor, required this.darkColor});
 
-  final bool dark;
+  final Color lightColor;
+  final Color darkColor;
 
   @override
   void paint(Canvas canvas, Size size) {
     const tile = 8.0;
-    final lightPaint = Paint()
-      ..color = dark ? const Color(0xFF2E2E2B) : const Color(0xFFFFFFFF);
-    final darkPaint = Paint()
-      ..color = dark ? const Color(0xFF3A3A37) : const Color(0xFFE4E4E2);
+    final lightPaint = Paint()..color = lightColor;
+    final darkPaint = Paint()..color = darkColor;
     canvas.drawRect(Offset.zero & size, lightPaint);
     for (double y = 0; y < size.height; y += tile) {
       final row = (y / tile).floor();
@@ -1745,7 +1747,9 @@ class _CheckerPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_CheckerPainter oldDelegate) => oldDelegate.dark != dark;
+  bool shouldRepaint(_CheckerPainter oldDelegate) =>
+      oldDelegate.lightColor != lightColor ||
+      oldDelegate.darkColor != darkColor;
 }
 
 /// 源码：左边行号，不折行，整块横向滚动，缩进对得齐。认得出语言时着色，太大的文件不着色。
