@@ -128,6 +128,79 @@ func DeleteBranch(ctx context.Context, repo, branch string, force bool) error {
 	return err
 }
 
+// CanDeleteBranch 在移除 worktree 前预检分支是否允许删除，避免先删目录再删分支失败而遗留僵尸工作区。
+func CanDeleteBranch(ctx context.Context, repo, branch, removingWorktree string, force bool) error {
+	if branch == "" || !BranchExists(ctx, repo, branch) {
+		return nil
+	}
+	// 分支若仍在其它 worktree（含主仓）检出，即使 -D 也会失败。
+	raw, err := runRaw(ctx, repo, nil, nil, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return err
+	}
+	remNorm := normalizeWorktreePath(removingWorktree)
+	wantField := "branch refs/heads/" + branch
+	var curPath string
+	for _, field := range strings.Split(string(raw), "\x00") {
+		if p, ok := strings.CutPrefix(field, "worktree "); ok {
+			curPath = p
+		} else if field == wantField && curPath != "" {
+			if remNorm == "" || normalizeWorktreePath(curPath) != remNorm {
+				return fmt.Errorf("branch %q is checked out at %s", branch, curPath)
+			}
+		} else if field == "" {
+			curPath = ""
+		}
+	}
+	if force {
+		return nil
+	}
+	ref := "refs/heads/" + branch
+	// 与 git branch -d 规则严格对齐：若分支配置了可解析的 @{upstream}，仅以该上游为合并基准；否则以主仓 HEAD 为基准。
+	if up, err := run(ctx, repo, "rev-parse", "--verify", "--quiet", "--end-of-options", branch+"@{upstream}"); err == nil && up != "" {
+		if _, err := run(ctx, repo, "merge-base", "--is-ancestor", ref, up); err == nil {
+			return nil
+		}
+		return fmt.Errorf("branch %q is not fully merged to its upstream; pass force to delete it", branch)
+	}
+	if _, err := run(ctx, repo, "merge-base", "--is-ancestor", ref, "HEAD"); err == nil {
+		return nil
+	}
+	return fmt.Errorf("branch %q is not fully merged; pass force to delete it", branch)
+}
+
+func normalizeWorktreePath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(real)
+	}
+	// 叶目录已提前删除时向上回溯最近的已存在祖先解析父级软链（如 macOS /tmp -> /private/tmp）。
+	cur := p
+	var suffix []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(suffix))
+			parts = append(parts, real)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+}
+
 // Dirty 返回未提交改动（含未跟踪文件）的 porcelain 输出，干净时为空。
 func Dirty(ctx context.Context, dir string) (string, error) {
 	return run(ctx, dir, "status", "--porcelain")

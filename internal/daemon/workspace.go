@@ -897,6 +897,11 @@ func (d *Daemon) workspaceRm(ctx context.Context, raw json.RawMessage) (any, err
 			if out, err := gitx.Dirty(ctx, w.Path); err == nil && out != "" && !p.Force {
 				return nil, rpc.Errorf(rpc.CodeConflict, "worktree has uncommitted changes; pass force to discard:\n%s", out)
 			}
+			if p.DeleteBranch && w.Branch != "" && !gone {
+				if err := gitx.CanDeleteBranch(ctx, proj.Path, w.Branch, w.Path, p.Force); err != nil {
+					return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
+				}
+			}
 			d.closeWorkspaceTerminals(w.ID)
 			if gone {
 				// 仓库没了，git worktree remove 和删分支都做不了：只删记录；留下的目录要 DiscardFiles 才删
@@ -905,9 +910,17 @@ func (d *Daemon) workspaceRm(ctx context.Context, raw json.RawMessage) (any, err
 				if err := gitx.RemoveWorktree(ctx, proj.Path, w.Path, p.Force); err != nil {
 					return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
 				}
+			} else {
+				// 目录已被外部删除时先修剪 prunable worktree 记录，避免后续 git branch -d/-D 因残留引用失败。
+				gitx.PruneWorktrees(ctx, proj.Path)
 			}
-			if p.DeleteBranch && w.Branch != "" && !gone {
+			if p.DeleteBranch && w.Branch != "" && !gone && gitx.BranchExists(ctx, proj.Path, w.Branch) {
 				if err := gitx.DeleteBranch(ctx, proj.Path, w.Branch, p.Force); err != nil {
+					// worktree 已从磁盘移除，同步清理数据库记录防止残留僵尸工作区。
+					d.store.DeleteEndedTerminals(w.ID)
+					if delErr := d.store.DeleteWorkspace(w.ID); delErr != nil {
+						return nil, rpc.Errorf(rpc.CodeConflict, "worktree removed, delete workspace failed (%v), and %v", delErr, err)
+					}
 					return nil, rpc.Errorf(rpc.CodeConflict, "worktree removed but %v", err)
 				}
 			}

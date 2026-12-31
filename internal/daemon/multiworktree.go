@@ -186,8 +186,22 @@ func (d *Daemon) removeRepoWorktrees(ctx context.Context, w store.Workspace, for
 			return "", false, rpc.Errorf(rpc.CodeConflict, "worktree has uncommitted changes; pass force to discard:\n%s", strings.Join(dirty, "\n"))
 		}
 	}
+	if deleteBranch && w.Branch != "" {
+		var branchErrs []string
+		for _, r := range w.Repos {
+			if slices.Contains(gone, r.Source) {
+				continue
+			}
+			if err := gitx.CanDeleteBranch(ctx, r.Source, w.Branch, repoDir(w.Path, r.Path), force); err != nil {
+				branchErrs = append(branchErrs, fmt.Sprintf("%s: %v", r.Path, err))
+			}
+		}
+		if len(branchErrs) > 0 {
+			return "", false, rpc.Errorf(rpc.CodeConflict, "%s", strings.Join(branchErrs, "\n"))
+		}
+	}
 	d.closeWorkspaceTerminals(w.ID)
-	var errs []string
+	var removeErrs, branchErrs []string
 	for i := len(w.Repos) - 1; i >= 0; i-- {
 		r := w.Repos[i]
 		dir := repoDir(w.Path, r.Path)
@@ -198,21 +212,36 @@ func (d *Daemon) removeRepoWorktrees(ctx context.Context, w store.Workspace, for
 			// 里面放过别的仓库的 worktree：它刚被删掉，外层看到的是删掉的子模块、软链或空目录，
 			// 前面已经查过没有别的改动，强制删
 			if err := gitx.RemoveWorktree(ctx, r.Source, dir, force || len(nestedIn(w.Repos, r.Path)) > 0); err != nil {
-				errs = append(errs, fmt.Sprintf("%s: %v", r.Path, err))
+				removeErrs = append(removeErrs, fmt.Sprintf("%s: %v", r.Path, err))
 				continue
 			}
 		} else {
 			// 目录已经被删掉了：清掉仓库里的 worktree 记录
 			gitx.PruneWorktrees(ctx, r.Source)
 		}
-		if deleteBranch && w.Branch != "" {
+		if deleteBranch && w.Branch != "" && gitx.BranchExists(ctx, r.Source, w.Branch) {
 			if err := gitx.DeleteBranch(ctx, r.Source, w.Branch, force); err != nil {
-				errs = append(errs, fmt.Sprintf("%s: worktree removed but %v", r.Path, err))
+				branchErrs = append(branchErrs, fmt.Sprintf("%s: worktree removed but %v", r.Path, err))
 			}
 		}
 	}
-	if len(errs) > 0 {
-		return "", false, rpc.Errorf(rpc.CodeConflict, "%s", strings.Join(errs, "\n"))
+	if len(removeErrs) > 0 {
+		return "", false, rpc.Errorf(rpc.CodeConflict, "%s", strings.Join(append(removeErrs, branchErrs...), "\n"))
+	}
+	if len(branchErrs) > 0 {
+		// 所有存活仓库的 worktree 已移除，先尊重失联仓库的 discard 保护再清理数据库记录防止僵尸工作区。
+		if len(gone) > 0 {
+			d.removeLeftover(w.Path, discard)
+		} else if force {
+			os.RemoveAll(w.Path)
+		} else {
+			removeEmptyDirs(w.Path)
+		}
+		d.store.DeleteEndedTerminals(w.ID)
+		if delErr := d.store.DeleteWorkspace(w.ID); delErr != nil {
+			branchErrs = append(branchErrs, fmt.Sprintf("delete workspace failed: %v", delErr))
+		}
+		return "", false, rpc.Errorf(rpc.CodeConflict, "%s", strings.Join(branchErrs, "\n"))
 	}
 	if len(gone) > 0 {
 		return d.removeLeftover(w.Path, discard), true, nil

@@ -176,3 +176,101 @@ func TestWorktreeRootSeparationAndLegacyCleanup(t *testing.T) {
 		t.Fatalf("outside directory unexpectedly removed: %v", err)
 	}
 }
+
+func TestWorkspaceRmDeleteBranchUnmergedPreservesWorktree(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+	repo := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	git(repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(repo, "add", "a.txt")
+	git(repo, "commit", "-m", "init")
+
+	proj := store.Project{ID: store.NewID("p_"), Name: "rm-test", Path: repo, Kind: "git", CreatedAt: time.Now()}
+	if err := d.store.AddProject(proj); err != nil {
+		t.Fatal(err)
+	}
+	w, _, err := d.createWorkspace(ctx, proj, workspaceCreateParams{Name: "wt-unmerged", Mode: "worktree"})
+	if err != nil {
+		t.Fatalf("createWorkspace: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(w.Path, "b.txt"), []byte("unmerged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(w.Path, "add", "b.txt")
+	git(w.Path, "commit", "-m", "unmerged")
+
+	// 不带 force 且分支未合并时，必须在删除磁盘 worktree 之前失败，磁盘目录与数据库记录均保持完好。
+	rmRaw, _ := json.Marshal(map[string]any{"workspace": w.ID, "deleteBranch": true})
+	if _, err := d.workspaceRm(ctx, rmRaw); err == nil {
+		t.Fatal("expected workspaceRm --delete-branch on unmerged branch to fail without force")
+	}
+	if _, err := os.Stat(w.Path); err != nil {
+		t.Fatalf("worktree directory was deleted despite failed branch deletion: %v", err)
+	}
+	if _, err := d.store.Workspace(w.ID); err != nil {
+		t.Fatalf("workspace record should remain intact after pre-flight failure: %v", err)
+	}
+
+	// 带 force 后应正常清理 worktree、分支与数据库记录。
+	rmForceRaw, _ := json.Marshal(map[string]any{"workspace": w.ID, "deleteBranch": true, "force": true})
+	if _, err := d.workspaceRm(ctx, rmForceRaw); err != nil {
+		t.Fatalf("workspaceRm --delete-branch --force: %v", err)
+	}
+	if _, err := os.Stat(w.Path); !os.IsNotExist(err) {
+		t.Fatalf("worktree directory should be removed after force delete, stat err=%v", err)
+	}
+	if _, err := d.store.Workspace(w.ID); err == nil {
+		t.Fatal("workspace record should be deleted after force delete")
+	}
+
+	// 场景 2：worktree 目录已提前被外部删掉时，应能修剪 prunable 记录并顺利删除分支与工作区。
+	wGone, _, err := d.createWorkspace(ctx, proj, workspaceCreateParams{Name: "wt-predeleted", Mode: "worktree"})
+	if err != nil {
+		t.Fatalf("createWorkspace(wt-predeleted): %v", err)
+	}
+	if err := os.RemoveAll(wGone.Path); err != nil {
+		t.Fatal(err)
+	}
+	rmGoneRaw, _ := json.Marshal(map[string]any{"workspace": wGone.ID, "deleteBranch": true})
+	if _, err := d.workspaceRm(ctx, rmGoneRaw); err != nil {
+		t.Fatalf("workspaceRm on pre-deleted worktree dir failed: %v", err)
+	}
+
+	// 场景 3：分支跟踪远端上游且已合入上游（即便本地主仓 HEAD 在别的提交上），应允许非强制删分支。
+	bare := t.TempDir()
+	git(bare, "init", "--bare")
+	git(repo, "remote", "add", "origin", bare)
+	git(repo, "push", "-u", "origin", "main")
+	wUp, _, err := d.createWorkspace(ctx, proj, workspaceCreateParams{Name: "wt-upstream", Mode: "worktree"})
+	if err != nil {
+		t.Fatalf("createWorkspace(wt-upstream): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wUp.Path, "u.txt"), []byte("up\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(wUp.Path, "add", "u.txt")
+	git(wUp.Path, "commit", "-m", "pushed commit")
+	git(wUp.Path, "push", "-u", "origin", wUp.Branch)
+	rmUpRaw, _ := json.Marshal(map[string]any{"workspace": wUp.ID, "deleteBranch": true})
+	if _, err := d.workspaceRm(ctx, rmUpRaw); err != nil {
+		t.Fatalf("workspaceRm on branch merged into upstream should succeed: %v", err)
+	}
+}
