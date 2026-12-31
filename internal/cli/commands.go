@@ -1175,16 +1175,15 @@ func cmdTerminalCheatsheet(e *env, args []string) error {
 	if err := need(pos, 1, "terminal cheatsheet"); err != nil {
 		return err
 	}
-	ag := strings.TrimSpace(*agentName)
-	if ag == "" {
-		var t terminalInfo
-		if err := e.call("terminal.get", map[string]any{"terminal": pos[0]}, &t); err != nil {
-			return err
-		}
-		ag = t.Agent
+	ag := agent.NormalizeName(*agentName)
+	params := map[string]any{"terminal": pos[0]}
+	if ag != "" {
+		params["agent"] = ag
+	} else {
+		params["autoAgent"] = true
 	}
 	var info cheatsheet.TerminalInfo
-	return e.do("terminal.cheatsheet", map[string]any{"terminal": pos[0], "agent": ag}, &info, func() {
+	return e.do("terminal.cheatsheet", params, &info, func() {
 		if info.Version != "" {
 			fmt.Fprintf(e.out, "version: %s\n", info.Version)
 		}

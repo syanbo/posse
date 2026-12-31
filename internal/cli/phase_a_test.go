@@ -183,14 +183,17 @@ func TestPhaseATerminalAndMiscCommands(t *testing.T) {
 		"terminal.seen": func(json.RawMessage) (any, error) {
 			return map[string]any{}, nil
 		},
-		"terminal.get": func(json.RawMessage) (any, error) {
-			return terminalInfo{ID: "t_1", Agent: "claude", Running: true}, nil
-		},
 		"terminal.cheatsheet": func(raw json.RawMessage) (any, error) {
-			var p struct{ Agent string }
+			var p struct {
+				Agent     string `json:"agent"`
+				AutoAgent bool   `json:"autoAgent"`
+			}
 			_ = json.Unmarshal(raw, &p)
-			if p.Agent != "claude" {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "expected auto-detected agent claude, got %q", p.Agent)
+			if !p.AutoAgent && p.Agent == "" {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "expected autoAgent=true or explicit agent, got %+v", p)
+			}
+			if p.Agent != "" && p.Agent != "antigravity" && p.Agent != "claude" {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "unexpected agent %q", p.Agent)
 			}
 			return cheatsheet.TerminalInfo{Version: "1.0.0"}, nil
 		},
@@ -279,6 +282,7 @@ func TestPhaseATerminalAndMiscCommands(t *testing.T) {
 		{"terminal", "clear", "t_self", "--self", "--json"},
 		{"terminal", "seen", "t_1", "--json"},
 		{"terminal", "cheatsheet", "t_1", "--json"},
+		{"terminal", "cheatsheet", "t_1", "--agent", "agy", "--json"},
 		{"agent", "models", "claude", "--refresh", "--json"},
 		{"usage", "refresh", "--agent", "codex", "--no-force", "--json"},
 		{"history", "trash", "s_1", "--path", "/tmp/s_1.jsonl", "--json"},
