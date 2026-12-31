@@ -16015,23 +16015,11 @@
   },
   "chatModelChipUnknown": "Default model",
   "@chatModelChipUnknown": {
-    "description": "Fallback label on the read-only model info chip when no explicit model name is reported."
-  },
-  "chatModelSourceReported": "Live reported",
-  "@chatModelSourceReported": {
-    "description": "Model source label when reported live by the running Agent."
-  },
-  "chatModelSourceLaunch": "Launch preset",
-  "@chatModelSourceLaunch": {
-    "description": "Model source label when inherited from Posse launch parameters."
-  },
-  "chatModelSourceTranscript": "From transcript",
-  "@chatModelSourceTranscript": {
-    "description": "Model source label when parsed from the session transcript."
+    "description": "Fallback label on the model info chip when no explicit model name is reported."
   },
   "chatModelContextUsage": "Context: {used} / {window} ({percent}%)",
   "@chatModelContextUsage": {
-    "description": "Context window usage line inside the read-only model info popover.",
+    "description": "Context window usage line inside the model and context controls.",
     "placeholders": {
       "used": {
         "type": "String"
@@ -16043,10 +16031,6 @@
         "type": "int"
       }
     }
-  },
-  "chatModelReadOnlyHint": "Model and effort are read-only here to stay in sync with the active CLI session.",
-  "@chatModelReadOnlyHint": {
-    "description": "Explanation note inside the read-only model popover."
   },
   "chatSwitchModelInTerminal": "Switch in Terminal",
   "@chatSwitchModelInTerminal": {
@@ -18139,5 +18123,271 @@
   "larkBotSetupFinishLater": "Finish & Verify Later",
   "@larkBotSetupFinishLater": {
     "description": "Secondary button in Bot wizard Step 3 to finish setup and verify later in detail view."
+  },
+  "chatModelBusyHint": "Wait for the current turn to finish before switching models.",
+  "@chatModelBusyHint": {
+    "description": "Tooltip shown on the model picker while the agent is busy."
+  },
+  "chatModelSection": "Model",
+  "@chatModelSection": {
+    "description": "Section title inside the active chat model picker popover."
+  },
+  "chatEffortSection": "Thinking",
+  "@chatEffortSection": {
+    "description": "Section title inside the active chat thinking/effort picker popover."
+  },
+  "chatEffortAuto": "Auto",
+  "@chatEffortAuto": {
+    "description": "Automatic thinking/effort level option."
+  },
+  "chatEffortBusyHint": "Wait for the current turn to finish before changing thinking level.",
+  "@chatEffortBusyHint": {
+    "description": "Tooltip shown on the effort picker while the agent is busy."
+  },
+  "chatModelTerminalOnlyHint": "This agent switches models interactively in the terminal.",
+  "@chatModelTerminalOnlyHint": {
+    "description": "Hint shown in the model popover for agents whose model picker only runs in the terminal."
+  },
+  "chatPermModeTitle": "Permission mode",
+  "@chatPermModeTitle": {
+    "description": "Header title of the permission mode selector popover in the chat composer."
+  },
+  "chatPermAsk": "Ask",
+  "@chatPermAsk": {
+    "description": "Short chip label for ask-before-action permission mode."
+  },
+  "chatPermAskLong": "Ask every time",
+  "@chatPermAskLong": {
+    "description": "Option title for ask-every-time permission mode."
+  },
+  "chatPermAskDetail": "Confirm before risky actions",
+  "@chatPermAskDetail": {
+    "description": "Option subtitle for ask-every-time permission mode."
+  },
+  "chatPermSkip": "Full access",
+  "@chatPermSkip": {
+    "description": "Short chip label for skip-permissions (full access) mode."
+  },
+  "chatPermSkipLong": "Full access",
+  "@chatPermSkipLong": {
+    "description": "Option title for full-access permission mode."
+  },
+  "chatPermSkipDetail": "Skip all permission prompts",
+  "@chatPermSkipDetail": {
+    "description": "Option subtitle for full-access permission mode."
+  },
+  "chatPermReadOnly": "Read-only",
+  "@chatPermReadOnly": {
+    "description": "Label for read-only permission mode."
+  },
+  "chatPermReadOnlyDetail": "Read-only sandbox; file edits and mutating commands are blocked",
+  "@chatPermReadOnlyDetail": {
+    "description": "Subtitle for read-only permission mode."
+  },
+  "chatPermAuto": "Auto mode",
+  "@chatPermAuto": {
+    "description": "Label for Claude Code observed auto permission mode."
+  },
+  "chatPermAutoDetail": "Agent decides when to ask for confirmation",
+  "@chatPermAutoDetail": {
+    "description": "Subtitle for observed auto permission mode."
+  },
+  "chatPermPlan": "Plan mode",
+  "@chatPermPlan": {
+    "description": "Label for observed plan mode."
+  },
+  "chatPermAcceptEdits": "Accept edits",
+  "@chatPermAcceptEdits": {
+    "description": "Label for observed accept-edits permission mode."
+  },
+  "chatPermDontAsk": "Don’t ask",
+  "@chatPermDontAsk": {
+    "description": "Label for observed don't-ask permission mode."
+  },
+  "chatPermRestartNote": "Switching restarts {agent} and keeps this session.",
+  "@chatPermRestartNote": {
+    "description": "Footer note in the permission popover explaining in-place session restart.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
+  "chatPermLockedBot": "Managed by bot policy and cannot be changed here.",
+  "@chatPermLockedBot": {
+    "description": "Notice when a session's permission mode is managed by a bot policy."
+  },
+  "chatPermLockedTask": "Managed by task policy and cannot be changed here.",
+  "@chatPermLockedTask": {
+    "description": "Notice when a session's permission mode is managed by a task policy."
+  },
+  "chatPermLockedSchedule": "Managed by schedule policy and cannot be changed here.",
+  "@chatPermLockedSchedule": {
+    "description": "Notice when a session's permission mode is managed by a schedule policy."
+  },
+  "chatPermLockedReadOnly": "Read-only session cannot escalate permissions here.",
+  "@chatPermLockedReadOnly": {
+    "description": "Notice when a session is locked in read-only mode."
+  },
+  "chatPermBusyHint": "Wait for the current turn to finish before changing permission mode.",
+  "@chatPermBusyHint": {
+    "description": "Tooltip shown on the permission chip while the agent is busy."
+  },
+  "chatPermTip": "Permission mode: {mode}",
+  "@chatPermTip": {
+    "description": "Tooltip for the permission mode chip in the chat composer.",
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "chatContextTitle": "Context",
+  "@chatContextTitle": {
+    "description": "Header title of the context window breakdown popover."
+  },
+  "chatContextUsedPct": "{percent}% used",
+  "@chatContextUsedPct": {
+    "description": "Primary summary label showing percentage of context window used.",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "chatContextUsedOnly": "{used} used",
+  "@chatContextUsedOnly": {
+    "description": "Primary summary label when context token usage is known without total window size.",
+    "placeholders": {
+      "used": {
+        "type": "String"
+      }
+    }
+  },
+  "chatContextUnavailable": "Context usage is not available yet.",
+  "@chatContextUnavailable": {
+    "description": "Empty state text inside the context popover before any usage is reported."
+  },
+  "chatContextLoading": "Loading context breakdown…",
+  "@chatContextLoading": {
+    "description": "Loading hint while querying detailed context breakdown."
+  },
+  "chatContextUntilCompact": "{remaining} until auto-compact",
+  "@chatContextUntilCompact": {
+    "description": "Footer text showing remaining tokens before auto-compaction.",
+    "placeholders": {
+      "remaining": {
+        "type": "String"
+      }
+    }
+  },
+  "chatContextAutoCompactReady": "Auto-compact ready",
+  "@chatContextAutoCompactReady": {
+    "description": "Footer text when context usage has reached the auto-compact threshold."
+  },
+  "chatContextCompactSession": "Compact session",
+  "@chatContextCompactSession": {
+    "description": "Button in the context popover footer that triggers /compact."
+  },
+  "chatContextCompacting": "Compacting…",
+  "@chatContextCompacting": {
+    "description": "Button label while sending /compact to the active session."
+  },
+  "chatContextCompactBusyHint": "Wait for the current turn to finish before compacting.",
+  "@chatContextCompactBusyHint": {
+    "description": "Tooltip on Compact session button when the agent is busy."
+  },
+  "chatContextCatMessages": "Messages",
+  "@chatContextCatMessages": {
+    "description": "Context breakdown row label for conversation messages."
+  },
+  "chatContextCatSystemTools": "System tools",
+  "@chatContextCatSystemTools": {
+    "description": "Context breakdown row label for built-in system tools."
+  },
+  "chatContextCatSystemPrompt": "System prompt",
+  "@chatContextCatSystemPrompt": {
+    "description": "Context breakdown row label for system prompt."
+  },
+  "chatContextCatMCPTools": "MCP tools",
+  "@chatContextCatMCPTools": {
+    "description": "Context breakdown row label for loaded MCP tools."
+  },
+  "chatContextCatSkills": "Skills",
+  "@chatContextCatSkills": {
+    "description": "Context breakdown row label for skills."
+  },
+  "chatContextCatMCPInstructions": "MCP server instructions",
+  "@chatContextCatMCPInstructions": {
+    "description": "Context breakdown row label for MCP server instructions."
+  },
+  "chatContextCatMemoryFiles": "Memory files",
+  "@chatContextCatMemoryFiles": {
+    "description": "Context breakdown row label for memory / instruction files."
+  },
+  "chatContextCatCustomAgents": "Custom agents",
+  "@chatContextCatCustomAgents": {
+    "description": "Context breakdown row label for custom subagents."
+  },
+  "chatContextCatSlashCommands": "Slash commands",
+  "@chatContextCatSlashCommands": {
+    "description": "Context breakdown row label for slash commands."
+  },
+  "chatContextCatAutoCompactBuf": "Autocompact buffer",
+  "@chatContextCatAutoCompactBuf": {
+    "description": "Context breakdown row label for reserved autocompact buffer."
+  },
+  "chatContextCatFreeSpace": "Free space",
+  "@chatContextCatFreeSpace": {
+    "description": "Context breakdown row label for free remaining context space."
+  },
+  "chatContextCatMCPToolsDeferred": "MCP tools (deferred)",
+  "@chatContextCatMCPToolsDeferred": {
+    "description": "Context breakdown row label for deferred MCP tools."
+  },
+  "chatContextCatSystemToolsDeferred": "System tools (deferred)",
+  "@chatContextCatSystemToolsDeferred": {
+    "description": "Context breakdown row label for deferred built-in system tools."
+  },
+  "chatContextCatCachedInput": "Cached input",
+  "@chatContextCatCachedInput": {
+    "description": "Context breakdown row label for cached input tokens read from prompt cache."
+  },
+  "chatContextCatCacheWrite": "Cache write",
+  "@chatContextCatCacheWrite": {
+    "description": "Context breakdown row label for input tokens written to prompt cache."
+  },
+  "chatContextCatNewInput": "New input",
+  "@chatContextCatNewInput": {
+    "description": "Context breakdown row label for uncached new input tokens."
+  },
+  "chatContextCatOutput": "Output",
+  "@chatContextCatOutput": {
+    "description": "Context breakdown row label for output tokens included in last turn context usage."
+  },
+  "chatContextCatReasoning": "Reasoning",
+  "@chatContextCatReasoning": {
+    "description": "Context breakdown row label for reasoning tokens included in last turn context usage."
+  },
+  "chatContextCatRules": "Rules",
+  "@chatContextCatRules": {
+    "description": "Context breakdown row label for workspace and user rules tokens."
+  },
+  "chatContextCatSummarized": "Summarized conversation",
+  "@chatContextCatSummarized": {
+    "description": "Context breakdown row label for compacted conversation summary tokens."
+  },
+  "chatContextSecMCPServers": "MCP servers",
+  "@chatContextSecMCPServers": {
+    "description": "Expandable section label for configured MCP servers when per-tool token breakdown is unavailable."
+  },
+  "chatContextSummaryNote": "{agent} does not expose per-tool token breakdown; showing enabled local items below.",
+  "@chatContextSummaryNote": {
+    "description": "Note shown in the context popover for agents that do not report category token breakdown.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
   }
 }

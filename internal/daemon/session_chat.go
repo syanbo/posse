@@ -792,29 +792,51 @@ func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.Ses
 	s.mu.Lock()
 	launchModel := strings.TrimSpace(s.model)
 	launchEffort := strings.TrimSpace(s.effort)
+	reported := s.modelReported
 	s.mu.Unlock()
 
+	resolvedPath := cmp.Or(tpath, history.TranscriptPathIn(d.agentDataHome(), ag, sid, st.TranscriptPath))
+	liveMeta := history.ReadSessionLiveMeta(ag, resolvedPath)
+
 	model, effort, source := "", "", ""
-	if repModel, repEffort := d.liveReportedModel(ag, s.ID); repModel != "" {
-		model, effort, source = repModel, repEffort, "reported"
+	if reported && launchModel != "" {
+		// 优先采用经 NormalizeResumeModel 归一化后的规范模型 ID（如 gemini-4-neon + xhigh），
+		// 避免 agyReportModel 的展示串（如 "Gemini Neon (XHigh)"）与独立思考深度芯片重复并导致选择器无法命中。
+		model, effort, source = launchModel, launchEffort, "reported"
+	} else if repModel, repEffort := d.liveReportedModel(ag, s.ID); repModel != "" {
+		norm := agent.NormalizeResumeModel(ag, repModel, repEffort, nil)
+		model, effort, source = cmp.Or(norm.Name, repModel), cmp.Or(norm.Effort, repEffort), "reported"
+	} else if liveMeta.Model != "" {
+		model, effort, source = liveMeta.Model, liveMeta.Effort, "transcript"
 	} else if launchModel != "" {
 		model, effort, source = launchModel, launchEffort, "launch"
+	}
+	if effort == "" && liveMeta.Effort != "" {
+		effort = liveMeta.Effort
 	}
 	if effort == "" && launchEffort != "" {
 		effort = launchEffort
 	}
 
 	var ctxInfo *rpc.SessionChatContext
-	resolvedPath := cmp.Or(tpath, history.TranscriptPathIn(d.agentDataHome(), ag, sid, st.TranscriptPath))
 	if sid != "" || resolvedPath != "" {
 		c, ok := history.ReadReportedContext(d.cfg.Home, ag, sid, resolvedPath)
+		if !ok && ag == "antigravity" {
+			if memBD, memOK := s.antigravityReportedContext(sid); memOK {
+				c, ok = memBD.Context, true
+			}
+		}
+		if !ok && ag == "grok" {
+			if u, uok := history.ReadGrokContextUsage(d.agentDataHome(), sid, resolvedPath); uok {
+				c, ok = u.Context, true
+			}
+		}
 		if !ok && resolvedPath != "" {
 			c, ok = history.ReadContext(ag, resolvedPath, model)
 		}
 		if ok && (c.ReportedPercent != nil || c.Window > 0 || c.Used > 0) {
 			var pct *int
-			if c.ReportedPercent != nil || c.Window > 0 {
-				v := c.Percent()
+			if v, hasPct := reconcileContextPercent(c); hasPct {
 				pct = &v
 			}
 			ctxInfo = &rpc.SessionChatContext{
@@ -826,15 +848,21 @@ func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.Ses
 		}
 	}
 
+	perm, permLocked, permReason := d.terminalPermissionState(s)
+
 	return rpc.SessionChatMeta{
-		Agent:       ag,
-		SessionID:   sid,
-		Model:       model,
-		ModelSource: source,
-		Effort:      effort,
-		Status:      st.Status,
-		Context:     ctxInfo,
-		Bracketed:   s.BracketedPaste(),
+		Agent:                ag,
+		SessionID:            sid,
+		Model:                model,
+		ModelSource:          source,
+		Effort:               effort,
+		Status:               st.Status,
+		Context:              ctxInfo,
+		Bracketed:            s.BracketedPaste(),
+		Permission:           perm,
+		PermissionLocked:     permLocked,
+		PermissionLockReason: permReason,
+		ObservedPermission:   liveMeta.PermissionMode,
 	}
 }
 

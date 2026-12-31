@@ -152,6 +152,7 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 		s.agyReportEffort = ""
 		s.agyReportCtxPct = 0
 		s.agyReportHasCtxPct = false
+		s.agyReportCtx = history.ContextBreakdown{}
 	}
 	s.agyReportPG, s.agyReportAt = pg, p.At
 	if title != "" {
@@ -181,12 +182,23 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 	}
 	if w := p.Payload.Context; w != nil {
 		var value history.Context
+		var bd history.ContextBreakdown
 		if u := w.Current; u != nil {
-			value.Used = u.Input + u.CacheCreate + u.CacheRead
+			newIn := max(0, u.Input)
+			cacheWrite := max(0, u.CacheCreate)
+			cached := max(0, u.CacheRead)
+			value.Used = newIn + cacheWrite + cached
 			if w.Window > 0 && w.Percent != nil && *w.Percent >= 0 && *w.Percent <= 100 {
 				value.Window, value.ReportedPercent = w.Window, w.Percent
 			}
+			bd = history.ContextBreakdown{
+				Context:     value,
+				CachedInput: cached,
+				CacheWrite:  cacheWrite,
+				NewInput:    newIn,
+			}
 		}
+		s.agyReportCtx = bd
 		if value.ReportedPercent != nil || value.Window > 0 {
 			s.agyReportCtxPct = value.Percent()
 			s.agyReportHasCtxPct = true

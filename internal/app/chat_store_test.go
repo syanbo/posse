@@ -981,3 +981,62 @@ func TestChatStoreAutoPreloadErrorRetryAndNoJump(t *testing.T) {
 		t.Fatalf("expected viewport stayed away from bottom after loadOlder, Y=%v MaxY=%v", cv.scroll.Y(), cv.scroll.MaxY())
 	}
 }
+
+func TestChatStoreQueuedSendingSurvivesWorkingAndReconcilesMerged(t *testing.T) {
+	oldLinger := chatSentLinger
+	chatSentLinger = 40 * time.Millisecond
+	t.Cleanup(func() { chatSentLinger = oldLinger })
+
+	srv := &fakeChatServer{}
+	ts := time.Now().UnixMilli()
+	srv.pageHandler = func(p rpc.SessionChatPageParams) (rpc.SessionChatPageResult, error) {
+		return rpc.SessionChatPageResult{
+			Terminal:  p.Terminal,
+			Agent:     "antigravity",
+			SessionID: "sess-queue",
+			Messages: []history.ChatMessage{
+				{ID: "u0", Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: "补齐真机截图"}}, Timestamp: &ts, Offset: 10},
+			},
+			EndOffset: 10,
+		}, nil
+	}
+	c := startFakeChatDaemon(t, srv)
+	store := newChatStore("t1", func() *client.Client { return c })
+	t.Cleanup(store.Close)
+	store.Start()
+	waitCond(t, "initial loaded", func() bool { return store.State().Phase == chatPhaseReady && srv.subConnected.Load() >= 1 })
+
+	// 1. Agent 进入 working 状态，用户连续追加两条带图消息；超过多次 chatSentLinger 也不得误删。
+	srv.push(rpc.SessionChatFrame{
+		Type: rpc.ChatFrameMeta,
+		Meta: &rpc.SessionChatMeta{Agent: "antigravity", SessionID: "sess-queue", Status: agent.StatusWorking},
+	})
+	waitCond(t, "meta working", func() bool {
+		st := store.State()
+		return st.Meta != nil && st.Meta.Status == agent.StatusWorking
+	})
+	id1 := store.SendWithAttachments("/tmp/posse-paste-1.png\n默认收起是不是更加合适", "默认收起是不是更加合适", "req-1", []string{"/tmp/posse-paste-1.png"})
+	store.Sent(id1)
+	id2 := store.SendWithAttachments("/tmp/posse-paste-2.png\n前面发的消息不见了", "前面发的消息不见了", "req-2", []string{"/tmp/posse-paste-2.png"})
+	store.Sent(id2)
+
+	time.Sleep(140 * time.Millisecond)
+	if st := store.State(); len(st.Sending) != 2 {
+		t.Fatalf("queued sending messages disappeared while agent working: %+v", st.Sending)
+	}
+
+	// 2. 回合结束后 Antigravity 将两条排队消息合并为单条 USER_INPUT 落盘，两条乐观气泡应同时核销。
+	merged := "/tmp/posse-paste-1.png\n默认收起是不是更加合适\n/tmp/posse-paste-2.png\n前面发的消息不见了"
+	srv.push(rpc.SessionChatFrame{
+		Type:      rpc.ChatFrameItems,
+		SessionID: "sess-queue",
+		Messages: []history.ChatMessage{
+			{ID: "u-merged", Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: merged}}, Timestamp: &ts, Offset: 20},
+		},
+		EndOffset: 20,
+	})
+	waitCond(t, "merged queued messages reconciled", func() bool {
+		st := store.State()
+		return len(st.Sending) == 0 && st.ShownAs("u-merged") == id1
+	})
+}

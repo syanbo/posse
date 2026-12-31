@@ -3029,3 +3029,163 @@ func metaMono(icon *ui.SVG, text, tip string) func() {
 		})
 	}
 }
+
+// --- 对话底栏模型、思考深度、权限与上下文浮层尺寸与语义色
+
+func chatModelPopoverWidth() float32  { return sz(312) }
+func chatModelListMaxH() float32      { return sz(240) }
+func chatEffortPopoverWidth() float32 { return sz(196) }
+func chatPermPopoverWidth() float32   { return sz(272) }
+func ctxPopoverWidth() float32        { return sz(352) }
+func ctxListMaxH() float32            { return sz(360) }
+func ctxSectionItemsMaxH() float32    { return sz(160) }
+func ctxSwatchSize() float32          { return sz(10) }
+func ctxSwatchRadius() float32        { return sz(2.5) }
+func ctxBarHeight() float32           { return sz(6) }
+func ctxTokenColW() float32           { return sz(56) }
+func ctxPctColW() float32             { return sz(48) }
+
+// ctxCategoryColor 为上下文构成浮层的分段进度条与图例色块提供明暗双主题语义色。
+func ctxCategoryColor(t *ui.Theme, p palette, id, kind string) style.Color {
+	dark := t != nil && t.Dark
+	switch id {
+	case "messages", "cached_input", "summarized_conversation":
+		if dark {
+			return style.Hex("#3B82F6")
+		}
+		return style.Hex("#2563EB")
+	case "system_tools", "new_input":
+		if dark {
+			return style.Hex("#E86A33")
+		}
+		return style.Hex("#C95220")
+	case "system_prompt", "output":
+		if dark {
+			return style.Hex("#10B981")
+		}
+		return style.Hex("#059669")
+	case "mcp_tools", "cache_write":
+		if dark {
+			return style.Hex("#EAB308")
+		}
+		return style.Hex("#CA8A04")
+	case "reasoning":
+		if dark {
+			return style.Hex("#A855F7")
+		}
+		return style.Hex("#7C3AED")
+	case "skills", "mcp_instructions", "memory_files", "rules", "custom_agents", "slash_commands":
+		if dark {
+			return style.Hex("#A1A1AA")
+		}
+		return style.Hex("#9CA3AF")
+	case "autocompact_buffer":
+		if dark {
+			return style.Hex("#63636B")
+		}
+		return style.Hex("#B8BDC6")
+	case "free_space":
+		if dark {
+			return style.Hex("#3F3F46")
+		}
+		return style.Hex("#DCDFE5")
+	}
+	if kind == "deferred" {
+		if dark {
+			return style.Hex("#5A5A62")
+		}
+		return style.Hex("#B0B5BE")
+	}
+	if kind == "buffer" {
+		if dark {
+			return style.Hex("#63636B")
+		}
+		return style.Hex("#B8BDC6")
+	}
+	if kind == "free" {
+		if dark {
+			return style.Hex("#3F3F46")
+		}
+		return style.Hex("#DCDFE5")
+	}
+	return p.faint
+}
+
+// ctxUsageInk 按上下文占用比例返回底栏指示器的柔和语义字色。
+func ctxUsageInk(p palette, pct int, hasPct bool) style.Color {
+	if hasPct && pct >= 90 {
+		return style.Palette.Danger
+	}
+	if hasPct && pct >= 75 {
+		return p.honey
+	}
+	return p.faint
+}
+
+// permChipInk 返回权限模式芯片在当前模式下的语义前景色。
+func permChipInk(p palette, mode string, active bool) style.Color {
+	switch mode {
+	case "skip":
+		return p.honey
+	case "auto":
+		return p.sky
+	case "readonly":
+		return p.faint
+	default:
+		if active {
+			return style.Palette.Text
+		}
+		return style.Palette.TextMuted
+	}
+}
+
+type ctxBarSeg struct {
+	tokens int
+	color  style.Color
+}
+
+// ctxSegmentedBar 用圆角胶囊裁剪绘制多段上下文构成条，确保极小非零项也有清晰可见宽度且不错位溢出。
+func ctxSegmentedBar(t *ui.Theme, p palette, segs []ctxBarSeg, total int) ui.Element {
+	track := ctxCategoryColor(t, p, "free_space", "free")
+	h := ctxBarHeight()
+	rad := h / 2
+	return ui.Box().Key("chat-ctx-bar").Style(
+		style.Width(style.Fill),
+		style.Height(h),
+		style.NoShrink(true),
+	).DrawOver(func(painter *ui.Painter, r ui.Rect) {
+		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		painter.Fill(r, track, rad)
+		if total <= 0 || len(segs) == 0 {
+			return
+		}
+		painter.Clip(r, rad, func() {
+			x := r.X
+			const minSegW float32 = 2
+			const gapW float32 = 1
+			for i, seg := range segs {
+				if seg.tokens <= 0 {
+					continue
+				}
+				rem := r.X + r.W - x
+				if rem <= 0 {
+					break
+				}
+				w := r.W * float32(seg.tokens) / float32(total)
+				if w < minSegW {
+					w = minSegW
+				}
+				if w > rem {
+					w = rem
+				}
+				painter.Fill(ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, seg.color, 0)
+				x += w
+				if i < len(segs)-1 && x < r.X+r.W {
+					x += gapW
+				}
+			}
+		})
+	})
+}

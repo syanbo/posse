@@ -43,6 +43,20 @@ func (c *Client) SessionChatSend(ctx context.Context, p rpc.SessionChatSendParam
 	return out, err
 }
 
+// SessionChatContext 读取活跃会话的上下文窗口构成明细（分项用量、自动压缩余量与已加载工具/技能/记忆清单）。
+func (c *Client) SessionChatContext(ctx context.Context, p rpc.SessionChatContextParams) (rpc.SessionChatContextResult, error) {
+	var out rpc.SessionChatContextResult
+	err := c.Call(ctx, "session.chat.context", p, &out)
+	return out, err
+}
+
+// SessionChatPermission 切换普通活跃终端的权限档位并原地重启续接当前会话。
+func (c *Client) SessionChatPermission(ctx context.Context, p rpc.SessionChatPermissionParams) (rpc.SessionChatPermissionResult, error) {
+	var out rpc.SessionChatPermissionResult
+	err := c.Call(ctx, "session.chat.permission", p, &out)
+	return out, err
+}
+
 // PermissionDecide 对挂起中的权限审批请求作出人工裁决，并返回是否由本次裁决生效及可选的既有终态回显。
 func (c *Client) PermissionDecide(ctx context.Context, permID, behavior string) (rpc.PermissionDecideResult, error) {
 	var out rpc.PermissionDecideResult

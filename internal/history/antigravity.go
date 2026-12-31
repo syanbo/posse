@@ -671,13 +671,24 @@ func onlyReasoning(blocks []ChatBlock) bool {
 }
 
 func antigravityContext(line []byte) (Context, bool) {
+	bd, ok := antigravityContextBreakdown(line)
+	return bd.Context, ok
+}
+
+func antigravityContextBreakdown(line []byte) (ContextBreakdown, bool) {
 	var r antigravityRecord
 	if json.Unmarshal(line, &r) != nil || r.Type != "PLANNER_RESPONSE" {
-		return Context{}, false
+		return ContextBreakdown{}, false
 	}
-	used := r.InputTokens + r.CacheTokens
-	// CLI 不落盘模型窗口大小，保留用量，界面不推测百分比。
-	return Context{Used: used}, used > 0
+	newIn := max(0, r.InputTokens)
+	cached := max(0, r.CacheTokens)
+	used := newIn + cached
+	// CLI 不落盘模型窗口大小，保留用量与缓存/新增拆分，界面不推测百分比。
+	return ContextBreakdown{
+		Context:     Context{Used: used},
+		CachedInput: cached,
+		NewInput:    newIn,
+	}, used > 0
 }
 
 func (s *ImageScanner) antigravityLine(raw []byte, offset int64) {

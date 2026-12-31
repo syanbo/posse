@@ -79,10 +79,10 @@ func (s *session) setReportedModel(agentName, sessionID, model, effort string) b
 			return false
 		}
 	}
-	if s.model == model && s.effort == effort {
+	if s.model == model && s.effort == effort && s.modelReported {
 		return false
 	}
-	s.model, s.effort = model, effort
+	s.model, s.effort, s.modelReported = model, effort, true
 	return true
 }
 
@@ -965,6 +965,10 @@ const srcRestarted = "— Posse restarted the session —"
 // restartTerminal 原地快速重启终端：先保存当前会话状态并构造重启命令，再关闭旧进程树释放内存并以原 ID 重新拉起。
 // 保留标签 ID、位置、自定义名称、固定状态和原始目录；已固定休眠（parked）的终端拒绝重启并提示直接打开。
 func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int, grace time.Duration) (*session, error) {
+	return d.restartTerminalWithPermission(ctx, id, cols, rows, grace, "")
+}
+
+func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, cols, rows int, grace time.Duration, permOverride string) (*session, error) {
 	return d.withTerminalRestoreLock(ctx, id, func() (*session, error) {
 		if s := d.liveSession(id); s != nil {
 			if d.exiting.Load() {
@@ -992,6 +996,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 			savedSet := s.savedSet
 			liveAgent := s.agent
 			liveModel, liveEffort, liveFast := s.model, s.effort, fastToState(s.fast)
+			livePerm := strings.TrimSpace(s.permission)
 			liveState := s.Agent()
 			confirmed := s.confirmedAgentTitleLocked()
 			exitedSession, exitedTitle := s.exitedSessionTitle, s.exitedTitle
@@ -1009,6 +1014,10 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 				}
 			}
 			rec.cwd = fallbackDir(rec.cwd, w.Path)
+			effectivePerm := livePerm
+			if permOverride != "" {
+				effectivePerm = permOverride
+			}
 			revive := store.Terminal{
 				ID:            s.ID,
 				WorkspaceID:   s.WorkspaceID,
@@ -1021,6 +1030,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 				Model:         rec.model,
 				Effort:        rec.effort,
 				Fast:          fastFromState(rec.fast),
+				Permission:    effectivePerm,
 				Label:         cmp.Or(rec.sessionTitle, rec.label),
 				FallbackTitle: rec.label,
 				SessionTitle:  rec.sessionTitle,
@@ -1030,6 +1040,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 				CreatedAt:     s.CreatedAt,
 			}
 			launchModel, extraEnv := d.restoreLaunchOptions(revive, w)
+			revive.Permission = cmp.Or(launchModel.Permission, effectivePerm)
 			launchAgent, argv, st, err := d.restartCommandWithModel(&revive, launchModel)
 			if err != nil {
 				return nil, err
@@ -1053,6 +1064,9 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 			if err != nil {
 				s.restarting.Store(false)
 				return nil, err
+			}
+			if permOverride != "" && d.store != nil {
+				_ = d.store.SetTerminalPermission(ns.ID, permOverride)
 			}
 			ns.importTurnSnapHistory(snapSeq, snapUndo, snapRedo)
 			applyRestoredAgentState(ns, launchAgent, st)
@@ -1216,6 +1230,9 @@ func (d *Daemon) lookupSessionModel(agentName, sessionID string) agent.Model {
 func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agent.Model, []string) {
 	sessionModel := d.savedOrHistoryModel(t)
 	if t.ID == "" || d.store == nil {
+		if t.Permission == agent.PermissionAsk || t.Permission == agent.PermissionSkip {
+			sessionModel.Permission = t.Permission
+		}
 		return sessionModel, nil
 	}
 	m, err := d.store.MemberByWorker(t.ID)
@@ -1335,6 +1352,9 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 				chosen.Permission = agent.PermissionAsk
 			}
 			return chosen, extraEnv
+		}
+		if t.Permission == agent.PermissionAsk || t.Permission == agent.PermissionSkip {
+			sessionModel.Permission = t.Permission
 		}
 		return sessionModel, nil
 	}

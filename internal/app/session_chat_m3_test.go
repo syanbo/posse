@@ -518,7 +518,7 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 	})
 	srv.push(rpc.SessionChatFrame{Type: rpc.ChatFramePermissions, Permissions: nil})
 
-	// 3. 只读模型/思考深度/上下文芯片
+	// 3. 交互式模型/思考深度/上下文芯片
 	pct := 42
 	srv.push(rpc.SessionChatFrame{
 		Type: rpc.ChatFrameMeta,
@@ -527,12 +527,13 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 			Model:       "claude-opus-5",
 			ModelSource: "reported",
 			Effort:      "high",
+			Permission:  agent.PermissionAsk,
 			Context:     &rpc.SessionChatContext{Known: true, Used: 84000, Window: 200000, Percent: &pct},
 			Bracketed:   true,
 		},
 	})
-	waitCard(t, a, tt, "read-only model chip and context meter visible", func() bool {
-		return tt.HasText("claude-opus-5 · high") && tt.HasText("84k")
+	waitCard(t, a, tt, "model, effort, permission and context chips visible", func() bool {
+		return tt.HasText("claude-opus-5") && tt.HasText(m.LaunchEffortHigh()) && tt.HasText(m.ChatPermAsk()) && tt.HasText("84K")
 	})
 
 	// 4. 斜杠命令补全弹层
@@ -566,6 +567,7 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 	for _, loc := range tt.Untracked() {
 		if strings.Contains(loc, "session_card.go") ||
 			strings.Contains(loc, "session_chat_composer.go") ||
+			strings.Contains(loc, "session_chat_controls.go") ||
 			strings.Contains(loc, "session_chat_overlays.go") {
 			t.Fatalf("unexpected untracked signal read: %s", loc)
 		}

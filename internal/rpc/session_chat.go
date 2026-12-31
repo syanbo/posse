@@ -91,14 +91,18 @@ type SessionChatContext struct {
 
 // SessionChatMeta 描述终端当前会话的实时只读元信息。
 type SessionChatMeta struct {
-	Agent       string              `json:"agent,omitempty"`
-	SessionID   string              `json:"sessionId,omitempty"`
-	Model       string              `json:"model,omitempty"`
-	ModelSource string              `json:"modelSource,omitempty"` // reported | launch | transcript
-	Effort      string              `json:"effort,omitempty"`
-	Status      string              `json:"status,omitempty"`
-	Context     *SessionChatContext `json:"context,omitempty"`
-	Bracketed   bool                `json:"bracketed"`
+	Agent                string              `json:"agent,omitempty"`
+	SessionID            string              `json:"sessionId,omitempty"`
+	Model                string              `json:"model,omitempty"`
+	ModelSource          string              `json:"modelSource,omitempty"` // reported | launch | transcript
+	Effort               string              `json:"effort,omitempty"`
+	Status               string              `json:"status,omitempty"`
+	Context              *SessionChatContext `json:"context,omitempty"`
+	Bracketed            bool                `json:"bracketed"`
+	Permission           string              `json:"permission,omitempty"`           // ask | skip | readonly
+	PermissionLocked     bool                `json:"permissionLocked,omitempty"`     // 受机器人/定时任务/任务/只读策略托管，禁止在对话底栏提权
+	PermissionLockReason string              `json:"permissionLockReason,omitempty"` // bot | schedule | task | discussion | readonly
+	ObservedPermission   string              `json:"observedPermission,omitempty"`   // 会话记录里观察到的子模式（如 Claude auto / plan / acceptEdits）
 }
 
 // SessionPermResolved 描述某条权限审批已被抢先裁决后的终态回显。
@@ -176,4 +180,70 @@ type SessionChatPendingParams struct {
 // SessionChatPendingResult 返回输入框滞留核验结果。
 type SessionChatPendingResult struct {
 	Pending bool `json:"pending"`
+}
+
+// SessionChatContextParams 请求当前会话的上下文构成明细。
+type SessionChatContextParams struct {
+	Terminal string `json:"terminal"`
+	Refresh  bool   `json:"refresh,omitempty"`
+}
+
+// SessionChatContextCategory 描述上下文窗口中的单个构成项（已用项、自动压缩预留、空闲空间或延迟加载项）。
+type SessionChatContextCategory struct {
+	ID      string   `json:"id"`                // messages | system_tools | system_prompt | mcp_tools | skills | mcp_instructions | memory_files | autocompact_buffer | free_space | mcp_tools_deferred | system_tools_deferred
+	Name    string   `json:"name"`              // 兜底展示名
+	Tokens  int      `json:"tokens"`            // 该项占用的 token 数
+	Percent *float64 `json:"percent,omitempty"` // 占总窗口的百分比；延迟加载项为 nil（界面显示 —）
+	Kind    string   `json:"kind"`              // used | buffer | free | deferred
+}
+
+// SessionChatContextItem 描述折叠清单内的单个资源条目（如一个 MCP 工具、一条记忆文件或一个技能）。
+type SessionChatContextItem struct {
+	Name   string `json:"name"`
+	Detail string `json:"detail,omitempty"`
+	Tokens int    `json:"tokens,omitempty"` // 0 表示该引擎未报告单条目 token 数
+	Source string `json:"source,omitempty"`
+}
+
+// SessionChatContextSection 描述上下文明细底部的可展开清单分组（MCP tools / Memory files / Skills 等）。
+type SessionChatContextSection struct {
+	ID     string                   `json:"id"`
+	Name   string                   `json:"name"`
+	Count  int                      `json:"count"`
+	Tokens int                      `json:"tokens,omitempty"`
+	Items  []SessionChatContextItem `json:"items,omitempty"`
+}
+
+// SessionChatContextResult 返回活跃会话的上下文窗口构成明细与自动压缩阈值。
+type SessionChatContextResult struct {
+	Terminal             string                       `json:"terminal"`
+	Agent                string                       `json:"agent,omitempty"`
+	SessionID            string                       `json:"sessionId,omitempty"`
+	Model                string                       `json:"model,omitempty"`
+	Known                bool                         `json:"known"`
+	Detailed             bool                         `json:"detailed,omitempty"` // true 表示来自引擎原生细项统计（如 Claude get_context_usage）
+	TotalTokens          int                          `json:"totalTokens,omitempty"`
+	MaxTokens            int                          `json:"maxTokens,omitempty"`
+	Percent              *int                         `json:"percent,omitempty"`
+	AutoCompactEnabled   bool                         `json:"autoCompactEnabled,omitempty"`
+	AutoCompactThreshold int                          `json:"autoCompactThreshold,omitempty"`
+	AutoCompactRemaining int                          `json:"autoCompactRemaining,omitempty"`
+	Categories           []SessionChatContextCategory `json:"categories,omitempty"`
+	Sections             []SessionChatContextSection  `json:"sections,omitempty"`
+	Error                string                       `json:"error,omitempty"`
+}
+
+// SessionChatPermissionParams 请求切换普通活跃终端的权限档位并原地续接原会话。
+type SessionChatPermissionParams struct {
+	Terminal   string `json:"terminal"`
+	Permission string `json:"permission"` // ask | skip
+	Cols       int    `json:"cols,omitempty"`
+	Rows       int    `json:"rows,omitempty"`
+}
+
+// SessionChatPermissionResult 返回权限档位切换结果。
+type SessionChatPermissionResult struct {
+	Terminal   string `json:"terminal"`
+	Permission string `json:"permission"`
+	Restarted  bool   `json:"restarted"`
 }

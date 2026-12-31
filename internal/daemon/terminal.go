@@ -222,7 +222,11 @@ func (d *Daemon) startAgentWithBot(launch launchFunc, w store.Workspace, dir, na
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	norm := agent.NormalizeResumeModel(name, model.Name, model.Effort, model.Fast)
-	s, err := launch(w, l.Argv, name, cols, rows, store.Terminal{Cwd: dir, BotID: botID, Model: norm.Name, Effort: norm.Effort, Fast: norm.Fast}, env...)
+	initPerm := strings.TrimSpace(model.Permission)
+	if initPerm == "" {
+		initPerm = agent.PermissionMode(d.cfg.Home)
+	}
+	s, err := launch(w, l.Argv, name, cols, rows, store.Terminal{Cwd: dir, BotID: botID, Model: norm.Name, Effort: norm.Effort, Fast: norm.Fast, Permission: initPerm}, env...)
 	if err != nil {
 		return nil, err
 	}
@@ -498,17 +502,21 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 	} else if workspaceSandboxed {
 		cmd = storeArgv
 	}
-	var initModel, initEffort string
+	var initModel, initEffort, initPerm string
 	var initFast *bool
 	if agentName != "" {
 		norm := agent.NormalizeResumeModel(agentName, revive.Model, revive.Effort, revive.Fast)
 		initModel, initEffort, initFast = norm.Name, norm.Effort, norm.Fast
+		initPerm = strings.TrimSpace(revive.Permission)
+		if initPerm == "" {
+			initPerm = agent.PermissionMode(d.cfg.Home)
+		}
 	}
 	isTaskWorker := slices.ContainsFunc(extraEnv, func(kv string) bool {
 		return strings.HasPrefix(kv, "POSSE_TASK_ID=")
 	})
 	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, BotID: revive.BotID, taskWorker: isTaskWorker, Dir: info.Dir, origDir: origDir, Command: cmd, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
-		agent: agentName, agentGen: agentGen, model: initModel, effort: initEffort, fast: cloneBoolPtr(initFast), hooked: agentName != "", name: revive.Title, pinned: revive.Pinned,
+		agent: agentName, agentGen: agentGen, model: initModel, effort: initEffort, fast: cloneBoolPtr(initFast), permission: initPerm, hooked: agentName != "", name: revive.Title, pinned: revive.Pinned,
 		grokName: grokName, agentTitle: agentTitle, exitedSessionTitle: exitedSessionTitle, exitedTitle: exitedTitle,
 		runtime: d.runtime}
 	var pending *pendingResume
@@ -576,7 +584,7 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 			return nil, rpc.Errorf(rpc.CodeConflict, "terminal state changed; refresh and try again")
 		}
 	} else {
-		err = d.store.AddTerminal(store.Terminal{ID: id, WorkspaceID: w.ID, Command: storeArgv, Agent: agentName, BotID: revive.BotID, Model: initModel, Effort: initEffort, Fast: initFast, Cwd: dir, Dir: origDir, RunGen: runGen, State: "running", CreatedAt: info.CreatedAt})
+		err = d.store.AddTerminal(store.Terminal{ID: id, WorkspaceID: w.ID, Command: storeArgv, Agent: agentName, BotID: revive.BotID, Model: initModel, Effort: initEffort, Fast: initFast, Permission: revive.Permission, Cwd: dir, Dir: origDir, RunGen: runGen, State: "running", CreatedAt: info.CreatedAt})
 	}
 	if err != nil {
 		log.Printf("terminal %s: record: %v", id, err)

@@ -98,7 +98,7 @@ func (a *app) chatWorkingBar(c *ui.Context, termID string, cv *sessionCardView) 
 			)
 			elevCard(bar)
 			bar.Children(func() {
-				a.statusIcon(termID, k.status, smallIcon())
+				statusGlyphElement(k.status, smallIcon())
 
 				// 活动文本独立订阅 chatLiveSig 与 cardViewSig，≤4Hz 局部刷新不重建胶囊外框与按钮。
 				ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
@@ -127,7 +127,7 @@ func (a *app) chatWorkingBar(c *ui.Context, termID string, cv *sessionCardView) 
 							return m.CardStatusWorking()
 						}
 					}, func(activity string) {
-						smallText(activity, noticeTextColor(), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(activity)
+						smallText(activity, noticeTextColor(), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					})
 				})
 
@@ -413,7 +413,7 @@ func (a *app) chatTodoBar(c *ui.Context, termID string, cv *sessionCardView) {
 									} else {
 										styledIcon(ic, fsSmall, icCol)
 									}
-									smallText(strings.TrimSpace(it.Content), rowCol, style.FontWeight(weight), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(it.Content)
+									smallText(strings.TrimSpace(it.Content), rowCol, style.FontWeight(weight), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 								})
 							}
 						})

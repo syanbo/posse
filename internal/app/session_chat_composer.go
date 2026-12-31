@@ -78,6 +78,27 @@ type chatComposerState struct {
 	skillsLoading bool
 	skillsAgent   string
 	skillsDir     string
+
+	// 底栏模型、思考深度、权限模式与上下文浮层运行时状态
+	openPop          chatFooterPopKind
+	popSig           *ui.Signal[chatFooterPopKind]
+	popAnimated      bool
+	popDismissedKind chatFooterPopKind
+	popDismissedAt   time.Time
+	modelQuery       string
+	modelQuerySig    *ui.Signal[string]
+	pendingModel     string
+	pendingEffort    string
+	pendingUntil     time.Time
+	pendingStop      func()
+	permSwitching    bool
+	ctxLoading       bool
+	ctxCompacting    bool
+	ctxData          *rpc.SessionChatContextResult
+	ctxErr           string
+	ctxReqSeq        uint64
+	ctxExpanded      map[string]bool
+	ctxSig           *ui.Signal[uint64]
 }
 
 func (cv *sessionCardView) bumpComp() {
@@ -102,6 +123,7 @@ func (cv *sessionCardView) cancelComposerTimers() {
 		cv.comp.draftSaveStop()
 		cv.comp.draftSaveStop = nil
 	}
+	cv.cancelPendingModelTimer()
 }
 
 func removeOwnedLocalAttachments(atts []chatAttachment) {
@@ -118,6 +140,7 @@ func (cv *sessionCardView) cleanupOwnedAttachments() {
 }
 
 func (cv *sessionCardView) resetComposerRuntime() {
+	cv.cancelPendingModelTimer()
 	cv.comp.sending = false
 	cv.comp.stopping = false
 	cv.comp.err = ""
@@ -127,6 +150,24 @@ func (cv *sessionCardView) resetComposerRuntime() {
 	cv.comp.skillsLoaded = false
 	cv.comp.skillsLoading = false
 	cv.comp.inputEl = nil
+	cv.comp.openPop = chatPopNone
+	cv.comp.popAnimated = false
+	if cv.comp.popSig != nil {
+		cv.comp.popSig.Set(chatPopNone)
+	}
+	cv.comp.modelQuery = ""
+	if cv.comp.modelQuerySig != nil {
+		cv.comp.modelQuerySig.Set("")
+	}
+	cv.comp.pendingModel = ""
+	cv.comp.pendingEffort = ""
+	cv.comp.pendingUntil = time.Time{}
+	cv.comp.permSwitching = false
+	cv.comp.ctxLoading = false
+	cv.comp.ctxCompacting = false
+	cv.comp.ctxData = nil
+	cv.comp.ctxErr = ""
+	cv.comp.ctxExpanded = nil
 }
 
 func (a *app) flushChatDraft(termID string, cv *sessionCardView) {
@@ -573,7 +614,7 @@ func (a *app) chatComposerNotice(termID string, cv *sessionCardView) {
 
 func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCardView) {
 	ui.Row().Key("chat-composer-footer").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		// 左侧：幽灵附件按钮 + 轻量无底色模型/思考深度芯片
+		// 左侧：幽灵附件按钮 + 交互式模型/思考深度/权限模式芯片
 		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4), style.Align(style.Center)).Children(func() {
 			pressable(iconButtonSized(iconPaperclip, L().ChatComposerAttach(), compactBox(), smallIcon())).
 				Key("chat-attach-btn").
@@ -584,69 +625,34 @@ func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCar
 				OnClick(func() {
 					a.pickChatAttachments(termID, cv)
 				})
-			a.chatModelChip(c, termID, cv)
+			a.chatModelPicker(c, termID, cv)
+			a.chatEffortPicker(c, termID, cv)
+			a.chatPermissionChip(c, termID, cv)
 		})
 
-		// 右侧：等宽上下文用量 + 圆形反色发送箭头（停止按钮已统一收口到上方 WorkingBar 胶囊）
-		type actionKey struct {
-			working  bool
-			sending  bool
-			canWrite bool
-			hasInput bool
-			ctxKnown bool
-			ctxUsed  int
-			ctxWin   int
-			ctxPct   int
-			hasPct   bool
-			theme    *ui.Theme
-			locale   string
-		}
-		ui.DynamicOn(func() actionKey {
-			a.sigs.track()
-			a.sigs.cardViewSig().Get()
-			cv.compSig.Get()
-			txt := cv.comp.textSig.Get()
-			k := actionKey{
-				working:  a.chatTerminalWorking(termID),
-				sending:  cv.comp.sending,
-				canWrite: a.request().canWrite(),
-				hasInput: strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0,
-				theme:    currentTheme(c),
-				locale:   c.Locale(),
+		// 右侧：交互式上下文用量浮层入口 + 圆形反色发送箭头（停止按钮已统一收口到上方 WorkingBar 胶囊）
+		ui.Row().Key("chat-composer-actions").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			a.chatContextControl(c, termID, cv)
+			type sendKey struct {
+				sending  bool
+				canWrite bool
+				hasInput bool
+				theme    *ui.Theme
+				locale   string
 			}
-			if cv.usingChatStore() {
-				if meta := cv.store.State().Meta; meta != nil && meta.Context != nil && meta.Context.Known {
-					k.ctxKnown = true
-					k.ctxUsed = meta.Context.Used
-					k.ctxWin = meta.Context.Window
-					if meta.Context.Percent != nil {
-						k.ctxPct = *meta.Context.Percent
-						k.hasPct = true
-					}
+			ui.DynamicOn(func() sendKey {
+				a.sigs.track()
+				cv.compSig.Get()
+				txt := cv.comp.textSig.Get()
+				return sendKey{
+					sending:  cv.comp.sending,
+					canWrite: a.request().canWrite(),
+					hasInput: strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0,
+					theme:    currentTheme(c),
+					locale:   c.Locale(),
 				}
-			}
-			return k
-		}, func(k actionKey) {
-			_, p := curPalette()
-			m := L()
-			ui.Row().Key("chat-composer-actions").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				if k.ctxKnown && k.ctxUsed > 0 {
-					pct := k.ctxPct
-					if !k.hasPct && k.ctxWin > 0 {
-						pct = k.ctxUsed * 100 / k.ctxWin
-					}
-					tip := m.ChatModelContextUsage(formatTokenCompact(k.ctxUsed), formatTokenCompact(k.ctxWin), pct)
-					ui.Row().Key("chat-ctx-meter").Style(
-						style.Height(compactBox()),
-						style.Padding(0, 6),
-						style.Gap(4),
-						style.Radius(rRow),
-						style.Align(style.Center),
-					).Tooltip(tip).Children(func() {
-						styledIcon(iconGauge, fsSmall, p.faint)
-						smallText(formatTokenCompact(k.ctxUsed), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true))
-					})
-				}
+			}, func(k sendKey) {
+				m := L()
 				sendBtn := chatSendCircle(m.ChatComposerSend(), m.ChatComposerSend(), !k.canWrite || k.sending || !k.hasInput)
 				sendBtn.Key("chat-send-btn").OnClick(func() {
 					a.sendChatComposer(termID, cv, false)
@@ -672,130 +678,6 @@ func (a *app) chatTerminalTurnActive(termID string) bool {
 		return false
 	}
 	return t.AgentState.Status == agent.StatusWorking || t.AgentState.Status == agent.StatusWaiting
-}
-
-// chatModelChip 以轻量无底色芯片展示当前会话生效的模型与思考深度；
-// 悬停才显柔底，点击展开详情与「在终端中切换」快捷入口，绝不向终端发送 /model 污染持久化 session.model。
-func (a *app) chatModelChip(c *ui.Context, termID string, cv *sessionCardView) {
-	type modelKey struct {
-		model       string
-		modelSource string
-		effort      string
-		ctxKnown    bool
-		ctxUsed     int
-		ctxWindow   int
-		ctxPercent  int
-		hasPercent  bool
-		theme       *ui.Theme
-		locale      string
-	}
-	ui.DynamicOn(func() modelKey {
-		a.sigs.track()
-		a.sigs.cardViewSig().Get()
-		k := modelKey{
-			theme:  currentTheme(c),
-			locale: c.Locale(),
-		}
-		if cv.usingChatStore() {
-			if meta := cv.store.State().Meta; meta != nil {
-				k.model = meta.Model
-				k.modelSource = meta.ModelSource
-				k.effort = meta.Effort
-				if meta.Context != nil && meta.Context.Known {
-					k.ctxKnown = true
-					k.ctxUsed = meta.Context.Used
-					k.ctxWindow = meta.Context.Window
-					if meta.Context.Percent != nil {
-						k.ctxPercent = *meta.Context.Percent
-						k.hasPercent = true
-					}
-				}
-			}
-		}
-		if k.model == "" {
-			if _, t := a.findTerminal(termID); t != nil && t.Agent != "" {
-				if pref, ok := a.state.AgentLaunch[t.Agent]; ok && pref.Model != "" {
-					k.model = cmp.Or(pref.ModelLabel, pref.Model)
-					k.modelSource = "launch"
-					if k.effort == "" {
-						k.effort = pref.Effort
-					}
-				}
-			}
-		}
-		return k
-	}, func(k modelKey) {
-		_, p := curPalette()
-		m := L()
-		label := cmp.Or(k.model, m.ChatModelChipUnknown())
-		var parts []string
-		parts = append(parts, label)
-		if k.effort != "" {
-			parts = append(parts, k.effort)
-		}
-		chipText := strings.Join(parts, " · ")
-
-		btn := ui.Row().Key("chat-model-chip").Style(
-			style.Gap(4),
-			style.Height(compactBox()),
-			style.Padding(0, 6),
-			style.Radius(rRow),
-			style.Align(style.Center),
-			style.Background(style.Transparent),
-			style.Hover(style.Background(p.wash)),
-			hoverColorTransition,
-			style.Shrink(1),
-			style.MinWidth(0),
-		).Role(ui.RoleButton).Label(chipText)
-		pressable(btn)
-		btn.Children(func() {
-			smallText(chipText, style.Palette.TextMuted, style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-			styledIcon(iconDown, fsSmall, p.faint)
-		})
-		menuButton(btn, func(pm *popMenu) {
-			srcLabel := ""
-			switch k.modelSource {
-			case "reported":
-				srcLabel = m.ChatModelSourceReported()
-			case "launch":
-				srcLabel = m.ChatModelSourceLaunch()
-			case "transcript":
-				srcLabel = m.ChatModelSourceTranscript()
-			}
-			head := label
-			if srcLabel != "" {
-				head += " (" + srcLabel + ")"
-			}
-			pm.Item(head).Disabled(true)
-			if k.ctxKnown {
-				pct := k.ctxPercent
-				if !k.hasPercent && k.ctxWindow > 0 {
-					pct = k.ctxUsed * 100 / k.ctxWindow
-				}
-				pm.Item(m.ChatModelContextUsage(formatTokenCompact(k.ctxUsed), formatTokenCompact(k.ctxWindow), pct)).Disabled(true)
-			}
-			pm.Item(m.ChatModelReadOnlyHint()).Disabled(true)
-			pm.Separator()
-			if pm.Item(m.ChatSwitchModelInTerminal()).Icon(iconTerminal).Chosen() {
-				a.setCardMode(termID, false)
-			}
-		})
-	})
-}
-
-func formatTokenCompact(n int) string {
-	switch {
-	case n >= 10_000_000:
-		return fmt.Sprintf("%dM", (n+500_000)/1_000_000)
-	case n >= 1_000_000:
-		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1_000_000), ".0") + "M"
-	case n >= 10_000:
-		return fmt.Sprintf("%dk", (n+500)/1_000)
-	case n >= 1_000:
-		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1_000), ".0") + "k"
-	default:
-		return fmt.Sprintf("%d", n)
-	}
 }
 
 // --- / 斜杠命令补全（独立浮层锚定在阅读区底边，不挤压停靠区与消息列表）

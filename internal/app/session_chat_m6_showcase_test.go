@@ -133,7 +133,7 @@ func TestSessionChatM6ShowcaseShots(t *testing.T) {
 		},
 	})
 	waitCard(t, a, tt, "meta chip rendered", func() bool {
-		return tt.HasText("GPT-5.3-Codex · high") && tt.HasText("42k")
+		return tt.HasText("GPT-5.3-Codex") && tt.HasText(m.LaunchEffortHigh()) && tt.HasText("42K")
 	})
 
 	cv := a.cardViews["t1"]

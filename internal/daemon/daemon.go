@@ -82,7 +82,9 @@ type session struct {
 	agentGen                uint64 // agent 实例代际，启动、切换或退出递增，用来挡住过期的退出和标题事件
 	model                   string // 当前会话的模型 ID（启动指定或 statusLine 实时上报）
 	effort                  string // 当前会话的思考深度
+	modelReported           bool   // 当前 model/effort 来自实时 statusLine 上报（优先于尚未写入新轮次的会话文件）
 	fast                    *bool  // 启动时显式覆盖的快速模式（nil 表示沿用默认）
+	permission              string // 当前终端生效的权限档位（ask | skip | readonly），空串沿用全局设置
 	hooked                  bool   // agent 是 posse 启动的那个，带着注入的 hooks
 	agentPg                 int    // agent 的进程组（组长就是 agent 进程），在前台认出它或收到 hook 时记下，0 是还不知道
 	fg                      int    // 上次检查时的前台进程组
@@ -123,6 +125,7 @@ type session struct {
 	agyReportEffort         string
 	agyReportCtxPct         int
 	agyReportHasCtxPct      bool
+	agyReportCtx            history.ContextBreakdown
 	// grok 上次空闲时标题里的会话名：工作中的标题只是状态，手机的标签名用它
 	grokName string
 	// agentTitle 是当前 agent 运行期间看到过的最后一个非空终端标题，agent 退出回 shell 时用来留住手机标签名。
@@ -793,6 +796,7 @@ type Daemon struct {
 	handoff          handoffState
 	agents           agentScan                                                // 本机装了哪些 agent（agents.go）
 	models           agentModelsState                                         // 本机各家 agent 可用模型缓存（models.go）
+	chatCtx          chatContextState                                         // 活跃对话上下文窗口明细缓存（session_chat_context.go）
 	disc             discState                                                // 讨论的调度（discussion.go）
 	sched            schedState                                               // 定时任务调度（schedule.go）
 	perms            permissionHub                                            // 手机与飞书共用的权限审批协调（permission.go）
@@ -1274,6 +1278,7 @@ func (d *Daemon) closeAll() {
 	d.desktop.shutdown()
 	d.media.close()
 	d.closeModels()
+	d.closeChatContext()
 	// Serve 出错返回时 ctx 还没取消，这里也要置上，关掉的终端留着恢复
 	d.markExiting()
 	// 等已经进入启动段的恢复登记完即放锁；后来到达的启动会看到 exiting 并退出，
@@ -1464,6 +1469,8 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("session.chat.page", d.sessionChatPage)
 	srv.Handle("session.chat.pending", d.sessionChatPending)
 	srv.Handle("session.chat.send", d.sessionChatSend)
+	srv.Handle("session.chat.context", d.sessionChatContext)
+	srv.Handle("session.chat.permission", d.sessionChatPermission)
 	srv.Handle("hook.event", d.hookEvent)
 	srv.Handle("trace.list", d.traceList)
 	srv.Handle("trace.forget", d.traceForget)

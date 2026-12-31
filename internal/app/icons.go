@@ -199,6 +199,11 @@ var (
 	iconClock = compactIcon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.75"/>`)
 	// 速度仪表盘：Android / iOS 弱网模拟与限速开关（整体下移 1.75 在 24×24 内垂直居中，避免视觉上漂）
 	iconGauge = compactIcon(`<g transform="translate(0 1.75)"><path d="M4.25 16.5a8.5 8.5 0 1 1 15.5 0"/><path d="M12 13.5 16 9.5"/><circle cx="12" cy="14" r="1.5"/></g>`)
+	// 对话底栏权限模式盾牌（逐项确认、完全访问、自动模式、只读锁定）
+	iconShieldCheck = compactIcon(`<path d="M19.5 12.5c0 4.6-3.2 6.9-7.1 8.3a1 1 0 0 1-.8 0c-3.9-1.4-7.1-3.7-7.1-8.3V6a1 1 0 0 1 1-1c2 0 4.4-1.1 6-2.5a1 1 0 0 1 1.3 0c1.6 1.4 4 2.5 6 2.5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>`)
+	iconShieldOff   = compactIcon(`<path d="m3.5 3.5 17 17"/><path d="M5.2 5.2A1 1 0 0 0 4.5 6v6.5c0 4.6 3.2 6.9 7.1 8.3a1 1 0 0 0 .8 0c2-.7 3.9-1.7 5.2-3.2"/><path d="M9.6 4.1c.7-.4 1.3-.9 1.9-1.4a1 1 0 0 1 1.3 0c1.6 1.4 4 2.5 6 2.5a1 1 0 0 1 1 1v6.5c0 .5 0 1-.1 1.5"/>`)
+	iconShieldHalf  = compactIcon(`<path d="M19.5 12.5c0 4.6-3.2 6.9-7.1 8.3a1 1 0 0 1-.8 0c-3.9-1.4-7.1-3.7-7.1-8.3V6a1 1 0 0 1 1-1c2 0 4.4-1.1 6-2.5a1 1 0 0 1 1.3 0c1.6 1.4 4 2.5 6 2.5a1 1 0 0 1 1 1z"/><path d="M12 20.8V2.6"/>`)
+	iconShieldLock  = compactIcon(`<path d="M19.5 12.5c0 4.6-3.2 6.9-7.1 8.3a1 1 0 0 1-.8 0c-3.9-1.4-7.1-3.7-7.1-8.3V6a1 1 0 0 1 1-1c2 0 4.4-1.1 6-2.5a1 1 0 0 1 1.3 0c1.6 1.4 4 2.5 6 2.5a1 1 0 0 1 1 1z"/><rect x="9.5" y="11" width="5" height="4" rx="1"/><path d="M10.75 11V9.75a1.25 1.25 0 0 1 2.5 0V11"/>`)
 	// 设备投屏右侧竖栏专用图标（语义直白、视觉体量与描边统一）
 	iconDeviceBack   = compactIcon(`<path d="m14.75 5.25-6.5 6.75 6.5 6.75"/>`)
 	iconRecents      = compactIcon(`<rect x="4.5" y="9" width="15" height="10.5" rx="2"/><path d="M7 6.5h10M9 4h6"/>`)

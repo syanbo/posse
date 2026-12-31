@@ -23,8 +23,6 @@ import (
 )
 
 const (
-	// chatStepsLiveTail 控制运行中尾步骤组自动露出的最大步数，结束后自动折成单行摘要。
-	chatStepsLiveTail = 4
 	// chatDiffMaxLines 限制 LCS 逐行比对上限，避免大文件整写拖慢主线程渲染。
 	chatDiffMaxLines = 360
 	// chatDiffCacheLimit 限制全局行 Diff 缓存容量。
@@ -1293,23 +1291,13 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 	t, p := curPalette()
 	m := L()
 
-	// 决定展开档位：用户显式切换优先；未显式切换时运行中尾组自动露尾最近 4 步，其余折成一行。
-	type showMode uint8
-	const (
-		showFolded showMode = iota
-		showTail
-		showAll
-	)
-	mode := showFolded
+	// 决定展开状态：用户显式切换优先，历史检索命中自动展开；其余（含运行中步骤组）默认折成单行摘要保持界面干净。
+	open := false
 	isHit := cv.historyHitRowID != "" && cv.historyHitRowID == g.ID
 	if ov, chosen := cv.opened[g.ID]; chosen {
-		if ov {
-			mode = showAll
-		}
-	} else if live {
-		mode = showTail
+		open = ov
 	} else if isHit {
-		mode = showAll
+		open = true
 	}
 
 	label := formatChatStepsSummary(m, g, live)
@@ -1370,13 +1358,13 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 					if g.HasError && !live {
 						styledIcon(iconHexAlert, fsSmall, style.Palette.Danger)
 					}
-					a.chevronIcon("step-chev-"+g.ID, mode != showFolded, fsSmall, p.faint)
+					a.chevronIcon("step-chev-"+g.ID, open, fsSmall, p.faint)
 				})
 				head.OnClick(func() {
 					if cv.opened == nil {
 						cv.opened = map[string]bool{}
 					}
-					cv.opened[g.ID] = mode == showFolded
+					cv.opened[g.ID] = !open
 					if cv.listEl != nil && cv.listEl.Valid() {
 						cv.listEl.HoldPlace()
 					}
@@ -1392,11 +1380,7 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 				renderHead()
 			}
 
-			if mode != showFolded {
-				visible := g.Items
-				if mode == showTail && len(visible) > chatStepsLiveTail {
-					visible = visible[len(visible)-chatStepsLiveTail:]
-				}
+			if open {
 				ui.Column().Key("step-rail-"+g.ID).Style(
 					style.Width(style.Fill),
 					style.MinWidth(0),
@@ -1406,7 +1390,7 @@ func (a *app) renderChatStepGroup(termID string, cv *sessionCardView, g *chatSte
 					style.BorderColor(p.line),
 					style.Gap(4),
 				).Children(func() {
-					for _, item := range visible {
+					for _, item := range g.Items {
 						if item.Kind == "reasoning" {
 							a.renderChatStepReasoning(termID, cv, item, g.PureReasoning)
 						} else {
@@ -1916,7 +1900,7 @@ func renderChatInlineTodos(todos []history.TodoItem) {
 			}
 			ui.Row().Key("itd-"+strconv.Itoa(i)).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				styledIcon(ic, fsSmall, icCol)
-				smallText(td.Content, txtCol, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(td.Content)
+				smallText(td.Content, txtCol, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			})
 		}
 	})

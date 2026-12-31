@@ -235,7 +235,7 @@ func hostCallAllowed(method string) (write, allowed bool) {
 	switch method {
 	case "mobile.pair", "workspace.current", "wol.relay", "server.autostart.set", "desk.openSettings",
 		"plugin.setHold", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers",
-		"permission.decide", "session.chat.page", "session.chat.pending", "session.chat.send":
+		"permission.decide", "session.chat.page", "session.chat.pending", "session.chat.send", "session.chat.context", "session.chat.permission":
 		return false, false
 	}
 	if strings.HasPrefix(method, "desk.watch.") {

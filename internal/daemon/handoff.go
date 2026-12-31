@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,6 +49,7 @@ type handoffTerm struct {
 	Model               string                  `json:"model,omitempty"`
 	Effort              string                  `json:"effort,omitempty"`
 	Fast                *bool                   `json:"fast,omitempty"`
+	Permission          string                  `json:"permission,omitempty"`
 	DiscussionTurn      discussionTurn          `json:"discussionTurn,omitzero"`
 	AntigravityDelivery antigravityStopDelivery `json:"antigravityDelivery,omitzero"`
 	// LegacyPendingStart 仅用于兼容解码旧版 v1 交接报文里的待投递任务 ID，新进程不再写出。
@@ -452,7 +454,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 	s.mu.Lock()
 	rec.Agent = s.Agent()
 	ht := handoffTerm{
-		Term: rec, Agent: s.agent, BotID: s.BotID, TaskWorker: s.taskWorker, Model: s.model, Effort: s.effort, Fast: cloneBoolPtr(s.fast), Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
+		Term: rec, Agent: s.agent, BotID: s.BotID, TaskWorker: s.taskWorker, Model: s.model, Effort: s.effort, Fast: cloneBoolPtr(s.fast), Permission: s.permission, Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
 		Runtime: s.runtime, DiscussionTurn: s.discussionTurn, AntigravityDelivery: s.agyDelivery,
 		TitleState: true, GrokName: s.grokName, AgentTitle: s.agentTitle,
 		ExitedAgent: s.exitedAgent, ExitedSessionTitle: s.exitedSessionTitle, ExitedTitle: s.exitedTitle, Pinned: s.pinned, RunGen: s.runGen, ResumeToken: s.resumeToken,
@@ -623,6 +625,10 @@ func (d *Daemon) adopt(in *incoming) error {
 		if rerr == nil && ht.Agent != "" && r.Agent == ht.Agent && model == "" && effort == "" && fast == nil {
 			model, effort, fast = r.Model, r.Effort, cloneBoolPtr(r.Fast)
 		}
+		perm := strings.TrimSpace(ht.Permission)
+		if perm == "" && rerr == nil && r.Permission != "" {
+			perm = r.Permission
+		}
 		osc, oscStatus, oscMsg := ht.OSC, ht.OSCStatus, ht.OSCMsg
 		oscAt, oscTurn := ht.OSCAt, ht.OSCTurn
 		if osc != "" {
@@ -657,7 +663,7 @@ func (d *Daemon) adopt(in *incoming) error {
 			lastIdleAt = t.Agent().At
 		}
 		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, BotID: botID, taskWorker: ht.TaskWorker, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
-			agent: ht.Agent, agentGen: agentGen, model: model, effort: effort, fast: fast, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
+			agent: ht.Agent, agentGen: agentGen, model: model, effort: effort, fast: fast, permission: perm, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
 			agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken, agyPreInvocationSeen: ht.AgyPreInvocationSeen,
 			agyStoppedAt: agyStoppedAt, agyStoppedGen: agyStoppedGen, agyStoppedNormal: agyStoppedNormal, agyStoppedBG: agyStoppedBG, agyBackgroundBusy: ht.AgyBackgroundBusy,
 			claudePendingBGWait: ht.ClaudePendingBGWait, claudePendingBGWaitSID: ht.ClaudePendingBGWaitSID,

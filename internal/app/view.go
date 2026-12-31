@@ -3045,8 +3045,13 @@ func statusRank(s string) int {
 	return 0
 }
 
-// statusGlyph 画状态的蜂巢格：形状区分进行中与已停下，颜色只是辅助。
+// statusGlyph 画状态的蜂巢格：形状区分进行中与已停下，颜色只是辅助，并附带悬停状态提示。
 func statusGlyph(status string, size float32) {
+	statusGlyphElement(status, size).Tooltip(statusText(L(), status))
+}
+
+// statusGlyphElement 仅渲染状态图形本身而不附带 Tooltip，供旁边已带状态文案的胶囊条复用，避免悬停重复弹提示。
+func statusGlyphElement(status string, size float32) ui.Element {
 	c := ui.Current()
 	_, p := curPalette()
 	icon, color := iconHexOutline, style.Palette.TextMuted
@@ -3066,17 +3071,15 @@ func statusGlyph(status string, size float32) {
 		icon, color = iconHexLost, style.Palette.TextMuted
 	}
 	if status == agent.StatusWorking && !reduceMotion(c) {
-		workingStar(size, style.Palette.Accent).Tooltip(statusText(L(), status))
-		return
+		return workingStar(size, style.Palette.Accent)
 	}
 	if status == statusTasks {
-		waitingPulse(size, style.Palette.Accent, reduceMotion(c)).Tooltip(statusText(L(), status))
-		return
+		return waitingPulse(size, style.Palette.Accent, reduceMotion(c))
 	}
 	if status == statusUnread {
 		icon, color = iconBell, style.Palette.Accent
 	}
-	styledIcon(icon, size, color).Tooltip(statusText(L(), status))
+	return styledIcon(icon, size, color)
 }
 
 // 工作中用 Claude Code 转圈的星号，来回换字符；每 starFrame 换一次。

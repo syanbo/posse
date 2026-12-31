@@ -10,7 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/history"
+	"posse/internal/rpc"
 )
 
 // chatSentLinger 是发送确认后若 transcript 一直未出现对应消息的等待兜底时长（测试可缩短）。
@@ -149,6 +151,7 @@ func (s *chatStore) checkLingerTimeout(id string) {
 			break
 		}
 	}
+	activeBefore := chatStoreMetaActive(s.state.Meta)
 	clientFn := s.clientFn
 	termID := s.termID
 	baseCtx := s.closeCtx
@@ -173,8 +176,24 @@ func (s *chatStore) checkLingerTimeout(id string) {
 	}
 	s.mu.Lock()
 	closed := s.closed
+	stillSending := slices.ContainsFunc(s.state.Sending, func(it chatSendingItem) bool { return it.ID == id })
+	activeNow := chatStoreMetaActive(s.state.Meta)
+	if !closed && stillSending && !pending && (activeBefore || activeNow) {
+		// Agent 仍在 working / waiting 时，运行中追加的消息已被 CLI 收入内部队列，
+		// 要等当前回合结束才会写入 transcript；此处保留乐观气泡并续约复核定时器，绝不误删。
+		if linger := chatSentLinger; linger > 0 {
+			if s.lingerTimers == nil {
+				s.lingerTimers = map[string]*time.Timer{}
+			}
+			s.lingerTimers[id] = time.AfterFunc(linger, func() {
+				s.checkLingerTimeout(id)
+			})
+		}
+		s.mu.Unlock()
+		return
+	}
 	s.mu.Unlock()
-	if closed {
+	if closed || !stillSending {
 		return
 	}
 	if pending {
@@ -191,6 +210,13 @@ func (s *chatStore) checkLingerTimeout(id string) {
 		return
 	}
 	s.Unsend(id)
+}
+
+func chatStoreMetaActive(meta *rpc.SessionChatMeta) bool {
+	if meta == nil {
+		return false
+	}
+	return meta.Status == agent.StatusWorking || meta.Status == agent.StatusWaiting
 }
 
 // Unsend 立即移除尚未落地的乐观发送项（如发送 RPC 失败或超时确认已不在输入框）。
@@ -255,6 +281,31 @@ func chatSendingMatchesArrival(it chatSendingItem, arrText string, arrImgCount i
 	return false
 }
 
+// chatSendingMatchesMergedArrival 处理运行中排队发出多条消息、被 CLI（如 Antigravity）合并落盘为单条 USER_INPUT 的对账：
+// 绝不吞并 Unconfirmed 重试项，并要求按词边界完整包含该条待确认消息。
+func chatSendingMatchesMergedArrival(it chatSendingItem, arrText string, arrImgCount int) bool {
+	if it.Unconfirmed {
+		return false
+	}
+	arrKey := chatSendKey(arrText)
+	if arrKey == "" {
+		return false
+	}
+	if itemKey := chatSendKey(it.Text); itemKey != "" && len(arrKey) > len(itemKey) {
+		if strings.Contains(" "+arrKey+" ", " "+itemKey+" ") {
+			return true
+		}
+	}
+	if len(it.ImagePaths) > 0 && arrImgCount > 0 {
+		if capKey := chatSendKey(it.Caption); capKey != "" && len(arrKey) > len(capKey) {
+			if strings.Contains(" "+arrKey+" ", " "+capKey+" ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *chatStore) collectNewUserArrivalsLocked(fresh []history.ChatMessage) []chatUserArrival {
 	var out []chatUserArrival
 	for _, m := range fresh {
@@ -288,17 +339,34 @@ func (s *chatStore) reconcileArrivalsLocked(st *chatStoreState, arrivals []chatU
 		idx := slices.IndexFunc(sending, func(it chatSendingItem) bool {
 			return chatSendingMatchesArrival(it, arr.text, arr.imgCount)
 		})
-		if idx < 0 {
+		if idx >= 0 {
+			sentID := sending[idx].ID
+			sentAs[arr.id] = sentID
+			if t := s.lingerTimers[sentID]; t != nil {
+				t.Stop()
+				delete(s.lingerTimers, sentID)
+			}
+			sending = slices.Delete(sending, idx, idx+1)
+			matched++
 			continue
 		}
-		sentID := sending[idx].ID
-		sentAs[arr.id] = sentID
-		if t := s.lingerTimers[sentID]; t != nil {
-			t.Stop()
-			delete(s.lingerTimers, sentID)
+		// 运行中连续排队发出的多条消息可能被 CLI 合并成单条 USER_INPUT 落盘，逐条按完整边界核销。
+		var kept []chatSendingItem
+		for _, it := range sending {
+			if chatSendingMatchesMergedArrival(it, arr.text, arr.imgCount) {
+				if _, has := sentAs[arr.id]; !has {
+					sentAs[arr.id] = it.ID
+				}
+				if t := s.lingerTimers[it.ID]; t != nil {
+					t.Stop()
+					delete(s.lingerTimers, it.ID)
+				}
+				matched++
+				continue
+			}
+			kept = append(kept, it)
 		}
-		sending = slices.Delete(sending, idx, idx+1)
-		matched++
+		sending = kept
 	}
 	if matched > 0 {
 		st.Sending = sending
@@ -343,16 +411,18 @@ func (s *chatStore) reconcilePageLocked(st *chatStoreState) {
 			if m.Role != "user" {
 				continue
 			}
-			if _, used := sentAs[m.ID]; used {
-				continue
-			}
 			if needRecentTimestamp {
 				if m.Timestamp == nil || *m.Timestamp == 0 || time.UnixMilli(*m.Timestamp).Before(cutoff) {
 					continue
 				}
 			}
-			if chatSendingMatchesArrival(it, chatMessagePlainText(m), chatMessageImageCount(m)) {
-				sentAs[m.ID] = it.ID
+			plain := chatMessagePlainText(m)
+			imgs := chatMessageImageCount(m)
+			_, used := sentAs[m.ID]
+			if (!used && chatSendingMatchesArrival(it, plain, imgs)) || chatSendingMatchesMergedArrival(it, plain, imgs) {
+				if !used {
+					sentAs[m.ID] = it.ID
+				}
 				if t := s.lingerTimers[it.ID]; t != nil {
 					t.Stop()
 					delete(s.lingerTimers, it.ID)

@@ -87,6 +87,7 @@ type Terminal struct {
 	Model         string     `json:"model,omitempty"`         // 当前或最后一次会话使用的模型，重启/恢复时沿用
 	Effort        string     `json:"effort,omitempty"`        // 当前或最后一次会话使用的思考深度
 	Fast          *bool      `json:"fast,omitempty"`          // 启动时显式覆盖的快速模式（nil 表示沿用默认）
+	Permission    string     `json:"permission,omitempty"`    // 单终端显式覆盖的权限档位（ask | skip），空串表示沿用全局或托管策略
 	Cwd           string     `json:"cwd,omitempty"`           // 前台程序最后所在的目录，重启后在这里恢复
 	Dir           string     `json:"dir,omitempty"`           // 启动时的原始目录（用于聊天子目录归属，不随前台 cd 改变）
 	Label         string     `json:"label,omitempty"`         // 旧版可读的显示名（显式会话标题优先，否则兜底标题）
@@ -165,7 +166,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	for _, c := range [][2]string{{"projects", "setup_trust_hash"}, {"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"tasks", "bot_id"}, {"tasks", "permission"}, {"tasks", "sandbox"}, {"schedules", "bot_id"}, {"schedules", "sandbox"}, {"terminals", "bot_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}, {"bots", "sandbox"}, {"bots", "write_paths"}, {"bots", "allowed_mcp_servers"}, {"bots", "allowed_plugins"}} {
+	for _, c := range [][2]string{{"projects", "setup_trust_hash"}, {"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"tasks", "bot_id"}, {"tasks", "permission"}, {"tasks", "sandbox"}, {"schedules", "bot_id"}, {"schedules", "sandbox"}, {"terminals", "bot_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "permission"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}, {"bots", "sandbox"}, {"bots", "write_paths"}, {"bots", "allowed_mcp_servers"}, {"bots", "allowed_plugins"}} {
 		if err := addColumn(db, c[0], c[1], "TEXT NOT NULL DEFAULT ''"); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -726,8 +727,8 @@ func (s *Store) AddTerminal(t Terminal) error {
 	if runGen <= 0 {
 		runGen = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,bot_id,session_id,model,effort,fast,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.BotID, t.SessionID, t.Model, t.Effort, fastToSQL(t.Fast), t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
+	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,bot_id,session_id,model,effort,fast,permission,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.BotID, t.SessionID, t.Model, t.Effort, fastToSQL(t.Fast), t.Permission, t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
 	if err == nil && t.BotID != "" && t.SessionID != "" {
 		s.recordBotSessionRef(t.BotID, t.SessionID, "")
 	}
@@ -862,6 +863,12 @@ func (s *Store) SetTerminalPinned(id string, pinned bool) error {
 	return err
 }
 
+// SetTerminalPermission 持久化单个普通终端的会话权限档位覆盖（ask / skip / 空串沿用全局）。
+func (s *Store) SetTerminalPermission(id, permission string) error {
+	_, err := s.db.Exec(`UPDATE terminals SET permission=? WHERE id=?`, permission, id)
+	return err
+}
+
 // ParkRunningTerminal 把指定运行代次的终端原子转为休眠态（含自然退出后尚未关闭的同代次标签），防止旧实例覆盖已恢复的新实例。
 func (s *Store) ParkRunningTerminal(id string, runGen int64) (bool, error) {
 	res, err := s.db.Exec(`UPDATE terminals SET state='parked', pinned=1 WHERE id=? AND run_gen=? AND state IN ('running','exited','lost','parked')`, id, runGen)
@@ -976,7 +983,7 @@ func (s *Store) DormantTerminal(id string) (Terminal, error) {
 }
 
 func (s *Store) restorableTerminalsContext(ctx context.Context, stateCond, cond string, args ...any) ([]Terminal, error) {
-	rows, err := s.reader().QueryContext(ctx, `SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.bot_id,t.session_id,t.model,t.effort,t.fast,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
+	rows, err := s.reader().QueryContext(ctx, `SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.bot_id,t.session_id,t.model,t.effort,t.fast,t.permission,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
 		JOIN workspaces w ON w.id=t.workspace_id WHERE `+stateCond+cond+` ORDER BY t.created_at`, args...)
 	if err != nil {
 		return nil, err
@@ -988,7 +995,7 @@ func (s *Store) restorableTerminalsContext(ctx context.Context, stateCond, cond 
 		var cmd, titleKey string
 		var fast sql.NullInt64
 		var at int64
-		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.BotID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.State, &at); err != nil {
+		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.BotID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Permission, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.State, &at); err != nil {
 			return nil, err
 		}
 		t.Fast = fastFromSQL(fast)
@@ -1017,7 +1024,7 @@ func (s *Store) TerminalResume(id string) (Terminal, error) {
 	t := Terminal{ID: id}
 	var titleKey string
 	var fast sql.NullInt64
-	err := s.reader().QueryRow(`SELECT title,agent,bot_id,session_id,model,effort,fast,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.BotID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
+	err := s.reader().QueryRow(`SELECT title,agent,bot_id,session_id,model,effort,fast,permission,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.BotID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Permission, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}

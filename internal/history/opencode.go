@@ -721,14 +721,19 @@ func readOpenCodeChatNew(dbPath, sessionID string, from int64) ([]ChatMessage, i
 // readOpenCodeContext 读取 OpenCode 会话最新一条带单次请求 tokens 的 assistant 消息上下文用量，
 // 不回退 session_v2 跨轮累计值（防止流式期间仪表盘跳到 100%）。
 func readOpenCodeContext(dbPath, sessionID, modelHint string) (Context, bool) {
+	bd, ok := readOpenCodeContextBreakdown(dbPath, sessionID, modelHint)
+	return bd.Context, ok
+}
+
+func readOpenCodeContextBreakdown(dbPath, sessionID, modelHint string) (ContextBreakdown, bool) {
 	db, err := openSQLiteRO(dbPath, 300)
 	if err != nil {
-		return Context{}, false
+		return ContextBreakdown{}, false
 	}
 	defer db.Close()
 	var modelJSON string
 	if err := db.QueryRow(`SELECT COALESCE(model,'') FROM session_v2 WHERE id=?`, sessionID).Scan(&modelJSON); err != nil {
-		return Context{}, false
+		return ContextBreakdown{}, false
 	}
 	var lastData string
 	err = db.QueryRow(`
@@ -737,7 +742,7 @@ func readOpenCodeContext(dbPath, sessionID, modelHint string) (Context, bool) {
 		ORDER BY seq DESC LIMIT 1
 	`, sessionID).Scan(&lastData)
 	if err != nil || lastData == "" {
-		return Context{}, false
+		return ContextBreakdown{}, false
 	}
 	var m struct {
 		Model  opencodeModelSpec `json:"model"`
@@ -750,11 +755,14 @@ func readOpenCodeContext(dbPath, sessionID, modelHint string) (Context, bool) {
 		} `json:"tokens"`
 	}
 	if json.Unmarshal([]byte(lastData), &m) != nil || m.Tokens == nil {
-		return Context{}, false
+		return ContextBreakdown{}, false
 	}
-	used := m.Tokens.Input + m.Tokens.Cache.Read + m.Tokens.Cache.Write
+	newIn := max(0, m.Tokens.Input)
+	cached := max(0, m.Tokens.Cache.Read)
+	cacheWrite := max(0, m.Tokens.Cache.Write)
+	used := newIn + cached + cacheWrite
 	if used <= 0 {
-		return Context{}, false
+		return ContextBreakdown{}, false
 	}
 	if modelHint == "" && m.Model.ID != "" {
 		modelHint, _ = parseOpenCodeModelJSON(mustMarshalModel(m.Model))
@@ -773,10 +781,12 @@ func readOpenCodeContext(dbPath, sessionID, modelHint string) (Context, bool) {
 			}
 		}
 	}
-	if window <= 0 {
-		return Context{Used: used}, true
-	}
-	return Context{Used: used, Window: window}, true
+	return ContextBreakdown{
+		Context:     Context{Used: used, Window: window},
+		CachedInput: cached,
+		CacheWrite:  cacheWrite,
+		NewInput:    newIn,
+	}, true
 }
 
 // opencodeCursor 跟踪单个 OpenCode 会话已发往手机端的消息摘要，捕获同一 seq 原地流式追加的 text / tool-call / tool-result；

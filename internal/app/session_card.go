@@ -2427,7 +2427,7 @@ func (a *app) cardWaitingBannerCard(c *ui.Context, termID string, cv *sessionCar
 			chatPromptBannerSurface(card)
 			card.Children(func() {
 				styledIcon(iconHexAlert, smallIcon(), p.honey)
-				smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
+				smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 				pressable(compactButton(m.ChatPeekTerminal())).Key("card-waiting-peek").OnClick(func() {
 					a.openChatTermPeek(termID, cv)
 				})

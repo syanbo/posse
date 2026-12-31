@@ -51940,8 +51940,8 @@ func (msgs Messages) ChatSlashTitle() string {
 // ChatModelChipUnknown says "Default model"
 // in the language the app shows.
 //
-// Fallback label on the read-only model info chip when no explicit model
-// name is reported.
+// Fallback label on the model info chip when no explicit model name is
+// reported.
 func ChatModelChipUnknown() string {
 	return Catalog.Say("chatModelChipUnknown", nil)
 }
@@ -51949,64 +51949,16 @@ func ChatModelChipUnknown() string {
 // ChatModelChipUnknown says "Default model"
 // in the language of msgs.
 //
-// Fallback label on the read-only model info chip when no explicit model
-// name is reported.
+// Fallback label on the model info chip when no explicit model name is
+// reported.
 func (msgs Messages) ChatModelChipUnknown() string {
 	return Catalog.Format(msgs.locale, "chatModelChipUnknown", nil)
-}
-
-// ChatModelSourceReported says "Live reported"
-// in the language the app shows.
-//
-// Model source label when reported live by the running Agent.
-func ChatModelSourceReported() string {
-	return Catalog.Say("chatModelSourceReported", nil)
-}
-
-// ChatModelSourceReported says "Live reported"
-// in the language of msgs.
-//
-// Model source label when reported live by the running Agent.
-func (msgs Messages) ChatModelSourceReported() string {
-	return Catalog.Format(msgs.locale, "chatModelSourceReported", nil)
-}
-
-// ChatModelSourceLaunch says "Launch preset"
-// in the language the app shows.
-//
-// Model source label when inherited from Posse launch parameters.
-func ChatModelSourceLaunch() string {
-	return Catalog.Say("chatModelSourceLaunch", nil)
-}
-
-// ChatModelSourceLaunch says "Launch preset"
-// in the language of msgs.
-//
-// Model source label when inherited from Posse launch parameters.
-func (msgs Messages) ChatModelSourceLaunch() string {
-	return Catalog.Format(msgs.locale, "chatModelSourceLaunch", nil)
-}
-
-// ChatModelSourceTranscript says "From transcript"
-// in the language the app shows.
-//
-// Model source label when parsed from the session transcript.
-func ChatModelSourceTranscript() string {
-	return Catalog.Say("chatModelSourceTranscript", nil)
-}
-
-// ChatModelSourceTranscript says "From transcript"
-// in the language of msgs.
-//
-// Model source label when parsed from the session transcript.
-func (msgs Messages) ChatModelSourceTranscript() string {
-	return Catalog.Format(msgs.locale, "chatModelSourceTranscript", nil)
 }
 
 // ChatModelContextUsage says "Context: {used} / {window} ({percent}%)"
 // in the language the app shows.
 //
-// Context window usage line inside the read-only model info popover.
+// Context window usage line inside the model and context controls.
 func ChatModelContextUsage(used string, window string, percent int) string {
 	return Catalog.Say("chatModelContextUsage", map[string]any{"used": used, "window": window, "percent": percent})
 }
@@ -52014,25 +51966,9 @@ func ChatModelContextUsage(used string, window string, percent int) string {
 // ChatModelContextUsage says "Context: {used} / {window} ({percent}%)"
 // in the language of msgs.
 //
-// Context window usage line inside the read-only model info popover.
+// Context window usage line inside the model and context controls.
 func (msgs Messages) ChatModelContextUsage(used string, window string, percent int) string {
 	return Catalog.Format(msgs.locale, "chatModelContextUsage", map[string]any{"used": used, "window": window, "percent": percent})
-}
-
-// ChatModelReadOnlyHint says "Model and effort are read-only here to stay in sync with the active CLI session."
-// in the language the app shows.
-//
-// Explanation note inside the read-only model popover.
-func ChatModelReadOnlyHint() string {
-	return Catalog.Say("chatModelReadOnlyHint", nil)
-}
-
-// ChatModelReadOnlyHint says "Model and effort are read-only here to stay in sync with the active CLI session."
-// in the language of msgs.
-//
-// Explanation note inside the read-only model popover.
-func (msgs Messages) ChatModelReadOnlyHint() string {
-	return Catalog.Format(msgs.locale, "chatModelReadOnlyHint", nil)
 }
 
 // ChatSwitchModelInTerminal says "Switch in Terminal"
@@ -59159,4 +59095,966 @@ func LarkBotSetupFinishLater() string {
 // detail view.
 func (msgs Messages) LarkBotSetupFinishLater() string {
 	return Catalog.Format(msgs.locale, "larkBotSetupFinishLater", nil)
+}
+
+// ChatModelBusyHint says "Wait for the current turn to finish before switching models."
+// in the language the app shows.
+//
+// Tooltip shown on the model picker while the agent is busy.
+func ChatModelBusyHint() string {
+	return Catalog.Say("chatModelBusyHint", nil)
+}
+
+// ChatModelBusyHint says "Wait for the current turn to finish before switching models."
+// in the language of msgs.
+//
+// Tooltip shown on the model picker while the agent is busy.
+func (msgs Messages) ChatModelBusyHint() string {
+	return Catalog.Format(msgs.locale, "chatModelBusyHint", nil)
+}
+
+// ChatModelSection says "Model"
+// in the language the app shows.
+//
+// Section title inside the active chat model picker popover.
+func ChatModelSection() string {
+	return Catalog.Say("chatModelSection", nil)
+}
+
+// ChatModelSection says "Model"
+// in the language of msgs.
+//
+// Section title inside the active chat model picker popover.
+func (msgs Messages) ChatModelSection() string {
+	return Catalog.Format(msgs.locale, "chatModelSection", nil)
+}
+
+// ChatEffortSection says "Thinking"
+// in the language the app shows.
+//
+// Section title inside the active chat thinking/effort picker popover.
+func ChatEffortSection() string {
+	return Catalog.Say("chatEffortSection", nil)
+}
+
+// ChatEffortSection says "Thinking"
+// in the language of msgs.
+//
+// Section title inside the active chat thinking/effort picker popover.
+func (msgs Messages) ChatEffortSection() string {
+	return Catalog.Format(msgs.locale, "chatEffortSection", nil)
+}
+
+// ChatEffortAuto says "Auto"
+// in the language the app shows.
+//
+// Automatic thinking/effort level option.
+func ChatEffortAuto() string {
+	return Catalog.Say("chatEffortAuto", nil)
+}
+
+// ChatEffortAuto says "Auto"
+// in the language of msgs.
+//
+// Automatic thinking/effort level option.
+func (msgs Messages) ChatEffortAuto() string {
+	return Catalog.Format(msgs.locale, "chatEffortAuto", nil)
+}
+
+// ChatEffortBusyHint says "Wait for the current turn to finish before changing thinking level."
+// in the language the app shows.
+//
+// Tooltip shown on the effort picker while the agent is busy.
+func ChatEffortBusyHint() string {
+	return Catalog.Say("chatEffortBusyHint", nil)
+}
+
+// ChatEffortBusyHint says "Wait for the current turn to finish before changing thinking level."
+// in the language of msgs.
+//
+// Tooltip shown on the effort picker while the agent is busy.
+func (msgs Messages) ChatEffortBusyHint() string {
+	return Catalog.Format(msgs.locale, "chatEffortBusyHint", nil)
+}
+
+// ChatModelTerminalOnlyHint says "This agent switches models interactively in the terminal."
+// in the language the app shows.
+//
+// Hint shown in the model popover for agents whose model picker only runs
+// in the terminal.
+func ChatModelTerminalOnlyHint() string {
+	return Catalog.Say("chatModelTerminalOnlyHint", nil)
+}
+
+// ChatModelTerminalOnlyHint says "This agent switches models interactively in the terminal."
+// in the language of msgs.
+//
+// Hint shown in the model popover for agents whose model picker only runs
+// in the terminal.
+func (msgs Messages) ChatModelTerminalOnlyHint() string {
+	return Catalog.Format(msgs.locale, "chatModelTerminalOnlyHint", nil)
+}
+
+// ChatPermModeTitle says "Permission mode"
+// in the language the app shows.
+//
+// Header title of the permission mode selector popover in the chat
+// composer.
+func ChatPermModeTitle() string {
+	return Catalog.Say("chatPermModeTitle", nil)
+}
+
+// ChatPermModeTitle says "Permission mode"
+// in the language of msgs.
+//
+// Header title of the permission mode selector popover in the chat
+// composer.
+func (msgs Messages) ChatPermModeTitle() string {
+	return Catalog.Format(msgs.locale, "chatPermModeTitle", nil)
+}
+
+// ChatPermAsk says "Ask"
+// in the language the app shows.
+//
+// Short chip label for ask-before-action permission mode.
+func ChatPermAsk() string {
+	return Catalog.Say("chatPermAsk", nil)
+}
+
+// ChatPermAsk says "Ask"
+// in the language of msgs.
+//
+// Short chip label for ask-before-action permission mode.
+func (msgs Messages) ChatPermAsk() string {
+	return Catalog.Format(msgs.locale, "chatPermAsk", nil)
+}
+
+// ChatPermAskLong says "Ask every time"
+// in the language the app shows.
+//
+// Option title for ask-every-time permission mode.
+func ChatPermAskLong() string {
+	return Catalog.Say("chatPermAskLong", nil)
+}
+
+// ChatPermAskLong says "Ask every time"
+// in the language of msgs.
+//
+// Option title for ask-every-time permission mode.
+func (msgs Messages) ChatPermAskLong() string {
+	return Catalog.Format(msgs.locale, "chatPermAskLong", nil)
+}
+
+// ChatPermAskDetail says "Confirm before risky actions"
+// in the language the app shows.
+//
+// Option subtitle for ask-every-time permission mode.
+func ChatPermAskDetail() string {
+	return Catalog.Say("chatPermAskDetail", nil)
+}
+
+// ChatPermAskDetail says "Confirm before risky actions"
+// in the language of msgs.
+//
+// Option subtitle for ask-every-time permission mode.
+func (msgs Messages) ChatPermAskDetail() string {
+	return Catalog.Format(msgs.locale, "chatPermAskDetail", nil)
+}
+
+// ChatPermSkip says "Full access"
+// in the language the app shows.
+//
+// Short chip label for skip-permissions (full access) mode.
+func ChatPermSkip() string {
+	return Catalog.Say("chatPermSkip", nil)
+}
+
+// ChatPermSkip says "Full access"
+// in the language of msgs.
+//
+// Short chip label for skip-permissions (full access) mode.
+func (msgs Messages) ChatPermSkip() string {
+	return Catalog.Format(msgs.locale, "chatPermSkip", nil)
+}
+
+// ChatPermSkipLong says "Full access"
+// in the language the app shows.
+//
+// Option title for full-access permission mode.
+func ChatPermSkipLong() string {
+	return Catalog.Say("chatPermSkipLong", nil)
+}
+
+// ChatPermSkipLong says "Full access"
+// in the language of msgs.
+//
+// Option title for full-access permission mode.
+func (msgs Messages) ChatPermSkipLong() string {
+	return Catalog.Format(msgs.locale, "chatPermSkipLong", nil)
+}
+
+// ChatPermSkipDetail says "Skip all permission prompts"
+// in the language the app shows.
+//
+// Option subtitle for full-access permission mode.
+func ChatPermSkipDetail() string {
+	return Catalog.Say("chatPermSkipDetail", nil)
+}
+
+// ChatPermSkipDetail says "Skip all permission prompts"
+// in the language of msgs.
+//
+// Option subtitle for full-access permission mode.
+func (msgs Messages) ChatPermSkipDetail() string {
+	return Catalog.Format(msgs.locale, "chatPermSkipDetail", nil)
+}
+
+// ChatPermReadOnly says "Read-only"
+// in the language the app shows.
+//
+// Label for read-only permission mode.
+func ChatPermReadOnly() string {
+	return Catalog.Say("chatPermReadOnly", nil)
+}
+
+// ChatPermReadOnly says "Read-only"
+// in the language of msgs.
+//
+// Label for read-only permission mode.
+func (msgs Messages) ChatPermReadOnly() string {
+	return Catalog.Format(msgs.locale, "chatPermReadOnly", nil)
+}
+
+// ChatPermReadOnlyDetail says "Read-only sandbox; file edits and mutating commands are blocked"
+// in the language the app shows.
+//
+// Subtitle for read-only permission mode.
+func ChatPermReadOnlyDetail() string {
+	return Catalog.Say("chatPermReadOnlyDetail", nil)
+}
+
+// ChatPermReadOnlyDetail says "Read-only sandbox; file edits and mutating commands are blocked"
+// in the language of msgs.
+//
+// Subtitle for read-only permission mode.
+func (msgs Messages) ChatPermReadOnlyDetail() string {
+	return Catalog.Format(msgs.locale, "chatPermReadOnlyDetail", nil)
+}
+
+// ChatPermAuto says "Auto mode"
+// in the language the app shows.
+//
+// Label for Claude Code observed auto permission mode.
+func ChatPermAuto() string {
+	return Catalog.Say("chatPermAuto", nil)
+}
+
+// ChatPermAuto says "Auto mode"
+// in the language of msgs.
+//
+// Label for Claude Code observed auto permission mode.
+func (msgs Messages) ChatPermAuto() string {
+	return Catalog.Format(msgs.locale, "chatPermAuto", nil)
+}
+
+// ChatPermAutoDetail says "Agent decides when to ask for confirmation"
+// in the language the app shows.
+//
+// Subtitle for observed auto permission mode.
+func ChatPermAutoDetail() string {
+	return Catalog.Say("chatPermAutoDetail", nil)
+}
+
+// ChatPermAutoDetail says "Agent decides when to ask for confirmation"
+// in the language of msgs.
+//
+// Subtitle for observed auto permission mode.
+func (msgs Messages) ChatPermAutoDetail() string {
+	return Catalog.Format(msgs.locale, "chatPermAutoDetail", nil)
+}
+
+// ChatPermPlan says "Plan mode"
+// in the language the app shows.
+//
+// Label for observed plan mode.
+func ChatPermPlan() string {
+	return Catalog.Say("chatPermPlan", nil)
+}
+
+// ChatPermPlan says "Plan mode"
+// in the language of msgs.
+//
+// Label for observed plan mode.
+func (msgs Messages) ChatPermPlan() string {
+	return Catalog.Format(msgs.locale, "chatPermPlan", nil)
+}
+
+// ChatPermAcceptEdits says "Accept edits"
+// in the language the app shows.
+//
+// Label for observed accept-edits permission mode.
+func ChatPermAcceptEdits() string {
+	return Catalog.Say("chatPermAcceptEdits", nil)
+}
+
+// ChatPermAcceptEdits says "Accept edits"
+// in the language of msgs.
+//
+// Label for observed accept-edits permission mode.
+func (msgs Messages) ChatPermAcceptEdits() string {
+	return Catalog.Format(msgs.locale, "chatPermAcceptEdits", nil)
+}
+
+// ChatPermDontAsk says "Don’t ask"
+// in the language the app shows.
+//
+// Label for observed don't-ask permission mode.
+func ChatPermDontAsk() string {
+	return Catalog.Say("chatPermDontAsk", nil)
+}
+
+// ChatPermDontAsk says "Don’t ask"
+// in the language of msgs.
+//
+// Label for observed don't-ask permission mode.
+func (msgs Messages) ChatPermDontAsk() string {
+	return Catalog.Format(msgs.locale, "chatPermDontAsk", nil)
+}
+
+// ChatPermRestartNote says "Switching restarts {agent} and keeps this session."
+// in the language the app shows.
+//
+// Footer note in the permission popover explaining in-place session
+// restart.
+func ChatPermRestartNote(agent string) string {
+	return Catalog.Say("chatPermRestartNote", map[string]any{"agent": agent})
+}
+
+// ChatPermRestartNote says "Switching restarts {agent} and keeps this session."
+// in the language of msgs.
+//
+// Footer note in the permission popover explaining in-place session
+// restart.
+func (msgs Messages) ChatPermRestartNote(agent string) string {
+	return Catalog.Format(msgs.locale, "chatPermRestartNote", map[string]any{"agent": agent})
+}
+
+// ChatPermLockedBot says "Managed by bot policy and cannot be changed here."
+// in the language the app shows.
+//
+// Notice when a session's permission mode is managed by a bot policy.
+func ChatPermLockedBot() string {
+	return Catalog.Say("chatPermLockedBot", nil)
+}
+
+// ChatPermLockedBot says "Managed by bot policy and cannot be changed here."
+// in the language of msgs.
+//
+// Notice when a session's permission mode is managed by a bot policy.
+func (msgs Messages) ChatPermLockedBot() string {
+	return Catalog.Format(msgs.locale, "chatPermLockedBot", nil)
+}
+
+// ChatPermLockedTask says "Managed by task policy and cannot be changed here."
+// in the language the app shows.
+//
+// Notice when a session's permission mode is managed by a task policy.
+func ChatPermLockedTask() string {
+	return Catalog.Say("chatPermLockedTask", nil)
+}
+
+// ChatPermLockedTask says "Managed by task policy and cannot be changed here."
+// in the language of msgs.
+//
+// Notice when a session's permission mode is managed by a task policy.
+func (msgs Messages) ChatPermLockedTask() string {
+	return Catalog.Format(msgs.locale, "chatPermLockedTask", nil)
+}
+
+// ChatPermLockedSchedule says "Managed by schedule policy and cannot be changed here."
+// in the language the app shows.
+//
+// Notice when a session's permission mode is managed by a schedule policy.
+func ChatPermLockedSchedule() string {
+	return Catalog.Say("chatPermLockedSchedule", nil)
+}
+
+// ChatPermLockedSchedule says "Managed by schedule policy and cannot be changed here."
+// in the language of msgs.
+//
+// Notice when a session's permission mode is managed by a schedule policy.
+func (msgs Messages) ChatPermLockedSchedule() string {
+	return Catalog.Format(msgs.locale, "chatPermLockedSchedule", nil)
+}
+
+// ChatPermLockedReadOnly says "Read-only session cannot escalate permissions here."
+// in the language the app shows.
+//
+// Notice when a session is locked in read-only mode.
+func ChatPermLockedReadOnly() string {
+	return Catalog.Say("chatPermLockedReadOnly", nil)
+}
+
+// ChatPermLockedReadOnly says "Read-only session cannot escalate permissions here."
+// in the language of msgs.
+//
+// Notice when a session is locked in read-only mode.
+func (msgs Messages) ChatPermLockedReadOnly() string {
+	return Catalog.Format(msgs.locale, "chatPermLockedReadOnly", nil)
+}
+
+// ChatPermBusyHint says "Wait for the current turn to finish before changing permission mode."
+// in the language the app shows.
+//
+// Tooltip shown on the permission chip while the agent is busy.
+func ChatPermBusyHint() string {
+	return Catalog.Say("chatPermBusyHint", nil)
+}
+
+// ChatPermBusyHint says "Wait for the current turn to finish before changing permission mode."
+// in the language of msgs.
+//
+// Tooltip shown on the permission chip while the agent is busy.
+func (msgs Messages) ChatPermBusyHint() string {
+	return Catalog.Format(msgs.locale, "chatPermBusyHint", nil)
+}
+
+// ChatPermTip says "Permission mode: {mode}"
+// in the language the app shows.
+//
+// Tooltip for the permission mode chip in the chat composer.
+func ChatPermTip(mode string) string {
+	return Catalog.Say("chatPermTip", map[string]any{"mode": mode})
+}
+
+// ChatPermTip says "Permission mode: {mode}"
+// in the language of msgs.
+//
+// Tooltip for the permission mode chip in the chat composer.
+func (msgs Messages) ChatPermTip(mode string) string {
+	return Catalog.Format(msgs.locale, "chatPermTip", map[string]any{"mode": mode})
+}
+
+// ChatContextTitle says "Context"
+// in the language the app shows.
+//
+// Header title of the context window breakdown popover.
+func ChatContextTitle() string {
+	return Catalog.Say("chatContextTitle", nil)
+}
+
+// ChatContextTitle says "Context"
+// in the language of msgs.
+//
+// Header title of the context window breakdown popover.
+func (msgs Messages) ChatContextTitle() string {
+	return Catalog.Format(msgs.locale, "chatContextTitle", nil)
+}
+
+// ChatContextUsedPct says "{percent}% used"
+// in the language the app shows.
+//
+// Primary summary label showing percentage of context window used.
+func ChatContextUsedPct(percent int) string {
+	return Catalog.Say("chatContextUsedPct", map[string]any{"percent": percent})
+}
+
+// ChatContextUsedPct says "{percent}% used"
+// in the language of msgs.
+//
+// Primary summary label showing percentage of context window used.
+func (msgs Messages) ChatContextUsedPct(percent int) string {
+	return Catalog.Format(msgs.locale, "chatContextUsedPct", map[string]any{"percent": percent})
+}
+
+// ChatContextUsedOnly says "{used} used"
+// in the language the app shows.
+//
+// Primary summary label when context token usage is known without total
+// window size.
+func ChatContextUsedOnly(used string) string {
+	return Catalog.Say("chatContextUsedOnly", map[string]any{"used": used})
+}
+
+// ChatContextUsedOnly says "{used} used"
+// in the language of msgs.
+//
+// Primary summary label when context token usage is known without total
+// window size.
+func (msgs Messages) ChatContextUsedOnly(used string) string {
+	return Catalog.Format(msgs.locale, "chatContextUsedOnly", map[string]any{"used": used})
+}
+
+// ChatContextUnavailable says "Context usage is not available yet."
+// in the language the app shows.
+//
+// Empty state text inside the context popover before any usage is reported.
+func ChatContextUnavailable() string {
+	return Catalog.Say("chatContextUnavailable", nil)
+}
+
+// ChatContextUnavailable says "Context usage is not available yet."
+// in the language of msgs.
+//
+// Empty state text inside the context popover before any usage is reported.
+func (msgs Messages) ChatContextUnavailable() string {
+	return Catalog.Format(msgs.locale, "chatContextUnavailable", nil)
+}
+
+// ChatContextLoading says "Loading context breakdown…"
+// in the language the app shows.
+//
+// Loading hint while querying detailed context breakdown.
+func ChatContextLoading() string {
+	return Catalog.Say("chatContextLoading", nil)
+}
+
+// ChatContextLoading says "Loading context breakdown…"
+// in the language of msgs.
+//
+// Loading hint while querying detailed context breakdown.
+func (msgs Messages) ChatContextLoading() string {
+	return Catalog.Format(msgs.locale, "chatContextLoading", nil)
+}
+
+// ChatContextUntilCompact says "{remaining} until auto-compact"
+// in the language the app shows.
+//
+// Footer text showing remaining tokens before auto-compaction.
+func ChatContextUntilCompact(remaining string) string {
+	return Catalog.Say("chatContextUntilCompact", map[string]any{"remaining": remaining})
+}
+
+// ChatContextUntilCompact says "{remaining} until auto-compact"
+// in the language of msgs.
+//
+// Footer text showing remaining tokens before auto-compaction.
+func (msgs Messages) ChatContextUntilCompact(remaining string) string {
+	return Catalog.Format(msgs.locale, "chatContextUntilCompact", map[string]any{"remaining": remaining})
+}
+
+// ChatContextAutoCompactReady says "Auto-compact ready"
+// in the language the app shows.
+//
+// Footer text when context usage has reached the auto-compact threshold.
+func ChatContextAutoCompactReady() string {
+	return Catalog.Say("chatContextAutoCompactReady", nil)
+}
+
+// ChatContextAutoCompactReady says "Auto-compact ready"
+// in the language of msgs.
+//
+// Footer text when context usage has reached the auto-compact threshold.
+func (msgs Messages) ChatContextAutoCompactReady() string {
+	return Catalog.Format(msgs.locale, "chatContextAutoCompactReady", nil)
+}
+
+// ChatContextCompactSession says "Compact session"
+// in the language the app shows.
+//
+// Button in the context popover footer that triggers /compact.
+func ChatContextCompactSession() string {
+	return Catalog.Say("chatContextCompactSession", nil)
+}
+
+// ChatContextCompactSession says "Compact session"
+// in the language of msgs.
+//
+// Button in the context popover footer that triggers /compact.
+func (msgs Messages) ChatContextCompactSession() string {
+	return Catalog.Format(msgs.locale, "chatContextCompactSession", nil)
+}
+
+// ChatContextCompacting says "Compacting…"
+// in the language the app shows.
+//
+// Button label while sending /compact to the active session.
+func ChatContextCompacting() string {
+	return Catalog.Say("chatContextCompacting", nil)
+}
+
+// ChatContextCompacting says "Compacting…"
+// in the language of msgs.
+//
+// Button label while sending /compact to the active session.
+func (msgs Messages) ChatContextCompacting() string {
+	return Catalog.Format(msgs.locale, "chatContextCompacting", nil)
+}
+
+// ChatContextCompactBusyHint says "Wait for the current turn to finish before compacting."
+// in the language the app shows.
+//
+// Tooltip on Compact session button when the agent is busy.
+func ChatContextCompactBusyHint() string {
+	return Catalog.Say("chatContextCompactBusyHint", nil)
+}
+
+// ChatContextCompactBusyHint says "Wait for the current turn to finish before compacting."
+// in the language of msgs.
+//
+// Tooltip on Compact session button when the agent is busy.
+func (msgs Messages) ChatContextCompactBusyHint() string {
+	return Catalog.Format(msgs.locale, "chatContextCompactBusyHint", nil)
+}
+
+// ChatContextCatMessages says "Messages"
+// in the language the app shows.
+//
+// Context breakdown row label for conversation messages.
+func ChatContextCatMessages() string {
+	return Catalog.Say("chatContextCatMessages", nil)
+}
+
+// ChatContextCatMessages says "Messages"
+// in the language of msgs.
+//
+// Context breakdown row label for conversation messages.
+func (msgs Messages) ChatContextCatMessages() string {
+	return Catalog.Format(msgs.locale, "chatContextCatMessages", nil)
+}
+
+// ChatContextCatSystemTools says "System tools"
+// in the language the app shows.
+//
+// Context breakdown row label for built-in system tools.
+func ChatContextCatSystemTools() string {
+	return Catalog.Say("chatContextCatSystemTools", nil)
+}
+
+// ChatContextCatSystemTools says "System tools"
+// in the language of msgs.
+//
+// Context breakdown row label for built-in system tools.
+func (msgs Messages) ChatContextCatSystemTools() string {
+	return Catalog.Format(msgs.locale, "chatContextCatSystemTools", nil)
+}
+
+// ChatContextCatSystemPrompt says "System prompt"
+// in the language the app shows.
+//
+// Context breakdown row label for system prompt.
+func ChatContextCatSystemPrompt() string {
+	return Catalog.Say("chatContextCatSystemPrompt", nil)
+}
+
+// ChatContextCatSystemPrompt says "System prompt"
+// in the language of msgs.
+//
+// Context breakdown row label for system prompt.
+func (msgs Messages) ChatContextCatSystemPrompt() string {
+	return Catalog.Format(msgs.locale, "chatContextCatSystemPrompt", nil)
+}
+
+// ChatContextCatMCPTools says "MCP tools"
+// in the language the app shows.
+//
+// Context breakdown row label for loaded MCP tools.
+func ChatContextCatMCPTools() string {
+	return Catalog.Say("chatContextCatMCPTools", nil)
+}
+
+// ChatContextCatMCPTools says "MCP tools"
+// in the language of msgs.
+//
+// Context breakdown row label for loaded MCP tools.
+func (msgs Messages) ChatContextCatMCPTools() string {
+	return Catalog.Format(msgs.locale, "chatContextCatMCPTools", nil)
+}
+
+// ChatContextCatSkills says "Skills"
+// in the language the app shows.
+//
+// Context breakdown row label for skills.
+func ChatContextCatSkills() string {
+	return Catalog.Say("chatContextCatSkills", nil)
+}
+
+// ChatContextCatSkills says "Skills"
+// in the language of msgs.
+//
+// Context breakdown row label for skills.
+func (msgs Messages) ChatContextCatSkills() string {
+	return Catalog.Format(msgs.locale, "chatContextCatSkills", nil)
+}
+
+// ChatContextCatMCPInstructions says "MCP server instructions"
+// in the language the app shows.
+//
+// Context breakdown row label for MCP server instructions.
+func ChatContextCatMCPInstructions() string {
+	return Catalog.Say("chatContextCatMCPInstructions", nil)
+}
+
+// ChatContextCatMCPInstructions says "MCP server instructions"
+// in the language of msgs.
+//
+// Context breakdown row label for MCP server instructions.
+func (msgs Messages) ChatContextCatMCPInstructions() string {
+	return Catalog.Format(msgs.locale, "chatContextCatMCPInstructions", nil)
+}
+
+// ChatContextCatMemoryFiles says "Memory files"
+// in the language the app shows.
+//
+// Context breakdown row label for memory / instruction files.
+func ChatContextCatMemoryFiles() string {
+	return Catalog.Say("chatContextCatMemoryFiles", nil)
+}
+
+// ChatContextCatMemoryFiles says "Memory files"
+// in the language of msgs.
+//
+// Context breakdown row label for memory / instruction files.
+func (msgs Messages) ChatContextCatMemoryFiles() string {
+	return Catalog.Format(msgs.locale, "chatContextCatMemoryFiles", nil)
+}
+
+// ChatContextCatCustomAgents says "Custom agents"
+// in the language the app shows.
+//
+// Context breakdown row label for custom subagents.
+func ChatContextCatCustomAgents() string {
+	return Catalog.Say("chatContextCatCustomAgents", nil)
+}
+
+// ChatContextCatCustomAgents says "Custom agents"
+// in the language of msgs.
+//
+// Context breakdown row label for custom subagents.
+func (msgs Messages) ChatContextCatCustomAgents() string {
+	return Catalog.Format(msgs.locale, "chatContextCatCustomAgents", nil)
+}
+
+// ChatContextCatSlashCommands says "Slash commands"
+// in the language the app shows.
+//
+// Context breakdown row label for slash commands.
+func ChatContextCatSlashCommands() string {
+	return Catalog.Say("chatContextCatSlashCommands", nil)
+}
+
+// ChatContextCatSlashCommands says "Slash commands"
+// in the language of msgs.
+//
+// Context breakdown row label for slash commands.
+func (msgs Messages) ChatContextCatSlashCommands() string {
+	return Catalog.Format(msgs.locale, "chatContextCatSlashCommands", nil)
+}
+
+// ChatContextCatAutoCompactBuf says "Autocompact buffer"
+// in the language the app shows.
+//
+// Context breakdown row label for reserved autocompact buffer.
+func ChatContextCatAutoCompactBuf() string {
+	return Catalog.Say("chatContextCatAutoCompactBuf", nil)
+}
+
+// ChatContextCatAutoCompactBuf says "Autocompact buffer"
+// in the language of msgs.
+//
+// Context breakdown row label for reserved autocompact buffer.
+func (msgs Messages) ChatContextCatAutoCompactBuf() string {
+	return Catalog.Format(msgs.locale, "chatContextCatAutoCompactBuf", nil)
+}
+
+// ChatContextCatFreeSpace says "Free space"
+// in the language the app shows.
+//
+// Context breakdown row label for free remaining context space.
+func ChatContextCatFreeSpace() string {
+	return Catalog.Say("chatContextCatFreeSpace", nil)
+}
+
+// ChatContextCatFreeSpace says "Free space"
+// in the language of msgs.
+//
+// Context breakdown row label for free remaining context space.
+func (msgs Messages) ChatContextCatFreeSpace() string {
+	return Catalog.Format(msgs.locale, "chatContextCatFreeSpace", nil)
+}
+
+// ChatContextCatMCPToolsDeferred says "MCP tools (deferred)"
+// in the language the app shows.
+//
+// Context breakdown row label for deferred MCP tools.
+func ChatContextCatMCPToolsDeferred() string {
+	return Catalog.Say("chatContextCatMCPToolsDeferred", nil)
+}
+
+// ChatContextCatMCPToolsDeferred says "MCP tools (deferred)"
+// in the language of msgs.
+//
+// Context breakdown row label for deferred MCP tools.
+func (msgs Messages) ChatContextCatMCPToolsDeferred() string {
+	return Catalog.Format(msgs.locale, "chatContextCatMCPToolsDeferred", nil)
+}
+
+// ChatContextCatSystemToolsDeferred says "System tools (deferred)"
+// in the language the app shows.
+//
+// Context breakdown row label for deferred built-in system tools.
+func ChatContextCatSystemToolsDeferred() string {
+	return Catalog.Say("chatContextCatSystemToolsDeferred", nil)
+}
+
+// ChatContextCatSystemToolsDeferred says "System tools (deferred)"
+// in the language of msgs.
+//
+// Context breakdown row label for deferred built-in system tools.
+func (msgs Messages) ChatContextCatSystemToolsDeferred() string {
+	return Catalog.Format(msgs.locale, "chatContextCatSystemToolsDeferred", nil)
+}
+
+// ChatContextCatCachedInput says "Cached input"
+// in the language the app shows.
+//
+// Context breakdown row label for cached input tokens read from prompt
+// cache.
+func ChatContextCatCachedInput() string {
+	return Catalog.Say("chatContextCatCachedInput", nil)
+}
+
+// ChatContextCatCachedInput says "Cached input"
+// in the language of msgs.
+//
+// Context breakdown row label for cached input tokens read from prompt
+// cache.
+func (msgs Messages) ChatContextCatCachedInput() string {
+	return Catalog.Format(msgs.locale, "chatContextCatCachedInput", nil)
+}
+
+// ChatContextCatCacheWrite says "Cache write"
+// in the language the app shows.
+//
+// Context breakdown row label for input tokens written to prompt cache.
+func ChatContextCatCacheWrite() string {
+	return Catalog.Say("chatContextCatCacheWrite", nil)
+}
+
+// ChatContextCatCacheWrite says "Cache write"
+// in the language of msgs.
+//
+// Context breakdown row label for input tokens written to prompt cache.
+func (msgs Messages) ChatContextCatCacheWrite() string {
+	return Catalog.Format(msgs.locale, "chatContextCatCacheWrite", nil)
+}
+
+// ChatContextCatNewInput says "New input"
+// in the language the app shows.
+//
+// Context breakdown row label for uncached new input tokens.
+func ChatContextCatNewInput() string {
+	return Catalog.Say("chatContextCatNewInput", nil)
+}
+
+// ChatContextCatNewInput says "New input"
+// in the language of msgs.
+//
+// Context breakdown row label for uncached new input tokens.
+func (msgs Messages) ChatContextCatNewInput() string {
+	return Catalog.Format(msgs.locale, "chatContextCatNewInput", nil)
+}
+
+// ChatContextCatOutput says "Output"
+// in the language the app shows.
+//
+// Context breakdown row label for output tokens included in last turn
+// context usage.
+func ChatContextCatOutput() string {
+	return Catalog.Say("chatContextCatOutput", nil)
+}
+
+// ChatContextCatOutput says "Output"
+// in the language of msgs.
+//
+// Context breakdown row label for output tokens included in last turn
+// context usage.
+func (msgs Messages) ChatContextCatOutput() string {
+	return Catalog.Format(msgs.locale, "chatContextCatOutput", nil)
+}
+
+// ChatContextCatReasoning says "Reasoning"
+// in the language the app shows.
+//
+// Context breakdown row label for reasoning tokens included in last turn
+// context usage.
+func ChatContextCatReasoning() string {
+	return Catalog.Say("chatContextCatReasoning", nil)
+}
+
+// ChatContextCatReasoning says "Reasoning"
+// in the language of msgs.
+//
+// Context breakdown row label for reasoning tokens included in last turn
+// context usage.
+func (msgs Messages) ChatContextCatReasoning() string {
+	return Catalog.Format(msgs.locale, "chatContextCatReasoning", nil)
+}
+
+// ChatContextCatRules says "Rules"
+// in the language the app shows.
+//
+// Context breakdown row label for workspace and user rules tokens.
+func ChatContextCatRules() string {
+	return Catalog.Say("chatContextCatRules", nil)
+}
+
+// ChatContextCatRules says "Rules"
+// in the language of msgs.
+//
+// Context breakdown row label for workspace and user rules tokens.
+func (msgs Messages) ChatContextCatRules() string {
+	return Catalog.Format(msgs.locale, "chatContextCatRules", nil)
+}
+
+// ChatContextCatSummarized says "Summarized conversation"
+// in the language the app shows.
+//
+// Context breakdown row label for compacted conversation summary tokens.
+func ChatContextCatSummarized() string {
+	return Catalog.Say("chatContextCatSummarized", nil)
+}
+
+// ChatContextCatSummarized says "Summarized conversation"
+// in the language of msgs.
+//
+// Context breakdown row label for compacted conversation summary tokens.
+func (msgs Messages) ChatContextCatSummarized() string {
+	return Catalog.Format(msgs.locale, "chatContextCatSummarized", nil)
+}
+
+// ChatContextSecMCPServers says "MCP servers"
+// in the language the app shows.
+//
+// Expandable section label for configured MCP servers when per-tool token
+// breakdown is unavailable.
+func ChatContextSecMCPServers() string {
+	return Catalog.Say("chatContextSecMCPServers", nil)
+}
+
+// ChatContextSecMCPServers says "MCP servers"
+// in the language of msgs.
+//
+// Expandable section label for configured MCP servers when per-tool token
+// breakdown is unavailable.
+func (msgs Messages) ChatContextSecMCPServers() string {
+	return Catalog.Format(msgs.locale, "chatContextSecMCPServers", nil)
+}
+
+// ChatContextSummaryNote says "{agent} does not expose per-tool token breakdown; showing enabled local items below."
+// in the language the app shows.
+//
+// Note shown in the context popover for agents that do not report category
+// token breakdown.
+func ChatContextSummaryNote(agent string) string {
+	return Catalog.Say("chatContextSummaryNote", map[string]any{"agent": agent})
+}
+
+// ChatContextSummaryNote says "{agent} does not expose per-tool token breakdown; showing enabled local items below."
+// in the language of msgs.
+//
+// Note shown in the context popover for agents that do not report category
+// token breakdown.
+func (msgs Messages) ChatContextSummaryNote(agent string) string {
+	return Catalog.Format(msgs.locale, "chatContextSummaryNote", map[string]any{"agent": agent})
 }
