@@ -68,7 +68,9 @@ func (p *peekableConn) isPeerClosed() bool {
 		return false
 	}
 	closed := false
-	_ = rc.Read(func(fd uintptr) bool {
+	// 必须使用 rc.Control 而非 rc.Read：Keep-Alive 复用期间 net/http readLoop 已长期持有 fd.readLock，
+	// 调用 rc.Read 会在等待 readLock 时与 writeLoop 永久互锁；RawControl 仅增加 fd 引用计数，无锁阻塞风险。
+	_ = rc.Control(func(fd uintptr) {
 		var scratch [1]byte
 		n, _, rerr := unix.Recvfrom(int(fd), scratch[:], unix.MSG_PEEK|unix.MSG_DONTWAIT)
 		if rerr == nil && n == 0 {
@@ -76,7 +78,6 @@ func (p *peekableConn) isPeerClosed() bool {
 		} else if rerr != nil && rerr != unix.EAGAIN && rerr != unix.EWOULDBLOCK {
 			closed = true
 		}
-		return true
 	})
 	return closed
 }

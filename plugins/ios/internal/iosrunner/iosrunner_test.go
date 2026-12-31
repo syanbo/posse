@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -612,5 +613,42 @@ func TestPeekableConnDetectsPeerCloseBeforeWrite(t *testing.T) {
 	n, werr := pc.Write([]byte("POST /tap HTTP/1.1\r\n\r\n"))
 	if n != 0 || !errors.Is(werr, errStaleIdleConn) {
 		t.Fatalf("Write on peer-closed idle conn = (%d, %v), want (0, errStaleIdleConn)", n, werr)
+	}
+}
+
+func TestPeekableConnKeepAliveIdleWithConcurrentReadLoopDoesNotDeadlock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	tr := &http.Transport{
+		MaxIdleConns:        2,
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     30 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			var d net.Dialer
+			c, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return wrapPeekableConn(c), nil
+		},
+	}
+	defer tr.CloseIdleConnections()
+	cli := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+
+	for i := range 2 {
+		resp, err := cli.Post(srv.URL+"/tap", "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatalf("request %d failed: %v", i+1, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if i == 0 {
+			// 等待超过 idleProbeThreshold(500ms)，确保第二次复用时 net/http readLoop 已持有 fd.readLock。
+			time.Sleep(600 * time.Millisecond)
+		}
 	}
 }
