@@ -147,6 +147,24 @@ CREATE TABLE IF NOT EXISTS bot_session_refs (
 	PRIMARY KEY (bot_id, session_id, transcript_path)
 );
 CREATE INDEX IF NOT EXISTS bot_session_refs_bot ON bot_session_refs(bot_id);
+CREATE TABLE IF NOT EXISTS disc_queued_messages (
+	id TEXT PRIMARY KEY,
+	discussion TEXT NOT NULL REFERENCES discussions(key),
+	client_id TEXT NOT NULL DEFAULT '',
+	target TEXT NOT NULL DEFAULT '',
+	body TEXT NOT NULL,
+	quote TEXT NOT NULL DEFAULT '',
+	attachments_json TEXT NOT NULL DEFAULT '[]',
+	sync_to_lark INTEGER NOT NULL DEFAULT 0,
+	state TEXT NOT NULL DEFAULT 'queued',
+	recalled_token TEXT NOT NULL DEFAULT '',
+	recalled_at INTEGER NOT NULL DEFAULT 0,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS disc_queued_messages_client ON disc_queued_messages(discussion, client_id) WHERE client_id != '';
+CREATE INDEX IF NOT EXISTS disc_queued_messages_order ON disc_queued_messages(discussion, state, sort_order, created_at);
+CREATE INDEX IF NOT EXISTS disc_queued_messages_recall ON disc_queued_messages(discussion, recalled_token) WHERE recalled_token != '';
 `
 
 // 讨论状态
@@ -281,6 +299,10 @@ type Discussion struct {
 	WorkspacePinned bool `json:"workspacePinned,omitempty"`
 	// ParentKey 非空表示该会话派生自另一条会话（用于并行会话树分组）。
 	ParentKey string `json:"parentKey,omitempty"`
+	// QueuePaused / QueuePauseReason / QueuePauseError 记录该讨论预发送队列的持久化暂停状态。
+	QueuePaused      bool   `json:"queuePaused,omitempty"`
+	QueuePauseReason string `json:"queuePauseReason,omitempty"`
+	QueuePauseError  string `json:"queuePauseError,omitempty"`
 	// Lark、LarkBotID、LarkChatID、LarkChatType、LarkChatName 与 LarkSyncChatter 仅在读取视图/摘要时由活跃 lark_bindings 与飞书配置填充，不独立落盘 discussions 表。
 	Lark            bool   `json:"lark,omitempty"`
 	LarkBotID       string `json:"larkBotId,omitempty"`
@@ -503,16 +525,16 @@ type Execution struct {
 
 // --- 扫描
 
-const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,summary,summary_seq,summary_by,summary_at,bot_id,workspace_pinned,parent_key`
+const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,summary,summary_seq,summary_by,summary_at,bot_id,workspace_pinned,parent_key,queue_paused,queue_pause_reason,queue_pause_error`
 
 func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	var d Discussion
 	var created, summaryAt int64
 	var archived sql.NullInt64
-	var workspacePinned int
+	var workspacePinned, queuePaused int
 	err := row.Scan(&d.Key, &d.Host, &d.LocalID, &d.Title, &d.Description, &d.ProjectID, &d.ProjectName, &d.ProjectPath, &d.WorkspaceID,
 		&d.Status, &d.Rev, &d.MsgSeq, &d.Changed, &created, &archived, &d.Summary, &d.SummarySeq, &d.SummaryBy, &summaryAt,
-		&d.BotID, &workspacePinned, &d.ParentKey)
+		&d.BotID, &workspacePinned, &d.ParentKey, &queuePaused, &d.QueuePauseReason, &d.QueuePauseError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -521,6 +543,7 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 		d.SummaryAt = &at
 	}
 	d.WorkspacePinned = workspacePinned != 0
+	d.QueuePaused = queuePaused != 0
 	d.CreatedAt = fromMS(created)
 	d.ArchivedAt = optTime(archived)
 	return d, err
@@ -1089,6 +1112,11 @@ func (s *Store) SetArchived(key string, archived bool, at time.Time) error {
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(append(append([]string{}, pendingStates...), activeStates...)), key).Scan(&n); err != nil {
 				return err
 			}
+			if n == 0 {
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_queued_messages WHERE discussion=? AND state='queued'`, key).Scan(&n); err != nil {
+					return err
+				}
+			}
 			if n > 0 {
 				return ErrBusyDiscuss
 			}
@@ -1235,10 +1263,16 @@ func memberBusy(tx querier, memberID string) (bool, error) {
 	return n > 0, err
 }
 
-// RemoveMember 移除成员：有进行中或排队的请求时拒绝。保留历史署名，解开 worker 绑定，返回原来绑定的任务和终端，由调用方关掉。
+// RemoveMember 移除成员：有进行中或排队的请求时拒绝。保留历史署名，解开 worker 绑定，同步清理归属该成员的预发送队列项，
+// 返回原来绑定的任务和终端，由调用方关掉。
 func (s *Store) RemoveMember(id string, at time.Time) (Member, error) {
-	var old Member
-	err := s.withTx(func(tx *sql.Tx) error {
+	old, _, err := s.RemoveMemberWithCleanup(id, at)
+	return old, err
+}
+
+// RemoveMemberWithCleanup 同 RemoveMember，并额外返回可从磁盘安全删除的未引用附件 ID 集合。
+func (s *Store) RemoveMemberWithCleanup(id string, at time.Time) (old Member, cleanupAttIDs []string, err error) {
+	err = s.withTx(func(tx *sql.Tx) error {
 		var err error
 		if old, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, id)); err != nil {
 			return err
@@ -1254,6 +1288,9 @@ func (s *Store) RemoveMember(id string, at time.Time) (Member, error) {
 		} else if busy {
 			return ErrBusyMember
 		}
+		if cleanupAttIDs, err = deleteMemberQueuedMessagesTx(tx, old.Discussion, old); err != nil {
+			return err
+		}
 		rev, err := bump(tx, old.Discussion)
 		if err != nil {
 			return err
@@ -1261,7 +1298,7 @@ func (s *Store) RemoveMember(id string, at time.Time) (Member, error) {
 		_, err = tx.Exec(`UPDATE disc_members SET removed_at=?, task_id='', worker='', paused='', rev=? WHERE id=?`, ms(at), rev, id)
 		return err
 	})
-	return old, err
+	return old, cleanupAttIDs, err
 }
 
 // UpdateMemberApplyNow 在一个事务里：确认成员没有进行中、排队的请求，改配置，解开 worker 绑定。
@@ -1484,8 +1521,9 @@ func (s *Store) HasCollabPeople(key string) (bool, error) {
 }
 
 // ArchiveAndDrainDiscussion 在单个写事务内原子终止讨论的全部排队与在途轮次（含尚未绑定 TaskID 的 starting）、
-// 结束关联任务、解绑全部活跃成员 worker 并归档讨论，防止分步执行期间新消息插队触发 ErrBusyDiscuss。
-func (s *Store) ArchiveAndDrainDiscussion(key, reason string, at time.Time) (stoppedExecs []Execution, workers []string, err error) {
+// 结束关联任务、清空全部预发送队列与召回记录、解绑全部活跃成员 worker 并归档讨论，防止分步执行期间新消息插队触发 ErrBusyDiscuss。
+// 返回的 cleanupAttIDs 是可由调用方在事务外安全清理的未引用附件 ID 列表。
+func (s *Store) ArchiveAndDrainDiscussion(key, reason string, at time.Time) (stoppedExecs []Execution, workers []string, cleanupAttIDs []string, err error) {
 	err = s.withTx(func(tx *sql.Tx) error {
 		d, derr := scanDiscussion(tx.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, key))
 		if derr != nil {
@@ -1546,15 +1584,18 @@ func (s *Store) ArchiveAndDrainDiscussion(key, reason string, at time.Time) (sto
 		if _, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused='', rev=? WHERE discussion=? AND removed_at IS NULL`, rev, key); uerr != nil {
 			return uerr
 		}
-		_, uerr := tx.Exec(`UPDATE discussions SET status=?, archived_at=? WHERE key=?`, DiscussionArchived, ms(at), key)
+		if cleanupAttIDs, derr = deleteAllDiscQueuedMessagesTx(tx, key); derr != nil {
+			return derr
+		}
+		_, uerr := tx.Exec(`UPDATE discussions SET status=?, archived_at=?, queue_paused=0, queue_pause_reason='', queue_pause_error='' WHERE key=?`, DiscussionArchived, ms(at), key)
 		return uerr
 	})
-	return stoppedExecs, workers, err
+	return stoppedExecs, workers, cleanupAttIDs, err
 }
 
 // DrainMemberForReset 在单个写事务内仅终止单个成员的排队与在途轮次（含无 TaskID 的 starting）、
-// 结束其关联任务并释放 worker（不标记 paused，不归档讨论、不触碰同群其他成员），供共享群聊 /new 使用。
-func (s *Store) DrainMemberForReset(memberID, reason string, at time.Time) (stoppedExecs []Execution, workers []string, err error) {
+// 清理归属该成员的预发送队列项、结束其关联任务并释放 worker（不标记 paused，不归档讨论、不触碰同群其他成员），供共享群聊 /new 使用。
+func (s *Store) DrainMemberForReset(memberID, reason string, at time.Time) (stoppedExecs []Execution, workers []string, cleanupAttIDs []string, err error) {
 	err = s.withTx(func(tx *sql.Tx) error {
 		m, merr := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, memberID))
 		if merr != nil {
@@ -1609,18 +1650,21 @@ func (s *Store) DrainMemberForReset(memberID, reason string, at time.Time) (stop
 				return terr
 			}
 		}
+		if cleanupAttIDs, merr = deleteMemberQueuedMessagesTx(tx, m.Discussion, m); merr != nil {
+			return merr
+		}
 		_, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused='', rev=? WHERE id=?`, rev, memberID)
 		return uerr
 	})
-	return stoppedExecs, workers, err
+	return stoppedExecs, workers, cleanupAttIDs, err
 }
 
 // RestartDiscussionSessions 在单写事务内原地重启讨论中指定成员的会话：解绑旧 worker 并清空原生会话锚点，
-// 保留讨论活跃状态、历史消息、recv_seq 与飞书绑定。force=false 时若有在途或排队请求返回 ErrBusyMember；
-// force=true 时同步中止对应在途与排队请求。
-func (s *Store) RestartDiscussionSessions(discKey string, memberIDs []string, force bool, reason string, at time.Time) (stoppedExecs []Execution, workers []string, cleared []Member, err error) {
+// 保留讨论活跃状态、历史消息、recv_seq 与飞书绑定。force=false 时若有在途或排队请求返回 ErrBusyMember，
+// 若存在未发预发送队列项返回 ErrBusyDiscuss；force=true 时同步中止对应在途/排队请求并清理预发送队列项。
+func (s *Store) RestartDiscussionSessions(discKey string, memberIDs []string, force bool, reason string, at time.Time) (stoppedExecs []Execution, workers []string, cleared []Member, cleanupAttIDs []string, err error) {
 	if len(memberIDs) == 0 {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	err = s.withTx(func(tx *sql.Tx) error {
 		if aerr := activeDiscussion(tx, discKey); aerr != nil {
@@ -1658,6 +1702,13 @@ func (s *Store) RestartDiscussionSessions(discKey string, memberIDs []string, fo
 				if n > 0 {
 					return ErrBusyMember
 				}
+			}
+			hasQueued, qerr := hasQueuedMessagesForMembersTx(tx, discKey, targets)
+			if qerr != nil {
+				return qerr
+			}
+			if hasQueued {
+				return ErrBusyDiscuss
 			}
 		}
 		rev, berr := bump(tx, discKey)
@@ -1716,9 +1767,15 @@ func (s *Store) RestartDiscussionSessions(discKey string, memberIDs []string, fo
 			}
 			cleared = append(cleared, updated)
 		}
+		if force {
+			var cerr error
+			if cleanupAttIDs, cerr = deleteMembersQueuedMessagesTx(tx, discKey, targets); cerr != nil {
+				return cerr
+			}
+		}
 		return nil
 	})
-	return stoppedExecs, workers, cleared, err
+	return stoppedExecs, workers, cleared, cleanupAttIDs, err
 }
 
 // --- 消息
@@ -1746,6 +1803,8 @@ type PostInput struct {
 	CallerOpenID string
 	CallerAppID  string
 	Trust        string
+	// FrontOfQueue 为 true 时把新排入执行的 QueueOrder 设为该成员当前 queued 最小值减 1，防止外部排队项抢跑。
+	FrontOfQueue bool
 }
 
 // NormalizeTargets 把 Target / Targets 合并成去重保序的成员 ID 列表，超过 MaxTargets 时报错。
@@ -1784,106 +1843,123 @@ func (s *Store) PostMessage(in PostInput) (msg DiscMessage, exec *Execution, dup
 // ClientID 重复时返回已有的消息和所有初始执行，dup 为 true。
 func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Execution, dup bool, err error) {
 	err = s.withTx(func(tx *sql.Tx) error {
-		if in.Author != "" && in.ClientID != "" && !strings.HasPrefix(in.ClientID, in.Author+":") {
-			// 别人的客户端请求 ID 按人分开：两个人用了同一个 ID 也不会拿到对方的消息
-			in.ClientID = in.Author + ":" + in.ClientID
-		}
-		if in.ClientID != "" {
-			old, err := scanDiscMessage(tx.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND client_id=?`, in.Discussion, in.ClientID))
-			if err == nil {
-				msg, dup = old, true
-				if xs, err := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE message=? AND retry_of='' ORDER BY created_at, rowid`, old.ID); err == nil {
-					execs = xs
-				}
-				return nil
-			} else if !errors.Is(err, ErrNotFound) {
-				return err
-			}
-		}
-		if err := activeDiscussion(tx, in.Discussion); err != nil {
-			return err
-		}
-		d, err := scanDiscussion(tx.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, in.Discussion))
-		if err != nil {
-			return err
-		}
-		author := in.Author
-		if author == "" {
-			author = d.Host
-		}
-		targetIDs, err := NormalizeTargets(in.Target, in.Targets)
-		if err != nil {
-			return err
-		}
-		if in.Quote != "" {
-			var n int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_messages WHERE id=? AND discussion=?`, in.Quote, in.Discussion).Scan(&n); err != nil {
-				return err
-			}
-			if n == 0 {
-				return fmt.Errorf("%w: quoted message", ErrNotFound)
-			}
-		}
-		targets := make([]Member, 0, len(targetIDs))
-		for _, tid := range targetIDs {
-			target, err := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=? AND discussion=?`, tid, in.Discussion))
-			if err != nil {
-				return err
-			}
-			if target.RemovedAt != nil {
-				return ErrMemberGone
-			}
-			targets = append(targets, target)
-		}
-		rev, err := bump(tx, in.Discussion)
-		if err != nil {
-			return err
-		}
-		msgAuthorID := author
-		if ext := strings.TrimSpace(in.ExternalAuthorID); ext != "" {
-			msgAuthorID = ext
-		}
-		msg = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: in.Discussion, Kind: DiscUser, Body: in.Body, Quote: in.Quote,
-			Attachments: in.Attachments, Card: in.Card, ClientID: in.ClientID, Rev: rev, CreatedAt: in.At,
-			AuthorID: msgAuthorID, AuthorName: in.AuthorName}
-		if len(targets) > 0 {
-			refs := make([]TargetRef, 0, len(targets))
-			execTrust := strings.ToLower(strings.TrimSpace(in.Trust))
-			callerOpenID := strings.TrimSpace(in.CallerOpenID)
-			callerAppID := strings.TrimSpace(in.CallerAppID)
-			if execTrust == "" {
-				if author == d.Host && msgAuthorID == d.Host {
-					execTrust = TrustOwner
-				} else {
-					execTrust = TrustExternal
-				}
-			}
-			for i, target := range targets {
-				x := Execution{Discussion: in.Discussion, Member: target.ID, Message: msg.ID, State: ExecQueued,
-					Agent: target.Agent, Model: target.Model, Effort: target.Effort, WorkspaceID: target.WorkspaceID,
-					WorkspaceLabel: target.WorkspaceLabel, ConfigVersion: target.ConfigVersion, Rev: rev, CreatedAt: in.At,
-					Owner: target.Owner, Generation: target.Generation, QueueOrder: nextMemberQueueOrder(tx, target.ID, ms(in.At)),
-					CallerOpenID: callerOpenID, CallerAppID: callerAppID, Trust: execTrust}
-				if i == 0 && in.ExecID != "" {
-					x.ID = in.ExecID
-				}
-				if x.ID == "" {
-					x.ID = NewID("x_") + NewID("")
-				}
-				if err := insertExecution(tx, x); err != nil {
-					return err
-				}
-				execs = append(execs, x)
-				refs = append(refs, TargetRef{ID: target.ID, Name: target.Name, Execution: x.ID})
-			}
-			msg.Target, msg.TargetName, msg.Execution = refs[0].ID, refs[0].Name, refs[0].Execution
-			if len(refs) > 1 {
-				msg.Targets = refs
-			}
-		}
-		return insertDiscMessage(tx, &msg)
+		msg, execs, dup, err = postMessageMultiTx(tx, in)
+		return err
 	})
 	return
+}
+
+func postMessageMultiTx(tx *sql.Tx, in PostInput) (msg DiscMessage, execs []Execution, dup bool, err error) {
+	if in.Author != "" && in.ClientID != "" && !strings.HasPrefix(in.ClientID, in.Author+":") {
+		// 别人的客户端请求 ID 按人分开：两个人用了同一个 ID 也不会拿到对方的消息
+		in.ClientID = in.Author + ":" + in.ClientID
+	}
+	if in.ClientID != "" {
+		old, err := scanDiscMessage(tx.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND client_id=?`, in.Discussion, in.ClientID))
+		if err == nil {
+			msg, dup = old, true
+			if xs, err := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE message=? AND retry_of='' ORDER BY created_at, rowid`, old.ID); err == nil {
+				execs = xs
+			}
+			return msg, execs, dup, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return msg, execs, dup, err
+		}
+	}
+	if err := activeDiscussion(tx, in.Discussion); err != nil {
+		return msg, execs, dup, err
+	}
+	d, err := scanDiscussion(tx.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, in.Discussion))
+	if err != nil {
+		return msg, execs, dup, err
+	}
+	author := in.Author
+	if author == "" {
+		author = d.Host
+	}
+	targetIDs, err := NormalizeTargets(in.Target, in.Targets)
+	if err != nil {
+		return msg, execs, dup, err
+	}
+	if in.Quote != "" {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_messages WHERE id=? AND discussion=?`, in.Quote, in.Discussion).Scan(&n); err != nil {
+			return msg, execs, dup, err
+		}
+		if n == 0 {
+			return msg, execs, dup, fmt.Errorf("%w: quoted message", ErrNotFound)
+		}
+	}
+	targets := make([]Member, 0, len(targetIDs))
+	for _, tid := range targetIDs {
+		target, err := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=? AND discussion=?`, tid, in.Discussion))
+		if err != nil {
+			return msg, execs, dup, err
+		}
+		if target.RemovedAt != nil {
+			return msg, execs, dup, ErrMemberGone
+		}
+		targets = append(targets, target)
+	}
+	rev, err := bump(tx, in.Discussion)
+	if err != nil {
+		return msg, execs, dup, err
+	}
+	msgAuthorID := author
+	if ext := strings.TrimSpace(in.ExternalAuthorID); ext != "" {
+		msgAuthorID = ext
+	}
+	msg = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: in.Discussion, Kind: DiscUser, Body: in.Body, Quote: in.Quote,
+		Attachments: in.Attachments, Card: in.Card, ClientID: in.ClientID, Rev: rev, CreatedAt: in.At,
+		AuthorID: msgAuthorID, AuthorName: in.AuthorName}
+	if len(targets) > 0 {
+		refs := make([]TargetRef, 0, len(targets))
+		execTrust := strings.ToLower(strings.TrimSpace(in.Trust))
+		callerOpenID := strings.TrimSpace(in.CallerOpenID)
+		callerAppID := strings.TrimSpace(in.CallerAppID)
+		if execTrust == "" {
+			if author == d.Host && msgAuthorID == d.Host {
+				execTrust = TrustOwner
+			} else {
+				execTrust = TrustExternal
+			}
+		}
+		for i, target := range targets {
+			var qOrder int64
+			if in.FrontOfQueue {
+				qOrder, err = frontMemberQueueOrderTx(tx, in.Discussion, target.ID, ms(in.At))
+				if err != nil {
+					return msg, execs, dup, err
+				}
+			} else {
+				qOrder = nextMemberQueueOrder(tx, target.ID, ms(in.At))
+			}
+			x := Execution{Discussion: in.Discussion, Member: target.ID, Message: msg.ID, State: ExecQueued,
+				Agent: target.Agent, Model: target.Model, Effort: target.Effort, WorkspaceID: target.WorkspaceID,
+				WorkspaceLabel: target.WorkspaceLabel, ConfigVersion: target.ConfigVersion, Rev: rev, CreatedAt: in.At,
+				Owner: target.Owner, Generation: target.Generation, QueueOrder: qOrder,
+				CallerOpenID: callerOpenID, CallerAppID: callerAppID, Trust: execTrust}
+			if i == 0 && in.ExecID != "" {
+				x.ID = in.ExecID
+			}
+			if x.ID == "" {
+				x.ID = NewID("x_") + NewID("")
+			}
+			if err := insertExecution(tx, x); err != nil {
+				return msg, execs, dup, err
+			}
+			execs = append(execs, x)
+			refs = append(refs, TargetRef{ID: target.ID, Name: target.Name, Execution: x.ID})
+		}
+		msg.Target, msg.TargetName, msg.Execution = refs[0].ID, refs[0].Name, refs[0].Execution
+		if len(refs) > 1 {
+			msg.Targets = refs
+		}
+	}
+	if err := insertDiscMessage(tx, &msg); err != nil {
+		return msg, execs, dup, err
+	}
+	return msg, execs, dup, nil
 }
 
 func nextMemberQueueOrder(tx querier, memberID string, createdMS int64) int64 {
@@ -2767,10 +2843,10 @@ func (src ContextSource) lastRequest() int64 {
 	return src.Request.Seq
 }
 
-// IsUnmergeableClientID 判断该讨论消息是否对应独立执行单元（飞书入站消息或托管子任务回传结果），
+// IsUnmergeableClientID 判断该讨论消息是否对应独立执行单元（飞书入站消息、托管子任务回传结果或预发送队列提升项），
 // 禁止被 mergeFollowers 合并成同一轮，也跳过 dispatchMember 的合并防抖窗口。
 func IsUnmergeableClientID(clientID string) bool {
-	return strings.HasPrefix(clientID, "lark-") || strings.HasPrefix(clientID, "origin-result-")
+	return strings.HasPrefix(clientID, "lark-") || strings.HasPrefix(clientID, "origin-result-") || strings.HasPrefix(clientID, "discq-")
 }
 
 // DiscMessageClientID 返回指定讨论消息的 client_id；查不到时返回空字符串。
@@ -3467,16 +3543,17 @@ func (s *Store) AnswerQuestion(in AnswerInput) (DiscMessage, error) {
 // 仅把处于 running/waiting 的这一轮结算为 interrupted、将任务置为 stopped 并清空未投递提示，
 // 保留成员对活 worker 的绑定，供用户点「重试」或继续 @ 时直接复用原终端上下文。
 func (s *Store) InterruptRunningExecution(taskID, execID, reason string, at time.Time) (Execution, bool, error) {
-	return s.settleRunningExecutionKeepWorker(taskID, execID, ExecInterrupted, reason, at)
+	return s.settleRunningExecutionKeepWorker(taskID, execID, ExecInterrupted, reason, false, at)
 }
 
-// StopRunningExecutionKeepWorker 在用户主动停止本轮但讨论中仍有其他轮次的托管子任务需保留主会话终端时，
-// 把当前处于 running/waiting 的这一轮结算为 stopped（而非 interrupted），并清空未投递提示。
-func (s *Store) StopRunningExecutionKeepWorker(taskID, execID, reason string, at time.Time) (Execution, bool, error) {
-	return s.settleRunningExecutionKeepWorker(taskID, execID, ExecStopped, reason, at)
+// StopRunningExecutionKeepWorker 在用户主动停止本轮且保留热 worker 时，
+// 把当前处于 running/waiting 的这一轮结算为 stopped，并清空未投递提示；
+// pauseLocalQueue 为 true 时在同一事务内检查讨论是否存在未发预发送队列项，存在则原子置 queue_paused=1。
+func (s *Store) StopRunningExecutionKeepWorker(taskID, execID, reason string, pauseLocalQueue bool, at time.Time) (Execution, bool, error) {
+	return s.settleRunningExecutionKeepWorker(taskID, execID, ExecStopped, reason, pauseLocalQueue, at)
 }
 
-func (s *Store) settleRunningExecutionKeepWorker(taskID, execID, execState, reason string, at time.Time) (Execution, bool, error) {
+func (s *Store) settleRunningExecutionKeepWorker(taskID, execID, execState, reason string, pauseLocalQueue bool, at time.Time) (Execution, bool, error) {
 	if taskID == "" || execID == "" {
 		return Execution{}, false, nil
 	}
@@ -3512,6 +3589,11 @@ func (s *Store) settleRunningExecutionKeepWorker(taskID, execID, execState, reas
 		if _, err := tx.Exec(`UPDATE messages SET read_at=?, nudged_at=COALESCE(nudged_at, ?) WHERE task_id=? AND read_at IS NULL`, ms(at), ms(at), taskID); err != nil {
 			return err
 		}
+		if pauseLocalQueue {
+			if _, err := pauseDiscQueueIfNonEmptyTx(tx, x.Discussion, DiscQueuePauseUserStop); err != nil {
+				return err
+			}
+		}
 		changed = true
 		out, err = scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, x.ID))
 		return err
@@ -3524,6 +3606,12 @@ func (s *Store) settleRunningExecutionKeepWorker(taskID, execID, execState, reas
 // interrupt 为 true 时暂停成员队列（后续请求等用户「重新启动并继续」），否则（用户停止）解开绑定，下一轮新开 worker。
 // 返回任务是否真的从 running 改了。
 func (s *Store) EndTask(taskID, status string, msg *Message, execState, reason string, interrupt bool, at time.Time) (bool, error) {
+	return s.EndTaskWithQueuePause(taskID, status, msg, execState, reason, interrupt, false, at)
+}
+
+// EndTaskWithQueuePause 同 EndTask；当 pauseLocalQueue 为 true 时，在同一 SQLite 事务内检查受影响讨论是否存在未发预发送项，
+// 若存在则原子置 discussions.queue_paused=1, queue_pause_reason='user_stop'，杜绝软/硬停与后台调度器竞态抢跑。
+func (s *Store) EndTaskWithQueuePause(taskID, status string, msg *Message, execState, reason string, interrupt, pauseLocalQueue bool, at time.Time) (bool, error) {
 	changed := false
 	err := s.withTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, status, ms(at), taskID)
@@ -3537,13 +3625,13 @@ func (s *Store) EndTask(taskID, status string, msg *Message, execState, reason s
 				return err
 			}
 		}
-		return endRounds(tx, taskID, execState, reason, interrupt, at)
+		return endRounds(tx, taskID, execState, reason, interrupt, pauseLocalQueue, at)
 	})
 	return changed, err
 }
 
 // endRounds 把任务上进行中的轮次结束掉，并按 interrupt 暂停或解绑成员。
-func endRounds(tx querier, taskID, execState, reason string, interrupt bool, at time.Time) error {
+func endRounds(tx querier, taskID, execState, reason string, interrupt, pauseLocalQueue bool, at time.Time) error {
 	// 别人电脑上的执行、还没拉起 worker 的执行在本机没有任务：空任务 ID 不能拿来批量匹配
 	if taskID == "" {
 		return nil
@@ -3576,6 +3664,11 @@ func endRounds(tx querier, taskID, execState, reason string, interrupt bool, at 
 		}
 		if err != nil {
 			return err
+		}
+		if pauseLocalQueue {
+			if _, err := pauseDiscQueueIfNonEmptyTx(tx, x.Discussion, DiscQueuePauseUserStop); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -3655,7 +3748,7 @@ func (s *Store) ReconcileExecutions(liveWorkers map[string]bool, restarted bool,
 						return err
 					}
 				}
-				if err := endRounds(tx, x.TaskID, ExecInterrupted, "daemon restarted", true, at); err != nil {
+				if err := endRounds(tx, x.TaskID, ExecInterrupted, "daemon restarted", true, false, at); err != nil {
 					return err
 				}
 				r.Interrupted++

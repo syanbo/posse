@@ -19,6 +19,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/gitx"
+	"posse/internal/history"
 	"posse/internal/nativechat"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -35,17 +36,19 @@ const (
 
 type taskInfo struct {
 	store.Task
-	BotName       string                `json:"botName,omitempty"`
-	Workspace     string                `json:"workspace"`
-	WorkspaceKind string                `json:"workspaceKind,omitempty"`
-	Branch        string                `json:"branch,omitempty"`
-	BaseRef       string                `json:"baseRef,omitempty"`
-	Repos         []store.WorkspaceRepo `json:"repos,omitempty"`    // 多仓库的 worktree 工作区里的仓库
-	Terminal      *terminalInfo         `json:"terminal,omitempty"` // worker 终端还在时的状态
-	Questions     int                   `json:"questions"`          // 还没回复的问题
-	Messages      []store.Message       `json:"messages,omitempty"`
-	Screen        []string              `json:"screen,omitempty"`
-	ScheduleID    string                `json:"scheduleId,omitempty"` // 所属定时任务 ID，非空时由定时收件箱统一通知
+	BotName         string                `json:"botName,omitempty"`
+	Workspace       string                `json:"workspace"`
+	WorkspaceKind   string                `json:"workspaceKind,omitempty"`
+	Branch          string                `json:"branch,omitempty"`
+	BaseRef         string                `json:"baseRef,omitempty"`
+	Repos           []store.WorkspaceRepo `json:"repos,omitempty"`           // 多仓库的 worktree 工作区里的仓库
+	Terminal        *terminalInfo         `json:"terminal,omitempty"`        // worker 终端还在时的状态
+	NativeSessionID string                `json:"nativeSessionId,omitempty"` // worker 对应的原生会话 ID，供已结束任务精准回跳历史
+	TranscriptPath  string                `json:"transcriptPath,omitempty"`  // worker 对应的原生会话日志路径
+	Questions       int                   `json:"questions"`                 // 还没回复的问题
+	Messages        []store.Message       `json:"messages,omitempty"`
+	Screen          []string              `json:"screen,omitempty"`
+	ScheduleID      string                `json:"scheduleId,omitempty"` // 所属定时任务 ID，非空时由定时收件箱统一通知
 }
 
 // taskInfo 的 idx 为 nil 时逐条查询工作区和项目，列表接口传入批量查好的 idx。
@@ -889,7 +892,44 @@ func (d *Daemon) taskShow(ctx context.Context, raw json.RawMessage) (any, error)
 	if s := d.liveSession(t.Worker); s != nil {
 		info.Screen = trimEmpty(s.Screen())
 	}
+	info.NativeSessionID, info.TranscriptPath = d.resolveTaskNativeSession(ctx, t)
 	return info, nil
+}
+
+// resolveTaskNativeSession 按存活终端 -> 已落盘终端/成员/痕迹记录 -> 历史会话索引逐级提取任务 worker 的原生会话锚点。
+func (d *Daemon) resolveTaskNativeSession(ctx context.Context, t store.Task) (sessionID, transcriptPath string) {
+	ag := agent.NormalizeName(t.Agent)
+	if s := d.liveSession(t.Worker); s != nil && t.Worker != "" {
+		liveAg, liveSID, livePath := d.terminalChatTarget(ctx, s, false)
+		ag = cmp.Or(liveAg, ag)
+		sessionID = cmp.Or(liveSID, s.Agent().SessionID)
+		transcriptPath = cmp.Or(livePath, s.Agent().TranscriptPath)
+		if sessionID == "" {
+			s.mu.Lock()
+			sessionID = strings.TrimSpace(s.saved.sid)
+			s.mu.Unlock()
+		}
+	}
+	if (sessionID == "" || transcriptPath == "") && d.store != nil {
+		fbAg, fbSID, fbPath := d.store.TaskSessionFallback(t.ID, t.Worker)
+		ag = cmp.Or(ag, agent.NormalizeName(fbAg))
+		sessionID = cmp.Or(sessionID, fbSID)
+		transcriptPath = cmp.Or(transcriptPath, fbPath)
+	}
+	if transcriptPath == "" && sessionID != "" && ag != "" {
+		transcriptPath = history.TranscriptPathIn(d.agentDataHome(), ag, sessionID, "")
+		if transcriptPath == "" {
+			if idx, err := d.historyIndex(); err == nil && idx != nil {
+				qctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+				hs, ferr := idx.FindAgentSession(qctx, ag, sessionID)
+				cancel()
+				if ferr == nil && hs.Path != "" {
+					transcriptPath = hs.Path
+				}
+			}
+		}
+	}
+	return sessionID, transcriptPath
 }
 
 func trimEmpty(lines []string) []string {

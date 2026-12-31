@@ -620,7 +620,7 @@ func TestLarkHostPostResultActionRoutingQuoteAndPermissions(t *testing.T) {
 	}
 
 	// 3. 原成员被移除后点击其结果卡按钮：返回 ErrMemberGone，不得静默回退到默认接待成员
-	if _, _, err := d.store.DrainMemberForReset(backendID, "test", time.Now()); err != nil {
+	if _, _, _, err := d.store.DrainMemberForReset(backendID, "test", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.store.RemoveMember(backendID, time.Now()); err != nil {
@@ -631,7 +631,7 @@ func TestLarkHostPostResultActionRoutingQuoteAndPermissions(t *testing.T) {
 	}
 
 	// 4. 归档讨论后点击结果卡按钮返回 store.ErrArchived
-	if _, _, err := d.store.ArchiveAndDrainDiscussion(b.DiscussionKey, "reset by /new", time.Now()); err != nil {
+	if _, _, _, err := d.store.ArchiveAndDrainDiscussion(b.DiscussionKey, "reset by /new", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.PostResultAction(b, beExecID, "确认回填", "[Feishu chat_id=oc_act]", true); err == nil || !strings.Contains(strings.ToLower(err.Error()), "archived") {

@@ -77,6 +77,22 @@ type session struct {
 	nameMu                  sync.Mutex // 改名写库单独串行，不能让数据库等待占住 PTY 回调用的 mu
 	resumeMu                sync.Mutex // 恢复记录写库单独串行，避免并发覆盖或持 mu 等 SQLite
 	turnSnapOpMu            sync.Mutex // 串行化同一终端的 Git 隐式快照与恢复 IO（锁序严格外于 mu）
+	taskScanMu              sync.Mutex // 串行化后台任务/Todo/轻量上下文的增量扫盘与短 TTL 缓存（锁序严格外于 mu）
+	taskScanner             *history.ChatTaskScanner
+	taskScanAgent           string
+	taskScanSID             string
+	taskScanPath            string
+	taskScanLastOut         time.Time
+	taskScanAt              time.Time
+	taskScanSnapshot        []history.ChatTask
+	todoScanPath            string
+	todoScanLastOut         time.Time
+	todoScanAt              time.Time
+	todoScanCache           []history.TodoItem
+	ctxBriefPath            string
+	ctxBriefLastOut         time.Time
+	ctxBriefAt              time.Time
+	ctxBriefCache           *rpc.SessionChatContextBrief
 	mu                      sync.Mutex
 	agent                   string // 终端里的 agent：启动时指定的，或之后在前台认出来的
 	agentGen                uint64 // agent 实例代际，启动、切换或退出递增，用来挡住过期的退出和标题事件
@@ -1099,6 +1115,8 @@ func Run(ctx context.Context, cfg Config) error {
 	d.loadSelf()
 	if in == nil {
 		d.reconcileDiscussions(true)
+		d.purgeExpiredDiscRecalls()
+		d.sweepOrphanDiscAttachments(0)
 	} else {
 		d.disc.waitLock.Store(true)
 		d.sched.waitLock.Store(true)
@@ -1534,6 +1552,11 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("discussion.confirm", d.discConfirm)
 	srv.Handle("discussion.isolate", d.discIsolate)
 	srv.Handle("discussion.queue.reorder", d.discQueueReorder)
+	srv.Handle("discussion.queue.enqueue", d.discQueueEnqueue)
+	srv.Handle("discussion.queue.recall", d.discQueueRecall)
+	srv.Handle("discussion.queue.remove", d.discQueueRemove)
+	srv.Handle("discussion.queue.sendNow", d.discQueueSendNow)
+	srv.Handle("discussion.queue.resume", d.discQueueResume)
 	srv.Handle("discussion.read", d.discRead)
 	srv.Handle("discussion.ack", d.discAck)
 	srv.Handle("discussion.pending", d.discPending)

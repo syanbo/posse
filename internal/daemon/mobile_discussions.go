@@ -81,6 +81,9 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 	if method == "discussion.post" {
 		return d.mobileDiscPost(ctx, device, marshal())
 	}
+	if method == "discussion.queue.enqueue" {
+		return d.mobileDiscQueueEnqueue(ctx, device, marshal())
+	}
 	reset := false
 	if method == "discussion.show" {
 		var q discShowParams
@@ -173,6 +176,7 @@ var mobileDiscussionDirectMethods = []string{
 	"discussion.attachment.read",
 	"discussion.attachment.thumb",
 	"discussion.post",
+	"discussion.queue.enqueue",
 }
 
 func (d *Daemon) mobileDiscussionHandlers() map[string]func(context.Context, json.RawMessage) (any, error) {
@@ -183,6 +187,8 @@ func (d *Daemon) mobileDiscussionHandlers() map[string]func(context.Context, jso
 		"discussion.stop": d.discStop, "discussion.retry": d.discRetry, "discussion.confirm": d.discConfirm,
 		"discussion.isolate": d.discIsolate, "discussion.interrupt_prev": d.discInterruptPrev,
 		"discussion.permission.decide": d.discPermissionDecideMobile, "discussion.queue.reorder": d.discQueueReorder,
+		"discussion.queue.recall": d.discQueueRecall, "discussion.queue.remove": d.discQueueRemove,
+		"discussion.queue.sendNow": d.discQueueSendNow, "discussion.queue.resume": d.discQueueResume,
 		"discussion.member.update":  d.discMemberUpdate,
 		"discussion.member.restart": d.discMemberRestart, "discussion.restart_session": d.discRestartSession,
 		"discussion.profile.get": d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
@@ -253,13 +259,13 @@ func (d *Daemon) mobileDiscOutputKey(v any, parentKey string, wsByID map[string]
 
 func (d *Daemon) mobileDiscAttachment(raw json.RawMessage) (any, error) {
 	var p struct {
-		Discussion, Message, Attachment string
-		Offset                          int64
+		Discussion, Message, QueueID, RecalledToken, Attachment string
+		Offset                                                  int64
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}
-	f, a, err := d.mobileDiscAttachmentFile(p.Discussion, p.Message, p.Attachment)
+	f, a, err := d.mobileDiscAttachmentFile(p.Discussion, p.Message, p.QueueID, p.RecalledToken, p.Attachment)
 	if err != nil {
 		return nil, err
 	}
@@ -287,11 +293,11 @@ var discThumbs = make(chan struct{}, 1)
 
 // mobileDiscThumb 给手机消息里的图片附件一张 JPEG 缩略图；先只读尺寸，像素过多的图不解。
 func (d *Daemon) mobileDiscThumb(raw json.RawMessage) (any, error) {
-	var p struct{ Discussion, Message, Attachment string }
+	var p struct{ Discussion, Message, QueueID, RecalledToken, Attachment string }
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}
-	f, _, err := d.mobileDiscAttachmentFile(p.Discussion, p.Message, p.Attachment)
+	f, _, err := d.mobileDiscAttachmentFile(p.Discussion, p.Message, p.QueueID, p.RecalledToken, p.Attachment)
 	if err != nil {
 		return nil, err
 	}
@@ -320,42 +326,44 @@ func (d *Daemon) mobileDiscThumb(raw json.RawMessage) (any, error) {
 	return map[string]any{"content": out.Bytes(), "width": size.X, "height": size.Y}, nil
 }
 
-// mobileDiscAttachmentFile 打开讨论附件的文件：只认附件目录里的普通文件，软链不能把读取导向目录外。
-func (d *Daemon) mobileDiscAttachmentFile(discussion, message, attachment string) (*os.File, store.Attachment, error) {
+// mobileDiscAttachmentFile 打开讨论附件的文件：支持正式消息（message）、排队草稿（queueId）与 24h 召回租约（recalledToken），
+// 只认附件目录里的普通文件，软链不能把读取导向目录外。
+func (d *Daemon) mobileDiscAttachmentFile(discussion, message, queueID, recalledToken, attachment string) (*os.File, store.Attachment, error) {
 	disc, err := d.discussion(discussion)
 	if err != nil {
 		return nil, store.Attachment{}, err
 	}
-	msg, err := d.store.DiscMessage(message)
-	if err != nil || msg.Discussion != disc.Key {
+	var atts []store.Attachment
+	switch {
+	case strings.TrimSpace(message) != "":
+		msg, merr := d.store.DiscMessage(strings.TrimSpace(message))
+		if merr != nil || msg.Discussion != disc.Key {
+			return nil, store.Attachment{}, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
+		}
+		atts = msg.Attachments
+	case strings.TrimSpace(queueID) != "":
+		q, qerr := d.store.DiscQueuedMessage(strings.TrimSpace(queueID))
+		if qerr != nil || q.Discussion != disc.Key || q.State != store.DiscQueueStateQueued {
+			return nil, store.Attachment{}, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
+		}
+		atts = q.Attachments
+	case strings.TrimSpace(recalledToken) != "":
+		q, qerr := d.store.DiscQueuedMessageByRecallToken(disc.Key, strings.TrimSpace(recalledToken))
+		if qerr != nil || q.Discussion != disc.Key || q.State != store.DiscQueueStateRecalled ||
+			q.RecalledAt == nil || discQueueNow().Sub(*q.RecalledAt) > store.DiscQueueRecallTTL {
+			return nil, store.Attachment{}, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
+		}
+		atts = q.Attachments
+	default:
 		return nil, store.Attachment{}, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
 	}
-	for _, a := range msg.Attachments {
+	for _, a := range atts {
 		if a.ID != attachment {
 			continue
 		}
-		root := disc.ProjectPath
-		if proj, e := d.store.FindProject(disc.ProjectID); e == nil {
-			root = proj.Path
-		}
-		rel := filepath.Join(store.AttachmentDir(disc.LocalID), a.ID, safeFileName(a.Name))
-		// 库里的路径不能越过附件目录，软链也不能把读取导向目录外。
-		if filepath.Clean(a.Path) != rel {
-			return nil, a, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion attachment path")
-		}
-		dir := filepath.Join(root, filepath.Dir(rel))
-		realDir, e := filepath.EvalSymlinks(dir)
-		name, e2 := filepath.EvalSymlinks(filepath.Join(root, rel))
-		realRoot, e3 := filepath.EvalSymlinks(root)
-		contained := func(base, path string) bool {
-			r, e := filepath.Rel(base, path)
-			return e == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
-		}
-		if e == nil && e2 == nil && e3 == nil && (realDir != filepath.Join(realRoot, filepath.Dir(rel)) || !contained(realDir, name)) {
-			return nil, a, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion attachment path")
-		}
-		if e != nil || e2 != nil || e3 != nil {
-			return nil, a, rpc.Errorf(rpc.CodeNotFound, "discussion attachment not found")
+		name, verr := d.validateDiscAttachmentOnDisk(disc, a)
+		if verr != nil {
+			return nil, a, verr
 		}
 		f, err := os.Open(name)
 		if err != nil {

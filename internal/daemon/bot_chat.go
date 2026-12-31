@@ -1023,11 +1023,12 @@ func (d *Daemon) archiveBotChatLocked(ctx context.Context, discKey, reason strin
 	if werr != nil {
 		return werr
 	}
-	stoppedExecs, workers, aerr := d.store.ArchiveAndDrainDiscussion(discKey, reason, time.Now())
+	stoppedExecs, workers, cleanupAttIDs, aerr := d.store.ArchiveAndDrainDiscussion(discKey, reason, time.Now())
 	finish()
 	if aerr != nil {
 		return aerr
 	}
+	d.removeDiscAttachmentDirsByKey(discKey, cleanupAttIDs)
 	for _, x := range stoppedExecs {
 		d.freezeExecModel(x.ID, x.Agent, x.Worker)
 		d.finalizeTraceAsync(x.ID, x.Worker)

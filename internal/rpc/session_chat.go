@@ -83,6 +83,17 @@ type SessionChatSubscribeInit struct {
 	ReadOnly   bool   `json:"readOnly,omitempty"`
 }
 
+// SessionChatContextBrief 描述成员会话的轻量上下文窗口占用摘要，供讨论详情顶层实时字段展示上下文表盘。
+type SessionChatContextBrief struct {
+	Known     bool   `json:"known"`
+	Used      int    `json:"used,omitempty"`
+	Window    int    `json:"window,omitempty"`
+	Percent   *int   `json:"percent,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Agent     string `json:"agent,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+}
+
 // SessionChatContext 描述会话最近一次汇报或解析到的上下文窗口占用。
 type SessionChatContext struct {
 	Known   bool `json:"known"`
@@ -135,7 +146,7 @@ type SessionChatPerm struct {
 	CreatedAtMs        int64    `json:"createdAtMs,omitempty"`
 }
 
-// SessionChatTask 描述当前会话内运行中的单个后台任务（/tasks 后台命令、守护进程、定时器、子代理，或本会话派发的 posse task worker）。
+// SessionChatTask 描述当前会话内运行中或近期结束的单个后台任务（/tasks 后台命令、守护进程、定时器、子代理，或本会话多级派发的 posse task worker）。
 type SessionChatTask struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind"`   // shell | daemon | cron | subagent | monitor | worker | unknown
@@ -143,6 +154,11 @@ type SessionChatTask struct {
 	Command     string `json:"command,omitempty"`
 	Description string `json:"description,omitempty"`
 	TerminalID  string `json:"terminalId,omitempty"`
+	ParentID    string `json:"parentId,omitempty"`
+	Depth       int    `json:"depth,omitempty"`
+	Agent       string `json:"agent,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	Report      string `json:"report,omitempty"`
 	StartedAtMs int64  `json:"startedAtMs,omitempty"`
 	EndedAtMs   int64  `json:"endedAtMs,omitempty"`
 	ExitCode    *int   `json:"exitCode,omitempty"`
@@ -205,10 +221,12 @@ type SessionChatPendingResult struct {
 	Pending bool `json:"pending"`
 }
 
-// SessionChatContextParams 请求当前会话的上下文构成明细。
+// SessionChatContextParams 请求当前会话的上下文构成明细；当机器人空闲回收无存活终端时，可传 Discussion 与 Member 回退解析原生日志。
 type SessionChatContextParams struct {
-	Terminal string `json:"terminal"`
-	Refresh  bool   `json:"refresh,omitempty"`
+	Terminal   string `json:"terminal,omitempty"`
+	Discussion string `json:"discussion,omitempty"`
+	Member     string `json:"member,omitempty"`
+	Refresh    bool   `json:"refresh,omitempty"`
 }
 
 // SessionChatImageParams 请求按 daemon 签发句柄按需读取并缩放会话图片。

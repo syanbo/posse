@@ -250,7 +250,7 @@ func (d *Daemon) mobileDiscPost(ctx context.Context, device string, raw json.Raw
 				Path   *string `json:"path"`
 			} `json:"attachments"`
 		}
-		if json.Unmarshal(raw, &p) != nil || json.Unmarshal(raw, &input) != nil || p.ClientID == "" || len(input.Attachments) > discMaxAttachments {
+		if json.Unmarshal(raw, &p) != nil || json.Unmarshal(raw, &input) != nil || p.ClientID == "" || len(input.Attachments)+len(p.RecalledAttachments) > discMaxAttachments {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion post")
 		}
 		for _, a := range input.Attachments {
@@ -286,6 +286,70 @@ func (d *Daemon) mobileDiscPost(ctx context.Context, device string, raw json.Raw
 			p.Attachments = atts
 			b, _ := json.Marshal(p)
 			return d.discPost(opCtx, b)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return finish(res)
+	})
+}
+
+func (d *Daemon) mobileDiscQueueEnqueue(ctx context.Context, device string, raw json.RawMessage) (any, error) {
+	return withWorkspaceOp(d, ctx, func(opCtx context.Context) (any, error) {
+		if !d.canDispatch() {
+			return nil, rpc.Errorf(rpc.CodeBusy, "workspace writes are blocked during handoff")
+		}
+		var p discQueueEnqueueParams
+		var input struct {
+			Attachments []struct {
+				Staged string  `json:"staged"`
+				Name   string  `json:"name"`
+				Path   *string `json:"path"`
+			} `json:"attachments"`
+		}
+		if json.Unmarshal(raw, &p) != nil || json.Unmarshal(raw, &input) != nil || len(input.Attachments)+len(p.RecalledAttachments) > discMaxAttachments {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion queue enqueue")
+		}
+		for _, a := range input.Attachments {
+			if a.Path != nil {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion attachments require an upload token")
+			}
+		}
+		disc, err := d.discussion(p.Discussion)
+		if err != nil {
+			return nil, err
+		}
+		finish := func(res any) (any, error) {
+			b, e := json.Marshal(res)
+			if e != nil {
+				return nil, e
+			}
+			var out any
+			if e = json.Unmarshal(b, &out); e != nil {
+				return nil, e
+			}
+			d.mobileDiscOutput(out)
+			return out, nil
+		}
+		ids := make([]string, 0, len(input.Attachments))
+		for _, a := range input.Attachments {
+			ids = append(ids, a.Staged)
+		}
+		p.ClientID = strings.TrimSpace(p.ClientID)
+		if p.ClientID != "" {
+			if old, e := d.store.DiscQueuedMessageByClientID(disc.Key, p.ClientID); e == nil && old.State == "queued" {
+				d.releaseMobileStages(device, ids, true, false)
+				res, berr := d.buildDiscQueueResult(disc.Key, &old, true)
+				if berr != nil {
+					return nil, berr
+				}
+				return finish(res)
+			}
+		}
+		res, err := d.withMobileStages(device, ids, func(atts []discAttachIn) (any, error) {
+			p.Attachments = atts
+			b, _ := json.Marshal(p)
+			return d.discQueueEnqueue(opCtx, b)
 		})
 		if err != nil {
 			return nil, err

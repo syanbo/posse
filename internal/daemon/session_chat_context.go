@@ -21,6 +21,7 @@ import (
 	"posse/internal/history"
 	"posse/internal/rpc"
 	"posse/internal/skills"
+	"posse/internal/store"
 	"posse/internal/term"
 )
 
@@ -76,40 +77,134 @@ func (d *Daemon) sessionChatContext(ctx context.Context, raw json.RawMessage) (a
 		return nil, err
 	}
 	tid := strings.TrimSpace(p.Terminal)
-	if tid == "" {
+	discSel := strings.TrimSpace(p.Discussion)
+	memSel := strings.TrimSpace(p.Member)
+	if tid == "" && discSel == "" && memSel == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal is required")
 	}
-	s := d.liveSession(tid)
+	var s *session
+	if tid != "" {
+		s = d.liveSession(tid)
+		if s == nil && discSel == "" && memSel == "" {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", tid)
+		}
+	}
+
+	var (
+		cacheSlot    string
+		ag           string
+		sid          string
+		cwd          string
+		model        string
+		resolvedPath string
+		agyDir       string
+		agyDirs      []string
+		agyMemBD     history.ContextBreakdown
+		agyMemOK     bool
+	)
 	if s == nil {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", tid)
-	}
-	ag, sid, tpath := d.terminalChatTarget(ctx, s, false)
-	if ag == "" {
-		return rpc.SessionChatContextResult{Terminal: tid}, nil
-	}
-	s.mu.Lock()
-	cwd := cmp.Or(s.saved.cwd, s.Dir)
-	model := s.model
-	modelReported := s.modelReported
-	agyDir := s.agyDir
-	agyDirs := slices.Clone(s.agyDirs)
-	s.mu.Unlock()
-	if cwd == "" {
-		if w, err := d.store.Workspace(s.WorkspaceID); err == nil {
-			cwd = w.Path
+		// 机器人空闲回收无存活终端时，允许通过 discussion + member 回退解析成员原生会话日志。
+		var m store.Member
+		var err error
+		if memSel != "" {
+			m, err = d.memberSel(memSel)
+			if err != nil {
+				return nil, err
+			}
+			if discSel != "" {
+				disc, derr := d.discussion(discSel)
+				if derr != nil {
+					return nil, derr
+				}
+				if m.Discussion != disc.Key {
+					return nil, rpc.Errorf(rpc.CodeNotFound, "member %s not in discussion", m.ID)
+				}
+			}
+		} else {
+			disc, derr := d.discussion(discSel)
+			if derr != nil {
+				return nil, derr
+			}
+			targetID, terr := d.defaultDirectBotTarget(ctx, disc)
+			if terr != nil {
+				return nil, terr
+			}
+			if targetID == "" {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "member required for discussion %s", disc.Key)
+			}
+			m, err = d.memberSel(targetID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if m.Worker != "" {
+			if live := d.liveSession(m.Worker); live != nil && live.Running() {
+				s = live
+				tid = live.ID
+			}
+		}
+		if s == nil {
+			cacheSlot = "member:" + m.ID
+			ag = agent.NormalizeName(cmp.Or(m.NativeAgent, m.Agent))
+			sid = strings.TrimSpace(m.NativeSessionID)
+			model = strings.TrimSpace(m.Model)
+			cwd = strings.TrimSpace(m.NativeCWD)
+			if cwd == "" && m.WorkspaceID != "" {
+				if w, werr := d.store.Workspace(m.WorkspaceID); werr == nil {
+					cwd = w.Path
+				}
+			}
+			resolvedPath = cmp.Or(strings.TrimSpace(m.NativeTranscriptPath), history.TranscriptPathIn(d.agentDataHome(), ag, sid, ""))
+			if resolvedPath == "" && sid != "" && ag != "" {
+				if idx, ierr := d.historyIndex(); ierr == nil && idx != nil {
+					qctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+					hs, ferr := idx.FindAgentSession(qctx, ag, sid)
+					cancel()
+					if ferr == nil && hs.Path != "" {
+						resolvedPath = hs.Path
+					}
+				}
+			}
+			if ag == "" || (sid == "" && resolvedPath == "") {
+				return rpc.SessionChatContextResult{Terminal: tid, Agent: ag, SessionID: sid, Model: model}, nil
+			}
+			if model == "" && resolvedPath != "" {
+				if liveMeta := history.ReadSessionLiveMeta(ag, resolvedPath); liveMeta.Model != "" {
+					model = liveMeta.Model
+				}
+			}
 		}
 	}
-	if !modelReported || model == "" {
-		if repModel, _ := d.liveReportedModel(ag, s.ID); repModel != "" {
-			norm := agent.NormalizeResumeModel(ag, repModel, "", nil)
-			model = cmp.Or(norm.Name, repModel)
+	if s != nil {
+		cacheSlot = tid
+		var tpath string
+		ag, sid, tpath = d.terminalChatTarget(ctx, s, false)
+		if ag == "" {
+			return rpc.SessionChatContextResult{Terminal: tid}, nil
 		}
-	}
-	resolvedPath := cmp.Or(tpath, history.TranscriptPathIn(d.agentDataHome(), ag, sid, s.Agent().TranscriptPath))
-	var agyMemBD history.ContextBreakdown
-	var agyMemOK bool
-	if ag == "antigravity" {
-		agyMemBD, agyMemOK = s.antigravityReportedContext(sid)
+		var modelReported bool
+		s.mu.Lock()
+		cwd = cmp.Or(s.saved.cwd, s.Dir)
+		model = s.model
+		modelReported = s.modelReported
+		agyDir = s.agyDir
+		agyDirs = slices.Clone(s.agyDirs)
+		s.mu.Unlock()
+		if cwd == "" {
+			if w, err := d.store.Workspace(s.WorkspaceID); err == nil {
+				cwd = w.Path
+			}
+		}
+		if !modelReported || model == "" {
+			if repModel, _ := d.liveReportedModel(ag, s.ID); repModel != "" {
+				norm := agent.NormalizeResumeModel(ag, repModel, "", nil)
+				model = cmp.Or(norm.Name, repModel)
+			}
+		}
+		resolvedPath = cmp.Or(tpath, history.TranscriptPathIn(d.agentDataHome(), ag, sid, s.Agent().TranscriptPath))
+		if ag == "antigravity" {
+			agyMemBD, agyMemOK = s.antigravityReportedContext(sid)
+		}
 	}
 	stamp := chatContextStamp(resolvedPath)
 	if ag == "grok" {
@@ -120,11 +215,11 @@ func (d *Daemon) sessionChatContext(ctx context.Context, raw json.RawMessage) (a
 	if agyMemOK {
 		stamp = fmt.Sprintf("%s|agy:%d:%d:%d", stamp, agyMemBD.Used, agyMemBD.Window, agyMemBD.Percent())
 	}
-	cacheKey := fmt.Sprintf("%s|%s|%s|%s", tid, ag, sid, stamp)
+	cacheKey := fmt.Sprintf("%s|%s|%s|%s", cacheSlot, ag, sid, stamp)
 
 	if !p.Refresh {
 		d.chatCtx.mu.Lock()
-		if cached, ok := d.chatCtx.cache[tid]; ok && cached.key == cacheKey && time.Now().Before(cached.expires) {
+		if cached, ok := d.chatCtx.cache[cacheSlot]; ok && cached.key == cacheKey && time.Now().Before(cached.expires) {
 			res := cached.result
 			d.chatCtx.mu.Unlock()
 			return res, nil
@@ -177,7 +272,7 @@ func (d *Daemon) sessionChatContext(ctx context.Context, raw json.RawMessage) (a
 			if d.chatCtx.cache == nil {
 				d.chatCtx.cache = map[string]cachedChatContext{}
 			}
-			d.chatCtx.cache[tid] = cachedChatContext{
+			d.chatCtx.cache[cacheSlot] = cachedChatContext{
 				key:     cacheKey,
 				result:  res,
 				expires: time.Now().Add(chatContextCacheTTL),

@@ -530,20 +530,22 @@ func (h larkHost) ResetBinding(botID, chatID string) (bool, error) {
 	now := time.Now()
 
 	var (
-		stoppedExecs []store.Execution
-		workers      []string
+		stoppedExecs  []store.Execution
+		workers       []string
+		cleanupAttIDs []string
 	)
 	if !shared {
-		stoppedExecs, workers, err = h.d.store.ArchiveAndDrainDiscussion(disc.Key, "reset by /new", now)
+		stoppedExecs, workers, cleanupAttIDs, err = h.d.store.ArchiveAndDrainDiscussion(disc.Key, "reset by /new", now)
 		if err != nil {
 			return false, err
 		}
 	} else {
-		stoppedExecs, workers, err = h.d.store.DrainMemberForReset(b.MemberID, "reset by /new", now)
+		stoppedExecs, workers, cleanupAttIDs, err = h.d.store.DrainMemberForReset(b.MemberID, "reset by /new", now)
 		if err != nil {
 			return true, err
 		}
 	}
+	h.d.removeDiscAttachmentDirs(disc, cleanupAttIDs)
 
 	// 1. 冻结模型快照、收集 trace，并主动取消所有挂起审批（同步关闭飞书审批卡）
 	for _, x := range stoppedExecs {

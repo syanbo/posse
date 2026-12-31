@@ -361,6 +361,193 @@ func (s *Store) AllRunningTaskOrigins() ([]TaskOrigin, error) {
 	return out, rows.Err()
 }
 
+// OriginTaskIDsForDiscussionRecentContext 返回讨论下所有运行中或近期（ended_at >= endedSince）终态（done/failed/stopped）的托管子任务 ID，
+// 按 member_id 分组，供多级 BFS 任务树在主机器人 worker 休眠回收后仍完整展示托管子任务。
+func (s *Store) OriginTaskIDsForDiscussionRecentContext(ctx context.Context, discKey string, endedSince time.Time) (map[string][]string, error) {
+	if discKey == "" {
+		return nil, nil
+	}
+	rows, err := s.reader().QueryContext(ctx,
+		`SELECT o.member_id, o.task_id
+		 FROM task_origins o
+		 JOIN tasks t ON t.id = o.task_id
+		 WHERE o.discussion_key = ?
+		   AND (t.status = 'running' OR (t.status IN ('done','failed','stopped') AND t.ended_at >= ?))
+		 ORDER BY o.created_at ASC, o.rowid ASC`,
+		discKey, ms(endedSince),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var memberID, taskID string
+		if err := rows.Scan(&memberID, &taskID); err != nil {
+			return nil, err
+		}
+		if taskID != "" {
+			out[memberID] = append(out[memberID], taskID)
+		}
+	}
+	return out, rows.Err()
+}
+
+// TasksByCoordinatorsRecentContext 批量查询指定派发方终端集合下运行中或近期终态（done/failed/stopped）的任务，
+// 命中 tasks_coordinator 索引，供多级派发树 BFS 按层批量展开。
+func (s *Store) TasksByCoordinatorsRecentContext(ctx context.Context, coordinators []string, endedSince time.Time) ([]Task, error) {
+	if len(coordinators) == 0 {
+		return nil, nil
+	}
+	var out []Task
+	cutoff := ms(endedSince)
+	for start := 0; start < len(coordinators); start += 500 {
+		batch := coordinators[start:min(start+500, len(coordinators))]
+		args := make([]any, 0, len(batch)+1)
+		for _, id := range batch {
+			args = append(args, id)
+		}
+		args = append(args, cutoff)
+		rows, err := s.reader().QueryContext(ctx,
+			`SELECT `+taskCols+` FROM tasks
+			 WHERE coordinator IN (?`+strings.Repeat(",?", len(batch)-1)+`)
+			   AND (status = 'running' OR (status IN ('done','failed','stopped') AND ended_at >= ?))
+			 ORDER BY created_at ASC, rowid ASC`,
+			args...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			t, serr := scanTask(rows)
+			if serr != nil {
+				rows.Close()
+				return nil, serr
+			}
+			out = append(out, t)
+		}
+		if rerr := rows.Err(); rerr != nil {
+			rows.Close()
+			return nil, rerr
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+// TasksByIDsRecentContext 批量查询指定任务 ID 集合中仍运行或近期终态（done/failed/stopped）的任务。
+func (s *Store) TasksByIDsRecentContext(ctx context.Context, ids []string, endedSince time.Time) ([]Task, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var out []Task
+	cutoff := ms(endedSince)
+	for start := 0; start < len(ids); start += 500 {
+		batch := ids[start:min(start+500, len(ids))]
+		args := make([]any, 0, len(batch)+1)
+		for _, id := range batch {
+			args = append(args, id)
+		}
+		args = append(args, cutoff)
+		rows, err := s.reader().QueryContext(ctx,
+			`SELECT `+taskCols+` FROM tasks
+			 WHERE id IN (?`+strings.Repeat(",?", len(batch)-1)+`)
+			   AND (status = 'running' OR (status IN ('done','failed','stopped') AND ended_at >= ?))
+			 ORDER BY created_at ASC, rowid ASC`,
+			args...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			t, serr := scanTask(rows)
+			if serr != nil {
+				rows.Close()
+				return nil, serr
+			}
+			out = append(out, t)
+		}
+		if rerr := rows.Err(); rerr != nil {
+			rows.Close()
+			return nil, rerr
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+// TaskSessionFallback 从已落盘的 terminals、disc_members、disc_exec_trace 与 traces 表中回退提取任务 worker 对应的原生会话信息。
+func (s *Store) TaskSessionFallback(taskID, workerID string) (agentName, sessionID, transcriptPath string) {
+	rdb := s.reader()
+	if workerID != "" {
+		var ag, sid string
+		if rdb.QueryRow(`SELECT agent, session_id FROM terminals WHERE id=?`, workerID).Scan(&ag, &sid) == nil {
+			if agentName == "" {
+				agentName = strings.TrimSpace(ag)
+			}
+			if sessionID == "" {
+				sessionID = strings.TrimSpace(sid)
+			}
+		}
+	}
+	if taskID != "" || workerID != "" {
+		var ag, sid, tpath string
+		if taskID != "" && rdb.QueryRow(`SELECT native_agent, native_session_id, native_transcript_path FROM disc_members WHERE task_id=? AND task_id!='' LIMIT 1`, taskID).Scan(&ag, &sid, &tpath) == nil {
+			if agentName == "" {
+				agentName = strings.TrimSpace(ag)
+			}
+			if sessionID == "" {
+				sessionID = strings.TrimSpace(sid)
+			}
+			if transcriptPath == "" {
+				transcriptPath = strings.TrimSpace(tpath)
+			}
+		}
+		if (sessionID == "" || transcriptPath == "") && workerID != "" && rdb.QueryRow(`SELECT native_agent, native_session_id, native_transcript_path FROM disc_members WHERE worker=? AND worker!='' LIMIT 1`, workerID).Scan(&ag, &sid, &tpath) == nil {
+			if agentName == "" {
+				agentName = strings.TrimSpace(ag)
+			}
+			if sessionID == "" {
+				sessionID = strings.TrimSpace(sid)
+			}
+			if transcriptPath == "" {
+				transcriptPath = strings.TrimSpace(tpath)
+			}
+		}
+	}
+	if (sessionID == "" || transcriptPath == "") && taskID != "" {
+		var ag, sid, tpath string
+		if rdb.QueryRow(
+			`SELECT t.agent, t.session_id, t.transcript_path
+			 FROM disc_exec_trace t
+			 JOIN disc_executions x ON x.id = t.exec_id
+			 WHERE x.task_id=? AND (t.session_id!='' OR t.transcript_path!='')
+			 ORDER BY t.updated_at DESC LIMIT 1`,
+			taskID,
+		).Scan(&ag, &sid, &tpath) == nil {
+			if agentName == "" {
+				agentName = strings.TrimSpace(ag)
+			}
+			if sessionID == "" {
+				sessionID = strings.TrimSpace(sid)
+			}
+			if transcriptPath == "" {
+				transcriptPath = strings.TrimSpace(tpath)
+			}
+		}
+	}
+	if sessionID == "" && workerID != "" {
+		var ag, sid string
+		if rdb.QueryRow(`SELECT agent, session_id FROM traces WHERE terminal_id=? AND session_id!='' ORDER BY at DESC LIMIT 1`, workerID).Scan(&ag, &sid) == nil {
+			if agentName == "" {
+				agentName = strings.TrimSpace(ag)
+			}
+			sessionID = strings.TrimSpace(sid)
+		}
+	}
+	return agentName, sessionID, transcriptPath
+}
+
 // originResultTaskID 从托管子任务回传消息的 client_id（"origin-result-<taskID>-<status>"）提取子任务 ID。
 func originResultTaskID(clientID string) string {
 	rest, ok := strings.CutPrefix(strings.TrimSpace(clientID), "origin-result-")
