@@ -15,7 +15,14 @@ func (a *app) applyTasks(ts []taskInfo) {
 }
 
 func (a *app) task(id string) *taskInfo {
-	if a.taskByID != nil && len(a.taskByID) == len(a.tasks) {
+	if id == "" {
+		return nil
+	}
+	var ptr *taskInfo
+	if len(a.tasks) > 0 {
+		ptr = &a.tasks[0]
+	}
+	if a.taskByID != nil && a.taskIdxLen == len(a.tasks) && a.taskIdxPtr == ptr {
 		return a.taskByID[id]
 	}
 	for i := range a.tasks {
@@ -46,16 +53,17 @@ func (a *app) taskByWorker(terminalID string) *taskInfo {
 
 // indexTasks 记下每个 worker 终端的任务标题、任务索引与派发方终端关系（同一终端有多个时取最后一个，进行中优先）。
 func (a *app) indexTasks() {
+	prevByID := a.taskByID
 	a.workerTitle = make(map[string]string, len(a.tasks))
 	a.workerTask = make(map[string]*taskInfo, len(a.tasks))
-	a.taskByID = make(map[string]*taskInfo, len(a.tasks))
+	nextByID := make(map[string]*taskInfo, len(a.tasks))
 	a.coordOf = map[string]string{}
 	a.runningFor = map[string]int{}
 	a.groupCount = map[string]int{}
 	for i := range a.tasks {
 		t := &a.tasks[i]
 		if t.ID != "" {
-			a.taskByID[t.ID] = t
+			nextByID[t.ID] = t
 		}
 		if t.Group != "" {
 			a.groupCount[t.Group]++
@@ -77,7 +85,27 @@ func (a *app) indexTasks() {
 			a.runningFor[t.Coordinator]++
 		}
 	}
+	idsChanged := len(nextByID) != len(prevByID)
+	if !idsChanged {
+		for id := range nextByID {
+			if _, ok := prevByID[id]; !ok {
+				idsChanged = true
+				break
+			}
+		}
+	}
+	a.taskByID = nextByID
+	a.taskIdxLen = len(a.tasks)
+	if len(a.tasks) > 0 {
+		a.taskIdxPtr = &a.tasks[0]
+	} else {
+		a.taskIdxPtr = nil
+	}
 	a.indexRemoteWorkers()
+	if idsChanged {
+		a.taskIDsGen++
+		a.markTaskIDsDirty()
+	}
 }
 
 // coordinatorTerminal 是派发这个任务的 agent 的终端和它所在的工作区；无派发方或派发方终端不在了返回 nil。

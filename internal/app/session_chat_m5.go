@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -1015,9 +1016,33 @@ type chatTaskShowDetail struct {
 	} `json:"terminal"`
 }
 
+// chatTaskOpenOptions 参数化任务号点击跳转的 RPC 调用与本机文件系统判断，
+// 让活跃会话/历史会话与后续阶段 3/4 机器人本机路由（windowOwner().discussionRequest()）共用同一执行器且互不串线。
+type chatTaskOpenOptions struct {
+	TermID  string
+	Card    *sessionCardView
+	LocalFS bool
+	Invoke  func(ctx context.Context, method string, params, out any) error
+	Update  func(fn func())
+}
+
 // openChatTaskByID 点击正文任务芯片或后台任务树中的 worker 项时执行跳转：
 // worker 终端存活时直达该终端；已结束时异步调用一次 task.show，优先打开报告，其次定位历史会话详情。
 func (a *app) openChatTaskByID(termID string, cv *sessionCardView, taskID string) {
+	if a == nil || taskID == "" {
+		return
+	}
+	r := a.request()
+	a.openChatTaskWith(taskID, chatTaskOpenOptions{
+		TermID:  termID,
+		Card:    cv,
+		LocalFS: !a.remoteHost(),
+		Invoke:  r.invoke,
+		Update:  r.update,
+	})
+}
+
+func (a *app) openChatTaskWith(taskID string, opts chatTaskOpenOptions) {
 	if a == nil || taskID == "" {
 		return
 	}
@@ -1028,34 +1053,93 @@ func (a *app) openChatTaskByID(termID string, cv *sessionCardView, taskID string
 			return
 		}
 	}
-	r := a.request()
-	if r.client == nil {
+	if opts.Invoke == nil || opts.Update == nil {
 		return
 	}
 	a.taskOpenSeq++
 	seq := a.taskOpenSeq
+	originSelected := a.selected
+	wsPaths := make(map[string]string, len(a.workspaces))
+	for i := range a.workspaces {
+		if a.workspaces[i].ID != "" && a.workspaces[i].Path != "" {
+			wsPaths[a.workspaces[i].ID] = a.workspaces[i].Path
+		}
+	}
+	termDir := ""
+	if opts.TermID != "" {
+		if w, term := a.findTerminal(opts.TermID); term != nil && term.Dir != "" {
+			termDir = term.Dir
+		} else if w != nil && w.Path != "" {
+			termDir = w.Path
+		}
+	}
+	if termDir == "" && opts.Card != nil && opts.Card.historyDetail != nil {
+		termDir = opts.Card.historyDetail.Session.Cwd
+	}
+
 	go func() {
 		ctx, cancel := context.WithTimeout(a.windowContext(), 10*time.Second)
 		defer cancel()
 		var detail chatTaskShowDetail
-		err := r.invoke(ctx, "task.show", map[string]any{"task": taskID}, &detail)
-		r.update(func() {
-			if seq != a.taskOpenSeq {
+		err := opts.Invoke(ctx, "task.show", map[string]any{"task": taskID}, &detail)
+		remoteReportExists := true
+		if err == nil && !opts.LocalFS {
+			if report := strings.TrimSpace(detail.Report); report != "" {
+				absReport := report
+				if !filepath.IsAbs(absReport) {
+					if base := wsPaths[detail.WorkspaceID]; base != "" {
+						absReport = filepath.Clean(filepath.Join(base, absReport))
+					} else if termDir != "" {
+						absReport = filepath.Clean(filepath.Join(termDir, absReport))
+					}
+				} else {
+					absReport = filepath.Clean(absReport)
+				}
+				if filepath.IsAbs(absReport) {
+					var stats []rpc.FileStatResult
+					statErr := opts.Invoke(ctx, "files.stat", rpc.FilePathsParams{Paths: []string{absReport}}, &stats)
+					if statErr == nil {
+						if len(stats) == 0 || stats[0].Error != nil || stats[0].Stamp.Mode.IsDir() {
+							remoteReportExists = false
+						}
+					} else {
+						var re *rpc.Error
+						// 目标主机明确不支持 files.stat 时保持兼容放行；其余错误（不存在/无权限）回退到历史会话。
+						if !(errors.As(statErr, &re) && re.Code == rpc.CodeUnknown) {
+							remoteReportExists = false
+						}
+					}
+				}
+			}
+		}
+		opts.Update(func() {
+			if seq != a.taskOpenSeq || a.selected != originSelected {
 				return
 			}
 			if err != nil {
 				a.err = errtext.Text(err)
 				return
 			}
-			a.openChatTaskShowDetail(termID, cv, taskID, detail)
+			a.openChatTaskShowDetailWith(opts, taskID, detail, remoteReportExists)
 		})
 	}()
 }
 
 func (a *app) openChatTaskShowDetail(termID string, cv *sessionCardView, taskID string, detail chatTaskShowDetail) {
+	a.openChatTaskShowDetailWith(chatTaskOpenOptions{
+		TermID:  termID,
+		Card:    cv,
+		LocalFS: !a.remoteHost(),
+	}, taskID, detail, true)
+}
+
+func (a *app) openChatTaskShowDetailWith(opts chatTaskOpenOptions, taskID string, detail chatTaskShowDetail, remoteReportExists bool) {
+	termID := opts.TermID
+	cv := opts.Card
 	if detail.Worker != "" {
 		if w, term := a.findTerminal(detail.Worker); w != nil && term != nil && term.Running {
 			a.openTerminal(w.ID, term.ID)
+			a.markDirty()
 			return
 		}
 	}
@@ -1070,24 +1154,38 @@ func (a *app) openChatTaskShowDetail(termID string, cv *sessionCardView, taskID 
 		} else {
 			absReport = filepath.Clean(absReport)
 		}
-		if !a.remoteHost() {
+		if opts.LocalFS {
 			if fi, err := os.Stat(absReport); err == nil && !fi.IsDir() {
 				a.openChatFileTab(termID, cv, absReport, 0)
 				return
 			}
-		} else {
-			w := a.workspace(detail.WorkspaceID)
-			if w == nil || w.Path == "" {
-				w, _ = a.findTerminal(termID)
-			}
-			if w == nil || w.Path == "" {
-				w = a.workspaceContainingPath(absReport)
-			}
-			if w != nil && w.Path != "" {
-				if _, ok := relInside(w.Path, absReport); ok {
-					a.openFileFrom(w, absReport, 0, [2]int{}, termID)
-					return
+		} else if remoteReportExists {
+			// 远端 --worktree 子任务常把报告写回主仓 $POSSE_NOTES，必须按 relInside 依次匹配真正包含该报告的工作区，不因首个工作区非空而短路。
+			termW, _ := a.findTerminal(termID)
+			var targetW *workspace
+			for _, cand := range []*workspace{
+				a.workspace(detail.WorkspaceID),
+				termW,
+				a.workspaceContainingPath(absReport),
+			} {
+				if cand != nil && cand.Path != "" {
+					if _, ok := relInside(cand.Path, absReport); ok {
+						targetW = cand
+						break
+					}
 				}
+			}
+			if targetW != nil {
+				sourceKey := ""
+				if termW != nil && termW.ID == targetW.ID {
+					sourceKey = termID
+				}
+				if a.selected != targetW.ID {
+					a.focusWorkspaceSurface(targetW)
+				}
+				a.openFileFrom(targetW, absReport, 0, [2]int{}, sourceKey)
+				a.markDirty()
+				return
 			}
 		}
 	}
@@ -1106,6 +1204,12 @@ func (a *app) openChatTaskShowDetail(termID string, cv *sessionCardView, taskID 
 			Path:  tpath,
 			Title: detail.Title,
 		}
+		// 当前位于全局历史看板时直接板内打开，避免静默往后台工作区插标签而界面停在原地。
+		if a.selected == historyBoardID {
+			a.openSessionInHistoryBoard(sess, -1)
+			a.markDirty()
+			return
+		}
 		w, _ := a.findTerminal(termID)
 		if w == nil {
 			w = a.workspace(a.selected)
@@ -1114,15 +1218,34 @@ func (a *app) openChatTaskShowDetail(termID string, cv *sessionCardView, taskID 
 			w = a.workspace(detail.WorkspaceID)
 		}
 		if w != nil {
+			keepInDisc := false
+			if roomKey := a.activeDiscKey(); roomKey != "" {
+				var discWS *workspace
+				if st := a.disc.tabStates[roomKey]; st != nil {
+					if sub, ok := a.activeDiscSubTab(st); ok && sub.wsID != "" {
+						discWS = a.workspace(sub.wsID)
+					}
+				}
+				if discWS == nil {
+					discWS = a.discWorkspaceObj(a.discDetailFor(roomKey))
+				}
+				keepInDisc = discWS != nil && discWS.ID == w.ID
+			}
+			if !keepInDisc && a.selected != w.ID {
+				a.focusWorkspaceSurface(w)
+			}
 			a.openHistoryTab(w, sess, nil, "", true)
+			a.markDirty()
 			return
 		}
 		a.openSessionInHistoryBoard(sess, -1)
+		a.markDirty()
 		return
 	}
 	if detail.Worker != "" {
 		if w, term := a.findTerminal(detail.Worker); w != nil && term != nil && !term.Lost {
 			a.openTerminal(w.ID, term.ID)
+			a.markDirty()
 			return
 		}
 	}

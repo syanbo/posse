@@ -32,6 +32,7 @@ type appSignals struct {
 	cardModeRev     *ui.Signal[uint64]
 	cardViewRev     *ui.Signal[uint64]
 	chatLiveRev     *ui.Signal[uint64]
+	taskIDsRev      *ui.Signal[uint64]
 	inBuild         int
 	reactiveSig     *ui.Signal[uint64] // 当前无条件 reactiveOn 订阅的信号，仅用于同域嵌套去重；按键门控的 ui.DynamicOn 不设置此字段
 	postCtx         atomic.Pointer[ui.Context]
@@ -109,6 +110,7 @@ func (g *appSignals) init() {
 		g.cardModeRev = ui.NewSignal(uint64(1))
 		g.cardViewRev = ui.NewSignal(uint64(1))
 		g.chatLiveRev = ui.NewSignal(uint64(1))
+		g.taskIDsRev = ui.NewSignal(uint64(1))
 	})
 }
 
@@ -129,6 +131,7 @@ func (g *appSignals) panelSig() *ui.Signal[uint64]        { g.init(); return g.p
 func (g *appSignals) cardModeSig() *ui.Signal[uint64]     { g.init(); return g.cardModeRev }
 func (g *appSignals) cardViewSig() *ui.Signal[uint64]     { g.init(); return g.cardViewRev }
 func (g *appSignals) chatLiveSig() *ui.Signal[uint64]     { g.init(); return g.chatLiveRev }
+func (g *appSignals) taskIDsSig() *ui.Signal[uint64]      { g.init(); return g.taskIDsRev }
 
 func (g *appSignals) bumpOne(sig *ui.Signal[uint64]) {
 	if g.inBuild > 0 {
@@ -290,6 +293,14 @@ func (a *app) markCardViewDirty() {
 // markChatLiveDirty 仅刷新对话视图底部实时草稿与状态胶囊动态文案，不触发消息列表重算与全局重绘。
 func (a *app) markChatLiveDirty() {
 	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.chatLiveSig()) })
+}
+
+// markTaskIDsDirty 在已知任务 ID 集合增减时推进任务芯片信号与 B 面视图信号，让已挂载含任务号的行原地升格。
+func (a *app) markTaskIDsDirty() {
+	a.bumpScoped(func(g *appSignals) {
+		g.bumpOne(g.taskIDsSig())
+		g.bumpOne(g.cardViewSig())
+	})
 }
 
 // invalidateWin 同时推进对应窗口的保留式信号并触发窗口重绘（用于替代 1.0 中仅重绘的 win.Invalidate）。

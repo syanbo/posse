@@ -1135,6 +1135,37 @@ func floatingStatic(e ui.Element) ui.Element {
 	return elevFloat(e)
 }
 
+// floatingStaticReactive / floatingReactive / floatingOnceReactive 以响应式样式闭包替代静态 curPalette() 读取，
+// 使 AttachTo / DialogBase 浮层在深浅色切换时原地更新底色、描边与投影且不产生未追踪信号读取。
+func floatingStaticReactive(e ui.Element) ui.Element {
+	c := ui.Current()
+	e.Style(
+		style.Radius(rCard),
+		style.Background(func() style.Color { return colors(currentTheme(c)).raised }),
+		style.Cursor(style.CursorDefault),
+	)
+	return elevFloatReactive(e)
+}
+
+func floatingReactive(e ui.Element) ui.Element {
+	opacity := ui.Keyframes(popInFrames, ui.KeyframeOptions{NonMotion: true})
+	scale := ui.Keyframes(popInScaleFrames)
+	return floatingStaticReactive(e).Style(
+		ui.LiveOpacity(opacity),
+		ui.LivePose(ui.AnimatedPose{Scale: scale}),
+	)
+}
+
+func floatingOnceReactive(e ui.Element, shown *bool) ui.Element {
+	if shown != nil && *shown {
+		return floatingStaticReactive(e)
+	}
+	if shown != nil {
+		*shown = true
+	}
+	return floatingReactive(e)
+}
+
 // floating 是浮在内容上面的卡片（链接卡片、图片预览、弹窗等）：顶栏底色、描边和投影，位置由调用方定。
 // 深色下不画白框，用 1px 内高光（像边缘接到顶光）配深而散的投影；浅色下是细外环加投影。
 // 出现时淡入并从 97% 放大到原大（160ms，只播一次）；自带 LiveOpacity/LivePose 的调用方（右侧面板）
@@ -1432,6 +1463,29 @@ func elevFloat(e ui.Element) ui.Element {
 	)
 }
 
+// elevFloatReactive 为 DialogBase / AttachTo 等非 Dynamic 浮层提供随主题自动更新的描边与投影，避免静态 curPalette() 未追踪读取。
+func elevFloatReactive(e ui.Element) ui.Element {
+	c := ui.Current()
+	return e.Style(style.Dynamic(func() style.Attr {
+		t := currentTheme(c)
+		p := colors(t)
+		if t != nil && t.Dark {
+			return style.Of(
+				style.BorderWidth(0),
+				style.Shadow(
+					style.BoxShadow{Spread: hairline, Color: p.line, Inset: true},
+					style.BoxShadow{Y: 6, Blur: 20, Color: p.shadow},
+				),
+			)
+		}
+		return style.Of(
+			style.BorderWidth(hairline),
+			style.BorderColor(p.line),
+			style.Shadow(style.BoxShadow{Y: 4, Blur: 16, Color: p.shadow}),
+		)
+	}))
+}
+
 // elevSheet 是从窗口底边升起的面板（Git 日志）：顶边一条线，不投影。
 func elevSheet(e ui.Element) ui.Element {
 	_, p := curPalette()
@@ -1466,6 +1520,10 @@ func hline() ui.Element {
 		_, pal := curPalette()
 		return pal.line
 	}))
+}
+
+func hlineColor(col style.Color) ui.Element {
+	return ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(col))
 }
 
 func vline() ui.Element {
@@ -1688,7 +1746,12 @@ func chatComposerCardSurface(box ui.Element) {
 
 // chatPromptBannerSurface 是权限审批与等待交互卡片使用的中性表面：无粗黄竖条与刺眼黄框，与输入卡圆角语言一致。
 func chatPromptBannerSurface(box ui.Element) {
-	_, p := curPalette()
+	t, _ := curPalette()
+	chatPromptBannerSurfaceWith(box, t)
+}
+
+func chatPromptBannerSurfaceWith(box ui.Element, t *ui.Theme) {
+	p := colors(t)
 	box.Style(
 		style.Radius(rCard),
 		style.Background(p.raised),
@@ -1700,7 +1763,12 @@ func chatPromptBannerSurface(box ui.Element) {
 
 // chatPermOptionRow 是对齐 Alma/HTML PromptBanner 的纵向全宽编号选项行（序号 + 标题 + 副标题说明 + 键盘选中柔底）。
 func chatPermOptionRow(num, label, detail, tip string, focused, danger, disabled bool) ui.Element {
-	_, p := curPalette()
+	t, _ := curPalette()
+	return chatPermOptionRowWith(t, num, label, detail, tip, focused, danger, disabled)
+}
+
+func chatPermOptionRowWith(t *ui.Theme, num, label, detail, tip string, focused, danger, disabled bool) ui.Element {
+	p := colors(t)
 	bg := style.Transparent
 	hoverBg := p.wash
 	if focused && !disabled {
@@ -1770,7 +1838,12 @@ func chatDiffDelBg(t *ui.Theme, p palette) style.Color {
 
 // chatSendCircle 是对话输入卡右下角的圆形反色箭头发送钮：有输入时高对比反色，空输入时退为柔和淡底。
 func chatSendCircle(label, tip string, disabled bool) ui.Element {
-	t, p := curPalette()
+	t, _ := curPalette()
+	return chatSendCircleWith(t, label, tip, disabled)
+}
+
+func chatSendCircleWith(t *ui.Theme, label, tip string, disabled bool) ui.Element {
+	p := colors(t)
 	size := sz(24)
 	bg := t.Text
 	hoverBg := t.Text.Alpha(0.85)
@@ -1800,6 +1873,10 @@ func chatSendCircle(label, tip string, disabled bool) ui.Element {
 // chatStopCircle 是对话输入卡右下角的红方块停止钮（对齐 agy 交互）：运行态常驻，点击中断生成并暂停排队。
 func chatStopCircle(label, tip string, stopping, disabled bool) ui.Element {
 	t, _ := curPalette()
+	return chatStopCircleWith(t, reduceMotion(ui.Current()), label, tip, stopping, disabled)
+}
+
+func chatStopCircleWith(t *ui.Theme, still bool, label, tip string, stopping, disabled bool) ui.Element {
 	size := sz(24)
 	danger := style.Palette.Danger
 	bgAlpha := float32(0.11)
@@ -1828,7 +1905,7 @@ func chatStopCircle(label, tip string, stopping, disabled bool) ui.Element {
 	).Role(ui.RoleButton).Label(label).Tooltip(tip).Disabled(disabled).KeepFocus()
 	btn.Children(func() {
 		if stopping {
-			hexSpinner(fsSmall, danger, label)
+			hexSpinnerWith(still, fsSmall, danger, label)
 		} else {
 			sq := sz(8)
 			ui.Box().Style(
@@ -1863,7 +1940,12 @@ func chatTimelineHighlightColor(c style.Color, alpha float32) style.Color {
 
 // chatActionIconButton 是轮次尾注与用户气泡悬停操作栏使用的极简圆形图标按钮。
 func chatActionIconButton(ic *ui.SVG, label string, col style.Color) ui.Element {
-	_, p := curPalette()
+	t, _ := curPalette()
+	return chatActionIconButtonWith(t, ic, label, col)
+}
+
+func chatActionIconButtonWith(t *ui.Theme, ic *ui.SVG, label string, col style.Color) ui.Element {
+	p := colors(t)
 	size := compactBox()
 	btn := ui.Row().Style(
 		style.Width(size),
@@ -1949,6 +2031,13 @@ func chatTimelinePreviewSurface(e ui.Element, animateEnter bool) ui.Element {
 		return floating(e)
 	}
 	return floatingStatic(e)
+}
+
+func chatTimelinePreviewSurfaceReactive(e ui.Element, animateEnter bool) ui.Element {
+	if animateEnter {
+		return floatingReactive(e)
+	}
+	return floatingStaticReactive(e)
 }
 
 var chatCrossfadeFrames = []ui.Keyframe{{At: 0, Value: 0}, {At: 140 * time.Millisecond, Value: 1, Ease: ui.EaseOut}}

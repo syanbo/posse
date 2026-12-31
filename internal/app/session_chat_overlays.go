@@ -150,10 +150,11 @@ func (a *app) chatWorkingDisplayStatus(termID string, cv *sessionCardView) strin
 // chatInlineWorkingRow 在对话流末尾渲染无边框轻量「正在处理」行，不附带秒表、背景卡与多余 Tooltip。
 func (a *app) chatInlineWorkingRow(c *ui.Context, termID string, cv *sessionCardView) {
 	type inlineWorkKey struct {
-		status   string
-		stopping bool
-		theme    *ui.Theme
-		locale   string
+		status       string
+		stopping     bool
+		theme        *ui.Theme
+		reduceMotion bool
+		locale       string
 	}
 	ui.DynamicOn(func() inlineWorkKey {
 		a.sigs.track()
@@ -162,10 +163,11 @@ func (a *app) chatInlineWorkingRow(c *ui.Context, termID string, cv *sessionCard
 			cv.compSig.Get()
 		}
 		return inlineWorkKey{
-			status:   a.chatWorkingDisplayStatus(termID, cv),
-			stopping: cv != nil && cv.comp.stopping,
-			theme:    currentTheme(c),
-			locale:   clockLocale(c.Locale(), c.Region().Get().HourCycle),
+			status:       a.chatWorkingDisplayStatus(termID, cv),
+			stopping:     cv != nil && cv.comp.stopping,
+			theme:        currentTheme(c),
+			reduceMotion: reduceMotion(c),
+			locale:       clockLocale(c.Locale(), c.Region().Get().HourCycle),
 		}
 	}, func(k inlineWorkKey) {
 		if k.status == "" {
@@ -173,11 +175,12 @@ func (a *app) chatInlineWorkingRow(c *ui.Context, termID string, cv *sessionCard
 		}
 		m := locales.In(k.locale)
 		chatInlineWorkingStrip(chatInlineWorkingConfig{
-			Status:   k.status,
-			Stopping: k.stopping,
-			MaxWidth: a.transcriptWidth(),
-			Theme:    k.theme,
-			Msg:      &m,
+			Status:       k.status,
+			Stopping:     k.stopping,
+			MaxWidth:     a.transcriptWidth(),
+			Theme:        k.theme,
+			ReduceMotion: k.reduceMotion,
+			Msg:          &m,
 			StatusLine: func() string {
 				a.sigs.chatLiveSig().Get()
 				if cv != nil && cv.usingChatStore() {
@@ -265,35 +268,31 @@ func chatTodosFingerprint(todos []history.TodoItem) uint64 {
 }
 
 func (a *app) chatTodoBar(c *ui.Context, termID string, cv *sessionCardView) {
-	type todoKey struct {
-		count     int
-		sig       uint64
-		collapsed bool
-		dismissed bool
-		working   bool
-		theme     *ui.Theme
-		locale    string
-	}
-	ui.DynamicOn(func() todoKey {
+	readSnap := func() chatTodoBarSnapshot {
 		a.sigs.track()
 		a.sigs.cardViewSig().Get()
-		k := todoKey{
-			collapsed: cv.todoCollapsed,
-			working:   a.chatTerminalWorking(termID),
-			theme:     currentTheme(c),
-			locale:    clockLocale(c.Locale(), c.Region().Get().HourCycle),
+		th := currentTheme(c)
+		loc := clockLocale(c.Locale(), c.Region().Get().HourCycle)
+		rm := reduceMotion(c)
+		working := a.chatTerminalWorking(termID)
+		s := chatTodoBarSnapshot{
+			Collapsed:    cv.todoCollapsed,
+			Working:      working,
+			MaxWidth:     a.transcriptWidth(),
+			Theme:        th,
+			Locale:       loc,
+			ReduceMotion: rm,
 		}
 		if !cv.usingChatStore() {
-			return k
+			return s
 		}
 		st := cv.store.State()
 		todos := st.Todos
-		k.count = len(todos)
-		k.sig = chatTodosFingerprint(todos)
-		if k.sig == 0 {
+		sig := chatTodosFingerprint(todos)
+		if sig == 0 {
 			cv.resetTodoState()
-			k.collapsed = true
-			return k
+			s.Collapsed = true
+			return s
 		}
 		done := 0
 		for _, it := range todos {
@@ -304,7 +303,7 @@ func (a *app) chatTodoBar(c *ui.Context, termID string, cv *sessionCardView) {
 		allDone := len(todos) > 0 && done == len(todos)
 		// 新发消息或日志已进入更新的用户轮次时，旧轮次清单不再停靠底部（已归档至该轮尾注）。
 		staleTurn := len(st.Sending) > 0 || (cv.chatModel != nil && cv.chatModel.LastTodoTurnIdx > 0 && cv.chatModel.LastTodoTurnIdx < cv.chatModel.UserTurnCount)
-		if cv.todoDismissedSig != 0 && cv.todoDismissedSig != k.sig {
+		if cv.todoDismissedSig != 0 && cv.todoDismissedSig != sig {
 			cv.todoDismissedSig = 0
 			cv.todoAutoHideSig = 0
 			cv.stopTodoAutoHide()
@@ -313,61 +312,56 @@ func (a *app) chatTodoBar(c *ui.Context, termID string, cv *sessionCardView) {
 			cv.todoSeen = true
 			cv.todoAllDone = allDone
 			cv.todoCollapsed = true // 默认收起为单行，避免长任务列表抢占阅读高度
-			if allDone && !k.working {
+			if allDone && !working {
 				// 恢复旧会话时已是完成态的清单不再从底部弹出占位，直接在对应轮次尾注随时展开。
-				cv.todoDismissedSig = k.sig
+				cv.todoDismissedSig = sig
 			} else if allDone {
-				a.scheduleChatTodoAutoHide(c, cv, k.sig)
+				a.scheduleChatTodoAutoHide(c, cv, sig)
 			}
 		} else if !cv.todoAllDone && allDone {
 			cv.todoAllDone = true
 			cv.todoCollapsed = true // 全部完成后自动折起，短暂停留后平滑退场
-			a.scheduleChatTodoAutoHide(c, cv, k.sig)
+			a.scheduleChatTodoAutoHide(c, cv, sig)
 		} else {
 			cv.todoAllDone = allDone
 			if !allDone {
 				cv.todoAutoHideSig = 0
 				cv.stopTodoAutoHide()
-			} else if cv.todoDismissedSig != k.sig && cv.todoAutoHideSig != k.sig {
-				a.scheduleChatTodoAutoHide(c, cv, k.sig)
+			} else if cv.todoDismissedSig != sig && cv.todoAutoHideSig != sig {
+				a.scheduleChatTodoAutoHide(c, cv, sig)
 			}
 		}
-		cv.todoLastSig = k.sig
-		k.collapsed = cv.todoCollapsed
-		k.dismissed = staleTurn || cv.todoDismissedSig == k.sig
-		return k
-	}, func(k todoKey) {
-		if k.count == 0 || k.dismissed || !cv.usingChatStore() {
-			return
+		cv.todoLastSig = sig
+		if staleTurn || cv.todoDismissedSig == sig {
+			s.Collapsed = cv.todoCollapsed
+			return s
 		}
-		todos := cv.store.State().Todos
-		if len(todos) == 0 {
-			return
+		m := locales.In(loc)
+		s.Visible = true
+		s.Sig = sig
+		s.Items = todos
+		s.Collapsed = cv.todoCollapsed
+		s.Msg = &m
+		s.OnToggle = func() {
+			cv.todoCollapsed = !cv.todoCollapsed
+			if cv.todoCollapsed && cv.todoAutoHidePending && cv.todoAllDone && cv.todoLastSig == sig {
+				cv.todoAutoHidePending = false
+				cv.todoDismissedSig = sig
+			}
+			a.markCardViewDirty()
 		}
-		m := locales.In(k.locale)
-		chatTodoBarView(chatTodoBarConfig{
-			Items:     todos,
-			Collapsed: k.collapsed,
-			Working:   k.working,
-			MaxWidth:  a.transcriptWidth(),
-			Theme:     k.theme,
-			Msg:       &m,
-			Chevron:   a.chevronIcon,
-			OnToggle: func() {
-				cv.todoCollapsed = !cv.todoCollapsed
-				if cv.todoCollapsed && cv.todoAutoHidePending && cv.todoAllDone && cv.todoLastSig == k.sig {
-					cv.todoAutoHidePending = false
-					cv.todoDismissedSig = k.sig
-				}
-				a.markCardViewDirty()
-			},
-			OnDismiss: func() {
-				cv.stopTodoAutoHide()
-				cv.todoDismissedSig = k.sig
-				cv.todoCollapsed = true
-				a.markCardViewDirty()
-			},
-		})
+		s.OnDismiss = func() {
+			cv.stopTodoAutoHide()
+			cv.todoDismissedSig = sig
+			cv.todoCollapsed = true
+			a.markCardViewDirty()
+		}
+		return s
+	}
+
+	chatTodoBarView(chatTodoBarConfig{
+		Read:    readSnap,
+		Chevron: a.chevronIcon,
 	})
 }
 
@@ -475,49 +469,67 @@ func chatTaskKindLabel(m locales.Messages, kind string) string {
 	}
 }
 
-func chatTaskStatusLabel(m locales.Messages, it rpc.SessionChatTask) string {
-	return chatTaskItemStatusLabel(m, chatTaskItemView{
-		Status:   it.Status,
-		ExitCode: it.ExitCode,
-	})
+// dismissEndedBGTasks 在任一新轮次提问/排队续发/斜杠控制入口触发时，立即持久化收起上一轮已结束任务的完成胶囊。
+func (cv *sessionCardView) dismissEndedBGTasks(a *app) {
+	if cv == nil || !cv.bgTasksAllDone || cv.bgTasksLastSig == 0 {
+		return
+	}
+	cv.stopBGTasksExpire()
+	cv.bgTasksDismissedSig = cv.bgTasksLastSig
+	cv.bgTasksCollapsed = true
+	if a != nil {
+		a.markCardViewDirty()
+	}
+}
+
+func chatLatestUserMsgMs(msgs []history.ChatMessage) int64 {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "user" && msgs[i].Timestamp != nil && *msgs[i].Timestamp > 0 {
+			return *msgs[i].Timestamp
+		}
+	}
+	return 0
+}
+
+func chatLatestEndedTaskMs(items []chatTaskItemView) int64 {
+	var latest int64
+	for _, it := range items {
+		if it.Status != "running" && it.EndedAtMs > latest {
+			latest = it.EndedAtMs
+		}
+	}
+	return latest
 }
 
 func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
-	type bgTasksKey struct {
-		running   int
-		count     int
-		sig       uint64
-		collapsed bool
-		dismissed bool
-		theme     *ui.Theme
-		locale    string
-	}
-	ui.DynamicOn(func() bgTasksKey {
+	readSnap := func() chatTasksBarSnapshot {
 		a.sigs.track()
 		a.sigs.cardViewSig().Get()
-		k := bgTasksKey{
-			collapsed: cv.bgTasksCollapsed,
-			theme:     currentTheme(c),
-			locale:    clockLocale(c.Locale(), c.Region().Get().HourCycle),
+		th := currentTheme(c)
+		loc := clockLocale(c.Locale(), c.Region().Get().HourCycle)
+		s := chatTasksBarSnapshot{
+			Collapsed: cv.bgTasksCollapsed,
+			MaxWidth:  a.transcriptWidth(),
+			Theme:     th,
+			Locale:    loc,
 		}
 		if !cv.usingChatStore() {
-			return k
+			return s
 		}
 		st := cv.store.State()
 		tasks := st.Tasks
 		now := time.Now()
 		visible := chatFilterVisibleTasks(sessionChatTasksToViews(tasks.Items), now)
-		k.running = tasks.RunningCount
-		k.count = len(visible)
-		k.sig = chatTaskItemsFingerprint(tasks.RunningCount, visible)
-		if k.sig == 0 {
+		sig := chatTaskItemsFingerprint(tasks.RunningCount, visible)
+		if sig == 0 {
 			cv.resetBGTasksState()
-			k.collapsed = true
-			return k
+			s.Collapsed = true
+			return s
 		}
 		allEnded := tasks.RunningCount <= 0 && len(visible) > 0
-		staleEnded := allEnded && len(st.Sending) > 0
-		if cv.bgTasksDismissedSig != 0 && cv.bgTasksDismissedSig != k.sig {
+		latestEndedMs := chatLatestEndedTaskMs(visible)
+		staleEnded := allEnded && (len(st.Sending) > 0 || (latestEndedMs > 0 && chatLatestUserMsgMs(st.Messages) > latestEndedMs))
+		if cv.bgTasksDismissedSig != 0 && cv.bgTasksDismissedSig != sig {
 			cv.bgTasksDismissedSig = 0
 		}
 		if !cv.bgTasksSeen {
@@ -530,64 +542,73 @@ func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
 		} else {
 			cv.bgTasksAllDone = allEnded
 		}
-		if allEnded && !staleEnded && cv.bgTasksDismissedSig != k.sig {
-			a.scheduleChatBGTasksExpire(c, cv, k.sig, visible, now)
+		if staleEnded {
+			// 新一轮提问（含排队/斜杠/终端/移动端）已经开始，持久化标记旧完成胶囊已关闭，防止回执清空 Sending 后反弹。
+			cv.stopBGTasksExpire()
+			cv.bgTasksDismissedSig = sig
+			cv.bgTasksCollapsed = true
+		}
+		hasTimedEnded := false
+		for _, it := range visible {
+			if it.Status != "running" && it.EndedAtMs > 0 {
+				hasTimedEnded = true
+				break
+			}
+		}
+		if hasTimedEnded && !staleEnded && cv.bgTasksDismissedSig != sig {
+			a.scheduleChatBGTasksExpire(c, cv, sig, visible, now)
 		} else {
 			cv.stopBGTasksExpire()
 		}
-		cv.bgTasksLastSig = k.sig
-		k.collapsed = cv.bgTasksCollapsed
-		k.dismissed = staleEnded || cv.bgTasksDismissedSig == k.sig
-		return k
-	}, func(k bgTasksKey) {
-		if (k.running == 0 && k.count == 0) || k.dismissed || !cv.usingChatStore() {
-			return
+		cv.bgTasksLastSig = sig
+		if cv.bgTasksDismissedSig == sig {
+			s.Collapsed = cv.bgTasksCollapsed
+			return s
 		}
-		tasks := cv.store.State().Tasks
-		now := time.Now()
-		items := sessionChatTasksToViews(tasks.Items)
-		m := locales.In(k.locale)
-		chatTasksBarView(chatTasksBarConfig{
-			RunningCount: tasks.RunningCount,
-			Items:        items,
-			Now:          now,
-			Collapsed:    k.collapsed,
-			MaxWidth:     a.transcriptWidth(),
-			Theme:        k.theme,
-			Msg:          &m,
-			Chevron:      a.chevronIcon,
-			OnToggle: func() {
-				cv.bgTasksCollapsed = !cv.bgTasksCollapsed
-				a.markCardViewDirty()
-			},
-			OnOpenTerminal: func() {
-				a.setCardMode(termID, false)
-			},
-			OnDismiss: func() {
-				cv.stopBGTasksExpire()
-				cv.bgTasksDismissedSig = k.sig
-				cv.bgTasksCollapsed = true
-				a.markCardViewDirty()
-			},
-			OnClickItem: func(it chatTaskItemView) {
-				if it.TerminalID != "" {
-					if w, _ := a.findTerminal(it.TerminalID); w != nil {
-						a.openTerminal(w.ID, it.TerminalID)
-						a.markDirty()
-						return
-					}
+		m := locales.In(loc)
+		s.Visible = true
+		s.Sig = sig
+		s.RunningCount = tasks.RunningCount
+		s.VisibleItems = visible
+		s.Collapsed = cv.bgTasksCollapsed
+		s.Msg = &m
+		s.OnToggle = func() {
+			cv.bgTasksCollapsed = !cv.bgTasksCollapsed
+			a.markCardViewDirty()
+		}
+		s.OnOpenTerminal = func() {
+			a.setCardMode(termID, false)
+		}
+		s.OnDismiss = func() {
+			cv.stopBGTasksExpire()
+			cv.bgTasksDismissedSig = sig
+			cv.bgTasksCollapsed = true
+			a.markCardViewDirty()
+		}
+		s.OnClickItem = func(it chatTaskItemView) {
+			if it.TerminalID != "" {
+				if w, _ := a.findTerminal(it.TerminalID); w != nil {
+					a.openTerminal(w.ID, it.TerminalID)
+					a.markDirty()
+					return
 				}
-				if it.Kind == "worker" {
-					if tid := extractTaskIDFromTaskItem(it.ID); tid != "" {
-						a.openChatTaskByID(termID, cv, tid)
-						return
-					}
+			}
+			if it.Kind == "worker" {
+				if tid := extractTaskIDFromTaskItem(it.ID); tid != "" {
+					a.openChatTaskByID(termID, cv, tid)
+					return
 				}
-				if copyText := strings.TrimSpace(cmp.Or(it.Command, it.Description, it.ID)); copyText != "" {
-					c.WriteClipboard(copyText)
-				}
-			},
-		})
+			}
+			if copyText := strings.TrimSpace(cmp.Or(it.Command, it.Description, it.ID)); copyText != "" {
+				c.WriteClipboard(copyText)
+			}
+		}
+		return s
+	}
+
+	chatTasksBarView(chatTasksBarConfig{
+		Read:    readSnap,
+		Chevron: a.chevronIcon,
 	})
 }
 

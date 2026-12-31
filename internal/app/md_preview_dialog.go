@@ -22,16 +22,25 @@ const (
 	mdPreviewCode
 )
 
+type mdTablePreviewHooks struct {
+	fileLink     func(string) func()
+	codeFileLink func(string) (string, func())
+	taskLink     func(taskID string) func()
+	pathIsDir    func(string) bool
+	webLink      func(string)
+}
+
 // mdPreviewState 是窗口级 Markdown 内容放大浮层（表格 / Mermaid 图表 / 代码块），
 // 挂在 Domain 1 顶层稳定保留区，仅通过独立 openSig/revSig 刷新，避免触发主界面重建与闪烁。
 type mdPreviewState struct {
-	open    bool
-	kind    mdPreviewKind
-	table   mdBlock
-	code    string
-	lang    string
-	diagram *diagram.Diagram
-	showSrc bool
+	open       bool
+	kind       mdPreviewKind
+	table      mdBlock
+	tableHooks mdTablePreviewHooks
+	code       string
+	lang       string
+	diagram    *diagram.Diagram
+	showSrc    bool
 
 	// Mermaid 缩放和平移状态（1.0 = 适配视口）
 	zoom         float32
@@ -78,6 +87,10 @@ func (a *app) closeMDPreview() {
 }
 
 func (a *app) openMDTablePreview(b mdBlock) {
+	a.openMDTablePreviewWith(b, mdTablePreviewHooks{})
+}
+
+func (a *app) openMDTablePreviewWith(b mdBlock, hooks mdTablePreviewHooks) {
 	if a == nil || len(b.rows) == 0 {
 		return
 	}
@@ -87,11 +100,12 @@ func (a *app) openMDTablePreview(b mdBlock) {
 	cp := b
 	cp.size = &mdTableSize{}
 	*st = mdPreviewState{
-		open:    true,
-		kind:    mdPreviewTable,
-		table:   cp,
-		openSig: openSig,
-		revSig:  revSig,
+		open:       true,
+		kind:       mdPreviewTable,
+		table:      cp,
+		tableHooks: hooks,
+		openSig:    openSig,
+		revSig:     revSig,
 	}
 	openSig.Set(true)
 	st.bump()
@@ -141,7 +155,16 @@ func (a *app) withMDPreviewHooks(mv mdView, termID string, cv *sessionCardView) 
 		return mv
 	}
 	if mv.openTable == nil {
-		mv.openTable = a.openMDTablePreview
+		hooks := mdTablePreviewHooks{
+			fileLink:     mv.fileLink,
+			codeFileLink: mv.codeFileLink,
+			taskLink:     mv.taskLink,
+			pathIsDir:    mv.pathIsDir,
+			webLink:      mv.webLink,
+		}
+		mv.openTable = func(b mdBlock) {
+			a.openMDTablePreviewWith(b, hooks)
+		}
 	}
 	if mv.openMermaid == nil {
 		mv.openMermaid = a.openMDMermaidPreview
@@ -268,11 +291,16 @@ func (a *app) mdPreviewDialog() {
 						).Selectable().Children(func() {
 							availW := w
 							mdView{
-								size:       a.mdSize(),
-								thinRule:   true,
-								theme:      t,
-								msg:        &m,
-								availWidth: func() float32 { return availW },
+								size:         a.mdSize(),
+								thinRule:     true,
+								theme:        t,
+								msg:          &m,
+								fileLink:     st.tableHooks.fileLink,
+								codeFileLink: st.tableHooks.codeFileLink,
+								taskLink:     st.tableHooks.taskLink,
+								pathIsDir:    st.tableHooks.pathIsDir,
+								webLink:      st.tableHooks.webLink,
+								availWidth:   func() float32 { return availW },
 							}.tableWith(st.table, false, false)
 						})
 					})
@@ -361,9 +389,9 @@ func (a *app) mdPreviewDialog() {
 							repaintCanvas()
 						}
 					}
-					bindKeyActionDefault("zoomIn", func() { setZoom(st.zoom * 1.25) })
-					bindKeyActionDefault("zoomOut", func() { setZoom(st.zoom / 1.25) })
-					bindKeyActionDefault("zoomReset", resetZoom)
+					a.bindScopedShortcut("zoomIn", func() { setZoom(st.zoom * 1.25) })
+					a.bindScopedShortcut("zoomOut", func() { setZoom(st.zoom / 1.25) })
+					a.bindScopedShortcut("zoomReset", resetZoom)
 
 					stage := ui.Box().Key("md-prev-mmd").Style(
 						style.Width(w),

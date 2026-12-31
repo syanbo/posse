@@ -71,9 +71,10 @@ func chatWidgetChevron(fn func(key string, open bool, size float32, col style.Co
 
 // setTextAreaTextAtEnd 同步更新多行输入框正文并把光标移到文本末尾；
 // 当 focus 为 true 时在更新选区后聚焦输入框，供活跃会话与机器人输入卡的召回编辑、片段插入与斜杠命令共用。
+// 输入框处于 IME 组合态时必须无条件经 ReplaceText 清理预编辑缓冲，防止后续 SetTextSelection 误提交未上屏拼音。
 func setTextAreaTextAtEnd(in *ui.TextAreaElement, textSig *ui.Signal[string], next string, focus bool) {
 	if in != nil && in.Valid() {
-		if textSig == nil || textSig.Peek() != next {
+		if in.Composing() || textSig == nil || textSig.Peek() != next {
 			in.ReplaceText(0, math.MaxInt, next)
 		}
 		if textSig != nil && textSig.Peek() != next {
@@ -109,23 +110,26 @@ func chatTaskLinkFrom[T any](lookup func(id string) *T, onOpen func(taskID strin
 // --- 1. 输入卡右下圆形发送 ↑ 与红方块停止 ■ 按钮组合
 
 type chatCircleActionButtonsConfig struct {
-	KeyPrefix   string // 默认 "chat" -> "chat-stop-btn" / "chat-send-btn"
-	Working     bool
-	Stopping    bool
-	Sending     bool
-	CanWrite    bool
-	HasInput    bool
-	SubmitLabel string
-	StopLabel   string
-	StopTip     string
-	Msg         *locales.Messages
-	OnStop      func()
-	OnSubmit    func()
+	KeyPrefix    string // 默认 "chat" -> "chat-stop-btn" / "chat-send-btn"
+	Working      bool
+	Stopping     bool
+	Sending      bool
+	CanWrite     bool
+	HasInput     bool
+	SubmitLabel  string
+	StopLabel    string
+	StopTip      string
+	Theme        *ui.Theme
+	ReduceMotion bool
+	Msg          *locales.Messages
+	OnStop       func()
+	OnSubmit     func()
 }
 
 // chatCircleActionButtons 渲染输入卡右下角的圆形发送（↑）与红方块停止（■）动作组：
 // 运行态空输入单显红方块停止，运行态有输入时红方块与发送箭头并排，空闲态单显发送箭头。
 func chatCircleActionButtons(cfg chatCircleActionButtonsConfig) {
+	t, _ := chatWidgetPalette(cfg.Theme)
 	prefix := cmp.Or(cfg.KeyPrefix, "chat")
 	submitLabel := cfg.SubmitLabel
 	stopLabel := cfg.StopLabel
@@ -146,14 +150,14 @@ func chatCircleActionButtons(cfg chatCircleActionButtonsConfig) {
 		}
 	}
 	if cfg.Working {
-		stopBtn := chatStopCircle(stopLabel, stopTip, cfg.Stopping, !cfg.CanWrite || cfg.Stopping)
+		stopBtn := chatStopCircleWith(t, cfg.ReduceMotion, stopLabel, stopTip, cfg.Stopping, !cfg.CanWrite || cfg.Stopping)
 		stopBtn.Key(prefix + "-stop-btn").OnClick(func() {
 			if cfg.CanWrite && !cfg.Stopping && cfg.OnStop != nil {
 				cfg.OnStop()
 			}
 		})
 		if cfg.HasInput {
-			enqBtn := chatSendCircle(submitLabel, submitLabel, !cfg.CanWrite || cfg.Sending)
+			enqBtn := chatSendCircleWith(t, submitLabel, submitLabel, !cfg.CanWrite || cfg.Sending)
 			enqBtn.Key(prefix + "-send-btn").OnClick(func() {
 				if cfg.CanWrite && !cfg.Sending && cfg.OnSubmit != nil {
 					cfg.OnSubmit()
@@ -162,7 +166,7 @@ func chatCircleActionButtons(cfg chatCircleActionButtonsConfig) {
 		}
 		return
 	}
-	sendBtn := chatSendCircle(submitLabel, submitLabel, !cfg.CanWrite || cfg.Sending || !cfg.HasInput)
+	sendBtn := chatSendCircleWith(t, submitLabel, submitLabel, !cfg.CanWrite || cfg.Sending || !cfg.HasInput)
 	sendBtn.Key(prefix + "-send-btn").OnClick(func() {
 		if cfg.CanWrite && !cfg.Sending && cfg.HasInput && cfg.OnSubmit != nil {
 			cfg.OnSubmit()
@@ -173,13 +177,14 @@ func chatCircleActionButtons(cfg chatCircleActionButtonsConfig) {
 // --- 2. 无边框行内「正在处理」状态条
 
 type chatInlineWorkingConfig struct {
-	Key        string // 默认 "chat-inline-working"
-	Status     string // agent.StatusWorking | statusTasks | statusBackground
-	Stopping   bool
-	MaxWidth   float32       // >0 时按居中版心约束
-	StatusLine func() string // 可选：在局部 DynamicOn 内读取动态单行状态文案
-	Theme      *ui.Theme
-	Msg        *locales.Messages
+	Key          string // 默认 "chat-inline-working"
+	Status       string // agent.StatusWorking | statusTasks | statusBackground
+	Stopping     bool
+	MaxWidth     float32       // >0 时按居中版心约束
+	StatusLine   func() string // 可选：在局部 DynamicOn 内读取动态单行状态文案
+	Theme        *ui.Theme
+	ReduceMotion bool
+	Msg          *locales.Messages
 }
 
 // chatInlineWorkingStrip 渲染对话流末尾的无边框轻量「正在处理」行。
@@ -187,7 +192,7 @@ func chatInlineWorkingStrip(cfg chatInlineWorkingConfig) {
 	if cfg.Status == "" {
 		return
 	}
-	_, p := chatWidgetPalette(cfg.Theme)
+	t, p := chatWidgetPalette(cfg.Theme)
 	m := chatWidgetMessages(cfg.Msg)
 	key := cmp.Or(cfg.Key, "chat-inline-working")
 
@@ -210,7 +215,7 @@ func chatInlineWorkingStrip(cfg chatInlineWorkingConfig) {
 			style.Gap(6),
 			style.Align(style.Center),
 		).Children(func() {
-			statusGlyphElement(cfg.Status, fsSmall)
+			statusGlyphElementWith(t, cfg.ReduceMotion, cfg.Status, fsSmall)
 			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
 				if cfg.StatusLine != nil {
 					ui.DynamicOn(func() string {
@@ -392,7 +397,7 @@ func chatQueueTrayView(cfg chatQueueTrayConfig) {
 				return
 			}
 
-			hline()
+			hlineColor(p.line)
 			ui.ScrollView().Style(
 				style.Width(style.Fill),
 				style.MaxHeight(sz(chatQueueTrayMaxH)),
@@ -500,7 +505,7 @@ func chatQueueTrayView(cfg chatQueueTrayConfig) {
 							if showSend || showEdit || showRm {
 								ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 									if showSend {
-										sendBtn := chatActionIconButton(iconArrowRight, m.ChatQueueSendNow(), p.faint).
+										sendBtn := chatActionIconButtonWith(t, iconArrowRight, m.ChatQueueSendNow(), p.faint).
 											Key("chat-queue-send-" + it.ID).Disabled(!cfg.CanWrite || it.Busy).KeepFocus()
 										sendBtn.OnClick(func() {
 											if cfg.CanWrite && !it.Busy {
@@ -509,7 +514,7 @@ func chatQueueTrayView(cfg chatQueueTrayConfig) {
 										})
 									}
 									if showEdit {
-										editBtn := chatActionIconButton(iconPencil, m.ChatQueueEditRecall(), p.faint).
+										editBtn := chatActionIconButtonWith(t, iconPencil, m.ChatQueueEditRecall(), p.faint).
 											Key("chat-queue-edit-" + it.ID).Disabled(!cfg.CanWrite || it.Busy).KeepFocus()
 										editBtn.OnClick(func() {
 											if cfg.CanWrite && !it.Busy {
@@ -518,7 +523,7 @@ func chatQueueTrayView(cfg chatQueueTrayConfig) {
 										})
 									}
 									if showRm {
-										rmBtn := chatActionIconButton(iconTrash, m.ChatQueueRemove(), p.faint).
+										rmBtn := chatActionIconButtonWith(t, iconTrash, m.ChatQueueRemove(), p.faint).
 											Key("chat-queue-rm-" + it.ID).Disabled(!cfg.CanWrite || it.Busy).KeepFocus()
 										rmBtn.OnClick(func() {
 											if cfg.CanWrite && !it.Busy {
@@ -562,7 +567,7 @@ func chatDraftImagesStrip(cfg chatDraftImagesStripConfig) {
 	if len(cfg.Items) == 0 {
 		return
 	}
-	_, p := chatWidgetPalette(cfg.Theme)
+	t, p := chatWidgetPalette(cfg.Theme)
 	m := chatWidgetMessages(cfg.Msg)
 	trayKey := cmp.Or(cfg.Key, "chat-att-tray")
 	prefix := cmp.Or(cfg.ItemPrefix, "chat-att")
@@ -598,6 +603,9 @@ func chatDraftImagesStrip(cfg chatDraftImagesStripConfig) {
 						style.Align(style.Center),
 						style.Justify(style.Center),
 					).Role(ui.RoleButton).Label(m.ChatLightboxTitle()).KeepFocus()
+					if name := strings.TrimSpace(att.Name); name != "" {
+						openHit.Tooltip(name)
+					}
 					openHit.Children(func() {
 						if att.Thumb != nil {
 							ui.Image(att.Thumb).Fit(ui.Cover).Style(style.Width(thumbSize), style.Height(thumbSize))
@@ -645,10 +653,11 @@ func chatDraftImagesStrip(cfg chatDraftImagesStripConfig) {
 				style.BorderColor(p.line),
 				style.Align(style.Center),
 			).Children(func() {
-				fileGlyph(cmp.Or(att.Path, att.Name), fsSmall)
+				fileGlyphWith(t, cmp.Or(att.Path, att.Name), fsSmall)
 				ui.Text(att.Name).Style(style.FontSize(fsSmall), style.MaxLines(1), style.MaxWidth(180)).Tooltip(cmp.Or(att.Path, att.Name))
 				if cfg.OnRemove != nil {
-					pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).KeepFocus().OnClick(func() {
+					pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).
+						Key(prefix + "-rm-" + att.ID).KeepFocus().OnClick(func() {
 						cfg.OnRemove(idx, att)
 					})
 				}
@@ -667,12 +676,13 @@ func chatMediaOverlayStageSize(winW, winH int) (stageW, stageH float32) {
 }
 
 type chatMediaOverlayShellConfig struct {
-	OpenSig     *ui.Signal[bool]
-	BackdropKey string
-	PanelKey    string
-	PanelLabel  string
-	Shortcuts   func()
-	Body        func()
+	OpenSig      *ui.Signal[bool]
+	BackdropKey  string
+	PanelKey     string
+	PanelLabel   string
+	PanelLabelFn func() string // 可选：响应式无障碍标题（随语言切换自动更新）
+	Shortcuts    func()
+	Body         func()
 }
 
 // chatMediaOverlayShell 提供近全屏媒体浮层的 DialogBase 遮罩与圆角面板外壳，不持有任何媒体状态机。
@@ -695,10 +705,12 @@ func chatMediaOverlayShell(cfg chatMediaOverlayShellConfig) {
 			style.BorderColor(func() style.Color { return colors(currentTheme(c)).line }),
 			style.Background(func() style.Color { return colors(currentTheme(c)).band }),
 		)
-		if cfg.PanelLabel != "" {
+		if cfg.PanelLabelFn != nil {
+			panel.Label(cfg.PanelLabelFn)
+		} else if cfg.PanelLabel != "" {
 			panel.Label(cfg.PanelLabel)
 		}
-		elevFloat(panel)
+		elevFloatReactive(panel)
 		if cfg.Body != nil {
 			panel.Children(cfg.Body)
 		}
@@ -736,6 +748,7 @@ type chatMediaOverlayChromeConfig struct {
 	Msg                *locales.Messages
 	Zoom               *chatMediaZoomControls
 	Nav                *chatMediaOverlayNav
+	BindKeyAction      func(id string, fn func()) // 可选：绑定用户自定义快捷键（*app 传 a.bindScopedShortcut，缺省回退默认键位）
 	TopRightExtra      func()
 	OnClose            func()
 	OnStage            func(stage ui.Element)
@@ -755,14 +768,18 @@ func chatMediaOverlayChrome(cfg chatMediaOverlayChromeConfig) {
 	stageW, stageH := chatMediaOverlayStageSize(cfg.WinW, cfg.WinH)
 
 	if cfg.Zoom != nil {
+		bindKey := cfg.BindKeyAction
+		if bindKey == nil {
+			bindKey = bindKeyActionDefault
+		}
 		if cfg.Zoom.OnZoomIn != nil {
-			bindKeyActionDefault("zoomIn", cfg.Zoom.OnZoomIn)
+			bindKey("zoomIn", cfg.Zoom.OnZoomIn)
 		}
 		if cfg.Zoom.OnZoomOut != nil {
-			bindKeyActionDefault("zoomOut", cfg.Zoom.OnZoomOut)
+			bindKey("zoomOut", cfg.Zoom.OnZoomOut)
 		}
 		if cfg.Zoom.OnZoomReset != nil {
-			bindKeyActionDefault("zoomReset", cfg.Zoom.OnZoomReset)
+			bindKey("zoomReset", cfg.Zoom.OnZoomReset)
 		}
 	}
 
@@ -1048,7 +1065,7 @@ func chatPermissionDock(cfg chatPermissionDockConfig) {
 						style.Padding(8, 8, 6, 8),
 						style.Gap(6),
 					)
-					chatPromptBannerSurface(card)
+					chatPromptBannerSurfaceWith(card, t)
 					card.Children(func() {
 						// 顶栏：柔和琥珀色工具标题 + 工作目录 + 右上角终端速览与快速拒绝轻图标
 						ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Gap(8), style.Align(style.Start)).Children(func() {
@@ -1066,12 +1083,12 @@ func chatPermissionDock(cfg chatPermissionDockConfig) {
 							})
 							ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								if cfg.OnPeekTerminal != nil {
-									chatActionIconButton(iconTerminal, m.ChatPeekTerminal(), p.faint).Key("chat-perm-peek-" + perm.ID).OnClick(func() {
+									chatActionIconButtonWith(t, iconTerminal, m.ChatPeekTerminal(), p.faint).Key("chat-perm-peek-" + perm.ID).OnClick(func() {
 										cfg.OnPeekTerminal(perm.ID)
 									})
 								}
 								if cfg.CanWrite && !perm.Busy && cfg.OnDecide != nil {
-									chatActionIconButton(iconClose, m.ChatPermDeny(), p.faint).Key("chat-perm-dismiss-" + perm.ID).Style(
+									chatActionIconButtonWith(t, iconClose, m.ChatPermDeny(), p.faint).Key("chat-perm-dismiss-" + perm.ID).Style(
 										style.Hover(style.TextColor(style.Palette.Danger), style.Background(soft(t, style.Palette.Danger))),
 									).OnClick(func() {
 										cfg.OnDecide(perm.ID, "deny")
@@ -1142,12 +1159,12 @@ func chatPermissionDock(cfg chatPermissionDockConfig) {
 											if copied {
 												ic, col, tip = iconCheck, p.sage, m.ChatActionCopied()
 											}
-											chatActionIconButton(ic, tip, col).Key("chat-perm-copy-" + perm.ID).OnClick(func() {
+											chatActionIconButtonWith(t, ic, tip, col).Key("chat-perm-copy-" + perm.ID).OnClick(func() {
 												cfg.OnCopyCommand(perm.ID, copyKey, rawCmd)
 											})
 										})
 									} else {
-										chatActionIconButton(iconCopy, m.ChatActionCopy(), p.faint).Key("chat-perm-copy-" + perm.ID).OnClick(func() {
+										chatActionIconButtonWith(t, iconCopy, m.ChatActionCopy(), p.faint).Key("chat-perm-copy-" + perm.ID).OnClick(func() {
 											cfg.OnCopyCommand(perm.ID, copyKey, rawCmd)
 										})
 									}
@@ -1173,7 +1190,7 @@ func chatPermissionDock(cfg chatPermissionDockConfig) {
 								if isPrimary && oi < 4 {
 									num = strconv.Itoa(oi + 1)
 								}
-								row := chatPermOptionRow(num, opt.Label, opt.Detail, opt.Tip, oi == focusIdx, opt.Kind == "danger", !cfg.CanWrite || perm.Busy)
+								row := chatPermOptionRowWith(t, num, opt.Label, opt.Detail, opt.Tip, oi == focusIdx, opt.Kind == "danger", !cfg.CanWrite || perm.Busy)
 								row.Key("chat-perm-" + behavior + "-" + perm.ID).OnClick(func() {
 									if cfg.CanWrite && !perm.Busy && cfg.OnDecide != nil {
 										cfg.OnDecide(perm.ID, behavior)
@@ -1200,31 +1217,46 @@ func chatPermissionDock(cfg chatPermissionDockConfig) {
 
 // --- 7. 可折叠 Todo 条与多级派发树后台任务条（共用引擎级 ui.Transition 平滑进出场）
 
-type chatTodoBarConfig struct {
-	SlotKey   string // 默认 "chat-todo-bar-slot"
-	Items     []history.TodoItem
-	Collapsed bool
-	Working   bool
-	MaxWidth  float32 // >0 时按居中版心约束并带 24pt 水平留白
-	Theme     *ui.Theme
-	Msg       *locales.Messages
-	Chevron   func(key string, open bool, size float32, col style.Color) ui.Element
-	OnToggle  func()
-	OnDismiss func()
+type chatTodoBarSnapshot struct {
+	Visible      bool
+	Sig          uint64
+	Items        []history.TodoItem
+	Collapsed    bool
+	Working      bool
+	MaxWidth     float32
+	Theme        *ui.Theme
+	Locale       string
+	ReduceMotion bool
+	Msg          *locales.Messages
+	OnToggle     func()
+	OnDismiss    func()
 }
 
-// chatTodoBarView 渲染带平滑进出场与展开折叠过渡的任务清单底栏；
-// 需作为调用方 ui.DynamicOn 的直接子节点调用，以触发引擎级 Enter/Exit 过渡。
-func chatTodoBarView(cfg chatTodoBarConfig) {
-	if len(cfg.Items) == 0 {
+type chatTodoBarConfig struct {
+	SlotKey      string // 默认 "chat-todo-bar-slot"
+	Read         func() chatTodoBarSnapshot
+	Items        []history.TodoItem
+	Collapsed    bool
+	Working      bool
+	MaxWidth     float32 // >0 时按居中版心约束并带 24pt 水平留白
+	Theme        *ui.Theme
+	ReduceMotion bool
+	Msg          *locales.Messages
+	Chevron      func(key string, open bool, size float32, col style.Color) ui.Element
+	OnToggle     func()
+	OnDismiss    func()
+}
+
+func renderChatTodoBarHeader(s chatTodoBarSnapshot, chevron func(key string, open bool, size float32, col style.Color) ui.Element) {
+	if len(s.Items) == 0 {
 		return
 	}
-	t, p := chatWidgetPalette(cfg.Theme)
-	m := chatWidgetMessages(cfg.Msg)
+	t, p := chatWidgetPalette(s.Theme)
+	m := chatWidgetMessages(s.Msg)
 	done := 0
 	activeText := ""
 	activeInProgress := false
-	for _, it := range cfg.Items {
+	for _, it := range s.Items {
 		if it.Status == "completed" {
 			done++
 		} else if it.Status == "in_progress" && activeText == "" {
@@ -1232,17 +1264,267 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 			activeText = cmp.Or(strings.TrimSpace(it.ActiveForm), strings.TrimSpace(it.Content))
 		}
 	}
-	allDone := done == len(cfg.Items)
+	allDone := done == len(s.Items)
 	summary := activeText
 	if summary == "" {
 		if allDone {
 			summary = m.ChatTodoAllDone()
 		} else {
-			summary = strings.TrimSpace(cfg.Items[0].Content)
+			summary = strings.TrimSpace(s.Items[0].Content)
 		}
 	}
 
-	slot := ui.Box().Key(cmp.Or(cfg.SlotKey, "chat-todo-bar-slot")).Style(
+	ui.Row().Key("chat-todo-head-wrap").Style(style.Padding(4, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
+		head := ui.Row().Key("chat-todo-header").Style(
+			style.Grow(1),
+			style.Shrink(1),
+			style.MinWidth(0),
+			style.Gap(8),
+			style.Align(style.Center),
+			style.Padding(4, 6),
+			style.Radius(rRow),
+			style.Background(style.Transparent),
+			style.Hover(style.Background(p.wash)),
+			hoverColorTransition,
+		).Role(ui.RoleButton).Label(m.ChatTodoProgress(done, len(s.Items)))
+		head.Children(func() {
+			switch {
+			case allDone:
+				styledIcon(iconCheck, fsSmall, p.sage)
+			case s.Collapsed && s.Working && activeInProgress:
+				hexSpinnerWith(s.ReduceMotion, fsSmall, style.Palette.Accent, summary)
+			default:
+				styledIcon(iconTasks, fsSmall, p.faint)
+			}
+			txtCol := style.Palette.Text
+			fw := fwMedium
+			if allDone {
+				txtCol = style.Palette.TextMuted
+				fw = fwBody
+			}
+			smallText(summary, txtCol, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			pillBg, pillFg := p.wash, style.Palette.TextMuted
+			if allDone {
+				pillBg, pillFg = soft(t, p.sage), p.sage
+			}
+			ui.Row().Style(
+				style.Padding(2, 6),
+				style.Radius(full(sz(18))),
+				style.Background(pillBg),
+				style.Align(style.Center),
+				style.NoShrink(true),
+			).Children(func() {
+				smallText(fmt.Sprintf("%d/%d", done, len(s.Items)), pillFg, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
+			})
+			chatWidgetChevron(chevron, "chat-todo-chev", !s.Collapsed, fsSmall, p.faint)
+		})
+		if s.OnToggle != nil {
+			head.OnClick(s.OnToggle)
+		}
+
+		if s.OnDismiss != nil {
+			pressable(iconButtonSized(iconClose, m.ChatTodoDismiss(), compactBox(), fsSmall)).Key("chat-todo-dismiss").OnClick(s.OnDismiss)
+		}
+	})
+}
+
+func renderChatTodoBarList(s chatTodoBarSnapshot) {
+	if len(s.Items) == 0 {
+		return
+	}
+	_, p := chatWidgetPalette(s.Theme)
+	hlineColor(p.line)
+	ui.ScrollView().Style(style.MaxHeight(200)).Children(func() {
+		ui.Column().Style(style.Gap(2), style.Padding(6, 8)).Children(func() {
+			for i, it := range s.Items {
+				rowCol := style.Palette.TextMuted
+				weight := style.Weight(fwBody)
+				rowBg := style.Transparent
+				ic := iconHexOutline
+				icCol := p.faint
+				switch it.Status {
+				case "completed":
+					ic, icCol = iconCheck, p.sage
+				case "in_progress":
+					ic, icCol = iconSparkles, style.Palette.Accent
+					rowCol = style.Palette.Text
+					weight = style.Weight(fwMedium)
+					rowBg = p.wash
+				}
+				ui.Row().Key("chat-todo-item-"+strconv.Itoa(i)).Style(
+					style.Gap(8),
+					style.Padding(4, 6),
+					style.Radius(rRow),
+					style.Background(rowBg),
+					style.Align(style.Center),
+				).Children(func() {
+					if it.Status == "in_progress" && s.Working {
+						hexSpinnerWith(s.ReduceMotion, fsSmall, style.Palette.Accent, it.Content)
+					} else {
+						styledIcon(ic, fsSmall, icCol)
+					}
+					smallText(strings.TrimSpace(it.Content), rowCol, style.FontWeight(weight), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				})
+			}
+		})
+	})
+}
+
+// chatTodoBarView 渲染带平滑进出场与展开折叠过渡的任务清单底栏。
+// 当提供 cfg.Read 时在原语内部将「整栏存在性门控」与「顶栏/展开列表刷新」拆为两层：
+// 可见期间外层 slot 原地保活不触发 240ms 双栏重影，折叠态切换触发内层 chatTodoListMotion 真实平滑折叠动画。
+func chatTodoBarView(cfg chatTodoBarConfig) {
+	slotKey := cmp.Or(cfg.SlotKey, "chat-todo-bar-slot")
+	if cfg.Read != nil {
+		c := ui.Current()
+		ui.Show(func() bool {
+			return cfg.Read().Visible
+		}, func() {
+			slot := ui.Box().Key(slotKey).Style(
+				style.Width(style.Fill),
+				style.Align(style.Center),
+				style.NoShrink(true),
+				style.Overflow(style.Clip),
+				style.Dynamic(func() style.Attr {
+					if cfg.Read().MaxWidth > 0 {
+						return style.Padding(0, 24)
+					}
+					return style.Padding(0)
+				}),
+				ui.Animate(chatTodoBarMotion),
+				style.Enter(style.Of(style.Opacity(0), style.Translate(0, 4))),
+				style.Exit(style.Of(style.Collapse(true), style.Opacity(0), style.Translate(0, -6))),
+			)
+			slot.Children(func() {
+				inner := ui.Column().Style(
+					style.Width(style.Fill),
+					style.MinWidth(0),
+					style.Dynamic(func() style.Attr {
+						if mw := cfg.Read().MaxWidth; mw > 0 {
+							return style.MaxWidth(mw)
+						}
+						return style.Of()
+					}),
+				)
+				inner.Children(func() {
+					box := ui.Column().Key("chat-todo-bar").Style(
+						style.Dynamic(func() style.Attr {
+							th := cfg.Read().Theme
+							if th == nil {
+								th = currentTheme(c)
+							}
+							p := colors(th)
+							return style.Of(
+								style.Background(p.raised),
+								style.BorderWidth(hairline),
+								style.BorderColor(p.line),
+							)
+						}),
+						style.Radius(rCard),
+						style.Overflow(style.Clip),
+					)
+					elevCard(box)
+					box.Children(func() {
+						type headKey struct {
+							sig       uint64
+							collapsed bool
+							working   bool
+							rm        bool
+							theme     *ui.Theme
+							locale    string
+						}
+						var lastHK headKey
+						var headSnap chatTodoBarSnapshot
+						ui.DynamicOn(func() headKey {
+							s := cfg.Read()
+							if !s.Visible {
+								// 退场动画期间保持最后可见快照不清空，避免 240ms 退场过程变空白。
+								return lastHK
+							}
+							headSnap = s
+							lastHK = headKey{
+								sig:       s.Sig,
+								collapsed: s.Collapsed,
+								working:   s.Working,
+								rm:        s.ReduceMotion,
+								theme:     s.Theme,
+								locale:    s.Locale,
+							}
+							return lastHK
+						}, func(_ headKey) {
+							if !headSnap.Visible {
+								return
+							}
+							renderChatTodoBarHeader(headSnap, cfg.Chevron)
+						})
+
+						ui.Show(func() bool {
+							s := cfg.Read()
+							return s.Visible && !s.Collapsed
+						}, func() {
+							listWrap := ui.Column().Key("chat-todo-list").Style(
+								style.Width(style.Fill),
+								style.Overflow(style.Clip),
+								ui.Animate(chatTodoListMotion),
+								style.Enter(style.Of(style.Opacity(0), style.Translate(0, -2))),
+								style.Exit(style.Of(style.Collapse(true), style.Opacity(0))),
+							)
+							listWrap.Children(func() {
+								type listKey struct {
+									sig     uint64
+									working bool
+									rm      bool
+									theme   *ui.Theme
+									locale  string
+								}
+								var lastLK listKey
+								var listSnap chatTodoBarSnapshot
+								ui.DynamicOn(func() listKey {
+									s := cfg.Read()
+									if !s.Visible || s.Collapsed {
+										return lastLK
+									}
+									listSnap = s
+									lastLK = listKey{
+										sig:     s.Sig,
+										working: s.Working,
+										rm:      s.ReduceMotion,
+										theme:   s.Theme,
+										locale:  s.Locale,
+									}
+									return lastLK
+								}, func(_ listKey) {
+									if !listSnap.Visible {
+										return
+									}
+									renderChatTodoBarList(listSnap)
+								})
+							})
+						})
+					})
+				})
+			})
+		})
+		return
+	}
+
+	if len(cfg.Items) == 0 {
+		return
+	}
+	_, p := chatWidgetPalette(cfg.Theme)
+	snap := chatTodoBarSnapshot{
+		Visible:      true,
+		Items:        cfg.Items,
+		Collapsed:    cfg.Collapsed,
+		Working:      cfg.Working,
+		MaxWidth:     cfg.MaxWidth,
+		Theme:        cfg.Theme,
+		ReduceMotion: cfg.ReduceMotion,
+		Msg:          cfg.Msg,
+		OnToggle:     cfg.OnToggle,
+		OnDismiss:    cfg.OnDismiss,
+	}
+	slot := ui.Box().Key(slotKey).Style(
 		style.Width(style.Fill),
 		style.Align(style.Center),
 		style.NoShrink(true),
@@ -1269,59 +1551,7 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 			)
 			elevCard(box)
 			box.Children(func() {
-				ui.Row().Key("chat-todo-head-wrap").Style(style.Padding(4, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
-					head := ui.Row().Key("chat-todo-header").Style(
-						style.Grow(1),
-						style.Shrink(1),
-						style.MinWidth(0),
-						style.Gap(8),
-						style.Align(style.Center),
-						style.Padding(4, 6),
-						style.Radius(rRow),
-						style.Background(style.Transparent),
-						style.Hover(style.Background(p.wash)),
-						hoverColorTransition,
-					).Role(ui.RoleButton).Label(m.ChatTodoProgress(done, len(cfg.Items)))
-					head.Children(func() {
-						switch {
-						case allDone:
-							styledIcon(iconCheck, fsSmall, p.sage)
-						case cfg.Collapsed && cfg.Working && activeInProgress:
-							hexSpinner(fsSmall, style.Palette.Accent, summary)
-						default:
-							styledIcon(iconTasks, fsSmall, p.faint)
-						}
-						txtCol := style.Palette.Text
-						fw := fwMedium
-						if allDone {
-							txtCol = style.Palette.TextMuted
-							fw = fwBody
-						}
-						smallText(summary, txtCol, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-						pillBg, pillFg := p.wash, style.Palette.TextMuted
-						if allDone {
-							pillBg, pillFg = soft(t, p.sage), p.sage
-						}
-						ui.Row().Style(
-							style.Padding(2, 6),
-							style.Radius(full(sz(18))),
-							style.Background(pillBg),
-							style.Align(style.Center),
-							style.NoShrink(true),
-						).Children(func() {
-							smallText(fmt.Sprintf("%d/%d", done, len(cfg.Items)), pillFg, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
-						})
-						chatWidgetChevron(cfg.Chevron, "chat-todo-chev", !cfg.Collapsed, fsSmall, p.faint)
-					})
-					if cfg.OnToggle != nil {
-						head.OnClick(cfg.OnToggle)
-					}
-
-					if cfg.OnDismiss != nil {
-						pressable(iconButtonSized(iconClose, m.ChatTodoDismiss(), compactBox(), fsSmall)).Key("chat-todo-dismiss").OnClick(cfg.OnDismiss)
-					}
-				})
-
+				renderChatTodoBarHeader(snap, cfg.Chevron)
 				if !cfg.Collapsed {
 					ui.Column().Key("chat-todo-list").Style(
 						style.Width(style.Fill),
@@ -1330,41 +1560,7 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 						style.Enter(style.Of(style.Opacity(0), style.Translate(0, -2))),
 						style.Exit(style.Of(style.Collapse(true), style.Opacity(0))),
 					).Children(func() {
-						hline()
-						ui.ScrollView().Style(style.MaxHeight(200)).Children(func() {
-							ui.Column().Style(style.Gap(2), style.Padding(6, 8)).Children(func() {
-								for i, it := range cfg.Items {
-									rowCol := style.Palette.TextMuted
-									weight := style.Weight(fwBody)
-									rowBg := style.Transparent
-									ic := iconHexOutline
-									icCol := p.faint
-									switch it.Status {
-									case "completed":
-										ic, icCol = iconCheck, p.sage
-									case "in_progress":
-										ic, icCol = iconSparkles, style.Palette.Accent
-										rowCol = style.Palette.Text
-										weight = style.Weight(fwMedium)
-										rowBg = p.wash
-									}
-									ui.Row().Key("chat-todo-item-"+strconv.Itoa(i)).Style(
-										style.Gap(8),
-										style.Padding(4, 6),
-										style.Radius(rRow),
-										style.Background(rowBg),
-										style.Align(style.Center),
-									).Children(func() {
-										if it.Status == "in_progress" && cfg.Working {
-											hexSpinner(fsSmall, style.Palette.Accent, it.Content)
-										} else {
-											styledIcon(ic, fsSmall, icCol)
-										}
-										smallText(strings.TrimSpace(it.Content), rowCol, style.FontWeight(weight), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-									})
-								}
-							})
-						})
+						renderChatTodoBarList(snap)
 					})
 				}
 			})
@@ -1473,8 +1669,25 @@ func chatTaskItemStatusLabel(m locales.Messages, it chatTaskItemView) string {
 	}
 }
 
+type chatTasksBarSnapshot struct {
+	Visible        bool
+	Sig            uint64
+	RunningCount   int
+	VisibleItems   []chatTaskItemView // 已按 10 分钟留存策略过滤的可见项
+	Collapsed      bool
+	MaxWidth       float32
+	Theme          *ui.Theme
+	Locale         string
+	Msg            *locales.Messages
+	OnToggle       func()
+	OnOpenTerminal func()
+	OnDismiss      func()
+	OnClickItem    func(item chatTaskItemView)
+}
+
 type chatTasksBarConfig struct {
 	SlotKey        string // 默认 "chat-tasks-bar-slot"
+	Read           func() chatTasksBarSnapshot
 	RunningCount   int
 	Items          []chatTaskItemView
 	Now            time.Time // 非零时按 10 分钟窗口过滤已结束项
@@ -1489,24 +1702,20 @@ type chatTasksBarConfig struct {
 	OnClickItem    func(item chatTaskItemView)
 }
 
-// chatTasksBarView 渲染可折叠的多级后台任务条，复用 chatTodoBarMotion / chatTodoListMotion 平滑进出场，
-// 按 Depth * 12pt 缩进多级派发树，并在仅有近期已结束 worker 或失败任务时展示单行完成胶囊。
-func chatTasksBarView(cfg chatTasksBarConfig) {
-	visible := chatFilterVisibleTasks(cfg.Items, cfg.Now)
-	if cfg.RunningCount <= 0 && len(visible) == 0 {
+func renderChatTasksBarHeader(s chatTasksBarSnapshot, chevron func(key string, open bool, size float32, col style.Color) ui.Element) {
+	visible := s.VisibleItems
+	if s.RunningCount <= 0 && len(visible) == 0 {
 		return
 	}
-	t, p := chatWidgetPalette(cfg.Theme)
-	m := chatWidgetMessages(cfg.Msg)
+	t, p := chatWidgetPalette(s.Theme)
+	m := chatWidgetMessages(s.Msg)
 
 	firstRunningCmd := ""
 	firstEndedCmd := ""
-	visibleRunning := 0
 	hasFailed := false
 	for _, it := range visible {
 		cmd := oneLine(cmp.Or(it.Command, it.Description, it.ID))
 		if it.Status == "running" {
-			visibleRunning++
 			if firstRunningCmd == "" {
 				firstRunningCmd = cmd
 			}
@@ -1522,7 +1731,7 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 		}
 	}
 
-	allEnded := cfg.RunningCount <= 0
+	allEnded := s.RunningCount <= 0
 	var summary, pillText string
 	var pillBg, pillFg style.Color
 	if allEnded {
@@ -1537,15 +1746,337 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 			pillBg, pillFg = p.wash, style.Palette.TextMuted
 		}
 	} else {
-		summary = m.ChatTasksRunningSummary(cfg.RunningCount)
+		summary = m.ChatTasksRunningSummary(s.RunningCount)
 		if firstRunningCmd != "" {
 			summary += " · " + firstRunningCmd
 		}
-		pillText = m.ChatTasksRunningBadge(cfg.RunningCount)
+		pillText = m.ChatTasksRunningBadge(s.RunningCount)
 		pillBg, pillFg = soft(t, p.sage), p.sage
 	}
 
-	slot := ui.Box().Key(cmp.Or(cfg.SlotKey, "chat-tasks-bar-slot")).Style(
+	ui.Row().Key("chat-tasks-head-wrap").Style(style.Padding(4, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
+		head := ui.Row().Key("chat-tasks-header").Style(
+			style.Grow(1),
+			style.Shrink(1),
+			style.MinWidth(0),
+			style.Gap(8),
+			style.Align(style.Center),
+			style.Padding(4, 6),
+			style.Radius(rRow),
+			style.Background(style.Transparent),
+			style.Hover(style.Background(p.wash)),
+			hoverColorTransition,
+		).Role(ui.RoleButton).Label(summary).Tooltip(summary)
+		head.Children(func() {
+			switch {
+			case !allEnded:
+				ui.Box().Style(
+					style.Width(sz(7)),
+					style.Height(sz(7)),
+					style.Radius(full(sz(7))),
+					style.Background(p.sage),
+					style.NoShrink(true),
+				)
+			case hasFailed:
+				styledIcon(iconHexAlert, fsSmall, style.Palette.Danger)
+			default:
+				styledIcon(iconCheck, fsSmall, p.sage)
+			}
+			txtCol := style.Palette.Text
+			fw := fwMedium
+			if allEnded && !hasFailed {
+				txtCol = style.Palette.TextMuted
+				fw = fwBody
+			}
+			smallText(summary, txtCol, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			ui.Row().Style(
+				style.Padding(2, 6),
+				style.Radius(full(sz(18))),
+				style.Background(pillBg),
+				style.Align(style.Center),
+				style.NoShrink(true),
+			).Children(func() {
+				smallText(pillText, pillFg, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
+			})
+			chatWidgetChevron(chevron, "chat-tasks-chev", !s.Collapsed, fsSmall, p.faint)
+		})
+		if s.OnToggle != nil {
+			head.OnClick(s.OnToggle)
+		}
+
+		if s.OnOpenTerminal != nil {
+			pressable(iconButtonSized(iconTerminal, m.ChatTasksOpenInTerminal(), compactBox(), fsSmall)).Key("chat-tasks-terminal").OnClick(s.OnOpenTerminal)
+		}
+		if s.OnDismiss != nil {
+			pressable(iconButtonSized(iconClose, m.ChatTasksDismiss(), compactBox(), fsSmall)).Key("chat-tasks-dismiss").OnClick(s.OnDismiss)
+		}
+	})
+}
+
+func renderChatTasksBarList(s chatTasksBarSnapshot) {
+	visible := s.VisibleItems
+	if s.RunningCount <= 0 && len(visible) == 0 {
+		return
+	}
+	t, p := chatWidgetPalette(s.Theme)
+	m := chatWidgetMessages(s.Msg)
+	visibleRunning := 0
+	for _, it := range visible {
+		if it.Status == "running" {
+			visibleRunning++
+		}
+	}
+
+	hlineColor(p.line)
+	ui.ScrollView().Style(style.MaxHeight(sz(220))).Children(func() {
+		ui.Column().Style(style.Gap(2), style.Padding(6, 8)).Children(func() {
+			for i, item := range visible {
+				it := item
+				cmd := oneLine(cmp.Or(it.Command, it.Description, it.ID))
+				tip := strings.TrimSpace(cmp.Or(it.Command, it.Description, it.ID))
+				dotCol := p.sage
+				statusCol := p.sage
+				rowTxtCol := style.Palette.Text
+				switch it.Status {
+				case "running":
+				case "failed":
+					dotCol = style.Palette.Danger
+					statusCol = style.Palette.Danger
+				case "stopped":
+					dotCol = p.faint
+					statusCol = p.faint
+					rowTxtCol = style.Palette.TextMuted
+				default:
+					dotCol = chatTaskEndedDotColor(p)
+					statusCol = p.faint
+					rowTxtCol = style.Palette.TextMuted
+				}
+				tagBg, tagFg := p.wash, style.Palette.TextMuted
+				switch it.Kind {
+				case "daemon":
+					tagBg, tagFg = soft(t, p.sky), p.sky
+				case "cron":
+					tagBg, tagFg = soft(t, p.honey), p.honey
+				case "subagent", "worker":
+					tagBg, tagFg = soft(t, style.Palette.Accent), style.Palette.Accent
+				}
+
+				depth := min(max(it.Depth, 0), 6)
+				indent := float32(depth) * 12
+				ui.Box().Key("chat-task-wrap-"+strconv.Itoa(i)).Style(
+					style.Width(style.Fill),
+					style.Padding(0, 0, 0, indent),
+				).Children(func() {
+					row := ui.Row().Key("chat-task-item-"+strconv.Itoa(i)).Style(
+						style.Width(style.Fill),
+						style.Gap(8),
+						style.Padding(4, 6),
+						style.Radius(rRow),
+						style.Background(style.Transparent),
+						style.Hover(style.Background(p.wash)),
+						hoverColorTransition,
+						style.Align(style.Center),
+						style.Overflow(style.Clip),
+					).Role(ui.RoleButton).Label(cmd).Tooltip(tip)
+					row.Children(func() {
+						ui.Box().Style(
+							style.Width(sz(6)),
+							style.Height(sz(6)),
+							style.Radius(full(sz(6))),
+							style.Background(dotCol),
+							style.NoShrink(true),
+						)
+						if it.StartedAtMs > 0 {
+							ts := "[" + m.AppTimeSeconds(time.UnixMilli(it.StartedAtMs)) + "]"
+							// 深层缩进窄分屏下允许次要时间戳先收缩，确保任务标题至少保留可读宽度。
+							smallText(ts, p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.Shrink(2), style.MinWidth(0))
+						}
+						ui.Row().Style(
+							style.Padding(2, 6),
+							style.Radius(rRow),
+							style.Background(tagBg),
+							style.Align(style.Center),
+							style.NoShrink(true),
+						).Children(func() {
+							smallText(chatTaskKindLabel(m, it.Kind), tagFg, style.SingleLine(true))
+						})
+						smallText(cmd, rowTxtCol, style.Font(monoFont), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(sz(72)))
+						smallText(chatTaskItemStatusLabel(m, it), statusCol, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
+					})
+					if s.OnClickItem != nil {
+						row.OnClick(func() { s.OnClickItem(it) })
+					}
+				})
+			}
+			if extra := s.RunningCount - visibleRunning; extra > 0 {
+				ui.Row().Key("chat-task-untracked").Style(
+					style.Gap(8),
+					style.Padding(4, 6),
+					style.Align(style.Center),
+				).Children(func() {
+					ui.Box().Style(
+						style.Width(sz(6)),
+						style.Height(sz(6)),
+						style.Radius(full(sz(6))),
+						style.Background(p.sage),
+						style.NoShrink(true),
+					)
+					smallText(m.ChatTasksMoreUntracked(extra), style.Palette.TextMuted, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				})
+			}
+		})
+	})
+}
+
+// chatTasksBarView 渲染可折叠的多级后台任务条，复用 chatTodoBarMotion / chatTodoListMotion 平滑进出场，
+// 按 Depth * 12pt 缩进多级派发树，并在仅有近期已结束 worker 或失败任务时展示单行完成胶囊。
+// 当提供 cfg.Read 时自动以双层门控保活外层 slot，避免展开/收起或状态刷新触发 240ms 双栏重影。
+func chatTasksBarView(cfg chatTasksBarConfig) {
+	slotKey := cmp.Or(cfg.SlotKey, "chat-tasks-bar-slot")
+	if cfg.Read != nil {
+		c := ui.Current()
+		ui.Show(func() bool {
+			return cfg.Read().Visible
+		}, func() {
+			slot := ui.Box().Key(slotKey).Style(
+				style.Width(style.Fill),
+				style.Align(style.Center),
+				style.NoShrink(true),
+				style.Overflow(style.Clip),
+				style.Dynamic(func() style.Attr {
+					if cfg.Read().MaxWidth > 0 {
+						return style.Padding(0, 24)
+					}
+					return style.Padding(0)
+				}),
+				ui.Animate(chatTodoBarMotion),
+				style.Enter(style.Of(style.Opacity(0), style.Translate(0, 4))),
+				style.Exit(style.Of(style.Collapse(true), style.Opacity(0), style.Translate(0, -6))),
+			)
+			slot.Children(func() {
+				inner := ui.Column().Style(
+					style.Width(style.Fill),
+					style.MinWidth(0),
+					style.Dynamic(func() style.Attr {
+						if mw := cfg.Read().MaxWidth; mw > 0 {
+							return style.MaxWidth(mw)
+						}
+						return style.Of()
+					}),
+				)
+				inner.Children(func() {
+					box := ui.Column().Key("chat-tasks-bar").Style(
+						style.Dynamic(func() style.Attr {
+							th := cfg.Read().Theme
+							if th == nil {
+								th = currentTheme(c)
+							}
+							p := colors(th)
+							return style.Of(
+								style.Background(p.raised),
+								style.BorderWidth(hairline),
+								style.BorderColor(p.line),
+							)
+						}),
+						style.Radius(rCard),
+						style.Overflow(style.Clip),
+					)
+					elevCard(box)
+					box.Children(func() {
+						type headKey struct {
+							sig       uint64
+							collapsed bool
+							theme     *ui.Theme
+							locale    string
+						}
+						var lastHK headKey
+						var headSnap chatTasksBarSnapshot
+						ui.DynamicOn(func() headKey {
+							s := cfg.Read()
+							if !s.Visible {
+								return lastHK
+							}
+							headSnap = s
+							lastHK = headKey{
+								sig:       s.Sig,
+								collapsed: s.Collapsed,
+								theme:     s.Theme,
+								locale:    s.Locale,
+							}
+							return lastHK
+						}, func(_ headKey) {
+							if !headSnap.Visible {
+								return
+							}
+							renderChatTasksBarHeader(headSnap, cfg.Chevron)
+						})
+
+						ui.Show(func() bool {
+							s := cfg.Read()
+							return s.Visible && !s.Collapsed
+						}, func() {
+							listWrap := ui.Column().Key("chat-tasks-list").Style(
+								style.Width(style.Fill),
+								style.Overflow(style.Clip),
+								ui.Animate(chatTodoListMotion),
+								style.Enter(style.Of(style.Opacity(0), style.Translate(0, -2))),
+								style.Exit(style.Of(style.Collapse(true), style.Opacity(0))),
+							)
+							listWrap.Children(func() {
+								type listKey struct {
+									sig    uint64
+									theme  *ui.Theme
+									locale string
+								}
+								var lastLK listKey
+								var listSnap chatTasksBarSnapshot
+								ui.DynamicOn(func() listKey {
+									s := cfg.Read()
+									if !s.Visible || s.Collapsed {
+										return lastLK
+									}
+									listSnap = s
+									lastLK = listKey{
+										sig:    s.Sig,
+										theme:  s.Theme,
+										locale: s.Locale,
+									}
+									return lastLK
+								}, func(_ listKey) {
+									if !listSnap.Visible {
+										return
+									}
+									renderChatTasksBarList(listSnap)
+								})
+							})
+						})
+					})
+				})
+			})
+		})
+		return
+	}
+
+	visible := chatFilterVisibleTasks(cfg.Items, cfg.Now)
+	if cfg.RunningCount <= 0 && len(visible) == 0 {
+		return
+	}
+	_, p := chatWidgetPalette(cfg.Theme)
+	snap := chatTasksBarSnapshot{
+		Visible:        true,
+		RunningCount:   cfg.RunningCount,
+		VisibleItems:   visible,
+		Collapsed:      cfg.Collapsed,
+		MaxWidth:       cfg.MaxWidth,
+		Theme:          cfg.Theme,
+		Msg:            cfg.Msg,
+		OnToggle:       cfg.OnToggle,
+		OnOpenTerminal: cfg.OnOpenTerminal,
+		OnDismiss:      cfg.OnDismiss,
+		OnClickItem:    cfg.OnClickItem,
+	}
+
+	slot := ui.Box().Key(slotKey).Style(
 		style.Width(style.Fill),
 		style.Align(style.Center),
 		style.NoShrink(true),
@@ -1572,64 +2103,7 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 			)
 			elevCard(box)
 			box.Children(func() {
-				ui.Row().Key("chat-tasks-head-wrap").Style(style.Padding(4, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
-					head := ui.Row().Key("chat-tasks-header").Style(
-						style.Grow(1),
-						style.Shrink(1),
-						style.MinWidth(0),
-						style.Gap(8),
-						style.Align(style.Center),
-						style.Padding(4, 6),
-						style.Radius(rRow),
-						style.Background(style.Transparent),
-						style.Hover(style.Background(p.wash)),
-						hoverColorTransition,
-					).Role(ui.RoleButton).Label(summary)
-					head.Children(func() {
-						switch {
-						case !allEnded:
-							ui.Box().Style(
-								style.Width(sz(7)),
-								style.Height(sz(7)),
-								style.Radius(full(sz(7))),
-								style.Background(p.sage),
-								style.NoShrink(true),
-							)
-						case hasFailed:
-							styledIcon(iconHexAlert, fsSmall, style.Palette.Danger)
-						default:
-							styledIcon(iconCheck, fsSmall, p.sage)
-						}
-						txtCol := style.Palette.Text
-						fw := fwMedium
-						if allEnded && !hasFailed {
-							txtCol = style.Palette.TextMuted
-							fw = fwBody
-						}
-						smallText(summary, txtCol, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-						ui.Row().Style(
-							style.Padding(2, 6),
-							style.Radius(full(sz(18))),
-							style.Background(pillBg),
-							style.Align(style.Center),
-							style.NoShrink(true),
-						).Children(func() {
-							smallText(pillText, pillFg, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
-						})
-						chatWidgetChevron(cfg.Chevron, "chat-tasks-chev", !cfg.Collapsed, fsSmall, p.faint)
-					})
-					if cfg.OnToggle != nil {
-						head.OnClick(cfg.OnToggle)
-					}
-
-					if cfg.OnOpenTerminal != nil {
-						pressable(iconButtonSized(iconTerminal, m.ChatTasksOpenInTerminal(), compactBox(), fsSmall)).Key("chat-tasks-terminal").OnClick(cfg.OnOpenTerminal)
-					}
-					if cfg.OnDismiss != nil {
-						pressable(iconButtonSized(iconClose, m.ChatTasksDismiss(), compactBox(), fsSmall)).Key("chat-tasks-dismiss").OnClick(cfg.OnDismiss)
-					}
-				})
-
+				renderChatTasksBarHeader(snap, cfg.Chevron)
 				if !cfg.Collapsed {
 					ui.Column().Key("chat-tasks-list").Style(
 						style.Width(style.Fill),
@@ -1638,103 +2112,7 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 						style.Enter(style.Of(style.Opacity(0), style.Translate(0, -2))),
 						style.Exit(style.Of(style.Collapse(true), style.Opacity(0))),
 					).Children(func() {
-						hline()
-						ui.ScrollView().Style(style.MaxHeight(sz(220))).Children(func() {
-							ui.Column().Style(style.Gap(2), style.Padding(6, 8)).Children(func() {
-								for i, item := range visible {
-									it := item
-									cmd := oneLine(cmp.Or(it.Command, it.Description, it.ID))
-									tip := strings.TrimSpace(cmp.Or(it.Command, it.Description, it.ID))
-									dotCol := p.sage
-									statusCol := p.sage
-									rowTxtCol := style.Palette.Text
-									switch it.Status {
-									case "running":
-									case "failed":
-										dotCol = style.Palette.Danger
-										statusCol = style.Palette.Danger
-									case "stopped":
-										dotCol = p.faint
-										statusCol = p.faint
-										rowTxtCol = style.Palette.TextMuted
-									default:
-										dotCol = chatTaskEndedDotColor(p)
-										statusCol = p.faint
-										rowTxtCol = style.Palette.TextMuted
-									}
-									tagBg, tagFg := p.wash, style.Palette.TextMuted
-									switch it.Kind {
-									case "daemon":
-										tagBg, tagFg = soft(t, p.sky), p.sky
-									case "cron":
-										tagBg, tagFg = soft(t, p.honey), p.honey
-									case "subagent", "worker":
-										tagBg, tagFg = soft(t, style.Palette.Accent), style.Palette.Accent
-									}
-
-									depth := min(max(it.Depth, 0), 6)
-									indent := float32(depth) * 12
-									ui.Box().Key("chat-task-wrap-"+strconv.Itoa(i)).Style(
-										style.Width(style.Fill),
-										style.Padding(0, 0, 0, indent),
-									).Children(func() {
-										row := ui.Row().Key("chat-task-item-"+strconv.Itoa(i)).Style(
-											style.Width(style.Fill),
-											style.Gap(8),
-											style.Padding(4, 6),
-											style.Radius(rRow),
-											style.Background(style.Transparent),
-											style.Hover(style.Background(p.wash)),
-											hoverColorTransition,
-											style.Align(style.Center),
-										).Role(ui.RoleButton).Label(cmd).Tooltip(tip)
-										row.Children(func() {
-											ui.Box().Style(
-												style.Width(sz(6)),
-												style.Height(sz(6)),
-												style.Radius(full(sz(6))),
-												style.Background(dotCol),
-												style.NoShrink(true),
-											)
-											if it.StartedAtMs > 0 {
-												ts := "[" + m.AppTimeSeconds(time.UnixMilli(it.StartedAtMs)) + "]"
-												smallText(ts, p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
-											}
-											ui.Row().Style(
-												style.Padding(2, 6),
-												style.Radius(rRow),
-												style.Background(tagBg),
-												style.Align(style.Center),
-												style.NoShrink(true),
-											).Children(func() {
-												smallText(chatTaskKindLabel(m, it.Kind), tagFg, style.SingleLine(true))
-											})
-											smallText(cmd, rowTxtCol, style.Font(monoFont), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-											smallText(chatTaskItemStatusLabel(m, it), statusCol, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
-										})
-										if cfg.OnClickItem != nil {
-											row.OnClick(func() { cfg.OnClickItem(it) })
-										}
-									})
-								}
-								if extra := cfg.RunningCount - visibleRunning; extra > 0 {
-									ui.Row().Key("chat-task-untracked").Style(
-										style.Gap(8),
-										style.Padding(4, 6),
-										style.Align(style.Center),
-									).Children(func() {
-										ui.Box().Style(
-											style.Width(sz(6)),
-											style.Height(sz(6)),
-											style.Radius(full(sz(6))),
-											style.Background(p.sage),
-											style.NoShrink(true),
-										)
-										smallText(m.ChatTasksMoreUntracked(extra), style.Palette.TextMuted, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-									})
-								}
-							})
-						})
+						renderChatTasksBarList(snap)
 					})
 				}
 			})
@@ -1808,13 +2186,17 @@ func chatTimelineRailView(cfg chatTimelineRailConfig) {
 		return visFirst, visLast, nearestSamplePos(visFirst), nearestSamplePos(visLast)
 	}
 
-	th, _ := chatWidgetPalette(cfg.Theme)
-	dark := th == nil || th.Dark
-	m := chatWidgetMessages(cfg.Msg)
+	c := ui.Current()
+	initDark := true
+	if cfg.Theme != nil {
+		initDark = cfg.Theme.Dark
+	} else if th := currentTheme(c); th != nil {
+		initDark = th.Dark
+	}
 	hovTurnSig := ui.NewSignal(-1)
 	anim := newChatTimelineAnimator(len(turns))
 
-	syncTargets := func(hi int, r chatVisibleTurnRange, activeFallback string) {
+	syncTargets := func(hi int, r chatVisibleTurnRange, activeFallback string, dark bool) {
 		railHov := hi >= 0
 		var visFirst, visLast, nearFirst, nearLast int
 		if !railHov {
@@ -1840,7 +2222,7 @@ func chatTimelineRailView(cfg chatTimelineRailConfig) {
 	if cfg.ActiveTurnSig != nil {
 		initActive = cfg.ActiveTurnSig.Peek()
 	}
-	syncTargets(-1, initRange, initActive)
+	syncTargets(-1, initRange, initActive, initDark)
 
 	bottomOff := cfg.Bottom
 	if bottomOff <= 0 {
@@ -1928,11 +2310,17 @@ func chatTimelineRailView(cfg chatTimelineRailConfig) {
 				for ti, turn := range turns {
 					idx := ti
 					tm := turn
-					label := m.ChatTimelineTurnLabel(tm.Index, tm.Preview)
 					hit := ui.Box().Key("turn-dot-"+tm.MsgID).Style(
 						style.Width(style.Fill),
 						style.Height(chatTimelineTickPitch),
-					).Role(ui.RoleButton).Label(label)
+					).Role(ui.RoleButton)
+					if cfg.Msg != nil {
+						hit.Label(cfg.Msg.ChatTimelineTurnLabel(tm.Index, tm.Preview))
+					} else {
+						hit.Label(func() string {
+							return locales.In(c.Locale()).ChatTimelineTurnLabel(tm.Index, tm.Preview)
+						})
+					}
 					hit.OnHover(func(in bool) {
 						if in && hovTurnSig.Peek() != idx {
 							hovTurnSig.Set(idx)
@@ -1950,6 +2338,7 @@ func chatTimelineRailView(cfg chatTimelineRailConfig) {
 				hov    int
 				vis    chatVisibleTurnRange
 				active string
+				dark   bool
 			}
 			ui.Watch(func() railDrawInput {
 				var vis chatVisibleTurnRange
@@ -1960,9 +2349,13 @@ func chatTimelineRailView(cfg chatTimelineRailConfig) {
 				if cfg.ActiveTurnSig != nil {
 					active = cfg.ActiveTurnSig.Get()
 				}
-				return railDrawInput{hov: hovTurnSig.Get(), vis: vis, active: active}
+				dark := initDark
+				if th := currentTheme(c); th != nil {
+					dark = th.Dark
+				}
+				return railDrawInput{hov: hovTurnSig.Get(), vis: vis, active: active, dark: dark}
 			}, func(in, _ railDrawInput) {
-				syncTargets(in.hov, in.vis, in.active)
+				syncTargets(in.hov, in.vis, in.active, in.dark)
 				if railCol.Valid() {
 					railCol.Repaint()
 				}
@@ -1981,7 +2374,7 @@ func chatTimelineRailView(cfg chatTimelineRailConfig) {
 				Offset:     chatTimelinePreviewOffset,
 				EdgeMargin: 12,
 			}, func(panel ui.Element) {
-				chatTimelinePreviewSurface(panel, true).Key("chat-timeline-preview").Style(
+				chatTimelinePreviewSurfaceReactive(panel, true).Key("chat-timeline-preview").Style(
 					style.Width(sz(chatTimelinePreviewWidth)),
 					style.MaxWidth(sz(chatTimelinePreviewWidth)),
 					style.Padding(12, 16),
@@ -2173,12 +2566,13 @@ func chatContextGaugeControl(cfg chatContextGaugeConfig) {
 }
 
 func chatContextBreakdownPopover(anchor ui.Element, cfg chatContextGaugeConfig) {
+	c := ui.Current()
 	ui.AttachTo(anchor, ui.Placement{Side: ui.SideTop, Align: style.End, Offset: 4}, func(panel ui.Element) {
 		panel.Key(cmp.Or(cfg.PopoverKey, "chat-ctx-popover")).Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
 		if cfg.Animated != nil {
-			floatingOnce(panel, cfg.Animated)
+			floatingOnceReactive(panel, cfg.Animated)
 		} else {
-			floating(panel)
+			floatingReactive(panel)
 		}
 		panel.Style(
 			style.Width(ctxPopoverWidth()),
@@ -2198,8 +2592,9 @@ func chatContextBreakdownPopover(anchor ui.Element, cfg chatContextGaugeConfig) 
 		panel.Children(func() {
 			ui.Dynamic(func() {
 				st := cfg.ReadBreakdown()
-				t, p := curPalette()
-				m := L()
+				t, p := chatWidgetPalette(cfg.Theme)
+				m := chatWidgetMessages(cfg.Msg)
+				still := reduceMotion(c)
 
 				ui.Column().Style(style.Gap(8)).Children(func() {
 					// 1. 顶部标题与刷新按钮
@@ -2211,7 +2606,7 @@ func chatContextBreakdownPopover(anchor ui.Element, cfg chatContextGaugeConfig) 
 							style.Grow(1),
 						)
 						if st.Loading {
-							hexSpinner(smallIcon(), style.Palette.TextMuted, "")
+							hexSpinnerWith(still, smallIcon(), style.Palette.TextMuted, m.CommonLoading())
 						} else if cfg.OnRefresh != nil {
 							pressable(iconButtonSized(iconRefresh, m.CommonRefresh(), miniBox(), fsSmall)).
 								Key("chat-ctx-refresh").
@@ -2271,7 +2666,7 @@ func chatContextBreakdownPopover(anchor ui.Element, cfg chatContextGaugeConfig) 
 						ui.Column().Style(style.Gap(2)).Children(func() {
 							if st.Loading && !st.HasData {
 								ui.Row().Style(style.Padding(6, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
-									hexSpinner(smallIcon(), style.Palette.Accent, "")
+									hexSpinnerWith(still, smallIcon(), style.Palette.Accent, m.CommonLoading())
 									smallText(m.ChatContextLoading(), style.Palette.TextMuted)
 								})
 							}
@@ -2383,7 +2778,7 @@ func chatContextBreakdownPopover(anchor ui.Element, cfg chatContextGaugeConfig) 
 					})
 
 					// 4. 底部自动压缩余量与压缩操作按钮
-					hline()
+					hlineColor(p.line)
 					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 						ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 							if st.AutoCompactEnabled && st.AutoCompactThreshold > 0 {
@@ -2421,7 +2816,7 @@ func chatContextBreakdownPopover(anchor ui.Element, cfg chatContextGaugeConfig) 
 							pressable(btn)
 							btn.Children(func() {
 								if st.Compacting {
-									hexSpinner(fsSmall, style.Palette.TextMuted, "")
+									hexSpinnerWith(still, fsSmall, style.Palette.TextMuted, m.ChatContextCompacting())
 								}
 								fg := style.Palette.Text
 								if st.CompactDisabled {

@@ -56,10 +56,12 @@ const (
 )
 
 type mdInline struct {
-	text  string
-	style mdStyle
-	url   string
-	img   *mdImg // 图片（文件预览）：text 为空，url 是包着它的链接
+	text            string
+	style           mdStyle
+	url             string
+	img             *mdImg // 图片（文件预览）：text 为空，url 是包着它的链接
+	leadUnderscore  bool   // 该段紧跟下划线强调起始符（_..._），用于防误拆 _k_xxxxxxxx
+	trailUnderscore bool   // 该段紧贴下划线强调结束符（_..._），用于防误拆 k_xxxxxxxx_
 }
 
 type mdCodeToken struct {
@@ -329,10 +331,19 @@ func (m mdConv) inlines(n ast.Node) []mdInline {
 			case *ast.CodeSpan:
 				walk(c, st|mdMono, url)
 			case *ast.Emphasis:
+				before := len(out)
 				if c.Level >= 2 {
 					walk(c, st|mdBold, url)
 				} else {
 					walk(c, st|mdItalic, url)
+				}
+				if len(out) > before {
+					if pos, ok := emphasisFirstTextStart(c); ok && pos > 0 && src[pos-1] == '_' {
+						out[before].leadUnderscore = true
+					}
+					if pos, ok := emphasisLastTextStop(c); ok && pos < len(src) && src[pos] == '_' {
+						out[len(out)-1].trailUnderscore = true
+					}
 				}
 			case *east.Strikethrough:
 				walk(c, st|mdStrike, url)
@@ -1429,12 +1440,52 @@ func (k mdLinkKind) isChip() bool {
 	return k == mdLinkFile || k == mdLinkCodeFile || k == mdLinkTask
 }
 
+func emphasisFirstTextStart(n ast.Node) (int, bool) {
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if t, ok := c.(*ast.Text); ok && t.Segment.Len() > 0 {
+			return t.Segment.Start, true
+		}
+		if pos, ok := emphasisFirstTextStart(c); ok {
+			return pos, true
+		}
+	}
+	return 0, false
+}
+
+func emphasisLastTextStop(n ast.Node) (int, bool) {
+	for c := n.LastChild(); c != nil; c = c.PreviousSibling() {
+		if t, ok := c.(*ast.Text); ok && t.Segment.Len() > 0 {
+			return t.Segment.Stop, true
+		}
+		if pos, ok := emphasisLastTextStop(c); ok {
+			return pos, true
+		}
+	}
+	return 0, false
+}
+
 func isTaskIDHexByte(b byte) bool {
 	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
 }
 
+func isTaskIDAlnumByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 func isTaskIDWordByte(b byte) bool {
-	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-'
+	return isTaskIDAlnumByte(b) || b == '_' || b == '-'
+}
+
+func isTaskTokenDelimByte(b byte) bool {
+	if b >= 0x80 {
+		// 非 ASCII 字符（含中文与全角标点）作为独立词边界，使「任务k_1234abcd处理」正常识别。
+		return true
+	}
+	switch b {
+	case ' ', '\t', '\n', '\r', '\'', '"', '<', '>', '(', ')', '[', ']', '{', '}', '`', ',', ';', '|', '!':
+		return true
+	}
+	return false
 }
 
 // isExactTaskID 校验 s 是否严格为独立的 8 位小写十六进制任务号 k_[0-9a-f]{8}。
@@ -1450,25 +1501,66 @@ func isExactTaskID(s string) bool {
 	return true
 }
 
-// isInsideURLToken 判断 s[start:] 所属的无空白片段是否位于 URL 中（如 https://.../k_1234abcd），
-// 防止纯文本或行内代码里的网址路径/查询参数被拆成任务芯片。
-func isInsideURLToken(s string, start int) bool {
-	tokStart := start
-	for tokStart > 0 {
-		ch := s[tokStart-1]
-		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' ||
-			ch == '\'' || ch == '"' || ch == '<' || ch == '>' ||
-			ch == '(' || ch == ')' || ch == '[' || ch == ']' ||
-			ch == '{' || ch == '}' || ch == '`' {
-			break
-		}
-		tokStart--
+// isInsidePathOrURLToken 判断 s[start:end] 所属的非空白 token 是否位于 URL、文件路径或带扩展名文件名中，
+// 防止 .posse/tasks/k_1234abcd/report.md、$POSSE_NOTES/tasks/k_1234abcd/report.md、k_1234abcd.md 与网址被误拆为任务芯片。
+func isInsidePathOrURLToken(s string, start, end int, prevText, nextText string, leadUnderscore, trailUnderscore bool) bool {
+	// 1. 紧跟 .<alnum>（如 k_1234abcd.md / k_1234abcd.json），但保留句末 k_1234abcd. / k_1234abcd. Next。
+	var after string
+	if end < len(s) {
+		after = s[end:]
+	} else if !trailUnderscore {
+		after = nextText
 	}
-	prefix := s[tokStart:start]
-	if strings.Contains(prefix, "://") {
+	if len(after) >= 2 && after[0] == '.' && isTaskIDAlnumByte(after[1]) {
 		return true
 	}
-	low := strings.ToLower(prefix)
+	// 前紧贴 '.'（如 foo.k_1234abcd 或隐藏文件 .k_1234abcd）。
+	var beforeByte byte
+	if start > 0 {
+		beforeByte = s[start-1]
+	} else if !leadUnderscore && len(prevText) > 0 {
+		beforeByte = prevText[len(prevText)-1]
+	}
+	if beforeByte == '.' {
+		return true
+	}
+
+	// 2. 向左扫描所属非分隔 token 前缀（跨相邻 mdInline 拼接，如路径中夹带样式时）。
+	tokStart := start
+	for tokStart > 0 && !isTaskTokenDelimByte(s[tokStart-1]) {
+		tokStart--
+	}
+	leftTok := s[tokStart:start]
+	if tokStart == 0 && !leadUnderscore && len(prevText) > 0 {
+		pStart := len(prevText)
+		for pStart > 0 && !isTaskTokenDelimByte(prevText[pStart-1]) {
+			pStart--
+		}
+		leftTok = prevText[pStart:] + leftTok
+	}
+
+	// 3. 向右扫描所属非分隔 token 后缀。
+	tokEnd := end
+	for tokEnd < len(s) && !isTaskTokenDelimByte(s[tokEnd]) {
+		tokEnd++
+	}
+	rightTok := s[end:tokEnd]
+	if tokEnd == len(s) && !trailUnderscore && len(nextText) > 0 {
+		nEnd := 0
+		for nEnd < len(nextText) && !isTaskTokenDelimByte(nextText[nEnd]) {
+			nEnd++
+		}
+		rightTok += nextText[:nEnd]
+	}
+
+	// 所在非空白 token 含路径分隔符（'/' 或 '\'）或 URL 前缀一律跳过。
+	if strings.ContainsAny(leftTok, "/\\") || strings.ContainsAny(rightTok, "/\\") {
+		return true
+	}
+	if strings.Contains(leftTok, "://") {
+		return true
+	}
+	low := strings.ToLower(leftTok)
 	return strings.HasPrefix(low, "www.") || strings.HasPrefix(low, "mailto:")
 }
 
@@ -1552,7 +1644,14 @@ func (r mdView) resolveInlineNodes(ins []mdInline) ([]mdInline, []mdResolvedLink
 			taskLinks = append(taskLinks, lk)
 			continue
 		}
-		subIns, subLinks, matched := r.splitInlineTaskLinks(in)
+		var prevText, nextText string
+		if i > 0 && outIns[i-1].img == nil {
+			prevText = outIns[i-1].text
+		}
+		if i+1 < len(outIns) && outIns[i+1].img == nil {
+			nextText = outIns[i+1].text
+		}
+		subIns, subLinks, matched := r.splitInlineTaskLinks(in, prevText, nextText)
 		if !matched {
 			taskIns = append(taskIns, in)
 			taskLinks = append(taskLinks, lk)
@@ -1565,7 +1664,7 @@ func (r mdView) resolveInlineNodes(ins []mdInline) ([]mdInline, []mdResolvedLink
 	return taskIns, taskLinks, hasLink
 }
 
-func (r mdView) splitInlineTaskLinks(in mdInline) ([]mdInline, []mdResolvedLink, bool) {
+func (r mdView) splitInlineTaskLinks(in mdInline, prevText, nextText string) ([]mdInline, []mdResolvedLink, bool) {
 	s := in.text
 	if len(s) < 10 {
 		return nil, nil, false
@@ -1587,11 +1686,27 @@ func (r mdView) splitInlineTaskLinks(in mdInline) ([]mdInline, []mdResolvedLink,
 			i = start + 2
 			continue
 		}
-		if (start > 0 && isTaskIDWordByte(s[start-1])) || (end < len(s) && isTaskIDWordByte(s[end])) {
+		var prevByte byte
+		if start > 0 {
+			prevByte = s[start-1]
+		} else if in.leadUnderscore {
+			prevByte = '_'
+		} else if len(prevText) > 0 {
+			prevByte = prevText[len(prevText)-1]
+		}
+		var nextByte byte
+		if end < len(s) {
+			nextByte = s[end]
+		} else if in.trailUnderscore {
+			nextByte = '_'
+		} else if len(nextText) > 0 {
+			nextByte = nextText[0]
+		}
+		if (prevByte != 0 && isTaskIDWordByte(prevByte)) || (nextByte != 0 && isTaskIDWordByte(nextByte)) {
 			i = start + 2
 			continue
 		}
-		if isInsideURLToken(s, start) {
+		if isInsidePathOrURLToken(s, start, end, prevText, nextText, in.leadUnderscore, in.trailUnderscore) {
 			i = end
 			continue
 		}
@@ -1728,11 +1843,6 @@ func (r mdView) resolveInlineLink(in mdInline) mdResolvedLink {
 			return mdResolvedLink{kind: mdLinkCodeFile, iconPath: strings.TrimSuffix(path, "/"), isDir: isDir, open: open}
 		}
 	}
-	if in.img == nil && in.style&mdKbd == 0 && r.taskLink != nil && isExactTaskID(in.text) {
-		if open := r.taskLink(in.text); open != nil {
-			return mdResolvedLink{kind: mdLinkTask, open: open}
-		}
-	}
 	return mdResolvedLink{}
 }
 
@@ -1792,6 +1902,15 @@ func (r mdView) inlineElWith(ins []mdInline, links []mdResolvedLink, hasLink boo
 							mygostyle.Shrink(1),
 							mygostyle.MinWidth(0),
 						)
+						if in.style&mdBold != 0 {
+							txtEl.Style(mygostyle.FontWeight(mygostyle.Weight(fwBold)))
+						}
+						if in.style&mdItalic != 0 {
+							txtEl.Style(mygostyle.Italic(true))
+						}
+						if in.style&mdStrike != 0 {
+							txtEl.Style(mygostyle.Strikethrough(true))
+						}
 						if curIdx, ok := chipFindCur[i]; ok && len(findWords) > 0 {
 							terms := slices.Clone(findWords)
 							cIdx := curIdx

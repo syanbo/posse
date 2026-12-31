@@ -738,6 +738,7 @@ func (a *app) sendChatQueueItemNow(termID string, cv *sessionCardView, itemID st
 	if !r.mayWrite() || r.client == nil {
 		return
 	}
+	cv.dismissEndedBGTasks(a)
 	expectedSID := cv.store.State().SessionID
 	cv.setQueueBusy(itemID, true)
 	store := cv.store
@@ -775,6 +776,7 @@ func (a *app) resumeChatQueue(termID string, cv *sessionCardView) {
 	if !r.mayWrite() || r.client == nil {
 		return
 	}
+	cv.dismissEndedBGTasks(a)
 	expectedSID := cv.store.State().SessionID
 	cv.setQueueBusy("resume", true)
 	store := cv.store
@@ -1486,10 +1488,10 @@ func (a *app) chatImageLightbox(c *ui.Context, termID string, cv *sessionCardVie
 	})
 
 	chatMediaOverlayShell(chatMediaOverlayShellConfig{
-		OpenSig:     cv.lightbox.openSig,
-		BackdropKey: "chat-lightbox-backdrop",
-		PanelKey:    "chat-lightbox-panel",
-		PanelLabel:  locales.In(c.Locale()).ChatLightboxTitle(),
+		OpenSig:      cv.lightbox.openSig,
+		BackdropKey:  "chat-lightbox-backdrop",
+		PanelKey:     "chat-lightbox-panel",
+		PanelLabelFn: func() string { return locales.In(c.Locale()).ChatLightboxTitle() },
 		Shortcuts: func() {
 			ui.Shortcut(0, ui.KeyLeft, func() {
 				a.stepChatLightbox(termID, cv, -1)
@@ -1587,17 +1589,18 @@ func (a *app) chatImageLightbox(c *ui.Context, termID string, cv *sessionCardVie
 				}
 
 				chatMediaOverlayChrome(chatMediaOverlayChromeConfig{
-					StageKey:  "chat-lightbox-stage",
-					HeaderKey: "chat-lightbox-header",
-					FooterKey: "chat-lightbox-footer",
-					CloseKey:  "chat-lightbox-close",
-					WinW:      k.winW,
-					WinH:      k.winH,
-					Theme:     k.theme,
-					Msg:       &msg,
-					Zoom:      zoomCtrl,
-					Nav:       navCtrl,
-					OnClose:   func() { cv.closeLightbox() },
+					StageKey:      "chat-lightbox-stage",
+					HeaderKey:     "chat-lightbox-header",
+					FooterKey:     "chat-lightbox-footer",
+					CloseKey:      "chat-lightbox-close",
+					WinW:          k.winW,
+					WinH:          k.winH,
+					Theme:         k.theme,
+					Msg:           &msg,
+					Zoom:          zoomCtrl,
+					Nav:           navCtrl,
+					BindKeyAction: a.bindScopedShortcut,
+					OnClose:       func() { cv.closeLightbox() },
 					Canvas: func(_, _ float32) {
 						switch {
 						case doc != nil && displayBM != nil:

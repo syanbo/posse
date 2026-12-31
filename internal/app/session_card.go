@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"hash"
 	"hash/fnv"
 	"net/url"
 	"path/filepath"
@@ -232,6 +233,7 @@ type cardTranscriptRow struct {
 	toolOpenSig    uint64
 	turnEndSig     uint64
 	subagentSig    uint64
+	taskLinkSig    uint64
 	findQuery      string
 	findCurrent    bool
 	agent          string
@@ -1949,6 +1951,7 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 				stepSig:     chatStepGroupFingerprint(g),
 				toolOpenSig: toolOpenSig,
 				turnEndSig:  turnEndSig,
+				taskLinkSig: a.chatStepGroupTaskLinkSig(g),
 				findQuery:   findQuery,
 				findCurrent: findCurrentRowID != "" && findCurrentRowID == g.ID,
 				agent:       ag,
@@ -1986,6 +1989,7 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			todoOpen:    todoOpen,
 			turnEndSig:  turnEndSig,
 			toolOpenSig: fileOpenSig,
+			taskLinkSig: a.chatTextTaskLinkSig(e.text),
 			findQuery:   findQuery,
 			findCurrent: findCurrentRowID != "" && findCurrentRowID == e.id,
 			agent:       ag,
@@ -2091,6 +2095,57 @@ func fnv64String(s string) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(s))
 	return h.Sum64()
+}
+
+// chatTextTaskLinkSig 对正文里已命中当前任务索引的 k_[0-9a-f]{8} 列表计算稳定签名，
+// 让 applyTasks 拉回新任务时仅重绘真正新增或失效芯片的消息行，避免整表全刷。
+func (a *app) chatTextTaskLinkSig(text string) uint64 {
+	if a == nil || len(a.tasks) == 0 || !strings.Contains(text, "k_") {
+		return 0
+	}
+	var h hash.Hash64
+	for i := 0; i <= len(text)-10; {
+		off := strings.Index(text[i:], "k_")
+		if off < 0 {
+			break
+		}
+		start := i + off
+		end := start + 10
+		if end > len(text) {
+			break
+		}
+		id := text[start:end]
+		if isExactTaskID(id) && a.task(id) != nil {
+			if h == nil {
+				h = fnv.New64a()
+			}
+			_, _ = h.Write([]byte(id))
+			_, _ = h.Write([]byte{0})
+			i = end
+			continue
+		}
+		i = start + 2
+	}
+	if h == nil {
+		return 0
+	}
+	return h.Sum64()
+}
+
+func (a *app) chatStepGroupTaskLinkSig(g *chatStepGroup) uint64 {
+	if a == nil || g == nil || len(a.tasks) == 0 {
+		return 0
+	}
+	var sig uint64
+	for _, item := range g.Items {
+		if item.Kind != "reasoning" || !strings.Contains(item.Text, "k_") {
+			continue
+		}
+		if s := a.chatTextTaskLinkSig(item.Text); s != 0 {
+			sig ^= s
+		}
+	}
+	return sig
 }
 
 func (a *app) chatImagesFor(termID string, cv *sessionCardView) *mdImages {
@@ -2384,24 +2439,25 @@ func (a *app) buildCardTranscriptRows(termID string, cv *sessionCardView, th *ui
 			atNano = it.msg.At.UnixNano()
 		}
 		rows = append(rows, cardTranscriptRow{
-			id:         rowID,
-			origID:     rowID,
-			msgID:      rowID,
-			kind:       cardRowEntry,
-			legacy:     true,
-			seq:        it.msg.Seq,
-			isTools:    false,
-			role:       it.msg.Role,
-			text:       it.msg.Text,
-			atUnixNano: atNano,
-			child:      it.msg.Child,
-			childPath:  it.msg.ChildPath,
-			agent:      d.Session.Agent,
-			sessionKey: sKey,
-			imageReq:   d.imageReq,
-			mdSize:     mdSz,
-			theme:      th,
-			locale:     loc,
+			id:          rowID,
+			origID:      rowID,
+			msgID:       rowID,
+			kind:        cardRowEntry,
+			legacy:      true,
+			seq:         it.msg.Seq,
+			isTools:     false,
+			role:        it.msg.Role,
+			text:        it.msg.Text,
+			atUnixNano:  atNano,
+			child:       it.msg.Child,
+			childPath:   it.msg.ChildPath,
+			taskLinkSig: a.chatTextTaskLinkSig(it.msg.Text),
+			agent:       d.Session.Agent,
+			sessionKey:  sKey,
+			imageReq:    d.imageReq,
+			mdSize:      mdSz,
+			theme:       th,
+			locale:      loc,
 		})
 	}
 	if workStatus := a.chatWorkingDisplayStatus(termID, cv); workStatus != "" {

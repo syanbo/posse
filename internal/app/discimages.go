@@ -743,6 +743,18 @@ func (a *app) discImageDialog() {
 	c := ui.Current()
 	v := &a.discView
 	openSig, revSig := v.ensureSigs()
+	// 若外部测试或调用方在窗口挂载后直接改写 a.discView.open，经 Watch 的 apply 回调同步回 openSig（不违反 mygo vet 禁止视图体写信号约束）。
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		if v.openSig == nil {
+			v.openSig = openSig
+		}
+		if v.revSig == nil {
+			v.revSig = revSig
+		}
+		if openSig.Peek() != v.open {
+			openSig.Set(v.open)
+		}
+	})
 	ui.Watch(openSig.Get, func(open, prev bool) {
 		if prev && !open && v.open {
 			a.closeDiscImage()
@@ -836,6 +848,7 @@ func (a *app) discImageDialog() {
 					Theme:              k.theme,
 					Msg:                &m,
 					Zoom:               zoomCtrl,
+					BindKeyAction:      a.bindScopedShortcut,
 					TopRightExtra:      topExtra,
 					OnClose:            func() { a.closeDiscImage() },
 					FooterBottomOffset: bottomOff,

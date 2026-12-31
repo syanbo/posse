@@ -248,6 +248,7 @@ func (a *app) sendChatSlashControl(termID string, cv *sessionCardView, cmd strin
 		}
 		return
 	}
+	cv.dismissEndedBGTasks(a)
 	expectedSID := cv.store.State().SessionID
 	if expectedSID == "" {
 		if _, t := a.findTerminal(termID); t != nil {

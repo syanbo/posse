@@ -664,14 +664,15 @@ func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCar
 		ui.Row().Key("chat-composer-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			a.chatContextControl(c, termID, cv)
 			type sendKey struct {
-				sending     bool
-				stopping    bool
-				working     bool
-				shouldQueue bool
-				canWrite    bool
-				hasInput    bool
-				theme       *ui.Theme
-				locale      string
+				sending      bool
+				stopping     bool
+				working      bool
+				shouldQueue  bool
+				canWrite     bool
+				hasInput     bool
+				theme        *ui.Theme
+				reduceMotion bool
+				locale       string
 			}
 			ui.DynamicOn(func() sendKey {
 				a.sigs.track()
@@ -679,14 +680,15 @@ func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCar
 				cv.compSig.Get()
 				txt := cv.comp.textSig.Get()
 				return sendKey{
-					sending:     cv.comp.sending,
-					stopping:    cv.comp.stopping,
-					working:     a.chatTerminalWorking(termID),
-					shouldQueue: a.chatShouldQueueSubmit(termID, cv),
-					canWrite:    a.request().canWrite(),
-					hasInput:    strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0,
-					theme:       currentTheme(c),
-					locale:      clockLocale(c.Locale(), c.Region().Get().HourCycle),
+					sending:      cv.comp.sending,
+					stopping:     cv.comp.stopping,
+					working:      a.chatTerminalWorking(termID),
+					shouldQueue:  a.chatShouldQueueSubmit(termID, cv),
+					canWrite:     a.request().canWrite(),
+					hasInput:     strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0,
+					theme:        currentTheme(c),
+					reduceMotion: reduceMotion(c),
+					locale:       clockLocale(c.Locale(), c.Region().Get().HourCycle),
 				}
 			}, func(k sendKey) {
 				m := locales.In(k.locale)
@@ -699,15 +701,17 @@ func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCar
 					stopTip = m.ChatStopping()
 				}
 				chatCircleActionButtons(chatCircleActionButtonsConfig{
-					Working:     k.working,
-					Stopping:    k.stopping,
-					Sending:     k.sending,
-					CanWrite:    k.canWrite,
-					HasInput:    k.hasInput,
-					SubmitLabel: submitLabel,
-					StopLabel:   m.ChatComposerStop(),
-					StopTip:     stopTip,
-					Msg:         &m,
+					Working:      k.working,
+					Stopping:     k.stopping,
+					Sending:      k.sending,
+					CanWrite:     k.canWrite,
+					HasInput:     k.hasInput,
+					SubmitLabel:  submitLabel,
+					StopLabel:    m.ChatComposerStop(),
+					StopTip:      stopTip,
+					Theme:        k.theme,
+					ReduceMotion: k.reduceMotion,
+					Msg:          &m,
 					OnStop: func() {
 						a.stopChatGeneration(termID, cv)
 					},
@@ -1422,12 +1426,7 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 		cv.todoCollapsed = true
 		a.markCardViewDirty()
 	}
-	if cv.bgTasksAllDone && cv.bgTasksLastSig != 0 {
-		cv.stopBGTasksExpire()
-		cv.bgTasksDismissedSig = cv.bgTasksLastSig
-		cv.bgTasksCollapsed = true
-		a.markCardViewDirty()
-	}
+	cv.dismissEndedBGTasks(a)
 
 	st := cv.store.State()
 	ag := st.Agent

@@ -722,6 +722,7 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 			var lastRows []cardTranscriptRow
 			rowsFn := func() []cardTranscriptRow {
 				cv.trackView(a)
+				a.sigs.taskIDsSig().Get()
 				th := currentTheme(c)
 				loc := c.Locale()
 				lastRows = a.buildHistoryChatRows(d, cv, th, loc, imageReq)
@@ -877,6 +878,7 @@ func (a *app) buildHistoryChatRows(d *historyDetail, cv *sessionCardView, th *ui
 				toolOpenSig: toolOpenSig,
 				turnEndSig:  turnEndSig,
 				subagentSig: historySubagentSig(cv.historySubagents[g.ID]),
+				taskLinkSig: a.chatStepGroupTaskLinkSig(g),
 				findQuery:   findQuery,
 				findCurrent: findCurrentRowID != "" && findCurrentRowID == g.ID,
 				agent:       ag,
@@ -916,6 +918,7 @@ func (a *app) buildHistoryChatRows(d *historyDetail, cv *sessionCardView, th *ui
 			todoOpen:    todoOpen,
 			turnEndSig:  turnEndSig,
 			toolOpenSig: fileOpenSig,
+			taskLinkSig: a.chatTextTaskLinkSig(e.text),
 			findQuery:   findQuery,
 			findCurrent: findCurrentRowID != "" && findCurrentRowID == e.id,
 			agent:       ag,

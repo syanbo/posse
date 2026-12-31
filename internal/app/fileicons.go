@@ -280,7 +280,10 @@ func changeGlyph(name string, dir, deleted bool) {
 
 // fileGlyph 画 name 这类文件的图标，颜色由类型定。
 func fileGlyph(name string, size float32) ui.Element {
-	c := ui.Current()
-	svg, color := fileIcon(currentTheme(c), name)
+	return fileGlyphWith(currentTheme(ui.Current()), name, size)
+}
+
+func fileGlyphWith(t *ui.Theme, name string, size float32) ui.Element {
+	svg, color := fileIcon(t, name)
 	return ui.Icon(svg).Style(s.FontSize(size), s.TextColor(color), s.NoShrink(true))
 }

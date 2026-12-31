@@ -9,7 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/files"
 	"posse/internal/history"
 	"posse/internal/rpc"
 	"posse/locales"
@@ -86,15 +88,17 @@ func TestChatWidgetsStandaloneZeroUntrackedAndCallbackIsolation(t *testing.T) {
 			_ = reduceMotion(c)
 			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 				type viewKey struct {
-					rev    uint64
-					theme  *ui.Theme
-					locale string
+					rev          uint64
+					theme        *ui.Theme
+					reduceMotion bool
+					locale       string
 				}
 				ui.DynamicOn(func() viewKey {
 					return viewKey{
-						rev:    revSig.Get(),
-						theme:  currentTheme(c),
-						locale: clockLocale(c.Locale(), c.Region().Get().HourCycle),
+						rev:          revSig.Get(),
+						theme:        currentTheme(c),
+						reduceMotion: reduceMotion(c),
+						locale:       clockLocale(c.Locale(), c.Region().Get().HourCycle),
 					}
 				}, func(k viewKey) {
 					msg := locales.In(k.locale)
@@ -102,21 +106,24 @@ func TestChatWidgetsStandaloneZeroUntrackedAndCallbackIsolation(t *testing.T) {
 						// 1. 圆形 ↑ 与红方块 ■ 动作组
 						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 							chatCircleActionButtons(chatCircleActionButtonsConfig{
-								Working:  working,
-								CanWrite: true,
-								HasInput: hasInput,
-								Msg:      &msg,
-								OnStop:   func() { stopCount++ },
-								OnSubmit: func() { submitCount++ },
+								Working:      working,
+								CanWrite:     true,
+								HasInput:     hasInput,
+								Theme:        k.theme,
+								ReduceMotion: k.reduceMotion,
+								Msg:          &msg,
+								OnStop:       func() { stopCount++ },
+								OnSubmit:     func() { submitCount++ },
 							})
 						})
 
 						// 2. 行内「正在处理」状态条
 						chatInlineWorkingStrip(chatInlineWorkingConfig{
-							Status:     agent.StatusWorking,
-							StatusLine: func() string { return "正在执行单测" },
-							Theme:      k.theme,
-							Msg:        &msg,
+							Status:       agent.StatusWorking,
+							StatusLine:   func() string { return "正在执行单测" },
+							Theme:        k.theme,
+							ReduceMotion: k.reduceMotion,
+							Msg:          &msg,
 						})
 
 						// 3. 排队消息独立托盘（带可选来源轻标、故意省略 OnEdit 验证按回调隐藏编辑钮）
@@ -205,10 +212,11 @@ func TestChatWidgetsStandaloneZeroUntrackedAndCallbackIsolation(t *testing.T) {
 								{Content: "抽离共享组件", Status: "completed"},
 								{Content: "补齐回归单测", Status: "in_progress"},
 							},
-							Collapsed: todoCollapsed,
-							MaxWidth:  720,
-							Theme:     k.theme,
-							Msg:       &msg,
+							Collapsed:    todoCollapsed,
+							MaxWidth:     720,
+							Theme:        k.theme,
+							ReduceMotion: k.reduceMotion,
+							Msg:          &msg,
 							OnToggle: func() {
 								todoCollapsed = !todoCollapsed
 								bump()
@@ -511,15 +519,31 @@ func TestChatWidgetsStandaloneZeroUntrackedAndCallbackIsolation(t *testing.T) {
 		t.Fatalf("media overlay did not close cleanly: closed=%d open=%v", mediaClosed, mediaOpenSig.Peek())
 	}
 
-	// 10) 切换深浅色主题并校验共享原语零未追踪 reactive read（仅允许样式底座已由外层订阅的主题/减动效辅助读取）
+	// 10) 在上下文浮卡、时间线悬停预览浮卡与媒体大图浮层同时打开态下切换深浅色与语言，
+	// 严格断言零未追踪 reactive read（不豁免 app_signal.go）。
+	ctxOpenSig.Set(true)
+	bump()
+	settle(tt)
+	if err := tt.Hover(turn1Label); err != nil {
+		t.Fatalf("re-hover timeline turn 1 before theme toggle: %v", err)
+	}
+	settle(tt)
+	mediaOpenSig.Set(true)
+	settle(tt)
 	tt.SetDark(true)
+	settle(tt)
+	tt.SetLocale("en")
 	settle(tt)
 	tt.SetDark(false)
 	settle(tt)
-	for _, loc := range tt.Untracked() {
-		if !strings.Contains(loc, "app_signal.go:") {
-			t.Fatalf("chat_widgets primitives produced untracked reactive read: %s", loc)
-		}
+	tt.SetLocale("zh-Hans")
+	settle(tt)
+	mediaOpenSig.Set(false)
+	ctxOpenSig.Set(false)
+	bump()
+	settle(tt)
+	if untracked := tt.Untracked(); len(untracked) > 0 {
+		t.Fatalf("chat_widgets primitives produced untracked reactive reads (zero exemption): %v", untracked)
 	}
 }
 
@@ -708,8 +732,23 @@ func TestMarkdownTaskLinkWordBoundariesAndRemoteHost(t *testing.T) {
 		},
 		{
 			name:      "reject_urls",
-			src:       "见 https://example.com/tasks/k_1234abcd 和 `https://example.com/?t=k_1234abcd` 与 `www.example.com/k_1234abcd` 与 `mailto:k_1234abcd@example.com`",
+			src:       "见 https://example.com/tasks/k_1234abcd 和 `https://example.com/?t=k_1234abcd` 与 `www.example.com/k_1234abcd` 与 `mailto:k_1234abcd@example.com` 与 github.com/org/repo/tree/k_1234abcd",
 			wantTasks: nil,
+		},
+		{
+			name:      "reject_paths_env_vars_and_extensions",
+			src:       "报告写入 .posse/tasks/k_1234abcd/report.md 与 `$POSSE_NOTES/tasks/k_1234abcd/report.md` 与 `/Users/demo/tasks/k_1234abcd/report.md` 与 k_1234abcd.md 与 k_1234abcd.json 与 `C:\\tasks\\k_1234abcd\\report.md`",
+			wantTasks: nil,
+		},
+		{
+			name:      "reject_cross_inline_word_and_paired_underscore",
+			src:       "词内强调 p**k_1234abcd**e 以及成对下划线 变量 _k_1234abcd 与 foo_ 目录 和 变量 _bar 与 k_a0b1c2d3_ 目录",
+			wantTasks: nil,
+		},
+		{
+			name:      "accept_sentence_period_and_markdown_styles",
+			src:       "完成 k_1234abcd. 下一步核对 **k_a0b1c2d3** 与 *k_1234abcd* 与 ~~k_a0b1c2d3~~ 以及句子末尾 k_1234abcd.",
+			wantTasks: []string{"k_1234abcd", "k_a0b1c2d3", "k_1234abcd", "k_a0b1c2d3", "k_1234abcd"},
 		},
 		{
 			name:      "explicit_markdown_link_not_hijacked",
@@ -993,5 +1032,475 @@ func TestChatTaskClickNavigationLiveWorkerReportAndSessionFallback(t *testing.T)
 	}
 	if open := a.historyMarkdownTaskLink(nil)("k_1111aaaa"); open == nil {
 		t.Fatal("history taskLink did not resolve k_1111aaaa")
+	}
+}
+
+func TestChatTasksBarAndTodoBarMidTransitionNoDoubleGhost(t *testing.T) {
+	m := locales.In("zh-Hans")
+	a, cv, _ := setupFooterControlsApp(t, "claude", agent.StatusWorking, &rpc.SessionChatMeta{
+		Agent:  "claude",
+		Status: agent.StatusWorking,
+	}, nil)
+	cv.store.set(func(st *chatStoreState) {
+		st.Todos = []history.TodoItem{
+			{Content: "拆层门控", Status: "in_progress"},
+			{Content: "补齐回归", Status: "pending"},
+		}
+		st.Tasks = rpc.SessionChatTasksState{
+			RunningCount: 1,
+			Items: []rpc.SessionChatTask{
+				{ID: "k_1122aabb", Kind: "worker", Status: "running", Command: "任务一"},
+			},
+		}
+	})
+	a.markCardViewDirty()
+
+	tt := newTester(func() {
+		a.runPending()
+		a.reactive(func() {
+			c := ui.Current()
+			ui.Column().Style(style.Width(style.Fill), style.Padding(16), style.Gap(8)).Children(func() {
+				a.chatTodoBar(c, "t1", cv)
+				a.chatTasksBar(c, "t1", cv)
+				ui.Text("below-bars-sentinel")
+			})
+		})
+	}, 900, 480)
+	settle(tt)
+
+	// 1) 折叠态更新任务列表内容：推进 80ms 动效中间帧时外层 slot 不得出现双栏重影（底部哨兵 Y 与单栏一致且仅有 1 个关闭按钮）。
+	belowCollapsed, ok := tt.Find("below-bars-sentinel")
+	if !ok {
+		t.Fatal("missing below-bars-sentinel")
+	}
+	taskDismissCollapsed, ok := tt.Find(m.ChatTasksDismiss())
+	if !ok {
+		t.Fatal("missing initial collapsed tasks dismiss button")
+	}
+	cv.store.set(func(st *chatStoreState) {
+		st.Tasks = rpc.SessionChatTasksState{
+			RunningCount: 2,
+			Items: []rpc.SessionChatTask{
+				{ID: "k_1122aabb", Kind: "worker", Status: "running", Command: "任务一"},
+				{ID: "k_2233ccdd", Kind: "worker", Status: "running", Command: "任务二"},
+			},
+		}
+	})
+	a.markCardViewDirty()
+	tt.Advance(80 * time.Millisecond)
+
+	belowMidUpdate, ok := tt.Find("below-bars-sentinel")
+	if !ok {
+		t.Fatal("missing sentinel at 80ms mid-update")
+	}
+	if math.Abs(float64(belowMidUpdate.Y-belowCollapsed.Y)) > 1.5 {
+		t.Fatalf("tasks bar double-ghost stacked during content update: collapsedY=%.2f mid80msY=%.2f", belowCollapsed.Y, belowMidUpdate.Y)
+	}
+	dismissCount := 0
+	for _, txt := range tt.Texts() {
+		if txt == m.ChatTasksDismiss() {
+			dismissCount++
+		}
+	}
+	if dismissCount != 1 {
+		t.Fatalf("expected single tasks bar dismiss button at 80ms mid-update, got %d (texts=%v)", dismissCount, tt.Texts())
+	}
+	settle(tt)
+
+	// 2) 展开后收起：80ms 中间帧顶栏位置保持原地不动，内层列表处于平滑折叠过渡，无外层双栏重影。
+	if err := tt.Click(m.ChatTasksRunningSummary(2) + " · 任务一"); err != nil {
+		t.Fatalf("expand tasks bar: %v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	settle(tt)
+	belowExpanded, _ := tt.Find("below-bars-sentinel")
+	if belowExpanded.Y <= belowCollapsed.Y+16 {
+		t.Fatalf("expected expanded tasks bar taller than collapsed: collapsed=%.2f expanded=%.2f", belowCollapsed.Y, belowExpanded.Y)
+	}
+	if err := tt.Click(m.ChatTasksRunningSummary(2) + " · 任务一"); err != nil {
+		t.Fatalf("collapse tasks bar: %v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(80 * time.Millisecond)
+	taskDismissMidCollapse, ok := tt.Find(m.ChatTasksDismiss())
+	if !ok {
+		t.Fatal("missing tasks dismiss button at 80ms mid-collapse")
+	}
+	if math.Abs(float64(taskDismissMidCollapse.Y-taskDismissCollapsed.Y)) > 1.5 {
+		t.Fatalf("tasks header shifted during collapse (ghost bar above?): want %.2f got %.2f", taskDismissCollapsed.Y, taskDismissMidCollapse.Y)
+	}
+	belowMidCollapse, _ := tt.Find("below-bars-sentinel")
+	if belowMidCollapse.Y >= belowExpanded.Y {
+		t.Fatalf("expected list collapse animation shrinking height at 80ms: mid=%.2f expanded=%.2f", belowMidCollapse.Y, belowExpanded.Y)
+	}
+	settle(tt)
+
+	// 2b) TodoBar 展开后收起同样在 80ms 中间帧保持单一顶栏不出现双栏重影。
+	todoDismissCollapsed, ok := tt.Find(m.ChatTodoDismiss())
+	if !ok {
+		t.Fatal("missing initial todo dismiss button")
+	}
+	if err := tt.Click(m.ChatTodoProgress(0, 2)); err != nil {
+		t.Fatalf("expand todo bar: %v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	settle(tt)
+	if err := tt.Click(m.ChatTodoProgress(0, 2)); err != nil {
+		t.Fatalf("collapse todo bar: %v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(80 * time.Millisecond)
+	todoDismissMidCollapse, ok := tt.Find(m.ChatTodoDismiss())
+	if !ok {
+		t.Fatal("missing todo dismiss button at 80ms mid-collapse")
+	}
+	if math.Abs(float64(todoDismissMidCollapse.Y-todoDismissCollapsed.Y)) > 1.5 {
+		t.Fatalf("todo header shifted during collapse (ghost bar?): want %.2f got %.2f", todoDismissCollapsed.Y, todoDismissMidCollapse.Y)
+	}
+	settle(tt)
+
+	// 3) 全部 worker 结束后新发消息进入 st.Sending 再回执清空：旧完成胶囊持久化关闭，不得反弹。
+	endedAt := time.Now().Add(-5 * time.Second).UnixMilli()
+	cv.store.set(func(st *chatStoreState) {
+		st.Tasks = rpc.SessionChatTasksState{
+			RunningCount: 0,
+			Items: []rpc.SessionChatTask{
+				{ID: "k_1122aabb", Kind: "worker", Status: "completed", Command: "任务一", EndedAtMs: endedAt},
+			},
+		}
+	})
+	a.markCardViewDirty()
+	settle(tt)
+	doneSummary := m.ChatTasksAllEnded(1) + " · 任务一"
+	if !tt.HasText(doneSummary) {
+		t.Fatalf("expected completed worker capsule visible before next turn, texts=%v", tt.Texts())
+	}
+	// 乐观发送进入 Sending，随后收到落盘回执清空 Sending（模拟排队/外部新发消息回执）
+	cv.store.set(func(st *chatStoreState) {
+		st.Sending = []chatSendingItem{{ID: "s1", Text: "下一轮问题"}}
+	})
+	a.markCardViewDirty()
+	settle(tt)
+	if tt.HasText(doneSummary) {
+		t.Fatal("completed worker capsule should hide when new turn enters Sending")
+	}
+	cv.store.set(func(st *chatStoreState) {
+		st.Sending = nil
+	})
+	a.markCardViewDirty()
+	settle(tt)
+	if tt.HasText(doneSummary) {
+		t.Fatal("completed worker capsule must NOT bounce back after Sending clears")
+	}
+
+	// 4) 窄分屏深层缩进（Depth=4）下，带时间戳的后台任务行仍需为任务标题保留可读宽度。
+	deepNow := time.Now()
+	deepItems := []chatTaskItemView{
+		{ID: "d4", Kind: "worker", Status: "running", Depth: 4, Command: "deep-narrow-readable-cmd", StartedAtMs: deepNow.UnixMilli()},
+	}
+	ttNarrow := newTester(func() {
+		c := ui.Current()
+		ui.DynamicOn(func() *ui.Theme { return currentTheme(c) }, func(th *ui.Theme) {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(8)).Children(func() {
+				chatTasksBarView(chatTasksBarConfig{
+					RunningCount: 1,
+					Items:        deepItems,
+					Now:          deepNow,
+					Collapsed:    false,
+					Theme:        th,
+					Msg:          &m,
+				})
+			})
+		})
+	}, 340, 240)
+	settle(ttNarrow)
+	rDeep, ok := ttNarrow.Find("deep-narrow-readable-cmd")
+	if !ok || rDeep.W < 68 {
+		t.Fatalf("deep depth=4 task command squeezed unreadable in 340pt split: ok=%v rect=%+v", ok, rDeep)
+	}
+}
+
+func TestSetTextAreaTextAtEndIMECompositionGuard(t *testing.T) {
+	textSig := ui.NewSignal("")
+	var ta *ui.TextAreaElement
+	tt := newTester(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() {
+			in := ui.TextArea(textSig)
+			in.Style(style.Width(320), style.Height(64))
+			ta = in
+		})
+	}, 480, 160)
+	settle(tt)
+
+	ta.Focus()
+	tt.Frame()
+	tt.Compose("ceshi", 5)
+	tt.Frame()
+	if !ta.Composing() {
+		t.Fatal("expected TextArea to enter IME composing state")
+	}
+	if got := textSig.Peek(); got != "" {
+		t.Fatalf("uncommitted IME composition should not mutate textSig yet, got %q", got)
+	}
+
+	// textSig.Peek() == "" 与 next == "" 相等时，仍必须经 ReplaceText 清除未上屏预编辑串，不得误提交 "ceshi"。
+	setTextAreaTextAtEnd(ta, textSig, "", true)
+	tt.Frame()
+	if ta.Composing() {
+		t.Fatal("setTextAreaTextAtEnd did not clear IME composing state")
+	}
+	if got := textSig.Peek(); got != "" {
+		t.Fatalf("uncommitted IME pinyin leaked into textSig: got %q, want empty", got)
+	}
+}
+
+func TestChatTaskLateApplyTasksUpgradesMountedRow(t *testing.T) {
+	srv := &fakeM3ChatServer{}
+	srv.pageHandler = func(p rpc.SessionChatPageParams) (rpc.SessionChatPageResult, error) {
+		return rpc.SessionChatPageResult{
+			Terminal:  p.Terminal,
+			Agent:     "codex",
+			SessionID: "sess-late-task",
+			Messages: []history.ChatMessage{
+				{ID: "u1", Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: "请派发子任务"}}},
+				{ID: "a1", Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "已派发任务 k_1234abcd 执行代码审查。"}}},
+			},
+			EndOffset: 20,
+		}, nil
+	}
+	c := startFakeM3ChatDaemon(t, srv)
+
+	a := previewApp(t)
+	a.c = c
+	a.tasks = nil
+	a.indexTasks()
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.state.DefaultSessionView = sessionViewChat
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Terminals = []terminalInfo{
+		{ID: "t1", WorkspaceID: w.ID, Agent: "codex", Title: "Main", Running: true, Dir: w.Path, AgentState: &agentState{Status: agent.StatusIdle, SessionID: "sess-late-task"}},
+		{ID: "t-late", WorkspaceID: w.ID, Agent: "claude", Title: "LateWorker", Running: true, Dir: w.Path},
+	}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = "t1"
+	recTerminal(t, a)
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1100, 720)
+	settle(tt)
+	waitCard(t, a, tt, "assistant row rendered before task arrives", func() bool {
+		return tt.HasText("已派发任务 k_1234abcd 执行代码审查。")
+	})
+	if _, hasChip := tt.Find("k_1234abcd"); hasChip {
+		t.Fatal("unknown task k_1234abcd should stay plain text before applyTasks")
+	}
+
+	// task.list 随后拉回 k_1234abcd：无需切主题或改字号，已挂载消息行精准升格为可点击芯片。
+	genBefore := a.taskIDsGen
+	a.applyTasks([]taskInfo{
+		{ID: "k_1234abcd", Title: "晚到任务", Worker: "t-late", Status: "running"},
+	})
+	settle(tt)
+	if a.taskIDsGen != genBefore+1 {
+		t.Fatalf("taskIDsGen = %d, want %d after new task ID added", a.taskIDsGen, genBefore+1)
+	}
+	if err := tt.Click("k_1234abcd"); err != nil {
+		t.Fatalf("upgraded task chip should be clickable without theme toggle: %v", err)
+	}
+	settle(tt)
+	if a.activeTerm[w.ID] != "t-late" {
+		t.Fatalf("clicking upgraded task chip did not jump to t-late: activeTerm=%q", a.activeTerm[w.ID])
+	}
+
+	// 仅任务状态变更（ID 集合未变）不得递增 taskIDsGen，避免高频轮询触发对话流重绘。
+	genAfterAdd := a.taskIDsGen
+	a.applyTasks([]taskInfo{
+		{ID: "k_1234abcd", Title: "晚到任务", Worker: "t-late", Status: "done"},
+	})
+	if a.taskIDsGen != genAfterAdd {
+		t.Fatalf("status-only applyTasks bumped taskIDsGen: %d -> %d", genAfterAdd, a.taskIDsGen)
+	}
+}
+
+func TestChatTaskClickGlobalHistoryBoardAndRemoteWorktree(t *testing.T) {
+	mainDir := t.TempDir()
+	wtDir := t.TempDir()
+	reportInMain := filepath.Join(mainDir, ".posse", "tasks", "k_5555eeee", "report.md")
+	if err := os.MkdirAll(filepath.Dir(reportInMain), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(reportInMain, []byte("# Remote Worktree Report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingReport := filepath.Join(mainDir, ".posse", "tasks", "k_6666ffff", "missing.md")
+
+	var remoteStatCalls atomic.Int32
+	var localMu sync.Mutex
+	var localInvoked []string
+	_, cli := startFakeDaemon(t, map[string]rpc.Handler{
+		"task.show": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p struct {
+				Task string `json:"task"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			switch p.Task {
+			case "k_3333cccc":
+				return map[string]any{
+					"id":              "k_3333cccc",
+					"title":           "历史看板任务",
+					"workspaceId":     "w-main",
+					"agent":           "codex",
+					"status":          "done",
+					"nativeSessionId": "sess-board-3333",
+					"transcriptPath":  filepath.Join(mainDir, "board.jsonl"),
+				}, nil
+			case "k_5555eeee":
+				return map[string]any{
+					"id":          "k_5555eeee",
+					"title":       "远端 worktree 报告任务",
+					"workspaceId": "w-wt",
+					"agent":       "codex",
+					"status":      "done",
+					"report":      reportInMain,
+				}, nil
+			case "k_6666ffff":
+				return map[string]any{
+					"id":              "k_6666ffff",
+					"title":           "远端已删报告回退历史",
+					"workspaceId":     "w-wt",
+					"agent":           "codex",
+					"status":          "done",
+					"report":          missingReport,
+					"nativeSessionId": "sess-fallback-6666",
+					"transcriptPath":  filepath.Join(mainDir, "fallback.jsonl"),
+				}, nil
+			default:
+				return nil, os.ErrNotExist
+			}
+		},
+		"files.stat": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			remoteStatCalls.Add(1)
+			var p rpc.FilePathsParams
+			_ = json.Unmarshal(raw, &p)
+			out := make([]rpc.FileStatResult, len(p.Paths))
+			for i, path := range p.Paths {
+				if path == reportInMain {
+					out[i] = rpc.FileStatResult{Path: path, Stamp: files.Stamp{Size: 24, Mode: 0o644}}
+				} else {
+					out[i] = rpc.FileStatResult{Path: path, Error: rpc.Errorf(rpc.CodeNotFound, "not found")}
+				}
+			}
+			return out, nil
+		},
+	})
+
+	a := previewApp(t)
+	a.c = cli
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.workspaces = []workspace{
+		{ID: "w-main", Name: "MainRepo", Path: mainDir, Terminals: []terminalInfo{{ID: "t-main", WorkspaceID: "w-main", Running: true, Dir: mainDir}}},
+		{ID: "w-wt", Name: "Worktree", Path: wtDir, Terminals: []terminalInfo{{ID: "t-wt", WorkspaceID: "w-wt", Running: true, Dir: wtDir}}},
+	}
+	a.indexWorkspaces()
+	a.tasks = []taskInfo{
+		{ID: "k_3333cccc", Title: "历史看板任务", Worker: "t-gone-3", Status: "done"},
+		{ID: "k_5555eeee", Title: "远端 worktree 报告任务", Worker: "t-gone-5", Status: "done"},
+		{ID: "k_6666ffff", Title: "远端已删报告回退历史", Worker: "t-gone-6", Status: "done"},
+	}
+	a.indexTasks()
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1100, 720)
+	settle(tt)
+
+	// 1) 全局历史看板（a.selected == historyBoardID）点击无报告任务：直接在历史看板内打开会话，不静默写后台工作区标签。
+	a.selected = historyBoardID
+	a.history.visible = true
+	a.openChatTaskByID("", nil, "k_3333cccc")
+	wantBoardSel := sessionKey(history.Session{Agent: "codex", ID: "sess-board-3333", Path: filepath.Join(mainDir, "board.jsonl")})
+	waitCard(t, a, tt, "history board opened session directly", func() bool {
+		return a.selected == historyBoardID && a.history.sel == wantBoardSel
+	})
+	if v := a.files["w-main"]; v != nil && len(v.docs) > 0 {
+		t.Fatalf("history board jump should not open silent tab in w-main: %+v", v.docs)
+	}
+
+	// 2) 远端主机（a.remoteHost() == true）下，--worktree 子任务报告写回主仓 w-main：
+	// 不因 w-wt 非空短路，跨工作区自动聚焦 w-main 并打开报告标签。
+	a.viewID = "remote-mac"
+	a.selected = "w-wt"
+	a.activeTerm["w-wt"] = "t-wt"
+	a.openChatTaskByID("t-wt", nil, "k_5555eeee")
+	waitCard(t, a, tt, "remote worktree report focused w-main and opened", func() bool {
+		v := a.files["w-main"]
+		return a.selected == "w-main" && v != nil && slices.ContainsFunc(v.docs, func(d *fileDoc) bool { return d.path == reportInMain })
+	})
+	if remoteStatCalls.Load() == 0 {
+		t.Fatal("expected remote report flow to verify existence via files.stat")
+	}
+
+	// 3) 远端报告已被删除（files.stat 返回 NotFound）：自动回退打开历史会话标签，不被失效报告阻断。
+	a.selected = "w-wt"
+	a.openChatTaskByID("t-wt", nil, "k_6666ffff")
+	wantFallbackPath := historyDocPath(history.Session{Agent: "codex", ID: "sess-fallback-6666", Path: filepath.Join(mainDir, "fallback.jsonl")})
+	waitCard(t, a, tt, "remote missing report fell back to history tab", func() bool {
+		v := a.files["w-wt"]
+		return v != nil && slices.ContainsFunc(v.docs, func(d *fileDoc) bool { return d.path == wantFallbackPath })
+	})
+
+	// 4) 解耦验证：即使处于 remoteHost()，通过 openChatTaskWith 显式注入本机 Invoke 与 LocalFS=true 即可完全隔离远端路由。
+	a.selected = "w-main"
+	a.files["w-main"].docs = nil
+	a.openChatTaskWith("k_5555eeee", chatTaskOpenOptions{
+		TermID:  "t-main",
+		LocalFS: true,
+		Invoke: func(_ context.Context, method string, _ any, out any) error {
+			localMu.Lock()
+			localInvoked = append(localInvoked, method)
+			localMu.Unlock()
+			raw, _ := json.Marshal(chatTaskShowDetail{
+				ID:          "k_5555eeee",
+				WorkspaceID: "w-main",
+				Report:      reportInMain,
+			})
+			return json.Unmarshal(raw, out)
+		},
+		Update: func(fn func()) { a.update(fn) },
+	})
+	waitCard(t, a, tt, "decoupled local task open succeeded under remoteHost", func() bool {
+		localMu.Lock()
+		called := len(localInvoked) == 1 && localInvoked[0] == "task.show"
+		localMu.Unlock()
+		v := a.files["w-main"]
+		return called && v != nil && slices.ContainsFunc(v.docs, func(d *fileDoc) bool { return d.path == reportInMain })
+	})
+
+	// 5) 宽表格放大浮层透传 taskLink：点击放大浮层内的任务芯片同样触发回调。
+	var previewClicked string
+	tbl := parseMarkdown("| 任务 | 说明 |\n| --- | --- |\n| **k_5555eeee** | 宽表放大校验 |")
+	mv := a.withMDPreviewHooks(mdView{
+		size: 14,
+		taskLink: func(id string) func() {
+			if id == "k_5555eeee" {
+				return func() { previewClicked = id }
+			}
+			return nil
+		},
+	}, "t-main", nil)
+	mv.openTable(tbl[0])
+	settle(tt)
+	if err := tt.Click("k_5555eeee"); err != nil {
+		t.Fatalf("click task chip inside widened mdPreviewTable dialog: %v", err)
+	}
+	if previewClicked != "k_5555eeee" {
+		t.Fatalf("previewClicked = %q, want k_5555eeee", previewClicked)
 	}
 }

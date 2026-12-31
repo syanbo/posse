@@ -3053,7 +3053,11 @@ func statusGlyph(status string, size float32) {
 // statusGlyphElement 仅渲染状态图形本身而不附带 Tooltip，供旁边已带状态文案的胶囊条复用，避免悬停重复弹提示。
 func statusGlyphElement(status string, size float32) ui.Element {
 	c := ui.Current()
-	_, p := curPalette()
+	return statusGlyphElementWith(currentTheme(c), reduceMotion(c), status, size)
+}
+
+func statusGlyphElementWith(t *ui.Theme, still bool, status string, size float32) ui.Element {
+	p := colors(t)
 	icon, color := iconHexOutline, style.Palette.TextMuted
 	switch status {
 	case agent.StatusWaiting:
@@ -3070,11 +3074,11 @@ func statusGlyphElement(status string, size float32) ui.Element {
 	case statusLost:
 		icon, color = iconHexLost, style.Palette.TextMuted
 	}
-	if status == agent.StatusWorking && !reduceMotion(c) {
+	if status == agent.StatusWorking && !still {
 		return workingStar(size, style.Palette.Accent)
 	}
 	if status == statusTasks {
-		return waitingPulse(size, style.Palette.Accent, reduceMotion(c))
+		return waitingPulse(size, style.Palette.Accent, still)
 	}
 	if status == statusUnread {
 		icon, color = iconBell, style.Palette.Accent
@@ -3235,11 +3239,15 @@ func posseLoader(size float32, color style.Color, still bool) ui.Element {
 // hexSpinner 是按钮与行内的小转圈，和手机端 HexSpinner（mobile/lib/ui/loading.dart）一致：
 // 圆角六边形描边，1/3 周长的亮边顺时针绕行并带渐隐拖尾，1.1 秒一圈；减弱动态效果时停在一帧上。
 func hexSpinner(size float32, color style.Color, label string) ui.Element {
-	const cycle = 1100 * time.Millisecond
 	still := reduceMotion(ui.Current())
 	if label == "" {
 		label = L().CommonLoading()
 	}
+	return hexSpinnerWith(still, size, color, label)
+}
+
+func hexSpinnerWith(still bool, size float32, color style.Color, label string) ui.Element {
+	const cycle = 1100 * time.Millisecond
 	return ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true)).Role(ui.RoleProgress).Label(label).Draw(func(p *ui.Painter, r ui.Rect) {
 		stroke := max(float32(1.5), min(r.W, r.H)/9)
 		rad := min(r.W, r.H)/2 - stroke/2
