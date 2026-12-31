@@ -74,7 +74,11 @@ func filesWorkspace(t *testing.T, a *app) string {
 // until 一帧一帧地画，直到 cond 成立；后台读文件要几帧才回来。
 func until(t *testing.T, tt *ui.Tester, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	timeout := 5 * time.Second
+	if os.Getenv("CI") != "" {
+		timeout = 15 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
 	for {
 		tt.Frame()
 		if cond() {

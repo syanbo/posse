@@ -316,8 +316,60 @@ func TestDeskLockedKeepsWatching(t *testing.T) {
 	status := func(code byte) desk.Frame {
 		return desk.Frame{Kind: desk.KindStatus, Payload: []byte{code}}
 	}
+	// deskAttachSink 对 locked/unlocked 做最新值合并，测试须在收到 locked 后再发出 unlocked，
+	// 避免两帧在管道里微秒级连发被合并为单条 unlocked。
+	unlockCh := make(chan struct{})
+	var unlockOnce sync.Once
 	withDeskSpawn(t, func([]string) (deskProc, error) {
-		return newFakeDeskProc(t, []desk.Frame{status(desk.StatusLocked), configFrame(), status(desk.StatusUnlocked)}, true), nil
+		fr, fw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cr, cw, err := os.Pipe()
+		if err != nil {
+			_ = fr.Close()
+			_ = fw.Close()
+			t.Fatal(err)
+		}
+		p := &scriptDeskProc{fr: fr, cw: cw, done: make(chan struct{}), ctrlDone: make(chan struct{}), stop: make(chan struct{}), controls: make(chan desk.Control, 16)}
+		go func() {
+			defer close(p.ctrlDone)
+			defer cr.Close()
+			for {
+				if _, err := desk.ReadControl(cr); err != nil {
+					p.halt()
+					return
+				}
+			}
+		}()
+		t.Cleanup(func() {
+			p.halt()
+			_ = cw.Close()
+			_ = fr.Close()
+			<-p.done
+			<-p.ctrlDone
+		})
+		go func() {
+			defer func() {
+				_ = fw.Close()
+				close(p.done)
+			}()
+			for _, f := range []desk.Frame{status(desk.StatusLocked), configFrame()} {
+				if desk.WriteFrame(fw, f) != nil {
+					return
+				}
+			}
+			select {
+			case <-unlockCh:
+				if desk.WriteFrame(fw, status(desk.StatusUnlocked)) != nil {
+					return
+				}
+			case <-p.stop:
+				return
+			}
+			<-p.stop
+		}()
+		return p, nil
 	})
 	d := &Daemon{}
 	events := make(chan mobile.DeskEvent, 8)
@@ -333,6 +385,9 @@ func TestDeskLockedKeepsWatching(t *testing.T) {
 			}
 			if e.Type == "state" {
 				states = append(states, e.State)
+				if e.State == "locked" {
+					unlockOnce.Do(func() { close(unlockCh) })
+				}
 			}
 		case <-time.After(3 * time.Second):
 			t.Fatalf("states %v", states)

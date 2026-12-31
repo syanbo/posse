@@ -851,6 +851,11 @@ func TestWorkspaceProcessSandboxDaemonWrappingAndFailClosed(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	if os.Getenv("CI") != "" {
+		if st := d.runSandboxSelfTest(context.Background()); !st.Available && strings.Contains(st.Error, "signal: killed") {
+			t.Skipf("CI host blocks nested macOS seatbelt canary: %s", st.Error)
+		}
+	}
 
 	// 2. macOS 真实 PTY 实测：Claude / Antigravity + POSSE_SANDBOX=workspace 自动套入内核 Seatbelt 写隔离，
 	//    同时 s.Command 持久化保留干净未包裹的原始 argv；工作区若落在 PosseHome 内必须拒绝启动。
@@ -962,6 +967,9 @@ func TestDaemonStartupSandboxSelfTestAndStatus(t *testing.T) {
 		return
 	}
 	okSt := d.runSandboxSelfTest(ctx)
+	if !okSt.Available && os.Getenv("CI") != "" && strings.Contains(okSt.Error, "signal: killed") {
+		t.Skipf("CI host blocks nested macOS seatbelt canary: %s", okSt.Error)
+	}
 	if !okSt.Available || okSt.Backend != "seatbelt" || okSt.Error != "" {
 		t.Fatalf("unexpected darwin seatbelt self-test status: %+v", okSt)
 	}

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -254,7 +256,34 @@ func TestLandscapeOCRDimensionsAndSurfaceMapping(t *testing.T) {
 	}
 }
 
+// ensureMockAndroidBridge 在 127.0.0.1:5037 未被宿主机 ADB 占用时启动轻量测试桩，
+// 响应 checkLocalBridge 的 host:version 握手，避免无本地 ADB 的 CI 触发 fakeADB start-server。
+func ensureMockAndroidBridge(t *testing.T) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:5037")
+	if err != nil {
+		return
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+				var req [16]byte
+				_, _ = io.ReadFull(c, req[:])
+				_, _ = c.Write([]byte("OKAY00040029"))
+			}(conn)
+		}
+	}()
+}
+
 func TestResolveAndroidTapTextBlocksOCRWhenPasswordFieldFocused(t *testing.T) {
+	ensureMockAndroidBridge(t)
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "screencap_called")
 	fakeADB := filepath.Join(dir, "adb")

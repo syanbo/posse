@@ -202,7 +202,7 @@ func TestOriginTaskCardLifecycleAndGroupPermissions(t *testing.T) {
 		t.Fatalf("stopped card must not keep task_stop button: %s", stoppedCard)
 	}
 
-	// 3. 并发满载时点「重试」应把 *rpc.Error 正确本地化为中文提示，且保留卡片重试态
+	// 3. 并发满载时点「重试」应把 *rpc.Error 按系统语言正确本地化，且保留卡片重试态
 	fh.retryErr = rpc.Errorf(rpc.CodeConflict, "too many active dispatched tasks (%d/%d); wait for one to finish", 3, 3)
 	retryPayload, _ := json.Marshal(map[string]string{
 		"action": "task_retry", "botId": "b1", "execId": "x_dispatch", "taskId": "k_1",
@@ -211,8 +211,9 @@ func TestOriginTaskCardLifecycleAndGroupPermissions(t *testing.T) {
 	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
 		EventID: "ev_retry_full", OperatorID: "ou_colleague", ChatID: "oc_triage", MessageID: cardMsgID, ActionValue: string(retryPayload),
 	})
-	if len(fc.sent) <= sentBefore || !strings.Contains(fc.sent[len(fc.sent)-1].cardJSON, "当前在途托管排查任务已达上限（3/3）") {
-		t.Fatalf("expected localized zh concurrency cap notice on full retry, sent=%+v", fc.sent[sentBefore:])
+	wantCapNotice := trErr(fh.retryErr)
+	if len(fc.sent) <= sentBefore || !strings.Contains(fc.sent[len(fc.sent)-1].cardJSON, wantCapNotice) || strings.Contains(fc.sent[len(fc.sent)-1].cardJSON, "too many active dispatched tasks") {
+		t.Fatalf("expected localized concurrency cap notice %q on full retry, sent=%+v", wantCapNotice, fc.sent[sentBefore:])
 	}
 	fh.retryErr = nil
 
