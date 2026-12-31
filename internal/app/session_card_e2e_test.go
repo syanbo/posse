@@ -293,6 +293,8 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 	if a.daemon.HistoryGen <= beforeGen {
 		t.Fatalf("daemon HistoryGen did not advance after second history.index: before=%d got=%d", beforeGen, a.daemon.HistoryGen)
 	}
+	// 先消化 history.index 等前序事件挂入 a.pending 的刷新，再采样全局 rev 基准。
+	settle(tt)
 	beforeRev := a.sigs.ensure().Peek()
 	tt.Advance(cardPollInterval + 30*time.Millisecond)
 	waitCard(t, a, tt, "incremental JSONL message synced to B-side", func() bool {
