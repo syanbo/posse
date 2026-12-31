@@ -6122,6 +6122,24 @@ abstract class AppLocalizations {
   /// **'Snippets'**
   String get quickCommandsTabSnippets;
 
+  /// Dismissible inline tip below the segmented tabs explaining drag-to-reorder and default tab behavior.
+  ///
+  /// In en, this message translates to:
+  /// **'Long-press tabs to reorder; first tab opens by default'**
+  String get quickCommandsTabOrderHint;
+
+  /// Live hint shown below the segmented tabs while dragging a tab to reorder. {tab} is the label of the tab currently in first position.
+  ///
+  /// In en, this message translates to:
+  /// **'Release to save, default tab: {tab}'**
+  String quickCommandsTabOrderLive(String tab);
+
+  /// Accessibility label for the close button on the quick commands tab reorder tip.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss tip'**
+  String get quickCommandsDismissHint;
+
   /// Empty state shown when no commands are available in the quick commands sheet.
   ///
   /// In en, this message translates to:

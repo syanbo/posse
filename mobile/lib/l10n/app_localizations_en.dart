@@ -3578,6 +3578,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get quickCommandsTabSnippets => 'Snippets';
 
   @override
+  String get quickCommandsTabOrderHint =>
+      'Long-press tabs to reorder; first tab opens by default';
+
+  @override
+  String quickCommandsTabOrderLive(String tab) {
+    return 'Release to save, default tab: $tab';
+  }
+
+  @override
+  String get quickCommandsDismissHint => 'Dismiss tip';
+
+  @override
   String get quickCommandsEmptyCommands => 'No commands available';
 
   @override

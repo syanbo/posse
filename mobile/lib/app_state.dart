@@ -257,8 +257,11 @@ class AppSettings {
     Map<String, AgentLaunchPref>? agentLaunchPrefs,
     List<BarKey>? barKeys,
     Map<String, List<String>>? quickCommandOrder,
+    List<String>? quickPanelTabOrder,
+    this.quickPanelTabHintDismissed = false,
   }) : barKeys = barKeys ?? defaultBarKeys(),
        quickCommandOrder = quickCommandOrder ?? {},
+       quickPanelTabOrder = normalizeQuickPanelTabOrder(quickPanelTabOrder),
        deskDisplays = deskDisplays ?? {},
        deskFps = deskFps ?? {},
        deskResolution = deskResolution ?? {},
@@ -385,6 +388,12 @@ class AppSettings {
   /// 终端快捷命令面板的自定义排序：键为 `<agent>:command` 或 `<agent>:skill`，值为条目的调用名顺序。
   Map<String, List<String>> quickCommandOrder;
 
+  /// 终端 `/` 面板三个页签的顺序（snippets / commands / skills），首位即每次打开的默认页。
+  List<String> quickPanelTabOrder;
+
+  /// `/` 面板页签拖拽排序轻提示是否已被用户关闭或拖动一次后自动收起。
+  bool quickPanelTabHintDismissed;
+
   List<CustomKey> get customKeys => [for (final key in barKeys) ?key.custom];
 
   Map<String, Object?> toJson() => {
@@ -451,6 +460,9 @@ class AppSettings {
     'barKeys': [for (final k in barKeys) k.toJson()],
     'barKeysVersion': barKeysVersion,
     if (quickCommandOrder.isNotEmpty) 'quickCommandOrder': quickCommandOrder,
+    if (!listEquals(quickPanelTabOrder, defaultQuickPanelTabOrder))
+      'quickPanelTabOrder': quickPanelTabOrder,
+    if (quickPanelTabHintDismissed) 'quickPanelTabHintDismissed': true,
   };
 
   static AppSettings decode(String? data) {
@@ -697,9 +709,36 @@ class AppSettings {
       if (cmdOrder != null) {
         out.quickCommandOrder = cmdOrder;
       }
+      if (map['quickPanelTabOrder'] case final List rawTabs) {
+        out.quickPanelTabOrder = normalizeQuickPanelTabOrder(rawTabs);
+      }
+      if (map['quickPanelTabHintDismissed'] case final bool dismissed) {
+        out.quickPanelTabHintDismissed = dismissed;
+      }
     } catch (_) {}
     return out;
   }
+}
+
+/// `/` 面板三个页签的默认顺序：片段首位，其次命令与技能。
+const defaultQuickPanelTabOrder = <String>['snippets', 'commands', 'skills'];
+
+/// 规范化 `/` 面板页签顺序：去除未知项与重复项，缺失项按默认顺序补齐。
+List<String> normalizeQuickPanelTabOrder(Iterable<Object?>? raw) {
+  final out = <String>[];
+  if (raw != null) {
+    for (final entry in raw) {
+      if (entry is String &&
+          defaultQuickPanelTabOrder.contains(entry) &&
+          !out.contains(entry)) {
+        out.add(entry);
+      }
+    }
+  }
+  for (final id in defaultQuickPanelTabOrder) {
+    if (!out.contains(id)) out.add(id);
+  }
+  return out;
 }
 
 abstract class SettingsStore {

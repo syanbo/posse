@@ -3412,6 +3412,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String get quickCommandsTabSnippets => '片段';
 
   @override
+  String get quickCommandsTabOrderHint => '长按页签左右拖动排序，排第 1 个为默认页';
+
+  @override
+  String quickCommandsTabOrderLive(String tab) {
+    return '松手保存顺序，默认首页：$tab';
+  }
+
+  @override
+  String get quickCommandsDismissHint => '关闭提示';
+
+  @override
   String get quickCommandsEmptyCommands => '暂无可用命令';
 
   @override

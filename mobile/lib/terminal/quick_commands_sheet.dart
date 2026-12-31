@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../l10n/l10n.dart';
@@ -311,7 +312,20 @@ Future<QuickPanelResult?> showQuickCommandsSheet(
   );
 }
 
-enum _QuickPanelTab { commands, skills, snippets }
+enum _QuickPanelTab {
+  snippets('snippets'),
+  commands('commands'),
+  skills('skills');
+
+  const _QuickPanelTab(this.id);
+  final String id;
+
+  static _QuickPanelTab fromId(String id) => switch (id) {
+    'commands' => _QuickPanelTab.commands,
+    'skills' => _QuickPanelTab.skills,
+    _ => _QuickPanelTab.snippets,
+  };
+}
 
 class _QuickCommandsSheet extends StatefulWidget {
   const _QuickCommandsSheet({
@@ -335,9 +349,13 @@ class _QuickCommandsSheet extends StatefulWidget {
 class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
   late QuickCommandsData _data = widget.initialData;
   QuickCommandsData? _pendingFresh;
-  var _tab = _QuickPanelTab.commands;
+  late _QuickPanelTab _tab = _QuickPanelTab.fromId(
+    normalizeQuickPanelTabOrder(widget.model.settings.quickPanelTabOrder).first,
+  );
   var _dragging = false;
   var _dragToken = 0;
+  var _draggingTabs = false;
+  var _tabDragToken = 0;
 
   @override
   void initState() {
@@ -393,6 +411,25 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
     });
   }
 
+  void _saveTabOrder(List<_QuickPanelTab> next) {
+    final ids = normalizeQuickPanelTabOrder([for (final t in next) t.id]);
+    widget.model.updateSettings((s) {
+      s.quickPanelTabOrder = ids;
+      s.quickPanelTabHintDismissed = true;
+    });
+  }
+
+  void _dismissTabHint() {
+    widget.model.updateSettings((s) => s.quickPanelTabHintDismissed = true);
+  }
+
+  void _releaseTabDrag(int token) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || token != _tabDragToken) return;
+      if (_draggingTabs) setState(() => _draggingTabs = false);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -401,6 +438,12 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
         final c = PosseColors.of(context);
         final l = context.l10n;
         final saved = widget.model.settings.quickCommandOrder;
+        final tabOrder = [
+          for (final id in normalizeQuickPanelTabOrder(
+            widget.model.settings.quickPanelTabOrder,
+          ))
+            _QuickPanelTab.fromId(id),
+        ];
         final cmdItems = orderQuickCommands(
           _data.commands,
           agent: widget.agent,
@@ -421,13 +464,23 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
             : defaultPromptSnippets(l).length;
         final hasCustom = (saved[_orderKey]?.isNotEmpty ?? false);
         final bottomInset = MediaQuery.paddingOf(context).bottom;
+        final showTabHint =
+            _draggingTabs || !widget.model.settings.quickPanelTabHintDismissed;
+
+        String labelOf(_QuickPanelTab t) => switch (t) {
+          _QuickPanelTab.snippets => l.quickCommandsTabSnippets,
+          _QuickPanelTab.commands => l.quickCommandsTabCommands,
+          _QuickPanelTab.skills => l.quickCommandsTabSkills,
+        };
 
         return Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              padding: EdgeInsets.fromLTRB(12, 0, 12, showTabHint ? 8 : 10),
               child: _TabSwitcher(
+                order: tabOrder,
                 tab: _tab,
+                dragging: _draggingTabs,
                 commandsLabel: l.quickCommandsTabCommands,
                 skillsLabel: l.quickCommandsTabSkills,
                 snippetsLabel: l.quickCommandsTabSnippets,
@@ -435,11 +488,78 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                 skillsCount: skillItems.length,
                 snippetsCount: snippetsCount,
                 onChanged: (next) {
-                  if (_dragging || next == _tab) return;
+                  if (_dragging || _draggingTabs || next == _tab) return;
                   setState(() => _tab = next);
+                },
+                onDragStart: () {
+                  _tabDragToken++;
+                  HapticFeedback.mediumImpact();
+                  setState(() => _draggingTabs = true);
+                },
+                currentDragToken: () => _tabDragToken,
+                onDragDispose: _releaseTabDrag,
+                onReorder: (from, to) {
+                  if (from == to ||
+                      from < 0 ||
+                      from >= tabOrder.length ||
+                      to < 0 ||
+                      to >= tabOrder.length) {
+                    return;
+                  }
+                  final next = List<_QuickPanelTab>.of(tabOrder);
+                  next.insert(to, next.removeAt(from));
+                  _saveTabOrder(next);
                 },
               ),
             ),
+            if (showTabHint)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                child: Container(
+                  key: const Key('quick-commands-tab-hint'),
+                  padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                  decoration: BoxDecoration(
+                    color: _draggingTabs ? c.soft(c.accent) : c.card,
+                    borderRadius: BorderRadius.circular(Rd.input),
+                    border: _draggingTabs ? null : Border.all(color: c.line),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _draggingTabs
+                              ? l.quickCommandsTabOrderLive(
+                                  labelOf(tabOrder.first),
+                                )
+                              : l.quickCommandsTabOrderHint,
+                          style: TextStyle(
+                            fontSize: Fs.small,
+                            color: _draggingTabs ? c.accent : c.muted,
+                          ),
+                        ),
+                      ),
+                      if (!_draggingTabs)
+                        Semantics(
+                          button: true,
+                          label: l.quickCommandsDismissHint,
+                          child: GestureDetector(
+                            key: const Key('quick-commands-tab-hint-close'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _dismissTabHint,
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: ReiconView(
+                                Reicons.close,
+                                size: Ic.inline,
+                                color: c.faint,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
             Divider(height: 1, thickness: 1, color: c.line),
             Expanded(
               child: _tab == _QuickPanelTab.snippets
@@ -596,7 +716,9 @@ class _DragProxyLifeState extends State<_DragProxyLife> {
 
 class _TabSwitcher extends StatelessWidget {
   const _TabSwitcher({
+    required this.order,
     required this.tab,
+    required this.dragging,
     required this.commandsLabel,
     required this.skillsLabel,
     required this.snippetsLabel,
@@ -604,9 +726,15 @@ class _TabSwitcher extends StatelessWidget {
     required this.skillsCount,
     required this.snippetsCount,
     required this.onChanged,
+    required this.onDragStart,
+    required this.currentDragToken,
+    required this.onDragDispose,
+    required this.onReorder,
   });
 
+  final List<_QuickPanelTab> order;
   final _QuickPanelTab tab;
+  final bool dragging;
   final String commandsLabel;
   final String skillsLabel;
   final String snippetsLabel;
@@ -614,95 +742,141 @@ class _TabSwitcher extends StatelessWidget {
   final int skillsCount;
   final int snippetsCount;
   final ValueChanged<_QuickPanelTab> onChanged;
+  final VoidCallback onDragStart;
+  final int Function() currentDragToken;
+  final ValueChanged<int> onDragDispose;
+  final void Function(int from, int to) onReorder;
+
+  Key _tabKey(_QuickPanelTab t) => switch (t) {
+    _QuickPanelTab.snippets => const Key('quick-commands-tab-snippets'),
+    _QuickPanelTab.commands => const Key('quick-commands-tab-commands'),
+    _QuickPanelTab.skills => const Key('quick-commands-tab-skills'),
+  };
+
+  String _tabLabel(_QuickPanelTab t) => switch (t) {
+    _QuickPanelTab.snippets => snippetsLabel,
+    _QuickPanelTab.commands => commandsLabel,
+    _QuickPanelTab.skills => skillsLabel,
+  };
+
+  int _tabCount(_QuickPanelTab t) => switch (t) {
+    _QuickPanelTab.snippets => snippetsCount,
+    _QuickPanelTab.commands => commandsCount,
+    _QuickPanelTab.skills => skillsCount,
+  };
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
-    Widget buildTab({
-      required Key key,
-      required String label,
-      required int count,
-      required bool active,
-      required VoidCallback onTap,
-    }) {
-      return Expanded(
-        child: Semantics(
-          button: true,
-          selected: active,
-          child: GestureDetector(
-            key: key,
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-              decoration: BoxDecoration(
-                color: active ? c.card : Colors.transparent,
-                borderRadius: BorderRadius.circular(Rd.button),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: Fs.body,
-                        fontWeight: Fw.medium,
-                        color: active ? c.accent : c.muted,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    '$count',
-                    style: TextStyle(
-                      fontSize: Fs.small,
-                      color: active ? c.accent : c.faint,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
 
     return Container(
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
         color: c.fill,
         borderRadius: BorderRadius.circular(Rd.input),
+        border: dragging ? Border.all(color: c.accent) : null,
       ),
-      child: Row(
-        children: [
-          buildTab(
-            key: const Key('quick-commands-tab-commands'),
-            label: commandsLabel,
-            count: commandsCount,
-            active: tab == _QuickPanelTab.commands,
-            onTap: () => onChanged(_QuickPanelTab.commands),
-          ),
-          const SizedBox(width: 2),
-          buildTab(
-            key: const Key('quick-commands-tab-skills'),
-            label: skillsLabel,
-            count: skillsCount,
-            active: tab == _QuickPanelTab.skills,
-            onTap: () => onChanged(_QuickPanelTab.skills),
-          ),
-          const SizedBox(width: 2),
-          buildTab(
-            key: const Key('quick-commands-tab-snippets'),
-            label: snippetsLabel,
-            count: snippetsCount,
-            active: tab == _QuickPanelTab.snippets,
-            onTap: () => onChanged(_QuickPanelTab.snippets),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          const gap = 2.0;
+          final count = order.length;
+          final itemWidth =
+              ((constraints.maxWidth - gap * (count - 1)) / count).clamp(
+                48.0,
+                double.infinity,
+              );
+          return SizedBox(
+            height: 32,
+            child: ReorderableListView.builder(
+              scrollDirection: Axis.horizontal,
+              physics: const NeverScrollableScrollPhysics(),
+              buildDefaultDragHandles: false,
+              itemCount: count,
+              onReorderStart: (_) => onDragStart(),
+              proxyDecorator: (child, _, _) {
+                final token = currentDragToken();
+                return _DragProxyLife(
+                  onDispose: () => onDragDispose(token),
+                  child: Material(
+                    color: c.raised,
+                    shadowColor: PosseColors.lift,
+                    elevation: 6,
+                    borderRadius: BorderRadius.circular(Rd.button),
+                    child: child,
+                  ),
+                );
+              },
+              onReorderItem: onReorder,
+              itemBuilder: (context, i) {
+                final t = order[i];
+                final active = tab == t;
+                final hasGap = i < count - 1;
+                return ReorderableDelayedDragStartListener(
+                  key: ValueKey('tab:${t.id}'),
+                  index: i,
+                  child: SizedBox(
+                    width: itemWidth + (hasGap ? gap : 0),
+                    child: Padding(
+                      padding: hasGap
+                          ? const EdgeInsets.only(right: gap)
+                          : EdgeInsets.zero,
+                      child: Semantics(
+                        button: true,
+                        selected: active,
+                        child: GestureDetector(
+                          key: _tabKey(t),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onChanged(t),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            decoration: BoxDecoration(
+                              color: active ? c.card : Colors.transparent,
+                              borderRadius: BorderRadius.circular(Rd.button),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                ReiconView(
+                                  Reicons.dragHandle,
+                                  size: Ic.glyph,
+                                  color: c.faint,
+                                ),
+                                const SizedBox(width: 2),
+                                Flexible(
+                                  child: Text(
+                                    _tabLabel(t),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: Fs.body,
+                                      fontWeight: Fw.medium,
+                                      color: active ? c.accent : c.muted,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '${_tabCount(t)}',
+                                  style: TextStyle(
+                                    fontSize: Fs.small,
+                                    color: active ? c.accent : c.faint,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          );
+        },
       ),
     );
   }

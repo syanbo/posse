@@ -4831,6 +4831,23 @@
   "@quickCommandsTabSnippets": {
     "description": "Segmented tab label for reusable prompt snippets in the quick commands sheet."
   },
+  "quickCommandsTabOrderHint": "Long-press tabs to reorder; first tab opens by default",
+  "@quickCommandsTabOrderHint": {
+    "description": "Dismissible inline tip below the segmented tabs explaining drag-to-reorder and default tab behavior."
+  },
+  "quickCommandsTabOrderLive": "Release to save, default tab: {tab}",
+  "@quickCommandsTabOrderLive": {
+    "description": "Live hint shown below the segmented tabs while dragging a tab to reorder. {tab} is the label of the tab currently in first position.",
+    "placeholders": {
+      "tab": {
+        "type": "String"
+      }
+    }
+  },
+  "quickCommandsDismissHint": "Dismiss tip",
+  "@quickCommandsDismissHint": {
+    "description": "Accessibility label for the close button on the quick commands tab reorder tip."
+  },
   "quickCommandsEmptyCommands": "No commands available",
   "@quickCommandsEmptyCommands": {
     "description": "Empty state shown when no commands are available in the quick commands sheet."

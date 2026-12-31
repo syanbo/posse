@@ -65,6 +65,20 @@ void main() {
     });
   });
 
+  test('AppSettings persists quickPanelTabOrder and quickPanelTabHintDismissed round trip', () {
+    expect(
+      normalizeQuickPanelTabOrder(['skills', 'bad', 'skills', 'commands']),
+      ['skills', 'commands', 'snippets'],
+    );
+    final s = AppSettings(
+      quickPanelTabOrder: ['commands', 'skills', 'snippets'],
+      quickPanelTabHintDismissed: true,
+    );
+    final back = AppSettings.decode(jsonEncode(s.toJson()));
+    expect(back.quickPanelTabOrder, ['commands', 'skills', 'snippets']);
+    expect(back.quickPanelTabHintDismissed, isTrue);
+  });
+
   testWidgets('TerminalKeyBar shows snippets key for plain shell and swaps to quick commands for agent', (
     tester,
   ) async {
@@ -185,14 +199,24 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
 
-    // 顶部分段条含「命令 / 技能 / 片段」，命令页签无搜索框，默认 /exit 排在最前
-    expect(find.byType(TextField), findsNothing);
-    expect(find.text('长按拖动排序'), findsNothing);
+    // 默认顺序「片段 / 命令 / 技能」且默认落在片段页签，展示 Tab 正下方轻提示
+    expect(find.byKey(const Key('quick-commands-tab-snippets')), findsOneWidget);
     expect(find.byKey(const Key('quick-commands-tab-commands')), findsOneWidget);
     expect(find.byKey(const Key('quick-commands-tab-skills')), findsOneWidget);
-    expect(find.byKey(const Key('quick-commands-tab-snippets')), findsOneWidget);
+    expect(find.byKey(const Key('quick-commands-tab-hint')), findsOneWidget);
+    final snippetsX = tester.getTopLeft(find.byKey(const Key('quick-commands-tab-snippets'))).dx;
+    final commandsX = tester.getTopLeft(find.byKey(const Key('quick-commands-tab-commands'))).dx;
+    final skillsX = tester.getTopLeft(find.byKey(const Key('quick-commands-tab-skills'))).dx;
+    expect(snippetsX, lessThan(commandsX));
+    expect(commandsX, lessThan(skillsX));
+
+    // 切到命令页签：无搜索框，默认 /exit 排在最前
+    await tester.tap(find.byKey(const Key('quick-commands-tab-commands')));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('长按拖动排序'), findsNothing);
     final listWidget = tester.widget<ReorderableListView>(
-      find.byType(ReorderableListView),
+      find.byType(ReorderableListView).last,
     );
     expect((listWidget.padding as EdgeInsets).bottom, greaterThanOrEqualTo(12));
     final exitPos = tester.getTopLeft(find.text('/exit')).dy;
@@ -242,7 +266,7 @@ void main() {
     expect(picked?.isSnippet, isFalse);
     expect(find.byType(SnackBar), findsNothing);
 
-    // 切到片段页签：支持填入输入框与直接发送，结果带 isSnippet=true
+    // 重新打开默认即在片段页签：支持填入输入框与直接发送，结果带 isSnippet=true
     model
       ..snippetsLoaded = true
       ..snippets = const [
@@ -256,8 +280,6 @@ void main() {
     picked = null;
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('quick-commands-tab-snippets')));
-    await tester.pumpAndSettle();
     expect(find.text('派活'), findsOneWidget);
     await tester.tap(find.byKey(const Key('snippet-insert-s1')));
     await tester.pumpAndSettle();
@@ -268,13 +290,104 @@ void main() {
     picked = null;
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('quick-commands-tab-snippets')));
-    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('snippet-send-s1')));
     await tester.pumpAndSettle();
     expect(picked?.text, '派独立agy处理');
     expect(picked?.send, isTrue);
     expect(picked?.isSnippet, isTrue);
+  });
+
+  testWidgets('Reorders tabs by long press, persists default tab on reopen, and dismisses hint', (
+    tester,
+  ) async {
+    final store = MemorySettingsStore();
+    final model = PosseAppModel(
+      store: MemoryPairingStore(),
+      settingsStore: store,
+    );
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      _app(
+        Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () {
+                  unawaited(
+                    showQuickCommandsSheet(
+                      context,
+                      model: model,
+                      terminalId: 't_1',
+                      agent: 'claude',
+                      initialData: const QuickCommandsData(
+                        agent: 'claude',
+                        commands: [
+                          QuickCommandItem(name: '/exit', insert: '/exit'),
+                        ],
+                        skills: [
+                          QuickCommandItem(
+                            name: '/posse-review',
+                            insert: '/posse-review ',
+                          ),
+                        ],
+                      ),
+                      load: () async => null,
+                    ),
+                  );
+                },
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 1. 首次打开显示轻提示，点关闭按钮后隐藏并持久化
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('quick-commands-tab-hint')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('quick-commands-tab-hint-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('quick-commands-tab-hint')), findsNothing);
+    expect(model.settings.quickPanelTabHintDismissed, isTrue);
+    expect(
+      AppSettings.decode(await store.read()).quickPanelTabHintDismissed,
+      isTrue,
+    );
+
+    // 2. 重置提示，长按「命令」拖到最左成为第 1 位：自动隐藏提示并持久化顺序
+    model.updateSettings((s) => s.quickPanelTabHintDismissed = false);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('quick-commands-tab-hint')), findsOneWidget);
+
+    final from = tester.getCenter(find.byKey(const Key('quick-commands-tab-commands')));
+    final to = tester.getCenter(find.byKey(const Key('quick-commands-tab-snippets'))) - const Offset(16, 0);
+    final gesture = await tester.startGesture(from);
+    await tester.pump(const Duration(milliseconds: 600));
+    for (var i = 1; i <= 10; i++) {
+      await gesture.moveTo(Offset.lerp(from, to, i / 10)!);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(model.settings.quickPanelTabOrder, ['commands', 'snippets', 'skills']);
+    expect(model.settings.quickPanelTabHintDismissed, isTrue);
+    expect(find.byKey(const Key('quick-commands-tab-hint')), findsNothing);
+    expect(
+      AppSettings.decode(await store.read()).quickPanelTabOrder,
+      ['commands', 'snippets', 'skills'],
+    );
+
+    // 3. 关闭抽屉并重新打开：自动落在新的第 1 个页签「命令」
+    Navigator.of(tester.element(find.byKey(const Key('quick-commands-tab-commands')))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('/exit'), findsOneWidget);
+    expect(find.byKey(const Key('quick-commands-tab-hint')), findsNothing);
   });
 
   testWidgets('Defers async refresh while dragging and deduplicates fromJson entries', (
@@ -334,6 +447,8 @@ void main() {
     );
 
     await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('quick-commands-tab-commands')));
     await tester.pumpAndSettle();
 
     // 长按开始拖动 /compact
