@@ -2675,12 +2675,13 @@ class TerminalKeyBar extends StatelessWidget {
   List<BarKey> get keys => model.settings.barKeys;
 
   /// 常驻语音/草稿栏开启时隐藏工具栏里的「草稿 / 语音」键；普通 shell 终端隐藏快捷命令面板键；
-  /// 底层 barKeys 顺序原样保留。
+  /// Agent 终端已将片段整合进 `/` 面板，隐藏重复的独立片段键；底层 barKeys 顺序原样保留。
   List<BarKey> get _visibleKeys => [
     for (final k in keys)
       if (!(model.settings.terminalDraftOpenByDefault &&
               k.builtin == 'voice') &&
-          !(!showQuickCommands && k.builtin == quickCommandsKey))
+          !(!showQuickCommands && k.builtin == quickCommandsKey) &&
+          !(showQuickCommands && k.builtin == snippetsKey))
         k,
   ];
   final void Function(CustomKey key) onCustom;
@@ -2700,6 +2701,7 @@ class TerminalKeyBar extends StatelessWidget {
 
   Widget _iconKey(
     PosseColors c, {
+    Key? key,
     ReiconData? icon,
     Widget? glyph,
     double size = 18,
@@ -2713,6 +2715,7 @@ class TerminalKeyBar extends StatelessWidget {
         color: c.fill,
         borderRadius: BorderRadius.circular(Rd.button),
         child: InkWell(
+          key: key,
           borderRadius: BorderRadius.circular(Rd.button),
           onTap: onTap,
           child: Container(
@@ -2804,6 +2807,7 @@ class TerminalKeyBar extends StatelessWidget {
     if (key.builtin == snippetsKey) {
       return _iconKey(
         c,
+        key: const Key('terminal-key-snippets'),
         icon: Reicons.snippets,
         size: Ic.medium,
         label: context.l10n.snippetsTitle,

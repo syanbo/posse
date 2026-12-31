@@ -71,7 +71,7 @@ void main() {
         Finder barIcon(ReiconData icon) =>
             find.descendant(of: bar, matching: find.byReicon(icon));
         final keyboard = barIcon(Reicons.keyboard);
-        final snippets = barIcon(Reicons.snippets);
+        final commands = find.byKey(const Key('terminal-key-commands'));
         final image = barIcon(Reicons.attach);
         final paste = barIcon(Reicons.paste);
 
@@ -80,7 +80,7 @@ void main() {
         final keyboardAt = tester.getCenter(keyboard);
         await drag(
           tester.getCenter(find.text('Esc')),
-          tester.getCenter(snippets) - const Offset(15, 0),
+          tester.getCenter(commands) - const Offset(15, 0),
         );
         expect(model.settings.barKeys.first.builtin, 'Esc');
         expect(

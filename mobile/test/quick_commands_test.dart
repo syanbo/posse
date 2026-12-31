@@ -65,7 +65,7 @@ void main() {
     });
   });
 
-  testWidgets('TerminalKeyBar hides quick commands key for plain shell and shows for agent', (
+  testWidgets('TerminalKeyBar shows snippets key for plain shell and swaps to quick commands for agent', (
     tester,
   ) async {
     final model = PosseAppModel(
@@ -74,6 +74,7 @@ void main() {
     );
     addTearDown(model.dispose);
     var opened = 0;
+    var openedSnippets = 0;
 
     Widget bar({required bool showCommands}) => _app(
       Scaffold(
@@ -83,6 +84,7 @@ void main() {
           onCustom: (_) {},
           onQuickCommands: () => opened++,
           showQuickCommands: showCommands,
+          onSnippets: () => openedSnippets++,
           onClear: () {},
           onImage: () {},
           onPaste: () {},
@@ -92,18 +94,29 @@ void main() {
       ),
     );
 
+    // 普通 Shell：隐藏 `/`，保留独立片段入口
     await tester.pumpWidget(bar(showCommands: false));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('terminal-key-commands')), findsNothing);
+    final snippetsFinder = find.byKey(const Key('terminal-key-snippets'));
+    expect(snippetsFinder, findsOneWidget);
+    await tester.tap(snippetsFinder);
+    expect(openedSnippets, 1);
     expect(
       model.settings.barKeys.any((k) => k.builtin == quickCommandsKey),
       isTrue,
     );
 
+    // Agent 终端：显示 `/`，自动隐藏重复的独立片段键，底层排序仍保留 snippetsKey
     await tester.pumpWidget(bar(showCommands: true));
     await tester.pumpAndSettle();
     final keyFinder = find.byKey(const Key('terminal-key-commands'));
     expect(keyFinder, findsOneWidget);
+    expect(find.byKey(const Key('terminal-key-snippets')), findsNothing);
+    expect(
+      model.settings.barKeys.any((k) => k.builtin == snippetsKey),
+      isTrue,
+    );
     await tester.tap(keyFinder);
     expect(opened, 1);
   });
