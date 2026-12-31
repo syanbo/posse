@@ -176,18 +176,22 @@ func TestQueueReorderAndBarrierProtection(t *testing.T) {
 	_, x2, _, _ := d.store.PostMessage(store.PostInput{Discussion: discKey, Body: "m2", Target: mID, At: base.Add(2 * time.Millisecond)})
 	_, x3, _, _ := d.store.PostMessage(store.PostInput{Discussion: discKey, Body: "m3", Target: mID, At: base.Add(3 * time.Millisecond)})
 
+	// 锁住调度互斥锁，阻止 discQueueReorder 触发的异步 dispatchAll 在断言 MemberQueue 前抢先消费队列。
+	d.disc.mu.Lock()
 	raw, _ := json.Marshal(map[string]any{
 		"discussion": discKey,
 		"member":     mID,
 		"executions": []string{x3.ID, x1.ID, x2.ID},
 	})
 	if _, err := d.discQueueReorder(ctx, raw); err != nil {
+		d.disc.mu.Unlock()
 		t.Fatalf("discQueueReorder: %v", err)
 	}
 	// 同毫秒追加一条新消息，必须排在重排后的队列末尾
 	_, x4, _, _ := d.store.PostMessage(store.PostInput{Discussion: discKey, Body: "m4", Target: mID, At: base.Add(2 * time.Millisecond)})
 
 	q, err := d.store.MemberQueue(mID)
+	d.disc.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}

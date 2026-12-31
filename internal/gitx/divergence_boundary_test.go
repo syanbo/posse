@@ -107,8 +107,9 @@ func TestDivergenceReadTemporaryLimits(t *testing.T) {
 			tmp := t.TempDir()
 			t.Setenv("TMPDIR", tmp)
 			scripts := map[string]string{
-				"file":   "exec /bin/dd if=/dev/zero of=\"$GIT_DIR/objects/large\" bs=1048576 count=17 2>/dev/null",
-				"total":  "for n in 1 2 3 4 5 6 7; do /bin/dd if=/dev/zero of=\"$GIT_DIR/objects/part$n\" bs=1048576 count=10 2>/dev/null || exit 98; done; exec /bin/sleep 30",
+				"file": "exec /bin/dd if=/dev/zero of=\"$GIT_DIR/objects/large\" bs=1048576 count=17 2>/dev/null",
+				// Linux dash 的 ulimit -f 单文件上限为 8 MiB，单文件写 7 MiB × 10 份 = 70 MiB，确保跨平台都只触发 64 MiB 总限额。
+				"total":  "for n in 1 2 3 4 5 6 7 8 9 10; do /bin/dd if=/dev/zero of=\"$GIT_DIR/objects/part$n\" bs=1048576 count=7 2>/dev/null || exit 98; done; exec /bin/sleep 30",
 				"output": "exec /usr/bin/yes malformed",
 			}
 			divergenceWrapper(t, "case \" $* \" in *\" merge-tree \"*) "+scripts[kind]+";; esac")

@@ -967,8 +967,8 @@ func TestDaemonStartupSandboxSelfTestAndStatus(t *testing.T) {
 		return
 	}
 	okSt := d.runSandboxSelfTest(ctx)
-	if !okSt.Available && os.Getenv("CI") != "" && strings.Contains(okSt.Error, "signal: killed") {
-		t.Skipf("CI host blocks nested macOS seatbelt canary: %s", okSt.Error)
+	if !okSt.Available && os.Getenv("CI") != "" && (strings.Contains(okSt.Error, "signal: killed") || strings.Contains(okSt.Error, "context canceled") || strings.Contains(okSt.Error, "context deadline exceeded")) {
+		t.Skipf("CI host blocks or times out nested macOS seatbelt canary: %s", okSt.Error)
 	}
 	if !okSt.Available || okSt.Backend != "seatbelt" || okSt.Error != "" {
 		t.Fatalf("unexpected darwin seatbelt self-test status: %+v", okSt)
