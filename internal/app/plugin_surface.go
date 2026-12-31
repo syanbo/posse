@@ -42,32 +42,48 @@ var pluginAIIdleTimeout = 12 * time.Second
 type pluginSurfaceBuffer struct {
 	mu      sync.Mutex
 	bufs    [2]*image.RGBA
+	nv12s   [2]*plugin.NV12Frame
 	next    int
 	lastSeq uint64
 }
 
-// CopyFromSHM 从匿名共享内存帧环拷贝最新一帧到窗口自有 Go 堆缓冲，返回可直接喂给 ui.Bitmap.Update 的图像。
+// CopyFromSHM 从匿名共享内存帧环拷贝最新 RGBA 帧到窗口自有 Go 堆缓冲，返回可直接喂给 ui.Bitmap.Update 的图像。
 func (b *pluginSurfaceBuffer) CopyFromSHM(ring *plugin.SHMRing) (*image.RGBA, plugin.FrameMeta, bool, error) {
+	img, _, meta, ok, _, err := b.CopyFrameFromSHM(ring)
+	if err != nil || !ok {
+		return nil, meta, ok, err
+	}
+	return img, meta, true, nil
+}
+
+// CopyFrameFromSHM 从匿名共享内存帧环拷贝最新 RGBA 或 NV12 帧到窗口自有 Go 堆双缓冲；
+// 仅在读出完整新帧后翻转双缓冲槽位，确保喂给 mygo Update / UpdateYUV 的像素在下次更新前不被覆写。
+func (b *pluginSurfaceBuffer) CopyFrameFromSHM(ring *plugin.SHMRing) (*image.RGBA, *plugin.NV12Frame, plugin.FrameMeta, bool, bool, error) {
 	if ring == nil {
-		return nil, plugin.FrameMeta{}, false, nil
+		return nil, nil, plugin.FrameMeta{}, false, false, nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	slot := b.next
-	img, meta, ok, err := ring.CopyLatest(b.bufs[slot], b.lastSeq)
+	img, nv12, meta, ok, contested, err := ring.CopyLatestFrame(b.bufs[slot], b.nv12s[slot], b.lastSeq)
 	if err != nil || !ok {
-		return nil, meta, ok, err
+		return nil, nil, meta, ok, contested, err
 	}
-	b.bufs[slot] = img
+	if meta.Format == plugin.FrameFormatNV12 {
+		b.nv12s[slot] = nv12
+	} else {
+		b.bufs[slot] = img
+	}
 	b.next = (slot + 1) % len(b.bufs)
 	b.lastSeq = meta.Seq
-	return img, meta, true, nil
+	return img, nv12, meta, true, false, nil
 }
 
 // Reset 在锁保护下清空帧缓冲与序列号，禁止直接结构体赋值覆盖内部 sync.Mutex。
 func (b *pluginSurfaceBuffer) Reset() {
 	b.mu.Lock()
 	b.bufs = [2]*image.RGBA{}
+	b.nv12s = [2]*plugin.NV12Frame{}
 	b.next = 0
 	b.lastSeq = 0
 	b.mu.Unlock()
@@ -80,6 +96,11 @@ func (b *pluginSurfaceBuffer) bytes() uint64 {
 	for _, img := range b.bufs {
 		if img != nil {
 			n += uint64(len(img.Pix))
+		}
+	}
+	for _, f := range b.nv12s {
+		if f != nil {
+			n += f.CapBytes()
 		}
 	}
 	return n
@@ -214,6 +235,8 @@ type pluginSurfaceSession struct {
 	ring                *plugin.SHMRing
 	cancel              context.CancelFunc
 	closed              bool
+	frameScheduled      atomic.Bool
+	lastNV12            *plugin.NV12Frame
 	result              plugin.SurfaceOpenResult
 	loading             bool
 	err                 string
@@ -1036,8 +1059,10 @@ func (s *pluginSurfaceSession) closeResources() {
 		_ = ring.Close()
 	}
 	s.buf.Reset()
+	s.frameScheduled.Store(false)
 	s.mu.Lock()
 	s.lastFrame = nil
+	s.lastNV12 = nil
 	s.foldBufA = nil
 	s.foldBufB = nil
 	s.foldCoverBuf = nil
@@ -1076,17 +1101,38 @@ func (s *pluginSurfaceSession) startInputQueue(owner *app) {
 			s.mu.Lock()
 			sid := s.sessionID
 			pid := s.pluginID
+			conn := s.conn
+			closed := s.closed
 			s.mu.Unlock()
-			if sid == "" {
+			if sid == "" || closed {
 				continue
 			}
 			in.SessionID = sid
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = owner.baseClient().Call(ctx, "plugin.surfaceInput", map[string]any{
-				"pluginId": pid,
-				"input":    in,
-			}, nil)
-			cancel()
+			// 优先复用 pluginSurfaceOpen 已鉴权的画布专属长连接流式发送输入，消除每事件新建 UNIX socket 短连接；
+			// 超大载荷（如大图片粘贴）或连接不可用时自动回落常规 RPC。
+			sentStream := false
+			if conn != nil {
+				if line, merr := json.Marshal(in); merr == nil && len(line) < 1<<20 {
+					line = append(line, '\n')
+					if _, werr := conn.Write(line); werr == nil {
+						sentStream = true
+					}
+				}
+			}
+			if !sentStream {
+				s.mu.Lock()
+				stillClosed := s.closed
+				s.mu.Unlock()
+				if stillClosed {
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = owner.baseClient().Call(ctx, "plugin.surfaceInput", map[string]any{
+					"pluginId": pid,
+					"input":    in,
+				}, nil)
+				cancel()
+			}
 		}
 	}()
 }
@@ -1152,22 +1198,58 @@ func (s *pluginSurfaceSession) classifyFoldFrame(w, h, prevW, prevH int) bool {
 	return s.foldInner
 }
 
-// pullFrame 仅在主线程调用，确保 CopyFromSHM 的双缓冲切换与 ui.Bitmap.Update / Paint 完全串行无竞态。
+// pullFrame 仅在主线程调用，确保 CopyFrameFromSHM 的双缓冲切换与 ui.Bitmap.Update / UpdateYUV / Paint 完全串行无竞态。
 func (s *pluginSurfaceSession) pullFrame() bool {
+	updated, _ := s.pullFrameEx()
+	return updated
+}
+
+func (s *pluginSurfaceSession) pullFrameEx() (updated bool, contested bool) {
 	if s == nil {
-		return false
+		return false, false
 	}
 	s.mu.Lock()
 	ring := s.ring
 	s.mu.Unlock()
 	if ring == nil {
-		return false
+		return false, false
 	}
-	img, meta, ok, err := s.buf.CopyFromSHM(ring)
-	if err != nil || !ok || img == nil {
-		return false
+	img, nv12, meta, ok, cont, err := s.buf.CopyFrameFromSHM(ring)
+	if err != nil || !ok {
+		return false, cont
+	}
+	if meta.Format == plugin.FrameFormatNV12 {
+		if nv12 == nil {
+			return false, false
+		}
+		if s.foldable {
+			img = nv12.ToRGBA(nil)
+		} else {
+			s.lastNV12 = nv12
+			s.lastFrame = nil
+			s.frameW = meta.Width
+			s.frameH = meta.Height
+			if s.bitmap == nil {
+				// mygo 无 NewBitmapYUV 构造函数，须先用 1×1 占位图初始化底层 scene.Image 再切换为 YUV Surface。
+				s.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+			}
+			s.bitmap.UpdateYUV(&ui.YUVImage{
+				Format:    ui.NV12,
+				Width:     nv12.Width,
+				Height:    nv12.Height,
+				Planes:    [3][]byte{nv12.YPlane(), nv12.UVPlane()},
+				Strides:   [3]int{nv12.YStride, nv12.UVStride},
+				Matrix:    ui.YUVMatrix(nv12.Matrix),
+				FullRange: nv12.FullRange,
+			})
+			return true, false
+		}
+	}
+	if img == nil {
+		return false, false
 	}
 	prevW, prevH := s.frameW, s.frameH
+	s.lastNV12 = nil
 	s.lastFrame = img
 	s.frameW = meta.Width
 	s.frameH = meta.Height
@@ -1237,7 +1319,7 @@ func (s *pluginSurfaceSession) pullFrame() bool {
 			}
 		}
 	}
-	return true
+	return true, false
 }
 
 func (s *pluginSurfaceSession) syncFoldCoverBitmap(img *image.RGBA) {
@@ -1404,31 +1486,49 @@ func (a *app) findPluginSurfaceBySessionID(sessionID string) *pluginSurfaceSessi
 	return nil
 }
 
-// onPluginSurfaceFrame 在 plugin.subscribe 读协程中被调用，将最新帧拉取与位图更新调度回主线程，
-// 首帧到位时触发保留式视图切换，后续高频帧仅局部重绘不重建控件树。
+// onPluginSurfaceFrame 在 plugin.subscribe 读协程中被调用，使用 atomic.Bool 合帧将最新帧拉取与位图更新调度回主线程，
+// 避免高频帧在主线程队列积压；若 Seqlock 争用耗尽则主动补排一次重试防静止丢末帧。
 func (a *app) onPluginSurfaceFrame(sig plugin.FrameSignal) {
 	owner := a.windowOwner()
 	target := owner.findPluginSurfaceBySessionID(sig.SessionID)
 	if target != nil {
-		t := target
-		owner.runOnMainQuiet(func() {
-			hadBitmap := t.bitmap != nil
-			prevW, prevH := t.frameW, t.frameH
-			if t.pullFrame() {
-				if t.frameW != prevW || t.frameH != prevH {
-					t.onFrameDimensionChanged(owner, prevW, prevH)
-				}
-				if t.detached() && (t.frameW != prevW || t.frameH != prevH || t.fittedFrameW != t.frameW || t.fittedFrameH != t.frameH) {
-					owner.fitPluginSurfaceWindow(t, false)
-				}
-				if !hadBitmap {
-					t.invalidate(owner)
-				} else {
-					t.repaint(owner)
-				}
-			}
-		})
+		target.scheduleFramePull(owner)
 	}
+}
+
+func (s *pluginSurfaceSession) scheduleFramePull(owner *app) {
+	if s == nil || owner == nil || !s.frameScheduled.CompareAndSwap(false, true) {
+		return
+	}
+	owner.runOnMainQuiet(func() {
+		// 无条件优先复位，避免关闭/早退分支卡死 frameScheduled 导致重连冻屏。
+		s.frameScheduled.Store(false)
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			return
+		}
+		hadBitmap := s.bitmap != nil
+		prevW, prevH := s.frameW, s.frameH
+		updated, contested := s.pullFrameEx()
+		if updated {
+			sizeChanged := s.frameW != prevW || s.frameH != prevH
+			if sizeChanged {
+				s.onFrameDimensionChanged(owner, prevW, prevH)
+			}
+			if s.detached() && (sizeChanged || s.fittedFrameW != s.frameW || s.fittedFrameH != s.frameH) {
+				owner.fitPluginSurfaceWindow(s, false)
+			}
+			if !hadBitmap {
+				s.invalidate(owner)
+			} else if s.foldable || sizeChanged {
+				s.repaint(owner)
+			}
+		} else if contested {
+			s.scheduleFramePull(owner)
+		}
+	})
 }
 
 func (a *app) onPluginSurfaceState(st plugin.SurfaceState) {
@@ -2153,6 +2253,7 @@ func (a *app) connectPluginSurface(ctx context.Context, sess *pluginSurfaceSessi
 		sess.sessionID = res.SessionID
 		sess.conn = conn
 		sess.ring = ring
+		sess.frameScheduled.Store(false)
 		sess.result = res
 		sess.loading = false
 		sess.err = ""
@@ -2421,6 +2522,8 @@ func (a *app) fitPluginSurfaceWindow(s *pluginSurfaceSession, forceResize bool) 
 	if (fw <= 0 || fh <= 0) && s.lastFrame != nil {
 		b := s.lastFrame.Bounds()
 		fw, fh = b.Dx(), b.Dy()
+	} else if (fw <= 0 || fh <= 0) && s.lastNV12 != nil {
+		fw, fh = s.lastNV12.Width, s.lastNV12.Height
 	}
 	if fw <= 0 || fh <= 0 {
 		return
@@ -3730,10 +3833,12 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 								})
 							})
 						case s.screenState == "locked":
+							// 锁屏后用纯黑遮罩盖住画布，避免残留锁屏前最后一帧画面。
 							ui.Column().Key("ov-locked").Style(
 								style.Position(style.Absolute),
 								style.Width(style.Fill),
 								style.Height(style.Fill),
+								style.Background(style.RGB(0, 0, 0)),
 								style.Align(style.Center),
 								style.Justify(style.Center),
 								style.Padding(cardPad),
@@ -4777,8 +4882,12 @@ func (a *app) showPluginCapturePreview(s *pluginSurfaceSession, capRes plugin.Ca
 			}
 		}
 	}
-	if thumb == nil && s.lastFrame != nil {
-		thumb = ui.NewBitmap(s.lastFrame)
+	if thumb == nil {
+		if s.lastFrame != nil {
+			thumb = ui.NewBitmap(s.lastFrame)
+		} else if s.lastNV12 != nil {
+			thumb = ui.NewBitmap(s.lastNV12.ToRGBA(nil))
+		}
 	}
 	s.preview = &pluginCapturePreview{
 		path:      capRes.Path,

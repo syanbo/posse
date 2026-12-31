@@ -16,9 +16,15 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
-	"golang.org/x/image/draw"
 
 	"posse/internal/devicemedia"
+	"posse/internal/plugin"
+)
+
+const (
+	cvPixFmtBGRA      = 0x42475241 // kCVPixelFormatType_32BGRA
+	cvPixFmtNV12Full  = 0x34323066 // kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ('420f')
+	cvPixFmtNV12Video = 0x34323076 // kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ('420v')
 )
 
 type cmioPropertyAddress struct {
@@ -42,8 +48,10 @@ type avCaptureAPI struct {
 	push    func() unsafe.Pointer
 	pop     func(unsafe.Pointer)
 	release func(uintptr)
+	cfEqual func(objc.ID, objc.ID) bool
 
 	cmioSetProp func(uint32, *cmioPropertyAddress, uint32, unsafe.Pointer, uint32, unsafe.Pointer) int32
+	primeDAL    func()
 
 	dispatchQueueCreate func(string, uintptr) uintptr
 	dispatchSyncF       func(uintptr, unsafe.Pointer, uintptr)
@@ -54,12 +62,24 @@ type avCaptureAPI struct {
 	bbGetDataLen  func(uintptr) int
 	bbCopyBytes   func(uintptr, int, int, *byte) int32
 
-	pbLock    func(uintptr, uint64) int32
-	pbUnlock  func(uintptr, uint64) int32
-	pbWidth   func(uintptr) int
-	pbHeight  func(uintptr) int
-	pbStride  func(uintptr) int
-	pbAddress func(uintptr) *byte
+	pbLock           func(uintptr, uint64) int32
+	pbUnlock         func(uintptr, uint64) int32
+	pbWidth          func(uintptr) int
+	pbHeight         func(uintptr) int
+	pbStride         func(uintptr) int
+	pbAddress        func(uintptr) *byte
+	pbPixelFormat    func(uintptr) uint32
+	pbPlaneCount     func(uintptr) int
+	pbWidthOfPlane   func(uintptr, int) int
+	pbHeightOfPlane  func(uintptr, int) int
+	pbStrideOfPlane  func(uintptr, int) int
+	pbAddressOfPlane func(uintptr, int) *byte
+	bufGetAttachment func(uintptr, objc.ID, uintptr) objc.ID
+
+	ycbcrMatrixKey  objc.ID
+	ycbcrMatrix601  objc.ID
+	ycbcrMatrix709  objc.ID
+	ycbcrMatrix2020 objc.ID
 
 	permute func(*vImagePlane, *vImagePlane, *[4]byte, uint32) int
 	scale   func(*vImagePlane, *vImagePlane, unsafe.Pointer, uint32) int
@@ -100,6 +120,7 @@ func loadAVCaptureAPI() (*avCaptureAPI, error) {
 		purego.RegisterLibFunc(&a.push, purego.RTLD_DEFAULT, "objc_autoreleasePoolPush")
 		purego.RegisterLibFunc(&a.pop, purego.RTLD_DEFAULT, "objc_autoreleasePoolPop")
 		purego.RegisterLibFunc(&a.release, libs["CoreFoundation"], "CFRelease")
+		purego.RegisterLibFunc(&a.cfEqual, libs["CoreFoundation"], "CFEqual")
 		purego.RegisterLibFunc(&a.cmioSetProp, libs["CoreMediaIO"], "CMIOObjectSetPropertyData")
 		purego.RegisterLibFunc(&a.dispatchQueueCreate, purego.RTLD_DEFAULT, "dispatch_queue_create")
 		purego.RegisterLibFunc(&a.dispatchSyncF, purego.RTLD_DEFAULT, "dispatch_sync_f")
@@ -116,6 +137,17 @@ func loadAVCaptureAPI() (*avCaptureAPI, error) {
 		purego.RegisterLibFunc(&a.pbHeight, libs["CoreVideo"], "CVPixelBufferGetHeight")
 		purego.RegisterLibFunc(&a.pbStride, libs["CoreVideo"], "CVPixelBufferGetBytesPerRow")
 		purego.RegisterLibFunc(&a.pbAddress, libs["CoreVideo"], "CVPixelBufferGetBaseAddress")
+		purego.RegisterLibFunc(&a.pbPixelFormat, libs["CoreVideo"], "CVPixelBufferGetPixelFormatType")
+		purego.RegisterLibFunc(&a.pbPlaneCount, libs["CoreVideo"], "CVPixelBufferGetPlaneCount")
+		purego.RegisterLibFunc(&a.pbWidthOfPlane, libs["CoreVideo"], "CVPixelBufferGetWidthOfPlane")
+		purego.RegisterLibFunc(&a.pbHeightOfPlane, libs["CoreVideo"], "CVPixelBufferGetHeightOfPlane")
+		purego.RegisterLibFunc(&a.pbStrideOfPlane, libs["CoreVideo"], "CVPixelBufferGetBytesPerRowOfPlane")
+		purego.RegisterLibFunc(&a.pbAddressOfPlane, libs["CoreVideo"], "CVPixelBufferGetBaseAddressOfPlane")
+		purego.RegisterLibFunc(&a.bufGetAttachment, libs["CoreVideo"], "CVBufferGetAttachment")
+		a.ycbcrMatrixKey, _ = a.symID(libs["CoreVideo"], "kCVImageBufferYCbCrMatrixKey")
+		a.ycbcrMatrix601, _ = a.symID(libs["CoreVideo"], "kCVImageBufferYCbCrMatrix_ITU_R_601_4")
+		a.ycbcrMatrix709, _ = a.symID(libs["CoreVideo"], "kCVImageBufferYCbCrMatrix_ITU_R_709_2")
+		a.ycbcrMatrix2020, _ = a.symID(libs["CoreVideo"], "kCVImageBufferYCbCrMatrix_ITU_R_2020")
 		purego.RegisterLibFunc(&a.permute, libs["Accelerate"], "vImagePermuteChannels_ARGB8888")
 		purego.RegisterLibFunc(&a.scale, libs["Accelerate"], "vImageScale_ARGB8888")
 
@@ -146,17 +178,28 @@ func loadAVCaptureAPI() (*avCaptureAPI, error) {
 			return
 		}
 		a.delegateCls = cls
+		a.primeDAL = func() {
+			a.withPool(func() {
+				_ = objcClass("AVCaptureDevice").Send(objc.RegisterName("devicesWithMediaType:"), nsStr("muxx"))
+			})
+		}
 		avAPIInst = a
 	})
 	return avAPIInst, avAPIErr
 }
 
-// ensureScreenCaptureEnabled 每次失败后允许重试，避免 CoreMediaIO 瞬态错误永久锁死进程内所有后续投屏。
+// ensureScreenCaptureEnabled 先完成 AVCaptureDALDevice 进程级设备列表初始化与 CMIO 变更监听注册，
+// 再开启 kCMIOHardwarePropertyAllowScreenCaptureDevices，避免 iOSScreenCaptureAssistant
+// 冷启动发布设备与 +[AVCaptureDALDevice _ensureDeviceList] 并发竞态导致永久漏注册；
+// 每次失败后允许重试，避免 CoreMediaIO 瞬态错误永久锁死进程内所有后续投屏。
 func (a *avCaptureAPI) ensureScreenCaptureEnabled() error {
 	a.cmioMu.Lock()
 	defer a.cmioMu.Unlock()
 	if a.cmioEnabled {
 		return nil
+	}
+	if a.primeDAL != nil {
+		a.primeDAL()
 	}
 	// CMIOHardware.h 定义 kCMIOHardwarePropertyAllowScreenCaptureDevices = 'yes ' (0x79657320)。
 	addr := cmioPropertyAddress{
@@ -221,6 +264,7 @@ type CaptureSession struct {
 	udid         string
 	maxLongSide  int
 	onFrame      func(img *image.RGBA, ptsUs int64)
+	onNV12Frame  func(w, h int, matrix plugin.YUVMatrix, fullRange bool, yPlane []byte, yStride int, uvPlane []byte, uvStride int, ptsUs int64)
 	audioAllowed bool
 
 	// sessionMu 串行化 AVCaptureSession 的音频热插拔与 Close 停流；锁序固定为 sessionMu -> audioMu。
@@ -259,17 +303,19 @@ func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, err
 	if err != nil {
 		return nil, err
 	}
-	if err := a.ensureScreenCaptureEnabled(); err != nil {
-		return nil, err
-	}
-
 	// 1. 仅对 .video（不可传 .muxed）查询/申请相机权限；TCC 弹窗由系统展示给用户，绝不绕过。
 	// 音频输出与麦克风权限延迟到 OpenAudioReader 按需触发，避免仅投屏看画面时亮起 macOS 麦克风橙色指示灯。
 	if err := ensureVideoPermission(ctx, a); err != nil {
 		return nil, err
 	}
 
-	// 2. 轮询等待 CoreMediaIO DAL（由主线程 M0 CFRunLoop 驱动）注册 USB iOS 屏幕采集设备。
+	// 2. 在权限通过后先预热 AVCaptureDALDevice 监听、再开启 CoreMediaIO iOS 屏幕采集开关，
+	// 避免冷启动 iOSScreenCaptureAssistant 发布设备与 _ensureDeviceList 并发竞态。
+	if err := a.ensureScreenCaptureEnabled(); err != nil {
+		return nil, err
+	}
+
+	// 3. 轮询等待 CoreMediaIO DAL（由主线程 M0 CFRunLoop 驱动）注册 USB iOS 屏幕采集设备。
 	// 返回的 dev 已由 discoverIOSMuxedDevice 显式 retain，须由后续装配段释放。
 	dev, err := discoverIOSMuxedDevice(ctx, a, opts.UDID, opts.DeviceName)
 	if err != nil {
@@ -337,8 +383,13 @@ func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, err
 			setupErr = kerr
 			return
 		}
+		// 调用方启用原生 NV12 时优先请求 420f/420v，免去 AVFoundation 转 BGRA 与 CPU 重排缩放；否则使用 32BGRA。
+		wantPixFmt := cvPixFmtBGRA
+		if opts.OnNV12Frame != nil {
+			wantPixFmt = pickCaptureNV12Format(videoOut)
+		}
 		vSettings := objcClass("NSMutableDictionary").Send(objc.RegisterName("dictionary"))
-		vSettings.Send(objc.RegisterName("setObject:forKey:"), nsInt(0x42475241), pixKey) // kCVPixelFormatType_32BGRA
+		vSettings.Send(objc.RegisterName("setObject:forKey:"), nsInt(wantPixFmt), pixKey)
 		videoOut.Send(objc.RegisterName("setVideoSettings:"), vSettings)
 		videoOut.Send(objc.RegisterName("setAlwaysDiscardsLateVideoFrames:"), true)
 		if !objc.Send[bool](session, objc.RegisterName("canAddOutput:"), videoOut) {
@@ -366,6 +417,7 @@ func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, err
 			udid:         opts.UDID,
 			maxLongSide:  opts.MaxLongSide,
 			onFrame:      opts.OnFrame,
+			onNV12Frame:  opts.OnNV12Frame,
 			audioAllowed: !opts.DisableAudio,
 			session:      session,
 			input:        input,
@@ -657,8 +709,61 @@ func (c *CaptureSession) handleSampleBuffer(output objc.ID, sampleBuf uintptr) {
 	}
 }
 
+func pickCaptureNV12Format(videoOut objc.ID) int {
+	if videoOut == 0 {
+		return cvPixFmtBGRA
+	}
+	arr := videoOut.Send(objc.RegisterName("availableVideoCVPixelFormatTypes"))
+	if arr == 0 {
+		return cvPixFmtNV12Full
+	}
+	cnt := objc.Send[int](arr, objc.RegisterName("count"))
+	hasVideo := false
+	for i := range cnt {
+		num := objc.Send[objc.ID](arr, objc.RegisterName("objectAtIndex:"), i)
+		if num == 0 {
+			continue
+		}
+		fmtVal := objc.Send[uint32](num, objc.RegisterName("unsignedIntValue"))
+		if fmtVal == cvPixFmtNV12Full {
+			return cvPixFmtNV12Full
+		}
+		if fmtVal == cvPixFmtNV12Video {
+			hasVideo = true
+		}
+	}
+	if hasVideo {
+		return cvPixFmtNV12Video
+	}
+	return cvPixFmtBGRA
+}
+
+func (a *avCaptureAPI) detectYUVMatrix(pb uintptr) plugin.YUVMatrix {
+	if a == nil || a.bufGetAttachment == nil || a.ycbcrMatrixKey == 0 {
+		return plugin.YUVMatrixBT709
+	}
+	att := a.bufGetAttachment(pb, a.ycbcrMatrixKey, 0)
+	if att == 0 {
+		return plugin.YUVMatrixBT709
+	}
+	match := func(target objc.ID) bool {
+		if target == 0 {
+			return false
+		}
+		return att == target || (a.cfEqual != nil && a.cfEqual(att, target))
+	}
+	switch {
+	case match(a.ycbcrMatrix601):
+		return plugin.YUVMatrixBT601
+	case match(a.ycbcrMatrix2020):
+		return plugin.YUVMatrixBT2020
+	default:
+		return plugin.YUVMatrixBT709
+	}
+}
+
 func (c *CaptureSession) handleVideoSample(sampleBuf uintptr, ptsUs int64) {
-	if c.onFrame == nil {
+	if c.onNV12Frame == nil && c.onFrame == nil {
 		return
 	}
 	pb := c.api.sbGetImageBuf(sampleBuf)
@@ -666,6 +771,31 @@ func (c *CaptureSession) handleVideoSample(sampleBuf uintptr, ptsUs int64) {
 		return
 	}
 	if rc := c.api.pbLock(pb, 1); rc != 0 { // kCVPixelBufferLock_ReadOnly = 1
+		return
+	}
+	if c.onNV12Frame != nil && c.api.pbPlaneCount(pb) >= 2 {
+		pixFmt := c.api.pbPixelFormat(pb)
+		if pixFmt == cvPixFmtNV12Full || pixFmt == cvPixFmtNV12Video {
+			w := c.api.pbWidthOfPlane(pb, 0)
+			h := c.api.pbHeightOfPlane(pb, 0)
+			yStride := c.api.pbStrideOfPlane(pb, 0)
+			yBase := c.api.pbAddressOfPlane(pb, 0)
+			uvH := c.api.pbHeightOfPlane(pb, 1)
+			uvStride := c.api.pbStrideOfPlane(pb, 1)
+			uvBase := c.api.pbAddressOfPlane(pb, 1)
+			if w > 0 && h > 0 && yStride >= w && yBase != nil && uvH > 0 && uvStride >= 2*((w+1)/2) && uvBase != nil {
+				matrix := c.api.detectYUVMatrix(pb)
+				fullRange := pixFmt == cvPixFmtNV12Full
+				ySlice := unsafe.Slice(yBase, yStride*h)
+				uvSlice := unsafe.Slice(uvBase, uvStride*uvH)
+				c.onNV12Frame(w, h, matrix, fullRange, ySlice, yStride, uvSlice, uvStride, ptsUs)
+				_ = c.api.pbUnlock(pb, 1)
+				return
+			}
+		}
+	}
+	if c.onFrame == nil {
+		_ = c.api.pbUnlock(pb, 1)
 		return
 	}
 	w := c.api.pbWidth(pb)
@@ -692,29 +822,30 @@ func (c *CaptureSession) handleVideoSample(sampleBuf uintptr, ptsUs int64) {
 		return
 	}
 
-	// 需要缩放时复用串行队列独占的 permuteBuf 承接全尺寸 RGBA，再由 Accelerate vImageScale_ARGB8888 硬件缩放。
-	fullSize := w * h * 4
-	if cap(c.permuteBuf) < fullSize {
-		c.permuteBuf = make([]byte, fullSize)
-	}
-	buf := c.permuteBuf[:fullSize]
-	src := vImagePlane{data: base, h: h, w: w, stride: stride}
-	mid := vImagePlane{data: &buf[0], h: h, w: w, stride: w * 4}
-	rc := c.api.permute(&src, &mid, &[4]byte{2, 1, 0, 3}, 0)
-	_ = c.api.pbUnlock(pb, 1)
-	if rc != 0 {
-		return
-	}
-
+	// 需要缩放时先直接在 BGRA 平面上缩放到目标尺寸，再对小图做通道重排（处理像素量减少 75%）。
 	tw, th := scaleToLongSide(w, h, c.maxLongSide)
+	scaledSize := tw * th * 4
+	if cap(c.permuteBuf) < scaledSize {
+		c.permuteBuf = make([]byte, scaledSize)
+	}
+	buf := c.permuteBuf[:scaledSize]
+	src := vImagePlane{data: base, h: h, w: w, stride: stride}
+	mid := vImagePlane{data: &buf[0], h: th, w: tw, stride: tw * 4}
+	scaleRC := c.api.scale(&src, &mid, nil, 0)
+	_ = c.api.pbUnlock(pb, 1)
+
 	scaled := image.NewRGBA(image.Rect(0, 0, tw, th))
-	dst := vImagePlane{data: &scaled.Pix[0], h: th, w: tw, stride: scaled.Stride}
-	scaleRC := c.api.scale(&mid, &dst, nil, 0)
-	runtime.KeepAlive(buf)
-	runtime.KeepAlive(scaled)
-	if scaleRC != 0 {
-		full := &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
-		draw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), full, full.Bounds(), draw.Src, nil)
+	if scaleRC == 0 {
+		dst := vImagePlane{data: &scaled.Pix[0], h: th, w: tw, stride: scaled.Stride}
+		rc := c.api.permute(&mid, &dst, &[4]byte{2, 1, 0, 3}, 0)
+		runtime.KeepAlive(buf)
+		runtime.KeepAlive(scaled)
+		if rc != 0 {
+			return
+		}
+	} else {
+		runtime.KeepAlive(buf)
+		return
 	}
 	c.onFrame(scaled, ptsUs)
 }

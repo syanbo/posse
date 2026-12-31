@@ -78,10 +78,10 @@ enum AlertHandler {
         return ["ok": true, "present": true, "tapped": labels[targetIdx], "buttons": labels]
     }
 
-    static func handlePerform(x: Double, y: Double, action: String, value: Double?, bundle: String?) -> [String: Any] {
+    static func handlePerform(x: Double, y: Double, action: String, value: Double?, bundle: String?, portraitW: Double = 0, portraitH: Double = 0, interfaceOrient: Int = UIInterfaceOrientation.portrait.rawValue) -> [String: Any] {
         let act = action.lowercased()
         if act == "toggle" {
-            return InputSynthesizer.tap(x: x, y: y, doubleTap: false)
+            return InputSynthesizer.tap(x: x, y: y, doubleTap: false, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient)
         }
         if act == "adjust" {
             guard let rawVal = value else {

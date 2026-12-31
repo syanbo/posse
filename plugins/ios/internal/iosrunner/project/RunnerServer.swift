@@ -4,6 +4,14 @@ import Network
 import Foundation
 
 final class PosseRunnerTest: XCTestCase {
+    private final class ConnState {
+        var idleTimer: DispatchSourceTimer?
+        func cancelTimer() {
+            idleTimer?.cancel()
+            idleTimer = nil
+        }
+    }
+
     private let stateLock = NSLock()
     private var shouldStop = false
     private var shuttingDown = false
@@ -11,13 +19,20 @@ final class PosseRunnerTest: XCTestCase {
     private var cancelEpoch: UInt64 = 0
     private var screenW: Double = 393
     private var screenH: Double = 852
+    private var portraitW: Double = 393
+    private var portraitH: Double = 852
     private var screenScale: Double = 3
     private var screenInitialized = false
-    private var lastScreenOrient: UIDeviceOrientation = .unknown
+    private var cachedInterfaceOrient: Int = UIInterfaceOrientation.portrait.rawValue
+    private var lastOrientCheckAt: CFAbsoluteTime = 0
+    private var activeConns: [ObjectIdentifier: (NWConnection, ConnState)] = [:]
 
     private let controlQueue = DispatchQueue(label: "app.posse.iosrunner.control", attributes: .concurrent)
     private let uiQueue = DispatchQueue(label: "app.posse.iosrunner.ui")
     private var expectedToken: String = ""
+
+    private static let idleConnTimeoutSec: Int = 90
+    private static let maxRequestBytes: Int = 2 * 1024 * 1024
 
     private func isStopped() -> Bool {
         stateLock.lock()
@@ -31,17 +46,45 @@ final class PosseRunnerTest: XCTestCase {
         return shuttingDown || shouldStop
     }
 
-    private func beginShutdown() {
+    private func beginShutdown(except keepConn: NWConnection) {
         stateLock.lock()
         shuttingDown = true
         cancelEpoch &+= 1
+        let keepID = ObjectIdentifier(keepConn)
+        var toCancel: [(NWConnection, ConnState)] = []
+        for (id, entry) in activeConns where id != keepID {
+            toCancel.append(entry)
+        }
         stateLock.unlock()
+        for (c, st) in toCancel {
+            st.cancelTimer()
+            c.cancel()
+        }
+    }
+
+    private func registerConn(_ conn: NWConnection, state: ConnState) {
+        stateLock.lock()
+        activeConns[ObjectIdentifier(conn)] = (conn, state)
+        stateLock.unlock()
+    }
+
+    private func unregisterConn(_ conn: NWConnection) {
+        stateLock.lock()
+        let entry = activeConns.removeValue(forKey: ObjectIdentifier(conn))
+        stateLock.unlock()
+        entry?.1.cancelTimer()
     }
 
     private func finishStop() {
         stateLock.lock()
         shouldStop = true
+        let remaining = Array(activeConns.values)
+        activeConns.removeAll()
         stateLock.unlock()
+        for (c, st) in remaining {
+            st.cancelTimer()
+            c.cancel()
+        }
     }
 
     private func bumpCancelEpoch() -> UInt64 {
@@ -99,31 +142,66 @@ final class PosseRunnerTest: XCTestCase {
                 h = Double(b.height)
             }
         }
-        let orient = XCUIDevice.shared.orientation
-        if (orient == .landscapeLeft || orient == .landscapeRight) && h > w {
-            swap(&w, &h)
-        } else if (orient == .portrait || orient == .portraitUpsideDown) && w > h {
-            swap(&w, &h)
-        }
         return (w, h, effScale)
     }
 
-    private func updateScreenInfo(w: Double, h: Double, scale: Double, orient: UIDeviceOrientation? = nil) {
-        stateLock.lock()
-        if w > 0 { screenW = w }
-        if h > 0 { screenH = h }
-        if scale > 0 { screenScale = scale }
-        if w > 0 && h > 0 { screenInitialized = true }
-        if let o = orient, o != .unknown && o != .faceUp && o != .faceDown {
-            lastScreenOrient = o
-        } else if w > 0 && h > 0 {
-            // /observe 回写 rootFrame 且轴向与已缓存朝向冲突时，重置 lastScreenOrient，
-            // 确保下次拿起进入明确朝向时必触发刷新。
-            let isLastPortrait = (lastScreenOrient == .portrait || lastScreenOrient == .portraitUpsideDown)
-            let isLastLandscape = (lastScreenOrient == .landscapeLeft || lastScreenOrient == .landscapeRight)
-            if (w > h && isLastPortrait) || (h > w && isLastLandscape) {
-                lastScreenOrient = .unknown
+    private static func deviceToInterfaceOrientation(_ o: UIDeviceOrientation) -> Int? {
+        switch o {
+        case .portrait: return UIInterfaceOrientation.portrait.rawValue
+        case .portraitUpsideDown: return UIInterfaceOrientation.portraitUpsideDown.rawValue
+        case .landscapeLeft: return UIInterfaceOrientation.landscapeRight.rawValue
+        case .landscapeRight: return UIInterfaceOrientation.landscapeLeft.rawValue
+        default: return nil
+        }
+    }
+
+    // 读取当前前景应用真实 UIInterfaceOrientation（仅在进入横屏或缓存过期时低频调用，避免每拍跨进程 XPC）。
+    private static func queryForegroundInterfaceOrientation(wantLandscape: Bool?) -> Int {
+        let targetBundle = AXSnapshot.activeForegroundBundleID()
+        let app = XCUIApplication(bundleIdentifier: targetBundle)
+        if app.responds(to: NSSelectorFromString("interfaceOrientation")) {
+            if let val = app.value(forKey: "interfaceOrientation") as? Int, val >= 1 && val <= 4 {
+                if let wantLand = wantLandscape {
+                    let isLand = (val == UIInterfaceOrientation.landscapeLeft.rawValue || val == UIInterfaceOrientation.landscapeRight.rawValue)
+                    if isLand == wantLand {
+                        return val
+                    }
+                } else {
+                    return val
+                }
             }
+        }
+        if let mapped = deviceToInterfaceOrientation(XCUIDevice.shared.orientation) {
+            if let wantLand = wantLandscape {
+                let isLand = (mapped == UIInterfaceOrientation.landscapeLeft.rawValue || mapped == UIInterfaceOrientation.landscapeRight.rawValue)
+                if isLand == wantLand {
+                    return mapped
+                }
+            } else {
+                return mapped
+            }
+        }
+        if wantLandscape == true {
+            return UIInterfaceOrientation.landscapeRight.rawValue
+        }
+        return UIInterfaceOrientation.portrait.rawValue
+    }
+
+    private func updateScreenInfo(w: Double, h: Double, scale: Double, interfaceOrient: Int? = nil) {
+        stateLock.lock()
+        if w > 0 && h > 0 {
+            screenW = w
+            screenH = h
+            portraitW = min(w, h)
+            portraitH = max(w, h)
+            screenInitialized = true
+        }
+        if scale > 0 {
+            screenScale = scale
+        }
+        if let io = interfaceOrient, io >= 1 && io <= 4 {
+            cachedInterfaceOrient = io
+            lastOrientCheckAt = CFAbsoluteTimeGetCurrent()
         }
         stateLock.unlock()
     }
@@ -131,22 +209,77 @@ final class PosseRunnerTest: XCTestCase {
     private func invalidateScreenInfo() {
         stateLock.lock()
         screenInitialized = false
-        lastScreenOrient = .unknown
+        lastOrientCheckAt = 0
         stateLock.unlock()
     }
 
-    // 仅在首次初始化或屏幕物理朝向真正改变时跨进程读取 SpringBoard frame，
-    // 消除每次 /tap /dragpath /observe 重复触发 SpringBoard IPC（单步省 ~150~300ms）。
-    private func refreshScreenInfoIfNeeded() {
-        let curOrient = XCUIDevice.shared.orientation
-        let isKnownAxis = (curOrient == .portrait || curOrient == .portraitUpsideDown || curOrient == .landscapeLeft || curOrient == .landscapeRight)
+    private func ensureInitialScreenInfo() {
         stateLock.lock()
-        let needRefresh = !screenInitialized || screenW <= 0 || screenH <= 0 || (isKnownAxis && curOrient != lastScreenOrient)
+        let needInit = !screenInitialized || portraitW <= 0 || portraitH <= 0
         stateLock.unlock()
-        if needRefresh {
+        if needInit {
             let (curW, curH, curScale) = Self.realLogicalScreenInfo()
-            updateScreenInfo(w: curW, h: curH, scale: curScale, orient: curOrient)
+            let orient = Self.deviceToInterfaceOrientation(XCUIDevice.shared.orientation) ?? UIInterfaceOrientation.portrait.rawValue
+            updateScreenInfo(w: curW, h: curH, scale: curScale, interfaceOrient: orient)
         }
+    }
+
+    // 依据投屏端传入的实时画面逻辑宽高（或缓存状态）确定硬件竖屏尺寸与当前界面朝向，
+    // 稳态竖屏/横屏点击均 0 次跨进程 XPC，彻底消除每拍 2 次 XCUIDevice.shared.orientation 阻塞。
+    private func resolveTouchGeometry(hintW: Double?, hintH: Double?) -> (portraitW: Double, portraitH: Double, interfaceOrient: Int) {
+        ensureInitialScreenInfo()
+        let now = CFAbsoluteTimeGetCurrent()
+
+        stateLock.lock()
+        let pw = portraitW
+        let ph = portraitH
+        let cachedIO = cachedInterfaceOrient
+        let lastAt = lastOrientCheckAt
+        stateLock.unlock()
+
+        if let hw = hintW, let hh = hintH, hw > 0, hh > 0 {
+            let wantLandscape = hw > hh
+            if !wantLandscape {
+                // 竖屏画面：iPhone 直接返回 portrait（若 iPad 已缓存 portraitUpsideDown 则保留），免疫侧握竖屏 App。
+                let io = (UIDevice.current.userInterfaceIdiom == .pad && cachedIO == UIInterfaceOrientation.portraitUpsideDown.rawValue)
+                    ? cachedIO
+                    : UIInterfaceOrientation.portrait.rawValue
+                if io != cachedIO {
+                    stateLock.lock()
+                    cachedInterfaceOrient = io
+                    screenW = pw
+                    screenH = ph
+                    stateLock.unlock()
+                }
+                return (pw, ph, io)
+            }
+            let cachedIsLandscape = (cachedIO == UIInterfaceOrientation.landscapeLeft.rawValue || cachedIO == UIInterfaceOrientation.landscapeRight.rawValue)
+            if cachedIsLandscape && (now - lastAt) < 2.0 {
+                return (pw, ph, cachedIO)
+            }
+            let freshIO = Self.queryForegroundInterfaceOrientation(wantLandscape: true)
+            stateLock.lock()
+            cachedInterfaceOrient = freshIO
+            lastOrientCheckAt = now
+            screenW = ph
+            screenH = pw
+            stateLock.unlock()
+            return (pw, ph, freshIO)
+        }
+
+        // 未提供画面尺寸（如 CLI 独立指令）：仅在缓存超过 1.5s 时低频刷新一次朝向。
+        if (now - lastAt) >= 1.5 {
+            let freshIO = Self.queryForegroundInterfaceOrientation(wantLandscape: nil)
+            let isLand = (freshIO == UIInterfaceOrientation.landscapeLeft.rawValue || freshIO == UIInterfaceOrientation.landscapeRight.rawValue)
+            stateLock.lock()
+            cachedInterfaceOrient = freshIO
+            lastOrientCheckAt = now
+            screenW = isLand ? ph : pw
+            screenH = isLand ? pw : ph
+            stateLock.unlock()
+            return (pw, ph, freshIO)
+        }
+        return (pw, ph, cachedIO)
     }
 
     override func setUpWithError() throws {
@@ -158,7 +291,7 @@ final class PosseRunnerTest: XCTestCase {
         expectedToken = env["POSSE_RUNNER_TOKEN"] ?? ""
         let requestedPort = UInt16(env["POSSE_RUNNER_PORT"] ?? "0") ?? 0
 
-        refreshScreenInfoIfNeeded()
+        ensureInitialScreenInfo()
 
         // 在主线程读取初始受保护数据状态并监听通知，避免后台 controlQueue 访问 @MainActor UIApplication.shared。
         setProtectedDataAvailable(UIApplication.shared.isProtectedDataAvailable)
@@ -175,6 +308,10 @@ final class PosseRunnerTest: XCTestCase {
         }
 
         let params = NWParameters.tcp
+        if let tcpOpts = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
+            // 长连接交互小包禁用 Nagle，避免与 Delayed ACK 叠加触发 40ms 延迟毛刺。
+            tcpOpts.noDelay = true
+        }
         let nwPort: NWEndpoint.Port = requestedPort > 0 ? (NWEndpoint.Port(rawValue: requestedPort) ?? .any) : .any
         params.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host("127.0.0.1"),
@@ -202,15 +339,110 @@ final class PosseRunnerTest: XCTestCase {
     }
 
     private func handleConnection(_ conn: NWConnection) {
+        let st = ConnState()
+        registerConn(conn, state: st)
+        conn.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                self?.unregisterConn(conn)
+            default:
+                break
+            }
+        }
         conn.start(queue: controlQueue)
-        readHTTPRequest(conn: conn, buffer: Data())
+        armIdleTimer(conn: conn, state: st)
+        processOrReceive(conn: conn, state: st, buffer: Data())
     }
 
-    private func readHTTPRequest(conn: NWConnection, buffer: Data) {
-        let maxRequestBytes = 2 * 1024 * 1024
+    private func armIdleTimer(conn: NWConnection, state: ConnState) {
+        state.cancelTimer()
+        let t = DispatchSource.makeTimerSource(queue: controlQueue)
+        t.schedule(deadline: .now() + .seconds(Self.idleConnTimeoutSec))
+        t.setEventHandler { [weak self, weak conn] in
+            guard let conn = conn else { return }
+            self?.unregisterConn(conn)
+            conn.cancel()
+        }
+        state.idleTimer = t
+        t.resume()
+    }
+
+    // 先检查已有 buffer（含 Keep-Alive leftover）是否已构成完整请求，仅在字节不足时才调用 conn.receive，防止粘包死锁。
+    private func processOrReceive(conn: NWConnection, state: ConnState, buffer: Data) {
+        if buffer.count > Self.maxRequestBytes {
+            state.cancelTimer()
+            sendJSON(conn, state: state, status: 413, obj: ["ok": false, "error": "request too large"], keepAlive: false, leftover: Data())
+            return
+        }
+        let sep = Data("\r\n\r\n".utf8)
+        if let headerRange = buffer.range(of: sep) {
+            let headerData = buffer[..<headerRange.lowerBound]
+            let bodyStart = headerRange.upperBound
+            guard let headerText = String(data: headerData, encoding: .utf8) else {
+                state.cancelTimer()
+                conn.cancel()
+                return
+            }
+            let lines = headerText.components(separatedBy: "\r\n")
+            guard let reqLine = lines.first else {
+                state.cancelTimer()
+                conn.cancel()
+                return
+            }
+            let reqParts = reqLine.split(separator: " ")
+            let isHTTP10 = reqParts.count >= 3 && reqParts[2].uppercased().hasPrefix("HTTP/1.0")
+            var keepAlive = !isHTTP10
+            var contentLength = 0
+            var hasTransferEncoding = false
+            for line in lines.dropFirst() {
+                if let idx = line.firstIndex(of: ":") {
+                    let k = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
+                    let v = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
+                    if k == "content-length" {
+                        guard let parsed = Int(v), parsed >= 0 else {
+                            state.cancelTimer()
+                            sendJSON(conn, state: state, status: 400, obj: ["ok": false, "error": "invalid content-length"], keepAlive: false, leftover: Data())
+                            return
+                        }
+                        contentLength = parsed
+                    } else if k == "transfer-encoding" {
+                        hasTransferEncoding = true
+                    } else if k == "connection" {
+                        let lowV = v.lowercased()
+                        if lowV.contains("close") {
+                            keepAlive = false
+                        } else if lowV.contains("keep-alive") {
+                            keepAlive = true
+                        }
+                    }
+                }
+            }
+            if hasTransferEncoding {
+                state.cancelTimer()
+                sendJSON(conn, state: state, status: 400, obj: ["ok": false, "error": "transfer-encoding not supported"], keepAlive: false, leftover: Data())
+                return
+            }
+            if bodyStart + contentLength > Self.maxRequestBytes {
+                state.cancelTimer()
+                sendJSON(conn, state: state, status: 413, obj: ["ok": false, "error": "request too large"], keepAlive: false, leftover: Data())
+                return
+            }
+            let haveBody = buffer.count - bodyStart
+            if haveBody >= contentLength {
+                let bodyEnd = bodyStart + contentLength
+                let bodyData = Data(buffer[bodyStart..<bodyEnd])
+                let leftover = bodyEnd < buffer.count ? Data(buffer[bodyEnd...]) : Data()
+                // 完整请求已解析，立即摘除空闲定时器避免慢 /observe 或长按被超时误杀。
+                state.cancelTimer()
+                dispatchHTTPRequest(conn: conn, state: state, headerLines: lines, bodyData: bodyData, keepAlive: keepAlive, leftover: leftover)
+                return
+            }
+        }
+
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, err in
             guard let self = self else { conn.cancel(); return }
             if err != nil {
+                state.cancelTimer()
                 conn.cancel()
                 return
             }
@@ -218,65 +450,52 @@ final class PosseRunnerTest: XCTestCase {
             if let chunk = data, !chunk.isEmpty {
                 acc.append(chunk)
             }
-            if acc.count > maxRequestBytes {
-                self.sendJSON(conn, status: 413, obj: ["ok": false, "error": "request too large"])
-                return
-            }
-            let sep = Data("\r\n\r\n".utf8)
-            if let headerRange = acc.range(of: sep) {
-                let headerData = acc[..<headerRange.lowerBound]
-                let bodyStart = headerRange.upperBound
-                guard let headerText = String(data: headerData, encoding: .utf8) else {
-                    conn.cancel()
-                    return
-                }
-                let lines = headerText.components(separatedBy: "\r\n")
-                var contentLength = 0
-                for line in lines.dropFirst() {
-                    if let idx = line.firstIndex(of: ":") {
-                        let k = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
-                        if k == "content-length" {
-                            let v = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
-                            guard let parsed = Int(v), parsed >= 0 else {
-                                self.sendJSON(conn, status: 400, obj: ["ok": false, "error": "invalid content-length"])
-                                return
-                            }
-                            contentLength = parsed
-                        }
-                    }
-                }
-                if bodyStart + contentLength > maxRequestBytes {
-                    self.sendJSON(conn, status: 413, obj: ["ok": false, "error": "request too large"])
-                    return
-                }
-                let haveBody = acc.count - bodyStart
-                if haveBody >= contentLength {
-                    let bodyData = Data(acc[bodyStart..<(bodyStart + contentLength)])
-                    self.dispatchHTTPRequest(conn: conn, headerLines: lines, bodyData: bodyData)
-                    return
-                }
-                // 客户端在写完 Content-Length 之前断开连接（半包），直接丢弃绝不执行残缺请求。
-                if isComplete {
-                    conn.cancel()
-                    return
-                }
-            }
-            if isComplete {
+            if acc.isEmpty && isComplete {
+                // 客户端正常关闭空闲长连接。
+                state.cancelTimer()
                 conn.cancel()
                 return
             }
-            self.readHTTPRequest(conn: conn, buffer: acc)
+            if isComplete {
+                // 收到 EOF 时尝试处理已收齐的最后一条请求，若不完整则丢弃半包。
+                let sep = Data("\r\n\r\n".utf8)
+                if let headerRange = acc.range(of: sep) {
+                    let bodyStart = headerRange.upperBound
+                    if let headerText = String(data: acc[..<headerRange.lowerBound], encoding: .utf8) {
+                        let lines = headerText.components(separatedBy: "\r\n")
+                        var contentLength = 0
+                        for line in lines.dropFirst() {
+                            if let idx = line.firstIndex(of: ":") {
+                                let k = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
+                                if k == "content-length", let parsed = Int(line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)), parsed >= 0 {
+                                    contentLength = parsed
+                                }
+                            }
+                        }
+                        if acc.count - bodyStart >= contentLength {
+                            let bodyData = Data(acc[bodyStart..<(bodyStart + contentLength)])
+                            state.cancelTimer()
+                            self.dispatchHTTPRequest(conn: conn, state: state, headerLines: lines, bodyData: bodyData, keepAlive: false, leftover: Data())
+                            return
+                        }
+                    }
+                }
+                state.cancelTimer()
+                conn.cancel()
+                return
+            }
+            self.processOrReceive(conn: conn, state: state, buffer: acc)
         }
     }
 
-    private func dispatchHTTPRequest(conn: NWConnection, headerLines: [String], bodyData: Data) {
+    private func dispatchHTTPRequest(conn: NWConnection, state: ConnState, headerLines: [String], bodyData: Data, keepAlive: Bool, leftover: Data) {
         guard let reqLine = headerLines.first else { conn.cancel(); return }
         let parts = reqLine.split(separator: " ")
         guard parts.count >= 2 else { conn.cancel(); return }
         let method = String(parts[0])
         let target = String(parts[1])
 
-        // 严格 fail-closed 常量时间校验 X-Posse-Token（未注入 Token 时一律拒绝）。
+        // 严格 fail-closed 常量时间校验 X-Posse-Token（未注入 Token 时一律拒绝且关闭连接）。
         var gotToken = ""
         for line in headerLines.dropFirst() {
             if let idx = line.firstIndex(of: ":") {
@@ -287,7 +506,7 @@ final class PosseRunnerTest: XCTestCase {
             }
         }
         if expectedToken.isEmpty || !constTimeEqual(gotToken, expectedToken) {
-            sendJSON(conn, status: 401, obj: ["ok": false, "error": "unauthorized"])
+            sendJSON(conn, state: state, status: 401, obj: ["ok": false, "error": "unauthorized"], keepAlive: false, leftover: Data())
             return
         }
 
@@ -300,24 +519,24 @@ final class PosseRunnerTest: XCTestCase {
         switch (method, path) {
         case ("GET", "/status"):
             let sc = cachedScreenInfo()
-            sendJSON(conn, status: 200, obj: [
+            sendJSON(conn, state: state, status: 200, obj: [
                 "ok": true,
                 "ready": !isShuttingDown(),
                 "pid": ProcessInfo.processInfo.processIdentifier,
                 "cancelEpoch": currentCancelEpoch(),
                 "screen": ["w": sc.w, "h": sc.h, "scale": sc.scale]
-            ])
+            ], keepAlive: keepAlive && !isShuttingDown(), leftover: leftover)
             return
         case ("GET", "/locked"):
-            sendJSON(conn, status: 200, obj: ["ok": true, "locked": !isProtectedDataAvailable()])
+            sendJSON(conn, state: state, status: 200, obj: ["ok": true, "locked": !isProtectedDataAvailable()], keepAlive: keepAlive && !isShuttingDown(), leftover: leftover)
             return
         case ("POST", "/cancel"):
             let epoch = bumpCancelEpoch()
-            sendJSON(conn, status: 200, obj: ["ok": true, "cancelEpoch": epoch])
+            sendJSON(conn, state: state, status: 200, obj: ["ok": true, "cancelEpoch": epoch], keepAlive: keepAlive && !isShuttingDown(), leftover: leftover)
             return
         case ("POST", "/shutdown"):
-            beginShutdown()
-            sendJSON(conn, status: 200, obj: ["ok": true, "shuttingDown": true])
+            beginShutdown(except: conn)
+            sendJSON(conn, state: state, status: 200, obj: ["ok": true, "shuttingDown": true], keepAlive: false, leftover: Data())
             // 等串行 uiQueue 排空正在执行项后再结束主线程 RunLoop，避免 DispatchQueue.main.sync 竞态挂死。
             uiQueue.async { [weak self] in
                 self?.finishStop()
@@ -337,21 +556,23 @@ final class PosseRunnerTest: XCTestCase {
         uiQueue.async { [weak self] in
             guard let self = self else { conn.cancel(); return }
             if self.isShuttingDown() || self.currentCancelEpoch() != reqEpoch {
-                self.sendJSON(conn, status: 409, obj: [
+                self.sendJSON(conn, state: state, status: 409, obj: [
                     "ok": false,
                     "canceled": true,
                     "error": "action canceled by user takeover"
-                ])
+                ], keepAlive: keepAlive && !self.isShuttingDown(), leftover: leftover)
                 return
             }
 
             var status = 200
             var result: [String: Any] = ["ok": false, "error": "not found"]
-            DispatchQueue.main.sync {
-                self.refreshScreenInfoIfNeeded()
+            let hintW = Self.num(jsonBody["screenW"])
+            let hintH = Self.num(jsonBody["screenH"])
 
+            DispatchQueue.main.sync {
                 switch (method, path) {
                 case ("GET", "/observe"):
+                    self.ensureInitialScreenInfo()
                     let bundle = queryParams["bundle"]
                     let maxDepth = Int(queryParams["maxDepth"] ?? "") ?? 24
                     let maxNodes = Int(queryParams["maxNodes"] ?? "") ?? 400
@@ -370,7 +591,8 @@ final class PosseRunnerTest: XCTestCase {
                         return
                     }
                     let isDouble = (jsonBody["double"] as? Bool) ?? false
-                    result = InputSynthesizer.tap(x: x, y: y, doubleTap: isDouble)
+                    let g = self.resolveTouchGeometry(hintW: hintW, hintH: hintH)
+                    result = InputSynthesizer.tap(x: x, y: y, doubleTap: isDouble, portraitW: g.portraitW, portraitH: g.portraitH, interfaceOrient: g.interfaceOrient)
 
                 case ("POST", "/press"):
                     guard let x = Self.num(jsonBody["x"]), let y = Self.num(jsonBody["y"]) else {
@@ -379,7 +601,8 @@ final class PosseRunnerTest: XCTestCase {
                         return
                     }
                     let durationMs = Self.intNum(jsonBody["durationMs"]) ?? 650
-                    result = InputSynthesizer.press(x: x, y: y, durationMs: durationMs)
+                    let g = self.resolveTouchGeometry(hintW: hintW, hintH: hintH)
+                    result = InputSynthesizer.press(x: x, y: y, durationMs: durationMs, portraitW: g.portraitW, portraitH: g.portraitH, interfaceOrient: g.interfaceOrient)
 
                 case ("POST", "/swipe"):
                     guard let x1 = Self.num(jsonBody["x1"]), let y1 = Self.num(jsonBody["y1"]),
@@ -389,7 +612,8 @@ final class PosseRunnerTest: XCTestCase {
                         return
                     }
                     let durationMs = Self.intNum(jsonBody["durationMs"]) ?? 300
-                    result = InputSynthesizer.swipe(x1: x1, y1: y1, x2: x2, y2: y2, durationMs: durationMs)
+                    let g = self.resolveTouchGeometry(hintW: hintW, hintH: hintH)
+                    result = InputSynthesizer.swipe(x1: x1, y1: y1, x2: x2, y2: y2, durationMs: durationMs, portraitW: g.portraitW, portraitH: g.portraitH, interfaceOrient: g.interfaceOrient)
 
                 case ("POST", "/dragpath"):
                     guard let rawPts = jsonBody["points"] as? [[String: Any]], rawPts.count >= 2 else {
@@ -408,7 +632,8 @@ final class PosseRunnerTest: XCTestCase {
                         result = ["ok": false, "error": "invalid dragpath points"]
                         return
                     }
-                    result = InputSynthesizer.dragPath(points: pts)
+                    let g = self.resolveTouchGeometry(hintW: hintW, hintH: hintH)
+                    result = InputSynthesizer.dragPath(points: pts, portraitW: g.portraitW, portraitH: g.portraitH, interfaceOrient: g.interfaceOrient)
 
                 case ("POST", "/pinch"):
                     guard let cx = Self.num(jsonBody["cx"]), let cy = Self.num(jsonBody["cy"]),
@@ -418,7 +643,8 @@ final class PosseRunnerTest: XCTestCase {
                         return
                     }
                     let durationMs = Self.intNum(jsonBody["durationMs"]) ?? 300
-                    result = InputSynthesizer.pinch(cx: cx, cy: cy, scale: scale, durationMs: durationMs)
+                    let g = self.resolveTouchGeometry(hintW: hintW, hintH: hintH)
+                    result = InputSynthesizer.pinch(cx: cx, cy: cy, scale: scale, durationMs: durationMs, portraitW: g.portraitW, portraitH: g.portraitH, interfaceOrient: g.interfaceOrient)
 
                 case ("POST", "/type"):
                     guard let text = jsonBody["text"] as? String else {
@@ -426,12 +652,18 @@ final class PosseRunnerTest: XCTestCase {
                         result = ["ok": false, "error": "text is required"]
                         return
                     }
+                    let fast = (jsonBody["fast"] as? Bool) ?? false
                     let clear = (jsonBody["clear"] as? Bool) ?? false
                     let enter = (jsonBody["enter"] as? Bool) ?? false
                     let x = Self.num(jsonBody["x"])
                     let y = Self.num(jsonBody["y"])
                     let bundle = jsonBody["bundle"] as? String
-                    result = InputSynthesizer.typeText(text: text, x: x, y: y, clear: clear, enter: enter, bundle: bundle)
+                    let g = self.resolveTouchGeometry(hintW: hintW, hintH: hintH)
+                    if fast && !clear && !enter && x == nil && y == nil && (bundle == nil || bundle!.isEmpty) {
+                        result = InputSynthesizer.typeTextFast(text: text, interfaceOrient: g.interfaceOrient)
+                    } else {
+                        result = InputSynthesizer.typeText(text: text, x: x, y: y, clear: clear, enter: enter, bundle: bundle, portraitW: g.portraitW, portraitH: g.portraitH, interfaceOrient: g.interfaceOrient)
+                    }
 
                 case ("POST", "/key"):
                     guard let key = jsonBody["key"] as? String, !key.isEmpty else {
@@ -439,9 +671,15 @@ final class PosseRunnerTest: XCTestCase {
                         result = ["ok": false, "error": "key is required"]
                         return
                     }
+                    let fast = (jsonBody["fast"] as? Bool) ?? false
                     let bundle = jsonBody["bundle"] as? String
                     let mods = jsonBody["mods"] as? [String] ?? []
-                    result = InputSynthesizer.pressKey(key: key, bundle: bundle, mods: mods)
+                    if fast && (bundle == nil || bundle!.isEmpty) {
+                        let g = self.resolveTouchGeometry(hintW: hintW, hintH: hintH)
+                        result = InputSynthesizer.pressKeyFast(key: key, mods: mods, interfaceOrient: g.interfaceOrient)
+                    } else {
+                        result = InputSynthesizer.pressKey(key: key, bundle: bundle, mods: mods)
+                    }
                     if key.lowercased() == "home" {
                         self.invalidateScreenInfo()
                     }
@@ -470,14 +708,16 @@ final class PosseRunnerTest: XCTestCase {
                     let action = (jsonBody["action"] as? String) ?? "toggle"
                     let value = Self.num(jsonBody["value"])
                     let bundle = jsonBody["bundle"] as? String
-                    result = AlertHandler.handlePerform(x: x, y: y, action: action, value: value, bundle: bundle)
+                    let geom = self.resolveTouchGeometry(hintW: Self.num(jsonBody["screenW"]), hintH: Self.num(jsonBody["screenH"]))
+                    result = AlertHandler.handlePerform(x: x, y: y, action: action, value: value, bundle: bundle, portraitW: geom.portraitW, portraitH: geom.portraitH, interfaceOrient: geom.interfaceOrient)
 
                 default:
                     status = 404
                     result = ["ok": false, "error": "not found"]
                 }
             }
-            self.sendJSON(conn, status: status, obj: result)
+            let canKeep = keepAlive && !self.isShuttingDown() && status != 400 && status != 401 && status != 413
+            self.sendJSON(conn, state: state, status: status, obj: result, keepAlive: canKeep, leftover: canKeep ? leftover : Data())
         }
     }
 
@@ -515,7 +755,7 @@ final class PosseRunnerTest: XCTestCase {
         return diff == 0
     }
 
-    private func sendJSON(_ conn: NWConnection, status: Int, obj: [String: Any]) {
+    private func sendJSON(_ conn: NWConnection, state: ConnState, status: Int, obj: [String: Any], keepAlive: Bool, leftover: Data) {
         let body = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
         let reason: String
         switch status {
@@ -527,11 +767,18 @@ final class PosseRunnerTest: XCTestCase {
         case 413: reason = "Payload Too Large"
         default: reason = "Error"
         }
-        let hdr = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        let connHdr = keepAlive ? "keep-alive" : "close"
+        let hdr = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: \(connHdr)\r\n\r\n"
         var resp = Data(hdr.utf8)
         resp.append(body)
-        conn.send(content: resp, completion: .contentProcessed { _ in
-            conn.cancel()
+        conn.send(content: resp, completion: .contentProcessed { [weak self] sendErr in
+            guard let self = self, sendErr == nil, keepAlive, !self.isShuttingDown() else {
+                state.cancelTimer()
+                conn.cancel()
+                return
+            }
+            self.armIdleTimer(conn: conn, state: state)
+            self.processOrReceive(conn: conn, state: state, buffer: leftover)
         })
     }
 }

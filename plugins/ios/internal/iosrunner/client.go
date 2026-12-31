@@ -14,33 +14,129 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"posse/internal/deviceui"
 	"posse/plugins/ios/internal/iosdevice"
 )
 
-// Client 通过 usbmuxd USB 隧道与运行在真机 127.0.0.1:<port> 的 PosseIOSRunner HTTP 服务通信。
-type Client struct {
-	udid  string
-	port  uint16
-	token string
-	http  *http.Client
+type ctxKeyDesktopInput struct{}
+type ctxKeyScreenHint struct{}
+
+type screenHint struct {
+	w float64
+	h float64
 }
 
-// NewClient 创建指向目标真机本地端口的 Runner 客户端。
-func NewClient(udid string, port uint16, token string) *Client {
-	tr := &http.Transport{
-		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return iosdevice.ConnectUSBPort(ctx, udid, port)
-		},
+// WithDesktopInput 标记当前请求来自桌面投屏交互，不计入外部 CLI 在途任务计数。
+func WithDesktopInput(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxKeyDesktopInput{}, true)
+}
+
+// WithScreenHint 附带当前投屏画布实测逻辑宽高，供 RunnerServer 免 XPC 判定横竖屏轴向。
+func WithScreenHint(ctx context.Context, w, h float64) context.Context {
+	if w <= 0 || h <= 0 {
+		return ctx
 	}
-	return &Client{
+	return context.WithValue(ctx, ctxKeyScreenHint{}, screenHint{w: w, h: h})
+}
+
+func isDesktopInputCtx(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(ctxKeyDesktopInput{}).(bool)
+	return v
+}
+
+func screenHintFromCtx(ctx context.Context) (float64, float64, bool) {
+	if ctx == nil {
+		return 0, 0, false
+	}
+	h, ok := ctx.Value(ctxKeyScreenHint{}).(screenHint)
+	if !ok || h.w <= 0 || h.h <= 0 {
+		return 0, 0, false
+	}
+	return h.w, h.h, true
+}
+
+// Client 通过 usbmuxd USB 隧道与运行在真机 127.0.0.1:<port> 的 PosseIOSRunner HTTP 服务通信。
+type Client struct {
+	udid            string
+	port            uint16
+	token           string
+	http            *http.Client
+	tr              *http.Transport
+	muxDeviceID     atomic.Int32
+	cliInFlight     atomic.Int32
+	dirtyAfterAbort atomic.Bool
+}
+
+// NewClient 创建指向目标真机本地端口的 Runner 客户端（启用 HTTP/1.1 Keep-Alive 长连接复用与实例级 DeviceID 缓存）。
+func NewClient(udid string, port uint16, token string) *Client {
+	c := &Client{
 		udid:  udid,
 		port:  port,
 		token: token,
-		http:  &http.Client{Transport: tr},
+	}
+	tr := &http.Transport{
+		MaxIdleConns:        6,
+		MaxIdleConnsPerHost: 6,
+		IdleConnTimeout:     30 * time.Second,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return c.dialRunner(ctx)
+		},
+	}
+	c.tr = tr
+	c.http = &http.Client{Transport: tr}
+	return c
+}
+
+func (c *Client) dialRunner(ctx context.Context) (net.Conn, error) {
+	if cachedID := int(c.muxDeviceID.Load()); cachedID > 0 {
+		conn, err := iosdevice.ConnectMuxDeviceID(ctx, cachedID, c.port)
+		if err == nil {
+			return wrapPeekableConn(conn), nil
+		}
+		c.muxDeviceID.Store(0)
+	}
+	dev, err := iosdevice.ResolveMuxDevice(ctx, c.udid)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := iosdevice.ConnectMuxDeviceID(ctx, dev.DeviceID, c.port)
+	if err != nil {
+		return nil, err
+	}
+	c.muxDeviceID.Store(int32(dev.DeviceID))
+	return wrapPeekableConn(conn), nil
+}
+
+// NeedPreemptCancel 判断当前是否需要向 Runner 发送一次 /cancel 抢占外部 CLI/Agent 在途或已被中止的远端任务。
+func (c *Client) NeedPreemptCancel() bool {
+	if c == nil {
+		return false
+	}
+	return c.cliInFlight.Load() > 0 || c.dirtyAfterAbort.Swap(false)
+}
+
+// MarkPreemptDirty 标记远端可能残留未完成的外部任务（如开启 Manual Hold 接管时触发）。
+func (c *Client) MarkPreemptDirty() {
+	if c != nil {
+		c.dirtyAfterAbort.Store(true)
+	}
+}
+
+func isRunnerUIQueuePath(path string) bool {
+	if idx := strings.IndexByte(path, '?'); idx >= 0 {
+		path = path[:idx]
+	}
+	switch path {
+	case "/status", "/locked", "/cancel", "/shutdown":
+		return false
+	default:
+		return true
 	}
 }
 
@@ -128,32 +224,67 @@ type TypeResponse struct {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, out any) error {
-	var bodyReader io.Reader
+	trackCLI := isRunnerUIQueuePath(path) && !isDesktopInputCtx(ctx)
+	gotServerResp := false
+	if trackCLI {
+		c.cliInFlight.Add(1)
+		defer func() {
+			c.cliInFlight.Add(-1)
+			// 若 CLI 请求未拿到服务端 HTTP 响应即因 reclaim/取消/超时退出，远端 uiQueue 仍可能留有排队任务。
+			if !gotServerResp {
+				c.dirtyAfterAbort.Store(true)
+			}
+		}()
+	}
+
+	var payload []byte
 	if reqBody != nil {
 		b, err := json.Marshal(reqBody)
 		if err != nil {
 			return err
 		}
-		bodyReader = bytes.NewReader(b)
+		payload = b
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1"+path, bodyReader)
-	if err != nil {
+
+	var resp *http.Response
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		var bodyReader io.Reader
+		if payload != nil {
+			bodyReader = bytes.NewReader(payload)
+		}
+		req, rerr := http.NewRequestWithContext(ctx, method, "http://127.0.0.1"+path, bodyReader)
+		if rerr != nil {
+			return rerr
+		}
+		if c.token != "" {
+			req.Header.Set("X-Posse-Token", c.token)
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err = c.http.Do(req)
+		if err == nil {
+			break
+		}
+		// 仅当写前 MSG_PEEK 探活发现空闲连接已关闭（0 字节写出）时重拨重试一次，绝不重放已发出的写操作。
+		if attempt == 0 && errors.Is(err, errStaleIdleConn) {
+			continue
+		}
 		return err
 	}
-	if c.token != "" {
-		req.Header.Set("X-Posse-Token", c.token)
-	}
-	if reqBody != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
+	gotServerResp = true
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		// 多机插拔导致缓存的 usbmuxd DeviceID 漂移到另一台 Runner 时清缓存并回收旧连接以便自愈。
+		c.muxDeviceID.Store(0)
+		if c.tr != nil {
+			c.tr.CloseIdleConnections()
+		}
 	}
 	if resp.StatusCode == http.StatusConflict {
 		return errors.New("action canceled by user takeover")
@@ -230,28 +361,36 @@ func (c *Client) Observe(ctx context.Context, bundle string, maxDepth, maxNodes 
 	return res, nil
 }
 
+func attachScreenHint(ctx context.Context, body map[string]any) map[string]any {
+	if sw, sh, ok := screenHintFromCtx(ctx); ok {
+		body["screenW"] = sw
+		body["screenH"] = sh
+	}
+	return body
+}
+
 func (c *Client) Tap(ctx context.Context, x, y float64, doubleTap bool) error {
-	return c.checkAction(ctx, "/tap", map[string]any{"x": x, "y": y, "double": doubleTap})
+	return c.checkAction(ctx, "/tap", attachScreenHint(ctx, map[string]any{"x": x, "y": y, "double": doubleTap}))
 }
 
 func (c *Client) Press(ctx context.Context, x, y float64, durationMs int) error {
-	return c.checkAction(ctx, "/press", map[string]any{"x": x, "y": y, "durationMs": durationMs})
+	return c.checkAction(ctx, "/press", attachScreenHint(ctx, map[string]any{"x": x, "y": y, "durationMs": durationMs}))
 }
 
 func (c *Client) Swipe(ctx context.Context, x1, y1, x2, y2 float64, durationMs int) error {
-	return c.checkAction(ctx, "/swipe", map[string]any{
+	return c.checkAction(ctx, "/swipe", attachScreenHint(ctx, map[string]any{
 		"x1": x1, "y1": y1, "x2": x2, "y2": y2, "durationMs": durationMs,
-	})
+	}))
 }
 
 func (c *Client) DragPath(ctx context.Context, points []PathPoint) error {
-	return c.checkAction(ctx, "/dragpath", map[string]any{"points": points})
+	return c.checkAction(ctx, "/dragpath", attachScreenHint(ctx, map[string]any{"points": points}))
 }
 
 func (c *Client) Pinch(ctx context.Context, cx, cy, scale float64, durationMs int) error {
-	return c.checkAction(ctx, "/pinch", map[string]any{
+	return c.checkAction(ctx, "/pinch", attachScreenHint(ctx, map[string]any{
 		"cx": cx, "cy": cy, "scale": scale, "durationMs": durationMs,
-	})
+	}))
 }
 
 func (c *Client) Type(ctx context.Context, req TypeRequest) (TypeResponse, error) {
@@ -265,6 +404,15 @@ func (c *Client) Type(ctx context.Context, req TypeRequest) (TypeResponse, error
 	return res, nil
 }
 
+// TypeFast 仅供桌面投屏交互使用：走 Runner 免无障碍树快速文本合成路径，
+// 刻意不返回 TypeResponse，从类型层阻断 CLI 误用绕过密码框 OCR 熔断检查。
+func (c *Client) TypeFast(ctx context.Context, text string) error {
+	return c.checkAction(ctx, "/type", attachScreenHint(ctx, map[string]any{
+		"text": text,
+		"fast": true,
+	}))
+}
+
 func (c *Client) Key(ctx context.Context, key, bundle string) error {
 	return c.KeyWithMods(ctx, key, bundle, nil)
 }
@@ -275,6 +423,15 @@ func (c *Client) KeyWithMods(ctx context.Context, key, bundle string, mods []str
 		body["mods"] = mods
 	}
 	return c.checkAction(ctx, "/key", body)
+}
+
+// KeyFast 仅供桌面投屏交互使用：走 Runner 免无障碍树快速按键与快捷键合成路径。
+func (c *Client) KeyFast(ctx context.Context, key string, mods []string) error {
+	body := map[string]any{"key": key, "fast": true}
+	if len(mods) > 0 {
+		body["mods"] = mods
+	}
+	return c.checkAction(ctx, "/key", attachScreenHint(ctx, body))
 }
 
 func (c *Client) Activate(ctx context.Context, bundle string) error {

@@ -1228,9 +1228,7 @@ func cloneRGBA(src *image.RGBA) *image.RGBA {
 }
 
 func (surf *iosSurface) attachFrameTapWithSeed(id string, onFrame func(*image.RGBA, int64, int64), onEOF func(string)) {
-	surf.frameMu.RLock()
-	seed := cloneRGBA(surf.lastFrame)
-	surf.frameMu.RUnlock()
+	seed := cloneRGBA(surf.ensureLatestRGBA())
 
 	surf.tapMu.Lock()
 	defer surf.tapMu.Unlock()

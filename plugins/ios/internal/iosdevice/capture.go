@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"posse/internal/devicemedia"
+	"posse/internal/plugin"
 )
 
 // CaptureOptions 配置 USB 物理 iPhone 的 CoreMediaIO 画面与音频采集。
@@ -19,6 +20,9 @@ type CaptureOptions struct {
 	MaxLongSide  int
 	DisableAudio bool
 	OnFrame      func(img *image.RGBA, ptsUs int64)
+	// OnNV12Frame 启用原生 NV12 双平面直出回调，避免 AVFoundation 转 32BGRA 与 CPU 缩放/重排开销。
+	// yPlane 与 uvPlane 仅在回调期间有效，调用方须在返回前完成拷贝。
+	OnNV12Frame func(w, h int, matrix plugin.YUVMatrix, fullRange bool, yPlane []byte, yStride int, uvPlane []byte, uvStride int, ptsUs int64)
 }
 
 type muxedCandidate struct {

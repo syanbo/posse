@@ -316,8 +316,8 @@ func TestPhysicalRunnerBannerSyncAndLifecyclePush(t *testing.T) {
 	for range 2 {
 		select {
 		case st := <-stateCh:
-			if st.ActionBanner == nil || st.ActionBanner.Text != "Touch control idle" {
-				t.Fatalf("after save ActionBanner = %+v, want Touch control idle", st.ActionBanner)
+			if st.ActionBanner == nil || st.ActionBanner.Text != "Touch control idle" || st.ActionBanner.ActionLabel != "Activate" || st.ActionBanner.ToolKind != "runner" || st.ActionBanner.ActionID != "" {
+				t.Fatalf("after save ActionBanner = %+v, want Touch control idle with runner dialog", st.ActionBanner)
 			}
 			seenSaved[st.SessionID] = true
 		case <-time.After(time.Second):
@@ -376,8 +376,8 @@ drained:
 	for range 2 {
 		select {
 		case st := <-stateCh:
-			if st.ActionBanner == nil || st.ActionBanner.Text != "Touch control idle" {
-				t.Fatalf("after global sync ActionBanner = %+v, want Touch control idle", st.ActionBanner)
+			if st.ActionBanner == nil || st.ActionBanner.Text != "Touch control idle" || st.ActionBanner.ActionLabel != "Activate" || st.ActionBanner.ToolKind != "runner" || st.ActionBanner.ActionID != "" {
+				t.Fatalf("after global sync ActionBanner = %+v, want Touch control idle with runner dialog", st.ActionBanner)
 			}
 			seenGlobal[st.SessionID] = true
 		case <-time.After(time.Second):
@@ -386,5 +386,94 @@ drained:
 	}
 	if !seenGlobal["ios_phys_1"] || !seenGlobal["ios_phys_2"] {
 		t.Fatalf("expected both physical surfaces synced on global sync, got %v", seenGlobal)
+	}
+}
+
+func TestPrepareDragPathFlingVsSlowDragAndCompaction(t *testing.T) {
+	// 1. 快速列表甩动（即使 up 重复追加了与最后 move 重合的终点），按 [tEnd-65ms, tEnd-15ms] 窗口应识别为快滑并压缩回放时长
+	var fling []iosrunner.PathPoint
+	for i := 0; i <= 20; i++ {
+		fling = append(fling, iosrunner.PathPoint{
+			X:   200,
+			Y:   700 - float64(i)*22,
+			TMs: i * 25, // 总长 500ms，末速 880 pt/s
+		})
+	}
+	// 模拟 up 重复追加相同终点坐标
+	last := fling[len(fling)-1]
+	fling = append(fling, iosrunner.PathPoint{X: last.X, Y: last.Y, TMs: last.TMs + 10})
+	gotFling := prepareDragPath(fling)
+	if span := gotFling[len(gotFling)-1].TMs; span < 70 || span > 230 {
+		t.Fatalf("fast fling should compress duration into [70,230]ms, got %dms (%d pts)", span, len(gotFling))
+	}
+
+	// 2. 抬指前已停稳的精准慢拖（总长 900ms，最后 150ms 静止），必须保持 1:1 原始节奏不压缩甩飞
+	slow := []iosrunner.PathPoint{
+		{X: 100, Y: 500, TMs: 0},
+		{X: 180, Y: 500, TMs: 300},
+		{X: 250, Y: 500, TMs: 750},
+		{X: 251, Y: 500, TMs: 850},
+		{X: 251, Y: 500, TMs: 900},
+	}
+	gotSlow := prepareDragPath(slow)
+	if span := gotSlow[len(gotSlow)-1].TMs; span < 850 {
+		t.Fatalf("settled slow drag must preserve 1:1 timing, got %dms", span)
+	}
+
+	// 3. 高回报率鼠标超过 256 点时前段偶数抽稀，保留首点与尾部近期轨迹不硬截断
+	pts := make([]rawTouchPt, 256)
+	for i := range pts {
+		pts[i] = rawTouchPt{x: float64(i), y: float64(i * 2), tMs: i * 2}
+	}
+	compacted := compactTrailPoints(pts)
+	if len(compacted) >= 256 {
+		t.Fatalf("expected compacted len < 256, got %d", len(compacted))
+	}
+	if compacted[0].x != 0 || compacted[len(compacted)-1].x != 255 {
+		t.Fatalf("compactTrailPoints lost endpoints: first=%+v last=%+v", compacted[0], compacted[len(compacted)-1])
+	}
+}
+
+func TestEnsureLatestRGBAReturnsImmutableFramesForAsyncRecording(t *testing.T) {
+	const w, h = 8, 8
+	yStride, uvStride, yBytes, uvBytes, total := plugin.NV12Layout(w, h)
+	surf := &iosSurface{
+		lastNV12: &plugin.NV12Frame{
+			Width:     w,
+			Height:    h,
+			YStride:   yStride,
+			UVStride:  uvStride,
+			Matrix:    plugin.YUVMatrixBT709,
+			FullRange: true,
+			Data:      make([]byte, total),
+		},
+		lastNV12Seq: 1,
+	}
+	for i := 0; i < yBytes; i++ {
+		surf.lastNV12.Data[i] = 200
+	}
+	for i := yBytes; i < yBytes+uvBytes; i++ {
+		surf.lastNV12.Data[i] = 128
+	}
+	f1 := surf.ensureLatestRGBA()
+	if f1 == nil {
+		t.Fatal("expected first RGBA frame")
+	}
+	snap1 := f1.RGBAAt(0, 0)
+
+	// 下一帧更新 NV12 亮度后再次转码，不能原地修改 f1 的像素（录屏通道可能仍在异步编码 f1）。
+	for i := 0; i < yBytes; i++ {
+		surf.lastNV12.Data[i] = 20
+	}
+	surf.lastNV12Seq = 2
+	f2 := surf.ensureLatestRGBA()
+	if f2 == nil || f2 == f1 {
+		t.Fatalf("expected distinct immutable RGBA frame for next seq, got same pointer=%v", f2 == f1)
+	}
+	if got := f1.RGBAAt(0, 0); got != snap1 {
+		t.Fatalf("previous frame pixels were mutated in place: got %+v, want %+v", got, snap1)
+	}
+	if got := f2.RGBAAt(0, 0); got.R >= snap1.R {
+		t.Fatalf("expected darker second frame, f1=%+v f2=%+v", snap1, got)
 	}
 }

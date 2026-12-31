@@ -23,6 +23,11 @@ type pluginEventEnvelope struct {
 	Params   json.RawMessage `json:"params,omitempty"`
 }
 
+type pluginFrameEventEnvelope struct {
+	Event  string             `json:"event"`
+	Params plugin.FrameSignal `json:"params"`
+}
+
 type pluginSubscriber struct {
 	ch     chan pluginEventEnvelope
 	frames *plugin.FrameCoalescer
@@ -1142,8 +1147,7 @@ func (d *Daemon) pluginSubscribe(ctx context.Context, raw json.RawMessage, conn 
 			}
 		case <-sub.frames.Notify():
 			for _, sig := range sub.frames.Drain() {
-				b, _ := json.Marshal(sig)
-				if err := enc.Encode(pluginEventEnvelope{Event: "surface.frame", Params: b}); err != nil {
+				if err := enc.Encode(pluginFrameEventEnvelope{Event: "surface.frame", Params: sig}); err != nil {
 					return nil
 				}
 			}
@@ -1264,15 +1268,30 @@ func (d *Daemon) pluginSurfaceOpen(ctx context.Context, raw json.RawMessage, con
 	}
 	_ = shmFile.Close()
 
-	// 保持流连接作为画布生命周期句柄：窗口关窗或切设备关闭连接时，立即触发 defer 停流停音。
+	// 保持流连接作为画布生命周期句柄，并复用该长连接承载桌面端流式 NDJSON SurfaceInput（消除每事件新建短连接）；
+	// 窗口关窗或切设备关闭连接时读取返回 EOF，立即触发 defer 停流停音。
 	peerClosed := make(chan struct{})
 	go func() {
 		defer close(peerClosed)
-		buf := make([]byte, 16)
-		for {
-			if _, err := conn.Read(buf); err != nil {
-				return
+		sc := bufio.NewScanner(conn)
+		sc.Buffer(make([]byte, 4096), 2<<20)
+		for sc.Scan() {
+			line := sc.Bytes()
+			if len(line) == 0 {
+				continue
 			}
+			var in plugin.SurfaceInput
+			if err := json.Unmarshal(line, &in); err != nil {
+				continue
+			}
+			// 强制绑定当前已鉴权画布会话，禁止客户端跨会话注入。
+			in.SessionID = res.SessionID
+			if in.Kind != "clear_cursor" {
+				d.touchPluginHoldBySession(res.SessionID)
+			}
+			inCtx, inCancel := context.WithTimeout(ctx, 5*time.Second)
+			_ = d.plugins.Call(inCtx, p.PluginID, "surface.input", in, nil)
+			inCancel()
 		}
 	}()
 	select {

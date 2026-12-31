@@ -75,6 +75,9 @@ type iosSurface struct {
 	lastW             int
 	lastH             int
 	lastFrame         *image.RGBA
+	lastNV12          *plugin.NV12Frame
+	lastNV12Seq       uint64
+	lastRGBASeq       uint64
 	frameCount        atomic.Uint64
 
 	tapMu    sync.Mutex
@@ -652,10 +655,14 @@ func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, p
 		}
 		return cs.OpenAudioReader(ctx)
 	})
+	// 物理真机优先走原生全分辨率 NV12 管线，仅在不支持 NV12 时回落 RGBA。
 	capSess, err := iosdevice.OpenCapture(ctx, iosdevice.CaptureOptions{
 		UDID:        phys.UDID,
 		DeviceName:  phys.Name,
 		MaxLongSide: maxSide,
+		OnNV12Frame: func(w, h int, matrix plugin.YUVMatrix, fullRange bool, yPlane []byte, yStride int, uvPlane []byte, uvStride int, ptsUs int64) {
+			s.deliverSurfaceNV12Frame(surf, w, h, matrix, fullRange, yPlane, yStride, uvPlane, uvStride, ptsUs*1000)
+		},
 		OnFrame: func(img *image.RGBA, ptsUs int64) {
 			s.deliverSurfaceFrame(surf, img, ptsUs*1000)
 		},
@@ -726,6 +733,98 @@ func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, p
 	}, nil
 }
 
+func (surf *iosSurface) ensureLatestRGBA() *image.RGBA {
+	if surf == nil {
+		return nil
+	}
+	surf.frameMu.Lock()
+	defer surf.frameMu.Unlock()
+	if surf.lastNV12 != nil && (surf.lastFrame == nil || surf.lastRGBASeq != surf.lastNV12Seq) {
+		// 录屏与 frameTap 会将 *image.RGBA 指针异步排入编码通道，必须产出不可变新副本，不能原地覆写旧帧像素。
+		surf.lastFrame = surf.lastNV12.ToRGBA(nil)
+		surf.lastRGBASeq = surf.lastNV12Seq
+	}
+	return surf.lastFrame
+}
+
+func (surf *iosSurface) needsLiveRGBA() bool {
+	if surf == nil {
+		return false
+	}
+	if surf.media != nil {
+		if _, rec := surf.media.Status(); rec {
+			return true
+		}
+	}
+	surf.tapMu.Lock()
+	hasTap := surf.frameTap != nil
+	surf.tapMu.Unlock()
+	return hasTap
+}
+
+func (s *iosPluginServer) deliverSurfaceNV12Frame(surf *iosSurface, w, h int, matrix plugin.YUVMatrix, fullRange bool, yPlane []byte, yStride int, uvPlane []byte, uvStride int, nowNs int64) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	seq, werr := surf.ring.WriteNV12(w, h, 0, matrix, fullRange, nowNs, yPlane, yStride, uvPlane, uvStride)
+	if werr != nil {
+		return
+	}
+	dstYStride, dstUVStride, yBytes, uvBytes, total := plugin.NV12Layout(w, h)
+	ch := (h + 1) / 2
+
+	surf.frameMu.Lock()
+	surf.lastW, surf.lastH = w, h
+	if surf.lastNV12 == nil {
+		surf.lastNV12 = &plugin.NV12Frame{}
+	}
+	if cap(surf.lastNV12.Data) < total {
+		surf.lastNV12.Data = make([]byte, total)
+	} else {
+		surf.lastNV12.Data = surf.lastNV12.Data[:total]
+	}
+	if yStride == dstYStride {
+		copy(surf.lastNV12.Data[:yBytes], yPlane[:yBytes])
+	} else {
+		for row := 0; row < h; row++ {
+			copy(surf.lastNV12.Data[row*dstYStride:(row+1)*dstYStride], yPlane[row*yStride:row*yStride+dstYStride])
+		}
+	}
+	uvDst := surf.lastNV12.Data[yBytes : yBytes+uvBytes]
+	if uvStride == dstUVStride {
+		copy(uvDst, uvPlane[:uvBytes])
+	} else {
+		for row := 0; row < ch; row++ {
+			copy(uvDst[row*dstUVStride:(row+1)*dstUVStride], uvPlane[row*uvStride:row*uvStride+dstUVStride])
+		}
+	}
+	surf.lastNV12.Width = w
+	surf.lastNV12.Height = h
+	surf.lastNV12.YStride = dstYStride
+	surf.lastNV12.UVStride = dstUVStride
+	surf.lastNV12.Matrix = matrix
+	surf.lastNV12.FullRange = fullRange
+	surf.lastNV12Seq = seq
+	surf.frameMu.Unlock()
+
+	surf.frameCount.Add(1)
+	if surf.needsLiveRGBA() {
+		if img := surf.ensureLatestRGBA(); img != nil {
+			surf.dispatchFrame(img, nowNs/1000, time.Now().UnixNano())
+			if surf.media != nil {
+				surf.media.Frame(img, nowNs/1000)
+			}
+		}
+	}
+	_ = s.conn.Notify("surface.frame", plugin.FrameSignal{
+		SessionID: surf.id,
+		SHMGen:    surf.shmGen,
+		Seq:       seq,
+		Width:     w,
+		Height:    h,
+	})
+}
+
 func (s *iosPluginServer) deliverSurfaceFrame(surf *iosSurface, img *image.RGBA, nowNs int64) {
 	if img == nil {
 		return
@@ -763,6 +862,19 @@ func (s *iosPluginServer) runSurfaceTelemetry(surf *iosSurface) {
 	var prevFrames uint64
 	var ticks int
 	prevTime := time.Now()
+	type telemetrySnap struct {
+		valid       bool
+		fpsInt      int
+		w, h        int
+		rec         bool
+		recSec      int
+		clipSeq     uint64
+		foldPose    string
+		foldAxis    string
+		foldAngle10 int
+		throttleKey string
+	}
+	var lastSnap telemetrySnap
 	for {
 		select {
 		case <-surf.ctx.Done():
@@ -824,24 +936,62 @@ func (s *iosPluginServer) runSurfaceTelemetry(surf *iosSurface) {
 				}
 			}
 
+			var foldPose, foldAxis string
+			var foldAngle10 int
+			var foldActive bool
+			var foldAngle float64
+			if !surf.physical && surf.sess != nil {
+				if fs := surf.sess.FoldState(); fs.Foldable {
+					foldActive = true
+					foldPose = fs.Pose
+					foldAxis = fs.Axis
+					foldAngle = fs.Angle
+					foldAngle10 = int(fs.Angle * 10)
+				}
+			}
+			var throttleSt *plugin.SurfaceThrottleState
+			var throttleKey string
+			if surf.physical && s.cond != nil {
+				throttleSt = surfaceThrottleFromIOSStatus(s.cond.Status(surf.udid))
+				if throttleSt != nil && throttleSt.Active {
+					throttleKey = fmt.Sprintf("%s:%d:%d:%d", throttleSt.Preset, throttleSt.DownRateBps, throttleSt.UpRateBps, throttleSt.ActiveConns)
+				}
+			}
+			curSnap := telemetrySnap{
+				valid:       true,
+				fpsInt:      int(fps + 0.5),
+				w:           w,
+				h:           h,
+				rec:         rec,
+				recSec:      recSec,
+				clipSeq:     clipSeq,
+				foldPose:    foldPose,
+				foldAxis:    foldAxis,
+				foldAngle10: foldAngle10,
+				throttleKey: throttleKey,
+			}
+			// 画面静止且状态无变化时跳过重复 surface.state 推送，避免每秒空唤醒桌面 UI。
+			if lastSnap.valid && curSnap == lastSnap && !rec {
+				continue
+			}
+			lastSnap = curSnap
+
 			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
 				st.FPS = &fps
 				st.Width = w
 				st.Height = h
 				st.Recording = &rec
 				st.RecordingElapsedSec = recSec
-				if !surf.physical && surf.sess != nil {
-					if fs := surf.sess.FoldState(); fs.Foldable {
-						f := true
-						ang := fs.Angle
-						st.Foldable = &f
-						st.FoldPose = fs.Pose
-						st.FoldAngle = &ang
-						st.FoldAxis = fs.Axis
-					}
+				if foldActive {
+					f := true
+					ang := foldAngle
+					st.Foldable = &f
+					st.FoldPose = foldPose
+					st.FoldAngle = &ang
+					st.FoldAxis = foldAxis
 				}
-				if surf.physical && s.cond != nil {
-					st.Throttle = surfaceThrottleFromIOSStatus(s.cond.Status(surf.udid))
+				if throttleSt != nil {
+					st.Throttle = throttleSt
 				}
 				if clipSeq > 0 {
 					st.ClipboardText = clipText
@@ -1190,9 +1340,7 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		return map[string]bool{"ok": true}, nil
 	}
 	if p.ActionID == "screenshot" {
-		surf.frameMu.RLock()
-		img := surf.lastFrame
-		surf.frameMu.RUnlock()
+		img := surf.ensureLatestRGBA()
 		if img == nil {
 			return nil, &plugin.RPCError{Code: "unavailable", Message: "no frame captured yet"}
 		}
@@ -1449,9 +1597,9 @@ func (s *iosPluginServer) handlePhysicalToolbarAction(ctx context.Context, surf 
 	sw, sh := physicalLogicalScreen(surf, sess)
 	runAction := func(fn func(context.Context) error) (any, error) {
 		rerr := surf.physGest.runSync(ctx, func() error {
-			rctx, rcancel := context.WithTimeout(ctx, 4*time.Second)
+			preemptExternalRunnerIfNeeded(ctx, sess)
+			rctx, rcancel := desktopRunnerCtx(ctx, 4*time.Second, surf, sess)
 			defer rcancel()
-			_, _ = sess.Client.Cancel(rctx)
 			return fn(rctx)
 		})
 		if rerr != nil {
@@ -1606,6 +1754,9 @@ func (s *iosPluginServer) handleRecordAction(surf *iosSurface) (any, error) {
 	outDir := filepath.Join(homeDir, "Downloads", "Posse")
 	_ = os.MkdirAll(outDir, 0o755)
 	outPath := filepath.Join(outDir, fmt.Sprintf("iOS-%s.mov", time.Now().Format("20060102-150405")))
+	if img := surf.ensureLatestRGBA(); img != nil {
+		surf.media.Frame(img, time.Now().UnixMicro())
+	}
 	if err := surf.media.StartRecording(outPath); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
@@ -1863,6 +2014,9 @@ func (s *iosPluginServer) closeSurface(id string) {
 	}
 	surf.frameMu.Lock()
 	surf.lastFrame = nil
+	surf.lastNV12 = nil
+	surf.lastNV12Seq = 0
+	surf.lastRGBASeq = 0
 	surf.frameMu.Unlock()
 }
 

@@ -20,17 +20,32 @@ enum InputSynthesizer {
             .withOffset(CGVector(dx: x, dy: y))
     }
 
-    private static func currentInterfaceOrientationRaw() -> Int {
-        switch XCUIDevice.shared.orientation {
-        case .landscapeLeft: return Int(UIInterfaceOrientation.landscapeRight.rawValue)
-        case .landscapeRight: return Int(UIInterfaceOrientation.landscapeLeft.rawValue)
-        case .portraitUpsideDown: return Int(UIInterfaceOrientation.portraitUpsideDown.rawValue)
-        default: return Int(UIInterfaceOrientation.portrait.rawValue)
+    // XCTRunnerDaemonSession.synthesizeEvent:completion: 在现代 iOS 上会清空 XCSynthesizedEventRecord 的朝向字段，
+    // 因此必须在客户端按当前 UIInterfaceOrientation 将界面逻辑坐标预先变换为硬件固定竖屏（Native Portrait）坐标。
+    private static func toNativePortraitPoint(x: Double, y: Double, portraitW: Double, portraitH: Double, interfaceOrient: Int) -> CGPoint {
+        let pw = portraitW > 0 ? portraitW : 393.0
+        let ph = portraitH > 0 ? portraitH : 852.0
+        switch interfaceOrient {
+        case UIInterfaceOrientation.portraitUpsideDown.rawValue:
+            return CGPoint(x: pw - x, y: ph - y)
+        case UIInterfaceOrientation.landscapeRight.rawValue:
+            return CGPoint(x: pw - y, y: x)
+        case UIInterfaceOrientation.landscapeLeft.rawValue:
+            return CGPoint(x: y, y: ph - x)
+        default:
+            return CGPoint(x: x, y: y)
         }
     }
 
-    static func tap(x: Double, y: Double, doubleTap: Bool) -> [String: Any] {
+    static func tap(x: Double, y: Double, doubleTap: Bool, portraitW: Double, portraitH: Double, interfaceOrient: Int) -> [String: Any] {
         let t0 = CFAbsoluteTimeGetCurrent()
+        // 单击用 1 条路径，双击遵循官方 _XCUIDoubleTapEvent 在同一 EventRecord 内挂两条独立路径，单次 XPC 完成。
+        let paths: [[PathPoint]] = doubleTap
+            ? [[PathPoint(x: x, y: y, tMs: 0)], [PathPoint(x: x, y: y, tMs: 85)]]
+            : [[PathPoint(x: x, y: y, tMs: 0)]]
+        if synthesizePaths(paths: paths, holdMs: 25, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient) {
+            return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "synthesized"]
+        }
         let pt = coord(x: x, y: y)
         if doubleTap {
             pt.doubleTap()
@@ -40,16 +55,33 @@ enum InputSynthesizer {
         return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "coordinate"]
     }
 
-    static func press(x: Double, y: Double, durationMs: Int) -> [String: Any] {
+    static func press(x: Double, y: Double, durationMs: Int, portraitW: Double, portraitH: Double, interfaceOrient: Int) -> [String: Any] {
         let t0 = CFAbsoluteTimeGetCurrent()
         let clampedMs = max(80, min(durationMs, maxDurationMs))
+        let paths = [[PathPoint(x: x, y: y, tMs: 0)]]
+        if synthesizePaths(paths: paths, holdMs: clampedMs, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient) {
+            return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "synthesized"]
+        }
         coord(x: x, y: y).press(forDuration: Double(clampedMs) / 1000.0)
         return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "coordinate"]
     }
 
-    static func swipe(x1: Double, y1: Double, x2: Double, y2: Double, durationMs: Int) -> [String: Any] {
+    static func swipe(x1: Double, y1: Double, x2: Double, y2: Double, durationMs: Int, portraitW: Double, portraitH: Double, interfaceOrient: Int) -> [String: Any] {
         let t0 = CFAbsoluteTimeGetCurrent()
         let clampedMs = max(60, min(durationMs, maxDurationMs))
+        let steps = max(2, min(6, clampedMs / 25))
+        var pts: [PathPoint] = []
+        pts.reserveCapacity(steps + 1)
+        for i in 0...steps {
+            let frac = Double(i) / Double(steps)
+            let px = x1 + (x2 - x1) * frac
+            let py = y1 + (y2 - y1) * frac
+            let tMs = Int(Double(clampedMs) * frac)
+            pts.append(PathPoint(x: px, y: py, tMs: tMs))
+        }
+        if synthesizePaths(paths: [pts], holdMs: 0, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient) {
+            return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "synthesized"]
+        }
         let dist = hypot(x2 - x1, y2 - y1)
         let durSec = Double(clampedMs) / 1000.0
         let velocity = XCUIGestureVelocity(rawValue: CGFloat(max(80.0, min(4000.0, dist / max(0.05, durSec)))))
@@ -59,11 +91,11 @@ enum InputSynthesizer {
         return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "coordinate"]
     }
 
-    static func dragPath(points: [PathPoint]) -> [String: Any] {
+    static func dragPath(points: [PathPoint], portraitW: Double, portraitH: Double, interfaceOrient: Int) -> [String: Any] {
         let t0 = CFAbsoluteTimeGetCurrent()
         // 服务端兜底抽稀至 <= 24 点并钳制总时长 <= 1500ms，闭合抬指保证绝不悬空。
         let normalized = normalizePathPoints(points)
-        if synthesizeSinglePath(points: normalized) {
+        if synthesizePaths(paths: [normalized], holdMs: 0, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient) {
             return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "points": normalized.count, "method": "synthesized"]
         }
         let first = normalized.first!
@@ -72,7 +104,7 @@ enum InputSynthesizer {
         return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "points": normalized.count, "method": "coordinate"]
     }
 
-    static func pinch(cx: Double, cy: Double, scale: Double, durationMs: Int) -> [String: Any] {
+    static func pinch(cx: Double, cy: Double, scale: Double, durationMs: Int, portraitW: Double, portraitH: Double, interfaceOrient: Int) -> [String: Any] {
         let t0 = CFAbsoluteTimeGetCurrent()
         let clampedScale = max(0.2, min(scale, 5.0))
         let clampedMs = max(100, min(durationMs, maxDurationMs))
@@ -87,7 +119,7 @@ enum InputSynthesizer {
             PathPoint(x: cx + baseHalf, y: cy, tMs: 0),
             PathPoint(x: cx + endHalf, y: cy, tMs: clampedMs)
         ]
-        if synthesizePaths(paths: [p1, p2]) {
+        if synthesizePaths(paths: [p1, p2], holdMs: 0, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient) {
             return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "synthesized"]
         }
         let targetBundle = AXSnapshot.activeForegroundBundleID()
@@ -96,17 +128,30 @@ enum InputSynthesizer {
         return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "fallback"]
     }
 
-    static func typeText(text: String, x: Double?, y: Double?, clear: Bool, enter: Bool, bundle: String?) -> [String: Any] {
+    // 桌面交互快速文本输入：直接构造 XCPointerEventPath.initForTextInput 跳过前台 App 查询与全树无障碍遍历；
+    // 硬编码 shouldRedact=true 避免用户在投屏窗输入密码时明文进入 XCTest / xcodebuild 内存日志。
+    static func typeTextFast(text: String, interfaceOrient: Int) -> [String: Any] {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        if text.isEmpty {
+            return ["ok": true, "elapsedMs": 0, "method": "synthesized"]
+        }
+        if synthesizeTextInput(text: text, interfaceOrient: interfaceOrient) {
+            return ["ok": true, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "synthesized"]
+        }
+        return typeText(text: text, x: nil, y: nil, clear: false, enter: false, bundle: nil)
+    }
+
+    static func typeText(text: String, x: Double?, y: Double?, clear: Bool, enter: Bool, bundle: String?, portraitW: Double = 393, portraitH: Double = 852, interfaceOrient: Int = 1) -> [String: Any] {
         let t0 = CFAbsoluteTimeGetCurrent()
         let targetBundle = (bundle != nil && !(bundle!.isEmpty)) ? bundle! : AXSnapshot.activeForegroundBundleID()
         let app = XCUIApplication(bundleIdentifier: targetBundle)
 
         if let fx = x, let fy = y {
-            _ = tap(x: fx, y: fy, doubleTap: false)
+            _ = tap(x: fx, y: fy, doubleTap: false, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient)
             RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.14))
             // 焦点二次核验：若首次点击后系统键盘尚未拉起，再点一次确认聚焦。
             if app.keyboards.count == 0 {
-                _ = tap(x: fx, y: fy, doubleTap: false)
+                _ = tap(x: fx, y: fy, doubleTap: false, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient)
                 RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.14))
             }
         }
@@ -170,6 +215,80 @@ enum InputSynthesizer {
         return flags
     }
 
+    // 返回 (映射后的键值, 是否为纯文本控制字符；方向键/Esc/Home/End 等特殊功能键必须走 typeKey 而非 typeText)。
+    private static func resolveKeyMapping(key: String, flags: XCUIElement.KeyModifierFlags) -> (String, Bool)? {
+        let low = key.lowercased()
+        switch low {
+        case "enter", "return":
+            return flags.isEmpty ? ("\n", true) : (XCUIKeyboardKey.return.rawValue, false)
+        case "backspace", "delete":
+            return (XCUIKeyboardKey.delete.rawValue, flags.isEmpty)
+        case "tab":
+            return flags.isEmpty ? ("\t", true) : (XCUIKeyboardKey.tab.rawValue, false)
+        case "space":
+            return (" ", flags.isEmpty)
+        case "escape", "esc":
+            return (XCUIKeyboardKey.escape.rawValue, false)
+        case "up":
+            return (XCUIKeyboardKey.upArrow.rawValue, false)
+        case "down":
+            return (XCUIKeyboardKey.downArrow.rawValue, false)
+        case "left":
+            return (XCUIKeyboardKey.leftArrow.rawValue, false)
+        case "right":
+            return (XCUIKeyboardKey.rightArrow.rawValue, false)
+        case "cursor_home":
+            return (XCUIKeyboardKey.home.rawValue, false)
+        case "end":
+            return (XCUIKeyboardKey.end.rawValue, false)
+        case "pageup":
+            return (XCUIKeyboardKey.pageUp.rawValue, false)
+        case "pagedown":
+            return (XCUIKeyboardKey.pageDown.rawValue, false)
+        default:
+            if key.count == 1 {
+                // typeKey(_:modifierFlags:) 要求未移位的小写按键名。
+                return (flags.isEmpty ? key : low, flags.isEmpty)
+            }
+            return nil
+        }
+    }
+
+    // 桌面交互快速按键：硬件键走 XCUIDevice，其余走 XCPointerEventPath.initForTextInput，免全树 AX 遍历。
+    static func pressKeyFast(key: String, mods: [String], interfaceOrient: Int) -> [String: Any] {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let low = key.lowercased()
+        let flags = parseModifierFlags(mods)
+        if flags.isEmpty {
+            switch low {
+            case "home":
+                XCUIDevice.shared.press(.home)
+                return ["ok": true, "key": "home"]
+            case "volumeup", "volume_up":
+                XCUIDevice.shared.press(.volumeUp)
+                return ["ok": true, "key": "volumeUp"]
+            case "volumedown", "volume_down":
+                XCUIDevice.shared.press(.volumeDown)
+                return ["ok": true, "key": "volumeDown"]
+            default:
+                break
+            }
+        }
+        guard let (seq, isPlainText) = resolveKeyMapping(key: key, flags: flags) else {
+            return ["ok": false, "error": "unsupported key \(key)"]
+        }
+        let ok: Bool
+        if isPlainText {
+            ok = synthesizeTextInput(text: seq, interfaceOrient: interfaceOrient)
+        } else {
+            ok = synthesizeKeyInput(key: seq, modifiers: flags.rawValue, interfaceOrient: interfaceOrient)
+        }
+        if ok {
+            return ["ok": true, "key": key, "mods": mods, "elapsedMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000), "method": "synthesized"]
+        }
+        return pressKey(key: key, bundle: nil, mods: mods)
+    }
+
     static func pressKey(key: String, bundle: String?, mods: [String] = []) -> [String: Any] {
         let low = key.lowercased()
         let flags = parseModifierFlags(mods)
@@ -188,32 +307,12 @@ enum InputSynthesizer {
                 break
             }
         }
-        let seq: String
-        switch low {
-        case "enter", "return": seq = flags.isEmpty ? "\n" : XCUIKeyboardKey.return.rawValue
-        case "backspace", "delete": seq = XCUIKeyboardKey.delete.rawValue
-        case "tab": seq = flags.isEmpty ? "\t" : XCUIKeyboardKey.tab.rawValue
-        case "space": seq = " "
-        case "escape", "esc": seq = XCUIKeyboardKey.escape.rawValue
-        case "up": seq = XCUIKeyboardKey.upArrow.rawValue
-        case "down": seq = XCUIKeyboardKey.downArrow.rawValue
-        case "left": seq = XCUIKeyboardKey.leftArrow.rawValue
-        case "right": seq = XCUIKeyboardKey.rightArrow.rawValue
-        case "cursor_home": seq = XCUIKeyboardKey.home.rawValue
-        case "end": seq = XCUIKeyboardKey.end.rawValue
-        case "pageup": seq = XCUIKeyboardKey.pageUp.rawValue
-        case "pagedown": seq = XCUIKeyboardKey.pageDown.rawValue
-        default:
-            if key.count == 1 {
-                // typeKey(_:modifierFlags:) 要求未移位的小写按键名。
-                seq = flags.isEmpty ? key : low
-            } else {
-                return ["ok": false, "error": "unsupported key \(key)"]
-            }
+        guard let (seq, isPlainText) = resolveKeyMapping(key: key, flags: flags) else {
+            return ["ok": false, "error": "unsupported key \(key)"]
         }
         let targetBundle = (bundle != nil && !(bundle!.isEmpty)) ? bundle! : AXSnapshot.activeForegroundBundleID()
         let app = XCUIApplication(bundleIdentifier: targetBundle)
-        if flags.isEmpty {
+        if isPlainText {
             sendTextToFocused(app: app, text: seq)
         } else {
             sendKeyToFocused(app: app, key: seq, flags: flags)
@@ -242,7 +341,7 @@ enum InputSynthesizer {
             let rel = max(0, p.tMs - baseT)
             var t = idx == 0 ? 0 : Int(Double(rel) * scale)
             if idx > 0 && t <= out[idx - 1].tMs {
-                t = out[idx - 1].tMs + 8
+                t = out[idx - 1].tMs + 6
             }
             t = min(t, maxDurationMs - 10)
             out.append(PathPoint(x: p.x, y: p.y, tMs: t))
@@ -250,111 +349,184 @@ enum InputSynthesizer {
         return out
     }
 
-    private static func synthesizeSinglePath(points: [PathPoint]) -> Bool {
-        return synthesizePaths(paths: [points])
+    // 构造 XCSynthesizedEventRecord 经 XCTRunnerDaemonSession.synthesizeEvent:completion: 注入。
+    // 严格使用 UnsafeMutableRawPointer 遵守 ObjC init 的 ns_consumes_self / ns_returns_retained 契约，避免双重释放。
+    private static func makeEventRecord(interfaceOrient: Int) -> NSObject? {
+        guard let recCls = NSClassFromString("XCSynthesizedEventRecord") as? NSObject.Type else {
+            return nil
+        }
+        let allocSel = NSSelectorFromString("alloc")
+        let initRecSel = NSSelectorFromString("initWithName:interfaceOrientation:")
+        guard recCls.instancesRespond(to: initRecSel),
+              let recAllocUnmanaged = recCls.perform(allocSel) else {
+            return nil
+        }
+        typealias InitRecFn = @convention(c) (UnsafeMutableRawPointer, Selector, NSString, Int) -> UnsafeMutableRawPointer?
+        let initRecIMP = recCls.instanceMethod(for: initRecSel)
+        let initRecFn = unsafeBitCast(initRecIMP, to: InitRecFn.self)
+        guard let recPtr = initRecFn(recAllocUnmanaged.toOpaque(), initRecSel, "PosseGesture" as NSString, interfaceOrient) else {
+            return nil
+        }
+        return Unmanaged<NSObject>.fromOpaque(recPtr).takeRetainedValue()
     }
 
-    // 通过 UnsafeMutableRawPointer 严格遵守 ObjC init 的 ns_consumes_self / ns_returns_retained 契约，避免双重释放。
-    private static func synthesizePaths(paths: [[PathPoint]]) -> Bool {
+    private static func synthesizeEventRecord(_ record: NSObject) -> Bool {
+        guard let sessCls = NSClassFromString("XCTRunnerDaemonSession") as? NSObject.Type else {
+            return false
+        }
+        let sharedSessSel = NSSelectorFromString("sharedSession")
+        let synthSel = NSSelectorFromString("synthesizeEvent:completion:")
+        guard sessCls.responds(to: sharedSessSel),
+              let daemonSess = sessCls.perform(sharedSessSel)?.takeUnretainedValue() as? NSObject,
+              daemonSess.responds(to: synthSel) else {
+            return false
+        }
+
+        // XCTRunnerDaemonSession.synthesizeEvent:completion: 的 ObjC 回调签名实际为双参 (BOOL success, NSError *error)；
+        // 使用堆分配状态盒与 CFRunLoopPerformBlock + CFRunLoopWakeUp 实现零丢唤醒、零轮询延迟等待。
+        final class SynthState {
+            let sem = DispatchSemaphore(value: 0)
+            var ok = false
+        }
+        let state = SynthState()
+        let mainRL = CFRunLoopGetMain()
+        let completion: @convention(block) (ObjCBool, NSError?) -> Void = { success, err in
+            state.ok = success.boolValue && (err == nil)
+            state.sem.signal()
+            if let rl = mainRL {
+                CFRunLoopPerformBlock(rl, CFRunLoopMode.defaultMode.rawValue) {}
+                CFRunLoopWakeUp(rl)
+            }
+        }
+        typealias SynthFn = @convention(c) (AnyObject, Selector, AnyObject, AnyObject) -> Void
+        let synthIMP = daemonSess.method(for: synthSel)
+        let synthFn = unsafeBitCast(synthIMP, to: SynthFn.self)
+        synthFn(daemonSess, synthSel, record, completion as AnyObject)
+        let deadline = CFAbsoluteTimeGetCurrent() + 2.5
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            if state.sem.wait(timeout: .now()) == .success {
+                return state.ok
+            }
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+        }
+        return false
+    }
+
+    private static func synthesizePaths(paths: [[PathPoint]], holdMs: Int, portraitW: Double, portraitH: Double, interfaceOrient: Int) -> Bool {
         guard !paths.isEmpty,
               let pathCls = NSClassFromString("XCPointerEventPath") as? NSObject.Type,
-              let recCls = NSClassFromString("XCSynthesizedEventRecord") as? NSObject.Type,
-              let sessCls = NSClassFromString("XCTRunnerDaemonSession") as? NSObject.Type else {
+              let record = makeEventRecord(interfaceOrient: interfaceOrient) else {
             return false
         }
 
-        let sharedSessSel = NSSelectorFromString("sharedSession")
-        guard sessCls.responds(to: sharedSessSel),
-              let daemonSess = sessCls.perform(sharedSessSel)?.takeUnretainedValue() as? NSObject else {
-            return false
-        }
-
+        let allocSel = NSSelectorFromString("alloc")
         let initTouchSel = NSSelectorFromString("initForTouchAtPoint:offset:")
         let moveSel = NSSelectorFromString("moveToPoint:atOffset:")
         let liftSel = NSSelectorFromString("liftUpAtOffset:")
-        let initRecSel = NSSelectorFromString("initWithName:interfaceOrientation:")
         let addPathSel = NSSelectorFromString("addPointerEventPath:")
-        let allocSel = NSSelectorFromString("alloc")
 
         guard pathCls.instancesRespond(to: initTouchSel),
               pathCls.instancesRespond(to: moveSel),
               pathCls.instancesRespond(to: liftSel),
-              recCls.instancesRespond(to: initRecSel),
-              recCls.instancesRespond(to: addPathSel) else {
+              record.responds(to: addPathSel) else {
             return false
         }
 
         typealias InitTouchFn = @convention(c) (UnsafeMutableRawPointer, Selector, CGPoint, Double) -> UnsafeMutableRawPointer?
         typealias MoveFn = @convention(c) (AnyObject, Selector, CGPoint, Double) -> Void
         typealias LiftFn = @convention(c) (AnyObject, Selector, Double) -> Void
-        typealias InitRecFn = @convention(c) (UnsafeMutableRawPointer, Selector, NSString, Int) -> UnsafeMutableRawPointer?
 
-        let orientRaw = currentInterfaceOrientationRaw()
-        guard let recAllocUnmanaged = recCls.perform(allocSel) else { return false }
-        let recAllocPtr = recAllocUnmanaged.toOpaque()
-        let initRecIMP = recCls.instanceMethod(for: initRecSel)
-        let initRecFn = unsafeBitCast(initRecIMP, to: InitRecFn.self)
-        guard let recPtr = initRecFn(recAllocPtr, initRecSel, "PosseGesture" as NSString, orientRaw) else {
-            return false
-        }
-        let record = Unmanaged<NSObject>.fromOpaque(recPtr).takeRetainedValue()
-
-        let initTouchIMP = pathCls.instanceMethod(for: initTouchSel)
-        let moveIMP = pathCls.instanceMethod(for: moveSel)
-        let liftIMP = pathCls.instanceMethod(for: liftSel)
-        let initTouchFn = unsafeBitCast(initTouchIMP, to: InitTouchFn.self)
-        let moveFn = unsafeBitCast(moveIMP, to: MoveFn.self)
-        let liftFn = unsafeBitCast(liftIMP, to: LiftFn.self)
+        let initTouchFn = unsafeBitCast(pathCls.instanceMethod(for: initTouchSel), to: InitTouchFn.self)
+        let moveFn = unsafeBitCast(pathCls.instanceMethod(for: moveSel), to: MoveFn.self)
+        let liftFn = unsafeBitCast(pathCls.instanceMethod(for: liftSel), to: LiftFn.self)
 
         for pts in paths {
             guard let first = pts.first,
                   let pathAllocUnmanaged = pathCls.perform(allocSel) else {
                 return false
             }
-            let pathAllocPtr = pathAllocUnmanaged.toOpaque()
-            guard let pathPtr = initTouchFn(pathAllocPtr, initTouchSel, CGPoint(x: first.x, y: first.y), Double(first.tMs) / 1000.0) else {
+            let firstPt = toNativePortraitPoint(x: first.x, y: first.y, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient)
+            let startOff = Double(max(0, first.tMs)) / 1000.0
+            guard let pathPtr = initTouchFn(pathAllocUnmanaged.toOpaque(), initTouchSel, firstPt, startOff) else {
                 return false
             }
             let pointerPath = Unmanaged<NSObject>.fromOpaque(pathPtr).takeRetainedValue()
-            var lastOffset = Double(first.tMs) / 1000.0
+            var lastOffset = startOff
             for p in pts.dropFirst() {
-                let off = min(1.49, max(lastOffset + 0.008, Double(p.tMs) / 1000.0))
-                moveFn(pointerPath, moveSel, CGPoint(x: p.x, y: p.y), off)
+                let pt = toNativePortraitPoint(x: p.x, y: p.y, portraitW: portraitW, portraitH: portraitH, interfaceOrient: interfaceOrient)
+                let off = min(1.49, max(lastOffset + 0.006, Double(p.tMs) / 1000.0))
+                moveFn(pointerPath, moveSel, pt, off)
                 lastOffset = off
             }
-            let liftOff = min(1.5, max(lastOffset + 0.01, 0.02))
+            let minHold = holdMs > 0 ? Double(holdMs) / 1000.0 : 0.01
+            let liftOff = min(1.5, lastOffset + minHold)
             liftFn(pointerPath, liftSel, liftOff)
             _ = record.perform(addPathSel, with: pointerPath)
         }
 
-        let synthSel = NSSelectorFromString("synthesizeEvent:completion:")
-        if daemonSess.responds(to: synthSel) {
-            // XCTRunnerDaemonSession.synthesizeEvent:completion: 的 ObjC 回调签名实际为双参 (BOOL success, NSError *error)；
-            // 必须使用堆分配状态盒与独立存储的 @convention(block) 闭包（传作 AnyObject），避免非逃逸 SIGTRAP 与把 BOOL=0x1 误作 NSError* 崩溃。
-            final class SynthState {
-                let sem = DispatchSemaphore(value: 0)
-                var ok = false
-            }
-            let state = SynthState()
-            let completion: @convention(block) (ObjCBool, NSError?) -> Void = { success, err in
-                state.ok = success.boolValue && (err == nil)
-                state.sem.signal()
-            }
-            typealias SynthFn = @convention(c) (AnyObject, Selector, AnyObject, AnyObject) -> Void
-            let synthIMP = daemonSess.method(for: synthSel)
-            let synthFn = unsafeBitCast(synthIMP, to: SynthFn.self)
-            synthFn(daemonSess, synthSel, record, completion as AnyObject)
-            let deadline = CFAbsoluteTimeGetCurrent() + 2.5
-            var signaled = false
-            while CFAbsoluteTimeGetCurrent() < deadline {
-                if state.sem.wait(timeout: .now()) == .success {
-                    signaled = true
-                    break
-                }
-                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
-            }
-            return signaled && state.ok
+        return synthesizeEventRecord(record)
+    }
+
+    private static func synthesizeTextInput(text: String, interfaceOrient: Int) -> Bool {
+        guard let pathCls = NSClassFromString("XCPointerEventPath") as? NSObject.Type,
+              let record = makeEventRecord(interfaceOrient: interfaceOrient) else {
+            return false
         }
-        return false
+        let allocSel = NSSelectorFromString("alloc")
+        let initTextSel = NSSelectorFromString("initForTextInput")
+        let typeTextSel = NSSelectorFromString("typeText:atOffset:typingSpeed:shouldRedact:")
+        let addPathSel = NSSelectorFromString("addPointerEventPath:")
+
+        guard pathCls.instancesRespond(to: initTextSel),
+              pathCls.instancesRespond(to: typeTextSel),
+              record.responds(to: addPathSel),
+              let pathAllocUnmanaged = pathCls.perform(allocSel) else {
+            return false
+        }
+        typealias InitTextFn = @convention(c) (UnsafeMutableRawPointer, Selector) -> UnsafeMutableRawPointer?
+        typealias TypeTextFn = @convention(c) (AnyObject, Selector, NSString, Double, UInt, ObjCBool) -> Void
+
+        let initTextFn = unsafeBitCast(pathCls.instanceMethod(for: initTextSel), to: InitTextFn.self)
+        let typeTextFn = unsafeBitCast(pathCls.instanceMethod(for: typeTextSel), to: TypeTextFn.self)
+
+        guard let pathPtr = initTextFn(pathAllocUnmanaged.toOpaque(), initTextSel) else {
+            return false
+        }
+        let pointerPath = Unmanaged<NSObject>.fromOpaque(pathPtr).takeRetainedValue()
+        // 强制 shouldRedact = true 防止明文密码进入 XCTest 活动日志与 xcodebuild 输出缓冲。
+        typeTextFn(pointerPath, typeTextSel, text as NSString, 0.0, 60, ObjCBool(true))
+        _ = record.perform(addPathSel, with: pointerPath)
+        return synthesizeEventRecord(record)
+    }
+
+    private static func synthesizeKeyInput(key: String, modifiers: UInt, interfaceOrient: Int) -> Bool {
+        guard let pathCls = NSClassFromString("XCPointerEventPath") as? NSObject.Type,
+              let record = makeEventRecord(interfaceOrient: interfaceOrient) else {
+            return false
+        }
+        let allocSel = NSSelectorFromString("alloc")
+        let initTextSel = NSSelectorFromString("initForTextInput")
+        let typeKeySel = NSSelectorFromString("typeKey:modifiers:atOffset:")
+        let addPathSel = NSSelectorFromString("addPointerEventPath:")
+
+        guard pathCls.instancesRespond(to: initTextSel),
+              pathCls.instancesRespond(to: typeKeySel),
+              record.responds(to: addPathSel),
+              let pathAllocUnmanaged = pathCls.perform(allocSel) else {
+            return false
+        }
+        typealias InitTextFn = @convention(c) (UnsafeMutableRawPointer, Selector) -> UnsafeMutableRawPointer?
+        typealias TypeKeyFn = @convention(c) (AnyObject, Selector, NSString, UInt, Double) -> Void
+
+        let initTextFn = unsafeBitCast(pathCls.instanceMethod(for: initTextSel), to: InitTextFn.self)
+        let typeKeyFn = unsafeBitCast(pathCls.instanceMethod(for: typeKeySel), to: TypeKeyFn.self)
+
+        guard let pathPtr = initTextFn(pathAllocUnmanaged.toOpaque(), initTextSel) else {
+            return false
+        }
+        let pointerPath = Unmanaged<NSObject>.fromOpaque(pathPtr).takeRetainedValue()
+        typeKeyFn(pointerPath, typeKeySel, key as NSString, modifiers, 0.0)
+        _ = record.perform(addPathSel, with: pointerPath)
+        return synthesizeEventRecord(record)
     }
 }

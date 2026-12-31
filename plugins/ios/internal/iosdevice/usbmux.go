@@ -195,6 +195,11 @@ func ConnectUSBPort(ctx context.Context, udid string, port uint16) (net.Conn, er
 	return connectMuxDeviceID(ctx, dev.DeviceID, port)
 }
 
+// ConnectMuxDeviceID 使用已解析的 usbmuxd DeviceID 直接建立端口隧道，供调用方按实例缓存 DeviceID 时跳过重复 ListDevices。
+func ConnectMuxDeviceID(ctx context.Context, deviceID int, port uint16) (net.Conn, error) {
+	return connectMuxDeviceID(ctx, deviceID, port)
+}
+
 func connectMuxDeviceID(ctx context.Context, deviceID int, port uint16) (net.Conn, error) {
 	c, err := dialUSBMux(ctx)
 	if err != nil {

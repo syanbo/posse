@@ -3857,10 +3857,7 @@ func (s *iosPluginServer) capturePhysicalFrame(ctx context.Context, dev iosdevic
 		// 画布刚打开尚未出首帧时短暂等待现有流首帧，避免再开第二路 CoreMediaIO 争抢独占采集输入。
 		deadline := time.Now().Add(2 * time.Second)
 		for {
-			surf.frameMu.RLock()
-			img := surf.lastFrame
-			surf.frameMu.RUnlock()
-			if img != nil {
+			if img := surf.ensureLatestRGBA(); img != nil {
 				return img, nil
 			}
 			if time.Now().After(deadline) {

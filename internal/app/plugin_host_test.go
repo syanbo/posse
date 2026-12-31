@@ -16,6 +16,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/errtext"
 	"posse/internal/plugin"
 	"posse/internal/vt"
 	"posse/locales"
@@ -812,7 +813,7 @@ func TestPluginSurfaceActionBannerClearAndRunnerDialogRefresh(t *testing.T) {
 		ActionBanner: &plugin.SurfaceBanner{
 			Text:        "Touch control idle",
 			ActionLabel: "Activate",
-			ActionID:    "activate_runner",
+			ToolKind:    "runner",
 			Tone:        "info",
 		},
 	})
@@ -830,13 +831,122 @@ func TestPluginSurfaceActionBannerClearAndRunnerDialogRefresh(t *testing.T) {
 		ActionBanner: &plugin.SurfaceBanner{
 			Text:        "Touch control idle",
 			ActionLabel: "Activate",
-			ActionID:    "activate_runner",
+			ToolKind:    "runner",
 			Tone:        "info",
 		},
 	})
 	a.runPending()
 	if tool.loading {
 		t.Fatalf("duplicate identical actionBanner must not trigger runner dialog reload")
+	}
+}
+
+func TestPluginSurfaceBottomBarActivateOpensRunnerDialog(t *testing.T) {
+	a := previewApp(t)
+	sess := &pluginSurfaceSession{
+		pluginID:  plugin.OfficialIOS,
+		deviceID:  "00008120-000A084C01A1A01E",
+		sessionID: "ios_1",
+		actionBanner: &plugin.SurfaceBanner{
+			Text:        "Touch control idle",
+			ActionLabel: "Activate",
+			ToolKind:    "runner",
+			Tone:        "info",
+		},
+	}
+	a.pluginDev.docked = sess
+
+	tt := newTester(func() { a.drawPluginSurfaceBottomBar(sess, false) }, 420, 48)
+	settle(tt)
+
+	if err := tt.Click(errtext.Message("Activate")); err != nil {
+		t.Fatalf("click Activate button: %v (texts=%v)", err, tt.Texts())
+	}
+	settle(tt)
+
+	if a.pluginDev.tool == nil || a.pluginDev.tool.kind != "runner" {
+		t.Fatalf("clicking Activate should open runner dialog, got tool=%+v", a.pluginDev.tool)
+	}
+}
+
+func TestPluginSurfaceNV12BufferAccountingAndPull(t *testing.T) {
+	const w, h = 160, 120
+	_, uvStride, yBytes, uvBytes, total := plugin.NV12Layout(w, h)
+	ring, err := plugin.CreateSHMRing(t.TempDir(), total+1024)
+	if err != nil {
+		t.Fatalf("CreateSHMRing: %v", err)
+	}
+	defer ring.Close()
+
+	yBuf := make([]byte, yBytes)
+	uvBuf := make([]byte, uvBytes)
+	for i := range yBuf {
+		yBuf[i] = 180
+	}
+	for i := range uvBuf {
+		uvBuf[i] = 128
+	}
+	if _, err := ring.WriteNV12(w, h, 0, plugin.YUVMatrixBT709, true, 1, yBuf, w, uvBuf, uvStride); err != nil {
+		t.Fatalf("WriteNV12: %v", err)
+	}
+
+	sess := &pluginSurfaceSession{
+		pluginID:  plugin.OfficialIOS,
+		deviceID:  "00008120-000A084C01A1A01E",
+		sessionID: "ios_nv12",
+		ring:      ring,
+	}
+	if !sess.pullFrame() {
+		t.Fatal("expected pullFrame to decode NV12 frame")
+	}
+	if sess.bitmap == nil || sess.lastNV12 == nil || sess.frameW != w || sess.frameH != h {
+		t.Fatalf("unexpected session state after NV12 pull: bitmap=%v lastNV12=%v %dx%d", sess.bitmap != nil, sess.lastNV12 != nil, sess.frameW, sess.frameH)
+	}
+	if kb := sess.hostBufferKB(); kb == 0 {
+		t.Fatalf("expected non-zero hostBufferKB for NV12 buffer, got %d", kb)
+	}
+}
+
+func TestPluginSurfaceLockedOverlayHidesLastFrameWithSolidBlack(t *testing.T) {
+	a := previewApp(t)
+	// 构造一张纯白亮帧作为锁屏前的“最后一帧”，验证锁屏遮罩能将其彻底压黑。
+	img := image.NewRGBA(image.Rect(0, 0, 200, 400))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 240, 240, 240, 255
+	}
+	sess := &pluginSurfaceSession{
+		pluginID:    plugin.OfficialIOS,
+		deviceID:    "00008101-0019292E14D2001E",
+		sessionID:   "ios_lock",
+		bitmap:      ui.NewBitmap(img),
+		lastFrame:   img,
+		frameW:      200,
+		frameH:      400,
+		screenState: "normal",
+	}
+	a.pluginDev.docked = sess
+
+	tt := newTester(func() { a.pluginSurfaceView(sess) }, 320, 620)
+	settle(tt)
+
+	// 解锁态下画布上边缘区域应显示亮帧像素。
+	bright := tt.Image().RGBAAt(160, 120)
+	if bright.R < 200 || bright.G < 200 || bright.B < 200 {
+		t.Fatalf("expected bright frame pixel before lock, got %+v", bright)
+	}
+
+	// 切换至 locked 后，原画布区域应被纯黑遮罩完全覆盖，仅居中展示锁屏提示卡。
+	sess.screenState = "locked"
+	sess.bumpState(a)
+	settle(tt)
+
+	dark := tt.Image().RGBAAt(160, 120)
+	if dark.R != 0 || dark.G != 0 || dark.B != 0 {
+		t.Fatalf("expected solid black pixel when locked, got %+v", dark)
+	}
+	m := locales.In("zh-Hans")
+	if !tt.HasText(m.DeviceScreenLockedTitle()) {
+		t.Fatalf("expected locked overlay title %q, texts=%v", m.DeviceScreenLockedTitle(), tt.Texts())
 	}
 }
 

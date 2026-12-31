@@ -76,6 +76,9 @@ func (s *iosPluginServer) deviceSurfaceMemoryBytes(udid string) uint64 {
 		if surf.lastFrame != nil {
 			total += uint64(len(surf.lastFrame.Pix))
 		}
+		if surf.lastNV12 != nil {
+			total += surf.lastNV12.CapBytes()
+		}
 		surf.frameMu.RUnlock()
 	}
 	return total

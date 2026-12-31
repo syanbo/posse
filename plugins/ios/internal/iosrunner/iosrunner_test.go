@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -507,5 +509,108 @@ func TestToDeviceUIObservationMarksOccludedNodes(t *testing.T) {
 	}
 	if obs2.Nodes[1].HasTrait("occluded") {
 		t.Fatalf("sticky bottom CTA outside Table must NOT be occluded: %+v", obs2.Nodes[1].Traits)
+	}
+}
+
+func TestClientPreemptCancelTrackingAndScreenHint(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var gotScreenW, gotScreenH float64
+	var gotFast bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/observe":
+			close(started)
+			<-release
+			_, _ = w.Write([]byte(`{"ok":true,"nodes":[]}`))
+		case "/type":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotScreenW, _ = body["screenW"].(float64)
+			gotScreenH, _ = body["screenH"].(float64)
+			gotFast, _ = body["fast"].(bool)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{
+		http: srv.Client(),
+		tr:   srv.Client().Transport.(*http.Transport),
+	}
+	// 重定向 DialContext 到测试服务器
+	c.tr = &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		},
+	}
+	c.http = &http.Client{Transport: c.tr}
+
+	// 1. 桌面输入（WithDesktopInput）不置位 NeedPreemptCancel，且附带 screenW/screenH 与 fast=true
+	dctx := WithDesktopInput(WithScreenHint(context.Background(), 852, 393))
+	if err := c.TypeFast(dctx, "hello"); err != nil {
+		t.Fatalf("TypeFast err = %v", err)
+	}
+	if gotScreenW != 852 || gotScreenH != 393 || !gotFast {
+		t.Fatalf("TypeFast payload mismatch: w=%v h=%v fast=%v", gotScreenW, gotScreenH, gotFast)
+	}
+	if c.NeedPreemptCancel() {
+		t.Fatal("desktop input must not trigger NeedPreemptCancel")
+	}
+
+	// 2. 外部 CLI Observe 被提前取消（模拟 plugin.reclaim）：即使 cliInFlight 归零，dirtyAfterAbort 必须触发一次 NeedPreemptCancel
+	cliCtx, cliCancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Observe(cliCtx, "", 16, 100)
+		done <- err
+	}()
+	<-started
+	if !c.NeedPreemptCancel() {
+		t.Fatal("expected NeedPreemptCancel while CLI Observe is in flight")
+	}
+	cliCancel()
+	<-done
+	close(release)
+	if !c.NeedPreemptCancel() {
+		t.Fatal("expected NeedPreemptCancel once after aborted CLI request")
+	}
+	if c.NeedPreemptCancel() {
+		t.Fatal("dirtyAfterAbort should auto-clear after consumption")
+	}
+}
+
+func TestPeekableConnDetectsPeerCloseBeforeWrite(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, aerr := ln.Accept()
+		if aerr == nil {
+			_ = conn.Close()
+		}
+	}()
+
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	<-serverDone
+	time.Sleep(15 * time.Millisecond)
+
+	pc := wrapPeekableConn(raw).(*peekableConn)
+	// 回拨 lastActive 超过 500ms 探活阈值，确保 Write 前执行 MSG_PEEK
+	pc.lastActive.Store(time.Now().Add(-2 * time.Second).UnixNano())
+	n, werr := pc.Write([]byte("POST /tap HTTP/1.1\r\n\r\n"))
+	if n != 0 || !errors.Is(werr, errStaleIdleConn) {
+		t.Fatalf("Write on peer-closed idle conn = (%d, %v), want (0, errStaleIdleConn)", n, werr)
 	}
 }

@@ -34,8 +34,8 @@ type pointerTrail struct {
 
 const (
 	defaultPhysicalHoldDelay   = 450 * time.Millisecond
-	defaultPhysicalScrollDelay = 45 * time.Millisecond
-	defaultPhysicalTextDelay   = 40 * time.Millisecond
+	defaultPhysicalScrollDelay = 24 * time.Millisecond
+	defaultPhysicalTextDelay   = 32 * time.Millisecond
 	maxPhysicalTextBatchBytes  = 64
 )
 
@@ -313,10 +313,12 @@ func (g *physicalGestureAgg) flushScroll() {
 	}
 	lx1, ly1 := canvasToLogical(x0, y0, sw, sh, sess)
 	lx2, ly2 := canvasToLogical(x0+dx, y0+dy, sw, sh, sess)
+	dist := math.Hypot(lx2-lx1, ly2-ly1)
+	durMs := int(math.Round(max(75.0, min(160.0, 65.0+dist*0.18))))
 	g.scrollInFlight = true
 	ok := g.enqueueLocked(func() {
 		defer g.finishScroll()
-		dispatch(lx1, ly1, lx2, ly2, 180)
+		dispatch(lx1, ly1, lx2, ly2, durMs)
 	})
 	if !ok {
 		g.scrollInFlight = false
@@ -328,9 +330,89 @@ func (g *physicalGestureAgg) finishScroll() {
 	g.mu.Lock()
 	g.scrollInFlight = false
 	if !g.closed && g.scrollPending && g.scrollTimer == nil {
-		g.scrollTimer = time.AfterFunc(8*time.Millisecond, g.flushScroll)
+		g.scrollTimer = time.AfterFunc(0, g.flushScroll)
 	}
 	g.mu.Unlock()
+}
+
+// compactTrailPoints 在高回报率鼠标超过 256 点时对历史前段偶数抽稀（保留首点与近期尾部密度），
+// 避免硬截断丢弃松手前的真实末端轨迹。
+func compactTrailPoints(pts []rawTouchPt) []rawTouchPt {
+	if len(pts) < 256 {
+		return pts
+	}
+	const tailKeep = 32
+	headEnd := len(pts) - tailKeep
+	out := make([]rawTouchPt, 0, headEnd/2+tailKeep+2)
+	out = append(out, pts[0])
+	for i := 2; i < headEnd; i += 2 {
+		out = append(out, pts[i])
+	}
+	out = append(out, pts[headEnd:]...)
+	return out
+}
+
+// prepareDragPath 按松手前 [tEnd-65ms, tEnd-15ms] 时间窗口估算末段速度：
+// 快速列表甩动压缩回放时长至 [70ms, 220ms] 并动态限点数，停稳慢拖保留 1:1 原始节奏防止甩飞。
+func prepareDragPath(pts []iosrunner.PathPoint) []iosrunner.PathPoint {
+	if len(pts) <= 2 {
+		return decimateDragPath(pts, 18)
+	}
+	tEnd := pts[len(pts)-1].TMs
+	rawSpan := tEnd - pts[0].TMs
+	if rawSpan <= 220 {
+		return decimateDragPath(pts, max(3, min(18, max(70, rawSpan)/14)))
+	}
+	// 向前找 [tEnd-65ms, tEnd-15ms] 区间锚点计算末速，避开 up 事件与最后 move 坐标重合导致的假零速。
+	endAnchor := pts[len(pts)-1]
+	for i := len(pts) - 2; i >= 0; i-- {
+		if tEnd-pts[i].TMs >= 15 {
+			endAnchor = pts[i]
+			break
+		}
+	}
+	startAnchor := pts[0]
+	for i := len(pts) - 2; i >= 0; i-- {
+		if tEnd-pts[i].TMs >= 65 {
+			startAnchor = pts[i]
+			break
+		}
+	}
+	// 再检查最后 50ms 窗口净位移：抬指前停稳则视为精准慢拖。
+	var vEnd float64
+	if dt := endAnchor.TMs - startAnchor.TMs; dt >= 10 {
+		d := math.Hypot(endAnchor.X-startAnchor.X, endAnchor.Y-startAnchor.Y)
+		vEnd = d * 1000.0 / float64(dt)
+	}
+	if vEnd >= 450 {
+		targetMs := int(math.Round(max(70.0, min(220.0, float64(rawSpan)*0.35))))
+		maxPts := max(3, min(18, targetMs/14))
+		return decimateDragPathToDuration(pts, maxPts, targetMs)
+	}
+	return decimateDragPath(pts, 18)
+}
+
+func decimateDragPathToDuration(pts []iosrunner.PathPoint, maxPts, targetMs int) []iosrunner.PathPoint {
+	sampled := decimateDragPath(pts, maxPts)
+	if len(sampled) < 2 || targetMs <= 0 {
+		return sampled
+	}
+	base := sampled[0].TMs
+	span := sampled[len(sampled)-1].TMs - base
+	if span <= targetMs {
+		return sampled
+	}
+	scale := float64(targetMs) / float64(span)
+	out := make([]iosrunner.PathPoint, len(sampled))
+	for i, p := range sampled {
+		rel := max(0, p.TMs-base)
+		t := int(math.Round(float64(rel) * scale))
+		if i > 0 && t <= out[i-1].TMs {
+			t = out[i-1].TMs + 6
+		}
+		out[i] = iosrunner.PathPoint{X: p.X, Y: p.Y, TMs: t}
+	}
+	return out
 }
 
 // decimateDragPath 将离散采样轨迹抽稀为 2..maxPts 个点（常规拖曳保持 12..20 点），始终保留首尾点并钳制总时长 <= 1500ms。
@@ -374,7 +456,7 @@ func clampPathDuration(pts []iosrunner.PathPoint) []iosrunner.PathPoint {
 		rel := max(0, p.TMs-base)
 		t := int(math.Round(float64(rel) * scale))
 		if i > 0 && t <= out[i-1].TMs {
-			t = out[i-1].TMs + 8
+			t = out[i-1].TMs + 6
 		}
 		if t > maxMs {
 			t = maxMs
@@ -458,7 +540,7 @@ func (s *iosPluginServer) physicalActionBanner(udid string) *plugin.SurfaceBanne
 	return &plugin.SurfaceBanner{
 		Text:        "Touch control idle",
 		ActionLabel: "Activate",
-		ActionID:    "activate_runner",
+		ToolKind:    "runner",
 		Tone:        "info",
 	}
 }
@@ -562,6 +644,23 @@ func (s *iosPluginServer) triggerRunnerColdStart(surf *iosSurface) {
 	}()
 }
 
+// preemptExternalRunnerIfNeeded 必须在串行 execCh 内同步执行：
+// 仅当存在外部 CLI/Agent 在途或已被中止的远端任务时先发一次 /cancel，避免无意义双倍往返与并发乱序误杀用户点击。
+func preemptExternalRunnerIfNeeded(parent context.Context, sess *iosrunner.Session) {
+	if sess == nil || sess.Client == nil || !sess.Client.NeedPreemptCancel() {
+		return
+	}
+	rctx, rcancel := context.WithTimeout(iosrunner.WithDesktopInput(parent), 500*time.Millisecond)
+	defer rcancel()
+	_, _ = sess.Client.Cancel(rctx)
+}
+
+func desktopRunnerCtx(parent context.Context, timeout time.Duration, surf *iosSurface, sess *iosrunner.Session) (context.Context, context.CancelFunc) {
+	sw, sh := physicalLogicalScreen(surf, sess)
+	ctx := iosrunner.WithDesktopInput(iosrunner.WithScreenHint(parent, sw, sh))
+	return context.WithTimeout(ctx, timeout)
+}
+
 func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *iosSurface, in plugin.SurfaceInput) (any, error) {
 	switch in.Kind {
 	case "drop":
@@ -642,11 +741,13 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 			}
 			g.flushTextLocked()
 			g.cancelPendingScrollLocked()
-			g.enqueueLocked(func() {
-				rctx, rcancel := context.WithTimeout(surf.ctx, 500*time.Millisecond)
-				defer rcancel()
-				_, _ = sess.Client.Cancel(rctx)
-			})
+			if sess.Client.NeedPreemptCancel() {
+				g.enqueueLocked(func() {
+					rctx, rcancel := context.WithTimeout(iosrunner.WithDesktopInput(surf.ctx), 500*time.Millisecond)
+					defer rcancel()
+					_, _ = sess.Client.Cancel(rctx)
+				})
+			}
 			now := time.Now()
 			if len(g.pointers) == 0 {
 				g.lifted = nil
@@ -679,7 +780,8 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 					tr.holdTimer = nil
 					lx, ly := canvasToLogical(tr.startX, tr.startY, cw, ch, sess)
 					g.enqueueLocked(func() {
-						rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
+						preemptExternalRunnerIfNeeded(surf.ctx, sess)
+						rctx, rcancel := desktopRunnerCtx(surf.ctx, 3*time.Second, surf, sess)
 						defer rcancel()
 						_ = sess.Client.Press(rctx, lx, ly, 650)
 					})
@@ -701,9 +803,10 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 						tr.holdTimer = nil
 					}
 					tMs := int(time.Since(tr.startAt).Milliseconds())
-					if len(tr.points) < 256 {
-						tr.points = append(tr.points, rawTouchPt{x: float64(in.X), y: float64(in.Y), tMs: tMs})
+					if len(tr.points) >= 256 {
+						tr.points = compactTrailPoints(tr.points)
 					}
+					tr.points = append(tr.points, rawTouchPt{x: float64(in.X), y: float64(in.Y), tMs: tMs})
 				}
 			}
 			g.mu.Unlock()
@@ -774,7 +877,8 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 					scale := max(0.2, min(5.0, d1/d0))
 					durMs := max(120, min(1500, int(time.Since(p1.startAt).Milliseconds())))
 					g.enqueue(func() {
-						rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
+						preemptExternalRunnerIfNeeded(surf.ctx, sess)
+						rctx, rcancel := desktopRunnerCtx(surf.ctx, 3*time.Second, surf, sess)
 						defer rcancel()
 						_ = sess.Client.Pinch(rctx, cx, cy, scale, durMs)
 					})
@@ -793,13 +897,15 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 				lx, ly := canvasToLogical(p1.startX, p1.startY, w, h, sess)
 				if durMs < 450 {
 					g.enqueue(func() {
-						rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
+						preemptExternalRunnerIfNeeded(surf.ctx, sess)
+						rctx, rcancel := desktopRunnerCtx(surf.ctx, 3*time.Second, surf, sess)
 						defer rcancel()
 						_ = sess.Client.Tap(rctx, lx, ly, false)
 					})
 				} else {
 					g.enqueue(func() {
-						rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
+						preemptExternalRunnerIfNeeded(surf.ctx, sess)
+						rctx, rcancel := desktopRunnerCtx(surf.ctx, 3*time.Second, surf, sess)
 						defer rcancel()
 						_ = sess.Client.Press(rctx, lx, ly, durMs)
 					})
@@ -811,11 +917,12 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 				lx, ly := canvasToLogical(pt.x, pt.y, w, h, sess)
 				pathPts = append(pathPts, iosrunner.PathPoint{X: lx, Y: ly, TMs: pt.tMs})
 			}
-			decimated := decimateDragPath(pathPts, 18)
+			prepared := prepareDragPath(pathPts)
 			g.enqueue(func() {
-				rctx, rcancel := context.WithTimeout(surf.ctx, 4*time.Second)
+				preemptExternalRunnerIfNeeded(surf.ctx, sess)
+				rctx, rcancel := desktopRunnerCtx(surf.ctx, 4*time.Second, surf, sess)
 				defer rcancel()
-				_ = sess.Client.DragPath(rctx, decimated)
+				_ = sess.Client.DragPath(rctx, prepared)
 			})
 		}
 		return map[string]bool{"ok": true}, nil
@@ -837,11 +944,10 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 			surf.frameMu.RUnlock()
 		}
 		g.recordScroll(float64(in.X), float64(in.Y), in.DeltaX*4, in.DeltaY*4, w, h, sess, func() {
-			rctx, rcancel := context.WithTimeout(surf.ctx, 500*time.Millisecond)
-			defer rcancel()
-			_, _ = sess.Client.Cancel(rctx)
+			preemptExternalRunnerIfNeeded(surf.ctx, sess)
 		}, func(x1, y1, x2, y2 float64, durMs int) {
-			rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
+			preemptExternalRunnerIfNeeded(surf.ctx, sess)
+			rctx, rcancel := desktopRunnerCtx(surf.ctx, 3*time.Second, surf, sess)
 			defer rcancel()
 			_ = sess.Client.Swipe(rctx, x1, y1, x2, y2, durMs)
 		})
@@ -854,10 +960,10 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 		}
 		sess.Touch()
 		surf.physGest.recordText(in.Text, func(batch string) {
-			rctx, rcancel := context.WithTimeout(surf.ctx, 4*time.Second)
+			preemptExternalRunnerIfNeeded(surf.ctx, sess)
+			rctx, rcancel := desktopRunnerCtx(surf.ctx, 4*time.Second, surf, sess)
 			defer rcancel()
-			_, _ = sess.Client.Cancel(rctx)
-			_, _ = sess.Client.Type(rctx, iosrunner.TypeRequest{Text: batch})
+			_ = sess.Client.TypeFast(rctx, batch)
 		})
 		return map[string]bool{"ok": true}, nil
 
@@ -876,10 +982,10 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 		if !g.closed {
 			g.flushTextLocked()
 			g.enqueueLocked(func() {
-				rctx, rcancel := context.WithTimeout(surf.ctx, 6*time.Second)
+				preemptExternalRunnerIfNeeded(surf.ctx, sess)
+				rctx, rcancel := desktopRunnerCtx(surf.ctx, 6*time.Second, surf, sess)
 				defer rcancel()
-				_, _ = sess.Client.Cancel(rctx)
-				_, _ = sess.Client.Type(rctx, iosrunner.TypeRequest{Text: txt})
+				_ = sess.Client.TypeFast(rctx, txt)
 			})
 		}
 		g.mu.Unlock()
@@ -903,10 +1009,10 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 			g.flushTextLocked()
 			g.cancelPendingScrollLocked()
 			g.enqueueLocked(func() {
-				rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
+				preemptExternalRunnerIfNeeded(surf.ctx, sess)
+				rctx, rcancel := desktopRunnerCtx(surf.ctx, 3*time.Second, surf, sess)
 				defer rcancel()
-				_, _ = sess.Client.Cancel(rctx)
-				_ = sess.Client.KeyWithMods(rctx, keyName, "", mods)
+				_ = sess.Client.KeyFast(rctx, keyName, mods)
 			})
 		}
 		g.mu.Unlock()

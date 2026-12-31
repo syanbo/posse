@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"posse/internal/deviceui"
+	"posse/internal/plugin"
 	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iosrunner"
 	"posse/plugins/ios/internal/iossim"
@@ -448,12 +449,14 @@ func waitPhysicalSurfaceVisualQuiet(ctx context.Context, surf *iosSurface, quiet
 	}
 	sample := func() (uint64, bool) {
 		surf.frameMu.RLock()
-		img := surf.lastFrame
-		surf.frameMu.RUnlock()
-		if img == nil {
-			return 0, false
+		defer surf.frameMu.RUnlock()
+		if surf.lastNV12 != nil && surf.lastNV12.Width > 0 && surf.lastNV12.Height > 0 {
+			return nv12SampleHash(surf.lastNV12), true
 		}
-		return frameSampleHash(img), true
+		if surf.lastFrame != nil {
+			return frameSampleHash(surf.lastFrame), true
+		}
+		return 0, false
 	}
 	prevHash, ok := sample()
 	if !ok {
@@ -511,6 +514,44 @@ func frameSampleHash(img *image.RGBA) uint64 {
 			g := img.Pix[off+1] >> 4
 			bl := img.Pix[off+2] >> 4
 			hash ^= uint64(r)<<8 | uint64(g)<<4 | uint64(bl)
+			hash *= 1099511628211
+		}
+	}
+	return hash
+}
+
+func nv12SampleHash(f *plugin.NV12Frame) uint64 {
+	if f == nil || f.Width <= 0 || f.Height <= 0 {
+		return 0
+	}
+	yPlane := f.YPlane()
+	uvPlane := f.UVPlane()
+	if len(yPlane) == 0 || len(uvPlane) == 0 {
+		return 0
+	}
+	const grid = 16
+	var hash uint64 = 14695981039346656037
+	for gy := range grid {
+		y := (gy*f.Height)/grid + f.Height/(grid*2)
+		if y >= f.Height {
+			y = f.Height - 1
+		}
+		uvRow := (y / 2) * f.UVStride
+		yRow := y * f.YStride
+		for gx := range grid {
+			x := (gx*f.Width)/grid + f.Width/(grid*2)
+			if x >= f.Width {
+				x = f.Width - 1
+			}
+			yOff := yRow + x
+			uvOff := uvRow + (x/2)*2
+			if yOff >= len(yPlane) || uvOff+1 >= len(uvPlane) {
+				continue
+			}
+			yv := yPlane[yOff] >> 4
+			cb := uvPlane[uvOff] >> 4
+			cr := uvPlane[uvOff+1] >> 4
+			hash ^= uint64(yv)<<8 | uint64(cb)<<4 | uint64(cr)
 			hash *= 1099511628211
 		}
 	}
