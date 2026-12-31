@@ -3273,8 +3273,7 @@ class PosseAppModel extends ChangeNotifier {
   List<PromptSnippet> _parseSnippetsList(Object? raw) {
     if (raw is! List) return const [];
     return normalizeSnippetOrder([
-      for (final entry in raw)
-        if (PromptSnippet.fromJson(entry) case final item?) item,
+      for (final entry in raw) ?PromptSnippet.fromJson(entry),
     ]);
   }
 
@@ -3319,7 +3318,6 @@ class PosseAppModel extends ChangeNotifier {
           !identical(current, rpc)) {
         return;
       }
-      if (res is! Map) return;
       final rev = (res['rev'] as num?)?.toInt() ?? snippetsRev;
       final items = _parseSnippetsList(res['items']);
       final fromDefault = res['fromDefault'] == true;
@@ -3352,7 +3350,6 @@ class PosseAppModel extends ChangeNotifier {
       'pinned': pinned,
       'locale': posseLocale(),
     });
-    if (res is! Map) throw StateError('invalid snippets.save response');
     final rev = (res['rev'] as num?)?.toInt() ?? (snippetsRev + 1);
     final items = _parseSnippetsList(res['items']);
     final saved =
@@ -3379,7 +3376,6 @@ class PosseAppModel extends ChangeNotifier {
       'id': id,
       'locale': posseLocale(),
     });
-    if (res is! Map) throw StateError('invalid snippets.delete response');
     final rev = (res['rev'] as num?)?.toInt() ?? (snippetsRev + 1);
     final items = _parseSnippetsList(res['items']);
     if (!_disposed &&
@@ -3410,7 +3406,6 @@ class PosseAppModel extends ChangeNotifier {
       ],
       'locale': posseLocale(),
     });
-    if (res is! Map) throw StateError('invalid snippets.reorder response');
     final rev = (res['rev'] as num?)?.toInt() ?? (snippetsRev + 1);
     final items = _parseSnippetsList(res['items']);
     if (!_disposed &&
