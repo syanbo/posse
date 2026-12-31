@@ -11,9 +11,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  go:
+  # 将 Go 测试按耗时拆为 3 台独立 macOS Runner 并行执行（公开库免费，macOS 并发上限 5）：
+  # internal/app 与 internal/daemon 占全仓 ~80% 耗时，拆开既缩短墙钟时间也避免低核 Runner 互相争抢 CPU。
+  go-core:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/mygo
+          key: mygo-natives-${{ runner.os }}-${{ hashFiles('go.sum', 'third_party/mygo/go.mod') }}
+      - run: |
+          git config --global init.defaultBranch main
+          git config --global user.name "Posse CI"
+          git config --global user.email "ci@example.com"
+      - run: go vet ./...
+      - run: |
+          pkgs=$(go list ./... | grep -Ev '^posse/internal/(app|daemon)$')
+          go test -timeout 20m $pkgs
+      - run: go tool mygo vet
+      - run: go tool mygo i18n check
+
+  go-app:
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -24,22 +49,36 @@ jobs:
         with:
           path: ~/Library/Caches/mygo
           key: mygo-natives-${{ runner.os }}-${{ hashFiles('go.sum', 'third_party/mygo/go.mod') }}
-      # 测试里建的仓库按 main 分支、有提交身份来写
       - run: |
           git config --global init.defaultBranch main
           git config --global user.name "Posse CI"
           git config --global user.email "ci@example.com"
       # 界面测试按终端字体 JetBrains Mono 的字宽、行高点位置，runner 上没装
       - run: brew install --cask font-jetbrains-mono font-jetbrains-mono-nerd-font
-      - run: go vet ./...
-      # 限制包级并行度，避免低核 macOS Runner 上重度 GUI/PTY 测试并发争抢 CPU 引发超时
-      - run: go test -timeout 25m -p 2 ./...
-      - run: go tool mygo vet
-      - run: go tool mygo i18n check
+      - run: go test -timeout 25m ./internal/app
+
+  go-daemon:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/mygo
+          key: mygo-natives-${{ runner.os }}-${{ hashFiles('go.sum', 'third_party/mygo/go.mod') }}
+      - run: |
+          git config --global init.defaultBranch main
+          git config --global user.name "Posse CI"
+          git config --global user.email "ci@example.com"
+      - run: go test -timeout 25m ./internal/daemon
 
   mobile:
-    runs-on: macos-latest
-    timeout-minutes: 40
+    # 使用 4 核 Linux Runner 运行分析与单测，既提速又不占用 macOS 并发名额
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: mobile

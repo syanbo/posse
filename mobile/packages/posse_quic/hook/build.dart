@@ -158,6 +158,22 @@ void main(List<String> args) async {
         file,
         './mobile/packages/posse_quic/go',
       ]);
+    } else if (os == OS.linux) {
+      env.addAll({
+        'GOOS': 'linux',
+        'GOARCH': _goArch(arch),
+      });
+      libName = 'libposse_quic.so';
+      file = out.resolve(libName).toFilePath();
+      await _go(go, repo, env, [
+        'build',
+        '-tags=$_tsTagsDarwin',
+        '-buildmode=c-shared',
+        '-ldflags=${ldflags.join(' ')} -extldflags=-Wl,-soname,$libName',
+        '-o',
+        file,
+        './mobile/packages/posse_quic/go',
+      ]);
     } else {
       return;
     }
