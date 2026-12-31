@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -394,6 +395,82 @@ func TestRoleMemoryProvenanceMetricsAndTailInjection(t *testing.T) {
 	}
 	if strings.Contains(section, lines[0]) {
 		t.Fatal("oldest overflowing entry should be trimmed before newest entries")
+	}
+}
+
+func TestBotMemoryAndSoulExactMaxBytesRoundTrip(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+	bot, err := d.store.SaveBot(store.Bot{
+		Name:       "exact-max-bot",
+		Agent:      "claude",
+		Permission: store.BotPermReadOnly,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exactMem := strings.Repeat("m", maxBotMemoryBytes)
+	if _, _, err := d.writeBotMemory(bot.ID, exactMem); err != nil {
+		t.Fatalf("writeBotMemory(exact): %v", err)
+	}
+	gotMemStrict, _, err := d.readBotMemoryStrict(bot.ID)
+	if err != nil {
+		t.Fatalf("readBotMemoryStrict(exact): %v", err)
+	}
+	if gotMemStrict != exactMem {
+		t.Fatalf("readBotMemoryStrict len = %d, want %d", len(gotMemStrict), len(exactMem))
+	}
+	gotMemLoose, _, err := d.readBotMemory(bot.ID)
+	if err != nil {
+		t.Fatalf("readBotMemory(exact): %v", err)
+	}
+	if gotMemLoose != exactMem {
+		t.Fatalf("readBotMemory len = %d, want %d", len(gotMemLoose), len(exactMem))
+	}
+
+	exactSoul := strings.Repeat("s", maxBotSoulBytes)
+	if _, _, err := d.writeBotSoul(bot.ID, exactSoul); err != nil {
+		t.Fatalf("writeBotSoul(exact): %v", err)
+	}
+	gotSoulStrict, _, err := d.readBotSoulStrict(bot.ID)
+	if err != nil {
+		t.Fatalf("readBotSoulStrict(exact): %v", err)
+	}
+	if gotSoulStrict != exactSoul {
+		t.Fatalf("readBotSoulStrict len = %d, want %d", len(gotSoulStrict), len(exactSoul))
+	}
+	gotSoulLoose, _, err := d.readBotSoul(bot.ID)
+	if err != nil {
+		t.Fatalf("readBotSoul(exact): %v", err)
+	}
+	if gotSoulLoose != exactSoul {
+		t.Fatalf("readBotSoul len = %d, want %d", len(gotSoulLoose), len(exactSoul))
+	}
+
+	getRaw, _ := json.Marshal(botMemoryParams{ID: bot.ID})
+	if res := mustRoleMemoryResult(t, d, ctx, getRaw); res.Bytes != maxBotMemoryBytes {
+		t.Fatalf("botMemoryGet bytes = %d, want %d", res.Bytes, maxBotMemoryBytes)
+	}
+
+	// 外部编辑器保存带 CRLF 结尾的 16 KiB 文件也应可正常读取。
+	memPath, _ := d.botMemoryPath(bot.ID)
+	if err := os.WriteFile(memPath, []byte(exactMem+"\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := d.readBotMemoryStrict(bot.ID); err != nil || got != exactMem {
+		t.Fatalf("readBotMemoryStrict(exact+CRLF) = (len %d, %v), want %d", len(got), err, len(exactMem))
+	}
+
+	// 磁盘上写入 max+1 个非空白字节（无结尾换行）仍必须被严格与宽松读双双拒绝。
+	if err := os.WriteFile(memPath, []byte(strings.Repeat("x", maxBotMemoryBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.readBotMemoryStrict(bot.ID); !errors.Is(err, errBotFileTooLarge) {
+		t.Fatalf("readBotMemoryStrict(max+1 non-ws) err = %v, want errBotFileTooLarge", err)
+	}
+	if loose, _, err := d.readBotMemory(bot.ID); err != nil || loose != "" {
+		t.Fatalf("readBotMemory(max+1 non-ws) = (%q, %v), want empty", loose, err)
 	}
 }
 

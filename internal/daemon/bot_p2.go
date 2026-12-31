@@ -175,35 +175,32 @@ func readBoundedBotFileStrict(path string, maxBytes int64) (string, time.Time, b
 	if !fi.Mode().IsRegular() {
 		return "", time.Time{}, true, errors.New("bot file is not a regular file")
 	}
-	if fi.Size() > maxBytes {
+	// writeAtomicBotFile 落盘会追加结尾换行，外部编辑也可能含 CRLF 或尾空白；
+	// 磁盘预读限制在有界上限内防 OOM，归一化后的正文仍严格限制在 maxBytes 内。
+	diskLimit := maxBytes*2 + 2
+	if fi.Size() > diskLimit {
 		return "", time.Time{}, true, errBotFileTooLarge
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(f, diskLimit+1))
 	if err != nil {
 		return "", time.Time{}, true, err
 	}
-	if int64(len(raw)) > maxBytes {
+	if int64(len(raw)) > diskLimit {
 		return "", time.Time{}, true, errBotFileTooLarge
 	}
-	return normalizeBotText(string(raw)), fi.ModTime(), true, nil
+	norm := normalizeBotText(string(raw))
+	if int64(len(norm)) > maxBytes {
+		return "", time.Time{}, true, errBotFileTooLarge
+	}
+	return norm, fi.ModTime(), true, nil
 }
 
 func readBoundedBotFile(path string, maxBytes int64) (string, time.Time, bool, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", time.Time{}, false, nil
-	}
+	content, mod, exists, err := readBoundedBotFileStrict(path, maxBytes)
 	if err != nil {
-		return "", time.Time{}, false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return "", time.Time{}, false, nil
 	}
-	raw, ok := readBoundedRegularFile(path, maxBytes)
-	if !ok {
-		return "", time.Time{}, false, nil
-	}
-	return normalizeBotText(string(raw)), info.ModTime(), true, nil
+	return content, mod, exists, nil
 }
 
 func writeAtomicBotFile(path, tmpPattern, content string) (time.Time, error) {
