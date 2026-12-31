@@ -3722,7 +3722,11 @@ func TestGraphArrowHover(t *testing.T) {
 func octopusLog(t *testing.T, a *app, tt *ui.Tester) *logDoc {
 	t.Helper()
 	ld := a.files["w1"].logCur.log
-	until(t, tt, "log loaded", func() bool { return !ld.loading })
+	// previewLog 使用临时 Tester 后切到新 Tester；显式排空 a.pending 避免后台 loadLog 回调滞留导致 ld.loading 永不清零。
+	until(t, tt, "log loaded", func() bool {
+		a.runPending()
+		return !ld.loading
+	})
 	settle(tt)
 	ld.commits, ld.commit, ld.more = octopusCommits(8, 40), nil, false
 	ld.graph = buildGraph(ld.commits)
