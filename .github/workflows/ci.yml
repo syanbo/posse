@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # 含 //go:build darwin 专属代码/测试或仅支持 macOS 构建的包；其余纯跨平台包走 4 核 Ubuntu 并行验证
-  MAC_ONLY_PKG_REGEX: '^posse/(cmd/posse|internal/(app|daemon|battery|cli|desk|deskclient|devicemedia|media|sandbox|spawn)|plugins/ios(/.*)?|plugins/android/internal/androidvideo|mobile/packages/posse_quic/go)$'
+  # 含 //go:build darwin 专属代码/测试，或依赖 macOS 运行时语义（/bin/zsh、大小写不敏感路径、O_SEARCH、Darwin PTY、AVFoundation MP4）的包
+  MAC_ONLY_PKG_REGEX: '^posse/(cmd/posse|internal/(agent|app|battery|cli|client|daemon|desk|deskclient|devicemedia|files|lark|media|procmem|sandbox|spawn|term)|plugins/ios(/.*)?|plugins/android/(cmd/posse-plugin-android|internal/androidvideo)|mobile/packages/posse_quic/go)$'
 
 jobs:
   # 3 台 Ubuntu（秒启、4 核：go-linux + mobile 2 分片）+ 2 台错池 macOS（macos-latest + macos-15，各单机 3 进程分片）：
@@ -53,7 +53,8 @@ jobs:
           git config --global user.email "ci@example.com"
       # 界面测试按终端字体 JetBrains Mono 的字宽、行高点位置，runner 上没装
       - run: brew install --cask font-jetbrains-mono font-jetbrains-mono-nerd-font
-      - run: bash scripts/go-test-sharded.sh ./internal/app 3 15m
+      # 3 vCPU Runner 上用 2 进程分片：提速 ~2x 同时保留 1 核余量给 git/daemon 子进程，避免 CPU 饥饿超时
+      - run: bash scripts/go-test-sharded.sh ./internal/app 2 15m
 
   go-mac:
     # 使用 macos-15 与 go-app（macos-latest）错开 Runner 池，避免 2 台 Mac 互抢槽位排队
@@ -76,7 +77,7 @@ jobs:
       - run: |
           pkgs=$(go list ./... | grep -E "$MAC_ONLY_PKG_REGEX" | grep -Ev '^posse/(cmd/posse|internal/(app|daemon))$')
           go test -timeout 15m $pkgs
-      - run: bash scripts/go-test-sharded.sh ./internal/daemon 3 15m
+      - run: bash scripts/go-test-sharded.sh ./internal/daemon 2 15m
       - run: go tool mygo vet
       - run: go tool mygo i18n check
 
