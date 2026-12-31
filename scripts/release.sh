@@ -579,24 +579,36 @@ run_server_lane() {
 	commit=$(git rev-parse --short=7 HEAD)
 	server_out="$out/server"
 	mkdir -p "$server_out"
-	srv_pids=""
-	for target in $server_targets; do
-		os_t=${target%/*}
-		arch=${target#*/}
-		(
+	server_failed=0
+	if [ "$ci_mode" -eq 1 ]; then
+		# CI Mac 仅 3 vCPU / 7 GB RAM：无头服务端改为串行构建，复享热 GOCACHE 且避免多编译器争抢内存触发 swap
+		for target in $server_targets; do
+			os_t=${target%/*}
+			arch=${target#*/}
 			if ! publish_server_target "$os_t" "$arch" "$commit" "$server_out"; then
 				echo "无头服务端 $os_t-$arch 发布失败" >&2
-				exit 1
+				server_failed=1
 			fi
-		) &
-		srv_pids="${srv_pids:+$srv_pids }$!"
-	done
-	server_failed=0
-	for pid in $srv_pids; do
-		if ! wait "$pid"; then
-			server_failed=1
-		fi
-	done
+		done
+	else
+		srv_pids=""
+		for target in $server_targets; do
+			os_t=${target%/*}
+			arch=${target#*/}
+			(
+				if ! publish_server_target "$os_t" "$arch" "$commit" "$server_out"; then
+					echo "无头服务端 $os_t-$arch 发布失败" >&2
+					exit 1
+				fi
+			) &
+			srv_pids="${srv_pids:+$srv_pids }$!"
+		done
+		for pid in $srv_pids; do
+			if ! wait "$pid"; then
+				server_failed=1
+			fi
+		done
+	fi
 	if [ "$server_failed" -ne 0 ]; then
 		echo "部分无头服务端平台发布失败，请修复后不带参数重跑 scripts/release.sh 补发" >&2
 		return 1
@@ -707,41 +719,64 @@ run_plugins_lane() {
 	done
 }
 
-# 桌面端、无头服务端、官方插件三条链路彼此独立，全并发执行
-desktop_pid=""
-server_pid=""
-plugins_pid=""
-if [ -n "$archs" ]; then
-	run_desktop_lane &
-	desktop_pid=$!
-fi
-if [ "$need_plugins" -eq 1 ]; then
-	run_plugins_lane &
-	plugins_pid=$!
-fi
-if [ -n "$server_targets" ]; then
-	run_server_lane &
-	server_pid=$!
-fi
-
 lane_failed=0
 desktop_ok=1
-if [ -n "$desktop_pid" ]; then
-	if ! wait "$desktop_pid"; then
-		echo "桌面端构建或上传失败" >&2
-		desktop_ok=0
-		lane_failed=1
+if [ "$ci_mode" -eq 1 ]; then
+	# CI Mac 仅 3 vCPU / 7 GB RAM：三条链路并发会同时拉起 10 个 Go 编译器把内存打爆 swap（曾拖到 38 分钟）；
+	# CI 下按「插件 → 无头服务端 → 桌面端」顺序执行，前序链路预热 GOCACHE，整机不 swap 反而提速 3~4 倍。
+	if [ "$need_plugins" -eq 1 ]; then
+		if ! run_plugins_lane; then
+			echo "官方插件构建或公证失败" >&2
+			lane_failed=1
+		fi
 	fi
-fi
-if [ -n "$server_pid" ]; then
-	if ! wait "$server_pid"; then
-		lane_failed=1
+	if [ -n "$server_targets" ]; then
+		if ! run_server_lane; then
+			lane_failed=1
+		fi
 	fi
-fi
-if [ -n "$plugins_pid" ]; then
-	if ! wait "$plugins_pid"; then
-		echo "官方插件构建或公证失败" >&2
-		lane_failed=1
+	if [ -n "$archs" ]; then
+		if ! run_desktop_lane; then
+			echo "桌面端构建或上传失败" >&2
+			desktop_ok=0
+			lane_failed=1
+		fi
+	fi
+else
+	# 本机高配 Mac：桌面端、无头服务端、官方插件三条链路彼此独立，全并发执行
+	desktop_pid=""
+	server_pid=""
+	plugins_pid=""
+	if [ -n "$archs" ]; then
+		run_desktop_lane &
+		desktop_pid=$!
+	fi
+	if [ "$need_plugins" -eq 1 ]; then
+		run_plugins_lane &
+		plugins_pid=$!
+	fi
+	if [ -n "$server_targets" ]; then
+		run_server_lane &
+		server_pid=$!
+	fi
+
+	if [ -n "$desktop_pid" ]; then
+		if ! wait "$desktop_pid"; then
+			echo "桌面端构建或上传失败" >&2
+			desktop_ok=0
+			lane_failed=1
+		fi
+	fi
+	if [ -n "$server_pid" ]; then
+		if ! wait "$server_pid"; then
+			lane_failed=1
+		fi
+	fi
+	if [ -n "$plugins_pid" ]; then
+		if ! wait "$plugins_pid"; then
+			echo "官方插件构建或公证失败" >&2
+			lane_failed=1
+		fi
 	fi
 fi
 if [ "$lane_failed" -ne 0 ]; then
