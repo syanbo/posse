@@ -31,7 +31,7 @@ type Session struct {
 	Title     string       `json:"title"`
 	Cwd       string       `json:"cwd,omitempty"`
 	Branch    string       `json:"branch,omitempty"`
-	CreatedAt time.Time    `json:"createdAt"`
+	CreatedAt time.Time    `json:"createdAt,omitzero"`
 	UpdatedAt time.Time    `json:"updatedAt"`
 	Messages  int          `json:"messages"`
 	Path      string       `json:"path"`             // 会话文件；分成几段的是最新的一段

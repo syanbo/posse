@@ -71,30 +71,29 @@ func (c *conn) toolsMethod(req request, p json.RawMessage) bool {
 		return false
 	}
 	if !c.hasCapability("posse.tools.v1") {
-		c.fail(req.ID, "method_not_found", "Unknown method: "+req.Method)
+		c.failHigh(req.ID, "method_not_found", "Unknown method: "+req.Method)
 		return true
 	}
 	var a mediaParams
 	if err := json.Unmarshal(p, &a); err != nil {
-		c.fail(req.ID, "invalid_params", err.Error())
+		c.failHigh(req.ID, "invalid_params", err.Error())
 		return true
 	}
 	switch a.Agent {
 	case "claude", "codex", "grok", "antigravity", "opencode":
 	default:
-		c.fail(req.ID, "unsupported", "only Claude, Codex, Grok, Antigravity and OpenCode sessions are supported for now")
+		c.failHigh(req.ID, "unsupported", "only Claude, Codex, Grok, Antigravity and OpenCode sessions are supported for now")
 		return true
 	}
-	go func() {
+	c.async(req.ID, func() error {
 		u, found, err := c.srv.tools.get(a).scan(a)
 		if err != nil {
-			c.replyOrFail(req.ID, nil, err)
-			return
+			return err
 		}
-		c.reply(req.ID, map[string]any{
+		return c.reply(req.ID, map[string]any{
 			"found": found, "skills": u.Skills, "mcp": u.MCP, "cli": u.CLI,
 			"web": u.Web, "searches": u.Searches, "events": u.Events,
 		})
-	}()
+	})
 	return true
 }

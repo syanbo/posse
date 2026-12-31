@@ -128,7 +128,7 @@ func (s *session) deskSecret() []byte {
 
 func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 	if !c.hasCapability("posse.desk.v1") {
-		return c.fail(id, "unsupported", "client did not declare posse.desk.v1")
+		return c.failHigh(id, "unsupported", "client did not declare posse.desk.v1")
 	}
 	var p struct {
 		Width   int      `json:"width"`
@@ -140,7 +140,7 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 		Resolution json.RawMessage `json:"resolution"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p.Width <= 0 || p.Height <= 0 {
-		return c.fail(id, "bad_params", "width and height are required")
+		return c.failHigh(id, "bad_params", "width and height are required")
 	}
 	nonce := make([]byte, 16)
 	rand.Read(nonce)
@@ -163,11 +163,11 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 // deskResumeRPC 是 desk.resume：同设备新连接携带 resumeToken 原地挂回处于暂停或分离宽限中的桌面会话。
 func (c *conn) deskResumeRPC(id string, raw json.RawMessage) error {
 	if !c.hasCapability("posse.desk.v1") {
-		return c.fail(id, "unsupported", "client did not declare posse.desk.v1")
+		return c.failHigh(id, "unsupported", "client did not declare posse.desk.v1")
 	}
 	dp, ok := c.srv.host.(DeskResumeProvider)
 	if !ok {
-		return c.fail(id, "session_ended", "desktop session ended")
+		return c.failHigh(id, "session_ended", "desktop session ended")
 	}
 	var p struct {
 		Token  string   `json:"token"`
@@ -176,7 +176,7 @@ func (c *conn) deskResumeRPC(id string, raw json.RawMessage) error {
 		Height int      `json:"height"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p.Token == "" {
-		return c.fail(id, "session_ended", "desktop session ended")
+		return c.failHigh(id, "session_ended", "desktop session ended")
 	}
 	nonce := make([]byte, 16)
 	rand.Read(nonce)
@@ -306,7 +306,7 @@ func (c *conn) deskPauseRPC(id string, raw json.RawMessage) error {
 		Paused *bool `json:"paused"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p == nil || p.Paused == nil {
-		return c.fail(id, "bad_params", "paused is required")
+		return c.failHigh(id, "bad_params", "paused is required")
 	}
 	c.smu.Lock()
 	var pauseFn func(bool) (bool, int, error)
@@ -315,15 +315,15 @@ func (c *conn) deskPauseRPC(id string, raw json.RawMessage) error {
 	}
 	c.smu.Unlock()
 	if pauseFn == nil {
-		return c.fail(id, "unavailable", "not watching the desktop")
+		return c.failHigh(id, "unavailable", "not watching the desktop")
 	}
 	want := *p.Paused
 	// 写控制管道与等待 caster 命令回执不占住连接的串行请求循环
-	go func() {
+	return c.async(id, func() error {
 		pausedNow, graceSec, err := pauseFn(want)
 		c.replyOrFail(id, map[string]any{"paused": pausedNow, "graceSec": graceSec}, err)
-	}()
-	return nil
+		return nil
+	})
 }
 
 // deskPunchRPC 是 desk.punch：这条连接正在看桌面、经中转收画面时，打洞改成直连。
@@ -339,16 +339,16 @@ func (c *conn) deskPunchRPC(id string, raw json.RawMessage) error {
 	}
 	c.smu.Unlock()
 	if punch == nil {
-		return c.fail(id, "unavailable", "not watching the desktop through a relay")
+		return c.failHigh(id, "unavailable", "not watching the desktop through a relay")
 	}
 	// 探测要等中转回一趟，不占住这条连接的请求队列
-	go func() {
+	return c.async(id, func() error {
 		ctx, cancel := context.WithTimeout(c.ctx, 2*time.Second)
 		defer cancel()
 		addr, err := punch(ctx, p.Addr)
 		c.replyOrFail(id, map[string]string{"addr": addr}, err)
-	}()
-	return nil
+		return nil
+	})
 }
 
 // deskDisplayRPC 是 desk.display：这条连接正在看桌面时切到另一块屏。只把要求交给采集子进程就回，
@@ -358,7 +358,7 @@ func (c *conn) deskDisplayRPC(id string, raw json.RawMessage) error {
 		ID uint32 `json:"id"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p.ID == 0 {
-		return c.fail(id, "bad_params", "id is required")
+		return c.failHigh(id, "bad_params", "id is required")
 	}
 	c.smu.Lock()
 	var display func(uint32) error
@@ -367,12 +367,12 @@ func (c *conn) deskDisplayRPC(id string, raw json.RawMessage) error {
 	}
 	c.smu.Unlock()
 	if display == nil {
-		return c.fail(id, "unavailable", "not watching the desktop")
+		return c.failHigh(id, "unavailable", "not watching the desktop")
 	}
 	if err := display(p.ID); err != nil {
-		return c.fail(id, "unavailable", err.Error())
+		return c.failHigh(id, "unavailable", err.Error())
 	}
-	return c.reply(id, map[string]any{"requested": p.ID})
+	return c.replyHigh(id, map[string]any{"requested": p.ID})
 }
 
 // deskWindowsRPC 是 desk.windows：正在看桌面时列出能单独看的窗口。要等采集子进程回，不占住请求队列。
@@ -384,13 +384,13 @@ func (c *conn) deskWindowsRPC(id string) error {
 	}
 	c.smu.Unlock()
 	if list == nil {
-		return c.fail(id, "unavailable", "not watching the desktop")
+		return c.failHigh(id, "unavailable", "not watching the desktop")
 	}
-	go func() {
+	return c.async(id, func() error {
 		b, err := list(c.ctx)
 		c.replyOrFail(id, b, err)
-	}()
-	return nil
+		return nil
+	})
 }
 
 // deskWindowRPC 是 desk.window：正在看桌面时只看一个窗口。和 desk.display 一样只交给子进程就回，
@@ -400,7 +400,7 @@ func (c *conn) deskWindowRPC(id string, raw json.RawMessage) error {
 		ID uint32 `json:"id"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p.ID == 0 {
-		return c.fail(id, "bad_params", "id is required")
+		return c.failHigh(id, "bad_params", "id is required")
 	}
 	c.smu.Lock()
 	var window func(uint32) error
@@ -409,12 +409,12 @@ func (c *conn) deskWindowRPC(id string, raw json.RawMessage) error {
 	}
 	c.smu.Unlock()
 	if window == nil {
-		return c.fail(id, "unavailable", "not watching the desktop")
+		return c.failHigh(id, "unavailable", "not watching the desktop")
 	}
 	if err := window(p.ID); err != nil {
-		return c.fail(id, "unavailable", err.Error())
+		return c.failHigh(id, "unavailable", err.Error())
 	}
-	return c.reply(id, map[string]any{"requested": p.ID})
+	return c.replyHigh(id, map[string]any{"requested": p.ID})
 }
 
 // deskFPS 把手机报的帧率规整成能手选的档位（120、60、30、15 及小窗贴边省电 5），缺省、别的数、不是数字都当自动（0）。
@@ -437,7 +437,7 @@ func (c *conn) deskFPSRPC(id string, raw json.RawMessage) error {
 		FPS json.RawMessage `json:"fps"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
-		return c.fail(id, "bad_params", "params must be an object")
+		return c.failHigh(id, "bad_params", "params must be an object")
 	}
 	fps := deskFPS(p.FPS)
 	c.smu.Lock()
@@ -447,12 +447,12 @@ func (c *conn) deskFPSRPC(id string, raw json.RawMessage) error {
 	}
 	c.smu.Unlock()
 	if set == nil {
-		return c.fail(id, "unavailable", "not watching the desktop")
+		return c.failHigh(id, "unavailable", "not watching the desktop")
 	}
 	if err := set(fps); err != nil {
-		return c.fail(id, "unavailable", err.Error())
+		return c.failHigh(id, "unavailable", err.Error())
 	}
-	return c.reply(id, map[string]any{"fps": fps})
+	return c.replyHigh(id, map[string]any{"fps": fps})
 }
 
 // deskResolution 把手机报的清晰度规整成能手选的档位（720、1080、1440），缺省、别的数、不是数字都当自动（0）。
@@ -476,17 +476,17 @@ func (c *conn) deskResolutionRPC(id string, raw json.RawMessage) error {
 		Resolution json.RawMessage `json:"resolution"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p == nil {
-		return c.fail(id, "bad_params", "params must be an object")
+		return c.failHigh(id, "bad_params", "params must be an object")
 	}
 	resolution := deskResolution(p.Resolution)
 	c.smu.Lock()
 	if c.desk == nil || c.desk.Resolution == nil || c.deskCtx.Err() != nil {
 		c.smu.Unlock()
-		return c.fail(id, "unavailable", "not watching the desktop")
+		return c.failHigh(id, "unavailable", "not watching the desktop")
 	}
 	if c.deskResolutionBusy {
 		c.smu.Unlock()
-		return c.fail(id, "busy", "desktop resolution change is already in progress")
+		return c.failHigh(id, "busy", "desktop resolution change is already in progress")
 	}
 	set, gen := c.desk.Resolution, c.deskGen
 	ctx, cancel := context.WithTimeout(c.deskCtx, deskResolutionTimeout)
@@ -519,21 +519,21 @@ func (c *conn) deskShieldRPC(id string, raw json.RawMessage) error {
 		On *bool `json:"on"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p == nil || p.On == nil {
-		return c.fail(id, "bad_params", "on is required")
+		return c.failHigh(id, "bad_params", "on is required")
 	}
 	want := *p.On
 	c.smu.Lock()
 	if c.desk == nil || c.deskCtx.Err() != nil {
 		c.smu.Unlock()
-		return c.fail(id, "unavailable", "not watching the desktop")
+		return c.failHigh(id, "unavailable", "not watching the desktop")
 	}
 	if c.desk.Shield == nil {
 		c.smu.Unlock()
-		return c.fail(id, "unavailable", "desktop privacy shield is unavailable")
+		return c.failHigh(id, "unavailable", "desktop privacy shield is unavailable")
 	}
 	if c.deskShieldBusy {
 		c.smu.Unlock()
-		return c.fail(id, "busy", "desktop privacy shield change is already in progress")
+		return c.failHigh(id, "busy", "desktop privacy shield change is already in progress")
 	}
 	set, gen := c.desk.Shield, c.deskGen
 	ctx, cancel := context.WithTimeout(c.deskCtx, deskShieldTimeout)
@@ -562,10 +562,10 @@ func (c *conn) deskShieldRPC(id string, raw json.RawMessage) error {
 func (c *conn) deskVirtualDisplayRPC(id string, raw json.RawMessage) error {
 	var p *DeskVirtualDisplaySpec
 	if json.Unmarshal(raw, &p) != nil || p == nil {
-		return c.fail(id, "bad_params", "params must be an object")
+		return c.failHigh(id, "bad_params", "params must be an object")
 	}
 	if p.Width < 0 || p.Height < 0 || (p.Width == 0) != (p.Height == 0) {
-		return c.fail(id, "bad_params", "width and height must both be zero or positive")
+		return c.failHigh(id, "bad_params", "width and height must both be zero or positive")
 	}
 	c.smu.Lock()
 	var fn func(DeskVirtualDisplaySpec) error
@@ -574,18 +574,21 @@ func (c *conn) deskVirtualDisplayRPC(id string, raw json.RawMessage) error {
 	}
 	c.smu.Unlock()
 	if fn == nil {
-		return c.fail(id, "unavailable", "virtual display is unavailable")
+		return c.failHigh(id, "unavailable", "virtual display is unavailable")
 	}
-	if err := fn(*p); err != nil {
-		c.replyOrFail(id, nil, err)
-		return nil
-	}
-	return c.reply(id, map[string]any{
-		"width":       p.Width,
-		"height":      p.Height,
-		"hiDPI":       p.HiDPI,
-		"refreshRate": p.RefreshRate,
-		"primary":     p.Primary,
+	spec := *p
+	return c.async(id, func() error {
+		if err := fn(spec); err != nil {
+			c.replyOrFail(id, nil, err)
+			return nil
+		}
+		return c.reply(id, map[string]any{
+			"width":       spec.Width,
+			"height":      spec.Height,
+			"hiDPI":       spec.HiDPI,
+			"refreshRate": spec.RefreshRate,
+			"primary":     spec.Primary,
+		})
 	})
 }
 
@@ -596,7 +599,7 @@ func (c *conn) deskMoveActiveWindowRPC(id string, raw json.RawMessage) error {
 	}
 	if len(raw) > 0 && string(raw) != "null" {
 		if json.Unmarshal(raw, &p) != nil {
-			return c.fail(id, "bad_params", "params must be an object")
+			return c.failHigh(id, "bad_params", "params must be an object")
 		}
 	}
 	c.smu.Lock()
@@ -606,13 +609,16 @@ func (c *conn) deskMoveActiveWindowRPC(id string, raw json.RawMessage) error {
 	}
 	c.smu.Unlock()
 	if fn == nil {
-		return c.fail(id, "unavailable", "move active window is unavailable")
+		return c.failHigh(id, "unavailable", "move active window is unavailable")
 	}
-	if err := fn(p.ID); err != nil {
-		c.replyOrFail(id, nil, err)
-		return nil
-	}
-	return c.reply(id, map[string]any{"moved": true, "id": p.ID})
+	winID := p.ID
+	return c.async(id, func() error {
+		if err := fn(winID); err != nil {
+			c.replyOrFail(id, nil, err)
+			return nil
+		}
+		return c.reply(id, map[string]any{"moved": true, "id": winID})
+	})
 }
 
 func (c *conn) deskUnsubscribe(id string) error {
@@ -626,5 +632,7 @@ func (c *conn) deskUnsubscribe(id string) error {
 		unsub()
 	}
 	c.stopStream("desk")
-	return c.reply(id, map[string]any{"unsubscribed": true})
+	return c.async(id, func() error {
+		return c.reply(id, map[string]any{"unsubscribed": true})
+	})
 }

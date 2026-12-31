@@ -30,7 +30,7 @@ func (c *conn) cheatsheetMethod(req request, p json.RawMessage) bool {
 		return false
 	}
 	if !c.hasCapability("posse.cheatsheet.v1") {
-		c.fail(req.ID, "method_not_found", "Unknown method: "+req.Method)
+		c.failHigh(req.ID, "method_not_found", "Unknown method: "+req.Method)
 		return true
 	}
 	var a struct {
@@ -39,21 +39,21 @@ func (c *conn) cheatsheetMethod(req request, p json.RawMessage) bool {
 	}
 	if len(p) > 0 {
 		if err := json.Unmarshal(p, &a); err != nil {
-			c.fail(req.ID, "invalid_params", err.Error())
+			c.failHigh(req.ID, "invalid_params", err.Error())
 			return true
 		}
 	}
 	name := agent.NormalizeName(a.Agent)
 	if name == "" {
-		c.fail(req.ID, "invalid_params", "agent is required")
+		c.failHigh(req.ID, "invalid_params", "agent is required")
 		return true
 	}
 	sheet, ok := cheatsheet.For(name, string(c.language()))
 	if !ok {
-		c.fail(req.ID, "unsupported", "unsupported agent: "+name)
+		c.failHigh(req.ID, "unsupported", "unsupported agent: "+name)
 		return true
 	}
-	go func() {
+	c.async(req.ID, func() error {
 		var scanned []cheatsheet.Skill
 		if a.Terminal != "" {
 			if cp, ok := c.srv.host.(CheatsheetProvider); ok {
@@ -66,7 +66,7 @@ func (c *conn) cheatsheetMethod(req request, p json.RawMessage) bool {
 			}
 		}
 		if c.ctx.Err() != nil {
-			return
+			return nil
 		}
 
 		commands := make([]quickCommandItem, 0, 48)
@@ -125,12 +125,12 @@ func (c *conn) cheatsheetMethod(req request, p json.RawMessage) bool {
 			}
 		}
 
-		c.reply(req.ID, map[string]any{
+		return c.reply(req.ID, map[string]any{
 			"agent":       name,
 			"skillPrefix": sheet.SkillPrefix,
 			"commands":    commands,
 			"skills":      skillsList,
 		})
-	}()
+	})
 	return true
 }

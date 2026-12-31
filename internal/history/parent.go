@@ -1,6 +1,7 @@
 package history
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
@@ -254,9 +255,91 @@ func (s Session) Latest() time.Time {
 	return t
 }
 
-// SortByLatest 按整棵树最近的更新时间从新到旧排，时间相同的保持原来的先后。
+// LatestMS 安全提取整棵会话树最近的更新时间（Unix 毫秒）；零值或 1970 年前异常负值统一返回 0，与移动端保持一致。
+func LatestMS(s Session) int64 {
+	t := s.Latest()
+	if t.IsZero() {
+		return 0
+	}
+	if ms := t.UnixMilli(); ms > 0 {
+		return ms
+	}
+	return 0
+}
+
+// CompareSessionRoot 定义严格全序（LatestMS 降序，同毫秒按 Agent / ID / Path 升序），供游标分页稳定排序。
+func CompareSessionRoot(a, b Session) int {
+	if c := cmp.Compare(LatestMS(b), LatestMS(a)); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.Agent, b.Agent); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.ID, b.ID); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Path, b.Path)
+}
+
+// SortByLatest 按整棵树最近的更新时间从新到旧排，同毫秒按确定性二级键排序。
 func SortByLatest(ss []Session) {
-	slices.SortStableFunc(ss, func(a, b Session) int { return b.Latest().Compare(a.Latest()) })
+	slices.SortFunc(ss, CompareSessionRoot)
+}
+
+const compactPreviewMaxRunes = 120
+
+// PreviewLineWeight 按半角宽度估算单行预览文字占宽（ASCII 计 1，非 ASCII 计 2），与桌面卡片保持同一口径。
+func PreviewLineWeight(s string) int {
+	w := 0
+	for _, r := range s {
+		if r < 128 {
+			w++
+		} else {
+			w += 2
+		}
+	}
+	return w
+}
+
+func normalizePreviewLine(pl *PreviewLine) *PreviewLine {
+	if pl == nil {
+		return nil
+	}
+	text := strings.Join(strings.Fields(pl.Text), " ")
+	if text == "" {
+		return nil
+	}
+	if r := []rune(text); len(r) > compactPreviewMaxRunes {
+		text = string(r[:compactPreviewMaxRunes])
+	}
+	return &PreviewLine{Role: pl.Role, Text: text}
+}
+
+// CompactSessionPreview 按桌面/手机两行卡片渲染契约裁剪预览字段并省略 CreatedAt，递归拷贝 Children 不污染原切片。
+func CompactSessionPreview(s *Session) {
+	if s == nil {
+		return
+	}
+	last := normalizePreviewLine(s.LastMsg)
+	prev := normalizePreviewLine(s.PrevMsg)
+	// 对齐桌面 sessionPreviewWidget 回退：LastMsg 为空而 PrevMsg 非空时将其晋升为 LastMsg。
+	if last == nil && prev != nil {
+		last, prev = prev, nil
+	}
+	if last == nil || PreviewLineWeight(last.Text) > 24 {
+		prev = nil
+	}
+	s.LastMsg = last
+	s.PrevMsg = prev
+	s.CreatedAt = time.Time{}
+	if len(s.Children) > 0 {
+		kids := make([]Session, len(s.Children))
+		copy(kids, s.Children)
+		for i := range kids {
+			CompactSessionPreview(&kids[i])
+		}
+		s.Children = kids
+	}
 }
 
 // nestSessions 把子会话挂到父会话的 Children 上，各层按整棵树最近的更新时间排。

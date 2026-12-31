@@ -10,6 +10,7 @@ import 'socket.dart';
 const posseClientName = 'posse-flutter';
 const posseClientVersion = 1;
 const deflateCapability = 'posse.deflate.v1';
+const chunkCapability = 'posse.chunk.v1';
 const posseCapabilities = [
   'posse.permission.v1',
   'posse.git.v1',
@@ -35,6 +36,7 @@ const posseCapabilities = [
   'posse.cheatsheet.v1',
   'posse.snippets.v1',
   deflateCapability,
+  chunkCapability,
 ];
 
 /// 大块数据的二进制帧（电脑的 internal/mobile/bulk.go）：u8 0x62、u8 版本 1、u8 操作、u8 0、
@@ -48,7 +50,38 @@ const bulkHeader = 8;
 const opBlobChunk = 1;
 const opUploadChunk = 2;
 const opUploadAck = 3;
+const opFrameChunk = 4;
+// 手机上行上传切片与初始窗口基准（256 KB = 4 * bulkChunk），保持 64 KB 不随服务端下行块缩小。
 const bulkChunk = 64 * 1024;
+
+const frameChunkHeader = 12;
+const chunkFlagFinal = 0x01;
+const chunkFlagDeflate = 0x02;
+const chunkFlagBinary = 0x04;
+const _chunkFlagsMask = chunkFlagFinal | chunkFlagDeflate | chunkFlagBinary;
+
+/// 服务端 opFrameChunk 协议违规（越界、未知标志位、嵌套分片、未完结即换 msgID 等）。
+/// 捕获后立即断连重连，但不置位 inflateFailed 避免误熔断健康的压缩通道。
+class FrameChunkException implements Exception {
+  FrameChunkException(this.message);
+  final String message;
+  @override
+  String toString() => 'FrameChunkException: $message';
+}
+
+class _ChunkAssembly {
+  _ChunkAssembly({
+    required this.msgId,
+    required this.baseFlags,
+    required this.totalLen,
+  });
+
+  final int msgId;
+  final int baseFlags;
+  final int totalLen;
+  final BytesBuilder builder = BytesBuilder(copy: false);
+  int received = 0;
+}
 
 Uint8List bulkFrame(int op, int id, List<int> payload) {
   final out = Uint8List(bulkHeader + payload.length);
@@ -108,6 +141,7 @@ class PhoneRpc {
   final SocketReader _reader;
 
   final _wait = <String, Completer<Map<String, Object?>>>{};
+  final _waitSeq = <String, int>{};
   final _longWaits = <String>{};
   final _subs = <String, void Function(Map<String, Object?> frame)>{};
   final _subErr = <String, void Function(RpcException error)>{};
@@ -115,6 +149,9 @@ class PhoneRpc {
 
   /// 还没等到回复的大块字段，按编号攒着。
   final _blobs = <int, BytesBuilder>{};
+
+  /// 单在途通用大帧分片重组槽（服务端 writerLoop 串行切分，同一时刻最多 1 条）。
+  _ChunkAssembly? _activeChunk;
 
   /// 解开后的二进制帧（Orca 终端流，16 字节头还在）。先听再订阅，快照才不会丢。
   Stream<Uint8List> get binary => _binary.stream;
@@ -128,6 +165,13 @@ class PhoneRpc {
 
   /// 收到过几个请求的回复（不算订阅推送）。测延迟时用它判断电脑还在不在处理请求。
   var repliesReceived = 0;
+
+  /// 经 AEAD 验签收到的下行分片数（opFrameChunk / opBlobChunk），用于大包传输期间识别链路活跃。
+  var dataProgress = 0;
+
+  /// 已发出请求的最新递增序号，以及最近一次收到完整回复的请求序号（区分旧排队回复与新往返）。
+  int get currentRequestSeq => _n;
+  var lastCompletedRequestSeq = 0;
 
   /// 底层传输提供的平滑 RTT（如 QUIC SmoothedRTT），不支持时为空。
   Duration? get transportRtt => socket.transportRtt;
@@ -200,9 +244,11 @@ class PhoneRpc {
     Map<String, Object?> params, {
     Duration timeout = const Duration(seconds: 20),
   }) async {
-    final id = 'rpc-${++_n}';
+    final reqSeq = ++_n;
+    final id = 'rpc-$reqSeq';
     final waiter = Completer<Map<String, Object?>>();
     _wait[id] = waiter;
+    _waitSeq[id] = reqSeq;
     if (timeout > const Duration(seconds: 20)) {
       _longWaits.add(id);
     }
@@ -212,10 +258,12 @@ class PhoneRpc {
         timeout <= const Duration(seconds: 20) &&
         timeout > callLagThreshold) {
       final repliesAtStart = repliesReceived;
+      final progressAtStart = dataProgress;
       lagTimer = Timer(callLagThreshold, () {
         if (!_closed &&
             !waiter.isCompleted &&
-            repliesReceived == repliesAtStart) {
+            repliesReceived == repliesAtStart &&
+            dataProgress == progressAtStart) {
           onCallLag?.call();
         }
       });
@@ -225,6 +273,7 @@ class PhoneRpc {
     } catch (error) {
       lagTimer?.cancel();
       _wait.remove(id);
+      _waitSeq.remove(id);
       _longWaits.remove(id);
       rethrow;
     }
@@ -233,6 +282,7 @@ class PhoneRpc {
         timeout,
         onTimeout: () {
           _wait.remove(id);
+          _waitSeq.remove(id);
           _longWaits.remove(id);
           throw TimeoutException(method);
         },
@@ -393,29 +443,17 @@ class PhoneRpc {
         );
         _bad = 0;
         if (kind == kindBinary) {
-          if (plain.length >= bulkHeader &&
-              plain[0] == bulkMagic &&
-              plain[1] == 1) {
-            final view = ByteData.sublistView(plain);
-            final id = view.getUint32(4, Endian.little);
-            if (plain[2] == opBlobChunk) {
-              (_blobs[id] ??= BytesBuilder(
-                copy: false,
-              )).add(Uint8List.sublistView(plain, bulkHeader));
-            } else if (plain[2] == opUploadAck &&
-                plain.length >= bulkHeader + 8) {
-              _uploadAcks[id]?.ack(view.getUint64(bulkHeader, Endian.little));
-            }
-            continue;
-          }
-          if (!_binary.isClosed) _binary.add(plain);
+          _handleBinaryPayload(plain, allowFrameChunk: true);
           continue;
         }
-        final decoded = _jsonUtf8.convert(plain);
-        if (decoded is Map) _dispatch(decoded.cast<String, Object?>());
+        _dispatchTextPayload(plain);
       } on E2eeInflateException {
         // AEAD 已通过但压缩流损坏或触达解压上限：标记异常并立即断开重连，防止状态失步或继续消费炸弹帧。
         _inflateFailed = true;
+        _lost();
+        return;
+      } on FrameChunkException {
+        // 分片协议违规立即断开并清理半截缓冲，不污染 _inflateFailed 压缩降级标志。
         _lost();
         return;
       } catch (_) {
@@ -424,6 +462,101 @@ class PhoneRpc {
           return;
         }
       }
+    }
+  }
+
+  void _dispatchTextPayload(Uint8List plain) {
+    final decoded = _jsonUtf8.convert(plain);
+    if (decoded is Map) _dispatch(decoded.cast<String, Object?>());
+  }
+
+  void _handleBinaryPayload(Uint8List plain, {required bool allowFrameChunk}) {
+    if (plain.length >= bulkHeader &&
+        plain[0] == bulkMagic &&
+        plain[1] == 1) {
+      final op = plain[2];
+      if (op == opFrameChunk) {
+        if (!allowFrameChunk) {
+          throw FrameChunkException('nested opFrameChunk is forbidden');
+        }
+        _handleFrameChunk(plain);
+        return;
+      }
+      final view = ByteData.sublistView(plain);
+      final id = view.getUint32(4, Endian.little);
+      if (op == opBlobChunk) {
+        dataProgress++;
+        (_blobs[id] ??= BytesBuilder(
+          copy: false,
+        )).add(Uint8List.sublistView(plain, bulkHeader));
+      } else if (op == opUploadAck && plain.length >= bulkHeader + 8) {
+        _uploadAcks[id]?.ack(view.getUint64(bulkHeader, Endian.little));
+      }
+      return;
+    }
+    if (!_binary.isClosed) _binary.add(plain);
+  }
+
+  void _handleFrameChunk(Uint8List plain) {
+    if (plain.length <= frameChunkHeader) {
+      throw FrameChunkException('empty or truncated frame chunk');
+    }
+    final flags = plain[3];
+    if ((flags & ~_chunkFlagsMask) != 0) {
+      throw FrameChunkException('unknown frame chunk flags: $flags');
+    }
+    final view = ByteData.sublistView(plain);
+    final msgId = view.getUint32(4, Endian.little);
+    final totalLen = view.getUint32(8, Endian.little);
+    final body = Uint8List.sublistView(plain, frameChunkHeader);
+    final baseFlags = flags & ~chunkFlagFinal;
+    final isFinal = (flags & chunkFlagFinal) != 0;
+
+    if (totalLen == 0 || totalLen > maxInflatedBytes) {
+      throw FrameChunkException('invalid frame chunk totalLen: $totalLen');
+    }
+
+    var assembly = _activeChunk;
+    if (assembly == null) {
+      if (body.length > totalLen) {
+        throw FrameChunkException('first chunk exceeds totalLen');
+      }
+      assembly = _ChunkAssembly(
+        msgId: msgId,
+        baseFlags: baseFlags,
+        totalLen: totalLen,
+      );
+      _activeChunk = assembly;
+    } else {
+      if (assembly.msgId != msgId ||
+          assembly.totalLen != totalLen ||
+          assembly.baseFlags != baseFlags) {
+        throw FrameChunkException('interleaved or mismatched frame chunk');
+      }
+      if (assembly.received + body.length > totalLen) {
+        throw FrameChunkException('frame chunk overflow');
+      }
+    }
+
+    dataProgress++;
+    assembly.builder.add(body);
+    assembly.received += body.length;
+
+    if (!isFinal) return;
+    _activeChunk = null;
+    if (assembly.received != totalLen) {
+      throw FrameChunkException(
+        'final chunk length mismatch (${assembly.received} != $totalLen)',
+      );
+    }
+    var assembled = assembly.builder.takeBytes();
+    if ((baseFlags & chunkFlagDeflate) != 0) {
+      assembled = inflateRawBounded(assembled, maxBytes: maxInflatedBytes);
+    }
+    if ((baseFlags & chunkFlagBinary) != 0) {
+      _handleBinaryPayload(assembled, allowFrameChunk: false);
+    } else {
+      _dispatchTextPayload(assembled);
     }
   }
 
@@ -444,9 +577,13 @@ class PhoneRpc {
     final result = message['result'];
     if (result is Map) _fillBlobs(result.cast<String, Object?>());
     final waiter = _wait.remove(id);
+    final reqSeq = _waitSeq.remove(id);
     _longWaits.remove(id);
     if (waiter == null || waiter.isCompleted) return;
     repliesReceived++;
+    if (reqSeq != null && reqSeq > lastCompletedRequestSeq) {
+      lastCompletedRequestSeq = reqSeq;
+    }
     if (message['ok'] == true) {
       final result = message['result'];
       waiter.complete(
@@ -518,6 +655,7 @@ class PhoneRpc {
   }
 
   void _closeBinary() {
+    _activeChunk = null;
     _blobs.clear();
     final waiting = _uploadAcks.values.toList();
     _uploadAcks.clear();
@@ -530,6 +668,7 @@ class PhoneRpc {
   void _failAll(Object error) {
     final pending = _wait.values.toList();
     _wait.clear();
+    _waitSeq.clear();
     _longWaits.clear();
     for (final waiter in pending) {
       if (!waiter.isCompleted) waiter.completeError(error);

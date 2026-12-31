@@ -542,7 +542,7 @@ func (s *Server) status() map[string]any {
 	if _, ok := s.host.(SnippetsProvider); ok {
 		caps = append(caps, "posse.snippets.v1")
 	}
-	caps = append(caps, "posse.cheatsheet.v1")
+	caps = append(caps, "posse.cheatsheet.v1", "posse.history.page.v1")
 	out := map[string]any{
 		"runtimeId": s.epoch, "protocolVersion": 3, "minCompatibleMobileVersion": 2,
 		"runtimeProtocolVersion": 3, "minCompatibleRuntimeClientVersion": 2,
@@ -634,7 +634,7 @@ func (c *conn) dispatch(req request) error {
 			} `json:"phone"`
 		}
 		if json.Unmarshal(p, &body) != nil {
-			return c.fail(req.ID, "bad_params", "client capabilities")
+			return c.failHigh(req.ID, "bad_params", "client capabilities")
 		}
 		// 每次声明整份替换。后面的扩展推送只发给带上对应能力的连接。
 		c.setClientCaps(body.Client, body.Version, body.Capabilities, body.Locale)
@@ -649,58 +649,64 @@ func (c *conn) dispatch(req request) error {
 			removed := s.pair.identify(c.deviceID, ph.ID, name, ph.Tokens)
 			s.dropDevices(removed)
 		}
-		return c.reply(req.ID, map[string]any{})
-	case "worktree.activate", "session.tabs.activate", "terminal.focus",
+		return c.replyHigh(req.ID, map[string]any{})
+	case "worktree.activate", "terminal.focus",
 		"terminal.setDisplayMode":
-		if req.Method == "session.tabs.activate" {
-			var a struct {
-				wtParams
-				TabID string `json:"tabId"`
-			}
-			json.Unmarshal(p, &a)
+		return c.replyHigh(req.ID, map[string]any{})
+	case "session.tabs.activate":
+		var a struct {
+			wtParams
+			TabID string `json:"tabId"`
+		}
+		json.Unmarshal(p, &a)
+		return c.async(req.ID, func() error {
 			if w, ok := workspaceOf(s.host.State(), a.Worktree); ok {
 				id, _, _ := strings.Cut(strings.TrimPrefix(a.TabID, "tab-"), "::")
 				s.setActive(w.ID, id)
 			}
-		}
-		return c.reply(req.ID, map[string]any{})
+			return c.reply(req.ID, map[string]any{})
+		})
 	case "status.get":
-		return c.reply(req.ID, s.status())
+		return c.replyHigh(req.ID, s.status())
 	case "posse.push.register", "posse.push.configure":
-		return c.registerPush(req.ID, p)
+		return c.async(req.ID, func() error { return c.registerPush(req.ID, p) })
 	case "posse.push.presence":
 		var a struct {
 			Foreground bool `json:"foreground"`
 		}
 		json.Unmarshal(p, &a)
 		c.setBackground(!a.Foreground)
-		return c.reply(req.ID, map[string]any{})
+		return c.replyHigh(req.ID, map[string]any{})
 	case "posse.punch":
 		var a struct {
 			Addr string `json:"addr"`
 		}
 		json.Unmarshal(p, &a)
 		// 探测要等中转回一趟，不占住这条连接的请求队列
-		go func() {
+		return c.async(req.ID, func() error {
 			info, err := s.punch(c.deviceID, a.Addr)
 			c.replyOrFail(req.ID, info, err)
-		}()
-		return nil
+			return nil
+		})
 	case "posse.quic":
-		info, err := s.quicInfo(c.deviceID)
-		c.replyOrFail(req.ID, info, err)
-		return nil
+		return c.async(req.ID, func() error {
+			info, err := s.quicInfo(c.deviceID)
+			c.replyOrFail(req.ID, info, err)
+			return nil
+		})
 	case "posse.projectIcon":
 		// Posse 扩展：项目图标的图片（PNG），文件名每次导入都不同，手机按名字缓存
 		var a struct {
 			Name string `json:"name"`
 		}
 		json.Unmarshal(p, &a)
-		data, err := projicon.ReadImage(s.home, a.Name)
-		if err != nil {
-			return c.fail(req.ID, "not_found", "icon not found")
-		}
-		return c.reply(req.ID, map[string]any{"data": base64.StdEncoding.EncodeToString(data)})
+		return c.async(req.ID, func() error {
+			data, err := projicon.ReadImage(s.home, a.Name)
+			if err != nil {
+				return errorf("not_found", "icon not found")
+			}
+			return c.reply(req.ID, map[string]any{"data": base64.StdEncoding.EncodeToString(data)})
+		})
 	case "posse.host.info":
 		return c.dispatchHostInfo(req.ID, p)
 	case "posse.host.memory":
@@ -718,86 +724,100 @@ func (c *conn) dispatch(req request) error {
 	case "posse.remote.cancel":
 		return c.dispatchRemoteCancel(req.ID, p)
 	case "runtime.ping":
-		// Posse 扩展：手机按往返时间显示延迟，连着几次不回就当连接死了重连。不做任何事，回得越快越准
-		return c.reply(req.ID, map[string]any{})
+		// Posse 扩展：手机按往返时间显示延迟，连着几次不回就当连接死了重连。走高优队列插队直返
+		return c.replyHigh(req.ID, map[string]any{})
 	case "repo.list":
-		icons := s.icons.Load(s.home)
-		repos := []map[string]any{}
-		for _, pr := range s.host.State().Projects {
-			repo := map[string]any{"id": pr.ID, "displayName": pr.Name, "path": pr.Path}
-			if icon, ok := icons[pr.ID]; ok {
-				repo["icon"] = icon
+		return c.async(req.ID, func() error {
+			icons := s.icons.Load(s.home)
+			repos := []map[string]any{}
+			for _, pr := range s.host.State().Projects {
+				repo := map[string]any{"id": pr.ID, "displayName": pr.Name, "path": pr.Path}
+				if icon, ok := icons[pr.ID]; ok {
+					repo["icon"] = icon
+				}
+				repos = append(repos, repo)
 			}
-			repos = append(repos, repo)
-		}
-		return c.reply(req.ID, map[string]any{"repos": repos})
+			return c.reply(req.ID, map[string]any{"repos": repos})
+		})
 	case "worktree.ps":
-		st := s.host.State()
-		now := time.Now()
-		// Posse 扩展：桌面侧栏给项目设的图标（repoIcon，没设不给），图片另经 posse.projectIcon 按文件名取
-		icons := s.icons.Load(s.home)
-		projectOrder := make(map[string]int, len(st.Projects))
-		for i, pr := range st.Projects {
-			projectOrder[pr.ID] = i + 1
-		}
-		rows := []map[string]any{}
-		for _, w := range st.Workspaces {
-			row := worktreeRow(st, w, now)
-			if ord, ok := projectOrder[w.ProjectID]; ok {
-				row["sortOrder"] = ord
+		return c.async(req.ID, func() error {
+			st := s.host.State()
+			now := time.Now()
+			// Posse 扩展：桌面侧栏给项目设的图标（repoIcon，没设不给），图片另经 posse.projectIcon 按文件名取
+			icons := s.icons.Load(s.home)
+			projectOrder := make(map[string]int, len(st.Projects))
+			for i, pr := range st.Projects {
+				projectOrder[pr.ID] = i + 1
 			}
-			if icon, ok := icons[w.ProjectID]; ok {
-				row["repoIcon"] = icon
+			rows := []map[string]any{}
+			for _, w := range st.Workspaces {
+				row := worktreeRow(st, w, now)
+				if ord, ok := projectOrder[w.ProjectID]; ok {
+					row["sortOrder"] = ord
+				}
+				if icon, ok := icons[w.ProjectID]; ok {
+					row["repoIcon"] = icon
+				}
+				rows = append(rows, row)
 			}
-			rows = append(rows, row)
-		}
-		resp := map[string]any{"worktrees": rows, "totalCount": len(rows), "truncated": false}
-		if p, ok := s.host.(HostBatteryProvider); ok {
-			if bat := p.HostBattery(); bat != nil {
-				resp["hostBattery"] = bat
+			resp := map[string]any{"worktrees": rows, "totalCount": len(rows), "truncated": false}
+			if p, ok := s.host.(HostBatteryProvider); ok {
+				if bat := p.HostBattery(); bat != nil {
+					resp["hostBattery"] = bat
+				}
 			}
-		}
-		if p, ok := s.host.(SnippetsProvider); ok {
-			resp["snippetsRev"] = p.SnippetsRev()
-		}
-		return c.reply(req.ID, resp)
+			if p, ok := s.host.(SnippetsProvider); ok {
+				resp["snippetsRev"] = p.SnippetsRev()
+			}
+			return c.reply(req.ID, resp)
+		})
 	case "ui.get":
-		return c.reply(req.ID, map[string]any{"ui": map[string]any{
+		return c.replyHigh(req.ID, map[string]any{"ui": map[string]any{
 			"groupBy": "repo", "sortBy": "recent", "hideSleepingWorkspaces": false, "hideDefaultBranchWorkspace": false,
 			"filterRepoIds": []string{}, "collapsedGroups": []string{},
 		}})
 	case "ui.set":
-		return c.reply(req.ID, map[string]any{"ok": true})
+		return c.replyHigh(req.ID, map[string]any{"ok": true})
 	case "settings.get":
 		def := "claude"
 		if a := s.host.Agents(); len(a) > 0 {
 			def = a[0]
 		}
-		return c.reply(req.ID, map[string]any{"settings": map[string]any{
+		return c.replyHigh(req.ID, map[string]any{"settings": map[string]any{
 			"defaultTuiAgent": def, "disabledTuiAgents": []string{}, "agentCmdOverrides": map[string]any{},
 		}})
 	case "settings.getTerminalQuickCommands":
-		return c.reply(req.ID, map[string]any{"terminalQuickCommands": []any{}})
+		return c.replyHigh(req.ID, map[string]any{"terminalQuickCommands": []any{}})
 	case "preflight.detectAgents":
-		return c.reply(req.ID, s.host.Agents())
+		return c.replyHigh(req.ID, s.host.Agents())
 	case "session.tabs.list":
 		var a wtParams
 		json.Unmarshal(p, &a)
-		st := s.host.State()
-		w, ok := workspaceOf(st, a.Worktree)
-		if !ok {
-			return errorf("not_found", "workspace %s not found", a.Worktree)
-		}
-		return c.reply(req.ID, s.sessionTabs(st, w))
+		return c.async(req.ID, func() error {
+			st := s.host.State()
+			w, ok := workspaceOf(st, a.Worktree)
+			if !ok {
+				return errorf("not_found", "workspace %s not found", a.Worktree)
+			}
+			return c.reply(req.ID, s.sessionTabs(st, w))
+		})
 	case "session.tabs.subscribe":
 		var a wtParams
 		json.Unmarshal(p, &a)
-		st := s.host.State()
-		w, ok := workspaceOf(st, a.Worktree)
-		if !ok {
-			return errorf("not_found", "workspace %s not found", a.Worktree)
-		}
-		go c.tabsStream(c.startStream(req.ID), req.ID, w.ID)
+		ctx := c.startStream(req.ID)
+		go func() {
+			st := s.host.State()
+			if ctx.Err() != nil {
+				return
+			}
+			w, ok := workspaceOf(st, a.Worktree)
+			if !ok {
+				c.stopStream(req.ID)
+				c.replyOrFail(req.ID, nil, errorf("not_found", "workspace %s not found", a.Worktree))
+				return
+			}
+			c.tabsStream(ctx, req.ID, w.ID)
+		}()
 		return nil
 	case "session.tabs.unsubscribe", "runtime.clientEvents.unsubscribe", "notifications.unsubscribe":
 		var a struct {
@@ -805,36 +825,42 @@ func (c *conn) dispatch(req request) error {
 		}
 		json.Unmarshal(p, &a)
 		c.stopStream(a.SubscriptionID)
-		return c.reply(req.ID, map[string]any{"unsubscribed": true})
+		return c.async(req.ID, func() error {
+			return c.reply(req.ID, map[string]any{"unsubscribed": true})
+		})
 	case "runtime.clientEvents.subscribe":
 		go c.eventsStream(c.startStream(req.ID), req.ID)
 		return nil
 	case "notifications.subscribe":
 		// 只为让手机知道连接支持通知流；posse 不经推送网关发通知
 		c.startStream(req.ID)
-		return c.stream(req.ID, map[string]any{"type": "ready", "subscriptionId": req.ID, "epoch": s.epoch})
+		return c.async(req.ID, func() error {
+			return c.stream(req.ID, map[string]any{"type": "ready", "subscriptionId": req.ID, "epoch": s.epoch})
+		})
 	case "notifications.getMissedSince":
-		return c.reply(req.ID, map[string]any{"notifications": []any{}, "epoch": s.epoch, "dismissedPushes": []any{}})
+		return c.replyHigh(req.ID, map[string]any{"notifications": []any{}, "epoch": s.epoch, "dismissedPushes": []any{}})
 	case "terminal.list":
 		var a wtParams
 		json.Unmarshal(p, &a)
-		st := s.host.State()
-		out := []map[string]any{}
-		for _, w := range st.Workspaces {
-			if a.Worktree != "" {
-				if sel, ok := workspaceOf(st, a.Worktree); !ok || sel.ID != w.ID {
-					continue
+		return c.async(req.ID, func() error {
+			st := s.host.State()
+			out := []map[string]any{}
+			for _, w := range st.Workspaces {
+				if a.Worktree != "" {
+					if sel, ok := workspaceOf(st, a.Worktree); !ok || sel.ID != w.ID {
+						continue
+					}
+				}
+				for _, t := range w.Terminals {
+					out = append(out, map[string]any{
+						"handle": t.ID, "ptyId": t.ID, "worktreeId": worktreeID(w), "worktreePath": w.Path, "branch": w.Branch,
+						"tabId": parentTab(t.ID), "leafId": leafID(t.ID), "title": tabTitle(t), "connected": t.Running,
+						"writable": t.Running, "lastOutputAt": ms(t.LastOutput), "preview": "", "agentIdentity": nilIfEmpty(t.Agent),
+					})
 				}
 			}
-			for _, t := range w.Terminals {
-				out = append(out, map[string]any{
-					"handle": t.ID, "ptyId": t.ID, "worktreeId": worktreeID(w), "worktreePath": w.Path, "branch": w.Branch,
-					"tabId": parentTab(t.ID), "leafId": leafID(t.ID), "title": tabTitle(t), "connected": t.Running,
-					"writable": t.Running, "lastOutputAt": ms(t.LastOutput), "preview": "", "agentIdentity": nilIfEmpty(t.Agent),
-				})
-			}
-		}
-		return c.reply(req.ID, map[string]any{"terminals": out, "totalCount": len(out), "truncated": false})
+			return c.reply(req.ID, map[string]any{"terminals": out, "totalCount": len(out), "truncated": false})
+		})
 	case "terminal.subscribe":
 		return c.subscribeTerminal(req.ID, p)
 	case "desk.subscribe":
@@ -872,13 +898,15 @@ func (c *conn) dispatch(req request) error {
 		if a.RequestID != "" {
 			c.stopStream(a.RequestID)
 		}
-		return c.reply(req.ID, map[string]any{"unsubscribed": true})
+		return c.async(req.ID, func() error {
+			return c.reply(req.ID, map[string]any{"unsubscribed": true})
+		})
 	case "terminal.send":
 		return c.sendInput(req.ID, p, false)
 	case "terminal.sendForSession":
 		return c.sendInput(req.ID, p, true)
 	case "nativeChat.readSession":
-		return c.readNativeChat(req.ID, p)
+		return c.async(req.ID, func() error { return c.readNativeChat(req.ID, p) })
 	case "nativeChat.subscribe":
 		return c.subscribeNativeChat(req.ID, p)
 	case "nativeChat.unsubscribe":
@@ -904,31 +932,32 @@ func (c *conn) dispatch(req request) error {
 		if name == "" {
 			return errorf("invalid_params", "agent is required")
 		}
-		go func() {
+		return c.async(req.ID, func() error {
 			ctx, cancel := context.WithTimeout(c.ctx, 16*time.Second)
 			defer cancel()
 			res := c.srv.host.AgentModels(ctx, name, a.Refresh)
-			c.reply(req.ID, res)
-		}()
-		return nil
+			return c.reply(req.ID, res)
+		})
 	case "usage.get":
 		// Posse 扩展：声明了 posse.usage.v1 的连接才有，手机首页的用量卡片用
 		if !c.hasCapability("posse.usage.v1") {
 			return errorf("method_not_found", "Unknown method: %s", req.Method)
 		}
-		return c.reply(req.ID, c.srv.host.Usage())
+		return c.async(req.ID, func() error {
+			return c.reply(req.ID, c.srv.host.Usage())
+		})
 	case "usage.refresh":
 		if !c.hasCapability("posse.usage.v1") {
 			return errorf("method_not_found", "Unknown method: %s", req.Method)
 		}
 		// 要等联网，放到一边做：同一连接的请求排队处理，不能挡住后面的
-		go func() {
+		return c.async(req.ID, func() error {
 			ctx, cancel := context.WithTimeout(c.ctx, 45*time.Second)
 			defer cancel()
 			res, err := c.srv.host.RefreshUsage(ctx, p)
 			c.replyOrFail(req.ID, res, err)
-		}()
-		return nil
+			return nil
+		})
 	case "session.context":
 		return c.async(req.ID, func() error { return c.sessionContext(req.ID, p) })
 	case "git.status":
@@ -984,9 +1013,11 @@ func (c *conn) dispatch(req request) error {
 		if a.Terminal == "" {
 			return errorf("invalid_params", "terminal is required")
 		}
-		err := s.host.RenameTerminal(a.Terminal, a.Name)
-		c.replyOrFail(req.ID, map[string]any{"renamed": true, "name": strings.TrimSpace(a.Name)}, err)
-		return nil
+		return c.async(req.ID, func() error {
+			err := s.host.RenameTerminal(a.Terminal, a.Name)
+			c.replyOrFail(req.ID, map[string]any{"renamed": true, "name": strings.TrimSpace(a.Name)}, err)
+			return nil
+		})
 	case "terminal.restart":
 		var a termParams
 		if err := json.Unmarshal(p, &a); err != nil {
@@ -1015,40 +1046,46 @@ func (c *conn) dispatch(req request) error {
 		if a.Pinned == nil {
 			return errorf("invalid_params", "pinned boolean required")
 		}
-		if err := s.host.PinTerminal(a.Terminal, *a.Pinned, a.IfNotParked); err != nil {
-			var re *rpc.Error
-			if errors.As(err, &re) {
-				return errorf(re.Code, "%s", re.Message)
+		return c.async(req.ID, func() error {
+			if err := s.host.PinTerminal(a.Terminal, *a.Pinned, a.IfNotParked); err != nil {
+				var re *rpc.Error
+				if errors.As(err, &re) {
+					return errorf(re.Code, "%s", re.Message)
+				}
+				return errorf("not_found", "%v", err)
 			}
-			return errorf("not_found", "%v", err)
-		}
-		return c.reply(req.ID, map[string]any{"pinned": *a.Pinned})
+			return c.reply(req.ID, map[string]any{"pinned": *a.Pinned})
+		})
 	case "terminal.park":
 		var a termParams
 		if err := json.Unmarshal(p, &a); err != nil {
 			return errorf("invalid_params", "invalid params: %v", err)
 		}
-		if err := s.host.ParkTerminal(a.Terminal); err != nil {
-			var re *rpc.Error
-			if errors.As(err, &re) {
-				return errorf(re.Code, "%s", re.Message)
+		return c.async(req.ID, func() error {
+			if err := s.host.ParkTerminal(a.Terminal); err != nil {
+				var re *rpc.Error
+				if errors.As(err, &re) {
+					return errorf(re.Code, "%s", re.Message)
+				}
+				return errorf("not_found", "%v", err)
 			}
-			return errorf("not_found", "%v", err)
-		}
-		return c.reply(req.ID, map[string]any{"closed": true, "parked": true})
+			return c.reply(req.ID, map[string]any{"closed": true, "parked": true})
+		})
 	case "terminal.resume":
 		var a termParams
 		if err := json.Unmarshal(p, &a); err != nil {
 			return errorf("invalid_params", "invalid params: %v", err)
 		}
-		if err := s.host.ResumeTerminal(a.Terminal); err != nil {
-			var re *rpc.Error
-			if errors.As(err, &re) {
-				return errorf(re.Code, "%s", re.Message)
+		return c.async(req.ID, func() error {
+			if err := s.host.ResumeTerminal(a.Terminal); err != nil {
+				var re *rpc.Error
+				if errors.As(err, &re) {
+					return errorf(re.Code, "%s", re.Message)
+				}
+				return errorf("not_found", "%v", err)
 			}
-			return errorf("not_found", "%v", err)
-		}
-		return c.reply(req.ID, map[string]any{"terminal": a.Terminal, "resumed": true})
+			return c.reply(req.ID, map[string]any{"terminal": a.Terminal, "resumed": true})
+		})
 	case "terminal.close", "session.tabs.close":
 		var a struct {
 			termParams
@@ -1059,16 +1096,18 @@ func (c *conn) dispatch(req request) error {
 		if id == "" {
 			id, _, _ = strings.Cut(strings.TrimPrefix(a.TabID, "tab-"), "::")
 		}
-		if err := s.host.CloseTerminal(id); err != nil {
-			var re *rpc.Error
-			if errors.As(err, &re) {
-				return errorf(re.Code, "%s", re.Message)
+		return c.async(req.ID, func() error {
+			if err := s.host.CloseTerminal(id); err != nil {
+				var re *rpc.Error
+				if errors.As(err, &re) {
+					return errorf(re.Code, "%s", re.Message)
+				}
+				return errorf("not_found", "%v", err)
 			}
-			return errorf("not_found", "%v", err)
-		}
-		return c.reply(req.ID, map[string]any{"closed": true})
+			return c.reply(req.ID, map[string]any{"closed": true})
+		})
 	case "session.tabs.createTerminal":
-		return c.createTerminal(req.ID, p)
+		return c.async(req.ID, func() error { return c.createTerminal(req.ID, p) })
 	case "clipboard.startImageUpload", "clipboard.appendImageUploadChunk", "clipboard.commitImageUpload",
 		"clipboard.abortImageUpload", "clipboard.saveImageAsTempFile":
 		return c.image(req.ID, req.Method, p)
@@ -1296,7 +1335,7 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 		}
 		if hit {
 			bytesWritten, _ := cached.(int)
-			return c.reply(id, map[string]any{"send": map[string]any{
+			return c.replyHigh(id, map[string]any{"send": map[string]any{
 				"accepted": true, "handle": a.Terminal, "bytesWritten": bytesWritten, "deduplicated": true,
 				"writeSettlement": map[string]any{"outcome": "accepted"},
 			}})
@@ -1374,7 +1413,7 @@ done:
 	if claim != nil && accepted && outcome == "accepted" {
 		claim.Commit(n)
 	}
-	return c.reply(id, map[string]any{"send": map[string]any{
+	return c.replyHigh(id, map[string]any{"send": map[string]any{
 		"accepted": accepted, "handle": a.Terminal, "bytesWritten": n,
 		"writeSettlement": map[string]any{"outcome": outcome},
 	}})
@@ -1727,15 +1766,17 @@ func (c *conn) image(id, method string, p json.RawMessage) error {
 	}
 	switch method {
 	case "clipboard.saveImageAsTempFile":
-		root, err := c.srv.uploadDir()
-		if err != nil {
-			return err
-		}
-		path, err := saveImage(root, a.ContentBase64)
-		if err != nil {
-			return err
-		}
-		return c.reply(id, path)
+		return c.async(id, func() error {
+			root, err := c.srv.uploadDir()
+			if err != nil {
+				return err
+			}
+			path, err := saveImage(root, a.ContentBase64)
+			if err != nil {
+				return err
+			}
+			return c.reply(id, path)
+		})
 	case "clipboard.startImageUpload":
 		if a.ExpectedBytes > 0 && c.hasCapability("posse.bulk.v1") {
 			if a.ExpectedBytes > maxUpload {
@@ -1754,7 +1795,7 @@ func (c *conn) image(id, method string, p json.RawMessage) error {
 			c.smu.Lock()
 			c.uploads[uid] = &upload{expect: a.ExpectedBytes, raw: true, blob: bid, file: f, name: a.Name}
 			c.smu.Unlock()
-			return c.reply(id, map[string]any{"uploadId": uid, "blob": bid, "ack": true})
+			return c.replyHigh(id, map[string]any{"uploadId": uid, "blob": bid, "ack": true})
 		}
 		if a.ExpectedBase64Len <= 0 || a.ExpectedBase64Len > maxImage {
 			return errorf("invalid_params", "bad upload size")
@@ -1763,7 +1804,7 @@ func (c *conn) image(id, method string, p json.RawMessage) error {
 		c.smu.Lock()
 		c.uploads[uid] = &upload{expect: a.ExpectedBase64Len}
 		c.smu.Unlock()
-		return c.reply(id, map[string]any{"uploadId": uid})
+		return c.replyHigh(id, map[string]any{"uploadId": uid})
 	}
 	c.smu.Lock()
 	u := c.uploads[a.UploadID]
@@ -1786,29 +1827,34 @@ func (c *conn) image(id, method string, p json.RawMessage) error {
 			return errorf("invalid_params", "chunk offset %d does not match %d", a.Offset, len(u.data))
 		}
 		u.data = append(u.data, a.ContentBase64...)
-		return c.reply(id, map[string]any{"received": len(u.data)})
+		return c.replyHigh(id, map[string]any{"received": len(u.data)})
 	case "clipboard.commitImageUpload":
-		root, err := c.srv.uploadDir()
-		if err != nil {
-			u.discard()
-			return err
-		}
-		if u.raw {
-			if u.bad || u.got != u.expect {
+		return c.asyncOr(id, func() error {
+			root, err := c.srv.uploadDir()
+			if err != nil {
 				u.discard()
-				return errorf("invalid_params", "got %d of %d bytes", u.got, u.expect)
+				return err
 			}
-			path, err := saveUpload(root, u)
+			if u.raw {
+				if u.bad || u.got != u.expect {
+					u.discard()
+					return errorf("invalid_params", "got %d of %d bytes", u.got, u.expect)
+				}
+				path, err := saveUpload(root, u)
+				if err != nil {
+					return err
+				}
+				return c.reply(id, path)
+			}
+			path, err := saveImage(root, string(u.data))
 			if err != nil {
 				return err
 			}
 			return c.reply(id, path)
-		}
-		path, err := saveImage(root, string(u.data))
-		if err != nil {
-			return err
-		}
-		return c.reply(id, path)
+		}, func() {
+			// 并发配额已满拒绝提交时同步销毁已摘除的上传句柄与临时 .part 文件，防止 fd/磁盘泄漏。
+			u.discard()
+		})
 	}
-	return c.reply(id, map[string]any{"aborted": true})
+	return c.replyHigh(id, map[string]any{"aborted": true})
 }

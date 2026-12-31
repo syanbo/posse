@@ -24,7 +24,7 @@ func (c *conn) snippetsMethod(req request, p json.RawMessage) bool {
 	}
 	sp, ok := c.srv.host.(SnippetsProvider)
 	if !ok || !c.hasCapability("posse.snippets.v1") {
-		c.fail(req.ID, "method_not_found", "Unknown method: "+req.Method)
+		c.failHigh(req.ID, "method_not_found", "Unknown method: "+req.Method)
 		return true
 	}
 	fallbackLocale := func(loc string) string {
@@ -41,11 +41,14 @@ func (c *conn) snippetsMethod(req request, p json.RawMessage) bool {
 		}
 		if len(p) > 0 {
 			if err := json.Unmarshal(p, &a); err != nil {
-				c.fail(req.ID, "invalid_params", err.Error())
+				c.failHigh(req.ID, "invalid_params", err.Error())
 				return true
 			}
 		}
-		c.reply(req.ID, sp.SnippetsList(fallbackLocale(a.Locale)))
+		loc := fallbackLocale(a.Locale)
+		c.async(req.ID, func() error {
+			return c.reply(req.ID, sp.SnippetsList(loc))
+		})
 		return true
 
 	case "snippets.save":
@@ -57,15 +60,19 @@ func (c *conn) snippetsMethod(req request, p json.RawMessage) bool {
 			Locale string `json:"locale"`
 		}
 		if len(p) == 0 {
-			c.fail(req.ID, "invalid_params", "params required")
+			c.failHigh(req.ID, "invalid_params", "params required")
 			return true
 		}
 		if err := json.Unmarshal(p, &a); err != nil {
-			c.fail(req.ID, "invalid_params", err.Error())
+			c.failHigh(req.ID, "invalid_params", err.Error())
 			return true
 		}
-		res, err := sp.SnippetsSave(fallbackLocale(a.Locale), a.ID, a.Title, a.Text, a.Pinned)
-		c.replyOrFail(req.ID, res, err)
+		loc := fallbackLocale(a.Locale)
+		c.async(req.ID, func() error {
+			res, err := sp.SnippetsSave(loc, a.ID, a.Title, a.Text, a.Pinned)
+			c.replyOrFail(req.ID, res, err)
+			return nil
+		})
 		return true
 
 	case "snippets.delete":
@@ -74,15 +81,19 @@ func (c *conn) snippetsMethod(req request, p json.RawMessage) bool {
 			Locale string `json:"locale"`
 		}
 		if len(p) == 0 {
-			c.fail(req.ID, "invalid_params", "params required")
+			c.failHigh(req.ID, "invalid_params", "params required")
 			return true
 		}
 		if err := json.Unmarshal(p, &a); err != nil {
-			c.fail(req.ID, "invalid_params", err.Error())
+			c.failHigh(req.ID, "invalid_params", err.Error())
 			return true
 		}
-		res, err := sp.SnippetsDelete(fallbackLocale(a.Locale), a.ID)
-		c.replyOrFail(req.ID, res, err)
+		loc := fallbackLocale(a.Locale)
+		c.async(req.ID, func() error {
+			res, err := sp.SnippetsDelete(loc, a.ID)
+			c.replyOrFail(req.ID, res, err)
+			return nil
+		})
 		return true
 
 	case "snippets.reorder":
@@ -92,18 +103,22 @@ func (c *conn) snippetsMethod(req request, p json.RawMessage) bool {
 			Locale    string   `json:"locale"`
 		}
 		if len(p) == 0 {
-			c.fail(req.ID, "invalid_params", "params required")
+			c.failHigh(req.ID, "invalid_params", "params required")
 			return true
 		}
 		if err := json.Unmarshal(p, &a); err != nil {
-			c.fail(req.ID, "invalid_params", err.Error())
+			c.failHigh(req.ID, "invalid_params", err.Error())
 			return true
 		}
 		var rawMap map[string]json.RawMessage
 		_ = json.Unmarshal(p, &rawMap)
 		_, hasPinned := rawMap["pinnedIds"]
-		res, err := sp.SnippetsReorder(fallbackLocale(a.Locale), a.IDs, a.PinnedIDs, hasPinned)
-		c.replyOrFail(req.ID, res, err)
+		loc := fallbackLocale(a.Locale)
+		c.async(req.ID, func() error {
+			res, err := sp.SnippetsReorder(loc, a.IDs, a.PinnedIDs, hasPinned)
+			c.replyOrFail(req.ID, res, err)
+			return nil
+		})
 		return true
 	}
 	return false

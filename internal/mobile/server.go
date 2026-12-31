@@ -719,7 +719,17 @@ type conn struct {
 	sess     *session
 	deviceID string // 只记握手身份，名称和安装 ID 按当前配对记录读取。
 
-	wmu sync.Mutex // 加密计数器和发送顺序必须一致，发送整体串行
+	wmu sync.Mutex // 握手与未启动 writerLoop 的同步直通写仍由 wmu 串行；连接就绪后由单 writerLoop 独占调用 sess.seal
+
+	highQ         chan outboundItem
+	normQ         chan outboundItem
+	ackWake       chan struct{}
+	asyncSem      chan struct{}
+	writerStarted atomic.Bool
+	writerDone    chan struct{}
+	nextChunkMsg  atomic.Uint32
+	writeErrMu    sync.Mutex
+	writeErr      error
 
 	smu       sync.Mutex
 	streams   map[string]context.CancelFunc // 订阅键 → 停止这个流
@@ -990,40 +1000,242 @@ func (c *conn) handshake() error {
 	return c.sendJSON(map[string]any{"type": "e2ee_authenticated", "v": 2, "transcriptHashB64": th})
 }
 
-// sendJSON 加密一条 JSON 消息发给手机；压缩在发送锁外执行，避免大快照阻塞心跳与按键回显。
-func (c *conn) sendJSON(v any) error {
-	b, err := json.Marshal(v)
+const (
+	highQueueSize        = 128
+	normQueueSize        = 16
+	maxAsyncInFlight     = 32
+	maxFramePayloadBytes = 8 << 20
+	failSyncTimeout      = 2 * time.Second
+)
+
+type sendPriority uint8
+
+const (
+	prioNormal sendPriority = iota
+	prioHigh
+)
+
+func (p sendPriority) String() string {
+	if p == prioHigh {
+		return "high"
+	}
+	return "normal"
+}
+
+type outboundItem struct {
+	kind       byte
+	payload    []byte
+	origBytes  int
+	chunked    bool
+	origKind   byte
+	prio       sendPriority
+	enqueuedAt time.Time
+	done       chan error // 必须为 cap>=1 缓冲通道或 nil（fire-and-forget）
+}
+
+var (
+	errHighQueueFull = errors.New("mobile: high-priority send queue full")
+	errConnClosed    = errors.New("mobile: connection closed")
+)
+
+func (c *conn) startWriter() {
+	if c.writerStarted.Swap(true) {
+		return
+	}
+	c.highQ = make(chan outboundItem, highQueueSize)
+	c.normQ = make(chan outboundItem, normQueueSize)
+	c.ackWake = make(chan struct{}, 1)
+	c.asyncSem = make(chan struct{}, maxAsyncInFlight)
+	c.writerDone = make(chan struct{})
+	go c.writerLoop()
+}
+
+func (c *conn) stopWriter() {
+	if !c.writerStarted.Load() {
+		return
+	}
+	if c.cancel != nil {
+		c.cancel()
+	}
+	<-c.writerDone
+}
+
+func (c *conn) recordedWriteErr() error {
+	c.writeErrMu.Lock()
+	err := c.writeErr
+	c.writeErrMu.Unlock()
 	if err != nil {
 		return err
 	}
-	kind, payload := c.prepareFrame(b, kindText)
-	return c.write(func() (websocket.MessageType, []byte) {
-		return websocket.MessageBinary, c.sess.seal(payload, kind)
-	})
+	if c.ctx != nil && c.ctx.Err() != nil {
+		return c.ctx.Err()
+	}
+	return errConnClosed
 }
 
-func (c *conn) sendBinary(p []byte) error {
-	kind, payload := c.prepareFrame(p, kindBinary)
-	return c.write(func() (websocket.MessageType, []byte) {
-		return websocket.MessageBinary, c.sess.seal(payload, kind)
-	})
+func (c *conn) failWriter(err error) {
+	if err == nil {
+		err = errConnClosed
+	}
+	c.writeErrMu.Lock()
+	if c.writeErr == nil {
+		c.writeErr = err
+	} else {
+		err = c.writeErr
+	}
+	c.writeErrMu.Unlock()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	for {
+		select {
+		case it := <-c.highQ:
+			if it.done != nil {
+				it.done <- err
+			}
+		case it := <-c.normQ:
+			if it.done != nil {
+				it.done <- err
+			}
+		default:
+			return
+		}
+	}
 }
 
-// sendBinaryRaw 以未压缩二进制帧发送（如已压缩媒体 opBlobChunk），跳过 deflate 尝试。
-func (c *conn) sendBinaryRaw(p []byte) error {
-	return c.write(func() (websocket.MessageType, []byte) {
-		return websocket.MessageBinary, c.sess.seal(p, kindBinary)
-	})
+func (c *conn) drainAcks() error {
+	acks := c.takePendingAcks()
+	for _, a := range acks {
+		if err := c.writeOne(kindBinary, uploadAckFrame(a.blob, a.got)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// write 在发送锁里加密（计数器和发送顺序必须一致）并写出。等锁或写得久的记下来：
-// 分得清是排在别的大消息后面，还是线路本身慢。
-func (c *conn) write(seal func() (websocket.MessageType, []byte)) error {
-	asked := time.Now()
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
+func (c *conn) drainHigh() error {
+	for {
+		if err := c.drainAcks(); err != nil {
+			return err
+		}
+		select {
+		case it := <-c.highQ:
+			err := c.writeItem(it)
+			if it.done != nil {
+				it.done <- err
+			}
+			if err != nil {
+				return err
+			}
+		default:
+			return nil
+		}
+	}
+}
+
+func (c *conn) writerLoop() {
+	defer close(c.writerDone)
+	for {
+		if err := c.drainHigh(); err != nil {
+			c.failWriter(err)
+			return
+		}
+		select {
+		case <-c.ctx.Done():
+			c.failWriter(c.ctx.Err())
+			return
+		case <-c.ackWake:
+			if err := c.drainHigh(); err != nil {
+				c.failWriter(err)
+				return
+			}
+		case it := <-c.highQ:
+			err := c.writeItem(it)
+			if it.done != nil {
+				it.done <- err
+			}
+			if err != nil {
+				c.failWriter(err)
+				return
+			}
+		case it := <-c.normQ:
+			// 高优帧若同时就绪，先排空 highQ 与 ack 再开始写普通帧
+			if err := c.drainHigh(); err != nil {
+				if it.done != nil {
+					it.done <- err
+				}
+				c.failWriter(err)
+				return
+			}
+			err := c.writeItem(it)
+			if it.done != nil {
+				it.done <- err
+			}
+			if err != nil {
+				c.failWriter(err)
+				return
+			}
+		}
+	}
+}
+
+func (c *conn) writeItem(it outboundItem) error {
+	start := time.Now()
+	wait := start.Sub(it.enqueuedAt)
+	if !it.chunked {
+		err := c.writeOne(it.kind, it.payload)
+		took := time.Since(start)
+		if wait > time.Second || took > time.Second {
+			log.Printf("mobile: send %d bytes (1 chunk, prio=%s) queued %v, wrote in %v",
+				it.origBytes, it.prio, wait.Round(time.Millisecond), took.Round(time.Millisecond))
+		}
+		return err
+	}
+
+	msgID := c.nextChunkMsg.Add(1)
+	totalLen := len(it.payload)
+	var baseFlags byte
+	if (it.origKind & kindFlagDeflate) != 0 {
+		baseFlags |= chunkFlagDeflate
+	}
+	if (it.origKind & 0x7f) == kindBinary {
+		baseFlags |= chunkFlagBinary
+	}
+	chunks := 0
+	for off := 0; off < totalLen; off += frameChunkSize {
+		end := min(off+frameChunkSize, totalLen)
+		flags := baseFlags
+		if end == totalLen {
+			flags |= chunkFlagFinal
+		}
+		frame := frameChunkFrame(flags, msgID, uint32(totalLen), it.payload[off:end])
+		if err := c.writeOne(kindBinary, frame); err != nil {
+			return err
+		}
+		chunks++
+		if end < totalLen {
+			// 每写完一片 16 KB 立即排空高优队列与合并上传确认，避免大包饿死心跳与交互
+			if err := c.drainHigh(); err != nil {
+				return err
+			}
+		}
+	}
+	took := time.Since(start)
+	if wait > time.Second || took > time.Second {
+		log.Printf("mobile: send %d bytes (%d chunks, prio=%s) queued %v, wrote in %v",
+			it.origBytes, chunks, it.prio, wait.Round(time.Millisecond), took.Round(time.Millisecond))
+	}
+	return nil
+}
+
+// writeOne 在单 writerLoop 内加密并写出单个底层帧（复用写超时与 stall watchdog）。
+func (c *conn) writeOne(kind byte, payload []byte) error {
+	frame := c.sess.seal(payload, kind)
+	return c.writeFramed(websocket.MessageBinary, frame)
+}
+
+func (c *conn) writeFramed(typ websocket.MessageType, frame []byte) error {
 	got := time.Now()
-	typ, frame := seal()
 	ctx, cancel := context.WithTimeout(c.ctx, writeTimeout(len(frame)))
 	defer cancel()
 	// 先建好再启动：回调里要用 watch
@@ -1048,6 +1260,165 @@ func (c *conn) write(seal func() (websocket.MessageType, []byte)) error {
 	watch.Reset(stallWrite)
 	err := c.ws.Write(ctx, typ, frame)
 	watch.Stop()
+	return err
+}
+
+func (c *conn) shouldChunk(kind byte, payload []byte) bool {
+	if len(payload) <= frameChunkThreshold || len(payload) > maxFramePayloadBytes {
+		return false
+	}
+	if !c.hasCapability(chunkCap) {
+		return false
+	}
+	if (kind&0x7f) == kindBinary && (isBlobChunkFrame(payload) || isFrameChunkFrame(payload)) {
+		return false
+	}
+	return true
+}
+
+func (c *conn) exceedsMaxFrame(payload []byte, chunked bool) bool {
+	if chunked {
+		return len(payload) > maxFramePayloadBytes
+	}
+	if _, isQUIC := c.ws.(*quicWire); isQUIC {
+		return len(payload)+17 > mquic.MaxMessage
+	}
+	if c.hasCapability(chunkCap) {
+		return len(payload) > maxFramePayloadBytes
+	}
+	return false
+}
+
+func (c *conn) enqueueNormal(kind byte, payload []byte, origBytes int) error {
+	chunked := c.shouldChunk(kind, payload)
+	if !c.writerStarted.Load() {
+		// 握手阶段与未启动 writerLoop 的直调单测走同步直通路径
+		return c.write(func() (websocket.MessageType, []byte) {
+			return websocket.MessageBinary, c.sess.seal(payload, kind)
+		})
+	}
+	done := make(chan error, 1)
+	it := outboundItem{
+		kind:       kind,
+		payload:    payload,
+		origBytes:  origBytes,
+		chunked:    chunked,
+		origKind:   kind,
+		prio:       prioNormal,
+		enqueuedAt: time.Now(),
+		done:       done,
+	}
+	select {
+	case c.normQ <- it:
+	case <-c.writerDone:
+		return c.recordedWriteErr()
+	case <-c.ctx.Done():
+		return c.recordedWriteErr()
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-c.writerDone:
+		select {
+		case err := <-done:
+			return err
+		default:
+			return c.recordedWriteErr()
+		}
+	case <-c.ctx.Done():
+		return c.recordedWriteErr()
+	}
+}
+
+func (c *conn) enqueueHigh(kind byte, payload []byte, origBytes int, wait bool) error {
+	if !c.writerStarted.Load() {
+		return c.write(func() (websocket.MessageType, []byte) {
+			return websocket.MessageBinary, c.sess.seal(payload, kind)
+		})
+	}
+	var done chan error
+	if wait {
+		done = make(chan error, 1)
+	}
+	it := outboundItem{
+		kind:       kind,
+		payload:    payload,
+		origBytes:  origBytes,
+		prio:       prioHigh,
+		enqueuedAt: time.Now(),
+		done:       done,
+	}
+	select {
+	case <-c.writerDone:
+		return c.recordedWriteErr()
+	default:
+	}
+	select {
+	case c.highQ <- it:
+	default:
+		// 高优队列写满说明连接彻底失能，主动断连让手机重连
+		if c.cancel != nil {
+			c.cancel()
+		}
+		return errHighQueueFull
+	}
+	if !wait {
+		return nil
+	}
+	timer := time.NewTimer(failSyncTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-c.writerDone:
+		select {
+		case err := <-done:
+			return err
+		default:
+			return c.recordedWriteErr()
+		}
+	case <-timer.C:
+		return context.DeadlineExceeded
+	}
+}
+
+// sendJSON 加密一条 JSON 消息发给手机（固定走 normQ 保序与背压）；压缩在发送队列外执行。
+func (c *conn) sendJSON(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	kind, payload := c.prepareFrame(b, kindText)
+	return c.enqueueNormal(kind, payload, len(b))
+}
+
+func (c *conn) sendJSONHigh(v any, wait bool) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	kind, payload := c.prepareFrame(b, kindText)
+	return c.enqueueHigh(kind, payload, len(b), wait)
+}
+
+func (c *conn) sendBinary(p []byte) error {
+	kind, payload := c.prepareFrame(p, kindBinary)
+	return c.enqueueNormal(kind, payload, len(p))
+}
+
+// sendBinaryRaw 以未压缩二进制帧发送（如已压缩媒体 opBlobChunk），跳过 deflate 尝试。
+func (c *conn) sendBinaryRaw(p []byte) error {
+	return c.enqueueNormal(kindBinary, p, len(p))
+}
+
+// write 在发送锁里加密（计数器和发送顺序必须一致）并写出，供握手阶段与直调单测使用。
+func (c *conn) write(seal func() (websocket.MessageType, []byte)) error {
+	asked := time.Now()
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	got := time.Now()
+	typ, frame := seal()
+	err := c.writeFramed(typ, frame)
 	wait, took := got.Sub(asked), time.Since(got)
 	if wait > time.Second || took > time.Second {
 		log.Printf("mobile: send %d bytes waited %v for the lock, wrote in %v", len(frame), wait.Round(time.Millisecond), took.Round(time.Millisecond))
@@ -1080,12 +1451,44 @@ type request struct {
 }
 
 func (c *conn) reply(id string, result any) error {
-	return c.sendJSON(map[string]any{"id": id, "ok": true, "result": result})
+	b, err := json.Marshal(map[string]any{"id": id, "ok": true, "result": result})
+	if err != nil {
+		return err
+	}
+	kind, payload := c.prepareFrame(b, kindText)
+	chunked := c.shouldChunk(kind, payload)
+	if c.exceedsMaxFrame(payload, chunked) {
+		return c.fail(id, "response_too_large", "response exceeds maximum frame size")
+	}
+	return c.enqueueNormal(kind, payload, len(b))
 }
 
-// async 在自己的 goroutine 里处理一个请求，返回的错误照 serve 的规矩回给手机。
+// replyHigh 用于读循环内无跨帧顺序依赖且恒定极小的控制回复（ping、按键回执、审批确认等），非阻塞入 highQ。
+func (c *conn) replyHigh(id string, result any) error {
+	return c.sendJSONHigh(map[string]any{"id": id, "ok": true, "result": result}, false)
+}
+
+// async 在有界并发配额内起 goroutine 处理耗时或需走 normQ 的请求，避免阻塞读循环且防慢网无界起协程。
 func (c *conn) async(id string, run func() error) error {
+	return c.asyncOr(id, run, nil)
+}
+
+// asyncOr 与 async 相同，但在并发配额已满拒绝请求时先调用 onBusy 释放调用方已接管的资源，避免句柄或配额泄漏。
+func (c *conn) asyncOr(id string, run func() error, onBusy func()) error {
+	if c.asyncSem != nil {
+		select {
+		case c.asyncSem <- struct{}{}:
+		default:
+			if onBusy != nil {
+				onBusy()
+			}
+			return c.failHigh(id, "busy", "too many concurrent requests")
+		}
+	}
 	go func() {
+		if c.asyncSem != nil {
+			defer func() { <-c.asyncSem }()
+		}
 		start := time.Now()
 		if err := run(); err != nil {
 			c.replyOrFail(id, nil, err)
@@ -1122,24 +1525,50 @@ func (c *conn) replyOrFail(id string, res any, err error) {
 }
 
 func (c *conn) stream(id string, result any) error {
-	return c.sendJSON(map[string]any{"id": id, "ok": true, "streaming": true, "result": result})
+	b, err := json.Marshal(map[string]any{"id": id, "ok": true, "streaming": true, "result": result})
+	if err != nil {
+		return err
+	}
+	kind, payload := c.prepareFrame(b, kindText)
+	chunked := c.shouldChunk(kind, payload)
+	if c.exceedsMaxFrame(payload, chunked) {
+		log.Printf("mobile: dropping oversized stream frame for %s (%d bytes)", id, len(payload))
+		return nil
+	}
+	return c.enqueueNormal(kind, payload, len(b))
 }
 
-// fail 回一个失败的应答：错误码照旧给程序判断，说明按这条连接的语言给人看。
-func (c *conn) fail(id, code, msg string) error {
-	return c.failData(id, code, msg, nil)
-}
-
-func (c *conn) failData(id, code, msg string, data any) error {
+func (c *conn) failPayload(id, code, msg string, data any) map[string]any {
 	msg = errtext.MessageIn(c.language(), msg)
 	detail := map[string]any{"code": code, "message": msg}
 	if data != nil {
 		detail["data"] = data
 	}
-	return c.sendJSON(map[string]any{"id": id, "ok": false, "error": detail})
+	return map[string]any{"id": id, "ok": false, "error": detail}
+}
+
+// fail 回一个失败的应答（走 normQ）：错误码照旧给程序判断，说明按这条连接的语言给人看。
+func (c *conn) fail(id, code, msg string) error {
+	return c.failData(id, code, msg, nil)
+}
+
+func (c *conn) failData(id, code, msg string, data any) error {
+	return c.sendJSON(c.failPayload(id, code, msg, data))
+}
+
+// failHigh 在读循环中非阻塞发送轻量错误应答（入 highQ），不让参数校验错卡住读循环。
+func (c *conn) failHigh(id, code, msg string) error {
+	return c.sendJSONHigh(c.failPayload(id, code, msg, nil), false)
+}
+
+// failSync 在关连前走 highQ 同步等待错误帧写出（最多 failSyncTimeout），避免关闭帧抢跑丢弃报错原因。
+func (c *conn) failSync(id, code, msg string) error {
+	return c.sendJSONHigh(c.failPayload(id, code, msg, nil), true)
 }
 
 func (c *conn) serve() {
+	c.startWriter()
+	defer c.stopWriter()
 	bad := 0
 	for {
 		typ, raw, err := c.ws.Read(c.ctx)
@@ -1172,7 +1601,7 @@ func (c *conn) serve() {
 			continue
 		}
 		if !c.srv.pair.valid(req.DeviceToken) {
-			c.fail(req.ID, "unauthorized", "device is no longer paired")
+			c.failSync(req.ID, "unauthorized", "device is no longer paired")
 			c.ws.Close(4001, "Unauthorized")
 			return
 		}
@@ -1185,9 +1614,9 @@ func (c *conn) serve() {
 		if err != nil {
 			var re *rpcError
 			if errors.As(err, &re) {
-				c.fail(req.ID, re.code, re.msg)
+				c.failHigh(req.ID, re.code, re.msg)
 			} else {
-				c.fail(req.ID, "internal_error", errtext.TextIn(c.language(), err))
+				c.failHigh(req.ID, "internal_error", errtext.TextIn(c.language(), err))
 			}
 		}
 	}

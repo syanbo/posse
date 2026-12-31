@@ -71,23 +71,24 @@ func (c *conn) fileMethod(req request, p json.RawMessage) bool {
 	}
 	var a fileParams
 	json.Unmarshal(p, &a)
-	var root string
-	var ok bool
 	allowAbs := req.Method != "files.list" && req.Method != "files.searchPaths"
-	if allowAbs && a.AbsolutePath != "" {
-		ok = true
-	} else if w, found := workspaceOf(c.srv.host.State(), a.Worktree); found {
-		root = w.Path
-		ok = true
-	}
-	go func() {
+	c.async(req.ID, func() error {
+		var root string
+		var ok bool
+		if allowAbs && a.AbsolutePath != "" {
+			ok = true
+		} else if w, found := workspaceOf(c.srv.host.State(), a.Worktree); found {
+			root = w.Path
+			ok = true
+		}
 		var res any
 		err := errorf("not_found", "workspace %s not found", a.Worktree)
 		if ok {
 			res, err = run(root, a)
 		}
 		c.replyBulk(req.ID, res, err)
-	}()
+		return nil
+	})
 	return true
 }
 

@@ -168,11 +168,11 @@ func (c *conn) dispatchHostInfo(id string, raw json.RawMessage) error {
 	if _, ok := parseStrictObject(raw, map[string]bool{}); !ok {
 		return errorf("bad_params", "invalid host info parameters")
 	}
-	release, err := c.acquireHostSlots(false)
-	if err != nil {
-		return err
-	}
 	return c.async(id, func() error {
+		release, err := c.acquireHostSlots(false)
+		if err != nil {
+			return err
+		}
 		defer release()
 		ctx, cancel := context.WithTimeout(c.ctx, hostInfoTimeout)
 		defer cancel()
@@ -209,11 +209,11 @@ func (c *conn) dispatchHostMemory(id string, raw json.RawMessage) error {
 			return errorf("bad_params", "invalid daemon.memory parameters")
 		}
 	}
-	release, err := c.acquireHostSlots(false)
-	if err != nil {
-		return err
-	}
 	return c.async(id, func() error {
+		release, err := c.acquireHostSlots(false)
+		if err != nil {
+			return err
+		}
 		defer release()
 		ctx, cancel := context.WithTimeout(c.ctx, hostMemoryTimeout)
 		defer cancel()
@@ -246,11 +246,11 @@ func (c *conn) dispatchHostAutostartSet(id string, raw json.RawMessage) error {
 	if err := json.Unmarshal(rawEnabled, &enabled); err != nil || enabled == nil {
 		return errorf("bad_params", "invalid server.autostart.set parameters")
 	}
-	release, err := c.acquireHostSlots(true)
-	if err != nil {
-		return err
-	}
 	return c.async(id, func() error {
+		release, err := c.acquireHostSlots(true)
+		if err != nil {
+			return err
+		}
 		defer release()
 		ctx, cancel := context.WithTimeout(c.ctx, hostAutostartTimeout)
 		defer cancel()

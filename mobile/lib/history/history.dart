@@ -33,9 +33,81 @@ class HistoryScreen extends StatefulWidget {
   State<HistoryScreen> createState() => _HistoryScreenState();
 }
 
+const _historyPageSize = 60;
+const _historyRetryCooldown = Duration(seconds: 3);
+const _historyIndexingPollDelay = Duration(seconds: 2);
+
+class _TimeBucketState {
+  _TimeBucketState({
+    required this.index,
+    required this.afterMs,
+    required this.beforeMs,
+    required this.totalCount,
+  });
+
+  final int index;
+  final int afterMs;
+  final int beforeMs;
+  int totalCount;
+  final List<HistorySession> sessions = [];
+  String nextCursor = '';
+  bool hasMore = false;
+  bool userOpened = false;
+  bool loading = false;
+  String? error;
+  DateTime? retryAfter;
+}
+
+class _FolderGroupState {
+  _FolderGroupState({
+    required this.label,
+    required this.exactCwds,
+    required this.totalCount,
+    required this.latestAt,
+  });
+
+  final String label;
+  final List<String> exactCwds;
+  int totalCount;
+  DateTime? latestAt;
+  final List<HistorySession> sessions = [];
+  String nextCursor = '';
+  bool hasMore = false;
+  bool dedicatedLoaded = false;
+  bool loading = false;
+  String? error;
+  DateTime? retryAfter;
+}
+
+/// 合并一页新会话到 [target]，按服务端规范键 [historySessionKey] 去重并在命中同键时以新项替换旧项；
+/// 返回新增条目数（用于防止服务端返回空增量时哨兵死循环）。
+int _mergeHistorySessions(
+  List<HistorySession> target,
+  List<HistorySession> incoming,
+) {
+  final indexByKey = <String, int>{
+    for (var i = 0; i < target.length; i++) historySessionKey(target[i]): i,
+  };
+  var added = 0;
+  for (final s in incoming) {
+    final key = historySessionKey(s);
+    final existing = indexByKey[key];
+    if (existing != null) {
+      target[existing] = s;
+    } else {
+      indexByKey[key] = target.length;
+      target.add(s);
+      added++;
+    }
+  }
+  return added;
+}
+
 class _HistoryScreenState extends State<HistoryScreen> {
   final _query = TextEditingController();
+  final _scroll = ScrollController();
   Timer? _debounce;
+  Timer? _indexingTimer;
   List<HistorySession> _sessions = const [];
   var _loading = true;
   String? _error;
@@ -52,28 +124,283 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// 用户点过的分组展开状态，按组名记；没点过的只展开第一组。换筛选或分组方式时清空。
   final _open = <String, bool>{};
 
+  /// 是否已按服务端 posse.history.page.v1 进入游标分页模式。
+  var _pagedMode = false;
+
+  List<_TimeBucketState> _timeBuckets = const [];
+
+  /// 服务端返回的原始目录汇总与归并后的文件夹组状态。
+  List<HistoryFolderCount> _rawFolders = const [];
+  List<_FolderGroupState> _folderGroups = const [];
+
+  /// 记录上次连接的电脑 ID、在线状态与工作区签名，感知重连、切主机与 worktrees 晚到。
+  String? _lastActiveId;
+  var _hadRpc = false;
+  var _lastWorktreesSig = '';
+
+  String _worktreesSignature() => [
+    for (final w in widget.model.worktrees) '${w.path}|${w.isChat}|${w.repo}',
+  ].join('\n');
+
   void _onModelChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final activeId = widget.model.activeId;
+    final hasRpc = widget.model.rpc != null;
+    final wtSig = _worktreesSignature();
+
+    final hostChanged = activeId != _lastActiveId;
+    final reconnected = !_hadRpc && hasRpc;
+    final worktreesChanged = wtSig != _lastWorktreesSig;
+
+    _lastActiveId = activeId;
+    _hadRpc = hasRpc;
+    _lastWorktreesSig = wtSig;
+
+    if (hostChanged || (reconnected && (_error != null || !_hasAnyContent))) {
+      _open.clear();
+      unawaited(_load());
+      return;
+    }
+    if (reconnected) {
+      // 重连恢复后清除因闪断挂起的单组错误，让 _LoadMoreSentinel 自动续拉。
+      var clearedError = false;
+      for (final b in _timeBuckets) {
+        if (b.error != null) {
+          b.error = null;
+          b.retryAfter = null;
+          clearedError = true;
+        }
+      }
+      for (final g in _folderGroups) {
+        if (g.error != null) {
+          g.error = null;
+          g.retryAfter = null;
+          clearedError = true;
+        }
+      }
+      if (clearedError) {
+        setState(() {});
+        return;
+      }
+    }
+    if (worktreesChanged &&
+        _pagedMode &&
+        widget.cwd == null &&
+        widget.model.settings.historyByFolder &&
+        _query.text.trim().isEmpty &&
+        _rawFolders.isNotEmpty) {
+      setState(() {
+        _rebuildFolderGroups(preserveLoaded: true);
+      });
+      _ensureOpenFolderGroupsLoaded(_seq);
+      return;
+    }
+    setState(() {});
+  }
+
+  bool get _hasAnyContent {
+    if (_query.text.trim().isNotEmpty || !_pagedMode) {
+      return _sessions.isNotEmpty;
+    }
+    if (widget.cwd == null && widget.model.settings.historyByFolder) {
+      return _folderGroups.any((g) => g.totalCount > 0 || g.sessions.isNotEmpty);
+    }
+    return _timeBuckets.any((b) => b.totalCount > 0 || b.sessions.isNotEmpty);
+  }
+
+  bool get _hasPagedDeeper {
+    for (var i = 0; i < _timeBuckets.length; i++) {
+      final b = _timeBuckets[i];
+      if (b.sessions.length > _historyPageSize) return true;
+      // 用户已手动展开非首时间桶并拉出数据时，不让后台 2 秒静默补拉覆盖清空该桶。
+      if (i > 0 && b.userOpened && (b.sessions.isNotEmpty || b.loading)) {
+        return true;
+      }
+    }
+    for (final g in _folderGroups) {
+      if (g.sessions.length > _historyPageSize) return true;
+    }
+    return false;
   }
 
   @override
   void initState() {
     super.initState();
+    _lastActiveId = widget.model.activeId;
+    _hadRpc = widget.model.rpc != null;
+    _lastWorktreesSig = _worktreesSignature();
     widget.model.addListener(_onModelChanged);
     unawaited(widget.model.refreshAgents());
     unawaited(_load());
   }
 
   @override
+  void didUpdateWidget(HistoryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final modelChanged = oldWidget.model != widget.model;
+    final cwdChanged = oldWidget.cwd != widget.cwd;
+    if (modelChanged) {
+      oldWidget.model.removeListener(_onModelChanged);
+      _lastActiveId = widget.model.activeId;
+      _hadRpc = widget.model.rpc != null;
+      _lastWorktreesSig = _worktreesSignature();
+      widget.model.addListener(_onModelChanged);
+      unawaited(widget.model.refreshAgents());
+    }
+    if (modelChanged || cwdChanged) {
+      _debounce?.cancel();
+      _open.clear();
+      _resetPagingState();
+      unawaited(_load());
+    }
+  }
+
+  @override
   void dispose() {
     widget.model.removeListener(_onModelChanged);
     _debounce?.cancel();
+    _indexingTimer?.cancel();
     _query.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
+  void _scrollToTop() {
+    if (_scroll.hasClients && _scroll.offset > 0) {
+      _scroll.jumpTo(0);
+    }
+  }
+
+  void _resetPagingState() {
+    _timeBuckets = const [];
+    _rawFolders = const [];
+    _folderGroups = const [];
+  }
+
+  void _scheduleIndexingFollowUp(int seq, bool indexing) {
+    _indexingTimer?.cancel();
+    _indexingTimer = null;
+    if (!indexing || !mounted || seq != _seq) return;
+    if (_query.text.trim().isNotEmpty) return;
+    // 用户已经翻入深页时不再用首屏刷新打断浏览；空屏或仍在首屏顶部时静默跟进索引完成。
+    if (_hasPagedDeeper) return;
+    _indexingTimer = Timer(_historyIndexingPollDelay, () {
+      if (!mounted || seq != _seq) return;
+      unawaited(_load(silent: true));
+    });
+  }
+
+  List<(String, String)> _folderRoots(AppLocalizations l) => [
+    for (final w in widget.model.worktrees)
+      (w.path, w.isChat ? l.homeDrafts : w.repo),
+  ];
+
+  void _rebuildFolderGroups({
+    List<HistorySession> seedSessions = const [],
+    bool preserveLoaded = false,
+  }) {
+    final l = context.l10n;
+    final roots = _folderRoots(l);
+    final oldByLabel = preserveLoaded
+        ? {for (final g in _folderGroups) g.label: g}
+        : const <String, _FolderGroupState>{};
+
+    final agg = <String, ({List<String> cwds, int count, DateTime? latest})>{};
+    for (final fc in _rawFolders) {
+      final label = historyFolderLabel(l, fc.cwd, roots);
+      final prev = agg[label];
+      if (prev == null) {
+        agg[label] = (cwds: [fc.cwd], count: fc.count, latest: fc.latestAt);
+      } else {
+        if (!prev.cwds.contains(fc.cwd)) prev.cwds.add(fc.cwd);
+        final latest =
+            (fc.latestAt != null &&
+                (prev.latest == null || fc.latestAt!.isAfter(prev.latest!)))
+            ? fc.latestAt
+            : prev.latest;
+        agg[label] = (
+          cwds: prev.cwds,
+          count: prev.count + fc.count,
+          latest: latest,
+        );
+      }
+    }
+
+    final nextGroups = <_FolderGroupState>[];
+    for (final entry in agg.entries) {
+      final cwds = List<String>.of(entry.value.cwds)..sort();
+      final g = _FolderGroupState(
+        label: entry.key,
+        exactCwds: cwds,
+        totalCount: entry.value.count,
+        latestAt: entry.value.latest,
+      );
+      final old = oldByLabel[entry.key];
+      if (old != null && _sameStringList(old.exactCwds, cwds)) {
+        g.sessions.addAll(old.sessions);
+        g.nextCursor = old.nextCursor;
+        g.dedicatedLoaded = old.dedicatedLoaded;
+        g.hasMore = g.dedicatedLoaded
+            ? old.hasMore
+            : g.sessions.length < g.totalCount;
+      } else {
+        g.hasMore = g.sessions.length < g.totalCount;
+      }
+      nextGroups.add(g);
+    }
+
+    // 按各组最新会话时间降序排，无时间排后。
+    nextGroups.sort((a, b) {
+      final x = a.latestAt, y = b.latestAt;
+      if (x == null && y == null) return a.label.compareTo(b.label);
+      if (x == null) return 1;
+      if (y == null) return -1;
+      final cmp = y.compareTo(x);
+      return cmp != 0 ? cmp : a.label.compareTo(b.label);
+    });
+
+    if (seedSessions.isNotEmpty) {
+      final byLabel = {for (final g in nextGroups) g.label: g};
+      for (final s in seedSessions) {
+        final g = byLabel[historyFolderLabel(l, s.cwd, roots)];
+        if (g == null) continue;
+        // 静默补拉保留已拉齐分组时，不让全局首屏种子覆盖或打乱已完整分页的会话列表。
+        if (preserveLoaded && g.dedicatedLoaded) continue;
+        _mergeHistorySessions(g.sessions, [s]);
+      }
+      for (final g in nextGroups) {
+        if (preserveLoaded && g.dedicatedLoaded) continue;
+        g.hasMore = g.sessions.length < g.totalCount;
+      }
+    }
+    _folderGroups = nextGroups;
+  }
+
+  static bool _sameStringList(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  void _ensureOpenFolderGroupsLoaded(int seq) {
+    for (var i = 0; i < _folderGroups.length; i++) {
+      final g = _folderGroups[i];
+      final open = _open[g.label] ?? (i == 0);
+      if (open &&
+          !g.dedicatedLoaded &&
+          !g.loading &&
+          g.sessions.length < g.totalCount) {
+        unawaited(_loadFolderGroupPage(g, seq: seq, initial: true));
+      }
+    }
+  }
+
+  Future<void> _load({bool silent = false}) async {
     final seq = ++_seq;
+    _indexingTimer?.cancel();
+    _indexingTimer = null;
     final rpc = widget.model.rpc;
     if (rpc == null) {
       // initState 同步阶段不可访问 context.l10n（dependOnInheritedWidget），延后到微任务等挂载完成。
@@ -85,39 +412,333 @@ class _HistoryScreenState extends State<HistoryScreen> {
       });
       return;
     }
-    setState(() => _loading = true);
+    if (!silent) {
+      setState(() => _loading = true);
+    }
+
+    // 冷启动或重连后 status.get 可能仍在飞行中：单飞等待确认 posse.history.page.v1，避免误抢发 limit: 0 全量包。
+    if (widget.model.hostStatus == null) {
+      await widget.model.ensureHostStatus();
+      if (!mounted || seq != _seq) return;
+      if (!identical(rpc, widget.model.rpc)) {
+        if (widget.model.rpc != null) {
+          return _load(silent: silent);
+        }
+        setState(() {
+          _loading = false;
+          if (!_hasAnyContent) _error = context.l10n.errorNotConnected;
+        });
+        return;
+      }
+    }
+
     final q = _query.text.trim();
     final agent = _agent;
     final cwd = widget.cwd;
+    final supportsPage = widget.model.supportsHistoryPage;
+    final byFolder = cwd == null && widget.model.settings.historyByFolder;
+
     try {
-      final result = q.isEmpty
-          ? await rpc.call('history.list', {
-              'agent': agent,
-              'cwd': ?cwd,
-              'limit': 0, // 不截断，分组条数和电脑上的总会话数一致
-            })
-          : await rpc.call('history.search', {
-              'query': q,
-              'agent': agent,
-              'cwd': ?cwd,
-              'limit': 100,
-            });
+      if (q.isNotEmpty) {
+        final result = await rpc.call('history.search', {
+          'query': q,
+          'agent': agent,
+          'cwd': ?cwd,
+          'limit': 100,
+          if (supportsPage) 'compactPreview': true,
+        });
+        if (!mounted || seq != _seq) return;
+        if (!silent) await routeSettled(context);
+        if (!mounted || seq != _seq) return;
+        final parsed = parseHistoryPage(result);
+        setState(() {
+          _pagedMode = supportsPage;
+          _resetPagingState();
+          _sessions = parsed.sessions;
+          _any = parsed.any;
+          _error = null;
+          _loading = false;
+        });
+        return;
+      }
+
+      if (!supportsPage) {
+        final result = await rpc.call('history.list', {
+          'agent': agent,
+          'cwd': ?cwd,
+          'limit': 0, // 旧版服务端不支持游标分页，保持全量拉取
+        });
+        if (!mounted || seq != _seq) return;
+        if (!silent) await routeSettled(context);
+        if (!mounted || seq != _seq) return;
+        final parsed = parseHistoryPage(result);
+        setState(() {
+          _pagedMode = false;
+          _resetPagingState();
+          _sessions = parsed.sessions;
+          _any = parsed.any;
+          _error = null;
+          _loading = false;
+        });
+        return;
+      }
+
+      // 新版游标分页首屏请求（项目详情页同样使用 timeBounds 分桶，避免折叠组不撑高视口引发瀑布拉穿）
+      final bounds = computeHistoryTimeBounds(DateTime.now());
+      final params = <String, Object?>{
+        'agent': agent,
+        'cwd': ?cwd,
+        'limit': _historyPageSize,
+        'staleOk': true,
+        'compactPreview': true,
+        if (!byFolder) 'timeBounds': bounds,
+        if (cwd == null && byFolder) 'includeFolders': true,
+      };
+      final result = await rpc.call('history.list', params);
       if (!mounted || seq != _seq) return;
-      await routeSettled(context);
+      if (!silent) await routeSettled(context);
       if (!mounted || seq != _seq) return;
+      final page = parseHistoryPage(result);
+
       setState(() {
-        _sessions = parseHistory(result);
-        _any = result['any'] == true;
+        _pagedMode = true;
+        _any = false;
         _error = null;
         _loading = false;
+
+        if (byFolder) {
+          _timeBuckets = const [];
+          _sessions = const [];
+          _rawFolders = page.folders ?? const [];
+          _rebuildFolderGroups(
+            seedSessions: page.sessions,
+            preserveLoaded: silent,
+          );
+        } else {
+          _rawFolders = const [];
+          _folderGroups = const [];
+          _sessions = const [];
+          final counts = page.timeCounts ?? const [0, 0, 0, 0, 0];
+          final buckets = <_TimeBucketState>[
+            _TimeBucketState(
+              index: 0,
+              afterMs: bounds[0],
+              beforeMs: 0,
+              totalCount: counts[0],
+            ),
+            _TimeBucketState(
+              index: 1,
+              afterMs: bounds[1],
+              beforeMs: bounds[0],
+              totalCount: counts[1],
+            ),
+            _TimeBucketState(
+              index: 2,
+              afterMs: bounds[2],
+              beforeMs: bounds[1],
+              totalCount: counts[2],
+            ),
+            _TimeBucketState(
+              index: 3,
+              afterMs: bounds[3],
+              beforeMs: bounds[2],
+              totalCount: counts[3],
+            ),
+            _TimeBucketState(
+              index: 4,
+              afterMs: 0,
+              beforeMs: bounds[3],
+              totalCount: counts[4],
+            ),
+          ];
+          var lastBucketIdx = -1;
+          for (final s in page.sessions) {
+            final idx = historyTimeBucketIndex(s.latest, bounds);
+            _mergeHistorySessions(buckets[idx].sessions, [s]);
+            lastBucketIdx = idx;
+          }
+          for (final b in buckets) {
+            // 若服务端未下发 timeCounts（极端情况），退化按会话自身计数
+            if (b.totalCount < b.sessions.length) {
+              b.totalCount = b.sessions.length;
+            }
+            b.hasMore = b.sessions.length < b.totalCount;
+          }
+          if (page.hasMore &&
+              page.nextCursor.isNotEmpty &&
+              lastBucketIdx >= 0 &&
+              buckets[lastBucketIdx].hasMore) {
+            buckets[lastBucketIdx].nextCursor = page.nextCursor;
+          }
+          _timeBuckets = [
+            for (final b in buckets)
+              if (b.totalCount > 0 || b.sessions.isNotEmpty) b,
+          ];
+        }
       });
+
+      if (byFolder) {
+        _ensureOpenFolderGroupsLoaded(seq);
+      }
+      _scheduleIndexingFollowUp(seq, page.indexing);
     } catch (e) {
       if (!mounted || seq != _seq) return;
+      // 请求期间若发生 WS→QUIC 热升级，旧连接断链不应显示错误，直接切到新连接重试。
+      if (!identical(rpc, widget.model.rpc) && widget.model.rpc != null) {
+        return _load(silent: silent);
+      }
+      if (silent && _hasAnyContent) return;
       setState(() {
         _loading = false;
         _error = e is RpcException && e.missingMethod
             ? context.l10n.historyOldPosse
             : friendlyError(e, context.l10n);
+      });
+    }
+  }
+
+  Future<void> _loadBucketPage(
+    _TimeBucketState bucket, {
+    bool manual = false,
+  }) async {
+    final seq = _seq;
+    final rpc = widget.model.rpc;
+    if (bucket.loading || !bucket.hasMore) return;
+    if (rpc == null) {
+      setState(() => bucket.error = context.l10n.errorNotConnected);
+      return;
+    }
+    if (!manual &&
+        bucket.retryAfter != null &&
+        DateTime.now().isBefore(bucket.retryAfter!)) {
+      return;
+    }
+    setState(() {
+      bucket.loading = true;
+      bucket.error = null;
+      if (manual) bucket.retryAfter = null;
+    });
+    try {
+      final params = <String, Object?>{
+        'agent': _agent,
+        'cwd': ?widget.cwd,
+        'limit': _historyPageSize,
+        'staleOk': true,
+        'compactPreview': true,
+        if (bucket.afterMs > 0) 'afterMs': bucket.afterMs,
+        if (bucket.beforeMs > 0) 'beforeMs': bucket.beforeMs,
+        if (bucket.nextCursor.isNotEmpty) 'cursor': bucket.nextCursor,
+      };
+      final result = await rpc.call('history.list', params);
+      if (!mounted || seq != _seq) return;
+      final page = parseHistoryPage(result);
+      setState(() {
+        final added = _mergeHistorySessions(bucket.sessions, page.sessions);
+        if (page.total != null && page.total! >= bucket.sessions.length) {
+          bucket.totalCount = page.total!;
+        } else if (bucket.sessions.length > bucket.totalCount) {
+          bucket.totalCount = bucket.sessions.length;
+        }
+        bucket.nextCursor = page.nextCursor;
+        bucket.hasMore =
+            added > 0 && page.hasMore && page.nextCursor.isNotEmpty;
+        bucket.loading = false;
+        bucket.error = null;
+        bucket.retryAfter = null;
+      });
+    } catch (e) {
+      if (!mounted || seq != _seq) return;
+      if (!identical(rpc, widget.model.rpc) && widget.model.rpc != null) {
+        bucket.loading = false;
+        return _loadBucketPage(bucket, manual: manual);
+      }
+      setState(() {
+        bucket.loading = false;
+        bucket.retryAfter = DateTime.now().add(_historyRetryCooldown);
+        bucket.error = friendlyError(e, context.l10n);
+      });
+    }
+  }
+
+  Future<void> _loadFolderGroupPage(
+    _FolderGroupState group, {
+    int? seq,
+    bool initial = false,
+    bool manual = false,
+  }) async {
+    final targetSeq = seq ?? _seq;
+    final rpc = widget.model.rpc;
+    if (group.loading) return;
+    if (!initial && !group.hasMore) return;
+    if (rpc == null) {
+      setState(() => group.error = context.l10n.errorNotConnected);
+      return;
+    }
+    if (group.exactCwds.isEmpty) {
+      setState(() => group.hasMore = false);
+      return;
+    }
+    if (!manual &&
+        group.retryAfter != null &&
+        DateTime.now().isBefore(group.retryAfter!)) {
+      return;
+    }
+    setState(() {
+      group.loading = true;
+      group.error = null;
+      if (manual) group.retryAfter = null;
+    });
+    try {
+      final isFirstDedicated = initial || !group.dedicatedLoaded;
+      final params = <String, Object?>{
+        'agent': _agent,
+        'exactCwds': group.exactCwds,
+        'limit': _historyPageSize,
+        'staleOk': true,
+        'compactPreview': true,
+        if (!isFirstDedicated && group.nextCursor.isNotEmpty)
+          'cursor': group.nextCursor,
+      };
+      final result = await rpc.call('history.list', params);
+      if (!mounted || targetSeq != _seq) return;
+      final page = parseHistoryPage(result);
+      setState(() {
+        if (isFirstDedicated) {
+          group.sessions
+            ..clear()
+            ..addAll(page.sessions);
+          group.dedicatedLoaded = true;
+          group.hasMore = page.hasMore && page.nextCursor.isNotEmpty;
+        } else {
+          final added = _mergeHistorySessions(group.sessions, page.sessions);
+          group.hasMore =
+              added > 0 && page.hasMore && page.nextCursor.isNotEmpty;
+        }
+        if (page.total != null && page.total! >= group.sessions.length) {
+          group.totalCount = page.total!;
+        } else if (group.sessions.length > group.totalCount) {
+          group.totalCount = group.sessions.length;
+        }
+        group.nextCursor = page.nextCursor;
+        group.loading = false;
+        group.error = null;
+        group.retryAfter = null;
+      });
+    } catch (e) {
+      if (!mounted || targetSeq != _seq) return;
+      if (!identical(rpc, widget.model.rpc) && widget.model.rpc != null) {
+        group.loading = false;
+        return _loadFolderGroupPage(
+          group,
+          seq: targetSeq,
+          initial: initial,
+          manual: manual,
+        );
+      }
+      setState(() {
+        group.loading = false;
+        group.retryAfter = DateTime.now().add(_historyRetryCooldown);
+        group.error = friendlyError(e, context.l10n);
       });
     }
   }
@@ -135,12 +756,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
     // 项目详情里的会话都在同一个目录，不按文件夹分
     final byFolder =
         widget.cwd == null && widget.model.settings.historyByFolder;
-    final groups = byFolder
-        ? groupHistoryByFolder(context.l10n, _sessions, [
-            for (final w in widget.model.worktrees)
-              (w.path, w.isChat ? context.l10n.homeDrafts : w.repo),
-          ])
-        : groupHistory(context.l10n, _sessions, now);
+    final legacyGroups = (!searching && !_pagedMode)
+        ? (byFolder
+              ? groupHistoryByFolder(
+                  context.l10n,
+                  _sessions,
+                  _folderRoots(context.l10n),
+                )
+              : groupHistory(context.l10n, _sessions, now))
+        : const <(String, List<HistorySession>)>[];
     final agent = _agent;
     if (widget.cwd != null) {
       return Column(
@@ -149,7 +773,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: _searchField(),
           ),
-          Expanded(child: _body(c, searching, groups, agent, now)),
+          Expanded(
+            child: _body(c, searching, byFolder, legacyGroups, agent, now),
+          ),
         ],
       );
     }
@@ -170,7 +796,16 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     widget.model.updateSettings(
                       (s) => s.historyByFolder = !byFolder,
                     );
-                    setState(_open.clear);
+                    _scrollToTop();
+                    if (_pagedMode || widget.model.supportsHistoryPage) {
+                      setState(() {
+                        _open.clear();
+                        _resetPagingState();
+                      });
+                      unawaited(_load());
+                    } else {
+                      setState(_open.clear);
+                    }
                   },
             icon: ReiconView(
               byFolder ? Reicons.folder : Reicons.clock,
@@ -181,7 +816,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
           const SizedBox(width: 6),
         ],
       ),
-      body: SideSafe(child: _body(c, searching, groups, agent, now)),
+      body: SideSafe(
+        child: _body(c, searching, byFolder, legacyGroups, agent, now),
+      ),
     );
   }
 
@@ -190,7 +827,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       controller: _query,
       hintText: context.l10n.historySearchHint,
       // 已有结果时重读，转圈放在搜索框里，不挤动下面的列表
-      loading: _loading && _sessions.isNotEmpty,
+      loading: _loading && _hasAnyContent,
       onChanged: _onQuery,
       onSubmitted: (_) {
         _debounce?.cancel();
@@ -207,10 +844,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Widget _body(
     PosseColors c,
     bool searching,
-    List<(String, List<HistorySession>)> groups,
+    bool byFolder,
+    List<(String, List<HistorySession>)> legacyGroups,
     String agent,
     DateTime now,
   ) {
+    final hasContent = _hasAnyContent;
     return Column(
       children: [
         // 写得下时铺满一行、两端对齐，窄屏写不下再横着滑
@@ -251,9 +890,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
         if (searching && _any && _sessions.isNotEmpty)
           NoticeBar(context.l10n.historyAnyWordNotice),
         Expanded(
-          child: _loading && _sessions.isEmpty
+          child: _loading && !hasContent
               ? const Center(child: PosseLoader())
-              : _sessions.isEmpty && _error == null
+              : !hasContent && _error == null
               ? EmptyState(
                   icon: Reicons.clock,
                   text: searching
@@ -272,6 +911,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         },
                 )
               : CustomScrollView(
+                  controller: _scroll,
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   physics: const BouncingScrollPhysics(
@@ -286,8 +926,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         itemBuilder: (context, i) =>
                             _row(context, _sessions[i], now),
                       )
+                    else if (_pagedMode && !byFolder)
+                      for (final (i, bucket) in _timeBuckets.indexed)
+                        ..._pagedTimeGroup(context, bucket, i == 0, now)
+                    else if (_pagedMode && byFolder)
+                      for (final (i, group) in _folderGroups.indexed)
+                        ..._pagedFolderGroup(context, group, i == 0, now)
                     else
-                      for (final (i, (label, list)) in groups.indexed)
+                      for (final (i, (label, list)) in legacyGroups.indexed)
                         ..._group(context, label, list, i == 0, now),
                     const SliverToBoxAdapter(child: SizedBox(height: 24)),
                   ],
@@ -297,7 +943,165 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
-  /// 一组：可点的组名（条数和箭头），展开时下面是卡片。
+  List<Widget> _pagedTimeGroup(
+    BuildContext context,
+    _TimeBucketState bucket,
+    bool first,
+    DateTime now,
+  ) {
+    final label = historyTimeBucketLabel(context.l10n, bucket.index);
+    final open = _open[label] ?? first;
+    return [
+      _groupHeaderSliver(
+        context,
+        label: label,
+        count: bucket.totalCount,
+        open: open,
+        onToggle: () {
+          final nextOpen = !open;
+          setState(() {
+            _open[label] = nextOpen;
+            if (nextOpen) bucket.userOpened = true;
+          });
+          if (nextOpen &&
+              bucket.sessions.isEmpty &&
+              bucket.hasMore &&
+              !bucket.loading) {
+            unawaited(_loadBucketPage(bucket));
+          }
+        },
+      ),
+      if (open && bucket.sessions.isNotEmpty)
+        SliverSection(
+          inset: 52,
+          itemCount: bucket.sessions.length,
+          itemBuilder: (context, i) => _row(context, bucket.sessions[i], now),
+        ),
+      if (open && (bucket.hasMore || bucket.loading || bucket.error != null))
+        SliverToBoxAdapter(
+          child: _LoadMoreSentinel(
+            key: ValueKey(
+              'tb-$_seq-${bucket.index}-${bucket.sessions.length}-${bucket.nextCursor}',
+            ),
+            loading: bucket.loading,
+            error: bucket.error,
+            onTrigger: () => unawaited(_loadBucketPage(bucket)),
+            onRetry: () => unawaited(_loadBucketPage(bucket, manual: true)),
+          ),
+        ),
+    ];
+  }
+
+  List<Widget> _pagedFolderGroup(
+    BuildContext context,
+    _FolderGroupState group,
+    bool first,
+    DateTime now,
+  ) {
+    final open = _open[group.label] ?? first;
+    return [
+      _groupHeaderSliver(
+        context,
+        label: group.label,
+        count: group.totalCount,
+        open: open,
+        onToggle: () {
+          final nextOpen = !open;
+          setState(() => _open[group.label] = nextOpen);
+          if (nextOpen &&
+              !group.dedicatedLoaded &&
+              group.sessions.length < group.totalCount &&
+              !group.loading) {
+            unawaited(_loadFolderGroupPage(group, initial: true));
+          }
+        },
+      ),
+      if (open && group.sessions.isNotEmpty)
+        SliverSection(
+          inset: 52,
+          itemCount: group.sessions.length,
+          itemBuilder: (context, i) => _row(context, group.sessions[i], now),
+        ),
+      if (open && (group.hasMore || group.loading || group.error != null))
+        SliverToBoxAdapter(
+          child: _LoadMoreSentinel(
+            key: ValueKey(
+              'fg-$_seq-${group.label}-${group.dedicatedLoaded}-${group.sessions.length}-${group.nextCursor}',
+            ),
+            loading: group.loading,
+            error: group.error,
+            onTrigger: () => unawaited(
+              _loadFolderGroupPage(group, initial: !group.dedicatedLoaded),
+            ),
+            onRetry: () => unawaited(
+              _loadFolderGroupPage(
+                group,
+                initial: !group.dedicatedLoaded,
+                manual: true,
+              ),
+            ),
+          ),
+        ),
+    ];
+  }
+
+  Widget _groupHeaderSliver(
+    BuildContext context, {
+    required String label,
+    required int count,
+    required bool open,
+    required VoidCallback onToggle,
+  }) {
+    final c = PosseColors.of(context);
+    return SliverPadding(
+      padding: EdgeInsets.fromLTRB(16, 0, 16, open ? 0 : 12),
+      sliver: SliverToBoxAdapter(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Rd.button),
+          onTap: onToggle,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(4, 6, 2, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: Fs.small,
+                      fontWeight: Fw.medium,
+                      color: c.muted,
+                    ),
+                  ),
+                ),
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: Fs.small,
+                    color: c.faint,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(width: 2),
+                AnimatedRotation(
+                  turns: open ? 0.25 : 0,
+                  duration: const Duration(milliseconds: 150),
+                  child: ReiconView(
+                    Reicons.chevronRight,
+                    size: Ic.medium,
+                    color: c.faint,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 一组（旧端全量或项目详情页）：可点的组名（条数和箭头），展开时下面是卡片。
   List<Widget> _group(
     BuildContext context,
     String label,
@@ -305,54 +1109,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
     bool first,
     DateTime now,
   ) {
-    final c = PosseColors.of(context);
     final open = _open[label] ?? first;
     return [
-      SliverPadding(
-        padding: EdgeInsets.fromLTRB(16, 0, 16, open ? 0 : 12),
-        sliver: SliverToBoxAdapter(
-          child: InkWell(
-            borderRadius: BorderRadius.circular(Rd.button),
-            onTap: () => setState(() => _open[label] = !open),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(4, 6, 2, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: Fs.small,
-                        fontWeight: Fw.medium,
-                        color: c.muted,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    '${list.length}',
-                    style: TextStyle(
-                      fontSize: Fs.small,
-                      color: c.faint,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  AnimatedRotation(
-                    turns: open ? 0.25 : 0,
-                    duration: const Duration(milliseconds: 150),
-                    child: ReiconView(
-                      Reicons.chevronRight,
-                      size: Ic.medium,
-                      color: c.faint,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+      _groupHeaderSliver(
+        context,
+        label: label,
+        count: list.length,
+        open: open,
+        onToggle: () => setState(() => _open[label] = !open),
       ),
       if (open)
         SliverSection(
@@ -427,6 +1191,122 @@ class _HistoryScreenState extends State<HistoryScreen> {
             child: _row(context, child, now),
           ),
       ],
+    );
+  }
+}
+
+/// 分组/列表尾部的独立哨兵尾行：进入视口即自动续拉该组下一页（同时支持多展开组与不满一屏视口），失败时可点重试。
+class _LoadMoreSentinel extends StatefulWidget {
+  const _LoadMoreSentinel({
+    super.key,
+    required this.loading,
+    required this.error,
+    required this.onTrigger,
+    required this.onRetry,
+  });
+
+  final bool loading;
+  final String? error;
+  final VoidCallback onTrigger;
+  final VoidCallback onRetry;
+
+  @override
+  State<_LoadMoreSentinel> createState() => _LoadMoreSentinelState();
+}
+
+class _LoadMoreSentinelState extends State<_LoadMoreSentinel> {
+  var _triggered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _maybeTrigger();
+  }
+
+  @override
+  void didUpdateWidget(_LoadMoreSentinel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final finishedLoad =
+        oldWidget.loading && !widget.loading && widget.error == null;
+    final clearedError =
+        oldWidget.error != null && widget.error == null && !widget.loading;
+    if (finishedLoad || clearedError) {
+      _triggered = false;
+      _maybeTrigger();
+    }
+  }
+
+  void _maybeTrigger() {
+    if (_triggered || widget.loading || widget.error != null) return;
+    _triggered = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !widget.loading && widget.error == null) {
+        widget.onTrigger();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    if (widget.error != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Rd.button),
+          onTap: widget.onRetry,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: Text(
+                    widget.error!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: Fs.small, color: c.muted),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  context.l10n.commonRetry,
+                  style: TextStyle(
+                    fontSize: Fs.small,
+                    fontWeight: Fw.medium,
+                    color: c.accent,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
+      child: Center(
+        child: widget.loading
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : InkWell(
+                borderRadius: BorderRadius.circular(Rd.button),
+                onTap: widget.onRetry,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 6,
+                    horizontal: 10,
+                  ),
+                  child: Text(
+                    context.l10n.commonLoading,
+                    style: TextStyle(fontSize: Fs.small, color: c.faint),
+                  ),
+                ),
+              ),
+      ),
     );
   }
 }

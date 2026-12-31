@@ -58,12 +58,12 @@ func isBlobChunkFrame(p []byte) bool {
 	return len(p) >= bulkHeader && p[0] == bulkMagic && p[1] == bulkVersion && p[2] == opBlobChunk
 }
 
-// canTryDeflate 在查询环境变量和连接能力锁前过滤必然不压缩的帧，让高频小帧与 opBlobChunk 零锁直通。
+// canTryDeflate 在查询环境变量和连接能力锁前过滤必然不压缩的帧，让高频小帧与已分块/分片帧零锁直通。
 func canTryDeflate(plain []byte, baseKind byte) bool {
 	if len(plain) < deflateMinBytes || len(plain) > deflateMaxPlainBytes {
 		return false
 	}
-	if baseKind == kindBinary && isBlobChunkFrame(plain) {
+	if baseKind == kindBinary && (isBlobChunkFrame(plain) || isFrameChunkFrame(plain)) {
 		return false
 	}
 	return true

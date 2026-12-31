@@ -97,7 +97,9 @@ func (c *conn) unsubscribeNativeChat(id string, p json.RawMessage) error {
 	} else {
 		c.stopStream("chat:" + a.SubscriptionID)
 	}
-	return c.reply(id, map[string]any{"unsubscribed": true})
+	return c.async(id, func() error {
+		return c.reply(id, map[string]any{"unsubscribed": true})
+	})
 }
 
 // chatStream 不订阅终端画面，所以不会按手机尺寸改桌面 PTY。

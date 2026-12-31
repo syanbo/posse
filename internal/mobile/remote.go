@@ -235,7 +235,7 @@ func (c *conn) dispatchRemoteAuthReply(id string, raw json.RawMessage) error {
 	if err := p.ReplyRemoteAuth(jobID, ownerKey, promptID, *accepted, answer); err != nil {
 		return remotePairError(err)
 	}
-	return c.reply(id, map[string]any{"ok": true})
+	return c.replyHigh(id, map[string]any{"ok": true})
 }
 
 func (c *conn) dispatchRemoteCancel(id string, raw json.RawMessage) error {
@@ -263,7 +263,7 @@ func (c *conn) dispatchRemoteCancel(id string, raw json.RawMessage) error {
 	if err := p.CancelRemotePair(jobID, ownerKey); err != nil {
 		return remotePairError(err)
 	}
-	return c.reply(id, map[string]any{"canceled": true})
+	return c.replyHigh(id, map[string]any{"canceled": true})
 }
 
 func (c *conn) pumpRemotePair(ctx contextDone, id string, gen uint64, st *RemotePairStream) {

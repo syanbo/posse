@@ -70,20 +70,30 @@ func (c *conn) subscribeTerminal(id string, p json.RawMessage) error {
 	if err := json.Unmarshal(p, &a); err != nil {
 		return errorf("invalid_params", "%v", err)
 	}
-	t := c.srv.host.Terminal(a.Terminal)
-	if t == nil {
-		// 首页列着还没恢复的终端，点开时才拉起
-		t = c.srv.host.Restore(a.Terminal)
-	}
-	if t == nil {
-		return errorf("not_found", "terminal %s not found", a.Terminal)
-	}
-	key := holdKey()
-	// 手机看着的时候终端按手机屏幕排版，离开后恢复成界面的尺寸
-	if v := a.Viewport; v != nil && v.Cols >= 20 && v.Rows >= 8 && t.Running() {
-		t.HoldSize(key, min(v.Cols, 500), min(v.Rows, 200))
-	}
-	go c.terminalStream(c.startStream(id), id, t, key, a.Resume)
+	// 先在读循环登记流上下文，确保紧随其后的 terminal.unsubscribe 能取消尚未完成 Restore 的订阅；
+	// 耗时可能拉起子进程的 Restore() 移至独立协程，不阻塞读循环。
+	ctx := c.startStream(id)
+	go func() {
+		t := c.srv.host.Terminal(a.Terminal)
+		if t == nil {
+			// 首页列着还没恢复的终端，点开时才拉起
+			t = c.srv.host.Restore(a.Terminal)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if t == nil {
+			c.stopStream(id)
+			c.replyOrFail(id, nil, errorf("not_found", "terminal %s not found", a.Terminal))
+			return
+		}
+		key := holdKey()
+		// 手机看着的时候终端按手机屏幕排版，离开后恢复成界面的尺寸
+		if v := a.Viewport; v != nil && v.Cols >= 20 && v.Rows >= 8 && t.Running() {
+			t.HoldSize(key, min(v.Cols, 500), min(v.Rows, 200))
+		}
+		c.terminalStream(ctx, id, t, key, a.Resume)
+	}()
 	return nil
 }
 

@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -279,19 +282,76 @@ func (d *Daemon) historyStatusFrom(ctx context.Context, indexing bool, roots []h
 	return st
 }
 
-type historyQueryParams struct {
-	Query   string `json:"query"`
-	Agent   string `json:"agent"`
-	Cwd     string `json:"cwd"`
-	Since   string `json:"since,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	BotID   string `json:"botId,omitempty"`
-	BotOnly bool   `json:"botOnly,omitempty"`
-	Role    string `json:"role"`
-	Limit   int    `json:"limit"`
-	StaleOK bool   `json:"staleOk,omitempty"`
+const (
+	maxHistoryExactCwds      = 4096
+	maxHistoryExactCwdsBytes = 256 << 10
+)
 
-	sinceAt time.Time
+type historyCursor struct {
+	LatestMS int64  `json:"t"`
+	Agent    string `json:"a"`
+	ID       string `json:"i"`
+	Path     string `json:"p"`
+}
+
+func encodeHistoryCursor(s history.Session) string {
+	b, _ := json.Marshal(historyCursor{
+		LatestMS: history.LatestMS(s),
+		Agent:    s.Agent,
+		ID:       s.ID,
+		Path:     s.Path,
+	})
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func decodeHistoryCursor(raw string) (historyCursor, error) {
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
+	if err != nil || len(b) == 0 {
+		return historyCursor{}, errors.New("invalid history cursor")
+	}
+	var c historyCursor
+	if err := json.Unmarshal(b, &c); err != nil || c.LatestMS < 0 || (c.Agent == "" && c.ID == "" && c.Path == "") {
+		return historyCursor{}, errors.New("invalid history cursor")
+	}
+	return c, nil
+}
+
+func cmpSessionToCursor(s history.Session, cur historyCursor) int {
+	if c := cmp.Compare(cur.LatestMS, history.LatestMS(s)); c != 0 {
+		return c
+	}
+	if c := strings.Compare(s.Agent, cur.Agent); c != 0 {
+		return c
+	}
+	if c := strings.Compare(s.ID, cur.ID); c != 0 {
+		return c
+	}
+	return strings.Compare(s.Path, cur.Path)
+}
+
+type historyQueryParams struct {
+	Query          string   `json:"query"`
+	Agent          string   `json:"agent"`
+	Cwd            string   `json:"cwd"`
+	Since          string   `json:"since,omitempty"`
+	Branch         string   `json:"branch,omitempty"`
+	BotID          string   `json:"botId,omitempty"`
+	BotOnly        bool     `json:"botOnly,omitempty"`
+	Role           string   `json:"role"`
+	Limit          int      `json:"limit"`
+	StaleOK        bool     `json:"staleOk,omitempty"`
+	Cursor         string   `json:"cursor,omitempty"`
+	BeforeMS       int64    `json:"beforeMs,omitempty"`
+	AfterMS        int64    `json:"afterMs,omitempty"`
+	TimeBounds     []int64  `json:"timeBounds,omitempty"`
+	IncludeFolders bool     `json:"includeFolders,omitempty"`
+	ExactCwds      []string `json:"exactCwds,omitempty"`
+	CompactPreview bool     `json:"compactPreview,omitempty"`
+
+	sinceAt       time.Time
+	parsedCursor  *historyCursor
+	exactCwdSet   map[string]struct{}
+	hasPagingOpts bool
 }
 
 func (p *historyQueryParams) validate(now time.Time) error {
@@ -309,6 +369,59 @@ func (p *historyQueryParams) validate(now time.Time) error {
 		p.sinceAt = t
 	}
 	p.Branch = strings.TrimSpace(p.Branch)
+	if p.Limit < 0 {
+		return rpc.Errorf(rpc.CodeBadRequest, "limit must be non-negative")
+	}
+	if p.BeforeMS < 0 || p.AfterMS < 0 {
+		return rpc.Errorf(rpc.CodeBadRequest, "beforeMs and afterMs must be non-negative")
+	}
+	if p.BeforeMS > 0 && p.AfterMS > 0 && p.AfterMS >= p.BeforeMS {
+		return rpc.Errorf(rpc.CodeBadRequest, "afterMs must be less than beforeMs")
+	}
+	if len(p.TimeBounds) > 0 {
+		if len(p.TimeBounds) != 4 ||
+			p.TimeBounds[3] <= 0 ||
+			p.TimeBounds[0] <= p.TimeBounds[1] ||
+			p.TimeBounds[1] <= p.TimeBounds[2] ||
+			p.TimeBounds[2] <= p.TimeBounds[3] {
+			return rpc.Errorf(rpc.CodeBadRequest, "timeBounds must be 4 strictly decreasing positive millisecond timestamps")
+		}
+	}
+	if p.ExactCwds != nil {
+		if strings.TrimSpace(p.Cwd) != "" {
+			return rpc.Errorf(rpc.CodeBadRequest, "exactCwds cannot be combined with cwd")
+		}
+		if len(p.ExactCwds) == 0 {
+			return rpc.Errorf(rpc.CodeBadRequest, "exactCwds must not be empty")
+		}
+		if len(p.ExactCwds) > maxHistoryExactCwds {
+			return rpc.Errorf(rpc.CodeBadRequest, "exactCwds exceeds limit (%d)", maxHistoryExactCwds)
+		}
+		totalBytes := 0
+		set := make(map[string]struct{}, len(p.ExactCwds))
+		for _, cwd := range p.ExactCwds {
+			totalBytes += len(cwd)
+			if totalBytes > maxHistoryExactCwdsBytes {
+				return rpc.Errorf(rpc.CodeBadRequest, "exactCwds payload exceeds %d bytes", maxHistoryExactCwdsBytes)
+			}
+			set[cwd] = struct{}{}
+		}
+		p.exactCwdSet = set
+	}
+	if strings.TrimSpace(p.Cursor) != "" {
+		cur, err := decodeHistoryCursor(p.Cursor)
+		if err != nil {
+			return rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+		}
+		p.parsedCursor = &cur
+	}
+	p.hasPagingOpts = p.parsedCursor != nil ||
+		p.BeforeMS > 0 ||
+		p.AfterMS > 0 ||
+		len(p.TimeBounds) == 4 ||
+		p.IncludeFolders ||
+		p.exactCwdSet != nil ||
+		p.CompactPreview
 	return nil
 }
 
@@ -328,9 +441,77 @@ type historySearchResult struct {
 	Status historyStatus `json:"status"`
 }
 
+type historyFolderCount struct {
+	Cwd      string    `json:"cwd"`
+	Count    int       `json:"count"`
+	LatestAt time.Time `json:"latestAt,omitzero"`
+}
+
 type historyListResult struct {
-	Sessions []history.Session `json:"sessions"`
-	Status   historyStatus     `json:"status"`
+	Sessions   []history.Session    `json:"sessions"`
+	Status     historyStatus        `json:"status"`
+	Total      int                  `json:"total,omitempty"`
+	HasMore    bool                 `json:"hasMore,omitempty"`
+	NextCursor string               `json:"nextCursor,omitempty"`
+	TimeCounts []int                `json:"timeCounts,omitempty"`
+	Folders    []historyFolderCount `json:"folders,omitempty"`
+}
+
+func countHistoryTimeBuckets(roots []history.Session, bounds []int64) []int {
+	counts := []int{0, 0, 0, 0, 0}
+	for _, s := range roots {
+		ms := history.LatestMS(s)
+		switch {
+		case ms >= bounds[0]:
+			counts[0]++
+		case ms >= bounds[1]:
+			counts[1]++
+		case ms >= bounds[2]:
+			counts[2]++
+		case ms >= bounds[3]:
+			counts[3]++
+		default:
+			counts[4]++
+		}
+	}
+	return counts
+}
+
+func collectHistoryFolders(roots []history.Session) []historyFolderCount {
+	byCwd := make(map[string]*historyFolderCount)
+	for _, s := range roots {
+		latest := s.Latest()
+		if fc, ok := byCwd[s.Cwd]; ok {
+			fc.Count++
+			if latest.After(fc.LatestAt) {
+				fc.LatestAt = latest
+			}
+			continue
+		}
+		byCwd[s.Cwd] = &historyFolderCount{Cwd: s.Cwd, Count: 1, LatestAt: latest}
+	}
+	out := make([]historyFolderCount, 0, len(byCwd))
+	for _, fc := range byCwd {
+		out = append(out, *fc)
+	}
+	slices.SortFunc(out, func(a, b historyFolderCount) int {
+		am, bm := int64(0), int64(0)
+		if !a.LatestAt.IsZero() {
+			if v := a.LatestAt.UnixMilli(); v > 0 {
+				am = v
+			}
+		}
+		if !b.LatestAt.IsZero() {
+			if v := b.LatestAt.UnixMilli(); v > 0 {
+				bm = v
+			}
+		}
+		if c := cmp.Compare(bm, am); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Cwd, b.Cwd)
+	})
+	return out
 }
 
 func (d *Daemon) prepareHistoryQuery(ctx context.Context, raw json.RawMessage) (historyQueryParams, *history.Index, bool, error) {
@@ -414,6 +595,11 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 		hits = []history.Hit{}
 	}
 	d.overlayLiveHitTitles(hits)
+	if p.CompactPreview {
+		for i := range hits {
+			history.CompactSessionPreview(&hits[i].Session)
+		}
+	}
 	return historySearchResult{Hits: hits, Any: any, Status: d.historyStatus(ctx, indexing)}, nil
 }
 
@@ -430,31 +616,101 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	if botEmpty {
-		return historyListResult{Sessions: []history.Session{}, Status: d.historyStatusFrom(ctx, indexing, nil, false)}, nil
+		res := historyListResult{
+			Sessions: []history.Session{},
+			Status:   d.historyStatusFrom(ctx, indexing, nil, false),
+		}
+		if len(p.TimeBounds) == 4 {
+			res.TimeCounts = []int{0, 0, 0, 0, 0}
+		}
+		if p.IncludeFolders {
+			res.Folders = []historyFolderCount{}
+		}
+		return res, nil
 	}
 	agyIDs, err := d.antigravityDirSessionIDs(ctx, p.Cwd)
 	if err != nil {
 		return nil, err
 	}
-	ss, err := idx.Sessions(ctx, history.ListOptions{
+	// 先取当前过滤下的完整顶层父子树，用于精确汇总分组计数与稳定游标分页，避免父子跨目录或跨天拆树。
+	allRoots, err := idx.Sessions(ctx, history.ListOptions{
 		Agent:          p.Agent,
 		Cwd:            p.Cwd,
 		Since:          p.sinceAt,
 		Branch:         p.Branch,
 		SessionIDs:     botIDs,
 		Paths:          botPaths,
-		Limit:          p.Limit,
+		Limit:          0,
 		AntigravityIDs: agyIDs,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if ss == nil {
-		ss = []history.Session{}
+	if allRoots == nil {
+		allRoots = []history.Session{}
 	}
-	d.overlayLiveSessionTitles(ss)
-	haveRoots := p.Agent == "" && p.Cwd == "" && p.sinceAt.IsZero() && p.Branch == "" && p.Limit == 0 && !botFiltered
-	return historyListResult{Sessions: ss, Status: d.historyStatusFrom(ctx, indexing, ss, haveRoots)}, nil
+	haveRoots := p.Agent == "" && p.Cwd == "" && p.sinceAt.IsZero() && p.Branch == "" && !botFiltered
+	res := historyListResult{
+		Status: d.historyStatusFrom(ctx, indexing, allRoots, haveRoots),
+	}
+	if len(p.TimeBounds) == 4 {
+		res.TimeCounts = countHistoryTimeBuckets(allRoots, p.TimeBounds)
+	}
+	if p.IncludeFolders {
+		res.Folders = collectHistoryFolders(allRoots)
+	}
+
+	matched := allRoots
+	if p.exactCwdSet != nil || p.BeforeMS > 0 || p.AfterMS > 0 {
+		matched = make([]history.Session, 0, len(allRoots))
+		for _, s := range allRoots {
+			if p.exactCwdSet != nil {
+				if _, ok := p.exactCwdSet[s.Cwd]; !ok {
+					continue
+				}
+			}
+			ms := history.LatestMS(s)
+			if p.BeforeMS > 0 && ms >= p.BeforeMS {
+				continue
+			}
+			if p.AfterMS > 0 && ms < p.AfterMS {
+				continue
+			}
+			matched = append(matched, s)
+		}
+	}
+	if p.hasPagingOpts || p.Limit > 0 {
+		res.Total = len(matched)
+	}
+
+	afterCursor := matched
+	if p.parsedCursor != nil {
+		cur := *p.parsedCursor
+		afterCursor = make([]history.Session, 0, len(matched))
+		for _, s := range matched {
+			if cmpSessionToCursor(s, cur) > 0 {
+				afterCursor = append(afterCursor, s)
+			}
+		}
+	}
+
+	page := afterCursor
+	if p.Limit > 0 && len(afterCursor) > p.Limit {
+		page = afterCursor[:p.Limit]
+		res.HasMore = true
+		res.NextCursor = encodeHistoryCursor(page[len(page)-1])
+	}
+	// 拷贝当页切片后再做标题覆盖与预览裁剪，不污染原切片且只处理当页条数。
+	out := make([]history.Session, len(page))
+	copy(out, page)
+	d.overlayLiveSessionTitles(out)
+	if p.CompactPreview {
+		for i := range out {
+			history.CompactSessionPreview(&out[i])
+		}
+	}
+	res.Sessions = out
+	return res, nil
 }
 
 func (d *Daemon) historyBrief(ctx context.Context, raw json.RawMessage) (any, error) {

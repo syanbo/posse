@@ -117,22 +117,23 @@ func (c *conn) mediaMethod(req request, p json.RawMessage) bool {
 		return false
 	}
 	if !c.hasCapability("posse.media.v1") {
-		c.fail(req.ID, "method_not_found", "Unknown method: "+req.Method)
+		c.failHigh(req.ID, "method_not_found", "Unknown method: "+req.Method)
 		return true
 	}
 	var a mediaParams
 	if err := json.Unmarshal(p, &a); err != nil {
-		c.fail(req.ID, "invalid_params", err.Error())
+		c.failHigh(req.ID, "invalid_params", err.Error())
 		return true
 	}
 	if !media.Supported(a.Agent) {
-		c.fail(req.ID, "unsupported", "only Claude, Codex, Grok and Antigravity sessions are supported for now")
+		c.failHigh(req.ID, "unsupported", "only Claude, Codex, Grok and Antigravity sessions are supported for now")
 		return true
 	}
-	go func() {
+	c.async(req.ID, func() error {
 		res, err := run(a)
 		c.replyBulk(req.ID, res, err)
-	}()
+		return nil
+	})
 	return true
 }
 

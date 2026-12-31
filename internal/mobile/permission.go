@@ -170,12 +170,12 @@ func (c *conn) decidePermission(id string, p json.RawMessage) error {
 		Behavior  string `json:"behavior"`
 	}
 	if json.Unmarshal(p, &body) != nil || body.RequestID == "" {
-		return c.fail(id, "bad_params", "permission decision")
+		return c.failHigh(id, "bad_params", "permission decision")
 	}
 	if !c.srv.decidePermission(body.RequestID, body.Behavior) {
-		return c.fail(id, "not_found", "permission request is gone")
+		return c.failHigh(id, "not_found", "permission request is gone")
 	}
-	return c.reply(id, map[string]any{"behavior": body.Behavior})
+	return c.replyHigh(id, map[string]any{"behavior": body.Behavior})
 }
 
 func permissionBody(payload json.RawMessage) (string, any) {

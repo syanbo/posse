@@ -24,6 +24,7 @@ class LatencyMeter {
     this.misses = 3,
     this.transportPollInterval = const Duration(seconds: 1),
     this.sampleMaxAge = const Duration(seconds: 30),
+    this.maxProgressGrace = const Duration(seconds: 30),
     DateTime Function()? now,
   }) : retryTimeout =
            retryTimeout ??
@@ -43,6 +44,7 @@ class LatencyMeter {
   final int misses;
   final Duration transportPollInterval;
   final Duration sampleMaxAge;
+  final Duration maxProgressGrace;
   final DateTime Function() _now;
 
   static const _crowded = 64 << 10;
@@ -52,6 +54,9 @@ class LatencyMeter {
   Duration? _transportRtt;
   DateTime? _lastSampleAt;
   DateTime? _lastNudgeAt;
+  DateTime? _progressGraceSince;
+  DateTime? _lastProgressGraceAt;
+  int _progressGraceReqSeq = 0;
   var _missed = 0;
   var _method = 'runtime.ping';
   var _inFlight = false;
@@ -170,16 +175,73 @@ class LatencyMeter {
     );
   }
 
-  /// 马上问一次电脑在不在，[within] 内有回话（这次的或别的请求的）就算在。不计入延迟读数。
+  int _readDataProgress() {
+    try {
+      return rpc.dataProgress;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  int _readCurrentRequestSeq() {
+    try {
+      return rpc.currentRequestSeq;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  int _readLastCompletedRequestSeq() {
+    try {
+      return rpc.lastCompletedRequestSeq;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  void _clearProgressGrace() {
+    _progressGraceSince = null;
+    _lastProgressGraceAt = null;
+    _progressGraceReqSeq = 0;
+  }
+
+  /// 判断分片活跃宽限是否仍有效：仅当进入宽限期后新发出的 RPC 成功往返时清零宽限计时，
+  /// 防止上行半开连接期间早先排队的旧响应或持续流推送无限续命；若距上次宽限检查跨越了长后台休眠则重新起算。
+  bool _withinProgressGrace() {
+    final now = _now();
+    final sleepGap = maxProgressGrace > backgroundInterval
+        ? maxProgressGrace * 2
+        : backgroundInterval * 2;
+    if (_lastProgressGraceAt != null &&
+        now.difference(_lastProgressGraceAt!) > sleepGap) {
+      _clearProgressGrace();
+    }
+    if (_progressGraceSince != null &&
+        _readLastCompletedRequestSeq() >= _progressGraceReqSeq &&
+        _progressGraceReqSeq > 0) {
+      _clearProgressGrace();
+    }
+    _lastProgressGraceAt = now;
+    _progressGraceSince ??= now;
+    if (_progressGraceReqSeq == 0) {
+      _progressGraceReqSeq = _readCurrentRequestSeq();
+    }
+    return now.difference(_progressGraceSince!) < maxProgressGrace;
+  }
+
+  /// 马上问一次电脑在不在，[within] 内有回话（这次的、别的请求的或宽限内的新分片）就算在。不计入延迟读数。
   Future<bool> probe(Duration within) async {
     final replies = rpc.repliesReceived;
+    final progress = _readDataProgress();
     try {
       await rpc.call(_method, const {}, timeout: within);
+      _clearProgressGrace();
       return true;
     } on RpcException catch (e) {
       return e.code != 'closed';
     } on TimeoutException {
-      return rpc.repliesReceived != replies;
+      if (rpc.repliesReceived != replies) return true;
+      return _readDataProgress() != progress && _withinProgressGrace();
     } catch (_) {
       return false;
     }
@@ -192,6 +254,8 @@ class LatencyMeter {
     final before = _snapshot();
     final rx = rpc.receivedBytes, tx = rpc.sentBytes;
     final replies = rpc.repliesReceived;
+    final progress = _readDataProgress();
+    final reqSeqAtStart = _readCurrentRequestSeq();
     final limit = _missed > 0 ? retryTimeout : timeout;
     final watch = Stopwatch()..start();
     var timedOut = false;
@@ -199,6 +263,7 @@ class LatencyMeter {
       await rpc.call(_method, const {}, timeout: limit);
       watch.stop();
       _missed = 0;
+      _clearProgressGrace();
       final tr = _readTransportRtt();
       if (tr != null) {
         _transportRtt = tr;
@@ -224,8 +289,23 @@ class LatencyMeter {
       // closed：连接已经断了，重连那边会处理
     } on TimeoutException {
       timedOut = true;
-      // 这段时间还有别的回复回来：电脑在处理请求，只是 ping 排在大回复后面
-      if (rpc.repliesReceived == replies) _missed++;
+      final hasReply = rpc.repliesReceived != replies;
+      final hasProgress = _readDataProgress() != progress;
+      if (hasReply &&
+          _readLastCompletedRequestSeq() > reqSeqAtStart &&
+          reqSeqAtStart > 0) {
+        // 本轮探活发起之后新发出的 RPC 完成了往返，确认双向畅通
+        _missed = 0;
+        _clearProgressGrace();
+      } else if (hasReply) {
+        // 兼容期间收到其他请求回复的场景（含测试桩未推进 reqSeq）
+        _missed = 0;
+      } else if (hasProgress && _withinProgressGrace()) {
+        // 经 AEAD 验签的合法下行分片持续到达且在 30s 宽限内，保持响应态不闪红也不触发 2s 补测
+        _missed = 0;
+      } else {
+        _missed++;
+      }
     } catch (_) {
       // 连接关掉后再发会抛错，下一轮这个测量器也停了
     } finally {

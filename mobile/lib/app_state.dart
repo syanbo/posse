@@ -776,6 +776,9 @@ class HostStatusInfo {
   bool get snippetsSupported =>
       serverCapabilities?.contains('posse.snippets.v1') ?? false;
 
+  bool get historyPageSupported =>
+      serverCapabilities?.contains('posse.history.page.v1') ?? false;
+
   bool get isServer => platform == 'linux' || edition == 'headless';
 }
 
@@ -826,6 +829,7 @@ class SavedComputer {
     this.managed = false,
     this.version = '',
     this.deskAvailable,
+    this.historyPageAvailable,
     this.sourceHostKey = '',
     this.sourceRemoteId = '',
     List<String>? projectOrder,
@@ -856,6 +860,9 @@ class SavedComputer {
 
   /// 最近一次从 status.get 确认的是否支持看桌面；null 表示旧版电脑未宣告。
   bool? deskAvailable;
+
+  /// 最近一次从 status.get 确认的是否支持历史列表游标分页（posse.history.page.v1）。
+  bool? historyPageAvailable;
 
   /// 通过某台主 Mac 一键接入时记录的来源主机公钥与远端机 ID，供长按原位刷新连接信息。
   String sourceHostKey;
@@ -909,6 +916,8 @@ class SavedComputer {
     if (managed) 'managed': managed,
     if (version.isNotEmpty) 'version': version,
     if (deskAvailable != null) 'deskAvailable': deskAvailable,
+    if (historyPageAvailable != null)
+      'historyPageAvailable': historyPageAvailable,
     if (sourceHostKey.isNotEmpty) 'sourceHostKey': sourceHostKey,
     if (sourceRemoteId.isNotEmpty) 'sourceRemoteId': sourceRemoteId,
     'projectOrder': projectOrder,
@@ -937,6 +946,9 @@ class SavedComputer {
       version: raw['version'] as String? ?? '',
       deskAvailable: raw['deskAvailable'] is bool
           ? raw['deskAvailable'] as bool
+          : null,
+      historyPageAvailable: raw['historyPageAvailable'] is bool
+          ? raw['historyPageAvailable'] as bool
           : null,
       sourceHostKey: raw['sourceHostKey'] as String? ?? '',
       sourceRemoteId: raw['sourceRemoteId'] as String? ?? '',
@@ -1892,12 +1904,11 @@ class PosseAppModel extends ChangeNotifier {
             error = created.lastError!;
           }
         } else if (!identical(now, seen)) {
-          // 换上了新连接（重连、升级到 QUIC）：清旧实时主机能力，马上用新 RPC 重拉状态和会话，
-          // 不等下一轮轮询。重试失败留下的报错也不再作数，不然首页会先闪一下红色的「连不上电脑」
+          // 换上了新连接（重连、升级到 QUIC）：同链路 WS→QUIC / 打洞热升级时保留已有主机能力与电量，
+          // 避免瞬时塌陷为 null 导致历史页误退化全量请求或顶栏闪隐，待紧随其后的 status.get 返回后平滑覆盖。
           error = null;
-          hostStatus = null;
-          // 同链路 WS→QUIC 热升级时保留已有电量避免顶栏闪隐，由紧随其后的 status.get / worktree.ps 刷新。
           if (seen == null) {
+            hostStatus = null;
             hostBattery = null;
           }
           // 兼容旧版 Mac 服务端：换上新连接（后台重连、打洞、WS→QUIC 升级）后立刻补发当前前后台状态，防止误判前台吞推送。
@@ -2060,11 +2071,13 @@ class PosseAppModel extends ChangeNotifier {
             )
             .catchError((Object _) {}),
       );
-      // 先离开配对页。工作区列表回来再补，不让扫码结果卡在「正在连接」。
-      notifyListeners();
+      // 先登记 status.get 单飞 Future 再通知监听者，避免 HistoryScreen 等监听者在 notifyListeners() 时
+      // 调 ensureHostStatus() 空转并误判能力抢发 limit: 0 全量包。
       if (created.rpc case final initialRpc?) {
         unawaited(_fetchName(created, initialRpc, id, gen));
       }
+      // 先离开配对页。工作区列表回来再补，不让扫码结果卡在「正在连接」。
+      notifyListeners();
       unawaited(registerPush());
       unawaited(refreshAgents());
       unawaited(refreshBotChats());
@@ -2277,6 +2290,8 @@ class PosseAppModel extends ChangeNotifier {
           managed: old.managed || other.managed,
           version: old.version.isNotEmpty ? old.version : other.version,
           deskAvailable: old.deskAvailable ?? other.deskAvailable,
+          historyPageAvailable:
+              old.historyPageAvailable ?? other.historyPageAvailable,
           sourceHostKey: old.sourceHostKey.isNotEmpty
               ? old.sourceHostKey
               : other.sourceHostKey,
@@ -2314,6 +2329,7 @@ class PosseAppModel extends ChangeNotifier {
           managed: old.managed,
           version: old.version,
           deskAvailable: old.deskAvailable,
+          historyPageAvailable: old.historyPageAvailable,
           sourceHostKey: old.sourceHostKey,
           sourceRemoteId: old.sourceRemoteId,
           projectOrder: List.of(old.projectOrder),
@@ -2364,9 +2380,71 @@ class PosseAppModel extends ChangeNotifier {
     return nextSaved;
   }
 
+  PhoneRpc? _hostStatusRpc;
+  Future<HostStatusInfo?>? _hostStatusFuture;
+
+  /// 确保当前连接已拿到 status.get 主机能力（单飞复用在途 _fetchName，不发额外 RPC）；
+  /// 若当前连接已有有效 link 但尚未启动 _fetchName，主动补发一次单飞探测。
+  Future<HostStatusInfo?> ensureHostStatus({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (_disposed) return null;
+    final current = rpc;
+    if (current == null) return null;
+    if (hostStatus != null) return hostStatus;
+    Future<HostStatusInfo?>? pending;
+    if (identical(_hostStatusRpc, current) && _hostStatusFuture != null) {
+      pending = _hostStatusFuture;
+    } else if (link != null &&
+        identical(link!.rpc, current) &&
+        activeId != null) {
+      pending = _fetchName(link!, current, activeId!, _connectGen);
+    }
+    if (pending != null) {
+      try {
+        return await pending.timeout(timeout, onTimeout: () => hostStatus);
+      } catch (_) {
+        return hostStatus;
+      }
+    }
+    return hostStatus;
+  }
+
+  /// 当前连接的服务端是否支持 history.list 游标分页与分组计数（posse.history.page.v1）。
+  /// 优先看本次连接实测的 hostStatus；尚未返回时回退最近一次持久化能力记忆。
+  bool get supportsHistoryPage {
+    if (_disposed || rpc == null) return false;
+    final info = hostStatus;
+    if (info != null) return info.historyPageSupported;
+    final c = activeId == null
+        ? null
+        : saved.computers.where((x) => x.id == activeId).firstOrNull;
+    return c?.historyPageAvailable ?? false;
+  }
+
   /// 电脑名与主机元信息取自 status.get，桌面端报的是 "Posse 主机名"。
   /// 严格校验连接代次、当前链路、精确 RPC 实例与电脑 ID，防止 WS→QUIC 切换或切主机后的迟到回复覆盖新状态。
-  Future<void> _fetchName(
+  Future<HostStatusInfo?> _fetchName(
+    PosseLink targetLink,
+    PhoneRpc targetRpc,
+    String id,
+    int gen,
+  ) {
+    if (identical(_hostStatusRpc, targetRpc) && _hostStatusFuture != null) {
+      return _hostStatusFuture!;
+    }
+    final f = _runFetchName(targetLink, targetRpc, id, gen);
+    _hostStatusRpc = targetRpc;
+    _hostStatusFuture = f;
+    f.whenComplete(() {
+      if (identical(_hostStatusFuture, f)) {
+        _hostStatusFuture = null;
+      }
+    });
+    return f;
+  }
+
+  Future<HostStatusInfo?> _runFetchName(
     PosseLink targetLink,
     PhoneRpc targetRpc,
     String id,
@@ -2378,7 +2456,7 @@ class PosseAppModel extends ChangeNotifier {
           !identical(link, targetLink) ||
           !identical(targetLink.rpc, targetRpc) ||
           activeId != id) {
-        return;
+        return null;
       }
       var name = status['machineName'] as String? ?? '';
       name = name.replaceFirst(RegExp(r'^Posse\s+'), '').trim();
@@ -2454,12 +2532,20 @@ class PosseAppModel extends ChangeNotifier {
           computer.deskAvailable = deskAvail;
           persisted = true;
         }
+        final histPageAvail = info.historyPageSupported;
+        if (computer.historyPageAvailable != histPageAvail) {
+          computer.historyPageAvailable = histPageAvail;
+          persisted = true;
+        }
         if (persisted) {
           await store.write(saved.encode());
         }
       }
       notifyListeners();
-    } catch (_) {}
+      return info;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 连不上时重试当前这台；还没选过就连第一台。

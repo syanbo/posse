@@ -26,8 +26,20 @@ const (
 	opBlobChunk   = 1 // 电脑 → 手机：回复里一个字段的一块
 	opUploadChunk = 2 // 手机 → 电脑：上传的一段
 	opUploadAck   = 3 // 电脑 → 手机：上传已收下的字节数
+	opFrameChunk  = 4 // 电脑 → 手机：通用大帧分片（posse.chunk.v1）
 
-	bulkChunk = 64 << 10
+	// 仅下调服务端下行分块粒度至 16 KB，在慢网下将高优控制帧插队等待控制在 ~0.6s 以内；
+	// 手机上行切片窗口由客户端独立维护，不依赖该常量。
+	bulkChunk = 16 << 10
+
+	chunkCap            = "posse.chunk.v1"
+	frameChunkHeader    = 12
+	frameChunkSize      = 16 << 10
+	frameChunkThreshold = 24 << 10
+
+	chunkFlagFinal   byte = 0x01
+	chunkFlagDeflate byte = 0x02
+	chunkFlagBinary  byte = 0x04
 )
 
 func bulkFrame(op byte, id uint32, payload []byte) []byte {
@@ -35,6 +47,20 @@ func bulkFrame(op byte, id uint32, payload []byte) []byte {
 	b[0], b[1], b[2] = bulkMagic, bulkVersion, op
 	binary.LittleEndian.PutUint32(b[4:], id)
 	return append(b, payload...)
+}
+
+// frameChunkFrame 构造 posse.chunk.v1 的单个 12 字节头分片帧。
+func frameChunkFrame(flags byte, id, totalLen uint32, payload []byte) []byte {
+	b := make([]byte, frameChunkHeader, frameChunkHeader+len(payload))
+	b[0], b[1], b[2], b[3] = bulkMagic, bulkVersion, opFrameChunk, flags
+	binary.LittleEndian.PutUint32(b[4:8], id)
+	binary.LittleEndian.PutUint32(b[8:12], totalLen)
+	return append(b, payload...)
+}
+
+// isFrameChunkFrame 判断明文是否已是 opFrameChunk 分片帧，防止外层二次压缩或二次分片。
+func isFrameChunkFrame(p []byte) bool {
+	return len(p) >= frameChunkHeader && p[0] == bulkMagic && p[1] == bulkVersion && p[2] == opFrameChunk
 }
 
 // parseBulk 解开手机发来的二进制帧，不是大块帧时 ok 为 false。
@@ -96,13 +122,26 @@ func (c *conn) sendBlobs(m map[string]any, prefix string, blobs map[string]uint3
 	return nil
 }
 
-// ackUpload 记下 blob 收到了多少，交给后台发确认：读循环不等发送锁（可能排在别的大回复后面）。
-// 确认是累计值，积压时只发最新的。调用方持有 smu。
+type pendingUploadAck struct {
+	blob uint32
+	got  int
+}
+
+// ackUpload 记下 blob 收到了多少累计字节数，唤醒 writerLoop 在 drainHigh 合并写出；
+// 这样高速上行分块确认永远合并为 O(活跃上传数) 条，既不阻塞读循环也绝不撑爆 highQ。
+// 调用方持有 smu。
 func (c *conn) ackUpload(blob uint32, got int) {
 	if c.acks == nil {
 		c.acks = map[uint32]int{}
 	}
 	c.acks[blob] = got
+	if c.writerStarted.Load() {
+		select {
+		case c.ackWake <- struct{}{}:
+		default:
+		}
+		return
+	}
 	if c.acking {
 		return
 	}
@@ -110,32 +149,50 @@ func (c *conn) ackUpload(blob uint32, got int) {
 	go c.sendAcks()
 }
 
+// takePendingAcks 在持有 smu 下一次性取出当前所有待发上传确认并清空 map，按 blob 编号排序以保持输出确定。
+func (c *conn) takePendingAcks() []pendingUploadAck {
+	c.smu.Lock()
+	if len(c.acks) == 0 {
+		c.smu.Unlock()
+		return nil
+	}
+	out := make([]pendingUploadAck, 0, len(c.acks))
+	for b, n := range c.acks {
+		out = append(out, pendingUploadAck{blob: b, got: n})
+	}
+	clear(c.acks)
+	c.smu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].blob < out[j].blob })
+	return out
+}
+
+func uploadAckFrame(blob uint32, got int) []byte {
+	var p [8]byte
+	binary.LittleEndian.PutUint64(p[:], uint64(got))
+	return bulkFrame(opUploadAck, blob, p[:])
+}
+
 func (c *conn) sendAcks() {
 	for {
-		c.smu.Lock()
-		var blob uint32
-		var got int
-		found := false
-		for b, n := range c.acks {
-			blob, got, found = b, n, true
-			break
-		}
-		if !found {
-			c.acking = false
-			c.smu.Unlock()
-			return
-		}
-		delete(c.acks, blob)
-		c.smu.Unlock()
-		var p [8]byte
-		binary.LittleEndian.PutUint64(p[:], uint64(got))
-		if c.sendBinary(bulkFrame(opUploadAck, blob, p[:])) != nil {
-			// 连接已经作废，剩下的不用发了
+		acks := c.takePendingAcks()
+		if len(acks) == 0 {
 			c.smu.Lock()
-			c.acks = nil
-			c.acking = false
+			if len(c.acks) == 0 {
+				c.acking = false
+				c.smu.Unlock()
+				return
+			}
 			c.smu.Unlock()
-			return
+			continue
+		}
+		for _, a := range acks {
+			if c.sendBinaryRaw(uploadAckFrame(a.blob, a.got)) != nil {
+				c.smu.Lock()
+				c.acks = nil
+				c.acking = false
+				c.smu.Unlock()
+				return
+			}
 		}
 	}
 }
