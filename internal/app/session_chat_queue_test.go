@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -570,5 +571,53 @@ func TestChatQueueReviewRegressions(t *testing.T) {
 	a.remoteInfo = &rpc.RemoteInfo{Features: []string{"session.chat.v1", "session.chat.queue.v1"}}
 	if !a.canUseChatQueue() {
 		t.Fatal("canUseChatQueue must be true when session.chat.queue.v1 is advertised")
+	}
+}
+
+func TestInsertChatSnippetAndSlashMovesCaretToEnd(t *testing.T) {
+	a, cv, _ := setupFooterControlsApp(t, "antigravity", agent.StatusIdle, &rpc.SessionChatMeta{
+		Agent:  "antigravity",
+		Status: agent.StatusIdle,
+	}, nil)
+	w := a.workspace(a.selected)
+	a.setCardMode("t1", true)
+
+	tt := newTester(func() {
+		a.runPending()
+		a.reactive(func() {
+			c := ui.Current()
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() {
+				a.chatComposerDock(c, "t1", cv, true)
+			})
+		})
+	}, 960, 320)
+	settle(tt)
+
+	// 1. 写入片段到空输入框后，紧接着打字必须追加到片段末尾，不能落在开头。
+	a.insertChatSnippet(w, "t1", cv, 0, "先复述目标")
+	settle(tt)
+	tt.Type("再动手")
+	settle(tt)
+	if cv.comp.text != "先复述目标再动手" {
+		t.Fatalf("after insertChatSnippet + Type, text = %q, want %q", cv.comp.text, "先复述目标再动手")
+	}
+
+	// 2. 已有草稿时再追加片段，光标同样落在整段新文本末尾。
+	a.insertChatSnippet(w, "t1", cv, 0, "补充验证")
+	settle(tt)
+	tt.Type("!")
+	settle(tt)
+	want2 := "先复述目标再动手\n补充验证!"
+	if cv.comp.text != want2 {
+		t.Fatalf("after second insertChatSnippet + Type, text = %q, want %q", cv.comp.text, want2)
+	}
+
+	// 3. 鼠标点选斜杠补全项回填长命令时，光标必须落在完整命令末尾，不被旧短文本长度截断。
+	a.applyChatSlashItem("t1", cv, chatSlashItem{Insert: "/compact ", Name: "/compact"})
+	settle(tt)
+	tt.Type("focus")
+	settle(tt)
+	if cv.comp.text != "/compact focus" {
+		t.Fatalf("after applyChatSlashItem + Type, text = %q, want %q", cv.comp.text, "/compact focus")
 	}
 }

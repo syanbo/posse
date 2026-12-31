@@ -66,6 +66,7 @@ type sessionCardView struct {
 	toolOpened           map[string]bool // stepID / think:<id> -> 单步详情展开态
 	changedOpen          map[string]bool // turnID -> 本轮改动文件卡展开态
 	changedFileOpen      map[string]bool // turnID|path -> 单文件 Diff 展开态
+	todoOpen             map[string]bool // turnID -> 本轮任务清单归档卡展开态
 	chatModel            *chatTranscriptModel
 	chatModelKey         chatModelCacheKey
 	copiedKey            string
@@ -107,6 +108,9 @@ type sessionCardView struct {
 	todoCollapsed       bool
 	todoLastSig         uint64
 	todoDismissedSig    uint64
+	todoAutoHideSig     uint64
+	todoAutoHidePending bool
+	todoAutoHideStop    func()
 	bgTasksSeen         bool
 	bgTasksAllDone      bool
 	bgTasksCollapsed    bool
@@ -221,6 +225,7 @@ type cardTranscriptRow struct {
 	working        bool
 	workingHandoff bool
 	changedOpen    bool
+	todoOpen       bool
 	stepSig        uint64
 	toolOpenSig    uint64
 	turnEndSig     uint64
@@ -429,6 +434,7 @@ func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
 					cv.toolOpened = nil
 					cv.changedOpen = nil
 					cv.changedFileOpen = nil
+					cv.todoOpen = nil
 					cv.chatModel = nil
 					cv.chatModelKey = chatModelCacheKey{}
 					cv.mdCache = nil
@@ -743,6 +749,7 @@ func (a *app) releaseCardViewData(termID string) {
 	cv.toolOpened = nil
 	cv.changedOpen = nil
 	cv.changedFileOpen = nil
+	cv.todoOpen = nil
 	cv.chatModel = nil
 	cv.chatModelKey = chatModelCacheKey{}
 	cv.mdCache = nil
@@ -1920,10 +1927,11 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			exp, chosen := cv.opened[g.ID]
 			toolOpenSig := chatToolOpenFingerprint(cv, g)
 			var turnEndSig uint64
-			var changedOpen bool
+			var changedOpen, todoOpen bool
 			if end, ok := model.TurnEnds[g.ID]; ok {
 				turnEndSig = chatTurnEndFingerprint(end)
 				changedOpen = cv.changedOpen[end.TurnID]
+				todoOpen = cv.todoOpen[end.TurnID]
 				toolOpenSig ^= chatChangedFileOpenFingerprint(cv, end.TurnID, end.Files)
 			}
 			rows = append(rows, cardTranscriptRow{
@@ -1935,6 +1943,7 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 				opened:      chosen,
 				working:     live,
 				changedOpen: changedOpen,
+				todoOpen:    todoOpen,
 				stepSig:     chatStepGroupFingerprint(g),
 				toolOpenSig: toolOpenSig,
 				turnEndSig:  turnEndSig,
@@ -1951,12 +1960,13 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 		e := node.Entry
 		flash := cv.flashMsgID != "" && e.msgID == cv.flashMsgID && time.Now().Before(cv.flashUntil)
 		var turnEndSig uint64
-		var changedOpen bool
+		var changedOpen, todoOpen bool
 		var fileOpenSig uint64
 		if e.role != "user" {
 			if end, ok := model.TurnEnds[e.origID]; ok {
 				turnEndSig = chatTurnEndFingerprint(end)
 				changedOpen = cv.changedOpen[end.TurnID]
+				todoOpen = cv.todoOpen[end.TurnID]
 				fileOpenSig = chatChangedFileOpenFingerprint(cv, end.TurnID, end.Files)
 			}
 		}
@@ -1971,6 +1981,7 @@ func (a *app) buildChatStoreRows(termID string, cv *sessionCardView, th *ui.Them
 			atUnixNano:  e.atUnixNano,
 			flash:       flash,
 			changedOpen: changedOpen,
+			todoOpen:    todoOpen,
 			turnEndSig:  turnEndSig,
 			toolOpenSig: fileOpenSig,
 			findQuery:   findQuery,

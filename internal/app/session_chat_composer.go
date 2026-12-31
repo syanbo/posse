@@ -942,15 +942,10 @@ func (a *app) chatSlashItems(c *ui.Context, termID string, cv *sessionCardView, 
 }
 
 func (a *app) applyChatSlashItem(termID string, cv *sessionCardView, item chatSlashItem) {
-	cv.comp.text = item.Insert
+	setChatComposerTextAtEnd(cv, item.Insert)
 	cv.comp.slashHot = 0
 	cv.comp.slashSkipText = item.Insert
-	if cv.comp.textSig != nil {
-		cv.comp.textSig.Set(item.Insert)
-	}
 	if in := cv.comp.inputEl; in != nil && in.Valid() {
-		end := utf8.RuneCountInString(item.Insert)
-		in.SetTextSelection(end, end)
 		in.Focus()
 	}
 	cv.bumpComp()
@@ -1480,6 +1475,13 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 		return
 	}
 	sendText := formatChatQuotedText(cites, rawText)
+	// 进入新一轮提问时，立即让上一轮停靠在底部的 Todo 条平滑退场（该轮清单已归档到对应轮次尾注）。
+	if cv.todoLastSig != 0 {
+		cv.stopTodoAutoHide()
+		cv.todoDismissedSig = cv.todoLastSig
+		cv.todoCollapsed = true
+		a.markCardViewDirty()
+	}
 
 	st := cv.store.State()
 	ag := st.Agent

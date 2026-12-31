@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/egoist/mygo"
@@ -4254,13 +4255,20 @@ func (a *app) discComposer(d *discDetail) {
 					b.enterSendKey, b.enterSendText = "", ""
 				}
 			}
-			if textSig.Peek() != b.text {
-				textSig.Set(b.text)
-			}
 			if b.focusInput == roomKey {
 				b.focusInput = ""
 				b.inputFocusedKey = roomKey
+				if textSig.Peek() != b.text {
+					in.ReplaceText(0, math.MaxInt, b.text)
+				}
+				if textSig.Peek() != b.text {
+					textSig.Set(b.text)
+				}
+				end := utf8.RuneCountInString(b.text)
+				in.SetTextSelection(end, end)
 				in.Focus()
+			} else if textSig.Peek() != b.text {
+				textSig.Set(b.text)
 			}
 		})
 	})

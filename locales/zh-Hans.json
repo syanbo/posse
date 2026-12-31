@@ -3130,6 +3130,7 @@
   "chatModelChipUnknown": "默认模型",
   "chatModelContextUsage": "上下文：{used} / {window}（{percent}%）",
   "chatSwitchModelInTerminal": "在终端中切换",
+  "chatTodoTitle": "任务清单",
   "chatTodoProgress": "{done}/{total} 项任务",
   "chatTodoAllDone": "全部任务已完成",
   "chatPermTitle": "需要权限确认：{tool}",

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -167,6 +168,22 @@ func (a *app) focusChatSnippetTarget(ws *workspace, termID string, cv *sessionCa
 	a.focusTerm = true
 }
 
+// setChatComposerTextAtEnd 同步更新输入框正文并把光标移到文本末尾，避免仅改 textSig 时光标留在开头。
+func setChatComposerTextAtEnd(cv *sessionCardView, next string) {
+	if cv == nil {
+		return
+	}
+	cv.comp.text = next
+	if in := cv.comp.inputEl; in != nil && in.Valid() {
+		in.ReplaceText(0, math.MaxInt, next)
+		end := utf8.RuneCountInString(next)
+		in.SetTextSelection(end, end)
+	}
+	if cv.comp.textSig != nil && cv.comp.textSig.Peek() != next {
+		cv.comp.textSig.Set(next)
+	}
+}
+
 // insertChatSnippet 将提示词片段填入活跃对话视图输入框并聚焦，保持留在对话视图不切回终端。
 func (a *app) insertChatSnippet(ws *workspace, termID string, cv *sessionCardView, col int, text string) {
 	if cv == nil || text == "" {
@@ -181,10 +198,7 @@ func (a *app) insertChatSnippet(ws *workspace, termID string, cv *sessionCardVie
 	if strings.TrimSpace(curText) != "" {
 		next = strings.TrimRight(curText, "\n") + "\n" + text
 	}
-	cv.comp.text = next
-	if cv.comp.textSig != nil {
-		cv.comp.textSig.Set(next)
-	}
+	setChatComposerTextAtEnd(cv, next)
 	cv.comp.err = ""
 	cv.comp.histIdx = -1
 	cv.comp.histSavedDraft = ""
@@ -644,10 +658,7 @@ func (a *app) recallChatQueueItem(termID string, cv *sessionCardView, itemID str
 					mergedText = curText
 				}
 			}
-			cv.comp.text = mergedText
-			if cv.comp.textSig != nil {
-				cv.comp.textSig.Set(mergedText)
-			}
+			setChatComposerTextAtEnd(cv, mergedText)
 			a.scheduleChatDraftSave(termID, cv)
 
 			if len(rm.Cites) > 0 {

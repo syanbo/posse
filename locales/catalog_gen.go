@@ -52067,6 +52067,22 @@ func (msgs Messages) ChatSwitchModelInTerminal() string {
 	return Catalog.Format(msgs.locale, "chatSwitchModelInTerminal", nil)
 }
 
+// ChatTodoTitle says "Task list"
+// in the language the app shows.
+//
+// Compact label for the archived per-turn task list pill and card.
+func ChatTodoTitle() string {
+	return Catalog.Say("chatTodoTitle", nil)
+}
+
+// ChatTodoTitle says "Task list"
+// in the language of msgs.
+//
+// Compact label for the archived per-turn task list pill and card.
+func (msgs Messages) ChatTodoTitle() string {
+	return Catalog.Format(msgs.locale, "chatTodoTitle", nil)
+}
+
 // ChatTodoProgress says "{done}/{total} tasks"
 // in the language the app shows.
 //

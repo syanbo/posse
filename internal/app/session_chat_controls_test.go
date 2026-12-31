@@ -2,6 +2,9 @@ package app
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -750,5 +753,169 @@ func TestChatContextGaugeIconRendersAcrossThresholds(t *testing.T) {
 	settle(tt)
 	if u := tt.Untracked(); len(u) != 0 {
 		t.Fatalf("chatContextGaugeIcon triggered untracked reactive reads: %v", u)
+	}
+}
+
+func TestChatTodoAutoHideAndTurnFooterArchive(t *testing.T) {
+	prevLinger := chatTodoAllDoneLinger
+	chatTodoAllDoneLinger = 60 * time.Millisecond
+	t.Cleanup(func() { chatTodoAllDoneLinger = prevLinger })
+
+	a, cv, _ := setupFooterControlsApp(t, "antigravity", agent.StatusWorking, &rpc.SessionChatMeta{
+		Agent:  "antigravity",
+		Status: agent.StatusWorking,
+	}, nil)
+	a.setCardMode("t1", true)
+	m := locales.In("zh-Hans")
+
+	steps1 := json.RawMessage(`{"steps":[{"title":"写单测","status":"done"},{"title":"跑验收","status":"in_progress"}]}`)
+	steps2 := json.RawMessage(`{"steps":[{"title":"写单测","status":"done"},{"title":"跑验收","status":"done"}]}`)
+	cv.store.set(func(st *chatStoreState) {
+		st.Messages = []history.ChatMessage{
+			{ID: "u1", Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: "帮我完成发布前验收"}}},
+			{ID: "a1", Role: "assistant", Blocks: []history.ChatBlock{
+				{Type: "tool-call", CallID: "s1", Name: "update_steps", Input: steps1},
+				{Type: "tool-call", CallID: "s2", Name: "update_steps", Input: steps2},
+			}},
+			{ID: "t1", Role: "tool", Blocks: []history.ChatBlock{
+				{Type: "tool-result", CallID: "s1", Output: "OK"},
+				{Type: "tool-result", CallID: "s2", Output: "OK"},
+			}},
+			{ID: "a2", Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "已全部验收通过。"}}},
+		}
+		st.Todos = []history.TodoItem{
+			{Content: "写单测", Status: "completed"},
+			{Content: "跑验收", Status: "in_progress", ActiveForm: "正在跑验收"},
+		}
+	})
+
+	tt := newTester(func() {
+		a.bindWindowCtx(ui.Current())
+		a.runPending()
+		a.reactive(func() {
+			c := ui.Current()
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+					a.cardTranscriptList(c, "t1", cv)
+				})
+				a.chatTodoBar(c, "t1", cv)
+			})
+		})
+	}, 960, 620)
+	settle(tt)
+
+	// 1. 进行中时，底部停靠条正常展示 1/2。
+	if !tt.HasText("正在跑验收") || !tt.HasText("1/2") {
+		t.Fatalf("expected active todo bar 1/2, texts=%v", tt.Texts())
+	}
+
+	// 2. 全部完成后先折成单行确认「全部任务已完成」，并在 linger 期间展开可暂停自动退场；收起后立即退场隐藏。
+	cv.store.set(func(st *chatStoreState) {
+		st.Todos = []history.TodoItem{
+			{Content: "写单测", Status: "completed"},
+			{Content: "跑验收", Status: "completed"},
+		}
+		st.Meta.Status = agent.StatusIdle
+	})
+	a.workspace(a.selected).Terminals[0].AgentState.Status = agent.StatusIdle
+	a.markCardViewDirty()
+	tt.Frame()
+	if !tt.HasText(m.ChatTodoAllDone()) {
+		t.Fatalf("expected all-done confirmation in bottom bar before linger expires, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click(m.ChatTodoAllDone()); err != nil {
+		t.Fatalf("expand bottom todo bar during linger: %v", err)
+	}
+	settle(tt)
+	if cv.todoCollapsed {
+		t.Fatal("expected todo bar expanded when user clicked during linger")
+	}
+	pass(tt, chatTodoAllDoneLinger+50*time.Millisecond)
+	settle(tt)
+	if !cv.todoAutoHidePending || !tt.HasText(m.ChatTodoAllDone()) {
+		t.Fatalf("expected expanded todo bar to stay open while reading: pending=%v texts=%v", cv.todoAutoHidePending, tt.Texts())
+	}
+	if err := tt.Click(m.ChatTodoAllDone()); err != nil {
+		t.Fatalf("collapse bottom todo bar: %v", err)
+	}
+	pass(tt, 300*time.Millisecond)
+	settle(tt)
+	if tt.HasText(m.ChatTodoAllDone()) {
+		t.Fatalf("expected bottom todo bar auto-hidden after collapsing, texts=%v", tt.Texts())
+	}
+
+	// 3. 退场后该轮尾注里保留 2/2 归档胶囊，随时点击可在对话流内原地展开查看清单。
+	end, ok := cv.chatModel.TurnEnds["a2"]
+	if !ok || len(end.Todos) != 2 || end.Todos[1].Status != "completed" {
+		t.Fatalf("expected final turn todos archived on TurnEnds[a2], got ok=%v end=%+v", ok, end)
+	}
+	if err := tt.Click(m.ChatTodoProgress(2, 2)); err != nil {
+		t.Fatalf("click turn footer archived todo pill: %v (texts=%v)", err, tt.Texts())
+	}
+	settle(tt)
+	if !cv.todoOpen["a2"] || !tt.HasText("写单测") || !tt.HasText("跑验收") {
+		t.Fatalf("archived turn todo card did not expand in transcript: todoOpen=%v texts=%v", cv.todoOpen, tt.Texts())
+	}
+	if shotDir := os.Getenv("POSSE_TODO_VERIFY_DIR"); shotDir != "" {
+		saveCardPNG(t, tt, filepath.Join(shotDir, "todo-card-expanded-light.png"))
+		tt.SetDark(true)
+		settle(tt)
+		saveCardPNG(t, tt, filepath.Join(shotDir, "todo-card-expanded-dark.png"))
+		tt.SetDark(false)
+		settle(tt)
+	}
+	// 点击展开卡片的表头即可收起归档卡片。
+	if err := tt.Click(m.ChatTodoTitle()); err != nil {
+		t.Fatalf("collapse archived turn todo card via header: %v", err)
+	}
+	settle(tt)
+	if cv.todoOpen["a2"] {
+		t.Fatalf("clicking archived turn todo card header did not collapse it")
+	}
+
+	// 4. 新清单全部完成后不点开：超过 linger 时长自动触发平滑退场隐藏。
+	cv.store.set(func(st *chatStoreState) {
+		st.Todos = []history.TodoItem{{Content: "新步骤", Status: "in_progress", ActiveForm: "执行新步骤"}}
+	})
+	a.markCardViewDirty()
+	settle(tt)
+	if !tt.HasText("执行新步骤") {
+		t.Fatalf("expected new active todo bar visible, texts=%v", tt.Texts())
+	}
+	cv.store.set(func(st *chatStoreState) {
+		st.Todos = []history.TodoItem{{Content: "新步骤", Status: "completed"}}
+	})
+	a.markCardViewDirty()
+	tt.Frame()
+	if !tt.HasText(m.ChatTodoAllDone()) {
+		t.Fatalf("expected all-done state before linger, texts=%v", tt.Texts())
+	}
+	pass(tt, chatTodoAllDoneLinger+300*time.Millisecond)
+	settle(tt)
+	if tt.HasText(m.ChatTodoAllDone()) {
+		t.Fatalf("expected bottom todo bar auto-hidden after linger, texts=%v", tt.Texts())
+	}
+
+	// 5. 上一轮有未完成清单但进入新一轮用户提问时，旧轮次清单不再停靠在底部。
+	cv.resetTodoState()
+	cv.store.set(func(st *chatStoreState) {
+		st.Messages = append(st.Messages, history.ChatMessage{
+			ID: "u2", Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: "开始下一轮新问题"}},
+		})
+		st.Todos = []history.TodoItem{
+			{Content: "旧步骤", Status: "in_progress", ActiveForm: "旧步骤进行中"},
+		}
+	})
+	a.markCardViewDirty()
+	settle(tt)
+	if tt.HasText("旧步骤进行中") {
+		t.Fatalf("stale todo from previous turn must not dock above composer on newer user turn, texts=%v", tt.Texts())
+	}
+
+	for _, loc := range tt.Untracked() {
+		if strings.Contains(loc, "session_chat_overlays.go") || strings.Contains(loc, "session_card.go") {
+			t.Fatalf("todo archive/auto-hide triggered untracked read: %s", loc)
+		}
 	}
 }

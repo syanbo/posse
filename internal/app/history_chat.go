@@ -124,6 +124,7 @@ func (d *historyDetail) inheritChatState(prev *historyDetail) {
 	d.savedChatToolOpened = cv.toolOpened
 	d.savedChatChangedOpen = cv.changedOpen
 	d.savedChatChangedFileOpen = cv.changedFileOpen
+	d.savedChatTodoOpen = cv.todoOpen
 	d.savedChatFindOpen = cv.findOpen
 	d.savedChatFindQuery = cv.findQuery
 	d.savedChatFindCur = cv.findCur
@@ -142,6 +143,7 @@ func (d *historyDetail) ensureChatView(a *app, scroll *ui.ScrollState) *sessionC
 			toolOpened:      d.savedChatToolOpened,
 			changedOpen:     d.savedChatChangedOpen,
 			changedFileOpen: d.savedChatChangedFileOpen,
+			todoOpen:        d.savedChatTodoOpen,
 			findOpen:        d.savedChatFindOpen,
 			findQuery:       d.savedChatFindQuery,
 			findCur:         d.savedChatFindCur,
@@ -165,6 +167,7 @@ func (d *historyDetail) ensureChatView(a *app, scroll *ui.ScrollState) *sessionC
 		d.savedChatToolOpened = nil
 		d.savedChatChangedOpen = nil
 		d.savedChatChangedFileOpen = nil
+		d.savedChatTodoOpen = nil
 		d.savedChatFindOpen = false
 		d.savedChatFindQuery = ""
 		d.savedChatFindCur = 0
@@ -853,10 +856,11 @@ func (a *app) buildHistoryChatRows(d *historyDetail, cv *sessionCardView, th *ui
 			exp, chosen := cv.opened[g.ID]
 			toolOpenSig := chatToolOpenFingerprint(cv, g)
 			var turnEndSig uint64
-			var changedOpen bool
+			var changedOpen, todoOpen bool
 			if end, ok := model.TurnEnds[g.ID]; ok {
 				turnEndSig = chatTurnEndFingerprint(end)
 				changedOpen = cv.changedOpen[end.TurnID]
+				todoOpen = cv.todoOpen[end.TurnID]
 				toolOpenSig ^= chatChangedFileOpenFingerprint(cv, end.TurnID, end.Files)
 			}
 			rows = append(rows, cardTranscriptRow{
@@ -868,6 +872,7 @@ func (a *app) buildHistoryChatRows(d *historyDetail, cv *sessionCardView, th *ui
 				opened:      chosen,
 				hit:         cv.historyHitRowID != "" && cv.historyHitRowID == g.ID,
 				changedOpen: changedOpen,
+				todoOpen:    todoOpen,
 				stepSig:     chatStepGroupFingerprint(g),
 				toolOpenSig: toolOpenSig,
 				turnEndSig:  turnEndSig,
@@ -886,12 +891,13 @@ func (a *app) buildHistoryChatRows(d *historyDetail, cv *sessionCardView, th *ui
 		e := node.Entry
 		flash := cv.flashMsgID != "" && e.msgID == cv.flashMsgID && time.Now().Before(cv.flashUntil)
 		var turnEndSig uint64
-		var changedOpen bool
+		var changedOpen, todoOpen bool
 		var fileOpenSig uint64
 		if e.role != "user" {
 			if end, ok := model.TurnEnds[e.origID]; ok {
 				turnEndSig = chatTurnEndFingerprint(end)
 				changedOpen = cv.changedOpen[end.TurnID]
+				todoOpen = cv.todoOpen[end.TurnID]
 				fileOpenSig = chatChangedFileOpenFingerprint(cv, end.TurnID, end.Files)
 			}
 		}
@@ -907,6 +913,7 @@ func (a *app) buildHistoryChatRows(d *historyDetail, cv *sessionCardView, th *ui
 			flash:       flash,
 			hit:         cv.historyHitRowID != "" && cv.historyHitRowID == e.id,
 			changedOpen: changedOpen,
+			todoOpen:    todoOpen,
 			turnEndSig:  turnEndSig,
 			toolOpenSig: fileOpenSig,
 			findQuery:   findQuery,

@@ -88,6 +88,7 @@ type historyDetail struct {
 	savedChatToolOpened      map[string]bool
 	savedChatChangedOpen     map[string]bool
 	savedChatChangedFileOpen map[string]bool
+	savedChatTodoOpen        map[string]bool
 	savedChatFindOpen        bool
 	savedChatFindQuery       string
 	savedChatFindCur         int

@@ -16061,6 +16061,10 @@
   "@chatSwitchModelInTerminal": {
     "description": "Button inside the model popover that switches back to Terminal view to change the model."
   },
+  "chatTodoTitle": "Task list",
+  "@chatTodoTitle": {
+    "description": "Compact label for the archived per-turn task list pill and card."
+  },
   "chatTodoProgress": "{done}/{total} tasks",
   "@chatTodoProgress": {
     "description": "Progress summary shown on the collapsible Chat Todo bar.",

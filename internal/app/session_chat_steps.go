@@ -85,6 +85,7 @@ type chatTurnEnd struct {
 	Worked   time.Duration
 	EndedAt  time.Time
 	Files    []chatChangedFile
+	Todos    []history.TodoItem
 }
 
 type chatDiffLine struct {
@@ -129,6 +130,8 @@ type chatTranscriptModel struct {
 	TurnEnds        map[string]chatTurnEnd
 	LastGroup       string
 	ActiveTurnStart int64
+	UserTurnCount   int
+	LastTodoTurnIdx int
 }
 
 // normalizeChatTurnImageKey 规整同轮用户附件与工具读取回传的图片路径（兼容 macOS /private/var 与 /var 别名），用于同图去重。
@@ -389,13 +392,16 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 		}
 	}
 
-	// 合并相邻思考与工具为单个步骤组，同时按轮次聚合整轮回复与改动文件统计。
+	// 合并相邻思考与工具为单个步骤组，同时按轮次聚合整轮回复、改动文件统计与最终任务清单。
 	var turnStart int64
 	var turnLastAt int64
 	var turnTexts []string
 	var turnLastNodeID string
 	var turnLastNodeAt int64
 	var turnChanges chatChangeCollector
+	var turnTodos []history.TodoItem
+	userTurns := 0
+	lastTodoTurnIdx := 0
 
 	flushTurn := func() {
 		if turnLastNodeID != "" {
@@ -410,13 +416,14 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 			if turnLastNodeAt > 0 {
 				endedAt = time.Unix(0, turnLastNodeAt)
 			}
-			if len(turnTexts) > 0 || len(turnChanges.files) > 0 || worked >= 10*time.Second {
+			if len(turnTexts) > 0 || len(turnChanges.files) > 0 || len(turnTodos) > 0 || worked >= 10*time.Second {
 				model.TurnEnds[turnLastNodeID] = chatTurnEnd{
 					TurnID:   turnLastNodeID,
 					FullText: strings.Join(turnTexts, "\n\n"),
 					Worked:   worked,
 					EndedAt:  endedAt,
 					Files:    turnChanges.files,
+					Todos:    slices.Clone(turnTodos),
 				}
 			}
 		}
@@ -424,6 +431,7 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 		turnLastNodeID = ""
 		turnLastNodeAt = 0
 		turnChanges = chatChangeCollector{}
+		turnTodos = nil
 	}
 
 	for i := 0; i < len(raws); {
@@ -431,6 +439,7 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 			e := raws[i].entry
 			if e.role == "user" {
 				flushTurn()
+				userTurns++
 				turnStart = e.atUnixNano
 				turnLastAt = e.atUnixNano
 			} else {
@@ -486,6 +495,12 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 				if canCountChange && !stItem.IsError {
 					turnChanges.addTool(stItem)
 				}
+				if !stItem.IsError {
+					if todos := parseChatStepTodos(stItem.ToolName, stItem.inputObj); len(todos) > 0 {
+						turnTodos = todos
+						lastTodoTurnIdx = userTurns
+					}
+				}
 			}
 			items = append(items, stItem)
 		}
@@ -526,6 +541,8 @@ func buildChatTranscriptModel(st *chatStoreState, turnActive bool) *chatTranscri
 		}
 		i = j
 	}
+	model.UserTurnCount = userTurns
+	model.LastTodoTurnIdx = lastTodoTurnIdx
 	if turnActive {
 		model.ActiveTurnStart = turnStart
 	} else {
@@ -620,6 +637,12 @@ func chatTurnEndFingerprint(e chatTurnEnd) uint64 {
 				writeStr(ln.Text)
 			}
 		}
+	}
+	writeU64(uint64(len(e.Todos)))
+	for _, td := range e.Todos {
+		writeStr(td.Content)
+		writeStr(td.Status)
+		writeStr(td.ActiveForm)
 	}
 	return h.Sum64()
 }
@@ -1997,6 +2020,25 @@ func renderChatToolKVFields(obj map[string]any, skipSummary string) {
 	})
 }
 
+func parseChatStepTodos(toolName string, obj map[string]any) []history.TodoItem {
+	if len(obj) == 0 {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "todowrite", "todo_write", "update_plan", "update_steps":
+	default:
+		return nil
+	}
+	rawList := obj["todos"]
+	if rawList == nil {
+		rawList = obj["plan"]
+	}
+	if rawList == nil {
+		rawList = obj["steps"]
+	}
+	return parseInlineTodos(rawList)
+}
+
 func parseInlineTodos(raw any) []history.TodoItem {
 	arr, ok := raw.([]any)
 	if !ok {
@@ -2056,12 +2098,20 @@ func (a *app) renderChatTurnFooter(termID string, cv *sessionCardView, end chatT
 	m := L()
 	copyKey := "turn:" + end.TurnID
 	changedOpen := cv.changedOpen[end.TurnID]
+	todoOpen := cv.todoOpen[end.TurnID]
 
 	totalAdd, totalDel := 0, 0
 	for _, f := range end.Files {
 		totalAdd += f.Add
 		totalDel += f.Del
 	}
+	todoDone := 0
+	for _, td := range end.Todos {
+		if td.Status == "completed" {
+			todoDone++
+		}
+	}
+	todoAllDone := len(end.Todos) > 0 && todoDone == len(end.Todos)
 
 	ui.Column().Key("turn-foot-"+end.TurnID).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Children(func() {
 		ui.Row().Key("turn-foot-bar-"+end.TurnID).Style(style.MinHeight(compactBox()), style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -2089,6 +2139,45 @@ func (a *app) renderChatTurnFooter(termID string, cv *sessionCardView, end chatT
 						cv.changedOpen = map[string]bool{}
 					}
 					cv.changedOpen[end.TurnID] = !changedOpen
+					if cv.listEl != nil && cv.listEl.Valid() {
+						cv.listEl.HoldPlace()
+					}
+					cv.notifyDirty(a)
+				})
+			}
+
+			if len(end.Todos) > 0 {
+				tdBg := p.card
+				if todoOpen {
+					tdBg = p.wash
+				}
+				tdIcon, tdIconCol, tdTxtCol := iconTasks, p.faint, style.Palette.TextMuted
+				if todoAllDone {
+					tdIcon, tdIconCol, tdTxtCol = iconCheck, p.sage, p.sage
+				}
+				tdBtn := ui.Row().Key("turn-todo-"+end.TurnID).Style(
+					style.Height(compactBox()),
+					style.Padding(0, 8),
+					style.Gap(6),
+					style.Radius(full(compactBox())),
+					style.Align(style.Center),
+					style.Background(tdBg),
+					style.BorderWidth(hairline),
+					style.BorderColor(p.line),
+					style.Hover(style.Background(p.wash)),
+					hoverColorTransition,
+				).Role(ui.RoleButton).Label(m.ChatTodoProgress(todoDone, len(end.Todos)))
+				tdBtn.Children(func() {
+					styledIcon(tdIcon, fsSmall, tdIconCol)
+					smallText(m.ChatTodoTitle(), style.Palette.Text, style.SingleLine(true))
+					smallText(fmt.Sprintf("%d/%d", todoDone, len(end.Todos)), tdTxtCol, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
+					a.chevronIcon("todo-chev-"+end.TurnID, todoOpen, fsSmall, p.faint)
+				})
+				pressable(tdBtn).OnClick(func() {
+					if cv.todoOpen == nil {
+						cv.todoOpen = map[string]bool{}
+					}
+					cv.todoOpen[end.TurnID] = !todoOpen
 					if cv.listEl != nil && cv.listEl.Valid() {
 						cv.listEl.HoldPlace()
 					}
@@ -2135,6 +2224,9 @@ func (a *app) renderChatTurnFooter(termID string, cv *sessionCardView, end chatT
 		if len(end.Files) > 0 && changedOpen {
 			a.renderChatChangedFilesCard(termID, cv, end.TurnID, end.Files)
 		}
+		if len(end.Todos) > 0 && todoOpen {
+			a.renderChatTurnTodosCard(cv, end.TurnID, end.Todos)
+		}
 
 		if end.Worked >= 10*time.Second {
 			ui.Row().Key("turn-worked-"+end.TurnID).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Margin(4, 0, 0, 0)).Children(func() {
@@ -2143,6 +2235,106 @@ func (a *app) renderChatTurnFooter(termID string, cv *sessionCardView, end chatT
 				ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() { hline() })
 			})
 		}
+	})
+}
+
+func (a *app) renderChatTurnTodosCard(cv *sessionCardView, turnID string, todos []history.TodoItem) {
+	t, p := curPalette()
+	m := L()
+	done := 0
+	for _, td := range todos {
+		if td.Status == "completed" {
+			done++
+		}
+	}
+	allDone := len(todos) > 0 && done == len(todos)
+
+	card := ui.Column().Key("todo-card-"+turnID).Style(
+		style.AlignSelf(style.Start),
+		style.MinWidth(sz(260)),
+		style.MaxWidth(sz(440)),
+		style.Radius(rCard),
+		style.Background(p.raised),
+		style.BorderWidth(hairline),
+		style.BorderColor(p.line),
+		style.Overflow(style.Clip),
+		ui.Animate(chatTodoListMotion),
+		style.Enter(style.Of(style.Opacity(0), style.Translate(0, -2))),
+		style.Exit(style.Of(style.Collapse(true), style.Opacity(0))),
+	)
+	elevCard(card)
+	card.Children(func() {
+		head := ui.Row().Key("todo-card-head-"+turnID).Style(
+			style.Width(style.Fill),
+			style.Padding(6, 8),
+			style.Gap(8),
+			style.Align(style.Center),
+			style.Background(style.Transparent),
+			style.Hover(style.Background(p.wash)),
+			hoverColorTransition,
+		).Role(ui.RoleButton).Label(m.ChatTodoTitle())
+		head.Children(func() {
+			if allDone {
+				styledIcon(iconCheck, fsSmall, p.sage)
+				smallText(m.ChatTodoAllDone(), style.Palette.TextMuted, style.FontWeight(style.Weight(fwBody)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			} else {
+				styledIcon(iconTasks, fsSmall, p.faint)
+				smallText(m.ChatTodoTitle(), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			}
+			pillBg, pillFg := p.wash, style.Palette.TextMuted
+			if allDone {
+				pillBg, pillFg = soft(t, p.sage), p.sage
+			}
+			ui.Row().Style(
+				style.Padding(2, 6),
+				style.Radius(full(sz(18))),
+				style.Background(pillBg),
+				style.Align(style.Center),
+				style.NoShrink(true),
+			).Children(func() {
+				smallText(fmt.Sprintf("%d/%d", done, len(todos)), pillFg, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
+			})
+		})
+		head.OnClick(func() {
+			if cv != nil && cv.todoOpen != nil {
+				cv.todoOpen[turnID] = false
+				if cv.listEl != nil && cv.listEl.Valid() {
+					cv.listEl.HoldPlace()
+				}
+				cv.notifyDirty(a)
+			}
+		})
+
+		hline()
+		ui.Column().Style(style.Width(style.Fill), style.Gap(2), style.Padding(6, 8)).Children(func() {
+			for i, td := range todos {
+				ic, icCol := iconHexOutline, p.faint
+				rowCol := style.Palette.Text
+				weight := style.Weight(fwBody)
+				rowBg := style.Transparent
+				switch td.Status {
+				case "completed":
+					ic, icCol = iconCheck, p.sage
+					rowCol = style.Palette.TextMuted
+				case "in_progress":
+					ic, icCol = iconSparkles, style.Palette.Accent
+					weight = style.Weight(fwMedium)
+					rowBg = p.wash
+				}
+				ui.Row().Key("todo-card-item-"+strconv.Itoa(i)).Style(
+					style.Width(style.Fill),
+					style.Gap(8),
+					style.Padding(4, 6),
+					style.Radius(rRow),
+					style.Background(rowBg),
+					style.Align(style.Center),
+				).Children(func() {
+					styledIcon(ic, fsSmall, icCol)
+					smallText(strconv.Itoa(i+1)+".", p.faint, style.FontFeatures("tnum"), style.NoShrink(true))
+					smallText(strings.TrimSpace(td.Content), rowCol, style.FontWeight(weight), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				})
+			}
+		})
 	})
 }
 
