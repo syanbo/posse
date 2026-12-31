@@ -236,6 +236,8 @@ type app struct {
 	linkHandles map[string]ui.Element
 	workerTitle map[string]string    // worker 终端 ID → 任务标题，标签页和侧栏上显示
 	workerTask  map[string]*taskInfo // worker 终端 ID → 进行中或最后一个任务，O(1) 查找
+	taskByID    map[string]*taskInfo // task ID → 任务快照，供正文任务芯片 O(1) 查找
+	taskOpenSeq uint64               // 任务号异步 task.show 跳转单调序号，丢弃过时响应
 	coordOf     map[string]string    // worker 终端 ID → 派发它的终端（用户派发的没有），侧栏把 worker 排在它下面
 	runningFor  map[string]int       // 派发方终端 ID → 它还在进行中的任务数
 	groupCount  map[string]int       // 任务组 ID → 同组任务数（>1 时允许并排对比）

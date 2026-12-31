@@ -15,6 +15,9 @@ func (a *app) applyTasks(ts []taskInfo) {
 }
 
 func (a *app) task(id string) *taskInfo {
+	if a.taskByID != nil && len(a.taskByID) == len(a.tasks) {
+		return a.taskByID[id]
+	}
 	for i := range a.tasks {
 		if a.tasks[i].ID == id {
 			return &a.tasks[i]
@@ -45,11 +48,15 @@ func (a *app) taskByWorker(terminalID string) *taskInfo {
 func (a *app) indexTasks() {
 	a.workerTitle = make(map[string]string, len(a.tasks))
 	a.workerTask = make(map[string]*taskInfo, len(a.tasks))
+	a.taskByID = make(map[string]*taskInfo, len(a.tasks))
 	a.coordOf = map[string]string{}
 	a.runningFor = map[string]int{}
 	a.groupCount = map[string]int{}
 	for i := range a.tasks {
 		t := &a.tasks[i]
+		if t.ID != "" {
+			a.taskByID[t.ID] = t
+		}
 		if t.Group != "" {
 			a.groupCount[t.Group]++
 		}

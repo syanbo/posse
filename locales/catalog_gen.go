@@ -53127,6 +53127,24 @@ func (msgs Messages) ChatTaskStatusExitCode(code int) string {
 	return Catalog.Format(msgs.locale, "chatTaskStatusExitCode", map[string]any{"code": code})
 }
 
+// ChatTaskNoReportOrSession says "Task {id} has finished with no report or session history."
+// in the language the app shows.
+//
+// Notice shown when clicking a finished task ID chip that has neither a
+// report file nor a discoverable session transcript.
+func ChatTaskNoReportOrSession(id string) string {
+	return Catalog.Say("chatTaskNoReportOrSession", map[string]any{"id": id})
+}
+
+// ChatTaskNoReportOrSession says "Task {id} has finished with no report or session history."
+// in the language of msgs.
+//
+// Notice shown when clicking a finished task ID chip that has neither a
+// report file nor a discoverable session transcript.
+func (msgs Messages) ChatTaskNoReportOrSession(id string) string {
+	return Catalog.Format(msgs.locale, "chatTaskNoReportOrSession", map[string]any{"id": id})
+}
+
 // ChatQuoteHeader says "Quoted"
 // in the language the app shows.
 //

@@ -1232,7 +1232,7 @@ func (a *app) chatContextControl(c *ui.Context, termID string, cv *sessionCardVi
 			canWrite: a.request().canWrite(),
 			open:     cv.comp.popSig.Get() == chatPopContext,
 			theme:    currentTheme(c),
-			locale:   c.Locale(),
+			locale:   clockLocale(c.Locale(), c.Region().Get().HourCycle),
 		}
 		if cv.usingChatStore() {
 			if meta := cv.store.State().Meta; meta != nil && meta.Context != nil && meta.Context.Known {
@@ -1254,53 +1254,57 @@ func (a *app) chatContextControl(c *ui.Context, termID string, cv *sessionCardVi
 		if !k.ctxKnown && (!hasSpec || !spec.SupportsCompact) {
 			return
 		}
-		_, p := curPalette()
-		m := L()
-		ink := ctxUsageInk(p, k.ctxPct, k.hasPct)
-		if k.open {
-			ink = style.Palette.Text
-		}
-		tip := m.ChatContextTitle()
-		if k.ctxKnown && k.ctxUsed > 0 {
-			if k.ctxWin > 0 {
-				tip = m.ChatModelContextUsage(formatTokenUpper(k.ctxUsed), formatTokenUpper(k.ctxWin), k.ctxPct)
-			} else {
-				tip = m.ChatContextUsedOnly(formatTokenUpper(k.ctxUsed))
-			}
-		}
-
-		bg := style.Transparent
-		if k.open {
-			bg = p.wash
-		}
-		btn := ui.Row().Key("chat-ctx-meter").Style(
-			style.Height(compactBox()),
-			style.Padding(0, 6),
-			style.Gap(4),
-			style.Radius(rRow),
-			style.Align(style.Center),
-			style.Background(bg),
-			style.Hover(style.Background(p.wash)),
-			hoverColorTransition,
-		).Role(ui.RoleButton).Label(tip).Tooltip(tip)
-		pressable(btn)
-		btn.Children(func() {
-			chatContextGaugeIcon(iconSize, k.ctxPct, k.hasPct, k.open, p)
-			if k.ctxKnown && k.ctxUsed > 0 {
-				smallText(formatTokenUpper(k.ctxUsed), ink, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true))
-			}
-		})
-		btn.OnClick(func() {
-			if cv.toggleFooterPop(chatPopContext) {
-				a.fetchChatContextBreakdown(termID, cv, false)
-			}
-		})
-
-		ui.DynamicOn(cv.comp.popSig.Get, func(pop chatFooterPopKind) {
-			if pop != chatPopContext {
-				return
-			}
-			a.mountChatContextPopover(c, btn, termID, cv)
+		m := locales.In(k.locale)
+		chatContextGaugeControl(chatContextGaugeConfig{
+			Known:    k.ctxKnown,
+			Used:     k.ctxUsed,
+			Window:   k.ctxWin,
+			Pct:      k.ctxPct,
+			HasPct:   k.hasPct,
+			Open:     k.open,
+			Animated: &cv.comp.popAnimated,
+			Theme:    k.theme,
+			Msg:      &m,
+			OnToggle: func() {
+				if cv.toggleFooterPop(chatPopContext) {
+					a.fetchChatContextBreakdown(termID, cv, false)
+				}
+			},
+			OnDismiss: func() {
+				if cv.comp.openPop == chatPopContext {
+					cv.closeFooterPop()
+				}
+			},
+			OnPressOutside: func() {
+				cv.dismissFooterPopOutside(chatPopContext)
+			},
+			PopoverOpen: func() bool {
+				return cv.comp.popSig.Get() == chatPopContext
+			},
+			ReadBreakdown: func() chatContextBreakdownState {
+				return a.readChatContextBreakdown(termID, cv)
+			},
+			OnRefresh: func() {
+				a.fetchChatContextBreakdown(termID, cv, true)
+			},
+			OnToggleSection: func(secID string) {
+				if cv.comp.ctxExpanded == nil {
+					cv.comp.ctxExpanded = map[string]bool{}
+				}
+				cv.comp.ctxExpanded[secID] = !cv.comp.ctxExpanded[secID]
+				cv.bumpCtx()
+			},
+			OnCompact: func() {
+				cv.comp.ctxCompacting = true
+				cv.bumpCtx()
+				a.sendChatSlashControl(termID, cv, "/compact", func() {
+					cv.comp.ctxData = nil
+					cv.closeFooterPop()
+				}, func() {
+					cv.comp.ctxCompacting = false
+					cv.bumpCtx()
+				})
+			},
 		})
 	})
 }
@@ -1422,328 +1426,76 @@ func appendCircularArc(path *ui.Path, cx, cy, r float32, startDeg, endDeg float6
 	}
 }
 
-func (a *app) mountChatContextPopover(c *ui.Context, anchor ui.Element, termID string, cv *sessionCardView) {
-	ui.AttachTo(anchor, ui.Placement{Side: ui.SideTop, Align: style.End, Offset: 4}, func(panel ui.Element) {
-		panel.Key("chat-ctx-popover").Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
-		floatingOnce(panel, &cv.comp.popAnimated).Style(
-			style.Width(ctxPopoverWidth()),
-			style.Padding(12),
-			style.Gap(8),
-		)
-		dismiss := func() {
-			if cv.comp.openPop == chatPopContext {
-				cv.closeFooterPop()
+func (a *app) readChatContextBreakdown(termID string, cv *sessionCardView) chatContextBreakdownState {
+	a.sigs.track()
+	a.sigs.cardViewSig().Get()
+	cv.comp.ctxSig.Get()
+	cv.compSig.Get()
+
+	m := L()
+	ag := a.chatSessionAgent(termID, cv)
+	spec, _ := agent.SwitchSpecFor(ag)
+	canWrite := a.request().canWrite()
+	busy := a.chatTerminalTurnActive(termID)
+
+	curSID := ""
+	if cv.usingChatStore() {
+		curSID = cv.store.State().SessionID
+	}
+	data := cv.comp.ctxData
+	if data != nil && curSID != "" && data.SessionID != "" && data.SessionID != curSID {
+		data = nil
+	}
+
+	out := chatContextBreakdownState{
+		Loading:         cv.comp.ctxLoading,
+		Error:           cv.comp.ctxErr,
+		AgentTitle:      agentTitle(ag),
+		HasData:         data != nil,
+		SupportsCompact: spec.SupportsCompact,
+		Compacting:      cv.comp.ctxCompacting,
+		CompactDisabled: !canWrite || busy || cv.comp.sending || cv.comp.ctxCompacting,
+	}
+	if out.CompactDisabled {
+		if busy {
+			out.CompactDisabledTip = m.ChatContextCompactBusyHint()
+		} else if !canWrite {
+			out.CompactDisabledTip = m.ChatComposerReadOnly()
+		}
+	}
+	if data != nil && data.Known {
+		out.Known = true
+		out.Used = data.TotalTokens
+		out.MaxTokens = data.MaxTokens
+		if data.Percent != nil {
+			out.Percent = *data.Percent
+			out.HasPercent = true
+		} else if out.MaxTokens > 0 {
+			out.Percent = min(100, (out.Used*100+out.MaxTokens/2)/out.MaxTokens)
+			out.HasPercent = true
+		}
+	} else if cv.usingChatStore() {
+		if meta := cv.store.State().Meta; meta != nil && meta.Context != nil && meta.Context.Known {
+			out.Known = true
+			out.Used = meta.Context.Used
+			out.MaxTokens = meta.Context.Window
+			if meta.Context.Percent != nil {
+				out.Percent = *meta.Context.Percent
+				out.HasPercent = true
+			} else if out.MaxTokens > 0 {
+				out.Percent = min(100, (out.Used*100+out.MaxTokens/2)/out.MaxTokens)
+				out.HasPercent = true
 			}
 		}
-		panel.OnPressOutside(func() { cv.dismissFooterPopOutside(chatPopContext) })
-		panel.OverlayShortcut(0, ui.KeyEscape, dismiss)
-		panel.OnShortcut(0, ui.KeyEscape, dismiss)
-
-		panel.Children(func() {
-			ui.Dynamic(func() {
-				a.sigs.track()
-				a.sigs.cardViewSig().Get()
-				cv.comp.ctxSig.Get()
-				cv.compSig.Get()
-
-				t, p := curPalette()
-				m := L()
-				ag := a.chatSessionAgent(termID, cv)
-				spec, _ := agent.SwitchSpecFor(ag)
-				canWrite := a.request().canWrite()
-				busy := a.chatTerminalTurnActive(termID)
-
-				// 合并已拉取的上下文细项与流式 meta 实时读数（首开加载期间先即时展示已知已用/总窗口，跨会话自动丢弃旧快照）。
-				curSID := ""
-				if cv.usingChatStore() {
-					curSID = cv.store.State().SessionID
-				}
-				data := cv.comp.ctxData
-				if data != nil && curSID != "" && data.SessionID != "" && data.SessionID != curSID {
-					data = nil
-				}
-				var used, maxTok, pct int
-				var known, hasPct bool
-				if data != nil && data.Known {
-					known = true
-					used = data.TotalTokens
-					maxTok = data.MaxTokens
-					if data.Percent != nil {
-						pct = *data.Percent
-						hasPct = true
-					} else if maxTok > 0 {
-						pct = min(100, (used*100+maxTok/2)/maxTok)
-						hasPct = true
-					}
-				} else if cv.usingChatStore() {
-					if meta := cv.store.State().Meta; meta != nil && meta.Context != nil && meta.Context.Known {
-						known = true
-						used = meta.Context.Used
-						maxTok = meta.Context.Window
-						if meta.Context.Percent != nil {
-							pct = *meta.Context.Percent
-							hasPct = true
-						} else if maxTok > 0 {
-							pct = min(100, (used*100+maxTok/2)/maxTok)
-							hasPct = true
-						}
-					}
-				}
-
-				ui.Column().Style(style.Gap(8)).Children(func() {
-					// 1. 顶部标题与刷新按钮
-					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-						ui.Text(m.ChatContextTitle()).Style(
-							style.FontSize(fsBody),
-							style.FontWeight(style.Weight(fwBold)),
-							style.TextColor(style.Palette.Text),
-							style.Grow(1),
-						)
-						if cv.comp.ctxLoading {
-							hexSpinner(smallIcon(), style.Palette.TextMuted, "")
-						} else {
-							pressable(iconButtonSized(iconRefresh, m.CommonRefresh(), miniBox(), fsSmall)).
-								Key("chat-ctx-refresh").
-								OnClick(func() {
-									a.fetchChatContextBreakdown(termID, cv, true)
-								})
-						}
-					})
-
-					// 2. 总览行：62% used  —  123.1K / 200K + 多色分段进度条
-					if known {
-						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-							lead := m.ChatContextUsedOnly(formatTokenUpper(used))
-							if hasPct {
-								lead = m.ChatContextUsedPct(pct)
-							}
-							ui.Text(lead).Style(
-								style.FontSize(fsBody),
-								style.FontWeight(style.Weight(fwMedium)),
-								style.FontFeatures("tnum"),
-								style.TextColor(style.Palette.Text),
-								style.Grow(1),
-							)
-							if maxTok > 0 {
-								right := formatTokenUpper(used) + " / " + formatTokenUpper(maxTok)
-								smallText(right, style.Palette.TextMuted, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true))
-							} else if used > 0 {
-								smallText(formatTokenUpper(used), style.Palette.TextMuted, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true))
-							}
-						})
-
-						var barSegs []ctxBarSeg
-						if data != nil && len(data.Categories) > 0 {
-							for _, cat := range data.Categories {
-								if cat.Kind == "used" || cat.Kind == "buffer" {
-									barSegs = append(barSegs, ctxBarSeg{
-										tokens: cat.Tokens,
-										color:  ctxCategoryColor(t, p, cat.ID, cat.Kind),
-									})
-								}
-							}
-						} else if used > 0 {
-							barSegs = append(barSegs, ctxBarSeg{
-								tokens: used,
-								color:  ctxCategoryColor(t, p, "messages", "used"),
-							})
-						}
-						barTotal := maxTok
-						if barTotal <= 0 && used > 0 {
-							barTotal = used
-						}
-						ctxSegmentedBar(t, p, barSegs, barTotal)
-					} else if !cv.comp.ctxLoading {
-						smallText(m.ChatContextUnavailable(), style.Palette.TextMuted)
-					}
-
-					// 3. 分项列表 + 折叠明细清单（独立限高滚动容器）
-					ui.ScrollView().Key("chat-ctx-scroll").Style(style.MaxHeight(ctxListMaxH())).Children(func() {
-						ui.Column().Style(style.Gap(2)).Children(func() {
-							if cv.comp.ctxLoading && data == nil {
-								ui.Row().Style(style.Padding(6, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
-									hexSpinner(smallIcon(), style.Palette.Accent, "")
-									smallText(m.ChatContextLoading(), style.Palette.TextMuted)
-								})
-							}
-							if cv.comp.ctxErr != "" && data == nil {
-								smallText(cv.comp.ctxErr, style.Palette.Danger)
-							}
-							if data != nil && len(data.Categories) > 0 {
-								var usedCats, capCats, defCats []rpc.SessionChatContextCategory
-								for _, cat := range data.Categories {
-									switch cat.Kind {
-									case "used":
-										usedCats = append(usedCats, cat)
-									case "buffer", "free":
-										capCats = append(capCats, cat)
-									case "deferred":
-										defCats = append(defCats, cat)
-									default:
-										usedCats = append(usedCats, cat)
-									}
-								}
-								drawCategoryGroup := func(cats []rpc.SessionChatContextCategory) {
-									for _, cat := range cats {
-										col := ctxCategoryColor(t, p, cat.ID, cat.Kind)
-										ui.Row().Key("ctx-cat-"+cat.ID).Style(style.Padding(2, 0), style.Gap(8), style.Align(style.Center)).Children(func() {
-											ui.Box().Style(
-												style.Width(ctxSwatchSize()),
-												style.Height(ctxSwatchSize()),
-												style.Radius(ctxSwatchRadius()),
-												style.Background(col),
-												style.NoShrink(true),
-											)
-											smallText(chatContextCategoryLabel(m, cat), style.Palette.TextMuted, style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true))
-											smallText(formatTokenUpper(cat.Tokens), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.Width(ctxTokenColW()), style.TextAlign(style.End), style.SingleLine(true), style.NoShrink(true))
-											pctText := "—"
-											pctCol := p.faint
-											if cat.Percent != nil {
-												pctText = formatContextPct(*cat.Percent)
-												pctCol = style.Palette.Text
-											}
-											smallText(pctText, pctCol, style.Font(monoFont), style.FontFeatures("tnum"), style.Width(ctxPctColW()), style.TextAlign(style.End), style.SingleLine(true), style.NoShrink(true))
-										})
-									}
-								}
-								drawCategoryGroup(usedCats)
-								if len(usedCats) > 0 && len(capCats) > 0 {
-									ui.Box().Style(style.Height(8))
-								}
-								drawCategoryGroup(capCats)
-								if (len(usedCats) > 0 || len(capCats) > 0) && len(defCats) > 0 {
-									ui.Box().Style(style.Height(8))
-								}
-								drawCategoryGroup(defCats)
-							}
-
-							if data != nil && !data.Detailed && len(data.Sections) > 0 {
-								ui.Box().Style(style.Height(4))
-								smallText(m.ChatContextSummaryNote(agentTitle(ag)), p.faint)
-							}
-
-							if data != nil && len(data.Sections) > 0 {
-								ui.Box().Style(style.Height(4))
-								for _, sec := range data.Sections {
-									sec := sec
-									expanded := cv.comp.ctxExpanded[sec.ID]
-									secLabel := chatContextSectionLabel(m, sec)
-									header := ui.Row().Key("ctx-sec-"+sec.ID).Style(
-										style.Padding(4, 2),
-										style.Gap(6),
-										style.Radius(rRow),
-										style.Align(style.Center),
-										style.Hover(style.Background(p.wash)),
-										hoverColorTransition,
-									).Role(ui.RoleButton).Label(secLabel)
-									header.Children(func() {
-										chev := iconChevron
-										if expanded {
-											chev = iconDown
-										}
-										styledIcon(chev, fsSmall, p.faint)
-										smallText(secLabel, style.Palette.TextMuted, style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true))
-										smallText(fmt.Sprintf("%d", sec.Count), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.NoShrink(true))
-									})
-									header.OnClick(func() {
-										if cv.comp.ctxExpanded == nil {
-											cv.comp.ctxExpanded = map[string]bool{}
-										}
-										cv.comp.ctxExpanded[sec.ID] = !expanded
-										cv.bumpCtx()
-									})
-									if expanded && len(sec.Items) > 0 {
-										ui.ScrollView().Key("ctx-sec-items-"+sec.ID).Style(style.MaxHeight(ctxSectionItemsMaxH()), style.Padding(2, 0, 4, 16)).Children(func() {
-											ui.Column().Style(style.Gap(2)).Children(func() {
-												for idx, it := range sec.Items {
-													row := ui.Row().Key(fmt.Sprintf("ctx-item-%s-%d", sec.ID, idx)).Style(style.Padding(2, 4), style.Gap(8), style.Align(style.Center))
-													if it.Detail != "" && it.Detail != it.Name {
-														row.Tooltip(it.Detail)
-													}
-													row.Children(func() {
-														smallText(it.Name, style.Palette.Text, style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true))
-														if it.Tokens > 0 {
-															smallText(formatTokenUpper(it.Tokens), p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
-														} else if it.Source != "" {
-															smallText(it.Source, p.faint, style.SingleLine(true), style.NoShrink(true))
-														}
-													})
-												}
-											})
-										})
-									}
-								}
-							}
-						})
-					})
-
-					// 4. 底部自动压缩余量与「Compact session」主操作按钮
-					hline()
-					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-						ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-							if data != nil && data.AutoCompactEnabled && data.AutoCompactThreshold > 0 {
-								if data.AutoCompactRemaining > 0 {
-									smallText(m.ChatContextUntilCompact(formatTokenUpper(data.AutoCompactRemaining)), p.faint, style.FontFeatures("tnum"), style.SingleLine(true))
-								} else {
-									smallText(m.ChatContextAutoCompactReady(), p.honey, style.SingleLine(true))
-								}
-							}
-						})
-						if spec.SupportsCompact {
-							compactDisabled := !canWrite || busy || cv.comp.sending || cv.comp.ctxCompacting
-							btnLabel := m.ChatContextCompactSession()
-							if cv.comp.ctxCompacting {
-								btnLabel = m.ChatContextCompacting()
-							}
-							btn := ui.Row().Key("chat-ctx-compact-btn").Style(
-								style.Height(compactBox()),
-								style.Padding(0, 12),
-								style.Gap(6),
-								style.Radius(rControl),
-								style.Align(style.Center),
-								style.Background(p.fill),
-								style.Hover(style.Background(p.fillHi)),
-								hoverColorTransition,
-								style.BorderWidth(hairline),
-								style.BorderColor(p.line),
-								style.NoShrink(true),
-							).Role(ui.RoleButton).Label(btnLabel)
-							if compactDisabled {
-								btn.Disabled(true)
-								if busy {
-									btn.Tooltip(m.ChatContextCompactBusyHint())
-								} else if !canWrite {
-									btn.Tooltip(m.ChatComposerReadOnly())
-								}
-							}
-							pressable(btn)
-							btn.Children(func() {
-								if cv.comp.ctxCompacting {
-									hexSpinner(fsSmall, style.Palette.TextMuted, "")
-								}
-								fg := style.Palette.Text
-								if compactDisabled {
-									fg = p.faint
-								}
-								smallText(btnLabel, fg, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-							})
-							if !compactDisabled {
-								btn.OnClick(func() {
-									cv.comp.ctxCompacting = true
-									cv.bumpCtx()
-									a.sendChatSlashControl(termID, cv, "/compact", func() {
-										cv.comp.ctxData = nil
-										cv.closeFooterPop()
-									}, func() {
-										cv.comp.ctxCompacting = false
-										cv.bumpCtx()
-									})
-								})
-							}
-						}
-					})
-				})
-			})
-		})
-	})
+	}
+	if data != nil {
+		out.Detailed = data.Detailed
+		out.Categories = data.Categories
+		out.Sections = data.Sections
+		out.ExpandedSections = cv.comp.ctxExpanded
+		out.AutoCompactEnabled = data.AutoCompactEnabled
+		out.AutoCompactThreshold = data.AutoCompactThreshold
+		out.AutoCompactRemaining = data.AutoCompactRemaining
+	}
+	return out
 }

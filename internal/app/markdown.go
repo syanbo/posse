@@ -426,6 +426,7 @@ type mdView struct {
 	wiki         func(target string)           // 点 [[名字]] 时打开它；为空时退回普通文字
 	fileLink     func(string) func()           // 接管 Markdown 显式本地文件链接 [name](path)
 	codeFileLink func(string) (string, func()) // 可选：识别反引号中的本机真实文件/目录路径并升格为可点击芯片
+	taskLink     func(taskID string) func()    // 可选：独立识别词边界任务号 k_[0-9a-f]{8}，不绑定 codeFileLink（远端主机下仍生效）
 	pathIsDir    func(string) bool             // 可选：判断显式文件链接目标是否为目录以切换文件夹图标
 	webLink      func(string)                  // 可选：接管 Markdown 网页链接点击（如对话模式复用终端 linkCard 设定）
 	openTable    func(mdBlock)                 // 可选：点击表格右上角「放大查看」时唤起宽表格浮层
@@ -807,10 +808,11 @@ func (r mdView) cellPadY() float32 { return r.gapEm(6) }
 func (r mdView) cellPad() float32 { return 2*r.cellPadX() + 1 }
 
 // mdTableSize 是表格每列量好的宽度：最小宽是最长的拆不开的词，最大宽是不折行。
-// 第一次搭的时候量一次，存在块上；换了字号、字重（key）再重量。
+// 第一次搭的时候量一次，存在块上；换了字号、字重或芯片链接解析模式（key/linkMode）再重量。
 type mdTableSize struct {
 	min, max []float32
 	key      [2]float32
+	linkMode uint8
 	avail    float32
 }
 
@@ -833,9 +835,20 @@ func (r mdView) tableWith(b mdBlock, framed, showActions bool) {
 		return
 	}
 	size := b.size
-	if key := [2]float32{r.body(), float32(fwBold)}; size.min == nil || size.key != key {
+	var linkMode uint8
+	if r.fileLink != nil {
+		linkMode |= 1 << 0
+	}
+	if r.codeFileLink != nil {
+		linkMode |= 1 << 1
+	}
+	if r.taskLink != nil {
+		linkMode |= 1 << 2
+	}
+	if key := [2]float32{r.body(), float32(fwBold)}; size.min == nil || size.key != key || size.linkMode != linkMode {
 		r.measure(b, cols)
 		size.key = key
+		size.linkMode = linkMode
 	}
 	var sumMin, sumMax float32
 	for i := range cols {
@@ -1096,11 +1109,19 @@ func (r mdView) measure(b mdBlock, cols int) {
 				size.min[ci] = max(size.min[ci], cellW)
 				continue
 			}
-			for _, in := range resolvedCell {
-				sp := r.inlineSpan(in)
+			for idx, in := range resolvedCell {
+				lk := resolvedLinks[idx]
+				sp := r.inlineSpanFor(in, lk)
+				chipExtra := float32(0)
+				if lk.kind.isChip() {
+					chipExtra = r.cellLinksExtraWidth(resolvedLinks[idx : idx+1])
+				}
 				key := uint16(in.style)
 				if header {
 					key |= 1 << 15
+				}
+				if lk.kind.isChip() {
+					key |= 1 << 14
 				}
 				for _, word := range strings.Fields(in.text) {
 					var run []rune
@@ -1114,7 +1135,7 @@ func (r mdView) measure(b mdBlock, cols int) {
 								ww = ui.ShapeRichText([]ui.Span{sp}, attr, 0).Width
 								wordW[wk] = ww
 							}
-							size.min[ci] = max(size.min[ci], ww+pad)
+							size.min[ci] = max(size.min[ci], ww+chipExtra+pad)
 							run = run[:0]
 						}
 					}
@@ -1130,7 +1151,7 @@ func (r mdView) measure(b mdBlock, cols int) {
 							ww = ui.ShapeRichText([]ui.Span{sp}, attr, 0).Width
 							cjk[key] = ww
 						}
-						size.min[ci] = max(size.min[ci], ww+pad)
+						size.min[ci] = max(size.min[ci], ww+chipExtra+pad)
 					}
 					flush()
 				}
@@ -1167,13 +1188,13 @@ func (r mdView) cellSpansFor(ins []mdInline, links []mdResolvedLink) []ui.Span {
 	return spans
 }
 
-// cellLinksExtraWidth 补偿行内文件/目录芯片（Margin + Padding + 图标 + Gap，减去 Span 自身 8px Padding）与网页链接外链图标的水平附加宽，
-// 防止表格列宽偏窄把文件名截断成省略号。
+// cellLinksExtraWidth 补偿行内文件/目录/任务芯片（Margin + Padding + 图标 + Gap，减去 Span 自身 8px Padding）与网页链接外链图标的水平附加宽，
+// 防止表格列宽偏窄把文件名或任务号截断成省略号。
 func (r mdView) cellLinksExtraWidth(links []mdResolvedLink) float32 {
 	var extra float32
 	for _, lk := range links {
 		switch lk.kind {
-		case mdLinkFile, mdLinkCodeFile:
+		case mdLinkFile, mdLinkCodeFile, mdLinkTask:
 			extra += 12 + r.textSize()*0.95
 		case mdLinkWeb:
 			extra += 12 + r.small()
@@ -1269,9 +1290,9 @@ func (r mdView) inline(ins []mdInline) ui.Element {
 				}
 				r.find.total += localN
 			}
-			// 同步统计脱离 RichText 文本流的文件/目录芯片内命中，保持 docFind 计数与 ⌘G 跳转一致。
+			// 同步统计脱离 RichText 文本流的文件/目录/任务芯片内命中，保持 docFind 计数与 ⌘G 跳转一致。
 			for i, in := range ins {
-				if links[i].kind != mdLinkFile && links[i].kind != mdLinkCodeFile {
+				if !links[i].kind.isChip() {
 					continue
 				}
 				cn := countHighlightMatches(in.text, findWords)
@@ -1330,8 +1351,8 @@ func mdInlinePlainText(ins []mdInline, links []mdResolvedLink, hasLink bool) str
 	for i, in := range ins {
 		if hasLink {
 			lk := links[i]
-			if lk.kind == mdLinkFile || lk.kind == mdLinkCodeFile {
-				// 文件链接芯片以单个行内 Row 包装图标与文件名，在 RichText 文本流中占 1 个 U+FFFC。
+			if lk.kind.isChip() {
+				// 文件/目录/任务链接芯片以单个行内 Row 包装图标与文字，在 RichText 文本流中占 1 个 U+FFFC。
 				b.WriteRune('\uFFFC')
 				continue
 			}
@@ -1401,7 +1422,55 @@ const (
 	mdLinkWiki
 	mdLinkFile     // 显式 Markdown 本地文件链接 [name](path)
 	mdLinkCodeFile // 反引号纯路径命中真实文件 `path/to/file.go:12`
+	mdLinkTask     // 正文或行内代码中的独立任务号 k_[0-9a-f]{8}
 )
+
+func (k mdLinkKind) isChip() bool {
+	return k == mdLinkFile || k == mdLinkCodeFile || k == mdLinkTask
+}
+
+func isTaskIDHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+func isTaskIDWordByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-'
+}
+
+// isExactTaskID 校验 s 是否严格为独立的 8 位小写十六进制任务号 k_[0-9a-f]{8}。
+func isExactTaskID(s string) bool {
+	if len(s) != 10 || s[0] != 'k' || s[1] != '_' {
+		return false
+	}
+	for i := 2; i < 10; i++ {
+		if !isTaskIDHexByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isInsideURLToken 判断 s[start:] 所属的无空白片段是否位于 URL 中（如 https://.../k_1234abcd），
+// 防止纯文本或行内代码里的网址路径/查询参数被拆成任务芯片。
+func isInsideURLToken(s string, start int) bool {
+	tokStart := start
+	for tokStart > 0 {
+		ch := s[tokStart-1]
+		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' ||
+			ch == '\'' || ch == '"' || ch == '<' || ch == '>' ||
+			ch == '(' || ch == ')' || ch == '[' || ch == ']' ||
+			ch == '{' || ch == '}' || ch == '`' {
+			break
+		}
+		tokStart--
+	}
+	prefix := s[tokStart:start]
+	if strings.Contains(prefix, "://") {
+		return true
+	}
+	low := strings.ToLower(prefix)
+	return strings.HasPrefix(low, "www.") || strings.HasPrefix(low, "mailto:")
+}
 
 type mdResolvedLink struct {
 	kind     mdLinkKind
@@ -1431,44 +1500,127 @@ func isInlineCodePathDelim(ch byte) bool {
 	return false
 }
 
-// resolveInlineNodes 解析行内链接，并在配置了 codeFileLink 时对含空格或通配尾缀的反引号行内代码
-// （如 `go vet ./internal/app/...`）拆分出其中真实存在的本地文件/目录路径芯片。
+// resolveInlineNodes 解析行内链接：先按显式链接与 codeFileLink（若注入）解析文件芯片，
+// 再独立按 taskLink 拆分词边界 k_[0-9a-f]{8} 任务号芯片（不依赖 codeFileLink，远端主机下同样生效）。
 func (r mdView) resolveInlineNodes(ins []mdInline) ([]mdInline, []mdResolvedLink, bool) {
-	if r.codeFileLink == nil {
-		links := make([]mdResolvedLink, len(ins))
-		hasLink := false
-		for i, in := range ins {
-			links[i] = r.resolveInlineLink(in)
-			if links[i].kind != mdLinkNone {
-				hasLink = true
-			}
-		}
-		return ins, links, hasLink
-	}
-	outIns := make([]mdInline, 0, len(ins))
-	outLinks := make([]mdResolvedLink, 0, len(ins))
+	var outIns []mdInline
+	var outLinks []mdResolvedLink
 	hasLink := false
-	for _, in := range ins {
-		lk := r.resolveInlineLink(in)
-		if lk.kind != mdLinkNone || in.url != "" || in.style&mdMono == 0 || in.style&mdKbd != 0 {
-			outIns = append(outIns, in)
-			outLinks = append(outLinks, lk)
-			if lk.kind != mdLinkNone {
+	if r.codeFileLink == nil {
+		outIns = ins
+		outLinks = make([]mdResolvedLink, len(ins))
+		for i, in := range ins {
+			outLinks[i] = r.resolveInlineLink(in)
+			if outLinks[i].kind != mdLinkNone {
 				hasLink = true
 			}
+		}
+	} else {
+		outIns = make([]mdInline, 0, len(ins))
+		outLinks = make([]mdResolvedLink, 0, len(ins))
+		for _, in := range ins {
+			lk := r.resolveInlineLink(in)
+			if lk.kind != mdLinkNone || in.url != "" || in.style&mdMono == 0 || in.style&mdKbd != 0 {
+				outIns = append(outIns, in)
+				outLinks = append(outLinks, lk)
+				if lk.kind != mdLinkNone {
+					hasLink = true
+				}
+				continue
+			}
+			subIns, subLinks, matched := r.splitInlineCodePaths(in)
+			if !matched {
+				outIns = append(outIns, in)
+				outLinks = append(outLinks, lk)
+				continue
+			}
+			outIns = append(outIns, subIns...)
+			outLinks = append(outLinks, subLinks...)
+			hasLink = true
+		}
+	}
+
+	if r.taskLink == nil {
+		return outIns, outLinks, hasLink
+	}
+	taskIns := make([]mdInline, 0, len(outIns))
+	taskLinks := make([]mdResolvedLink, 0, len(outLinks))
+	for i, in := range outIns {
+		lk := outLinks[i]
+		if lk.kind != mdLinkNone || in.url != "" || in.img != nil || in.style&mdKbd != 0 || !strings.Contains(in.text, "k_") {
+			taskIns = append(taskIns, in)
+			taskLinks = append(taskLinks, lk)
 			continue
 		}
-		subIns, subLinks, matched := r.splitInlineCodePaths(in)
+		subIns, subLinks, matched := r.splitInlineTaskLinks(in)
 		if !matched {
-			outIns = append(outIns, in)
-			outLinks = append(outLinks, lk)
+			taskIns = append(taskIns, in)
+			taskLinks = append(taskLinks, lk)
 			continue
 		}
-		outIns = append(outIns, subIns...)
-		outLinks = append(outLinks, subLinks...)
+		taskIns = append(taskIns, subIns...)
+		taskLinks = append(taskLinks, subLinks...)
 		hasLink = true
 	}
-	return outIns, outLinks, hasLink
+	return taskIns, taskLinks, hasLink
+}
+
+func (r mdView) splitInlineTaskLinks(in mdInline) ([]mdInline, []mdResolvedLink, bool) {
+	s := in.text
+	if len(s) < 10 {
+		return nil, nil, false
+	}
+	var outIns []mdInline
+	var outLinks []mdResolvedLink
+	last := 0
+	for i := 0; i <= len(s)-10; {
+		off := strings.Index(s[i:], "k_")
+		if off < 0 {
+			break
+		}
+		start := i + off
+		end := start + 10
+		if end > len(s) {
+			break
+		}
+		if !isExactTaskID(s[start:end]) {
+			i = start + 2
+			continue
+		}
+		if (start > 0 && isTaskIDWordByte(s[start-1])) || (end < len(s) && isTaskIDWordByte(s[end])) {
+			i = start + 2
+			continue
+		}
+		if isInsideURLToken(s, start) {
+			i = end
+			continue
+		}
+		id := s[start:end]
+		open := r.taskLink(id)
+		if open == nil {
+			i = end
+			continue
+		}
+		if start > last {
+			outIns = append(outIns, mdInline{text: s[last:start], style: in.style})
+			outLinks = append(outLinks, mdResolvedLink{})
+		}
+		outIns = append(outIns, mdInline{text: id, style: in.style})
+		outLinks = append(outLinks, mdResolvedLink{
+			kind: mdLinkTask,
+			open: open,
+		})
+		last = end
+		i = end
+	}
+	if len(outIns) == 0 {
+		return nil, nil, false
+	}
+	if last < len(s) {
+		outIns = append(outIns, mdInline{text: s[last:], style: in.style})
+		outLinks = append(outLinks, mdResolvedLink{})
+	}
+	return outIns, outLinks, true
 }
 
 func (r mdView) splitInlineCodePaths(in mdInline) ([]mdInline, []mdResolvedLink, bool) {
@@ -1576,6 +1728,11 @@ func (r mdView) resolveInlineLink(in mdInline) mdResolvedLink {
 			return mdResolvedLink{kind: mdLinkCodeFile, iconPath: strings.TrimSuffix(path, "/"), isDir: isDir, open: open}
 		}
 	}
+	if in.img == nil && in.style&mdKbd == 0 && r.taskLink != nil && isExactTaskID(in.text) {
+		if open := r.taskLink(in.text); open != nil {
+			return mdResolvedLink{kind: mdLinkTask, open: open}
+		}
+	}
 	return mdResolvedLink{}
 }
 
@@ -1592,11 +1749,18 @@ func (r mdView) inlineElWith(ins []mdInline, links []mdResolvedLink, hasLink boo
 					ui.Spans(spans)
 					continue
 				}
-				if lk.kind == mdLinkFile || lk.kind == mdLinkCodeFile {
-					// 可点击本地文件/目录以统一芯片包裹图标与路径：常态轻底色，悬停以柔和蓝底反馈，不画下划线。
-					ic, icCol := fileIcon(t, lk.iconPath)
-					if lk.isDir {
-						ic, icCol = dirIcon(t, lk.iconPath)
+				if lk.kind.isChip() {
+					// 可点击本地文件/目录/任务号以统一芯片包裹图标与文字：常态轻底色，悬停以柔和蓝底反馈，不画下划线。
+					var ic *ui.SVG
+					var icCol mygostyle.Color
+					switch lk.kind {
+					case mdLinkTask:
+						ic, icCol = iconTasks, t.Accent
+					default:
+						ic, icCol = fileIcon(t, lk.iconPath)
+						if lk.isDir {
+							ic, icCol = dirIcon(t, lk.iconPath)
+						}
 					}
 					chip := ui.Row().Style(
 						mygostyle.Padding(2, 6),
@@ -1704,8 +1868,8 @@ func (r mdView) inlineSpanFor(in mdInline, lk mdResolvedLink) ui.Span {
 		attrs = append(attrs, mygostyle.Strikethrough(true))
 	}
 	switch lk.kind {
-	case mdLinkFile, mdLinkCodeFile:
-		// 可点击文件链接统一带轻底色芯片与等宽蓝字，与无底色的普通行内代码清晰区分。
+	case mdLinkFile, mdLinkCodeFile, mdLinkTask:
+		// 可点击文件/任务芯片统一带轻底色与等宽蓝字，与无底色的普通行内代码清晰区分。
 		attrs = append(attrs,
 			mygostyle.Font(monoFont),
 			mygostyle.FontSize(r.textSize()*0.85),

@@ -743,45 +743,30 @@ func (a *app) discImageDialog() {
 	c := ui.Current()
 	v := &a.discView
 	openSig, revSig := v.ensureSigs()
-	if openSig.Peek() != v.open {
-		openSig.Set(v.open)
-	}
 	ui.Watch(openSig.Get, func(open, prev bool) {
 		if prev && !open && v.open {
 			a.closeDiscImage()
 		}
 	})
 
-	ui.DialogBase(openSig, func(backdrop, panel ui.Element) {
-		backdrop.Key("disc-media-backdrop").Style(
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
-			s.Padding(24),
-		)
-		panel.Key("disc-media-panel").Style(
-			s.Radius(rCard),
-			s.Overflow(s.Clip),
-			s.BorderWidth(hairline),
-			s.BorderColor(func() s.Color { return colors(currentTheme(c)).line }),
-			s.Background(func() s.Color { return colors(currentTheme(c)).band }),
-		)
-		elevFloat(panel)
-
-		type mediaKey struct {
-			rev    uint64
-			theme  *ui.Theme
-			locale string
-			winW   int
-			winH   int
-		}
-		panel.Children(func() {
+	chatMediaOverlayShell(chatMediaOverlayShellConfig{
+		OpenSig:     openSig,
+		BackdropKey: "disc-media-backdrop",
+		PanelKey:    "disc-media-panel",
+		Body: func() {
+			type mediaKey struct {
+				rev    uint64
+				theme  *ui.Theme
+				locale string
+				winW   int
+				winH   int
+			}
 			ui.DynamicOn(func() mediaKey {
 				winSz := c.Size().Get()
 				return mediaKey{
 					rev:    revSig.Get(),
 					theme:  currentTheme(c),
-					locale: c.Locale(),
+					locale: clockLocale(c.Locale(), c.Region().Get().HourCycle),
 					winW:   int(math.Round(float64(winSz.Width))),
 					winH:   int(math.Round(float64(winSz.Height))),
 				}
@@ -796,137 +781,100 @@ func (a *app) discImageDialog() {
 				if abs != "" {
 					label = filepath.Base(abs)
 				}
-				winW := max(float32(k.winW), 320)
-				winH := max(float32(k.winH), 240)
-				stageW := max(float32(math.Round(float64(winW*0.92))), 320)
-				stageH := max(float32(math.Round(float64(winH*0.90))), 260)
 
 				doc := v.syncMediaDoc()
 				isVideo := v.video != nil && v.videoDoc != nil
+
+				var zoomCtrl *chatMediaZoomControls
 				if doc != nil {
-					ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { doc.zoomStep(true); v.bump() })
-					ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { doc.zoomStep(false); v.bump() })
-					ui.Shortcut(ui.Cmd, ui.Key0, func() { doc.setZoom(0, 0, 0); v.bump() })
-				}
-
-				stage := ui.Box().Key("disc-view").Label(label).Style(
-					s.Width(stageW),
-					s.Height(stageH),
-					s.Background(p.band),
-					s.Overflow(s.Clip),
-				)
-				if abs != "" && !isVideo {
-					a.discImageMenu(stage, abs)
-				}
-
-				stage.Children(func() {
-					switch {
-					case isVideo:
-						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-							a.videoDocViewWith(v.videoDoc, v.bump)
-						})
-					case doc != nil && v.svg != nil:
-						cur := t.Text
-						curNRGBA := color.NRGBA{R: cur.R, G: cur.G, B: cur.B, A: cur.A}
-						svgDoc := v.svg
-						a.mediaCanvasViewWith(doc, "disc-svg-canvas", true, v.bump, func(pt *ui.Painter, dst ui.Rect, dark bool) {
-							if bm := doc.iv.svgBitmap(svgDoc, dst.W, dst.H, pt.Scale(), dark, curNRGBA); bm != nil {
-								pt.ImageRegion(bm, ui.Rect{}, dst, ui.ImageOptions{})
-							}
-						})
-					case doc != nil && v.bm != nil:
-						a.mediaCanvasViewWith(doc, "disc-img-canvas", doc.imgInfo.alpha, v.bump, func(pt *ui.Painter, dst ui.Rect, _ bool) {
-							animate(pt, doc.anim)
-							pt.ImageRegion(doc.img, ui.Rect{}, dst, ui.ImageOptions{})
-						})
-					case v.loading:
-						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-							posseLoader(tileLarge(), s.Palette.Accent, reduceMotion(c))
-						})
-					case v.err != "":
-						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24)).Children(func() {
-							mutedText(v.err, s.Padding(12, 16))
-						})
+					pct := 100
+					if z := doc.curZoom(); z > 0 {
+						pct = max(int(math.Round(float64(z*100))), 1)
 					}
+					zoomCtrl = &chatMediaZoomControls{
+						Percent:      pct,
+						ZoomOutKey:   "disc-zoom-out",
+						ZoomInKey:    "disc-zoom-in",
+						ZoomResetKey: "disc-zoom-reset",
+						OnZoomOut:    func() { doc.zoomStep(false); v.bump() },
+						OnZoomIn:     func() { doc.zoomStep(true); v.bump() },
+						OnZoomReset:  func() { doc.setZoom(0, 0, 0); v.bump() },
+					}
+				}
 
-					// 右上角极简缩放与操作浮条
-					ui.Row().Style(
-						s.Position(s.Absolute),
-						s.Top(12),
-						s.Right(12),
-						s.Padding(4, 6),
-						s.Gap(2),
-						s.Radius(rControl),
-						s.Align(s.Center),
-						s.Background(p.card),
-						s.BorderWidth(hairline),
-						s.BorderColor(p.line),
-					).Children(func() {
-						if doc != nil {
-							pressable(iconButtonSized(iconZoomOut, m.ImagesZoomOut(), compactBox(), smallIcon())).Key("disc-zoom-out").OnClick(func() {
-								doc.zoomStep(false)
-								v.bump()
-							})
-							pct := 100
-							if z := doc.curZoom(); z > 0 {
-								pct = max(int(math.Round(float64(z*100))), 1)
-							}
-							ui.Text(fmt.Sprintf("%d%%", pct)).Style(
-								s.MinWidth(42),
-								s.TextAlign(s.Center),
-								s.FontSize(fsSmall),
-								s.FontFeatures("tnum"),
-								s.TextColor(s.Palette.TextMuted),
-							)
-							pressable(iconButtonSized(iconZoomIn, m.ImagesZoomIn(), compactBox(), smallIcon())).Key("disc-zoom-in").OnClick(func() {
-								doc.zoomStep(true)
-								v.bump()
-							})
-							pressable(iconButtonSized(iconRefresh, m.ImagesZoomReset(), compactBox(), smallIcon())).Key("disc-zoom-reset").OnClick(func() {
-								doc.setZoom(0, 0, 0)
-								v.bump()
-							})
-							ui.Box().Style(s.Width(hairline), s.Height(14), s.Margin(0, 3), s.Background(p.line))
-						}
-						if v.openTab != nil {
-							openTabFn := v.openTab
-							pressable(iconButtonSized(iconOpen, m.ChatLightboxOpenInTab(), compactBox(), smallIcon())).Key("disc-open-tab").OnClick(func() {
-								a.closeDiscImage()
-								openTabFn()
-							})
-							ui.Box().Style(s.Width(hairline), s.Height(14), s.Margin(0, 3), s.Background(p.line))
-						}
-						pressable(iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon())).Key("chat-image-lightbox-close").OnClick(func() {
+				var topExtra func()
+				if v.openTab != nil {
+					openTabFn := v.openTab
+					topExtra = func() {
+						pressable(iconButtonSized(iconOpen, m.ChatLightboxOpenInTab(), compactBox(), smallIcon())).Key("disc-open-tab").OnClick(func() {
 							a.closeDiscImage()
+							openTabFn()
 						})
-					})
+						ui.Box().Style(s.Width(hairline), s.Height(14), s.Margin(0, 4), s.Background(p.line))
+					}
+				}
 
-					// 底部浮标（图片/SVG 居底，视频置于播放条上方左侧不遮挡进度条）
-					bottomOff := float32(12)
-					if isVideo {
-						bottomOff = sz(36) + 12
-					}
-					meta := ""
-					if isVideo {
-						meta = videoMetaText(v.video.info, abs, v.videoBytes)
-					} else if doc != nil && (doc.imgInfo.w > 0 && doc.imgInfo.h > 0) {
-						meta = imageMetaText(doc.imgInfo)
-					} else if v.size.X > 0 && v.size.Y > 0 {
-						meta = fmt.Sprintf("%d × %d", v.size.X, v.size.Y)
-					}
-					ui.Row().Style(
-						s.Position(s.Absolute),
-						s.Bottom(bottomOff),
-						s.Left(14),
-						s.MaxWidth(max(stageW-28, 160)),
-						s.Padding(4, 10),
-						s.Gap(8),
-						s.Radius(999),
-						s.Align(s.Center),
-						s.Background(p.card),
-						s.BorderWidth(hairline),
-						s.BorderColor(p.line),
-					).Children(func() {
+				bottomOff := float32(12)
+				if isVideo {
+					bottomOff = sz(36) + 12
+				}
+				meta := ""
+				if isVideo {
+					meta = videoMetaText(v.video.info, abs, v.videoBytes)
+				} else if doc != nil && (doc.imgInfo.w > 0 && doc.imgInfo.h > 0) {
+					meta = imageMetaText(doc.imgInfo)
+				} else if v.size.X > 0 && v.size.Y > 0 {
+					meta = fmt.Sprintf("%d × %d", v.size.X, v.size.Y)
+				}
+
+				chatMediaOverlayChrome(chatMediaOverlayChromeConfig{
+					StageKey:           "disc-view",
+					StageLabel:         label,
+					CloseKey:           "chat-image-lightbox-close",
+					WinW:               k.winW,
+					WinH:               k.winH,
+					Theme:              k.theme,
+					Msg:                &m,
+					Zoom:               zoomCtrl,
+					TopRightExtra:      topExtra,
+					OnClose:            func() { a.closeDiscImage() },
+					FooterBottomOffset: bottomOff,
+					OnStage: func(stage ui.Element) {
+						if abs != "" && !isVideo {
+							a.discImageMenu(stage, abs)
+						}
+					},
+					Canvas: func(_, _ float32) {
+						switch {
+						case isVideo:
+							ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+								a.videoDocViewWith(v.videoDoc, v.bump)
+							})
+						case doc != nil && v.svg != nil:
+							cur := t.Text
+							curNRGBA := color.NRGBA{R: cur.R, G: cur.G, B: cur.B, A: cur.A}
+							svgDoc := v.svg
+							a.mediaCanvasViewWith(doc, "disc-svg-canvas", true, v.bump, func(pt *ui.Painter, dst ui.Rect, dark bool) {
+								if bm := doc.iv.svgBitmap(svgDoc, dst.W, dst.H, pt.Scale(), dark, curNRGBA); bm != nil {
+									pt.ImageRegion(bm, ui.Rect{}, dst, ui.ImageOptions{})
+								}
+							})
+						case doc != nil && v.bm != nil:
+							a.mediaCanvasViewWith(doc, "disc-img-canvas", doc.imgInfo.alpha, v.bump, func(pt *ui.Painter, dst ui.Rect, _ bool) {
+								animate(pt, doc.anim)
+								pt.ImageRegion(doc.img, ui.Rect{}, dst, ui.ImageOptions{})
+							})
+						case v.loading:
+							ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+								posseLoader(tileLarge(), s.Palette.Accent, reduceMotion(c))
+							})
+						case v.err != "":
+							ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24)).Children(func() {
+								mutedText(v.err, s.Padding(12, 16))
+							})
+						}
+					},
+					FooterPill: func() {
 						mutedText(label, s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 						if meta != "" {
 							smallText(meta, p.faint, s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
@@ -946,9 +894,9 @@ func (a *app) discImageDialog() {
 								go exec.Command("open", "-a", "Preview", abs).Run()
 							})
 						}
-					})
+					},
 				})
 			})
-		})
+		},
 	})
 }

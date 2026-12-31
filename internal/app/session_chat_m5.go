@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
+	"posse/internal/history"
 	"posse/internal/rpc"
 	"posse/locales"
 )
@@ -334,36 +335,7 @@ type chatPermOption struct {
 }
 
 func chatPermOptions(m locales.Messages, perm rpc.SessionChatPerm) []chatPermOption {
-	opts := []chatPermOption{{
-		Behavior: "allow",
-		Label:    m.ChatPermAllow(),
-		Detail:   m.ChatPermAllowDetail(),
-		Kind:     "accent",
-	}}
-	if perm.AllowRoundEligible {
-		opts = append(opts, chatPermOption{
-			Behavior: "allow_round",
-			Label:    m.ChatPermAllowRound(),
-			Detail:   m.ChatPermAllowRoundDetail(),
-			Kind:     "neutral",
-		})
-	}
-	if perm.RuleLabel != "" {
-		opts = append(opts, chatPermOption{
-			Behavior: "allow_session",
-			Label:    m.DiscPermAllowSession(),
-			Detail:   m.ChatPermAllowSessionDetail(perm.RuleLabel),
-			Tip:      perm.RuleLabel,
-			Kind:     "neutral",
-		})
-	}
-	opts = append(opts, chatPermOption{
-		Behavior: "deny",
-		Label:    m.ChatPermDeny(),
-		Detail:   m.ChatPermDenyDetail(),
-		Kind:     "danger",
-	})
-	return opts
+	return chatPermOptionsFrom(m, perm.AllowRoundEligible, perm.RuleLabel)
 }
 
 // foldChatCommandLines 在权限命令超过 12 行时默认折叠到前 12 行，返回截断正文与被折叠行数。
@@ -996,6 +968,165 @@ func (a *app) historyMarkdownCodeFileLink(d *historyDetail) func(string) (string
 		cv = &sessionCardView{historyDetail: d}
 	}
 	return a.chatMarkdownCodeFileLinkFor("", cv)
+}
+
+// chatMarkdownTaskLinkFor 返回独立的 k_[0-9a-f]{8} 任务号跳转回调，
+// 不绑定在 codeFileLink 上，确保连接远端主机（a.remoteHost()）时仍可点击跳转。
+func (a *app) chatMarkdownTaskLinkFor(termID string, cv *sessionCardView) func(string) func() {
+	if a == nil {
+		return nil
+	}
+	return chatTaskLinkFrom(a.task, func(taskID string) {
+		a.openChatTaskByID(termID, cv, taskID)
+	})
+}
+
+func (a *app) historyMarkdownTaskLink(d *historyDetail) func(string) func() {
+	if a == nil {
+		return nil
+	}
+	var cv *sessionCardView
+	if d != nil {
+		cv = d.chatView
+		if cv == nil {
+			cv = &sessionCardView{historyDetail: d}
+		}
+	}
+	return a.chatMarkdownTaskLinkFor("", cv)
+}
+
+// chatTaskShowDetail 兼容当前后端与后续阶段 2A 补齐的 task.show 响应字段；
+// NativeSessionID 与 TranscriptPath 缺省时优雅降级按 Report 打开报告预览或给出提示。
+type chatTaskShowDetail struct {
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Agent           string `json:"agent"`
+	Worker          string `json:"worker"`
+	WorkspaceID     string `json:"workspaceId"`
+	Status          string `json:"status"`
+	Summary         string `json:"summary"`
+	Report          string `json:"report"`
+	NativeSessionID string `json:"nativeSessionId"`
+	TranscriptPath  string `json:"transcriptPath"`
+	Terminal        *struct {
+		ID         string      `json:"id"`
+		Running    bool        `json:"running"`
+		AgentState *agentState `json:"agentState"`
+	} `json:"terminal"`
+}
+
+// openChatTaskByID 点击正文任务芯片或后台任务树中的 worker 项时执行跳转：
+// worker 终端存活时直达该终端；已结束时异步调用一次 task.show，优先打开报告，其次定位历史会话详情。
+func (a *app) openChatTaskByID(termID string, cv *sessionCardView, taskID string) {
+	if a == nil || taskID == "" {
+		return
+	}
+	if ti := a.task(taskID); ti != nil && ti.Worker != "" {
+		if w, term := a.findTerminal(ti.Worker); w != nil && term != nil && term.Running {
+			a.openTerminal(w.ID, term.ID)
+			a.markDirty()
+			return
+		}
+	}
+	r := a.request()
+	if r.client == nil {
+		return
+	}
+	a.taskOpenSeq++
+	seq := a.taskOpenSeq
+	go func() {
+		ctx, cancel := context.WithTimeout(a.windowContext(), 10*time.Second)
+		defer cancel()
+		var detail chatTaskShowDetail
+		err := r.invoke(ctx, "task.show", map[string]any{"task": taskID}, &detail)
+		r.update(func() {
+			if seq != a.taskOpenSeq {
+				return
+			}
+			if err != nil {
+				a.err = errtext.Text(err)
+				return
+			}
+			a.openChatTaskShowDetail(termID, cv, taskID, detail)
+		})
+	}()
+}
+
+func (a *app) openChatTaskShowDetail(termID string, cv *sessionCardView, taskID string, detail chatTaskShowDetail) {
+	if detail.Worker != "" {
+		if w, term := a.findTerminal(detail.Worker); w != nil && term != nil && term.Running {
+			a.openTerminal(w.ID, term.ID)
+			return
+		}
+	}
+	if report := strings.TrimSpace(detail.Report); report != "" {
+		absReport := report
+		if !filepath.IsAbs(absReport) {
+			if w := a.workspace(detail.WorkspaceID); w != nil && w.Path != "" {
+				absReport = filepath.Clean(filepath.Join(w.Path, absReport))
+			} else if resolved := a.resolveChatFilePathFor(termID, cv, absReport); resolved != "" {
+				absReport = resolved
+			}
+		} else {
+			absReport = filepath.Clean(absReport)
+		}
+		if !a.remoteHost() {
+			if fi, err := os.Stat(absReport); err == nil && !fi.IsDir() {
+				a.openChatFileTab(termID, cv, absReport, 0)
+				return
+			}
+		} else {
+			w := a.workspace(detail.WorkspaceID)
+			if w == nil || w.Path == "" {
+				w, _ = a.findTerminal(termID)
+			}
+			if w == nil || w.Path == "" {
+				w = a.workspaceContainingPath(absReport)
+			}
+			if w != nil && w.Path != "" {
+				if _, ok := relInside(w.Path, absReport); ok {
+					a.openFileFrom(w, absReport, 0, [2]int{}, termID)
+					return
+				}
+			}
+		}
+	}
+	sid := strings.TrimSpace(detail.NativeSessionID)
+	tpath := strings.TrimSpace(detail.TranscriptPath)
+	if sid == "" && detail.Terminal != nil && detail.Terminal.AgentState != nil {
+		sid = strings.TrimSpace(detail.Terminal.AgentState.SessionID)
+	}
+	if tpath == "" && detail.Terminal != nil && detail.Terminal.AgentState != nil {
+		tpath = strings.TrimSpace(detail.Terminal.AgentState.TranscriptPath)
+	}
+	if sid != "" || tpath != "" {
+		sess := history.Session{
+			Agent: detail.Agent,
+			ID:    sid,
+			Path:  tpath,
+			Title: detail.Title,
+		}
+		w, _ := a.findTerminal(termID)
+		if w == nil {
+			w = a.workspace(a.selected)
+		}
+		if w == nil {
+			w = a.workspace(detail.WorkspaceID)
+		}
+		if w != nil {
+			a.openHistoryTab(w, sess, nil, "", true)
+			return
+		}
+		a.openSessionInHistoryBoard(sess, -1)
+		return
+	}
+	if detail.Worker != "" {
+		if w, term := a.findTerminal(detail.Worker); w != nil && term != nil && !term.Lost {
+			a.openTerminal(w.ID, term.ID)
+			return
+		}
+	}
+	a.err = appL().ChatTaskNoReportOrSession(taskID)
 }
 
 // --- Composer 发送历史（↑/↓ 按光标行边界回溯已发提示词，不干扰多行光标移动与斜杠菜单）

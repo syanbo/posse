@@ -3194,6 +3194,7 @@
   "chatTaskStatusStopped": "已停止",
   "chatTaskStatusFailed": "失败",
   "chatTaskStatusExitCode": "退出 {code}",
+  "chatTaskNoReportOrSession": "任务 {id} 已结束，暂无可打开的报告或会话记录。",
   "chatQuoteHeader": "引用内容",
   "chatPeekTerminal": "查看终端",
   "chatPeekTerminalTitle": "终端实时画面",

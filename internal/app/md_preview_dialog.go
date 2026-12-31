@@ -176,7 +176,7 @@ func (a *app) mdPreviewDialog() {
 		backdrop.Key("md-preview-backdrop").Style(
 			style.Align(style.Center),
 			style.Justify(style.Center),
-			style.Background(style.RGBA(0, 0, 0, 0.56)),
+			style.Background(chatOverlayBackdrop),
 			style.Padding(24),
 		)
 		panel.Key("md-preview-panel").Style(
@@ -228,7 +228,7 @@ func (a *app) mdPreviewDialog() {
 						ui.Row().Style(
 							style.Height(sz(40)),
 							style.NoShrink(true),
-							style.Padding(0, 12, 0, 14),
+							style.Padding(0, 12, 0, 16),
 							style.Gap(4),
 							style.Align(style.Center),
 							style.BorderWidth(0, 0, hairline, 0),
@@ -291,7 +291,7 @@ func (a *app) mdPreviewDialog() {
 						ui.Row().Style(
 							style.Height(sz(40)),
 							style.NoShrink(true),
-							style.Padding(0, 12, 0, 14),
+							style.Padding(0, 12, 0, 16),
 							style.Gap(4),
 							style.Align(style.Center),
 							style.BorderWidth(0, 0, hairline, 0),
@@ -361,9 +361,9 @@ func (a *app) mdPreviewDialog() {
 							repaintCanvas()
 						}
 					}
-					ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { setZoom(st.zoom * 1.25) })
-					ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { setZoom(st.zoom / 1.25) })
-					ui.Shortcut(ui.Cmd, ui.Key0, resetZoom)
+					bindKeyActionDefault("zoomIn", func() { setZoom(st.zoom * 1.25) })
+					bindKeyActionDefault("zoomOut", func() { setZoom(st.zoom / 1.25) })
+					bindKeyActionDefault("zoomReset", resetZoom)
 
 					stage := ui.Box().Key("md-prev-mmd").Style(
 						style.Width(w),
@@ -374,14 +374,15 @@ func (a *app) mdPreviewDialog() {
 					stage.Children(func() {
 						if st.showSrc {
 							blk := newCodeBlock(st.code, "mermaid")
+							const mdPreviewSrcPadTop = 56
 							ui.ScrollView().Style(
 								style.Width(style.Fill),
 								style.Height(style.Fill),
-								style.Padding(56, 24, 24, 24),
+								style.Padding(mdPreviewSrcPadTop, 24, 24, 24),
 								style.Overflow(style.Scroll),
 							).Selectable().Children(func() {
 								ui.Box().Style(
-									style.Padding(18, 22),
+									style.Padding(16, 20),
 									style.Radius(rControl),
 									style.Background(p.code),
 									style.BorderWidth(hairline),
@@ -460,7 +461,7 @@ func (a *app) mdPreviewDialog() {
 								if fit <= 0 {
 									fit = 1
 								}
-								scale := fit * zoomSig.Get()
+								scale := fit * zoomSig.Peek()
 								rw, rh := dw*scale, dh*scale
 								dst := ui.Rect{
 									X: r.X + (r.W-rw)/2 + st.panX,
@@ -471,6 +472,9 @@ func (a *app) mdPreviewDialog() {
 								pt.Clip(r, 0, func() {
 									d.Draw(pt, dst)
 								})
+							})
+							ui.Watch(zoomSig.Get, func(_, _ float32) {
+								canvas.Repaint()
 							})
 						}
 
@@ -506,7 +510,7 @@ func (a *app) mdPreviewDialog() {
 								pressable(iconButtonSized(iconRefresh, m.ImagesZoomReset(), compactBox(), smallIcon())).Key("mmd-zoom-reset").OnClick(func() {
 									resetZoom()
 								})
-								ui.Box().Style(style.Width(hairline), style.Height(14), style.Margin(0, 3), style.Background(p.line))
+								ui.Box().Style(style.Width(hairline), style.Height(14), style.Margin(0, 4), style.Background(p.line))
 							}
 							srcIcon, srcTip := iconCode, m.FilesViewSource()
 							if st.showSrc {
@@ -531,7 +535,7 @@ func (a *app) mdPreviewDialog() {
 									c.After(1200*time.Millisecond, func() { copied.Set(false) })
 								})
 							})
-							ui.Box().Style(style.Width(hairline), style.Height(14), style.Margin(0, 3), style.Background(p.line))
+							ui.Box().Style(style.Width(hairline), style.Height(14), style.Margin(0, 4), style.Background(p.line))
 							pressable(iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon())).Key("mmd-close").OnClick(func() {
 								a.closeMDPreview()
 							})
@@ -542,9 +546,9 @@ func (a *app) mdPreviewDialog() {
 							style.Position(style.Absolute),
 							style.Bottom(12),
 							style.Left(14),
-							style.Padding(4, 10),
+							style.Padding(4, 12),
 							style.Gap(8),
-							style.Radius(999),
+							style.Radius(rPill),
 							style.Align(style.Center),
 							style.Background(p.card),
 							style.BorderWidth(hairline),

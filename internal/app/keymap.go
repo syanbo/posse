@@ -283,6 +283,25 @@ func (a *app) keysFor(id string) []keyCombo {
 	return nil
 }
 
+// bindKeyActionDefault 为不依赖 *app 实例的共享弹窗原语绑定 keymap.go 登记的默认快捷键。
+func bindKeyActionDefault(id string, fn func()) {
+	if fn == nil {
+		return
+	}
+	for _, ka := range posseKeys {
+		if ka.id != id {
+			continue
+		}
+		for _, kc := range ka.def {
+			if kc.thenKey != 0 {
+				continue
+			}
+			ui.Shortcut(kc.mods, kc.key, fn)
+		}
+		return
+	}
+}
+
 // bindShortcut 为窗口级快捷键 id 绑定 1.0 回调（录新快捷键时自动忽略，改键后自动重绑）。
 func (a *app) bindShortcut(id string, fn func()) {
 	a.bindScopedShortcut(id, func() {

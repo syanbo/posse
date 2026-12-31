@@ -16436,6 +16436,15 @@
       }
     }
   },
+  "chatTaskNoReportOrSession": "Task {id} has finished with no report or session history.",
+  "@chatTaskNoReportOrSession": {
+    "description": "Notice shown when clicking a finished task ID chip that has neither a report file nor a discoverable session transcript.",
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
   "chatQuoteHeader": "Quoted",
   "@chatQuoteHeader": {
     "description": "Accessibility label for a pending quoted message strip above the chat composer input."

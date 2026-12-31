@@ -356,9 +356,12 @@ func TestSessionChatM6ShortWindowComposerUnclippedAndFindThemeFocus(t *testing.T
 	if cv == nil || cv.comp.inputEl == nil || !cv.comp.inputEl.Valid() {
 		t.Fatal("missing composer input")
 	}
-	sr, ok := tt.Find(m.ChatComposerSend())
+	sr, ok := tt.Find(m.ChatComposerEnqueue())
 	if !ok {
-		t.Fatal("missing send button")
+		sr, ok = tt.Find(m.ChatComposerSend())
+	}
+	if !ok {
+		t.Fatal("missing send/enqueue button")
 	}
 	if sr.H <= 0 || sr.Y+sr.H > winH {
 		t.Fatalf("composer send button clipped in %dpt window: rect=%+v", winH, sr)

@@ -4,10 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
-	"fmt"
 	"hash/fnv"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -167,48 +165,26 @@ func (a *app) chatInlineWorkingRow(c *ui.Context, termID string, cv *sessionCard
 			status:   a.chatWorkingDisplayStatus(termID, cv),
 			stopping: cv != nil && cv.comp.stopping,
 			theme:    currentTheme(c),
-			locale:   c.Locale(),
+			locale:   clockLocale(c.Locale(), c.Region().Get().HourCycle),
 		}
 	}, func(k inlineWorkKey) {
 		if k.status == "" {
 			return
 		}
-		_, p := curPalette()
-		m := L()
-		a.transcriptColumn(func() {
-			ui.Row().Key("chat-inline-working").Style(
-				style.Width(style.Fill),
-				style.Height(sz(26)),
-				style.Gap(6),
-				style.Align(style.Center),
-			).Children(func() {
-				statusGlyphElement(k.status, fsSmall)
-				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.DynamicOn(func() string {
-						a.sigs.chatLiveSig().Get()
-						if k.stopping {
-							return m.ChatStopping()
-						}
-						var primary string
-						switch k.status {
-						case statusTasks:
-							primary = m.CardStatusWaitingTasks()
-						case statusBackground:
-							primary = m.CardStatusBackground()
-						default:
-							primary = m.ChatStatusProcessing()
-						}
-						if cv != nil && cv.usingChatStore() {
-							if line := oneLine(cv.store.Live().StatusLine); line != "" {
-								return primary + " · " + line
-							}
-						}
-						return primary
-					}, func(label string) {
-						smallText(label, p.faint, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					})
-				})
-			})
+		m := locales.In(k.locale)
+		chatInlineWorkingStrip(chatInlineWorkingConfig{
+			Status:   k.status,
+			Stopping: k.stopping,
+			MaxWidth: a.transcriptWidth(),
+			Theme:    k.theme,
+			Msg:      &m,
+			StatusLine: func() string {
+				a.sigs.chatLiveSig().Get()
+				if cv != nil && cv.usingChatStore() {
+					return cv.store.Live().StatusLine
+				}
+				return ""
+			},
 		})
 	})
 }
@@ -305,7 +281,7 @@ func (a *app) chatTodoBar(c *ui.Context, termID string, cv *sessionCardView) {
 			collapsed: cv.todoCollapsed,
 			working:   a.chatTerminalWorking(termID),
 			theme:     currentTheme(c),
-			locale:    c.Locale(),
+			locale:    clockLocale(c.Locale(), c.Region().Get().HourCycle),
 		}
 		if !cv.usingChatStore() {
 			return k
@@ -368,196 +344,116 @@ func (a *app) chatTodoBar(c *ui.Context, termID string, cv *sessionCardView) {
 		if len(todos) == 0 {
 			return
 		}
-		t := k.theme
-		p := colors(t)
 		m := locales.In(k.locale)
-		done := 0
-		activeText := ""
-		activeInProgress := false
-		for _, it := range todos {
-			if it.Status == "completed" {
-				done++
-			} else if it.Status == "in_progress" && activeText == "" {
-				activeInProgress = true
-				activeText = cmp.Or(strings.TrimSpace(it.ActiveForm), strings.TrimSpace(it.Content))
-			}
-		}
-		allDone := done == len(todos)
-		summary := activeText
-		if summary == "" {
-			if allDone {
-				summary = m.ChatTodoAllDone()
-			} else {
-				summary = strings.TrimSpace(todos[0].Content)
-			}
-		}
-
-		// 将引擎级 Enter/Exit 过渡挂在 ui.DynamicOn 直接子节点上：入场即刻可交互并轻柔上浮淡入，退场平滑折叠高度并向上柔和退场（零 Go 侧逐帧重建）。
-		ui.Box().Key("chat-todo-bar-slot").Style(
-			style.Width(style.Fill),
-			style.Align(style.Center),
-			style.Padding(0, 24),
-			style.NoShrink(true),
-			style.Overflow(style.Clip),
-			ui.Animate(chatTodoBarMotion),
-			style.Enter(style.Of(style.Opacity(0), style.Translate(0, 4))),
-			style.Exit(style.Of(style.Collapse(true), style.Opacity(0), style.Translate(0, -6))),
-		).Children(func() {
-			ui.Column().Style(
-				style.Width(style.Fill),
-				style.MaxWidth(a.transcriptWidth()),
-				style.MinWidth(0),
-			).Children(func() {
-				box := ui.Column().Key("chat-todo-bar").Style(
-					style.Background(p.raised),
-					style.BorderWidth(hairline),
-					style.BorderColor(p.line),
-					style.Radius(rCard),
-					style.Overflow(style.Clip),
-				)
-				elevCard(box)
-				box.Children(func() {
-					ui.Row().Key("chat-todo-head-wrap").Style(style.Padding(4, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
-						head := ui.Row().Key("chat-todo-header").Style(
-							style.Grow(1),
-							style.Shrink(1),
-							style.MinWidth(0),
-							style.Gap(8),
-							style.Align(style.Center),
-							style.Padding(4, 6),
-							style.Radius(rRow),
-							style.Background(style.Transparent),
-							style.Hover(style.Background(p.wash)),
-							hoverColorTransition,
-						).Role(ui.RoleButton).Label(m.ChatTodoProgress(done, len(todos)))
-						head.Children(func() {
-							switch {
-							case allDone:
-								styledIcon(iconCheck, fsSmall, p.sage)
-							case k.collapsed && k.working && activeInProgress:
-								hexSpinner(fsSmall, style.Palette.Accent, summary)
-							default:
-								styledIcon(iconTasks, fsSmall, p.faint)
-							}
-							txtCol := style.Palette.Text
-							fw := fwMedium
-							if allDone {
-								txtCol = style.Palette.TextMuted
-								fw = fwBody
-							}
-							smallText(summary, txtCol, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-							pillBg, pillFg := p.wash, style.Palette.TextMuted
-							if allDone {
-								pillBg, pillFg = soft(t, p.sage), p.sage
-							}
-							ui.Row().Style(
-								style.Padding(2, 6),
-								style.Radius(full(sz(18))),
-								style.Background(pillBg),
-								style.Align(style.Center),
-								style.NoShrink(true),
-							).Children(func() {
-								smallText(fmt.Sprintf("%d/%d", done, len(todos)), pillFg, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
-							})
-							a.chevronIcon("chat-todo-chev", !k.collapsed, fsSmall, p.faint)
-						})
-						head.OnClick(func() {
-							cv.todoCollapsed = !cv.todoCollapsed
-							if cv.todoCollapsed && cv.todoAutoHidePending && cv.todoAllDone && cv.todoLastSig == k.sig {
-								cv.todoAutoHidePending = false
-								cv.todoDismissedSig = k.sig
-							}
-							a.markCardViewDirty()
-						})
-
-						pressable(iconButtonSized(iconClose, m.ChatTodoDismiss(), compactBox(), fsSmall)).Key("chat-todo-dismiss").OnClick(func() {
-							cv.stopTodoAutoHide()
-							cv.todoDismissedSig = k.sig
-							cv.todoCollapsed = true
-							a.markCardViewDirty()
-						})
-					})
-
-					if !k.collapsed {
-						ui.Column().Key("chat-todo-list").Style(
-							style.Width(style.Fill),
-							style.Overflow(style.Clip),
-							ui.Animate(chatTodoListMotion),
-							style.Enter(style.Of(style.Opacity(0), style.Translate(0, -2))),
-							style.Exit(style.Of(style.Collapse(true), style.Opacity(0))),
-						).Children(func() {
-							hline()
-							ui.ScrollView().Style(style.MaxHeight(200)).Children(func() {
-								ui.Column().Style(style.Gap(2), style.Padding(6, 8)).Children(func() {
-									for i, it := range todos {
-										rowCol := style.Palette.TextMuted
-										weight := style.Weight(fwBody)
-										rowBg := style.Transparent
-										ic := iconHexOutline
-										icCol := p.faint
-										switch it.Status {
-										case "completed":
-											ic, icCol = iconCheck, p.sage
-										case "in_progress":
-											ic, icCol = iconSparkles, style.Palette.Accent
-											rowCol = style.Palette.Text
-											weight = style.Weight(fwMedium)
-											rowBg = p.wash
-										}
-										ui.Row().Key("chat-todo-item-"+strconv.Itoa(i)).Style(
-											style.Gap(8),
-											style.Padding(4, 6),
-											style.Radius(rRow),
-											style.Background(rowBg),
-											style.Align(style.Center),
-										).Children(func() {
-											if it.Status == "in_progress" && k.working {
-												hexSpinner(fsSmall, style.Palette.Accent, it.Content)
-											} else {
-												styledIcon(ic, fsSmall, icCol)
-											}
-											smallText(strings.TrimSpace(it.Content), rowCol, style.FontWeight(weight), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-										})
-									}
-								})
-							})
-						})
-					}
-				})
-			})
+		chatTodoBarView(chatTodoBarConfig{
+			Items:     todos,
+			Collapsed: k.collapsed,
+			Working:   k.working,
+			MaxWidth:  a.transcriptWidth(),
+			Theme:     k.theme,
+			Msg:       &m,
+			Chevron:   a.chevronIcon,
+			OnToggle: func() {
+				cv.todoCollapsed = !cv.todoCollapsed
+				if cv.todoCollapsed && cv.todoAutoHidePending && cv.todoAllDone && cv.todoLastSig == k.sig {
+					cv.todoAutoHidePending = false
+					cv.todoDismissedSig = k.sig
+				}
+				a.markCardViewDirty()
+			},
+			OnDismiss: func() {
+				cv.stopTodoAutoHide()
+				cv.todoDismissedSig = k.sig
+				cv.todoCollapsed = true
+				a.markCardViewDirty()
+			},
 		})
 	})
 }
 
-// --- 会话后台任务条（/tasks：后台命令、守护进程、定时器与子代理，默认收起为单行胶囊，全部结束后自动折起）
+// --- 会话后台任务条（/tasks：后台命令、守护进程、定时器与子代理，默认收起为单行胶囊，全部结束后按类型平滑退场或保留单行完成胶囊）
 
-func chatTasksFingerprint(st rpc.SessionChatTasksState) uint64 {
-	if st.RunningCount == 0 {
-		return 0
+func sessionChatTasksToViews(items []rpc.SessionChatTask) []chatTaskItemView {
+	if len(items) == 0 {
+		return nil
 	}
-	h := fnv.New64a()
-	var buf [8]byte
-	binary.LittleEndian.PutUint64(buf[:], uint64(st.RunningCount))
-	_, _ = h.Write(buf[:])
-	for _, it := range st.Items {
-		if it.Status != "running" {
+	out := make([]chatTaskItemView, len(items))
+	for i, it := range items {
+		out[i] = chatTaskItemView{
+			ID:          it.ID,
+			Kind:        it.Kind,
+			Status:      it.Status,
+			Command:     it.Command,
+			Description: it.Description,
+			TerminalID:  it.TerminalID,
+			StartedAtMs: it.StartedAtMs,
+			EndedAtMs:   it.EndedAtMs,
+			ExitCode:    it.ExitCode,
+		}
+	}
+	return out
+}
+
+func extractTaskIDFromTaskItem(id string) string {
+	s := strings.TrimSpace(strings.TrimPrefix(id, "worker:"))
+	if isExactTaskID(s) {
+		return s
+	}
+	return ""
+}
+
+func (cv *sessionCardView) stopBGTasksExpire() {
+	if cv == nil {
+		return
+	}
+	if cv.bgTasksExpireStop != nil {
+		cv.bgTasksExpireStop()
+		cv.bgTasksExpireStop = nil
+	}
+	cv.bgTasksExpireSig = 0
+}
+
+func (a *app) scheduleChatBGTasksExpire(c *ui.Context, cv *sessionCardView, sig uint64, visible []chatTaskItemView, now time.Time) {
+	if cv == nil || sig == 0 || cv.bgTasksExpireSig == sig {
+		return
+	}
+	var earliest time.Time
+	for _, it := range visible {
+		if it.Status == "running" || it.EndedAtMs <= 0 {
 			continue
 		}
-		_, _ = h.Write([]byte(it.ID))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(it.Kind))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(it.Status))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(it.Command))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(it.Description))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(it.TerminalID))
-		binary.LittleEndian.PutUint64(buf[:], uint64(it.StartedAtMs))
-		_, _ = h.Write(buf[:])
+		exp := time.UnixMilli(it.EndedAtMs).Add(chatTaskEndedRetainTTL)
+		if earliest.IsZero() || exp.Before(earliest) {
+			earliest = exp
+		}
 	}
-	return h.Sum64()
+	if earliest.IsZero() {
+		cv.stopBGTasksExpire()
+		return
+	}
+	wait := earliest.Sub(now)
+	if wait < 0 {
+		wait = 0
+	}
+	ctx := c
+	if ctx == nil {
+		ctx = a.uiContext()
+	}
+	if ctx == nil {
+		return
+	}
+	cv.stopBGTasksExpire()
+	cv.bgTasksExpireSig = sig
+	cv.bgTasksExpireStop = ctx.After(wait+50*time.Millisecond, func() {
+		cv.bgTasksExpireStop = nil
+		cv.bgTasksExpireSig = 0
+		a.markCardViewDirty()
+	})
+}
+
+func chatTasksFingerprint(st rpc.SessionChatTasksState) uint64 {
+	visible := chatFilterVisibleTasks(sessionChatTasksToViews(st.Items), time.Now())
+	return chatTaskItemsFingerprint(st.RunningCount, visible)
 }
 
 func chatTaskKindLabel(m locales.Messages, kind string) string {
@@ -580,19 +476,10 @@ func chatTaskKindLabel(m locales.Messages, kind string) string {
 }
 
 func chatTaskStatusLabel(m locales.Messages, it rpc.SessionChatTask) string {
-	switch it.Status {
-	case "running":
-		return m.ChatTaskStatusRunning()
-	case "failed":
-		if it.ExitCode != nil {
-			return m.ChatTaskStatusExitCode(*it.ExitCode)
-		}
-		return m.ChatTaskStatusFailed()
-	case "stopped":
-		return m.ChatTaskStatusStopped()
-	default:
-		return m.ChatTaskStatusCompleted()
-	}
+	return chatTaskItemStatusLabel(m, chatTaskItemView{
+		Status:   it.Status,
+		ExitCode: it.ExitCode,
+	})
 }
 
 func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
@@ -616,202 +503,90 @@ func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
 		if !cv.usingChatStore() {
 			return k
 		}
-		tasks := cv.store.State().Tasks
+		st := cv.store.State()
+		tasks := st.Tasks
+		now := time.Now()
+		visible := chatFilterVisibleTasks(sessionChatTasksToViews(tasks.Items), now)
 		k.running = tasks.RunningCount
-		k.count = len(tasks.Items)
-		k.sig = chatTasksFingerprint(tasks)
+		k.count = len(visible)
+		k.sig = chatTaskItemsFingerprint(tasks.RunningCount, visible)
 		if k.sig == 0 {
 			cv.resetBGTasksState()
 			k.collapsed = true
 			return k
 		}
+		allEnded := tasks.RunningCount <= 0 && len(visible) > 0
+		staleEnded := allEnded && len(st.Sending) > 0
 		if cv.bgTasksDismissedSig != 0 && cv.bgTasksDismissedSig != k.sig {
 			cv.bgTasksDismissedSig = 0
 		}
 		if !cv.bgTasksSeen {
 			cv.bgTasksSeen = true
+			cv.bgTasksAllDone = allEnded
 			cv.bgTasksCollapsed = true // 默认收起为单行，避免多后台进程挤占阅读高度
+		} else if !cv.bgTasksAllDone && allEnded {
+			cv.bgTasksAllDone = true
+			cv.bgTasksCollapsed = true // 全部结束后自动折起保留单行完成胶囊
+		} else {
+			cv.bgTasksAllDone = allEnded
+		}
+		if allEnded && !staleEnded && cv.bgTasksDismissedSig != k.sig {
+			a.scheduleChatBGTasksExpire(c, cv, k.sig, visible, now)
+		} else {
+			cv.stopBGTasksExpire()
 		}
 		cv.bgTasksLastSig = k.sig
 		k.collapsed = cv.bgTasksCollapsed
-		k.dismissed = cv.bgTasksDismissedSig == k.sig
+		k.dismissed = staleEnded || cv.bgTasksDismissedSig == k.sig
 		return k
 	}, func(k bgTasksKey) {
-		if k.running == 0 || k.dismissed || !cv.usingChatStore() {
+		if (k.running == 0 && k.count == 0) || k.dismissed || !cv.usingChatStore() {
 			return
 		}
 		tasks := cv.store.State().Tasks
-		if tasks.RunningCount == 0 {
-			return
-		}
-		t, p := k.theme, colors(k.theme)
+		now := time.Now()
+		items := sessionChatTasksToViews(tasks.Items)
 		m := locales.In(k.locale)
-
-		firstCmd := ""
-		visibleRunning := 0
-		for _, it := range tasks.Items {
-			if it.Status == "running" {
-				visibleRunning++
-				if firstCmd == "" {
-					firstCmd = oneLine(cmp.Or(it.Command, it.Description, it.ID))
+		chatTasksBarView(chatTasksBarConfig{
+			RunningCount: tasks.RunningCount,
+			Items:        items,
+			Now:          now,
+			Collapsed:    k.collapsed,
+			MaxWidth:     a.transcriptWidth(),
+			Theme:        k.theme,
+			Msg:          &m,
+			Chevron:      a.chevronIcon,
+			OnToggle: func() {
+				cv.bgTasksCollapsed = !cv.bgTasksCollapsed
+				a.markCardViewDirty()
+			},
+			OnOpenTerminal: func() {
+				a.setCardMode(termID, false)
+			},
+			OnDismiss: func() {
+				cv.stopBGTasksExpire()
+				cv.bgTasksDismissedSig = k.sig
+				cv.bgTasksCollapsed = true
+				a.markCardViewDirty()
+			},
+			OnClickItem: func(it chatTaskItemView) {
+				if it.TerminalID != "" {
+					if w, _ := a.findTerminal(it.TerminalID); w != nil {
+						a.openTerminal(w.ID, it.TerminalID)
+						a.markDirty()
+						return
+					}
 				}
-			}
-		}
-		summary := m.ChatTasksRunningSummary(tasks.RunningCount)
-		if firstCmd != "" {
-			summary += " · " + firstCmd
-		}
-		pillText := m.ChatTasksRunningBadge(tasks.RunningCount)
-		pillBg, pillFg := soft(t, p.sage), p.sage
-
-		a.transcriptColumn(func() {
-			box := ui.Column().Key("chat-tasks-bar").Style(
-				style.Background(p.raised),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
-				style.Radius(rCard),
-				style.Overflow(style.Clip),
-			)
-			elevCard(box)
-			box.Children(func() {
-				ui.Row().Key("chat-tasks-head-wrap").Style(style.Padding(4, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
-					head := ui.Row().Key("chat-tasks-header").Style(
-						style.Grow(1),
-						style.Shrink(1),
-						style.MinWidth(0),
-						style.Gap(8),
-						style.Align(style.Center),
-						style.Padding(4, 6),
-						style.Radius(rRow),
-						style.Background(style.Transparent),
-						style.Hover(style.Background(p.wash)),
-						hoverColorTransition,
-					).Role(ui.RoleButton).Label(summary)
-					head.Children(func() {
-						ui.Box().Style(
-							style.Width(sz(7)),
-							style.Height(sz(7)),
-							style.Radius(full(sz(7))),
-							style.Background(p.sage),
-							style.NoShrink(true),
-						)
-						smallText(summary, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-						ui.Row().Style(
-							style.Padding(2, 6),
-							style.Radius(full(sz(18))),
-							style.Background(pillBg),
-							style.Align(style.Center),
-							style.NoShrink(true),
-						).Children(func() {
-							smallText(pillText, pillFg, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
-						})
-						a.chevronIcon("chat-tasks-chev", !k.collapsed, fsSmall, p.faint)
-					})
-					head.OnClick(func() {
-						cv.bgTasksCollapsed = !cv.bgTasksCollapsed
-						a.markCardViewDirty()
-					})
-
-					pressable(iconButtonSized(iconTerminal, m.ChatTasksOpenInTerminal(), compactBox(), fsSmall)).Key("chat-tasks-terminal").OnClick(func() {
-						a.setCardMode(termID, false)
-					})
-					pressable(iconButtonSized(iconClose, m.ChatTasksDismiss(), compactBox(), fsSmall)).Key("chat-tasks-dismiss").OnClick(func() {
-						cv.bgTasksDismissedSig = k.sig
-						cv.bgTasksCollapsed = true
-						a.markCardViewDirty()
-					})
-				})
-
-				if !k.collapsed {
-					hline()
-					ui.ScrollView().Style(style.MaxHeight(sz(220))).Children(func() {
-						ui.Column().Style(style.Gap(2), style.Padding(6, 8)).Children(func() {
-							for i, it := range tasks.Items {
-								if it.Status != "running" {
-									continue
-								}
-								cmd := oneLine(cmp.Or(it.Command, it.Description, it.ID))
-								copyText := strings.TrimSpace(cmp.Or(it.Command, it.Description, it.ID))
-								dotCol := p.sage
-								statusCol := p.sage
-								rowTxtCol := style.Palette.Text
-								tagBg, tagFg := p.wash, style.Palette.TextMuted
-								switch it.Kind {
-								case "daemon":
-									tagBg, tagFg = soft(t, p.sky), p.sky
-								case "cron":
-									tagBg, tagFg = soft(t, p.honey), p.honey
-								case "subagent", "worker":
-									tagBg, tagFg = soft(t, style.Palette.Accent), style.Palette.Accent
-								}
-								row := ui.Row().Key("chat-task-item-"+strconv.Itoa(i)).Style(
-									style.Gap(8),
-									style.Padding(4, 6),
-									style.Radius(rRow),
-									style.Background(style.Transparent),
-									style.Hover(style.Background(p.wash)),
-									hoverColorTransition,
-									style.Align(style.Center),
-								).Role(ui.RoleButton).Label(cmd).Tooltip(copyText)
-								row.Children(func() {
-									ui.Box().Style(
-										style.Width(sz(6)),
-										style.Height(sz(6)),
-										style.Radius(full(sz(6))),
-										style.Background(dotCol),
-										style.NoShrink(true),
-									)
-									if it.StartedAtMs > 0 {
-										ts := "[" + m.AppTimeSeconds(time.UnixMilli(it.StartedAtMs)) + "]"
-										smallText(ts, p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
-									}
-									ui.Row().Style(
-										style.Padding(2, 6),
-										style.Radius(rRow),
-										style.Background(tagBg),
-										style.Align(style.Center),
-										style.NoShrink(true),
-									).Children(func() {
-										smallText(chatTaskKindLabel(m, it.Kind), tagFg, style.SingleLine(true))
-									})
-									smallText(cmd, rowTxtCol, style.Font(monoFont), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-									smallText(chatTaskStatusLabel(m, it), statusCol, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
-								})
-								if targetTerm := it.TerminalID; targetTerm != "" {
-									row.OnClick(func() {
-										if w, _ := a.findTerminal(targetTerm); w != nil {
-											a.openTerminal(w.ID, targetTerm)
-											a.markDirty()
-										} else if copyText != "" {
-											c.WriteClipboard(copyText)
-										}
-									})
-								} else if copyText != "" {
-									row.OnClick(func() {
-										c.WriteClipboard(copyText)
-									})
-								}
-							}
-							if extra := tasks.RunningCount - visibleRunning; extra > 0 {
-								ui.Row().Key("chat-task-untracked").Style(
-									style.Gap(8),
-									style.Padding(4, 6),
-									style.Align(style.Center),
-								).Children(func() {
-									ui.Box().Style(
-										style.Width(sz(6)),
-										style.Height(sz(6)),
-										style.Radius(full(sz(6))),
-										style.Background(p.sage),
-										style.NoShrink(true),
-									)
-									smallText(m.ChatTasksMoreUntracked(extra), style.Palette.TextMuted, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-								})
-							}
-						})
-					})
+				if it.Kind == "worker" {
+					if tid := extractTaskIDFromTaskItem(it.ID); tid != "" {
+						a.openChatTaskByID(termID, cv, tid)
+						return
+					}
 				}
-			})
+				if copyText := strings.TrimSpace(cmp.Or(it.Command, it.Description, it.ID)); copyText != "" {
+					c.WriteClipboard(copyText)
+				}
+			},
 		})
 	})
 }
@@ -860,7 +635,7 @@ func (a *app) chatPermissionCards(c *ui.Context, termID string, cv *sessionCardV
 			canWrite: a.request().canWrite(),
 			feedback: cv.permFeedback,
 			theme:    currentTheme(c),
-			locale:   c.Locale(),
+			locale:   clockLocale(c.Locale(), c.Region().Get().HourCycle),
 		}
 		if cv.usingChatStore() {
 			perms := cv.store.State().Permissions
@@ -872,212 +647,76 @@ func (a *app) chatPermissionCards(c *ui.Context, termID string, cv *sessionCardV
 		if k.count == 0 && k.feedback == "" {
 			return
 		}
-		_, p := curPalette()
-		m := L()
-		a.transcriptColumn(func() {
-			ui.Column().Key("chat-perm-stack").Style(style.Gap(8)).Children(func() {
-				// 即使仍有其他权限挂起，也立即展示已由他端处理的回显条。
-				if k.feedback != "" {
-					ui.Row().Key("chat-perm-feedback").Style(
-						style.Padding(6, 12),
-						style.Gap(8),
-						style.Radius(rCard),
-						style.Background(p.raised),
-						style.BorderWidth(hairline),
-						style.BorderColor(p.line),
-						style.Align(style.Center),
-					).Children(func() {
-						styledIcon(iconCheck, fsSmall, p.sage)
-						smallText(k.feedback, style.Palette.TextMuted, style.Grow(1), style.Shrink(1), style.MinWidth(0))
-						pressable(iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall)).OnClick(func() {
-							cv.permFeedback = ""
-							cv.permUIRev++
-							a.markCardViewDirty()
-						})
-					})
+		m := locales.In(k.locale)
+		var items []chatPermissionItem
+		focusIdx := -1
+		if k.count > 0 && cv.usingChatStore() {
+			perms := cv.store.State().Permissions
+			items = make([]chatPermissionItem, 0, len(perms))
+			for idx, perm := range perms {
+				if idx == 0 {
+					opts := chatPermOptions(m, perm)
+					if cv.permFocusID != perm.ID {
+						cv.permFocusID = perm.ID
+						cv.permFocusIdx = 0
+					}
+					if cv.permFocusIdx < 0 || cv.permFocusIdx >= len(opts) {
+						cv.permFocusIdx = 0
+					}
+					focusIdx = cv.permFocusIdx
 				}
-				if k.count == 0 || !cv.usingChatStore() {
-					return
-				}
-				// 统一由外层 session-card-dock-banners 负责纵向滚动，避免内外双层 ScrollView 嵌套。
-				ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-					for idx, perm := range cv.store.State().Permissions {
-						a.renderChatPermissionCard(termID, cv, perm, k.canWrite, idx == 0)
-					}
+				items = append(items, chatPermissionItem{
+					ID:                 perm.ID,
+					Tool:               perm.Tool,
+					Summary:            perm.Summary,
+					FullCommand:        perm.FullCommand,
+					Workspace:          perm.Workspace,
+					BlockedSegments:    perm.BlockedSegments,
+					RuleLabel:          perm.RuleLabel,
+					AllowRoundEligible: perm.AllowRoundEligible,
+					Busy:               cv.permBusy[perm.ID],
+					Error:              cv.permErr[perm.ID],
+					Expanded:           cv.permExpanded[perm.ID],
 				})
-			})
-		})
-	})
-}
-
-func (a *app) renderChatPermissionCard(termID string, cv *sessionCardView, perm rpc.SessionChatPerm, canWrite, isPrimary bool) {
-	t, p := curPalette()
-	m := L()
-	busy := cv.permBusy[perm.ID]
-	errMsg := cv.permErr[perm.ID]
-	expanded := cv.permExpanded[perm.ID]
-	rawCmd := cmp.Or(strings.TrimSpace(perm.FullCommand), strings.TrimSpace(perm.Summary))
-	hasFull := perm.FullCommand != "" && perm.FullCommand != perm.Summary
-	shownCmd, foldedLines := foldChatCommandLines(rawCmd, expanded)
-	if !expanded && hasFull && strings.TrimSpace(perm.Summary) != "" && foldedLines == 0 {
-		shownCmd = strings.TrimSpace(perm.Summary)
-	}
-	canFold := hasFull || foldedLines > 0
-	opts := chatPermOptions(m, perm)
-	focusIdx := -1
-	if isPrimary {
-		if cv.permFocusID != perm.ID {
-			cv.permFocusID = perm.ID
-			cv.permFocusIdx = 0
-		}
-		if cv.permFocusIdx < 0 || cv.permFocusIdx >= len(opts) {
-			cv.permFocusIdx = 0
-		}
-		focusIdx = cv.permFocusIdx
-	}
-
-	card := ui.Column().Key("chat-perm-"+perm.ID).Style(
-		style.Width(style.Fill),
-		style.Padding(8, 8, 6, 8),
-		style.Gap(6),
-	)
-	chatPromptBannerSurface(card)
-	card.Children(func() {
-		// 顶栏：柔和琥珀色工具标题 + 工作目录 + 右上角终端速览与快捷拒绝轻图标（对齐 Alma PromptBanner）
-		ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Gap(8), style.Align(style.Start)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					styledIcon(iconHexAlert, fsSmall, p.honey)
-					smallText(m.ChatPermTitle(cmp.Or(perm.Tool, "Tool")), p.honey, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				})
-				if ws := strings.TrimSpace(perm.Workspace); ws != "" {
-					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-						styledIcon(iconFolder, fsSmall, p.faint)
-						smallText(ws, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(ws)
-					})
-				}
-			})
-			ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				chatActionIconButton(iconTerminal, m.ChatPeekTerminal(), p.faint).Key("chat-perm-peek-" + perm.ID).OnClick(func() {
-					a.openChatTermPeek(termID, cv)
-				})
-				if canWrite && !busy {
-					chatActionIconButton(iconClose, m.ChatPermDeny(), p.faint).Key("chat-perm-dismiss-" + perm.ID).Style(
-						style.Hover(style.TextColor(style.Palette.Danger), style.Background(soft(t, style.Palette.Danger))),
-					).OnClick(func() {
-						a.decideChatPermission(termID, cv, perm.ID, "deny")
-					})
-				}
-			})
-		})
-
-		// 命令预览区：静谧等宽代码盒 + 折叠切换 + 右上角复制钮
-		if shownCmd != "" {
-			copyKey := "perm:" + perm.ID
-			ui.Row().Style(
-				style.Width(style.Fill),
-				style.Padding(8, 12),
-				style.Gap(8),
-				style.Radius(rControl),
-				style.Background(p.code),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
-				style.Align(style.Start),
-			).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-					renderCmd := func() {
-						cmdText := ui.Text(shownCmd).Style(
-							style.FontSize(fsSmall),
-							style.Font(monoFont),
-							style.TextColor(style.Palette.Text),
-							style.LineHeight(1.45),
-						).Selectable()
-						if !expanded {
-							cmdText.Style(style.MaxLines(chatPermCmdFoldLines))
-						}
-					}
-					if expanded {
-						// 展开态长命令单独限高滚动，避免把下方的 1–4 审批选项与收起按钮顶出停靠区视口。
-						ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(sz(180))).Children(renderCmd)
-					} else {
-						renderCmd()
-					}
-					if foldedLines > 0 {
-						smallText(m.ChatDiffMoreLines(foldedLines), p.faint, style.Font(monoFont), style.FontFeatures("tnum"))
-					}
-					if canFold {
-						lbl := m.ChatPermShowCommand()
-						if expanded {
-							lbl = m.ChatPermHideCommand()
-						}
-						foldBtn := ui.Row().Key("chat-perm-fold-"+perm.ID).Style(
-							style.AlignSelf(style.Start),
-							style.Padding(2, 4),
-							style.Radius(rSmall),
-							style.Hover(style.Background(p.wash)),
-							hoverColorTransition,
-						).Role(ui.RoleButton).Label(lbl)
-						foldBtn.Children(func() {
-							smallText(lbl, style.Palette.TextMuted)
-						})
-						pressable(foldBtn).OnClick(func() {
-							if cv.permExpanded == nil {
-								cv.permExpanded = map[string]bool{}
-							}
-							cv.permExpanded[perm.ID] = !expanded
-							cv.permUIRev++
-							a.markCardViewDirty()
-						})
-					}
-				})
-				ui.DynamicOn(func() bool {
-					return cv.copiedSig != nil && cv.copiedSig.Get() == copyKey
-				}, func(copied bool) {
-					ic, col, tip := iconCopy, p.faint, m.ChatActionCopy()
-					if copied {
-						ic, col, tip = iconCheck, p.sage, m.ChatActionCopied()
-					}
-					chatActionIconButton(ic, tip, col).Key("chat-perm-copy-" + perm.ID).OnClick(func() {
-						a.copyChatText(cv, copyKey, rawCmd)
-					})
-				})
-			})
-		}
-
-		if len(perm.BlockedSegments) > 0 {
-			smallText(m.ChatPermBlockedWarning(strings.Join(perm.BlockedSegments, ", ")), style.Palette.TextMuted, style.Padding(0, 4), style.LineHeight(1.35))
-		}
-		if !canWrite {
-			smallText(m.ChatComposerReadOnly(), p.honey, style.Padding(0, 4), style.LineHeight(1.35))
-		}
-		if errMsg != "" {
-			smallText(errMsg, style.Palette.Danger, style.Padding(0, 4), style.LineHeight(1.35))
-		}
-
-		// 纵向全宽编号选项列表（1/2/3/4 + 标题 + 副标题说明 + 键盘选中淡底）
-		ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-			for oi, opt := range opts {
-				behavior := opt.Behavior
-				num := ""
-				if isPrimary && oi < 4 {
-					num = strconv.Itoa(oi + 1)
-				}
-				row := chatPermOptionRow(num, opt.Label, opt.Detail, opt.Tip, oi == focusIdx, opt.Kind == "danger", !canWrite || busy)
-				row.Key("chat-perm-" + behavior + "-" + perm.ID).OnClick(func() {
-					if canWrite && !busy {
-						a.decideChatPermission(termID, cv, perm.ID, behavior)
-					}
-				})
-				if isPrimary && oi == focusIdx && cv.permFocusScroll {
-					cv.permFocusScroll = false
-					row.ScrollIntoView(ui.ScrollIntoViewOptions{})
-				}
 			}
-		})
-
-		if isPrimary && canWrite && !busy {
-			smallText(m.ChatPermKeyHint(min(len(opts), 4)), p.faint, style.Padding(0, 8))
 		}
+
+		chatPermissionDock(chatPermissionDockConfig{
+			Items:             items,
+			Feedback:          k.feedback,
+			CanWrite:          k.canWrite,
+			PrimaryFocusIdx:   focusIdx,
+			ScrollFocusedInto: cv.permFocusScroll,
+			OnFocusScrolled: func() {
+				cv.permFocusScroll = false
+			},
+			CopiedSig: cv.copiedSig,
+			MaxWidth:  a.transcriptWidth(),
+			Theme:     k.theme,
+			Msg:       &m,
+			OnDismissFeedback: func() {
+				cv.permFeedback = ""
+				cv.permUIRev++
+				a.markCardViewDirty()
+			},
+			OnPeekTerminal: func(_ string) {
+				a.openChatTermPeek(termID, cv)
+			},
+			OnToggleFold: func(permID string, nextExpanded bool) {
+				if cv.permExpanded == nil {
+					cv.permExpanded = map[string]bool{}
+				}
+				cv.permExpanded[permID] = nextExpanded
+				cv.permUIRev++
+				a.markCardViewDirty()
+			},
+			OnCopyCommand: func(_, copyKey, cmd string) {
+				a.copyChatText(cv, copyKey, cmd)
+			},
+			OnDecide: func(permID, behavior string) {
+				a.decideChatPermission(termID, cv, permID, behavior)
+			},
+		})
 	})
 }
 
@@ -1350,6 +989,7 @@ type chatTurnMarker struct {
 	ReplyTruncated bool
 	Weight         float32
 	AtUnixNano     int64
+	HighlightColor style.Color
 }
 
 // stripInlineMarkdown 轻量剥离常见行内 Markdown 标记，避免预览浮卡出现裸星号或链接语法。
@@ -1581,6 +1221,12 @@ func chatTimelineFingerprint(turns []chatTurnMarker) uint64 {
 		}
 		writeU64(uint64(tm.Weight * 1000))
 		writeU64(uint64(tm.AtUnixNano))
+		if tm.HighlightColor.IsSet() {
+			writeU64(1)
+			writeU64(uint64(tm.HighlightColor.R)<<24 | uint64(tm.HighlightColor.G)<<16 | uint64(tm.HighlightColor.B)<<8 | uint64(tm.HighlightColor.A))
+		} else {
+			writeU64(0)
+		}
 	}
 	return h.Sum64()
 }
@@ -1683,7 +1329,7 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 		cv.trackView(a)
 		k := railKey{
 			theme:  currentTheme(c),
-			locale: c.Locale(),
+			locale: clockLocale(c.Locale(), c.Region().Get().HourCycle),
 		}
 		msgs := cv.chatMessages()
 		if len(msgs) == 0 {
@@ -1704,7 +1350,6 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 		if len(turns) < chatTimelineMinTurns {
 			return
 		}
-		// 构造全量消息用户轮次顺序，将视口可见区间 [firstID, lastID] 映射到当前刻度集合。
 		turnPos := make(map[string]int, len(allMsgs)/2)
 		turnOrder := 0
 		for _, msg := range allMsgs {
@@ -1713,80 +1358,13 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 				turnPos[msg.ID] = turnOrder
 			}
 		}
-		nearestSamplePos := func(targetIdx int) int {
-			if targetIdx <= 0 || len(turns) == 0 {
-				return -1
-			}
-			bestPos := 0
-			bestDist := absInt(turns[0].Index - targetIdx)
-			for i := 1; i < len(turns); i++ {
-				if d := absInt(turns[i].Index - targetIdx); d < bestDist {
-					bestDist = d
-					bestPos = i
-				}
-			}
-			return bestPos
-		}
-		resolveViewportBounds := func(r chatVisibleTurnRange, activeFallback string) (visFirst, visLast, nearFirst, nearLast int) {
-			if r.firstID == "" && r.lastID == "" && activeFallback != "" {
-				r = chatVisibleTurnRange{firstID: activeFallback, lastID: activeFallback}
-			}
-			visFirst = turnPos[r.firstID]
-			visLast = turnPos[r.lastID]
-			if visFirst == 0 && visLast == 0 {
-				return 0, 0, -1, -1
-			}
-			if visFirst == 0 {
-				visFirst = visLast
-			}
-			if visLast == 0 {
-				visLast = visFirst
-			}
-			if visFirst > visLast {
-				visFirst, visLast = visLast, visFirst
-			}
-			return visFirst, visLast, nearestSamplePos(visFirst), nearestSamplePos(visLast)
-		}
-
-		dark := k.theme == nil || k.theme.Dark
-		m := L()
-		hovTurnSig := ui.NewSignal(-1)
-		anim := newChatTimelineAnimator(len(turns))
-
-		syncTargets := func(hi int, r chatVisibleTurnRange, activeFallback string) {
-			railHov := hi >= 0
-			var visFirst, visLast, nearFirst, nearLast int
-			if !railHov {
-				visFirst, visLast, nearFirst, nearLast = resolveViewportBounds(r, activeFallback)
-			}
-			for i, tm := range turns {
-				inView := false
-				if !railHov && visFirst > 0 {
-					inView = (tm.Index >= visFirst && tm.Index <= visLast) || i == nearFirst || i == nearLast
-				}
-				w := chatTimelineTickWidth(i, hi, tm.Weight)
-				alpha := chatTimelineTickAlpha(dark, hi == i, railHov, inView)
-				anim.setTarget(i, w, alpha)
-			}
-			anim.markReady()
-		}
-
-		// 首帧预置初始静态目标，确保首次绘制无多余入场跳变。
-		var initRange chatVisibleTurnRange
-		if cv.visibleTurnsSig != nil {
-			initRange = cv.visibleTurnsSig.Peek()
-		}
-		initActive := ""
-		if cv.activeTurnSig != nil {
-			initActive = cv.activeTurnSig.Peek()
-		}
-		syncTargets(-1, initRange, initActive)
-
-		var anchorEl ui.Element
-
-		ui.Row().Key("chat-timeline-rail-wrap").Style(
-			style.Position(style.Absolute),
-			style.Right(func() float32 {
+		m := locales.In(k.locale)
+		chatTimelineRailView(chatTimelineRailConfig{
+			Turns:           turns,
+			TurnOrder:       turnPos,
+			VisibleTurnsSig: cv.visibleTurnsSig,
+			ActiveTurnSig:   cv.activeTurnSig,
+			Right: func() float32 {
 				a.sigs.track()
 				right := float32(findBarRight - sessionColGap)
 				if rightmost {
@@ -1795,8 +1373,8 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 					}
 				}
 				return right
-			}),
-			style.Top(func() float32 {
+			},
+			Top: func() float32 {
 				if cv.readOnly {
 					return 16
 				}
@@ -1805,201 +1383,13 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 					return 16
 				}
 				return chatTimelineRailTop
-			}),
-			style.Bottom(chatTimelineRailBottom),
-			style.Align(style.Center),
-		).PassThrough(true).Children(func() {
-			// 右对齐无边框细线导轨：单画布零重排自绘全部刻度线的波浪宽与明暗过渡，
-			// 上层叠放无子节点透明热区按钮保留无障碍与点击跳转能力。
-			ui.ScrollView().Key("chat-timeline-rail").Style(
-				style.MaxHeight(style.Percent(100)),
-			).Scrollbars(false).Children(func() {
-				railCol := ui.Column().Style(
-					style.Width(chatTimelineRailHitWidth),
-					style.Padding(chatTimelineRailPadY, 0),
-					style.Align(style.End),
-					style.Cursor(style.CursorPointer),
-				)
-				railCol.Draw(func(p *ui.Painter, r ui.Rect) {
-					if anim.step(p.Now(), p.ReduceMotion()) {
-						p.RepaintNext()
-					}
-					tickR := float32(chatTimelineTickHeight) / 2
-					rightEdge := r.X + r.W
-					topOff := r.Y + chatTimelineRailPadY + (chatTimelineTickPitch-chatTimelineTickHeight)/2
-					for i, w := range anim.curW {
-						rect := ui.Rect{
-							X: rightEdge - w,
-							Y: topOff + float32(i)*chatTimelineTickPitch,
-							W: w,
-							H: chatTimelineTickHeight,
-						}
-						p.Fill(rect, chatTimelineTickColorAlpha(anim.curA[i]), tickR)
-					}
-				})
-				railCol.OnPointerMove(func(_, y float32) {
-					idx := chatTimelinePointerIndex(y, len(turns))
-					if idx >= 0 && hovTurnSig.Peek() != idx {
-						hovTurnSig.Set(idx)
-					}
-				})
-				railCol.OnHover(func(in bool) {
-					if !in && hovTurnSig.Peek() != -1 {
-						hovTurnSig.Set(-1)
-					}
-				})
-				railCol.Children(func() {
-					// 单一隐形定位锚点：跟随当前悬停刻度垂直移动，供复用式 AttachTo 浮层精准居中对齐。
-					anchorEl = ui.Box().Style(
-						style.Position(style.Absolute),
-						style.Right(0),
-						style.Width(chatTimelineRailHitWidth),
-						style.Height(chatTimelineTickPitch),
-						style.Top(func() float32 {
-							hi := hovTurnSig.Get()
-							if hi < 0 {
-								hi = 0
-							}
-							return chatTimelineRailPadY + float32(hi)*chatTimelineTickPitch
-						}),
-					).PassThrough(true)
-
-					for ti, turn := range turns {
-						idx := ti
-						tm := turn
-						label := m.ChatTimelineTurnLabel(tm.Index, tm.Preview)
-						hit := ui.Box().Key("turn-dot-"+tm.MsgID).Style(
-							style.Width(style.Fill),
-							style.Height(chatTimelineTickPitch),
-						).Role(ui.RoleButton).Label(label)
-						hit.OnHover(func(in bool) {
-							if in && hovTurnSig.Peek() != idx {
-								hovTurnSig.Set(idx)
-							}
-						})
-						hit.OnClick(func() {
-							a.jumpToChatTurn(cv, tm.MsgID)
-						})
-					}
-				})
-
-				// 单一 Watch 聚合监听悬停下标与视口轮次区间：状态变化时只触发 railCol 局部重绘，零样式重算、零布局。
-				type railDrawInput struct {
-					hov    int
-					vis    chatVisibleTurnRange
-					active string
-				}
-				ui.Watch(func() railDrawInput {
-					var vis chatVisibleTurnRange
-					if cv.visibleTurnsSig != nil {
-						vis = cv.visibleTurnsSig.Get()
-					}
-					active := ""
-					if cv.activeTurnSig != nil {
-						active = cv.activeTurnSig.Get()
-					}
-					return railDrawInput{hov: hovTurnSig.Get(), vis: vis, active: active}
-				}, func(in, _ railDrawInput) {
-					syncTargets(in.hov, in.vis, in.active)
-					if railCol.Valid() {
-						railCol.Repaint()
-					}
-				})
-			})
-
-			// 悬停预览浮卡：整个悬停期内复用单一 AttachTo Layer，仅随锚点垂直定位并切换内容，零 Layer 抖动重建。
-			ui.Show(func() bool {
-				return hovTurnSig.Get() >= 0
-			}, func() {
-				if !anchorEl.Valid() {
-					return
-				}
-				ui.AttachTo(anchorEl, ui.Placement{
-					Side:       ui.SideLeft,
-					Align:      style.Center,
-					Offset:     chatTimelinePreviewOffset,
-					EdgeMargin: 12,
-				}, func(panel ui.Element) {
-					chatTimelinePreviewSurface(panel, true).Key("chat-timeline-preview").Style(
-						style.Width(sz(chatTimelinePreviewWidth)),
-						style.MaxWidth(sz(chatTimelinePreviewWidth)),
-						style.Padding(12, 16),
-					).PassThrough(true)
-					panel.Children(func() {
-						ui.DynamicOn(func() int {
-							return hovTurnSig.Get()
-						}, func(hi int) {
-							if hi < 0 || hi >= len(turns) {
-								return
-							}
-							tm := turns[hi]
-							ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-								title := cmp.Or(tm.Title, tm.Preview)
-								ui.Text(title).Style(
-									style.FontSize(fsBody),
-									style.FontWeight(style.Weight(fwMedium)),
-									style.TextColor(style.Palette.Text),
-									style.SingleLine(true),
-									style.LineHeight(1.38),
-								)
-								if len(tm.ReplyLines) > 0 {
-									ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-										singleBlock := len(tm.ReplyLines) == 1
-										for li, rl := range tm.ReplyLines {
-											maxLines := 2
-											if singleBlock {
-												maxLines = 3
-											} else if li == 0 {
-												maxLines = 2
-											}
-											switch rl.Kind {
-											case chatReplyLineHeading:
-												ui.Text(rl.Text).Style(
-													style.FontSize(fsBody),
-													style.FontWeight(style.Weight(fwMedium)),
-													style.TextColor(style.Palette.TextMuted),
-													style.MaxLines(1),
-													style.LineHeight(1.42),
-												)
-											case chatReplyLineBullet:
-												ui.Row().Style(
-													style.Width(style.Fill),
-													style.Padding(0, 0, 0, 6),
-													style.Gap(6),
-													style.Align(style.Start),
-												).Children(func() {
-													ui.Text("•").Style(
-														style.FontSize(fsBody),
-														style.TextColor(style.Palette.TextMuted),
-														style.LineHeight(1.42),
-														style.NoShrink(true),
-													)
-													ui.Text(rl.Text).Style(
-														style.FontSize(fsBody),
-														style.TextColor(style.Palette.TextMuted),
-														style.MaxLines(maxLines),
-														style.LineHeight(1.42),
-														style.Grow(1),
-														style.Shrink(1),
-														style.MinWidth(0),
-													)
-												})
-											default:
-												ui.Text(rl.Text).Style(
-													style.FontSize(fsBody),
-													style.TextColor(style.Palette.TextMuted),
-													style.MaxLines(maxLines),
-													style.LineHeight(1.42),
-												)
-											}
-										}
-									})
-								}
-							})
-						})
-					})
-				})
-			})
+			},
+			Bottom: chatTimelineRailBottom,
+			Theme:  k.theme,
+			Msg:    &m,
+			OnJump: func(msgID string) {
+				a.jumpToChatTurn(cv, msgID)
+			},
 		})
 	})
 }
@@ -2048,6 +1438,7 @@ func (cv *sessionCardView) clearOverlayTimers() {
 	}
 	cv.stopWorkingHandoffActive()
 	cv.stopTodoAutoHide()
+	cv.stopBGTasksExpire()
 	cv.closeLightbox()
 	cv.copiedKey = ""
 	if cv.copiedSig != nil {
@@ -2086,6 +1477,7 @@ func (cv *sessionCardView) resetTodoState() {
 
 // resetBGTasksState 在彻底释放视图或切换会话时重置后台任务栏折叠态。
 func (cv *sessionCardView) resetBGTasksState() {
+	cv.stopBGTasksExpire()
 	cv.bgTasksSeen = false
 	cv.bgTasksAllDone = false
 	cv.bgTasksCollapsed = true

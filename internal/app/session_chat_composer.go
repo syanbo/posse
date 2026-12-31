@@ -559,98 +559,40 @@ func (a *app) chatAttachmentTray(termID string, cv *sessionCardView) {
 		return attKey{
 			rev:    cv.compSig.Get(),
 			theme:  currentTheme(c),
-			locale: c.Locale(),
+			locale: clockLocale(c.Locale(), c.Region().Get().HourCycle),
 		}
-	}, func(_ attKey) {
+	}, func(k attKey) {
 		if len(cv.comp.atts) == 0 {
 			return
 		}
-		_, p := curPalette()
-		m := L()
-		thumbSize := sz(48)
-		imgIdx := 0
-		ui.Row().Key("chat-att-tray").Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
-			for i, att := range cv.comp.atts {
-				idx := i
-				removeAtt := func() {
-					if idx >= 0 && idx < len(cv.comp.atts) {
-						removed := cv.comp.atts[idx]
-						if !a.remoteHost() && removed.OwnedLocal && removed.Path != "" {
-							removeSafeLocalPasteTemp(removed.Path)
-						}
-						cv.comp.atts = slices.Delete(slices.Clone(cv.comp.atts), idx, idx+1)
-						cv.bumpComp()
-					}
-				}
-				if att.IsImage {
-					curImgIdx := imgIdx
-					imgIdx++
-					tile := ui.Box().Key("chat-att-"+att.ID).Style(
-						style.Width(thumbSize),
-						style.Height(thumbSize),
-						style.Radius(rControl),
-						style.Background(p.code),
-						style.BorderWidth(hairline),
-						style.BorderColor(p.line),
-						style.Overflow(style.Clip),
-						style.NoShrink(true),
-					)
-					tile.Children(func() {
-						// 图片预览点击区与右上角删除按钮同级分离，点击删除绝不误开大图预览弹窗。
-						openHit := ui.Box().Key("chat-att-open-"+att.ID).Style(
-							style.Position(style.Absolute),
-							style.Top(0),
-							style.Right(0),
-							style.Bottom(0),
-							style.Left(0),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-						).Role(ui.RoleButton).Label(m.ChatLightboxTitle())
-						openHit.Children(func() {
-							if att.Thumb != nil {
-								ui.Image(att.Thumb).Fit(ui.Cover).Style(style.Width(thumbSize), style.Height(thumbSize))
-							} else {
-								styledIcon(iconImage, iconSize, p.faint)
-							}
-						})
-						pressable(openHit).OnClick(func() {
-							a.openChatDraftLightbox(termID, cv, curImgIdx)
-						})
-
-						rm := ui.Row().Key("chat-att-rm-"+att.ID).Style(
-							style.Position(style.Absolute),
-							style.Top(2),
-							style.Right(2),
-							style.Width(miniBox()),
-							style.Height(miniBox()),
-							style.Radius(full(miniBox())),
-							style.Background(p.raised),
-							style.BorderWidth(hairline),
-							style.BorderColor(p.line),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-						).Role(ui.RoleButton).Label(m.CommonRemove())
-						rm.Children(func() {
-							styledIcon(iconClose, fsSmall, style.Palette.Text)
-						})
-						pressable(rm).OnClick(removeAtt)
-					})
-					continue
-				}
-				ui.Row().Key("chat-att-"+att.ID).Style(
-					style.Gap(4),
-					style.Padding(2, 4, 2, 8),
-					style.Radius(rRow),
-					style.Background(p.wash),
-					style.BorderWidth(hairline),
-					style.BorderColor(p.line),
-					style.Align(style.Center),
-				).Children(func() {
-					fileGlyph(att.Path, fsSmall)
-					ui.Text(att.Name).Style(style.FontSize(fsSmall), style.MaxLines(1), style.MaxWidth(180)).Tooltip(att.Path)
-					pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).OnClick(removeAtt)
-				})
+		items := make([]chatDraftAttachmentItem, len(cv.comp.atts))
+		for i, att := range cv.comp.atts {
+			items[i] = chatDraftAttachmentItem{
+				ID:      att.ID,
+				Path:    att.Path,
+				Name:    att.Name,
+				IsImage: att.IsImage,
+				Thumb:   att.Thumb,
 			}
+		}
+		m := locales.In(k.locale)
+		chatDraftImagesStrip(chatDraftImagesStripConfig{
+			Items: items,
+			Theme: k.theme,
+			Msg:   &m,
+			OnOpen: func(imgIdx int, _ chatDraftAttachmentItem) {
+				a.openChatDraftLightbox(termID, cv, imgIdx)
+			},
+			OnRemove: func(idx int, _ chatDraftAttachmentItem) {
+				if idx >= 0 && idx < len(cv.comp.atts) {
+					removed := cv.comp.atts[idx]
+					if !a.remoteHost() && removed.OwnedLocal && removed.Path != "" {
+						removeSafeLocalPasteTemp(removed.Path)
+					}
+					cv.comp.atts = slices.Delete(slices.Clone(cv.comp.atts), idx, idx+1)
+					cv.bumpComp()
+				}
+			},
 		})
 	})
 }
@@ -744,36 +686,34 @@ func (a *app) chatComposerFooterBar(c *ui.Context, termID string, cv *sessionCar
 					canWrite:    a.request().canWrite(),
 					hasInput:    strings.TrimSpace(txt) != "" || len(cv.comp.atts) > 0 || len(cv.comp.cites) > 0,
 					theme:       currentTheme(c),
-					locale:      c.Locale(),
+					locale:      clockLocale(c.Locale(), c.Region().Get().HourCycle),
 				}
 			}, func(k sendKey) {
-				m := L()
+				m := locales.In(k.locale)
 				submitLabel := m.ChatComposerSend()
 				if k.shouldQueue {
 					submitLabel = m.ChatComposerEnqueue()
 				}
-				if k.working {
-					stopTip := m.ChatComposerStop()
-					if k.stopping {
-						stopTip = m.ChatStopping()
-					}
-					stopBtn := chatStopCircle(m.ChatComposerStop(), stopTip, k.stopping, !k.canWrite || k.stopping)
-					stopBtn.Key("chat-stop-btn").OnClick(func() {
-						if k.canWrite && !k.stopping {
-							a.stopChatGeneration(termID, cv)
-						}
-					})
-					if k.hasInput {
-						enqBtn := chatSendCircle(submitLabel, submitLabel, !k.canWrite || k.sending)
-						enqBtn.Key("chat-send-btn").OnClick(func() {
-							a.submitChatComposer(termID, cv)
-						})
-					}
-					return
+				stopTip := m.ChatComposerStop()
+				if k.stopping {
+					stopTip = m.ChatStopping()
 				}
-				sendBtn := chatSendCircle(submitLabel, submitLabel, !k.canWrite || k.sending || !k.hasInput)
-				sendBtn.Key("chat-send-btn").OnClick(func() {
-					a.submitChatComposer(termID, cv)
+				chatCircleActionButtons(chatCircleActionButtonsConfig{
+					Working:     k.working,
+					Stopping:    k.stopping,
+					Sending:     k.sending,
+					CanWrite:    k.canWrite,
+					HasInput:    k.hasInput,
+					SubmitLabel: submitLabel,
+					StopLabel:   m.ChatComposerStop(),
+					StopTip:     stopTip,
+					Msg:         &m,
+					OnStop: func() {
+						a.stopChatGeneration(termID, cv)
+					},
+					OnSubmit: func() {
+						a.submitChatComposer(termID, cv)
+					},
 				})
 			})
 		})
@@ -1475,11 +1415,17 @@ func (a *app) sendChatComposer(termID string, cv *sessionCardView, stopFirst boo
 		return
 	}
 	sendText := formatChatQuotedText(cites, rawText)
-	// 进入新一轮提问时，立即让上一轮停靠在底部的 Todo 条平滑退场（该轮清单已归档到对应轮次尾注）。
+	// 进入新一轮提问时，立即让上一轮停靠在底部的 Todo 条与已结束后台任务完成胶囊平滑退场。
 	if cv.todoLastSig != 0 {
 		cv.stopTodoAutoHide()
 		cv.todoDismissedSig = cv.todoLastSig
 		cv.todoCollapsed = true
+		a.markCardViewDirty()
+	}
+	if cv.bgTasksAllDone && cv.bgTasksLastSig != 0 {
+		cv.stopBGTasksExpire()
+		cv.bgTasksDismissedSig = cv.bgTasksLastSig
+		cv.bgTasksCollapsed = true
 		a.markCardViewDirty()
 	}
 

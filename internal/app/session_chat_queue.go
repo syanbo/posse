@@ -19,7 +19,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -30,6 +29,7 @@ import (
 	"posse/internal/files"
 	"posse/internal/media"
 	"posse/internal/rpc"
+	"posse/locales"
 )
 
 const (
@@ -174,14 +174,7 @@ func setChatComposerTextAtEnd(cv *sessionCardView, next string) {
 		return
 	}
 	cv.comp.text = next
-	if in := cv.comp.inputEl; in != nil && in.Valid() {
-		in.ReplaceText(0, math.MaxInt, next)
-		end := utf8.RuneCountInString(next)
-		in.SetTextSelection(end, end)
-	}
-	if cv.comp.textSig != nil && cv.comp.textSig.Peek() != next {
-		cv.comp.textSig.Set(next)
-	}
+	setTextAreaTextAtEnd(cv.comp.inputEl, cv.comp.textSig, next, false)
 }
 
 // insertChatSnippet 将提示词片段填入活跃对话视图输入框并聚焦，保持留在对话视图不切回终端。
@@ -987,7 +980,7 @@ func (a *app) chatQueueTray(c *ui.Context, termID string, cv *sessionCardView) {
 			canWrite:  a.request().canWrite(),
 			rev:       rev,
 			theme:     currentTheme(c),
-			locale:    c.Locale(),
+			locale:    clockLocale(c.Locale(), c.Region().Get().HourCycle),
 		}
 		if !cv.usingChatStore() {
 			return k
@@ -1011,246 +1004,78 @@ func (a *app) chatQueueTray(c *ui.Context, termID string, cv *sessionCardView) {
 		if len(q.Items) == 0 {
 			return
 		}
-		t, p := curPalette()
-		m := L()
-		cardBg := p.wash
-		if t != nil && t.Dark {
-			cardBg = p.raised
+		m := locales.In(k.locale)
+		items := make([]chatQueueTrayItem, 0, len(q.Items))
+		for _, item := range q.Items {
+			var imgAtts []rpc.SessionChatQueueAttachment
+			for _, att := range item.Attachments {
+				if att.IsImage {
+					imgAtts = append(imgAtts, att)
+				}
+			}
+			thumbs := make([]chatQueueTrayThumb, len(imgAtts))
+			for ti, imgAtt := range imgAtts {
+				var bm *ui.Bitmap
+				if ti < chatQueueMaxVisibleThumbs {
+					bm = a.ensureChatQueueThumb(termID, cv, imgAtt)
+				}
+				thumbs[ti] = chatQueueTrayThumb{
+					Bitmap: bm,
+					Label:  m.ChatLightboxTitle(),
+				}
+			}
+			summary := oneLine(cmp.Or(item.Caption, item.RawText))
+			muted := false
+			if summary == "" {
+				muted = true
+				if len(imgAtts) > 0 {
+					summary = m.ChatQueueImageOnlyLabel(len(imgAtts))
+				} else if len(item.Attachments) > 0 {
+					summary = m.ChatQueueAttachmentsCount(len(item.Attachments))
+				} else {
+					summary = oneLine(item.Text)
+				}
+			}
+			items = append(items, chatQueueTrayItem{
+				ID:           item.ID,
+				Summary:      summary,
+				SummaryMuted: muted,
+				Thumbs:       thumbs,
+				Busy:         cv.isQueueBusy(item.ID),
+			})
 		}
 
-		a.transcriptColumn(func() {
-			tray := ui.Column().Key("chat-queue-tray").Style(
-				style.Width(style.Fill),
-				style.Radius(rCard),
-				style.Background(cardBg),
-				style.BorderWidth(hairline),
-				style.BorderColor(p.line),
-				style.Overflow(style.Clip),
-				style.NoShrink(true),
-			)
-			tray.Children(func() {
-				// 顶部折叠栏：左侧折叠/标题/计数/状态说明，右侧可选「继续发送」按钮
-				ui.Row().Key("chat-queue-header").Style(
-					style.Width(style.Fill),
-					style.Padding(6, 10),
-					style.Gap(8),
-					style.Align(style.Center),
-				).Children(func() {
-					toggle := ui.Row().Key("chat-queue-toggle").Style(
-						style.Grow(1),
-						style.Shrink(1),
-						style.MinWidth(0),
-						style.Gap(6),
-						style.Align(style.Center),
-					).Role(ui.RoleButton).Label(m.ChatQueueToggleCollapse())
-					toggle.Children(func() {
-						chev := iconDown
-						if k.collapsed {
-							chev = iconChevron
-						}
-						styledIcon(chev, fsSmall, p.faint)
-						smallText(m.ChatQueueTitle(), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-						ui.Row().Style(
-							style.Padding(0, 6),
-							style.Height(sz(18)),
-							style.Radius(full(sz(18))),
-							style.Background(p.fill),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.NoShrink(true),
-						).Children(func() {
-							ui.Text(strconv.Itoa(len(q.Items))).Style(
-								style.FontSize(fsSmall),
-								style.FontWeight(style.Weight(fwMedium)),
-								style.TextColor(style.Palette.TextMuted),
-								style.FontFeatures("tnum"),
-								style.SingleLine(true),
-							)
-						})
-
-						sub := m.ChatQueueSubtitleWorking()
-						subCol := p.faint
-						switch {
-						case q.Paused && q.PauseReason == "send_failed":
-							sub = m.ChatQueueSubtitleFailed()
-							if detail := oneLine(q.PauseError); detail != "" {
-								sub += " · " + detail
-							}
-							subCol = style.Palette.Danger
-						case q.Paused:
-							sub = m.ChatQueueSubtitlePaused()
-							subCol = p.honey
-						case k.waiting:
-							sub = m.ChatQueueSubtitleWaiting()
-						}
-						smallText(sub, subCol, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					})
-					pressable(toggle).OnClick(func() {
-						cv.queueCollapsed = !cv.queueCollapsed
-						cv.bumpQueue()
-					})
-
-					if q.Paused {
-						resumeBusy := cv.isQueueBusy("resume")
-						resumeBtn := ui.Row().Key("chat-queue-resume").Style(
-							style.Height(sz(22)),
-							style.Padding(0, 8),
-							style.Radius(full(sz(22))),
-							style.Background(style.Palette.Accent.Alpha(0.14)),
-							style.Hover(style.Background(style.Palette.Accent.Alpha(0.22))),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.NoShrink(true),
-							hoverColorTransition,
-						).Role(ui.RoleButton).Label(m.ChatQueueResume()).Disabled(!k.canWrite || resumeBusy).KeepFocus()
-						resumeBtn.Children(func() {
-							smallText(m.ChatQueueResume(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-						})
-						pressable(resumeBtn).OnClick(func() {
-							if k.canWrite && !resumeBusy {
-								a.resumeChatQueue(termID, cv)
-							}
-						})
-					}
-				})
-
-				if k.collapsed {
-					return
-				}
-
-				hline()
-				ui.ScrollView().Style(
-					style.Width(style.Fill),
-					style.MaxHeight(sz(chatQueueTrayMaxH)),
-				).Children(func() {
-					ui.Column().Style(style.Width(style.Fill), style.Padding(4, 6), style.Gap(2)).Children(func() {
-						thumbSz := sz(24)
-						for rowIdx, item := range q.Items {
-							it := item
-							pos := rowIdx + 1
-							busy := cv.isQueueBusy(it.ID)
-							var imgAtts []rpc.SessionChatQueueAttachment
-							for _, att := range it.Attachments {
-								if att.IsImage {
-									imgAtts = append(imgAtts, att)
-								}
-							}
-							row := ui.Row().Key("chat-queue-row-"+it.ID).Style(
-								style.Width(style.Fill),
-								style.Padding(4, 6),
-								style.Gap(8),
-								style.Radius(rRow),
-								style.Align(style.Center),
-								style.Hover(style.Background(p.wash)),
-								hoverColorTransition,
-							)
-							row.Children(func() {
-								// 行内迷你缩略图（最多 3 张 + "+N" 徽章），零悬停弹层，点击直开大图预览。
-								if len(imgAtts) > 0 {
-									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-										shown := min(len(imgAtts), chatQueueMaxVisibleThumbs)
-										for ti := range shown {
-											imgIdx := ti
-											imgAtt := imgAtts[ti]
-											bm := a.ensureChatQueueThumb(termID, cv, imgAtt)
-											tile := ui.Box().Key("chat-queue-thumb-"+it.ID+"-"+strconv.Itoa(ti)).Style(
-												style.Width(thumbSz),
-												style.Height(thumbSz),
-												style.Radius(rSmall),
-												style.Background(p.code),
-												style.BorderWidth(hairline),
-												style.BorderColor(p.line),
-												style.Overflow(style.Clip),
-												style.Align(style.Center),
-												style.Justify(style.Center),
-												style.NoShrink(true),
-											).Role(ui.RoleButton).Label(m.ChatLightboxTitle()).KeepFocus()
-											tile.Children(func() {
-												if bm != nil {
-													ui.Image(bm).Fit(ui.Cover).Style(style.Width(thumbSz), style.Height(thumbSz))
-												} else {
-													styledIcon(iconImage, fsSmall, p.faint)
-												}
-											})
-											pressable(tile).OnClick(func() {
-												a.openChatQueueLightbox(termID, cv, it.ID, pos, imgIdx)
-											})
-										}
-										if extra := len(imgAtts) - shown; extra > 0 {
-											more := ui.Row().Key("chat-queue-more-"+it.ID).Style(
-												style.MinWidth(thumbSz),
-												style.Height(thumbSz),
-												style.Padding(0, 4),
-												style.Radius(rSmall),
-												style.Background(p.fill),
-												style.BorderWidth(hairline),
-												style.BorderColor(p.line),
-												style.Hover(style.Background(p.fillHi)),
-												style.Align(style.Center),
-												style.Justify(style.Center),
-												style.NoShrink(true),
-												hoverColorTransition,
-											).Role(ui.RoleButton).Label(fmt.Sprintf("+%d", extra)).KeepFocus()
-											more.Children(func() {
-												ui.Text(fmt.Sprintf("+%d", extra)).Style(
-													style.FontSize(fsSmall),
-													style.FontWeight(style.Weight(fwMedium)),
-													style.TextColor(style.Palette.TextMuted),
-													style.FontFeatures("tnum"),
-													style.SingleLine(true),
-												)
-											})
-											pressable(more).OnClick(func() {
-												a.openChatQueueLightbox(termID, cv, it.ID, pos, shown)
-											})
-										}
-									})
-								}
-
-								// 单行摘要正文（纯图或纯文件回退为清晰计数说明）
-								summary := oneLine(cmp.Or(it.Caption, it.RawText))
-								summaryCol := style.Palette.Text
-								if summary == "" {
-									summaryCol = style.Palette.TextMuted
-									if len(imgAtts) > 0 {
-										summary = m.ChatQueueImageOnlyLabel(len(imgAtts))
-									} else if len(it.Attachments) > 0 {
-										summary = m.ChatQueueAttachmentsCount(len(it.Attachments))
-									} else {
-										summary = oneLine(it.Text)
-									}
-								}
-								smallText(summary, summaryCol, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-
-								// 右侧三个紧凑操作钮：→ 立即发送 / ✎ 移回编辑 / 🗑 删除
-								ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-									sendBtn := chatActionIconButton(iconArrowRight, m.ChatQueueSendNow(), p.faint).
-										Key("chat-queue-send-" + it.ID).Disabled(!k.canWrite || busy).KeepFocus()
-									sendBtn.OnClick(func() {
-										if k.canWrite && !busy {
-											a.sendChatQueueItemNow(termID, cv, it.ID)
-										}
-									})
-									editBtn := chatActionIconButton(iconPencil, m.ChatQueueEditRecall(), p.faint).
-										Key("chat-queue-edit-" + it.ID).Disabled(!k.canWrite || busy).KeepFocus()
-									editBtn.OnClick(func() {
-										if k.canWrite && !busy {
-											a.recallChatQueueItem(termID, cv, it.ID)
-										}
-									})
-									rmBtn := chatActionIconButton(iconTrash, m.ChatQueueRemove(), p.faint).
-										Key("chat-queue-rm-" + it.ID).Disabled(!k.canWrite || busy).KeepFocus()
-									rmBtn.OnClick(func() {
-										if k.canWrite && !busy {
-											a.removeChatQueueItem(termID, cv, it.ID)
-										}
-									})
-								})
-							})
-						}
-					})
-				})
-			})
+		chatQueueTrayView(chatQueueTrayConfig{
+			Items:       items,
+			Paused:      q.Paused,
+			PauseReason: q.PauseReason,
+			PauseError:  q.PauseError,
+			Waiting:     k.waiting,
+			Collapsed:   k.collapsed,
+			CanWrite:    k.canWrite,
+			ResumeBusy:  cv.isQueueBusy("resume"),
+			MaxWidth:    a.transcriptWidth(),
+			Theme:       k.theme,
+			Msg:         &m,
+			OnToggleCollapse: func() {
+				cv.queueCollapsed = !cv.queueCollapsed
+				cv.bumpQueue()
+			},
+			OnResume: func() {
+				a.resumeChatQueue(termID, cv)
+			},
+			OnOpenThumb: func(itemID string, pos, imgIdx int) {
+				a.openChatQueueLightbox(termID, cv, itemID, pos, imgIdx)
+			},
+			OnSendNow: func(itemID string) {
+				a.sendChatQueueItemNow(termID, cv, itemID)
+			},
+			OnEdit: func(itemID string) {
+				a.recallChatQueueItem(termID, cv, itemID)
+			},
+			OnRemove: func(itemID string) {
+				a.removeChatQueueItem(termID, cv, itemID)
+			},
 		})
 	})
 }
@@ -1660,31 +1485,20 @@ func (a *app) chatImageLightbox(c *ui.Context, termID string, cv *sessionCardVie
 		}
 	})
 
-	ui.DialogBase(cv.lightbox.openSig, func(backdrop, panel ui.Element) {
-		m := L()
-		ui.Shortcut(0, ui.KeyLeft, func() {
-			a.stepChatLightbox(termID, cv, -1)
-		})
-		ui.Shortcut(0, ui.KeyRight, func() {
-			a.stepChatLightbox(termID, cv, 1)
-		})
-
-		backdrop.Key("chat-lightbox-backdrop").Style(
-			style.Align(style.Center),
-			style.Justify(style.Center),
-			style.Background(style.RGBA(0, 0, 0, 0.56)),
-			style.Padding(24),
-		)
-		panel.Key("chat-lightbox-panel").Label(m.ChatLightboxTitle()).Style(
-			style.Radius(rCard),
-			style.Overflow(style.Clip),
-			style.BorderWidth(hairline),
-			style.BorderColor(func() style.Color { return colors(currentTheme(c)).line }),
-			style.Background(func() style.Color { return colors(currentTheme(c)).band }),
-		)
-		elevFloat(panel)
-
-		panel.Children(func() {
+	chatMediaOverlayShell(chatMediaOverlayShellConfig{
+		OpenSig:     cv.lightbox.openSig,
+		BackdropKey: "chat-lightbox-backdrop",
+		PanelKey:    "chat-lightbox-panel",
+		PanelLabel:  locales.In(c.Locale()).ChatLightboxTitle(),
+		Shortcuts: func() {
+			ui.Shortcut(0, ui.KeyLeft, func() {
+				a.stepChatLightbox(termID, cv, -1)
+			})
+			ui.Shortcut(0, ui.KeyRight, func() {
+				a.stepChatLightbox(termID, cv, 1)
+			})
+		},
+		Body: func() {
 			type lbKey struct {
 				rev      uint64
 				cardRev  uint64
@@ -1704,7 +1518,7 @@ func (a *app) chatImageLightbox(c *ui.Context, termID string, cv *sessionCardVie
 					compRev:  cv.compSig.Get(),
 					canWrite: a.request().canWrite(),
 					theme:    currentTheme(c),
-					locale:   c.Locale(),
+					locale:   clockLocale(c.Locale(), c.Region().Get().HourCycle),
 					winW:     int(math.Round(float64(winSz.Width))),
 					winH:     int(math.Round(float64(winSz.Height))),
 				}
@@ -1722,12 +1536,8 @@ func (a *app) chatImageLightbox(c *ui.Context, termID string, cv *sessionCardVie
 					queuePos = pos
 				}
 				cur := imgs[idx]
-				_, pal := curPalette()
-				msg := L()
-				winW := max(float32(k.winW), 320)
-				winH := max(float32(k.winH), 240)
-				stageW := max(float32(math.Round(float64(winW*0.92))), 320)
-				stageH := max(float32(math.Round(float64(winH*0.90))), 260)
+				pal := colors(k.theme)
+				msg := locales.In(k.locale)
 
 				var displayBM *ui.Bitmap
 				var displayInfo imageInfo
@@ -1738,261 +1548,196 @@ func (a *app) chatImageLightbox(c *ui.Context, termID string, cv *sessionCardVie
 					displayBM = cur.Thumb
 				}
 				doc := cv.lightbox.syncMediaDoc(cur.Path, displayBM, displayInfo)
+
+				var zoomCtrl *chatMediaZoomControls
 				if doc != nil {
-					ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { doc.zoomStep(true); cv.bumpLightbox() })
-					ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { doc.zoomStep(false); cv.bumpLightbox() })
-					ui.Shortcut(ui.Cmd, ui.Key0, func() { doc.setZoom(0, 0, 0); cv.bumpLightbox() })
+					pct := 100
+					if z := doc.curZoom(); z > 0 {
+						pct = max(int(math.Round(float64(z*100))), 1)
+					}
+					zoomCtrl = &chatMediaZoomControls{
+						Percent:      pct,
+						ZoomOutKey:   "chat-lb-zoom-out",
+						ZoomInKey:    "chat-lb-zoom-in",
+						ZoomResetKey: "chat-lb-zoom-reset",
+						OnZoomOut:    func() { doc.zoomStep(false); cv.bumpLightbox() },
+						OnZoomIn:     func() { doc.zoomStep(true); cv.bumpLightbox() },
+						OnZoomReset:  func() { doc.setZoom(0, 0, 0); cv.bumpLightbox() },
+					}
+				}
+				var navCtrl *chatMediaOverlayNav
+				if len(imgs) > 1 {
+					navCtrl = &chatMediaOverlayNav{
+						PrevKey:   "chat-lightbox-prev",
+						NextKey:   "chat-lightbox-next",
+						PrevLabel: msg.ChatLightboxPrev(),
+						NextLabel: msg.ChatLightboxNext(),
+						OnPrev:    func() { a.stepChatLightbox(termID, cv, -1) },
+						OnNext:    func() { a.stepChatLightbox(termID, cv, 1) },
+					}
 				}
 
-				ui.Box().Key("chat-lightbox-stage").Style(
-					style.Width(stageW),
-					style.Height(stageH),
-					style.Background(pal.band),
-					style.Overflow(style.Clip),
-				).Children(func() {
-					switch {
-					case doc != nil && displayBM != nil:
-						a.mediaCanvasViewWith(doc, "chat-lb-canvas:"+cur.Path, doc.imgInfo.alpha, cv.bumpLightbox, func(pt *ui.Painter, dst ui.Rect, _ bool) {
-							pt.ImageRegion(doc.img, ui.Rect{}, dst, ui.ImageOptions{})
-						})
-					case cv.lightbox.fullPath == cur.Path && cv.lightbox.fullErr != "":
-						ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-							smallText(cv.lightbox.fullErr, style.Palette.TextMuted)
-						})
-					default:
-						ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-								hexSpinner(fsSmall, style.Palette.Accent, msg.ChatLightboxLoading())
-								smallText(msg.ChatLightboxLoading(), style.Palette.TextMuted)
-							})
-						})
-					}
+				sourceText := msg.ChatLightboxDraftSource()
+				if cv.lightbox.source == chatLightboxQueue {
+					sourceText = msg.ChatLightboxQueueSource(max(queuePos, 1))
+				}
+				meta := ""
+				if displayInfo.w > 0 && displayInfo.h > 0 {
+					meta = imageMetaText(displayInfo)
+				}
 
-					// 右上角极简缩放与关闭浮条
-					ui.Row().Key("chat-lightbox-header").Style(
-						style.Position(style.Absolute),
-						style.Top(12),
-						style.Right(12),
-						style.Padding(4, 6),
-						style.Gap(2),
-						style.Radius(rControl),
-						style.Align(style.Center),
-						style.Background(pal.card),
-						style.BorderWidth(hairline),
-						style.BorderColor(pal.line),
-					).Children(func() {
-						if doc != nil {
-							pressable(iconButtonSized(iconZoomOut, msg.ImagesZoomOut(), compactBox(), smallIcon())).Key("chat-lb-zoom-out").OnClick(func() {
-								doc.zoomStep(false)
-								cv.bumpLightbox()
+				chatMediaOverlayChrome(chatMediaOverlayChromeConfig{
+					StageKey:  "chat-lightbox-stage",
+					HeaderKey: "chat-lightbox-header",
+					FooterKey: "chat-lightbox-footer",
+					CloseKey:  "chat-lightbox-close",
+					WinW:      k.winW,
+					WinH:      k.winH,
+					Theme:     k.theme,
+					Msg:       &msg,
+					Zoom:      zoomCtrl,
+					Nav:       navCtrl,
+					OnClose:   func() { cv.closeLightbox() },
+					Canvas: func(_, _ float32) {
+						switch {
+						case doc != nil && displayBM != nil:
+							a.mediaCanvasViewWith(doc, "chat-lb-canvas:"+cur.Path, doc.imgInfo.alpha, cv.bumpLightbox, func(pt *ui.Painter, dst ui.Rect, _ bool) {
+								pt.ImageRegion(doc.img, ui.Rect{}, dst, ui.ImageOptions{})
 							})
-							pct := 100
-							if z := doc.curZoom(); z > 0 {
-								pct = max(int(math.Round(float64(z*100))), 1)
-							}
-							ui.Text(fmt.Sprintf("%d%%", pct)).Style(
-								style.MinWidth(42),
-								style.TextAlign(style.Center),
-								style.FontSize(fsSmall),
-								style.FontFeatures("tnum"),
-								style.TextColor(style.Palette.TextMuted),
-							)
-							pressable(iconButtonSized(iconZoomIn, msg.ImagesZoomIn(), compactBox(), smallIcon())).Key("chat-lb-zoom-in").OnClick(func() {
-								doc.zoomStep(true)
-								cv.bumpLightbox()
+						case cv.lightbox.fullPath == cur.Path && cv.lightbox.fullErr != "":
+							ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+								smallText(cv.lightbox.fullErr, style.Palette.TextMuted)
 							})
-							pressable(iconButtonSized(iconRefresh, msg.ImagesZoomReset(), compactBox(), smallIcon())).Key("chat-lb-zoom-reset").OnClick(func() {
-								doc.setZoom(0, 0, 0)
-								cv.bumpLightbox()
-							})
-							ui.Box().Style(style.Width(hairline), style.Height(14), style.Margin(0, 3), style.Background(pal.line))
-						}
-						pressable(iconButtonSized(iconClose, msg.CommonClose(), compactBox(), smallIcon())).
-							Key("chat-lightbox-close").OnClick(func() {
-							cv.closeLightbox()
-						})
-					})
-
-					// 左右翻页浮钮
-					if len(imgs) > 1 {
-						navBtn := func(key string, ic *ui.SVG, label string, leftSide bool, onClick func()) {
-							szBtn := sz(34)
-							btn := ui.Row().Key(key).Style(
-								style.Position(style.Absolute),
-								style.Top((stageH-szBtn)/2),
-								style.Width(szBtn),
-								style.Height(szBtn),
-								style.Radius(full(szBtn)),
-								style.Background(pal.card.Alpha(0.92)),
-								style.BorderWidth(hairline),
-								style.BorderColor(pal.line),
-								style.Hover(style.Background(pal.fillHi)),
-								style.Align(style.Center),
-								style.Justify(style.Center),
-								hoverColorTransition,
-							).Role(ui.RoleButton).Label(label).Tooltip(label)
-							if leftSide {
-								btn.Style(style.Left(14))
-							} else {
-								btn.Style(style.Right(14))
-							}
-							btn.Children(func() {
-								styledIcon(ic, smallIcon(), style.Palette.Text)
-							})
-							pressable(btn).OnClick(onClick)
-						}
-						navBtn("chat-lightbox-prev", iconChevronLeft, msg.ChatLightboxPrev(), true, func() {
-							a.stepChatLightbox(termID, cv, -1)
-						})
-						navBtn("chat-lightbox-next", iconChevron, msg.ChatLightboxNext(), false, func() {
-							a.stepChatLightbox(termID, cv, 1)
-						})
-					}
-
-					// 底部三栏对称浮坞（1fr auto 1fr）：中间缩略图条严格钉死水平中轴，切换图片零抖动。
-					sourceText := msg.ChatLightboxDraftSource()
-					if cv.lightbox.source == chatLightboxQueue {
-						sourceText = msg.ChatLightboxQueueSource(max(queuePos, 1))
-					}
-					meta := ""
-					if displayInfo.w > 0 && displayInfo.h > 0 {
-						meta = imageMetaText(displayInfo)
-					}
-					ui.Box().Key("chat-lightbox-footer").Style(
-						style.Position(style.Absolute),
-						style.Bottom(14),
-						style.Left(16),
-						style.Right(16),
-						style.Columns(style.Tracks(style.Fr(1), style.FitContent(), style.Fr(1))),
-						style.Gap(12),
-						style.Align(style.Center),
-					).Children(func() {
-						// 左栏：来源 + 页码 + 文件名（超出省略）+ 像素/格式/体积
-						ui.Row().Style(style.MinWidth(0), style.Justify(style.Start), style.Align(style.Center)).Children(func() {
-							ui.Row().Style(
-								style.MaxWidth(style.Percent(100)),
-								style.MinWidth(0),
-								style.Padding(5, 10),
-								style.Gap(8),
-								style.Radius(999),
-								style.Align(style.Center),
-								style.Background(pal.card),
-								style.BorderWidth(hairline),
-								style.BorderColor(pal.line),
-							).Children(func() {
-								smallText(sourceText, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-								if len(imgs) > 1 {
-									smallText(fmt.Sprintf("%d / %d", idx+1, len(imgs)), pal.faint, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
-								}
-								smallText(cur.Name, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-								if meta != "" {
-									smallText(meta, pal.faint, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
-								}
-							})
-						})
-
-						// 中栏：缩略图条（严格居中）
-						ui.Row().Style(style.Justify(style.Center), style.Align(style.Center)).Children(func() {
-							if len(imgs) > 1 {
-								stripSz := sz(32)
-								ui.Row().Key("chat-lightbox-strip").Style(
-									style.Padding(4, 6),
-									style.Gap(6),
-									style.Radius(999),
-									style.Align(style.Center),
-									style.Background(pal.card),
-									style.BorderWidth(hairline),
-									style.BorderColor(pal.line),
-								).Children(func() {
-									for si, item := range imgs {
-										sIdx := si
-										entry := item
-										bm := entry.Thumb
-										if bm == nil && cv.lightbox.source == chatLightboxQueue {
-											bm = a.ensureChatQueueThumb(termID, cv, rpc.SessionChatQueueAttachment{
-												Path:     entry.Path,
-												Name:     entry.Name,
-												IsImage:  true,
-												OnTarget: entry.OnTarget,
-											})
-										}
-										bCol := pal.line
-										bw := float32(hairline)
-										if sIdx == idx {
-											bCol = style.Palette.Accent
-											bw = 1.5
-										}
-										tile := ui.Box().Key("chat-lightbox-thumb-"+strconv.Itoa(sIdx)).Style(
-											style.Width(stripSz),
-											style.Height(stripSz),
-											style.Radius(rSmall),
-											style.Background(pal.code),
-											style.BorderWidth(bw),
-											style.BorderColor(bCol),
-											style.Overflow(style.Clip),
-											style.Align(style.Center),
-											style.Justify(style.Center),
-											style.NoShrink(true),
-										).Role(ui.RoleButton).Label(fmt.Sprintf("#%d %s", sIdx+1, entry.Name))
-										tile.Children(func() {
-											if bm != nil {
-												ui.Image(bm).Fit(ui.Cover).Style(style.Width(stripSz), style.Height(stripSz))
-											} else {
-												styledIcon(iconImage, fsSmall, pal.faint)
-											}
-										})
-										pressable(tile).OnClick(func() {
-											a.selectChatLightboxIndex(termID, cv, sIdx)
-										})
-									}
+						default:
+							ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+									hexSpinner(fsSmall, style.Palette.Accent, msg.ChatLightboxLoading())
+									smallText(msg.ChatLightboxLoading(), style.Palette.TextMuted)
 								})
+							})
+						}
+					},
+					FooterDockLeft: func() {
+						ui.Row().Style(
+							style.MaxWidth(style.Percent(100)),
+							style.MinWidth(0),
+							style.Padding(4, 12),
+							style.Gap(8),
+							style.Radius(rPill),
+							style.Align(style.Center),
+							style.Background(pal.card),
+							style.BorderWidth(hairline),
+							style.BorderColor(pal.line),
+						).Children(func() {
+							smallText(sourceText, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+							if len(imgs) > 1 {
+								smallText(fmt.Sprintf("%d / %d", idx+1, len(imgs)), pal.faint, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
+							}
+							smallText(cur.Name, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+							if meta != "" {
+								smallText(meta, pal.faint, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
 							}
 						})
-
-						// 右栏：新标签打开 + 移除附件
-						ui.Row().Style(style.MinWidth(0), style.Justify(style.End), style.Align(style.Center)).Children(func() {
-							ui.Row().Style(
-								style.Padding(4, 6),
-								style.Gap(6),
-								style.Radius(999),
-								style.Align(style.Center),
-								style.Background(pal.card),
-								style.BorderWidth(hairline),
-								style.BorderColor(pal.line),
-							).Children(func() {
-								if a.canOpenChatLightboxInTab(termID, cur) {
-									pressable(compactButton(msg.ChatLightboxOpenInTab())).
-										Key("chat-lightbox-open-tab").OnClick(func() {
-										a.openChatLightboxInTab(termID, cv, cur)
+					},
+					FooterDockCenter: func() {
+						if len(imgs) <= 1 {
+							return
+						}
+						stripSz := sz(32)
+						ui.Row().Key("chat-lightbox-strip").Style(
+							style.Padding(4, 6),
+							style.Gap(6),
+							style.Radius(rPill),
+							style.Align(style.Center),
+							style.Background(pal.card),
+							style.BorderWidth(hairline),
+							style.BorderColor(pal.line),
+						).Children(func() {
+							for si, item := range imgs {
+								sIdx := si
+								entry := item
+								bm := entry.Thumb
+								if bm == nil && cv.lightbox.source == chatLightboxQueue {
+									bm = a.ensureChatQueueThumb(termID, cv, rpc.SessionChatQueueAttachment{
+										Path:     entry.Path,
+										Name:     entry.Name,
+										IsImage:  true,
+										OnTarget: entry.OnTarget,
 									})
 								}
-								rmBusy := cv.lightbox.source == chatLightboxQueue && cv.isQueueBusy(cv.lightbox.itemID)
-								rmBtn := ui.Row().Key("chat-lightbox-remove").Style(
-									style.Height(sz(24)),
-									style.Padding(0, 10),
-									style.Radius(999),
-									style.Background(style.Palette.Danger.Alpha(0.12)),
-									style.BorderWidth(hairline),
-									style.BorderColor(style.Palette.Danger.Alpha(0.30)),
-									style.Hover(style.Background(style.Palette.Danger.Alpha(0.20))),
+								bCol := pal.line
+								bw := float32(hairline)
+								if sIdx == idx {
+									bCol = style.Palette.Accent
+									bw = 1.5
+								}
+								tile := ui.Box().Key("chat-lightbox-thumb-"+strconv.Itoa(sIdx)).Style(
+									style.Width(stripSz),
+									style.Height(stripSz),
+									style.Radius(rSmall),
+									style.Background(pal.code),
+									style.BorderWidth(bw),
+									style.BorderColor(bCol),
+									style.Overflow(style.Clip),
 									style.Align(style.Center),
 									style.Justify(style.Center),
 									style.NoShrink(true),
-									hoverColorTransition,
-								).Role(ui.RoleButton).Label(msg.ChatLightboxRemoveImage()).Disabled(!k.canWrite || rmBusy)
-								rmBtn.Children(func() {
-									smallText(msg.ChatLightboxRemoveImage(), style.Palette.Danger, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-								})
-								pressable(rmBtn).OnClick(func() {
-									if k.canWrite && !rmBusy {
-										a.removeChatLightboxCurrentImage(termID, cv, cur)
+								).Role(ui.RoleButton).Label(fmt.Sprintf("#%d %s", sIdx+1, entry.Name))
+								tile.Children(func() {
+									if bm != nil {
+										ui.Image(bm).Fit(ui.Cover).Style(style.Width(stripSz), style.Height(stripSz))
+									} else {
+										styledIcon(iconImage, fsSmall, pal.faint)
 									}
 								})
+								pressable(tile).OnClick(func() {
+									a.selectChatLightboxIndex(termID, cv, sIdx)
+								})
+							}
+						})
+					},
+					FooterDockRight: func() {
+						ui.Row().Style(
+							style.Padding(4, 6),
+							style.Gap(6),
+							style.Radius(rPill),
+							style.Align(style.Center),
+							style.Background(pal.card),
+							style.BorderWidth(hairline),
+							style.BorderColor(pal.line),
+						).Children(func() {
+							if a.canOpenChatLightboxInTab(termID, cur) {
+								pressable(compactButton(msg.ChatLightboxOpenInTab())).
+									Key("chat-lightbox-open-tab").OnClick(func() {
+									a.openChatLightboxInTab(termID, cv, cur)
+								})
+							}
+							rmBusy := cv.lightbox.source == chatLightboxQueue && cv.isQueueBusy(cv.lightbox.itemID)
+							rmBtn := ui.Row().Key("chat-lightbox-remove").Style(
+								style.Height(sz(24)),
+								style.Padding(0, 12),
+								style.Radius(rPill),
+								style.Background(chatDangerPillBg),
+								style.BorderWidth(hairline),
+								style.BorderColor(chatDangerPillBorder),
+								style.Hover(style.Background(chatDangerPillHoverBg)),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.NoShrink(true),
+								hoverColorTransition,
+							).Role(ui.RoleButton).Label(msg.ChatLightboxRemoveImage()).Disabled(!k.canWrite || rmBusy)
+							rmBtn.Children(func() {
+								smallText(msg.ChatLightboxRemoveImage(), style.Palette.Danger, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+							})
+							pressable(rmBtn).OnClick(func() {
+								if k.canWrite && !rmBusy {
+									a.removeChatLightboxCurrentImage(termID, cv, cur)
+								}
 							})
 						})
-					})
+					},
 				})
 			})
-		})
+		},
 	})
 }

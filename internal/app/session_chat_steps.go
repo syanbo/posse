@@ -1609,6 +1609,7 @@ func (a *app) renderChatStepReasoning(termID string, cv *sessionCardView, item c
 					thinRule:     true,
 					fileLink:     a.chatMarkdownFileLinkFor(termID, cv),
 					codeFileLink: a.chatMarkdownCodeFileLinkFor(termID, cv),
+					taskLink:     a.chatMarkdownTaskLinkFor(termID, cv),
 					pathIsDir:    a.chatMarkdownPathIsDirFor(termID, cv),
 					webLink:      a.chatMarkdownWebLinkFor(termID, cv),
 					imgs:         a.chatImagesFor(termID, cv),

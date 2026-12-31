@@ -116,6 +116,8 @@ type sessionCardView struct {
 	bgTasksCollapsed    bool
 	bgTasksLastSig      uint64
 	bgTasksDismissedSig uint64
+	bgTasksExpireSig    uint64
+	bgTasksExpireStop   func()
 	queueCollapsed      bool
 	queueBusy           map[string]bool
 	queueRevSig         *ui.Signal[uint64]
@@ -2301,6 +2303,7 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 							thinRule:     true,
 							fileLink:     a.chatMarkdownFileLinkFor(termID, cv),
 							codeFileLink: a.chatMarkdownCodeFileLinkFor(termID, cv),
+							taskLink:     a.chatMarkdownTaskLinkFor(termID, cv),
 							pathIsDir:    a.chatMarkdownPathIsDirFor(termID, cv),
 							webLink:      a.chatMarkdownWebLinkFor(termID, cv),
 							imgs:         a.chatImagesFor(termID, cv),

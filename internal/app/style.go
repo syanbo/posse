@@ -526,11 +526,13 @@ func deviceScrollMaxHeight() float32 { return 360 }
 
 // 圆角按角色分五档，嵌套时外圆角 = 内圆角 + 内边距（规则见 docs/design.md）。
 const (
-	rSmall    = 4  // 小标签、小芯片、勾选框、小按钮
-	rRow      = 6  // 列表行、菜单行，放在内边距 6 的容器里的行
-	rControl  = 8  // 按钮、输入框、文件标签、侧栏行、面板里的内嵌块
-	rCard     = 12 // 卡片、浮层、磁贴、代码块
-	rComposer = 16 // 发送输入区
+	rMicro    = 2   // 极小装饰方块（如停止按钮内核）
+	rSmall    = 4   // 小标签、小芯片、勾选框、小按钮
+	rRow      = 6   // 列表行、菜单行，放在内边距 6 的容器里的行
+	rControl  = 8   // 按钮、输入框、文件标签、侧栏行、面板里的内嵌块
+	rCard     = 12  // 卡片、浮层、磁贴、代码块
+	rPill     = 999 // 胶囊形悬浮条与按钮全圆角
+	rComposer = 16  // 发送输入区
 )
 
 // full 是高（或宽）为 h 的圆点、胶囊、圆形按钮的圆角。
@@ -1832,13 +1834,31 @@ func chatStopCircle(label, tip string, stopping, disabled bool) ui.Element {
 			ui.Box().Style(
 				style.Width(sq),
 				style.Height(sq),
-				style.Radius(2),
+				style.Radius(rMicro),
 				style.Background(danger),
 				style.NoShrink(true),
 			)
 		}
 	})
 	return pressable(btn)
+}
+
+// 对话共享原语的语义色与透明度变体统一收口在 style.go，避免各视图散落色值字面量。
+var (
+	chatOverlayBackdrop   = style.RGBA(0, 0, 0, 0.56)
+	chatAccentPillBg      = style.Palette.Accent.Alpha(0.14)
+	chatAccentPillHoverBg = style.Palette.Accent.Alpha(0.22)
+	chatDangerPillBg      = style.Palette.Danger.Alpha(0.12)
+	chatDangerPillBorder  = style.Palette.Danger.Alpha(0.30)
+	chatDangerPillHoverBg = style.Palette.Danger.Alpha(0.20)
+)
+
+func chatTranslucentCard(p palette) style.Color { return p.card.Alpha(0.92) }
+
+func chatTaskEndedDotColor(p palette) style.Color { return p.sage.Alpha(0.65) }
+
+func chatTimelineHighlightColor(c style.Color, alpha float32) style.Color {
+	return c.Alpha(max(alpha, 0.45))
 }
 
 // chatActionIconButton 是轮次尾注与用户气泡悬停操作栏使用的极简圆形图标按钮。
