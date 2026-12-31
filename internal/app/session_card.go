@@ -91,6 +91,7 @@ type sessionCardView struct {
 	unreadAway           int
 	unreadAwaySig        *ui.Signal[int]
 	activeTurnSig        *ui.Signal[string]
+	visibleTurnsSig      *ui.Signal[chatVisibleTurnRange]
 	fadeInPending        bool
 	paneEl               ui.Element
 
@@ -311,6 +312,7 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 			atEndSig:        ui.NewSignal(true),
 			unreadAwaySig:   ui.NewSignal(0),
 			activeTurnSig:   ui.NewSignal(""),
+			visibleTurnsSig: ui.NewSignal(chatVisibleTurnRange{}),
 			findOpenSig:     ui.NewSignal(false),
 			findFocusSig:    ui.NewSignal(uint64(1)),
 			findSig:         ui.NewSignal(uint64(1)),
@@ -335,6 +337,9 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 	}
 	if cv.activeTurnSig == nil {
 		cv.activeTurnSig = ui.NewSignal("")
+	}
+	if cv.visibleTurnsSig == nil {
+		cv.visibleTurnsSig = ui.NewSignal(chatVisibleTurnRange{})
 	}
 	if cv.findOpenSig == nil {
 		cv.findOpenSig = ui.NewSignal(cv.findOpen)
@@ -408,6 +413,9 @@ func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
 					}
 					if cv.activeTurnSig != nil {
 						cv.activeTurnSig.Set("")
+					}
+					if cv.visibleTurnsSig != nil {
+						cv.visibleTurnsSig.Set(chatVisibleTurnRange{})
 					}
 					cv.lastIncomingMsgs = st.IncomingMsgs
 					cv.findOpen = false
@@ -715,6 +723,9 @@ func (a *app) releaseCardViewData(termID string) {
 	}
 	if cv.activeTurnSig != nil {
 		cv.activeTurnSig.Set("")
+	}
+	if cv.visibleTurnsSig != nil {
+		cv.visibleTurnsSig.Set(chatVisibleTurnRange{})
 	}
 	cv.findOpen = false
 	cv.findAnimated = false
@@ -1489,45 +1500,13 @@ func (a *app) cardTranscriptList(c *ui.Context, termID string, cv *sessionCardVi
 		}
 	})
 
-	// 追踪当前视口所属轮次给右侧比例细线导轨高亮：贴底时直接高亮末轮，否则按视口顶行回溯。
+	// 追踪当前视口可见的轮次区间给右侧细线导轨高亮：静止态亮起视口内所有可见轮次。
 	updateActiveTurn := func() {
-		if cv.activeTurnSig == nil || len(lastRows) == 0 || !list.Valid() {
+		if len(lastRows) == 0 || !list.Valid() {
 			return
 		}
-		turnID := ""
-		if list.AtEnd() {
-			for i := len(lastRows) - 1; i >= 0; i-- {
-				if lastRows[i].kind == cardRowEntry && lastRows[i].role == "user" {
-					turnID = lastRows[i].msgID
-					break
-				}
-			}
-		} else {
-			first, _ := list.Visible()
-			if first < 0 {
-				first = 0
-			}
-			if first >= len(lastRows) {
-				first = len(lastRows) - 1
-			}
-			for i := first; i >= 0; i-- {
-				if lastRows[i].kind == cardRowEntry && lastRows[i].role == "user" {
-					turnID = lastRows[i].msgID
-					break
-				}
-			}
-			if turnID == "" {
-				for i := first + 1; i < len(lastRows); i++ {
-					if lastRows[i].kind == cardRowEntry && lastRows[i].role == "user" {
-						turnID = lastRows[i].msgID
-						break
-					}
-				}
-			}
-		}
-		if turnID != "" && cv.activeTurnSig.Peek() != turnID {
-			cv.activeTurnSig.Set(turnID)
-		}
+		first, last := list.Visible()
+		cv.syncVisibleTurns(lastRows, first, last, list.AtEnd())
 	}
 
 	// 注册在 ui.List 之后：同一帧内 bindItems 先把 lastRows 写入列表，再对齐前插锚点行、页内查找命中行或轮次导轨跳转目标。

@@ -149,6 +149,7 @@ func (d *historyDetail) ensureChatView(a *app, scroll *ui.ScrollState) *sessionC
 			copiedSig:       ui.NewSignal(""),
 			atEndSig:        ui.NewSignal(false),
 			activeTurnSig:   ui.NewSignal(""),
+			visibleTurnsSig: ui.NewSignal(chatVisibleTurnRange{}),
 			findOpenSig:     ui.NewSignal(d.savedChatFindOpen),
 			findFocusSig:    ui.NewSignal[uint64](0),
 			findSig:         ui.NewSignal[uint64](0),
@@ -741,34 +742,11 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 			})
 
 			updateActiveTurn := func() {
-				if cv.activeTurnSig == nil || len(lastRows) == 0 || !list.Valid() {
+				if len(lastRows) == 0 || !list.Valid() {
 					return
 				}
-				first, _ := list.Visible()
-				if first < 0 {
-					first = 0
-				}
-				if first >= len(lastRows) {
-					first = len(lastRows) - 1
-				}
-				turnID := ""
-				for i := first; i >= 0; i-- {
-					if lastRows[i].kind == cardRowEntry && lastRows[i].role == "user" {
-						turnID = lastRows[i].msgID
-						break
-					}
-				}
-				if turnID == "" {
-					for i := first + 1; i < len(lastRows); i++ {
-						if lastRows[i].kind == cardRowEntry && lastRows[i].role == "user" {
-							turnID = lastRows[i].msgID
-							break
-						}
-					}
-				}
-				if turnID != "" && cv.activeTurnSig.Peek() != turnID {
-					cv.activeTurnSig.Set(turnID)
-				}
+				first, last := list.Visible()
+				cv.syncVisibleTurns(lastRows, first, last, list.AtEnd())
 			}
 
 			scrollAnim := func() []ui.Animation {

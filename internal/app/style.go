@@ -1850,18 +1850,71 @@ func chatActionIconButton(ic *ui.SVG, label string, col style.Color) ui.Element 
 
 // chatStepRailPad / chatToolDetailIndent 是步骤时间线竖轨、展开详情与 M5 交互浮层的命名间距与尺寸常量。
 const (
-	chatStepRailMarginLeft   = 6
-	chatStepRailPadLeft      = 12
-	chatToolDetailPadLeft    = 24
-	chatDiffLineNumWidth     = 44
-	chatPermCmdFoldLines     = 12
-	chatTimelineTickHeight   = 2
-	chatTimelineRailTop      = 216
-	chatTimelineRailBottom   = 32
-	chatTimelinePreviewWidth = 248
-	chatTermPeekWidth        = 640
-	chatTermPeekMaxH         = 380
+	chatStepRailMarginLeft    = 6
+	chatStepRailPadLeft       = 12
+	chatToolDetailPadLeft     = 24
+	chatDiffLineNumWidth      = 44
+	chatPermCmdFoldLines      = 12
+	chatTimelineTickHeight    = 2
+	chatTimelineTickPitch     = 10
+	chatTimelineRailPadY      = 4
+	chatTimelineRailHitWidth  = 30
+	chatTimelinePreviewOffset = 8
+	chatTimelineRailTop       = 216
+	chatTimelineRailBottom    = 32
+	chatTimelinePreviewWidth  = 296
+	chatTermPeekWidth         = 640
+	chatTermPeekMaxH          = 380
 )
+
+// chatTimelineTickAlpha 返回右侧时间线导轨单根刻度线相对主文字色的不透明度：
+// 悬停导轨时仅当前刻度亮为主文字色（1.0），其余刻度统一压暗突出波峰；
+// 静止态时视口内可见的轮次区间亮为中灰，视口外轮次保持暗灰。
+func chatTimelineTickAlpha(dark, hovered, railHovered, inViewport bool) float32 {
+	if railHovered {
+		if hovered {
+			return 1
+		}
+		if !dark {
+			return 0.16
+		}
+		return 0.18
+	}
+	if inViewport {
+		if !dark {
+			return 0.50
+		}
+		return 0.55
+	}
+	if !dark {
+		return 0.16
+	}
+	return 0.18
+}
+
+// chatTimelineTickColorAlpha 按插值后的不透明度返回时间线刻度绘制色。
+func chatTimelineTickColorAlpha(alpha float32) style.Color {
+	if alpha >= 0.999 {
+		return style.Palette.Text
+	}
+	if alpha < 0 {
+		alpha = 0
+	}
+	return style.Palette.Text.Alpha(alpha)
+}
+
+// chatTimelineTickColor 返回右侧时间线导轨单根刻度线的配色。
+func chatTimelineTickColor(dark, hovered, railHovered, inViewport bool) style.Color {
+	return chatTimelineTickColorAlpha(chatTimelineTickAlpha(dark, hovered, railHovered, inViewport))
+}
+
+// chatTimelinePreviewSurface 应用时间线导轨悬停预览浮卡的沉静表面样式（圆角、柔和抬升底色与浮层投影）。
+func chatTimelinePreviewSurface(e ui.Element, animateEnter bool) ui.Element {
+	if animateEnter {
+		return floating(e)
+	}
+	return floatingStatic(e)
+}
 
 var chatCrossfadeFrames = []ui.Keyframe{{At: 0, Value: 0}, {At: 140 * time.Millisecond, Value: 1, Ease: ui.EaseOut}}
 

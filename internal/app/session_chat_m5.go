@@ -903,16 +903,3 @@ func (cv *sessionCardView) stepChatHistory(k ui.TextKey, dir int) bool {
 	k.Replace(0, utf8.RuneCountInString(txt), next)
 	return true
 }
-
-func clampChatTickWidth(weight float32, active bool) float32 {
-	if active {
-		return 24
-	}
-	if weight < 0 {
-		weight = 0
-	}
-	if weight > 1 {
-		weight = 1
-	}
-	return 10 + weight*12
-}

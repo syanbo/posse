@@ -695,20 +695,291 @@ func (a *app) schedulePermFeedbackClear(cv *sessionCardView) {
 	})
 }
 
-// --- 右侧无边框比例细线时间线导轨与悬停预览浮卡（避让右上角 sessionButtons 与右侧面板）
+// --- 右侧无边框波浪细线时间线导轨与悬停预览浮卡（避让右上角 sessionButtons 与右侧面板）
+
+type chatVisibleTurnRange struct {
+	firstID string
+	lastID  string
+}
+
+// computeChatVisibleTurnRange 根据列表当前可见半开区间 [first, last) 与贴底态，
+// 计算视口内可见的用户轮次闭区间 [firstID, lastID]，供右侧导轨静止态区间高亮。
+func computeChatVisibleTurnRange(rows []cardTranscriptRow, first, last int, atEnd bool) chatVisibleTurnRange {
+	n := len(rows)
+	if n == 0 {
+		return chatVisibleTurnRange{}
+	}
+	findUserBack := func(from int) string {
+		if from >= n {
+			from = n - 1
+		}
+		for i := from; i >= 0; i-- {
+			if rows[i].kind == cardRowEntry && rows[i].role == "user" && rows[i].msgID != "" {
+				return rows[i].msgID
+			}
+		}
+		return ""
+	}
+	findUserForward := func(from int) string {
+		if from < 0 {
+			from = 0
+		}
+		for i := from; i < n; i++ {
+			if rows[i].kind == cardRowEntry && rows[i].role == "user" && rows[i].msgID != "" {
+				return rows[i].msgID
+			}
+		}
+		return ""
+	}
+	// 首帧尚未完成布局时 list.Visible() 为 (0, 0)：按贴底态或首轮兜底。
+	if first == 0 && last == 0 {
+		if atEnd {
+			id := findUserBack(n - 1)
+			return chatVisibleTurnRange{firstID: id, lastID: id}
+		}
+		id := findUserForward(0)
+		return chatVisibleTurnRange{firstID: id, lastID: id}
+	}
+	if first < 0 {
+		first = 0
+	}
+	if first >= n {
+		first = n - 1
+	}
+	lastIdx := last - 1
+	if lastIdx < first {
+		lastIdx = first
+	}
+	if lastIdx >= n {
+		lastIdx = n - 1
+	}
+	firstID := findUserBack(first)
+	if firstID == "" {
+		firstID = findUserForward(first)
+	}
+	var lastID string
+	if atEnd {
+		lastID = findUserBack(n - 1)
+	} else {
+		lastID = findUserBack(lastIdx)
+	}
+	if lastID == "" {
+		lastID = firstID
+	}
+	if firstID == "" {
+		firstID = lastID
+	}
+	return chatVisibleTurnRange{firstID: firstID, lastID: lastID}
+}
+
+func (cv *sessionCardView) syncVisibleTurns(rows []cardTranscriptRow, first, last int, atEnd bool) {
+	if cv == nil || len(rows) == 0 {
+		return
+	}
+	r := computeChatVisibleTurnRange(rows, first, last, atEnd)
+	if r.firstID == "" && r.lastID == "" {
+		return
+	}
+	activeID := r.firstID
+	if atEnd && r.lastID != "" {
+		activeID = r.lastID
+	}
+	if cv.activeTurnSig != nil && activeID != "" && cv.activeTurnSig.Peek() != activeID {
+		cv.activeTurnSig.Set(activeID)
+	}
+	if cv.visibleTurnsSig != nil && cv.visibleTurnsSig.Peek() != r {
+		cv.visibleTurnsSig.Set(r)
+	}
+}
+
+// chatTimelineTickWidth 计算单根刻度线在静止或波浪悬停态下的目标宽度（pt）。
+// 静止态保留按轮次内容量比例变化的长短（6..14pt）；悬停时在焦点附近展开平滑波浪（28 -> 22 -> 17 -> 13..15pt），
+// 远离波峰的刻度继续保持各自默认比例长度。
+func chatTimelineTickWidth(idx, hoveredIdx int, weight float32) float32 {
+	if weight < 0 {
+		weight = 0
+	} else if weight > 1 {
+		weight = 1
+	}
+	base := 6 + weight*8
+	if hoveredIdx < 0 {
+		return base
+	}
+	switch absInt(idx - hoveredIdx) {
+	case 0:
+		return 28
+	case 1:
+		return 22
+	case 2:
+		return 17
+	case 3:
+		return 13 + weight*2
+	default:
+		return base
+	}
+}
+
+// chatTimelinePointerIndex 把指针在导轨容器内的局部 Y 坐标映射到对应的刻度下标。
+func chatTimelinePointerIndex(y float32, count int) int {
+	if count <= 0 {
+		return -1
+	}
+	idx := int((y - chatTimelineRailPadY) / chatTimelineTickPitch)
+	if idx < 0 {
+		return 0
+	}
+	if idx >= count {
+		return count - 1
+	}
+	return idx
+}
+
+type chatTimelineReplyKind uint8
+
+const (
+	chatReplyLineBody chatTimelineReplyKind = iota
+	chatReplyLineHeading
+	chatReplyLineBullet
+)
+
+type chatTimelineReplyLine struct {
+	Kind chatTimelineReplyKind
+	Text string
+}
 
 type chatTurnMarker struct {
-	Index        int
-	MsgID        string
-	Preview      string
-	ReplyPreview string
-	Weight       float32
-	AtUnixNano   int64
+	Index          int
+	MsgID          string
+	Preview        string
+	Title          string
+	ReplyPreview   string
+	ReplyLines     []chatTimelineReplyLine
+	ReplyTruncated bool
+	Weight         float32
+	AtUnixNano     int64
+}
+
+// stripInlineMarkdown 轻量剥离常见行内 Markdown 标记，避免预览浮卡出现裸星号或链接语法。
+func stripInlineMarkdown(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	// 将 [label](url) 折叠为 label。
+	for {
+		open := strings.IndexByte(s, '[')
+		if open < 0 {
+			break
+		}
+		mid := strings.Index(s[open+1:], "](")
+		if mid < 0 {
+			break
+		}
+		closeIdx := strings.IndexByte(s[open+1+mid+2:], ')')
+		if closeIdx < 0 {
+			break
+		}
+		label := s[open+1 : open+1+mid]
+		s = s[:open] + label + s[open+1+mid+2+closeIdx+1:]
+	}
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "__", "")
+	s = strings.ReplaceAll(s, "`", "")
+	return strings.TrimSpace(s)
+}
+
+func isMarkdownRuleLine(s string) bool {
+	if len(s) < 3 {
+		return false
+	}
+	ch := s[0]
+	if ch != '-' && ch != '*' && ch != '_' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != ch && s[i] != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+func extractChatReplyPreviewLines(raw string) ([]chatTimelineReplyLine, bool) {
+	const (
+		maxBlocks = 3
+		maxRunes  = 160
+	)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false
+	}
+	lines := strings.Split(raw, "\n")
+	var out []chatTimelineReplyLine
+	totalRunes := 0
+	truncated := false
+	inFence := false
+	for _, rawLine := range lines {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			continue
+		}
+		if trimmed == "" || isMarkdownRuleLine(trimmed) {
+			continue
+		}
+		if len(out) >= maxBlocks || totalRunes >= maxRunes {
+			truncated = true
+			break
+		}
+		kind := chatReplyLineBody
+		text := trimmed
+		if !inFence {
+			switch {
+			case strings.HasPrefix(text, "#"):
+				stripped := strings.TrimLeft(text, "#")
+				if len(stripped) < len(text) && strings.HasPrefix(stripped, " ") {
+					kind = chatReplyLineHeading
+					text = strings.TrimSpace(stripped)
+				}
+			case strings.HasPrefix(text, "- ") || strings.HasPrefix(text, "* ") || strings.HasPrefix(text, "+ "):
+				kind = chatReplyLineBullet
+				text = strings.TrimSpace(text[2:])
+			case strings.HasPrefix(text, "• "):
+				kind = chatReplyLineBullet
+				text = strings.TrimSpace(strings.TrimPrefix(text, "• "))
+			case strings.HasPrefix(text, "**") && strings.HasSuffix(text, "**") && len(text) > 4 && !strings.Contains(text[2:len(text)-2], "**"):
+				kind = chatReplyLineHeading
+				text = strings.TrimSpace(text[2 : len(text)-2])
+			case strings.HasPrefix(text, "> "):
+				text = strings.TrimSpace(text[2:])
+			}
+		}
+		text = oneLine(stripInlineMarkdown(text))
+		if text == "" {
+			continue
+		}
+		rem := maxRunes - totalRunes
+		if r := []rune(text); len(r) > rem {
+			if rem > 1 {
+				text = strings.TrimSpace(string(r[:rem])) + " …"
+			}
+			truncated = true
+			out = append(out, chatTimelineReplyLine{Kind: kind, Text: text})
+			break
+		}
+		totalRunes += len([]rune(text))
+		out = append(out, chatTimelineReplyLine{Kind: kind, Text: text})
+	}
+	if truncated && len(out) > 0 && !strings.HasSuffix(out[len(out)-1].Text, "…") {
+		out[len(out)-1].Text += " …"
+	}
+	return out, truncated
 }
 
 func extractChatTurnMarkers(msgs []history.ChatMessage) []chatTurnMarker {
 	var turns []chatTurnMarker
 	var lengths []int
+	var rawReplies []string
 	idx := 0
 	for _, m := range msgs {
 		if m.Role == "user" {
@@ -721,6 +992,10 @@ func extractChatTurnMarkers(msgs []history.ChatMessage) []chatTurnMarker {
 			if r := []rune(preview); len(r) > 48 {
 				preview = string(r[:48]) + "…"
 			}
+			title := txt
+			if r := []rune(title); len(r) > 160 {
+				title = string(r[:160]) + "…"
+			}
 			var atNano int64
 			if m.Timestamp != nil && *m.Timestamp != 0 {
 				atNano = time.UnixMilli(*m.Timestamp).UnixNano()
@@ -729,17 +1004,25 @@ func extractChatTurnMarkers(msgs []history.ChatMessage) []chatTurnMarker {
 				Index:      idx,
 				MsgID:      m.ID,
 				Preview:    preview,
+				Title:      title,
 				AtUnixNano: atNano,
 			})
 			lengths = append(lengths, len(txt))
+			rawReplies = append(rawReplies, "")
 			continue
 		}
 		if len(turns) == 0 {
 			continue
 		}
-		reply := oneLine(chatMessagePlainText(m))
-		if reply != "" {
+		raw := strings.TrimSpace(chatMessagePlainText(m))
+		if raw != "" {
+			reply := oneLine(raw)
 			lengths[len(lengths)-1] += len(reply)
+			if rawReplies[len(rawReplies)-1] == "" {
+				rawReplies[len(rawReplies)-1] = raw
+			} else if len(rawReplies[len(rawReplies)-1]) < 480 {
+				rawReplies[len(rawReplies)-1] += "\n" + raw
+			}
 			if turns[len(turns)-1].ReplyPreview == "" {
 				if r := []rune(reply); len(r) > 84 {
 					reply = string(r[:84]) + "…"
@@ -760,6 +1043,9 @@ func extractChatTurnMarkers(msgs []history.ChatMessage) []chatTurnMarker {
 	for i := range turns {
 		if maxLog > 0 {
 			turns[i].Weight = float32(math.Log1p(float64(max(lengths[i], 1))) / maxLog)
+		}
+		if rawReplies[i] != "" {
+			turns[i].ReplyLines, turns[i].ReplyTruncated = extractChatReplyPreviewLines(rawReplies[i])
 		}
 	}
 	if len(turns) <= chatTimelineMaxDots {
@@ -790,28 +1076,119 @@ func chatTimelineFingerprint(turns []chatTurnMarker) uint64 {
 		writeU64(uint64(tm.Index))
 		writeU64(uint64(len(tm.MsgID)))
 		_, _ = h.Write([]byte(tm.MsgID))
-		writeU64(uint64(len(tm.Preview)))
-		_, _ = h.Write([]byte(tm.Preview))
+		writeU64(uint64(len(tm.Title)))
+		_, _ = h.Write([]byte(tm.Title))
 		writeU64(uint64(len(tm.ReplyPreview)))
 		_, _ = h.Write([]byte(tm.ReplyPreview))
+		writeU64(uint64(len(tm.ReplyLines)))
+		for _, rl := range tm.ReplyLines {
+			writeU64(uint64(rl.Kind))
+			writeU64(uint64(len(rl.Text)))
+			_, _ = h.Write([]byte(rl.Text))
+		}
 		writeU64(uint64(tm.Weight * 1000))
 		writeU64(uint64(tm.AtUnixNano))
 	}
 	return h.Sum64()
 }
 
+// chatTimelineAnimator 在零重排 Draw 通道中驱动全部刻度线的宽度与不透明度插值：
+// 采用帧率无关指数阻尼（与 60/120Hz 屏幕刷新率解耦），全部刻度收敛后停止请求重绘（0 空闲开销）。
+type chatTimelineAnimator struct {
+	curW      []float32
+	curA      []float32
+	targetW   []float32
+	targetA   []float32
+	inited    bool
+	animating bool
+	lastNow   time.Time
+}
+
+func newChatTimelineAnimator(n int) *chatTimelineAnimator {
+	return &chatTimelineAnimator{
+		curW:    make([]float32, n),
+		curA:    make([]float32, n),
+		targetW: make([]float32, n),
+		targetA: make([]float32, n),
+	}
+}
+
+func (a *chatTimelineAnimator) setTarget(i int, w, alpha float32) {
+	a.targetW[i] = w
+	a.targetA[i] = alpha
+	if !a.inited {
+		a.curW[i] = w
+		a.curA[i] = alpha
+	}
+}
+
+func (a *chatTimelineAnimator) markReady() {
+	a.inited = true
+}
+
+// step 将全部刻度推进到时刻 now，返回是否仍需在下一帧继续重绘。
+func (a *chatTimelineAnimator) step(now time.Time, reduceMotion bool) bool {
+	const (
+		widthTau = 0.048 // 约 48ms 时间常数：33ms ~50%，100ms ~88%，160ms ~96%
+		alphaTau = 0.045
+		maxDt    = 0.05
+		epsW     = 0.08
+		epsA     = 0.004
+	)
+	var dt float64
+	if !a.animating || a.lastNow.IsZero() {
+		// 刚从静止唤醒的首帧仅锚定起点时间戳，后续帧按真实帧间隔推进，保证 60/120Hz 曲线完全一致。
+		dt = 0
+	} else {
+		dt = now.Sub(a.lastNow).Seconds()
+		if dt < 0 {
+			dt = 0
+		} else if dt > maxDt {
+			dt = maxDt
+		}
+	}
+	a.lastNow = now
+
+	kw := float32(1 - math.Exp(-dt/widthTau))
+	ka := float32(1 - math.Exp(-dt/alphaTau))
+	moving := false
+	for i := range a.curW {
+		tw, ta := a.targetW[i], a.targetA[i]
+		if reduceMotion {
+			a.curW[i] = tw
+		} else if a.curW[i] != tw {
+			nextW := a.curW[i] + (tw-a.curW[i])*kw
+			if math.Abs(float64(tw-nextW)) < epsW {
+				a.curW[i] = tw
+			} else {
+				a.curW[i] = nextW
+				moving = true
+			}
+		}
+		if a.curA[i] != ta {
+			nextA := a.curA[i] + (ta-a.curA[i])*ka
+			if math.Abs(float64(ta-nextA)) < epsA {
+				a.curA[i] = ta
+			} else {
+				a.curA[i] = nextA
+				moving = true
+			}
+		}
+	}
+	a.animating = moving
+	return moving
+}
+
 func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost bool) {
 	type railKey struct {
 		count  int
 		sig    uint64
-		flash  string
 		theme  *ui.Theme
 		locale string
 	}
 	ui.DynamicOn(func() railKey {
 		cv.trackView(a)
 		k := railKey{
-			flash:  cv.flashMsgID,
 			theme:  currentTheme(c),
 			locale: c.Locale(),
 		}
@@ -834,7 +1211,7 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 		if len(turns) < chatTimelineMinTurns {
 			return
 		}
-		// 构造全量消息用户轮次顺序，支持采样模式下把当前视口轮次就近吸附到对应采样刻度。
+		// 构造全量消息用户轮次顺序，将视口可见区间 [firstID, lastID] 映射到当前刻度集合。
 		turnPos := make(map[string]int, len(allMsgs)/2)
 		turnOrder := 0
 		for _, msg := range allMsgs {
@@ -843,33 +1220,76 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 				turnPos[msg.ID] = turnOrder
 			}
 		}
-		nearestSampleID := func(activeID string) string {
-			if activeID == "" {
-				return ""
+		nearestSamplePos := func(targetIdx int) int {
+			if targetIdx <= 0 || len(turns) == 0 {
+				return -1
 			}
-			for _, tm := range turns {
-				if tm.MsgID == activeID {
-					return activeID
-				}
-			}
-			targetIdx, ok := turnPos[activeID]
-			if !ok {
-				return ""
-			}
-			bestID := turns[0].MsgID
+			bestPos := 0
 			bestDist := absInt(turns[0].Index - targetIdx)
-			for _, tm := range turns[1:] {
-				if d := absInt(tm.Index - targetIdx); d < bestDist {
+			for i := 1; i < len(turns); i++ {
+				if d := absInt(turns[i].Index - targetIdx); d < bestDist {
 					bestDist = d
-					bestID = tm.MsgID
+					bestPos = i
 				}
 			}
-			return bestID
+			return bestPos
+		}
+		resolveViewportBounds := func(r chatVisibleTurnRange, activeFallback string) (visFirst, visLast, nearFirst, nearLast int) {
+			if r.firstID == "" && r.lastID == "" && activeFallback != "" {
+				r = chatVisibleTurnRange{firstID: activeFallback, lastID: activeFallback}
+			}
+			visFirst = turnPos[r.firstID]
+			visLast = turnPos[r.lastID]
+			if visFirst == 0 && visLast == 0 {
+				return 0, 0, -1, -1
+			}
+			if visFirst == 0 {
+				visFirst = visLast
+			}
+			if visLast == 0 {
+				visLast = visFirst
+			}
+			if visFirst > visLast {
+				visFirst, visLast = visLast, visFirst
+			}
+			return visFirst, visLast, nearestSamplePos(visFirst), nearestSamplePos(visLast)
 		}
 
-		_, p := curPalette()
+		dark := k.theme == nil || k.theme.Dark
 		m := L()
 		hovTurnSig := ui.NewSignal(-1)
+		anim := newChatTimelineAnimator(len(turns))
+
+		syncTargets := func(hi int, r chatVisibleTurnRange, activeFallback string) {
+			railHov := hi >= 0
+			var visFirst, visLast, nearFirst, nearLast int
+			if !railHov {
+				visFirst, visLast, nearFirst, nearLast = resolveViewportBounds(r, activeFallback)
+			}
+			for i, tm := range turns {
+				inView := false
+				if !railHov && visFirst > 0 {
+					inView = (tm.Index >= visFirst && tm.Index <= visLast) || i == nearFirst || i == nearLast
+				}
+				w := chatTimelineTickWidth(i, hi, tm.Weight)
+				alpha := chatTimelineTickAlpha(dark, hi == i, railHov, inView)
+				anim.setTarget(i, w, alpha)
+			}
+			anim.markReady()
+		}
+
+		// 首帧预置初始静态目标，确保首次绘制无多余入场跳变。
+		var initRange chatVisibleTurnRange
+		if cv.visibleTurnsSig != nil {
+			initRange = cv.visibleTurnsSig.Peek()
+		}
+		initActive := ""
+		if cv.activeTurnSig != nil {
+			initActive = cv.activeTurnSig.Peek()
+		}
+		syncTargets(-1, initRange, initActive)
+
+		var anchorEl ui.Element
 
 		ui.Row().Key("chat-timeline-rail-wrap").Style(
 			style.Position(style.Absolute),
@@ -895,100 +1315,196 @@ func (a *app) chatTimelineRail(c *ui.Context, cv *sessionCardView, rightmost boo
 			}),
 			style.Bottom(chatTimelineRailBottom),
 			style.Align(style.Center),
-			style.Gap(8),
 		).PassThrough(true).Children(func() {
-			// 悬停预览浮卡：贴在导轨左侧展示轮次编号、时间、提问与回复摘要，PassThrough 避免遮挡滚轮。
-			ui.DynamicOn(func() int {
-				return hovTurnSig.Get()
-			}, func(hi int) {
-				if hi < 0 || hi >= len(turns) {
-					return
-				}
-				tm := turns[hi]
-				card := floatingStatic(ui.Column().Key("chat-timeline-preview").Style(
-					style.MaxWidth(chatTimelinePreviewWidth),
-					style.Width(chatTimelinePreviewWidth),
-					style.Padding(8, 12),
-					style.Gap(4),
-				)).PassThrough(true)
-				card.Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-						smallText(m.ChatTimelineTurnBadge(tm.Index), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-						ui.Spacer()
-						if tm.AtUnixNano != 0 {
-							at := time.Unix(0, tm.AtUnixNano)
-							smallText(m.AppTime(at.Local()), p.faint, style.FontFeatures("tnum"), style.SingleLine(true))
-						}
-					})
-					ui.Text(tm.Preview).Style(
-						style.FontSize(fsSmall),
-						style.FontWeight(style.Weight(fwMedium)),
-						style.TextColor(style.Palette.Text),
-						style.MaxLines(2),
-						style.LineHeight(1.4),
-					)
-					if tm.ReplyPreview != "" {
-						ui.Text(tm.ReplyPreview).Style(
-							style.FontSize(fsSmall),
-							style.TextColor(style.Palette.TextMuted),
-							style.MaxLines(2),
-							style.LineHeight(1.4),
-						)
-					}
-				})
-			})
-
-			// 右对齐无边框细线导轨：线长按轮次内容量比例缩放，当前视口所在轮次与悬停项自动高亮加长。
+			// 右对齐无边框细线导轨：单画布零重排自绘全部刻度线的波浪宽与明暗过渡，
+			// 上层叠放无子节点透明热区按钮保留无障碍与点击跳转能力。
 			ui.ScrollView().Key("chat-timeline-rail").Style(
 				style.MaxHeight(style.Percent(100)),
 			).Scrollbars(false).Children(func() {
-				ui.Column().Style(style.Gap(2), style.Padding(4, 2), style.Align(style.End)).Children(func() {
+				railCol := ui.Column().Style(
+					style.Width(chatTimelineRailHitWidth),
+					style.Padding(chatTimelineRailPadY, 0),
+					style.Align(style.End),
+					style.Cursor(style.CursorPointer),
+				)
+				railCol.Draw(func(p *ui.Painter, r ui.Rect) {
+					if anim.step(p.Now(), p.ReduceMotion()) {
+						p.RepaintNext()
+					}
+					tickR := float32(chatTimelineTickHeight) / 2
+					rightEdge := r.X + r.W
+					topOff := r.Y + chatTimelineRailPadY + (chatTimelineTickPitch-chatTimelineTickHeight)/2
+					for i, w := range anim.curW {
+						rect := ui.Rect{
+							X: rightEdge - w,
+							Y: topOff + float32(i)*chatTimelineTickPitch,
+							W: w,
+							H: chatTimelineTickHeight,
+						}
+						p.Fill(rect, chatTimelineTickColorAlpha(anim.curA[i]), tickR)
+					}
+				})
+				railCol.OnPointerMove(func(_, y float32) {
+					idx := chatTimelinePointerIndex(y, len(turns))
+					if idx >= 0 && hovTurnSig.Peek() != idx {
+						hovTurnSig.Set(idx)
+					}
+				})
+				railCol.OnHover(func(in bool) {
+					if !in && hovTurnSig.Peek() != -1 {
+						hovTurnSig.Set(-1)
+					}
+				})
+				railCol.Children(func() {
+					// 单一隐形定位锚点：跟随当前悬停刻度垂直移动，供复用式 AttachTo 浮层精准居中对齐。
+					anchorEl = ui.Box().Style(
+						style.Position(style.Absolute),
+						style.Right(0),
+						style.Width(chatTimelineRailHitWidth),
+						style.Height(chatTimelineTickPitch),
+						style.Top(func() float32 {
+							hi := hovTurnSig.Get()
+							if hi < 0 {
+								hi = 0
+							}
+							return chatTimelineRailPadY + float32(hi)*chatTimelineTickPitch
+						}),
+					).PassThrough(true)
+
 					for ti, turn := range turns {
 						idx := ti
 						tm := turn
 						label := m.ChatTimelineTurnLabel(tm.Index, tm.Preview)
-						hit := ui.Row().Key("turn-dot-"+tm.MsgID).Style(
-							style.Height(sz(12)),
-							style.Padding(0, 2),
-							style.Align(style.Center),
-							style.Justify(style.End),
+						hit := ui.Box().Key("turn-dot-"+tm.MsgID).Style(
+							style.Width(style.Fill),
+							style.Height(chatTimelineTickPitch),
 						).Role(ui.RoleButton).Label(label)
 						hit.OnHover(func(in bool) {
-							if in {
+							if in && hovTurnSig.Peek() != idx {
 								hovTurnSig.Set(idx)
-							} else if hovTurnSig.Peek() == idx {
-								hovTurnSig.Set(-1)
 							}
 						})
 						hit.OnClick(func() {
 							a.jumpToChatTurn(cv, tm.MsgID)
 						})
-						pressable(hit)
-						hit.Children(func() {
-							ui.DynamicOn(func() [2]bool {
-								activeID := ""
-								if cv.activeTurnSig != nil {
-									activeID = nearestSampleID(cv.activeTurnSig.Get())
-								}
-								active := tm.MsgID == k.flash || (k.flash == "" && tm.MsgID == activeID)
-								return [2]bool{active, hovTurnSig.Get() == idx}
-							}, func(st [2]bool) {
-								active, hovered := st[0], st[1]
-								col := p.faint
-								if active || hovered {
-									col = style.Palette.Accent
-								}
-								w := clampChatTickWidth(tm.Weight, active || hovered)
-								ui.Box().Style(
-									style.Width(w),
-									style.Height(chatTimelineTickHeight),
-									style.Radius(full(chatTimelineTickHeight)),
-									style.Background(col),
-									hoverColorTransition,
+					}
+				})
+
+				// 单一 Watch 聚合监听悬停下标与视口轮次区间：状态变化时只触发 railCol 局部重绘，零样式重算、零布局。
+				type railDrawInput struct {
+					hov    int
+					vis    chatVisibleTurnRange
+					active string
+				}
+				ui.Watch(func() railDrawInput {
+					var vis chatVisibleTurnRange
+					if cv.visibleTurnsSig != nil {
+						vis = cv.visibleTurnsSig.Get()
+					}
+					active := ""
+					if cv.activeTurnSig != nil {
+						active = cv.activeTurnSig.Get()
+					}
+					return railDrawInput{hov: hovTurnSig.Get(), vis: vis, active: active}
+				}, func(in, _ railDrawInput) {
+					syncTargets(in.hov, in.vis, in.active)
+					if railCol.Valid() {
+						railCol.Repaint()
+					}
+				})
+			})
+
+			// 悬停预览浮卡：整个悬停期内复用单一 AttachTo Layer，仅随锚点垂直定位并切换内容，零 Layer 抖动重建。
+			ui.Show(func() bool {
+				return hovTurnSig.Get() >= 0
+			}, func() {
+				if !anchorEl.Valid() {
+					return
+				}
+				ui.AttachTo(anchorEl, ui.Placement{
+					Side:       ui.SideLeft,
+					Align:      style.Center,
+					Offset:     chatTimelinePreviewOffset,
+					EdgeMargin: 12,
+				}, func(panel ui.Element) {
+					chatTimelinePreviewSurface(panel, true).Key("chat-timeline-preview").Style(
+						style.Width(sz(chatTimelinePreviewWidth)),
+						style.MaxWidth(sz(chatTimelinePreviewWidth)),
+						style.Padding(12, 16),
+					).PassThrough(true)
+					panel.Children(func() {
+						ui.DynamicOn(func() int {
+							return hovTurnSig.Get()
+						}, func(hi int) {
+							if hi < 0 || hi >= len(turns) {
+								return
+							}
+							tm := turns[hi]
+							ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+								title := cmp.Or(tm.Title, tm.Preview)
+								ui.Text(title).Style(
+									style.FontSize(fsBody),
+									style.FontWeight(style.Weight(fwMedium)),
+									style.TextColor(style.Palette.Text),
+									style.SingleLine(true),
+									style.LineHeight(1.38),
 								)
+								if len(tm.ReplyLines) > 0 {
+									ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+										singleBlock := len(tm.ReplyLines) == 1
+										for li, rl := range tm.ReplyLines {
+											maxLines := 2
+											if singleBlock {
+												maxLines = 3
+											} else if li == 0 {
+												maxLines = 2
+											}
+											switch rl.Kind {
+											case chatReplyLineHeading:
+												ui.Text(rl.Text).Style(
+													style.FontSize(fsBody),
+													style.FontWeight(style.Weight(fwMedium)),
+													style.TextColor(style.Palette.TextMuted),
+													style.MaxLines(1),
+													style.LineHeight(1.42),
+												)
+											case chatReplyLineBullet:
+												ui.Row().Style(
+													style.Width(style.Fill),
+													style.Padding(0, 0, 0, 6),
+													style.Gap(6),
+													style.Align(style.Start),
+												).Children(func() {
+													ui.Text("•").Style(
+														style.FontSize(fsBody),
+														style.TextColor(style.Palette.TextMuted),
+														style.LineHeight(1.42),
+														style.NoShrink(true),
+													)
+													ui.Text(rl.Text).Style(
+														style.FontSize(fsBody),
+														style.TextColor(style.Palette.TextMuted),
+														style.MaxLines(maxLines),
+														style.LineHeight(1.42),
+														style.Grow(1),
+														style.Shrink(1),
+														style.MinWidth(0),
+													)
+												})
+											default:
+												ui.Text(rl.Text).Style(
+													style.FontSize(fsBody),
+													style.TextColor(style.Palette.TextMuted),
+													style.MaxLines(maxLines),
+													style.LineHeight(1.42),
+												)
+											}
+										}
+									})
+								}
 							})
 						})
-					}
+					})
 				})
 			})
 		})
